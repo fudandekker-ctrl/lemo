@@ -1,6 +1,6 @@
-# frontend–master 计划与结果契约（P05 实施中）
+# frontend–master 计划与结果契约（P05）
 
-服务职责以标准设计 3.1、4 节为准。本页描述正在接入的接口；计划提交及类型化批次已实现，结构化错误及 PG 服务路由尚未完成，不能据此认为常驻 frontend 已交付。
+服务职责以标准设计 3.1、4 节为准。本页描述已接入的计划、结果和消费接口。生产 PG 调用链及能力边界见[常驻 frontend](resident-frontend.md)；验证以 P05 制品记录为准。
 
 ## 自有计划提交 v1
 
@@ -12,7 +12,7 @@ CSPARK_CLUSTER 1 submit_plan 1 "request-id" PARTITIONS "frontend-principal" "CSP
 
 request-id 沿用 1..80 字符集群身份，分区 1..10000，principal 必填且不超过 256 字节，计划文本不超过 512 KiB（整体仍受现有 1 MiB 消息限制）。公共 BoundPlan v1/v2/v3 均由共享校验器解析，不能携带任意物理文件绑定。语义版本和来源 Schema/固定快照仍属于公共计划。
 
-master 使用入口注入的 `ClusterPlanResolver` 处理身份授权、固定来源解析和 lowering，接着复用既有 Query/FIFO/Stage/Worker 生命周期。该回调与 SQL 编译回调分开；plan-only 服务不安装 SQL 编译器也可运行。默认 coordinator CLI 已启用该回调（见下节），PG frontend 还未调用它。
+master 使用入口注入的 `ClusterPlanResolver` 处理身份授权、固定来源解析和 lowering，接着复用既有 Query/FIFO/Stage/Worker 生命周期。该回调与 SQL 编译回调分开；plan-only 服务不安装 SQL 编译器也可运行。默认 coordinator CLI 和生产 PG frontend 均使用该回调（见下节）。
 
 请求身份绑定规范化计划、principal 和 partitions；相同内容重发返回 accepted，不重新解析来源或执行。不同计划/配置/身份、跨 SQL/Plan 接口复用身份、未知版本及畸形计划拒绝；释放后的身份不能重新执行。原 status/cancel/release 及结果文件接口暂时保留。
 
@@ -38,7 +38,7 @@ Fetch 从序号 0 起。只接受下一序号或最近一次序号；最近批�
 
 `CSPARK_RESULT_BATCH 1` 携带序号、列数、end 及 rows；end 可随最后一批数据或空批返回。NULL 和空串分别编码，非 NULL 是规范文本的十六进制字节；SQL 类型由 descriptor 决定。最大 1024 行/1 MiB，最小 256 B。字符串中的 NUL 能穿过该中立传输层，但 PG 类型是否可表示须由 PG 入口另行拒绝。
 
-聚焦 `result_cursor` 覆盖 3000 行跨数百批次的顺序、UTF8/NULL、精确响应重放、双上限、EOF/Close、超大行失败不可跳过；`plan_service` 通过真实 master/Worker 打开类型化 SUM 结果并验证释放引用与重放。消费租约、结构化状态及实际 PG 路由仍待接入。
+聚焦 `result_cursor` 覆盖 3000 行跨数百批次的顺序、UTF8/NULL、精确响应重放、双上限、EOF/Close、超大行失败不可跳过；`plan_service` 通过真实 master/Worker 打开类型化 SUM 结果并验证释放引用与重放。消费租约、结构化状态和实际 PG 路由已接入，见后文及生产验证。
 
 ## 消费租约与提交未知时取消
 
@@ -46,7 +46,7 @@ Fetch 从序号 0 起。只接受下一序号或最近一次序号；最近批�
 
 Cancel 未知 request-id 也可返回 accepted 并记录取消围栏；迟到的 SubmitPlan 只绑定原请求内容并进入 cancelled，不能开始规划或调度。已释放 ID 的 Cancel 返回 terminal。该内部接口要求可信集群调用者；记录的有效期为当前 master 服务命名空间，master 重启不承诺自动重放/HA。
 
-`consumption` 以缩短租约验证未知提交取消、正常续租保活、停止所有消费者调用后自动关闭文件/释放引用、排队与规划中到期、后续健康查询；当前是失联消费者模拟，真实 PG backend SIGKILL 留待 frontend 集成测试。
+`consumption` 以缩短租约验证未知提交取消、正常续租保活、停止所有消费者调用后自动关闭文件/释放引用、排队与规划中到期、后续健康查询；该单测使用失联模拟；生产 `pg_resident` 已覆盖实际 PG backend SIGKILL 与 master 消费租约回收。
 
 ## 结构化 Query 状态 v1
 
@@ -58,4 +58,8 @@ Cancel 未知 request-id 也可返回 accepted 并记录取消围栏；迟到的
 
 默认 coordinator 现已安装此解析器和 SubmitPlan，允许 `--table NAME=FILE`（本地验收）及 `--catalog-table NAME=CATALOG_NAME --catalog ENDPOINT --extensions PATH`（当前 LocalFileIO Iceberg）。Catalog 按读取上下文的固定 revision 重新解析；lowering 检查表 ID/metadata/snapshot/Schema 一致，不能用最新 head 替换已固定版本。CLI `--frontend-role ROLE` 配置可信 frontend 可转交的角色集合（缺省 postgres）；PG 表权限仍须 PG 自身检查，此集合不构成 RPC 密码认证或细粒度业务 ACL。
 
-默认 coordinator 不安装逐查询私有 PG 编译器；旧 SQL 服务需显式 `--sql-compat on`，仅本地表。生产 frontend 尚未调用新接口，不能据此认为常驻服务已交付。
+默认 coordinator 不安装逐查询私有 PG 编译器；旧 SQL 服务需显式 `--sql-compat on`，仅本地表。生产 frontend 在每次执行刷新该上下文，复核 Schema 后提交；snapshot 已固定的 SubmitPlan 在 head 变化后仍按原 revision 解析。
+
+## 生产链路验证
+
+`pg_resident` 经真实 PG/pq、master 和 Worker 检查 Schema、Portal、原生权限/认证、取消、故障及消费清理。`pg_resident_catalog` 使用真实 Catalog/Iceberg 历史版本：读取响应固定 v1 后在提交前推进 head 到 v2，仍执行 v1；下一次缓存执行刷新 v2；Schema 变化在提交前拒绝，管理员修正 PG 映射后重编译成功。故障代理只在测试中截断已接收的 Submit/Fetch 响应，确认同请求/序号重试、两次 Submit 响应丢失后的取消释放、提交未知时原生取消及计算完成/取批期间的取消竞态。NUL 转 Datum 错误与协商超大行失败也会清理远端引用。

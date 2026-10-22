@@ -1,6 +1,6 @@
 # 统一 SQL 入口
 
-SQL 经完整 PG 17.4 分析、改写和规划，转换为 cspark 自有 BoundPlan，再生成分布式执行计划。默认 CLI、C++ API 和控制台已统一到同一个 PG 实现。明确拒绝不支持的语义，不使用旧 parser/binder 回退。
+SQL 经完整 PG 17.4 分析、改写和规划，转换为 cspark 自有 BoundPlan，再生成分布式执行计划。正常业务使用常驻 PG 协议入口；C++ API / CLI explain 通过 `CSPARK_FRONTEND_DSN` 调用同一服务的 compile-only 接口，显式 BoundPlan 则复用已编译输入。部署及事务边界见[常驻 frontend](resident-frontend.md)。明确拒绝不支持的语义，不使用旧 parser/binder 回退。
 
 ```sh
 ./build/cspark explain --table orders=runs/input/a.parquet --sql 'SELECT user_id, COUNT(*) AS n, SUM(amount) AS total FROM orders GROUP BY user_id HAVING COUNT(*) > 0'
@@ -19,4 +19,4 @@ SQL 经完整 PG 17.4 分析、改写和规划，转换为 cspark 自有 BoundPl
 
 `--join-strategy shuffle|broadcast-right|auto` 适用于双来源计划和显式 BoundPlan v3；单表拒绝非 shuffle 策略。Join HAVING、外连接、多等值键、DECIMAL 来源/算术、INSERT SELECT、AVG、多字段分组、任意 CAST/函数、全局 ORDER BY/LIMIT、CTE/子查询、DISTINCT 等明确拒绝。
 
-运行时需要 Python 和预先准备的 PG 17.4：`python3 scripts/bootstrap_pg.py`。CMake 用 `-DCSPARK_PG_FRONTEND_DEPS=PATH` 指定，运行时同名环境变量可覆盖。每次编译只创建和停止自己的私有 PG，不使用用户已有数据库。源码入口与验证见[前端说明](frontend.md)。
+运行时需要常驻固定 PG 17.4 服务及其 Foreign Table 映射；配置 `CSPARK_FRONTEND_DSN` 为原生 libpq DSN，并让上述 SQL 中的表名/Schema 与已部署映射一致。重复 `--table` 的来源名称和固定 Schema/snapshot 必须与服务返回绑定匹配。Python 只用于一次 bootstrap/部署与历史 fixture；逐查询私有 PG 仅 `CSPARK_PRIVATE_PG_DEBUG=1` 明确启用。源码边界见[前端说明](frontend.md)。

@@ -4,6 +4,7 @@ import argparse
 import getpass
 import ctypes
 import os
+import json
 import sys
 import signal
 from collections import Counter
@@ -24,6 +25,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
+    print('artifacts='+str(root),flush=True)
     children=[];logs=[];started=False;clients=[]
     def run(argv):
         p=subprocess.run(list(map(str,argv)),capture_output=True,text=True,timeout=30)
@@ -104,6 +106,10 @@ def main():
         def pg_value(v):return None if v is None else ('t' if v else 'f') if isinstance(v,bool) else str(v)
         expected=[[pg_value(v) for v in row] for row in db.execute('SELECT * FROM read_parquet('+literal(typed)+')').fetchall()]
         assert Counter(map(tuple,actual))==Counter(map(tuple,expected))
+        assert query('SELECT MIN(label) AS first,MAX(day) AS last,COUNT(active) AS n FROM business.items')==[['你好','2026-10-23','19']]
+        query("SET DateStyle='SQL, DMY'")
+        assert query("SELECT COUNT(*) AS n FROM business.items WHERE day=DATE '23/10/2026'")==[['23']]
+        query("SET DateStyle='ISO, MDY'")
         # Parse/Describe must advertise the adopted NUMERIC before first Execute.
         parse=b'sum_integer\0SELECT SUM(id) AS total FROM business.items\0'+struct.pack('!H',0)
         client.socket.sendall(packet(b'P',parse)+packet(b'D',b'Ssum_integer\0')+packet(b'H'))
@@ -194,6 +200,7 @@ def main():
         held.socket.sendall(packet(b'S'));held.read_until(b'Z')
         assert query('SELECT 1')==[['1']]
         assert (frontend/'data/postmaster.pid').read_text().splitlines()[0]==postmaster
+        (root/'result.json').write_text(json.dumps({'status':'passed','pg':'17.4','same_postmaster':True,'native_clients':['psql','libpq','raw protocol'],'scram_and_pg_permissions':True,'simple_and_parameterless_extended':True,'sum_integer_described_as_numeric':True,'datestyle_independent_date_constant':True,'cached_plan_and_portal_suspension':True,'native_cancel_timeout_subtransaction_cleanup':True,'worker_replacement':True,'disconnect_cleanup':True,'backend_sigkill_lease_cleanup':True,'master_loss_recovery_of_pg_session':True,'artifacts':str(root)},indent=2)+'\n')
         print('PASS resident PG Simple/Extended/Describe, typed rows, native SCRAM/permissions, cancellation/timeout/subtransaction cleanup, Worker replacement, disconnect, backend SIGKILL lease and master loss',root)
     finally:
         for client in clients:

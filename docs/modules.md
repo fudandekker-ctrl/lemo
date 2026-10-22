@@ -1,12 +1,12 @@
 # 当前源码与构建模块
 
-本页记录 2026-10-22 结构整理后的现有代码归属，不定义新的服务能力或演进路线。目标职责以[标准架构](design/README.md)为准；本页中的目录、构建库和进程不是一一对应关系。
+本页记录 2026-10-23 P05 后的现有代码归属，不定义新的服务能力或演进路线。目标职责以[标准架构](design/README.md)为准；本页中的目录、构建库和进程不是一一对应关系。
 
 ## 现有角色
 
 | 归属 | 源码及接口 | 当前负责什么 |
 |---|---|---|
-| frontend | `src/frontend/`、`include/cspark/frontend/`、`tools/pg_frontend/` | PG 编译与 BoundPlan 适配；尚无独立协议 frontend 服务 |
+| frontend | `src/frontend/`、`include/cspark/frontend/`、`tools/pg_frontend/` | 常驻 PG 扩展、原生协议/权限/Portal、窄 C ABI、自有计划与异步网关；私有编译仅显式 debug fixture |
 | compute-master：集群 | `src/master/cluster/`、`master/registry.hpp` | Worker 成员、租约、容量与跨查询预留 |
 | compute-master：规划 | `src/master/planning/`、`master/planning.hpp` | 普通入口生成类型化计划，旧 SQL 仅显式兼容；按 Dataset/Operator 的窄依赖、Shuffle 与验收边界自动划分 Stage/Task；保留兼容及 BoundPlan lowering |
 | compute-master：调度 | `src/master/scheduling/`、`master/local_scheduler.hpp` | 公共 Task/Attempt 报告、任务集身份校验、Worker 选择、本地子进程调度与网络任务集调度 |
@@ -24,12 +24,12 @@
 | 模块 | 构建库 | 边界 |
 |---|---|---|
 | `common/` | `cspark_common` | 类型、Schema、表达式；公共取消异常位于 `common/cancellation.hpp`，有界文本字段读取见 `common/wire_text.hpp` |
-| `protocol/` | `cspark_protocol` | Task/Result、远程任务编码、类型化局部计划端口及版本化编码、Worker 能力描述及集群请求封装；无角色运行状态 |
+| `protocol/` | `cspark_protocol` | Task/Result、远程任务编码、类型化局部计划、版本化结果 descriptor/批次、QueryStatus/ReadContext 值编码和集群封装；无角色运行状态 |
 | `plan/` | `cspark_plan` | BoundPlan、LogicalPlan、Dataset/Operator 计算图、ExecutionPlan 的值定义、计算图/类型化 Stage/Exchange/端口校验及 v3 编解码、表达式语义校验；不生成物理工作或持有物化状态 |
 | `transport/` | `cspark_transport` | Endpoint、帧传输、通用 RpcClient、RPC 服务与文件对象登记/传输；不执行任务 |
 | `storage/` | `cspark_storage_base` | URI 校验、文件指纹、不可变发布、S3 写入和 WebHDFS 访问；不链接 DuckDB |
 | `storage/` | `cspark_storage` | DuckDB 的 httpfs/S3 配置和 HDFS bridge，依赖存储基础与执行器 |
-| `executor/` | `cspark_executor` | DuckDBInstance、DuckDBExecutor、连接取消及 Worker 本地原生逻辑计划入口；供 Worker 和现有本地辅助计算使用 |
+| `executor/` | `cspark_executor` | DuckDBInstance、DuckDBExecutor、连接取消、Worker 原生局部计划入口及 master 结果流适配器；PG 不链接此模块 |
 | `table/` | `cspark_table` | 现有 TableFormat、固定快照扫描、FileIO 适配及受限 Iceberg 编解码；内部细分留待后续讨论 |
 
 共享类型与校验不承担服务决策。物化输出的选择、generation 和失效状态属于 master，已从 `plan/` 移至 `master/query/`。任务执行函数声明从协议头移至 Worker 头。
@@ -39,7 +39,8 @@
 箭头表示“依赖”，下列为主要直接依赖，具体以 `CMakeLists.txt` 为准：
 
 ```text
-frontend ───────────────→ plan → protocol → common / storage_base / transport
+frontend / cspark_pg ──→ plan / protocol / transport / pinned libpq
+plan ──────────────────→ protocol → common / storage_base / transport
 master_planning ───────→ plan
 worker_client ─────────→ protocol / transport
 master ────────────────→ master_planning / worker_client / executor
@@ -51,9 +52,9 @@ entry ─────────────────→ frontend / master /
 cspark 可执行程序 ──────→ entry / worker
 ```
 
-CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 不依赖 master/worker；master 不链接 Worker 服务；Catalog 不依赖执行、规划、master 或 worker；事务库不反向依赖 master。`scripts/check_module_boundaries.py` 检查源码及公共头的 include 方向，以及每个实现文件恰有一个构建归属，并作为 `module_boundaries` 加入 CTest。
+CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 及 PG 模块不依赖 master/worker/Catalog 实现或 DuckDB；master 不链接 Worker 服务；Catalog 不依赖执行、规划、master 或 worker；事务库不反向依赖 master。`scripts/check_module_boundaries.py` 检查源码及公共头的 include 方向，以及每个实现文件恰有一个构建归属，并作为 `module_boundaries` 加入 CTest。
 
-现有 `compile_sql` 是入口层组合接口，声明在 `cli/sql_execution.hpp`；`bind_sql` 留在 frontend，`lower_bound_plan` 归 master。`cli/insert_execution.hpp` 封装现有执行结果、查询恢复与表提交的组合过程；`transaction/append.hpp` 保留表提交自身的接口。
+现有 `compile_sql` 是入口层组合接口，声明在 `cli/sql_execution.hpp`；`bind_sql` 留在 frontend 并通过 libpq 连接常驻服务，`lower_bound_plan` 归 master。`cli/insert_execution.hpp` 封装现有执行结果、查询恢复与表提交的组合过程；`transaction/append.hpp` 保留表提交自身的接口。
 
 ## master 基础接口
 
@@ -73,7 +74,8 @@ CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 不依�
 
 ## 本轮保留的实现形态
 
-- 常驻 Coordinator 仍接收 SQL，并调用入口层注入的编译回调；源码分层不等于已接通独立 frontend 服务。
+- 常驻 PG frontend 与默认计划型 Coordinator 已接通；Coordinator 从 CLI 注入固定来源解析器，不重新编译自有计划。旧 SQL 回调仅显式兼容模式安装，历史私有 PG 仅 debug fixture。
+- master Query 管理幂等计划提交、消费租约、类型化结果游标与清理；结果读取使用 master 独立 DuckDB 连接，frontend 仅消费有界批次。
 - 网络派发与 Attempt 运行循环已迁至 `master/scheduling/network_scheduler.cpp`；阶段推进、依赖修复和输出镜像仍在 `master/query/coordinator.cpp`。沿用现有算法与状态字符串，未增加独立的调度服务进程。
 - Coordinator 的中间输出镜像和最终 DuckDB 结果计算保留。`NetworkServer` 只提供通用文件服务，不据此新增独立 Shuffle 角色。
 - Catalog 中已有 Prepared/Committed/Aborted 写入状态、文件回执和引用记录保留；现有事务和 Iceberg 逻辑保留，不据目录整理宣称完成目标 TM。
@@ -94,3 +96,9 @@ CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 不依�
 | `transaction/insert_context.hpp` | `cli/insert_execution.hpp` |
 
 头文件路径均相对于 `include/cspark/`。本仓库调用方和测试同步迁移，不保留会掩盖角色归属的旧总括头。外部 C++ 调用方需要更新 include 和链接库；CLI 命令、协议版本、保存计划格式及现有支持范围保持。历史交付记录中的旧路径和摘要保持原样，用于追溯原制品。
+
+## PG 常驻入口与运行状态
+
+`src/frontend/pg/resident.c` 使用 PG 原生 analyze/planner hook、FDW 映射及顶层 CustomScan；本地 PG 对象/回调与 C++ 会话分开，私有计划字段只有可复制文本。`pg_adapter.cpp` 将类型化描述转为共享自有计划，`pg_gateway.cpp` 在线程内执行短 RPC 与消费续租，不调用 PG API。`pg_bridge.h` 是异常安全 C ABI；`sql.cpp` 是 libpq compile-only 客户端，`private_sql.cpp` 为显式兼容实现。PG 模块以独立 CMake target 构建，边界检查包含 C 源与头。
+
+master 的 `result_cursor.cpp` 持有最近批次重放与单个待发行；executor 的 `result_stream.cpp` 只适配 master 自有结果文件。共享协议描述数据，不持有这些角色状态。取批/关闭不持有 Query 全局锁；PG 错误/事务/子事务与上下文回调清理本地句柄，master 租约回收失联消费者。当前能力与真实验证见[常驻 frontend](resident-frontend.md)。

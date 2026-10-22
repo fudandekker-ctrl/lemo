@@ -29,7 +29,7 @@
 
 ## 新实现任务
 
-- [P05：PG 常驻 frontend](P05-resident-frontend.md)：正在实施；用户指定完整服务范围，尚未完成实际集群链路。
+- [P05：PG 常驻 frontend](P05-resident-frontend.md)：实现和聚焦验证完成，真实 PG→master/Worker 与 Catalog/故障链路已接通，等待最终完整回归及交付记录。
 
 M02 已完成并纳入上表；[原始任务卡](M02-master-worker-compute.md)保留为范围与验收依据。新工作以用户另行指定的 P05 为准，不由 M02 自动扩展。
 

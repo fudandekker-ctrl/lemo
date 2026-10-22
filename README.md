@@ -6,8 +6,8 @@
 
 ## 当前实现范围
 
-- 默认 SQL 和显式 BoundPlan 共用真实 PG 17.4 编译链路。支持单表及双来源单等值 INNER JOIN（含自连接）、基础过滤及投影、单键分组和多 SUM/COUNT/MIN/MAX。单表保留受限 HAVING；Join HAVING、外连接、多等值键、DECIMAL 来源/算术、INSERT SELECT 等明确拒绝。见[SQL 说明](docs/sql.md)与[前端说明](docs/frontend.md)。
-- 已有常驻 Coordinator、Worker 注册与心跳、集群级任务容量预留、状态查询及取消。当前入口仍在 Coordinator 内调用编译器，尚不是目标中的独立 PG 协议 frontend。见[集群说明](docs/cluster.md)及 [K01 交付](docs/work-items/K01-result.md)。
+- 常驻 PG 17.4 frontend 复用原生连接、SCRAM/会话、分析/改写及初始规划，向 master 提交自有计划，通过 PG 原生协议返回有界结果和错误/取消。默认 `bind_sql` 通过 libpq 使用 `CSPARK_FRONTEND_DSN`；显式 BoundPlan 跳过编译。支持单表及双来源单等值 INNER JOIN（含自连接）、基础过滤及投影、单键分组和多 SUM/COUNT/MIN/MAX。单表保留受限 HAVING；Join HAVING、外连接、多等值键、DECIMAL 来源/算术、INSERT SELECT 等明确拒绝。见[SQL 说明](docs/sql.md)与[前端说明](docs/frontend.md)。
+- 常驻 Coordinator 默认接受自有计划，沿用 Worker 注册、共享调度和 Query 生命周期；固定 Catalog 来源、有界分批、幂等提交/取批、取消围栏及消费租约已经接通。部署与边界见[常驻 PG frontend](docs/resident-frontend.md)，协议见[frontend–master](docs/frontend-master-protocol.md)。
 - 常驻 Worker 共享一个 DuckDB 实例，任务使用独立连接。实例预算、可选 spill 上限、取消及清理边界见[Worker 说明](docs/worker.md)、[E02](docs/work-items/E02-result.md) 和 [E03](docs/work-items/E03-result.md)。
 - 已完成带 Schema、多输入多输出的 Dataset/Operator 计算图、窄依赖 Stage 合并、独立 Exchange 布局、Worker 原生 DuckDB 局部计划和同图故障恢复。见 [M02 交付与 39 项验收](docs/work-items/M02-result.md)。
 - 已有任务重试、输出验收、物化统计和受限恢复能力；在线 AQE 与独立 Shuffle 服务不在本轮范围。现有网络执行仍保留 Coordinator 输出镜像，见[网络协议](docs/network.md)。
@@ -17,7 +17,7 @@
 
 ## 构建与演示
 
-需要 C++17 工具链、CMake、Ninja、Python 3、SQLite 开发库及 libcurl；PG bootstrap 还需要 C 编译器、make、bison/flex。依赖固定为 DuckDB v1.4.3 和 PostgreSQL 17.4，安装脚本校验摘要。SQL 编译运行时仍需要 Python、私有 PG 和本仓库适配脚本，不连接用户已有数据库。
+需要 C++17 工具链、CMake、Ninja、Python 3、SQLite 开发库及 libcurl；PG bootstrap 还需要 C 编译器、make、bison/flex。依赖固定为 DuckDB v1.4.3 和 PostgreSQL 17.4，安装脚本校验摘要。普通查询运行时需要已部署的常驻 PG frontend；Python 用于 bootstrap/部署和历史兼容 fixture，不在正常编译/执行热路径。PG 模块不链接 DuckDB。
 
 ```sh
 python3 scripts/bootstrap_duckdb.py --cpp
@@ -25,7 +25,7 @@ python3 scripts/bootstrap_pg.py
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build
 ctest --test-dir build --output-on-failure
-./build/cspark self-test runs/demo
+CSPARK_PRIVATE_PG_DEBUG=1 ./build/cspark self-test runs/demo
 ```
 
 Catalog/Iceberg/S3 的完整集成验证还需要扩展、测试 Python 环境和夹具，具体配置见[扫描说明](docs/scan-planning.md)及对应交付记录；不能将未配置集成项的测试通过视为完整验证。
@@ -43,19 +43,21 @@ Catalog/Iceberg/S3 的完整集成验证还需要扩展、测试 Python 环境�
 分别在三个终端运行，目录须为各进程独立使用：
 
 ```sh
-./build/cspark coordinator-serve 127.0.0.1:19090 runs/coordinator --sql-compat on --table orders=runs/input/a.parquet --table orders=runs/input/b.parquet
+./build/cspark coordinator-serve 127.0.0.1:19090 runs/coordinator --table orders=runs/input/a.parquet --table orders=runs/input/b.parquet --frontend-role "$USER"
 ./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker-a
 ./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19092 runs/worker-b
 ```
 
-另一个终端提交查询：
+另一个终端一次部署 PG frontend（密码文件由部署者准备），随后直接使用 psql/libpq：
 
 ```sh
-./build/cspark cluster-members 127.0.0.1:19090
-./build/cspark cluster-sql 127.0.0.1:19090 runs/query-new --sql 'SELECT user_id, COUNT(*) AS n, SUM(amount) AS total FROM orders GROUP BY user_id'
+python3 scripts/pg_frontend.py init runs/frontend --master 127.0.0.1:19090 --socket-dir /tmp/cspark-frontend --password-file /secure/pg-password
+python3 scripts/pg_frontend.py start runs/frontend --password-file /secure/pg-password
+python3 scripts/pg_frontend.py bind runs/frontend --schema business --relation orders --source orders --password-file /secure/pg-password
+psql 'host=/tmp/cspark-frontend port=55432 dbname=postgres' -c 'SELECT user_id, COUNT(*) AS n, SUM(amount) AS total FROM business.orders GROUP BY user_id'
 ```
 
-结果为新查询目录内的 `result.parquet`。该入口注册一个 Parquet 表，不接入 Catalog 挂载。成员表及请求去重仅限当前 Coordinator 进程，不承诺 HA 或重启接管；回环地址示例不证明物理多机部署。更多入口与限制见[集群说明](docs/cluster.md)。
+PG 使用原生密码文件/认证与表权限，默认 SCRAM；不在每次查询启动 PG。结果经 PG 原生协议返回。Catalog 配置、只读事务和缓存 Schema 策略见[常驻 frontend](docs/resident-frontend.md)。不承诺完整 PostgreSQL/JDBC 兼容或 PG 本地事务与业务表事务一体化。旧 SQL 集群入口仅在显式兼容模式使用，见[集群说明](docs/cluster.md)。回环示例不证明物理多机、HA 或性能。
 
 ## 文档
 

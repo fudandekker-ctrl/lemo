@@ -18,6 +18,9 @@ int main() {
         large=batch;large.rows[0][0]=std::string(1024*1024,'x');rejects([&]{encode_result_batch(large,{3,1024*1024});});
         ResultBatch empty;empty.columns=1;rejects([&]{encode_result_batch(empty,limits);});empty.end=true;
         check(decode_result_batch(encode_result_batch(empty,limits),limits).rows.empty());
+        ResultDescriptor descriptor{"result-test",{{1,"n",{},true}},{3,256}};
+        check(decode_result_descriptor(encode_result_descriptor(descriptor)).schema==descriptor.schema);
+        descriptor.schema[0].name=std::string(16385,'x');rejects([&]{encode_result_descriptor(descriptor);});
         rejects([&]{limits={0,256};limits.validate();});
         std::cout<<"PASS bounded typed batch framing, exact bytes, NULL/empty/binary Unicode values, sequence and malformed wire\n";
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}

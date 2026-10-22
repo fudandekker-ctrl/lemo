@@ -78,13 +78,15 @@ frontend 持有客户端连接与协议会话；后端查询和业务事务的�
 
 业务关系通过受控 Catalog 映射供 PG 原生绑定/权限检查；OID 与 attnum 只用于本地映射，出站使用稳定表/字段身份和每次执行的固定读取引用。优先采用外部表映射；使用占位表必须围栏本地执行和写入，不能让空本地表成为业务结果。映射需在 analyze 前准备，不能依赖 planner hook 创建未知表。
 
-候选接入点为 planner hook 加顶层远端 CustomScan：PG 产生初始计划，自有适配器完成能力/语义检查；CustomScan 独占整条业务查询，PG Executor、Portal、DestReceiver 输出最终行。可缓存描述与运行句柄分开，EXPLAIN-only 不提交任务；Portal 重复拉取不重复提交。计划复制、setrefs、权限和缓存必须实测，不以存在 hook 代替验证。
+接入点采用 planner hook 加顶层远端 CustomScan：PG 产生初始计划，自有适配器完成能力/语义检查；CustomScan 独占整条业务查询，PG Executor、Portal、DestReceiver 输出最终行。可缓存描述与运行句柄分开，EXPLAIN-only 不提交任务；Portal 重复拉取不重复提交。计划复制、setrefs、权限和缓存必须实测，不以存在 hook 代替验证。
 
 frontend 向 master 提交自有计划、幂等身份、固定来源、类型化参数/执行配置和认证身份；master 不重新编译 SQL。结果服务提供稳定 Schema、序号与行/字节上限的批次，frontend 不加载 DuckDB 读取 Parquet。提交未知按同一身份核对，游标关闭和 Query 释放分开；租约兜底 backend SIGKILL 和断线，不能仅依赖本地回调。
 
 PG 等待须处理中断，取消在正常清理路径转交 master；不在信号处理器里做 RPC。C++ 适配以窄 C ABI 返回错误，先离开 C++ 栈再进入 PG ERROR/longjmp；资源回调和租约负责兜底，清理错误不得覆盖原错误。错误分类和 SQLSTATE 显式映射，不猜原始错误文本。
 
-PG 本地事务只用于会话/目录，不表示业务表事务已实现。首版只读单语句，未实现的 BEGIN 业务访问、混合系统目录/业务来源、用户函数、临时表及副作用组合明确拒绝。受控 pg_catalog 探测和会话命令可本地执行；语义相关设置需传递或限制。Simple Query 与 Extended Query 分别验收；不能因复用 PG 就承诺完整 PG/JDBC 兼容。当前单机成本模型不等于分布式成本优化。
+PG 本地事务只用于会话/目录，不表示业务表事务已实现。当前只读语句使用 autocommit 或 BEGIN READ ONLY、READ COMMITTED 的逐语句固定上下文；其他业务事务模式、混合系统目录/业务来源、用户函数、临时表及副作用组合明确拒绝。受控 pg_catalog 探测和会话命令可本地执行；语义相关设置需传递或限制。Simple Query 与 Extended Query 分别验收；不能因复用 PG 就承诺完整 PG/JDBC 兼容。当前单机成本模型不等于分布式成本优化。
+
+PG Describe 前将 SUM(integer) 的 cspark DECIMAL(38,0) 语义声明为 NUMERIC 表示；来源 Date 常量采用与会话 DateStyle 无关的 ISO 序列化，文本限定 C collation。Schema 变更拒绝旧执行，管理员同步外部表映射并重新 PREPARE；每次执行刷新 snapshot，不宣称跨表原子读上下文或自动 Catalog 缓存失效。业务参数当前在分析阶段显式拒绝。
 
 上述约束归入本标准设计；开发映射与实际证据见 [P05 实施记录](../work-items/P05-resident-frontend.md)，不另设平行架构。
 

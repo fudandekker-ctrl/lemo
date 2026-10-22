@@ -15,10 +15,12 @@ unsigned unhex(char c) {
 }
 }
 std::string encode_result_descriptor(const ResultDescriptor &d) {
+    require(!d.schema.empty() && d.schema.size()<=10000,"descriptor width");
+    for(const auto &f:d.schema)require(f.name.size()<=16384,"descriptor field name limit");
     validate_schema(d.schema);d.limits.validate();
     require(wire_text::valid_key(d.token),"invalid token");
     std::ostringstream out;out<<"CSPARK_RESULT 1 "<<std::quoted(d.token)<<' '<<d.limits.rows<<' '<<d.limits.bytes<<' '<<d.schema.size()<<'\n';
-    for(const auto &f:d.schema)out<<f.id<<' '<<std::quoted(f.name)<<' '<<static_cast<unsigned>(f.type.kind)<<' '<<f.type.precision<<' '<<f.type.scale<<' '<<f.nullable<<'\n';
+    for(const auto &f:d.schema){out<<f.id<<' '<<std::quoted(f.name)<<' '<<static_cast<unsigned>(f.type.kind)<<' '<<f.type.precision<<' '<<f.type.scale<<' '<<f.nullable<<'\n';require(out.tellp()<=1024*1024,"descriptor size");}
     auto result=out.str();require(result.size()<=1024*1024,"descriptor size");return result;
 }
 ResultDescriptor decode_result_descriptor(const std::string &wire) {

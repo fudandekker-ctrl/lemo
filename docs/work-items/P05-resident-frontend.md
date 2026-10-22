@@ -1,6 +1,6 @@
 # P05：PostgreSQL 常驻 frontend 实施记录
 
-日期：2026-10-23。状态：实施中，尚未完成常驻 frontend。起点为已完成并提交的 M02 `5185fd0`；未 push。用户参考 `/tmp/cspark-pg-frontend-design/DESIGN.md` 的长期约束已归入[标准设计 3.1](../design/README.md#31-常驻-pg-frontend实现约束)，本页仅记实现步骤与验证，不另立架构。
+日期：2026-10-23。状态：实现及聚焦验证完成，等待最终完整回归。起点为已完成并提交的 M02 `5185fd0`；未 push。用户参考 `/tmp/cspark-pg-frontend-design/DESIGN.md` 的长期约束已归入[标准设计 3.1](../design/README.md#31-常驻-pg-frontend实现约束)，本页仅记实现步骤与验证，不另立架构。
 
 ## 用户目标与完成门
 
@@ -85,3 +85,11 @@ SUM(integer) 的 cspark DECIMAL(38,0) 语义在完成 PG 缓存计划/Describe �
 生产 `pg_resident` 聚焦通过（21.13 秒）：六种公开类型中的来源五种及 SUM NUMERIC、NULL/Unicode、Parse/Describe 在执行前正确报告 NUMERIC、Portal 2/3/剩余行拉取与空闲保活、缓存多次执行、业务参数在 Parse/PREPARE 明确 0A000、autocommit/只读语句级边界、原生取消及 57014 timeout、SAVEPOINT 子事务错误后清理、真实 Worker SIGKILL/替换、断线主动回收、backend SIGKILL 的消费租约回收及 master 不可达后 PG 会话继续可用。PG 后台助手线程屏蔽 PG 信号，取消/timeout 由 backend 主线程处理；子事务回调只清理所属远端状态。最后一版故障测试修正为小批次挂起，避免把已收齐的完整不可变结果误认为仍需访问已停止的 master。
 
 Catalog 固定版本竞态、Schema 变化和响应丢失仍待生产链路补验；最终完整回归尚未运行。使用和能力边界见[常驻 frontend](../resident-frontend.md)。
+
+## 已验证：真实 Catalog 固定版本与错误竞态
+
+`pg_resident_catalog` 聚焦通过（14.29 秒），使用真实 Catalog 和 Iceberg 5 个 revision、非连续字段 ID 2/3/4。固定读取响应取得 v1 后，在转交 frontend 前提交 v2；同次 Submit 仍执行 v1，缓存计划下次执行刷新 v2。Schema rename 在 Submit 前拒绝；管理员更新 Foreign Table 并重新编译后正常读取。
+
+测试代理仅位于测试进程，丢弃已接受的 Submit 或 Fetch 响应，检查完全相同请求/游标序号的重试；连续丢失两个 Submit 响应后明确返回未知连接结果并取消释放；实际 CancelRequest 覆盖提交未知和已完成取批竞态。PG 构造 Datum 时遇到 NUL 返回 22021 并清理；超出协商批次的单行拒绝，放宽限制后完整读取。
+
+最后补齐 DateStyle 独立的 ISO 日期字面量序列化，明确拒绝无限/非 1..9999 年字面量；生产 MIN/MAX/COUNT 与 DateStyle=SQL,DMY 聚焦通过。最新 `pg_resident` 21.76 秒。结果 descriptor 在增长前检查字段名/总量；frontend 请求下一批前释放上一解码批次，明确区分 wire 上限、容器开销和 DuckDB chunk。相关 `result_batch` / `pg_gateway` 聚焦通过，最终完整回归尚未执行。

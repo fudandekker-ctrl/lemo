@@ -29,6 +29,8 @@
 #include <tcop/utility.h>
 #include <tcop/tcopprot.h>
 #include <utils/builtins.h>
+#include <utils/date.h>
+#include <utils/datetime.h>
 #include <utils/guc.h>
 #include <utils/lsyscache.h>
 #include <utils/memutils.h>
@@ -126,7 +128,12 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         if(c->constisnull)out->kind=CSPARK_PG_NULL;
         else {Oid output;bool var;getTypeOutputInfo(c->consttype,&output,&var);out->value=OidOutputFunctionCall(output,c->constvalue);
             if(c->consttype==INT4OID || c->consttype==INT8OID)out->kind=CSPARK_PG_INTEGER;
-            else if(c->consttype==DATEOID)out->kind=CSPARK_PG_DATE;
+            else if(c->consttype==DATEOID){
+                DateADT date=DatumGetDateADT(c->constvalue);int year,month,day;
+                if(DATE_NOT_FINITE(date))unsupported("infinite DATE literal unsupported");
+                j2date(date+POSTGRES_EPOCH_JDATE,&year,&month,&day);if(year<1 || year>9999)unsupported("DATE literal outside the admitted ISO range");
+                out->kind=CSPARK_PG_DATE;out->value=psprintf("%04d-%02d-%02d",year,month,day);
+            }
             else if(c->consttype==NUMERICOID)out->kind=CSPARK_PG_DECIMAL;
             else unsupported("unsupported literal semantics");}
     }else if(IsA(node,OpExpr)){
@@ -174,7 +181,7 @@ static char *rpc_text(const char *request) {
     }PG_FINALLY();{cspark_pg_rpc_free(rpc);}PG_END_TRY();return result;
 }
 static void verify_mapping(Oid relid,const char *wire) {
-    void *volatile binding=NULL;CsparkPgError error;Relation relation=NULL;uint32_t i;
+    void *volatile binding=NULL;CsparkPgError error;volatile Relation relation=NULL;uint32_t i;
     binding=cspark_pg_binding(wire,&error);if(!binding)abi_error(&error);
     PG_TRY();{
         relation=table_open(relid,AccessShareLock);

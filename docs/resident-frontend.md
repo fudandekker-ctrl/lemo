@@ -1,6 +1,6 @@
 # 常驻 PostgreSQL frontend
 
-P05 实施中的生产入口。标准职责和约束见[设计 3.1](design/README.md#31-常驻-pg-frontend实现约束)；实现与验证记录见[P05](work-items/P05-resident-frontend.md)。本页不承诺完整 PostgreSQL 兼容。
+P05 生产入口。标准职责和约束见[设计 3.1](design/README.md#31-常驻-pg-frontend实现约束)；实现与验证记录见[P05](work-items/P05-resident-frontend.md)。本页不承诺完整 PostgreSQL 兼容。
 
 ## 一次部署、常驻运行
 
@@ -37,7 +37,7 @@ PG 解析、绑定、改写和原生初始规划后，frontend 将受支持的�
 |---|---|
 | Simple Query | 受支持的扫描/投影、WHERE、单键分组、SUM/COUNT/MIN/MAX/HAVING、两关系内等值 Join（含自 Join） |
 | Extended Query | 无业务参数的 Parse/Bind/Describe/Execute、限行挂起及继续、缓存计划；原生参数节点在分析阶段返回 0A000 |
-| 类型 | 来源 INTEGER/BIGINT/TEXT/BOOLEAN/DATE；NULL 保留，SUM 为 cspark DECIMAL(38,0)，以 PG NUMERIC 暴露；不采用 PG SUM(int4) 的 int8 上限 |
+| 类型 | 来源 INTEGER/BIGINT/TEXT/BOOLEAN/DATE；NULL 保留，SUM 为 cspark DECIMAL(38,0)，以 PG NUMERIC 暴露；不采用 PG SUM(int4) 的 int8 上限；Date 字面量转 ISO，不依赖 DateStyle；文本限 C collation |
 | 错误与取消 | 保持 PG 原生解析/权限/取消 SQLSTATE；远程状态保留有界诊断，无法结构化归因时 XX000；传输故障 08006，不按错误字符串猜测重试语义 |
 | 本地 PG 路由 | 系统目录、会话设置和必要的本地表达式；普通本地用户表 SELECT 明确拒绝，业务 FDW 逃逸到本地执行明确拒绝 |
 | 尚未支持 | 业务写入、参数化业务执行、ORDER BY/LIMIT/复杂子查询、COPY、WITH HOLD/SCROLL；无完整 JDBC/PG 兼容承诺 |
@@ -46,4 +46,6 @@ PG 解析、绑定、改写和原生初始规划后，frontend 将受支持的�
 
 缓存计划每次执行刷新 snapshot，但必须保持全部来源字段 ID、名称、类型和可空性。Schema 变化会拒绝，不会把旧计划套到新 Schema。管理员需同步 ALTER FOREIGN TABLE 映射、重新 PREPARE；不声称已经具备远端 Catalog 自动失效通知。普通 EXPLAIN 仅取元信息和规划，不提交计算。
 
-当前聚焦证据来自 macOS ARM64 回环网络；包括真实 psql/libpq、SCRAM/权限、Portal 挂起、取消/timeout/子事务清理、Worker 替换、断线、backend SIGKILL 和 master 不可达。Catalog 竞态与响应丢失仍在补充，最终完整回归尚未执行。未做缓存复用、AQE、性能基线、物理多主机或新的 Linux 常驻服务验证。
+当前聚焦证据来自 macOS ARM64 回环网络；包括真实 psql/libpq、SCRAM/权限、Portal 挂起、取消/timeout/子事务清理、Worker 替换、断线、backend SIGKILL 和 master 不可达。真实 Catalog 版本竞态、缓存 Schema 拒绝、提交/取批响应丢失、提交未知及完成竞态也已聚焦验证；最终完整回归结果见 P05 交付记录。未做缓存复用、AQE、性能基线、物理多主机或新的 Linux 常驻服务验证。
+
+frontend 每个 backend 最多 32 个活动业务 Portal。每个 Portal 同时只消费一个批次，已消费的解码批次在请求下一批前释放；单个 wire 批次最多 1 MiB，解码容器开销另计。master 游标保留最近编码批次、一个待发行和一个 DuckDB chunk，构造下一批时短暂共存新旧编码；结果实例配置共享 64 MB 内存预算。DuckDB 预算不是进程 RSS 硬上限，chunk 的原生分配不等于 wire 上限；未做堆峰值/容量或性能基线测量。

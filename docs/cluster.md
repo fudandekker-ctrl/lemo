@@ -1,15 +1,15 @@
 # 常驻 Coordinator 集群与基础调度
 
-本文件记录已实现 CLI 与协议；当前在 Coordinator 调用编译器，与目标中由 frontend 编译的边界尚有差距。职责和后续目标以[标准架构](design/README.md)为准。基线 `df3124d`，验证记录见 [K01](work-items/K01-result.md)。
+默认 Coordinator 已接受自有计划和固定来源，生产接入见[常驻 PG frontend](resident-frontend.md)及[计划/结果协议](frontend-master-protocol.md)。本页以下 SQL CLI 示例属于显式 `--sql-compat on` 兼容接口，历史基线 `df3124d` 及 K01 只证明对应交付；共享成员、调度及诊断仍适用当前计划入口。
 
 ## 启动与查询
 
-依赖准备和构建见仓库 README。一个 Coordinator 启动时注册一个 Parquet 表，同名 `--table` 可重复指定多个文件。文件在 Coordinator 主机上，运行时沿用现有源文件固定和传输链路。该入口不接入 Catalog 挂载，也不扩展 SQL 能力。
+依赖准备和构建见仓库 README。默认可注册多个 Parquet/Catalog 来源；本节兼容示例注册本地 Parquet，同名 `--table` 可重复指定多个文件。文件在 Coordinator 主机上，运行时沿用现有源文件固定和传输链路。此兼容 SQL 回调只接受本地来源；使用常驻 DSN 编译或显式私有 debug fixture。Catalog 计划入口见上述新协议。
 
 三个终端分别运行，根目录彼此独立：
 
 ```sh
-./build/cspark coordinator-serve 127.0.0.1:19090 runs/coordinator --sql-compat on --table orders=/absolute/a.parquet --table orders=/absolute/b.parquet
+CSPARK_PRIVATE_PG_DEBUG=1 ./build/cspark coordinator-serve 127.0.0.1:19090 runs/coordinator --sql-compat on --table orders=/absolute/a.parquet --table orders=/absolute/b.parquet
 ./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker-a
 ./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19092 runs/worker-b
 ```
@@ -47,7 +47,7 @@ master 按查询接纳顺序裁决已就绪任务，查询内按就绪登记顺�
 
 查询目录 `stages.log` 记录依赖等待、就绪、提交、完成、失效、失败及取消；`stage-rounds/` 标记消费过的轮次。恢复时仍须重验原有 Attempt 检查点与输出；Stage 日志不能作为结果证据。`events.log` 保留原有列并追加 `round=N` 关联执行轮次；恢复的旧 Attempt 没有新轮次证据时为 0。成功与失败 Attempt 不合计为有效数据统计。
 
-结果完成后仍由客户端持有消费权，不自动删除。`release` 只接受终态且已清理完成的查询：撤销结果下载入口、释放内存索引并删除该查询目录中的生成文件，不删除注册表来源文件或其他查询数据。该操作会放弃此查询的手动恢复资料，需在结果消费完成后调用。相同 ID 的重复 release 幂等；同一服务启动内保留小型 released 标记，原 ID 不可重新提交。服务重启仍按独立 session 命名空间处理。
+旧 SQL 兼容接口结果完成后仍由客户端持有消费权，不自动删除；新类型化计划接口另有消费租约和结果游标引用。`release` 只接受终态且已清理完成的查询：撤销结果下载入口、释放内存索引并删除该查询目录中的生成文件，不删除注册表来源文件或其他查询数据。该操作会放弃此查询的手动恢复资料，需在结果消费完成后调用。相同 ID 的重复 release 幂等；同一服务启动内保留小型 released 标记，原 ID 不可重新提交。服务重启仍按独立 session 命名空间处理。
 
 ## 成员与资源
 

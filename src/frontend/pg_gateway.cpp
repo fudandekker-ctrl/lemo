@@ -69,14 +69,14 @@ struct Session {
         :client(Endpoint::parse(endpoint),500),plan(decode_bound_plan(wire)),principal(std::move(role)),partitions(count),limits(bounds){
         limits.validate();require(partitions && partitions<=10000 && !principal.empty() && principal.size()<=256,"invalid session options");
         if(plan.relational)schema=plan.relational->output_schema;else for(const auto &o:plan.nodes.back().outputs)schema.push_back(o.field);
-        require(active_sessions.load()<32,"too many active business Portals");
+        if(active_sessions.load()>=32)throw GatewayError("54000","too many active business Portals");
         HelperSignalMask mask;thread=std::thread([this]{run();});++active_sessions;
     }
     ~Session(){stopping=true;wake.notify_all();if(thread.joinable())thread.join();--active_sessions;}
     std::string call(const std::string &body){
         if(stopping)throw GatewayError("57014","query cancelled");
         std::exception_ptr last;
-        for(int i=0;i<2;++i){try{return client.service(cluster_request(body));}catch(const NetworkError &){last=std::current_exception();}}
+        for(int i=0;i<2;++i){if(stopping)throw GatewayError("57014","query cancelled");try{return client.service(cluster_request(body));}catch(const NetworkError &){last=std::current_exception();}}
         std::rethrow_exception(last);
     }
     void refresh(){
@@ -144,6 +144,6 @@ int cspark_pg_session_cell(const void *p,uint32_t row,uint32_t col,const char **
     if(row>=batch.rows.size() || col>=batch.columns)return -1;const auto &cell=batch.rows[row][col];if(!cell){*value=nullptr;*bytes=0;return 0;}
     *value=cell->data();*bytes=cell->size();return 1;
 }
-void cspark_pg_session_next(void *p){if(!p)return;auto &s=*static_cast<cspark::Session *>(p);{std::lock_guard<std::mutex> lock(s.mutex);s.ready=false;s.want=true;}s.wake.notify_all();}
+void cspark_pg_session_next(void *p){if(!p)return;auto &s=*static_cast<cspark::Session *>(p);{std::lock_guard<std::mutex> lock(s.mutex);s.ready=false;s.batch=cspark::ResultBatch{};s.want=true;}s.wake.notify_all();}
 void cspark_pg_session_free(void *p){delete static_cast<cspark::Session *>(p);}
 }
