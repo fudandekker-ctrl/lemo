@@ -14,7 +14,7 @@
 
 v3 文本以 `CSPARK_BOUND_PLAN 3` 开始，随后为 semantics、relations、每个 relation 的 ID/注册名/别名/snapshot/schema、join 表达式、可选 filter/group、projections、输出 schema 和 end。表达式递归编码 kind/type/nullability/relation_id/column_id/qualifier/name/integer/children；类型编号与 v1 相同，表达式及聚合枚举只追加。字符串使用 `std::quoted`；4 MiB、10000 项计数、累计 100000 项和 64 层表达式限制。所有公共表达式先核对来源绑定，再复用局部表达式语义校验；错误参数个数、NULL 声明、类型、未知算子或尾随内容在派发前拒绝。
 
-此增量已验证 C++ 公共编解码→Master 解析→真实 Worker 原生 Hash/Broadcast Join 后多聚合。PG 双表导出与 CLI 的多快照注册尚未接通，因此当前 `--sql` 仍是既有单表范围；不能把本契约增量视为 SQL Join 已交付。v1/v2 编解码与单表语义保持兼容。
+PG 双表导出已接入公共 v3：`cspark_export_multi` 遍历真实 HashJoin/SeqScan/Agg，按各节点的 OUTER_VAR/INNER_VAR 槽位解析来源字段；`relational.py` 映射稳定字段 ID 和两侧固定快照。CLI 按各关系的快照分别 pin 内部 Catalog 或外部 metadata；重复来源须固定到一致的 Schema/快照。真实 PG→两个进程 Worker 的 Hash/Broadcast Join 后投影及多聚合已验证，包含双表头前进后仍读旧固定快照。v1/v2 编解码与单表语义保持兼容；Join HAVING、外连接及多个等值键仍明确拒绝。
 
 ## 职责与支持范围
 
@@ -105,7 +105,7 @@ python3 tools/pg_frontend/compile.py \
 
 这里 Parquet 必须与上述五字段映射一致。对于两字段 id/amount 表，可以使用前一节公共计划或 C++ API，也可通过 C01 动态绑定编译；默认演示适配器不会静默补列。
 
-Catalog 模式：编译时额外传 `--snapshot trusted-binding.json`，其中恰好包含 `table_id`、`catalog_revision`、`metadata_uri`、`snapshot_id`；这是来自受信任 Catalog 固定结果的外部绑定，不是 PG 实例 OID。执行时改用 `--catalog HOST:PORT --catalog-table orders --extensions DIR`。C++ 独立核验绑定身份、Schema 与真实 Iceberg 元信息。`--bound-plan` 与 `--sql`、`--join-strategy` 互斥；拒绝时不静默退回旧绑定器。
+Catalog 模式：编译时额外传 `--snapshot trusted-binding.json`，其中恰好包含 `table_id`、`catalog_revision`、`metadata_uri`、`snapshot_id`；这是来自受信任 Catalog 固定结果的外部绑定，不是 PG 实例 OID。执行时改用 `--catalog HOST:PORT --catalog-table orders --extensions DIR`。C++ 独立核验绑定身份、Schema 与真实 Iceberg 元信息。`--bound-plan` 与 `--sql` 互斥；双来源 v3 可指定 `--join-strategy`；拒绝时不静默退回旧绑定器。
 
 ## 验证与限制
 

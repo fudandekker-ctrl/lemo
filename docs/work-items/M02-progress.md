@@ -98,6 +98,16 @@ Join 后按等值键聚合时保留 Hash 分布；不同键及全局聚合分别
 
 聚焦 `bound_plan`、`typed_execution`、`local_plan`、`dataset`、`frontend` 5/5 通过（约 31 秒），模块归属及 include 边界 128 文件检查通过。未运行最终完整回归。PG 双表导出、CLI 多快照注册仍未接通，当前只证明公共 C++ 绑定与执行入口。
 
+## PG 双来源 SQL 主路径
+
+`pg_frontend.c` 新增真实多来源 Plan/Expr 导出，解析 HashJoin、Hash、SeqScan、Agg/Sort 以及各自 OUTER_VAR/INNER_VAR；两侧关系身份（含自连接）与物理属性槽位映射回公共 v3。私有 PG 暂禁用 NestLoop/MergeJoin 取得当前支持的真实计划，未增加 parser 回退。`relational.py` 保留稳定来源字段/NULL 声明、采用的有界 SUM 类型及 COUNT/MIN/MAX 语义，并校验聚合结果类型与 NULL/空输入元数据。
+
+C++ 绑定入口传一个或两个固定来源的 manifest，返回后核对每侧 Schema/快照。单来源仍使用原有 v1/v2 导出和 HAVING；双来源支持单等值 INNER JOIN 的投影及单键/全局多聚合。CLI 的显式 v3 支持各关系独立内部 Catalog revision / 外部 metadata pin；自连接重复绑定须一致。外连接、多等值键、Join HAVING、函数/子查询等当前未支持形状显式拒绝。
+
+`pg_relational` 在真实 PG 和两个进程 Worker 验证 7 类查询的 Hash/Broadcast 两种策略、直接 SQL 两种策略及内部/外部双固定来源；DuckDB 双向 EXCEPT ALL 对照，包含重复键、NULL、空 Join、换键聚合和自连接。双来源表头都前进后，仍读取计划保存的旧快照。还覆盖篡改聚合结果类型/空输入语义的拒绝。
+
+聚焦 `pg_relational`、`frontend` 2/2 通过（约 47 秒），`pg_bound_plan`、`pg_aggregation`、`typed_execution`、`bound_plan` 4/4 通过（约 34 秒），模块检查通过。一次真实前端兼容失败是新分支在分派单表前过早拒绝 HAVING；已将此限制限定到双来源，再运行 frontend 通过。该失败不是 bootstrap/环境故障。`iceberg_scan` 另发现空来源畸形协议的断言仍限定旧“empty source”措辞，新契约正确以“empty port”拒绝；调整为共同语义前缀并完善错误诊断，重跑通过（约 63 秒），未修改底层拒绝规则。新路径没有最终完整回归。
+
 ## 尚未完成
 
-PG 多来源 Join 后聚合入口及默认旧便利构造器的普通执行路径迁移、真实 Worker 失联/重启与 Coordinator 中断续跑的新路径验证、完整语义验收和最终回归均未完成，不能据此宣称 master–worker 全链路达成。
+默认旧便利构造器的普通执行路径迁移、真实 Worker 失联/重启与 Coordinator 中断续跑的新路径验证、完整语义验收和最终回归均未完成，不能据此宣称 master–worker 全链路达成。

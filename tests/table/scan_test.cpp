@@ -22,8 +22,11 @@ using namespace cspark;
 namespace fs = std::filesystem;
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
 void rejects(const std::function<void()> &action, const std::string &detail) {
-    bool rejected = false; try { action(); } catch (const std::exception &error) { rejected = std::string(error.what()).find(detail) != std::string::npos; }
-    check(rejected, "invalid scan accepted");
+    try { action(); } catch (const std::exception &error) {
+        if (std::string(error.what()).find(detail) != std::string::npos) return;
+        throw std::runtime_error("expected rejection containing " + detail + "; got: " + error.what());
+    }
+    throw std::runtime_error("invalid scan accepted; expected: " + detail);
 }
 int64_t rows(const fs::path &path, const fs::path &spill) {
     DuckDBExecutor executor(spill.string()); int64_t count = -1;
@@ -111,8 +114,9 @@ int main(int argc, char **argv) {
         check(current.table.files.size() + current.table.object_uris.size() == 2 && current.table_snapshot_id != old.table_snapshot_id, "latest snapshot not advanced");
         check(old.table.statistics && current.table.statistics && old.table.statistics->rows == 4 && current.table.statistics->rows == 5 &&
             current.table.statistics->data_bytes > old.table.statistics->data_bytes, "snapshot statistics incorrect");
-        rejects([&] { compile_sql("SELECT l.user_id FROM orders l JOIN orders r ON l.user_id=r.user_id",
-            {{"orders", current.table}}); }, "PG frontend:");
+        const auto joined = compile_sql("SELECT l.user_id FROM orders l JOIN orders r ON l.user_id=r.user_id",
+            {{"orders", current.table}});
+        check(joined.snapshots.size() == 2 && joined.snapshots[0].snapshot_id == joined.snapshots[1].snapshot_id, "self Join lost fixed snapshots");
         check(planner.pin("orders", 2).table.files == old.table.files, "historical pin changed");
         if (remote) {
             for (const auto &entry : std::vector<std::pair<std::string, std::string>>{{"second", second}, {"empty", empty}}) {
@@ -289,7 +293,7 @@ int main(int argc, char **argv) {
         auto empty_request = decode_remote_task(empty_text.str());
         check(empty_request.spec.inputs[0].empty && empty_request.files[0].key.empty(), "empty source protocol lost marker");
         empty_request.spec.inputs[0].path = "/unexpected.parquet";
-        rejects([&] { encode_remote_task(empty_request); }, "invalid empty source");
+        rejects([&] { encode_remote_task(empty_request); }, "invalid empty");
         size_t query_index = 0;
         for (const auto &sql : {"SELECT user_id, SUM(amount) AS total FROM orders GROUP BY user_id"}) {
             NetworkCoordinator query(root / ("shuffle-" + std::to_string(query_index++)), {worker.endpoint()});

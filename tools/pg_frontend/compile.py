@@ -54,7 +54,8 @@ class Planner:
             mapping = json.loads((ROOT/'tools/pg_frontend/fixtures/catalog.json').read_text())
             for field in mapping['fields']:
                 field['nullable'] = True
-        self.mapping = validate_mapping(mapping)
+        self.mappings = [validate_mapping(m) for m in (mapping if isinstance(mapping, list) else [mapping])]
+        self.mapping = self.mappings[0]
         self.install = Path(deps).resolve()/'install'
         config = self.install/'bin/pg_config'
         if not config.is_file():
@@ -105,11 +106,16 @@ class Planner:
                           "-k "+str(self.socket)+" -p 55439 -c listen_addresses=''", '-w', 'start'], 'start.log')
             self.sql("CREATE FUNCTION cspark_export(text,text,text) RETURNS text AS "+literal(str(extension/'pg_frontend'))+
                      ", 'cspark_export' LANGUAGE C STRICT")
-            m = self.mapping
-            columns = ','.join(identifier(f['name'])+' '+PG_TYPES[f['type']] for f in m['fields'])
-            self.sql('CREATE SCHEMA '+identifier(m['pg_schema'])+'; CREATE TABLE '+
-                     identifier(m['pg_schema'])+'.'+identifier(m['pg_relation'])+' ('+columns+')')
-            self.sql('ALTER DATABASE postgres SET search_path TO '+identifier(m['pg_schema'])+', pg_catalog')
+            self.sql("CREATE FUNCTION cspark_export_multi(text,text,text[]) RETURNS text AS "+literal(str(extension/'pg_frontend'))+
+                     ", 'cspark_export_multi' LANGUAGE C STRICT")
+            schemas = set()
+            for m in self.mappings:
+                if m['pg_schema'] not in schemas:
+                    self.sql('CREATE SCHEMA '+identifier(m['pg_schema']))
+                    schemas.add(m['pg_schema'])
+                columns = ','.join(identifier(f['name'])+' '+PG_TYPES[f['type']] for f in m['fields'])
+                self.sql('CREATE TABLE '+identifier(m['pg_schema'])+'.'+identifier(m['pg_relation'])+' ('+columns+')')
+            self.sql('ALTER DATABASE postgres SET search_path TO '+identifier(self.mapping['pg_schema'])+', pg_catalog')
             return self
         except BaseException:
             self.close()
@@ -124,6 +130,17 @@ class Planner:
     def export(self, sql, source, snapshot=None):
         pg_plan = json.loads(self.sql('SELECT public.cspark_export('+literal(sql)+','+literal(self.mapping['pg_schema'])+','+literal(self.mapping['pg_relation'])+')'))
         return pg_plan, adapt(pg_plan, source, snapshot, self.mapping)
+
+    def export_multi(self, sql, bindings):
+        names = ','.join(literal(m['pg_relation']) for m in self.mappings)
+        pg = json.loads(self.sql('SET enable_nestloop=off; SET enable_mergejoin=off; SELECT public.cspark_export_multi('+
+                                literal(sql)+','+literal(self.mapping['pg_schema'])+',ARRAY['+names+']::text[])').splitlines()[-1])
+        if pg['version'] == 3:
+            from relational import adapt_relational
+            return pg, adapt_relational(pg, bindings)
+        source = pg['catalog']['table']
+        binding = bindings[source]
+        return pg, adapt(pg,source,binding['snapshot'],binding['mapping'])
 
     def close(self):
         pidfile = self.data/'postmaster.pid'

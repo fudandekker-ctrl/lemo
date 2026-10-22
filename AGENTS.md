@@ -17,7 +17,7 @@ ctest --test-dir build --output-on-failure
 ./build/cspark self-test runs/demo
 ```
 
-Bootstrap installs checksum-pinned DuckDB v1.4.3 for macOS or Linux amd64/arm64; Ubuntu 24.04 ARM64 VM build and tests are verified; Linux amd64 and physical multi-host runtime remain unverified. The unified frontend requires checksum-pinned PostgreSQL 17.4 and Python at runtime. The parser-only frontend is removed; single-table queries are supported, while Join, DECIMAL sources/arithmetic and INSERT SELECT explicitly reject. Install SQLite development headers/library for the Catalog target. CMake builds the library, executable, and tests. CTest runs executor, multiprocess aggregation, and network join checks; the demonstration retains generated Parquet files. See `README.md` for custom inputs and platform limitations.
+Bootstrap installs checksum-pinned DuckDB v1.4.3 for macOS or Linux amd64/arm64; Ubuntu 24.04 ARM64 VM build and tests are verified; Linux amd64 and physical multi-host runtime remain unverified. The unified frontend requires checksum-pinned PostgreSQL 17.4 and Python at runtime. The parser-only frontend is removed; single-table queries and two-source single-key inner equi Joins (including self Join and Join aggregates) are supported; Join HAVING, outer/multiple-key Joins, DECIMAL sources/arithmetic and INSERT SELECT explicitly reject. Install SQLite development headers/library for the Catalog target. CMake builds the library, executable, and tests. CTest runs executor, multiprocess aggregation, and network join checks; the demonstration retains generated Parquet files. See `README.md` for custom inputs and platform limitations.
 
 ## Coding Style & Naming Conventions
 

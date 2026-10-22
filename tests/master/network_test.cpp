@@ -884,8 +884,11 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     run_cli(executable, root / "typed-aggregate-cli", typed_file, typed_file, nodes, "sql",
             "SELECT label, SUM(id) AS total FROM orders GROUP BY label");
     compare_sql("SELECT label, SUM(id) AS total FROM products GROUP BY label", root / "typed-aggregate-cli/result.parquet");
-    rejects([&] { cspark::compile_sql("SELECT p.id FROM products p JOIN products d ON p.id=d.id",typed_catalog); },
-            "Join must not fall back to legacy binder");
+    {
+        cspark::NetworkCoordinator query(root / "typed-self-join", nodes);
+        const std::string sql = "SELECT p.id FROM products p JOIN products d ON p.id=d.id";
+        compare_sql(sql, query.execute(cspark::compile_sql(sql,typed_catalog)));
+    }
     auto false_contract = typed_catalog;
     false_contract["products"].schema[1].nullable = false;
     cspark::NetworkCoordinator null_contract(root / "null-contract", nodes);

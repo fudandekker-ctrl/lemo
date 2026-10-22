@@ -12,10 +12,15 @@
 #include "parser/parser.h"
 #include "tcop/tcopprot.h"
 #include "utils/builtins.h"
+#include "utils/array.h"
 #include "utils/json.h"
 #include "utils/lsyscache.h"
 PG_MODULE_MAGIC;
 PG_FUNCTION_INFO_V1(cspark_export);
+PG_FUNCTION_INFO_V1(cspark_export_multi);
+static bool multi_mode = false;
+static Plan *expression_plan = NULL;
+static int relation_ids[4];
 static void quoted(StringInfo b, const char *s) { escape_json(b, s); }
 static void type_json(StringInfo b, Oid t, int32 mod) {
     const char *name;
@@ -66,7 +71,22 @@ static void args(StringInfo b, List *l) {
 }
 static void expr(StringInfo b, Node *n) {
     Oid t;
-    if (IsA(n, Var) && ((Var *)n)->varno == OUTER_VAR) {
+    if (multi_mode && IsA(n, Var) && (((Var *)n)->varno == OUTER_VAR || ((Var *)n)->varno == INNER_VAR)) {
+        Var *v = (Var *)n;
+        Plan *saved = expression_plan;
+        Plan *child = expression_plan ? (v->varno == OUTER_VAR ? outerPlan(expression_plan) : innerPlan(expression_plan)) : NULL;
+        TargetEntry *entry;
+        if (!child || v->varlevelsup || v->varattno <= 0 || v->varattno > list_length(child->targetlist))
+            ereport(ERROR, (errmsg("PG bridge invalid relational child slot")));
+        entry = list_nth(child->targetlist, v->varattno - 1);
+        if (exprType((Node *)entry->expr) != v->vartype)
+            ereport(ERROR, (errmsg("PG bridge relational child type mismatch")));
+        expression_plan = child;
+        expr(b, (Node *)entry->expr);
+        expression_plan = saved;
+        return;
+    }
+    if (!multi_mode && IsA(n, Var) && ((Var *)n)->varno == OUTER_VAR) {
         Var *v = (Var *)n;
         TargetEntry *entry;
         Plan *saved = input_plan;
@@ -85,9 +105,10 @@ static void expr(StringInfo b, Node *n) {
     type_json(b, t, exprTypmod(n));
     if (IsA(n, Var)) {
         Var *v = (Var *)n;
-        if (v->varattno <= 0 || v->varlevelsup || v->varno != 1)
+        if (v->varattno <= 0 || v->varlevelsup || (!multi_mode && v->varno != 1) || (multi_mode && (v->varno >= 4 || !relation_ids[v->varno])))
             ereport(ERROR, (errmsg("PG bridge unsupported column reference")));
         appendStringInfo(b, ",\"kind\":\"column\",\"field_id\":%d", v->varattno);
+        if (multi_mode) appendStringInfo(b, ",\"relation_id\":%d", relation_ids[v->varno]);
     } else if (IsA(n, Const)) {
         Const *c = (Const *)n;
         appendStringInfoString(b, ",\"kind\":\"literal\",\"value\":");
@@ -200,6 +221,7 @@ Datum cspark_export(PG_FUNCTION_ARGS) {
     RangeTblEntry *r;
     StringInfoData b, check;
     ListCell *c;
+    multi_mode = false;
     if (list_length(raw) != 1)
         ereport(ERROR, (errmsg("PG bridge requires one query")));
     /* Capability gate on the real PG parse tree, before analyze can erase ONLY
@@ -298,4 +320,146 @@ Datum cspark_export(PG_FUNCTION_ARGS) {
             ereport(ERROR, (errmsg("PG bridge residual range table unsupported")));
     }
     PG_RETURN_TEXT_P(cstring_to_text(b.data));
+}
+
+/* Multi-source export uses the actual planned tree. Slot references are resolved
+ * in their owning Plan, preserving source identities even for self joins. */
+static void check_from(Node *node) {
+    if (IsA(node, RangeVar)) {
+        RangeVar *range = (RangeVar *)node;
+        if (!range->inh || (range->alias && range->alias->colnames))
+            ereport(ERROR, (errmsg("PG bridge ONLY/table column aliases unsupported")));
+    } else if (IsA(node, JoinExpr)) {
+        JoinExpr *join = (JoinExpr *)node;
+        if (join->jointype != JOIN_INNER || join->isNatural || join->usingClause)
+            ereport(ERROR, (errmsg("PG bridge requires explicit inner equi Join")));
+        check_from(join->larg);
+        check_from(join->rarg);
+    } else ereport(ERROR, (errmsg("PG bridge unsupported FROM node")));
+}
+static void collect_filters(StringInfo b, Plan *node, bool *first, HashJoin **join, int *scans) {
+    ListCell *cell;
+    if (!node) return;
+    if (IsA(node, HashJoin)) {
+        HashJoin *j = (HashJoin *)node;
+        if (*join || j->join.jointype != JOIN_INNER || list_length(j->hashclauses) != 1)
+            ereport(ERROR, (errmsg("PG bridge requires one inner equi Join key")));
+        *join = j;
+        expression_plan = node;
+        foreach (cell, j->join.joinqual) {
+            if (!*first) appendStringInfoChar(b, ',');
+            *first = false; expr(b, lfirst(cell));
+        }
+    } else if (IsA(node, SeqScan)) {
+        if (node->lefttree || node->righttree) ereport(ERROR, (errmsg("PG bridge malformed scan")));
+        ++*scans;
+    } else if (!IsA(node, Hash)) ereport(ERROR, (errmsg("PG bridge unsupported relational plan node: %d", (int)nodeTag(node))));
+    expression_plan = node;
+    foreach (cell, node->qual) {
+        if (!*first) appendStringInfoChar(b, ',');
+        *first = false; expr(b, lfirst(cell));
+    }
+    collect_filters(b, outerPlan(node), first, join, scans);
+    collect_filters(b, innerPlan(node), first, join, scans);
+}
+Datum cspark_export_multi(PG_FUNCTION_ARGS) {
+    char *sql = text_to_cstring(PG_GETARG_TEXT_PP(0));
+    char *namespace = text_to_cstring(PG_GETARG_TEXT_PP(1));
+    ArrayType *allowed = PG_GETARG_ARRAYTYPE_P(2);
+    Datum *names;
+    bool *nulls;
+    int name_count, index = 0, sources = 0, scans = 0;
+    List *raw = pg_parse_query(sql), *queries;
+    ListCell *cell;
+    Query *q;
+    PlannedStmt *planned;
+    Plan *root, *input;
+    Agg *aggregation = NULL;
+    HashJoin *join = NULL;
+    StringInfoData out, check, filters;
+    bool first = true;
+    multi_mode = true; expression_plan = NULL; input_plan = NULL;
+    memset(relation_ids, 0, sizeof(relation_ids));
+    deconstruct_array(allowed, TEXTOID, -1, false, TYPALIGN_INT, &names, &nulls, &name_count);
+    if (list_length(raw) != 1 || !IsA(((RawStmt *)linitial(raw))->stmt, SelectStmt))
+        ereport(ERROR, (errmsg("PG bridge requires one SELECT")));
+    foreach (cell, ((SelectStmt *)((RawStmt *)linitial(raw))->stmt)->fromClause) check_from(lfirst(cell));
+    queries = pg_analyze_and_rewrite_fixedparams(linitial(raw), sql, NULL, 0, NULL);
+    if (list_length(queries) != 1) ereport(ERROR, (errmsg("PG bridge rewrite unsupported")));
+    q = linitial(queries);
+    if (q->commandType != CMD_SELECT || q->hasSubLinks || q->cteList || q->setOperations ||
+        list_length(q->groupClause) > 1 || q->groupingSets || q->sortClause || q->limitCount || q->limitOffset ||
+        q->distinctClause || q->windowClause || q->rowMarks || q->resultRelation || list_length(q->rtable) > 3)
+        ereport(ERROR, (errmsg("PG bridge unsupported relational query shape")));
+    foreach (cell, q->rtable) {
+        RangeTblEntry *r = lfirst(cell);
+        ++index;
+        if (r->rtekind == RTE_JOIN) {
+            if (r->jointype != JOIN_INNER) ereport(ERROR, (errmsg("PG bridge outer Join unsupported")));
+        } else if (r->rtekind == RTE_RELATION) {
+            bool found = false;
+            int i;
+            for (i = 0; i < name_count; ++i) if (!nulls[i] && !strcmp(get_rel_name(r->relid), TextDatumGetCString(names[i]))) found = true;
+            if (!found || strcmp(get_namespace_name(get_rel_namespace(r->relid)), namespace))
+                ereport(ERROR, (errmsg("PG bridge unknown relational catalog mapping")));
+            relation_ids[index] = ++sources;
+        } else ereport(ERROR, (errmsg("PG bridge unsupported relational source")));
+    }
+    /* Reuse the established exporter for a single registered relation. */
+    if (sources == 1 && list_length(q->rtable) == 1) {
+        RangeTblEntry *r = linitial(q->rtable);
+        multi_mode = false;
+        return DirectFunctionCall3(cspark_export, PG_GETARG_DATUM(0), PG_GETARG_DATUM(1), CStringGetTextDatum(get_rel_name(r->relid)));
+    }
+    if (sources != 2 || q->havingQual || (q->groupClause && !q->hasAggs)) ereport(ERROR, (errmsg("PG bridge requires two Join sources")));
+    initStringInfo(&check);
+    foreach (cell, q->targetList) {
+        TargetEntry *entry = lfirst(cell);
+        expr(&check, (Node *)entry->expr);
+        if (!entry->resjunk && !IsA(entry->expr, Var) && !IsA(entry->expr, Aggref))
+            ereport(ERROR, (errmsg("PG bridge unsupported relational output")));
+    }
+    if (q->jointree->quals) expr(&check, q->jointree->quals);
+    foreach (cell, q->jointree->fromlist) if (IsA(lfirst(cell), JoinExpr)) {
+        JoinExpr *j = lfirst(cell);
+        if (j->quals) expr(&check, j->quals);
+    }
+    planned = pg_plan_query(q, sql, 0, NULL);
+    if (planned->subplans) ereport(ERROR, (errmsg("PG bridge subplans unsupported")));
+    root = planned->planTree; input = root;
+    if (IsA(root, Agg)) {
+        aggregation = (Agg *)root;
+        if (aggregation->numCols > 1 || aggregation->aggsplit != AGGSPLIT_SIMPLE || root->qual)
+            ereport(ERROR, (errmsg("PG bridge unsupported Join aggregation")));
+        input = outerPlan(root);
+        if (IsA(input, Sort)) input = outerPlan(input);
+    }
+    initStringInfo(&filters);
+    collect_filters(&filters, input, &first, &join, &scans);
+    if (!join || scans != 2) ereport(ERROR, (errmsg("PG bridge missing planned Join/scans")));
+    initStringInfo(&out);
+    appendStringInfoString(&out, "{\"format\":\"cspark-pg\",\"version\":3,\"sources\":[");
+    index = 0; first = true;
+    foreach (cell, planned->rtable) {
+        RangeTblEntry *r = lfirst(cell);
+        ++index;
+        if (r->rtekind != RTE_RELATION) continue;
+        if (index >= 4 || !relation_ids[index]) ereport(ERROR, (errmsg("PG bridge changed relation identity")));
+        if (!first) appendStringInfoChar(&out, ','); first = false;
+        appendStringInfo(&out, "{\"relation_id\":%d,\"schema\":", relation_ids[index]); quoted(&out, namespace);
+        appendStringInfoString(&out, ",\"table\":"); quoted(&out, get_rel_name(r->relid));
+        appendStringInfoString(&out, ",\"alias\":"); quoted(&out, r->eref->aliasname); appendStringInfoChar(&out, '}');
+    }
+    appendStringInfoString(&out, "],\"relation\":{\"kind\":"); quoted(&out, aggregation ? "aggregate" : "project");
+    appendStringInfoString(&out, ",\"outputs\":"); expression_plan = root; targets(&out, root->targetlist);
+    appendStringInfoString(&out, ",\"group\":");
+    if (aggregation && aggregation->numCols) {
+        Plan *child = outerPlan(root);
+        TargetEntry *entry = list_nth(child->targetlist, aggregation->grpColIdx[0] - 1);
+        expression_plan = child; expr(&out, (Node *)entry->expr);
+    } else appendStringInfoString(&out, "null");
+    appendStringInfoString(&out, ",\"input\":{\"kind\":\"inner_join\",\"condition\":");
+    expression_plan = (Plan *)join; expr(&out, linitial(join->hashclauses));
+    appendStringInfo(&out, ",\"filter\":[%s]}}}", filters.data);
+    PG_RETURN_TEXT_P(cstring_to_text(out.data));
 }

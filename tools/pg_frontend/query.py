@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Compile a C++ pinned single-source binding through the sole PG planner."""
+"""Compile pinned source bindings through the sole PG planner."""
 import argparse
 import shlex
 from pathlib import Path
 from compile import Planner
 
 
-def compile_query(seed, sql, deps, run):
-    lines = seed.read_text().splitlines()
+def binding(text):
+    lines = text.splitlines()
     if lines[:2] != ['CSPARK_BOUND_PLAN 1', 'semantics 1']:
         raise ValueError('unsupported source binding')
     source = shlex.split(lines[2])[1]
@@ -26,9 +26,29 @@ def compile_query(seed, sql, deps, run):
             raise ValueError('PG frontend: DECIMAL source columns are not supported in this slice')
         fields.append(dict(field_id=int(field_id),name=name,type=kinds[kind],nullable=nullable=='1'))
     mapping = dict(pg_schema='cspark',pg_relation=source,fields=fields)
-    with Planner(deps,run,mapping) as planner:
-        pg, wire = planner.export(sql.read_text(),source,snapshot)
-    # Local sources retain declared constraints too; they are checked by Workers.
+    return source, dict(mapping=mapping, snapshot=snapshot)
+
+
+def compile_query(seed, sql, deps, run):
+    text = seed.read_text()
+    if text.startswith('CSPARK_SOURCE_BINDINGS '):
+        tokens = shlex.split(text)
+        if tokens[:3] != ['CSPARK_SOURCE_BINDINGS','1','sources']:
+            raise ValueError('unsupported source binding manifest')
+        count = int(tokens[3])
+        if not 1 <= count <= 2 or len(tokens) != 4+2*count:
+            raise ValueError('invalid source binding count')
+        bindings = {}
+        for i in range(count):
+            if tokens[4+2*i] != 'source': raise ValueError('invalid source binding')
+            source, entry = binding(tokens[5+2*i])
+            if source in bindings: raise ValueError('duplicate source binding')
+            bindings[source] = entry
+    else:
+        source, entry = binding(text)
+        bindings = {source:entry}
+    with Planner(deps,run,[b['mapping'] for b in bindings.values()]) as planner:
+        _, wire = planner.export_multi(sql.read_text(),bindings)
     return wire
 
 

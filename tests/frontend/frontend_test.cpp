@@ -87,7 +87,9 @@ int main() {
         check(plan.stages[0].local_plan && plan.stages[0].local_plan->inputs[0].schema == raw_schema(), "physical plan lost schema");
         auto malformed = plan; malformed.stages[0].local_plan->nodes.back().schema[0].id = 0;
         rejects([&] { validate_plan(malformed); });
-        rejects([&] { compile_sql("SELECT l.user_id FROM t l JOIN t r ON l.user_id=r.user_id", catalog); });
+        const auto self_join = bind_sql("SELECT l.user_id FROM t l JOIN t r ON l.user_id=r.user_id", catalog);
+        check(self_join.format_version == 3 && self_join.relational->relations.size() == 2, "PG self Join identities lost");
+        check(!lower_bound_plan(self_join,catalog).stages.empty(), "PG self Join did not lower");
         rejects([&] { compile_sql("INSERT INTO t SELECT * FROM t",catalog); });
         rejects([&] { compile_sql("SELECT * FROM t",catalog,4,JoinStrategy::BroadcastRight); });
         TableCatalog typed{{"items", TableDefinition({root / "items.parquet"},

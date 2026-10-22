@@ -255,6 +255,7 @@ void run_sql_cli(int argc, char **argv) {
         return number;
     };
     uint32_t count = 2;
+    cspark::JoinStrategy strategy = cspark::JoinStrategy::Shuffle;
     bool count_set = false, host_set = false, sql_set = false, strategy_set = false;
     for (int i = start; i < argc; i += 2) {
         if (i + 1 >= argc) throw std::invalid_argument("missing option value");
@@ -270,6 +271,7 @@ void run_sql_cli(int argc, char **argv) {
         else if (key == "--extensions") extension_directory = value;
         else if (key == "--join-strategy" && !strategy_set && (value == "shuffle" || value == "broadcast-right" || value == "auto")) {
             strategy_set = true;
+            strategy = value == "shuffle" ? cspark::JoinStrategy::Shuffle : value == "broadcast-right" ? cspark::JoinStrategy::BroadcastRight : cspark::JoinStrategy::Auto;
         }
         else if (key == "--storage" && (value == "local" || value == "s3" || value == "hdfs")) storage = value;
         else if (key == "--table") {
@@ -294,9 +296,32 @@ void run_sql_cli(int argc, char **argv) {
     }
     std::optional<cspark::BoundPlan> public_plan;
     if (!bound_plan_path.empty()) {
-        if (sql_set || strategy_set) throw std::invalid_argument("--bound-plan forbids --sql and --join-strategy");
+        if (sql_set) throw std::invalid_argument("--bound-plan forbids --sql");
         public_plan = cspark::read_bound_plan(bound_plan_path);
     }
+    const auto fixed_source = [&](const std::string &name) {
+        cspark::TableDefinition result;
+        if (!public_plan) throw std::invalid_argument("fixed source requires a bound plan");
+        if (public_plan->relational) {
+            bool found = false;
+            for (const auto &relation : public_plan->relational->relations) if (relation.table == name) {
+                if (found) {
+                    const auto &a = result.snapshot, &b = relation.definition.snapshot;
+                    if (result.schema != relation.definition.schema || bool(a) != bool(b) ||
+                        (a && (a->table_id != b->table_id || a->catalog_revision != b->catalog_revision ||
+                               a->metadata_uri != b->metadata_uri || a->snapshot_id != b->snapshot_id)))
+                        throw std::invalid_argument("inconsistent repeated fixed source");
+                }
+                result = relation.definition; found = true;
+            }
+            if (!found) throw std::invalid_argument("unmatched fixed source");
+        } else {
+            if (name != public_plan->source_name) throw std::invalid_argument("unmatched fixed source");
+            result.schema = public_plan->source_schema; result.snapshot = public_plan->snapshot;
+        }
+        if (!result.snapshot) throw std::invalid_argument("fixed Catalog source requires snapshot");
+        return result;
+    };
     for (auto &entry : tables) entry.second = cspark::discover_parquet_table(entry.second.files);
     if (!catalog_tables.empty() && !catalog_endpoint) throw std::invalid_argument("--catalog-table requires --catalog");
     if (catalog_endpoint) {
@@ -312,34 +337,32 @@ void run_sql_cli(int argc, char **argv) {
             if (tables.count(name)) throw std::invalid_argument("duplicate table registration: " + name);
             std::optional<int64_t> revision;
             if (public_plan) {
-                if (name != public_plan->source_name || !public_plan->snapshot)
-                    throw std::invalid_argument("bound Catalog source requires matching fixed snapshot");
-                revision = public_plan->snapshot->catalog_revision;
+                revision = fixed_source(name).snapshot->catalog_revision;
             }
             tables.emplace(name, planner.pin(catalog_name, revision).table);
         }
     }
     for (const auto &name : external_tables) {
-        if (!public_plan || !public_plan->snapshot || name != public_plan->source_name || tables.count(name))
+        if (!public_plan || tables.count(name))
             throw std::invalid_argument("external Iceberg requires a matching pinned bound plan and unique source");
-        const auto &binding = *public_plan->snapshot;
+        const auto source = fixed_source(name);
+        const auto &binding = *source.snapshot;
         // External authority is read-only. This revision identifies the mount,
         // not an upstream Catalog transaction; UUID/metadata/snapshot pin the data.
         auto io = read_file_io(storage, extension_directory);
         cspark::IcebergTableFormat format(extension_directory);
         cspark::CatalogSnapshot snapshot{binding.table_id, name, binding.catalog_revision,
-                                         binding.metadata_uri, public_plan->source_schema};
+                                         binding.metadata_uri, source.schema};
         tables.emplace(name, format.plan(snapshot, *io).table);
     }
     const auto plan = [&] {
         if (public_plan) {
             std::cout << cspark::encode_bound_plan(*public_plan);
-            return cspark::lower_bound_plan(*public_plan, tables, count);
+            return cspark::lower_bound_plan(*public_plan, tables, count, strategy);
         }
         const auto logical = cspark::bind_sql(sql, tables);
         std::cout << cspark::encode_bound_plan(logical);
-        if (strategy_set) throw std::invalid_argument("join strategy is unsupported by the single-table PG frontend");
-        return cspark::lower_bound_plan(logical, tables, count);
+        return cspark::lower_bound_plan(logical, tables, count, strategy);
     }();
     std::cout << cspark::describe_plan(plan);
     if (!explain) {
