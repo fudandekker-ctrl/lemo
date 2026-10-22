@@ -117,14 +117,14 @@ void validate_dataset_graph(const DatasetGraph &graph) {
     require(used_exchanges.size()==exchanges.size(),"unused Exchange");
     for(const auto &dataset:graph.datasets) if(!producers.count(dataset.id)) {
         require(dataset.source_partitions.size()==dataset.logical_partitions.size(),"source partition coverage");
-        std::set<uint32_t> ids; std::set<std::string> locations;
+        std::set<uint32_t> ids;
         for(const auto &partition:dataset.source_partitions) {
             require(ids.insert(partition.id).second && std::find(dataset.logical_partitions.begin(),dataset.logical_partitions.end(),partition.id)!=dataset.logical_partitions.end() && !partition.inputs.empty(),"invalid source partition");
             for(const auto &input:partition.inputs) {
                 require(!input.producer && unsigned(!input.file.empty())+unsigned(!input.uri.empty())+unsigned(input.empty)==1,"invalid source range");
                 if(input.empty) require(partition.inputs.size()==1,"mixed empty source");
-                else if(!input.uri.empty()) {validate_object_uri(input.uri);require(locations.insert("object:"+input.uri).second,"duplicate source object");}
-                else require(input.file.is_absolute() && input.file==input.file.lexically_normal() && !input.file.filename().empty() && input.file.string().find('\0')==std::string::npos && locations.insert("file:"+input.file.string()).second,"invalid/duplicate source file");
+                else if(!input.uri.empty()) validate_object_uri(input.uri);
+                else require(input.file.is_absolute() && input.file==input.file.lexically_normal() && !input.file.filename().empty() && input.file.string().find('\0')==std::string::npos,"invalid source file");
             }
         }
     }

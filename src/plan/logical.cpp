@@ -67,15 +67,20 @@ void validate_logical_plan(const LogicalPlan &plan) {
             if (projection.aggregate == AggregateFunction::Sum) {
                 require(bool(projection.expression), "SUM requires argument");
                 type = sum_type(projection.expression->type);
-            } else {
-                require(projection.aggregate == AggregateFunction::Count, "unknown aggregate");
+            } else if (projection.aggregate == AggregateFunction::Count) {
                 nullable = false;
+            } else {
+                require((projection.aggregate == AggregateFunction::Min || projection.aggregate == AggregateFunction::Max) && projection.expression,
+                    "unknown aggregate or missing argument");
+                type = projection.expression->type;
+                require(type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Date || type.kind == TypeKind::Varchar,
+                    "MIN/MAX input type");
             }
         }
         const auto &output = plan.output_schema[i];
         require(output.name == projection.name && output.type == type && output.nullable == nullable, "output binding mismatch");
     }
-    require(aggregates <= 1 && !(aggregates && plan.join_condition) && (!plan.group_key || aggregates), "unsupported aggregation shape");
+    require(aggregates <= 10000 && (!plan.group_key || aggregates), "unsupported aggregation shape");
     if (aggregates) for (const auto &projection : plan.projections)
         if (projection.aggregate == AggregateFunction::None)
             require(same_column(projection.expression, plan.group_key), "ungrouped projection");
@@ -97,7 +102,8 @@ std::string describe_logical_plan(const LogicalPlan &plan) {
         out << "project " << sql_identifier(projection.name) << " = ";
         const auto expression = projection.expression ? expression_sql(projection.expression) : "*";
         if (projection.aggregate == AggregateFunction::None) out << expression;
-        else out << (projection.aggregate == AggregateFunction::Sum ? "SUM(" : "COUNT(") << expression << ')';
+        else out << (projection.aggregate == AggregateFunction::Sum ? "SUM(" : projection.aggregate == AggregateFunction::Count ? "COUNT(" :
+            projection.aggregate == AggregateFunction::Min ? "MIN(" : "MAX(") << expression << ')';
         out << '\n';
     }
     out << "output " << describe_schema(plan.output_schema) << '\n';

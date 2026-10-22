@@ -11,7 +11,7 @@ Coordinator 写任务描述，Worker 读取描述并执行；成功后提交数�
 M02 新增 `CSPARK_TASK 2` 与 `operation local_plan`；旧 SQL 任务仍按 v1 读写。v2 不携带计算 SQL、旧左右输入边界或全局分区规则，而携带：
 
 - `local_plan`：经 `std::quoted` 封装的 `CSPARK_LOCAL_PLAN 1`，包含带 Schema 的输入端口、类型化算子树和多个声明输出根。字段绑定使用子输入序号及稳定字段 ID。
-- `input_ports`：每个端口对应平面传输输入列表的精确索引；索引必须完整覆盖且不重叠。重复物理来源可用于不同端口，同端口内不允许重复来源。空端口只有一个 `empty` 标记。
+- `input_ports`：每个端口对应平面传输输入列表的精确索引；索引必须完整覆盖且不重叠。不同输入索引可以显式引用同一固定来源以保留袋语义，不按路径去重；索引本身不能重复分配。空端口只有一个 `empty` 标记。
 - `output_ports`：端口 ID、Single/Hash 布局、独立桶数、Single 输出分区以及 Hash 键的稳定字段 ID。每个布局独立，不能以 Worker 槽位或旧 `partition_count` 代替。
 - `inputs` 与 `output_directory`：沿用固定文件/对象、大小及独占输出目录规则。计算图与端口契约不携带生产 Attempt 的选择状态。
 

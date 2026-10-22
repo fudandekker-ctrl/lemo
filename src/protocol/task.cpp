@@ -108,15 +108,14 @@ void check_spec(const TaskSpec &spec) {
             require(ports.insert(port.port).second && !port.inputs.empty(), "invalid input port");
             require(std::any_of(spec.local_plan->inputs.begin(), spec.local_plan->inputs.end(),
                 [&](const auto &p) { return p.id == port.port; }), "unknown input port");
-            std::set<fs::path> paths; std::set<std::string> uris;
             for (auto index : port.inputs) {
                 require(index < spec.inputs.size() && indices.insert(index).second, "input coverage/overlap");
                 const auto &input = spec.inputs[index];
                 if (input.empty) require(port.inputs.size() == 1 && input.path.empty() && input.uri.empty() && !input.bytes, "invalid empty port");
                 else if (!input.uri.empty()) {
                     validate_object_uri(input.uri);
-                    require(input.path.empty() && !input.bytes && uris.insert(input.uri).second, "invalid object input");
-                } else { check_path(input.path); require(paths.insert(input.path).second, "duplicate port input"); }
+                    require(input.path.empty() && !input.bytes, "invalid object input");
+                } else check_path(input.path);
             }
         }
         require(indices.size() == spec.inputs.size(), "unassigned task input"); ports.clear();

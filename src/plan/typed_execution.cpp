@@ -110,7 +110,6 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
         // Per logical input port: shuffled buckets belong to exactly one task;
         // each assigned bucket includes all producers. Broadcast repeats all.
         std::map<uint32_t,std::set<Block>> read_blocks;
-        std::set<std::pair<uint32_t,std::string>> source_blocks;
         std::map<uint32_t,std::pair<uint32_t,uint32_t>> parent_ports;
         std::map<uint32_t,PartitionReadKind> read_kinds;
         std::map<std::pair<uint32_t,uint32_t>,uint32_t> bucket_owners;
@@ -128,7 +127,6 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 require((port.kind == PartitionReadKind::Source) == !input.producer.has_value(), "source/dependency read mismatch");
                 if (!input.producer) {
                     require(!port.exchange, "source has exchange");
-                    if (!input.empty) require(source_blocks.emplace(port.port,input.uri.empty() ? "file:"+input.file.string() : "object:"+input.uri).second, "duplicate whole-file source partition");
                     continue;
                 }
                 const auto &ref = *input.producer;

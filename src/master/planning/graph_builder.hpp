@@ -86,4 +86,15 @@ public:
 private:
     uint32_t next_dataset_=1,next_operator_=1,next_exchange_=1;
 };
+struct AggregateGroup {ColumnField field;Expression expression;};
+struct AggregateSpec {LocalAggregateKind function;ColumnField field;std::optional<Expression> argument;};
+struct AggregateQuery {
+    std::optional<AggregateGroup> group;
+    std::vector<AggregateSpec> aggregates;
+    Expression having;
+    Schema output_schema;
+    std::vector<Expression> outputs;
+};
+uint32_t append_aggregation(GraphBuilder &builder,uint32_t input,const AggregateQuery &query,uint32_t partitions,
+    bool already_partitioned=false);
 } // namespace cspark::typed_lowering

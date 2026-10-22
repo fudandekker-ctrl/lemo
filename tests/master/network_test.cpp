@@ -854,15 +854,16 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         std::ifstream in(root / "typed-query/tasks" / (cspark::task_name(attempt.identity) + ".remote"));
         std::ostringstream text; text << in.rdbuf();
         const auto request = cspark::decode_remote_task(text.str());
-        check(request.spec.input_schema == typed_schema && request.spec.output_schema == typed_plan.stages[0].output_schema,
+        check(request.spec.local_plan && request.spec.local_plan->inputs[0].schema==typed_schema &&
+            cspark::encode_local_plan(*request.spec.local_plan)==cspark::encode_local_plan(*typed_plan.stages[0].local_plan),
               "network schema roundtrip lost type/ID/nullability");
         auto malformed = request;
-        malformed.spec.input_schema[0].id = 0;
+        malformed.spec.local_plan->inputs[0].schema[0].id = 0;
         rejects([&] { cspark::encode_remote_task(malformed); }, "zero schema column ID");
         auto broken = text.str();
-        auto offset = broken.find("input_schema 4");
+        auto offset = broken.find("schema 4");
         check(offset != std::string::npos, "missing schema wire fields");
-        broken.replace(offset, std::string("input_schema 4").size(), "input_schema 0");
+        broken.replace(offset, std::string("schema 4").size(), "schema 0");
         rejects([&] { cspark::decode_remote_task(broken); }, "empty wire schema");
     }
     const std::vector<std::string> typed_aggregates{
@@ -876,8 +877,8 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     for (uint32_t count : {1u, 4u}) for (const auto &sql : typed_aggregates) {
         cspark::NetworkCoordinator query(root / ("typed-aggregate-" + std::to_string(aggregate_index++)), nodes);
         const auto plan = cspark::compile_sql(sql, typed_catalog, count);
-        check((plan.stages[0].operation == cspark::TaskOperation::HashProject || plan.stages[0].operation == cspark::TaskOperation::ScanProject),
-              "typed aggregate did not use explicit hash key");
+        for(const auto &stage:plan.stages)check(stage.operation==cspark::TaskOperation::LocalPlan && stage.local_plan && stage.local_sql.empty(),
+              "typed aggregate retained compute SQL");
         compare_sql(sql, query.execute(plan));
     }
     run_cli(executable, root / "typed-aggregate-cli", typed_file, typed_file, nodes, "sql",

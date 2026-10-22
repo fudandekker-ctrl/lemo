@@ -26,13 +26,23 @@ M02 的 `LocalPlan` Stage 携带类型化局部计划；其旧 `local_sql`、单
 - `PlanStage.exchanges`：独立 Exchange 身份、Hash/Broadcast/Gather 方式、输出端口与 Hash 布局；各 Task 的输出契约必须与其一致。
 - `ExecutionPlan.result_port`：最终收集的结果端口，避免把其他必需输出混入查询结果；类型化结果收集只允许恒等 COPY，局部计算均在 Worker。
 
-校验除类型化节点/端口和整图环外，还检查生产输出存在、端口 Schema 衔接、Exchange 身份/布局、Shuffle 全部块覆盖与唯一桶所有者、完整 Broadcast/Gather、窄依赖块不重复，以及结果端口。整张物理图的输入引用与输出块各上限 100000；这属于有界元数据协议，不是容量验证。源读取目前以完整文件/对象表达，同端口各源分区不重复读取同一完整文件，不能伪装成任意字节 Split。
+校验除类型化节点/端口和整图环外，还检查生产输出存在、端口 Schema 衔接、Exchange 身份/布局、Shuffle 全部块覆盖与唯一桶所有者、完整 Broadcast/Gather、窄依赖块不重复，以及结果端口。整张物理图的输入引用与输出块各上限 100000；这属于有界元数据协议，不是容量验证。源读取目前以完整文件/对象表达，源分区按逻辑身份完整覆盖；来源列表中显式重复的文件/对象表示不同出现次数，保留袋语义，不按物理路径去重。不能伪装成任意字节 Split。
 
 恢复保存为 `CSPARK_EXECUTION_PLAN 3`，包含类型化片段、Exchange、端口读取和输出布局。v1/v2 的旧 SQL 计划仍走原兼容读取路径；类型化与旧 SQL Stage 不混在同一张新执行图中。未知版本、类型化字段混入旧格式或恢复请求契约与原计划不一致时，在恢复执行前拒绝。Coordinator 的输入丢失修复复用保存的 Stage/Task 和端口读取规格，重新绑定当前完整生产 Attempt；不生成另一套修复计划。
 
 Stage 统计和物化块按端口及分区区分，同 Attempt 的端口/数据不可变检查保留。master 镜像仍作为恢复资产保留，Worker 之间读取以生产者位置为优先、镜像为回退；本轮尚未无条件删除镜像。
 
 `typed_execution` 已在回环 Worker 服务上覆盖手工构造的 Stage DAG：双侧 3 桶 Join → 5 桶 Exchange → 聚合、真正多输出源 Stage、Parquet 结果与 DuckDB 的双向 EXCEPT ALL 对照、上游文件及镜像同时丢失后的同图重算与端口重新绑定、查询恢复记录加载。此证据尚不包含 Dataset/Operator 自动划分 Stage 或 PG Join 后聚合入口，见 [M02 实施进度](work-items/M02-progress.md)。
+
+## 原生 LogicalPlan lowering
+
+`lower_logical_plan` 的扫描、Hash/Broadcast Join、SUM/COUNT/MIN/MAX 及 Join 后聚合现在也经同一 GraphBuilder 和计算图规划器执行。内部字段按来源身份及稳定字段 ID 展平成无歧义字段，不用 SQL 限定名完成后端绑定；来源字段重名、同表重复引用和输出别名分别表达。
+
+Hash Join 后按其等值键聚合保留已有分布，不增加聚合 Exchange。换键聚合和全局聚合分别增加 Hash 或 Gather；Broadcast Join 的左侧按固定父映射组合到消费任务，右侧每个任务读取完整集合，之后的全局分组仍按需要重分布。初始 Auto 的存储字节/行数/传输阈值规则保留，按实际固定消费任务数计算，不引入 AQE。
+
+可能溢出的聚合参数先以独立 Project 输出验收，再进入 Aggregate，防止正负结果抵消隐藏逐行错误。直接在同一个局部表达式中计算的乘法可以使用不同的显式计算类型，最终类型仍受检。
+
+原生 LogicalPlan 入口与实际 SQL 编译入口须区分：本轮 C++ 关系计划已支持多来源、多聚合，PG 默认 SQL 的多来源导出仍在实施。旧物理 SQL 格式和显式兼容构造器仍保留，不能把它们当成类型化主路径已全部迁移的证据。
 
 ## 兼容 SQL 计划描述
 

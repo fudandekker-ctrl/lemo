@@ -80,6 +80,16 @@ Coordinator 依现有 Stage 轮次、Attempt 预算、镜像回退和取消机�
 
 原有 4 桶→2 消费任务和共享 FIFO 修复用例已迁至公共计算图构造器：故障由测试调用方在实际消费派发前删除生产块和镜像，保留 pending 同级任务、上游重算、Stage 轮次、物化 generation 与全局预留释放断言，不再靠注入计算 SQL 制造等待。旧 SQL 任务协议/恢复的独立兼容用例保留。
 
+## 原生多来源 LogicalPlan 迁移
+
+`lower_logical_plan` 已移除扫描、聚合及 Join 的计算 SQL 拼装，统一调用 GraphBuilder / DatasetGraph。支持 Hash/Broadcast Join 后 SUM/COUNT/MIN/MAX，多聚合复用同一套局部状态、最终合并和类型/溢出验收。源字段按关系身份与字段 ID 映射到稳定的内部字段，解决左右来源同名/同 ID；输出保持用户 Schema。
+
+Join 后按等值键聚合时保留 Hash 分布；不同键及全局聚合分别补 Hash/Gather。Broadcast 右侧完整读取、左侧固定合并父范围，保留原 Auto 阈值和实际 probe 任务数。发现原有来源列表支持重复文件的袋语义后，将覆盖校验改为逻辑分区/输入索引身份，而不是用物理路径去重；网络读取仍按每个出现次数绑定/读取。
+
+`typed_execution` 新增真实 Worker 验证：重复文件、多输入重复键/NULL、Hash/Broadcast Join 后多聚合、换键的第三次 Hash Exchange、全局聚合及空 Join 全局结果。以单机 DuckDB 双向 EXCEPT ALL 对照。另有两个可相互抵消的宽 DECIMAL 乘法参数，确认在逐行独立验收 Stage 失败，未进入后续 SUM。
+
+聚焦 `typed_execution`、`bound_plan`、`frontend`、`bound_aggregation_network` 通过；受此主路径与字段契约变化影响的 `network_cluster` 广泛回归通过（约 197 秒，原有故障/取消/恢复场景保留）。一次新算术用例断言曾过度限定为适配层错误文本，实际由 DuckDB 自身先报 DECIMAL multiplication Overflow；已保留两个有效溢出来源并增加失败 Stage 身份及未发布结果断言后通过。不是环境/bootstrap 失败，也没有放宽时间限制。模块边界检查通过。
+
 ## 尚未完成
 
-既有原生 LogicalPlan Join/聚合入口和 PG 多来源 Join 后聚合入口迁移、真实 Worker 失联/重启与 Coordinator 中断续跑的新路径验证、完整语义验收和最终回归均未完成，不能据此宣称 master–worker 全链路达成。
+PG 多来源 Join 后聚合入口及默认旧便利构造器的普通执行路径迁移、真实 Worker 失联/重启与 Coordinator 中断续跑的新路径验证、完整语义验收和最终回归均未完成，不能据此宣称 master–worker 全链路达成。

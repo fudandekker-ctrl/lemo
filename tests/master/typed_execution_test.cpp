@@ -247,6 +247,67 @@ int main() {
             auto result=coordinator.execute(range_plan);
             require(db.query("SELECT * FROM read_parquet("+sql_string(result.string())+")").rows==11,"range mapping lost UnionAll inputs");
         }
+        const Schema logical_schema{{17,"k",{},true},{18,"v",{},true}};
+        const auto payload=root/"payload.parquet";
+        db.query("COPY (SELECT k::BIGINT k,v::BIGINT v FROM (VALUES (1,1),(1,2),(2,1),(NULL,4)) t(k,v)) TO "+sql_string(payload.string())+" (FORMAT PARQUET)");
+        LogicalPlan logical;
+        logical.relations={{1,"left","l",TableDefinition({a,b,a},logical_schema)},{2,"right","r",TableDefinition({payload},logical_schema)}};
+        auto lk=bind_column(1,"l",logical_schema,"k"),lv=bind_column(1,"l",logical_schema,"v"),
+            rk=bind_column(2,"r",logical_schema,"k"),rv=bind_column(2,"r",logical_schema,"v");
+        logical.join_condition=comparison_expression("=",lk,rk);logical.group_key=lk;
+        logical.projections={{"k",lk,AggregateFunction::None},{"total",lv,AggregateFunction::Sum},{"n",{},AggregateFunction::Count},
+            {"lo",rv,AggregateFunction::Min},{"hi",rv,AggregateFunction::Max}};
+        logical.output_schema={{1,"k",{},true},{2,"total",{TypeKind::Decimal,38,0},true},{3,"n",{},false},{4,"lo",{},true},{5,"hi",{},true}};
+        const auto joined_sql=" FROM read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"]) l JOIN read_parquet("+sql_string(payload.string())+") r ON l.k=r.k";
+        auto compare=[&](const fs::path &result,const std::string &expected) {
+            const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+            require(db.query("("+actual+" EXCEPT ALL "+expected+") UNION ALL ("+expected+" EXCEPT ALL "+actual+")").rows==0,"LogicalPlan native bag result mismatch");
+        };
+        for(auto strategy:{JoinStrategy::Shuffle,JoinStrategy::BroadcastRight}) {
+            auto generated=lower_logical_plan(logical,2,strategy);size_t hashes=0,broadcasts=0;
+            for(const auto &stage:generated.stages)for(const auto &exchange:stage.exchanges) {hashes+=exchange.kind==ExchangeKind::Hash;broadcasts+=exchange.kind==ExchangeKind::Broadcast;}
+            require(hashes==(strategy==JoinStrategy::Shuffle?2u:1u) && broadcasts==(strategy==JoinStrategy::BroadcastRight?1u:0u),"Join aggregate added/lost a required Exchange");
+            NetworkCoordinator coordinator(root/(strategy==JoinStrategy::Shuffle?"logical-hash":"logical-broadcast"),{server.endpoint()});
+            compare(coordinator.execute(generated),"SELECT l.k,SUM(l.v)::DECIMAL(38,0),COUNT(*),MIN(r.v),MAX(r.v)"+joined_sql+" GROUP BY l.k");
+        }
+        auto regroup=logical;regroup.group_key=rv;regroup.projections[0]={"v",rv,AggregateFunction::None};regroup.output_schema[0].name="v";
+        auto regrouped=lower_logical_plan(regroup,3);size_t hashes=0;
+        for(const auto &stage:regrouped.stages)for(const auto &exchange:stage.exchanges)hashes+=exchange.kind==ExchangeKind::Hash;
+        require(hashes==3,"grouping on a different Join field needs its own Exchange");
+        {
+            NetworkCoordinator coordinator(root/"logical-regroup",{server.endpoint()});
+            compare(coordinator.execute(regrouped),"SELECT r.v,SUM(l.v)::DECIMAL(38,0),COUNT(*),MIN(r.v),MAX(r.v)"+joined_sql+" GROUP BY r.v");
+        }
+        auto global=logical;global.group_key.reset();global.projections.erase(global.projections.begin());global.output_schema.erase(global.output_schema.begin());
+        global.projections.resize(2);global.output_schema.resize(2);
+        {
+            NetworkCoordinator coordinator(root/"logical-global",{server.endpoint()});
+            compare(coordinator.execute(lower_logical_plan(global,3)),"SELECT SUM(l.v)::DECIMAL(38,0),COUNT(*)"+joined_sql);
+        }
+        global.relations[1].definition.files.clear();global.relations[1].definition.empty_source=true;
+        {
+            NetworkCoordinator coordinator(root/"logical-empty-global",{server.endpoint()});
+            compare(coordinator.execute(lower_logical_plan(global,3)),"SELECT NULL::DECIMAL(38,0),0::BIGINT");
+        }
+        const auto arithmetic_file=root/"arithmetic.parquet";
+        db.query("COPY (SELECT v::DECIMAL(38,0) v FROM (VALUES ('60000000000000000000000000000000000000'),('-60000000000000000000000000000000000000')) t(v)) TO "+sql_string(arithmetic_file.string())+" (FORMAT PARQUET)");
+        const Schema decimal_schema{{1,"v",{TypeKind::Decimal,38,0},true}};
+        LogicalPlan checked;checked.relations={{1,"decimal","s",TableDefinition({arithmetic_file},decimal_schema)}};
+        checked.projections={{"total",multiply_expression(bind_column(1,"s",decimal_schema,"v"),integer_expression(2)),AggregateFunction::Sum}};
+        checked.output_schema={{1,"total",{TypeKind::Decimal,38,0},true}};
+        {
+            NetworkCoordinator coordinator(root/"arithmetic-acceptance",{server.endpoint()});bool failed=false;
+            auto checked_plan=lower_logical_plan(checked,2);
+            uint32_t arithmetic_stage=UINT32_MAX;
+            for(const auto &stage:checked_plan.stages)for(const auto &node:stage.local_plan->nodes)
+                if(node.kind==LocalNodeKind::Project)for(const auto &e:node.expressions)
+                    if(e->kind==ExpressionKind::Multiply)arithmetic_stage=stage.id;
+            try{coordinator.execute(checked_plan);}
+            catch(const std::exception &e){const std::string message=e.what();failed=message.find("exceeds declared DECIMAL precision")!=std::string::npos || message.find("Overflow")!=std::string::npos;}
+            require(arithmetic_stage!=UINT32_MAX && coordinator.attempts().size()==1 && coordinator.attempts()[0].identity.stage_id==arithmetic_stage,
+                "row arithmetic did not fail at its independent acceptance Stage");
+            require(failed && !fs::exists(root/"arithmetic-acceptance/result.parquet"),"aggregate cancellation masked a row arithmetic overflow");
+        }
         std::cout<<"PASS typed Stage DAG, independent 3/5 bucket Exchanges, multi-port outputs, Join/aggregate, loss repair and recovery\n";
     } catch(const std::exception &e) {std::cerr<<e.what()<<" root="<<root<<'\n';return 1;}
     fs::remove_all(root);

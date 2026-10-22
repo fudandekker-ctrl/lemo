@@ -79,8 +79,9 @@ void expression(const Expression &e, const std::vector<const Schema *> &inputs, 
         arity(1); require(numeric(e->type) && numeric(e->children[0]->type) && e->nullable == e->children[0]->nullable,
             "unsupported cast"); break;
     case ExpressionKind::Add: case ExpressionKind::Subtract: case ExpressionKind::Multiply:
-        arity(2); require(numeric(e->type) && e->children[0]->type == e->type && e->children[1]->type == e->type,
-            "arithmetic requires explicit common type");
+        arity(2); require(numeric(e->type) && numeric(e->children[0]->type) && numeric(e->children[1]->type) &&
+            (e->kind == ExpressionKind::Multiply || (e->children[0]->type == e->type && e->children[1]->type == e->type)),
+            "arithmetic requires explicit calculation types");
         require(e->nullable == (e->children[0]->nullable || e->children[1]->nullable), "arithmetic nullability"); break;
     default: require(false, "unknown expression");
     }

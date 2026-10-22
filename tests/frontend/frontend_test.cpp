@@ -126,34 +126,41 @@ int main() {
         TableStatistics overflow{UINT64_MAX, 0};
         rejects([&] { add_statistics(overflow, {1, 0}); });
         TableCatalog automatic{{"probe", {root / "source.parquet"}}, {"build", {root / "source.parquet"}}};
+        auto has_exchange=[](const ExecutionPlan &plan,ExchangeKind kind) {
+            for(const auto &stage:plan.stages)for(const auto &exchange:stage.exchanges)if(exchange.kind==kind)return true;
+            return false;
+        };
+        auto result_tasks=[](const ExecutionPlan &plan) {
+            return std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id==plan.result_stage;})->tasks.size();
+        };
         auto choose = [&] { return lower_logical_plan(join_fixture(automatic,"probe","build"),16,JoinStrategy::Auto); };
-        check(choose().stages[1].operation == TaskOperation::HashProject, "missing statistics broadcast");
+        check(has_exchange(choose(),ExchangeKind::Hash), "missing statistics broadcast");
         automatic["build"].statistics = TableStatistics{100000, 8388608};
-        check(choose().stages[1].operation == TaskOperation::BroadcastRows &&
+        check(has_exchange(choose(),ExchangeKind::Broadcast) &&
             describe_plan(choose()).find("right_stored_bytes=8388608") != std::string::npos, "auto threshold or EXPLAIN wrong");
         automatic["build"].statistics->rows = 100001;
-        check(choose().stages[1].operation == TaskOperation::HashProject, "row cap ignored");
+        check(has_exchange(choose(),ExchangeKind::Hash), "row cap ignored");
         automatic["build"].statistics = TableStatistics{1, 8388609};
-        check(choose().stages[1].operation == TaskOperation::HashProject, "byte cap ignored");
+        check(has_exchange(choose(),ExchangeKind::Hash), "byte cap ignored");
         automatic["build"].statistics = TableStatistics{1, 8388608};
         automatic["probe"].files.assign(9, root / "source.parquet");
-        check(choose().stages[1].operation == TaskOperation::HashProject, "broadcast transfer cap ignored");
+        check(has_exchange(choose(),ExchangeKind::Hash), "broadcast transfer cap ignored");
         automatic["probe"].files.resize(8);
-        check(choose().stages[1].operation == TaskOperation::BroadcastRows, "transfer boundary rejected");
+        check(has_exchange(choose(),ExchangeKind::Broadcast), "transfer boundary rejected");
         automatic["probe"].files.resize(9, root / "source.parquet");
         auto capped_fanout = lower_logical_plan(join_fixture(automatic,"probe","build"),8,JoinStrategy::Auto);
-        check(capped_fanout.stages[1].operation == TaskOperation::BroadcastRows &&
-              capped_fanout.stages.back().tasks.size() == 8 &&
+        check(has_exchange(capped_fanout,ExchangeKind::Broadcast) &&
+              result_tasks(capped_fanout) == 8 &&
               describe_plan(capped_fanout).find("probe_tasks=8") != std::string::npos,
               "Auto counted source files instead of actual probe partitions");
         automatic["build"].statistics = TableStatistics{1, (64ULL * 1024 * 1024) / 9};
-        check(choose().stages[1].operation == TaskOperation::BroadcastRows &&
-              choose().stages.back().tasks.size() == 9, "rounded transfer boundary rejected");
+        check(has_exchange(choose(),ExchangeKind::Broadcast) &&
+              result_tasks(choose()) == 9, "rounded transfer boundary rejected");
         ++automatic["build"].statistics->data_bytes;
-        check(choose().stages[1].operation == TaskOperation::HashProject,
+        check(has_exchange(choose(),ExchangeKind::Hash),
               "one-byte excess over rounded broadcast transfer budget accepted");
         automatic["build"].statistics = TableStatistics{1, UINT64_MAX};
-        check(choose().stages[1].operation == TaskOperation::HashProject,
+        check(has_exchange(choose(),ExchangeKind::Hash),
               "extreme stored bytes overflowed Auto decision");
         rejects([&] { discover_parquet_table({bad}); });
         rejects([&] { discover_parquet_table({data, root / "missing"}); });

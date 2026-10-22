@@ -29,7 +29,7 @@ struct BoundRelation {
     std::string alias;
     TableDefinition definition;
 };
-enum class AggregateFunction { None, Sum, Count };
+enum class AggregateFunction { None, Sum, Count, Min, Max };
 struct BoundProjection {
     std::string name;
     Expression expression; // Column argument; null only for COUNT(*).
