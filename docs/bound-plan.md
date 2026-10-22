@@ -17,7 +17,7 @@ SQL
   → tools/pg_frontend/adapt.py
   → BoundPlan v1：Scan → [Filter] → Project 或 Aggregate(SUM)
   → 校验固定来源、稳定字段、类型、NULL 与能力
-  → 现有 ExecutionPlan → Stage/Task/Attempt → DuckDB
+  → DatasetGraph v2 → 自动 Stage/Task v2 → Worker 原生 DuckDB 逻辑计划
 ```
 
 公共 C++ 层不依赖 PG 指针、OID、Python 或 PG 运行环境；Python/PG 仅用于显式前端编译。公共表示包含 format_version、semantic_version、来源注册名、可选固定快照、来源 Schema 和按依赖顺序排列的节点。节点和表达式是结构化数据，公共计划不携带任意 SQL。
@@ -26,9 +26,11 @@ v1 只接受单表 Scan、可选单个 Filter、最终 Project 或一个无分�
 
 来源支持现有 INTEGER、BIGINT、DECIMAL、BOOLEAN、VARCHAR、DATE 类型。投影保留类型；SUM 支持 INTEGER、BIGINT 与 scale=0 DECIMAL，统一返回 nullable DECIMAL(38,0)。PG 的 SUM(INTEGER) 返回 BIGINT、SUM(BIGINT) 返回无界 NUMERIC；适配器显式映射到本契约的有界结果，不声称完整 PG 语义兼容。
 
-SUM 忽略 NULL，空输入/全 NULL 总是恰好一行 NULL。局部结果和最终合并结果都检查 `[-(10^38-1), 10^38-1]`，超界失败且不发布查询结果。局部累加器也有界，因此局部结果超界即失败，即使其他分区可能抵消。这是明确的有界状态语义。DuckDB 的底层 HUGEINT 范围比 DECIMAL(38,0) 宽；同类型 CAST 不能保证检查 38 位界限，故生成 SQL 中显式检查，底层整数加法溢出也传播为失败。
+SUM 忽略 NULL，空输入/全 NULL 总是恰好一行 NULL。局部结果和最终合并结果都检查 `[-(10^38-1), 10^38-1]`，超界失败且不发布查询结果。局部累加器也有界，因此局部结果超界即失败，即使其他分区可能抵消。这是明确的有界状态语义。DuckDB 的底层 HUGEINT 范围比 DECIMAL(38,0) 宽；同类型 CAST 不能保证检查 38 位界限，M02 现在由原生输出批次验收检查声明精度，底层整数加法溢出也传播为失败；不再生成计算 SQL。
 
-无分组 SUM 下，每个来源文件生成一个局部 ScanProject 任务，输出 `__key=NULL, __value=局部 SUM`；一个最终 ScanProject 消费全部选中局部结果，产生一个 total。`--partitions 4` 不把全局 SUM 拆成四个结果。沿用现有调度/重试/发布与检查点；续跑依赖已保存 ExecutionPlan，不重新调用 PG 或重新读取 latest。
+无分组 SUM 下，每个来源分区执行类型化局部 Aggregate，输出 nullable DECIMAL 状态；Gather 的唯一消费者执行最终有界 SUM，不再制造合成分组列。`--partitions 4` 不把全局 SUM 拆成四个结果。沿用现有调度/重试/发布与检查点；续跑依赖已保存 ExecutionPlan，不重新调用 PG 或重新读取 latest。
+
+M02 已将公共 v1/v2 lowering 统一迁移到类型化计算图，保存为 ExecutionPlan v3。公共 BoundPlan 的 v1/v2 编码和固定读取语义仍兼容；旧 ExecutionPlan v1/v2 继续按保存的 SQL 任务契约恢复，不重新调用新 lowering。`build_bound_graph` 供固定布局规划和测试使用，随后统一调用计算图编译器；没有另造故障修复计划。
 
 ## 身份与固定读取
 

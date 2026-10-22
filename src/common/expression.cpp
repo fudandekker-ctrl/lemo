@@ -120,6 +120,11 @@ std::string expression_sql(const Expression &e) {
         return "CAST((" + expression_sql(e->children.at(0)) + (e->kind == ExpressionKind::Add ? " + " : " - ") +
             expression_sql(e->children.at(1)) + ") AS " + type_sql(e->type) + ")";
     case ExpressionKind::Multiply: return "CAST((" + expression_sql(e->children.at(0)) + " * " + expression_sql(e->children.at(1)) + ") AS " + type_sql(e->type) + ")";
+    case ExpressionKind::Coalesce: {
+        std::string result = "COALESCE(";
+        for (size_t i = 0; i < e->children.size(); ++i) { if (i) result += ','; result += expression_sql(e->children[i]); }
+        return result + ')';
+    }
     case ExpressionKind::Null: return "CAST(NULL AS " + type_sql(e->type) + ")";
     case ExpressionKind::Compare: return "(" + expression_sql(e->children.at(0)) + " " + e->name + " " + expression_sql(e->children.at(1)) + ")";
     case ExpressionKind::IsNull: case ExpressionKind::IsNotNull:
@@ -134,5 +139,26 @@ std::string expression_sql(const Expression &e) {
     }
     }
     throw std::invalid_argument("unknown expression kind");
+}
+} // namespace cspark
+
+namespace cspark {
+bool expression_requires_acceptance(const Expression &expression,unsigned depth) {
+    if(!expression)return false;
+    if(depth>=64)throw std::invalid_argument("expression acceptance depth");
+    const auto &e=*expression;
+    if(e.kind==ExpressionKind::Add || e.kind==ExpressionKind::Subtract || e.kind==ExpressionKind::Multiply)return true;
+    if(e.kind==ExpressionKind::Cast && e.children.size()==1 && e.children[0]) {
+        const auto source=e.children[0]->type,target=e.type;
+        bool widening=source==target || (source.kind==TypeKind::Integer && target.kind==TypeKind::BigInt);
+        if(target.kind==TypeKind::Decimal) {
+            const auto integer_digits=target.precision-target.scale;
+            widening|=(source.kind==TypeKind::Integer && integer_digits>=10) || (source.kind==TypeKind::BigInt && integer_digits>=19) ||
+                (source.kind==TypeKind::Decimal && integer_digits>=source.precision-source.scale && target.scale>=source.scale);
+        }
+        if(!widening)return true;
+    }
+    for(const auto &child:e.children)if(expression_requires_acceptance(child,depth+1))return true;
+    return false;
 }
 } // namespace cspark

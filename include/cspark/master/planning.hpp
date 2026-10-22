@@ -5,6 +5,8 @@
 namespace cspark {
 // Physical planning belongs to compute-master; plan/ contains shared values and validation.
 // Source resolution belongs to the caller. Exact snapshot/schema checks precede lowering.
+DatasetGraph build_bound_graph(const BoundPlan &plan, const TableCatalog &pinned_sources, uint32_t partitions = 2);
+
 ExecutionPlan lower_bound_plan(const BoundPlan &plan, const TableCatalog &pinned_sources, uint32_t partitions = 2);
 
 ExecutionPlan lower_logical_plan(const LogicalPlan &plan, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Shuffle);

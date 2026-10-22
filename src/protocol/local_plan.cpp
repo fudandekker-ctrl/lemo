@@ -38,10 +38,19 @@ void expression(const Expression &e, const std::vector<const Schema *> &inputs, 
         require(e->type.kind != TypeKind::Integer || (e->integer >= INT32_MIN && e->integer <= INT32_MAX), "integer overflow");
         break;
     case ExpressionKind::Null: arity(0); require(e->nullable, "non-null NULL literal"); break;
-    case ExpressionKind::DecimalLiteral: case ExpressionKind::DateLiteral: {
-        arity(0);
-        auto bound = e->kind == ExpressionKind::DateLiteral ? date_expression(e->name) : decimal_expression(e->name);
-        require(bound->type == e->type && !e->nullable, "literal type"); break;
+    case ExpressionKind::DateLiteral:
+        arity(0); require(date_expression(e->name)->type == e->type && !e->nullable, "date literal type"); break;
+    case ExpressionKind::DecimalLiteral: {
+        arity(0); require(e->type.kind == TypeKind::Decimal && !e->nullable && !e->name.empty() && e->name.size() <= 80, "decimal literal type");
+        const auto start = e->name.front() == '-' ? 1u : 0u;
+        auto dot = e->name.find('.'); const auto end = dot == std::string::npos ? e->name.size() : dot;
+        require(end > start && (dot == std::string::npos || dot + 1 < e->name.size()), "decimal literal syntax");
+        for (size_t i = start; i < e->name.size(); ++i)
+            require(i == dot || (e->name[i] >= '0' && e->name[i] <= '9'), "decimal literal digits");
+        auto first = start; while (first < end && e->name[first] == '0') ++first;
+        require(end - first <= e->type.precision - e->type.scale &&
+            (dot == std::string::npos || e->name.size() - dot - 1 <= e->type.scale), "decimal literal range");
+        break;
     }
     case ExpressionKind::Compare:
         arity(2); boolean();
@@ -59,6 +68,13 @@ void expression(const Expression &e, const std::vector<const Schema *> &inputs, 
     }
     case ExpressionKind::IsNull: case ExpressionKind::IsNotNull:
         arity(1); boolean(); require(!e->nullable, "nullable null test"); break;
+    case ExpressionKind::Coalesce: {
+        require(e->children.size() >= 2, "coalesce arity"); bool nullable = true;
+        for (const auto &child : e->children) {
+            require(child->type == e->type, "coalesce requires explicit common type"); nullable &= child->nullable;
+        }
+        require(e->nullable == nullable, "coalesce nullability"); break;
+    }
     case ExpressionKind::Cast:
         arity(1); require(numeric(e->type) && numeric(e->children[0]->type) && e->nullable == e->children[0]->nullable,
             "unsupported cast"); break;
@@ -68,14 +84,6 @@ void expression(const Expression &e, const std::vector<const Schema *> &inputs, 
         require(e->nullable == (e->children[0]->nullable || e->children[1]->nullable), "arithmetic nullability"); break;
     default: require(false, "unknown expression");
     }
-}
-bool checked_expression(const Expression &e, unsigned depth = 0) {
-    require(depth < 64, "checked expression too deep");
-    if (!e) return false;
-    if (e->kind == ExpressionKind::Cast || e->kind == ExpressionKind::Add || e->kind == ExpressionKind::Subtract ||
-        e->kind == ExpressionKind::Multiply) return true;
-    for (const auto &child : e->children) if (checked_expression(child, depth + 1)) return true;
-    return false;
 }
 void output_expression(const ColumnField &field, const Expression &e) {
     require(field.type == e->type && (field.nullable || !e->nullable), "output expression schema mismatch");
@@ -153,8 +161,8 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
     };
     for (const auto &node : plan.nodes) {
         bool boundary = node.kind == LocalNodeKind::Aggregate;
-        if (node.predicate) boundary |= checked_expression(*node.predicate);
-        for (const auto &e : node.expressions) boundary |= checked_expression(e);
+        if (node.predicate) boundary |= expression_requires_acceptance(*node.predicate);
+        for (const auto &e : node.expressions) boundary |= expression_requires_acceptance(e);
         if (boundary) for (const auto &consumer : plan.nodes)
             require(std::find(consumer.children.begin(), consumer.children.end(), node.id) == consumer.children.end(),
                 "checked computation needs an output acceptance boundary before downstream operators");

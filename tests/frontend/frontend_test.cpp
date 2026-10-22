@@ -84,8 +84,8 @@ int main() {
         rejects([&] { compile_sql("SELECT SUM(x*x) FROM numbers", {{"numbers",numbers}}); });
         TableCatalog catalog{{"t", {root / "source.parquet"}}};
         auto plan = compile_sql("SELECT user_id FROM t WHERE amount > 10 OR amount IS NULL", catalog, 4);
-        check(plan.stages[0].input_schema == raw_schema(), "physical plan lost schema");
-        auto malformed = plan; malformed.stages[0].output_schema[0].id = 0;
+        check(plan.stages[0].local_plan && plan.stages[0].local_plan->inputs[0].schema == raw_schema(), "physical plan lost schema");
+        auto malformed = plan; malformed.stages[0].local_plan->nodes.back().schema[0].id = 0;
         rejects([&] { validate_plan(malformed); });
         rejects([&] { compile_sql("SELECT l.user_id FROM t l JOIN t r ON l.user_id=r.user_id", catalog); });
         rejects([&] { compile_sql("INSERT INTO t SELECT * FROM t",catalog); });
@@ -110,7 +110,7 @@ int main() {
         const auto sum_plan = bind_sql("SELECT SUM(user_id) AS total FROM t", catalog);
         check(sum_plan.nodes.back().outputs[0].field.type == DataType{TypeKind::Decimal,38,0}, "SUM type");
         const auto multiple = compile_sql("SELECT user_id,COUNT(*) AS n,SUM(amount) AS total FROM t GROUP BY user_id HAVING COUNT(*)>0", catalog,4);
-        check(multiple.stages.size()==3,"default SQL did not use PG aggregate v2");
+        check(multiple.stages.size()>=3,"default SQL did not use PG aggregate v2");
         const auto broadcast = lower_logical_plan(join_fixture(catalog,"t","t"),4,JoinStrategy::BroadcastRight);
         const auto data = root / "typed 'input'.parquet", empty = root / "empty.parquet", bad = root / "bad.parquet";
         executor.query("COPY (SELECT 1::BIGINT AS id, 'text'::VARCHAR AS label, TRUE AS enabled, 1.25::DECIMAL(12,2) AS price) TO " + sql_string(data.string()) + " (FORMAT PARQUET)");
@@ -193,14 +193,16 @@ int main() {
             const auto pos = value.find(from); check(pos != std::string::npos, "missing corruption target");
             value.replace(pos, from.size(), to); rejects([&] { decode_plan(value, recovery_query); });
         };
-        corrupt(wire, "CSPARK_EXECUTION_PLAN 2", "CSPARK_EXECUTION_PLAN 3");
+        corrupt(wire, "CSPARK_EXECUTION_PLAN 3", "CSPARK_EXECUTION_PLAN 4");
         corrupt(wire, "partitions ", "partitions -");
         corrupt(wire, "stages 1", "stages 10001");
-        corrupt(wire, "scan_project", "unknown_operation");
+        corrupt(wire, "local_plan", "unknown_operation");
         corrupt(wire, "result 0", "result 4294967296");
         corrupt(wire, "snapshot ", "snapshot unquoted");
         auto edge_wire = encode_plan(aggregate_physical, recovery_query);
-        corrupt(edge_wire, "producer 0", "producer 999");
+        const auto producer_pos=edge_wire.find("producer ");
+        check(producer_pos!=std::string::npos,"missing producer reference");
+        corrupt(edge_wire,edge_wire.substr(producer_pos,edge_wire.find(' ',producer_pos+9)-producer_pos),"producer 999");
         auto cycle = aggregate_physical;
         cycle.stages[0].tasks[0].inputs = {{{}, ProducerPartition{0, 0, 0}, {}, false}};
         rejects([&] { encode_plan(cycle, recovery_query); });
@@ -209,10 +211,11 @@ int main() {
         hash_task.operation = TaskOperation::HashProject;
         hash_task.inputs = {{root / "source.parquet", 1}};
         hash_task.output_directory = root / "hash-output";
-        hash_task.local_sql = aggregate_physical.stages[0].local_sql;
-        hash_task.input_schema = aggregate_physical.stages[0].input_schema;
-        hash_task.output_schema = aggregate_physical.stages[0].output_schema;
-        hash_task.partition_key = aggregate_physical.stages[0].partition_key;
+        // Keep the v1 compatibility codec check as an explicit legacy contract.
+        hash_task.local_sql = "SELECT user_id AS __group,CAST(SUM(amount) AS DECIMAL(38,0)) AS __state0 FROM input GROUP BY user_id";
+        hash_task.input_schema = raw_schema();
+        hash_task.output_schema = {{1,"__group",{},true},{2,"__state0",{TypeKind::Decimal,38,0},true}};
+        hash_task.partition_key = "__group";
         hash_task.partition_count = 4;
         const auto encoded = encode_task_spec(hash_task);
         const auto decoded = decode_task_spec(encoded);

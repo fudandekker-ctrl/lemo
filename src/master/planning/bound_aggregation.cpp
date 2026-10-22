@@ -1,97 +1,86 @@
-#include "cspark/master/planning.hpp"
-#include "cspark/plan/bound_semantics.hpp"
 #include "bound_aggregation.hpp"
-#include "cspark/storage/uri.hpp"
-#include <stdexcept>
+#include "graph_builder.hpp"
+#include "cspark/plan/bound_semantics.hpp"
 
 namespace cspark {
+using namespace typed_lowering;
 namespace {
-void require(bool ok, const std::string &message) {
-    if (!ok) throw std::invalid_argument("bound aggregation: " + message);
+LocalAggregateKind function(BoundAggregateFunction f) {
+    switch(f) {
+    case BoundAggregateFunction::Sum:return LocalAggregateKind::Sum;
+    case BoundAggregateFunction::Count:return LocalAggregateKind::Count;
+    case BoundAggregateFunction::CountStar:return LocalAggregateKind::CountStar;
+    case BoundAggregateFunction::Min:return LocalAggregateKind::Min;
+    case BoundAggregateFunction::Max:return LocalAggregateKind::Max;
+    }
+    throw std::invalid_argument("unknown bound aggregate function");
 }
-bool count(const PlanAggregate &a) {
-    return a.function == BoundAggregateFunction::Count || a.function == BoundAggregateFunction::CountStar;
+bool count(const PlanAggregate &a) {return a.function==BoundAggregateFunction::Count || a.function==BoundAggregateFunction::CountStar;}
+Expression bind_native(const PlanExpression &expression,const Schema &schema) {return local(bind_bound_expression(expression,schema));}
 }
-Schema result_schema(const BoundPlanNode &node) {
+DatasetGraph build_bound_compute_graph(const BoundPlan &p,const TableDefinition &source,uint32_t partitions) {
+    require(partitions>0 && partitions<=10000,"partition count");
+    GraphBuilder builder;
+    auto input=builder.source(source,p.source_schema);
+    if(p.nodes.size()==3)input=builder.filter(input,bind_native(*p.nodes[1].predicate,p.source_schema));
+    auto root=p.nodes.back();
+    if(root.kind==BoundNodeKind::Project) {
+        LocalPlanNode node;node.kind=LocalNodeKind::Project;
+        for(const auto &output:root.outputs){node.schema.push_back(output.field);node.expressions.push_back(bind_native(output.expression,p.source_schema));}
+        return builder.finish(builder.unary(input,std::move(node)));
+    }
+    if(root.kind==BoundNodeKind::Aggregate) {
+        const auto output=root.outputs.front();root.kind=BoundNodeKind::AggregateSet;
+        root.aggregates={{BoundAggregateFunction::Sum,output.field,output.expression}};
+        PlanExpression ref;ref.type=output.field.type;ref.field_id=output.field.id;
+        root.outputs={{output.field,ref}};
+    }
+    LocalPlanNode partial;partial.kind=LocalNodeKind::Aggregate;
+    if(root.group) {
+        const auto expression=bind_native(root.group->expression,p.source_schema);
+        partial.expressions={expression};partial.schema={{1,"__group",expression->type,expression->nullable}};
+    }
+    for(size_t i=0;i<root.aggregates.size();++i) {
+        const auto &aggregate=root.aggregates[i];
+        LocalAggregate local_aggregate;local_aggregate.kind=function(aggregate.function);
+        if(aggregate.argument)local_aggregate.argument=bind_native(*aggregate.argument,p.source_schema);
+        partial.aggregates.push_back(local_aggregate);
+        partial.schema.push_back({static_cast<uint32_t>(i+2),"__state"+std::to_string(i),aggregate.field.type,!count(aggregate)});
+    }
+    input=builder.unary(input,partial);
+    const auto intermediate=builder.dataset(input).schema;
+    const auto exchange=builder.exchange(input,root.group?ExchangeKind::Hash:ExchangeKind::Gather,root.group?partitions:1,root.group?1:0);
+    LocalPlanNode merged;merged.kind=LocalNodeKind::Aggregate;
     Schema result;
-    if (node.group) result.push_back(node.group->field);
-    for (const auto &a : node.aggregates) result.push_back(a.field);
-    return result;
-}
-std::string check_sums(const std::string &sql, const Schema &schema, const std::vector<std::string> &sums) {
-    std::string result = "SELECT ";
-    const auto limit = "CAST('" + std::string(38, '9') + "' AS DECIMAL(38,0))";
-    for (size_t i = 0; i < schema.size(); ++i) {
-        if (i) result += ", ";
-        const auto name = sql_identifier(schema[i].name);
-        bool sum = false;
-        for (const auto &column : sums) if (column == schema[i].name) sum = true;
-        result += sum ? "CASE WHEN " + name + " > " + limit + " OR " + name + " < -" + limit +
-            " THEN error('SUM exceeds DECIMAL(38,0)') ELSE " + name + " END AS " + name : name;
+    size_t offset=root.group?1:0;
+    if(root.group){merged.expressions={column(intermediate[0])};merged.schema.push_back(root.group->field);result.push_back(root.group->field);}
+    bool has_count=false;
+    for(size_t i=0;i<root.aggregates.size();++i) {
+        const auto &aggregate=root.aggregates[i];
+        const auto field=count(aggregate)?ColumnField{aggregate.field.id,aggregate.field.name,{TypeKind::Decimal,38,0},true}:aggregate.field;
+        merged.schema.push_back(field);result.push_back(aggregate.field);
+        merged.aggregates.push_back({count(aggregate)?LocalAggregateKind::Sum:function(aggregate.function),column(intermediate[offset+i])});
+        has_count|=count(aggregate);
     }
-    return result + " FROM (" + sql + ") checked";
-}
-}
-ExecutionPlan lower_bound_aggregation(const BoundPlan &p, const TableDefinition &source, uint32_t partitions) {
-    require(partitions > 0 && partitions <= 10000, "partition count");
-    const auto &node = p.nodes.back();
-    const bool grouped = bool(node.group);
-    const auto schema = result_schema(node);
-    Schema intermediate{{1, "__group", grouped ? node.group->field.type : DataType{},
-                         grouped ? node.group->field.nullable : true}};
-    std::string partial = "SELECT " + (grouped ? expression_sql(bind_bound_expression(node.group->expression, p.source_schema)) : "NULL::BIGINT") + " AS __group";
-    std::string merged = "SELECT ";
-    if (grouped) merged += "__group AS " + sql_identifier(node.group->field.name) + ", ";
-    std::vector<std::string> partial_sums, merged_sums;
-    for (size_t i = 0; i < node.aggregates.size(); ++i) {
-        const auto &a = node.aggregates[i];
-        const auto state = "__state" + std::to_string(i);
-        const auto argument = a.argument ? expression_sql(bind_bound_expression(*a.argument, p.source_schema)) : "*";
-        const auto function = count(a) ? "COUNT" : a.function == BoundAggregateFunction::Sum ? "SUM" :
-            a.function == BoundAggregateFunction::Min ? "MIN" : "MAX";
-        const auto type = count(a) ? DataType{TypeKind::Decimal, 38, 0} : a.field.type;
-        intermediate.push_back({static_cast<uint32_t>(i + 2), state, type, !count(a)});
-        partial += ", CAST(" + std::string(function) + "(" + argument + ") AS " + type_sql(type) + ") AS " + sql_identifier(state);
-        if (i) merged += ", ";
-        std::string final = std::string(count(a) || a.function == BoundAggregateFunction::Sum ? "SUM" : function) + "(" + sql_identifier(state) + ")";
-        if (count(a)) final = "CAST(COALESCE(" + final + ", 0) AS BIGINT)";
-        merged += final + " AS " + sql_identifier(a.field.name);
-        if (a.function == BoundAggregateFunction::Sum) {
-            partial_sums.push_back(state); merged_sums.push_back(a.field.name);
+    input=builder.unary(input,merged,DatasetDependency{input,root.group?DependencyKind::HashExchange:DependencyKind::Gather,0,{},exchange},domain(root.group?partitions:1));
+    if(has_count) {
+        LocalPlanNode normalized;normalized.kind=LocalNodeKind::Project;normalized.schema=result;
+        for(size_t i=0;i<result.size();++i) {
+            auto expression=column(merged.schema[i]);
+            if(i>=offset && count(root.aggregates[i-offset]))
+                expression=cast(coalesce(expression,cast(integer_expression(0),expression->type)),result[i].type);
+            normalized.expressions.push_back(expression);
         }
+        input=builder.unary(input,std::move(normalized));
     }
-    partial += " FROM input s";
-    if (p.nodes.size() == 3) partial += " WHERE " + expression_sql(bind_bound_expression(*p.nodes[1].predicate, p.source_schema));
-    if (grouped) partial += " GROUP BY " + expression_sql(bind_bound_expression(node.group->expression, p.source_schema));
-    merged += " FROM input";
-    if (grouped) merged += " GROUP BY __group";
-    partial = check_sums(partial, intermediate, partial_sums);
-    merged = check_sums(merged, schema, merged_sums);
-    std::string final = "SELECT "; Schema output;
-    for (size_t i = 0; i < node.outputs.size(); ++i) {
-        if (i) final += ", ";
-        final += expression_sql(bind_bound_expression(node.outputs[i].expression, schema)) + " AS " + sql_identifier(node.outputs[i].field.name);
-        output.push_back(node.outputs[i].field);
+    if(root.having)input=builder.filter(input,bind_native(*root.having,result));
+    LocalPlanNode projected;projected.kind=LocalNodeKind::Project;
+    bool identity=!root.having && root.outputs.size()==result.size();
+    for(size_t i=0;i<root.outputs.size();++i) {
+        const auto &output=root.outputs[i];projected.schema.push_back(output.field);projected.expressions.push_back(bind_native(output.expression,result));
+        identity &= i<result.size() && output.field==result[i] && output.expression.kind==BoundExprKind::Column && output.expression.field_id==result[i].id;
     }
-    final += " FROM input s";
-    if (node.having) final += " WHERE " + expression_sql(bind_bound_expression(*node.having, schema));
-    std::vector<PlanInput> inputs;
-    for (const auto &file : source.files) inputs.push_back({std::filesystem::absolute(file).lexically_normal(), {}});
-    for (const auto &uri : source.object_uris) { validate_object_uri(uri); inputs.push_back({{}, {}, uri}); }
-    if (source.empty_source) {
-        require(inputs.empty(), "empty source carries files"); inputs.push_back({{}, {}, {}, true});
-    }
-    require(!inputs.empty() && (source.files.empty() || source.object_uris.empty()), "invalid source files");
-    auto maps = source_dataset(0, p.source_schema, intermediate, partial, inputs, grouped ? "__group" : "");
-    auto reduce = dependent_dataset(1, maps, grouped ? DependencyKind::HashExchange : DependencyKind::Gather,
-                                    partitions, schema, merged);
-    // Preserve the publication barrier: filtering must not mask aggregate overflow.
-    auto project = dependent_dataset(2, reduce, DependencyKind::Narrow, partitions, output, final);
-    DatasetGraph graph;
-    graph.exchange_buckets = partitions; graph.result_dataset = 2;
-    graph.hash_rule = grouped ? PartitionRule::DuckDBHash : PartitionRule::FileRoundRobin;
-    if (source.snapshot) graph.snapshots.push_back(*source.snapshot);
-    graph.datasets = {std::move(maps), std::move(reduce), std::move(project)};
-    return compile_dataset_graph(graph);
+    if(!identity)input=builder.unary(input,std::move(projected));
+    return builder.finish(input);
 }
 } // namespace cspark

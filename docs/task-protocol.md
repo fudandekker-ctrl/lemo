@@ -19,7 +19,7 @@ M02 新增 `CSPARK_TASK 2` 与 `operation local_plan`；旧 SQL 任务仍按 v1 
 
 Worker 在临时目录中执行全部输出根，再发布一份完整清单及整个目录；后一个根失败会删除此前产生的全部候选输出，不产生成功清单。WorkerServer 仅在所有对象登记成功后返回 succeeded；查询释放按完整 Attempt 前缀清理所有端口。Task v2 / Result v2 不与 v1 操作混用，未知版本在执行前拒绝；v1 资料仍走原有恢复路径。Worker inventory 的 `task_protocol=2` 表示支持 v1/v2，新 master 集群准入要求 2，旧 Worker 须升级，避免将类型化任务派给只支持 v1 的节点。远程封装仍为 v5。
 
-Worker 本地构造 DuckDB 原生逻辑树并通过 PendingQuery 流式执行；输出用同一共享实例中的独立临时表连接承接批次，仍共享实例线程、内存和 spill 预算。输入及输出 Schema 的非空和 DECIMAL 精度约束检查不依赖生成计算 SQL。Hash 布局分桶和 Parquet COPY 是输出适配，仍沿用固定 DuckDB v1.4.3 Hash 语义。表提交不属于此操作。
+Worker 本地构造 DuckDB 原生逻辑树并通过 PendingQuery 流式执行；输出用同一共享实例中的独立临时表连接承接批次，仍共享实例线程、内存和 spill 预算。输入及输出 Schema 的非空和 DECIMAL 精度约束检查不依赖生成计算 SQL。局部表达式支持显式类型的 Coalesce，用于最终 COUNT 的空输入归零；安全加宽转换可保留在片段内，可能溢出的转换/运算须先形成输出验收边界。Hash 布局分桶和 Parquet COPY 是输出适配，仍沿用固定 DuckDB v1.4.3 Hash 语义。表提交不属于此操作。
 
 当前聚焦证据见 [M02 实施进度](work-items/M02-progress.md)。本节不表示分布式 Stage 主路径和 PG 入口已经迁移完成。
 

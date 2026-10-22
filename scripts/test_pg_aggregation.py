@@ -63,7 +63,9 @@ def main():
         for field in types:
             if field[0] in ('total','ids'): assert field[1]=='DECIMAL(38,0)',(name,field)
             if field[0] in ('n','nn','nb','nd'): assert field[1]=='BIGINT',(name,field)
-        assert 'stage 2 scan_project' in (job/'plan.txt').read_text()
+        assert (job/'execution.plan').read_text().startswith('CSPARK_EXECUTION_PLAN 3\n')
+        assert ' local_plan' in (job/'plan.txt').read_text()
+        assert ' scan_project' not in (job/'plan.txt').read_text()
         return job
     try:
         for i in range(2): workers.append(Worker(binary,root/('worker-'+str(i)),'512000000','4').ready())

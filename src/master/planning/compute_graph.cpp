@@ -11,19 +11,12 @@ namespace {
 void require(bool ok,const char *message) {
     if(!ok) throw std::invalid_argument(std::string("Stage planning: ")+message);
 }
-bool checked(const Expression &expression) {
-    if(!expression)return false;
-    if(expression->kind==ExpressionKind::Cast || expression->kind==ExpressionKind::Add ||
-        expression->kind==ExpressionKind::Subtract || expression->kind==ExpressionKind::Multiply)return true;
-    for(const auto &child:expression->children)if(checked(child))return true;
-    return false;
-}
 bool acceptance_boundary(const DatasetOperator &op) {
     if(op.outputs.size()>1)return true;
     for(const auto &node:op.local_plan.nodes) {
         if(node.kind==LocalNodeKind::Aggregate)return true;
-        if(node.predicate && checked(*node.predicate))return true;
-        for(const auto &expression:node.expressions)if(checked(expression))return true;
+        if(node.predicate && expression_requires_acceptance(*node.predicate))return true;
+        for(const auto &expression:node.expressions)if(expression_requires_acceptance(expression))return true;
     }
     return false;
 }

@@ -1414,7 +1414,7 @@ void run_bound_contract(const fs::path &executable, const fs::path &root) {
     for (unsigned n : {1u,4u}) {
         NetworkCoordinator query(root / ("sum-"+std::to_string(n)),workers);
         const auto graph=lower_bound_plan(decode_bound_plan(encode_bound_plan(p)),{{"orders",source}},n);
-        check(graph.stages[1].tasks.size()==1,"global SUM was partitioned into multiple consumers");
+        check(std::find_if(graph.stages.begin(),graph.stages.end(),[&](const auto &s){return s.id==graph.result_stage;})->tasks.size()==1,"global SUM was partitioned into multiple consumers");
         verify(db,{a,b},query.execute(graph),"SELECT CAST(SUM(amount) AS DECIMAL(38,0)) AS total FROM input WHERE user_id>10");
     }
     auto projected=p;projected.nodes.back().kind=BoundNodeKind::Project;
@@ -1453,7 +1453,7 @@ void run_bound_contract(const fs::path &executable, const fs::path &root) {
     NetworkCoordinator decimal_failure(root / "decimal-overflow",workers);
     bool decimal_overflow=false;
     try {decimal_failure.execute(lower_bound_plan(wide,{{"orders",TableDefinition({edge_a,edge_b},wide.source_schema)}}));}
-    catch(const std::exception &e) {decimal_overflow=std::string(e.what()).find("SUM exceeds DECIMAL(38,0)")!=std::string::npos;}
+    catch(const std::exception &e) {decimal_overflow=std::string(e.what()).find("exceeds declared DECIMAL precision")!=std::string::npos;}
     check(decimal_overflow,"SUM did not enforce DECIMAL range across partial states");
     check(!fs::exists(root / "decimal-overflow/result.parquet"),"DECIMAL range overflow published result");
     NetworkCoordinator retry(root / "retry",workers);
@@ -1496,7 +1496,8 @@ void run_aggregation_v2(const fs::path &executable, const fs::path &root) {
         NetworkCoordinator query(root/("grouped-"+std::to_string(partitions)),workers);
         auto graph=lower_bound_plan(decode_bound_plan(encode_bound_plan(p)),{{"orders",source}},partitions);
         verify(db,{a,b},query.execute(graph),oracle);
-        check(graph.stages.size()==3 && graph.stages[1].tasks.size()==partitions,"v2 aggregate graph incomplete");
+        check(graph.stages.size()>=3 && std::find_if(graph.stages.begin(),graph.stages.end(),[&](const auto &s){return s.id==graph.result_stage;})->tasks.size()==partitions,"v2 aggregate graph incomplete");
+        for(const auto &stage:graph.stages) check(stage.operation==TaskOperation::LocalPlan && stage.local_sql.empty(),"aggregate retained a compute SQL task");
     }
     auto global=p;global.nodes.back().group.reset();global.nodes.back().outputs.erase(global.nodes.back().outputs.begin());
     NetworkCoordinator qglobal(root/"global",workers);
@@ -1531,67 +1532,60 @@ void run_aggregation_v2(const fs::path &executable, const fs::path &root) {
         const auto files=kind?std::vector<fs::path>{local}:std::vector<fs::path>{edge_a,edge_b};
         bool overflow=false;
         try {query.execute(lower_bound_plan(wide,{{"orders",TableDefinition(files,wide.source_schema)}},4));}
-        catch(const std::exception &e){overflow=std::string(e.what()).find("SUM exceeds DECIMAL")!=std::string::npos;}
+        catch(const std::exception &e){overflow=std::string(e.what()).find("exceeds declared DECIMAL precision")!=std::string::npos;}
         check(overflow && !fs::exists(job/"result.parquet"),"hidden aggregate overflow was masked/published");
     }
-    // Same typed fragments, now generated through dataset dependencies and
-    // coalesced read sets. Fault injection remains entirely in this test driver.
+    // Exercise the same public graph builder with fixed 4-to-2 reads and a
+    // deterministic test-driver data loss after all map outputs are selected.
     for (bool loss : {false, true}) {
-        const auto original = lower_bound_plan(p, {{"orders", source}}, 4);
-        auto maps = source_dataset(0, p.source_schema, original.stages[0].output_schema,
-            original.stages[0].local_sql, {original.stages[0].tasks[0].inputs[0], original.stages[0].tasks[1].inputs[0]}, "__group");
-        if (loss) maps.local_sql = "SELECT * FROM (" + maps.local_sql + ") partial WHERE "
-            "(SELECT SUM(SIN(i::DOUBLE)) FROM range(CASE WHEN (SELECT MIN(amount) FROM input)<0 "
-            "THEN 100000000 ELSE 1 END) t(i)) IS NOT NULL";
-        auto merged = dependent_dataset(1, maps, DependencyKind::HashExchange, 4,
-            original.stages[1].output_schema, original.stages[1].local_sql,
-            loss ? std::vector<std::vector<uint32_t>>{{0},{1},{2},{3}} : std::vector<std::vector<uint32_t>>{{0,2},{1,3}});
-        auto projected = dependent_dataset(2, merged, DependencyKind::Narrow, 4,
-            original.stages[2].output_schema, original.stages[2].local_sql);
-        const auto graph = compile_dataset_graph({{}, 4, PartitionRule::DuckDBHash, {maps, merged, projected}, 2});
-        const auto job = root / (loss ? "coalesced-loss" : "coalesced");
-        ClusterRegistry registry(3600000);
-        FifoTaskQueue fifo;
-        const auto ticket = fifo.admit("lineage");
-        SchedulingHooks hooks;
-        if (loss) {
-            NetworkClient client(second.endpoint);
-            const auto instance = client.health();
-            registry.register_worker(client.inventory(instance).worker_id, instance, second.endpoint);
-            hooks = fifo.scheduling(ticket, registry.scheduling());
+        auto definition=build_bound_graph(p,{{"orders",source}},4);
+        if(!loss) {
+            for(auto &dataset:definition.datasets)if(dataset.logical_partitions==std::vector<uint32_t>({0,1,2,3}))dataset.logical_partitions={0,1};
+            for(auto &op:definition.operators)for(auto &dependency:op.inputs)
+                if(dependency.kind==DependencyKind::HashExchange)dependency.partition_map={{0,{0,2}},{1,{1,3}}};
         }
-        NetworkCoordinator query(job, loss ? std::vector<Endpoint>{} : std::vector<Endpoint>{second.endpoint}, {}, hooks);
-        if (loss) {
-            auto result = std::async(std::launch::async, [&] { return query.execute(graph); });
-            const TaskIdentity id{query.query_id(), 0, 0, 0};
-            const auto deadline = std::chrono::steady_clock::now() + 10s;
-            while (!fs::exists(job / "tasks" / (task_name(id) + ".selected"))) {
-                check(std::chrono::steady_clock::now() < deadline, "coalesced producer was not selected");
-                std::this_thread::sleep_for(5ms);
-            }
-            wait_running(second, {query.query_id(), 0, 1, 0});
-            const auto incarnation = NetworkClient(second.endpoint).health();
-            const auto key = remote_task_key(id);
-            check(fs::remove(second.root / ("session-" + incarnation) / "tasks" / key / "output/part-0.parquet"),
-                "cannot remove coalesced producer block");
-            check(fs::remove(job / "mirror" / key / "part-0.parquet"), "cannot remove coalesced mirror block");
-            verify(db, {a,b}, result.get(), oracle);
-            std::ifstream events(job / "materializations.log");
-            const std::string text{std::istreambuf_iterator<char>(events), std::istreambuf_iterator<char>()};
-            check(text.find("invalidated 0 0 0") != std::string::npos &&
-                text.find("ready 0 generation 2") != std::string::npos, "materialization repair lifecycle missing");
-            bool repaired = false;
-            for (const auto &attempt : query.attempts())
-                repaired |= attempt.identity.stage_id == 0 && attempt.identity.task_id == 0 &&
-                    attempt.identity.attempt_id == 1 && attempt.state == "selected";
-            check(repaired, "coalesced lost producer not recomputed");
-            check(registry.members().at(0).reserved == 0, "lineage repair retained reservations");
-            for (const auto &attempt : query.attempts()) check(attempt.stage_round > 0, "Attempt missing Stage round");
-            std::cout << "PASS shared FIFO lineage repair with pending consumer peers and global reservations\n";
-        } else verify(db, {a,b}, query.execute(graph), oracle);
-        check(graph.stages[1].tasks.size() == (loss ? 4u : 2u) && graph.stages[2].tasks.size() == (loss ? 4u : 2u),
+        const auto graph=compile_dataset_graph(definition);
+        const auto map=std::find_if(graph.stages.begin(),graph.stages.end(),[](const auto &s){return !s.exchanges.empty();});
+        const auto merge=std::find_if(graph.stages.begin(),graph.stages.end(),[](const auto &s){
+            for(const auto &port:s.tasks[0].input_ports)if(port.kind==PartitionReadKind::Shuffle)return true;
+            return false;
+        });
+        check(map!=graph.stages.end() && merge!=graph.stages.end(),"native aggregate lacks Shuffle boundary");
+        const auto job=root/(loss?"coalesced-loss":"coalesced");
+        ClusterRegistry registry(3600000);FifoTaskQueue fifo;const auto ticket=fifo.admit("lineage");
+        SchedulingHooks hooks;bool removed=false;
+        if(loss) {
+            NetworkClient client(second.endpoint);const auto instance=client.health();
+            registry.register_worker(client.inventory(instance).worker_id,instance,second.endpoint);
+            hooks=fifo.scheduling(ticket,registry.scheduling());const auto place=hooks.place;
+            hooks.place=[&,place,instance](const auto &candidates,size_t start,const TaskIdentity &id) {
+                auto assigned=place(candidates,start,id);
+                if(assigned && id.stage_id==merge->id && !removed) {
+                    const auto key=remote_task_key({id.query_id,map->id,0,0});
+                    const auto name=output_file_name(TaskOperation::LocalPlan,map->local_plan->outputs[0].id,0);
+                    check(fs::remove(second.root/("session-"+instance)/"tasks"/key/"output"/name),"cannot remove typed coalesced producer block");
+                    check(fs::remove(job/"mirror"/key/name),"cannot remove typed coalesced mirror block");removed=true;
+                }
+                return assigned;
+            };
+        }
+        NetworkCoordinator query(job,loss?std::vector<Endpoint>{}:std::vector<Endpoint>{second.endpoint},{},hooks);
+        verify(db,{a,b},query.execute(graph),oracle);
+        if(loss) {
+            std::ifstream events(job/"materializations.log");const std::string text{std::istreambuf_iterator<char>(events),std::istreambuf_iterator<char>()};
+            check(removed && text.find("invalidated "+std::to_string(map->id)+" 0 0")!=std::string::npos &&
+                text.find("ready "+std::to_string(map->id)+" generation 2")!=std::string::npos,"materialization repair lifecycle missing");
+            bool repaired=false;
+            for(const auto &attempt:query.attempts())repaired|=attempt.identity.stage_id==map->id && attempt.identity.task_id==0 &&
+                attempt.identity.attempt_id==1 && attempt.state=="selected";
+            check(repaired,"native coalesced lost producer not recomputed");
+            check(registry.members().at(0).reserved==0,"lineage repair retained reservations");
+            for(const auto &attempt:query.attempts())check(attempt.stage_round>0,"Attempt missing Stage round");
+            std::cout<<"PASS shared FIFO typed lineage repair with pending consumer peers and global reservations\n";
+        }
+        check(merge->tasks.size()==(loss?4u:2u) && std::find_if(graph.stages.begin(),graph.stages.end(),[&](const auto &s){return s.id==graph.result_stage;})->tasks.size()==(loss?4u:2u),
             "coalesced task count did not remain independent of physical buckets");
-        verify_statistics(job, query.query_id());
+        verify_statistics(job,query.query_id());
     }
     std::cout << "PASS dataset 4-to-2 bucket reads, narrow projection, missing block recomputation and materialization generation\n";
     NetworkCoordinator retry(root/"retry",workers);

@@ -70,6 +70,16 @@ Coordinator 依现有 Stage 轮次、Attempt 预算、镜像回退和取消机�
 
 `typed_execution` 真实回环运行新增：自动三 Stage 的 Filter→Project 多输出源 / 双侧 Hash Join→同键 Aggregate、完整右侧 Broadcast Join、合并三个父 Join 分区并保持配对、源 Filter/Project 两父范围合一（仅一个 Stage）、带空父集合的多输入 Union（一个 Stage 三任务）。结果与手工 Stage 同样对照 DuckDB 袋语义；Join 后同键聚合没有机械增加 Exchange。畸形生成图、循环、不完整映射和不兼容 Join 布局在派发前拒绝。相关聚焦 `typed_execution`、`dataset`、`local_plan`、`worker_local_plan` 通过；模块边界检查通过。最终完整回归仍未运行。
 
+## 公共单表 BoundPlan 原生主路径
+
+`lower_bound_plan` 现在经 `build_bound_graph` 生成 v2 计算图并统一编译为类型化 Stage。移除了该主路径的聚合/投影计算 SQL 生成；公共 BoundPlan v1 单 SUM/投影和 v2 多聚合/HAVING 均使用原生执行。源 Schema、稳定字段及快照核对仍先于图构造。私有 `graph_builder.hpp` 只组合既有 Dataset/Operator/Exchange，不引入第二套运行模型。
+
+局部 COUNT 使用原生 BIGINT 状态，最终 SUM 扩为 DECIMAL(38,0)，再用类型化 Coalesce(0) 与受检 BIGINT cast；原子输出验收位于 HAVING/裁剪之前。SUM 局部和合并精度由原生批次验收保持，底层 HUGEINT 溢出照常传播。安全的数值加宽与可能溢出的转换分开处理，避免常量提升制造额外验收 Stage。Coalesce 和宽类型 DECIMAL 整数字面量均显式校验/编码/绑定。
+
+聚焦 `bound_plan`、`bound_plan_network`、`bound_aggregation_network`、`frontend` 和真实 `pg_aggregation` 全部通过。覆盖原生局部/全局/多聚合、NULL/空输入、隐藏 SUM/HAVING、HUGEINT 及 38 位状态溢出、合成 COUNT 状态的 BIGINT 最大值/溢出、真实 Worker SIGKILL 重试；真实 PG 还覆盖 TEXT Unicode、BOOL/DATE、内部/外部固定来源与 schema/type 对照。
+
+原有 4 桶→2 消费任务和共享 FIFO 修复用例已迁至公共计算图构造器：故障由测试调用方在实际消费派发前删除生产块和镜像，保留 pending 同级任务、上游重算、Stage 轮次、物化 generation 与全局预留释放断言，不再靠注入计算 SQL 制造等待。旧 SQL 任务协议/恢复的独立兼容用例保留。
+
 ## 尚未完成
 
-既有聚合/Join 及 PG Join 后聚合入口迁移、真实 Worker 失联/重启与 Coordinator 中断续跑的新路径验证、完整语义验收和最终回归均未完成，不能据此宣称 master–worker 全链路达成。
+既有原生 LogicalPlan Join/聚合入口和 PG 多来源 Join 后聚合入口迁移、真实 Worker 失联/重启与 Coordinator 中断续跑的新路径验证、完整语义验收和最终回归均未完成，不能据此宣称 master–worker 全链路达成。

@@ -17,8 +17,8 @@ PG 物理 Agg 的分组、聚合、qual 与其真实子计划字段槽需要显�
 | 函数 | 参数 | 局部状态 | 合并 | 最终类型 / NULL |
 |---|---|---|---|---|
 | SUM | INTEGER/BIGINT（公共 API 另兼容 scale=0 DECIMAL，PG 来源不开放） | nullable DECIMAL(38,0) | 有界 SUM | DECIMAL(38,0)，无有效值为 NULL |
-| COUNT(*) | 无 | 非空 DECIMAL(38,0) 计数 | 有界加和，再检查 BIGINT | BIGINT，非空，空输入 0 |
-| COUNT(列) | 任一已支持基础字段 | 非 NULL 数量，同上 | 同上 | BIGINT，非空，空/全 NULL 为 0 |
+| COUNT(*) | 无 | 非空 BIGINT 计数 | DECIMAL(38,0) 有界加和，再检查 BIGINT | BIGINT，非空，空输入 0 |
+| COUNT(列) | 任一已支持基础字段 | 非 NULL 的 BIGINT 计数 | 同上 | BIGINT，非空，空/全 NULL 为 0 |
 | MIN/MAX | INTEGER/BIGINT/DATE/TEXT | nullable 同类型值 | 同函数 | 同参数类型，空/全 NULL 为 NULL |
 
 BOOLEAN 可分组和 COUNT；PG 没有内置 MIN(boolean)/MAX(boolean)，不伪造替代。TEXT 使用私有 PG 的 C 环境与 DuckDB 二进制文本语义；不接受自定义 COLLATE，需用实际包含 Unicode、大小写、重复文本的用例验证后才能标已支持。日期仅覆盖双方可一致表示的有限 DATE；无穷日期等既有拒绝边界保留。
@@ -30,6 +30,14 @@ BOOLEAN 可分组和 COUNT；PG 没有内置 MIN(boolean)/MAX(boolean)，不伪�
 SUM 的局部与最终值都必须在 ±(10^38−1)，超界报错、不发布最终结果；局部溢出不能因其他分区抵消而被接受。COUNT 超出 BIGINT 报错。底层 DuckDB 累加器自身溢出也传播为失败。
 
 与 PG 的明确差异：PG SUM(INTEGER) 为 BIGINT、SUM(BIGINT) 为无界 NUMERIC；本契约两者统一 DECIMAL(38,0)。HAVING 针对采用后的有界类型求值。PG 导出类型必须经适配器显式转换，不直接当作后端结果类型。
+
+## M02 原生 lowering
+
+当前公共 v1/v2 计划经 `build_bound_graph` 生成 DatasetGraph v2，再统一划分类型化 Stage。单表投影、Filter、局部/最终聚合、HAVING 和最终投影均进入 Worker 的原生逻辑计划；不依赖生成计算 SQL。独立验收边界保证所有聚合状态在 HAVING 和输出裁剪前检查。
+
+COUNT 的原生局部结果为 BIGINT，最终合并先使用 DECIMAL(38,0)，然后以类型化 Coalesce(0) 和受检 BIGINT 转换恢复空值/范围契约。计数非负，任何局部计数超过 BIGINT 也必然使最终计数超过 BIGINT，因此提前失败不改变成功结果集合。保存的 ExecutionPlan v3 显式记录新的局部 Schema；旧 v1/v2 恢复仍按旧 DECIMAL 状态和 SQL 契约执行，不静默解释成新状态。
+
+真实 PG 聚合聚焦测试已在该路径通过：包括 Unicode TEXT、BOOL/DATE 分组、全部函数、WHERE/HAVING、隐藏聚合、空输入、类型及固定内部/外部来源。对应完整 M02 验收仍待任务全部完成，见 [实施进度](work-items/M02-progress.md)。
 
 ## v2 编码与校验
 

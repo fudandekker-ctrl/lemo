@@ -1,0 +1,89 @@
+#pragma once
+#include "cspark/master/planning.hpp"
+#include "cspark/storage/uri.hpp"
+#include <algorithm>
+#include <functional>
+#include <numeric>
+#include <stdexcept>
+
+namespace cspark::typed_lowering {
+inline void require(bool ok,const char *message) {
+    if(!ok)throw std::invalid_argument(std::string("typed lowering: ")+message);
+}
+inline Expression column(const ColumnField &field,uint32_t child=0) {
+    return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,field.type,field.nullable,child,field.id,{},field.name,0,{}});
+}
+inline Expression cast(Expression expression,DataType type) {
+    if(expression->type==type)return expression;
+    return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Cast,type,expression->nullable,0,0,{},{},0,{expression}});
+}
+inline Expression coalesce(Expression expression,Expression fallback) {
+    require(expression->type==fallback->type,"coalesce type mismatch");
+    return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Coalesce,expression->type,
+        expression->nullable && fallback->nullable,0,0,{},{},0,{expression,fallback}});
+}
+inline Expression rewrite(const Expression &expression,const std::function<Expression(const BoundExpression &)> &bind) {
+    if(!expression)return {};
+    if(expression->kind==ExpressionKind::Column)return bind(*expression);
+    auto result=*expression;result.qualifier.clear();result.children.clear();
+    for(const auto &child:expression->children)result.children.push_back(rewrite(child,bind));
+    return std::make_shared<const BoundExpression>(std::move(result));
+}
+inline Expression local(const Expression &expression) {
+    return rewrite(expression,[](const BoundExpression &e) {auto result=e;result.relation_id=0;result.qualifier.clear();return std::make_shared<const BoundExpression>(std::move(result));});
+}
+inline std::vector<uint32_t> domain(uint32_t count) {std::vector<uint32_t> result(count);std::iota(result.begin(),result.end(),0);return result;}
+class GraphBuilder {
+public:
+    GraphBuilder(){graph.format_version=2;}
+    DatasetGraph graph;
+    const PartitionedDataset &dataset(uint32_t id) const {
+        auto found=std::find_if(graph.datasets.begin(),graph.datasets.end(),[&](const auto &d){return d.id==id;});
+        require(found!=graph.datasets.end(),"unknown Dataset");return *found;
+    }
+    uint32_t source(const TableDefinition &source,const Schema &schema) {
+        PartitionedDataset result;result.id=next_dataset_++;result.schema=schema;
+        std::vector<PlanInput> files;
+        for(const auto &file:source.files) {require(!file.empty(),"empty source file");files.push_back({std::filesystem::absolute(file).lexically_normal(),{}});}
+        for(const auto &uri:source.object_uris){validate_object_uri(uri);files.push_back({{},{},uri});}
+        require(source.files.empty() || source.object_uris.empty(),"mixed file/object source");
+        if(source.empty_source){require(files.empty(),"empty source carries files");files.push_back({{},{},{},true});}
+        require(!files.empty(),"source has no ranges");
+        for(size_t i=0;i<files.size();++i){result.logical_partitions.push_back(i);result.source_partitions.push_back({static_cast<uint32_t>(i),{files[i]}});}
+        if(source.snapshot)graph.snapshots.push_back(*source.snapshot);
+        graph.datasets.push_back(result);return result.id;
+    }
+    std::vector<uint32_t> apply(LocalPlan plan,std::vector<DatasetDependency> inputs,const std::vector<uint32_t> &partitions) {
+        DatasetOperator op;op.id=next_operator_++;op.local_plan=std::move(plan);op.inputs=std::move(inputs);
+        std::vector<uint32_t> outputs;
+        for(const auto &port:op.local_plan.outputs) {
+            auto root=std::find_if(op.local_plan.nodes.begin(),op.local_plan.nodes.end(),[&](const auto &n){return n.id==port.node;});
+            require(root!=op.local_plan.nodes.end(),"missing local output root");
+            PartitionedDataset d;d.id=next_dataset_++;d.schema=root->schema;d.logical_partitions=partitions;
+            outputs.push_back(d.id);op.outputs.push_back({port.id,d.id});graph.datasets.push_back(std::move(d));
+        }
+        graph.operators.push_back(std::move(op));return outputs;
+    }
+    uint32_t unary(uint32_t parent,LocalPlanNode node,std::optional<DatasetDependency> dependency={},std::vector<uint32_t> partitions={}) {
+        const auto schema=dataset(parent).schema;
+        if(partitions.empty())partitions=dataset(parent).logical_partitions;
+        LocalPlan plan;plan.inputs={{0,schema}};
+        LocalPlanNode input;input.id=0;input.schema=schema;
+        node.id=1;node.children={0};node.input_port=0;
+        plan.nodes={input,node};plan.outputs={{0,1,true}};
+        auto dep=dependency.value_or(DatasetDependency{parent,DependencyKind::Narrow,0,{},0});
+        dep.dataset_id=parent;dep.port=0;
+        return apply(std::move(plan),{dep},partitions).front();
+    }
+    uint32_t filter(uint32_t parent,Expression predicate) {
+        LocalPlanNode node;node.kind=LocalNodeKind::Filter;node.schema=dataset(parent).schema;node.predicate=std::move(predicate);
+        return unary(parent,std::move(node));
+    }
+    uint32_t exchange(uint32_t parent,ExchangeKind kind,uint32_t buckets=1,uint32_t key=0) {
+        auto id=next_exchange_++;graph.exchanges.push_back({id,parent,kind,buckets,key});return id;
+    }
+    DatasetGraph finish(uint32_t result) {graph.result_dataset=result;validate_dataset_graph(graph);return std::move(graph);}
+private:
+    uint32_t next_dataset_=1,next_operator_=1,next_exchange_=1;
+};
+} // namespace cspark::typed_lowering

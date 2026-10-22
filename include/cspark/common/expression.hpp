@@ -3,7 +3,7 @@
 #include <memory>
 
 namespace cspark {
-enum class ExpressionKind { Column, Integer, Null, Compare, And, Or, IsNull, IsNotNull, DecimalLiteral, DateLiteral, Cast, Multiply, Add, Subtract };
+enum class ExpressionKind { Column, Integer, Null, Compare, And, Or, IsNull, IsNotNull, DecimalLiteral, DateLiteral, Cast, Multiply, Add, Subtract, Coalesce };
 struct BoundExpression {
     ExpressionKind kind;
     DataType type;
@@ -28,4 +28,5 @@ Expression comparison_expression(const std::string &op, Expression left, Express
 Expression boolean_expression(ExpressionKind kind, const std::vector<Expression> &children);
 Expression null_test_expression(Expression child, bool negated);
 std::string expression_sql(const Expression &expression);
+bool expression_requires_acceptance(const Expression &expression, unsigned depth = 0);
 } // namespace cspark

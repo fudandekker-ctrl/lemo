@@ -87,6 +87,10 @@ private:
             auto result = d::make_uniq<d::BoundOperatorExpression>(e->kind == K::IsNull ? d::ExpressionType::OPERATOR_IS_NULL : d::ExpressionType::OPERATOR_IS_NOT_NULL, d::LogicalType::BOOLEAN);
             result->children = std::move(args); return std::move(result);
         }
+        if (e->kind == K::Coalesce) {
+            auto result = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_COALESCE, type(e->type));
+            result->children = std::move(args); return std::move(result);
+        }
         if (e->kind == K::Cast) return d::BoundCastExpression::AddCastToType(*connection_.context, std::move(args[0]), type(e->type));
         d::ErrorData error;
         auto name = e->kind == K::Add ? "+" : e->kind == K::Subtract ? "-" : "*";

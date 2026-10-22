@@ -1,6 +1,8 @@
 #include "cspark/master/planning.hpp"
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/executor/executor.hpp"
+#include "cspark/worker/local_plan.hpp"
+#include <algorithm>
 #include <unistd.h>
 #include <functional>
 #include <iostream>
@@ -21,7 +23,7 @@ int main() {
         const auto encoded = encode_bound_plan(p); check(encode_bound_plan(decode_bound_plan(encoded)) == encoded);
         TableDefinition definition({"/input.parquet"},p.source_schema);
         auto physical = lower_bound_plan(p,{{"orders",definition}},4);
-        check(physical.stages.size() == 2 && physical.stages[1].tasks.size() == 1 && physical.snapshots.empty());
+        check(physical.stages.size() == 2 && std::find_if(physical.stages.begin(),physical.stages.end(),[&](const auto &s){return s.id==physical.result_stage;})->tasks.size() == 1 && physical.snapshots.empty());
         auto bad = p; bad.format_version=2; rejects([&]{validate_bound_plan(bad);});
         bad=p;bad.semantic_version=2;rejects([&]{validate_bound_plan(bad);});
         bad=p;bad.nodes[2].input=3;rejects([&]{validate_bound_plan(bad);});
@@ -58,8 +60,9 @@ int main() {
         grouped.nodes={{1,BoundNodeKind::Scan,0,{},{}},root};
         const auto v2=encode_bound_plan(grouped);check(encode_bound_plan(decode_bound_plan(v2))==v2);
         const auto g=lower_bound_plan(grouped,{{"orders",definition}},4);
-        check(g.stages.size()==3 && g.result_stage==2 && g.stages[1].tasks.size()==4 && g.stages[2].tasks.size()==4);
-        check(g.stages[1].local_sql.find("SUM exceeds")!=std::string::npos && g.stages[1].local_sql.find("WHERE")==std::string::npos);
+        check(g.stages.size()>=3);
+        for(const auto &stage:g.stages) check(stage.operation==TaskOperation::LocalPlan && stage.local_sql.empty());
+        check(std::find_if(g.stages.begin(),g.stages.end(),[&](const auto &s){return s.id==g.result_stage;})->tasks.size()==4);
         auto invalid=grouped;invalid.nodes.back().aggregates[1].field.nullable=true;rejects([&]{validate_bound_plan(invalid);});
         invalid=grouped;invalid.nodes.back().aggregates[0].argument.reset();rejects([&]{validate_bound_plan(invalid);});
         invalid=grouped;invalid.nodes.back().outputs[0].expression.field_id=11;rejects([&]{validate_bound_plan(invalid);});
@@ -70,27 +73,39 @@ int main() {
         rejects([&]{decode_bound_plan(v2+"tail");});
         auto global=grouped;global.nodes.back().group.reset();global.nodes.back().outputs.erase(global.nodes.back().outputs.begin());
         const auto global_graph=lower_bound_plan(global,{{"orders",definition}},4);
-        check(global_graph.stages[1].tasks.size()==1 && global_graph.stages[2].tasks.size()==1 &&
-              global_graph.stages[0].operation==TaskOperation::ScanProject);
+        check(std::find_if(global_graph.stages.begin(),global_graph.stages.end(),[&](const auto &s){return s.id==global_graph.result_stage;})->tasks.size()==1);
         // Exercise the generated COUNT merge boundary with synthetic state rows,
         // without claiming to have generated 2^63 real source records.
         auto counts=global;counts.nodes.back().aggregates.erase(counts.nodes.back().aggregates.begin());
         counts.nodes.back().outputs.erase(counts.nodes.back().outputs.begin()+1);counts.nodes.back().having.reset();
         auto count_graph=lower_bound_plan(counts,{{"orders",definition}},4);
-        DuckDBExecutor count_db((std::filesystem::temp_directory_path()/("cspark-count-range-"+std::to_string(getpid()))).string());
-        count_db.query("CREATE TEMP TABLE input AS SELECT NULL::BIGINT __group,CAST(v AS DECIMAL(38,0)) __state0 FROM (VALUES ('9223372036854775807'),('0')) t(v)");
-        bool count_seen=false;int64_t count_value=0;
-        count_db.query(count_graph.stages[1].local_sql,[&](duckdb_data_chunk chunk) {
-            count_value=*static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk,0)));
-            count_seen=duckdb_data_chunk_get_size(chunk)==1 && count_value==INT64_MAX;
-            return true;
+        const auto count_root=std::filesystem::temp_directory_path()/("cspark-count-range-"+std::to_string(getpid()));
+        struct Cleanup {std::filesystem::path path;~Cleanup(){std::error_code error;std::filesystem::remove_all(path,error);}} cleanup{count_root};
+        DuckDBExecutor count_db(count_root.string());
+        const PlanStage *merge=nullptr,*normalize=nullptr;
+        for(const auto &stage:count_graph.stages)for(const auto &node:stage.local_plan->nodes) {
+            if(node.kind==LocalNodeKind::Aggregate && node.aggregates[0].kind==LocalAggregateKind::Sum)merge=&stage;
+            if(node.kind==LocalNodeKind::Project && node.expressions[0]->kind==ExpressionKind::Cast)normalize=&stage;
+        }
+        check(merge && normalize);
+        auto merge_count=[&](int value,const std::string &name) {
+            const auto input=count_root/(name+"-state.parquet"),output=count_root/(name+"-merged.parquet");
+            count_db.query("COPY (SELECT v::BIGINT __state0 FROM (VALUES ('9223372036854775807'),('"+std::to_string(value)+"')) t(v)) TO "+sql_string(input.string())+" (FORMAT PARQUET)");
+            const auto port=merge->local_plan->outputs[0].id;
+            auto materialized=count_db.materialize(bind_local_output(*merge->local_plan,{{merge->local_plan->inputs[0].id,{input.string()},false}},port),stage_output_schema(*merge,port));
+            materialized->query("COPY computed TO "+sql_string(output.string())+" (FORMAT PARQUET)");
+            return output;
+        };
+        const auto maximum=merge_count(0,"maximum");bool count_seen=false;
+        count_db.query(bind_local_output(*normalize->local_plan,{{normalize->local_plan->inputs[0].id,{maximum.string()},false}},normalize->local_plan->outputs[0].id),[&](duckdb_data_chunk chunk) {
+            const auto count_value=*static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk,0)));
+            count_seen=duckdb_data_chunk_get_size(chunk)==1 && count_value==INT64_MAX;return true;
         });
-        if(!count_seen) throw std::runtime_error("COUNT maximum boundary returned "+std::to_string(count_value)+": "+count_graph.stages[1].local_sql);
-        count_db.query("UPDATE input SET __state0=1 WHERE __state0=0");
-        bool count_overflow=false;std::string count_error;
-        try {count_db.query(count_graph.stages[1].local_sql);}
+        check(count_seen);
+        const auto overflow=merge_count(1,"overflow");bool count_overflow=false;std::string count_error;
+        try {count_db.query(bind_local_output(*normalize->local_plan,{{normalize->local_plan->inputs[0].id,{overflow.string()},false}},normalize->local_plan->outputs[0].id));}
         catch(const std::exception &e){count_error=e.what();count_overflow=count_error.find("9223372036854775808")!=std::string::npos && count_error.find("INT64")!=std::string::npos;}
-        if(!count_overflow) throw std::runtime_error("COUNT overflow boundary did not fail: "+count_error);
+        if(!count_overflow)throw std::runtime_error("native COUNT overflow boundary did not fail: "+count_error);
         p.snapshot=SourceSnapshot{"table",7,"file:///metadata-7.json",42};definition.snapshot=p.snapshot;
         physical=lower_bound_plan(p,{{"orders",definition}});check(physical.snapshots.size()==1 && physical.snapshots[0].snapshot_id==42);
         for(int i=0;i<4;++i) {

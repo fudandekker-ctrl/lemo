@@ -244,7 +244,7 @@ if(BUILD_TESTING)
   set_tests_properties(typed_execution PROPERTIES TIMEOUT 60)
 
   add_executable(bound_plan_test tests/plan/bound_plan_test.cpp)
-  target_link_libraries(bound_plan_test PRIVATE cspark_master cspark_entry cspark_table)
+  target_link_libraries(bound_plan_test PRIVATE cspark_master cspark_entry cspark_table cspark_worker)
   target_compile_options(bound_plan_test PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME bound_plan COMMAND bound_plan_test)
   set_tests_properties(bound_plan PROPERTIES TIMEOUT 30)

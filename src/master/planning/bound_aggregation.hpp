@@ -1,6 +1,7 @@
 #pragma once
 #include "cspark/plan/bound_plan.hpp"
+#include "cspark/plan/dataset.hpp"
 
 namespace cspark {
-ExecutionPlan lower_bound_aggregation(const BoundPlan &, const TableDefinition &, uint32_t);
+DatasetGraph build_bound_compute_graph(const BoundPlan &, const TableDefinition &, uint32_t);
 } // namespace cspark
