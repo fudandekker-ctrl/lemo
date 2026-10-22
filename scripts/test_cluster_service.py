@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Persistent membership and query service with real worker processes and PG frontend."""
+import concurrent.futures
+import json
+from pathlib import Path
+import shlex
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import duckdb
+
+binary=Path(sys.argv[1]).resolve()
+fixture=Path(sys.argv[2]).resolve()
+root=Path(tempfile.mkdtemp(prefix='cluster-service-',dir=Path(__file__).resolve().parents[1]/'runs'))
+children=[]
+
+def cli(*args,ok=True):
+    result=subprocess.run([str(binary),*map(str,args)],capture_output=True,text=True,timeout=40)
+    if ok and result.returncode:
+        raise AssertionError((args,result.stdout,result.stderr))
+    if not ok:
+        assert result.returncode, (args,'unexpected success')
+    return result.stdout
+
+def start(args,directory,label):
+    directory.mkdir(parents=True,exist_ok=True)
+    log=directory/'process.log'
+    with log.open('w') as out:
+        proc=subprocess.Popen(list(map(str,args)),stdout=out,stderr=subprocess.STDOUT)
+    children.append(proc)
+    def endpoint():
+        assert proc.poll() is None,log.read_text()
+        for line in log.read_text().splitlines():
+            if line.startswith(label+'='):
+                return line.split()[0].split('=',1)[1]
+    return proc,wait(endpoint),log
+
+def wait(predicate,timeout=30):
+    deadline=time.monotonic()+timeout
+    while time.monotonic()<deadline:
+        result=predicate()
+        if result:
+            return result
+        time.sleep(.03)
+    raise AssertionError('deadline: '+str(predicate))
+
+def members(endpoint):
+    lines=cli('cluster-members',endpoint).splitlines()
+    assert lines[0].startswith('CSPARK_MEMBERS 1 '),lines
+    result=[]
+    for line in lines[1:]:
+        fields=shlex.split(line)
+        assert len(fields)==10,fields
+        result.append(dict(id=fields[0],inc=fields[1],registration=fields[2],endpoint=fields[3],state=fields[4],
+                           slots=int(fields[5]),threads=int(fields[6]),memory=int(fields[7]),reserved=int(fields[8]),occupied=int(fields[9])))
+    return result
+
+def reserved(endpoint,count):
+    ms=members(endpoint)
+    return ms if sum(m['reserved'] for m in ms)==count else None
+
+def state(endpoint,id):
+    fields=shlex.split(cli('cluster-status',endpoint,id))
+    assert fields[:2]==['CSPARK_QUERY','1'],fields
+    return fields[2]
+
+def finish(endpoint,id,expected='succeeded'):
+    terminal=wait(lambda: (s if (s:=state(endpoint,id)) in ('succeeded','failed','cancelled') else None))
+    assert terminal==expected,cli('cluster-status',endpoint,id)
+
+def worker(coordinator,name):
+    return start([binary,'join-worker',coordinator,'127.0.0.1:0',root/name],root/name,'worker')
+
+def stop(proc):
+    if proc.poll() is None:
+        proc.kill();proc.wait(timeout=10)
+
+try:
+    db=duckdb.connect()
+    data=root/'data.parquet'
+    db.execute(f"COPY (SELECT 1::BIGINT user_id,2::BIGINT amount) TO '{data}' (FORMAT PARQUET)")
+    coor,address,_=start([fixture,root/'fixture',data],root/'fixture','coordinator')
+    # Query may wait for a node to join; clients never send a Worker list.
+    cli('cluster-submit',address,'before-join','--sql','fast')
+    assert state(address,'before-join')=='running'
+    w1,e1,_=worker(address,'w1');w2,e2,_=worker(address,'w2')
+    wait(lambda: len([m for m in members(address) if m['state']=='alive'])==2)
+    finish(address,'before-join')
+    cli('cluster-submit',address,'before-join','--sql','fast') # exact retry is idempotent
+    cli('cluster-submit',address,'before-join','--sql','slow',ok=False)
+    # Two simultaneous queries share capacity. Occupancy is a union of active and reserved keys.
+    cli('cluster-submit',address,'parallel-a','--sql','slow')
+    cli('cluster-submit',address,'parallel-b','--sql','slow')
+    observed=wait(lambda: reserved(address,4))
+    assert all(m['occupied']<=m['slots'] for m in observed),observed
+    old=next(m for m in observed if m['endpoint']==e1)
+    # Kill while tasks are in flight; remaining Worker must retry without selecting dead attempts.
+    stop(w1)
+    finish(address,'parallel-a'); finish(address,'parallel-b')
+    jobs=list((root/'fixture').glob('session-*/parallel-*'))
+    events=[shlex.split(line) for job in jobs for line in (job/'events.log').read_text().splitlines()]
+    lost=[e for e in events if e[3]=='lost' and e[2]==e1]
+    assert lost,events
+    assert all(not any(e[0:3]==old_attempt[0:3] and e[3]=='selected' for e in events) for old_attempt in lost),events
+    assert any(e[3]=='selected' and 'attempt-1' in e[1] for e in events),events
+    wait(lambda: all(m['reserved']==0 for m in members(address) if m['state']=='alive'))
+    w1,e1,_=worker(address,'w1')
+    restarted=wait(lambda: next((m for m in members(address) if m['id']==old['id'] and m['inc']!=old['inc'] and m['state']=='alive'),None))
+    assert restarted['registration']!=old['registration']
+    # Restarted Worker keeps ID; drain survives heartbeat and prevents new reservations.
+    cli('cluster-drain',address,restarted['id'])
+    wait(lambda: next(m for m in members(address) if m['id']==old['id'])['state']=='draining')
+    cli('cluster-submit',address,'cancel-running','--sql','slow')
+    during=wait(lambda: reserved(address,2))
+    assert next(m for m in during if m['id']==old['id'])['reserved']==0
+    cli('cluster-cancel',address,'cancel-running');finish(address,'cancel-running','cancelled')
+    cli('cluster-resume',address,restarted['id'])
+    cli('cluster-submit',address,'healthy','--sql','fast');finish(address,'healthy')
+    cli('cluster-result',address,'healthy',root/'healthy.parquet')
+    assert db.execute(f"SELECT * FROM read_parquet('{root/'healthy.parquet'}') ORDER BY ALL").fetchall()==[(1,2),(1,2)]
+    cli('cluster-result',address,'healthy',root/'healthy.parquet',ok=False)
+    # An invalid query fails explicitly and leaves healthy capacity reusable.
+    cli('cluster-submit',address,'bad','--sql','unknown');finish(address,'bad','failed')
+    stop(w1);stop(w2);stop(coor)
+    # Public CLI uses the real PG compiler; separate processes, two files and NULL semantics.
+    a=root/'orders-a.parquet';b=root/'orders-b.parquet'
+    db.execute('CREATE TABLE orders AS SELECT (i%13)::BIGINT user_id, CASE WHEN i%7=0 THEN NULL ELSE i::BIGINT END amount FROM range(20000) t(i)')
+    for i,path in enumerate((a,b)):
+        db.execute(f"COPY (SELECT * FROM orders WHERE rowid%2={i}) TO '{path}' (FORMAT PARQUET)")
+    coor,address,_=start([binary,'coordinator-serve','127.0.0.1:0',root/'pg','--table',f'orders={a}','--table',f'orders={b}'],root/'pg','coordinator')
+    w1,_,_=worker(address,'pg-w1');w2,_,_=worker(address,'pg-w2')
+    wait(lambda: len(members(address))==2)
+    queries=["SELECT user_id,COUNT(*) AS n,SUM(amount) AS total,MIN(amount) AS lo,MAX(amount) AS hi FROM orders GROUP BY user_id HAVING COUNT(*)>1",
+             "SELECT COUNT(*) AS n,COUNT(amount) AS nn,SUM(amount) AS total FROM orders WHERE user_id>2"]
+    def query(i):
+        job=root/f'pg-query-{i}'
+        cli('cluster-sql',address,job,'--sql',queries[i],'--partitions','3')
+        local=duckdb.connect()
+        local.execute(f"CREATE VIEW orders AS SELECT * FROM read_parquet(['{a}','{b}'])")
+        actual=local.execute(f"SELECT * FROM read_parquet('{job/'result.parquet'}') ORDER BY ALL").fetchall()
+        expected=local.execute(f'SELECT * FROM ({queries[i]}) ORDER BY ALL').fetchall()
+        assert actual==expected,(actual,expected)
+    with concurrent.futures.ThreadPoolExecutor(2) as executor:
+        list(executor.map(query,range(2)))
+    cli('cluster-submit',address,'join-rejected','--sql','SELECT a.user_id FROM orders a JOIN orders b ON a.user_id=b.user_id')
+    finish(address,'join-rejected','failed')
+    # Graceful shutdown must stop query threads and release the root lock.
+    coor.send_signal(signal.SIGTERM); assert coor.wait(timeout=10)==0
+    evidence={'passed':['late worker join','idempotent submission','global resource reservations','real Worker SIGKILL and retry',
+                        'stable ID restart and new generation','drain/resume','running cancellation','result transfer',
+                        'concurrent real PG queries versus DuckDB','unsupported Join rejection','graceful Coordinator shutdown'],
+              'root':str(root),'physical_multi_host':False}
+    (root/'validation.json').write_text(json.dumps(evidence,indent=2))
+    print(json.dumps(evidence,indent=2))
+finally:
+    for proc in reversed(children):stop(proc)
+    print('evidence='+str(root),flush=True)

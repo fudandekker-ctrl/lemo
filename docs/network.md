@@ -483,3 +483,7 @@ The new client still reads v1/v2 and marks process CPU unavailable. These are
 process-wide lifetime counters sampled separately from completed-attempt wall
 counters; they include live attempts and cleanup. They must not be added to wall
 times or asserted to sum to completed-attempt execution time.
+
+## 常驻集群与 Remote v5
+
+静态 Worker 参数入口保持可用。新增常驻 Coordinator 的注册/心跳、成员租约、跨查询预留、取消及客户端入口见[常驻集群协议](cluster.md)。Worker 新增 inventory RPC 16；托管 submit 使用 Remote v5 注册 token，旧 v1–v4 编码及独立 Worker 行为保留。常驻服务的内存索引不构成 Coordinator HA 或重启自动恢复。

@@ -33,7 +33,7 @@ namespace cspark {
 namespace fs = std::filesystem;
 namespace {
 constexpr uint64_t metadata_limit = 8 * 1024 * 1024;
-constexpr uint8_t health_command = 1, submit_command = 2, status_command = 3, file_command = 4, stats_command = 5, service_command = 6, capacity_command = 7, cancel_command = 8, close_query_command = 9, release_publication_command = 10, release_previous_command = 11, reconcile_publication_command = 12, reconcile_previous_command = 13, timings_command = 14, profile_command = 15;
+constexpr uint8_t health_command = 1, submit_command = 2, status_command = 3, file_command = 4, stats_command = 5, service_command = 6, capacity_command = 7, cancel_command = 8, close_query_command = 9, release_publication_command = 10, release_previous_command = 11, reconcile_publication_command = 12, reconcile_previous_command = 13, timings_command = 14, profile_command = 15, inventory_command = 16;
 
 uint64_t elapsed_ns(std::chrono::steady_clock::time_point start) {
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -254,9 +254,9 @@ std::string encode_remote_task(const RemoteTask &task) {
     require(task.files.size() == task.spec.inputs.size(), "input reference count mismatch");
     remote_task_key(task.spec.identity);
     std::ostringstream out;
-    const bool classified = std::any_of(task.files.begin(), task.files.end(), [](const auto &file) { return file.origin != InputOrigin::Unknown; });
+    const bool classified = !task.registration.empty() || std::any_of(task.files.begin(), task.files.end(), [](const auto &file) { return file.origin != InputOrigin::Unknown; });
     const bool objects = classified || task.publication.has_value() || std::any_of(task.spec.inputs.begin(), task.spec.inputs.end(), [](const auto &input) { return !input.uri.empty() || input.empty; });
-    out << "CSPARK_REMOTE " << (classified ? 4 : (task.publication ? 3 : (objects ? 2 : 1))) << '\n' << std::quoted(encode_task_spec(task.spec)) << '\n' << task.files.size() << '\n';
+    out << "CSPARK_REMOTE " << (!task.registration.empty() ? 5 : (classified ? 4 : (task.publication ? 3 : (objects ? 2 : 1)))) << '\n' << std::quoted(encode_task_spec(task.spec)) << '\n' << task.files.size() << '\n';
     for (size_t i = 0; i < task.files.size(); ++i) {
         const auto &file = task.files[i];
         if (!task.spec.inputs[i].uri.empty() || task.spec.inputs[i].empty) {
@@ -285,13 +285,17 @@ std::string encode_remote_task(const RemoteTask &task) {
         out << "publication " << std::quoted(target.catalog.str()) << ' ' << std::quoted(target.request_id) << ' '
             << std::quoted(target.uri) << '\n';
     }
+    if (!task.registration.empty()) {
+        require(valid_key(task.registration), "invalid cluster registration");
+        out << "registration " << std::quoted(task.registration) << '\n';
+    }
     return out.str();
 }
 
 RemoteTask decode_remote_task(const std::string &text) {
     std::istringstream in(text);
     std::string name, version, count;
-    require(bool(in >> name >> version) && name == "CSPARK_REMOTE" && (version == "1" || version == "2" || version == "3" || version == "4"), "unsupported remote task");
+    require(bool(in >> name >> version) && name == "CSPARK_REMOTE" && (version == "1" || version == "2" || version == "3" || version == "4" || version == "5"), "unsupported remote task");
     RemoteTask task;
     task.spec = decode_task_spec(quoted(in));
     require(bool(in >> count), "missing input count");
@@ -307,7 +311,7 @@ RemoteTask decode_remote_task(const std::string &text) {
             require(kind == "file" && task.spec.inputs[i].uri.empty() && !task.spec.inputs[i].empty, "invalid file marker");
         } else require(task.spec.inputs[i].uri.empty() && !task.spec.inputs[i].empty, "object input requires remote v2");
         RemoteFile file;
-        if (version == "4") {
+        if (version == "4" || version == "5") {
             std::string origin; in >> origin;
             require(origin == "source" || origin == "exchange" || origin == "unknown", "invalid input origin");
             file.origin = origin == "source" ? InputOrigin::CoordinatorSource :
@@ -324,7 +328,7 @@ RemoteTask decode_remote_task(const std::string &text) {
         task.files.push_back(std::move(file));
     }
     bool has_publication = version == "3";
-    if (version == "4") {
+    if (version == "4" || version == "5") {
         std::string marker, flag; in >> marker >> flag;
         require(marker == "has_publication" && (flag == "0" || flag == "1"), "invalid publication flag");
         has_publication = flag == "1";
@@ -333,6 +337,10 @@ RemoteTask decode_remote_task(const std::string &text) {
         std::string marker; in >> marker; require(marker == "publication", "missing publication target");
         RemoteTableWrite target; target.catalog = Endpoint::parse(quoted(in));
         target.request_id = quoted(in); target.uri = quoted(in); task.publication = std::move(target);
+    }
+    if (version == "5") {
+        std::string marker; in >> marker; require(marker == "registration", "missing cluster registration");
+        task.registration = quoted(in); require(valid_key(task.registration), "invalid cluster registration");
     }
     finish(in);
     encode_remote_task(task);
@@ -352,6 +360,27 @@ WorkerCapacity NetworkClient::capacity(const std::string &incarnation) {
                           static_cast<uint32_t>(integer(queued, 10000))};
     require(result.slots > 0 && result.running + result.queued <= result.slots, "invalid capacity");
     return result;
+}
+WorkerInventory NetworkClient::inventory(const std::string &incarnation) {
+    std::istringstream in(rpc(endpoint_, timeout_ms_, inventory_command, session_request(incarnation, "")));
+    std::string magic, version, protocol, slots, threads, memory, count;
+    require(bool(in >> magic >> version) && magic == "CSPARK_WORKER_INVENTORY" && version == "1", "invalid inventory version");
+    WorkerInventory result;
+    result.worker_id = quoted(in); result.duckdb_version = quoted(in);
+    require(bool(in >> protocol), "missing inventory protocol"); result.task_protocol = static_cast<uint32_t>(integer(protocol, UINT32_MAX));
+    require(bool(in >> protocol), "missing remote protocol"); result.remote_protocol = static_cast<uint32_t>(integer(protocol, UINT32_MAX));
+    result.hash_semantics = quoted(in);
+    require(bool(in >> slots >> threads >> memory >> count), "missing inventory resources");
+    result.slots = static_cast<uint32_t>(integer(slots, 10000));
+    result.threads = integer(threads, UINT64_MAX); result.memory_bytes = integer(memory, UINT64_MAX);
+    const auto size = integer(count, 4096);
+    require(result.slots > 0 && result.threads > 0 && result.memory_bytes > 0, "invalid inventory capacity");
+    std::set<std::string> keys;
+    for (uint64_t i = 0; i < size; ++i) {
+        auto key = quoted(in); require(valid_key(key) && keys.insert(key).second, "invalid active attempt");
+        result.active_attempts.push_back(std::move(key));
+    }
+    finish(in); return result;
 }
 NetworkStats NetworkClient::stats() {
     std::istringstream in(rpc(endpoint_, timeout_ms_, stats_command, ""));
@@ -499,6 +528,8 @@ struct NetworkServer::Impl {
     Endpoint address;
     fs::path root, session_root;
     std::string session = token();
+    std::string stable_worker_id, cluster_registration;
+    bool cluster_managed = false;
     bool worker;
     static constexpr uint32_t execution_slots = 2;
     ExecutorResources task_resources;
@@ -545,6 +576,20 @@ struct NetworkServer::Impl {
         if (worker) {
             root_lock.fd = ::open((root / "worker.lock").c_str(), O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
             require(root_lock.fd >= 0 && ::flock(root_lock.fd, LOCK_EX | LOCK_NB) == 0, "Worker root is already in use or cannot be locked");
+        }
+        if (worker) {
+            const auto identity = root / "worker.id";
+            if (!fs::exists(identity)) {
+                const auto temporary = root / ("worker-id-" + session + ".tmp");
+                { std::ofstream out(temporary); out << token() << '\n'; require(bool(out), "cannot write Worker identity"); }
+                publish_local_file(temporary, identity);
+                fs::remove(temporary);
+            }
+            require(fs::is_regular_file(fs::symlink_status(identity)) && fs::file_size(identity) == 33,
+                "invalid persistent Worker identity");
+            std::ifstream in(identity); in >> stable_worker_id; in >> std::ws;
+            require(in.eof() && stable_worker_id.size() == 32 &&
+                stable_worker_id.find_first_not_of("0123456789abcdef") == std::string::npos, "invalid persistent Worker identity");
         }
         session_root = root / ("session-" + session);
         fs::create_directories(session_root / "tasks");
@@ -663,6 +708,21 @@ struct NetworkServer::Impl {
         if (quoted(in) != session) { reply(fd, 2, "worker incarnation changed"); return; }
         in >> std::ws;
         std::string rest((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        if (packet.first == inventory_command) {
+            require(rest.empty(), "inventory request has trailing data");
+            std::ostringstream out;
+            out << "CSPARK_WORKER_INVENTORY 1 " << std::quoted(stable_worker_id) << ' '
+                << std::quoted(DuckDBExecutor::version()) << " 1 5 \"duckdb_hash_1_4_3\" "
+                << execution_slots << ' ' << task_resources.threads * execution_slots << ' '
+                << task_resources.memory_bytes * execution_slots;
+            std::lock_guard<std::mutex> lock(mutex);
+            std::vector<std::string> active;
+            for (const auto &item : entries)
+                if (item.second->active || item.second->state == "queued") active.push_back(item.first);
+            out << ' ' << active.size();
+            for (const auto &key : active) out << ' ' << std::quoted(key);
+            reply(fd, 0, out.str()); return;
+        }
         if (packet.first == capacity_command) {
             require(rest.empty(), "capacity request has trailing data");
             std::lock_guard<std::mutex> lock(mutex);
@@ -740,6 +800,8 @@ struct NetworkServer::Impl {
             const auto key = remote_task_key(request.spec.identity);
             {
                 std::lock_guard<std::mutex> lock(mutex);
+                if (cluster_managed && cluster_registration.empty()) { reply(fd, 3, "worker registration pending"); return; }
+                if (cluster_managed && request.registration != cluster_registration) { reply(fd, 2, "cluster registration changed"); return; }
                 require(!closed_queries.count(request.spec.identity.query_id), "query is closed");
                 const auto existing = entries.find(key);
                 if (existing != entries.end()) {
@@ -1011,6 +1073,12 @@ NetworkServer::NetworkServer(Endpoint bind, std::string host, fs::path root, boo
 NetworkServer::~NetworkServer() = default;
 Endpoint NetworkServer::endpoint() const { return impl_->address; }
 std::string NetworkServer::incarnation() const { return impl_->session; }
+std::string NetworkServer::worker_id() const { return impl_->stable_worker_id; }
+void NetworkServer::set_cluster_registration(const std::string &registration) {
+    require(registration.empty() || valid_key(registration), "invalid cluster registration");
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->cluster_managed = true; impl_->cluster_registration = registration;
+}
 void NetworkServer::publish(const std::string &key, const fs::path &file) {
     require(valid_key(key) && fs::is_regular_file(file), "invalid published file");
     std::lock_guard<std::mutex> lock(impl_->mutex);

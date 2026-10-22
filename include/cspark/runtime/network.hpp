@@ -28,6 +28,30 @@ public:
     using std::runtime_error::runtime_error;
 };
 struct WorkerCapacity { uint32_t slots = 0, running = 0, queued = 0; };
+struct WorkerInventory {
+    std::string worker_id;
+    std::string duckdb_version;
+    uint32_t task_protocol = 1, remote_protocol = 5;
+    std::string hash_semantics;
+    uint32_t slots = 0;
+    uint64_t threads = 0, memory_bytes = 0;
+    std::vector<std::string> active_attempts;
+};
+
+// A registration is a membership generation, distinct from a process incarnation.
+struct SchedulingWorker {
+    Endpoint endpoint;
+    std::string incarnation, registration;
+    uint32_t slots = 0;
+};
+struct SchedulingHooks {
+    std::function<std::vector<SchedulingWorker>()> discover;
+    std::function<bool(const SchedulingWorker &, const TaskIdentity &)> reserve;
+    std::function<void(const SchedulingWorker &, const TaskIdentity &)> release;
+    std::function<bool(const SchedulingWorker &)> valid;
+    std::function<bool(const SchedulingWorker &, const std::function<void()> &)> accept;
+    std::function<void(const SchedulingWorker &, const std::string &, bool)> finish_query;
+};
 
 enum class InputOrigin { Unknown, CoordinatorSource, ExchangeOutput };
 struct RemoteFile {
@@ -50,6 +74,7 @@ struct RemoteTask {
     TaskSpec spec;
     std::vector<RemoteFile> files;
     std::optional<RemoteTableWrite> publication;
+    std::string registration = {};
 };
 
 std::string remote_task_key(const TaskIdentity &id);
@@ -92,6 +117,8 @@ public:
     NetworkServer &operator=(const NetworkServer &) = delete;
     Endpoint endpoint() const;
     std::string incarnation() const;
+    std::string worker_id() const;
+    void set_cluster_registration(const std::string &registration);
     void publish(const std::string &key, const std::filesystem::path &file);
     void start();
     void wait();
@@ -134,6 +161,7 @@ public:
     // Empty if profiling was disabled; only successful live attempts are readable.
     std::string profile(const std::string &incarnation, const TaskIdentity &id);
     WorkerCapacity capacity(const std::string &incarnation);
+    WorkerInventory inventory(const std::string &incarnation);
     void submit(const std::string &incarnation, const RemoteTask &task);
     bool cancel(const std::string &incarnation, const TaskIdentity &id);
     // Requires closed/drained query and a server-verified durable publication.
@@ -198,7 +226,7 @@ std::vector<PublishedTableOutput> read_remote_table_outputs(
 
 class NetworkCoordinator {
 public:
-    NetworkCoordinator(std::filesystem::path job, std::vector<Endpoint> workers, NetworkOptions options = {});
+    NetworkCoordinator(std::filesystem::path job, std::vector<Endpoint> workers, NetworkOptions options = {}, SchedulingHooks scheduling = {});
     ~NetworkCoordinator();
     // Same-host continuation of an unfinished ordinary query; keeps its identity and retry budget.
     static std::filesystem::path resume(const std::filesystem::path &job, const std::string &query,

@@ -1,3 +1,4 @@
+#include "cluster.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/runtime/task.hpp"
 #include "cspark/runtime/scheduler.hpp"
@@ -376,6 +377,7 @@ void run_plan_cli(int argc, char **argv) {
 int main(int argc, char **argv) {
     try {
         const auto executable = fs::canonical(argv[0]);
+        if (run_cluster_cli(argc, argv)) return 0;
         if (argc == 3 && std::string(argv[1]) == "worker-stats") {
             cspark::NetworkClient client(cspark::Endpoint::parse(argv[2]), 3000);
             const auto incarnation = client.health();

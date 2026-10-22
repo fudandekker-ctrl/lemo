@@ -1,0 +1,71 @@
+{
+  "baseline": "df3124d3d9c23baea68bb3eeae7d5333071c2259",
+  "platform": {
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "binary": "/Users/dekker/code/ai/cspark/build/cspark",
+  "binary_sha256": "0c66291691c317324e0df096d92bf6d57c78133124105fbf3d4b098c8d2fc465",
+  "source_sha256": {
+    "CMakeLists.txt": "047ba826ce1a334011cdc56475d17ce503fef3ee9e5b435ea0f32024a87d3ac8",
+    "include/cspark/cluster/query_service.hpp": "dbc46fa7ec08a7fdb16f9cac2e7fd50604c70b447fa2ea2add0b399c5f4813c7",
+    "include/cspark/cluster/registry.hpp": "724933ed6329b2cc06d0bc7e759c910014acf2c8a5e4c326db5f8d0e4a9d7e78",
+    "include/cspark/runtime/network.hpp": "5598a9aa89dc34d946c797449fede7ac84905a7cbe8b588837e703a65fcb7f51",
+    "scripts/test_cluster_service.py": "34f8ec80524450d5f1b43ab41470d12b8804a614b6fa9ae13278d9b9c4d7a63a",
+    "src/cli/cluster.cpp": "d7e4725bfaeafd804d30b1935a68d05e0a1437e1ac1493dbc58c6a2166075e54",
+    "src/cli/cluster.hpp": "9e394ecb106f2bc71ec508ec392784536fc1df8f47947ab8f6bd5eadc9f2c01e",
+    "src/cli/main.cpp": "5b14e1c09225de61e29d52a81e462f83f199ee4bba67301ad1e051c17a31b285",
+    "src/cluster/protocol.hpp": "fd2858254664dce4ea0bf47c7e1186c7114aa543b7418bc9215788a71d835846",
+    "src/cluster/query_service.cpp": "8ad352e678382a33f156c1906b26c2087f7303dd0432487609be76f4884b733f",
+    "src/cluster/registry.cpp": "c0bd270feb62922814fead3e1f778ea45ecefb780f56b24d513d3697cf184029",
+    "src/cluster/worker_agent.cpp": "4fe59dc452585d5e9caf744f1c5c25f192180fae4fffbfa8dd9b7e4610b63fbc",
+    "src/runtime/network.cpp": "3ca7c08fcc755d3e48c63652d853aa5669288aa8483be23d6a288226f381ab79",
+    "src/runtime/network_coordinator.cpp": "9d04a514c7c0382a92d435782942016143bde27252991dd298e543fe6f937372",
+    "tests/cluster/registry_test.cpp": "83f7138f6a800c6bcbde714fe069b5322444e33cb341e637cfadc26e45daf000",
+    "tests/cluster/service_fixture.cpp": "6c14202ac6d195cc745618705750aed7d1cec27e390e2bee8af2d7f1d1f24b28"
+  },
+  "status": "passed",
+  "date": "2026-10-22",
+  "branch": "main",
+  "duckdb_pinned_version": "1.4.3",
+  "pg_version": "17.4",
+  "focused_tests": {
+    "passed": 2,
+    "seconds": 11.47,
+    "names": [
+      "cluster_registry",
+      "cluster_service"
+    ]
+  },
+  "full_ctest": {
+    "runs": 1,
+    "tests": 29,
+    "passed": 29,
+    "failed": 0,
+    "wall_seconds": 450.44,
+    "junit": "/Users/dekker/code/ai/cspark/runs/cluster-final.xml",
+    "log": "/Users/dekker/code/ai/cspark/runs/cluster-final-ctest.log"
+  },
+  "cluster_evidence": "/Users/dekker/code/ai/cspark/runs/cluster-service-rn999yl7/validation.json",
+  "cluster_checks": [
+    "late worker join",
+    "idempotent submission",
+    "global resource reservations",
+    "real Worker SIGKILL and retry",
+    "stable ID restart and new generation",
+    "drain/resume",
+    "running cancellation",
+    "result transfer",
+    "concurrent real PG queries versus DuckDB",
+    "unsupported Join rejection",
+    "graceful Coordinator shutdown"
+  ],
+  "build_log": "/Users/dekker/code/ai/cspark/runs/cluster-final-build.log",
+  "build_warnings": 0,
+  "dependency_bootstrap_failures": 0,
+  "physical_multi_host": false,
+  "coordinator_ha": false,
+  "linux_this_revision": false,
+  "committed": true,
+  "pushed": false
+}

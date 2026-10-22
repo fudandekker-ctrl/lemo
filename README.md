@@ -48,6 +48,23 @@ DuckDB 核心库自动下载支持 macOS universal、Linux amd64/arm64，均固�
 
 运行 `.deps/iceberg-tools/bin/python tools/console/server.py --demo --binary runs/bound-plan-final-build/cspark --port 18765`，打开打印的本地地址，即可提交 SQL、查看真实计划、结果/日志、执行历史和 Worker 资源。演示会生成自己的 20,000 行数据并启动两个 Worker；也可注册已有 Parquet 和 Worker。需要含 DuckDB 的 Python 环境，无 npm 依赖。页面还可通过 `--catalog-config FILE --catalog-table catalog.namespace.table` 选择自有/外部表，查看字段与快照，提交真实 PG 查询并保留历史绑定。具体入口、PG 限制和退出说明见 [测试控制台](docs/console.md)。
 
+## 常驻集群入口
+
+统一 Coordinator 维护 Worker 列表和跨查询容量；客户端提交 SQL 时无需指定 Worker。分别在三个终端运行：
+
+```sh
+./build/cspark coordinator-serve 127.0.0.1:19090 runs/coordinator --table orders=/absolute/a.parquet --table orders=/absolute/b.parquet
+./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker-a
+./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19092 runs/worker-b
+```
+
+```sh
+./build/cspark cluster-members 127.0.0.1:19090
+./build/cspark cluster-sql 127.0.0.1:19090 runs/query-new --sql 'SELECT user_id, COUNT(*) AS n, SUM(amount) AS total FROM orders GROUP BY user_id'
+```
+
+输出为新目录内的 `result.parquet`。第一阶段注册一个 Parquet 表，保留现有单表 PG 限制；支持注册、心跳、失联重试、排空、查询取消和稳定 Worker ID。成员表和提交幂等性仅限当前 Coordinator 进程，尚无 HA 或重启自动接管。启动、协议、容量及验证边界见[常驻集群使用说明](docs/cluster.md)。原测试页面仍使用原有静态 Worker 入口。
+
 ## 网络模式
 
 生成输入，并在三个终端依次启动两个 Worker 和一个 Coordinator：

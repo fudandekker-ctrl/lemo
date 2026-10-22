@@ -210,6 +210,7 @@ GROUP BY department;
 | Dataset / Stage | [dataset.hpp](../../include/cspark/plan/dataset.hpp)、[logical.cpp](../../src/plan/logical.cpp)、[bound_aggregation.cpp](../../src/plan/bound_aggregation.cpp)；扫描/聚合接入，一 Dataset 一 Stage | 通用阶段融合未实现；Join 仍直接生成 Stage |
 | 任务 / Exchange | [plan.hpp](../../include/cspark/plan/plan.hpp)、[dataset.cpp](../../src/plan/dataset.cpp)；支持显式读取集合和预设桶合并；桶数仍为查询级 | 逻辑/物理 Task 未显式分层，独立 Exchange 布局及动态拆并未实现 |
 | AQE 统计 | [materialization.cpp](../../src/plan/materialization.cpp)、[stage_statistics.cpp](../../src/plan/stage_statistics.cpp)；已有已选输出的运行时物化统计和最终诊断 | 统计基础不等于 AQE；动态改写及任务映射尚未实现 |
+| 集群 | [query_service.hpp](../../include/cspark/cluster/query_service.hpp)、[registry.hpp](../../include/cspark/cluster/registry.hpp)；常驻单 Coordinator、注册/心跳、租约与跨查询槽位预留、单表 PG 提交入口 | 内存成员表；无 Coordinator HA/自动查询接管；固定槽位，无公平队列保证 |
 | Worker | [network.cpp](../../src/runtime/network.cpp)、[executor.hpp](../../include/cspark/executor/executor.hpp)；固定两槽，执行器各自持 database/connection | 尚未迁移到单共享实例、多任务独立连接模型 |
 | Shuffle | [network_coordinator.cpp](../../src/runtime/network_coordinator.cpp)、[network.cpp](../../src/runtime/network.cpp)；Worker 文件服务及 Coordinator 镜像/转发 | 独立服务契约和不经 Coordinator 的目标路径尚未落实 |
 | 扫描 | [scan.hpp](../../include/cspark/table/scan.hpp)、[scan.cpp](../../src/table/scan.cpp)；固定快照并规划文件，source_dataset 按文件/对象展开 | 通用可配置范围 Split 接口尚未实现 |
@@ -232,14 +233,27 @@ GROUP BY department;
 | `plan` | `cspark_plan` | BoundPlan、Dataset、执行图、lowering、物化统计 |
 | `frontend` | `cspark_frontend` | 默认 SQL → 私有 PG → BoundPlan；PG C/Python 代码在 `tools/pg_frontend` |
 | `runtime` | `cspark_tasks`、`cspark_network` | Task 协议、Worker、调度、Coordinator 与恢复 |
+| `cluster` | `cspark_cluster` | 常驻查询服务、成员表、跨查询资源预留、Worker 心跳代理 |
 | `catalog` | `cspark_catalog` | Catalog 存储、服务、发布确认 |
 | `table` | `cspark_table` | 表定义、Iceberg、固定扫描与 FileIO 适配 |
 | `transaction` | `cspark_transaction` | Append/overwrite 与写入恢复 |
 | `cli` | 可执行文件 `cspark` | 参数、模块装配 |
 
-公共头文件位于 `include/cspark/<module>/`，实现位于 `src/<module>/`，C++ 测试位于 `tests/<module>/`。公共类型 → Task 协议 → 计划 → 前端/运行时；前端与运行时分别依赖计划，运行时不依赖 SQL 编译器。Catalog RPC 当前复用 NetworkClient，因此仍依赖运行时；表格式依赖 Catalog，事务依赖表格式与运行时。这是当前真实依赖，不宣称已经完成独立传输库或 TM 目标接口。后续职责细拆直接修改本节。
+公共头文件位于 `include/cspark/<module>/`，实现位于 `src/<module>/`，C++ 测试位于 `tests/<module>/`。公共类型 → Task 协议 → 计划 → 前端/运行时；前端与运行时分别依赖计划，运行时不依赖 SQL 编译器。cluster 只依赖 runtime/plan，由 CLI 注入 PG 编译回调；catalog 不依赖 cluster。Catalog RPC 当前复用 NetworkClient，因此仍依赖运行时；表格式依赖 Catalog，事务依赖表格式与运行时。这是当前真实依赖，不宣称已经完成独立传输库或 TM 目标接口。后续职责细拆直接修改本节。
 
 统一前端当前每次编译在私有 PG 中安装来源结构，调用真实分析/规划后停止；依赖须预先准备，不使用用户已有数据库。单表阶段要求恰好一个注册来源，支持 INTEGER/BIGINT/TEXT/BOOLEAN/DATE；多聚合和 HAVING 沿用 v2。旧路径的 Join、DECIMAL 来源/算术和 INSERT SELECT 按本次确认范围暂时拒绝，底层执行、写入和恢复能力保留。实验 PG C 实现和 libpg_query 绑定器均退出运行路径。此处不表示分布式成本优化或 PG 服务常驻化已完成。
+
+### 集群第一阶段：实现范围（2026-10-22）
+
+本批基线 `df3124d`，实现与验证边界见 [K01 交付](../work-items/K01-result.md)，入口及协议见[常驻集群](../cluster.md)。常驻单 Coordinator 维护 Worker 注册、主动心跳及反向 inventory 核验、成员租约、排空意图和跨查询执行名额；查询通过统一入口提交，沿用现有 PG 单表能力与执行图。默认一个 Coordinator、两个 Worker，不包含 HA、SQL 扩展、AQE、共享 DuckDB 实例迁移或独立 Shuffle Service。
+
+- 集群状态与单查询执行分别管理。`cluster` 模块只依赖运行时和计划，通过编译回调接入 PG，Worker 与 Catalog 不依赖前端。
+- Worker 根目录保存稳定 ID；进程重启生成新 incarnation。租约失效后的成员重入生成独立 registration，正常注册重发幂等复用。Remote v5 携带 registration，Worker 阻止旧代迟到 submit；结果选中和租约核验在同一锁内完成。旧心跳、旧预留和迟到输出不能跨代采用。失联表示租约失效，不能证明旧进程已经停止。
+- Worker 注册时核对真实 inventory，包括身份、协议/Hash/DuckDB 能力、槽位和资源预算。心跳更新 inventory；租约失效节点不得接新工作。排空意图独立于连接状态，重启/重入不会自动取消排空。
+- 调度器先原子预留再派发。占用量是预留 Attempt 与 Worker 实际活动 Attempt 的并集，避免心跳延迟、重入时的旧任务造成重复计数或超额预留。名额是当前两槽执行模型的准入单位，不代表进程内存硬限制。
+- 成功或已确认终止才释放预留；提交结果未知/失联时保留，直到查询关闭得到确认、成员代次失效，或后续心跳协助确认清理。已采用输出仍使用原 Attempt/清单与 lineage 规则。
+- 查询入口有界排队、请求 ID 幂等、状态查询、取消和结果下载。首批来源为 Coordinator 启动时注册的一张 Parquet 表；沿用不可变输入约定。原 Catalog/外部表入口和恢复接口保留，不宣称常驻服务已完成所有目录配置或 Coordinator 重启后的自动查询接管。
+- 验收使用真实两个 Worker 与并发查询，覆盖加入、排空、失联、相同根目录重启、旧代消息拒绝、资源上限、实际进程故障和迟到结果隔离。无物理多机或容量性能结论。
 
 ## 13. 开发与新终端交接
 

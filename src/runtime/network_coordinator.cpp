@@ -42,7 +42,23 @@ struct Selected {
 }
 
 struct NetworkCoordinator::Impl {
-    struct Node { Endpoint endpoint; std::string incarnation; bool alive = true; uint32_t slots = 0; };
+    struct Node {
+        Endpoint endpoint; std::string incarnation; bool alive = true; uint32_t slots = 0;
+        std::string registration = {}; bool schedulable = true;
+        SchedulingWorker descriptor() const { return {endpoint,incarnation,registration,slots}; }
+    };
+    SchedulingHooks scheduling;
+    void refresh_nodes() {
+        if (!scheduling.discover) return;
+        for (auto &node:nodes) node.schedulable=false;
+        for (const auto &worker:scheduling.discover()) {
+            auto found=std::find_if(nodes.begin(),nodes.end(),[&](const auto &node) {
+                return node.endpoint.str()==worker.endpoint.str() && node.incarnation==worker.incarnation && node.registration==worker.registration;
+            });
+            if (found==nodes.end()) nodes.push_back({worker.endpoint,worker.incarnation,true,worker.slots,worker.registration,true});
+            else found->schedulable=true;
+        }
+    }
     fs::path job;
     std::string query = query_token();
     NetworkOptions options;
@@ -121,8 +137,9 @@ struct NetworkCoordinator::Impl {
         return true;
     }
 
-    Impl(fs::path directory, std::vector<Endpoint> workers, NetworkOptions settings, const std::string &resume_query = {}, bool resume_local_table = false, RestoreTablePublication restore_publication = {})
-        : job(fs::absolute(directory).lexically_normal()), options(settings) {
+    Impl(fs::path directory, std::vector<Endpoint> workers, NetworkOptions settings, const std::string &resume_query = {}, bool resume_local_table = false, RestoreTablePublication restore_publication = {}, SchedulingHooks hooks = {})
+        : scheduling(std::move(hooks)), job(fs::absolute(directory).lexically_normal()), options(settings) {
+        check(!scheduling.discover || (scheduling.reserve && scheduling.release && scheduling.valid && scheduling.accept && scheduling.finish_query), "incomplete scheduling hooks");
         if (!resume_query.empty()) {
             recovery = load_coordinator_checkpoint(job, resume_query);
             check(recovery->context.has_value(), "resume requires saved execution context");
@@ -189,7 +206,7 @@ struct NetworkCoordinator::Impl {
                     workers.push_back(saved.worker);
             }
         }
-        check(!workers.empty() && options.max_attempts > 0 && options.max_attempts <= 1000 &&
+        check((!workers.empty() || scheduling.discover) && options.max_attempts > 0 && options.max_attempts <= 1000 &&
               options.rpc_timeout_ms > 0 && options.rpc_timeout_ms <= 60000 &&
               options.task_timeout_ms > 0 && options.task_timeout_ms <= 3600000 &&
               options.admission_timeout_ms > 0 && options.admission_timeout_ms <= 3600000, "invalid workers/retry/timeout settings");
@@ -214,7 +231,8 @@ struct NetworkCoordinator::Impl {
         }
         bool alive = false;
         for (const auto &node : nodes) alive |= node.alive;
-        check(alive || recovery.has_value(), "no reachable workers");
+        refresh_nodes();
+        check(alive || recovery.has_value() || scheduling.discover, "no reachable workers");
         if (recovery) check(depot->endpoint().str() == recovery->context->depot.str(), "original depot address not restored");
     }
 
@@ -301,6 +319,7 @@ struct NetworkCoordinator::Impl {
             bool active = false, submitted = false;
             std::chrono::steady_clock::time_point next_submit;
             std::chrono::steady_clock::time_point deadline;
+            std::chrono::steady_clock::time_point waiting_since = std::chrono::steady_clock::now();
             std::optional<Selected> selected;
         };
         std::vector<Running> running(requests.size());
@@ -309,6 +328,13 @@ struct NetworkCoordinator::Impl {
         auto lose = [&](size_t i, const std::string &detail) {
             auto &state = running[i];
             nodes[state.node].alive = false;
+            // Unknown completion retains the global reservation until query close
+            // or membership expiry. Do not make capacity available speculatively.
+            if (scheduling.discover) {
+                try { NetworkClient(nodes[state.node].endpoint,options.rpc_timeout_ms).cancel(
+                    nodes[state.node].incarnation,requests[i].spec.identity); } catch (const std::exception &) {}
+            }
+            state.waiting_since=std::chrono::steady_clock::now();
             --occupied[state.node];
             state.active = false; state.submitted = false;
             record(state.history_index, "lost", detail);
@@ -316,6 +342,7 @@ struct NetworkCoordinator::Impl {
         };
         while (true) {
             check_cancelled();
+            refresh_nodes(); occupied.resize(nodes.size(),0);
             bool done = true;
             for (size_t i = 0; i < requests.size(); ++i) {
                 check_cancelled();
@@ -325,17 +352,26 @@ struct NetworkCoordinator::Impl {
                 auto &request = requests[i];
                 if (!state.active) {
                     check(state.tries < options.max_attempts, "attempt limit reached");
+                    auto &attempt = next_attempt[{request.spec.identity.stage_id, request.spec.identity.task_id}];
+                    check(attempt < options.max_attempts, "attempt limit reached during lineage recovery");
+                    request.spec.identity.attempt_id = attempt;
                     size_t selected = nodes.size();
                     for (size_t offset = 0; offset < nodes.size(); ++offset) {
                         const auto candidate = (i + state.tries + offset) % nodes.size();
-                        if (nodes[candidate].alive && occupied[candidate] < nodes[candidate].slots) { selected = candidate; break; }
+                        if (nodes[candidate].alive && nodes[candidate].schedulable && occupied[candidate] < nodes[candidate].slots &&
+                            (!scheduling.reserve || scheduling.reserve(nodes[candidate].descriptor(),request.spec.identity))) {
+                            selected = candidate; break;
+                        }
                     }
-                    check(std::any_of(nodes.begin(), nodes.end(), [](const auto &node) { return node.alive; }), "no live workers remain");
-                    if (selected == nodes.size()) continue;
-                    state.node = selected;
-                    auto &attempt = next_attempt[{request.spec.identity.stage_id, request.spec.identity.task_id}];
-                    check(attempt < options.max_attempts, "attempt limit reached during lineage recovery");
-                    request.spec.identity.attempt_id = attempt++;
+                    if (!scheduling.discover)
+                        check(std::any_of(nodes.begin(), nodes.end(), [](const auto &node) { return node.alive; }), "no live workers remain");
+                    if (selected == nodes.size()) {
+                        if (scheduling.discover) check(std::chrono::steady_clock::now()-state.waiting_since <
+                            std::chrono::milliseconds(options.admission_timeout_ms),"cluster capacity wait deadline exceeded");
+                        continue;
+                    }
+                    state.node = selected; ++attempt;
+                    request.registration = nodes[selected].registration;
                     const auto task_directory = job / "tasks";
                     reserve_attempt(task_directory, request.spec.identity, nodes[selected].endpoint, nodes[selected].incarnation);
                     if (prepare_publication && request.spec.identity.stage_id == publication_stage) {
@@ -352,6 +388,9 @@ struct NetworkCoordinator::Impl {
                     state.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(options.admission_timeout_ms);
                 }
                 if (!state.submitted) {
+                    if (scheduling.valid && !scheduling.valid(nodes[state.node].descriptor())) {
+                        lose(i, "cluster membership expired before admission"); continue;
+                    }
                     if (std::chrono::steady_clock::now() < state.next_submit) continue;
                     check(std::chrono::steady_clock::now() < state.deadline, "worker capacity wait deadline exceeded");
                     const auto selected = state.node;
@@ -383,6 +422,8 @@ struct NetworkCoordinator::Impl {
                     if (std::chrono::steady_clock::now() > state.deadline) {
                         lose(i, "task deadline exceeded"); continue;
                     }
+                    if (scheduling.valid && !scheduling.valid(nodes[state.node].descriptor()))
+                        throw NetworkError("cluster membership expired or replaced");
                     auto status = NetworkClient(nodes[state.node].endpoint, options.rpc_timeout_ms)
                                       .status(nodes[state.node].incarnation, request.spec.identity);
                     if (status.state == "succeeded") {
@@ -395,20 +436,29 @@ struct NetworkCoordinator::Impl {
                             check(fingerprint.bytes == file.bytes, "selected mirror size changed");
                             output_hashes.push_back(fingerprint.sha256);
                         }
-                        save_attempt_selection(job / "tasks", *status.result,
-                            selected_result.publication ? selected_result.publication->sha256 : std::string{}, output_hashes);
-                        state.selected = std::move(selected_result);
+                        const auto publish = [&] {
+                            save_attempt_selection(job / "tasks", *status.result,
+                                selected_result.publication ? selected_result.publication->sha256 : std::string{}, output_hashes);
+                            state.selected = std::move(selected_result);
+                        };
+                        if (scheduling.accept) {
+                            if (!scheduling.accept(nodes[state.node].descriptor(),publish))
+                                throw NetworkError("late result belongs to an expired registration");
+                            scheduling.release(nodes[state.node].descriptor(),request.spec.identity);
+                        } else publish();
                         --occupied[state.node];
                         record(state.history_index, "selected");
                         collect_profile(request.spec.identity, nodes[state.node].endpoint, nodes[state.node].incarnation);
                     } else if (status.state == "fetch_failed") {
                         check(status.failed_input && *status.failed_input < request.files.size(), "invalid failed input index");
                         record(state.history_index, "fetch_failed", status.detail);
+                        if (scheduling.release) scheduling.release(nodes[state.node].descriptor(),request.spec.identity);
                         --occupied[state.node];
                         state.active = false; state.submitted = false;
                         check(next_attempt.at({request.spec.identity.stage_id, request.spec.identity.task_id}) < options.max_attempts,
                               "attempt limit reached after fetch failure");
                         request = repair(request, *status.failed_input);
+                        occupied.resize(nodes.size(), 0);
                     } else if (status.state == "failed") {
                         record(state.history_index, "failed", status.detail);
                         throw std::runtime_error("remote task error: " + status.detail);
@@ -704,8 +754,8 @@ struct NetworkCoordinator::Impl {
             std::ofstream log(job / "cleanup.log");
             for (const auto &node : nodes) {
                 if (node.incarnation.empty()) continue;
+                bool closed = false;
                 try {
-                    bool closed = false;
                     for (int retry = 0; retry < 3; ++retry) {
                         closed = NetworkClient(node.endpoint, options.rpc_timeout_ms).close_query(node.incarnation, query);
                         if (closed) break;
@@ -717,6 +767,7 @@ struct NetworkCoordinator::Impl {
                     log << node.endpoint.str() << ' ' << node.incarnation << " unconfirmed "
                         << std::quoted(error.what()) << '\n';
                 }
+                if (scheduling.finish_query) scheduling.finish_query(node.descriptor(),query,closed);
             }
             {
                 std::lock_guard<std::mutex> lock(terminal_mutex);
@@ -844,8 +895,8 @@ struct NetworkCoordinator::Impl {
     }
 };
 
-NetworkCoordinator::NetworkCoordinator(fs::path job, std::vector<Endpoint> workers, NetworkOptions options)
-    : impl_(std::make_unique<Impl>(std::move(job), std::move(workers), options)) {}
+NetworkCoordinator::NetworkCoordinator(fs::path job, std::vector<Endpoint> workers, NetworkOptions options, SchedulingHooks scheduling)
+    : impl_(std::make_unique<Impl>(std::move(job), std::move(workers), options, std::string{}, false, RestoreTablePublication{}, std::move(scheduling))) {}
 NetworkCoordinator::NetworkCoordinator(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 NetworkCoordinator::~NetworkCoordinator() = default;
 fs::path NetworkCoordinator::resume(const fs::path &job, const std::string &query, const std::vector<Endpoint> &workers) {

@@ -1,0 +1,78 @@
+# 常驻 Coordinator 集群第一阶段
+
+本文件记录已实现 CLI 与协议；职责和后续目标以[标准架构](design/README.md)为准。基线 `df3124d`，验证记录见 [K01](work-items/K01-result.md)。
+
+## 启动与查询
+
+依赖准备和构建见仓库 README。一个 Coordinator 启动时注册一个 Parquet 表，同名 `--table` 可重复指定多个文件。文件在 Coordinator 主机上，运行时沿用现有源文件固定和传输链路。该入口不接入 Catalog 挂载，也不扩展 SQL 能力。
+
+三个终端分别运行，根目录彼此独立：
+
+```sh
+./build/cspark coordinator-serve 127.0.0.1:19090 runs/coordinator --table orders=/absolute/a.parquet --table orders=/absolute/b.parquet
+./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker-a
+./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19092 runs/worker-b
+```
+
+绑定端口可为 `0`，从输出读取实际地址。跨机器寻址使用真实地址和 `--advertise-host HOST`，Coordinator 的查询文件服务也使用该通告主机；回环地址不能跨机器访问。此轮只验证本机真实进程与回环 TCP，不宣称物理多机可用性或性能。
+
+```sh
+./build/cspark cluster-members 127.0.0.1:19090
+./build/cspark cluster-sql 127.0.0.1:19090 runs/query-001 --sql 'SELECT user_id,COUNT(*) AS n,SUM(amount) AS total FROM orders GROUP BY user_id' --partitions 3
+```
+
+`cluster-sql` 要求新建输出目录，自动生成 request ID，提交后等待完成，下载并核验 SHA-256，打印结果路径。中断客户端不等于取消远端查询；保留输出中的 request ID 后可继续查看或取消。
+
+异步接口允许显式指定 request ID：
+
+```sh
+./build/cspark cluster-submit 127.0.0.1:19090 example-001 --sql 'SELECT COUNT(*) AS n FROM orders'
+./build/cspark cluster-status 127.0.0.1:19090 example-001
+./build/cspark cluster-result 127.0.0.1:19090 example-001 runs/result-001.parquet
+./build/cspark cluster-cancel 127.0.0.1:19090 example-001
+```
+
+同一进程内相同 ID、SQL 文本和分区数重复提交幂等；ID 搭配不同参数拒绝。结果目标文件必须不存在。状态为 queued/running/succeeded/failed/cancelled，失败细节在 status 中。取消排队查询立即转 cancelled；运行查询接受取消后等待任务退出和清理，终态不再发布结果。终态取消返回 terminal。
+
+## 成员与资源
+
+Worker 根目录 `worker.id` 是 32 位十六进制稳定身份；每次进程启动的新 incarnation 标识本次执行进程。注册记录另含 registration，租约过期重入及重启均更换，正常注册重发不更换。活跃身份不能被另一地址覆盖；换地址重启需等待旧租约过期。根目录独占锁防止同目录两个 Worker 同时运行，不能把 worker.id 复制给另一个节点。
+
+Worker 主动每 500ms 心跳；Coordinator 对 Worker 反向读取 inventory，默认 5000ms 未完成有效心跳即标记 lost。inventory 核对稳定 ID、incarnation、DuckDB v1.4.3、Task v1/Remote v5、Hash 语义、两槽及线程/内存预算。Worker 使用既有 `CSPARK_WORKER_THREADS` / `CSPARK_WORKER_MEMORY_BYTES` 设置，详见 README 的资源配置；资源预留是槽位准入，不是操作系统内存硬限制。
+
+members 每行字段为 ID、incarnation、registration、endpoint、state、slots、threads、memory_bytes、reserved、occupied。occupied 是实际活动和预留 Attempt key 的并集；实际活动包含正在取消但尚未退出的执行器，因此瞬时值可以高于槽位，期间停止新预留。每个任务原子预留后才能提交，多个查询共享同一成员表。
+
+```sh
+./build/cspark cluster-drain 127.0.0.1:19090 WORKER_ID
+./build/cspark cluster-resume 127.0.0.1:19090 WORKER_ID
+```
+
+draining 节点不接新任务，已接任务可以完成；resume 恢复接任务。排空意图跨节点失联和重入保留，Coordinator 重启后不保留。失联及网络超时不证明旧进程停止：未确认结束的预留保守保留到查询关闭确认或该注册代失效，不会立刻给另一查询复用。新一代 inventory 中的旧活动任务继续占槽。心跳会重试未完成的 query close 以回收资源。
+
+Worker 重连前清空本地 admission token，注册成功后安装新 token。迟到 submit 若 token 过期被拒绝；尚待注册则返回 busy。已运行任务不因换 token 自动消失；Coordinator 只能在同一注册代租约有效时选中结果。任务依然保存 Attempt reservation、请求、选择日志、查询终态和物化统计，沿用原重试/lineage 修复路径。
+
+## 服务边界与关闭
+
+当前固定两个查询执行线程，最多 64 个排队项、1024 个保留查询；达到上限显式拒绝。没有公平调度、多租户配额或动态资源分配保证。无 Worker 时已接查询可以等待加入，最长受现有 admission timeout 约束。参数错误和不支持的 SQL 在编译阶段转 failed，不回退其他绑定器。
+
+Coordinator 根目录由进程锁独占，每次启动创建新的 `session-*` 命名空间。成员表、request ID、状态索引只在内存；重启后 Worker 会自动重新注册，但旧查询不会自动接管，旧 request ID 不具备跨进程幂等保证。持久查询目录和原恢复工具保留，人工恢复需在原入口的约束下使用；不可把此能力当作 Coordinator HA。SIGINT/SIGTERM 会取消在执行查询、加入查询线程后退出；编译中的私有 PG 调用须先返回。
+
+SQL 仍为一个注册来源，INTEGER/BIGINT/TEXT/BOOLEAN/DATE、已有过滤/投影、单键分组、多聚合和受限 HAVING。Join、DECIMAL 来源/算术、INSERT SELECT 明确拒绝。优化器、AQE、独立 Shuffle Service、共享 DuckDB 实例、持久成员管理和 HA 后续分别实施。测试页面仍走原静态入口，本轮未迁移。
+
+## 线协议
+
+复用现有 bounded TCP RPC 的 service command 6，正文以 `CSPARK_CLUSTER 1` 开头。文本字段用 `std::quoted`，拒绝 NUL/额外字段，最大 1MiB。身份 1..80 字符，允许字母、数字、`-`、`_`。
+
+| 操作 | 正文剩余字段 | 响应 |
+|---|---|---|
+| register | `"worker_id" "incarnation" "endpoint"` | `"registration"` |
+| heartbeat | `"worker_id" "incarnation" "registration"` | `accepted` |
+| members | 无 | `CSPARK_MEMBERS 1 N`，随后 N 行上述成员字段 |
+| drain / resume | `"worker_id"` | `accepted` |
+| submit | `"request_id" partitions "sql"` | `accepted` |
+| status | `"request_id"` | `CSPARK_QUERY 1 state "detail" "opaque_key" bytes "sha256"` |
+| cancel | `"request_id"` | `accepted` 或 `terminal` |
+
+status 成功时返回服务登记的结果对象 key，文件通过现有 command 4 获取，不接受客户端路径。未成功的 key/hash 为空、bytes 为零。错误使用现有 RPC error，不伪装成成功正文。
+
+Worker inventory 新增 command 16，仍要求最前的 incarnation 信封；响应为 `CSPARK_WORKER_INVENTORY 1 "worker_id" "duckdb_version" task_protocol remote_protocol "hash_semantics" slots threads memory_bytes active_count "attempt_key"...`，活动 key 唯一且数量最多 4096。Remote v5 沿用 v4 全部输入来源和 publication 字段，末尾新增 `registration "token"`，托管 Worker submit 验证该 token。旧独立 Worker/静态入口仍支持 Remote v1–v4，不隐式依赖成员服务。
