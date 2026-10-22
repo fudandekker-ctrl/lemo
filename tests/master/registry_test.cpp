@@ -3,6 +3,7 @@
 #include "cspark/worker/client.hpp"
 #include "cspark/worker/registration.hpp"
 #include "cspark/master/registry.hpp"
+#include "cspark/master/fifo_queue.hpp"
 #include "cspark/executor/executor.hpp"
 #include <filesystem>
 #include <iostream>
@@ -28,6 +29,27 @@ int main() {
             rejects([&] { registry.register_worker("false-id",old_incarnation,worker.endpoint()); });
             auto hooks=registry.scheduling(); const auto node=hooks.discover().at(0);
             TaskIdentity a{"one",0,0,0},b{"two",0,0,0},c{"three",0,0,0};
+            check(bool(hooks.reserve_prioritized),"missing atomic priority reservation");
+            {
+                FifoTaskQueue fifo;const auto first=fifo.admit("first"),second=fifo.admit("second");
+                const TaskIdentity head{"fifo-head",0,0,0},tail{"fifo-tail",0,0,0};
+                check(hooks.reserve(node,a) && hooks.reserve(node,b),"fixture occupied capacity");
+                auto raced=hooks;unsigned probes=0;
+                // Deterministically reproduce full-at-probe, free-at-reserve.
+                // A separate probe would let the later query steal this slot.
+                raced.can_reserve=[&](const auto &,const auto &){++probes;hooks.release(node,a);return false;};
+                auto earlier=fifo.scheduling(first,raced),later=fifo.scheduling(second,raced);
+                const std::vector<SchedulingCandidate> candidates{{node,true,0}};
+                earlier.ready(head,candidates);later.ready(tail,candidates);
+                check(!later.place(candidates,0,tail) && probes==0,"priority used a racy capacity probe");
+                hooks.release(node,a);
+                check(!later.place(candidates,0,tail),"later query overtook a predecessor after capacity release");
+                check(bool(earlier.place(candidates,0,head)),"older ready task could not reserve");hooks.release(node,head);
+                check(bool(later.place(candidates,0,tail)),"later query did not proceed after predecessor dispatch");
+                hooks.release(node,tail);hooks.release(node,b);fifo.close(first);fifo.close(second);
+                check(!hooks.reserve_prioritized(node,a,{{head,{}}}),"eligible predecessor ignored");
+                check(hooks.reserve_prioritized(node,a,{{head,{node}}}),"failed predecessor registration blocked healthy work");hooks.release(node,a);
+            }
             check(hooks.reserve(node,a) && hooks.reserve(node,a) && hooks.reserve(node,b) && !hooks.reserve(node,c),"cross-query reservations exceed slots");
             auto inflated=node; inflated.slots=100;
             check(!hooks.reserve(inflated,c),"caller capacity bypassed authoritative ledger");

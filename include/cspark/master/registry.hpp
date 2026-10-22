@@ -39,6 +39,7 @@ private:
     Record *find_locked(const SchedulingWorker &worker);
     static uint32_t occupied(const Record &record);
     bool reserve(const SchedulingWorker &, const TaskIdentity &);
+    bool reserve_prioritized(const SchedulingWorker &, const TaskIdentity &, const std::vector<SchedulingPredecessor> &);
     void release(const SchedulingWorker &, const TaskIdentity &);
     bool valid(const SchedulingWorker &);
     void finish_query(const SchedulingWorker &, const std::string &, bool);

@@ -17,6 +17,13 @@ struct SchedulingCandidate {
     uint32_t occupied = 0;
 };
 
+// FIFO precedence is decided with capacity under the ledger lock. Failed
+// registrations are excluded; newly joined generations are eligible by default.
+struct SchedulingPredecessor {
+    TaskIdentity identity;
+    std::vector<SchedulingWorker> unavailable;
+};
+
 // Cluster-owned resource boundary. Callbacks must outlive the coordinator.
 // reserve/release are identity-based and idempotent; accept fences publication
 // against registration replacement. Unknown completion retains its reservation.
@@ -32,6 +39,7 @@ struct SchedulingHooks {
     std::function<void(const TaskIdentity &, const std::vector<SchedulingCandidate> &)> ready = {};
     std::function<void(const TaskIdentity &)> withdraw = {};
     std::function<std::optional<size_t>(const std::vector<SchedulingCandidate> &, size_t, const TaskIdentity &)> place = {};
+    std::function<bool(const SchedulingWorker &, const TaskIdentity &, const std::vector<SchedulingPredecessor> &)> reserve_prioritized = {};
 };
 
 } // namespace cspark

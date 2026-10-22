@@ -102,3 +102,5 @@ CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 及 PG 
 `src/frontend/pg/resident.c` 使用 PG 原生 analyze/planner hook、FDW 映射及顶层 CustomScan；本地 PG 对象/回调与 C++ 会话分开，私有计划字段只有可复制文本。`pg_adapter.cpp` 将类型化描述转为共享自有计划，`pg_gateway.cpp` 在线程内执行短 RPC 与消费续租，不调用 PG API。`pg_bridge.h` 是异常安全 C ABI；`sql.cpp` 是 libpq compile-only 客户端，`private_sql.cpp` 为显式兼容实现。PG 模块以独立 CMake target 构建，边界检查包含 C 源与头。
 
 master 的 `result_cursor.cpp` 持有最近批次重放与单个待发行；executor 的 `result_stream.cpp` 只适配 master 自有结果文件。共享协议描述数据，不持有这些角色状态。取批/关闭不持有 Query 全局锁；PG 错误/事务/子事务与上下文回调清理本地句柄，master 租约回收失联消费者。当前能力与真实验证见[常驻 frontend](resident-frontend.md)。
+
+共享 FIFO 的真实集群预留通过 `reserve_prioritized` 向 Registry 传递前序就绪任务与明确不可用注册代；Registry 在同一容量锁下检查全部当前成员和前序资格并预留。槽位释放、inventory 刷新、drain/resume 和注册变化不会穿过优先级检查与预留之间的窗口。旧 `can_reserve` 仅为观察/非权威单测兼容接口，不用于真实集群的 FIFO 原子裁决。

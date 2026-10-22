@@ -47,11 +47,17 @@ SchedulingHooks FifoTaskQueue::scheduling(uint64_t ticket, SchedulingHooks resou
         if (query == queries_.end()) return std::nullopt; // cancelled or terminal
         const auto current = query->second.ready.find({task.stage_id, task.task_id});
         if (current == query->second.ready.end() || !(current->second.identity == task)) return std::nullopt;
-        const auto workers = resources.discover ? resources.discover() : std::vector<SchedulingWorker>{};
+        const auto workers = !resources.reserve_prioritized && resources.discover ? resources.discover() : std::vector<SchedulingWorker>{};
+        std::vector<SchedulingPredecessor> predecessors;
         for (auto prior = queries_.begin(); prior != queries_.end() && prior->first <= ticket; ++prior) {
             for (const auto &item : prior->second.ready) {
                 const auto &entry = item.second;
                 if (prior->first == ticket && entry.order >= current->second.order) continue;
+                if(resources.reserve_prioritized){
+                    SchedulingPredecessor predecessor;predecessor.identity=entry.identity;
+                    for(const auto &candidate:entry.candidates)if(!candidate.available)predecessor.unavailable.push_back(candidate.worker);
+                    predecessors.push_back(std::move(predecessor));continue;
+                }
                 for (const auto &worker : workers) {
                     const auto known = std::find_if(entry.candidates.begin(), entry.candidates.end(), [&](const auto &candidate) {
                         return candidate.worker.endpoint.str() == worker.endpoint.str() &&
@@ -66,7 +72,9 @@ SchedulingHooks FifoTaskQueue::scheduling(uint64_t ticket, SchedulingHooks resou
                 }
             }
         }
-        const auto placement = reserve_worker(candidates, start, task, resources);
+        auto authoritative=resources;
+        if(resources.reserve_prioritized)authoritative.reserve=[&](const auto &worker,const auto &identity){return resources.reserve_prioritized(worker,identity,predecessors);};
+        const auto placement = reserve_worker(candidates, start, task, authoritative);
         if (placement) {
             const auto wait_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - current->second.ready_since).count();

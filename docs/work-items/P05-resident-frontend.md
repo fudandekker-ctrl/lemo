@@ -99,3 +99,9 @@ Catalog 固定版本竞态、Schema 变化和响应丢失仍待生产链路补�
 首次全量运行 `179cb5c` 已完成 47/49 项，因复核发现 PG CTAS/SELECT INTO/物化视图可包住业务 SELECT，主动在 network_cluster 运行时中止；该运行不计为完成的最终验收，日志保留 `runs/p05-final-179cb5c.log`。
 
 补齐 Utility 门禁、Query/EXPLAIN 包装递归，以及改写/内联前的本地来源和用户函数检查。新负向测试先揭示 EXPLAIN 中已分析 Query 的包装、以及视图在改写后丢失原始 RTE 的位置；按固定 PG 17.4 源码改为同时检查 analyzed Query 与权限身份后，生产 `pg_resident` 聚焦通过（21.74 秒）。CTAS/SELECT INTO、EXPLAIN/ANALYZE CTAS、物化视图、临时数据表、DO、用户函数及嵌套本地视图均被拒绝，确认无目标 PG 数据对象生成。普通 EXPLAIN 也确认无新调度事件和 Query 释放身份。修正版将重新固定代码后运行一次完整回归。
+
+## 全量回归发现并修正的共享 FIFO 竞态
+
+修正版 `9a8729c` 的生产 PG 两项测试通过，但完整回归的 `cluster_service` 出现真实 FIFO 顺序失败：前序 8 个任务只派发 6 个后，后序任务先预留成功；日志没有前序失败/重试。定位为 `can_reserve` 返回容量满后，另一个线程释放槽位，后序的独立 `reserve` 调用成功，形成检查与使用之间的窗口。该失败不是 bootstrap/环境故障；停止该次全量并保留 `runs/p05-final-9a8729c.log`。
+
+新增 in-process `SchedulingPredecessor` / `reserve_prioritized` 权威边界，FIFO 在就绪锁内传递前序任务和失败注册代，Registry 在同一容量锁下检查所有当前成员、前序资格并提交预留。新注册默认可用，明确失败的注册代仍排除；不改变 FIFO 策略、优先级或验收断言。Registry 单测确定性模拟“探测时满、预留时空”的旧竞态，确认不再使用分离探测；`master_control`、`cluster_registry`、`cluster_service` 各连续 3 次通过（合计 51.76 秒）。最终版本据此重新固定后做完整回归。
