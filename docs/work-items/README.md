@@ -22,13 +22,14 @@
 | F01 | 分区计算定义、物化统计及显式读取集合 | [实现映射](F01-design.md)、[交付](F01-result.md)、[验证记录](F01-validation.json) |
 | R01 | 现有角色归位、公共基础与构建依赖分离 | [源码模块](../modules.md)、[交付](R01-result.md)、[验证记录](R01-validation.json) |
 | M01 | master 共享 FIFO、Stage 轮次、异常闭环与诊断 | [交付](M01-result.md)、[验证记录](M01-validation.json) |
+| M02 | Schema 多端口计算图、Spark 风格 Stage/Shuffle、Worker 原生 DuckDB 及同图恢复 | [交付](M02-result.md)、[验证记录](M02-validation.json)、[开发历史](M02-progress.md) |
 | E03 | Worker spill 配置、查询错误信息与失败输出生命周期 | [交付](E03-result.md)、[验证记录](E03-validation.json) |
 
 状态以各交付记录及对应制品为准。历史测试成功不自动覆盖当前工作区，回环 TCP 或 VM 验证不代表物理多主机、规模容量或性能验证。
 
 ## 新实现任务
 
-- [M02：master–worker 分布式计算计划实施交接](M02-master-worker-compute.md)：正在实施；设计在标准架构第 9.1—9.6 节，[进度与聚焦证据](M02-progress.md)，尚未完成最终验收。
+M02 已完成并纳入上表；[原始任务卡](M02-master-worker-compute.md)保留为范围与验收依据。当前没有据此自动启动的新实现任务。
 
 按[标准设计的开发交接规则](../design/README.md#13-文档维护与交接)，依据用户当前指定范围和源码差距制定切片。新卡片填写真实基线、输入输出、文件所有权、非目标及验收；不继承已经完成卡片的旧启动命令、所有权或设计阶段限制。
 

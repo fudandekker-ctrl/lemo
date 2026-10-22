@@ -21,7 +21,7 @@ Worker 在临时目录中执行全部输出根，再发布一份完整清单及�
 
 Worker 本地构造 DuckDB 原生逻辑树并通过 PendingQuery 流式执行；输出用同一共享实例中的独立临时表连接承接批次，仍共享实例线程、内存和 spill 预算。输入及输出 Schema 的非空和 DECIMAL 精度约束检查不依赖生成计算 SQL。局部表达式支持显式类型的 Coalesce，用于最终 COUNT 的空输入归零；安全加宽转换可保留在片段内，可能溢出的转换/运算须先形成输出验收边界。Hash 布局分桶和 Parquet COPY 是输出适配，仍沿用固定 DuckDB v1.4.3 Hash 语义。表提交不属于此操作。
 
-当前聚焦证据见 [M02 实施进度](work-items/M02-progress.md)。本节不表示分布式 Stage 主路径和 PG 入口已经迁移完成。
+默认 Stage/Task 主路径、PG 双来源入口及默认便利构造器均已迁移到类型化计划。完整交付范围与最终验证见 [M02 交付](work-items/M02-result.md)，开发历史见 [实施进度](work-items/M02-progress.md)。后文 SQL 算子及取模布局描述仅属于 v1 显式兼容路径。
 
 ## v1 任务描述
 
@@ -107,7 +107,7 @@ pending → running → succeeded
 
 Worker 捕获到的 SQL、输入、文件系统、内存等异常当前统一按任务错误处理，不从错误文本推断可重试性。阶段中任一任务不可重试或耗尽次数后，不再启动后续重试；已启动进程会被收割。异常退出调度函数时，尚未收割的子进程由清理器终止并回收。
 
-## 当前边界
+## v1 本地协议边界（网络能力另述）
 
 这是单 Coordinator、可信本地文件系统上的协议；SQL 与路径来自 Coordinator。源文件和已提交输出在查询期间必须保持不变。字节数检查不能识别同大小内容变化；行数由 Worker 记录，验收不重新扫描全部文件。没有超时检测、上游阶段重算、内容校验和、跨机器传输、持久化选择日志、并发提交仲裁或断电恢复保证。成功目录重命名要求同一文件系统。
 
@@ -138,7 +138,7 @@ Worker 在执行局部 SQL 前检查完整输入 Schema，计算后检查输出 
 
 `hash_project` 使用 ScanProject 的输入/输出 Schema 字段，后面追加 `partition_key "列名"`。键必须存在于输出结构中，所有分区均生成文件（允许零行）；消费者仍通过选中生产任务及分区引用读取。规则名为 `duckdb_hash_1_4_3`，计算 `hash(key) % partition_count`，NULL 使用同一版本 DuckDB 的确定性 Hash。执行 Worker 必须使用 v1.4.3，否则拒绝任务；不承诺跨版本 Hash 稳定性。单个键的类型在阶段 Schema 中固定。
 
-SQL 聚合使用 HashProject 计算局部值，发送 `__key` 和精确 DECIMAL(38,0) 中间值；下游 ScanProject 按键合并并直接输出用户声明的列名/类型。全局聚合使用内部 NULL 键，空输入的 COUNT 为 0、SUM 为 NULL。旧固定聚合命令仍保留原取模协议。
+SQL 聚合使用 HashProject 计算局部值，发送 `__key` 和精确 DECIMAL(38,0) 中间值；下游 ScanProject 按键合并并直接输出用户声明的列名/类型。全局聚合使用内部 NULL 键，空输入的 COUNT 为 0、SUM 为 NULL。显式 legacy 聚合构造器仍保留原取模协议；默认聚合命令使用 Task v2 的独立 Hash Exchange。
 
 ## 通用双输入 Join
 

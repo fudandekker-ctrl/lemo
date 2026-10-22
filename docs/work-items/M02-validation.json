@@ -1,0 +1,511 @@
+{
+  "date": "2026-10-22",
+  "status": "complete",
+  "scope": "M02 and standard design 9.1-9.6; no cache reuse, AQE or performance baseline",
+  "baseline": "5fe4f58",
+  "implementation_head": "af9836323c5d1658566b15b88965c797793f58e5",
+  "pushed": false,
+  "platform": {
+    "system": "Darwin",
+    "machine": "arm64",
+    "macos": "13.5.1"
+  },
+  "source": {
+    "files": 207,
+    "sha256": "97be1bfcd2fbcd2551eaabb9cfbaa62128c5ae5037f0c319532d338e9d201c4f",
+    "recipe": "sha256(JSON sorted path/sha256 entries, sort_keys=True, separators=comma/colon; tracked src/include/tests/scripts/tools and CMakeLists.txt)",
+    "manifest": "runs/m02-source-manifest.json"
+  },
+  "binary_sha256": "81398ffb748770c771ee9a0a6393dab89dce9f50a89876df1b19015144787136",
+  "preflight": {
+    "duckdb_bootstrap": "passed --cpp; official 1.4.3 archive and matching source headers checksums verified",
+    "pg_bootstrap": "passed 17.4 checksum/version",
+    "configure": "passed Debug Ninja",
+    "build": "passed -j4",
+    "module_boundaries": "passed 129 source/header files",
+    "fixture_imports": "duckdb, pyarrow, pyiceberg, sqlalchemy catalog passed",
+    "enabled_tests": 39
+  },
+  "full_regression": {
+    "command": "ctest --test-dir build --output-on-failure -j 1 --output-junit /Users/dekker/code/ai/cspark/runs/m02-final-junit.xml",
+    "status": "passed",
+    "log": "runs/m02-final-regression.log",
+    "junit": "runs/m02-final-junit.xml",
+    "passed": 39,
+    "failed": 0,
+    "skipped": 0,
+    "seconds": 520.5,
+    "timestamp": "2026-10-22T23:41:41",
+    "parallelism": 1,
+    "exit_code": 0,
+    "log_sha256": "2e6bb336588e146d2ef6c215787b9d217ee9ad53a6604fb413f7170f60feda29",
+    "junit_sha256": "d46e41883280cbd6b07ac8fe43bf5b476ac56d54356be43a0d091099776d0e8e",
+    "tests": [
+      {
+        "name": "module_boundaries",
+        "status": "passed",
+        "seconds": 0.111345
+      },
+      {
+        "name": "worker_node",
+        "status": "passed",
+        "seconds": 0.637767
+      },
+      {
+        "name": "worker_local_plan",
+        "status": "passed",
+        "seconds": 0.165405
+      },
+      {
+        "name": "master_control",
+        "status": "passed",
+        "seconds": 0.0317049
+      },
+      {
+        "name": "cluster_registry",
+        "status": "passed",
+        "seconds": 0.626218
+      },
+      {
+        "name": "worker_resources",
+        "status": "passed",
+        "seconds": 1.38435
+      },
+      {
+        "name": "hdfs_transport",
+        "status": "passed",
+        "seconds": 3.92621
+      },
+      {
+        "name": "hdfs_bridge",
+        "status": "passed",
+        "seconds": 20.8871
+      },
+      {
+        "name": "catalog_gc",
+        "status": "passed",
+        "seconds": 0.222258
+      },
+      {
+        "name": "immutable_file",
+        "status": "passed",
+        "seconds": 0.0349134
+      },
+      {
+        "name": "cluster_service",
+        "status": "passed",
+        "seconds": 15.91
+      },
+      {
+        "name": "pg_bound_plan",
+        "status": "passed",
+        "seconds": 5.28622
+      },
+      {
+        "name": "pg_relational",
+        "status": "passed",
+        "seconds": 15.3138
+      },
+      {
+        "name": "pg_aggregation",
+        "status": "passed",
+        "seconds": 20.3203
+      },
+      {
+        "name": "catalog_frontend",
+        "status": "passed",
+        "seconds": 19.4786
+      },
+      {
+        "name": "s3_table_write",
+        "status": "passed",
+        "seconds": 33.7409
+      },
+      {
+        "name": "s3_write",
+        "status": "passed",
+        "seconds": 8.09474
+      },
+      {
+        "name": "iceberg_encoding",
+        "status": "passed",
+        "seconds": 9.43428
+      },
+      {
+        "name": "s3_scan",
+        "status": "passed",
+        "seconds": 69.4227
+      },
+      {
+        "name": "iceberg_scan",
+        "status": "passed",
+        "seconds": 64.9786
+      },
+      {
+        "name": "catalog_service",
+        "status": "passed",
+        "seconds": 0.448086
+      },
+      {
+        "name": "catalog",
+        "status": "passed",
+        "seconds": 0.21888
+      },
+      {
+        "name": "insert_context",
+        "status": "passed",
+        "seconds": 0.0502765
+      },
+      {
+        "name": "coordinator_checkpoint",
+        "status": "passed",
+        "seconds": 0.516853
+      },
+      {
+        "name": "stage_statistics",
+        "status": "passed",
+        "seconds": 0.0321926
+      },
+      {
+        "name": "dataset",
+        "status": "passed",
+        "seconds": 0.0458503
+      },
+      {
+        "name": "typed_recovery",
+        "status": "passed",
+        "seconds": 2.23847
+      },
+      {
+        "name": "typed_execution",
+        "status": "passed",
+        "seconds": 4.21742
+      },
+      {
+        "name": "bound_plan",
+        "status": "passed",
+        "seconds": 0.0577731
+      },
+      {
+        "name": "frontend",
+        "status": "passed",
+        "seconds": 26.8195
+      },
+      {
+        "name": "executor",
+        "status": "passed",
+        "seconds": 0.047359
+      },
+      {
+        "name": "native_plan",
+        "status": "passed",
+        "seconds": 0.0323451
+      },
+      {
+        "name": "task_protocol",
+        "status": "passed",
+        "seconds": 0.146454
+      },
+      {
+        "name": "local_plan",
+        "status": "passed",
+        "seconds": 0.00968154
+      },
+      {
+        "name": "scheduler_retry",
+        "status": "passed",
+        "seconds": 2.13326
+      },
+      {
+        "name": "bound_aggregation_network",
+        "status": "passed",
+        "seconds": 4.90427
+      },
+      {
+        "name": "bound_plan_network",
+        "status": "passed",
+        "seconds": 1.52472
+      },
+      {
+        "name": "network_cluster",
+        "status": "passed",
+        "seconds": 186.183
+      },
+      {
+        "name": "aggregation",
+        "status": "passed",
+        "seconds": 0.721107
+      }
+    ],
+    "detailed_log": "runs/m02-final-ctest-detail.log",
+    "detailed_log_sha256": "17d7d7d7ba1619809c71af24c93ae767128367a367a1d0793e220316ea62e670"
+  },
+  "requirements": [
+    {
+      "id": "graph_contract",
+      "requirement": "Dataset/Operator、多端口、Schema/依赖/覆盖/环拒绝",
+      "sources": [
+        "include/cspark/plan/dataset.hpp",
+        "src/plan/dataset_graph.cpp",
+        "src/protocol/local_plan.cpp"
+      ],
+      "tests": [
+        "local_plan",
+        "dataset",
+        "typed_execution",
+        "bound_plan"
+      ],
+      "status": "verified_current_sources_and_final_full_regression"
+    },
+    {
+      "id": "spark_stage",
+      "requirement": "窄依赖父映射、连续 Stage 收集及必要语义边界",
+      "sources": [
+        "src/master/planning/compute_graph.cpp",
+        "src/plan/dataset_graph.cpp"
+      ],
+      "tests": [
+        "typed_execution",
+        "dataset",
+        "bound_aggregation_network"
+      ],
+      "status": "verified_current_sources_and_final_full_regression"
+    },
+    {
+      "id": "independent_layouts",
+      "requirement": "来源/Exchange/读取/任务/槽位独立，3/5 桶与拆并",
+      "sources": [
+        "include/cspark/plan/plan.hpp",
+        "src/plan/typed_execution.cpp"
+      ],
+      "tests": [
+        "typed_execution",
+        "worker_local_plan",
+        "master_control"
+      ],
+      "status": "verified_current_sources_and_final_full_regression"
+    },
+    {
+      "id": "native_duckdb",
+      "requirement": "类型化片段本地绑定，原生 PendingQuery，不经计算 SQL",
+      "sources": [
+        "src/worker/local_plan.cpp",
+        "src/executor/native_plan.cpp",
+        "scripts/bootstrap_duckdb.py"
+      ],
+      "tests": [
+        "native_plan",
+        "worker_local_plan",
+        "executor",
+        "worker_node",
+        "worker_resources"
+      ],
+      "status": "verified_current_sources_and_final_full_regression"
+    },
+    {
+      "id": "relational_semantics",
+      "requirement": "PG→结果，Hash/Broadcast/Join 后聚合，袋语义/NULL/空/精度/溢出",
+      "sources": [
+        "src/master/planning/logical.cpp",
+        "src/frontend/sql.cpp",
+        "tools/pg_frontend/pg_frontend.c",
+        "tools/pg_frontend/relational.py"
+      ],
+      "tests": [
+        "pg_relational",
+        "pg_aggregation",
+        "pg_bound_plan",
+        "bound_plan",
+        "typed_execution",
+        "bound_plan_network",
+        "bound_aggregation_network",
+        "network_cluster"
+      ],
+      "status": "verified_current_sources_and_final_full_regression"
+    },
+    {
+      "id": "multi_output_atomicity",
+      "requirement": "实际多输出、后根失败无部分发布、完整 Attempt 选择",
+      "sources": [
+        "src/worker/task_execution.cpp",
+        "src/protocol/task.cpp",
+        "src/master/recovery/attempt_checkpoint.cpp"
+      ],
+      "tests": [
+        "worker_local_plan",
+        "typed_execution",
+        "task_protocol"
+      ],
+      "status": "verified_current_sources_and_final_full_regression"
+    },
+    {
+      "id": "recovery_controls",
+      "requirement": "同图重算、Worker 失联/重启、响应丢失、预算、迟到围栏、FIFO、取消、释放",
+      "sources": [
+        "src/master/query/coordinator.cpp",
+        "src/master/scheduling/network_scheduler.cpp",
+        "src/master/recovery/coordinator_checkpoint.cpp"
+      ],
+      "tests": [
+        "typed_recovery",
+        "typed_execution",
+        "network_cluster",
+        "cluster_service",
+        "cluster_registry",
+        "master_control",
+        "scheduler_retry",
+        "coordinator_checkpoint"
+      ],
+      "status": "verified_current_sources_and_final_full_regression"
+    },
+    {
+      "id": "versioned_compatibility",
+      "requirement": "计划/Task/Result 版本及旧资料恢复，未知格式先拒绝",
+      "sources": [
+        "src/plan/plan_codec.cpp",
+        "src/protocol/task.cpp",
+        "src/master/recovery/coordinator_checkpoint.cpp"
+      ],
+      "tests": [
+        "frontend",
+        "dataset",
+        "task_protocol",
+        "coordinator_checkpoint",
+        "worker_local_plan",
+        "network_cluster"
+      ],
+      "status": "verified_current_sources_and_final_full_regression"
+    },
+    {
+      "id": "documentation",
+      "requirement": "标准设计、协议/模块说明、交付与实际验证",
+      "sources": [
+        "docs/design/README.md",
+        "docs/task-protocol.md",
+        "docs/execution-plan.md",
+        "docs/modules.md",
+        "docs/work-items/M02-result.md"
+      ],
+      "tests": [
+        "module_boundaries"
+      ],
+      "status": "verified_current_sources_and_final_full_regression"
+    }
+  ],
+  "exclusions": [
+    "cache reuse",
+    "AQE",
+    "performance baseline",
+    "speculative execution",
+    "fair pools",
+    "autoscaling",
+    "HA"
+  ],
+  "limitations": [
+    "macOS ARM64 loopback verification only; physical multi-host and Linux native ABI not verified",
+    "PG SQL limited to single table or two-source one-key inner equi Join; Join HAVING, outer/multiple-key Joins, DECIMAL source/arithmetic and INSERT SELECT reject",
+    "retains coordinator recovery mirrors; no general Shuffle service rewrite",
+    "multiple pure output roots can recompute; no shared execution/cache promise",
+    "bounded local SUM states fail on local overflow even if other partitions could cancel it",
+    "Worker restart retains previous session recovery/diagnostic directories; current reservation and coordinator-intermediate cleanup is not global old-session garbage collection"
+  ],
+  "development_observations": [
+    "Native SUM fixture expectation corrected to 49499945; no engine semantic change",
+    "DuckDB TableFunction binding moved outside RunFunctionInTransaction to avoid recursive connection lock",
+    "Arithmetic overflow oracle accepts DuckDB overflow or explicit decimal acceptance at the same required boundary",
+    "PG multi-source exporter originally rejected single-table HAVING before delegation; fixed and frontend passed",
+    "Iceberg empty-input rejection assertion updated from old empty source wording to shared invalid empty prefix; underlying rejection unchanged"
+  ],
+  "bootstrap_failures": [],
+  "pre_final_observation": {
+    "passed": 38,
+    "failed": 1,
+    "seconds": 529.26,
+    "log": "runs/m02-pre-final-regression.log",
+    "junit": "runs/m02-pre-final-junit.xml",
+    "failure": "cluster_service retained pre-M02 assertion that supported self Join must fail; production query succeeded. All other 38 tests passed. No bootstrap failure.",
+    "correction": "Retain rejection coverage with unsupported LEFT JOIN; add real clustered Join followed by aggregate bag oracle. No engine change or timeout relaxation.",
+    "source_commit": "8ee74cf",
+    "command": "ctest --test-dir build --output-on-failure -j 1 --output-junit /Users/dekker/code/ai/cspark/runs/m02-final-junit.xml"
+  },
+  "correction_validation": {
+    "command": "ctest --test-dir build -R '^cluster_service$' --output-on-failure",
+    "passed": 1,
+    "failed": 0,
+    "seconds": 15.53,
+    "scope": "final test source adds clustered Join aggregate oracle and retains unsupported outer Join rejection"
+  },
+  "final_regression_source_unchanged": true,
+  "dependencies": {
+    "duckdb_version": "1.4.3",
+    "duckdb_source_archive_sha256": "b6a2afd09d9cf07e50d5cd07077df7f7697b61cca2eb00754f5adf89a1ae6c64",
+    "duckdb_osx_release_archive_sha256": "efd0c2424589f0d5743ffdc0de22ce84b99bf307c330752f44277cffa3406e43",
+    "duckdb_library_sha256": "e22548be6012078788cf5fd845835323c43d3e96c6ed55a45ae96a942b964acd",
+    "postgresql_version": "17.4",
+    "postgresql_source_archive_sha256": "c4605b73fea11963406699f949b966e5d173a7ee0ccaef8938dec0ca8a995fe7"
+  },
+  "fault_evidence": {
+    "worker_local_plan": [
+      "PASS typed local Worker adapter: multiple ports, Join/SUM, NULL, empty, duplicates"
+    ],
+    "cluster_service": [
+      "late worker join",
+      "FIFO ready sets and membership resume",
+      "idle predecessor bypass",
+      "queued cancellation",
+      "stage lifecycle logs",
+      "scheduler diagnostics",
+      "idempotent submission",
+      "global resource reservations",
+      "real Worker SIGKILL and retry",
+      "stable ID restart and new generation",
+      "drain/resume",
+      "running cancellation",
+      "result transfer",
+      "explicit terminal result release",
+      "service path ownership rejection",
+      "concurrent real PG queries and Join aggregate versus DuckDB",
+      "unsupported outer Join rejection",
+      "graceful Coordinator shutdown"
+    ],
+    "typed_recovery": [
+      "PASS typed coordinator SIGKILL/resume, fixed graph, Worker restart, lost submit reply, mirror reuse, lineage repair and original budget /Users/dekker/code/ai/cspark/runs/typed-recovery-0a42v31m"
+    ],
+    "typed_execution": [
+      "PASS typed Stage DAG, independent 3/5 bucket Exchanges, multi-port outputs, Join/aggregate, loss repair and recovery"
+    ],
+    "network_cluster": [
+      "PASS real coordinator SIGKILL, same-query CLI resume, producer reuse and monotonic attempts",
+      "PASS two Worker table sinks, field IDs, NULL/BIGINT rows and duplicate delivery",
+      "PASS selected table file handoff, preserved IDs/digests, no final merge and cancellation fence",
+      "PASS persistent worker, duplicate delivery, conflicting payload and incarnation fencing",
+      "PASS network query single-DuckDB comparison result=\"/var/folders/ff/vh9xx0px0d90_cc0tg0vt76m0000gn/T/cspark network 'quoted'-21600/cli-query/result.parquet\"",
+      "PASS network aggregate, isolated downloaded inputs, streamed shuffle and baseline",
+      "PASS public three-process cluster CLI",
+      "PASS concurrent query isolation on the same two workers",
+      "PASS 40-source bounded dispatch without retry-budget consumption",
+      "PASS SQL scans, filters, projection, SUM/COUNT, equi joins, empty inputs, rejection and CLI",
+      "PASS generic network scan/project, VARCHAR/BOOLEAN/DECIMAL, duplicate inputs and schema contracts",
+      "PASS shuffle mirror fallback, producer lineage recomputation and bounded failure",
+      "PASS two-level cascading recovery and shared producer replacement",
+      "PASS final mirror redownload, output task recomputation and bounded failure",
+      "PASS configurable partitions/files, graph topology, CLI and preflight rejection",
+      "PASS join duplicates, NULLs, wide payload, multiple shards, empty sides, CLI and schema rejection",
+      "PASS skewed join with real worker kill and cross-node retry",
+      "PASS network fallback after producer endpoint loss",
+      "PASS remote compute cancellation, persistent deduplication and private file cleanup",
+      "PASS query fence, active drain, completed artifact cleanup and query isolation",
+      "PASS coordinator cancel before start, during execution and after publication",
+      "PASS final computation cancellation and coordinator cleanup",
+      "PASS status timeout, cross-node retry and late-result rejection",
+      "PASS real Worker SIGKILL, surviving-node recovery and final-query baseline",
+      "PASS permanent SQL error and bounded network failure"
+    ]
+  },
+  "delivery_notes": [
+    "Final full suite ran once on af98363; the earlier full attempt on 8ee74cf exposed a stale cluster-service test assertion and is preserved separately. Test source changed before the final run; engine code and timeouts did not.",
+    "No post-final quick rerun or extra delivery execution; only source/binary fingerprints, document/link checks and local commit.",
+    "Runtime fixtures/logs under ignored runs may not exist on another checkout; committed verification includes source digest, binary digest, individual case results and limitations.",
+    "JUnit clips successful stdout to 1024 bytes; named fault evidence is extracted from the preserved complete CTest LastTest.log instead. All 39 detail blocks explicitly report Test Passed."
+  ]
+}

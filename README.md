@@ -9,7 +9,8 @@
 - 默认 SQL 和显式 BoundPlan 共用真实 PG 17.4 编译链路。支持单表及双来源单等值 INNER JOIN（含自连接）、基础过滤及投影、单键分组和多 SUM/COUNT/MIN/MAX。单表保留受限 HAVING；Join HAVING、外连接、多等值键、DECIMAL 来源/算术、INSERT SELECT 等明确拒绝。见[SQL 说明](docs/sql.md)与[前端说明](docs/frontend.md)。
 - 已有常驻 Coordinator、Worker 注册与心跳、集群级任务容量预留、状态查询及取消。当前入口仍在 Coordinator 内调用编译器，尚不是目标中的独立 PG 协议 frontend。见[集群说明](docs/cluster.md)及 [K01 交付](docs/work-items/K01-result.md)。
 - 常驻 Worker 共享一个 DuckDB 实例，任务使用独立连接。实例预算、可选 spill 上限、取消及清理边界见[Worker 说明](docs/worker.md)、[E02](docs/work-items/E02-result.md) 和 [E03](docs/work-items/E03-result.md)。
-- 已有任务重试、输出验收、物化统计和受限恢复能力；在线 AQE 与独立 Shuffle 目标尚未完成。现有网络执行仍保留 Coordinator 输出镜像，见[网络协议](docs/network.md)。
+- 已完成带 Schema、多输入多输出的 Dataset/Operator 计算图、窄依赖 Stage 合并、独立 Exchange 布局、Worker 原生 DuckDB 局部计划和同图故障恢复。见 [M02 交付与 39 项验收](docs/work-items/M02-result.md)。
+- 已有任务重试、输出验收、物化统计和受限恢复能力；在线 AQE 与独立 Shuffle 服务不在本轮范围。现有网络执行仍保留 Coordinator 输出镜像，见[网络协议](docs/network.md)。
 - 现有 Catalog、固定快照扫描和 local/S3 表写入 API 保留；它们不代表目标中的 Doris 设计和 Iceberg 事务库接入已经完成，也不代表 SQL INSERT 已接通。见[Catalog](docs/catalog.md)、[扫描](docs/scan-planning.md)、[写入接口](docs/iceberg-writing.md)。
 
 当前能力以对应入口说明及[交付记录](docs/work-items/README.md)为准。底层 Join/写入 API 的存在不等于统一 SQL 支持。历史验收只证明对应制品，物理多主机、规模容量、生产可用性和性能优势未据此得到证明。
