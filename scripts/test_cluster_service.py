@@ -187,7 +187,8 @@ try:
     w1,_,_=worker(address,'pg-w1');w2,_,_=worker(address,'pg-w2')
     wait(lambda: len(members(address))==2)
     queries=["SELECT user_id,COUNT(*) AS n,SUM(amount) AS total,MIN(amount) AS lo,MAX(amount) AS hi FROM orders GROUP BY user_id HAVING COUNT(*)>1",
-             "SELECT COUNT(*) AS n,COUNT(amount) AS nn,SUM(amount) AS total FROM orders WHERE user_id>2"]
+             "SELECT COUNT(*) AS n,COUNT(amount) AS nn,SUM(amount) AS total FROM orders WHERE user_id>2",
+             "SELECT a.user_id,COUNT(*) AS n FROM orders a JOIN orders b ON a.user_id=b.user_id GROUP BY a.user_id"]
     def query(i):
         job=root/f'pg-query-{i}'
         cli('cluster-sql',address,job,'--sql',queries[i],'--partitions','3')
@@ -197,14 +198,14 @@ try:
         expected=local.execute(f'SELECT * FROM ({queries[i]}) ORDER BY ALL').fetchall()
         assert actual==expected,(actual,expected)
     with concurrent.futures.ThreadPoolExecutor(2) as executor:
-        list(executor.map(query,range(2)))
-    cli('cluster-submit',address,'join-rejected','--sql','SELECT a.user_id FROM orders a JOIN orders b ON a.user_id=b.user_id')
+        list(executor.map(query,range(len(queries))))
+    cli('cluster-submit',address,'join-rejected','--sql','SELECT a.user_id FROM orders a LEFT JOIN orders b ON a.user_id=b.user_id')
     finish(address,'join-rejected','failed')
     # Graceful shutdown must stop query threads and release the root lock.
     coor.send_signal(signal.SIGTERM); assert coor.wait(timeout=10)==0
     evidence={'passed':['late worker join','FIFO ready sets and membership resume','idle predecessor bypass','queued cancellation','stage lifecycle logs','scheduler diagnostics','idempotent submission','global resource reservations','real Worker SIGKILL and retry',
                         'stable ID restart and new generation','drain/resume','running cancellation','result transfer','explicit terminal result release','service path ownership rejection',
-                        'concurrent real PG queries versus DuckDB','unsupported Join rejection','graceful Coordinator shutdown'],
+                        'concurrent real PG queries and Join aggregate versus DuckDB','unsupported outer Join rejection','graceful Coordinator shutdown'],
               'root':str(root),'physical_multi_host':False,
               'fifo_baseline':{'workers':1,'slots':2,'first_tasks':8,'second_tasks':2,
                                'ready_to_reserve_ns':[int(row[6].split('=',1)[1]) for row in grants if row[3] in ('fifo-first','fifo-second')],
