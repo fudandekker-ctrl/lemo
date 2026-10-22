@@ -63,3 +63,11 @@ OpenResult/FetchBatch/CloseResult 复用已有 Query，固定 Schema/token 与�
 新增 frontend 异步 RPC/Query 会话 C ABI，仅在 backend fork 后创建线程；后台线程不调用 PG API，PG 侧可短轮询并处理原生中断。每次执行重新取得固定读取上下文，Schema 不符在提交前明确拒绝；提交/取批按相同请求/序号有界重试，结果 descriptor 必须与计划 Schema 相同。挂起 Portal 的活 backend 继续续租而不预取数据；关闭始终取消 request-id（含提交未知）、关闭游标并尝试释放，失联由 master 消费租约兜底。
 
 `pg_gateway` 用真实 master/Worker 聚焦通过（4.66 秒），覆盖 1000 行小批次、空值、空闲 3 秒仍保活、Schema 变化提交围栏与主动释放。该测试尚未加载 PG 生产扩展；真实 PG 原生中断、连接死亡、认证和 Catalog 固定版本留待后续验证。
+
+## 已打通：生产 PG 扩展的基本业务查询
+
+新增 `cspark_pg.so`：固定 PG 17.4，常驻 postmaster 加载；FDW 仅提供映射/规划，任何逃逸到 PG 本地执行的业务 ForeignScan 显式拒绝。PG 原生分析/改写和 standard_planner 后，适配扫描、聚合以及 Hash/Merge/未参数化 Nested Loop 的受限等值 Join，再把根替换为可复制的 CustomScan。私有字段只有自有计划文本；首次取行才提交 master，EXPLAIN-only 不提交。PG 类型输入函数逐行构造 Datum，错误/事务/查询上下文回调释放 C++ 会话，PG API 不在 C++ 栈上调用。
+
+SUM(integer) 的 cspark DECIMAL(38,0) 语义在完成 PG 缓存计划/Describe 前声明为 PG NUMERIC 表示；不声称采用 PG SUM(int4) 的 int8 上限。业务查询仅 autocommit 或 BEGIN READ ONLY、READ COMMITTED 的语句级固定读取；COPY、业务写入、WITH HOLD、PG 两阶段事务和未支持表达式拒绝。PG 本地事务不参与业务表提交。
+
+真实 `pg_resident` 聚焦通过（5.14 秒）：同一 postmaster、真实 master 与注册 Worker，扫描 1000 行/NULL、SUM/COUNT、GROUP/HAVING、自 Join、EXPLAIN，以及原生 psql 和直接 libpq 客户端。初轮测试的 SUM 手写期望值错误，改用独立 DuckDB 结果作 oracle；后续发现 PG 选择 Merge Join，补齐等值关系转换后通过，不需要 PG core 补丁。认证、实际取消/断线/杀 backend、Catalog 版本与缓存 Schema、参数拒绝及部署工具还需继续验证；旧 bind_sql 默认热路径尚待替换。

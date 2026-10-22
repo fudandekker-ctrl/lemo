@@ -35,7 +35,7 @@ def main():
     count = 0
     for base in (ROOT / "src", ROOT / "include" / "cspark"):
         for source in sorted(base.rglob("*")):
-            if source.suffix not in {".cpp", ".hpp"}:
+            if source.suffix not in {".cpp", ".hpp", ".c", ".h"}:
                 continue
             count += 1
             source_owner = owner(source)
@@ -59,8 +59,8 @@ def main():
                     errors.append(f"{source.relative_to(ROOT)}: {source_owner} must not include {name}")
     # Each implementation has one build owner; moving a file must not silently
     # leave it unbuilt or compile it into two role libraries.
-    references = re.findall(r"\bsrc/[\w/.-]+\.cpp\b", (ROOT / "CMakeLists.txt").read_text())
-    sources = {str(path.relative_to(ROOT)) for path in (ROOT / "src").rglob("*.cpp")}
+    references = re.findall(r"\bsrc/[\w/.-]+\.(?:cpp|c)\b", (ROOT / "CMakeLists.txt").read_text())
+    sources = {str(path.relative_to(ROOT)) for path in (ROOT / "src").rglob("*") if path.suffix in {".cpp", ".c"}}
     for source in sorted(sources | set(references)):
         occurrences = references.count(source)
         if source not in sources or occurrences != 1:

@@ -63,12 +63,13 @@ bool run_cluster_cli(int argc,char **argv) {
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         cspark::TableCatalog tables;std::map<std::string,std::string> catalog_tables;
         std::optional<cspark::Endpoint> catalog_endpoint;
-        fs::path extensions=".deps/duckdb_extensions";bool sql_compat=false;std::set<std::string> roles;
+        fs::path extensions=".deps/duckdb_extensions";cspark::QueryConsumptionOptions consumption;bool sql_compat=false;std::set<std::string> roles;
         for(int i=4;i<argc;i+=2) {
             const std::string option=argv[i],value=argv[i+1];
             if(option=="--advertise-host")advertise=value;
             else if(option=="--catalog")catalog_endpoint=cspark::Endpoint::parse(value);
             else if(option=="--extensions")extensions=fs::absolute(value);
+            else if(option=="--consumer-lease-ms"){int lease=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),lease);require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && lease>=2000,"consumer lease must be at least 2000 ms");consumption.lease_ms=lease;}
             else if(option=="--frontend-role"){require(!value.empty(),"empty frontend role");roles.insert(value);}
             else if(option=="--sql-compat"){require(value=="on","--sql-compat requires on");sql_compat=true;}
             else {
@@ -106,7 +107,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 if(plan.relational)for(const auto &relation:plan.relational->relations)add(relation.table,relation.definition.snapshot);
                 else add(plan.source_name,plan.snapshot);
                 return cspark::lower_bound_plan(plan,fixed,partitions);
-            },{},[resolve,authorize](const std::vector<std::string> &names,const std::string &principal) {
+            },consumption,[resolve,authorize](const std::vector<std::string> &names,const std::string &principal) {
                 authorize(principal);std::vector<cspark::BoundPlan> bindings;
                 for(const auto &name:names)bindings.push_back(cspark::source_binding(name,resolve(name,{})));
                 return bindings;
