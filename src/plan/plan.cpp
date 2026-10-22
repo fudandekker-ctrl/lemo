@@ -60,6 +60,16 @@ std::vector<uint32_t> validate_plan(const ExecutionPlan &plan) {
     for (const auto &snapshot : plan.snapshots)
         require(!snapshot.table_id.empty() && snapshot.catalog_revision > 0 && snapshot.snapshot_id >= 0 &&
                 !snapshot.metadata_uri.empty(), "invalid source snapshot reference");
+    if (std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &stage) { return stage.operation == TaskOperation::LocalPlan; }))
+        return validate_typed_execution_plan(plan);
+    require(plan.result_port == 0, "result port on legacy plan");
+    for (const auto &stage : plan.stages) {
+        require(!stage.local_plan && stage.exchanges.empty(), "typed fields on legacy stage");
+        for (const auto &task : stage.tasks) {
+            require(task.input_ports.empty() && task.output_ports.empty(), "ports on legacy task");
+            for (const auto &input : task.inputs) require(!input.producer || input.producer->port == 0, "nonzero legacy producer port");
+        }
+    }
     require(!plan.result_sql.empty() && plan.result_sql.find('\0') == std::string::npos, "invalid result SQL");
     require(!plan.stages.empty() && plan.stages.size() <= 10000, "invalid stage count");
     std::map<uint32_t, const PlanStage *> stages;
@@ -235,6 +245,27 @@ std::string describe_plan(const ExecutionPlan &plan) {
     out << "result_sql " << std::quoted(plan.result_sql) << '\n';
     for (auto id : order) {
         const auto &stage = *std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == id; });
+        if (stage.operation == TaskOperation::LocalPlan) {
+            out << "stage " << id << " local_plan\nfragment " << std::quoted(encode_local_plan(*stage.local_plan)) << '\n';
+            for (const auto &exchange : stage.exchanges) out << "exchange " << exchange.id << " output_port " << exchange.port
+                << " kind " << unsigned(exchange.kind) << " buckets " << exchange.buckets << " key_field " << exchange.key_field << '\n';
+            for (const auto &task : stage.tasks) {
+                out << "task " << task.id << '\n';
+                for (const auto &port : task.input_ports) {
+                    out << "read_port " << port.port << " kind " << unsigned(port.kind) << " exchange " << port.exchange << '\n';
+                    for (auto index : port.inputs) {
+                        const auto &input = task.inputs.at(index);
+                        if (input.producer) out << "producer " << input.producer->stage_id << ' ' << input.producer->task_id << ' '
+                            << input.producer->port << ' ' << input.producer->partition << '\n';
+                        else if (input.empty) out << "empty_source\n";
+                        else out << "source " << std::quoted(input.uri.empty() ? input.file.string() : input.uri) << '\n';
+                    }
+                }
+                for (const auto &port : task.output_ports) out << "output_port " << port.port << " layout " << unsigned(port.layout)
+                    << " buckets " << port.buckets << " partition " << port.partition << " key_field " << port.key_field << '\n';
+            }
+            continue;
+        }
         out << "stage " << id << ' ' << operation_name(stage.operation) << "\ninput_schema " << std::quoted(describe_schema(stage.input_schema))
             << "\noutput_schema " << std::quoted(describe_schema(stage.output_schema)) << "\nsql " << std::quoted(stage.local_sql) << '\n';
         if (stage.dataset_input != DatasetInputKind::None)

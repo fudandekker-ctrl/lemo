@@ -163,7 +163,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor) {
                         const auto field = std::find_if(node->schema.begin(), node->schema.end(), [&](const auto &f) { return f.id == port.key_field; });
                         select += " WHERE hash(" + sql_identifier(field->name) + ") % " + std::to_string(port.buckets) + " = " + std::to_string(bucket);
                     }
-                    const auto name = "port-" + std::to_string(port.port) + "-part-" + std::to_string(partition) + ".parquet";
+                    const auto name = output_file_name(spec.operation, port.port, partition);
                     const auto file = temporary / name;
                     sink->query("COPY (" + select + ") TO " + sql_string(file.string()) + " (FORMAT PARQUET)");
                     manifest.outputs.push_back({partition, committed / name, row_count(*sink, select), fs::file_size(file), port.port});

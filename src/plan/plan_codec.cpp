@@ -17,7 +17,7 @@ const std::vector<std::pair<TaskOperation, std::string>> operations{
     {TaskOperation::PartitionRows, "partition_rows"}, {TaskOperation::InnerJoin, "inner_join"},
     {TaskOperation::ScanProject, "scan_project"}, {TaskOperation::HashProject, "hash_project"},
     {TaskOperation::JoinProject, "join_project"}, {TaskOperation::WriteTable, "write_table"},
-    {TaskOperation::BroadcastRows, "broadcast_rows"}};
+    {TaskOperation::BroadcastRows, "broadcast_rows"}, {TaskOperation::LocalPlan, "local_plan"}};
 const std::vector<std::pair<PartitionRule, std::string>> rules{
     {PartitionRule::UserIdModuloNullZero, "user_id_modulo_null_zero"},
     {PartitionRule::DuckDBHash, "duckdb_hash_1_4_3"}, {PartitionRule::FileRoundRobin, "file_round_robin"}};
@@ -88,12 +88,14 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id) 
     validate_plan(plan);
     require(!query_id.empty(), "empty query identity");
     std::ostringstream out;
-    const bool extended = std::any_of(plan.stages.begin(), plan.stages.end(),
+    const bool typed = std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &stage) { return stage.operation == TaskOperation::LocalPlan; });
+    const bool extended = typed || std::any_of(plan.stages.begin(), plan.stages.end(),
         [](const auto &stage) { return stage.explicit_read_sets || stage.dataset_input != DatasetInputKind::None; });
-    out << "CSPARK_EXECUTION_PLAN " << (extended ? 2 : 1) << "\nquery " << std::quoted(query_id)
+    out << "CSPARK_EXECUTION_PLAN " << (typed ? 3 : (extended ? 2 : 1)) << "\nquery " << std::quoted(query_id)
         << "\npartitions " << plan.partition_count << ' ' << name(plan.partition_rule, rules)
         << "\nresult " << plan.result_stage << ' ' << std::quoted(plan.result_sql)
         << "\nstrategy " << std::quoted(plan.strategy_reason) << "\nsnapshots " << plan.snapshots.size() << '\n';
+    if (typed) out << "result_port " << plan.result_port << '\n';
     for (const auto &s : plan.snapshots)
         out << "snapshot " << std::quoted(s.table_id) << ' ' << s.catalog_revision << ' '
             << s.snapshot_id << ' ' << std::quoted(s.metadata_uri) << '\n';
@@ -103,15 +105,34 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id) 
             << ' ' << std::quoted(s.partition_key) << '\n';
         if (extended) out << "explicit_read_sets " << s.explicit_read_sets << " dataset_input " << name(s.dataset_input, dataset_inputs) << '\n';
         schema(out, s.input_schema); schema(out, s.output_schema); schema(out, s.right_input_schema);
+        if (typed) {
+            out << "local_plan " << std::quoted(encode_local_plan(*s.local_plan)) << "\nexchanges " << s.exchanges.size() << '\n';
+            for (const auto &exchange : s.exchanges) out << "exchange " << exchange.id << ' ' << exchange.port << ' '
+                << unsigned(exchange.kind) << ' ' << exchange.buckets << ' ' << exchange.key_field << '\n';
+        }
         out << "tasks " << s.tasks.size() << '\n';
         for (const auto &t : s.tasks) {
             out << "task " << t.id << ' ' << t.output_partition << ' ' << t.left_input_count << ' ' << t.inputs.size() << '\n';
             for (const auto &i : t.inputs) {
-                if (i.producer) out << "producer " << i.producer->stage_id << ' ' << i.producer->task_id << ' ' << i.producer->partition;
+                if (i.producer) {
+                    out << "producer " << i.producer->stage_id << ' ' << i.producer->task_id << ' ' << i.producer->partition;
+                    if (typed) out << ' ' << i.producer->port;
+                }
                 else if (i.empty) out << "empty";
                 else if (!i.uri.empty()) out << "uri " << std::quoted(i.uri);
                 else out << "file " << std::quoted(i.file.string());
                 out << '\n';
+            }
+            if (typed) {
+                out << "input_ports " << t.input_ports.size() << '\n';
+                for (const auto &port : t.input_ports) {
+                    out << "input_port " << port.port << ' ' << unsigned(port.kind) << ' ' << port.exchange << ' ' << port.inputs.size();
+                    for (auto index : port.inputs) out << ' ' << index;
+                    out << '\n';
+                }
+                out << "output_ports " << t.output_ports.size() << '\n';
+                for (const auto &port : t.output_ports) out << "output_port " << port.port << ' ' << unsigned(port.layout)
+                    << ' ' << port.buckets << ' ' << port.partition << ' ' << port.key_field << '\n';
             }
         }
     }
@@ -122,13 +143,14 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id) 
 }
 ExecutionPlan decode_plan(const std::string &text, const std::string &expected_query_id) {
     require(!text.empty() && text.size() <= max_bytes && text.find('\0') == std::string::npos, "invalid payload size or NUL");
-    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(2); require(version == 1 || version == 2, "unsupported version");
+    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(3); require(version >= 1 && version <= 3, "unsupported version");
     r.field("query"); require(!expected_query_id.empty() && r.quoted() == expected_query_id, "query identity mismatch");
     ExecutionPlan plan;
     r.field("partitions"); plan.partition_count = static_cast<uint32_t>(r.number(max_entries)); plan.partition_rule = r.enumeration(rules);
     r.field("result"); plan.result_stage = static_cast<uint32_t>(r.number()); plan.result_sql = r.quoted();
     r.field("strategy"); plan.strategy_reason = r.quoted();
     r.field("snapshots"); const auto snapshots = r.count();
+    if (version == 3) { r.field("result_port"); plan.result_port = r.number(); }
     for (uint64_t i = 0; i < snapshots; ++i) {
         r.field("snapshot"); SourceSnapshot s; s.table_id = r.quoted();
         s.catalog_revision = static_cast<int64_t>(r.number(INT64_MAX));
@@ -138,8 +160,17 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
     for (uint64_t i = 0; i < stages; ++i) {
         r.field("stage"); PlanStage s; s.id = static_cast<uint32_t>(r.number()); s.operation = r.enumeration(operations);
         s.local_sql = r.quoted(); s.partition_key = r.quoted();
-        if (version == 2) { r.field("explicit_read_sets"); s.explicit_read_sets = r.number(1); r.field("dataset_input"); s.dataset_input = r.enumeration(dataset_inputs); }
+        if (version >= 2) { r.field("explicit_read_sets"); s.explicit_read_sets = r.number(1); r.field("dataset_input"); s.dataset_input = r.enumeration(dataset_inputs); }
         s.input_schema = r.schema(); s.output_schema = r.schema(); s.right_input_schema = r.schema();
+        if (version == 3) {
+            r.field("local_plan"); s.local_plan = decode_local_plan(r.quoted());
+            r.field("exchanges"); auto count = r.count();
+            for (uint64_t j = 0; j < count; ++j) {
+                r.field("exchange"); PlanExchange exchange; exchange.id = r.number(); exchange.port = r.number();
+                exchange.kind = static_cast<ExchangeKind>(r.number(2)); exchange.buckets = r.number(max_entries); exchange.key_field = r.number();
+                s.exchanges.push_back(exchange);
+            }
+        }
         r.field("tasks"); const auto tasks = r.count();
         for (uint64_t j = 0; j < tasks; ++j) {
             r.field("task"); PlanTask t; t.id = static_cast<uint32_t>(r.number());
@@ -154,8 +185,25 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
                     const auto stage = static_cast<uint32_t>(r.number());
                     const auto task = static_cast<uint32_t>(r.number());
                     input.producer = ProducerPartition{stage, task, static_cast<uint32_t>(r.number())};
+                    if (version == 3) input.producer->port = r.number();
                 } else throw std::runtime_error("saved plan: unknown source");
                 t.inputs.push_back(input);
+            }
+            if (version == 3) {
+                r.field("input_ports"); auto count = r.count();
+                for (uint64_t k = 0; k < count; ++k) {
+                    r.field("input_port"); PlanInputPort port; port.port = r.number();
+                    port.kind = static_cast<PartitionReadKind>(r.number(4)); port.exchange = r.number();
+                    auto size = r.count();
+                    for (uint64_t m = 0; m < size; ++m) port.inputs.push_back(r.number());
+                    t.input_ports.push_back(std::move(port));
+                }
+                r.field("output_ports"); count = r.count();
+                for (uint64_t k = 0; k < count; ++k) {
+                    r.field("output_port"); TaskOutputPort port; port.port = r.number();
+                    port.layout = static_cast<OutputLayout>(r.number(1)); port.buckets = r.number(max_entries);
+                    port.partition = r.number(); port.key_field = r.number(); t.output_ports.push_back(port);
+                }
             }
             s.tasks.push_back(std::move(t));
         }

@@ -38,19 +38,15 @@ StageStatistics summarize_stage(const ExecutionPlan &plan, const std::string &qu
             [&](const auto &t) { return t.id == identity.task_id; });
         require(task != stage->tasks.end(), "unknown task");
         require(manifest.operation == stage->operation, "wrong operation");
-        const bool partitioned = partitions_output(stage->operation);
-        require(manifest.outputs.size() == (partitioned ? plan.partition_count : 1), "missing output");
-        std::set<uint32_t> partitions;
+        validate_result_layout(plan_task_spec(plan,*stage,*task,identity,"/validate"),manifest);
         for (const auto &file : manifest.outputs) {
-            require(partitioned ? file.partition < plan.partition_count : file.partition == task->output_partition,
-                "wrong partition");
-            require(partitions.insert(file.partition).second, "duplicate output partition");
             require(!file.path.empty() && paths.insert(file.path.lexically_normal()).second, "duplicate or empty output path");
-            auto &sum = result.partitions[file.partition];
+            auto &sum = result.port_partitions[{file.port,file.partition}];
             add(sum.rows, file.rows); add(sum.stored_bytes, file.bytes);
         }
         result.selected.push_back(identity);
     }
+    for (const auto &entry : result.port_partitions) if (entry.first.first == 0) result.partitions.emplace(entry.first.second, entry.second);
     std::sort(result.selected.begin(), result.selected.end(),
         [](const auto &a, const auto &b) { return a.task_id < b.task_id; });
     return result;
@@ -64,6 +60,9 @@ std::string encode_stage_statistics(const StageStatistics &statistics) {
     for (const auto &partition : statistics.partitions)
         out << "partition " << partition.first << " rows " << partition.second.rows
             << " stored_bytes " << partition.second.stored_bytes << '\n';
+    for (const auto &entry : statistics.port_partitions) if (entry.first.first != 0)
+        out << "port " << entry.first.first << " partition " << entry.first.second << " rows " << entry.second.rows
+            << " stored_bytes " << entry.second.stored_bytes << '\n';
     out << "end_stage\n";
     return out.str();
 }

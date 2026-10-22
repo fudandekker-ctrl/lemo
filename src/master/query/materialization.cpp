@@ -16,6 +16,7 @@ const Materialization &MaterializationState::commit(uint32_t dataset, const std:
         value.blocks.push_back({manifest.identity, output});
     std::sort(value.blocks.begin(), value.blocks.end(), [](const auto &a, const auto &b) {
         if (a.producer.task_id != b.producer.task_id) return a.producer.task_id < b.producer.task_id;
+        if (a.output.port != b.output.port) return a.output.port < b.output.port;
         return a.output.partition < b.output.partition;
     });
     for (const auto &manifest : selected) {
@@ -30,7 +31,7 @@ const Materialization &MaterializationState::commit(uint32_t dataset, const std:
         bool same = previous->second.blocks.size() == value.blocks.size();
         for (size_t i = 0; i < value.blocks.size() && i < previous->second.blocks.size(); ++i) {
             const auto &a = previous->second.blocks[i]; const auto &b = value.blocks[i];
-            if (a.producer == b.producer && (a.output.partition != b.output.partition ||
+            if (a.producer == b.producer && (a.output.partition != b.output.partition || a.output.port != b.output.port ||
                 a.output.path != b.output.path || a.output.rows != b.output.rows || a.output.bytes != b.output.bytes))
                 throw std::runtime_error("materialization changed immutable attempt output");
             same = same && a.producer == b.producer;

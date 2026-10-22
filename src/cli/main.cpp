@@ -104,21 +104,19 @@ fs::path aggregate(const fs::path &executable, const fs::path &job, const std::v
         const auto &stage = *std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &item) { return item.id == id; });
         std::vector<cspark::TaskSpec> tasks;
         for (const auto &task : stage.tasks) {
-            cspark::TaskSpec spec;
-            spec.identity = {job.filename().string(), id, task.id, 0};
-            spec.operation = stage.operation; spec.local_sql = stage.local_sql;
-            spec.partition_count = plan.partition_count;
-            spec.output_partition = task.output_partition; spec.left_input_count = task.left_input_count;
-            spec.output_directory = job / cspark::task_name(spec.identity);
+            const cspark::TaskIdentity identity{job.filename().string(), id, task.id, 0};
+            auto spec = cspark::plan_task_spec(plan, stage, task, identity, job / cspark::task_name(identity));
+            spec.inputs.clear();
             for (const auto &input : task.inputs) {
-                if (!input.producer) spec.inputs.push_back({input.file, fs::file_size(input.file)});
+                if (input.empty || !input.uri.empty()) spec.inputs.push_back({{}, 0, input.uri, input.empty});
+                else if (!input.producer) spec.inputs.push_back({input.file, fs::file_size(input.file)});
                 else {
                     const auto ref = *input.producer;
                     const auto &producers = completed.at(ref.stage_id);
                     const auto &producer = *std::find_if(producers.begin(), producers.end(),
                         [&](const auto &item) { return item.identity.task_id == ref.task_id; });
                     const auto &file = *std::find_if(producer.outputs.begin(), producer.outputs.end(),
-                        [&](const auto &item) { return item.partition == ref.partition; });
+                        [&](const auto &item) { return item.partition == ref.partition && item.port == ref.port; });
                     spec.inputs.push_back({file.path, file.bytes});
                 }
             }
@@ -132,7 +130,7 @@ fs::path aggregate(const fs::path &executable, const fs::path &job, const std::v
     const auto &reduce_results = completed.at(plan.result_stage);
     std::vector<fs::path> results;
     for (const auto &result : reduce_results) {
-        for (const auto &output : result.outputs) results.push_back(output.path);
+        for (const auto &output : result.outputs) if (output.port == plan.result_port) results.push_back(output.path);
     }
     DuckDBExecutor coordinator((job / "coordinator-spill").string());
     const auto temporary = job / "result.tmp.parquet";

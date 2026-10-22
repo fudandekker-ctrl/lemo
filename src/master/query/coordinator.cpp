@@ -304,9 +304,7 @@ struct NetworkCoordinator::Impl {
         for (auto &file : selected.local.outputs) {
             check_cancelled();
             const auto key = file.path.filename().string();
-            const auto destination = directory / (spec.operation == TaskOperation::LocalPlan ?
-                "output" + output_suffix(spec.operation, file.port, file.partition) + ".parquet" :
-                "part-" + std::to_string(file.partition) + ".parquet");
+            const auto destination = directory / output_file_name(spec.operation, file.port, file.partition);
             NetworkClient(worker.endpoint, std::max(3000, options.rpc_timeout_ms)).download(key, file.bytes, destination);
             const auto backup_key = "mirror-" + key;
             depot->publish(backup_key, destination);
@@ -425,18 +423,8 @@ struct NetworkCoordinator::Impl {
         };
         auto make_request = [&](const PlanStage &planned, const PlanTask &task) {
                 RemoteTask request;
-                request.spec.identity = {query, planned.id, task.id, 0};
-                request.spec.operation = planned.operation;
-                request.spec.local_sql = planned.local_sql;
-                request.spec.partition_key = planned.partition_key;
-                request.spec.right_input_schema = planned.right_input_schema;
-                if (explicit_schema(planned.operation)) {
-                    request.spec.input_schema = planned.input_schema; request.spec.output_schema = planned.output_schema;
-                }
-                request.spec.partition_count = plan.partition_count;
-                request.spec.output_partition = task.output_partition;
-                request.spec.left_input_count = task.left_input_count;
-                request.spec.output_directory = "/network/output";
+                request.spec = plan_task_spec(plan, planned, task, {query, planned.id, task.id, 0}, "/network/output");
+                request.spec.inputs.clear();
                 for (const auto &input : task.inputs) {
                     if (!input.uri.empty() || input.empty) {
                         request.spec.inputs.push_back({{}, 0, input.uri, input.empty});
@@ -453,7 +441,7 @@ struct NetworkCoordinator::Impl {
                             [&](const auto &item) { return item.local.identity.task_id == ref.task_id; });
                         check(producer != producers.end(), "selected producer missing");
                         const auto output = std::find_if(producer->local.outputs.begin(), producer->local.outputs.end(),
-                            [&](const auto &item) { return item.partition == ref.partition; });
+                            [&](const auto &item) { return item.partition == ref.partition && item.port == ref.port; });
                         check(output != producer->local.outputs.end(), "selected partition missing");
                         file = producer->sources.at(static_cast<size_t>(output - producer->local.outputs.begin()));
                     }
@@ -478,7 +466,7 @@ struct NetworkCoordinator::Impl {
             // Another consumer may already have repaired the same producer. Rebind
             // stale requests without executing an additional producer attempt.
             const auto partition = std::find_if(producer->local.outputs.begin(), producer->local.outputs.end(),
-                [&](const auto &item) { return item.partition == ref.partition; });
+                [&](const auto &item) { return item.partition == ref.partition && item.port == ref.port; });
             check(partition != producer->local.outputs.end(), "lineage partition missing");
             const auto current_key = producer->sources.at(static_cast<size_t>(partition - producer->local.outputs.begin())).key;
             if (current_key == failed.files.at(index).key) {
@@ -526,7 +514,7 @@ struct NetworkCoordinator::Impl {
                     if (verified.result) {
                         Selected selected{*verified.result, {}, {}};
                         for (const auto &file : selected.local.outputs) {
-                            const auto key = remote_task_key(candidate->identity) + "-part-" + std::to_string(file.partition);
+                            const auto key = remote_task_key(candidate->identity) + output_suffix(planned.operation, file.port, file.partition);
                             depot->publish("mirror-" + key, file.path);
                             selected.sources.push_back({candidate->worker, key, file.bytes, depot->endpoint(), "mirror-" + key, InputOrigin::ExchangeOutput});
                         }
@@ -581,7 +569,7 @@ struct NetworkCoordinator::Impl {
         final_fetch_ns = elapsed(phase_start);
         phase_start = std::chrono::steady_clock::now();
         const auto output = prepare_publication ? finish_remote_table(results, result_stage.output_schema) :
-            (table_mode ? finish_table(results, result_stage.output_schema) : finish(results, plan.result_sql));
+            (table_mode ? finish_table(results, result_stage.output_schema) : finish(results, plan.result_sql, plan.result_port));
         finish_ns = elapsed(phase_start);
         // Publish diagnostics only after successful query publication, from the final
         // selection set (including lineage and final-fetch recomputations).
@@ -729,7 +717,7 @@ struct NetworkCoordinator::Impl {
         return marker;
     }
 
-    fs::path finish(const std::vector<Selected> &reduced, const std::string &result_sql) {
+    fs::path finish(const std::vector<Selected> &reduced, const std::string &result_sql, uint32_t port) {
         check_cancelled();
         auto executor = std::make_shared<DuckDBExecutor>((job / "spill").string());
         {
@@ -740,6 +728,7 @@ struct NetworkCoordinator::Impl {
         std::string scan = "read_parquet([";
         bool first = true;
         for (const auto &result : reduced) for (const auto &file : result.local.outputs) {
+            if (file.port != port) continue;
             if (!first) scan += ',';
             first = false; scan += sql_string(file.path.string());
         }

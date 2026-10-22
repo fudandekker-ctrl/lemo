@@ -83,6 +83,7 @@ struct ResultManifest {
 // Layout validation is shared by local acceptance, network mirroring and recovery.
 void validate_result_layout(const TaskSpec &spec, const ResultManifest &manifest);
 std::string output_suffix(TaskOperation operation, uint32_t port, uint32_t partition);
+std::string output_file_name(TaskOperation operation, uint32_t port, uint32_t partition);
 
 // Versioned, named-field text protocol. Strings use std::quoted; readers reject
 // unsupported versions, missing fields and trailing data. This is a trusted local protocol.

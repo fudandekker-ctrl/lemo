@@ -16,6 +16,7 @@ struct ProducerPartition {
     uint32_t stage_id = 0;
     uint32_t task_id = 0;
     uint32_t partition = 0;
+    uint32_t port = 0;
 };
 struct PlanInput {
     // Exactly one source: coordinator-local file or selected producer partition.
@@ -24,11 +25,28 @@ struct PlanInput {
     std::string uri = {};
     bool empty = false;
 };
+enum class PartitionReadKind { Source, Narrow, Shuffle, Broadcast, Gather };
+struct PlanInputPort {
+    uint32_t port = 0;
+    std::vector<uint32_t> inputs;
+    PartitionReadKind kind = PartitionReadKind::Source;
+    uint32_t exchange = 0;
+};
+enum class ExchangeKind { Hash, Broadcast, Gather };
+struct PlanExchange {
+    uint32_t id = 0;
+    uint32_t port = 0;
+    ExchangeKind kind = ExchangeKind::Hash;
+    uint32_t buckets = 1;
+    uint32_t key_field = 0;
+};
 struct PlanTask {
     uint32_t id = 0;
     std::vector<PlanInput> inputs;
     uint32_t output_partition = 0;
     uint32_t left_input_count = 0;
+    std::vector<PlanInputPort> input_ports = {};
+    std::vector<TaskOutputPort> output_ports = {};
 };
 struct PlanStage {
     uint32_t id = 0;
@@ -43,6 +61,8 @@ struct PlanStage {
     // Only unary ScanProject supports this; input coverage is checked globally.
     bool explicit_read_sets = false;
     DatasetInputKind dataset_input = DatasetInputKind::None;
+    std::optional<LocalPlan> local_plan = {};
+    std::vector<PlanExchange> exchanges = {};
 };
 struct SourceSnapshot {
     std::string table_id;
@@ -59,7 +79,15 @@ struct ExecutionPlan {
     uint32_t result_stage = 0;
     // Final projection over the collected result view named input.
     std::string result_sql = "SELECT * FROM input";
+    uint32_t result_port = 0;
 };
+
+const Schema &stage_output_schema(const PlanStage &stage, uint32_t port = 0);
+// Derive the dispatched contract from the immutable task definition. Producer
+// locations remain placeholders until the coordinator selects valid Attempts.
+TaskSpec plan_task_spec(const ExecutionPlan &plan, const PlanStage &stage, const PlanTask &task,
+    const TaskIdentity &identity, const std::filesystem::path &output_directory);
+std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan);
 
 // Validates the whole graph before dispatch; returns stage IDs in topological order.
 std::vector<uint32_t> validate_plan(const ExecutionPlan &plan);

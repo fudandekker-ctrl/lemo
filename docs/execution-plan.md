@@ -4,7 +4,23 @@
 
 `include/cspark/plan/plan.hpp` 定义查询计划，`src/plan/plan.cpp` 校验依赖；计划构造与 lowering 统一归 `src/master/planning/`，入口声明在 `include/cspark/master/planning.hpp`。`NetworkCoordinator::execute(plan)` 位于 `src/master/query/coordinator.cpp`。原有网络 `aggregate`、`inner_join` 接口只负责构造计划。本地聚合也使用同一个计划构造器，通过 LocalScheduler 执行阶段。
 
-## 描述内容
+## 类型化 Stage 与恢复格式 v3
+
+M02 的 `LocalPlan` Stage 携带类型化局部计划；其旧 `local_sql`、单一输入/输出 Schema、左右边界、DatasetInputKind 和全局分区解释均不参与类型化计算。Schema 由局部计划端口唯一决定。`plan_task_spec` 从同一个不可变任务定义生成协议契约，Coordinator 再绑定有效生产 Attempt 的位置。
+
+- `PlanTask.input_ports`：端口、输入索引、Source/Narrow/Shuffle/Broadcast/Gather 读取种类和 Exchange ID；`PlanInput` 的生产引用增加输出端口，表示 `{stage, task, port, partition}`，不含 Attempt 或物理地址。
+- `PlanStage.exchanges`：独立 Exchange 身份、Hash/Broadcast/Gather 方式、输出端口与 Hash 布局；各 Task 的输出契约必须与其一致。
+- `ExecutionPlan.result_port`：最终收集的结果端口，避免把其他必需输出混入查询结果；类型化结果收集只允许恒等 COPY，局部计算均在 Worker。
+
+校验除类型化节点/端口和整图环外，还检查生产输出存在、端口 Schema 衔接、Exchange 身份/布局、Shuffle 全部块覆盖与唯一桶所有者、完整 Broadcast/Gather、窄依赖块不重复，以及结果端口。整张物理图的输入引用与输出块各上限 100000；这属于有界元数据协议，不是容量验证。源读取目前以完整文件/对象表达，同端口各源分区不重复读取同一完整文件，不能伪装成任意字节 Split。
+
+恢复保存为 `CSPARK_EXECUTION_PLAN 3`，包含类型化片段、Exchange、端口读取和输出布局。v1/v2 的旧 SQL 计划仍走原兼容读取路径；类型化与旧 SQL Stage 不混在同一张新执行图中。未知版本、类型化字段混入旧格式或恢复请求契约与原计划不一致时，在恢复执行前拒绝。Coordinator 的输入丢失修复复用保存的 Stage/Task 和端口读取规格，重新绑定当前完整生产 Attempt；不生成另一套修复计划。
+
+Stage 统计和物化块按端口及分区区分，同 Attempt 的端口/数据不可变检查保留。master 镜像仍作为恢复资产保留，Worker 之间读取以生产者位置为优先、镜像为回退；本轮尚未无条件删除镜像。
+
+`typed_execution` 已在回环 Worker 服务上覆盖手工构造的 Stage DAG：双侧 3 桶 Join → 5 桶 Exchange → 聚合、真正多输出源 Stage、Parquet 结果与 DuckDB 的双向 EXCEPT ALL 对照、上游文件及镜像同时丢失后的同图重算与端口重新绑定、查询恢复记录加载。此证据尚不包含 Dataset/Operator 自动划分 Stage 或 PG Join 后聚合入口，见 [M02 实施进度](work-items/M02-progress.md)。
+
+## 兼容 SQL 计划描述
 
 - `ExecutionPlan`：分区数、分区规则、阶段列表和结果阶段 ID，以及合并后针对 `input` 视图的 `result_sql` 投影。
 - `PlanStage`：阶段 ID、操作、输入/输出结构、DuckDB SQL 和任务列表。

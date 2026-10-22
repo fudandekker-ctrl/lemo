@@ -33,7 +33,7 @@ target_link_libraries(cspark_transport PUBLIC cspark_common Threads::Threads)
 cspark_module(cspark_protocol src/protocol/task.cpp src/protocol/remote_task.cpp
   src/protocol/local_plan.cpp src/protocol/local_plan_codec.cpp)
 target_link_libraries(cspark_protocol PUBLIC cspark_common cspark_storage_base cspark_transport)
-cspark_module(cspark_plan src/plan/plan.cpp src/plan/plan_codec.cpp src/plan/logical.cpp
+cspark_module(cspark_plan src/plan/plan.cpp src/plan/plan_codec.cpp src/plan/typed_execution.cpp src/plan/logical.cpp
   src/plan/bound_plan.cpp src/plan/bound_aggregation.cpp)
 target_link_libraries(cspark_plan PUBLIC cspark_protocol)
 
@@ -237,6 +237,11 @@ if(BUILD_TESTING)
   target_link_libraries(dataset_test PRIVATE cspark_master cspark_entry cspark_table)
   target_compile_options(dataset_test PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME dataset COMMAND dataset_test)
+  add_executable(typed_execution_test tests/master/typed_execution_test.cpp)
+  target_link_libraries(typed_execution_test PRIVATE cspark_master cspark_worker)
+  target_compile_options(typed_execution_test PRIVATE -Wall -Wextra -Wpedantic)
+  add_test(NAME typed_execution COMMAND typed_execution_test)
+  set_tests_properties(typed_execution PROPERTIES TIMEOUT 60)
 
   add_executable(bound_plan_test tests/plan/bound_plan_test.cpp)
   target_link_libraries(bound_plan_test PRIVATE cspark_master cspark_entry cspark_table)

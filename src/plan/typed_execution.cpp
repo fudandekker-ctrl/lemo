@@ -1,0 +1,184 @@
+#include "cspark/plan/plan.hpp"
+#include <algorithm>
+#include <functional>
+#include <map>
+#include <set>
+#include <tuple>
+#include <stdexcept>
+
+namespace cspark {
+namespace {
+void require(bool ok, const char *message) {
+    if (!ok) throw std::invalid_argument(std::string("typed execution plan: ") + message);
+}
+using Block = std::tuple<uint32_t, uint32_t, uint32_t>; // Task, port, partition.
+std::set<Block> blocks(const PlanStage &stage, uint32_t port) {
+    std::set<Block> result;
+    for (const auto &task : stage.tasks) {
+        auto output = std::find_if(task.output_ports.begin(), task.output_ports.end(), [&](const auto &o) { return o.port == port; });
+        require(output != task.output_ports.end(), "missing producer port layout");
+        if (output->layout == OutputLayout::Hash)
+            for (uint32_t i = 0; i < output->buckets; ++i) result.emplace(task.id, port, i);
+        else result.emplace(task.id, port, output->partition);
+    }
+    return result;
+}
+}
+const Schema &stage_output_schema(const PlanStage &stage, uint32_t port) {
+    if (stage.operation != TaskOperation::LocalPlan) {
+        require(port == 0, "legacy output port must be zero"); return stage.output_schema;
+    }
+    require(stage.local_plan.has_value(), "missing local plan");
+    const auto &plan = *stage.local_plan;
+    auto output = std::find_if(plan.outputs.begin(), plan.outputs.end(), [&](const auto &o) { return o.id == port; });
+    require(output != plan.outputs.end(), "unknown stage output port");
+    auto node = std::find_if(plan.nodes.begin(), plan.nodes.end(), [&](const auto &n) { return n.id == output->node; });
+    require(node != plan.nodes.end(), "missing output node"); return node->schema;
+}
+TaskSpec plan_task_spec(const ExecutionPlan &plan, const PlanStage &stage, const PlanTask &task,
+    const TaskIdentity &identity, const std::filesystem::path &directory) {
+    TaskSpec spec; spec.identity = identity; spec.operation = stage.operation; spec.output_directory = directory;
+    if (stage.operation == TaskOperation::LocalPlan) {
+        spec.local_plan = stage.local_plan; spec.output_ports = task.output_ports;
+        for (const auto &port : task.input_ports) spec.input_ports.push_back({port.port, port.inputs});
+    } else {
+        spec.local_sql = stage.local_sql; spec.partition_count = plan.partition_count;
+        spec.output_partition = task.output_partition; spec.left_input_count = task.left_input_count;
+        spec.partition_key = stage.partition_key; spec.right_input_schema = stage.right_input_schema;
+        if (explicit_schema(stage.operation)) { spec.input_schema = stage.input_schema; spec.output_schema = stage.output_schema; }
+    }
+    for (size_t i = 0; i < task.inputs.size(); ++i) {
+        const auto &input = task.inputs[i];
+        if (input.empty || !input.uri.empty()) spec.inputs.push_back({{}, 0, input.uri, input.empty});
+        else spec.inputs.push_back({input.producer ? directory / ("input-" + std::to_string(i)) : input.file, 0});
+    }
+    return spec;
+}
+std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
+    require(!plan.stages.empty() && plan.stages.size() <= 10000, "invalid stage count");
+    require(plan.result_sql == "SELECT * FROM input", "typed result collection cannot compute SQL");
+    std::map<uint32_t, const PlanStage *> stages;
+    std::map<uint32_t, std::pair<uint32_t, const PlanExchange *>> exchanges;
+    std::map<std::pair<uint32_t,uint32_t>, const PlanTask *> tasks;
+    uint64_t total_blocks = 0, total_inputs = 0;
+    for (const auto &stage : plan.stages) {
+        require(stage.operation == TaskOperation::LocalPlan && stage.local_plan.has_value(), "mixed typed and legacy stage graph");
+        require(stage.local_sql.empty() && stage.input_schema.empty() && stage.output_schema.empty() &&
+            stage.right_input_schema.empty() && stage.partition_key.empty() && !stage.explicit_read_sets &&
+            stage.dataset_input == DatasetInputKind::None, "legacy contracts on typed stage");
+        validate_local_plan(*stage.local_plan);
+        require(stages.emplace(stage.id, &stage).second && !stage.tasks.empty() && stage.tasks.size() <= 10000, "duplicate stage/invalid tasks");
+        for (const auto &exchange : stage.exchanges) {
+            require(exchanges.emplace(exchange.id, std::make_pair(stage.id, &exchange)).second, "duplicate exchange ID");
+            stage_output_schema(stage, exchange.port);
+            require(exchange.kind == ExchangeKind::Hash || exchange.kind == ExchangeKind::Broadcast || exchange.kind == ExchangeKind::Gather, "unknown exchange kind");
+            require(exchange.buckets > 0 && exchange.buckets <= 10000, "invalid exchange layout");
+            require(exchange.kind == ExchangeKind::Hash || (!exchange.key_field && exchange.buckets == 1), "non-hash exchange layout");
+        }
+        for (const auto &task : stage.tasks) {
+            require(!task.output_partition && !task.left_input_count && tasks.emplace(std::make_pair(stage.id,task.id), &task).second, "legacy task fields/duplicate task");
+            validate_task_spec(plan_task_spec(plan,stage,task,{"validate",stage.id,task.id,0},"/validate"));
+            total_inputs += task.inputs.size();
+            for (const auto &output : task.output_ports) total_blocks += output.layout == OutputLayout::Hash ? output.buckets : 1;
+            require(total_blocks <= 100000 && total_inputs <= 100000, "physical graph metadata limit");
+            std::set<uint32_t> output_exchanges;
+            for (const auto &exchange : stage.exchanges) {
+                require(output_exchanges.insert(exchange.port).second, "multiple exchanges on one output port");
+                auto output = std::find_if(task.output_ports.begin(),task.output_ports.end(),[&](const auto &o) { return o.port == exchange.port; });
+                require(output != task.output_ports.end(), "exchange has no output contract");
+                if (exchange.kind == ExchangeKind::Hash)
+                    require(output->layout == OutputLayout::Hash && output->buckets == exchange.buckets && output->key_field == exchange.key_field, "exchange/task layout mismatch");
+                else require(output->layout == OutputLayout::Single && !output->partition, "broadcast/gather block layout mismatch");
+            }
+            for (const auto &output : task.output_ports)
+                require(output.layout != OutputLayout::Hash || output_exchanges.count(output.port), "hash layout lacks exchange identity");
+        }
+    }
+    require(stages.count(plan.result_stage), "missing result stage");
+    stage_output_schema(*stages.at(plan.result_stage),plan.result_port);
+    for (const auto &task : stages.at(plan.result_stage)->tasks)
+        require(std::any_of(task.output_ports.begin(), task.output_ports.end(), [&](const auto &o) { return o.port == plan.result_port; }), "task does not emit result port");
+    std::map<std::pair<uint32_t,uint32_t>,std::set<Block>> emitted_blocks;
+    const auto emitted = [&](uint32_t stage,uint32_t port) -> const std::set<Block> & {
+        auto key = std::make_pair(stage,port);
+        auto found = emitted_blocks.find(key);
+        if (found == emitted_blocks.end()) found = emitted_blocks.emplace(key,blocks(*stages.at(stage),port)).first;
+        return found->second;
+    };
+    std::map<uint32_t, std::set<uint32_t>> dependencies;
+    for (const auto &stage : plan.stages) {
+        // Per logical input port: shuffled buckets belong to exactly one task;
+        // each assigned bucket includes all producers. Broadcast repeats all.
+        std::map<uint32_t,std::set<Block>> read_blocks;
+        std::set<std::pair<uint32_t,std::string>> source_blocks;
+        std::map<uint32_t,std::pair<uint32_t,uint32_t>> parent_ports;
+        std::map<uint32_t,PartitionReadKind> read_kinds;
+        std::map<std::pair<uint32_t,uint32_t>,uint32_t> bucket_owners;
+        for (const auto &task : stage.tasks) for (const auto &port : task.input_ports) {
+            require(port.kind == PartitionReadKind::Source || port.kind == PartitionReadKind::Narrow || port.kind == PartitionReadKind::Shuffle ||
+                port.kind == PartitionReadKind::Broadcast || port.kind == PartitionReadKind::Gather, "unknown read kind");
+            auto read_kind = read_kinds.emplace(port.port,port.kind);
+            require(read_kind.second || read_kind.first->second == port.kind, "inconsistent input read kind");
+            const auto schema = std::find_if(stage.local_plan->inputs.begin(),stage.local_plan->inputs.end(),[&](const auto &p) { return p.id == port.port; });
+            std::set<Block> task_blocks;
+            for (auto index : port.inputs) {
+                const auto &input = task.inputs.at(index);
+                require(unsigned(!input.file.empty()) + unsigned(input.producer.has_value()) + unsigned(!input.uri.empty()) + unsigned(input.empty) == 1, "input needs one source");
+                if (input.empty && port.kind == PartitionReadKind::Narrow) { require(!port.exchange, "empty narrow read has exchange"); continue; }
+                require((port.kind == PartitionReadKind::Source) == !input.producer.has_value(), "source/dependency read mismatch");
+                if (!input.producer) {
+                    require(!port.exchange, "source has exchange");
+                    if (!input.empty) require(source_blocks.emplace(port.port,input.uri.empty() ? "file:"+input.file.string() : "object:"+input.uri).second, "duplicate whole-file source partition");
+                    continue;
+                }
+                const auto &ref = *input.producer;
+                require(stages.count(ref.stage_id) && tasks.count({ref.stage_id,ref.task_id}), "missing producer stage/task");
+                const auto &parent = *stages.at(ref.stage_id);
+                require(schema->schema == stage_output_schema(parent,ref.port), "edge schema mismatch");
+                const auto &available = emitted(ref.stage_id,ref.port);
+                require(available.count({ref.task_id,ref.port,ref.partition}), "producer does not emit requested block");
+                auto parent_port = parent_ports.emplace(port.port,std::make_pair(ref.stage_id,ref.port));
+                require(parent_port.second || parent_port.first->second == std::make_pair(ref.stage_id,ref.port), "one input port mixes datasets");
+                require(task_blocks.emplace(ref.task_id,ref.port,ref.partition).second, "duplicate block within input port");
+                dependencies[stage.id].insert(ref.stage_id);
+                if (port.kind == PartitionReadKind::Narrow) require(!port.exchange, "narrow read has exchange");
+                else {
+                    auto exchange = exchanges.find(port.exchange);
+                    require(exchange != exchanges.end() && exchange->second.first == ref.stage_id && exchange->second.second->port == ref.port, "read exchange identity mismatch");
+                    const auto kind = exchange->second.second->kind;
+                    require((port.kind == PartitionReadKind::Shuffle && kind == ExchangeKind::Hash) ||
+                        (port.kind == PartitionReadKind::Broadcast && kind == ExchangeKind::Broadcast) ||
+                        (port.kind == PartitionReadKind::Gather && kind == ExchangeKind::Gather), "read/exchange kind mismatch");
+                    if (port.kind == PartitionReadKind::Shuffle) {
+                        auto owner = bucket_owners.emplace(std::make_pair(port.port,ref.partition),task.id);
+                        require(owner.second || owner.first->second == task.id, "shuffle bucket split across consumers");
+                    }
+                }
+            }
+            if (port.kind == PartitionReadKind::Broadcast || port.kind == PartitionReadKind::Gather) {
+                auto parent = parent_ports.at(port.port);
+                require(task_blocks == emitted(parent.first,parent.second), "incomplete broadcast/gather read");
+                require(port.kind != PartitionReadKind::Gather || stage.tasks.size() == 1, "gather needs one consumer");
+            }
+            for (const auto &block : task_blocks) {
+                bool inserted = read_blocks[port.port].insert(block).second;
+                require(inserted || (port.kind != PartitionReadKind::Shuffle && port.kind != PartitionReadKind::Narrow), "repeated narrow/shuffle block");
+            }
+        }
+        for (const auto &kind : read_kinds) if (kind.second == PartitionReadKind::Shuffle) {
+            const auto parent = parent_ports.at(kind.first);
+            require(read_blocks[kind.first] == emitted(parent.first,parent.second), "incomplete shuffle coverage");
+        }
+    }
+    std::map<uint32_t,unsigned> colors; std::vector<uint32_t> order;
+    std::function<void(uint32_t,unsigned)> visit = [&](uint32_t id,unsigned depth) {
+        require(depth < 256 && colors[id] != 1, "cyclic/deep stage DAG");
+        if (colors[id] == 2) return;
+        colors[id] = 1;
+        for (auto parent : dependencies[id]) visit(parent,depth+1);
+        colors[id] = 2; order.push_back(id);
+    };
+    visit(plan.result_stage,0); require(order.size() == stages.size(), "unreachable stage");
+    return order;
+}
+} // namespace cspark

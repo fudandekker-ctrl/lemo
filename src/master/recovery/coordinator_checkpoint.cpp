@@ -151,13 +151,10 @@ CoordinatorCheckpoint load_coordinator_checkpoint(const std::filesystem::path &d
         const auto &spec = attempt.request->spec;
         const auto &stage = *found->second.first;
         const auto &task = *found->second.second;
-        require(spec.operation == stage.operation && spec.local_sql == stage.local_sql &&
-                spec.partition_count == result.plan.partition_count && spec.output_partition == task.output_partition &&
-                spec.left_input_count == task.left_input_count && spec.partition_key == stage.partition_key &&
-                spec.inputs.size() == task.inputs.size(), "request differs from saved plan");
-        if (explicit_schema(stage.operation))
-            require(spec.input_schema == stage.input_schema && spec.output_schema == stage.output_schema &&
-                    spec.right_input_schema == stage.right_input_schema, "request schema differs from saved plan");
+        require(spec.inputs.size() == task.inputs.size(), "request input count differs from saved plan");
+        auto expected = plan_task_spec(result.plan, stage, task, spec.identity, spec.output_directory);
+        expected.inputs = spec.inputs;
+        require(encode_task_spec(expected) == encode_task_spec(spec), "request differs from saved plan");
         std::vector<std::optional<TaskIdentity>> inputs(task.inputs.size());
         std::map<std::pair<uint32_t, uint32_t>, uint32_t> producer_versions;
         for (size_t i = 0; i < task.inputs.size(); ++i) {
@@ -178,7 +175,7 @@ CoordinatorCheckpoint load_coordinator_checkpoint(const std::filesystem::path &d
             const auto &output = *source->second.file;
             const auto &ref = *input.producer;
             require(producer.identity.stage_id == ref.stage_id && producer.identity.task_id == ref.task_id &&
-                    output.partition == ref.partition && file.owner.str() == producer.worker.str() &&
+                    output.partition == ref.partition && output.port == ref.port && file.owner.str() == producer.worker.str() &&
                     file.bytes == output.bytes && !producer.request->publication,
                     "input differs from selected producer");
             require(file.fallback_key == "mirror-" + file.key, "shuffle fallback key mismatch");
@@ -207,7 +204,7 @@ LocalSelectionCheck check_local_selection(const std::filesystem::path &directory
     const auto mirror = std::filesystem::absolute(directory).lexically_normal() / "mirror" / remote_task_key(identity);
     for (size_t i = 0; i < manifest.outputs.size(); ++i) {
         auto &file = manifest.outputs[i];
-        file.path = mirror / ("part-" + std::to_string(file.partition) + ".parquet");
+        file.path = mirror / output_file_name(manifest.operation, file.port, file.partition);
         try {
             const auto fingerprint = fingerprint_local_file(file.path);
             if (fingerprint.bytes != file.bytes || fingerprint.sha256 != found->output_sha256[i])
@@ -246,12 +243,12 @@ LocalSelectionCheck fetch_remote_selection(const std::filesystem::path &director
         auto manifest = *found->selected;
         for (size_t i = 0; i < manifest.outputs.size(); ++i) {
             auto &file = manifest.outputs[i];
-            const auto downloaded = staging / ("download-" + std::to_string(file.partition));
+            const auto downloaded = staging / ("download-" + std::to_string(i));
             client.download(file.path.filename().string(), file.bytes, downloaded);
             const auto fingerprint = fingerprint_local_file(downloaded);
             require(fingerprint.bytes == file.bytes && fingerprint.sha256 == found->output_sha256[i],
                     "downloaded output differs from selected content");
-            file.path = staging / ("part-" + std::to_string(file.partition) + ".parquet");
+            file.path = staging / output_file_name(manifest.operation, file.port, file.partition);
             publish_local_file(downloaded, file.path);
             std::filesystem::remove(downloaded);
         }

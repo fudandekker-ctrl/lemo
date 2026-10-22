@@ -477,6 +477,9 @@ std::string output_suffix(TaskOperation operation, uint32_t port, uint32_t parti
     return (operation == TaskOperation::LocalPlan ? "-port-" + std::to_string(port) : "") +
         "-part-" + std::to_string(partition);
 }
+std::string output_file_name(TaskOperation operation, uint32_t port, uint32_t partition) {
+    return output_suffix(operation, port, partition).substr(1) + ".parquet";
+}
 void validate_result_layout(const TaskSpec &spec, const ResultManifest &result) {
     check_spec(spec);
     require(result.identity == spec.identity && result.operation == spec.operation, "result identity/operation mismatch");

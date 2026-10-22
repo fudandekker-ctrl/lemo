@@ -50,6 +50,16 @@ python3 scripts/check_module_boundaries.py
 
 本轮发现并修复清理路径原先只匹配 `-part-` 前缀；类型化多端口改用独立 `-port-` 前缀并实测查询释放。Coordinator 远端结果和恢复校验已共用端口布局检查，但 ExecutionPlan/Stage 还未携带新字段，当前网络证据是直接任务 RPC，不能代替 Coordinator 主路径验收。
 
+## 类型化 Stage、Coordinator 与同图修复
+
+`PlanStage/PlanTask` 已接入类型化局部计划、端口读取、独立 Exchange 定义和输出布局；生产引用含输出端口，最终收集指定结果端口。`plan_task_spec` 为派发、Stage 统计和恢复校验提供同一个协议契约。类型化 Stage 不依赖旧 SQL 或单一 Schema 摘要，旧 v1/v2 计划保留原路径；新计划保存为 v3。端口化格式及拒绝边界见 [执行计划](../execution-plan.md)。
+
+Coordinator 依现有 Stage 轮次、Attempt 预算、镜像回退和取消机制执行新任务。输入块丢失时复用原 Stage/Task 重算和重绑定；远端输出键、镜像文件名、恢复下载暂存和输出统计均加入端口身份，避免相同桶号的端口覆盖。物化不可变检查也包含端口。
+
+新增 `typed_execution` 用手工构造的四 Stage 图验证：两侧分别 Hash 3 桶，Join 后再 Hash 5 桶，最后按 key 聚合；源 Stage 同时执行普通行输出和 CountStar 输出。结果按指定端口收集，双向 EXCEPT ALL 与单机 DuckDB 一致（NULL、重复键、NULL 聚合参数）。测试通过资源回调在派发消费任务时删除上游数据与 master 镜像，确认真实 fetch 失败触发同图上游新 Attempt、端口重绑定和正确结果；加载完整 Coordinator 检查点及查询发布回执也通过。畸形端口、桶布局、Schema、覆盖及 Exchange 身份在派发前拒绝。
+
+本切片聚焦 `typed_execution`、`coordinator_checkpoint`、`stage_statistics` 3/3 通过；模块边界检查通过。仍未运行最终完整回归。这是 Stage/Task 主路径证据，计算图到 Stage 的自动规划和 PG 入口仍待后续。
+
 ## 尚未完成
 
-带端口的 Dataset/Operator、Spark 风格依赖与 Stage 划分、独立 Exchange 布局、Stage 到类型化任务的集成、PG Join 后聚合入口及同图故障重算均未完成，不能据此宣称 master–worker 全链路达成。
+带端口的 Dataset/Operator、Spark 风格窄依赖组合与自动 Stage 划分、既有聚合/Join 及 PG Join 后聚合入口迁移、真实 Worker 失联/重启与 Coordinator 中断续跑的新路径验证、完整语义验收和最终回归均未完成，不能据此宣称 master–worker 全链路达成。
