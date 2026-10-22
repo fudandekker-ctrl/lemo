@@ -44,6 +44,10 @@ DuckDB 核心库自动下载支持 macOS universal、Linux amd64/arm64，均固�
 
 `aggregate` 当前会额外运行单机基准查询核对结果，这属于原型验证行为，会增加运行成本；打印的 `elapsed_seconds` 不包含这次核对，不能作为与其他引擎比较的基准成绩。
 
+## 本地测试页面
+
+运行 `.deps/iceberg-tools/bin/python tools/console/server.py --demo --binary runs/bound-plan-final-build/cspark --port 18765`，打开打印的本地地址，即可提交 SQL、查看真实计划、结果/日志、执行历史和 Worker 资源。演示会生成自己的 20,000 行数据并启动两个 Worker；也可注册已有 Parquet 和 Worker。需要含 DuckDB 的 Python 环境，无 npm 依赖。具体入口、PG 限制和退出说明见 [测试控制台](docs/console.md)。
+
 ## 网络模式
 
 生成输入，并在三个终端依次启动两个 Worker 和一个 Coordinator：
