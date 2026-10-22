@@ -71,3 +71,9 @@ OpenResult/FetchBatch/CloseResult 复用已有 Query，固定 Schema/token 与�
 SUM(integer) 的 cspark DECIMAL(38,0) 语义在完成 PG 缓存计划/Describe 前声明为 PG NUMERIC 表示；不声称采用 PG SUM(int4) 的 int8 上限。业务查询仅 autocommit 或 BEGIN READ ONLY、READ COMMITTED 的语句级固定读取；COPY、业务写入、WITH HOLD、PG 两阶段事务和未支持表达式拒绝。PG 本地事务不参与业务表提交。
 
 真实 `pg_resident` 聚焦通过（5.14 秒）：同一 postmaster、真实 master 与注册 Worker，扫描 1000 行/NULL、SUM/COUNT、GROUP/HAVING、自 Join、EXPLAIN，以及原生 psql 和直接 libpq 客户端。初轮测试的 SUM 手写期望值错误，改用独立 DuckDB 结果作 oracle；后续发现 PG 选择 Merge Join，补齐等值关系转换后通过，不需要 PG core 补丁。认证、实际取消/断线/杀 backend、Catalog 版本与缓存 Schema、参数拒绝及部署工具还需继续验证；旧 bind_sql 默认热路径尚待替换。
+
+## 已替换：默认 bind_sql 热路径
+
+默认 `bind_sql` 现在通过固定 PG 17.4 的 libpq 连接 `CSPARK_FRONTEND_DSN`，调用常驻 `pg_catalog.cspark_compile(text)`，复用正常分析/改写/规划与自有计划交接，不构建扩展、不 initdb、不启动 PG/Python。返回计划再次核对调用方固定来源 Schema/snapshot；缺少 DSN 明确失败，无隐藏回退。Compile-only 入口执行 PG 原生权限检查，不提交计算。正常业务查询也在读取远端元信息前执行 PG SELECT 权限检查，并保留 Executor 权限复核。
+
+逐查询私有实现单独归入 `private_sql.cpp`，仅显式 `CSPARK_PRIVATE_PG_DEBUG=1` 可达；历史 CTest 兼容套件显式配置此变量，生产 `pg_resident` 明确断言未开启。扩展本身不使用该实现。更新后的 `pg_resident` 聚焦通过（4.76 秒），额外确认真实 CLI explain 使用常驻编译且没有计算。新测试初次 CLI 冒烟误用了注册型 Worker 的独立查询入口，改为只验证 compile-only explain（实际计算由已有 PG→master/Worker 场景验证）。

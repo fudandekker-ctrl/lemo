@@ -19,7 +19,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    args=parser.parse_args();binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
+    args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     children=[];logs=[];started=False;clients=[]
     def run(argv):
@@ -38,7 +38,7 @@ def main():
     try:
         file=root/'source.parquet';db=duckdb.connect();db.execute("COPY (SELECT i::BIGINT user_id, CASE WHEN i%7=0 THEN NULL ELSE i END::BIGINT amount FROM range(1000) t(i)) TO "+literal(file)+" (FORMAT PARQUET)")
         endpoint=start([binary,'coordinator-serve','127.0.0.1:0',root/'master','--table','orders='+str(file),'--frontend-role',getpass.getuser()],'coordinator')
-        start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'worker'],'worker')
+        worker_endpoint=start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'worker'],'worker')
         run([install/'bin/initdb','-D',root/'data','-A','trust','--no-locale','--encoding=UTF8','--no-sync'])
         with (root/'data/postgresql.conf').open('a') as f:
             f.write("\nshared_preload_libraries="+literal(module)+"\ncspark.master_endpoint="+literal(endpoint)+"\nlisten_addresses=''\nunix_socket_directories="+literal(sockets)+"\nport=55439\n")
@@ -48,6 +48,7 @@ def main():
             rows,errors,desc,_=client.query(sql)
             if errors:raise AssertionError((sql,errors,(root/'postgres.log').read_text()))
             return rows
+        query('CREATE FUNCTION pg_catalog.cspark_compile(text) RETURNS text AS '+literal(module)+",'cspark_compile' LANGUAGE C STRICT")
         query('CREATE FUNCTION cspark_fdw_handler() RETURNS fdw_handler AS '+literal(module)+",'cspark_fdw_handler' LANGUAGE C STRICT")
         query('CREATE FUNCTION cspark_fdw_validator(text[],oid) RETURNS void AS '+literal(module)+",'cspark_fdw_validator' LANGUAGE C STRICT")
         query('CREATE FOREIGN DATA WRAPPER cspark_fdw HANDLER cspark_fdw_handler VALIDATOR cspark_fdw_validator')
@@ -58,6 +59,10 @@ def main():
         assert query('SELECT COUNT(*) AS n FROM business.orders')==[['1000']]
         assert query('SELECT user_id, SUM(amount) AS total FROM business.orders GROUP BY user_id HAVING COUNT(*)>0')
         assert len(query('SELECT l.user_id AS a,r.user_id AS b FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id'))==1000
+        assert query("SELECT pg_catalog.cspark_compile('SELECT SUM(amount) AS total FROM business.orders')")[0][0].startswith('CSPARK_BOUND_PLAN 2')
+        environment=dict(os.environ,CSPARK_FRONTEND_DSN='host='+str(sockets)+' port=55439 dbname=postgres user='+getpass.getuser())
+        compiled=subprocess.run([str(binary),'explain','--sql','SELECT SUM(amount) AS total FROM business.orders','--table','orders='+str(file)],env=environment,capture_output=True,text=True,timeout=30)
+        assert compiled.returncode==0,(compiled.stdout,compiled.stderr)
         assert run([install/'bin/psql','-XAt','-h',sockets,'-p','55439','-d','postgres','-c','SELECT COUNT(*) FROM business.orders']).strip()=='1000'
         libraries=list((install/'lib').glob('libpq.dylib'))+list((install/'lib').glob('libpq.so'))
         pq=ctypes.CDLL(str(libraries[0]));pq.PQconnectdb.argtypes=[ctypes.c_char_p];pq.PQconnectdb.restype=ctypes.c_void_p

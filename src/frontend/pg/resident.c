@@ -27,6 +27,7 @@
 #include <parser/analyze.h>
 #include <storage/latch.h>
 #include <tcop/utility.h>
+#include <tcop/tcopprot.h>
 #include <utils/builtins.h>
 #include <utils/guc.h>
 #include <utils/lsyscache.h>
@@ -35,6 +36,7 @@
 #include <utils/rel.h>
 #include <utils/wait_event.h>
 PG_MODULE_MAGIC;
+PG_FUNCTION_INFO_V1(cspark_compile);
 PG_FUNCTION_INFO_V1(cspark_fdw_handler);
 PG_FUNCTION_INFO_V1(cspark_fdw_validator);
 void _PG_init(void);
@@ -239,6 +241,7 @@ static PlannedStmt *plan_business(Query *q,const char *text,int options,ParamLis
         q->rowMarks || q->resultRelation || list_length(q->rtable)>3)unsupported("unsupported business query shape");
     if(XactIsoLevel!=XACT_READ_COMMITTED)unsupported("business reads currently use statement-scoped fixed contexts at READ COMMITTED only");
     if(IsTransactionBlock() && !XactReadOnly)ereport(ERROR,(errcode(ERRCODE_READ_ONLY_SQL_TRANSACTION),errmsg("cspark business queries require autocommit or BEGIN READ ONLY; PG local transactions do not enlist business data")));
+    ExecCheckPermissions(q->rtable,q->rteperminfos,true);
     memset(&context,0,sizeof(context));memset(&query,0,sizeof(query));get_bindings(q,&context);
     /* Validate analyzed expressions before constant folding can invoke or hide
      * unsupported functions. Param nodes are deliberately rejected here. */
@@ -272,6 +275,17 @@ static PlannedStmt *plan_business(Query *q,const char *text,int options,ParamLis
         custom->scan.plan.targetlist=copyObject(custom->custom_scan_tlist);
         custom->custom_private=list_make1(makeString(pstrdup(cspark_pg_plan_wire(owned))));planned->planTree=(Plan *)custom;
     }PG_FINALLY();{cspark_pg_plan_free(owned);}PG_END_TRY();return planned;
+}
+Datum cspark_compile(PG_FUNCTION_ARGS) {
+    char *sql=text_to_cstring(PG_GETARG_TEXT_PP(0));List *raw,*queries;Query *query;PlannedStmt *planned;CustomScan *scan;
+    if(strlen(sql)>65536)unsupported("compiler SQL length limit");raw=pg_parse_query(sql);
+    if(list_length(raw)!=1 || !IsA(((RawStmt *)linitial(raw))->stmt,SelectStmt))unsupported("compiler requires one business SELECT");
+    queries=pg_analyze_and_rewrite_fixedparams(linitial(raw),sql,NULL,0,NULL);
+    if(list_length(queries)!=1)unsupported("compiler rewrite shape");query=linitial(queries);
+    if(!business(query))unsupported("compiler requires registered business sources");planned=pg_plan_query(query,sql,0,NULL);
+    ExecCheckPermissions(planned->rtable,planned->permInfos,true);
+    if(!IsA(planned->planTree,CustomScan))unsupported("compiler did not produce an owned handoff");scan=(CustomScan *)planned->planTree;
+    if(scan->methods!=&custom_methods)unsupported("foreign compiler handoff");PG_RETURN_TEXT_P(cstring_to_text(strVal(linitial(scan->custom_private))));
 }
 typedef struct ResidentState {
     CustomScanState scan;

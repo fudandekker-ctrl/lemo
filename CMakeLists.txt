@@ -51,8 +51,12 @@ cspark_module(cspark_storage src/storage/storage.cpp src/storage/hdfs_bridge.cpp
 target_link_libraries(cspark_storage PUBLIC cspark_storage_base cspark_executor)
 
 # Existing roles: compilation, worker execution and master control.
-cspark_module(cspark_frontend src/frontend/sql.cpp src/frontend/pg_adapter.cpp src/frontend/pg_gateway.cpp)
-target_link_libraries(cspark_frontend PUBLIC cspark_plan)
+cspark_module(cspark_frontend src/frontend/sql.cpp src/frontend/private_sql.cpp src/frontend/pg_adapter.cpp src/frontend/pg_gateway.cpp)
+execute_process(COMMAND "${CSPARK_PG_FRONTEND_DEPS}/install/bin/pg_config" --includedir
+  OUTPUT_VARIABLE CSPARK_PG_CLIENT_INCLUDE OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+find_library(CSPARK_PQ_LIBRARY NAMES pq PATHS "${CSPARK_PG_FRONTEND_DEPS}/install/lib" NO_DEFAULT_PATH REQUIRED)
+target_include_directories(cspark_frontend SYSTEM PRIVATE "${CSPARK_PG_CLIENT_INCLUDE}")
+target_link_libraries(cspark_frontend PUBLIC cspark_plan "${CSPARK_PQ_LIBRARY}")
 target_compile_definitions(cspark_frontend PRIVATE
   CSPARK_PYTHON="${Python3_EXECUTABLE}"
   CSPARK_PG_DRIVER="${CMAKE_SOURCE_DIR}/tools/pg_frontend/query.py"
@@ -355,4 +359,12 @@ add_executable(plan_service_test tests/master/plan_service_test.cpp)
   set_tests_properties(network_cluster PROPERTIES TIMEOUT 420)
   add_test(NAME aggregation COMMAND cspark self-test "${CMAKE_BINARY_DIR}/test runs'quoted")
   set_tests_properties(aggregation PROPERTIES TIMEOUT 120)
+  # Historical suites deliberately retain private PG compilation as an explicit
+  # compatibility fixture. Production resident tests must run without this flag.
+  get_property(cspark_tests DIRECTORY PROPERTY TESTS)
+  foreach(test IN LISTS cspark_tests)
+    if(NOT test MATCHES "^(pg_resident|pg_gateway|pg_adapter|pg_custom_scan|consumption|plan_service|result_cursor|result_batch|result_stream|module_boundaries)$")
+      set_property(TEST ${test} APPEND PROPERTY ENVIRONMENT "CSPARK_PRIVATE_PG_DEBUG=1")
+    endif()
+  endforeach()
 endif()
