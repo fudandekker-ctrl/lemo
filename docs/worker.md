@@ -1,6 +1,6 @@
 # 单机 Worker：DuckDB 管理与任务执行
 
-职责以[标准架构第 7 节](design/README.md#7-worker-与-duckdb)为准，交付证据见 [E02](work-items/E02-result.md)。
+职责以[标准架构第 5 节](design/README.md#5-compute-worker-与-duckdb)为准，交付证据见 [E02](work-items/E02-result.md)。
 
 ## 独立启动
 

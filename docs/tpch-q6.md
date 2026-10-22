@@ -27,7 +27,7 @@
 
 ## 复现
 
-先按 README 构建引擎，并按 [能力盘点](tpch-capability.md) 下载固定查询。测试 Python 使用 DuckDB 1.4.3。macOS ARM64 的签名 TPC-H 扩展可按如下方式准备，运行引擎本身不依赖该扩展：
+先按 README 构建引擎，并按 [能力盘点](history/tpch-capability.md) 下载固定查询。测试 Python 使用 DuckDB 1.4.3。macOS ARM64 的签名 TPC-H 扩展可按如下方式准备，运行引擎本身不依赖该扩展：
 
 ```sh
 curl -fL https://extensions.duckdb.org/v1.4.3/osx_arm64/tpch.duckdb_extension.gz \
@@ -52,7 +52,7 @@ PY
 
 首次聚焦检查的新增 Q6 用例通过，但既有网络取消用例一次超过三秒返回期限；未调整超时或取消代码，后续网络聚焦检查通过，首次超时原因未确定。新增 Catalog 类型测试曾留下未索引快照，触发回收保护；已为该夹具建立引用索引。扩展下载的 urllib 403 属于环境问题，curl 获取并校验、签名加载成功。
 
-最终完整回归 **19/19 通过，136.52 秒**，包括此前出现超时的网络取消用例；日志为 `runs/q6-regression.log`。首次取消超时保留为一次未定位的时序波动，不声称已修复其根因。最终制品摘要及数据验证报告索引为 `runs/tpch-q6-delivery.json`。下一步为 Q1 所需的多项聚合、多键分组、AVG 状态合并和全局排序。
+最终完整回归 **19/19 通过，136.52 秒**，包括此前出现超时的网络取消用例；日志为 `runs/q6-regression.log`。首次取消超时保留为一次未定位的时序波动，不声称已修复其根因。最终制品摘要及数据验证报告索引为 `runs/tpch-q6-delivery.json`。后续能力与实施顺序由新任务另定，本历史验证不授权 Q1 实施。
 
 ## 后续 Git 基线
 

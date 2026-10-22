@@ -12,7 +12,7 @@
 | E01 | 既有 Worker 固定两槽资源配置 | [交付](E01-result.md)、[原始任务卡](E01-executor-resources.md)；该资源模型已不作为目标架构 |
 | 首批集成 | P01/S01/E01 组合验证 | [交付](integration-result.md)、[验证记录](integration-validation.json) |
 | P02 | 显式 PG 公共计划桥接 | [交付](P02-result.md)、[验证记录](P02-validation.json) |
-| P03/P04 | 聚合 v2 设计及实施 | [能力矩阵](../pg-frontend-roadmap.md)、[契约](../aggregate-v2.md)、[交付](P04-result.md)、[验证记录](P04-validation.json) |
+| P03/P04 | 聚合 v2 设计及实施 | [能力矩阵](../history/pg-frontend-capabilities.md)、[契约](../aggregate-v2.md)、[交付](P04-result.md)、[验证记录](P04-validation.json) |
 | C01 | 自有/外部 Catalog 与动态 PG 映射 | [交付](C01-result.md)、[验证记录](C01-validation.json) |
 | U01 | 本地 SQL 测试控制台 | [交付](U01-result.md)、[验证记录](U01-validation.json) |
 | U02 | Catalog 控制台与历史绑定 | [交付](U02-result.md)、[验证记录](U02-validation.json) |
@@ -25,6 +25,6 @@
 
 ## 新实现任务
 
-按[标准设计的开发交接规则](../design/README.md#13-开发与新终端交接)，依据用户当前指定范围和源码差距制定切片。新卡片填写真实基线、输入输出、文件所有权、非目标及验收；不继承已经完成卡片的旧启动命令、所有权或设计阶段限制。
+按[标准设计的开发交接规则](../design/README.md#13-文档维护与交接)，依据用户当前指定范围和源码差距制定切片。新卡片填写真实基线、输入输出、文件所有权、非目标及验收；不继承已经完成卡片的旧启动命令、所有权或设计阶段限制。
 
 历史基线标签及原始卡片保留用于追溯与复现，不移动已有标签。没有新任务时，不自动创建分支/worktree、启动其他终端或改造引擎。

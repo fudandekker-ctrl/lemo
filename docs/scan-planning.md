@@ -1,5 +1,7 @@
 # 固定快照扫描规划
 
+> 本文描述现有接口、协议或对应交付范围；目标服务与模块职责以[架构与模块边界](design/README.md)为准，不据本文旧实现另定架构。
+
 ## 数据流与接口
 
 `ScanPlanner::pin(name, revision)` 通过 CatalogClient 读取一次 CatalogSnapshot，再交由 TableFormat 解析。FileIO 负责读取持久元信息与定位数据对象。当前实现 LocalFileIO、S3FileIO、HdfsFileIO 和 IcebergTableFormat；后者使用固定 DuckDB v1.4.3 / Iceberg `1c0c4c60` 扩展，读取真实 Iceberg v2 JSON、Avro manifest list 和 manifest。

@@ -1,5 +1,7 @@
 # 统一执行计划
 
+> 本文描述现有接口、协议或对应交付范围；目标服务与模块职责以[架构与模块边界](design/README.md)为准，不据本文旧实现另定架构。
+
 `include/cspark/plan/plan.hpp` 定义查询计划，`src/plan/plan.cpp` 构造聚合/Join 计划并校验依赖；`NetworkCoordinator::execute(plan)` 统一调度。原有网络 `aggregate`、`inner_join` 接口只负责构造计划。本地聚合也使用同一个计划构造器，通过 LocalScheduler 执行阶段。
 
 ## 描述内容

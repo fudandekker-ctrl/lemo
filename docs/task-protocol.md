@@ -1,5 +1,7 @@
 # 本地任务协议 v1
 
+> 本文描述现有接口、协议或对应交付范围；目标服务与模块职责以[架构与模块边界](design/README.md)为准，不据本文旧实现另定架构。
+
 本文描述本地文件协议。网络封装、远端对象与重试规则见 [网络执行说明](network.md)。
 
 Coordinator 写任务描述，Worker 读取描述并执行；成功后提交数据和结果清单。协议实现位于 `include/cspark/runtime/task.hpp`、`src/runtime/task.cpp` 和 `src/runtime/task_execution.cpp`。

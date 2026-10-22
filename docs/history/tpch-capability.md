@@ -1,8 +1,10 @@
-# TPC-H 能力基线与实施计划
+# TPC-H 历史能力盘点
 
-> 2026-10-22 前端统一说明：本文旧 SQL 能力/复现记录属于历史版本。当前单表 PG 主线明确拒绝 Join、DECIMAL 来源/算术和 INSERT SELECT；底层执行/存储能力保留。当前入口及依赖见 [frontend.md](frontend.md)。
+> 历史归档：本文描述对应旧基线，包含的能力、路径、测试数量、选型与下一步建议不代表当前状态或任务授权。总体设计以[架构与模块边界](../design/README.md)为准，当前使用见[文档索引](../README.md)。
 
-当前进展：Q6 已在真实生成数据上完成分布式结果对照，见 [Q6 实现与验证](tpch-q6.md)。以下矩阵保留改动前的审计基线，其余 21 条未宣称可执行。
+> 2026-10-22 前端统一说明：本文旧 SQL 能力/复现记录属于历史版本。当前单表 PG 主线明确拒绝 Join、DECIMAL 来源/算术和 INSERT SELECT；底层执行/存储能力保留。当前入口及依赖见 [frontend.md](../frontend.md)。
+
+当前进展：Q6 已在真实生成数据上完成分布式结果对照，见 [Q6 实现与验证](../tpch-q6.md)。以下矩阵保留改动前的审计基线，其余 21 条未宣称可执行。
 
 ## 结论与口径
 
@@ -42,28 +44,6 @@
 | Q22 | SELECT 子句（ORDER BY） | 派生表、SUBSTRING、IN、标量 AVG、相关 NOT EXISTS、多项聚合 |
 
 首个笼统错误不能代表唯一缺口：只放开 ORDER BY 检查并不能运行 Q1。真实数据入口还有独立限制：`src/table/table.cpp::parse_type` 目前只识别 BIGINT/VARCHAR/BOOLEAN/DECIMAL，不识别 DATE、INTEGER；不得通过把日期改为字符串、把查询删除子句或整体送入单机 DuckDB 来报告通过。
-
-## 架构改动位置
-
-- `include/cspark/common/schema.hpp`、`src/common/schema.cpp`、`src/table/table.cpp`：DATE 与实际输入整数类型；同步任务/计划编解码、DuckDB 输入输出校验。旧检查点兼容或显式版本拒绝必须一起处理。
-- `include/cspark/common/expression.hpp`、`src/common/expression.cpp`、`src/frontend/sql.cpp`：类型化常量、CAST、算术、BETWEEN；精度/标度、NULL 和溢出规则必须显式定义。DuckDB 能执行某个表达式不代表 Binder 已支持它。
-- `include/cspark/plan/logical.hpp`、`src/plan/logical.cpp`：从固定单 SELECT 结构迁移为可组合的 Scan/Filter/Project/Aggregate/Join/Sort/Limit 节点。先实现首批所需节点，后续再加入子查询、CTE、Semi/Anti/Outer Join。
-- `src/plan/plan.cpp`、`src/plan/plan_codec.cpp`、`src/runtime/task_execution.cpp`：将节点降为已有 Stage/Task/Exchange；保留 attempt、Schema、固定快照、恢复与取消契约。
-
-当前 `LogicalPlan` 只有一个 `group_key`，聚合枚举只有 SUM/COUNT，验证限定一到两个关系及单项聚合；物理生成器按固定查询形态分支。Q3 不能靠增加 parser 分支解决，需要可组合计划及连接后的聚合。
-
-## 第一批实施顺序与验收
-
-首批仍为 Q1/Q6/Q3，依赖顺序调整为 **Q6 → Q1 → Q3**：Q6 先提供类型与表达式基础，避免同时引入多表和排序。
-
-| 步骤 | 具体交付 | 通过门槛 |
-| --- | --- | --- |
-| 1. 类型与表达式 | DATE、输入整数类型、DECIMAL 常量/乘法、日期 CAST、BETWEEN；协议同步 | 真实 Parquet 类型往返；比较边界/NULL/溢出；旧查询继续正确，未知语义明确拒绝 |
-| 2. Q6 闭环 | 表达式 SUM、局部 SUM 与最终合并、正确的空输入结果 | 原始 Q6 在两个 Worker、1/4 分区执行，对照固定 DuckDB；计划证明有分布式局部计算 |
-| 3. 聚合节点与 Q1 | 多项聚合、多键分组、AVG 的 SUM+COUNT 状态、最终全局排序 | 原始 Q1 正确；不可平均局部 AVG；重复分组/全 NULL/空分区/倾斜输入覆盖 |
-| 4. 连接树与 Q3 | 多源名字解析、隐式等值连接提取、三表 Join→Aggregate→Sort/Limit | 原始 Q3 正确；至少两次连接，分布式聚合；EXPLAIN 展示计划，失败重试结果保持不变 |
-
-Q1 首版允许在 Coordinator 对最终聚合结果全局排序，但必须标明汇聚规模。Q3 可采用 Worker 局部 Top-N 后全局合并，必须在完整聚合之后截断，不能提前截断 Join 或局部分组结果。第一批不加入 CBO、相关子查询或完整 SQL 兼容。
 
 ## 数据、结果与回归规则
 

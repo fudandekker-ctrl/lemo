@@ -1,4 +1,6 @@
-# 目标验收清单
+# 原始目标历史验收清单
+
+> 历史归档：本文描述对应旧基线，包含的能力、路径、测试数量、选型与下一步建议不代表当前状态或任务授权。总体设计以[架构与模块边界](../design/README.md)为准，当前使用见[文档索引](../README.md)。
 
 本清单按原始五阶段目标组织。2026-10-22 完成最终审计：五阶段目标在下述明确支持范围内验收通过。物理多机没有可用环境，按原目标要求列为未验证；不以单机或 VM 结果替代。代码、测试执行和部署证据分别记录。
 
@@ -6,12 +8,12 @@
 
 | 要求 | 实现与验证入口 | 当前结论 |
 | --- | --- | --- |
-| PostgreSQL parser、自有绑定与类型、逻辑/物理计划、拒绝不支持语义 | `src/frontend/sql.cpp`、`schema.cpp`、`expression.cpp`、`logical.cpp`、`plan.cpp`；`frontend`、`network_cluster`；[前端边界](frontend.md) | 实现、语义拒绝断言及当前完整回归已核对 |
-| 独立 Catalog、固定快照、Worker 直接读取 | `src/catalog*.cpp`、`scan.cpp`；`catalog_service`、`iceberg_scan`、`s3_scan`、`hdfs_bridge`；[扫描规划](scan-planning.md) | 有模拟及真实服务证据；真实 HDFS 报告对应早于条件删除保护的二进制，不冒充当前制品重测 |
-| Exchange、容量/背压、取消、重试、迟到隔离、Lineage 重算 | `src/runtime/network_coordinator.cpp`、网络 Worker 实现；`network_cluster`、`coordinator_checkpoint`；[网络协议](network.md) | 查询取消、迟到隔离、容量及重算断言和当前回归通过；混合系统恢复报告核对通过 |
-| Iceberg 方案选择、append/overwrite、快照、原子/幂等提交、冲突与不确定恢复 | `src/transaction/append.cpp`、Catalog、S3 发布代码；`catalog`、`catalog_gc`、`s3_table_write`；[写入设计](iceberg-writing.md) | 有实现和互操作证据；回收依赖后端条件删除契约 |
-| HDFS、Broadcast、统计策略 | WebHDFS 读取、`src/plan/logical.cpp`；[HDFS 实测](real-hdfs-validation.md)、[SQL 策略](sql.md) | HDFS 读已验证；不支持 HDFS 写入。Broadcast 与 Shuffle 均有结果对照 |
-| 计算、存储、Shuffle、Coordinator、提交成本 | Worker RPC 计数、任务 profile、`coordinator-timings.json`、`commit-timings.json`；[测量口径](benchmarking.md) | 已有分项观测；拉取/算子/CPU/端到端时间有重叠，不能作为互斥成本相加 |
+| PostgreSQL parser、自有绑定与类型、逻辑/物理计划、拒绝不支持语义 | `src/frontend/sql.cpp`、`schema.cpp`、`expression.cpp`、`logical.cpp`、`plan.cpp`；`frontend`、`network_cluster`；[前端边界](../frontend.md) | 实现、语义拒绝断言及当前完整回归已核对 |
+| 独立 Catalog、固定快照、Worker 直接读取 | `src/catalog*.cpp`、`scan.cpp`；`catalog_service`、`iceberg_scan`、`s3_scan`、`hdfs_bridge`；[扫描规划](../scan-planning.md) | 有模拟及真实服务证据；真实 HDFS 报告对应早于条件删除保护的二进制，不冒充当前制品重测 |
+| Exchange、容量/背压、取消、重试、迟到隔离、Lineage 重算 | `src/runtime/network_coordinator.cpp`、网络 Worker 实现；`network_cluster`、`coordinator_checkpoint`；[网络协议](../network.md) | 查询取消、迟到隔离、容量及重算断言和当前回归通过；混合系统恢复报告核对通过 |
+| Iceberg 方案选择、append/overwrite、快照、原子/幂等提交、冲突与不确定恢复 | `src/transaction/append.cpp`、Catalog、S3 发布代码；`catalog`、`catalog_gc`、`s3_table_write`；[写入设计](../iceberg-writing.md) | 有实现和互操作证据；回收依赖后端条件删除契约 |
+| HDFS、Broadcast、统计策略 | WebHDFS 读取、`src/plan/logical.cpp`；[HDFS 实测](../real-hdfs-validation.md)、[SQL 策略](../sql.md) | HDFS 读已验证；不支持 HDFS 写入。Broadcast 与 Shuffle 均有结果对照 |
+| 计算、存储、Shuffle、Coordinator、提交成本 | Worker RPC 计数、任务 profile、`coordinator-timings.json`、`commit-timings.json`；[测量口径](../benchmarking.md) | 已有分项观测；拉取/算子/CPU/端到端时间有重叠，不能作为互斥成本相加 |
 | 可用环境的多机正确性、恢复与性能 | `scripts/benchmark_cluster.py`、`test_remote_recovery.py` | 已测一台物理机上的 macOS/Linux VM；没有物理多机证据，按原目标明确保留未验证项 |
 
 ## 本次直接核对的运行证据
@@ -39,7 +41,7 @@
 
 上述是源码断言审计，不代替新一轮执行结果。Iceberg 依赖方案比较与取舍、各写入入口和限制已在 `iceberg-writing.md` 提供；其顶部过时的未实现描述已修正。
 
-## 当前完整回归
+## 对应旧制品的完整回归
 
 2026-10-22：`cmake --build build` 确认无待构建目标；随后仅运行一次 `ctest --test-dir build --output-on-failure`，19/19 通过，135.94 秒。包含 S3/PyIceberg 集成、HDFS bridge、Catalog、检查点、前端、网络故障恢复及聚合；无环境失败、无补跑。
 

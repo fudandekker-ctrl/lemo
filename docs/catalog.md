@@ -1,5 +1,7 @@
 # Catalog 持久化核心
 
+> 本文描述现有接口、协议或对应交付范围；目标服务与模块职责以[架构与模块边界](design/README.md)为准，不据本文旧实现另定架构。
+
 ## 当前接口
 
 `include/cspark/catalog/catalog.hpp` 与 `src/catalog/catalog.cpp` 提供独立服务的持久化后端 `CatalogStore`，现已接入独立 TCP 服务与 C++ 客户端，SQL CLI 已通过扫描适配器接入，参见 scan-planning.md。数据库路径必须为绝对路径，父目录由调用者创建；SQLite 数据库置于本地磁盘，持久表数据仍放第三方存储。

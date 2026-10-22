@@ -1,6 +1,8 @@
 # PG 分组、多聚合与 HAVING（P04）
 
-P04 最初扩展显式 PG 路径；本轮默认 SQL 已统一走同一 PG 编译器。路线和状态见 [P03 能力矩阵](pg-frontend-roadmap.md)，精确交接规则见 [聚合 v2 契约](aggregate-v2.md)。
+> 本文描述现有接口、协议或对应交付范围；目标服务与模块职责以[架构与模块边界](design/README.md)为准，不据本文旧实现另定架构。
+
+P04 最初扩展显式 PG 路径；本轮默认 SQL 已统一走同一 PG 编译器。历史能力记录见 [P03 能力矩阵](history/pg-frontend-capabilities.md)，精确交接规则见 [聚合 v2 契约](aggregate-v2.md)。
 
 ## 查询示例
 

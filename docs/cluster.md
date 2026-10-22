@@ -1,6 +1,6 @@
 # 常驻 Coordinator 集群第一阶段
 
-本文件记录已实现 CLI 与协议；职责和后续目标以[标准架构](design/README.md)为准。基线 `df3124d`，验证记录见 [K01](work-items/K01-result.md)。
+本文件记录已实现 CLI 与协议；当前在 Coordinator 调用编译器，与目标中由 frontend 编译的边界尚有差距。职责和后续目标以[标准架构](design/README.md)为准。基线 `df3124d`，验证记录见 [K01](work-items/K01-result.md)。
 
 ## 启动与查询
 
@@ -57,7 +57,7 @@ Worker 重连前清空本地 admission token，注册成功后安装新 token。
 
 Coordinator 根目录由进程锁独占，每次启动创建新的 `session-*` 命名空间。成员表、request ID、状态索引只在内存；重启后 Worker 会自动重新注册，但旧查询不会自动接管，旧 request ID 不具备跨进程幂等保证。持久查询目录和原恢复工具保留，人工恢复需在原入口的约束下使用；不可把此能力当作 Coordinator HA。SIGINT/SIGTERM 会取消在执行查询、加入查询线程后退出；编译中的私有 PG 调用须先返回。
 
-SQL 仍为一个注册来源，INTEGER/BIGINT/TEXT/BOOLEAN/DATE、已有过滤/投影、单键分组、多聚合和受限 HAVING。Join、DECIMAL 来源/算术、INSERT SELECT 明确拒绝。优化器、AQE、独立 Shuffle Service、共享 DuckDB 实例、持久成员管理和 HA 后续分别实施。测试页面仍走原静态入口，本轮未迁移。
+SQL 仍为一个注册来源，INTEGER/BIGINT/TEXT/BOOLEAN/DATE、已有过滤/投影、单键分组、多聚合和受限 HAVING。Join、DECIMAL 来源/算术、INSERT SELECT 明确拒绝。分布式成本优化、AQE、独立 Shuffle Service、持久成员管理和 HA 后续分别实施。测试页面仍走原静态入口，本轮未迁移。
 
 ## 线协议
 

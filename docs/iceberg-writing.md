@@ -1,10 +1,12 @@
-# Iceberg 写入与事务方案
+# 现有 Iceberg 写入接口与恢复记录
 
 > 2026-10-22 前端统一说明：本文旧 SQL 能力/复现记录属于历史版本。当前单表 PG 主线明确拒绝 Join、DECIMAL 来源/算术和 INSERT SELECT；底层执行/存储能力保留。当前入口及依赖见 [frontend.md](frontend.md)。
 
-## 决策与证据
+## 历史实现选择与证据
 
-采用真实 Iceberg v2 表格式。由 cspark 的 C++ 层管理写入计划、快照生成和 Catalog 提交；复用固定 DuckDB 的 Parquet/Avro 编码器，不自行实现二进制编码。运行时不依赖 Python；PyIceberg/PyArrow 仅作为独立验证器。
+以下是既有 C++ 写入路径的实现记录，不是新的事务选型。目标 TM 优先复用 Iceberg 实现，以[架构事务边界](design/README.md#7-transaction-manager)为准；具体接入由实施者分析。
+
+既有路径采用真实 Iceberg v2 表格式。由 cspark 的 C++ 层管理写入计划、快照生成和 Catalog 提交；复用固定 DuckDB 的 Parquet/Avro 编码器，不自行实现二进制编码。运行时不依赖 Python；PyIceberg/PyArrow 仅作为独立验证器。
 
 | 方案 | 核对结果 | 取舍 |
 |---|---|---|
@@ -50,7 +52,7 @@ CatalogStore 与独立服务现已提供持久写入意图、中止状态和提�
 
 已接通真实 v2 本地 append/全表 overwrite、独立 Catalog CAS、完整文件生成后的幂等恢复、SHA-256 发布确认、引用封存/历史回填，以及持久回收封锁后的本地孤儿输出删除。生产编码与元信息变换不依赖 Python；新表初始化仍在测试夹具中。
 
-当前支持已有、无分区、单一 Schema 的本地或 S3 表，提供单 DuckDB SELECT 写入与分布式 INSERT SELECT；后文给出提交、交接及 resume-write 的恢复入口。HDFS 写入、历史快照过期、行级删除/更新和分区覆盖尚未实现。部分生成的恢复能力依赖入口及已持久化检查点，不能一概视为可自动重跑。
+现有底层 API 支持已有、无分区、单一 Schema 的本地或 S3 表，保留单 DuckDB 写入和分布式 WriteTable 交接能力。统一 SQL 入口拒绝 INSERT SELECT；后文旧 INSERT 命令及复现属于历史记录，提交、交接及 resume-write 按各入口约束使用。HDFS 写入、历史快照过期、行级删除/更新和分区覆盖尚未实现。部分生成的恢复能力依赖入口及已持久化检查点，不能一概视为可自动重跑。
 
 后文按开发顺序记录接口与验证。各小节早期“尚未”描述只适用于该步骤；整体当前状态以本节和具体恢复入口为准。S3 自定义端点默认禁止回收，须独立验证条件删除契约；实测 MinIO 不满足该契约，见 [真实 S3 验证](real-s3-validation.md)。
 
@@ -212,7 +214,7 @@ append在所有新文件摘要确认后收集并封存引用，再执行Catalog 
 
 沿用现有 TaskIdentity、临时目录原子发布、结果清单和准确 Attempt 验收；重复派发同一 Attempt 不重复执行，多个 Attempt 不能同时被选为同一逻辑任务的产物。查询结果输出和表数据输出使用不同操作名，旧协议实现会明确拒绝未知操作。
 
-此阶段只接通 Worker 产物格式和协议。文件仍位于 Worker 的任务目录，是待持久发布的产物；尚未自动上传到 S3、登记表写入回执或提交快照。不能把 NetworkCoordinator 的普通最终合并文件当成此 Task 文件，它仍是查询结果。下一步增加成功 Attempt 的数据文件集合交接与持久发布，随后接 PG INSERT 绑定和 Catalog 提交，避免把数据汇总到 Coordinator 重写一遍。
+以下为该历史步骤的范围记录，不代表后续接口的当前状态：此阶段只接通 Worker 产物格式和协议。文件仍位于 Worker 的任务目录，是待持久发布的产物；尚未自动上传到 S3、登记表写入回执或提交快照。不能把 NetworkCoordinator 的普通最终合并文件当成此 Task 文件，它仍是查询结果。下一步增加成功 Attempt 的数据文件集合交接与持久发布，随后接 PG INSERT 绑定和 Catalog 提交，避免把数据汇总到 Coordinator 重写一遍。
 
 ## 选中 Attempt 的文件交接
 

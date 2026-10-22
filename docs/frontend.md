@@ -13,7 +13,7 @@ SQL + 固定来源 Schema/快照
   → runtime / DuckDB
 ```
 
-模块职责和实际依赖以[标准架构](design/README.md)为准；公共头文件位于 `include/cspark/<module>/`。Python/C 是 PG 适配实现的一部分，不是第二套 SQL binder。`experiments/pg_frontend` 仅保留历史说明和证据，不再维护独立 PG C 实现。
+目标服务职责以[标准架构](design/README.md)为准；本页只描述当前编译实现，不表示独立 PG 协议 frontend 已接通。当前目录不必与目标角色一一对应；公共头文件位于 `include/cspark/<module>/`。Python/C 是 PG 适配实现的一部分，不是第二套 SQL binder。`experiments/pg_frontend` 仅保留历史说明和证据，不再维护独立 PG C 实现。
 
 当前切片要求一个注册来源，支持 INTEGER、BIGINT、TEXT、BOOLEAN、DATE。扫描、基础 WHERE、直接列投影、单键 GROUP BY、多 SUM/COUNT/MIN/MAX 和受限 HAVING 见[聚合契约](aggregate-v2.md)。DECIMAL 来源及算术、Join、INSERT SELECT、AVG、全局 ORDER BY/LIMIT、子查询等拒绝，不静默回退。保留底层表达式、Join、写入和恢复能力不表示对应 SQL 已接通。
 

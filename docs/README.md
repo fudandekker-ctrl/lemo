@@ -1,0 +1,32 @@
+# 文档索引
+
+[架构与模块边界](design/README.md)是唯一总体设计。以下文档描述当前实现入口、协议或已有验证，不另行定义目标架构。发生差异时，目标职责以架构为准，实际支持范围以对应实现说明和制品验证为准；不能将目标当作已实现。
+
+## 使用与计算协议
+
+| 文档 | 内容 |
+|---|---|
+| [SQL](sql.md)、[前端](frontend.md) | 统一 PG 编译入口、能力及拒绝边界 |
+| [常驻集群](cluster.md) | 当前 Coordinator、成员管理、查询与命令协议 |
+| [Worker](worker.md) | 当前单实例、多连接及资源配置 |
+| [网络执行](network.md) | 任务传输、镜像、取消、故障与恢复 |
+| [任务协议](task-protocol.md)、[执行计划](execution-plan.md) | 当前版本的数据契约 |
+| [BoundPlan](bound-plan.md)、[聚合 v2](aggregate-v2.md)、[聚合使用](pg-aggregation.md) | 当前受限计划及聚合语义 |
+| [测试控制台](console.md) | 本地 HTTP 页面与执行入口；不是目标 PG 协议 frontend |
+
+## 元信息、表与存储
+
+| 文档 | 内容 |
+|---|---|
+| [Catalog](catalog.md)、[目录查询](catalog-query.md) | 当前 SQLite 服务、固定版本及外部表接入 |
+| [扫描规划](scan-planning.md) | 当前固定快照及支持的文件集合 |
+| [Iceberg 写入](iceberg-writing.md) | 现有 C++ 写入 API、恢复及历史实现选择；不覆盖目标 TM 的 Iceberg 复用方向 |
+| [S3](s3.md)、[HDFS](hdfs.md) | 当前存储适配、配置和限制 |
+
+## 验证与历史
+
+- [交付与验证索引](work-items/README.md)：按制品记录能力和测试。
+- [基准口径](benchmarking.md)：计量定义与工具，不承诺性能优势。
+- [Linux](linux-validation.md)、[真实 HDFS](real-hdfs-validation.md)、[真实 S3](real-s3-validation.md)：对应环境的历史证据。
+- [TPC-H Q6 历史验证](tpch-q6.md)：旧入口记录，不能作为当前统一 SQL 的可执行承诺。
+- [历史资料索引](history/README.md)：退役路线与验收记录，不定义后续实施顺序。
