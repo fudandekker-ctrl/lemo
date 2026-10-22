@@ -45,6 +45,26 @@ int main() {
         const auto l=left.get(),r=right.get();
         check(scalar(*second,"SELECT amount FROM read_parquet("+sql_string(accept_result(l).outputs[0].path.string())+")")==2 &&
               scalar(*second,"SELECT amount FROM read_parquet("+sql_string(accept_result(r).outputs[0].path.string())+")")==3,"concurrent task results crossed");
+        {
+            auto spec=l;
+            spec.output_directory=root/"failed-task";
+            spec.local_sql="SELECT missing_column FROM input";
+            auto failing=node.open_task();
+            bool failed=false;
+            try { node.execute(spec,*failing); } catch (const DuckDBQueryError &) { failed=true; }
+            check(failed && !fs::exists(spec.output_directory) && !fs::exists(spec.output_directory.string()+".tmp"),
+                  "failed task retained incomplete output");
+            auto stopped=node.open_task(); stopped->request_stop();
+            bool cancelled=false;
+            try { node.execute(spec,*stopped); } catch (const Cancelled &) { cancelled=true; }
+            check(cancelled && !fs::exists(spec.output_directory.string()+".tmp"),"stopped task created output");
+            const auto existing=spec.output_directory.string()+".tmp";
+            fs::create_directory(existing);
+            bool rejected=false;
+            try { node.execute(spec,*stopped); } catch (const std::runtime_error &) { rejected=true; }
+            check(rejected && fs::is_directory(existing),"task removed another invocation's temporary output");
+            check(accept_result(l).outputs.size()==1,"failed task removed a successful output");
+        }
         // One task cancellation must not interrupt another connection on the same database.
         auto slow=std::async(std::launch::async,[&] {
             try { first->query("SELECT SUM(SIN(i::DOUBLE)) FROM range(1000000000000) t(i)"); return false; }
@@ -87,6 +107,21 @@ int main() {
         }
         for (const auto &entry:fs::directory_iterator(root/"external/spill"))
             check(!entry.is_regular_file(),"DuckDB spill file survived Worker shutdown");
+        {
+            WorkerNode limited(root/"no-spill",{1,16000000,0});
+            auto sorting=limited.open_task();
+            check(sorting->query("SELECT 1 WHERE current_setting('max_temp_directory_size')=format_bytes(0)").rows==1,
+                  "Worker spill limit not configured");
+            bool failed=false;
+            try { sorting->query("SELECT i,repeat(md5(i::VARCHAR),2) payload FROM range(1000000) t(i) ORDER BY hash(i)"); }
+            catch (const DuckDBQueryError &) { failed=true; }
+            check(failed,"sort ignored disabled spill and memory budget");
+            sorting.reset();
+            auto after=limited.open_task();
+            check(scalar(*after,"SELECT 42::BIGINT")==42,"Worker unusable after spill limit failure");
+            for (const auto &entry:fs::directory_iterator(root/"no-spill/spill"))
+                check(!entry.is_regular_file() || entry.file_size()==0,"disabled spill wrote data");
+        }
         std::cout<<"PASS shared catalog, task temporary isolation, concurrent execution, connection cancellation, disconnect cleanup and OOM reuse\n";
     } catch (const std::exception &e) { std::cerr<<e.what()<<" root="<<root<<'\n'; return 1; }
     fs::remove_all(root); return 0;

@@ -71,10 +71,23 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor) {
     if (fs::exists(committed) || !fs::create_directory(temporary)) {
         throw std::runtime_error("task output already exists: " + task_name(spec.identity));
     }
+    // Only remove the directory created by this invocation, after statement/result
+    // handles and any owned connection/bridge have unwound. Never remove shared spill.
+    struct IncompleteOutput {
+        fs::path path;
+        bool published = false;
+        ~IncompleteOutput() {
+            if (!published) {
+                std::error_code ignored;
+                fs::remove_all(path, ignored);
+            }
+        }
+    } incomplete{temporary};
     ResultManifest manifest{spec.identity, spec.operation, {}};
     {
         auto owned = provided_executor ? nullptr : std::make_unique<DuckDBExecutor>((temporary / "spill").string());
         auto &executor = provided_executor ? *provided_executor : *owned;
+        executor.check_stopped();
         std::shared_ptr<HdfsRangeBridge> hdfs;
         struct StopRegistration {
             DuckDBExecutor &executor;
@@ -199,10 +212,15 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor) {
                 << " status_ns=" << stats.status_ns << " range_ns=" << stats.range_ns
                 << " range_bytes=" << stats.range_bytes << '\n';
         }
+        executor.check_stopped();
     }
+    if (provided_executor) provided_executor->check_stopped();
     write_result_manifest(temporary / "manifest.txt", manifest);
-    // Data and manifest become visible together, after all handles have closed.
+    if (provided_executor) provided_executor->check_stopped();
+    // Statement/result handles and any owned instance are closed. A caller-owned
+    // connection can still be alive; WorkerServer arbitrates success vs cancellation.
     fs::rename(temporary, committed);
+    incomplete.published = true;
     std::cout << task_name(spec.identity) << " committed manifest=" << (committed / "manifest.txt") << '\n';
 }
 } // namespace cspark

@@ -21,6 +21,10 @@ struct Chunk {
     duckdb_data_chunk value = nullptr;
     ~Chunk() { duckdb_destroy_data_chunk(&value); }
 };
+struct Connection {
+    duckdb_connection value = nullptr;
+    ~Connection() { duckdb_disconnect(&value); }
+};
 std::string error(const char *message) {
     return message ? message : "unknown DuckDB error";
 }
@@ -43,6 +47,8 @@ void ExecutorResources::validate() const {
         throw std::invalid_argument("DuckDB threads must be in 1..INT32_MAX");
     if (!memory_bytes || memory_bytes > static_cast<uint64_t>(INT64_MAX))
         throw std::invalid_argument("DuckDB memory bytes must be in 1..INT64_MAX");
+    if (max_temp_bytes && *max_temp_bytes > static_cast<uint64_t>(INT64_MAX))
+        throw std::invalid_argument("DuckDB maximum temporary bytes must be in 0..INT64_MAX");
 }
 
 DuckDBExecutor::DuckDBExecutor(const std::string &temp_directory)
@@ -61,8 +67,10 @@ DuckDBInstance::DuckDBInstance(const std::string &temp_directory, const Executor
     };
     const auto threads = std::to_string(resources.threads);
     const auto memory = std::to_string(resources.memory_bytes) + "B";
+    const auto max_temp = resources.max_temp_bytes ? std::to_string(*resources.max_temp_bytes) + "B" : "";
     const bool configured = configure("threads", threads.c_str()) && configure("memory_limit", memory.c_str()) &&
                             configure("temp_directory", temp_directory.c_str()) &&
+                            (!resources.max_temp_bytes || configure("max_temp_directory_size", max_temp.c_str())) &&
                             configure("allow_unsigned_extensions", "false");
     char *message = nullptr;
     const auto status = configured ? duckdb_open_ext(nullptr, &database_, config, &message) : DuckDBError;
@@ -74,6 +82,23 @@ DuckDBInstance::DuckDBInstance(const std::string &temp_directory, const Executor
         throw std::runtime_error("opening DuckDB: " + detail);
     }
     duckdb_free(message);
+    if (resources.max_temp_bytes) {
+        // In v1.4.3 open-time configuration reports this value but does not apply
+        // it to the buffer manager. SET on the live instance calls SetSwapLimit.
+        // Complete this before making the instance available to task connections.
+        try {
+            Connection connection;
+            if (duckdb_connect(database_, &connection.value) == DuckDBError)
+                throw std::runtime_error("cannot connect to configure DuckDB spill limit");
+            Result result;
+            const auto sql = "SET max_temp_directory_size=" + sql_string(max_temp);
+            if (duckdb_query(connection.value, sql.c_str(), &result.value) == DuckDBError)
+                throw std::runtime_error("configuring DuckDB spill limit: " + error(duckdb_result_error(&result.value)));
+        } catch (...) {
+            duckdb_close(&database_);
+            throw;
+        }
+    }
 }
 DuckDBInstance::~DuckDBInstance() { duckdb_close(&database_); }
 
@@ -104,31 +129,32 @@ QueryStats DuckDBExecutor::query(const std::string &sql,
     auto check_cancel = [&] {
         if (cancelled_.load() || stopped_.load()) throw Cancelled();
     };
-    auto fail = [&](const char *message) {
+    auto fail = [&](const char *message, DuckDBQueryPhase phase,
+                    std::optional<duckdb_error_type> type = std::nullopt) {
         check_cancel();
-        throw std::runtime_error(error(message));
+        throw DuckDBQueryError(error(message), phase, type);
     };
     check_cancel();
     Statement statement;
     if (duckdb_prepare(connection_, sql.c_str(), &statement.value) == DuckDBError) {
-        fail(duckdb_prepare_error(statement.value));
+        fail(duckdb_prepare_error(statement.value), DuckDBQueryPhase::Prepare);
     }
     check_cancel();
     Pending pending;
     if (duckdb_pending_prepared_streaming(statement.value, &pending.value) == DuckDBError) {
-        fail(duckdb_pending_error(pending.value));
+        fail(duckdb_pending_error(pending.value), DuckDBQueryPhase::Pending);
     }
     while (true) {
         check_cancel();
         const auto state = duckdb_pending_execute_task(pending.value);
-        if (state == DUCKDB_PENDING_ERROR) fail(duckdb_pending_error(pending.value));
+        if (state == DUCKDB_PENDING_ERROR) fail(duckdb_pending_error(pending.value), DuckDBQueryPhase::Pending);
         if (state == DUCKDB_PENDING_RESULT_READY) break;
         std::this_thread::yield();
     }
     check_cancel();
     Result result;
     if (duckdb_execute_pending(pending.value, &result.value) == DuckDBError) {
-        fail(duckdb_result_error(&result.value));
+        fail(duckdb_result_error(&result.value), DuckDBQueryPhase::Execute, duckdb_result_error_type(&result.value));
     }
     QueryStats stats;
     while (true) {
@@ -136,7 +162,7 @@ QueryStats DuckDBExecutor::query(const std::string &sql,
         Chunk chunk{duckdb_fetch_chunk(result.value)};
         if (!chunk.value) {
             const char *message = duckdb_result_error(&result.value);
-            if (message) fail(message);
+            if (message) fail(message, DuckDBQueryPhase::Fetch, duckdb_result_error_type(&result.value));
             break;
         }
         const auto size = duckdb_data_chunk_get_size(chunk.value);
@@ -162,6 +188,10 @@ void DuckDBExecutor::request_stop() {
     request_cancel();
     std::lock_guard<std::mutex> lock(stop_mutex_);
     if (stop_handler_) stop_handler_();
+}
+
+void DuckDBExecutor::check_stopped() const {
+    if (stopped_.load()) throw Cancelled();
 }
 
 void DuckDBExecutor::set_stop_handler(std::function<void()> handler) {

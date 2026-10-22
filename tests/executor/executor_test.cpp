@@ -31,7 +31,7 @@ int main() {
         }
         for (const auto resources : {cspark::ExecutorResources{0, 1}, {1, 0},
                                      {uint64_t(INT32_MAX) + 1, 1}, {1, uint64_t(INT64_MAX) + 1},
-                                     {UINT64_MAX, UINT64_MAX}}) {
+                                     {UINT64_MAX, UINT64_MAX}, {1, 64000000, uint64_t(INT64_MAX) + 1}}) {
             bool rejected = false;
             try { cspark::DuckDBExecutor invalid((temp / "invalid").string(), resources); }
             catch (const std::invalid_argument &) { rejected = true; }
@@ -60,13 +60,19 @@ int main() {
         require(executor.query("SELECT 1 WHERE false").rows == 0, "empty query returned rows");
         bool failed = false;
         try { executor.query("SELECT missing_column"); }
-        catch (const std::runtime_error &) { failed = true; }
+        catch (const cspark::DuckDBQueryError &error) {
+            failed = error.phase() == cspark::DuckDBQueryPhase::Prepare && !error.type() &&
+                     std::string(error.what()).find("missing_column") != std::string::npos;
+        }
         require(failed, "binding failure did not propagate");
 
         failed = false;
         try {
-            executor.query("SELECT CAST(CASE WHEN i=9000 THEN 'bad' ELSE '1' END AS BIGINT) FROM range(10000) t(i)");
-        } catch (const std::runtime_error &) { failed = true; }
+            executor.query("SELECT CAST(CASE WHEN i=900000 THEN 'bad' ELSE '1' END AS BIGINT) FROM range(1000000) t(i)");
+        } catch (const cspark::DuckDBQueryError &error) {
+            failed = error.phase() == cspark::DuckDBQueryPhase::Fetch &&
+                     error.type() == DUCKDB_ERROR_CONVERSION;
+        }
         require(failed, "execution/fetch failure did not propagate");
 
         bool cancelled = false;

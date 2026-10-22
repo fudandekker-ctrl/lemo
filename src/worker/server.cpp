@@ -373,23 +373,29 @@ struct WorkerServer::Impl {
         }
         write_task_spec(folder / "execution.task", spec);
         auto executor = node->open_task();
-        const auto &task_resources = node->resources();
-        // Local diagnostics validate the settings of the actual Worker-owned shared instance.
-        // No resource metadata is added to the public RPC/task protocol.
-        const auto verified = executor->query("SELECT 1 WHERE current_setting('threads') = " +
-            std::to_string(task_resources.threads) + " AND current_setting('memory_limit') = " +
-            "format_bytes(" + std::to_string(task_resources.memory_bytes) + ")");
-        require(verified.rows == 1, "task DuckDB resource setting mismatch");
-        std::ofstream resource_record(folder / "resources.txt");
-        resource_record << "threads " << task_resources.threads << "\nmemory_bytes "
-                        << task_resources.memory_bytes << "\n";
-        resource_record.close();
-        require(bool(resource_record), "cannot record task resource settings");
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (entry->cancelled) throw Cancelled();
             entry->executor = executor;
         }
+        const auto &task_resources = node->resources();
+        // Local diagnostics validate the settings of the actual Worker-owned shared instance.
+        // No resource metadata is added to the public RPC/task protocol.
+        std::string settings_check = "SELECT 1 WHERE current_setting('threads') = " +
+            std::to_string(task_resources.threads) + " AND current_setting('memory_limit') = " +
+            "format_bytes(" + std::to_string(task_resources.memory_bytes) + ")";
+        if (task_resources.max_temp_bytes)
+            settings_check += " AND current_setting('max_temp_directory_size') = format_bytes(" +
+                              std::to_string(*task_resources.max_temp_bytes) + ")";
+        const auto verified = executor->query(settings_check);
+        require(verified.rows == 1, "task DuckDB resource setting mismatch");
+        std::ofstream resource_record(folder / "resources.txt");
+        resource_record << "threads " << task_resources.threads << "\nmemory_bytes "
+                        << task_resources.memory_bytes << "\n";
+        if (task_resources.max_temp_bytes)
+            resource_record << "max_temp_bytes " << *task_resources.max_temp_bytes << "\n";
+        resource_record.close();
+        require(bool(resource_record), "cannot record task resource settings");
         {
             PhaseTimer phase{measurement.value.task_execute_ns};
             node->execute(spec, *executor);

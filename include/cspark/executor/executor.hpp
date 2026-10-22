@@ -7,6 +7,7 @@
 #include <functional>
 #include <mutex>
 #include <memory>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -16,7 +17,24 @@ namespace cspark {
 struct ExecutorResources {
     uint64_t threads = 2;
     uint64_t memory_bytes = 256000000; // DuckDB decimal MB, preserving the original 256MB.
+    // Unset preserves DuckDB's default; zero disables disk spill. Shared by all connections.
+    std::optional<uint64_t> max_temp_bytes = std::nullopt;
     void validate() const;
+};
+
+enum class DuckDBQueryPhase { Prepare, Pending, Execute, Fetch };
+
+// Preserve the original diagnostic. Prepare/pending APIs expose no structured error type.
+class DuckDBQueryError : public std::runtime_error {
+public:
+    DuckDBQueryError(const std::string &message, DuckDBQueryPhase phase,
+                     std::optional<duckdb_error_type> type = std::nullopt)
+        : std::runtime_error(message), phase_(phase), type_(type) {}
+    DuckDBQueryPhase phase() const { return phase_; }
+    std::optional<duckdb_error_type> type() const { return type_; }
+private:
+    DuckDBQueryPhase phase_;
+    std::optional<duckdb_error_type> type_;
 };
 
 struct QueryStats {
@@ -56,6 +74,8 @@ public:
     void request_cancel();
     // Permanently stop this executor, including subsequent statements.
     void request_stop();
+    // Task-level checks between statements and before handing off candidate outputs.
+    void check_stopped() const;
     // One task-owned handler; must not throw or re-enter this executor. Clearing waits
     // for a concurrent stop callback. Installing after stop invokes it immediately.
     void set_stop_handler(std::function<void()> handler);

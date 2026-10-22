@@ -39,13 +39,15 @@ def rpc(endpoint, command, payload):
 
 
 class Worker:
-    def __init__(self, executable, root, memory, threads):
+    def __init__(self, executable, root, memory, threads, max_temp=None):
         self.root = root
         self.root.mkdir()
         self.log = (root / 'worker.log').open('w')
         env = {key: value for key, value in os.environ.items()
                if not key.startswith('CSPARK_WORKER_')}
         env.update(CSPARK_WORKER_MEMORY_BYTES=memory, CSPARK_WORKER_THREADS=threads)
+        if max_temp is not None:
+            env['CSPARK_WORKER_MAX_TEMP_BYTES'] = max_temp
         self.process = subprocess.Popen([str(executable), 'serve', '127.0.0.1', '0', str(root)],
                                         stdout=self.log, stderr=self.log, env=env)
 
@@ -118,7 +120,14 @@ def main():
                 assert 'CSPARK_WORKER_' in (worker.root / 'worker.log').read_text()
             finally:
                 worker.stop()
-        worker = Worker(executable, root / 'valid', '128000001', '5')
+        for index, maximum in enumerate(['', '-1', '+1', '1MB', ' 2', '9223372036854775808']):
+            worker = Worker(executable, root / ('invalid-temp-' + str(index)), '64000000', '1', maximum)
+            try:
+                assert worker.process.wait(timeout=10) != 0, 'invalid spill budget accepted'
+                assert 'CSPARK_WORKER_MAX_TEMP_BYTES' in (worker.root / 'worker.log').read_text()
+            finally:
+                worker.stop()
+        worker = Worker(executable, root / 'valid', '128000001', '5', '67108864')
         try:
             worker.ready()
             # Occupy both slots concurrently, inspect their actual instance settings,
@@ -127,7 +136,7 @@ def main():
                     'SELECT CAST(SUM(SIN(i::DOUBLE)) AS BIGINT) AS value FROM range(1000000000000) t(i)')
                     for i in range(2)]
             deadline = time.monotonic() + 10
-            expected = 'threads 5\nmemory_bytes 128000001\n'
+            expected = 'threads 5\nmemory_bytes 128000001\nmax_temp_bytes 67108864\n'
             while time.monotonic() < deadline:
                 records = [worker.task_root(key) / 'resources.txt' for key in keys]
                 if all(path.exists() and path.read_text() == expected for path in records):
@@ -140,7 +149,7 @@ def main():
             worker.wait(keys[0], 'cancelled')
             assert worker.call(3, keys[1]).startswith('running '), 'cancel affected another connection'
             for key in keys[1:]:
-                assert (worker.task_root(key) / 'resources.txt').read_text() == 'threads 5\nmemory_bytes 128000001\n'
+                assert (worker.task_root(key) / 'resources.txt').read_text() == expected
                 worker.call(8, key)
                 worker.wait(key, 'cancelled')
             for i in range(2):
@@ -162,11 +171,12 @@ def main():
             status = worker.wait(key, 'failed')
             assert 'Out of Memory' in status, status
             assert not (worker.task_root(key) / 'output').exists(), 'OOM published output'
+            assert not (worker.task_root(key) / 'output.tmp').exists(), 'OOM retained incomplete output'
             key = worker.submit('afteroom', 'SELECT 42::BIGINT AS value')
             worker.wait(key, 'succeeded')
         finally:
             worker.stop()
-    print(json.dumps({'result': 'PASS', 'invalid_budgets': 10, 'concurrent_slots': 2,
+    print(json.dumps({'result': 'PASS', 'invalid_budgets': 16, 'concurrent_slots': 2,
                       'worker_threads': 5, 'worker_memory_bytes': 128000001,
                       'cancel_recovery': True, 'oom_no_publication': True}))
 
