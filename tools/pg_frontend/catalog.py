@@ -126,7 +126,8 @@ def main():
     if args.execute and (not args.sql or not args.worker):
         parser.error('--execute requires SQL and Worker endpoints')
     args.output.mkdir(parents=True, exist_ok=False)
-    binding = resolve(json.loads(args.config.read_text()), args.table, args.binary.resolve(), args.extensions.resolve())
+    config_text = sys.stdin.read() if str(args.config) == '-' else args.config.read_text()
+    binding = resolve(json.loads(config_text), args.table, args.binary.resolve(), args.extensions.resolve())
     (args.output/'binding.json').write_text(json.dumps(binding,indent=2)+'\n')
     if args.sql:
         with Planner(args.deps, args.output/'planner', binding['mapping']) as planner:

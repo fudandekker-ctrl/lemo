@@ -25,6 +25,8 @@ import duckdb
 
 ROOT = Path(__file__).resolve().parents[2]
 WEB = Path(__file__).parent/'web'
+sys.path.insert(0, str(ROOT/'tools/pg_frontend'))
+from catalog import execution_args
 
 
 def sql_string(value):
@@ -122,11 +124,16 @@ class Console:
         self.workers = []
         self.table_files = {}
         self.tables = []
+        self.catalogs = []
+        self.bindings = {}
+        self.resolve_gate = threading.Semaphore(2)
+        self.catalog_config = None
         self.metrics = []
         self.sampler = None
         self.pg_available = False
         self.started = time.time()
         try:
+            self._catalogs()
             self._sources()
             for endpoint in opts.worker:
                 rpc(endpoint, 1)
@@ -161,8 +168,8 @@ class Console:
                 if not separator or not name or not path:
                     raise ValueError('--table requires NAME=FILE')
                 self.table_files.setdefault(name, []).append(Path(path).resolve())
-        if not self.table_files:
-            raise ValueError('Choose --demo or register files with --table NAME=FILE')
+        if not self.table_files and not self.catalogs:
+            raise ValueError('Choose --demo, --table or configured Catalog tables')
         with duckdb.connect() as db:
             for name, paths in self.table_files.items():
                 for path in paths:
@@ -174,6 +181,58 @@ class Console:
                 self.tables.append({'name': name, 'rows': count, 'files': [str(p) for p in paths],
                                     'bytes': sum(p.stat().st_size for p in paths),
                                     'columns': [{'name': row[0], 'type': row[1], 'nullable': row[2]=='YES'} for row in schema]})
+
+    def _catalogs(self):
+        if not self.opts.catalog_config:
+            if self.opts.catalog_table:
+                raise ValueError('--catalog-table requires --catalog-config')
+            return
+        self.catalog_config = json.loads(self.opts.catalog_config.read_text())
+        if self.catalog_config.get('version') != 1 or not isinstance(self.catalog_config.get('mounts'), dict):
+            raise ValueError('Invalid Catalog mounts')
+        if not 1 <= len(self.opts.catalog_table) <= 128 or len(set(self.opts.catalog_table)) != len(self.opts.catalog_table):
+            raise ValueError('Register 1..128 distinct Catalog tables')
+        for source in self.opts.catalog_table:
+            parts = source.split('.')
+            if len(parts) != 3 or any(not p or any(c in p for c in '=\0\r\n') for p in parts):
+                raise ValueError('Catalog table must be catalog.namespace.table')
+            mount = self.catalog_config['mounts'][parts[0]]
+            if mount['kind'] not in ('internal','iceberg'):
+                raise ValueError('Unsupported Catalog kind')
+            self.catalogs.append({'name':source,'catalog':parts[0],'namespace':parts[1],
+                                  'table':parts[2],'kind':mount['kind']})
+
+    def resolve_table(self, request):
+        source = request.get('table')
+        if source not in [t['name'] for t in self.catalogs]:
+            raise ValueError('请选择已配置的目录表')
+        if not self.resolve_gate.acquire(blocking=False):
+            raise ValueError('正在解析其他表，请稍后重试')
+        identity = uuid.uuid4().hex
+        folder = self.root/'resolutions'/identity
+        try:
+            self._command([sys.executable,str(ROOT/'tools/pg_frontend/catalog.py'),
+                           '--config','-','--table',source,'--binary',str(self.binary),
+                           '--extensions',str(self.opts.extensions),'--output',str(folder)],
+                          self.root/('resolve-'+identity+'.log'),json.dumps(self.catalog_config))
+            binding = json.loads((folder/'binding.json').read_text())
+            with self.lock:
+                self.bindings[identity] = binding
+                if len(self.bindings)>128:
+                    self.bindings.pop(next(iter(self.bindings)))
+            return {'id':identity, **self.binding_view(binding)}
+        except Exception as error:
+            raise ValueError('表解析失败：'+str(error)) from error
+        finally:
+            self.resolve_gate.release()
+
+    @staticmethod
+    def binding_view(binding):
+        snapshot = dict(binding['snapshot'])
+        for key in ('catalog_revision','snapshot_id'):
+            snapshot[key] = str(snapshot[key])
+        return {'source':binding['source'],'kind':binding['kind'],'snapshot':snapshot,
+                'mapping':binding['mapping'],'storage':binding['storage']}
 
     def _pg_capable(self):
         if not (self.opts.pg_deps/'install/bin/pg_config').is_file():
@@ -238,12 +297,13 @@ class Console:
                 self.closed.wait(2)
 
     def summary(self, job):
-        return {k: job[k] for k in ('id','sql','frontend','mode','partitions','strategy','status','created_at','started_at','finished_at','error','preview_error')}
+        return {k: job[k] for k in ('id','sql','frontend','mode','partitions','strategy','status','created_at','started_at','finished_at','error','preview_error','source','binding')}
 
     def state(self):
         with self.lock:
             return {'session': self.root.name, 'workspace': str(self.root), 'binary': str(self.binary),
                     'demo': self.opts.demo, 'pg_available': self.pg_available, 'tables': self.tables,
+                    'catalogs':self.catalogs, 'catalog_pg_available':(self.opts.pg_deps/'install/bin/pg_config').is_file(),
                     'workers': self.metrics, 'worker_count': len(self.workers), 'started_at': self.started,
                     'queries': [self.summary(j) for j in reversed(list(self.jobs.values()))]}
 
@@ -257,7 +317,22 @@ class Console:
             raise ValueError('不支持的查询模式')
         if type(partitions) is not int or not 1<=partitions<=64 or strategy not in ('shuffle','broadcast-right','auto'):
             raise ValueError('分区数须为 1–64，连接策略须有效')
-        if frontend=='pg' and not self.pg_available:
+        source = request.get('source', '')
+        binding = None
+        if not isinstance(source,str) or (request.get('binding_id') is not None and not isinstance(request['binding_id'],str)):
+            raise ValueError('无效的数据源或绑定')
+        if source:
+            if frontend != 'pg':
+                raise ValueError('目录表使用 PG 动态入口')
+            with self.lock:
+                binding = self.bindings.get(request.get('binding_id'))
+            if binding is None or binding['source'] != source:
+                raise ValueError('表信息已失效，请重新解析')
+            if not (self.opts.pg_deps/'install/bin/pg_config').is_file():
+                raise ValueError('需要已准备的私有 PG 17.4')
+        elif request.get('binding_id'):
+            raise ValueError('绑定与数据源不匹配')
+        if frontend=='pg' and not source and not self.pg_available:
             raise ValueError('PG 入口需要已准备的私有 PG 17.4 和固定五字段 orders 表')
         if frontend=='pg' and strategy!='shuffle':
             raise ValueError('PG 单表入口暂不支持连接策略')
@@ -270,7 +345,10 @@ class Console:
             folder = self.root/identity
             folder.mkdir()
             job = {'id':identity,'sql':sql,'frontend':frontend,'mode':mode,'partitions':partitions,'strategy':strategy,
-                   'status':'queued','created_at':time.time(),'started_at':None,'finished_at':None,'error':'','preview_error':'','folder':folder}
+                   'status':'queued','created_at':time.time(),'started_at':None,'finished_at':None,'error':'','preview_error':'','folder':folder,
+                   'source':source,'binding':self.binding_view(binding) if binding else None}
+            if binding:
+                (folder/'binding.json').write_text(json.dumps(binding,ensure_ascii=False,indent=2))
             self.jobs[identity] = job
             self._save(job)
             thread = threading.Thread(target=self._run, args=(identity,), daemon=True)
@@ -288,19 +366,24 @@ class Console:
             job.update(values)
             self._save(job)
 
-    def _command(self, command, path):
+    def _command(self, command, path, input_text=None):
         env = dict(os.environ, CSPARK_PROFILE_TASKS='1')
         with self.lock:
             if self.closed.is_set():
                 raise RuntimeError('控制台关闭，查询已中断')
             log = path.open('w')
             try:
-                process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=env)
+                process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=env,
+                                           stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL)
             finally:
                 log.close()
             self.processes.add(process)
         try:
-            code = process.wait()
+            if input_text is not None:
+                process.communicate(input_text.encode())
+            else:
+                process.wait()
+            code = process.returncode
             if code:
                 raise RuntimeError(tail(path,8192).strip() or '执行进程退出：'+str(code))
         finally:
@@ -314,16 +397,24 @@ class Console:
                 self._set(job,status='planning',started_at=time.time())
                 folder = job['folder']
                 options = ['--partitions',str(job['partitions'])]
-                for name, paths in self.table_files.items():
-                    for path in paths:
-                        options += ['--table',name+'='+str(path)]
-                if job['frontend']=='pg':
+                if job['binding']:
                     bound = folder/'query.bound'
                     self._command([sys.executable,str(ROOT/'tools/pg_frontend/compile.py'),'--sql',job['sql'],
-                                   '--source','orders','--output',str(bound),'--deps',str(self.opts.pg_deps),'--run-dir',str(folder/'pg-planner')],folder/'compile.log')
-                    options += ['--bound-plan',str(bound)]
+                                   '--binding',str(folder/'binding.json'),'--output',str(bound),
+                                   '--deps',str(self.opts.pg_deps),'--run-dir',str(folder/'pg-planner')],folder/'compile.log')
+                    binding = json.loads((folder/'binding.json').read_text())
+                    options = execution_args(binding,self.binary,self.opts.extensions,bound,partitions=job['partitions'])[2:]
                 else:
-                    options += ['--sql',job['sql'],'--join-strategy',job['strategy']]
+                    for name, paths in self.table_files.items():
+                        for path in paths:
+                            options += ['--table',name+'='+str(path)]
+                    if job['frontend']=='pg':
+                        bound = folder/'query.bound'
+                        self._command([sys.executable,str(ROOT/'tools/pg_frontend/compile.py'),'--sql',job['sql'],
+                                       '--source','orders','--output',str(bound),'--deps',str(self.opts.pg_deps),'--run-dir',str(folder/'pg-planner')],folder/'compile.log')
+                        options += ['--bound-plan',str(bound)]
+                    else:
+                        options += ['--sql',job['sql'],'--join-strategy',job['strategy']]
                 self._command([str(self.binary),'explain',*options],folder/'explain.txt')
                 if job['mode']=='execute':
                     self._set(job,status='running')
@@ -473,7 +564,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self._host() or (origin is not None and origin not in (f'http://127.0.0.1:{port}',f'http://localhost:{port}')):
             self._send(403,{'error':'仅允许本地同源请求'})
             return
-        if urlsplit(self.path).path!='/api/queries':
+        path = urlsplit(self.path).path
+        if path not in ('/api/queries','/api/catalog/resolve'):
             self._send(404,{'error':'Not found'})
             return
         try:
@@ -483,7 +575,10 @@ class Handler(BaseHTTPRequestHandler):
             request = json.loads(self.rfile.read(length))
             if not isinstance(request,dict):
                 raise ValueError('Expected JSON object')
-            self._send(202,self.server.app.submit(request))
+            if path=='/api/catalog/resolve':
+                self._send(200,self.server.app.resolve_table(request))
+            else:
+                self._send(202,self.server.app.submit(request))
         except (ValueError,json.JSONDecodeError) as error:
             self._send(400,{'error':str(error)})
         except Exception as error:
@@ -500,6 +595,9 @@ def options(argv=None):
     parser.add_argument('--binary',type=Path,default=default_binary)
     parser.add_argument('--demo',action='store_true')
     parser.add_argument('--table',action='append',default=[])
+    parser.add_argument('--catalog-config',type=Path)
+    parser.add_argument('--catalog-table',action='append',default=[])
+    parser.add_argument('--extensions',type=Path,default=ROOT/'.deps/duckdb_extensions')
     parser.add_argument('--worker',action='append',default=[])
     parser.add_argument('--local-workers',type=int,default=2)
     parser.add_argument('--threads',type=int,default=4,help='Total DuckDB thread budget per owned Worker')

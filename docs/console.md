@@ -27,6 +27,42 @@ PG 入口自动检查固定五字段 orders Schema 和已准备的私有 PG 安�
 
 服务仅监听 127.0.0.1，校验 Host、POST Origin 和 JSON 类型，无第三方脚本/CDN。不要将其通过反向代理暴露为远程服务；本切片没有账号、权限或租户隔离。
 
+## 选择自有目录与外部表
+
+提供 C01 挂载文件，并显式列出允许在页面选择的表；可以与 `--demo` / `--table` 并存，也可以仅用目录表启动：
+
+```sh
+.deps/iceberg-tools/bin/python tools/console/server.py \
+  --binary runs/catalog-final-build/cspark --port 18765 \
+  --catalog-config /absolute/mounts.json \
+  --catalog-table internal.sales.inventory \
+  --catalog-table lake.sales.payments
+```
+
+挂载格式见 [Catalog 查询](catalog-query.md)。配置在启动时读取，变更挂载或表列表需要重启。目录与表选择框及侧栏仅展示这些显式配置的表，尚不提供上游全目录枚举或网页修改连接。
+
+选择表后显示真实字段 ID、类型、可空约束、表 UUID、快照 ID、metadata URI。自有表显示 Catalog revision；外部表标为只读，显示挂载版本，不能把挂载版本当作上游事务 revision。目录表自动使用 PG 动态入口，SQL 表名如 `"lake.sales".payments`，示例按当前结构生成。
+
+「刷新表信息」只更新当前表卡片。每次提交 SQL/EXPLAIN 会再解析一次表头，把返回的绑定固定给该查询；若表在编译或排队期间更新，不改变本次读取。查询详情单独显示「本次查询 · 已固定快照」。回看历史不重新运行查询，也不把历史快照改写为当前表头；再次提交则解析最新表头。
+
+快照 ID 和 revision 通过 HTTP 以十进制字符串返回，避免浏览器整数精度损失。后端仅接受本会话成功解析的绑定 token，校验其表身份；失效、未配置或跨表绑定明确拒绝，没有回退。最多保留 128 个可提交 token，已提交历史另外保存实际 binding.json 与 query.json，不受 token 淘汰影响。连接属性通过子进程 stdin 传递，不复制进查询记录或页面状态。
+
+启动一个可复现的本地测试目录（两个终端）：
+
+```sh
+# 终端一：创建自有表和独立第三方 Iceberg 表，保持示例 Catalog 服务运行
+.deps/iceberg-tools/bin/python scripts/console_catalog_demo.py \
+  --binary runs/catalog-final-build/cspark --ready-file runs/catalog-demo-ready.json
+
+# 终端二：把打印的 config 路径传给页面服务
+.deps/iceberg-tools/bin/python tools/console/server.py \
+  --binary runs/catalog-final-build/cspark --port 18765 \
+  --catalog-config /printed/path/mounts.json \
+  --catalog-table internal.sales.inventory --catalog-table lake.sales.payments
+```
+
+这是真实 PyIceberg 生成的数据与独立 Catalog，不是伪造页面状态。初始自有表 SUM(stock)=11，外部表 SUM(value)=50；示例表文件保存在 runs，停止示例服务保留文件。生产目录请使用自己的挂载配置。准备示例需要现有 PyIceberg/PyArrow 环境，不会访问用户已有目录。
+
 ## 页面功能
 
 - SQL 编辑器、示例、清空、⌘/Ctrl+Enter、1–64 分区以及原生入口的 Shuffle/Auto/Broadcast right 选项。
@@ -55,7 +91,7 @@ PG 入口自动检查固定五字段 orders Schema 和已准备的私有 PG 安�
 
 本地 Worker 启动参数：`--local-workers 2 --threads 4 --memory-bytes 512000000`，均为每 Worker 的任务配置总预算，固定两个槽位均分；不是修改系统物理资源。页面只查看节点配置，变更预算需重启自己启动的 Worker。为诊断开启已有任务 profile，不改变协议。
 
-当前网页数据源只接本地 Parquet 注册；虽然底层引擎已有 Catalog/S3/HDFS 能力，网页尚未提供它们的配置或写表入口。也不提供伪装成成功引擎取消的进程终止按钮。
+网页现已支持本地 Parquet，以及挂载文件中显式列出的自有/外部 Iceberg 表。Catalog 的 S3/HDFS 读取沿用底层配置；本轮只验证本地目录实例，未验证远端外部服务部署。网页不提供连接配置编辑或写表入口。也不提供伪装成成功引擎取消的进程终止按钮。
 
 ## 退出与文件
 
@@ -72,6 +108,8 @@ node --check tools/console/web/app.js
   --pg-deps /Users/dekker/code/ai/cspark-p01/.deps/p01
 ctest --test-dir runs/bound-plan-final-build -R '^pg_bound_plan$' --output-on-failure
 ```
+
+另运行 `scripts/test_console_catalog.py --binary runs/catalog-final-build/cspark --pg-deps PATH`，覆盖仅目录表启动、真实字段/精确快照、内部/外部固定旧读、表头刷新、新旧历史隔离及绑定拒绝。
 
 Console 检查会新建自己的会话和随机 HTTP/Worker 端口，覆盖真实 SQL/PG、计划、结果下载、NULL/预览上限、失败、并发、历史、同源校验、外部资源未知值、外部 Worker 保留、预览故障保留成功结果、PG 初始化/启动中断后的清理。开发中曾发现 initdb 临时单用户进程的 PID 文件与普通 PG 服务不能用相同停止方式处理，已改为专属子进程组清理并覆盖实测。没有为此修改 C++ 引擎或重跑无关存储回归。
 

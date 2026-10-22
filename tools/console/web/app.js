@@ -4,6 +4,7 @@ const h = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<
 const labels = {queued:'等待执行',planning:'正在规划',running:'执行中',succeeded:'已完成',failed:'执行失败',interrupted:'已中断'};
 const busy = status => ['queued','planning','running'].includes(status);
 let state = null, selected = null, detail = null, activeTab = 'result', activeView = 'workbench';
+let selectedSource = '', currentBinding = null, resolveVersion = 0;
 let polling = false, submitting = false, dirty = false, lastDetail = '', schemaReady = false, connectionLost = false;
 const bytes = n => {if(n == null)return '未知'; if(n<1000)return n+' B'; const u=['kB','MB','GB','TB']; let x=n/1000,i=0;while(x>=1000&&i<u.length-1){x/=1000;i++;}return x.toLocaleString('en-US',{maximumFractionDigits:x<10?2:1})+' '+u[i];};
 const duration = seconds => seconds==null?'—':seconds<1?Math.round(seconds*1000)+' ms':seconds.toFixed(2)+' s';
@@ -37,30 +38,80 @@ function identifier(name) {return /^[A-Za-z_][A-Za-z_0-9]*$/.test(name)?name:'"'
 function sample(kind='sum') {
   const pg=$('frontend').value==='pg';
   const table=state?.tables.find(t=>t.name==='orders') || state?.tables[0];
-  const source=pg?'p01.catalog_orders':identifier(table?.name || 'orders');
-  const columns=table?.columns || [{name:'id'},{name:'amount'}];
+  const m=currentBinding?.mapping;
+  const source=selectedSource ? (m?identifier(m.pg_schema)+'.'+identifier(m.pg_relation):'"'+selectedSource.split('.').slice(0,2).join('.')+'".'+identifier(selectedSource.split('.').at(-1))) : pg?'p01.catalog_orders':identifier(table?.name || 'orders');
+  const types={int64:'BIGINT',int32:'INTEGER',text:'VARCHAR',boolean:'BOOLEAN',date:'DATE'};
+  const columns=selectedSource ? (m?.fields.map(f=>({...f,type:types[f.type]})) || []) : table?.columns || [{name:'id'},{name:'amount'}];
   const key=columns.find(c=>c.name==='id') || columns.find(c=>c.name==='user_id') || columns[0];
-  const amount=columns.find(c=>c.name==='amount' && /^(BIGINT|INTEGER|DECIMAL)/.test(c.type || 'BIGINT'));
+  const amount=columns.find(c=>c.name==='amount' && /^(BIGINT|INTEGER|DECIMAL)/.test(c.type || 'BIGINT')) || (selectedSource?columns.find(c=>/^(BIGINT|INTEGER)/.test(c.type)):null);
   const aggregate=amount?`SUM(${identifier(amount.name)})`:'COUNT(*)';
-  const filter=key && /^(BIGINT|INTEGER)/.test(key.type || 'INTEGER')?`\nWHERE ${identifier(key.name)} > 10`:'';
+  const filter=key && /^(BIGINT|INTEGER)/.test(key.type || 'INTEGER')?`\nWHERE ${identifier(key.name)} ${selectedSource?'IS NOT NULL':'> 10'}`:'';
   if(kind==='scan')return `SELECT ${columns.slice(0,3).map(c=>identifier(c.name)).join(', ')}\nFROM ${source};`;
+  if(!columns.length)return `SELECT *\nFROM ${source};`;
   if(kind==='group')return `SELECT ${identifier(key.name)}, ${aggregate} AS total\nFROM ${source}\nGROUP BY ${identifier(key.name)};`;
   if(kind==='error')return `SELECT missing_column\nFROM ${source};`;
+  if(selectedSource&&!amount)return sample('scan');
   return `SELECT ${aggregate} AS total\nFROM ${source}${filter};`;
 }
 function updateSourceHint() {
   const pg=$('frontend').value==='pg';
-  $('source-hint').textContent=pg?'PG 测试表：p01.catalog_orders · 单表 / 单个 SUM · 固定五字段映射':`已注册表：${state?.tables.map(t=>t.name).join('、') || '—'} · ⌘ / Ctrl + Enter 执行`;
+  const dynamic=Boolean(selectedSource);
+  $('frontend').disabled=dynamic;
+  document.querySelector('#frontend option[value="pg"]').disabled=dynamic?!state?.catalog_pg_available:!state?.pg_available;
+  document.querySelector('#frontend option[value="pg"]').textContent=dynamic?'PG 动态目录表':'PG 固定测试表';
+  $('source-hint').textContent=dynamic?`目录表：${selectedSource} · 每次提交重新解析表头并固定快照 · 单表 / 单个 SUM`:pg?'PG 测试表：p01.catalog_orders · 单表 / 单个 SUM · 固定五字段映射':`已注册表：${state?.tables.map(t=>t.name).join('、') || '—'} · ⌘ / Ctrl + Enter 执行`;
   $('strategy').disabled=pg;
   if(pg)$('strategy').value='shuffle';
   document.querySelector('#example option[value="group"]').disabled=pg;
 }
+function bindingCard(binding,title) {
+  if(!binding)return '';
+  const s=binding.snapshot, external=binding.kind==='iceberg';
+  return `<div class="binding-heading"><strong>${h(title)}</strong><span class="source-tag ${external?'external':''}">${external?'外部 · 只读':'自有表'}</span></div><div class="binding-name">${h(binding.source)}</div><dl class="binding-grid"><div><dt>表 UUID</dt><dd>${h(s.table_id)}</dd></div><div><dt>快照 ID</dt><dd>${h(s.snapshot_id)}${s.snapshot_id==='0'?' · 空表':''}</dd></div><div><dt>${external?'挂载版本':'Catalog revision'}</dt><dd>${h(s.catalog_revision)}</dd></div><div><dt>数据位置</dt><dd>${h(binding.storage)}</dd></div></dl><details class="metadata-location"><summary>元信息位置</summary><code>${h(s.metadata_uri)}</code></details>`;
+}
+function renderCurrentSource() {
+  if(!selectedSource){$('current-source').innerHTML='<span class="muted">本地 Parquet 注册 · 沿用原生 SQL 与演示 PG 入口</span>';return;}
+  if(!currentBinding){$('current-source').innerHTML='<span class="muted">正在解析表信息；解析失败时请刷新，不会回退到其他数据源。</span>';return;}
+  const types={int64:'BIGINT',int32:'INTEGER',text:'VARCHAR',boolean:'BOOLEAN',date:'DATE'};
+  const m=currentBinding.mapping;
+  $('current-source').innerHTML=bindingCard(currentBinding,'当前表信息')+`<div class="relation-hint">SQL 表名 <code>${h(identifier(m.pg_schema)+'.'+identifier(m.pg_relation))}</code></div><div class="table-wrap schema-preview"><table><thead><tr><th>字段 ID</th><th>字段</th><th>类型</th><th>可空</th></tr></thead><tbody>${m.fields.map(f=>`<tr><td>${f.field_id}</td><td>${h(f.name)}</td><td>${h(types[f.type])}</td><td>${f.nullable?'是':'否'}</td></tr>`).join('')}</tbody></table></div>`;
+}
+async function resolveSource(source=selectedSource) {
+  const version=++resolveVersion;
+  if(source===selectedSource){currentBinding=null;renderCurrentSource();}
+  try {
+    const binding=await api('/api/catalog/resolve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({table:source})});
+    if(version===resolveVersion && selectedSource===source){currentBinding=binding;renderCurrentSource();}
+    return binding;
+  } catch(error) {
+    if(version===resolveVersion && selectedSource===source){currentBinding=null;$('current-source').innerHTML=`<div class="source-error">${h(error.message)}</div>`;}
+    throw error;
+  }
+}
+async function chooseSource(source,replaceSQL=true) {
+  selectedSource=source;currentBinding=null;resolveVersion++;
+  if(source)$('frontend').value='pg';
+  else if(!state.pg_available)$('frontend').value='native';
+  $('refresh-source').disabled=!source;updateSourceHint();renderCurrentSource();
+  if(source)await resolveSource(source);
+  if(replaceSQL){$('sql').value=sample();dirty=true;lineNumbers();}
+}
+function directoryTables(catalog) {
+  $('catalog-table').innerHTML=catalog ? state.catalogs.filter(t=>t.catalog===catalog).map(t=>`<option value="${h(t.name)}">${h(t.namespace+'.'+t.table)}</option>`).join('') : '<option value="">本地已注册表</option>';
+  $('catalog-table').disabled=!catalog;
+}
 function renderSchema() {
+
   if(schemaReady || !state)return;
   schemaReady=true;
   $('sources').innerHTML=state.tables.map(t=>`<details class="dataset" open><summary>${h(t.name)}</summary><small>${Number(t.rows).toLocaleString()} 行 · ${t.files.length} 个文件</small><div class="schema-list">${t.columns.map(c=>`<div class="schema-field"><span>↳</span><span>${h(c.name)}</span><span>${h(c.type)}</span></div>`).join('')}</div></details>`).join('');
-  $('source-count').textContent=state.tables.length;
-  $('session-label').textContent=state.demo?'DEMO · 20,000 ROWS':'CUSTOM DATA';
+  $('sources').innerHTML+=state.catalogs.map(t=>`<button class="catalog-source" data-source="${h(t.name)}"><span>${t.kind==='internal'?'自有':'外部 · 只读'}</span><strong>${h(t.name)}</strong></button>`).join('');
+  $('source-count').textContent=state.tables.length+state.catalogs.length;
+  const catalogs=[...new Set(state.catalogs.map(t=>t.catalog))];
+  $('catalog').innerHTML=(state.tables.length?'<option value="">本地文件</option>':'')+catalogs.map(c=>`<option value="${h(c)}">${h(c)} · ${state.catalogs.find(t=>t.catalog===c).kind==='internal'?'自有目录':'外部 Iceberg'}</option>`).join('');
+  directoryTables($('catalog').value);
+  if(!state.tables.length){chooseSource($('catalog-table').value).catch(e=>notify(e.message));}else{$('refresh-source').disabled=true;renderCurrentSource();}
+  $('session-label').textContent=state.catalogs.length?'CATALOG · '+state.catalogs.length+' TABLES':state.demo?'DEMO · 20,000 ROWS':'CUSTOM DATA';
   $('workspace-path').textContent=state.workspace;
   document.querySelector('#frontend option[value="pg"]').disabled=!state.pg_available;
   document.querySelector('#frontend option[value="pg"]').title=state.pg_available?'真实 PG 17.4，固定五字段表':'需私有 PG 17.4 和匹配的 orders 表';
@@ -133,8 +184,10 @@ function renderDetail() {
   const statusText=q?labels[q.status]:'尚未提交';
   if($('query-state').textContent!==statusText)$('query-state').textContent=statusText;
   $('query-meta').hidden=!q;
+  $('query-binding').hidden=!q?.binding;
+  $('query-binding').innerHTML=q?.binding?bindingCard(q.binding,'本次查询 · 已固定快照'):'';
   if(!q){$('detail').innerHTML=queryEmpty('让查询跑起来','提交 SQL 后，在这里查看真实结果与执行过程。');return;}
-  $('query-meta').innerHTML=`<span><code>${h(q.id.slice(0,8))}</code> · ${q.frontend==='pg'?'PG 固定表':'原生 SQL'} · ${q.mode==='explain'?'EXPLAIN':'执行'} · ${q.partitions} 分区</span><span>${clock(q.created_at)} · ${duration(elapsed(q))}</span>`;
+  $('query-meta').innerHTML=`<span><code>${h(q.id.slice(0,8))}</code> · ${q.source?'PG 目录表':q.frontend==='pg'?'PG 固定表':'原生 SQL'} · ${q.mode==='explain'?'EXPLAIN':'执行'} · ${q.partitions} 分区</span><span>${clock(q.created_at)} · ${duration(elapsed(q))}</span>`;
   $('detail').innerHTML=({result:renderResult,plan:renderPlan,logs:renderLogs,statistics:renderStatistics}[activeTab])(q);
 }
 async function loadQuery(id, restore=false) {
@@ -142,7 +195,10 @@ async function loadQuery(id, restore=false) {
   const q=await api('/api/queries/'+id);
   if(selected!==id)return;
   detail=q;lastDetail=JSON.stringify(q);
-  if(restore){$('sql').value=q.sql;$('frontend').value=q.frontend;$('partitions').value=q.partitions;$('strategy').value=q.strategy;dirty=true;lineNumbers();updateSourceHint();setView('workbench');setTab(q.mode==='explain'?'plan':'result');}
+  if(restore){
+    $('catalog').value=q.source?q.source.split('.')[0]:'';directoryTables($('catalog').value);
+    $('catalog-table').value=q.source || '';chooseSource(q.source || '',false).catch(e=>notify(e.message));
+    $('sql').value=q.sql;$('frontend').value=q.frontend;$('partitions').value=q.partitions;$('strategy').value=q.strategy;dirty=true;lineNumbers();updateSourceHint();setView('workbench');setTab(q.mode==='explain'?'plan':'result');}
   renderDetail();
 }
 async function submit(mode) {
@@ -151,7 +207,9 @@ async function submit(mode) {
   if(!sql.trim()){notify('请先输入 SQL。');$('sql').focus();return;}
   submitting=true;$('explain').disabled=true;$('execute').disabled=true;notify('');
   try{
-    const q=await api('/api/queries',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sql,mode,frontend:$('frontend').value,partitions:Number($('partitions').value),strategy:$('strategy').value})});
+    const source=selectedSource;
+    const binding=source?await resolveSource(source):null;
+    const q=await api('/api/queries',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sql,mode,source,binding_id:binding?.id,frontend:$('frontend').value,partitions:Number($('partitions').value),strategy:$('strategy').value})});
     selected=q.id;detail={...q,attempts:[],stages:[]};lastDetail='';setTab(mode==='explain'?'plan':'result');setView('workbench');renderDetail();await poll();
   }catch(error){notify(error.message);}finally{submitting=false;$('explain').disabled=false;$('execute').disabled=false;}
 }
@@ -160,8 +218,8 @@ async function poll() {
   polling=true;
   try{
     const next=await api('/api/state');
-    if(state && state.session!==next.session){selected=null;detail=null;lastDetail='';schemaReady=false;renderDetail();}
-    state=next;
+    if(state && state.session!==next.session){selected=null;detail=null;lastDetail='';schemaReady=false;selectedSource='';currentBinding=null;resolveVersion++;renderDetail();}
+    state={...next,catalogs:next.catalogs || []};
     if(connectionLost){notify('');connectionLost=false;}
     renderSchema();renderMetrics();renderWorkers();renderHistory();
     $('refresh-label').textContent='每 2 秒刷新';
@@ -191,3 +249,8 @@ $('sql').addEventListener('keydown',event=>{if((event.metaKey||event.ctrlKey)&&e
 $('help').addEventListener('click',()=>$('help-dialog').showModal());
 $('close-help').addEventListener('click',()=>$('help-dialog').close());
 lineNumbers();poll();setInterval(poll,2000);
+
+$('catalog').addEventListener('change',()=>{directoryTables($('catalog').value);chooseSource($('catalog-table').value).catch(e=>notify(e.message));});
+$('catalog-table').addEventListener('change',()=>chooseSource($('catalog-table').value).catch(e=>notify(e.message)));
+$('refresh-source').addEventListener('click',()=>resolveSource().then(()=>notify('')).catch(e=>notify(e.message)));
+document.addEventListener('click',event=>{const button=event.target.closest('[data-source]');if(button){$('catalog').value=button.dataset.source.split('.')[0];directoryTables($('catalog').value);$('catalog-table').value=button.dataset.source;setView('workbench');chooseSource(button.dataset.source).catch(e=>notify(e.message));}});

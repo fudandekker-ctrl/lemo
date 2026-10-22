@@ -1,6 +1,6 @@
 # 自有目录与外部 Iceberg 查询
 
-2026-10-22，C01 查询切片。cspark Catalog 继续作为自有表元信息权威，数据位置由 FileIO 管理，可选择本地、S3、HDFS。外部 Iceberg Catalog 通过独立适配器解析，不导入为自有表、不接管表提交、删除或文件回收。PG 仅保存一次编译所需的临时结构映射。
+2026-10-22，C01 查询切片。后续 U02 已将这些挂载接入本地测试页面，选择表、字段和快照的说明见 [控制台](console.md)。cspark Catalog 继续作为自有表元信息权威，数据位置由 FileIO 管理，可选择本地、S3、HDFS。外部 Iceberg Catalog 通过独立适配器解析，不导入为自有表、不接管表提交、删除或文件回收。PG 仅保存一次编译所需的临时结构映射。
 
 ## 目录挂载
 
@@ -79,6 +79,6 @@ PG 的私有数据库将 `catalog.namespace` 映射为一个带点的 schema 名
 
 动态 PG 路径覆盖 INTEGER、BIGINT、TEXT、BOOLEAN、DATE，扫描/比较过滤/列投影/单个无分组 SUM。空快照 ID=0 有效，空 SUM 为一行 NULL。NUMERIC 源字段、Join、分组、函数扩展和旧文件 schema evolution 仍明确拒绝；未扩大公共计划 v1 的算子范围。
 
-本切片没有新增 CREATE/DROP SQL、自有表建表入口、外部写入、网页挂载管理、目录服务中的连接配置持久化或通用目录枚举。自有表继续使用已有 Catalog 和写入 API；挂载文件只将这些能力接入查询。Web 演示保持原有本地 Parquet 数据源。
+本切片没有新增 CREATE/DROP SQL、自有表建表入口、外部写入、网页挂载编辑、目录服务中的连接配置持久化或通用目录枚举。自有表继续使用已有 Catalog 和写入 API；挂载文件只将这些能力接入查询。Web 后续切片可选择显式配置的目录表，原有本地 Parquet 入口仍保留。
 
 回归入口：`scripts/test_catalog_frontend.py BINARY PG_DEPS EXTENSIONS`，也注册为 CTest `catalog_frontend`。它启动独立 cspark Catalog、第三方 PyIceberg SQL Catalog、真实 PG 和两个 Worker，覆盖不同表结构、非连续字段 ID、重复行、NULL、空快照、两个目录推进后固定旧读、错误身份拒绝，以及外部表不被导入/写回。每个用例保留可检查的计划、日志和 Parquet 结果。
