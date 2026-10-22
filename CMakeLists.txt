@@ -33,7 +33,7 @@ target_link_libraries(cspark_transport PUBLIC cspark_common Threads::Threads)
 cspark_module(cspark_protocol src/protocol/task.cpp src/protocol/remote_task.cpp
   src/protocol/local_plan.cpp src/protocol/local_plan_codec.cpp)
 target_link_libraries(cspark_protocol PUBLIC cspark_common cspark_storage_base cspark_transport)
-cspark_module(cspark_plan src/plan/plan.cpp src/plan/plan_codec.cpp src/plan/typed_execution.cpp src/plan/logical.cpp
+cspark_module(cspark_plan src/plan/plan.cpp src/plan/plan_codec.cpp src/plan/typed_execution.cpp src/plan/dataset_graph.cpp src/plan/logical.cpp
   src/plan/bound_plan.cpp src/plan/bound_aggregation.cpp)
 target_link_libraries(cspark_plan PUBLIC cspark_protocol)
 
@@ -60,7 +60,7 @@ cspark_module(cspark_worker src/worker/worker.cpp src/worker/task_execution.cpp 
   src/worker/server.cpp src/worker/registration.cpp)
 target_link_libraries(cspark_worker PUBLIC cspark_worker_client cspark_storage)
 cspark_module(cspark_master_planning src/master/planning/legacy.cpp src/master/planning/logical.cpp
-  src/master/planning/bound_plan.cpp src/master/planning/bound_aggregation.cpp src/master/planning/dataset.cpp)
+  src/master/planning/bound_plan.cpp src/master/planning/bound_aggregation.cpp src/master/planning/dataset.cpp src/master/planning/compute_graph.cpp)
 target_link_libraries(cspark_master_planning PUBLIC cspark_plan)
 cspark_module(cspark_master src/master/cluster/registry.cpp src/master/query/query_service.cpp
   src/master/query/coordinator.cpp src/master/query/materialization.cpp src/master/query/stage_statistics.cpp src/master/query/stage_execution.cpp

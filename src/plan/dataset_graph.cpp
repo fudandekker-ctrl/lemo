@@ -1,0 +1,246 @@
+#include "cspark/plan/dataset.hpp"
+#include "cspark/storage/uri.hpp"
+#include <algorithm>
+#include <functional>
+#include <map>
+#include <set>
+#include <stdexcept>
+
+namespace cspark {
+namespace {
+void require(bool ok,const char *message) {
+    if(!ok) throw std::invalid_argument(std::string("dataset graph: ")+message);
+}
+}
+std::vector<uint32_t> dependency_parents(const DatasetDependency &dependency,uint32_t child,const std::vector<uint32_t> &parents) {
+    if(!dependency.partition_map.empty()) {
+        auto found=std::find_if(dependency.partition_map.begin(),dependency.partition_map.end(),[&](const auto &p){return p.partition==child;});
+        require(found!=dependency.partition_map.end(),"missing child partition mapping"); return found->parents;
+    }
+    if(dependency.kind==DependencyKind::Broadcast || dependency.kind==DependencyKind::Gather) return parents;
+    return {child};
+}
+void validate_dataset_graph(const DatasetGraph &graph) {
+    require(graph.format_version==2 && graph.exchange_buckets==1 && graph.hash_rule==PartitionRule::FileRoundRobin,"unsupported typed graph version/legacy layout");
+    require(!graph.datasets.empty() && graph.datasets.size()<=10000 && graph.operators.size()<=10000 && graph.exchanges.size()<=10000,"graph size");
+    std::map<uint32_t,const PartitionedDataset *> datasets;
+    std::map<uint32_t,const DatasetOperator *> producers;
+    std::map<uint32_t,const DatasetExchange *> exchanges;
+    uint64_t partitions=0, mappings=0;
+    for(const auto &dataset:graph.datasets) {
+        require(datasets.emplace(dataset.id,&dataset).second,"duplicate dataset"); validate_schema(dataset.schema);
+        require(dataset.input_schema.empty() && dataset.output_schema.empty() && dataset.local_sql.empty() && dataset.hash_key.empty() &&
+            dataset.dependencies.empty() && dataset.partitions.empty() && !dataset.explicit_read_sets && dataset.operation==TaskOperation::ScanProject,"legacy fields on typed Dataset");
+        require(!dataset.logical_partitions.empty() && dataset.logical_partitions.size()<=10000,"invalid logical partition domain");
+        partitions+=dataset.logical_partitions.size(); require(partitions<=100000,"partition metadata limit");
+        std::set<uint32_t> ids;
+        for(auto id:dataset.logical_partitions) require(ids.insert(id).second,"duplicate logical partition");
+    }
+    require(datasets.count(graph.result_dataset),"missing result Dataset");
+    std::set<uint32_t> operator_ids;
+    for(const auto &op:graph.operators) {
+        require(operator_ids.insert(op.id).second,"duplicate Operator"); validate_local_plan(op.local_plan);
+        require(op.inputs.size()==op.local_plan.inputs.size() && op.outputs.size()==op.local_plan.outputs.size(),"Operator port count");
+        std::set<uint32_t> output_ports;
+        const std::vector<uint32_t> *domain=nullptr;
+        for(const auto &output:op.outputs) {
+            require(output_ports.insert(output.port).second && datasets.count(output.dataset_id) && producers.emplace(output.dataset_id,&op).second,"duplicate output/generator");
+            const auto &dataset=*datasets.at(output.dataset_id);
+            require(dataset.source_partitions.empty(),"generated Dataset also has source ranges");
+            auto port=std::find_if(op.local_plan.outputs.begin(),op.local_plan.outputs.end(),[&](const auto &p){return p.id==output.port;});
+            require(port!=op.local_plan.outputs.end(),"unknown Operator output port");
+            auto node=std::find_if(op.local_plan.nodes.begin(),op.local_plan.nodes.end(),[&](const auto &n){return n.id==port->node;});
+            require(node->schema==dataset.schema,"output Dataset schema mismatch");
+            require(!domain || *domain==dataset.logical_partitions,"multi-output logical partition domains differ"); domain=&dataset.logical_partitions;
+        }
+        // Expose aggregate results for independent range/nullability acceptance
+        // before downstream HAVING or projection can mask a contract violation.
+        for(const auto &node:op.local_plan.nodes) if(node.kind==LocalNodeKind::Aggregate)
+            for(const auto &consumer:op.local_plan.nodes)
+                require(std::find(consumer.children.begin(),consumer.children.end(),node.id)==consumer.children.end(),"aggregate validation needs an Operator boundary");
+    }
+    for(const auto &exchange:graph.exchanges) {
+        require(exchanges.emplace(exchange.id,&exchange).second && datasets.count(exchange.dataset_id),"invalid/duplicate Exchange");
+        require(exchange.buckets>0 && exchange.buckets<=10000,"Exchange bucket count");
+        if(exchange.kind==ExchangeKind::Hash) {
+            const auto &schema=datasets.at(exchange.dataset_id)->schema;
+            require(std::any_of(schema.begin(),schema.end(),[&](const auto &f){return f.id==exchange.key_field;}),"unknown Hash key");
+        } else require((exchange.kind==ExchangeKind::Broadcast || exchange.kind==ExchangeKind::Gather) &&
+            exchange.buckets==1 && !exchange.key_field,"non-Hash Exchange layout");
+    }
+    std::set<uint32_t> used_exchanges;
+    for(const auto &op:graph.operators) {
+        const auto &children=datasets.at(op.outputs.front().dataset_id)->logical_partitions;
+        std::set<uint32_t> ports;
+        for(const auto &dependency:op.inputs) {
+            require(ports.insert(dependency.port).second && datasets.count(dependency.dataset_id),"unknown/duplicate Operator input");
+            const auto &parent=*datasets.at(dependency.dataset_id);
+            auto port=std::find_if(op.local_plan.inputs.begin(),op.local_plan.inputs.end(),[&](const auto &p){return p.id==dependency.port;});
+            require(port!=op.local_plan.inputs.end() && port->schema==parent.schema,"input Dataset schema mismatch");
+            std::vector<uint32_t> parent_domain=parent.logical_partitions;
+            if(dependency.kind==DependencyKind::Narrow) require(!dependency.exchange,"narrow dependency has Exchange");
+            else {
+                auto found=exchanges.find(dependency.exchange);
+                require(found!=exchanges.end() && found->second->dataset_id==dependency.dataset_id,"Exchange source mismatch");
+                auto kind=found->second->kind;
+                require((dependency.kind==DependencyKind::HashExchange && kind==ExchangeKind::Hash) ||
+                    (dependency.kind==DependencyKind::Gather && kind==ExchangeKind::Gather) ||
+                    (dependency.kind==DependencyKind::Broadcast && kind==ExchangeKind::Broadcast),"dependency/Exchange kind mismatch");
+                used_exchanges.insert(dependency.exchange);
+                if(kind==ExchangeKind::Hash) {
+                    parent_domain.clear(); for(uint32_t i=0;i<found->second->buckets;++i) parent_domain.push_back(i);
+                }
+                if(kind==ExchangeKind::Gather) require(children.size()==1,"Gather has multiple consumer partitions");
+            }
+            std::set<uint32_t> child_ids;
+            for(const auto &mapping:dependency.partition_map) {
+                require(child_ids.insert(mapping.partition).second && std::find(children.begin(),children.end(),mapping.partition)!=children.end(),"invalid/duplicate mapping child");
+                mappings+=mapping.parents.size()+1; require(mappings<=100000,"mapping metadata limit");
+            }
+            require(dependency.partition_map.empty() || child_ids.size()==children.size(),"incomplete child mapping");
+            std::set<uint32_t> used_parents;
+            for(auto child:children) {
+                const auto selected=dependency_parents(dependency,child,parent_domain);
+                std::set<uint32_t> unique;
+                for(auto parent_id:selected) {
+                    require(std::find(parent_domain.begin(),parent_domain.end(),parent_id)!=parent_domain.end() && unique.insert(parent_id).second,"unknown/duplicate parent partition");
+                    require(used_parents.insert(parent_id).second || dependency.kind==DependencyKind::Broadcast,"parent partition feeds multiple children");
+                }
+                if(dependency.kind==DependencyKind::Broadcast || dependency.kind==DependencyKind::Gather)
+                    require(unique==std::set<uint32_t>(parent_domain.begin(),parent_domain.end()),"incomplete Broadcast/Gather mapping");
+                if(dependency.kind==DependencyKind::HashExchange) require(!selected.empty(),"empty Shuffle bucket mapping");
+            }
+            // This fixed-plan implementation does not silently prune partitions.
+            require(used_parents==std::set<uint32_t>(parent_domain.begin(),parent_domain.end()),"incomplete dependency partition coverage");
+        }
+    }
+    require(used_exchanges.size()==exchanges.size(),"unused Exchange");
+    for(const auto &dataset:graph.datasets) if(!producers.count(dataset.id)) {
+        require(dataset.source_partitions.size()==dataset.logical_partitions.size(),"source partition coverage");
+        std::set<uint32_t> ids; std::set<std::string> locations;
+        for(const auto &partition:dataset.source_partitions) {
+            require(ids.insert(partition.id).second && std::find(dataset.logical_partitions.begin(),dataset.logical_partitions.end(),partition.id)!=dataset.logical_partitions.end() && !partition.inputs.empty(),"invalid source partition");
+            for(const auto &input:partition.inputs) {
+                require(!input.producer && unsigned(!input.file.empty())+unsigned(!input.uri.empty())+unsigned(input.empty)==1,"invalid source range");
+                if(input.empty) require(partition.inputs.size()==1,"mixed empty source");
+                else if(!input.uri.empty()) {validate_object_uri(input.uri);require(locations.insert("object:"+input.uri).second,"duplicate source object");}
+                else require(input.file.is_absolute() && input.file==input.file.lexically_normal() && !input.file.filename().empty() && input.file.string().find('\0')==std::string::npos && locations.insert("file:"+input.file.string()).second,"invalid/duplicate source file");
+            }
+        }
+    }
+    std::map<uint32_t,unsigned> colors;
+    std::function<void(uint32_t,unsigned)> visit=[&](uint32_t id,unsigned depth) {
+        require(depth<256 && colors[id]!=1,"cyclic/deep computation graph"); if(colors[id]==2)return;
+        colors[id]=1;
+        auto op=producers.find(id);
+        if(op!=producers.end()) {
+            // All outputs belong to the same pure Operator invocation. Required
+            // sibling outputs are validated/published even if only one is consumed.
+            for(const auto &dependency:op->second->inputs) visit(dependency.dataset_id,depth+1);
+        }
+        colors[id]=2;
+    };
+    for(const auto &dataset:graph.datasets) visit(dataset.id,0);
+    struct Layout {
+        uint32_t buckets=1;
+        std::map<uint32_t,std::set<uint32_t>> partitions;
+        bool operator==(const Layout &other) const {return buckets==other.buckets && partitions==other.partitions;}
+    };
+    using Origin=std::pair<uint32_t,uint32_t>; // local input port, stable field.
+    std::function<std::vector<Origin>(const DatasetOperator &,uint32_t,uint32_t)> origins;
+    origins=[&](const DatasetOperator &op,uint32_t node_id,uint32_t field)->std::vector<Origin> {
+        const auto node=std::find_if(op.local_plan.nodes.begin(),op.local_plan.nodes.end(),[&](const auto &n){return n.id==node_id;});
+        if(node->kind==LocalNodeKind::Input)return {{node->input_port,field}};
+        if(node->kind==LocalNodeKind::Filter)return origins(op,node->children[0],field);
+        if(node->kind==LocalNodeKind::UnionAll) {
+            std::vector<Origin> result;
+            for(auto child:node->children) {auto source=origins(op,child,field);if(source.empty())return {};result.insert(result.end(),source.begin(),source.end());}
+            return result;
+        }
+        auto f=std::find_if(node->schema.begin(),node->schema.end(),[&](const auto &column){return column.id==field;});
+        const auto index=static_cast<size_t>(f-node->schema.begin());
+        if(index>=node->expressions.size())return {};
+        const auto &e=node->expressions[index];
+        if(e->kind!=ExpressionKind::Column)return {};
+        return origins(op,node->children[e->relation_id],e->column_id);
+    };
+    std::map<std::pair<uint32_t,uint32_t>,std::optional<Layout>> layouts;
+    std::function<std::optional<Layout>(uint32_t,uint32_t)> dataset_layout;
+    std::function<std::optional<Layout>(const DatasetOperator &,const DatasetDependency &,uint32_t)> input_layout;
+    input_layout=[&](const DatasetOperator &op,const DatasetDependency &dependency,uint32_t field)->std::optional<Layout> {
+        const auto &children=datasets.at(op.outputs[0].dataset_id)->logical_partitions;
+        Layout result;
+        if(dependency.kind==DependencyKind::Broadcast || dependency.kind==DependencyKind::Gather) {
+            if(children.size()!=1)return {};
+            result.partitions[children[0]]={0};return result;
+        }
+        if(dependency.kind==DependencyKind::HashExchange) {
+            const auto &exchange=*exchanges.at(dependency.exchange);
+            if(exchange.key_field!=field)return {};
+            result.buckets=exchange.buckets;
+            for(auto child:children) {
+                auto buckets=dependency_parents(dependency,child,{});
+                result.partitions[child]={buckets.begin(),buckets.end()};
+            }
+            return result;
+        }
+        auto parent=dataset_layout(dependency.dataset_id,field);if(!parent)return {};
+        result.buckets=parent->buckets;
+        for(auto child:children) {
+            auto &buckets=result.partitions[child];
+            for(auto partition:dependency_parents(dependency,child,datasets.at(dependency.dataset_id)->logical_partitions)) {
+                const auto &source=parent->partitions.at(partition);buckets.insert(source.begin(),source.end());
+            }
+        }
+        return result;
+    };
+    auto origin_layout=[&](const DatasetOperator &op,const std::vector<Origin> &sources)->std::optional<Layout> {
+        std::optional<Layout> result;
+        for(const auto &source:sources) {
+            auto dependency=std::find_if(op.inputs.begin(),op.inputs.end(),[&](const auto &d){return d.port==source.first;});
+            auto layout=input_layout(op,*dependency,source.second);
+            if(!layout || (result && !(*result==*layout)))return {};
+            result=std::move(layout);
+        }
+        return result;
+    };
+    dataset_layout=[&](uint32_t id,uint32_t field)->std::optional<Layout> {
+        auto key=std::make_pair(id,field);auto prior=layouts.find(key);if(prior!=layouts.end())return prior->second;
+        std::optional<Layout> result;
+        auto generated=producers.find(id);
+        if(generated==producers.end()) {
+            const auto &domain=datasets.at(id)->logical_partitions;
+            if(domain.size()==1) {Layout single;single.partitions[domain[0]]={0};result=single;}
+        } else {
+            const auto &op=*generated->second;
+            auto output=std::find_if(op.outputs.begin(),op.outputs.end(),[&](const auto &o){return o.dataset_id==id;});
+            auto root=std::find_if(op.local_plan.outputs.begin(),op.local_plan.outputs.end(),[&](const auto &o){return o.id==output->port;});
+            result=origin_layout(op,origins(op,root->node,field));
+        }
+        layouts.emplace(key,result);return result;
+    };
+    for(const auto &op:graph.operators)for(const auto &node:op.local_plan.nodes)if(node.kind==LocalNodeKind::InnerJoin) {
+        const auto &predicate=**node.predicate;
+        require(predicate.kind==ExpressionKind::Compare && predicate.name=="=" && predicate.children[0]->kind==ExpressionKind::Column &&
+            predicate.children[1]->kind==ExpressionKind::Column && predicate.children[0]->relation_id!=predicate.children[1]->relation_id,
+            "distributed Join needs explicit equi-key columns");
+        auto left=predicate.children[0],right=predicate.children[1];if(left->relation_id==1)std::swap(left,right);
+        auto l=origins(op,node.children[0],left->column_id),r=origins(op,node.children[1],right->column_id);
+        auto broadcast=[&](const std::vector<Origin> &source) {
+            if(source.empty())return false;
+            for(const auto &item:source) {
+                auto dependency=std::find_if(op.inputs.begin(),op.inputs.end(),[&](const auto &d){return d.port==item.first;});
+                if(dependency->kind!=DependencyKind::Broadcast)return false;
+            }
+            return true;
+        };
+        if(broadcast(r))require(!broadcast(l),"both Join inputs are Broadcast");
+        else {
+            auto ll=origin_layout(op,l),rr=origin_layout(op,r);
+            require(ll && rr && *ll==*rr,"Join key distribution/layout/partition mapping mismatch");
+        }
+    }
+    // Validate all definitions, including unreachable ones, before pruning pure
+    // unused branches during Stage construction.
+}
+} // namespace cspark

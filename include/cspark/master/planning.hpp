@@ -28,5 +28,6 @@ PartitionedDataset dependent_dataset(uint32_t id, const PartitionedDataset &pare
     const std::vector<std::vector<uint32_t>> &read_sets = {});
 // Validates dependency semantics before expanding to the existing recovery protocol.
 ExecutionPlan compile_dataset_graph(const DatasetGraph &graph);
+ExecutionPlan compile_typed_dataset_graph(const DatasetGraph &graph);
 
 } // namespace cspark

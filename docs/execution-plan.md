@@ -4,6 +4,20 @@
 
 `include/cspark/plan/plan.hpp` 定义查询计划，`src/plan/plan.cpp` 校验依赖；计划构造与 lowering 统一归 `src/master/planning/`，入口声明在 `include/cspark/master/planning.hpp`。`NetworkCoordinator::execute(plan)` 位于 `src/master/query/coordinator.cpp`。原有网络 `aggregate`、`inner_join` 接口只负责构造计划。本地聚合也使用同一个计划构造器，通过 LocalScheduler 执行阶段。
 
+## DatasetGraph v2：从计算图自动规划
+
+`PartitionedDataset` 的 v2 定义只有身份、Schema、逻辑分区和固定源分区；转换放在独立 `DatasetOperator` 中。Operator 的输入依赖关联父 Dataset 与局部输入端口，输出端口关联唯一生成的 Dataset。真正多输出的 Dataset 具有同一逻辑分区域和各自 Schema；一个 Dataset 被多次引用不等于算子多输出。v1 字段只用于旧 SQL 计划兼容，不能混入 v2。
+
+`DatasetDependency` 沿用 [Spark v4.0.1 NarrowDependency.getParents](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/Dependency.scala) 的父分区映射：默认身份映射，或显式 `child → parent partitions`，允许一对多、空父集合及 Range 风格 Union 映射。当前固定计划要求完整覆盖，不静默裁剪源分区。窄依赖中同一父分区不重复分配到不同子分区。Hash 依赖的显式映射选择目标桶，Broadcast/Gather 必须读取完整父集合；源分区数、桶数和物理任务数分别表达。
+
+`DatasetExchange` 独立持有身份、父 Dataset、方式、桶数及稳定键字段。Join 校验沿投影/过滤/分组键追踪字段与已证明布局，拒绝键、桶布局或消费映射不相容的分区 Join；Broadcast 使用完整右侧输入。单分区是完整布局保证，多文件未重分布的来源不会被自动当作已按键分区。
+
+`compile_dataset_graph` 的 v2 路径参照 [Spark DAGScheduler](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala)，递归收集窄依赖，在 Shuffle 输出处创建生产 Stage。普通行级 Filter/Project/Union 可以组合，并可直接合并父源范围。聚合及可能溢出的计算结果在下游操作前保留验收边界；多输出 Operator 完整发布也保留独立边界。合并多个父 Join/聚合分区时，先保持其逐分区配对或聚合结果，再读取并合并，避免把原本不同分区的数据交叉 Join。
+
+一个带相容 Hash 分布的 Join 后按同键聚合，可进入同一局部计划和结果 Stage，不机械再 Shuffle。相同纯计算被不同分支需要时允许重复展开，不增加缓存、共享执行或 AQE。生成的 Stage/Task 保存为下节 v3 恢复格式；故障恢复仍从这份原始规划结果读取，不重新选择 SQL 语义。
+
+`typed_execution` 现在同时覆盖自动计算图和手工 Stage：Scan→Filter→Project 融合、真正多输出、Hash/Broadcast Join→Aggregate 融合、父分区合并、空父映射的多输入 Union，以及非法图、覆盖、布局拒绝。这里只说明图规划已接入真实 Worker 路径；SQL frontend/lowering 的迁移仍在进行。
+
 ## 类型化 Stage 与恢复格式 v3
 
 M02 的 `LocalPlan` Stage 携带类型化局部计划；其旧 `local_sql`、单一输入/输出 Schema、左右边界、DatasetInputKind 和全局分区解释均不参与类型化计算。Schema 由局部计划端口唯一决定。`plan_task_spec` 从同一个不可变任务定义生成协议契约，Coordinator 再绑定有效生产 Attempt 的位置。

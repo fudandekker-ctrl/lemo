@@ -77,6 +77,11 @@ DatasetProperties dataset_properties(const DatasetGraph &graph, uint32_t id) {
         [&](const auto &dataset) { return dataset.id == id; });
     require(found != graph.datasets.end(), "unknown dataset properties");
     DatasetProperties properties;
+    if (graph.format_version == 2) {
+        if (found->logical_partitions.size() == 1) properties.output = DistributionKind::Single;
+        // A logical Dataset does not claim an existing physical materialization.
+        return properties;
+    }
     properties.physical_blocks = static_cast<uint32_t>(found->partitions.size());
     if (found->operation == TaskOperation::HashProject) {
         properties.output = DistributionKind::Hash;
@@ -88,6 +93,10 @@ DatasetProperties dataset_properties(const DatasetGraph &graph, uint32_t id) {
     return properties;
 }
 ExecutionPlan compile_dataset_graph(const DatasetGraph &graph) {
+    if(graph.format_version==2)return compile_typed_dataset_graph(graph);
+    require(graph.format_version==1 && graph.operators.empty() && graph.exchanges.empty(), "unsupported graph format");
+    for(const auto &dataset:graph.datasets)
+        require(dataset.schema.empty() && dataset.logical_partitions.empty() && dataset.source_partitions.empty(), "typed fields on legacy Dataset");
     require(!graph.datasets.empty() && graph.datasets.size() <= 10000, "invalid dataset count");
     ExecutionPlan plan;
     plan.snapshots = graph.snapshots; plan.partition_count = graph.exchange_buckets;
@@ -99,6 +108,7 @@ ExecutionPlan compile_dataset_graph(const DatasetGraph &graph) {
         require(dataset.dependencies.size() <= 1, "multiple dependencies unsupported in this slice");
         std::set<uint32_t> parents;
         for (const auto &dependency : dataset.dependencies) {
+            require(!dependency.port && dependency.partition_map.empty() && !dependency.exchange, "typed mapping on legacy dependency");
             const auto found = datasets.find(dependency.dataset_id);
             require(found != datasets.end(), "missing parent dataset");
             require(parents.insert(dependency.dataset_id).second, "duplicate dependency");

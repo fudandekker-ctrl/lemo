@@ -282,7 +282,7 @@ master 固定任务读取范围、分布式依赖、计算语义、字段类型�
 
 #### DuckDB v1.4.3 源码核对结果及待验证限制
 
-以下约束来自 v1.4.3 源码核对。2026-10-22 已通过官方动态库及匹配头文件的原生扫描、过滤、投影、聚合入口聚焦验证，见 [M02 实施进度](../work-items/M02-progress.md)；分布式主路径、多输出和完整验收仍未完成：
+以下约束来自 v1.4.3 源码核对。2026-10-22 已通过官方动态库及匹配头文件的原生扫描、过滤、投影、聚合入口聚焦验证，见 [M02 实施进度](../work-items/M02-progress.md)；这些入口证据不代表 M02 的 SQL 主路径迁移及完整验收已完成：
 
 - `LogicalPlanStatement(unique_ptr<LogicalOperator>)` 可以包装 DuckDB 原生逻辑算子树；其 Binder 接收已经具备必要类型和绑定的计划，不替我们补全任意未绑定表达式。
 - 对象形式的 `Connection::PendingQuery(SQLStatement)` 可以进入 Planner、逻辑优化器、`PhysicalPlanGenerator` 和 Executor。优先验证这条完整生命周期路径，不绕过 ClientContext 直接驱动裸物理算子。

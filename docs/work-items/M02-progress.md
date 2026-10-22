@@ -60,6 +60,16 @@ Coordinator 依现有 Stage 轮次、Attempt 预算、镜像回退和取消机�
 
 本切片聚焦 `typed_execution`、`coordinator_checkpoint`、`stage_statistics` 3/3 通过；模块边界检查通过。仍未运行最终完整回归。这是 Stage/Task 主路径证据，计算图到 Stage 的自动规划和 PG 入口仍待后续。
 
+## Dataset/Operator 自动 Stage 规划
+
+原 `DatasetGraph` 接口演进为 v2：Dataset 只记录 Schema、逻辑分区与固定源范围；Operator 独立持有类型化转换及输入/输出端口；Exchange 独立表达父 Dataset、布局及键字段。v1 SQL 构造辅助接口保留兼容分支，并拒绝混入 v2 字段。依赖默认一对一，也支持显式父分区集合、空父集合及多输入 Range 风格映射。
+
+`master/planning/compute_graph.cpp` 递归收集窄依赖，按 Exchange 构造生产 Stage，将父分区映射展开到端口读取规格。普通 Filter/Project 与行级 Union 可融合并合并源范围；聚合/可能溢出的表达式、多输出完整验收，以及多父 Join 配对语义所需边界保留。发现某个任务需要非行级语义边界后，统一重建该 Stage 的所有任务片段，避免分区间计算形状不一致。只保留结果祖先工作，未引入缓存复用、AQE 或性能基线。
+
+计算图校验覆盖生成关系唯一性、端口及 Schema、源分区覆盖、窄依赖/桶映射、Exchange 身份和环；Join 沿字段来源追踪已证明分布，拒绝两侧 Hash 桶数/消费映射不相容（即使各自覆盖完整）。局部计划也拒绝将聚合或可溢出节点直接接到可能掩盖错误的下游节点，要求先输出验收。
+
+`typed_execution` 真实回环运行新增：自动三 Stage 的 Filter→Project 多输出源 / 双侧 Hash Join→同键 Aggregate、完整右侧 Broadcast Join、合并三个父 Join 分区并保持配对、源 Filter/Project 两父范围合一（仅一个 Stage）、带空父集合的多输入 Union（一个 Stage 三任务）。结果与手工 Stage 同样对照 DuckDB 袋语义；Join 后同键聚合没有机械增加 Exchange。畸形生成图、循环、不完整映射和不兼容 Join 布局在派发前拒绝。相关聚焦 `typed_execution`、`dataset`、`local_plan`、`worker_local_plan` 通过；模块边界检查通过。最终完整回归仍未运行。
+
 ## 尚未完成
 
-带端口的 Dataset/Operator、Spark 风格窄依赖组合与自动 Stage 划分、既有聚合/Join 及 PG Join 后聚合入口迁移、真实 Worker 失联/重启与 Coordinator 中断续跑的新路径验证、完整语义验收和最终回归均未完成，不能据此宣称 master–worker 全链路达成。
+既有聚合/Join 及 PG Join 后聚合入口迁移、真实 Worker 失联/重启与 Coordinator 中断续跑的新路径验证、完整语义验收和最终回归均未完成，不能据此宣称 master–worker 全链路达成。

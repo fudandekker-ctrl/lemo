@@ -69,6 +69,14 @@ void expression(const Expression &e, const std::vector<const Schema *> &inputs, 
     default: require(false, "unknown expression");
     }
 }
+bool checked_expression(const Expression &e, unsigned depth = 0) {
+    require(depth < 64, "checked expression too deep");
+    if (!e) return false;
+    if (e->kind == ExpressionKind::Cast || e->kind == ExpressionKind::Add || e->kind == ExpressionKind::Subtract ||
+        e->kind == ExpressionKind::Multiply) return true;
+    for (const auto &child : e->children) if (checked_expression(child, depth + 1)) return true;
+    return false;
+}
 void output_expression(const ColumnField &field, const Expression &e) {
     require(field.type == e->type && (field.nullable || !e->nullable), "output expression schema mismatch");
 }
@@ -143,6 +151,14 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
         }
         state[id] = 2; order.push_back(id);
     };
+    for (const auto &node : plan.nodes) {
+        bool boundary = node.kind == LocalNodeKind::Aggregate;
+        if (node.predicate) boundary |= checked_expression(*node.predicate);
+        for (const auto &e : node.expressions) boundary |= checked_expression(e);
+        if (boundary) for (const auto &consumer : plan.nodes)
+            require(std::find(consumer.children.begin(), consumer.children.end(), node.id) == consumer.children.end(),
+                "checked computation needs an output acceptance boundary before downstream operators");
+    }
     std::set<uint32_t> outputs; bool required_output = false;
     for (const auto &port : plan.outputs) {
         require(outputs.insert(port.id).second, "duplicate output port");

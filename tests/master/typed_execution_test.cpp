@@ -1,4 +1,5 @@
 #include "cspark/master/coordinator.hpp"
+#include "cspark/master/planning.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/master/stage_statistics.hpp"
 #include "cspark/worker/server.hpp"
@@ -73,6 +74,36 @@ ExecutionPlan fixture(const std::vector<fs::path> &left, const fs::path &right) 
     ExecutionPlan plan; plan.partition_count=1; plan.partition_rule=PartitionRule::FileRoundRobin;
     plan.stages={a,b,c,d}; plan.result_stage=3; plan.result_port=7; return plan;
 }
+DatasetGraph graph_fixture(const std::vector<fs::path> &left,const fs::path &right) {
+    const auto manual=fixture(left,right);
+    const auto schema=manual.stages[0].local_plan->inputs[0].schema;
+    auto dataset=[&](uint32_t id,Schema fields,std::vector<uint32_t> partitions) {
+        PartitionedDataset d;d.id=id;d.schema=std::move(fields);d.logical_partitions=std::move(partitions);return d;
+    };
+    auto a=dataset(10,schema,{0,1}),b=dataset(20,schema,{0});
+    for(size_t i=0;i<left.size();++i)a.source_partitions.push_back({static_cast<uint32_t>(i),{{left[i],{}}}});
+    b.source_partitions={{0,{{right,{}}}}};
+    auto filter=*manual.stages[1].local_plan;
+    LocalPlanNode f;f.id=2;f.kind=LocalNodeKind::Filter;f.children={1};f.schema=schema;
+    // Keep all fixture rows; this exercises a separate narrow Filter definition.
+    f.predicate=boolean_expression(ExpressionKind::Or,{null_test_expression(column(0,schema[0]),false),
+        comparison_expression(">=",column(0,schema[0]),integer_expression(0))});
+    filter.nodes.push_back(f);filter.outputs[0].node=2;
+    DatasetOperator fo;fo.id=1;fo.local_plan=filter;fo.inputs={{10,DependencyKind::Narrow,4,{},0}};fo.outputs={{10,11}};
+    auto project=*manual.stages[0].local_plan;
+    LocalPlanNode p;p.id=3;p.kind=LocalNodeKind::Project;p.children={1};p.schema=schema;
+    p.expressions={column(0,schema[0]),column(0,schema[1])};project.nodes.push_back(p);project.outputs[0].node=3;
+    DatasetOperator po;po.id=2;po.local_plan=project;po.inputs={{11,DependencyKind::Narrow,4,{},0}};po.outputs={{10,12},{11,13}};
+    DatasetOperator jo;jo.id=3;jo.local_plan=*manual.stages[2].local_plan;
+    jo.inputs={{12,DependencyKind::HashExchange,2,{},20},{20,DependencyKind::HashExchange,3,{},21}};jo.outputs={{6,30}};
+    DatasetOperator ag;ag.id=4;ag.local_plan=*manual.stages[3].local_plan;ag.inputs={{30,DependencyKind::Narrow,8,{},0}};ag.outputs={{7,40}};
+    DatasetGraph graph;graph.format_version=2;graph.result_dataset=40;
+    graph.datasets={a,b,dataset(11,schema,{0,1}),dataset(12,schema,{0,1}),
+        dataset(13,project.nodes[1].schema,{0,1}),dataset(30,manual.stages[2].local_plan->nodes.back().schema,{0,1,2}),
+        dataset(40,manual.stages[3].local_plan->nodes.back().schema,{0,1,2})};
+    graph.operators={fo,po,jo,ag};graph.exchanges={{20,12,ExchangeKind::Hash,3,17},{21,20,ExchangeKind::Hash,3,17}};
+    return graph;
+}
 void equivalent(DuckDBExecutor &db,const fs::path &result,const fs::path &a,const fs::path &b,const fs::path &right) {
     const auto reference="SELECT l.k, SUM(l.v)::DECIMAL(38,0) total FROM read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+"]) l JOIN read_parquet("+sql_string(right.string())+") r ON l.k=r.k GROUP BY l.k";
     const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
@@ -130,6 +161,91 @@ int main() {
             require(checkpoint.plan.result_port==7 && !checkpoint.input_attempts.empty(),"typed Coordinator recovery lost ports/lineage");
             auto publication=check_query_publication(job,checkpoint);
             require(publication.artifact.has_value(),"typed query publication not recoverable");
+        }
+        auto graph=graph_fixture({a,b},r);
+        auto automatic=compile_dataset_graph(graph);
+        require(automatic.stages.size()==3,"narrow Join/Aggregate pipeline should share its result Stage");
+        size_t fused=0,multiple=0;
+        for(const auto &stage:automatic.stages) {
+            bool join=false,aggregate=false,filter=false,project=false;
+            for(const auto &node:stage.local_plan->nodes) {
+                join|=node.kind==LocalNodeKind::InnerJoin;aggregate|=node.kind==LocalNodeKind::Aggregate;
+                filter|=node.kind==LocalNodeKind::Filter;project|=node.kind==LocalNodeKind::Project;
+            }
+            fused+=join && aggregate;
+            multiple+=stage.local_plan->outputs.size()==2 && filter && project;
+        }
+        require(fused==1 && multiple==1,"automatic Stage fusion or multi-output planning missing");
+        {
+            NetworkCoordinator coordinator(root/"automatic",{server.endpoint()});
+            equivalent(db,coordinator.execute(automatic),a,b,r);
+        }
+        auto invalid=graph;invalid.operators[2].inputs[0].partition_map={{0,{0}},{1,{0}},{2,{2}}};
+        bool rejected=false;try{compile_dataset_graph(invalid);}catch(const std::exception &){rejected=true;}
+        require(rejected,"duplicate/missing Shuffle bucket mapping accepted");
+        invalid=graph;invalid.operators[0].inputs[0].dataset_id=12;rejected=false;
+        try{compile_dataset_graph(invalid);}catch(const std::exception &){rejected=true;}
+        require(rejected,"cyclic Dataset/Operator graph accepted");
+        invalid=graph;invalid.exchanges[1].buckets=5;
+        invalid.operators[2].inputs[1].partition_map={{0,{0,3}},{1,{1,4}},{2,{2}}};rejected=false;
+        try{compile_dataset_graph(invalid);}catch(const std::exception &){rejected=true;}
+        require(rejected,"incompatible Join layouts accepted despite individually complete coverage");
+        auto broadcast=graph;broadcast.exchanges[1]={21,20,ExchangeKind::Broadcast,1,0};
+        broadcast.operators[2].inputs[1].kind=DependencyKind::Broadcast;
+        {
+            const auto broadcast_plan=compile_dataset_graph(broadcast);
+            require(broadcast_plan.stages.size()==3,"Broadcast created an unnecessary Stage");
+            NetworkCoordinator coordinator(root/"automatic-broadcast",{server.endpoint()});
+            equivalent(db,coordinator.execute(broadcast_plan),a,b,r);
+        }
+        // Non-one-to-one NarrowDependency maps three parent partitions into one
+        // consumer without joining rows from different parent Join partitions.
+        auto combined=graph;
+        combined.datasets.back().logical_partitions={7};
+        combined.operators.back().inputs[0].partition_map={{7,{0,1,2}}};
+        auto coalesced=compile_dataset_graph(combined);
+        require(coalesced.stages.size()==4,"coalescing a partitioned Join lost its pairing boundary");
+        {
+            NetworkCoordinator coordinator(root/"coalesced-join",{server.endpoint()});
+            equivalent(db,coordinator.execute(coalesced),a,b,r);
+        }
+        // Rowwise narrow chains can combine parent ranges directly, without
+        // manufacturing one materialized Stage for every Dataset.
+        auto rowwise=graph;
+        rowwise.datasets.erase(rowwise.datasets.begin()+1); // right source
+        rowwise.datasets.resize(3); // source, Filter, Project
+        rowwise.datasets.back().logical_partitions={7};
+        rowwise.operators.resize(2);rowwise.operators.back().outputs.resize(1);
+        rowwise.operators.back().local_plan.nodes.erase(rowwise.operators.back().local_plan.nodes.begin()+1); // count root
+        rowwise.operators.back().local_plan.outputs.resize(1);
+        rowwise.operators.back().inputs[0].partition_map={{7,{0,1}}};
+        rowwise.exchanges.clear();rowwise.result_dataset=12;
+        const auto pipelined=compile_dataset_graph(rowwise);
+        require(pipelined.stages.size()==1 && pipelined.stages[0].tasks.size()==1 &&
+            pipelined.stages[0].tasks[0].inputs.size()==2,"rowwise narrow mapping was unnecessarily materialized");
+        {
+            NetworkCoordinator coordinator(root/"rowwise",{server.endpoint()});
+            auto result=coordinator.execute(pipelined);
+            require(db.query("SELECT * FROM read_parquet("+sql_string(result.string())+")").rows==7,"coalesced narrow rows lost");
+        }
+        auto ranged=graph;
+        ranged.datasets.resize(3); // sources A/B and filtered A
+        PartitionedDataset united;united.id=50;united.schema=ranged.datasets[0].schema;united.logical_partitions={0,1,2};
+        ranged.datasets.push_back(united);ranged.operators.resize(1);ranged.exchanges.clear();ranged.result_dataset=50;
+        DatasetOperator un;un.id=8;un.local_plan.inputs={{1,united.schema},{2,united.schema}};
+        LocalPlanNode ul;ul.id=0;ul.input_port=1;ul.schema=united.schema;
+        auto ur=ul;ur.id=1;ur.input_port=2;
+        LocalPlanNode root_union;root_union.id=2;root_union.kind=LocalNodeKind::UnionAll;root_union.children={0,1};root_union.schema=united.schema;
+        un.local_plan.nodes={ul,ur,root_union};un.local_plan.outputs={{0,2,true}};
+        un.inputs={{11,DependencyKind::Narrow,1,{{0,{0}},{1,{1}},{2,{}}},0},
+            {20,DependencyKind::Narrow,2,{{0,{}},{1,{}},{2,{0}}},0}};un.outputs={{0,50}};
+        ranged.operators.push_back(un);
+        auto range_plan=compile_dataset_graph(ranged);
+        require(range_plan.stages.size()==1 && range_plan.stages[0].tasks.size()==3,"RangeDependency-style Union was not pipelined");
+        {
+            NetworkCoordinator coordinator(root/"narrow-union",{server.endpoint()});
+            auto result=coordinator.execute(range_plan);
+            require(db.query("SELECT * FROM read_parquet("+sql_string(result.string())+")").rows==11,"range mapping lost UnionAll inputs");
         }
         std::cout<<"PASS typed Stage DAG, independent 3/5 bucket Exchanges, multi-port outputs, Join/aggregate, loss repair and recovery\n";
     } catch(const std::exception &e) {std::cerr<<e.what()<<" root="<<root<<'\n';return 1;}

@@ -42,6 +42,12 @@ int main() {
         rejects([](auto &p) { p.inputs.push_back({99, p.inputs[0].schema}); });
         rejects([](auto &p) { p.nodes[0].schema[0].type = {}; });
         rejects([](auto &p) { p.nodes[2].schema[0].nullable = false; });
+        rejects([](auto &p) {
+            LocalPlanNode filter; filter.id = 50; filter.kind = LocalNodeKind::Filter;
+            filter.children = {40}; filter.schema = p.nodes[0].schema;
+            filter.predicate = null_test_expression(column(0, filter.schema[0]), true);
+            p.nodes.push_back(filter); p.outputs.push_back({12,50,true});
+        });
         rejects([](auto &p) { p.outputs[0].required = p.outputs[1].required = false; });
         bool rejected = false;
         try { decode_local_plan(encoded + "trailing"); } catch (const std::exception &) { rejected = true; }
