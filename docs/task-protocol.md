@@ -1,0 +1,139 @@
+# 本地任务协议 v1
+
+本文描述本地文件协议。网络封装、远端对象与重试规则见 [网络执行说明](network.md)。
+
+Coordinator 写任务描述，Worker 读取描述并执行；成功后提交数据和结果清单。协议实现位于 `include/cspark/task.hpp`、`src/task.cpp` 和 `src/task_execution.cpp`。
+
+## 任务描述
+
+以下是局部聚合的完整示例；输入大小需要与实际文件匹配：
+
+```text
+CSPARK_TASK 1
+query "query-001"
+stage 0
+task 0
+attempt 0
+operation partial_sum
+sql "SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS partial_sum FROM input GROUP BY user_id"
+output_directory "/data/query-001/stage-0-task-0-attempt-0"
+partition_rule user_id_modulo_null_zero
+partition_count 2
+output_partition 0
+inputs 1
+input "/data/orders-a.parquet" 8192
+```
+
+- `query/stage/task/attempt` 标识一次执行。不同 attempt 使用独立输出目录，Coordinator 必须明确选择其中一次。
+- `operation` 为 `partial_sum`、`final_sum`、`partition_rows` 或 `inner_join`，同时规定输入和输出结构。
+- `sql` 是 Coordinator 生成的本地 SQL，读取任务视图 `input`。Worker 执行描述中的 SQL，不再自行决定聚合 SQL。
+- `partial_sum` 要求输入含 `user_id BIGINT, amount BIGINT`；输出必须为 `user_id BIGINT, partial_sum DECIMAL(38,0)`。
+- `final_sum` 输入必须为 `user_id BIGINT, partial_sum DECIMAL(38,0)`；输出必须为 `user_id BIGINT, total DECIMAL(38,0)`。
+- `partition_count` 范围为 1–10000。局部聚合按 `((user_id % N)+N)%N` 分区，NULL 归 0；每个分区都生成文件，包括空分区。最终聚合只生成 `output_partition` 指定的一个输出，编号必须小于 N。
+- `input` 后依次是文件绝对路径、字节数。Worker 执行前检查存在性和大小。Reduce 输入由 Coordinator 从选中的 Map 清单中逐分区提取。
+
+格式按固定字段顺序解析，字符串采用 C++ `std::quoted` 双引号规则，双引号和反斜杠用反斜杠转义，支持路径空格与 SQL 换行。路径必须是规范化绝对路径。读取器拒绝未知版本、未知操作/分区规则、截断、非法数字和尾随字段。不是 JSON，不支持注释。
+
+## 成功结果清单
+
+```text
+CSPARK_RESULT 1
+query "query-001"
+stage 0
+task 0
+attempt 0
+operation partial_sum
+status succeeded
+outputs 2
+output 0 "/data/query-001/stage-0-task-0-attempt-0/part-0.parquet" 1200 18432
+output 1 "/data/query-001/stage-0-task-0-attempt-0/part-1.parquet" 1100 17280
+```
+
+每个 `output` 依次记录分区编号、文件绝对路径、实际输出行数及字节数。空分区行数为 0，Parquet 文件大小仍非 0。文件名由 Worker 生成；下游采用清单中的路径，不按目录内容推断输入。
+
+## 提交与验收
+
+1. Worker 检查任务和输入，在 `<output_directory>.tmp` 中执行并写文件。
+2. 校验 SQL 输出结构，记录各分区行数和文件大小；关闭 DuckDB 后写入成功清单。
+3. 重命名整个目录为 `output_directory`，数据与清单一起可见。已存在的输出或临时目录会阻止重复执行该尝试。
+4. Coordinator 等待子进程成功退出，再从下发任务指定的目录读取 `manifest.txt`。
+5. 验收检查四级身份和操作、分区数量/编号、重复分区/文件、文件所属目录、存在性及大小。
+6. Coordinator 只将选中的清单用于下游任务；同一逻辑生产任务不能同时选中两个尝试。最终合并也读取 Reduce 清单。
+
+Worker 捕获到的任务异常以退出码 **20** 和标准错误报告，保留临时文件，不提交成功清单。当前没有失败清单。进程收到信号或以未知非零码退出时，Coordinator 会有限重试；正常退出但结果验收失败时，直接结束阶段。
+
+## 状态与尝试选择
+
+`LocalScheduler` 为每个逻辑任务保留状态、初始描述、尝试列表及最终选中的清单。每次尝试记录实际描述、状态、失败类别和原因。
+
+```text
+pending → running → succeeded
+                  → pending → running → succeeded
+                  → failed
+```
+
+可重试故障且未达到上限时回到 pending。每个阶段先收割本轮进程，再重跑尚未成功的任务；已成功任务不重跑。默认上限为三次总尝试，`LocalScheduler(executable, max_attempts)` 可配置，`max_attempts=1` 表示关闭重试。
+
+新尝试保持原查询、阶段、任务、SQL、输入及分区规则，仅递增 attempt 并使用新的输出目录。任务文件也按新尝试编号保存。选中结果必须同时满足进程成功退出和清单验收通过；提交成功目录后被信号杀死的尝试仍视为失败，允许新尝试重新计算。
+
+错误分类如下：
+
+| 观察结果 | 处理 |
+| --- | --- |
+| 信号终止，或非 0/20 的进程退出码 | 在尝试上限内重试 |
+| Worker 返回 20 | 任务错误，直接失败 |
+| 退出 0，但结果清单缺失或非法 | 协议/结果错误，直接失败 |
+| 启动进程返回 EAGAIN / ENOMEM | 在尝试上限内重试 |
+| 其他启动错误、任务文件写入失败 | 直接失败 |
+
+Worker 捕获到的 SQL、输入、文件系统、内存等异常当前统一按任务错误处理，不从错误文本推断可重试性。阶段中任一任务不可重试或耗尽次数后，不再启动后续重试；已启动进程会被收割。异常退出调度函数时，尚未收割的子进程由清理器终止并回收。
+
+## 当前边界
+
+这是单 Coordinator、可信本地文件系统上的协议；SQL 与路径来自 Coordinator。源文件和已提交输出在查询期间必须保持不变。字节数检查不能识别同大小内容变化；行数由 Worker 记录，验收不重新扫描全部文件。没有超时检测、上游阶段重算、内容校验和、跨机器传输、持久化选择日志、并发提交仲裁或断电恢复保证。成功目录重命名要求同一文件系统。
+
+## Join 扩展
+
+v1 增加 `partition_rows`、`inner_join` 操作；旧 SUM 描述格式不变，旧 Worker 会拒绝新操作，Join 部署需统一升级。
+
+- `partition_rows` 读取 `input` 中的 `user_id BIGINT, amount BIGINT`，原样输出这两列，按现有规范化模规则输出所有分区（包括零行分区），不预聚合。
+- `inner_join` 在 `output_partition` 后、`inputs` 前必须有 `left_input_count N`。前 N 个输入组成 `left_input`，其余组成 `right_input`；要求 `0 < N < inputs.size()`。其他操作不得设置此边界。
+- Join 两个视图均严格为 `user_id BIGINT, amount BIGINT`；输出严格为 `user_id BIGINT, left_amount BIGINT, right_amount BIGINT`。每个 Join 任务只提交 `output_partition` 对应文件。
+- Coordinator 将左侧各源分区放在右侧之前，两侧使用相同分区规则及分区数；重试保持该顺序。普通等值语义下 NULL 键不相等，重复键产生所有匹配组合。
+
+网络包装内的远端文件顺序与任务输入顺序一致，Worker 下载后只替换路径，不改变左右边界。
+
+## 通用 ScanProject 结构约束
+
+v1 增加 `scan_project` 操作；旧 Worker 会明确拒绝未知操作，需要统一升级。该任务的 `output_partition` 后追加 `input_schema N`、N 行 `column` 和 `output_schema M`、M 行 `column`，再接原有 `inputs`。每列格式为：
+
+```text
+column 10 "label" 3 0 0 1
+```
+
+字段依次是列 ID、引用名称、类型编号（0=BIGINT、1=DECIMAL、2=BOOLEAN、3=VARCHAR）、精度、标度、nullable（0/1）。列 ID 非零且 Schema 内唯一，名称唯一；DECIMAL 精度为 1..38、标度不超过精度，其余类型精度/标度必须为 0。空 Schema、重复列、无效类型与布尔值拒绝。旧操作不允许附带这些字段。
+
+Worker 在执行局部 SQL 前检查完整输入 Schema，计算后检查输出 Schema，并验证所有声明 NOT NULL 列没有 NULL。通过后才写输出并原子发布任务目录。ScanProject 输出单个文件，不进行分区取模；Coordinator 按 Task/Attempt 区分多个标签为 0 的源任务结果。普通 SQL 投影与过滤在 Worker 完成，最终仅收集输出。
+
+## 带结构的 HashProject
+
+`hash_project` 使用 ScanProject 的输入/输出 Schema 字段，后面追加 `partition_key "列名"`。键必须存在于输出结构中，所有分区均生成文件（允许零行）；消费者仍通过选中生产任务及分区引用读取。规则名为 `duckdb_hash_1_4_3`，计算 `hash(key) % partition_count`，NULL 使用同一版本 DuckDB 的确定性 Hash。执行 Worker 必须使用 v1.4.3，否则拒绝任务；不承诺跨版本 Hash 稳定性。单个键的类型在阶段 Schema 中固定。
+
+SQL 聚合使用 HashProject 计算局部值，发送 `__key` 和精确 DECIMAL(38,0) 中间值；下游 ScanProject 按键合并并直接输出用户声明的列名/类型。全局聚合使用内部 NULL 键，空输入的 COUNT 为 0、SUM 为 NULL。旧固定聚合命令仍保留原取模协议。
+
+## 通用双输入 Join
+
+`join_project` 是显式结构操作，单任务输出一个分区。`output_partition` 后记录 `left_input_count`，随后为 `input_schema`、`output_schema`、`right_input_schema` 和 `inputs`。前 N 个文件属于左输入，其余属于右输入；两侧均不能为空。右结构仅允许在此操作出现。Worker 验证两侧名字、类型和 NOT NULL 数据约束，再执行局部 SQL。SQL 编译器为两侧各生成一个 HashProject 阶段，使用同版本 Hash 和同类型连接键；NULL 键由普通等值连接语义排除。旧 InnerJoin 协议保持原样。
+
+## S3 对象输入
+
+任务 v1 的输入条目新增 `object "s3://bucket/key"`，原有 `input "path" bytes` 不变。未知条目在旧读取器明确失败。对象输入要求显式 Schema、path 为空、bytes 为0，不允许同任务重复对象或 URI glob。网络封装对含对象的任务使用 CSPARK_REMOTE 2，每条输入以 object 或 file 区分；object 不携带 Worker/Coordinator 下载地址，URI 只来自内嵌 TaskSpec。纯文件任务继续使用远程 v1。混用对象与网络文件的任务可表达，Worker 只下载 file 条目。凭据及端点配置均为进程环境，不通过协议下发。
+
+## 显式空源
+
+输入条目 `empty` 表示基于声明 Schema 的零行源。它只能单独用于 ScanProject/HashProject，不能携带文件路径、URI或字节数。网络封装使用 v2 的 empty 标记，不携带下载引用；Worker 直接构造零行视图。零条 input 仍然无效，以免将缺失输入静默当成空表。旧读取器拒绝未知标记。
+
+
+## BroadcastRows
+
+新增 `broadcast_rows` 操作，使用显式输入/输出 Schema，执行局部 SELECT 后发布单个 partition 0 文件，允许类型化 empty 输入。复用 Task/Attempt、结果清单和普通下载/重试机制。旧 Worker 会拒绝未知操作，需统一升级。计划校验仅允许它跨分区连接到 JoinProject 右侧，左侧和普通 ScanProject 依赖仍要求分区匹配；不能用广播操作绕过任意消费者的分区契约。

@@ -1,0 +1,209 @@
+# Catalog 持久化核心
+
+## 当前接口
+
+`include/cspark/catalog.hpp` 与 `src/catalog.cpp` 提供独立服务的持久化后端 `CatalogStore`，现已接入独立 TCP 服务与 C++ 客户端，SQL CLI 已通过扫描适配器接入，参见 scan-planning.md。数据库路径必须为绝对路径，父目录由调用者创建；SQLite 数据库置于本地磁盘，持久表数据仍放第三方存储。
+
+- `commit(request)`：`expected_revision=0` 创建表；后续提交必须匹配当前表身份和修订号。返回新版本快照。
+- `load(name)`：在一个读事务内取得当前元信息 URI 和对应 Schema。
+- `load(name, revision)`：取得历史版本；后续指针更新不会更改返回内容。
+- `committed(request_id)`：恢复提交结果。成功请求的精确重试返回原版本，即使当前表已经前进；同一请求 ID 的不同内容明确冲突。
+
+请求携带稳定 `table_id`、表名、请求 ID、预期修订号、不可变元信息 URI 和 Schema。表名与 ID 分别唯一。修订号是 Catalog 自己的单调序列，**不是 Iceberg snapshot ID**。SQL 名称规则暂由未来服务适配层检查；存储层使用参数绑定，允许引号等字符。
+
+## 原子性与并发
+
+SQLite 写事务使用 `BEGIN IMMEDIATE`，在同一事务内检查当前版本，保存历史 Schema/元信息位置、更新当前指针并记录成功请求。失败自动回滚。两个基于同一版本的提交只能有一个成功，另一个报 `CatalogConflict`；数据库繁忙或 I/O 错误属于存储错误。等待写锁最多 5 秒。WAL 与同步 FULL 用于本地持久化；未验证断电恢复或分布式高可用。
+
+表格式层负责生成、验证并持久化不可变元信息对象，Catalog 负责发布指针。这个边界遵循 [Iceberg 规范](https://iceberg.apache.org/spec/) 的元信息原子替换模型；事务实现参照 [SQLite 事务说明](https://www.sqlite.org/lang_transaction.html)。当前 Catalog 不解析 Iceberg JSON/manifest，不检查 URI 对象是否存在，也不验证 Schema 演进兼容性。服务上线前必须由表格式层完成这些校验；不能把当前接口称为完整 Iceberg Catalog。
+
+## 验证与后续
+
+构建依赖系统 SQLite 开发库（CMake `find_package(SQLite3)`），当前环境为 3.39.5。运行 `ctest --test-dir build -R '^catalog$' --output-on-failure`。
+
+测试覆盖创建、稳定身份、Schema 历史、固定版本读取、提交幂等、旧请求重试、错误请求 ID 复用、两个线程独立连接竞争、冲突无记录、全新子进程重新打开并提交。它不等同于故障注入或电源故障测试。
+
+FileIO/TableFormat/ScanPlanner 已提供本地 Iceberg 读取适配和计划快照记录；已接入 S3 Worker 直读；空快照和读取中 Worker 失败恢复已纳入阶段验证。查询可通过 Catalog 固定真实 Iceberg 快照和文件列表，仍由 Coordinator 转发本地数据；S3 对象已支持 Worker 直接读取，见 s3.md。多表一致快照、Schema 演进、删除/重命名、快照回收与多实例服务均未实现。
+
+## 独立服务与客户端
+
+```sh
+mkdir -p runs/catalog
+./build/cspark catalog-serve 127.0.0.1:9200 "$PWD/runs/catalog/catalog.sqlite" "$PWD/runs/catalog/server"
+```
+
+端口 0 自动分配；实际地址写入 SESSION_DIRECTORY/endpoint。数据库文件在会话目录之外，可用相同数据库和新的会话目录重启。当前用进程信号停止服务，不提供远程关闭命令。
+
+`CatalogClient(Endpoint)` 提供 commit/load/committed，与 CatalogStore 的输入输出一致。服务复用现有 CSP1 有界线程池与 8 MiB 元信息帧限制，新增传输命令 6；只有配置了服务处理器的端点可处理该命令。消息以 `CSPARK_CATALOG 1` 开头，操作为 commit、load、committed；响应为 ok、absent、conflict、error。整数、字段数量、Schema、版本及尾部内容均严格检查。load 的 wire revision=0 表示当前版本；公开客户端显式历史版本必须为正数。
+
+应用冲突保持 CatalogConflict 类型；传输超时/断连作为 NetworkError 传播，不据此断言提交失败。调用者应保留请求 ID，通过 committed 查询或原样重试恢复结果。当前不提供自动无限重试。
+
+这是可信网络内部协议，不是 Iceberg REST Catalog，也未提供认证/TLS。当前服务接受元信息指针提交，仍要求未来 TableFormat 层验证对象与 Schema；尚不能发布为面向不可信客户端的通用写入接口。
+
+`catalog_service` 测试通过公开 CLI 启动独立进程，验证远程创建、幂等、冲突类型、固定旧版本、畸形消息拒绝，并在已完成提交后 SIGKILL/重启，检查提交记录与旧请求重放。该测试不覆盖事务中途崩溃或丢失提交响应。因为复用了网络传输层，本轮同时运行 network_cluster 聚焦回归。
+
+## Durable write intent
+
+The C++ store and client expose `begin_write(CatalogCommit)`,
+`write_state(request_id)` and `abort_write(request_id)`. The internal version-1
+protocol adds `begin-write`, `write-state` and `abort-write`; unknown operations
+remain rejected by older servers. Responses are `prepared`, `committed`, `aborted`
+or (only for lookup) `absent`, with existing typed conflict/error responses.
+
+Begin binds the request ID to the exact table identity, name, expected revision,
+metadata URI and Schema before file creation. It does not advance the table pointer.
+An identical replay returns the durable state; a changed payload conflicts. Repeating
+begin on an aborted request returns Aborted and never revives it. Prepared requests
+still undergo the ordinary revision CAS at commit, so a concurrent writer can make
+them stale.
+
+Commit atomically updates the table pointer, immutable snapshot, commit record and
+intent state in one SQLite transaction. Abort uses the same BEGIN IMMEDIATE boundary.
+If commit won, abort returns Committed; if abort won, a delayed commit of that request
+ID conflicts. Unknown abort is an error, not cleanup authorization. Historical commits
+without intents remain supported; lookup/begin/abort report Committed for an exact
+historical request. Legacy direct commit remains available for table registration.
+
+Intent states survive service restart. A transport failure still leaves the outcome
+unknown: query write_state/committed again or replay exactly. Never infer Aborted from
+an absent commit lookup. File reservations are described below. This layer does not enforce physical file
+immutability, validate all Iceberg references, or delete files. Its abort fence alone
+is insufficient authorization to remove arbitrary objects or objects another write
+may reference.
+
+
+## File reservation journal
+
+`reserve_files(request_id, uris)` and `owned_files(request_id)` are available on the
+store and independent service (`reserve-files` / `owned-files`). Register objects
+before creation. A URI has one owner across all intents, including aborted ones;
+there is no automatic reuse. The whole batch commits atomically or rolls back.
+Existing reservations replay idempotently; a terminated intent cannot add new URIs.
+Lookup returns canonical keys sorted by URI. Ownership survives service restart.
+
+Accepted keys are exact S3 object URIs or normalized absolute local file paths;
+`file:///absolute/path` maps to the same key as `/absolute/path`. Relative paths and
+non-normalized local paths are rejected. This does not resolve symbolic links or
+filesystem case aliases; it is a catalog URI namespace, not proof of physical
+ownership. Each intent is limited to 10,000 objects and 1 MiB of total UTF-8 URI bytes
+so lookup fits the bounded RPC protocol.
+
+Reservations cannot claim an already published metadata URI. A metadata commit,
+including the legacy API, cannot publish an object reserved by another request.
+Legacy commits without reservations remain supported for registering existing tables;
+this journal does not yet require or verify a complete data/manifest reference set.
+It also does not prove that a reserved object was newly created by its owner. Exclusive
+file creation, creation receipts and reference validation must precede safe orphan
+cleanup. No delete operation is provided by this API.
+
+## Publication acknowledgements
+
+`record_published_file(request_id, PublishedFile{uri, bytes, sha256})` records a trusted
+writer's acknowledgement after publication; `published_files(request_id)` lists
+canonical URIs, sizes and SHA-256 values in URI order. The independent RPCs are
+`record-published-file-v2` and `published-files-v2` for checksummed records; the older size-only operations remain supported. Records persist in SQLite alongside
+reservations, with the same transaction/sync discipline.
+
+The URI must already belong to this request. Exact acknowledgement replay remains
+valid after commit or abort; changing its size or digest conflicts. New acknowledgements
+require Prepared state. Unknown writes and unowned URIs cannot acquire records.
+The existing reservation limits bound response size. Legacy commit remains usable
+without these records; this is not yet a mandatory complete-reference commit gate.
+
+A reservation says an object may be created; an acknowledgement says its writer
+reported publication. The Catalog does not inspect storage or compute checksums.
+URI/size alone does not detect same-size replacement, prove exclusive creation,
+validate references, or authorize deletion. No GC endpoint is added by this change.
+
+
+SHA-256 is a lowercase 64-digit hexadecimal value. Empty digests represent legacy
+size-only acknowledgements, never verified content; they cannot be silently
+upgraded by replay. Startup adds the digest column to old databases with an empty
+default. New clients read old records explicitly as empty; new checksum RPCs fail
+against older servers rather than falling back to size-only recording.
+
+The local append writer streams each object through SHA-256 after publication and
+compares it through exact acknowledgement replay before recovering a Prepared
+commit. The Catalog stores the writer's declaration and does not independently
+hash storage. Same-size changes are detected relative to an existing digest, but
+this does not prove exclusive creation or absence of references. Missing
+acknowledgements have no prior digest to compare, and committed-result replay does
+not rescan table contents. GC remains disabled.
+
+## Sealed reference sets
+
+`seal_references(request_id, uris)` atomically registers one immutable, canonical
+reference set for a Prepared write. `references(request_id)` returns nullopt for
+an unsealed known intent or its sorted set; unknown intents are errors. The RPC
+operations have the same names with hyphens for sealing (`seal-references`).
+Exact set replay, including reordered input, is accepted after termination;
+changing a sealed set conflicts. Limits are 10,000 URIs and 1 MiB total URI bytes.
+
+The set must include the commit's metadata URI, reserved by the same write.
+Referenced objects owned by this write require checksum acknowledgements. Objects
+owned by another write require that owner to be Committed; Prepared/Aborted owners
+are rejected. Unowned external objects remain supported for legacy registrations.
+Failed sealing leaves no partial set. Commit rechecks ownership/publication rules
+inside the same transaction that advances the pointer. A later reservation cannot
+claim an unowned object protected by a Prepared or Committed reference set.
+
+These are declared references, not proof of a complete Iceberg traversal. The
+Catalog cannot infer omitted data, manifests, history or metadata-log objects.
+Local append now seals a conservative v2 reference traversal before committing;
+legacy commits without sets remain accepted. Existing untracked snapshots must
+never be treated as empty reference sets. There is still no delete authorization
+or GC endpoint; complete traversal/backfill and deletion fencing remain required.
+
+## Historical snapshot reference index
+
+A sealed write's references are now copied into a `(table_id, revision)` index in
+the same SQLite transaction that publishes its snapshot and commit record.
+`snapshot_references(table_id, revision)` distinguishes an existing untracked
+snapshot (nullopt) from an indexed snapshot; missing snapshots are errors.
+
+`backfill_references(table_id, revision, metadata_uri, uris)` fills an existing
+snapshot's missing index. The metadata URI must match the immutable historical
+record and be included in the set. The entire backfill is atomic, permits exact
+replay and rejects changing an existing index. Objects owned by Prepared/Aborted
+writes cannot enter historical sets. Once indexed, external objects are protected
+against later reservation as another write's newly owned objects. Backfill does
+not modify the table head, schema, snapshot metadata or commit history.
+
+For supported local Iceberg tables, the CLI computes references with the same
+collector used by append before sending the backfill:
+
+```sh
+./build/cspark catalog-backfill-references 127.0.0.1:9000 orders 1 /absolute/.deps/duckdb_extensions
+```
+
+Run against each required historical revision. This is a trusted-client complete
+reference declaration, not server-side storage inspection. Global completeness
+and deletion fencing are still required before GC; an untracked snapshot remains
+unknown, never an empty set. Legacy submissions can still create untracked
+snapshots, so backfilling once does not by itself establish a permanent GC gate.
+
+## Reclamation gate and permanent object fences
+
+`fence_orphan_files(request_id)` (RPC `fence-orphan-files`) requires an Aborted
+intent and a reference index for **every** committed snapshot in this Catalog.
+It returns only owned, checksum-acknowledged objects absent from historical
+snapshot references and Prepared/Committed write references. Unacknowledged and
+legacy size-only objects are retained. It does not expire snapshots or delete
+storage objects.
+
+In one write transaction it enables the persistent `indexed_commits` gate and
+records permanent URI/size/SHA-256 fences. Every subsequent new commit must have a
+sealed reference set, including calls through the old commit API; exact historical
+commit replay remains valid. No API disables this gate. This prevents a new
+untracked commit from introducing unknown references after the completeness check.
+Reservation, reference validation and backfill reject fenced URIs. There is no
+URI reuse after fencing. Fence replay returns the same object identities and
+survives service restart.
+
+The gate is enabled even when the returned candidate list is empty. A legacy
+commit racing its first activation either wins and blocks reclamation with an
+unindexed snapshot, or loses to the mandatory-reference gate. SQLite serializes
+both outcomes. This relies on trusted clients declaring complete references and
+immutable storage; it is not a mechanism for validating arbitrary hostile table
+metadata. A storage reclaimer must still stop concurrent producers, verify the
+exact object digest, and safely handle interrupted deletion. The local append reclaimer now performs this step under its operation-directory lock; see the writing guide.

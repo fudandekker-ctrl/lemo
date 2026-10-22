@@ -1,0 +1,152 @@
+#include "cspark/executor.hpp"
+
+#include <filesystem>
+#include <thread>
+
+namespace cspark {
+namespace {
+struct Statement {
+    duckdb_prepared_statement value = nullptr;
+    ~Statement() { duckdb_destroy_prepare(&value); }
+};
+struct Pending {
+    duckdb_pending_result value = nullptr;
+    ~Pending() { duckdb_destroy_pending(&value); }
+};
+struct Result {
+    duckdb_result value{};
+    ~Result() { duckdb_destroy_result(&value); }
+};
+struct Chunk {
+    duckdb_data_chunk value = nullptr;
+    ~Chunk() { duckdb_destroy_data_chunk(&value); }
+};
+std::string error(const char *message) {
+    return message ? message : "unknown DuckDB error";
+}
+} // namespace
+
+std::string sql_string(const std::string &value) {
+    if (value.find('\0') != std::string::npos) {
+        throw std::invalid_argument("SQL strings cannot contain NUL");
+    }
+    std::string result = "'";
+    for (char c : value) {
+        result += c;
+        if (c == '\'') result += '\'';
+    }
+    return result + "'";
+}
+
+DuckDBExecutor::DuckDBExecutor(const std::string &temp_directory) {
+    std::filesystem::create_directories(temp_directory);
+    duckdb_config config = nullptr;
+    if (duckdb_create_config(&config) == DuckDBError) {
+        throw std::runtime_error("cannot create DuckDB configuration");
+    }
+    auto configure = [&](const char *key, const char *value) {
+        return duckdb_set_config(config, key, value) == DuckDBSuccess;
+    };
+    const bool configured = configure("threads", "2") && configure("memory_limit", "256MB") &&
+                            configure("temp_directory", temp_directory.c_str()) &&
+                            configure("allow_unsigned_extensions", "false");
+    char *message = nullptr;
+    const auto status = configured ? duckdb_open_ext(nullptr, &database_, config, &message) : DuckDBError;
+    duckdb_destroy_config(&config);
+    if (status == DuckDBError) {
+        const auto detail = error(message);
+        duckdb_free(message);
+        if (database_) duckdb_close(&database_);
+        throw std::runtime_error("opening DuckDB: " + detail);
+    }
+    duckdb_free(message);
+    if (duckdb_connect(database_, &connection_) == DuckDBError) {
+        duckdb_close(&database_);
+        throw std::runtime_error("cannot connect to DuckDB");
+    }
+}
+
+DuckDBExecutor::~DuckDBExecutor() {
+    duckdb_disconnect(&connection_);
+    duckdb_close(&database_);
+}
+
+QueryStats DuckDBExecutor::query(const std::string &sql,
+                                const std::function<bool(duckdb_data_chunk)> &consume) {
+    if (active_.exchange(true)) throw std::logic_error("executor already has an active query");
+    struct ActiveGuard {
+        std::atomic<bool> &active;
+        ~ActiveGuard() { active.store(false); }
+    } guard{active_};
+    cancelled_.store(false);
+    auto check_cancel = [&] {
+        if (cancelled_.load() || stopped_.load()) throw Cancelled();
+    };
+    auto fail = [&](const char *message) {
+        check_cancel();
+        throw std::runtime_error(error(message));
+    };
+    check_cancel();
+    Statement statement;
+    if (duckdb_prepare(connection_, sql.c_str(), &statement.value) == DuckDBError) {
+        fail(duckdb_prepare_error(statement.value));
+    }
+    check_cancel();
+    Pending pending;
+    if (duckdb_pending_prepared_streaming(statement.value, &pending.value) == DuckDBError) {
+        fail(duckdb_pending_error(pending.value));
+    }
+    while (true) {
+        check_cancel();
+        const auto state = duckdb_pending_execute_task(pending.value);
+        if (state == DUCKDB_PENDING_ERROR) fail(duckdb_pending_error(pending.value));
+        if (state == DUCKDB_PENDING_RESULT_READY) break;
+        std::this_thread::yield();
+    }
+    check_cancel();
+    Result result;
+    if (duckdb_execute_pending(pending.value, &result.value) == DuckDBError) {
+        fail(duckdb_result_error(&result.value));
+    }
+    QueryStats stats;
+    while (true) {
+        check_cancel();
+        Chunk chunk{duckdb_fetch_chunk(result.value)};
+        if (!chunk.value) {
+            const char *message = duckdb_result_error(&result.value);
+            if (message) fail(message);
+            break;
+        }
+        const auto size = duckdb_data_chunk_get_size(chunk.value);
+        if (!size) break;
+        stats.rows += size;
+        ++stats.batches;
+        if (consume && !consume(chunk.value)) {
+            request_cancel();
+            throw Cancelled();
+        }
+    }
+    check_cancel();
+    return stats;
+}
+
+void DuckDBExecutor::request_cancel() {
+    cancelled_.store(true);
+    duckdb_interrupt(connection_);
+}
+
+void DuckDBExecutor::request_stop() {
+    stopped_.store(true);
+    request_cancel();
+    std::lock_guard<std::mutex> lock(stop_mutex_);
+    if (stop_handler_) stop_handler_();
+}
+
+void DuckDBExecutor::set_stop_handler(std::function<void()> handler) {
+    std::lock_guard<std::mutex> lock(stop_mutex_);
+    stop_handler_ = std::move(handler);
+    if (stopped_.load() && stop_handler_) stop_handler_();
+}
+
+std::string DuckDBExecutor::version() { return duckdb_library_version(); }
+} // namespace cspark

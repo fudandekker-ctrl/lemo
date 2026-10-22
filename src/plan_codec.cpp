@@ -1,0 +1,180 @@
+#include "cspark/plan.hpp"
+#include "cspark/immutable_file.hpp"
+#include <charconv>
+#include <fstream>
+#include <iomanip>
+#include <limits>
+#include <sstream>
+#include <stdexcept>
+
+namespace cspark {
+namespace {
+constexpr size_t max_bytes = 8 * 1024 * 1024;
+constexpr uint64_t max_entries = 10000;
+const std::vector<std::pair<TaskOperation, std::string>> operations{
+    {TaskOperation::PartialSum, "partial_sum"}, {TaskOperation::FinalSum, "final_sum"},
+    {TaskOperation::PartitionRows, "partition_rows"}, {TaskOperation::InnerJoin, "inner_join"},
+    {TaskOperation::ScanProject, "scan_project"}, {TaskOperation::HashProject, "hash_project"},
+    {TaskOperation::JoinProject, "join_project"}, {TaskOperation::WriteTable, "write_table"},
+    {TaskOperation::BroadcastRows, "broadcast_rows"}};
+const std::vector<std::pair<PartitionRule, std::string>> rules{
+    {PartitionRule::UserIdModuloNullZero, "user_id_modulo_null_zero"},
+    {PartitionRule::DuckDBHash, "duckdb_hash_1_4_3"}, {PartitionRule::FileRoundRobin, "file_round_robin"}};
+const std::vector<std::pair<TypeKind, std::string>> types{
+    {TypeKind::BigInt, "bigint"}, {TypeKind::Decimal, "decimal"},
+    {TypeKind::Boolean, "boolean"}, {TypeKind::Varchar, "varchar"},
+    {TypeKind::Date, "date"}, {TypeKind::Integer, "integer"}};
+void require(bool condition, const char *message) {
+    if (!condition) throw std::runtime_error(std::string("saved plan: ") + message);
+}
+template <class T> std::string name(T value, const std::vector<std::pair<T, std::string>> &names) {
+    for (const auto &entry : names) if (entry.first == value) return entry.second;
+    throw std::runtime_error("saved plan: unknown enum");
+}
+struct Reader {
+    std::istringstream in;
+    uint64_t entries = 0;
+    explicit Reader(const std::string &text) : in(text) {}
+    std::string token() { std::string s; require(bool(in >> s), "missing token"); return s; }
+    void field(const char *s) { require(token() == s, "unexpected field"); }
+    uint64_t number(uint64_t maximum = UINT32_MAX) {
+        const auto s = token(); uint64_t value = 0;
+        const auto result = std::from_chars(s.data(), s.data() + s.size(), value);
+        require(result.ec == std::errc{} && result.ptr == s.data() + s.size() && value <= maximum, "invalid integer");
+        return value;
+    }
+    uint64_t count() {
+        const auto value = number(max_entries);
+        entries += value; require(entries <= 100000, "too many total entries"); return value;
+    }
+    std::string quoted() {
+        in >> std::ws; require(in.peek() == '"', "expected quoted string");
+        std::string s; require(bool(in >> std::quoted(s)), "invalid string"); return s;
+    }
+    template <class T> T enumeration(const std::vector<std::pair<T, std::string>> &names) {
+        const auto s = token();
+        for (const auto &entry : names) if (entry.second == s) return entry.first;
+        throw std::runtime_error("saved plan: unknown enum");
+    }
+    Schema schema() {
+        field("schema"); const auto size = count(); Schema result;
+        for (uint64_t i = 0; i < size; ++i) {
+            field("column"); const auto id = static_cast<uint32_t>(number());
+            const auto label = quoted(); const auto kind = enumeration(types);
+            const auto precision = static_cast<uint32_t>(number(38));
+            const auto scale = static_cast<uint32_t>(number(38));
+            require(kind == TypeKind::Decimal || (precision == 0 && scale == 0), "unexpected type parameters");
+            const bool nullable = number(1);
+            result.push_back({id, label, {kind, precision, scale}, nullable});
+        }
+        if (!result.empty()) validate_schema(result);
+        return result;
+    }
+};
+void schema(std::ostream &out, const Schema &columns) {
+    out << "schema " << columns.size() << '\n';
+    for (const auto &column : columns)
+        out << "column " << column.id << ' ' << std::quoted(column.name) << ' ' << name(column.type.kind, types)
+            << ' ' << column.type.precision << ' ' << column.type.scale << ' ' << column.nullable << '\n';
+}
+}
+
+std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id) {
+    validate_plan(plan);
+    require(!query_id.empty(), "empty query identity");
+    std::ostringstream out;
+    out << "CSPARK_EXECUTION_PLAN 1\nquery " << std::quoted(query_id)
+        << "\npartitions " << plan.partition_count << ' ' << name(plan.partition_rule, rules)
+        << "\nresult " << plan.result_stage << ' ' << std::quoted(plan.result_sql)
+        << "\nstrategy " << std::quoted(plan.strategy_reason) << "\nsnapshots " << plan.snapshots.size() << '\n';
+    for (const auto &s : plan.snapshots)
+        out << "snapshot " << std::quoted(s.table_id) << ' ' << s.catalog_revision << ' '
+            << s.snapshot_id << ' ' << std::quoted(s.metadata_uri) << '\n';
+    out << "stages " << plan.stages.size() << '\n';
+    for (const auto &s : plan.stages) {
+        out << "stage " << s.id << ' ' << name(s.operation, operations) << ' ' << std::quoted(s.local_sql)
+            << ' ' << std::quoted(s.partition_key) << '\n';
+        schema(out, s.input_schema); schema(out, s.output_schema); schema(out, s.right_input_schema);
+        out << "tasks " << s.tasks.size() << '\n';
+        for (const auto &t : s.tasks) {
+            out << "task " << t.id << ' ' << t.output_partition << ' ' << t.left_input_count << ' ' << t.inputs.size() << '\n';
+            for (const auto &i : t.inputs) {
+                if (i.producer) out << "producer " << i.producer->stage_id << ' ' << i.producer->task_id << ' ' << i.producer->partition;
+                else if (i.empty) out << "empty";
+                else if (!i.uri.empty()) out << "uri " << std::quoted(i.uri);
+                else out << "file " << std::quoted(i.file.string());
+                out << '\n';
+            }
+        }
+    }
+    auto text = out.str();
+    // Apply exactly the same size, field and graph constraints to both directions.
+    decode_plan(text, query_id);
+    return text;
+}
+ExecutionPlan decode_plan(const std::string &text, const std::string &expected_query_id) {
+    require(!text.empty() && text.size() <= max_bytes && text.find('\0') == std::string::npos, "invalid payload size or NUL");
+    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); require(r.number(1) == 1, "unsupported version");
+    r.field("query"); require(!expected_query_id.empty() && r.quoted() == expected_query_id, "query identity mismatch");
+    ExecutionPlan plan;
+    r.field("partitions"); plan.partition_count = static_cast<uint32_t>(r.number(max_entries)); plan.partition_rule = r.enumeration(rules);
+    r.field("result"); plan.result_stage = static_cast<uint32_t>(r.number()); plan.result_sql = r.quoted();
+    r.field("strategy"); plan.strategy_reason = r.quoted();
+    r.field("snapshots"); const auto snapshots = r.count();
+    for (uint64_t i = 0; i < snapshots; ++i) {
+        r.field("snapshot"); SourceSnapshot s; s.table_id = r.quoted();
+        s.catalog_revision = static_cast<int64_t>(r.number(INT64_MAX));
+        s.snapshot_id = static_cast<int64_t>(r.number(INT64_MAX)); s.metadata_uri = r.quoted(); plan.snapshots.push_back(s);
+    }
+    r.field("stages"); const auto stages = r.count();
+    for (uint64_t i = 0; i < stages; ++i) {
+        r.field("stage"); PlanStage s; s.id = static_cast<uint32_t>(r.number()); s.operation = r.enumeration(operations);
+        s.local_sql = r.quoted(); s.partition_key = r.quoted();
+        s.input_schema = r.schema(); s.output_schema = r.schema(); s.right_input_schema = r.schema();
+        r.field("tasks"); const auto tasks = r.count();
+        for (uint64_t j = 0; j < tasks; ++j) {
+            r.field("task"); PlanTask t; t.id = static_cast<uint32_t>(r.number());
+            t.output_partition = static_cast<uint32_t>(r.number()); t.left_input_count = static_cast<uint32_t>(r.number());
+            const auto inputs = r.count();
+            for (uint64_t k = 0; k < inputs; ++k) {
+                PlanInput input; const auto kind = r.token();
+                if (kind == "empty") input.empty = true;
+                else if (kind == "uri") input.uri = r.quoted();
+                else if (kind == "file") input.file = r.quoted();
+                else if (kind == "producer") {
+                    const auto stage = static_cast<uint32_t>(r.number());
+                    const auto task = static_cast<uint32_t>(r.number());
+                    input.producer = ProducerPartition{stage, task, static_cast<uint32_t>(r.number())};
+                } else throw std::runtime_error("saved plan: unknown source");
+                t.inputs.push_back(input);
+            }
+            s.tasks.push_back(std::move(t));
+        }
+        plan.stages.push_back(std::move(s));
+    }
+    r.in >> std::ws; require(r.in.eof(), "trailing data");
+    validate_plan(plan);
+    return plan;
+}
+void save_plan(const std::filesystem::path &path, const ExecutionPlan &plan, const std::string &query_id) {
+    const auto text = encode_plan(plan, query_id);
+    const auto temporary = std::filesystem::path(path.string() + ".tmp");
+    // The coordinator exclusively owns this query directory; never reuse an old checkpoint.
+    require(!std::filesystem::exists(path) && !std::filesystem::exists(temporary), "checkpoint already exists");
+    { std::ofstream out(temporary, std::ios::binary); out << text; out.close(); require(bool(out), "cannot write checkpoint"); }
+    publish_local_file(temporary, path);
+    std::filesystem::remove(temporary);
+}
+ExecutionPlan load_plan(const std::filesystem::path &path, const std::string &expected_query_id) {
+    require(std::filesystem::file_size(path) <= max_bytes, "checkpoint too large");
+    const auto before = fingerprint_local_file(path);
+    require(before.bytes <= max_bytes, "checkpoint too large");
+    std::ifstream in(path, std::ios::binary);
+    std::string text(static_cast<size_t>(before.bytes), '\0');
+    in.read(text.data(), static_cast<std::streamsize>(text.size()));
+    require(bool(in) && in.peek() == std::char_traits<char>::eof(), "checkpoint size changed");
+    const auto after = fingerprint_local_file(path);
+    require(before.bytes == after.bytes && before.sha256 == after.sha256, "checkpoint changed while reading");
+    return decode_plan(text, expected_query_id);
+}
+} // namespace cspark

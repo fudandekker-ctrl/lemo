@@ -1,0 +1,255 @@
+#include "cspark/task.hpp"
+#include "cspark/executor.hpp"
+
+#include <filesystem>
+#include <cstdlib>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <sstream>
+#include <unistd.h>
+
+namespace fs = std::filesystem;
+using cspark::TaskOperation;
+namespace {
+void require(bool condition, const std::string &message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+void rejects(const std::function<void()> &action, const std::string &label) {
+    bool failed = false;
+    try { action(); } catch (const std::exception &) { failed = true; }
+    require(failed, "accepted " + label);
+}
+
+std::string read(const fs::path &path) {
+    std::ifstream file(path);
+    std::ostringstream content;
+    content << file.rdbuf();
+    return content.str();
+}
+
+void save(const fs::path &path, const std::string &text) {
+    std::ofstream file(path);
+    file << text;
+    file.close();
+    require(bool(file), "cannot write test fixture");
+}
+
+int64_t scalar(cspark::DuckDBExecutor &executor, const std::string &sql) {
+    int64_t value = -1;
+    executor.query(sql, [&](duckdb_data_chunk chunk) {
+        value = *static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk, 0)));
+        return true;
+    });
+    return value;
+}
+
+void protocol_tests(const fs::path &root) {
+    const auto input = root / "input 'quotes' \\ file.parquet";
+    save(input, "input");
+    cspark::TaskSpec spec;
+    spec.identity = {"query \"one\"\nsecond line", 3, 8, 2};
+    spec.inputs = {{input, fs::file_size(input)}};
+    spec.local_sql = "SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS partial_sum\nFROM input GROUP BY user_id";
+    spec.output_directory = root / "output";
+    const auto task_file = root / "sample.task";
+    cspark::write_task_spec(task_file, spec);
+    const auto decoded = cspark::read_task_spec(task_file);
+    require(decoded.identity == spec.identity && decoded.local_sql == spec.local_sql &&
+            decoded.inputs.size() == 1 && decoded.inputs[0].path == input && decoded.inputs[0].bytes == 5 &&
+            decoded.output_directory == spec.output_directory && decoded.partition_count == 2,
+            "task serialization lost fields");
+    rejects([&] { cspark::write_task_spec(task_file, spec); }, "task overwrite");
+
+    const auto original = read(task_file);
+    const auto broken = root / "broken.task";
+    auto invalid = [&](const std::string &from, const std::string &to) {
+        auto text = original;
+        const auto start = text.find(from);
+        require(start != std::string::npos, "bad malformed fixture");
+        text.replace(start, from.size(), to);
+        save(broken, text);
+        rejects([&] { cspark::read_task_spec(broken); }, from);
+    };
+    invalid("CSPARK_TASK 1", "CSPARK_TASK 2");
+    invalid("attempt 2", "attempt -1");
+    invalid("attempt 2", "attempt 4294967296");
+    invalid("partition_count 2", "partition_count 0");
+    invalid("partition_rule user_id_modulo_null_zero", "partition_rule unknown");
+    invalid("inputs 1", "inputs 10001");
+    save(broken, original + "unexpected\n");
+    rejects([&] { cspark::read_task_spec(broken); }, "trailing data");
+    save(broken, original.substr(0, original.find("inputs")));
+    rejects([&] { cspark::read_task_spec(broken); }, "truncated task");
+    auto duplicate_input = spec;
+    duplicate_input.inputs.push_back(spec.inputs[0]);
+    rejects([&] { cspark::validate_task_spec(duplicate_input); }, "duplicate inputs");
+
+    fs::create_directory(spec.output_directory);
+    rejects([&] { cspark::accept_result(spec); }, "missing committed manifest");
+    const auto left = spec.output_directory / "named-left.parquet";
+    const auto right = spec.output_directory / "named-right.parquet";
+    save(left, "left"); save(right, "right");
+    cspark::ResultManifest manifest{spec.identity, spec.operation, {{0, left, 10, 4}, {1, right, 20, 5}}};
+    const auto manifest_file = spec.output_directory / "manifest.txt";
+    auto install = [&](const cspark::ResultManifest &value) {
+        fs::remove(manifest_file);
+        cspark::write_result_manifest(manifest_file, value);
+    };
+    install(manifest);
+    auto accepted = cspark::accept_result(spec);
+    require(accepted.outputs[1].rows == 20 && accepted.outputs[1].bytes == 5, "manifest lost metadata");
+    auto altered = manifest;
+    altered.identity.attempt_id++;
+    install(altered);
+    rejects([&] { cspark::accept_result(spec); }, "different attempt result");
+    altered = manifest; altered.identity.query_id = "other-query"; install(altered);
+    rejects([&] { cspark::accept_result(spec); }, "different query result");
+    altered = manifest; altered.identity.task_id++; install(altered);
+    rejects([&] { cspark::accept_result(spec); }, "different task result");
+    altered = manifest; altered.identity.stage_id++; install(altered);
+    rejects([&] { cspark::accept_result(spec); }, "different stage result");
+    altered = manifest; altered.operation = TaskOperation::FinalSum; install(altered);
+    rejects([&] { cspark::accept_result(spec); }, "different operation result");
+    altered = manifest; altered.outputs.pop_back(); install(altered);
+    rejects([&] { cspark::accept_result(spec); }, "missing partition");
+    altered = manifest; altered.outputs[1].partition = 0; install(altered);
+    rejects([&] { cspark::accept_result(spec); }, "duplicate partition");
+    altered = manifest; altered.outputs[1].partition = 2; install(altered);
+    rejects([&] { cspark::accept_result(spec); }, "out-of-range partition");
+    altered = manifest; altered.outputs[1].path = left; altered.outputs[1].bytes = 4; install(altered);
+    rejects([&] { cspark::accept_result(spec); }, "duplicate result file");
+    altered = manifest; altered.outputs[1].path = input; install(altered);
+    rejects([&] { cspark::accept_result(spec); }, "file outside task output directory");
+    install(manifest);
+    save(right, "resized");
+    rejects([&] { cspark::accept_result(spec); }, "resized result file");
+    fs::remove(right);
+    rejects([&] { cspark::accept_result(spec); }, "missing result file");
+    rejects([&] { cspark::select_partition({accepted, accepted}, 0); }, "multiple selected producer attempts");
+    rejects([&] { cspark::select_partition({accepted}, 2); }, "missing selected partition");
+    auto other = accepted; other.identity.query_id = "another query"; other.identity.task_id++;
+    rejects([&] { cspark::select_partition({accepted, other}, 0); }, "mixed query producers");
+    other = accepted; other.identity.stage_id++;
+    rejects([&] { cspark::select_partition({accepted, other}, 0); }, "mixed stage producers");
+    save(manifest_file, "CSPARK_RESULT 2\n");
+    rejects([&] { cspark::read_result_manifest(manifest_file); }, "unsupported result version");
+    save(manifest_file, "CSPARK_RESULT 1\nquery \"q\"\nstage 0\ntask 0\nattempt 0\noperation partial_sum\nstatus failed\noutputs 0\n");
+    rejects([&] { cspark::read_result_manifest(manifest_file); }, "failed result status");
+    std::cout << "PASS protocol roundtrip, malformed data, identity, partition and file validation\n";
+}
+
+void execution_tests(const fs::path &root) {
+    cspark::DuckDBExecutor fixture((root / "fixture-spill").string());
+    const auto input = root / "real-input.parquet";
+    fixture.query("COPY (SELECT i::BIGINT AS user_id, i::BIGINT AS amount FROM range(13) t(i)) TO " +
+                  cspark::sql_string(input.string()) + " (FORMAT PARQUET)");
+    cspark::TaskSpec spec;
+    spec.identity = {"execution", 0, 0, 0};
+    spec.inputs = {{input, fs::file_size(input)}};
+    spec.partition_count = 3;
+    spec.local_sql = "SELECT user_id, CAST(SUM(amount)*2 AS DECIMAL(38,0)) AS partial_sum FROM input GROUP BY user_id";
+    spec.output_directory = root / cspark::task_name(spec.identity);
+    const auto prior_profile = std::getenv("CSPARK_PROFILE_TASKS");
+    const std::string saved_profile = prior_profile ? prior_profile : "";
+    const bool had_profile = prior_profile != nullptr;
+    require(setenv("CSPARK_PROFILE_TASKS", "1", 1) == 0, "cannot enable profiling");
+    cspark::execute_task(spec);
+    if (had_profile) setenv("CSPARK_PROFILE_TASKS", saved_profile.c_str(), 1);
+    else unsetenv("CSPARK_PROFILE_TASKS");
+    const auto profile = spec.output_directory / "compute-profile.json";
+    require(fs::is_regular_file(profile), "native task profile missing");
+    require(scalar(fixture, "SELECT cumulative_rows_scanned::BIGINT FROM read_json_auto(" +
+                   cspark::sql_string(profile.string()) + ")") == 13, "native profile scan count differs");
+    require(read(profile).find("CREATE TEMP TABLE computed AS") != std::string::npos,
+            "validation/output statement replaced compute profile");
+    const auto old = cspark::accept_result(spec);
+    uint64_t rows = 0;
+    for (const auto &output : old.outputs) {
+        rows += output.rows;
+        require(scalar(fixture, "SELECT COUNT(*)::BIGINT FROM read_parquet(" + cspark::sql_string(output.path.string()) + ")") ==
+                static_cast<int64_t>(output.rows), "manifest row count differs from actual file");
+    }
+    require(rows == 13 && old.outputs.size() == 3, "partition count/row accounting mismatch");
+    rejects([&] { cspark::execute_task(spec); }, "reexecution overwriting a committed attempt");
+    spec.identity.attempt_id = 1;
+    spec.output_directory = root / cspark::task_name(spec.identity);
+    spec.local_sql = "SELECT user_id, CAST(SUM(amount)*3 AS DECIMAL(38,0)) AS partial_sum FROM input GROUP BY user_id";
+    cspark::execute_task(spec);
+    const auto selected = cspark::accept_result(spec);
+    rejects([&] { cspark::select_partition({old, selected}, 0); }, "both attempts for one logical producer");
+
+    // Neither an old committed attempt nor an unlisted file may enter downstream input.
+    fixture.query("COPY (SELECT 0::BIGINT AS user_id, 99999::DECIMAL(38,0) AS partial_sum) TO " +
+                  cspark::sql_string((spec.output_directory / "unlisted.parquet").string()) + " (FORMAT PARQUET)");
+    cspark::TaskSpec reducer;
+    reducer.identity = {"execution", 1, 0, 0};
+    reducer.operation = TaskOperation::FinalSum;
+    reducer.partition_count = 3;
+    reducer.inputs = cspark::select_partition({selected}, 0);
+    reducer.output_directory = root / cspark::task_name(reducer.identity);
+    reducer.local_sql = "SELECT user_id, SUM(partial_sum) AS total FROM input GROUP BY user_id";
+    cspark::execute_task(reducer);
+    const auto final = cspark::accept_result(reducer);
+    require(final.outputs.size() == 1 && final.outputs[0].rows == 5, "wrong reducer output metadata");
+    require(scalar(fixture, "SELECT SUM(total)::BIGINT FROM read_parquet(" +
+                   cspark::sql_string(final.outputs[0].path.string()) + ")") == 90,
+            "selected attempt SQL was ignored or stale/unlisted files entered reducer");
+
+    cspark::TaskSpec sink;
+    sink.identity = {"table-write", 2, 1, 0}; sink.operation = TaskOperation::WriteTable;
+    sink.inputs = {{input, fs::file_size(input)}};
+    sink.input_schema = cspark::raw_schema(); sink.output_schema = cspark::raw_schema();
+    sink.output_schema[0].id = 17; sink.output_schema[1].id = 29;
+    sink.local_sql = "SELECT * FROM input"; sink.output_directory = root / "table-write";
+    sink = cspark::decode_task_spec(cspark::encode_task_spec(sink));
+    cspark::execute_task(sink);
+    const auto written = cspark::accept_result(sink);
+    require(written.outputs.size() == 1 && written.outputs[0].rows == 13, "table sink row count wrong");
+    require(scalar(fixture, "SELECT COUNT(*)::BIGINT FROM parquet_schema(" + cspark::sql_string(written.outputs[0].path.string()) +
+        ") WHERE (name='user_id' AND field_id=17) OR (name='amount' AND field_id=29)") == 2, "sink lost table field IDs");
+    rejects([&] { cspark::execute_task(sink); }, "duplicate table attempt publication");
+    sink.identity.attempt_id = 1; sink.output_directory = root / "empty-table-write";
+    sink.inputs = {{{}, 0, {}, true}};
+    cspark::execute_task(sink);
+    const auto empty_sink = cspark::accept_result(sink);
+    require(empty_sink.outputs.size() == 1 && empty_sink.outputs[0].rows == 0, "empty table sink failed");
+    rejects([&] { cspark::select_partition({written, empty_sink}, 0); }, "two table write attempts selected");
+    sink.output_schema[0].id = UINT32_MAX;
+    rejects([&] { cspark::encode_task_spec(sink); }, "oversized table field ID");
+    sink.output_schema[0].id = 17; sink.output_schema[0].nullable = false;
+    sink.identity.attempt_id = 2; sink.output_directory = root / "invalid-table-write";
+    sink.local_sql = "SELECT NULL::BIGINT AS user_id, 1::BIGINT AS amount";
+    rejects([&] { cspark::execute_task(sink); }, "required table column NULL");
+    require(!fs::exists(sink.output_directory), "invalid table sink published");
+    auto invalid = spec;
+    invalid.identity.attempt_id = 2;
+    invalid.output_directory = root / cspark::task_name(invalid.identity);
+    invalid.local_sql = "SELECT user_id, amount FROM input";
+    rejects([&] { cspark::execute_task(invalid); }, "invalid local SQL output schema");
+    require(!fs::exists(invalid.output_directory), "failed task published committed output");
+    require(!fs::exists(fs::path(invalid.output_directory.string() + ".tmp") / "manifest.txt"),
+            "failed task published successful manifest");
+    invalid = spec; invalid.identity.attempt_id = 3;
+    invalid.output_directory = root / cspark::task_name(invalid.identity);
+    invalid.inputs[0].bytes++;
+    rejects([&] { cspark::execute_task(invalid); }, "resized task input");
+    require(!fs::exists(invalid.output_directory), "invalid input published committed output");
+    std::cout << "PASS explicit SQL, three partitions, row counts, attempt selection and failed publication\n";
+}
+} // namespace
+
+int main() {
+    const auto root = fs::temp_directory_path() / ("cspark tasks 'quoted'-" + std::to_string(getpid()));
+    try {
+        require(fs::create_directory(root), "test root already exists");
+        protocol_tests(root);
+        execution_tests(root);
+    } catch (const std::exception &error) {
+        std::cerr << error.what() << "\nArtifacts: " << root << '\n';
+        return 1;
+    }
+    fs::remove_all(root);
+    return 0;
+}

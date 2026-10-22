@@ -1,0 +1,46 @@
+# 第一批实现任务入口
+
+状态：本批实现任务由用户授权准备；本轮不代为启动新终端或实现任务。任务开放以本地标签 `handoff-v1` 存在为准，它指向本批共同基线。运行 `git rev-parse 'handoff-v1^{commit}'` 获取完整提交号，并在任务记录中保存；不得移动/覆盖此标签。
+
+先读 AGENTS.md、[已确认原则](../design/decisions.md)、[基线与复现](baseline.md)，再领取一张任务卡。这里的明确实施范围优先于旧 D01–D05 设计任务的“只写设计”限制；未列入本批的工作仍未开放。
+
+| 终端 | 任务 | 修改区域 | 可并行 |
+|---|---|---|---|
+| 1 | [P01 PG 接入实验](P01-pg-frontend.md) | experiments/pg_frontend/、本任务记录 | 是，独立构建 |
+| 2 | [S01 有效阶段统计](S01-stage-statistics.md) | 新统计模块、Coordinator、network_test、根 CMakeLists.txt | 是 |
+| 3 | [E01 执行资源配置](E01-executor-resources.md) | executor、network.cpp、executor_test、新资源测试 | 是，保持已有构造调用兼容 |
+
+S01 独占根 CMakeLists.txt；P01 使用独立 CMake，E01 扩展已有 executor_test 并提供独立脚本，不改根构建。各任务不得修改其他任务文件、公共计划/任务/网络协议或 schema。需要扩大边界时先写影响和接口提案交集成人协调。
+
+## 启动
+
+先确认以下兄弟目录和分支不存在，再从仓库根执行（不要覆盖已有目录）：
+
+```sh
+git worktree add -b feature/p01-pg-frontend ../cspark-p01 handoff-v1
+git worktree add -b feature/s01-stage-statistics ../cspark-s01 handoff-v1
+git worktree add -b feature/e01-executor-resources ../cspark-e01 handoff-v1
+```
+
+每个终端切到相应目录。用户决定启动几个；本轮没有自动创建这些分支或 worktree。依赖和构建按 baseline.md 准备，不能复用原目录 CMake 缓存。
+
+## 可直接交给终端的提示
+
+将 TASK 替换为 P01、S01 或 E01，将 PATH 替换为上表对应任务卡路径：
+
+```text
+完成 docs/work-items/PATH 规定的 TASK 实现任务。
+从 handoff-v1 开始，记录 git rev-parse HEAD 的完整提交号。
+先读 AGENTS.md、docs/design/decisions.md、docs/work-items/README.md、baseline.md 和任务卡。
+你不是唯一协作者；仅修改任务卡分配的文件，不能覆盖他人工作。
+当前切片范围已授权；内部实现自行决定。涉及其他模块的接口变更先提出契约，不扩改公共协议。
+按卡片交付可运行代码和聚焦验证，最后做一次范围匹配回归。
+把实现/测试/环境故障/未验证项分开报告，提交完整行为单元，不 push。
+在各任务自己的交付文档记录结果；不要修改共享入口、其他任务卡或历史验收结论。
+```
+
+## 合并顺序
+
+建议 S01 → E01 → P01。前两项不修改计划/任务协议；P01 只作为实验产物合入，不替换生产编译入口。集成人每次检查变更范围、构建、接口兼容和证据；最终组合就绪后做一次范围匹配回归。一个分支通过测试不证明合并结果通过。
+
+后续全局计划、插件体系、SQL Q1/Q3、AQE 改写及事务扩展另发任务，不在本批隐性推进。

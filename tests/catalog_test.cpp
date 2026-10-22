@@ -1,0 +1,203 @@
+#include "cspark/catalog.hpp"
+#include <atomic>
+#include <functional>
+#include <iostream>
+#include <thread>
+#include <sys/wait.h>
+#include <unistd.h>
+using namespace cspark;
+namespace fs = std::filesystem;
+void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
+void conflict(const std::function<void()> &action) {
+    try { action(); } catch (const CatalogConflict &) { return; }
+    throw std::runtime_error("expected catalog conflict");
+}
+int main() {
+    const auto root = fs::temp_directory_path() / ("cspark-catalog-" + std::to_string(getpid()));
+    try {
+        fs::create_directories(root);
+        const auto path = root / "catalog.sqlite";
+        CatalogStore store(path);
+        CatalogCommit first{"create-1", "table-stable-id", "orders'quoted", 0, "s3://warehouse/table/metadata/1.json",
+            {{31, "key", {}, false}, {44, "price", {TypeKind::Decimal, 18, 2}, true}}};
+        CatalogCommit hdfs{"hdfs-create", "hdfs-table", "hdfs_orders", 0,
+            "hdfs://warehouse/metadata/1.json", raw_schema()};
+        check(store.commit(hdfs).metadata_uri == hdfs.metadata_uri, "HDFS Catalog identity lost");
+        store.backfill_references(hdfs.table_id, 1, hdfs.metadata_uri,
+            {hdfs.metadata_uri, "hdfs://warehouse/data/part.parquet"});
+        check(store.snapshot_references(hdfs.table_id, 1)->size() == 2, "HDFS reference index lost");
+        auto invalid_hdfs = hdfs; invalid_hdfs.request_id = "bad-hdfs";
+        invalid_hdfs.expected_revision = 1; invalid_hdfs.metadata_uri = "hdfs://warehouse/a/../b";
+        bool rejected_hdfs = false;
+        try { store.commit(invalid_hdfs); } catch (const std::exception &) { rejected_hdfs = true; }
+        check(rejected_hdfs && !store.committed("bad-hdfs") && store.load("hdfs_orders").revision == 1,
+            "invalid HDFS commit mutated Catalog");
+        const auto pinned = store.commit(first);
+        check(pinned.revision == 1 && pinned.schema == first.schema, "create lost schema");
+        check(store.commit(first).revision == 1, "retry changed revision");
+        auto changed = first; changed.metadata_uri += "changed";
+        conflict([&] { store.commit(changed); });
+        changed = first; changed.request_id = "duplicate-name"; changed.table_id = "other";
+        conflict([&] { store.commit(changed); });
+        changed = first; changed.request_id = "duplicate-id"; changed.name = "other";
+        conflict([&] { store.commit(changed); });
+        check(!store.committed("missing"), "unknown commit reported success");
+        std::atomic<int> ready{0}, winners{0}, conflicts{0}, errors{0};
+        auto writer = [&](int n) {
+            try {
+                auto request = first; request.request_id = "race-" + std::to_string(n); request.expected_revision = 1;
+                request.metadata_uri = "s3://warehouse/table/metadata/race-" + std::to_string(n) + ".json";
+                ++ready; while (ready.load() < 2) std::this_thread::yield();
+                try { store.commit(request); ++winners; } catch (const CatalogConflict &) { ++conflicts; }
+            } catch (...) { ++errors; }
+        };
+        std::thread a(writer, 1), b(writer, 2); a.join(); b.join();
+        check(winners == 1 && conflicts == 1 && errors == 0, "concurrent writers did not elect one winner");
+        check(store.load(first.name).revision == 2, "current pointer incorrect");
+        check(store.load(first.name, pinned.revision).metadata_uri == pinned.metadata_uri, "pinned snapshot changed");
+        check(store.committed(first.request_id)->revision == 1, "old commit status lost");
+        check(store.commit(first).revision == 1, "old idempotent retry advanced pointer");
+        check(store.load(first.name).revision == 2, "retry rolled back current pointer");
+        changed = first; changed.request_id = "stale";
+        conflict([&] { store.commit(changed); });
+        check(!store.committed("stale"), "failed commit left status record");
+        changed.expected_revision = 2; changed.request_id = "reuse-uri";
+        conflict([&] { store.commit(changed); });
+        // A fresh process reads durable state and advances it, then the parent
+        // verifies both the new pointer and the original immutable revision.
+        const pid_t child = fork();
+        check(child >= 0, "fork failed");
+        if (child == 0) {
+            try {
+                CatalogStore reopened(path);
+                auto request = first; request.request_id = "after-restart"; request.expected_revision = 2;
+                request.metadata_uri = "s3://warehouse/table/metadata/3.json";
+                request.schema.push_back({99, "description", {TypeKind::Varchar}, true});
+                reopened.commit(request); _exit(0);
+            } catch (...) { _exit(1); }
+        }
+        int status = 0; check(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0, "fresh process failed");
+        check(store.load(first.name).schema.size() == 3, "new schema not visible");
+        check(store.load(first.name, 1).schema == first.schema, "historical schema overwritten");
+        check(store.committed("after-restart")->revision == 3, "commit recovery lookup failed");
+        auto intent = first; intent.request_id = "abort-fence"; intent.expected_revision = 3;
+        intent.metadata_uri = "s3://warehouse/table/metadata/uncommitted.json";
+        check(store.begin_write(intent) == WriteState::Prepared && store.begin_write(intent) == WriteState::Prepared,
+              "begin write not idempotent");
+        check(!store.committed(intent.request_id) && store.write_state(intent.request_id) == WriteState::Prepared,
+              "prepared write became visible");
+        const auto data_uri = "s3://warehouse/table/data/new.parquet";
+        store.reserve_files(intent.request_id, {intent.metadata_uri, data_uri});
+        store.reserve_files(intent.request_id, {data_uri});
+        check(store.owned_files(intent.request_id).size() == 2, "reservation replay duplicated objects");
+        auto other = intent; other.request_id = "other-owner"; other.metadata_uri += ".other";
+        store.begin_write(other);
+        conflict([&] { store.reserve_files(other.request_id, {"s3://aaa/unclaimed", data_uri}); });
+        check(store.owned_files(other.request_id).empty(), "conflicting reservation left partial ownership");
+        conflict([&] { store.reserve_files(other.request_id, {first.metadata_uri}); });
+        auto bypass = other; bypass.request_id = "legacy-bypass"; bypass.metadata_uri = intent.metadata_uri;
+        conflict([&] { store.commit(bypass); });
+        const auto local_uri = (root / "reserved.parquet").string();
+        store.reserve_files(intent.request_id, {local_uri});
+        store.reserve_files(intent.request_id, {"file://" + local_uri});
+        check(store.owned_files(intent.request_id).size() == 3, "file URI alias duplicated ownership");
+        conflict([&] { store.reserve_files(other.request_id, {"file://" + local_uri}); });
+        auto different = intent; different.schema[0].nullable = true;
+        conflict([&] { store.begin_write(different); });
+        conflict([&] { store.commit(different); });
+        check(store.abort_write(intent.request_id) == WriteState::Aborted && store.abort_write(intent.request_id) == WriteState::Aborted,
+              "abort not idempotent");
+        store.reserve_files(intent.request_id, {data_uri});
+        conflict([&] { store.reserve_files(intent.request_id, {"s3://warehouse/new-after-abort"}); });
+        check(store.begin_write(intent) == WriteState::Aborted, "begin revived aborted write");
+        conflict([&] { store.commit(intent); });
+        check(store.load(first.name).revision == 3 && !store.committed(intent.request_id), "late commit crossed abort fence");
+        check(store.abort_write(first.request_id) == WriteState::Committed && store.begin_write(first) == WriteState::Committed,
+              "legacy committed request lost outcome");
+        check(!store.write_state("never-started"), "unknown write became prepared");
+        bool unknown_rejected = false;
+        try { store.abort_write("never-started"); } catch (const std::runtime_error &) { unknown_rejected = true; }
+        check(unknown_rejected, "unknown abort falsely confirmed safe cleanup");
+        // Separate SQLite connections contend on the same transaction boundary.
+        for (int iteration = 0; iteration < 12; ++iteration) {
+            auto race = first;
+            race.request_id = "commit-abort-" + std::to_string(iteration);
+            race.table_id = race.request_id; race.name = race.request_id;
+            race.metadata_uri = "s3://warehouse/" + race.request_id + ".json";
+            store.begin_write(race);
+            std::atomic<int> gate{0}, failures{0};
+            bool did_commit = false;
+            WriteState abort_result = WriteState::Prepared;
+            std::thread commit_thread([&] {
+                ++gate; while (gate < 2) std::this_thread::yield();
+                try { store.commit(race); did_commit = true; }
+                catch (const CatalogConflict &) {} catch (...) { ++failures; }
+            });
+            std::thread abort_thread([&] {
+                ++gate; while (gate < 2) std::this_thread::yield();
+                try { abort_result = store.abort_write(race.request_id); } catch (...) { ++failures; }
+            });
+            commit_thread.join(); abort_thread.join();
+            check(failures == 0, "commit/abort race failed unexpectedly");
+            const auto state = store.write_state(race.request_id);
+            check(state == (did_commit ? WriteState::Committed : WriteState::Aborted) && state == abort_result,
+                  "abort and commit both claimed victory");
+            check(store.committed(race.request_id).has_value() == did_commit, "write state and commit record diverged");
+            if (did_commit) check(store.commit(race).revision == 1, "winning commit replay failed");
+            else conflict([&] { store.commit(race); });
+        }
+        auto owner_a = other, owner_b = other;
+        owner_a.request_id = "owner-race-a"; owner_b.request_id = "owner-race-b";
+        store.begin_write(owner_a); store.begin_write(owner_b);
+        ready = 0; winners = 0; conflicts = 0; errors = 0;
+        auto claim = [&](const std::string &id) {
+            ++ready; while (ready < 2) std::this_thread::yield();
+            try { store.reserve_files(id, {"s3://warehouse/shared-race-object"}); ++winners; }
+            catch (const CatalogConflict &) { ++conflicts; } catch (...) { ++errors; }
+        };
+        std::thread owner_first(claim, owner_a.request_id), owner_second(claim, owner_b.request_id);
+        owner_first.join(); owner_second.join();
+        check(winners == 1 && conflicts == 1 && errors == 0, "ownership race admitted two owners");
+        CatalogCommit ref_a{"refs-a", "refs-table-a", "refs-a", 0, "s3://warehouse/refs/a.json", raw_schema()};
+        auto ref_b = ref_a; ref_b.request_id = "refs-b"; ref_b.table_id = "refs-table-b";
+        ref_b.name = "refs-b"; ref_b.metadata_uri = "s3://warehouse/refs/b.json";
+        store.begin_write(ref_a); store.begin_write(ref_b);
+        store.reserve_files(ref_a.request_id, {ref_a.metadata_uri});
+        store.reserve_files(ref_b.request_id, {ref_b.metadata_uri});
+        check(!store.references(ref_a.request_id), "new write falsely sealed");
+        conflict([&] { store.seal_references(ref_a.request_id, {ref_a.metadata_uri}); });
+        check(!store.references(ref_a.request_id), "failed seal was not atomic");
+        store.record_published_file(ref_a.request_id, {ref_a.metadata_uri, 10, std::string(64, 'c')});
+        conflict([&] { store.seal_references(ref_a.request_id, {ref_b.metadata_uri}); });
+        conflict([&] { store.seal_references(ref_a.request_id, {ref_a.metadata_uri, ref_b.metadata_uri}); });
+        store.abort_write(ref_b.request_id);
+        conflict([&] { store.seal_references(ref_a.request_id, {ref_a.metadata_uri, ref_b.metadata_uri}); });
+        check(!store.references(ref_a.request_id), "rejected foreign reference leaked seal");
+        auto ref_c = ref_b; ref_c.request_id = "refs-c"; ref_c.name = "refs-c"; ref_c.table_id = "refs-table-c";
+        ref_c.metadata_uri = "s3://warehouse/refs/c.json";
+        store.begin_write(ref_c); store.reserve_files(ref_c.request_id, {ref_c.metadata_uri});
+        store.record_published_file(ref_c.request_id, {ref_c.metadata_uri, 10, std::string(64, 'd')});
+        store.seal_references(ref_c.request_id, {ref_c.metadata_uri}); store.commit(ref_c);
+        const std::string external = "s3://warehouse/refs/external.parquet";
+        const std::vector<std::string> reference_set{ref_a.metadata_uri, ref_c.metadata_uri, external};
+        store.seal_references(ref_a.request_id, reference_set);
+        store.seal_references(ref_a.request_id, {external, ref_c.metadata_uri, ref_a.metadata_uri});
+        conflict([&] { store.seal_references(ref_a.request_id, {ref_a.metadata_uri}); });
+        conflict([&] { store.reserve_files(owner_a.request_id, {external}); });
+        store.commit(ref_a);
+        store.seal_references(ref_a.request_id, reference_set);
+        conflict([&] { store.reserve_files(owner_a.request_id, {external}); });
+        check(store.references(ref_a.request_id).value() == reference_set, "committed reference set changed");
+        CatalogStore reopened(path);
+        check(reopened.references(ref_a.request_id).value() == reference_set, "reopen lost references");
+        check(reopened.owned_files(intent.request_id).size() == 3, "reopen lost object ownership");
+        check(reopened.write_state(intent.request_id) == WriteState::Aborted, "reopen lost abort fence");
+        conflict([&] { reopened.commit(intent); });
+        fs::remove_all(root);
+        std::cout << "PASS durable catalog, identity, pinned history, idempotency, conflicts, concurrency and fresh process\n";
+        return 0;
+    } catch (const std::exception &error) {
+        std::cerr << error.what() << " (artifacts: " << root << ")\n";
+        return 1;
+    }
+}

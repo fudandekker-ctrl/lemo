@@ -1,0 +1,93 @@
+#include "cspark/immutable_file.hpp"
+#include <atomic>
+#include <filesystem>
+#include <fstream>
+#include <future>
+#include <iostream>
+#include <system_error>
+#include <thread>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace fs = std::filesystem;
+namespace {
+void require(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
+std::string read(const fs::path &path) {
+    std::ifstream input(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+}
+void write(const fs::path &path, const std::string &text) { std::ofstream(path, std::ios::binary) << text; }
+void collision(const fs::path &source, const fs::path &target) {
+    bool rejected = false;
+    try { cspark::publish_local_file(source, target); }
+    catch (const std::system_error &error) { rejected = error.code().value() == EEXIST; }
+    require(rejected, "existing destination was not rejected");
+}
+}
+int main() {
+    const auto root = fs::temp_directory_path() / ("cspark-immutable-" + std::to_string(getpid()));
+    try {
+        require(fs::create_directory(root), "test directory already exists");
+        const auto source = root / "source", target = root / "published";
+        std::string original(200000, 'a'); original[65536] = '\0';
+        write(source, "abc");
+        require(cspark::fingerprint_local_file(source).sha256 ==
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "SHA-256 known vector mismatch");
+        write(source, original);
+        const auto receipt = cspark::publish_local_file(source, target);
+        require(receipt.path == target && receipt.bytes == original.size(), "incorrect receipt");
+        require(read(target) == original, "copy lost bytes");
+        const auto digest = cspark::fingerprint_local_file(target);
+        require(digest.bytes == original.size() && digest.sha256 == cspark::fingerprint_local_file(source).sha256,
+            "streaming binary hash mismatch");
+        struct stat status {};
+        require(::stat(target.c_str(), &status) == 0 && (status.st_mode & 0222) == 0, "published file writable");
+        write(source, "changed");
+        require(read(target) == original, "publication aliases mutable source");
+        collision(source, target);
+        require(read(target) == original, "collision replaced bytes");
+        fs::create_symlink(source, root / "link");
+        collision(source, root / "link");
+        require(read(source) == "changed" && fs::is_symlink(root / "link"), "symlink overwritten");
+        fs::create_directory(root / "directory");
+        collision(source, root / "directory");
+        bool rejected = false;
+        try { cspark::publish_local_file(root / "link", root / "bad"); }
+        catch (const std::system_error &) { rejected = true; }
+        require(rejected && !fs::exists(root / "bad"), "symlink source accepted");
+        require(::mkfifo((root / "fifo").c_str(), 0600) == 0, "FIFO creation failed");
+        rejected = false;
+        try { cspark::publish_local_file(root / "fifo", root / "bad"); }
+        catch (const std::invalid_argument &) { rejected = true; }
+        require(rejected, "nonregular source accepted");
+        write(root / "empty", "");
+        require(cspark::publish_local_file(root / "empty", root / "empty-final").bytes == 0, "empty file failed");
+        require(cspark::fingerprint_local_file(root / "empty-final").sha256 ==
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "empty digest mismatch");
+        for (const auto &name : {"link", "fifo"}) {
+            rejected = false;
+            try { cspark::fingerprint_local_file(root / name); } catch (const std::runtime_error &) { rejected = true; }
+            require(rejected, "fingerprint accepted symlink/FIFO");
+        }
+        std::atomic<int> ready{0};
+        const auto contender = [&] {
+            ++ready;
+            while (ready.load() != 2) std::this_thread::yield();
+            try { cspark::publish_local_file(source, root / "race"); return true; }
+            catch (const std::system_error &error) {
+                if (error.code().value() != EEXIST) throw;
+                return false;
+            }
+        };
+        auto a = std::async(std::launch::async, contender);
+        auto b = std::async(std::launch::async, contender);
+        const bool first = a.get(), second = b.get();
+        require(first != second && read(root / "race") == "changed", "concurrent publication not exclusive");
+        for (const auto &entry : fs::directory_iterator(root))
+            require(entry.path().filename().string().rfind(".cspark-publish-", 0) != 0, "temporary file leaked");
+        fs::remove_all(root);
+        std::cout << "PASS exclusive durable local publication, collisions, concurrency, binary and empty files\n";
+    } catch (const std::exception &error) {
+        std::cerr << error.what() << '\n'; fs::remove_all(root); return 1;
+    }
+}

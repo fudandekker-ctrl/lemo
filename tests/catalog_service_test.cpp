@@ -1,0 +1,181 @@
+#include "cspark/catalog_service.hpp"
+#include <chrono>
+#include <csignal>
+#include <fstream>
+#include <iostream>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
+extern char **environ;
+using namespace cspark;
+namespace fs = std::filesystem;
+void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
+struct Service {
+    pid_t pid = -1;
+    Endpoint endpoint;
+    ~Service() { stop(); }
+    void stop() { if (pid > 0) { kill(pid, SIGKILL); while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {} pid = -1; } }
+    void start(const std::string &executable, const fs::path &root, const fs::path &db) {
+        fs::create_directories(root);
+        std::vector<std::string> args{executable, "catalog-serve", "127.0.0.1:0", db.string(), root.string()};
+        std::vector<char *> argv; for (auto &arg : args) argv.push_back(arg.data()); argv.push_back(nullptr);
+        check(posix_spawn(&pid, executable.c_str(), nullptr, nullptr, argv.data(), environ) == 0, "cannot spawn catalog");
+        for (int i = 0; i < 200; ++i) {
+            if (fs::exists(root / "endpoint")) {
+                std::ifstream in(root / "endpoint"); std::string address; in >> address;
+                endpoint = Endpoint::parse(address); NetworkClient(endpoint).health(); return;
+            }
+            int status = 0;
+            if (waitpid(pid, &status, WNOHANG) == pid) { pid = -1; throw std::runtime_error("catalog exited during startup"); }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        throw std::runtime_error("catalog startup timeout");
+    }
+};
+int main(int argc, char **argv) {
+    const auto root = fs::temp_directory_path() / ("cspark-catalog-service-" + std::to_string(getpid()));
+    try {
+        check(argc == 2, "missing executable"); fs::create_directories(root);
+        Service service; service.start(argv[1], root / "first", root / "catalog.sqlite");
+        CatalogClient client(service.endpoint);
+        CatalogCommit request{"request-1", "stable-table", "orders", 0, "s3://bucket/metadata/1.json", raw_schema()};
+        check(client.commit(request).revision == 1, "remote create failed");
+        auto typed = request; typed.name = "typed_dates"; typed.table_id += "-typed"; typed.request_id += "-typed";
+        typed.metadata_uri += ".typed";
+        typed.schema = {{1,"day",{TypeKind::Date}},{2,"number",{TypeKind::Integer}}};
+        check(client.commit(typed).schema == typed.schema && client.load(typed.name).schema == typed.schema,
+              "DATE/INTEGER catalog transport lost schema");
+        client.backfill_references(typed.table_id, 1, typed.metadata_uri, {typed.metadata_uri});
+
+        check(client.commit(request).revision == 1, "remote replay not idempotent");
+        auto changed = request; changed.request_id = "request-conflict";
+        bool rejected = false;
+        try { client.commit(changed); } catch (const CatalogConflict &) { rejected = true; }
+        check(rejected, "remote conflict lost type");
+        check(!client.committed(changed.request_id), "conflict published commit record");
+        changed.expected_revision = 1; changed.metadata_uri = "s3://bucket/metadata/2.json";
+        check(client.commit(changed).revision == 2, "remote update failed");
+        check(client.load("orders", 1).metadata_uri == request.metadata_uri, "remote pinned revision changed");
+        auto pending = changed; pending.request_id = "pending-write"; pending.expected_revision = 2;
+        pending.metadata_uri = "s3://bucket/metadata/pending.json";
+        check(client.begin_write(pending) == WriteState::Prepared, "remote prepare failed");
+        client.reserve_files(pending.request_id, {pending.metadata_uri, pending.metadata_uri + ".data"});
+        check(client.owned_files(pending.request_id).size() == 2, "remote ownership lost");
+        client.record_published_file(pending.request_id, {pending.metadata_uri, 123, std::string(64, 'a')});
+        client.record_published_file(pending.request_id, {pending.metadata_uri, 123, std::string(64, 'a')});
+        auto receipts = client.published_files(pending.request_id);
+        check(receipts.size() == 1 && receipts[0].uri == pending.metadata_uri && receipts[0].bytes == 123 && receipts[0].sha256 == std::string(64, 'a'),
+              "remote publication receipt missing");
+        for (const auto &bad : std::vector<PublishedFile>{{pending.metadata_uri, 123, std::string(64, 'b')}, {pending.metadata_uri, 124}, {pending.metadata_uri + ".unreserved", 0}}) {
+            rejected = false;
+            try { client.record_published_file(pending.request_id, bad); } catch (const CatalogConflict &) { rejected = true; }
+            check(rejected, "changed or unowned publication accepted");
+        }
+        check(!client.references(pending.request_id), "remote fresh write already sealed");
+        client.seal_references(pending.request_id, {pending.metadata_uri, request.metadata_uri});
+        client.seal_references(pending.request_id, {request.metadata_uri, pending.metadata_uri});
+        check(client.references(pending.request_id)->size() == 2, "remote seal lost references");
+        check(!client.snapshot_references(request.table_id, 1), "legacy snapshot falsely indexed");
+        rejected = false;
+        try { client.backfill_references(request.table_id, 1, request.metadata_uri, {request.metadata_uri, pending.metadata_uri}); }
+        catch (const CatalogConflict &) { rejected = true; }
+        check(rejected && !client.snapshot_references(request.table_id, 1), "failed backfill left partial index");
+        const std::string legacy_data = "s3://bucket/legacy-data.parquet";
+        client.backfill_references(request.table_id, 1, request.metadata_uri, {request.metadata_uri, legacy_data});
+        client.backfill_references(request.table_id, 1, request.metadata_uri, {legacy_data, request.metadata_uri});
+        check(client.load("orders").revision == 2, "backfill moved table head");
+        rejected = false;
+        try { client.backfill_references(request.table_id, 1, request.metadata_uri, {request.metadata_uri}); }
+        catch (const CatalogConflict &) { rejected = true; }
+        check(rejected, "backfill changed sealed history");
+        rejected = false;
+        try { client.backfill_references(request.table_id, 1, pending.metadata_uri, {pending.metadata_uri}); }
+        catch (const CatalogConflict &) { rejected = true; }
+        check(rejected, "backfill accepted wrong metadata");
+        rejected = false;
+        try { client.reserve_files(pending.request_id, {legacy_data}); }
+        catch (const CatalogConflict &) { rejected = true; }
+        check(rejected, "historical reference was reclaimed");
+        auto aborted = pending; aborted.request_id = "aborted-write"; aborted.metadata_uri += ".aborted";
+        check(client.begin_write(aborted) == WriteState::Prepared && client.abort_write(aborted.request_id) == WriteState::Aborted,
+              "remote abort failed");
+        check(client.write_state(aborted.request_id) == WriteState::Aborted && !client.write_state("unknown"),
+              "remote state response incorrect");
+        auto mismatched = pending; mismatched.metadata_uri += ".changed";
+        rejected = false;
+        try { client.begin_write(mismatched); } catch (const CatalogConflict &) { rejected = true; }
+        check(rejected, "remote prepare payload conflict lost type");
+        NetworkClient wire(service.endpoint);
+        for (const auto &bad : {"CSPARK_CATALOG 2 load \"orders\" 0", "CSPARK_CATALOG 1 load \"orders\" -1",
+                              "CSPARK_CATALOG 1 load \"orders\" 0 trailing", "CSPARK_CATALOG 1 garbage"})
+            check(wire.service(bad).find("CSPARK_CATALOG 1 error") == 0, "malformed request accepted");
+        service.stop();
+        service.start(argv[1], root / "restarted", root / "catalog.sqlite");
+        CatalogClient restarted(service.endpoint);
+        check(restarted.committed(changed.request_id)->revision == 2, "restart lost commit outcome");
+        check(restarted.commit(request).revision == 1 && restarted.load("orders").revision == 2,
+              "old replay changed current pointer after restart");
+        check(restarted.write_state(pending.request_id) == WriteState::Prepared &&
+              restarted.write_state(aborted.request_id) == WriteState::Aborted, "restart lost write state");
+        rejected = false;
+        try { restarted.commit(aborted); } catch (const CatalogConflict &) { rejected = true; }
+        check(rejected, "late remote commit crossed durable abort fence");
+        check(restarted.owned_files(pending.request_id) == std::vector<std::string>({pending.metadata_uri, pending.metadata_uri + ".data"}),
+              "restart lost remote ownership");
+        check(restarted.references(pending.request_id).value() ==
+            std::vector<std::string>({request.metadata_uri, pending.metadata_uri}), "restart lost sealed references");
+        receipts = restarted.published_files(pending.request_id);
+        check(receipts.size() == 1 && receipts[0].uri == pending.metadata_uri && receipts[0].bytes == 123 && receipts[0].sha256 == std::string(64, 'a'),
+              "restart lost publication receipt");
+        check(restarted.commit(pending).revision == 3, "prepared commit failed after restart");
+        check(restarted.snapshot_references(request.table_id, 1)->size() == 2, "restart lost historical backfill");
+        check(restarted.snapshot_references(pending.table_id, 3).value() == restarted.references(pending.request_id).value(),
+              "commit did not atomically index snapshot references");
+        check(restarted.write_state(pending.request_id) == WriteState::Committed &&
+              restarted.abort_write(pending.request_id) == WriteState::Committed, "committed state could be aborted");
+        check(restarted.commit(pending).revision == 3 && restarted.load("orders").revision == 3,
+              "remote intent replay advanced pointer");
+        restarted.seal_references(pending.request_id, {pending.metadata_uri, request.metadata_uri});
+        rejected = false;
+        try { restarted.seal_references(pending.request_id, {pending.metadata_uri}); }
+        catch (const CatalogConflict &) { rejected = true; }
+        check(rejected, "committed reference set was mutable");
+        restarted.record_published_file(pending.request_id, {pending.metadata_uri, 123, std::string(64, 'a')});
+        rejected = false;
+        try { restarted.record_published_file(pending.request_id, {pending.metadata_uri + ".data", 99}); }
+        catch (const CatalogConflict &) { rejected = true; }
+        check(rejected && restarted.published_files(pending.request_id).size() == 1,
+              "terminated write gained new publication receipt");
+        restarted.reserve_files(pending.request_id, {pending.metadata_uri});
+        rejected = false;
+        try { restarted.reserve_files(pending.request_id, {pending.metadata_uri + ".late"}); }
+        catch (const CatalogConflict &) { rejected = true; }
+        check(rejected && restarted.owned_files(pending.request_id).size() == 2, "committed write gained late files");
+        rejected = false;
+        try { restarted.fence_orphan_files(aborted.request_id); } catch (const CatalogConflict &) { rejected = true; }
+        check(rejected, "remote GC ignored unindexed history");
+        restarted.backfill_references(changed.table_id, 2, changed.metadata_uri, {changed.metadata_uri});
+        check(restarted.fence_orphan_files(aborted.request_id).empty(), "unacknowledged write yielded GC files");
+        auto gc_request = pending; gc_request.request_id = "gc-with-receipt";
+        gc_request.expected_revision = 3; gc_request.metadata_uri += ".gc";
+        restarted.begin_write(gc_request); restarted.reserve_files(gc_request.request_id, {gc_request.metadata_uri});
+        restarted.record_published_file(gc_request.request_id, {gc_request.metadata_uri, 32, std::string(64, 'e')});
+        restarted.abort_write(gc_request.request_id);
+        const auto fenced = restarted.fence_orphan_files(gc_request.request_id);
+        check(fenced.size() == 1 && fenced[0].uri == gc_request.metadata_uri && fenced[0].bytes == 32 &&
+            fenced[0].sha256 == std::string(64, 'e'), "remote fence lost object identity");
+        service.stop();
+        service.start(argv[1], root / "gc-restarted", root / "catalog.sqlite");
+        CatalogClient gc_restarted(service.endpoint);
+        check(gc_restarted.fence_orphan_files(gc_request.request_id).size() == 1, "restart lost remote fence");
+        auto unindexed = changed; unindexed.request_id = "unindexed-after-gc";
+        unindexed.expected_revision = 3; unindexed.metadata_uri += ".unindexed";
+        rejected = false;
+        try { gc_restarted.commit(unindexed); } catch (const CatalogConflict &) { rejected = true; }
+        check(rejected, "restart lost strict commit gate");
+        service.stop(); fs::remove_all(root);
+        std::cout << "PASS independent Catalog service, typed conflicts, protocol rejection and restart recovery\n";
+        return 0;
+    } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+}

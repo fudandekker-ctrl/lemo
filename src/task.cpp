@@ -1,0 +1,430 @@
+#include "cspark/task.hpp"
+#include "cspark/storage.hpp"
+#include "cspark/immutable_file.hpp"
+
+#include <charconv>
+#include <fstream>
+#include <iomanip>
+#include <limits>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <tuple>
+
+namespace cspark {
+namespace fs = std::filesystem;
+namespace {
+constexpr uint64_t max_entries = 10000;
+
+void require(bool condition, const std::string &message) {
+    if (!condition) throw std::runtime_error("task protocol: " + message);
+}
+
+void field(std::istream &in, const char *name) {
+    std::string actual;
+    require(bool(in >> actual) && actual == name, std::string("expected field ") + name);
+}
+
+uint64_t number(std::istream &in, uint64_t maximum = std::numeric_limits<uint64_t>::max()) {
+    std::string token;
+    require(bool(in >> token), "missing integer");
+    uint64_t value = 0;
+    auto parsed = std::from_chars(token.data(), token.data() + token.size(), value);
+    require(parsed.ec == std::errc{} && parsed.ptr == token.data() + token.size() && value <= maximum,
+            "invalid integer " + token);
+    return value;
+}
+
+std::string quoted(std::istream &in) {
+    in >> std::ws;
+    require(in.peek() == '"', "expected quoted string");
+    std::string value;
+    require(bool(in >> std::quoted(value)) && value.find('\0') == std::string::npos, "invalid string");
+    return value;
+}
+
+void end(std::istream &in) {
+    in >> std::ws;
+    require(in.eof(), "unexpected trailing data");
+}
+
+std::string operation_name(TaskOperation operation) {
+    switch (operation) {
+    case TaskOperation::PartialSum: return "partial_sum";
+    case TaskOperation::FinalSum: return "final_sum";
+    case TaskOperation::PartitionRows: return "partition_rows";
+    case TaskOperation::InnerJoin: return "inner_join";
+    case TaskOperation::ScanProject: return "scan_project";
+    case TaskOperation::HashProject: return "hash_project";
+    case TaskOperation::JoinProject: return "join_project";
+    case TaskOperation::WriteTable: return "write_table";
+    case TaskOperation::BroadcastRows: return "broadcast_rows";
+    }
+    throw std::runtime_error("unsupported task operation");
+}
+
+TaskOperation operation(std::istream &in) {
+    field(in, "operation");
+    std::string name;
+    in >> name;
+    if (name == "partial_sum") return TaskOperation::PartialSum;
+    if (name == "final_sum") return TaskOperation::FinalSum;
+    if (name == "partition_rows") return TaskOperation::PartitionRows;
+    if (name == "inner_join") return TaskOperation::InnerJoin;
+    if (name == "scan_project") return TaskOperation::ScanProject;
+    if (name == "join_project") return TaskOperation::JoinProject;
+    if (name == "write_table") return TaskOperation::WriteTable;
+    if (name == "broadcast_rows") return TaskOperation::BroadcastRows;
+    if (name == "hash_project") return TaskOperation::HashProject;
+    throw std::runtime_error("task protocol: unsupported operation " + name);
+}
+
+void check_path(const fs::path &path) {
+    require(path.is_absolute() && path == path.lexically_normal() && !path.filename().empty() &&
+            path.string().find('\0') == std::string::npos, "expected normalized absolute file/directory path");
+}
+
+void check_identity(const TaskIdentity &id) {
+    require(!id.query_id.empty() && id.query_id.find('\0') == std::string::npos, "invalid query identity");
+}
+
+void check_spec(const TaskSpec &spec) {
+    check_identity(spec.identity);
+    operation_name(spec.operation);
+    check_path(spec.output_directory);
+    require(!spec.inputs.empty() && spec.inputs.size() <= max_entries, "invalid input count");
+    require(!spec.local_sql.empty() && spec.local_sql.find('\0') == std::string::npos, "invalid local SQL");
+    require(spec.partition_count > 0 && spec.partition_count <= max_entries &&
+            spec.output_partition < spec.partition_count, "invalid partition rule");
+    require(joins_inputs(spec.operation) ?
+            spec.left_input_count > 0 && spec.left_input_count < spec.inputs.size() : spec.left_input_count == 0,
+            "invalid left/right input boundary");
+    require(spec.operation != TaskOperation::BroadcastRows || spec.output_partition == 0, "broadcast output must use partition zero");
+    if (explicit_schema(spec.operation)) {
+        validate_schema(spec.input_schema); validate_schema(spec.output_schema);
+    } else require(spec.input_schema.empty() && spec.output_schema.empty(), "schema fields on legacy operation");
+    if (spec.operation == TaskOperation::WriteTable)
+        for (const auto &column : spec.output_schema) require(column.id <= INT32_MAX, "table field ID exceeds signed int");
+    if (spec.operation == TaskOperation::JoinProject) validate_schema(spec.right_input_schema);
+    else require(spec.right_input_schema.empty(), "right schema on single-input operation");
+    if (spec.operation == TaskOperation::HashProject) find_column(spec.output_schema, spec.partition_key);
+    else require(spec.partition_key.empty(), "partition key on non-hash operation");
+    std::set<fs::path> paths;
+    std::set<std::string> uris;
+    for (const auto &input : spec.inputs) {
+        if (input.empty) {
+            require(spec.inputs.size() == 1 && input.path.empty() && input.uri.empty() && input.bytes == 0 &&
+                    (spec.operation == TaskOperation::ScanProject || spec.operation == TaskOperation::HashProject || spec.operation == TaskOperation::WriteTable || spec.operation == TaskOperation::BroadcastRows), "invalid empty source");
+            continue;
+        }
+        if (!input.uri.empty()) {
+            validate_object_uri(input.uri);
+            require(explicit_schema(spec.operation) && input.path.empty() && input.bytes == 0 && uris.insert(input.uri).second,
+                    "invalid or duplicate object input");
+            continue;
+        }
+        check_path(input.path);
+        require(paths.insert(input.path).second, "duplicate input file");
+    }
+}
+
+void schema(std::ostream &out, const char *name, const Schema &columns) {
+    out << name << ' ' << columns.size() << '\n';
+    for (const auto &column : columns)
+        out << "column " << column.id << ' ' << std::quoted(column.name) << ' ' << static_cast<unsigned>(column.type.kind)
+            << ' ' << column.type.precision << ' ' << column.type.scale << ' ' << column.nullable << '\n';
+}
+Schema schema(std::istream &in, const char *name) {
+    field(in, name);
+    const auto count = number(in, max_entries);
+    Schema columns;
+    for (uint64_t i = 0; i < count; ++i) {
+        field(in, "column");
+        const auto id = static_cast<uint32_t>(number(in, UINT32_MAX));
+        const auto column_name = quoted(in);
+        const auto kind = static_cast<TypeKind>(number(in, static_cast<uint32_t>(TypeKind::Integer)));
+        const auto precision = static_cast<uint32_t>(number(in, 38));
+        const auto scale = static_cast<uint32_t>(number(in, 38));
+        const bool nullable = number(in, 1);
+        columns.push_back({id, column_name, {kind, precision, scale}, nullable});
+    }
+    validate_schema(columns);
+    return columns;
+}
+
+void identity(std::ostream &out, const TaskIdentity &id) {
+    out << "query " << std::quoted(id.query_id) << "\nstage " << id.stage_id << "\ntask " << id.task_id
+        << "\nattempt " << id.attempt_id << '\n';
+}
+
+TaskIdentity identity(std::istream &in) {
+    TaskIdentity id;
+    field(in, "query"); id.query_id = quoted(in);
+    field(in, "stage"); id.stage_id = number(in, UINT32_MAX);
+    field(in, "task"); id.task_id = number(in, UINT32_MAX);
+    field(in, "attempt"); id.attempt_id = number(in, UINT32_MAX);
+    check_identity(id);
+    return id;
+}
+
+template <class Writer>
+void write_new(const fs::path &path, Writer writer) {
+    require(!fs::exists(path), "refusing to overwrite " + path.string());
+    const fs::path temporary = path.string() + ".tmp";
+    require(!fs::exists(temporary), "temporary protocol file already exists");
+    std::ofstream out(temporary, std::ios::binary);
+    require(bool(out), "cannot create " + temporary.string());
+    writer(out);
+    out.close();
+    require(bool(out), "cannot finish " + temporary.string());
+    fs::rename(temporary, path);
+}
+
+std::string read_text(const fs::path &path) {
+    std::ifstream in(path, std::ios::binary);
+    require(bool(in), "cannot read " + path.string());
+    std::ostringstream text;
+    text << in.rdbuf();
+    require(!in.bad(), "cannot finish reading " + path.string());
+    return text.str();
+}
+
+void header(std::istream &in, const char *name) {
+    field(in, name);
+    require(number(in) == 1, "unsupported protocol version");
+}
+} // namespace
+
+bool operator==(const TaskIdentity &a, const TaskIdentity &b) {
+    return std::tie(a.query_id, a.stage_id, a.task_id, a.attempt_id) ==
+           std::tie(b.query_id, b.stage_id, b.task_id, b.attempt_id);
+}
+
+std::string task_name(const TaskIdentity &id) {
+    return "stage-" + std::to_string(id.stage_id) + "-task-" + std::to_string(id.task_id) +
+           "-attempt-" + std::to_string(id.attempt_id);
+}
+
+bool partitions_output(TaskOperation operation) {
+    return operation == TaskOperation::PartialSum || operation == TaskOperation::PartitionRows || operation == TaskOperation::HashProject;
+}
+
+bool explicit_schema(TaskOperation operation) {
+    return operation == TaskOperation::ScanProject || operation == TaskOperation::HashProject || operation == TaskOperation::JoinProject || operation == TaskOperation::WriteTable || operation == TaskOperation::BroadcastRows;
+}
+
+bool joins_inputs(TaskOperation operation) {
+    return operation == TaskOperation::InnerJoin || operation == TaskOperation::JoinProject;
+}
+
+void validate_task_spec(const TaskSpec &spec) { check_spec(spec); }
+
+std::string encode_task_spec(const TaskSpec &spec) {
+    check_spec(spec);
+    std::ostringstream out;
+    {
+        out << "CSPARK_TASK 1\n";
+        identity(out, spec.identity);
+        out << "operation " << operation_name(spec.operation) << "\nsql " << std::quoted(spec.local_sql)
+            << "\noutput_directory " << std::quoted(spec.output_directory.string())
+            << "\npartition_rule " << (spec.operation == TaskOperation::HashProject ? "duckdb_hash_1_4_3" : "user_id_modulo_null_zero")
+            << "\npartition_count " << spec.partition_count
+            << "\noutput_partition " << spec.output_partition << '\n';
+        if (joins_inputs(spec.operation)) out << "left_input_count " << spec.left_input_count << '\n';
+        if (explicit_schema(spec.operation)) {
+            schema(out, "input_schema", spec.input_schema); schema(out, "output_schema", spec.output_schema);
+        }
+        if (spec.operation == TaskOperation::JoinProject) schema(out, "right_input_schema", spec.right_input_schema);
+        if (spec.operation == TaskOperation::HashProject) out << "partition_key " << std::quoted(spec.partition_key) << '\n';
+        out << "inputs " << spec.inputs.size() << '\n';
+        for (const auto &input : spec.inputs) {
+            if (input.empty) out << "empty\n";
+            else if (input.uri.empty()) out << "input " << std::quoted(input.path.string()) << ' ' << input.bytes << '\n';
+            else out << "object " << std::quoted(input.uri) << '\n';
+        }
+    }
+    return out.str();
+}
+
+TaskSpec decode_task_spec(const std::string &text) {
+    std::istringstream in(text);
+    header(in, "CSPARK_TASK");
+    TaskSpec spec;
+    spec.identity = identity(in);
+    spec.operation = operation(in);
+    field(in, "sql"); spec.local_sql = quoted(in);
+    field(in, "output_directory"); spec.output_directory = quoted(in);
+    field(in, "partition_rule");
+    field(in, spec.operation == TaskOperation::HashProject ? "duckdb_hash_1_4_3" : "user_id_modulo_null_zero");
+    field(in, "partition_count"); spec.partition_count = number(in, max_entries);
+    field(in, "output_partition"); spec.output_partition = number(in, UINT32_MAX);
+    if (joins_inputs(spec.operation)) {
+        field(in, "left_input_count"); spec.left_input_count = number(in, max_entries);
+    }
+    if (explicit_schema(spec.operation)) {
+        spec.input_schema = schema(in, "input_schema"); spec.output_schema = schema(in, "output_schema");
+    }
+    if (spec.operation == TaskOperation::JoinProject) spec.right_input_schema = schema(in, "right_input_schema");
+    if (spec.operation == TaskOperation::HashProject) { field(in, "partition_key"); spec.partition_key = quoted(in); }
+    field(in, "inputs"); const auto count = number(in, max_entries);
+    for (uint64_t i = 0; i < count; ++i) {
+        std::string kind; in >> kind;
+        if (kind == "empty") spec.inputs.push_back({{}, 0, {}, true});
+        else if (kind == "object") spec.inputs.push_back({{}, 0, quoted(in)});
+        else {
+            require(kind == "input", "unknown input kind");
+            auto path = quoted(in);
+            spec.inputs.push_back({path, number(in)});
+        }
+    }
+    end(in);
+    check_spec(spec);
+    return spec;
+}
+
+std::string encode_result_manifest(const ResultManifest &manifest) {
+    check_identity(manifest.identity);
+    require(!manifest.outputs.empty() && manifest.outputs.size() <= max_entries, "invalid output count");
+    std::ostringstream out;
+    {
+        out << "CSPARK_RESULT 1\n";
+        identity(out, manifest.identity);
+        out << "operation " << operation_name(manifest.operation) << "\nstatus succeeded\noutputs " << manifest.outputs.size() << '\n';
+        for (const auto &output : manifest.outputs) {
+            check_path(output.path);
+            out << "output " << output.partition << ' ' << std::quoted(output.path.string()) << ' '
+                << output.rows << ' ' << output.bytes << '\n';
+        }
+    }
+    return out.str();
+}
+
+ResultManifest decode_result_manifest(const std::string &text) {
+    std::istringstream in(text);
+    header(in, "CSPARK_RESULT");
+    ResultManifest manifest;
+    manifest.identity = identity(in);
+    manifest.operation = operation(in);
+    field(in, "status"); field(in, "succeeded");
+    field(in, "outputs"); const auto count = number(in, max_entries);
+    require(count > 0, "empty result manifest");
+    for (uint64_t i = 0; i < count; ++i) {
+        field(in, "output");
+        const auto partition = number(in, UINT32_MAX);
+        auto path = quoted(in);
+        const auto rows = number(in);
+        const auto bytes = number(in);
+        check_path(path);
+        manifest.outputs.push_back({static_cast<uint32_t>(partition), path, rows, bytes});
+    }
+    end(in);
+    return manifest;
+}
+
+void write_task_spec(const fs::path &path, const TaskSpec &spec) {
+    auto text = encode_task_spec(spec);
+    write_new(path, [&](std::ostream &out) { out << text; });
+}
+
+TaskSpec read_task_spec(const fs::path &path) { return decode_task_spec(read_text(path)); }
+
+void write_result_manifest(const fs::path &path, const ResultManifest &manifest) {
+    auto text = encode_result_manifest(manifest);
+    write_new(path, [&](std::ostream &out) { out << text; });
+}
+
+ResultManifest read_result_manifest(const fs::path &path) { return decode_result_manifest(read_text(path)); }
+
+std::vector<ResultManifest> read_table_outputs(const fs::path &directory, const Schema &expected_schema) {
+    check_path(directory); validate_schema(expected_schema);
+    size_t metadata_bytes = 0;
+    const auto bounded_text = [&](const fs::path &path, const FileFingerprint *expected = nullptr) {
+        const auto size = fs::file_size(path);
+        require(size > 0 && size <= 8388608 && size <= 67108864 - metadata_bytes, "table handoff metadata limit exceeded");
+        metadata_bytes += size;
+        const auto before = fingerprint_local_file(path); // Reject symlink/nonregular metadata.
+        require(before.bytes == size, "table handoff metadata changed");
+        require(!expected || (before.bytes == expected->bytes && before.sha256 == expected->sha256),
+            "table handoff manifest fingerprint mismatch");
+        std::ifstream input(path, std::ios::binary);
+        std::string value(size, '\0'); input.read(value.data(), static_cast<std::streamsize>(size));
+        require(input.gcount() == static_cast<std::streamsize>(size) && input.peek() == EOF, "table handoff metadata changed");
+        const auto after = fingerprint_local_file(path);
+        require(after.bytes == before.bytes && after.sha256 == before.sha256, "table handoff metadata changed");
+        return value;
+    };
+    std::istringstream input(bounded_text(directory / "selected.txt"));
+    field(input, "CSPARK_TABLE_OUTPUTS");
+    require(number(input) == 2, "unsupported table handoff version");
+    field(input, "query"); const auto query = quoted(input); require(!query.empty(), "empty handoff query");
+    field(input, "schema"); require(quoted(input) == describe_schema(expected_schema), "table handoff schema mismatch");
+    field(input, "tasks"); const auto count = number(input, max_entries); require(count > 0, "empty table handoff");
+    std::set<uint32_t> tasks;
+    std::vector<ResultManifest> selected;
+    for (uint64_t i = 0; i < count; ++i) {
+        field(input, "task"); const auto name = quoted(input);
+        require(!name.empty() && fs::path(name).filename() == fs::path(name) && name != "." && name != "..", "invalid handoff manifest name");
+        const auto bytes = number(input); const auto digest = quoted(input);
+        require(digest.size() == 64 && digest.find_first_not_of("0123456789abcdef") == std::string::npos, "invalid handoff fingerprint");
+        const FileFingerprint manifest_fingerprint{number(input, 8388608), quoted(input)};
+        require(manifest_fingerprint.bytes > 0 && manifest_fingerprint.sha256.size() == 64 &&
+            manifest_fingerprint.sha256.find_first_not_of("0123456789abcdef") == std::string::npos, "invalid manifest fingerprint");
+        auto manifest = decode_result_manifest(bounded_text(directory / name, &manifest_fingerprint));
+        require(manifest.identity.query_id == query && manifest.operation == TaskOperation::WriteTable && manifest.outputs.size() == 1,
+            "table handoff identity/operation mismatch");
+        require(name == task_name(manifest.identity) + ".manifest" && tasks.insert(manifest.identity.task_id).second &&
+            (selected.empty() || selected.front().identity.stage_id == manifest.identity.stage_id), "duplicate or inconsistent table task");
+        const auto &file = manifest.outputs.front();
+        require(file.path == directory / (task_name(manifest.identity) + ".parquet") && file.partition < max_entries && file.bytes == bytes,
+            "table handoff output path/size mismatch");
+        const auto fingerprint = fingerprint_local_file(file.path);
+        require(fingerprint.bytes == bytes && fingerprint.sha256 == digest, "table handoff data fingerprint mismatch");
+        selected.push_back(std::move(manifest));
+    }
+    end(input);
+    return selected;
+}
+
+ResultManifest accept_result(const TaskSpec &spec) {
+    check_spec(spec);
+    auto result = read_result_manifest(spec.output_directory / "manifest.txt");
+    require(result.identity == spec.identity && result.operation == spec.operation, "result identity/operation mismatch");
+    const auto count = partitions_output(spec.operation) ? spec.partition_count : 1;
+    require(result.outputs.size() == count, "incomplete result partitions");
+    std::set<uint32_t> seen;
+    std::set<fs::path> paths;
+    std::set<std::string> uris;
+    for (const auto &output : result.outputs) {
+        require(seen.insert(output.partition).second && paths.insert(output.path).second, "duplicate result partition/file");
+        require(partitions_output(spec.operation) ? output.partition < spec.partition_count :
+                output.partition == spec.output_partition, "unexpected result partition");
+        require(output.path.parent_path() == spec.output_directory, "result file outside task output directory");
+        require(fs::is_regular_file(output.path) && fs::file_size(output.path) == output.bytes, "missing or resized result file");
+    }
+    return result;
+}
+
+std::vector<TaskInput> select_partition(const std::vector<ResultManifest> &selected, uint32_t partition) {
+    require(!selected.empty(), "no selected producer results");
+    std::set<std::pair<uint32_t, uint32_t>> producers;
+    const auto &query = selected.front().identity.query_id;
+    const auto stage = selected.front().identity.stage_id;
+    std::vector<TaskInput> inputs;
+    for (const auto &result : selected) {
+        require(result.identity.query_id == query && result.identity.stage_id == stage &&
+                result.operation == TaskOperation::PartialSum,
+                "incompatible producer result");
+        require(producers.insert({result.identity.stage_id, result.identity.task_id}).second,
+                "multiple attempts selected for one producer");
+        size_t matches = 0;
+        for (const auto &file : result.outputs) {
+            if (file.partition == partition) {
+                inputs.push_back({file.path, file.bytes});
+                ++matches;
+            }
+        }
+        require(matches == 1, "missing/duplicate selected partition");
+    }
+    return inputs;
+}
+} // namespace cspark

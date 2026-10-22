@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""Conditional native S3 PUT and uncertain-outcome verification against Moto."""
+import concurrent.futures
+import hashlib
+import logging
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import threading
+import boto3
+from botocore.auth import S3SigV4Auth
+from botocore.awsrequest import AWSRequest
+from botocore.credentials import Credentials
+from moto.server import ThreadedMotoServer
+
+logging.getLogger('werkzeug').setLevel(logging.ERROR)
+server = ThreadedMotoServer(ip_address='127.0.0.1', port=0, verbose=False)
+server.start()
+try:
+    host, port = server.get_host_and_port()
+    endpoint = f'http://{host}:{port}'
+    env = dict(os.environ, CSPARK_EXTENSION_DIRECTORY=sys.argv[2], AWS_ACCESS_KEY_ID='cspark-test', AWS_SECRET_ACCESS_KEY='cspark-test-secret',
+               AWS_SESSION_TOKEN='test-session-token', AWS_REGION='us-east-1',
+               CSPARK_S3_ENDPOINT=f'{host}:{port}', CSPARK_S3_USE_SSL='false', CSPARK_S3_URL_STYLE='path',
+               CSPARK_S3_CONDITIONAL_DELETE='true')
+    s3 = boto3.client('s3', endpoint_url=endpoint, region_name='us-east-1',
+                      aws_access_key_id='cspark-test', aws_secret_access_key='cspark-test-secret')
+    s3.create_bucket(Bucket='cspark-test')
+    original = server._server.app
+    observed, all_requests, lock = [], [], threading.Lock()
+    cancelled_release = threading.Event()
+    def instrument(environ, start_response):
+        path = environ.get('PATH_INFO', '')
+        with lock:
+            all_requests.append((environ['REQUEST_METHOD'], path))
+        if environ.get('HTTP_X_AMZ_SECURITY_TOKEN') == 'test-session-token':
+            authorization = environ['HTTP_AUTHORIZATION']
+            signed_names = authorization.split('SignedHeaders=', 1)[1].split(',', 1)[0].split(';')
+            headers = {name: environ[(name.upper().replace('-', '_') if name in ('content-length', 'content-type')
+                                      else 'HTTP_' + name.upper().replace('-', '_'))] for name in signed_names}
+            raw_uri = environ.get('RAW_URI') or environ.get('REQUEST_URI')
+            assert raw_uri
+            request = AWSRequest(method=environ['REQUEST_METHOD'], url=endpoint + raw_uri, headers=headers)
+            request.context['timestamp'] = environ['HTTP_X_AMZ_DATE']
+            signer = S3SigV4Auth(Credentials('cspark-test', 'cspark-test-secret', 'test-session-token'), 's3', 'us-east-1')
+            canonical = signer.canonical_request(request)
+            calculated = signer.signature(signer.string_to_sign(request, canonical), request)
+            assert calculated == authorization.split('Signature=', 1)[1]
+        if environ['REQUEST_METHOD'] == 'PUT' and environ.get('HTTP_X_AMZ_SECURITY_TOKEN') == 'test-session-token':
+            assert environ.get('HTTP_IF_NONE_MATCH') == '*'
+            assert environ.get('HTTP_AUTHORIZATION', '').startswith('AWS4-HMAC-SHA256 ')
+            assert environ.get('HTTP_X_AMZ_SECURITY_TOKEN') == 'test-session-token'
+            assert len(environ.get('HTTP_X_AMZ_CONTENT_SHA256', '')) == 64
+            with lock:
+                observed.append(path)
+            if path.endswith('/uncertain') or path.endswith('/reserved-uncertain') or path.endswith('/worker-uncertain') or path.endswith('cancel-ack'):
+                # The real API stores the object, but the caller sees a failure.
+                result = original(environ, lambda status, headers, exc_info=None: None)
+                try:
+                    b''.join(result)
+                finally:
+                    if hasattr(result, 'close'):
+                        result.close()
+                if path.endswith('cancel-ack'):
+                    pathlib.Path(str(source) + '.started').write_text('stored')
+                    cancelled_release.wait(8)
+                start_response('503 Service Unavailable', [('Content-Length', '0')])
+                return [b'']
+        if environ['REQUEST_METHOD'] == 'DELETE' and path.endswith('/receipt-race'):
+            s3.put_object(Bucket='cspark-test', Key='receipt-race', Body=b'replaced-after-GET')
+        if environ['REQUEST_METHOD'] == 'DELETE':
+            assert environ.get('HTTP_IF_MATCH', '').startswith('"')
+            assert environ.get('HTTP_IF_MATCH') != '*'
+        if path.endswith('/denied'):
+            body = b'private error details must not escape'
+            start_response('403 Forbidden', [('Content-Length', str(len(body)))])
+            return [body]
+        result = original(environ, start_response)
+        if path.endswith('/source-change') and environ['REQUEST_METHOD'] == 'PUT':
+            source.write_bytes(b'x' * len(payload))
+        return result
+    server._server.app = instrument
+    with tempfile.TemporaryDirectory(prefix='cspark-s3-write-') as directory:
+        root = pathlib.Path(directory)
+        payload = bytes(range(256)) * 1025
+        source = root / 'source'; source.write_bytes(payload)
+        other = root / 'other'; other.write_bytes(b'x' * len(payload))
+        empty = root / 'empty'; empty.write_bytes(b'')
+        def run(operation, path, key, expected=0, settings=env):
+            result = subprocess.run([sys.argv[1], operation, str(path), 's3://cspark-test/' + key],
+                                    env=settings, capture_output=True, text=True, timeout=20)
+            assert result.returncode == expected, (operation, key, result.returncode, result.stderr)
+            assert 'cspark-test-secret' not in result.stderr and 'test-session-token' not in result.stderr
+            assert 'private error details' not in result.stderr
+            return result
+        before_worker = len(observed)
+        run('worker-unreserved', source, 'worker-unreserved')
+        assert len(observed) == before_worker
+        run('worker-coordinator', source, 'worker-coordinator')
+        selected_puts = [path for path in observed if path.startswith('/cspark-test/worker-coordinator/')]
+        assert len(selected_puts) == 2 and len(set(selected_puts)) == 2
+        for path in selected_puts:
+            assert s3.get_object(Bucket='cspark-test', Key=path.removeprefix('/cspark-test/'))['Body'].read()[:4] == b'PAR1'
+        run('worker-coordinator-reject', source, 'worker-coordinator-reject')
+        run('worker-publish', source, 'worker-publish')
+        run('worker-restart', source, 'worker-restart')
+        run('worker-reconcile', source, 'worker-reconcile')
+        run('worker-uncertain', source, 'worker-uncertain')
+        assert observed.count('/cspark-test/worker-uncertain') == 1
+        assert len(s3.head_object(Bucket='cspark-test', Key='worker-uncertain')['Metadata']['cspark-publication']) == 64
+        assert observed.count('/cspark-test/worker-reconcile') == 1
+        run('worker-aborted', source, 'worker-aborted')
+        run('absent', source, 'worker-aborted')
+        data = s3.get_object(Bucket='cspark-test', Key='worker-publish')['Body'].read()
+        assert data[:4] == b'PAR1' and data[-4:] == b'PAR1'
+        assert observed.count('/cspark-test/worker-publish') == 1
+        try:
+            run('worker-cancel', source, 'worker-cancel-ack')
+            assert pathlib.Path(str(source) + '.started').exists()
+            assert s3.get_object(Bucket='cspark-test', Key='worker-cancel-ack')['Body'].read()[:4] == b'PAR1'
+        finally:
+            cancelled_release.set()
+        pathlib.Path(str(source) + '.started').unlink()
+        cancelled_release = threading.Event()
+        before_reserved = len(observed)
+        for operation in ('reserved-missing', 'reserved-aborted', 'reserved-changed'):
+            run(operation, source, operation, 1)
+        assert len(observed) == before_reserved, 'invalid reservation dispatched PUT'
+        run('reserved-ack-lost', source, 'reserved-ack-lost', 3)
+        run('verify', source, 'reserved-ack-lost')
+        run('reserved-success', source, 'reserved-success')
+        run('reserved-reconcile', source, 'reserved-reconcile')
+        run('reserved-uncertain', source, 'reserved-uncertain')
+        assert observed.count('/cspark-test/reserved-uncertain') == 1
+        remote = s3.head_object(Bucket='cspark-test', Key='reserved-uncertain')
+        assert len(remote['Metadata']['cspark-publication']) == 64
+        s3.put_object(Bucket='cspark-test', Key='reserved-foreign-evidence', Body=payload)
+        run('reserved-foreign-evidence', source, 'reserved-foreign-evidence', 2)
+        assert observed.count('/cspark-test/reserved-reconcile') == 1
+        assert s3.get_object(Bucket='cspark-test', Key='reserved-reconcile')['Body'].read() == payload
+        assert s3.get_object(Bucket='cspark-test', Key='reserved-success')['Body'].read() == payload
+        s3.put_object(Bucket='cspark-test', Key='reserved-foreign', Body=payload)
+        run('reserved-foreign', source, 'reserved-foreign', 2)
+        assert s3.get_object(Bucket='cspark-test', Key='reserved-foreign')['Body'].read() == payload
+        before_cancel = len(observed)
+        run('cancel-before', root / 'does-not-exist', 'cancel-before', 5)
+        assert len(observed) == before_cancel
+        try:
+            run('cancel-publish', source, 'cancel-ack', 3)
+            assert pathlib.Path(str(source) + '.started').exists()
+            assert observed.count('/cspark-test/cancel-ack') == 1
+            assert s3.get_object(Bucket='cspark-test', Key='cancel-ack')['Body'].read() == payload
+        finally:
+            cancelled_release.set()
+        run('verify', source, 'cancel-ack')
+        for key, path in [("nested/space 'quote+%/数据", source), ('empty', empty), ('dot/../exact', source)]:
+            result = run('publish', path, key)
+            assert result.stdout.strip() == f'{path.stat().st_size} {hashlib.sha256(path.read_bytes()).hexdigest()}'
+            assert s3.get_object(Bucket='cspark-test', Key=key)['Body'].read() == path.read_bytes()
+            run('verify', path, key)
+            run('publish', path, key, 2)  # Matching bytes are still a conflict, not proof of ownership.
+            run('publish', other, key, 2)
+            assert s3.get_object(Bucket='cspark-test', Key=key)['Body'].read() == path.read_bytes()
+        run('verify', other, "nested/space 'quote+%/数据", 4)
+        run('verify', source, 'empty', 4)
+        run('verify', empty, "nested/space 'quote+%/数据", 4)
+        run('verify', source, 'missing', 4)
+        run('absent', source, 'missing')
+        run('absent', source, 'empty', 4)
+        run('absent', source, 'denied', 1)
+        run('verify', source, 'denied', 1)
+        run('publish', source, 'uncertain', 3)
+        assert observed.count('/cspark-test/uncertain') == 1  # No blind automatic retry.
+        run('verify', source, 'uncertain')
+        run('publish', source, 'uncertain', 3)  # Fault wrapper also hides 412.
+        assert s3.get_object(Bucket='cspark-test', Key='uncertain')['Body'].read() == payload
+        def racer(path):
+            return subprocess.run([sys.argv[1], 'publish', str(path), 's3://cspark-test/race'],
+                                  env=env, capture_output=True, text=True, timeout=20)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(racer, (source, other)))
+        assert sorted(result.returncode for result in results) == [0, 2], results
+        winner = (source, other)[next(i for i, result in enumerate(results) if result.returncode == 0)]
+        assert s3.get_object(Bucket='cspark-test', Key='race')['Body'].read() == winner.read_bytes()
+        run('publish', source, 'source-change', 3)
+        assert s3.get_object(Bucket='cspark-test', Key='source-change')['Body'].read() == payload
+        run('verify', source, 'source-change', 4)
+        source.write_bytes(payload)
+        # Unknown custom endpoints must not perform even a GET during removal.
+        s3.put_object(Bucket='cspark-test', Key='capability-guard', Body=payload)
+        for capability in (None, '', 'false', 'yes'):
+            settings = dict(env)
+            if capability is None:
+                settings.pop('CSPARK_S3_CONDITIONAL_DELETE')
+            else:
+                settings['CSPARK_S3_CONDITIONAL_DELETE'] = capability
+            before = len(all_requests)
+            for operation in ('remove', 'remove-receipt'):
+                guarded = root / 'guarded-source'
+                guarded.write_bytes(payload)
+                result = run(operation, guarded, 'capability-guard', 1, settings)
+                assert 'CSPARK_S3_CONDITIONAL_DELETE' in result.stderr
+            assert len(all_requests) == before, 'disabled removal dispatched storage I/O'
+            assert s3.get_object(Bucket='cspark-test', Key='capability-guard')['Body'].read() == payload
+        # Explicit false also disables the built-in AWS endpoint before network I/O.
+        settings = dict(env, CSPARK_S3_CONDITIONAL_DELETE='false')
+        settings.pop('CSPARK_S3_ENDPOINT')
+        assert 'conditional DELETE support is not enabled' in run('remove', source, 'unused', 1, settings).stderr
+        run('remove', other, "nested/space 'quote+%/数据", 1)
+        for key, path in [("nested/space 'quote+%/数据", source), ('empty', empty), ('dot/../exact', source)]:
+            assert run('remove', path, key).stdout.strip() == 'removed'
+            assert run('remove', path, key).stdout.strip() == 'absent'
+            run('verify', path, key, 4)
+        run('remove', source, 'denied', 1)
+        def remove_receipt(key, data, expected=0):
+            temporary = root / 'receipt-source'
+            temporary.write_bytes(data)
+            result = run('remove-receipt', temporary, key, expected)
+            assert not temporary.exists()
+            return result
+        for key, data in [('receipt-binary', payload), ('receipt-empty', b'')]:
+            s3.put_object(Bucket='cspark-test', Key=key, Body=data)
+            assert remove_receipt(key, data).stdout.strip() == 'removed'
+            assert remove_receipt(key, data).stdout.strip() == 'absent'
+        s3.put_object(Bucket='cspark-test', Key='receipt-wrong', Body=payload)
+        remove_receipt('receipt-wrong', b'x' * len(payload), 1)
+        remove_receipt('receipt-wrong', b'', 1)
+        assert s3.get_object(Bucket='cspark-test', Key='receipt-wrong')['Body'].read() == payload
+        remove_receipt('denied', payload, 1)
+        s3.put_object(Bucket='cspark-test', Key='receipt-race', Body=payload)
+        assert 'changed before deletion' in remove_receipt('receipt-race', payload, 1).stderr
+        assert s3.get_object(Bucket='cspark-test', Key='receipt-race')['Body'].read() == b'replaced-after-GET'
+        s3.put_bucket_versioning(Bucket='cspark-test', VersioningConfiguration={'Status': 'Enabled'})
+        run('publish', source, 'versioned')
+        assert 'versioned object' in run('remove', source, 'versioned', 1).stderr
+        assert 'versioned object' in remove_receipt('versioned', payload, 1).stderr
+        assert 'versioned object' in run('absent', source, 'versioned', 1).stderr
+        assert s3.get_object(Bucket='cspark-test', Key='versioned')['Body'].read() == payload
+        before = len(observed)
+        bad = dict(env); bad.pop('AWS_SECRET_ACCESS_KEY')
+        run('publish', source, 'no-credentials', 1, bad)
+        bad = dict(env, CSPARK_S3_ENDPOINT='user:secret@example.com')
+        run('publish', source, 'bad-endpoint', 1, bad)
+        alias = root / 'alias'; alias.symlink_to(source)
+        run('publish', alias, 'symlink', 1)
+        assert len(observed) == before
+    print('PASS conditional create, binary/empty/exact keys, race, unknown outcome reconciliation, session signing and fail-closed configuration')
+finally:
+    server.stop()
