@@ -82,6 +82,10 @@ try:
     data=root/'data.parquet'
     db.execute(f"COPY (SELECT 1::BIGINT user_id,2::BIGINT amount) TO '{data}' (FORMAT PARQUET)")
     coor,address,_=start([fixture,root/'fixture',data],root/'fixture','coordinator')
+    # Existing service paths are never owned by a submitted query or release.
+    cli('cluster-submit',address,'rpc','--sql','fast',ok=False)
+    cli('cluster-release',address,'rpc',ok=False)
+    assert next((root/'fixture').glob('session-*/rpc')).is_dir()
     # Query may wait for a node to join; clients never send a Worker list.
     cli('cluster-submit',address,'before-join','--sql','fast')
     assert state(address,'before-join')=='running'
@@ -90,6 +94,48 @@ try:
     finish(address,'before-join')
     cli('cluster-submit',address,'before-join','--sql','fast') # exact retry is idempotent
     cli('cluster-submit',address,'before-join','--sql','slow',ok=False)
+    # Admission order alone does not block capacity while an earlier compiler waits.
+    cli('cluster-submit',address,'gated','--sql','gated')
+    cli('cluster-submit',address,'bypass-idle','--sql','fast')
+    finish(address,'bypass-idle')
+    assert state(address,'gated')=='running'
+    (root/'release-gate').touch()
+    finish(address,'gated')
+    # Freeze membership admission until both ready sets are visible; this also
+    # checks FIFO when the eligible node set changes between scheduler polls.
+    initial=members(address)
+    for m in initial: cli('cluster-drain',address,m['id'])
+    cli('cluster-submit',address,'fifo-first','--sql','slow-many')
+    cli('cluster-submit',address,'fifo-second','--sql','fast')
+    def queued():
+        text=cli('cluster-diagnostics',address)
+        rows=[shlex.split(line) for line in text.splitlines() if '"fifo-' in line and line.split()[0].isdigit()]
+        return rows if len(rows)==2 and int(rows[0][2])==8 and int(rows[1][2])==2 else None
+    wait(queued)
+    cli('cluster-resume',address,initial[0]['id'])
+    # The first two reservations must belong to the older query; inspect the
+    # actual ledger and execution events, rather than terminal completion order.
+    wait(lambda: reserved(address,2))
+    diagnostics=cli('cluster-diagnostics',address)
+    assert 'CSPARK_RESOURCES 1' in diagnostics and 'reserved ' in diagnostics,diagnostics
+    finish(address,'fifo-first'); finish(address,'fifo-second')
+    first_job=next((root/'fixture').glob('session-*/fifo-first'))
+    second_job=next((root/'fixture').glob('session-*/fifo-second'))
+    grants=[shlex.split(line) for line in (first_job.parent/'scheduling.log').read_text().splitlines()]
+    fifo_grants=[row[3] for row in grants if row[3] in ('fifo-first','fifo-second')]
+    assert fifo_grants==['fifo-first']*8+['fifo-second']*2,fifo_grants
+    for job in (first_job,second_job):
+        transitions=[shlex.split(line) for line in (job/'stages.log').read_text().splitlines()]
+        assert any(row[3]=='completed' and int(row[2])>0 for row in transitions),transitions
+    wait(lambda: all(m['reserved']==0 for m in members(address)))
+    # Cancel a waiting query and verify the next query can use the released queue.
+    cli('cluster-submit',address,'queue-head','--sql','slow-many')
+    cli('cluster-submit',address,'queue-cancel','--sql','fast')
+    wait(lambda: '"queue-cancel"' in cli('cluster-diagnostics',address))
+    cli('cluster-cancel',address,'queue-cancel');finish(address,'queue-cancel','cancelled')
+    cli('cluster-cancel',address,'queue-head');finish(address,'queue-head','cancelled')
+    cli('cluster-submit',address,'after-queue-cancel','--sql','fast');finish(address,'after-queue-cancel')
+    for m in initial: cli('cluster-resume',address,m['id'])
     # Two simultaneous queries share capacity. Occupancy is a union of active and reserved keys.
     cli('cluster-submit',address,'parallel-a','--sql','slow')
     cli('cluster-submit',address,'parallel-b','--sql','slow')
@@ -121,6 +167,14 @@ try:
     cli('cluster-result',address,'healthy',root/'healthy.parquet')
     assert db.execute(f"SELECT * FROM read_parquet('{root/'healthy.parquet'}') ORDER BY ALL").fetchall()==[(1,2),(1,2)]
     cli('cluster-result',address,'healthy',root/'healthy.parquet',ok=False)
+    healthy_job=next((root/'fixture').glob('session-*/healthy'))
+    cli('cluster-release',address,'healthy')
+    cli('cluster-release',address,'healthy') # reply-loss retry is idempotent
+    assert not healthy_job.exists()
+    cli('cluster-status',address,'healthy',ok=False)
+    cli('cluster-result',address,'healthy',root/'released-result.parquet',ok=False)
+    cli('cluster-submit',address,'healthy','--sql','fast',ok=False)
+    assert data.exists(), 'release deleted source data'
     # An invalid query fails explicitly and leaves healthy capacity reusable.
     cli('cluster-submit',address,'bad','--sql','unknown');finish(address,'bad','failed')
     stop(w1);stop(w2);stop(coor)
@@ -148,10 +202,13 @@ try:
     finish(address,'join-rejected','failed')
     # Graceful shutdown must stop query threads and release the root lock.
     coor.send_signal(signal.SIGTERM); assert coor.wait(timeout=10)==0
-    evidence={'passed':['late worker join','idempotent submission','global resource reservations','real Worker SIGKILL and retry',
-                        'stable ID restart and new generation','drain/resume','running cancellation','result transfer',
+    evidence={'passed':['late worker join','FIFO ready sets and membership resume','idle predecessor bypass','queued cancellation','stage lifecycle logs','scheduler diagnostics','idempotent submission','global resource reservations','real Worker SIGKILL and retry',
+                        'stable ID restart and new generation','drain/resume','running cancellation','result transfer','explicit terminal result release','service path ownership rejection',
                         'concurrent real PG queries versus DuckDB','unsupported Join rejection','graceful Coordinator shutdown'],
-              'root':str(root),'physical_multi_host':False}
+              'root':str(root),'physical_multi_host':False,
+              'fifo_baseline':{'workers':1,'slots':2,'first_tasks':8,'second_tasks':2,
+                               'ready_to_reserve_ns':[int(row[6].split('=',1)[1]) for row in grants if row[3] in ('fifo-first','fifo-second')],
+                               'scope':'controlled fixture including drain wait; not a production throughput benchmark'}}
     (root/'validation.json').write_text(json.dumps(evidence,indent=2))
     print(json.dumps(evidence,indent=2))
 finally:

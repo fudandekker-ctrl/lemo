@@ -91,11 +91,13 @@ bool run_cluster_cli(int argc,char **argv) {
     }
     if (command.rfind("cluster-",0)!=0 || command=="cluster-aggregate" || command=="cluster-join") return false;
     require(argc>=3,"missing Coordinator endpoint"); const auto coordinator=cspark::Endpoint::parse(argv[2]);
-    if (command=="cluster-members") {
+    if (command=="cluster-diagnostics") {
+        require(argc==3,"cluster-diagnostics COORDINATOR"); std::cout<<rpc(coordinator,"diagnostics")<<'\n';
+    } else if (command=="cluster-members") {
         require(argc==3,"cluster-members COORDINATOR"); std::cout<<rpc(coordinator,"members")<<'\n';
-    } else if (command=="cluster-drain" || command=="cluster-resume" || command=="cluster-cancel") {
+    } else if (command=="cluster-drain" || command=="cluster-resume" || command=="cluster-cancel" || command=="cluster-release") {
         require(argc==4,"expected endpoint and ID");
-        const auto verb=command=="cluster-drain"?"drain":command=="cluster-resume"?"resume":"cancel";
+        const auto verb=command=="cluster-drain"?"drain":command=="cluster-resume"?"resume":command=="cluster-release"?"release":"cancel";
         std::cout<<rpc(coordinator,std::string(verb)+" "+qtext(argv[3]))<<'\n';
     } else if (command=="cluster-status") {
         require(argc==4,"cluster-status COORDINATOR REQUEST_ID"); std::cout<<rpc(coordinator,"status "+qtext(argv[3]))<<'\n';

@@ -1,5 +1,6 @@
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/master/local_scheduler.hpp"
+#include "cspark/master/network_scheduler.hpp"
 #include "cspark/executor/executor.hpp"
 
 #include <chrono>
@@ -210,10 +211,80 @@ void test_failures(const fs::path &self, const fs::path &production, const fs::p
 }
 } // namespace
 
+void test_scheduling_boundary() {
+    using namespace cspark;
+    validate_task_set({});
+    validate_task_set({{"query", 3, 7, 0}, {"query", 3, 9, 2}});
+    rejects([] { validate_task_set({{"q", 1, 0, 0}, {"other", 1, 1, 0}}); }, "mixed queries");
+    rejects([] { validate_task_set({{"q", 1, 0, 0}, {"q", 2, 1, 0}}); }, "mixed stages");
+    rejects([] { validate_task_set({{"q", 1, 0, 0}, {"q", 1, 0, 1}}); }, "duplicate task attempts");
+    rejects([] { validate_task_set({{"", 1, 0, 0}}); }, "empty query");
+    const TaskIdentity identity{"q", 1, 0, 0};
+    SchedulingWorker worker{{"127.0.0.1", 1}, "instance", "registration", 1};
+    std::vector<SchedulingCandidate> candidates{
+        {worker, false, 0}, {worker, true, 1}, {worker, true, 0}, {worker, true, 0}};
+    SchedulingHooks hooks;
+    int reservations = 0;
+    hooks.reserve = [&](const SchedulingWorker &w, const TaskIdentity &task) {
+        require(w.registration == "registration" && task == identity, "reservation identity changed");
+        return ++reservations == 2;
+    };
+    require(reserve_worker(candidates, 0, identity, hooks) == 3 && reservations == 2,
+        "placement did not skip unavailable/full/rejected workers");
+    require(reserve_worker(candidates, 3, identity, {}) == 3, "placement rotation changed");
+    require(reserve_worker(candidates, 4, identity, {}) == 2, "placement wrap changed");
+    hooks.reserve = [](const SchedulingWorker &, const TaskIdentity &) { return false; };
+    require(!reserve_worker(candidates, 0, identity, hooks), "admitted without reservation");
+    require(!reserve_worker({}, 0, identity, {}), "admitted without workers");
+}
+
+void test_network_scheduler_boundary() {
+    using namespace cspark;
+    std::vector<RemoteAttempt> events;
+    bool cancelled = false;
+    NetworkSchedulingCallbacks callbacks;
+    callbacks.check_cancelled = [&] { if (cancelled) throw std::runtime_error("cancelled"); };
+    callbacks.submit_fenced = [](const std::function<void()> &submit) { submit(); };
+    callbacks.prepare_result = [](const RemoteTask &, const SchedulingWorker &, const ResultManifest &) {
+        throw std::runtime_error("unexpected result");
+        return PreparedTaskResult{};
+    };
+    callbacks.event = [&](const RemoteAttempt &attempt) { events.push_back(attempt); };
+    rejects([] { NetworkTaskScheduler scheduler("q", {}, {}, {}, {}); }, "missing scheduler callbacks");
+    SchedulingHooks incomplete;
+    incomplete.discover = [] { return std::vector<SchedulingWorker>{}; };
+    rejects([&] { NetworkTaskScheduler scheduler("q", {}, {}, incomplete, callbacks); }, "partial resource hooks");
+    NetworkTaskScheduler scheduler("q", {}, {}, {}, callbacks);
+    rejects([&] { scheduler.run({}, {}); }, "dispatch before initialization");
+    rejects([&] { scheduler.restore({}, {{{"other", 1, 0, 0}, {}, "running", {}}}); }, "foreign restored query");
+    scheduler.restore({{{1, 0}, 1}}, {
+        {{"q", 1, 0, 0}, {}, "running", {}},
+        {{"q", 1, 1, 0}, {}, "selected", {}}});
+    scheduler.initialize({}, true);
+    rejects([&] { scheduler.initialize({}, true); }, "repeated initialization");
+    rejects([&] { scheduler.restore({}, {}); }, "restore after initialization");
+    require(scheduler.run({}, {}).empty(), "empty task set changed");
+    RemoteTask foreign;
+    foreign.spec.identity = {"other", 1, 0, 0};
+    rejects([&] { scheduler.run({foreign}, {}); }, "dispatch foreign query");
+    scheduler.abandon(true);
+    require(events.size() == 1 && events[0].state == "cancelled" && scheduler.attempts()[1].state == "selected",
+        "query abort changed selected output or missed running attempt");
+    scheduler.abandon(true);
+    require(events.size() == 1, "duplicate abort emitted another terminal transition");
+    scheduler.invalidate({"q", 1, 1, 0}, "lost output");
+    require(scheduler.attempts()[1].state == "invalidated" && events.back().detail == "lost output",
+        "output invalidation not owned by scheduler");
+    cancelled = true;
+    rejects([&] { scheduler.run({}, {}); }, "dispatch after cancellation");
+}
+
 int main(int argc, char **argv) {
     if (argc == 3 && std::string(argv[1]) == "worker") return worker(argv[2]);
     const auto root = fs::temp_directory_path() / ("cspark retry 'quoted'-" + std::to_string(getpid()));
     try {
+        test_scheduling_boundary();
+        test_network_scheduler_boundary();
         require(argc == 2, "expected production executable path");
         require(fs::create_directory(root), "test root already exists");
         cspark::DuckDBExecutor fixture((root / "fixture-spill").string());

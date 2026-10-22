@@ -29,6 +29,9 @@ int main() {
             auto hooks=registry.scheduling(); const auto node=hooks.discover().at(0);
             TaskIdentity a{"one",0,0,0},b{"two",0,0,0},c{"three",0,0,0};
             check(hooks.reserve(node,a) && hooks.reserve(node,a) && hooks.reserve(node,b) && !hooks.reserve(node,c),"cross-query reservations exceed slots");
+            auto inflated=node; inflated.slots=100;
+            check(!hooks.reserve(inflated,c),"caller capacity bypassed authoritative ledger");
+            check(!hooks.can_reserve(inflated,c),"capacity probe bypassed authoritative ledger");
             registry.drain(stable,true);
             check(hooks.discover().empty() && hooks.valid(node) && !hooks.reserve(node,c),"drain terminated active work or admitted work");
             hooks.release(node,a); registry.drain(stable,false);
@@ -39,6 +42,9 @@ int main() {
             check(registry.members().at(0).reserved==1,"heartbeat did not reconcile close");
             std::this_thread::sleep_for(std::chrono::milliseconds(530));
             check(!hooks.valid(node) && registry.members().at(0).state=="lost","lease did not expire");
+            check(registry.members().at(0).reserved==0,"expired generation retained reservations");
+            hooks.finish_query(node,"two",false);
+            check(registry.describe().find("closing ")==std::string::npos,"expired registration reacquired close obligations");
             bool selected=false;
             check(!hooks.accept(node,[&] { selected=true; }) && !selected,"late result selected");
             const auto next=registry.register_worker(stable,old_incarnation,worker.endpoint());

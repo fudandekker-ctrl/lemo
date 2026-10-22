@@ -9,8 +9,8 @@
 | frontend | `src/frontend/`、`include/cspark/frontend/`、`tools/pg_frontend/` | PG 编译与 BoundPlan 适配；尚无独立协议 frontend 服务 |
 | compute-master：集群 | `src/master/cluster/`、`master/registry.hpp` | Worker 成员、租约、容量与跨查询预留 |
 | compute-master：规划 | `src/master/planning/`、`master/planning.hpp` | 生成局部 SQL、Dataset、Stage 和 Task；保留原生及 BoundPlan lowering |
-| compute-master：调度 | `src/master/scheduling/`、`master/local_scheduler.hpp` | 本地子进程调度；网络调度仍在 master 查询协调器中 |
-| compute-master：查询 | `src/master/query/`、`master/{query_service,coordinator,materialization,stage_statistics}.hpp` | 常驻查询服务、单查询协调、网络调度、有效输出、统计与结果交付 |
+| compute-master：调度 | `src/master/scheduling/`、`master/local_scheduler.hpp` | 公共 Task/Attempt 报告、任务集身份校验、Worker 选择、本地子进程调度与网络任务集调度 |
+| compute-master：查询 | `src/master/query/`、`master/{query_service,coordinator,materialization,stage_statistics}.hpp` | 常驻查询服务、单查询协调、阶段推进与依赖修复、输出验收与物化、统计与结果交付 |
 | compute-master：恢复 | `src/master/recovery/`、`master/{attempt_checkpoint,coordinator_checkpoint}.hpp` | Attempt 检查点、查询围栏、输入固定与发布恢复 |
 | compute-worker | `src/worker/`、`include/cspark/worker/` | 注册心跳、任务服务、输入准备、共享 DuckDB 实例与独立任务连接、输出发布和清理 |
 | Catalog | `src/catalog/`、`include/cspark/catalog/` | 当前 SQLite 元信息及条件提交服务，保留已有写入状态和引用记录 |
@@ -55,10 +55,26 @@ CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 不依�
 
 现有 `compile_sql` 是入口层组合接口，声明在 `cli/sql_execution.hpp`；`bind_sql` 留在 frontend，`lower_bound_plan` 归 master。`cli/insert_execution.hpp` 封装现有执行结果、查询恢复与表提交的组合过程；`transaction/append.hpp` 保留表提交自身的接口。
 
+## master 基础接口
+
+- `master/resources.hpp`：现有 `SchedulingWorker` 与 `SchedulingHooks` 的唯一值定义；注册表提供发现、预留、释放、注册有效性、围栏验收与查询结束回调。调用方须保证注册表生命周期覆盖这些回调的使用。
+- `master/scheduling.hpp`：统一已有本地 Task/Attempt 报告及网络 `RemoteAttempt` 定义；提供 `validate_task_set` 与 `reserve_worker`，网络调度器直接使用。候选节点占用属于查询局部视图，全局预留仍由注册表原子裁决。返回节点索引时已取得预留；调用者继续负责原有释放及未知结果核对。
+- `master/planning.hpp` 与公共 `plan/{plan,dataset}.hpp`：保留当前计划生成接口和值定义，工作定义不引入 Worker 运行状态。
+- `master/{query_service,coordinator}.hpp`：保留查询接纳、执行、取消及结果接口；`materialization.hpp` 保留已选择输出的有效性与引用状态。
+
+- `master/network_scheduler.hpp`：`NetworkTaskScheduler` 为每个 Query 持有 Worker 调度视图、Attempt 编号预算与历史；执行固定任务集的预留、派发、轮询、重试及选择检查点发布。恢复时接收已校验的编号与历史，协调器仅能读取调度视图或请求失效/放弃，不能直接修改调度状态。
+- `NetworkSchedulingCallbacks`：同步交接取消检查、与取消串行化的提交、写入目标准备、输出验收准备、状态事件与诊断。`PreparedTaskResult` 提供已验收摘要及选中回调；调度器在注册围栏内发布原格式检查点后通知协调器接纳结果。输入不可用通过 `RepairInput` 回调交协调器；该回调允许同步重入调度器重算上游，共用原 Attempt 预算。发现输入失效时暂停该任务集的新派发、撤销待调度项，先处理完其余在途结果再进入修复，避免下游排队顺序和预留挡住上游重算。
+
+上述整理不修改线协议、检查点格式、重试预算或动态规划行为。任务集校验允许依赖恢复提交 Stage 的任务子集，禁止一次提交混合查询、Stage 或同一物理 Task 的多个 Attempt。调度器按提交顺序返回所选清单，协调器按完整 Attempt 身份取回已验收的镜像或表输出。查询终止后，Worker close 与全局资源核对继续由协调器组织。master 级 `FifoTaskQueue` 在 Query 接纳时确定顺序，在任务集输入就绪后参与槽位竞争。无就绪任务、所有候选实例均不可用或资源不足的前序任务不占用后续查询可用的容量；当前成员视图参与裁决，节点加入/恢复不必等待前序查询刷新本地缓存。取消和终态撤销该查询的所有排队项，未知执行的资源仍由注册表和 Worker close 核对。
+
+`master/stage_execution.hpp` 属查询协调：按固定计划验证依赖与任务子集，持有 Stage 执行轮次、ready/submitted/completed/invalidated/failed/cancelled 等状态；持久轮次标记防止同目录恢复复用身份，日志不能授权输出复用。调度器历史关联 `stage_round`；Task/Attempt 线协议仍沿用现有身份和单调 Attempt 编号，没有新增 AQE 计划版本或 Worker 端 Stage 协议。
+
+共享调度诊断见 `cluster-diagnostics`、服务目录 `scheduling.log` 和查询目录 `stages.log` / `events.log`；终态查询可显式 `cluster-release`。AQE、公平池、推测执行、自动扩缩容与 master HA 未实现。
+
 ## 本轮保留的实现形态
 
 - 常驻 Coordinator 仍接收 SQL，并调用入口层注入的编译回调；源码分层不等于已接通独立 frontend 服务。
-- 网络调度、阶段推进及依赖修复仍在 `master/query/coordinator.cpp`，本轮确定其 master 归属，不重设计其内部算法或状态机。
+- 网络派发与 Attempt 运行循环已迁至 `master/scheduling/network_scheduler.cpp`；阶段推进、依赖修复和输出镜像仍在 `master/query/coordinator.cpp`。沿用现有算法与状态字符串，未增加独立的调度服务进程。
 - Coordinator 的中间输出镜像和最终 DuckDB 结果计算保留。`NetworkServer` 只提供通用文件服务，不据此新增独立 Shuffle 角色。
 - Catalog 中已有 Prepared/Committed/Aborted 写入状态、文件回执和引用记录保留；现有事务和 Iceberg 逻辑保留，不据目录整理宣称完成目标 TM。
 - TableFormat、Scan 和 FileIO 仍共处现有 `table/` 模块；执行器与存储适配的公共使用关系保留。

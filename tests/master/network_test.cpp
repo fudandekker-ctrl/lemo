@@ -2,6 +2,8 @@
 #include "cspark/cli/sql_execution.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/master/coordinator.hpp"
+#include "cspark/master/registry.hpp"
+#include "cspark/master/fifo_queue.hpp"
 #include "cspark/master/attempt_checkpoint.hpp"
 #include "cspark/transport/server.hpp"
 #include "cspark/worker/client.hpp"
@@ -1542,12 +1544,23 @@ void run_aggregation_v2(const fs::path &executable, const fs::path &root) {
             "(SELECT SUM(SIN(i::DOUBLE)) FROM range(CASE WHEN (SELECT MIN(amount) FROM input)<0 "
             "THEN 100000000 ELSE 1 END) t(i)) IS NOT NULL";
         auto merged = dependent_dataset(1, maps, DependencyKind::HashExchange, 4,
-            original.stages[1].output_schema, original.stages[1].local_sql, {{0, 2}, {1, 3}});
+            original.stages[1].output_schema, original.stages[1].local_sql,
+            loss ? std::vector<std::vector<uint32_t>>{{0},{1},{2},{3}} : std::vector<std::vector<uint32_t>>{{0,2},{1,3}});
         auto projected = dependent_dataset(2, merged, DependencyKind::Narrow, 4,
             original.stages[2].output_schema, original.stages[2].local_sql);
         const auto graph = compile_dataset_graph({{}, 4, PartitionRule::DuckDBHash, {maps, merged, projected}, 2});
         const auto job = root / (loss ? "coalesced-loss" : "coalesced");
-        NetworkCoordinator query(job, {second.endpoint});
+        ClusterRegistry registry(3600000);
+        FifoTaskQueue fifo;
+        const auto ticket = fifo.admit("lineage");
+        SchedulingHooks hooks;
+        if (loss) {
+            NetworkClient client(second.endpoint);
+            const auto instance = client.health();
+            registry.register_worker(client.inventory(instance).worker_id, instance, second.endpoint);
+            hooks = fifo.scheduling(ticket, registry.scheduling());
+        }
+        NetworkCoordinator query(job, loss ? std::vector<Endpoint>{} : std::vector<Endpoint>{second.endpoint}, {}, hooks);
         if (loss) {
             auto result = std::async(std::launch::async, [&] { return query.execute(graph); });
             const TaskIdentity id{query.query_id(), 0, 0, 0};
@@ -1559,9 +1572,9 @@ void run_aggregation_v2(const fs::path &executable, const fs::path &root) {
             wait_running(second, {query.query_id(), 0, 1, 0});
             const auto incarnation = NetworkClient(second.endpoint).health();
             const auto key = remote_task_key(id);
-            check(fs::remove(second.root / ("session-" + incarnation) / "tasks" / key / "output/part-2.parquet"),
+            check(fs::remove(second.root / ("session-" + incarnation) / "tasks" / key / "output/part-0.parquet"),
                 "cannot remove coalesced producer block");
-            check(fs::remove(job / "mirror" / key / "part-2.parquet"), "cannot remove coalesced mirror block");
+            check(fs::remove(job / "mirror" / key / "part-0.parquet"), "cannot remove coalesced mirror block");
             verify(db, {a,b}, result.get(), oracle);
             std::ifstream events(job / "materializations.log");
             const std::string text{std::istreambuf_iterator<char>(events), std::istreambuf_iterator<char>()};
@@ -1572,8 +1585,11 @@ void run_aggregation_v2(const fs::path &executable, const fs::path &root) {
                 repaired |= attempt.identity.stage_id == 0 && attempt.identity.task_id == 0 &&
                     attempt.identity.attempt_id == 1 && attempt.state == "selected";
             check(repaired, "coalesced lost producer not recomputed");
+            check(registry.members().at(0).reserved == 0, "lineage repair retained reservations");
+            for (const auto &attempt : query.attempts()) check(attempt.stage_round > 0, "Attempt missing Stage round");
+            std::cout << "PASS shared FIFO lineage repair with pending consumer peers and global reservations\n";
         } else verify(db, {a,b}, query.execute(graph), oracle);
-        check(graph.stages[1].tasks.size() == 2 && graph.stages[2].tasks.size() == 2,
+        check(graph.stages[1].tasks.size() == (loss ? 4u : 2u) && graph.stages[2].tasks.size() == (loss ? 4u : 2u),
             "coalesced task count did not remain independent of physical buckets");
         verify_statistics(job, query.query_id());
     }

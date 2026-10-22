@@ -5,21 +5,6 @@
 #include <memory>
 
 namespace cspark {
-struct NetworkOptions {
-    uint32_t max_attempts = 3;
-    int rpc_timeout_ms = 500;
-    int task_timeout_ms = 60000;
-    int admission_timeout_ms = 60000;
-    std::string advertise_host = "127.0.0.1";
-};
-
-struct RemoteAttempt {
-    TaskIdentity identity;
-    Endpoint worker;
-    std::string state;
-    std::string detail;
-};
-
 struct PublishedTableOutput {
     TaskIdentity identity;
     RemoteTableWrite target;

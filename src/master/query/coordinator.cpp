@@ -1,5 +1,7 @@
 #include "cspark/master/planning.hpp"
 #include "cspark/master/coordinator.hpp"
+#include "cspark/master/network_scheduler.hpp"
+#include "cspark/master/stage_execution.hpp"
 #include "cspark/master/attempt_checkpoint.hpp"
 #include "cspark/transport/server.hpp"
 #include "cspark/worker/client.hpp"
@@ -46,32 +48,15 @@ struct Selected {
 }
 
 struct NetworkCoordinator::Impl {
-    struct Node {
-        Endpoint endpoint; std::string incarnation; bool alive = true; uint32_t slots = 0;
-        std::string registration = {}; bool schedulable = true;
-        SchedulingWorker descriptor() const { return {endpoint,incarnation,registration,slots}; }
-    };
     SchedulingHooks scheduling;
-    void refresh_nodes() {
-        if (!scheduling.discover) return;
-        for (auto &node:nodes) node.schedulable=false;
-        for (const auto &worker:scheduling.discover()) {
-            auto found=std::find_if(nodes.begin(),nodes.end(),[&](const auto &node) {
-                return node.endpoint.str()==worker.endpoint.str() && node.incarnation==worker.incarnation && node.registration==worker.registration;
-            });
-            if (found==nodes.end()) nodes.push_back({worker.endpoint,worker.incarnation,true,worker.slots,worker.registration,true});
-            else found->schedulable=true;
-        }
-    }
+    std::unique_ptr<NetworkTaskScheduler> task_scheduler;
+    std::unique_ptr<StageExecutionState> stage_executions;
     fs::path job;
     std::string query = query_token();
     NetworkOptions options;
     std::unique_ptr<QueryDirectoryLease> directory_lease;
     std::optional<CoordinatorCheckpoint> recovery;
     std::unique_ptr<NetworkServer> depot;
-    std::vector<Node> nodes;
-    std::vector<RemoteAttempt> history;
-    std::map<std::pair<uint32_t, uint32_t>, uint32_t> next_attempt;
     std::ofstream events;
     bool used = false;
     std::atomic<bool> cancelled{false};
@@ -143,6 +128,7 @@ struct NetworkCoordinator::Impl {
 
     Impl(fs::path directory, std::vector<Endpoint> workers, NetworkOptions settings, const std::string &resume_query = {}, bool resume_local_table = false, RestoreTablePublication restore_publication = {}, SchedulingHooks hooks = {})
         : scheduling(std::move(hooks)), job(fs::absolute(directory).lexically_normal()), options(settings) {
+        std::vector<RemoteAttempt> restored_history;
         check(!scheduling.discover || (scheduling.reserve && scheduling.release && scheduling.valid && scheduling.accept && scheduling.finish_query), "incomplete scheduling hooks");
         if (!resume_query.empty()) {
             recovery = load_coordinator_checkpoint(job, resume_query);
@@ -202,9 +188,9 @@ struct NetworkCoordinator::Impl {
                     for (const auto &path : leftovers) fs::rename(path, quarantine / path.filename());
                 }
             }
-            query = resume_query; options = recovery->context->options; next_attempt = recovery->next_attempt;
+            query = resume_query; options = recovery->context->options;
             for (const auto &saved : recovery->attempts) {
-                history.push_back({saved.identity, saved.worker,
+                restored_history.push_back({saved.identity, saved.worker,
                     saved.invalidated ? "invalidated" : (saved.selected ? "selected" : "unconfirmed"), "restored from checkpoint"});
                 if (std::none_of(workers.begin(), workers.end(), [&](const auto &endpoint) { return endpoint.str() == saved.worker.str(); }))
                     workers.push_back(saved.worker);
@@ -225,26 +211,50 @@ struct NetworkCoordinator::Impl {
         check(bool(events), "cannot create event log");
         depot = std::make_unique<NetworkServer>(Endpoint{"0.0.0.0", recovery ? recovery->context->depot.port : static_cast<uint16_t>(0)}, options.advertise_host, job / "depot");
         depot->start();
-        for (const auto &endpoint : workers) {
-            try {
-                NetworkClient client(endpoint, options.rpc_timeout_ms);
-                const auto incarnation = client.health();
-                nodes.push_back({endpoint, incarnation, true, client.capacity(incarnation).slots});
+        NetworkSchedulingCallbacks callbacks;
+        callbacks.check_cancelled = [this] { check_cancelled(); };
+        callbacks.submit_fenced = [this](const std::function<void()> &submit) {
+            std::lock_guard<std::mutex> lock(terminal_mutex);
+            check_cancelled();
+            submit();
+        };
+        callbacks.prepare_attempt = [this](RemoteTask &request) {
+            if (prepare_publication && request.spec.identity.stage_id == publication_stage) {
+                request.publication = prepare_publication(request.spec.identity);
+                check(publication_uris.insert(request.publication->uri).second,
+                    "publication target reused across attempts");
             }
-            catch (const NetworkError &) { nodes.push_back({endpoint, {}, false}); }
-        }
-        bool alive = false;
-        for (const auto &node : nodes) alive |= node.alive;
-        refresh_nodes();
-        check(alive || recovery.has_value() || scheduling.discover, "no reachable workers");
+        };
+        callbacks.prepare_result = [this](const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result) {
+            auto selected = std::make_shared<Selected>(mirror(request, worker, result));
+            PreparedTaskResult prepared;
+            if (selected->publication) prepared.publication_sha256 = selected->publication->sha256;
+            if (selected->publication) prepared.output_sha256.push_back(selected->publication->sha256);
+            else for (const auto &file : selected->local.outputs) {
+                const auto fingerprint = fingerprint_local_file(file.path);
+                check(fingerprint.bytes == file.bytes, "selected mirror size changed");
+                prepared.output_sha256.push_back(fingerprint.sha256);
+            }
+            prepared.selected = [this, selected, identity = request.spec.identity] {
+                selected_outputs.emplace(remote_task_key(identity), std::move(*selected));
+            };
+            return prepared;
+        };
+        callbacks.event = [this](const RemoteAttempt &attempt) { record(attempt); };
+        callbacks.profile = [this](const TaskIdentity &identity, const SchedulingWorker &worker) {
+            collect_profile(identity, worker.endpoint, worker.incarnation);
+        };
+        task_scheduler = std::make_unique<NetworkTaskScheduler>(query, job / "tasks", options, scheduling, std::move(callbacks));
+        if (recovery) task_scheduler->restore(recovery->next_attempt, std::move(restored_history));
+        task_scheduler->initialize(workers, recovery.has_value());
         if (recovery) check(depot->endpoint().str() == recovery->context->depot.str(), "original depot address not restored");
     }
 
-    void record(size_t index, const std::string &state, const std::string &detail = {}) {
-        auto &attempt = history.at(index);
-        attempt.state = state; attempt.detail = detail;
+    void record(const RemoteAttempt &attempt) {
+        const auto &state = attempt.state;
+        const auto &detail = attempt.detail;
         events << std::quoted(query) << ' ' << task_name(attempt.identity) << ' ' << attempt.worker.str()
-               << ' ' << state << ' ' << std::quoted(detail) << std::endl;
+               << ' ' << state << ' ' << std::quoted(detail) << " round=" << attempt.stage_round << std::endl;
         check(bool(events), "cannot write event log");
         std::cout << "network " << task_name(attempt.identity) << " worker=" << attempt.worker.str()
                   << " state=" << state << (detail.empty() ? "" : " detail=" + detail) << std::endl;
@@ -270,7 +280,7 @@ struct NetworkCoordinator::Impl {
         }
     }
 
-    Selected mirror(const RemoteTask &request, size_t node_index, const ResultManifest &result) {
+    Selected mirror(const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result) {
         check_cancelled();
         const auto &spec = request.spec;
         check(result.identity == spec.identity && result.operation == spec.operation, "result identity/operation mismatch");
@@ -292,7 +302,7 @@ struct NetworkCoordinator::Impl {
             const auto digest = confirm_publication(*request.publication, file);
             check(digest.size() == 64 && digest.find_first_not_of("0123456789abcdef") == std::string::npos,
                 "invalid confirmed publication digest");
-            Selected selected{result, {}, PublishedTableOutput{spec.identity, *request.publication, file.rows, file.bytes, digest, nodes[node_index].endpoint, nodes[node_index].incarnation}};
+            Selected selected{result, {}, PublishedTableOutput{spec.identity, *request.publication, file.rows, file.bytes, digest, worker.endpoint, worker.incarnation}};
             return selected;
         }
         const auto directory = job / "mirror" / remote_task_key(spec.identity);
@@ -302,10 +312,10 @@ struct NetworkCoordinator::Impl {
             check_cancelled();
             const auto key = file.path.filename().string();
             const auto destination = directory / ("part-" + std::to_string(file.partition) + ".parquet");
-            NetworkClient(nodes[node_index].endpoint, std::max(3000, options.rpc_timeout_ms)).download(key, file.bytes, destination);
+            NetworkClient(worker.endpoint, std::max(3000, options.rpc_timeout_ms)).download(key, file.bytes, destination);
             const auto backup_key = "mirror-" + key;
             depot->publish(backup_key, destination);
-            selected.sources.push_back({nodes[node_index].endpoint, key, file.bytes, depot->endpoint(), backup_key, InputOrigin::ExchangeOutput});
+            selected.sources.push_back({worker.endpoint, key, file.bytes, depot->endpoint(), backup_key, InputOrigin::ExchangeOutput});
             file.path = destination;
         }
         write_result_manifest(directory / "manifest.txt", selected.local);
@@ -315,170 +325,28 @@ struct NetworkCoordinator::Impl {
         return selected;
     }
 
-    using RepairInput = std::function<RemoteTask(const RemoteTask &, uint32_t)>;
-    std::vector<Selected> stage(std::vector<RemoteTask> requests, const RepairInput &repair) {
-        struct Running {
-            uint32_t tries = 0;
-            size_t node = 0, history_index = 0;
-            bool active = false, submitted = false;
-            std::chrono::steady_clock::time_point next_submit;
-            std::chrono::steady_clock::time_point deadline;
-            std::chrono::steady_clock::time_point waiting_since = std::chrono::steady_clock::now();
-            std::optional<Selected> selected;
-        };
-        std::vector<Running> running(requests.size());
-        std::vector<uint32_t> occupied(nodes.size(), 0);
-        const auto started = std::chrono::steady_clock::now();
-        auto lose = [&](size_t i, const std::string &detail) {
-            auto &state = running[i];
-            nodes[state.node].alive = false;
-            // Unknown completion retains the global reservation until query close
-            // or membership expiry. Do not make capacity available speculatively.
-            if (scheduling.discover) {
-                try { NetworkClient(nodes[state.node].endpoint,options.rpc_timeout_ms).cancel(
-                    nodes[state.node].incarnation,requests[i].spec.identity); } catch (const std::exception &) {}
-            }
-            state.waiting_since=std::chrono::steady_clock::now();
-            --occupied[state.node];
-            state.active = false; state.submitted = false;
-            record(state.history_index, "lost", detail);
-            check(state.tries < options.max_attempts, "attempt limit reached for task " + std::to_string(i));
-        };
-        while (true) {
-            check_cancelled();
-            refresh_nodes(); occupied.resize(nodes.size(),0);
-            bool done = true;
-            for (size_t i = 0; i < requests.size(); ++i) {
-                check_cancelled();
-                auto &state = running[i];
-                if (state.selected) continue;
-                done = false;
-                auto &request = requests[i];
-                if (!state.active) {
-                    check(state.tries < options.max_attempts, "attempt limit reached");
-                    auto &attempt = next_attempt[{request.spec.identity.stage_id, request.spec.identity.task_id}];
-                    check(attempt < options.max_attempts, "attempt limit reached during lineage recovery");
-                    request.spec.identity.attempt_id = attempt;
-                    size_t selected = nodes.size();
-                    for (size_t offset = 0; offset < nodes.size(); ++offset) {
-                        const auto candidate = (i + state.tries + offset) % nodes.size();
-                        if (nodes[candidate].alive && nodes[candidate].schedulable && occupied[candidate] < nodes[candidate].slots &&
-                            (!scheduling.reserve || scheduling.reserve(nodes[candidate].descriptor(),request.spec.identity))) {
-                            selected = candidate; break;
-                        }
-                    }
-                    if (!scheduling.discover)
-                        check(std::any_of(nodes.begin(), nodes.end(), [](const auto &node) { return node.alive; }), "no live workers remain");
-                    if (selected == nodes.size()) {
-                        if (scheduling.discover) check(std::chrono::steady_clock::now()-state.waiting_since <
-                            std::chrono::milliseconds(options.admission_timeout_ms),"cluster capacity wait deadline exceeded");
-                        continue;
-                    }
-                    state.node = selected; ++attempt;
-                    request.registration = nodes[selected].registration;
-                    const auto task_directory = job / "tasks";
-                    reserve_attempt(task_directory, request.spec.identity, nodes[selected].endpoint, nodes[selected].incarnation);
-                    if (prepare_publication && request.spec.identity.stage_id == publication_stage) {
-                        request.publication = prepare_publication(request.spec.identity);
-                        check(publication_uris.insert(request.publication->uri).second,
-                            "publication target reused across attempts");
-                    }
-                    ++state.tries;
-                    state.history_index = history.size();
-                    history.push_back({request.spec.identity, nodes[selected].endpoint, "pending", {}});
-                    record(state.history_index, "pending");
-                    save_attempt_request(task_directory, request);
-                    state.active = true; ++occupied[selected];
-                    state.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(options.admission_timeout_ms);
-                }
-                if (!state.submitted) {
-                    if (scheduling.valid && !scheduling.valid(nodes[state.node].descriptor())) {
-                        lose(i, "cluster membership expired before admission"); continue;
-                    }
-                    if (std::chrono::steady_clock::now() < state.next_submit) continue;
-                    check(std::chrono::steady_clock::now() < state.deadline, "worker capacity wait deadline exceeded");
-                    const auto selected = state.node;
-                    // A lost submit reply is ambiguous. Resend the SAME attempt once;
-                    // worker deduplication makes this safe, before moving to a new attempt.
-                    bool submitted = false, busy = false;
-                    for (int send = 0; send < 2; ++send) {
-                        try {
-                            // Serialize submit with cancel acceptance: no new RPC can
-                            // start after request_cancel returns true.
-                            std::lock_guard<std::mutex> lock(terminal_mutex);
-                            check_cancelled();
-                            NetworkClient(nodes[selected].endpoint, options.rpc_timeout_ms).submit(nodes[selected].incarnation, request);
-                            submitted = true; break;
-                        } catch (const WorkerBusy &) { busy = true; break; }
-                        catch (const NetworkError &) {}
-                    }
-                    if (busy) {
-                        if (history[state.history_index].state != "waiting_capacity") record(state.history_index, "waiting_capacity");
-                        state.next_submit = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
-                        continue;
-                    }
-                    if (!submitted) { lose(i, "submit unreachable/timeout"); continue; }
-                    state.submitted = true;
-                    state.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(options.task_timeout_ms);
-                    record(state.history_index, "running");
-                }
-                try {
-                    if (std::chrono::steady_clock::now() > state.deadline) {
-                        lose(i, "task deadline exceeded"); continue;
-                    }
-                    if (scheduling.valid && !scheduling.valid(nodes[state.node].descriptor()))
-                        throw NetworkError("cluster membership expired or replaced");
-                    auto status = NetworkClient(nodes[state.node].endpoint, options.rpc_timeout_ms)
-                                      .status(nodes[state.node].incarnation, request.spec.identity);
-                    if (status.state == "succeeded") {
-                        check(status.result.has_value(), "successful status missing manifest");
-                        auto selected_result = mirror(request, state.node, *status.result);
-                        std::vector<std::string> output_hashes;
-                        if (selected_result.publication) output_hashes.push_back(selected_result.publication->sha256);
-                        else for (const auto &file : selected_result.local.outputs) {
-                            const auto fingerprint = fingerprint_local_file(file.path);
-                            check(fingerprint.bytes == file.bytes, "selected mirror size changed");
-                            output_hashes.push_back(fingerprint.sha256);
-                        }
-                        const auto publish = [&] {
-                            save_attempt_selection(job / "tasks", *status.result,
-                                selected_result.publication ? selected_result.publication->sha256 : std::string{}, output_hashes);
-                            state.selected = std::move(selected_result);
-                        };
-                        if (scheduling.accept) {
-                            if (!scheduling.accept(nodes[state.node].descriptor(),publish))
-                                throw NetworkError("late result belongs to an expired registration");
-                            scheduling.release(nodes[state.node].descriptor(),request.spec.identity);
-                        } else publish();
-                        --occupied[state.node];
-                        record(state.history_index, "selected");
-                        collect_profile(request.spec.identity, nodes[state.node].endpoint, nodes[state.node].incarnation);
-                    } else if (status.state == "fetch_failed") {
-                        check(status.failed_input && *status.failed_input < request.files.size(), "invalid failed input index");
-                        record(state.history_index, "fetch_failed", status.detail);
-                        if (scheduling.release) scheduling.release(nodes[state.node].descriptor(),request.spec.identity);
-                        --occupied[state.node];
-                        state.active = false; state.submitted = false;
-                        check(next_attempt.at({request.spec.identity.stage_id, request.spec.identity.task_id}) < options.max_attempts,
-                              "attempt limit reached after fetch failure");
-                        request = repair(request, *status.failed_input);
-                        occupied.resize(nodes.size(), 0);
-                    } else if (status.state == "failed") {
-                        record(state.history_index, "failed", status.detail);
-                        throw std::runtime_error("remote task error: " + status.detail);
-                    } else if (status.state == "lost") {
-                        lose(i, status.detail);
-                    } else check(status.state == "queued" || status.state == "running", "unknown remote task state");
-                } catch (const NetworkError &error) { check_cancelled(); lose(i, error.what()); }
-            }
-            if (done) break;
-            check(std::chrono::steady_clock::now() - started <
-                  std::chrono::milliseconds(static_cast<int64_t>(options.task_timeout_ms + options.admission_timeout_ms + options.rpc_timeout_ms * 8) *
-                                            options.max_attempts * (requests.size() + 1)), "stage deadline exceeded");
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    using RepairInput = NetworkTaskScheduler::RepairInput;
+    // Only the coordinator owns mirrors/publication receipts. Nested input repair
+    // uses the same map; distinct Attempt identities keep the results separate.
+    std::map<std::string, Selected> selected_outputs;
+    std::vector<Selected> stage(uint32_t id, std::vector<RemoteTask> requests, const RepairInput &repair) {
+        std::vector<uint32_t> task_ids;
+        for (const auto &request : requests) task_ids.push_back(request.spec.identity.task_id);
+        const auto execution = stage_executions->begin(id, task_ids);
+        std::vector<ResultManifest> manifests;
+        try {
+            manifests = task_scheduler->run(std::move(requests), repair, execution.round);
+            stage_executions->complete(execution);
+        } catch (const std::exception &error) {
+            stage_executions->fail(execution, cancelled.load(), error.what());
+            throw;
         }
         std::vector<Selected> selected;
-        for (auto &state : running) selected.push_back(std::move(*state.selected));
+        for (const auto &manifest : manifests) {
+            const auto key = remote_task_key(manifest.identity);
+            selected.push_back(std::move(selected_outputs.at(key)));
+            selected_outputs.erase(key);
+        }
         return selected;
     }
 
@@ -487,6 +355,7 @@ struct NetworkCoordinator::Impl {
         check_cancelled();
         check(!used, "coordinator instances run one query only");
         const auto order = validate_plan(plan);
+        stage_executions = std::make_unique<StageExecutionState>(plan, query, job);
         if (table_mode) {
             const auto sink = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == plan.result_stage; });
             check(sink != plan.stages.end() && sink->operation == TaskOperation::WriteTable && plan.result_sql == "SELECT * FROM input",
@@ -544,6 +413,7 @@ struct NetworkCoordinator::Impl {
         };
         auto invalidate_materialization = [&](const TaskIdentity &identity) {
             if (materializations.invalidate(identity)) {
+                stage_executions->invalidate(identity.stage_id);
                 materialization_events << "invalidated " << identity.stage_id << ' ' << identity.task_id
                     << ' ' << identity.attempt_id << '\n';
                 materialization_events.flush();
@@ -622,10 +492,8 @@ struct NetworkCoordinator::Impl {
                 const auto old_identity = producer->local.identity;
                 invalidate_materialization(old_identity);
                 invalidate_attempt_selection(job / "tasks", old_identity);
-                auto replacement = stage({make_request(producer_stage, producer_task)}, repair);
-                for (size_t i = 0; i < history.size(); ++i)
-                    if (history[i].identity == old_identity && history[i].state == "selected")
-                        record(i, "invalidated", "shuffle input unavailable; producer recomputed");
+                auto replacement = stage(producer_stage.id, {make_request(producer_stage, producer_task)}, repair);
+                task_scheduler->invalidate(old_identity, "shuffle input unavailable; producer recomputed");
                 *producer = std::move(replacement.front());
                 commit_materialization(ref.stage_id);
             }
@@ -672,12 +540,11 @@ struct NetworkCoordinator::Impl {
                         continue;
                     }
                     invalidate_attempt_selection(job / "tasks", candidate->identity);
-                    for (size_t i = 0; i < history.size(); ++i)
-                        if (history[i].identity == candidate->identity) record(i, "invalidated", "saved result unavailable during resume");
+                    task_scheduler->invalidate(candidate->identity, "saved result unavailable during resume");
                 }
                 requests.push_back(make_request(planned, task));
             }
-            auto executed = stage(std::move(requests), repair);
+            auto executed = stage(id, std::move(requests), repair);
             for (auto &selected : executed) restored.push_back(std::move(selected));
             completed.emplace(id, std::move(restored));
             commit_materialization(id);
@@ -710,10 +577,8 @@ struct NetworkCoordinator::Impl {
                 const auto old_identity = selected.local.identity;
                 invalidate_materialization(old_identity);
                 invalidate_attempt_selection(job / "tasks", old_identity);
-                auto replacement = stage({make_request(result_stage, find_task(result_stage, old_identity.task_id))}, repair);
-                for (size_t i = 0; i < history.size(); ++i)
-                    if (history[i].identity == old_identity && history[i].state == "selected")
-                        record(i, "invalidated", "final mirror and remote output unavailable; task recomputed");
+                auto replacement = stage(result_stage.id, {make_request(result_stage, find_task(result_stage, old_identity.task_id))}, repair);
+                task_scheduler->invalidate(old_identity, "final mirror and remote output unavailable; task recomputed");
                 selected = std::move(replacement.front());
                 commit_materialization(plan.result_stage);
             }
@@ -756,7 +621,7 @@ struct NetworkCoordinator::Impl {
         // Resource cleanup cannot change an already published result or query error.
         try {
             std::ofstream log(job / "cleanup.log");
-            for (const auto &node : nodes) {
+            for (const auto &node : task_scheduler->workers()) {
                 if (node.incarnation.empty()) continue;
                 bool closed = false;
                 try {
@@ -960,12 +825,8 @@ fs::path NetworkCoordinator::execute(const ExecutionPlan &plan) {
         }
         std::error_code ignored;
         if (!impl_->preserve_publication_staging) fs::remove(impl_->job / "result.tmp.parquet", ignored);
-        for (size_t i = 0; i < impl_->history.size(); ++i) {
-            if (impl_->history[i].state == "running" || impl_->history[i].state == "pending" ||
-                impl_->history[i].state == "waiting_capacity")
-                impl_->record(i, impl_->cancelled.load() ? "cancelled" : "abandoned",
-                              "query aborted; late results will not be selected");
-        }
+        impl_->task_scheduler->abandon(impl_->cancelled.load());
+        if (impl_->stage_executions) impl_->stage_executions->abort(impl_->cancelled.load());
         impl_->cleanup();
         if (impl_->cancelled.load()) throw Cancelled();
         throw;
@@ -1056,5 +917,5 @@ std::vector<PublishedTableOutput> read_remote_table_outputs(
 }
 bool NetworkCoordinator::request_cancel() { return impl_->request_cancel(); }
 const std::string &NetworkCoordinator::query_id() const { return impl_->query; }
-const std::vector<RemoteAttempt> &NetworkCoordinator::attempts() const { return impl_->history; }
+const std::vector<RemoteAttempt> &NetworkCoordinator::attempts() const { return impl_->task_scheduler->attempts(); }
 } // namespace cspark

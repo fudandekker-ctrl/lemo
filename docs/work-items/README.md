@@ -21,6 +21,7 @@
 | K01 | 常驻 Coordinator、成员租约与跨查询资源预留 | [交付](K01-result.md)、[验证记录](K01-validation.json) |
 | F01 | 分区计算定义、物化统计及显式读取集合 | [实现映射](F01-design.md)、[交付](F01-result.md)、[验证记录](F01-validation.json) |
 | R01 | 现有角色归位、公共基础与构建依赖分离 | [源码模块](../modules.md)、[交付](R01-result.md)、[验证记录](R01-validation.json) |
+| M01 | master 共享 FIFO、Stage 轮次、异常闭环与诊断 | [交付](M01-result.md)、[验证记录](M01-validation.json) |
 | E03 | Worker spill 配置、查询错误信息与失败输出生命周期 | [交付](E03-result.md)、[验证记录](E03-validation.json) |
 
 状态以各交付记录及对应制品为准。历史测试成功不自动覆盖当前工作区，回环 TCP 或 VM 验证不代表物理多主机、规模容量或性能验证。

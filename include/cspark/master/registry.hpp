@@ -1,6 +1,6 @@
 #pragma once
 #include "cspark/protocol/cluster.hpp"
-#include "cspark/master/scheduling.hpp"
+#include "cspark/master/resources.hpp"
 #include <map>
 #include <mutex>
 #include <set>
@@ -22,6 +22,7 @@ public:
     void drain(const std::string &id, bool enabled);
     std::vector<ClusterMember> members();
     SchedulingHooks scheduling();
+    std::string describe();
 private:
     struct Reservation { std::string query; };
     struct Record {

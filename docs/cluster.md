@@ -1,4 +1,4 @@
-# 常驻 Coordinator 集群第一阶段
+# 常驻 Coordinator 集群与基础调度
 
 本文件记录已实现 CLI 与协议；当前在 Coordinator 调用编译器，与目标中由 frontend 编译的边界尚有差距。职责和后续目标以[标准架构](design/README.md)为准。基线 `df3124d`，验证记录见 [K01](work-items/K01-result.md)。
 
@@ -34,6 +34,21 @@
 
 同一进程内相同 ID、SQL 文本和分区数重复提交幂等；ID 搭配不同参数拒绝。结果目标文件必须不存在。状态为 queued/running/succeeded/failed/cancelled，失败细节在 status 中。取消排队查询立即转 cancelled；运行查询接受取消后等待任务退出和清理，终态不再发布结果。终态取消返回 terminal。
 
+## FIFO 与执行诊断
+
+master 按查询接纳顺序裁决已就绪任务，查询内按就绪登记顺序；仅排队或编译中的前序查询不占槽，不抢占在途任务。前序任务在可用节点上无法执行时，后续查询可以使用剩余容量。普通重试保留查询优先级，输入丢失的依赖修复经原查询协调器重新提交任务子集，不改变固定计划。输入失效时该任务集先停止新派发并排空在途执行，再同步修复上游；其他查询仍可使用可用容量。
+
+```sh
+./build/cspark cluster-diagnostics 127.0.0.1:19090
+./build/cspark cluster-release 127.0.0.1:19090 example-001
+```
+
+`diagnostics` 返回 FIFO 接纳序号、就绪数量、累计派发数和等待原因（`no_ready_tasks` / `waiting_capacity` / `fifo_predecessor`），随后列出 Worker 容量、活动/预留 Attempt、待确认关闭的查询及查询终态。各部分分别加锁取快照，不承诺跨模块原子快照。服务的 `scheduling.log` 记录有序的全局槽位授予事件及 ready-to-reserve 的 `wait_ns`（包含容量等待，不是单次裁决耗时）；它表示预留成功，不保证 Worker 已接收。日志失败在诊断中标注 `diagnostic_failed=1`，不会撤销已经成功的资源预留。
+
+查询目录 `stages.log` 记录依赖等待、就绪、提交、完成、失效、失败及取消；`stage-rounds/` 标记消费过的轮次。恢复时仍须重验原有 Attempt 检查点与输出；Stage 日志不能作为结果证据。`events.log` 保留原有列并追加 `round=N` 关联执行轮次；恢复的旧 Attempt 没有新轮次证据时为 0。成功与失败 Attempt 不合计为有效数据统计。
+
+结果完成后仍由客户端持有消费权，不自动删除。`release` 只接受终态且已清理完成的查询：撤销结果下载入口、释放内存索引并删除该查询目录中的生成文件，不删除注册表来源文件或其他查询数据。该操作会放弃此查询的手动恢复资料，需在结果消费完成后调用。相同 ID 的重复 release 幂等；同一服务启动内保留小型 released 标记，原 ID 不可重新提交。服务重启仍按独立 session 命名空间处理。
+
 ## 成员与资源
 
 Worker 根目录 `worker.id` 是 32 位十六进制稳定身份；每次进程启动的新 incarnation 标识本次执行进程。注册记录另含 registration，租约过期重入及重启均更换，正常注册重发不更换。活跃身份不能被另一地址覆盖；换地址重启需等待旧租约过期。根目录独占锁防止同目录两个 Worker 同时运行，不能把 worker.id 复制给另一个节点。
@@ -53,7 +68,7 @@ Worker 重连前清空本地 admission token，注册成功后安装新 token。
 
 ## 服务边界与关闭
 
-当前固定两个查询执行线程，最多 64 个排队项、1024 个保留查询；达到上限显式拒绝。没有公平调度、多租户配额或动态资源分配保证。无 Worker 时已接查询可以等待加入，最长受现有 admission timeout 约束。参数错误和不支持的 SQL 在编译阶段转 failed，不回退其他绑定器。
+当前固定两个查询执行线程，最多 64 个排队项、1024 个保留查询；达到上限显式拒绝。采用上述就绪任务 FIFO；没有公平调度、多租户配额或动态资源分配保证。保留查询可显式 release，避免终态索引永久占满。无 Worker 时已接查询可以等待加入，最长受现有 admission timeout 约束。参数错误和不支持的 SQL 在编译阶段转 failed，不回退其他绑定器。
 
 Coordinator 根目录由进程锁独占，每次启动创建新的 `session-*` 命名空间。成员表、request ID、状态索引只在内存；重启后 Worker 会自动重新注册，但旧查询不会自动接管，旧 request ID 不具备跨进程幂等保证。持久查询目录和原恢复工具保留，人工恢复需在原入口的约束下使用；不可把此能力当作 Coordinator HA。SIGINT/SIGTERM 会取消在执行查询、加入查询线程后退出；编译中的私有 PG 调用须先返回。
 
@@ -67,6 +82,8 @@ SQL 仍为一个注册来源，INTEGER/BIGINT/TEXT/BOOLEAN/DATE、已有过滤/�
 |---|---|---|
 | register | `"worker_id" "incarnation" "endpoint"` | `"registration"` |
 | heartbeat | `"worker_id" "incarnation" "registration"` | `accepted` |
+| diagnostics | 无 | FIFO、资源与查询状态文本快照 |
+| release | `"request_id"` | `released`，仅终态且清理完成 |
 | members | 无 | `CSPARK_MEMBERS 1 N`，随后 N 行上述成员字段 |
 | drain / resume | `"worker_id"` | `accepted` |
 | submit | `"request_id" partitions "sql"` | `accepted` |
