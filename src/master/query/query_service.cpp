@@ -18,6 +18,8 @@ namespace fs = std::filesystem;
 struct ClusterQueryService::Impl {
     struct Query {
         std::string id, sql, state="queued", detail, key, sha256;
+        std::optional<BoundPlan> bound_plan;
+        std::string plan_wire, principal;
         uint32_t partitions=2;
         uint64_t bytes=0, ticket=0;
         bool cancelled=false;
@@ -25,6 +27,7 @@ struct ClusterQueryService::Impl {
     };
     fs::path root;
     ClusterCompiler compiler;
+    ClusterPlanResolver plan_resolver;
     NetworkOptions options;
     ClusterRegistry registry;
     std::ofstream scheduling_events;
@@ -37,13 +40,13 @@ struct ClusterQueryService::Impl {
     std::vector<std::thread> threads;
     std::unique_ptr<NetworkServer> server;
     int lock_fd=-1;
-    Impl(Endpoint bind,std::string advertise,fs::path directory,ClusterCompiler compile,NetworkOptions config,int lease)
-        : root(fs::absolute(directory)),compiler(std::move(compile)),options(std::move(config)),registry(lease,options.rpc_timeout_ms),
+    Impl(Endpoint bind,std::string advertise,fs::path directory,ClusterCompiler compile,NetworkOptions config,int lease,ClusterPlanResolver resolve)
+        : root(fs::absolute(directory)),compiler(std::move(compile)),plan_resolver(std::move(resolve)),options(std::move(config)),registry(lease,options.rpc_timeout_ms),
           scheduling_queue([this](const std::string &event) {
               scheduling_events << event << std::endl;
               require(bool(scheduling_events),"cannot write scheduling diagnostics");
           }) {
-        require(bool(compiler),"missing compiler");
+        require(bool(compiler) || bool(plan_resolver),"missing compiler/plan resolver");
         fs::create_directories(root);
         lock_fd=::open((root/"coordinator.lock").c_str(),O_CREAT|O_RDWR,0600);
         require(lock_fd>=0,"cannot open Coordinator lock");
@@ -74,19 +77,31 @@ struct ClusterQueryService::Impl {
         std::string response;
         if (handle_membership_request(registry,request,response)) return response;
         Reader in(request); const auto command=in.word();
-        if (command=="submit") {
+        if (command=="submit" || command=="submit_plan") {
+            const bool typed=command=="submit_plan";
+            if (typed) require(in.number(1)==1 && bool(plan_resolver),"plan submission unavailable/version mismatch");
+            else require(bool(compiler),"SQL submission unavailable");
             const auto id=in.text(80); identity(id);
             const auto partitions=in.number(10000); require(partitions>0,"zero partitions");
-            const auto sql=in.text(); require(!sql.empty(),"empty SQL"); in.end();
+            std::string sql,wire,principal;
+            std::optional<BoundPlan> plan;
+            if (typed) {
+                principal=in.text(256);require(!principal.empty(),"empty frontend principal");
+                plan=decode_bound_plan(in.text(512*1024));wire=encode_bound_plan(*plan);
+            } else { sql=in.text();require(!sql.empty(),"empty SQL"); }
+            in.end();
             std::lock_guard<std::mutex> guard(mutex); require(!stopping,"Coordinator stopping");
             const auto found=queries.find(id);
             if (found!=queries.end()) {
-                require(found->second->sql==sql && found->second->partitions==partitions,"request ID reused with different query");
+                const auto &q=*found->second;
+                require(bool(q.bound_plan)==typed && q.sql==sql && q.plan_wire==wire && q.principal==principal &&
+                    q.partitions==partitions,"request ID reused with different query");
             } else {
                 require(!fs::exists(root/".released-ids"/id),"query ID was released");
                 require(!fs::exists(root/id),"request ID conflicts with an existing service path");
                 require(queue.size()<64 && queries.size()<1024,"query registry full");
-                auto q=std::make_shared<Query>(); q->id=id; q->sql=sql; q->partitions=partitions;
+                auto q=std::make_shared<Query>(); q->id=id;q->sql=std::move(sql);q->partitions=partitions;
+                q->bound_plan=std::move(plan);q->plan_wire=std::move(wire);q->principal=std::move(principal);
                 q->ticket=scheduling_queue.admit(id); queries.emplace(id,q); queue.push_back(q); wake.notify_one();
             }
             return "accepted";
@@ -149,7 +164,7 @@ struct ClusterQueryService::Impl {
                 q->state="running";
             }
             try {
-                const auto plan=compiler(q->sql,q->partitions);
+                const auto plan=q->bound_plan ? plan_resolver(*q->bound_plan,q->partitions,q->principal) : compiler(q->sql,q->partitions);
                 auto execution=std::make_shared<NetworkCoordinator>(root/q->id,std::vector<Endpoint>{},options,scheduling_queue.scheduling(q->ticket,registry.scheduling()));
                 {
                     std::lock_guard<std::mutex> guard(mutex);
@@ -173,8 +188,8 @@ struct ClusterQueryService::Impl {
         }
     }
 };
-ClusterQueryService::ClusterQueryService(Endpoint bind,std::string advertise,fs::path root,ClusterCompiler compiler,NetworkOptions options,int lease_ms)
-    : impl_(std::make_unique<Impl>(bind,std::move(advertise),std::move(root),std::move(compiler),std::move(options),lease_ms)) {}
+ClusterQueryService::ClusterQueryService(Endpoint bind,std::string advertise,fs::path root,ClusterCompiler compiler,NetworkOptions options,int lease_ms,ClusterPlanResolver plan_resolver)
+    : impl_(std::make_unique<Impl>(bind,std::move(advertise),std::move(root),std::move(compiler),std::move(options),lease_ms,std::move(plan_resolver))) {}
 ClusterQueryService::~ClusterQueryService()=default;
 Endpoint ClusterQueryService::endpoint() const { return impl_->server->endpoint(); }
 } // namespace cspark

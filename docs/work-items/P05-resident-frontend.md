@@ -16,6 +16,12 @@
 
 初次编译缺少声明 exprType 的 nodeFuncs 头，补齐后直接试验通过；这是测试源构建错误，不是 PG bootstrap 故障，不需要修改 PG 内核。结果文件位于忽略的 `runs/pg-custom-scan-*`。该门已作为独立 CTest 保留，聚焦 `pg_custom_scan` 通过（2.86 秒）；生产计划适配、远端传输和租约尚未接入。
 
+## 已接入：master 自有计划提交
+
+新增 `ClusterPlanResolver` 注入边界及版本化 `submit_plan`，复用既有 Query/FIFO/Worker，不经 SQL 编译回调。请求身份核对规范化计划、principal 和 partitions，保持重复接收、不同内容拒绝及释放后不可重用。默认 CLI 尚未配置该回调，PG 生产入口还未接入。
+
+`plan_service` 在真实 master/Worker 上直接提交 SUM 计划、取回正确结果，并检查重复请求只执行一次及协议拒绝；与 `master_control` 聚焦 2/2 通过（约 1 秒），模块边界通过。详见[当前接口与缺口](../frontend-master-protocol.md)。此阶段仍用原 Parquet 结果接口，不能声称有界批次、租约或完整认证已完成。
+
 ## 接下来：实际服务契约
 
 在现有 master Query 生命周期与共享调度上增加自有计划接纳、结构化状态、有界类型化结果及引用/租约。frontend 不引入 master 实现依赖，不自行读取 Parquet；逐查询 Python 适配迁到常驻模块，保留当前语义验收。受控 Catalog 映射、业务执行/写入围栏、错误与中断清理随实际链路实现，旧路径只作明确的兼容/回归入口，不能作为新服务的隐藏回退。

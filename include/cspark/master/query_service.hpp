@@ -1,14 +1,18 @@
 #pragma once
 #include "cspark/master/coordinator.hpp"
+#include "cspark/plan/bound_plan.hpp"
 #include "cspark/master/registry.hpp"
 
 namespace cspark {
 // The caller owns SQL semantics; this module only manages queries and execution.
 using ClusterCompiler = std::function<ExecutionPlan(const std::string &, uint32_t)>;
+// Resolves fixed sources/authorization and lowers an owned plan. Never re-parses SQL.
+using ClusterPlanResolver = std::function<ExecutionPlan(const BoundPlan &, uint32_t, const std::string &)>;
 class ClusterQueryService {
 public:
     ClusterQueryService(Endpoint bind, std::string advertise_host, std::filesystem::path root,
-                        ClusterCompiler compiler, NetworkOptions options = {}, int lease_ms = 5000);
+                        ClusterCompiler compiler, NetworkOptions options = {}, int lease_ms = 5000,
+                        ClusterPlanResolver plan_resolver = {});
     ~ClusterQueryService();
     Endpoint endpoint() const;
 private:
