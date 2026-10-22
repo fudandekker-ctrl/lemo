@@ -1,0 +1,43 @@
+#include "cspark/master/result_cursor.hpp"
+#include <filesystem>
+#include <functional>
+#include <iostream>
+#include <unistd.h>
+using namespace cspark;
+namespace fs=std::filesystem;
+void check(bool ok) {if(!ok)throw std::runtime_error("result cursor assertion");}
+void rejects(const std::function<void()> &f) {try{f();}catch(const std::exception &){return;}throw std::runtime_error("invalid cursor operation accepted");}
+int main() {
+    auto root=fs::temp_directory_path()/("cspark-result-cursor-"+std::to_string(getpid()));
+    try {
+        fs::create_directories(root);auto instance=std::make_shared<DuckDBInstance>((root/"spill").string(),ExecutorResources{1,64000000,{}});
+        DuckDBExecutor db(instance);auto file=root/"result.parquet";
+        db.query("COPY (SELECT i::BIGINT AS n, CASE WHEN i%7=0 THEN NULL ELSE repeat('你好',20) END AS label FROM range(3000) t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+        Schema schema{{1,"n",{},false},{2,"label",{TypeKind::Varchar},true}};
+        ResultDescriptor descriptor{"result-123",schema,{17,900}};
+        auto wire=encode_result_descriptor(descriptor);auto decoded=decode_result_descriptor(wire);
+        check(decoded.schema==schema && decoded.token==descriptor.token && decoded.limits.bytes==900);
+        rejects([&]{decode_result_descriptor(wire+"extra");});
+        rejects([&]{decode_result_descriptor("CSPARK_RESULT 2");});
+        ResultCursor cursor(instance,file.string(),descriptor);uint64_t count=0,sequence=0,batches=0;
+        rejects([&]{cursor.fetch(1);});
+        for(;;) {
+            const auto response=cursor.fetch(sequence);check(response.size()<=900 && cursor.fetch(sequence)==response);
+            const auto batch=decode_result_batch(response,descriptor.limits);check(batch.sequence==sequence && batch.rows.size()<=17);
+            for(const auto &row:batch.rows) {
+                check(row[0]==std::to_string(count) && bool(row[1])==(count%7!=0));
+                if(row[1])check(*row[1]==std::string("你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好"));
+                ++count;
+            }
+            ++sequence;++batches;if(batch.end)break;
+        }
+        check(count==3000 && batches>100);rejects([&]{cursor.fetch(sequence);});rejects([&]{cursor.fetch(0);});
+        cursor.close();cursor.close();check(cursor.closed());rejects([&]{cursor.fetch(sequence-1);});
+        // The failed row is not skipped after a size error; retries keep failing.
+        ResultCursor small(instance,file.string(),{"result-small",schema,{1,256}});
+        check(decode_result_batch(small.fetch(0),{1,256}).rows[0][0]=="0");
+        rejects([&]{small.fetch(1);});rejects([&]{small.fetch(1);});small.close();
+        std::cout<<"PASS bounded multi-batch cursor, exact lost-response replay, order, NULL/UTF8, EOF, close and failed-row retention\n";
+    }catch(const std::exception &e){std::cerr<<e.what()<<" artifacts="<<root<<'\n';return 1;}
+    fs::remove_all(root);return 0;
+}

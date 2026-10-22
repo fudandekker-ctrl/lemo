@@ -4,6 +4,7 @@
 #include "cspark/worker/registration.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/transport/client.hpp"
+#include "cspark/protocol/result_batch.hpp"
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -65,6 +66,23 @@ int main() {
             correct=*static_cast<bool *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk,0)));return true;
         });
         check(correct,"submitted plan did not execute through Worker");
+        const auto opened=call("open_result 1 \"query\" \"cursor\" 1 256");
+        const auto descriptor=decode_result_descriptor(opened);
+        check(descriptor.schema.size()==1 && descriptor.schema[0].type==DataType{TypeKind::Decimal,38,0},"descriptor schema");
+        check(opened==call("open_result 1 \"query\" \"cursor\" 1 256"),"open retry");
+        rejects([&]{call("open_result 1 \"query\" \"other\" 1 256");});
+        rejects([&]{call("release \"query\"");});
+        rejects([&]{call("fetch_batch 1 \"query\" \"cursor\" 1");});
+        const auto batch=call("fetch_batch 1 \"query\" \"cursor\" 0");
+        check(batch==call("fetch_batch 1 \"query\" \"cursor\" 0"),"fetch response replay");
+        const auto decoded=decode_result_batch(batch,descriptor.limits);
+        check(decoded.rows.size()==1 && decoded.rows[0][0]=="22","typed row value");
+        const auto end=decode_result_batch(call("fetch_batch 1 \"query\" \"cursor\" 1"),descriptor.limits);
+        check(end.end && end.rows.empty(),"end of result");
+        rejects([&]{call("fetch_batch 1 \"query\" \"cursor\" 0");});
+        rejects([&]{call("fetch_batch 1 \"query\" \"cursor\" 2");});
+        check(call("close_result 1 \"query\" \"cursor\"")=="closed" && call("close_result 1 \"query\" \"cursor\"")=="closed","idempotent close");
+        rejects([&]{call("fetch_batch 1 \"query\" \"cursor\" 1");});
         check(call(request)=="accepted" && resolutions==1,"terminal replay created another query");
         check(call("release \"query\"")=="released" && call("release \"query\"")=="released","query release not idempotent");
         rejects([&]{call(request);});

@@ -63,6 +63,7 @@ cspark_module(cspark_master_planning src/master/planning/legacy.cpp src/master/p
   src/master/planning/bound_plan.cpp src/master/planning/bound_aggregation.cpp src/master/planning/dataset.cpp src/master/planning/compute_graph.cpp)
 target_link_libraries(cspark_master_planning PUBLIC cspark_plan)
 cspark_module(cspark_master src/master/cluster/registry.cpp src/master/query/query_service.cpp
+    src/master/query/result_cursor.cpp
   src/master/query/coordinator.cpp src/master/query/materialization.cpp src/master/query/stage_statistics.cpp src/master/query/stage_execution.cpp
   src/master/scheduling/local_scheduler.cpp src/master/scheduling/scheduling.cpp src/master/scheduling/network_scheduler.cpp src/master/scheduling/fifo_queue.cpp src/master/recovery/attempt_checkpoint.cpp
   src/master/recovery/coordinator_checkpoint.cpp src/master/recovery/execution_context.cpp)
@@ -247,7 +248,12 @@ if(BUILD_TESTING)
   target_link_libraries(result_stream_test PRIVATE cspark_executor)
   add_test(NAME result_stream COMMAND result_stream_test)
   set_tests_properties(result_stream PROPERTIES TIMEOUT 30)
-  add_executable(plan_service_test tests/master/plan_service_test.cpp)
+  add_executable(result_cursor_test tests/master/result_cursor_test.cpp)
+target_link_libraries(result_cursor_test PRIVATE cspark_master)
+add_test(NAME result_cursor COMMAND result_cursor_test)
+set_tests_properties(result_cursor PROPERTIES TIMEOUT 30)
+
+add_executable(plan_service_test tests/master/plan_service_test.cpp)
   target_link_libraries(plan_service_test PRIVATE cspark_master cspark_worker)
   target_compile_options(plan_service_test PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME plan_service COMMAND plan_service_test)

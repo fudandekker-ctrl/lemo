@@ -1,6 +1,7 @@
 #include "cspark/protocol/result_batch.hpp"
 #include "cspark/common/wire_text.hpp"
 #include <sstream>
+#include <iomanip>
 
 namespace cspark {
 namespace {
@@ -12,6 +13,26 @@ unsigned unhex(char c) {
     require((c>='0' && c<='9') || (c>='a' && c<='f'),"invalid value encoding");
     return c<='9'?c-'0':c-'a'+10;
 }
+}
+std::string encode_result_descriptor(const ResultDescriptor &d) {
+    validate_schema(d.schema);d.limits.validate();
+    require(wire_text::valid_key(d.token),"invalid token");
+    std::ostringstream out;out<<"CSPARK_RESULT 1 "<<std::quoted(d.token)<<' '<<d.limits.rows<<' '<<d.limits.bytes<<' '<<d.schema.size()<<'\n';
+    for(const auto &f:d.schema)out<<f.id<<' '<<std::quoted(f.name)<<' '<<static_cast<unsigned>(f.type.kind)<<' '<<f.type.precision<<' '<<f.type.scale<<' '<<f.nullable<<'\n';
+    auto result=out.str();require(result.size()<=1024*1024,"descriptor size");return result;
+}
+ResultDescriptor decode_result_descriptor(const std::string &wire) {
+    require(wire.size()<=1024*1024 && wire.find('\0')==std::string::npos,"descriptor size/NUL");
+    std::istringstream in(wire);auto word=[&]{std::string s;require(bool(in>>s),"truncated descriptor");return s;};
+    auto number=[&](uint64_t max){return wire_text::integer(word(),max);};
+    require(word()=="CSPARK_RESULT" && number(1)==1,"descriptor version");ResultDescriptor d;
+    d.token=wire_text::quoted(in);require(wire_text::valid_key(d.token),"invalid token");
+    d.limits.rows=number(1024);d.limits.bytes=number(1024*1024);d.limits.validate();auto count=number(10000);
+    for(uint64_t i=0;i<count;++i) {
+        ColumnField f;f.id=number(UINT32_MAX);f.name=wire_text::quoted(in);f.type.kind=static_cast<TypeKind>(number(static_cast<unsigned>(TypeKind::Integer)));
+        f.type.precision=number(38);f.type.scale=number(38);f.nullable=number(1);d.schema.push_back(std::move(f));
+    }
+    validate_schema(d.schema);wire_text::finish(in);return d;
 }
 std::string encode_result_row(const ResultRow &row) {
     require(!row.empty() && row.size()<=10000,"row width");std::string out="row";

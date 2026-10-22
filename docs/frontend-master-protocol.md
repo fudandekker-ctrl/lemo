@@ -1,6 +1,6 @@
 # frontend–master 计划与结果契约（P05 实施中）
 
-服务职责以标准设计 3.1、4 节为准。本页描述正在接入的接口；计划提交已实现，类型化批次、结构化错误、消费租约及 PG 服务路由尚未完成，不能据此认为常驻 frontend 已交付。
+服务职责以标准设计 3.1、4 节为准。本页描述正在接入的接口；计划提交及类型化批次已实现，结构化错误、消费租约及 PG 服务路由尚未完成，不能据此认为常驻 frontend 已交付。
 
 ## 自有计划提交 v1
 
@@ -22,4 +22,20 @@ principal 是受信任 frontend 转交的身份上下文，不是 RPC 自身的�
 
 `plan_service` 启动真实 master 服务与注册 Worker，直接提交自有 SUM 计划并取回结果，确认没有 SQL 编译器也实际完成计算。覆盖请求重放、身份/配置/计划冲突、未知版本、畸形计划和幂等释放。与 `master_control` 聚焦 2/2 通过；模块边界检查通过。
 
-尚无 OpenResult/FetchBatch/CloseResult 接口，当前 Parquet 文件交付不能冒充分批有界结果。结构化查询错误、提交未知时取消、消费租约和故障回收须继续实现后验证。
+OpenResult/FetchBatch/CloseResult 见下节。结构化查询错误、提交未知时取消、消费租约和故障回收须继续实现后验证。
+
+## 结果游标 v1（已接入，租约待接入）
+
+```text
+CSPARK_CLUSTER 1 open_result 1 "request-id" "cursor-id" ROW_LIMIT BYTE_LIMIT
+CSPARK_CLUSTER 1 fetch_batch 1 "request-id" "cursor-id" SEQUENCE
+CSPARK_CLUSTER 1 close_result 1 "request-id" "cursor-id"
+```
+
+仅自有计划产生的显式 Schema 结果可打开；结果投影必须已纳入计划。每查询一个消费游标，同 ID/同限制 Open 重放返回不可变 descriptor（结果 token、完整字段 ID/名称/类型/精度/标度/可空性、协商限制）。不同游标/限制或关闭后重开拒绝；Close 幂等，Release 在游标关闭前拒绝。
+
+Fetch 从序号 0 起。只接受下一序号或最近一次序号；最近批次原样重放以处理响应丢失，跳号、旧序号和终止批次之后继续拉取拒绝。下一批次隐式确认上批，最多保留一个编码批次、一个待发行和一个 DuckDB chunk。结果读取使用 master 独立连接、共享 64 MB 实例；不在全局 Query 锁下取数。Close 中断本连接并同步清理，不影响其他连接。精确 wire 行/字节双限制，超大单行显式报错，错误后不会跳过坏行继续。
+
+`CSPARK_RESULT_BATCH 1` 携带序号、列数、end 及 rows；end 可随最后一批数据或空批返回。NULL 和空串分别编码，非 NULL 是规范文本的十六进制字节；SQL 类型由 descriptor 决定。最大 1024 行/1 MiB，最小 256 B。字符串中的 NUL 能穿过该中立传输层，但 PG 类型是否可表示须由 PG 入口另行拒绝。
+
+聚焦 `result_cursor` 覆盖 3000 行跨数百批次的顺序、UTF8/NULL、精确响应重放、双上限、EOF/Close、超大行失败不可跳过；`plan_service` 通过真实 master/Worker 打开类型化 SUM 结果并验证释放引用与重放。消费租约、结构化状态及实际 PG 路由仍待接入。

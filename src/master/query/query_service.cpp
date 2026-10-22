@@ -1,5 +1,7 @@
 #include "cspark/transport/server.hpp"
 #include "cspark/master/query_service.hpp"
+#include "cspark/master/result_cursor.hpp"
+#include "cspark/common/wire_text.hpp"
 #include "cspark/master/fifo_queue.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include "../../protocol/cluster_detail.hpp"
@@ -20,6 +22,9 @@ struct ClusterQueryService::Impl {
         std::string id, sql, state="queued", detail, key, sha256;
         std::optional<BoundPlan> bound_plan;
         std::string plan_wire, principal;
+        Schema result_schema;
+        std::string cursor_id;
+        std::shared_ptr<ResultCursor> cursor;
         uint32_t partitions=2;
         uint64_t bytes=0, ticket=0;
         bool cancelled=false;
@@ -30,6 +35,7 @@ struct ClusterQueryService::Impl {
     ClusterPlanResolver plan_resolver;
     NetworkOptions options;
     ClusterRegistry registry;
+    std::shared_ptr<DuckDBInstance> result_instance;
     std::ofstream scheduling_events;
     FifoTaskQueue scheduling_queue;
     std::mutex mutex;
@@ -55,6 +61,7 @@ struct ClusterQueryService::Impl {
             // A new service boot has a separate namespace. Earlier jobs remain available for manual recovery.
             root/= "session-"+token(); fs::create_directories(root);
             fs::create_directory(root/".released-ids");
+            result_instance=std::make_shared<DuckDBInstance>((root/"result-spill").string(),ExecutorResources{1,64000000,{}});
             scheduling_events.open(root/"scheduling.log"); require(bool(scheduling_events),"cannot open scheduling diagnostics");
             server=std::make_unique<NetworkServer>(bind,advertise,root/"rpc",
                 [this](const std::string &request) { return handle(request); });
@@ -116,6 +123,31 @@ struct ClusterQueryService::Impl {
                 << ' ' << std::quoted(item.second->detail);
             return out.str();
         }
+        if(command=="open_result" || command=="fetch_batch" || command=="close_result") {
+            require(in.number(1)==1,"result version");const auto id=in.text(80);identity(id);
+            const auto cursor_id=in.text(80);identity(cursor_id);
+            ResultLimits limits;uint64_t sequence=0;
+            if(command=="open_result") {limits.rows=in.number(1024);limits.bytes=in.number(1024*1024);limits.validate();}
+            else if(command=="fetch_batch")sequence=wire_text::integer(in.word(),UINT64_MAX);
+            in.end();std::shared_ptr<ResultCursor> cursor;
+            {
+                std::lock_guard<std::mutex> guard(mutex);
+                auto found=queries.find(id);require(found!=queries.end(),"unknown query");auto &q=*found->second;
+                if(command=="open_result") {
+                    require(q.state=="succeeded" && !q.result_schema.empty(),"typed result not ready");
+                    if(!q.cursor) {
+                        q.cursor=std::make_shared<ResultCursor>(result_instance,(root/q.id/"result.parquet").string(),
+                            ResultDescriptor{q.key,q.result_schema,limits});q.cursor_id=cursor_id;
+                    }
+                    require(q.cursor_id==cursor_id && !q.cursor->closed() &&
+                        q.cursor->descriptor().limits.rows==limits.rows && q.cursor->descriptor().limits.bytes==limits.bytes,"result cursor conflict/closed");
+                }
+                require(q.cursor && q.cursor_id==cursor_id,"unknown result cursor");cursor=q.cursor;
+            }
+            if(command=="open_result")return encode_result_descriptor(cursor->descriptor());
+            if(command=="fetch_batch")return cursor->fetch(sequence);
+            cursor->close();return "closed";
+        }
         require(command=="status" || command=="cancel" || command=="release","unknown command");
         const auto id=in.text(80); identity(id); in.end();
         std::lock_guard<std::mutex> guard(mutex);
@@ -125,6 +157,7 @@ struct ClusterQueryService::Impl {
         if (command=="release") {
             require(q.state=="succeeded" || q.state=="failed" || q.state=="cancelled", "query is not terminal");
             require(!q.execution,"query cleanup still in progress");
+            require(!q.cursor || q.cursor->closed(),"query result cursor still open");
             // Remove only the master-owned result and query directory. Shared
             // source files and Worker state are never deleted through this API.
             if (!q.key.empty()) server->erase_artifacts(q.key);
@@ -171,13 +204,20 @@ struct ClusterQueryService::Impl {
                     q->execution=execution;
                     if (q->cancelled || stopping) execution->request_cancel();
                 }
+                Schema result_schema;
+                if(q->bound_plan) {
+                    const auto stage=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id==plan.result_stage;});
+                    require(stage!=plan.stages.end(),"missing result stage");
+                    result_schema=stage_output_schema(*stage,plan.result_port);validate_schema(result_schema);
+                    require(plan.result_sql=="SELECT * FROM input","typed result projection must be in plan");
+                }
                 const auto result=execution->execute(plan);
                 std::lock_guard<std::mutex> guard(mutex);
                 if (q->cancelled || stopping) q->state="cancelled";
                 else {
                     const auto fingerprint=fingerprint_local_file(result);
                     q->key="result-"+token(); q->bytes=fingerprint.bytes; q->sha256=fingerprint.sha256;
-                    server->publish(q->key,result); q->state="succeeded";
+                    server->publish(q->key,result);q->result_schema=std::move(result_schema); q->state="succeeded";
                 }
                 scheduling_queue.close(q->ticket);
                 q->execution.reset();
