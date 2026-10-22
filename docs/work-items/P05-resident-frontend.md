@@ -51,3 +51,9 @@ OpenResult/FetchBatch/CloseResult 复用已有 Query，固定 Schema/token 与�
 默认 coordinator 已移除隐式 SQL 编译回调，旧服务回归显式 `--sql-compat on`。`plan_service` 聚焦通过，验证 ReadContext 与身份拒绝、协议尾随字段拒绝；实际 PG 服务和旧 bind_sql 热路径替换仍待后续完成。
 
 默认计划型 coordinator CLI 冒烟通过：独立进程读取真实 Parquet Schema、允许配置角色取得绑定、拒绝其他角色，并确认未启用 SQL 兼容入口。制品位于忽略的 `runs/context-cli-*`。Catalog 固定版本真实集成留待生产 frontend 链路统一验证。
+
+## 已验证：无 PG 运行时依赖的自有计划适配 ABI
+
+新增 frontend 窄 C ABI，输入为复制后的类型化表达式描述和固定来源绑定，不传 PG 指针/OID/回调。所有分配与计划构造异常在返回 C 之前捕获，失败返回有界 SQLSTATE/诊断；句柄显式释放。稳定来源字段 ID、可空性、聚合/HAVING、重复聚合状态和自 Join 关系均由共享 BoundPlan 校验器复核，SUM 采用 cspark DECIMAL(38,0) 输出 Schema。
+
+`pg_adapter` 聚焦通过，覆盖 v1 投影、v2 分组/聚合/HAVING、v3 自 Join、类型/字段映射和异常边界。它尚未由生产 PG hook 调用，不能代替 PG 解析/权限或 master 执行的集成证据。
