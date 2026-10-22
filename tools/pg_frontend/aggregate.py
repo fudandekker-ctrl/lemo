@@ -139,7 +139,7 @@ def adapt_aggregation(plan, source, snapshot, mapping):
     having=[transform(e,True) for e in r['having']]
     if not aggregate_list: raise ValueError('aggregation requires aggregate state')
     lines.append('schema '+str(len(fields)))
-    for f in fields: field(f['field_id'],f['name'],f['type'],f['nullable'] if snapshot else True)
+    for f in fields: field(f['field_id'],f['name'],f['type'],f['nullable'])
     lines += ['nodes '+str(3 if filters else 2),'node 1 scan 0','outputs 0']
     if filters:
         lines.append('node 2 filter 1');expr(filters[0] if len(filters)==1 else ('and','boolean',0,'',filters));lines.append('outputs 0')
@@ -147,7 +147,7 @@ def adapt_aggregation(plan, source, snapshot, mapping):
     lines.append('group '+str(int(group is not None)))
     if group:
         # Local Parquet registrations deliberately keep conservative nullability.
-        group_nullable=group_nullable if snapshot else True
+        group_nullable=group_nullable
         field(1,'__group_result',group_type,group_nullable);expr(transform(group))
     lines.append('aggregates '+str(len(aggregate_list)))
     for slot,name,t,nullable,function,argument in aggregate_list:

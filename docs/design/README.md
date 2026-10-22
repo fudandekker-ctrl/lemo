@@ -202,23 +202,44 @@ GROUP BY department;
 
 ## 12. 当前实现与目标差距
 
-以下依据本次只读核对的接口与源码。历史验证只证明对应制品；本轮文档整理没有运行引擎回归。
+以下依据当前接口与源码。历史验证只证明对应制品；本轮模块整理与 PG 统一的验证状态见 [U03 交付](../work-items/U03-result.md)。
 
 | 方面 | 当前实现及入口 | 与目标的差距 |
 |---|---|---|
-| 前端 | [sql.cpp](../../src/sql.cpp)、[bound_plan.hpp](../../include/cspark/bound_plan.hpp)、[PG 工具](../../tools/pg_frontend/compile.py)；默认 parser + 自有绑定，显式 PG → BoundPlan 已执行单表受限子集 | 统一默认 PG 主线、分布式成本和通用计划接口尚未落实 |
-| Dataset / Stage | [dataset.hpp](../../include/cspark/dataset.hpp)、[logical.cpp](../../src/logical.cpp)、[bound_aggregation.cpp](../../src/bound_aggregation.cpp)；扫描/聚合接入，一 Dataset 一 Stage | 通用阶段融合未实现；Join 仍直接生成 Stage |
-| 任务 / Exchange | [plan.hpp](../../include/cspark/plan.hpp)、[dataset.cpp](../../src/dataset.cpp)；支持显式读取集合和预设桶合并；桶数仍为查询级 | 逻辑/物理 Task 未显式分层，独立 Exchange 布局及动态拆并未实现 |
-| AQE 统计 | [materialization.cpp](../../src/materialization.cpp)、[stage_statistics.cpp](../../src/stage_statistics.cpp)；已有已选输出的运行时物化统计和最终诊断 | 统计基础不等于 AQE；动态改写及任务映射尚未实现 |
-| Worker | [network.cpp](../../src/network.cpp)、[executor.hpp](../../include/cspark/executor.hpp)；固定两槽，执行器各自持 database/connection | 尚未迁移到单共享实例、多任务独立连接模型 |
-| Shuffle | [network_coordinator.cpp](../../src/network_coordinator.cpp)、[network.cpp](../../src/network.cpp)；Worker 文件服务及 Coordinator 镜像/转发 | 独立服务契约和不经 Coordinator 的目标路径尚未落实 |
-| 扫描 | [scan.hpp](../../include/cspark/scan.hpp)、[scan.cpp](../../src/scan.cpp)；固定快照并规划文件，source_dataset 按文件/对象展开 | 通用可配置范围 Split 接口尚未实现 |
-| 事务 | [catalog_service.hpp](../../include/cspark/catalog_service.hpp)、[append.cpp](../../src/append.cpp)、[insert_context.cpp](../../src/insert_context.cpp)；已有条件提交及写入流程 | 独立 TM 职责尚未统一为目标接口 |
-| 扩展 | [schema.hpp](../../include/cspark/schema.hpp)、[expression.hpp](../../include/cspark/expression.hpp)、FileIO/TableFormat | 已有部分类型及接口，不代表统一注册与能力协商完成 |
+| 前端 | [sql.cpp](../../src/frontend/sql.cpp)、[bound_plan.hpp](../../include/cspark/plan/bound_plan.hpp)、[PG 工具](../../tools/pg_frontend/compile.py)；默认 SQL 和显式计划已统一为真实 PG → BoundPlan 的单表子集；旧 parser 绑定器已删除 | Join、DECIMAL 来源/算术、INSERT SELECT 明确拒绝；分布式成本和通用计划接口尚未落实 |
+| Dataset / Stage | [dataset.hpp](../../include/cspark/plan/dataset.hpp)、[logical.cpp](../../src/plan/logical.cpp)、[bound_aggregation.cpp](../../src/plan/bound_aggregation.cpp)；扫描/聚合接入，一 Dataset 一 Stage | 通用阶段融合未实现；Join 仍直接生成 Stage |
+| 任务 / Exchange | [plan.hpp](../../include/cspark/plan/plan.hpp)、[dataset.cpp](../../src/plan/dataset.cpp)；支持显式读取集合和预设桶合并；桶数仍为查询级 | 逻辑/物理 Task 未显式分层，独立 Exchange 布局及动态拆并未实现 |
+| AQE 统计 | [materialization.cpp](../../src/plan/materialization.cpp)、[stage_statistics.cpp](../../src/plan/stage_statistics.cpp)；已有已选输出的运行时物化统计和最终诊断 | 统计基础不等于 AQE；动态改写及任务映射尚未实现 |
+| Worker | [network.cpp](../../src/runtime/network.cpp)、[executor.hpp](../../include/cspark/executor/executor.hpp)；固定两槽，执行器各自持 database/connection | 尚未迁移到单共享实例、多任务独立连接模型 |
+| Shuffle | [network_coordinator.cpp](../../src/runtime/network_coordinator.cpp)、[network.cpp](../../src/runtime/network.cpp)；Worker 文件服务及 Coordinator 镜像/转发 | 独立服务契约和不经 Coordinator 的目标路径尚未落实 |
+| 扫描 | [scan.hpp](../../include/cspark/table/scan.hpp)、[scan.cpp](../../src/table/scan.cpp)；固定快照并规划文件，source_dataset 按文件/对象展开 | 通用可配置范围 Split 接口尚未实现 |
+| 事务 | [catalog_service.hpp](../../include/cspark/catalog/catalog_service.hpp)、[append.cpp](../../src/transaction/append.cpp)、[insert_context.cpp](../../src/transaction/insert_context.cpp)；已有条件提交及写入流程 | 独立 TM 职责尚未统一为目标接口 |
+| 扩展 | [schema.hpp](../../include/cspark/common/schema.hpp)、[expression.hpp](../../include/cspark/common/expression.hpp)、FileIO/TableFormat | 已有部分类型及接口，不代表统一注册与能力协商完成 |
 
 已有任务重试、取消、Checkpoint 和 lineage 修复能力保留。本阶段不以完整恢复设计为前置，也不删除已有能力。保留 Task/Attempt 分离、逻辑输出/运行位置分离以及完整输出发布等基础；AQE 持久版本切换和完整恢复机制后续专项细化。
 
 [F01 交付](../work-items/F01-result.md)记录了其最终 27 项 CTest 和控制台检查；[F01 实现映射](../work-items/F01-design.md)解释该切片，均不代表目标架构已全部实现。物理多主机、规模容量和性能必须凭相应实测声明。
+
+### 代码模块与依赖（2026-10-22）
+
+实现目录和公共头文件一一对应，不再把 SQL、计划、存储都放进 network/executor 构建目标。
+
+| 模块目录 | 构建目标 | 负责 |
+|---|---|---|
+| `common` | `cspark_common` | Schema、类型、表达式 |
+| `executor` | `cspark_executor` | DuckDB 包装 |
+| `storage` | `cspark_storage` | S3/HDFS、本地不可变文件和指纹 |
+| `plan` | `cspark_plan` | BoundPlan、Dataset、执行图、lowering、物化统计 |
+| `frontend` | `cspark_frontend` | 默认 SQL → 私有 PG → BoundPlan；PG C/Python 代码在 `tools/pg_frontend` |
+| `runtime` | `cspark_tasks`、`cspark_network` | Task 协议、Worker、调度、Coordinator 与恢复 |
+| `catalog` | `cspark_catalog` | Catalog 存储、服务、发布确认 |
+| `table` | `cspark_table` | 表定义、Iceberg、固定扫描与 FileIO 适配 |
+| `transaction` | `cspark_transaction` | Append/overwrite 与写入恢复 |
+| `cli` | 可执行文件 `cspark` | 参数、模块装配 |
+
+公共头文件位于 `include/cspark/<module>/`，实现位于 `src/<module>/`，C++ 测试位于 `tests/<module>/`。公共类型 → Task 协议 → 计划 → 前端/运行时；前端与运行时分别依赖计划，运行时不依赖 SQL 编译器。Catalog RPC 当前复用 NetworkClient，因此仍依赖运行时；表格式依赖 Catalog，事务依赖表格式与运行时。这是当前真实依赖，不宣称已经完成独立传输库或 TM 目标接口。后续职责细拆直接修改本节。
+
+统一前端当前每次编译在私有 PG 中安装来源结构，调用真实分析/规划后停止；依赖须预先准备，不使用用户已有数据库。单表阶段要求恰好一个注册来源，支持 INTEGER/BIGINT/TEXT/BOOLEAN/DATE；多聚合和 HAVING 沿用 v2。旧路径的 Join、DECIMAL 来源/算术和 INSERT SELECT 按本次确认范围暂时拒绝，底层执行、写入和恢复能力保留。实验 PG C 实现和 libpg_query 绑定器均退出运行路径。此处不表示分布式成本优化或 PG 服务常驻化已完成。
 
 ## 13. 开发与新终端交接
 

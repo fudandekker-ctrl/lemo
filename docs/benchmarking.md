@@ -232,7 +232,7 @@ row condition from the 8 MiB stored-byte condition in this fixture. This checks
 branch correctness, not that the threshold is a performance optimum. Byte and
 fanout thresholds need separate fixtures.
 
-Planner-level byte/fanout tests live in `tests/frontend_test.cpp`. They cover the
+Planner-level byte/fanout tests live in `tests/frontend/frontend_test.cpp`. They cover the
 inclusive 8 MiB right-table limit, the 64 MiB estimated total-transfer limit,
 9 source files constrained to 8 actual probe partitions, the integer-divided
 9-probe boundary (7,456,540 bytes accepted, 7,456,541 rejected), and UINT64_MAX
@@ -298,7 +298,7 @@ interval; unknown or fixture requests in that interval fail the benchmark.
 Three rounds in `runs/s3-scan-http-roles/report.json` passed exact result/snapshot
 checks. Each round attributed 3 Parquet GETs / 49,152 response-body bytes to the
 Coordinator, and 6 GETs / 59,447 bytes to Workers collectively. Coordinator also
-made all five metadata/control GETs. `src/scan.cpp` performs Parquet statistics,
+made all five metadata/control GETs. `src/table/scan.cpp` performs Parquet statistics,
 schema and field-ID validation during planning, explaining why Coordinator data-
 file requests exist despite zero TCP source distribution. These observations do
 not imply the Coordinator scans all rows or forwards S3 data to Workers.

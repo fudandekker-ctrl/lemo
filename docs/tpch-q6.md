@@ -1,5 +1,7 @@
 # TPC-H Q6：首个分布式 SQL 闭环
 
+> 2026-10-22 前端统一说明：本文旧 SQL 能力/复现记录属于历史版本。当前单表 PG 主线明确拒绝 Join、DECIMAL 来源/算术和 INSERT SELECT；底层执行/存储能力保留。当前入口及依赖见 [frontend.md](frontend.md)。
+
 ## 实现
 
 原始 DuckDB v1.4.3 Q6 不改写，经 PostgreSQL AST、自有表达式/类型绑定进入两阶段计划：每个源文件在 Worker 过滤并计算局部 SUM，按全局 NULL 键交换后合并，Coordinator 收集结果。没有将整条查询转交单机执行。

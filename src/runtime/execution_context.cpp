@@ -1,0 +1,110 @@
+#include "cspark/runtime/coordinator_checkpoint.hpp"
+#include <charconv>
+#include <fstream>
+#include <iomanip>
+#include <set>
+#include <sstream>
+
+namespace cspark {
+namespace {
+constexpr uint64_t max_bytes = 8 * 1024 * 1024;
+void require(bool value, const char *message) {
+    if (!value) throw std::runtime_error(std::string("execution context: ") + message);
+}
+std::set<std::filesystem::path> sources(const ExecutionPlan &plan) {
+    std::set<std::filesystem::path> result;
+    for (const auto &stage : plan.stages) for (const auto &task : stage.tasks)
+        for (const auto &input : task.inputs) if (!input.file.empty()) result.insert(input.file);
+    require(result.size() <= 10000, "too many local sources"); return result;
+}
+const char *mode_name(QueryExecutionMode mode) {
+    switch (mode) {
+    case QueryExecutionMode::Query: return "query";
+    case QueryExecutionMode::LocalTable: return "local_table";
+    case QueryExecutionMode::RemoteTable: return "remote_table";
+    }
+    throw std::runtime_error("execution context: unknown mode");
+}
+void validate(const QueryExecutionContext &context, const ExecutionPlan &plan) {
+    const auto &o = context.options;
+    require(o.max_attempts > 0 && o.max_attempts <= 1000 && o.rpc_timeout_ms > 0 && o.rpc_timeout_ms <= 60000 &&
+            o.task_timeout_ms > 0 && o.task_timeout_ms <= 3600000 && o.admission_timeout_ms > 0 &&
+            o.admission_timeout_ms <= 3600000, "invalid retry/timeouts");
+    Endpoint::parse(Endpoint{o.advertise_host, 1}.str()); Endpoint::parse(context.depot.str()); mode_name(context.mode);
+    if (context.mode != QueryExecutionMode::Query) {
+        bool sink = false;
+        for (const auto &stage : plan.stages) if (stage.id == plan.result_stage) sink = stage.operation == TaskOperation::WriteTable;
+        require(sink && plan.result_sql == "SELECT * FROM input", "table mode does not match plan");
+    }
+    const auto expected = sources(plan);
+    require(expected.size() == context.local_inputs.size(), "source set differs from plan");
+    for (const auto &entry : context.local_inputs)
+        require(expected.count(entry.first) && entry.second.sha256.size() == 64 &&
+                entry.second.sha256.find_first_not_of("0123456789abcdef") == std::string::npos, "invalid source fingerprint");
+}
+uint64_t number(std::istream &in, uint64_t maximum) {
+    std::string token; require(bool(in >> token), "missing integer"); uint64_t value = 0;
+    const auto parsed = std::from_chars(token.data(), token.data() + token.size(), value);
+    require(parsed.ec == std::errc{} && parsed.ptr == token.data() + token.size() && value <= maximum, "invalid integer"); return value;
+}
+std::string quoted(std::istream &in) {
+    in >> std::ws; require(in.peek() == '"', "expected quoted field");
+    std::string value; require(bool(in >> std::quoted(value)) && value.find('\0') == std::string::npos, "invalid quoted field"); return value;
+}
+}
+void save_execution_context(const std::filesystem::path &directory, const std::string &query,
+                            const ExecutionPlan &plan, const NetworkOptions &options,
+                            QueryExecutionMode mode, const Endpoint &depot) {
+    require(!query.empty() && query.size() <= 80 && query.find('\0') == std::string::npos, "invalid query identity");
+    QueryExecutionContext context{mode, options, depot, {}};
+    for (const auto &path : sources(plan)) context.local_inputs.emplace(path, fingerprint_local_file(path));
+    validate(context, plan);
+    std::ostringstream out;
+    out << "CSPARK_EXECUTION_CONTEXT 1\n" << std::quoted(query) << ' ' << mode_name(mode) << '\n'
+        << options.max_attempts << ' ' << options.rpc_timeout_ms << ' ' << options.task_timeout_ms << ' '
+        << options.admission_timeout_ms << ' ' << std::quoted(options.advertise_host) << ' ' << std::quoted(depot.str()) << '\n'
+        << context.local_inputs.size() << '\n';
+    for (const auto &entry : context.local_inputs)
+        out << std::quoted(entry.first.string()) << ' ' << entry.second.bytes << ' ' << std::quoted(entry.second.sha256) << '\n';
+    const auto text = out.str(); require(text.size() <= max_bytes, "context too large");
+    const auto temporary = directory / "execution.context.tmp";
+    require(!std::filesystem::exists(temporary) && !std::filesystem::exists(directory / "execution.context"), "context already exists");
+    { std::ofstream file(temporary, std::ios::binary); file << text; file.close(); require(bool(file), "context write failed"); }
+    publish_local_file(temporary, directory / "execution.context"); std::filesystem::remove(temporary);
+}
+QueryExecutionContext read_execution_context(const std::filesystem::path &directory, const std::string &query,
+                                           const ExecutionPlan &plan) {
+    const auto path = directory / "execution.context";
+    require(std::filesystem::file_size(path) <= max_bytes, "context too large");
+    const auto before = fingerprint_local_file(path); require(before.bytes <= max_bytes, "context too large");
+    std::ifstream file(path, std::ios::binary); std::string text(static_cast<size_t>(before.bytes), '\0');
+    file.read(text.data(), static_cast<std::streamsize>(text.size()));
+    require(bool(file) && file.peek() == std::char_traits<char>::eof(), "context size changed");
+    const auto after = fingerprint_local_file(path);
+    require(before.bytes == after.bytes && before.sha256 == after.sha256 && text.find('\0') == std::string::npos, "context changed or contains NUL");
+    std::istringstream in(text); std::string magic, mode;
+    require(bool(in >> magic) && magic == "CSPARK_EXECUTION_CONTEXT" && number(in, 1) == 1, "unsupported context version");
+    require(!query.empty() && quoted(in) == query, "query identity mismatch"); require(bool(in >> mode), "missing mode");
+    QueryExecutionContext result;
+    if (mode == "query") result.mode = QueryExecutionMode::Query;
+    else if (mode == "local_table") result.mode = QueryExecutionMode::LocalTable;
+    else if (mode == "remote_table") result.mode = QueryExecutionMode::RemoteTable;
+    else throw std::runtime_error("execution context: unknown mode");
+    auto &o = result.options;
+    o.max_attempts = static_cast<uint32_t>(number(in, 1000));
+    o.rpc_timeout_ms = static_cast<int>(number(in, 60000)); o.task_timeout_ms = static_cast<int>(number(in, 3600000));
+    o.admission_timeout_ms = static_cast<int>(number(in, 3600000)); o.advertise_host = quoted(in);
+    result.depot = Endpoint::parse(quoted(in)); const auto count = number(in, 10000);
+    for (uint64_t i = 0; i < count; ++i) {
+        const auto source = quoted(in); const auto bytes = number(in, UINT64_MAX); const auto digest = quoted(in);
+        require(result.local_inputs.emplace(source, FileFingerprint{bytes, digest}).second, "duplicate source");
+    }
+    in >> std::ws; require(in.eof(), "trailing data"); validate(result, plan); return result;
+}
+void verify_execution_inputs(const QueryExecutionContext &context) {
+    for (const auto &entry : context.local_inputs) {
+        const auto actual = fingerprint_local_file(entry.first);
+        require(actual.bytes == entry.second.bytes && actual.sha256 == entry.second.sha256, "local input changed since original execution");
+    }
+}
+} // namespace cspark

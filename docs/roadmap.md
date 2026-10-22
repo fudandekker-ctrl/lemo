@@ -1,5 +1,7 @@
 # 分布式 SQL 引擎实施记录
 
+> 2026-10-22 前端统一说明：本文旧 SQL 能力/复现记录属于历史版本。当前单表 PG 主线明确拒绝 Join、DECIMAL 来源/算术和 INSERT SELECT；底层执行/存储能力保留。当前入口及依赖见 [frontend.md](frontend.md)。
+
 后续统一架构、依赖顺序和独立分支任务以 [设计与协作入口](design/README.md) 为入口。本文件保留既有实施历史，不作为新任务的唯一任务描述。
 
 ## 原始原型目标与完成标准
@@ -35,7 +37,7 @@
 ## 2026-10-21：PG parser 接入进展
 
 - 固定归档 SHA-256：`1315eb938e465e4675e2fe489f05140bd81180dfabd484c15d7ef6e14e9f9120`，bootstrap 首次安装及重复执行成功。
-- `src/sql.cpp` 通过 `pg_query_parse_protobuf` 和 protobuf-c 解码真实 PG AST；已移除手写 tokenizer/语法递归下降。RAII 释放解析结果，编译时限制 PG 版本。
+- `src/frontend/sql.cpp` 通过 `pg_query_parse_protobuf` 和 protobuf-c 解码真实 PG AST；已移除手写 tokenizer/语法递归下降。RAII 释放解析结果，编译时限制 PG 版本。
 - CMake 构建通过；聚焦 `network_cluster` 通过（16.91 秒），覆盖原有 SQL、两条新增 PG 语法查询、18 类以上不支持语义/语法拒绝以及既有网络故障恢复。
 - 尚未运行本阶段最终完整回归：A 阶段仍需完成独立绑定表达式/类型/逻辑计划及固定 Schema 的逐步替换，完成后再做最终回归。
 - 下一步：将 AST 转换与语义绑定/物理计划生成拆开，引入可表达列 ID、类型和空值性的 Schema；保留当前执行器作为迁移后端。B–E 阶段仍未完成，不能据本次测试宣称目标完成。
@@ -51,7 +53,7 @@
 ## 2026-10-21：独立逻辑计划与带结构的表目录
 
 - TableCatalog 的值改为 TableDefinition（文件列表 + Schema）。PG AST 的绑定产出自有 LogicalPlan，含关系定义副本、绑定投影、类型、过滤、Join、分组和输出结构；不保存 PG 指针。
-- `bind_sql` 与 `lower_logical_plan` 分离；物理生成迁入 `src/logical.cpp`。EXPLAIN 展示逻辑层再展示阶段图。绑定可识别其他表 Schema，旧物理后端仍明确拒绝非两列 BIGINT 结构，避免静默降级。
+- `bind_sql` 与 `lower_logical_plan` 分离；物理生成迁入 `src/plan/logical.cpp`。EXPLAIN 展示逻辑层再展示阶段图。绑定可识别其他表 Schema，旧物理后端仍明确拒绝非两列 BIGINT 结构，避免静默降级。
 - 新增目录变更隔离、列 ID 保留、SUM/COUNT 类型与空值性、过期绑定、错误比较类型和物理能力拒绝测试；增加 SUM(user_id) 的网络结果对照。
 - 构建成功，frontend/network_cluster 聚焦 2/2 通过（18.53 秒）；原有 SQL 与故障恢复仍通过。
 - A 尚待：把 Schema 和局部输出约束带入任务协议，解除固定列名/操作的执行限制；随后完成本阶段一次完整回归。B–E 保持待实现。

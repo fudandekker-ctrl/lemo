@@ -10,9 +10,6 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-spec = importlib.util.spec_from_file_location('p01_validate', ROOT/'experiments/pg_frontend/validate.py')
-p01 = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(p01)
 TYPES = {'int64': (0, 0, 0), 'int32': (5, 0, 0), 'boolean': (2, 0, 0),
          'text': (3, 0, 0), 'date': (4, 0, 0)}
 
@@ -28,7 +25,7 @@ def adapt(plan, source, snapshot=None, mapping=None):
         if mapping is None: raise ValueError('v2 requires explicit relation mapping')
         from aggregate import adapt_aggregation
         return adapt_aggregation(plan,source,snapshot,mapping)
-    catalog = mapping or json.loads((ROOT/'experiments/pg_frontend/fixtures/catalog.json').read_text())
+    catalog = mapping or json.loads((ROOT/'tools/pg_frontend/fixtures/catalog.json').read_text())
     if plan.get('format') == 'cspark-pg':
         spec = importlib.util.spec_from_file_location('pg_validate', ROOT/'tools/pg_frontend/validate.py')
         validator = importlib.util.module_from_spec(spec)
@@ -37,7 +34,7 @@ def adapt(plan, source, snapshot=None, mapping=None):
     else:
         if mapping is not None:
             raise ValueError('dynamic mapping requires cspark-pg export')
-        p01.validate(plan)
+        raise ValueError('retired experimental plan format; recompile with the unified PG frontend')
     lines = ['CSPARK_BOUND_PLAN 1', 'semantics 1', 'source '+quoted(source)]
     if snapshot is None:
         lines.append('snapshot 0')
@@ -91,7 +88,7 @@ def adapt(plan, source, snapshot=None, mapping=None):
     lines.append('schema '+str(len(catalog['fields'])))
     for f in catalog['fields']:
         # Pinned dynamic sources retain metadata constraints for Iceberg validation.
-        field(f['field_id'], f['name'], f['type'], int(f['nullable']) if mapping is not None and snapshot is not None else 1)
+        field(f['field_id'], f['name'], f['type'], int(f['nullable']) if mapping is not None else 1)
     r = plan['relation']
     filters = r['input']['filter']
     lines += ['nodes '+str(3 if filters else 2), 'node 1 scan 0', 'outputs 0']
@@ -116,7 +113,7 @@ def adapt(plan, source, snapshot=None, mapping=None):
             if o['expression']['kind'] != 'column':
                 raise ValueError('public v1 projection requires column')
             slot = o['expression']['field_id']
-            nullable = int(catalog['fields'][slot-1]['nullable']) if mapping is not None and snapshot is not None else 1
+            nullable = int(catalog['fields'][slot-1]['nullable']) if mapping is not None else 1
             field(o['output_id'], o['name'], o['expression']['type']['name'], nullable)
             expression(o['expression'])
     lines.append('end')

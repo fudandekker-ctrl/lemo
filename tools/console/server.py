@@ -334,7 +334,7 @@ class Console:
             raise ValueError('绑定与数据源不匹配')
         if frontend=='pg' and not source and not self.pg_available:
             raise ValueError('PG 入口需要已准备的私有 PG 17.4 和固定五字段 orders 表')
-        if frontend=='pg' and strategy!='shuffle':
+        if strategy!='shuffle':
             raise ValueError('PG 单表入口暂不支持连接策略')
         with self.lock:
             if self.closed.is_set():
@@ -367,7 +367,7 @@ class Console:
             self._save(job)
 
     def _command(self, command, path, input_text=None):
-        env = dict(os.environ, CSPARK_PROFILE_TASKS='1')
+        env = dict(os.environ, CSPARK_PROFILE_TASKS='1', CSPARK_PG_FRONTEND_DEPS=str(self.opts.pg_deps))
         with self.lock:
             if self.closed.is_set():
                 raise RuntimeError('控制台关闭，查询已中断')
@@ -414,7 +414,7 @@ class Console:
                                        '--source','orders','--output',str(bound),'--deps',str(self.opts.pg_deps),'--run-dir',str(folder/'pg-planner')],folder/'compile.log')
                         options += ['--bound-plan',str(bound)]
                     else:
-                        options += ['--sql',job['sql'],'--join-strategy',job['strategy']]
+                        options += ['--sql',job['sql']]
                 self._command([str(self.binary),'explain',*options],folder/'explain.txt')
                 if job['mode']=='execute':
                     self._set(job,status='running')
@@ -589,7 +589,7 @@ def options(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     candidates = [p for p in [ROOT/'build/cspark',*ROOT.glob('runs/*/cspark')] if p.is_file()]
     default_binary = max(candidates,key=lambda p:p.stat().st_mtime) if candidates else ROOT/'build/cspark'
-    default_pg = ROOT/'.deps/p01'
+    default_pg = ROOT/'.deps/pg'
     if not default_pg.exists() and (ROOT.parent/'cspark-p01/.deps/p01/install/bin/pg_config').exists():
         default_pg = ROOT.parent/'cspark-p01/.deps/p01'
     parser.add_argument('--binary',type=Path,default=default_binary)

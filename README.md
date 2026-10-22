@@ -1,12 +1,12 @@
 # cspark
 
-当前实现已有显式 PG 公共计划、Catalog 查询、分组/多聚合及 F01 分区计算内核，交付与验证见[实现索引](docs/work-items/README.md)。默认 SQL 入口仍保留 parser + 自有绑定路径，AQE 尚未实现；后续统一 PG 主线、单 Worker 单 DuckDB 实例及独立 Shuffle Service 等目标见[标准架构设计](docs/design/README.md)。
+当前实现已有显式 PG 公共计划、Catalog 查询、分组/多聚合及 F01 分区计算内核，交付与验证见[实现索引](docs/work-items/README.md)。默认 SQL 与显式计划已统一为完整 PG 单表主线，实现/头文件/测试按模块分目录，当前范围及验证见 [U03](docs/work-items/U03-result.md)。AQE 尚未实现；单 Worker 单 DuckDB 实例及独立 Shuffle Service 等目标见[标准架构设计](docs/design/README.md)。
 
 用 C++ 实现分布式执行层、用 DuckDB 实现节点内部计算的实验项目。
 
 总体架构统一维护在[标准架构设计](docs/design/README.md)，新终端从该文件开始：包含模块职责、核心抽象、执行链路、当前实现差距及开发交接规则，无需查阅历史聊天。
 
-后续优化采用全局初始规划、分布式 AQE 和 DuckDB 局部优化分工；默认 SQL 入口仍使用 PG parser；另有显式公共计划入口连接真实 PG planner，限于已列明的单表子集。AQE 尚未实现。职责、现有代码缺口及分步验收见 [标准设计中的优化分工](docs/design/README.md#3-前端与自有计划)。
+后续优化采用全局初始规划、分布式 AQE 和 DuckDB 局部优化分工；默认 SQL 和显式公共计划统一复用真实 PG planner，限于已列明的单表子集；Join、DECIMAL 来源/算术和 INSERT SELECT 当前明确拒绝。AQE 尚未实现。职责、现有代码缺口及分步验收见 [标准设计中的优化分工](docs/design/README.md#3-前端与自有计划)。
 
 当前通过统一执行计划实现两阶段聚合和网络双边 Shuffle Inner Join，聚合提供**本地子进程模式和长驻 Worker 网络模式**。网络模式已完成单机独立进程及 macOS/Linux VM 混合执行、进程故障恢复验证，具备跨主机寻址接口；跨物理主机部署尚未验证，SQL 入口只覆盖明确限定的子集，也不是 Spark 的兼容替代品。
 
@@ -16,13 +16,13 @@
 
 ```sh
 python3 scripts/bootstrap_duckdb.py
-python3 scripts/bootstrap_pg_query.py
+python3 scripts/bootstrap_pg.py
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-SQL 解析器固定为 libpg_query **17-6.1.0**（PostgreSQL 17.4 parser）；bootstrap 从固定提交下载、验证摘要并构建静态库，需 C 编译器和 make。
+SQL 统一使用完整 PostgreSQL **17.4** 分析、改写和规划，依赖由 `scripts/bootstrap_pg.py` 校验下载并构建。默认依赖目录 `.deps/pg`；已有安装可用 CMake `-DCSPARK_PG_FRONTEND_DEPS=PATH` 配置，运行时同名环境变量可覆盖。需要 Python、C 编译器、make、bison/flex；不再构建或链接 libpg_query。
 
 计算依赖固定为 DuckDB **v1.4.3**，不是自动追踪最新版。下载器校验官方发布归档的 SHA-256。下载地址、大小和摘要均在 `scripts/bootstrap_duckdb.py` 中；首次构建需要网络。
 
@@ -81,11 +81,11 @@ CLI 每侧一个文件；C++ `NetworkCoordinator::inner_join(left, right)` 接�
 
 ## SQL 查询与 EXPLAIN
 
-新增 `sql` 命令，可注册 Parquet 表并自动生成执行计划，支持列投影、比较过滤、SUM/COUNT（全局或按键分组）和单键 Inner Join。`explain` 读取本地 Parquet 元信息后查看计划，无需 Worker、不提交任务。不支持的语法会明确拒绝。命令示例、语义和限制见 [SQL 使用说明](docs/sql.md)。
+新增 `sql` 命令，可注册 Parquet 表并自动生成执行计划，支持列投影、基础过滤、单键分组、多 SUM/COUNT/MIN/MAX 和受限 HAVING；SQL Join、DECIMAL 来源/算术及 INSERT SELECT 当前拒绝。`explain` 读取本地 Parquet 元信息后查看计划，无需 Worker、不提交任务。不支持的语法会明确拒绝。命令示例、语义和限制见 [SQL 使用说明](docs/sql.md)。
 
 ## PG 聚合扩展
 
-[P04 分组与多聚合](docs/pg-aggregation.md) 增加显式公共计划 v2，支持单字段分组、多个 SUM/COUNT/MIN/MAX 和受限 HAVING；v1 及原生入口保留。聚合结果先完成范围检查与发布，再执行 HAVING/投影，避免隐藏溢出。完整支持范围与验证状态以交付记录为准。
+[P04 分组与多聚合](docs/pg-aggregation.md) 增加显式公共计划 v2，支持单字段分组、多个 SUM/COUNT/MIN/MAX 和受限 HAVING；v1 计划兼容；默认 SQL 与显式计划共用真实 PG 主线。聚合结果先完成范围检查与发布，再执行 HAVING/投影，避免隐藏溢出。完整支持范围与验证状态以交付记录为准。
 
 ## 自有与外部 Catalog 查询
 
@@ -93,7 +93,7 @@ CLI 每侧一个文件；C++ `NetworkCoordinator::inner_join(left, right)` 接�
 
 ## 显式 PG 公共计划入口
 
-`tools/pg_frontend/compile.py` 用真实 PG 17.4 编译查询，默认保留固定演示映射，也可通过 `--binding` 使用 C01 动态目录结构，导出公共带类型计划；`sql` / `explain --bound-plan FILE` 校验后生成现有执行图。支持扫描、过滤、列投影和一个无分组 SUM，包含固定 Catalog revision/快照核验与 DECIMAL(38,0) 溢出检查。示例、语义与固定映射限制见 [公共计划 v1](docs/bound-plan.md)；实际完整链路和回归见 [P02 交付](docs/work-items/P02-result.md)。默认 `--sql` 入口没有自动切换。
+`tools/pg_frontend/compile.py` 用真实 PG 17.4 编译查询，默认保留固定演示映射，也可通过 `--binding` 使用 C01 动态目录结构，导出公共带类型计划；`sql` / `explain --bound-plan FILE` 校验后生成现有执行图。支持扫描、基础过滤、列投影、单键分组、多聚合及受限 HAVING，包含固定 Catalog revision/快照核验与 DECIMAL(38,0) 溢出检查。示例、语义与固定映射限制见 [公共计划 v1](docs/bound-plan.md)；实际完整链路和回归见 [P02 交付](docs/work-items/P02-result.md)。默认 `--sql` 已统一走相同 PG 编译器，不再回退旧绑定器。当前仅支持单表；Join、DECIMAL 来源/算术和 INSERT SELECT 明确拒绝。
 
 ## 统一执行计划与可配置查询
 
@@ -145,18 +145,18 @@ Worker 将捕获到的 SQL、输入结构、输入缺失/大小变化等异常�
 
 ## 代码与验证
 
-- `include/cspark/executor.hpp`、`src/executor.cpp`：DuckDB C API 的 C++ RAII 封装，流式分批读取、错误传播和取消。
-- `include/cspark/task.hpp`、`src/task.cpp`：任务及结果结构、协议读写、结果验收和分区选择。
-- `src/task_execution.cpp`：按任务描述执行 SQL、分区输出、生成统计并提交清单。
-- `include/cspark/scheduler.hpp`、`src/scheduler.cpp`：本地进程调度、任务状态、失败分类、有限重试和成功结果选择。
-- `include/cspark/sql.hpp`、`src/sql.cpp`：表目录、有限 SQL 解析和执行计划生成。
-- `include/cspark/plan.hpp`、`src/plan.cpp`：阶段图、任务输入引用、固定结构、计划构造与依赖校验。
-- `src/network.cpp`、`src/network_coordinator.cpp`：长驻 Worker、TCP 控制和流式文件传输、网络调度及副本回退。
-- `src/main.cpp`：本地/网络入口、固定计划、数据生成和基准核对。
-- `tests/executor_test.cpp`：分批读取、空结果、绑定/执行错误、回调异常、读取取消和计算中取消。
-- `tests/task_test.cpp`：协议往返、畸形描述、身份/文件/分区校验、三分区、行数及尝试隔离。
-- `tests/scheduler_test.cpp`：真实 SIGKILL 后恢复并对照单机结果、成功任务复用、重试上限、不可重试错误、提交后死亡和子进程回收；故障注入仅存在于测试 Worker 中。
-- `tests/network_test.cpp`：真实服务进程的网络执行、并发、重复提交、回包丢失、超时、迟到结果和节点故障恢复。
+- `include/cspark/executor/executor.hpp`、`src/executor/executor.cpp`：DuckDB C API 的 C++ RAII 封装，流式分批读取、错误传播和取消。
+- `include/cspark/runtime/task.hpp`、`src/runtime/task.cpp`：任务及结果结构、协议读写、结果验收和分区选择。
+- `src/runtime/task_execution.cpp`：按任务描述执行 SQL、分区输出、生成统计并提交清单。
+- `include/cspark/runtime/scheduler.hpp`、`src/runtime/scheduler.cpp`：本地进程调度、任务状态、失败分类、有限重试和成功结果选择。
+- `include/cspark/frontend/sql.hpp`、`src/frontend/sql.cpp`：表目录、有限 SQL 解析和执行计划生成。
+- `include/cspark/plan/plan.hpp`、`src/plan/plan.cpp`：阶段图、任务输入引用、固定结构、计划构造与依赖校验。
+- `src/runtime/network.cpp`、`src/runtime/network_coordinator.cpp`：长驻 Worker、TCP 控制和流式文件传输、网络调度及副本回退。
+- `src/cli/main.cpp`：本地/网络入口、固定计划、数据生成和基准核对。
+- `tests/executor/executor_test.cpp`：分批读取、空结果、绑定/执行错误、回调异常、读取取消和计算中取消。
+- `tests/runtime/task_test.cpp`：协议往返、畸形描述、身份/文件/分区校验、三分区、行数及尝试隔离。
+- `tests/runtime/scheduler_test.cpp`：真实 SIGKILL 后恢复并对照单机结果、成功任务复用、重试上限、不可重试错误、提交后死亡和子进程回收；故障注入仅存在于测试 Worker 中。
+- `tests/runtime/network_test.cpp`：真实服务进程的网络执行、并发、重复提交、回包丢失、超时、迟到结果和节点故障恢复。
 - CTest `aggregation`：NULL、负数、最小 BIGINT、空输入、空分区、大整数精度、热点分组、Worker 失败传播及跨进程尝试选择。
 
 每个 Executor 只允许一个活动查询；回调收到的 chunk 仅在回调内有效。其他线程可调用 `request_cancel()`，调用方必须确保 Executor 存活且查询线程结束后再销毁它。网络查询另有 `NetworkCoordinator::request_cancel()`，负责查询围栏、远端取消和清理；具体竞态与发布规则见 [网络执行说明](docs/network.md)。

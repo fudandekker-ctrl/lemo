@@ -1,6 +1,6 @@
 # 统一执行计划
 
-`include/cspark/plan.hpp` 定义查询计划，`src/plan.cpp` 构造聚合/Join 计划并校验依赖；`NetworkCoordinator::execute(plan)` 统一调度。原有网络 `aggregate`、`inner_join` 接口只负责构造计划。本地聚合也使用同一个计划构造器，通过 LocalScheduler 执行阶段。
+`include/cspark/plan/plan.hpp` 定义查询计划，`src/plan/plan.cpp` 构造聚合/Join 计划并校验依赖；`NetworkCoordinator::execute(plan)` 统一调度。原有网络 `aggregate`、`inner_join` 接口只负责构造计划。本地聚合也使用同一个计划构造器，通过 LocalScheduler 执行阶段。
 
 ## 描述内容
 

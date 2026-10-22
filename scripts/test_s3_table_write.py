@@ -346,7 +346,7 @@ try:
         assert 'removed=6 already_absent=0 retained_reservations=1' in run(multi_gc).stdout
         assert 'removed=0 already_absent=6 retained_reservations=1' in run(multi_gc).stdout
         assert multi_table.scan().to_arrow().num_rows == 9
-        # End-to-end PG INSERT SELECT with two real Workers and unknown commit.
+        # Explicit physical write fixture with two real Workers and unknown commit. SQL INSERT is rejected separately.
         insert_workers = []
         try:
             endpoints = []
@@ -362,17 +362,17 @@ try:
                         break
                     time.sleep(.01)
                 endpoints.append((work / 'endpoint').read_text().split()[0])
-            insert_args = [sys.argv[2], 'insert', str(root / 'insert-job'), '--catalog', address,
+            insert_args = [sys.argv[1], 'write-fixture', str(root / 'insert-job'), '--catalog', address,
                 '--catalog-table', 'orders', '--storage', 's3', '--extensions', sys.argv[3],
                 '--request-id', 'insert-sql', '--snapshot-id', '110', '--timestamp-ms', str(now + 9),
                 '--write-directory', str(root / 'insert-write'), '--s3-prefix', 's3://cspark-test/insert-sql',
-                '--sql', 'INSERT INTO orders SELECT * FROM orders']
+                '--fixture', 'copy']
             for endpoint in endpoints:
                 insert_args += ['--worker', endpoint]
             with CommitFaultProxy(address, False) as proxy:
                 insert_args[4] = proxy.endpoint
-                run(insert_args, False)
-                assert proxy.dropped
+                failed_write = run(insert_args, False)
+                assert proxy.dropped, failed_write.stderr
             context = (root / 'insert-job/insert.context').read_text().splitlines()
             assert context[0] == 'CSPARK_INSERT_CONTEXT 1'
             identity = shlex.split(context[1])
@@ -516,11 +516,11 @@ try:
                     break
                 time.sleep(.01)
             worker_endpoint = (work / 'endpoint').read_text().split()[0]
-            successful = [sys.argv[2], 'insert', str(root / 'release-job'), '--catalog', address,
+            successful = [sys.argv[1], 'write-fixture', str(root / 'release-job'), '--catalog', address,
                 '--catalog-table', 'orders', '--storage', 's3', '--extensions', sys.argv[3],
                 '--worker', worker_endpoint, '--request-id', 'release-insert', '--snapshot-id', '116',
                 '--timestamp-ms', str(now + 15), '--write-directory', str(root / 'release-write'),
-                '--s3-prefix', 's3://cspark-test/release-insert', '--sql', 'INSERT INTO orders SELECT * FROM orders WHERE user_id > 999999']
+                '--s3-prefix', 's3://cspark-test/release-insert', '--fixture', 'empty']
             success = run(successful)
             assert 'revision=11' in success.stdout and 'cleanup pending' not in success.stderr
             fresh_timing = json.loads((root / 'release-write' / 'commit-timings.json').read_text())

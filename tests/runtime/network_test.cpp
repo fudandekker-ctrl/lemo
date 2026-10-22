@@ -1,0 +1,1637 @@
+#include "cspark/runtime/network.hpp"
+#include "cspark/plan/stage_statistics.hpp"
+#include "cspark/runtime/coordinator_checkpoint.hpp"
+#include "cspark/executor/executor.hpp"
+#include "cspark/storage/immutable_file.hpp"
+#include "cspark/frontend/sql.hpp"
+#include "cspark/plan/bound_plan.hpp"
+#include "cspark/plan/dataset.hpp"
+#include "cspark/table/table.hpp"
+
+#include <arpa/inet.h>
+#include <algorithm>
+#include <cerrno>
+#include <cstdlib>
+#include <csignal>
+#include <fcntl.h>
+#include <fstream>
+#include <future>
+#include <iomanip>
+#include <iostream>
+#include <map>
+#include <spawn.h>
+#include <sstream>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
+
+extern char **environ;
+namespace fs = std::filesystem;
+using namespace std::chrono_literals;
+namespace {
+void check(bool condition, const std::string &message) {
+    if (!condition) throw std::runtime_error(message);
+}
+void rejects(const std::function<void()> &action, const std::string &message) {
+    bool failed = false;
+    try { action(); } catch (const std::exception &) { failed = true; }
+    check(failed, "accepted " + message);
+}
+
+void verify_statistics(const fs::path &job, const std::string &query, bool success = true) {
+    const auto path = job / "stage-statistics.txt";
+    if (!success) { check(!fs::exists(path), "failed query retained valid statistics"); return; }
+    // The successful in-process Coordinator still holds its directory lease.
+    // Inspect immutable plan/selections directly; do not acquire a recovery lease.
+    const auto plan = cspark::load_plan(job / "execution.plan", query);
+    const auto attempts = cspark::load_attempt_checkpoints(job / "tasks", query);
+    check(cspark::read_query_fence(job, query) == cspark::QueryFence::Publishing,
+        "statistics without query publication intent");
+    const auto digest = cspark::fingerprint_local_file(job / "execution.plan").sha256;
+    std::ostringstream expected;
+    expected << "cspark_stage_statistics 1\nvalidity published_query_only\n";
+    for (const auto &stage : plan.stages) {
+        if (stage.operation == cspark::TaskOperation::WriteTable) {
+            expected << "stage " << stage.id << " unsupported write_table\n"; continue;
+        }
+        std::vector<cspark::ResultManifest> outputs;
+        for (const auto &attempt : attempts)
+            if (attempt.identity.stage_id == stage.id && attempt.selected && !attempt.invalidated)
+                outputs.push_back(*attempt.selected);
+        expected << cspark::encode_stage_statistics(cspark::summarize_stage(plan, query, digest, stage.id, outputs));
+    }
+    std::ifstream in(path);
+    const std::string actual{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    check(actual == expected.str(), "statistics differ from final durable selected manifests");
+}
+
+void drop_submit_reply(const cspark::Endpoint &endpoint, const std::string &session, const cspark::RemoteTask &task) {
+    std::ostringstream payload;
+    payload << std::quoted(session) << '\n' << cspark::encode_remote_task(task);
+    const auto text = payload.str();
+    const int fd = socket(AF_INET, SOCK_STREAM, 0);
+    check(fd >= 0, "cannot create lost-reply test socket");
+    struct Close { int fd; ~Close() { close(fd); } } cleanup{fd};
+    sockaddr_in address{};
+    address.sin_family = AF_INET; address.sin_port = htons(endpoint.port);
+    check(inet_pton(AF_INET, endpoint.host.c_str(), &address.sin_addr) == 1 &&
+          connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0, "cannot connect lost-reply socket");
+    unsigned char header[13] = {'C', 'S', 'P', '1', 2};
+    for (int i = 0; i < 8; ++i) header[5 + i] = static_cast<unsigned char>(static_cast<uint64_t>(text.size()) >> (56 - i * 8));
+    auto send_bytes = [&](const void *buffer, size_t bytes) {
+        auto p = static_cast<const char *>(buffer);
+        while (bytes) {
+            const auto count = send(fd, p, bytes, 0);
+            check(count > 0, "cannot send lost-reply request");
+            p += count; bytes -= static_cast<size_t>(count);
+        }
+    };
+    send_bytes(header, sizeof(header)); send_bytes(text.data(), text.size());
+    shutdown(fd, SHUT_WR); // The submit is complete; deliberately discard its response.
+}
+
+void run_cli(const fs::path &executable, const fs::path &job, const fs::path &a, const fs::path &b,
+             const std::vector<cspark::Endpoint> &nodes, const std::string &command = "cluster",
+             const std::string &statement = "SELECT user_id, COUNT(amount) AS n FROM orders GROUP BY user_id") {
+    std::vector<std::string> args{executable.string(), command, job.string(), a.string(), b.string(), nodes[0].str(), nodes[1].str()};
+    if (command == "run-aggregate" || command == "run-join") {
+        args = {executable.string(), command, job.string(), "--partitions", "4",
+                command == "run-join" ? "--left" : "--input", a.string(),
+                command == "run-join" ? "--right" : "--input", b.string(),
+                "--worker", nodes[0].str(), "--worker", nodes[1].str()};
+    }
+    if (command == "sql" || command == "explain") {
+        args = {executable.string(), command};
+        if (command == "sql") args.push_back(job.string());
+        const std::vector<std::string> options{"--table", "orders=" + a.string(), "--table", "orders=" + b.string(),
+            "--partitions", "4", "--sql", statement};
+        args.insert(args.end(), options.begin(), options.end());
+        if (command == "sql") {
+            args.insert(args.end(), {"--worker", nodes[0].str(), "--worker", nodes[1].str()});
+        }
+    }
+    std::vector<char *> argv;
+    for (auto &arg : args) argv.push_back(arg.data());
+    argv.push_back(nullptr);
+    pid_t pid;
+    check(posix_spawn(&pid, executable.c_str(), nullptr, nullptr, argv.data(), environ) == 0, "cannot launch coordinator CLI");
+    int status = 0;
+    pid_t waited;
+    do { waited = waitpid(pid, &status, 0); } while (waited < 0 && errno == EINTR);
+    check(waited == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0, "network coordinator CLI failed");
+}
+
+struct Worker {
+    pid_t pid = -1;
+    fs::path root;
+    cspark::Endpoint endpoint;
+    Worker(const fs::path &executable, fs::path directory) : root(std::move(directory)) {
+        fs::create_directories(root);
+        std::vector<std::string> args = {executable.string(), "serve", "127.0.0.1", "0", root.string()};
+        std::vector<char *> argv;
+        for (auto &arg : args) argv.push_back(arg.data());
+        argv.push_back(nullptr);
+        posix_spawn_file_actions_t actions;
+        posix_spawn_file_actions_init(&actions);
+        posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, (root / "worker.log").c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO);
+        const int status = posix_spawn(&pid, executable.c_str(), &actions, nullptr, argv.data(), environ);
+        posix_spawn_file_actions_destroy(&actions);
+        check(status == 0, "cannot launch network worker");
+        const auto deadline = std::chrono::steady_clock::now() + 10s;
+        while (std::chrono::steady_clock::now() < deadline) {
+            std::ifstream ready(root / "endpoint");
+            std::string address, session;
+            if (ready >> address >> session) {
+                endpoint = cspark::Endpoint::parse(address);
+                try { if (cspark::NetworkClient(endpoint).health() == session) return; } catch (...) {}
+            }
+            std::this_thread::sleep_for(10ms);
+        }
+        stop();
+        throw std::runtime_error("worker did not become ready: " + root.string());
+    }
+    void stop() {
+        if (pid <= 0) return;
+        kill(pid, SIGKILL);
+        while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
+        pid = -1;
+    }
+    ~Worker() { stop(); }
+};
+
+std::string scan(const std::vector<fs::path> &files) {
+    std::string sql = "read_parquet([";
+    for (size_t i = 0; i < files.size(); ++i) {
+        if (i) sql += ',';
+        sql += cspark::sql_string(files[i].string());
+    }
+    return sql + "])";
+}
+int64_t scalar(cspark::DuckDBExecutor &executor, const std::string &sql) {
+    int64_t value = -1;
+    executor.query(sql, [&](duckdb_data_chunk chunk) {
+        value = *static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk, 0)));
+        return true;
+    });
+    return value;
+}
+void verify(cspark::DuckDBExecutor &executor, const std::vector<fs::path> &inputs, const fs::path &result,
+            const std::string &map_sql = {}) {
+    executor.query("CREATE OR REPLACE TEMP VIEW input AS SELECT * FROM " + scan(inputs));
+    const auto expected = map_sql.empty() ?
+        "SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS total FROM input GROUP BY user_id" : map_sql;
+    const auto actual = "SELECT * FROM " + scan({result});
+    check(scalar(executor, "SELECT COUNT(*)::BIGINT FROM ((" + std::string(expected) + " EXCEPT ALL " + actual +
+                 ") UNION ALL (" + actual + " EXCEPT ALL " + expected + ")) differences") == 0,
+          "network query differs from single DuckDB");
+}
+
+void verify_join(cspark::DuckDBExecutor &executor, const std::vector<fs::path> &left,
+                 const std::vector<fs::path> &right, const fs::path &result) {
+    const auto expected = "SELECT l.user_id, l.amount AS left_amount, r.amount AS right_amount FROM " +
+        scan(left) + " l JOIN " + scan(right) + " r ON l.user_id = r.user_id";
+    const auto actual = "SELECT * FROM " + scan({result});
+    check(scalar(executor, "SELECT COUNT(*)::BIGINT FROM ((" + expected + " EXCEPT ALL " + actual +
+          ") UNION ALL (" + actual + " EXCEPT ALL " + expected + ")) differences") == 0,
+          "distributed join differs from DuckDB including duplicate multiplicity");
+}
+
+cspark::RemoteTask simple_task(const std::string &query, const cspark::RemoteFile &file) {
+    cspark::RemoteTask task;
+    task.spec.identity = {query, 0, 0, 0};
+    task.spec.inputs = {{"/network/input.parquet", file.bytes}};
+    task.spec.local_sql = "SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS partial_sum FROM input GROUP BY user_id";
+    task.spec.output_directory = "/network/output";
+    task.files = {file};
+    return task;
+}
+
+void wait_running(Worker &worker, const cspark::TaskIdentity &id) {
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    auto client = cspark::NetworkClient(worker.endpoint);
+    const auto session = client.health();
+    while (std::chrono::steady_clock::now() < deadline) {
+        try { if (client.status(session, id).state == "running") return; } catch (const cspark::NetworkError &) {}
+        std::this_thread::sleep_for(1ms);
+    }
+    throw std::runtime_error("task did not start on expected worker");
+}
+
+void run(const fs::path &executable, const fs::path &root, const fs::path &test_executable) {
+    cspark::DuckDBExecutor fixture((root / "fixture-spill").string());
+    const auto a = root / "a.parquet", b = root / "b.parquet", alternate = root / "alternate.parquet";
+    fixture.query("COPY (SELECT * FROM (VALUES (1::BIGINT,10::BIGINT),(-1,20),(NULL,30),(3,NULL),(-9223372036854775808,2)) t(user_id,amount)) TO " +
+                  cspark::sql_string(a.string()) + " (FORMAT PARQUET)");
+    fixture.query("COPY (SELECT * FROM (VALUES (1::BIGINT,40::BIGINT),(-1,50),(NULL,60),(3,NULL),(-9223372036854775808,3)) t(user_id,amount)) TO " +
+                  cspark::sql_string(b.string()) + " (FORMAT PARQUET)");
+    fixture.query("COPY (SELECT 2::BIGINT AS user_id, 9007199254740993::BIGINT AS amount) TO " +
+                  cspark::sql_string(alternate.string()) + " (FORMAT PARQUET)");
+    Worker first(executable, root / "worker-a"), second(executable, root / "worker-b");
+    const std::vector<cspark::Endpoint> nodes{first.endpoint, second.endpoint};
+    // Kill a real coordinator after a producer was selected and a consumer started.
+    for (int recovery_source = 0; recovery_source < 6; ++recovery_source) {
+    const auto interrupted_job = root / ("interrupted-coordinator-" + std::to_string(recovery_source));
+    std::vector<std::string> child_args{test_executable.string(), recovery_source == 5 ? "--resume-table-fixture" : (recovery_source == 4 ? "--resume-fixture-budget" : "--resume-fixture"), interrupted_job.string(), a.string(), first.endpoint.str()};
+    std::vector<char *> child_argv; for (auto &arg : child_args) child_argv.push_back(arg.data()); child_argv.push_back(nullptr);
+    pid_t interrupted = -1;
+    check(posix_spawn(&interrupted, child_args[0].c_str(), nullptr, nullptr, child_argv.data(), environ) == 0, "cannot spawn coordinator");
+    std::string interrupted_query;
+    try {
+        const auto limit = std::chrono::steady_clock::now() + 15s;
+        bool ready = false;
+        while (std::chrono::steady_clock::now() < limit) {
+            if (fs::exists(interrupted_job / "execution.context")) {
+                std::ifstream marker(interrupted_job / "coordinator.lock"); std::string header;
+                std::getline(marker, header); marker >> std::quoted(interrupted_query);
+                const auto consumer = cspark::TaskIdentity{interrupted_query, 1, 0, 0};
+                if (fs::exists(interrupted_job / "tasks" / (cspark::task_name(consumer) + ".remote"))) {
+                    wait_running(first, consumer); ready = true; break;
+                }
+            }
+            std::this_thread::sleep_for(5ms);
+        }
+        check(ready, "coordinator never reached interruption point");
+        check(kill(interrupted, SIGKILL) == 0, "cannot interrupt coordinator");
+        int killed = 0; check(waitpid(interrupted, &killed, 0) == interrupted && WIFSIGNALED(killed), "coordinator not killed"); interrupted = -1;
+    } catch (...) { if (interrupted > 0) { kill(interrupted, SIGKILL); waitpid(interrupted, nullptr, 0); } throw; }
+    { std::ofstream stale(interrupted_job / "stage-statistics.txt"); stale << "fake complete statistics"; }
+    { std::ofstream stale(interrupted_job / "stage-statistics.tmp"); stale << "crash leftover"; }
+    const auto publisher_staging = interrupted_job / "tasks/.cspark-publish-123-456";
+    fs::create_hard_link(interrupted_job / "tasks/stage-1-task-0-attempt-0.remote", publisher_staging);
+    {
+        auto saved = cspark::load_coordinator_checkpoint(interrupted_job, interrupted_query);
+        check(saved.fence == cspark::QueryFence::None && saved.next_attempt.at({1, 0}) >= 1,
+              "interrupted query lost identity/attempt allocation");
+        check(cspark::check_local_selection(interrupted_job, saved, {interrupted_query, 0, 0, 0}).result.has_value(),
+              "selected producer missing before resume");
+    }
+    const auto profile_setting = std::getenv("CSPARK_PROFILE_TASKS");
+    const bool profile_recovery = profile_setting && std::string(profile_setting) == "1" && recovery_source == 0;
+    const auto producer_profile = interrupted_job / "profiles/stage-0-task-0-attempt-0.json";
+    if (profile_recovery) {
+        // Model a crash after durable selection but before diagnostic collection.
+        std::error_code ignored;
+        fs::remove(producer_profile, ignored);
+        auto client = cspark::NetworkClient(first.endpoint);
+        const auto identity = cspark::TaskIdentity{interrupted_query, 0, 0, 0};
+        rejects([&] { client.profile("wrong-incarnation", identity); }, "profile from wrong Worker incarnation");
+        rejects([&] { client.profile(client.health(), {interrupted_query, 0, 0, 999}); }, "profile for unknown attempt");
+        check(!client.profile(client.health(), identity).empty(), "successful original attempt profile missing");
+    }
+    if (recovery_source == 5)
+        rejects([&] { cspark::NetworkCoordinator::resume(interrupted_job, interrupted_query, {first.endpoint}); }, "table handoff resumed as ordinary query");
+    else
+        rejects([&] { cspark::NetworkCoordinator::resume_table(interrupted_job, interrupted_query, {first.endpoint}); }, "ordinary query resumed as table handoff");
+    const auto interrupted_staging = interrupted_job / "tasks/stage-1-task-1-attempt-0.reservation.tmp";
+    if (!fs::exists(interrupted_staging)) { std::ofstream unfinished(interrupted_staging); }
+    if (recovery_source > 0) {
+        const auto key = cspark::remote_task_key({interrupted_query, 0, 0, 0});
+        check(fs::remove_all(interrupted_job / "mirror" / key) > 0, "could not remove recovery mirror");
+        if (recovery_source == 2) {
+            const auto session = cspark::NetworkClient(first.endpoint).health();
+            const auto output = first.root / ("session-" + session) / "tasks" / key / "output";
+            check(fs::remove(output / "part-0.parquet") && fs::remove(output / "part-1.parquet"), "could not remove remote producer outputs");
+        }
+    }
+    if (recovery_source == 5) {
+        fs::create_directory(interrupted_job / "table-output");
+        { std::ofstream partial(interrupted_job / "table-output/unfinished-copy"); partial << "partial handoff"; }
+        { std::ofstream partial(interrupted_job / "stage-1-task-0-attempt-0.manifest.tmp"); partial << "unfinished manifest"; }
+    }
+    std::vector<std::string> resume_args{executable.string(), recovery_source == 5 ? "resume-table-handoff" : "resume-query", interrupted_job.string(), interrupted_query, first.endpoint.str()};
+    std::vector<char *> resume_argv; for (auto &arg : resume_args) resume_argv.push_back(arg.data()); resume_argv.push_back(nullptr);
+    pid_t resumed = -1;
+    check(posix_spawn(&resumed, resume_args[0].c_str(), nullptr, nullptr, resume_argv.data(), environ) == 0, "cannot spawn resume CLI");
+    if (recovery_source == 3 || recovery_source == 4) {
+        try {
+            wait_running(first, {interrupted_query, 1, 0, 1});
+            check(kill(resumed, SIGKILL) == 0, "cannot interrupt resumed coordinator");
+            int killed = 0; check(waitpid(resumed, &killed, 0) == resumed && WIFSIGNALED(killed), "resumed coordinator not killed");
+            resumed = -1;
+        } catch (...) { if (resumed > 0) { kill(resumed, SIGKILL); waitpid(resumed, nullptr, 0); } throw; }
+        {
+            auto saved = cspark::load_coordinator_checkpoint(interrupted_job, interrupted_query);
+            check(saved.fence == cspark::QueryFence::None && saved.next_attempt.at({1, 0}) == 2,
+                  "second crash reset attempt water mark or introduced terminal state");
+            check(saved.context->options.max_attempts == (recovery_source == 4 ? 2u : 3u), "original retry budget changed");
+        }
+        check(posix_spawn(&resumed, resume_args[0].c_str(), nullptr, nullptr, resume_argv.data(), environ) == 0, "cannot spawn second resume CLI");
+    }
+    int resumed_status = 0;
+    check(waitpid(resumed, &resumed_status, 0) == resumed && WIFEXITED(resumed_status), "resume CLI did not exit normally");
+    check((WEXITSTATUS(resumed_status) == 0) == (recovery_source != 4), "resume success/retry budget result incorrect");
+    if (recovery_source == 5) {
+        const auto outputs = cspark::read_table_outputs(interrupted_job / "table-output", cspark::total_schema());
+        check(outputs.size() == 2, "table handoff lost selected task outputs");
+        std::string inputs;
+        for (const auto &output : outputs) {
+            if (!inputs.empty()) inputs += ',';
+            inputs += cspark::sql_string(output.outputs.front().path.string());
+        }
+        const auto combined = interrupted_job / "verified-handoff.parquet";
+        fixture.query("COPY (SELECT * FROM read_parquet([" + inputs + "])) TO " + cspark::sql_string(combined.string()) + " (FORMAT PARQUET)");
+        verify(fixture, {a}, combined);
+        check(!fs::exists(interrupted_job / "result.parquet"), "table handoff published ordinary result");
+        bool partial_preserved = false;
+        for (const auto &entry : fs::directory_iterator(interrupted_job))
+            if (entry.path().filename().string().find("recovery-handoff-") == 0)
+                partial_preserved |= fs::exists(entry.path() / "table-output/unfinished-copy") &&
+                    fs::exists(entry.path() / "stage-1-task-0-attempt-0.manifest.tmp");
+        check(partial_preserved && !fs::exists(interrupted_job / "table-output/unfinished-copy"), "partial handoff not isolated and preserved");
+    } else if (recovery_source != 4) verify(fixture, {a}, interrupted_job / "result.parquet");
+    else check(!fs::exists(interrupted_job / "result.parquet"), "exhausted resume published a result");
+    {
+        auto saved = cspark::load_coordinator_checkpoint(interrupted_job, interrupted_query);
+        size_t producer_attempts = 0; bool retried_consumer = false;
+        for (const auto &attempt : saved.attempts) {
+            producer_attempts += attempt.identity.stage_id == 0;
+            retried_consumer |= attempt.identity.stage_id == 1 && attempt.identity.task_id == 0 && attempt.identity.attempt_id > 0 && attempt.selected.has_value();
+        }
+        check(producer_attempts == (recovery_source == 2 ? 2u : 1u) && (recovery_source == 4 || retried_consumer),
+              "resume producer reuse/recompute or attempt identity incorrect");
+        if (recovery_source == 3) {
+            size_t consumer_attempts = 0; bool last_selected = false;
+            for (const auto &attempt : saved.attempts) if (attempt.identity.stage_id == 1 && attempt.identity.task_id == 0) {
+                ++consumer_attempts; last_selected |= attempt.identity.attempt_id == 2 && attempt.selected.has_value();
+            }
+            check(consumer_attempts == 3 && last_selected, "repeated resume did not preserve attempts 0/1/2");
+        }
+        if (recovery_source == 4) {
+            check(saved.fence == cspark::QueryFence::Failed && saved.next_attempt.at({1, 0}) == 2,
+                  "exhausted recovery reset budget or was not fenced");
+            for (const auto &attempt : saved.attempts) check(attempt.identity.attempt_id < 2, "attempt exceeded original budget");
+        } else {
+            const auto publication = cspark::check_query_publication(interrupted_job, saved);
+            check(publication.artifact && publication.artifact->table_handoff == (recovery_source == 5), "resumed publication kind not verified");
+        }
+    }
+    verify_statistics(interrupted_job, interrupted_query, recovery_source != 4);
+    rejects([&] { cspark::NetworkCoordinator::resume(interrupted_job, interrupted_query, {first.endpoint}); }, "resuming already published query");
+    check(!fs::exists(interrupted_job / "recovered"), "completed resumed query retained fetched cache");
+    if (profile_recovery) {
+        check(fs::is_regular_file(producer_profile) && fs::file_size(producer_profile) > 0,
+              "resume did not collect selected original attempt profile before cleanup");
+    }
+    check(!fs::exists(interrupted_staging), "unpublished attempt staging blocked recovery namespace");
+    bool quarantined = false;
+    for (const auto &entry : fs::directory_iterator(interrupted_job))
+        if (entry.path().filename().string().find("recovery-staging-") == 0)
+            quarantined |= fs::exists(entry.path() / interrupted_staging.filename());
+    check(quarantined, "recovery deleted unpublished staging evidence");
+    check(!fs::exists(publisher_staging), "immutable publisher leftover still in active log directory");
+    bool publisher_preserved = false;
+    for (const auto &entry : fs::directory_iterator(interrupted_job))
+        if (entry.path().filename().string().find("recovery-staging-") == 0)
+            publisher_preserved |= fs::exists(entry.path() / publisher_staging.filename());
+    check(publisher_preserved, "immutable publisher leftover was not preserved");
+    }
+    std::cout << "PASS real coordinator SIGKILL, same-query CLI resume, producer reuse and monotonic attempts\n";
+
+    cspark::NetworkServer depot({"127.0.0.1", 0}, "127.0.0.1", root / "input-depot", false);
+    depot.publish("source-a", a); depot.publish("input-duplicate-0", a); depot.start();
+    auto request = simple_task("duplicate", {depot.endpoint(), "input-duplicate-0", fs::file_size(a), {}, {}});
+    auto classified = request;
+    classified.files[0].origin = cspark::InputOrigin::CoordinatorSource;
+    const auto classified_text = cspark::encode_remote_task(classified);
+    check(classified_text.find("CSPARK_REMOTE 4") == 0 &&
+          cspark::decode_remote_task(classified_text).files[0].origin == cspark::InputOrigin::CoordinatorSource,
+          "classified source protocol round trip");
+    classified.files[0].origin = cspark::InputOrigin::ExchangeOutput;
+    check(cspark::decode_remote_task(cspark::encode_remote_task(classified)).files[0].origin == cspark::InputOrigin::ExchangeOutput,
+          "exchange protocol round trip");
+    check(cspark::decode_remote_task(cspark::encode_remote_task(request)).files[0].origin == cspark::InputOrigin::Unknown,
+          "legacy input was silently classified");
+    auto malformed_origin = classified_text;
+    malformed_origin.replace(malformed_origin.find("file source"), 11, "file guessed");
+    rejects([&] { cspark::decode_remote_task(malformed_origin); }, "unknown input origin");
+    classified.files[0].origin = static_cast<cspark::InputOrigin>(99);
+    rejects([&] { cspark::encode_remote_task(classified); }, "invalid origin enum");
+    auto client = cspark::NetworkClient(first.endpoint);
+    const auto incarnation = client.health();
+    client.submit(incarnation, request);
+    client.submit(incarnation, request);
+    auto deadline = std::chrono::steady_clock::now() + 10s;
+    cspark::RemoteStatus status;
+    do {
+        status = client.status(incarnation, request.spec.identity);
+        if (status.state == "succeeded") break;
+        check(status.state != "failed" && std::chrono::steady_clock::now() < deadline, "duplicate task failed/timed out");
+        std::this_thread::sleep_for(5ms);
+    } while (true);
+    client.submit(incarnation, request);
+    check(client.status(incarnation, request.spec.identity).executions == 1, "same attempt executed more than once");
+    auto conflicting = request; conflicting.spec.local_sql += " LIMIT 1";
+    rejects([&] { client.submit(incarnation, conflicting); }, "conflicting repeated attempt");
+    rejects([&] { client.submit("old-incarnation", request); }, "stale worker incarnation");
+    rejects([&] { client.download("missing-key", 10, root / "missing.bin"); }, "unknown artifact");
+    check(cspark::NetworkClient(depot.endpoint()).stats().bytes_sent >= fs::file_size(a), "input did not cross TCP");
+    const auto fetch_job = root / "recovery-fetch"; fs::create_directory(fetch_job);
+    std::vector<std::string> selected_hashes;
+    const auto worker_output = first.root / ("session-" + incarnation) / "tasks" /
+        cspark::remote_task_key(request.spec.identity) / "output";
+    for (const auto &file : status.result->outputs)
+        selected_hashes.push_back(cspark::fingerprint_local_file(worker_output / ("part-" + std::to_string(file.partition) + ".parquet")).sha256);
+    {
+        cspark::QueryDirectoryLease owner(fetch_job, "duplicate", true);
+        cspark::save_plan(fetch_job / "execution.plan", cspark::aggregate_plan({a}, 2, request.spec.local_sql), "duplicate");
+        cspark::reserve_attempt(fetch_job / "tasks", request.spec.identity, first.endpoint, incarnation);
+        cspark::save_attempt_request(fetch_job / "tasks", request);
+        cspark::save_attempt_selection(fetch_job / "tasks", *status.result, {}, selected_hashes);
+    }
+    {
+        auto checkpoint = cspark::load_coordinator_checkpoint(fetch_job, "duplicate");
+        check(!cspark::check_local_selection(fetch_job, checkpoint, request.spec.identity).result, "unexpected local recovery mirror");
+        const auto fetched = cspark::fetch_remote_selection(fetch_job, checkpoint, request.spec.identity);
+        check(fetched.result.has_value(), "remote selected output not recovered: " + fetched.reason);
+        for (size_t i = 0; i < fetched.result->outputs.size(); ++i)
+            check(cspark::fingerprint_local_file(fetched.result->outputs[i].path).sha256 == selected_hashes[i], "recovered bytes changed");
+        checkpoint.attempts[0].incarnation = "stale-incarnation";
+        check(!cspark::fetch_remote_selection(fetch_job, checkpoint, request.spec.identity).result, "stale Worker accepted");
+        checkpoint.attempts[0].incarnation = incarnation;
+        const auto part = worker_output / ("part-" + std::to_string(status.result->outputs[0].partition) + ".parquet");
+        std::fstream damaged(part, std::ios::binary | std::ios::in | std::ios::out);
+        const auto byte = static_cast<char>(damaged.get()); damaged.seekp(0); damaged.put(byte ^ 1); damaged.flush();
+        check(!cspark::fetch_remote_selection(fetch_job, checkpoint, request.spec.identity).result, "same-size damaged remote output accepted");
+        damaged.seekp(0); damaged.put(byte); damaged.close();
+        fs::rename(part, part.string() + ".hidden");
+        check(!cspark::fetch_remote_selection(fetch_job, checkpoint, request.spec.identity).result, "missing remote output accepted");
+        fs::rename(part.string() + ".hidden", part);
+        checkpoint.attempts[0].invalidated = true;
+        check(!cspark::fetch_remote_selection(fetch_job, checkpoint, request.spec.identity).result, "invalidated remote result recovered");
+        check(client.status(incarnation, request.spec.identity).executions == 1, "recovery reran selected task");
+        size_t recovered_directories = 0;
+        for (const auto &entry : fs::directory_iterator(fetch_job / "recovered")) {
+            check(fs::exists(entry.path() / "manifest.txt"), "failed recovery retained partial result"); ++recovered_directories;
+        }
+        check(recovered_directories == 1, "failed fetch published a recovered result");
+    }
+    std::vector<cspark::RemoteTask> table_tasks;
+    std::vector<std::string> table_sessions;
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        auto sink = simple_task("table-write-workers", {depot.endpoint(), "source-a", fs::file_size(a), {}, {}});
+        sink.spec.identity.task_id = static_cast<uint32_t>(i);
+        sink.spec.operation = cspark::TaskOperation::WriteTable;
+        sink.spec.input_schema = cspark::raw_schema(); sink.spec.output_schema = cspark::raw_schema();
+        sink.spec.output_schema[0].id = 17; sink.spec.output_schema[1].id = 29;
+        sink.spec.local_sql = "SELECT * FROM input";
+        cspark::NetworkClient node(nodes[i]); const auto session = node.health();
+        node.submit(session, sink); node.submit(session, sink);
+        table_tasks.push_back(std::move(sink)); table_sessions.push_back(session);
+    }
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        cspark::NetworkClient node(nodes[i]);
+        const auto end = std::chrono::steady_clock::now() + 10s;
+        cspark::RemoteStatus written;
+        do {
+            written = node.status(table_sessions[i], table_tasks[i].spec.identity);
+            check(written.state != "failed" && std::chrono::steady_clock::now() < end, "remote table sink failed/timed out");
+            if (written.state == "succeeded") break;
+            std::this_thread::sleep_for(5ms);
+        } while (true);
+        check(written.executions == 1 && written.result && written.result->outputs.size() == 1, "duplicate table attempt executed");
+        const auto &output = written.result->outputs[0];
+        const auto destination = root / ("table-worker-" + std::to_string(i) + ".parquet");
+        node.download(output.path.filename().string(), output.bytes, destination);
+        const auto path = cspark::sql_string(destination.string());
+        check(output.rows == 5 && scalar(fixture, "SELECT COUNT(*)::BIGINT FROM parquet_schema(" + path +
+            ") WHERE (name='user_id' AND field_id=17) OR (name='amount' AND field_id=29)") == 2, "remote table field IDs/count wrong");
+        const auto expected = "SELECT * FROM read_parquet(" + cspark::sql_string(a.string()) + ")";
+        const auto actual = "SELECT * FROM read_parquet(" + path + ")";
+        check(scalar(fixture, "SELECT COUNT(*)::BIGINT FROM ((" + expected + " EXCEPT ALL " + actual + ") UNION ALL (" +
+            actual + " EXCEPT ALL " + expected + ")) d") == 0, "remote table sink changed rows");
+        check(node.close_query(table_sessions[i], "table-write-workers"), "table sink cleanup failed");
+    }
+    std::cout << "PASS two Worker table sinks, field IDs, NULL/BIGINT rows and duplicate delivery\n";
+    auto write_plan = cspark::scan_plan({a, b}, 2);
+    write_plan.stages[0].operation = cspark::TaskOperation::WriteTable;
+    write_plan.stages[0].output_schema[0].id = 17; write_plan.stages[0].output_schema[1].id = 29;
+    const auto handoff_job = root / "table-handoff";
+    std::vector<cspark::ResultManifest> handed;
+    {
+        cspark::NetworkCoordinator coordinator(handoff_job, nodes);
+        handed = coordinator.execute_table(write_plan);
+        check(!coordinator.request_cancel(), "finished table handoff accepted cancellation");
+        check(coordinator.attempts().size() == 2, "table handoff duplicated task attempts");
+    }
+    check(handed.size() == 2 && !fs::exists(handoff_job / "result.parquet") &&
+        !fs::exists(handoff_job / "mirror") && fs::exists(handoff_job / "table-output/selected.txt"), "handoff not retained across cleanup");
+    std::ifstream selected_file(handoff_job / "table-output/selected.txt");
+    std::ostringstream selected_text; selected_text << selected_file.rdbuf();
+    uint64_t total_table_rows = 0;
+    for (const auto &manifest : handed) {
+        check(manifest.operation == cspark::TaskOperation::WriteTable && manifest.outputs.size() == 1, "wrong handoff operation");
+        const auto &file = manifest.outputs[0]; total_table_rows += file.rows;
+        const auto fingerprint = cspark::fingerprint_local_file(file.path);
+        check(fingerprint.bytes == file.bytes && selected_text.str().find(fingerprint.sha256) != std::string::npos, "handoff digest mismatch");
+        const auto stored = cspark::read_result_manifest(handoff_job / "table-output" / (cspark::task_name(manifest.identity) + ".manifest"));
+        check(stored.identity == manifest.identity && stored.outputs[0].path == file.path, "handoff lost selected attempt identity");
+        check(scalar(fixture, "SELECT COUNT(*)::BIGINT FROM parquet_schema(" + cspark::sql_string(file.path.string()) +
+            ") WHERE (name='user_id' AND field_id=17) OR (name='amount' AND field_id=29)") == 2, "handoff rewrote field IDs");
+    }
+    check(total_table_rows == 10, "handoff lost or duplicated rows");
+    const auto handoff_directory = handoff_job / "table-output";
+    const auto &target_schema = write_plan.stages[0].output_schema;
+    auto restored = cspark::read_table_outputs(handoff_directory, target_schema);
+    check(restored.size() == handed.size() && restored[0].identity == handed[0].identity, "handoff restore changed selected identity");
+    fs::copy_file(a, handoff_directory / "unlisted.parquet");
+    check(cspark::read_table_outputs(handoff_directory, target_schema).size() == 2, "restore scanned unlisted files");
+    auto wrong_schema = target_schema; wrong_schema[0].id = 99;
+    rejects([&] { cspark::read_table_outputs(handoff_directory, wrong_schema); }, "wrong target handoff schema");
+    const auto marker = handoff_directory / "selected.txt";
+    const auto marker_text = selected_text.str();
+    const auto replace_text = [&](const fs::path &path, const std::string &value) {
+        fs::permissions(path, fs::perms::owner_write, fs::perm_options::add);
+        std::ofstream out(path, std::ios::binary | std::ios::trunc); out << value; out.close(); check(bool(out), "cannot mutate handoff test fixture");
+        fs::permissions(path, fs::perms::owner_write, fs::perm_options::remove);
+    };
+    const auto first_record = marker_text.find("\ntask ") + 1;
+    const auto next_record = marker_text.find('\n', first_record) + 1;
+    for (const auto &bad_index : {marker_text + "trailing\n",
+            marker_text.substr(0, first_record) + marker_text.substr(first_record, next_record - first_record) + marker_text.substr(first_record, next_record - first_record),
+            marker_text.substr(0, first_record) + "task \"../outside.manifest\" 1 \"" + std::string(64, '0') + "\"\n"}) {
+        replace_text(marker, bad_index);
+        rejects([&] { cspark::read_table_outputs(handoff_directory, target_schema); }, "malformed/duplicate/path-escaping handoff");
+    }
+    replace_text(marker, marker_text);
+    const auto result_path = handoff_directory / (cspark::task_name(handed[0].identity) + ".manifest");
+    auto changed_manifest = handed[0]; ++changed_manifest.outputs[0].rows;
+    replace_text(result_path, cspark::encode_result_manifest(changed_manifest));
+    rejects([&] { cspark::read_table_outputs(handoff_directory, target_schema); }, "changed selected row count");
+    replace_text(result_path, cspark::encode_result_manifest(handed[0]));
+    auto legacy_marker = marker_text;
+    legacy_marker.replace(legacy_marker.find("CSPARK_TABLE_OUTPUTS 2"), std::string("CSPARK_TABLE_OUTPUTS 2").size(), "CSPARK_TABLE_OUTPUTS 1");
+    replace_text(marker, legacy_marker);
+    rejects([&] { cspark::read_table_outputs(handoff_directory, target_schema); }, "unbound legacy handoff");
+    replace_text(marker, marker_text);
+    const auto data_path = handed[0].outputs[0].path;
+    std::ifstream data_in(data_path, std::ios::binary); std::ostringstream data_stream; data_stream << data_in.rdbuf();
+    const auto original_data = data_stream.str(); auto changed_data = original_data; changed_data.at(4) ^= 1;
+    replace_text(data_path, changed_data);
+    rejects([&] { cspark::read_table_outputs(handoff_directory, target_schema); }, "same-size changed handoff data");
+    replace_text(data_path, original_data);
+    const auto saved = handoff_directory / "saved.parquet";
+    fs::rename(data_path, saved); fs::create_symlink(saved, data_path);
+    rejects([&] { cspark::read_table_outputs(handoff_directory, target_schema); }, "symlink handoff data");
+    fs::remove(data_path); fs::rename(saved, data_path);
+    fs::rename(marker, handoff_directory / "incomplete.txt");
+    rejects([&] { cspark::read_table_outputs(handoff_directory, target_schema); }, "unpublished handoff");
+    fs::rename(handoff_directory / "incomplete.txt", marker);
+    check(cspark::read_table_outputs(handoff_directory, target_schema).size() == 2, "restored valid handoff failed");
+
+    rejects([&] { cspark::compile_sql("INSERT INTO target SELECT * FROM source", {}); },
+            "unified frontend must reject INSERT SELECT");
+    {
+        auto invalid = write_plan; invalid.result_sql = "SELECT user_id,SUM(amount) FROM input GROUP BY user_id";
+        cspark::NetworkCoordinator coordinator(root / "table-invalid-final", nodes);
+        rejects([&] { coordinator.execute_table(invalid); }, "nonidentity table final SQL");
+        check(coordinator.attempts().empty(), "invalid table projection dispatched work");
+    }
+    {
+        auto slow = write_plan;
+        slow.stages[0].local_sql = "SELECT user_id,amount FROM input WHERE (SELECT SUM(SIN(i::DOUBLE)) FROM range(1000000000) t(i)) IS NOT NULL";
+        const auto cancelled_job = root / "table-handoff-cancel";
+        cspark::NetworkCoordinator coordinator(cancelled_job, nodes);
+        auto pending = std::async(std::launch::async, [&] { return coordinator.execute_table(slow); });
+        wait_running(first, {coordinator.query_id(), 0, 0, 0});
+        check(coordinator.request_cancel(), "table cancellation not accepted");
+        rejects([&] { pending.get(); }, "cancelled table handoff succeeded");
+        check(!fs::exists(cancelled_job / "table-output/selected.txt"), "cancelled handoff published marker");
+    }
+    std::cout << "PASS selected table file handoff, preserved IDs/digests, no final merge and cancellation fence\n";
+    auto lost_reply = request; lost_reply.spec.identity.query_id = "lost-submit-reply";
+    drop_submit_reply(first.endpoint, incarnation, lost_reply);
+    deadline = std::chrono::steady_clock::now() + 5s;
+    while (true) {
+        try { client.status(incarnation, lost_reply.spec.identity); break; } catch (const cspark::NetworkError &) {}
+        check(std::chrono::steady_clock::now() < deadline, "dropped submit was not received");
+        std::this_thread::sleep_for(1ms);
+    }
+    client.submit(incarnation, lost_reply);
+    deadline = std::chrono::steady_clock::now() + 5s;
+    while (client.status(incarnation, lost_reply.spec.identity).state != "succeeded") {
+        check(std::chrono::steady_clock::now() < deadline, "repeated lost-reply task did not finish");
+        std::this_thread::sleep_for(5ms);
+    }
+    check(client.status(incarnation, lost_reply.spec.identity).executions == 1, "lost reply caused duplicate execution");
+    const auto blob = root / "multi-chunk.bin", downloaded = root / "multi-chunk.downloaded";
+    { std::ofstream out(blob, std::ios::binary); for (int i = 0; i < 40; ++i) out << std::string(65536, static_cast<char>('a' + i % 26)); }
+    depot.publish("multi-chunk", blob);
+    cspark::NetworkClient(depot.endpoint(), 3000).download("multi-chunk", fs::file_size(blob), downloaded);
+    { std::ifstream left(blob, std::ios::binary), right(downloaded, std::ios::binary);
+      check(std::equal(std::istreambuf_iterator<char>(left), std::istreambuf_iterator<char>(),
+                       std::istreambuf_iterator<char>(right), std::istreambuf_iterator<char>()),
+            "multi-chunk stream changed bytes"); }
+    rejects([&] { client.download(status.result->outputs[0].path.filename().string(), 1, root / "wrong-size"); }, "wrong artifact size");
+    check(!fs::exists(root / "wrong-size"), "size mismatch published a file");
+    std::cout << "PASS persistent worker, duplicate delivery, conflicting payload and incarnation fencing\n";
+
+    cspark::NetworkCoordinator normal(root / "normal", nodes);
+    const auto normal_result = normal.aggregate({a, b});
+    verify(fixture, {a, b}, normal_result);
+    check(cspark::read_query_fence(root / "normal", normal.query_id()) == cspark::QueryFence::Publishing,
+          "successful query lacks publication intent");
+    for (const auto &name : {"mirror", "depot", "spill", "result.tmp.parquet"})
+        check(!fs::exists(root / "normal" / name), "successful query retained coordinator intermediates");
+    check(fs::exists(root / "normal/plan.txt") && fs::exists(root / "normal/events.log") &&
+          fs::exists(root / "normal/cleanup.log"), "cleanup removed query diagnostics");
+    for (const auto &attempt : normal.attempts()) {
+        auto owner = cspark::NetworkClient(attempt.worker);
+        const auto session = owner.health();
+        rejects([&] { owner.status(session, attempt.identity); }, "successful query attempt retained");
+        const auto worker_root = attempt.worker.str() == first.endpoint.str() ? first.root : second.root;
+        check(!fs::exists(worker_root / ("session-" + session) / "tasks" / cspark::remote_task_key(attempt.identity)),
+              "successful query retained worker directory");
+    }
+    rejects([&] { cspark::load_coordinator_checkpoint(root / "normal", normal.query_id()); },
+            "recovery while original coordinator still owns query directory");
+    const auto saved_attempts = cspark::load_attempt_checkpoints(root / "normal/tasks", normal.query_id());
+    check(saved_attempts.size() == normal.attempts().size(), "missing durable attempt reservations");
+    for (const auto &saved : saved_attempts) {
+        check(saved.request && saved.selected && !saved.invalidated && saved.request->spec.identity == saved.identity && !saved.incarnation.empty(),
+              "incomplete dispatched checkpoint");
+        const auto original = std::find_if(normal.attempts().begin(), normal.attempts().end(),
+            [&](const auto &attempt) { return attempt.identity == saved.identity; });
+        check(original != normal.attempts().end() && original->worker.str() == saved.worker.str(),
+              "attempt worker changed on restore");
+    }
+    rejects([&] { cspark::load_attempt_checkpoints(root / "normal/tasks", "wrong-query"); }, "foreign query checkpoints");
+    const auto ledger = root / "reservation-window";
+    auto reserved_request = *saved_attempts.front().request;
+    reserved_request.spec.identity.query_id = "reservation-window";
+    const auto &identity = reserved_request.spec.identity;
+    cspark::reserve_attempt(ledger, identity, nodes[0], "original-incarnation");
+    auto reserved = cspark::load_attempt_checkpoints(ledger, identity.query_id);
+    check(reserved.size() == 1 && reserved[0].identity == identity && !reserved[0].request,
+          "reservation without request lost consumed attempt identity");
+    rejects([&] { cspark::reserve_attempt(ledger, identity, nodes[1], "another-incarnation"); }, "attempt reservation replacement");
+    { std::ofstream partial(ledger / "interrupted.remote.tmp"); partial << "partial request"; }
+    check(cspark::load_attempt_checkpoints(ledger, identity.query_id).size() == 1, "temporary request treated as submitted");
+    cspark::save_attempt_request(ledger, reserved_request);
+    reserved = cspark::load_attempt_checkpoints(ledger, identity.query_id);
+    check(reserved[0].request && cspark::encode_remote_task(*reserved[0].request) == cspark::encode_remote_task(reserved_request),
+          "saved request differs from dispatched payload");
+    rejects([&] { cspark::save_attempt_request(ledger, reserved_request); }, "request replacement");
+    const auto request_path = ledger / (cspark::task_name(identity) + ".remote");
+    const auto reservation_path = ledger / (cspark::task_name(identity) + ".reservation");
+    const auto original_reservation = [&] { std::ifstream in(reservation_path); return std::string(std::istreambuf_iterator<char>(in), {}); }();
+    fs::remove(reservation_path);
+    rejects([&] { cspark::load_attempt_checkpoints(ledger, identity.query_id); }, "orphan dispatched request");
+    { std::ofstream out(reservation_path); out << original_reservation; }
+    auto altered = reserved_request; ++altered.spec.identity.attempt_id;
+    fs::remove(request_path);
+    { std::ofstream out(request_path); out << cspark::encode_remote_task(altered); }
+    rejects([&] { cspark::load_attempt_checkpoints(ledger, identity.query_id); }, "mismatched reserved and dispatched identity");
+    fs::remove(request_path);
+    { std::ofstream out(request_path); out << cspark::encode_remote_task(reserved_request); }
+    fs::remove(reservation_path);
+    { std::ofstream out(reservation_path); out << original_reservation << "trailing"; }
+    rejects([&] { cspark::load_attempt_checkpoints(ledger, identity.query_id); }, "malformed reservation");
+    fs::remove_all(ledger);
+    size_t local_inputs = 0;
+    for (const auto &item : fs::recursive_directory_iterator(first.root)) {
+        if (item.path().filename() != "execution.task") continue;
+        const auto spec = cspark::read_task_spec(item.path());
+        for (const auto &input : spec.inputs) {
+            check(input.path.string().find(first.root.string()) == 0 && fs::exists(input.path), "worker read a foreign local path");
+            ++local_inputs;
+        }
+    }
+    check(local_inputs > 0 && client.stats().files_sent > 0 && cspark::NetworkClient(second.endpoint).stats().files_sent > 0,
+          "missing network shuffle transfers");
+    std::cout << "PASS network aggregate, isolated downloaded inputs, streamed shuffle and baseline\n";
+    run_cli(executable, root / "cli-query", a, b, nodes);
+    verify(fixture, {a, b}, root / "cli-query/result.parquet");
+    std::cout << "PASS public three-process cluster CLI\n";
+
+    cspark::NetworkCoordinator concurrent_a(root / "concurrent-a", nodes), concurrent_b(root / "concurrent-b", nodes);
+    auto future_a = std::async(std::launch::async, [&] { return concurrent_a.aggregate({a, b}); });
+    auto future_b = std::async(std::launch::async, [&] { return concurrent_b.aggregate({alternate, alternate}); });
+    verify(fixture, {a, b}, future_a.get());
+    verify(fixture, {alternate, alternate}, future_b.get());
+    check(concurrent_a.query_id() != concurrent_b.query_id(), "concurrent query identities collided");
+    std::cout << "PASS concurrent query isolation on the same two workers\n";
+
+    const std::vector<fs::path> many_inputs(40, a);
+    cspark::NetworkOptions single_attempt; single_attempt.max_attempts = 1;
+    cspark::NetworkCoordinator bounded(root / "bounded", {first.endpoint}, single_attempt);
+    verify(fixture, many_inputs, bounded.aggregate(many_inputs));
+    check(bounded.attempts().size() == 42, "bounded scheduler duplicated attempts");
+    std::ifstream capacity_events(root / "bounded/events.log");
+    std::string line; int outstanding = 0, peak = 0;
+    while (std::getline(capacity_events, line)) {
+        std::istringstream event(line); std::string query, task, node, state;
+        event >> std::quoted(query) >> task >> node >> state;
+        if (state == "pending") { ++outstanding; peak = std::max(peak, outstanding); }
+        if (state == "selected" || state == "lost") --outstanding;
+    }
+    check(outstanding == 0 && peak <= 2, "coordinator exceeded advertised task slots");
+    check(client.capacity(incarnation).running == 0, "completed tasks retained execution slots");
+    std::cout << "PASS 40-source bounded dispatch without retry-budget consumption\n";
+
+    for (uint32_t count : {1u, 2u, 4u}) {
+        for (size_t files : {1u, 3u}) {
+            const std::vector<fs::path> inputs = files == 1 ? std::vector<fs::path>{a} : std::vector<fs::path>{a, b, alternate};
+            cspark::NetworkCoordinator flexible(root / ("aggregate-" + std::to_string(count) + "-" + std::to_string(files)), nodes);
+            verify(fixture, inputs, flexible.aggregate(inputs, {}, count));
+            check(flexible.attempts().size() == inputs.size() + count, "wrong planned aggregation task count");
+        }
+    }
+    run_cli(executable, root / "flexible-aggregate-cli", a, b, nodes, "run-aggregate");
+    verify(fixture, {a, b}, root / "flexible-aggregate-cli/result.parquet");
+
+    const auto empty = root / "empty.parquet", duplicates = root / "duplicates.parquet";
+    fixture.query("COPY (SELECT user_id, amount FROM " + scan({a}) + " WHERE false) TO " +
+                  cspark::sql_string(empty.string()) + " (FORMAT PARQUET)");
+    fixture.query("COPY (SELECT * FROM (VALUES (1::BIGINT,9007199254740993::BIGINT),(1,9007199254740993),"
+                  "(1,NULL),(NULL,9),(-1,7),(-9223372036854775808,8)) t(user_id,amount)) TO " +
+                  cspark::sql_string(duplicates.string()) + " (FORMAT PARQUET)");
+    cspark::TableCatalog catalog{{"orders", {a, duplicates}}, {"users", {b}}, {"empty_table", {empty}}};
+    for (const auto &entry : catalog)
+        fixture.query("CREATE TEMP VIEW " + entry.first + " AS SELECT * FROM " + scan(entry.second.files));
+    const std::vector<std::string> sql_cases{
+        "SELECT * FROM orders",
+        R"SQL(/* PG comment */ SELECT o."user_id" AS "Key", o.amount AS "a""b" FROM orders o WHERE ((o.amount >= 10)))SQL",
+        "SELECT o.user_id, COUNT(*) AS n FROM orders o -- line comment\n GROUP BY o.user_id",
+        "SELECT SUM(amount) AS total FROM orders",
+        "SELECT SUM(user_id) AS total FROM orders",
+        "SELECT COUNT(*) AS n FROM empty_table",
+        "SELECT SUM(amount) AS total FROM empty_table",
+        "SELECT COUNT(amount) AS n FROM orders WHERE amount < -999",
+        "SELECT amount AS value, user_id AS key FROM orders WHERE (amount >= 10 AND user_id < 2) OR amount IS NULL",
+        "SELECT user_id FROM orders WHERE user_id = -9223372036854775808",
+        "SELECT user_id, SUM(amount) AS total FROM orders WHERE amount IS NOT NULL GROUP BY user_id",
+        "SELECT COUNT(*) AS n, user_id FROM orders GROUP BY user_id",
+        "SELECT user_id, COUNT(amount) AS n FROM orders GROUP BY user_id",
+        "SELECT user_id, COUNT(user_id) AS n FROM orders WHERE user_id IS NULL GROUP BY user_id",
+        "SELECT user_id, SUM(amount) AS total FROM empty_table GROUP BY user_id",
+        "SELECT amount FROM empty_table WHERE amount > 0"
+
+    };
+    auto compare_sql = [&](const std::string &sql, const fs::path &result) {
+        const auto actual = "SELECT * FROM " + scan({result});
+        check(scalar(fixture, "SELECT COUNT(*)::BIGINT FROM ((" + sql + " EXCEPT ALL " + actual +
+              ") UNION ALL (" + actual + " EXCEPT ALL " + sql + ")) differences") == 0,
+              "planned SQL differs from DuckDB: " + sql);
+    };
+    size_t sql_index = 0;
+    for (const auto &sql : sql_cases) {
+        const std::string source = sql.find("empty_table") != std::string::npos ? "empty_table" : "orders";
+        const cspark::TableCatalog single_source{{source,catalog.at(source)}};
+        const auto bound = cspark::bind_sql(sql,single_source);
+        for (uint32_t count : {1u,4u}) {
+            const auto plan = cspark::lower_bound_plan(bound,single_source,count);
+            cspark::NetworkCoordinator query(root / ("sql-" + std::to_string(sql_index++)), nodes);
+            compare_sql(sql, query.execute(plan));
+        }
+    }
+
+    for (const auto &sql : {"DELETE FROM orders", "SELECT * FROM absent", "SELECT missing FROM orders",
+         "SELECT user_id FROM orders ORDER BY user_id", "SELECT amount, SUM(amount) FROM orders",
+         "SELECT user_id, AVG(amount) FROM orders GROUP BY user_id", "SELECT DISTINCT user_id FROM orders",
+         "SELECT * FROM orders; SELECT * FROM users", "SELECT user_id FROM orders WHERE amount > 0; DROP TABLE orders",
+         "SELECT * FROM orders LEFT JOIN users ON orders.user_id = users.user_id",
+         "SELECT amount FROM orders JOIN users ON orders.user_id = users.user_id",
+         "SELECT amount FROM orders GROUP BY user_id",
+         "SELECT COUNT(DISTINCT amount) FROM orders", "SELECT COUNT(*) FILTER (WHERE amount > 0) FROM orders",
+         "SELECT COUNT(*) OVER () FROM orders", "SELECT * FROM orders LIMIT 1", "SELECT * FROM orders OFFSET 1",
+         "WITH x AS (SELECT * FROM orders) SELECT * FROM x", "SELECT * FROM orders UNION ALL SELECT * FROM users",
+         "SELECT * INTO copied FROM orders", "SELECT * FROM orders FOR UPDATE",
+         "SELECT * FROM ONLY orders", "SELECT * FROM orders o(x,y)",
+         "SELECT user_id FROM orders WHERE amount = 1e500", "SELECT * FROM orders TABLESAMPLE SYSTEM (10)"}) {
+        rejects([&] { cspark::compile_sql(sql, {{"orders",catalog.at("orders")}}); }, std::string("unsupported SQL: ") + sql);
+    }
+    run_cli(executable, root / "sql-cli", a, duplicates, nodes, "sql");
+    compare_sql("SELECT user_id, COUNT(amount) AS n FROM orders GROUP BY user_id", root / "sql-cli/result.parquet");
+    run_cli(executable, root / "explain-unused", a, duplicates, nodes, "explain");
+    check(!fs::exists(root / "explain-unused"), "EXPLAIN created job directory");
+    std::cout << "PASS SQL scans, filters, projection, SUM/COUNT, equi joins, empty inputs, rejection and CLI\n";
+
+    cspark::TableDefinition decimal_source; decimal_source.empty_source=true;
+    decimal_source.schema={{1,"price",{cspark::TypeKind::Decimal,12,2},true}};
+    rejects([&] { cspark::compile_sql("SELECT SUM(price*price) FROM products", {{"products",decimal_source}}); },
+            "DECIMAL arithmetic has no legacy fallback");
+    const auto typed_file = root / "typed.parquet";
+    fixture.query("COPY (SELECT * FROM (VALUES (1::BIGINT, 'alpha'::VARCHAR, TRUE::BOOLEAN, 125::BIGINT),"
+                  "(2,'beta',FALSE,250),(3,NULL,NULL,NULL),(1,'alpha',TRUE,125)) t(id,label,enabled,price)) TO " +
+                  cspark::sql_string(typed_file.string()) + " (FORMAT PARQUET)");
+    const cspark::Schema typed_schema{{10, "id", {}, false}, {20, "label", {cspark::TypeKind::Varchar}, true},
+        {30, "enabled", {cspark::TypeKind::Boolean}, true}, {40, "price", {cspark::TypeKind::BigInt}, true}};
+    cspark::TableCatalog typed_catalog{{"products", cspark::TableDefinition({typed_file, typed_file}, typed_schema)}};
+    fixture.query("CREATE TEMP VIEW products AS SELECT * FROM " + scan({typed_file, typed_file}));
+    cspark::NetworkCoordinator typed_query(root / "typed-query", nodes);
+    const std::string typed_sql = "SELECT label AS name, price, enabled FROM products WHERE id >= 2 OR label IS NULL";
+    const auto typed_plan = cspark::compile_sql(typed_sql, typed_catalog, 4);
+    compare_sql(typed_sql, typed_query.execute(typed_plan));
+    verify_statistics(root / "typed-query", typed_query.query_id());
+    check(typed_query.attempts().size() == 2, "plain scan unnecessarily shuffles");
+    {
+        const auto blocked_job = root / "statistics-unavailable";
+        cspark::NetworkCoordinator query(blocked_job, nodes);
+        // A diagnostic I/O failure cannot undo a successfully published query.
+        fs::create_directory(blocked_job / "stage-statistics.tmp");
+        { std::ofstream blocker(blocked_job / "stage-statistics.tmp/blocker"); blocker << "blocked"; }
+        compare_sql(typed_sql, query.execute(typed_plan));
+        check(!fs::exists(blocked_job / "stage-statistics.txt"), "failed diagnostic published statistics");
+        check(!query.request_cancel(), "diagnostic failure changed terminal publication");
+    }
+    run_cli(executable, root / "typed-cli", typed_file, typed_file, nodes, "sql",
+            "SELECT label AS name, price, enabled FROM orders WHERE id >= 2 OR label IS NULL");
+    compare_sql(typed_sql, root / "typed-cli/result.parquet");
+    run_cli(executable, root / "typed-explain", typed_file, typed_file, nodes, "explain",
+            "SELECT label,price FROM orders WHERE id > 1");
+    check(!fs::exists(root / "typed-explain"), "EXPLAIN created a query directory");
+    for (const auto &attempt : typed_query.attempts()) {
+        std::ifstream in(root / "typed-query/tasks" / (cspark::task_name(attempt.identity) + ".remote"));
+        std::ostringstream text; text << in.rdbuf();
+        const auto request = cspark::decode_remote_task(text.str());
+        check(request.spec.input_schema == typed_schema && request.spec.output_schema == typed_plan.stages[0].output_schema,
+              "network schema roundtrip lost type/ID/nullability");
+        auto malformed = request;
+        malformed.spec.input_schema[0].id = 0;
+        rejects([&] { cspark::encode_remote_task(malformed); }, "zero schema column ID");
+        auto broken = text.str();
+        auto offset = broken.find("input_schema 4");
+        check(offset != std::string::npos, "missing schema wire fields");
+        broken.replace(offset, std::string("input_schema 4").size(), "input_schema 0");
+        rejects([&] { cspark::decode_remote_task(broken); }, "empty wire schema");
+    }
+    const std::vector<std::string> typed_aggregates{
+        "SELECT label, SUM(id) AS total FROM products GROUP BY label",
+        "SELECT price, COUNT(label) AS n FROM products GROUP BY price",
+        "SELECT enabled, COUNT(*) AS n FROM products GROUP BY enabled",
+        "SELECT COUNT(label) AS n FROM products WHERE label IS NULL",
+        "SELECT SUM(id) AS total FROM products WHERE id < 0"
+    };
+    size_t aggregate_index = 0;
+    for (uint32_t count : {1u, 4u}) for (const auto &sql : typed_aggregates) {
+        cspark::NetworkCoordinator query(root / ("typed-aggregate-" + std::to_string(aggregate_index++)), nodes);
+        const auto plan = cspark::compile_sql(sql, typed_catalog, count);
+        check((plan.stages[0].operation == cspark::TaskOperation::HashProject || plan.stages[0].operation == cspark::TaskOperation::ScanProject),
+              "typed aggregate did not use explicit hash key");
+        compare_sql(sql, query.execute(plan));
+    }
+    run_cli(executable, root / "typed-aggregate-cli", typed_file, typed_file, nodes, "sql",
+            "SELECT label, SUM(id) AS total FROM orders GROUP BY label");
+    compare_sql("SELECT label, SUM(id) AS total FROM products GROUP BY label", root / "typed-aggregate-cli/result.parquet");
+    rejects([&] { cspark::compile_sql("SELECT p.id FROM products p JOIN products d ON p.id=d.id",typed_catalog); },
+            "Join must not fall back to legacy binder");
+    auto false_contract = typed_catalog;
+    false_contract["products"].schema[1].nullable = false;
+    cspark::NetworkCoordinator null_contract(root / "null-contract", nodes);
+    rejects([&] { null_contract.execute(cspark::compile_sql("SELECT id FROM products", false_contract)); }, "NULL source violates schema");
+    check(!fs::exists(root / "null-contract/result.parquet"), "NULL contract failure published output");
+    auto wrong_type = typed_catalog;
+    wrong_type["products"].schema[3].type = {cspark::TypeKind::Integer};
+    cspark::NetworkCoordinator schema_contract(root / "schema-contract", nodes);
+    rejects([&] { schema_contract.execute(cspark::compile_sql("SELECT price FROM products", wrong_type)); }, "wrong declared input type");
+    check(!fs::exists(root / "schema-contract/result.parquet"), "type contract failure published output");
+    std::cout << "PASS generic network scan/project, VARCHAR/BOOLEAN/DECIMAL, duplicate inputs and schema contracts\n";
+
+    cspark::NetworkCoordinator joined(root / "join", nodes);
+    verify_join(fixture, {a, duplicates}, {b, duplicates}, joined.inner_join({a, duplicates}, {b, duplicates}));
+    verify_statistics(root / "join", joined.query_id());
+    for (uint32_t count : {1u, 2u, 4u}) {
+        cspark::NetworkCoordinator flexible(root / ("join-partitions-" + std::to_string(count)), nodes);
+        verify_join(fixture, {a, duplicates, alternate}, {b, duplicates},
+                    flexible.inner_join({a, duplicates, alternate}, {b, duplicates}, count));
+        check(flexible.attempts().size() == 5 + count, "wrong planned join task count");
+    }
+    run_cli(executable, root / "flexible-join-cli", duplicates, b, nodes, "run-join");
+    verify_join(fixture, {duplicates}, {b}, root / "flexible-join-cli/result.parquet");
+
+    // Three-stage branched DAG, unordered stages, non-contiguous task/stage IDs.
+    auto graph = cspark::inner_join_plan({a}, {b}, 4);
+    auto left_stage = graph.stages[0], right_stage = graph.stages[0], sink = graph.stages[1];
+    left_stage.id = 10; left_stage.tasks = {left_stage.tasks[0]}; left_stage.tasks[0].id = 7;
+    right_stage.id = 20; right_stage.tasks = {right_stage.tasks[1]}; right_stage.tasks[0].id = 9;
+    sink.id = 30;
+    for (auto &task : sink.tasks) {
+        task.inputs[0].producer = cspark::ProducerPartition{10, 7, task.output_partition};
+        task.inputs[1].producer = cspark::ProducerPartition{20, 9, task.output_partition};
+    }
+    graph.stages = {sink, right_stage, left_stage}; graph.result_stage = 30;
+    check(cspark::validate_plan(graph) == std::vector<uint32_t>({10, 20, 30}), "wrong graph order");
+    cspark::NetworkCoordinator dag(root / "dag", nodes);
+    verify_join(fixture, {a}, {b}, dag.execute(graph));
+    check(fs::is_regular_file(root / "dag/plan.txt"), "execution plan not saved");
+    const auto restored_graph = cspark::load_plan(root / "dag/execution.plan", dag.query_id());
+    check(cspark::describe_plan(restored_graph) == cspark::describe_plan(graph), "checkpoint changed branched graph");
+    std::string replay_query;
+    {
+        cspark::NetworkCoordinator replay(root / "dag-replay", nodes);
+        replay_query = replay.query_id();
+        verify_join(fixture, {a}, {b}, replay.execute(restored_graph));
+    }
+    {
+        auto checkpoint = cspark::load_coordinator_checkpoint(root / "dag-replay", replay_query);
+        check(checkpoint.context && checkpoint.context->mode == cspark::QueryExecutionMode::Query &&
+              checkpoint.context->options.max_attempts == 3 && checkpoint.context->local_inputs.size() == 2,
+              "real query execution context missing");
+        cspark::verify_execution_inputs(*checkpoint.context);
+        const auto outcome = cspark::check_query_publication(root / "dag-replay", checkpoint);
+        check(outcome.artifact && !outcome.artifact->table_handoff && outcome.artifact->path == root / "dag-replay/result.parquet",
+              "completed distributed query publication not confirmed");
+        size_t bound_edges = 0;
+        for (const auto &entry : checkpoint.input_attempts)
+            for (const auto &input : entry.second) bound_edges += input.has_value();
+        check(bound_edges == 8, "branched DAG lost recovered producer edges");
+    }
+    // A real long-running sibling stage gives the test driver time to remove
+    // already-selected shuffle data. No fault hook is installed in the engine.
+    for (int loss = 0; loss < 3; ++loss) {
+        auto recovery_plan = cspark::aggregate_plan({a, b}, 1);
+        auto producer = recovery_plan.stages[0], barrier = recovery_plan.stages[0], consumer = recovery_plan.stages[1];
+        producer.tasks = {producer.tasks[0]};
+        barrier.id = 1; barrier.tasks = {barrier.tasks[1]}; barrier.tasks[0].id = 0;
+        barrier.local_sql = "SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS partial_sum FROM input "
+            "WHERE (SELECT SUM(SIN(i::DOUBLE)) FROM range(100000000) t(i)) IS NOT NULL GROUP BY user_id";
+        consumer.id = 2;
+        consumer.tasks[0].inputs[1].producer = cspark::ProducerPartition{1, 0, 0};
+        recovery_plan.stages = {producer, barrier, consumer}; recovery_plan.result_stage = 2;
+        cspark::NetworkOptions recovery_options;
+        if (loss == 2) recovery_options.max_attempts = 1;
+        const auto job = root / ("shuffle-loss-" + std::to_string(loss));
+        cspark::NetworkCoordinator recovery(job, {first.endpoint}, recovery_options);
+        auto future = std::async(std::launch::async, [&] { return recovery.execute(recovery_plan); });
+        wait_running(first, {recovery.query_id(), 1, 0, 0});
+        const auto key = cspark::remote_task_key({recovery.query_id(), 0, 0, 0});
+        check(fs::remove(first.root / ("session-" + incarnation) / "tasks" / key / "output/part-0.parquet"),
+              "test could not remove producer shuffle file");
+        if (loss) check(fs::remove(job / "mirror" / key / "part-0.parquet"), "test could not remove mirror shuffle file");
+        if (loss == 2) {
+            rejects([&] { future.get(); }, "shuffle recovery beyond attempt budget");
+            check(!fs::exists(job / "result.parquet"), "exhausted shuffle recovery published result");
+            check(cspark::read_query_fence(job, recovery.query_id()) == cspark::QueryFence::Failed,
+                  "failed query lacks terminal fence");
+        } else verify(fixture, {a, b}, future.get());
+        verify_statistics(job, recovery.query_id(), loss != 2);
+        size_t producer_attempts = 0, barrier_attempts = 0, consumer_attempts = 0;
+        bool fetch_failed = false, invalidated = false;
+        for (const auto &attempt : recovery.attempts()) {
+            check(attempt.worker.str() == first.endpoint.str(), "healthy fetch worker was replaced");
+            producer_attempts += attempt.identity.stage_id == 0;
+            barrier_attempts += attempt.identity.stage_id == 1;
+            consumer_attempts += attempt.identity.stage_id == 2;
+            fetch_failed |= attempt.state == "fetch_failed";
+            invalidated |= attempt.state == "invalidated";
+        }
+        check(barrier_attempts == 1, "unrelated producer was recomputed");
+        check(producer_attempts == (loss == 1 ? 2u : 1u) && consumer_attempts == (loss == 1 ? 2u : 1u),
+              "unexpected lineage retry count");
+        check(fetch_failed == (loss != 0) && invalidated == (loss == 1), "shuffle recovery states missing");
+        const auto checkpoints = cspark::load_attempt_checkpoints(job / "tasks", recovery.query_id());
+        size_t durable_invalidations = 0;
+        for (const auto &saved : checkpoints) durable_invalidations += saved.invalidated;
+        check(durable_invalidations == (loss == 1 ? 1u : 0u), "shuffle invalidation not persisted");
+        check(client.health() == incarnation, "shuffle loss killed a healthy worker");
+    }
+    std::cout << "PASS shuffle mirror fallback, producer lineage recomputation and bounded failure\n";
+
+    {
+        auto chain = cspark::aggregate_plan({a, b}, 1);
+        auto source = chain.stages[0], barrier = chain.stages[0], consumers = chain.stages[1];
+        source.tasks = {source.tasks[0]};
+        cspark::PlanStage middle{1, cspark::TaskOperation::ScanProject, cspark::partial_sum_schema(),
+            cspark::partial_sum_schema(), "SELECT * FROM input", {{0, {{{}, cspark::ProducerPartition{0, 0, 0}}}, 0, 0}}};
+        barrier.id = 2; barrier.tasks = {barrier.tasks[1]}; barrier.tasks[0].id = 0;
+        barrier.local_sql = "SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS partial_sum FROM input "
+            "WHERE (SELECT SUM(SIN(i::DOUBLE)) FROM range(100000000) t(i)) IS NOT NULL GROUP BY user_id";
+        consumers.id = 3;
+        consumers.tasks[0].inputs = {{{}, cspark::ProducerPartition{1, 0, 0}}, {{}, cspark::ProducerPartition{2, 0, 0}}};
+        auto second_consumer = consumers.tasks[0]; second_consumer.id = 1;
+        consumers.tasks.push_back(second_consumer);
+        chain.stages = {source, middle, barrier, consumers}; chain.result_stage = 3;
+        chain.result_sql = "SELECT user_id, SUM(total) AS total FROM input GROUP BY user_id";
+        const auto job = root / "cascade-shared-producer";
+        cspark::NetworkCoordinator cascade(job, {first.endpoint});
+        auto future = std::async(std::launch::async, [&] { return cascade.execute(chain); });
+        wait_running(first, {cascade.query_id(), 2, 0, 0});
+        for (uint32_t stage : {0u, 1u}) {
+            const auto key = cspark::remote_task_key({cascade.query_id(), stage, 0, 0});
+            check(fs::remove(first.root / ("session-" + incarnation) / "tasks" / key / "output/part-0.parquet"),
+                  "cannot remove cascading producer output");
+            check(fs::remove(job / "mirror" / key / "part-0.parquet"), "cannot remove cascading producer mirror");
+        }
+        verify(fixture, {a, b, a, b}, future.get());
+        std::map<uint32_t, size_t> attempt_counts;
+        std::map<std::pair<uint32_t, uint32_t>, uint32_t> expected_attempt;
+        size_t failures = 0, invalidations = 0;
+        for (const auto &attempt : cascade.attempts()) {
+            ++attempt_counts[attempt.identity.stage_id];
+            const auto identity = std::make_pair(attempt.identity.stage_id, attempt.identity.task_id);
+            check(attempt.identity.attempt_id == expected_attempt[identity]++, "cascade reused or skipped an Attempt ID");
+            check(attempt.state != "lost", "cascade quarantined healthy worker");
+            failures += attempt.state == "fetch_failed";
+            invalidations += attempt.state == "invalidated";
+        }
+        check(attempt_counts[0] == 2 && attempt_counts[1] == 3 && attempt_counts[2] == 1 && attempt_counts[3] == 4,
+              "shared consumers duplicated producer recomputation or reran independent work");
+        check(failures == 3 && invalidations == 2, "cascade failure/selection history incomplete");
+        for (uint32_t task : {0u, 1u}) {
+            const cspark::TaskIdentity id{cascade.query_id(), 3, task, 1};
+            std::ifstream in(job / "tasks" / (cspark::task_name(id) + ".remote"));
+            std::ostringstream text; text << in.rdbuf();
+            const auto request = cspark::decode_remote_task(text.str());
+            check(request.files[0].key == cspark::remote_task_key({cascade.query_id(), 1, 0, 2}) + "-part-0",
+                  "consumer did not rebind to the repaired shared producer");
+        }
+        check(client.health() == incarnation && !fs::exists(job / "mirror"), "cascade failed lifecycle cleanup");
+        std::cout << "PASS two-level cascading recovery and shared producer replacement\n";
+    }
+
+    for (int loss = 0; loss < 3; ++loss) {
+        auto final_plan = cspark::aggregate_plan({a, b}, 1);
+        auto output = final_plan.stages[0];
+        output.operation = cspark::TaskOperation::ScanProject; output.output_schema = cspark::total_schema();
+        output.local_sql = "SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS total FROM input WHERE "
+            "(SELECT SUM(SIN(i::DOUBLE)) FROM range(CASE WHEN (SELECT MAX(amount) FROM input)>30 "
+            "THEN 100000000 ELSE 1 END) t(i)) IS NOT NULL GROUP BY user_id";
+        final_plan.stages = {output}; final_plan.result_stage = 0;
+        final_plan.result_sql = "SELECT user_id, SUM(total) AS total FROM input GROUP BY user_id";
+        const auto job = root / ("final-mirror-loss-" + std::to_string(loss));
+        cspark::NetworkOptions options; if (loss == 2) options.max_attempts = 1;
+        cspark::NetworkCoordinator recovery(job, {first.endpoint}, options);
+        auto future = std::async(std::launch::async, [&] { return recovery.execute(final_plan); });
+        const auto key = cspark::remote_task_key({recovery.query_id(), 0, 0, 0});
+        const auto mirror = job / "mirror" / key;
+        auto ready_deadline = std::chrono::steady_clock::now() + 5s;
+        // manifest.txt is published before accept_result validates the mirror.
+        // Inject loss only after selection, so this exercises final recovery
+        // rather than racing the initial result validation.
+        const auto selected = [&] {
+            std::ifstream events(job / "events.log");
+            std::string line;
+            while (std::getline(events, line)) {
+                std::istringstream fields(line);
+                std::string query, task, worker, state, detail;
+                if (fields >> std::quoted(query) >> task >> worker >> state >> std::quoted(detail))
+                    if (query == recovery.query_id() && task == "stage-0-task-0-attempt-0" && state == "selected") return true;
+            }
+            return false;
+        };
+        while (!selected()) {
+            check(std::chrono::steady_clock::now() < ready_deadline, "final task mirror not selected");
+            std::this_thread::sleep_for(5ms);
+        }
+        check(!fs::exists(job / "result.parquet"), "final loss injection missed merge boundary");
+        check(fs::remove(mirror / "part-0.parquet"), "cannot remove final local mirror");
+        if (loss) check(fs::remove(first.root / ("session-" + incarnation) / "tasks" / key / "output/part-0.parquet"),
+                        "cannot remove final remote output");
+        if (loss == 2) {
+            rejects([&] { future.get(); }, "final recovery beyond attempt budget");
+            check(!fs::exists(job / "result.parquet"), "failed final recovery published output");
+        } else verify(fixture, {a, b}, future.get());
+        verify_statistics(job, recovery.query_id(), loss != 2);
+        size_t first_attempts = 0, other_attempts = 0, invalidations = 0;
+        for (const auto &attempt : recovery.attempts()) {
+            first_attempts += attempt.identity.task_id == 0;
+            other_attempts += attempt.identity.task_id == 1;
+            invalidations += attempt.state == "invalidated";
+        }
+        check(first_attempts == (loss == 1 ? 2u : 1u) && other_attempts == 1 && invalidations == (loss == 1 ? 1u : 0u),
+              "final recovery reran unnecessary tasks or lost retry bound");
+        check(!fs::exists(job / "mirror"), "final recovery retained intermediate mirror");
+    }
+    std::cout << "PASS final mirror redownload, output task recomputation and bounded failure\n";
+
+    auto invalid_graph = [&](const std::function<void(cspark::ExecutionPlan &)> &change) {
+        auto broken = graph; change(broken);
+        rejects([&] { cspark::validate_plan(broken); }, "invalid execution graph");
+    };
+    invalid_graph([](auto &g) { g.partition_count = 0; });
+    invalid_graph([](auto &g) { g.partition_count = 10001; });
+    invalid_graph([](auto &g) { g.stages[1].id = 10; });
+    invalid_graph([](auto &g) { g.result_stage = 999; });
+    invalid_graph([](auto &g) { g.stages[0].tasks[0].inputs[0].producer->task_id = 99; });
+    invalid_graph([](auto &g) { g.stages[0].tasks[0].inputs[0].producer->partition = 4; });
+    invalid_graph([](auto &g) { g.stages[0].tasks[0].inputs[0].producer->partition = 1; });
+    invalid_graph([](auto &g) { g.stages[0].input_schema = cspark::total_schema(); });
+    invalid_graph([](auto &g) { g.stages[0].tasks[0].left_input_count = 0; });
+    invalid_graph([](auto &g) { g.stages[0].tasks[0].inputs[0].file = "/ambiguous"; });
+    invalid_graph([](auto &g) { g.stages[2].tasks[0].inputs[0] = {{}, cspark::ProducerPartition{20, 9, 0}};
+                              g.stages[1].tasks[0].inputs[0] = {{}, cspark::ProducerPartition{10, 7, 0}}; });
+    invalid_graph([](auto &g) { auto unused = g.stages[2]; unused.id = 40; g.stages.push_back(unused); });
+    // Invalid graph and missing sources cannot dispatch any task.
+    cspark::NetworkCoordinator preflight(root / "preflight", nodes);
+    auto missing = cspark::aggregate_plan({a, root / "absent.parquet"}, 4);
+    rejects([&] { preflight.execute(missing); }, "missing source");
+    check(preflight.attempts().empty() && !fs::exists(root / "preflight/result.parquet"), "preflight dispatched work");
+    std::cout << "PASS configurable partitions/files, graph topology, CLI and preflight rejection\n";
+    for (const auto &attempt : joined.attempts()) {
+        if (attempt.identity.stage_id != 1) continue;
+        auto in = std::ifstream(root / "join/tasks" / (cspark::task_name(attempt.identity) + ".remote"));
+        std::ostringstream text; text << in.rdbuf();
+        auto request = cspark::decode_remote_task(text.str());
+        check(request.spec.left_input_count == 2, "lost join side boundary in protocol");
+        request.spec.left_input_count = 0;
+        rejects([&] { cspark::encode_remote_task(request); }, "join without left inputs");
+        request.spec.left_input_count = static_cast<uint32_t>(request.spec.inputs.size());
+        rejects([&] { cspark::encode_remote_task(request); }, "join without right inputs");
+    }
+    cspark::NetworkCoordinator empty_left(root / "empty-left", nodes), empty_right(root / "empty-right", nodes);
+    verify_join(fixture, {empty}, {b}, empty_left.inner_join({empty}, {b}));
+    verify_join(fixture, {a}, {empty}, empty_right.inner_join({a}, {empty}));
+    cspark::NetworkCoordinator no_match(root / "no-match", nodes);
+    verify_join(fixture, {alternate}, {b}, no_match.inner_join({alternate}, {b}));
+    run_cli(executable, root / "join-cli", duplicates, b, nodes, "cluster-join");
+    verify_join(fixture, {duplicates}, {b}, root / "join-cli/result.parquet");
+    const auto invalid = root / "invalid-join.parquet";
+    fixture.query("COPY (SELECT '1'::VARCHAR AS user_id, 2::BIGINT AS amount) TO " +
+                  cspark::sql_string(invalid.string()) + " (FORMAT PARQUET)");
+    cspark::NetworkCoordinator bad_join(root / "bad-join", nodes);
+    rejects([&] { bad_join.inner_join({invalid}, {b}); }, "join key type mismatch");
+    check(!fs::exists(root / "bad-join/result.parquet"), "invalid join published output");
+    for (const auto &attempt : bad_join.attempts()) check(attempt.identity.attempt_id == 0, "schema error retried");
+    std::cout << "PASS join duplicates, NULLs, wide payload, multiple shards, empty sides, CLI and schema rejection\n";
+
+    // Dedicated victim leaves the existing aggregation failure tests independent.
+    Worker join_victim(executable, root / "join-victim");
+    const auto large = root / "large-join.parquet";
+    fixture.query("COPY (SELECT 1::BIGINT AS user_id, i::BIGINT AS amount FROM range(1000000) t(i)) TO " +
+                  cspark::sql_string(large.string()) + " (FORMAT PARQUET)");
+    cspark::NetworkCoordinator join_retry(root / "join-retry", {join_victim.endpoint, second.endpoint});
+    auto join_future = std::async(std::launch::async, [&] { return join_retry.inner_join({large}, {b}); });
+    wait_running(join_victim, {join_retry.query_id(), 0, 0, 0});
+    join_victim.stop();
+    verify_join(fixture, {large}, {b}, join_future.get());
+    bool join_recovered = false;
+    for (const auto &attempt : join_retry.attempts()) {
+        if (attempt.identity.stage_id == 0 && attempt.identity.task_id == 0 && attempt.identity.attempt_id > 0 &&
+            attempt.state == "selected" && attempt.worker.str() == second.endpoint.str()) join_recovered = true;
+    }
+    check(join_recovered, "join failed to retry on surviving worker");
+    std::cout << "PASS skewed join with real worker kill and cross-node retry\n";
+
+    // A successful producer may disappear before its shuffle is consumed. Explicitly
+    // use an unreachable primary and the coordinator-owned fallback through TCP.
+    const auto output = status.result->outputs[0];
+    const auto backup = root / "backup.parquet";
+    client.download(output.path.filename().string(), output.bytes, backup);
+    depot.publish("fallback-a", backup);
+    auto fallback = simple_task("fallback", {{"127.0.0.1", 1}, "unavailable", output.bytes, depot.endpoint(), "fallback-a"});
+    fallback.spec.operation = cspark::TaskOperation::FinalSum;
+    fallback.spec.local_sql = "SELECT user_id, SUM(partial_sum) AS total FROM input GROUP BY user_id";
+    auto peer = cspark::NetworkClient(second.endpoint);
+    const auto peer_session = peer.health();
+    peer.submit(peer_session, fallback);
+    deadline = std::chrono::steady_clock::now() + 10s;
+    while (true) {
+        const auto current = peer.status(peer_session, fallback.spec.identity);
+        if (current.state == "succeeded") break;
+        check(current.state != "failed" && current.state != "lost" && std::chrono::steady_clock::now() < deadline,
+              "fallback shuffle failed");
+        std::this_thread::sleep_for(5ms);
+    }
+    std::cout << "PASS network fallback after producer endpoint loss\n";
+
+    const auto expensive = "SELECT user_id, CAST(SUM(amount + CAST(SIN(i::DOUBLE)*1000 AS BIGINT)) AS DECIMAL(38,0)) AS partial_sum "
+                           "FROM input CROSS JOIN range(3000000) t(i) GROUP BY user_id";
+    const auto expected = "SELECT user_id, CAST(SUM(amount + CAST(SIN(i::DOUBLE)*1000 AS BIGINT)) AS DECIMAL(38,0)) AS total "
+                          "FROM input CROSS JOIN range(3000000) t(i) GROUP BY user_id";
+    auto remote_cancel = simple_task("remote-cancel", {depot.endpoint(), "source-a", fs::file_size(a), {}, {}});
+    remote_cancel.spec.local_sql = "SELECT user_id, CAST(SUM(amount + CAST(SIN(i::DOUBLE)*1000 AS BIGINT)) AS DECIMAL(38,0)) AS partial_sum FROM input CROSS JOIN range(1000000000000) t(i) GROUP BY user_id";
+    client.submit(incarnation, remote_cancel);
+    wait_running(first, remote_cancel.spec.identity);
+    const auto cancelled_folder = first.root / ("session-" + incarnation) / "tasks" /
+                                  cspark::remote_task_key(remote_cancel.spec.identity);
+    deadline = std::chrono::steady_clock::now() + 5s;
+    while (!fs::exists(cancelled_folder / "output.tmp")) {
+        check(std::chrono::steady_clock::now() < deadline, "remote task never entered DuckDB execution");
+        std::this_thread::sleep_for(5ms);
+    }
+    check(client.cancel(incarnation, remote_cancel.spec.identity), "remote cancel not accepted");
+    check(client.cancel(incarnation, remote_cancel.spec.identity), "remote cancel not idempotent");
+    deadline = std::chrono::steady_clock::now() + 5s;
+    while (client.status(incarnation, remote_cancel.spec.identity).state != "cancelled" || fs::exists(cancelled_folder)) {
+        check(std::chrono::steady_clock::now() < deadline, "remote cancel failed to stop computation and clean files");
+        std::this_thread::sleep_for(5ms);
+    }
+    client.submit(incarnation, remote_cancel);
+    const auto cancelled_status = client.status(incarnation, remote_cancel.spec.identity);
+    check(cancelled_status.state == "cancelled" && cancelled_status.executions == 1 && !cancelled_status.result,
+          "cancelled attempt restarted or published a result");
+    check(!client.cancel(incarnation, request.spec.identity), "cancel accepted for succeeded task");
+    check(client.capacity(incarnation).running == 0, "cancelled task retained execution slot");
+    std::cout << "PASS remote compute cancellation, persistent deduplication and private file cleanup\n";
+
+    auto fenced = simple_task(" never submitted 'query' ", {depot.endpoint(), "source-a", fs::file_size(a), {}, {}});
+    check(client.close_query(incarnation, fenced.spec.identity.query_id), "empty query did not close");
+    rejects([&] { client.submit(incarnation, fenced); }, "late first submit after query closure");
+    rejects([&] { client.close_query("stale-incarnation", "other-query"); }, "stale query closure");
+
+    auto lifecycle = simple_task("query-lifecycle", {depot.endpoint(), "source-a", fs::file_size(a), {}, {}});
+    client.submit(incarnation, lifecycle);
+    deadline = std::chrono::steady_clock::now() + 5s;
+    while (client.status(incarnation, lifecycle.spec.identity).state != "succeeded") {
+        check(std::chrono::steady_clock::now() < deadline, "lifecycle first task did not finish");
+        std::this_thread::sleep_for(5ms);
+    }
+    const auto published = client.status(incarnation, lifecycle.spec.identity).result->outputs.front();
+    auto active_lifecycle = lifecycle;
+    active_lifecycle.spec.identity.task_id = 1;
+    active_lifecycle.spec.local_sql = remote_cancel.spec.local_sql;
+    const auto timings_before_close = client.timings();
+    client.submit(incarnation, active_lifecycle);
+    wait_running(first, active_lifecycle.spec.identity);
+    const auto executions_before_close = client.stats().executions;
+    client.close_query(incarnation, lifecycle.spec.identity.query_id);
+    deadline = std::chrono::steady_clock::now() + 5s;
+    while (!client.close_query(incarnation, lifecycle.spec.identity.query_id)) {
+        check(std::chrono::steady_clock::now() < deadline, "query close did not drain running task");
+        std::this_thread::sleep_for(5ms);
+    }
+    for (const auto &task : {lifecycle, active_lifecycle}) {
+        rejects([&] { client.status(incarnation, task.spec.identity); }, "reclaimed attempt status");
+        rejects([&] { client.submit(incarnation, task); }, "resubmit after query cleanup");
+        check(!fs::exists(first.root / ("session-" + incarnation) / "tasks" /
+                         cspark::remote_task_key(task.spec.identity)), "closed query retained task files");
+    }
+    auto late_first = lifecycle; late_first.spec.identity.task_id = 99;
+    rejects([&] { client.submit(incarnation, late_first); }, "new task in closed query");
+    rejects([&] { client.download(published.path.filename().string(), published.bytes, root / "closed-artifact.parquet"); },
+            "download of reclaimed query output");
+    check(client.stats().executions == executions_before_close, "cleanup reset cumulative execution count");
+    const auto timings_after_close = client.timings();
+    check(timings_after_close.completed_attempts > timings_before_close.completed_attempts &&
+          timings_after_close.total_ns >= timings_before_close.total_ns &&
+          timings_after_close.task_execute_ns > 0 && timings_after_close.input_fetch_ns > 0,
+          "cancelled/drained attempt missing from cumulative timings");
+    check(timings_before_close.process_cpu_available && timings_after_close.process_cpu_available &&
+          timings_after_close.process_user_ns >= timings_before_close.process_user_ns &&
+          timings_after_close.process_system_ns >= timings_before_close.process_system_ns &&
+          timings_after_close.process_user_ns + timings_after_close.process_system_ns >
+              timings_before_close.process_user_ns + timings_before_close.process_system_ns,
+          "Worker process CPU counters unavailable or not cumulative across cleanup");
+    check(client.status(incarnation, request.spec.identity).state == "succeeded", "closure affected unrelated query");
+    std::cout << "PASS query fence, active drain, completed artifact cleanup and query isolation\n";
+
+    cspark::NetworkCoordinator before_start(root / "cancel-before-start", nodes);
+    check(before_start.request_cancel() && before_start.request_cancel(), "pre-start cancel not idempotent");
+    check(cspark::read_query_fence(root / "cancel-before-start", before_start.query_id()) == cspark::QueryFence::Cancelled,
+          "accepted cancellation not durable");
+    bool cancelled = false;
+    try { before_start.aggregate({a}); } catch (const cspark::Cancelled &) { cancelled = true; }
+    check(cancelled && before_start.attempts().empty(), "pre-start cancellation submitted work");
+    verify_statistics(root / "cancel-before-start", before_start.query_id(), false);
+
+    cspark::NetworkCoordinator cancelling(root / "cancel-running", {first.endpoint});
+    auto cancel_future = std::async(std::launch::async, [&] { return cancelling.aggregate({a}, expensive); });
+    const cspark::TaskIdentity cancel_id{cancelling.query_id(), 0, 0, 0};
+    wait_running(first, cancel_id);
+    check(kill(first.pid, SIGSTOP) == 0, "cannot pause cancellation worker");
+    try {
+        check(cancelling.request_cancel() && cancelling.request_cancel(), "running cancel not accepted");
+        check(cspark::read_query_fence(root / "cancel-running", cancelling.query_id()) == cspark::QueryFence::Cancelled,
+              "running cancellation not durable before acknowledgement");
+        check(cancel_future.wait_for(3s) == std::future_status::ready, "cancel did not stop coordinator polling");
+        cancelled = false;
+        try { cancel_future.get(); } catch (const cspark::Cancelled &) { cancelled = true; }
+        check(cancelled, "running cancellation did not report Cancelled");
+    } catch (...) { kill(first.pid, SIGCONT); throw; }
+    check(kill(first.pid, SIGCONT) == 0, "cannot resume cancellation worker");
+    verify_statistics(root / "cancel-running", cancelling.query_id(), false);
+    check(cancelling.attempts().size() == 1 && cancelling.attempts()[0].state == "cancelled",
+          "cancelled query dispatched more stages or lost cancellation state");
+    deadline = std::chrono::steady_clock::now() + 10s;
+    while (true) {
+        // A delivered close may already have reclaimed the attempt after resume.
+        try {
+            const auto state = client.status(incarnation, cancel_id).state;
+            if (state == "succeeded" || state == "cancelled") break;
+        } catch (const cspark::NetworkError &) {
+            check(client.health() == incarnation, "cancel worker became unreachable");
+            break;
+        }
+        check(std::chrono::steady_clock::now() < deadline, "cancelled coordinator's remote attempt did not finish");
+        std::this_thread::sleep_for(10ms);
+    }
+    check(!fs::exists(root / "cancel-running/result.parquet") &&
+          !fs::exists(root / "cancel-running/result.tmp.parquet"), "cancelled query published a late result");
+    cspark::NetworkCoordinator completed_cancel(root / "cancel-after-success", {first.endpoint});
+    const auto completed_path = completed_cancel.aggregate({a});
+    check(!completed_cancel.request_cancel() && fs::exists(completed_path), "cancel accepted after publication");
+    std::cout << "PASS coordinator cancel before start, during execution and after publication\n";
+
+    auto merge_plan = cspark::aggregate_plan({a}, 1);
+    merge_plan.result_sql = "SELECT SUM(SIN(i::DOUBLE)) FROM input CROSS JOIN range(1000000000000) t(i)";
+    cspark::NetworkCoordinator merge_cancel(root / "cancel-merge", {first.endpoint});
+    auto merge_future = std::async(std::launch::async, [&] { return merge_cancel.execute(merge_plan); });
+    deadline = std::chrono::steady_clock::now() + 5s;
+    while (!fs::exists(root / "cancel-merge/spill") && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(5ms);
+    const bool entered_merge = fs::exists(root / "cancel-merge/spill");
+    check(merge_cancel.request_cancel(), "merge cancellation not accepted");
+    check(merge_future.wait_for(5s) == std::future_status::ready, "final computation was not interrupted");
+    cancelled = false;
+    try { merge_future.get(); } catch (const cspark::Cancelled &) { cancelled = true; }
+    check(entered_merge && cancelled, "query did not cancel in final computation phase");
+    verify_statistics(root / "cancel-merge", merge_cancel.query_id(), false);
+    for (const auto &name : {"result.parquet", "result.tmp.parquet", "mirror", "depot", "spill"})
+        check(!fs::exists(root / "cancel-merge" / name), "cancelled merge retained output/intermediates");
+    std::cout << "PASS final computation cancellation and coordinator cleanup\n";
+
+    cspark::NetworkCoordinator late(root / "late-result", nodes);
+    auto late_future = std::async(std::launch::async, [&] { return late.aggregate({a, b}, expensive); });
+    const cspark::TaskIdentity late_id{late.query_id(), 0, 0, 0};
+    wait_running(first, late_id);
+    check(kill(first.pid, SIGSTOP) == 0, "cannot pause worker");
+    fs::path late_result;
+    try { late_result = late_future.get(); }
+    catch (...) { kill(first.pid, SIGCONT); throw; }
+    check(kill(first.pid, SIGCONT) == 0, "cannot resume worker");
+    verify(fixture, {a, b}, late_result, expected);
+    deadline = std::chrono::steady_clock::now() + 10s;
+    while (true) {
+        // Success closes the query too: the resumed old attempt must drain and
+        // remain fenced even if the first close reply was lost while paused.
+        if (client.close_query(incarnation, late.query_id())) break;
+        check(std::chrono::steady_clock::now() < deadline, "old paused attempt did not drain");
+        std::this_thread::sleep_for(10ms);
+    }
+    bool replaced = false;
+    for (const auto &attempt : late.attempts()) {
+        if (attempt.identity.stage_id == 0 && attempt.identity.task_id == 0) {
+            if (attempt.identity.attempt_id == 0) check(attempt.state == "lost", "old timed-out attempt was selected");
+            else if (attempt.state == "selected") replaced = true;
+        }
+    }
+    check(replaced, "paused attempt was not retried elsewhere");
+    verify_statistics(root / "late-result", late.query_id());
+    verify(fixture, {a, b}, late_result, expected);
+    std::cout << "PASS status timeout, cross-node retry and late-result rejection\n";
+
+    cspark::NetworkCoordinator killed(root / "killed-node", nodes);
+    auto killed_future = std::async(std::launch::async, [&] { return killed.aggregate({a, b}, expensive); });
+    wait_running(first, {killed.query_id(), 0, 0, 0});
+    first.stop();
+    const auto recovered = killed_future.get();
+    verify_statistics(root / "killed-node", killed.query_id());
+    verify(fixture, {a, b}, recovered, expected);
+    bool recovered_on_second = false;
+    for (const auto &attempt : killed.attempts()) {
+        if (attempt.identity.stage_id == 0 && attempt.identity.task_id == 0 && attempt.identity.attempt_id > 0 &&
+            attempt.state == "selected" && attempt.worker.str() == second.endpoint.str()) recovered_on_second = true;
+    }
+    check(recovered_on_second, "killed node did not recover on surviving worker");
+    std::cout << "PASS real Worker SIGKILL, surviving-node recovery and final-query baseline\n";
+
+    cspark::NetworkCoordinator bad_sql(root / "bad-sql", {second.endpoint});
+    rejects([&] { bad_sql.aggregate({a, b}, "SELECT missing_column FROM input"); }, "invalid remote SQL");
+    check(!fs::exists(root / "bad-sql/result.parquet"), "failed network query published final output");
+    for (const auto &attempt : bad_sql.attempts()) check(attempt.identity.attempt_id == 0, "SQL error was retried");
+    cspark::NetworkOptions short_deadline; short_deadline.task_timeout_ms = 1; short_deadline.max_attempts = 1;
+    cspark::NetworkCoordinator timeout(root / "bounded-timeout", {second.endpoint}, short_deadline);
+    rejects([&] { timeout.aggregate({a, b}, expensive); }, "task deadline/attempt cap");
+    check(!fs::exists(root / "bounded-timeout/result.parquet"), "timed-out query published final output");
+    check(timeout.attempts().size() <= 2, "network attempt cap was ignored");
+    std::cout << "PASS permanent SQL error and bounded network failure\n";
+}
+void run_bound_contract(const fs::path &executable, const fs::path &root) {
+    using namespace cspark;
+    Worker first(executable, root / "first"), second(executable, root / "second");
+    DuckDBExecutor db((root / "fixture-spill").string());
+    const auto a = root / "a.parquet", b = root / "b.parquet", empty = root / "empty.parquet";
+    db.query("COPY (SELECT * FROM (VALUES (1::BIGINT,10::BIGINT),(11,20),(12,NULL),(11,20)) t(user_id,amount)) TO " + sql_string(a.string()) + " (FORMAT PARQUET)");
+    db.query("COPY (SELECT * FROM (VALUES (15::BIGINT,30::BIGINT),(NULL,50),(16,-5)) t(user_id,amount)) TO " + sql_string(b.string()) + " (FORMAT PARQUET)");
+    db.query("COPY (SELECT NULL::BIGINT user_id,NULL::BIGINT amount WHERE false) TO " + sql_string(empty.string()) + " (FORMAT PARQUET)");
+    BoundPlan p; p.source_name="orders"; p.source_schema=raw_schema();
+    PlanExpression key{BoundExprKind::Column,{},1,{},{}}, value{BoundExprKind::Column,{},2,{},{}}, ten{BoundExprKind::Integer,{},0,"10",{}};
+    p.nodes={{1,BoundNodeKind::Scan,0,{},{}},
+        {2,BoundNodeKind::Filter,1,PlanExpression{BoundExprKind::Compare,{TypeKind::Boolean},0,">",{key,ten}},{}},
+        {3,BoundNodeKind::Aggregate,2,{},{{{1,"total",{TypeKind::Decimal,38,0},true},value}}}};
+    const TableDefinition source({a,b},p.source_schema);
+    const std::vector<Endpoint> workers{first.endpoint,second.endpoint};
+    for (unsigned n : {1u,4u}) {
+        NetworkCoordinator query(root / ("sum-"+std::to_string(n)),workers);
+        const auto graph=lower_bound_plan(decode_bound_plan(encode_bound_plan(p)),{{"orders",source}},n);
+        check(graph.stages[1].tasks.size()==1,"global SUM was partitioned into multiple consumers");
+        verify(db,{a,b},query.execute(graph),"SELECT CAST(SUM(amount) AS DECIMAL(38,0)) AS total FROM input WHERE user_id>10");
+    }
+    auto projected=p;projected.nodes.back().kind=BoundNodeKind::Project;
+    projected.nodes.back().outputs={{{9,"id",{},true},key}};
+    NetworkCoordinator projection(root / "projection",workers);
+    verify(db,{a,b},projection.execute(lower_bound_plan(projected,{{"orders",source}},4)),"SELECT user_id AS id FROM input WHERE user_id>10");
+    auto no_values=p;no_values.nodes[1].predicate=PlanExpression{BoundExprKind::IsNull,{TypeKind::Boolean},0,{}, {value}};
+    NetworkCoordinator nulls(root / "nulls",workers);
+    const auto null_result=nulls.execute(lower_bound_plan(no_values,{{"orders",source}},4));
+    check(scalar(db,"SELECT COUNT(*)::BIGINT FROM read_parquet("+sql_string(null_result.string())+") WHERE total IS NULL")==1,"all-NULL SUM is not one NULL row");
+    for (int kind=0;kind<2;++kind) {
+        auto empty_source=source;empty_source.files={empty};
+        if(kind) {empty_source.files.clear();empty_source.empty_source=true;}
+        NetworkCoordinator query(root / ("empty-"+std::to_string(kind)),workers);
+        const auto result=query.execute(lower_bound_plan(p,{{"orders",empty_source}},4));
+        check(scalar(db,"SELECT COUNT(*)::BIGINT FROM read_parquet("+sql_string(result.string())+") WHERE total IS NULL")==1,"empty SUM is not one NULL row");
+    }
+    // Exact large integer arithmetic, above DOUBLE's exact range.
+    const auto large=root / "large.parquet";
+    db.query("COPY (SELECT * FROM (VALUES (11::BIGINT,9223372036854775807::BIGINT),(12,9223372036854775807)) t(user_id,amount)) TO "+sql_string(large.string())+" (FORMAT PARQUET)");
+    NetworkCoordinator precise(root / "precise",workers);
+    verify(db,{large},precise.execute(lower_bound_plan(p,{{"orders",TableDefinition({large},p.source_schema)}})),"SELECT CAST(SUM(amount) AS DECIMAL(38,0)) AS total FROM input WHERE user_id>10");
+    // A DECIMAL input lets a tiny fixture hit the same checked SUM state boundary.
+    const auto overflow=root / "overflow.parquet";
+    db.query("COPY (SELECT 11::BIGINT user_id, CAST('90000000000000000000000000000000000000' AS DECIMAL(38,0)) amount FROM range(2)) TO "+sql_string(overflow.string())+" (FORMAT PARQUET)");
+    auto wide=p;wide.source_schema[1].type={TypeKind::Decimal,38,0};wide.nodes.back().outputs[0].expression.type={TypeKind::Decimal,38,0};
+    NetworkCoordinator failure(root / "overflow",workers);
+    bool huge_overflow=false;
+    try {failure.execute(lower_bound_plan(wide,{{"orders",TableDefinition({overflow},wide.source_schema)}}));}
+    catch(const std::exception &e) {huge_overflow=std::string(e.what()).find("Overflow")!=std::string::npos;}
+    check(huge_overflow,"SUM did not report backing integer overflow");
+    check(!fs::exists(root / "overflow/result.parquet"),"overflow published result");
+    const auto edge_a=root / "edge-a.parquet", edge_b=root / "edge-b.parquet";
+    for(const auto &path : {edge_a,edge_b})
+        db.query("COPY (SELECT 11::BIGINT user_id, CAST('60000000000000000000000000000000000000' AS DECIMAL(38,0)) amount) TO "+sql_string(path.string())+" (FORMAT PARQUET)");
+    NetworkCoordinator decimal_failure(root / "decimal-overflow",workers);
+    bool decimal_overflow=false;
+    try {decimal_failure.execute(lower_bound_plan(wide,{{"orders",TableDefinition({edge_a,edge_b},wide.source_schema)}}));}
+    catch(const std::exception &e) {decimal_overflow=std::string(e.what()).find("SUM exceeds DECIMAL(38,0)")!=std::string::npos;}
+    check(decimal_overflow,"SUM did not enforce DECIMAL range across partial states");
+    check(!fs::exists(root / "decimal-overflow/result.parquet"),"DECIMAL range overflow published result");
+    NetworkCoordinator retry(root / "retry",workers);
+    first.stop(); // Real owned process dies after discovery, before its first submit.
+    const auto result=retry.execute(lower_bound_plan(p,{{"orders",source}},4));
+    verify(db,{a,b},result,"SELECT CAST(SUM(amount) AS DECIMAL(38,0)) AS total FROM input WHERE user_id>10");
+    bool replaced=false;
+    for(const auto &a : retry.attempts()) if(a.identity.attempt_id>0 && a.state=="selected") replaced=true;
+    check(replaced,"public SUM did not retry after real Worker SIGKILL");
+    verify_statistics(root / "retry",retry.query_id());
+    std::cout<<"PASS public plan network projection/filter/SUM, empty/NULL, exact BIGINT, overflow and real Worker death retry\n";
+}
+
+void run_aggregation_v2(const fs::path &executable, const fs::path &root) {
+    using namespace cspark;
+    Worker first(executable,root/"first"), second(executable,root/"second");
+    const std::vector<Endpoint> workers{first.endpoint,second.endpoint};
+    DuckDBExecutor db((root/"spill").string());
+    const auto a=root/"a.parquet",b=root/"b.parquet",empty=root/"empty.parquet";
+    db.query("COPY (SELECT * FROM (VALUES (1::BIGINT,10::BIGINT),(1,20),(2,NULL),(NULL,50),(2,NULL)) t(user_id,amount)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
+    db.query("COPY (SELECT * FROM (VALUES (1::BIGINT,20::BIGINT),(NULL,-5),(3,-9),(3,NULL)) t(user_id,amount)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
+    db.query("COPY (SELECT NULL::BIGINT user_id,NULL::BIGINT amount WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
+    PlanExpression key{BoundExprKind::Column,{},1,{},{}},value{BoundExprKind::Column,{},2,{}, {}};
+    PlanExpression gref{BoundExprKind::Column,{},101,{},{}},sref{BoundExprKind::Column,{TypeKind::Decimal,38,0},102,{}, {}};
+    BoundPlan p;p.format_version=2;p.source_name="orders";p.source_schema=raw_schema();
+    BoundPlanNode aggregate{2,BoundNodeKind::AggregateSet,1,{},{}};
+    aggregate.group=PlanOutput{{101,"__g",{},true},key};
+    aggregate.aggregates={{BoundAggregateFunction::Sum,{102,"__sum",{TypeKind::Decimal,38,0},true},value},
+        {BoundAggregateFunction::CountStar,{103,"__n",{},false},{}},
+        {BoundAggregateFunction::Count,{104,"__nn",{},false},value},
+        {BoundAggregateFunction::Min,{105,"__lo",{},true},value},
+        {BoundAggregateFunction::Max,{106,"__hi",{},true},value}};
+    aggregate.outputs={{{1,"user_id",{},true},gref},{{2,"total",{TypeKind::Decimal,38,0},true},sref}};
+    for (uint32_t i=103;i<=106;++i)
+        aggregate.outputs.push_back({{i-100,i==103?"n":i==104?"nn":i==105?"lo":"hi",{},i>=105},{BoundExprKind::Column,{},i,{},{}}});
+    p.nodes={{1,BoundNodeKind::Scan,0,{},{}},aggregate};
+    TableDefinition source({a,b},p.source_schema);
+    const auto oracle="SELECT user_id,CAST(SUM(amount) AS DECIMAL(38,0)) AS total,COUNT(*) AS n,COUNT(amount) AS nn,MIN(amount) AS lo,MAX(amount) AS hi FROM input GROUP BY user_id";
+    for (unsigned partitions : {1u,4u}) {
+        NetworkCoordinator query(root/("grouped-"+std::to_string(partitions)),workers);
+        auto graph=lower_bound_plan(decode_bound_plan(encode_bound_plan(p)),{{"orders",source}},partitions);
+        verify(db,{a,b},query.execute(graph),oracle);
+        check(graph.stages.size()==3 && graph.stages[1].tasks.size()==partitions,"v2 aggregate graph incomplete");
+    }
+    auto global=p;global.nodes.back().group.reset();global.nodes.back().outputs.erase(global.nodes.back().outputs.begin());
+    NetworkCoordinator qglobal(root/"global",workers);
+    verify(db,{a,b},qglobal.execute(lower_bound_plan(global,{{"orders",source}},4)),
+        "SELECT CAST(SUM(amount) AS DECIMAL(38,0)) AS total,COUNT(*) AS n,COUNT(amount) AS nn,MIN(amount) AS lo,MAX(amount) AS hi FROM input");
+    auto hidden=p;hidden.nodes.back().outputs.erase(hidden.nodes.back().outputs.begin()+1);
+    hidden.nodes.back().having=PlanExpression{BoundExprKind::Compare,{TypeKind::Boolean},0,">",{sref,{BoundExprKind::Integer,{},0,"0",{}}}};
+    NetworkCoordinator qhidden(root/"hidden-having",workers);
+    verify(db,{a,b},qhidden.execute(lower_bound_plan(hidden,{{"orders",source}},4)),
+        "SELECT user_id,COUNT(*) AS n,COUNT(amount) AS nn,MIN(amount) AS lo,MAX(amount) AS hi FROM input GROUP BY user_id HAVING SUM(amount)>0");
+    for(int no_snapshot=0;no_snapshot<2;++no_snapshot) {
+        auto esource=source;esource.files={empty};
+        if(no_snapshot){esource.files.clear();esource.empty_source=true;}
+        NetworkCoordinator qg(root/("empty-group-"+std::to_string(no_snapshot)),workers);
+        const auto grouped=qg.execute(lower_bound_plan(p,{{"orders",esource}},4));
+        check(scalar(db,"SELECT COUNT(*) FROM read_parquet("+sql_string(grouped.string())+")")==0,"empty grouping invented rows");
+        NetworkCoordinator qn(root/("empty-global-"+std::to_string(no_snapshot)),workers);
+        const auto result=qn.execute(lower_bound_plan(global,{{"orders",esource}},4));
+        check(scalar(db,"SELECT COUNT(*) FROM read_parquet("+sql_string(result.string())+") WHERE total IS NULL AND n=0 AND nn=0 AND lo IS NULL AND hi IS NULL")==1,"empty aggregate NULL/COUNT contract");
+    }
+    // Tiny DECIMAL fixtures exercise the public API's same scale-zero SUM states.
+    auto wide=p;wide.source_schema[1].type={TypeKind::Decimal,38,0};
+    auto &root_node=wide.nodes.back();root_node.aggregates.resize(1);root_node.aggregates[0].argument->type={TypeKind::Decimal,38,0};
+    root_node.outputs.resize(1); // SUM is hidden behind a false HAVING; still must overflow.
+    root_node.having=PlanExpression{BoundExprKind::Compare,{TypeKind::Boolean},0,"<",{sref,{BoundExprKind::Decimal,{TypeKind::Decimal,38,0},0,"0",{}}}};
+    const auto edge_a=root/"edge-a.parquet",edge_b=root/"edge-b.parquet",local=root/"local-overflow.parquet";
+    for(const auto &path:{edge_a,edge_b}) db.query("COPY (SELECT 1::BIGINT user_id,CAST('60000000000000000000000000000000000000' AS DECIMAL(38,0)) amount) TO "+sql_string(path.string())+" (FORMAT PARQUET)");
+    db.query("COPY (SELECT 1::BIGINT user_id,CAST('60000000000000000000000000000000000000' AS DECIMAL(38,0)) amount FROM range(2)) TO "+sql_string(local.string())+" (FORMAT PARQUET)");
+    for (int kind=0;kind<2;++kind) {
+        const auto job=root/(kind?"local-overflow":"merge-overflow");
+        NetworkCoordinator query(job,workers);
+        const auto files=kind?std::vector<fs::path>{local}:std::vector<fs::path>{edge_a,edge_b};
+        bool overflow=false;
+        try {query.execute(lower_bound_plan(wide,{{"orders",TableDefinition(files,wide.source_schema)}},4));}
+        catch(const std::exception &e){overflow=std::string(e.what()).find("SUM exceeds DECIMAL")!=std::string::npos;}
+        check(overflow && !fs::exists(job/"result.parquet"),"hidden aggregate overflow was masked/published");
+    }
+    // Same typed fragments, now generated through dataset dependencies and
+    // coalesced read sets. Fault injection remains entirely in this test driver.
+    for (bool loss : {false, true}) {
+        const auto original = lower_bound_plan(p, {{"orders", source}}, 4);
+        auto maps = source_dataset(0, p.source_schema, original.stages[0].output_schema,
+            original.stages[0].local_sql, {original.stages[0].tasks[0].inputs[0], original.stages[0].tasks[1].inputs[0]}, "__group");
+        if (loss) maps.local_sql = "SELECT * FROM (" + maps.local_sql + ") partial WHERE "
+            "(SELECT SUM(SIN(i::DOUBLE)) FROM range(CASE WHEN (SELECT MIN(amount) FROM input)<0 "
+            "THEN 100000000 ELSE 1 END) t(i)) IS NOT NULL";
+        auto merged = dependent_dataset(1, maps, DependencyKind::HashExchange, 4,
+            original.stages[1].output_schema, original.stages[1].local_sql, {{0, 2}, {1, 3}});
+        auto projected = dependent_dataset(2, merged, DependencyKind::Narrow, 4,
+            original.stages[2].output_schema, original.stages[2].local_sql);
+        const auto graph = compile_dataset_graph({{}, 4, PartitionRule::DuckDBHash, {maps, merged, projected}, 2});
+        const auto job = root / (loss ? "coalesced-loss" : "coalesced");
+        NetworkCoordinator query(job, {second.endpoint});
+        if (loss) {
+            auto result = std::async(std::launch::async, [&] { return query.execute(graph); });
+            const TaskIdentity id{query.query_id(), 0, 0, 0};
+            const auto deadline = std::chrono::steady_clock::now() + 10s;
+            while (!fs::exists(job / "tasks" / (task_name(id) + ".selected"))) {
+                check(std::chrono::steady_clock::now() < deadline, "coalesced producer was not selected");
+                std::this_thread::sleep_for(5ms);
+            }
+            wait_running(second, {query.query_id(), 0, 1, 0});
+            const auto incarnation = NetworkClient(second.endpoint).health();
+            const auto key = remote_task_key(id);
+            check(fs::remove(second.root / ("session-" + incarnation) / "tasks" / key / "output/part-2.parquet"),
+                "cannot remove coalesced producer block");
+            check(fs::remove(job / "mirror" / key / "part-2.parquet"), "cannot remove coalesced mirror block");
+            verify(db, {a,b}, result.get(), oracle);
+            std::ifstream events(job / "materializations.log");
+            const std::string text{std::istreambuf_iterator<char>(events), std::istreambuf_iterator<char>()};
+            check(text.find("invalidated 0 0 0") != std::string::npos &&
+                text.find("ready 0 generation 2") != std::string::npos, "materialization repair lifecycle missing");
+            bool repaired = false;
+            for (const auto &attempt : query.attempts())
+                repaired |= attempt.identity.stage_id == 0 && attempt.identity.task_id == 0 &&
+                    attempt.identity.attempt_id == 1 && attempt.state == "selected";
+            check(repaired, "coalesced lost producer not recomputed");
+        } else verify(db, {a,b}, query.execute(graph), oracle);
+        check(graph.stages[1].tasks.size() == 2 && graph.stages[2].tasks.size() == 2,
+            "coalesced task count did not remain independent of physical buckets");
+        verify_statistics(job, query.query_id());
+    }
+    std::cout << "PASS dataset 4-to-2 bucket reads, narrow projection, missing block recomputation and materialization generation\n";
+    NetworkCoordinator retry(root/"retry",workers);
+    first.stop(); // Real Worker dies after discovery, before first submission.
+    verify(db,{a,b},retry.execute(lower_bound_plan(p,{{"orders",source}},4)),oracle);
+    bool replaced=false;
+    for(const auto &attempt:retry.attempts()) if(attempt.identity.attempt_id>0 && attempt.state=="selected") replaced=true;
+    check(replaced,"v2 grouped aggregate did not replace dead Worker attempt");
+    std::cout<<"PASS v2 multi-aggregate, grouped/global/hidden HAVING, NULL/empty, local/merge overflow and real Worker retry\n";
+}
+
+}
+
+int main(int argc, char **argv) {
+    const auto root = fs::temp_directory_path() / ("cspark network 'quoted'-" + std::to_string(getpid()));
+    try {
+        if (argc == 3 && std::string(argv[1]) == "--aggregate-v2") {
+            check(fs::create_directory(root), "fresh aggregate test directory required");
+            run_aggregation_v2(fs::canonical(argv[2]),root); fs::remove_all(root); return 0;
+        }
+        if (argc == 3 && std::string(argv[1]) == "--bound-plan") {
+            check(fs::create_directory(root), "fresh bound test directory required");
+            run_bound_contract(fs::canonical(argv[2]),root); fs::remove_all(root); return 0;
+        }
+        if (argc == 4 && std::string(argv[1]) == "--consumer-state") {
+            cspark::NetworkClient client(cspark::Endpoint::parse(argv[2]));
+            std::cout << client.status(client.health(), {argv[3], 1, 0, 0}).state << '\n';
+            return 0;
+        }
+        if ((argc == 5 || argc == 6) && (std::string(argv[1]) == "--resume-fixture" || std::string(argv[1]) == "--resume-fixture-budget" || std::string(argv[1]) == "--resume-table-fixture")) {
+            auto plan = cspark::aggregate_plan({argv[3]}, 2);
+            // A larger real computation leaves time to observe and stop an
+            // external Worker; no delay/fault behavior is added to production.
+            const std::string iterations = argc == 6 ? "1000000000" : "100000000";
+            plan.stages.back().local_sql = "SELECT user_id, CAST(SUM(partial_sum) AS DECIMAL(38,0)) AS total FROM input "
+                "WHERE (SELECT SUM(SIN(i::DOUBLE)) FROM range(" + iterations + ") t(i)) IS NOT NULL GROUP BY user_id";
+            cspark::NetworkOptions settings;
+            if (argc == 6) settings.advertise_host = argv[5];
+            if (std::string(argv[1]) == "--resume-fixture-budget") settings.max_attempts = 2;
+            cspark::NetworkCoordinator coordinator(argv[2], {cspark::Endpoint::parse(argv[4])}, settings);
+            if (std::string(argv[1]) == "--resume-table-fixture") {
+                plan.stages.back().operation = cspark::TaskOperation::WriteTable;
+                coordinator.execute_table(plan);
+            } else coordinator.execute(plan);
+            return 0;
+        }
+        check(argc == 2 && fs::create_directory(root), "expected executable and fresh test directory");
+        // Exercise both RPC and task waiters, including stop immediately after
+        // thread creation and after a completed request. CTest bounds any hang.
+        for (int i = 0; i < 40; ++i) {
+            cspark::NetworkServer server({"127.0.0.1", 0}, "127.0.0.1",
+                root / ("lifecycle-" + std::to_string(i)), i % 2 == 0);
+            server.start();
+            if (i % 4 >= 2)
+                check(cspark::NetworkClient(server.endpoint(), 3000).health() == server.incarnation(),
+                      "lifecycle server health mismatch");
+        }
+        run(fs::canonical(argv[1]), root, fs::canonical(argv[0]));
+    } catch (const std::exception &error) {
+        std::cerr << error.what() << "\nArtifacts: " << root << '\n';
+        return 1;
+    }
+    fs::remove_all(root);
+    return 0;
+}

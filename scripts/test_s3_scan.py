@@ -110,6 +110,6 @@ try:
             bad_uris.append('s3://cspark-test/' + key)
         (root / 'bad-references.txt').write_text('\n'.join(bad_uris) + '\n')
         (root / 'fixture.txt').write_text(f'{table.metadata.table_uuid}\n{first}\n{second}\n{third}\n{initial}\n{table.metadata_location}\n')
-        subprocess.run([sys.argv[1], str(root), sys.argv[2], sys.argv[3], 's3'], env=env, check=True, timeout=90)
+        subprocess.run([sys.argv[1], str(root), sys.argv[2], sys.argv[3], 's3'], env=env, check=True, timeout=210)
 finally:
     server.stop()

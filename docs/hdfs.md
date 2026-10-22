@@ -4,7 +4,7 @@
 
 ## 原生 WebHDFS 读取基础层
 
-`include/cspark/hdfs.hpp` / `src/hdfs.cpp` 提供 WebHdfsReader，使用已有 libcurl 依赖。逻辑文件身份为 `hdfs://authority/absolute-path`；HTTP(S) NameNode/HttpFS 端点单独传入，不能将 HDFS RPC 端口自动当成 WebHDFS 端口。只接受配置的同一逻辑 authority。
+`include/cspark/storage/hdfs.hpp` / `src/storage/hdfs.cpp` 提供 WebHdfsReader，使用已有 libcurl 依赖。逻辑文件身份为 `hdfs://authority/absolute-path`；HTTP(S) NameNode/HttpFS 端点单独传入，不能将 HDFS RPC 端口自动当成 WebHDFS 端口。只接受配置的同一逻辑 authority。
 
 ```cpp
 cspark::WebHdfsReader reader("http://namenode:9870", "warehouse", "reader");

@@ -202,6 +202,20 @@ Datum cspark_export(PG_FUNCTION_ARGS) {
     ListCell *c;
     if (list_length(raw) != 1)
         ereport(ERROR, (errmsg("PG bridge requires one query")));
+    /* Capability gate on the real PG parse tree, before analyze can erase ONLY
+       and table-column aliases. Binding/planning still belong entirely to PG. */
+    if (IsA(((RawStmt *)linitial(raw))->stmt, SelectStmt)) {
+        SelectStmt *select = (SelectStmt *)((RawStmt *)linitial(raw))->stmt;
+        ListCell *from;
+        foreach (from, select->fromClause) {
+            Node *node = lfirst(from);
+            if (IsA(node, RangeVar)) {
+                RangeVar *range = (RangeVar *)node;
+                if (!range->inh || (range->alias && range->alias->colnames))
+                    ereport(ERROR, (errmsg("PG bridge ONLY/table column aliases unsupported")));
+            }
+        }
+    }
     queries = pg_analyze_and_rewrite_fixedparams(linitial(raw), sql, NULL, 0, NULL);
     if (list_length(queries) != 1)
         ereport(ERROR, (errmsg("PG bridge rewrite unsupported")));

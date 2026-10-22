@@ -1,0 +1,312 @@
+#include "cspark/plan/plan.hpp"
+#include "cspark/storage/storage.hpp"
+
+#include <algorithm>
+#include <functional>
+#include <iomanip>
+#include <map>
+#include <set>
+#include <tuple>
+#include <sstream>
+#include <stdexcept>
+
+namespace cspark {
+namespace {
+void require(bool value, const std::string &message) {
+    if (!value) throw std::runtime_error("execution plan: " + message);
+}
+std::pair<Schema, Schema> schemas(TaskOperation op) {
+    switch (op) {
+    case TaskOperation::PartialSum: return {raw_schema(), partial_sum_schema()};
+    case TaskOperation::FinalSum: return {partial_sum_schema(), total_schema()};
+    case TaskOperation::PartitionRows: return {raw_schema(), raw_schema()};
+    case TaskOperation::InnerJoin: return {raw_schema(), joined_schema()};
+    case TaskOperation::ScanProject: case TaskOperation::HashProject: case TaskOperation::JoinProject: case TaskOperation::WriteTable: case TaskOperation::BroadcastRows: break;
+    }
+    throw std::runtime_error("execution plan: unknown operation");
+}
+const char *operation_name(TaskOperation op) {
+    switch (op) {
+    case TaskOperation::PartialSum: return "partial_sum";
+    case TaskOperation::FinalSum: return "final_sum";
+    case TaskOperation::PartitionRows: return "partition_rows";
+    case TaskOperation::InnerJoin: return "inner_join";
+    case TaskOperation::ScanProject: return "scan_project";
+    case TaskOperation::HashProject: return "hash_project";
+    case TaskOperation::JoinProject: return "join_project";
+    case TaskOperation::WriteTable: return "write_table";
+    case TaskOperation::BroadcastRows: return "broadcast_rows";
+    }
+    throw std::runtime_error("execution plan: unknown operation");
+}
+PlanStage source_stage(const std::vector<std::filesystem::path> &files, TaskOperation op, const std::string &sql) {
+    require(!files.empty() && files.size() <= 10000, "invalid source file count");
+    auto types = schemas(op);
+    PlanStage stage{0, op, types.first, types.second, sql, {}};
+    for (size_t i = 0; i < files.size(); ++i) {
+        require(!files[i].empty(), "empty source path");
+        stage.tasks.push_back({static_cast<uint32_t>(i), {{std::filesystem::absolute(files[i]).lexically_normal(), {}}}, 0, 0});
+    }
+    return stage;
+}
+}
+
+const char *dataset_input_name(DatasetInputKind kind) {
+    switch (kind) {
+    case DatasetInputKind::None: return "none";
+    case DatasetInputKind::Source: return "source";
+    case DatasetInputKind::Narrow: return "narrow";
+    case DatasetInputKind::HashExchange: return "hash_exchange";
+    case DatasetInputKind::Gather: return "gather";
+    }
+    throw std::runtime_error("execution plan: unknown dataset dependency");
+}
+
+std::vector<uint32_t> validate_plan(const ExecutionPlan &plan) {
+    require(plan.partition_count > 0 && plan.partition_count <= 10000 &&
+            (plan.partition_rule == PartitionRule::UserIdModuloNullZero || plan.partition_rule == PartitionRule::DuckDBHash || plan.partition_rule == PartitionRule::FileRoundRobin), "unsupported partition specification");
+    for (const auto &snapshot : plan.snapshots)
+        require(!snapshot.table_id.empty() && snapshot.catalog_revision > 0 && snapshot.snapshot_id >= 0 &&
+                !snapshot.metadata_uri.empty(), "invalid source snapshot reference");
+    require(!plan.result_sql.empty() && plan.result_sql.find('\0') == std::string::npos, "invalid result SQL");
+    require(!plan.stages.empty() && plan.stages.size() <= 10000, "invalid stage count");
+    std::map<uint32_t, const PlanStage *> stages;
+    std::map<std::pair<uint32_t, uint32_t>, const PlanTask *> tasks;
+    for (const auto &stage : plan.stages) {
+        require(!stage.explicit_read_sets || stage.operation == TaskOperation::ScanProject,
+            "explicit read sets require unary scan/project");
+        validate_schema(stage.input_schema);
+        validate_schema(stage.output_schema);
+        if (stage.operation == TaskOperation::WriteTable)
+            for (const auto &column : stage.output_schema) require(column.id <= INT32_MAX, "table field ID exceeds signed int");
+        if (stage.operation == TaskOperation::JoinProject) validate_schema(stage.right_input_schema);
+        else require(stage.right_input_schema.empty(), "unexpected right input schema");
+        require(stages.emplace(stage.id, &stage).second, "duplicate stage ID");
+        if (!explicit_schema(stage.operation))
+            require(std::make_pair(stage.input_schema, stage.output_schema) == schemas(stage.operation), "operation/schema mismatch");
+        if (stage.operation == TaskOperation::HashProject) {
+            require(plan.partition_rule == PartitionRule::DuckDBHash, "hash stage requires hash partition rule");
+            find_column(stage.output_schema, stage.partition_key);
+        } else require(stage.partition_key.empty(), "key on non-hash stage");
+        require(!stage.local_sql.empty() && stage.local_sql.find('\0') == std::string::npos, "invalid stage SQL");
+        require(!stage.tasks.empty() && stage.tasks.size() <= 10000, "invalid task count");
+        for (const auto &task : stage.tasks) {
+            require(tasks.emplace(std::make_pair(stage.id, task.id), &task).second, "duplicate task ID");
+            require(!task.inputs.empty() && task.inputs.size() <= 10000, "invalid input count");
+            require(task.output_partition < plan.partition_count, "invalid output partition");
+            require(stage.operation != TaskOperation::BroadcastRows || task.output_partition == 0, "broadcast output must use partition zero");
+            require(joins_inputs(stage.operation) ?
+                    task.left_input_count > 0 && task.left_input_count < task.inputs.size() : task.left_input_count == 0,
+                    "invalid join input boundary");
+        }
+    }
+    require(stages.count(plan.result_stage), "missing result stage");
+    std::map<uint32_t, std::set<uint32_t>> dependencies;
+    for (const auto &stage : plan.stages) for (const auto &task : stage.tasks) {
+        for (size_t input_index = 0; input_index < task.inputs.size(); ++input_index) {
+            const auto &input = task.inputs[input_index];
+            require(static_cast<int>(!input.file.empty()) + static_cast<int>(input.producer.has_value()) +
+                    static_cast<int>(!input.uri.empty()) + static_cast<int>(input.empty) == 1, "input must have exactly one source");
+            if (input.empty) {
+                require(task.inputs.size() == 1 && (stage.operation == TaskOperation::ScanProject || stage.operation == TaskOperation::HashProject || stage.operation == TaskOperation::WriteTable || stage.operation == TaskOperation::BroadcastRows),
+                        "invalid empty source");
+                continue;
+            }
+            if (!input.uri.empty()) {
+                validate_object_uri(input.uri);
+                require(explicit_schema(stage.operation), "object scan requires explicit schema");
+                continue;
+            }
+            if (!input.producer) {
+                require(explicit_schema(stage.operation) || stage.input_schema == raw_schema(), "external files require raw input schema");
+                require(input.file.is_absolute() && input.file == input.file.lexically_normal() &&
+                        input.file.string().find('\0') == std::string::npos, "invalid source path");
+                // Consumers must get all corresponding partitions through graph edges.
+                require(explicit_schema(stage.operation) || partitions_output(stage.operation), "consumer requires shuffled input");
+                continue;
+            }
+            const auto ref = *input.producer;
+            auto producer = tasks.find({ref.stage_id, ref.task_id});
+            require(producer != tasks.end(), "missing producer task");
+            const auto &source = *stages.at(ref.stage_id);
+            const auto &expected = stage.operation == TaskOperation::JoinProject && input_index >= task.left_input_count ?
+                stage.right_input_schema : stage.input_schema;
+            require(source.output_schema == expected, "edge schema mismatch");
+            require(ref.partition < plan.partition_count &&
+                    (partitions_output(source.operation) || ref.partition == producer->second->output_partition),
+                    "producer does not emit requested partition");
+            if (source.operation == TaskOperation::BroadcastRows)
+                require(stage.operation == TaskOperation::JoinProject && input_index >= task.left_input_count,
+                    "broadcast input is only supported on the right of JoinProject");
+            else if (!partitions_output(stage.operation) && !stage.explicit_read_sets)
+                require(ref.partition == task.output_partition, "consumer partition mismatch");
+            dependencies[stage.id].insert(ref.stage_id);
+        }
+    }
+    // Explicit consumers must cover every block of each parent exactly once.
+    // This permits coalescing buckets without weakening legacy aligned edges.
+    for (const auto &stage : plan.stages) if (stage.explicit_read_sets) {
+        std::set<std::tuple<uint32_t, uint32_t, uint32_t>> actual, expected;
+        std::set<uint32_t> parents;
+        for (const auto &task : stage.tasks) for (const auto &input : task.inputs) {
+            require(input.producer.has_value(), "read sets cannot mix external sources");
+            const auto ref = *input.producer;
+            require(actual.emplace(ref.stage_id, ref.task_id, ref.partition).second, "duplicate read block");
+            parents.insert(ref.stage_id);
+        }
+        require(parents.size() == 1, "read sets require one parent dataset");
+        const auto &parent = *stages.at(*parents.begin());
+        require(parent.operation != TaskOperation::BroadcastRows, "read sets cannot consume broadcast");
+        for (const auto &task : parent.tasks) {
+            if (partitions_output(parent.operation))
+                for (uint32_t bucket = 0; bucket < plan.partition_count; ++bucket)
+                    expected.emplace(parent.id, task.id, bucket);
+            else expected.emplace(parent.id, task.id, task.output_partition);
+        }
+        require(actual == expected, "incomplete read block coverage");
+    }
+    for (const auto &stage : plan.stages) {
+        dataset_input_name(stage.dataset_input);
+        if (stage.dataset_input == DatasetInputKind::None) continue;
+        require(stage.operation == TaskOperation::ScanProject || stage.operation == TaskOperation::HashProject,
+            "dataset requires unary compute fragment");
+        const auto &parents = dependencies[stage.id];
+        if (stage.dataset_input == DatasetInputKind::Source) {
+            require(parents.empty() && !stage.explicit_read_sets, "source dataset has parent dependency");
+            continue;
+        }
+        require(parents.size() == 1 && stage.operation == TaskOperation::ScanProject,
+            "dependent dataset requires one parent and scan/project compute");
+        const auto &parent = *stages.at(*parents.begin());
+        std::set<std::tuple<uint32_t, uint32_t, uint32_t>> blocks;
+        for (const auto &task : stage.tasks) for (const auto &input : task.inputs) {
+            require(input.producer.has_value(), "dependent dataset mixes external sources");
+            const auto ref = *input.producer;
+            require(blocks.emplace(ref.stage_id, ref.task_id, ref.partition).second, "dataset repeats physical block");
+        }
+        if (stage.dataset_input == DatasetInputKind::Narrow) {
+            require(!partitions_output(parent.operation) && stage.tasks.size() == parent.tasks.size() &&
+                !stage.explicit_read_sets, "invalid narrow dependency");
+            for (const auto &task : stage.tasks) {
+                require(task.inputs.size() == 1 && task.inputs[0].producer->task_id == task.id,
+                    "narrow dependency requires one-to-one partition identity");
+            }
+        } else {
+            if (stage.dataset_input == DatasetInputKind::HashExchange)
+                require(parent.operation == TaskOperation::HashProject && plan.partition_rule == PartitionRule::DuckDBHash,
+                    "hash dependency distribution mismatch");
+            else require(stage.tasks.size() == 1, "gather requires one consumer");
+            if (stage.dataset_input == DatasetInputKind::HashExchange) {
+                std::map<uint32_t, uint32_t> bucket_owner;
+                for (const auto &task : stage.tasks) for (const auto &input : task.inputs) {
+                    const auto bucket = input.producer->partition;
+                    const auto owner = bucket_owner.emplace(bucket, task.id);
+                    require(owner.second || owner.first->second == task.id,
+                        "hash bucket split across consumers");
+                }
+            }
+            size_t expected = 0;
+            for (const auto &producer : parent.tasks) {
+                const auto count = partitions_output(parent.operation) ? plan.partition_count : 1;
+                for (uint32_t bucket = 0; bucket < count; ++bucket) {
+                    const auto physical = partitions_output(parent.operation) ? bucket : producer.output_partition;
+                    require(blocks.count({parent.id, producer.id, physical}), "dataset missing producer block");
+                    ++expected;
+                }
+            }
+            require(blocks.size() == expected, "dataset block coverage mismatch");
+        }
+    }
+    std::vector<uint32_t> order;
+    std::map<uint32_t, int> colors;
+    std::function<void(uint32_t)> visit = [&](uint32_t id) {
+        require(colors[id] != 1, "cyclic stage dependencies");
+        if (colors[id] == 2) return;
+        colors[id] = 1;
+        for (auto parent : dependencies[id]) visit(parent);
+        colors[id] = 2;
+        order.push_back(id);
+    };
+    visit(plan.result_stage);
+    require(order.size() == stages.size(), "stage is not an ancestor of the result");
+    return order;
+}
+
+std::string describe_plan(const ExecutionPlan &plan) {
+    const auto order = validate_plan(plan);
+    std::ostringstream out;
+    out << "CSPARK_PLAN 1\npartitions " << plan.partition_count << "\nrule " << (plan.partition_rule == PartitionRule::FileRoundRobin ? "file_round_robin" : (plan.partition_rule == PartitionRule::DuckDBHash ? "duckdb_hash_1_4_3" : "user_id_modulo_null_zero")) << "\nresult_stage " << plan.result_stage << '\n';
+    if (!plan.strategy_reason.empty()) out << "strategy " << std::quoted(plan.strategy_reason) << '\n';
+    for (const auto &snapshot : plan.snapshots)
+        out << "source_snapshot " << std::quoted(snapshot.table_id) << ' ' << snapshot.catalog_revision << ' '
+            << snapshot.snapshot_id << ' ' << std::quoted(snapshot.metadata_uri) << '\n';
+    out << "result_sql " << std::quoted(plan.result_sql) << '\n';
+    for (auto id : order) {
+        const auto &stage = *std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == id; });
+        out << "stage " << id << ' ' << operation_name(stage.operation) << "\ninput_schema " << std::quoted(describe_schema(stage.input_schema))
+            << "\noutput_schema " << std::quoted(describe_schema(stage.output_schema)) << "\nsql " << std::quoted(stage.local_sql) << '\n';
+        if (stage.dataset_input != DatasetInputKind::None)
+            out << "dataset " << id << " dependency " << dataset_input_name(stage.dataset_input)
+                << " read_sets " << (stage.explicit_read_sets ? "explicit" : "aligned") << '\n';
+        if (!stage.right_input_schema.empty()) out << "right_input_schema " << std::quoted(describe_schema(stage.right_input_schema)) << '\n';
+        if (!stage.partition_key.empty()) out << "partition_key " << std::quoted(stage.partition_key) << '\n';
+        for (const auto &task : stage.tasks) {
+            out << "  task " << task.id << " output_partition " << task.output_partition << " left_inputs " << task.left_input_count << '\n';
+            for (const auto &input : task.inputs) {
+                if (input.producer) out << "    producer " << input.producer->stage_id << ' ' << input.producer->task_id << ' ' << input.producer->partition << '\n';
+                else if (input.empty) out << "    empty_source\n";
+                else if (!input.uri.empty()) out << "    object " << std::quoted(input.uri) << '\n';
+                else out << "    file " << std::quoted(input.file.string()) << '\n';
+            }
+        }
+    }
+    return out.str();
+}
+
+ExecutionPlan scan_plan(const std::vector<std::filesystem::path> &inputs, uint32_t partitions) {
+    ExecutionPlan plan;
+    plan.partition_count = partitions;
+    plan.stages.push_back(source_stage(inputs, TaskOperation::PartitionRows, "SELECT user_id, amount FROM input"));
+    validate_plan(plan);
+    return plan;
+}
+
+ExecutionPlan aggregate_plan(const std::vector<std::filesystem::path> &inputs, uint32_t partitions, const std::string &map_sql) {
+    require(partitions > 0 && partitions <= 10000, "invalid partition count");
+    ExecutionPlan plan;
+    plan.partition_count = partitions; plan.result_stage = 1;
+    plan.stages.push_back(source_stage(inputs, TaskOperation::PartialSum, map_sql.empty() ?
+        "SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS partial_sum FROM input GROUP BY user_id" : map_sql));
+    PlanStage reduce{1, TaskOperation::FinalSum, partial_sum_schema(), total_schema(),
+                     "SELECT user_id, SUM(partial_sum) AS total FROM input GROUP BY user_id", {}};
+    for (uint32_t p = 0; p < partitions; ++p) {
+        PlanTask task{p, {}, p, 0};
+        for (const auto &source : plan.stages[0].tasks) task.inputs.push_back({{}, ProducerPartition{0, source.id, p}});
+        reduce.tasks.push_back(std::move(task));
+    }
+    plan.stages.push_back(std::move(reduce));
+    validate_plan(plan);
+    return plan;
+}
+
+ExecutionPlan inner_join_plan(const std::vector<std::filesystem::path> &left,
+                              const std::vector<std::filesystem::path> &right, uint32_t partitions) {
+    require(!left.empty() && !right.empty() && left.size() + right.size() <= 10000, "invalid join input counts");
+    require(partitions > 0 && partitions <= 10000, "invalid partition count");
+    auto files = left; files.insert(files.end(), right.begin(), right.end());
+    ExecutionPlan plan;
+    plan.partition_count = partitions; plan.result_stage = 1;
+    plan.stages.push_back(source_stage(files, TaskOperation::PartitionRows, "SELECT user_id, amount FROM input"));
+    PlanStage join{1, TaskOperation::InnerJoin, raw_schema(), joined_schema(),
+        "SELECT l.user_id, l.amount AS left_amount, r.amount AS right_amount FROM left_input l "
+        "INNER JOIN right_input r ON l.user_id = r.user_id", {}};
+    for (uint32_t p = 0; p < partitions; ++p) {
+        PlanTask task{p, {}, p, static_cast<uint32_t>(left.size())};
+        for (const auto &source : plan.stages[0].tasks) task.inputs.push_back({{}, ProducerPartition{0, source.id, p}});
+        join.tasks.push_back(std::move(task));
+    }
+    plan.stages.push_back(std::move(join));
+    validate_plan(plan);
+    return plan;
+}
+} // namespace cspark

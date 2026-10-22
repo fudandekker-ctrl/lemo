@@ -6,11 +6,11 @@
 
 | 要求 | 实现与验证入口 | 当前结论 |
 | --- | --- | --- |
-| PostgreSQL parser、自有绑定与类型、逻辑/物理计划、拒绝不支持语义 | `src/sql.cpp`、`schema.cpp`、`expression.cpp`、`logical.cpp`、`plan.cpp`；`frontend`、`network_cluster`；[前端边界](frontend.md) | 实现、语义拒绝断言及当前完整回归已核对 |
+| PostgreSQL parser、自有绑定与类型、逻辑/物理计划、拒绝不支持语义 | `src/frontend/sql.cpp`、`schema.cpp`、`expression.cpp`、`logical.cpp`、`plan.cpp`；`frontend`、`network_cluster`；[前端边界](frontend.md) | 实现、语义拒绝断言及当前完整回归已核对 |
 | 独立 Catalog、固定快照、Worker 直接读取 | `src/catalog*.cpp`、`scan.cpp`；`catalog_service`、`iceberg_scan`、`s3_scan`、`hdfs_bridge`；[扫描规划](scan-planning.md) | 有模拟及真实服务证据；真实 HDFS 报告对应早于条件删除保护的二进制，不冒充当前制品重测 |
-| Exchange、容量/背压、取消、重试、迟到隔离、Lineage 重算 | `src/network_coordinator.cpp`、网络 Worker 实现；`network_cluster`、`coordinator_checkpoint`；[网络协议](network.md) | 查询取消、迟到隔离、容量及重算断言和当前回归通过；混合系统恢复报告核对通过 |
-| Iceberg 方案选择、append/overwrite、快照、原子/幂等提交、冲突与不确定恢复 | `src/append.cpp`、Catalog、S3 发布代码；`catalog`、`catalog_gc`、`s3_table_write`；[写入设计](iceberg-writing.md) | 有实现和互操作证据；回收依赖后端条件删除契约 |
-| HDFS、Broadcast、统计策略 | WebHDFS 读取、`src/logical.cpp`；[HDFS 实测](real-hdfs-validation.md)、[SQL 策略](sql.md) | HDFS 读已验证；不支持 HDFS 写入。Broadcast 与 Shuffle 均有结果对照 |
+| Exchange、容量/背压、取消、重试、迟到隔离、Lineage 重算 | `src/runtime/network_coordinator.cpp`、网络 Worker 实现；`network_cluster`、`coordinator_checkpoint`；[网络协议](network.md) | 查询取消、迟到隔离、容量及重算断言和当前回归通过；混合系统恢复报告核对通过 |
+| Iceberg 方案选择、append/overwrite、快照、原子/幂等提交、冲突与不确定恢复 | `src/transaction/append.cpp`、Catalog、S3 发布代码；`catalog`、`catalog_gc`、`s3_table_write`；[写入设计](iceberg-writing.md) | 有实现和互操作证据；回收依赖后端条件删除契约 |
+| HDFS、Broadcast、统计策略 | WebHDFS 读取、`src/plan/logical.cpp`；[HDFS 实测](real-hdfs-validation.md)、[SQL 策略](sql.md) | HDFS 读已验证；不支持 HDFS 写入。Broadcast 与 Shuffle 均有结果对照 |
 | 计算、存储、Shuffle、Coordinator、提交成本 | Worker RPC 计数、任务 profile、`coordinator-timings.json`、`commit-timings.json`；[测量口径](benchmarking.md) | 已有分项观测；拉取/算子/CPU/端到端时间有重叠，不能作为互斥成本相加 |
 | 可用环境的多机正确性、恢复与性能 | `scripts/benchmark_cluster.py`、`test_remote_recovery.py` | 已测一台物理机上的 macOS/Linux VM；没有物理多机证据，按原目标明确保留未验证项 |
 
@@ -31,10 +31,10 @@
 
 ## 已核对的测试断言（2026-10-22）
 
-- `tests/frontend_test.cpp` 检查关系/列身份、类型与 nullable、独立绑定副本、SUM/COUNT 输出类型，以及 Broadcast 行数、字节数、复制量边界。不能据此声称完整 PG 语义。
-- `tests/scan_test.cpp` 的 `compare` 使用双向 `EXCEPT ALL`，保留重复行和 NULL；空输入覆盖投影、COUNT、SUM、分组和 Join。S3 故障用 gate 确认真实 GET 已进入，再停止 Worker，检查旧快照仍为四行、新尝试获选和旧尝试丢失。另检查任务保留对象 URI，未经 Coordinator 输入传输目录落地。
-- `tests/network_test.cpp` 检查运行中取消的持久围栏、无最终/暂存结果、最终合并取消后的中间文件清理；暂停旧尝试、在另一 Worker 完成后恢复旧进程，再检查旧尝试失效且结果不变。
-- `tests/catalog_test.cpp` 对并发 CAS 检查恰好一胜一冲突，检查历史快照、旧请求幂等重放、commit/abort 竞态的一致终态；`catalog_service_test.cpp` 验证独立进程重启后的记录与引用索引。
+- `tests/frontend/frontend_test.cpp` 检查关系/列身份、类型与 nullable、独立绑定副本、SUM/COUNT 输出类型，以及 Broadcast 行数、字节数、复制量边界。不能据此声称完整 PG 语义。
+- `tests/table/scan_test.cpp` 的 `compare` 使用双向 `EXCEPT ALL`，保留重复行和 NULL；空输入覆盖投影、COUNT、SUM、分组和 Join。S3 故障用 gate 确认真实 GET 已进入，再停止 Worker，检查旧快照仍为四行、新尝试获选和旧尝试丢失。另检查任务保留对象 URI，未经 Coordinator 输入传输目录落地。
+- `tests/runtime/network_test.cpp` 检查运行中取消的持久围栏、无最终/暂存结果、最终合并取消后的中间文件清理；暂停旧尝试、在另一 Worker 完成后恢复旧进程，再检查旧尝试失效且结果不变。
+- `tests/catalog/catalog_test.cpp` 对并发 CAS 检查恰好一胜一冲突，检查历史快照、旧请求幂等重放、commit/abort 竞态的一致终态；`catalog_service_test.cpp` 验证独立进程重启后的记录与引用索引。
 - `scripts/test_s3_table_write.py` 在相同基础 revision 上生成两个写入，检查输家重放不刷新版本、无提交记录且对象摘要不变；检查历史索引缺失、删除前对象替换、不确定删除、重复回收、外部文件和已提交文件保护。独立 PyIceberg 校验历史快照及写入行数。
 
 上述是源码断言审计，不代替新一轮执行结果。Iceberg 依赖方案比较与取舍、各写入入口和限制已在 `iceberg-writing.md` 提供；其顶部过时的未实现描述已修正。

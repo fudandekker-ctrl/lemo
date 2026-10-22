@@ -4,7 +4,7 @@
 
 ## 启动
 
-需要已编译的 cspark 和含 DuckDB 1.4.3 的 Python。当前仓库已有 `.deps/iceberg-tools/bin/python`，可直接使用；无此环境时按基线文档准备，不需要安装前端依赖。
+需要已编译的 cspark、完整 PG 17.4 和含 DuckDB 1.4.3 的 Python。当前仓库已有 `.deps/iceberg-tools/bin/python`，可直接使用；无此环境时按基线文档准备，不需要安装前端依赖。
 
 ```sh
 .deps/iceberg-tools/bin/python tools/console/server.py \
@@ -23,7 +23,7 @@ PG 入口自动检查固定五字段 orders Schema 和已准备的私有 PG 安�
   --pg-deps /Users/dekker/code/ai/cspark-p01/.deps/p01 --port 18765
 ```
 
-默认先找本仓库 `.deps/p01`，不存在时可复用同机兄弟目录 `cspark-p01/.deps/p01`。缺少依赖时仍可使用原生 SQL，PG 选项禁用；不会在网页点击时隐式构建 PG。新环境先用 `python3 experiments/pg_frontend/run.py --prepare-only` 准备私有依赖。
+默认先找本仓库 `.deps/pg`，不存在时可复用同机兄弟目录 `cspark-p01/.deps/p01`。所有 SQL 都走完整 PG；缺少依赖时查询失败，不回退旧绑定器；不会在网页点击时隐式构建 PG。新环境先用 `python3 scripts/bootstrap_pg.py` 准备私有依赖。
 
 服务仅监听 127.0.0.1，校验 Host、POST Origin 和 JSON 类型，无第三方脚本/CDN。不要将其通过反向代理暴露为远程服务；本切片没有账号、权限或租户隔离。
 
@@ -65,10 +65,10 @@ PG 入口自动检查固定五字段 orders Schema 和已准备的私有 PG 安�
 
 ## 页面功能
 
-- SQL 编辑器、示例、清空、⌘/Ctrl+Enter、1–64 分区以及原生入口的 Shuffle/Auto/Broadcast right 选项。
-- 「分组与多聚合」「全局多聚合」示例在 PG 入口生成 COUNT/SUM/MIN/MAX 与 HAVING；原生分组示例保持原有单聚合范围。
+- SQL 编辑器、示例、清空、⌘/Ctrl+Enter 和 1–64 分区；当前单表入口禁用连接策略。
+- 「分组与多聚合」「全局多聚合」示例生成 COUNT/SUM/MIN/MAX 与 HAVING，默认 SQL 同样支持。
 - 「查看计划」调用真正的 EXPLAIN，不提交 Worker 任务。「执行 SQL」先规划，再运行真实分布式查询；执行开始后用持久化 plan.txt 替换预览，明确标识实际计划。
-- 原生入口使用注册表名 orders；PG 入口使用 p01.catalog_orders，经过真实 PG→公共计划→现有执行图，默认使用固定五字段映射，也可使用动态目录结构。PG 聚合扩展见 [P04](pg-aggregation.md)。PG 不支持的能力直接报错，无静默 fallback。
+- 当前表映射使用注册表名 orders；固定演示映射使用 p01.catalog_orders，两者都经过真实 PG→公共计划→现有执行图，默认使用固定五字段映射，也可使用动态目录结构。PG 聚合扩展见 [P04](pg-aggregation.md)。PG 不支持的能力直接报错，无静默 fallback。
 - 结果显示精确整数/DECIMAL 文本、类型、NULL、完整行数与文件大小，最多预览 100 行，可下载完整 Parquet。不承诺无排序查询的行序。
 - 实际 Stage 图、任务数量与生产者依赖，Attempt 的最后状态、Worker 地址及真实 CLI/编译日志。失败信息在结果/计划与日志中可见。
 - Coordinator 阶段耗时、最终有效 Stage 分区行数/存储字节。EXPLAIN 没有执行统计；失败查询也不补造成功统计。

@@ -48,7 +48,7 @@ function sample(kind='sum') {
   const filter=key && /^(BIGINT|INTEGER)/.test(key.type || 'INTEGER')?`\nWHERE ${identifier(key.name)} ${selectedSource?'IS NOT NULL':'> 10'}`:'';
   if(kind==='scan')return `SELECT ${columns.slice(0,3).map(c=>identifier(c.name)).join(', ')}\nFROM ${source};`;
   if(!columns.length)return `SELECT *\nFROM ${source};`;
-  if(pg && (kind==='group' || kind==='multi')) {
+  if(kind==='group' || kind==='multi') {
     const keyName=identifier(key.name);
     const measures=[`COUNT(*) AS row_count`,`COUNT(${amount?identifier(amount.name):keyName}) AS valid_count`];
     if(amount)measures.push(`SUM(${identifier(amount.name)}) AS total`,`MIN(${identifier(amount.name)}) AS minimum`,`MAX(${identifier(amount.name)}) AS maximum`);
@@ -66,10 +66,10 @@ function updateSourceHint() {
   document.querySelector('#frontend option[value="pg"]').disabled=dynamic?!state?.catalog_pg_available:!state?.pg_available;
   document.querySelector('#frontend option[value="pg"]').textContent=dynamic?'PG 动态目录表':'PG 固定测试表';
   $('source-hint').textContent=dynamic?`目录表：${selectedSource} · 每次提交重新解析表头并固定快照 · 单字段分组 / 多聚合 / HAVING`:pg?'PG 测试表：p01.catalog_orders · 单字段分组 / 多聚合 / HAVING · 固定五字段映射':`已注册表：${state?.tables.map(t=>t.name).join('、') || '—'} · ⌘ / Ctrl + Enter 执行`;
-  $('strategy').disabled=pg;
-  if(pg)$('strategy').value='shuffle';
+  $('strategy').disabled=true;
+  $('strategy').value='shuffle';
   document.querySelector('#example option[value="group"]').disabled=false;
-  document.querySelector('#example option[value="multi"]').disabled=!pg;
+  document.querySelector('#example option[value="multi"]').disabled=false;
 }
 function bindingCard(binding,title) {
   if(!binding)return '';
@@ -77,7 +77,7 @@ function bindingCard(binding,title) {
   return `<div class="binding-heading"><strong>${h(title)}</strong><span class="source-tag ${external?'external':''}">${external?'外部 · 只读':'自有表'}</span></div><div class="binding-name">${h(binding.source)}</div><dl class="binding-grid"><div><dt>表 UUID</dt><dd>${h(s.table_id)}</dd></div><div><dt>快照 ID</dt><dd>${h(s.snapshot_id)}${s.snapshot_id==='0'?' · 空表':''}</dd></div><div><dt>${external?'挂载版本':'Catalog revision'}</dt><dd>${h(s.catalog_revision)}</dd></div><div><dt>数据位置</dt><dd>${h(binding.storage)}</dd></div></dl><details class="metadata-location"><summary>元信息位置</summary><code>${h(s.metadata_uri)}</code></details>`;
 }
 function renderCurrentSource() {
-  if(!selectedSource){$('current-source').innerHTML='<span class="muted">本地 Parquet 注册 · 沿用原生 SQL 与演示 PG 入口</span>';return;}
+  if(!selectedSource){$('current-source').innerHTML='<span class="muted">本地 Parquet 注册 · 统一使用 PG 编译与规划</span>';return;}
   if(!currentBinding){$('current-source').innerHTML='<span class="muted">正在解析表信息；解析失败时请刷新，不会回退到其他数据源。</span>';return;}
   const types={int64:'BIGINT',int32:'INTEGER',text:'VARCHAR',boolean:'BOOLEAN',date:'DATE'};
   const m=currentBinding.mapping;
@@ -151,7 +151,7 @@ function renderHistory() {
   const jobs=state.queries.filter(q=>filter==='all' || (filter==='running'?busy(q.status):q.status===filter));
   $('history-count').textContent=state.queries.length;
   $('recent').innerHTML=state.queries.slice(0,5).map(q=>`<button class="recent-query" data-query="${q.id}" title="${h(q.sql)}"><span class="tiny-dot ${dot(q.status)}"></span><span>${h(q.sql.replace(/\s+/g,' '))}</span></button>`).join('') || '<p class="muted">还没有执行记录</p>';
-  $('history-table').innerHTML=jobs.length?`<div class="table-wrap"><table><thead><tr><th>SQL</th><th>状态</th><th>入口 / 操作</th><th>提交时间</th><th>耗时</th></tr></thead><tbody>${jobs.map(q=>`<tr class="history-row" data-query="${q.id}" tabindex="0"><td>${h(q.sql.replace(/\s+/g,' '))}</td><td>${badge(q.status)}</td><td>${q.frontend==='pg'?'PG':'原生'} / ${q.mode==='explain'?'计划':'执行'}</td><td>${clock(q.created_at)}</td><td>${duration(elapsed(q))}</td></tr>`).join('')}</tbody></table></div>`:'<div class="empty-state"><div class="empty-symbol">◷</div><h3>还没有匹配的查询</h3><p>提交的 SQL 与计划预览都会保存在当前会话中。</p></div>';
+  $('history-table').innerHTML=jobs.length?`<div class="table-wrap"><table><thead><tr><th>SQL</th><th>状态</th><th>入口 / 操作</th><th>提交时间</th><th>耗时</th></tr></thead><tbody>${jobs.map(q=>`<tr class="history-row" data-query="${q.id}" tabindex="0"><td>${h(q.sql.replace(/\s+/g,' '))}</td><td>${badge(q.status)}</td><td>PG /  ${q.mode==='explain'?'计划':'执行'}</td><td>${clock(q.created_at)}</td><td>${duration(elapsed(q))}</td></tr>`).join('')}</tbody></table></div>`:'<div class="empty-state"><div class="empty-symbol">◷</div><h3>还没有匹配的查询</h3><p>提交的 SQL 与计划预览都会保存在当前会话中。</p></div>';
 }
 function queryEmpty(title,description,spinner=false) {return `<div class="empty-state">${spinner?'<div class="spinner"></div>':'<div class="empty-symbol">⌁</div>'}<h3>${h(title)}</h3><p>${h(description)}</p></div>`;}
 function renderResult(q) {
@@ -194,7 +194,7 @@ function renderDetail() {
   $('query-binding').hidden=!q?.binding;
   $('query-binding').innerHTML=q?.binding?bindingCard(q.binding,'本次查询 · 已固定快照'):'';
   if(!q){$('detail').innerHTML=queryEmpty('让查询跑起来','提交 SQL 后，在这里查看真实结果与执行过程。');return;}
-  $('query-meta').innerHTML=`<span><code>${h(q.id.slice(0,8))}</code> · ${q.source?'PG 目录表':q.frontend==='pg'?'PG 固定表':'原生 SQL'} · ${q.mode==='explain'?'EXPLAIN':'执行'} · ${q.partitions} 分区</span><span>${clock(q.created_at)} · ${duration(elapsed(q))}</span>`;
+  $('query-meta').innerHTML=`<span><code>${h(q.id.slice(0,8))}</code> · ${q.source?'PG 目录表':q.frontend==='pg'?'PG 固定表':'PG SQL'} · ${q.mode==='explain'?'EXPLAIN':'执行'} · ${q.partitions} 分区</span><span>${clock(q.created_at)} · ${duration(elapsed(q))}</span>`;
   $('detail').innerHTML=({result:renderResult,plan:renderPlan,logs:renderLogs,statistics:renderStatistics}[activeTab])(q);
 }
 async function loadQuery(id, restore=false) {

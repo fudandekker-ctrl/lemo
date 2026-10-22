@@ -1,0 +1,367 @@
+{
+  "status": "passed",
+  "date": "2026-10-22",
+  "baseline": "604d32435a863ab537f73dac8c28b2c66fb0150c",
+  "branch": "main",
+  "pushed": false,
+  "platform": {
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "pg_version": "PostgreSQL 17.4",
+  "pg_deps": "/Users/dekker/code/ai/cspark/.deps/pg",
+  "duckdb_pinned_version": "1.4.3",
+  "binary": "/Users/dekker/code/ai/cspark/build/cspark",
+  "binary_sha256": "fdf80f8d680dae3680a690c89bbe9c048e446754c21ddf95bbc274f59f2e96ef",
+  "full_ctest": {
+    "runs": 1,
+    "tests": 27,
+    "passed": 27,
+    "failed": 0,
+    "wall_seconds": 438.72,
+    "junit": "/Users/dekker/code/ai/cspark/runs/unified-pg-final.xml",
+    "log": "/Users/dekker/code/ai/cspark/runs/unified-pg-final.log",
+    "cases": [
+      {
+        "name": "hdfs_transport",
+        "seconds": 3.76307,
+        "status": "passed"
+      },
+      {
+        "name": "hdfs_bridge",
+        "seconds": 19.46,
+        "status": "passed"
+      },
+      {
+        "name": "catalog_gc",
+        "seconds": 0.937289,
+        "status": "passed"
+      },
+      {
+        "name": "immutable_file",
+        "seconds": 0.400834,
+        "status": "passed"
+      },
+      {
+        "name": "pg_bound_plan",
+        "seconds": 5.04962,
+        "status": "passed"
+      },
+      {
+        "name": "pg_aggregation",
+        "seconds": 17.4052,
+        "status": "passed"
+      },
+      {
+        "name": "catalog_frontend",
+        "seconds": 18.3134,
+        "status": "passed"
+      },
+      {
+        "name": "s3_table_write",
+        "seconds": 33.4956,
+        "status": "passed"
+      },
+      {
+        "name": "s3_write",
+        "seconds": 7.30877,
+        "status": "passed"
+      },
+      {
+        "name": "iceberg_encoding",
+        "seconds": 9.05917,
+        "status": "passed"
+      },
+      {
+        "name": "s3_scan",
+        "seconds": 63.946,
+        "status": "passed"
+      },
+      {
+        "name": "iceberg_scan",
+        "seconds": 56.1733,
+        "status": "passed"
+      },
+      {
+        "name": "catalog_service",
+        "seconds": 0.810518,
+        "status": "passed"
+      },
+      {
+        "name": "catalog",
+        "seconds": 0.947033,
+        "status": "passed"
+      },
+      {
+        "name": "insert_context",
+        "seconds": 0.412423,
+        "status": "passed"
+      },
+      {
+        "name": "coordinator_checkpoint",
+        "seconds": 0.86619,
+        "status": "passed"
+      },
+      {
+        "name": "stage_statistics",
+        "seconds": 0.332389,
+        "status": "passed"
+      },
+      {
+        "name": "dataset",
+        "seconds": 0.318354,
+        "status": "passed"
+      },
+      {
+        "name": "bound_plan",
+        "seconds": 0.330832,
+        "status": "passed"
+      },
+      {
+        "name": "frontend",
+        "seconds": 21.7564,
+        "status": "passed"
+      },
+      {
+        "name": "executor",
+        "seconds": 0.386168,
+        "status": "passed"
+      },
+      {
+        "name": "task_protocol",
+        "seconds": 0.496976,
+        "status": "passed"
+      },
+      {
+        "name": "scheduler_retry",
+        "seconds": 2.42509,
+        "status": "passed"
+      },
+      {
+        "name": "bound_aggregation_network",
+        "seconds": 4.42289,
+        "status": "passed"
+      },
+      {
+        "name": "bound_plan_network",
+        "seconds": 0.952453,
+        "status": "passed"
+      },
+      {
+        "name": "network_cluster",
+        "seconds": 168.275,
+        "status": "passed"
+      },
+      {
+        "name": "aggregation",
+        "seconds": 0.603476,
+        "status": "passed"
+      }
+    ]
+  },
+  "console": {
+    "status": "passed",
+    "cases": [
+      "static page and assets",
+      "EXPLAIN plan without task dispatch",
+      "native SQL, exact result, actual graph, Attempts, timings, Parquet download",
+      "engine error preserved",
+      "empty NULL and bounded 100-row preview",
+      "real private PG to public plan to Worker result",
+      "concurrent submissions and isolated history",
+      "invalid input, cross-origin and unknown query rejection",
+      "external resources stay unknown; external Workers preserved; preview error preserves engine success",
+      "private initdb process-group cleanup",
+      "owned process shutdown and retained query evidence"
+    ],
+    "session": "/Users/dekker/code/ai/cspark/runs/console/session-ry3cb684",
+    "artifacts": "/Users/dekker/code/ai/cspark/runs/console-test-4hbxtteo",
+    "explain_baseline_executions": 0
+  },
+  "console_catalog": {
+    "status": "passed",
+    "cases": [
+      "Catalog-only startup, real schemas, exact IDs and no connection properties exposed",
+      "PG grouped multi-aggregate and HAVING through real HTTP with actual three-stage plans",
+      "real EXPLAIN without tasks and pinned pre-advance internal/external execution",
+      "refresh sees new heads, history preserves old snapshots/results, real download",
+      "unconfigured/mismatched/expired bindings and unavailable authority reject without fallback"
+    ],
+    "artifacts": "/Users/dekker/code/ai/cspark/runs/console-catalog-test-h8as80_k",
+    "pg_stopped": true
+  },
+  "static_checks": {
+    "build_warnings": 0,
+    "python_compile": "passed",
+    "javascript_syntax": "passed",
+    "diff_whitespace": "passed",
+    "remaining_pg_export_implementations": [
+      "tools/pg_frontend/pg_frontend.c"
+    ]
+  },
+  "scope": {
+    "modules": [
+      "catalog",
+      "cli",
+      "common",
+      "executor",
+      "frontend",
+      "plan",
+      "runtime",
+      "storage",
+      "table",
+      "transaction"
+    ],
+    "sql": "one registered source through real PG analyze/rewrite/planner and public BoundPlan",
+    "rejects": [
+      "Join",
+      "DECIMAL sources/arithmetic",
+      "INSERT SELECT",
+      "other unimplemented SQL"
+    ],
+    "retained_backends": [
+      "physical Join",
+      "table publication",
+      "append/overwrite and recovery"
+    ]
+  },
+  "limitations": [
+    "macOS ARM64 local processes only",
+    "No physical multi-host or Linux build validation this round",
+    "No distributed PG cost model or persistent planner service"
+  ],
+  "source_sha256": {
+    "CMakeLists.txt": "f62732130a6037fee0eaeb40e693473b9d2d6add413dbf2bb718b9848bb5cf32",
+    "include/cspark/catalog/catalog.hpp": "bfc1729fce0b69cfa406d98cdcafdebc030a8e86004b2b5c563f23748e85f548",
+    "include/cspark/catalog/catalog_publication.hpp": "f4ebe89aeb7e00b79d5d86f7b822bd6e54573cc1ba50d456ac761146ac908704",
+    "include/cspark/catalog/catalog_service.hpp": "a0a93986c5229ef76eae691e40743ae3890fbadfa57879c0e4cad4606fea6f5a",
+    "include/cspark/common/expression.hpp": "54d6315bf56715a8232ea8b73900d0847758bf929d1aff0d1472929c5b3e96be",
+    "include/cspark/common/schema.hpp": "7ef3054f0f6f6e8a9d9b1031fa22b5a2680c35226f52f1e4ce9f38c3ec1638f0",
+    "include/cspark/executor/executor.hpp": "8795ec97e826281ae0717a5c375371ccac71767f4d8a55c3b68c1753fe201d9a",
+    "include/cspark/frontend/sql.hpp": "33b8eeb1c2a115038909c8237d8f8cd8a0c6005e6600846048102255ab46a204",
+    "include/cspark/plan/bound_plan.hpp": "83ca3b61f9dba771bf92051f2ccf2961025c9f3bdfe8d313c7d2d22ee8c6f0ce",
+    "include/cspark/plan/dataset.hpp": "44a46a50f6744e430d5cea36a200c1bacd47296a7b9093723770562439c62bb0",
+    "include/cspark/plan/logical.hpp": "63d634b405a2b71dc9b5a81027c78fe9e15b618f3a814f62d6aee30196dde191",
+    "include/cspark/plan/materialization.hpp": "44dd355499788e20d35020f4898bf6a7f6daee664b6bc172dc2e628ca3f0d7b6",
+    "include/cspark/plan/plan.hpp": "d0242c5217dd96fbb9ba2d48f79ec493d67bbe03d752a9ae281f38f4905b2a56",
+    "include/cspark/plan/stage_statistics.hpp": "ccaa48cc96cc29cc02866391aba576b0f98ae1c50cf4857e9fc1d55ecd30019b",
+    "include/cspark/runtime/coordinator_checkpoint.hpp": "0490dc8fb9c1d483d99d172494213d622be43861358d9659ae61e16623a08f87",
+    "include/cspark/runtime/network.hpp": "db7688095b5281d0d5bd40313c2a9af6c9eb2041a4537f20bfc9e50794dd0041",
+    "include/cspark/runtime/scheduler.hpp": "6fcfa45ed546058a71520258ddc36c4e9ff50cad10ab396f64138809be2e4b0b",
+    "include/cspark/runtime/task.hpp": "27691ac64f589a4f0c556662f074934c68be41012936cc8df0b28572b79e1b32",
+    "include/cspark/storage/hdfs.hpp": "a7f1e6f9364b7a0893268bcf8cfe2d0706d1b6f693a3a8cdc560fcf3768538bb",
+    "include/cspark/storage/hdfs_bridge.hpp": "1f48f030a5053dcecc9a9fd26690e873dd90d0002433ec2190a41709a3da02ff",
+    "include/cspark/storage/immutable_file.hpp": "8ae79379baf2e1fe8c7c3ea04883e529f20bbcde0cf0c6d1fb548c407adcd461",
+    "include/cspark/storage/s3_write.hpp": "55ef40dab5bdcf5d40b8add5b2004677dd59cb8948aba0041dbeb7ab90a8d7fd",
+    "include/cspark/storage/storage.hpp": "6a17208c2c0f6ce14b647dc8f4af5956c7149d2404a8061a2559559e14d765cf",
+    "include/cspark/table/iceberg_write.hpp": "1c4791dba75d33e1e52c940d2a7636bce0c9770bf47c3578bed0fd3cc45a4ed6",
+    "include/cspark/table/scan.hpp": "4426d74dc7e094c8af177b4d2b5973c380c6774fe89416bdc330625fbcde0b57",
+    "include/cspark/table/table.hpp": "5923f09215879863b03a3d1460a2ba88b03dbd39fabbf42834d67405ebecc423",
+    "include/cspark/transaction/append.hpp": "af17e9df51373718d98a03de8bc7013e28daa5a3002128f3d6e24103eae3fece",
+    "include/cspark/transaction/insert_context.hpp": "6a43608a9f28a6bad33fed97662ea45ea84eeabccaa7774f8cb33e59997bd1a5",
+    "scripts/benchmark_cluster.py": "e8c7ff0d529dd1245fed545a61e72aafa0bea965b25d8a043781b1f094cf92d7",
+    "scripts/benchmark_s3_scan.py": "4dcd3ef697d620e4857941126e72a5342982dc38c82893463da3e755ae9fd995",
+    "scripts/bootstrap_duckdb.py": "66d13e74e48f1b882e153afcaa908ef901461e0cfe9b29b1edec24acee17b6c3",
+    "scripts/bootstrap_duckdb_extensions.py": "5af0b591544532ede7f8e5a1ea13348cd3cf36753286c033dd8e4df1ac3437c4",
+    "scripts/bootstrap_pg.py": "2d93f454afc293ed65bd530b66151efcce264f5d4c3fae9647a233a4560be0ad",
+    "scripts/catalog_fault_proxy.py": "d4b8a2d50aa235a70eda858cde4b3a95dda0d742174ccdcd6bf7195fef7f1881",
+    "scripts/console_catalog_demo.py": "e6c43df1b19a4a9c01fd4c2a14e665ab02ac15e7004df472996015a259d1df2c",
+    "scripts/create_iceberg_fixture.py": "5e82c0202d0538cef76241a853d39dc1549a28c4fd594f056c33cc452010f13c",
+    "scripts/http_observer.py": "9ac686ea3c710ff6a0e8c4e9ee5c8c1c8b0d6751ecf5919a213f856aacc638b6",
+    "scripts/probe_storage_profile.py": "f5383181f833caaf69f59c338c9c892690be2dd6719009effddd1f99099add47",
+    "scripts/summarize_profiles.py": "6af579cbc3c9f68a4cf79a68b89fee53532004abfe94a66318f2b20d088979e8",
+    "scripts/test_catalog_frontend.py": "99191209fe42a408078bbc088761794961e1d8c54f3d3da38fd4e461dad84149",
+    "scripts/test_console.py": "318ce2abd68aba7565a9186668224cbc13ab10040bcc17003fe4543f60e92a31",
+    "scripts/test_console_catalog.py": "3001597c1b81e9408aca250335fb795b48de44cd137ea94ed05fcded4e9ca913",
+    "scripts/test_hdfs.py": "0805480ae4992c0f3ac05a6e8071c1a3832c0787ef46b10bcec1272616579b6a",
+    "scripts/test_http_observer.py": "21fb0cae86870d0cb3e39cdb3f3168e7da0483adb43515de3f5ff536d25b21cc",
+    "scripts/test_iceberg_encoding.py": "b6e2e0e94fb5d100ecabec97649e45657438efb5ecfade182b74a8fd92288d70",
+    "scripts/test_pg_aggregation.py": "09be02c33f9cbc0f37d00843e3da3ea8ab7db5bc0daf8a181dd8853e7e0dfe6f",
+    "scripts/test_pg_bound_plan.py": "f57d2407ef381b77e64f3de444e918be206a547d2a6b340c443d8ad48b297cdd",
+    "scripts/test_profile_summary.py": "e1d10998c97bb3231b93ec7ff0828aa4b8eb11a69475f72f339efcb59fa9836d",
+    "scripts/test_real_hdfs.py": "95dc53c6b584d5c1467b206d84a2180e52b2b96aa56c7cdfa470f0a50abb2c7a",
+    "scripts/test_real_s3.py": "b41fa22f06a2151a30b2f942886e0f78688c1b16b5b8f7d63556e8bdb32b85e0",
+    "scripts/test_remote_recovery.py": "7c6257e1ad03978e594f50389e269cd0a5f9f5b4100623c090bdad7e76d06b08",
+    "scripts/test_s3_scan.py": "d48c9d9746023e2fd937b70774460100f3992a6fae512b8552ac1771ba902077",
+    "scripts/test_s3_table_write.py": "cd4f04f3d88a393121b70a9423e2fe35787b47733381831251a9450e7ece8c82",
+    "scripts/test_s3_write.py": "64a57619529ed0884c9d2ef693163c03a1b1b55e169497897eeb3b0904770030",
+    "scripts/test_worker_resources.py": "850b36a615365c6275e64f548d3907bae60395ae00576e0bd9f020378887ca14",
+    "scripts/tpch/audit.py": "2495f90d1c62bc51c4b8a7901a3300490aa7aaedf5be2a2652808bb1c1c61aee",
+    "scripts/tpch/frontend_probe.cpp": "fb07e44263cab3197a0ce27b73a3cff378b3bc58d29685c1461de66b0dcc0957",
+    "scripts/tpch/query-manifest.json": "bf3f2fef3b9e8072491b10ed9f84415d9dd09728b001d9d060b1cb06d18e6ba1",
+    "scripts/tpch/run_q6.py": "144a166738c33e11b20db9480ac5629dc02d6fffdba9a6a3e864e46d7dfd7d8b",
+    "src/catalog/catalog.cpp": "e37346e3183f219e43ef40a712a612130cc210a92e11363607ad42d48f5ce7d9",
+    "src/catalog/catalog_publication.cpp": "5f00a5cf1383b4c8f6e0794cda672a8cf0ca15ed64e3350baad87696937f7c83",
+    "src/catalog/catalog_service.cpp": "d1d3631ae733158b8a1931c59cd47f8295e32ca5219b4713e632a3e34f4e2c4d",
+    "src/cli/main.cpp": "1a3c6b702220f04f762148bda321713a2ddb041f8f9c688d6ba752506fb4b7b2",
+    "src/common/expression.cpp": "bc85cd4bfa0faba532a332dd49dcfc2ead3d6260d81b4a489f0c1856eb052498",
+    "src/common/schema.cpp": "66059cb69d96a4f56546187e23b161ee1c83ca2eff410252e98c2ed16d5cecaa",
+    "src/executor/executor.cpp": "5d6c75282cd30047543f39d0a5a2f895089d01af9adc42f12173ce7fe4a586d5",
+    "src/frontend/sql.cpp": "91bb166d8de788f3e0bd56f470fc76d85fea51633ee68488de275cdd5cf68976",
+    "src/plan/bound_aggregation.cpp": "b8ac9d687d709ac485650aaf98a4e6af4477b2c3fa899f09eb11d48a884c6143",
+    "src/plan/bound_aggregation.hpp": "0dd24f344142b95f6c40660fa81ee3394fc4ce962e2ec1c2cc8b007f33f50644",
+    "src/plan/bound_plan.cpp": "c5c1ffbedcf18f9160eb41b54244c832ff27075a7dd10792503a60fe9e990de8",
+    "src/plan/dataset.cpp": "753fe7e7328915c83f347953316d7ecd6e10554705d3f25a64d7772e18bb3688",
+    "src/plan/logical.cpp": "51785b092e5fe8580e922b69edf19f37aa46155154ab09a898c218fb713a7c3f",
+    "src/plan/materialization.cpp": "238edbb57c283f9c89283c81ff15aacb5cb185dbdc214ccac41e821f223f5cf4",
+    "src/plan/plan.cpp": "f267197b74d771a90d9fc63bdb9395432dae731d534f83139026d1c58bbbc668",
+    "src/plan/plan_codec.cpp": "1b0f34b647b99c848bb9af21d9931c5d3de9cef0b2b72ed2fbe279c3247cd3fc",
+    "src/plan/stage_statistics.cpp": "18a5b17966d696fb7460e377c4b5a0030139a4bf277058b9b158b21572ebf6fe",
+    "src/runtime/attempt_checkpoint.cpp": "0769896c24bba35959941c8e5113938069ac9cdd5077219b592bdc265813c9c0",
+    "src/runtime/coordinator_checkpoint.cpp": "e4a75d146c7c12973c121e5b7effd90f46ca102337e75cb6c087c062b6ac6823",
+    "src/runtime/execution_context.cpp": "b9d76243e3aa93d1a2f6ebeaed4e0c7e8084b05c030ab044c81625ccd3d519e5",
+    "src/runtime/network.cpp": "477602cfed47633a28becd5eb2387f824b2aab95e833ff2cad13d8b563f582ef",
+    "src/runtime/network_coordinator.cpp": "706fc87f4fda36e6d7ea5cb64c97f96e7241bb1a676b484f2a655462d87d2227",
+    "src/runtime/scheduler.cpp": "1e47653809ab04febad0dd724df80f02e5428f6c32567315bad98c6c1ae5d18e",
+    "src/runtime/task.cpp": "79b99fd4910104639a1931d235d8e3b9ec62e2ec808cfe452d7cf66937803284",
+    "src/runtime/task_execution.cpp": "0a962e40908e729e32e869982d697132d9b6995154cd23e040fe7013cdc12c41",
+    "src/storage/fingerprint.cpp": "1ff8f71706747bb97314592b95ca48d0fb04b507a8c35ce32dcb9623c74cedb5",
+    "src/storage/hdfs.cpp": "bdd57d78c869b5403c3ff0be956b5217c6582ed7a00d311fedd7b9df503b6b7c",
+    "src/storage/hdfs_bridge.cpp": "eadad9d3db2578f24d52a7b7f9dc485c90e97ed231ed4484d8cab439afb9328a",
+    "src/storage/immutable_file.cpp": "1cecd11e5476f4ff26cf74e3a47e7e6b44e67f64e862314628aaa9f7effc2043",
+    "src/storage/s3_write.cpp": "a123b3b71223597e6abac5cb61e42460b220bad14205199c8264df77920f0210",
+    "src/storage/sha256.hpp": "d786656737d560e4a13897fc50be8f3c93389d95aaf1c65845b238725996c28c",
+    "src/storage/storage.cpp": "dc1568319481e51dc28096ca8a8c4c8cb5df344d914f8f572f6ecdad0e32416e",
+    "src/table/hdfs_fileio.cpp": "05bbb0d11131f0dd6113a84b4e650fd064ebd49b516b8550a6500bd36c28fad2",
+    "src/table/iceberg_data.cpp": "132ab11534411058055c5de275934e52fe46661b0aa1c9bd37f30289146e5dfa",
+    "src/table/iceberg_metadata.cpp": "25ced6957116f720896d88fb52c774aeb06bae447507514cd916ba13f730159e",
+    "src/table/iceberg_references.cpp": "66d3d2c57fb4e00cff222f76da1d26d0ac7d2f75946a3d929b23e7c995f6f301",
+    "src/table/iceberg_write.cpp": "5d80cfee48ec7b53669b26099542df5a1765c206304088de4cb060c534105a64",
+    "src/table/scan.cpp": "0c8398b57cdc8bb859f0eb0905d43e787020a2b9591f4a65e214bedf11b26d4b",
+    "src/table/table.cpp": "27b1831c9f45ac24ce89011a7b0396bf1dec9030f303c99fff2b9457ab898f16",
+    "src/transaction/append.cpp": "9a08ea9d2b231cfeafe396a84191f31b49af99ccf91654ec6188c225e1598327",
+    "src/transaction/insert_context.cpp": "8e63d2b23d6137103e49e87d5d438a885b7398e5f25f4fc70565b5a830abdbb1",
+    "tests/catalog/catalog_gc_test.cpp": "2edcfec1f6a873a3b4ec4fc9d1ce7b09bbdd4eb99c9866cf11abb8adfc67dbb3",
+    "tests/catalog/catalog_service_test.cpp": "854e0f39fa0e04c429bee3a9352f1e3bebf106776ad10276f8deafc86b6a1200",
+    "tests/catalog/catalog_test.cpp": "2fcd3ad4c93e10cb9fe2f9249d1fd556935843300b0251391c2b96ffe9f2c871",
+    "tests/executor/executor_test.cpp": "f74fa6c72f1ecab1614be1eabb0387423a8ffcd6b0d150b74581cea1989d6c84",
+    "tests/frontend/frontend_test.cpp": "92e3229c4f79474ed1f15b5eb751eb948d4c8eff8ce00e91d291d95126b5a23d",
+    "tests/plan/bound_plan_test.cpp": "9084330cd408586dbb0f2437156f57fcb0d04c83e40b8c6a945b2506b524111e",
+    "tests/plan/dataset_test.cpp": "14b76b6404e0f7f4cfa858be64cff05a6125f76c81231efbeef4fffd9b30b8c6",
+    "tests/plan/stage_statistics_test.cpp": "d43f6f4c8825da52244b1bebda715ad397b9577698eb80cf1d76a295d37bc885",
+    "tests/runtime/coordinator_checkpoint_test.cpp": "7daf031489a9012d1e0e2fd122db0f36c62a735375980886607123724843a8d1",
+    "tests/runtime/network_test.cpp": "7abc0bdd058b208a850769220d5f7223174bf923092f025e82c3eb622e5d46f2",
+    "tests/runtime/scheduler_test.cpp": "4f0757b1820141efd58f57979528d69696dfcde4605c82da80d4b790691c9bf4",
+    "tests/runtime/task_test.cpp": "81af87171fe288d898dacb8c61f586dcb131f7c5ba8c1f762776c47d255c6bce",
+    "tests/storage/hdfs_test.cpp": "f3723325a4d987bcdfba719122ddfa657952b7fe50b484f3d5336337ae9ee982",
+    "tests/storage/immutable_file_test.cpp": "e7deab73a97f6b4b9013a69ce3059d8f0a3319bb82876b7670092024de722e66",
+    "tests/storage/s3_write_test.cpp": "0175d0886dbd4ae7d1e14f7ad1b0ace84296a3c4a63e563ccfc7f48e676b938c",
+    "tests/table/iceberg_encoding_test.cpp": "a16ab6ea6c23c88bb51e2da1bb465f6d5db06c0dbbf4cfc7121518c64ca93b82",
+    "tests/table/scan_test.cpp": "eb2e669a87b4d80c8887e6b8a94ac4ed186fb15675fae722dd04bf4a3cc3f1b3",
+    "tests/transaction/insert_context_test.cpp": "44fe4f18131007f54a28e5000b270788725daae5a8df2be19f553829d8e72787",
+    "tests/transaction/s3_table_write_test.cpp": "2f972a0914e03cb27f2d1acb44bcdd8f6bd49868dd390165563ba9358be7485e",
+    "tools/console/server.py": "19844a70c6b3c0f1d2eaf2cff839530412d320c7f29836538d95ac302d6fafb3",
+    "tools/console/web/app.js": "bf47cfdf19716031b768d3939c954e8acda97f03f20ad1df0035ab105216a7d6",
+    "tools/console/web/index.html": "8a480c4200cf01b1f3432d053475694820bc8c6856cff98f5c85f3374c308f66",
+    "tools/console/web/style.css": "17a9c0d1b474657b9b3468602ad748d162fe0a50022bf3104d0b5b4a2a442264",
+    "tools/pg_frontend/Makefile": "233f86db0904a5aad444ae56b7fba3a20856a395b513be2420c2fd4b9a091a0b",
+    "tools/pg_frontend/adapt.py": "d6adae149df3f489a94e82e6dc0c3803b49218de73ccdb29001aba0dfc60af16",
+    "tools/pg_frontend/aggregate.py": "3f7047a63f335c321ce79c7ab054561c04c92f5b63717cdc007e7f14d54f1a1b",
+    "tools/pg_frontend/catalog.py": "f7134d25343d39f7cfde83bb71ae392037a275932e927d5242bf08d498c64309",
+    "tools/pg_frontend/compile.py": "c60c235f23a5d0386995330d946a106aec4d307611b124c2d784457a3e1a006f",
+    "tools/pg_frontend/fixtures/catalog.json": "5452375e2253f3e9bf196054a396f8e6c878b334decf6a2dc2f5e2d8e24685e8",
+    "tools/pg_frontend/query.py": "a5bdc3411411b175acaf35cb7b0f26e3f9f6c3d149801d82c336f5ffc5bfcfb0",
+    "tools/pg_frontend/validate.py": "90f8255695186151b4655735d1f5879e8ab42e76822f2acbd20ff96cef478175"
+  },
+  "verification_phase": "before_local_commit"
+}

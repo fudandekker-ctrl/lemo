@@ -2,7 +2,7 @@
 
 本文描述本地文件协议。网络封装、远端对象与重试规则见 [网络执行说明](network.md)。
 
-Coordinator 写任务描述，Worker 读取描述并执行；成功后提交数据和结果清单。协议实现位于 `include/cspark/task.hpp`、`src/task.cpp` 和 `src/task_execution.cpp`。
+Coordinator 写任务描述，Worker 读取描述并执行；成功后提交数据和结果清单。协议实现位于 `include/cspark/runtime/task.hpp`、`src/runtime/task.cpp` 和 `src/runtime/task_execution.cpp`。
 
 ## 任务描述
 

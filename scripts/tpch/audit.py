@@ -44,9 +44,9 @@ def main():
     for name, path in sorted(downloaded.items()):
         result = subprocess.run([str(probe), str(path)], check=True, capture_output=True, text=True)
         status, _, message = result.stdout.partition('\n')
-        if status not in {'parse_error', 'bind_rejected_with_stubs', 'bind_passed_with_stubs'}:
+        if status not in {'parse_error', 'bind_rejected_with_stubs', 'bind_passed_with_stubs', 'retired_stub_probe'}:
             raise ValueError(f'{name}: invalid probe result')
-        rows.append({'query': name, 'parser': 'rejected' if status == 'parse_error' else 'accepted',
+        rows.append({'query': name, 'parser': 'not_tested' if status == 'retired_stub_probe' else ('rejected' if status == 'parse_error' else 'accepted'),
                      'structural_probe': status, 'first_message': message.strip(),
                      'schema_binding': 'not_tested', 'physical_plan': 'not_tested', 'execution': 'not_tested'})
     report = {'source_commit': manifest['commit'], 'probe_sha256': hashlib.sha256(probe.read_bytes()).hexdigest(),

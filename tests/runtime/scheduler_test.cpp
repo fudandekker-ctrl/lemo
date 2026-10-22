@@ -1,0 +1,235 @@
+#include "cspark/runtime/scheduler.hpp"
+#include "cspark/executor/executor.hpp"
+
+#include <chrono>
+#include <cerrno>
+#include <csignal>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <thread>
+#include <sys/wait.h>
+#include <unistd.h>
+
+namespace fs = std::filesystem;
+using cspark::TaskOperation;
+using cspark::TaskState;
+using cspark::FailureKind;
+namespace {
+void require(bool condition, const std::string &message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+void rejects(const std::function<void()> &action, const std::string &label) {
+    bool failed = false;
+    try { action(); } catch (const std::exception &) { failed = true; }
+    require(failed, "accepted " + label);
+}
+
+std::string scan(const std::vector<fs::path> &paths) {
+    std::string result = "read_parquet([";
+    for (size_t i = 0; i < paths.size(); ++i) {
+        if (i) result += ",";
+        result += cspark::sql_string(paths[i].string());
+    }
+    return result + "])";
+}
+
+int64_t scalar(cspark::DuckDBExecutor &executor, const std::string &sql) {
+    int64_t value = -1;
+    executor.query(sql, [&](duckdb_data_chunk chunk) {
+        value = *static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk, 0)));
+        return true;
+    });
+    return value;
+}
+
+// This test executable doubles as a worker harness. Fault injection stays out of
+// production: all successful/failed task execution still uses the real DuckDB path.
+int worker(const fs::path &file) {
+    try {
+        auto spec = cspark::read_task_spec(file);
+        const auto &query = spec.identity.query_id;
+        if (query == "exit-once" && spec.identity.attempt_id == 0) return 1;
+        const bool kill_attempt = spec.identity.task_id == 0 && spec.identity.stage_id == 0 &&
+            (query == "always-kill" || (query == "kill-once" && spec.identity.attempt_id == 0));
+        if (kill_attempt) {
+            const fs::path temporary = spec.output_directory.string() + ".tmp";
+            std::thread killer([temporary] {
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                while (!fs::exists(temporary / "spill")) {
+                    if (std::chrono::steady_clock::now() > deadline) std::_Exit(98);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                // Leave a partial file while the main thread is executing a real task.
+                std::ofstream partial(temporary / "abandoned.parquet");
+                partial << "incomplete output from a killed worker";
+                partial.close();
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                kill(getpid(), SIGKILL);
+            });
+            killer.detach();
+        }
+        cspark::execute_task(spec);
+        if (query == "invalid-result") {
+            std::ofstream(spec.output_directory / "manifest.txt") << "broken manifest\n";
+        }
+        if (query == "die-after-commit" && spec.identity.attempt_id == 0) kill(getpid(), SIGKILL);
+        return 0;
+    } catch (const std::exception &error) {
+        std::cerr << "test worker: " << error.what() << '\n';
+        return cspark::worker_task_error_exit_code;
+    }
+}
+
+cspark::TaskSpec map_task(const fs::path &root, const std::string &query, uint32_t task,
+                         const fs::path &input, bool expensive = false) {
+    const auto job = root / query;
+    fs::create_directories(job);
+    cspark::TaskSpec spec;
+    spec.identity = {query, 0, task, 0};
+    spec.inputs = {{input, fs::file_size(input)}};
+    spec.output_directory = job / cspark::task_name(spec.identity);
+    spec.local_sql = expensive ?
+        "SELECT user_id, CAST(SUM(amount + CAST(SIN(i::DOUBLE)*1000 AS BIGINT)) AS DECIMAL(38,0)) AS partial_sum "
+        "FROM input CROSS JOIN range(5000000) t(i) GROUP BY user_id" :
+        "SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS partial_sum FROM input GROUP BY user_id";
+    return spec;
+}
+
+void test_recovery(const fs::path &self, const fs::path &production, const fs::path &root,
+                   cspark::DuckDBExecutor &fixture, const fs::path &a, const fs::path &b) {
+    auto first = map_task(root, "kill-once", 0, a, true);
+    auto second = map_task(root, "kill-once", 1, b, true);
+    cspark::LocalScheduler scheduler(self);
+    const auto maps = scheduler.run({first, second});
+    const auto &reports = scheduler.reports();
+    require(reports[0].state == TaskState::Succeeded && reports[0].attempts.size() == 2 &&
+            reports[0].attempts[0].state == TaskState::Failed &&
+            reports[0].attempts[0].failure == FailureKind::WorkerLost &&
+            reports[0].attempts[0].detail == "worker killed by signal " + std::to_string(SIGKILL) &&
+            maps[0].identity.attempt_id == 1, "killed worker did not select a new successful attempt");
+    require(reports[1].state == TaskState::Succeeded && reports[1].attempts.size() == 1,
+            "successful peer was rerun");
+    const fs::path abandoned = first.output_directory.string() + ".tmp";
+    require(fs::exists(abandoned / "abandoned.parquet") && !fs::exists(abandoned / "manifest.txt") &&
+            !fs::exists(first.output_directory), "killed attempt did not leave isolated incomplete output");
+    std::vector<cspark::TaskSpec> reducers;
+    for (uint32_t partition = 0; partition < 2; ++partition) {
+        cspark::TaskSpec spec;
+        spec.identity = {"kill-once", 1, partition, 0};
+        spec.operation = TaskOperation::FinalSum;
+        spec.inputs = cspark::select_partition(maps, partition);
+        spec.output_directory = first.output_directory.parent_path() / cspark::task_name(spec.identity);
+        spec.output_partition = partition;
+        spec.local_sql = "SELECT user_id, SUM(partial_sum) AS total FROM input GROUP BY user_id";
+        reducers.push_back(spec);
+    }
+    cspark::LocalScheduler reduce(production);
+    const auto reduced = reduce.run(reducers);
+    std::vector<fs::path> outputs;
+    for (const auto &manifest : reduced) for (const auto &file : manifest.outputs) outputs.push_back(file.path);
+    fixture.query("CREATE OR REPLACE TEMP VIEW input AS SELECT * FROM " + scan({a, b}));
+    const auto expected = "SELECT user_id, CAST(SUM(amount + CAST(SIN(i::DOUBLE)*1000 AS BIGINT)) AS DECIMAL(38,0)) AS total "
+                          "FROM input CROSS JOIN range(5000000) t(i) GROUP BY user_id";
+    const auto actual = "SELECT * FROM " + scan(outputs);
+    require(scalar(fixture, "SELECT COUNT(*)::BIGINT FROM ((" + std::string(expected) + " EXCEPT ALL " + actual +
+                   ") UNION ALL (" + actual + " EXCEPT ALL " + expected + ")) differences") == 0,
+            "recovered multiprocess result differs from single DuckDB baseline");
+    std::cout << "PASS SIGKILL recovery, peer reuse, abandoned output isolation and full-query baseline\n";
+}
+
+void test_failures(const fs::path &self, const fs::path &production, const fs::path &root,
+                   cspark::DuckDBExecutor &fixture, const fs::path &input) {
+    cspark::LocalScheduler scheduler(self, 3);
+    auto killed = map_task(root, "always-kill", 0, input, true);
+    rejects([&] { scheduler.run({killed}); }, "permanently killed worker");
+    require(scheduler.reports()[0].state == TaskState::Failed && scheduler.reports()[0].attempts.size() == 3 &&
+            !scheduler.reports()[0].selected, "retry limit was not enforced");
+    for (const auto &attempt : scheduler.reports()[0].attempts) {
+        require(attempt.failure == FailureKind::WorkerLost && !fs::exists(attempt.spec.output_directory),
+                "failed attempts published selected output");
+    }
+    auto killed_peer = map_task(root, "terminal-peer", 0, input);
+    killed_peer.identity.query_id = "always-kill";
+    killed_peer.local_sql = killed.local_sql;
+    auto terminal_peer = map_task(root, "terminal-peer", 1, input);
+    terminal_peer.identity.query_id = "always-kill";
+    terminal_peer.local_sql = "SELECT missing_column FROM input";
+    rejects([&] { scheduler.run({killed_peer, terminal_peer}); }, "stage with terminal peer failure");
+    require(scheduler.reports()[0].attempts.size() == 1 && scheduler.reports()[0].state == TaskState::Failed &&
+            scheduler.reports()[1].attempts.size() == 1 && scheduler.reports()[1].state == TaskState::Failed,
+            "stage continued retrying after a terminal peer error");
+    cspark::LocalScheduler no_retry(self, 1);
+    auto once = map_task(root, "always-kill-single", 0, input);
+    // Use the abnormal-exit harness while explicitly disabling retries.
+    once.identity.query_id = "exit-once";
+    rejects([&] { no_retry.run({once}); }, "abnormal exit with retry disabled");
+    require(no_retry.reports()[0].attempts.size() == 1, "max_attempts=1 was ignored");
+
+    cspark::LocalScheduler actual(production);
+    auto bad_sql = map_task(root, "bad-sql", 0, input);
+    bad_sql.local_sql = "SELECT missing_column FROM input";
+    rejects([&] { actual.run({bad_sql}); }, "invalid SQL");
+    require(actual.reports()[0].attempts.size() == 1 &&
+            actual.reports()[0].attempts[0].failure == FailureKind::TaskError, "SQL error was retried");
+    const auto invalid_input = root / "invalid-schema.parquet";
+    fixture.query("COPY (SELECT 1.5::DOUBLE AS user_id, 1::BIGINT AS amount) TO " +
+                  cspark::sql_string(invalid_input.string()) + " (FORMAT PARQUET)");
+    auto bad_schema = map_task(root, "bad-schema", 0, invalid_input);
+    rejects([&] { actual.run({bad_schema}); }, "invalid input schema");
+    require(actual.reports()[0].attempts.size() == 1 && !actual.reports()[0].selected,
+            "input schema error was retried or selected");
+    auto invalid_result = map_task(root, "invalid-result", 0, input);
+    rejects([&] { scheduler.run({invalid_result}); }, "invalid successful manifest");
+    require(scheduler.reports()[0].attempts.size() == 1 &&
+            scheduler.reports()[0].attempts[0].failure == FailureKind::InvalidResult,
+            "invalid manifest was retried");
+
+    auto exits = map_task(root, "exit-once", 0, input);
+    require(scheduler.run({exits})[0].identity.attempt_id == 1, "unexpected exit was not retried");
+    auto post_commit = map_task(root, "die-after-commit", 0, input);
+    const auto selected = scheduler.run({post_commit});
+    require(fs::exists(post_commit.output_directory / "manifest.txt") && selected[0].identity.attempt_id == 1,
+            "dead worker's committed attempt was selected");
+    auto missing = map_task(root, "missing-executable", 0, input);
+    cspark::LocalScheduler unavailable(root / "no-such-worker");
+    rejects([&] { unavailable.run({missing}); }, "missing executable");
+    require(unavailable.reports()[0].attempts.size() == 1 &&
+            unavailable.reports()[0].attempts[0].failure == FailureKind::LaunchError,
+            "nontransient launch error was retried");
+    rejects([&] { cspark::LocalScheduler invalid(self, 0); }, "zero attempt limit");
+    auto overflow = map_task(root, "overflow", 0, input);
+    overflow.identity.attempt_id = UINT32_MAX;
+    rejects([&] { scheduler.run({overflow}); }, "attempt overflow");
+    int status = 0;
+    errno = 0;
+    require(waitpid(-1, &status, WNOHANG) == -1 && errno == ECHILD, "scheduler left an unreaped child");
+    std::cout << "PASS retry cap, permanent errors, abnormal exit, post-commit death, launch failure and child reaping\n";
+}
+} // namespace
+
+int main(int argc, char **argv) {
+    if (argc == 3 && std::string(argv[1]) == "worker") return worker(argv[2]);
+    const auto root = fs::temp_directory_path() / ("cspark retry 'quoted'-" + std::to_string(getpid()));
+    try {
+        require(argc == 2, "expected production executable path");
+        require(fs::create_directory(root), "test root already exists");
+        cspark::DuckDBExecutor fixture((root / "fixture-spill").string());
+        const auto a = root / "a.parquet";
+        const auto b = root / "b.parquet";
+        fixture.query("COPY (SELECT * FROM (VALUES (0::BIGINT,10::BIGINT),(1,20),(NULL,30)) t(user_id,amount)) TO " +
+                      cspark::sql_string(a.string()) + " (FORMAT PARQUET)");
+        fixture.query("COPY (SELECT * FROM (VALUES (0::BIGINT,40::BIGINT),(1,50),(NULL,60)) t(user_id,amount)) TO " +
+                      cspark::sql_string(b.string()) + " (FORMAT PARQUET)");
+        const auto self = fs::canonical(argv[0]);
+        const auto production = fs::canonical(argv[1]);
+        test_recovery(self, production, root, fixture, a, b);
+        test_failures(self, production, root, fixture, a);
+    } catch (const std::exception &error) {
+        std::cerr << error.what() << "\nArtifacts: " << root << '\n';
+        return 1;
+    }
+    fs::remove_all(root);
+    return 0;
+}

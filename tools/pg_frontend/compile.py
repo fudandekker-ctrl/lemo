@@ -4,7 +4,6 @@
 Without --binding, retain the original fixed demo mapping for compatibility.
 """
 import argparse
-import importlib.util
 import json
 import os
 import time
@@ -15,12 +14,6 @@ import subprocess
 import tempfile
 from adapt import adapt, ROOT
 
-spec = importlib.util.spec_from_file_location('p01_runtime', ROOT/'experiments/pg_frontend/run.py')
-# P01's driver imports its adjacent validator.
-import sys
-sys.path.insert(0, str(ROOT/'experiments/pg_frontend'))
-p01 = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(p01)
 
 
 def literal(value):
@@ -58,11 +51,17 @@ def validate_mapping(mapping):
 class Planner:
     def __init__(self, deps, run, mapping=None):
         if mapping is None:
-            mapping = json.loads((ROOT/'experiments/pg_frontend/fixtures/catalog.json').read_text())
+            mapping = json.loads((ROOT/'tools/pg_frontend/fixtures/catalog.json').read_text())
             for field in mapping['fields']:
                 field['nullable'] = True
         self.mapping = validate_mapping(mapping)
-        self.install = p01.prepare(Path(deps).resolve())
+        self.install = Path(deps).resolve()/'install'
+        config = self.install/'bin/pg_config'
+        if not config.is_file():
+            raise ValueError('PG runtime unavailable; run scripts/bootstrap_pg.py --deps '+str(Path(deps).resolve()))
+        actual = subprocess.check_output([str(config),'--version'],text=True).strip()
+        if actual != 'PostgreSQL 17.4':
+            raise ValueError('expected PostgreSQL 17.4, got '+actual)
         self.run = Path(run).resolve()
         self.run.mkdir(parents=True, exist_ok=False)
         self.data = self.run/'data'
@@ -99,7 +98,8 @@ class Planner:
             with (self.run/'extension.log').open('w') as log:
                 subprocess.run(['make', 'PG_CONFIG='+str(self.install/'bin/pg_config')], cwd=extension,
                                stdout=log, stderr=subprocess.STDOUT, check=True)
-            self.command([self.install/'bin/initdb', '-D', self.data, '-A', 'trust', '--no-locale', '--encoding=UTF8'], 'initdb.log')
+            # This database only holds disposable planner metadata, never table data.
+            self.command([self.install/'bin/initdb', '-D', self.data, '-A', 'trust', '--no-locale', '--encoding=UTF8', '--no-sync'], 'initdb.log')
             self.server_requested = True
             self.command([self.install/'bin/pg_ctl', '-D', self.data, '-l', self.run/'postgres.log', '-o',
                           "-k "+str(self.socket)+" -p 55439 -c listen_addresses=''", '-w', 'start'], 'start.log')
@@ -109,6 +109,7 @@ class Planner:
             columns = ','.join(identifier(f['name'])+' '+PG_TYPES[f['type']] for f in m['fields'])
             self.sql('CREATE SCHEMA '+identifier(m['pg_schema'])+'; CREATE TABLE '+
                      identifier(m['pg_schema'])+'.'+identifier(m['pg_relation'])+' ('+columns+')')
+            self.sql('ALTER DATABASE postgres SET search_path TO '+identifier(m['pg_schema'])+', pg_catalog')
             return self
         except BaseException:
             self.close()
@@ -121,7 +122,7 @@ class Planner:
         return result.stdout.strip()
 
     def export(self, sql, source, snapshot=None):
-        pg_plan = json.loads(self.sql('SELECT cspark_export('+literal(sql)+','+literal(self.mapping['pg_schema'])+','+literal(self.mapping['pg_relation'])+')'))
+        pg_plan = json.loads(self.sql('SELECT public.cspark_export('+literal(sql)+','+literal(self.mapping['pg_schema'])+','+literal(self.mapping['pg_relation'])+')'))
         return pg_plan, adapt(pg_plan, source, snapshot, self.mapping)
 
     def close(self):
@@ -156,7 +157,7 @@ def main():
     p.add_argument('--binding', type=Path, help='Pinned unified Catalog resolution JSON')
     p.add_argument('--output', required=True, type=Path)
     p.add_argument('--snapshot', type=Path)
-    p.add_argument('--deps', type=Path, default=ROOT/'.deps/p01')
+    p.add_argument('--deps', type=Path, default=ROOT/'.deps/pg')
     p.add_argument('--run-dir', type=Path, help='Fresh private planner directory for caller-owned lifecycle')
     opts = p.parse_args()
     if opts.output.exists() or Path(str(opts.output)+'.pg.json').exists():

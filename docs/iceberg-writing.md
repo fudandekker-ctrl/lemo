@@ -1,5 +1,7 @@
 # Iceberg 写入与事务方案
 
+> 2026-10-22 前端统一说明：本文旧 SQL 能力/复现记录属于历史版本。当前单表 PG 主线明确拒绝 Join、DECIMAL 来源/算术和 INSERT SELECT；底层执行/存储能力保留。当前入口及依赖见 [frontend.md](frontend.md)。
+
 ## 决策与证据
 
 采用真实 Iceberg v2 表格式。由 cspark 的 C++ 层管理写入计划、快照生成和 Catalog 提交；复用固定 DuckDB 的 Parquet/Avro 编码器，不自行实现二进制编码。运行时不依赖 Python；PyIceberg/PyArrow 仅作为独立验证器。
@@ -54,7 +56,7 @@ CatalogStore 与独立服务现已提供持久写入意图、中止状态和提�
 
 ## 本地不可覆盖发布
 
-`publish_local_file(source, destination)`（`include/cspark/immutable_file.hpp`）接受已关闭、内容稳定的本地源文件，以及规范化绝对目标路径。调用者须先在Catalog登记目标URI。实现将内容复制到目标目录内独占创建的临时文件，设为只读并fsync，然后以linkat原子发布；任何既存目标（普通文件、目录、符号链接）均返回冲突，不覆盖。复制而非直接链接源文件，避免后续源文件修改影响已发布对象。成功返回路径和字节数。
+`publish_local_file(source, destination)`（`include/cspark/storage/immutable_file.hpp`）接受已关闭、内容稳定的本地源文件，以及规范化绝对目标路径。调用者须先在Catalog登记目标URI。实现将内容复制到目标目录内独占创建的临时文件，设为只读并fsync，然后以linkat原子发布；任何既存目标（普通文件、目录、符号链接）均返回冲突，不覆盖。复制而非直接链接源文件，避免后续源文件修改影响已发布对象。成功返回路径和字节数。
 
 发布后清理临时名字或同步目录失败时抛出`PublicationUncertain`，目标可能已经可见，调用者必须保留并核对。重复调用不会把EEXIST解释为成功；后续恢复需持久凭据和内容验证。普通异常会清理本次临时名字；进程崩溃可能留下`.cspark-publish-*`，不能仅按前缀删除共享目录中的文件。
 
@@ -63,7 +65,7 @@ CatalogStore 与独立服务现已提供持久写入意图、中止状态和提�
 
 ## 真实快照编码验证
 
-`write_iceberg_manifest_list`（`include/cspark/iceberg_write.hpp`）通过固定Avro扩展编码v2数据manifest list，并走本地不可覆盖发布接口。字段ID、required属性及序列号含义依据[Iceberg规范 Manifest Lists](https://iceberg.apache.org/spec/#manifest-lists)。首版用于无分区数据manifest；由调用者保证partition spec确为无分区，尚不读取并验证引用的manifest。保留旧manifest的added_snapshot_id、sequence_number与min_sequence_number，不把旧文件改为新序列。输入校验拒绝重复路径、负计数及超过当前快照的序列号；支持空清单。
+`write_iceberg_manifest_list`（`include/cspark/table/iceberg_write.hpp`）通过固定Avro扩展编码v2数据manifest list，并走本地不可覆盖发布接口。字段ID、required属性及序列号含义依据[Iceberg规范 Manifest Lists](https://iceberg.apache.org/spec/#manifest-lists)。首版用于无分区数据manifest；由调用者保证partition spec确为无分区，尚不读取并验证引用的manifest。保留旧manifest的added_snapshot_id、sequence_number与min_sequence_number，不把旧文件改为新序列。输入校验拒绝重复路径、负计数及超过当前快照的序列号；支持空清单。
 
 `iceberg_encoding`现由C++写出两份不同数据文件、两份manifest、两个manifest list和两份metadata.json。验证程序在写文件前创建Catalog意图并登记全部新URI，写完后CAS提交，重放提交验证revision不变。第二次追加保留旧manifest与旧snapshot，已有扫描规划器验证两个revision。独立PyIceberg检查两次快照的数据、时间旅行、继承的文件序列号；独立DuckDB读取同样的两张快照。包括NULL、重复行、带引号/空格路径和空manifest list。
 

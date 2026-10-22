@@ -16,6 +16,7 @@
 | C01 | 自有/外部 Catalog 与动态 PG 映射 | [交付](C01-result.md)、[验证记录](C01-validation.json) |
 | U01 | 本地 SQL 测试控制台 | [交付](U01-result.md)、[验证记录](U01-validation.json) |
 | U02 | Catalog 控制台与历史绑定 | [交付](U02-result.md)、[验证记录](U02-validation.json) |
+| U03 | 模块目录与单表 PG 前端统一 | [交付](U03-result.md)、[验证记录](U03-validation.json) |
 | F01 | 分区计算定义、物化统计及显式读取集合 | [实现映射](F01-design.md)、[交付](F01-result.md)、[验证记录](F01-validation.json) |
 
 状态以各交付记录及对应制品为准。历史测试成功不自动覆盖当前工作区，回环 TCP 或 VM 验证不代表物理多主机、规模容量或性能验证。

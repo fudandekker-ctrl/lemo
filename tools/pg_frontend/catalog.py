@@ -116,7 +116,7 @@ def main():
     parser.add_argument('--table', required=True, help='catalog.namespace.table')
     parser.add_argument('--binary', required=True, type=Path)
     parser.add_argument('--extensions', type=Path, default=ROOT/'.deps/duckdb_extensions')
-    parser.add_argument('--deps', type=Path, default=ROOT/'.deps/p01')
+    parser.add_argument('--deps', type=Path, default=ROOT/'.deps/pg')
     parser.add_argument('--output', required=True, type=Path, help='Fresh evidence directory')
     parser.add_argument('--sql', help='Use quoted "catalog.namespace".table in SQL')
     parser.add_argument('--execute', action='store_true')

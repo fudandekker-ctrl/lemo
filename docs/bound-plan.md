@@ -1,6 +1,6 @@
 # 公共带类型计划 v1
 
-2026-10-22：用户确认的最小切片已实现。公共契约为 `include/cspark/bound_plan.hpp` 和 `src/bound_plan.cpp`，不是 P01 实验 JSON，也不直接传递 PostgreSQL 原生 Plan。当前为显式选择入口，默认 `--sql` 路径保持原有绑定器。
+2026-10-22：用户确认的最小切片已实现。公共契约为 `include/cspark/plan/bound_plan.hpp` 和 `src/plan/bound_plan.cpp`，不是 P01 实验 JSON，也不直接传递 PostgreSQL 原生 Plan。默认 `--sql` 已统一使用真实 PG 与同一 BoundPlan；显式计划用于已编译输入。
 
 后续 C01 已增加自有/外部目录解析及动态 PG 映射，见 [Catalog 查询](catalog-query.md)。公共计划编码及算子范围保持 v1；下面固定演示命令仍兼容。
 

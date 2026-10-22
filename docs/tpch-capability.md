@@ -1,5 +1,7 @@
 # TPC-H 能力基线与实施计划
 
+> 2026-10-22 前端统一说明：本文旧 SQL 能力/复现记录属于历史版本。当前单表 PG 主线明确拒绝 Join、DECIMAL 来源/算术和 INSERT SELECT；底层执行/存储能力保留。当前入口及依赖见 [frontend.md](frontend.md)。
+
 当前进展：Q6 已在真实生成数据上完成分布式结果对照，见 [Q6 实现与验证](tpch-q6.md)。以下矩阵保留改动前的审计基线，其余 21 条未宣称可执行。
 
 ## 结论与口径
@@ -39,14 +41,14 @@
 | Q21 | SELECT 子句（ORDER BY/LIMIT） | 多表连接、自相关 EXISTS/NOT EXISTS、非等值残余谓词、聚合及 Top-N |
 | Q22 | SELECT 子句（ORDER BY） | 派生表、SUBSTRING、IN、标量 AVG、相关 NOT EXISTS、多项聚合 |
 
-首个笼统错误不能代表唯一缺口：只放开 ORDER BY 检查并不能运行 Q1。真实数据入口还有独立限制：`src/table.cpp::parse_type` 目前只识别 BIGINT/VARCHAR/BOOLEAN/DECIMAL，不识别 DATE、INTEGER；不得通过把日期改为字符串、把查询删除子句或整体送入单机 DuckDB 来报告通过。
+首个笼统错误不能代表唯一缺口：只放开 ORDER BY 检查并不能运行 Q1。真实数据入口还有独立限制：`src/table/table.cpp::parse_type` 目前只识别 BIGINT/VARCHAR/BOOLEAN/DECIMAL，不识别 DATE、INTEGER；不得通过把日期改为字符串、把查询删除子句或整体送入单机 DuckDB 来报告通过。
 
 ## 架构改动位置
 
-- `include/cspark/schema.hpp`、`src/schema.cpp`、`src/table.cpp`：DATE 与实际输入整数类型；同步任务/计划编解码、DuckDB 输入输出校验。旧检查点兼容或显式版本拒绝必须一起处理。
-- `include/cspark/expression.hpp`、`src/expression.cpp`、`src/sql.cpp`：类型化常量、CAST、算术、BETWEEN；精度/标度、NULL 和溢出规则必须显式定义。DuckDB 能执行某个表达式不代表 Binder 已支持它。
-- `include/cspark/logical.hpp`、`src/logical.cpp`：从固定单 SELECT 结构迁移为可组合的 Scan/Filter/Project/Aggregate/Join/Sort/Limit 节点。先实现首批所需节点，后续再加入子查询、CTE、Semi/Anti/Outer Join。
-- `src/plan.cpp`、`src/plan_codec.cpp`、`src/task_execution.cpp`：将节点降为已有 Stage/Task/Exchange；保留 attempt、Schema、固定快照、恢复与取消契约。
+- `include/cspark/common/schema.hpp`、`src/common/schema.cpp`、`src/table/table.cpp`：DATE 与实际输入整数类型；同步任务/计划编解码、DuckDB 输入输出校验。旧检查点兼容或显式版本拒绝必须一起处理。
+- `include/cspark/common/expression.hpp`、`src/common/expression.cpp`、`src/frontend/sql.cpp`：类型化常量、CAST、算术、BETWEEN；精度/标度、NULL 和溢出规则必须显式定义。DuckDB 能执行某个表达式不代表 Binder 已支持它。
+- `include/cspark/plan/logical.hpp`、`src/plan/logical.cpp`：从固定单 SELECT 结构迁移为可组合的 Scan/Filter/Project/Aggregate/Join/Sort/Limit 节点。先实现首批所需节点，后续再加入子查询、CTE、Semi/Anti/Outer Join。
+- `src/plan/plan.cpp`、`src/plan/plan_codec.cpp`、`src/runtime/task_execution.cpp`：将节点降为已有 Stage/Task/Exchange；保留 attempt、Schema、固定快照、恢复与取消契约。
 
 当前 `LogicalPlan` 只有一个 `group_key`，聚合枚举只有 SUM/COUNT，验证限定一到两个关系及单项聚合；物理生成器按固定查询形态分支。Q3 不能靠增加 parser 分支解决，需要可组合计划及连接后的聚合。
 
