@@ -284,17 +284,10 @@ struct NetworkCoordinator::Impl {
         check_cancelled();
         const auto &spec = request.spec;
         check(result.identity == spec.identity && result.operation == spec.operation, "result identity/operation mismatch");
-        const bool partial = partitions_output(spec.operation);
-        check(result.outputs.size() == (partial ? spec.partition_count : 1), "incomplete remote partitions");
-        std::set<uint32_t> partitions;
-        std::set<std::string> keys;
+        validate_result_layout(spec, result);
         for (const auto &file : result.outputs) {
-            check(partitions.insert(file.partition).second && keys.insert(file.path.filename().string()).second,
-                  "duplicate remote output");
-            check(partial ? file.partition < spec.partition_count : file.partition == spec.output_partition,
-                  "unexpected remote partition");
             check(file.path.parent_path() == "/objects" && file.path.filename().string() ==
-                  remote_task_key(spec.identity) + "-part-" + std::to_string(file.partition), "unexpected artifact key");
+                  remote_task_key(spec.identity) + output_suffix(spec.operation, file.port, file.partition), "unexpected artifact key");
         }
         if (request.publication) {
             check(result.outputs.size() == 1 && bool(confirm_publication), "invalid publication result");
@@ -311,7 +304,9 @@ struct NetworkCoordinator::Impl {
         for (auto &file : selected.local.outputs) {
             check_cancelled();
             const auto key = file.path.filename().string();
-            const auto destination = directory / ("part-" + std::to_string(file.partition) + ".parquet");
+            const auto destination = directory / (spec.operation == TaskOperation::LocalPlan ?
+                "output" + output_suffix(spec.operation, file.port, file.partition) + ".parquet" :
+                "part-" + std::to_string(file.partition) + ".parquet");
             NetworkClient(worker.endpoint, std::max(3000, options.rpc_timeout_ms)).download(key, file.bytes, destination);
             const auto backup_key = "mirror-" + key;
             depot->publish(backup_key, destination);

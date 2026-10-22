@@ -1,4 +1,4 @@
-# 本地任务协议 v1
+# 任务与结果协议 v1 / v2
 
 > 本文描述现有接口、协议或对应交付范围；目标服务与模块职责以[架构与模块边界](design/README.md)为准，不据本文旧实现另定架构。
 
@@ -6,7 +6,24 @@
 
 Coordinator 写任务描述，Worker 读取描述并执行；成功后提交数据和结果清单。公共协议位于 `include/cspark/protocol/task.hpp` 与 `src/protocol/task.cpp`；执行入口位于 `include/cspark/worker/task_execution.hpp` 与 `src/worker/task_execution.cpp`。远程任务契约见 `protocol/remote_task.hpp`，不包含 master 调度状态或 Worker 服务实现。
 
-## 任务描述
+## 类型化计算任务 v2
+
+M02 新增 `CSPARK_TASK 2` 与 `operation local_plan`；旧 SQL 任务仍按 v1 读写。v2 不携带计算 SQL、旧左右输入边界或全局分区规则，而携带：
+
+- `local_plan`：经 `std::quoted` 封装的 `CSPARK_LOCAL_PLAN 1`，包含带 Schema 的输入端口、类型化算子树和多个声明输出根。字段绑定使用子输入序号及稳定字段 ID。
+- `input_ports`：每个端口对应平面传输输入列表的精确索引；索引必须完整覆盖且不重叠。重复物理来源可用于不同端口，同端口内不允许重复来源。空端口只有一个 `empty` 标记。
+- `output_ports`：端口 ID、Single/Hash 布局、独立桶数、Single 输出分区以及 Hash 键的稳定字段 ID。每个布局独立，不能以 Worker 槽位或旧 `partition_count` 代替。
+- `inputs` 与 `output_directory`：沿用固定文件/对象、大小及独占输出目录规则。计算图与端口契约不携带生产 Attempt 的选择状态。
+
+`CSPARK_RESULT 2` 的每条 `output` 比 v1 多一个前导端口 ID，随后为分区、路径、行数、字节数。本地文件名为 `port-P-part-B.parquet`；网络对象为 `<attempt-key>-port-P-part-B`。`validate_result_layout` 统一用于本地验收、Coordinator 远程验收和 Attempt 检查点恢复；局部计划中的必需输出必须进入本次派发契约，未请求的可选输出可省略；此次派发声明的所有输出端口及全部布局桶均须完整，不接受不同端口/Attempt 的拼接。
+
+Worker 在临时目录中执行全部输出根，再发布一份完整清单及整个目录；后一个根失败会删除此前产生的全部候选输出，不产生成功清单。WorkerServer 仅在所有对象登记成功后返回 succeeded；查询释放按完整 Attempt 前缀清理所有端口。Task v2 / Result v2 不与 v1 操作混用，未知版本在执行前拒绝；v1 资料仍走原有恢复路径。Worker inventory 的 `task_protocol=2` 表示支持 v1/v2，新 master 集群准入要求 2，旧 Worker 须升级，避免将类型化任务派给只支持 v1 的节点。远程封装仍为 v5。
+
+Worker 本地构造 DuckDB 原生逻辑树并通过 PendingQuery 流式执行；输出用同一共享实例中的独立临时表连接承接批次，仍共享实例线程、内存和 spill 预算。输入及输出 Schema 的非空和 DECIMAL 精度约束检查不依赖生成计算 SQL。Hash 布局分桶和 Parquet COPY 是输出适配，仍沿用固定 DuckDB v1.4.3 Hash 语义。表提交不属于此操作。
+
+当前聚焦证据见 [M02 实施进度](work-items/M02-progress.md)。本节不表示分布式 Stage 主路径和 PG 入口已经迁移完成。
+
+## v1 任务描述
 
 以下是局部聚合的完整示例；输入大小需要与实际文件匹配：
 
@@ -62,7 +79,7 @@ output 1 "/data/query-001/stage-0-task-0-attempt-0/part-1.parquet" 1100 17280
 5. 验收检查四级身份和操作、分区数量/编号、重复分区/文件、文件所属目录、存在性及大小。
 6. Coordinator 只将选中的清单用于下游任务；同一逻辑生产任务不能同时选中两个尝试。最终合并也读取 Reduce 清单。
 
-Worker 捕获到的任务异常以退出码 **20** 和标准错误报告，保留临时文件，不提交成功清单。当前没有失败清单。进程收到信号或以未知非零码退出时，Coordinator 会有限重试；正常退出但结果验收失败时，直接结束阶段。
+Worker 捕获到的任务异常以退出码 **20** 和标准错误报告，清理本次创建的临时输出，不提交成功清单；已有成功目录和其他调用创建的临时目录不会删除。当前没有失败清单。进程收到信号或以未知非零码退出时，Coordinator 会有限重试；正常退出但结果验收失败时，直接结束阶段。
 
 ## 状态与尝试选择
 

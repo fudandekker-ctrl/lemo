@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cspark/common/schema.hpp"
+#include "cspark/protocol/local_plan.hpp"
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -18,7 +19,7 @@ struct TaskIdentity {
 bool operator==(const TaskIdentity &left, const TaskIdentity &right);
 std::string task_name(const TaskIdentity &identity);
 
-enum class TaskOperation { PartialSum, FinalSum, PartitionRows, InnerJoin, ScanProject, HashProject, JoinProject, WriteTable, BroadcastRows };
+enum class TaskOperation { PartialSum, FinalSum, PartitionRows, InnerJoin, ScanProject, HashProject, JoinProject, WriteTable, BroadcastRows, LocalPlan };
 
 bool partitions_output(TaskOperation operation);
 bool explicit_schema(TaskOperation operation);
@@ -29,6 +30,18 @@ struct TaskInput {
     uint64_t bytes = 0;
     std::string uri = {}; // Exact immutable S3/HDFS file; path empty and bytes zero.
     bool empty = false;
+};
+struct TaskInputPort {
+    uint32_t port = 0;
+    std::vector<uint32_t> inputs;
+};
+enum class OutputLayout { Single, Hash };
+struct TaskOutputPort {
+    uint32_t port = 0;
+    OutputLayout layout = OutputLayout::Single;
+    uint32_t buckets = 1;
+    uint32_t partition = 0;
+    uint32_t key_field = 0;
 };
 
 struct TaskSpec {
@@ -49,6 +62,9 @@ struct TaskSpec {
     Schema output_schema;
     std::string partition_key;
     Schema right_input_schema;
+    std::optional<LocalPlan> local_plan = {};
+    std::vector<TaskInputPort> input_ports = {};
+    std::vector<TaskOutputPort> output_ports = {};
 };
 
 struct OutputFile {
@@ -56,6 +72,7 @@ struct OutputFile {
     std::filesystem::path path;
     uint64_t rows = 0;
     uint64_t bytes = 0;
+    uint32_t port = 0;
 };
 
 struct ResultManifest {
@@ -63,6 +80,9 @@ struct ResultManifest {
     TaskOperation operation = TaskOperation::PartialSum;
     std::vector<OutputFile> outputs;
 };
+// Layout validation is shared by local acceptance, network mirroring and recovery.
+void validate_result_layout(const TaskSpec &spec, const ResultManifest &manifest);
+std::string output_suffix(TaskOperation operation, uint32_t port, uint32_t partition);
 
 // Versioned, named-field text protocol. Strings use std::quoted; readers reject
 // unsupported versions, missing fields and trailing data. This is a trusted local protocol.

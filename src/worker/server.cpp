@@ -130,7 +130,7 @@ struct WorkerServer::Impl {
             auto &entry = *it->second;
             if (entry.request.spec.identity.query_id != query) { ++it; continue; }
             if (entry.active) { drained = false; ++it; continue; }
-            const auto prefix = it->first + "-part-";
+            const auto prefix = it->first + (entry.request.spec.operation == TaskOperation::LocalPlan ? "-port-" : "-part-");
             transport.erase_artifacts(prefix);
             // On failure preserve the entry and the query fence for an explicit retry.
             fs::remove_all(session_root / "tasks" / it->first);
@@ -169,7 +169,7 @@ struct WorkerServer::Impl {
             require(rest.empty(), "inventory request has trailing data");
             std::ostringstream out;
             out << "CSPARK_WORKER_INVENTORY 1 " << std::quoted(stable_worker_id) << ' '
-                << std::quoted(DuckDBExecutor::version()) << " 1 5 \"duckdb_hash_1_4_3\" "
+                << std::quoted(DuckDBExecutor::version()) << " 2 5 \"duckdb_hash_1_4_3\" "
                 << execution_slots << ' ' << node->resources().threads << ' '
                 << node->resources().memory_bytes;
             std::lock_guard<std::mutex> lock(mutex);
@@ -421,7 +421,7 @@ struct WorkerServer::Impl {
             std::lock_guard<std::mutex> lock(mutex);
             if (entry->cancelled) throw Cancelled();
             for (auto &file : result.outputs) {
-                const auto object = key + "-part-" + std::to_string(file.partition);
+                const auto object = key + output_suffix(result.operation, file.port, file.partition);
                 transport.publish(object, file.path);
                 file.path = fs::path("/objects") / object;
             }

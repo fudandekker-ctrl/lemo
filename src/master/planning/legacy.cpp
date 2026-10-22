@@ -12,7 +12,7 @@ std::pair<Schema, Schema> schemas(TaskOperation op) {
     case TaskOperation::FinalSum: return {partial_sum_schema(), total_schema()};
     case TaskOperation::PartitionRows: return {raw_schema(), raw_schema()};
     case TaskOperation::InnerJoin: return {raw_schema(), joined_schema()};
-    case TaskOperation::ScanProject: case TaskOperation::HashProject: case TaskOperation::JoinProject: case TaskOperation::WriteTable: case TaskOperation::BroadcastRows: break;
+    case TaskOperation::ScanProject: case TaskOperation::HashProject: case TaskOperation::JoinProject: case TaskOperation::WriteTable: case TaskOperation::BroadcastRows: case TaskOperation::LocalPlan: break;
     }
     throw std::runtime_error("execution plan: unknown operation");
 }

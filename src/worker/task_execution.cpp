@@ -1,4 +1,6 @@
 #include "cspark/worker/task_execution.hpp"
+#include "cspark/worker/local_plan.hpp"
+#include <algorithm>
 #include "cspark/protocol/task.hpp"
 #include "cspark/storage/storage.hpp"
 #include "cspark/storage/hdfs_bridge.hpp"
@@ -117,6 +119,58 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor) {
             locations.push_back(input.uri.rfind("hdfs://", 0) == 0 ? hdfs->location(input.uri) :
                 (input.uri.empty() ? input.path.string() : input.uri));
         }
+        if (spec.operation == TaskOperation::LocalPlan) {
+            std::vector<LocalInputBinding> bindings;
+            for (const auto &port : spec.input_ports) {
+                LocalInputBinding binding; binding.port = port.port;
+                for (auto index : port.inputs) {
+                    if (spec.inputs[index].empty) binding.empty = true;
+                    else binding.locations.push_back(locations[index]);
+                }
+                bindings.push_back(std::move(binding));
+            }
+            // Validate all selected source rows before any downstream filter can
+            // hide a violated non-null or decimal input contract.
+            for (const auto &port : spec.local_plan->inputs) {
+                LocalPlan input;
+                input.inputs = {port};
+                LocalPlanNode scan; scan.id = 0; scan.input_port = port.id; scan.schema = port.schema;
+                input.nodes = {scan}; input.outputs = {{0,0,true}};
+                auto binding = std::find_if(bindings.begin(), bindings.end(), [&](const auto &b) { return b.port == port.id; });
+                executor.query(bind_local_output(input, {*binding}, 0), [&](duckdb_data_chunk chunk) {
+                    validate_chunk(chunk, port.schema); return true;
+                });
+            }
+            for (const auto &port : spec.output_ports) {
+                executor.check_stopped();
+                auto output = std::find_if(spec.local_plan->outputs.begin(), spec.local_plan->outputs.end(), [&](const auto &o) { return o.id == port.port; });
+                auto node = std::find_if(spec.local_plan->nodes.begin(), spec.local_plan->nodes.end(), [&](const auto &n) { return n.id == output->node; });
+                auto sink = executor.materialize(bind_local_output(*spec.local_plan, bindings, port.port), node->schema,
+                    [&](const auto &output) {
+                        executor.set_stop_handler([hdfs, output] { if (hdfs) hdfs->request_stop(); output->request_stop(); });
+                    });
+                struct SinkRegistration {
+                    DuckDBExecutor &executor;
+                    std::shared_ptr<HdfsRangeBridge> hdfs;
+                    ~SinkRegistration() { executor.set_stop_handler([bridge = hdfs] { if (bridge) bridge->request_stop(); }); }
+                } sink_registration{executor, hdfs};
+                const auto count = port.layout == OutputLayout::Hash ? port.buckets : 1;
+                for (uint32_t bucket = 0; bucket < count; ++bucket) {
+                    executor.check_stopped();
+                    const auto partition = port.layout == OutputLayout::Hash ? bucket : port.partition;
+                    auto select = std::string("SELECT * FROM computed");
+                    if (port.layout == OutputLayout::Hash) {
+                        const auto field = std::find_if(node->schema.begin(), node->schema.end(), [&](const auto &f) { return f.id == port.key_field; });
+                        select += " WHERE hash(" + sql_identifier(field->name) + ") % " + std::to_string(port.buckets) + " = " + std::to_string(bucket);
+                    }
+                    const auto name = "port-" + std::to_string(port.port) + "-part-" + std::to_string(partition) + ".parquet";
+                    const auto file = temporary / name;
+                    sink->query("COPY (" + select + ") TO " + sql_string(file.string()) + " (FORMAT PARQUET)");
+                    manifest.outputs.push_back({partition, committed / name, row_count(*sink, select), fs::file_size(file), port.port});
+                }
+            }
+            executor.check_stopped();
+        } else {
         auto view = [&](const std::string &name, size_t begin, size_t end) {
             if (spec.inputs[begin].empty) {
                 std::string sql = "CREATE TEMP VIEW " + name + " AS SELECT ";
@@ -205,6 +259,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor) {
             executor.query("COPY (" + select + ") TO " + sql_string(file.string()) + " (" + options + ")");
             manifest.outputs.push_back({partition, committed / name, row_count(executor, select), fs::file_size(file)});
         }
+        }
         if (hdfs) {
             const auto stats = hdfs->stats();
             std::cout << task_name(spec.identity) << " hdfs status_requests=" << stats.status_requests
@@ -215,6 +270,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor) {
         executor.check_stopped();
     }
     if (provided_executor) provided_executor->check_stopped();
+    validate_result_layout(spec, manifest);
     write_result_manifest(temporary / "manifest.txt", manifest);
     if (provided_executor) provided_executor->check_stopped();
     // Statement/result handles and any owned instance are closed. A caller-owned

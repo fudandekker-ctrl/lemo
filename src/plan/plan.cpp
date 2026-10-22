@@ -21,7 +21,7 @@ std::pair<Schema, Schema> schemas(TaskOperation op) {
     case TaskOperation::FinalSum: return {partial_sum_schema(), total_schema()};
     case TaskOperation::PartitionRows: return {raw_schema(), raw_schema()};
     case TaskOperation::InnerJoin: return {raw_schema(), joined_schema()};
-    case TaskOperation::ScanProject: case TaskOperation::HashProject: case TaskOperation::JoinProject: case TaskOperation::WriteTable: case TaskOperation::BroadcastRows: break;
+    case TaskOperation::ScanProject: case TaskOperation::HashProject: case TaskOperation::JoinProject: case TaskOperation::WriteTable: case TaskOperation::BroadcastRows: case TaskOperation::LocalPlan: break;
     }
     throw std::runtime_error("execution plan: unknown operation");
 }
@@ -36,6 +36,7 @@ const char *operation_name(TaskOperation op) {
     case TaskOperation::JoinProject: return "join_project";
     case TaskOperation::WriteTable: return "write_table";
     case TaskOperation::BroadcastRows: return "broadcast_rows";
+    case TaskOperation::LocalPlan: return "local_plan";
     }
     throw std::runtime_error("execution plan: unknown operation");
 }

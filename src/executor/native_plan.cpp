@@ -59,3 +59,64 @@ QueryStats DuckDBExecutor::query(const DuckDBPlan &plan,
     check(); return stats;
 }
 } // namespace cspark
+
+namespace cspark {
+void validate_chunk(duckdb_data_chunk chunk, const Schema &schema) {
+    auto &native = *reinterpret_cast<duckdb::DataChunk *>(chunk);
+    if (native.ColumnCount() != schema.size()) throw std::runtime_error("native chunk schema width mismatch");
+    for (size_t column = 0; column < schema.size(); ++column) {
+        const auto &field = schema[column];
+        if (native.data[column].GetType().ToString() != type_sql(field.type))
+            throw std::runtime_error("native chunk type differs from contract");
+        for (duckdb::idx_t row = 0; row < native.size(); ++row) {
+            auto value = native.GetValue(column, row);
+            if (value.IsNull()) {
+                if (!field.nullable) throw std::runtime_error("NULL violates task schema contract");
+                continue;
+            }
+            if (field.type.kind == TypeKind::Decimal) {
+                auto text = value.ToString();
+                auto first = text.find_first_not_of("-0.");
+                // DuckDB DECIMAL(38) uses HUGEINT backing storage whose range
+                // exceeds 38 decimal digits. Check the declared decimal range.
+                if (first != std::string::npos) {
+                    auto dot = text.find('.');
+                    const auto end = dot == std::string::npos ? text.size() : dot;
+                    if (first < end && end - first > field.type.precision - field.type.scale)
+                        throw std::runtime_error("native value exceeds declared DECIMAL precision");
+                }
+            }
+        }
+    }
+}
+std::shared_ptr<DuckDBExecutor> DuckDBExecutor::materialize(const DuckDBPlan &plan, const Schema &schema,
+    const std::function<void(const std::shared_ptr<DuckDBExecutor> &)> &register_sink) {
+    validate_schema(schema);
+    auto sink = std::make_shared<DuckDBExecutor>(instance_);
+    if (register_sink) register_sink(sink);
+    check_stopped();
+    std::string create = "CREATE TEMP TABLE computed (";
+    for (size_t i = 0; i < schema.size(); ++i) {
+        if (i) create += ',';
+        create += sql_identifier(schema[i].name) + " " + type_sql(schema[i].type);
+        if (!schema[i].nullable) create += " NOT NULL";
+    }
+    sink->query(create + ")");
+    struct Appender {
+        duckdb_appender value = nullptr;
+        ~Appender() { duckdb_appender_destroy(&value); }
+    } appender;
+    if (duckdb_appender_create(sink->connection_, nullptr, "computed", &appender.value) == DuckDBError)
+        throw std::runtime_error("cannot create native output appender");
+    query(plan, [&](duckdb_data_chunk chunk) {
+        validate_chunk(chunk, schema);
+        if (duckdb_append_data_chunk(appender.value, chunk) == DuckDBError)
+            throw std::runtime_error(duckdb_appender_error(appender.value));
+        return true;
+    });
+    check_stopped();
+    if (duckdb_appender_close(appender.value) == DuckDBError)
+        throw std::runtime_error(duckdb_appender_error(appender.value));
+    check_stopped(); return sink;
+}
+} // namespace cspark

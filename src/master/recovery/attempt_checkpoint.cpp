@@ -62,14 +62,10 @@ void validate_selection(const RemoteTask &request, const ResultManifest &result,
     require(result.identity == spec.identity && result.operation == spec.operation, "selection identity/operation mismatch");
     require(request.publication ? digest.size() == 64 && digest.find_first_not_of("0123456789abcdef") == std::string::npos
                                 : digest.empty(), "selection publication digest mismatch");
-    const bool partial = partitions_output(spec.operation);
-    require(result.outputs.size() == (partial ? spec.partition_count : 1), "incomplete selection partitions");
-    std::set<uint32_t> partitions;
+    validate_result_layout(spec, result);
     for (const auto &file : result.outputs) {
-        require(partitions.insert(file.partition).second &&
-                (partial ? file.partition < spec.partition_count : file.partition == spec.output_partition), "invalid selected partition");
         require(file.path == std::filesystem::path("/objects") /
-                (remote_task_key(spec.identity) + "-part-" + std::to_string(file.partition)), "unexpected selected artifact");
+                (remote_task_key(spec.identity) + output_suffix(spec.operation, file.port, file.partition)), "unexpected selected artifact");
     }
 }
 void validate_hashes(const ResultManifest &result, const std::string &publication, const std::vector<std::string> &hashes) {

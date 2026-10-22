@@ -3,6 +3,7 @@
 #include "cspark/storage/immutable_file.hpp"
 
 #include <charconv>
+#include <algorithm>
 #include <fstream>
 #include <iomanip>
 #include <limits>
@@ -59,6 +60,7 @@ std::string operation_name(TaskOperation operation) {
     case TaskOperation::JoinProject: return "join_project";
     case TaskOperation::WriteTable: return "write_table";
     case TaskOperation::BroadcastRows: return "broadcast_rows";
+    case TaskOperation::LocalPlan: return "local_plan";
     }
     throw std::runtime_error("unsupported task operation");
 }
@@ -67,6 +69,7 @@ TaskOperation operation(std::istream &in) {
     field(in, "operation");
     std::string name;
     in >> name;
+    if (name == "local_plan") return TaskOperation::LocalPlan;
     if (name == "partial_sum") return TaskOperation::PartialSum;
     if (name == "final_sum") return TaskOperation::FinalSum;
     if (name == "partition_rows") return TaskOperation::PartitionRows;
@@ -93,6 +96,47 @@ void check_spec(const TaskSpec &spec) {
     operation_name(spec.operation);
     check_path(spec.output_directory);
     require(!spec.inputs.empty() && spec.inputs.size() <= max_entries, "invalid input count");
+    if (spec.operation == TaskOperation::LocalPlan) {
+        require(spec.local_plan.has_value() && spec.local_sql.empty() && !spec.left_input_count &&
+            spec.input_schema.empty() && spec.output_schema.empty() && spec.right_input_schema.empty() &&
+            spec.partition_key.empty(), "typed task carries legacy computation");
+        validate_local_plan(*spec.local_plan);
+        require(spec.input_ports.size() == spec.local_plan->inputs.size() &&
+            !spec.output_ports.empty() && spec.output_ports.size() <= spec.local_plan->outputs.size(), "port count differs from local plan");
+        std::set<uint32_t> ports, indices;
+        for (const auto &port : spec.input_ports) {
+            require(ports.insert(port.port).second && !port.inputs.empty(), "invalid input port");
+            require(std::any_of(spec.local_plan->inputs.begin(), spec.local_plan->inputs.end(),
+                [&](const auto &p) { return p.id == port.port; }), "unknown input port");
+            std::set<fs::path> paths; std::set<std::string> uris;
+            for (auto index : port.inputs) {
+                require(index < spec.inputs.size() && indices.insert(index).second, "input coverage/overlap");
+                const auto &input = spec.inputs[index];
+                if (input.empty) require(port.inputs.size() == 1 && input.path.empty() && input.uri.empty() && !input.bytes, "invalid empty port");
+                else if (!input.uri.empty()) {
+                    validate_object_uri(input.uri);
+                    require(input.path.empty() && !input.bytes && uris.insert(input.uri).second, "invalid object input");
+                } else { check_path(input.path); require(paths.insert(input.path).second, "duplicate port input"); }
+            }
+        }
+        require(indices.size() == spec.inputs.size(), "unassigned task input"); ports.clear();
+        uint64_t total = 0;
+        for (const auto &port : spec.output_ports) {
+            require(ports.insert(port.port).second, "duplicate output port");
+            auto output = std::find_if(spec.local_plan->outputs.begin(), spec.local_plan->outputs.end(), [&](const auto &p) { return p.id == port.port; });
+            require(output != spec.local_plan->outputs.end(), "unknown output port");
+            require(port.buckets > 0 && port.buckets <= max_entries && port.partition < port.buckets, "invalid output layout");
+            if (port.layout == OutputLayout::Hash) {
+                const auto node = std::find_if(spec.local_plan->nodes.begin(), spec.local_plan->nodes.end(), [&](const auto &n) { return n.id == output->node; });
+                require(port.partition == 0 && std::any_of(node->schema.begin(), node->schema.end(), [&](const auto &f) { return f.id == port.key_field; }), "invalid hash output key");
+                total += port.buckets;
+            } else { require(port.layout == OutputLayout::Single && !port.key_field, "invalid single output layout"); ++total; }
+        }
+        for (const auto &output : spec.local_plan->outputs)
+            require(!output.required || ports.count(output.id), "missing required output contract");
+        require(total <= max_entries, "too many output blocks"); return;
+    }
+    require(!spec.local_plan && spec.input_ports.empty() && spec.output_ports.empty(), "typed fields on legacy task");
     require(!spec.local_sql.empty() && spec.local_sql.find('\0') == std::string::npos, "invalid local SQL");
     require(spec.partition_count > 0 && spec.partition_count <= max_entries &&
             spec.output_partition < spec.partition_count, "invalid partition rule");
@@ -189,10 +233,6 @@ std::string read_text(const fs::path &path) {
     return text.str();
 }
 
-void header(std::istream &in, const char *name) {
-    field(in, name);
-    require(number(in) == 1, "unsupported protocol version");
-}
 } // namespace
 
 bool operator==(const TaskIdentity &a, const TaskIdentity &b) {
@@ -223,6 +263,26 @@ std::string encode_task_spec(const TaskSpec &spec) {
     check_spec(spec);
     std::ostringstream out;
     {
+        if (spec.operation == TaskOperation::LocalPlan) {
+            out << "CSPARK_TASK 2\n"; identity(out, spec.identity);
+            out << "operation local_plan\noutput_directory " << std::quoted(spec.output_directory.string())
+                << "\nlocal_plan " << std::quoted(encode_local_plan(*spec.local_plan)) << "\ninput_ports " << spec.input_ports.size() << '\n';
+            for (const auto &port : spec.input_ports) {
+                out << "port " << port.port << ' ' << port.inputs.size();
+                for (auto index : port.inputs) out << ' ' << index;
+                out << '\n';
+            }
+            out << "output_ports " << spec.output_ports.size() << '\n';
+            for (const auto &port : spec.output_ports) out << "port " << port.port << ' ' << unsigned(port.layout)
+                << ' ' << port.buckets << ' ' << port.partition << ' ' << port.key_field << '\n';
+            out << "inputs " << spec.inputs.size() << '\n';
+            for (const auto &input : spec.inputs) {
+                if (input.empty) out << "empty\n";
+                else if (input.uri.empty()) out << "input " << std::quoted(input.path.string()) << ' ' << input.bytes << '\n';
+                else out << "object " << std::quoted(input.uri) << '\n';
+            }
+            return out.str();
+        }
         out << "CSPARK_TASK 1\n";
         identity(out, spec.identity);
         out << "operation " << operation_name(spec.operation) << "\nsql " << std::quoted(spec.local_sql)
@@ -247,11 +307,32 @@ std::string encode_task_spec(const TaskSpec &spec) {
 }
 
 TaskSpec decode_task_spec(const std::string &text) {
+    require(!text.empty() && text.size() <= 16 * 1024 * 1024 && text.find('\0') == std::string::npos, "task payload limit/NUL");
     std::istringstream in(text);
-    header(in, "CSPARK_TASK");
+    field(in, "CSPARK_TASK"); const auto version = number(in, 2); require(version == 1 || version == 2, "unsupported task version");
     TaskSpec spec;
     spec.identity = identity(in);
     spec.operation = operation(in);
+    require((version == 2) == (spec.operation == TaskOperation::LocalPlan), "task version/operation mismatch");
+    if (version == 2) {
+        field(in, "output_directory"); spec.output_directory = quoted(in);
+        field(in, "local_plan"); spec.local_plan = decode_local_plan(quoted(in));
+        field(in, "input_ports"); auto count = number(in, max_entries);
+        uint64_t total = 0;
+        for (uint64_t i = 0; i < count; ++i) {
+            field(in, "port"); TaskInputPort port; port.port = number(in, UINT32_MAX);
+            auto size = number(in, max_entries); total += size; require(total <= max_entries, "input index limit");
+            for (uint64_t j = 0; j < size; ++j) port.inputs.push_back(number(in, UINT32_MAX));
+            spec.input_ports.push_back(std::move(port));
+        }
+        field(in, "output_ports"); count = number(in, max_entries);
+        for (uint64_t i = 0; i < count; ++i) {
+            field(in, "port"); TaskOutputPort port; port.port = number(in, UINT32_MAX);
+            port.layout = static_cast<OutputLayout>(number(in, 1)); port.buckets = number(in, max_entries);
+            port.partition = number(in, UINT32_MAX); port.key_field = number(in, UINT32_MAX);
+            spec.output_ports.push_back(port);
+        }
+    } else {
     field(in, "sql"); spec.local_sql = quoted(in);
     field(in, "output_directory"); spec.output_directory = quoted(in);
     field(in, "partition_rule");
@@ -266,6 +347,7 @@ TaskSpec decode_task_spec(const std::string &text) {
     }
     if (spec.operation == TaskOperation::JoinProject) spec.right_input_schema = schema(in, "right_input_schema");
     if (spec.operation == TaskOperation::HashProject) { field(in, "partition_key"); spec.partition_key = quoted(in); }
+    }
     field(in, "inputs"); const auto count = number(in, max_entries);
     for (uint64_t i = 0; i < count; ++i) {
         std::string kind; in >> kind;
@@ -287,12 +369,15 @@ std::string encode_result_manifest(const ResultManifest &manifest) {
     require(!manifest.outputs.empty() && manifest.outputs.size() <= max_entries, "invalid output count");
     std::ostringstream out;
     {
-        out << "CSPARK_RESULT 1\n";
+        out << "CSPARK_RESULT " << (manifest.operation == TaskOperation::LocalPlan ? 2 : 1) << "\n";
         identity(out, manifest.identity);
         out << "operation " << operation_name(manifest.operation) << "\nstatus succeeded\noutputs " << manifest.outputs.size() << '\n';
         for (const auto &output : manifest.outputs) {
             check_path(output.path);
-            out << "output " << output.partition << ' ' << std::quoted(output.path.string()) << ' '
+            require(manifest.operation == TaskOperation::LocalPlan || output.port == 0, "port on legacy result");
+            out << "output ";
+            if (manifest.operation == TaskOperation::LocalPlan) out << output.port << ' ';
+            out << output.partition << ' ' << std::quoted(output.path.string()) << ' '
                 << output.rows << ' ' << output.bytes << '\n';
         }
     }
@@ -300,22 +385,25 @@ std::string encode_result_manifest(const ResultManifest &manifest) {
 }
 
 ResultManifest decode_result_manifest(const std::string &text) {
+    require(!text.empty() && text.size() <= 8 * 1024 * 1024 && text.find('\0') == std::string::npos, "result payload limit/NUL");
     std::istringstream in(text);
-    header(in, "CSPARK_RESULT");
+    field(in, "CSPARK_RESULT"); auto version = number(in, 2); require(version == 1 || version == 2, "unsupported result version");
     ResultManifest manifest;
     manifest.identity = identity(in);
     manifest.operation = operation(in);
+    require((version == 2) == (manifest.operation == TaskOperation::LocalPlan), "result version/operation mismatch");
     field(in, "status"); field(in, "succeeded");
     field(in, "outputs"); const auto count = number(in, max_entries);
     require(count > 0, "empty result manifest");
     for (uint64_t i = 0; i < count; ++i) {
         field(in, "output");
+        const auto port = version == 2 ? number(in, UINT32_MAX) : 0;
         const auto partition = number(in, UINT32_MAX);
         auto path = quoted(in);
         const auto rows = number(in);
         const auto bytes = number(in);
         check_path(path);
-        manifest.outputs.push_back({static_cast<uint32_t>(partition), path, rows, bytes});
+        manifest.outputs.push_back({static_cast<uint32_t>(partition), path, rows, bytes, static_cast<uint32_t>(port)});
     }
     end(in);
     return manifest;
@@ -385,19 +473,36 @@ std::vector<ResultManifest> read_table_outputs(const fs::path &directory, const 
     return selected;
 }
 
+std::string output_suffix(TaskOperation operation, uint32_t port, uint32_t partition) {
+    return (operation == TaskOperation::LocalPlan ? "-port-" + std::to_string(port) : "") +
+        "-part-" + std::to_string(partition);
+}
+void validate_result_layout(const TaskSpec &spec, const ResultManifest &result) {
+    check_spec(spec);
+    require(result.identity == spec.identity && result.operation == spec.operation, "result identity/operation mismatch");
+    std::set<std::pair<uint32_t, uint32_t>> expected;
+    if (spec.operation == TaskOperation::LocalPlan) {
+        for (const auto &port : spec.output_ports) {
+            const auto count = port.layout == OutputLayout::Hash ? port.buckets : 1;
+            for (uint32_t i = 0; i < count; ++i) expected.insert({port.port, port.layout == OutputLayout::Hash ? i : port.partition});
+        }
+    } else {
+        const auto count = partitions_output(spec.operation) ? spec.partition_count : 1;
+        for (uint32_t i = 0; i < count; ++i) expected.insert({0, partitions_output(spec.operation) ? i : spec.output_partition});
+    }
+    require(result.outputs.size() == expected.size(), "incomplete result ports/partitions");
+    std::set<fs::path> paths;
+    for (const auto &output : result.outputs) require(expected.erase({output.port, output.partition}) == 1 &&
+        paths.insert(output.path).second, "unexpected/duplicate result port/partition/file");
+    require(expected.empty(), "missing result output");
+}
+
 ResultManifest accept_result(const TaskSpec &spec) {
     check_spec(spec);
     auto result = read_result_manifest(spec.output_directory / "manifest.txt");
     require(result.identity == spec.identity && result.operation == spec.operation, "result identity/operation mismatch");
-    const auto count = partitions_output(spec.operation) ? spec.partition_count : 1;
-    require(result.outputs.size() == count, "incomplete result partitions");
-    std::set<uint32_t> seen;
-    std::set<fs::path> paths;
-    std::set<std::string> uris;
+    validate_result_layout(spec, result);
     for (const auto &output : result.outputs) {
-        require(seen.insert(output.partition).second && paths.insert(output.path).second, "duplicate result partition/file");
-        require(partitions_output(spec.operation) ? output.partition < spec.partition_count :
-                output.partition == spec.output_partition, "unexpected result partition");
         require(output.path.parent_path() == spec.output_directory, "result file outside task output directory");
         require(fs::is_regular_file(output.path) && fs::file_size(output.path) == output.bytes, "missing or resized result file");
     }

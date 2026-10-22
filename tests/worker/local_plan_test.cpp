@@ -1,5 +1,12 @@
 #include "cspark/worker/local_plan.hpp"
 #include "cspark/executor/executor.hpp"
+#include "cspark/worker/task_execution.hpp"
+#include "cspark/worker/server.hpp"
+#include "cspark/worker/client.hpp"
+#include "cspark/master/attempt_checkpoint.hpp"
+#include "cspark/storage/immutable_file.hpp"
+#include <chrono>
+#include <thread>
 #include <filesystem>
 #include <iostream>
 #include <unistd.h>
@@ -76,6 +83,105 @@ int main() {
         try { bind_local_output(decoded, {{3, {left_file}, false}, {3, {right_file}, false}}, 5); }
         catch (const std::invalid_argument &) { rejected = true; }
         require(rejected, "duplicate runtime port binding");
+        TaskSpec task;
+        task.identity = {"typed-task", 4, 2, 0}; task.operation = TaskOperation::LocalPlan;
+        task.local_plan = decoded; task.output_directory = directory / "published";
+        task.inputs = {{left_file, fs::file_size(left_file)}, {right_file, fs::file_size(right_file)}};
+        task.input_ports = {{3, {0}}, {7, {1}}};
+        task.output_ports = {{5, OutputLayout::Hash, 3, 0, 91}, {9, OutputLayout::Hash, 5, 0, 92}};
+        auto wire = encode_task_spec(task);
+        require(encode_task_spec(decode_task_spec(wire)) == wire, "typed task codec roundtrip");
+        auto invalid_task = task; invalid_task.input_ports[1].inputs = {0}; rejected = false;
+        try { validate_task_spec(invalid_task); } catch (const std::exception &) { rejected = true; }
+        require(rejected, "overlapping task input ports accepted");
+        invalid_task = task; invalid_task.output_ports.pop_back(); rejected = false;
+        try { validate_task_spec(invalid_task); } catch (const std::exception &) { rejected = true; }
+        require(rejected, "missing required output contract accepted");
+        invalid_task.local_plan->outputs.back().required = false;
+        validate_task_spec(invalid_task); // An unrequested optional root may be omitted.
+        execute_task(decode_task_spec(wire), &executor);
+        const auto manifest = accept_result(task);
+        require(manifest.outputs.size() == 8, "independent output layouts");
+        require(encode_result_manifest(decode_result_manifest(encode_result_manifest(manifest))) == encode_result_manifest(manifest), "typed result codec roundtrip");
+        uint64_t join_rows = 0, aggregate_rows = 0;
+        for (const auto &file : manifest.outputs) {
+            if (file.port == 5) join_rows += file.rows;
+            if (file.port == 9) aggregate_rows += file.rows;
+        }
+        require(join_rows == 4 && aggregate_rows == 1, "multiple typed output data");
+        int64_t published_sum = 0;
+        for (const auto &file : manifest.outputs) if (file.port == 5) {
+            executor.query("SELECT joined FROM read_parquet(" + sql_string(file.path.string()) + ")", [&](duckdb_data_chunk chunk) {
+                auto values = static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk, 0)));
+                for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) published_sum += values[row];
+                return true;
+            });
+        }
+        require(published_sum == 4, "native Appender/Parquet output values");
+        auto incomplete = manifest; incomplete.outputs.pop_back(); rejected = false;
+        try { validate_result_layout(task, incomplete); } catch (const std::exception &) { rejected = true; }
+        require(rejected, "partial required port selected");
+        auto crossed = manifest; crossed.outputs.back().port = 5; rejected = false;
+        try { validate_result_layout(task, crossed); } catch (const std::exception &) { rejected = true; }
+        require(rejected, "mixed output ports selected");
+        {
+            WorkerServer server({"127.0.0.1", 0}, "127.0.0.1", directory / "network-worker");
+            server.publish("left", left_file); server.publish("right", right_file); server.start();
+            NetworkClient client(server.endpoint(), 1000);
+            require(client.inventory(server.incarnation()).task_protocol == 2, "typed task capability not advertised");
+            RemoteTask remote; remote.spec = task; remote.spec.identity.query_id = "typed-network";
+            remote.spec.output_directory = "/network/output";
+            remote.files = {{server.endpoint(), "left", fs::file_size(left_file), {}, {}, InputOrigin::CoordinatorSource},
+                {server.endpoint(), "right", fs::file_size(right_file), {}, {}, InputOrigin::CoordinatorSource}};
+            const auto checkpoint = directory / "checkpoint";
+            reserve_attempt(checkpoint, remote.spec.identity, server.endpoint(), server.incarnation());
+            save_attempt_request(checkpoint, remote);
+            client.submit(server.incarnation(), remote);
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            RemoteStatus status;
+            do {
+                status = client.status(server.incarnation(), remote.spec.identity);
+                if (status.state == "succeeded" || status.state == "failed" || status.state == "lost") break;
+                require(std::chrono::steady_clock::now() < deadline, "typed network task deadline");
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            } while (true);
+            require(status.state == "succeeded" && status.result.has_value(), status.detail.c_str());
+            validate_result_layout(remote.spec, *status.result);
+            std::vector<std::string> hashes;
+            for (const auto &file : status.result->outputs) {
+                const auto expected = remote_task_key(remote.spec.identity) + output_suffix(remote.spec.operation, file.port, file.partition);
+                require(file.path == fs::path("/objects") / expected, "typed remote output key");
+                const auto downloaded = directory / (expected + ".parquet");
+                client.download(expected, file.bytes, downloaded);
+                hashes.push_back(fingerprint_local_file(downloaded).sha256);
+            }
+            auto partial = *status.result; partial.outputs.pop_back(); rejected = false;
+            try { save_attempt_selection(checkpoint, partial, {}, std::vector<std::string>(partial.outputs.size(), std::string(64, 'a'))); }
+            catch (const std::exception &) { rejected = true; }
+            require(rejected, "partial output attempt checkpoint selected");
+            save_attempt_selection(checkpoint, *status.result, {}, hashes);
+            auto restored = load_attempt_checkpoints(checkpoint, remote.spec.identity.query_id);
+            require(restored.size() == 1 && restored[0].selected && restored[0].selected->outputs.size() == 8 &&
+                restored[0].request->spec.local_plan.has_value(), "typed multi-port attempt recovery");
+            while (!client.close_query(server.incarnation(), remote.spec.identity.query_id)) {
+                require(std::chrono::steady_clock::now() < deadline, "typed network query cleanup deadline");
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            const auto &file = status.result->outputs.front(); rejected = false;
+            try { client.download(file.path.filename().string(), file.bytes, directory / "released.parquet"); }
+            catch (const std::exception &) { rejected = true; }
+            require(rejected, "typed output artifact survived query release");
+        }
+        auto failing = task; failing.identity.attempt_id = 1; failing.output_directory = directory / "failed";
+        auto &bad = failing.local_plan->nodes[0]; bad.kind = LocalNodeKind::Project;
+        bad.schema[0].type = {TypeKind::Integer}; bad.aggregates.clear();
+        auto big = add_expression(column(0, join.schema[0]), integer_expression(INT64_MAX));
+        bad.expressions = {std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Cast,
+            {TypeKind::Integer}, true, 0, 0, {}, {}, 0, {big}})};
+        failing.output_ports[1] = {9, OutputLayout::Single, 1, 0, 0};
+        rejected = false;
+        try { execute_task(failing, &executor); } catch (const std::exception &) { rejected = true; }
+        require(rejected && !fs::exists(failing.output_directory) && !fs::exists(failing.output_directory.string() + ".tmp"), "partial typed task publication survived failure");
         require(executor.query("SELECT 42").rows == 1, "adapter cleanup");
         std::cout << "PASS typed local Worker adapter: multiple ports, Join/SUM, NULL, empty, duplicates\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; fs::remove_all(directory); return 1; }

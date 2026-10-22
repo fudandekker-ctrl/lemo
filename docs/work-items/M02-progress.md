@@ -40,6 +40,16 @@ python3 scripts/check_module_boundaries.py
 
 复现：`cmake --build build --target worker_local_plan_test -j 4`，`ctest --test-dir build -R '^worker_local_plan$' --output-on-failure`，`python3 scripts/check_module_boundaries.py`。
 
+## Task v2、多端口发布与 Attempt 恢复
+
+类型化 `TaskOperation::LocalPlan` 已接入 `execute_task`、WorkerServer 网络派发、结果登记和 Attempt 检查点。Task v2 声明输入端口索引和独立 Single/Hash 输出布局，Result v2 按端口与分区标识输出；v1 格式保留。Worker inventory 能力升级到 2，新 master 拒绝只支持 v1 的 Worker 注册。任务及协议格式见 [任务协议](../task-protocol.md)。
+
+原生结果流用 Appender 写到同一实例的独立任务临时表连接，避免生成计算 SQL；输入全部行在下游过滤前验证非空与 DECIMAL 契约，输出批次也检查根 Schema、非空及 DECIMAL 范围。输出分桶与 Parquet COPY 仍由固定 Hash 布局适配完成。计算与输出连接均登记到任务取消路径。临时表连接在该输出根结束后关闭，共享实例和 spill 保留。
+
+`worker_local_plan` 聚焦验证已扩展：实际 Task v2 编解码与执行、两个输出端口分别使用 3 桶和 5 桶（8 个完整输出）、第二个根真实类型转换失败后无成功目录/临时目录、丢失必需块与跨端口输出拒绝、回环 WorkerServer 真实 RPC 执行及下载、Attempt reservation/request/selection 记录与加载、部分结果检查点拒绝、查询释放后所有端口对象不可读取。`task_protocol` 和 `cluster_registry` 受影响聚焦检查通过。
+
+本轮发现并修复清理路径原先只匹配 `-part-` 前缀；类型化多端口改用独立 `-port-` 前缀并实测查询释放。Coordinator 远端结果和恢复校验已共用端口布局检查，但 ExecutionPlan/Stage 还未携带新字段，当前网络证据是直接任务 RPC，不能代替 Coordinator 主路径验收。
+
 ## 尚未完成
 
-带端口的 Dataset/Operator、Spark 风格依赖与 Stage 划分、独立 Exchange 布局、类型化任务协议、多输出完整发布、Worker 类型化适配、PG Join 后聚合入口及同图故障重算均未完成，不能据此宣称 master–worker 全链路达成。
+带端口的 Dataset/Operator、Spark 风格依赖与 Stage 划分、独立 Exchange 布局、Stage 到类型化任务的集成、PG Join 后聚合入口及同图故障重算均未完成，不能据此宣称 master–worker 全链路达成。

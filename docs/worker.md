@@ -12,7 +12,7 @@ CSPARK_WORKER_THREADS=4 CSPARK_WORKER_MEMORY_BYTES=512000000 \
 ./build/cspark worker-stats 127.0.0.1:19091
 ```
 
-已有旧 Worker 进程需要重启才会采用本轮实例模型。保持原 Task/RPC 协议。已有 `sql --worker HOST:PORT`、执行计划和恢复入口继续可用；Worker 本身不解析 SQL 文本为分布式计划，不加载 PG 前端。加入常驻集群仍使用 `join-worker`，见[集群入口](cluster.md)。`serve` 包含原表发布回调，`join-worker` 仍为第一阶段读取入口。
+已有旧 Worker 进程需要重启才会采用本轮实例模型。兼容原 Task v1，并支持类型化 Task v2；RPC 封装保持不变，集群任务能力登记为 2。已有 `sql --worker HOST:PORT`、执行计划和恢复入口继续可用；Worker 本身不解析 SQL 文本为分布式计划，不加载 PG 前端。加入常驻集群仍使用 `join-worker`，见[集群入口](cluster.md)。`serve` 包含原表发布回调，`join-worker` 仍为第一阶段读取入口。
 
 SIGINT/SIGTERM 触发停止接收任务、取消在途执行、等待连接退出，然后释放 DuckDB 实例。文件传输和网络读取遵循原超时，S3 发布不确定时仍保留恢复证据；不把退出当作表发布成功或孤儿数据回收。SIGKILL 的进程故障语义保留。
 
@@ -51,7 +51,9 @@ httpfs 扩展参数虽然在 `duckdb_settings()` 中标为 GLOBAL，实测 `SET 
 
 `DuckDBQueryError` 保留原始 `what()`，记录 prepare、pending、execute 或 fetch 阶段。DuckDB v1.4.3 的 prepare/pending C API 只有诊断文本，因此 `type()` 为空；execute/fetch 使用 `duckdb_result_error_type`，不按文本匹配推断类型。主动取消继续抛 `Cancelled`，上层任务状态和 RPC 格式保持原样。OOM 后可新建连接继续执行已由测试覆盖，不承诺 fatal/internal 错误后的实例自动恢复。
 
-当前执行器内部仍使用 v1.4.3 中已弃用的 `duckdb_pending_prepared_streaming`，以保留分批读取结果的行为。Task/Worker 接口不暴露该 API；迁移时需单独验证大结果内存和计算中断，不能直接换成物化结果接口并视为等价。
+类型化 Task v2 直接构造原生逻辑计划，经 `LogicalPlanStatement → PendingQuery` 执行。多输出根分别执行，批次追加到同一共享实例的另一个任务私有临时表连接；两条连接共享实例预算，取消会同时中断计算连接与已登记的输出连接。此处不提供缓存或共享执行。
+
+SQL 兼容入口内部仍使用 v1.4.3 中已弃用的 `duckdb_pending_prepared_streaming`，以保留分批读取结果的行为。Task/Worker 接口不暴露该 API；迁移时需单独验证大结果内存和计算中断，不能直接换成物化结果接口并视为等价。
 
 ## 已验证与边界
 

@@ -17,7 +17,12 @@ std::string remote_task_key(const TaskIdentity &id) {
 
 std::string encode_remote_task(const RemoteTask &task) {
     require(task.files.size() == task.spec.inputs.size(), "input reference count mismatch");
-    remote_task_key(task.spec.identity);
+    validate_task_spec(task.spec);
+    const auto key = remote_task_key(task.spec.identity);
+    for (const auto &port : task.spec.output_ports) {
+        const auto partition = port.layout == OutputLayout::Hash ? port.buckets - 1 : port.partition;
+        require(valid_key(key + output_suffix(task.spec.operation, port.port, partition)), "output artifact key too long");
+    }
     std::ostringstream out;
     const bool classified = !task.registration.empty() || std::any_of(task.files.begin(), task.files.end(), [](const auto &file) { return file.origin != InputOrigin::Unknown; });
     const bool objects = classified || task.publication.has_value() || std::any_of(task.spec.inputs.begin(), task.spec.inputs.end(), [](const auto &input) { return !input.uri.empty() || input.empty; });
