@@ -54,6 +54,7 @@ public:
     const ExecutorResources &resources() const { return resources_; }
 private:
     friend class DuckDBExecutor;
+    friend class ParquetResultStream;
     duckdb_database database_ = nullptr;
     ExecutorResources resources_;
     std::mutex configuration_mutex_;

@@ -1,0 +1,67 @@
+#include "cspark/executor/result_stream.hpp"
+#include <duckdb.hpp>
+#include <duckdb/common/types/value.hpp>
+
+namespace cspark {
+struct ParquetResultStream::Impl {
+    std::shared_ptr<DuckDBInstance> instance;
+    duckdb_connection connection=nullptr;
+    duckdb::unique_ptr<duckdb::QueryResult> result;
+    duckdb::unique_ptr<duckdb::DataChunk> chunk;
+    Schema schema;
+    duckdb::idx_t position=0;
+    bool end=false;
+    std::atomic<bool> stopped{false};
+    ~Impl() { chunk.reset();result.reset();duckdb_disconnect(&connection); }
+};
+ParquetResultStream::ParquetResultStream(std::shared_ptr<DuckDBInstance> instance,const std::string &file,Schema schema)
+    : impl_(std::make_unique<Impl>()) {
+    validate_schema(schema);if(!instance)throw std::invalid_argument("missing result database");
+    impl_->instance=std::move(instance);impl_->schema=std::move(schema);
+    if(duckdb_connect(impl_->instance->database_,&impl_->connection)==DuckDBError)throw std::runtime_error("result connection failed");
+    auto &connection=*reinterpret_cast<duckdb::Connection *>(impl_->connection);
+    impl_->result=connection.SendQuery("SELECT * FROM read_parquet("+sql_string(file)+")");
+    if(impl_->result->HasError())throw std::runtime_error(impl_->result->GetError());
+    if(impl_->result->types.size()!=impl_->schema.size())throw std::runtime_error("result schema width changed");
+    for(size_t i=0;i<impl_->schema.size();++i)
+        if(impl_->result->types[i].ToString()!=type_sql(impl_->schema[i].type) || impl_->result->names[i]!=impl_->schema[i].name)
+            throw std::runtime_error("result schema changed");
+}
+ParquetResultStream::~ParquetResultStream()=default;
+std::optional<ResultRow> ParquetResultStream::next() {
+    if(impl_->stopped.load())throw Cancelled();
+    if(impl_->end)return {};
+    if(!impl_->chunk || impl_->position==impl_->chunk->size()) {
+        impl_->chunk=impl_->result->Fetch();impl_->position=0;
+        if(!impl_->chunk || !impl_->chunk->size()) {
+            if(impl_->result->HasError())throw std::runtime_error(impl_->result->GetError());
+            impl_->end=true;return {};
+        }
+        // Inspect string lengths without constructing unbounded std::strings.
+        for(size_t column=0;column<impl_->schema.size();++column) if(impl_->schema[column].type.kind==TypeKind::Varchar) {
+            duckdb::UnifiedVectorFormat format;
+            impl_->chunk->data[column].ToUnifiedFormat(impl_->chunk->size(),format);
+            const auto strings=duckdb::UnifiedVectorFormat::GetData<duckdb::string_t>(format);
+            for(duckdb::idx_t row=0;row<impl_->chunk->size();++row) {
+                auto index=format.sel->get_index(row);
+                if(format.validity.RowIsValid(index) && strings[index].GetSize()>512*1024)
+                    throw std::runtime_error("result cell exceeds transfer limit");
+            }
+        }
+        validate_chunk(reinterpret_cast<duckdb_data_chunk>(impl_->chunk.get()),impl_->schema);
+    }
+    ResultRow row;row.reserve(impl_->schema.size());size_t row_bytes=0;
+    for(size_t column=0;column<impl_->schema.size();++column) {
+        auto value=impl_->chunk->GetValue(column,impl_->position);
+        if(value.IsNull())row.push_back({});else {
+            auto text=value.ToString();row_bytes+=text.size();
+            if(row_bytes>512*1024)throw std::runtime_error("result row exceeds transfer limit");
+            row.push_back(std::move(text));
+        }
+    }
+    ++impl_->position;return row;
+}
+void ParquetResultStream::request_stop() {
+    impl_->stopped.store(true);duckdb_interrupt(impl_->connection);
+}
+} // namespace cspark

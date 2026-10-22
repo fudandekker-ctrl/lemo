@@ -25,3 +25,9 @@
 ## 接下来：实际服务契约
 
 在现有 master Query 生命周期与共享调度上增加自有计划接纳、结构化状态、有界类型化结果及引用/租约。frontend 不引入 master 实现依赖，不自行读取 Parquet；逐查询 Python 适配迁到常驻模块，保留当前语义验收。受控 Catalog 映射、业务执行/写入围栏、错误与中断清理随实际链路实现，旧路径只作明确的兼容/回归入口，不能作为新服务的隐藏回退。
+
+## 已验证：有界批次格式及 master 结果文件适配器
+
+新增共享 ResultBatch v1 编码：显式列数、序号、终止标志和 NULL，标量按 Schema 的规范文本表示，十六进制传输保留空串、NUL 与 Unicode。协商上限为 1..1024 行、256 B..1 MiB，编码和解码均检查精确线长、行宽及畸形数据；超大单行显式拒绝。
+
+新增 master 可用的 ParquetResultStream，通过共享 DuckDB 实例、独立连接只保留一个原生 chunk，逐行返回；PG 不加载此适配器。覆盖 5000 行、六种类型、NULL/Unicode/38 位十进制、Schema 不符、连接间取消隔离和超大字段拒绝。发现并修复 DuckDB streaming result 重复 EOF fetch 的关闭状态问题。`result_batch`、`result_stream` 聚焦通过；模块边界 134 文件通过。它们尚未接入远程游标，不能据此声称 frontend 已有完整结果消费链路。

@@ -1,0 +1,34 @@
+#include "cspark/executor/result_stream.hpp"
+#include <filesystem>
+#include <functional>
+#include <iostream>
+#include <unistd.h>
+using namespace cspark;
+namespace fs=std::filesystem;
+void check(bool ok) {if(!ok)throw std::runtime_error("result stream assertion");}
+void rejects(const std::function<void()> &action) {try{action();}catch(const std::exception &){return;}throw std::runtime_error("invalid result stream accepted");}
+int main() {
+    const auto root=fs::temp_directory_path()/("cspark-result-stream-"+std::to_string(getpid()));
+    try {
+        fs::create_directories(root);auto instance=std::make_shared<DuckDBInstance>((root/"spill").string(),ExecutorResources{});DuckDBExecutor db(instance);
+        const auto file=root/"rows.parquet";
+        db.query("COPY (SELECT i::BIGINT AS n,CASE WHEN i%7=0 THEN NULL ELSE '你好' END::VARCHAR AS label,DATE '2026-10-23' AS day, true AS flag,CAST('99999999999999999999999999999999999999' AS DECIMAL(38,0)) AS amount, i::INTEGER AS small FROM range(5000) t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+        Schema schema{{1,"n",{},false},{2,"label",{TypeKind::Varchar},true},{3,"day",{TypeKind::Date},false},
+            {4,"flag",{TypeKind::Boolean},false},{5,"amount",{TypeKind::Decimal,38,0},false},{6,"small",{TypeKind::Integer},false}};
+        ParquetResultStream reader(instance,file.string(),schema);uint64_t count=0;
+        while(auto row=reader.next()) {
+            check(row->size()==6 && (*row)[0]==std::to_string(count) && bool((*row)[1])==(count%7!=0) && (*row)[2]=="2026-10-23" &&
+                (*row)[3]=="true" && (*row)[4]=="99999999999999999999999999999999999999" && (*row)[5]==std::to_string(count));
+            if(count%7!=0)check((*row)[1]=="你好");
+            ++count;
+        }
+        check(count==5000 && !reader.next());
+        auto wrong=schema;wrong[0].type={TypeKind::Integer};rejects([&]{ParquetResultStream invalid(instance,file.string(),wrong);});
+        ParquetResultStream stopped(instance,file.string(),schema);stopped.request_stop();rejects([&]{stopped.next();});
+        ParquetResultStream healthy(instance,file.string(),schema);check(bool(healthy.next()));
+        const auto big=root/"big.parquet";db.query("COPY (SELECT repeat('x',600000)::VARCHAR AS label) TO "+sql_string(big.string())+" (FORMAT PARQUET)");
+        ParquetResultStream huge(instance,big.string(),{{1,"label",{TypeKind::Varchar},true}});rejects([&]{huge.next();});
+        std::cout<<"PASS one-chunk result stream, exact scalar types, NULL/Unicode/decimal, schema rejection, cancellation isolation and oversized cell bound\n";
+    } catch(const std::exception &error) {std::cerr<<error.what()<<" artifacts="<<root<<'\n';return 1;}
+    fs::remove_all(root);return 0;
+}
