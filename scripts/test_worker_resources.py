@@ -39,10 +39,11 @@ def rpc(endpoint, command, payload):
 
 
 class Worker:
-    def __init__(self, executable, root, memory, threads, max_temp=None):
+    def __init__(self, executable, root, memory, threads, max_temp=None, existing=False):
         self.root = root
-        self.root.mkdir()
-        self.log = (root / 'worker.log').open('w')
+        self.root.mkdir(exist_ok=existing)
+        if existing: (self.root / 'endpoint').unlink(missing_ok=True)
+        self.log = (root / 'worker.log').open('a' if existing else 'w')
         env = {key: value for key, value in os.environ.items()
                if not key.startswith('CSPARK_WORKER_')}
         env.update(CSPARK_WORKER_MEMORY_BYTES=memory, CSPARK_WORKER_THREADS=threads)

@@ -491,3 +491,10 @@ times or asserted to sum to completed-attempt execution time.
 静态 Worker 参数入口保持可用。新增常驻 Coordinator 的注册/心跳、成员租约、跨查询预留、取消及客户端入口见[常驻集群协议](cluster.md)。Worker 新增 inventory RPC 16；托管 submit 使用 Remote v5 注册 token，旧 v1–v4 编码及独立 Worker 行为保留。常驻服务的内存索引不构成 Coordinator HA 或重启自动恢复。
 
 Worker 的 DuckDB 执行管理已独立到 `cspark_worker`，单节点共享实例、任务连接隔离、实例资源及正常退出语义见[单机 Worker](worker.md)。原两槽向下均分的 E01 配置属于历史实现。
+
+
+### M02 类型化计划的进程恢复
+
+默认便利入口及公共 BoundPlan v1/v2/v3 均可生成 ExecutionPlan v3 / Task v2。`typed_recovery` 使用真实进程 Worker，在生产者已完整选择、消费者尚未预留时 SIGKILL Coordinator，再由正式 `resume-query` 恢复。验证旧已选输出/镜像复用、同一 Worker 持久身份的新 incarnation、镜像丢失后的原图血缘重算，以及原 max_attempts=1 时禁止再分配尝试并持久失败围栏。原执行计划字节保持不变，成功结果与 DuckDB 袋语义对照；成功后回收中间文件。
+
+同一测试还验证类型化请求首次 submit 响应丢失后重复提交，Worker 只执行一次。消费者在途多次中断、取消、FIFO 与迟到结果等原兼容网络场景仍保留；新旧测试的最终完整回归结果见 M02 验收记录，开发期聚焦通过不等于最终验收。

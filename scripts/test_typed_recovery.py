@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Crash a typed coordinator at a durable Stage boundary and resume production CLI."""
+import argparse
+import socket
+import struct
+import shlex
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+import duckdb
+from test_worker_resources import Worker, quote
+ROOT=Path(__file__).resolve().parents[1]
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('binary',type=Path);p.add_argument('fixture',type=Path)
+    args=p.parse_args();binary=args.binary.resolve();fixture=args.fixture.resolve()
+    root=Path(tempfile.mkdtemp(prefix='typed-recovery-',dir=ROOT/'runs'))
+    db=duckdb.connect();source=root/'source.parquet'
+    db.execute("COPY (SELECT k::BIGINT user_id,v::BIGINT amount FROM (VALUES (1,10),(1,NULL),(2,5),(NULL,7),(2,5)) t(k,v)) TO '"+str(source)+"' (FORMAT PARQUET)")
+    workers=[];child=None
+    try:
+        worker=Worker(binary,root/'worker','512000000','2').ready();workers.append(worker)
+        for mode in ('selected','restart-mirror','restart-lineage','budget'):
+            job=root/mode
+            with (root/(mode+'-coordinator.log')).open('w') as log:
+                child=subprocess.Popen([str(fixture),str(job),str(source),worker.endpoint,'1' if mode=='budget' else '3'],stdout=log,stderr=log)
+                ready=job/'test-consumer-ready';deadline=time.monotonic()+15
+                while not ready.exists() or not ready.read_text().strip():
+                    if child.poll() is not None or time.monotonic()>deadline:raise RuntimeError('coordinator did not reach gate '+mode)
+                    time.sleep(.01)
+                query=ready.read_text().strip()
+                if mode=='selected':
+                    # Submit a fresh typed attempt and abandon its response;
+                    # replaying that exact contract must execute it only once.
+                    selected=list((job/'tasks').glob('*.selected'))
+                    if len(selected)!=1:raise AssertionError('missing durable producer')
+                    request=selected[0].with_suffix('.remote').read_text()
+                    replay_query='typed-lost-submit-reply'
+                    request=request.replace(query,replay_query,1)
+                    payload=(quote(worker.session)+'\n'+request).encode()
+                    host,port=worker.endpoint.split(':')
+                    with socket.create_connection((host,int(port)),timeout=5) as connection:
+                        connection.sendall(b'CSP1'+bytes([2])+struct.pack('>Q',len(payload))+payload)
+                    worker.call(2,request)
+                    key='q'+replay_query.encode().hex()+'-'+selected[0].stem
+                    deadline=time.monotonic()+5
+                    while True:
+                        status=shlex.split(worker.call(3,key))
+                        if status[0]=='succeeded':break
+                        if status[0] in ('failed','cancelled','fetch_failed') or time.monotonic()>deadline:
+                            raise AssertionError('lost reply attempt failed '+str(status))
+                        time.sleep(.01)
+                    if status[1]!='1':raise AssertionError('typed replay executed twice')
+                    worker.call(9,quote(replay_query))
+                child.kill();child.wait(timeout=5);child=None
+            saved=(job/'execution.plan').read_bytes()
+            if not saved.startswith(b'CSPARK_EXECUTION_PLAN 3\n'):raise AssertionError('legacy execution format')
+            selections=list((job/'tasks').glob('*.selected'))
+            if len(selections)!=1 or not (job/'mirror').is_dir():raise AssertionError('producer selection/mirror not durable')
+            if mode!='selected':
+                old_session=worker.session;old_id=(worker.root/'worker.id').read_text();worker.stop()
+                worker=Worker(binary,root/'worker','512000000','2',existing=True).ready();workers.append(worker)
+                if worker.session==old_session or (worker.root/'worker.id').read_text()!=old_id:
+                    raise AssertionError('Worker persistent identity/incarnation contract failed')
+            if mode in ('restart-lineage','budget'):
+                for file in (job/'mirror').rglob('*.parquet'):file.unlink()
+            resumed=subprocess.run([str(binary),'resume-query',str(job),query,worker.endpoint],text=True,capture_output=True,timeout=20)
+            (root/(mode+'-resume.log')).write_text(resumed.stdout+resumed.stderr)
+            if (job/'execution.plan').read_bytes()!=saved:raise AssertionError('resume replanned original graph')
+            if mode=='budget':
+                if resumed.returncode==0 or (job/'result.parquet').exists():raise AssertionError('exhausted producer budget published result')
+                if 'attempt limit reached during lineage recovery' not in resumed.stderr or 'failed' not in (job/'terminal.intent').read_text():
+                    raise AssertionError('budget case did not fail for the saved attempt limit')
+                if list((job/'tasks').glob('*attempt-1.reservation')):raise AssertionError('budget allocated an unauthorized attempt')
+                continue
+            if resumed.returncode:raise RuntimeError(mode+': '+resumed.stderr)
+            actual="SELECT * FROM read_parquet('"+str(job/'result.parquet')+"')"
+            expected="SELECT user_id,SUM(amount)::DECIMAL(38,0) total FROM read_parquet('"+str(source)+"') GROUP BY user_id"
+            if db.execute('('+actual+' EXCEPT ALL '+expected+') UNION ALL ('+expected+' EXCEPT ALL '+actual+')').fetchall():raise AssertionError('resume bag mismatch '+mode)
+            producer_stage=selections[0].name.split('-task-')[0]
+            replacements=list((job/'tasks').glob(producer_stage+'-task-0-attempt-1.reservation'))
+            if (mode=='restart-lineage') != bool(replacements):raise AssertionError('unexpected producer recomputation '+mode)
+            if (job/'mirror').exists() or (job/'depot').exists():raise AssertionError('resume retained intermediates')
+        print('PASS typed coordinator SIGKILL/resume, fixed graph, Worker restart, lost submit reply, mirror reuse, lineage repair and original budget',root)
+    finally:
+        if child and child.poll() is None:child.kill();child.wait()
+        for worker in workers:worker.stop()
+        db.close()
+
+
+if __name__=='__main__':main()

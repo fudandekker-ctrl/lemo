@@ -1,0 +1,34 @@
+#include "cspark/master/coordinator.hpp"
+#include "cspark/master/planning.hpp"
+#include <chrono>
+#include <fstream>
+#include <thread>
+#include <iostream>
+
+// A coordinator-side test gate stops after durable producer selection and
+// before consumer reservation. No production Worker or execution hook is added.
+int main(int argc, char **argv) {
+    if (argc != 5) return 2;
+    try {
+        const std::filesystem::path job = argv[1];
+        auto plan = cspark::aggregate_plan({argv[2]}, 3);
+        const auto consumer = plan.result_stage;
+        cspark::SchedulingHooks hooks;
+        hooks.reserve = [job,consumer](const cspark::SchedulingWorker &, const cspark::TaskIdentity &id) {
+            if (id.stage_id == consumer) {
+                { std::ofstream ready(job / "test-consumer-ready"); ready << id.query_id << '\n'; }
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+                while (!std::filesystem::exists(job / "test-release")) {
+                    if (std::chrono::steady_clock::now() > deadline) throw std::runtime_error("test gate deadline");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+            }
+            return true;
+        };
+        cspark::NetworkOptions options;
+        options.max_attempts = static_cast<uint32_t>(std::stoul(argv[4]));
+        cspark::NetworkCoordinator coordinator(job,{cspark::Endpoint::parse(argv[3])},options,hooks);
+        coordinator.execute(plan);
+        return 0;
+    } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+}

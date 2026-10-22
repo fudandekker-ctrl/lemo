@@ -114,6 +114,14 @@ C++ 绑定入口传一个或两个固定来源的 manifest，返回后核对每�
 
 测试补充默认入口的 ExecutionPlan v3/原生计算契约断言；保留旧格式统计和手工 SQL 故障用例，并将普通 Join 的协议断言迁到双输入端口。真实 Join Worker 中断用例从实际拓扑获取生产 Stage，不依赖旧编号。聚焦 `master_control`、`coordinator_checkpoint`、`stage_statistics`、`dataset`、`typed_execution`、`aggregation` 6/6 通过；`frontend` 和 `network_cluster` 2/2 通过，后者约 185 秒，包含默认执行、并发/容量、真实 Worker SIGKILL 的类型化 Join 重试，以及原 SQL 兼容恢复/预算/取消/迟到结果场景。模块归属及 include 方向 129 文件检查通过。最终完整回归仍未运行。
 
+## 新格式进程中断与恢复
+
+`typed_recovery_fixture` 只在测试 Coordinator 的资源预留回调中设门，等待实际生产者完整选择/镜像落盘、消费任务预留之前；生产 Worker 和执行器没有注入停顿或故障。Python 驱动 SIGKILL Coordinator 后调用正式 `resume-query`，断言保存的 ExecutionPlan v3 字节完全不变，并以 DuckDB 双向 EXCEPT ALL 校验结果。
+
+四种情况：复用有效已选输出；同一 Worker 根目录重启（worker.id 不变、incarnation 改变）后复用镜像；重启且删除镜像后使原生产者 attempt 0 失效、按原图提交 attempt 1；原 max_attempts=1 时同样失效但不能分配 attempt 1，必须以原预算耗尽失败、保留 failed 围栏且不发布结果。成功路径校验临时镜像/depot 已释放。另从真实保存的 Task v2 请求构造独立任务，丢弃首次 submit 响应后重复提交相同契约，真实 Worker 报告 succeeded 且 executions=1，随后关闭查询。
+
+`typed_recovery` 聚焦通过（约 2 秒），模块检查通过。早期用新 Worker 根目录的验证已加强为同一持久 Worker 身份真正重启；预算场景也检查精确的 lineage attempt-limit 错误和未产生越权预留，不能用任意失败代替预算证据。旧网络用例仍保留消费者在途时多次 Coordinator 中断、预算、迟到结果、取消和共享 FIFO 等验证。
+
 ## 尚未完成
 
-Coordinator 中断续跑、Worker 重启和镜像丢失组合的新格式专用验证、完整语义验收与最终回归均未完成，不能据此宣称 master–worker 全链路达成。
+尚需按 M02 完成标准逐项核对当前实现与证据，补齐必要缺口，并在代码、文档和环境预检完成后运行最终完整回归、生成正式交付/验证记录；不能据此宣称最终验收完成。
