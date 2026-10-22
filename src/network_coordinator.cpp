@@ -1,5 +1,6 @@
 #include "cspark/network.hpp"
 #include "cspark/stage_statistics.hpp"
+#include "cspark/materialization.hpp"
 #include "cspark/coordinator_checkpoint.hpp"
 #include "cspark/executor.hpp"
 #include "cspark/immutable_file.hpp"
@@ -466,6 +467,35 @@ struct NetworkCoordinator::Impl {
         setup_ns = elapsed(phase_start);
         phase_start = std::chrono::steady_clock::now();
         std::map<uint32_t, std::vector<Selected>> completed;
+        MaterializationState materializations(plan, query, fingerprint_local_file(job / "execution.plan").sha256);
+        // Reconstructed from verified selections on resume, never read as recovery evidence.
+        std::ofstream materialization_events(job / "materializations.log", std::ios::out);
+        check(bool(materialization_events), "cannot open materialization events");
+        materialization_events << "cspark_materializations 1\nvalidity coordinator_execution_only\n";
+        struct CloseMaterializations {
+            std::ofstream &log;
+            ~CloseMaterializations() { log << "closed\n"; log.flush(); }
+        } close_materializations{materialization_events};
+        auto commit_materialization = [&](uint32_t id) {
+            const auto planned = std::find_if(plan.stages.begin(), plan.stages.end(),
+                [&](const auto &s) { return s.id == id; });
+            if (planned->operation == TaskOperation::WriteTable) return;
+            std::vector<ResultManifest> selected;
+            for (const auto &item : completed.at(id)) selected.push_back(item.local);
+            const auto &value = materializations.commit(id, selected);
+            materialization_events << "ready " << id << " generation " << value.generation << '\n'
+                << encode_stage_statistics(value.statistics);
+            materialization_events.flush();
+            check(bool(materialization_events), "cannot publish materialization event");
+        };
+        auto invalidate_materialization = [&](const TaskIdentity &identity) {
+            if (materializations.invalidate(identity)) {
+                materialization_events << "invalidated " << identity.stage_id << ' ' << identity.task_id
+                    << ' ' << identity.attempt_id << '\n';
+                materialization_events.flush();
+                check(bool(materialization_events), "cannot invalidate materialization event");
+            }
+        };
         auto find_stage = [&](uint32_t id) -> const PlanStage & {
             const auto found = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &item) { return item.id == id; });
             check(found != plan.stages.end(), "lineage stage missing"); return *found;
@@ -497,6 +527,8 @@ struct NetworkCoordinator::Impl {
                     if (!input.producer) file = external.at(input.file);
                     else {
                         const auto ref = *input.producer;
+                        const auto *materialized = materializations.ready(ref.stage_id);
+                        check(materialized, "parent dataset is not materialized");
                         const auto &producers = completed.at(ref.stage_id);
                         const auto producer = std::find_if(producers.begin(), producers.end(),
                             [&](const auto &item) { return item.local.identity.task_id == ref.task_id; });
@@ -534,12 +566,14 @@ struct NetworkCoordinator::Impl {
                 const auto &producer_stage = find_stage(ref.stage_id);
                 const auto &producer_task = find_task(producer_stage, ref.task_id);
                 const auto old_identity = producer->local.identity;
+                invalidate_materialization(old_identity);
                 invalidate_attempt_selection(job / "tasks", old_identity);
                 auto replacement = stage({make_request(producer_stage, producer_task)}, repair);
                 for (size_t i = 0; i < history.size(); ++i)
                     if (history[i].identity == old_identity && history[i].state == "selected")
                         record(i, "invalidated", "shuffle input unavailable; producer recomputed");
                 *producer = std::move(replacement.front());
+                commit_materialization(ref.stage_id);
             }
             return make_request(consumer_stage, consumer_task);
         };
@@ -592,6 +626,7 @@ struct NetworkCoordinator::Impl {
             auto executed = stage(std::move(requests), repair);
             for (auto &selected : executed) restored.push_back(std::move(selected));
             completed.emplace(id, std::move(restored));
+            commit_materialization(id);
         }
         stages_ns = elapsed(phase_start);
         phase_start = std::chrono::steady_clock::now();
@@ -619,12 +654,14 @@ struct NetworkCoordinator::Impl {
                 }
                 if (!recompute) break;
                 const auto old_identity = selected.local.identity;
+                invalidate_materialization(old_identity);
                 invalidate_attempt_selection(job / "tasks", old_identity);
                 auto replacement = stage({make_request(result_stage, find_task(result_stage, old_identity.task_id))}, repair);
                 for (size_t i = 0; i < history.size(); ++i)
                     if (history[i].identity == old_identity && history[i].state == "selected")
                         record(i, "invalidated", "final mirror and remote output unavailable; task recomputed");
                 selected = std::move(replacement.front());
+                commit_materialization(plan.result_stage);
             }
         }
         final_fetch_ns = elapsed(phase_start);

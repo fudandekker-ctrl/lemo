@@ -1,6 +1,7 @@
 #include "cspark/plan.hpp"
 #include "cspark/immutable_file.hpp"
 #include <charconv>
+#include <algorithm>
 #include <fstream>
 #include <iomanip>
 #include <limits>
@@ -20,6 +21,10 @@ const std::vector<std::pair<TaskOperation, std::string>> operations{
 const std::vector<std::pair<PartitionRule, std::string>> rules{
     {PartitionRule::UserIdModuloNullZero, "user_id_modulo_null_zero"},
     {PartitionRule::DuckDBHash, "duckdb_hash_1_4_3"}, {PartitionRule::FileRoundRobin, "file_round_robin"}};
+const std::vector<std::pair<DatasetInputKind, std::string>> dataset_inputs{
+    {DatasetInputKind::None, "none"}, {DatasetInputKind::Source, "source"},
+    {DatasetInputKind::Narrow, "narrow"}, {DatasetInputKind::HashExchange, "hash_exchange"},
+    {DatasetInputKind::Gather, "gather"}};
 const std::vector<std::pair<TypeKind, std::string>> types{
     {TypeKind::BigInt, "bigint"}, {TypeKind::Decimal, "decimal"},
     {TypeKind::Boolean, "boolean"}, {TypeKind::Varchar, "varchar"},
@@ -83,7 +88,9 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id) 
     validate_plan(plan);
     require(!query_id.empty(), "empty query identity");
     std::ostringstream out;
-    out << "CSPARK_EXECUTION_PLAN 1\nquery " << std::quoted(query_id)
+    const bool extended = std::any_of(plan.stages.begin(), plan.stages.end(),
+        [](const auto &stage) { return stage.explicit_read_sets || stage.dataset_input != DatasetInputKind::None; });
+    out << "CSPARK_EXECUTION_PLAN " << (extended ? 2 : 1) << "\nquery " << std::quoted(query_id)
         << "\npartitions " << plan.partition_count << ' ' << name(plan.partition_rule, rules)
         << "\nresult " << plan.result_stage << ' ' << std::quoted(plan.result_sql)
         << "\nstrategy " << std::quoted(plan.strategy_reason) << "\nsnapshots " << plan.snapshots.size() << '\n';
@@ -94,6 +101,7 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id) 
     for (const auto &s : plan.stages) {
         out << "stage " << s.id << ' ' << name(s.operation, operations) << ' ' << std::quoted(s.local_sql)
             << ' ' << std::quoted(s.partition_key) << '\n';
+        if (extended) out << "explicit_read_sets " << s.explicit_read_sets << " dataset_input " << name(s.dataset_input, dataset_inputs) << '\n';
         schema(out, s.input_schema); schema(out, s.output_schema); schema(out, s.right_input_schema);
         out << "tasks " << s.tasks.size() << '\n';
         for (const auto &t : s.tasks) {
@@ -114,7 +122,7 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id) 
 }
 ExecutionPlan decode_plan(const std::string &text, const std::string &expected_query_id) {
     require(!text.empty() && text.size() <= max_bytes && text.find('\0') == std::string::npos, "invalid payload size or NUL");
-    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); require(r.number(1) == 1, "unsupported version");
+    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(2); require(version == 1 || version == 2, "unsupported version");
     r.field("query"); require(!expected_query_id.empty() && r.quoted() == expected_query_id, "query identity mismatch");
     ExecutionPlan plan;
     r.field("partitions"); plan.partition_count = static_cast<uint32_t>(r.number(max_entries)); plan.partition_rule = r.enumeration(rules);
@@ -130,6 +138,7 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
     for (uint64_t i = 0; i < stages; ++i) {
         r.field("stage"); PlanStage s; s.id = static_cast<uint32_t>(r.number()); s.operation = r.enumeration(operations);
         s.local_sql = r.quoted(); s.partition_key = r.quoted();
+        if (version == 2) { r.field("explicit_read_sets"); s.explicit_read_sets = r.number(1); r.field("dataset_input"); s.dataset_input = r.enumeration(dataset_inputs); }
         s.input_schema = r.schema(); s.output_schema = r.schema(); s.right_input_schema = r.schema();
         r.field("tasks"); const auto tasks = r.count();
         for (uint64_t j = 0; j < tasks; ++j) {

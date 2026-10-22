@@ -1,3 +1,4 @@
+#include "cspark/dataset.hpp"
 #include "cspark/logical.hpp"
 #include "cspark/storage.hpp"
 #include <algorithm>
@@ -159,11 +160,10 @@ ExecutionPlan lower_logical_plan(const LogicalPlan &logical, uint32_t partitions
         }
         sql += " FROM input s";
         if (logical.filter) sql += " WHERE " + expression_sql(logical.filter);
-        PlanStage stage{0, TaskOperation::ScanProject, source.schema, logical.output_schema, sql, {}};
-        const auto inputs = sources(source);
-        for (size_t i = 0; i < inputs.size(); ++i)
-            stage.tasks.push_back({static_cast<uint32_t>(i), {inputs[i]}, 0, 0});
-        plan.stages.push_back(std::move(stage));
+        DatasetGraph graph;
+        graph.exchange_buckets = partitions;
+        graph.datasets.push_back(source_dataset(0, source.schema, logical.output_schema, sql, sources(source)));
+        plan = compile_dataset_graph(graph);
         attach_snapshots(plan);
         validate_plan(plan);
         return plan;
@@ -187,10 +187,7 @@ ExecutionPlan lower_logical_plan(const LogicalPlan &logical, uint32_t partitions
             ") AS " + type_sql(value_type) + ") AS __value FROM input s";
         if (logical.filter) sql += " WHERE " + expression_sql(logical.filter);
         if (logical.group_key) sql += " GROUP BY " + key;
-        PlanStage maps{0, TaskOperation::HashProject, source.schema, intermediate, sql, {}, "__key"};
-        const auto inputs = sources(source);
-        for (size_t i = 0; i < inputs.size(); ++i)
-            maps.tasks.push_back({static_cast<uint32_t>(i), {inputs[i]}, 0, 0});
+        auto maps = source_dataset(0, source.schema, intermediate, sql, sources(source), "__key");
         sql = "SELECT ";
         for (size_t i = 0; i < logical.projections.size(); ++i) {
             if (i) sql += ", ";
@@ -200,13 +197,11 @@ ExecutionPlan lower_logical_plan(const LogicalPlan &logical, uint32_t partitions
                 " AS " + sql_identifier(projection.name);
         }
         sql += " FROM input GROUP BY __key";
-        PlanStage reduce{1, TaskOperation::ScanProject, intermediate, logical.output_schema, sql, {}};
-        for (uint32_t partition = 0; partition < partitions; ++partition) {
-            PlanTask task{partition, {}, partition, 0};
-            for (const auto &map : maps.tasks) task.inputs.push_back({{}, ProducerPartition{0, map.id, partition}});
-            reduce.tasks.push_back(std::move(task));
-        }
-        plan.stages = {std::move(maps), std::move(reduce)};
+        auto reduce = dependent_dataset(1, maps, DependencyKind::HashExchange, partitions, logical.output_schema, sql);
+        DatasetGraph graph;
+        graph.exchange_buckets = partitions; graph.hash_rule = PartitionRule::DuckDBHash;
+        graph.result_dataset = 1; graph.datasets = {std::move(maps), std::move(reduce)};
+        plan = compile_dataset_graph(graph);
         attach_snapshots(plan);
         validate_plan(plan);
         return plan;

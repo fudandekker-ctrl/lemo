@@ -6,6 +6,10 @@
 
 namespace cspark {
 
+// None preserves legacy plans; other values retain the dataset-to-stage mapping.
+enum class DatasetInputKind { None, Source, Narrow, HashExchange, Gather };
+const char *dataset_input_name(DatasetInputKind kind);
+
 enum class PartitionRule { UserIdModuloNullZero, DuckDBHash, FileRoundRobin };
 
 struct ProducerPartition {
@@ -35,6 +39,10 @@ struct PlanStage {
     std::vector<PlanTask> tasks;
     std::string partition_key = {};
     Schema right_input_schema = {};
+    // Explicit block references may span multiple physical buckets per task.
+    // Only unary ScanProject supports this; input coverage is checked globally.
+    bool explicit_read_sets = false;
+    DatasetInputKind dataset_input = DatasetInputKind::None;
 };
 struct SourceSnapshot {
     std::string table_id;

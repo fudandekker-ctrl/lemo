@@ -5,6 +5,7 @@
 #include "cspark/immutable_file.hpp"
 #include "cspark/sql.hpp"
 #include "cspark/bound_plan.hpp"
+#include "cspark/dataset.hpp"
 #include "cspark/table.hpp"
 
 #include <arpa/inet.h>
@@ -1617,6 +1618,52 @@ void run_aggregation_v2(const fs::path &executable, const fs::path &root) {
         catch(const std::exception &e){overflow=std::string(e.what()).find("SUM exceeds DECIMAL")!=std::string::npos;}
         check(overflow && !fs::exists(job/"result.parquet"),"hidden aggregate overflow was masked/published");
     }
+    // Same typed fragments, now generated through dataset dependencies and
+    // coalesced read sets. Fault injection remains entirely in this test driver.
+    for (bool loss : {false, true}) {
+        const auto original = lower_bound_plan(p, {{"orders", source}}, 4);
+        auto maps = source_dataset(0, p.source_schema, original.stages[0].output_schema,
+            original.stages[0].local_sql, {original.stages[0].tasks[0].inputs[0], original.stages[0].tasks[1].inputs[0]}, "__group");
+        if (loss) maps.local_sql = "SELECT * FROM (" + maps.local_sql + ") partial WHERE "
+            "(SELECT SUM(SIN(i::DOUBLE)) FROM range(CASE WHEN (SELECT MIN(amount) FROM input)<0 "
+            "THEN 100000000 ELSE 1 END) t(i)) IS NOT NULL";
+        auto merged = dependent_dataset(1, maps, DependencyKind::HashExchange, 4,
+            original.stages[1].output_schema, original.stages[1].local_sql, {{0, 2}, {1, 3}});
+        auto projected = dependent_dataset(2, merged, DependencyKind::Narrow, 4,
+            original.stages[2].output_schema, original.stages[2].local_sql);
+        const auto graph = compile_dataset_graph({{}, 4, PartitionRule::DuckDBHash, {maps, merged, projected}, 2});
+        const auto job = root / (loss ? "coalesced-loss" : "coalesced");
+        NetworkCoordinator query(job, {second.endpoint});
+        if (loss) {
+            auto result = std::async(std::launch::async, [&] { return query.execute(graph); });
+            const TaskIdentity id{query.query_id(), 0, 0, 0};
+            const auto deadline = std::chrono::steady_clock::now() + 10s;
+            while (!fs::exists(job / "tasks" / (task_name(id) + ".selected"))) {
+                check(std::chrono::steady_clock::now() < deadline, "coalesced producer was not selected");
+                std::this_thread::sleep_for(5ms);
+            }
+            wait_running(second, {query.query_id(), 0, 1, 0});
+            const auto incarnation = NetworkClient(second.endpoint).health();
+            const auto key = remote_task_key(id);
+            check(fs::remove(second.root / ("session-" + incarnation) / "tasks" / key / "output/part-2.parquet"),
+                "cannot remove coalesced producer block");
+            check(fs::remove(job / "mirror" / key / "part-2.parquet"), "cannot remove coalesced mirror block");
+            verify(db, {a,b}, result.get(), oracle);
+            std::ifstream events(job / "materializations.log");
+            const std::string text{std::istreambuf_iterator<char>(events), std::istreambuf_iterator<char>()};
+            check(text.find("invalidated 0 0 0") != std::string::npos &&
+                text.find("ready 0 generation 2") != std::string::npos, "materialization repair lifecycle missing");
+            bool repaired = false;
+            for (const auto &attempt : query.attempts())
+                repaired |= attempt.identity.stage_id == 0 && attempt.identity.task_id == 0 &&
+                    attempt.identity.attempt_id == 1 && attempt.state == "selected";
+            check(repaired, "coalesced lost producer not recomputed");
+        } else verify(db, {a,b}, query.execute(graph), oracle);
+        check(graph.stages[1].tasks.size() == 2 && graph.stages[2].tasks.size() == 2,
+            "coalesced task count did not remain independent of physical buckets");
+        verify_statistics(job, query.query_id());
+    }
+    std::cout << "PASS dataset 4-to-2 bucket reads, narrow projection, missing block recomputation and materialization generation\n";
     NetworkCoordinator retry(root/"retry",workers);
     first.stop(); // Real Worker dies after discovery, before first submission.
     verify(db,{a,b},retry.execute(lower_bound_plan(p,{{"orders",source}},4)),oracle);

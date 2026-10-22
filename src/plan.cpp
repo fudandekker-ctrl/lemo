@@ -6,6 +6,7 @@
 #include <iomanip>
 #include <map>
 #include <set>
+#include <tuple>
 #include <sstream>
 #include <stdexcept>
 
@@ -50,6 +51,17 @@ PlanStage source_stage(const std::vector<std::filesystem::path> &files, TaskOper
 }
 }
 
+const char *dataset_input_name(DatasetInputKind kind) {
+    switch (kind) {
+    case DatasetInputKind::None: return "none";
+    case DatasetInputKind::Source: return "source";
+    case DatasetInputKind::Narrow: return "narrow";
+    case DatasetInputKind::HashExchange: return "hash_exchange";
+    case DatasetInputKind::Gather: return "gather";
+    }
+    throw std::runtime_error("execution plan: unknown dataset dependency");
+}
+
 std::vector<uint32_t> validate_plan(const ExecutionPlan &plan) {
     require(plan.partition_count > 0 && plan.partition_count <= 10000 &&
             (plan.partition_rule == PartitionRule::UserIdModuloNullZero || plan.partition_rule == PartitionRule::DuckDBHash || plan.partition_rule == PartitionRule::FileRoundRobin), "unsupported partition specification");
@@ -61,6 +73,8 @@ std::vector<uint32_t> validate_plan(const ExecutionPlan &plan) {
     std::map<uint32_t, const PlanStage *> stages;
     std::map<std::pair<uint32_t, uint32_t>, const PlanTask *> tasks;
     for (const auto &stage : plan.stages) {
+        require(!stage.explicit_read_sets || stage.operation == TaskOperation::ScanProject,
+            "explicit read sets require unary scan/project");
         validate_schema(stage.input_schema);
         validate_schema(stage.output_schema);
         if (stage.operation == TaskOperation::WriteTable)
@@ -124,9 +138,83 @@ std::vector<uint32_t> validate_plan(const ExecutionPlan &plan) {
             if (source.operation == TaskOperation::BroadcastRows)
                 require(stage.operation == TaskOperation::JoinProject && input_index >= task.left_input_count,
                     "broadcast input is only supported on the right of JoinProject");
-            else if (!partitions_output(stage.operation))
+            else if (!partitions_output(stage.operation) && !stage.explicit_read_sets)
                 require(ref.partition == task.output_partition, "consumer partition mismatch");
             dependencies[stage.id].insert(ref.stage_id);
+        }
+    }
+    // Explicit consumers must cover every block of each parent exactly once.
+    // This permits coalescing buckets without weakening legacy aligned edges.
+    for (const auto &stage : plan.stages) if (stage.explicit_read_sets) {
+        std::set<std::tuple<uint32_t, uint32_t, uint32_t>> actual, expected;
+        std::set<uint32_t> parents;
+        for (const auto &task : stage.tasks) for (const auto &input : task.inputs) {
+            require(input.producer.has_value(), "read sets cannot mix external sources");
+            const auto ref = *input.producer;
+            require(actual.emplace(ref.stage_id, ref.task_id, ref.partition).second, "duplicate read block");
+            parents.insert(ref.stage_id);
+        }
+        require(parents.size() == 1, "read sets require one parent dataset");
+        const auto &parent = *stages.at(*parents.begin());
+        require(parent.operation != TaskOperation::BroadcastRows, "read sets cannot consume broadcast");
+        for (const auto &task : parent.tasks) {
+            if (partitions_output(parent.operation))
+                for (uint32_t bucket = 0; bucket < plan.partition_count; ++bucket)
+                    expected.emplace(parent.id, task.id, bucket);
+            else expected.emplace(parent.id, task.id, task.output_partition);
+        }
+        require(actual == expected, "incomplete read block coverage");
+    }
+    for (const auto &stage : plan.stages) {
+        dataset_input_name(stage.dataset_input);
+        if (stage.dataset_input == DatasetInputKind::None) continue;
+        require(stage.operation == TaskOperation::ScanProject || stage.operation == TaskOperation::HashProject,
+            "dataset requires unary compute fragment");
+        const auto &parents = dependencies[stage.id];
+        if (stage.dataset_input == DatasetInputKind::Source) {
+            require(parents.empty() && !stage.explicit_read_sets, "source dataset has parent dependency");
+            continue;
+        }
+        require(parents.size() == 1 && stage.operation == TaskOperation::ScanProject,
+            "dependent dataset requires one parent and scan/project compute");
+        const auto &parent = *stages.at(*parents.begin());
+        std::set<std::tuple<uint32_t, uint32_t, uint32_t>> blocks;
+        for (const auto &task : stage.tasks) for (const auto &input : task.inputs) {
+            require(input.producer.has_value(), "dependent dataset mixes external sources");
+            const auto ref = *input.producer;
+            require(blocks.emplace(ref.stage_id, ref.task_id, ref.partition).second, "dataset repeats physical block");
+        }
+        if (stage.dataset_input == DatasetInputKind::Narrow) {
+            require(!partitions_output(parent.operation) && stage.tasks.size() == parent.tasks.size() &&
+                !stage.explicit_read_sets, "invalid narrow dependency");
+            for (const auto &task : stage.tasks) {
+                require(task.inputs.size() == 1 && task.inputs[0].producer->task_id == task.id,
+                    "narrow dependency requires one-to-one partition identity");
+            }
+        } else {
+            if (stage.dataset_input == DatasetInputKind::HashExchange)
+                require(parent.operation == TaskOperation::HashProject && plan.partition_rule == PartitionRule::DuckDBHash,
+                    "hash dependency distribution mismatch");
+            else require(stage.tasks.size() == 1, "gather requires one consumer");
+            if (stage.dataset_input == DatasetInputKind::HashExchange) {
+                std::map<uint32_t, uint32_t> bucket_owner;
+                for (const auto &task : stage.tasks) for (const auto &input : task.inputs) {
+                    const auto bucket = input.producer->partition;
+                    const auto owner = bucket_owner.emplace(bucket, task.id);
+                    require(owner.second || owner.first->second == task.id,
+                        "hash bucket split across consumers");
+                }
+            }
+            size_t expected = 0;
+            for (const auto &producer : parent.tasks) {
+                const auto count = partitions_output(parent.operation) ? plan.partition_count : 1;
+                for (uint32_t bucket = 0; bucket < count; ++bucket) {
+                    const auto physical = partitions_output(parent.operation) ? bucket : producer.output_partition;
+                    require(blocks.count({parent.id, producer.id, physical}), "dataset missing producer block");
+                    ++expected;
+                }
+            }
+            require(blocks.size() == expected, "dataset block coverage mismatch");
         }
     }
     std::vector<uint32_t> order;
@@ -157,6 +245,9 @@ std::string describe_plan(const ExecutionPlan &plan) {
         const auto &stage = *std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == id; });
         out << "stage " << id << ' ' << operation_name(stage.operation) << "\ninput_schema " << std::quoted(describe_schema(stage.input_schema))
             << "\noutput_schema " << std::quoted(describe_schema(stage.output_schema)) << "\nsql " << std::quoted(stage.local_sql) << '\n';
+        if (stage.dataset_input != DatasetInputKind::None)
+            out << "dataset " << id << " dependency " << dataset_input_name(stage.dataset_input)
+                << " read_sets " << (stage.explicit_read_sets ? "explicit" : "aligned") << '\n';
         if (!stage.right_input_schema.empty()) out << "right_input_schema " << std::quoted(describe_schema(stage.right_input_schema)) << '\n';
         if (!stage.partition_key.empty()) out << "partition_key " << std::quoted(stage.partition_key) << '\n';
         for (const auto &task : stage.tasks) {

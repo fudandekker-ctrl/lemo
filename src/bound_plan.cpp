@@ -273,6 +273,7 @@ ExecutionPlan lower_bound_plan(const BoundPlan &p, const TableCatalog &sources, 
     if (root.kind == BoundNodeKind::Aggregate) {
         auto &maps = result.stages[0]; maps.operation = TaskOperation::ScanProject; maps.partition_key.clear();
         auto &reduce = result.stages[1]; reduce.tasks.clear();
+        reduce.dataset_input = DatasetInputKind::Gather;
         PlanTask task{0, {}, 0, 0};
         for (const auto &producer : maps.tasks) task.inputs.push_back({{}, ProducerPartition{0, producer.id, 0}});
         reduce.tasks.push_back(std::move(task));

@@ -1,5 +1,6 @@
 #include "bound_aggregation.hpp"
 #include "cspark/storage.hpp"
+#include "cspark/dataset.hpp"
 #include <stdexcept>
 
 namespace cspark {
@@ -123,8 +124,6 @@ ExecutionPlan lower_bound_aggregation(const BoundPlan &p, const TableDefinition 
     }
     final += " FROM input s";
     if (node.having) final += " WHERE " + expression_sql(bind_bound_expression(*node.having, schema));
-    PlanStage maps{0, grouped ? TaskOperation::HashProject : TaskOperation::ScanProject,
-                   p.source_schema, intermediate, partial, {}, grouped ? "__group" : ""};
     std::vector<PlanInput> inputs;
     for (const auto &file : source.files) inputs.push_back({std::filesystem::absolute(file).lexically_normal(), {}});
     for (const auto &uri : source.object_uris) { validate_object_uri(uri); inputs.push_back({{}, {}, uri}); }
@@ -132,23 +131,16 @@ ExecutionPlan lower_bound_aggregation(const BoundPlan &p, const TableDefinition 
         require(inputs.empty(), "empty source carries files"); inputs.push_back({{}, {}, {}, true});
     }
     require(!inputs.empty() && (source.files.empty() || source.object_uris.empty()), "invalid source files");
-    for (size_t i = 0; i < inputs.size(); ++i) maps.tasks.push_back({static_cast<uint32_t>(i), {inputs[i]}, 0, 0});
-    PlanStage reduce{1, TaskOperation::ScanProject, intermediate, schema, merged, {}};
-    for (uint32_t partition = 0; partition < (grouped ? partitions : 1); ++partition) {
-        PlanTask task{partition, {}, partition, 0};
-        for (const auto &map : maps.tasks) task.inputs.push_back({{}, ProducerPartition{0, map.id, partition}});
-        reduce.tasks.push_back(std::move(task));
-    }
-    ExecutionPlan plan;
-    plan.partition_count = partitions; plan.result_stage = 2;
-    plan.partition_rule = grouped ? PartitionRule::DuckDBHash : PartitionRule::FileRoundRobin;
-    if (source.snapshot) plan.snapshots.push_back(*source.snapshot);
-    // Publish every checked aggregate before HAVING/projection can discard a
-    // column or row; optimizer pushdown must not hide an overflow.
-    PlanStage project{2, TaskOperation::ScanProject, schema, output, final, {}};
-    for (const auto &task : reduce.tasks)
-        project.tasks.push_back({task.id, {{{}, ProducerPartition{1, task.id, task.output_partition}}}, task.output_partition, 0});
-    plan.stages = {std::move(maps), std::move(reduce), std::move(project)};
-    validate_plan(plan); return plan;
+    auto maps = source_dataset(0, p.source_schema, intermediate, partial, inputs, grouped ? "__group" : "");
+    auto reduce = dependent_dataset(1, maps, grouped ? DependencyKind::HashExchange : DependencyKind::Gather,
+                                    partitions, schema, merged);
+    // Preserve the publication barrier: filtering must not mask aggregate overflow.
+    auto project = dependent_dataset(2, reduce, DependencyKind::Narrow, partitions, output, final);
+    DatasetGraph graph;
+    graph.exchange_buckets = partitions; graph.result_dataset = 2;
+    graph.hash_rule = grouped ? PartitionRule::DuckDBHash : PartitionRule::FileRoundRobin;
+    if (source.snapshot) graph.snapshots.push_back(*source.snapshot);
+    graph.datasets = {std::move(maps), std::move(reduce), std::move(project)};
+    return compile_dataset_graph(graph);
 }
 } // namespace cspark

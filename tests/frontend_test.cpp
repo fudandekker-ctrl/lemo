@@ -254,7 +254,7 @@ int main() {
             const auto pos = value.find(from); check(pos != std::string::npos, "missing corruption target");
             value.replace(pos, from.size(), to); rejects([&] { decode_plan(value, recovery_query); });
         };
-        corrupt(wire, "CSPARK_EXECUTION_PLAN 1", "CSPARK_EXECUTION_PLAN 2");
+        corrupt(wire, "CSPARK_EXECUTION_PLAN 2", "CSPARK_EXECUTION_PLAN 3");
         corrupt(wire, "partitions ", "partitions -");
         corrupt(wire, "stages 1", "stages 10001");
         corrupt(wire, "scan_project", "unknown_operation");
