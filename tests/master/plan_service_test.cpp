@@ -5,6 +5,7 @@
 #include "cspark/executor/executor.hpp"
 #include "cspark/transport/client.hpp"
 #include "cspark/protocol/result_batch.hpp"
+#include "cspark/protocol/query_status.hpp"
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -61,6 +62,8 @@ int main() {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         } while(true);
         check(resolutions==1,"duplicate submit re-resolved the plan");
+        const auto structured=decode_query_status(call("query_status \"query\""));
+        check(structured.id=="query" && structured.state=="succeeded" && structured.phase=="result" && structured.sqlstate.empty(),"structured success");
         const auto result=root/"result.parquet";client.download(key,bytes,result);bool correct=false;
         db.query("SELECT total=22 FROM read_parquet("+sql_string(result.string())+")",[&](duckdb_data_chunk chunk) {
             correct=*static_cast<bool *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk,0)));return true;

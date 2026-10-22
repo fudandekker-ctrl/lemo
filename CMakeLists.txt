@@ -31,7 +31,8 @@ endif()
 cspark_module(cspark_transport src/transport/endpoint.cpp src/transport/client.cpp src/transport/server.cpp)
 target_link_libraries(cspark_transport PUBLIC cspark_common Threads::Threads)
 cspark_module(cspark_protocol src/protocol/task.cpp src/protocol/remote_task.cpp
-  src/protocol/local_plan.cpp src/protocol/local_plan_codec.cpp src/protocol/result_batch.cpp)
+  src/protocol/local_plan.cpp src/protocol/local_plan_codec.cpp src/protocol/result_batch.cpp
+    src/protocol/query_status.cpp)
 target_link_libraries(cspark_protocol PUBLIC cspark_common cspark_storage_base cspark_transport)
 cspark_module(cspark_plan src/plan/plan.cpp src/plan/plan_codec.cpp src/plan/typed_execution.cpp src/plan/dataset_graph.cpp src/plan/logical.cpp
   src/plan/bound_plan.cpp src/plan/bound_aggregation.cpp src/plan/bound_relational.cpp)
@@ -248,7 +249,12 @@ if(BUILD_TESTING)
   target_link_libraries(result_stream_test PRIVATE cspark_executor)
   add_test(NAME result_stream COMMAND result_stream_test)
   set_tests_properties(result_stream PROPERTIES TIMEOUT 30)
-  add_executable(result_cursor_test tests/master/result_cursor_test.cpp)
+  add_executable(consumption_test tests/master/consumption_test.cpp)
+target_link_libraries(consumption_test PRIVATE cspark_master cspark_worker)
+add_test(NAME consumption COMMAND consumption_test)
+set_tests_properties(consumption PROPERTIES TIMEOUT 30)
+
+add_executable(result_cursor_test tests/master/result_cursor_test.cpp)
 target_link_libraries(result_cursor_test PRIVATE cspark_master)
 add_test(NAME result_cursor COMMAND result_cursor_test)
 set_tests_properties(result_cursor PROPERTIES TIMEOUT 30)

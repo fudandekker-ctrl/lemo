@@ -35,3 +35,11 @@
 ## 已接入：master 结果消费游标
 
 OpenResult/FetchBatch/CloseResult 复用已有 Query，固定 Schema/token 与消费限制，序号 0 起递增、最近响应原样重放、拒绝跳号与旧序号；关闭幂等并阻止仍有游标引用时释放文件。Fetch/Close 在全局 Query 锁外执行，master 共享 64 MB 结果实例、独立连接。`result_cursor` 的 3000 行与 `plan_service` 的真实 Worker 结果聚焦通过。消费租约、结构化错误与 PG 生产调用仍未接通。
+
+## 已接入：消费租约及提交未知取消围栏
+
+类型化 Query 默认 30 秒消费租约，提交重放/Status/Open/Fetch 续租；后台到期取消执行并关闭游标，待执行退出后删除 master 自有结果和查询目录。未知 ID 的 Cancel 留下持久围栏，迟到提交不可执行。修正未调度 Query 的缺省 ticket：使用无效哨兵而非合法 ticket 0，避免释放取消围栏误删首个健康查询的 FIFO 项。
+
+`consumption` 和 `plan_service` 聚焦 2/2 通过（4.28 秒），覆盖停掉消费后的回收、排队/规划中到期和健康恢复；这是失联模拟，真实 PG 断线/SIGKILL 尚待集成测试。结构化状态及实际 frontend 仍在后续工作中。
+
+新增共享 QueryStatus v1，包含 request-id、状态、阶段、SQLSTATE 与有界诊断；成功状态无错误码、取消 57014，不能结构化归因的远程异常 XX000，未按字符串推断或承诺自动重试。聚焦测试验证成功、提交前取消及规划失败的结构化状态。完整 PG 原生错误保留和远程状态映射将在生产入口接入时验证。

@@ -8,11 +8,15 @@ namespace cspark {
 using ClusterCompiler = std::function<ExecutionPlan(const std::string &, uint32_t)>;
 // Resolves fixed sources/authorization and lowers an owned plan. Never re-parses SQL.
 using ClusterPlanResolver = std::function<ExecutionPlan(const BoundPlan &, uint32_t, const std::string &)>;
+struct QueryConsumptionOptions {
+    int lease_ms = 30000;
+    int sweep_ms = 250;
+};
 class ClusterQueryService {
 public:
     ClusterQueryService(Endpoint bind, std::string advertise_host, std::filesystem::path root,
                         ClusterCompiler compiler, NetworkOptions options = {}, int lease_ms = 5000,
-                        ClusterPlanResolver plan_resolver = {});
+                        ClusterPlanResolver plan_resolver = {}, QueryConsumptionOptions consumption = {});
     ~ClusterQueryService();
     Endpoint endpoint() const;
 private:

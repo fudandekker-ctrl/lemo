@@ -1,6 +1,6 @@
 # frontend–master 计划与结果契约（P05 实施中）
 
-服务职责以标准设计 3.1、4 节为准。本页描述正在接入的接口；计划提交及类型化批次已实现，结构化错误、消费租约及 PG 服务路由尚未完成，不能据此认为常驻 frontend 已交付。
+服务职责以标准设计 3.1、4 节为准。本页描述正在接入的接口；计划提交及类型化批次已实现，结构化错误及 PG 服务路由尚未完成，不能据此认为常驻 frontend 已交付。
 
 ## 自有计划提交 v1
 
@@ -24,7 +24,7 @@ principal 是受信任 frontend 转交的身份上下文，不是 RPC 自身的�
 
 OpenResult/FetchBatch/CloseResult 见下节。结构化查询错误、提交未知时取消、消费租约和故障回收须继续实现后验证。
 
-## 结果游标 v1（已接入，租约待接入）
+## 结果游标 v1（已接入）
 
 ```text
 CSPARK_CLUSTER 1 open_result 1 "request-id" "cursor-id" ROW_LIMIT BYTE_LIMIT
@@ -39,3 +39,15 @@ Fetch 从序号 0 起。只接受下一序号或最近一次序号；最近批�
 `CSPARK_RESULT_BATCH 1` 携带序号、列数、end 及 rows；end 可随最后一批数据或空批返回。NULL 和空串分别编码，非 NULL 是规范文本的十六进制字节；SQL 类型由 descriptor 决定。最大 1024 行/1 MiB，最小 256 B。字符串中的 NUL 能穿过该中立传输层，但 PG 类型是否可表示须由 PG 入口另行拒绝。
 
 聚焦 `result_cursor` 覆盖 3000 行跨数百批次的顺序、UTF8/NULL、精确响应重放、双上限、EOF/Close、超大行失败不可跳过；`plan_service` 通过真实 master/Worker 打开类型化 SUM 结果并验证释放引用与重放。消费租约、结构化状态及实际 PG 路由仍待接入。
+
+## 消费租约与提交未知时取消
+
+类型化提交从接收起即有消费租约，默认 30 秒；相同内容 SubmitPlan、Status、OpenResult、FetchBatch 续租。调用方在规划/计算等待和 Portal 挂起期间也必须定期 Status，超过期限即视为放弃，不因服务端仍在计算而自动续租。后台默认每 250 ms 检查，先围栏新操作、取消共享调度与在途执行，再在 Query 锁外关闭结果连接，待执行退出和引用清理后释放结果及查询目录。释放身份持久标记阻止迟到重试重执行；停止服务也关闭全部结果连接。此租约是进程死亡的兜底机制，不能代替正常 End/错误回调的主动取消关闭。旧 SQL 兼容入口仍用显式 Release，无此租约。
+
+Cancel 未知 request-id 也可返回 accepted 并记录取消围栏；迟到的 SubmitPlan 只绑定原请求内容并进入 cancelled，不能开始规划或调度。已释放 ID 的 Cancel 返回 terminal。该内部接口要求可信集群调用者；记录的有效期为当前 master 服务命名空间，master 重启不承诺自动重放/HA。
+
+`consumption` 以缩短租约验证未知提交取消、正常续租保活、停止所有消费者调用后自动关闭文件/释放引用、排队与规划中到期、后续健康查询；当前是失联消费者模拟，真实 PG backend SIGKILL 留待 frontend 集成测试。
+
+## 结构化 Query 状态 v1
+
+`CSPARK_CLUSTER 1 query_status "request-id"` 返回 `CSPARK_QUERY_STATUS 1 "id" state phase "sqlstate" "message"`，并续消费租约。phase 为 admission/planning/execution/result；非错误状态 SQLSTATE 为空，cancelled 为 57014；当前不能结构化归因的规划/Worker 异常明确返回 XX000，保留最多 4096 字节诊断，不通过错误字符串猜测数据库错误码，也不承诺这些错误可重试。PG 自身解析/绑定/权限/取消的原生 SQLSTATE 应由 PG 保持。协议畸形/身份冲突及传输不可达仍是 RPC 错误，不冒充 Query 已经失败。旧 status 文件接口保留兼容。
