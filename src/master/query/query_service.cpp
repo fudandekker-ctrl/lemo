@@ -2,6 +2,7 @@
 #include "cspark/master/query_service.hpp"
 #include "cspark/master/result_cursor.hpp"
 #include "cspark/protocol/query_status.hpp"
+#include "cspark/protocol/read_context.hpp"
 #include "cspark/common/wire_text.hpp"
 #include "cspark/master/fifo_queue.hpp"
 #include "cspark/storage/immutable_file.hpp"
@@ -36,6 +37,7 @@ struct ClusterQueryService::Impl {
     fs::path root;
     ClusterCompiler compiler;
     ClusterPlanResolver plan_resolver;
+    ClusterReadContextResolver read_context;
     NetworkOptions options;
     ClusterRegistry registry;
     std::shared_ptr<DuckDBInstance> result_instance;
@@ -51,8 +53,8 @@ struct ClusterQueryService::Impl {
     std::vector<std::thread> threads;
     std::unique_ptr<NetworkServer> server;
     int lock_fd=-1;
-    Impl(Endpoint bind,std::string advertise,fs::path directory,ClusterCompiler compile,NetworkOptions config,int lease,ClusterPlanResolver resolve,QueryConsumptionOptions consume)
-        : root(fs::absolute(directory)),compiler(std::move(compile)),plan_resolver(std::move(resolve)),options(std::move(config)),registry(lease,options.rpc_timeout_ms),consumption(consume),
+    Impl(Endpoint bind,std::string advertise,fs::path directory,ClusterCompiler compile,NetworkOptions config,int lease,ClusterPlanResolver resolve,QueryConsumptionOptions consume,ClusterReadContextResolver read)
+        : root(fs::absolute(directory)),compiler(std::move(compile)),plan_resolver(std::move(resolve)),read_context(std::move(read)),options(std::move(config)),registry(lease,options.rpc_timeout_ms),consumption(consume),
           scheduling_queue([this](const std::string &event) {
               scheduling_events << event << std::endl;
               require(bool(scheduling_events),"cannot write scheduling diagnostics");
@@ -136,6 +138,16 @@ struct ClusterQueryService::Impl {
         std::string response;
         if (handle_membership_request(registry,request,response)) return response;
         Reader in(request); const auto command=in.word();
+        if(command=="read_context") {
+            require(in.number(1)==1 && bool(read_context),"read context unavailable/version mismatch");
+            const auto principal=in.text(256);require(!principal.empty(),"empty frontend principal");
+            const auto count=in.number(2);require(count>0,"empty read context");std::vector<std::string> names;
+            for(uint32_t i=0;i<count;++i){auto name=in.text(256);require(!name.empty() && std::find(names.begin(),names.end(),name)==names.end(),"invalid/duplicate source");names.push_back(name);}
+            in.end();auto bindings=read_context(names,principal);require(bindings.size()==names.size(),"read context source count");
+            std::vector<std::string> encoded;
+            for(size_t i=0;i<names.size();++i){require(bindings[i].source_name==names[i] && !bindings[i].relational,"read context source mismatch");encoded.push_back(encode_bound_plan(bindings[i]));}
+            return encode_read_context(encoded);
+        }
         if (command=="submit" || command=="submit_plan") {
             const bool typed=command=="submit_plan";
             if (typed) require(in.number(1)==1 && bool(plan_resolver),"plan submission unavailable/version mismatch");
@@ -286,8 +298,8 @@ struct ClusterQueryService::Impl {
         }
     }
 };
-ClusterQueryService::ClusterQueryService(Endpoint bind,std::string advertise,fs::path root,ClusterCompiler compiler,NetworkOptions options,int lease_ms,ClusterPlanResolver plan_resolver,QueryConsumptionOptions consumption)
-    : impl_(std::make_unique<Impl>(bind,std::move(advertise),std::move(root),std::move(compiler),std::move(options),lease_ms,std::move(plan_resolver),consumption)) {}
+ClusterQueryService::ClusterQueryService(Endpoint bind,std::string advertise,fs::path root,ClusterCompiler compiler,NetworkOptions options,int lease_ms,ClusterPlanResolver plan_resolver,QueryConsumptionOptions consumption,ClusterReadContextResolver read_context)
+    : impl_(std::make_unique<Impl>(bind,std::move(advertise),std::move(root),std::move(compiler),std::move(options),lease_ms,std::move(plan_resolver),consumption,std::move(read_context))) {}
 ClusterQueryService::~ClusterQueryService()=default;
 Endpoint ClusterQueryService::endpoint() const { return impl_->server->endpoint(); }
 } // namespace cspark

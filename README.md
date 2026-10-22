@@ -43,7 +43,7 @@ Catalog/Iceberg/S3 的完整集成验证还需要扩展、测试 Python 环境�
 分别在三个终端运行，目录须为各进程独立使用：
 
 ```sh
-./build/cspark coordinator-serve 127.0.0.1:19090 runs/coordinator --table orders=runs/input/a.parquet --table orders=runs/input/b.parquet
+./build/cspark coordinator-serve 127.0.0.1:19090 runs/coordinator --sql-compat on --table orders=runs/input/a.parquet --table orders=runs/input/b.parquet
 ./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker-a
 ./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19092 runs/worker-b
 ```

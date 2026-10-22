@@ -183,7 +183,7 @@ try:
     db.execute('CREATE TABLE orders AS SELECT (i%13)::BIGINT user_id, CASE WHEN i%7=0 THEN NULL ELSE i::BIGINT END amount FROM range(20000) t(i)')
     for i,path in enumerate((a,b)):
         db.execute(f"COPY (SELECT * FROM orders WHERE rowid%2={i}) TO '{path}' (FORMAT PARQUET)")
-    coor,address,_=start([binary,'coordinator-serve','127.0.0.1:0',root/'pg','--table',f'orders={a}','--table',f'orders={b}'],root/'pg','coordinator')
+    coor,address,_=start([binary,'coordinator-serve','127.0.0.1:0',root/'pg','--sql-compat','on','--table',f'orders={a}','--table',f'orders={b}'],root/'pg','coordinator')
     w1,_,_=worker(address,'pg-w1');w2,_,_=worker(address,'pg-w2')
     wait(lambda: len(members(address))==2)
     queries=["SELECT user_id,COUNT(*) AS n,SUM(amount) AS total,MIN(amount) AS lo,MAX(amount) AS hi FROM orders GROUP BY user_id HAVING COUNT(*)>1",

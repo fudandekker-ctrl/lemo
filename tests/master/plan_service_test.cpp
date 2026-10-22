@@ -6,6 +6,7 @@
 #include "cspark/transport/client.hpp"
 #include "cspark/protocol/result_batch.hpp"
 #include "cspark/protocol/query_status.hpp"
+#include "cspark/protocol/read_context.hpp"
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -37,10 +38,19 @@ int main() {
             [&](const BoundPlan &bound,uint32_t partitions,const std::string &principal) {
                 ++resolutions;check(principal=="reader","unrecognized frontend principal");
                 return lower_bound_plan(bound,{{"orders",TableDefinition({source},raw_schema())}},partitions);
+            },{},[&](const std::vector<std::string> &names,const std::string &principal) {
+                check(names==std::vector<std::string>{"orders"} && principal=="reader","invalid read authorization");
+                return std::vector<BoundPlan>{source_binding("orders",TableDefinition({source},raw_schema()))};
             });
         WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker.start();
         WorkerRegistration registration(service.endpoint(),worker,50);RpcClient client(service.endpoint(),1000);
         auto call=[&](const std::string &request) { return client.service(cluster_request(request)); };
+        const auto context=decode_read_context(call("read_context 1 \"reader\" 1 \"orders\""));
+        const auto binding=decode_bound_plan(context.at(0));
+        check(binding.source_name=="orders" && binding.source_schema==raw_schema(),"read context source");
+        rejects([&]{call("read_context 1 \"other\" 1 \"orders\"");});
+        rejects([&]{call("read_context 1 \"reader\" 2 \"orders\" \"orders\"");});
+        rejects([&]{decode_read_context(encode_read_context(context)+" trailing");});
         const auto request="submit_plan 1 \"query\" 3 \"reader\" "+quote(wire);
         check(call(request)=="accepted" && call(request)=="accepted","plan retry not idempotent");
         rejects([&]{call("submit \"query\" 3 \"SELECT 1\"");});

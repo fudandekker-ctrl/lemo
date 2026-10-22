@@ -43,3 +43,11 @@ OpenResult/FetchBatch/CloseResult 复用已有 Query，固定 Schema/token 与�
 `consumption` 和 `plan_service` 聚焦 2/2 通过（4.28 秒），覆盖停掉消费后的回收、排队/规划中到期和健康恢复；这是失联模拟，真实 PG 断线/SIGKILL 尚待集成测试。结构化状态及实际 frontend 仍在后续工作中。
 
 新增共享 QueryStatus v1，包含 request-id、状态、阶段、SQLSTATE 与有界诊断；成功状态无错误码、取消 57014，不能结构化归因的远程异常 XX000，未按字符串推断或承诺自动重试。聚焦测试验证成功、提交前取消及规划失败的结构化状态。完整 PG 原生错误保留和远程状态映射将在生产入口接入时验证。
+
+## 已接入：固定来源上下文及默认计划型 coordinator
+
+新增 ReadContext 协议和注入解析器，返回可携带的来源 Schema/固定 snapshot，未包含文件路径或 PG 结构。默认 coordinator 接通读上下文和自有计划提交，支持本地验收表及现有 Catalog/LocalFileIO Iceberg 按固定 revision 解析，来源和 Schema 最终由 lowering 复核。可信 frontend 角色集合显式配置；不能冒充 RPC 认证或完整业务授权。
+
+默认 coordinator 已移除隐式 SQL 编译回调，旧服务回归显式 `--sql-compat on`。`plan_service` 聚焦通过，验证 ReadContext 与身份拒绝、协议尾随字段拒绝；实际 PG 服务和旧 bind_sql 热路径替换仍待后续完成。
+
+默认计划型 coordinator CLI 冒烟通过：独立进程读取真实 Parquet Schema、允许配置角色取得绑定、拒绝其他角色，并确认未启用 SQL 兼容入口。制品位于忽略的 `runs/context-cli-*`。Catalog 固定版本真实集成留待生产 frontend 链路统一验证。

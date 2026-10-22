@@ -32,7 +32,8 @@ cspark_module(cspark_transport src/transport/endpoint.cpp src/transport/client.c
 target_link_libraries(cspark_transport PUBLIC cspark_common Threads::Threads)
 cspark_module(cspark_protocol src/protocol/task.cpp src/protocol/remote_task.cpp
   src/protocol/local_plan.cpp src/protocol/local_plan_codec.cpp src/protocol/result_batch.cpp
-    src/protocol/query_status.cpp)
+    src/protocol/query_status.cpp
+    src/protocol/read_context.cpp)
 target_link_libraries(cspark_protocol PUBLIC cspark_common cspark_storage_base cspark_transport)
 cspark_module(cspark_plan src/plan/plan.cpp src/plan/plan_codec.cpp src/plan/typed_execution.cpp src/plan/dataset_graph.cpp src/plan/logical.cpp
   src/plan/bound_plan.cpp src/plan/bound_aggregation.cpp src/plan/bound_relational.cpp)

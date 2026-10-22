@@ -44,6 +44,7 @@ struct BoundPlan {
     // Files, object locations and statistics are resolved by master, not sent by PG.
     std::optional<LogicalPlan> relational = {};
 };
+BoundPlan source_binding(const std::string &name, const TableDefinition &table);
 void validate_bound_plan(const BoundPlan &plan);
 std::string encode_bound_plan(const BoundPlan &plan);
 BoundPlan decode_bound_plan(const std::string &text);

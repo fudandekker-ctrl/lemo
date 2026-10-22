@@ -6,6 +6,8 @@
 #include "cspark/frontend/sql.hpp"
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/table/table.hpp"
+#include "cspark/table/scan.hpp"
+#include <set>
 #include "cspark/storage/immutable_file.hpp"
 #include <charconv>
 #include <csignal>
@@ -57,24 +59,57 @@ bool run_cluster_cli(int argc,char **argv) {
     if (argc<2) return false;
     const std::string command=argv[1];
     if (command=="coordinator-serve") {
-        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --table NAME=FILE [--table NAME=FILE] [--advertise-host HOST]");
-        const auto bind=bind_endpoint(argv[2]); std::string advertise=bind.host;
-        cspark::TableCatalog tables;
-        for (int i=4;i<argc;i+=2) {
+        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --table NAME=FILE | --catalog-table NAME=TABLE --catalog ENDPOINT [--frontend-role ROLE] [--sql-compat on]");
+        const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
+        cspark::TableCatalog tables;std::map<std::string,std::string> catalog_tables;
+        std::optional<cspark::Endpoint> catalog_endpoint;
+        fs::path extensions=".deps/duckdb_extensions";bool sql_compat=false;std::set<std::string> roles;
+        for(int i=4;i<argc;i+=2) {
             const std::string option=argv[i],value=argv[i+1];
-            if (option=="--advertise-host") advertise=value;
+            if(option=="--advertise-host")advertise=value;
+            else if(option=="--catalog")catalog_endpoint=cspark::Endpoint::parse(value);
+            else if(option=="--extensions")extensions=fs::absolute(value);
+            else if(option=="--frontend-role"){require(!value.empty(),"empty frontend role");roles.insert(value);}
+            else if(option=="--sql-compat"){require(value=="on","--sql-compat requires on");sql_compat=true;}
             else {
-                require(option=="--table","unknown Coordinator option");
-                const auto equal=value.find('=');
-                require(equal!=std::string::npos && equal>0 && equal+1<value.size(),"expected NAME=FILE");
-                tables[value.substr(0,equal)].files.push_back(fs::absolute(value.substr(equal+1)));
+                require(option=="--table" || option=="--catalog-table","unknown Coordinator option");
+                const auto equal=value.find('=');require(equal!=std::string::npos && equal>0 && equal+1<value.size(),"expected NAME=SOURCE");
+                const auto name=value.substr(0,equal),source=value.substr(equal+1);
+                if(option=="--table"){require(!catalog_tables.count(name),"duplicate source");tables[name].files.push_back(fs::absolute(source));}
+                else {require(!tables.count(name) && catalog_tables.emplace(name,source).second,"duplicate source");}
             }
         }
-        require(tables.size()==1,"cluster phase one requires exactly one Parquet table");
-        for (auto &entry:tables) entry.second=cspark::discover_parquet_table(entry.second.files);
-        cspark::ClusterQueryService service(bind,advertise,argv[3],
-            [tables](const std::string &sql,uint32_t partitions) {
-                return cspark::lower_bound_plan(cspark::bind_sql(sql,tables),tables,partitions);
+        if(roles.empty())roles.insert("postgres");
+        require(!tables.empty() || !catalog_tables.empty(),"missing registered sources");
+        require(catalog_tables.empty() || bool(catalog_endpoint),"Catalog tables require --catalog");
+        for(auto &entry:tables)entry.second=cspark::discover_parquet_table(entry.second.files);
+        const auto authorize=[roles](const std::string &principal){require(roles.count(principal),"frontend role not authorized");};
+        const auto resolve=[tables,catalog_tables,catalog_endpoint,extensions](const std::string &name,std::optional<int64_t> revision) {
+            const auto local=tables.find(name);
+            if(local!=tables.end()){require(!revision,"local source cannot have Catalog revision");return local->second;}
+            const auto remote=catalog_tables.find(name);require(remote!=catalog_tables.end(),"unregistered source");
+            cspark::CatalogClient catalog(*catalog_endpoint);cspark::LocalFileIO io;cspark::IcebergTableFormat format(extensions);
+            return cspark::ScanPlanner(catalog,format,io).pin(remote->second,revision).table;
+        };
+        cspark::ClusterCompiler compiler;
+        if(sql_compat) {
+            require(catalog_tables.empty(),"SQL compatibility compiler only supports explicit local tables");
+            compiler=[tables](const std::string &sql,uint32_t partitions){return cspark::lower_bound_plan(cspark::bind_sql(sql,tables),tables,partitions);};
+        }
+        cspark::ClusterQueryService service(bind,advertise,argv[3],std::move(compiler),{},5000,
+            [resolve,authorize](const cspark::BoundPlan &plan,uint32_t partitions,const std::string &principal) {
+                authorize(principal);cspark::TableCatalog fixed;
+                const auto add=[&](const std::string &name,const std::optional<cspark::SourceSnapshot> &snapshot) {
+                    const auto table=resolve(name,snapshot?std::optional<int64_t>(snapshot->catalog_revision):std::nullopt);
+                    fixed.emplace(name,table);
+                };
+                if(plan.relational)for(const auto &relation:plan.relational->relations)add(relation.table,relation.definition.snapshot);
+                else add(plan.source_name,plan.snapshot);
+                return cspark::lower_bound_plan(plan,fixed,partitions);
+            },{},[resolve,authorize](const std::vector<std::string> &names,const std::string &principal) {
+                authorize(principal);std::vector<cspark::BoundPlan> bindings;
+                for(const auto &name:names)bindings.push_back(cspark::source_binding(name,resolve(name,{})));
+                return bindings;
             });
         std::cout<<"coordinator="<<service.endpoint().str()<<std::endl;
         wait_for_stop(); return true;

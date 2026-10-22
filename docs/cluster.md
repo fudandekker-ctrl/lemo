@@ -9,7 +9,7 @@
 三个终端分别运行，根目录彼此独立：
 
 ```sh
-./build/cspark coordinator-serve 127.0.0.1:19090 runs/coordinator --table orders=/absolute/a.parquet --table orders=/absolute/b.parquet
+./build/cspark coordinator-serve 127.0.0.1:19090 runs/coordinator --sql-compat on --table orders=/absolute/a.parquet --table orders=/absolute/b.parquet
 ./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker-a
 ./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19092 runs/worker-b
 ```

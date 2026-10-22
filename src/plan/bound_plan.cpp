@@ -121,6 +121,16 @@ struct Reader {
 };
 }
 Expression bind_bound_expression(const PlanExpression &expression, const Schema &schema) { return bind(expression, schema); }
+BoundPlan source_binding(const std::string &name,const TableDefinition &table) {
+    BoundPlan seed;seed.source_name=name;seed.source_schema=table.schema;seed.snapshot=table.snapshot;
+    BoundPlanNode scan;scan.id=1;scan.kind=BoundNodeKind::Scan;
+    BoundPlanNode project;project.id=2;project.input=1;project.kind=BoundNodeKind::Project;
+    uint32_t id=0;for(const auto &field:table.schema) {
+        auto output=field;output.id=++id;PlanExpression expression;expression.field_id=field.id;expression.type=field.type;
+        project.outputs.push_back({output,expression});
+    }
+    seed.nodes={scan,project};validate_bound_plan(seed);return seed;
+}
 void validate_bound_plan(const BoundPlan &p) {
     if(p.format_version==3){validate_relational_bound_plan(p);return;}
     require(!p.relational,"relational query on legacy bound plan");
