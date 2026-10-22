@@ -44,7 +44,8 @@ public:
     // Same-host remote handoff recovery. Rechecks original Catalog receipts; does not commit a table.
     static std::vector<PublishedTableOutput> resume_table_remote(const std::filesystem::path &job,
         const std::string &query, const std::vector<Endpoint> &workers, RestoreTablePublication restore);
-    // Legacy local inputs are streamed from the coordinator; object plan inputs are read directly by workers.
+    // Local inputs are streamed from the coordinator; object inputs are read directly by workers.
+    // Empty map_sql uses the typed graph; custom SQL explicitly retains the old contract.
     std::filesystem::path aggregate(const std::vector<std::filesystem::path> &inputs,
                                    const std::string &map_sql = {}, uint32_t partitions = 2);
     // BIGINT user_id equi inner join; inputs carry BIGINT amount payloads.

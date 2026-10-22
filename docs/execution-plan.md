@@ -16,7 +16,7 @@
 
 一个带相容 Hash 分布的 Join 后按同键聚合，可进入同一局部计划和结果 Stage，不机械再 Shuffle。相同纯计算被不同分支需要时允许重复展开，不增加缓存、共享执行或 AQE。生成的 Stage/Task 保存为下节 v3 恢复格式；故障恢复仍从这份原始规划结果读取，不重新选择 SQL 语义。
 
-`typed_execution` 现在同时覆盖自动计算图和手工 Stage：Scan→Filter→Project 融合、真正多输出、Hash/Broadcast Join→Aggregate 融合、父分区合并、空父映射的多输入 Union，以及非法图、覆盖、布局拒绝。这里只说明图规划已接入真实 Worker 路径；SQL frontend/lowering 的迁移仍在进行。
+`typed_execution` 现在同时覆盖自动计算图和手工 Stage：Scan→Filter→Project 融合、真正多输出、Hash/Broadcast Join→Aggregate 融合、父分区合并、空父映射的多输入 Union，以及非法图、覆盖、布局拒绝。这里只说明图规划已接入真实 Worker 路径；PG 双来源 Join 及聚合已进入同一类型化 lowering，见[前端范围](frontend.md)。
 
 ## 类型化 Stage 与恢复格式 v3
 
@@ -42,7 +42,9 @@ Hash Join 后按其等值键聚合保留已有分布，不增加聚合 Exchange�
 
 可能溢出的聚合参数先以独立 Project 输出验收，再进入 Aggregate，防止正负结果抵消隐藏逐行错误。直接在同一个局部表达式中计算的乘法可以使用不同的显式计算类型，最终类型仍受检。
 
-原生 LogicalPlan 入口与实际 SQL 编译入口须区分：本轮 C++ 关系计划已支持多来源、多聚合，PG 默认 SQL 的多来源导出仍在实施。旧物理 SQL 格式和显式兼容构造器仍保留，不能把它们当成类型化主路径已全部迁移的证据。
+原生 LogicalPlan 与 PG 生成的公共 BoundPlan v3 均经同一计算图规划器。默认 `scan_plan`、`aggregate_plan`、`inner_join_plan` 也构造类型化 LogicalPlan，Coordinator、`run-aggregate` / `run-join` 及本地 multiprocess 聚合使用这条路径。它们保留原固定 BIGINT 来源和输出 Schema；类型化布局按独立 Exchange 描述，不再要求旧全局取模桶布局。
+
+旧物理 SQL 格式保留显式 `cspark::legacy::{scan_plan,aggregate_plan,inner_join_plan}` 构造器，供旧保存契约、写出/故障兼容测试使用。`aggregate_plan` 的非空 `map_sql` 是调用方明确指定旧自定义 SQL 的入口，保持原语义；空参数默认不走 SQL 路径。旧恢复读取已保存计划，不调用默认构造器重新规划。
 
 ## 兼容 SQL 计划描述
 

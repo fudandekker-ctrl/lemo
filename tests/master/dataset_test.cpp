@@ -71,7 +71,7 @@ int main() {
         selected[0].identity.attempt_id = 1;
         check(runtime.commit(7, selected).generation == 2);
         check(!runtime.invalidate({"q", 7, 0, 0}));
-        auto legacy = scan_plan({"/tmp/legacy.parquet"}, 2);
+        auto legacy = cspark::legacy::scan_plan({"/tmp/legacy.parquet"}, 2);
         check(encode_plan(legacy, "legacy").find("CSPARK_EXECUTION_PLAN 1") == 0);
         check(decode_plan(encode_plan(legacy, "legacy"), "legacy").stages[0].dataset_input == DatasetInputKind::None);
         auto bad_contract = coalesced_plan;

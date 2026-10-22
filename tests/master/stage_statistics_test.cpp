@@ -11,7 +11,7 @@ void rejects(const std::function<void()> &f) {
 }
 int main() {
     try {
-        const auto plan = aggregate_plan({"a", "b"}, 2);
+        const auto plan = legacy::aggregate_plan({"a", "b"}, 2);
         const std::string digest(64, 'a');
         std::vector<ResultManifest> selected{
             {{"q",0,0,2}, TaskOperation::PartialSum, {{0,"a0",0,10},{1,"a1",3,20}}},
@@ -40,7 +40,7 @@ int main() {
         rejects([&] { summarize(bad); });
         bad = selected; bad[0].operation = TaskOperation::PartitionRows; rejects([&] { summarize(bad); });
         rejects([&] { summarize_stage(plan,"q","invalid",0,selected); });
-        auto scan = scan_plan({"a"}, 2);
+        auto scan = legacy::scan_plan({"a"}, 2);
         ResultManifest scan_output{{"q",0,0,0},scan.stages[0].operation,{{0,"scan0",0,32},{1,"scan1",0,32}}};
         check(summarize_stage(scan,"q",digest,0,{scan_output}).partitions.at(0).rows == 0);
         scan.stages[0].operation = TaskOperation::WriteTable; scan_output.operation = TaskOperation::WriteTable;

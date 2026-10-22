@@ -187,6 +187,14 @@ int main() {
             check(encode_plan(restored, recovery_query) == wire && describe_plan(restored) == describe_plan(original),
                   "saved plan lost graph/schema/snapshot information");
         }
+        for (const auto &normal : {scan_plan({root / "source.parquet"}), aggregate_plan({root / "source.parquet"}),
+                                  inner_join_plan({root / "a.parquet"}, {root / "b.parquet"})}) {
+            check(encode_plan(normal,recovery_query).find("CSPARK_EXECUTION_PLAN 3\n") == 0,
+                  "default entry retained legacy execution format");
+            for (const auto &stage : normal.stages)
+                check(stage.local_plan && stage.operation == TaskOperation::LocalPlan && stage.local_sql.empty(),
+                      "default entry retained computation SQL");
+        }
         const auto checkpoint = root / "execution.plan";
         save_plan(checkpoint, pinned, recovery_query);
         check(encode_plan(load_plan(checkpoint, recovery_query), recovery_query) == encode_plan(pinned, recovery_query),

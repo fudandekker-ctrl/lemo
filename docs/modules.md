@@ -8,7 +8,7 @@
 |---|---|---|
 | frontend | `src/frontend/`、`include/cspark/frontend/`、`tools/pg_frontend/` | PG 编译与 BoundPlan 适配；尚无独立协议 frontend 服务 |
 | compute-master：集群 | `src/master/cluster/`、`master/registry.hpp` | Worker 成员、租约、容量与跨查询预留 |
-| compute-master：规划 | `src/master/planning/`、`master/planning.hpp` | 生成局部 SQL 或类型化计划；按 Dataset/Operator 的窄依赖、Shuffle 与验收边界自动划分 Stage/Task；保留兼容及 BoundPlan lowering |
+| compute-master：规划 | `src/master/planning/`、`master/planning.hpp` | 普通入口生成类型化计划，旧 SQL 仅显式兼容；按 Dataset/Operator 的窄依赖、Shuffle 与验收边界自动划分 Stage/Task；保留兼容及 BoundPlan lowering |
 | compute-master：调度 | `src/master/scheduling/`、`master/local_scheduler.hpp` | 公共 Task/Attempt 报告、任务集身份校验、Worker 选择、本地子进程调度与网络任务集调度 |
 | compute-master：查询 | `src/master/query/`、`master/{query_service,coordinator,materialization,stage_statistics}.hpp` | 常驻查询服务、单查询协调、阶段推进与依赖修复、输出验收与物化、统计与结果交付 |
 | compute-master：恢复 | `src/master/recovery/`、`master/{attempt_checkpoint,coordinator_checkpoint}.hpp` | Attempt 检查点、查询围栏、输入固定与发布恢复 |

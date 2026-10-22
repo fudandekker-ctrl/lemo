@@ -108,6 +108,12 @@ C++ 绑定入口传一个或两个固定来源的 manifest，返回后核对每�
 
 聚焦 `pg_relational`、`frontend` 2/2 通过（约 47 秒），`pg_bound_plan`、`pg_aggregation`、`typed_execution`、`bound_plan` 4/4 通过（约 34 秒），模块检查通过。一次真实前端兼容失败是新分支在分派单表前过早拒绝 HAVING；已将此限制限定到双来源，再运行 frontend 通过。该失败不是 bootstrap/环境故障。`iceberg_scan` 另发现空来源畸形协议的断言仍限定旧“empty source”措辞，新契约正确以“empty port”拒绝；调整为共同语义前缀并完善错误诊断，重跑通过（约 63 秒），未修改底层拒绝规则。新路径没有最终完整回归。
 
+## 默认便利入口迁移
+
+`master/planning/defaults.cpp` 将默认 `scan_plan`、`aggregate_plan`、`inner_join_plan` 转为类型化 LogicalPlan 并复用统一计算图；Coordinator、网络 `run-aggregate` / `run-join` 和本地 multiprocess 聚合自动进入新路径。保持固定 BIGINT 来源及原输出 Schema。旧 SQL 构造器归 `cspark::legacy`，仅显式兼容、写出或编辑 SQL 的故障 fixture 使用；非空自定义 `map_sql` 保留调用方显式指定的旧契约，空参数默认不走 SQL。旧保存计划恢复不调用新构造器重新规划。
+
+测试补充默认入口的 ExecutionPlan v3/原生计算契约断言；保留旧格式统计和手工 SQL 故障用例，并将普通 Join 的协议断言迁到双输入端口。真实 Join Worker 中断用例从实际拓扑获取生产 Stage，不依赖旧编号。聚焦 `master_control`、`coordinator_checkpoint`、`stage_statistics`、`dataset`、`typed_execution`、`aggregation` 6/6 通过；`frontend` 和 `network_cluster` 2/2 通过，后者约 185 秒，包含默认执行、并发/容量、真实 Worker SIGKILL 的类型化 Join 重试，以及原 SQL 兼容恢复/预算/取消/迟到结果场景。模块归属及 include 方向 129 文件检查通过。最终完整回归仍未运行。
+
 ## 尚未完成
 
-默认旧便利构造器的普通执行路径迁移、真实 Worker 失联/重启与 Coordinator 中断续跑的新路径验证、完整语义验收和最终回归均未完成，不能据此宣称 master–worker 全链路达成。
+Coordinator 中断续跑、Worker 重启和镜像丢失组合的新格式专用验证、完整语义验收与最终回归均未完成，不能据此宣称 master–worker 全链路达成。

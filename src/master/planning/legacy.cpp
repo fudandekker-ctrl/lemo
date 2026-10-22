@@ -1,7 +1,7 @@
 #include "cspark/master/planning.hpp"
 #include <stdexcept>
 
-namespace cspark {
+namespace cspark::legacy {
 namespace {
 void require(bool value, const std::string &message) {
     if (!value) throw std::runtime_error("execution plan: " + message);

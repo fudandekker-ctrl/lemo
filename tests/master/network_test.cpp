@@ -512,7 +512,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         check(node.close_query(table_sessions[i], "table-write-workers"), "table sink cleanup failed");
     }
     std::cout << "PASS two Worker table sinks, field IDs, NULL/BIGINT rows and duplicate delivery\n";
-    auto write_plan = cspark::scan_plan({a, b}, 2);
+    auto write_plan = cspark::legacy::scan_plan({a, b}, 2);
     write_plan.stages[0].operation = cspark::TaskOperation::WriteTable;
     write_plan.stages[0].output_schema[0].id = 17; write_plan.stages[0].output_schema[1].id = 29;
     const auto handoff_job = root / "table-handoff";
@@ -914,7 +914,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     verify_join(fixture, {duplicates}, {b}, root / "flexible-join-cli/result.parquet");
 
     // Three-stage branched DAG, unordered stages, non-contiguous task/stage IDs.
-    auto graph = cspark::inner_join_plan({a}, {b}, 4);
+    auto graph = cspark::legacy::inner_join_plan({a}, {b}, 4);
     auto left_stage = graph.stages[0], right_stage = graph.stages[0], sink = graph.stages[1];
     left_stage.id = 10; left_stage.tasks = {left_stage.tasks[0]}; left_stage.tasks[0].id = 7;
     right_stage.id = 20; right_stage.tasks = {right_stage.tasks[1]}; right_stage.tasks[0].id = 9;
@@ -953,7 +953,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     // A real long-running sibling stage gives the test driver time to remove
     // already-selected shuffle data. No fault hook is installed in the engine.
     for (int loss = 0; loss < 3; ++loss) {
-        auto recovery_plan = cspark::aggregate_plan({a, b}, 1);
+        auto recovery_plan = cspark::legacy::aggregate_plan({a, b}, 1);
         auto producer = recovery_plan.stages[0], barrier = recovery_plan.stages[0], consumer = recovery_plan.stages[1];
         producer.tasks = {producer.tasks[0]};
         barrier.id = 1; barrier.tasks = {barrier.tasks[1]}; barrier.tasks[0].id = 0;
@@ -1002,7 +1002,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     std::cout << "PASS shuffle mirror fallback, producer lineage recomputation and bounded failure\n";
 
     {
-        auto chain = cspark::aggregate_plan({a, b}, 1);
+        auto chain = cspark::legacy::aggregate_plan({a, b}, 1);
         auto source = chain.stages[0], barrier = chain.stages[0], consumers = chain.stages[1];
         source.tasks = {source.tasks[0]};
         cspark::PlanStage middle{1, cspark::TaskOperation::ScanProject, cspark::partial_sum_schema(),
@@ -1054,7 +1054,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     }
 
     for (int loss = 0; loss < 3; ++loss) {
-        auto final_plan = cspark::aggregate_plan({a, b}, 1);
+        auto final_plan = cspark::legacy::aggregate_plan({a, b}, 1);
         auto output = final_plan.stages[0];
         output.operation = cspark::TaskOperation::ScanProject; output.output_schema = cspark::total_schema();
         output.local_sql = "SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS total FROM input WHERE "
@@ -1132,15 +1132,16 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     check(preflight.attempts().empty() && !fs::exists(root / "preflight/result.parquet"), "preflight dispatched work");
     std::cout << "PASS configurable partitions/files, graph topology, CLI and preflight rejection\n";
     for (const auto &attempt : joined.attempts()) {
-        if (attempt.identity.stage_id != 1) continue;
         auto in = std::ifstream(root / "join/tasks" / (cspark::task_name(attempt.identity) + ".remote"));
         std::ostringstream text; text << in.rdbuf();
         auto request = cspark::decode_remote_task(text.str());
-        check(request.spec.left_input_count == 2, "lost join side boundary in protocol");
-        request.spec.left_input_count = 0;
-        rejects([&] { cspark::encode_remote_task(request); }, "join without left inputs");
-        request.spec.left_input_count = static_cast<uint32_t>(request.spec.inputs.size());
-        rejects([&] { cspark::encode_remote_task(request); }, "join without right inputs");
+        if (request.spec.input_ports.size() != 2) continue;
+        check(request.spec.input_ports[0].inputs.size() == 2 && request.spec.input_ports[1].inputs.size() == 2,
+              "lost Join side boundary in typed ports");
+        for (size_t side = 0; side < 2; ++side) {
+            auto broken = request; broken.spec.input_ports[side].inputs.clear();
+            rejects([&] { cspark::encode_remote_task(broken); }, "Join without input side");
+        }
     }
     cspark::NetworkCoordinator empty_left(root / "empty-left", nodes), empty_right(root / "empty-right", nodes);
     verify_join(fixture, {empty}, {b}, empty_left.inner_join({empty}, {b}));
@@ -1153,7 +1154,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     fixture.query("COPY (SELECT '1'::VARCHAR AS user_id, 2::BIGINT AS amount) TO " +
                   cspark::sql_string(invalid.string()) + " (FORMAT PARQUET)");
     cspark::NetworkCoordinator bad_join(root / "bad-join", nodes);
-    rejects([&] { bad_join.inner_join({invalid}, {b}); }, "join key type mismatch");
+    rejects([&] { bad_join.inner_join({invalid}, {b}); }, "scan schema differs from contract");
     check(!fs::exists(root / "bad-join/result.parquet"), "invalid join published output");
     for (const auto &attempt : bad_join.attempts()) check(attempt.identity.attempt_id == 0, "schema error retried");
     std::cout << "PASS join duplicates, NULLs, wide payload, multiple shards, empty sides, CLI and schema rejection\n";
@@ -1164,13 +1165,15 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     fixture.query("COPY (SELECT 1::BIGINT AS user_id, i::BIGINT AS amount FROM range(1000000) t(i)) TO " +
                   cspark::sql_string(large.string()) + " (FORMAT PARQUET)");
     cspark::NetworkCoordinator join_retry(root / "join-retry", {join_victim.endpoint, second.endpoint});
-    auto join_future = std::async(std::launch::async, [&] { return join_retry.inner_join({large}, {b}); });
-    wait_running(join_victim, {join_retry.query_id(), 0, 0, 0});
+    const auto retry_join_plan = cspark::inner_join_plan({large},{b});
+    const auto retry_source = cspark::validate_plan(retry_join_plan).front();
+    auto join_future = std::async(std::launch::async, [&] { return join_retry.execute(retry_join_plan); });
+    wait_running(join_victim, {join_retry.query_id(), retry_source, 0, 0});
     join_victim.stop();
     verify_join(fixture, {large}, {b}, join_future.get());
     bool join_recovered = false;
     for (const auto &attempt : join_retry.attempts()) {
-        if (attempt.identity.stage_id == 0 && attempt.identity.task_id == 0 && attempt.identity.attempt_id > 0 &&
+        if (attempt.identity.stage_id == retry_source && attempt.identity.task_id == 0 && attempt.identity.attempt_id > 0 &&
             attempt.state == "selected" && attempt.worker.str() == second.endpoint.str()) join_recovered = true;
     }
     check(join_recovered, "join failed to retry on surviving worker");
@@ -1326,7 +1329,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     check(!completed_cancel.request_cancel() && fs::exists(completed_path), "cancel accepted after publication");
     std::cout << "PASS coordinator cancel before start, during execution and after publication\n";
 
-    auto merge_plan = cspark::aggregate_plan({a}, 1);
+    auto merge_plan = cspark::legacy::aggregate_plan({a}, 1);
     merge_plan.result_sql = "SELECT SUM(SIN(i::DOUBLE)) FROM input CROSS JOIN range(1000000000000) t(i)";
     cspark::NetworkCoordinator merge_cancel(root / "cancel-merge", {first.endpoint});
     auto merge_future = std::async(std::launch::async, [&] { return merge_cancel.execute(merge_plan); });
@@ -1620,7 +1623,7 @@ int main(int argc, char **argv) {
             return 0;
         }
         if ((argc == 5 || argc == 6) && (std::string(argv[1]) == "--resume-fixture" || std::string(argv[1]) == "--resume-fixture-budget" || std::string(argv[1]) == "--resume-table-fixture")) {
-            auto plan = cspark::aggregate_plan({argv[3]}, 2);
+            auto plan = cspark::legacy::aggregate_plan({argv[3]}, 2);
             // A larger real computation leaves time to observe and stop an
             // external Worker; no delay/fault behavior is added to production.
             const std::string iterations = argc == 6 ? "1000000000" : "100000000";
