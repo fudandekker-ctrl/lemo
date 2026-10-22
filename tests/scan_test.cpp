@@ -1,5 +1,6 @@
 #include "cspark/scan.hpp"
 #include "cspark/sql.hpp"
+#include "cspark/bound_plan.hpp"
 #include "cspark/executor.hpp"
 #include <fstream>
 #include <future>
@@ -187,6 +188,23 @@ int main(int argc, char **argv) {
         NetworkCoordinator old_query(root / "old", {worker.endpoint()});
         check(rows(old_query.execute(old_plan), root / "check-old") == 4, "old plan read new snapshot");
         compare(old, root / "old/result.parquet");
+        if (!remote) {
+            BoundPlan contract; contract.source_name="orders";contract.source_schema=old.table.schema;contract.snapshot=old.table.snapshot;
+            contract.nodes={{1,BoundNodeKind::Scan,0,{},{}},
+                {2,BoundNodeKind::Aggregate,1,{},{{{1,"total",{TypeKind::Decimal,38,0},true},
+                    {BoundExprKind::Column,{},2,{},{}}}}}};
+            const auto contract_file=root / "pinned.bound";
+            {std::ofstream out(contract_file);out<<encode_bound_plan(contract);}
+            rejects([&]{lower_bound_plan(contract,{{"orders",current.table}});},"stale source snapshot");
+            std::vector<std::string> args{argv[3],"sql",(root / "bound-old-cli").string(),"--bound-plan",contract_file.string(),
+                "--catalog",catalog_server.endpoint().str(),"--catalog-table","orders","--extensions",argv[2],"--worker",worker.endpoint().str(),"--partitions","4"};
+            std::vector<char *> child;for(auto &arg:args)child.push_back(arg.data());child.push_back(nullptr);
+            pid_t pid;check(posix_spawn(&pid,argv[3],nullptr,nullptr,child.data(),environ)==0,"bound CLI spawn failed");
+            int status=0;check(waitpid(pid,&status,0)==pid && WIFEXITED(status) && WEXITSTATUS(status)==0,"bound snapshot CLI failed");
+            compare(old,root / "bound-old-cli/result.parquet","SELECT SUM(amount) AS total FROM orders");
+            check(catalog.load("orders").revision==3,"bound execution changed Catalog head");
+            std::cout<<"PASS public contract CLI pinned historical Catalog revision after head advance\n";
+        }
         NetworkCoordinator repeated(root / "old-replayed", {worker.endpoint()});
         check(rows(repeated.execute(old_plan), root / "check-replayed") == 4, "reused plan refreshed snapshot");
         NetworkCoordinator latest(root / "latest", {worker.endpoint()});

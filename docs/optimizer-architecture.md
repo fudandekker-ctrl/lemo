@@ -15,7 +15,7 @@
 
 ## PostgreSQL 的复用边界
 
-目标保留 PG 前端方向。当前 `src/sql.cpp` 使用 libpg_query 解析，再由自有绑定器生成 `LogicalPlan`；它没有接入 PG planner。完整 PG 优化器的复用深度仍需专项验证，不能把当前自有规划实现视为已完成该目标。
+目标保留 PG 前端方向。当前 `src/sql.cpp` 使用 libpg_query 解析，再由自有绑定器生成 `LogicalPlan`；默认入口没有接入 PG planner。另有 [P02 显式桥接](bound-plan.md)，将真实 PG 单表计划转换为公共计划并分布式执行；仍使用模拟统计和 PG 单机成本，尚非完整分布式优化器。
 
 后续验证须证明 PG 规划如何访问独立 Catalog 的固定快照、类型、函数与统计，如何表达远程扫描、Exchange 和 DuckDB 片段，以及如何计算网络和执行成本。先固定这些对接契约，再比较复用 PG planner 与继续扩展现有规划层的工作量；不直接将原生 PG 物理计划下发给 Worker。
 

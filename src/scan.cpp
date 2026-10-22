@@ -25,6 +25,8 @@ int64_t integer(const std::string &value) {
     return number;
 }
 DataType iceberg_type(std::string type) {
+    if (type == "int") return {TypeKind::Integer};
+    if (type == "date") return {TypeKind::Date};
     if (type == "long") return {};
     if (type == "string") return {TypeKind::Varchar};
     if (type == "boolean") return {TypeKind::Boolean};

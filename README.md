@@ -1,18 +1,18 @@
 # cspark
 
-首批 P01/S01/E01 已完成并集成：真实 PG planner 独立实验、最终选中阶段统计、Worker 固定两槽资源配置。交付、验证与后续边界见 [实现任务入口](docs/work-items/README.md)。PG 实验尚未替换生产 SQL 入口，阶段统计尚未用于 AQE。
+首批 P01/S01/E01 已完成并集成：真实 PG planner 独立实验、最终选中阶段统计、Worker 固定两槽资源配置。交付、验证与后续边界见 [实现任务入口](docs/work-items/README.md)。默认 SQL 入口仍保留旧路径，阶段统计尚未用于 AQE。随后 [P02 公共计划桥接](docs/bound-plan.md) 已提供显式 PG → 公共计划 → C++ → DuckDB 的单表执行切片。
 
 用 C++ 实现分布式执行层、用 DuckDB 实现节点内部计算的实验项目。
 
 后续架构讨论和分支任务从 [设计与协作入口](docs/design/README.md) 开始，其中包含七模块总路线、接口契约草案、独立任务卡和 Git 交接流程；已确认方向与待评审方案分别标明。
 
-后续优化采用全局初始规划、分布式 AQE 和 DuckDB 局部优化分工；当前 PG 接入仍限于 parser，AQE 尚未实现。职责、现有代码缺口及分步验收见 [优化器架构](docs/optimizer-architecture.md)。
+后续优化采用全局初始规划、分布式 AQE 和 DuckDB 局部优化分工；默认 SQL 入口仍使用 PG parser；另有显式公共计划入口连接真实 PG planner，限于已列明的单表子集。AQE 尚未实现。职责、现有代码缺口及分步验收见 [优化器架构](docs/optimizer-architecture.md)。
 
 当前通过统一执行计划实现两阶段聚合和网络双边 Shuffle Inner Join，聚合提供**本地子进程模式和长驻 Worker 网络模式**。网络模式已完成单机独立进程及 macOS/Linux VM 混合执行、进程故障恢复验证，具备跨主机寻址接口；跨物理主机部署尚未验证，SQL 入口只覆盖明确限定的子集，也不是 Spark 的兼容替代品。
 
 ## 构建和运行
 
-本机验证环境为 macOS arm64、Clang、CMake 和 Ninja。需要 Python 3 下载依赖；运行时不依赖 Python。
+本机验证环境为 macOS arm64、Clang、CMake 和 Ninja。需要 Python 3 下载依赖；C++ 执行运行时不依赖 Python。可选 PG 前端编译工具另需 Python 和私有 PG 17.4。
 
 ```sh
 python3 scripts/bootstrap_duckdb.py
@@ -78,6 +78,10 @@ CLI 每侧一个文件；C++ `NetworkCoordinator::inner_join(left, right)` 接�
 ## SQL 查询与 EXPLAIN
 
 新增 `sql` 命令，可注册 Parquet 表并自动生成执行计划，支持列投影、比较过滤、SUM/COUNT（全局或按键分组）和单键 Inner Join。`explain` 读取本地 Parquet 元信息后查看计划，无需 Worker、不提交任务。不支持的语法会明确拒绝。命令示例、语义和限制见 [SQL 使用说明](docs/sql.md)。
+
+## 显式 PG 公共计划入口
+
+`tools/pg_frontend/compile.py` 用真实 PG 17.4 编译固定五字段映射的查询，导出公共带类型计划；`sql` / `explain --bound-plan FILE` 校验后生成现有执行图。支持扫描、过滤、列投影和一个无分组 SUM，包含固定 Catalog revision/快照核验与 DECIMAL(38,0) 溢出检查。示例、语义与固定映射限制见 [公共计划 v1](docs/bound-plan.md)；实际完整链路和回归见 [P02 交付](docs/work-items/P02-result.md)。默认 `--sql` 入口没有自动切换。
 
 ## 统一执行计划与可配置查询
 

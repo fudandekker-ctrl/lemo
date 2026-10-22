@@ -4,6 +4,7 @@
 #include "cspark/network.hpp"
 #include "cspark/coordinator_checkpoint.hpp"
 #include "cspark/sql.hpp"
+#include "cspark/bound_plan.hpp"
 #include "cspark/table.hpp"
 #include "cspark/catalog_service.hpp"
 #include "cspark/scan.hpp"
@@ -239,7 +240,7 @@ void run_sql_cli(int argc, char **argv) {
     std::vector<cspark::Endpoint> workers;
     cspark::NetworkOptions options;
     std::string sql, request_id, s3_prefix;
-    fs::path write_directory;
+    fs::path write_directory, bound_plan_path;
     int64_t snapshot_id = 0, timestamp_ms = 0;
     const auto positive = [](const std::string &value) {
         int64_t number = 0;
@@ -272,7 +273,8 @@ void run_sql_cli(int argc, char **argv) {
             if (equal == std::string::npos || equal == 0 || equal + 1 == value.size())
                 throw std::invalid_argument("table registration requires name=file");
             tables[value.substr(0, equal)].files.push_back(value.substr(equal + 1));
-        } else if (key == "--sql" && !sql_set) { sql = value; sql_set = true; }
+        } else if (!insert && key == "--bound-plan" && bound_plan_path.empty() && !value.empty()) { bound_plan_path = value; }
+        else if (key == "--sql" && !sql_set) { sql = value; sql_set = true; }
         else if (key == "--worker" && !explain) workers.push_back(cspark::Endpoint::parse(value));
         else if (key == "--advertise-host" && !explain && !host_set) { options.advertise_host = value; host_set = true; }
         else if (key == "--partitions" && !count_set) {
@@ -292,6 +294,11 @@ void run_sql_cli(int argc, char **argv) {
         cspark::CatalogClient catalog(*catalog_endpoint);
         if (catalog.write_state(request_id)) throw std::invalid_argument("write request already exists; use resume-write");
     }
+    std::optional<cspark::BoundPlan> public_plan;
+    if (!bound_plan_path.empty()) {
+        if (sql_set || strategy_set) throw std::invalid_argument("--bound-plan forbids --sql and --join-strategy");
+        public_plan = cspark::read_bound_plan(bound_plan_path);
+    }
     for (auto &entry : tables) entry.second = cspark::discover_parquet_table(entry.second.files);
     if (!catalog_tables.empty() && !catalog_endpoint) throw std::invalid_argument("--catalog-table requires --catalog");
     if (catalog_endpoint) {
@@ -301,7 +308,13 @@ void run_sql_cli(int argc, char **argv) {
         cspark::ScanPlanner planner(catalog, format, *io);
         for (const auto &name : catalog_tables) {
             if (tables.count(name)) throw std::invalid_argument("duplicate table registration: " + name);
-            tables.emplace(name, planner.pin(name).table);
+            std::optional<int64_t> revision;
+            if (public_plan) {
+                if (name != public_plan->source_name || !public_plan->snapshot)
+                    throw std::invalid_argument("bound Catalog source requires matching fixed snapshot");
+                revision = public_plan->snapshot->catalog_revision;
+            }
+            tables.emplace(name, planner.pin(name, revision).table);
         }
     }
     if (insert) {
@@ -355,9 +368,15 @@ void run_sql_cli(int argc, char **argv) {
         std::cout << "committed revision=" << result.revision << " metadata=" << result.metadata_uri << '\n';
         return;
     }
-    const auto logical = cspark::bind_sql(sql, tables);
-    std::cout << cspark::describe_logical_plan(logical);
-    const auto plan = cspark::lower_logical_plan(logical, count, strategy);
+    const auto plan = [&] {
+        if (public_plan) {
+            std::cout << cspark::encode_bound_plan(*public_plan);
+            return cspark::lower_bound_plan(*public_plan, tables, count);
+        }
+        const auto logical = cspark::bind_sql(sql, tables);
+        std::cout << cspark::describe_logical_plan(logical);
+        return cspark::lower_logical_plan(logical, count, strategy);
+    }();
     std::cout << cspark::describe_plan(plan);
     if (!explain) {
         cspark::NetworkCoordinator coordinator(argv[2], workers, options);
@@ -634,6 +653,7 @@ int main(int argc, char **argv) {
             std::cerr << "  cspark serve BIND_IPV4 PORT WORK_DIRECTORY [ADVERTISE_HOST]\n"
                       << "  cspark demo-data NEW_DIRECTORY\n"
                       << "  cspark explain --table NAME=FILE [--table NAME=FILE ...] --sql SQL [--partitions N]\n"
+                      << "  cspark explain|sql [NEW_JOB_DIRECTORY] --bound-plan FILE --table NAME=FILE|--catalog HOST:PORT --catalog-table NAME [--worker HOST:PORT ...]\n"
                       << "  cspark sql NEW_JOB_DIRECTORY --table NAME=FILE [--table NAME=FILE ...] --sql SQL --worker HOST:PORT [--worker HOST:PORT ...] [--partitions N] [--advertise-host HOST]\n"
                       << "  cspark run-aggregate NEW_JOB_DIRECTORY --input FILE [--input FILE ...] --worker HOST:PORT [--worker HOST:PORT ...] [--partitions N] [--advertise-host HOST]\n"
                       << "  cspark run-join NEW_JOB_DIRECTORY --left FILE [--left FILE ...] --right FILE [--right FILE ...] --worker HOST:PORT [--worker HOST:PORT ...] [--partitions N] [--advertise-host HOST]\n"

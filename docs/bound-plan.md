@@ -1,0 +1,99 @@
+# 公共带类型计划 v1
+
+2026-10-22：用户确认的最小切片已实现。公共契约为 `include/cspark/bound_plan.hpp` 和 `src/bound_plan.cpp`，不是 P01 实验 JSON，也不直接传递 PostgreSQL 原生 Plan。当前为显式选择入口，默认 `--sql` 路径保持原有绑定器。
+
+## 职责与支持范围
+
+```text
+SQL
+  → 私有 PG 17.4 analyze/rewrite/planner
+  → 真实 Plan/Expr 导出（P01 JSON）
+  → tools/pg_frontend/adapt.py
+  → BoundPlan v1：Scan → [Filter] → Project 或 Aggregate(SUM)
+  → 校验固定来源、稳定字段、类型、NULL 与能力
+  → 现有 ExecutionPlan → Stage/Task/Attempt → DuckDB
+```
+
+公共 C++ 层不依赖 PG 指针、OID、Python 或 PG 运行环境；Python/PG 仅用于显式前端编译。公共表示包含 format_version、semantic_version、来源注册名、可选固定快照、来源 Schema 和按依赖顺序排列的节点。节点和表达式是结构化数据，公共计划不携带任意 SQL。
+
+v1 只接受单表 Scan、可选单个 Filter、最终 Project 或一个无分组 SUM。Filter 可嵌套 AND/OR、IS NULL/IS NOT NULL，以及整数/scale=0 DECIMAL、BOOLEAN、DATE 的同语义比较；支持带类型整数、NULL 和有限 ISO 日期常量。字符串比较、字符串/布尔常量、NOT、算术投影、聚合表达式参数、多聚合、分组、Join、排序、Limit、UDF 和未知节点明确拒绝。Project 和 SUM 参数仅引用稳定来源字段。文本可投影，不在本切片引入跨引擎 collation 比较承诺。
+
+来源支持现有 INTEGER、BIGINT、DECIMAL、BOOLEAN、VARCHAR、DATE 类型。投影保留类型；SUM 支持 INTEGER、BIGINT 与 scale=0 DECIMAL，统一返回 nullable DECIMAL(38,0)。PG 的 SUM(INTEGER) 返回 BIGINT、SUM(BIGINT) 返回无界 NUMERIC；适配器显式映射到本契约的有界结果，不声称完整 PG 语义兼容。
+
+SUM 忽略 NULL，空输入/全 NULL 总是恰好一行 NULL。局部结果和最终合并结果都检查 `[-(10^38-1), 10^38-1]`，超界失败且不发布查询结果。局部累加器也有界，因此局部结果超界即失败，即使其他分区可能抵消。这是明确的有界状态语义。DuckDB 的底层 HUGEINT 范围比 DECIMAL(38,0) 宽；同类型 CAST 不能保证检查 38 位界限，故生成 SQL 中显式检查，底层整数加法溢出也传播为失败。
+
+无分组 SUM 下，每个来源文件生成一个局部 ScanProject 任务，输出 `__key=NULL, __value=局部 SUM`；一个最终 ScanProject 消费全部选中局部结果，产生一个 total。`--partitions 4` 不把全局 SUM 拆成四个结果。沿用现有调度/重试/发布与检查点；续跑依赖已保存 ExecutionPlan，不重新调用 PG 或重新读取 latest。
+
+## 身份与固定读取
+
+字段引用是来源 Schema 的稳定 field_id，不是列位置、PG Var slot 或显示名称。绑定时逐项检查来源字段 ID、名称和类型；来源允许使用保守 nullable=true，但不能把实际 nullable 字段声明为 NOT NULL。
+
+Catalog 来源的快照包含 table_id、catalog_revision、metadata_uri、snapshot_id。执行入口按计划要求的 revision 调用 ScanPlanner.pin，再逐项核对，不能先读 latest 然后覆盖版本字段。初始无快照表允许 snapshot_id=0；已有快照不得缺失身份。计划与实际来源的 snapshot 模式不匹配也拒绝。表头前进不改变已固定查询。
+
+本地 `--table NAME=FILE` 来源无 Catalog 快照，必须使用 snapshot=0 的模式标志（表示无 Catalog 绑定，区别于上段有绑定且 snapshot_id=0）。其文件集合由调用方注册，Coordinator 按现有执行上下文固定内容指纹，恢复核对原内容。公共计划自身不证明本地文件在编译时与执行时相同；本地模式不是 Iceberg 快照承诺。
+
+## 版本化文本协议
+
+使用 `encode_bound_plan` / `decode_bound_plan` / `read_bound_plan`。最大 4 MiB，最多 3 个关系节点、10000 个字段/输出、10000 个表达式，表达式深度小于 64。字符串采用 `std::quoted` 的引号和反斜杠转义；不是 JSON 字符串转义。未知版本、未知节点、负数计数、重复身份、畸形表达式、缺失/越界字段、错误类型/NULL 声明和尾随内容拒绝。
+
+固定类型编号：0=BIGINT、1=DECIMAL、2=BOOLEAN、3=VARCHAR、4=DATE、5=INTEGER；后接 precision、scale，非 DECIMAL 两者必须为 0。未来不能通过调整 C++ 枚举顺序改变 v1 含义。节点编号从 1 连续递增，input 必须指向紧邻上游，Scan input=0。输出字段有自身 ID；表达式引用仍属于来源字段空间。v1 的 `sum` 节点就是当前唯一的 Aggregate 能力，不表示任意聚合函数注册。
+
+示例（BIGINT id/amount，来源注册名 orders，本地模式）：
+
+```text
+CSPARK_BOUND_PLAN 1
+semantics 1
+source "orders"
+snapshot 0
+schema 2
+field 1 "id" 0 0 0 1
+field 2 "amount" 0 0 0 1
+nodes 3
+node 1 scan 0
+outputs 0
+node 2 filter 1
+expr compare 2 0 0 0 ">" 2
+expr column 0 0 0 1 "" 0
+expr integer 0 0 0 0 "10" 0
+outputs 0
+node 3 sum 2
+outputs 1
+field 1 "total" 1 38 0 1
+expr column 0 0 0 2 "" 0
+end
+```
+
+## PG 桥接与运行
+
+本次 PG 适配器仍限定 P01 的五字段 `p01.catalog_orders(id INTEGER, amount BIGINT, label TEXT, active BOOLEAN, day DATE)` 映射；稳定字段 ID 为 1..5。不能拿它编译任意 Catalog 表；外部绑定必须有相同 ID/名称/类型，否则 C++ 拒绝。新的私有编译环境不向 PG 声明比实际来源更强的 NOT NULL 约束，避免优化器删掉合法的 NULL 过滤。使用模拟统计，不连接业务 Catalog 自动镜像元信息；源数据始终由 C++ 读取，不由 PG 执行整个查询。
+
+```sh
+python3 tools/pg_frontend/compile.py \
+  --sql 'SELECT SUM(amount) AS total FROM p01.catalog_orders WHERE id > 10' \
+  --source orders --output runs/orders.bound
+```
+
+首次校验下载并构建固定 PG 17.4；默认 `.deps/p01`，可用 `--deps PATH` 指向同机已校验私有安装。每次新建本任务的 PG data 和 Unix socket，不监听 TCP；退出时停止自身实例。计划输出旁保留 `.pg.json`，构建和 PG 日志在 runs。不能复用用户已有数据库。也可用 `adapt.py PG_JSON NEW_PLAN --source orders` 转换已有真实导出。
+
+启动两个现有 Worker 后：
+
+```sh
+./build/cspark explain --bound-plan runs/orders.bound \
+  --table orders=/absolute/a.parquet --table orders=/absolute/b.parquet
+./build/cspark sql runs/orders-query --bound-plan runs/orders.bound \
+  --table orders=/absolute/a.parquet --table orders=/absolute/b.parquet \
+  --worker 127.0.0.1:9101 --worker 127.0.0.1:9102 --partitions 4
+```
+
+这里 Parquet 必须与上述五字段映射一致。对于两字段 id/amount 表，可以使用前一节公共计划或 C++ API，不能交给固定五字段 PG 适配器静默补列。
+
+Catalog 模式：编译时额外传 `--snapshot trusted-binding.json`，其中恰好包含 `table_id`、`catalog_revision`、`metadata_uri`、`snapshot_id`；这是来自受信任 Catalog 固定结果的外部绑定，不是 PG 实例 OID。执行时改用 `--catalog HOST:PORT --catalog-table orders --extensions DIR`。C++ 独立核验绑定身份、Schema 与真实 Iceberg 元信息。`--bound-plan` 与 `--sql`、`--join-strategy` 互斥；拒绝时不静默退回旧绑定器。
+
+## 验证与限制
+
+- `bound_plan`：编码往返、版本/结构/表达式/字段/NULL 拒绝、非顺序稳定字段 ID、固定快照各字段核对及单一最终消费者。
+- `bound_plan_network`：两个真实 Worker，投影/过滤/SUM 袋语义对照，空 Parquet 与显式空来源，全 NULL，大 BIGINT 精确和，底层整数溢出、跨局部结果的 DECIMAL 范围溢出，以及真实 Worker SIGKILL 后重新选择 Attempt。
+- `pg_bound_plan`：真实 PG 17.4 编译、结构转换、两个 Worker 执行；双向 EXCEPT ALL；允许 NULL 的 id、日期过滤、错误版本/字段拒绝；真实五类型 Iceberg 表经独立 Catalog 提交后，计划固定旧 revision，表头更新后仍读取旧快照。
+- 既有 `iceberg_scan` 增加公共计划 CLI 的历史版本验证。为上述完整链路补齐现有 Iceberg int/date 映射，未改任务/网络/检查点协议。
+
+`pg_bound_plan` 需 `CSPARK_PG_FRONTEND_DEPS` 和 `CSPARK_S3_TEST_PYTHON`（含 DuckDB/PyIceberg/PyArrow），以及已安装 DuckDB 扩展；未注册该测试的构建不能声称验证了真实 PG 链路。最终证据见 [P02 交付](work-items/P02-result.md)。未验证 Linux、物理多机、通用 Catalog 镜像、分布式成本规划、AQE、全量 SQL 或完整 PG/Spark 兼容。

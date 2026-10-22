@@ -4,6 +4,7 @@
 #include "cspark/executor.hpp"
 #include "cspark/immutable_file.hpp"
 #include "cspark/sql.hpp"
+#include "cspark/bound_plan.hpp"
 #include "cspark/table.hpp"
 
 #include <arpa/inet.h>
@@ -1478,11 +1479,86 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     check(timeout.attempts().size() <= 2, "network attempt cap was ignored");
     std::cout << "PASS permanent SQL error and bounded network failure\n";
 }
+void run_bound_contract(const fs::path &executable, const fs::path &root) {
+    using namespace cspark;
+    Worker first(executable, root / "first"), second(executable, root / "second");
+    DuckDBExecutor db((root / "fixture-spill").string());
+    const auto a = root / "a.parquet", b = root / "b.parquet", empty = root / "empty.parquet";
+    db.query("COPY (SELECT * FROM (VALUES (1::BIGINT,10::BIGINT),(11,20),(12,NULL),(11,20)) t(user_id,amount)) TO " + sql_string(a.string()) + " (FORMAT PARQUET)");
+    db.query("COPY (SELECT * FROM (VALUES (15::BIGINT,30::BIGINT),(NULL,50),(16,-5)) t(user_id,amount)) TO " + sql_string(b.string()) + " (FORMAT PARQUET)");
+    db.query("COPY (SELECT NULL::BIGINT user_id,NULL::BIGINT amount WHERE false) TO " + sql_string(empty.string()) + " (FORMAT PARQUET)");
+    BoundPlan p; p.source_name="orders"; p.source_schema=raw_schema();
+    PlanExpression key{BoundExprKind::Column,{},1,{},{}}, value{BoundExprKind::Column,{},2,{},{}}, ten{BoundExprKind::Integer,{},0,"10",{}};
+    p.nodes={{1,BoundNodeKind::Scan,0,{},{}},
+        {2,BoundNodeKind::Filter,1,PlanExpression{BoundExprKind::Compare,{TypeKind::Boolean},0,">",{key,ten}},{}},
+        {3,BoundNodeKind::Aggregate,2,{},{{{1,"total",{TypeKind::Decimal,38,0},true},value}}}};
+    const TableDefinition source({a,b},p.source_schema);
+    const std::vector<Endpoint> workers{first.endpoint,second.endpoint};
+    for (unsigned n : {1u,4u}) {
+        NetworkCoordinator query(root / ("sum-"+std::to_string(n)),workers);
+        const auto graph=lower_bound_plan(decode_bound_plan(encode_bound_plan(p)),{{"orders",source}},n);
+        check(graph.stages[1].tasks.size()==1,"global SUM was partitioned into multiple consumers");
+        verify(db,{a,b},query.execute(graph),"SELECT CAST(SUM(amount) AS DECIMAL(38,0)) AS total FROM input WHERE user_id>10");
+    }
+    auto projected=p;projected.nodes.back().kind=BoundNodeKind::Project;
+    projected.nodes.back().outputs={{{9,"id",{},true},key}};
+    NetworkCoordinator projection(root / "projection",workers);
+    verify(db,{a,b},projection.execute(lower_bound_plan(projected,{{"orders",source}},4)),"SELECT user_id AS id FROM input WHERE user_id>10");
+    auto no_values=p;no_values.nodes[1].predicate=PlanExpression{BoundExprKind::IsNull,{TypeKind::Boolean},0,{}, {value}};
+    NetworkCoordinator nulls(root / "nulls",workers);
+    const auto null_result=nulls.execute(lower_bound_plan(no_values,{{"orders",source}},4));
+    check(scalar(db,"SELECT COUNT(*)::BIGINT FROM read_parquet("+sql_string(null_result.string())+") WHERE total IS NULL")==1,"all-NULL SUM is not one NULL row");
+    for (int kind=0;kind<2;++kind) {
+        auto empty_source=source;empty_source.files={empty};
+        if(kind) {empty_source.files.clear();empty_source.empty_source=true;}
+        NetworkCoordinator query(root / ("empty-"+std::to_string(kind)),workers);
+        const auto result=query.execute(lower_bound_plan(p,{{"orders",empty_source}},4));
+        check(scalar(db,"SELECT COUNT(*)::BIGINT FROM read_parquet("+sql_string(result.string())+") WHERE total IS NULL")==1,"empty SUM is not one NULL row");
+    }
+    // Exact large integer arithmetic, above DOUBLE's exact range.
+    const auto large=root / "large.parquet";
+    db.query("COPY (SELECT * FROM (VALUES (11::BIGINT,9223372036854775807::BIGINT),(12,9223372036854775807)) t(user_id,amount)) TO "+sql_string(large.string())+" (FORMAT PARQUET)");
+    NetworkCoordinator precise(root / "precise",workers);
+    verify(db,{large},precise.execute(lower_bound_plan(p,{{"orders",TableDefinition({large},p.source_schema)}})),"SELECT CAST(SUM(amount) AS DECIMAL(38,0)) AS total FROM input WHERE user_id>10");
+    // A DECIMAL input lets a tiny fixture hit the same checked SUM state boundary.
+    const auto overflow=root / "overflow.parquet";
+    db.query("COPY (SELECT 11::BIGINT user_id, CAST('90000000000000000000000000000000000000' AS DECIMAL(38,0)) amount FROM range(2)) TO "+sql_string(overflow.string())+" (FORMAT PARQUET)");
+    auto wide=p;wide.source_schema[1].type={TypeKind::Decimal,38,0};wide.nodes.back().outputs[0].expression.type={TypeKind::Decimal,38,0};
+    NetworkCoordinator failure(root / "overflow",workers);
+    bool huge_overflow=false;
+    try {failure.execute(lower_bound_plan(wide,{{"orders",TableDefinition({overflow},wide.source_schema)}}));}
+    catch(const std::exception &e) {huge_overflow=std::string(e.what()).find("Overflow")!=std::string::npos;}
+    check(huge_overflow,"SUM did not report backing integer overflow");
+    check(!fs::exists(root / "overflow/result.parquet"),"overflow published result");
+    const auto edge_a=root / "edge-a.parquet", edge_b=root / "edge-b.parquet";
+    for(const auto &path : {edge_a,edge_b})
+        db.query("COPY (SELECT 11::BIGINT user_id, CAST('60000000000000000000000000000000000000' AS DECIMAL(38,0)) amount) TO "+sql_string(path.string())+" (FORMAT PARQUET)");
+    NetworkCoordinator decimal_failure(root / "decimal-overflow",workers);
+    bool decimal_overflow=false;
+    try {decimal_failure.execute(lower_bound_plan(wide,{{"orders",TableDefinition({edge_a,edge_b},wide.source_schema)}}));}
+    catch(const std::exception &e) {decimal_overflow=std::string(e.what()).find("SUM exceeds DECIMAL(38,0)")!=std::string::npos;}
+    check(decimal_overflow,"SUM did not enforce DECIMAL range across partial states");
+    check(!fs::exists(root / "decimal-overflow/result.parquet"),"DECIMAL range overflow published result");
+    NetworkCoordinator retry(root / "retry",workers);
+    first.stop(); // Real owned process dies after discovery, before its first submit.
+    const auto result=retry.execute(lower_bound_plan(p,{{"orders",source}},4));
+    verify(db,{a,b},result,"SELECT CAST(SUM(amount) AS DECIMAL(38,0)) AS total FROM input WHERE user_id>10");
+    bool replaced=false;
+    for(const auto &a : retry.attempts()) if(a.identity.attempt_id>0 && a.state=="selected") replaced=true;
+    check(replaced,"public SUM did not retry after real Worker SIGKILL");
+    verify_statistics(root / "retry",retry.query_id());
+    std::cout<<"PASS public plan network projection/filter/SUM, empty/NULL, exact BIGINT, overflow and real Worker death retry\n";
+}
+
 }
 
 int main(int argc, char **argv) {
     const auto root = fs::temp_directory_path() / ("cspark network 'quoted'-" + std::to_string(getpid()));
     try {
+        if (argc == 3 && std::string(argv[1]) == "--bound-plan") {
+            check(fs::create_directory(root), "fresh bound test directory required");
+            run_bound_contract(fs::canonical(argv[2]),root); fs::remove_all(root); return 0;
+        }
         if (argc == 4 && std::string(argv[1]) == "--consumer-state") {
             cspark::NetworkClient client(cspark::Endpoint::parse(argv[2]));
             std::cout << client.status(client.health(), {argv[3], 1, 0, 0}).state << '\n';
