@@ -117,9 +117,9 @@ def main():
             plan=run(b,'SELECT sum(value) AS total FROM "lake.sales".payments WHERE key > 1','external-old','SELECT 40::DECIMAL(38,0) AS total',planner)
             run(b,'SELECT note,key FROM "lake.sales".payments WHERE value IS NULL','external-null',"SELECT 'null'::VARCHAR AS note,NULL::INTEGER AS key",planner)
             run(b,'SELECT value,key,note FROM "lake.sales".payments','external-bag',"SELECT * FROM (VALUES (10::BIGINT,1::INTEGER,'first'::VARCHAR),(20,2,'duplicate'),(20,2,'duplicate'),(NULL,NULL,'null'))",planner)
-            for sql in ['SELECT sum(value) FROM "lake.sales".payments GROUP BY key',
+            for sql in ['SELECT sum(value) FROM "lake.sales".payments GROUP BY key,value',
                         'SELECT * FROM pg_catalog.pg_class',
-                        'SELECT count(*) FROM "lake.sales".payments']:
+                        'SELECT avg(value) FROM "lake.sales".payments']:
                 try: planner.export(sql,b['source'],b['snapshot'])
                 except (subprocess.CalledProcessError,ValueError): pass
                 else: raise AssertionError('unsupported query accepted')

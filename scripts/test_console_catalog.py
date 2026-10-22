@@ -71,6 +71,17 @@ def main():
         passed.append('Catalog-only startup, real schemas, exact IDs and no connection properties exposed')
         explain=wait(query(a,'explain'))
         assert explain['binding']['snapshot']==a['snapshot'] and explain['stages'] and not explain['attempts'] and not explain['result']
+        for binding in (a,b):
+            internal=binding['kind']=='internal'
+            sql=('SELECT stock,COUNT(*) AS n,SUM(stock) AS total FROM "internal.sales".inventory GROUP BY stock HAVING COUNT(*)>0' if internal else
+                 'SELECT key,COUNT(*) AS n,COUNT(value) AS nn,SUM(value) AS total FROM "lake.sales".payments GROUP BY key HAVING COUNT(*)>0')
+            grouped=wait(api('/api/queries',{'sql':sql,'frontend':'pg','source':binding['source'],'binding_id':binding['id'],
+                                           'mode':'execute','partitions':4,'strategy':'shuffle'}))
+            assert len(grouped['stages'])==3 and grouped['binding']['snapshot']==binding['snapshot']
+            rows=grouped['result']['rows']
+            if internal: assert sorted(rows,key=str)==sorted([['4','1','4'],['7','1','7'],[None,'1',None]],key=str)
+            else: assert sorted(rows,key=str)==sorted([['1','1','1','10'],['2','2','2','40'],[None,'1','0',None]],key=str)
+        passed.append('PG grouped multi-aggregate and HAVING through real HTTP with actual three-stage plans')
         # A binding is pinned before head advances, even if the query starts later.
         fixture.advance()
         old_a=wait(query(a));old_b=wait(query(b))
@@ -101,7 +112,7 @@ def main():
         reject('/api/catalog/resolve',{'table':fixture.tables[0]})
         assert api('/api/queries/'+old_a['id'])['binding']==old_a['binding']
         passed.append('unconfigured/mismatched/expired bindings and unavailable authority reject without fallback')
-        assert len(api('/api/state')['queries'])==5
+        assert len(api('/api/state')['queries'])==7
     finally:
         process.terminate()
         try: process.wait(timeout=15)

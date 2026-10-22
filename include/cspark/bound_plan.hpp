@@ -4,8 +4,8 @@
 namespace cspark {
 // Public v1 is deliberately linear: Scan -> [Filter] -> Project or Aggregate.
 // Field references are stable source IDs, never PG slots/OIDs or SQL fragments.
-enum class BoundNodeKind { Scan, Filter, Project, Aggregate };
-enum class BoundExprKind { Column, Integer, Null, Compare, And, Or, IsNull, IsNotNull, Date };
+enum class BoundNodeKind { Scan, Filter, Project, Aggregate, AggregateSet };
+enum class BoundExprKind { Column, Integer, Null, Compare, And, Or, IsNull, IsNotNull, Date, Decimal };
 struct PlanExpression {
     BoundExprKind kind = BoundExprKind::Column;
     DataType type;
@@ -17,12 +17,21 @@ struct PlanOutput {
     ColumnField field;
     PlanExpression expression; // Aggregate v1: exactly one SUM argument.
 };
+enum class BoundAggregateFunction { Sum, Count, CountStar, Min, Max };
+struct PlanAggregate {
+    BoundAggregateFunction function = BoundAggregateFunction::Sum;
+    ColumnField field;
+    std::optional<PlanExpression> argument;
+};
 struct BoundPlanNode {
     uint32_t id = 0;
     BoundNodeKind kind = BoundNodeKind::Scan;
     uint32_t input = 0;
     std::optional<PlanExpression> predicate;
     std::vector<PlanOutput> outputs;
+    std::optional<PlanOutput> group = {};
+    std::vector<PlanAggregate> aggregates = {};
+    std::optional<PlanExpression> having = {};
 };
 struct BoundPlan {
     uint32_t format_version = 1;

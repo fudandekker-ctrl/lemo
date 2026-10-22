@@ -1,4 +1,5 @@
 #include "cspark/bound_plan.hpp"
+#include "bound_aggregation.hpp"
 #include <algorithm>
 #include <charconv>
 #include <fstream>
@@ -46,6 +47,16 @@ Expression bind(const PlanExpression &e, const Schema &schema, unsigned depth = 
         }
         case BoundExprKind::Null: arity(0); require(e.value.empty(), "NULL carries value"); result = null_expression(e.type); break;
         case BoundExprKind::Date: arity(0); result = date_expression(e.value); break;
+        case BoundExprKind::Decimal: {
+            arity(0); require(e.type == DataType{TypeKind::Decimal,38,0}, "decimal literal type");
+            const size_t start = !e.value.empty() && e.value[0] == '-' ? 1 : 0;
+            require(e.value.size() > start && e.value.size() - start <= 38, "decimal literal width");
+            for (size_t i = start; i < e.value.size(); ++i)
+                require(e.value[i] >= '0' && e.value[i] <= '9', "decimal literal digits");
+            result = std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DecimalLiteral,
+                e.type, false, 0, 0, {}, e.value, 0, {}});
+            break;
+        }
         case BoundExprKind::Compare:
             arity(2);
             require((sum_input(args[0]->type) && sum_input(args[1]->type)) ||
@@ -66,14 +77,16 @@ Expression bind(const PlanExpression &e, const Schema &schema, unsigned depth = 
 }
 const char *node_name(BoundNodeKind k) {
     switch (k) { case BoundNodeKind::Scan:return "scan"; case BoundNodeKind::Filter:return "filter";
-    case BoundNodeKind::Project:return "project"; case BoundNodeKind::Aggregate:return "sum"; }
+    case BoundNodeKind::Project:return "project"; case BoundNodeKind::Aggregate:return "sum";
+    case BoundNodeKind::AggregateSet:return "aggregate"; }
     throw std::invalid_argument("bound plan: unknown node");
 }
 const char *expr_name(BoundExprKind k) {
     switch (k) { case BoundExprKind::Column:return "column"; case BoundExprKind::Integer:return "integer";
     case BoundExprKind::Null:return "null"; case BoundExprKind::Compare:return "compare";
     case BoundExprKind::And:return "and"; case BoundExprKind::Or:return "or"; case BoundExprKind::IsNull:return "is_null";
-    case BoundExprKind::IsNotNull:return "is_not_null"; case BoundExprKind::Date:return "date"; }
+    case BoundExprKind::IsNotNull:return "is_not_null"; case BoundExprKind::Date:return "date";
+    case BoundExprKind::Decimal:return "decimal"; }
     throw std::invalid_argument("bound plan: unknown expression");
 }
 void write_type(std::ostream &out, const DataType &t) { out << static_cast<unsigned>(t.kind) << ' ' << t.precision << ' ' << t.scale; }
@@ -100,15 +113,16 @@ struct Reader {
     PlanExpression expression(unsigned depth = 0) {
         require(depth < 64 && ++expression_count <= 10000, "expression limit"); tag("expr"); auto name = word();
         PlanExpression e; bool found = false;
-        for (unsigned i = 0; i <= static_cast<unsigned>(BoundExprKind::Date); ++i)
+        for (unsigned i = 0; i <= static_cast<unsigned>(BoundExprKind::Decimal); ++i)
             if (name == expr_name(static_cast<BoundExprKind>(i))) { e.kind = static_cast<BoundExprKind>(i); found = true; }
         require(found, "unknown expression"); e.type = type(); e.field_id = number(); e.value = text();
         auto count = number(10000); for (size_t i = 0; i < count; ++i) e.children.push_back(expression(depth + 1)); return e;
     }
 };
 }
+Expression bind_bound_expression(const PlanExpression &expression, const Schema &schema) { return bind(expression, schema); }
 void validate_bound_plan(const BoundPlan &p) {
-    require(p.format_version == 1 && p.semantic_version == 1, "unsupported format/semantic version");
+    require((p.format_version == 1 || p.format_version == 2) && p.semantic_version == 1, "unsupported format/semantic version");
     require(!p.source_name.empty() && p.source_name.size() <= 16384 && p.source_name.find('\0') == std::string::npos, "invalid source name");
     validate_schema(p.source_schema);
     if (p.snapshot) {
@@ -118,6 +132,18 @@ void validate_bound_plan(const BoundPlan &p) {
             p.snapshot->catalog_revision > 0 && p.snapshot->snapshot_id >= 0, "invalid pinned snapshot");
     }
     require(p.nodes.size() == 2 || p.nodes.size() == 3, "unsupported tree shape");
+    if (p.format_version == 1) {
+        std::function<void(const PlanExpression &, unsigned)> old_expression = [&](const auto &e, unsigned depth) {
+            require(depth < 64 && e.kind != BoundExprKind::Decimal, "v1 expression unsupported");
+            for (const auto &child : e.children) old_expression(child, depth + 1);
+        };
+        for (const auto &n : p.nodes) {
+            if (n.predicate) old_expression(*n.predicate, 0);
+            for (const auto &o : n.outputs) old_expression(o.expression, 0);
+        }
+    }
+    for (const auto &n : p.nodes) if (n.kind != BoundNodeKind::AggregateSet)
+        require(!n.group && n.aggregates.empty() && !n.having, "aggregation metadata on non-aggregate node");
     const auto &scan = p.nodes.front();
     require(scan.kind == BoundNodeKind::Scan && scan.id == 1 && !scan.input && !scan.predicate && scan.outputs.empty(), "invalid scan");
     for (size_t i = 1; i < p.nodes.size(); ++i) {
@@ -126,6 +152,9 @@ void validate_bound_plan(const BoundPlan &p) {
         if (i + 1 < p.nodes.size()) {
             require(n.kind == BoundNodeKind::Filter && n.predicate && n.outputs.empty(), "invalid filter");
             require(bind(*n.predicate, p.source_schema)->type == DataType{TypeKind::Boolean}, "filter is not boolean");
+        } else if (p.format_version == 2) {
+            require(n.kind == BoundNodeKind::AggregateSet && !n.predicate, "v2 requires aggregate root");
+            validate_bound_aggregation(n, p.source_schema);
         } else {
             require((n.kind == BoundNodeKind::Project || n.kind == BoundNodeKind::Aggregate) && !n.predicate, "invalid root");
             require(!n.outputs.empty() && n.outputs.size() <= 10000, "output count");
@@ -156,6 +185,18 @@ std::string encode_bound_plan(const BoundPlan &p) {
     for (const auto &n : p.nodes) {
         out << "node " << n.id << ' ' << node_name(n.kind) << ' ' << n.input << '\n';
         if (n.predicate) write_expr(out, *n.predicate);
+        if (n.kind == BoundNodeKind::AggregateSet) {
+            out << "group " << bool(n.group) << '\n';
+            if (n.group) { output_field(n.group->field); write_expr(out, n.group->expression); }
+            out << "aggregates " << n.aggregates.size() << '\n';
+            for (const auto &a : n.aggregates) {
+                out << "aggregate " << bound_aggregate_name(a.function) << '\n';
+                output_field(a.field); out << "argument " << bool(a.argument) << '\n';
+                if (a.argument) write_expr(out, *a.argument);
+            }
+            out << "having " << bool(n.having) << '\n';
+            if (n.having) write_expr(out, *n.having);
+        }
         out << "outputs " << n.outputs.size() << '\n';
         for (const auto &o : n.outputs) { output_field(o.field); write_expr(out, o.expression); }
     }
@@ -164,7 +205,7 @@ std::string encode_bound_plan(const BoundPlan &p) {
 BoundPlan decode_bound_plan(const std::string &text) {
     require(text.size() <= 4 * 1024 * 1024, "protocol exceeds 4 MiB"); Reader r(text); BoundPlan p;
     r.tag("CSPARK_BOUND_PLAN"); p.format_version = r.number(); r.tag("semantics"); p.semantic_version = r.number();
-    require(p.format_version == 1 && p.semantic_version == 1, "unsupported format/semantics");
+    require((p.format_version == 1 || p.format_version == 2) && p.semantic_version == 1, "unsupported format/semantics");
     r.tag("source"); p.source_name = r.text(); r.tag("snapshot");
     if (r.number(1)) { SourceSnapshot s; s.table_id = r.text(); s.catalog_revision = r.number(INT64_MAX); s.metadata_uri = r.text(); s.snapshot_id = r.number(INT64_MAX); p.snapshot = s; }
     const auto read_field = [&]() { r.tag("field"); ColumnField f; f.id = r.number(); f.name = r.text(); f.type = r.type(); f.nullable = r.number(1); return f; };
@@ -172,10 +213,27 @@ BoundPlan decode_bound_plan(const std::string &text) {
     r.tag("nodes"); count = r.number(3);
     for (size_t i = 0; i < count; ++i) {
         r.tag("node"); BoundPlanNode n; n.id = r.number(); const auto name = r.word(); bool found = false;
-        for (unsigned k = 0; k <= static_cast<unsigned>(BoundNodeKind::Aggregate); ++k)
+        for (unsigned k = 0; k <= static_cast<unsigned>(BoundNodeKind::AggregateSet); ++k)
             if (name == node_name(static_cast<BoundNodeKind>(k))) { n.kind = static_cast<BoundNodeKind>(k); found = true; }
         require(found, "unknown node"); n.input = r.number();
         if (n.kind == BoundNodeKind::Filter) n.predicate = r.expression();
+        if (n.kind == BoundNodeKind::AggregateSet) {
+            require(p.format_version == 2, "aggregate requires v2");
+            r.tag("group");
+            if (r.number(1)) { auto f = read_field(); n.group = PlanOutput{f, r.expression()}; }
+            r.tag("aggregates"); auto aggregate_count = r.number(10000);
+            for (size_t j = 0; j < aggregate_count; ++j) {
+                r.tag("aggregate"); const auto function = r.word(); PlanAggregate a; bool known = false;
+                for (unsigned k = 0; k <= static_cast<unsigned>(BoundAggregateFunction::Max); ++k)
+                    if (function == bound_aggregate_name(static_cast<BoundAggregateFunction>(k))) {
+                        a.function = static_cast<BoundAggregateFunction>(k); known = true;
+                    }
+                require(known, "unknown aggregate function"); a.field = read_field(); r.tag("argument");
+                if (r.number(1)) a.argument = r.expression();
+                n.aggregates.push_back(std::move(a));
+            }
+            r.tag("having"); if (r.number(1)) n.having = r.expression();
+        }
         r.tag("outputs"); auto outputs = r.number(10000);
         for (size_t j = 0; j < outputs; ++j) { auto f = read_field(); n.outputs.push_back({f, r.expression()}); }
         p.nodes.push_back(std::move(n));
@@ -200,6 +258,7 @@ ExecutionPlan lower_bound_plan(const BoundPlan &p, const TableCatalog &sources, 
         const auto &actual = field(source.schema, f.id);
         require(actual.name == f.name && actual.type == f.type && (!actual.nullable || f.nullable), "stale source field");
     }
+    if (p.format_version == 2) return lower_bound_aggregation(p, source, partitions);
     LogicalPlan logical; auto definition = source; definition.schema = p.source_schema;
     logical.relations.push_back({1, p.source_name, "s", std::move(definition)});
     if (p.nodes.size() == 3) logical.filter = bind(*p.nodes[1].predicate, p.source_schema);

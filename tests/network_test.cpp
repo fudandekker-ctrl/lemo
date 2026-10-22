@@ -1550,11 +1550,91 @@ void run_bound_contract(const fs::path &executable, const fs::path &root) {
     std::cout<<"PASS public plan network projection/filter/SUM, empty/NULL, exact BIGINT, overflow and real Worker death retry\n";
 }
 
+void run_aggregation_v2(const fs::path &executable, const fs::path &root) {
+    using namespace cspark;
+    Worker first(executable,root/"first"), second(executable,root/"second");
+    const std::vector<Endpoint> workers{first.endpoint,second.endpoint};
+    DuckDBExecutor db((root/"spill").string());
+    const auto a=root/"a.parquet",b=root/"b.parquet",empty=root/"empty.parquet";
+    db.query("COPY (SELECT * FROM (VALUES (1::BIGINT,10::BIGINT),(1,20),(2,NULL),(NULL,50),(2,NULL)) t(user_id,amount)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
+    db.query("COPY (SELECT * FROM (VALUES (1::BIGINT,20::BIGINT),(NULL,-5),(3,-9),(3,NULL)) t(user_id,amount)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
+    db.query("COPY (SELECT NULL::BIGINT user_id,NULL::BIGINT amount WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
+    PlanExpression key{BoundExprKind::Column,{},1,{},{}},value{BoundExprKind::Column,{},2,{}, {}};
+    PlanExpression gref{BoundExprKind::Column,{},101,{},{}},sref{BoundExprKind::Column,{TypeKind::Decimal,38,0},102,{}, {}};
+    BoundPlan p;p.format_version=2;p.source_name="orders";p.source_schema=raw_schema();
+    BoundPlanNode aggregate{2,BoundNodeKind::AggregateSet,1,{},{}};
+    aggregate.group=PlanOutput{{101,"__g",{},true},key};
+    aggregate.aggregates={{BoundAggregateFunction::Sum,{102,"__sum",{TypeKind::Decimal,38,0},true},value},
+        {BoundAggregateFunction::CountStar,{103,"__n",{},false},{}},
+        {BoundAggregateFunction::Count,{104,"__nn",{},false},value},
+        {BoundAggregateFunction::Min,{105,"__lo",{},true},value},
+        {BoundAggregateFunction::Max,{106,"__hi",{},true},value}};
+    aggregate.outputs={{{1,"user_id",{},true},gref},{{2,"total",{TypeKind::Decimal,38,0},true},sref}};
+    for (uint32_t i=103;i<=106;++i)
+        aggregate.outputs.push_back({{i-100,i==103?"n":i==104?"nn":i==105?"lo":"hi",{},i>=105},{BoundExprKind::Column,{},i,{},{}}});
+    p.nodes={{1,BoundNodeKind::Scan,0,{},{}},aggregate};
+    TableDefinition source({a,b},p.source_schema);
+    const auto oracle="SELECT user_id,CAST(SUM(amount) AS DECIMAL(38,0)) AS total,COUNT(*) AS n,COUNT(amount) AS nn,MIN(amount) AS lo,MAX(amount) AS hi FROM input GROUP BY user_id";
+    for (unsigned partitions : {1u,4u}) {
+        NetworkCoordinator query(root/("grouped-"+std::to_string(partitions)),workers);
+        auto graph=lower_bound_plan(decode_bound_plan(encode_bound_plan(p)),{{"orders",source}},partitions);
+        verify(db,{a,b},query.execute(graph),oracle);
+        check(graph.stages.size()==3 && graph.stages[1].tasks.size()==partitions,"v2 aggregate graph incomplete");
+    }
+    auto global=p;global.nodes.back().group.reset();global.nodes.back().outputs.erase(global.nodes.back().outputs.begin());
+    NetworkCoordinator qglobal(root/"global",workers);
+    verify(db,{a,b},qglobal.execute(lower_bound_plan(global,{{"orders",source}},4)),
+        "SELECT CAST(SUM(amount) AS DECIMAL(38,0)) AS total,COUNT(*) AS n,COUNT(amount) AS nn,MIN(amount) AS lo,MAX(amount) AS hi FROM input");
+    auto hidden=p;hidden.nodes.back().outputs.erase(hidden.nodes.back().outputs.begin()+1);
+    hidden.nodes.back().having=PlanExpression{BoundExprKind::Compare,{TypeKind::Boolean},0,">",{sref,{BoundExprKind::Integer,{},0,"0",{}}}};
+    NetworkCoordinator qhidden(root/"hidden-having",workers);
+    verify(db,{a,b},qhidden.execute(lower_bound_plan(hidden,{{"orders",source}},4)),
+        "SELECT user_id,COUNT(*) AS n,COUNT(amount) AS nn,MIN(amount) AS lo,MAX(amount) AS hi FROM input GROUP BY user_id HAVING SUM(amount)>0");
+    for(int no_snapshot=0;no_snapshot<2;++no_snapshot) {
+        auto esource=source;esource.files={empty};
+        if(no_snapshot){esource.files.clear();esource.empty_source=true;}
+        NetworkCoordinator qg(root/("empty-group-"+std::to_string(no_snapshot)),workers);
+        const auto grouped=qg.execute(lower_bound_plan(p,{{"orders",esource}},4));
+        check(scalar(db,"SELECT COUNT(*) FROM read_parquet("+sql_string(grouped.string())+")")==0,"empty grouping invented rows");
+        NetworkCoordinator qn(root/("empty-global-"+std::to_string(no_snapshot)),workers);
+        const auto result=qn.execute(lower_bound_plan(global,{{"orders",esource}},4));
+        check(scalar(db,"SELECT COUNT(*) FROM read_parquet("+sql_string(result.string())+") WHERE total IS NULL AND n=0 AND nn=0 AND lo IS NULL AND hi IS NULL")==1,"empty aggregate NULL/COUNT contract");
+    }
+    // Tiny DECIMAL fixtures exercise the public API's same scale-zero SUM states.
+    auto wide=p;wide.source_schema[1].type={TypeKind::Decimal,38,0};
+    auto &root_node=wide.nodes.back();root_node.aggregates.resize(1);root_node.aggregates[0].argument->type={TypeKind::Decimal,38,0};
+    root_node.outputs.resize(1); // SUM is hidden behind a false HAVING; still must overflow.
+    root_node.having=PlanExpression{BoundExprKind::Compare,{TypeKind::Boolean},0,"<",{sref,{BoundExprKind::Decimal,{TypeKind::Decimal,38,0},0,"0",{}}}};
+    const auto edge_a=root/"edge-a.parquet",edge_b=root/"edge-b.parquet",local=root/"local-overflow.parquet";
+    for(const auto &path:{edge_a,edge_b}) db.query("COPY (SELECT 1::BIGINT user_id,CAST('60000000000000000000000000000000000000' AS DECIMAL(38,0)) amount) TO "+sql_string(path.string())+" (FORMAT PARQUET)");
+    db.query("COPY (SELECT 1::BIGINT user_id,CAST('60000000000000000000000000000000000000' AS DECIMAL(38,0)) amount FROM range(2)) TO "+sql_string(local.string())+" (FORMAT PARQUET)");
+    for (int kind=0;kind<2;++kind) {
+        const auto job=root/(kind?"local-overflow":"merge-overflow");
+        NetworkCoordinator query(job,workers);
+        const auto files=kind?std::vector<fs::path>{local}:std::vector<fs::path>{edge_a,edge_b};
+        bool overflow=false;
+        try {query.execute(lower_bound_plan(wide,{{"orders",TableDefinition(files,wide.source_schema)}},4));}
+        catch(const std::exception &e){overflow=std::string(e.what()).find("SUM exceeds DECIMAL")!=std::string::npos;}
+        check(overflow && !fs::exists(job/"result.parquet"),"hidden aggregate overflow was masked/published");
+    }
+    NetworkCoordinator retry(root/"retry",workers);
+    first.stop(); // Real Worker dies after discovery, before first submission.
+    verify(db,{a,b},retry.execute(lower_bound_plan(p,{{"orders",source}},4)),oracle);
+    bool replaced=false;
+    for(const auto &attempt:retry.attempts()) if(attempt.identity.attempt_id>0 && attempt.state=="selected") replaced=true;
+    check(replaced,"v2 grouped aggregate did not replace dead Worker attempt");
+    std::cout<<"PASS v2 multi-aggregate, grouped/global/hidden HAVING, NULL/empty, local/merge overflow and real Worker retry\n";
+}
+
 }
 
 int main(int argc, char **argv) {
     const auto root = fs::temp_directory_path() / ("cspark network 'quoted'-" + std::to_string(getpid()));
     try {
+        if (argc == 3 && std::string(argv[1]) == "--aggregate-v2") {
+            check(fs::create_directory(root), "fresh aggregate test directory required");
+            run_aggregation_v2(fs::canonical(argv[2]),root); fs::remove_all(root); return 0;
+        }
         if (argc == 3 && std::string(argv[1]) == "--bound-plan") {
             check(fs::create_directory(root), "fresh bound test directory required");
             run_bound_contract(fs::canonical(argv[2]),root); fs::remove_all(root); return 0;

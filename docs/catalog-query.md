@@ -77,7 +77,7 @@ PG 的私有数据库将 `catalog.namespace` 映射为一个带点的 schema 名
 
 ## 能力与验证边界
 
-动态 PG 路径覆盖 INTEGER、BIGINT、TEXT、BOOLEAN、DATE，扫描/比较过滤/列投影/单个无分组 SUM。空快照 ID=0 有效，空 SUM 为一行 NULL。NUMERIC 源字段、Join、分组、函数扩展和旧文件 schema evolution 仍明确拒绝；未扩大公共计划 v1 的算子范围。
+C01 初始动态 PG 切片覆盖 INTEGER、BIGINT、TEXT、BOOLEAN、DATE，扫描/比较过滤/列投影/单个无分组 SUM。后续 [P04](pg-aggregation.md) 已实现显式 v2 分组、多聚合与 HAVING；下面的 v1 限制仅描述 C01 起始范围。空快照 ID=0 有效，空 SUM 为一行 NULL。NUMERIC 源字段、Join、分组、函数扩展和旧文件 schema evolution 仍明确拒绝；未扩大公共计划 v1 的算子范围。
 
 本切片没有新增 CREATE/DROP SQL、自有表建表入口、外部写入、网页挂载编辑、目录服务中的连接配置持久化或通用目录枚举。自有表继续使用已有 Catalog 和写入 API；挂载文件只将这些能力接入查询。Web 后续切片可选择显式配置的目录表，原有本地 Parquet 入口仍保留。
 

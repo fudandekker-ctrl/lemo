@@ -66,8 +66,9 @@ PG 入口自动检查固定五字段 orders Schema 和已准备的私有 PG 安�
 ## 页面功能
 
 - SQL 编辑器、示例、清空、⌘/Ctrl+Enter、1–64 分区以及原生入口的 Shuffle/Auto/Broadcast right 选项。
+- 「分组与多聚合」「全局多聚合」示例在 PG 入口生成 COUNT/SUM/MIN/MAX 与 HAVING；原生分组示例保持原有单聚合范围。
 - 「查看计划」调用真正的 EXPLAIN，不提交 Worker 任务。「执行 SQL」先规划，再运行真实分布式查询；执行开始后用持久化 plan.txt 替换预览，明确标识实际计划。
-- 原生入口使用注册表名 orders；PG 入口使用 p01.catalog_orders，经过真实 PG→公共计划→现有执行图，仅限固定五字段单表子集。PG 不支持的能力直接报错，无静默 fallback。
+- 原生入口使用注册表名 orders；PG 入口使用 p01.catalog_orders，经过真实 PG→公共计划→现有执行图，默认使用固定五字段映射，也可使用动态目录结构。PG 聚合扩展见 [P04](pg-aggregation.md)。PG 不支持的能力直接报错，无静默 fallback。
 - 结果显示精确整数/DECIMAL 文本、类型、NULL、完整行数与文件大小，最多预览 100 行，可下载完整 Parquet。不承诺无排序查询的行序。
 - 实际 Stage 图、任务数量与生产者依赖，Attempt 的最后状态、Worker 地址及真实 CLI/编译日志。失败信息在结果/计划与日志中可见。
 - Coordinator 阶段耗时、最终有效 Stage 分区行数/存储字节。EXPLAIN 没有执行统计；失败查询也不补造成功统计。

@@ -50,7 +50,7 @@ static void type_json(StringInfo b, Oid t, int32 mod) {
     }
     appendStringInfoChar(b, '}');
 }
-static List *input_targets = NIL;
+static Plan *input_plan = NULL;
 static void expr(StringInfo b, Node *n);
 static void args(StringInfo b, List *l) {
     ListCell *c;
@@ -69,13 +69,15 @@ static void expr(StringInfo b, Node *n) {
     if (IsA(n, Var) && ((Var *)n)->varno == OUTER_VAR) {
         Var *v = (Var *)n;
         TargetEntry *entry;
-        if (v->varlevelsup || v->varattno <= 0 || v->varattno > list_length(input_targets))
+        Plan *saved = input_plan;
+        if (!input_plan || v->varlevelsup || v->varattno <= 0 || v->varattno > list_length(input_plan->targetlist))
             ereport(ERROR, (errmsg("PG bridge invalid child slot")));
-        entry = list_nth(input_targets, v->varattno - 1);
-        if (!IsA(entry->expr, Var) || ((Var *)entry->expr)->varno != 1 ||
-            exprType((Node *)entry->expr) != v->vartype)
+        entry = list_nth(input_plan->targetlist, v->varattno - 1);
+        if (!IsA(entry->expr, Var) || exprType((Node *)entry->expr) != v->vartype)
             ereport(ERROR, (errmsg("PG bridge unsupported child expression")));
+        input_plan = outerPlan(input_plan);
         expr(b, (Node *)entry->expr);
+        input_plan = saved;
         return;
     }
     t = exprType(n);
@@ -97,6 +99,14 @@ static void expr(StringInfo b, Node *n) {
             getTypeOutputInfo(c->consttype, &out, &var);
             quoted(b, OidOutputFunctionCall(out, c->constvalue));
         }
+    } else if (IsA(n, FuncExpr)) {
+        FuncExpr *f = (FuncExpr *)n;
+        if (f->funcformat != COERCE_IMPLICIT_CAST || f->funcresulttype != NUMERICOID ||
+            get_func_namespace(f->funcid) != PG_CATALOG_NAMESPACE || list_length(f->args) != 1 ||
+            (exprType(linitial(f->args)) != INT4OID && exprType(linitial(f->args)) != INT8OID))
+            ereport(ERROR, (errmsg("PG bridge unsupported function/cast")));
+        appendStringInfoString(b, ",\"kind\":\"numeric_widen\",\"args\":");
+        args(b, f->args);
     } else if (IsA(n, OpExpr)) {
         OpExpr *o = (OpExpr *)n;
         char *name = get_opname(o->opno);
@@ -116,16 +126,30 @@ static void expr(StringInfo b, Node *n) {
         char *name = get_func_name(a->aggfnoid);
         if (get_func_namespace(a->aggfnoid) != PG_CATALOG_NAMESPACE)
             ereport(ERROR, (errmsg("PG bridge non-builtin aggregate")));
-        if (!name || strcmp(name, "sum") || a->aggdistinct || a->aggorder || a->aggfilter ||
-            a->aggsplit != AGGSPLIT_SIMPLE)
+        if (!name || (strcmp(name, "sum") && strcmp(name, "count") && strcmp(name, "min") && strcmp(name, "max")) ||
+            a->aggdistinct || a->aggorder || a->aggfilter || a->aggsplit != AGGSPLIT_SIMPLE)
             ereport(ERROR, (errmsg("PG bridge unsupported aggregate")));
         foreach (c, a->args)
             values = lappend(values, ((TargetEntry *)lfirst(c))->expr);
-        if (list_length(values) != 1 ||
-            (exprType(linitial(values)) != INT4OID && exprType(linitial(values)) != INT8OID))
-            ereport(ERROR, (errmsg("PG bridge unsupported sum input")));
-        appendStringInfoString(b, ",\"kind\":\"aggregate\",\"name\":\"sum\",\"ignores_nulls\":true,"
-                                  "\"empty_result\":null,\"args\":");
+        if (a->aggstar) {
+            if (strcmp(name, "count") || values)
+                ereport(ERROR, (errmsg("PG bridge invalid star aggregate")));
+            name = "count_star";
+        } else {
+            Oid argument;
+            if (list_length(values) != 1 || !IsA(linitial(values), Var))
+                ereport(ERROR, (errmsg("PG bridge aggregate requires column")));
+            argument = exprType(linitial(values));
+            if (!strcmp(name, "sum") && argument != INT4OID && argument != INT8OID)
+                ereport(ERROR, (errmsg("PG bridge unsupported SUM input")));
+            if ((!strcmp(name, "min") || !strcmp(name, "max")) &&
+                argument != INT4OID && argument != INT8OID && argument != DATEOID && argument != TEXTOID)
+                ereport(ERROR, (errmsg("PG bridge unsupported MIN/MAX input")));
+        }
+        appendStringInfoString(b, ",\"kind\":\"aggregate\",\"name\":");
+        quoted(b, name);
+        appendStringInfo(b, ",\"ignores_nulls\":%s,\"empty_result\":%s,\"args\":",
+                         a->aggstar ? "false" : "true", !strncmp(name,"count",5) ? "0" : "null");
         args(b, values);
     } else if (IsA(n, BoolExpr)) {
         BoolExpr *v = (BoolExpr *)n;
@@ -149,15 +173,16 @@ static void expr(StringInfo b, Node *n) {
 static void targets(StringInfo b, List *l) {
     ListCell *c;
     bool first = true;
+    int output = 0;
     appendStringInfoChar(b, '[');
     foreach (c, l) {
         TargetEntry *e = lfirst(c);
         if (e->resjunk)
-            ereport(ERROR, (errmsg("PG bridge junk output unsupported")));
+            continue;
         if (!first)
             appendStringInfoChar(b, ',');
         first = false;
-        appendStringInfo(b, "{\"output_id\":%d,\"nullable\":true,\"name\":", e->resno);
+        appendStringInfo(b, "{\"output_id\":%d,\"nullable\":true,\"name\":", ++output);
         quoted(b, e->resname ? e->resname : "?column?");
         appendStringInfoString(b, ",\"expression\":");
         expr(b, (Node *)e->expr);
@@ -170,7 +195,8 @@ Datum cspark_export(PG_FUNCTION_ARGS) {
     List *raw = pg_parse_query(sql), *queries;
     Query *q;
     PlannedStmt *p;
-    Plan *scan;
+    Plan *scan, *aggregation = NULL;
+    bool extended = false;
     RangeTblEntry *r;
     StringInfoData b, check;
     ListCell *c;
@@ -181,7 +207,7 @@ Datum cspark_export(PG_FUNCTION_ARGS) {
         ereport(ERROR, (errmsg("PG bridge rewrite unsupported")));
     q = linitial(queries);
     if (q->commandType != CMD_SELECT || q->hasSubLinks || q->cteList || q->setOperations ||
-        q->groupClause || q->havingQual || q->sortClause || q->limitCount || q->limitOffset ||
+        list_length(q->groupClause) > 1 || q->groupingSets || q->sortClause || q->limitCount || q->limitOffset ||
         q->distinctClause || q->windowClause || q->rowMarks || q->resultRelation ||
         list_length(q->rtable) != 1 || list_length(q->jointree->fromlist) != 1)
         ereport(ERROR, (errmsg("PG bridge unsupported query shape")));
@@ -190,33 +216,39 @@ Datum cspark_export(PG_FUNCTION_ARGS) {
         strcmp(get_rel_name(r->relid), text_to_cstring(PG_GETARG_TEXT_PP(2))) ||
         strcmp(get_namespace_name(get_rel_namespace(r->relid)), text_to_cstring(PG_GETARG_TEXT_PP(1))))
         ereport(ERROR, (errmsg("PG bridge unknown catalog mapping")));
-    /* Check bound expressions BEFORE planner folding can hide unsupported functions. */
-    if (q->hasAggs) {
-        foreach (c, q->targetList) {
-            TargetEntry *entry = lfirst(c);
-            if (!IsA(entry->expr, Aggref))
-                ereport(ERROR, (errmsg("PG bridge aggregate outputs must be SUM")));
-        }
-    }
-    input_targets = NIL;
+    /* Validate analyzed expressions before folding can hide unsupported functions. */
+    if (q->groupClause && !q->hasAggs)
+        ereport(ERROR, (errmsg("PG bridge grouping requires aggregates")));
+    input_plan = NULL;
     initStringInfo(&check);
-    targets(&check, q->targetList);
-    if (q->jointree->quals)
-        expr(&check, q->jointree->quals);
+    foreach (c, q->targetList) {
+        TargetEntry *entry = lfirst(c);
+        expr(&check, (Node *)entry->expr);
+        if (q->hasAggs && !entry->resjunk && !IsA(entry->expr,Aggref) && !(q->groupClause && IsA(entry->expr,Var)))
+            ereport(ERROR, (errmsg("PG bridge unsupported aggregate output")));
+        if (!entry->resjunk && IsA(entry->expr,Aggref) && strcmp(get_func_name(((Aggref *)entry->expr)->aggfnoid),"sum"))
+            extended = true;
+    }
+    if (q->jointree->quals) expr(&check, q->jointree->quals);
+    if (q->havingQual) expr(&check, q->havingQual);
+    extended = extended || q->groupClause || q->havingQual || (q->hasAggs && list_length(q->targetList)>1);
     p = pg_plan_query(q, sql, 0, NULL);
     scan = p->planTree;
     if (IsA(scan, Agg)) {
         Agg *a = (Agg *)scan;
-        if (a->aggstrategy != AGG_PLAIN || a->numCols || a->plan.qual)
+        aggregation = scan;
+        if ((a->aggstrategy != AGG_PLAIN && a->aggstrategy != AGG_HASHED && a->aggstrategy != AGG_SORTED) || a->numCols > 1 || a->aggsplit != AGGSPLIT_SIMPLE)
             ereport(ERROR, (errmsg("PG bridge grouped aggregate unsupported")));
         scan = outerPlan(scan);
+        if (IsA(scan, Sort)) scan = outerPlan(scan);
     }
     if (!IsA(scan, SeqScan) || scan->lefttree || scan->righttree || p->subplans ||
         ((SeqScan *)scan)->scan.scanrelid != 1)
         ereport(ERROR, (errmsg("PG bridge unsupported plan node: %d", (int)nodeTag(scan))));
-    input_targets = scan->targetlist;
+    input_plan = aggregation ? outerPlan(aggregation) : NULL;
     initStringInfo(&b);
-    appendStringInfoString(&b, "{\"format\":\"cspark-pg\",\"version\":1,\"catalog\":{\"schema\":");
+    appendStringInfoString(&b, "{\"format\":\"cspark-pg\",\"version\":");
+    appendStringInfo(&b, "%d,\"catalog\":{\"schema\":", extended ? 2 : 1);
     quoted(&b, get_namespace_name(get_rel_namespace(r->relid)));
     appendStringInfoString(&b, ",\"table\":");
     quoted(&b, get_rel_name(r->relid));
@@ -225,6 +257,23 @@ Datum cspark_export(PG_FUNCTION_ARGS) {
     quoted(&b, IsA(p->planTree, Agg) ? "aggregate" : "project");
     appendStringInfoString(&b, ",\"outputs\":");
     targets(&b, p->planTree->targetlist);
+    if (extended) {
+        Agg *a;
+        if (!aggregation) ereport(ERROR, (errmsg("PG bridge missing Agg")));
+        a = (Agg *)aggregation;
+        appendStringInfoString(&b, ",\"group\":");
+        if (a->numCols) {
+            Plan *child = outerPlan(aggregation);
+            TargetEntry *entry = list_nth(child->targetlist, a->grpColIdx[0] - 1);
+            Plan *saved = input_plan;
+            input_plan = outerPlan(child);
+            expr(&b, (Node *)entry->expr);
+            input_plan = saved;
+        } else appendStringInfoString(&b, "null");
+        appendStringInfoString(&b, ",\"having\":");
+        args(&b, aggregation->qual);
+    }
+    input_plan = NULL;
     appendStringInfoString(&b, ",\"input\":{\"kind\":\"scan\",\"filter\":");
     args(&b, scan->qual);
     appendStringInfoString(&b, "}}}");

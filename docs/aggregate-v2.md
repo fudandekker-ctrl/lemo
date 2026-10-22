@@ -1,10 +1,10 @@
 # 聚合公共契约 v2（P03/P04）
 
-状态：设计，待 P04 实施和验证。公共 v1 及既有单 SUM 行为保留。v2 是显式新版本，不扩改旧 v1 文本的含义。固定来源、字段 ID、类型编码、快照和失败发布规则沿用既有公共接口；不传递 PG OID、指针或任意 SQL。
+状态：已实施并通过 P04 最终验证，证据见 [交付记录](work-items/P04-result.md)。公共 v1 及既有单 SUM 行为保留。v2 是显式新版本，不扩改旧 v1 文本的含义。固定来源、字段 ID、类型编码、快照和失败发布规则沿用既有公共接口；不传递 PG OID、指针或任意 SQL。
 
 ## 查询和数据空间
 
-链路：真实 PG analyze/rewrite/planner → 受限 Plan/Expr 导出 → 经校验的 v2 → 局部聚合 → 按键 Shuffle → 最终合并 → HAVING → 输出投影。一个表、可选 WHERE、最多一个直接字段分组键。无分组时使用单一最终消费者；有分组时按 DuckDBHash 分区，相同值及 NULL 键必须落入同一分区。
+链路：真实 PG analyze/rewrite/planner → 受限 Plan/Expr 导出 → 经校验的 v2 → 局部聚合 → 按键 Shuffle → 最终合并并发布检查后的结果 → 独立 HAVING/输出投影阶段。一个表、可选 WHERE、最多一个直接字段分组键。无分组时使用单一最终消费者；有分组时按 DuckDBHash 分区，相同值及 NULL 键必须落入同一分区。
 
 来源字段 ID、聚合结果 ID、最终输出 ID 是不同名字空间。分组和聚合参数引用来源字段；HAVING 与最终投影引用分组/聚合结果 ID。聚合结果槽包含 HAVING 专用、未出现在 SELECT 中的聚合。适配器可去重同义聚合，但不能按显示别名猜测绑定。相同来源字段具有非连续 ID 或投影顺序改变，不能改变参数含义。
 
@@ -14,7 +14,7 @@ PG 物理 Agg 的分组、聚合、qual 与其真实子计划字段槽需要显�
 
 | 函数 | 参数 | 局部状态 | 合并 | 最终类型 / NULL |
 |---|---|---|---|---|
-| SUM | INTEGER/BIGINT | nullable DECIMAL(38,0) | 有界 SUM | DECIMAL(38,0)，无有效值为 NULL |
+| SUM | INTEGER/BIGINT（公共 API 另兼容 scale=0 DECIMAL，PG 来源不开放） | nullable DECIMAL(38,0) | 有界 SUM | DECIMAL(38,0)，无有效值为 NULL |
 | COUNT(*) | 无 | 非空 DECIMAL(38,0) 计数 | 有界加和，再检查 BIGINT | BIGINT，非空，空输入 0 |
 | COUNT(列) | 任一已支持基础字段 | 非 NULL 数量，同上 | 同上 | BIGINT，非空，空/全 NULL 为 0 |
 | MIN/MAX | INTEGER/BIGINT/DATE/TEXT | nullable 同类型值 | 同函数 | 同参数类型，空/全 NULL 为 NULL |
@@ -38,7 +38,9 @@ SUM 的局部与最终值都必须在 ±(10^38−1)，超界报错、不发布�
 - having 0/1；存在时为引用聚合结果空间的 BOOLEAN expr。
 - outputs：最终 field 与列引用 expr；不把显示名作为结果槽身份。
 
-聚合根节点在 v2 编码为 aggregate；v1 的 sum 编码及全部验证不变。拒绝未知版本/节点/函数、错误参数数量/类型、来源/结果空间混用、重复槽 ID、非法 NULL 声明、无分组的普通列投影、未知 HAVING 引用、错误引用类型及尾随内容。保持原协议大小、深度与表达式总数上限。
+聚合根节点在 v2 编码为 aggregate；v1 的 sum 编码及全部验证不变。v2 额外允许 decimal 常量表达式，类型固定 DECIMAL(38,0)，仅符号和最多 38 位十进制整数；用于 PG HAVING 的 NUMERIC 常量，不支持小数、无穷或指数原文。整数到 NUMERIC 的 PG 隐式无损加宽在适配器显式消解，任意函数/显式 CAST 仍拒绝。
+
+拒绝未知版本/节点/函数、错误参数数量/类型、来源/结果空间混用、重复槽 ID、非法 NULL 声明、无分组的普通列投影、未知 HAVING 引用、错误引用类型及尾随内容。保持原协议大小、深度与表达式总数上限。
 
 ## 验收清单
 

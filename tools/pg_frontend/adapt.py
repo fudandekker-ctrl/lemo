@@ -24,6 +24,10 @@ def quoted(value):
 
 
 def adapt(plan, source, snapshot=None, mapping=None):
+    if plan.get('format') == 'cspark-pg' and plan.get('version') == 2:
+        if mapping is None: raise ValueError('v2 requires explicit relation mapping')
+        from aggregate import adapt_aggregation
+        return adapt_aggregation(plan,source,snapshot,mapping)
     catalog = mapping or json.loads((ROOT/'experiments/pg_frontend/fixtures/catalog.json').read_text())
     if plan.get('format') == 'cspark-pg':
         spec = importlib.util.spec_from_file_location('pg_validate', ROOT/'tools/pg_frontend/validate.py')

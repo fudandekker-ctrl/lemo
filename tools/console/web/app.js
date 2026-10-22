@@ -42,12 +42,18 @@ function sample(kind='sum') {
   const source=selectedSource ? (m?identifier(m.pg_schema)+'.'+identifier(m.pg_relation):'"'+selectedSource.split('.').slice(0,2).join('.')+'".'+identifier(selectedSource.split('.').at(-1))) : pg?'p01.catalog_orders':identifier(table?.name || 'orders');
   const types={int64:'BIGINT',int32:'INTEGER',text:'VARCHAR',boolean:'BOOLEAN',date:'DATE'};
   const columns=selectedSource ? (m?.fields.map(f=>({...f,type:types[f.type]})) || []) : table?.columns || [{name:'id'},{name:'amount'}];
-  const key=columns.find(c=>c.name==='id') || columns.find(c=>c.name==='user_id') || columns[0];
+  const key=columns.find(c=>c.name==='id') || columns.find(c=>c.name==='user_id') || columns.find(c=>c.name==='key') || columns[0];
   const amount=columns.find(c=>c.name==='amount' && /^(BIGINT|INTEGER|DECIMAL)/.test(c.type || 'BIGINT')) || (selectedSource?columns.find(c=>/^(BIGINT|INTEGER)/.test(c.type)):null);
   const aggregate=amount?`SUM(${identifier(amount.name)})`:'COUNT(*)';
   const filter=key && /^(BIGINT|INTEGER)/.test(key.type || 'INTEGER')?`\nWHERE ${identifier(key.name)} ${selectedSource?'IS NOT NULL':'> 10'}`:'';
   if(kind==='scan')return `SELECT ${columns.slice(0,3).map(c=>identifier(c.name)).join(', ')}\nFROM ${source};`;
   if(!columns.length)return `SELECT *\nFROM ${source};`;
+  if(pg && (kind==='group' || kind==='multi')) {
+    const keyName=identifier(key.name);
+    const measures=[`COUNT(*) AS row_count`,`COUNT(${amount?identifier(amount.name):keyName}) AS valid_count`];
+    if(amount)measures.push(`SUM(${identifier(amount.name)}) AS total`,`MIN(${identifier(amount.name)}) AS minimum`,`MAX(${identifier(amount.name)}) AS maximum`);
+    return `SELECT ${kind==='group'?keyName+',\n       ':''}${measures.join(',\n       ')}\nFROM ${source}${kind==='group'?'\nGROUP BY '+keyName+'\nHAVING COUNT(*) > 0':''};`;
+  }
   if(kind==='group')return `SELECT ${identifier(key.name)}, ${aggregate} AS total\nFROM ${source}\nGROUP BY ${identifier(key.name)};`;
   if(kind==='error')return `SELECT missing_column\nFROM ${source};`;
   if(selectedSource&&!amount)return sample('scan');
@@ -59,10 +65,11 @@ function updateSourceHint() {
   $('frontend').disabled=dynamic;
   document.querySelector('#frontend option[value="pg"]').disabled=dynamic?!state?.catalog_pg_available:!state?.pg_available;
   document.querySelector('#frontend option[value="pg"]').textContent=dynamic?'PG 动态目录表':'PG 固定测试表';
-  $('source-hint').textContent=dynamic?`目录表：${selectedSource} · 每次提交重新解析表头并固定快照 · 单表 / 单个 SUM`:pg?'PG 测试表：p01.catalog_orders · 单表 / 单个 SUM · 固定五字段映射':`已注册表：${state?.tables.map(t=>t.name).join('、') || '—'} · ⌘ / Ctrl + Enter 执行`;
+  $('source-hint').textContent=dynamic?`目录表：${selectedSource} · 每次提交重新解析表头并固定快照 · 单字段分组 / 多聚合 / HAVING`:pg?'PG 测试表：p01.catalog_orders · 单字段分组 / 多聚合 / HAVING · 固定五字段映射':`已注册表：${state?.tables.map(t=>t.name).join('、') || '—'} · ⌘ / Ctrl + Enter 执行`;
   $('strategy').disabled=pg;
   if(pg)$('strategy').value='shuffle';
-  document.querySelector('#example option[value="group"]').disabled=pg;
+  document.querySelector('#example option[value="group"]').disabled=false;
+  document.querySelector('#example option[value="multi"]').disabled=!pg;
 }
 function bindingCard(binding,title) {
   if(!binding)return '';

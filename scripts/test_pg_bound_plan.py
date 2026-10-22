@@ -123,19 +123,13 @@ def main():
                 subprocess.run(command,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=30)
             assert db.execute('SELECT total FROM read_parquet(?)',[str(job/'result.parquet')]).fetchone()[0] == 65
             passed.append('pg_real_catalog_historical_snapshot_after_head_advance')
-            for sql in ("SELECT lower('ABC') FROM p01.catalog_orders", 'SELECT count(*) FROM p01.catalog_orders'):
+            for sql in ("SELECT lower('ABC') FROM p01.catalog_orders", 'SELECT avg(amount) FROM p01.catalog_orders'):
                 try:
                     planner.export(sql, 'orders')
                 except subprocess.CalledProcessError:
                     pass
                 else:
                     raise AssertionError('unsupported query compiled')
-            try:
-                planner.export('SELECT sum(amount),sum(id) FROM p01.catalog_orders', 'orders')
-            except ValueError:
-                pass
-            else:
-                raise AssertionError('unsupported multi-SUM accepted')
         original = (root/'sum_filter.bound').read_text()
         for name, bad in [('version', original.replace('CSPARK_BOUND_PLAN 1','CSPARK_BOUND_PLAN 2',1)),
                           ('semantics', original.replace('semantics 1','semantics 99',1)),

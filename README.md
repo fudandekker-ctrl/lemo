@@ -83,6 +83,10 @@ CLI 每侧一个文件；C++ `NetworkCoordinator::inner_join(left, right)` 接�
 
 新增 `sql` 命令，可注册 Parquet 表并自动生成执行计划，支持列投影、比较过滤、SUM/COUNT（全局或按键分组）和单键 Inner Join。`explain` 读取本地 Parquet 元信息后查看计划，无需 Worker、不提交任务。不支持的语法会明确拒绝。命令示例、语义和限制见 [SQL 使用说明](docs/sql.md)。
 
+## PG 聚合扩展
+
+[P04 分组与多聚合](docs/pg-aggregation.md) 增加显式公共计划 v2，支持单字段分组、多个 SUM/COUNT/MIN/MAX 和受限 HAVING；v1 及原生入口保留。聚合结果先完成范围检查与发布，再执行 HAVING/投影，避免隐藏溢出。完整支持范围与验证状态以交付记录为准。
+
 ## 自有与外部 Catalog 查询
 
 [C01 统一目录查询](docs/catalog-query.md) 将自有 Catalog 服务和第三方 Iceberg Catalog 接入同一显式查询工具：按真实表结构动态映射 PG，固定 metadata/快照后执行，支持非连续字段 ID。外部表仅只读，不写入自有目录或接管文件。第一版用挂载配置文件，实测本地第三方 PyIceberg SQL Catalog；不代表外部远端服务和完整自有表生命周期已经完成。
