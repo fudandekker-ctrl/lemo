@@ -1,0 +1,84 @@
+{
+  "format": "cspark-p01",
+  "version": 1,
+  "catalog": {
+    "table_id": "orders-fixture",
+    "revision": 7
+  },
+  "semantics": {
+    "null_logic": "sql_three_valued",
+    "nullable_policy": "conservative",
+    "numeric": "postgres_exact_unbounded"
+  },
+  "relation": {
+    "kind": "project",
+    "outputs": [
+      {
+        "output_id": 1,
+        "nullable": true,
+        "name": "id",
+        "expression": {
+          "type": {
+            "name": "int32"
+          },
+          "kind": "column",
+          "field_id": 1
+        }
+      }
+    ],
+    "input": {
+      "kind": "scan",
+      "table_id": "orders-fixture",
+      "revision": 7,
+      "filter": [
+        {
+          "type": {
+            "name": "boolean"
+          },
+          "kind": "null_test",
+          "name": "is_not_null",
+          "args": [
+            {
+              "type": {
+                "name": "boolean"
+              },
+              "kind": "column",
+              "field_id": 4
+            }
+          ]
+        },
+        {
+          "type": {
+            "name": "boolean"
+          },
+          "kind": "operator",
+          "name": ">",
+          "null_behavior": "strict",
+          "args": [
+            {
+              "type": {
+                "name": "int64"
+              },
+              "kind": "column",
+              "field_id": 2
+            },
+            {
+              "type": {
+                "name": "int32"
+              },
+              "kind": "literal",
+              "value": "10"
+            }
+          ]
+        }
+      ],
+      "required_fields": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ]
+    }
+  }
+}

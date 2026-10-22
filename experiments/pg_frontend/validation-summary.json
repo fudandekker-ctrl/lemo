@@ -1,0 +1,39 @@
+{
+  "baseline": "8748eafdd600dc00feb2bb61187c646e17d56fec",
+  "status": "passed",
+  "actual_pg_version": "PostgreSQL 17.4 on aarch64-apple-darwin22.6.0, compiled by Apple clang version 14.0.3 (clang-1403.0.22.14.1), 64-bit",
+  "source_sha256": "c4605b73fea11963406699f949b966e5d173a7ee0ccaef8938dec0ca8a995fe7",
+  "runs": [
+    {
+      "name": "final-a",
+      "passes": 7,
+      "expected_rejections": 12,
+      "validator_rejections": 7,
+      "repeat_equal": true,
+      "stopped": true,
+      "result": "runs/p01/final-a/result.json"
+    },
+    {
+      "name": "final-b",
+      "passes": 7,
+      "expected_rejections": 12,
+      "validator_rejections": 7,
+      "repeat_equal": true,
+      "stopped": true,
+      "result": "runs/p01/final-b/result.json"
+    }
+  ],
+  "pure_fixture": {
+    "passes": 1,
+    "rejects": 7
+  },
+  "verified_source_sha256": {
+    "experiments/pg_frontend/Makefile": "233f86db0904a5aad444ae56b7fba3a20856a395b513be2420c2fd4b9a091a0b",
+    "experiments/pg_frontend/fixtures/cases.json": "a3bf6b1857d996b60b61b25927e1c93392bcc3ddbdf34c95d9222da6c9cff007",
+    "experiments/pg_frontend/fixtures/catalog.json": "5452375e2253f3e9bf196054a396f8e6c878b334decf6a2dc2f5e2d8e24685e8",
+    "experiments/pg_frontend/fixtures/filter_plan.json": "56a425abf22309b41be98c1cfc3fc2c7a263b4d38188dc7894eb7b9029110bc8",
+    "experiments/pg_frontend/pg_frontend.c": "30965ec69ca303eda5f5f89767f31bf167dd0545977aeedbeee3061fc2b2ee37",
+    "experiments/pg_frontend/run.py": "255848679fddb57751a2aa44c22e592dcaeb04b47c10894058bd9d080e4eba42",
+    "experiments/pg_frontend/validate.py": "c2b3da0b9765eb53ef4af6691cb9ff27dfa1f69f5594badb0ff21d5946c04031"
+  }
+}

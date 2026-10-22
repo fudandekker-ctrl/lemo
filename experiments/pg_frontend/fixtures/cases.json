@@ -1,0 +1,122 @@
+{
+  "pass": [
+    {
+      "name": "filter_only_dependency",
+      "sql": "SELECT id FROM p01.catalog_orders WHERE amount > 10 AND active IS NOT NULL",
+      "kind": "project",
+      "types": [
+        "int32"
+      ]
+    },
+    {
+      "name": "typed_projection",
+      "sql": "SELECT id, amount, label, active, day FROM p01.catalog_orders",
+      "kind": "project",
+      "types": [
+        "int32",
+        "int64",
+        "text",
+        "boolean",
+        "date"
+      ]
+    },
+    {
+      "name": "integer_sum",
+      "sql": "SELECT sum(id) AS total FROM p01.catalog_orders",
+      "kind": "aggregate",
+      "types": [
+        "int64"
+      ]
+    },
+    {
+      "name": "bigint_sum",
+      "sql": "SELECT sum(amount) AS total FROM p01.catalog_orders",
+      "kind": "aggregate",
+      "types": [
+        "numeric"
+      ]
+    },
+    {
+      "name": "empty_sum",
+      "sql": "SELECT sum(amount) AS total FROM p01.catalog_orders WHERE id < 0",
+      "kind": "aggregate",
+      "types": [
+        "numeric"
+      ],
+      "expected_result": null
+    },
+    {
+      "name": "null_sum",
+      "sql": "SELECT sum(amount) AS total FROM p01.catalog_orders WHERE id = 3",
+      "kind": "aggregate",
+      "types": [
+        "numeric"
+      ],
+      "expected_result": null
+    },
+    {
+      "name": "reordered_sum_slots",
+      "sql": "SELECT sum(amount) AS amount_total, sum(id) AS id_total FROM p01.catalog_orders",
+      "kind": "aggregate",
+      "types": [
+        "numeric",
+        "int64"
+      ],
+      "field_ids": [
+        2,
+        1
+      ]
+    }
+  ],
+  "reject": [
+    {
+      "name": "missing_column",
+      "sql": "SELECT missing FROM p01.catalog_orders"
+    },
+    {
+      "name": "type_binding",
+      "sql": "SELECT id FROM p01.catalog_orders WHERE active > 1"
+    },
+    {
+      "name": "unknown_table",
+      "sql": "SELECT id FROM p01.other"
+    },
+    {
+      "name": "unknown_node",
+      "sql": "SELECT id FROM p01.catalog_orders ORDER BY id"
+    },
+    {
+      "name": "unknown_function",
+      "sql": "SELECT lower(label) FROM p01.catalog_orders"
+    },
+    {
+      "name": "folded_function",
+      "sql": "SELECT lower('ABC') FROM p01.catalog_orders"
+    },
+    {
+      "name": "unknown_type",
+      "sql": "SELECT 1.0::float8 FROM p01.catalog_orders"
+    },
+    {
+      "name": "unknown_aggregate",
+      "sql": "SELECT count(*) FROM p01.catalog_orders"
+    },
+    {
+      "name": "multiple_statements",
+      "sql": "SELECT id FROM p01.catalog_orders; SELECT id FROM p01.catalog_orders"
+    },
+    {
+      "name": "join",
+      "sql": "SELECT a.id FROM p01.catalog_orders a JOIN p01.catalog_orders b ON a.id=b.id"
+    },
+    {
+      "name": "aggregate_mixed_output",
+      "sql": "SELECT sum(id), 1 FROM p01.catalog_orders"
+    },
+    {
+      "name": "unsupported_planned_index_scan",
+      "sql": "SELECT id FROM p01.catalog_orders WHERE id=1",
+      "settings": "SET enable_seqscan=off;"
+    }
+  ]
+}
