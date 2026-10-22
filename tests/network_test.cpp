@@ -1,4 +1,5 @@
 #include "cspark/network.hpp"
+#include "cspark/stage_statistics.hpp"
 #include "cspark/coordinator_checkpoint.hpp"
 #include "cspark/executor.hpp"
 #include "cspark/immutable_file.hpp"
@@ -34,6 +35,33 @@ void rejects(const std::function<void()> &action, const std::string &message) {
     bool failed = false;
     try { action(); } catch (const std::exception &) { failed = true; }
     check(failed, "accepted " + message);
+}
+
+void verify_statistics(const fs::path &job, const std::string &query, bool success = true) {
+    const auto path = job / "stage-statistics.txt";
+    if (!success) { check(!fs::exists(path), "failed query retained valid statistics"); return; }
+    // The successful in-process Coordinator still holds its directory lease.
+    // Inspect immutable plan/selections directly; do not acquire a recovery lease.
+    const auto plan = cspark::load_plan(job / "execution.plan", query);
+    const auto attempts = cspark::load_attempt_checkpoints(job / "tasks", query);
+    check(cspark::read_query_fence(job, query) == cspark::QueryFence::Publishing,
+        "statistics without query publication intent");
+    const auto digest = cspark::fingerprint_local_file(job / "execution.plan").sha256;
+    std::ostringstream expected;
+    expected << "cspark_stage_statistics 1\nvalidity published_query_only\n";
+    for (const auto &stage : plan.stages) {
+        if (stage.operation == cspark::TaskOperation::WriteTable) {
+            expected << "stage " << stage.id << " unsupported write_table\n"; continue;
+        }
+        std::vector<cspark::ResultManifest> outputs;
+        for (const auto &attempt : attempts)
+            if (attempt.identity.stage_id == stage.id && attempt.selected && !attempt.invalidated)
+                outputs.push_back(*attempt.selected);
+        expected << cspark::encode_stage_statistics(cspark::summarize_stage(plan, query, digest, stage.id, outputs));
+    }
+    std::ifstream in(path);
+    const std::string actual{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    check(actual == expected.str(), "statistics differ from final durable selected manifests");
 }
 
 void drop_submit_reply(const cspark::Endpoint &endpoint, const std::string &session, const cspark::RemoteTask &task) {
@@ -226,6 +254,8 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         check(kill(interrupted, SIGKILL) == 0, "cannot interrupt coordinator");
         int killed = 0; check(waitpid(interrupted, &killed, 0) == interrupted && WIFSIGNALED(killed), "coordinator not killed"); interrupted = -1;
     } catch (...) { if (interrupted > 0) { kill(interrupted, SIGKILL); waitpid(interrupted, nullptr, 0); } throw; }
+    { std::ofstream stale(interrupted_job / "stage-statistics.txt"); stale << "fake complete statistics"; }
+    { std::ofstream stale(interrupted_job / "stage-statistics.tmp"); stale << "crash leftover"; }
     const auto publisher_staging = interrupted_job / "tasks/.cspark-publish-123-456";
     fs::create_hard_link(interrupted_job / "tasks/stage-1-task-0-attempt-0.remote", publisher_staging);
     {
@@ -335,6 +365,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
             check(publication.artifact && publication.artifact->table_handoff == (recovery_source == 5), "resumed publication kind not verified");
         }
     }
+    verify_statistics(interrupted_job, interrupted_query, recovery_source != 4);
     rejects([&] { cspark::NetworkCoordinator::resume(interrupted_job, interrupted_query, {first.endpoint}); }, "resuming already published query");
     check(!fs::exists(interrupted_job / "recovered"), "completed resumed query retained fetched cache");
     if (profile_recovery) {
@@ -849,7 +880,18 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     const std::string typed_sql = "SELECT label AS name, price, enabled FROM products WHERE id >= 2 OR label IS NULL";
     const auto typed_plan = cspark::compile_sql(typed_sql, typed_catalog, 4);
     compare_sql(typed_sql, typed_query.execute(typed_plan));
+    verify_statistics(root / "typed-query", typed_query.query_id());
     check(typed_query.attempts().size() == 2, "plain scan unnecessarily shuffles");
+    {
+        const auto blocked_job = root / "statistics-unavailable";
+        cspark::NetworkCoordinator query(blocked_job, nodes);
+        // A diagnostic I/O failure cannot undo a successfully published query.
+        fs::create_directory(blocked_job / "stage-statistics.tmp");
+        { std::ofstream blocker(blocked_job / "stage-statistics.tmp/blocker"); blocker << "blocked"; }
+        compare_sql(typed_sql, query.execute(typed_plan));
+        check(!fs::exists(blocked_job / "stage-statistics.txt"), "failed diagnostic published statistics");
+        check(!query.request_cancel(), "diagnostic failure changed terminal publication");
+    }
     run_cli(executable, root / "typed-cli", typed_file, typed_file, nodes, "sql",
             "SELECT label AS name, price, enabled FROM orders WHERE id >= 2 OR label IS NULL");
     compare_sql(typed_sql, root / "typed-cli/result.parquet");
@@ -939,6 +981,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
 
     cspark::NetworkCoordinator joined(root / "join", nodes);
     verify_join(fixture, {a, duplicates}, {b, duplicates}, joined.inner_join({a, duplicates}, {b, duplicates}));
+    verify_statistics(root / "join", joined.query_id());
     for (uint32_t count : {1u, 2u, 4u}) {
         cspark::NetworkCoordinator flexible(root / ("join-partitions-" + std::to_string(count)), nodes);
         verify_join(fixture, {a, duplicates, alternate}, {b, duplicates},
@@ -1013,6 +1056,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
             check(cspark::read_query_fence(job, recovery.query_id()) == cspark::QueryFence::Failed,
                   "failed query lacks terminal fence");
         } else verify(fixture, {a, b}, future.get());
+        verify_statistics(job, recovery.query_id(), loss != 2);
         size_t producer_attempts = 0, barrier_attempts = 0, consumer_attempts = 0;
         bool fetch_failed = false, invalidated = false;
         for (const auto &attempt : recovery.attempts()) {
@@ -1129,6 +1173,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
             rejects([&] { future.get(); }, "final recovery beyond attempt budget");
             check(!fs::exists(job / "result.parquet"), "failed final recovery published output");
         } else verify(fixture, {a, b}, future.get());
+        verify_statistics(job, recovery.query_id(), loss != 2);
         size_t first_attempts = 0, other_attempts = 0, invalidations = 0;
         for (const auto &attempt : recovery.attempts()) {
             first_attempts += attempt.identity.task_id == 0;
@@ -1319,6 +1364,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     bool cancelled = false;
     try { before_start.aggregate({a}); } catch (const cspark::Cancelled &) { cancelled = true; }
     check(cancelled && before_start.attempts().empty(), "pre-start cancellation submitted work");
+    verify_statistics(root / "cancel-before-start", before_start.query_id(), false);
 
     cspark::NetworkCoordinator cancelling(root / "cancel-running", {first.endpoint});
     auto cancel_future = std::async(std::launch::async, [&] { return cancelling.aggregate({a}, expensive); });
@@ -1335,6 +1381,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         check(cancelled, "running cancellation did not report Cancelled");
     } catch (...) { kill(first.pid, SIGCONT); throw; }
     check(kill(first.pid, SIGCONT) == 0, "cannot resume cancellation worker");
+    verify_statistics(root / "cancel-running", cancelling.query_id(), false);
     check(cancelling.attempts().size() == 1 && cancelling.attempts()[0].state == "cancelled",
           "cancelled query dispatched more stages or lost cancellation state");
     deadline = std::chrono::steady_clock::now() + 10s;
@@ -1370,6 +1417,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     cancelled = false;
     try { merge_future.get(); } catch (const cspark::Cancelled &) { cancelled = true; }
     check(entered_merge && cancelled, "query did not cancel in final computation phase");
+    verify_statistics(root / "cancel-merge", merge_cancel.query_id(), false);
     for (const auto &name : {"result.parquet", "result.tmp.parquet", "mirror", "depot", "spill"})
         check(!fs::exists(root / "cancel-merge" / name), "cancelled merge retained output/intermediates");
     std::cout << "PASS final computation cancellation and coordinator cleanup\n";
@@ -1400,6 +1448,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         }
     }
     check(replaced, "paused attempt was not retried elsewhere");
+    verify_statistics(root / "late-result", late.query_id());
     verify(fixture, {a, b}, late_result, expected);
     std::cout << "PASS status timeout, cross-node retry and late-result rejection\n";
 
@@ -1408,6 +1457,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     wait_running(first, {killed.query_id(), 0, 0, 0});
     first.stop();
     const auto recovered = killed_future.get();
+    verify_statistics(root / "killed-node", killed.query_id());
     verify(fixture, {a, b}, recovered, expected);
     bool recovered_on_second = false;
     for (const auto &attempt : killed.attempts()) {

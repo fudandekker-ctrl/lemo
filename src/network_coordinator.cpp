@@ -1,4 +1,5 @@
 #include "cspark/network.hpp"
+#include "cspark/stage_statistics.hpp"
 #include "cspark/coordinator_checkpoint.hpp"
 #include "cspark/executor.hpp"
 #include "cspark/immutable_file.hpp"
@@ -139,6 +140,9 @@ struct NetworkCoordinator::Impl {
                         check(publication_uris.insert(saved.request->publication->uri).second,
                               "historical publication target reused across attempts");
             }
+            // Diagnostics never authorize reuse. Remove crash leftovers before validating outputs.
+            fs::remove(job / "stage-statistics.txt");
+            fs::remove(job / "stage-statistics.tmp");
             verify_execution_inputs(*recovery->context);
             // A crash can leave an unpublished reservation/request/selection staging file.
             // No RPC can precede publication of its reservation and request. Preserve these
@@ -628,6 +632,32 @@ struct NetworkCoordinator::Impl {
         const auto output = prepare_publication ? finish_remote_table(results, result_stage.output_schema) :
             (table_mode ? finish_table(results, result_stage.output_schema) : finish(results, plan.result_sql));
         finish_ns = elapsed(phase_start);
+        // Publish diagnostics only after successful query publication, from the final
+        // selection set (including lineage and final-fetch recomputations).
+        try {
+            std::ostringstream diagnostic;
+            diagnostic << "cspark_stage_statistics 1\nvalidity published_query_only\n";
+            const auto digest = fingerprint_local_file(job / "execution.plan").sha256;
+            for (const auto &planned : plan.stages) {
+                if (planned.operation == TaskOperation::WriteTable) {
+                    diagnostic << "stage " << planned.id << " unsupported write_table\n";
+                    continue;
+                }
+                std::vector<ResultManifest> manifests;
+                for (const auto &item : completed.at(planned.id)) manifests.push_back(item.local);
+                diagnostic << encode_stage_statistics(summarize_stage(plan, query, digest, planned.id, manifests));
+            }
+            const auto temporary = job / "stage-statistics.tmp";
+            std::ofstream out(temporary);
+            out << diagnostic.str(); out.close();
+            check(bool(out), "cannot save stage statistics");
+            fs::rename(temporary, job / "stage-statistics.txt");
+        } catch (const std::exception &error) {
+            std::error_code ignored;
+            fs::remove(job / "stage-statistics.tmp", ignored);
+            fs::remove(job / "stage-statistics.txt", ignored);
+            std::cerr << "Stage statistics unavailable: " << error.what() << '\n';
+        }
         return output;
     }
 
@@ -821,6 +851,9 @@ fs::path NetworkCoordinator::execute(const ExecutionPlan &plan) {
         return result;
     }
     catch (...) {
+        std::error_code statistics_error;
+        fs::remove(impl_->job / "stage-statistics.txt", statistics_error);
+        fs::remove(impl_->job / "stage-statistics.tmp", statistics_error);
         {
             std::lock_guard<std::mutex> lock(impl_->terminal_mutex);
             impl_->terminal = true;
