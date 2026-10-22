@@ -78,12 +78,15 @@ static bool business(Query *q) {
  * public PG NUMERIC type before CompleteCachedPlan/Describe freeze resultDesc.
  * PG's aggregate executor never runs this business plan. HAVING retains PG's
  * separately bound comparison, then the owned adapter applies its exact types. */
+static bool local_query_guard(Node *node,void *context);
 static bool has_parameter(Node *node,void *context) {
     (void)context;if(!node)return false;if(IsA(node,Param))return true;
     return expression_tree_walker(node,has_parameter,NULL);
 }
 static void analyze(ParseState *pstate,Query *q,JumbleState *jstate) {
-    ListCell *cell;if(old_analyze)old_analyze(pstate,q,jstate);if(!business(q))return;
+    ListCell *cell;if(old_analyze)old_analyze(pstate,q,jstate);if(!business(q)){
+        if(q->commandType!=CMD_UTILITY)local_query_guard((Node *)q,NULL);return;
+    }
     if(query_tree_walker(q,has_parameter,NULL,0))unsupported("business query parameters are not supported yet");
     foreach(cell,q->targetList){TargetEntry *t=lfirst(cell);if(IsA(t->expr,Aggref)){
         Aggref *a=(Aggref *)t->expr;
@@ -240,13 +243,32 @@ static void collect_input(Plan *node,PlanContext *context,CsparkPgQuery *query,i
     query->filter=combine((CsparkPgExpr *)query->filter,predicate(node->qual,node,context));
     if(outerPlan(node))collect_input(outerPlan(node),context,query,scans);if(innerPlan(node))collect_input(innerPlan(node),context,query,scans);
 }
+/* Local compatibility is limited to system metadata and built-in session
+ * expressions. Inspect nested queries before PG can inline user functions. */
+static bool local_query_guard(Node *node,void *context) {
+    Oid function=InvalidOid;(void)context;if(!node)return false;
+    if(IsA(node,Query)){
+        Query *q=(Query *)node;ListCell *cell;
+        foreach(cell,q->rteperminfos){RTEPermissionInfo *permission=lfirst(cell);const char *name=get_namespace_name(get_rel_namespace(permission->relid));
+            if(strcmp(name,"pg_catalog") && strcmp(name,"information_schema"))unsupported("local user relation permissions cannot authorize frontend execution");}
+        foreach(cell,q->rtable){RangeTblEntry *r=lfirst(cell);if(r->rtekind==RTE_RELATION){const char *name=get_namespace_name(get_rel_namespace(r->relid));
+            if(strcmp(name,"pg_catalog") && strcmp(name,"information_schema"))unsupported("local user relations are not frontend execution sources");}}
+        return query_tree_walker(q,local_query_guard,NULL,0);
+    }
+    if(IsA(node,FuncExpr))function=((FuncExpr *)node)->funcid;
+    else if(IsA(node,Aggref))function=((Aggref *)node)->aggfnoid;
+    else if(IsA(node,WindowFunc))function=((WindowFunc *)node)->winfnoid;
+    else if(IsA(node,OpExpr) || IsA(node,DistinctExpr) || IsA(node,NullIfExpr))function=get_opcode(((OpExpr *)node)->opno);
+    else if(IsA(node,ScalarArrayOpExpr))function=get_opcode(((ScalarArrayOpExpr *)node)->opno);
+    if(OidIsValid(function) && get_func_namespace(function)!=PG_CATALOG_NAMESPACE)unsupported("local user function execution is outside the frontend capability set");
+    return expression_tree_walker(node,local_query_guard,NULL);
+}
 static const CustomScanMethods custom_methods;
 static PlannedStmt *plan_business(Query *q,const char *text,int options,ParamListInfo params) {
     PlanContext context;PlannedStmt *planned;Plan *root,*input;Agg *agg=NULL;int scans=0,outputs=0,i=0;ListCell *cell;
     CsparkPgQuery query;CsparkPgOutput *target;void *volatile owned=NULL;CsparkPgError error;CustomScan *custom;
     if(!business(q)){
-        foreach(cell,q->rtable){RangeTblEntry *r=lfirst(cell);if(r->rtekind==RTE_RELATION){Oid ns=get_rel_namespace(r->relid);const char *name=get_namespace_name(ns);
-            if(strcmp(name,"pg_catalog") && strcmp(name,"information_schema"))unsupported("local user tables are not business execution sources");}}
+        local_query_guard((Node *)q,NULL);
         return old_planner?old_planner(q,text,options,params):standard_planner(q,text,options,params);
     }
     if(q->commandType!=CMD_SELECT || q->hasSubLinks || q->hasModifyingCTE || q->cteList || q->setOperations || q->groupingSets ||
@@ -394,8 +416,16 @@ static void foreign_end(ForeignScanState *state){(void)state;}
 Datum cspark_fdw_handler(PG_FUNCTION_ARGS){FdwRoutine *fdw=makeNode(FdwRoutine);(void)fcinfo;fdw->GetForeignRelSize=rel_size;fdw->GetForeignPaths=rel_paths;fdw->GetForeignPlan=foreign_plan;fdw->BeginForeignScan=deny_scan;fdw->IterateForeignScan=deny_next;fdw->EndForeignScan=foreign_end;PG_RETURN_POINTER(fdw);}
 Datum cspark_fdw_validator(PG_FUNCTION_ARGS){List *options=untransformRelOptions(PG_GETARG_DATUM(0));Oid catalog=PG_GETARG_OID(1);ListCell *cell;bool seen=false;
     foreach(cell,options){DefElem *d=lfirst(cell);if(catalog!=ForeignTableRelationId || strcmp(d->defname,"source") || seen || !*defGetString(d) || strlen(defGetString(d))>256)unsupported("only one foreign table source option is supported");seen=true;}PG_RETURN_VOID();}
+static void utility_guard(Node *node) {
+    if(!node)return;
+    if(IsA(node,CreateTableAsStmt) || IsA(node,RefreshMatViewStmt) || IsA(node,CreateStmt) ||
+        IsA(node,TruncateStmt) || IsA(node,DoStmt) || IsA(node,CallStmt))unsupported("local data writes and procedural business wrappers are unsupported");
+    if(IsA(node,SelectStmt) && ((SelectStmt *)node)->intoClause)unsupported("SELECT INTO is unsupported");
+    if(IsA(node,Query))utility_guard(((Query *)node)->utilityStmt);
+    if(IsA(node,ExplainStmt))utility_guard(((ExplainStmt *)node)->query);
+}
 static void utility(PlannedStmt *stmt,const char *text,bool readonly,ProcessUtilityContext context,ParamListInfo params,QueryEnvironment *env,DestReceiver *dest,QueryCompletion *completion){
-    Node *node=stmt->utilityStmt;
+    Node *node=stmt->utilityStmt;utility_guard(node);
     if(IsA(node,CopyStmt))unsupported("COPY is outside the resident frontend capability set");
     if(IsA(node,DeclareCursorStmt) && (((DeclareCursorStmt *)node)->options&(CURSOR_OPT_HOLD|CURSOR_OPT_SCROLL)))unsupported("WITH HOLD/SCROLL cursors are unsupported");
     if(IsA(node,TransactionStmt)){

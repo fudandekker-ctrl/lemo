@@ -84,7 +84,7 @@ frontend 向 master 提交自有计划、幂等身份、固定来源、类型化
 
 PG 等待须处理中断，取消在正常清理路径转交 master；不在信号处理器里做 RPC。C++ 适配以窄 C ABI 返回错误，先离开 C++ 栈再进入 PG ERROR/longjmp；资源回调和租约负责兜底，清理错误不得覆盖原错误。错误分类和 SQLSTATE 显式映射，不猜原始错误文本。
 
-PG 本地事务只用于会话/目录，不表示业务表事务已实现。当前只读语句使用 autocommit 或 BEGIN READ ONLY、READ COMMITTED 的逐语句固定上下文；其他业务事务模式、混合系统目录/业务来源、用户函数、临时表及副作用组合明确拒绝。受控 pg_catalog 探测和会话命令可本地执行；语义相关设置需传递或限制。Simple Query 与 Extended Query 分别验收；不能因复用 PG 就承诺完整 PG/JDBC 兼容。当前单机成本模型不等于分布式成本优化。
+PG 本地事务只用于会话/目录，不表示业务表事务已实现。当前只读语句使用 autocommit 或 BEGIN READ ONLY、READ COMMITTED 的逐语句固定上下文；其他业务事务模式、混合系统目录/业务来源、用户函数、临时表及副作用组合明确拒绝。CTAS/SELECT INTO/物化视图及 EXPLAIN 包装不能把业务结果写入 PG 本地数据表；本地用户关系/函数在改写和内联前递归检查。受控 pg_catalog 探测和会话命令可本地执行；语义相关设置需传递或限制。Simple Query 与 Extended Query 分别验收；不能因复用 PG 就承诺完整 PG/JDBC 兼容。当前单机成本模型不等于分布式成本优化。
 
 PG Describe 前将 SUM(integer) 的 cspark DECIMAL(38,0) 语义声明为 NUMERIC 表示；来源 Date 常量采用与会话 DateStyle 无关的 ISO 序列化，文本限定 C collation。Schema 变更拒绝旧执行，管理员同步外部表映射并重新 PREPARE；每次执行刷新 snapshot，不宣称跨表原子读上下文或自动 Catalog 缓存失效。业务参数当前在分析阶段显式拒绝。
 

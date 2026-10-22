@@ -93,3 +93,9 @@ Catalog 固定版本竞态、Schema 变化和响应丢失仍待生产链路补�
 测试代理仅位于测试进程，丢弃已接受的 Submit 或 Fetch 响应，检查完全相同请求/游标序号的重试；连续丢失两个 Submit 响应后明确返回未知连接结果并取消释放；实际 CancelRequest 覆盖提交未知和已完成取批竞态。PG 构造 Datum 时遇到 NUL 返回 22021 并清理；超出协商批次的单行拒绝，放宽限制后完整读取。
 
 最后补齐 DateStyle 独立的 ISO 日期字面量序列化，明确拒绝无限/非 1..9999 年字面量；生产 MIN/MAX/COUNT 与 DateStyle=SQL,DMY 聚焦通过。最新 `pg_resident` 21.76 秒。结果 descriptor 在增长前检查字段名/总量；frontend 请求下一批前释放上一解码批次，明确区分 wire 上限、容器开销和 DuckDB chunk。相关 `result_batch` / `pg_gateway` 聚焦通过，最终完整回归尚未执行。
+
+## 最终回归前发现并修正的路由门禁
+
+首次全量运行 `179cb5c` 已完成 47/49 项，因复核发现 PG CTAS/SELECT INTO/物化视图可包住业务 SELECT，主动在 network_cluster 运行时中止；该运行不计为完成的最终验收，日志保留 `runs/p05-final-179cb5c.log`。
+
+补齐 Utility 门禁、Query/EXPLAIN 包装递归，以及改写/内联前的本地来源和用户函数检查。新负向测试先揭示 EXPLAIN 中已分析 Query 的包装、以及视图在改写后丢失原始 RTE 的位置；按固定 PG 17.4 源码改为同时检查 analyzed Query 与权限身份后，生产 `pg_resident` 聚焦通过（21.74 秒）。CTAS/SELECT INTO、EXPLAIN/ANALYZE CTAS、物化视图、临时数据表、DO、用户函数及嵌套本地视图均被拒绝，确认无目标 PG 数据对象生成。普通 EXPLAIN 也确认无新调度事件和 Query 释放身份。修正版将重新固定代码后运行一次完整回归。

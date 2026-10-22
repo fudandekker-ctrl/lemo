@@ -15,6 +15,6 @@ psql / libpq → 常驻 PG 17.4
 
 C++ `bind_sql` 在 `src/frontend/sql.cpp` 通过 libpq 和 `CSPARK_FRONTEND_DSN` 调用常驻 compile-only 函数，再核对调用方的固定 Schema/snapshot。`compile_sql` 仍是 CLI 组合入口，调用 frontend 和 master lowering；frontend 不链接 master/Worker/Catalog 实现或 DuckDB。
 
-支持当前受限 BoundPlan v1/v2/v3：单/双来源（含自 Join）、过滤与投影、单键聚合和受限单表 HAVING；参数化业务、外连接、多等值键、Join HAVING、DECIMAL 来源/算术、INSERT SELECT、ORDER BY/LIMIT/子查询等拒绝。Simple 与无业务参数的 Extended 分别有真实验证，不能推出完整 PG/JDBC 兼容。SUM 使用 cspark DECIMAL(38,0) 语义并在 PG Describe 前采用 NUMERIC 表示；Date 常量序列化为 ISO，独立于 PG DateStyle；文本限定 C collation。
+支持当前受限 BoundPlan v1/v2/v3：单/双来源（含自 Join）、过滤与投影、单键聚合和受限单表 HAVING；参数化业务、外连接、多等值键、Join HAVING、DECIMAL 来源/算术、INSERT SELECT、ORDER BY/LIMIT/子查询等拒绝。CTAS/SELECT INTO/物化视图、过程包装和普通本地数据表创建同样拒绝，含 EXPLAIN 的 Query 包装也递归检查。本地用户函数及关系在 PG 改写/内联前检查。Simple 与无业务参数的 Extended 分别有真实验证，不能推出完整 PG/JDBC 兼容。SUM 使用 cspark DECIMAL(38,0) 语义并在 PG Describe 前采用 NUMERIC 表示；Date 常量序列化为 ISO，独立于 PG DateStyle；文本限定 C collation。
 
-历史私有 PG/Python 实现在 `src/frontend/private_sql.cpp` 及 `tools/pg_frontend/`，仅显式 `CSPARK_PRIVATE_PG_DEBUG=1` 可达；相应 CTest 用作历史语义/执行兼容 fixture。默认路径没有私有启动回退。`experiments/pg_frontend` 仍只保留历史说明。当前实施证据见[P05](work-items/P05-resident-frontend.md)，不从 U03 等历史交付推断当前服务完成度。
+历史私有 PG/Python 实现在 `src/frontend/private_sql.cpp` 及 `tools/pg_frontend/`，C++ 默认入口仅显式 `CSPARK_PRIVATE_PG_DEBUG=1` 可回到该实现，手工 Python 工具仅保留历史 fixture；相应 CTest 用作历史语义/执行兼容 fixture。默认路径没有私有启动回退。`experiments/pg_frontend` 仍只保留历史说明。当前实施证据见[P05](work-items/P05-resident-frontend.md)，不从 U03 等历史交付推断当前服务完成度。

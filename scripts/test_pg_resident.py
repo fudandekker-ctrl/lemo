@@ -96,6 +96,21 @@ def main():
         # Native errors and the read-only business transaction boundary.
         failed('SELECT missing FROM business.orders','42703');failed('SELECT user_id FROM business.orders ORDER BY user_id','0A000')
         failed('INSERT INTO business.orders VALUES (1,2)','0A000')
+        # Utility wrappers cannot redirect remote business rows into PG data.
+        failed('CREATE TABLE public.forbidden AS SELECT user_id FROM business.orders','0A000')
+        failed('SELECT user_id INTO public.forbidden FROM business.orders','0A000')
+        failed('EXPLAIN CREATE TABLE public.forbidden AS SELECT user_id FROM business.orders','0A000')
+        failed('EXPLAIN ANALYZE CREATE TABLE public.forbidden AS SELECT user_id FROM business.orders','0A000')
+        failed('CREATE MATERIALIZED VIEW public.forbidden_view AS SELECT user_id FROM business.orders','0A000')
+        failed('CREATE TEMP TABLE local_data(n bigint)','0A000')
+        failed('DO $$ BEGIN PERFORM count(*) FROM business.orders; END $$','0A000')
+        assert query("SELECT to_regclass('public.forbidden') IS NULL")==[['t']]
+        assert query("SELECT to_regclass('public.forbidden_view') IS NULL")==[['t']]
+        query("CREATE FUNCTION public.local_function() RETURNS integer LANGUAGE SQL IMMUTABLE AS 'SELECT 1'")
+        failed('SELECT public.local_function()','0A000');query('DROP FUNCTION public.local_function()')
+        query('CREATE VIEW public.local_view AS SELECT 1 AS n')
+        failed('SELECT n FROM (SELECT n FROM public.local_view) nested','0A000');query('DROP VIEW public.local_view')
+        empty_registry()
         query('BEGIN');failed('SELECT user_id FROM business.orders','25006');query('ROLLBACK')
         query('BEGIN READ ONLY');assert query('SELECT COUNT(*) FROM business.orders')==[['1000']];query('COMMIT')
         query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');failed('SELECT COUNT(*) FROM business.orders','0A000');query('ROLLBACK')
@@ -149,7 +164,9 @@ def main():
             finally:pq.PQclear(result)
         finally:pq.PQfinish(reader)
         empty_registry()
+        session_root=next((root/'master').glob('session-*'));before_dispatch=(session_root/'scheduling.log').read_bytes();before_ids=set((session_root/'.released-ids').iterdir())
         explain=query('EXPLAIN SELECT SUM(amount) AS total FROM business.orders');assert any('CsparkDistributedQuery' in row[0] for row in explain)
+        empty_registry();assert (session_root/'scheduling.log').read_bytes()==before_dispatch and set((session_root/'.released-ids').iterdir())==before_ids
         # Real native cancellation and timeout while an owned test Worker is
         # stopped. No production fault-injection switches are installed.
         os.kill(worker_process.pid,signal.SIGSTOP)
@@ -200,7 +217,7 @@ def main():
         held.socket.sendall(packet(b'S'));held.read_until(b'Z')
         assert query('SELECT 1')==[['1']]
         assert (frontend/'data/postmaster.pid').read_text().splitlines()[0]==postmaster
-        (root/'result.json').write_text(json.dumps({'status':'passed','pg':'17.4','same_postmaster':True,'native_clients':['psql','libpq','raw protocol'],'scram_and_pg_permissions':True,'simple_and_parameterless_extended':True,'sum_integer_described_as_numeric':True,'datestyle_independent_date_constant':True,'cached_plan_and_portal_suspension':True,'native_cancel_timeout_subtransaction_cleanup':True,'worker_replacement':True,'disconnect_cleanup':True,'backend_sigkill_lease_cleanup':True,'master_loss_recovery_of_pg_session':True,'artifacts':str(root)},indent=2)+'\n')
+        (root/'result.json').write_text(json.dumps({'status':'passed','pg':'17.4','same_postmaster':True,'utility_and_recursive_local_side_effect_fences':True,'native_clients':['psql','libpq','raw protocol'],'scram_and_pg_permissions':True,'simple_and_parameterless_extended':True,'sum_integer_described_as_numeric':True,'datestyle_independent_date_constant':True,'cached_plan_and_portal_suspension':True,'native_cancel_timeout_subtransaction_cleanup':True,'worker_replacement':True,'disconnect_cleanup':True,'backend_sigkill_lease_cleanup':True,'master_loss_recovery_of_pg_session':True,'artifacts':str(root)},indent=2)+'\n')
         print('PASS resident PG Simple/Extended/Describe, typed rows, native SCRAM/permissions, cancellation/timeout/subtransaction cleanup, Worker replacement, disconnect, backend SIGKILL lease and master loss',root)
     finally:
         for client in clients:
