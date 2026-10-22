@@ -14,8 +14,26 @@ const ColumnField &field(const Schema &schema, uint32_t id) {
     require(it != schema.end(), "unknown field ID"); return *it;
 }
 }
-DatasetGraph build_bound_graph(const BoundPlan &p, const TableCatalog &sources, uint32_t partitions) {
-    validate_bound_plan(p); auto it = sources.find(p.source_name); require(it != sources.end(), "unresolved source");
+DatasetGraph build_bound_graph(const BoundPlan &p, const TableCatalog &sources, uint32_t partitions,JoinStrategy strategy) {
+    validate_bound_plan(p);
+    if(p.format_version==3) {
+        auto logical=*p.relational;
+        for(auto &relation:logical.relations) {
+            const auto found=sources.find(relation.table);require(found!=sources.end(),"unresolved relational source");
+            const auto schema=relation.definition.schema;const auto snapshot=relation.definition.snapshot;
+            const auto &actual=found->second;
+            require(actual.schema==schema,"stale relational source schema");
+            require(bool(actual.snapshot)==bool(snapshot),"relational source snapshot mode mismatch");
+            if(snapshot) {
+                const auto &a=*snapshot,&b=*actual.snapshot;
+                require(a.table_id==b.table_id && a.catalog_revision==b.catalog_revision && a.snapshot_id==b.snapshot_id && a.metadata_uri==b.metadata_uri,"stale relational snapshot");
+            }
+            relation.definition=actual;
+        }
+        return build_logical_graph(logical,partitions,strategy);
+    }
+    require(strategy==JoinStrategy::Shuffle,"Join strategy requires a multi-source query");
+    auto it = sources.find(p.source_name); require(it != sources.end(), "unresolved source");
     const auto &source = it->second;
     require(bool(source.snapshot) == bool(p.snapshot), "source snapshot mode mismatch");
     if (p.snapshot) {
@@ -29,7 +47,7 @@ DatasetGraph build_bound_graph(const BoundPlan &p, const TableCatalog &sources, 
     }
     return build_bound_compute_graph(p,source,partitions);
 }
-ExecutionPlan lower_bound_plan(const BoundPlan &p,const TableCatalog &sources,uint32_t partitions) {
-    return compile_dataset_graph(build_bound_graph(p,sources,partitions));
+ExecutionPlan lower_bound_plan(const BoundPlan &p,const TableCatalog &sources,uint32_t partitions,JoinStrategy strategy) {
+    return compile_dataset_graph(build_bound_graph(p,sources,partitions,strategy));
 }
 } // namespace cspark

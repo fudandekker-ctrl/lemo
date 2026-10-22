@@ -1,4 +1,5 @@
 #include "cspark/plan/logical.hpp"
+#include "cspark/protocol/local_plan.hpp"
 #include <algorithm>
 #include <functional>
 #include <set>
@@ -27,9 +28,12 @@ void validate_logical_plan(const LogicalPlan &plan) {
                 "empty relation cannot carry files");
         require(relation.definition.files.empty() || relation.definition.object_uris.empty(), "mixed local/object table sources");
     }
-    std::function<void(const Expression &, unsigned)> check = [&](const Expression &e, unsigned depth) {
-        require(e && depth < 128, "missing/deep expression");
+    std::vector<const Schema *> inputs;
+    for (const auto &relation : plan.relations) inputs.push_back(&relation.definition.schema);
+    std::function<Expression(const Expression &, unsigned)> bind = [&](const Expression &e, unsigned depth) -> Expression {
+        require(e && depth < 64, "missing/deep expression");
         type_sql(e->type);
+        BoundExpression local = *e;
         if (e->kind == ExpressionKind::Column) {
             auto relation = std::find_if(plan.relations.begin(), plan.relations.end(), [&](const auto &r) { return r.id == e->relation_id; });
             require(relation != plan.relations.end(), "unknown bound relation");
@@ -37,26 +41,33 @@ void validate_logical_plan(const LogicalPlan &plan) {
             require(field.id == e->column_id && field.type == e->type && field.nullable == e->nullable, "stale column binding");
             const auto qualifier = plan.relations.size() == 1 ? "s" : (relation == plan.relations.begin() ? "l" : "r");
             require(e->qualifier == qualifier, "wrong physical relation qualifier");
+            local.relation_id = static_cast<uint32_t>(relation - plan.relations.begin());
+            local.qualifier.clear();
         }
-        for (const auto &child : e->children) check(child, depth + 1);
+        local.children.clear();
+        for (const auto &child : e->children) local.children.push_back(bind(child, depth + 1));
+        return std::make_shared<const BoundExpression>(std::move(local));
+    };
+    const auto check = [&](const Expression &e) {
+        validate_local_expression(bind(e, 0), inputs);
     };
     require(bool(plan.join_condition) == (plan.relations.size() == 2), "missing/unexpected join");
     if (plan.join_condition) {
-        check(plan.join_condition, 0);
+        check(plan.join_condition);
         require(plan.join_condition->kind == ExpressionKind::Compare && plan.join_condition->name == "=" &&
                 plan.join_condition->children.size() == 2, "join requires equality");
         const auto &left = plan.join_condition->children[0], &right = plan.join_condition->children[1];
         require(left->kind == ExpressionKind::Column && right->kind == ExpressionKind::Column &&
                 left->relation_id != right->relation_id && left->type == right->type, "join key mismatch");
     }
-    if (plan.filter) { check(plan.filter, 0); require(plan.filter->type == DataType{TypeKind::Boolean}, "filter must be BOOLEAN"); }
-    if (plan.group_key) { check(plan.group_key, 0); require(plan.group_key->kind == ExpressionKind::Column, "group key must be a column"); }
+    if (plan.filter) { check(plan.filter); require(plan.filter->type == DataType{TypeKind::Boolean}, "filter must be BOOLEAN"); }
+    if (plan.group_key) { check(plan.group_key); require(plan.group_key->kind == ExpressionKind::Column, "group key must be a column"); }
     require(!plan.projections.empty() && plan.projections.size() == plan.output_schema.size(), "output width mismatch");
     validate_schema(plan.output_schema);
     size_t aggregates = 0;
     for (size_t i = 0; i < plan.projections.size(); ++i) {
         const auto &projection = plan.projections[i];
-        if (projection.expression) check(projection.expression, 0);
+        if (projection.expression) check(projection.expression);
         DataType type{};
         bool nullable = true;
         if (projection.aggregate == AggregateFunction::None) {

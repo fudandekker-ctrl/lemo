@@ -90,6 +90,14 @@ Join 后按等值键聚合时保留 Hash 分布；不同键及全局聚合分别
 
 聚焦 `typed_execution`、`bound_plan`、`frontend`、`bound_aggregation_network` 通过；受此主路径与字段契约变化影响的 `network_cluster` 广泛回归通过（约 197 秒，原有故障/取消/恢复场景保留）。一次新算术用例断言曾过度限定为适配层错误文本，实际由 DuckDB 自身先报 DECIMAL multiplication Overflow；已保留两个有效溢出来源并增加失败 Stage 身份及未发布结果断言后通过。不是环境/bootstrap 失败，也没有放宽时间限制。模块边界检查通过。
 
+## 公共双来源 BoundPlan v3 契约
+
+新增 `plan/bound_relational.cpp` 的有界文本编解码，公共 v3 保存两侧关系身份、Schema、固定快照和类型化 Join/Filter/Group/Projection；实际文件范围、对象位置和统计信息只能由 Master 解析。`build_logical_graph` 将已有多来源 lowering 暴露为统一计算图入口，公共 v3 与原生 LogicalPlan 复用该入口及策略诊断。没有复制 Stage 或执行逻辑。
+
+补上公共表达式语义门：绑定的来源关系映射为局部 child ordinal 后复用现有表达式验证，拒绝错误参数个数、类型、NULL 声明和未知算子。`bound_plan` 覆盖 v3 往返、双固定快照、缺失/过期绑定、非连续字段 ID、禁止物理来源、畸形表达式和截断/尾随协议；`typed_execution` 的 Hash/Broadcast Join 后多聚合改由公共 v3 编解码及 Master 来源解析进入真实 Worker，继续以 DuckDB 双向 EXCEPT ALL 对照袋语义。
+
+聚焦 `bound_plan`、`typed_execution`、`local_plan`、`dataset`、`frontend` 5/5 通过（约 31 秒），模块归属及 include 边界 128 文件检查通过。未运行最终完整回归。PG 双表导出、CLI 多快照注册仍未接通，当前只证明公共 C++ 绑定与执行入口。
+
 ## 尚未完成
 
 PG 多来源 Join 后聚合入口及默认旧便利构造器的普通执行路径迁移、真实 Worker 失联/重启与 Coordinator 中断续跑的新路径验证、完整语义验收和最终回归均未完成，不能据此宣称 master–worker 全链路达成。

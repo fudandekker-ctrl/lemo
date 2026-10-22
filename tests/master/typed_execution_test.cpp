@@ -1,5 +1,6 @@
 #include "cspark/master/coordinator.hpp"
 #include "cspark/master/planning.hpp"
+#include "cspark/plan/bound_plan.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/master/stage_statistics.hpp"
 #include "cspark/worker/server.hpp"
@@ -263,8 +264,15 @@ int main() {
             const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
             require(db.query("("+actual+" EXCEPT ALL "+expected+") UNION ALL ("+expected+" EXCEPT ALL "+actual+")").rows==0,"LogicalPlan native bag result mismatch");
         };
+        BoundPlan public_join;public_join.format_version=3;public_join.relational=logical;
+        TableCatalog public_sources;
+        for(auto &relation:public_join.relational->relations) {
+            public_sources.emplace(relation.table,relation.definition);
+            relation.definition.files.clear();
+        }
+        public_join=decode_bound_plan(encode_bound_plan(public_join));
         for(auto strategy:{JoinStrategy::Shuffle,JoinStrategy::BroadcastRight}) {
-            auto generated=lower_logical_plan(logical,2,strategy);size_t hashes=0,broadcasts=0;
+            auto generated=lower_bound_plan(public_join,public_sources,2,strategy);size_t hashes=0,broadcasts=0;
             for(const auto &stage:generated.stages)for(const auto &exchange:stage.exchanges) {hashes+=exchange.kind==ExchangeKind::Hash;broadcasts+=exchange.kind==ExchangeKind::Broadcast;}
             require(hashes==(strategy==JoinStrategy::Shuffle?2u:1u) && broadcasts==(strategy==JoinStrategy::BroadcastRight?1u:0u),"Join aggregate added/lost a required Exchange");
             NetworkCoordinator coordinator(root/(strategy==JoinStrategy::Shuffle?"logical-hash":"logical-broadcast"),{server.endpoint()});

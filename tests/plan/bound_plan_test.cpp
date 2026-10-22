@@ -118,6 +118,48 @@ int main() {
         }
         definition.snapshot.reset();rejects([&]{lower_bound_plan(p,{{"orders",definition}});});
         check(encode_bound_plan(decode_bound_plan(encode_bound_plan(p)))==encode_bound_plan(p));
+        // v3 preserves both source identities and fixed schemas; physical ranges
+        // belong to master resolution and must never enter the public payload.
+        BoundPlan joined; joined.format_version=3;
+        LogicalPlan query;
+        TableDefinition left,right;left.schema=p.source_schema;right.schema=p.source_schema;
+        left.snapshot=SourceSnapshot{"left-id",3,"file:///left.json",12};
+        right.snapshot=SourceSnapshot{"right-id",4,"file:///right.json",18};
+        query.relations={{7,"left","lhs",left},{9,"right","rhs",right}};
+        auto left_key=bind_column(7,"l",left.schema,"id"),right_key=bind_column(9,"r",right.schema,"id");
+        query.join_condition=comparison_expression("=",left_key,right_key);
+        query.projections={{"n",{},AggregateFunction::Count}};query.output_schema={{87,"n",{},false}};
+        joined.relational=query;
+        const auto v3=encode_bound_plan(joined);check(encode_bound_plan(decode_bound_plan(v3))==v3);
+        auto actual_left=left,actual_right=right;
+        actual_left.files={"/left.parquet"};actual_right.files={"/right.parquet"};
+        const TableCatalog bindings{{"left",actual_left},{"right",actual_right}};
+        for(auto strategy:{JoinStrategy::Shuffle,JoinStrategy::BroadcastRight,JoinStrategy::Auto}) {
+            const auto graph=lower_bound_plan(joined,bindings,2,strategy);
+            check(graph.snapshots.size()==2);
+            for(const auto &stage:graph.stages)check(stage.local_plan && stage.local_sql.empty());
+        }
+        rejects([&]{lower_bound_plan(joined,{{"left",actual_left}});});
+        auto stale_right=actual_right;stale_right.snapshot->catalog_revision++;
+        rejects([&]{lower_bound_plan(joined,{{"left",actual_left},{"right",stale_right}});});
+        stale_right=actual_right;stale_right.schema[0].id++;
+        rejects([&]{lower_bound_plan(joined,{{"left",actual_left},{"right",stale_right}});});
+        auto malformed=joined;malformed.relational->relations[0].definition.files={"/forbidden.parquet"};
+        rejects([&]{encode_bound_plan(malformed);});
+        malformed=joined;malformed.source_name="legacy";rejects([&]{validate_bound_plan(malformed);});
+        malformed=joined;malformed.relational->relations[1].id=7;rejects([&]{validate_bound_plan(malformed);});
+        malformed=joined;
+        auto invalid_predicate=*query.join_condition;invalid_predicate.nullable=false;
+        malformed.relational->join_condition=std::make_shared<const BoundExpression>(invalid_predicate);
+        rejects([&]{validate_bound_plan(malformed);});
+        invalid_predicate=*query.join_condition;invalid_predicate.children.pop_back();
+        malformed.relational->join_condition=std::make_shared<const BoundExpression>(invalid_predicate);
+        rejects([&]{validate_bound_plan(malformed);});
+        invalid_predicate=*query.join_condition;invalid_predicate.kind=static_cast<ExpressionKind>(99);
+        malformed.relational->join_condition=std::make_shared<const BoundExpression>(invalid_predicate);
+        rejects([&]{validate_bound_plan(malformed);});
+        rejects([&]{decode_bound_plan(v3+"tail");});
+        rejects([&]{decode_bound_plan(v3.substr(0,v3.size()/2));});
         std::cout<<"PASS public typed contract, codec rejection, stable field IDs, fixed snapshots and single SUM consumer\n";
     } catch(const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}
 }

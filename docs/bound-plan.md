@@ -8,6 +8,14 @@
 
 后续 P04 为分组/多聚合/HAVING 引入显式 [v2 契约](aggregate-v2.md)，v1 的编码和语义保持兼容。本文下面的 v1 单 SUM 范围仍只描述 v1。
 
+## M02 公共双来源契约 v3（当前增量）
+
+`BoundPlan::relational` 复用已有类型化 `LogicalPlan`，支持两侧单等值 INNER JOIN、Filter、列投影，以及一个分组键或全局的 SUM/COUNT/MIN/MAX。两侧关系 ID 独立于注册表名，列按关系 ID 和稳定字段 ID 绑定。Schema 与固定快照随各关系保存；文件、对象位置、统计信息和 `empty_source` 不得写入公共计划，由 Master 按注册名解析并逐项核对，之后进入同一 DatasetGraph/Stage 编译器。Hash、BroadcastRight、Auto 策略沿用现有选择与诊断。
+
+v3 文本以 `CSPARK_BOUND_PLAN 3` 开始，随后为 semantics、relations、每个 relation 的 ID/注册名/别名/snapshot/schema、join 表达式、可选 filter/group、projections、输出 schema 和 end。表达式递归编码 kind/type/nullability/relation_id/column_id/qualifier/name/integer/children；类型编号与 v1 相同，表达式及聚合枚举只追加。字符串使用 `std::quoted`；4 MiB、10000 项计数、累计 100000 项和 64 层表达式限制。所有公共表达式先核对来源绑定，再复用局部表达式语义校验；错误参数个数、NULL 声明、类型、未知算子或尾随内容在派发前拒绝。
+
+此增量已验证 C++ 公共编解码→Master 解析→真实 Worker 原生 Hash/Broadcast Join 后多聚合。PG 双表导出与 CLI 的多快照注册尚未接通，因此当前 `--sql` 仍是既有单表范围；不能把本契约增量视为 SQL Join 已交付。v1/v2 编解码与单表语义保持兼容。
+
 ## 职责与支持范围
 
 ```text

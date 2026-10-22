@@ -90,6 +90,9 @@ void output_expression(const ColumnField &field, const Expression &e) {
     require(field.type == e->type && (field.nullable || !e->nullable), "output expression schema mismatch");
 }
 }
+void validate_local_expression(const Expression &e, const std::vector<const Schema *> &inputs) {
+    expression(e, inputs);
+}
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
     require(plan.version == 1, "unsupported version");
     require(!plan.inputs.empty() && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&

@@ -11,7 +11,7 @@ bool same_column(const Expression &a,const Expression &b) {
         a->relation_id==b->relation_id && a->column_id==b->column_id;
 }
 }
-ExecutionPlan lower_logical_plan(const LogicalPlan &logical,uint32_t partitions,JoinStrategy strategy) {
+DatasetGraph build_logical_graph(const LogicalPlan &logical,uint32_t partitions,JoinStrategy strategy) {
     validate_logical_plan(logical);
     require(partitions>0 && partitions<=10000,"partition count outside 1..10000");
     require(strategy==JoinStrategy::Shuffle || strategy==JoinStrategy::BroadcastRight || strategy==JoinStrategy::Auto,"invalid Join strategy");
@@ -109,6 +109,9 @@ ExecutionPlan lower_logical_plan(const LogicalPlan &logical,uint32_t partitions,
             for(const auto &key:logical.join_condition->children)partitioned|=same_column(logical.group_key,key);
         input=append_aggregation(builder,input,query,partitions,partitioned);
     }
-    auto plan=compile_dataset_graph(builder.finish(input));plan.strategy_reason=decision;return plan;
+    auto graph=builder.finish(input);graph.strategy_reason=decision;return graph;
+}
+ExecutionPlan lower_logical_plan(const LogicalPlan &logical,uint32_t partitions,JoinStrategy strategy) {
+    return compile_dataset_graph(build_logical_graph(logical,partitions,strategy));
 }
 } // namespace cspark

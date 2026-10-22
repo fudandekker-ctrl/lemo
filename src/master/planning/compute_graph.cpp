@@ -196,6 +196,6 @@ private:
 };
 }
 ExecutionPlan compile_typed_dataset_graph(const DatasetGraph &graph) {
-    validate_dataset_graph(graph);return StagePlanner(graph).compile();
+    validate_dataset_graph(graph);auto plan=StagePlanner(graph).compile();plan.strategy_reason=graph.strategy_reason;return plan;
 }
 } // namespace cspark

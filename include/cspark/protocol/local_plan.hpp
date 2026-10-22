@@ -42,6 +42,9 @@ struct LocalPlan {
 // All nodes and input ports must contribute to a declared output. Validation
 // returns topological node IDs and rejects malformed graphs before dispatch.
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan);
+// Validate one expression against child Schema ordinals, also used before
+// lowering public relational bindings to local operators.
+void validate_local_expression(const Expression &expression, const std::vector<const Schema *> &inputs);
 std::string encode_local_plan(const LocalPlan &plan);
 LocalPlan decode_local_plan(const std::string &text);
 } // namespace cspark

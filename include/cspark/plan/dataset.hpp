@@ -71,6 +71,7 @@ struct DatasetGraph {
     uint32_t format_version = 1;
     std::vector<DatasetOperator> operators = {};
     std::vector<DatasetExchange> exchanges = {};
+    std::string strategy_reason = {};
 };
 
 // Spark NarrowDependency.getParents(child): explicit mappings or identity.

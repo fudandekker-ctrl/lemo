@@ -40,9 +40,15 @@ struct BoundPlan {
     std::optional<SourceSnapshot> snapshot;
     Schema source_schema;
     std::vector<BoundPlanNode> nodes;
+    // v3 owns a relational query with source Schema/snapshot bindings only.
+    // Files, object locations and statistics are resolved by master, not sent by PG.
+    std::optional<LogicalPlan> relational = {};
 };
 void validate_bound_plan(const BoundPlan &plan);
 std::string encode_bound_plan(const BoundPlan &plan);
 BoundPlan decode_bound_plan(const std::string &text);
 BoundPlan read_bound_plan(const std::filesystem::path &path);
+void validate_relational_bound_plan(const BoundPlan &plan);
+std::string encode_relational_bound_plan(const BoundPlan &plan);
+BoundPlan decode_relational_bound_plan(const std::string &text);
 } // namespace cspark
