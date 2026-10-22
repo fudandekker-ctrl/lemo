@@ -24,7 +24,7 @@
 | 模块 | 构建库 | 边界 |
 |---|---|---|
 | `common/` | `cspark_common` | 类型、Schema、表达式；公共取消异常位于 `common/cancellation.hpp`，有界文本字段读取见 `common/wire_text.hpp` |
-| `protocol/` | `cspark_protocol` | Task/Result、远程任务编码、Worker 能力描述及集群请求封装；无角色运行状态 |
+| `protocol/` | `cspark_protocol` | Task/Result、远程任务编码、类型化局部计划端口及版本化编码、Worker 能力描述及集群请求封装；无角色运行状态 |
 | `plan/` | `cspark_plan` | BoundPlan、LogicalPlan、Dataset、ExecutionPlan 的值定义、表达式语义校验和计划编解码；不生成物理工作或持有物化状态 |
 | `transport/` | `cspark_transport` | Endpoint、帧传输、通用 RpcClient、RPC 服务与文件对象登记/传输；不执行任务 |
 | `storage/` | `cspark_storage_base` | URI 校验、文件指纹、不可变发布、S3 写入和 WebHDFS 访问；不链接 DuckDB |

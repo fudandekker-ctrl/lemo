@@ -1,0 +1,47 @@
+#pragma once
+
+#include "cspark/common/expression.hpp"
+#include <optional>
+
+namespace cspark {
+// A fragment is independent of files, Attempts and placement. Column references
+// use the child ordinal as relation_id and the child's stable field ID.
+enum class LocalNodeKind { Input, Filter, Project, Aggregate, InnerJoin, UnionAll };
+enum class LocalAggregateKind { Sum, Count, CountStar, Min, Max };
+struct LocalInputPort {
+    uint32_t id = 0;
+    Schema schema;
+};
+struct LocalAggregate {
+    LocalAggregateKind kind = LocalAggregateKind::Sum;
+    std::optional<Expression> argument;
+};
+struct LocalPlanNode {
+    uint32_t id = 0;
+    LocalNodeKind kind = LocalNodeKind::Input;
+    std::vector<uint32_t> children;
+    uint32_t input_port = 0; // Input only.
+    Schema schema;
+    std::optional<Expression> predicate;
+    // Project/Join: output expressions; Aggregate: grouping expressions followed
+    // by aggregates, in schema order. Filter/UnionAll preserve the input schema.
+    std::vector<Expression> expressions;
+    std::vector<LocalAggregate> aggregates;
+};
+struct LocalOutputPort {
+    uint32_t id = 0;
+    uint32_t node = 0;
+    bool required = true;
+};
+struct LocalPlan {
+    uint32_t version = 1;
+    std::vector<LocalInputPort> inputs;
+    std::vector<LocalPlanNode> nodes;
+    std::vector<LocalOutputPort> outputs;
+};
+// All nodes and input ports must contribute to a declared output. Validation
+// returns topological node IDs and rejects malformed graphs before dispatch.
+std::vector<uint32_t> validate_local_plan(const LocalPlan &plan);
+std::string encode_local_plan(const LocalPlan &plan);
+LocalPlan decode_local_plan(const std::string &text);
+} // namespace cspark

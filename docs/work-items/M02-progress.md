@@ -24,6 +24,12 @@ python3 scripts/check_module_boundaries.py
 
 独立入口试验发现，在 `RunFunctionInTransaction` 内调用会自行绑定的 `TableFunction` 会重复获取连接锁而挂起；已将 Relation 初始化放到外层，再在事务中绑定 QueryNode。测试执行入口沿同一修复路径。不要在持有 ClientContext 锁时调用自动绑定接口。
 
+## 类型化局部计划契约
+
+新增 `protocol/local_plan.hpp`：局部输入端口、类型化节点、稳定字段引用、输出端口及必需性。支持描述 Input、Filter、Project、Aggregate、InnerJoin、UnionAll，允许多输入与多个真正输出根；不包含文件位置、Attempt、槽位或运行状态。表达式复用公共 `BoundExpression`，以子输入序号和稳定字段 ID 绑定，不使用 SQL 限定名。
+
+`validate_local_plan` 校验版本、Schema、字段/类型/可空性、端口唯一性、节点依赖、环、算子输入输出数量及可达性；序列化为独立 `CSPARK_LOCAL_PLAN 1` 格式，限制负载、字符串、表达式深度与总项数，拒绝未知版本和尾随字段。`local_plan` 聚焦测试通过：双输入 Join 与聚合的双输出根往返，以及环、错误字段、输入序号、Schema、端口、孤立输入与协议版本拒绝。此时仍只是共享值契约，尚未嵌入 Task，也不代表 Worker 已执行这些节点。
+
 ## 尚未完成
 
 带端口的 Dataset/Operator、Spark 风格依赖与 Stage 划分、独立 Exchange 布局、类型化任务协议、多输出完整发布、Worker 类型化适配、PG Join 后聚合入口及同图故障重算均未完成，不能据此宣称 master–worker 全链路达成。

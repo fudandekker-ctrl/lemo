@@ -1,0 +1,111 @@
+#include "cspark/protocol/local_plan.hpp"
+#include "cspark/common/wire_text.hpp"
+#include <iomanip>
+#include <sstream>
+
+namespace cspark {
+namespace {
+void require(bool ok, const char *message) {
+    if (!ok) throw std::invalid_argument(std::string("local plan wire: ") + message);
+}
+void type(std::ostream &out, DataType t) { out << unsigned(t.kind) << ' ' << t.precision << ' ' << t.scale; }
+void schema(std::ostream &out, const Schema &fields) {
+    out << "schema " << fields.size() << '\n';
+    for (const auto &f : fields) {
+        out << "field " << f.id << ' ' << std::quoted(f.name) << ' '; type(out, f.type); out << ' ' << f.nullable << '\n';
+    }
+}
+void expression(std::ostream &out, const Expression &e) {
+    out << "expression " << unsigned(e->kind) << ' '; type(out, e->type);
+    out << ' ' << e->nullable << ' ' << e->relation_id << ' ' << e->column_id << ' ' << std::quoted(e->name)
+        << ' ' << e->integer << ' ' << e->children.size() << '\n';
+    for (const auto &child : e->children) expression(out, child);
+}
+struct Reader {
+    std::istringstream in;
+    uint64_t entries = 0;
+    explicit Reader(const std::string &text) : in(text) {}
+    std::string token() { std::string s; require(bool(in >> s), "truncated payload"); return s; }
+    void tag(const char *expected) { require(token() == expected, "unexpected field"); }
+    uint32_t number(uint32_t max = UINT32_MAX) { return wire_text::integer(token(), max); }
+    uint32_t count() { auto n = number(10000); entries += n; require(entries <= 100000, "entry limit"); return n; }
+    std::string text() { auto s = wire_text::quoted(in); require(s.size() <= 16384, "string limit"); return s; }
+    DataType type() {
+        DataType t{static_cast<TypeKind>(number(unsigned(TypeKind::Integer))), number(38), number(38)};
+        type_sql(t); return t;
+    }
+    Schema schema() {
+        tag("schema"); auto n = count(); Schema result;
+        for (uint32_t i = 0; i < n; ++i) {
+            tag("field"); auto id = number(); auto name = text(); auto t = type(); auto nullable = number(1);
+            result.push_back({id, name, t, bool(nullable)});
+        }
+        validate_schema(result); return result;
+    }
+    Expression expression(unsigned depth = 0) {
+        require(depth < 64 && ++entries <= 100000, "expression limit");
+        tag("expression"); auto kind = static_cast<ExpressionKind>(number(unsigned(ExpressionKind::Subtract)));
+        auto t = type(); bool nullable = number(1); auto relation = number(); auto column = number(); auto name = text();
+        auto integer_text = token(); int64_t integer = 0;
+        auto parsed = std::from_chars(integer_text.data(), integer_text.data() + integer_text.size(), integer);
+        require(parsed.ec == std::errc{} && parsed.ptr == integer_text.data() + integer_text.size(), "invalid signed integer");
+        auto n = count(); std::vector<Expression> children;
+        for (uint32_t i = 0; i < n; ++i) children.push_back(expression(depth + 1));
+        return std::make_shared<const BoundExpression>(BoundExpression{kind, t, nullable, relation, column, {}, name, integer, std::move(children)});
+    }
+};
+}
+std::string encode_local_plan(const LocalPlan &plan) {
+    validate_local_plan(plan);
+    std::ostringstream out;
+    out << "CSPARK_LOCAL_PLAN " << plan.version << "\ninputs " << plan.inputs.size() << '\n';
+    for (const auto &input : plan.inputs) { out << "input " << input.id << '\n'; schema(out, input.schema); }
+    out << "nodes " << plan.nodes.size() << '\n';
+    for (const auto &node : plan.nodes) {
+        out << "node " << node.id << ' ' << unsigned(node.kind) << ' ' << node.input_port << ' ' << node.children.size();
+        for (auto child : node.children) out << ' ' << child;
+        out << '\n'; schema(out, node.schema);
+        out << "predicate " << bool(node.predicate) << '\n'; if (node.predicate) expression(out, *node.predicate);
+        out << "expressions " << node.expressions.size() << '\n';
+        for (const auto &e : node.expressions) expression(out, e);
+        out << "aggregates " << node.aggregates.size() << '\n';
+        for (const auto &a : node.aggregates) {
+            out << "aggregate " << unsigned(a.kind) << ' ' << bool(a.argument) << '\n';
+            if (a.argument) expression(out, *a.argument);
+        }
+    }
+    out << "outputs " << plan.outputs.size() << '\n';
+    for (const auto &output : plan.outputs) out << "output " << output.id << ' ' << output.node << ' ' << output.required << '\n';
+    auto result = out.str(); decode_local_plan(result); return result;
+}
+LocalPlan decode_local_plan(const std::string &text) {
+    require(!text.empty() && text.size() <= 8 * 1024 * 1024 && text.find('\0') == std::string::npos, "payload limit/NUL");
+    Reader r(text); r.tag("CSPARK_LOCAL_PLAN"); LocalPlan plan; plan.version = r.number(1);
+    require(plan.version == 1, "unsupported version");
+    r.tag("inputs"); auto n = r.count();
+    for (uint32_t i = 0; i < n; ++i) { r.tag("input"); auto id = r.number(); plan.inputs.push_back({id, r.schema()}); }
+    r.tag("nodes"); n = r.count();
+    for (uint32_t i = 0; i < n; ++i) {
+        r.tag("node"); LocalPlanNode node;
+        node.id = r.number(); node.kind = static_cast<LocalNodeKind>(r.number(unsigned(LocalNodeKind::UnionAll)));
+        node.input_port = r.number(); auto children = r.count();
+        for (uint32_t j = 0; j < children; ++j) node.children.push_back(r.number());
+        node.schema = r.schema(); r.tag("predicate"); if (r.number(1)) node.predicate = r.expression();
+        r.tag("expressions"); auto expressions = r.count();
+        for (uint32_t j = 0; j < expressions; ++j) node.expressions.push_back(r.expression());
+        r.tag("aggregates"); auto aggregates = r.count();
+        for (uint32_t j = 0; j < aggregates; ++j) {
+            r.tag("aggregate"); LocalAggregate a; a.kind = static_cast<LocalAggregateKind>(r.number(unsigned(LocalAggregateKind::Max)));
+            if (r.number(1)) a.argument = r.expression();
+            node.aggregates.push_back(std::move(a));
+        }
+        plan.nodes.push_back(std::move(node));
+    }
+    r.tag("outputs"); n = r.count();
+    for (uint32_t i = 0; i < n; ++i) {
+        r.tag("output"); auto id = r.number(); auto node = r.number(); bool required = r.number(1);
+        plan.outputs.push_back({id, node, required});
+    }
+    wire_text::finish(r.in); validate_local_plan(plan); return plan;
+}
+} // namespace cspark
