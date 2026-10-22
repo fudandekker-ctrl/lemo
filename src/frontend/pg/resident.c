@@ -36,6 +36,7 @@
 #include <utils/rel.h>
 #include <utils/wait_event.h>
 PG_MODULE_MAGIC;
+PG_FUNCTION_INFO_V1(cspark_source_ddl);
 PG_FUNCTION_INFO_V1(cspark_compile);
 PG_FUNCTION_INFO_V1(cspark_fdw_handler);
 PG_FUNCTION_INFO_V1(cspark_fdw_validator);
@@ -75,8 +76,13 @@ static bool business(Query *q) {
  * public PG NUMERIC type before CompleteCachedPlan/Describe freeze resultDesc.
  * PG's aggregate executor never runs this business plan. HAVING retains PG's
  * separately bound comparison, then the owned adapter applies its exact types. */
+static bool has_parameter(Node *node,void *context) {
+    (void)context;if(!node)return false;if(IsA(node,Param))return true;
+    return expression_tree_walker(node,has_parameter,NULL);
+}
 static void analyze(ParseState *pstate,Query *q,JumbleState *jstate) {
     ListCell *cell;if(old_analyze)old_analyze(pstate,q,jstate);if(!business(q))return;
+    if(query_tree_walker(q,has_parameter,NULL,0))unsupported("business query parameters are not supported yet");
     foreach(cell,q->targetList){TargetEntry *t=lfirst(cell);if(IsA(t->expr,Aggref)){
         Aggref *a=(Aggref *)t->expr;
         if(get_func_namespace(a->aggfnoid)==PG_CATALOG_NAMESPACE && !strcmp(get_func_name(a->aggfnoid),"sum") && a->aggtype==INT8OID)a->aggtype=NUMERICOID;
@@ -276,6 +282,25 @@ static PlannedStmt *plan_business(Query *q,const char *text,int options,ParamLis
         custom->custom_private=list_make1(makeString(pstrdup(cspark_pg_plan_wire(owned))));planned->planTree=(Plan *)custom;
     }PG_FINALLY();{cspark_pg_plan_free(owned);}PG_END_TRY();return planned;
 }
+Datum cspark_source_ddl(PG_FUNCTION_ARGS) {
+    char *schema=text_to_cstring(PG_GETARG_TEXT_PP(0)),*relation=text_to_cstring(PG_GETARG_TEXT_PP(1)),*source=text_to_cstring(PG_GETARG_TEXT_PP(2));
+    StringInfoData request,ddl;char *response;void *volatile context=NULL;void *volatile binding=NULL;CsparkPgError error;uint32_t i;
+    if(!superuser())ereport(ERROR,(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),errmsg("cspark mapping provisioning requires a PG administrator")));
+    if(!*schema || !*relation || strlen(schema)>=NAMEDATALEN || strlen(relation)>=NAMEDATALEN || !*source || strlen(source)>256)unsupported("invalid mapping identity");
+    initStringInfo(&request);appendStringInfoString(&request,"CSPARK_CLUSTER 1 read_context 1 ");quoted_wire(&request,GetUserNameFromId(GetUserId(),false));appendStringInfoString(&request," 1 ");quoted_wire(&request,source);
+    response=rpc_text(request.data);context=cspark_pg_context(response,&error);if(!context)abi_error(&error);
+    initStringInfo(&ddl);
+    PG_TRY();{
+        if(cspark_pg_context_count(context)!=1)unsupported("read context source count");binding=cspark_pg_binding(cspark_pg_context_binding(context,0),&error);if(!binding)abi_error(&error);
+        if(strcmp(cspark_pg_source_name(binding),source) || cspark_pg_field_count(binding)>1600)unsupported("source binding identity/width");
+        appendStringInfo(&ddl,"CREATE FOREIGN TABLE %s.%s (",quote_identifier(schema),quote_identifier(relation));
+        for(i=0;i<cspark_pg_field_count(binding);++i){CsparkPgField field;
+            if(!cspark_pg_field(binding,i,&field) || field.type==1 || strlen(field.name)>=NAMEDATALEN)unsupported("unsupported PG source field mapping");
+            appendStringInfo(&ddl,"%s%s %s%s",i?", ":"",quote_identifier(field.name),format_type_be(pg_type(field.type)),field.nullable?"":" NOT NULL");
+        }
+        appendStringInfo(&ddl,") SERVER cspark OPTIONS (source %s)",quote_literal_cstr(source));
+    }PG_FINALLY();{cspark_pg_plan_free(binding);cspark_pg_context_free(context);}PG_END_TRY();PG_RETURN_TEXT_P(cstring_to_text(ddl.data));
+}
 Datum cspark_compile(PG_FUNCTION_ARGS) {
     char *sql=text_to_cstring(PG_GETARG_TEXT_PP(0));List *raw,*queries;Query *query;PlannedStmt *planned;CustomScan *scan;
     if(strlen(sql)>65536)unsupported("compiler SQL length limit");raw=pg_parse_query(sql);
@@ -294,6 +319,7 @@ typedef struct ResidentState {
     const char *wire;
     bool explain,done,ready,linked;
     uint32_t row;
+    SubTransactionId subtransaction;
     MemoryContext row_context;
     MemoryContextCallback cleanup;
     Oid *input,*parameter;
@@ -308,9 +334,16 @@ static void close_state(void *arg) {
 static void transaction_event(XactEvent event,void *arg) {
     (void)arg;if(event==XACT_EVENT_ABORT || event==XACT_EVENT_COMMIT || event==XACT_EVENT_PREPARE)while(active)close_state(active);
 }
+static void subtransaction_event(SubXactEvent event,SubTransactionId id,SubTransactionId parent,void *arg) {
+    ResidentState *state=active;(void)arg;
+    while(state){ResidentState *next_state=state->next;
+        if(state->subtransaction==id){if(event==SUBXACT_EVENT_ABORT_SUB)close_state(state);else if(event==SUBXACT_EVENT_COMMIT_SUB)state->subtransaction=parent;}
+        state=next_state;
+    }
+}
 static void begin(CustomScanState *custom,EState *estate,int flags) {
     ResidentState *state=(ResidentState *)custom;CustomScan *plan=(CustomScan *)custom->ss.ps.plan;TupleDesc desc=custom->ss.ss_ScanTupleSlot->tts_tupleDescriptor;int i;
-    state->explain=(flags&EXEC_FLAG_EXPLAIN_ONLY)!=0;state->wire=strVal(linitial(plan->custom_private));
+    state->subtransaction=GetCurrentSubTransactionId();state->explain=(flags&EXEC_FLAG_EXPLAIN_ONLY)!=0;state->wire=strVal(linitial(plan->custom_private));
     state->cleanup.func=close_state;state->cleanup.arg=state;MemoryContextRegisterResetCallback(estate->es_query_cxt,&state->cleanup);
     state->row_context=AllocSetContextCreate(estate->es_query_cxt,"cspark result row",ALLOCSET_SMALL_SIZES);
     state->input=palloc0(sizeof(Oid)*desc->natts);state->parameter=palloc0(sizeof(Oid)*desc->natts);
@@ -357,7 +390,7 @@ Datum cspark_fdw_validator(PG_FUNCTION_ARGS){List *options=untransformRelOptions
 static void utility(PlannedStmt *stmt,const char *text,bool readonly,ProcessUtilityContext context,ParamListInfo params,QueryEnvironment *env,DestReceiver *dest,QueryCompletion *completion){
     Node *node=stmt->utilityStmt;
     if(IsA(node,CopyStmt))unsupported("COPY is outside the resident frontend capability set");
-    if(IsA(node,DeclareCursorStmt) && (((DeclareCursorStmt *)node)->options&CURSOR_OPT_HOLD))unsupported("WITH HOLD cursors are unsupported");
+    if(IsA(node,DeclareCursorStmt) && (((DeclareCursorStmt *)node)->options&(CURSOR_OPT_HOLD|CURSOR_OPT_SCROLL)))unsupported("WITH HOLD/SCROLL cursors are unsupported");
     if(IsA(node,TransactionStmt)){
         TransactionStmt *t=(TransactionStmt *)node;if(t->kind==TRANS_STMT_PREPARE || t->kind==TRANS_STMT_COMMIT_PREPARED || t->kind==TRANS_STMT_ROLLBACK_PREPARED)unsupported("PG two-phase transactions do not enlist business tables");
     }
@@ -368,6 +401,6 @@ void _PG_init(void){
     DefineCustomIntVariable("cspark.partitions","Business query partitions",NULL,&partition_count,2,1,10000,PGC_USERSET,0,NULL,NULL,NULL);
     DefineCustomIntVariable("cspark.batch_rows","Result batch row limit",NULL,&batch_rows,256,1,1024,PGC_USERSET,0,NULL,NULL,NULL);
     DefineCustomIntVariable("cspark.batch_bytes","Result batch encoded byte limit",NULL,&batch_bytes,262144,256,1048576,PGC_USERSET,0,NULL,NULL,NULL);
-    RegisterCustomScanMethods(&custom_methods);RegisterXactCallback(transaction_event,NULL);
+    RegisterCustomScanMethods(&custom_methods);RegisterXactCallback(transaction_event,NULL);RegisterSubXactCallback(subtransaction_event,NULL);
     old_analyze=post_parse_analyze_hook;post_parse_analyze_hook=analyze;old_planner=planner_hook;planner_hook=plan_business;old_utility=ProcessUtility_hook;ProcessUtility_hook=utility;
 }

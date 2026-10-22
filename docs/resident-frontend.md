@@ -1,0 +1,49 @@
+# 常驻 PostgreSQL frontend
+
+P05 实施中的生产入口。标准职责和约束见[设计 3.1](design/README.md#31-常驻-pg-frontend实现约束)；实现与验证记录见[P05](work-items/P05-resident-frontend.md)。本页不承诺完整 PostgreSQL 兼容。
+
+## 一次部署、常驻运行
+
+先按 README bootstrap 固定的 PG 17.4 / DuckDB 并构建，`build/cspark_pg.so` 是 PG 扩展，不链接 DuckDB。当前无需修改 PG core。以下各个常驻角色在各自终端启动；输入须是实际存在的受支持 Parquet 文件：
+
+```sh
+./build/cspark coordinator-serve 127.0.0.1:19090 runs/master --table orders=/absolute/orders.parquet --frontend-role "$USER"
+./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker
+python3 scripts/pg_frontend.py init runs/frontend --master 127.0.0.1:19090 --password-file /secure/pg-password --socket-dir /tmp/cspark-frontend --port 55432
+python3 scripts/pg_frontend.py start runs/frontend --password-file /secure/pg-password
+python3 scripts/pg_frontend.py bind runs/frontend --schema business --relation orders --source orders --password-file /secure/pg-password
+psql 'host=/tmp/cspark-frontend port=55432 dbname=postgres' -c 'SELECT SUM(amount) FROM business.orders'
+```
+
+密码文件由部署者准备，只含一行密码；工具不保存密码。init 缺省本地及主机认证均用 PG SCRAM，监听 127.0.0.1；后续可使用 PG 原生 `.pgpass`/`PGPASSFILE`，省略命令的密码文件参数。PG 用户缺省为当前系统用户，可在 init 指定 `--user`，并在 master 配置相同的 `--frontend-role`。多角色可重复该选项；它仅是可信 frontend 角色白名单，不能替代 PG 认证、表权限或 RPC 认证。
+
+init 只执行一次，复制构建模块、初始化 PG 数据目录、记录模块摘要和连接配置；start 常驻启动并首次安装函数/FDW，后续不重建。bind 通过 PG 原生函数读取 master 的固定来源 Schema，再创建空的 Foreign Table 映射，不导入业务数据。`status`/`stop` 管理该实例。普通查询不调用此 Python 工具、不启动子 PG。
+
+Catalog 来源在 master 使用 `--catalog ENDPOINT --catalog-table orders=CATALOG_NAME --extensions /absolute/.deps/duckdb_extensions`，当前此入口为 LocalFileIO Iceberg；绑定仍使用同一 bind 命令。PG 只持有映射和计划，不解析 Iceberg、不读取 Parquet，也不加载 DuckDB。
+
+## 查询路径与权限
+
+PG 解析、绑定、改写和原生初始规划后，frontend 将受支持的业务计划换为顶层 CustomScan。权限在请求远端元信息前检查，并保留 Executor 权限复核。首次取行重新取得固定读取上下文、核对 Schema、提交自有计划；master 按固定版本解析来源并沿用共享 Query/FIFO/Stage/Worker。结果在 master 转成有界类型化批次，由 PG 类型输入函数和原生协议返回；PG 不执行本地业务扫描。接口见[frontend–master 协议](frontend-master-protocol.md)。
+
+每个 Portal 提交一次；分次 Execute 继续拉取同一结果。后台只维持消费续租、不预取下一批；活 backend 挂起时保活，断线主动清理，进程死亡由默认 30 秒 master 消费租约兜底。`--consumer-lease-ms` 可配置不少于 2000 ms 的期限。停止 PG 用 fast shutdown 关闭事务和远端会话。
+
+原有 C++ `bind_sql` 默认通过 `CSPARK_FRONTEND_DSN` 和 libpq 调用常驻 compile-only 函数，复核调用方的固定来源，无 Python/私有 PG 回退。缺少 DSN 明确报错。`cspark explain --table ... --sql ...` 可走此路径；普通查询优先用 psql/libpq 直接连接 frontend。
+
+历史私有编译器仅 `CSPARK_PRIVATE_PG_DEBUG=1` 可用；历史 CTest 明确开启该兼容 fixture，生产 `pg_resident` 禁止此标志。master 旧 SQL 接口也需显式 `--sql-compat on`，不作为正常执行链路。
+
+## 当前能力与边界
+
+| 范围 | 当前行为 |
+|---|---|
+| Simple Query | 受支持的扫描/投影、WHERE、单键分组、SUM/COUNT/MIN/MAX/HAVING、两关系内等值 Join（含自 Join） |
+| Extended Query | 无业务参数的 Parse/Bind/Describe/Execute、限行挂起及继续、缓存计划；原生参数节点在分析阶段返回 0A000 |
+| 类型 | 来源 INTEGER/BIGINT/TEXT/BOOLEAN/DATE；NULL 保留，SUM 为 cspark DECIMAL(38,0)，以 PG NUMERIC 暴露；不采用 PG SUM(int4) 的 int8 上限 |
+| 错误与取消 | 保持 PG 原生解析/权限/取消 SQLSTATE；远程状态保留有界诊断，无法结构化归因时 XX000；传输故障 08006，不按错误字符串猜测重试语义 |
+| 本地 PG 路由 | 系统目录、会话设置和必要的本地表达式；普通本地用户表 SELECT 明确拒绝，业务 FDW 逃逸到本地执行明确拒绝 |
+| 尚未支持 | 业务写入、参数化业务执行、ORDER BY/LIMIT/复杂子查询、COPY、WITH HOLD/SCROLL；无完整 JDBC/PG 兼容承诺 |
+
+业务读取仅允许 autocommit 或 `BEGIN READ ONLY`，且隔离级别为 READ COMMITTED。每次执行逐表取得固定读取上下文，单个查询不漂移到新 head；多个语句可看到不同业务版本，不承诺跨表原子快照或 PG REPEATABLE READ/Serializable。PG 本地事务仅管理 PG 元信息/会话；业务读取不会加入 PG 本地 WAL、锁或两阶段提交，PG COMMIT/ROLLBACK 不提交或回滚业务表写入。现有业务写入事务入口仍单独存在。
+
+缓存计划每次执行刷新 snapshot，但必须保持全部来源字段 ID、名称、类型和可空性。Schema 变化会拒绝，不会把旧计划套到新 Schema。管理员需同步 ALTER FOREIGN TABLE 映射、重新 PREPARE；不声称已经具备远端 Catalog 自动失效通知。普通 EXPLAIN 仅取元信息和规划，不提交计算。
+
+当前聚焦证据来自 macOS ARM64 回环网络；包括真实 psql/libpq、SCRAM/权限、Portal 挂起、取消/timeout/子事务清理、Worker 替换、断线、backend SIGKILL 和 master 不可达。Catalog 竞态与响应丢失仍在补充，最终完整回归尚未执行。未做缓存复用、AQE、性能基线、物理多主机或新的 Linux 常驻服务验证。

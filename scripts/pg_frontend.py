@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Provision and manage one resident pinned PostgreSQL frontend (never a query compiler)."""
+import argparse
+import getpass
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+
+ROOT=Path(__file__).resolve().parents[1]
+
+def literal(value):return "'"+str(value).replace("'","''")+"'"
+def identifier(value):return '"'+value.replace('"','""')+'"'
+def command(args,env=None,capture=False):
+    result=subprocess.run(list(map(str,args)),env=env,text=True,capture_output=capture)
+    if result.returncode:raise RuntimeError(result.stderr if capture else 'command failed: '+str(args[0]))
+    return result.stdout if capture else ''
+def password_environment(args):
+    environment=dict(os.environ)
+    if args.password_file:
+        value=args.password_file.read_text().rstrip('\r\n')
+        if not value or '\n' in value or '\r' in value:raise ValueError('password file requires one nonempty line')
+        environment['PGPASSWORD']=value
+    return environment
+def load(root):
+    config=json.loads((root/'frontend.json').read_text())
+    if config['version']!=1:raise ValueError('unsupported frontend deployment metadata')
+    return config
+def psql(config,sql,args):
+    return command([Path(config['install'])/'bin/psql','-XAtw','-v','ON_ERROR_STOP=1','-h',config['socket'],'-p',config['port'],'-U',config['user'],'-d','postgres','-c',sql],password_environment(args),True)
+def main():
+    parser=argparse.ArgumentParser(description=__doc__);sub=parser.add_subparsers(dest='command',required=True)
+    init=sub.add_parser('init');init.add_argument('root',type=Path);init.add_argument('--deps',type=Path,default=ROOT/'.deps/pg');init.add_argument('--module',type=Path,default=ROOT/'build/cspark_pg.so')
+    init.add_argument('--master',required=True);init.add_argument('--port',type=int,default=55432);init.add_argument('--listen',default='127.0.0.1');init.add_argument('--socket-dir',type=Path)
+    init.add_argument('--user',default=getpass.getuser());init.add_argument('--password-file',type=Path,required=True);init.add_argument('--auth-local',choices=['scram-sha-256','trust','peer'],default='scram-sha-256')
+    for name in ['start','stop','status','bind']:
+        p=sub.add_parser(name);p.add_argument('root',type=Path);p.add_argument('--password-file',type=Path)
+        if name=='bind':p.add_argument('--schema',default='business');p.add_argument('--relation',required=True);p.add_argument('--source',required=True)
+    args=parser.parse_args();root=args.root.resolve()
+    if args.command=='init':
+        install=args.deps.resolve()/'install';module=args.module.resolve()
+        if command([install/'bin/pg_config','--version'],capture=True).strip()!='PostgreSQL 17.4':raise ValueError('requires pinned PostgreSQL 17.4')
+        if not module.is_file():raise ValueError('build cspark_pg before provisioning')
+        if not 1<=args.port<=65535:raise ValueError('invalid port')
+        password_environment(args)
+        root.mkdir(mode=0o700);(root/'modules').mkdir();shutil.copy2(module,root/'modules/cspark_pg.so')
+        socket=(args.socket_dir or Path('/tmp')/('cspark-pg-'+hashlib.sha256(str(root).encode()).hexdigest()[:12])).resolve()
+        socket.mkdir(mode=0o700,exist_ok=True)
+        if socket.stat().st_uid!=os.getuid():raise ValueError('socket directory has a different owner')
+        command([install/'bin/initdb','-D',root/'data','--username',args.user,'--auth-local',args.auth_local,'--auth-host','scram-sha-256','--pwfile',args.password_file.resolve(),'--no-locale','--encoding=UTF8'])
+        with (root/'data/postgresql.conf').open('a') as f:
+            f.write('\nshared_preload_libraries='+literal(root/'modules/cspark_pg.so')+'\ncspark.master_endpoint='+literal(args.master)+'\nlisten_addresses='+literal(args.listen)+'\nunix_socket_directories='+literal(socket)+'\nport='+str(args.port)+'\npassword_encryption=\'scram-sha-256\'\n')
+        config={'version':1,'postgres_version':'17.4','install':str(install),'module':str(root/'modules/cspark_pg.so'),'module_sha256':hashlib.sha256(module.read_bytes()).hexdigest(),'socket':str(socket),'port':str(args.port),'user':args.user,'master':args.master}
+        (root/'frontend.json').write_text(json.dumps(config,indent=2)+'\n');print('Initialized resident frontend:',root);return
+    config=load(root);ctl=Path(config['install'])/'bin/pg_ctl'
+    if args.command=='start':
+        status=subprocess.run([str(ctl),'-D',str(root/'data'),'status'],capture_output=True,text=True)
+        if status.returncode==3:command([ctl,'-D',root/'data','-l',root/'postgres.log','-w','start'])
+        elif status.returncode:raise RuntimeError(status.stderr)
+        if not (root/'bootstrapped').exists():
+            module=literal(config['module'])
+            sql="BEGIN; CREATE FUNCTION pg_catalog.cspark_compile(text) RETURNS text AS "+module+",'cspark_compile' LANGUAGE C STRICT; CREATE FUNCTION pg_catalog.cspark_source_ddl(text,text,text) RETURNS text AS "+module+",'cspark_source_ddl' LANGUAGE C STRICT; REVOKE ALL ON FUNCTION pg_catalog.cspark_source_ddl(text,text,text) FROM PUBLIC; CREATE FUNCTION cspark_fdw_handler() RETURNS fdw_handler AS "+module+",'cspark_fdw_handler' LANGUAGE C STRICT; CREATE FUNCTION cspark_fdw_validator(text[],oid) RETURNS void AS "+module+",'cspark_fdw_validator' LANGUAGE C STRICT; CREATE FOREIGN DATA WRAPPER cspark_fdw HANDLER cspark_fdw_handler VALIDATOR cspark_fdw_validator; CREATE SERVER cspark FOREIGN DATA WRAPPER cspark_fdw; COMMIT"
+            psql(config,sql,args);(root/'bootstrapped').write_text('PG 17.4 extension bootstrap completed\n')
+        print('Resident frontend socket:',config['socket'],'port:',config['port']);return
+    if args.command=='stop':command([ctl,'-D',root/'data','-m','fast','-w','stop']);return
+    if args.command=='status':command([ctl,'-D',root/'data','status']);return
+    if args.command=='bind':
+        ddl=psql(config,'SELECT pg_catalog.cspark_source_ddl('+','.join(literal(s) for s in [args.schema,args.relation,args.source])+')',args).strip()
+        psql(config,'BEGIN; CREATE SCHEMA IF NOT EXISTS '+identifier(args.schema)+'; '+ddl+'; COMMIT',args)
+        print('Bound',args.schema+'.'+args.relation,'to',args.source)
+if __name__=='__main__':main()

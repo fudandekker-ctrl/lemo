@@ -77,3 +77,11 @@ SUM(integer) 的 cspark DECIMAL(38,0) 语义在完成 PG 缓存计划/Describe �
 默认 `bind_sql` 现在通过固定 PG 17.4 的 libpq 连接 `CSPARK_FRONTEND_DSN`，调用常驻 `pg_catalog.cspark_compile(text)`，复用正常分析/改写/规划与自有计划交接，不构建扩展、不 initdb、不启动 PG/Python。返回计划再次核对调用方固定来源 Schema/snapshot；缺少 DSN 明确失败，无隐藏回退。Compile-only 入口执行 PG 原生权限检查，不提交计算。正常业务查询也在读取远端元信息前执行 PG SELECT 权限检查，并保留 Executor 权限复核。
 
 逐查询私有实现单独归入 `private_sql.cpp`，仅显式 `CSPARK_PRIVATE_PG_DEBUG=1` 可达；历史 CTest 兼容套件显式配置此变量，生产 `pg_resident` 明确断言未开启。扩展本身不使用该实现。更新后的 `pg_resident` 聚焦通过（4.76 秒），额外确认真实 CLI explain 使用常驻编译且没有计算。新测试初次 CLI 冒烟误用了注册型 Worker 的独立查询入口，改为只验证 compile-only explain（实际计算由已有 PG→master/Worker 场景验证）。
+
+## 已验证：部署工具与生产协议/故障生命周期
+
+一次性 `pg_frontend.py init/start/bind/status/stop` 复制固定模块、记录 SHA-256、使用 PG 原生认证配置，Schema 映射由常驻 PG 原生函数取得并创建。生产测试已使用该工具部署，不在查询中调用 Python。默认 SCRAM，测试 fixture 显式本地 trust 并单独建立 SCRAM 角色验证错误密码、成功认证、原生 42501 表权限和授权后读取。
+
+生产 `pg_resident` 聚焦通过（21.13 秒）：六种公开类型中的来源五种及 SUM NUMERIC、NULL/Unicode、Parse/Describe 在执行前正确报告 NUMERIC、Portal 2/3/剩余行拉取与空闲保活、缓存多次执行、业务参数在 Parse/PREPARE 明确 0A000、autocommit/只读语句级边界、原生取消及 57014 timeout、SAVEPOINT 子事务错误后清理、真实 Worker SIGKILL/替换、断线主动回收、backend SIGKILL 的消费租约回收及 master 不可达后 PG 会话继续可用。PG 后台助手线程屏蔽 PG 信号，取消/timeout 由 backend 主线程处理；子事务回调只清理所属远端状态。最后一版故障测试修正为小批次挂起，避免把已收齐的完整不可变结果误认为仍需访问已停止的 master。
+
+Catalog 固定版本竞态、Schema 变化和响应丢失仍待生产链路补验；最终完整回归尚未运行。使用和能力边界见[常驻 frontend](../resident-frontend.md)。

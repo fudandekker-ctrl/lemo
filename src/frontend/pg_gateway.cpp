@@ -16,6 +16,8 @@
 #include <random>
 #include <sstream>
 #include <thread>
+#include <pthread.h>
+#include <signal.h>
 
 namespace cspark {
 namespace {
@@ -26,15 +28,28 @@ void error(CsparkPgError *out,const char *state,const char *message) noexcept {
 template<class F> void *guard(CsparkPgError *out,F action) noexcept {
     try{return action();}catch(const GatewayError &e){error(out,e.state.c_str(),e.what());}
     catch(const std::bad_alloc &){error(out,"53200","frontend allocation failed");}
-    catch(const std::exception &e){error(out,"08006",e.what());}catch(...){error(out,"XX000","unknown frontend exception");}return nullptr;
+    catch(const NetworkError &e){error(out,"08006",e.what());}
+    catch(const WorkerBusy &e){error(out,"53300",e.what());}
+    catch(const std::invalid_argument &e){error(out,"0A000",e.what());}
+    catch(const std::exception &e){error(out,"XX000",e.what());}catch(...){error(out,"XX000","unknown frontend exception");}return nullptr;
 }
 void require(bool ok,const char *message){if(!ok)throw GatewayError("0A000",message);}
 std::string quote(const std::string &s){std::ostringstream out;out<<std::quoted(s);return out.str();}
 std::string token(){std::random_device random;std::ostringstream out;out<<"pg-";for(int i=0;i<4;++i)out<<std::hex<<std::setw(8)<<std::setfill('0')<<random();return out.str();}
+// PG signal handlers belong to its backend thread. Network helpers inherit a
+// blocked mask; restore the creator before returning across the C ABI.
+struct HelperSignalMask {
+    sigset_t previous;
+    HelperSignalMask(){sigset_t all;sigfillset(&all);if(pthread_sigmask(SIG_BLOCK,&all,&previous)!=0)throw GatewayError("XX000","cannot block helper thread signals");}
+    ~HelperSignalMask(){pthread_sigmask(SIG_SETMASK,&previous,nullptr);}
+};
+std::future<std::string> launch_rpc(std::string endpoint,std::string request){
+    HelperSignalMask mask;return std::async(std::launch::async,[endpoint=std::move(endpoint),request=std::move(request)]{return RpcClient(Endpoint::parse(endpoint),500).service(request);});
+}
 struct RpcHandle {
     std::future<std::string> future;
     std::string response;CsparkPgError failure{};int state=0;
-    RpcHandle(std::string endpoint,std::string request):future(std::async(std::launch::async,[endpoint=std::move(endpoint),request=std::move(request)]{return RpcClient(Endpoint::parse(endpoint),500).service(request);})){}
+    RpcHandle(std::string endpoint,std::string request):future(launch_rpc(std::move(endpoint),std::move(request))){}
     int poll(CsparkPgError *out,const char **result) noexcept {
         if(!state && future.wait_for(std::chrono::milliseconds(0))==std::future_status::ready){
             if(guard(&failure,[&]()->void *{response=future.get();state=1;return this;})==nullptr)state=-1;
@@ -55,13 +70,13 @@ struct Session {
         limits.validate();require(partitions && partitions<=10000 && !principal.empty() && principal.size()<=256,"invalid session options");
         if(plan.relational)schema=plan.relational->output_schema;else for(const auto &o:plan.nodes.back().outputs)schema.push_back(o.field);
         require(active_sessions.load()<32,"too many active business Portals");
-        thread=std::thread([this]{run();});++active_sessions;
+        HelperSignalMask mask;thread=std::thread([this]{run();});++active_sessions;
     }
     ~Session(){stopping=true;wake.notify_all();if(thread.joinable())thread.join();--active_sessions;}
     std::string call(const std::string &body){
         if(stopping)throw GatewayError("57014","query cancelled");
         std::exception_ptr last;
-        for(int i=0;i<2;++i){try{return client.service(cluster_request(body));}catch(...){last=std::current_exception();}}
+        for(int i=0;i<2;++i){try{return client.service(cluster_request(body));}catch(const NetworkError &){last=std::current_exception();}}
         std::rethrow_exception(last);
     }
     void refresh(){
