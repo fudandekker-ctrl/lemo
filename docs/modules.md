@@ -29,7 +29,7 @@
 | `transport/` | `cspark_transport` | Endpoint、帧传输、通用 RpcClient、RPC 服务与文件对象登记/传输；不执行任务 |
 | `storage/` | `cspark_storage_base` | URI 校验、文件指纹、不可变发布、S3 写入和 WebHDFS 访问；不链接 DuckDB |
 | `storage/` | `cspark_storage` | DuckDB 的 httpfs/S3 配置和 HDFS bridge，依赖存储基础与执行器 |
-| `executor/` | `cspark_executor` | DuckDBInstance、DuckDBExecutor 及连接取消；供 Worker 和现有本地辅助计算使用 |
+| `executor/` | `cspark_executor` | DuckDBInstance、DuckDBExecutor、连接取消及 Worker 本地原生逻辑计划入口；供 Worker 和现有本地辅助计算使用 |
 | `table/` | `cspark_table` | 现有 TableFormat、固定快照扫描、FileIO 适配及受限 Iceberg 编解码；内部细分留待后续讨论 |
 
 共享类型与校验不承担服务决策。物化输出的选择、generation 和失效状态属于 master，已从 `plan/` 移至 `master/query/`。任务执行函数声明从协议头移至 Worker 头。

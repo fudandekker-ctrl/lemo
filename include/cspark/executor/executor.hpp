@@ -13,6 +13,7 @@
 #include <string>
 
 namespace cspark {
+struct DuckDBPlan;
 
 struct ExecutorResources {
     uint64_t threads = 2;
@@ -70,6 +71,8 @@ public:
 
     // The chunk is borrowed and valid only during the callback. Returning false cancels.
     QueryStats query(const std::string &sql,
+                     const std::function<bool(duckdb_data_chunk)> &consume = {});
+    QueryStats query(const DuckDBPlan &plan,
                      const std::function<bool(duckdb_data_chunk)> &consume = {});
     void request_cancel();
     // Permanently stop this executor, including subsequent statements.

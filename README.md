@@ -19,7 +19,7 @@
 需要 C++17 工具链、CMake、Ninja、Python 3、SQLite 开发库及 libcurl；PG bootstrap 还需要 C 编译器、make、bison/flex。依赖固定为 DuckDB v1.4.3 和 PostgreSQL 17.4，安装脚本校验摘要。SQL 编译运行时仍需要 Python、私有 PG 和本仓库适配脚本，不连接用户已有数据库。
 
 ```sh
-python3 scripts/bootstrap_duckdb.py
+python3 scripts/bootstrap_duckdb.py --cpp
 python3 scripts/bootstrap_pg.py
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build

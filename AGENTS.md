@@ -9,7 +9,7 @@
 Run these commands from the repository root:
 
 ```sh
-python3 scripts/bootstrap_duckdb.py
+python3 scripts/bootstrap_duckdb.py --cpp
 python3 scripts/bootstrap_pg.py
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build

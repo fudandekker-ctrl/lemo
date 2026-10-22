@@ -7,8 +7,10 @@ import pathlib
 import platform
 import urllib.request
 import zipfile
+import tarfile
 
 VERSION = "1.4.3"
+SOURCE_SHA256 = "b6a2afd09d9cf07e50d5cd07077df7f7697b61cca2eb00754f5adf89a1ae6c64"
 # Digests/sizes from the official v1.4.3 GitHub release asset metadata.
 ARTIFACTS = {
     "osx-universal": ("efd0c2424589f0d5743ffdc0de22ce84b99bf307c330752f44277cffa3406e43", 34189615, "libduckdb.dylib"),
@@ -33,6 +35,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", choices=ARTIFACTS, help="artifact platform; defaults to host")
     parser.add_argument("--destination", type=pathlib.Path, help="installation/cache directory")
+    parser.add_argument("--cpp", action="store_true", help="also install matching checksum-pinned C++ source headers")
     args = parser.parse_args()
     native = native_target()
     target = args.target or native
@@ -93,6 +96,28 @@ def main():
     with zipfile.ZipFile(archive) as source:
         for name in ("duckdb.h", library):
             (root / name).write_bytes(source.read(name))
+    if args.cpp:
+        source_archive = root / f"v{VERSION}-source.tar.gz"
+        if not source_archive.exists() or hashlib.sha256(source_archive.read_bytes()).hexdigest() != SOURCE_SHA256:
+            partial = source_archive.with_suffix(".download")
+            with urllib.request.urlopen(f"https://codeload.github.com/duckdb/duckdb/tar.gz/refs/tags/v{VERSION}", timeout=90) as response:
+                partial.write_bytes(response.read())
+            if hashlib.sha256(partial.read_bytes()).hexdigest() != SOURCE_SHA256:
+                partial.unlink()
+                raise SystemExit("DuckDB C++ source checksum mismatch")
+            partial.replace(source_archive)
+        # Only regular headers under the pinned source prefix are installed.
+        prefix = f"duckdb-{VERSION}/src/include/"
+        with tarfile.open(source_archive) as source:
+            for member in source:
+                if not member.isfile() or not member.name.startswith(prefix):
+                    continue
+                relative = pathlib.PurePosixPath(member.name[len(prefix):])
+                if relative.is_absolute() or ".." in relative.parts:
+                    raise SystemExit("invalid DuckDB source path")
+                target_header = root / "source" / "src" / "include" / relative
+                target_header.parent.mkdir(parents=True, exist_ok=True)
+                target_header.write_bytes(source.extractfile(member).read())
     print(f"DuckDB v{VERSION} verified and installed for {target} at {root}")
 
 
