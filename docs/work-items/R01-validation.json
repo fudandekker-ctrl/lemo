@@ -1,0 +1,407 @@
+{
+  "baseline": "e4b9a9173a3f54820220d97177ef3bdcbcbd95bf",
+  "date": "2026-10-22",
+  "timezone": "Asia/Shanghai",
+  "scope": "Existing role/source ownership and shared foundations; no new service capabilities",
+  "environment": {
+    "os": "Darwin",
+    "architecture": "arm64",
+    "duckdb": "1.4.3",
+    "postgresql": "17.4",
+    "transport": "loopback TCP",
+    "s3": "local Moto integration fixture",
+    "hdfs": "local HTTP/WebHDFS test fixture",
+    "iceberg_fixture": "runs/role-structure-fixture"
+  },
+  "build": {
+    "status": "passed",
+    "directory": "runs/role-structure-build",
+    "type": "Debug",
+    "generator": "Ninja",
+    "warnings": 0
+  },
+  "preflight": {
+    "status": "passed",
+    "public_headers_independently_compiled": 48,
+    "single_owner_implementation_files": 55,
+    "reverse_include_injection": "rejected",
+    "forbidden_transitive_link_injection": "rejected",
+    "bootstrap_failures": []
+  },
+  "development_focused": {
+    "passed": 6,
+    "failed": 0,
+    "seconds": 4.92,
+    "tests": [
+      "module_boundaries",
+      "worker_node",
+      "cluster_registry",
+      "dataset",
+      "task_protocol",
+      "bound_plan_network"
+    ]
+  },
+  "final_regression": {
+    "runs": 1,
+    "passed": 32,
+    "failed": 0,
+    "skipped": 0,
+    "seconds": 479.03,
+    "log": "runs/role-structure-final.log",
+    "junit": "runs/role-structure-final.xml",
+    "test_results": [
+      {
+        "name": "module_boundaries",
+        "status": "passed",
+        "seconds": 0.1065
+      },
+      {
+        "name": "worker_node",
+        "status": "passed",
+        "seconds": 0.882003
+      },
+      {
+        "name": "cluster_registry",
+        "status": "passed",
+        "seconds": 0.937284
+      },
+      {
+        "name": "worker_resources",
+        "status": "passed",
+        "seconds": 1.62255
+      },
+      {
+        "name": "hdfs_transport",
+        "status": "passed",
+        "seconds": 3.79405
+      },
+      {
+        "name": "hdfs_bridge",
+        "status": "passed",
+        "seconds": 18.7382
+      },
+      {
+        "name": "catalog_gc",
+        "status": "passed",
+        "seconds": 0.663763
+      },
+      {
+        "name": "immutable_file",
+        "status": "passed",
+        "seconds": 0.367827
+      },
+      {
+        "name": "cluster_service",
+        "status": "passed",
+        "seconds": 9.88699
+      },
+      {
+        "name": "pg_bound_plan",
+        "status": "passed",
+        "seconds": 6.33251
+      },
+      {
+        "name": "pg_aggregation",
+        "status": "passed",
+        "seconds": 19.1942
+      },
+      {
+        "name": "catalog_frontend",
+        "status": "passed",
+        "seconds": 21.4613
+      },
+      {
+        "name": "s3_table_write",
+        "status": "passed",
+        "seconds": 33.9538
+      },
+      {
+        "name": "s3_write",
+        "status": "passed",
+        "seconds": 7.82179
+      },
+      {
+        "name": "iceberg_encoding",
+        "status": "passed",
+        "seconds": 9.46072
+      },
+      {
+        "name": "s3_scan",
+        "status": "passed",
+        "seconds": 68.6124
+      },
+      {
+        "name": "iceberg_scan",
+        "status": "passed",
+        "seconds": 59.5684
+      },
+      {
+        "name": "catalog_service",
+        "status": "passed",
+        "seconds": 0.814614
+      },
+      {
+        "name": "catalog",
+        "status": "passed",
+        "seconds": 0.954718
+      },
+      {
+        "name": "insert_context",
+        "status": "passed",
+        "seconds": 0.420991
+      },
+      {
+        "name": "coordinator_checkpoint",
+        "status": "passed",
+        "seconds": 1.02957
+      },
+      {
+        "name": "stage_statistics",
+        "status": "passed",
+        "seconds": 0.768826
+      },
+      {
+        "name": "dataset",
+        "status": "passed",
+        "seconds": 0.81678
+      },
+      {
+        "name": "bound_plan",
+        "status": "passed",
+        "seconds": 0.372127
+      },
+      {
+        "name": "frontend",
+        "status": "passed",
+        "seconds": 20.9124
+      },
+      {
+        "name": "executor",
+        "status": "passed",
+        "seconds": 0.368044
+      },
+      {
+        "name": "task_protocol",
+        "status": "passed",
+        "seconds": 0.586514
+      },
+      {
+        "name": "scheduler_retry",
+        "status": "passed",
+        "seconds": 2.43842
+      },
+      {
+        "name": "bound_aggregation_network",
+        "status": "passed",
+        "seconds": 4.48583
+      },
+      {
+        "name": "bound_plan_network",
+        "status": "passed",
+        "seconds": 1.53168
+      },
+      {
+        "name": "network_cluster",
+        "status": "passed",
+        "seconds": 179.282
+      },
+      {
+        "name": "aggregation",
+        "status": "passed",
+        "seconds": 0.654952
+      }
+    ]
+  },
+  "entry_smokes": {
+    "console": {
+      "status": "passed",
+      "case_count": 11,
+      "cases": [
+        "static page and assets",
+        "EXPLAIN plan without task dispatch",
+        "native SQL, exact result, actual graph, Attempts, timings, Parquet download",
+        "engine error preserved",
+        "empty NULL and bounded 100-row preview",
+        "real private PG to public plan to Worker result",
+        "concurrent submissions and isolated history",
+        "invalid input, cross-origin and unknown query rejection",
+        "external resources stay unknown; external Workers preserved; preview error preserves engine success",
+        "private initdb process-group cleanup",
+        "owned process shutdown and retained query evidence"
+      ],
+      "log": "runs/role-structure-console.log",
+      "artifacts": "/Users/dekker/code/ai/cspark/runs/console-test-z0j7iuw0"
+    },
+    "catalog_console": {
+      "status": "passed",
+      "case_count": 5,
+      "cases": [
+        "Catalog-only startup, real schemas, exact IDs and no connection properties exposed",
+        "PG grouped multi-aggregate and HAVING through real HTTP with actual three-stage plans",
+        "real EXPLAIN without tasks and pinned pre-advance internal/external execution",
+        "refresh sees new heads, history preserves old snapshots/results, real download",
+        "unconfigured/mismatched/expired bindings and unavailable authority reject without fallback"
+      ],
+      "log": "runs/role-structure-console-catalog.log",
+      "artifacts": "/Users/dekker/code/ai/cspark/runs/console-catalog-test-4wqagf0p"
+    }
+  },
+  "artifact": {
+    "binary": "runs/role-structure-build/cspark",
+    "sha256": "826ddc4329bfc7ae3d055485fc5b37cc81f9bdcfc0eea362da7d906e3e7f7c3e",
+    "junit_sha256": "ad42ad2c44a5b31e7884bc7d3a0eda53d3512d84768e9a1d7cb81d9a6671e1fd",
+    "log_sha256": "98da05d17db2114787151d72f10ba3af81f60653b8e1b1bb53f02dcf12707561"
+  },
+  "source_sha256": {
+    "CMakeLists.txt": "b201c73436faf4d36efada2e9e1224fc94dfa30a00765904e189547c0814a66f",
+    "scripts/check_module_boundaries.py": "d2df4736aaeedbab1efb63819b99186c7f55afe1e1d18fe302406cf91c06a603",
+    "src/catalog/catalog.cpp": "ba7619ea77c91be4fabe054e7a7a3ec3e574ffd08a6a6fe05a03d690a0c1ad5f",
+    "src/catalog/catalog_service.cpp": "d1d3631ae733158b8a1931c59cd47f8295e32ca5219b4713e632a3e34f4e2c4d",
+    "src/cli/cluster.cpp": "a5296e15d4f0b24ce48d58599c6f723074292e5eec4540864a993e089c6f90f4",
+    "src/cli/insert_execution.cpp": "e0e7dfee270b1b0f4ee30cd9bbebaab9459e886e27953e3ac010f6bf667344cc",
+    "src/cli/main.cpp": "e6a90275eb72a3c2404cf90c66e56c601928e59d27107d93309c00fbe5cdbd75",
+    "src/cli/sql_execution.cpp": "582ef30d4016ccedc9f733e68cb0365b5abea94446cefd558a977822291b0060",
+    "src/common/expression.cpp": "bc85cd4bfa0faba532a332dd49dcfc2ead3d6260d81b4a489f0c1856eb052498",
+    "src/common/schema.cpp": "66059cb69d96a4f56546187e23b161ee1c83ca2eff410252e98c2ed16d5cecaa",
+    "src/executor/executor.cpp": "5c9d86fa47e1558981b549f0972c4189570d8f3e34207a4dbd233162086aa518",
+    "src/frontend/sql.cpp": "53cb9f0aa54ee8de038141d4ace1768be47a86deded241f90f8503a332e03fd4",
+    "src/master/cluster/registry.cpp": "a12cfa6811fc08367b3d22122614ac7a881e9192c1fe7fa0838b4c1d30335fbc",
+    "src/master/planning/bound_aggregation.cpp": "a6455a6b0bcdf5bdd574172aa4642417a921357cc68ac78aa453ee520ecff268",
+    "src/master/planning/bound_plan.cpp": "8c87e542c3dd0488e5fc001e71be8b86f2a7af763151b31d8954bc5ce08be70c",
+    "src/master/planning/dataset.cpp": "6768da0a842a1de4508b0df85928e1b036442a1e7debf245dc37c45f85cdba09",
+    "src/master/planning/legacy.cpp": "5273bad50901088764a456d51d7d8a1f8e3a7cd4f60dacdec60de9f913cc418f",
+    "src/master/planning/logical.cpp": "7354a992f4a7401efd98bb84844a41b0c2b3330f1bbc95033d8e52d9eb76f24c",
+    "src/master/query/coordinator.cpp": "c53890d14be8fe2a0e4f1e5b0e235bca9b4d21a7b2db128a05b0924686da249d",
+    "src/master/query/materialization.cpp": "43c65f6ee86e2aa3daab12da6e0b22cee2227093649dc28ce1cea90d6b52f4ae",
+    "src/master/query/query_service.cpp": "783a637fb6101d3a88a3c09ffd350833efd3b6419724363ab2030101420118f3",
+    "src/master/query/stage_statistics.cpp": "f8b442a2b861236784ac705d32e7010ce594c025808cf6d0323706d58f6ab59c",
+    "src/master/recovery/attempt_checkpoint.cpp": "f07238b716839dab511c6bcc21b6a7f0083093186b656ce5c5c9516840976927",
+    "src/master/recovery/coordinator_checkpoint.cpp": "16f7cc7d9f46056cc0c9b44b354b3cf02c3a2263ca95ff14e0ab661a2f620268",
+    "src/master/recovery/execution_context.cpp": "36eaab52dc3104b58c0c2130c3c5b2880692548f1cce3d06a37d21c33d24915d",
+    "src/master/scheduling/local_scheduler.cpp": "fdfcf992a5150aa1f80b14717f4326d5468433b095e6ab52cbf12054d7fdb3f1",
+    "src/plan/bound_aggregation.cpp": "15e08b23b7e78957dcd04d0c811733069895a1df5d643ed489496ef3ca9968ed",
+    "src/plan/bound_plan.cpp": "ddd19db255d7ee14b22603aa131a2c4d385149d23453f02dca275f8752ef5a6a",
+    "src/plan/logical.cpp": "ac428fa8afa07d71410ed091d145615974ee2c47f2eef709d598c7d6edae7495",
+    "src/plan/plan.cpp": "d01c70db9960cdc70435873a6b27ab6efd914fbd368fce51e5f04726fd8128da",
+    "src/plan/plan_codec.cpp": "1b0f34b647b99c848bb9af21d9931c5d3de9cef0b2b72ed2fbe279c3247cd3fc",
+    "src/protocol/remote_task.cpp": "a3b4b3da195288f679e292209fc95fb92594a018847176c879c0da0fc8959220",
+    "src/protocol/task.cpp": "92b41dd696d2fd8a0c3b8432ba0032cce3cab28fdc990f725f6b7784c09525d4",
+    "src/storage/fingerprint.cpp": "1ff8f71706747bb97314592b95ca48d0fb04b507a8c35ce32dcb9623c74cedb5",
+    "src/storage/hdfs.cpp": "5ebe8553abb4ad6d1094afab2fe5f2565d03ada173cc4b6595a45ffcfb5814a7",
+    "src/storage/hdfs_bridge.cpp": "eadad9d3db2578f24d52a7b7f9dc485c90e97ed231ed4484d8cab439afb9328a",
+    "src/storage/immutable_file.cpp": "1cecd11e5476f4ff26cf74e3a47e7e6b44e67f64e862314628aaa9f7effc2043",
+    "src/storage/s3_write.cpp": "37d9966e0bc5ec5e8e45acf0d6b5570b100e4943fe38170f1faf66131e37d825",
+    "src/storage/storage.cpp": "6c95ac8355c82d397c033136a855f367099e4435f4585b27856632dee713fcc5",
+    "src/storage/uri.cpp": "c26bb9cacc794d54e41f4e1350f7a5c65751c127fcdc62b70dbb7c8583c667ba",
+    "src/table/hdfs_fileio.cpp": "05bbb0d11131f0dd6113a84b4e650fd064ebd49b516b8550a6500bd36c28fad2",
+    "src/table/iceberg_data.cpp": "132ab11534411058055c5de275934e52fe46661b0aa1c9bd37f30289146e5dfa",
+    "src/table/iceberg_metadata.cpp": "25ced6957116f720896d88fb52c774aeb06bae447507514cd916ba13f730159e",
+    "src/table/iceberg_references.cpp": "66d3d2c57fb4e00cff222f76da1d26d0ac7d2f75946a3d929b23e7c995f6f301",
+    "src/table/iceberg_write.cpp": "5d80cfee48ec7b53669b26099542df5a1765c206304088de4cb060c534105a64",
+    "src/table/scan.cpp": "0c8398b57cdc8bb859f0eb0905d43e787020a2b9591f4a65e214bedf11b26d4b",
+    "src/table/table.cpp": "27b1831c9f45ac24ce89011a7b0396bf1dec9030f303c99fff2b9457ab898f16",
+    "src/transaction/append.cpp": "c58f32a86de03325b62073a56d0a574db6aee4a8ffaeeb66a19d2ebfbeac8fd6",
+    "src/transaction/file_publication.cpp": "67b397d78bb200a56ca3c1b8ee766ccf279edde58b201c3c1e932e3de8e0b7ae",
+    "src/transport/client.cpp": "56f39e62972f2d0d52da3ca4713700aaf171f0e4e67ea700e35063f43762b1dd",
+    "src/transport/endpoint.cpp": "3db88c9fab8c5ac9fc15a2d26c962947ad0266053c614edf9f6e771310e2b167",
+    "src/transport/server.cpp": "5b8cd8892678a167af8f1dbb372b52257171cbfdfb86d55a4796685019237696",
+    "src/worker/client.cpp": "b3de3f002c192f172f404cfcbebcef288f530e0265b5b0d2431dea70dab0e8c2",
+    "src/worker/registration.cpp": "768fd3352c3c6b6758035ffb1b1b76615797328961138e8475e38a33196b784d",
+    "src/worker/server.cpp": "208f93674aab5c1c3f969ab84df66eabcf34c9413647a25cab6f566a13adf37f",
+    "src/worker/task_execution.cpp": "248800ccc24c75511400d34248e2416c630039979d0663499b2f780c47d8e890",
+    "src/worker/worker.cpp": "205e6b606e2fadd355df8f2d818e04eb14181d068950613c8d873f2598a3e964",
+    "src/cli/cluster.hpp": "7707e4c32773249303f8a661f715e42e46623496804c5006a1470ae0eca87bf9",
+    "src/master/planning/bound_aggregation.hpp": "1c6b4e9cba9ad78efb03126320ec3922826a445dad34ba12f04ec7e49a339a3b",
+    "src/protocol/cluster_detail.hpp": "fd2858254664dce4ea0bf47c7e1186c7114aa543b7418bc9215788a71d835846",
+    "src/storage/sha256.hpp": "d786656737d560e4a13897fc50be8f3c93389d95aaf1c65845b238725996c28c",
+    "src/transport/detail.hpp": "7774320700ecb627c1b5ecf8d5e9b7635c64f5a9b9f48c74a194b28fd52754b7",
+    "include/cspark/catalog/catalog.hpp": "bfc1729fce0b69cfa406d98cdcafdebc030a8e86004b2b5c563f23748e85f548",
+    "include/cspark/catalog/catalog_service.hpp": "51f126e655954dd402056acd8c9a96018d3221769f3e190eac3813c23975e5f6",
+    "include/cspark/cli/insert_execution.hpp": "85dfb97b828057e46d60cdea1868b529959d7eb61295d4dfa4236346cab23d8a",
+    "include/cspark/cli/sql_execution.hpp": "474da85d8708d600c487309b4ffdfa949d73b00b728af1d2d8fcd3e415071d63",
+    "include/cspark/common/cancellation.hpp": "1347aab8a841d77d0f4614194bc05d1f6ce888881cc0efcec8aae9999a6f1be4",
+    "include/cspark/common/expression.hpp": "54d6315bf56715a8232ea8b73900d0847758bf929d1aff0d1472929c5b3e96be",
+    "include/cspark/common/schema.hpp": "7ef3054f0f6f6e8a9d9b1031fa22b5a2680c35226f52f1e4ce9f38c3ec1638f0",
+    "include/cspark/common/wire_text.hpp": "15a15ae73687e47bde14350e2a0e7409c8db129ee776a33a6785eadb4ac3f542",
+    "include/cspark/executor/executor.hpp": "59bbf2a2166953e2beca79037be50fdad0b0a2df53abfa3d298a6fc13ea62413",
+    "include/cspark/frontend/sql.hpp": "1d08b951d418345c0aed37f524e6b694143ba0ec72ed20f91b7129a13bbde905",
+    "include/cspark/master/attempt_checkpoint.hpp": "abc7637848e5f698a6876696f67764bd357c720993ea7c262f00da5f70ad1ac0",
+    "include/cspark/master/coordinator.hpp": "f0a6f61d818a7745749214e22721ddb4934c2875bbf16eab8fbcc952cc2b9d0f",
+    "include/cspark/master/coordinator_checkpoint.hpp": "c3800f87822b437427d786d536aeaacd0ad46b06be12fc8d4301db46330bff80",
+    "include/cspark/master/local_scheduler.hpp": "01b14084cf055786c617e49a7399fc230b37c541fe58bcc05be571e8e4ea147b",
+    "include/cspark/master/materialization.hpp": "0b986f5aab6cd0a4e3dfc54561758333a5ada54958d85204688bbb48e82d24be",
+    "include/cspark/master/planning.hpp": "232269cc39bb9dc4b2c3edc43b24ba32c9a7c06c595e1c8e29a6833755f366fc",
+    "include/cspark/master/query_service.hpp": "1d119e8af83dc9fed710bb2f800cef4e31d1aeab9afffbe65c7973edc91ab575",
+    "include/cspark/master/registry.hpp": "7e92eb590492fe35ed6e3be2d0c4925414379562033ce35fe3e015a3b78a70e0",
+    "include/cspark/master/scheduling.hpp": "34845829c1e45fc039c588919f655f27ed7aa3ad6e7203293a64eccef548668a",
+    "include/cspark/master/stage_statistics.hpp": "ccaa48cc96cc29cc02866391aba576b0f98ae1c50cf4857e9fc1d55ecd30019b",
+    "include/cspark/plan/bound_plan.hpp": "1f75ef509b1994333af9286f191457b70a1909badfd4cfada2e78ae44274f4ba",
+    "include/cspark/plan/bound_semantics.hpp": "ffab35fc2f6a0bb7dbc18000a5193fed425d5237a8569364772774724d7b254d",
+    "include/cspark/plan/dataset.hpp": "e16c6bf115814612a9402dc732cebc20d02692d09ff66650c15c5a1d9fc7ca69",
+    "include/cspark/plan/logical.hpp": "4b42702bc31ce4aeb2a7fec4b28bc772f9e336209c5d0c00f91f0e78b85639a2",
+    "include/cspark/plan/plan.hpp": "46325c337a8cce8c0394a8da5750656655061eb32c7123cdc5cd8ebd8b548abc",
+    "include/cspark/protocol/cluster.hpp": "d73594ece5a826100ad128571996fe6198ecb9ffc91077640e312231f728f2c3",
+    "include/cspark/protocol/remote_task.hpp": "c790e211327582a50452bb83e8c52df36675f40d8b22ebcc309fd77cd88cba68",
+    "include/cspark/protocol/rpc_commands.hpp": "afb629f81e39e751feff1d210dad60bc9c82e59dbd9b87594312c26c18233d69",
+    "include/cspark/protocol/task.hpp": "b6875e1045fe815bb339738b1180e442991500f1f2e09c8f2088cdb8ff146901",
+    "include/cspark/storage/hdfs.hpp": "a7f1e6f9364b7a0893268bcf8cfe2d0706d1b6f693a3a8cdc560fcf3768538bb",
+    "include/cspark/storage/hdfs_bridge.hpp": "1f48f030a5053dcecc9a9fd26690e873dd90d0002433ec2190a41709a3da02ff",
+    "include/cspark/storage/immutable_file.hpp": "8ae79379baf2e1fe8c7c3ea04883e529f20bbcde0cf0c6d1fb548c407adcd461",
+    "include/cspark/storage/s3_write.hpp": "55ef40dab5bdcf5d40b8add5b2004677dd59cb8948aba0041dbeb7ab90a8d7fd",
+    "include/cspark/storage/storage.hpp": "f66509f6ad00a77bc5a96d05720039277c2b3e22d406452cae95b27efc27d9b4",
+    "include/cspark/storage/uri.hpp": "1905d71cd99324dca0816009688b7396704ab7e0ed721110152248da02518f88",
+    "include/cspark/table/iceberg_write.hpp": "1c4791dba75d33e1e52c940d2a7636bce0c9770bf47c3578bed0fd3cc45a4ed6",
+    "include/cspark/table/scan.hpp": "4426d74dc7e094c8af177b4d2b5973c380c6774fe89416bdc330625fbcde0b57",
+    "include/cspark/table/table.hpp": "5923f09215879863b03a3d1460a2ba88b03dbd39fabbf42834d67405ebecc423",
+    "include/cspark/transaction/append.hpp": "af17e9df51373718d98a03de8bc7013e28daa5a3002128f3d6e24103eae3fece",
+    "include/cspark/transaction/file_publication.hpp": "f4ebe89aeb7e00b79d5d86f7b822bd6e54573cc1ba50d456ac761146ac908704",
+    "include/cspark/transport/client.hpp": "2816977b36b0a3ad211a8a7b06301b0423ce660175f9888a2bc6ac0cb36f817f",
+    "include/cspark/transport/endpoint.hpp": "5ea54a40f66d25e2c5fe45784dde16e1868b8f4213055aa05afe8f48fbb5a276",
+    "include/cspark/transport/server.hpp": "02a4fd06658be675571d1542ca47f6ce4801e0f48aee77c6c7d4ef9cdeaf956a",
+    "include/cspark/worker/client.hpp": "34d648e51b87620bfd7984148b67557839df4e9225d4c9a17a7f7287f4656e46",
+    "include/cspark/worker/registration.hpp": "2af55ec0e79dece6a4a15af9f41aa3257f3a0d182d33f9d32d3486bc77d4d9bd",
+    "include/cspark/worker/server.hpp": "31028aa4a8d6842153c82fbf435520b0291741036b0c9f446efe164708be6a65",
+    "include/cspark/worker/task_execution.hpp": "d378e665df1a36afb28cf4f363968295dcd8e7c000759cc6f28d83eaf631b168",
+    "include/cspark/worker/worker.hpp": "d9a16d85ef4b8bee0f6aada466e34fa1c4998ef371931adf9fa2353b68bb21f1",
+    "tests/catalog/catalog_gc_test.cpp": "2edcfec1f6a873a3b4ec4fc9d1ce7b09bbdd4eb99c9866cf11abb8adfc67dbb3",
+    "tests/catalog/catalog_service_test.cpp": "0a6cd311180daa99786f5bfb68c95ce7d6d19d2291dd9dca372e05dbf653c330",
+    "tests/catalog/catalog_test.cpp": "2fcd3ad4c93e10cb9fe2f9249d1fd556935843300b0251391c2b96ffe9f2c871",
+    "tests/cli/insert_context_test.cpp": "f424583d4e0db115488c903da0caf2c3ff27da87193fb844cdc584f496aa204f",
+    "tests/executor/executor_test.cpp": "f74fa6c72f1ecab1614be1eabb0387423a8ffcd6b0d150b74581cea1989d6c84",
+    "tests/frontend/frontend_test.cpp": "f0b2774eac55df62d3c5bc097df94f4fd58e4f4d206d368d90aa22054d64fe10",
+    "tests/master/coordinator_checkpoint_test.cpp": "3aebb63edbc3ea201db027766b8fd87da19bead9d9e7276deaa354efa9bf2285",
+    "tests/master/dataset_test.cpp": "531b298f6af870d308c090b94c8ca8307907aca50b181295d745712778f77f6c",
+    "tests/master/network_test.cpp": "e944eec6e52a08dd18febcd06d80d54a13821f855a6a541346ef4508108c1080",
+    "tests/master/registry_test.cpp": "70c9a590bfa0f69cdf1b7c85cbe860c32af03979da7c35cc6a456ad10e717130",
+    "tests/master/scheduler_test.cpp": "560d305d1de1668f9bf463824b7f5eefcdcdc60b1f520d7ffd01cf30c993b2f9",
+    "tests/master/service_fixture.cpp": "31a6d9a2426479a182bc4e0b56a392293882b8141b8f81320781c4e27e4bb8a9",
+    "tests/master/stage_statistics_test.cpp": "6b402dc5d703f986d99bcd67e6ac937ebb7b32dc64f785bce9412513cf7a2939",
+    "tests/plan/bound_plan_test.cpp": "d91adc7cc4e37f52360419a165460576b5c12f824d7cc4bb01186ea7367169d2",
+    "tests/protocol/task_test.cpp": "9fd3dd38293cddf81faa5604a78409d11a6f691b21ed317a86735e41a0f82ef1",
+    "tests/storage/hdfs_test.cpp": "fc014c45ea0351d6164dc29f63c29c76a813e7b36e835ffe03ce966dc8676208",
+    "tests/storage/immutable_file_test.cpp": "e7deab73a97f6b4b9013a69ce3059d8f0a3319bb82876b7670092024de722e66",
+    "tests/storage/s3_write_test.cpp": "585cff72e69af033cb2b1aab8f05c4d9f901cbaf8c134abcc2721b72e99e11d3",
+    "tests/table/iceberg_encoding_test.cpp": "a16ab6ea6c23c88bb51e2da1bb465f6d5db06c0dbbf4cfc7121518c64ca93b82",
+    "tests/table/scan_test.cpp": "083853b23f92913c0f09c78a34116ca0e7d50bba3865ce033f0b70193d46ad80",
+    "tests/transaction/s3_table_write_test.cpp": "52b66e788b8ae7077b20ffc3d9d02e0f4e983c017abde0fe011f7fcf1973d0b0",
+    "tests/worker/worker_test.cpp": "249df5e1cf52d17b7fc00a4df23143c8c64faaf3de2783f0f0a1c78222984efd"
+  },
+  "verification_limits": [
+    "macOS ARM64 and loopback only",
+    "No physical multi-host or other-platform validation",
+    "No performance claim",
+    "Public C++ header and library consumers must migrate; CLI/wire versions retained"
+  ],
+  "commands": [
+    ".deps/iceberg-tools/bin/python scripts/create_iceberg_fixture.py \"$PWD/runs/role-structure-fixture\"",
+    "cmake -S . -B runs/role-structure-build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCSPARK_S3_TEST_PYTHON=\"$PWD/.deps/iceberg-tools/bin/python\" -DCSPARK_ICEBERG_FIXTURE=\"$PWD/runs/role-structure-fixture\" -DCSPARK_PG_FRONTEND_DEPS=\"$PWD/.deps/pg\"",
+    "cmake --build runs/role-structure-build -j 4",
+    "ctest --test-dir runs/role-structure-build --output-on-failure --output-junit \"$PWD/runs/role-structure-final.xml\" --output-log \"$PWD/runs/role-structure-final.log\"",
+    ".deps/iceberg-tools/bin/python scripts/test_console.py --binary runs/role-structure-build/cspark --pg-deps .deps/pg",
+    ".deps/iceberg-tools/bin/python scripts/test_console_catalog.py --binary runs/role-structure-build/cspark --pg-deps .deps/pg"
+  ],
+  "git": {
+    "committed": true,
+    "pushed": false
+  }
+}

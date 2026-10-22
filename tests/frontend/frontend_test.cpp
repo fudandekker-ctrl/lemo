@@ -1,3 +1,5 @@
+#include "cspark/cli/sql_execution.hpp"
+#include "cspark/master/planning.hpp"
 #include "cspark/common/expression.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/frontend/sql.hpp"

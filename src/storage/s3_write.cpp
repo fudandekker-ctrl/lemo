@@ -1,5 +1,6 @@
 #include "cspark/storage/s3_write.hpp"
-#include "cspark/storage/storage.hpp"
+#include "cspark/storage/uri.hpp"
+#include "cspark/common/cancellation.hpp"
 #include "sha256.hpp"
 #include <curl/curl.h>
 #include <array>

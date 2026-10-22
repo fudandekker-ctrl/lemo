@@ -1,0 +1,62 @@
+#pragma once
+#include "cspark/protocol/task.hpp"
+#include "cspark/transport/endpoint.hpp"
+#include <optional>
+
+namespace cspark {
+struct WorkerCapacity { uint32_t slots = 0, running = 0, queued = 0; };
+struct WorkerInventory {
+    std::string worker_id;
+    std::string duckdb_version;
+    uint32_t task_protocol = 1, remote_protocol = 5;
+    std::string hash_semantics;
+    uint32_t slots = 0;
+    uint64_t threads = 0, memory_bytes = 0;
+    std::vector<std::string> active_attempts;
+};
+
+enum class InputOrigin { Unknown, CoordinatorSource, ExchangeOutput };
+struct RemoteFile {
+    Endpoint owner;
+    std::string key;
+    uint64_t bytes = 0;
+    Endpoint fallback;
+    std::string fallback_key;
+    InputOrigin origin = InputOrigin::Unknown;
+};
+
+struct RemoteTableWrite {
+    Endpoint catalog;
+    std::string request_id;
+    std::string uri;
+};
+struct RemoteTask {
+    TaskSpec spec;
+    std::vector<RemoteFile> files;
+    std::optional<RemoteTableWrite> publication;
+    std::string registration = {};
+};
+
+std::string remote_task_key(const TaskIdentity &id);
+std::string encode_remote_task(const RemoteTask &task);
+RemoteTask decode_remote_task(const std::string &text);
+
+struct RemoteStatus {
+    std::string state;
+    uint64_t executions = 0;
+    std::string detail;
+    std::optional<ResultManifest> result;
+    std::optional<uint32_t> failed_input;
+};
+
+// Cumulative completed-attempt wall times in nanoseconds, including failed attempts.
+// Concurrent attempts add independently; totals are not query latency or CPU time.
+struct WorkerTimings {
+    uint64_t completed_attempts = 0, total_ns = 0, input_fetch_ns = 0, task_execute_ns = 0, publication_ns = 0;
+    uint64_t source_fetch_ns = 0, exchange_fetch_ns = 0, unknown_fetch_ns = 0;
+    uint64_t source_bytes = 0, exchange_bytes = 0, unknown_bytes = 0;
+    uint64_t process_user_ns = 0, process_system_ns = 0;
+    bool process_cpu_available = false;
+};
+
+} // namespace cspark

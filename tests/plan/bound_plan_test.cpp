@@ -1,3 +1,4 @@
+#include "cspark/master/planning.hpp"
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/executor/executor.hpp"
 #include <unistd.h>

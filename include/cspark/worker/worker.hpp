@@ -1,6 +1,6 @@
 #pragma once
 #include "cspark/executor/executor.hpp"
-#include "cspark/runtime/task.hpp"
+#include "cspark/protocol/task.hpp"
 #include <filesystem>
 
 namespace cspark {

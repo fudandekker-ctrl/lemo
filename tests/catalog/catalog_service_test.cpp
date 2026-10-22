@@ -1,3 +1,4 @@
+#include "cspark/worker/client.hpp"
 #include "cspark/catalog/catalog_service.hpp"
 #include <chrono>
 #include <csignal>

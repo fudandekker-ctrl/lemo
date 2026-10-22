@@ -1,6 +1,6 @@
 #pragma once
 
-#include "cspark/runtime/task.hpp"
+#include "cspark/protocol/task.hpp"
 #include "cspark/common/schema.hpp"
 #include <optional>
 
@@ -70,10 +70,4 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
 // Trusted, exclusively owned directories; immutable publication, no replacement.
 void save_plan(const std::filesystem::path &path, const ExecutionPlan &plan, const std::string &query_id);
 ExecutionPlan load_plan(const std::filesystem::path &path, const std::string &expected_query_id);
-ExecutionPlan scan_plan(const std::vector<std::filesystem::path> &inputs, uint32_t partitions = 2);
-ExecutionPlan aggregate_plan(const std::vector<std::filesystem::path> &inputs,
-                             uint32_t partitions = 2, const std::string &map_sql = {});
-ExecutionPlan inner_join_plan(const std::vector<std::filesystem::path> &left,
-                              const std::vector<std::filesystem::path> &right, uint32_t partitions = 2);
-
 } // namespace cspark

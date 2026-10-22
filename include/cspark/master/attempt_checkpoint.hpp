@@ -1,0 +1,30 @@
+#pragma once
+#include "cspark/protocol/remote_task.hpp"
+
+namespace cspark {
+// Reservation alone consumes an attempt ID, including a crash before request preparation.
+struct AttemptCheckpoint {
+    TaskIdentity identity;
+    Endpoint worker;
+    std::string incarnation;
+    std::optional<RemoteTask> request;
+    std::optional<ResultManifest> selected;
+    std::string publication_sha256;
+    std::vector<std::string> output_sha256;
+    bool invalidated = false;
+};
+// Recognizes protocol .tmp files and strictly named immutable-publisher leftovers.
+bool is_attempt_checkpoint_staging(const std::filesystem::path &path);
+// Trusted, exclusively owned query directories. Both publications are immutable.
+void reserve_attempt(const std::filesystem::path &directory, const TaskIdentity &identity,
+                     const Endpoint &worker, const std::string &incarnation);
+void save_attempt_request(const std::filesystem::path &directory, const RemoteTask &request);
+// Records a checked remote result, not a guarantee that its data is still available.
+void save_attempt_selection(const std::filesystem::path &directory, const ResultManifest &result,
+                            const std::string &publication_sha256 = {},
+                            const std::vector<std::string> &output_sha256 = {});
+void invalidate_attempt_selection(const std::filesystem::path &directory, const TaskIdentity &identity);
+std::vector<AttemptCheckpoint> load_attempt_checkpoints(const std::filesystem::path &directory,
+                                                      const std::string &expected_query);
+
+} // namespace cspark

@@ -1,18 +1,24 @@
+#include "cspark/worker/server.hpp"
+#include "cspark/worker/task_execution.hpp"
+#include "cspark/master/planning.hpp"
 #include "cluster.hpp"
 #include "cspark/executor/executor.hpp"
-#include "cspark/runtime/task.hpp"
-#include "cspark/runtime/scheduler.hpp"
-#include "cspark/runtime/network.hpp"
-#include "cspark/runtime/coordinator_checkpoint.hpp"
+#include "cspark/protocol/task.hpp"
+#include "cspark/master/local_scheduler.hpp"
+#include "cspark/master/coordinator.hpp"
+#include "cspark/master/attempt_checkpoint.hpp"
+#include "cspark/transport/server.hpp"
+#include "cspark/worker/client.hpp"
+#include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/frontend/sql.hpp"
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/table/table.hpp"
 #include "cspark/catalog/catalog_service.hpp"
 #include "cspark/table/scan.hpp"
 #include "cspark/transaction/append.hpp"
-#include "cspark/transaction/insert_context.hpp"
+#include "cspark/cli/insert_execution.hpp"
 #include "cspark/storage/storage.hpp"
-#include "cspark/catalog/catalog_publication.hpp"
+#include "cspark/transaction/file_publication.hpp"
 #include "cspark/storage/s3_write.hpp"
 
 #include <chrono>
@@ -539,7 +545,7 @@ int main(int argc, char **argv) {
             auto endpoint = cspark::Endpoint::parse(address);
             if (ephemeral) endpoint.port = 0;
             cspark::CatalogStore store(fs::absolute(argv[3]));
-            cspark::NetworkServer server(endpoint, endpoint.host, argv[4], false,
+            cspark::NetworkServer server(endpoint, endpoint.host, argv[4],
                 [&store](const std::string &request) { return cspark::handle_catalog_request(store, request); });
             server.start();
             std::cout << "catalog=" << server.endpoint().str() << std::endl;
@@ -548,7 +554,7 @@ int main(int argc, char **argv) {
             size_t consumed = 0;
             const auto port = std::stoul(argv[3], &consumed);
             if (port > 65535 || consumed != std::string(argv[3]).size()) throw std::invalid_argument("invalid server port");
-            cspark::NetworkServer server({argv[2], static_cast<uint16_t>(port)}, argc == 6 ? argv[5] : argv[2], argv[4], true, {},
+            cspark::WorkerServer server({argv[2], static_cast<uint16_t>(port)}, argc == 6 ? argv[5] : argv[2], argv[4],
                 [](const fs::path &source, const cspark::RemoteTableWrite &target, const std::atomic<bool> *stop) {
                     cspark::CatalogClient catalog(target.catalog);
                     cspark::publish_reserved_s3_file(catalog, target.request_id, source, target.uri,

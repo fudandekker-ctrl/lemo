@@ -45,6 +45,4 @@ void validate_bound_plan(const BoundPlan &plan);
 std::string encode_bound_plan(const BoundPlan &plan);
 BoundPlan decode_bound_plan(const std::string &text);
 BoundPlan read_bound_plan(const std::filesystem::path &path);
-// Source resolution belongs to the caller. Exact snapshot/schema checks precede lowering.
-ExecutionPlan lower_bound_plan(const BoundPlan &plan, const TableCatalog &pinned_sources, uint32_t partitions = 2);
 } // namespace cspark

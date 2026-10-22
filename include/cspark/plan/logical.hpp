@@ -48,5 +48,4 @@ struct LogicalPlan {
 void validate_logical_plan(const LogicalPlan &plan);
 std::string describe_logical_plan(const LogicalPlan &plan);
 enum class JoinStrategy { Shuffle, BroadcastRight, Auto };
-ExecutionPlan lower_logical_plan(const LogicalPlan &plan, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Shuffle);
 } // namespace cspark

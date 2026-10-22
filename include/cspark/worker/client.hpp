@@ -1,0 +1,32 @@
+#pragma once
+#include "cspark/transport/client.hpp"
+#include "cspark/protocol/remote_task.hpp"
+
+namespace cspark {
+// Worker protocol client. Generic RPC and artifact transfer are inherited.
+class NetworkClient : public RpcClient {
+public:
+    explicit NetworkClient(Endpoint endpoint, int timeout_ms = 500);
+    WorkerTimings timings();
+    // Empty if profiling was disabled; only successful live attempts are readable.
+    std::string profile(const std::string &incarnation, const TaskIdentity &id);
+    WorkerCapacity capacity(const std::string &incarnation);
+    WorkerInventory inventory(const std::string &incarnation);
+    void submit(const std::string &incarnation, const RemoteTask &task);
+    bool cancel(const std::string &incarnation, const TaskIdentity &id);
+    // Requires closed/drained query and a server-verified durable publication.
+    void release_publication(const std::string &incarnation, const TaskIdentity &id);
+    // New Worker holding the exclusive root lock may clean a prior locked session.
+    void release_previous_publication(const std::string &incarnation,
+        const std::string &previous_incarnation, const TaskIdentity &id);
+    void reconcile_publication(const std::string &incarnation, const TaskIdentity &id);
+    void reconcile_previous_publication(const std::string &incarnation,
+        const std::string &previous_incarnation, const TaskIdentity &id);
+    // Fence all future submissions for this query in this worker incarnation.
+    // True means ephemeral attempts/files are reclaimed; publication recovery copies remain.
+    // False means execution is still unwinding; repeat to confirm cleanup.
+    bool close_query(const std::string &incarnation, const std::string &query_id);
+    RemoteStatus status(const std::string &incarnation, const TaskIdentity &id);
+};
+
+} // namespace cspark

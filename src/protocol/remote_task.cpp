@@ -1,0 +1,115 @@
+#include "cspark/protocol/remote_task.hpp"
+#include "cspark/storage/uri.hpp"
+#include "cspark/common/wire_text.hpp"
+#include <algorithm>
+#include <sstream>
+
+namespace cspark {
+using namespace wire_text;
+std::string remote_task_key(const TaskIdentity &id) {
+    require(!id.query_id.empty() && id.query_id.size() <= 80, "query id must be 1..80 bytes");
+    std::ostringstream out;
+    out << 'q' << std::hex << std::setfill('0');
+    for (unsigned char c : id.query_id) out << std::setw(2) << static_cast<unsigned int>(c);
+    out << '-' << task_name(id);
+    return out.str();
+}
+
+std::string encode_remote_task(const RemoteTask &task) {
+    require(task.files.size() == task.spec.inputs.size(), "input reference count mismatch");
+    remote_task_key(task.spec.identity);
+    std::ostringstream out;
+    const bool classified = !task.registration.empty() || std::any_of(task.files.begin(), task.files.end(), [](const auto &file) { return file.origin != InputOrigin::Unknown; });
+    const bool objects = classified || task.publication.has_value() || std::any_of(task.spec.inputs.begin(), task.spec.inputs.end(), [](const auto &input) { return !input.uri.empty() || input.empty; });
+    out << "CSPARK_REMOTE " << (!task.registration.empty() ? 5 : (classified ? 4 : (task.publication ? 3 : (objects ? 2 : 1)))) << '\n' << std::quoted(encode_task_spec(task.spec)) << '\n' << task.files.size() << '\n';
+    for (size_t i = 0; i < task.files.size(); ++i) {
+        const auto &file = task.files[i];
+        if (!task.spec.inputs[i].uri.empty() || task.spec.inputs[i].empty) {
+            require(file.key.empty() && !file.owner.port && !file.bytes && file.fallback_key.empty() && !file.fallback.port && file.origin == InputOrigin::Unknown,
+                    "object input cannot carry network source");
+            out << (task.spec.inputs[i].empty ? "empty\n" : "object\n"); continue;
+        }
+        if (objects) out << "file ";
+        require(file.origin == InputOrigin::Unknown || file.origin == InputOrigin::CoordinatorSource || file.origin == InputOrigin::ExchangeOutput,
+            "invalid input origin");
+        if (classified) out << (file.origin == InputOrigin::CoordinatorSource ? "source " :
+            (file.origin == InputOrigin::ExchangeOutput ? "exchange " : "unknown "));
+        require(valid_key(file.key) && file.owner.port && file.bytes == task.spec.inputs[i].bytes,
+                "invalid remote input");
+        require(file.fallback_key.empty() || (valid_key(file.fallback_key) && file.fallback.port), "invalid fallback");
+        out << std::quoted(file.owner.str()) << ' ' << std::quoted(file.key) << ' ' << file.bytes << ' '
+            << std::quoted(file.fallback_key.empty() ? "" : file.fallback.str()) << ' ' << std::quoted(file.fallback_key) << '\n';
+    }
+    if (classified) out << "has_publication " << (task.publication ? 1 : 0) << '\n';
+    if (task.publication) {
+        const auto &target = *task.publication;
+        require(task.spec.operation == TaskOperation::WriteTable, "publication requires WriteTable");
+        require(target.catalog.port && !target.request_id.empty() && target.request_id.size() <= 16384 &&
+            target.request_id.find('\0') == std::string::npos, "invalid publication target");
+        Endpoint::parse(target.catalog.str()); validate_s3_uri(target.uri);
+        out << "publication " << std::quoted(target.catalog.str()) << ' ' << std::quoted(target.request_id) << ' '
+            << std::quoted(target.uri) << '\n';
+    }
+    if (!task.registration.empty()) {
+        require(valid_key(task.registration), "invalid cluster registration");
+        out << "registration " << std::quoted(task.registration) << '\n';
+    }
+    return out.str();
+}
+
+RemoteTask decode_remote_task(const std::string &text) {
+    std::istringstream in(text);
+    std::string name, version, count;
+    require(bool(in >> name >> version) && name == "CSPARK_REMOTE" && (version == "1" || version == "2" || version == "3" || version == "4" || version == "5"), "unsupported remote task");
+    RemoteTask task;
+    task.spec = decode_task_spec(quoted(in));
+    require(bool(in >> count), "missing input count");
+    auto size = integer(count, 10000);
+    require(size == task.spec.inputs.size(), "input reference count mismatch");
+    for (uint64_t i = 0; i < size; ++i) {
+        if (version != "1") {
+            std::string kind; in >> kind;
+            if (kind == "object" || kind == "empty") {
+                require(kind == "empty" ? task.spec.inputs[i].empty : !task.spec.inputs[i].uri.empty(), "source marker mismatch");
+                task.files.push_back({}); continue;
+            }
+            require(kind == "file" && task.spec.inputs[i].uri.empty() && !task.spec.inputs[i].empty, "invalid file marker");
+        } else require(task.spec.inputs[i].uri.empty() && !task.spec.inputs[i].empty, "object input requires remote v2");
+        RemoteFile file;
+        if (version == "4" || version == "5") {
+            std::string origin; in >> origin;
+            require(origin == "source" || origin == "exchange" || origin == "unknown", "invalid input origin");
+            file.origin = origin == "source" ? InputOrigin::CoordinatorSource :
+                (origin == "exchange" ? InputOrigin::ExchangeOutput : InputOrigin::Unknown);
+        }
+        file.owner = Endpoint::parse(quoted(in));
+        file.key = quoted(in);
+        std::string bytes;
+        require(bool(in >> bytes), "missing input bytes");
+        file.bytes = integer(bytes, UINT64_MAX);
+        auto fallback = quoted(in);
+        file.fallback_key = quoted(in);
+        if (!fallback.empty()) file.fallback = Endpoint::parse(fallback);
+        task.files.push_back(std::move(file));
+    }
+    bool has_publication = version == "3";
+    if (version == "4" || version == "5") {
+        std::string marker, flag; in >> marker >> flag;
+        require(marker == "has_publication" && (flag == "0" || flag == "1"), "invalid publication flag");
+        has_publication = flag == "1";
+    }
+    if (has_publication) {
+        std::string marker; in >> marker; require(marker == "publication", "missing publication target");
+        RemoteTableWrite target; target.catalog = Endpoint::parse(quoted(in));
+        target.request_id = quoted(in); target.uri = quoted(in); task.publication = std::move(target);
+    }
+    if (version == "5") {
+        std::string marker; in >> marker; require(marker == "registration", "missing cluster registration");
+        task.registration = quoted(in); require(valid_key(task.registration), "invalid cluster registration");
+    }
+    finish(in);
+    encode_remote_task(task);
+    return task;
+}
+
+} // namespace cspark

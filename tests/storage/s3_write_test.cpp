@@ -1,10 +1,14 @@
+#include "cspark/worker/server.hpp"
+#include "cspark/transport/server.hpp"
+#include "cspark/master/coordinator.hpp"
+#include "cspark/worker/client.hpp"
 #include "cspark/storage/s3_write.hpp"
 #include "cspark/table/iceberg_write.hpp"
 #include "cspark/storage/storage.hpp"
 #include <cstdlib>
 #include <iostream>
 #include "cspark/executor/executor.hpp"
-#include "cspark/catalog/catalog_publication.hpp"
+#include "cspark/transaction/file_publication.hpp"
 #include <future>
 #include <thread>
 #include <chrono>
@@ -24,7 +28,7 @@ int main(int argc, char **argv) {
             std::filesystem::create_directory(root);
             cspark::CatalogStore store(root / "catalog.sqlite");
             bool lose_worker_ack = mode == "worker-reconcile";
-            cspark::NetworkServer catalog_server({"127.0.0.1", 0}, "127.0.0.1", root / "catalog", false,
+            cspark::NetworkServer catalog_server({"127.0.0.1", 0}, "127.0.0.1", root / "catalog",
                 [&](const std::string &request) {
                     if (lose_worker_ack && request.find(" record-published-file-v2 ") != std::string::npos) {
                         lose_worker_ack = false; return std::string("lost before record");
@@ -280,7 +284,7 @@ int main(int argc, char **argv) {
             }
             if (mode == "worker-restart") {
                 bool locked = false;
-                try { cspark::NetworkServer duplicate({"127.0.0.1", 0}, "127.0.0.1", root / "worker", true); }
+                try { cspark::WorkerServer duplicate({"127.0.0.1", 0}, "127.0.0.1", root / "worker"); }
                 catch (...) { locked = true; }
                 if (!locked) throw std::runtime_error("two Workers acquired one root");
                 kill(worker.pid, SIGKILL); while (waitpid(worker.pid, nullptr, 0) < 0 && errno == EINTR) {}
@@ -357,7 +361,7 @@ int main(int argc, char **argv) {
             std::filesystem::create_directory(root);
             cspark::CatalogStore store(root / "catalog.sqlite");
             bool lose_record = mode == "reserved-reconcile";
-            cspark::NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root / "server", false,
+            cspark::NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root / "server",
                 [&](const std::string &request) {
                     if (lose_record && request.find(" record-published-file-v2 ") != std::string::npos) {
                         lose_record = false; return std::string("lost before recording");

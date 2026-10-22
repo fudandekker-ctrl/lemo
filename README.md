@@ -59,6 +59,7 @@ Catalog/Iceberg/S3 的完整集成验证还需要扩展、测试 Python 环境�
 ## 文档
 
 - [架构与模块边界](docs/design/README.md)：已确认目标，供设计和实施交接。
+- [当前源码与构建模块](docs/modules.md)：现有角色的代码归属、公共基础模块、依赖及保留的实现边界。
 - [使用与协议索引](docs/README.md)：SQL、集群、Worker、存储、恢复、控制台与基准说明。
 - [实现与验证索引](docs/work-items/README.md)：历史交付及对应证据。
 - [历史资料](docs/history/README.md)：旧实施日志、能力盘点及验收，不作为新任务计划。

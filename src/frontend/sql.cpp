@@ -69,8 +69,4 @@ BoundPlan bind_sql(const std::string &sql, const TableCatalog &tables) {
         fail("planner changed source identity or schema");
     return result;
 }
-ExecutionPlan compile_sql(const std::string &sql, const TableCatalog &tables, uint32_t partitions, JoinStrategy strategy) {
-    if (strategy != JoinStrategy::Shuffle) fail("join strategy options are unsupported by the single-table frontend");
-    return lower_bound_plan(bind_sql(sql, tables), tables, partitions);
-}
 } // namespace cspark

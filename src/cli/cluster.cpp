@@ -1,5 +1,8 @@
+#include "cspark/worker/client.hpp"
+#include "cspark/worker/registration.hpp"
+#include "cspark/master/planning.hpp"
 #include "cluster.hpp"
-#include "cspark/cluster/query_service.hpp"
+#include "cspark/master/query_service.hpp"
 #include "cspark/frontend/sql.hpp"
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/table/table.hpp"
@@ -80,7 +83,7 @@ bool run_cluster_cli(int argc,char **argv) {
         require(argc==5 || (argc==7 && std::string(argv[5])=="--advertise-host"),
             "join-worker COORDINATOR HOST:PORT ROOT [--advertise-host HOST]");
         const auto bind=bind_endpoint(argv[3]);
-        cspark::NetworkServer worker(bind,argc==7?argv[6]:bind.host,argv[4],true);
+        cspark::WorkerServer worker(bind,argc==7?argv[6]:bind.host,argv[4]);
         worker.set_cluster_registration(""); worker.start();
         cspark::WorkerRegistration registration(cspark::Endpoint::parse(argv[2]),worker);
         std::cout<<"worker="<<worker.endpoint().str()<<" id="<<worker.worker_id()<<" incarnation="<<worker.incarnation()<<std::endl;

@@ -1,0 +1,91 @@
+#pragma once
+#include "cspark/master/scheduling.hpp"
+#include "cspark/plan/plan.hpp"
+#include <atomic>
+#include <memory>
+
+namespace cspark {
+struct NetworkOptions {
+    uint32_t max_attempts = 3;
+    int rpc_timeout_ms = 500;
+    int task_timeout_ms = 60000;
+    int admission_timeout_ms = 60000;
+    std::string advertise_host = "127.0.0.1";
+};
+
+struct RemoteAttempt {
+    TaskIdentity identity;
+    Endpoint worker;
+    std::string state;
+    std::string detail;
+};
+
+struct PublishedTableOutput {
+    TaskIdentity identity;
+    RemoteTableWrite target;
+    uint64_t rows = 0, bytes = 0;
+    std::string sha256;
+    Endpoint worker;
+    std::string incarnation;
+};
+using PrepareTablePublication = std::function<RemoteTableWrite(const TaskIdentity &)>;
+// Return the Catalog-confirmed SHA-256 for the exact target and output byte count.
+using ConfirmTablePublication = std::function<std::string(const RemoteTableWrite &, const OutputFile &)>;
+
+struct TablePublicationCallbacks {
+    PrepareTablePublication prepare;
+    ConfirmTablePublication confirm;
+};
+// Called with the original plan while holding the query lease, before recovery mutations.
+using RestoreTablePublication = std::function<TablePublicationCallbacks(const ExecutionPlan &)>;
+
+// Restore a bounded selection marker and recheck every durable receipt. This
+// does not verify Parquet rows/schema or commit a table; callers must do so.
+std::vector<PublishedTableOutput> read_remote_table_outputs(
+    const std::filesystem::path &directory, const Schema &expected_schema,
+    const std::string &expected_query, const Endpoint &expected_catalog,
+    const std::string &expected_request, ConfirmTablePublication confirm);
+
+class NetworkCoordinator {
+public:
+    NetworkCoordinator(std::filesystem::path job, std::vector<Endpoint> workers, NetworkOptions options = {}, SchedulingHooks scheduling = {});
+    ~NetworkCoordinator();
+    // Same-host continuation of an unfinished ordinary query; keeps its identity and retry budget.
+    static std::filesystem::path resume(const std::filesystem::path &job, const std::string &query,
+                                        const std::vector<Endpoint> &workers);
+    // Resume only a local table handoff; does not commit Catalog metadata.
+    static std::vector<ResultManifest> resume_table(const std::filesystem::path &job, const std::string &query,
+                                                   const std::vector<Endpoint> &workers);
+    // Same-host remote handoff recovery. Rechecks original Catalog receipts; does not commit a table.
+    static std::vector<PublishedTableOutput> resume_table_remote(const std::filesystem::path &job,
+        const std::string &query, const std::vector<Endpoint> &workers, RestoreTablePublication restore);
+    // Legacy local inputs are streamed from the coordinator; object plan inputs are read directly by workers.
+    std::filesystem::path aggregate(const std::vector<std::filesystem::path> &inputs,
+                                   const std::string &map_sql = {}, uint32_t partitions = 2);
+    // BIGINT user_id equi inner join; inputs carry BIGINT amount payloads.
+    std::filesystem::path inner_join(const std::vector<std::filesystem::path> &left,
+                                     const std::vector<std::filesystem::path> &right, uint32_t partitions = 2);
+    std::filesystem::path execute(const ExecutionPlan &plan);
+    // Requires a WriteTable result stage and identity result_sql. Preserves one
+    // selected Attempt per task as durable local files; no row merge or table commit.
+    // Success publishes table-output/selected.txt before normal Worker cleanup.
+    std::vector<ResultManifest> execute_table(const ExecutionPlan &plan);
+    // Reserves a distinct URI per attempt through prepare; confirm checks its
+    // durable receipt. Final data is not mirrored to the Coordinator.
+    std::vector<PublishedTableOutput> execute_table_remote(const ExecutionPlan &plan,
+        PrepareTablePublication prepare, ConfirmTablePublication confirm);
+    // May run concurrently with execute. True means cancellation is accepted
+    // (including repeated cancellation); false means execution already terminated.
+    // Accepted cancellation fences further submissions and final publication.
+    // Execution exit sends best-effort remote cancellation; unreachable workers
+    // may continue running.
+    bool request_cancel();
+    const std::string &query_id() const;
+    const std::vector<RemoteAttempt> &attempts() const;
+private:
+    struct Impl;
+    explicit NetworkCoordinator(std::unique_ptr<Impl> impl);
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace cspark

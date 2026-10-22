@@ -1,4 +1,4 @@
-#include "cspark/catalog/catalog_publication.hpp"
+#include "cspark/transaction/file_publication.hpp"
 #include "cspark/transaction/append.hpp"
 #include "cspark/table/iceberg_write.hpp"
 #include "cspark/table/scan.hpp"

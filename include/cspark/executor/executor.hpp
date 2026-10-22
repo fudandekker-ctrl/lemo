@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cspark/common/cancellation.hpp"
 #include <duckdb.h>
 
 #include <atomic>
@@ -11,11 +12,6 @@
 #include <string>
 
 namespace cspark {
-
-class Cancelled : public std::runtime_error {
-public:
-    Cancelled() : std::runtime_error("query cancelled") {}
-};
 
 struct ExecutorResources {
     uint64_t threads = 2;

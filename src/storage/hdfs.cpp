@@ -1,6 +1,6 @@
 #include "cspark/storage/hdfs.hpp"
 #include <chrono>
-#include "cspark/executor/executor.hpp"
+#include "cspark/common/cancellation.hpp"
 #include <curl/curl.h>
 #include <charconv>
 #include <limits>

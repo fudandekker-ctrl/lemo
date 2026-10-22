@@ -1,0 +1,174 @@
+#include "cspark/transport/server.hpp"
+#include "detail.hpp"
+
+namespace cspark {
+namespace fs = std::filesystem;
+using namespace transport_detail;
+struct NetworkServer::Impl {
+    Endpoint address;
+    fs::path root;
+    std::string session = token();
+    std::function<std::string(const std::string &)> service;
+    RpcHandler handler;
+    std::function<uint64_t()> execution_count;
+    Socket listener, stop_reader, stop_writer;
+    std::atomic<bool> stopping{false};
+    std::atomic<uint64_t> files_sent{0}, bytes_sent{0};
+    std::mutex mutex;
+    std::condition_variable rpc_ready;
+    std::deque<int> connections;
+    std::map<std::string, fs::path> objects;
+    std::thread accept_thread;
+    std::vector<std::thread> rpc_threads;
+    Impl(Endpoint bind, const std::string &advertise, fs::path directory,
+         std::function<std::string(const std::string &)> service_handler)
+        : root(fs::absolute(directory).lexically_normal()), service(std::move(service_handler)) {
+        fs::create_directories(root);
+        fs::create_directories(root / ("session-" + session) / "tasks");
+        int stop_pair[2];
+        require(::socketpair(AF_UNIX, SOCK_STREAM, 0, stop_pair) == 0, "cannot create server stop signal");
+        stop_reader.fd = stop_pair[0]; stop_writer.fd = stop_pair[1];
+        require(fcntl(stop_reader.fd, F_SETFD, FD_CLOEXEC) == 0 &&
+                fcntl(stop_writer.fd, F_SETFD, FD_CLOEXEC) == 0, "cannot protect server stop descriptors");
+        listener.fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        require(listener.fd >= 0, "cannot create listening socket");
+        fcntl(listener.fd, F_SETFD, FD_CLOEXEC);
+        int yes = 1;
+        setsockopt(listener.fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+        sockaddr_in local{};
+        local.sin_family = AF_INET;
+        local.sin_port = htons(bind.port);
+        require(inet_pton(AF_INET, bind.host.c_str(), &local.sin_addr) == 1, "bind host must be IPv4");
+        require(::bind(listener.fd, reinterpret_cast<sockaddr *>(&local), sizeof(local)) == 0, "cannot bind socket");
+        require(listen(listener.fd, 32) == 0, "cannot listen");
+        const int listener_flags = fcntl(listener.fd, F_GETFL, 0);
+        require(listener_flags >= 0 && fcntl(listener.fd, F_SETFL, listener_flags | O_NONBLOCK) == 0,
+                "cannot make listener nonblocking");
+        socklen_t length = sizeof(local);
+        getsockname(listener.fd, reinterpret_cast<sockaddr *>(&local), &length);
+        address = {advertise, ntohs(local.sin_port)};
+        Endpoint::parse(address.str());
+    }
+    void reply(int fd, uint8_t status, const std::string &message) {
+        header(fd, status, message.size());
+        send_all(fd, message.data(), message.size());
+    }
+    void handle(int fd) {
+        const auto packet = read_header(fd);
+        const auto payload = body(fd, packet.second);
+        if (packet.first == health_command) { reply(fd, 0, session); return; }
+        if (packet.first == service_command) {
+            require(bool(service), "service endpoint unavailable");
+            reply(fd, 0, service(payload)); return;
+        }
+        if (packet.first == stats_command) {
+            const auto executions = execution_count ? execution_count() : 0;
+            reply(fd, 0, std::to_string(files_sent.load()) + " " + std::to_string(bytes_sent.load()) + " " + std::to_string(executions));
+            return;
+        }
+        if (packet.first == file_command) {
+            fs::path file;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                auto found = objects.find(payload);
+                require(found != objects.end(), "unknown artifact");
+                file = found->second;
+            }
+            std::ifstream source(file, std::ios::binary);
+            require(bool(source), "artifact unavailable");
+            auto remaining = fs::file_size(file);
+            const auto total = remaining;
+            header(fd, 0, remaining);
+            char buffer[65536];
+            while (remaining) {
+                auto size = static_cast<std::streamsize>(std::min<uint64_t>(remaining, sizeof(buffer)));
+                source.read(buffer, size);
+                if (source.gcount() != size) throw NetworkError("artifact changed during download");
+                send_all(fd, buffer, static_cast<size_t>(size));
+                remaining -= static_cast<uint64_t>(size);
+            }
+            files_sent.fetch_add(1); bytes_sent.fetch_add(total);
+            return;
+        }
+        require(bool(handler), "artifact depot does not execute tasks");
+        const auto response = handler(packet.first, payload);
+        reply(fd, response.status, response.body);
+    }
+    void start() {
+        for (int i = 0; i < 6; ++i) rpc_threads.emplace_back([this] {
+            while (true) {
+                int fd;
+                {
+                    std::unique_lock<std::mutex> lock(mutex);
+                    rpc_ready.wait(lock, [&] { return stopping || !connections.empty(); });
+                    if (stopping && connections.empty()) return;
+                    fd = connections.front(); connections.pop_front();
+                }
+                Socket socket(fd);
+                configure(fd, 3000);
+                try { handle(fd); }
+                catch (const NetworkError &) {} // A broken stream must close, never append an error frame to file bytes.
+                catch (const std::exception &error) { try { reply(fd, 1, error.what()); } catch (...) {} }
+            }
+        });
+        accept_thread = std::thread([this] {
+            while (!stopping) {
+                pollfd events[2]{{listener.fd, POLLIN, 0}, {stop_reader.fd, POLLIN, 0}};
+                if (poll(events, 2, 100) <= 0) continue;
+                if (stopping || events[1].revents) break;
+                if (!(events[0].revents & POLLIN)) continue;
+                const int fd = accept(listener.fd, nullptr, nullptr);
+                if (fd < 0) continue;
+                // BSD may inherit O_NONBLOCK; RPC handlers use blocking timed I/O.
+                const int flags = fcntl(fd, F_GETFL, 0);
+                if (flags < 0 || fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) < 0 ||
+                    fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) { close(fd); continue; }
+                std::lock_guard<std::mutex> lock(mutex);
+                if (stopping || connections.size() >= 32) close(fd);
+                else { connections.push_back(fd); rpc_ready.notify_one(); }
+            }
+        });
+        const auto temporary = root / "endpoint.tmp";
+        { std::ofstream out(temporary); out << address.str() << ' ' << session << '\n'; }
+        fs::rename(temporary, root / "endpoint");
+    }
+    void stop() {
+        { std::lock_guard<std::mutex> lock(mutex); stopping.store(true); }
+        ::shutdown(stop_writer.fd, SHUT_WR);
+        rpc_ready.notify_all();
+    }
+    void join() {
+        if (accept_thread.joinable()) accept_thread.join();
+        for (auto &thread : rpc_threads) if (thread.joinable()) thread.join();
+    }
+    ~Impl() {
+        stop(); join();
+        for (int fd : connections) close(fd);
+    }
+};
+NetworkServer::NetworkServer(Endpoint bind, std::string host, fs::path root,
+                           std::function<std::string(const std::string &)> service)
+    : impl_(std::make_unique<Impl>(bind, host, std::move(root), std::move(service))) {}
+NetworkServer::~NetworkServer() = default;
+Endpoint NetworkServer::endpoint() const { return impl_->address; }
+std::string NetworkServer::incarnation() const { return impl_->session; }
+void NetworkServer::set_rpc_handler(RpcHandler handler, std::function<uint64_t()> executions) {
+    impl_->handler = std::move(handler); impl_->execution_count = std::move(executions);
+}
+void NetworkServer::publish(const std::string &key, const fs::path &file) {
+    require(valid_key(key) && fs::is_regular_file(file), "invalid published file");
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    require(impl_->objects.emplace(key, file).second, "artifact key already registered");
+}
+void NetworkServer::erase_artifacts(const std::string &prefix) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    for (auto it = impl_->objects.begin(); it != impl_->objects.end();) {
+        if (it->first.compare(0, prefix.size(), prefix) == 0) it = impl_->objects.erase(it);
+        else ++it;
+    }
+}
+void NetworkServer::start() { impl_->start(); }
+void NetworkServer::stop() { impl_->stop(); }
+void NetworkServer::join() { impl_->join(); }
+void NetworkServer::wait() { if (impl_->accept_thread.joinable()) impl_->accept_thread.join(); }
+} // namespace cspark

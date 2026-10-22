@@ -1,10 +1,12 @@
+#include "cspark/master/coordinator.hpp"
+#include "cspark/worker/client.hpp"
 #include "cspark/catalog/catalog.hpp"
-#include "cspark/transaction/insert_context.hpp"
+#include "cspark/cli/insert_execution.hpp"
 #include <iostream>
 #include <fstream>
 #include <iomanip>
 #include "cspark/transaction/append.hpp"
-#include "cspark/catalog/catalog_publication.hpp"
+#include "cspark/transaction/file_publication.hpp"
 #include "cspark/table/scan.hpp"
 int main(int argc, char **argv) {
     try {

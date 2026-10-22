@@ -7,19 +7,6 @@ namespace cspark {
 namespace {
 std::string env(const char *name) { const auto value = std::getenv(name); return value ? value : ""; }
 }
-void validate_s3_uri(const std::string &uri) {
-    const auto slash = uri.find('/', 5);
-    if (uri.rfind("s3://", 0) != 0 || slash == std::string::npos || slash == 5 || slash + 1 == uri.size() ||
-        uri.size() > 16384 || uri.find_first_of("?#[*\\\r\n") != std::string::npos || uri.find('\0') != std::string::npos)
-        throw std::invalid_argument("expected exact s3://bucket/key without query or glob");
-    const auto bucket = uri.substr(5, slash - 5);
-    if (bucket.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789.-") != std::string::npos)
-        throw std::invalid_argument("invalid S3 bucket name");
-}
-void validate_object_uri(const std::string &uri) {
-    if (uri.rfind("hdfs://", 0) == 0) validate_hdfs_uri(uri);
-    else validate_s3_uri(uri);
-}
 void configure_httpfs(DuckDBExecutor &executor, const std::filesystem::path &directory) {
     const auto location = directory.empty() ? std::filesystem::path(env("CSPARK_EXTENSION_DIRECTORY")) : directory;
     if (location.empty()) throw std::runtime_error("remote reads require CSPARK_EXTENSION_DIRECTORY on each process");

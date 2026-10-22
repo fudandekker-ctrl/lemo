@@ -49,17 +49,4 @@ struct DatasetProperties {
     std::string hash_semantics;
     std::vector<std::string> ordering;
 };
-DatasetProperties dataset_properties(const DatasetGraph &graph, uint32_t dataset);
-
-// One source partition per pinned file/object (including an explicit empty source).
-PartitionedDataset source_dataset(uint32_t id, const Schema &input, const Schema &output,
-    const std::string &sql, const std::vector<PlanInput> &sources, const std::string &hash_key = {});
-// Hash: one consumer per bucket; Gather: one consumer reads all parent outputs;
-// Narrow: each parent partition maps to exactly one child partition.
-PartitionedDataset dependent_dataset(uint32_t id, const PartitionedDataset &parent,
-    DependencyKind dependency, uint32_t buckets, const Schema &output, const std::string &sql,
-    const std::vector<std::vector<uint32_t>> &read_sets = {});
-// Validates dependency semantics before expanding to the existing recovery protocol.
-ExecutionPlan compile_dataset_graph(const DatasetGraph &graph);
-
 } // namespace cspark

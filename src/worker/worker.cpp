@@ -1,3 +1,4 @@
+#include "cspark/worker/task_execution.hpp"
 #include "cspark/worker/worker.hpp"
 #include <charconv>
 #include <cstdlib>

@@ -1,5 +1,5 @@
 #include "cspark/catalog/catalog.hpp"
-#include "cspark/storage/storage.hpp"
+#include "cspark/storage/uri.hpp"
 #include <sqlite3.h>
 #include <limits>
 #include <memory>

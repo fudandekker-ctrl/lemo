@@ -1,3 +1,8 @@
+#include "cspark/transport/server.hpp"
+#include "cspark/master/coordinator.hpp"
+#include "cspark/worker/client.hpp"
+#include "cspark/cli/sql_execution.hpp"
+#include "cspark/master/planning.hpp"
 #include "cspark/table/scan.hpp"
 #include "cspark/frontend/sql.hpp"
 #include "cspark/plan/bound_plan.hpp"
@@ -85,7 +90,7 @@ int main(int argc, char **argv) {
             ~Cleanup() { if (success) { std::error_code error; fs::remove_all(path, error); } }
         } cleanup{root};
         CatalogStore store(root / "catalog.sqlite");
-        NetworkServer catalog_server({"127.0.0.1", 0}, "127.0.0.1", root / "catalog", false,
+        NetworkServer catalog_server({"127.0.0.1", 0}, "127.0.0.1", root / "catalog",
             [&](const std::string &request) { return handle_catalog_request(store, request); });
         catalog_server.start(); CatalogClient catalog(catalog_server.endpoint());
         CatalogCommit commit{"initial", id, "orders", 0, initial, raw_schema()}; catalog.commit(commit);

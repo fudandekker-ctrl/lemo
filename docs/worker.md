@@ -19,14 +19,15 @@ SIGINT/SIGTERM 触发停止接收任务、取消在途执行、等待连接退�
 ## 模块与调用链
 
 ```text
-NetworkServer（RPC、队列、Attempt、文件传输）
+WorkerServer（注册身份、队列、Attempt、输入准备、发布与清理）
+  ↔ NetworkServer（公共 RPC 与文件服务）
   → WorkerNode.open_task()（在同一个实例上创建独立连接）
   → WorkerNode.execute(TaskSpec, connection)
   → execute_task（输入视图、局部计算、输出及清单）
   → 关闭连接，保留 Worker 实例
 ```
 
-`cspark_worker` 位于 `src/worker/`、`include/cspark/worker/`，只依赖 Task/存储/执行器，不依赖 network、cluster、catalog 或 frontend。`task_execution.cpp` 从 runtime 迁入该模块，原 `execute_task` 接口保留给一次性子进程等调用方。NetworkServer 通过该模块执行任务，继续负责两个执行槽位、任务身份、取消路由、结果发布和清理。
+`cspark_worker` 位于 `src/worker/`、`include/cspark/worker/`，包含任务服务、执行核心和注册心跳；依赖公共协议、通信、存储和执行器，不依赖 master、catalog 或 frontend。`WorkerNode` 是无网络依赖的执行核心；`WorkerServer` 组合公共 `NetworkServer`，负责两个执行槽位、任务身份、取消路由、结果发布和清理。`NetworkServer` 本身不包含 Task/Attempt 或 DuckDB 状态，也用于 Catalog 和 Coordinator 文件服务。`execute_task` 接口保留给一次性子进程等调用方，声明迁至 `worker/task_execution.hpp`。
 
 执行器分为持有 `duckdb_database` 的 `DuckDBInstance` 和持有独立 `duckdb_connection` 的 `DuckDBExecutor`。Worker 启动监听前创建一个实例；每个任务新建连接，结束后断开，不复用带任务状态的连接。连接持有实例的共享所有权，防止实例先销毁。原独立 `DuckDBExecutor(path[, resources])` 仍可使用，默认 2 线程、256000000 字节；它不影响常驻 Worker 的配置。
 

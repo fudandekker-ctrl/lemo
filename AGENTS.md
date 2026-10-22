@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-`cspark` is a C++17 execution prototype embedding DuckDB. Public interfaces live in `include/cspark/<module>/`, implementations in `src/<module>/`, and C++ tests in `tests/<module>/`. Modules are common, executor, storage, plan, frontend, worker, runtime, cluster, catalog, table, transaction and cli. The worker module owns one DuckDB instance and per-task connections without network/frontend dependencies. The cluster module manages persistent query service, membership leases and cross-query reservations; CLI injects the PG compiler without making runtime or cluster depend on frontend. Protocol documentation lives in `docs/`, dependency installation in `scripts/`; `.deps/`, `build/` and `runs/` contain ignored generated files.
+`cspark` is a C++17 execution prototype embedding DuckDB. Public interfaces live in `include/cspark/<module>/`, implementations in `src/<module>/`, and C++ tests in `tests/<module>/`. Existing roles are frontend, master, worker, catalog and transaction; shared modules are common, protocol, plan, transport, storage, executor and table. `src/master/{cluster,planning,scheduling,query,recovery}/` owns computation control. Worker owns registration, task service and a `WorkerNode` execution core with one shared DuckDB instance and per-task connections. Transport hosts generic RPC/files without depending on Worker execution. CLI composes roles and injects the PG compiler; master and worker do not depend on frontend. Source ownership and current exceptions are recorded in `docs/modules.md`; the authoritative architecture remains `docs/design/README.md`. Protocol documentation lives in `docs/`, dependency installation in `scripts/`; `.deps/`, `build/` and `runs/` contain ignored generated files.
 
 ## Build, Test, and Development Commands
 
@@ -28,6 +28,8 @@ Use four-space indentation and C++17. Use `snake_case` for functions and variabl
 ## Testing Guidelines
 
 CTest is the test runner; no coverage percentage is required. Use `-R '^executor$'`, `-R '^task_protocol$'`, `-R '^scheduler_retry$'`, or `-R '^network_cluster$'` for focused checks. Finish code, documentation, and environment checks before one final scope-appropriate full regression. Separate bootstrap failures from test failures. Cover NULL handling, precision, task publication, attempt selection, malformed protocols, cancellation, and real worker failures. Keep fault injection inside test workers. Extend existing tests instead of duplicating implementation details.
+
+Run `python3 scripts/check_module_boundaries.py` when changing module ownership or includes. CMake also rejects forbidden transitive role dependencies. Shared plan/protocol code must not include role implementations; master may use the Worker client, never the Worker service. Cross-role convenience APIs belong to `cli`, not to frontend, Catalog or transaction libraries.
 
 ## Commit & Pull Request Guidelines
 

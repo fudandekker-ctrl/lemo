@@ -1,6 +1,6 @@
 #pragma once
 #include "cspark/catalog/catalog.hpp"
-#include "cspark/runtime/network.hpp"
+#include "cspark/transport/client.hpp"
 
 namespace cspark {
 // Versioned internal RPC, not the Iceberg REST protocol. Transport exceptions
@@ -28,6 +28,6 @@ public:
     CatalogSnapshot load(const std::string &name, std::optional<int64_t> revision = {});
     std::optional<CatalogSnapshot> committed(const std::string &request_id);
 private:
-    NetworkClient client_;
+    RpcClient client_;
 };
 } // namespace cspark
