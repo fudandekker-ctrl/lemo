@@ -1,0 +1,63 @@
+{
+  "baseline": "624335829052a2b425e4b65e02b9a4659a1b6394",
+  "platform": {
+    "system": "Darwin",
+    "machine": "arm64"
+  },
+  "binary": "/Users/dekker/code/ai/cspark/build/cspark",
+  "binary_sha256": "5793ea13a75c84a9f4f722ce4494b1bd04988b32798a290fa8ffd413182bb768",
+  "source_sha256": {
+    "CMakeLists.txt": "a366b0f4d3d723e6a5bec2b4c38c00f4451d7c4fa6e3fcf7ec553c4f4145e205",
+    "include/cspark/executor/executor.hpp": "56cf0f1d597df1899393262e1bb96814fcd6f3f9b6c28426460819422d217718",
+    "include/cspark/worker/worker.hpp": "bd0e7369b1e8545af7475edf4b4f853d7dd0cd69dfa1db6e1ac2577f90434c13",
+    "scripts/test_worker_resources.py": "90937f5e32be55a09f013dcd888e83fa62b7661ed30f5218b2b96cfca80fb54b",
+    "src/cli/cluster.cpp": "2914a0a04f43a94368c8211a08e8be8794d3bc4015c2f5e247a94d79b0f53f31",
+    "src/cli/cluster.hpp": "7707e4c32773249303f8a661f715e42e46623496804c5006a1470ae0eca87bf9",
+    "src/cli/main.cpp": "38bee0c58e7ddb9fb64fd134f8955d277fbae056f78bdfe2ff169a9a639b6e5a",
+    "src/executor/executor.cpp": "5c9d86fa47e1558981b549f0972c4189570d8f3e34207a4dbd233162086aa518",
+    "src/runtime/network.cpp": "7c84aaf0b70fc77bf1c290b87fcc7fa456d0ba50c61b04f09a83be4d739533f7",
+    "src/storage/storage.cpp": "f159d327de13523e53373c78520b8ab19f270c6bb0a8f3264a4402e0085b2f3b",
+    "src/worker/task_execution.cpp": "0a962e40908e729e32e869982d697132d9b6995154cd23e040fe7013cdc12c41",
+    "src/worker/worker.cpp": "4ff0962eb977e47b57500867ce2f5d3ac3ef340a7b6fd8fab1aef4d98a48bdb0",
+    "tests/table/scan_test.cpp": "416aedc64ff052f6bb89fba63610f9d5e6ebc53e189e940cff6dade7bbfffed9",
+    "tests/worker/worker_test.cpp": "249df5e1cf52d17b7fc00a4df23143c8c64faaf3de2783f0f0a1c78222984efd"
+  },
+  "removed_sources": [
+    "src/runtime/task_execution.cpp"
+  ],
+  "status": "passed",
+  "date": "2026-10-22",
+  "duckdb_version": "1.4.3",
+  "pg_version": "17.4",
+  "branch": "main",
+  "full_ctest": {
+    "attempts": 2,
+    "final_complete_runs": 1,
+    "tests": 31,
+    "passed": 31,
+    "failed": 0,
+    "wall_seconds": 439.24,
+    "junit": "/Users/dekker/code/ai/cspark/runs/worker-final.xml",
+    "log": "/Users/dekker/code/ai/cspark/runs/worker-final-ctest.log",
+    "prior_interrupted_attempt": {
+      "log": "/Users/dekker/code/ai/cspark/runs/worker-pre-cold-ctest.log",
+      "failed_test": "s3_scan",
+      "cause": "warm shared database cache bypassed the HTTP fault gate; cold test Worker fixture now ensures a real object GET"
+    }
+  },
+  "focused_evidence": {
+    "hdfs_and_worker_resources": "/Users/dekker/code/ai/cspark/runs/worker-hdfs-fixed.log",
+    "s3_cold_worker": "/Users/dekker/code/ai/cspark/runs/worker-s3-cold.log"
+  },
+  "new_tests": {
+    "worker_node": "0.573972",
+    "worker_resources": "1.10493"
+  },
+  "build_log": "/Users/dekker/code/ai/cspark/runs/worker-final-build.log",
+  "dependency_bootstrap_failures": 0,
+  "physical_multi_host": false,
+  "peak_rss_measured": false,
+  "performance_improvement_measured": false,
+  "committed": true,
+  "pushed": false
+}

@@ -48,7 +48,8 @@ void ExecutorResources::validate() const {
 DuckDBExecutor::DuckDBExecutor(const std::string &temp_directory)
     : DuckDBExecutor(temp_directory, ExecutorResources{}) {}
 
-DuckDBExecutor::DuckDBExecutor(const std::string &temp_directory, const ExecutorResources &resources) {
+DuckDBInstance::DuckDBInstance(const std::string &temp_directory, const ExecutorResources &resources)
+    : resources_(resources) {
     resources.validate();
     std::filesystem::create_directories(temp_directory);
     duckdb_config config = nullptr;
@@ -73,15 +74,23 @@ DuckDBExecutor::DuckDBExecutor(const std::string &temp_directory, const Executor
         throw std::runtime_error("opening DuckDB: " + detail);
     }
     duckdb_free(message);
-    if (duckdb_connect(database_, &connection_) == DuckDBError) {
-        duckdb_close(&database_);
-        throw std::runtime_error("cannot connect to DuckDB");
-    }
 }
+DuckDBInstance::~DuckDBInstance() { duckdb_close(&database_); }
 
-DuckDBExecutor::~DuckDBExecutor() {
-    duckdb_disconnect(&connection_);
-    duckdb_close(&database_);
+DuckDBExecutor::DuckDBExecutor(const std::string &temp_directory, const ExecutorResources &resources)
+    : DuckDBExecutor(std::make_shared<DuckDBInstance>(temp_directory, resources)) {}
+
+DuckDBExecutor::DuckDBExecutor(std::shared_ptr<DuckDBInstance> instance) : instance_(std::move(instance)) {
+    if (!instance_) throw std::invalid_argument("missing DuckDB instance");
+    if (duckdb_connect(instance_->database_, &connection_) == DuckDBError)
+        throw std::runtime_error("cannot connect to DuckDB");
+}
+DuckDBExecutor::~DuckDBExecutor() { duckdb_disconnect(&connection_); }
+
+void DuckDBExecutor::initialize_shared(const std::string &key, const std::function<void()> &initialize) {
+    std::lock_guard<std::mutex> lock(instance_->configuration_mutex_);
+    if (instance_->initialized_.count(key)) return;
+    initialize(); instance_->initialized_.insert(key);
 }
 
 QueryStats DuckDBExecutor::query(const std::string &sql,

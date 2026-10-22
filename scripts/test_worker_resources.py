@@ -109,8 +109,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix='cspark-resources-') as directory:
         root = Path(directory)
         for index, (memory, threads) in enumerate([
-                ('0', '4'), ('1', '4'), ('256MB', '4'), ('-1', '4'), ('+2', '4'), (' 2', '4'),
-                ('18446744073709551616', '4'), ('256000000', '0'), ('256000000', '1'),
+                ('0', '4'), ('256MB', '4'), ('-1', '4'), ('+2', '4'), (' 2', '4'),
+                ('18446744073709551616', '4'), ('256000000', '0'),
                 ('256000000', '4294967295'), ('256000000', ''), ('256000000', '2x')]):
             worker = Worker(executable, root / ('invalid-' + str(index)), memory, threads)
             try:
@@ -127,7 +127,7 @@ def main():
                     'SELECT CAST(SUM(SIN(i::DOUBLE)) AS BIGINT) AS value FROM range(1000000000000) t(i)')
                     for i in range(2)]
             deadline = time.monotonic() + 10
-            expected = 'threads 2\nmemory_bytes 64000000\n'
+            expected = 'threads 5\nmemory_bytes 128000001\n'
             while time.monotonic() < deadline:
                 records = [worker.task_root(key) / 'resources.txt' for key in keys]
                 if all(path.exists() and path.read_text() == expected for path in records):
@@ -136,16 +136,26 @@ def main():
                 time.sleep(.01)
             else:
                 raise RuntimeError('both configured slots did not run concurrently')
-            for key in keys:
-                assert (worker.task_root(key) / 'resources.txt').read_text() == 'threads 2\nmemory_bytes 64000000\n'
+            worker.call(8, keys[0])
+            worker.wait(keys[0], 'cancelled')
+            assert worker.call(3, keys[1]).startswith('running '), 'cancel affected another connection'
+            for key in keys[1:]:
+                assert (worker.task_root(key) / 'resources.txt').read_text() == 'threads 5\nmemory_bytes 128000001\n'
                 worker.call(8, key)
                 worker.wait(key, 'cancelled')
             for i in range(2):
                 key = worker.submit('after' + str(i), 'SELECT 42::BIGINT AS value')
                 worker.wait(key, 'succeeded')
+            key = worker.submit('shutdown', 'SELECT CAST(SUM(SIN(i::DOUBLE)) AS BIGINT) AS value FROM range(1000000000000) t(i)')
+            deadline = time.monotonic() + 5
+            while not worker.call(3, key).startswith('running '):
+                assert time.monotonic() < deadline
+                time.sleep(.01)
+            worker.process.terminate()
+            assert worker.process.wait(timeout=5) == 0, 'Worker did not gracefully cancel during shutdown'
         finally:
             worker.stop()
-        worker = Worker(executable, root / 'low', '2000000', '2')
+        worker = Worker(executable, root / 'low', '2000000', '1')
         try:
             worker.ready()
             key = worker.submit('oom', 'SELECT i::BIGINT AS value FROM range(1000000) t(i) GROUP BY i')
@@ -156,8 +166,8 @@ def main():
             worker.wait(key, 'succeeded')
         finally:
             worker.stop()
-    print(json.dumps({'result': 'PASS', 'invalid_budgets': 12, 'concurrent_slots': 2,
-                      'slot_threads': 2, 'slot_memory_bytes': 64000000,
+    print(json.dumps({'result': 'PASS', 'invalid_budgets': 10, 'concurrent_slots': 2,
+                      'worker_threads': 5, 'worker_memory_bytes': 128000001,
                       'cancel_recovery': True, 'oom_no_publication': True}))
 
 

@@ -487,3 +487,5 @@ times or asserted to sum to completed-attempt execution time.
 ## 常驻集群与 Remote v5
 
 静态 Worker 参数入口保持可用。新增常驻 Coordinator 的注册/心跳、成员租约、跨查询预留、取消及客户端入口见[常驻集群协议](cluster.md)。Worker 新增 inventory RPC 16；托管 submit 使用 Remote v5 注册 token，旧 v1–v4 编码及独立 Worker 行为保留。常驻服务的内存索引不构成 Coordinator HA 或重启自动恢复。
+
+Worker 的 DuckDB 执行管理已独立到 `cspark_worker`，单节点共享实例、任务连接隔离、实例资源及正常退出语义见[单机 Worker](worker.md)。原两槽向下均分的 E01 配置属于历史实现。

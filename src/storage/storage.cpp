@@ -23,7 +23,9 @@ void validate_object_uri(const std::string &uri) {
 void configure_httpfs(DuckDBExecutor &executor, const std::filesystem::path &directory) {
     const auto location = directory.empty() ? std::filesystem::path(env("CSPARK_EXTENSION_DIRECTORY")) : directory;
     if (location.empty()) throw std::runtime_error("remote reads require CSPARK_EXTENSION_DIRECTORY on each process");
-    executor.query("LOAD " + sql_string((location / "httpfs.duckdb_extension").string()));
+    executor.initialize_shared("httpfs", [&] {
+        executor.query("LOAD " + sql_string((location / "httpfs.duckdb_extension").string()));
+    });
 }
 void configure_s3(DuckDBExecutor &executor, const std::filesystem::path &directory) {
     configure_httpfs(executor, directory);
@@ -41,7 +43,7 @@ void configure_s3(DuckDBExecutor &executor, const std::filesystem::path &directo
     if (!token.empty()) sql += ", SESSION_TOKEN " + sql_string(token);
     if (!endpoint.empty()) sql += ", ENDPOINT " + sql_string(endpoint);
     sql += ")";
-    try { executor.query(sql); }
+    try { executor.initialize_shared("cspark-s3-secret", [&] { executor.query(sql); }); }
     catch (...) { throw std::runtime_error("S3 credential configuration failed (details redacted)"); }
 }
 } // namespace cspark

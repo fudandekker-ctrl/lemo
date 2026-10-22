@@ -582,7 +582,7 @@ int main(int argc, char **argv) {
                 });
             server.start();
             std::cout << "worker listening=" << server.endpoint().str() << " root=" << fs::absolute(argv[4]) << std::endl;
-            server.wait();
+            wait_for_worker_shutdown();
         } else if ((argc == 7 || argc == 8) && std::string(argv[1]) == "cluster-join") {
             cspark::NetworkOptions options;
             if (argc == 8) options.advertise_host = argv[7];

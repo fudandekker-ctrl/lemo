@@ -178,7 +178,7 @@ Worker 将捕获到的 SQL、输入结构、输入缺失/大小变化等异常�
 
 每个 Executor 只允许一个活动查询；回调收到的 chunk 仅在回调内有效。其他线程可调用 `request_cancel()`，调用方必须确保 Executor 存活且查询线程结束后再销毁它。网络查询另有 `NetworkCoordinator::request_cancel()`，负责查询围栏、远端取消和清理；具体竞态与发布规则见 [网络执行说明](docs/network.md)。
 
-DuckDB 实例默认配置 2 个线程、256MB（256000000 字节）内存限制和独立临时目录。Worker 可用 `CSPARK_WORKER_THREADS`（默认 4）及 `CSPARK_WORKER_MEMORY_BYTES`（默认 512000000）配置任务总预算，固定两个槽位向下均分，非法配置在监听前拒绝。该配置不是整个进程的硬内存或线程上限；真实低内存失败、取消后复用与参数边界见 [资源配置交付](docs/work-items/E01-result.md)。未测量 spill 或进程峰值内存。
+独立 Executor 默认 2 个线程、256000000 字节内存限制。常驻 Worker 由独立 `cspark_worker` 模块管理一个 DuckDB 实例，任务使用独立连接；`CSPARK_WORKER_THREADS`（默认 4）和 `CSPARK_WORKER_MEMORY_BYTES`（默认 512000000）配置实例共享预算，两个槽位不再均分。非法配置在监听前拒绝，取消按连接隔离。实际 spill、低内存失败后复用及忙碌退出验证见[单机 Worker](docs/worker.md)和 [E02 交付](docs/work-items/E02-result.md)。这些配置不是进程级硬限制，未测量性能提升或峰值 RSS。
 
 成功网络查询额外生成 `stage-statistics.txt`，按最终有效 Attempt 汇总各 Stage 分区行数与存储字节，并绑定保存计划的 SHA-256。诊断生成失败不改变已发布查询结果；恢复重新核验并重建，失败/取消不保留有效诊断。写表 Stage 标记 unsupported；该文件不是在线 AQE 协议，存储字节不代表内存或网络成本。见 [阶段统计交付](docs/work-items/S01-result.md)。
 

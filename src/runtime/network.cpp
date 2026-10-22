@@ -1,5 +1,6 @@
 #include "cspark/runtime/network.hpp"
 #include "cspark/executor/executor.hpp"
+#include "cspark/worker/worker.hpp"
 #include "cspark/storage/storage.hpp"
 #include "cspark/storage/immutable_file.hpp"
 
@@ -531,8 +532,8 @@ struct NetworkServer::Impl {
     std::string stable_worker_id, cluster_registration;
     bool cluster_managed = false;
     bool worker;
-    static constexpr uint32_t execution_slots = 2;
-    ExecutorResources task_resources;
+    static constexpr uint32_t execution_slots = WorkerNode::execution_slots;
+    std::unique_ptr<WorkerNode> node;
     std::function<std::string(const std::string &)> service;
     TablePublisher publisher;
     TableReleaseCheck release_check, reconcile;
@@ -556,22 +557,6 @@ struct NetworkServer::Impl {
 
     Impl(Endpoint bind, const std::string &advertise, fs::path directory, bool execute, std::function<std::string(const std::string &)> handler, TablePublisher publish, TableReleaseCheck release, TableReleaseCheck recover)
         : root(fs::absolute(directory).lexically_normal()), worker(execute), service(std::move(handler)), publisher(std::move(publish)), release_check(std::move(release)), reconcile(std::move(recover)) {
-        if (worker) {
-            auto budget = [](const char *name, uint64_t fallback, uint64_t maximum) {
-                const char *raw = std::getenv(name);
-                if (!raw) return fallback;
-                const std::string value(raw);
-                uint64_t parsed = 0;
-                const auto result = std::from_chars(value.data(), value.data() + value.size(), parsed);
-                require(!value.empty() && result.ec == std::errc{} && result.ptr == value.data() + value.size() &&
-                        parsed >= execution_slots && parsed <= maximum,
-                        std::string(name) + " requires an unsigned decimal budget in 2.." + std::to_string(maximum));
-                return parsed;
-            };
-            task_resources.threads = budget("CSPARK_WORKER_THREADS", 4, uint64_t(INT32_MAX) * execution_slots) / execution_slots;
-            task_resources.memory_bytes = budget("CSPARK_WORKER_MEMORY_BYTES", 512000000, UINT64_MAX - 1) / execution_slots;
-            task_resources.validate();
-        }
         fs::create_directories(root);
         if (worker) {
             root_lock.fd = ::open((root / "worker.lock").c_str(), O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
@@ -597,6 +582,7 @@ struct NetworkServer::Impl {
             std::ofstream marker(session_root / "exclusive-root-v1");
             marker << session << '\n'; marker.close(); require(bool(marker), "cannot mark locked Worker session");
         }
+        if (worker) node = std::make_unique<WorkerNode>(session_root);
         int stop_pair[2];
         require(::socketpair(AF_UNIX, SOCK_STREAM, 0, stop_pair) == 0, "cannot create server stop signal");
         stop_reader.fd = stop_pair[0]; stop_writer.fd = stop_pair[1];
@@ -713,8 +699,8 @@ struct NetworkServer::Impl {
             std::ostringstream out;
             out << "CSPARK_WORKER_INVENTORY 1 " << std::quoted(stable_worker_id) << ' '
                 << std::quoted(DuckDBExecutor::version()) << " 1 5 \"duckdb_hash_1_4_3\" "
-                << execution_slots << ' ' << task_resources.threads * execution_slots << ' '
-                << task_resources.memory_bytes * execution_slots;
+                << execution_slots << ' ' << node->resources().threads << ' '
+                << node->resources().memory_bytes;
             std::lock_guard<std::mutex> lock(mutex);
             std::vector<std::string> active;
             for (const auto &item : entries)
@@ -800,6 +786,7 @@ struct NetworkServer::Impl {
             const auto key = remote_task_key(request.spec.identity);
             {
                 std::lock_guard<std::mutex> lock(mutex);
+                if (stopping) { reply(fd, 2, "Worker stopping"); return; }
                 if (cluster_managed && cluster_registration.empty()) { reply(fd, 3, "worker registration pending"); return; }
                 if (cluster_managed && request.registration != cluster_registration) { reply(fd, 2, "cluster registration changed"); return; }
                 require(!closed_queries.count(request.spec.identity.query_id), "query is closed");
@@ -914,8 +901,9 @@ struct NetworkServer::Impl {
             }
         }
         write_task_spec(folder / "execution.task", spec);
-        auto executor = std::make_shared<DuckDBExecutor>((folder / "spill").string(), task_resources);
-        // Local diagnostics validate the settings of the actual task-owned instance.
+        auto executor = node->open_task();
+        const auto &task_resources = node->resources();
+        // Local diagnostics validate the settings of the actual Worker-owned shared instance.
         // No resource metadata is added to the public RPC/task protocol.
         const auto verified = executor->query("SELECT 1 WHERE current_setting('threads') = " +
             std::to_string(task_resources.threads) + " AND current_setting('memory_limit') = " +
@@ -933,7 +921,7 @@ struct NetworkServer::Impl {
         }
         {
             PhaseTimer phase{measurement.value.task_execute_ns};
-            execute_task(spec, executor.get());
+            node->execute(spec, *executor);
         }
         auto result = accept_result(spec);
         if (entry->request.publication) {
@@ -1004,7 +992,7 @@ struct NetworkServer::Impl {
                     std::lock_guard<std::mutex> lock(mutex);
                     entry->state = entry->cancelled ? "cancelled" : "failed"; entry->detail = error.what();
                 }
-                // Release DuckDB before removing this attempt's private files.
+                // Disconnect the task before removing its private files; keep the Worker database.
                 // Keep the deduplication entry so a delayed submit cannot restart it.
                 bool cancelled;
                 {
@@ -1057,6 +1045,14 @@ struct NetworkServer::Impl {
             // notification cannot fall between their check and wait registration.
             std::lock_guard<std::mutex> lock(mutex);
             stopping.store(true);
+            for (auto &item : entries) {
+                auto &entry = *item.second;
+                if (entry.active || entry.state == "queued") {
+                    entry.cancelled = true; entry.publication_stop = true;
+                    if (entry.executor) entry.executor->request_stop();
+                }
+            }
+            queue.clear();
         }
         // EOF wakes poll immediately without closing a descriptor used by another thread.
         ::shutdown(stop_writer.fd, SHUT_WR);

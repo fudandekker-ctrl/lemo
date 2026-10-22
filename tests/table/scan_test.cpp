@@ -294,6 +294,10 @@ int main(int argc, char **argv) {
             const char *gate_environment = std::getenv("CSPARK_TEST_S3_GATE");
             check(gate_environment != nullptr, "S3 failure test requires gate fixture");
             const fs::path gate(gate_environment);
+            // A persistent database may serve the previous immutable object from
+            // cache. Use a cold test Worker so the HTTP gate really occupies slots.
+            WorkerProcess cold_worker(argv[3], root / "gate-worker");
+            auto &worker = cold_worker;
             NetworkClient capacity_client(worker.endpoint());
             const auto session = capacity_client.health();
             check(capacity_client.capacity(session).slots == 2, "unexpected advertised slots");

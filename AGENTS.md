@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-`cspark` is a C++17 execution prototype embedding DuckDB. Public interfaces live in `include/cspark/<module>/`, implementations in `src/<module>/`, and C++ tests in `tests/<module>/`. Modules are common, executor, storage, plan, frontend, runtime, cluster, catalog, table, transaction and cli. The cluster module manages persistent query service, membership leases and cross-query reservations; CLI injects the PG compiler without making runtime or cluster depend on frontend. Protocol documentation lives in `docs/`, dependency installation in `scripts/`; `.deps/`, `build/` and `runs/` contain ignored generated files.
+`cspark` is a C++17 execution prototype embedding DuckDB. Public interfaces live in `include/cspark/<module>/`, implementations in `src/<module>/`, and C++ tests in `tests/<module>/`. Modules are common, executor, storage, plan, frontend, worker, runtime, cluster, catalog, table, transaction and cli. The worker module owns one DuckDB instance and per-task connections without network/frontend dependencies. The cluster module manages persistent query service, membership leases and cross-query reservations; CLI injects the PG compiler without making runtime or cluster depend on frontend. Protocol documentation lives in `docs/`, dependency installation in `scripts/`; `.deps/`, `build/` and `runs/` contain ignored generated files.
 
 ## Build, Test, and Development Commands
 

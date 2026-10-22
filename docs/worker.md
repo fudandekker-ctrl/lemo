@@ -1,0 +1,47 @@
+# 单机 Worker：DuckDB 管理与任务执行
+
+职责以[标准架构第 7 节](design/README.md#7-worker-与-duckdb)为准，交付证据见 [E02](work-items/E02-result.md)。
+
+## 独立启动
+
+Worker 可以独立启动，不需要 Coordinator 或 PG 数据库：
+
+```sh
+CSPARK_WORKER_THREADS=4 CSPARK_WORKER_MEMORY_BYTES=512000000 \
+  ./build/cspark serve 127.0.0.1 19091 runs/worker-local
+./build/cspark worker-stats 127.0.0.1:19091
+```
+
+已有旧 Worker 进程需要重启才会采用本轮实例模型。保持原 Task/RPC 协议。已有 `sql --worker HOST:PORT`、执行计划和恢复入口继续可用；Worker 本身不解析 SQL 文本为分布式计划，不加载 PG 前端。加入常驻集群仍使用 `join-worker`，见[集群入口](cluster.md)。`serve` 包含原表发布回调，`join-worker` 仍为第一阶段读取入口。
+
+SIGINT/SIGTERM 触发停止接收任务、取消在途执行、等待连接退出，然后释放 DuckDB 实例。文件传输和网络读取遵循原超时，S3 发布不确定时仍保留恢复证据；不把退出当作表发布成功或孤儿数据回收。SIGKILL 的进程故障语义保留。
+
+## 模块与调用链
+
+```text
+NetworkServer（RPC、队列、Attempt、文件传输）
+  → WorkerNode.open_task()（在同一个实例上创建独立连接）
+  → WorkerNode.execute(TaskSpec, connection)
+  → execute_task（输入视图、局部计算、输出及清单）
+  → 关闭连接，保留 Worker 实例
+```
+
+`cspark_worker` 位于 `src/worker/`、`include/cspark/worker/`，只依赖 Task/存储/执行器，不依赖 network、cluster、catalog 或 frontend。`task_execution.cpp` 从 runtime 迁入该模块，原 `execute_task` 接口保留给一次性子进程等调用方。NetworkServer 通过该模块执行任务，继续负责两个执行槽位、任务身份、取消路由、结果发布和清理。
+
+执行器分为持有 `duckdb_database` 的 `DuckDBInstance` 和持有独立 `duckdb_connection` 的 `DuckDBExecutor`。Worker 启动监听前创建一个实例；每个任务新建连接，结束后断开，不复用带任务状态的连接。连接持有实例的共享所有权，防止实例先销毁。原独立 `DuckDBExecutor(path[, resources])` 仍可使用，默认 2 线程、256000000 字节；它不影响常驻 Worker 的配置。
+
+## 资源与隔离
+
+Worker 的 `CSPARK_WORKER_THREADS` 默认 4，范围 `1..INT32_MAX`；`CSPARK_WORKER_MEMORY_BYTES` 默认 512000000，范围 `1..INT64_MAX`，均只接受无符号十进制整数，非法值在监听前拒绝。配置是整个 DuckDB 实例的线程/内存预算，两个槽位共享，不再向下均分。一个任务可使用当前可用预算，多个任务在同一实例中竞争；不提供每任务最低资源保证。DuckDB 内存限制不等于整个 Worker 进程的 RSS 硬限制。
+
+输入视图、`computed` 临时表和 profiling 参数按连接隔离；输出与 HDFS bridge 仍按 Attempt 隔离。取消只中断目标连接和它登记的 I/O handler；不对整个数据库发取消。共享 spill 位于 `worker-root/session-<incarnation>/spill`，由实例管理，不能随某个任务目录一起删除。任务连接先退出，再允许清理该 Attempt 的文件；关闭实例回收共享临时文件。
+
+httpfs 扩展和 S3 Secret 在同一实例内串行初始化一次，初始化失败不登记完成，可由后续任务重试。配置来自进程环境，按实例初始化时固定；修改扩展路径或凭据应重启 Worker，不支持每任务切换配置。Secret 不写入计划、任务或诊断日志。
+
+httpfs 扩展参数虽然在 `duckdb_settings()` 中标为 GLOBAL，实测 `SET http_retries=0` 只改变当前连接，其他连接仍为默认 3。HDFS 保留每个任务连接设置重试为 0，以便取消桥接 I/O；不把这个设置缓存为实例级初始化。S3 默认重试和表发布的独立 PUT/回执逻辑保留。
+
+## 已验证与边界
+
+测试覆盖共享数据库/独立连接、同名临时对象并发、真实任务输出隔离、取消一个任务而另一个继续、断开连接清除临时对象、OOM 后同实例复用、实际排序 spill 与实例退出清理、真实服务进程的资源设置和忙碌退出。完整回归同时保留网络重试、表读写与恢复检查，具体结果以 E02 验证记录为准。
+
+两个槽位和现有集群准入保留；本轮不增加连接池、动态槽位、每任务内存隔离、优化器、AQE 或独立 Shuffle 服务。没有测量吞吐提升、峰值 RSS 或物理多机容量。

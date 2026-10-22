@@ -17,6 +17,7 @@
 | U01 | 本地 SQL 测试控制台 | [交付](U01-result.md)、[验证记录](U01-validation.json) |
 | U02 | Catalog 控制台与历史绑定 | [交付](U02-result.md)、[验证记录](U02-validation.json) |
 | U03 | 模块目录与单表 PG 前端统一 | [交付](U03-result.md)、[验证记录](U03-validation.json) |
+| E02 | 单机 Worker 常驻实例与任务连接隔离 | [交付](E02-result.md)、[验证记录](E02-validation.json) |
 | K01 | 常驻 Coordinator、成员租约与跨查询资源预留 | [交付](K01-result.md)、[验证记录](K01-validation.json) |
 | F01 | 分区计算定义、物化统计及显式读取集合 | [实现映射](F01-design.md)、[交付](F01-result.md)、[验证记录](F01-validation.json) |
 

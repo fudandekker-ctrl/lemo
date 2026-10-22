@@ -48,6 +48,8 @@ void download(const cspark::Endpoint &coordinator,const Status &s,const fs::path
     std::cout<<"result="<<fs::absolute(destination)<<'\n';
 }
 }
+void wait_for_worker_shutdown() { wait_for_stop(); }
+
 bool run_cluster_cli(int argc,char **argv) {
     if (argc<2) return false;
     const std::string command=argv[1];
