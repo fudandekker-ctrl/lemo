@@ -1,0 +1,21 @@
+# P05：PostgreSQL 常驻 frontend 实施记录
+
+日期：2026-10-23。状态：实施中，尚未完成常驻 frontend。起点为已完成并提交的 M02 `5185fd0`；未 push。用户参考 `/tmp/cspark-pg-frontend-design/DESIGN.md` 的长期约束已归入[标准设计 3.1](../design/README.md#31-常驻-pg-frontend实现约束)，本页仅记实现步骤与验证，不另立架构。
+
+## 用户目标与完成门
+
+复用 PG 连接协议、认证、会话、解析/绑定/改写及初始优化；业务查询转为 cspark 自有计划交 master/worker 执行，由 PG 协议返回有界批次、错误和取消。替代逐查询构建扩展/initdb/启动 PG/Python 的编译热路径。扩展优先，必要核心补丁须固定上游及摘要、说明扩展缺口并可重放。
+
+完成前必须取得以下证据：可重复部署与常驻启动；psql/libpq 两客户端业务查询实际经 master/worker；SubmitPlan 不回编 SQL且同 ID 不同内容拒绝；分批结果的行/字节及缓冲上限；Catalog 固定读取、缓存/参数/Schema 组合；取消、timeout、提交响应丢失、完成竞态、断线、backend SIGKILL、master/worker 失败的清理；EXPLAIN 无计算、受控本地目录查询与业务路由分开；只读事务范围明确；Simple/Extended 各自列出实测能力。最后按仓库纪律做一次最终版本的完整回归，不能用下述交接试验代替最终交付。
+
+## 已验证：顶层 CustomScan 交接门
+
+测试扩展 `tests/frontend/pg_scan_probe.c` 仅识别测试 Schema 下的单列映射表，调用真实 standard_planner 后将根替换为无本地子扫描的 CustomScan。计划私有字段只有可复制 PG 节点；结果状态独立。它是合成结果源，不装入生产 frontend，不代表分布式链路或业务事务已实现。
+
+`pg_custom_scan` 一次部署/启动 PG 17.4，随后同一 postmaster 中多次查询。真实 PG 协议客户端验证 Describe、Execute 限行 2/3/剩余、三次 64 行来源批次只提交一次；缓存计划多次执行、NULL、EXPLAIN-only 零提交、PG Error 后继续使用、CancelRequest、statement_timeout、第二个会话及 psql 文本结果。错误/事务回调验证活动计数归零。未宣称实际生产 Extended Query 已支持。
+
+初次编译缺少声明 exprType 的 nodeFuncs 头，补齐后直接试验通过；这是测试源构建错误，不是 PG bootstrap 故障，不需要修改 PG 内核。结果文件位于忽略的 `runs/pg-custom-scan-*`。该门已作为独立 CTest 保留，聚焦 `pg_custom_scan` 通过（2.86 秒）；生产计划适配、远端传输和租约尚未接入。
+
+## 接下来：实际服务契约
+
+在现有 master Query 生命周期与共享调度上增加自有计划接纳、结构化状态、有界类型化结果及引用/租约。frontend 不引入 master 实现依赖，不自行读取 Parquet；逐查询 Python 适配迁到常驻模块，保留当前语义验收。受控 Catalog 映射、业务执行/写入围栏、错误与中断清理随实际链路实现，旧路径只作明确的兼容/回归入口，不能作为新服务的隐藏回退。
