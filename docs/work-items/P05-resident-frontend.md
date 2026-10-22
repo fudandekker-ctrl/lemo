@@ -1,6 +1,6 @@
 # P05：PostgreSQL 常驻 frontend 实施记录
 
-日期：2026-10-23。状态：实现及聚焦验证完成，等待最终完整回归。起点为已完成并提交的 M02 `5185fd0`；未 push。用户参考 `/tmp/cspark-pg-frontend-design/DESIGN.md` 的长期约束已归入[标准设计 3.1](../design/README.md#31-常驻-pg-frontend实现约束)，本页仅记实现步骤与验证，不另立架构。
+日期：2026-10-23。状态：完成；最终实现 `32de8d5`，完整回归 49/49 通过，交付见 [P05-result](P05-result.md)。起点为已完成并提交的 M02 `5185fd0`；未 push。用户参考 `/tmp/cspark-pg-frontend-design/DESIGN.md` 的长期约束已归入[标准设计 3.1](../design/README.md#31-常驻-pg-frontend实现约束)，本页仅记实现步骤与验证，不另立架构。
 
 ## 用户目标与完成门
 
@@ -105,3 +105,7 @@ Catalog 固定版本竞态、Schema 变化和响应丢失仍待生产链路补�
 修正版 `9a8729c` 的生产 PG 两项测试通过，但完整回归的 `cluster_service` 出现真实 FIFO 顺序失败：前序 8 个任务只派发 6 个后，后序任务先预留成功；日志没有前序失败/重试。定位为 `can_reserve` 返回容量满后，另一个线程释放槽位，后序的独立 `reserve` 调用成功，形成检查与使用之间的窗口。该失败不是 bootstrap/环境故障；停止该次全量并保留 `runs/p05-final-9a8729c.log`。
 
 新增 in-process `SchedulingPredecessor` / `reserve_prioritized` 权威边界，FIFO 在就绪锁内传递前序任务和失败注册代，Registry 在同一容量锁下检查所有当前成员、前序资格并提交预留。新注册默认可用，明确失败的注册代仍排除；不改变 FIFO 策略、优先级或验收断言。Registry 单测确定性模拟“探测时满、预留时空”的旧竞态，确认不再使用分离探测；`master_control`、`cluster_registry`、`cluster_service` 各连续 3 次通过（合计 51.76 秒）。最终版本据此重新固定后做完整回归。
+
+## 最终完成
+
+最终代码 `32de8d5` 构建和预检通过，完整串行 CTest **49/49、0 失败/跳过，593.25 秒**。日志 `runs/p05-final-32de8d5.log`，JUnit `runs/p05-final-32de8d5.xml`；生产 PG 场景 21.74 秒、Catalog/故障代理场景 14.14 秒。未再重复 quick；交付记录只更新文档，不改变已验收制品。结果、实现边界和哈希见 [P05-result](P05-result.md) / [P05-validation.json](P05-validation.json)。未 push，未做缓存复用、AQE 或性能基线；当前仅 macOS ARM64 回环多进程验证。

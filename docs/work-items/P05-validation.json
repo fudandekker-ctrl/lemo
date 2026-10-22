@@ -1,0 +1,383 @@
+{
+  "status": "passed",
+  "date": "2026-10-23",
+  "source_ref": "32de8d5b338c535fb621fc6e07a26542ba4d795a",
+  "previous_goal_delivery_ref": "5185fd02ebde187931a91d9716f548e1b4054ff1",
+  "environment": {
+    "platform": "macOS-13.5.1-arm64-arm-64bit",
+    "architecture": "arm64",
+    "postgresql": "17.4",
+    "duckdb": "v1.4.3",
+    "network": "loopback TCP and Unix socket, real processes"
+  },
+  "preflight": {
+    "build": "passed",
+    "module_boundaries": "passed",
+    "source_header_files": 146,
+    "python_syntax": "passed",
+    "git_diff_check": "passed",
+    "postgresql_archive_sha256": "c4605b73fea11963406699f949b966e5d173a7ee0ccaef8938dec0ca8a995fe7",
+    "pg_core_patches": [],
+    "pg_module_links_duckdb": false
+  },
+  "regression": {
+    "command": "ctest --test-dir build -j1 --output-on-failure --output-junit runs/p05-final-32de8d5.xml",
+    "total": 49,
+    "passed": 49,
+    "failed": 0,
+    "skipped": 0,
+    "seconds": 593.25,
+    "junit": "runs/p05-final-32de8d5.xml",
+    "log": "runs/p05-final-32de8d5.log",
+    "tests": [
+      {
+        "name": "module_boundaries",
+        "seconds": 0.104823,
+        "status": "passed"
+      },
+      {
+        "name": "worker_node",
+        "seconds": 0.53282,
+        "status": "passed"
+      },
+      {
+        "name": "worker_local_plan",
+        "seconds": 0.564698,
+        "status": "passed"
+      },
+      {
+        "name": "master_control",
+        "seconds": 0.025599,
+        "status": "passed"
+      },
+      {
+        "name": "cluster_registry",
+        "seconds": 0.608929,
+        "status": "passed"
+      },
+      {
+        "name": "worker_resources",
+        "seconds": 1.80494,
+        "status": "passed"
+      },
+      {
+        "name": "hdfs_transport",
+        "seconds": 4.17354,
+        "status": "passed"
+      },
+      {
+        "name": "hdfs_bridge",
+        "seconds": 19.6935,
+        "status": "passed"
+      },
+      {
+        "name": "catalog_gc",
+        "seconds": 0.868572,
+        "status": "passed"
+      },
+      {
+        "name": "immutable_file",
+        "seconds": 0.0752426,
+        "status": "passed"
+      },
+      {
+        "name": "pg_resident_catalog",
+        "seconds": 14.1436,
+        "status": "passed"
+      },
+      {
+        "name": "pg_resident",
+        "seconds": 21.7366,
+        "status": "passed"
+      },
+      {
+        "name": "cluster_service",
+        "seconds": 15.6632,
+        "status": "passed"
+      },
+      {
+        "name": "pg_bound_plan",
+        "seconds": 5.83794,
+        "status": "passed"
+      },
+      {
+        "name": "pg_relational",
+        "seconds": 16.4282,
+        "status": "passed"
+      },
+      {
+        "name": "pg_aggregation",
+        "seconds": 23.3322,
+        "status": "passed"
+      },
+      {
+        "name": "catalog_frontend",
+        "seconds": 19.4845,
+        "status": "passed"
+      },
+      {
+        "name": "s3_table_write",
+        "seconds": 33.3949,
+        "status": "passed"
+      },
+      {
+        "name": "s3_write",
+        "seconds": 8.26377,
+        "status": "passed"
+      },
+      {
+        "name": "iceberg_encoding",
+        "seconds": 9.83982,
+        "status": "passed"
+      },
+      {
+        "name": "s3_scan",
+        "seconds": 73.9728,
+        "status": "passed"
+      },
+      {
+        "name": "iceberg_scan",
+        "seconds": 67.0652,
+        "status": "passed"
+      },
+      {
+        "name": "catalog_service",
+        "seconds": 0.860622,
+        "status": "passed"
+      },
+      {
+        "name": "catalog",
+        "seconds": 0.90094,
+        "status": "passed"
+      },
+      {
+        "name": "insert_context",
+        "seconds": 0.422065,
+        "status": "passed"
+      },
+      {
+        "name": "coordinator_checkpoint",
+        "seconds": 1.18399,
+        "status": "passed"
+      },
+      {
+        "name": "stage_statistics",
+        "seconds": 0.359215,
+        "status": "passed"
+      },
+      {
+        "name": "dataset",
+        "seconds": 0.348353,
+        "status": "passed"
+      },
+      {
+        "name": "result_batch",
+        "seconds": 0.0115584,
+        "status": "passed"
+      },
+      {
+        "name": "result_stream",
+        "seconds": 0.0783204,
+        "status": "passed"
+      },
+      {
+        "name": "pg_gateway",
+        "seconds": 4.50884,
+        "status": "passed"
+      },
+      {
+        "name": "pg_adapter",
+        "seconds": 0.0117666,
+        "status": "passed"
+      },
+      {
+        "name": "consumption",
+        "seconds": 3.23953,
+        "status": "passed"
+      },
+      {
+        "name": "result_cursor",
+        "seconds": 0.449226,
+        "status": "passed"
+      },
+      {
+        "name": "plan_service",
+        "seconds": 0.588821,
+        "status": "passed"
+      },
+      {
+        "name": "typed_recovery",
+        "seconds": 2.25317,
+        "status": "passed"
+      },
+      {
+        "name": "typed_execution",
+        "seconds": 4.36723,
+        "status": "passed"
+      },
+      {
+        "name": "bound_plan",
+        "seconds": 0.394415,
+        "status": "passed"
+      },
+      {
+        "name": "pg_custom_scan",
+        "seconds": 3.37877,
+        "status": "passed"
+      },
+      {
+        "name": "frontend",
+        "seconds": 27.2135,
+        "status": "passed"
+      },
+      {
+        "name": "executor",
+        "seconds": 0.0591913,
+        "status": "passed"
+      },
+      {
+        "name": "native_plan",
+        "seconds": 0.048843,
+        "status": "passed"
+      },
+      {
+        "name": "task_protocol",
+        "seconds": 0.591291,
+        "status": "passed"
+      },
+      {
+        "name": "local_plan",
+        "seconds": 0.0189545,
+        "status": "passed"
+      },
+      {
+        "name": "scheduler_retry",
+        "seconds": 2.57533,
+        "status": "passed"
+      },
+      {
+        "name": "bound_aggregation_network",
+        "seconds": 5.50739,
+        "status": "passed"
+      },
+      {
+        "name": "bound_plan_network",
+        "seconds": 2.00247,
+        "status": "passed"
+      },
+      {
+        "name": "network_cluster",
+        "seconds": 193.142,
+        "status": "passed"
+      },
+      {
+        "name": "aggregation",
+        "seconds": 0.780959,
+        "status": "passed"
+      }
+    ]
+  },
+  "production": {
+    "pg_resident_catalog": {
+      "seconds": 14.1436,
+      "result": "runs/pg-resident-catalog-7hyy2js8/result.json",
+      "evidence": {
+        "status": "passed",
+        "pg": "17.4",
+        "catalog_revisions": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "stable_field_ids": [
+          2,
+          3,
+          4
+        ],
+        "fixed_context_during_head_advance": true,
+        "cached_plan_snapshot_refresh": true,
+        "schema_change_fenced_before_submit": true,
+        "submit_and_fetch_response_replay": true,
+        "unknown_submit_cleanup": true,
+        "cancel_submit_unknown_and_completion_race": true,
+        "pg_datum_error_cleanup": true,
+        "negotiated_oversized_row_rejected": true,
+        "artifacts": "/Users/dekker/code/ai/cspark/runs/pg-resident-catalog-7hyy2js8"
+      }
+    },
+    "pg_resident": {
+      "seconds": 21.7366,
+      "result": "runs/pg-resident-l0lwwupy/result.json",
+      "evidence": {
+        "status": "passed",
+        "pg": "17.4",
+        "same_postmaster": true,
+        "utility_and_recursive_local_side_effect_fences": true,
+        "native_clients": [
+          "psql",
+          "libpq",
+          "raw protocol"
+        ],
+        "scram_and_pg_permissions": true,
+        "simple_and_parameterless_extended": true,
+        "sum_integer_described_as_numeric": true,
+        "datestyle_independent_date_constant": true,
+        "cached_plan_and_portal_suspension": true,
+        "native_cancel_timeout_subtransaction_cleanup": true,
+        "worker_replacement": true,
+        "disconnect_cleanup": true,
+        "backend_sigkill_lease_cleanup": true,
+        "master_loss_recovery_of_pg_session": true,
+        "artifacts": "/Users/dekker/code/ai/cspark/runs/pg-resident-l0lwwupy"
+      }
+    }
+  },
+  "fixture_boundary": {
+    "production_private_pg_debug": false,
+    "historical_compatibility_tests_private_pg_debug": true
+  },
+  "fifo_race_fix": {
+    "mechanism": "Registry lock covers current membership, ready predecessors and committed capacity reservation",
+    "deterministic_regression": "cluster_registry",
+    "repeated_tests": [
+      "master_control",
+      "cluster_registry",
+      "cluster_service"
+    ],
+    "repeats_each": 3,
+    "all_passed": true,
+    "seconds": 51.76
+  },
+  "superseded_runs": [
+    {
+      "ref": "179cb5c",
+      "status": "interrupted",
+      "reason": "utility and recursive local route fence audit",
+      "log": "runs/p05-final-179cb5c.log"
+    },
+    {
+      "ref": "9a8729c",
+      "status": "interrupted_after_failure",
+      "failed_test": "cluster_service",
+      "reason": "FIFO capacity check/reservation race",
+      "log": "runs/p05-final-9a8729c.log"
+    }
+  ],
+  "artifacts": {
+    "build/cspark": "840c0c9d74e79a51ce32f2c086ea7139d7691f454a9d17f74d5966b29bc57312",
+    "build/cspark_pg.so": "06d92651503a2c8fb545da9ff53f5db9cf543fc886443cc8a9b1f0605a5d7f58",
+    "runs/p05-final-32de8d5.log": "af971d85ff2b96fc428a6e94bcf64427ad2269351563d3f9db66eb5b114bcd26",
+    "runs/p05-final-32de8d5.xml": "43c0de50f371a0aaa57eab0c166e24e1f4764abd5c5656edd8f4cd27448f6e81"
+  },
+  "boundaries": [
+    "read-only business statements at READ COMMITTED, autocommit or BEGIN READ ONLY",
+    "business parameters explicitly rejected",
+    "PG local transaction is separate from business table transactions",
+    "trusted internal master RPC, principal is not an authentication proof",
+    "no full PostgreSQL or JDBC compatibility claim",
+    "no current Linux resident or physical multi-host validation",
+    "no cross-query result caching, AQE or performance baseline"
+  ]
+}

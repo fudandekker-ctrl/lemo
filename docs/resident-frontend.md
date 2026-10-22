@@ -46,6 +46,6 @@ C++ 默认入口的历史私有编译回退仅 `CSPARK_PRIVATE_PG_DEBUG=1` 可�
 
 缓存计划每次执行刷新 snapshot，但必须保持全部来源字段 ID、名称、类型和可空性。Schema 变化会拒绝，不会把旧计划套到新 Schema。管理员需同步 ALTER FOREIGN TABLE 映射、重新 PREPARE；不声称已经具备远端 Catalog 自动失效通知。普通 EXPLAIN 仅取元信息和规划，不提交计算。
 
-当前聚焦证据来自 macOS ARM64 回环网络；包括真实 psql/libpq、SCRAM/权限、Portal 挂起、取消/timeout/子事务清理、Worker 替换、断线、backend SIGKILL 和 master 不可达。真实 Catalog 版本竞态、缓存 Schema 拒绝、提交/取批响应丢失、提交未知及完成竞态也已聚焦验证；最终完整回归结果见 P05 交付记录。未做缓存复用、AQE、性能基线、物理多主机或新的 Linux 常驻服务验证。
+当前聚焦证据来自 macOS ARM64 回环网络；包括真实 psql/libpq、SCRAM/权限、Portal 挂起、取消/timeout/子事务清理、Worker 替换、断线、backend SIGKILL 和 master 不可达。真实 Catalog 版本竞态、缓存 Schema 拒绝、提交/取批响应丢失、提交未知及完成竞态也已聚焦验证；最终完整回归 49/49 通过，见 [P05 交付记录](work-items/P05-result.md)。未做缓存复用、AQE、性能基线、物理多主机或新的 Linux 常驻服务验证。
 
 frontend 每个 backend 最多 32 个活动业务 Portal。每个 Portal 同时只消费一个批次，已消费的解码批次在请求下一批前释放；单个 wire 批次最多 1 MiB，解码容器开销另计。master 游标保留最近编码批次、一个待发行和一个 DuckDB chunk，构造下一批时短暂共存新旧编码；结果实例配置共享 64 MB 内存预算。DuckDB 预算不是进程 RSS 硬上限，chunk 的原生分配不等于 wire 上限；未做堆峰值/容量或性能基线测量。
