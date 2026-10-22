@@ -56,7 +56,7 @@ target_compile_definitions(cspark_frontend PRIVATE
   CSPARK_PG_DEPS="${CSPARK_PG_FRONTEND_DEPS}")
 cspark_module(cspark_worker_client src/worker/client.cpp)
 target_link_libraries(cspark_worker_client PUBLIC cspark_protocol cspark_transport)
-cspark_module(cspark_worker src/worker/worker.cpp src/worker/task_execution.cpp
+cspark_module(cspark_worker src/worker/worker.cpp src/worker/task_execution.cpp src/worker/local_plan.cpp
   src/worker/server.cpp src/worker/registration.cpp)
 target_link_libraries(cspark_worker PUBLIC cspark_worker_client cspark_storage)
 cspark_module(cspark_master_planning src/master/planning/legacy.cpp src/master/planning/logical.cpp
@@ -124,6 +124,10 @@ if(BUILD_TESTING)
   target_compile_options(worker_node_test PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME worker_node COMMAND worker_node_test)
   set_tests_properties(worker_node PROPERTIES TIMEOUT 30)
+  add_executable(worker_local_plan_test tests/worker/local_plan_test.cpp)
+  target_link_libraries(worker_local_plan_test PRIVATE cspark_worker)
+  add_test(NAME worker_local_plan COMMAND worker_local_plan_test)
+  set_tests_properties(worker_local_plan PROPERTIES TIMEOUT 30)
   add_executable(master_control_test tests/master/control_test.cpp)
   target_link_libraries(master_control_test PRIVATE cspark_master)
   target_compile_options(master_control_test PRIVATE -Wall -Wextra -Wpedantic)

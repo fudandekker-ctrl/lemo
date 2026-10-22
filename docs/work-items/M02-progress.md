@@ -30,6 +30,16 @@ python3 scripts/check_module_boundaries.py
 
 `validate_local_plan` 校验版本、Schema、字段/类型/可空性、端口唯一性、节点依赖、环、算子输入输出数量及可达性；序列化为独立 `CSPARK_LOCAL_PLAN 1` 格式，限制负载、字符串、表达式深度与总项数，拒绝未知版本和尾随字段。`local_plan` 聚焦测试通过：双输入 Join 与聚合的双输出根往返，以及环、错误字段、输入序号、Schema、端口、孤立输入与协议版本拒绝。此时仍只是共享值契约，尚未嵌入 Task，也不代表 Worker 已执行这些节点。
 
+## Worker 本地类型化适配
+
+`worker/local_plan.hpp` 在 Worker 的本地任务连接中绑定输入端口，将局部节点转换为 DuckDB 原生逻辑算子。扫描通过对象接口绑定，表达式/函数在活动事务中本地绑定；各扫描使用共同父 Binder 分配表身份，字段以输入序号和稳定 ID 映射至原生 ColumnBinding。按声明输出根执行，多个根允许重复纯计算，不承诺缓存或共享执行。
+
+`worker_local_plan` 聚焦测试通过：真实双侧 Parquet 的 Join 后 SUM、重复键与 NULL、空侧输入与空 SUM、分组聚合、精确类型算术投影、UnionAll、重复输入绑定拒绝及连接健康。局部计算未生成或解析计算 SQL。独立输入端口、输出根与 native root Schema 已核对，但 Task 网络协议及原子多端口发布尚未接入。DECIMAL 的完整溢出验收边界及源非空约束仍待主路径实现与验证，不能把这些聚焦测试写成 M02 最终语义验收。
+
+开发发现并修复：标量函数的 Catalog 绑定需要活动事务；既有表达式工厂的算术结果可能提升为 DECIMAL，适配器显式保留其目标类型转换，不能假设 DuckDB 函数的默认返回类型与协议相同。
+
+复现：`cmake --build build --target worker_local_plan_test -j 4`，`ctest --test-dir build -R '^worker_local_plan$' --output-on-failure`，`python3 scripts/check_module_boundaries.py`。
+
 ## 尚未完成
 
 带端口的 Dataset/Operator、Spark 风格依赖与 Stage 划分、独立 Exchange 布局、类型化任务协议、多输出完整发布、Worker 类型化适配、PG Join 后聚合入口及同图故障重算均未完成，不能据此宣称 master–worker 全链路达成。

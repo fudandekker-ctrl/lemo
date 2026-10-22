@@ -1,0 +1,192 @@
+#include "cspark/worker/local_plan.hpp"
+#include <duckdb/main/relation.hpp>
+#include <duckdb/planner/binder.hpp>
+#include <duckdb/planner/bound_statement.hpp>
+#include <duckdb/planner/operator/logical_filter.hpp>
+#include <duckdb/planner/operator/logical_projection.hpp>
+#include <duckdb/planner/operator/logical_aggregate.hpp>
+#include <duckdb/planner/operator/logical_comparison_join.hpp>
+#include <duckdb/planner/operator/logical_dummy_scan.hpp>
+#include <duckdb/planner/operator/logical_set_operation.hpp>
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/planner/expression/bound_comparison_expression.hpp>
+#include <duckdb/planner/expression/bound_conjunction_expression.hpp>
+#include <duckdb/planner/expression/bound_operator_expression.hpp>
+#include <duckdb/planner/expression/bound_cast_expression.hpp>
+#include <duckdb/planner/expression/bound_aggregate_expression.hpp>
+#include <duckdb/catalog/catalog.hpp>
+#include <duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp>
+#include <duckdb/function/function_binder.hpp>
+#include <algorithm>
+#include <map>
+#include <stdexcept>
+
+namespace cspark {
+namespace {
+namespace d = duckdb;
+void require(bool ok, const char *message) {
+    if (!ok) throw std::invalid_argument(std::string("worker local plan: ") + message);
+}
+d::LogicalType type(DataType t) {
+    switch (t.kind) {
+    case TypeKind::BigInt: return d::LogicalType::BIGINT;
+    case TypeKind::Integer: return d::LogicalType::INTEGER;
+    case TypeKind::Boolean: return d::LogicalType::BOOLEAN;
+    case TypeKind::Varchar: return d::LogicalType::VARCHAR;
+    case TypeKind::Date: return d::LogicalType::DATE;
+    case TypeKind::Decimal: return d::LogicalType::DECIMAL(t.precision, t.scale);
+    }
+    throw std::invalid_argument("unknown local type");
+}
+struct Tree {
+    d::unique_ptr<d::LogicalOperator> root;
+    Schema schema;
+};
+class Adapter {
+public:
+    Adapter(d::Connection &connection, const LocalPlan &plan, const std::vector<LocalInputBinding> &inputs)
+        : connection_(connection), plan_(plan), inputs_(inputs), binder_(d::Binder::CreateBinder(*connection.context)) {}
+    d::unique_ptr<d::LogicalOperator> output(uint32_t node) { return build(node).root; }
+private:
+    d::Connection &connection_;
+    const LocalPlan &plan_;
+    const std::vector<LocalInputBinding> &inputs_;
+    d::shared_ptr<d::Binder> binder_;
+    d::unique_ptr<d::Expression> expression(const Expression &e, const std::vector<Tree> &children) {
+        d::unique_ptr<d::Expression> result;
+        connection_.context->RunFunctionInTransaction([&] { result = expression_internal(e, children); });
+        return result;
+    }
+    d::unique_ptr<d::Expression> expression_internal(const Expression &e, const std::vector<Tree> &children) {
+        using K = ExpressionKind;
+        if (e->kind == K::Column) {
+            const auto &child = children.at(e->relation_id);
+            auto f = std::find_if(child.schema.begin(), child.schema.end(), [&](const auto &field) { return field.id == e->column_id; });
+            auto index = static_cast<size_t>(f - child.schema.begin());
+            return d::make_uniq<d::BoundColumnRefExpression>(type(e->type), child.root->GetColumnBindings().at(index));
+        }
+        if (e->kind == K::Integer) return d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(e->integer).DefaultCastAs(type(e->type)));
+        if (e->kind == K::Null) return d::make_uniq<d::BoundConstantExpression>(d::Value(type(e->type)));
+        if (e->kind == K::DateLiteral || e->kind == K::DecimalLiteral)
+            return d::make_uniq<d::BoundConstantExpression>(d::Value(e->name).DefaultCastAs(type(e->type), true));
+        d::vector<d::unique_ptr<d::Expression>> args;
+        for (const auto &child : e->children) args.push_back(expression_internal(child, children));
+        if (e->kind == K::Compare) {
+            static const std::map<std::string, d::ExpressionType> comparisons{
+                {"=", d::ExpressionType::COMPARE_EQUAL}, {"<>", d::ExpressionType::COMPARE_NOTEQUAL},
+                {"<", d::ExpressionType::COMPARE_LESSTHAN}, {">", d::ExpressionType::COMPARE_GREATERTHAN},
+                {"<=", d::ExpressionType::COMPARE_LESSTHANOREQUALTO}, {">=", d::ExpressionType::COMPARE_GREATERTHANOREQUALTO}};
+            return d::make_uniq<d::BoundComparisonExpression>(comparisons.at(e->name), std::move(args[0]), std::move(args[1]));
+        }
+        if (e->kind == K::And || e->kind == K::Or) {
+            auto result = d::make_uniq<d::BoundConjunctionExpression>(e->kind == K::And ? d::ExpressionType::CONJUNCTION_AND : d::ExpressionType::CONJUNCTION_OR);
+            result->children = std::move(args); return std::move(result);
+        }
+        if (e->kind == K::IsNull || e->kind == K::IsNotNull) {
+            auto result = d::make_uniq<d::BoundOperatorExpression>(e->kind == K::IsNull ? d::ExpressionType::OPERATOR_IS_NULL : d::ExpressionType::OPERATOR_IS_NOT_NULL, d::LogicalType::BOOLEAN);
+            result->children = std::move(args); return std::move(result);
+        }
+        if (e->kind == K::Cast) return d::BoundCastExpression::AddCastToType(*connection_.context, std::move(args[0]), type(e->type));
+        d::ErrorData error;
+        auto name = e->kind == K::Add ? "+" : e->kind == K::Subtract ? "-" : "*";
+        auto result = d::FunctionBinder(*connection_.context).BindScalarFunction("main", name, std::move(args), error, true);
+        require(bool(result), "scalar function binding failed");
+        return d::BoundCastExpression::AddCastToType(*connection_.context, std::move(result), type(e->type));
+    }
+    Tree build(uint32_t id) {
+        const auto found = std::find_if(plan_.nodes.begin(), plan_.nodes.end(), [&](const auto &n) { return n.id == id; });
+        const auto &node = *found;
+        std::vector<Tree> children;
+        for (auto child : node.children) children.push_back(build(child));
+        d::unique_ptr<d::LogicalOperator> root;
+        if (node.kind == LocalNodeKind::Input) {
+            auto binding = std::find_if(inputs_.begin(), inputs_.end(), [&](const auto &i) { return i.port == node.input_port; });
+            if (binding->empty) {
+                auto filter = d::make_uniq<d::LogicalFilter>(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(false)));
+                filter->children.push_back(d::make_uniq<d::LogicalDummyScan>(binder_->GenerateTableIndex()));
+                d::vector<d::unique_ptr<d::Expression>> values;
+                for (const auto &field : node.schema) values.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value(type(field.type))));
+                root = d::make_uniq<d::LogicalProjection>(binder_->GenerateTableIndex(), std::move(values));
+                root->children.push_back(std::move(filter));
+            } else {
+                d::vector<d::Value> paths;
+                for (const auto &location : binding->locations) paths.emplace_back(location);
+                auto relation = connection_.TableFunction("read_parquet", {d::Value::LIST(d::LogicalType::VARCHAR, std::move(paths))});
+                const auto &columns = relation->Columns();
+                require(columns.size() == node.schema.size(), "scan schema width differs from contract");
+                for (size_t i = 0; i < columns.size(); ++i)
+                    require(columns[i].Name() == node.schema[i].name && columns[i].Type() == type(node.schema[i].type), "scan schema differs from contract");
+                connection_.context->RunFunctionInTransaction([&] {
+                    auto scan_binder = d::Binder::CreateBinder(*connection_.context, binder_.get());
+                    auto query = relation->GetQueryNode(); auto bound = scan_binder->Bind(*query); root = std::move(bound.plan);
+                });
+            }
+        } else if (node.kind == LocalNodeKind::Filter) {
+            root = d::make_uniq<d::LogicalFilter>(expression(*node.predicate, children));
+            root->children.push_back(std::move(children[0].root));
+        } else if (node.kind == LocalNodeKind::UnionAll) {
+            root = std::move(children[0].root);
+            for (size_t i = 1; i < children.size(); ++i)
+                root = d::make_uniq<d::LogicalSetOperation>(binder_->GenerateTableIndex(), node.schema.size(),
+                    std::move(root), std::move(children[i].root), d::LogicalOperatorType::LOGICAL_UNION, true);
+        } else if (node.kind == LocalNodeKind::Project || node.kind == LocalNodeKind::InnerJoin) {
+            d::vector<d::unique_ptr<d::Expression>> projections;
+            for (const auto &e : node.expressions) projections.push_back(expression(e, children));
+            if (node.kind == LocalNodeKind::InnerJoin) {
+                auto predicate = expression(*node.predicate, children);
+                root = d::LogicalComparisonJoin::CreateJoin(*connection_.context, d::JoinType::INNER, d::JoinRefType::REGULAR,
+                    std::move(children[0].root), std::move(children[1].root), std::move(predicate));
+            } else root = std::move(children[0].root);
+            auto project = d::make_uniq<d::LogicalProjection>(binder_->GenerateTableIndex(), std::move(projections));
+            project->children.push_back(std::move(root)); root = std::move(project);
+        } else {
+            d::vector<d::unique_ptr<d::Expression>> aggregates;
+            d::vector<d::unique_ptr<d::Expression>> groups;
+            for (const auto &e : node.expressions) groups.push_back(expression(e, children));
+            for (const auto &aggregate : node.aggregates) {
+                const char *name = aggregate.kind == LocalAggregateKind::Sum ? "sum" :
+                    aggregate.kind == LocalAggregateKind::Min ? "min" : aggregate.kind == LocalAggregateKind::Max ? "max" :
+                    aggregate.kind == LocalAggregateKind::CountStar ? "count_star" : "count";
+                d::vector<d::unique_ptr<d::Expression>> args;
+                if (aggregate.argument) {
+                    auto argument = expression(*aggregate.argument, children);
+                    if (aggregate.kind == LocalAggregateKind::Sum)
+                        argument = d::BoundCastExpression::AddCastToType(*connection_.context, std::move(argument),
+                            type(sum_type((*aggregate.argument)->type)));
+                    args.push_back(std::move(argument));
+                }
+                d::vector<d::LogicalType> types;
+                for (const auto &arg : args) types.push_back(arg->return_type);
+                connection_.context->RunFunctionInTransaction([&] {
+                    auto &entry = d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(*connection_.context, "system", "main", name);
+                    auto function = entry.functions.GetFunctionByArguments(*connection_.context, types);
+                    aggregates.push_back(d::FunctionBinder(*connection_.context).BindAggregateFunction(function, std::move(args)));
+                });
+            }
+            auto aggregate = d::make_uniq<d::LogicalAggregate>(binder_->GenerateTableIndex(), binder_->GenerateTableIndex(), std::move(aggregates));
+            aggregate->groups = std::move(groups); aggregate->children.push_back(std::move(children[0].root)); root = std::move(aggregate);
+        }
+        root->ResolveOperatorTypes();
+        require(root->types.size() == node.schema.size(), "native root width mismatch");
+        for (size_t i = 0; i < node.schema.size(); ++i) require(root->types[i] == type(node.schema[i].type), "native root type mismatch");
+        return {std::move(root), node.schema};
+    }
+};
+}
+DuckDBPlan bind_local_output(LocalPlan plan, std::vector<LocalInputBinding> inputs, uint32_t output_port) {
+    validate_local_plan(plan);
+    require(inputs.size() == plan.inputs.size(), "input binding count");
+    std::map<uint32_t, const LocalInputBinding *> ports;
+    for (const auto &binding : inputs) {
+        require(ports.emplace(binding.port, &binding).second && (binding.empty ? binding.locations.empty() : !binding.locations.empty()), "duplicate/empty input binding");
+        for (const auto &location : binding.locations) require(!location.empty() && location.find('\0') == std::string::npos, "invalid input location");
+    }
+    for (const auto &port : plan.inputs) require(ports.count(port.id), "missing input binding");
+    auto output = std::find_if(plan.outputs.begin(), plan.outputs.end(), [&](const auto &o) { return o.id == output_port; });
+    require(output != plan.outputs.end(), "unknown output port"); auto root = output->node;
+    return {[plan = std::move(plan), inputs = std::move(inputs), root](d::Connection &connection) {
+        return Adapter(connection, plan, inputs).output(root);
+    }};
+}
+} // namespace cspark
