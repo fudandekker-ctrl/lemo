@@ -1,0 +1,235 @@
+{
+  "date": "2026-10-22",
+  "status": "passed",
+  "code_commit": "401311ec15f877aac6966163e733208b3fe64c1a",
+  "scope": "macOS ARM64 full combined CTest; loopback processes and simulated storage; no Linux or physical multi-host rerun",
+  "ctest": {
+    "registered": 20,
+    "passed": 20,
+    "wall_seconds": 131.81,
+    "runs": 1,
+    "tests": [
+      {
+        "name": "hdfs_transport",
+        "seconds": 3.82638,
+        "status": "run"
+      },
+      {
+        "name": "hdfs_bridge",
+        "seconds": 7.13333,
+        "status": "run"
+      },
+      {
+        "name": "catalog_gc",
+        "seconds": 1.16437,
+        "status": "run"
+      },
+      {
+        "name": "immutable_file",
+        "seconds": 0.412532,
+        "status": "run"
+      },
+      {
+        "name": "s3_table_write",
+        "seconds": 31.8686,
+        "status": "run"
+      },
+      {
+        "name": "s3_write",
+        "seconds": 7.90543,
+        "status": "run"
+      },
+      {
+        "name": "iceberg_encoding",
+        "seconds": 9.18545,
+        "status": "run"
+      },
+      {
+        "name": "s3_scan",
+        "seconds": 10.6886,
+        "status": "run"
+      },
+      {
+        "name": "iceberg_scan",
+        "seconds": 4.71614,
+        "status": "run"
+      },
+      {
+        "name": "catalog_service",
+        "seconds": 0.906865,
+        "status": "run"
+      },
+      {
+        "name": "catalog",
+        "seconds": 0.833921,
+        "status": "run"
+      },
+      {
+        "name": "insert_context",
+        "seconds": 0.373355,
+        "status": "run"
+      },
+      {
+        "name": "coordinator_checkpoint",
+        "seconds": 0.858888,
+        "status": "run"
+      },
+      {
+        "name": "stage_statistics",
+        "seconds": 0.338588,
+        "status": "run"
+      },
+      {
+        "name": "frontend",
+        "seconds": 0.398158,
+        "status": "run"
+      },
+      {
+        "name": "executor",
+        "seconds": 0.341674,
+        "status": "run"
+      },
+      {
+        "name": "task_protocol",
+        "seconds": 0.451864,
+        "status": "run"
+      },
+      {
+        "name": "scheduler_retry",
+        "seconds": 2.41137,
+        "status": "run"
+      },
+      {
+        "name": "network_cluster",
+        "seconds": 47.3606,
+        "status": "run"
+      },
+      {
+        "name": "aggregation",
+        "seconds": 0.507174,
+        "status": "run"
+      }
+    ]
+  },
+  "worker_resources": {
+    "result": "PASS",
+    "invalid_budgets": 12,
+    "concurrent_slots": 2,
+    "slot_threads": 2,
+    "slot_memory_bytes": 64000000,
+    "cancel_recovery": true,
+    "oom_no_publication": true
+  },
+  "pg_experiment": "See experiments/pg_frontend/validation-summary.json; integrated files match verified source digests",
+  "artifacts": {
+    "runs/batch1-integration.log": "548fe2e0767cc88d016158a73b39ffe8927eecd57fbaf4e181c862637d8de540",
+    "runs/batch1-integration.xml": "bf926a5cd68146c15d1681ff3980228ae99f645c96ec9cf8eb3c48c3eb7dacdb",
+    "runs/batch1-worker-resources.json": "60580e811ef1f6504ea2603eb544a38a45a9cf22577d85e9a6fd840c6ed55732",
+    "runs/batch1-integration-build/cspark": "c9daf0a5c0df2ea1cdc1a2ef588adb8d283e054ab18c2464ed7fef6f19ae79af"
+  },
+  "verified_source_sha256": {
+    "CMakeLists.txt": "7d15e1f1469c13913b7c7a9b9288c50cd15d74b87cdd706c89978c02c94a0b41",
+    "include/cspark/append.hpp": "836adcf5bddf0b416fb43b36fa3b19ffe7409c8a9e1c734b3993264d1f385f09",
+    "include/cspark/catalog.hpp": "2937bd2dceaf111e5d4673e3147192dfe6d15bb50a7cec8794be8ad140bcbe58",
+    "include/cspark/catalog_publication.hpp": "23c0dcb2d3db6cdb99df90d8aefca8ba121336a216cea23e8cc6c232aa6d6cc3",
+    "include/cspark/catalog_service.hpp": "bf29b81b4db955735f03cc72770a6584710c29c53b519bd1b1b0bf7cc82652c0",
+    "include/cspark/coordinator_checkpoint.hpp": "7f1c69c27df805b3ba33aaa2ecc9ba1e86ca942921631c01f98bde9018c75039",
+    "include/cspark/executor.hpp": "8795ec97e826281ae0717a5c375371ccac71767f4d8a55c3b68c1753fe201d9a",
+    "include/cspark/expression.hpp": "673352fbe858edbb260bfecd5bd51454232b8aace76b33992a9bd06f90fe091b",
+    "include/cspark/hdfs.hpp": "a7f1e6f9364b7a0893268bcf8cfe2d0706d1b6f693a3a8cdc560fcf3768538bb",
+    "include/cspark/hdfs_bridge.hpp": "73c792ce1d65863a8905851bf021abeb481708b038240ecd8e5a443aa8f48f53",
+    "include/cspark/iceberg_write.hpp": "cd66a708879aa8824cc9a8004644511a4cfbab92466f8fb9a11d7b4b73ee7691",
+    "include/cspark/immutable_file.hpp": "8ae79379baf2e1fe8c7c3ea04883e529f20bbcde0cf0c6d1fb548c407adcd461",
+    "include/cspark/insert_context.hpp": "c9cca94f5dc190d7b70d7f861addd8109845f409a754017cbee6ef4a14ca82f4",
+    "include/cspark/logical.hpp": "54215742cec795d5c4de44aaffc60437cc5f8d63bc3b0e0c3c6ffe757b19aca1",
+    "include/cspark/network.hpp": "6869c29bf9eabef6436f5b97ee7f70483659a331af9bcd0fc625c112b7b5baa9",
+    "include/cspark/plan.hpp": "6e7c0216359fcc1edbab3606685f1c0a243c05406c4ca1f49ac190259ebd8942",
+    "include/cspark/s3_write.hpp": "a77b04bde4e7e2bfe5097090b45e3d0909334beb948c2b848176c0e55ea04afa",
+    "include/cspark/scan.hpp": "7a3156bccc0dba3afb7abf6a8d653ea6011b383f552b2f941155d49bad6eb6a0",
+    "include/cspark/scheduler.hpp": "57db8c34bc61f80f87264b08bc48c69f79ad67cc0ea8f94c1fee36d1c54a69e8",
+    "include/cspark/schema.hpp": "7ef3054f0f6f6e8a9d9b1031fa22b5a2680c35226f52f1e4ce9f38c3ec1638f0",
+    "include/cspark/sql.hpp": "b0834de0d7c82b899562d46e530ef4e0362a8154ddf36f36b6ab855b27d593a6",
+    "include/cspark/stage_statistics.hpp": "3b266b27ee12631bcd5413055ef27931f6d7d72958306391d261b37a585439aa",
+    "include/cspark/storage.hpp": "53a3bffdcc28c25ea42f22754cd35f53d21d05f7a2672633089f530d9fef219a",
+    "include/cspark/table.hpp": "e2be639329f811dc789e3e05c7aec820953af49617d986b7c5bf9388ad6d9cd1",
+    "include/cspark/task.hpp": "6af4ee833cf46991f7d78549e41cdd2167d217bdb8c947731a8c24063d596635",
+    "scripts/benchmark_cluster.py": "e8c7ff0d529dd1245fed545a61e72aafa0bea965b25d8a043781b1f094cf92d7",
+    "scripts/benchmark_s3_scan.py": "4dcd3ef697d620e4857941126e72a5342982dc38c82893463da3e755ae9fd995",
+    "scripts/bootstrap_duckdb.py": "66d13e74e48f1b882e153afcaa908ef901461e0cfe9b29b1edec24acee17b6c3",
+    "scripts/bootstrap_duckdb_extensions.py": "5af0b591544532ede7f8e5a1ea13348cd3cf36753286c033dd8e4df1ac3437c4",
+    "scripts/bootstrap_pg_query.py": "312415725639d31a2d0b15f984a38f48f6f6e21324c57789925aaf7d75821982",
+    "scripts/catalog_fault_proxy.py": "d4b8a2d50aa235a70eda858cde4b3a95dda0d742174ccdcd6bf7195fef7f1881",
+    "scripts/create_iceberg_fixture.py": "5e82c0202d0538cef76241a853d39dc1549a28c4fd594f056c33cc452010f13c",
+    "scripts/http_observer.py": "9ac686ea3c710ff6a0e8c4e9ee5c8c1c8b0d6751ecf5919a213f856aacc638b6",
+    "scripts/probe_storage_profile.py": "f5383181f833caaf69f59c338c9c892690be2dd6719009effddd1f99099add47",
+    "scripts/summarize_profiles.py": "6af579cbc3c9f68a4cf79a68b89fee53532004abfe94a66318f2b20d088979e8",
+    "scripts/test_hdfs.py": "0805480ae4992c0f3ac05a6e8071c1a3832c0787ef46b10bcec1272616579b6a",
+    "scripts/test_http_observer.py": "21fb0cae86870d0cb3e39cdb3f3168e7da0483adb43515de3f5ff536d25b21cc",
+    "scripts/test_iceberg_encoding.py": "b6e2e0e94fb5d100ecabec97649e45657438efb5ecfade182b74a8fd92288d70",
+    "scripts/test_profile_summary.py": "e1d10998c97bb3231b93ec7ff0828aa4b8eb11a69475f72f339efcb59fa9836d",
+    "scripts/test_real_hdfs.py": "95dc53c6b584d5c1467b206d84a2180e52b2b96aa56c7cdfa470f0a50abb2c7a",
+    "scripts/test_real_s3.py": "b41fa22f06a2151a30b2f942886e0f78688c1b16b5b8f7d63556e8bdb32b85e0",
+    "scripts/test_remote_recovery.py": "7c6257e1ad03978e594f50389e269cd0a5f9f5b4100623c090bdad7e76d06b08",
+    "scripts/test_s3_scan.py": "2ba4698391d0b33a2c0a72ab7d83930bbe4af8428a4581e98e20f401c2938fcb",
+    "scripts/test_s3_table_write.py": "4241279b91d6392828ac604c10cace4d5066a2f0c1787b1853da69876da9cf82",
+    "scripts/test_s3_write.py": "64a57619529ed0884c9d2ef693163c03a1b1b55e169497897eeb3b0904770030",
+    "scripts/test_worker_resources.py": "850b36a615365c6275e64f548d3907bae60395ae00576e0bd9f020378887ca14",
+    "scripts/tpch/audit.py": "fece10ec06a3adfe6c3171a828816805d0c118f8f78520b805c03c81514c199b",
+    "scripts/tpch/frontend_probe.cpp": "eba8a4afa675c038dc2a1789b768f1778d609997a6c1679d73c2904061a1fe1d",
+    "scripts/tpch/query-manifest.json": "bf3f2fef3b9e8072491b10ed9f84415d9dd09728b001d9d060b1cb06d18e6ba1",
+    "scripts/tpch/run_q6.py": "144a166738c33e11b20db9480ac5629dc02d6fffdba9a6a3e864e46d7dfd7d8b",
+    "src/append.cpp": "68c2a7c6343ef033fe69510bfa0882c5ebcd443cd9342e8f79a338858435af34",
+    "src/attempt_checkpoint.cpp": "08366271f9cc8b1536531fab17c44532afe003101c32c8f81dd910849d6c1155",
+    "src/catalog.cpp": "1a1519571c65695f08d85987159945b997caae5d9bf55f25749945de7d5f5416",
+    "src/catalog_publication.cpp": "a3a8e767db42af152787e03be15c527a9ee582e4ec835615a64c80d69b60e111",
+    "src/catalog_service.cpp": "a1f772d5f1cda2a1cb6d1a8e2621d6311c84b5bcab238717fef650ceb2c49842",
+    "src/coordinator_checkpoint.cpp": "9ec2debdde9e4a048dc7efb6ae66e9e0ceaf40d07a21ea5107436dbd7a365538",
+    "src/execution_context.cpp": "d8579dd0d28019c5f45d364b0e3709d9d49a7d20c1aaefe8b76d3e1be2b96f2e",
+    "src/executor.cpp": "91bb71b02c66b5399e11db420da37f5a97e2ae28874128a56e6bdf6a1bd980df",
+    "src/expression.cpp": "794107c45b37818a1421db79f006c86f0b0dbd88456c91b8b972f76f0d88a7a3",
+    "src/fingerprint.cpp": "037183a946a575c853cdb4cd872a013afde26f30f8f26d84a26fcf21661e2803",
+    "src/hdfs.cpp": "8f6599b3e7b202ccdcc72206f3c40ba29a72c10b8f154785e32496b2bca83bcb",
+    "src/hdfs_bridge.cpp": "be3d95651510c2c1bedf827fd052dcd2f31218e90440d733283bda55658413ca",
+    "src/hdfs_fileio.cpp": "b70e3e5ab7de39f2def4922f8550d7277af89ad401828420c343e31d31148880",
+    "src/iceberg_data.cpp": "d6e01884c6f1f51b7774c91168a0075e3fb6b2cd448bb5fd30f9d045cbebfabf",
+    "src/iceberg_metadata.cpp": "5307fa0ece7cc6135f390ab2c793ca0f35a0cc983d92a18961d642d3a2c5f843",
+    "src/iceberg_references.cpp": "501ccdd6205c872749332029bde76be16f216397d51faab93af8126a35e312f2",
+    "src/iceberg_write.cpp": "f396b48a0ab198ef5102bb1c556332aed23d811f46cdb4d7997da37e37030e09",
+    "src/immutable_file.cpp": "a75dcb34c1ea6a9292b91d1979b73a88560da9034827acc4819a56d9fd391d02",
+    "src/insert_context.cpp": "32407b53d77b43bb1ed6c97301795f0a0ac470fa9e212ff8adc09ea2f1fa2373",
+    "src/logical.cpp": "d96169b52b61db592730eb30d1cba7c5c10930083a432da8a8fa0fcf35780c4a",
+    "src/main.cpp": "52cdb9b2778c4527e6161d5cde04ddeaefe24fb635951262e0bc9d6969d501ab",
+    "src/network.cpp": "236474531338c4fd043a384c6dfced11a43a93ff527f3e994c73ffcdf86d1ce6",
+    "src/network_coordinator.cpp": "547a88c291c3abcb0bcce3bcca75a5bb4633997b780f820bacf24caccbf3fe23",
+    "src/plan.cpp": "dd39fc2be5c4e379781882d76b88e0a63784dcc329328693ff5030f9f7c31b84",
+    "src/plan_codec.cpp": "57b61383be8da10aeb4ce6118ded7110239152a5cdf8aa0e24203fd3c07c2cbc",
+    "src/s3_write.cpp": "b06b7027b38eecb8aadb5590dc7e1f72963e66f2ef4fd8f7fdb99ceda91025d7",
+    "src/scan.cpp": "81f53557a21c80f3b068a61159ec680c867665a8e1639d501148b85ba71bd6cd",
+    "src/scheduler.cpp": "0d2c033e65a475a9c389b5ed0a0b2c7adc932a640519ec89a129bce651f69364",
+    "src/schema.cpp": "125ca81af5c8e75837aba938a87cfd3be28646afad4055bfb9f808e3fdfaf879",
+    "src/sha256.hpp": "d786656737d560e4a13897fc50be8f3c93389d95aaf1c65845b238725996c28c",
+    "src/sql.cpp": "96a9019e62a9de86da42d7f8fe67e2f1bd1cd954135348eff357a5c952d36ed2",
+    "src/stage_statistics.cpp": "7e5b71f99b7f236d30dc6e7096508f9b765a475a497f8f18139faee7a023f633",
+    "src/storage.cpp": "4ae7314d81e6a8005ba0fbf4c9bfa838825095baaeffc9fc5cb1ddda930279ac",
+    "src/table.cpp": "658a4af70361cd5333ff8e502d09e0bfa3bd19b0c86d620e3b3f9243df4e83f3",
+    "src/task.cpp": "557bf87b91dec7110a166728021f7458bfc61b148089ffc4450491b2452aba8f",
+    "src/task_execution.cpp": "9b8a487f5edc2b9e927ac17c54f0ed4b57f5d6590da63cfeb57da26486a53f67",
+    "tests/catalog_gc_test.cpp": "e70b1002d4ab10f490137988916c0e1af89cb81086a3caa29ec88d21da97faf4",
+    "tests/catalog_service_test.cpp": "60a1a5e2d68ad9a73c4ba365c7b795847e20b62c47dfdf8ff1da33ffaac26c68",
+    "tests/catalog_test.cpp": "b5c075a2249b7859b0c2fb8dc70085ba57eaf29d08dd052c576817e39d007d60",
+    "tests/coordinator_checkpoint_test.cpp": "d058a28ec7d0f639f9f6203fbb783f58b421acd1cc95e54ca376eca34c7c25f7",
+    "tests/executor_test.cpp": "cd637519bc0fa706a39ca7af9ec8dcc1448f82c59f6200dd2b4feda34f5ba7b6",
+    "tests/frontend_test.cpp": "4aeea480140c87aba23c21b6c4a56833a8fa2900f01a1edf4dc5d5cb0a85fae1",
+    "tests/hdfs_test.cpp": "591ad45c6e43434df7ad218895d3aea889b1263955e1c946c41b9eb26e3068db",
+    "tests/iceberg_encoding_test.cpp": "01a3e99855d4e258ce7fe68fe65bf81ff6f93935d7cfdfd7d1af9c9e264d36c6",
+    "tests/immutable_file_test.cpp": "d5f46b0505f4514d28f5d20b83ee7edd25d3e3dd3be57e0fdb5ee01cd423751a",
+    "tests/insert_context_test.cpp": "3fbf704d6b6ceefd1253c4c5b24a364b25787e549263d720e4f55f582332c489",
+    "tests/network_test.cpp": "7a820106d7148485abdc5f1adb379add7429949114b356febb5160ab4edee1ec",
+    "tests/s3_table_write_test.cpp": "fade13fb6231c2a49eee3d509d97303b1579014ecbec380f2362403368fcd093",
+    "tests/s3_write_test.cpp": "71f890217ca3bda71be61f4b48caeeb1b4f5d4c0f45bfe9c13dd683ab9644639",
+    "tests/scan_test.cpp": "182ec86c2193faac7467cafe6d483ffb835cda72f1b266b7d3d6cb8df4666969",
+    "tests/scheduler_test.cpp": "8d09e5f3104fd76e6806e0a559643784581f191d6bdf00c04d04ed0cdaa87bce",
+    "tests/stage_statistics_test.cpp": "8d8a59d6437765cbdf5f6c5d96e143f28d7a3dc063f15a316825a4d1f26bcfc5",
+    "tests/task_test.cpp": "bc27ca8b73b8af315823ee644f96b4ab7c76ced00d1c2b123b68ecfe7d3c2668"
+  }
+}
