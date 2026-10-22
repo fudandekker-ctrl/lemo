@@ -234,7 +234,7 @@ void run_sql_cli(int argc, char **argv) {
     const int start = explain ? 2 : 3;
     cspark::TableCatalog tables;
     std::optional<cspark::Endpoint> catalog_endpoint;
-    std::vector<std::string> catalog_tables;
+    std::vector<std::string> catalog_tables, external_tables;
     std::string storage = "local";
     fs::path extension_directory = fs::path(argv[0]).parent_path().parent_path() / ".deps/duckdb_extensions";
     std::vector<cspark::Endpoint> workers;
@@ -257,6 +257,7 @@ void run_sql_cli(int argc, char **argv) {
         const std::string key = argv[i], value = argv[i + 1];
         if (key == "--catalog" && !catalog_endpoint) catalog_endpoint = cspark::Endpoint::parse(value);
         else if (key == "--catalog-table") catalog_tables.push_back(value);
+        else if (!insert && key == "--external-iceberg") external_tables.push_back(value);
         else if (insert && key == "--request-id" && request_id.empty() && !value.empty()) request_id = value;
         else if (insert && key == "--snapshot-id" && !snapshot_id) snapshot_id = positive(value);
         else if (insert && key == "--timestamp-ms" && !timestamp_ms) timestamp_ms = positive(value);
@@ -306,7 +307,11 @@ void run_sql_cli(int argc, char **argv) {
         auto io = read_file_io(storage, extension_directory);
         cspark::IcebergTableFormat format(extension_directory);
         cspark::ScanPlanner planner(catalog, format, *io);
-        for (const auto &name : catalog_tables) {
+        for (const auto &registration : catalog_tables) {
+            const auto equal = registration.find('=');
+            const auto name = registration.substr(0, equal);
+            const auto catalog_name = equal == std::string::npos ? name : registration.substr(equal + 1);
+            if (name.empty() || catalog_name.empty()) throw std::invalid_argument("empty Catalog registration");
             if (tables.count(name)) throw std::invalid_argument("duplicate table registration: " + name);
             std::optional<int64_t> revision;
             if (public_plan) {
@@ -314,8 +319,20 @@ void run_sql_cli(int argc, char **argv) {
                     throw std::invalid_argument("bound Catalog source requires matching fixed snapshot");
                 revision = public_plan->snapshot->catalog_revision;
             }
-            tables.emplace(name, planner.pin(name, revision).table);
+            tables.emplace(name, planner.pin(catalog_name, revision).table);
         }
+    }
+    for (const auto &name : external_tables) {
+        if (!public_plan || !public_plan->snapshot || name != public_plan->source_name || tables.count(name))
+            throw std::invalid_argument("external Iceberg requires a matching pinned bound plan and unique source");
+        const auto &binding = *public_plan->snapshot;
+        // External authority is read-only. This revision identifies the mount,
+        // not an upstream Catalog transaction; UUID/metadata/snapshot pin the data.
+        auto io = read_file_io(storage, extension_directory);
+        cspark::IcebergTableFormat format(extension_directory);
+        cspark::CatalogSnapshot snapshot{binding.table_id, name, binding.catalog_revision,
+                                         binding.metadata_uri, public_plan->source_schema};
+        tables.emplace(name, format.plan(snapshot, *io).table);
     }
     if (insert) {
         const auto plan = cspark::compile_insert_sql(sql, tables, count, strategy);
@@ -514,6 +531,28 @@ int main(int argc, char **argv) {
             const auto result = cspark::reclaim_local(catalog, argv[3], fs::absolute(argv[4]).lexically_normal());
             std::cout << "removed=" << result.removed << " already_absent=" << result.already_absent
                 << " retained_reservations=" << result.retained_reservations << '\n';
+        } else if (argc == 7 && std::string(argv[1]) == "catalog-export") {
+            cspark::CatalogClient catalog(cspark::Endpoint::parse(argv[2]));
+            const std::string storage(argv[4]);
+            if (storage != "local" && storage != "s3" && storage != "hdfs")
+                throw std::invalid_argument("invalid storage");
+            auto io = read_file_io(storage, argv[5]);
+            cspark::IcebergTableFormat format(argv[5]);
+            cspark::ScanPlanner planner(catalog, format, *io);
+            const auto resolved = planner.pin(argv[3]);
+            cspark::BoundPlan plan;
+            plan.source_name = argv[6];
+            plan.snapshot = resolved.table.snapshot;
+            plan.source_schema = resolved.table.schema;
+            plan.nodes.push_back({1, cspark::BoundNodeKind::Scan, 0, {}, {}});
+            cspark::BoundPlanNode project{2, cspark::BoundNodeKind::Project, 1, {}, {}};
+            for (const auto &field : plan.source_schema) {
+                cspark::PlanExpression column;
+                column.type = field.type; column.field_id = field.id;
+                project.outputs.push_back({field, column});
+            }
+            plan.nodes.push_back(project);
+            std::cout << cspark::encode_bound_plan(plan);
         } else if (argc == 6 && std::string(argv[1]) == "catalog-backfill-references") {
             const std::string value(argv[4]); int64_t revision = 0;
             const auto parsed = std::from_chars(value.data(), value.data() + value.size(), revision);
@@ -629,6 +668,7 @@ int main(int argc, char **argv) {
         } else {
             std::cerr << "DuckDB " << DuckDBExecutor::version() << "\nUsage:\n"
                       << "  cspark reclaim-local CATALOG REQUEST_ID WRITE_DIRECTORY\n"
+                      << "  cspark catalog-export CATALOG TABLE STORAGE EXTENSIONS SOURCE_NAME\n"
                       << "  cspark catalog-backfill-references CATALOG TABLE REVISION EXTENSIONS\n"
                       << "  cspark release-previous-publication WORKER CURRENT_INCARNATION PREVIOUS_INCARNATION QUERY STAGE TASK ATTEMPT\n"
                       << "  cspark worker-stats HOST:PORT\n"
@@ -653,7 +693,7 @@ int main(int argc, char **argv) {
             std::cerr << "  cspark serve BIND_IPV4 PORT WORK_DIRECTORY [ADVERTISE_HOST]\n"
                       << "  cspark demo-data NEW_DIRECTORY\n"
                       << "  cspark explain --table NAME=FILE [--table NAME=FILE ...] --sql SQL [--partitions N]\n"
-                      << "  cspark explain|sql [NEW_JOB_DIRECTORY] --bound-plan FILE --table NAME=FILE|--catalog HOST:PORT --catalog-table NAME [--worker HOST:PORT ...]\n"
+                      << "  cspark explain|sql [NEW_JOB_DIRECTORY] --bound-plan FILE --table NAME=FILE|--catalog HOST:PORT --catalog-table NAME|--external-iceberg NAME [--worker HOST:PORT ...]\n"
                       << "  cspark sql NEW_JOB_DIRECTORY --table NAME=FILE [--table NAME=FILE ...] --sql SQL --worker HOST:PORT [--worker HOST:PORT ...] [--partitions N] [--advertise-host HOST]\n"
                       << "  cspark run-aggregate NEW_JOB_DIRECTORY --input FILE [--input FILE ...] --worker HOST:PORT [--worker HOST:PORT ...] [--partitions N] [--advertise-host HOST]\n"
                       << "  cspark run-join NEW_JOB_DIRECTORY --left FILE [--left FILE ...] --right FILE [--right FILE ...] --worker HOST:PORT [--worker HOST:PORT ...] [--partitions N] [--advertise-host HOST]\n"

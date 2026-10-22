@@ -83,9 +83,13 @@ CLI 每侧一个文件；C++ `NetworkCoordinator::inner_join(left, right)` 接�
 
 新增 `sql` 命令，可注册 Parquet 表并自动生成执行计划，支持列投影、比较过滤、SUM/COUNT（全局或按键分组）和单键 Inner Join。`explain` 读取本地 Parquet 元信息后查看计划，无需 Worker、不提交任务。不支持的语法会明确拒绝。命令示例、语义和限制见 [SQL 使用说明](docs/sql.md)。
 
+## 自有与外部 Catalog 查询
+
+[C01 统一目录查询](docs/catalog-query.md) 将自有 Catalog 服务和第三方 Iceberg Catalog 接入同一显式查询工具：按真实表结构动态映射 PG，固定 metadata/快照后执行，支持非连续字段 ID。外部表仅只读，不写入自有目录或接管文件。第一版用挂载配置文件，实测本地第三方 PyIceberg SQL Catalog；不代表外部远端服务和完整自有表生命周期已经完成。
+
 ## 显式 PG 公共计划入口
 
-`tools/pg_frontend/compile.py` 用真实 PG 17.4 编译固定五字段映射的查询，导出公共带类型计划；`sql` / `explain --bound-plan FILE` 校验后生成现有执行图。支持扫描、过滤、列投影和一个无分组 SUM，包含固定 Catalog revision/快照核验与 DECIMAL(38,0) 溢出检查。示例、语义与固定映射限制见 [公共计划 v1](docs/bound-plan.md)；实际完整链路和回归见 [P02 交付](docs/work-items/P02-result.md)。默认 `--sql` 入口没有自动切换。
+`tools/pg_frontend/compile.py` 用真实 PG 17.4 编译查询，默认保留固定演示映射，也可通过 `--binding` 使用 C01 动态目录结构，导出公共带类型计划；`sql` / `explain --bound-plan FILE` 校验后生成现有执行图。支持扫描、过滤、列投影和一个无分组 SUM，包含固定 Catalog revision/快照核验与 DECIMAL(38,0) 溢出检查。示例、语义与固定映射限制见 [公共计划 v1](docs/bound-plan.md)；实际完整链路和回归见 [P02 交付](docs/work-items/P02-result.md)。默认 `--sql` 入口没有自动切换。
 
 ## 统一执行计划与可配置查询
 

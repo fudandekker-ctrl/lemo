@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """P01 PG Plan/Expr JSON -> public typed v1 plan. No SQL parsing or re-binding.
 
-Only the original fixed P01 catalog mapping is supported by this adapter.
-A caller supplies the actual local registration name, or an exact Catalog snapshot
-binding; that external binding must have the same stable field IDs and types.
+Dynamic PG attribute slots are mapped to explicit stable source field IDs.
+Legacy P01 exports remain accepted only with their original fixed mapping.
 """
 import argparse
 import importlib.util
@@ -24,10 +23,17 @@ def quoted(value):
     return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 
-def adapt(plan, source, snapshot=None):
-    p01.validate(plan)
-    # This mapping is the P01 adapter boundary, not a generic production catalog.
-    catalog = json.loads((ROOT/'experiments/pg_frontend/fixtures/catalog.json').read_text())
+def adapt(plan, source, snapshot=None, mapping=None):
+    catalog = mapping or json.loads((ROOT/'experiments/pg_frontend/fixtures/catalog.json').read_text())
+    if plan.get('format') == 'cspark-pg':
+        spec = importlib.util.spec_from_file_location('pg_validate', ROOT/'tools/pg_frontend/validate.py')
+        validator = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(validator)
+        validator.validate(plan, catalog)
+    else:
+        if mapping is not None:
+            raise ValueError('dynamic mapping requires cspark-pg export')
+        p01.validate(plan)
     lines = ['CSPARK_BOUND_PLAN 1', 'semantics 1', 'source '+quoted(source)]
     if snapshot is None:
         lines.append('snapshot 0')
@@ -35,7 +41,7 @@ def adapt(plan, source, snapshot=None):
         if set(snapshot) != {'table_id', 'catalog_revision', 'metadata_uri', 'snapshot_id'}:
             raise ValueError('invalid snapshot binding')
         for key in ('catalog_revision', 'snapshot_id'):
-            if type(snapshot[key]) is not int or not 0 < snapshot[key] <= 2**63-1:
+            if type(snapshot[key]) is not int or not (0 if key == 'snapshot_id' else 1) <= snapshot[key] <= 2**63-1:
                 raise ValueError('invalid snapshot identity')
         if not snapshot['table_id'] or not snapshot['metadata_uri']:
             raise ValueError('empty snapshot identity')
@@ -55,7 +61,8 @@ def adapt(plan, source, snapshot=None):
         name = e['type']['name']
         field_id, value, children = 0, '', []
         if kind == 'column':
-            output_kind, field_id = 'column', e['field_id']
+            output_kind = 'column'
+            field_id = catalog['fields'][e['field_id']-1]['field_id'] if plan.get('format') == 'cspark-pg' else e['field_id']
         elif kind == 'literal':
             if e['value'] is None:
                 output_kind = 'null'
@@ -79,8 +86,8 @@ def adapt(plan, source, snapshot=None):
 
     lines.append('schema '+str(len(catalog['fields'])))
     for f in catalog['fields']:
-        # Conservative nullable is valid for both local Parquet and NOT NULL Catalog columns.
-        field(f['field_id'], f['name'], f['type'])
+        # Pinned dynamic sources retain metadata constraints for Iceberg validation.
+        field(f['field_id'], f['name'], f['type'], int(f['nullable']) if mapping is not None and snapshot is not None else 1)
     r = plan['relation']
     filters = r['input']['filter']
     lines += ['nodes '+str(3 if filters else 2), 'node 1 scan 0', 'outputs 0']
@@ -104,7 +111,9 @@ def adapt(plan, source, snapshot=None):
         else:
             if o['expression']['kind'] != 'column':
                 raise ValueError('public v1 projection requires column')
-            field(o['output_id'], o['name'], o['expression']['type']['name'])
+            slot = o['expression']['field_id']
+            nullable = int(catalog['fields'][slot-1]['nullable']) if mapping is not None and snapshot is not None else 1
+            field(o['output_id'], o['name'], o['expression']['type']['name'], nullable)
             expression(o['expression'])
     lines.append('end')
     return '\n'.join(lines)+'\n'

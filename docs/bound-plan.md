@@ -2,12 +2,14 @@
 
 2026-10-22：用户确认的最小切片已实现。公共契约为 `include/cspark/bound_plan.hpp` 和 `src/bound_plan.cpp`，不是 P01 实验 JSON，也不直接传递 PostgreSQL 原生 Plan。当前为显式选择入口，默认 `--sql` 路径保持原有绑定器。
 
+后续 C01 已增加自有/外部目录解析及动态 PG 映射，见 [Catalog 查询](catalog-query.md)。公共计划编码及算子范围保持 v1；下面固定演示命令仍兼容。
+
 ## 职责与支持范围
 
 ```text
 SQL
   → 私有 PG 17.4 analyze/rewrite/planner
-  → 真实 Plan/Expr 导出（P01 JSON）
+  → 真实 Plan/Expr 导出（动态 cspark-pg；兼容旧 P01 JSON）
   → tools/pg_frontend/adapt.py
   → BoundPlan v1：Scan → [Filter] → Project 或 Aggregate(SUM)
   → 校验固定来源、稳定字段、类型、NULL 与能力
@@ -29,6 +31,8 @@ SUM 忽略 NULL，空输入/全 NULL 总是恰好一行 NULL。局部结果和�
 字段引用是来源 Schema 的稳定 field_id，不是列位置、PG Var slot 或显示名称。绑定时逐项检查来源字段 ID、名称和类型；来源允许使用保守 nullable=true，但不能把实际 nullable 字段声明为 NOT NULL。
 
 Catalog 来源的快照包含 table_id、catalog_revision、metadata_uri、snapshot_id。执行入口按计划要求的 revision 调用 ScanPlanner.pin，再逐项核对，不能先读 latest 然后覆盖版本字段。初始无快照表允许 snapshot_id=0；已有快照不得缺失身份。计划与实际来源的 snapshot 模式不匹配也拒绝。表头前进不改变已固定查询。
+
+C01 外部 Iceberg 来源通过显式 `--external-iceberg SOURCE` 选择只读解析。此时 `catalog_revision` 表示挂载配置版本，并非上游事务 revision；执行用不可变 metadata URI 固定读取并核对 UUID、schema、snapshot ID，不调用内部 Catalog。来源类型和挂载信息保存在 `binding.json`，裸 v1 计划不编码所有权或连接配置；必须连同 binding 保存重放证据。
 
 本地 `--table NAME=FILE` 来源无 Catalog 快照，必须使用 snapshot=0 的模式标志（表示无 Catalog 绑定，区别于上段有绑定且 snapshot_id=0）。其文件集合由调用方注册，Coordinator 按现有执行上下文固定内容指纹，恢复核对原内容。公共计划自身不证明本地文件在编译时与执行时相同；本地模式不是 Iceberg 快照承诺。
 
@@ -65,7 +69,7 @@ end
 
 ## PG 桥接与运行
 
-本次 PG 适配器仍限定 P01 的五字段 `p01.catalog_orders(id INTEGER, amount BIGINT, label TEXT, active BOOLEAN, day DATE)` 映射；稳定字段 ID 为 1..5。不能拿它编译任意 Catalog 表；外部绑定必须有相同 ID/名称/类型，否则 C++ 拒绝。新的私有编译环境不向 PG 声明比实际来源更强的 NOT NULL 约束，避免优化器删掉合法的 NULL 过滤。使用模拟统计，不连接业务 Catalog 自动镜像元信息；源数据始终由 C++ 读取，不由 PG 执行整个查询。
+默认演示入口保留五字段 `p01.catalog_orders(id INTEGER, amount BIGINT, label TEXT, active BOOLEAN, day DATE)` 映射，ID 为 1..5；下面命令属于此兼容入口。C01 的 `--binding` 则从真实目录安装动态结构，支持非连续字段 ID；私有 PG 表保守可空，源计划保留真实约束，避免优化器删掉合法 NULL 过滤。当前生产桥接不复制行、不注入模拟统计；冻结的 P01 实验仍保留其原始模拟统计。源数据始终由 C++ 读取，不由 PG 执行整个查询。
 
 ```sh
 python3 tools/pg_frontend/compile.py \
@@ -85,7 +89,7 @@ python3 tools/pg_frontend/compile.py \
   --worker 127.0.0.1:9101 --worker 127.0.0.1:9102 --partitions 4
 ```
 
-这里 Parquet 必须与上述五字段映射一致。对于两字段 id/amount 表，可以使用前一节公共计划或 C++ API，不能交给固定五字段 PG 适配器静默补列。
+这里 Parquet 必须与上述五字段映射一致。对于两字段 id/amount 表，可以使用前一节公共计划或 C++ API，也可通过 C01 动态绑定编译；默认演示适配器不会静默补列。
 
 Catalog 模式：编译时额外传 `--snapshot trusted-binding.json`，其中恰好包含 `table_id`、`catalog_revision`、`metadata_uri`、`snapshot_id`；这是来自受信任 Catalog 固定结果的外部绑定，不是 PG 实例 OID。执行时改用 `--catalog HOST:PORT --catalog-table orders --extensions DIR`。C++ 独立核验绑定身份、Schema 与真实 Iceberg 元信息。`--bound-plan` 与 `--sql`、`--join-strategy` 互斥；拒绝时不静默退回旧绑定器。
 

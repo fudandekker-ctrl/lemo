@@ -1,0 +1,260 @@
+{
+  "date": "2026-10-22",
+  "baseline": "5a8f3c33ed9749d598127635cf03c8e40d07caf0",
+  "status": "passed",
+  "final_full_regression_runs": 1,
+  "full_ctest": {
+    "passed": 24,
+    "failed": 0,
+    "real_seconds": 158.11,
+    "tests": [
+      {
+        "name": "hdfs_transport",
+        "seconds": 3.8966,
+        "status": "passed"
+      },
+      {
+        "name": "hdfs_bridge",
+        "seconds": 6.1797,
+        "status": "passed"
+      },
+      {
+        "name": "catalog_gc",
+        "seconds": 0.831424,
+        "status": "passed"
+      },
+      {
+        "name": "immutable_file",
+        "seconds": 0.68471,
+        "status": "passed"
+      },
+      {
+        "name": "pg_bound_plan",
+        "seconds": 5.35526,
+        "status": "passed"
+      },
+      {
+        "name": "catalog_frontend",
+        "seconds": 21.0477,
+        "status": "passed"
+      },
+      {
+        "name": "s3_table_write",
+        "seconds": 30.8936,
+        "status": "passed"
+      },
+      {
+        "name": "s3_write",
+        "seconds": 7.65296,
+        "status": "passed"
+      },
+      {
+        "name": "iceberg_encoding",
+        "seconds": 9.37169,
+        "status": "passed"
+      },
+      {
+        "name": "s3_scan",
+        "seconds": 10.7459,
+        "status": "passed"
+      },
+      {
+        "name": "iceberg_scan",
+        "seconds": 5.5071,
+        "status": "passed"
+      },
+      {
+        "name": "catalog_service",
+        "seconds": 0.77917,
+        "status": "passed"
+      },
+      {
+        "name": "catalog",
+        "seconds": 0.901443,
+        "status": "passed"
+      },
+      {
+        "name": "insert_context",
+        "seconds": 0.36837,
+        "status": "passed"
+      },
+      {
+        "name": "coordinator_checkpoint",
+        "seconds": 0.822709,
+        "status": "passed"
+      },
+      {
+        "name": "stage_statistics",
+        "seconds": 0.357489,
+        "status": "passed"
+      },
+      {
+        "name": "bound_plan",
+        "seconds": 0.333023,
+        "status": "passed"
+      },
+      {
+        "name": "frontend",
+        "seconds": 0.361718,
+        "status": "passed"
+      },
+      {
+        "name": "executor",
+        "seconds": 0.319524,
+        "status": "passed"
+      },
+      {
+        "name": "task_protocol",
+        "seconds": 0.441026,
+        "status": "passed"
+      },
+      {
+        "name": "scheduler_retry",
+        "seconds": 2.36218,
+        "status": "passed"
+      },
+      {
+        "name": "bound_plan_network",
+        "seconds": 1.90327,
+        "status": "passed"
+      },
+      {
+        "name": "network_cluster",
+        "seconds": 46.3613,
+        "status": "passed"
+      },
+      {
+        "name": "aggregation",
+        "seconds": 0.517916,
+        "status": "passed"
+      }
+    ]
+  },
+  "end_to_end": {
+    "pg_bound_plan": {
+      "status": "passed",
+      "actual_pg": "17.4",
+      "cases": [
+        "sum_filter",
+        "integer_sum",
+        "scan",
+        "project_filter",
+        "empty",
+        "null",
+        "nullable_id",
+        "date_filter",
+        "pg_real_catalog_historical_snapshot_after_head_advance"
+      ],
+      "workers": 2,
+      "partitions": 4,
+      "pg_stopped": true,
+      "oracle": "DuckDB EXCEPT ALL in both directions",
+      "artifacts": "/Users/dekker/code/ai/cspark/runs/pg-bound-aub5ufwr"
+    },
+    "catalog_frontend": {
+      "status": "passed",
+      "cases": [
+        "independent internal/external authorities, two schemas, non-contiguous IDs, empty snapshot",
+        "dynamic PG bag semantics, reordered IDs, NULL, rejected unsupported/system relations",
+        "both authorities advance; old compiled queries stay pinned and next resolution sees new heads",
+        "empty internal/external snapshot produces one NULL SUM row",
+        "UUID/snapshot mismatch rejects, invalid mapping rejects, no fallback or external import/write",
+        "unified CLI resolve/compile/EXPLAIN and retained source evidence"
+      ],
+      "artifacts": "/Users/dekker/code/ai/cspark/runs/catalog-frontend-wscwr5gn",
+      "workers": 2,
+      "external": "independent PyIceberg SQL Catalog",
+      "pg_stopped": true
+    }
+  },
+  "console": {
+    "status": "passed",
+    "cases": [
+      "static page and assets",
+      "EXPLAIN plan without task dispatch",
+      "native SQL, exact result, actual graph, Attempts, timings, Parquet download",
+      "engine error preserved",
+      "empty NULL and bounded 100-row preview",
+      "real private PG to public plan to Worker result",
+      "concurrent submissions and isolated history",
+      "invalid input, cross-origin and unknown query rejection",
+      "external resources stay unknown; external Workers preserved; preview error preserves engine success",
+      "private initdb process-group cleanup",
+      "owned process shutdown and retained query evidence"
+    ],
+    "session": "/Users/dekker/code/ai/cspark/runs/console/session-3zlqdqhr",
+    "artifacts": "/Users/dekker/code/ai/cspark/runs/console-test-s2khoosy",
+    "explain_baseline_executions": 0
+  },
+  "environment": {
+    "platform": "macOS ARM64",
+    "duckdb": "1.4.3",
+    "pg": "17.4",
+    "external_catalog": "independent local PyIceberg SQL Catalog",
+    "build": "runs/catalog-final-build",
+    "fixture": "runs/catalog-final-fixture",
+    "pg_deps": "/Users/dekker/code/ai/cspark-p01/.deps/p01",
+    "environment_failures": []
+  },
+  "evidence": [
+    {
+      "path": "CMakeLists.txt",
+      "sha256": "3131924e975eeb3c04c4a5cb46cf3d0c25cd7c2cf24a065eb791714ce42ee56b"
+    },
+    {
+      "path": "src/main.cpp",
+      "sha256": "a439b694f46273afa6c5c1008e79577724ae0ff839e775e122f67f6447c86c48"
+    },
+    {
+      "path": "tools/pg_frontend/compile.py",
+      "sha256": "bbfb5a35751ac6c9466ac825b3916878c922f195863d500b14e4aa34eed2f0d7"
+    },
+    {
+      "path": "tools/pg_frontend/adapt.py",
+      "sha256": "a72a907bcf5714161aa1fe3008c061fba2e49fa7a21650382c5d112f4c51b62c"
+    },
+    {
+      "path": "tools/pg_frontend/catalog.py",
+      "sha256": "a7b685f42423a30edb8a5bfaef272ad606fe4d01783965a07cac25156d6b2ba4"
+    },
+    {
+      "path": "tools/pg_frontend/pg_frontend.c",
+      "sha256": "c916bc7e7c0c3e88f000be8ba866cac6eacb6640b57119b509c3e8b52ce0431d"
+    },
+    {
+      "path": "tools/pg_frontend/Makefile",
+      "sha256": "233f86db0904a5aad444ae56b7fba3a20856a395b513be2420c2fd4b9a091a0b"
+    },
+    {
+      "path": "tools/pg_frontend/validate.py",
+      "sha256": "90f8255695186151b4655735d1f5879e8ab42e76822f2acbd20ff96cef478175"
+    },
+    {
+      "path": "scripts/test_catalog_frontend.py",
+      "sha256": "1106dc0a39d598244f2f8846c56c8f325898c3d60aa107fab72530dff63abfdb"
+    },
+    {
+      "path": "runs/catalog-final-build/cspark",
+      "sha256": "af816b7480e8b13e8410d9b2679e2e731d7fed22cb72a1ec907b30694a63424d"
+    },
+    {
+      "path": "runs/catalog-final.xml",
+      "sha256": "f0abc3e267d263bea3227264e4b97d44e9dbd4345719e1659264debf8a37a503"
+    },
+    {
+      "path": "runs/catalog-final.log",
+      "sha256": "4d295694f3a04bc0f46c4fc90ec277ce4132ddebeed2a4c49c210775756a1ba2"
+    },
+    {
+      "path": "runs/catalog-final-console.json",
+      "sha256": "40219e11328e9acc85ad1dce91fba90426de24cc5a582b95f826147ffb49d171"
+    }
+  ],
+  "not_verified": [
+    "external REST/Hive/Glue deployments",
+    "external S3/HDFS deployments",
+    "physical multi-host",
+    "full table DDL/lifecycle",
+    "web Catalog configuration"
+  ]
+}

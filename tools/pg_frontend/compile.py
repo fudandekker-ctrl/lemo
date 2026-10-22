@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Compile a query against the fixed P01 catalog mapping into public v1.
+"""Compile SQL against an explicit pinned relation mapping into public v1.
 
-This first adapter supports p01.catalog_orders only. It is an explicit bridge,
-not a generic live Catalog mirror. Backend source/snapshot validation is mandatory.
+Without --binding, retain the original fixed demo mapping for compatibility.
 """
 import argparse
 import importlib.util
@@ -28,8 +27,41 @@ def literal(value):
     return "'" + value.replace("'", "''") + "'"
 
 
+PG_TYPES = {'int32':'integer', 'int64':'bigint', 'text':'text', 'boolean':'boolean', 'date':'date'}
+
+
+def identifier(value):
+    if not isinstance(value, str) or not value or '\0' in value or len(value.encode()) > 63:
+        raise ValueError('PG identifier must contain 1..63 bytes')
+    return '"'+value.replace('"','""')+'"'
+
+
+def validate_mapping(mapping):
+    identifier(mapping['pg_schema'])
+    identifier(mapping['pg_relation'])
+    if mapping['pg_schema'].lower().startswith('pg_') or mapping['pg_schema'] in ('public','information_schema'):
+        raise ValueError('reserved PG namespace')
+    fields = mapping['fields']
+    if not isinstance(fields, list) or not 1 <= len(fields) <= 1600:
+        raise ValueError('invalid mapping field count')
+    ids, names = set(), set()
+    for f in fields:
+        identifier(f['name'])
+        if (type(f['field_id']) is not int or not 0 < f['field_id'] <= 2**32-1 or
+                f['field_id'] in ids or f['name'] in names or f['type'] not in PG_TYPES or
+                type(f['nullable']) is not bool):
+            raise ValueError('invalid field mapping')
+        ids.add(f['field_id']); names.add(f['name'])
+    return mapping
+
+
 class Planner:
-    def __init__(self, deps, run):
+    def __init__(self, deps, run, mapping=None):
+        if mapping is None:
+            mapping = json.loads((ROOT/'experiments/pg_frontend/fixtures/catalog.json').read_text())
+            for field in mapping['fields']:
+                field['nullable'] = True
+        self.mapping = validate_mapping(mapping)
         self.install = p01.prepare(Path(deps).resolve())
         self.run = Path(run).resolve()
         self.run.mkdir(parents=True, exist_ok=False)
@@ -63,7 +95,7 @@ class Planner:
             extension = self.run/'extension'
             extension.mkdir()
             for name in ('Makefile', 'pg_frontend.c'):
-                shutil.copy2(ROOT/'experiments/pg_frontend'/name, extension/name)
+                shutil.copy2(ROOT/'tools/pg_frontend'/name, extension/name)
             with (self.run/'extension.log').open('w') as log:
                 subprocess.run(['make', 'PG_CONFIG='+str(self.install/'bin/pg_config')], cwd=extension,
                                stdout=log, stderr=subprocess.STDOUT, check=True)
@@ -71,11 +103,12 @@ class Planner:
             self.server_requested = True
             self.command([self.install/'bin/pg_ctl', '-D', self.data, '-l', self.run/'postgres.log', '-o',
                           "-k "+str(self.socket)+" -p 55439 -c listen_addresses=''", '-w', 'start'], 'start.log')
-            self.sql("CREATE FUNCTION cspark_export(text) RETURNS text AS "+literal(str(extension/'pg_frontend'))+
+            self.sql("CREATE FUNCTION cspark_export(text,text,text) RETURNS text AS "+literal(str(extension/'pg_frontend'))+
                      ", 'cspark_export' LANGUAGE C STRICT")
-            self.sql("CREATE SCHEMA p01; CREATE TABLE p01.catalog_orders(id integer, amount bigint, label text, active boolean, day date); "
-                     "INSERT INTO p01.catalog_orders VALUES (1,10,'first',true,'2026-01-01'),(2,20,'second',NULL,'2026-01-02'),(3,NULL,NULL,false,NULL); "
-                     "ANALYZE p01.catalog_orders")
+            m = self.mapping
+            columns = ','.join(identifier(f['name'])+' '+PG_TYPES[f['type']] for f in m['fields'])
+            self.sql('CREATE SCHEMA '+identifier(m['pg_schema'])+'; CREATE TABLE '+
+                     identifier(m['pg_schema'])+'.'+identifier(m['pg_relation'])+' ('+columns+')')
             return self
         except BaseException:
             self.close()
@@ -88,8 +121,8 @@ class Planner:
         return result.stdout.strip()
 
     def export(self, sql, source, snapshot=None):
-        pg_plan = json.loads(self.sql('SELECT cspark_export('+literal(sql)+')'))
-        return pg_plan, adapt(pg_plan, source, snapshot)
+        pg_plan = json.loads(self.sql('SELECT cspark_export('+literal(sql)+','+literal(self.mapping['pg_schema'])+','+literal(self.mapping['pg_relation'])+')'))
+        return pg_plan, adapt(pg_plan, source, snapshot, self.mapping)
 
     def close(self):
         pidfile = self.data/'postmaster.pid'
@@ -119,7 +152,8 @@ def main():
     signal.signal(signal.SIGTERM, interrupt)
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--sql', required=True)
-    p.add_argument('--source', required=True)
+    p.add_argument('--source')
+    p.add_argument('--binding', type=Path, help='Pinned unified Catalog resolution JSON')
     p.add_argument('--output', required=True, type=Path)
     p.add_argument('--snapshot', type=Path)
     p.add_argument('--deps', type=Path, default=ROOT/'.deps/p01')
@@ -130,9 +164,15 @@ def main():
     base = ROOT/'runs'
     base.mkdir(exist_ok=True)
     run = opts.run_dir.resolve() if opts.run_dir else Path(tempfile.mkdtemp(prefix='bound-pg-', dir=base))/'planner'
-    snapshot = json.loads(opts.snapshot.read_text()) if opts.snapshot else None
-    with Planner(opts.deps, run) as planner:
-        pg_plan, bound = planner.export(opts.sql, opts.source, snapshot)
+    binding = json.loads(opts.binding.read_text()) if opts.binding else None
+    if binding and (opts.source or opts.snapshot):
+        raise ValueError('--binding forbids --source/--snapshot')
+    source = binding['source'] if binding else opts.source
+    if not source:
+        raise ValueError('--source or --binding required')
+    snapshot = binding['snapshot'] if binding else (json.loads(opts.snapshot.read_text()) if opts.snapshot else None)
+    with Planner(opts.deps, run, binding['mapping'] if binding else None) as planner:
+        pg_plan, bound = planner.export(opts.sql, source, snapshot)
     with opts.output.open('x') as out:
         out.write(bound)
     with Path(str(opts.output)+'.pg.json').open('x') as out:
