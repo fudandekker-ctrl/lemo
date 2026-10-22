@@ -11,6 +11,7 @@
 #include <cctype>
 #include <condition_variable>
 #include <cstring>
+#include <cstdlib>
 #include <deque>
 #include <fcntl.h>
 #include <fstream>
@@ -500,6 +501,7 @@ struct NetworkServer::Impl {
     std::string session = token();
     bool worker;
     static constexpr uint32_t execution_slots = 2;
+    ExecutorResources task_resources;
     std::function<std::string(const std::string &)> service;
     TablePublisher publisher;
     TableReleaseCheck release_check, reconcile;
@@ -523,6 +525,22 @@ struct NetworkServer::Impl {
 
     Impl(Endpoint bind, const std::string &advertise, fs::path directory, bool execute, std::function<std::string(const std::string &)> handler, TablePublisher publish, TableReleaseCheck release, TableReleaseCheck recover)
         : root(fs::absolute(directory).lexically_normal()), worker(execute), service(std::move(handler)), publisher(std::move(publish)), release_check(std::move(release)), reconcile(std::move(recover)) {
+        if (worker) {
+            auto budget = [](const char *name, uint64_t fallback, uint64_t maximum) {
+                const char *raw = std::getenv(name);
+                if (!raw) return fallback;
+                const std::string value(raw);
+                uint64_t parsed = 0;
+                const auto result = std::from_chars(value.data(), value.data() + value.size(), parsed);
+                require(!value.empty() && result.ec == std::errc{} && result.ptr == value.data() + value.size() &&
+                        parsed >= execution_slots && parsed <= maximum,
+                        std::string(name) + " requires an unsigned decimal budget in 2.." + std::to_string(maximum));
+                return parsed;
+            };
+            task_resources.threads = budget("CSPARK_WORKER_THREADS", 4, uint64_t(INT32_MAX) * execution_slots) / execution_slots;
+            task_resources.memory_bytes = budget("CSPARK_WORKER_MEMORY_BYTES", 512000000, UINT64_MAX - 1) / execution_slots;
+            task_resources.validate();
+        }
         fs::create_directories(root);
         if (worker) {
             root_lock.fd = ::open((root / "worker.lock").c_str(), O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
@@ -834,7 +852,18 @@ struct NetworkServer::Impl {
             }
         }
         write_task_spec(folder / "execution.task", spec);
-        auto executor = std::make_shared<DuckDBExecutor>((folder / "spill").string());
+        auto executor = std::make_shared<DuckDBExecutor>((folder / "spill").string(), task_resources);
+        // Local diagnostics validate the settings of the actual task-owned instance.
+        // No resource metadata is added to the public RPC/task protocol.
+        const auto verified = executor->query("SELECT 1 WHERE current_setting('threads') = " +
+            std::to_string(task_resources.threads) + " AND current_setting('memory_limit') = " +
+            "format_bytes(" + std::to_string(task_resources.memory_bytes) + ")");
+        require(verified.rows == 1, "task DuckDB resource setting mismatch");
+        std::ofstream resource_record(folder / "resources.txt");
+        resource_record << "threads " << task_resources.threads << "\nmemory_bytes "
+                        << task_resources.memory_bytes << "\n";
+        resource_record.close();
+        require(bool(resource_record), "cannot record task resource settings");
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (entry->cancelled) throw Cancelled();

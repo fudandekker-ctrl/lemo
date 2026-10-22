@@ -17,6 +17,36 @@ int main() {
     const auto temp = std::filesystem::temp_directory_path() / ("cspark-executor-" + std::to_string(getpid()));
     try {
         cspark::DuckDBExecutor executor(temp.string());
+        auto settings = [](cspark::DuckDBExecutor &db, uint64_t threads, uint64_t bytes) {
+            return db.query("SELECT 1 WHERE current_setting('threads') = " + std::to_string(threads) +
+                " AND current_setting('memory_limit') = format_bytes(" + std::to_string(bytes) + ")").rows == 1;
+        };
+        require(settings(executor, 2, 256000000), "default resource settings changed");
+        {
+            cspark::DuckDBExecutor first((temp / "first").string(), {1, 64000000});
+            cspark::DuckDBExecutor second((temp / "second").string(), {3, 96000000});
+            require(settings(first, 1, 64000000) && settings(second, 3, 96000000), "explicit settings not independent");
+            first.query("SET threads=2");
+            require(settings(second, 3, 96000000), "instance configuration leaked");
+        }
+        for (const auto resources : {cspark::ExecutorResources{0, 1}, {1, 0},
+                                     {uint64_t(INT32_MAX) + 1, 1}, {1, uint64_t(INT64_MAX) + 1},
+                                     {UINT64_MAX, UINT64_MAX}}) {
+            bool rejected = false;
+            try { cspark::DuckDBExecutor invalid((temp / "invalid").string(), resources); }
+            catch (const std::invalid_argument &) { rejected = true; }
+            require(rejected, "invalid resource configuration accepted");
+        }
+        {
+            cspark::DuckDBExecutor small((temp / "small").string(), {1, 1000000});
+            bool rejected = false;
+            try { small.query("SELECT i, count(*) FROM range(1000000) t(i) GROUP BY i"); }
+            catch (const std::runtime_error &error) {
+                rejected = std::string(error.what()).find("Out of Memory") != std::string::npos;
+            }
+            require(rejected, "low-memory query did not fail with memory exhaustion");
+            require(small.query("SELECT 42").rows == 1, "low-memory instance unusable after failure");
+        }
         uint64_t rows = 0;
         int64_t sum = 0;
         const auto stats = executor.query("SELECT i::BIGINT FROM range(10000) t(i)", [&](duckdb_data_chunk chunk) {

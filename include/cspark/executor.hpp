@@ -15,6 +15,12 @@ public:
     Cancelled() : std::runtime_error("query cancelled") {}
 };
 
+struct ExecutorResources {
+    uint64_t threads = 2;
+    uint64_t memory_bytes = 256000000; // DuckDB decimal MB, preserving the original 256MB.
+    void validate() const;
+};
+
 struct QueryStats {
     uint64_t rows = 0;
     uint64_t batches = 0;
@@ -24,6 +30,7 @@ struct QueryStats {
 class DuckDBExecutor {
 public:
     explicit DuckDBExecutor(const std::string &temp_directory);
+    DuckDBExecutor(const std::string &temp_directory, const ExecutorResources &resources);
     ~DuckDBExecutor();
     DuckDBExecutor(const DuckDBExecutor &) = delete;
     DuckDBExecutor &operator=(const DuckDBExecutor &) = delete;

@@ -38,7 +38,18 @@ std::string sql_string(const std::string &value) {
     return result + "'";
 }
 
-DuckDBExecutor::DuckDBExecutor(const std::string &temp_directory) {
+void ExecutorResources::validate() const {
+    if (!threads || threads > static_cast<uint64_t>(INT32_MAX))
+        throw std::invalid_argument("DuckDB threads must be in 1..INT32_MAX");
+    if (!memory_bytes || memory_bytes > static_cast<uint64_t>(INT64_MAX))
+        throw std::invalid_argument("DuckDB memory bytes must be in 1..INT64_MAX");
+}
+
+DuckDBExecutor::DuckDBExecutor(const std::string &temp_directory)
+    : DuckDBExecutor(temp_directory, ExecutorResources{}) {}
+
+DuckDBExecutor::DuckDBExecutor(const std::string &temp_directory, const ExecutorResources &resources) {
+    resources.validate();
     std::filesystem::create_directories(temp_directory);
     duckdb_config config = nullptr;
     if (duckdb_create_config(&config) == DuckDBError) {
@@ -47,7 +58,9 @@ DuckDBExecutor::DuckDBExecutor(const std::string &temp_directory) {
     auto configure = [&](const char *key, const char *value) {
         return duckdb_set_config(config, key, value) == DuckDBSuccess;
     };
-    const bool configured = configure("threads", "2") && configure("memory_limit", "256MB") &&
+    const auto threads = std::to_string(resources.threads);
+    const auto memory = std::to_string(resources.memory_bytes) + "B";
+    const bool configured = configure("threads", threads.c_str()) && configure("memory_limit", memory.c_str()) &&
                             configure("temp_directory", temp_directory.c_str()) &&
                             configure("allow_unsigned_extensions", "false");
     char *message = nullptr;
