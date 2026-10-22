@@ -1,0 +1,134 @@
+#include "cspark/frontend/pg_bridge.h"
+#include "cspark/plan/bound_plan.hpp"
+#include "cspark/protocol/cluster.hpp"
+#include "cspark/protocol/read_context.hpp"
+#include "cspark/protocol/query_status.hpp"
+#include "cspark/protocol/result_batch.hpp"
+#include "cspark/transport/client.hpp"
+#include <algorithm>
+#include <map>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstring>
+#include <future>
+#include <iomanip>
+#include <random>
+#include <sstream>
+#include <thread>
+
+namespace cspark {
+namespace {
+struct GatewayError:std::runtime_error {std::string state;GatewayError(std::string s,std::string m):std::runtime_error(std::move(m)),state(std::move(s)){} };
+void error(CsparkPgError *out,const char *state,const char *message) noexcept {
+    if(!out)return;std::strncpy(out->sqlstate,state,5);out->sqlstate[5]=0;std::strncpy(out->message,message,4096);out->message[4096]=0;
+}
+template<class F> void *guard(CsparkPgError *out,F action) noexcept {
+    try{return action();}catch(const GatewayError &e){error(out,e.state.c_str(),e.what());}
+    catch(const std::bad_alloc &){error(out,"53200","frontend allocation failed");}
+    catch(const std::exception &e){error(out,"08006",e.what());}catch(...){error(out,"XX000","unknown frontend exception");}return nullptr;
+}
+void require(bool ok,const char *message){if(!ok)throw GatewayError("0A000",message);}
+std::string quote(const std::string &s){std::ostringstream out;out<<std::quoted(s);return out.str();}
+std::string token(){std::random_device random;std::ostringstream out;out<<"pg-";for(int i=0;i<4;++i)out<<std::hex<<std::setw(8)<<std::setfill('0')<<random();return out.str();}
+struct RpcHandle {
+    std::future<std::string> future;
+    std::string response;CsparkPgError failure{};int state=0;
+    RpcHandle(std::string endpoint,std::string request):future(std::async(std::launch::async,[endpoint=std::move(endpoint),request=std::move(request)]{return RpcClient(Endpoint::parse(endpoint),500).service(request);})){}
+    int poll(CsparkPgError *out,const char **result) noexcept {
+        if(!state && future.wait_for(std::chrono::milliseconds(0))==std::future_status::ready){
+            if(guard(&failure,[&]()->void *{response=future.get();state=1;return this;})==nullptr)state=-1;
+        }
+        if(state==1 && result)*result=response.c_str();if(state<0 && out)*out=failure;return state;
+    }
+};
+struct Context {std::vector<std::string> bindings;};
+std::atomic<unsigned> active_sessions{0};
+struct Session {
+    RpcClient client;BoundPlan plan;std::string principal,id=token(),cursor=token();
+    uint32_t partitions;ResultLimits limits;Schema schema;ResultBatch batch;
+    std::mutex mutex;std::condition_variable wake;std::atomic<bool> stopping{false};
+    bool ready=false,want=true,opened=false;int failed=0;CsparkPgError failure{};
+    std::thread thread;uint64_t sequence=0;
+    Session(std::string endpoint,std::string wire,std::string role,uint32_t count,ResultLimits bounds)
+        :client(Endpoint::parse(endpoint),500),plan(decode_bound_plan(wire)),principal(std::move(role)),partitions(count),limits(bounds){
+        limits.validate();require(partitions && partitions<=10000 && !principal.empty() && principal.size()<=256,"invalid session options");
+        if(plan.relational)schema=plan.relational->output_schema;else for(const auto &o:plan.nodes.back().outputs)schema.push_back(o.field);
+        require(active_sessions.load()<32,"too many active business Portals");
+        thread=std::thread([this]{run();});++active_sessions;
+    }
+    ~Session(){stopping=true;wake.notify_all();if(thread.joinable())thread.join();--active_sessions;}
+    std::string call(const std::string &body){
+        if(stopping)throw GatewayError("57014","query cancelled");
+        std::exception_ptr last;
+        for(int i=0;i<2;++i){try{return client.service(cluster_request(body));}catch(...){last=std::current_exception();}}
+        std::rethrow_exception(last);
+    }
+    void refresh(){
+        std::vector<std::string> names;
+        if(plan.relational){for(const auto &r:plan.relational->relations)if(std::find(names.begin(),names.end(),r.table)==names.end())names.push_back(r.table);}
+        else names.push_back(plan.source_name);
+        std::string request="read_context 1 "+quote(principal)+" "+std::to_string(names.size());for(const auto &name:names)request+=' '+quote(name);
+        auto bindings=decode_read_context(call(request));require(bindings.size()==names.size(),"read context count mismatch");std::map<std::string,BoundPlan> fixed;
+        for(size_t i=0;i<names.size();++i){auto seed=decode_bound_plan(bindings[i]);require(seed.source_name==names[i] && !seed.relational,"read context source mismatch");fixed.emplace(names[i],std::move(seed));}
+        auto bind=[&](const std::string &name,const Schema &expected,std::optional<SourceSnapshot> &snapshot){
+            const auto &seed=fixed.at(name);require(seed.source_schema==expected,"business Schema changed; reprepare the statement after refreshing its foreign table mapping");snapshot=seed.snapshot;
+        };
+        if(plan.relational)for(auto &r:plan.relational->relations)bind(r.table,r.definition.schema,r.definition.snapshot);
+        else bind(plan.source_name,plan.source_schema,plan.snapshot);
+    }
+    QueryStatus status(){auto s=decode_query_status(call("query_status "+quote(id)));require(s.id==id,"query status identity");if(s.state=="failed" || s.state=="cancelled")throw GatewayError(s.sqlstate,s.message.empty()?"remote query cancelled":s.message);return s;}
+    void execute(){
+        refresh();require(call("submit_plan 1 "+quote(id)+" "+std::to_string(partitions)+" "+quote(principal)+" "+quote(encode_bound_plan(plan)))=="accepted","plan not accepted");
+        for(;;){auto s=status();if(s.state=="succeeded")break;std::unique_lock<std::mutex> lock(mutex);wake.wait_for(lock,std::chrono::milliseconds(25),[this]{return bool(stopping);});}
+        auto d=decode_result_descriptor(call("open_result 1 "+quote(id)+" "+quote(cursor)+" "+std::to_string(limits.rows)+" "+std::to_string(limits.bytes)));
+        require(d.schema==schema && d.limits.rows==limits.rows && d.limits.bytes==limits.bytes,"result descriptor mismatch");opened=true;
+        auto heartbeat=std::chrono::steady_clock::now();
+        while(!stopping){
+            bool fetch=false;{
+                std::unique_lock<std::mutex> lock(mutex);wake.wait_for(lock,std::chrono::milliseconds(100),[this]{return bool(stopping) || want;});
+                if(stopping)break;fetch=want;want=false;
+            }
+            if(fetch){
+                auto next=decode_result_batch(call("fetch_batch 1 "+quote(id)+" "+quote(cursor)+" "+std::to_string(sequence)),limits);
+                require(next.sequence==sequence && next.columns==schema.size(),"result batch identity/schema mismatch");++sequence;
+                {std::lock_guard<std::mutex> lock(mutex);batch=std::move(next);ready=true;}
+            }
+            if(std::chrono::steady_clock::now()-heartbeat>=std::chrono::seconds(1)){status();heartbeat=std::chrono::steady_clock::now();}
+        }
+    }
+    void cleanup() noexcept {
+        // Always fence the request, even when Submit's response was lost. Every
+        // cleanup RPC is bounded; failed cleanup is covered by the remote lease.
+        try{client.service(cluster_request("cancel "+quote(id)));}catch(...){}
+        if(opened)try{client.service(cluster_request("close_result 1 "+quote(id)+" "+quote(cursor)));}catch(...){}
+        for(int i=0;i<3;++i)try{client.service(cluster_request("release "+quote(id)));break;}catch(...){}
+    }
+    void run() noexcept {
+        CsparkPgError result{};
+        if(guard(&result,[&]()->void *{execute();return this;})==nullptr){std::lock_guard<std::mutex> lock(mutex);failure=result;failed=-1;}
+        cleanup();
+    }
+};
+}
+} // namespace cspark
+extern "C" {
+void *cspark_pg_rpc_start(const char *endpoint,const char *request,CsparkPgError *error){return cspark::guard(error,[&]()->void *{cspark::require(endpoint && request,"missing RPC input");return new cspark::RpcHandle(endpoint,request);});}
+int cspark_pg_rpc_poll(void *p,const char **response,CsparkPgError *error){if(!p)return -1;return static_cast<cspark::RpcHandle *>(p)->poll(error,response);}
+void cspark_pg_rpc_free(void *p){delete static_cast<cspark::RpcHandle *>(p);}
+void *cspark_pg_context(const char *wire,CsparkPgError *error){return cspark::guard(error,[&]()->void *{cspark::require(wire,"missing read context");auto result=std::make_unique<cspark::Context>();result->bindings=cspark::decode_read_context(wire);for(const auto &s:result->bindings)cspark::decode_bound_plan(s);return result.release();});}
+uint32_t cspark_pg_context_count(const void *p){return p?static_cast<const cspark::Context *>(p)->bindings.size():0;}
+const char *cspark_pg_context_binding(const void *p,uint32_t i){if(!p)return nullptr;const auto &v=static_cast<const cspark::Context *>(p)->bindings;return i<v.size()?v[i].c_str():nullptr;}
+void cspark_pg_context_free(void *p){delete static_cast<cspark::Context *>(p);}
+void *cspark_pg_session_start(const char *endpoint,const char *wire,const char *principal,uint32_t partitions,uint32_t rows,uint32_t bytes,CsparkPgError *error){return cspark::guard(error,[&]()->void *{cspark::require(endpoint && wire && principal,"missing session input");return new cspark::Session(endpoint,wire,principal,partitions,{rows,bytes});});}
+int cspark_pg_session_poll(void *p,CsparkPgError *error){if(!p)return -1;auto &s=*static_cast<cspark::Session *>(p);std::lock_guard<std::mutex> lock(s.mutex);if(s.failed){if(error)*error=s.failure;return -1;}return s.ready?1:0;}
+uint32_t cspark_pg_session_rows(const void *p){return p?static_cast<const cspark::Session *>(p)->batch.rows.size():0;}
+int cspark_pg_session_end(const void *p){return p && static_cast<const cspark::Session *>(p)->batch.end;}
+int cspark_pg_session_cell(const void *p,uint32_t row,uint32_t col,const char **value,uint32_t *bytes){
+    if(!p || !value || !bytes)return -1;const auto &batch=static_cast<const cspark::Session *>(p)->batch;
+    if(row>=batch.rows.size() || col>=batch.columns)return -1;const auto &cell=batch.rows[row][col];if(!cell){*value=nullptr;*bytes=0;return 0;}
+    *value=cell->data();*bytes=cell->size();return 1;
+}
+void cspark_pg_session_next(void *p){if(!p)return;auto &s=*static_cast<cspark::Session *>(p);{std::lock_guard<std::mutex> lock(s.mutex);s.ready=false;s.want=true;}s.wake.notify_all();}
+void cspark_pg_session_free(void *p){delete static_cast<cspark::Session *>(p);}
+}

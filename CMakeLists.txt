@@ -50,7 +50,7 @@ cspark_module(cspark_storage src/storage/storage.cpp src/storage/hdfs_bridge.cpp
 target_link_libraries(cspark_storage PUBLIC cspark_storage_base cspark_executor)
 
 # Existing roles: compilation, worker execution and master control.
-cspark_module(cspark_frontend src/frontend/sql.cpp src/frontend/pg_adapter.cpp)
+cspark_module(cspark_frontend src/frontend/sql.cpp src/frontend/pg_adapter.cpp src/frontend/pg_gateway.cpp)
 target_link_libraries(cspark_frontend PUBLIC cspark_plan)
 target_compile_definitions(cspark_frontend PRIVATE
   CSPARK_PYTHON="${Python3_EXECUTABLE}"
@@ -250,7 +250,12 @@ if(BUILD_TESTING)
   target_link_libraries(result_stream_test PRIVATE cspark_executor)
   add_test(NAME result_stream COMMAND result_stream_test)
   set_tests_properties(result_stream PROPERTIES TIMEOUT 30)
-  add_executable(pg_adapter_test tests/frontend/pg_adapter_test.cpp)
+  add_executable(pg_gateway_test tests/frontend/pg_gateway_test.cpp)
+target_link_libraries(pg_gateway_test PRIVATE cspark_frontend cspark_master cspark_worker)
+add_test(NAME pg_gateway COMMAND pg_gateway_test)
+set_tests_properties(pg_gateway PROPERTIES TIMEOUT 30)
+
+add_executable(pg_adapter_test tests/frontend/pg_adapter_test.cpp)
 target_link_libraries(pg_adapter_test PRIVATE cspark_frontend)
 add_test(NAME pg_adapter COMMAND pg_adapter_test)
 set_tests_properties(pg_adapter PROPERTIES TIMEOUT 30)

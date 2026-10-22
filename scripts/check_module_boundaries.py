@@ -12,7 +12,7 @@ ALLOWED = {
     "plan": {"plan", "common", "protocol", "storage"},
     "executor": {"executor", "common"},
     "storage": {"storage", "common", "executor"},
-    "frontend": {"frontend", "plan", "common", "protocol"},
+    "frontend": {"frontend", "plan", "common", "protocol", "transport"},
     "master": {"master", "plan", "common", "protocol", "storage", "transport", "executor"},
     "worker": {"worker", "common", "protocol", "storage", "transport", "executor"},
     "catalog": {"catalog", "common", "storage", "transport"},

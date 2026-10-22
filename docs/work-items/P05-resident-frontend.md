@@ -57,3 +57,9 @@ OpenResult/FetchBatch/CloseResult 复用已有 Query，固定 Schema/token 与�
 新增 frontend 窄 C ABI，输入为复制后的类型化表达式描述和固定来源绑定，不传 PG 指针/OID/回调。所有分配与计划构造异常在返回 C 之前捕获，失败返回有界 SQLSTATE/诊断；句柄显式释放。稳定来源字段 ID、可空性、聚合/HAVING、重复聚合状态和自 Join 关系均由共享 BoundPlan 校验器复核，SUM 采用 cspark DECIMAL(38,0) 输出 Schema。
 
 `pg_adapter` 聚焦通过，覆盖 v1 投影、v2 分组/聚合/HAVING、v3 自 Join、类型/字段映射和异常边界。它尚未由生产 PG hook 调用，不能代替 PG 解析/权限或 master 执行的集成证据。
+
+## 已验证：frontend 异步网关与消费生命周期
+
+新增 frontend 异步 RPC/Query 会话 C ABI，仅在 backend fork 后创建线程；后台线程不调用 PG API，PG 侧可短轮询并处理原生中断。每次执行重新取得固定读取上下文，Schema 不符在提交前明确拒绝；提交/取批按相同请求/序号有界重试，结果 descriptor 必须与计划 Schema 相同。挂起 Portal 的活 backend 继续续租而不预取数据；关闭始终取消 request-id（含提交未知）、关闭游标并尝试释放，失联由 master 消费租约兜底。
+
+`pg_gateway` 用真实 master/Worker 聚焦通过（4.66 秒），覆盖 1000 行小批次、空值、空闲 3 秒仍保活、Schema 变化提交围栏与主动释放。该测试尚未加载 PG 生产扩展；真实 PG 原生中断、连接死亡、认证和 Catalog 固定版本留待后续验证。

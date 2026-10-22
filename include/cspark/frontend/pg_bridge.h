@@ -39,6 +39,24 @@ const char *cspark_pg_source_name(const void *plan);
 uint32_t cspark_pg_field_count(const void *plan);
 int cspark_pg_field(const void *plan, uint32_t index, CsparkPgField *out);
 void cspark_pg_plan_free(void *plan);
+/* Async RPC handles are created only in a backend after fork. poll never calls
+ * PG; free waits for one bounded transport operation. */
+void *cspark_pg_rpc_start(const char *endpoint, const char *request, CsparkPgError *error);
+int cspark_pg_rpc_poll(void *rpc, const char **response, CsparkPgError *error);
+void cspark_pg_rpc_free(void *rpc);
+void *cspark_pg_context(const char *wire, CsparkPgError *error);
+uint32_t cspark_pg_context_count(const void *context);
+const char *cspark_pg_context_binding(const void *context, uint32_t index);
+void cspark_pg_context_free(void *context);
+void *cspark_pg_session_start(const char *endpoint, const char *wire, const char *principal,
+                             uint32_t partitions, uint32_t rows, uint32_t bytes, CsparkPgError *error);
+int cspark_pg_session_poll(void *session, CsparkPgError *error); /* 0 wait, 1 batch, -1 error */
+uint32_t cspark_pg_session_rows(const void *session);
+int cspark_pg_session_end(const void *session);
+int cspark_pg_session_cell(const void *session, uint32_t row, uint32_t column,
+                          const char **value, uint32_t *bytes); /* -1 invalid, 0 NULL, 1 value */
+void cspark_pg_session_next(void *session);
+void cspark_pg_session_free(void *session);
 #ifdef __cplusplus
 }
 #endif

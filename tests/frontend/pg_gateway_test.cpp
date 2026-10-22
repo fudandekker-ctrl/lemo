@@ -1,0 +1,60 @@
+#include "cspark/frontend/pg_bridge.h"
+#include "cspark/master/query_service.hpp"
+#include "cspark/master/planning.hpp"
+#include "cspark/worker/server.hpp"
+#include "cspark/worker/registration.hpp"
+#include "cspark/transport/client.hpp"
+#include "cspark/executor/executor.hpp"
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <iostream>
+#include <memory>
+#include <thread>
+#include <unistd.h>
+using namespace cspark;
+namespace fs=std::filesystem;
+void check(bool ok,const char *m){if(!ok)throw std::runtime_error(m);}
+using Session=std::unique_ptr<void,decltype(&cspark_pg_session_free)>;
+int wait(void *session,CsparkPgError &error){
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+    for(;;){auto n=cspark_pg_session_poll(session,&error);if(n)return n;check(std::chrono::steady_clock::now()<deadline,"gateway deadline");std::this_thread::sleep_for(std::chrono::milliseconds(2));}
+}
+int main(){
+    const auto root=fs::temp_directory_path()/("cspark-pg-gateway-"+std::to_string(getpid()));
+    try {
+        fs::create_directories(root);DuckDBExecutor db((root/"fixture").string());const auto file=root/"source.parquet";
+        db.query("COPY (SELECT i::BIGINT AS user_id, CASE WHEN i%7=0 THEN NULL ELSE i END::BIGINT AS amount FROM range(1000) t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+        const auto plan=source_binding("orders",TableDefinition({file},raw_schema()));const auto wire=encode_bound_plan(plan);
+        std::atomic<bool> changed{false};std::atomic<unsigned> resolved{0};
+        ClusterQueryService master({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},5000,
+            [&](const BoundPlan &p,uint32_t partitions,const std::string &role){check(role=="reader","principal lost");++resolved;return lower_bound_plan(p,{{"orders",TableDefinition({file},raw_schema())}},partitions);},
+            {2500,20},[&](const std::vector<std::string> &names,const std::string &role){
+                check(names==std::vector<std::string>{"orders"} && role=="reader","context identity");auto binding=plan;
+                if(changed){auto schema=raw_schema();schema[0].type={TypeKind::Integer};binding=source_binding("orders",TableDefinition({file},schema));}
+                return std::vector<BoundPlan>{binding};
+            });
+        WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker.start();WorkerRegistration registration(master.endpoint(),worker,50);
+        const auto endpoint=master.endpoint().str();CsparkPgError error{};
+        std::unique_ptr<void,decltype(&cspark_pg_rpc_free)> rpc(cspark_pg_rpc_start(endpoint.c_str(),cluster_request("read_context 1 \"reader\" 1 \"orders\"").c_str(),&error),cspark_pg_rpc_free);
+        const char *response=nullptr;int state;
+        while(!(state=cspark_pg_rpc_poll(rpc.get(),&response,&error)))std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        check(state==1,error.message);std::unique_ptr<void,decltype(&cspark_pg_context_free)> context(cspark_pg_context(response,&error),cspark_pg_context_free);
+        check(context && cspark_pg_context_count(context.get())==1 && decode_bound_plan(cspark_pg_context_binding(context.get(),0)).source_name=="orders","async context");
+        Session session(cspark_pg_session_start(endpoint.c_str(),wire.c_str(),"reader",2,3,256,&error),cspark_pg_session_free);check(bool(session),error.message);
+        check(wait(session.get(),error)==1,error.message);
+        // An idle Portal still has a live backend heartbeat; no speculative fetch.
+        std::this_thread::sleep_for(std::chrono::milliseconds(3000));check(cspark_pg_session_poll(session.get(),&error)==1,error.message);
+        uint64_t rows=0;for(;;){check(wait(session.get(),error)==1,error.message);const auto count=cspark_pg_session_rows(session.get());
+            for(uint32_t row=0;row<count;++row){const char *value;uint32_t bytes;check(cspark_pg_session_cell(session.get(),row,0,&value,&bytes)==1,"missing result key");
+                check(bytes>0 && cspark_pg_session_cell(session.get(),row,1,&value,&bytes)>=0,"missing result payload");++rows;}
+            if(cspark_pg_session_end(session.get()))break;cspark_pg_session_next(session.get());}
+        check(rows==1000 && resolved==1,"gateway result count/duplicate submission");session.reset();
+        changed=true;Session stale(cspark_pg_session_start(endpoint.c_str(),wire.c_str(),"reader",2,3,256,&error),cspark_pg_session_free);check(bool(stale),error.message);
+        check(wait(stale.get(),error)==-1 && !strcmp(error.sqlstate,"0A000") && resolved==1,"changed schema submitted stale plan");stale.reset();
+        RpcClient client(master.endpoint(),1000);const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        while(client.service(cluster_request("diagnostics")).find("CSPARK_QUERIES 1 0")==std::string::npos){check(std::chrono::steady_clock::now()<deadline,"session cleanup retained Query");std::this_thread::sleep_for(std::chrono::milliseconds(20));}
+        std::cout<<"PASS async frontend C ABI to real master/Worker, bounded batches, idle-Portal heartbeat, source refresh/schema fence and cleanup\n";
+    }catch(const std::exception &e){std::cerr<<e.what()<<" artifacts="<<root<<'\n';return 1;}
+    fs::remove_all(root);return 0;
+}
