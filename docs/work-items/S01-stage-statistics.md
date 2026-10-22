@@ -1,5 +1,7 @@
 # S01：有效选中结果的阶段统计
 
+历史任务卡：本切片已完成，范围与验证见[交付记录](S01-result.md)。以下保留原始实施约定供复现，不作为新任务启动指令；目标架构以[标准设计](../design/README.md)为准。
+
 ## 目标与所有权
 
 从 handoff-v1 启动。允许新增 include/cspark/stage_statistics.hpp、src/stage_statistics.cpp、tests/stage_statistics_test.cpp；允许修改 src/network_coordinator.cpp、tests/network_test.cpp、根 CMakeLists.txt；交付记录为 docs/work-items/S01-result.md。

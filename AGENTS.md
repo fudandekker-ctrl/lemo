@@ -21,7 +21,7 @@ Bootstrap installs checksum-pinned DuckDB v1.4.3 for macOS or Linux amd64/arm64;
 
 ## Coding Style & Naming Conventions
 
-For architecture work, start with `docs/design/README.md`. First-wave implementation work starts at `docs/work-items/README.md` and its assigned card; those cards authorize their explicit implementation scope over the earlier design-only task restrictions. Respect task file ownership and dependency gates. Draft contracts are not implemented APIs; distinguish design, implementation, and verification status in handoffs.
+Start with `docs/design/README.md`, the single authoritative architecture document. It defines confirmed responsibilities, abstractions, current implementation gaps, and handoff rules. `docs/work-items/README.md` indexes historical deliveries and verification; completed cards do not authorize or define new work. Follow the user-assigned slice and relevant current protocol documents, respect file ownership, and distinguish target design, implementation, and verification. Update the standard design rather than introducing parallel architecture drafts.
 
 Use four-space indentation and C++17. Use `snake_case` for functions and variables, `PascalCase` for classes, and trailing underscores for private members. Wrap DuckDB handles with RAII. Compiler warnings include `-Wall -Wextra -Wpedantic`; no standalone formatter or linter is configured. Keep changes focused on one behavior.
 

@@ -1,5 +1,7 @@
 # E01：DuckDB 资源配置与 Worker 预算切片
 
+历史任务卡：本切片已完成，范围与验证见[交付记录](E01-result.md)。以下保留原始实施约定供复现，不作为新任务启动指令；目标架构以[标准设计](../design/README.md)为准。
+
 ## 目标与所有权
 
 从 handoff-v1 启动。允许修改 include/cspark/executor.hpp、src/executor.cpp、src/network.cpp、tests/executor_test.cpp；允许新增 scripts/test_worker_resources.py、docs/work-items/E01-result.md。不改根 CMake、network.hpp、task.hpp、Coordinator、task_execution.cpp 或 tests/network_test.cpp。

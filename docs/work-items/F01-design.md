@@ -1,6 +1,6 @@
-# 分区计算内核
+# F01 分区计算内核：实现映射
 
-状态：2026-10-22 用户授权并实施；核心 API 已接入，最终验证见 work-items/F01-result.md。
+本文保留 F01 切片的实现契约和代码映射，供维护与复现使用。总体架构以[标准设计](../design/README.md)为准；一个 Dataset 对应一个 Stage、查询共用桶数、保留 Coordinator 镜像等均为本切片实现限制，不是长期架构约束。实现及验证状态见 [F01 交付](F01-result.md)。
 
 ## 目标与边界
 
@@ -8,13 +8,12 @@
 
 PG 输出通过适配层进入自有物理计划，不将 PG 内部对象或节点内算法直接作为分布式契约。节点内片段由 DuckDB 执行；数据集定义描述片段的输入分区、输出分布与依赖，Stage/Task 是其执行展开结果。
 
-## 当前代码与缺口
+## 本切片实现范围
 
-- `include/cspark/plan.hpp`：ExecutionPlan 已保存快照、Stage、Task 和 ProducerPartition；依赖已经能引用精确生产任务与输出桶，但查询级 partition_count/rule 无法独立描述每个 Exchange。
-- `src/bound_aggregation.cpp`：将 PG 聚合直接展开为 map/merge/project 三个 Stage。分布意图与具体任务布线混在一起，尚无可复用的数据集定义。
-- `src/plan.cpp`：验证图、Schema 和生产分区；消费者输出分区必须等于输入桶的规则，限制一个 Task 合并读取多个物理桶。
-- `src/network_coordinator.cpp`：已有已选 Attempt、Coordinator 镜像、上游修复与恢复检查。执行定义和可变 Selected 状态已经部分分离，应复用这些机制。
-- `include/cspark/task.hpp`：ResultManifest 每个物理输出已经包含 rows/bytes。现有查询结束后统计不能替代运行中 Exchange 的物化状态。
+- `include/cspark/dataset.hpp` / `src/dataset.cpp` 提供可复用的数据集定义，并展开为现有 Stage/Task 图；PG 聚合及原生扫描/聚合已接入。
+- `include/cspark/plan.hpp` / `src/plan.cpp` 表达生产者引用及显式读取集合，验证覆盖、重复与 Hash 桶归属；查询级桶数限制仍在。
+- `src/network_coordinator.cpp` 复用有效 Attempt 选择、Coordinator 镜像和 lineage 修复，并接入运行时物化状态。
+- `include/cspark/task.hpp` 的结果清单提供逐块 rows/bytes；有效物化统计与查询结束后的诊断用途分别保留。
 
 ## 定义层
 

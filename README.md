@@ -1,12 +1,12 @@
 # cspark
 
-首批 P01/S01/E01 已完成并集成：真实 PG planner 独立实验、最终选中阶段统计、Worker 固定两槽资源配置。交付、验证与后续边界见 [实现任务入口](docs/work-items/README.md)。默认 SQL 入口仍保留旧路径，阶段统计尚未用于 AQE。随后 [P02 公共计划桥接](docs/bound-plan.md) 已提供显式 PG → 公共计划 → C++ → DuckDB 的单表执行切片。
+当前实现已有显式 PG 公共计划、Catalog 查询、分组/多聚合及 F01 分区计算内核，交付与验证见[实现索引](docs/work-items/README.md)。默认 SQL 入口仍保留 parser + 自有绑定路径，AQE 尚未实现；后续统一 PG 主线、单 Worker 单 DuckDB 实例及独立 Shuffle Service 等目标见[标准架构设计](docs/design/README.md)。
 
 用 C++ 实现分布式执行层、用 DuckDB 实现节点内部计算的实验项目。
 
-后续架构讨论和分支任务从 [设计与协作入口](docs/design/README.md) 开始，其中包含七模块总路线、接口契约草案、独立任务卡和 Git 交接流程；已确认方向与待评审方案分别标明。
+总体架构统一维护在[标准架构设计](docs/design/README.md)，新终端从该文件开始：包含模块职责、核心抽象、执行链路、当前实现差距及开发交接规则，无需查阅历史聊天。
 
-后续优化采用全局初始规划、分布式 AQE 和 DuckDB 局部优化分工；默认 SQL 入口仍使用 PG parser；另有显式公共计划入口连接真实 PG planner，限于已列明的单表子集。AQE 尚未实现。职责、现有代码缺口及分步验收见 [优化器架构](docs/optimizer-architecture.md)。
+后续优化采用全局初始规划、分布式 AQE 和 DuckDB 局部优化分工；默认 SQL 入口仍使用 PG parser；另有显式公共计划入口连接真实 PG planner，限于已列明的单表子集。AQE 尚未实现。职责、现有代码缺口及分步验收见 [标准设计中的优化分工](docs/design/README.md#3-前端与自有计划)。
 
 当前通过统一执行计划实现两阶段聚合和网络双边 Shuffle Inner Join，聚合提供**本地子进程模式和长驻 Worker 网络模式**。网络模式已完成单机独立进程及 macOS/Linux VM 混合执行、进程故障恢复验证，具备跨主机寻址接口；跨物理主机部署尚未验证，SQL 入口只覆盖明确限定的子集，也不是 Spark 的兼容替代品。
 

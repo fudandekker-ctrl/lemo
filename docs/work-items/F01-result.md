@@ -4,7 +4,7 @@
 
 ## 交付
 
-设计与代码映射见 [分区计算内核](../design/partitioned-compute.md)。公共接口为 `dataset.hpp` 与 `materialization.hpp`。
+设计与代码映射见 [分区计算内核](F01-design.md)。公共接口为 `dataset.hpp` 与 `materialization.hpp`。
 
 - 扫描、原生聚合、PG 单/多聚合复用分区数据集与依赖展开。
 - Source、HashExchange、Gather、Narrow 的 Schema、分区和覆盖关系在展开及保存计划加载时校验。
