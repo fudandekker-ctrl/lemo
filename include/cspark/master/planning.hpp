@@ -4,6 +4,11 @@
 #include "cspark/master/materialization.hpp"
 
 namespace cspark {
+struct AdaptiveSourceBinding {
+    uint32_t stage = 0;
+    uint64_t generation = 0;
+    std::vector<TaskIdentity> selected;
+};
 struct CoalescedResultPlan {
     ExecutionPlan plan;
     uint32_t producer_stage = 0;
@@ -15,6 +20,7 @@ struct CoalescedResultPlan {
     uint64_t target_bytes = 64ULL * 1024 * 1024;
     uint32_t consumer_stage = 0;
     std::vector<uint32_t> revised_stages = {};
+    std::optional<AdaptiveSourceBinding> secondary_source = {};
 };
 // Pure planning from a complete selected materialization. Does not publish a
 // new runtime plan or authorize reuse; the caller must fence/persist activation.
@@ -22,6 +28,10 @@ std::optional<CoalescedResultPlan> coalesce_result_partitions(const ExecutionPla
     const Materialization &producer, uint64_t target_bytes = 64ULL * 1024 * 1024);
 std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &producer, uint64_t target_bytes = 64ULL * 1024 * 1024);
+// Paired Hash Join candidate only; activation requires durable proof of both
+// source generations/Attempt sets, not the unary journal overload.
+std::optional<CoalescedResultPlan> coalesce_join_partitions(const ExecutionPlan &plan, uint32_t stage,
+    const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024);
 // Pack whole local files by stored bytes plus an estimated per-file open cost.
 // Adapter metadata supports remote objects without master-side filesystem probes.
 // Unknown sizes stay in dedicated partitions; this does not split files.

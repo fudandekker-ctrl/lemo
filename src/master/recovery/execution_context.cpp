@@ -111,6 +111,7 @@ void verify_execution_inputs(const QueryExecutionContext &context) {
 }
 void save_coalesced_result_plan(const std::filesystem::path &directory, const ExecutionPlan &original,
     const Materialization &source, const CoalescedResultPlan &decision) {
+    require(!decision.secondary_source, "paired Join activation requires a dual-source journal");
     const auto candidate = coalesce_stage_partitions(original, decision.consumer_stage, source, decision.target_bytes);
     require(candidate.has_value() && candidate->producer_generation == decision.producer_generation &&
         candidate->producer_stage == decision.producer_stage && candidate->original_plan_sha256 == decision.original_plan_sha256 &&

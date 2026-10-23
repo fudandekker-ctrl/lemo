@@ -6,11 +6,58 @@
 #include <stdexcept>
 #include <limits>
 #include <tuple>
+#include <array>
 
 namespace cspark {
 namespace {
 void require(bool condition, const char *message) {
     if (!condition) throw std::runtime_error(std::string("dataset graph: ") + message);
+}
+bool remap_consumer_chain(const ExecutionPlan &plan, CoalescedResultPlan &result) {
+    // Preserve the operator acceptance boundary. Downstream one-to-one
+    // row-wise consumers get matching task groups and read each merged output
+    // once, instead of duplicating the merged parent's entire result.
+    std::map<uint32_t, uint32_t> task_map;
+    for (const auto &ids : result.task_groups) for (auto id : ids) task_map.emplace(id, ids.front());
+    auto current = result.consumer_stage;
+    while (current != plan.result_stage) {
+        const PlanStage *child = nullptr;
+        for (const auto &candidate : plan.stages) {
+            bool reads = false;
+            for (const auto &t : candidate.tasks) for (const auto &input : t.inputs)
+                reads |= input.producer && input.producer->stage_id == current;
+            if (reads) { if (child) return false; child = &candidate; }
+        }
+        if (!child || child->operation != TaskOperation::LocalPlan || !child->exchanges.empty() ||
+            child->local_plan->inputs.size() != 1 || child->local_plan->outputs.size() != 1) return false;
+        for (const auto &node : child->local_plan->nodes)
+            if (node.kind != LocalNodeKind::Input && node.kind != LocalNodeKind::Filter && node.kind != LocalNodeKind::Project) return false;
+        std::map<uint32_t, std::vector<const PlanTask *>> grouped;
+        std::set<uint32_t> seen;
+        for (const auto &t : child->tasks) {
+            if (t.inputs.size() != 1 || !t.inputs[0].producer || t.inputs[0].producer->stage_id != current ||
+                t.inputs[0].producer->partition != 0 || t.input_ports.size() != 1 || t.input_ports[0].kind != PartitionReadKind::Narrow ||
+                t.output_ports.size() != 1 || t.output_ports[0].layout != OutputLayout::Single ||
+                t.output_ports[0].buckets != 1 || t.output_ports[0].partition != 0) return false;
+            const auto parent_task = t.inputs[0].producer->task_id;
+            if (!task_map.count(parent_task) || !seen.insert(parent_task).second) return false;
+            grouped[task_map.at(parent_task)].push_back(&t);
+        }
+        if (seen.size() != task_map.size()) return false;
+        auto &updated = *std::find_if(result.plan.stages.begin(), result.plan.stages.end(), [&](const auto &s) { return s.id == child->id; });
+        updated.tasks.clear();
+        std::map<uint32_t, uint32_t> next_map;
+        for (const auto &entry : grouped) {
+            auto t = *entry.second.front();
+            t.inputs[0].producer->task_id = entry.first;
+            for (const auto *original : entry.second) next_map.emplace(original->id, t.id);
+            updated.tasks.push_back(std::move(t));
+        }
+        task_map = std::move(next_map);
+        current = child->id;
+        result.revised_stages.push_back(current);
+    }
+    return true;
 }
 }
 std::optional<CoalescedResultPlan> coalesce_result_partitions(const ExecutionPlan &plan,
@@ -115,49 +162,110 @@ std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan
     }
     flush();
     if (tasks.size() == sink->tasks.size()) return {};
-    // Preserve the aggregate acceptance boundary. Downstream one-to-one
-    // row-wise consumers get matching task groups and read each merged output
-    // once, instead of duplicating the merged parent's entire result.
-    std::map<uint32_t, uint32_t> task_map;
-    for (const auto &ids : result.task_groups) for (auto id : ids) task_map.emplace(id, ids.front());
-    auto current = stage_id;
-    while (current != plan.result_stage) {
-        const PlanStage *child = nullptr;
-        for (const auto &candidate : plan.stages) {
-            bool reads = false;
-            for (const auto &t : candidate.tasks) for (const auto &input : t.inputs)
-                reads |= input.producer && input.producer->stage_id == current;
-            if (reads) { if (child) return {}; child = &candidate; }
-        }
-        if (!child || child->operation != TaskOperation::LocalPlan || !child->exchanges.empty() ||
-            child->local_plan->inputs.size() != 1 || child->local_plan->outputs.size() != 1) return {};
-        for (const auto &node : child->local_plan->nodes)
-            if (node.kind != LocalNodeKind::Input && node.kind != LocalNodeKind::Filter && node.kind != LocalNodeKind::Project) return {};
-        std::map<uint32_t, std::vector<const PlanTask *>> grouped;
-        std::set<uint32_t> seen;
-        for (const auto &t : child->tasks) {
-            if (t.inputs.size() != 1 || !t.inputs[0].producer || t.inputs[0].producer->stage_id != current ||
-                t.inputs[0].producer->partition != 0 || t.input_ports.size() != 1 || t.input_ports[0].kind != PartitionReadKind::Narrow ||
-                t.output_ports.size() != 1 || t.output_ports[0].layout != OutputLayout::Single ||
-                t.output_ports[0].buckets != 1 || t.output_ports[0].partition != 0) return {};
-            const auto parent_task = t.inputs[0].producer->task_id;
-            if (!task_map.count(parent_task) || !seen.insert(parent_task).second) return {};
-            grouped[task_map.at(parent_task)].push_back(&t);
-        }
-        if (seen.size() != task_map.size()) return {};
-        auto &updated = *std::find_if(result.plan.stages.begin(), result.plan.stages.end(), [&](const auto &s) { return s.id == child->id; });
-        updated.tasks.clear();
-        std::map<uint32_t, uint32_t> next_map;
-        for (const auto &entry : grouped) {
-            auto t = *entry.second.front();
-            t.inputs[0].producer->task_id = entry.first;
-            for (const auto *original : entry.second) next_map.emplace(original->id, t.id);
-            updated.tasks.push_back(std::move(t));
-        }
-        task_map = std::move(next_map);
-        current = child->id;
-        result.revised_stages.push_back(current);
+    if (!remap_consumer_chain(plan, result)) return {};
+    validate_plan(result.plan);
+    return result;
+}
+std::optional<CoalescedResultPlan> coalesce_join_partitions(const ExecutionPlan &plan, uint32_t stage_id,
+    const Materialization &left, const Materialization &right, uint64_t target_bytes) {
+    validate_plan(plan);
+    require(target_bytes > 0 && left.generation > 0 && right.generation > 0, "invalid Join coalescing bounds");
+    require(left.statistics.query_id == right.statistics.query_id && left.statistics.plan_sha256 == right.statistics.plan_sha256,
+        "Join materializations belong to different query plans");
+    const auto stage = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == stage_id; });
+    require(stage != plan.stages.end(), "unknown adaptive Join stage");
+    if (stage->operation != TaskOperation::LocalPlan || stage->tasks.size() < 2 || !stage->exchanges.empty() ||
+        stage->local_plan->inputs.size() != 2 || stage->local_plan->outputs.size() != 1) return {};
+    const LocalPlanNode *join = nullptr;
+    for (const auto &node : stage->local_plan->nodes) {
+        if (node.kind == LocalNodeKind::Aggregate || node.kind == LocalNodeKind::UnionAll) return {};
+        if (node.kind == LocalNodeKind::InnerJoin) { if (join) return {}; join = &node; }
     }
+    if (!join || !join->predicate || (*join->predicate)->kind != ExpressionKind::Compare || (*join->predicate)->name != "=") return {};
+    const auto &condition = **join->predicate;
+    if (condition.children.size() != 2 || condition.children[0]->kind != ExpressionKind::Column || condition.children[1]->kind != ExpressionKind::Column ||
+        condition.children[0]->relation_id == condition.children[1]->relation_id) return {};
+    using Block = std::tuple<uint32_t, uint32_t, uint32_t>;
+    std::array<std::map<Block, uint64_t>, 2> sizes;
+    std::array<uint32_t, 2> ports{}, exchanges{}, parents{};
+    uint32_t buckets = 0;
+    std::optional<DataType> key_type;
+    const std::array<const Materialization *, 2> views{{&left, &right}};
+    for (uint32_t side = 0; side < 2; ++side) {
+        auto child = join->children[side];
+        while (true) {
+            const auto node = std::find_if(stage->local_plan->nodes.begin(), stage->local_plan->nodes.end(), [&](const auto &n) { return n.id == child; });
+            if (node->kind == LocalNodeKind::Input) { ports[side] = node->input_port; break; }
+            if (node->kind != LocalNodeKind::Filter) return {};
+            child = node->children.front();
+        }
+        const auto read = std::find_if(stage->tasks[0].input_ports.begin(), stage->tasks[0].input_ports.end(), [&](const auto &p) { return p.port == ports[side]; });
+        if (read == stage->tasks[0].input_ports.end() || read->kind != PartitionReadKind::Shuffle) return {};
+        exchanges[side] = read->exchange;
+        parents[side] = views[side]->statistics.stage_id;
+        const auto parent = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == parents[side]; });
+        require(parent != plan.stages.end(), "unknown Join materialization stage");
+        const auto exchange = std::find_if(parent->exchanges.begin(), parent->exchanges.end(), [&](const auto &e) { return e.id == exchanges[side]; });
+        if (exchange == parent->exchanges.end() || exchange->kind != ExchangeKind::Hash || (side && exchange->buckets != buckets)) return {};
+        buckets = exchange->buckets;
+        const auto key = condition.children[0]->relation_id == side ? condition.children[0] : condition.children[1];
+        if (key->relation_id != side || key->column_id != exchange->key_field || (key_type && !(*key_type == key->type))) return {};
+        key_type = key->type;
+        std::map<uint32_t, ResultManifest> manifests;
+        for (const auto &block : views[side]->blocks) {
+            auto inserted = manifests.emplace(block.producer.task_id, ResultManifest{block.producer, parent->operation, {}});
+            require(inserted.first->second.identity == block.producer, "mixed Join producer attempts");
+            inserted.first->second.outputs.push_back(block.output);
+            require(sizes[side].emplace(Block{block.producer.task_id, block.output.port, block.output.partition}, block.output.bytes).second,
+                "duplicate Join materialization block");
+        }
+        std::vector<ResultManifest> selected;
+        for (const auto &entry : manifests) selected.push_back(entry.second);
+        const auto checked = summarize_stage(plan, views[side]->statistics.query_id, views[side]->statistics.plan_sha256, parent->id, selected);
+        require(encode_stage_statistics(checked) == encode_stage_statistics(views[side]->statistics), "Join statistics differ from complete blocks");
+    }
+    CoalescedResultPlan result{plan, left.statistics.stage_id, left.generation, left.statistics.query_id,
+        left.statistics.plan_sha256, left.statistics.selected, {}};
+    result.consumer_stage = stage_id; result.target_bytes = target_bytes; result.revised_stages = {stage_id};
+    result.secondary_source = AdaptiveSourceBinding{right.statistics.stage_id, right.generation, right.statistics.selected};
+    auto &tasks = std::find_if(result.plan.stages.begin(), result.plan.stages.end(), [&](const auto &s) { return s.id == stage_id; })->tasks;
+    tasks.clear();
+    PlanTask merged; std::vector<uint32_t> group; uint64_t bytes = 0;
+    const auto flush = [&] {
+        if (group.empty()) return;
+        tasks.push_back(std::move(merged)); result.task_groups.push_back(std::move(group)); group.clear(); bytes = 0;
+    };
+    for (const auto &task : stage->tasks) {
+        if (task.input_ports.size() != 2 || task.output_ports.size() != 1 || task.output_ports[0].layout != OutputLayout::Single ||
+            task.output_ports[0].buckets != 1 || task.output_ports[0].partition != 0) return {};
+        uint64_t task_bytes = 0;
+        std::array<const PlanInputPort *, 2> reads{};
+        std::array<std::set<uint32_t>, 2> bucket_sets;
+        for (uint32_t side = 0; side < 2; ++side) {
+            const auto read = std::find_if(task.input_ports.begin(), task.input_ports.end(), [&](const auto &p) { return p.port == ports[side]; });
+            if (read == task.input_ports.end() || read->kind != PartitionReadKind::Shuffle || read->exchange != exchanges[side]) return {};
+            reads[side] = &*read;
+            for (auto index : read->inputs) {
+                const auto &ref = *task.inputs[index].producer;
+                if (ref.stage_id != parents[side]) return {};
+                const auto block = sizes[side].find(Block{ref.task_id, ref.port, ref.partition});
+                require(block != sizes[side].end() && block->second <= UINT64_MAX - task_bytes, "missing or oversized Join input");
+                task_bytes += block->second; bucket_sets[side].insert(ref.partition);
+            }
+        }
+        if (bucket_sets[0] != bucket_sets[1]) return {};
+        if (!group.empty() && (task_bytes > target_bytes || bytes > target_bytes - task_bytes || merged.inputs.size()+task.inputs.size()>10000)) flush();
+        if (group.empty()) {
+            merged = task; merged.inputs.clear(); merged.input_ports.clear();
+            for (uint32_t side = 0; side < 2; ++side) { auto port = *reads[side]; port.inputs.clear(); merged.input_ports.push_back(std::move(port)); }
+        }
+        for (uint32_t side = 0; side < 2; ++side) for (auto index : reads[side]->inputs) {
+            merged.input_ports[side].inputs.push_back(static_cast<uint32_t>(merged.inputs.size())); merged.inputs.push_back(task.inputs[index]);
+        }
+        group.push_back(task.id); bytes = task_bytes > UINT64_MAX-bytes ? UINT64_MAX : bytes+task_bytes;
+    }
+    flush();
+    if (tasks.size() == stage->tasks.size() || !remap_consumer_chain(plan, result)) return {};
     validate_plan(result.plan);
     return result;
 }

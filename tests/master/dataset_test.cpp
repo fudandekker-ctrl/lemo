@@ -240,10 +240,63 @@ void adaptive_coalescing() {
     lifecycle.begin(consumer->id, {});
     rejects([&] { lifecycle.replace_unstarted_tasks(chain->plan, chain->revised_stages); });
 }
+void adaptive_join_coalescing() {
+    const auto plan = inner_join_plan({"/tmp/join-left-a.parquet", "/tmp/join-left-b.parquet"},
+        {"/tmp/join-right-a.parquet", "/tmp/join-right-b.parquet"}, 4);
+    const auto join = std::find_if(plan.stages.begin(), plan.stages.end(), [](const auto &stage) {
+        return stage.local_plan && std::any_of(stage.local_plan->nodes.begin(), stage.local_plan->nodes.end(),
+            [](const auto &node) { return node.kind == LocalNodeKind::InnerJoin; });
+    });
+    check(join != plan.stages.end() && join->tasks[0].input_ports.size() == 2);
+    std::vector<Materialization> views;
+    size_t producers = 0;
+    for (const auto &port : join->tasks[0].input_ports) {
+        const auto id = join->tasks[0].inputs[port.inputs[0]].producer->stage_id;
+        const auto parent = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == id; });
+        producers += parent->tasks.size();
+        std::vector<ResultManifest> manifests;
+        for (const auto &task : parent->tasks) {
+            ResultManifest manifest{{"join-adaptive", id, task.id, 0}, parent->operation, {}};
+            for (const auto &output : task.output_ports) for (uint32_t bucket = 0; bucket < output.buckets; ++bucket)
+                manifest.outputs.push_back({bucket, "/tmp/join-map-"+std::to_string(id)+"-"+std::to_string(task.id)+"-"+std::to_string(output.port)+"-"+std::to_string(bucket),
+                    5, 10, output.port});
+            manifests.push_back(std::move(manifest));
+        }
+        MaterializationState state(plan, "join-adaptive", std::string(64, 'a'));
+        views.push_back(state.commit(id, manifests));
+    }
+    const auto decision = coalesce_join_partitions(plan, join->id, views[0], views[1], producers*20+1);
+    check(decision && decision->task_groups.size() == 2 && decision->secondary_source &&
+        decision->secondary_source->selected == views[1].statistics.selected && decision->revised_stages.size() >= 2);
+    const auto revised = std::find_if(decision->plan.stages.begin(), decision->plan.stages.end(), [&](const auto &s) { return s.id == join->id; });
+    check(revised->tasks.size() == 2);
+    for (const auto &task : revised->tasks) {
+        std::set<uint32_t> left, right;
+        for (auto index : task.input_ports[0].inputs) left.insert(task.inputs[index].producer->partition);
+        for (auto index : task.input_ports[1].inputs) right.insert(task.inputs[index].producer->partition);
+        check(left == right && left.size() == 2);
+    }
+    check(!coalesce_join_partitions(plan, join->id, views[0], views[1], 1));
+    auto bad = views[1]; bad.statistics.port_partitions.begin()->second.stored_bytes++;
+    rejects([&] { coalesce_join_partitions(plan, join->id, views[0], bad, producers*20+1); });
+    bad = views[1]; bad.blocks.pop_back();
+    rejects([&] { coalesce_join_partitions(plan, join->id, views[0], bad, producers*20+1); });
+    bad = views[1]; bad.statistics.plan_sha256 = std::string(64, 'b');
+    rejects([&] { coalesce_join_partitions(plan, join->id, views[0], bad, producers*20+1); });
+    auto mispaired = plan;
+    auto &j = *std::find_if(mispaired.stages.begin(), mispaired.stages.end(), [&](const auto &s) { return s.id == join->id; });
+    const auto right_port = j.tasks[0].input_ports[1].port;
+    const auto &a = *std::find_if(j.tasks[0].input_ports.begin(), j.tasks[0].input_ports.end(), [&](const auto &p) { return p.port == right_port; });
+    const auto &b = *std::find_if(j.tasks[1].input_ports.begin(), j.tasks[1].input_ports.end(), [&](const auto &p) { return p.port == right_port; });
+    check(a.inputs.size() == b.inputs.size());
+    for (size_t i = 0; i < a.inputs.size(); ++i) std::swap(j.tasks[0].inputs[a.inputs[i]], j.tasks[1].inputs[b.inputs[i]]);
+    check(!coalesce_join_partitions(mispaired, join->id, views[0], views[1], producers*20+1));
+}
 int main() {
     try {
         tracker_ports();
         adaptive_coalescing();
+        adaptive_join_coalescing();
         tracker_table_handoff();
         const Schema schema{{1, "key", {}, true}, {2, "value", {}, true}};
         const std::vector<PlanInput> inputs{{"/tmp/source-a.parquet", {}}, {"/tmp/source-b.parquet", {}}};
