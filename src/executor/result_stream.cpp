@@ -9,30 +9,42 @@ struct ParquetResultStream::Impl {
     duckdb::unique_ptr<duckdb::QueryResult> result;
     duckdb::unique_ptr<duckdb::DataChunk> chunk;
     Schema schema;
+    std::string file;
     duckdb::idx_t position=0;
-    bool end=false;
+    bool end=false, initialized=false;
     std::atomic<bool> stopped{false};
     ~Impl() { chunk.reset();result.reset();duckdb_disconnect(&connection); }
 };
-ParquetResultStream::ParquetResultStream(std::shared_ptr<DuckDBInstance> instance,const std::string &file,Schema schema)
+ParquetResultStream::ParquetResultStream(std::shared_ptr<DuckDBInstance> instance,const std::string &file,Schema schema,
+                                       ResultStreamStart start)
     : impl_(std::make_unique<Impl>()) {
     validate_schema(schema);if(!instance)throw std::invalid_argument("missing result database");
     impl_->instance=std::move(instance);impl_->schema=std::move(schema);
+    impl_->file=file;
     if(duckdb_connect(impl_->instance->database_,&impl_->connection)==DuckDBError)throw std::runtime_error("result connection failed");
+    if(start==ResultStreamStart::Immediate)initialize();
+}
+void ParquetResultStream::initialize() {
+    if(impl_->stopped.load())throw Cancelled();
+    if(impl_->initialized)return;
     auto &connection=*reinterpret_cast<duckdb::Connection *>(impl_->connection);
-    impl_->result=connection.SendQuery("SELECT * FROM read_parquet("+sql_string(file)+")");
+    impl_->result=connection.SendQuery("SELECT * FROM read_parquet("+sql_string(impl_->file)+")");
+    if(impl_->stopped.load())throw Cancelled();
     if(impl_->result->HasError())throw std::runtime_error(impl_->result->GetError());
     if(impl_->result->types.size()!=impl_->schema.size())throw std::runtime_error("result schema width changed");
     for(size_t i=0;i<impl_->schema.size();++i)
         if(impl_->result->types[i].ToString()!=type_sql(impl_->schema[i].type) || impl_->result->names[i]!=impl_->schema[i].name)
             throw std::runtime_error("result schema changed");
+    impl_->initialized=true;
 }
 ParquetResultStream::~ParquetResultStream()=default;
 std::optional<ResultRow> ParquetResultStream::next() {
     if(impl_->stopped.load())throw Cancelled();
     if(impl_->end)return {};
+    initialize();
     if(!impl_->chunk || impl_->position==impl_->chunk->size()) {
         impl_->chunk=impl_->result->Fetch();impl_->position=0;
+        if(impl_->stopped.load())throw Cancelled();
         if(!impl_->chunk || !impl_->chunk->size()) {
             if(impl_->result->HasError())throw std::runtime_error(impl_->result->GetError());
             impl_->end=true;return {};
@@ -59,6 +71,7 @@ std::optional<ResultRow> ParquetResultStream::next() {
             row.push_back(std::move(text));
         }
     }
+    if(impl_->stopped.load())throw Cancelled();
     ++impl_->position;return row;
 }
 void ParquetResultStream::request_stop() {

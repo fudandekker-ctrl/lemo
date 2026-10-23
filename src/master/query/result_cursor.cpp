@@ -23,7 +23,8 @@ std::string ResultCursor::fetch(uint64_t sequence) {
         while(batch.rows.size()<descriptor_.limits.rows) {
             while(!pending_ && file_index_<files_.size()) {
                 if(stopping_)throw Cancelled();
-                if(!stream_)std::atomic_store(&stream_,std::make_shared<ParquetResultStream>(instance_,files_[file_index_],descriptor_.schema));
+                if(!stream_)std::atomic_store(&stream_,std::make_shared<ParquetResultStream>(instance_,files_[file_index_],descriptor_.schema,
+                    ResultStreamStart::Deferred));
                 if(stopping_) {stream_->request_stop();throw Cancelled();}
                 pending_=stream_->next();
                 if(!pending_) {
@@ -38,6 +39,7 @@ std::string ResultCursor::fetch(uint64_t sequence) {
             }
             bytes+=size;batch.rows.push_back(std::move(*pending_));pending_.reset();
         }
+        if(stopping_)throw Cancelled();
         auto response=encode_result_batch(batch,descriptor_.limits);
         wire_text::require(next_!=UINT64_MAX,"cursor sequence exhausted");
         last_=std::move(response);++next_;ended_=batch.end;

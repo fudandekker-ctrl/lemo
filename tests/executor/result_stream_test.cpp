@@ -26,6 +26,19 @@ int main() {
         auto wrong=schema;wrong[0].type={TypeKind::Integer};rejects([&]{ParquetResultStream invalid(instance,file.string(),wrong);});
         ParquetResultStream stopped(instance,file.string(),schema);stopped.request_stop();rejects([&]{stopped.next();});
         ParquetResultStream healthy(instance,file.string(),schema);check(bool(healthy.next()));
+        ParquetResultStream deferred(instance,file.string(),schema,ResultStreamStart::Deferred);
+        const auto deferred_row=deferred.next();
+        check(deferred_row && deferred_row->size()==6 && (*deferred_row)[0]=="0" && !(*deferred_row)[1] &&
+            (*deferred_row)[4]=="99999999999999999999999999999999999999");
+        ParquetResultStream deferred_wrong(instance,file.string(),wrong,ResultStreamStart::Deferred);
+        rejects([&]{deferred_wrong.next();});
+        // Deferred construction must neither open nor bind the missing file.
+        ParquetResultStream unopened(instance,(root/"absent.parquet").string(),schema,ResultStreamStart::Deferred);
+        unopened.request_stop();bool cancelled_before_open=false;
+        try {unopened.next();}catch(const Cancelled &){cancelled_before_open=true;}
+        check(cancelled_before_open);
+        ParquetResultStream isolated(instance,file.string(),schema,ResultStreamStart::Deferred);
+        check(bool(isolated.next()));
         const auto big=root/"big.parquet";db.query("COPY (SELECT repeat('x',600000)::VARCHAR AS label) TO "+sql_string(big.string())+" (FORMAT PARQUET)");
         ParquetResultStream huge(instance,big.string(),{{1,"label",{TypeKind::Varchar},true}});rejects([&]{huge.next();});
         std::cout<<"PASS one-chunk result stream, exact scalar types, NULL/Unicode/decimal, schema rejection, cancellation isolation and oversized cell bound\n";
