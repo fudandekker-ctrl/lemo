@@ -58,6 +58,8 @@ public:
     // durable selection marker. Does not produce a downloadable merged Parquet.
     // Admission receives a conservative total of retained/download candidate
     // bytes before transferring payloads; its owner retains quota through cleanup.
+    // Returns the just-published validated file list without a second payload
+    // scan. Recovery still validates the durable marker and every payload.
     std::vector<std::filesystem::path> execute_partitioned(const ExecutionPlan &plan,
         std::function<void(uint64_t)> admit_bytes = {});
     // Requires a WriteTable result stage and identity result_sql. Preserves one

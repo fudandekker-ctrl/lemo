@@ -65,6 +65,9 @@ struct NetworkCoordinator::Impl {
     bool preserve_publication_staging = false;
     bool table_mode = false, partitioned_result = false;
     std::function<void(uint64_t)> admit_result_bytes;
+    // Populated only after this execution publishes its validated local files.
+    // Recovery continues to derive its authority from the durable marker.
+    std::vector<fs::path> partitioned_files;
     std::vector<ResultManifest> table_outputs;
     NativeWriteCallbacks native_write;
     PrepareTablePublication prepare_publication;
@@ -833,6 +836,8 @@ struct NetworkCoordinator::Impl {
         size_t count = 0;
         for (const auto &item : selected) for (const auto &file : item.local.outputs) if (file.port == port) ++count;
         check(count > 0 && count <= 10000, "partitioned result file count outside limit");
+        std::vector<fs::path> files;
+        files.reserve(count);
         std::ostringstream marker;
         marker << "CSPARK_RESULT_FILES 1\n" << std::quoted(query) << ' ' << count << '\n';
         size_t index = 0;
@@ -845,6 +850,7 @@ struct NetworkCoordinator::Impl {
             const auto hash = fingerprint_local_file(job / name, [this] { check_cancelled(); });
             check(hash.bytes == file.bytes && hash.sha256 == item.sha256.at(i), "partitioned result payload changed");
             marker << std::quoted(name) << ' ' << hash.bytes << ' ' << std::quoted(hash.sha256) << '\n';
+            files.push_back(job / name);
         }
         const auto staged = job / "result-files.tmp";
         { std::ofstream out(staged); out << marker.str(); out.close(); check(bool(out), "cannot stage partitioned result"); }
@@ -853,6 +859,7 @@ struct NetworkCoordinator::Impl {
         write_query_fence(job, query, QueryFence::Publishing);
         save_query_publication(job, query, "result-files.txt", staged);
         publish_local_file(staged, job / "result-files.txt");
+        partitioned_files = std::move(files);
         terminal = true;
         return job / "result-files.txt";
     }
@@ -973,7 +980,11 @@ std::vector<fs::path> NetworkCoordinator::execute_partitioned(const ExecutionPla
     impl_->partitioned_result = true;
     impl_->admit_result_bytes = std::move(admit_bytes);
     execute(plan);
-    return read_partitioned_result(impl_->job, impl_->query);
+    // finish_partitioned already checks every adopted payload before committing
+    // the marker. cleanup retains result-data. Rehashing here would reread the
+    // entire result after publication and outside the cancellable preparation.
+    check(!impl_->partitioned_files.empty(), "partitioned execution did not publish its files");
+    return std::move(impl_->partitioned_files);
 }
 std::vector<ResultManifest> NetworkCoordinator::execute_table(const ExecutionPlan &plan, NativeWriteCallbacks native) {
     check(bool(native.prepare) == bool(native.confirm), "incomplete native write callbacks");
