@@ -7,3 +7,7 @@
 现有持久 Stage 轮次原样关联 TaskSet 事件，旧轮次结果和排队项清理不能覆盖或删除新轮次；Task Attempt 编号、注册围栏、检查点、取消与总预算保持。Worker/DuckDB 计算、线协议、Shuffle 数据面、Catalog/TM、AQE 和缓存不扩展。
 
 本期状态：完成，最终完整回归 50/50 通过（660.11s）；映射、验收及限制见 [S02 记录](../work-items/S02-event-recovery.md)。已完成验证，作为独立本地提交保存，不推送。
+
+## 后续交接
+
+S02 已保存为本地提交 `8d8d696`，未推送。分布式计算的整体计划见[整体实施计划](distributed-compute-plan.md)；本次仅整理路线与验收，不启动 S03 或扩大 S02 范围。
