@@ -194,6 +194,9 @@ if(BUILD_TESTING)
       add_test(NAME hudi_cow COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_open_tables.py" $<TARGET_FILE:cspark>
         --bridge "${CMAKE_SOURCE_DIR}/.deps/hudi/run" --oracle "${CMAKE_SOURCE_DIR}/.deps/hudi/oracle")
       set_tests_properties(hudi_cow PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
+      add_test(NAME hudi_distributed COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_hudi_distributed.py" $<TARGET_FILE:cspark>
+        "${CMAKE_SOURCE_DIR}/.deps/hudi/run" "${CMAKE_SOURCE_DIR}/.deps/hudi/oracle")
+      set_tests_properties(hudi_distributed PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
     endif()
     add_test(NAME pg_resident_catalog COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:cspark> "${CSPARK_PG_FRONTEND_DEPS}" $<TARGET_FILE:cspark_pg> "${CMAKE_SOURCE_DIR}/.deps/duckdb_extensions")
     set_tests_properties(pg_resident_catalog PROPERTIES TIMEOUT 120)

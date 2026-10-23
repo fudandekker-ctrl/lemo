@@ -37,17 +37,17 @@ import java.util.stream.Collectors;
 
 /** Restricted local COW adapter. Native Hudi owns files, timeline and rollback. */
 public final class Main {
-    private static final Configuration CONF = new Configuration();
+    static final Configuration CONF = new Configuration();
     private static final String OP = "cspark.operation", REQUEST = "cspark.request.sha256";
-    private static void require(boolean ok, String message) {
+    static void require(boolean ok, String message) {
         if (!ok) throw new IllegalArgumentException(message);
     }
-    private static Path path(String value) { return Path.of(value).toAbsolutePath().normalize(); }
-    private static HadoopStorageConfiguration storage() { return new HadoopStorageConfiguration(CONF); }
+    static Path path(String value) { return Path.of(value).toAbsolutePath().normalize(); }
+    static HadoopStorageConfiguration storage() { return new HadoopStorageConfiguration(CONF); }
     private static String sha(byte[] bytes) throws Exception {
         return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
     }
-    private static String sha(Path file) throws Exception {
+    static String sha(Path file) throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         try (InputStream in = Files.newInputStream(file)) {
             byte[] bytes = new byte[65536]; int n;
@@ -55,13 +55,13 @@ public final class Main {
         }
         return HexFormat.of().formatHex(digest.digest());
     }
-    private static void directories(Path dir) throws Exception {
+    static void directories(Path dir) throws Exception {
         if (Files.isDirectory(dir)) return;
         directories(dir.getParent());
         try { Files.createDirectory(dir); } catch (FileAlreadyExistsException exists) { require(Files.isDirectory(dir), "directory path occupied"); }
         try (FileChannel parent = FileChannel.open(dir.getParent(), StandardOpenOption.READ)) { parent.force(true); }
     }
-    private static void durable(Path file, byte[] bytes) throws Exception {
+    static void durable(Path file, byte[] bytes) throws Exception {
         directories(file.getParent());
         Path temp = Files.createTempFile(file.getParent(), ".cspark-", ".tmp");
         try {
@@ -74,18 +74,18 @@ public final class Main {
             try (FileChannel dir = FileChannel.open(file.getParent(), StandardOpenOption.READ)) { dir.force(true); }
         } finally { Files.deleteIfExists(temp); }
     }
-    private static Properties load(Path file) throws Exception {
+    static Properties load(Path file) throws Exception {
         Properties p = new Properties();
         try (InputStream in = Files.newInputStream(file)) { p.load(in); }
         require("1".equals(p.getProperty("version")), "unsupported adapter record version");
         return p;
     }
-    private static void save(Path file, Properties p) throws Exception {
+    static void save(Path file, Properties p) throws Exception {
         p.setProperty("version", "1");
         ByteArrayOutputStream out = new ByteArrayOutputStream(); p.store(out, "cspark Hudi COW prototype");
         durable(file, out.toByteArray());
     }
-    private static HoodieTableMetaClient meta(Path table) {
+    static HoodieTableMetaClient meta(Path table) {
         HoodieTableMetaClient m = HoodieTableMetaClient.builder().setConf(storage()).setBasePath(table.toString()).build();
         require(m.getTableType() == HoodieTableType.COPY_ON_WRITE, "only COW supported");
         require("8".equals(m.getTableConfig().getProps().getProperty("hoodie.table.version")), "only Hudi table version 8 supported; automatic upgrade forbidden");
@@ -102,7 +102,7 @@ public final class Main {
         }
         return schema;
     }
-    private static int kind(Schema s) {
+    static int kind(Schema s) {
         s = scalar(s);
         require(s.getLogicalType() == null || "date".equals(s.getLogicalType().getName()), "logical type unsupported");
         if (s.getLogicalType() != null) return 4;
@@ -208,7 +208,7 @@ public final class Main {
     private static Path local(String uri) {
         return uri.startsWith("file:") ? Path.of(java.net.URI.create(uri)).toAbsolutePath().normalize() : path(uri);
     }
-    private static HoodieWriteConfig config(Path table, Schema s) {
+    static HoodieWriteConfig config(Path table, Schema s) {
         Properties p = new Properties();
         p.setProperty("hoodie.metadata.enable", "false");
         p.setProperty("hoodie.clean.automatic", "false"); p.setProperty("hoodie.archive.automatic", "false");
@@ -250,6 +250,9 @@ public final class Main {
         return false;
     }
     private static void write(Path table, Path dir, String operation, Path input, boolean resume, boolean abort) throws Exception {
+        write(table, dir, operation, input, resume, abort, List.of());
+    }
+    private static void write(Path table, Path dir, String operation, Path input, boolean resume, boolean abort, List<String> dispatch) throws Exception {
         directories(dir);
         try (FileChannel channel = FileChannel.open(table.resolveSibling(table.getFileName() + ".cspark-writer.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
              FileLock ignored = channel.tryLock()) {
@@ -259,7 +262,10 @@ public final class Main {
             Path record = dir.resolve("operation.properties"); Properties p;
             if (Files.exists(record)) {
                 p = load(record); require(table.toString().equals(p.getProperty("table")), "operation table changed");
-                if (operation != null) require(operation.equals(p.getProperty("operation")) && input.toString().equals(p.getProperty("input")) && sha(input).equals(p.getProperty("input.sha")), "operation request changed");
+                if (operation != null) {
+                    require(dispatch.isEmpty() ? !p.containsKey("distributed.binary") : dispatch.get(0).equals(p.getProperty("distributed.binary")) && String.join(",", dispatch.subList(1, dispatch.size())).equals(p.getProperty("distributed.workers")), "distributed request changed");
+                    require(operation.equals(p.getProperty("operation")) && input.toString().equals(p.getProperty("input")) && sha(input).equals(p.getProperty("input.sha")), "operation request changed");
+                }
             } else {
                 require(!resume && !abort && operation != null && operation.matches("[A-Za-z0-9_-]{1,128}"), "operation record missing/invalid");
                 require(!Files.exists(table.resolve(".cspark/operations/" + operation + ".properties")), "operation record lost: UNKNOWN; cannot reconstruct as a new write");
@@ -267,7 +273,13 @@ public final class Main {
                 p.setProperty("table.config.sha", sha(table.resolve(".hoodie/hoodie.properties")));
                 p.setProperty("input", input.toString()); p.setProperty("input.sha", sha(input)); p.setProperty("schema", s.toString());
                 p.setProperty("request", sha((table + "\n" + operation + "\n" + p.getProperty("input.sha") + "\n" + s).getBytes(StandardCharsets.UTF_8)));
-                p.setProperty("state", "prepared"); save(record, p);
+                p.setProperty("state", "prepared");
+                if (!dispatch.isEmpty()) {
+                    p.setProperty("distributed.binary", dispatch.get(0));
+                    p.setProperty("distributed.workers", String.join(",", dispatch.subList(1, dispatch.size())));
+                    p.setProperty("request", sha((p.getProperty("request") + "\ndistributed\n" + dispatch).getBytes(StandardCharsets.UTF_8)));
+                }
+                save(record, p);
             }
             require(sha(table.resolve(".hoodie/hoodie.properties")).equals(p.getProperty("table.config.sha")), "target table configuration changed");
             // One logical operation has one durable home, even if a caller uses
@@ -284,10 +296,12 @@ public final class Main {
             require(!p.getProperty("state").equals("committed"), "recorded commit lacks native evidence: UNKNOWN");
             require(!p.getProperty("state").equals("aborted") || abort, "operation aborted");
             require(s.toString().equals(p.getProperty("schema")), "schema changed");
+            if (p.containsKey("distributed.binary")) require(!m.getTableConfig().isMetadataTableAvailable(), "distributed metadata table indexes unsupported");
             try (HoodieJavaWriteClient<OverwriteWithLatestAvroPayload> client = new HoodieJavaWriteClient<>(new HoodieJavaEngineContext(storage()), config(table, s))) {
                 String old = p.getProperty("instant", "");
                 if (!old.isEmpty()) {
                     require(resume || abort, "unfinished operation: use resume or abort");
+                    if (p.containsKey("distributed.binary")) Distributed.seal(dir.resolve(old));
                     if (!rolledBack(m, old)) {
                         boolean pending = m.reloadActiveTimeline().getCommitsTimeline().filterInflightsAndRequested().getInstantsAsStream().anyMatch(i -> i.requestedTime().equals(old));
                         pending |= client.getTableServiceClient().getPendingRollbackInfo(m, old, false).isPresent();
@@ -317,7 +331,10 @@ public final class Main {
                 }
                 String instant = client.createNewInstantTime(); p.setProperty("instant", instant); p.setProperty("state", "writing"); save(record, p);
                 client.startCommitWithTime(instant);
-                List<WriteStatus> statuses = client.bulkInsert(records, instant);
+                List<WriteStatus> statuses;
+                if (p.containsKey("distributed.binary")) {
+                    statuses = Distributed.run(client, table, dir, p, s, input, records.size());
+                } else statuses = client.bulkInsert(records, instant);
                 require(statuses.stream().noneMatch(w -> w.hasErrors() || w.hasGlobalError()), "native write contains errors");
                 p.setProperty("state", "ready"); save(record, p);
                 System.out.println("ready=" + instant); System.out.flush();
@@ -332,10 +349,12 @@ public final class Main {
     }
     public static void main(String[] args) throws Exception {
         require(args.length >= 3, "create/read/write/resume/status/abort TABLE ...");
+        if (args[0].startsWith("distributed-")) { Distributed.command(args); return; }
         Path table = args[0].equals("create") ? path(args[1]) : path(args[1]).toRealPath();
         switch (args[0]) {
             case "create": require(args.length == 4, "create TABLE SCHEMA KEY"); create(table, path(args[2]), args[3]); break;
             case "read": require(args.length == 3, "read TABLE RECEIPT"); read(table, path(args[2])); break;
+            case "write-distributed": require(args.length >= 7, "write-distributed TABLE OPDIR OP INPUT BINARY WORKERS..."); write(table, path(args[2]), args[3], path(args[4]), false, false, Arrays.asList(args).subList(5, args.length)); break;
             case "write": require(args.length == 5, "write TABLE OPDIR OP INPUT"); write(table, path(args[2]), args[3], path(args[4]), false, false); break;
             case "resume": case "abort": require(args.length == 3, "resume/abort TABLE OPDIR"); write(table, path(args[2]), null, null, args[0].equals("resume"), args[0].equals("abort")); break;
             case "status": {

@@ -13,6 +13,10 @@
 #include <iomanip>
 #include <iostream>
 #include <spawn.h>
+#include <thread>
+#include <chrono>
+#include <signal.h>
+#include <sstream>
 #include <set>
 #include <stdexcept>
 #include <sys/wait.h>
@@ -26,7 +30,7 @@ void require(bool ok, const std::string &message) {
     if (!ok) throw std::invalid_argument(message);
 }
 fs::path absolute(const std::string &value) { return fs::absolute(value).lexically_normal(); }
-void bridge(std::vector<std::string> args) {
+void bridge(std::vector<std::string> args, const std::atomic<bool> *stop = nullptr) {
     const auto configured = std::getenv("CSPARK_HUDI_BRIDGE");
     std::string executable = configured ? configured : CSPARK_HUDI_BRIDGE;
     require(fs::is_regular_file(executable), "provision Hudi first: scripts/bootstrap_hudi.py --java-home JDK17");
@@ -53,7 +57,13 @@ void bridge(std::vector<std::string> args) {
     posix_spawn_file_actions_destroy(&actions); close(fd);
     require(error == 0, "cannot start Hudi bridge: " + std::string(std::strerror(error)));
     int status = 0; pid_t waited;
-    do { waited = waitpid(child, &status, 0); } while (waited < 0 && errno == EINTR);
+    do {
+        waited = waitpid(child, &status, stop ? WNOHANG : 0);
+        if (waited == 0) {
+            if (stop->load()) { kill(child, SIGKILL); do { waited = waitpid(child, &status, 0); } while (waited < 0 && errno == EINTR); break; }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    } while (waited == 0 || (waited < 0 && errno == EINTR));
     require(waited == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
             "Hudi bridge failed; retain input/operation and use hudi-status before retry");
 }
@@ -120,9 +130,46 @@ void bind_hudi_scan(ExecutionPlan &plan, const TableDefinition &source, Schema p
     validate_plan(plan);
 }
 }
+void write_native_table(const fs::path &source, const TaskIdentity &identity, const std::string &context, const std::atomic<bool> *stop) {
+    std::istringstream in(context); std::string connector, epoch; unsigned version;
+    require(bool(in >> connector >> version >> std::quoted(epoch)) && connector == "hudi-cow" && version == 1, "unsupported native write context");
+    in >> std::ws; require(in.eof() && fs::path(epoch).is_absolute(), "invalid native write epoch");
+    bridge({"distributed-attempt", epoch, remote_task_key(identity), source.string()}, stop);
+}
+
 bool run_open_table_cli(int argc, char **argv) {
     if (argc < 2) return false;
     const std::string command = argv[1];
+    if (command == "hudi-dispatch") {
+        require(argc >= 6, "hudi-dispatch EPOCH INPUT WORKER WORKER...");
+        const auto epoch = absolute(argv[2]), input = absolute(argv[3]);
+        auto source = discover_parquet_table({input});
+        ExecutionPlan plan; plan.partition_count = 2; plan.partition_rule = PartitionRule::DuckDBHash; plan.result_stage = 1;
+        PlanStage map; map.id = 0; map.operation = TaskOperation::HashProject;
+        map.input_schema = map.output_schema = source.schema; map.local_sql = "SELECT * FROM input";
+        map.partition_key = source.schema.front().name;
+        PlanTask producer; producer.id = 0; producer.inputs.push_back({input, {}}); map.tasks.push_back(producer);
+        PlanStage sink; sink.id = 1; sink.operation = TaskOperation::WriteTable;
+        sink.input_schema = sink.output_schema = source.schema; sink.local_sql = "SELECT * FROM input";
+        for (uint32_t i = 0; i < 2; ++i) { PlanTask task; task.id = i; task.output_partition = i; task.inputs.push_back({{}, ProducerPartition{0, 0, i}}); sink.tasks.push_back(task); }
+        plan.stages = {map, sink};
+        std::vector<Endpoint> workers; for (int i = 4; i < argc; ++i) workers.push_back(Endpoint::parse(argv[i]));
+        NetworkCoordinator coordinator(epoch / "dispatch", workers);
+        NativeWriteCallbacks native;
+        native.prepare = [&](const TaskIdentity &id) {
+            bridge({"distributed-reserve", epoch.string(), remote_task_key(id), std::to_string(id.task_id), std::to_string(id.attempt_id)});
+            std::ostringstream out; out << "hudi-cow 1 " << std::quoted(epoch.string()); return out.str();
+        };
+        native.confirm = [&](const TaskIdentity &id, const std::string &, const ResultManifest &result) {
+            require(result.outputs.size() == 1, "incomplete native task result");
+            bridge({"distributed-verify", epoch.string(), remote_task_key(id), std::to_string(result.outputs[0].rows)});
+        };
+        const auto selected = coordinator.execute_table(plan, std::move(native));
+        const auto staging = epoch / "selected.tmp";
+        { std::ofstream out(staging); for (const auto &m : selected) out << remote_task_key(m.identity) << ' ' << m.outputs.at(0).rows << '\n';
+          out.close(); require(bool(out), "cannot persist native selection"); }
+        publish_local_file(staging, epoch / "selected.txt"); return true;
+    }
     if (command == "hudi-create") {
         require(argc == 5, "hudi-create TABLE SCHEMA.avsc RECORD_KEY");
         bridge({"create", absolute(argv[2]).string(), absolute(argv[3]).string(), argv[4]}); return true;
@@ -153,7 +200,7 @@ bool run_open_table_cli(int argc, char **argv) {
     }
     require(!fs::exists(job) && !sql.empty() && !alias.empty() && !workers.empty(), "new job, SQL, alias and Workers required");
     const bool hudi = command == "hudi-sql";
-    require(hudi ? (!table.empty() && output.empty() && (mode.empty() || mode == "bulk-insert") && mode.empty() == operation.empty()) :
+    require(hudi ? (!table.empty() && output.empty() && (mode.empty() || mode == "bulk-insert" || mode == "distributed-bulk-insert") && mode.empty() == operation.empty()) :
         (table.empty() && mode.empty() && operation.empty() && !inputs.empty()), "unsupported table/write options");
     require(output.empty() || !fs::exists(output), "file output already exists; no overwrite/transaction implied");
     Schema physical;
@@ -165,7 +212,11 @@ bool run_open_table_cli(int argc, char **argv) {
     const auto result = coordinator.execute(plan);
     if (!mode.empty()) {
         const auto dir = job / "hudi-operation";
-        bridge({"write", table.string(), dir.string(), operation, result.string()});
+        if (mode == "distributed-bulk-insert") {
+            std::vector<std::string> args{"write-distributed", table.string(), dir.string(), operation, result.string(), absolute(argv[0]).string()};
+            for (const auto &worker : workers) args.push_back(worker.str());
+            bridge(std::move(args));
+        } else bridge({"write", table.string(), dir.string(), operation, result.string()});
         std::cout << "operation_directory=" << dir << '\n';
     } else if (!output.empty()) {
         publish_local_file(result, output);

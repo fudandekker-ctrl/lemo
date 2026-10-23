@@ -73,7 +73,7 @@ Hudi 建表使用 Avro 用户 Schema，例如：
 
 ## 写入、确认与恢复
 
-现有 Worker 只生成计算结果；master 已选择有效输出并生成单个 `result.parquet` 后，适配进程把数据转换为 HoodieRecord，再调用 `bulkInsert(autoCommit=false)`。单次最多 100000 行，显式检查记录及全局错误。
+默认 `--write bulk-insert` 中，Worker 只生成计算结果；master 已选择有效输出并生成单个 `result.parquet` 后，适配进程把数据转换为 HoodieRecord，再调用 `bulkInsert(autoCommit=false)`。单次最多 100000 行，显式检查记录及全局错误。
 
 原生 Writer 完成后先持久保存 `ready`，在同一存活客户端上接收 `commit` 控制命令，再显式提交。Java 进程可直接运行 `.deps/hudi/run write TABLE OPDIR OP INPUT`，等待标准输入的一行 `commit`；CLI 自动发送该命令。查询成功要求重新读取原生 completed commit metadata，匹配 operation ID 和请求摘要。
 
@@ -89,10 +89,31 @@ Hudi 建表使用 Avro 用户 Schema，例如：
 
 计算输出、操作记录、表内操作目录登记和读记录均须保留。适配不实现广泛 orphan 删除，也不回收原生文件。CLI 的 Ctrl-C/断线不代表原生写入被撤销；确认 Java 进程已退出后再恢复，状态以原生证据为准。
 
+## 分布式原生 Writer 原型
+
+```sh
+./build/cspark hudi-sql /absolute/new-job --table /absolute/orders \
+  --input /absolute/input.parquet --sql 'SELECT user_id,amount FROM t' \
+  --worker HOST1:PORT --worker HOST2:PORT \
+  --write distributed-bulk-insert --operation distributed-one
+```
+
+该入口复用 SELECT 计算结果作为保留输入，再交给一个写入 Stage DAG：hash 分发为两个逻辑分片，两个 WriteTable 任务各自执行原生 `HoodieCreateHandle`，写 Hudi base files 与 direct markers。当前使用静态 `--worker` CLI 入口，不接常驻 Query service 的表写入；需要 2–32 个不同 Worker 地址（当前逻辑写分片固定为 2）；这些进程须能访问相同绝对路径的表、操作目录和相同版本的 Hudi launcher。当前只验证同机 loopback，不支持物理多机或远端文件系统；拒绝已启用 metadata table 索引的目标。
+
+一个协调端 Java 客户端持有操作锁，创建 instant，执行原生 preWrite/inflight 转换并最终 commit。它启动 CLI 的内部 `hudi-dispatch` 来复用现有 NetworkCoordinator 与 Attempt 调度；不启动 Spark。CLI 注入的 Worker 回调只负责调用原生 Worker 写入。Remote v6 仅携带有界、不透明的 native-write context；master 不解释 Hudi timeline 或 write stats，普通 TaskSpec/计算算子及 Catalog publication 契约保持原样。
+
+每个 Attempt 先持久分配独立 UUID file prefix；Worker 持有 epoch 共享文件锁及 Attempt 独占锁，完整关闭原生句柄后保存全量 native write stats、输入摘要、文件摘要和行数。相同 Attempt 在 Worker 内幂等接收；已产生部分写入且没有完整 receipt 的 Attempt 不原地重写。失败后的新 Attempt 使用新 prefix。原生 BLOOM 信息在文件中生成，不更新外部索引。
+
+master 在选择结果前，调用连接器校验 receipt 身份、行数、路径、文件字节与 SHA-256。写入 Stage 完成后，CLI 从调度器选中的完整结果发布精确选择列表；原生协调端逐项重验，检查分片唯一性与总行数，再调用原生 commit/finalize；marker 中未选中 Attempt 的文件交给 Hudi 原生 finalize 清理。原生提交 metadata 仍绑定 operation 和 request，不从成功 RPC 推断提交。
+
+提交与恢复前，连接器用 epoch 独占文件锁封闭旧轮次。若 Worker daemon 已退出但 Java 子进程仍写入，拿不到独占锁就停在 Unknown，不回滚、不提交；必须先等待/终止该写进程。封闭状态持久化后，迟到的旧写入请求被拒绝。恢复用原 `hudi-resume`：先确认 active/archived commit；未提交则在围栏后原生回滚，并从保留输入启动新 instant。恢复不继续旧调度查询，也不跨进程复用旧 WriteStatus；普通 `resume-query` 不是该写入的恢复入口。
+
+这是同机共享目录上的分布式写入原型，仍有显著成本：SELECT 最终结果先物化、写分发阶段保留普通 Parquet 交接和 Coordinator 镜像、适配器读取与校验数据；不是流水线直接落表，也不宣称性能或 JVM 内存受 Worker DuckDB 预算控制。仍无推测执行、并发原生写者、MOR、分区、PG 直接 DML 或 HA。实际验证见[分布式写入交付记录](work-items/hudi-distributed-writer.md)。
+
 ## 验证入口
 
 ```sh
-ctest --test-dir build -R '^(file_tables|hudi_cow)$' --output-on-failure
+ctest --test-dir build -R '^(file_tables|hudi_cow|hudi_distributed)$' --output-on-failure
 ```
 
 配置时存在 `.deps/hudi/run`、`.deps/hudi/oracle` 和 `CSPARK_S3_TEST_PYTHON`（复用已有 PyArrow 测试环境）才注册 Hudi 集成测试。测试采用两个真实 Worker、独立 Spark/Hudi oracle，比较完整行多重集合，并覆盖固定旧视图、原身份确认及原生写入进程退出。测试故障由 `oracle/Probe.java` 的独立 Java agent 在测试进程中制造，正常启动不加载 agent；Byte Buddy 1.14.18 仅为测试依赖。覆盖提交完成/回滚计划持久化/回滚完成后、本地记录更新前的真实 SIGKILL，并执行原生归档后确认。只构建成功不构成互操作验证；初版证据见[原型交付](work-items/open-table-prototype.md)，当前证据见[补强记录](work-items/open-table-hardening.md)。

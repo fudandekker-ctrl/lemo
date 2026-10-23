@@ -49,3 +49,5 @@ M02 已完成并纳入上表；[原始任务卡](M02-master-worker-compute.md)�
 
 - [Hudi COW 与无事务表](open-table-prototype.md)：main `a6f6530` 上的独立原型；当前验证以记录为准，不表示完整生态兼容。
 - [开源表读取与恢复补强](open-table-hardening.md)：原生 Hudi 文件直接扫描、真实进程退出恢复与归档提交确认；分布式 Writer 仅评估。
+
+- [Hudi 分布式原生 Writer](hudi-distributed-writer.md)：同机共享目录、原生句柄写入、既有 Attempt 选择与原生统一提交；验证结果以交付记录为准。

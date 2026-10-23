@@ -498,3 +498,9 @@ Worker 的 DuckDB 执行管理已独立到 `cspark_worker`，单节点共享实�
 默认便利入口及公共 BoundPlan v1/v2/v3 均可生成 ExecutionPlan v3 / Task v2。`typed_recovery` 使用真实进程 Worker，在生产者已完整选择、消费者尚未预留时 SIGKILL Coordinator，再由正式 `resume-query` 恢复。验证旧已选输出/镜像复用、同一 Worker 持久身份的新 incarnation、镜像丢失后的原图血缘重算，以及原 max_attempts=1 时禁止再分配尝试并持久失败围栏。原执行计划字节保持不变，成功结果与 DuckDB 袋语义对照；成功后回收中间文件。
 
 同一测试还验证类型化请求首次 submit 响应丢失后重复提交，Worker 只执行一次。消费者在途多次中断、取消、FIFO 与迟到结果等原兼容网络场景仍保留；新旧测试的最终完整回归结果见 M02 验收记录，开发期聚焦通过不等于最终验收。
+
+## Remote v6：可选原生表写入
+
+Remote v6 沿用 v4 的输入分类、has_publication 和 v5 的 registration（独立 Worker 可为空），末尾新增 `native_write "OPAQUE_CONTEXT"`，最多 16384 字节且不得含 NUL。仅允许 WriteTable，禁止与 Catalog publication 混用，缺失/空值及尾随数据拒绝。普通请求继续按原规则编码为 v1–v5；v5 registration 仍要求非空。新 Worker inventory 报告 remote protocol 6，集群接受旧 5 或新 6；未注入 native writer 的 Worker 拒绝原生写入。
+
+Worker 在 DuckDB 输出验收后调用入口注入的 native writer，成功后才发布正常结果；取消标志传给回调，CLI 停止并回收自己的 Java 子进程。若 Worker 被 SIGKILL，子进程可能继续存活；格式适配器必须自行围栏。master prepare 回调分配 Attempt 上下文，confirm 回调校验连接器 receipt；调度器仍决定唯一完整 Attempt。连接器上下文和原始请求随已有 Attempt 检查点保存，既有查询恢复不会猜测格式事务；Hudi 原型必须用 `hudi-resume` 围栏并回滚/重写。该接口不是通用事务 API。

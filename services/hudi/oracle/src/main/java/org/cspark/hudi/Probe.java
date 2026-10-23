@@ -18,6 +18,9 @@ public final class Probe {
         new AgentBuilder.Default().type(named("org.cspark.hudi.Main"))
             .transform((builder, type, loader, module, domain) -> builder.visit(Advice.to(Pause.class).on(named("save"))))
             .installOn(instrumentation);
+        new AgentBuilder.Default().type(named("org.apache.hudi.io.HoodieCreateHandle"))
+            .transform((builder, type, loader, module, domain) -> builder.visit(Advice.to(AfterWrite.class).on(named("doWrite"))))
+            .installOn(instrumentation);
         new AgentBuilder.Default().type(named("org.apache.hudi.table.HoodieJavaCopyOnWriteTable"))
             .transform((builder, type, loader, module, domain) -> builder.visit(Advice.to(AfterSchedule.class).on(named("scheduleRollback"))))
             .installOn(instrumentation);
@@ -25,6 +28,7 @@ public final class Probe {
     public static void check(Properties record) throws Exception {
         boolean hit = wanted.equals("committed") && "committed".equals(record.getProperty("state"));
         hit |= wanted.equals("rolledback") && "prepared".equals(record.getProperty("state")) && !record.getProperty("previous", "").isEmpty();
+        hit |= wanted.equals("native-receipt") && record.containsKey("rows") && record.containsKey("id");
         if (!hit) return;
         pause(record.toString());
     }
@@ -32,8 +36,13 @@ public final class Probe {
         if (wanted.equals("rollback-planned")) pause("native rollback scheduled");
     }
     public static void pause(String evidence) throws Exception {
-        Files.writeString(marker, evidence);
+        Files.writeString(marker, ProcessHandle.current().pid() + "\n" + evidence);
         while (!Files.exists(Path.of(marker + ".continue"))) Thread.sleep(10);
+    }
+    public static void afterWrite() throws Exception { if (wanted.equals("native-write")) pause("native file writing"); }
+    public static final class AfterWrite {
+        @Advice.OnMethodExit
+        public static void exit() throws Exception { Probe.afterWrite(); }
     }
     public static final class Pause {
         @Advice.OnMethodEnter

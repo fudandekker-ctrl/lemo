@@ -71,7 +71,8 @@ def main():
                         '--manifest', str(ROOT / 'services/hudi/oracle/probe.mf'),
                         '-C', str(directory / 'oracle-build/classes'), 'org/cspark/hudi/Probe.class',
                         '-C', str(directory / 'oracle-build/classes'), 'org/cspark/hudi/Probe$Pause.class',
-                        '-C', str(directory / 'oracle-build/classes'), 'org/cspark/hudi/Probe$AfterSchedule.class'], check=True)
+                        '-C', str(directory / 'oracle-build/classes'), 'org/cspark/hudi/Probe$AfterSchedule.class',
+                        '-C', str(directory / 'oracle-build/classes'), 'org/cspark/hudi/Probe$AfterWrite.class'], check=True)
         print('Native oracle=' + str(oracle))
 
 

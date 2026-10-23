@@ -610,7 +610,7 @@ int main(int argc, char **argv) {
                     cspark::CatalogClient catalog(target.catalog);
                     cspark::reconcile_reserved_s3_file(catalog, target.request_id, source, target.uri,
                         source.parent_path() / "uploaded.receipt");
-                });
+                }, cspark::write_native_table);
             server.start();
             std::cout << "worker listening=" << server.endpoint().str() << " root=" << fs::absolute(argv[4]) << std::endl;
             wait_for_worker_shutdown();
