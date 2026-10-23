@@ -91,3 +91,5 @@ M02 已完成并纳入上表；[原始任务卡](M02-master-worker-compute.md)�
 - [元信息分支 main 合并](metadata-integration.md)：先提交 demo，完整合并；按要求不追加元信息验证。
 
 - [其他私有 PG 慢测试复用](private-pg-expansion.md)：三个入口共 59 次真实编译复用各自 fixture，4/4 相关检查。
+
+- [内部事务与 Worker 直接输出 main 集成](transactions-direct-integration.md)：组合冲突、独立 PG 补丁、未测末端的运行验收。

@@ -159,6 +159,6 @@ SQL 聚合使用 HashProject 计算局部值，发送 `__key` 和精确 DECIMAL(
 
 ## Worker 输出元数据确认
 
-Worker 命令 18 使用现有会话请求框架，payload 为预期的完整 ResultManifest 文本；成功响应为 `CSPARK_OUTPUT_HASHES 1 N`，随后按 Manifest 输出顺序返回 N 个 quoted SHA-256。Worker 只接受本 incarnation 下已成功且 Manifest 完全相同的 Attempt，检查本地文件长度并计算摘要；输出缺失或已退役返回 unavailable。该调用不传输文件内容。Master 与 Worker 需同时升级。
+Worker 命令 20 使用现有会话请求框架（18 已保留为通用进程信息，19 为资源配置），payload 为预期的完整 ResultManifest 文本；成功响应为 `CSPARK_OUTPUT_HASHES 1 N`，随后按 Manifest 输出顺序返回 N 个 quoted SHA-256。Worker 只接受本 incarnation 下已成功且 Manifest 完全相同的 Attempt，检查本地文件长度并计算摘要；输出缺失或已退役返回 unavailable。该调用不传输文件内容。Master 与 Worker 需同时升级。
 
 Coordinator 正常选中及恢复均只保存 Worker 位置与摘要，中间输入不设置 Master fallback；Worker 直接读取生产者，丢失由既有 DAG lineage 重算。最终结果汇总使用独立 final-input 暂存，不进入中间输出位置登记。

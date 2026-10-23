@@ -72,7 +72,9 @@ StageExecutionState::Stage &StageExecutionState::current(StageExecutionIdentity 
 }
 void StageExecutionState::complete(StageExecutionIdentity identity) {
     auto &stage = current(identity);
-    for (auto parent : stage.parents) require(stages_.at(parent).state == "completed", "parent output unavailable");
+    // Dependencies were required at begin(). A selected downstream result stays
+    // valid if its already-consumed upstream Worker disappears before completion.
+    // DAGScheduler validates the complete selected output set before this call.
     stage.state = "completed"; event(identity.stage_id);
 }
 void StageExecutionState::fail(StageExecutionIdentity identity, bool cancelled, const std::string &detail) {

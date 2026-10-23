@@ -33,6 +33,7 @@ int main() {
     auto root = fs::temp_directory_path() / ("cspark-internal-" + std::to_string(getpid()));
     try {
         fs::create_directories(root);
+        root = fs::canonical(root);
         CatalogStore store(root / "catalog.sqlite");
         NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root / "server",
             [&](const std::string &s) { return handle_catalog_request(store, s); });

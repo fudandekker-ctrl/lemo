@@ -57,9 +57,9 @@ CTest 不再重复注册原全包；原 `network_test <cspark>` 手动入口仍�
 |---|---|
 | `network_lifecycle` | 原 40 轮 WorkerServer/NetworkServer 启停及 RPC 检查 |
 | `network_dag_recovery` | 原 run_concurrent_recovery：真实 Worker 上游修复、兄弟分支继续执行 |
-| `network_resume_mirror` | recovery_source=0：Coordinator SIGKILL 后复用本地镜像 |
-| `network_resume_remote` | =1：镜像丢失后恢复远端选中输出 |
-| `network_resume_recompute` | =2：镜像及远端输出丢失后重算 |
+| `network_resume_mirror` | recovery_source=0：保留历史测试名，现验证 Coordinator SIGKILL 后向原 Worker 核对并复用输出，无 Master 镜像 |
+| `network_resume_remote` | =1：核对无 Master 镜像条件下的远端选中输出恢复 |
+| `network_resume_recompute` | =2：原 Worker 输出丢失后重算 |
 | `network_resume_repeated` | =3：恢复中再次崩溃、Attempt 单调分配 |
 | `network_resume_budget` | =4：再次崩溃后保留原重试预算与失败围栏 |
 | `network_resume_table` | =5：表写输出交接恢复、拒绝普通查询错误入口 |

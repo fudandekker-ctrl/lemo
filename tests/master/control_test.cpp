@@ -416,6 +416,7 @@ public:
     std::vector<SchedulingNode> &workers() override { return nodes; }
     void submit(size_t, const RemoteTask &) override {}
     void cancel(size_t, const TaskIdentity &) override {}
+    bool close_query(size_t, const std::string &) override { return true; }
     RemoteStatus status(size_t node, const TaskIdentity &id) override {
         if (id.task_id == 2 && !lost) return {"running",1,{},{},{}};
         check(node == 1 || !lost, "old session selected a late output");
