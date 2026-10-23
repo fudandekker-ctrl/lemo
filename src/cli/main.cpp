@@ -18,6 +18,7 @@
 #include "cspark/transaction/append.hpp"
 #include "cspark/cli/insert_execution.hpp"
 #include "cspark/cli/metadata_execution.hpp"
+#include "cspark/cli/open_table_execution.hpp"
 #include "cspark/storage/storage.hpp"
 #include "cspark/transaction/file_publication.hpp"
 #include "cspark/storage/s3_write.hpp"
@@ -405,6 +406,7 @@ void run_plan_cli(int argc, char **argv) {
 int main(int argc, char **argv) {
     try {
         const auto executable = fs::canonical(argv[0]);
+        if (cspark::run_open_table_cli(argc, argv)) return 0;
         if (cspark::run_metadata_cli(argc, argv)) return 0;
         if (run_cluster_cli(argc, argv)) return 0;
         if (argc == 3 && std::string(argv[1]) == "worker-stats") {

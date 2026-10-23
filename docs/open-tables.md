@@ -1,0 +1,96 @@
+# Hudi COW 与无事务文件表原型
+
+本页描述 CLI 原型；总体职责以[标准设计](design/README.md#7-表读写原生事务与可替换-tx-封装)为准。原有 [Iceberg C++ TM](iceberg-cpp.md) 保持独立路径。公共计划、任务协议、Worker 算子和调度算法未增加通用事务接口。
+
+## 范围
+
+| 来源 | 本次入口 | 保证与限制 |
+|---|---|---|
+| 普通 Parquet | `file-sql` | 固定显式输入，执行 SELECT，生成结果；可发布到一个不存在的新文件。无表级 append/overwrite、快照或多文件事务承诺 |
+| Hudi | `hudi-create/read/sql/status/resume/abort` | Hudi 1.0.2、JDK 17、本地共享存储、无分区 COW/Parquet、固定 Schema、单写者、bulk insert；非 PG 直接 DML |
+
+Hudi 原型使用原生 `HoodieJavaWriteClient`，没有启动 Spark 来执行业务写入。独立 Spark 3.5.7 + Hudi 1.0.2 仅作为互操作测试 oracle。源版本调研基线为 `release-1.0.2` / `2abfbc14032ccf4aeb1dea34ed3a05cb1f9f00b3`；运行依赖使用 Maven 发布制品。
+
+支持 flat BIGINT、INTEGER、BOOLEAN、VARCHAR、DATE 与可空标量；键不能为空，字段名限 ASCII 标识符。没有 DECIMAL、嵌套类型、Schema 演进、分区、bootstrap 外部文件、MOR、cspark upsert/delete/overwrite、远端存储、HA 或并发写者支持。bulk insert 遵循原生语义，不提供全表唯一键约束。
+
+所有原生写者必须关闭自动 clean/archive、异步维护和 clustering，且与适配写入串行运行；不得并发 restore 或替换表目录。适配器的本地锁只能约束本适配进程，不约束原生 Spark。原型不提供原生读取 pin；保留配置是运行前提。
+
+## 准备
+
+先按仓库说明准备 DuckDB 和 patched PG；Hudi 单独 provision，不由查询或 CMake 下载：
+
+```sh
+python3 scripts/bootstrap_hudi.py --java-home /path/to/jdk17 --with-oracle
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+cmake --build build
+```
+
+Maven 下载地址在 `services/hudi/settings.xml`，依赖版本在两个 `pom.xml`，Hudi JAR 的 SHA-256 在 `artifacts.json` 并于 provisioning 校验。传递依赖尚未完整锁定。生成内容只在 `.deps/hudi/`；运行时直接启动已编译 Java 类，不运行 Maven 或 provisioning Python。可通过 `CSPARK_HUDI_BRIDGE=/absolute/launcher` 指定同版本适配进程入口。两套 Java classpath 独立，避免 Spark 与纯 Java Writer 的依赖混用。
+
+正常 SELECT 编译仍使用 `CSPARK_FRONTEND_DSN`，PG 受控来源映射须与 `--alias`、Schema 匹配。`CSPARK_PRIVATE_PG_DEBUG=1` 仅用于仓库历史/集成测试，不是新增的正常查询入口。Hudi 来源尚未接入 resident master 的 Catalog 自动解析或 PG 直接 INSERT。
+
+## 使用
+
+无事务文件表：
+
+```sh
+./build/cspark file-sql /absolute/new-job --input /absolute/input.parquet \
+  --alias t --sql 'SELECT user_id,amount FROM t' --worker HOST:PORT \
+  --output /absolute/new-output.parquet
+```
+
+允许多个 `--input`、`--worker`。省略 `--output` 则保留 job 内的 `result.parquet`；新目标已存在时拒绝。文件发布成功不代表存在表事务；源文件在查询期间须保持不变。
+
+Hudi 建表使用 Avro 用户 Schema，例如：
+
+```json
+{"type":"record","name":"orders","fields":[
+  {"name":"user_id","type":"long"},
+  {"name":"amount","type":["null","long"],"default":null}
+]}
+```
+
+```sh
+./build/cspark hudi-create /absolute/orders /absolute/schema.avsc user_id
+./build/cspark hudi-sql /absolute/new-write-job --table /absolute/orders \
+  --input /absolute/input.parquet --sql 'SELECT user_id,amount FROM t' \
+  --worker HOST:PORT --write bulk-insert --operation insert-one
+./build/cspark hudi-sql /absolute/new-read-job --table /absolute/orders \
+  --sql 'SELECT user_id,amount FROM t' --worker HOST:PORT
+```
+
+输入 `--input` 是 SELECT 的来源，`--table` 是目标。未指定输入时从 Hudi 固定读取。操作 ID 不可在另一 job/操作目录复用；表内登记永久绑定操作目录，重放使用原 job 的恢复入口。
+
+## 固定读取的实现与成本
+
+适配进程捕获 completed timeline，拒绝 pending actions，取得同一 instant 的用户 Schema，用原生 FileSystemView 选择可见 base files。读取记录保存 instant、Schema、配置指纹、精确原文件及内容 SHA-256。
+
+当前 Worker 要求物理列与输入契约完全匹配，而 Hudi base files 包含 `_hoodie_*` 字段。原型在适配进程内以原生 Parquet/Avro reader 投影用户列，生成 `<receipt>.data/` 的不可变扫描文件，随后由现有 Worker 计算。没有放宽 Worker Schema 校验。
+
+这会增加一次完整读取、落盘及磁盘占用；不是零拷贝或性能实现。默认 receipt 为 `<JOB>.source`，另有 `.wire` 和 `.data/`；复用 `--read-receipt /absolute/previous-job.source` 可读原固定集合，不重新解析 latest。重放校验原文件、扫描文件和配置；缺失或变化则拒绝。读取记录及扫描文件需由使用者在查询及重试结束后管理，当前不自动回收。
+
+## 写入、确认与恢复
+
+现有 Worker 只生成计算结果；master 已选择有效输出并生成单个 `result.parquet` 后，适配进程把数据转换为 HoodieRecord，再调用 `bulkInsert(autoCommit=false)`。单次最多 100000 行，显式检查记录及全局错误。
+
+原生 Writer 完成后先持久保存 `ready`，在同一存活客户端上接收 `commit` 控制命令，再显式提交。Java 进程可直接运行 `.deps/hudi/run write TABLE OPDIR OP INPUT`，等待标准输入的一行 `commit`；CLI 自动发送该命令。查询成功要求重新读取原生 completed commit metadata，匹配 operation ID 和请求摘要。
+
+```sh
+./build/cspark hudi-status /absolute/orders /absolute/original-job/hudi-operation
+./build/cspark hudi-resume /absolute/orders /absolute/original-job/hudi-operation
+./build/cspark hudi-abort /absolute/orders /absolute/original-job/hudi-operation
+```
+
+恢复先检查 active/archived timeline 的精确原生提交及附加身份。已提交则确认原结果；不会因为当前 head 已前进而再插入。无确定结果保留 `unresolved/Unknown`，不能凭本地状态或超时宣布失败。
+
+原执行已退出且仍有明确 pending instant 时，resume 通过固定版本原生 rollback 放弃该次尝试，再从保留输入生成新原生 instant，沿用逻辑操作身份。不是复用旧 WriteStatus 的跨进程续交，不重新计算 SQL。已提交操作拒绝 abort；输入、操作记录或原生证据丢失则停止，不能换身份盲目重放。原生 rollback 入口在该版本已 deprecated，后续升级须重新验证。
+
+计算输出、操作记录、表内操作目录登记和读记录均须保留。适配不实现广泛 orphan 删除，也不回收原生文件。CLI 的 Ctrl-C/断线不代表原生写入被撤销；确认 Java 进程已退出后再恢复，状态以原生证据为准。
+
+## 验证入口
+
+```sh
+ctest --test-dir build -R '^(file_tables|hudi_cow)$' --output-on-failure
+```
+
+配置时存在 `.deps/hudi/run`、`.deps/hudi/oracle` 和 `CSPARK_S3_TEST_PYTHON`（复用已有 PyArrow 测试环境）才注册 Hudi 集成测试。测试采用两个真实 Worker、独立 Spark/Hudi oracle，比较完整行多重集合，并覆盖固定旧视图、原身份确认及原生写入进程退出。只构建成功不构成互操作验证；实际结果及未验证事项记录在[开发交付](work-items/open-table-prototype.md)。

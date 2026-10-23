@@ -90,7 +90,8 @@ cspark_module(cspark_transaction src/transaction/append.cpp src/transaction/file
 target_link_libraries(cspark_transaction PUBLIC cspark_table)
 
 # Current cross-role convenience entry points, not role-owned services.
-cspark_module(cspark_entry src/cli/sql_execution.cpp src/cli/insert_execution.cpp src/cli/metadata_execution.cpp)
+cspark_module(cspark_entry src/cli/sql_execution.cpp src/cli/insert_execution.cpp src/cli/metadata_execution.cpp src/cli/open_table_execution.cpp)
+target_compile_definitions(cspark_entry PRIVATE CSPARK_HUDI_BRIDGE="${CMAKE_SOURCE_DIR}/.deps/hudi/run")
 target_link_libraries(cspark_entry PUBLIC cspark_frontend cspark_master cspark_transaction cspark_metadata_client)
 add_executable(cspark src/cli/main.cpp src/cli/cluster.cpp)
 target_link_libraries(cspark PRIVATE cspark_entry cspark_worker)
@@ -187,6 +188,13 @@ if(BUILD_TESTING)
     set_tests_properties(metadata_loop PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE)
   endif()
   if(CSPARK_S3_TEST_PYTHON)
+    add_test(NAME file_tables COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_open_tables.py" $<TARGET_FILE:cspark>)
+    set_tests_properties(file_tables PROPERTIES TIMEOUT 90)
+    if(EXISTS "${CMAKE_SOURCE_DIR}/.deps/hudi/run" AND EXISTS "${CMAKE_SOURCE_DIR}/.deps/hudi/oracle")
+      add_test(NAME hudi_cow COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_open_tables.py" $<TARGET_FILE:cspark>
+        --bridge "${CMAKE_SOURCE_DIR}/.deps/hudi/run" --oracle "${CMAKE_SOURCE_DIR}/.deps/hudi/oracle")
+      set_tests_properties(hudi_cow PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
+    endif()
     add_test(NAME pg_resident_catalog COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:cspark> "${CSPARK_PG_FRONTEND_DEPS}" $<TARGET_FILE:cspark_pg> "${CMAKE_SOURCE_DIR}/.deps/duckdb_extensions")
     set_tests_properties(pg_resident_catalog PROPERTIES TIMEOUT 120)
     add_test(NAME pg_resident COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident.py" $<TARGET_FILE:cspark> "${CSPARK_PG_FRONTEND_DEPS}" $<TARGET_FILE:cspark_pg>)

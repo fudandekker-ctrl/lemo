@@ -19,6 +19,8 @@
 
 `WorkerNode` 是节点内执行核心，`WorkerServer` 才是完整任务服务。`worker/client.hpp` 是远程调用接口，其构建库不链接 Worker 服务或 DuckDB。master 使用这个客户端，不依赖 Worker 实现。
 
+`src/cli/open_table_execution.cpp` 组合普通文件读写及可选 Hudi 原型，`services/hudi/` 独立使用 JDK 17/Hudi 1.0.2；Java Writer、固定读准备及结果确认不进入 frontend/master/Worker 核心或 C++ 任务协议。Hudi 的 Spark oracle 仅用于互操作测试。原型边界与运行条件见[使用说明](open-tables.md)。
+
 ## 公共基础
 
 | 模块 | 构建库 | 边界 |
