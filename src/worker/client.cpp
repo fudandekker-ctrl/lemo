@@ -12,13 +12,13 @@ WorkerCapacity NetworkClient::capacity(const std::string &incarnation) {
     require(bool(in >> slots >> running >> queued), "missing worker capacity"); finish(in);
     WorkerCapacity result{static_cast<uint32_t>(integer(slots, 10000)), static_cast<uint32_t>(integer(running, 10000)),
                           static_cast<uint32_t>(integer(queued, 10000))};
-    require(result.slots > 0 && result.running + result.queued <= result.slots, "invalid capacity");
+    require(result.slots > 0, "invalid capacity");
     return result;
 }
 WorkerInventory NetworkClient::inventory(const std::string &incarnation) {
     std::istringstream in(rpc(endpoint_, timeout_ms_, inventory_command, session_request(incarnation, "")));
     std::string magic, version, protocol, slots, threads, memory, count;
-    require(bool(in >> magic >> version) && magic == "CSPARK_WORKER_INVENTORY" && version == "1", "invalid inventory version");
+    require(bool(in >> magic >> version) && magic == "CSPARK_WORKER_INVENTORY" && (version == "1" || version == "2"), "invalid inventory version");
     WorkerInventory result;
     result.worker_id = quoted(in); result.duckdb_version = quoted(in);
     require(bool(in >> protocol), "missing inventory protocol"); result.task_protocol = static_cast<uint32_t>(integer(protocol, UINT32_MAX));
@@ -34,7 +34,25 @@ WorkerInventory NetworkClient::inventory(const std::string &incarnation) {
         auto key = quoted(in); require(valid_key(key) && keys.insert(key).second, "invalid active attempt");
         result.active_attempts.push_back(std::move(key));
     }
+    if (version == "2") {
+        std::string revision, ready;
+        require(bool(in >> revision >> ready), "missing resource revision");
+        result.resource_revision = integer(revision, UINT64_MAX);
+        result.resource_ready = integer(ready, 1);
+        result.resource_config = decode_worker_resources(quoted(in));
+        require(result.resource_revision>0 && result.resource_config.slots==result.slots &&
+            result.resource_config.threads==result.threads && result.resource_config.memory_bytes==result.memory_bytes,
+            "inconsistent resource inventory");
+    }
     finish(in); return result;
+}
+WorkerResourceStatus NetworkClient::resources(const std::string &incarnation) {
+    return decode_worker_resource_status(rpc(endpoint_, timeout_ms_, resources_command, session_request(incarnation,"get")));
+}
+WorkerResourceStatus NetworkClient::configure_resources(const std::string &incarnation, uint64_t revision,
+    const std::string &id, const WorkerResourceConfig &config) {
+    std::ostringstream body; body << "set " << revision << ' ' << std::quoted(id) << ' ' << std::quoted(encode_worker_resources(config));
+    return decode_worker_resource_status(rpc(endpoint_, timeout_ms_, resources_command, session_request(incarnation,body.str())));
 }
 std::string NetworkClient::attempt_timings(const std::string &incarnation, const TaskIdentity &id) {
     return rpc(endpoint_,timeout_ms_,attempt_timings_command,session_request(incarnation,remote_task_key(id)));

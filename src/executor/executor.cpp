@@ -1,4 +1,7 @@
 #include "cspark/executor/executor.hpp"
+#include <duckdb.hpp>
+#include <duckdb/storage/buffer_manager.hpp>
+#include <duckdb/parallel/task_scheduler.hpp>
 
 #include <filesystem>
 #include <thread>
@@ -71,6 +74,7 @@ DuckDBInstance::DuckDBInstance(const std::string &temp_directory, const Executor
     const bool configured = configure("threads", threads.c_str()) && configure("memory_limit", memory.c_str()) &&
                             configure("temp_directory", temp_directory.c_str()) &&
                             (!resources.max_temp_bytes || configure("max_temp_directory_size", max_temp.c_str())) &&
+                            configure("scheduler_process_partial", resources.process_partial ? "true" : "false") &&
                             configure("allow_unsigned_extensions", "false");
     char *message = nullptr;
     const auto status = configured ? duckdb_open_ext(nullptr, &database_, config, &message) : DuckDBError;
@@ -101,6 +105,55 @@ DuckDBInstance::DuckDBInstance(const std::string &temp_directory, const Executor
     }
 }
 DuckDBInstance::~DuckDBInstance() { duckdb_close(&database_); }
+
+ExecutorResources DuckDBInstance::resources() const {
+    std::lock_guard<std::mutex> lock(configuration_mutex_);
+    return resources_;
+}
+void DuckDBInstance::configure(const ExecutorResources &target) {
+    target.validate();
+    std::lock_guard<std::mutex> lock(configuration_mutex_);
+    Connection connection;
+    if (duckdb_connect(database_, &connection.value) == DuckDBError) throw std::runtime_error("cannot connect to update resources");
+    auto set = [&](const std::string &name, const std::string &value) {
+        Result result;
+        if (duckdb_query(connection.value, ("SET " + name + "=" + value).c_str(), &result.value) == DuckDBError)
+            throw std::runtime_error("updating " + name + ": " + error(duckdb_result_error(&result.value)));
+    };
+    // Each successful SET is reflected immediately; this is not a multi-setting transaction.
+    // Memory SET writes DBConfig before attempting eviction. Restore its config on failure.
+    if (target.memory_bytes != resources_.memory_bytes) {
+        const auto previous = resources_.memory_bytes;
+        try { set("memory_limit", sql_string(std::to_string(target.memory_bytes) + "B")); }
+        catch (...) {
+            auto failure = std::current_exception();
+            set("memory_limit", sql_string(std::to_string(previous) + "B"));
+            std::rethrow_exception(failure);
+        }
+        auto &native = *reinterpret_cast<duckdb::Connection *>(connection.value);
+        resources_.memory_bytes = duckdb::BufferManager::GetBufferManager(*native.context).GetMaxMemory();
+        if (resources_.memory_bytes != target.memory_bytes) throw std::runtime_error("memory limit did not converge");
+    }
+    if (target.max_temp_bytes != resources_.max_temp_bytes) {
+        if (target.max_temp_bytes) set("max_temp_directory_size", sql_string(std::to_string(*target.max_temp_bytes) + "B"));
+        else {
+            Result result;
+            if (duckdb_query(connection.value, "RESET max_temp_directory_size", &result.value) == DuckDBError)
+                throw std::runtime_error(error(duckdb_result_error(&result.value)));
+        }
+        resources_.max_temp_bytes = target.max_temp_bytes;
+    }
+    if (target.process_partial != resources_.process_partial) {
+        set("scheduler_process_partial", target.process_partial ? "true" : "false");
+        resources_.process_partial = target.process_partial;
+    }
+    if (target.threads != resources_.threads) {
+        set("threads", std::to_string(target.threads));
+        auto &native = *reinterpret_cast<duckdb::Connection *>(connection.value);
+        resources_.threads = duckdb::TaskScheduler::GetScheduler(*native.context).NumberOfThreads();
+        if (resources_.threads != target.threads) throw std::runtime_error("thread count did not converge");
+    }
+}
 
 DuckDBExecutor::DuckDBExecutor(const std::string &temp_directory, const ExecutorResources &resources)
     : DuckDBExecutor(std::make_shared<DuckDBInstance>(temp_directory, resources)) {}

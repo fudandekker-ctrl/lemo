@@ -1,5 +1,6 @@
 #pragma once
 #include "cspark/protocol/task.hpp"
+#include "cspark/protocol/worker_resources.hpp"
 #include "cspark/transport/endpoint.hpp"
 #include <optional>
 
@@ -13,6 +14,9 @@ struct WorkerInventory {
     uint32_t slots = 0;
     uint64_t threads = 0, memory_bytes = 0;
     std::vector<std::string> active_attempts;
+    uint64_t resource_revision = 0;
+    bool resource_ready = true;
+    WorkerResourceConfig resource_config;
 };
 
 enum class InputOrigin { Unknown, CoordinatorSource, ExchangeOutput };

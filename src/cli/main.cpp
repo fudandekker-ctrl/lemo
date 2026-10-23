@@ -409,6 +409,22 @@ int main(int argc, char **argv) {
         if (cspark::run_open_table_cli(argc, argv)) return 0;
         if (cspark::run_metadata_cli(argc, argv)) return 0;
         if (run_cluster_cli(argc, argv)) return 0;
+        if (argc >= 3 && std::string(argv[1]) == "worker-resources") {
+            cspark::NetworkClient client(cspark::Endpoint::parse(argv[2]),3000);
+            const auto incarnation=client.health();
+            if(argc==3) { std::cout << cspark::encode_worker_resource_status(client.resources(incarnation)) << '\n'; return 0; }
+            if(argc!=11) throw std::invalid_argument("usage: worker-resources HOST:PORT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYTES SPILL_BYTES|default PARTIAL_0_OR_1");
+            const auto number=[](const char *value) {
+                std::string text(value); if(text.empty() || text.find_first_not_of("0123456789")!=std::string::npos)throw std::invalid_argument("invalid resource number");
+                size_t used=0;auto result=std::stoull(text,&used);if(used!=text.size())throw std::invalid_argument("invalid resource number");return result;
+            };
+            cspark::WorkerResourceConfig config;config.mode=argv[5];
+            auto slots=number(argv[6]);if(slots>64)throw std::invalid_argument("invalid slots");config.slots=slots;
+            config.threads=number(argv[7]);config.memory_bytes=number(argv[8]);
+            if(std::string(argv[9])!="default")config.max_temp_bytes=number(argv[9]);
+            auto partial=number(argv[10]);if(partial>1)throw std::invalid_argument("invalid partial flag");config.process_partial=partial;
+            std::cout << cspark::encode_worker_resource_status(client.configure_resources(incarnation,number(argv[3]),argv[4],config)) << '\n';return 0;
+        }
         if (argc == 3 && std::string(argv[1]) == "worker-stats") {
             cspark::NetworkClient client(cspark::Endpoint::parse(argv[2]), 3000);
             const auto incarnation = client.health();
@@ -646,6 +662,7 @@ int main(int argc, char **argv) {
                       << "  cspark catalog-export CATALOG TABLE STORAGE EXTENSIONS SOURCE_NAME\n"
                       << "  cspark catalog-backfill-references CATALOG TABLE REVISION EXTENSIONS\n"
                       << "  cspark release-previous-publication WORKER CURRENT_INCARNATION PREVIOUS_INCARNATION QUERY STAGE TASK ATTEMPT\n"
+                      << "  cspark worker-resources HOST:PORT [REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYTES SPILL_BYTES|default PARTIAL_0_OR_1]\n"
                       << "  cspark worker-stats HOST:PORT\n"
                       << "  cspark commit-recovered-insert JOB QUERY\n"
                       << "  cspark resume-remote-handoff JOB QUERY WORKER [WORKER ...]\n"

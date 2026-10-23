@@ -13,6 +13,9 @@ public:
     std::string profile(const std::string &incarnation, const TaskIdentity &id);
     WorkerCapacity capacity(const std::string &incarnation);
     WorkerInventory inventory(const std::string &incarnation);
+    WorkerResourceStatus resources(const std::string &incarnation);
+    WorkerResourceStatus configure_resources(const std::string &incarnation, uint64_t expected_revision,
+        const std::string &request_id, const WorkerResourceConfig &config);
     void submit(const std::string &incarnation, const RemoteTask &task);
     bool cancel(const std::string &incarnation, const TaskIdentity &id);
     // Requires closed/drained query and a server-verified durable publication.

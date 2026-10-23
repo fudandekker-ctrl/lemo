@@ -11,6 +11,13 @@ void compatible(const WorkerInventory &inventory, const std::string &id) {
     require(inventory.worker_id==id && inventory.duckdb_version=="v1.4.3" && inventory.task_protocol==2 && (inventory.remote_protocol==5 || inventory.remote_protocol==6) &&
         inventory.hash_semantics=="duckdb_hash_1_4_3", "incompatible Worker identity/protocol/DuckDB/hash");
 }
+void resource_update(const WorkerInventory &old, const WorkerInventory &next) {
+    const bool same = old.slots==next.slots && old.threads==next.threads && old.memory_bytes==next.memory_bytes &&
+        old.resource_config==next.resource_config;
+    require(next.resource_revision>=old.resource_revision &&
+        (same || (next.resource_revision>old.resource_revision && next.resource_revision>0)),
+        "Worker resources changed without a newer configuration revision");
+}
 bool same(const SchedulingWorker &a, const SchedulingWorker &b) {
     return a.endpoint.str()==b.endpoint.str() && a.incarnation==b.incarnation && a.registration==b.registration;
 }
@@ -52,14 +59,16 @@ std::string ClusterRegistry::register_worker(const std::string &id, const std::s
     if (!record.member.worker.registration.empty() && record.member.state!="lost" &&
         record.member.worker.incarnation==incarnation) {
         require(record.member.worker.endpoint.str()==endpoint.str(),"same incarnation changed endpoint");
+        resource_update(record.member.inventory,inventory);
     } else {
         // A new registration fences every prior lease, even for the same process.
         const bool draining=record.draining;
         record=Record{}; record.draining=draining;
         record.member.worker={endpoint,incarnation,token(),inventory.slots};
     }
+    record.member.worker.slots=inventory.slots;
     record.member.worker_id=id; record.member.inventory=inventory;
-    record.member.state=record.draining ? "draining" : "alive";
+    record.member.state=record.draining ? "draining" : (inventory.resource_ready ? "alive" : "updating");
     record.seen=std::chrono::steady_clock::now();
     return record.member.worker.registration;
 }
@@ -79,8 +88,9 @@ void ClusterRegistry::heartbeat(const std::string &id, const std::string &incarn
     std::lock_guard<std::mutex> lock(mutex_); expire_locked();
     auto *record=find_locked(worker);
     require(record && record->member.state!="lost","membership changed during heartbeat");
-    require(inventory.slots==worker.slots && inventory.threads==record->member.inventory.threads &&
-        inventory.memory_bytes==record->member.inventory.memory_bytes,"Worker resources changed within incarnation");
+    resource_update(record->member.inventory,inventory);
+    record->member.worker.slots=inventory.slots;
+    record->member.state=record->draining ? "draining" : (inventory.resource_ready ? "alive" : "updating");
     for (auto it=record->reservations.begin();it!=record->reservations.end();)
         if (closed.count(it->second.query)) it=record->reservations.erase(it); else ++it;
     for (const auto &query:closed) record->closing_queries.erase(query);
@@ -90,7 +100,7 @@ void ClusterRegistry::drain(const std::string &id,bool enabled) {
     std::lock_guard<std::mutex> lock(mutex_); expire_locked();
     const auto it=records_.find(id); require(it!=records_.end(),"unknown Worker");
     it->second.draining=enabled;
-    if (it->second.member.state!="lost") it->second.member.state=enabled ? "draining" : "alive";
+    if (it->second.member.state!="lost") it->second.member.state=enabled ? "draining" : (it->second.member.inventory.resource_ready ? "alive" : "updating");
 }
 std::vector<ClusterMember> ClusterRegistry::members() {
     std::lock_guard<std::mutex> lock(mutex_); expire_locked(); std::vector<ClusterMember> result;

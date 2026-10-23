@@ -1,6 +1,7 @@
 #pragma once
 #include "cspark/executor/executor.hpp"
 #include "cspark/protocol/task.hpp"
+#include "cspark/protocol/worker_resources.hpp"
 #include <filesystem>
 
 namespace cspark {
@@ -10,10 +11,19 @@ public:
     static constexpr uint32_t execution_slots = 2;
     explicit WorkerNode(const std::filesystem::path &root);
     WorkerNode(const std::filesystem::path &root, const ExecutorResources &resources);
+    WorkerNode(const std::filesystem::path &root, const WorkerResourceConfig &resources);
     std::shared_ptr<DuckDBExecutor> open_task();
     void execute(const TaskSpec &spec, DuckDBExecutor &executor);
-    const ExecutorResources &resources() const { return instance_->resources(); }
+    ExecutorResources resources() const;
+    WorkerResourceConfig configuration() const;
+    void configure(const WorkerResourceConfig &resources);
+    static WorkerResourceConfig environment_configuration();
 private:
-    std::shared_ptr<DuckDBInstance> instance_;
+    std::filesystem::path root_;
+    mutable std::mutex mutex_;
+    WorkerResourceConfig configuration_;
+    std::vector<std::shared_ptr<DuckDBInstance>> instances_;
+    uint64_t generation_ = 0;
+    void create_instances();
 };
 } // namespace cspark

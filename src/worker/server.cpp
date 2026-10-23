@@ -77,7 +77,7 @@ struct WorkerServer::Impl {
         std::optional<uint32_t> failed_input;
         WorkerTimings measurement;
         bool measurement_ready=false;
-        uint64_t started_ms=0, finished_ms=0;
+        uint64_t started_ms=0, finished_ms=0, resource_revision=1;
     };
     fs::path root;
     Socket root_lock;
@@ -86,7 +86,11 @@ struct WorkerServer::Impl {
     std::string session;
     std::string stable_worker_id, cluster_registration;
     bool cluster_managed = false;
-    static constexpr uint32_t execution_slots = WorkerNode::execution_slots;
+    uint32_t execution_slots = WorkerNode::execution_slots;
+    WorkerResourceStatus resource_status;
+    std::mutex resource_request_mutex;
+    std::thread resource_thread;
+    std::string master_observed_request;
     std::unique_ptr<WorkerNode> node;
     TablePublisher publisher;
     NativeTableWriter native_writer;
@@ -128,10 +132,78 @@ struct WorkerServer::Impl {
             std::ofstream marker(session_root / "exclusive-root-v1");
             marker << session << '\n'; marker.close(); require(bool(marker), "cannot mark locked Worker session");
         }
-        node = std::make_unique<WorkerNode>(session_root);
+        const auto saved = root / "resources.state";
+        if (fs::exists(saved)) {
+            require(fs::is_regular_file(fs::symlink_status(saved)) && fs::file_size(saved)<=65536, "invalid saved resource state");
+            std::ifstream in(saved); std::string wire((std::istreambuf_iterator<char>(in)), {});
+            resource_status = decode_worker_resource_status(wire);
+            if(resource_status.request_id.empty()) resource_status.effective=resource_status.target=WorkerNode::environment_configuration();
+            if (resource_status.state=="applying" || resource_status.state=="draining") {
+                resource_status.effective=resource_status.target;
+                resource_status.revision=resource_status.target_revision;
+                resource_status.state="applied"; resource_status.error.clear();
+            }
+        } else resource_status.effective=resource_status.target=WorkerNode::environment_configuration();
+        node = std::make_unique<WorkerNode>(session_root, resource_status.effective);
+        execution_slots=resource_status.effective.slots;
+        resource_status.confirmed_revision=resource_status.revision;
+        if (resource_status.state=="unavailable") resource_status.state="failed";
+        save_resources();
         transport.set_rpc_handler([this](uint8_t command, const std::string &payload) {
             return handle(command, payload);
         }, [this] { std::lock_guard<std::mutex> lock(mutex); return total_executions; });
+    }
+
+    bool resources_ready() const { return resource_status.state=="applied" || resource_status.state=="failed"; }
+    void save_resources() {
+        const auto wire=encode_worker_resource_status(resource_status);
+        const auto write=[&](const fs::path &file) {
+            const auto temporary=fs::path(file.string()+".tmp");
+            { std::ofstream out(temporary);out<<wire;out.close();require(bool(out),"cannot persist resources"); }
+            Socket fd(::open(temporary.c_str(),O_RDONLY|O_CLOEXEC));
+            require(fd.fd>=0 && ::fsync(fd.fd)==0,"cannot sync resources");fs::rename(temporary,file);
+        };
+        write(root/"resources.state");
+        if(!resource_status.request_id.empty())write(root/("resource-request-"+resource_status.request_id+".state"));
+        if(resource_status.state=="applied")write(root/("resource-revision-"+std::to_string(resource_status.revision)+".state"));
+        Socket directory(::open(root.c_str(),O_RDONLY|O_CLOEXEC));
+        require(directory.fd>=0 && ::fsync(directory.fd)==0,"cannot sync resource directory");
+    }
+    void apply_resources(bool rebuild) {
+        WorkerResourceConfig target, previous;
+        uint64_t previous_revision=0;
+        {
+            std::unique_lock<std::mutex> lock(mutex);
+            target=resource_status.target; previous=resource_status.effective;previous_revision=resource_status.revision;
+            if (rebuild) task_ready.wait(lock,[&] {
+                if(stopping)return true;
+                if(cluster_managed && master_observed_request!=resource_status.request_id)return false;
+                for(const auto &item:entries)if(item.second->active || item.second->state=="queued")return false;
+                return true;
+            });
+            if(stopping)return;
+        }
+        try {
+            node->configure(target);
+            std::lock_guard<std::mutex> lock(mutex);
+            execution_slots=target.slots; grow_threads(execution_slots);
+            resource_status.effective=target;resource_status.revision=resource_status.target_revision;
+            resource_status.state="applied";
+            if(!cluster_managed)resource_status.confirmed_revision=resource_status.revision;
+            try { save_resources(); } catch(...) { resource_status.state="applying";throw; }
+            task_ready.notify_all();
+        } catch(const std::exception &error) {
+            std::string message=error.what();bool restored=true;
+            try { node->configure(previous); } catch(const std::exception &rollback) { restored=false;message+="; restoration failed: "+std::string(rollback.what()); }
+            std::lock_guard<std::mutex> lock(mutex);
+            resource_status.effective=previous;resource_status.revision=previous_revision;
+            resource_status.confirmed_revision=std::min(resource_status.confirmed_revision,previous_revision);
+            execution_slots=previous.slots;
+            resource_status.state=restored?"failed":"unavailable";
+            resource_status.error=message.substr(0,8192);
+            try { save_resources(); } catch(const std::exception &e) { resource_status.state="unavailable";resource_status.error=e.what(); }
+            task_ready.notify_all();
+        }
     }
 
     // Caller holds mutex. Active threads own their directories until unwind ends.
@@ -179,23 +251,76 @@ struct WorkerServer::Impl {
         if (command == inventory_command) {
             require(rest.empty(), "inventory request has trailing data");
             std::ostringstream out;
-            out << "CSPARK_WORKER_INVENTORY 1 " << std::quoted(stable_worker_id) << ' '
-                << std::quoted(DuckDBExecutor::version()) << " 2 6 \"duckdb_hash_1_4_3\" "
-                << execution_slots << ' ' << node->resources().threads << ' '
-                << node->resources().memory_bytes;
             std::lock_guard<std::mutex> lock(mutex);
+            out << "CSPARK_WORKER_INVENTORY 2 " << std::quoted(stable_worker_id) << ' '
+                << std::quoted(DuckDBExecutor::version()) << " 2 6 \"duckdb_hash_1_4_3\" "
+                << execution_slots << ' ' << resource_status.effective.threads << ' '
+                << resource_status.effective.memory_bytes;
             std::vector<std::string> active;
             for (const auto &item : entries)
                 if (item.second->active || item.second->state == "queued") active.push_back(item.first);
             out << ' ' << active.size();
             for (const auto &key : active) out << ' ' << std::quoted(key);
+            out << ' ' << resource_status.revision << ' ' << resources_ready() << ' '
+                << std::quoted(encode_worker_resources(resource_status.effective));
             reply(0, out.str()); return response;
+        }
+        if (command == resources_command) {
+            std::istringstream input(rest); std::string verb; input >> verb;
+            if (verb=="get") {
+                finish(input); std::lock_guard<std::mutex> lock(mutex);
+                reply(0,encode_worker_resource_status(resource_status)); return response;
+            }
+            require(verb=="set","invalid resource command");
+            std::string revision; require(bool(input>>revision),"missing resource revision");
+            const auto expected=integer(revision,UINT64_MAX);
+            auto id=quoted(input), config=quoted(input); finish(input);
+            require(valid_key(id) && id.size()<=80,"invalid resource request id");
+            auto target=decode_worker_resources(config);
+            std::lock_guard<std::mutex> request_lock(resource_request_mutex);
+            const auto receipt=root/("resource-request-"+id+".state");
+            if(fs::exists(receipt)) {
+                require(fs::is_regular_file(fs::symlink_status(receipt)) && fs::file_size(receipt)<=65536,"invalid resource receipt");
+                std::ifstream in(receipt);std::string wire((std::istreambuf_iterator<char>(in)),{});
+                const auto saved=decode_worker_resource_status(wire);
+                require(saved.request_id==id && saved.target==target && expected<UINT64_MAX && saved.target_revision==expected+1,"resource request id conflict");
+                reply(0,wire);return response;
+            }
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (resource_status.request_id==id) {
+                    require(resource_status.target==target && resource_status.target_revision==expected+1,"resource request id conflict");
+                    reply(0,encode_worker_resource_status(resource_status)); return response;
+                }
+                require(resources_ready(),"resource update already active or unavailable");
+                require(expected==resource_status.revision && expected<UINT64_MAX,"stale resource revision");
+            }
+            if (resource_thread.joinable()) resource_thread.join();
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                require(!stopping,"Worker stopping");
+                const bool rebuild=target.mode!=resource_status.effective.mode ||
+                    (target.mode=="fixed" && target.slots!=execution_slots);
+                resource_status.target=target;resource_status.target_revision=expected+1;
+                resource_status.request_id=id;resource_status.error.clear();master_observed_request.clear();
+                resource_status.state=rebuild?"draining":"applying";
+                try {
+                    save_resources();
+                    resource_thread=std::thread([this,rebuild] { apply_resources(rebuild); });
+                } catch(const std::exception &error) {
+                    resource_status.state="failed";resource_status.error=std::string(error.what()).substr(0,8192);
+                    try { save_resources(); } catch(...) { resource_status.state="unavailable"; }
+                    throw;
+                }
+                reply(0,encode_worker_resource_status(resource_status));
+            }
+            return response;
         }
         if (command == capacity_command) {
             require(rest.empty(), "capacity request has trailing data");
             std::lock_guard<std::mutex> lock(mutex);
             uint32_t running = 0;
-            for (const auto &entry : entries) running += entry.second->state == "running";
+            for (const auto &entry : entries) running += entry.second->active;
             reply(0, std::to_string(execution_slots) + " " + std::to_string(running) + " " + std::to_string(queue.size()));
             return response;
         }
@@ -216,6 +341,7 @@ struct WorkerServer::Impl {
             queue.erase(std::remove_if(queue.begin(), queue.end(), [&](const auto &entry) {
                 return entry->request.spec.identity.query_id == query;
             }), queue.end());
+            task_ready.notify_all();
             reply(0, reap_query(query) ? "closed" : "draining"); return response;
         }
         if (command == release_publication_command || command == release_previous_command ||
@@ -278,10 +404,11 @@ struct WorkerServer::Impl {
                     require(existing->second->canonical == canonical, "same attempt submitted with different payload");
                 } else {
                     uint32_t running = 0;
-                    for (const auto &item : entries) running += item.second->state == "running";
-                    if (running + queue.size() >= execution_slots) { reply(3, "worker execution capacity busy"); return response; }
+                    for (const auto &item : entries) running += item.second->active;
+                    if (!resources_ready() || running + queue.size() >= execution_slots) { reply(3, "worker execution capacity busy"); return response; }
                     require(entries.size() < 4096, "worker attempt registry full; cleanup required");
                     auto entry = std::make_shared<Entry>();
+                    entry->resource_revision=resource_status.revision;
                     entry->request = std::move(request);
                     entry->canonical = std::move(canonical);
                     entries[key] = entry;
@@ -305,6 +432,7 @@ struct WorkerServer::Impl {
             if (entry.state == "queued") {
                 queue.erase(std::remove(queue.begin(), queue.end(), found->second), queue.end());
                 entry.state = "cancelled";
+                task_ready.notify_all();
             }
             reply(0, "accepted"); return response;
         }
@@ -399,19 +527,10 @@ struct WorkerServer::Impl {
             if (entry->cancelled) throw Cancelled();
             entry->executor = executor;
         }
-        const auto &task_resources = node->resources();
-        // Local diagnostics validate the settings of the actual Worker-owned shared instance.
-        // No resource metadata is added to the public RPC/task protocol.
-        std::string settings_check = "SELECT 1 WHERE current_setting('threads') = " +
-            std::to_string(task_resources.threads) + " AND current_setting('memory_limit') = " +
-            "format_bytes(" + std::to_string(task_resources.memory_bytes) + ")";
-        if (task_resources.max_temp_bytes)
-            settings_check += " AND current_setting('max_temp_directory_size') = format_bytes(" +
-                              std::to_string(*task_resources.max_temp_bytes) + ")";
-        const auto verified = executor->query(settings_check);
-        require(verified.rows == 1, "task DuckDB resource setting mismatch");
+        const auto task_resources = executor->resources();
+        // Settings are verified at creation/update; a per-task equality check races online SET.
         std::ofstream resource_record(folder / "resources.txt");
-        resource_record << "threads " << task_resources.threads << "\nmemory_bytes "
+        resource_record << "resource_revision " << entry->resource_revision << "\nthreads " << task_resources.threads << "\nmemory_bytes "
                         << task_resources.memory_bytes << "\n";
         if (task_resources.max_temp_bytes)
             resource_record << "max_temp_bytes " << *task_resources.max_temp_bytes << "\n";
@@ -459,12 +578,16 @@ struct WorkerServer::Impl {
     }
 
     void start() {
-        for (uint32_t i = 0; i < execution_slots; ++i) execution_threads.emplace_back([this] {
+        grow_threads(execution_slots);
+        transport.start();
+    }
+    void grow_threads(uint32_t count) {
+        for (uint32_t i = execution_threads.size(); i < count; ++i) execution_threads.emplace_back([this,i] {
             while (true) {
                 std::shared_ptr<Entry> entry;
                 {
                     std::unique_lock<std::mutex> lock(mutex);
-                    task_ready.wait(lock, [&] { return stopping || !queue.empty(); });
+                    task_ready.wait(lock, [&] { return stopping || (i < execution_slots && !queue.empty()); });
                     if (stopping) return;
                     entry = queue.front(); queue.pop_front();
                     entry->started_ms=wall_ms();entry->state = "running"; entry->active = true; ++entry->executions; ++total_executions;
@@ -496,6 +619,7 @@ struct WorkerServer::Impl {
                 {
                     std::lock_guard<std::mutex> lock(mutex);
                     entry->active = false;
+                    task_ready.notify_all();
                     const auto &query = entry->request.spec.identity.query_id;
                     if (closed_queries.count(query)) {
                         try { reap_query(query); }
@@ -506,7 +630,6 @@ struct WorkerServer::Impl {
                 }
             }
         });
-        transport.start();
     }
     ~Impl() {
         {
@@ -526,6 +649,7 @@ struct WorkerServer::Impl {
         transport.stop();
         task_ready.notify_all();
         transport.join();
+        if (resource_thread.joinable()) resource_thread.join();
         for (auto &thread : execution_threads) if (thread.joinable()) thread.join();
     }
 };
@@ -540,6 +664,22 @@ void WorkerServer::set_cluster_registration(const std::string &registration) {
     require(registration.empty() || valid_key(registration), "invalid cluster registration");
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->cluster_managed = true; impl_->cluster_registration = registration;
+    if(registration.empty()) { impl_->resource_status.confirmed_revision=0;impl_->master_observed_request.clear(); }
+}
+uint64_t WorkerServer::resource_revision() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);return impl_->resource_status.revision;
+}
+std::string WorkerServer::resource_update_id() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->resources_ready() ? std::string{} : impl_->resource_status.request_id;
+}
+void WorkerServer::confirm_resource_revision(uint64_t revision,const std::string &registration,const std::string &update_id) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if(registration==impl_->cluster_registration && revision<=impl_->resource_status.revision) {
+        impl_->resource_status.confirmed_revision=std::max(revision,impl_->resource_status.confirmed_revision);
+        if(!update_id.empty() && update_id==impl_->resource_status.request_id)impl_->master_observed_request=update_id;
+        impl_->task_ready.notify_all();
+    }
 }
 void WorkerServer::publish(const std::string &key, const fs::path &file) { impl_->transport.publish(key, file); }
 void WorkerServer::start() { impl_->start(); }

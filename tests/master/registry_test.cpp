@@ -102,6 +102,37 @@ int main() {
             WorkerServer reboot({"127.0.0.1",0},"127.0.0.1",root/"worker");
             check(reboot.worker_id()==stable && reboot.incarnation()!=old_incarnation,"restart identity changed or incarnation reused");
         }
+        {
+            WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"online");worker.start();
+            NetworkClient client(worker.endpoint(),3000);const auto incarnation=worker.incarnation();
+            ClusterRegistry registry(5000);const auto registration=registry.register_worker(worker.worker_id(),incarnation,worker.endpoint());
+            auto config=client.resources(incarnation).effective;config.slots=3;config.threads=3;config.memory_bytes=64000000;
+            client.configure_resources(incarnation,1,"resize",config);
+            const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+            while(client.resources(incarnation).state!="applied") {
+                check(std::chrono::steady_clock::now()<deadline,"online resource deadline");
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            registry.heartbeat(worker.worker_id(),incarnation,registration);
+            auto members=registry.members();check(members.at(0).worker.registration==registration && members.at(0).worker.slots==3 && members.at(0).inventory.resource_revision==2,"resource update lost registration or capacity");
+            auto hooks=registry.scheduling();auto candidate=hooks.discover().at(0);
+            check(hooks.reserve(candidate,{"new-a",0,0,0}) && hooks.reserve(candidate,{"new-b",0,0,0}) && hooks.reserve(candidate,{"new-c",0,0,0}) && !hooks.reserve(candidate,{"new-d",0,0,0}),"updated capacity not enforced");
+            // The real registration loop observes the local admission fence before rebuilding.
+            NetworkServer coordinator({"127.0.0.1",0},"127.0.0.1",root/"resource-master",[&](const std::string &request) {
+                std::string response;check(handle_membership_request(registry,request,response),"unhandled membership request");return response;
+            });coordinator.start();
+            WorkerRegistration membership(coordinator.endpoint(),worker,50);
+            config.mode="fixed";config.max_temp_bytes=64000000;
+            client.configure_resources(incarnation,2,"fixed-switch",config);
+            const auto finish=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+            while(client.resources(incarnation).confirmed_revision!=3) {
+                check(std::chrono::steady_clock::now()<finish,"master resource confirmation deadline");
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            check(worker.incarnation()==incarnation && registry.members().at(0).worker.registration==registration && registry.members().at(0).reserved==3,
+                "mode switch changed identity or freed unknown reservations");
+
+        }
         fs::remove_all(root); std::cout<<"PASS registry resources, drain, close reconciliation, lease fencing and persistent identity\n"; return 0;
     } catch (const std::exception &e) { std::cerr<<e.what()<<" root="<<root<<'\n'; return 1; }
 }
