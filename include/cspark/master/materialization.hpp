@@ -24,7 +24,7 @@ public:
     // Exact identity match prevents stale failures from invalidating a replacement.
     bool invalidate(const TaskIdentity &producer);
     const Materialization *ready(uint32_t dataset) const;
-    void replace_unstarted_result(const ExecutionPlan &plan);
+    void replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages);
 private:
     ExecutionPlan plan_;
     std::string query_, digest_;

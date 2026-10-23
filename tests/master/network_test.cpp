@@ -1592,6 +1592,13 @@ void run_aggregation_v2(const fs::path &executable, const fs::path &root) {
             for (const auto &attempt : query.attempts())
                 selected += attempt.identity.stage_id == graph.result_stage && attempt.state == "selected";
             check(selected == 1, "normal query retained uncoalesced final tasks");
+            const auto shuffle = std::find_if(graph.stages.begin(), graph.stages.end(), [](const auto &stage) {
+                return !stage.tasks.empty() && !stage.tasks[0].input_ports.empty() && stage.tasks[0].input_ports[0].kind == PartitionReadKind::Shuffle;
+            });
+            check(shuffle != graph.stages.end(), "grouped fixture lacks a Shuffle consumer");
+            size_t reduced = 0;
+            for (const auto &attempt : query.attempts()) reduced += attempt.identity.stage_id == shuffle->id && attempt.state == "selected";
+            check(reduced == 1, "normal query only coalesced the final projection");
             verify_statistics(root/"grouped-4", query.query_id());
         }
         check(graph.stages.size()>=3 && std::find_if(graph.stages.begin(),graph.stages.end(),[&](const auto &s){return s.id==graph.result_stage;})->tasks.size()==partitions,"v2 aggregate graph incomplete");

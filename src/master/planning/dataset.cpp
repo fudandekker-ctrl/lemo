@@ -15,10 +15,15 @@ void require(bool condition, const char *message) {
 }
 std::optional<CoalescedResultPlan> coalesce_result_partitions(const ExecutionPlan &plan,
     const Materialization &producer, uint64_t target_bytes) {
+    return coalesce_stage_partitions(plan, plan.result_stage, producer, target_bytes);
+}
+std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan &plan, uint32_t stage_id,
+    const Materialization &producer, uint64_t target_bytes) {
     validate_plan(plan);
     require(target_bytes > 0, "zero adaptive target size");
     require(producer.generation > 0, "unversioned materialization");
-    const auto sink = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == plan.result_stage; });
+    const auto sink = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == stage_id; });
+    require(sink != plan.stages.end(), "unknown adaptive consumer stage");
     if (sink->operation != TaskOperation::LocalPlan || sink->tasks.size() < 2 || !sink->exchanges.empty() ||
         sink->local_plan->inputs.size() != 1 || sink->local_plan->outputs.size() != 1) return {};
     const auto &fragment = *sink->local_plan;
@@ -71,6 +76,8 @@ std::optional<CoalescedResultPlan> coalesce_result_partitions(const ExecutionPla
         encode_stage_statistics(checked) == encode_stage_statistics(producer.statistics), "adaptive statistics differ from complete blocks");
     CoalescedResultPlan result{plan, parent->id, producer.generation, checked.query_id, checked.plan_sha256, checked.selected, {}};
     result.target_bytes = target_bytes;
+    result.consumer_stage = stage_id;
+    result.revised_stages.push_back(stage_id);
     auto &tasks = std::find_if(result.plan.stages.begin(), result.plan.stages.end(), [&](const auto &s) { return s.id == sink->id; })->tasks;
     tasks.clear();
     uint64_t bytes = 0;
@@ -108,6 +115,49 @@ std::optional<CoalescedResultPlan> coalesce_result_partitions(const ExecutionPla
     }
     flush();
     if (tasks.size() == sink->tasks.size()) return {};
+    // Preserve the aggregate acceptance boundary. Downstream one-to-one
+    // row-wise consumers get matching task groups and read each merged output
+    // once, instead of duplicating the merged parent's entire result.
+    std::map<uint32_t, uint32_t> task_map;
+    for (const auto &ids : result.task_groups) for (auto id : ids) task_map.emplace(id, ids.front());
+    auto current = stage_id;
+    while (current != plan.result_stage) {
+        const PlanStage *child = nullptr;
+        for (const auto &candidate : plan.stages) {
+            bool reads = false;
+            for (const auto &t : candidate.tasks) for (const auto &input : t.inputs)
+                reads |= input.producer && input.producer->stage_id == current;
+            if (reads) { if (child) return {}; child = &candidate; }
+        }
+        if (!child || child->operation != TaskOperation::LocalPlan || !child->exchanges.empty() ||
+            child->local_plan->inputs.size() != 1 || child->local_plan->outputs.size() != 1) return {};
+        for (const auto &node : child->local_plan->nodes)
+            if (node.kind != LocalNodeKind::Input && node.kind != LocalNodeKind::Filter && node.kind != LocalNodeKind::Project) return {};
+        std::map<uint32_t, std::vector<const PlanTask *>> grouped;
+        std::set<uint32_t> seen;
+        for (const auto &t : child->tasks) {
+            if (t.inputs.size() != 1 || !t.inputs[0].producer || t.inputs[0].producer->stage_id != current ||
+                t.inputs[0].producer->partition != 0 || t.input_ports.size() != 1 || t.input_ports[0].kind != PartitionReadKind::Narrow ||
+                t.output_ports.size() != 1 || t.output_ports[0].layout != OutputLayout::Single ||
+                t.output_ports[0].buckets != 1 || t.output_ports[0].partition != 0) return {};
+            const auto parent_task = t.inputs[0].producer->task_id;
+            if (!task_map.count(parent_task) || !seen.insert(parent_task).second) return {};
+            grouped[task_map.at(parent_task)].push_back(&t);
+        }
+        if (seen.size() != task_map.size()) return {};
+        auto &updated = *std::find_if(result.plan.stages.begin(), result.plan.stages.end(), [&](const auto &s) { return s.id == child->id; });
+        updated.tasks.clear();
+        std::map<uint32_t, uint32_t> next_map;
+        for (const auto &entry : grouped) {
+            auto t = *entry.second.front();
+            t.inputs[0].producer->task_id = entry.first;
+            for (const auto *original : entry.second) next_map.emplace(original->id, t.id);
+            updated.tasks.push_back(std::move(t));
+        }
+        task_map = std::move(next_map);
+        current = child->id;
+        result.revised_stages.push_back(current);
+    }
     validate_plan(result.plan);
     return result;
 }

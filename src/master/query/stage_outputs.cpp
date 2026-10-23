@@ -16,10 +16,10 @@ StageOutputTracker::StageOutputTracker(const ExecutionPlan &plan, std::string qu
     events_ << "cspark_materializations 1\nvalidity coordinator_execution_only\n";
 }
 StageOutputTracker::~StageOutputTracker() { events_ << "closed\n"; }
-void StageOutputTracker::replace_unstarted_result(const ExecutionPlan &plan) {
-    for (const auto &entry : pending_) require(entry.second.local.identity.stage_id != plan_.result_stage,
-        "adaptive result has pending selections");
-    tracker_.replace_unstarted_result(plan);
+void StageOutputTracker::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages) {
+    for (const auto &entry : pending_) require(std::find(stages.begin(), stages.end(), entry.second.local.identity.stage_id) == stages.end(),
+        "adaptive stage has pending selections");
+    tracker_.replace_unstarted_tasks(plan, stages);
     plan_ = plan;
 }
 const PlanStage &StageOutputTracker::definition(uint32_t id) const {

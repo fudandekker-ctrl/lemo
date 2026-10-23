@@ -4,6 +4,7 @@
 #include "cspark/master/output_tracker.hpp"
 #include "cspark/master/shuffle_manager.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
+#include "cspark/master/stage_execution.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include <iostream>
 #include <stdexcept>
@@ -187,7 +188,7 @@ void adaptive_coalescing() {
     check(load_coalesced_result_plan(directory, plan, "adaptive", receipts).has_value());
     { std::ofstream file(directory / "result-coalescing.plan", std::ios::app); file << "trailing"; }
     rejects([&] { load_coalesced_result_plan(directory, plan, "adaptive", receipts); });
-    runtime.replace_unstarted_result(decision->plan);
+    runtime.replace_unstarted_tasks(decision->plan, decision->revised_stages);
     check(runtime.ready(parent->id) != nullptr);
     check(!coalesce_result_partitions(plan, materialized, 1));
     auto bad = materialized; bad.statistics.port_partitions.begin()->second.stored_bytes++;
@@ -196,6 +197,48 @@ void adaptive_coalescing() {
     rejects([&] { coalesce_result_partitions(plan, bad, 25); });
     bad = materialized; bad.generation = 0;
     rejects([&] { coalesce_result_partitions(plan, bad, 25); });
+    const auto consumer = std::find_if(plan.stages.begin(), plan.stages.end(), [](const auto &s) {
+        return !s.tasks.empty() && !s.tasks[0].input_ports.empty() && s.tasks[0].input_ports[0].kind == PartitionReadKind::Shuffle;
+    });
+    check(consumer != plan.stages.end());
+    const auto upstream_id = consumer->tasks[0].inputs[0].producer->stage_id;
+    const auto upstream = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == upstream_id; });
+    std::vector<ResultManifest> map_outputs;
+    for (const auto &task : upstream->tasks) {
+        ResultManifest manifest{{"adaptive", upstream_id, task.id, 0}, upstream->operation, {}};
+        for (const auto &port : task.output_ports) for (uint32_t bucket = 0; bucket < port.buckets; ++bucket)
+            manifest.outputs.push_back({bucket, "/tmp/partial-"+std::to_string(task.id)+"-"+std::to_string(port.port)+"-"+std::to_string(bucket), 5, 10, port.port});
+        map_outputs.push_back(std::move(manifest));
+    }
+    MaterializationState early(plan, "adaptive", fingerprint_local_file(directory / "execution.plan").sha256);
+    const auto &map_view = early.commit(upstream_id, map_outputs);
+    const auto chain = coalesce_stage_partitions(plan, consumer->id, map_view, upstream->tasks.size()*20+1);
+    check(chain && chain->consumer_stage == consumer->id && chain->revised_stages.size() >= 2);
+    for (auto id : chain->revised_stages) {
+        const auto revised = std::find_if(chain->plan.stages.begin(), chain->plan.stages.end(), [&](const auto &s) { return s.id == id; });
+        check(revised->tasks.size() == 2);
+        if (id != consumer->id) for (const auto &task : revised->tasks) check(task.inputs.size() == 1);
+    }
+    early.replace_unstarted_tasks(chain->plan, chain->revised_stages);
+    check(early.ready(upstream_id) != nullptr);
+    rejects([&] { runtime.replace_unstarted_tasks(chain->plan, chain->revised_stages); });
+    const auto chain_directory = directory / "chain";
+    fs::create_directories(chain_directory);
+    save_plan(chain_directory / "execution.plan", plan, "adaptive");
+    save_coalesced_result_plan(chain_directory, plan, map_view, *chain);
+    receipts.clear();
+    for (const auto &manifest : map_outputs) {
+        AttemptCheckpoint receipt; receipt.identity = manifest.identity; receipt.selected = manifest; receipts.push_back(std::move(receipt));
+    }
+    check(encode_plan(*load_coalesced_result_plan(chain_directory, plan, "adaptive", receipts), "adaptive") == encode_plan(chain->plan, "adaptive"));
+    StageExecutionState lifecycle(plan, "adaptive", chain_directory);
+    for (auto id : validate_plan(plan)) {
+        if (id == consumer->id) break;
+        lifecycle.complete(lifecycle.begin(id, {}));
+    }
+    lifecycle.replace_unstarted_tasks(chain->plan, chain->revised_stages);
+    lifecycle.begin(consumer->id, {});
+    rejects([&] { lifecycle.replace_unstarted_tasks(chain->plan, chain->revised_stages); });
 }
 int main() {
     try {

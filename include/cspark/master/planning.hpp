@@ -10,13 +10,17 @@ struct CoalescedResultPlan {
     uint64_t producer_generation = 0;
     std::string query_id, original_plan_sha256;
     std::vector<TaskIdentity> selected;
-    // One entry per new result task, listing the original consumer task IDs.
+    // One entry per new consumer task, listing the original task IDs.
     std::vector<std::vector<uint32_t>> task_groups;
     uint64_t target_bytes = 64ULL * 1024 * 1024;
+    uint32_t consumer_stage = 0;
+    std::vector<uint32_t> revised_stages = {};
 };
 // Pure planning from a complete selected materialization. Does not publish a
 // new runtime plan or authorize reuse; the caller must fence/persist activation.
 std::optional<CoalescedResultPlan> coalesce_result_partitions(const ExecutionPlan &plan,
+    const Materialization &producer, uint64_t target_bytes = 64ULL * 1024 * 1024);
+std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &producer, uint64_t target_bytes = 64ULL * 1024 * 1024);
 // Pack whole local files by stored bytes plus an estimated per-file open cost.
 // Adapter metadata supports remote objects without master-side filesystem probes.

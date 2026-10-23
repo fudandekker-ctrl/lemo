@@ -7,7 +7,7 @@
 namespace cspark {
 struct CoalescedResultPlan;
 struct Materialization;
-// One immutable final-stage task revision. Original execution.plan is retained;
+// One immutable consumer-chain task revision. Original execution.plan is retained;
 // recovery replays the transformation against original selected receipts.
 void save_coalesced_result_plan(const std::filesystem::path &directory, const ExecutionPlan &original,
     const Materialization &source, const CoalescedResultPlan &decision);

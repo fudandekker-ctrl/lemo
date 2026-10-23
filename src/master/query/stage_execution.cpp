@@ -5,6 +5,7 @@
 #include <limits>
 #include <stdexcept>
 #include <unistd.h>
+#include <algorithm>
 
 namespace cspark {
 namespace {
@@ -46,17 +47,23 @@ void StageExecutionState::event(uint32_t id, const std::string &detail) {
     events_ << std::quoted(query_) << ' ' << id << ' ' << stage.round << ' ' << stage.state << ' ' << std::quoted(detail) << std::endl;
     require(bool(events_), "cannot write lifecycle log");
 }
-void StageExecutionState::replace_unstarted_result(const PlanStage &definition) {
-    auto &stage = stages_.at(definition.id);
-    require(stage.round == 0 && stage.state == "waiting_dependencies", "adaptive stage already attempted");
-    std::set<uint32_t> tasks, parents;
-    for (const auto &task : definition.tasks) {
-        require(tasks.insert(task.id).second, "duplicate adaptive task");
-        for (const auto &input : task.inputs) if (input.producer) parents.insert(input.producer->stage_id);
+void StageExecutionState::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages) {
+    std::map<uint32_t, std::set<uint32_t>> replacements;
+    for (auto id : stages) {
+        const auto &stage = stages_.at(id);
+        require(stage.round == 0 && stage.state == "waiting_dependencies", "adaptive stage already attempted");
+        const auto definition = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == id; });
+        require(definition != plan.stages.end(), "adaptive stage missing");
+        std::set<uint32_t> tasks, parents;
+        for (const auto &task : definition->tasks) {
+            require(tasks.insert(task.id).second, "duplicate adaptive task");
+            for (const auto &input : task.inputs) if (input.producer) parents.insert(input.producer->stage_id);
+        }
+        require(!tasks.empty() && parents == stage.parents && replacements.emplace(id, std::move(tasks)).second,
+            "adaptive stage changes dependencies or duplicates stage");
     }
-    require(!tasks.empty() && parents == stage.parents, "adaptive stage changes dependencies");
-    stage.tasks = std::move(tasks);
-    event(definition.id, "adaptive result task definition activated before first attempt");
+    for (auto &entry : replacements) stages_.at(entry.first).tasks = std::move(entry.second);
+    for (auto id : stages) event(id, "adaptive task definition activated before first attempt");
 }
 StageExecutionIdentity StageExecutionState::begin(uint32_t id, const std::vector<uint32_t> &tasks) {
     auto &stage = stages_.at(id);

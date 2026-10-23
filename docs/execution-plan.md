@@ -111,11 +111,11 @@ auto result = coordinator.execute(plan);
 
 任一源输入包含行号范围时，保存为 `CSPARK_EXECUTION_PLAN 5`；沿用类型化读图和可选 WriteTable 终端结构，每条 file/uri/empty/producer 后追加 `range 0` 或 `range 1 BEGIN END`。只有非空源文件/对象允许范围，producer/empty 和旧 SQL 计划拒绝范围。范围随 Task、输入端口及原始固定快照保存，不在重试时重新推导；恢复除原契约外逐输入核对范围，篡改或丢失范围会拒绝。无范围图仍使用原 v1–v4 编码。
 
-## 最终消费任务的自适应合并
+## 消费链任务的自适应合并
 
-原始 `execution.plan` 保持不变；正常读查询可在最终 Stage 首次提交前，将单输入物化分区按默认 64 MiB 目标合并为更少消费任务。支持最终逐行链读取 Narrow 物化输出，以及满足哈希键/分组键一致条件的单 Hash 输入聚合；保持聚合验收边界，当前不重写更早 Stage、Join 或表写入。普通多阶段聚合通常只减少最终投影消费任务，不表示其 Shuffle 聚合任务也已合并。
+原始 `execution.plan` 保持不变；正常读查询可在消费 Stage 首次提交前，将单输入物化分区按默认 64 MiB 目标合并为更少消费任务。支持最终逐行链读取 Narrow 输出，以及哈希键/分组键一致的单 Hash 输入聚合。该聚合后必须是到最终结果的单一路径、无新 Exchange 的逐行 Filter/Project，每级均为一对一 Narrow 读取；同步合并这些后续任务和生产者引用，确保每个合并结果只读取一次。聚合验收物化边界保留，因此普通聚合可减少 Shuffle 聚合任务及后续投影任务。分支、Join、多输入、表写入和后续重新分布尚不支持本变换。
 
-`result-coalescing.plan` 是每查询至多一份的不可变激活记录，包含 query、原始计划 SHA256、统计 generation、完整生产 Attempt 集合、目标字节及有效执行图。持久发布后才更新 Tracker/lifecycle 的未执行结果阶段任务定义并派发；Stage 有任意已预留轮次后拒绝改定义。原来各输入完整保留，不重新分桶。
+`result-coalescing.plan` 是每查询至多一份的不可变激活记录；v2 包含 query、原始计划 SHA256、消费 Stage、统计来源 Stage/generation、完整生产 Attempt 集合、目标字节及有效图，继续读取 v1 最终阶段记录。持久发布后才更新 Tracker/lifecycle 中整条未执行消费链的任务定义并派发；任一修改 Stage 有已预留轮次、选中或待交接输出时拒绝改定义。原输入在合并聚合处完整保留，后续纯逐行链改为读取合并生产者一次，不重新分桶。
 
 恢复先读取选中回执，以原始计划重新聚合统计和重放合并，核对记录中的有效图，再验证 Attempt 请求和来源。缺少回执、身份/基线不符、非法映射及尾随数据拒绝；未发布临时文件不授权合并请求。原生产输出后来失效时，旧回执仍可证明历史变换，不能授权数据复用；数据可用性、FetchFailed、输出重算和新请求绑定仍走既有路径。materialization generation 在每次执行中重建，跨重启核对依靠完整 Attempt 身份及回执，不能仅比较数字。
 

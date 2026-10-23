@@ -4,16 +4,20 @@
 #include <stdexcept>
 
 namespace cspark {
-void MaterializationState::replace_unstarted_result(const ExecutionPlan &plan) {
+void MaterializationState::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages) {
     validate_plan(plan);
-    if (ready_.count(plan_.result_stage)) throw std::runtime_error("adaptive result already materialized");
-    for (const auto &entry : latest_attempts_) if (entry.first.first == plan_.result_stage)
-        throw std::runtime_error("adaptive result has selected attempts");
     auto expected = plan_;
-    const auto updated = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == plan_.result_stage; });
-    if (updated == plan.stages.end()) throw std::runtime_error("adaptive result stage missing");
-    std::find_if(expected.stages.begin(), expected.stages.end(), [&](const auto &s) { return s.id == plan_.result_stage; })->tasks = updated->tasks;
-    if (encode_plan(expected, query_) != encode_plan(plan, query_)) throw std::runtime_error("adaptive plan changes more than result tasks");
+    std::set<uint32_t> unique;
+    for (auto id : stages) {
+        if (!unique.insert(id).second || ready_.count(id)) throw std::runtime_error("adaptive stage duplicated or materialized");
+        for (const auto &entry : latest_attempts_) if (entry.first.first == id)
+            throw std::runtime_error("adaptive stage has selected attempts");
+        const auto updated = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == id; });
+        const auto previous = std::find_if(expected.stages.begin(), expected.stages.end(), [&](const auto &s) { return s.id == id; });
+        if (updated == plan.stages.end() || previous == expected.stages.end()) throw std::runtime_error("adaptive stage missing");
+        previous->tasks = updated->tasks;
+    }
+    if (encode_plan(expected, query_) != encode_plan(plan, query_)) throw std::runtime_error("adaptive plan changes undeclared fields");
     plan_ = plan;
 }
 MaterializationState::MaterializationState(const ExecutionPlan &plan, std::string query, std::string digest)

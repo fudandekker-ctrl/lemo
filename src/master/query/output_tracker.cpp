@@ -6,10 +6,10 @@
 #include <stdexcept>
 
 namespace cspark {
-void OutputTracker::replace_unstarted_result(const ExecutionPlan &plan) {
-    if (selected_count(plan_.result_stage) != 0 || ready(plan_.result_stage))
-        throw std::invalid_argument("adaptive result already selected");
-    materializations_.replace_unstarted_result(plan);
+void OutputTracker::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages) {
+    for (auto id : stages) if (selected_count(id) != 0 || ready(id))
+        throw std::invalid_argument("adaptive stage already selected");
+    materializations_.replace_unstarted_tasks(plan, stages);
     plan_ = plan;
 }
 namespace {
