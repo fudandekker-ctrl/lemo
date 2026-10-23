@@ -36,7 +36,8 @@ public:
     NetworkCoordinator(std::filesystem::path job, std::vector<Endpoint> workers, NetworkOptions options = {}, SchedulingHooks scheduling = {},
         std::shared_ptr<TaskSchedulerImpl> scheduler = {});
     ~NetworkCoordinator();
-    // Same-host continuation of an unfinished ordinary query; keeps its identity and retry budget.
+    // Same-host continuation of an unfinished ordinary query; keeps identity,
+    // retry budget and delivery mode. Partitioned mode returns result-files.txt.
     static std::filesystem::path resume(const std::filesystem::path &job, const std::string &query,
                                         const std::vector<Endpoint> &workers);
     // Resume only a local table handoff; does not commit Catalog metadata.
@@ -53,6 +54,9 @@ public:
     std::filesystem::path inner_join(const std::vector<std::filesystem::path> &left,
                                      const std::vector<std::filesystem::path> &right, uint32_t partitions = 2);
     std::filesystem::path execute(const ExecutionPlan &plan);
+    // Identity typed results published as immutable local partitions plus a
+    // durable selection marker. Does not produce a downloadable merged Parquet.
+    std::vector<std::filesystem::path> execute_partitioned(const ExecutionPlan &plan);
     // Requires a WriteTable result stage and identity result_sql. Preserves one
     // selected Attempt per task as durable local files; no row merge or table commit.
     // Success publishes table-output/selected.txt before normal Worker cleanup.

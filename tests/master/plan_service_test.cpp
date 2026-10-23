@@ -37,7 +37,8 @@ int main() {
         ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},5000,
             [&](const BoundPlan &bound,uint32_t partitions,const std::string &principal) {
                 ++resolutions;check(principal=="reader","unrecognized frontend principal");
-                return lower_bound_plan(bound,{{"orders",TableDefinition({source},raw_schema())}},partitions);
+                const std::vector<fs::path> files=bound.nodes.size()==1?std::vector<fs::path>(33,source):std::vector<fs::path>{source};
+                return lower_bound_plan(bound,{{"orders",TableDefinition(files,raw_schema())}},partitions);
             },{},[&](const std::vector<std::string> &names,const std::string &principal) {
                 check(names==std::vector<std::string>{"orders"} && principal=="reader","invalid read authorization");
                 return std::vector<BoundPlan>{source_binding("orders",TableDefinition({source},raw_schema()))};
@@ -101,6 +102,35 @@ int main() {
         rejects([&]{call(request);});
         rejects([&]{call("status \"bad\"");});
         check(resolutions==1,"invalid submissions reached plan resolver");
+        auto scan_plan=plan;scan_plan.nodes.resize(1);
+        const auto cursor_request="submit_cursor_plan 1 \"partitioned\" 3 \"reader\" "+quote(encode_bound_plan(scan_plan));
+        check(call(cursor_request)=="accepted" && call(cursor_request)=="accepted","partitioned submission replay");
+        rejects([&]{call("submit_plan 1 \"partitioned\" 3 \"reader\" "+quote(encode_bound_plan(scan_plan)));});
+        const auto partitioned_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+        for(;;) {
+            const auto status=decode_query_status(call("query_status \"partitioned\""));
+            check(status.state!="failed" && status.state!="cancelled","partitioned query failed");
+            if(status.state=="succeeded")break;
+            check(std::chrono::steady_clock::now()<partitioned_deadline,"partitioned query deadline");
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        check(resolutions==2 && fs::exists(root/"master/partitioned/result-files.txt") &&
+            !fs::exists(root/"master/partitioned/result.parquet") && !fs::exists(root/"master/partitioned/spill"),"partitioned query merged output");
+        size_t partitions=0;
+        for(const auto &entry:fs::directory_iterator(root/"master/partitioned/result-data"))if(entry.is_regular_file())++partitions;
+        check(partitions==2,"partitioned fixture did not retain both outputs");
+        const auto partitioned_descriptor=decode_result_descriptor(call("open_result 1 \"partitioned\" \"rows\" 3 512"));
+        uint64_t rows=0,nulls=0;int64_t sum=0;
+        for(uint64_t sequence=0;;++sequence) {
+            const auto response=call("fetch_batch 1 \"partitioned\" \"rows\" "+std::to_string(sequence));
+            check(response==call("fetch_batch 1 \"partitioned\" \"rows\" "+std::to_string(sequence)),"partitioned batch replay");
+            const auto batch=decode_result_batch(response,partitioned_descriptor.limits);
+            for(const auto &row:batch.rows){++rows;if(row[1])sum+=std::stoll(*row[1]);else ++nulls;}
+            if(batch.end)break;
+        }
+        check(rows==132 && nulls==33 && sum==726,"partitioned cursor lost or duplicated rows");
+        check(call("close_result 1 \"partitioned\" \"rows\"")=="closed","partitioned cursor close");
+        check(call("release \"partitioned\"")=="released" && !fs::exists(root/"master/partitioned"),"partitioned release leaked payloads");
         std::cout<<"PASS owned plan submission without SQL compiler, exact replay, fixed source execution, identity conflicts and release\n";
     } catch(const std::exception &error) {std::cerr<<error.what()<<" artifacts="<<root<<'\n';return 1;}
     fs::remove_all(root);return 0;

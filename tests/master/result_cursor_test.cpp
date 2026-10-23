@@ -37,6 +37,19 @@ int main() {
         ResultCursor small(instance,file.string(),{"result-small",schema,{1,256}});
         check(decode_result_batch(small.fetch(0),{1,256}).rows[0][0]=="0");
         rejects([&]{small.fetch(1);});rejects([&]{small.fetch(1);});small.close();
+        const auto empty=root/"empty.parquet";
+        db.query("COPY (SELECT NULL::BIGINT AS n, NULL::VARCHAR AS label WHERE FALSE) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
+        ResultCursor parts(instance,std::vector<std::string>{empty.string(),file.string(),empty.string(),file.string(),empty.string()},descriptor);
+        count=0;
+        for(uint64_t seq=0;;++seq) {
+            const auto response=parts.fetch(seq);check(parts.fetch(seq)==response);
+            const auto batch=decode_result_batch(response,descriptor.limits);
+            for(const auto &row:batch.rows){check(row[0]==std::to_string(count%3000));++count;}
+            if(batch.end)break;
+        }
+        check(count==6000);parts.close();
+        ResultCursor broken(instance,std::vector<std::string>{empty.string(),(root/"missing.parquet").string()},descriptor);
+        rejects([&]{broken.fetch(0);});rejects([&]{broken.fetch(0);});broken.close();
         std::cout<<"PASS bounded multi-batch cursor, exact lost-response replay, order, NULL/UTF8, EOF, close and failed-row retention\n";
     }catch(const std::exception &e){std::cerr<<e.what()<<" artifacts="<<root<<'\n';return 1;}
     fs::remove_all(root);return 0;

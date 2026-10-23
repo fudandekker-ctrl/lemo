@@ -22,6 +22,7 @@ std::set<std::filesystem::path> sources(const ExecutionPlan &plan) {
 const char *mode_name(QueryExecutionMode mode) {
     switch (mode) {
     case QueryExecutionMode::Query: return "query";
+    case QueryExecutionMode::PartitionedQuery: return "partitioned_query";
     case QueryExecutionMode::LocalTable: return "local_table";
     case QueryExecutionMode::RemoteTable: return "remote_table";
     }
@@ -33,7 +34,12 @@ void validate(const QueryExecutionContext &context, const ExecutionPlan &plan) {
             o.task_timeout_ms > 0 && o.task_timeout_ms <= 3600000 && o.admission_timeout_ms > 0 &&
             o.admission_timeout_ms <= 3600000, "invalid retry/timeouts");
     Endpoint::parse(Endpoint{o.advertise_host, 1}.str()); Endpoint::parse(context.depot.str()); mode_name(context.mode);
-    if (context.mode != QueryExecutionMode::Query) {
+    if (context.mode == QueryExecutionMode::PartitionedQuery) {
+        require(plan.result_sql == "SELECT * FROM input", "partitioned result requires identity projection");
+        for (const auto &stage : plan.stages)
+            require(stage.operation != TaskOperation::WriteTable, "partitioned query cannot publish table writes");
+    }
+    if (context.mode == QueryExecutionMode::LocalTable || context.mode == QueryExecutionMode::RemoteTable) {
         bool sink = false;
         for (const auto &stage : plan.stages) if (stage.id == plan.result_stage) sink = stage.operation == TaskOperation::WriteTable;
         require(sink && plan.result_sql == "SELECT * FROM input", "table mode does not match plan");
@@ -89,6 +95,7 @@ QueryExecutionContext read_execution_context(const std::filesystem::path &direct
     require(!query.empty() && quoted(in) == query, "query identity mismatch"); require(bool(in >> mode), "missing mode");
     QueryExecutionContext result;
     if (mode == "query") result.mode = QueryExecutionMode::Query;
+    else if (mode == "partitioned_query") result.mode = QueryExecutionMode::PartitionedQuery;
     else if (mode == "local_table") result.mode = QueryExecutionMode::LocalTable;
     else if (mode == "remote_table") result.mode = QueryExecutionMode::RemoteTable;
     else throw std::runtime_error("execution context: unknown mode");

@@ -31,7 +31,8 @@ struct ClusterQueryService::Impl {
         std::optional<BoundPlan> bound_plan, insert_target;
         std::optional<WriteResult> write_result;
         std::string sqlstate="XX000";
-        bool publishing=false;
+        bool publishing=false, partitioned_result=false;
+        std::vector<std::string> result_files;
         std::string plan_wire, principal, phase="admission";
         Schema result_schema;
         std::string cursor_id;
@@ -219,8 +220,9 @@ struct ClusterQueryService::Impl {
             for(size_t i=0;i<names.size();++i){require(bindings[i].source_name==names[i] && !bindings[i].relational,"read context source mismatch");encoded.push_back(encode_bound_plan(bindings[i]));}
             return encode_read_context(encoded);
         }
-        if (command=="submit" || command=="submit_plan" || command=="submit_write_plan") {
+        if (command=="submit" || command=="submit_plan" || command=="submit_write_plan" || command=="submit_cursor_plan") {
             const bool writing=command=="submit_write_plan";
+            const bool partitioned=command=="submit_cursor_plan";
             const bool typed=command!="submit";
             require(!writing || bool(write_resolver),"write submission unavailable");
             if (typed) require(in.number(1)==1 && bool(plan_resolver),"plan submission unavailable/version mismatch");
@@ -240,7 +242,7 @@ struct ClusterQueryService::Impl {
             const auto found=queries.find(id);
             if (found!=queries.end()) {
                 auto &q=*found->second;
-                require(bool(q.bound_plan)==typed && bool(q.insert_target)==writing && q.sql==sql && q.plan_wire==wire && q.principal==principal &&
+                require(bool(q.bound_plan)==typed && bool(q.insert_target)==writing && q.partitioned_result==partitioned && q.sql==sql && q.plan_wire==wire && q.principal==principal &&
                     q.partitions==partitions,"request ID reused with different query");
                 renew(q);
             } else {
@@ -248,7 +250,7 @@ struct ClusterQueryService::Impl {
                 require(!fs::exists(root/id),"request ID conflicts with an existing service path");
                 require(queue.size()<64 && queries.size()<1024,"query registry full");
                 auto q=std::make_shared<Query>(); q->id=id;q->sql=std::move(sql);q->partitions=partitions;
-                q->bound_plan=std::move(plan);q->insert_target=std::move(target);q->plan_wire=std::move(wire);q->principal=std::move(principal);
+                q->partitioned_result=partitioned;q->bound_plan=std::move(plan);q->insert_target=std::move(target);q->plan_wire=std::move(wire);q->principal=std::move(principal);
                 renew(*q);
                 if(fs::exists(root/".cancelled-ids"/id)) {q->cancel_accepted=true;q->state="cancelled";}
                 else {q->ticket=scheduling_queue.admit(id);queue.push_back(q);}
@@ -303,7 +305,8 @@ struct ClusterQueryService::Impl {
                 if(command=="open_result") {
                     require(q.state=="succeeded" && !q.result_schema.empty(),"typed result not ready");
                     if(!q.cursor) {
-                        q.cursor=std::make_shared<ResultCursor>(result_instance,(root/q.id/"result.parquet").string(),
+                        const auto files=q.partitioned_result?q.result_files:std::vector<std::string>{(root/q.id/"result.parquet").string()};
+                        q.cursor=std::make_shared<ResultCursor>(result_instance,files,
                             ResultDescriptor{q.key,q.result_schema,limits});q.cursor_id=cursor_id;
                     }
                     require(q.cursor_id==cursor_id && !q.cursor->closed() &&
@@ -408,7 +411,12 @@ struct ClusterQueryService::Impl {
                 result_schema=stage_output_schema(*stage,plan.result_port);validate_schema(result_schema);
                 require(plan.result_sql=="SELECT * FROM input","typed result projection must be in plan");
             }
-            const auto result=execution->execute(plan);
+            std::vector<std::string> result_files;
+            fs::path result;
+            if(q->partitioned_result) {
+                for(const auto &file:execution->execute_partitioned(plan))result_files.push_back(file.string());
+                result=root/q->id/"result-files.txt";
+            } else result=execution->execute(plan);
             std::lock_guard<std::mutex> guard(mutex);
             // execute() returned only after successful publication. Consumer
             // expiry/shutdown may discard the result, never cancel that fact.
@@ -416,7 +424,8 @@ struct ClusterQueryService::Impl {
             if (!q->expired && !stopping) {
                 const auto fingerprint=fingerprint_local_file(result);
                 q->key="result-"+token(); q->bytes=fingerprint.bytes; q->sha256=fingerprint.sha256;
-                server->publish(q->key,result);
+                if(!q->partitioned_result)server->publish(q->key,result);
+                q->result_files=std::move(result_files);
             }
             q->result_schema=std::move(result_schema);q->state="succeeded";
             q->finished_ms=now_ms();

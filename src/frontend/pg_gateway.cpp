@@ -99,7 +99,7 @@ struct Session {
     QueryStatus status(){auto s=decode_query_status(call("query_status "+quote(id)));require(s.id==id,"query status identity");if(s.state=="failed" || s.state=="cancelled")throw GatewayError(s.sqlstate,s.message.empty()?"remote query cancelled":s.message);return s;}
     void execute(){
         refresh();
-        require(call(std::string(statement.insert_target?"submit_write_plan 1 ":"submit_plan 1 ")+quote(id)+" "+std::to_string(partitions)+" "+quote(principal)+" "+quote(encode_statement(statement)))=="accepted","plan not accepted");
+        require(call(std::string(statement.insert_target?"submit_write_plan 1 ":"submit_cursor_plan 1 ")+quote(id)+" "+std::to_string(partitions)+" "+quote(principal)+" "+quote(encode_statement(statement)))=="accepted","plan not accepted");
         for(;;){auto s=status();if(s.state=="succeeded")break;std::unique_lock<std::mutex> lock(mutex);wake.wait_for(lock,std::chrono::milliseconds(25),[this]{return bool(stopping);});}
         if(statement.insert_target){
             auto result=decode_write_result(call("write_result 1 "+quote(id)));

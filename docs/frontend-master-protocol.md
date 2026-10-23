@@ -18,6 +18,14 @@ master 使用入口注入的 `ClusterPlanResolver` 处理身份授权、固定�
 
 principal 是受信任 frontend 转交的身份上下文，不是 RPC 自身的认证证明；此增量不宣称 master 公网访问安全或完整业务权限系统。PG 认证及授权映射须在实际 frontend 链路中另外接通。
 
+### 分区结果提交（代码已接入，未验证）
+
+PG SELECT 现在发送 `submit_cursor_plan 1 "request-id" PARTITIONS "principal" "CSPARK_BOUND_PLAN ..."`，参数和授权解析沿用 submit_plan，重复请求身份额外绑定交付方式，不能与 submit_plan/写入方式互换。此入口只供有界结果游标消费：status 的 key 为消费 token，bytes/sha256 为分区清单指纹，不注册可下载的合并 Parquet。旧 submit_plan、SQL submit 继续返回可下载文件，写入入口不变。PG 与 master 需同步升级，不自动回退重提，避免提交未知后换方式执行两次。
+
+master 仍下载最终结果端口，但不合并重写；逐文件发布到私有 result-data，随后以原终态围栏和 publication.receipt 发布 result-files.txt。最多 10000 文件，清单不超过 4 MiB，包含内部执行 query 身份、固定序号相对路径、bytes 和 SHA256。恢复同时检查发布回执、清单以及每个 payload；缺失、修改或符号链接均不能确认成功。execution.context 保存 partitioned_query，任务恢复保持交付方式。未进入发布的残留分区在任务恢复前隔离；Publishing 的暂存清单和 payload 保留供发布恢复。
+
+ResultCursor 按清单顺序逐文件打开独立结果连接，跳过空文件，每次只持有一个文件流、一个 DuckDB chunk、一个待发行及上次编码批次；跨文件沿用序号、行/字节上限、响应重放和失败保留。消费关闭/过期先中断并等待游标，再释放整个查询目录。该路径消除重复 Parquet 编码，仍有 Master 全量下载和不可变发布复制；尚未实现 Worker 远端按需取数，不代表分布式流式结果或性能收益已经验证。
+
 ## 当前验证
 
 `plan_service` 启动真实 master 服务与注册 Worker，直接提交自有 SUM 计划并取回结果，确认没有 SQL 编译器也实际完成计算。覆盖请求重放、身份/配置/计划冲突、未知版本、畸形计划和幂等释放。与 `master_control` 聚焦 2/2 通过；模块边界检查通过。

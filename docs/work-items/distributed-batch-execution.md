@@ -161,6 +161,18 @@ Coordinator 最终下载仅对普通查询的 result_port 进行，表写入保�
 
 未运行构建、测试、基准或业务验收。后续继续多分区结果交付、运行时 Join 切换、倾斜和扫描配置，整体目标保持进行中。
 
+## PG 分区结果发布与逐文件游标（2026-10-24）
+
+增加 submit_cursor_plan，已接 PG SELECT 正常入口；INSERT 和旧 submit_plan/SQL submit 保持原契约。Query 身份绑定交付方式，已提交后不能切换；不做未知提交回退。新入口 status token 只用于游标，清单 bytes/摘要不冒充可下载 Parquet。完整契约见 frontend-master-protocol.md。
+
+Coordinator.execute_partitioned 要求恒等最终投影并禁止 WriteTable。最终端口仍经过原下载摘要核对及 FetchFailed 重算，随后逐文件不可变发布到 result-data，按原取消/Publishing/receipt 临界区发布 result-files.txt。最多 10000 文件，有界清单记录 query、固定序号路径、bytes、SHA256。execution.context 保存 partitioned_query；恢复未发布任务保持该模式，隔离未完成文件目录；Publishing 保留暂存清单与 payload。发布恢复不能只确认 marker，还逐一确认文件类型、位置和指纹，不覆盖已有损坏目标。
+
+ResultCursor 增加文件列表，在原批次内顺序跨文件、跳过空文件，先释放上一流再开下一流，每次只有一个 DuckDB 文件流。序号重放、待发行、失败不跳行、batch limits 和关闭中断均沿用。QueryService 仍在注册表锁外 fetch/close，消费租约和释放删除整个查询目录，Worker 输出在完整本地发布后照原流程关闭。不会让清单成为新的 Shuffle 输出选择权威。
+
+维护未运行 fixture：result_cursor 覆盖前中后空分区、跨文件精确重放及后续缺文件后持续失败；plan_service 使用 33 个小文件引用经现有打开开销分为两个任务，校对 132 行/NULL/合计、交付方式冲突、无合并 result.parquet 与最终 DuckDB spill、关闭及删除；checkpoint 覆盖持久模式往返、发布中断重放、清单身份、缺失和同长度修改 payload 拒绝。未编译、未运行构建/测试/基准或 PG 业务验收。
+
+本片消除 PG 多分区结果合并编码；仍先集中下载所有结果、执行不可变文件复制，磁盘容量和首批延迟问题没有因此解决。远端按需读取/保留与恢复、运行时 Join 切换、倾斜及扫描配置继续推进，整体目标不收口。
+
 ## 验证状态（当前）
 
 遵守用户当前约束：仅编辑代码、维护检查代码并做只读源码/差异核对；未启动构建、测试、基准或运行验收。当前改动未编译、未运行验证，历史通过不覆盖本批。目标保持进行中。

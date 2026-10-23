@@ -281,7 +281,7 @@ LocalSelectionCheck fetch_remote_selection(const std::filesystem::path &director
 }
 namespace {
 bool query_artifact(const std::string &name) {
-    return name == "result.parquet" || name == "table-output/selected.txt" || name == "table-output/selected-remote.txt";
+    return name == "result.parquet" || name == "result-files.txt" || name == "table-output/selected.txt" || name == "table-output/selected-remote.txt";
 }
 std::string publication_text(const std::string &query, const std::string &artifact, const FileFingerprint &hash) {
     std::ostringstream out;
@@ -326,6 +326,47 @@ void save_query_publication(const std::filesystem::path &directory, const std::s
     publish_local_file(temporary, directory / "publication.receipt");
     std::filesystem::remove(temporary);
 }
+std::vector<std::filesystem::path> read_partitioned_result(const std::filesystem::path &directory,
+                                                          const std::string &query) {
+    const auto path = directory / "result-files.txt";
+    require(std::filesystem::is_regular_file(std::filesystem::symlink_status(path)), "invalid result marker file");
+    const auto before = fingerprint_local_file(path);
+    require(before.bytes > 0 && before.bytes <= 4 * 1024 * 1024, "result marker exceeds limit");
+    std::string text(static_cast<size_t>(before.bytes), '\0');
+    { std::ifstream in(path, std::ios::binary); in.read(text.data(), static_cast<std::streamsize>(text.size()));
+      require(bool(in) && in.peek() == std::char_traits<char>::eof(), "result marker size changed"); }
+    const auto after = fingerprint_local_file(path);
+    require(before.bytes == after.bytes && before.sha256 == after.sha256 && text.find('\0') == std::string::npos,
+            "result marker changed or contains NUL");
+    std::istringstream in(text);
+    std::string magic, version, identity, count_text;
+    require(bool(in >> magic >> version >> std::quoted(identity) >> count_text) &&
+            magic == "CSPARK_RESULT_FILES" && version == "1" && identity == query, "invalid result marker identity");
+    auto integer = [](const std::string &value) {
+        uint64_t result = 0;
+        const auto parsed = std::from_chars(value.data(), value.data() + value.size(), result);
+        require(parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size(), "invalid result marker integer");
+        return result;
+    };
+    const auto count = integer(count_text);
+    require(count > 0 && count <= 10000, "invalid result marker count");
+    require(std::filesystem::is_directory(std::filesystem::symlink_status(directory / "result-data")), "invalid result directory");
+    std::vector<std::filesystem::path> result;
+    for (uint64_t i = 0; i < count; ++i) {
+        std::string name, bytes, digest;
+        require(bool(in >> std::quoted(name) >> bytes >> std::quoted(digest)) &&
+                name == "result-data/" + std::to_string(i) + ".parquet" && digest.size() == 64 &&
+                digest.find_first_not_of("0123456789abcdef") == std::string::npos, "invalid result payload entry");
+        const auto file = directory / name;
+        require(std::filesystem::is_regular_file(std::filesystem::symlink_status(file)), "invalid result payload file");
+        const auto hash = fingerprint_local_file(file);
+        require(hash.bytes == integer(bytes) && hash.sha256 == digest, "result payload differs from marker");
+        result.push_back(file);
+    }
+    in >> std::ws;
+    require(in.eof(), "trailing result marker content");
+    return result;
+}
 QueryPublicationCheck check_query_publication(const std::filesystem::path &directory,
                                              const CoordinatorCheckpoint &checkpoint) {
     require(bool(checkpoint.lease), "recovery lease required");
@@ -333,12 +374,18 @@ QueryPublicationCheck check_query_publication(const std::filesystem::path &direc
     try {
         const auto saved = read_publication_receipt(directory, checkpoint.query_id);
         const auto &artifact = saved.artifact;
+        if (checkpoint.context && checkpoint.context->mode == QueryExecutionMode::PartitionedQuery)
+            require(artifact == "result-files.txt", "partitioned context requires partitioned publication");
         const auto bytes = saved.hash.bytes;
         const auto &digest = saved.hash.sha256;
         const auto path = std::filesystem::absolute(directory).lexically_normal() / artifact;
         const auto actual = fingerprint_local_file(path);
         require(actual.bytes == bytes && actual.sha256 == digest, "published artifact differs from prepared content");
-        return {PublishedQueryArtifact{path, artifact != "result.parquet"}, {}};
+        if (artifact == "result-files.txt") {
+            require(checkpoint.context && checkpoint.context->mode == QueryExecutionMode::PartitionedQuery, "result mode differs from context");
+            read_partitioned_result(directory, checkpoint.query_id);
+        }
+        return {PublishedQueryArtifact{path, artifact == "table-output/selected.txt" || artifact == "table-output/selected-remote.txt"}, {}};
     } catch (const std::exception &error) {
         return {{}, std::string("query publication unconfirmed: ") + error.what()};
     }
@@ -355,7 +402,8 @@ QueryPublicationCheck resume_query_publication(const std::filesystem::path &dire
         const auto target = std::filesystem::absolute(directory).lexically_normal() / receipt.artifact;
         require(!std::filesystem::exists(std::filesystem::symlink_status(target)), "unconfirmed destination already exists; will not overwrite");
         const auto staged_name = receipt.artifact == "result.parquet" ? "result.tmp.parquet" :
-            (receipt.artifact == "table-output/selected.txt" ? "table-selected.tmp" : "remote-table-selected.tmp");
+            (receipt.artifact == "result-files.txt" ? "result-files.tmp" :
+                (receipt.artifact == "table-output/selected.txt" ? "table-selected.tmp" : "remote-table-selected.tmp"));
         const auto staged = directory / staged_name;
         const auto actual = fingerprint_local_file(staged);
         require(actual.bytes == receipt.hash.bytes && actual.sha256 == receipt.hash.sha256,

@@ -4,6 +4,7 @@
 #include "cspark/executor/executor.hpp"
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <functional>
 #include <iostream>
 #include <csignal>
@@ -236,6 +237,35 @@ int main(int argc, char **argv) {
             fs::permissions(receipt, fs::perms::owner_write, fs::perm_options::add);
             { std::ofstream corrupt(receipt, std::ios::app); corrupt << "trailing"; }
             check(!check_query_publication(published_root, checkpoint).artifact, "malformed receipt accepted");
+        }
+        {
+            const auto directory=root/"partitioned-publication";fs::create_directories(directory/"result-data");
+            const auto payload=directory/"result-data/0.parquet";publish_local_file(mirror,payload);
+            const auto hash=fingerprint_local_file(payload);
+            const auto staged=directory/"result-files.tmp";
+            {std::ofstream out(staged);out<<"CSPARK_RESULT_FILES 1\n\"partitioned\" 1\n\"result-data/0.parquet\" "
+                <<hash.bytes<<' '<<std::quoted(hash.sha256)<<'\n';}
+            auto owner=std::make_unique<QueryDirectoryLease>(directory,"partitioned",true);
+            const auto result_plan=scan_plan({mirror});
+            save_execution_context(directory,"partitioned",result_plan,NetworkOptions{},
+                QueryExecutionMode::PartitionedQuery,{"127.0.0.1",5432});
+            write_query_fence(directory,"partitioned",QueryFence::Publishing);
+            save_query_publication(directory,"partitioned","result-files.txt",staged);
+            CoordinatorCheckpoint checkpoint;checkpoint.query_id="partitioned";checkpoint.fence=QueryFence::Publishing;
+            checkpoint.context=read_execution_context(directory,"partitioned",result_plan);
+            checkpoint.lease=std::move(owner);
+            check(!check_query_publication(directory,checkpoint).artifact,"unpublished partition marker accepted");
+            check(bool(resume_query_publication(directory,checkpoint).artifact),"partitioned publication did not resume");
+            const auto confirmed=check_query_publication(directory,checkpoint);
+            check(confirmed.artifact && !confirmed.artifact->table_handoff && read_partitioned_result(directory,"partitioned").size()==1,
+                "partitioned publication misclassified");
+            rejects([&]{read_partitioned_result(directory,"foreign");});
+            fs::remove(payload);
+            check(!check_query_publication(directory,checkpoint).artifact,"missing partition accepted");
+            publish_local_file(mirror,payload);
+            fs::permissions(payload,fs::perms::owner_write,fs::perm_options::add);
+            {std::fstream changed(payload,std::ios::in|std::ios::out|std::ios::binary);const auto first=static_cast<char>(changed.get());changed.seekp(0);changed.put(first^1);}
+            check(!check_query_publication(directory,checkpoint).artifact,"changed partition accepted");
         }
         const auto context_root = root / "context"; fs::create_directory(context_root);
         const auto context_source = context_root / "input.parquet"; fs::copy_file(mirror, context_source);

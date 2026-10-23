@@ -28,7 +28,7 @@ enum class QueryFence { None, Cancelled, Failed, Publishing };
 // Immutable terminal intent, serialized by the coordinator's terminal mutex/lease.
 void write_query_fence(const std::filesystem::path &directory, const std::string &query, QueryFence fence);
 QueryFence read_query_fence(const std::filesystem::path &directory, const std::string &query);
-enum class QueryExecutionMode { Query, LocalTable, RemoteTable };
+enum class QueryExecutionMode { Query, LocalTable, RemoteTable, PartitionedQuery };
 struct QueryExecutionContext {
     QueryExecutionMode mode = QueryExecutionMode::Query;
     NetworkOptions options;
@@ -76,6 +76,10 @@ struct PublishedQueryArtifact {
     std::filesystem::path path;
     bool table_handoff = false; // Handoff publication does not prove a table commit.
 };
+// Bounded marker parsing and complete payload fingerprint validation. The marker
+// is covered separately by the ordinary query publication receipt.
+std::vector<std::filesystem::path> read_partitioned_result(
+    const std::filesystem::path &directory, const std::string &query);
 struct QueryPublicationCheck {
     std::optional<PublishedQueryArtifact> artifact;
     std::string reason;

@@ -2,6 +2,7 @@
 #include "cspark/executor/result_stream.hpp"
 #include "cspark/protocol/result_batch.hpp"
 #include <mutex>
+#include <vector>
 
 namespace cspark {
 // One consuming cursor per immutable result. Last response is retained for a
@@ -9,13 +10,15 @@ namespace cspark {
 class ResultCursor {
 public:
     ResultCursor(std::shared_ptr<DuckDBInstance> instance, std::string file, ResultDescriptor descriptor);
+    ResultCursor(std::shared_ptr<DuckDBInstance> instance, std::vector<std::string> files, ResultDescriptor descriptor);
     const ResultDescriptor &descriptor() const { return descriptor_; }
     std::string fetch(uint64_t sequence);
     void close();
     bool closed() const { return closed_.load(); }
 private:
     std::shared_ptr<DuckDBInstance> instance_;
-    std::string file_;
+    std::vector<std::string> files_;
+    size_t file_index_ = 0;
     ResultDescriptor descriptor_;
     std::mutex mutex_;
     std::shared_ptr<ParquetResultStream> stream_;

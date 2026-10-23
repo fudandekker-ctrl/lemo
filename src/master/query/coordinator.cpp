@@ -63,7 +63,7 @@ struct NetworkCoordinator::Impl {
     std::mutex terminal_mutex;
     bool terminal = false, table_handoff_published = false;
     bool preserve_publication_staging = false;
-    bool table_mode = false;
+    bool table_mode = false, partitioned_result = false;
     std::vector<ResultManifest> table_outputs;
     NativeWriteCallbacks native_write;
     PrepareTablePublication prepare_publication;
@@ -137,7 +137,9 @@ struct NetworkCoordinator::Impl {
             check(recovery->fence == QueryFence::None, "query is terminal; reconcile publication instead of resuming tasks");
             const auto expected_mode = restore_publication ? QueryExecutionMode::RemoteTable :
                 (resume_local_table ? QueryExecutionMode::LocalTable : QueryExecutionMode::Query);
-            check(recovery->context->mode == expected_mode, "resume mode differs from saved execution mode; remote writes require Catalog recovery");
+            partitioned_result = !resume_local_table && !restore_publication &&
+                recovery->context->mode == QueryExecutionMode::PartitionedQuery;
+            check(recovery->context->mode == expected_mode || partitioned_result, "resume mode differs from saved execution mode; remote writes require Catalog recovery");
             table_mode = resume_local_table || bool(restore_publication);
             if (restore_publication) {
                 auto callbacks = restore_publication(recovery->plan);
@@ -376,6 +378,17 @@ struct NetworkCoordinator::Impl {
         check(!used, "coordinator instances run one query only");
         validate_plan(plan);
         stage_executions = std::make_unique<StageExecutionState>(plan, query, job);
+        if (partitioned_result) {
+            check(plan.result_sql == "SELECT * FROM input", "partitioned result requires identity final projection");
+            for (const auto &stage : plan.stages)
+                check(stage.operation != TaskOperation::WriteTable, "partitioned query cannot publish table writes");
+            if (recovery) {
+                check(!fs::exists(job / "result-files.txt"), "result marker exists without publication fence");
+                for (const auto &name : {"result-data", "result-files.tmp"}) {
+                    if (fs::exists(job / name)) fs::rename(job / name, job / (std::string(name) + "-abandoned-" + query_token()));
+                }
+            }
+        }
         if (table_mode) {
             const auto sink = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == plan.result_stage; });
             check(sink != plan.stages.end() && sink->operation == TaskOperation::WriteTable && plan.result_sql == "SELECT * FROM input",
@@ -402,7 +415,8 @@ struct NetworkCoordinator::Impl {
         if (!recovery) {
             save_plan(job / "execution.plan", plan, query);
             save_execution_context(job, query, plan, options,
-                prepare_publication ? QueryExecutionMode::RemoteTable : (table_mode ? QueryExecutionMode::LocalTable : QueryExecutionMode::Query),
+                prepare_publication ? QueryExecutionMode::RemoteTable : (table_mode ? QueryExecutionMode::LocalTable :
+                    (partitioned_result ? QueryExecutionMode::PartitionedQuery : QueryExecutionMode::Query)),
                 depot->endpoint());
             { std::ofstream out(job / "plan.txt"); out << describe_plan(plan); check(bool(out), "cannot save execution plan"); }
         } else check(encode_plan(plan, query) == encode_plan(recovery->plan, query), "resume plan differs from original");
@@ -595,7 +609,8 @@ struct NetworkCoordinator::Impl {
         final_fetch_ns = elapsed(phase_start);
         phase_start = std::chrono::steady_clock::now();
         const auto output = prepare_publication ? finish_remote_table(results, result_stage.output_schema) :
-            (table_mode ? finish_table(results, result_stage.output_schema) : finish(results, plan.result_sql, plan.result_port));
+            (table_mode ? finish_table(results, result_stage.output_schema) :
+                (partitioned_result ? finish_partitioned(results, plan.result_port) : finish(results, plan.result_sql, plan.result_port)));
         finish_ns = elapsed(phase_start);
         // Publish diagnostics only after successful query publication, from the final
         // selection set (including lineage and final-fetch recomputations).
@@ -658,14 +673,18 @@ struct NetworkCoordinator::Impl {
             // Stop file serving and join in-flight handlers before deleting mirrors.
             depot.reset();
             if (outputs) outputs->release();
-            for (const auto &name : {"mirror", "depot", "recovered", "final-input", "spill", "result.tmp.parquet"}) {
-                if (preserve_publication_staging && std::string(name) == "result.tmp.parquet") {
+            for (const auto &name : {"mirror", "depot", "recovered", "final-input", "spill", "result.tmp.parquet", "result-files.tmp"}) {
+                if (preserve_publication_staging && (std::string(name) == "result.tmp.parquet" || std::string(name) == "result-files.tmp")) {
                     log << "local " << name << " retained for publication recovery\n"; continue;
                 }
                 std::error_code error;
                 fs::remove_all(job / name, error);
                 log << "local " << name << ' ' << (error ? "unconfirmed" : "removed")
                     << ' ' << std::quoted(error.message()) << '\n';
+            }
+            if (partitioned_result && !preserve_publication_staging && !fs::exists(job / "result-files.txt")) {
+                std::error_code error;
+                fs::remove_all(job / "result-data", error);
             }
         } catch (...) {
             // Files and log may be unavailable (e.g. disk failure); no success claim.
@@ -747,6 +766,36 @@ struct NetworkCoordinator::Impl {
         table_handoff_published = true;
         terminal = true;
         return marker;
+    }
+
+    fs::path finish_partitioned(const std::vector<Selected> &selected, uint32_t port) {
+        check_cancelled();
+        check(fs::create_directory(job / "result-data"), "partitioned result directory already exists");
+        size_t count = 0;
+        for (const auto &item : selected) for (const auto &file : item.local.outputs) if (file.port == port) ++count;
+        check(count > 0 && count <= 10000, "partitioned result file count outside limit");
+        std::ostringstream marker;
+        marker << "CSPARK_RESULT_FILES 1\n" << std::quoted(query) << ' ' << count << '\n';
+        size_t index = 0;
+        for (const auto &item : selected) for (size_t i = 0; i < item.local.outputs.size(); ++i) {
+            const auto &file = item.local.outputs[i];
+            if (file.port != port) continue;
+            check_cancelled();
+            const auto name = "result-data/" + std::to_string(index++) + ".parquet";
+            publish_local_file(file.path, job / name);
+            const auto hash = fingerprint_local_file(job / name);
+            check(hash.bytes == file.bytes && hash.sha256 == item.sha256.at(i), "partitioned result payload changed");
+            marker << std::quoted(name) << ' ' << hash.bytes << ' ' << std::quoted(hash.sha256) << '\n';
+        }
+        const auto staged = job / "result-files.tmp";
+        { std::ofstream out(staged); out << marker.str(); out.close(); check(bool(out), "cannot stage partitioned result"); }
+        std::lock_guard<std::mutex> lock(terminal_mutex);
+        check_cancelled();
+        write_query_fence(job, query, QueryFence::Publishing);
+        save_query_publication(job, query, "result-files.txt", staged);
+        publish_local_file(staged, job / "result-files.txt");
+        terminal = true;
+        return job / "result-files.txt";
     }
 
     fs::path finish(const std::vector<Selected> &reduced, const std::string &result_sql, uint32_t port) {
@@ -859,6 +908,11 @@ fs::path NetworkCoordinator::execute(const ExecutionPlan &plan) {
         if (impl_->cancelled.load()) throw Cancelled();
         throw;
     }
+}
+std::vector<fs::path> NetworkCoordinator::execute_partitioned(const ExecutionPlan &plan) {
+    impl_->partitioned_result = true;
+    execute(plan);
+    return read_partitioned_result(impl_->job, impl_->query);
 }
 std::vector<ResultManifest> NetworkCoordinator::execute_table(const ExecutionPlan &plan, NativeWriteCallbacks native) {
     check(bool(native.prepare) == bool(native.confirm), "incomplete native write callbacks");

@@ -3,7 +3,10 @@
 
 namespace cspark {
 ResultCursor::ResultCursor(std::shared_ptr<DuckDBInstance> instance, std::string file, ResultDescriptor descriptor)
-    : instance_(std::move(instance)),file_(std::move(file)),descriptor_(std::move(descriptor)) {
+    : ResultCursor(std::move(instance), std::vector<std::string>{std::move(file)}, std::move(descriptor)) {}
+ResultCursor::ResultCursor(std::shared_ptr<DuckDBInstance> instance, std::vector<std::string> files, ResultDescriptor descriptor)
+    : instance_(std::move(instance)),files_(std::move(files)),descriptor_(std::move(descriptor)) {
+    wire_text::require(!files_.empty() && files_.size() <= 10000,"invalid result file count");
     encode_result_descriptor(descriptor_);
 }
 std::string ResultCursor::fetch(uint64_t sequence) {
@@ -13,14 +16,21 @@ std::string ResultCursor::fetch(uint64_t sequence) {
     wire_text::require(sequence==next_ && !ended_,"cursor sequence gap/stale/EOF");
     wire_text::require(failure_.empty(),failure_);
     try {
-        if(!stream_)std::atomic_store(&stream_,std::make_shared<ParquetResultStream>(instance_,file_,descriptor_.schema));
-        if(stopping_) {stream_->request_stop();throw Cancelled();}
         ResultBatch batch;batch.sequence=sequence;batch.columns=descriptor_.schema.size();
         // Reserve a conservative maximum framing length, including uint64 sequence
         // and row counts. Each encoded row is computed once; no quadratic copying.
         size_t bytes=128;
         while(batch.rows.size()<descriptor_.limits.rows) {
-            if(!pending_)pending_=stream_->next();
+            while(!pending_ && file_index_<files_.size()) {
+                if(stopping_)throw Cancelled();
+                if(!stream_)std::atomic_store(&stream_,std::make_shared<ParquetResultStream>(instance_,files_[file_index_],descriptor_.schema));
+                if(stopping_) {stream_->request_stop();throw Cancelled();}
+                pending_=stream_->next();
+                if(!pending_) {
+                    std::atomic_store(&stream_,std::shared_ptr<ParquetResultStream>{});
+                    ++file_index_;
+                }
+            }
             if(!pending_) {batch.end=true;break;}
             const auto size=encode_result_row(*pending_).size();
             if(bytes+size>descriptor_.limits.bytes) {
