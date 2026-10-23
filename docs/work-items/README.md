@@ -7,6 +7,9 @@
 | 切片 | 范围 | 交付与证据 |
 |---|---|---|
 | E04 | Worker 固定配额、原生共享及资源在线更新 | [交付](E04-worker-resource-policies.md)、[验证记录](E04-validation.json) |
+
+| 本地 Iceberg/Hudi 外部目录 | 挂接、发现、描述、刷新、卸载及只读围栏 | [实现与验证](external-catalog.md)；首轮 54/56，两项定向复验通过，独立服务 2/2 |
+| 元信息对象模型首段 | v1 兼容、统一描述、内部 Iceberg 提供者及旧目录保留 | [实现与验证](metadata-object-model.md)；首轮 54/55，路径环境修正后受影响项 1/1，独立服务 2/2 |
 | B00 | 原始交接基线及复现环境 | [基线](baseline.md)、[验证记录](baseline-validation.json) |
 | P01 | 真实 PG 分析/规划独立实验 | [交付](P01-result.md)、[原始任务卡](P01-pg-frontend.md) |
 | S02 | 事件式失败恢复、Stage Attempt 退役、必要依赖去重重提与取消围栏 | [交付与映射](S02-event-recovery.md)、[验证记录](S02-validation.json) |
@@ -72,3 +75,5 @@ M02 已完成并纳入上表；[原始任务卡](M02-master-worker-compute.md)�
 - [Backend 查询关闭边界](backend-query-close.md)：Coordinator 经 TaskScheduler / Backend 关闭 Worker 查询，保留未知关闭预留；已编译且 master_control 短测试通过，按用户要求未跑大型回归。
 
 - [DAG 边界 main 集成与网络测试提速](master-dag-integration.md)：短验收、分段实测、私有 PG fixture 复用与源清理。
+
+- [元信息分支 main 合并](metadata-integration.md)：先提交 demo，完整合并；按要求不追加元信息验证。

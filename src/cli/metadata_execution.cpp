@@ -51,9 +51,20 @@ bool run_metadata_cli(int argc, char **argv) {
             for (const auto &c : client.list_catalogs()) {
                 metadata_catalog(std::cout, c); std::cout << '\n';
             }
-        } else if (action == "describe") {
-            require(argc == 5, "metadata-catalog ENDPOINT describe NAME");
-            metadata_catalog(std::cout, client.describe_catalog(argv[4])); std::cout << '\n';
+        } else if (action == "describe" || action == "describe-v2") {
+            require(argc == 5, "metadata-catalog ENDPOINT describe|describe-v2 NAME");
+            if (action == "describe-v2") metadata_catalog_description(std::cout, client.describe_catalog_v2(argv[4]));
+            else metadata_catalog(std::cout, client.describe_catalog(argv[4]));
+            std::cout << '\n';
+        } else if (action == "attach") {
+            require(argc == 8, "metadata-catalog ENDPOINT attach NAME CONNECTOR WAREHOUSE OPERATION");
+            client.attach_catalog(argv[4], argv[5], argv[6], argv[7]); std::cout << "ok\n";
+        } else if (action == "detach") {
+            require(argc == 6, "metadata-catalog ENDPOINT detach NAME OPERATION");
+            client.detach_catalog(argv[4], argv[5]); std::cout << "ok\n";
+        } else if (action == "refresh") {
+            require(argc == 5, "metadata-catalog ENDPOINT refresh NAME");
+            client.refresh_catalog(argv[4]); std::cout << "ok\n";
         } else {
             require(action == "create" || action == "rename" || action == "drop", "unknown catalog action");
             require(argc == (action == "rename" ? 7 : 6),
@@ -99,10 +110,13 @@ bool run_metadata_cli(int argc, char **argv) {
         }
         return true;
     }
-    if (command == "metadata-describe" || command == "metadata-exists") {
-        require(argc == 4, "metadata-describe|metadata-exists ENDPOINT [CATALOG.][NAMESPACE.]TABLE");
+    if (command == "metadata-describe" || command == "metadata-describe-v2" || command == "metadata-exists") {
+        require(argc == 4, "metadata-describe|metadata-describe-v2|metadata-exists ENDPOINT [CATALOG.][NAMESPACE.]TABLE");
         auto t = parse_table(argv[3]);
         if (command == "metadata-exists") std::cout << client.table_exists(t) << '\n';
+        else if (command == "metadata-describe-v2") {
+            metadata_table_description(std::cout, client.describe_table_v2(t)); std::cout << '\n';
+        }
         else { metadata_table_info(std::cout, client.describe_table(t)); std::cout << '\n'; }
         return true;
     }

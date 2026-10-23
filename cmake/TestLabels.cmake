@@ -21,7 +21,7 @@ cspark_label_tests(integration
   pg_custom_scan pg_private_session frontend scheduler_retry bound_aggregation_network bound_plan_network
   aggregation network_lifecycle network_dag_recovery)
 cspark_label_tests(system
-  hdfs_bridge hudi_cow hudi_distributed s3_table_write s3_scan iceberg_scan
+  external_catalog hdfs_bridge hudi_cow hudi_distributed s3_table_write s3_scan iceberg_scan
   network_cluster network_resume_mirror network_resume_remote network_resume_recompute
   network_resume_repeated network_resume_budget network_resume_table)
 
@@ -42,7 +42,7 @@ cspark_label_tests(frontend
   pg_aggregation pg_resident pg_resident_catalog catalog_frontend metadata_loop
   console_resident bound_plan bound_aggregation_network bound_plan_network)
 cspark_label_tests(table
-  catalog_gc catalog_service catalog insert_context file_tables hudi_cow
+  external_catalog catalog_gc catalog_service catalog insert_context file_tables hudi_cow
   hudi_distributed s3_table_write iceberg_scan iceberg_encoding metadata_loop
   pg_resident_catalog catalog_frontend network_resume_table)
 cspark_label_tests(storage

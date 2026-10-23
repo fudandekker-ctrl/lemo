@@ -5,7 +5,7 @@
 #include <map>
 #include <stdexcept>
 namespace cspark {
-enum class MetadataErrorCode { Validation = 1, Conflict = 2, NotFound = 3, IO = 4, Unknown = 5 };
+enum class MetadataErrorCode { Validation = 1, Conflict = 2, NotFound = 3, IO = 4, Unknown = 5, Unsupported = 6, PermissionDenied = 7 };
 class MetadataError : public std::runtime_error {
   public:
     MetadataErrorCode code;
@@ -32,6 +32,36 @@ struct MetadataTableInfo {
     int32_t schema_id = 0;
     Schema schema;
 };
+// V2 descriptions are additive. V1 encodings and transaction requests stay unchanged.
+struct MetadataPartitionField {
+    int32_t source_id = 0, field_id = 0;
+    std::string name, transform; // Canonical source transform, including parameters (bucket[32]).
+};
+struct MetadataPartitionSpec {
+    int32_t spec_id = 0;
+    std::vector<MetadataPartitionField> fields;
+};
+struct MetadataLayout {
+    int32_t default_spec_id = 0;
+    std::vector<MetadataPartitionSpec> specs;
+};
+using MetadataCapabilities = std::vector<std::string>;
+struct MetadataCatalogDescription {
+    MetadataCatalog catalog;
+    std::string kind; // internal; existing local catalogs remain independently managed.
+    MetadataCapabilities capabilities;
+};
+struct MetadataTableDescription {
+    MetadataTableInfo table;
+    std::string source_identity; // Native identity, scoped by Catalog; never inferred from a name.
+    std::string definition_version; // Immutable metadata URI for the internal Iceberg provider.
+    MetadataLayout layout;
+    MetadataCapabilities capabilities;
+};
+void metadata_catalog_description(std::ostream &, const MetadataCatalogDescription &);
+MetadataCatalogDescription metadata_catalog_description(std::istream &);
+void metadata_table_description(std::ostream &, const MetadataTableDescription &);
+MetadataTableDescription metadata_table_description(std::istream &);
 // Case-sensitive ASCII identifiers; no SQL quoting or multi-level namespaces.
 MetadataTable resolve_metadata_table(const std::string &, const std::string &catalog = "local",
                                      const std::string &ns = "default");
@@ -80,6 +110,13 @@ class MetadataClient {
   public:
     explicit MetadataClient(Endpoint endpoint) : client_(std::move(endpoint), 300000) {}
     std::string call(const std::string &body);
+    std::string call_v2(const std::string &body);
+    MetadataCatalogDescription describe_catalog_v2(const std::string &);
+    MetadataTableDescription describe_table_v2(const MetadataTable &);
+    void attach_catalog(const std::string &name, const std::string &connector,
+                        const std::string &warehouse, const std::string &operation);
+    void detach_catalog(const std::string &name, const std::string &operation);
+    void refresh_catalog(const std::string &name);
     std::vector<MetadataCatalog> list_catalogs();
     MetadataCatalog describe_catalog(const std::string &name);
     void create_catalog(const std::string &name, const std::string &operation);
@@ -106,6 +143,7 @@ class MetadataClient {
     void reclaim(const MetadataWrite &);
 
   private:
+    std::string exchange(const std::string &body, int version);
     RpcClient client_;
 };
 } // namespace cspark

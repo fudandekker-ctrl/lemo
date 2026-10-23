@@ -4,6 +4,14 @@
 #include <iostream>
 #include <sqlite3.h>
 #include <unistd.h>
+#include <algorithm>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
+#include <iceberg/arrow/arrow_io_internal.h>
+#include <iceberg/partition_spec.h>
+#include <iceberg/table_metadata.h>
+#include <iceberg/transform.h>
 using namespace cspark;
 namespace fs = std::filesystem;
 namespace {
@@ -30,6 +38,45 @@ int64_t scalar(const fs::path &root, const std::string &statement) {
     auto value = sqlite3_column_int64(s, 0);
     sqlite3_finalize(s); sqlite3_close(db); return value;
 }
+template <class T> T unwrap(iceberg::Result<T> value) {
+    if (!value) throw std::runtime_error(value.error().message);
+    return std::move(*value);
+}
+// Install metadata-only layout evolution on a separate fixture. No data file is
+// written and no partitioned execution support is introduced.
+void partition_fixture(const fs::path &root, const MetadataTableInfo &info, const std::string &catalog_id) {
+    auto io = iceberg::arrow::ArrowFileSystemFileIO::MakeLocalFileIO();
+    auto md = unwrap(iceberg::TableMetadataUtil::Read(*io, info.metadata));
+    auto schema = unwrap(md->Schema());
+    auto spec = unwrap(iceberg::PartitionSpec::Make(*schema, 7,
+        {iceberg::PartitionField(1, 1000, "x_bucket", iceberg::Transform::Bucket(32))}, false));
+    md->partition_specs.push_back(std::move(spec)); md->default_spec_id = 7; md->last_partition_id = 1000;
+    const auto location = (fs::path(info.metadata).parent_path() / "layout-fixture.metadata.json").string();
+    auto status = iceberg::TableMetadataUtil::Write(*io, location, *md);
+    if (!status) throw std::runtime_error(status.error().message);
+    // Test-only fixture publication, bypassing business transaction execution.
+    sqlite3 *db = nullptr; sqlite3_stmt *statement = nullptr;
+    check(sqlite3_open((root / "catalog.db").c_str(), &db) == SQLITE_OK, "fixture database");
+    check(sqlite3_prepare_v2(db, "UPDATE ice_tables SET metadata=? WHERE catalog=? AND table_id=?", -1, &statement, nullptr) == SQLITE_OK, "fixture prepare");
+    sqlite3_bind_text(statement, 1, location.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement, 2, catalog_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement, 3, info.table_id.c_str(), -1, SQLITE_TRANSIENT);
+    check(sqlite3_step(statement) == SQLITE_DONE && sqlite3_changes(db) == 1, "fixture publication");
+    sqlite3_finalize(statement); sqlite3_close(db);
+}
+void check_contract(MetadataClient &client, const MetadataTable &t, const Schema &schema) {
+    const auto value = client.describe_table_v2(t);
+    auto io = iceberg::arrow::ArrowFileSystemFileIO::MakeLocalFileIO();
+    const auto native = unwrap(iceberg::TableMetadataUtil::Read(*io, value.table.metadata));
+    check(value.table.schema == schema && value.source_identity == native->table_uuid &&
+          value.definition_version == value.table.metadata, "v2 definition identity");
+    check(value.layout.default_spec_id == 0 && value.layout.specs.size() == 1 &&
+          value.layout.specs[0].fields.empty(), "v2 unpartitioned layout");
+    check(std::find(value.capabilities.begin(), value.capabilities.end(), "table.describe") != value.capabilities.end(), "description capability");
+    check(std::find(value.capabilities.begin(), value.capabilities.end(), "table.scan") == value.capabilities.end(), "description advertised scanning");
+    check(client.describe_catalog_v2(t.catalog).kind == "internal", "local catalog relabeled as external");
+}
+
 }
 int main() {
     auto root = fs::temp_directory_path() / ("cspark-metadata-runtime-" + std::to_string(getpid()));
@@ -56,6 +103,9 @@ int main() {
             c.create_catalog("analytics", "create-analytics");
             catalog_id = c.describe_catalog("analytics").id;
             check(c.describe_catalog("analytics").type == "sqlite-iceberg", "catalog type");
+            rejects(MetadataErrorCode::Unsupported, [&] { c.call_v2("acquire"); });
+            rejects(MetadataErrorCode::Validation, [&] { c.call_v2("table-describe \"analytics\" \"sales\" \"orders\" trailing"); });
+
             rejects(MetadataErrorCode::Conflict, [&] { c.create_catalog("other", "create-analytics"); });
             rejects(MetadataErrorCode::Conflict, [&] { c.create_catalog("analytics", "duplicate"); });
             rejects(MetadataErrorCode::NotFound, [&] { c.describe_catalog("missing"); });
@@ -84,6 +134,11 @@ int main() {
             table_id = info.table_id; metadata = info.metadata;
             check(info.schema == schema && info.format == "iceberg" && info.ownership == "managed" &&
                   info.revision == 1 && info.snapshot == 0 && !info.location.empty(), "table description");
+            check_contract(c, t, schema);
+            const auto raw_v1 = service.request("CSPARK_METADATA 1 table-describe \"analytics\" \"sales\" \"orders\"");
+            std::ostringstream expected_v1; metadata_table_info(expected_v1, info);
+            check(raw_v1 == expected_v1.str(), "v1 wire format changed");
+            check(service.request("CSPARK_METADATA 3 table-describe").rfind("CSPARK_METADATA_ERROR 1 ", 0) == 0, "unknown version accepted");
             const auto layout=c.call("table-layout \"analytics\" \"sales\" \"orders\" \""+metadata+"\"");
             check(layout.rfind("CSPARK_TABLE_LAYOUT 2 ",0)==0 && layout.find(table_id)!=std::string::npos,"table layout identity");
             check(layout.substr(layout.size()-7)=="0 1 0 0","unpartitioned specification only");
@@ -98,6 +153,7 @@ int main() {
             rejects(MetadataErrorCode::Conflict, [&] { c.drop_catalog("analytics", "drop-nonempty-cat"); });
             rejects(MetadataErrorCode::Conflict, [&] { c.rename_catalog("analytics", "new", "rename-nonempty"); });
             check(scalar(root, "SELECT count(*) FROM ice_reads") == 0, "describe created read pins");
+            check(scalar(root, "SELECT count(*) FROM ice_operations") == 3, "description created operation records");
             auto read = c.acquire(t, "read-orders");
             check(read.table_id == table_id && read.schema == schema, "fixed read mismatch");
             c.release(t, "read-orders");
@@ -120,8 +176,33 @@ int main() {
             c.drop_namespace("analytics", "rollback", "drop-rollback");
             c.drop_namespace("analytics", "rollback", "drop-rollback");
             check(c.list_catalogs().size() == 2, "catalog listing");
+            MetadataTable partitioned{"local", "fixtures", "partitioned"};
+            c.create(partitioned, "partition-fixture", schema);
+            auto fixture = c.describe_table(partitioned);
+            partition_fixture(root, fixture, c.describe_catalog("local").id);
+            auto described = c.describe_table_v2(partitioned);
+            check(described.layout.default_spec_id == 7 && described.layout.specs.size() == 2, "historical specs lost");
+            const auto &field = described.layout.specs.back().fields.at(0);
+            check(field.source_id == 1 && field.field_id == 1000 && field.name == "x_bucket" && field.transform == "bucket[32]", "bucket semantics lost");
+            rejects(MetadataErrorCode::Validation, [&] { c.acquire(partitioned, "partition-read-rejected"); });
+            // Future source transforms remain descriptive, never interpreted by the protocol.
+            described.layout.specs.back().fields[0].transform = "future-transform[9]";
+            std::ostringstream encoded; metadata_table_description(encoded, described);
+            std::istringstream decoded(encoded.str());
+            check(metadata_table_description(decoded).layout.specs.back().fields[0].transform == "future-transform[9]", "unknown transform lost");
+            std::string malformed = encoded.str();
+            auto marker = malformed.find("7 2 0 0 7 1");
+            check(marker != std::string::npos, "layout fixture encoding");
+            malformed.replace(marker, 1, "8");
+            bool invalid = false;
+            try { std::istringstream input(malformed); (void)metadata_table_description(input); }
+            catch (const std::invalid_argument &) { invalid = true; }
+            check(invalid, "missing default spec accepted");
+
             server.stop(); server.join();
         }
+        // Historical managed=false is not an ExternalCatalog connector.
+        sql(root, "UPDATE ice_catalogs SET managed=0 WHERE name='analytics'");
         {
             metadata::Service service(root);
             NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root,
@@ -130,6 +211,12 @@ int main() {
             check(c.describe_catalog("analytics").id == catalog_id, "restart catalog identity");
             auto info = c.describe_table(t);
             check(info.table_id == table_id && info.metadata == metadata && info.schema == schema, "restart table identity");
+            check_contract(c, t, schema);
+            auto compatibility = c.describe_catalog_v2("analytics");
+            check(!compatibility.catalog.managed && compatibility.kind == "internal", "legacy ownership changed");
+            check(c.describe_table(t).ownership == "external", "legacy table ownership changed");
+            check(std::find(compatibility.capabilities.begin(), compatibility.capabilities.end(), "table.create.unpartitioned-v2") == compatibility.capabilities.end(), "read-only ownership gained create");
+            check(c.describe_table_v2({"local", "fixtures", "partitioned"}).layout.default_spec_id == 7, "restart lost layout");
             check(c.describe_namespace("analytics", "sales").properties.at("owner") == "finance", "restart properties");
             c.create_catalog("analytics", "create-analytics");
             c.replace_namespace_properties("analytics", "empty", "empty-props", {{"owner", "team a"}});

@@ -125,3 +125,11 @@ master 的 `result_cursor.cpp` 持有最近批次重放与单个待发行；exec
 P06 将公共构建拆为 `cspark_query_plan` / `cspark_query_protocol` 和执行侧 `cspark_plan` / `cspark_protocol`；固定来源引用在 `common/source_snapshot.hpp`。根构建和独立前端构建复用 `cmake/Frontend.cmake`，边界检查同时扫描该清单。详细职责及保留的 TableDefinition 兼容字段见[前端设计](design/frontend.md)。
 
 QueryService 的 `cancel_execution` 统一显式取消、消费过期和停服交接：仅 Coordinator 接受时保存 `cancel_accepted`；成功发布或失败后的取消返回 terminal。`expired` 仅表达消费终止，正常执行返回仍登记 succeeded，取消异常单独识别。清理未结束时可暂报 running，release 仍等待执行退出。设计见[终态交接](design/README.md#432-queryservice-与-coordinator-的执行终态交接)，本次短回归及未验证项见[交付记录](work-items/query-terminal-handoff.md)。
+
+
+## 元信息服务的目录与对象访问
+
+独立 C++23 构建中，`cspark_catalog_management` 拥有 `src/catalog/catalog_manager.cpp`；`cspark_metadata_dispatch` 拥有来源无关请求分派；`cspark_internal_catalog` 拥有 Iceberg 描述加载和对象提供者。公共接口 `catalog/provider.hpp` 不依赖 transaction；具体 Service 注入已有文件 IO 并委托管理/描述，事务处理继续保留。客户端和描述编码仍由 `cspark_metadata_client` / 独立 metadata_foundations 各自在对应工具链编译。兼容与数据处理见[元信息服务](metadata-service.md)。
+
+
+外部目录由 `src/catalog/external_catalog.*` 的 CatalogRouter 管理挂接、路由及本地来源加载，属于独立服务的 cspark_internal_catalog 构建目标。Schema/表头不复制到挂接表；Iceberg 使用原生文件解码，Hudi 调用现有独立 Java bridge 的 metadata-only describe。公共 provider 接口不包含业务事务，外部执行请求在 dispatcher 围栏。测试专用 Java Iceberg oracle 与生产服务依赖分开，详见[外部目录](external-catalog.md)。

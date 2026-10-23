@@ -2,6 +2,7 @@
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
+#include <set>
 namespace cspark {
 namespace {
 void require(bool value) {
@@ -176,12 +177,16 @@ MetadataRead metadata_read(std::istream &in) {
     return r;
 }
 std::string MetadataClient::call(const std::string &body) {
-    auto result = client_.service("CSPARK_METADATA 1 " + body);
+    return exchange(body, 1);
+}
+std::string MetadataClient::call_v2(const std::string &body) { return exchange(body, 2); }
+std::string MetadataClient::exchange(const std::string &body, int version) {
+    auto result = client_.service("CSPARK_METADATA " + std::to_string(version) + " " + body);
     if (result.rfind("CSPARK_METADATA_ERROR ", 0) == 0) {
         std::istringstream error(result.substr(22));
         int code = 0;
         std::string message;
-        require(bool(error >> code >> std::quoted(message)) && code >= 1 && code <= 5);
+        require(bool(error >> code >> std::quoted(message)) && code >= 1 && code <= (version == 1 ? 5 : 7));
         throw MetadataError(static_cast<MetadataErrorCode>(code), message);
     };
     return result;
@@ -330,5 +335,114 @@ MetadataTableInfo MetadataClient::describe_table(const MetadataTable &t) {
 bool MetadataClient::table_exists(const MetadataTable &t) {
     std::ostringstream out; out << "table-exists "; metadata_table(out, t);
     auto result = call(out.str()); require(result == "0" || result == "1"); return result == "1";
+}
+} // namespace cspark
+
+namespace cspark {
+namespace {
+void capabilities(std::ostream &out, const MetadataCapabilities &values) {
+    require(values.size() <= 64);
+    out << values.size() << ' ';
+    std::set<std::string> seen;
+    for (const auto &value : values) {
+        require(!value.empty() && value.size() <= 128 && seen.insert(value).second);
+        out << std::quoted(value) << ' ';
+    }
+}
+MetadataCapabilities capabilities(std::istream &in) {
+    size_t count = 0;
+    require(bool(in >> count) && count <= 64);
+    MetadataCapabilities result;
+    std::set<std::string> seen;
+    while (count--) {
+        auto value = text(in);
+        require(!value.empty() && value.size() <= 128 && seen.insert(value).second);
+        result.push_back(std::move(value));
+    }
+    return result;
+}
+void layout(std::ostream &out, const MetadataLayout &value) {
+    require(!value.specs.empty() && value.specs.size() <= 10000);
+    out << value.default_spec_id << ' ' << value.specs.size() << ' ';
+    for (const auto &spec : value.specs) {
+        require(spec.fields.size() <= 1000);
+        out << spec.spec_id << ' ' << spec.fields.size() << ' ';
+        for (const auto &field : spec.fields)
+            out << field.source_id << ' ' << field.field_id << ' ' << std::quoted(field.name)
+                << ' ' << std::quoted(field.transform) << ' ';
+    }
+}
+MetadataLayout layout(std::istream &in) {
+    MetadataLayout value;
+    size_t count = 0;
+    require(bool(in >> value.default_spec_id >> count) && count > 0 && count <= 10000 && value.default_spec_id >= 0);
+    std::set<int32_t> ids;
+    while (count--) {
+        MetadataPartitionSpec spec;
+        size_t fields = 0;
+        require(bool(in >> spec.spec_id >> fields) && spec.spec_id >= 0 && fields <= 1000 && ids.insert(spec.spec_id).second);
+        std::set<int32_t> field_ids;
+        std::set<std::string> names;
+        while (fields--) {
+            MetadataPartitionField field;
+            require(bool(in >> field.source_id >> field.field_id) && field.source_id > 0 && field.field_id > 0 &&
+                    field_ids.insert(field.field_id).second);
+            field.name = text(in); field.transform = text(in);
+            require(!field.name.empty() && !field.transform.empty() && names.insert(field.name).second);
+            spec.fields.push_back(std::move(field));
+        }
+        value.specs.push_back(std::move(spec));
+    }
+    require(ids.count(value.default_spec_id) == 1);
+    return value;
+}
+}
+void metadata_catalog_description(std::ostream &out, const MetadataCatalogDescription &value) {
+    metadata_catalog(out, value.catalog);
+    out << std::quoted(value.kind) << ' ';
+    capabilities(out, value.capabilities);
+}
+MetadataCatalogDescription metadata_catalog_description(std::istream &in) {
+    MetadataCatalogDescription value;
+    value.catalog = metadata_catalog(in); value.kind = text(in);
+    require(value.kind == "internal" || value.kind == "external");
+    value.capabilities = capabilities(in);
+    return value;
+}
+void metadata_table_description(std::ostream &out, const MetadataTableDescription &value) {
+    metadata_table_info(out, value.table);
+    out << std::quoted(value.source_identity) << ' ' << std::quoted(value.definition_version) << ' ';
+    layout(out, value.layout); capabilities(out, value.capabilities);
+}
+MetadataTableDescription metadata_table_description(std::istream &in) {
+    MetadataTableDescription value;
+    value.table = metadata_table_info(in);
+    value.source_identity = text(in); value.definition_version = text(in);
+    require(!value.source_identity.empty() && !value.definition_version.empty());
+    value.layout = layout(in); value.capabilities = capabilities(in);
+    return value;
+}
+MetadataCatalogDescription MetadataClient::describe_catalog_v2(const std::string &name) {
+    std::istringstream in(call_v2(management_request("catalog-describe", name)));
+    auto value = metadata_catalog_description(in); end(in); return value;
+}
+MetadataTableDescription MetadataClient::describe_table_v2(const MetadataTable &table) {
+    std::ostringstream out; out << "table-describe "; metadata_table(out, table);
+    std::istringstream in(call_v2(out.str()));
+    auto value = metadata_table_description(in); end(in); return value;
+}
+void MetadataClient::attach_catalog(const std::string &name, const std::string &connector,
+                                     const std::string &warehouse, const std::string &operation) {
+    std::ostringstream out;
+    out << "catalog-attach " << std::quoted(operation) << ' ' << std::quoted(name) << ' '
+        << std::quoted(connector) << ' ' << std::quoted(warehouse);
+    require(call_v2(out.str()) == "ok");
+}
+void MetadataClient::detach_catalog(const std::string &name, const std::string &operation) {
+    std::ostringstream out; out << "catalog-detach " << std::quoted(operation) << ' ' << std::quoted(name);
+    require(call_v2(out.str()) == "ok");
+}
+void MetadataClient::refresh_catalog(const std::string &name) {
+    require(call_v2(management_request("catalog-refresh", name)) == "ok");
 }
 } // namespace cspark

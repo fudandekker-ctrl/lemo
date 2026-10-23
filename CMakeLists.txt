@@ -191,6 +191,12 @@ if(BUILD_TESTING)
     set_tests_properties(metadata_loop PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE)
   endif()
   if(CSPARK_S3_TEST_PYTHON)
+    if(EXISTS "${CMAKE_SOURCE_DIR}/.deps/metadata-oracle/run" AND EXISTS "${CMAKE_SOURCE_DIR}/.deps/hudi/run" AND EXISTS "${CMAKE_SOURCE_DIR}/.deps/hudi/oracle" AND EXISTS "${CSPARK_METADATA_BINARY}")
+      add_test(NAME external_catalog COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_external_catalog.py"
+        $<TARGET_FILE:cspark> "${CSPARK_METADATA_BINARY}" "${CMAKE_SOURCE_DIR}/.deps/hudi/run"
+        "${CMAKE_SOURCE_DIR}/.deps/metadata-oracle/run" "${CMAKE_SOURCE_DIR}/.deps/hudi/oracle")
+      set_tests_properties(external_catalog PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE)
+    endif()
     add_test(NAME file_tables COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_open_tables.py" $<TARGET_FILE:cspark>)
     set_tests_properties(file_tables PROPERTIES TIMEOUT 90)
     if(EXISTS "${CMAKE_SOURCE_DIR}/.deps/hudi/run" AND EXISTS "${CMAKE_SOURCE_DIR}/.deps/hudi/oracle")

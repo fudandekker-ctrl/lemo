@@ -1,6 +1,6 @@
 #include "service.hpp"
 #include "sqlite_store.hpp"
-#include "catalog_manager.hpp"
+#include "../../src/catalog/catalog_manager.hpp"
 #include "cspark/transport/server.hpp"
 #include <iceberg/arrow/arrow_io_internal.h>
 #include <iceberg/catalog/sql/sql_catalog.h>
