@@ -58,7 +58,7 @@ public:
     // retries and reports confirmation to the authoritative resource ledger.
     bool close_query(size_t worker);
     std::unique_lock<std::recursive_mutex> lock_state() { return std::unique_lock<std::recursive_mutex>(mutex_); }
-    // Stop central advancement and join this query's in-flight callback/I/O work
+    // Withdraw pending readiness, stop central advancement and join in-flight callback/I/O work
     // before the Coordinator releases outputs or callback owners.
     void detach();
 private:

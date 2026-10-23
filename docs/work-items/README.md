@@ -4,6 +4,8 @@
 
 ## 交付索引
 
+进行中的整体目标：[批处理 SQL 分布式执行主链路](distributed-batch-execution.md)，起点 `8672ead`；只写代码及核对源码/差异，未启动构建或测试。逐片完成后在该记录交接。
+
 | 切片 | 范围 | 交付与证据 |
 |---|---|---|
 | E04 | Worker 固定配额、原生共享及资源在线更新 | [交付](E04-worker-resource-policies.md)、[验证记录](E04-validation.json) |

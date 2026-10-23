@@ -551,6 +551,29 @@ public:
     void cancel(size_t, const TaskIdentity &) override {}
     bool close_query(size_t, const std::string &) override { return true; }
 };
+void detached_readiness(const fs::path &root) {
+    TaskSchedulerImpl owner;
+    std::set<std::string> ready;
+    SchedulingHooks hooks;
+    hooks.ready = [&](const TaskIdentity &id, const auto &) { ready.insert(remote_task_key(id)); };
+    hooks.withdraw = [&](const TaskIdentity &id) { ready.erase(remote_task_key(id)); };
+    NetworkSchedulingCallbacks callbacks;
+    callbacks.check_cancelled = [] {};
+    callbacks.submit_fenced = [](const auto &action) { action(); };
+    callbacks.prepare_result = [](const auto &, const auto &, const auto &) { return PreparedTaskResult{}; };
+    callbacks.event = [](const auto &) {};
+    auto query = owner.create_query("detach-ready", root, {}, hooks, callbacks, std::make_unique<AsyncBackend>());
+    // Hold the state lock across submission and detach: no dispatch or timing
+    // assumption is needed to exercise a pending readiness entry.
+    auto lock = query->lock_state();
+    query->initialize({}, false);
+    query->submit_tasks({1, 1}, {simulated_task("detach-ready", 1, 0)});
+    check(ready.size() == 1, "submission did not advertise pending readiness");
+    query->detach();
+    check(ready.empty(), "detached live context retained FIFO readiness");
+    query->detach();
+    rejects([&] { query->submit_tasks({2, 1}, {simulated_task("detach-ready", 2, 0)}); });
+}
 void global_progress(const fs::path &root, int mode, bool cancel_first=false) {
     TaskSchedulerImpl scheduler;
     AsyncGate a,b;
@@ -678,6 +701,7 @@ int main() {
     const auto root = fs::temp_directory_path() / ("cspark-control-" + std::to_string(getpid()));
     try {
         fs::create_directories(root);
+        detached_readiness(root / "detach-ready");
         global_progress(root / "global-submit-result",false);
         global_progress(root / "global-prepare-status",true);
         global_progress(root / "global-cancel",0,true);

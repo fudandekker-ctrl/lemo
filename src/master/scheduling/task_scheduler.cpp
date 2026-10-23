@@ -188,7 +188,10 @@ std::vector<TaskSetEvent> TaskSchedulerQuery::poll() {
     auto events = std::move(delivered_); delivered_.clear();
     // Losses and TaskSet events belong to the same control turn. A later loss
     // cannot overtake an already delivered completion and delete its handoff.
-    returned_losses_ = std::move(worker_losses_); worker_losses_.clear();
+    // A caller may poll again before consuming the loss mailbox. Keep every
+    // registration loss until take_worker_losses acknowledges it.
+    for (auto &loss : worker_losses_) returned_losses_.push_back(std::move(loss));
+    worker_losses_.clear();
     return events;
 }
 void TaskSchedulerQuery::drain_work() {
@@ -204,6 +207,10 @@ void TaskSchedulerQuery::drain_work() {
 void TaskSchedulerQuery::detach() {
     auto lock = lock_state();
     detached_ = true;
+    // Stop advertising work immediately, even when this context remains alive
+    // for Coordinator cleanup or has outstanding I/O to drain. Reservations
+    // for dispatched/unknown attempts remain owned by the resource ledger.
+    for (auto &entry : task_sets_) withdraw(*entry.second);
     changed_.notify_all();
     // No pool work can enter Task/Attempt state. The control thread skips a
     // detached context, so waiting here cannot block unrelated queries.
