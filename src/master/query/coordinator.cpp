@@ -229,15 +229,12 @@ struct NetworkCoordinator::Impl {
             }
         };
         callbacks.prepare_result = [this](const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result) {
-            auto selected = std::make_shared<Selected>(mirror(request, worker, result));
+            auto selected = std::make_shared<Selected>(select_output(request, worker, result));
             PreparedTaskResult prepared;
             if (selected->publication) prepared.publication_sha256 = selected->publication->sha256;
             if (selected->publication) prepared.output_sha256.push_back(selected->publication->sha256);
-            else for (const auto &file : selected->local.outputs) {
-                const auto fingerprint = fingerprint_local_file(file.path);
-                check(fingerprint.bytes == file.bytes, "selected mirror size changed");
-                prepared.output_sha256.push_back(fingerprint.sha256);
-            }
+            else prepared.output_sha256 = NetworkClient(worker.endpoint, std::max(3000, options.rpc_timeout_ms))
+                .output_hashes(worker.incarnation, result);
             selected->sha256 = prepared.output_sha256;
             prepared.selected = [this, selected, identity = request.spec.identity] {
                 pending_selections.emplace(remote_task_key(identity), std::move(*selected));
@@ -321,7 +318,7 @@ struct NetworkCoordinator::Impl {
         }
     }
 
-    Selected mirror(const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result) {
+    Selected select_output(const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result) {
         check_cancelled();
         const auto &spec = request.spec;
         check(result.identity == spec.identity && result.operation == spec.operation, "result identity/operation mismatch");
@@ -343,23 +340,11 @@ struct NetworkCoordinator::Impl {
             Selected selected{result, {}, PublishedTableOutput{spec.identity, *request.publication, file.rows, file.bytes, digest, worker.endpoint, worker.incarnation}, worker, {}};
             return selected;
         }
-        const auto directory = job / "mirror" / remote_task_key(spec.identity);
-        fs::create_directories(directory);
         Selected selected{result, {}, {}, worker, {}};
-        for (auto &file : selected.local.outputs) {
-            check_cancelled();
-            const auto key = file.path.filename().string();
-            const auto destination = directory / output_file_name(spec.operation, file.port, file.partition);
-            NetworkClient(worker.endpoint, std::max(3000, options.rpc_timeout_ms)).download(key, file.bytes, destination);
-            const auto backup_key = "mirror-" + key;
-            depot->publish(backup_key, destination);
-            selected.sources.push_back({worker.endpoint, key, file.bytes, depot->endpoint(), backup_key, InputOrigin::ExchangeOutput});
-            file.path = destination;
+        for (const auto &file : result.outputs) {
+            selected.sources.push_back({worker.endpoint, file.path.filename().string(), file.bytes,
+                {}, "", InputOrigin::ExchangeOutput});
         }
-        write_result_manifest(directory / "manifest.txt", selected.local);
-        auto local_spec = spec;
-        local_spec.output_directory = directory;
-        selected.local = accept_result(local_spec);
         return selected;
     }
 
@@ -514,16 +499,20 @@ struct NetworkCoordinator::Impl {
                     continue;
                 }
                 if (candidate) {
-                    auto verified = check_local_selection(job, *recovery, candidate->identity);
-                    if (!verified.result) verified = fetch_remote_selection(job, *recovery, candidate->identity, options.rpc_timeout_ms);
-                    if (verified.result) {
-                        Selected selected{*verified.result, {}, {},
+                    bool available = false;
+                    try {
+                        available = NetworkClient(candidate->worker, std::max(3000, options.rpc_timeout_ms))
+                            .output_hashes(candidate->incarnation, *candidate->selected) == candidate->output_sha256;
+                    } catch (const NetworkError &) {
+                        // Lost Worker/output: retain lineage and resubmit this producer.
+                    }
+                    if (available) {
+                        Selected selected{*candidate->selected, {}, {},
                             {candidate->worker, candidate->incarnation, candidate->request ? candidate->request->registration : "", 0},
                             candidate->output_sha256};
                         for (const auto &file : selected.local.outputs) {
-                            const auto key = remote_task_key(candidate->identity) + output_suffix(planned.operation, file.port, file.partition);
-                            depot->publish("mirror-" + key, file.path);
-                            selected.sources.push_back({candidate->worker, key, file.bytes, depot->endpoint(), "mirror-" + key, InputOrigin::ExchangeOutput});
+                            selected.sources.push_back({candidate->worker, file.path.filename().string(), file.bytes,
+                                {}, "", InputOrigin::ExchangeOutput});
                         }
                         outputs.register_selected(std::move(selected));
                         collect_profile(candidate->identity, candidate->worker, candidate->incarnation);
@@ -571,32 +560,41 @@ struct NetworkCoordinator::Impl {
         stages_ns = elapsed(phase_start);
         phase_start = std::chrono::steady_clock::now();
         const auto &result_stage = find_stage(plan.result_stage);
+        std::vector<Selected> results;
         while (true) {
+            results = outputs.stage_outputs(plan.result_stage);
             std::optional<TaskIdentity> missing;
-            for (const auto &selected : outputs.stage_outputs(plan.result_stage)) {
+            for (auto &selected : results) {
                 if (selected.publication) continue;
                 check_cancelled();
                 for (size_t i = 0; i < selected.local.outputs.size(); ++i) {
-                    const auto &file = selected.local.outputs[i];
+                    auto &file = selected.local.outputs[i];
+                    file.path = job / "final-input" / remote_task_key(selected.local.identity) /
+                        output_file_name(selected.local.operation, file.port, file.partition);
                     if (fs::is_regular_file(file.path)) {
-                        check(fs::file_size(file.path) == file.bytes, "final mirror size mismatch");
-                        continue;
+                        const auto fingerprint = fingerprint_local_file(file.path);
+                        if (fingerprint.bytes == file.bytes && fingerprint.sha256 == selected.sha256.at(i)) continue;
+                        fs::remove(file.path);
                     }
                     const auto &source = selected.sources.at(i);
                     fs::create_directories(file.path.parent_path());
                     try {
                         NetworkClient(source.owner, std::max(3000, options.rpc_timeout_ms))
                             .download(source.key, file.bytes, file.path);
+                        if (fingerprint_local_file(file.path).sha256 != selected.sha256.at(i)) {
+                            fs::remove(file.path);
+                            missing = selected.local.identity;
+                            break;
+                        }
                     } catch (const NetworkError &) { missing = selected.local.identity; break; }
                 }
                 if (missing) break;
             }
             if (!missing) break;
-            invalidate_selected(*missing, "final mirror and remote output unavailable; DAGScheduler resubmission");
+            invalidate_selected(*missing, "final Worker output unavailable; DAGScheduler resubmission");
             dag.invalidate_stage(missing->stage_id);
             dag.run(*task_scheduler, dag_callbacks);
         }
-        const auto results = outputs.stage_outputs(plan.result_stage);
         final_fetch_ns = elapsed(phase_start);
         phase_start = std::chrono::steady_clock::now();
         const auto output = prepare_publication ? finish_remote_table(results, result_stage.output_schema) :
@@ -656,13 +654,13 @@ struct NetworkCoordinator::Impl {
                 std::lock_guard<std::mutex> lock(terminal_mutex);
                 final_executor.reset();
             }
-            // Stop file serving and join in-flight handlers before deleting mirrors.
+            // Stop file serving and join in-flight handlers before deleting local input staging.
             depot.reset();
             if (shuffle) shuffle->release();
             shuffle.reset();
             output_tracker.reset();
             pending_selections.clear();
-            for (const auto &name : {"mirror", "depot", "recovered", "spill", "result.tmp.parquet"}) {
+            for (const auto &name : {"mirror", "depot", "recovered", "final-input", "spill", "result.tmp.parquet"}) {
                 if (preserve_publication_staging && std::string(name) == "result.tmp.parquet") {
                     log << "local " << name << " retained for publication recovery\n"; continue;
                 }

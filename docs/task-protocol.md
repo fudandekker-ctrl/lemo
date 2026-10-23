@@ -156,3 +156,9 @@ SQL 聚合使用 HashProject 计算局部值，发送 `__key` 和精确 DECIMAL(
 ## BroadcastRows
 
 新增 `broadcast_rows` 操作，使用显式输入/输出 Schema，执行局部 SELECT 后发布单个 partition 0 文件，允许类型化 empty 输入。复用 Task/Attempt、结果清单和普通下载/重试机制。旧 Worker 会拒绝未知操作，需统一升级。计划校验仅允许它跨分区连接到 JoinProject 右侧，左侧和普通 ScanProject 依赖仍要求分区匹配；不能用广播操作绕过任意消费者的分区契约。
+
+## Worker 输出元数据确认
+
+Worker 命令 18 使用现有会话请求框架，payload 为预期的完整 ResultManifest 文本；成功响应为 `CSPARK_OUTPUT_HASHES 1 N`，随后按 Manifest 输出顺序返回 N 个 quoted SHA-256。Worker 只接受本 incarnation 下已成功且 Manifest 完全相同的 Attempt，检查本地文件长度并计算摘要；输出缺失或已退役返回 unavailable。该调用不传输文件内容。Master 与 Worker 需同时升级。
+
+Coordinator 正常选中及恢复均只保存 Worker 位置与摘要，中间输入不设置 Master fallback；Worker 直接读取生产者，丢失由既有 DAG lineage 重算。最终结果汇总使用独立 final-input 暂存，不进入中间输出位置登记。

@@ -246,6 +246,15 @@ int main() {
             try {client.attempt_timings("stale-incarnation",remote.spec.identity);}catch(const std::exception &){rejected=true;}
             require(rejected,"attempt timing must fence stale Worker incarnation");
             validate_result_layout(remote.spec, *status.result);
+            const auto before_metadata = client.stats();
+            const auto metadata_hashes = client.output_hashes(server.incarnation(), *status.result);
+            const auto after_metadata = client.stats();
+            require(before_metadata.files_sent == after_metadata.files_sent &&
+                before_metadata.bytes_sent == after_metadata.bytes_sent, "metadata RPC transferred artifact bytes");
+            rejected = false;
+            try { client.output_hashes("stale-incarnation", *status.result); }
+            catch (const std::exception &) { rejected = true; }
+            require(rejected, "output metadata accepted stale incarnation");
             std::vector<std::string> hashes;
             for (const auto &file : status.result->outputs) {
                 const auto expected = remote_task_key(remote.spec.identity) + output_suffix(remote.spec.operation, file.port, file.partition);
@@ -254,6 +263,7 @@ int main() {
                 client.download(expected, file.bytes, downloaded);
                 hashes.push_back(fingerprint_local_file(downloaded).sha256);
             }
+            require(hashes == metadata_hashes, "Worker output digests differ from downloaded files");
             auto partial = *status.result; partial.outputs.pop_back(); rejected = false;
             try { save_attempt_selection(checkpoint, partial, {}, std::vector<std::string>(partial.outputs.size(), std::string(64, 'a'))); }
             catch (const std::exception &) { rejected = true; }

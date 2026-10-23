@@ -12,6 +12,7 @@ struct PublishedTableOutput {
     std::string incarnation;
 };
 struct SelectedTaskOutput {
+    // Selected metadata; normal output paths name Worker objects, not Master files.
     ResultManifest local;
     std::vector<RemoteFile> sources;
     std::optional<PublishedTableOutput> publication;

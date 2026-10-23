@@ -336,6 +336,38 @@ struct WorkerServer::Impl {
             reply(0, data);
             return response;
         }
+        if (command == output_metadata_command) {
+            try {
+                const auto expected = decode_result_manifest(rest);
+                std::shared_ptr<Entry> entry;
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    const auto found = entries.find(remote_task_key(expected.identity));
+                    require(found != entries.end() && found->second->state == "succeeded" && found->second->result &&
+                        encode_result_manifest(*found->second->result) == rest, "output attempt unavailable");
+                    entry = found->second;
+                }
+                std::ostringstream out;
+                out << "CSPARK_OUTPUT_HASHES 1 " << expected.outputs.size();
+                for (const auto &file : expected.outputs) {
+                    const auto path = session_root / "tasks" / remote_task_key(expected.identity) / "output" /
+                        output_file_name(expected.operation, file.port, file.partition);
+                    const auto fingerprint = fingerprint_local_file(path);
+                    require(fingerprint.bytes == file.bytes, "output size changed");
+                    out << ' ' << std::quoted(fingerprint.sha256);
+                }
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    const auto found = entries.find(remote_task_key(expected.identity));
+                    require(found != entries.end() && found->second == entry && entry->state == "succeeded" &&
+                        !entry->cancelled, "output attempt retired");
+                }
+                reply(0, out.str());
+            } catch (const std::exception &error) {
+                reply(2, error.what());
+            }
+            return response;
+        }
         if (command == status_command) {
             std::lock_guard<std::mutex> lock(mutex);
             const auto found = entries.find(rest);
