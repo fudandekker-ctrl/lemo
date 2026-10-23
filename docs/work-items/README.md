@@ -8,6 +8,7 @@
 |---|---|---|
 | B00 | 原始交接基线及复现环境 | [基线](baseline.md)、[验证记录](baseline-validation.json) |
 | P01 | 真实 PG 分析/规划独立实验 | [交付](P01-result.md)、[原始任务卡](P01-pg-frontend.md) |
+| S02 | 事件式失败恢复、Stage Attempt 退役、必要依赖去重重提与取消围栏 | [交付与映射](S02-event-recovery.md)、[验证记录](S02-validation.json) |
 | S01 | 最终有效 Attempt 阶段统计 | [交付](S01-result.md)、[原始任务卡](S01-stage-statistics.md) |
 | E01 | 既有 Worker 固定两槽资源配置 | [交付](E01-result.md)、[原始任务卡](E01-executor-resources.md)；该资源模型已不作为目标架构 |
 | 首批集成 | P01/S01/E01 组合验证 | [交付](integration-result.md)、[验证记录](integration-validation.json) |
@@ -24,6 +25,7 @@
 | M01 | master 共享 FIFO、Stage 轮次、异常闭环与诊断 | [交付](M01-result.md)、[验证记录](M01-validation.json) |
 | M02 | Schema 多端口计算图、Spark 风格 Stage/Shuffle、Worker 原生 DuckDB 及同图恢复 | [交付](M02-result.md)、[验证记录](M02-validation.json)、[开发历史](M02-progress.md) |
 | P05 | PG 常驻原生协议 frontend、自有计划/固定 Catalog、有界结果及生命周期 | [交付](P05-result.md)、[验证记录](P05-validation.json)、[实施历史](P05-resident-frontend.md) |
+| S01 | Spark 基础正常调度：DAG 完成推进、同 Query 多 TaskSet、Backend 分离 | [交付与映射](S01-spark-scheduling.md)、[验证记录](S01-validation.json) |
 | C03/P07 集成 | Catalog 与 PG 参数分支合入 main，完整回归 50/50 + 2/2 | [交付](C03-P07-integration.md)、[验证记录](C03-P07-validation.json) |
 | C03 | Catalog/Namespace 管理、表发现与无扫描描述、原子管理回执及客户端/CLI | [任务](C03-catalog-management.md)、[交付](C03-result.md)、[验证记录](C03-validation.json) |
 | C02 | 全 C++ Catalog/TM、本地无分区 Iceberg v2 单语句单表闭环 | [交付](C02-result.md)、[验证记录](C02-validation.json)、[使用与恢复](../iceberg-cpp.md) |

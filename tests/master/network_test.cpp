@@ -227,6 +227,15 @@ void wait_running(Worker &worker, const cspark::TaskIdentity &id) {
     throw std::runtime_error("task did not start on expected worker");
 }
 
+void wait_selected(const fs::path &job, const cspark::TaskIdentity &identity) {
+    const auto marker = job / "tasks" / (cspark::task_name(identity) + ".selected");
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (!fs::is_regular_file(marker)) {
+        check(std::chrono::steady_clock::now() < deadline, "producer selection did not become durable");
+        std::this_thread::sleep_for(1ms);
+    }
+}
+
 void run(const fs::path &executable, const fs::path &root, const fs::path &test_executable) {
     cspark::DuckDBExecutor fixture((root / "fixture-spill").string());
     const auto a = root / "a.parquet", b = root / "b.parquet", alternate = root / "alternate.parquet";
@@ -930,6 +939,23 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     cspark::NetworkCoordinator dag(root / "dag", nodes);
     verify_join(fixture, {a}, {b}, dag.execute(graph));
     check(fs::is_regular_file(root / "dag/plan.txt"), "execution plan not saved");
+    {
+        std::ifstream in(root / "dag/events.log");
+        std::set<std::string> running;
+        std::string line;
+        while (std::getline(in, line)) {
+            std::istringstream event(line); std::string query, task, worker, state;
+            check(bool(event >> std::quoted(query) >> task >> worker >> state), "invalid Attempt event");
+            if (state == "running") running.insert(task);
+            if (state == "selected") {
+                check(running.count(cspark::task_name({dag.query_id(),10,7,0})) &&
+                      running.count(cspark::task_name({dag.query_id(),20,9,0})),
+                      "independent real Worker branches were serialized");
+                break;
+            }
+        }
+        check(!running.empty(), "missing real Worker dispatch events");
+    }
     const auto restored_graph = cspark::load_plan(root / "dag/execution.plan", dag.query_id());
     check(cspark::describe_plan(restored_graph) == cspark::describe_plan(graph), "checkpoint changed branched graph");
     std::string replay_query;
@@ -970,6 +996,9 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         cspark::NetworkCoordinator recovery(job, {first.endpoint}, recovery_options);
         auto future = std::async(std::launch::async, [&] { return recovery.execute(recovery_plan); });
         wait_running(first, {recovery.query_id(), 1, 0, 0});
+        // Independent branches now start together; running a sibling no longer
+        // proves the producer has completed and been selected.
+        wait_selected(job, {recovery.query_id(), 0, 0, 0});
         const auto key = cspark::remote_task_key({recovery.query_id(), 0, 0, 0});
         check(fs::remove(first.root / ("session-" + incarnation) / "tasks" / key / "output/part-0.parquet"),
               "test could not remove producer shuffle file");
@@ -1022,6 +1051,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         cspark::NetworkCoordinator cascade(job, {first.endpoint});
         auto future = std::async(std::launch::async, [&] { return cascade.execute(chain); });
         wait_running(first, {cascade.query_id(), 2, 0, 0});
+        wait_selected(job, {cascade.query_id(), 1, 0, 0});
         for (uint32_t stage : {0u, 1u}) {
             const auto key = cspark::remote_task_key({cascade.query_id(), stage, 0, 0});
             check(fs::remove(first.root / ("session-" + incarnation) / "tasks" / key / "output/part-0.parquet"),
@@ -1042,7 +1072,13 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         }
         check(attempt_counts[0] == 2 && attempt_counts[1] == 3 && attempt_counts[2] == 1 && attempt_counts[3] == 4,
               "shared consumers duplicated producer recomputation or reran independent work");
-        check(failures == 3 && invalidations == 2, "cascade failure/selection history incomplete");
+        // The first FetchFailed retires this Stage Attempt. Its in-flight
+        // peer is fenced instead of reporting a second duplicate fetch failure.
+        check(failures == 2 && invalidations == 2, "cascade failure/selection history incomplete");
+        size_t retired = 0;
+        for (const auto &attempt : cascade.attempts())
+            retired += attempt.identity.stage_id == 3 && attempt.identity.attempt_id == 0 && attempt.state == "cancelled";
+        check(retired == 1, "failed Stage Attempt peer was not retired");
         for (uint32_t task : {0u, 1u}) {
             const cspark::TaskIdentity id{cascade.query_id(), 3, task, 1};
             std::ifstream in(job / "tasks" / (cspark::task_name(id) + ".remote"));
@@ -1104,8 +1140,10 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
             other_attempts += attempt.identity.task_id == 1;
             invalidations += attempt.state == "invalidated";
         }
-        check(first_attempts == (loss == 1 ? 2u : 1u) && other_attempts == 1 && invalidations == (loss == 1 ? 1u : 0u),
-              "final recovery reran unnecessary tasks or lost retry bound");
+        // Known loss invalidates the selection immediately, including when
+        // the retry budget is exhausted and no replacement can be launched.
+        check(first_attempts == (loss == 1 ? 2u : 1u) && other_attempts == 1 && invalidations == (loss ? 1u : 0u),
+              "final recovery reran unnecessary tasks or retained a known-lost selection");
         check(!fs::exists(job / "mirror"), "final recovery retained intermediate mirror");
     }
     std::cout << "PASS final mirror redownload, output task recomputation and bounded failure\n";
@@ -1606,11 +1644,72 @@ void run_aggregation_v2(const fs::path &executable, const fs::path &root) {
     std::cout<<"PASS v2 multi-aggregate, grouped/global/hidden HAVING, NULL/empty, local/merge overflow and real Worker retry\n";
 }
 
+void run_concurrent_recovery(const fs::path &executable, const fs::path &root) {
+    fs::create_directories(root);
+    cspark::DuckDBExecutor db((root/"spill").string());
+    const auto a=root/"a.parquet", b=root/"b.parquet";
+    db.query("COPY (SELECT i%4::BIGINT user_id,i::BIGINT amount FROM range(32) t(i)) TO "+cspark::sql_string(a.string())+" (FORMAT PARQUET)");
+    db.query("COPY (SELECT i%4::BIGINT user_id,(i+1)::BIGINT amount FROM range(32) t(i)) TO "+cspark::sql_string(b.string())+" (FORMAT PARQUET)");
+    Worker worker(executable,root/"worker");
+    cspark::NetworkClient client(worker.endpoint);
+    const auto instance=client.health();
+    auto plan=cspark::legacy::aggregate_plan({a,b},1);
+    auto source=plan.stages[0], sibling=plan.stages[0], sink=plan.stages[1];
+    source.tasks={source.tasks[0]};
+    sibling.id=2; sibling.tasks={sibling.tasks[1]}; sibling.tasks[0].id=0;
+    sibling.local_sql="SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS partial_sum FROM input "
+        "WHERE (SELECT SUM(SIN(i::DOUBLE)) FROM range(200000000) t(i)) IS NOT NULL GROUP BY user_id";
+    cspark::PlanStage middle;
+    middle.id=1; middle.operation=cspark::TaskOperation::ScanProject;
+    middle.input_schema=middle.output_schema=cspark::partial_sum_schema(); middle.local_sql="SELECT * FROM input";
+    cspark::PlanTask task;task.id=0;task.inputs={{{},cspark::ProducerPartition{0,0,0}}};middle.tasks={task};
+    sink.id=3;sink.tasks[0].inputs={{{},cspark::ProducerPartition{1,0,0}},{{},cspark::ProducerPartition{2,0,0}}};
+    plan.stages={source,middle,sibling,sink};plan.result_stage=3;
+    cspark::ClusterRegistry registry(3600000);cspark::FifoTaskQueue fifo;
+    registry.register_worker(client.inventory(instance).worker_id,instance,worker.endpoint);
+    const auto ticket=fifo.admit("concurrent-repair");
+    auto hooks=fifo.scheduling(ticket,registry.scheduling());const auto place=hooks.place;
+    bool removed=false, repair_started=false, repair_completed=false;
+    const auto job=root/"query";
+    hooks.place=[&](const auto &candidates,size_t start,const cspark::TaskIdentity &id) {
+        auto assigned=place(candidates,start,id);
+        if(!assigned)return assigned;
+        if(id.stage_id==1 && id.attempt_id==0 && !removed) {
+            const auto key=cspark::remote_task_key({id.query_id,0,0,0});
+            check(fs::remove(worker.root/("session-"+instance)/"tasks"/key/"output/part-0.parquet"),"cannot remove concurrent producer output");
+            check(fs::remove(job/"mirror"/key/"part-0.parquet"),"cannot remove concurrent producer mirror");
+            removed=true;
+        }
+        if((id.stage_id==0 || id.stage_id==1) && id.attempt_id==1) {
+            check(client.status(instance,{id.query_id,2,0,0}).state=="running","input repair waited for unrelated sibling to finish");
+            if(id.stage_id==0)repair_started=true;
+            else {
+                check(fs::is_regular_file(job/"tasks"/(cspark::task_name({id.query_id,0,0,1})+".selected")),"producer repair was not selected before downstream retry");
+                repair_completed=true;
+            }
+        }
+        return assigned;
+    };
+    cspark::NetworkCoordinator query(job,{}, {},hooks);
+    verify(db,{a,b},query.execute(plan));
+    check(removed && repair_started && repair_completed,"concurrent real Worker repair was not exercised");
+    std::map<uint32_t,size_t> attempts;
+    for(const auto &attempt:query.attempts())++attempts[attempt.identity.stage_id];
+    check(attempts[0]==2 && attempts[1]==2 && attempts[2]==1 && attempts[3]==1,"concurrent repair reran an unrelated branch");
+    verify_statistics(job,query.query_id());
+    fifo.close(ticket);
+    std::cout<<"PASS real Worker producer repair completes while unrelated sibling remains running\n";
+}
+
 }
 
 int main(int argc, char **argv) {
     const auto root = fs::temp_directory_path() / ("cspark network 'quoted'-" + std::to_string(getpid()));
     try {
+        if (argc == 3 && std::string(argv[1]) == "--dag-recovery") {
+            check(fs::create_directory(root), "fresh recovery test directory required");
+            run_concurrent_recovery(fs::canonical(argv[2]),root/"concurrent-repair"); fs::remove_all(root); return 0;
+        }
         if (argc == 3 && std::string(argv[1]) == "--aggregate-v2") {
             check(fs::create_directory(root), "fresh aggregate test directory required");
             run_aggregation_v2(fs::canonical(argv[2]),root); fs::remove_all(root); return 0;
@@ -1659,6 +1758,7 @@ int main(int argc, char **argv) {
                 exercise(server);
             }
         }
+        run_concurrent_recovery(fs::canonical(argv[1]),root/"concurrent-repair");
         run(fs::canonical(argv[1]), root, fs::canonical(argv[0]));
     } catch (const std::exception &error) {
         std::cerr << error.what() << "\nArtifacts: " << root << '\n';

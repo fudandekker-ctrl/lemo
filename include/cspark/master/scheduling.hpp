@@ -36,6 +36,32 @@ struct TaskReport {
     std::optional<ResultManifest> selected;
 };
 
+// Stage execution identity is allocated durably by StageExecutionState and
+// carried unchanged through TaskSet events. Task Attempt IDs remain monotonic.
+struct StageExecutionIdentity {
+    uint32_t stage_id = 0;
+    uint64_t round = 0;
+};
+enum class TaskFailureKind { None, TaskError, ExecutorLost, FetchFailed, Cancelled, InvalidResult };
+// The current Worker protocol reports generic SQL/input errors as permanent.
+// Do not infer retryability from error text; infrastructure loss is retryable.
+struct TaskFailureReason {
+    TaskFailureKind kind = TaskFailureKind::None;
+    bool counts_towards_task_failures() const { return kind == TaskFailureKind::TaskError; }
+    bool retry_task() const { return kind == TaskFailureKind::ExecutorLost; }
+};
+enum class TaskSetEventKind { Completed, FetchFailed, Failed };
+struct TaskSetEvent {
+    uint64_t task_set = 0;
+    StageExecutionIdentity execution;
+    TaskSetEventKind kind = TaskSetEventKind::Completed;
+    std::vector<ResultManifest> results;
+    TaskFailureReason reason;
+    std::string detail;
+    std::optional<RemoteTask> failed_task;
+    std::optional<uint32_t> failed_input;
+};
+
 struct RemoteAttempt {
     TaskIdentity identity;
     Endpoint worker;

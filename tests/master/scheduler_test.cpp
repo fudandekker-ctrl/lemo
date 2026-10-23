@@ -272,6 +272,7 @@ void test_network_scheduler_boundary() {
         "query abort changed selected output or missed running attempt");
     scheduler.abandon(true);
     require(events.size() == 1, "duplicate abort emitted another terminal transition");
+    rejects([&] { scheduler.run({}, {}); }, "dispatch after abandonment without a cancellation callback");
     scheduler.invalidate({"q", 1, 1, 0}, "lost output");
     require(scheduler.attempts()[1].state == "invalidated" && events.back().detail == "lost output",
         "output invalidation not owned by scheduler");
