@@ -427,6 +427,14 @@ Worker 停机在 hold 初始和最终重验均明确拒绝，原摘要终验也�
 
 扩展已有真实 Worker 并发检查：原多输出 metadata RPC、另一个输出的新 hold 与 close 并发。close 抢先可明确 NetworkError；若 hold 已返回成功，必须在普通任务清理后仍下载到相同摘要，不能把后续下载失败吞为关闭抢先。确定性 key 无论已确认成功还是回复未知均幂等释放，关闭后 metadata 读拒绝保持。并发检查不保证每次触发所有顺序；本片只做源码/差异核对，未编译、未运行测试/构建/基准或运行验收。整体目标继续推进。
 
+## 正常 Join 聚合保留可恢复的独立计算域（2026-10-24）
+
+核对 bound_aggregation 与 logical：按 Shuffle Join 键分组时 already_partitioned 直接做最终聚合，没有后续 merge；其他聚合走 partial/exchange/merge。不能仅放开 split_skew_join_impl 和公共校验器的 Aggregate 拒绝，否则前者会产生重复分组，精度验收也会迁移。Spark v4.0.1 OptimizeSkewedJoin 在拆分后重新 ValidateRequirements，必要时 EnsureRequirements 或放弃，不能忽略消费者分布要求。
+
+StagePlanner 现在在聚合根向下收集到 Join 时物化该 Join，以 Narrow 输入保留原聚合任务域。现有 v8/v7 倾斜消费者重映射将旧 Join 引用展开为所有替代任务；原聚合算子、任务数量/ID、后续归并和验收位置保持。对静态广播 Join 同样保留此边界，运行时广播继续可调整独立 Join。增加一次中间 Parquet 物化/读取，未声称性能改善；手工/历史融合 LocalPlan 不改写且仍拒绝拆分，无 wire 或 journal 版本变化。
+
+维护 typed_execution 检查代码：原自动 Join/Aggregate fixture 由三个变为四个 Stage，双输出仍保留；由实际 Dataset 规划生成双侧物化统计，对热点桶触发两份 Join，原聚合仍以相同任务域/LocalPlan 收齐 Narrow 输入，并核对计划编码往返；普通 BoundPlan 的 Shuffle/Broadcast 两策略均断言无融合聚合。已有执行等价、NULL、COUNT/MIN/MAX、不同键和全局/空输入聚合检查仍保留，未运行。仅源码/差异检查，未编译、未启动测试/构建/基准或运行验收，整体目标继续进行。
+
 ## 验证状态（当前）
 
 遵守用户当前约束：仅编辑代码、维护检查代码并做只读源码/差异核对；未启动构建、测试、基准或运行验收。当前改动未编译、未运行验证，历史通过不覆盖本批。目标保持进行中。

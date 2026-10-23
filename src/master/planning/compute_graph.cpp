@@ -26,6 +26,10 @@ bool rowwise(const DatasetOperator &op) {
         if(node.kind==LocalNodeKind::Aggregate || node.kind==LocalNodeKind::InnerJoin)return false;
     return true;
 }
+bool contains_node(const DatasetOperator &op,LocalNodeKind kind) {
+    return std::any_of(op.local_plan.nodes.begin(),op.local_plan.nodes.end(),
+        [&](const auto &node){return node.kind==kind;});
+}
 struct Produced {
     uint32_t stage=0,port=0;
 };
@@ -146,7 +150,13 @@ private:
         }
         const auto &op=*generator->second;
         const bool is_root=root_op && root_op->id==op.id;
-        if(!is_root && (acceptance_boundary(op) || cuts_.count(dataset) || (partitions.size()>1 && !rowwise(op)))) {
+        // Keep the original aggregation task domain when AQE splits a Join.
+        // Its Narrow reader can gather all replacement Join tasks before any
+        // grouping/count/overflow acceptance occurs, including direct final
+        // aggregation by the Join key (which has no later merge aggregate).
+        const bool join_before_aggregate=root_op && contains_node(*root_op,LocalNodeKind::Aggregate) &&
+            contains_node(op,LocalNodeKind::InnerJoin);
+        if(!is_root && (join_before_aggregate || acceptance_boundary(op) || cuts_.count(dataset) || (partitions.size()>1 && !rowwise(op)))) {
             if(partitions.size()>1 && !rowwise(op))cuts_.insert(dataset);
             const auto produced=materialize(dataset);std::vector<PlanInput> inputs;
             for(auto partition:partitions)inputs.push_back({{},ProducerPartition{produced.stage,partition,0,produced.port}});

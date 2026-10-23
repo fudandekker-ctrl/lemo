@@ -3,6 +3,7 @@
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/master/stage_statistics.hpp"
+#include "cspark/master/materialization.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/executor/executor.hpp"
 #include <algorithm>
@@ -183,7 +184,7 @@ int main() {
         }
         auto graph=graph_fixture({a,b},r);
         auto automatic=compile_dataset_graph(graph);
-        require(automatic.stages.size()==3,"narrow Join/Aggregate pipeline should share its result Stage");
+        require(automatic.stages.size()==4,"Join/Aggregate pipeline must retain its aggregation task boundary");
         size_t fused=0,multiple=0;
         for(const auto &stage:automatic.stages) {
             bool join=false,aggregate=false,filter=false,project=false;
@@ -194,7 +195,40 @@ int main() {
             fused+=join && aggregate;
             multiple+=stage.local_plan->outputs.size()==2 && filter && project;
         }
-        require(fused==1 && multiple==1,"automatic Stage fusion or multi-output planning missing");
+        require(fused==0 && multiple==1,"Join aggregation boundary or multi-output planning missing");
+        {
+            const auto join=std::find_if(automatic.stages.begin(),automatic.stages.end(),[](const auto &stage) {
+                return std::any_of(stage.local_plan->nodes.begin(),stage.local_plan->nodes.end(),
+                    [](const auto &node){return node.kind==LocalNodeKind::InnerJoin;});
+            });
+            require(join!=automatic.stages.end(),"missing independent Join Stage");
+            MaterializationState selected(automatic,"split-aggregation",std::string(64,'a'));
+            std::vector<Materialization> views;
+            for(const auto &port:join->tasks.front().input_ports) {
+                const auto id=join->tasks.front().inputs[port.inputs.front()].producer->stage_id;
+                const auto parent=std::find_if(automatic.stages.begin(),automatic.stages.end(),[&](const auto &s){return s.id==id;});
+                std::vector<ResultManifest> manifests;
+                for(const auto &task:parent->tasks) {
+                    ResultManifest manifest{{"split-aggregation",id,task.id,0},parent->operation,{}};
+                    for(const auto &output:task.output_ports)for(uint32_t bucket=0;bucket<output.buckets;++bucket)
+                        manifest.outputs.push_back({bucket,"/tmp/split-aggregation-"+std::to_string(id)+"-"+
+                            std::to_string(task.id)+"-"+std::to_string(output.port)+"-"+std::to_string(bucket),
+                            1,bucket?1u:100u,output.port});
+                    manifests.push_back(std::move(manifest));
+                }
+                views.push_back(selected.commit(id,manifests));
+            }
+            const auto split=split_skew_join_with_consumers(automatic,join->id,views[0],views[1],64);
+            require(split.has_value(),"normal planned Join cannot split before aggregation");
+            const auto original=std::find_if(automatic.stages.begin(),automatic.stages.end(),[&](const auto &s){return s.id==automatic.result_stage;});
+            const auto revised=std::find_if(split->plan.stages.begin(),split->plan.stages.end(),[&](const auto &s){return s.id==automatic.result_stage;});
+            require(encode_local_plan(*original->local_plan)==encode_local_plan(*revised->local_plan) &&
+                original->tasks.size()==revised->tasks.size(),"skew split changed aggregate acceptance or task domain");
+            require(revised->tasks[0].inputs.size()==2 && revised->tasks[0].input_ports[0].kind==PartitionReadKind::Narrow,
+                "aggregate must gather both replacement Join tasks before grouping");
+            const auto wire=encode_plan(split->plan,"split-aggregation");
+            require(encode_plan(decode_plan(wire,"split-aggregation"),"split-aggregation")==wire,"split aggregation plan lost recovery layout");
+        }
         {
             NetworkCoordinator coordinator(root/"automatic",{server.endpoint()});
             equivalent(db,coordinator.execute(automatic),a,b,r);
@@ -213,7 +247,7 @@ int main() {
         broadcast.operators[2].inputs[1].kind=DependencyKind::Broadcast;
         {
             const auto broadcast_plan=compile_dataset_graph(broadcast);
-            require(broadcast_plan.stages.size()==3,"Broadcast created an unnecessary Stage");
+            require(broadcast_plan.stages.size()==4,"Broadcast Join lost its aggregation task boundary");
             NetworkCoordinator coordinator(root/"automatic-broadcast",{server.endpoint()});
             equivalent(db,coordinator.execute(broadcast_plan),a,b,r);
         }
@@ -291,6 +325,14 @@ int main() {
         public_join=decode_bound_plan(encode_bound_plan(public_join));
         for(auto strategy:{JoinStrategy::Shuffle,JoinStrategy::BroadcastRight}) {
             auto generated=lower_bound_plan(public_join,public_sources,2,strategy);size_t hashes=0,broadcasts=0;
+            for(const auto &stage:generated.stages) {
+                bool join=false,aggregate=false;
+                for(const auto &node:stage.local_plan->nodes) {
+                    join|=node.kind==LocalNodeKind::InnerJoin;
+                    aggregate|=node.kind==LocalNodeKind::Aggregate;
+                }
+                require(!(join && aggregate),"normal BoundPlan fused Join with aggregation and disabled safe skew splitting");
+            }
             for(const auto &stage:generated.stages)for(const auto &exchange:stage.exchanges) {hashes+=exchange.kind==ExchangeKind::Hash;broadcasts+=exchange.kind==ExchangeKind::Broadcast;}
             require(hashes==(strategy==JoinStrategy::Shuffle?2u:1u) && broadcasts==(strategy==JoinStrategy::BroadcastRight?1u:0u),"Join aggregate added/lost a required Exchange");
             NetworkCoordinator coordinator(root/(strategy==JoinStrategy::Shuffle?"logical-hash":"logical-broadcast"),{server.endpoint()});
