@@ -74,7 +74,7 @@ std::optional<BroadcastInputLease> BroadcastInputCache::acquire(const std::strin
         if (std::filesystem::space(impl_->root).available < entry->bytes) throw std::runtime_error("insufficient disk for broadcast cache");
         auto permit = ShuffleReader{}.fetch(request.input, request.source, entry->path, check_cancelled, &budget);
         check_cancelled();
-        const auto actual = fingerprint_local_file(entry->path);
+        const auto actual = fingerprint_local_file(entry->path, check_cancelled);
         check_cancelled();
         if (actual.bytes != entry->bytes || actual.sha256 != request.expected_sha256)
             throw ShuffleFetchFailure(request.input, "broadcast cache digest differs from selected output");
@@ -199,7 +199,7 @@ void ShuffleReader::fetch_many(const std::vector<ShuffleReadRequest> &requests, 
                     auto lease = fetch(request.input, request.source, request.destination, check, &budget);
                     if (!request.expected_sha256.empty()) {
                         check();
-                        const auto actual = fingerprint_local_file(request.destination);
+                        const auto actual = fingerprint_local_file(request.destination, check);
                         check();
                         if (actual.bytes != request.source.bytes || actual.sha256 != request.expected_sha256)
                             throw ShuffleFetchFailure(request.input, "broadcast input digest differs from selected output");

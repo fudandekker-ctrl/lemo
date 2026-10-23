@@ -223,6 +223,25 @@ void reader_contract(const std::filesystem::path &directory) {
     const auto large = directory/"large-transfer";
     { std::ofstream output(large); output << std::string(200000, 'x'); }
     depot.publish("large-block", large);
+    {
+        const auto destination = directory/"hash-cancelled-transfer";
+        RemoteFile hashed = file; hashed.key = "large-block"; hashed.bytes = 200000;
+        unsigned validation_checks = 0;
+        bool hash_cancelled = false, success_reported = false;
+        try {
+            reader.fetch_many({{23, hashed, destination, fingerprint_local_file(large).sha256}}, budget, [&] {
+                if (std::filesystem::exists(destination) && ++validation_checks == 4) throw Cancelled();
+            }, [&](uint32_t, uint64_t, bool success) { success_reported |= success; });
+        } catch (const Cancelled &) { hash_cancelled = true; }
+        require(hash_cancelled && !success_reported && validation_checks == 4,
+            "Shuffle checksum ignored mid-stream cancellation or reported success");
+        // fetch_many has joined and unwound the successful download's lease.
+        const auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(2);
+        auto reclaimed = budget.reserve_read(depot.endpoint(), [&] {
+            if (std::chrono::steady_clock::now()>deadline) throw std::runtime_error("cancelled checksum retained read quota");
+        });
+        require(bool(reclaimed), "cancelled checksum retained read quota");
+    }
     unsigned checks = 0;
     cancelled = false;
     const auto interrupted = directory/"interrupted-transfer";

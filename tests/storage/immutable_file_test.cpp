@@ -40,6 +40,23 @@ int main() {
         const auto digest = cspark::fingerprint_local_file(target);
         require(digest.bytes == original.size() && digest.sha256 == cspark::fingerprint_local_file(source).sha256,
             "streaming binary hash mismatch");
+        struct HashCancelled {};
+        unsigned hash_checks = 0;
+        bool hash_cancelled = false;
+        try {
+            cspark::fingerprint_local_file(target, [&] { if (++hash_checks == 3) throw HashCancelled{}; });
+        } catch (const HashCancelled &) { hash_cancelled = true; }
+        require(hash_cancelled && hash_checks == 3 && read(target) == original,
+            "fingerprint did not propagate mid-stream cancellation without changing payload");
+        hash_checks = 0;
+        const auto checked_digest = cspark::fingerprint_local_file(target, [&] { ++hash_checks; });
+        require(hash_checks >= 7 && checked_digest.bytes == digest.bytes && checked_digest.sha256 == digest.sha256,
+            "cancellable fingerprint changed hash or skipped chunk checks");
+        hash_cancelled = false;
+        try {
+            cspark::fingerprint_local_file(root / "absent", [] { throw HashCancelled{}; });
+        } catch (const HashCancelled &) { hash_cancelled = true; }
+        require(hash_cancelled, "fingerprint opened a path before checking cancellation");
         struct stat status {};
         require(::stat(target.c_str(), &status) == 0 && (status.st_mode & 0222) == 0, "published file writable");
         write(source, "changed");

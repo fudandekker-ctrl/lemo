@@ -36,6 +36,11 @@ FileFingerprint fingerprint_bytes(std::string_view bytes) {
     return {static_cast<uint64_t>(bytes.size()), detail::finish_hex(digest)};
 }
 FileFingerprint fingerprint_local_file(const std::filesystem::path &path) {
+    return fingerprint_local_file(path, {});
+}
+FileFingerprint fingerprint_local_file(const std::filesystem::path &path,
+                                      const std::function<void()> &check_cancelled) {
+    if (check_cancelled) check_cancelled();
     require(path.string().find('\0') == std::string::npos, "invalid fingerprint path");
     File file{::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
     require(file.fd >= 0, "cannot open file for fingerprint");
@@ -47,7 +52,10 @@ FileFingerprint fingerprint_local_file(const std::filesystem::path &path) {
     uint64_t bytes = 0;
     while (true) {
         ssize_t count;
-        do { count = ::read(file.fd, buffer.data(), buffer.size()); } while (count < 0 && errno == EINTR);
+        do {
+            if (check_cancelled) check_cancelled();
+            count = ::read(file.fd, buffer.data(), buffer.size());
+        } while (count < 0 && errno == EINTR);
         require(count >= 0, "fingerprint read failed");
         if (!count) break;
         bytes += static_cast<uint64_t>(count);
@@ -57,6 +65,7 @@ FileFingerprint fingerprint_local_file(const std::filesystem::path &path) {
     require(::fstat(file.fd, &after) == 0 && ::lstat(path.c_str(), &named) == 0 && S_ISREG(named.st_mode) &&
         unchanged(before, after) && unchanged(after, named) && bytes == static_cast<uint64_t>(before.st_size),
         "file changed during fingerprint");
+    if (check_cancelled) check_cancelled();
     return {bytes, detail::finish_hex(digest)};
 }
 } // namespace cspark

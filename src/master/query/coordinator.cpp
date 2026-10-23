@@ -643,7 +643,7 @@ struct NetworkCoordinator::Impl {
                     file.path = job / "final-input" / remote_task_key(selected.local.identity) /
                         output_file_name(selected.local.operation, file.port, file.partition);
                     if (fs::is_regular_file(file.path)) {
-                        const auto fingerprint = fingerprint_local_file(file.path);
+                        const auto fingerprint = fingerprint_local_file(file.path, [this] { check_cancelled(); });
                         if (fingerprint.bytes == file.bytes && fingerprint.sha256 == selected.sha256.at(i)) continue;
                         fs::remove(file.path);
                     }
@@ -652,7 +652,7 @@ struct NetworkCoordinator::Impl {
                     try {
                         NetworkClient(source.owner, std::max(3000, options.rpc_timeout_ms))
                             .download(source.key, file.bytes, file.path, [this] { check_cancelled(); });
-                        if (fingerprint_local_file(file.path).sha256 != selected.sha256.at(i)) {
+                        if (fingerprint_local_file(file.path, [this] { check_cancelled(); }).sha256 != selected.sha256.at(i)) {
                             fs::remove(file.path);
                             missing = selected.local.identity;
                             break;
@@ -842,7 +842,7 @@ struct NetworkCoordinator::Impl {
             check_cancelled();
             const auto name = "result-data/" + std::to_string(index++) + ".parquet";
             adopt_local_file(file.path, job / name);
-            const auto hash = fingerprint_local_file(job / name);
+            const auto hash = fingerprint_local_file(job / name, [this] { check_cancelled(); });
             check(hash.bytes == file.bytes && hash.sha256 == item.sha256.at(i), "partitioned result payload changed");
             marker << std::quoted(name) << ' ' << hash.bytes << ' ' << std::quoted(hash.sha256) << '\n';
         }

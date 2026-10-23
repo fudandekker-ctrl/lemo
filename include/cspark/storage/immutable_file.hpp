@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <stdexcept>
 #include <string_view>
 
@@ -13,6 +14,11 @@ struct FileFingerprint {
 FileFingerprint fingerprint_bytes(std::string_view bytes);
 // Streams a stable regular file using bounded memory; rejects symlink/FIFO inputs.
 FileFingerprint fingerprint_local_file(const std::filesystem::path &path);
+// Checks before opening, before each at-most-64 KiB read (including EINTR
+// retries), and before returning. Callback exceptions propagate unchanged.
+// This does not interrupt a filesystem read already in progress.
+FileFingerprint fingerprint_local_file(const std::filesystem::path &path,
+                                      const std::function<void()> &check_cancelled);
 struct LocalFileReceipt {
     std::filesystem::path path;
     uint64_t bytes;
