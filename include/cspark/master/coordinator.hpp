@@ -65,7 +65,10 @@ public:
     // Accepted cancellation fences further submissions and final publication.
     // Execution exit sends best-effort remote cancellation; unreachable workers
     // may continue running.
-    bool request_cancel();
+    // QueryService may still prevent native commit after a successful local
+    // table handoff. This opt-in does not cancel/overwrite the handoff itself;
+    // failed execution and normal query publication remain terminal.
+    bool request_cancel(bool before_table_commit = false);
     const std::string &query_id() const;
     const std::vector<RemoteAttempt> &attempts() const;
 private:

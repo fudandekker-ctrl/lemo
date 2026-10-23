@@ -293,8 +293,13 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         auto saved = cspark::load_coordinator_checkpoint(interrupted_job, interrupted_query);
         check(saved.fence == cspark::QueryFence::None && saved.next_attempt.at({1, 0}) >= 1,
               "interrupted query lost identity/attempt allocation");
-        check(cspark::check_local_selection(interrupted_job, saved, {interrupted_query, 0, 0, 0}).result.has_value(),
-              "selected producer missing before resume");
+        check(!fs::exists(interrupted_job / "mirror"), "Master mirrored intermediate output");
+        const auto selected = cspark::NetworkClient(first.endpoint).status(
+            cspark::NetworkClient(first.endpoint).health(), {interrupted_query, 0, 0, 0});
+        check(selected.result.has_value(), "selected producer missing before resume");
+        check(cspark::NetworkClient(first.endpoint).output_hashes(
+            cspark::NetworkClient(first.endpoint).health(), *selected.result).size() == selected.result->outputs.size(),
+            "Worker output metadata missing");
     }
     const auto profile_setting = std::getenv("CSPARK_PROFILE_TASKS");
     const bool profile_recovery = profile_setting && std::string(profile_setting) == "1" && recovery_source == 0;
@@ -317,7 +322,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     if (!fs::exists(interrupted_staging)) { std::ofstream unfinished(interrupted_staging); }
     if (recovery_source > 0) {
         const auto key = cspark::remote_task_key({interrupted_query, 0, 0, 0});
-        check(fs::remove_all(interrupted_job / "mirror" / key) > 0, "could not remove recovery mirror");
+        check(!fs::exists(interrupted_job / "mirror"), "recovery retained Master mirror");
         if (recovery_source == 2) {
             const auto session = cspark::NetworkClient(first.endpoint).health();
             const auto output = first.root / ("session-" + session) / "tasks" / key / "output";
@@ -546,6 +551,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         cspark::NetworkCoordinator coordinator(handoff_job, nodes);
         handed = coordinator.execute_table(write_plan);
         check(!coordinator.request_cancel(), "finished table handoff accepted cancellation");
+        check(coordinator.request_cancel(true), "successful handoff did not allow pre-commit cancellation");
         check(coordinator.attempts().size() == 2, "table handoff duplicated task attempts");
     }
     check(handed.size() == 2 && !fs::exists(handoff_job / "result.parquet") &&
@@ -1026,7 +1032,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         const auto key = cspark::remote_task_key({recovery.query_id(), 0, 0, 0});
         check(fs::remove(first.root / ("session-" + incarnation) / "tasks" / key / "output/part-0.parquet"),
               "test could not remove producer shuffle file");
-        if (loss) check(fs::remove(job / "mirror" / key / "part-0.parquet"), "test could not remove mirror shuffle file");
+        check(!fs::exists(job / "mirror"), "shuffle created Master mirror");
         if (loss == 2) {
             rejects([&] { future.get(); }, "shuffle recovery beyond attempt budget");
             check(!fs::exists(job / "result.parquet"), "exhausted shuffle recovery published result");
@@ -1045,16 +1051,16 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
             invalidated |= attempt.state == "invalidated";
         }
         check(barrier_attempts == 1, "unrelated producer was recomputed");
-        check(producer_attempts == (loss == 1 ? 2u : 1u) && consumer_attempts == (loss == 1 ? 2u : 1u),
+        check(producer_attempts == (loss != 2 ? 2u : 1u) && consumer_attempts == (loss != 2 ? 2u : 1u),
               "unexpected lineage retry count");
-        check(fetch_failed == (loss != 0) && invalidated == (loss == 1), "shuffle recovery states missing");
+        check(fetch_failed && invalidated == (loss != 2), "shuffle recovery states missing");
         const auto checkpoints = cspark::load_attempt_checkpoints(job / "tasks", recovery.query_id());
         size_t durable_invalidations = 0;
         for (const auto &saved : checkpoints) durable_invalidations += saved.invalidated;
-        check(durable_invalidations == (loss == 1 ? 1u : 0u), "shuffle invalidation not persisted");
+        check(durable_invalidations == (loss != 2 ? 1u : 0u), "shuffle invalidation not persisted");
         check(client.health() == incarnation, "shuffle loss killed a healthy worker");
     }
-    std::cout << "PASS shuffle mirror fallback, producer lineage recomputation and bounded failure\n";
+    std::cout << "PASS Worker shuffle loss, producer lineage recomputation and bounded failure\n";
     phase("shuffle mirror fallback, producer lineage recomputation and bounded failure");
 
     {
@@ -1081,7 +1087,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
             const auto key = cspark::remote_task_key({cascade.query_id(), stage, 0, 0});
             check(fs::remove(first.root / ("session-" + incarnation) / "tasks" / key / "output/part-0.parquet"),
                   "cannot remove cascading producer output");
-            check(fs::remove(job / "mirror" / key / "part-0.parquet"), "cannot remove cascading producer mirror");
+            check(!fs::exists(job / "mirror"), "cascade created Master mirror");
         }
         verify(fixture, {a, b, a, b}, future.get());
         std::map<uint32_t, size_t> attempt_counts;
@@ -1131,11 +1137,8 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         cspark::NetworkCoordinator recovery(job, {first.endpoint}, options);
         auto future = std::async(std::launch::async, [&] { return recovery.execute(final_plan); });
         const auto key = cspark::remote_task_key({recovery.query_id(), 0, 0, 0});
-        const auto mirror = job / "mirror" / key;
         auto ready_deadline = std::chrono::steady_clock::now() + 5s;
-        // manifest.txt is published before accept_result validates the mirror.
-        // Inject loss only after selection, so this exercises final recovery
-        // rather than racing the initial result validation.
+        // Inject after durable metadata selection while the other final task runs.
         const auto selected = [&] {
             std::ifstream events(job / "events.log");
             std::string line;
@@ -1148,11 +1151,11 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
             return false;
         };
         while (!selected()) {
-            check(std::chrono::steady_clock::now() < ready_deadline, "final task mirror not selected");
+            check(std::chrono::steady_clock::now() < ready_deadline, "final task metadata not selected");
             std::this_thread::sleep_for(5ms);
         }
         check(!fs::exists(job / "result.parquet"), "final loss injection missed merge boundary");
-        check(fs::remove(mirror / "part-0.parquet"), "cannot remove final local mirror");
+        check(!fs::exists(job / "mirror"), "final task created Master mirror");
         if (loss) check(fs::remove(first.root / ("session-" + incarnation) / "tasks" / key / "output/part-0.parquet"),
                         "cannot remove final remote output");
         if (loss == 2) {
@@ -1172,7 +1175,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
               "final recovery reran unnecessary tasks or retained a known-lost selection");
         check(!fs::exists(job / "mirror"), "final recovery retained intermediate mirror");
     }
-    std::cout << "PASS final mirror redownload, output task recomputation and bounded failure\n";
+    std::cout << "PASS final Worker fetch, output task recomputation and bounded failure\n";
     phase("final mirror redownload, output task recomputation and bounded failure");
 
     auto invalid_graph = [&](const std::function<void(cspark::ExecutionPlan &)> &change) {
@@ -1472,6 +1475,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     cspark::NetworkCoordinator bad_sql(root / "bad-sql", {second.endpoint});
     rejects([&] { bad_sql.aggregate({a, b}, "SELECT missing_column FROM input"); }, "invalid remote SQL");
     check(!fs::exists(root / "bad-sql/result.parquet"), "failed network query published final output");
+    check(!bad_sql.request_cancel(true), "failed execution accepted pre-commit cancellation");
     for (const auto &attempt : bad_sql.attempts()) check(attempt.identity.attempt_id == 0, "SQL error was retried");
     cspark::NetworkOptions short_deadline; short_deadline.task_timeout_ms = 1; short_deadline.max_attempts = 1;
     cspark::NetworkCoordinator timeout(root / "bounded-timeout", {second.endpoint}, short_deadline);
@@ -1649,7 +1653,7 @@ void run_aggregation_v2(const fs::path &executable, const fs::path &root) {
                     const auto key=remote_task_key({id.query_id,map->id,0,0});
                     const auto name=output_file_name(TaskOperation::LocalPlan,map->local_plan->outputs[0].id,0);
                     check(fs::remove(second.root/("session-"+instance)/"tasks"/key/"output"/name),"cannot remove typed coalesced producer block");
-                    check(fs::remove(job/"mirror"/key/name),"cannot remove typed coalesced mirror block");removed=true;
+                    check(!fs::exists(job/"mirror"),"typed shuffle created Master mirror");removed=true;
                 }
                 return assigned;
             };
@@ -1715,7 +1719,7 @@ void run_concurrent_recovery(const fs::path &executable, const fs::path &root) {
         if(id.stage_id==1 && id.attempt_id==0 && !removed) {
             const auto key=cspark::remote_task_key({id.query_id,0,0,0});
             check(fs::remove(worker.root/("session-"+instance)/"tasks"/key/"output/part-0.parquet"),"cannot remove concurrent producer output");
-            check(fs::remove(job/"mirror"/key/"part-0.parquet"),"cannot remove concurrent producer mirror");
+            check(!fs::exists(job/"mirror"),"concurrent shuffle created Master mirror");
             removed=true;
         }
         if((id.stage_id==0 || id.stage_id==1) && id.attempt_id==1) {

@@ -14,6 +14,7 @@ public:
         std::function<RemoteTask(const PlanStage &, const PlanTask &)> make_task;
         std::function<void(const TaskIdentity &, const std::string &)> invalidated;
         std::function<void(uint32_t)> completed;
+        std::function<std::vector<uint32_t>(const SchedulingWorker &)> worker_lost;
     };
     DAGScheduler(const ExecutionPlan &plan, StageOutputTracker &outputs, StageExecutionState &lifecycle);
     void run(TaskSchedulerImpl &scheduler, const Callbacks &callbacks);
@@ -30,6 +31,7 @@ private:
     };
     bool parents_ready(const Stage &stage) const;
     void invalidate_stage(uint32_t stage);
+    std::set<uint32_t> required_stages() const;
     const ExecutionPlan &plan_;
     StageOutputTracker &outputs_;
     StageExecutionState &lifecycle_;

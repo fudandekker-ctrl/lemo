@@ -113,10 +113,7 @@ struct ClusterQueryService::Impl {
         if (q.publishing || (q.state!="queued" && q.state!="running")) return false;
         // A write's physical table handoff can finish before native publication.
         // Until publishing is accepted here, cancellation may still prevent commit.
-        if (q.execution) {
-            const bool accepted=q.execution->request_cancel();
-            if (!accepted && !q.insert_target) return false;
-        }
+        if (q.execution && !q.execution->request_cancel(q.insert_target.has_value())) return false;
         q.cancel_accepted=true;
         scheduling_queue.close(q.ticket);
         if (q.state=="queued") {

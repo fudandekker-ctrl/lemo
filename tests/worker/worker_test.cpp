@@ -103,8 +103,18 @@ int main() {
             });
             bool spilled=false;
             while (work.wait_for(1ms)!=std::future_status::ready) {
-                for (const auto &entry:fs::directory_iterator(root/"external/spill"))
-                    if (entry.is_regular_file() && entry.file_size()>0) spilled=true;
+                for (const auto &entry:fs::directory_iterator(root/"external/spill")) {
+                    std::error_code error;
+                    const bool regular=entry.is_regular_file(error);
+                    if (error==std::errc::no_such_file_or_directory) continue;
+                    if (error) throw fs::filesystem_error("inspect spill file",entry.path(),error);
+                    if (!regular) continue;
+                    // DuckDB may remove a spill file between discovery and stat.
+                    const auto bytes=entry.file_size(error);
+                    if (error==std::errc::no_such_file_or_directory) continue;
+                    if (error) throw fs::filesystem_error("size spill file",entry.path(),error);
+                    if (bytes>0) spilled=true;
+                }
             }
             check(work.get()==1000000 && spilled,"external sort did not exercise Worker spill");
         }

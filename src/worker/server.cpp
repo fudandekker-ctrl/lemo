@@ -2,6 +2,7 @@
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/worker/worker.hpp"
+#include "cspark/worker/shuffle_io.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include "../transport/detail.hpp"
 
@@ -55,11 +56,7 @@ Socket lock_worker_root(const fs::path &root) {
     return lock;
 }
 
-class FetchFailure : public std::runtime_error {
-public:
-    uint32_t input;
-    FetchFailure(uint32_t index, const std::string &message) : std::runtime_error(message), input(index) {}
-};
+using FetchFailure = ShuffleFetchFailure;
 
 }
 struct WorkerServer::Impl {
@@ -467,6 +464,38 @@ struct WorkerServer::Impl {
             reply(0, data);
             return response;
         }
+        if (command == output_metadata_command) {
+            try {
+                const auto expected = decode_result_manifest(rest);
+                std::shared_ptr<Entry> entry;
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    const auto found = entries.find(remote_task_key(expected.identity));
+                    require(found != entries.end() && found->second->state == "succeeded" && found->second->result &&
+                        encode_result_manifest(*found->second->result) == rest, "output attempt unavailable");
+                    entry = found->second;
+                }
+                std::ostringstream out;
+                out << "CSPARK_OUTPUT_HASHES 1 " << expected.outputs.size();
+                for (const auto &file : expected.outputs) {
+                    const auto path = session_root / "tasks" / remote_task_key(expected.identity) / "output" /
+                        output_file_name(expected.operation, file.port, file.partition);
+                    const auto fingerprint = fingerprint_local_file(path);
+                    require(fingerprint.bytes == file.bytes, "output size changed");
+                    out << ' ' << std::quoted(fingerprint.sha256);
+                }
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    const auto found = entries.find(remote_task_key(expected.identity));
+                    require(found != entries.end() && found->second == entry && entry->state == "succeeded" &&
+                        !entry->cancelled, "output attempt retired");
+                }
+                reply(0, out.str());
+            } catch (const std::exception &error) {
+                reply(2, error.what());
+            }
+            return response;
+        }
         if (command == status_command) {
             std::lock_guard<std::mutex> lock(mutex);
             const auto found = entries.find(rest);
@@ -506,16 +535,7 @@ struct WorkerServer::Impl {
                     (file.origin == InputOrigin::ExchangeOutput ? measurement.value.exchange_bytes : measurement.value.unknown_bytes);
                 PhaseTimer input_timer{fetch_ns};
                 const auto destination = folder / "inputs" / (std::to_string(i) + ".parquet");
-                try {
-                    try { NetworkClient(file.owner, 3000).download(file.key, file.bytes, destination); }
-                    catch (const NetworkError &) {
-                        check_cancel();
-                        if (file.fallback_key.empty()) throw;
-                        NetworkClient(file.fallback, 3000).download(file.fallback_key, file.bytes, destination);
-                    }
-                } catch (const NetworkError &error) {
-                    throw FetchFailure(static_cast<uint32_t>(i), error.what());
-                }
+                ShuffleReader{}.fetch(static_cast<uint32_t>(i), file, destination, check_cancel);
                 fetch_bytes += file.bytes; // Completed logical fetch only, not failed partial transfers.
                 spec.inputs[i].path = destination;
             }

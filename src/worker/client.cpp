@@ -129,6 +129,24 @@ bool NetworkClient::cancel(const std::string &incarnation, const TaskIdentity &i
 std::string NetworkClient::profile(const std::string &incarnation, const TaskIdentity &id) {
     return rpc(endpoint_, timeout_ms_, profile_command, session_request(incarnation, remote_task_key(id)));
 }
+std::vector<std::string> NetworkClient::output_hashes(const std::string &incarnation, const ResultManifest &result) {
+    std::istringstream in(rpc(endpoint_, timeout_ms_, output_metadata_command,
+        session_request(incarnation, encode_result_manifest(result))));
+    std::string magic, version, count;
+    require(bool(in >> magic >> version >> count) && magic == "CSPARK_OUTPUT_HASHES" && version == "1",
+        "invalid output metadata response");
+    const auto size = integer(count, 10000);
+    require(size == result.outputs.size(), "output metadata count mismatch");
+    std::vector<std::string> hashes;
+    for (uint64_t i = 0; i < size; ++i) {
+        auto digest = quoted(in);
+        require(digest.size() == 64 && digest.find_first_not_of("0123456789abcdef") == std::string::npos,
+            "invalid output digest");
+        hashes.push_back(std::move(digest));
+    }
+    finish(in);
+    return hashes;
+}
 RemoteStatus NetworkClient::status(const std::string &incarnation, const TaskIdentity &id) {
     auto response = rpc(endpoint_, timeout_ms_, status_command, session_request(incarnation, remote_task_key(id)));
     std::istringstream in(response);

@@ -1,22 +1,10 @@
 #pragma once
-#include "cspark/master/materialization.hpp"
+#include "cspark/master/shuffle_manager.hpp"
 #include "cspark/master/scheduling.hpp"
 #include <fstream>
 
 namespace cspark {
-struct PublishedTableOutput {
-    TaskIdentity identity;
-    RemoteTableWrite target;
-    uint64_t rows = 0, bytes = 0;
-    std::string sha256;
-    Endpoint worker;
-    std::string incarnation;
-};
-struct SelectedStageOutput {
-    ResultManifest local;
-    std::vector<RemoteFile> sources;
-    std::optional<PublishedTableOutput> publication;
-};
+using SelectedStageOutput = SelectedTaskOutput;
 // Query-local output facts. Only round-fenced scheduler selections or verified
 // recovery receipts enter here. DAG owns all stage transitions and repair policy.
 class StageOutputTracker {
@@ -31,7 +19,10 @@ public:
     void commit(uint32_t stage);
     bool invalidate(const TaskIdentity &identity);
     const SelectedStageOutput *find(uint32_t stage, uint32_t task) const;
-    const std::vector<SelectedStageOutput> &completed(uint32_t stage) const;
+    std::vector<SelectedStageOutput> completed(uint32_t stage) const;
+    std::vector<TaskIdentity> on_worker(const SchedulingWorker &worker) const;
+    void retire() { shuffle_.retire(); }
+    void release() { shuffle_.release(); }
     RemoteFile input(const ProducerPartition &producer) const;
     // Null means a stale failure against an already replaced output. An absent
     // selected producer still returns its stage, deduplicating an ongoing repair.
@@ -41,10 +32,9 @@ private:
     const PlanStage &definition(uint32_t stage) const;
     const ExecutionPlan &plan_;
     std::string query_;
-    MaterializationState materializations_;
+    OutputTracker tracker_;
+    ShuffleManager shuffle_;
     std::map<std::string, SelectedStageOutput> pending_;
-    std::map<uint32_t, std::map<uint32_t, SelectedStageOutput>> available_;
-    std::map<uint32_t, std::vector<SelectedStageOutput>> completed_;
     std::ofstream events_;
 };
 } // namespace cspark

@@ -30,6 +30,8 @@ public:
     // True means ephemeral attempts/files are reclaimed; publication recovery copies remain.
     // False means execution is still unwinding; repeat to confirm cleanup.
     bool close_query(const std::string &incarnation, const std::string &query_id);
+    // Worker hashes its local output; no artifact bytes cross this RPC.
+    std::vector<std::string> output_hashes(const std::string &incarnation, const ResultManifest &result);
     RemoteStatus status(const std::string &incarnation, const TaskIdentity &id);
 };
 

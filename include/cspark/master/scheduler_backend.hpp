@@ -1,5 +1,6 @@
 #pragma once
 #include "cspark/master/scheduling.hpp"
+#include <chrono>
 
 namespace cspark {
 struct SchedulingNode {
@@ -9,6 +10,8 @@ struct SchedulingNode {
     uint32_t slots = 0;
     std::string registration = {};
     bool schedulable = true;
+    // Confirmed membership/session loss, distinct from transport quarantine.
+    bool outputs_lost = false;
     SchedulingWorker descriptor() const { return {endpoint, incarnation, registration, slots}; }
 };
 // Spark SchedulerBackend boundary: membership/offers and task transport, without
@@ -40,5 +43,7 @@ private:
     int timeout_ms_;
     SchedulingHooks resources_;
     std::vector<SchedulingNode> nodes_;
+    std::chrono::steady_clock::time_point next_probe_;
+    std::vector<unsigned> probe_failures_;
 };
 } // namespace cspark

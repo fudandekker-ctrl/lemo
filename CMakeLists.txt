@@ -45,7 +45,7 @@ target_link_libraries(cspark_plan PUBLIC cspark_query_plan cspark_protocol)
 if(NOT EXISTS "${DUCKDB_ROOT}/source/src/include/duckdb.hpp")
   message(FATAL_ERROR "Prepare matching C++ headers: python3 scripts/bootstrap_duckdb.py --cpp")
 endif()
-cspark_module(cspark_executor src/executor/executor.cpp src/executor/native_plan.cpp src/executor/result_stream.cpp)
+cspark_module(cspark_executor src/executor/executor.cpp src/executor/native_plan.cpp src/executor/result_stream.cpp src/executor/output_writer.cpp)
 target_include_directories(cspark_executor SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}" "${DUCKDB_ROOT}/source/src/include")
 target_link_libraries(cspark_executor PUBLIC cspark_common "${DUCKDB_LIBRARY}" Threads::Threads)
 cspark_module(cspark_storage src/storage/storage.cpp src/storage/hdfs_bridge.cpp)
@@ -66,14 +66,14 @@ target_compile_definitions(cspark_frontend PRIVATE
 cspark_module(cspark_worker_client src/worker/client.cpp)
 target_link_libraries(cspark_worker_client PUBLIC cspark_protocol cspark_transport)
 cspark_module(cspark_worker src/worker/worker.cpp src/worker/task_execution.cpp src/worker/local_plan.cpp
-  src/worker/server.cpp src/worker/registration.cpp)
+  src/worker/server.cpp src/worker/registration.cpp src/worker/shuffle_io.cpp)
 target_link_libraries(cspark_worker PUBLIC cspark_worker_client cspark_storage)
 cspark_module(cspark_master_planning src/master/planning/legacy.cpp src/master/planning/defaults.cpp src/master/planning/logical.cpp
   src/master/planning/bound_plan.cpp src/master/planning/bound_aggregation.cpp src/master/planning/dataset.cpp src/master/planning/compute_graph.cpp)
 target_link_libraries(cspark_master_planning PUBLIC cspark_plan)
 cspark_module(cspark_master src/master/cluster/registry.cpp src/master/query/query_service.cpp
     src/master/query/result_cursor.cpp
-  src/master/query/coordinator.cpp src/master/query/stage_outputs.cpp src/master/query/materialization.cpp src/master/query/stage_statistics.cpp src/master/query/stage_execution.cpp src/master/query/dag_scheduler.cpp
+  src/master/query/coordinator.cpp src/master/query/stage_outputs.cpp src/master/query/output_tracker.cpp src/master/query/shuffle_manager.cpp src/master/query/materialization.cpp src/master/query/stage_statistics.cpp src/master/query/stage_execution.cpp src/master/query/dag_scheduler.cpp
   src/master/scheduling/local_scheduler.cpp src/master/scheduling/scheduling.cpp src/master/scheduling/task_scheduler.cpp src/master/scheduling/task_set_manager.cpp src/master/scheduling/scheduler_backend.cpp src/master/scheduling/fifo_queue.cpp src/master/recovery/attempt_checkpoint.cpp
   src/master/recovery/coordinator_checkpoint.cpp src/master/recovery/execution_context.cpp)
 target_link_libraries(cspark_master PUBLIC cspark_master_planning cspark_worker_client cspark_executor)
@@ -357,6 +357,8 @@ if(BUILD_TESTING)
   target_link_libraries(executor_test PRIVATE cspark_executor cspark_storage)
   add_test(NAME executor COMMAND executor_test)
   set_tests_properties(executor PROPERTIES TIMEOUT 30)
+  add_executable(output_benchmark EXCLUDE_FROM_ALL tests/executor/output_benchmark.cpp)
+  target_link_libraries(output_benchmark PRIVATE cspark_executor)
   add_executable(native_plan_test tests/executor/native_plan_test.cpp)
   target_link_libraries(native_plan_test PRIVATE cspark_executor)
   add_test(NAME native_plan COMMAND native_plan_test)

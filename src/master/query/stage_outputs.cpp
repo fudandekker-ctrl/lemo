@@ -10,7 +10,7 @@ void require(bool ok, const char *message) {
 }
 StageOutputTracker::StageOutputTracker(const ExecutionPlan &plan, std::string query, std::string digest,
     const std::filesystem::path &directory)
-    : plan_(plan), query_(std::move(query)), materializations_(plan, query_, std::move(digest)),
+    : plan_(plan), query_(std::move(query)), tracker_(plan, query_, std::move(digest)), shuffle_(plan),
       events_(directory / "materializations.log") {
     require(bool(events_), "cannot open materialization events");
     events_ << "cspark_materializations 1\nvalidity coordinator_execution_only\n";
@@ -30,12 +30,7 @@ void StageOutputTracker::selected(SelectedStageOutput output) {
 void StageOutputTracker::restore(SelectedStageOutput output) {
     const auto identity = output.local.identity;
     require(identity.query_id == query_, "restored foreign query output");
-    const auto &stage = definition(identity.stage_id);
-    require(std::any_of(stage.tasks.begin(), stage.tasks.end(), [&](const auto &task) {
-        return task.id == identity.task_id;
-    }), "restored foreign task output");
-    require(available_[identity.stage_id].emplace(identity.task_id, std::move(output)).second,
-        "restored output replaced a valid selection");
+    tracker_.register_selected(std::move(output));
 }
 void StageOutputTracker::collect(uint32_t stage, const std::vector<ResultManifest> &results) {
     for (const auto &manifest : results) {
@@ -49,10 +44,7 @@ void StageOutputTracker::collect(uint32_t stage, const std::vector<ResultManifes
     }
 }
 const SelectedStageOutput *StageOutputTracker::find(uint32_t stage, uint32_t task) const {
-    const auto found = available_.find(stage);
-    if (found == available_.end()) return nullptr;
-    const auto output = found->second.find(task);
-    return output == found->second.end() ? nullptr : &output->second;
+    return tracker_.selected(stage, task);
 }
 std::vector<uint32_t> StageOutputTracker::missing(uint32_t id) const {
     std::vector<uint32_t> result;
@@ -61,47 +53,48 @@ std::vector<uint32_t> StageOutputTracker::missing(uint32_t id) const {
 }
 void StageOutputTracker::commit(uint32_t id) {
     require(missing(id).empty(), "incomplete Stage output");
-    std::vector<SelectedStageOutput> outputs;
-    std::vector<ResultManifest> manifests;
-    for (const auto &task : definition(id).tasks) {
-        outputs.push_back(*find(id, task.id));
-        manifests.push_back(outputs.back().local);
-    }
-    if (definition(id).operation != TaskOperation::WriteTable) {
-        const auto &value = materializations_.commit(id, manifests);
-        events_ << "ready " << id << " generation " << value.generation << '\n'
-                << encode_stage_statistics(value.statistics);
+    const auto *value = tracker_.complete(id);
+    if (value) {
+        events_ << "ready " << id << " generation " << value->generation << '\n'
+                << encode_stage_statistics(value->statistics);
         events_.flush();
         require(bool(events_), "cannot publish materialization event");
     }
-    completed_[id] = std::move(outputs);
 }
+
 bool StageOutputTracker::invalidate(const TaskIdentity &identity) {
-    const auto selected = find(identity.stage_id, identity.task_id);
-    if (!selected || !(selected->local.identity == identity)) return false;
-    if (materializations_.invalidate(identity)) {
+    const auto key = remote_task_key(identity);
+    const auto pending = pending_.find(key);
+    bool changed = tracker_.invalidate(identity);
+    if (pending != pending_.end()) { pending_.erase(pending); changed = true; }
+    if (changed) {
         events_ << "invalidated " << identity.stage_id << ' ' << identity.task_id << ' ' << identity.attempt_id << '\n';
         events_.flush();
         require(bool(events_), "cannot invalidate materialization event");
     }
-    available_.at(identity.stage_id).erase(identity.task_id);
-    completed_.erase(identity.stage_id);
-    return true;
+    return changed;
 }
-const std::vector<SelectedStageOutput> &StageOutputTracker::completed(uint32_t stage) const {
-    return completed_.at(stage);
+std::vector<SelectedStageOutput> StageOutputTracker::completed(uint32_t stage) const {
+    return tracker_.stage_outputs(stage);
 }
 RemoteFile StageOutputTracker::input(const ProducerPartition &ref) const {
-    require(materializations_.ready(ref.stage_id), "parent dataset is not materialized");
-    const auto producer = find(ref.stage_id, ref.task_id);
-    require(producer != nullptr, "selected producer missing");
-    const auto &files = producer->local.outputs;
-    const auto file = std::find_if(files.begin(), files.end(), [&](const auto &output) {
-        return output.partition == ref.partition && output.port == ref.port;
-    });
-    require(file != files.end(), "selected partition missing");
-    return producer->sources.at(static_cast<size_t>(file - files.begin()));
+    const auto block = ShuffleBlockResolver(shuffle_, tracker_).block(ref);
+    require(block.has_value(), "selected producer missing");
+    return block->source;
 }
+std::vector<TaskIdentity> StageOutputTracker::on_worker(const SchedulingWorker &worker) const {
+    std::vector<TaskIdentity> result;
+    const auto matches = [&](const auto &selected) {
+        return !selected.publication && selected.worker.endpoint.str() == worker.endpoint.str() &&
+            selected.worker.incarnation == worker.incarnation && selected.worker.registration == worker.registration;
+    };
+    for (const auto &identity : tracker_.outputs_on_worker(worker.endpoint, worker.incarnation))
+        if (matches(*find(identity.stage_id, identity.task_id))) result.push_back(identity);
+    for (const auto &entry : pending_)
+        if (matches(entry.second)) result.push_back(entry.second.local.identity);
+    return result;
+}
+
 std::optional<StageOutputTracker::InputLoss> StageOutputTracker::input_lost(const RemoteTask &failed, uint32_t index) const {
     const auto &stage = definition(failed.spec.identity.stage_id);
     const auto task = std::find_if(stage.tasks.begin(), stage.tasks.end(), [&](const auto &task) {
@@ -118,7 +111,8 @@ std::optional<StageOutputTracker::InputLoss> StageOutputTracker::input_lost(cons
         return output.partition == ref.partition && output.port == ref.port;
     });
     require(file != files.end(), "lineage partition missing");
-    if (producer->sources.at(static_cast<size_t>(file - files.begin())).key != failed.files.at(index).key) return {};
+    const auto &source = producer->sources.at(static_cast<size_t>(file - files.begin()));
+    if (source.key != failed.files.at(index).key || source.owner.str() != failed.files.at(index).owner.str()) return {};
     return InputLoss{ref.stage_id, producer->local.identity};
 }
 } // namespace cspark

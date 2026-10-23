@@ -36,11 +36,23 @@ bool DAGScheduler::output_lost(const TaskIdentity &identity, TaskSchedulerImpl &
     invalidate_stage(identity.stage_id);
     return true;
 }
+std::set<uint32_t> DAGScheduler::required_stages() const {
+    std::set<uint32_t> required;
+    const auto visit = [&](const auto &self, uint32_t id) -> void {
+        const auto &stage = stages_.at(id);
+        if (stage.state == State::Completed || !required.insert(id).second) return;
+        for (auto parent : stage.parents) self(self, parent);
+    };
+    visit(visit, plan_.result_stage);
+    return required;
+}
 void DAGScheduler::run(TaskSchedulerImpl &scheduler, const Callbacks &callbacks) {
     if (!callbacks.restore || !callbacks.make_task || !callbacks.invalidated)
         throw std::invalid_argument("incomplete DAG callbacks");
-    while (std::any_of(stages_.begin(), stages_.end(), [](const auto &entry) { return entry.second.state != State::Completed; })) {
+    while (stages_.at(plan_.result_stage).state != State::Completed) {
+        const auto required = required_stages();
         for (auto id : order_) {
+            if (!required.count(id)) continue;
             auto &stage = stages_.at(id);
             if (stage.state != State::Waiting || !parents_ready(stage)) continue;
             if (!stage.restored) { callbacks.restore(id); stage.restored = true; }
@@ -58,6 +70,10 @@ void DAGScheduler::run(TaskSchedulerImpl &scheduler, const Callbacks &callbacks)
         if (std::none_of(stages_.begin(), stages_.end(), [](const auto &entry) { return entry.second.state == State::Running; }))
             throw std::logic_error("DAG has waiting stages but no runnable work");
         const auto events = scheduler.poll();
+        for (const auto &worker : scheduler.take_worker_losses()) {
+            if (!callbacks.worker_lost) throw std::logic_error("Worker loss requires output invalidation callback");
+            for (auto id : callbacks.worker_lost(worker)) invalidate_stage(id);
+        }
         for (const auto &event : events) {
             auto &stage = stages_.at(event.execution.stage_id);
             if (!stage.current || stage.state != State::Running || stage.current->task_set != event.task_set ||
@@ -65,7 +81,7 @@ void DAGScheduler::run(TaskSchedulerImpl &scheduler, const Callbacks &callbacks)
             stage.current.reset();
             if (event.kind == TaskSetEventKind::Completed) {
                 outputs_.collect(event.execution.stage_id, event.results);
-                if (parents_ready(stage) && outputs_.missing(event.execution.stage_id).empty()) {
+                if (outputs_.missing(event.execution.stage_id).empty()) {
                     outputs_.commit(event.execution.stage_id);
                     lifecycle_.complete(event.execution);
                     stage.state = State::Completed;

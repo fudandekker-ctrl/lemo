@@ -178,8 +178,11 @@ CoordinatorCheckpoint load_coordinator_checkpoint(const std::filesystem::path &d
                     output.partition == ref.partition && output.port == ref.port && file.owner.str() == producer.worker.str() &&
                     file.bytes == output.bytes && !producer.request->publication,
                     "input differs from selected producer");
-            require(file.fallback_key == "mirror-" + file.key, "shuffle fallback key mismatch");
-            check_depot(file.fallback);
+            // Read legacy checkpoints, but new exchanges have no Master fallback.
+            if (!file.fallback_key.empty()) {
+                require(file.fallback_key == "mirror-" + file.key, "shuffle fallback key mismatch");
+                check_depot(file.fallback);
+            }
             const auto version = producer_versions.emplace(std::make_pair(ref.stage_id, ref.task_id), producer.identity.attempt_id);
             require(version.second || version.first->second == producer.identity.attempt_id,
                     "consumer mixes attempts of one producer");

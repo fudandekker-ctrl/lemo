@@ -1,0 +1,65 @@
+#pragma once
+#include "cspark/master/materialization.hpp"
+#include "cspark/master/resources.hpp"
+
+namespace cspark {
+struct PublishedTableOutput {
+    TaskIdentity identity;
+    RemoteTableWrite target;
+    uint64_t rows = 0, bytes = 0;
+    std::string sha256;
+    Endpoint worker;
+    std::string incarnation;
+};
+struct SelectedTaskOutput {
+    // Selected metadata; normal output paths name Worker objects, not Master files.
+    ResultManifest local;
+    std::vector<RemoteFile> sources;
+    std::optional<PublishedTableOutput> publication;
+    SchedulingWorker worker;
+    std::vector<std::string> sha256;
+};
+struct TrackedOutputBlock {
+    TaskIdentity producer;
+    OutputFile output;
+    RemoteFile source;
+    std::string sha256;
+    uint64_t epoch = 0;
+};
+// Query-local, serialized by the Coordinator event pump. Scheduler selection and
+// verified checkpoint recovery are the only inputs; this class never picks an
+// Attempt, probes storage, or schedules repairs. Stage views are derived caches.
+class OutputTracker {
+public:
+    OutputTracker(const ExecutionPlan &plan, std::string query, std::string plan_sha256);
+    // Idempotent for identical metadata. A valid selection cannot be replaced.
+    bool register_selected(SelectedTaskOutput selected);
+    const SelectedTaskOutput *selected(uint32_t stage, uint32_t task) const;
+    size_t selected_count(uint32_t stage) const;
+    // Call only after DAG dependency checks. Returns null for table handoffs,
+    // which are deliberately excluded from Shuffle/materialization statistics.
+    const Materialization *complete(uint32_t stage);
+    bool ready(uint32_t stage) const;
+    const Materialization *materialization(uint32_t stage) const;
+    std::vector<SelectedTaskOutput> stage_outputs(uint32_t stage) const;
+    std::optional<TrackedOutputBlock> block(const ProducerPartition &ref, bool require_ready = true) const;
+    // Invalidates a whole producing task atomically, preserving valid siblings.
+    // Exact identity makes duplicate/stale invalidation a no-op.
+    bool invalidate(const TaskIdentity &producer);
+    std::vector<TaskIdentity> outputs_on_worker(const Endpoint &endpoint, const std::string &incarnation) const;
+    uint64_t epoch() const { return epoch_; }
+private:
+    const PlanStage &stage(uint32_t id) const;
+    struct StageOutputs {
+        std::map<uint32_t, SelectedTaskOutput> tasks;
+        bool ready = false;
+    };
+    ExecutionPlan plan_;
+    std::string query_;
+    MaterializationState materializations_;
+    std::map<uint32_t, StageOutputs> stages_;
+    std::map<std::pair<uint32_t,uint32_t>,uint32_t> latest_;
+    std::set<std::tuple<uint32_t,uint32_t,uint32_t>> invalidated_;
+    uint64_t epoch_ = 0;
+};
+} // namespace cspark
