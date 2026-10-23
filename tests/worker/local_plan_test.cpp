@@ -536,10 +536,18 @@ int main() {
             try {client.renew_result("stale-incarnation",held,30000);}catch(const std::exception &){rejected=true;}
             require(rejected,"result lease accepted stale incarnation");
             const auto expiring=client.retain_result(server.incarnation(),*status.result,1,hashes[1],100);
+            auto metadata=std::async(std::launch::async,[&] {
+                return NetworkClient(server.endpoint(),3000).output_hashes(server.incarnation(),*status.result);
+            });
             while (!client.close_query(server.incarnation(), remote.spec.identity.query_id)) {
                 require(std::chrono::steady_clock::now() < deadline, "typed network query cleanup deadline");
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
+            try {require(metadata.get()==hashes,"concurrent query close changed output fingerprints");}
+            catch(const NetworkError &) { /* Close may win before the metadata lease is acquired. */ }
+            rejected=false;
+            try {client.output_hashes(server.incarnation(),*status.result);}catch(const NetworkError &){rejected=true;}
+            require(rejected,"closed query admitted a new metadata reader");
             const auto &file = status.result->outputs.front(); rejected = false;
             try { client.download(file.path.filename().string(), file.bytes, directory / "released.parquet"); }
             catch (const std::exception &) { rejected = true; }

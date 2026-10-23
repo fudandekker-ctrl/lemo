@@ -76,6 +76,7 @@ struct WorkerServer::Impl {
         bool cancelled = false;
         std::atomic<bool> publication_stop{false};
         bool active = false;
+        uint32_t metadata_readers = 0;
         std::shared_ptr<DuckDBExecutor> executor;
         std::shared_ptr<void> staging_lease;
         std::string state = "queued";
@@ -270,7 +271,7 @@ struct WorkerServer::Impl {
             if (entry.request.spec.identity.query_id != query) { ++it; continue; }
             if (entry.active) { drained = false; ++it; continue; }
             const auto prefix = it->first + (entry.request.spec.operation == TaskOperation::LocalPlan ? "-port-" : "-part-");
-            if (!transport.erase_artifacts(prefix)) { drained = false; ++it; continue; }
+            if (!transport.erase_artifacts(prefix) || entry.metadata_readers) { drained = false; ++it; continue; }
             // On failure preserve the entry and the query fence for an explicit retry.
             fs::remove_all(session_root / "tasks" / it->first);
             it = entries.erase(it);
@@ -644,16 +645,29 @@ struct WorkerServer::Impl {
                 {
                     std::lock_guard<std::mutex> lock(mutex);
                     const auto found = entries.find(remote_task_key(expected.identity));
-                    require(found != entries.end() && found->second->state == "succeeded" && found->second->result &&
+                    require(!stopping && found != entries.end() && !found->second->cancelled && found->second->state == "succeeded" && found->second->result &&
                         encode_result_manifest(*found->second->result) == rest, "output attempt unavailable");
-                    entry = found->second;
+                    entry = found->second;++entry->metadata_readers;
                 }
+                struct MetadataRead {
+                    Impl *owner;std::shared_ptr<Entry> entry;
+                    ~MetadataRead() {
+                        try {
+                            std::lock_guard<std::mutex> lock(owner->mutex);--entry->metadata_readers;
+                            const auto &query=entry->request.spec.identity.query_id;
+                            if(owner->closed_queries.count(query))owner->reap_query(query);
+                        } catch (...) { /* Retain entries/ownership for a close retry. */ }
+                    }
+                } reading{this,entry};
+                const auto check=[&] {
+                    std::lock_guard<std::mutex> lock(mutex);if(stopping || entry->cancelled)throw Cancelled();
+                };
                 std::ostringstream out;
                 out << "CSPARK_OUTPUT_HASHES 1 " << expected.outputs.size();
                 for (const auto &file : expected.outputs) {
                     const auto path = session_root / "tasks" / remote_task_key(expected.identity) / "output" /
                         output_file_name(expected.operation, file.port, file.partition);
-                    const auto fingerprint = fingerprint_local_file(path);
+                    const auto fingerprint = fingerprint_local_file(path,check);
                     require(fingerprint.bytes == file.bytes, "output size changed");
                     out << ' ' << std::quoted(fingerprint.sha256);
                 }
@@ -859,7 +873,7 @@ struct WorkerServer::Impl {
                     if (entry->cancelled) {
                         const auto prefix = remote_task_key(entry->request.spec.identity) +
                             (entry->request.spec.operation == TaskOperation::LocalPlan ? "-port-" : "-part-");
-                        remove_cancelled = transport.erase_artifacts(prefix);
+                        remove_cancelled = !entry->metadata_readers && transport.erase_artifacts(prefix);
                     }
                 }
                 if (remove_cancelled) {
