@@ -1,18 +1,11 @@
 #pragma once
 #include "cspark/master/scheduling.hpp"
+#include "cspark/master/stage_outputs.hpp"
 #include "cspark/plan/plan.hpp"
 #include <atomic>
 #include <memory>
 
 namespace cspark {
-struct PublishedTableOutput {
-    TaskIdentity identity;
-    RemoteTableWrite target;
-    uint64_t rows = 0, bytes = 0;
-    std::string sha256;
-    Endpoint worker;
-    std::string incarnation;
-};
 using PrepareTablePublication = std::function<RemoteTableWrite(const TaskIdentity &)>;
 // Return the Catalog-confirmed SHA-256 for the exact target and output byte count.
 using ConfirmTablePublication = std::function<std::string(const RemoteTableWrite &, const OutputFile &)>;

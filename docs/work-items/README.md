@@ -59,3 +59,5 @@ M02 已完成并纳入上表；[原始任务卡](M02-master-worker-compute.md)�
 - [开源表分支合并交接](open-table-merge-handoff.md)：提交范围、设计入口、未完成事项、依赖准备及合并验证边界。
 
 - [开源表与 Spark 调度 main 集成](table-scheduling-integration.md)：保留双分支历史和 main，最终制品验证见记录。
+
+- [master DAG 边界归位](master-dag-boundaries.md)：`265e17d` 起的 Coordinator / DAGScheduler / 输出管理职责整理，验证状态见记录。

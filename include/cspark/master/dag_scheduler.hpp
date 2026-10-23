@@ -1,36 +1,38 @@
 #pragma once
 #include "cspark/master/task_scheduler.hpp"
-#include "cspark/plan/plan.hpp"
+#include "cspark/master/stage_execution.hpp"
+#include "cspark/master/stage_outputs.hpp"
 #include <set>
 
 namespace cspark {
-// Spark DAGScheduler subset: submitStage, completion and FetchFailed handling.
-// Output tracking stays behind callbacks; all state transitions run on the
-// coordinator's serialized pump, using the durable Stage Attempt identity.
+// Spark DAGScheduler subset. Owns stage decisions; output tracker supplies facts
+// and lifecycle guard reserves/checks durable rounds on the serialized event pump.
 class DAGScheduler {
 public:
-    struct Submission { StageExecutionIdentity execution; uint64_t task_set; };
     struct Callbacks {
-        std::function<Submission(uint32_t)> submit;
-        // Store selected partitions; report complete only when every required
-        // partition and parent is available. Partial repair remains Waiting.
-        std::function<bool(StageExecutionIdentity, const std::vector<ResultManifest> &, bool)> publish;
-        std::function<void(StageExecutionIdentity, const std::vector<ResultManifest> &, const std::string &)> failed;
-        // Invalidate only the exact input Attempt still selected; nullopt means
-        // a stale fetch has already been repaired. External input loss throws.
-        std::function<std::optional<uint32_t>(const RemoteTask &, uint32_t)> input_lost;
+        std::function<void(uint32_t)> restore;
+        std::function<RemoteTask(const PlanStage &, const PlanTask &)> make_task;
+        std::function<void(const TaskIdentity &, const std::string &)> invalidated;
+        std::function<void(uint32_t)> completed;
     };
-    explicit DAGScheduler(const ExecutionPlan &plan);
+    DAGScheduler(const ExecutionPlan &plan, StageOutputTracker &outputs, StageExecutionState &lifecycle);
     void run(TaskSchedulerImpl &scheduler, const Callbacks &callbacks);
-    void invalidate_stage(uint32_t stage);
+    bool output_lost(const TaskIdentity &identity, TaskSchedulerImpl &scheduler,
+                     const Callbacks &callbacks, const std::string &detail);
 private:
+    struct Submission { StageExecutionIdentity execution; uint64_t task_set; };
     enum class State { Waiting, Running, Completed };
     struct Stage {
         std::set<uint32_t> parents;
         State state = State::Waiting;
         std::optional<Submission> current;
+        bool restored = false;
     };
     bool parents_ready(const Stage &stage) const;
+    void invalidate_stage(uint32_t stage);
+    const ExecutionPlan &plan_;
+    StageOutputTracker &outputs_;
+    StageExecutionState &lifecycle_;
     std::vector<uint32_t> order_;
     std::map<uint32_t, Stage> stages_;
 };

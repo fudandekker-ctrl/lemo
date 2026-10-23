@@ -15,7 +15,7 @@ struct Materialization {
     StageStatistics statistics;
     std::vector<MaterializedBlock> blocks;
 };
-// Coordinator-owned runtime state, separate from the immutable compute graph.
+// Output-tracker runtime state, separate from the immutable compute graph.
 // Caller supplies only checked selected manifests, never failed attempt output.
 class MaterializationState {
 public:
