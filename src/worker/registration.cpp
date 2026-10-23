@@ -24,6 +24,8 @@ struct WorkerRegistration::Impl {
             while (true) {
                 { std::lock_guard<std::mutex> lock(mutex); if (stopping) break; }
                 try {
+                    const auto resource_revision=worker.resource_revision();
+                    const auto update_id=worker.resource_update_id();
                     std::ostringstream body;
                     if (registration.empty()) {
                         body << "register " << std::quoted(worker_id) << ' ' << std::quoted(incarnation) << ' ' << std::quoted(endpoint.str());
@@ -34,6 +36,7 @@ struct WorkerRegistration::Impl {
                         body << "heartbeat " << std::quoted(worker_id) << ' ' << std::quoted(incarnation) << ' ' << std::quoted(registration);
                         require(RpcClient(coordinator,1000).service(cluster_request(body.str()))=="accepted","invalid heartbeat reply");
                     }
+                    worker.confirm_resource_revision(resource_revision,registration,update_id);
                 } catch (const std::exception &) { registration.clear(); worker.set_cluster_registration(""); }
                 std::unique_lock<std::mutex> lock(mutex);
                 if (wake.wait_for(lock,std::chrono::milliseconds(interval),[this] { return stopping; })) break;

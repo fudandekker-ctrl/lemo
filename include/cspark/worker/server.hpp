@@ -8,7 +8,7 @@ using TablePublisher = std::function<void(const std::filesystem::path &, const R
 using TableReleaseCheck = std::function<void(const std::filesystem::path &, const RemoteTableWrite &)>;
 using NativeTableWriter = std::function<void(const std::filesystem::path &, const TaskIdentity &, const std::string &, const std::atomic<bool> *)>;
 // Worker identity, admission, attempts, input preparation, execution, publication and cleanup.
-// Uses the common server for network I/O; owns its shared DuckDB instance through WorkerNode.
+// Uses the common server for network I/O; owns its DuckDB resource instances through WorkerNode.
 class WorkerServer {
 public:
     WorkerServer(Endpoint bind, std::string advertise_host, std::filesystem::path root,
@@ -19,6 +19,9 @@ public:
     Endpoint endpoint() const;
     std::string incarnation() const;
     std::string worker_id() const;
+    uint64_t resource_revision() const;
+    std::string resource_update_id() const;
+    void confirm_resource_revision(uint64_t revision, const std::string &registration, const std::string &update_id = {});
     void set_cluster_registration(const std::string &registration);
     void publish(const std::string &key, const std::filesystem::path &file);
     void start();

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import shlex
 import struct
 import subprocess
 import tempfile
@@ -78,6 +79,23 @@ class Worker:
     def call(self, command, payload):
         return rpc(self.endpoint, command, quote(self.session) + '\n' + payload)
 
+    def resources(self):
+        return shlex.split(self.call(19, 'get'))
+
+    def configure(self, revision, request, mode, slots, threads, memory, spill, partial):
+        config = f'CSPARK_RESOURCES 1 "{mode}" {slots} {threads} {memory} 1 {spill} {partial}'
+        return shlex.split(self.call(19, f'set {revision} {quote(request)} {quote(config)}'))
+
+    def applied(self, revision):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            status = self.resources()
+            if status[4] == 'applied' and int(status[2]) == revision:
+                return status
+            assert status[4] not in ('failed', 'unavailable'), status
+            time.sleep(.01)
+        raise RuntimeError('resource update timeout: ' + repr(self.resources()))
+
     def submit(self, query, sql):
         spec = ('CSPARK_TASK 1\nquery ' + quote(query) + '\nstage 0\ntask 0\nattempt 0\n'
                 'operation scan_project\nsql ' + quote(sql) + '\noutput_directory "/unused"\n'
@@ -137,7 +155,7 @@ def main():
                     'SELECT CAST(SUM(SIN(i::DOUBLE)) AS BIGINT) AS value FROM range(1000000000000) t(i)')
                     for i in range(2)]
             deadline = time.monotonic() + 10
-            expected = 'threads 5\nmemory_bytes 128000001\nmax_temp_bytes 67108864\n'
+            expected = 'resource_revision 1\nthreads 5\nmemory_bytes 128000001\nmax_temp_bytes 67108864\n'
             while time.monotonic() < deadline:
                 records = [worker.task_root(key) / 'resources.txt' for key in keys]
                 if all(path.exists() and path.read_text() == expected for path in records):
@@ -163,6 +181,62 @@ def main():
                 time.sleep(.01)
             worker.process.terminate()
             assert worker.process.wait(timeout=5) == 0, 'Worker did not gracefully cancel during shutdown'
+        finally:
+            worker.stop()
+        worker = Worker(executable, root / 'dynamic', '64000000', '2', '64000000')
+        try:
+            worker.ready()
+            original_session = worker.session
+            key = worker.submit('online', 'SELECT CAST(SUM(SIN(i::DOUBLE)) AS BIGINT) AS value FROM range(1000000000000) t(i)')
+            deadline = time.monotonic() + 5
+            while not (worker.task_root(key) / 'resources.txt').exists():
+                assert time.monotonic() < deadline
+                time.sleep(.01)
+            worker.configure(1, 'online-1', 'shared', 2, 3, 128000000, 64000000, 1)
+            worker.applied(2)
+            assert worker.call(3, key).startswith('running '), 'online SET stopped the active task'
+            assert worker.session == original_session
+            # Idempotent retry succeeds; stale revision with another identity fails.
+            assert worker.configure(1, 'online-1', 'shared', 2, 3, 128000000, 64000000, 1)[2] == '2'
+            try:
+                worker.configure(1, 'stale', 'shared', 2, 3, 128000000, 64000000, 1)
+                raise RuntimeError('stale resource revision accepted')
+            except AssertionError as error:
+                assert 'stale resource revision' in str(error)
+            # Switching modes waits for the active task, rather than killing it.
+            state = worker.configure(2, 'fixed-2', 'fixed', 2, 2, 128000000, 64000000, 0)
+            assert state[4] == 'draining', state
+            assert worker.call(3, key).startswith('running ')
+            worker.call(8, key)
+            worker.wait(key, 'cancelled')
+            worker.applied(3)
+            key = worker.submit('fixedoutput', 'SELECT 42::BIGINT AS value')
+            worker.wait(key, 'succeeded')
+            record = (worker.task_root(key) / 'resources.txt').read_text()
+            assert 'threads 1\n' in record and 'memory_bytes 64000000\n' in record, record
+            assert 'max_temp_bytes 32000000\n' in record, record
+            output = worker.task_root(key) / 'output'
+            files = {str(p.relative_to(output)): p.read_bytes() for p in output.rglob('*') if p.is_file()}
+            worker.configure(3, 'shared-3', 'shared', 3, 3, 128000000, 64000000, 1)
+            worker.applied(4)
+            # Replay an older completed request after a newer configuration was applied.
+            assert worker.configure(1, 'online-1', 'shared', 2, 3, 128000000, 64000000, 1)[2] == '2'
+            assert worker.resources()[2] == '4'
+            assert worker.session == original_session and files
+            assert files == {str(p.relative_to(output)): p.read_bytes() for p in output.rglob('*') if p.is_file()}, 'switch deleted published output'
+            keys = [worker.submit('newslot' + str(i), 'SELECT CAST(SUM(SIN(i::DOUBLE)) AS BIGINT) AS value FROM range(1000000000000) t(i)') for i in range(3)]
+            for key in keys:
+                worker.call(8, key)
+                worker.wait(key, 'cancelled')
+        finally:
+            worker.stop()
+        # Persisted resource configuration survives a new process/incarnation.
+        worker = Worker(executable, root / 'dynamic', '64000000', '2', existing=True)
+        try:
+            worker.ready()
+            state = worker.applied(4)
+            assert shlex.split(state[7])[3:6] == ['3', '3', '128000000'], state
+            assert worker.session != original_session
         finally:
             worker.stop()
         worker = Worker(executable, root / 'low', '2000000', '1')

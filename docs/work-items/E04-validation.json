@@ -1,0 +1,57 @@
+{
+  "baseline": "265e17dd14febea6c48f30fb25155d851f1a4753",
+  "source_sha256": "2ec92d1f62480d8e59ddd44ff4a0ca98328d3d565b626c6fba045c9d54da6d42",
+  "source_file_count": 260,
+  "platform": "macOS ARM64",
+  "dependency_root": "/Users/dekker/code/ai/cspark/.deps",
+  "full_regression": "54/55 first pass; environment-only failed case 1/1 retry passed",
+  "date": "2026-10-23",
+  "architecture": "arm64",
+  "full_run": {
+    "tests": 55,
+    "passed": 54,
+    "failed": [
+      "s3_table_write"
+    ],
+    "seconds": 1287.0,
+    "junit": "/Users/dekker/.codex/worktrees/single-node-engine/cspark/runs/resource-policies-validation/ctest.xml"
+  },
+  "retry": {
+    "tests": 1,
+    "passed": 1,
+    "failed": [],
+    "seconds": 61.0,
+    "junit": "/Users/dekker/.codex/worktrees/single-node-engine/cspark/runs/resource-policies-validation/s3-retry.xml"
+  },
+  "verified_distinct_tests": 55,
+  "runtime_source_unchanged_during_validation": true,
+  "environment_fix": {
+    "cause": "symlink extension path differs from lexical path retained in insert.context",
+    "source": "/Users/dekker/code/ai/cspark/.deps/duckdb_extensions",
+    "directory": "/Users/dekker/.codex/worktrees/single-node-engine/cspark/.deps/duckdb_extensions",
+    "file_sha256": {
+      "httpfs.gz": "0bfb6befcc4708d42cf6898e47fe5ea33e983f9490c7da1e9760e8c2a71b60eb",
+      "iceberg.duckdb_extension": "d73a0b0e8b6db060f878aea78e51e0a39118b8214e8ea714a26c606b53d286be",
+      "avro.gz": "d303c0c81e9c66cfcef9fcb5c9d5660a74b20319954d2d13dd22b0d148c1eec2",
+      "httpfs.duckdb_extension": "85e04428625ca38eded2a86fd950817f22351cf15c4aa3f99cf4610d53347b55",
+      "avro.duckdb_extension": "9b384f7b483428ba921e213aacaaba3c2d158de9ddbaf62721b0fcae4da749c0",
+      "iceberg.gz": "e1a509adfe0307a0241e3b5f5253daef2390325987ec875f336287039ba67569"
+    },
+    "runtime_source_changed": false
+  },
+  "binary_sha256": "54eb8a7f24e57f433ed306b640d8b0926e4799ab9594e07ae5c793aca25857c9",
+  "limitations": [
+    "macOS ARM64 loopback only",
+    "no CPU/RSS hard isolation or starvation/throughput guarantee",
+    "metadata service reused unchanged baseline binary",
+    "old masters do not support inventory v2"
+  ],
+  "cli_smoke": {
+    "result": "PASS",
+    "query": true,
+    "online_update": true,
+    "mode_switch": true,
+    "final_revision": 3,
+    "runtime_code_changed": false
+  }
+}

@@ -1,4 +1,7 @@
 #include "cspark/worker/worker.hpp"
+#include "cspark/executor/native_plan.hpp"
+#include <duckdb/storage/buffer_manager.hpp>
+#include <duckdb/planner/operator/logical_dummy_scan.hpp>
 #include <chrono>
 #include <future>
 #include <iostream>
@@ -121,6 +124,51 @@ int main() {
             check(scalar(*after,"SELECT 42::BIGINT")==42,"Worker unusable after spill limit failure");
             for (const auto &entry:fs::directory_iterator(root/"no-spill/spill"))
                 check(!entry.is_regular_file() || entry.file_size()==0,"disabled spill wrote data");
+        }
+        {
+            WorkerResourceConfig config{"fixed",2,2,32000000,0,false};
+            WorkerNode fixed(root/"fixed",config);
+            auto a=fixed.open_task(), b=fixed.open_task();
+            check(a->instance()!=b->instance(),"fixed slots shared an instance");
+            a->query("CREATE TABLE slot_marker AS SELECT 7::BIGINT AS value");
+            bool missing=false;
+            try { b->query("SELECT * FROM slot_marker"); } catch(const std::exception &) { missing=true; }
+            check(missing,"fixed catalogs crossed slots");
+            check(a->resources().threads==1 && b->resources().memory_bytes==16000000,"fixed quota was not divided");
+            b.reset();
+            check(a->resources().memory_bytes==16000000,"idle slot quota was borrowed");
+            auto replacement=fixed.open_task();
+            check(replacement->instance()!=a->instance(),"busy slot was reused");
+            bool exhausted=false;
+            try { fixed.open_task(); } catch(const std::exception &) { exhausted=true; }
+            check(exhausted,"fixed slot capacity exceeded");
+            bool failed=false;
+            try { a->query("SELECT i,repeat(md5(i::VARCHAR),2) payload FROM range(1000000) t(i) ORDER BY hash(i)"); }
+            catch(const DuckDBQueryError &) { failed=true; }
+            check(failed && scalar(*replacement,"SELECT 42::BIGINT")==42,"fixed quota failure affected another slot");
+            replacement.reset();a.reset();
+            config.mode="shared";fixed.configure(config);
+            auto shared_a=fixed.open_task(),shared_b=fixed.open_task();
+            check(shared_a->instance()==shared_b->instance(),"mode switch did not share instance");
+            const auto identity=shared_a->instance();
+            config.threads=3;config.memory_bytes=64000000;config.process_partial=true;
+            fixed.configure(config);
+            check(shared_a->instance()==identity && shared_a->query("SELECT 1 WHERE current_setting('threads')=3 AND current_setting('memory_limit')=format_bytes(64000000) AND current_setting('scheduler_process_partial')").rows==1,"online settings did not reach existing connections");
+            // Hold a real pinned engine allocation: lowering the pool below it must fail.
+            duckdb::BufferHandle pin;
+            duckdb::BufferManager *manager=nullptr;
+            DuckDBPlan allocation{[&](duckdb::Connection &connection) -> duckdb::unique_ptr<duckdb::LogicalOperator> {
+                manager=&duckdb::BufferManager::GetBufferManager(*connection.context);
+                pin=manager->Allocate(duckdb::MemoryTag::HASH_TABLE,8000000);
+                return duckdb::make_uniq<duckdb::LogicalDummyScan>(0);
+            }};
+            shared_a->query(allocation);
+            auto lower=config;lower.memory_bytes=4000000;
+            bool rejected=false;
+            try { fixed.configure(lower); } catch(const std::exception &) { rejected=true; }
+            check(rejected && manager->GetMaxMemory()==64000000 && shared_a->query("SELECT 1 WHERE current_setting('memory_limit')=format_bytes(64000000)").rows==1,
+                "failed memory reduction left config and pool inconsistent");
+
         }
         std::cout<<"PASS shared catalog, task temporary isolation, concurrent execution, connection cancellation, disconnect cleanup and OOM reuse\n";
     } catch (const std::exception &e) { std::cerr<<e.what()<<" root="<<root<<'\n'; return 1; }

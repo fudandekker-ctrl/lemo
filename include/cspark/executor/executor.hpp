@@ -21,6 +21,7 @@ struct ExecutorResources {
     uint64_t memory_bytes = 256000000; // DuckDB decimal MB, preserving the original 256MB.
     // Unset preserves DuckDB's default; zero disables disk spill. Shared by all connections.
     std::optional<uint64_t> max_temp_bytes = std::nullopt;
+    bool process_partial = false;
     void validate() const;
 };
 
@@ -51,13 +52,15 @@ public:
     ~DuckDBInstance();
     DuckDBInstance(const DuckDBInstance &) = delete;
     DuckDBInstance &operator=(const DuckDBInstance &) = delete;
-    const ExecutorResources &resources() const { return resources_; }
+    ExecutorResources resources() const;
+    // Instance-wide SET. Serializes management updates, never holds a task connection lock.
+    void configure(const ExecutorResources &);
 private:
     friend class DuckDBExecutor;
     friend class ParquetResultStream;
     duckdb_database database_ = nullptr;
     ExecutorResources resources_;
-    std::mutex configuration_mutex_;
+    mutable std::mutex configuration_mutex_;
     std::set<std::string> initialized_;
 };
 
@@ -91,6 +94,7 @@ public:
     // Callback must not re-enter initialize_shared. Failure remains retryable.
     void initialize_shared(const std::string &key, const std::function<void()> &initialize);
     const DuckDBInstance *instance() const { return instance_.get(); }
+    ExecutorResources resources() const { return instance_->resources(); }
     static std::string version();
 
 private:

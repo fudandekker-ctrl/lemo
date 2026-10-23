@@ -1,4 +1,5 @@
 #include "cspark/worker/local_plan.hpp"
+#include "cspark/worker/worker.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/worker/server.hpp"
@@ -110,6 +111,16 @@ int main() {
             if (file.port == 9) aggregate_rows += file.rows;
         }
         require(join_rows == 4 && aggregate_rows == 1, "multiple typed output data");
+        {
+            WorkerNode fixed(directory/"fixed",WorkerResourceConfig{"fixed",2,2,128000000,64000000,false});
+            auto connection=fixed.open_task();auto other=fixed.open_task();
+            auto fixed_task=task;fixed_task.identity.query_id="fixed-typed";fixed_task.output_directory=directory/"fixed-output";
+            fixed.execute(fixed_task,*connection);
+            const auto fixed_manifest=accept_result(fixed_task);
+            require(fixed_manifest.outputs.size()==8,"fixed native multi-output materialization failed");
+            require(other->query("SELECT 42").rows==1,"native materialization consumed another fixed slot");
+        }
+
         int64_t published_sum = 0;
         for (const auto &file : manifest.outputs) if (file.port == 5) {
             executor.query("SELECT joined FROM read_parquet(" + sql_string(file.path.string()) + ")", [&](duckdb_data_chunk chunk) {
