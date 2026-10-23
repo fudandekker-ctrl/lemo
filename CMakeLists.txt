@@ -367,7 +367,11 @@ if(BUILD_TESTING)
   set_tests_properties(bound_plan_network PROPERTIES TIMEOUT 40)
   # The legacy network_test <binary> still runs the complete historical suite.
   # CTest registers disjoint entries so focused checks do not repeat the suite.
-  add_test(NAME network_cluster COMMAND network_test --execution $<TARGET_FILE:cspark>)
+  add_test(NAME pg_private_session COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/test_network_planner.py"
+    --deps "${CSPARK_PG_FRONTEND_DEPS}" -- "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/test_network_planner_session.py" "${CSPARK_PG_FRONTEND_DEPS}")
+  set_tests_properties(pg_private_session PROPERTIES TIMEOUT 45)
+  add_test(NAME network_cluster COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/test_network_planner.py"
+    --deps "${CSPARK_PG_FRONTEND_DEPS}" -- $<TARGET_FILE:network_test> --execution $<TARGET_FILE:cspark>)
   set_tests_properties(network_cluster PROPERTIES TIMEOUT 420)
   add_test(NAME network_lifecycle COMMAND network_test --lifecycle $<TARGET_FILE:cspark>)
   set_tests_properties(network_lifecycle PROPERTIES TIMEOUT 60)

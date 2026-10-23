@@ -241,6 +241,13 @@ void wait_selected(const fs::path &job, const cspark::TaskIdentity &identity) {
 
 void run(const fs::path &executable, const fs::path &root, const fs::path &test_executable,
          bool execution = true, int recovery_source_only = -1) {
+    auto phase_started = std::chrono::steady_clock::now();
+    const auto phase = [&](const char *name) {
+        const auto now = std::chrono::steady_clock::now();
+        std::cout << "TIMING " << name << " "
+                  << std::chrono::duration<double>(now - phase_started).count() << "s" << std::endl;
+        phase_started = now;
+    };
     cspark::DuckDBExecutor fixture((root / "fixture-spill").string());
     const auto a = root / "a.parquet", b = root / "b.parquet", alternate = root / "alternate.parquet";
     fixture.query("COPY (SELECT * FROM (VALUES (1::BIGINT,10::BIGINT),(-1,20),(NULL,30),(3,NULL),(-9223372036854775808,2)) t(user_id,amount)) TO " +
@@ -411,6 +418,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     }
     if (recovery_source_only != -2)
         std::cout << "PASS real coordinator SIGKILL, same-query CLI resume, producer reuse and monotonic attempts\n";
+    phase("fixtures and optional coordinator recovery");
     if (!execution) return;
 
     cspark::NetworkServer depot({"127.0.0.1", 0}, "127.0.0.1", root / "input-depot");
@@ -528,6 +536,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         check(node.close_query(table_sessions[i], "table-write-workers"), "table sink cleanup failed");
     }
     std::cout << "PASS two Worker table sinks, field IDs, NULL/BIGINT rows and duplicate delivery\n";
+    phase("two Worker table sinks, field IDs, NULL/BIGINT rows and duplicate delivery");
     auto write_plan = cspark::legacy::scan_plan({a, b}, 2);
     write_plan.stages[0].operation = cspark::TaskOperation::WriteTable;
     write_plan.stages[0].output_schema[0].id = 17; write_plan.stages[0].output_schema[1].id = 29;
@@ -624,6 +633,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         check(!fs::exists(cancelled_job / "table-output/selected.txt"), "cancelled handoff published marker");
     }
     std::cout << "PASS selected table file handoff, preserved IDs/digests, no final merge and cancellation fence\n";
+    phase("selected table file handoff, preserved IDs/digests, no final merge and cancellation fence");
     auto lost_reply = request; lost_reply.spec.identity.query_id = "lost-submit-reply";
     drop_submit_reply(first.endpoint, incarnation, lost_reply);
     deadline = std::chrono::steady_clock::now() + 5s;
@@ -650,6 +660,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     rejects([&] { client.download(status.result->outputs[0].path.filename().string(), 1, root / "wrong-size"); }, "wrong artifact size");
     check(!fs::exists(root / "wrong-size"), "size mismatch published a file");
     std::cout << "PASS persistent worker, duplicate delivery, conflicting payload and incarnation fencing\n";
+    phase("persistent worker, duplicate delivery, conflicting payload and incarnation fencing");
 
     cspark::NetworkCoordinator normal(root / "normal", nodes);
     const auto normal_result = normal.aggregate({a, b});
@@ -725,9 +736,11 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     check(local_inputs > 0 && client.stats().files_sent > 0 && cspark::NetworkClient(second.endpoint).stats().files_sent > 0,
           "missing network shuffle transfers");
     std::cout << "PASS network aggregate, isolated downloaded inputs, streamed shuffle and baseline\n";
+    phase("network aggregate, isolated downloaded inputs, streamed shuffle and baseline");
     run_cli(executable, root / "cli-query", a, b, nodes);
     verify(fixture, {a, b}, root / "cli-query/result.parquet");
     std::cout << "PASS public three-process cluster CLI\n";
+    phase("public three-process cluster CLI");
 
     cspark::NetworkCoordinator concurrent_a(root / "concurrent-a", nodes), concurrent_b(root / "concurrent-b", nodes);
     auto future_a = std::async(std::launch::async, [&] { return concurrent_a.aggregate({a, b}); });
@@ -736,6 +749,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     verify(fixture, {alternate, alternate}, future_b.get());
     check(concurrent_a.query_id() != concurrent_b.query_id(), "concurrent query identities collided");
     std::cout << "PASS concurrent query isolation on the same two workers\n";
+    phase("concurrent query isolation on the same two workers");
 
     const std::vector<fs::path> many_inputs(40, a);
     cspark::NetworkOptions single_attempt; single_attempt.max_attempts = 1;
@@ -753,6 +767,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     check(outstanding == 0 && peak <= 2, "coordinator exceeded advertised task slots");
     check(client.capacity(incarnation).running == 0, "completed tasks retained execution slots");
     std::cout << "PASS 40-source bounded dispatch without retry-budget consumption\n";
+    phase("40-source bounded dispatch without retry-budget consumption");
 
     for (uint32_t count : {1u, 2u, 4u}) {
         for (size_t files : {1u, 3u}) {
@@ -831,6 +846,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     run_cli(executable, root / "explain-unused", a, duplicates, nodes, "explain");
     check(!fs::exists(root / "explain-unused"), "EXPLAIN created job directory");
     std::cout << "PASS SQL scans, filters, projection, SUM/COUNT, equi joins, empty inputs, rejection and CLI\n";
+    phase("SQL scans, filters, projection, SUM/COUNT, equi joins, empty inputs, rejection and CLI");
 
     cspark::TableDefinition decimal_source; decimal_source.empty_source=true;
     decimal_source.schema={{1,"price",{cspark::TypeKind::Decimal,12,2},true}};
@@ -918,6 +934,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     rejects([&] { schema_contract.execute(cspark::compile_sql("SELECT price FROM products", wrong_type)); }, "wrong declared input type");
     check(!fs::exists(root / "schema-contract/result.parquet"), "type contract failure published output");
     std::cout << "PASS generic network scan/project, VARCHAR/BOOLEAN/DECIMAL, duplicate inputs and schema contracts\n";
+    phase("generic network scan/project, VARCHAR/BOOLEAN/DECIMAL, duplicate inputs and schema contracts");
 
     cspark::NetworkCoordinator joined(root / "join", nodes);
     verify_join(fixture, {a, duplicates}, {b, duplicates}, joined.inner_join({a, duplicates}, {b, duplicates}));
@@ -1038,6 +1055,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         check(client.health() == incarnation, "shuffle loss killed a healthy worker");
     }
     std::cout << "PASS shuffle mirror fallback, producer lineage recomputation and bounded failure\n";
+    phase("shuffle mirror fallback, producer lineage recomputation and bounded failure");
 
     {
         auto chain = cspark::legacy::aggregate_plan({a, b}, 1);
@@ -1096,6 +1114,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         }
         check(client.health() == incarnation && !fs::exists(job / "mirror"), "cascade failed lifecycle cleanup");
         std::cout << "PASS two-level cascading recovery and shared producer replacement\n";
+    phase("two-level cascading recovery and shared producer replacement");
     }
 
     for (int loss = 0; loss < 3; ++loss) {
@@ -1154,6 +1173,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         check(!fs::exists(job / "mirror"), "final recovery retained intermediate mirror");
     }
     std::cout << "PASS final mirror redownload, output task recomputation and bounded failure\n";
+    phase("final mirror redownload, output task recomputation and bounded failure");
 
     auto invalid_graph = [&](const std::function<void(cspark::ExecutionPlan &)> &change) {
         auto broken = graph; change(broken);
@@ -1178,6 +1198,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     rejects([&] { preflight.execute(missing); }, "missing source");
     check(preflight.attempts().empty() && !fs::exists(root / "preflight/result.parquet"), "preflight dispatched work");
     std::cout << "PASS configurable partitions/files, graph topology, CLI and preflight rejection\n";
+    phase("configurable partitions/files, graph topology, CLI and preflight rejection");
     for (const auto &attempt : joined.attempts()) {
         auto in = std::ifstream(root / "join/tasks" / (cspark::task_name(attempt.identity) + ".remote"));
         std::ostringstream text; text << in.rdbuf();
@@ -1205,6 +1226,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     check(!fs::exists(root / "bad-join/result.parquet"), "invalid join published output");
     for (const auto &attempt : bad_join.attempts()) check(attempt.identity.attempt_id == 0, "schema error retried");
     std::cout << "PASS join duplicates, NULLs, wide payload, multiple shards, empty sides, CLI and schema rejection\n";
+    phase("join duplicates, NULLs, wide payload, multiple shards, empty sides, CLI and schema rejection");
 
     // Dedicated victim leaves the existing aggregation failure tests independent.
     Worker join_victim(executable, root / "join-victim");
@@ -1225,6 +1247,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     }
     check(join_recovered, "join failed to retry on surviving worker");
     std::cout << "PASS skewed join with real worker kill and cross-node retry\n";
+    phase("skewed join with real worker kill and cross-node retry");
 
     // A successful producer may disappear before its shuffle is consumed. Explicitly
     // use an unreachable primary and the coordinator-owned fallback through TCP.
@@ -1247,6 +1270,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         std::this_thread::sleep_for(5ms);
     }
     std::cout << "PASS network fallback after producer endpoint loss\n";
+    phase("network fallback after producer endpoint loss");
 
     const auto expensive = "SELECT user_id, CAST(SUM(amount + CAST(SIN(i::DOUBLE)*1000 AS BIGINT)) AS DECIMAL(38,0)) AS partial_sum "
                            "FROM input CROSS JOIN range(3000000) t(i) GROUP BY user_id";
@@ -1277,6 +1301,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     check(!client.cancel(incarnation, request.spec.identity), "cancel accepted for succeeded task");
     check(client.capacity(incarnation).running == 0, "cancelled task retained execution slot");
     std::cout << "PASS remote compute cancellation, persistent deduplication and private file cleanup\n";
+    phase("remote compute cancellation, persistent deduplication and private file cleanup");
 
     auto fenced = simple_task(" never submitted 'query' ", {depot.endpoint(), "source-a", fs::file_size(a), {}, {}});
     check(client.close_query(incarnation, fenced.spec.identity.query_id), "empty query did not close");
@@ -1328,6 +1353,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
           "Worker process CPU counters unavailable or not cumulative across cleanup");
     check(client.status(incarnation, request.spec.identity).state == "succeeded", "closure affected unrelated query");
     std::cout << "PASS query fence, active drain, completed artifact cleanup and query isolation\n";
+    phase("query fence, active drain, completed artifact cleanup and query isolation");
 
     cspark::NetworkCoordinator before_start(root / "cancel-before-start", nodes);
     check(before_start.request_cancel() && before_start.request_cancel(), "pre-start cancel not idempotent");
@@ -1375,6 +1401,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     const auto completed_path = completed_cancel.aggregate({a});
     check(!completed_cancel.request_cancel() && fs::exists(completed_path), "cancel accepted after publication");
     std::cout << "PASS coordinator cancel before start, during execution and after publication\n";
+    phase("coordinator cancel before start, during execution and after publication");
 
     auto merge_plan = cspark::legacy::aggregate_plan({a}, 1);
     merge_plan.result_sql = "SELECT SUM(SIN(i::DOUBLE)) FROM input CROSS JOIN range(1000000000000) t(i)";
@@ -1393,6 +1420,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     for (const auto &name : {"result.parquet", "result.tmp.parquet", "mirror", "depot", "spill"})
         check(!fs::exists(root / "cancel-merge" / name), "cancelled merge retained output/intermediates");
     std::cout << "PASS final computation cancellation and coordinator cleanup\n";
+    phase("final computation cancellation and coordinator cleanup");
 
     cspark::NetworkCoordinator late(root / "late-result", nodes);
     auto late_future = std::async(std::launch::async, [&] { return late.aggregate({a, b}, expensive); });
@@ -1423,6 +1451,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     verify_statistics(root / "late-result", late.query_id());
     verify(fixture, {a, b}, late_result, expected);
     std::cout << "PASS status timeout, cross-node retry and late-result rejection\n";
+    phase("status timeout, cross-node retry and late-result rejection");
 
     cspark::NetworkCoordinator killed(root / "killed-node", nodes);
     auto killed_future = std::async(std::launch::async, [&] { return killed.aggregate({a, b}, expensive); });
@@ -1438,6 +1467,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     }
     check(recovered_on_second, "killed node did not recover on surviving worker");
     std::cout << "PASS real Worker SIGKILL, surviving-node recovery and final-query baseline\n";
+    phase("real Worker SIGKILL, surviving-node recovery and final-query baseline");
 
     cspark::NetworkCoordinator bad_sql(root / "bad-sql", {second.endpoint});
     rejects([&] { bad_sql.aggregate({a, b}, "SELECT missing_column FROM input"); }, "invalid remote SQL");
@@ -1449,6 +1479,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     check(!fs::exists(root / "bounded-timeout/result.parquet"), "timed-out query published final output");
     check(timeout.attempts().size() <= 2, "network attempt cap was ignored");
     std::cout << "PASS permanent SQL error and bounded network failure\n";
+    phase("permanent SQL error and bounded network failure");
 }
 void run_bound_contract(const fs::path &executable, const fs::path &root) {
     using namespace cspark;

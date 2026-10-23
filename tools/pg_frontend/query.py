@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Compile pinned source bindings through the sole PG planner."""
 import argparse
+import json
+import os
+import socket
 import shlex
 from pathlib import Path
 from compile import Planner
@@ -29,8 +32,7 @@ def binding(text):
     return source, dict(mapping=mapping, snapshot=snapshot)
 
 
-def compile_query(seed, sql, deps, run):
-    text = seed.read_text()
+def source_bindings(text):
     if text.startswith('CSPARK_SOURCE_BINDINGS '):
         tokens = shlex.split(text)
         if tokens[:3] != ['CSPARK_SOURCE_BINDINGS','1','sources']:
@@ -47,6 +49,26 @@ def compile_query(seed, sql, deps, run):
     else:
         source, entry = binding(text)
         bindings = {source:entry}
+    return bindings
+
+
+def compile_query(seed, sql, deps, run):
+    bindings = source_bindings(seed.read_text())
+    test_socket = os.environ.get('CSPARK_PRIVATE_PG_TEST_SOCKET')
+    if test_socket:
+        if os.environ.get('CSPARK_PRIVATE_PG_DEBUG') != '1':
+            raise ValueError('test planner session requires private PG debug mode')
+        request = dict(bindings=bindings, sql=sql.read_text(), deps=str(deps.resolve()))
+        with socket.socket(socket.AF_UNIX) as connection:
+            connection.settimeout(30)
+            connection.connect(test_socket)
+            with connection.makefile('rwb') as stream:
+                stream.write(json.dumps(request).encode() + b'\n')
+                stream.flush()
+                response = json.loads(stream.readline())
+        if 'error' in response:
+            raise ValueError(response['error'])
+        return response['wire']
     with Planner(deps,run,[b['mapping'] for b in bindings.values()]) as planner:
         _, wire = planner.export_multi(sql.read_text(),bindings)
     return wire

@@ -78,3 +78,15 @@ CTest 不再重复注册原全包；原 `network_test <cspark>` 手动入口仍�
 ## 5. 网络结果比较的计算复用
 
 双向 EXCEPT ALL 继续检查额外行、缺失行、NULL 和重复次数。expected 和 actual 通过 MATERIALIZED CTE 各计算一次，再双向比较；避免将带大量计算的 oracle 或 Join 在一条验证语句中重复执行。仅改变测试 oracle 的计算组织，不缓存跨场景结果、不减少对晚到结果前后两次检查。
+
+## 6. 网络综合项计时与私有编译 fixture
+
+network_cluster 每个历史 PASS 场景后打印 `TIMING <名称> <秒>`，表示上个计时点至该点的墙钟时间，包含本组准备、执行及校验，不是纯算子耗时；首项含 fixture 与可选恢复。CTest 的整项耗时还包括 wrapper 初始化和最终清理，不能把分段累计当作严格端到端时间。定位慢项优先看分段，避免凭总耗时缩减故障等待。
+
+network_cluster 经 `scripts/test_network_planner.py` 在一次测试内拥有一个私有 PostgreSQL 17.4 Planner。每次请求重建 cspark 来源 schema/表映射，使用新 psql backend 真实编译，再按本次固定来源和 snapshot 适配；不缓存计划或编译结果。SQL、分区数量、数据量、断言、SIGKILL/SIGSTOP、超时和恢复预算保持原样。61 次编译不再重复 make/initdb/启停 postmaster；Python 子进程、映射 DDL 和逐次实际编译仍然存在。
+
+`CSPARK_PRIVATE_PG_TEST_SOCKET` 仅由测试 wrapper 提供，且 query.py 要求 `CSPARK_PRIVATE_PG_DEBUG=1` 才能使用；依赖路径须匹配 wrapper。无该变量时仍按原独立 Planner 路径运行，不进入正常 resident frontend 执行。wrapper 串行接收编译请求，并在子测试结束/失败时关闭服务和自己持有的 PG。
+
+`pg_private_session` 是新增短集成测试，覆盖映射/类型/来源身份隔离、未知列和旧表拒绝、错误后恢复、依赖不匹配拒绝、debug 门以及默认独立模式与复用模式 wire 一致。CTest 默认完整集合包含它，原有测试名仍全部保留。手动直接运行 network_test 仍使用原默认独立编译模式；需要复用 fixture 时用 CTest。
+
+计时和覆盖证据见[本轮交付](work-items/master-dag-integration.md)。全仓库回归未在本轮重跑，不能把短验收与单项诊断表述为完整回归。
