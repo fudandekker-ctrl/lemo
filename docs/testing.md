@@ -1,0 +1,74 @@
+# 测试选择与完整覆盖
+
+更新日期：2026-10-23。本文维护开发与集成的验证规则；测试标签以 `cmake/TestLabels.cmake` 为准。改变测试组织不改变产品架构、断言、故障强度或支持范围。
+
+## 1. 选择规则
+
+先根据变更的行为、调用链及跨模块契约确定影响范围，记录选择理由，然后运行测试。不能只按被修改文件所在目录判断影响，也不能因为测试慢就排除相关场景。
+
+| 变更 | 开发迭代 | 切片交付 | main 集成批次 |
+|---|---|---|---|
+| 仅文档 | 内容、本地链接、差异检查 | 同左，不运行引擎测试 | 同左 |
+| 单模块局部行为 | 对应具名场景，必要的模块 core 测试 | 受影响模块 core + integration，加相关 system 场景 | 最终整合制品一次完整 CTest |
+| 跨模块交接 | 双方模块及对应真实集成场景 | 双方 core + integration，加相关 system 场景 | 最终整合制品一次完整 CTest |
+| 公共协议/类型、广泛执行语义、依赖版本或构建全局变化 | 聚焦检查先定位 | 影响无法可靠限定时完整 CTest | 新整合制品一次完整 CTest；若与已验收制品一致且无代码/构建变化，复用证据 |
+| 测试选择/拆分本身 | 注册、标签与覆盖对应检查；仅对有必要的新入口做聚焦运行 | 最终完整 CTest，确认没有遗漏及环境变化 | 按实际合并改动判断是否产生新制品 |
+
+提交代码本身不触发全仓库回归。分支交付允许以影响范围内的完整验收收口，不要求每个连续小切片重跑所有无关系统测试；不能把范围验收表述为全仓库通过。main 的多个已授权切片可集中一个集成批次，代码与环境准备完成后统一验收；不因此擅自延迟用户要求的独立交付。
+
+记录：基线/制品、改动行为、选中测试、未运行的相关范围及原因、注册完整性、实际结果和限制。测试报告只保留一份，开发入口与索引引用它；无需多份复制测试明细。
+
+## 2. 标签与命令
+
+每个注册测试必须有且只有一个层级标签，至少一个模块标签；缺少分类时 CMake 配置失败。可选测试未注册时不会自动变成已验证。
+
+| 层级 | 含义 |
+|---|---|
+| `core` | 较小的契约/组件检查；可能使用子进程，不等于纯单元测试或耗时保证 |
+| `integration` | 边界集成、服务和专用真实场景；聚焦开发按行为选择 |
+| `system` | 较重的综合、存储原生互操作或故障矩阵；受影响时仍必须执行 |
+
+模块标签：`master`、`worker`、`frontend`、`table`、`storage`、`plan`、`protocol`、`console`、`tooling`；`recovery` 是跨模块恢复场景标签。模块标签可重叠，是选择入口，不是完整影响分析器。涉及通用 transport/common 但没有对应专用标签时，根据消费者选择双方测试；影响不清楚则全量。
+
+```sh
+# 先预览；-N 不执行测试，不是通过证据
+ctest --test-dir build -N -L '^master$' -L '^(core|integration)$'
+# 多个 -L 是 AND；同一正则中的 | 是 OR
+ctest --test-dir build --no-tests=error --output-on-failure -L '^master$' -L '^(core|integration)$'
+# 单一行为：DAG FetchFailed、兄弟继续执行
+ctest --test-dir build --no-tests=error --output-on-failure -R '^network_dag_recovery$'
+# 崩溃后重算和重试预算
+ctest --test-dir build --no-tests=error --output-on-failure -R '^network_resume_(recompute|budget)$'
+# 全部注册测试；无标签过滤，包含所有拆分场景
+ctest --test-dir build -j 1 --no-tests=error --output-on-failure
+```
+
+层级不是“quick 通过即可交付”的快捷规则。例：改变共享调度/输出选择，应包含 network_dag_recovery、相关 network_resume 场景及 network_cluster；改变 Hudi receipt/提交必须包含 hudi_cow/hudi_distributed。只有文档或局部独立组件改动才可据实际影响排除它们。
+
+本轮不调整测试并发、RUN_SERIAL、故障等待、数据规模或依赖复用策略。层级耗时仅用于选择与诊断，不承诺 1～2 分钟完成。
+
+## 3. 原 network_cluster 的完整覆盖对应
+
+CTest 不再重复注册原全包；原 `network_test <cspark>` 手动入口仍保留全部历史场景。现在一次无过滤完整 CTest 会运行以下所有互不重复的历史部分：
+
+| 新注册测试 | 原场景 |
+|---|---|
+| `network_lifecycle` | 原 40 轮 WorkerServer/NetworkServer 启停及 RPC 检查 |
+| `network_dag_recovery` | 原 run_concurrent_recovery：真实 Worker 上游修复、兄弟分支继续执行 |
+| `network_resume_mirror` | recovery_source=0：Coordinator SIGKILL 后复用本地镜像 |
+| `network_resume_remote` | =1：镜像丢失后恢复远端选中输出 |
+| `network_resume_recompute` | =2：镜像及远端输出丢失后重算 |
+| `network_resume_repeated` | =3：恢复中再次崩溃、Attempt 单调分配 |
+| `network_resume_budget` | =4：再次崩溃后保留原重试预算与失败围栏 |
+| `network_resume_table` | =5：表写输出交接恢复、拒绝普通查询错误入口 |
+| `network_cluster` | 原 run 的其余全部内容：表 sink/交接、去重、扫描/Join/聚合、输入丢失/级联修复、取消、Worker 失效、永久错误和预算 |
+
+六种恢复情形继续使用原断言和真实进程故障，每个入口新建自己的 fixture/Worker；额外启动可能增加全量耗时。这里降低的是局部修改的反馈成本，不声称全量变快。其余慢测试（Hudi、S3、Iceberg）保持原样。
+
+## 4. 环境预检与最终验证
+
+先配置/构建、检查依赖及模块边界，再确认预期测试已注册。涉及完整集成时，核对 `ctest -N` 中 Hudi、S3、PG resident、metadata、console 及拆分网络矩阵；测试数会随可选依赖不同，不能固定一个总数或以退出码零掩盖测试缺失。可用 `ctest --test-dir build --show-only=json-v1` 检查 COMMAND、LABELS 与注册集合。
+
+主构建与独立元信息服务分别验收：修改 `services/catalog` 或其公共交接、以及系统集成时，还运行 `ctest --test-dir .deps/metadata-build -j 1 --output-on-failure`。不把第二套构建遗漏为“全量通过”。
+
+最终制品只运行一次所需完整集合；已被覆盖的 quick 不重跑。失败后先区分环境/bootstrap 与真实测试失败，修复后按实际变更重验；只有新增变化或未解决风险才扩大复验。纯文档收尾不触发引擎回归。历史运行记录保留，不追改为当前规则。

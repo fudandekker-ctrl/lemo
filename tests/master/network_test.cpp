@@ -236,7 +236,8 @@ void wait_selected(const fs::path &job, const cspark::TaskIdentity &identity) {
     }
 }
 
-void run(const fs::path &executable, const fs::path &root, const fs::path &test_executable) {
+void run(const fs::path &executable, const fs::path &root, const fs::path &test_executable,
+         bool execution = true, int recovery_source_only = -1) {
     cspark::DuckDBExecutor fixture((root / "fixture-spill").string());
     const auto a = root / "a.parquet", b = root / "b.parquet", alternate = root / "alternate.parquet";
     fixture.query("COPY (SELECT * FROM (VALUES (1::BIGINT,10::BIGINT),(-1,20),(NULL,30),(3,NULL),(-9223372036854775808,2)) t(user_id,amount)) TO " +
@@ -249,6 +250,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     const std::vector<cspark::Endpoint> nodes{first.endpoint, second.endpoint};
     // Kill a real coordinator after a producer was selected and a consumer started.
     for (int recovery_source = 0; recovery_source < 6; ++recovery_source) {
+    if (recovery_source_only != -1 && recovery_source != recovery_source_only) continue;
     const auto interrupted_job = root / ("interrupted-coordinator-" + std::to_string(recovery_source));
     std::vector<std::string> child_args{test_executable.string(), recovery_source == 5 ? "--resume-table-fixture" : (recovery_source == 4 ? "--resume-fixture-budget" : "--resume-fixture"), interrupted_job.string(), a.string(), first.endpoint.str()};
     std::vector<char *> child_argv; for (auto &arg : child_args) child_argv.push_back(arg.data()); child_argv.push_back(nullptr);
@@ -404,7 +406,9 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
             publisher_preserved |= fs::exists(entry.path() / publisher_staging.filename());
     check(publisher_preserved, "immutable publisher leftover was not preserved");
     }
-    std::cout << "PASS real coordinator SIGKILL, same-query CLI resume, producer reuse and monotonic attempts\n";
+    if (recovery_source_only != -2)
+        std::cout << "PASS real coordinator SIGKILL, same-query CLI resume, producer reuse and monotonic attempts\n";
+    if (!execution) return;
 
     cspark::NetworkServer depot({"127.0.0.1", 0}, "127.0.0.1", root / "input-depot");
     depot.publish("source-a", a); depot.publish("input-duplicate-0", a); depot.start();
@@ -1701,11 +1705,48 @@ void run_concurrent_recovery(const fs::path &executable, const fs::path &root) {
     std::cout<<"PASS real Worker producer repair completes while unrelated sibling remains running\n";
 }
 
+void run_lifecycle(const fs::path &root) {
+    // Exercise both RPC and task waiters, including stop immediately after
+    // thread creation and after a completed request. CTest bounds any hang.
+    for (int i = 0; i < 40; ++i) {
+        const auto exercise = [&](auto &server) {
+            server.start();
+            if (i % 4 >= 2)
+                check(cspark::RpcClient(server.endpoint(), 3000).health() == server.incarnation(),
+                      "lifecycle server health mismatch");
+        };
+        if (i % 2 == 0) {
+            cspark::WorkerServer server({"127.0.0.1", 0}, "127.0.0.1", root / ("lifecycle-" + std::to_string(i)));
+            exercise(server);
+        } else {
+            cspark::NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root / ("lifecycle-" + std::to_string(i)));
+            exercise(server);
+        }
+    }
+}
+
 }
 
 int main(int argc, char **argv) {
     const auto root = fs::temp_directory_path() / ("cspark network 'quoted'-" + std::to_string(getpid()));
     try {
+        if (argc == 3 && std::string(argv[1]) == "--lifecycle") {
+            check(fs::create_directory(root), "fresh lifecycle test directory required");
+            run_lifecycle(root); fs::remove_all(root); return 0;
+        }
+        if (argc == 3 && std::string(argv[1]) == "--execution") {
+            check(fs::create_directory(root), "fresh execution test directory required");
+            run(fs::canonical(argv[2]), root, fs::canonical(argv[0]), true, -2);
+            fs::remove_all(root); return 0;
+        }
+        if (argc == 4 && std::string(argv[1]) == "--coordinator-recovery") {
+            const std::string scenario = argv[2];
+            check(scenario.size() == 1 && scenario[0] >= '0' && scenario[0] <= '5',
+                  "coordinator recovery scenario must be 0..5");
+            check(fs::create_directory(root), "fresh coordinator recovery test directory required");
+            run(fs::canonical(argv[3]), root, fs::canonical(argv[0]), false, scenario[0] - '0');
+            fs::remove_all(root); return 0;
+        }
         if (argc == 3 && std::string(argv[1]) == "--dag-recovery") {
             check(fs::create_directory(root), "fresh recovery test directory required");
             run_concurrent_recovery(fs::canonical(argv[2]),root/"concurrent-repair"); fs::remove_all(root); return 0;
@@ -1741,23 +1782,7 @@ int main(int argc, char **argv) {
             return 0;
         }
         check(argc == 2 && fs::create_directory(root), "expected executable and fresh test directory");
-        // Exercise both RPC and task waiters, including stop immediately after
-        // thread creation and after a completed request. CTest bounds any hang.
-        for (int i = 0; i < 40; ++i) {
-            const auto exercise = [&](auto &server) {
-                server.start();
-                if (i % 4 >= 2)
-                    check(cspark::RpcClient(server.endpoint(), 3000).health() == server.incarnation(),
-                          "lifecycle server health mismatch");
-            };
-            if (i % 2 == 0) {
-                cspark::WorkerServer server({"127.0.0.1", 0}, "127.0.0.1", root / ("lifecycle-" + std::to_string(i)));
-                exercise(server);
-            } else {
-                cspark::NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root / ("lifecycle-" + std::to_string(i)));
-                exercise(server);
-            }
-        }
+        run_lifecycle(root);
         run_concurrent_recovery(fs::canonical(argv[1]),root/"concurrent-repair");
         run(fs::canonical(argv[1]), root, fs::canonical(argv[0]));
     } catch (const std::exception &error) {
