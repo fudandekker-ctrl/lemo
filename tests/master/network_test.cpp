@@ -965,10 +965,16 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         check(join != plan.stages.end(), "coalesced Join fixture lacks Join stage");
         size_t selected = 0;
         for (const auto &attempt : query.attempts()) selected += attempt.identity.stage_id == join->id && attempt.state == "selected";
-        check(selected == 1, "normal Join did not coalesce paired buckets");
+        check(selected == join->tasks.size(), "runtime broadcast lost probe task ownership");
         std::ifstream record(directory / "result-coalescing.plan");
         std::string header; std::getline(record, header);
-        check(header == "CSPARK_RESULT_COALESCING 3", "Join did not publish dual-source activation record");
+        check(header == "CSPARK_RESULT_COALESCING 4", "Join did not publish runtime strategy activation record");
+        for (const auto &attempt : query.attempts()) if (attempt.identity.stage_id == join->id && attempt.state == "selected") {
+            std::ifstream in(directory / "tasks" / (cspark::task_name(attempt.identity) + ".remote"));
+            const std::string wire{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+            const auto request = cspark::decode_remote_task(wire);
+            check(request.broadcast_inputs.size() >= 4, "runtime Join did not bind complete selected broadcast blocks");
+        }
         verify_statistics(directory, query.query_id());
     }
     auto false_contract = typed_catalog;

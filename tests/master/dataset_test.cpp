@@ -276,6 +276,29 @@ void adaptive_join_coalescing() {
         }
     }
     const auto decision = coalesce_join_partitions(plan, join->id, views[0], views[1], producers*20+1);
+    const auto broadcast = broadcast_join_partitions(plan, join->id, views[0], views[1]);
+    check(broadcast && broadcast->broadcast_right && broadcast->task_groups.size() == join->tasks.size() &&
+        broadcast->revised_stages == std::vector<uint32_t>{join->id});
+    check(!broadcast_join_partitions(plan, join->id, views[0], views[1], 1));
+    const auto switched = std::find_if(broadcast->plan.stages.begin(), broadcast->plan.stages.end(), [&](const auto &s) { return s.id == join->id; });
+    for (size_t i = 0; i < switched->tasks.size(); ++i) {
+        const auto &task = switched->tasks[i];
+        check(task.id == join->tasks[i].id && task.input_ports[0].kind == PartitionReadKind::Shuffle &&
+            task.input_ports[1].kind == PartitionReadKind::Broadcast && task.input_ports[1].inputs.size() == views[1].blocks.size());
+        for (auto index : task.input_ports[0].inputs)
+            check(task.inputs[index].producer->partition == i);
+    }
+    const auto broadcast_directory = directory / "broadcast"; fs::create_directory(broadcast_directory);
+    save_plan(broadcast_directory / "execution.plan", plan, "join-adaptive");
+    save_coalesced_result_plan(broadcast_directory, plan, views[0], *broadcast, &views[1]);
+    const auto broadcast_restored = load_coalesced_result_plan(broadcast_directory, plan, "join-adaptive", receipts);
+    check(broadcast_restored && encode_plan(*broadcast_restored, "join-adaptive") == encode_plan(broadcast->plan, "join-adaptive"));
+    auto missing_broadcast_receipt = receipts; missing_broadcast_receipt.pop_back();
+    rejects([&] { load_coalesced_result_plan(broadcast_directory, plan, "join-adaptive", missing_broadcast_receipt); });
+    auto partial_broadcast = broadcast->plan;
+    auto &partial_join = *std::find_if(partial_broadcast.stages.begin(), partial_broadcast.stages.end(), [&](const auto &s) { return s.id == join->id; });
+    partial_join.tasks[0].input_ports[1].inputs.pop_back();
+    rejects([&] { validate_plan(partial_broadcast); });
     check(decision && decision->task_groups.size() == 2 && decision->secondary_source &&
         decision->secondary_source->selected == views[1].statistics.selected && !decision->revised_stages.empty());
     rejects([&] { save_coalesced_result_plan(directory, plan, views[0], *decision); });

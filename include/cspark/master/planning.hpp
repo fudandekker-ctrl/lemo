@@ -21,6 +21,7 @@ struct CoalescedResultPlan {
     uint32_t consumer_stage = 0;
     std::vector<uint32_t> revised_stages = {};
     std::optional<AdaptiveSourceBinding> secondary_source = {};
+    bool broadcast_right = false;
 };
 // Pure planning from a complete selected materialization. Does not publish a
 // new runtime plan or authorize reuse; the caller must fence/persist activation.
@@ -32,6 +33,8 @@ std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan
 // materializations to the journal for generation/Attempt validation.
 std::optional<CoalescedResultPlan> coalesce_join_partitions(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024);
+std::optional<CoalescedResultPlan> broadcast_join_partitions(const ExecutionPlan &plan, uint32_t stage,
+    const Materialization &left, const Materialization &right, uint64_t max_bytes = 8ULL * 1024 * 1024);
 // Pack whole local files by stored bytes plus an estimated per-file open cost.
 // Adapter metadata supports remote objects without master-side filesystem probes.
 // Unknown sizes stay in dedicated partitions; this does not split files.

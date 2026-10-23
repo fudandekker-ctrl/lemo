@@ -124,3 +124,11 @@ auto result = coordinator.execute(plan);
 恢复先读取选中回执，以原始计划重新聚合统计和重放合并，核对记录中的有效图，再验证 Attempt 请求和来源。缺少回执、身份/基线不符、非法映射及尾随数据拒绝；未发布临时文件不授权合并请求。原生产输出后来失效时，旧回执仍可证明历史变换，不能授权数据复用；数据可用性、FetchFailed、输出重算和新请求绑定仍走既有路径。materialization generation 在每次执行中重建，跨重启核对依靠完整 Attempt 身份及回执，不能仅比较数字。
 
 已发布映射在修复时保持不变，当前恢复不会再次优化布局；统计中的 plan_sha256 仍标识原始计划，读取有效布局还须核对激活记录。当前新增代码未编译、未运行验证。
+
+### 运行时右侧广播读取（代码已接入，未验证）
+
+物理 ExecutionPlan 的 Broadcast 端口允许引用 Hash Exchange，但每个消费任务必须完整覆盖该生产端口的所有 task/partition 块，仍拒绝缺块和重复块。Exchange 的输出布局不变；改变的是消费者读取规格。正常 DatasetGraph 初始 lowering 的 Broadcast Exchange 契约不变。
+
+当前 prepare 在已有成对 Join 合并资格范围内优先尝试运行时右侧广播：双侧有效 Materialization 重验通过、普通单键等值 InnerJoin、无阶段内聚合/Union/后续 Exchange 或分支。右侧所消费端口的已存储字节默认最多 8 MiB、最多 100000 行，字节乘消费任务数最多 64 MiB；Parquet 元数据和空块同样计字节，不能用压缩字节代表实际 hash table 内存。左侧原任务/桶读取不变，右侧每任务读取全部块，不合并输出任务，所以后续任务 ID/依赖不变。仅两个以上消费者且既有完整合并证明可建立时进入此实现。
+
+同一 result-coalescing.plan 新增 v4，沿用双侧绑定格式，在原计划摘要后加入 quoted broadcast_right，再保存 consumer/父 Stage/generation/阈值/完整选中 Attempt 及有效计划。保存与恢复调用同一纯转换逐编码重放，不能把 v3 合并记录解释为策略切换。旧 v1/v2/v3 可读。每查询仍最多一次激活，恢复固定记录布局；生产者失效后的读取使用当前选中 Attempt，历史回执只证明原决策。静态 Shuffle 参数提供初始物理布局，当前没有持久的 SQL 强制策略 hint。

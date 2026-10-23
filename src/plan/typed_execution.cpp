@@ -170,7 +170,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                     require(exchange != exchanges.end() && exchange->second.first == ref.stage_id && exchange->second.second->port == ref.port, "read exchange identity mismatch");
                     const auto kind = exchange->second.second->kind;
                     require((port.kind == PartitionReadKind::Shuffle && kind == ExchangeKind::Hash) ||
-                        (port.kind == PartitionReadKind::Broadcast && kind == ExchangeKind::Broadcast) ||
+                        (port.kind == PartitionReadKind::Broadcast && (kind == ExchangeKind::Broadcast || kind == ExchangeKind::Hash)) ||
                         (port.kind == PartitionReadKind::Gather && kind == ExchangeKind::Gather), "read/exchange kind mismatch");
                     if (port.kind == PartitionReadKind::Shuffle) {
                         auto owner = bucket_owners.emplace(std::make_pair(port.port,ref.partition),task.id);

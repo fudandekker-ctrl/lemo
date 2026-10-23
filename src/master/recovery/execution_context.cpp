@@ -119,11 +119,13 @@ void verify_execution_inputs(const QueryExecutionContext &context) {
 void save_coalesced_result_plan(const std::filesystem::path &directory, const ExecutionPlan &original,
     const Materialization &source, const CoalescedResultPlan &decision, const Materialization *secondary) {
     require(bool(decision.secondary_source) == bool(secondary), "adaptive source count mismatch");
-    const auto candidate = secondary ? coalesce_join_partitions(original, decision.consumer_stage, source, *secondary, decision.target_bytes) :
+    require(!decision.broadcast_right || secondary, "broadcast decision requires both sources");
+    const auto candidate = decision.broadcast_right ? broadcast_join_partitions(original, decision.consumer_stage, source, *secondary, decision.target_bytes) :
+        secondary ? coalesce_join_partitions(original, decision.consumer_stage, source, *secondary, decision.target_bytes) :
         coalesce_stage_partitions(original, decision.consumer_stage, source, decision.target_bytes);
     require(candidate.has_value() && candidate->producer_generation == decision.producer_generation &&
         candidate->producer_stage == decision.producer_stage && candidate->original_plan_sha256 == decision.original_plan_sha256 &&
-        candidate->revised_stages == decision.revised_stages && candidate->task_groups == decision.task_groups &&
+        candidate->broadcast_right == decision.broadcast_right && candidate->revised_stages == decision.revised_stages && candidate->task_groups == decision.task_groups &&
         candidate->selected == decision.selected && candidate->query_id == decision.query_id &&
         encode_plan(candidate->plan, decision.query_id) == encode_plan(decision.plan, decision.query_id), "adaptive decision differs from materialization");
     if (secondary) require(candidate->secondary_source && candidate->secondary_source->stage == decision.secondary_source->stage &&
@@ -134,8 +136,10 @@ void save_coalesced_result_plan(const std::filesystem::path &directory, const Ex
     require(encode_plan(load_plan(directory / "execution.plan", decision.query_id), decision.query_id) == encode_plan(original, decision.query_id),
         "adaptive original plan differs from checkpoint");
     std::ostringstream out;
-    out << "CSPARK_RESULT_COALESCING " << (secondary ? 3 : 2) << '\n' << std::quoted(decision.query_id) << ' '
-        << std::quoted(decision.original_plan_sha256) << ' ' << candidate->consumer_stage << ' ' << candidate->producer_stage << ' '
+    out << "CSPARK_RESULT_COALESCING " << (decision.broadcast_right ? 4 : (secondary ? 3 : 2)) << '\n' << std::quoted(decision.query_id) << ' '
+        << std::quoted(decision.original_plan_sha256) << ' ';
+    if (decision.broadcast_right) out << std::quoted("broadcast_right") << ' ';
+    out << candidate->consumer_stage << ' ' << candidate->producer_stage << ' '
         << candidate->producer_generation << ' ' << decision.target_bytes << ' ' << decision.selected.size() << '\n';
     for (const auto &id : decision.selected) out << id.task_id << ' ' << id.attempt_id << '\n';
     if (secondary) {
@@ -172,10 +176,12 @@ std::optional<ExecutionPlan> load_coalesced_result_plan(const std::filesystem::p
         "adaptive record changed while reading");
     std::istringstream in(text); std::string magic;
     require(bool(in >> magic) && magic == "CSPARK_RESULT_COALESCING", "invalid adaptive record");
-    const auto version = number(in, 3); require(version >= 1, "invalid adaptive version");
+    const auto version = number(in, 4); require(version >= 1, "invalid adaptive version");
     require(quoted(in) == query, "adaptive query mismatch");
     const auto digest = quoted(in);
     require(digest == fingerprint_local_file(directory / "execution.plan").sha256, "adaptive base plan mismatch");
+    const bool broadcast = version == 4;
+    if (broadcast) require(quoted(in) == "broadcast_right", "unknown adaptive transformation");
     const auto consumer = version >= 2 ? static_cast<uint32_t>(number(in, UINT32_MAX)) : original.result_stage;
     const auto parent = static_cast<uint32_t>(number(in, UINT32_MAX));
     const auto generation = number(in, UINT64_MAX), target = number(in, UINT64_MAX), count = number(in, 10000);
@@ -208,7 +214,8 @@ std::optional<ExecutionPlan> load_coalesced_result_plan(const std::filesystem::p
             secondary->blocks.push_back({manifest.identity, output});
     }
     const auto encoded = quoted(in); in >> std::ws; require(in.eof(), "adaptive record trailing data");
-    const auto replay = secondary ? coalesce_join_partitions(original, consumer, source, *secondary, target) :
+    const auto replay = broadcast ? broadcast_join_partitions(original, consumer, source, *secondary, target) :
+        secondary ? coalesce_join_partitions(original, consumer, source, *secondary, target) :
         coalesce_stage_partitions(original, consumer, source, target);
     require(replay.has_value() && encode_plan(replay->plan, query) == encoded, "adaptive mapping cannot be replayed");
     return replay->plan;

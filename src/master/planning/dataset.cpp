@@ -269,6 +269,54 @@ std::optional<CoalescedResultPlan> coalesce_join_partitions(const ExecutionPlan 
     validate_plan(result.plan);
     return result;
 }
+std::optional<CoalescedResultPlan> broadcast_join_partitions(const ExecutionPlan &plan, uint32_t stage_id,
+    const Materialization &left, const Materialization &right, uint64_t max_bytes) {
+    require(max_bytes > 0, "zero adaptive broadcast limit");
+    // Reuse complete dual-source/key/bucket validation and the existing safe
+    // downstream-chain eligibility. This proof is discarded, not activated.
+    auto proof = coalesce_join_partitions(plan, stage_id, left, right, UINT64_MAX);
+    if (!proof) return {};
+    const auto stage = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == stage_id; });
+    const auto join = std::find_if(stage->local_plan->nodes.begin(), stage->local_plan->nodes.end(),
+        [](const auto &n) { return n.kind == LocalNodeKind::InnerJoin; });
+    auto child = join->children[1]; uint32_t port = 0;
+    while (true) {
+        const auto node = std::find_if(stage->local_plan->nodes.begin(), stage->local_plan->nodes.end(), [&](const auto &n) { return n.id == child; });
+        if (node->kind == LocalNodeKind::Input) { port = node->input_port; break; }
+        child = node->children.front();
+    }
+    const auto read = std::find_if(stage->tasks[0].input_ports.begin(), stage->tasks[0].input_ports.end(), [&](const auto &p) { return p.port == port; });
+    const auto output_port = stage->tasks[0].inputs[read->inputs[0]].producer->port;
+    uint64_t bytes = 0, rows = 0;
+    std::vector<PlanInput> blocks;
+    for (const auto &block : right.blocks) if (block.output.port == output_port) {
+        if (block.output.bytes > max_bytes - bytes || block.output.rows > 100000 - rows) return {};
+        bytes += block.output.bytes; rows += block.output.rows;
+        PlanInput input; input.producer = ProducerPartition{block.producer.stage_id, block.producer.task_id, block.output.partition, block.output.port};
+        blocks.push_back(std::move(input));
+    }
+    if (blocks.empty() || bytes > (64ULL * 1024 * 1024) / stage->tasks.size()) return {};
+    std::sort(blocks.begin(), blocks.end(), [](const auto &a, const auto &b) {
+        return std::tie(a.producer->task_id,a.producer->partition) < std::tie(b.producer->task_id,b.producer->partition);
+    });
+    proof->plan = plan; proof->broadcast_right = true; proof->target_bytes = max_bytes;
+    proof->revised_stages = {stage_id}; proof->task_groups.clear();
+    auto &updated = *std::find_if(proof->plan.stages.begin(), proof->plan.stages.end(), [&](const auto &s) { return s.id == stage_id; });
+    for (auto &task : updated.tasks) {
+        const auto original = task.inputs; task.inputs.clear();
+        for (auto &binding : task.input_ports) {
+            const auto indices = binding.inputs; binding.inputs.clear();
+            if (binding.port == port) {
+                binding.kind = PartitionReadKind::Broadcast;
+                for (const auto &block : blocks) { binding.inputs.push_back(static_cast<uint32_t>(task.inputs.size())); task.inputs.push_back(block); }
+            } else for (auto index : indices) { binding.inputs.push_back(static_cast<uint32_t>(task.inputs.size())); task.inputs.push_back(original.at(index)); }
+        }
+        if (task.inputs.size() > 10000) return {};
+        proof->task_groups.push_back({task.id});
+    }
+    validate_plan(proof->plan);
+    return proof;
+}
 std::vector<std::vector<PlanInput>> group_source_inputs(const std::vector<PlanInput> &inputs,
     uint64_t target_bytes, uint64_t open_cost_bytes, const std::map<std::string, TableStatistics> &file_statistics) {
     require(target_bytes > 0, "zero scan target size");

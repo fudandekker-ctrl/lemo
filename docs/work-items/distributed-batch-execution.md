@@ -193,6 +193,18 @@ QueryService 以同一注册表锁管理全服务和各 Query 的 result_reserve
 
 维护未运行 plan_service 检查：小共享预算下原结果读到 EOF 仍占额度，保留多个结果直到新查询在任何结果下载前被 54000 拒绝，关闭并释放原结果后相同规模新查询成功；所有保留目录最终清理。源码核对同时修正上一片 fixture 忽略 service session- 命名空间的路径。只做源码/差异核对，未启动构建、测试、基准或运行验证。远端按需读取、运行时 Join 切换、倾斜与扫描配置仍在目标内继续推进。
 
+## Hash 物化到右侧广播的运行时切换（2026-10-24）
+
+broadcast_join_partitions 复用既有双源完整物化、键/桶配对和安全下游链证明，再在原计划上只改 Join 任务读取：左侧原桶与任务 ID 不变；右侧按生产 task/bucket 排序的全部块复制到每个消费端口，read kind 改 Broadcast，引用原 Hash Exchange。物理校验新增 Broadcast/Hash 组合，但仍要求每任务覆盖该端口全部已声明块，不能只广播一个桶；生产输出、选中 Attempt 权威和父依赖不变。
+
+门槛默认右侧存储字节 <=8 MiB、行数 <=100000、复制字节 <=64 MiB，并保持每任务 10000 输入上限。统计只按被消费端口计，Parquet 空块开销不忽略；没有解码内存测量或性能结论。当前只在原成对合并证明可建立时进入，保留两个以上消费者、普通 InnerJoin/Filter 输入、无融合聚合/Union、无分支纯逐行后续链的限制，不冒充通用 Join/AQE。候选不适用时仍用原成对合并。
+
+Coordinator prepare 在派发前持久发布决策；同一 result-coalescing.plan 增加 v4，在摘要后写明确 broadcast_right 类型，随后原双侧 Stage/generation/Attempt 绑定与有效计划。保存及恢复分别重验双侧、调用同一转换并逐编码核对。恢复固定布局；父输出重算仍由当前 Tracker 选中 Attempt 解析，生成新的 Remote v7 广播摘要标记，缓存身份沿选中块变化，不取旧缓存替代新权威。每查询仍最多一次激活。
+
+参考固定 Spark v4.0.1 DynamicJoinSelection 对已物化 QueryStage/mapStats 的使用与 JoinSelectionHelper 的运行时大小选择职责；本实现没有移植 sort-merge Join、local shuffle reader 或空桶比例启发式，只改现有 DuckDB Join 的数据分发。静态 Shuffle 是初始布局参数，当前没有 SQL 强制策略 hint 契约。
+
+维护未运行检查：纯转换保留左桶并完整广播右块、阈值拒绝、v4 双源重放、缺回执拒绝和不完整 Broadcast 输入拒绝；网络自 Join fixture 从四桶 Hash 起步，要求选中任务数保持、v4 journal、各请求携带完整广播摘要，并继续袋语义/有效版本统计对照。旧纯成对合并 v3 fixture 保留。只做源码/差异核对，未启动构建、测试、基准或业务运行。Join 融合聚合、倾斜、更多 AQE 激活、远端结果按需读取和扫描配置仍继续推进。
+
 ## 验证状态（当前）
 
 遵守用户当前约束：仅编辑代码、维护检查代码并做只读源码/差异核对；未启动构建、测试、基准或运行验收。当前改动未编译、未运行验证，历史通过不覆盖本批。目标保持进行中。
