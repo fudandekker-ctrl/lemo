@@ -107,13 +107,40 @@ int main(int argc, char **argv) {
         rejected = false;
         try { client.begin_write(mismatched); } catch (const CatalogConflict &) { rejected = true; }
         check(rejected, "remote prepare payload conflict lost type");
+        // New RPCs must preserve immutable descriptors and bounded non-flattened indexes.
+        const PublishedFile remote_group{pending.metadata_uri, 123, std::string(64, 'a')};
+        client.register_reference_group(pending.request_id, remote_group, {request.metadata_uri});
+        check(client.reference_group_registered(pending.table_id, remote_group), "remote group lookup failed");
+        check(client.reference_index(pending.request_id)->groups.empty(), "legacy pending seal changed representation");
+        check(client.snapshot_reference_index(request.table_id, 1)->groups.empty(), "old snapshot index not readable");
+        CatalogCommit group_write{"remote-group-index", "group-table", "group-orders", 0,
+                                  "s3://bucket/remote-group-root", raw_schema()};
+        const PublishedFile group_object{"s3://bucket/remote-manifest", 30, std::string(64, 'b')};
+        const std::string group_leaf = "s3://bucket/remote-group-data";
+        client.begin_write(group_write); client.reserve_files(group_write.request_id, {group_write.metadata_uri, group_object.uri, group_leaf});
+        client.record_published_file(group_write.request_id, {group_write.metadata_uri, 20, std::string(64, 'c')});
+        client.record_published_file(group_write.request_id, group_object);
+        client.record_published_file(group_write.request_id, {group_leaf, 40, std::string(64, 'd')});
+        client.register_reference_group(group_write.request_id, group_object, {group_leaf});
+        client.register_reference_group(group_write.request_id, group_object, {group_leaf});
+        client.seal_reference_groups(group_write.request_id, {group_write.metadata_uri}, {group_object});
+        client.seal_reference_groups(group_write.request_id, {group_write.metadata_uri}, {group_object});
+        check(client.reference_index(group_write.request_id)->groups.size() == 1 &&
+              client.references(group_write.request_id)->size() == 3 && client.commit(group_write).revision == 1,
+              "remote hierarchical publication or legacy lookup failed");
         NetworkClient wire(service.endpoint);
         for (const auto &bad : {"CSPARK_CATALOG 2 load \"orders\" 0", "CSPARK_CATALOG 1 load \"orders\" -1",
-                              "CSPARK_CATALOG 1 load \"orders\" 0 trailing", "CSPARK_CATALOG 1 garbage"})
+                              "CSPARK_CATALOG 1 load \"orders\" 0 trailing", "CSPARK_CATALOG 1 garbage",
+                              "CSPARK_CATALOG 1 reference-index \"unknown\" trailing",
+                              "CSPARK_CATALOG 1 seal-reference-groups \"pending-write\" -1",
+                              "CSPARK_CATALOG 1 snapshot-reference-index \"orders\" -1"})
             check(wire.service(bad).find("CSPARK_CATALOG 1 error") == 0, "malformed request accepted");
         service.stop();
         service.start(argv[1], root / "restarted", root / "catalog.sqlite");
         CatalogClient restarted(service.endpoint);
+        check(restarted.snapshot_reference_index(group_write.table_id, 1)->groups.size() == 1 &&
+              restarted.reference_group_registered(group_write.table_id, group_object) &&
+              restarted.commit(group_write).revision == 1, "restart lost hierarchical RPC commit");
         check(restarted.committed(changed.request_id)->revision == 2, "restart lost commit outcome");
         check(restarted.commit(request).revision == 1 && restarted.load("orders").revision == 2,
               "old replay changed current pointer after restart");

@@ -14,15 +14,31 @@
 
 新写入采用 `CSPARK_INTERNAL_TABLE 2`，身份、Schema、父版本不变，文件清单替换为内嵌 manifest-list。每项包含 kind（manifest/legacy-v1）、绝对路径、元信息字节数和 SHA-256、文件数、总行数和数据字节数。列表完整描述本快照的有效集合，不沿 parent 链合并差量。尚未拆出独立的 manifest-list 对象，不做多级树索引。
 
-`CSPARK_INTERNAL_MANIFEST 1` 包含 table ID 和完整 Parquet 文件描述（path/rows/bytes/SHA-256）。新写入以最多 512 个文件分片，在本操作目录生成 `manifest-N.txt`。格式解码器单 manifest 最多 10000 个文件，v2 索引最多 10000 项、声明文件总数最多 1000000，单对象 8 MiB。**这些是格式防护上限，不是当前表容量承诺**：Catalog 仍要求每个写入的完整引用集合不超过 10000 项/1 MiB，文件、manifest、当前 metadata、parent 都占项数；实际可提交数据文件数低于 10000。本轮不放宽 Catalog/协议容量。
+`CSPARK_INTERNAL_MANIFEST 1` 包含 table ID 和完整 Parquet 文件描述（path/rows/bytes/SHA-256）。新写入以最多 512 个文件分片，在本操作目录生成 `manifest-N.txt`。格式解码器单 manifest 最多 10000 个文件，v2 索引最多 10000 项、声明文件总数最多 1000000，单对象 8 MiB。**这些是格式防护上限，不是运行容量承诺**。T05 分层索引将 10000 项/1 MiB 限制应用于快照直接根集合和每个 manifest 成员集合，而非全表数据文件并集；直接根包含 metadata、parent 与 manifest。本次写入的所有权登记仍受原 10000 对象/1 MiB 上限约束，RPC 帧仍为 8 MiB。v1 平铺路径仍受原全表限制。
 
 prepare 通过确定性编码计算新 manifest 指纹，将描述写入不可变 operation.txt；不用先生成未预留对象。seal 在 reserve 后发布数据和新 manifest，确认真实指纹，最后发布候选快照并 seal 完整引用。append 只增加本次 manifest，候选重试保留同一路径/内容，不重写已有 manifest；overwrite 不引用旧集合。创建空表是零 manifest，零行写入仍产生一个包含零行数据文件的 manifest。
 
 已有 v1 快照可作为只读 legacy-v1 manifest 桥接：绑定原快照字节数/SHA-256，读时核对 v1 格式、table ID 和完整 Schema，再读取其文件集合。仅支持 v1 桥接，不递归解析任意快照图；不改写旧文件。已存在 operation.txt 的版本决定恢复编码，旧 v1 操作仍按原完整列表编码提交，即使重试基准已经是 v2；不更改原日志/回执含义。旧二进制不能读新 v2 元信息，需要协同升级读写端。
 
-读规划和引用收集逐 manifest 检查指纹、表身份、摘要与真实清单的一致性，并拒绝跨 manifest 的重复数据路径、缺失对象及溢出；失败不能降级为空表。Catalog 完整引用包括所有 manifest 和数据文件，legacy 桥接与 parent 重合时去重。历史快照继续永久保留；显式 reclaim 仅删除本操作拥有且获确认、已围栏的 manifest/metadata/数据，复用的旧 manifest 归原操作并受历史引用保护。
+读规划逐 manifest 检查指纹、表身份、摘要与真实清单的一致性，并拒绝跨 manifest 的重复数据路径、缺失对象及溢出；失败不能降级为空表。T05 引用收集仅在注册新 manifest 或一次性导入旧 manifest 时展开文件，完整关系通过分层索引保留；legacy 桥接与 parent 重合时根去重。历史快照继续永久保留；显式 reclaim 仅删除本操作拥有且获确认、已围栏的 manifest/metadata/数据，复用的旧 manifest 归原操作并受历史引用保护。
 
-本轮减少快照及候选日志中的数据描述复制。prepare/rebase 在 v2 基准上只读快照索引；seal 的安全引用检查和读规划仍是全文件规模，不宣称整个提交变为 O(新增文件)。未增加 manifest 合并、分区统计裁剪、缓存、独立清单服务、快照 GC 或分布式存储。本轮按用户要求未运行测试或性能测量。
+T04 减少快照及候选日志中的数据描述复制；T05 继续复用 Catalog 的 manifest 成员关系。prepare/rebase 在 v2 基准上只读快照索引；正常 seal/commit 的索引工作量为根/manifest 数量加新成员规模，不再把历史文件复制进每个快照。读规划仍展开全文件，一次性旧索引导入、旧展开式查询以及回收查询另计；没有运行性能测量，不宣称整个 SQL 或提交只与新增文件数相关。未增加 manifest 合并、分区统计裁剪、缓存、独立清单服务、快照 GC 或分布式存储。本轮按用户要求未运行测试或性能测量。
+
+## Catalog 两层引用索引（T05）
+
+Catalog 保留原 `write_references` / `snapshot_references` 平铺表和封存标记，增加不可变 `reference_groups`（规范化对象 URI、table ID、元信息字节数/SHA-256）、`reference_group_members`（group URI → leaf URI）及 `write_reference_groups` / `snapshot_reference_groups`（操作/快照 → group）。仅两层，不允许成员本身成为 group 或 group URI 作为已有成员；不做任意递归图和组级 GC。
+
+`register_reference_group` 要求 Prepared 请求、本操作确认发布的 group 对象，或同表历史 metadata 桥接。组成员必须未被围栏，已拥有文件须属于本操作且有 checksum 确认，或归已提交操作；可信旧来源允许无 owner。外部 group metadata 需要属于同表历史快照；本操作 checksum 确认与对象描述必须一致。组与成员一旦登记不能改写，原样重放只确认原记录。Catalog 不读取 manifest，不独立证明内容；绑定与解析由内部 transaction 完成，沿用可信发布确认边界。
+
+新 v2 seal 首先确认已有 group 的 table ID、大小、SHA-256；已索引的旧 manifest 不重读成员。对未索引的继承 manifest 做一次完整快照联合校验，再逐片登记；新 manifest 校验并登记一次。`seal_reference_groups` 在同一 SQLite 写事务登记 metadata/parent/group 直接根、关联 group 并封存；新接入 group 逐成员验证，已经被历史快照保护的 group 只检查其对象状态。group 的成员关系保持不可变，历史快照永久保留，所以可跳过已保护组的旧成员扫描。
+
+commit 在原 SQLite 原子提交点校验根和 group，复制根及 group 关联到历史索引，与 CAS、回执、终态一起生效；不复制 group 成员。rebase 原子清除旧操作根/group 关联及 seal，保留所有权、发布确认和不可变 group；重新 seal 后才可提交。Unknown 仍先查证，任何网络失败不授权换身份或清理。
+
+文件预留和 orphan 围栏都增加 group 成员可达性检查：由 Prepared/Committed 操作或历史快照关联的 group，其成员也受保护；group 对象自身作为直接根受保护。没有被关联的组记录本身不构成保留根；放弃后仅原有确认、所有权与围栏条件满足的文件可回收。跨角色的确认、取消与恢复入口不变。
+
+兼容采用增量建表，不重写旧行。v1 继续平铺。已封存的 T04 v2 平铺事务若展开闭包完全一致，允许新版按原 seal 恢复，但不会静默迁移其记录。新事务可以引用一次性导入的旧 manifest 成员集合。旧 `references` / `snapshot_references` 继续返回完整去重展开结果，超过 10000 项或 1 MiB 明确失败，禁止截断；新 `reference_index` / `snapshot_reference_index` 返回有界根和 group 描述，不展开。旧 backfill 对已有分层索引只能确认完整闭包，不能更改表示。
+
+兼容指新版程序读取旧数据库和恢复旧操作，不意味着旧二进制理解新 group 的回收保护。Catalog 服务与客户端需一起升级；引入分层提交后不能直接降级运行旧 Catalog 服务/回收器。未实现自动回填整个库、过期、后台清理或 HA。
 
 ## 状态与提交点
 

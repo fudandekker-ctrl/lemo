@@ -6,6 +6,7 @@
 #include <iostream>
 #include <sstream>
 #include <iomanip>
+#include <set>
 #include <thread>
 #include <unistd.h>
 using namespace cspark;
@@ -117,6 +118,9 @@ int main() {
         check(client.snapshot_references(race_base.table_id, race_base.revision + 2)->size() >= 7,
               "committed reference index omitted manifests or data");
         const auto left_hash = fingerprint_local_file(left_manifest), right_hash = fingerprint_local_file(right_manifest);
+        const auto hierarchical = client.snapshot_reference_index(race_base.table_id, race_base.revision + 2);
+        check(hierarchical && hierarchical->groups.size() == 4 && hierarchical->roots.size() == 6,
+              "snapshot copied data leaves instead of attaching manifest groups");
         const auto head = client.load("orders");
         check(successes == 2 && head.revision == race_base.revision + 2, "concurrent append lost a commit");
         const auto all = InternalTableFormat{}.plan(head, LocalFileIO{});
@@ -346,6 +350,31 @@ int main() {
               "manifest chunking or inherited reference reuse changed");
         tx.abort(sharded.operation);
         check(tx.reclaim(sharded.operation) == 0, "prepare-only manifest was treated as published");
+        // Simulate a T04 v2 operation sealed with a flat index before upgrade.
+        auto flat_v2 = write("flat-v2-upgrade", t2, decimal2, 2); tx.prepare(flat_v2);
+        const auto flat_dir = warehouse / "operations" / flat_v2.operation;
+        std::istringstream flat_journal(LocalFileIO{}.read_metadata((flat_dir / "operation.txt").string()));
+        flat_journal >> magic >> journal_version >> mode >> std::quoted(query) >> std::quoted(candidate_text);
+        const auto flat_candidate = decode_internal_snapshot(candidate_text);
+        const auto flat_request = *client.write_request(flat_v2.operation);
+        const auto own_manifest = flat_candidate.manifests.back();
+        auto flat_file = flat_v2.selected[0].file; flat_file.path = (flat_dir / "data-0.parquet").string();
+        client.reserve_files(flat_v2.operation, {flat_file.path, own_manifest.path, flat_request.metadata_uri});
+        publish_local_file(decimal2, flat_file.path);
+        { std::ofstream out(own_manifest.path); out << encode_internal_manifest({t2.table_id, {flat_file}}); }
+        { std::ofstream out(flat_request.metadata_uri); out << candidate_text; }
+        for (const auto &uri : {flat_file.path, own_manifest.path, flat_request.metadata_uri}) {
+            const auto fp = fingerprint_local_file(uri);
+            client.record_published_file(flat_v2.operation, {uri, static_cast<int64_t>(fp.bytes), fp.sha256});
+        }
+        std::set<std::string> flat_refs{flat_request.metadata_uri, t2.metadata_uri};
+        for (const auto &m : flat_candidate.manifests) flat_refs.insert(m.path);
+        for (const auto &f : internal_snapshot_files(flat_candidate, LocalFileIO{})) flat_refs.insert(f.path);
+        client.seal_references(flat_v2.operation, {flat_refs.begin(), flat_refs.end()});
+        const auto flat_committed = tx.commit(flat_v2.operation);
+        check(client.snapshot_reference_index(t2.table_id, flat_committed.revision)->groups.empty() &&
+              InternalTableFormat{}.plan(flat_committed, LocalFileIO{}).table.statistics->rows == 6,
+              "old sealed v2 transaction changed index or lost data during recovery");
         auto wrong_identity = t2; wrong_identity.table_id = "another-table";
         rejects([&] { InternalTableFormat{}.plan(wrong_identity, LocalFileIO{}); }, "metadata identity mismatch accepted");
         server.stop(); server.join();

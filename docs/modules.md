@@ -134,3 +134,5 @@ P06 将公共构建拆为 `cspark_query_plan` / `cspark_query_protocol` 和执�
 `plan/statement.*` 是查询侧公共逻辑 Statement（输入 BoundPlan 与单一可选 INSERT 目标），`protocol/write_result.*` 是提交结果编码；二者属于 frontend-only 构建闭包，不依赖 DuckDB 或角色实现。`pg/plan_adapter.c` 保存 SELECT 输入与目标权限，`runtime.c` 运行无行描述的写 Portal，`pg_gateway.cpp` 刷新输入/目标上下文、复用同身份提交并等待提交回执。
 
 master 的 ClusterWriteResolver 只返回执行计划和有效结果发布回调；CLI cluster 负责内部表注册、Writer sink 及 transaction 组合。master 在 Query 锁下裁决取消与 publication，在锁外执行发布，不链接 Catalog/TX 实现。`append_internal_table_sink` 归 CLI，在 internal-sql 和常驻入口之间复用。PG core 补丁只允许非 RETURNING INSERT 走既有外部 Portal 策略，不引入 PG ModifyTable/业务 Executor。
+
+T05 Catalog 在原持久化后端中维护不可变 URI 引用组及操作/快照关联，提供封存、原子提交与可达性围栏；不解析 manifest 或依赖 table/transaction 实现。内部 transaction 解析/验证 manifest 并登记成员，复用已登记旧组。旧平铺索引与接口保留，角色依赖不变。

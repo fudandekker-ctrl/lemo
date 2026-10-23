@@ -311,13 +311,36 @@ void seal_locked(CatalogClient &catalog, const fs::path &dir, const Journal &j) 
     immutable_text(r.metadata_uri, encode_internal_snapshot(j.candidate));
     const auto digest = fingerprint_local_file(r.metadata_uri);
     catalog.record_published_file(r.request_id, {r.metadata_uri, static_cast<int64_t>(digest.bytes), digest.sha256});
-    std::vector<std::string> refs{r.metadata_uri};
-    if (!j.candidate.parent_metadata.empty()) refs.push_back(j.candidate.parent_metadata);
-    for (const auto &manifest : j.candidate.manifests) refs.push_back(manifest.path);
-    for (const auto &f : internal_snapshot_files(j.candidate, LocalFileIO{})) refs.push_back(f.path);
-    // A legacy bridge may also be the parent metadata object.
-    std::sort(refs.begin(), refs.end()); refs.erase(std::unique(refs.begin(), refs.end()), refs.end());
-    catalog.seal_references(r.request_id, refs);
+    std::vector<std::string> roots{r.metadata_uri};
+    if (!j.candidate.parent_metadata.empty()) roots.push_back(j.candidate.parent_metadata);
+    if (j.candidate.version == 1) {
+        for (const auto &f : j.candidate.files) roots.push_back(f.path);
+        std::sort(roots.begin(), roots.end()); roots.erase(std::unique(roots.begin(), roots.end()), roots.end());
+        catalog.seal_references(r.request_id, roots);
+        return;
+    }
+    std::vector<PublishedFile> groups;
+    std::vector<size_t> missing;
+    const auto own = new_manifest_refs(dir, j);
+    const auto inherited_manifests = j.candidate.manifests.size() - own.size();
+    bool bootstrap = false;
+    for (size_t i = 0; i < j.candidate.manifests.size(); ++i) {
+        const auto &m = j.candidate.manifests[i];
+        groups.push_back({m.path, static_cast<int64_t>(m.fingerprint.bytes), m.fingerprint.sha256});
+        if (!catalog.reference_group_registered(j.candidate.table_id, groups.back())) {
+            missing.push_back(i); bootstrap |= i < inherited_manifests;
+        }
+    }
+    // One-time import of pre-index manifests validates their complete union.
+    // Once registered, ordinary append/rebase only handles manifest descriptors.
+    if (bootstrap) internal_snapshot_files(j.candidate, LocalFileIO{});
+    for (const auto i : missing) {
+        auto single = j.candidate; single.manifests = {j.candidate.manifests[i]};
+        std::vector<std::string> leaves;
+        for (const auto &f : internal_snapshot_files(single, LocalFileIO{})) leaves.push_back(f.path);
+        catalog.register_reference_group(r.request_id, groups[i], leaves);
+    }
+    catalog.seal_reference_groups(r.request_id, roots, groups);
 }
 }
 InternalTransaction::InternalTransaction(CatalogClient &catalog, fs::path warehouse) : catalog_(catalog) {

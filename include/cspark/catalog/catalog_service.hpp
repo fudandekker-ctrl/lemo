@@ -22,6 +22,13 @@ public:
     void record_published_file(const std::string &request_id, const PublishedFile &file);
     std::vector<PublishedFile> published_files(const std::string &request_id);
     void seal_references(const std::string &request_id, const std::vector<std::string> &uris);
+    void register_reference_group(const std::string &request_id, const PublishedFile &object,
+                                  const std::vector<std::string> &leaves);
+    bool reference_group_registered(const std::string &table_id, const PublishedFile &object);
+    void seal_reference_groups(const std::string &request_id, const std::vector<std::string> &roots,
+                               const std::vector<PublishedFile> &groups);
+    std::optional<ReferenceIndex> reference_index(const std::string &request_id);
+    std::optional<ReferenceIndex> snapshot_reference_index(const std::string &table_id, int64_t revision);
     std::optional<std::vector<std::string>> references(const std::string &request_id);
     void backfill_references(const std::string &table_id, int64_t revision, const std::string &metadata_uri,
         const std::vector<std::string> &uris);

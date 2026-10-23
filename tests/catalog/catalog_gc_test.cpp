@@ -46,6 +46,87 @@ int main() {
         check(reopened.fence_orphan_files(orphan.request_id).size() == 2, "restart lost fence");
         auto later = next; later.request_id = "later"; later.expected_revision = 2; later.metadata_uri = "s3://bucket/later.json";
         conflict([&] { reopened.commit(later); });
+        // Hierarchical edges are immutable, reused and part of the same commit/GC boundary.
+        auto grouped = later; grouped.request_id = "grouped"; grouped.metadata_uri = "s3://bucket/grouped.json";
+        PublishedFile manifest{"s3://bucket/manifest", 32, std::string(64, 'd')};
+        const std::string leaf = "s3://bucket/group-leaf", external = "s3://bucket/external-leaf";
+        reopened.begin_write(grouped); reopened.reserve_files(grouped.request_id, {grouped.metadata_uri, manifest.uri, leaf});
+        reopened.record_published_file(grouped.request_id, {grouped.metadata_uri, 11, std::string(64, 'e')});
+        reopened.record_published_file(grouped.request_id, manifest);
+        reopened.record_published_file(grouped.request_id, {leaf, 22, std::string(64, 'f')});
+        reopened.register_reference_group(grouped.request_id, manifest, {leaf, external});
+        reopened.register_reference_group(grouped.request_id, manifest, {external, leaf});
+        check(reopened.reference_group_registered(grouped.table_id, manifest), "group lookup lost descriptor");
+        auto changed_manifest = manifest; changed_manifest.sha256 = std::string(64, 'a');
+        conflict([&] { reopened.reference_group_registered(grouped.table_id, changed_manifest); });
+        conflict([&] { reopened.register_reference_group(grouped.request_id, manifest, {leaf}); });
+        reopened.seal_reference_groups(grouped.request_id, {grouped.metadata_uri}, {manifest});
+        auto index = reopened.reference_index(grouped.request_id);
+        check(index && index->roots.size() == 2 && index->groups.size() == 1 &&
+              reopened.references(grouped.request_id)->size() == 4, "new index or old flattened lookup lost edges");
+        reopened.seal_reference_groups(grouped.request_id, {grouped.metadata_uri}, {manifest});
+        conflict([&] { reopened.seal_reference_groups(grouped.request_id, {grouped.metadata_uri}, {}); });
+        check(reopened.commit(grouped).revision == 3 && reopened.snapshot_reference_index(grouped.table_id, 3)->groups.size() == 1,
+              "commit lost hierarchical edges");
+        const auto closure = *reopened.snapshot_references(grouped.table_id, 3);
+        reopened.backfill_references(grouped.table_id, 3, grouped.metadata_uri, closure);
+        check(reopened.snapshot_reference_index(grouped.table_id, 3)->groups.size() == 1, "legacy backfill rewrote hierarchy");
+        auto reuse = grouped; reuse.request_id = "reuse-group"; reuse.expected_revision = 3; reuse.metadata_uri = "s3://bucket/reuse.json";
+        reopened.begin_write(reuse); reopened.reserve_files(reuse.request_id, {reuse.metadata_uri});
+        reopened.record_published_file(reuse.request_id, {reuse.metadata_uri, 15, std::string(64, 'b')});
+        conflict([&] { reopened.reserve_files(reuse.request_id, {external}); }); // Protect unowned leaves through the group.
+        reopened.seal_reference_groups(reuse.request_id, {reuse.metadata_uri, grouped.metadata_uri}, {manifest});
+        check(reopened.commit(reuse).revision == 4, "shared group commit failed");
+        CatalogStore group_restart(root / "catalog.sqlite");
+        check(group_restart.snapshot_reference_index(grouped.table_id, 4)->groups.size() == 1 &&
+              group_restart.snapshot_reference_index(legacy.table_id, 1)->groups.empty(), "restart lost new or legacy index");
+        // A v2 operation sealed by the old writer remains flat after exact recovery.
+        auto flat = reuse; flat.request_id = "old-flat-seal"; flat.expected_revision = 4; flat.metadata_uri = "s3://bucket/flat.json";
+        group_restart.begin_write(flat); group_restart.reserve_files(flat.request_id, {flat.metadata_uri});
+        group_restart.record_published_file(flat.request_id, {flat.metadata_uri, 9, std::string(64, 'c')});
+        group_restart.seal_references(flat.request_id, {flat.metadata_uri, manifest.uri, leaf, external});
+        group_restart.seal_reference_groups(flat.request_id, {flat.metadata_uri}, {manifest});
+        check(group_restart.reference_index(flat.request_id)->groups.empty(), "old flat seal was silently rewritten");
+        group_restart.commit(flat);
+        auto pending_group = flat; pending_group.request_id = "pending-group"; pending_group.expected_revision = 5;
+        pending_group.metadata_uri = "s3://bucket/pending-group.json";
+        group_restart.begin_write(pending_group); group_restart.reserve_files(pending_group.request_id, {pending_group.metadata_uri});
+        group_restart.record_published_file(pending_group.request_id, {pending_group.metadata_uri, 12, std::string(64, 'd')});
+        group_restart.seal_reference_groups(pending_group.request_id, {pending_group.metadata_uri}, {manifest});
+        auto advance = flat; advance.request_id = "advance-for-rebase"; advance.expected_revision = 5; advance.metadata_uri = "s3://bucket/advance.json";
+        group_restart.begin_write(advance); group_restart.reserve_files(advance.request_id, {advance.metadata_uri});
+        group_restart.record_published_file(advance.request_id, {advance.metadata_uri, 13, std::string(64, 'e')});
+        group_restart.seal_references(advance.request_id, {advance.metadata_uri}); group_restart.commit(advance);
+        auto rebased = pending_group; rebased.expected_revision = 6; rebased.metadata_uri += ".retry";
+        group_restart.rebase_write(pending_group, rebased);
+        check(!group_restart.reference_index(pending_group.request_id), "rebase retained old reference seal");
+        group_restart.reserve_files(pending_group.request_id, {rebased.metadata_uri});
+        group_restart.record_published_file(pending_group.request_id, {rebased.metadata_uri, 14, std::string(64, 'f')});
+        group_restart.seal_reference_groups(pending_group.request_id, {rebased.metadata_uri}, {manifest});
+        group_restart.abort_write(pending_group.request_id);
+        const auto abandoned = group_restart.fence_orphan_files(pending_group.request_id);
+        check(abandoned.size() == 2, "aborted reuse reclaimed shared group or leaves");
+        // More than 10000 total leaves remain representable without inflating per-snapshot roots.
+        auto large = rebased; large.request_id = "large-group-index"; large.metadata_uri = "s3://bucket/large-index.json";
+        group_restart.begin_write(large); group_restart.reserve_files(large.request_id, {large.metadata_uri});
+        group_restart.record_published_file(large.request_id, {large.metadata_uri, 10, std::string(64, 'a')});
+        std::vector<PublishedFile> large_groups;
+        for (int part = 0; part < 2; ++part) {
+            PublishedFile object{"s3://bucket/large-manifest-" + std::to_string(part), 100, std::string(64, 'b')};
+            group_restart.reserve_files(large.request_id, {object.uri}); group_restart.record_published_file(large.request_id, object);
+            std::vector<std::string> leaves;
+            for (int i = 0; i < 5001; ++i) leaves.push_back("s3://bucket/large-" + std::to_string(part) + "-" + std::to_string(i));
+            group_restart.register_reference_group(large.request_id, object, leaves); large_groups.push_back(object);
+        }
+        group_restart.seal_reference_groups(large.request_id, {large.metadata_uri}, large_groups);
+        const auto large_head = group_restart.commit(large);
+        const auto large_index = group_restart.snapshot_reference_index(large.table_id, large_head.revision);
+        check(large_index && large_index->roots.size() == 3 && large_index->groups.size() == 2,
+              "large reference index flattened its leaf sets");
+        bool legacy_limit = false;
+        try { group_restart.snapshot_references(large.table_id, large_head.revision); }
+        catch (const std::runtime_error &) { legacy_limit = true; }
+        check(legacy_limit, "legacy lookup silently truncated a large index");
         // A legacy commit racing the first fence either blocks GC by creating an
         // unindexed snapshot, or loses to the durable strict-commit gate.
         for (int round = 0; round < 8; ++round) {

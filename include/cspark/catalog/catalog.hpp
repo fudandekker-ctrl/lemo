@@ -36,6 +36,10 @@ struct PublishedFile {
     int64_t bytes;
     std::string sha256{}; // Empty only for legacy acknowledgements.
 };
+struct ReferenceIndex {
+    std::vector<std::string> roots;
+    std::vector<PublishedFile> groups; // Immutable one-level object -> leaf sets.
+};
 enum class WriteState { Prepared, Committed, Aborted };
 
 // Durable service backend. Each call owns a connection; concurrent callers use
@@ -59,6 +63,13 @@ public:
     void record_published_file(const std::string &request_id, const PublishedFile &file) const;
     std::vector<PublishedFile> published_files(const std::string &request_id) const;
     void seal_references(const std::string &request_id, const std::vector<std::string> &uris) const;
+    void register_reference_group(const std::string &request_id, const PublishedFile &object,
+                                  const std::vector<std::string> &leaves) const;
+    bool reference_group_registered(const std::string &table_id, const PublishedFile &object) const;
+    void seal_reference_groups(const std::string &request_id, const std::vector<std::string> &roots,
+                               const std::vector<PublishedFile> &groups) const;
+    std::optional<ReferenceIndex> reference_index(const std::string &request_id) const;
+    std::optional<ReferenceIndex> snapshot_reference_index(const std::string &table_id, int64_t revision) const;
     std::optional<std::vector<std::string>> references(const std::string &request_id) const;
     void backfill_references(const std::string &table_id, int64_t revision, const std::string &metadata_uri,
         const std::vector<std::string> &uris) const;

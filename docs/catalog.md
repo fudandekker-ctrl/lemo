@@ -231,3 +231,23 @@ previous/next 必须保持 request ID、table ID、名称及完整 Schema，预�
 该接口只提供参数切换，是否允许刷新和新快照内容由格式事务层验证；现有外部适配不调用它。原 `begin_write` 仍拒绝改变 payload。新增 `revision-conflict` 响应映射为 `CatalogRevisionConflict`（继承 CatalogConflict），仅表示 begin/commit 的 head CAS 不匹配；其他冲突保留 conflict。未知/网络/存储错误不能触发自动追加刷新。服务和客户端需一起升级，旧客户端不识别新增响应。
 
 本轮已增加实现及回归用例，按用户要求没有运行测试；既有验证记录不涵盖此扩展。
+
+## 两层引用索引（T05）
+
+完整状态与兼容约束见[内部事务设计](design/internal-transactions.md#catalog-两层引用索引t05)。新增不可变 `reference_groups` / `reference_group_members`，操作与快照使用 `write_reference_groups` / `snapshot_reference_groups` 关联；旧平铺表保留。Catalog 不解析 manifest，可信 transaction 负责对象内容及成员关系验证。
+
+C++ Store/Client 新接口及 `CSPARK_CATALOG 1` wire：
+
+| 接口 / 操作 | 请求 | 响应 |
+|---|---|---|
+| register_reference_group / register-reference-group | request ID、group URI/bytes/SHA-256、成员数及 quoted URI 列表 | registered-group |
+| reference_group_registered / reference-group-registered | table ID、group URI/bytes/SHA-256 | registered-group / absent；描述不匹配为 conflict |
+| seal_reference_groups / seal-reference-groups | request ID、直接根数及列表、group 数及 URI/bytes/SHA-256 列表 | sealed |
+| reference_index / reference-index | request ID | reference-index，随后根数/列表、group 数/描述；未封存为 unsealed |
+| snapshot_reference_index / snapshot-reference-index | table ID、revision | 同上；未知快照报错 |
+
+每个直接根集合、单组成员集合各最多 10000 项/1 MiB；直接根自动包含 group URI 并去重。组对象最大 8 MiB、SHA-256 必须合法。仅一层 group→leaf，不允许自引用、嵌套及将已有叶改作组。每操作所有权和单帧原限制保留。
+
+原有 seal 仍绑定平铺集合。新版分层 seal 对已封存旧平铺事务，只接受完整闭包相同的恢复请求，并保留原行。旧查询接口完整展开且最多 10000 项/1 MiB，超限报错指向新索引查询；旧 backfill 不能改写已有分层索引。commit、rebase、文件预留与回收围栏在现有 SQLite 事务中纳入 group 关联，回收不依赖调用方传入完整文件清单。
+
+这是新版程序的旧数据/事务兼容，不提供旧二进制对新索引的理解；服务与客户端必须一起升级，不能在产生分层提交后直接降级旧 Catalog/回收器。本轮未运行测试。

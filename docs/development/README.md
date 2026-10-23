@@ -2,7 +2,7 @@
 
 更新日期：2026-10-23。整理基线：`5437e90`。
 
-当前任务：T04 内部快照 manifest 分层与复用，在 `codex/internal-table-transactions` 的 T03 提交 `d0ff88d` 上继续实现。新写入使用 v2 快照索引及不可变分片 manifest，append/重试复用清单；保留 v1 快照及既有事务日志恢复。Catalog 全量引用及容量限制保留。用户明确要求暂不运行测试，仅编译与静态检查；本轮作为独立本地提交保存，未推送、未合并 main。见 [T04](../work-items/T04-internal-manifests.md)。既有验证不覆盖本轮。
+当前任务：T05 Catalog 两层引用索引复用，在 `codex/internal-table-transactions` 的 `00e905d` 上继续实现。不可变 manifest 成员登记一次，快照关联复用，commit/rebase/回收沿同一 SQLite 边界保护；旧索引、v1 日志及已封存 T04 v2 平铺事务保留。用户要求暂不跑测试，仅编译与静态检查，新增用例未执行。本轮作为独立本地提交保存，未推送、未合并 main。见 [T05](../work-items/T05-reference-groups.md)。历史验证不覆盖本轮。
 
 本页是每次开发开始和结束时的交接入口，集中记录当前工作、下一步、待办及阻塞。初始状态依据现有交付与能力文档整理，未重新运行引擎验证；历史测试结果仅属于对应制品。
 

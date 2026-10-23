@@ -95,6 +95,31 @@ std::optional<WriteState> state_response(const std::string &text) {
     if (status == "committed") return WriteState::Committed;
     require(status == "aborted"); return WriteState::Aborted;
 }
+PublishedFile read_group(std::istream &in) {
+    PublishedFile group; group.uri = quoted(in); group.bytes = number(in, 8 * 1024 * 1024); group.sha256 = quoted(in);
+    require(group.bytes > 0 && group.sha256.size() == 64 && group.sha256.find_first_not_of("0123456789abcdef") == std::string::npos);
+    return group;
+}
+void write_group(std::ostream &out, const PublishedFile &group) {
+    out << std::quoted(group.uri) << ' ' << group.bytes << ' ' << std::quoted(group.sha256) << '\n';
+}
+std::string index_response(const std::optional<ReferenceIndex> &index) {
+    if (!index) return "CSPARK_CATALOG 1 unsealed";
+    std::ostringstream out; out << "CSPARK_CATALOG 1 reference-index " << index->roots.size() << '\n';
+    for (const auto &uri : index->roots) out << std::quoted(uri) << '\n';
+    out << index->groups.size() << '\n'; for (const auto &g : index->groups) write_group(out, g);
+    return out.str();
+}
+std::optional<ReferenceIndex> read_index_response(const std::string &text) {
+    if (text == "CSPARK_CATALOG 1 unsealed") return {};
+    std::istringstream in(text); tag(in, "CSPARK_CATALOG"); tag(in, "1"); std::string status; require(bool(in >> status));
+    if (status != "reference-index") { response(text); require(false); }
+    ReferenceIndex index; const auto roots = number(in, 10000);
+    for (int64_t i = 0; i < roots; ++i) index.roots.push_back(quoted(in));
+    const auto groups = number(in, 10000);
+    for (int64_t i = 0; i < groups; ++i) index.groups.push_back(read_group(in));
+    end(in); return index;
+}
 CatalogSnapshot required(std::optional<CatalogSnapshot> value) { require(value.has_value()); return *value; }
 }
 std::string handle_catalog_request(const CatalogStore &store, const std::string &request) {
@@ -149,6 +174,30 @@ std::string handle_catalog_request(const CatalogStore &store, const std::string 
                 out << '\n';
             }
             return out.str();
+        }
+        if (operation == "register-reference-group") {
+            const auto id = quoted(in); const auto object = read_group(in); const auto count = number(in, 10000);
+            std::vector<std::string> leaves;
+            for (int64_t i = 0; i < count; ++i) leaves.push_back(quoted(in));
+            end(in); store.register_reference_group(id, object, leaves); return "CSPARK_CATALOG 1 registered-group";
+        }
+        if (operation == "reference-group-registered") {
+            const auto table = quoted(in); const auto object = read_group(in); end(in);
+            return store.reference_group_registered(table, object) ? "CSPARK_CATALOG 1 registered-group" : "CSPARK_CATALOG 1 absent";
+        }
+        if (operation == "seal-reference-groups") {
+            const auto id = quoted(in); const auto count = number(in, 10000); std::vector<std::string> roots;
+            for (int64_t i = 0; i < count; ++i) roots.push_back(quoted(in));
+            const auto group_count = number(in, 10000); std::vector<PublishedFile> groups;
+            for (int64_t i = 0; i < group_count; ++i) groups.push_back(read_group(in));
+            end(in); store.seal_reference_groups(id, roots, groups); return "CSPARK_CATALOG 1 sealed";
+        }
+        if (operation == "reference-index") {
+            const auto id = quoted(in); end(in); return index_response(store.reference_index(id));
+        }
+        if (operation == "snapshot-reference-index") {
+            const auto table = quoted(in); const auto revision = number(in); end(in);
+            return index_response(store.snapshot_reference_index(table, revision));
         }
         if (operation == "seal-references") {
             const auto id = quoted(in); const auto count = number(in, 10000); std::vector<std::string> uris;
@@ -273,6 +322,37 @@ std::vector<PublishedFile> CatalogClient::published_files(const std::string &req
         files.push_back({uri, bytes, digest == "-" ? "" : digest});
     }
     end(in); return files;
+}
+void CatalogClient::register_reference_group(const std::string &request_id, const PublishedFile &object,
+                                               const std::vector<std::string> &leaves) {
+    std::ostringstream out; out << "CSPARK_CATALOG 1 register-reference-group " << std::quoted(request_id) << ' ';
+    write_group(out, object); out << leaves.size() << '\n';
+    for (const auto &leaf : leaves) out << std::quoted(leaf) << '\n';
+    const auto result = client_.service(out.str());
+    if (result != "CSPARK_CATALOG 1 registered-group") { response(result); require(false); }
+}
+bool CatalogClient::reference_group_registered(const std::string &table_id, const PublishedFile &object) {
+    std::ostringstream out; out << "CSPARK_CATALOG 1 reference-group-registered " << std::quoted(table_id) << ' ';
+    write_group(out, object); const auto result = client_.service(out.str());
+    if (result == "CSPARK_CATALOG 1 registered-group") return true;
+    if (result == "CSPARK_CATALOG 1 absent") return false;
+    response(result); require(false); return false;
+}
+void CatalogClient::seal_reference_groups(const std::string &request_id, const std::vector<std::string> &roots,
+                                           const std::vector<PublishedFile> &groups) {
+    std::ostringstream out; out << "CSPARK_CATALOG 1 seal-reference-groups " << std::quoted(request_id) << ' ' << roots.size() << '\n';
+    for (const auto &uri : roots) out << std::quoted(uri) << '\n';
+    out << groups.size() << '\n'; for (const auto &group : groups) write_group(out, group);
+    const auto result = client_.service(out.str());
+    if (result != "CSPARK_CATALOG 1 sealed") { response(result); require(false); }
+}
+std::optional<ReferenceIndex> CatalogClient::reference_index(const std::string &request_id) {
+    std::ostringstream out; out << "CSPARK_CATALOG 1 reference-index " << std::quoted(request_id);
+    return read_index_response(client_.service(out.str()));
+}
+std::optional<ReferenceIndex> CatalogClient::snapshot_reference_index(const std::string &table_id, int64_t revision) {
+    std::ostringstream out; out << "CSPARK_CATALOG 1 snapshot-reference-index " << std::quoted(table_id) << ' ' << revision;
+    return read_index_response(client_.service(out.str()));
 }
 void CatalogClient::seal_references(const std::string &request_id, const std::vector<std::string> &uris) {
     std::ostringstream out; out << "CSPARK_CATALOG 1 seal-references " << std::quoted(request_id) << ' ' << uris.size() << '\n';

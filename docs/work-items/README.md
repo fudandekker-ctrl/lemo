@@ -6,6 +6,7 @@
 
 | 切片 | 范围 | 交付与证据 |
 |---|---|---|
+| T05 | Catalog 两层引用索引复用及旧事务兼容 | [实现记录](T05-reference-groups.md)，编译及静态检查，未运行测试 |
 | T04 | 内部快照 manifest 分层与复用 | [实现记录](T04-internal-manifests.md)，编译及静态检查；未运行测试 |
 | T03 | 并发 append 自动重试，overwrite 严格冲突 | [实现记录](T03-append-retry.md)，编译/静态检查；用户要求暂不运行测试 |
 | T02 | 常驻 PG 内部表读写 | [交付](T02-resident-internal-tables.md)、[验证](T02-validation.json)，完整 57/58 + 原码单项复验 1/1，既有调度断言保留 |
