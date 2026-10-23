@@ -2,6 +2,7 @@
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/worker/worker.hpp"
+#include "cspark/worker/shuffle_io.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include "../transport/detail.hpp"
 
@@ -55,11 +56,7 @@ Socket lock_worker_root(const fs::path &root) {
     return lock;
 }
 
-class FetchFailure : public std::runtime_error {
-public:
-    uint32_t input;
-    FetchFailure(uint32_t index, const std::string &message) : std::runtime_error(message), input(index) {}
-};
+using FetchFailure = ShuffleFetchFailure;
 
 }
 struct WorkerServer::Impl {
@@ -378,16 +375,7 @@ struct WorkerServer::Impl {
                     (file.origin == InputOrigin::ExchangeOutput ? measurement.value.exchange_bytes : measurement.value.unknown_bytes);
                 PhaseTimer input_timer{fetch_ns};
                 const auto destination = folder / "inputs" / (std::to_string(i) + ".parquet");
-                try {
-                    try { NetworkClient(file.owner, 3000).download(file.key, file.bytes, destination); }
-                    catch (const NetworkError &) {
-                        check_cancel();
-                        if (file.fallback_key.empty()) throw;
-                        NetworkClient(file.fallback, 3000).download(file.fallback_key, file.bytes, destination);
-                    }
-                } catch (const NetworkError &error) {
-                    throw FetchFailure(static_cast<uint32_t>(i), error.what());
-                }
+                ShuffleReader{}.fetch(static_cast<uint32_t>(i), file, destination, check_cancel);
                 fetch_bytes += file.bytes; // Completed logical fetch only, not failed partial transfers.
                 spec.inputs[i].path = destination;
             }

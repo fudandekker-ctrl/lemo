@@ -2,7 +2,7 @@
 
 更新日期：2026-10-23。整理基线：`5437e90`。
 
-当前任务：S03 统一有效输出跟踪已完成，见[本次交付](../work-items/S03-output-tracker.md)。前一切片 [Worker 直接输出](../work-items/worker-direct-output.md) 已本地提交；历史集成证据见[集成记录](../work-items/table-scheduling-integration.md)。
+当前任务：S04 Shuffle 文件实现交接首片已完成代码和构建，按用户要求未运行测试，见[本次记录](../work-items/S04-shuffle-handoff.md)。前一切片 [S03 输出跟踪](../work-items/S03-output-tracker.md) 已本地提交。
 
 本页是每次开发开始和结束时的交接入口，集中记录当前工作、下一步、待办及阻塞。初始状态依据现有交付与能力文档整理，未重新运行引擎验证；历史测试结果仅属于对应制品。
 
@@ -18,6 +18,13 @@
 | [历史资料](../history/README.md) | 退役路线及历史证据，供追溯 |
 
 设计变化回写总体设计或其链接的详细设计；开发计划和实时进展维护在开发记录中。总表仅保留摘要和链接，测试日志、详细实现过程不重复粘贴。
+
+## 本次 Shuffle 交接切片
+
+- 状态：代码完成、未测试；基线 `d1e5b8a`，当前独立 worktree。
+- 目标：建立查询级 ShuffleManager/BlockResolver 与 Worker 文件 Reader/Writer 交接，先接现有 Parquet、文件 RPC、Master 镜像和查询级释放。
+- 验证：Debug 构建通过；模块归属/include 静态检查 177 文件通过，文档链接及差异空白检查通过。用户明确要求本次不运行测试，新增/既有测试、基准和业务查询均未执行，旧测试成功不覆盖本次制品。
+- 边界：只读完整 Parquet 块，保留查询级释放与 Master 镜像；不提供动态第三方插件或独立 Shuffle 服务。运行、故障及容量验收均待后续授权。本次已本地提交，未合并、未推送。
 
 ## 本次输出跟踪切片
 

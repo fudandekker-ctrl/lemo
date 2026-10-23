@@ -2,6 +2,7 @@
 #include "cspark/executor/executor.hpp"
 #include "cspark/executor/output_writer.hpp"
 #include "cspark/worker/task_execution.hpp"
+#include "cspark/worker/shuffle_io.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/master/attempt_checkpoint.hpp"
@@ -9,6 +10,7 @@
 #include <chrono>
 #include <thread>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <sstream>
 #include <unistd.h>
@@ -77,6 +79,27 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
     }
 }
 
+void reader_contract(const std::filesystem::path &directory) {
+    using namespace cspark;
+    const auto source=directory/"reader-source";
+    {std::ofstream file(source);file<<"complete-block";}
+    NetworkServer depot({"127.0.0.1",0},"127.0.0.1",directory/"reader-depot");
+    depot.publish("block",source);depot.start();
+    RemoteFile file{depot.endpoint(),"missing",std::filesystem::file_size(source),depot.endpoint(),"block",InputOrigin::ExchangeOutput};
+    ShuffleReader reader;
+    const auto output=directory/"reader-fallback";
+    reader.fetch(7,file,output,[]{});
+    require(fingerprint_local_file(output).sha256==fingerprint_local_file(source).sha256,"Reader fallback changed bytes");
+    file.fallback_key="also-missing";bool failed=false;
+    try {reader.fetch(7,file,directory/"reader-missing",[]{});}
+    catch (const ShuffleFetchFailure &error) {failed=error.input==7;}
+    require(failed && !std::filesystem::exists(directory/"reader-missing"),"Reader lost failed input identity");
+    failed=false;
+    try {reader.fetch(7,file,directory/"reader-cancelled",[]{throw Cancelled();});}
+    catch (const Cancelled &) {failed=true;}
+    require(failed && !std::filesystem::exists(directory/"reader-cancelled"),"Reader dispatched after cancellation");
+}
+
 }
 int main() {
     using namespace cspark;
@@ -86,6 +109,7 @@ int main() {
         fs::create_directories(directory);
         DuckDBExecutor executor((directory / "spill").string());
         writer_contract(executor, directory);
+        reader_contract(directory);
         const auto left_file = (directory / "left.parquet").string();
         const auto right_file = (directory / "right.parquet").string();
         executor.query("COPY (SELECT k::BIGINT k FROM (VALUES (1),(1),(2),(NULL)) t(k)) TO " + sql_string(left_file) + " (FORMAT PARQUET)");

@@ -2,6 +2,7 @@
 #include "cspark/plan/dataset.hpp"
 #include "cspark/master/materialization.hpp"
 #include "cspark/master/output_tracker.hpp"
+#include "cspark/master/shuffle_manager.hpp"
 #include <iostream>
 #include <stdexcept>
 
@@ -97,6 +98,27 @@ void tracker_ports() {
     check(tracker.block({0,0,0,5})->output.rows==0 && tracker.block({0,0,0,9})->output.rows==3);
     check(tracker.block({0,0,0,5})->source.key!=tracker.block({0,0,0,9})->source.key &&
         tracker.block({0,0,0,11})->output.port==11);
+    ShuffleManager shuffle(plan);
+    ShuffleBlockResolver resolver(shuffle,tracker);
+    check(shuffle.exchange(1).kind==ExchangeKind::Hash && shuffle.exchange(2).kind==ExchangeKind::Gather &&
+        shuffle.exchange(3).kind==ExchangeKind::Broadcast);
+    const auto range=resolver.range(1,{0},{1,0});
+    check(range.size()==2 && range[0].output.partition==1 && range[1].output.rows==0);
+    check(resolver.range(2,{0},{0})[0].output.port==9 && resolver.range(3,{0},{0})[0].output.port==11);
+    check(resolver.range(1,{},{}).empty());
+    rejects([&]{resolver.range(1,{0,0},{0});});
+    rejects([&]{resolver.range(1,{9},{0});});
+    rejects([&]{resolver.range(1,{0},{2});});
+    rejects([&]{resolver.range(2,{0},{1});});
+    rejects([&]{resolver.range(3,{},{0});});
+    rejects([&]{shuffle.exchange(99);});
+    rejects([&]{shuffle.release();});
+    shuffle.retire();
+    rejects([&]{resolver.block({0,0,0,5});});
+    shuffle.release();shuffle.release();
+    check(shuffle.state()==ShuffleManager::State::Released);
+    rejects([&]{shuffle.exchange(1);});
+    check(tracker.ready(0)); // Manager release never substitutes for Attempt selection/invalidations.
     check(tracker.invalidate(manifest.identity) && tracker.selected_count(0)==0);
     check(!tracker.block({0,0,0,5},false) && !tracker.block({0,0,0,9},false));
 }

@@ -1,0 +1,52 @@
+{
+  "baseline": "d1e5b8a",
+  "branch": "codex/worker-direct-output",
+  "scope": "S04 file shuffle interface/handoff first slice",
+  "build": {
+    "configuration": "Debug",
+    "status": "passed",
+    "log": "runs/S04-build-final.log",
+    "cspark_sha256": "d0dda0ae0eb3a35bc46e4aadffdc343a48f52e1214ecb8589cc99cd7b6b5e675"
+  },
+  "static_checks": {
+    "module_boundaries": "passed",
+    "source_header_files": 177,
+    "documentation_links": "passed",
+    "diff_whitespace": "passed"
+  },
+  "tests": {
+    "status": "not_run",
+    "reason": "Explicit user instruction to skip tests for this slice",
+    "existing_tests_executed": false,
+    "new_tests_executed": false,
+    "benchmarks_executed": false,
+    "business_queries_executed": false,
+    "test_binaries_compiled_only": true
+  },
+  "implemented": [
+    "Exchange layout registration",
+    "Tracker-backed block resolution and full-block ranges",
+    "Primary/mirror file Reader and indexed FetchFailure",
+    "LocalPlan port Writer using existing direct Parquet output",
+    "Active/Retiring/Released query lifecycle and post-I/O metadata release"
+  ],
+  "unchanged": [
+    "Parquet format and artifact names",
+    "Wire protocol and checkpoints",
+    "Attempt selection, DAG repair and retry budgets",
+    "Master mirrors",
+    "URI/S3/HDFS source binding",
+    "Legacy SQL output path",
+    "Table native publication/receipts"
+  ],
+  "limits": [
+    "Full Parquet block granularity, no byte-range shuffle slicing",
+    "Query-wide retention, no early block release",
+    "No runtime verification for this artifact",
+    "No dynamic third-party backend or separate Shuffle service",
+    "No new network checksum protocol",
+    "Linux, physical multi-host, scale/performance unverified"
+  ],
+  "committed": true,
+  "pushed": false
+}

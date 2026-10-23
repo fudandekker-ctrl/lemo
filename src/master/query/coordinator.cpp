@@ -8,6 +8,7 @@
 #include "cspark/worker/client.hpp"
 #include "cspark/master/stage_statistics.hpp"
 #include "cspark/master/materialization.hpp"
+#include "cspark/master/shuffle_manager.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/storage/immutable_file.hpp"
@@ -48,6 +49,8 @@ struct NetworkCoordinator::Impl {
     SchedulingHooks scheduling;
     std::unique_ptr<TaskSchedulerImpl> task_scheduler;
     std::unique_ptr<StageExecutionState> stage_executions;
+    std::unique_ptr<OutputTracker> output_tracker;
+    std::unique_ptr<ShuffleManager> shuffle;
     fs::path job;
     std::string query = query_token();
     NetworkOptions options;
@@ -404,7 +407,10 @@ struct NetworkCoordinator::Impl {
         setup_ns = elapsed(phase_start);
         phase_start = std::chrono::steady_clock::now();
         std::set<uint32_t> restored_stages;
-        OutputTracker outputs(plan, query, fingerprint_local_file(job / "execution.plan").sha256);
+        output_tracker = std::make_unique<OutputTracker>(plan, query, fingerprint_local_file(job / "execution.plan").sha256);
+        auto &outputs = *output_tracker;
+        shuffle = std::make_unique<ShuffleManager>(plan);
+        ShuffleBlockResolver resolver(*shuffle, outputs);
         // Reconstructed from verified selections on resume, never read as recovery evidence.
         std::ofstream materialization_events(job / "materializations.log", std::ios::out);
         check(bool(materialization_events), "cannot open materialization events");
@@ -442,7 +448,7 @@ struct NetworkCoordinator::Impl {
                     if (!input.producer) file = external.at(input.file);
                     else {
                         const auto ref = *input.producer;
-                        const auto block = outputs.block(ref);
+                        const auto block = resolver.block(ref);
                         check(block.has_value(), "selected producer missing");
                         file = block->source;
                     }
@@ -554,7 +560,7 @@ struct NetworkCoordinator::Impl {
             check(index < consumer.inputs.size() && consumer.inputs[index].producer.has_value(),
                 "external input unavailable; no producer lineage to recompute");
             const auto ref = *consumer.inputs[index].producer;
-            const auto block = outputs.block(ref, false);
+            const auto block = resolver.block(ref, false);
             if (!block) return ref.stage_id; // already queued/running repair
             if (block->source.key != failed.files.at(index).key ||
                 block->source.owner.str() != failed.files.at(index).owner.str()) return {}; // stale location
@@ -627,6 +633,7 @@ struct NetworkCoordinator::Impl {
     void cleanup() noexcept {
         // Resource cleanup cannot change an already published result or query error.
         try {
+            if (shuffle) shuffle->retire();
             std::ofstream log(job / "cleanup.log");
             for (const auto &node : task_scheduler->workers()) {
                 if (node.incarnation.empty()) continue;
@@ -651,6 +658,10 @@ struct NetworkCoordinator::Impl {
             }
             // Stop file serving and join in-flight handlers before deleting mirrors.
             depot.reset();
+            if (shuffle) shuffle->release();
+            shuffle.reset();
+            output_tracker.reset();
+            pending_selections.clear();
             for (const auto &name : {"mirror", "depot", "recovered", "spill", "result.tmp.parquet"}) {
                 if (preserve_publication_staging && std::string(name) == "result.tmp.parquet") {
                     log << "local " << name << " retained for publication recovery\n"; continue;

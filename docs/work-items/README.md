@@ -6,6 +6,7 @@
 
 | 切片 | 范围 | 交付与证据 |
 |---|---|---|
+| S04 Shuffle 交接 | 查询级布局/释放、BlockResolver、文件 Reader 和直接 Writer 接口；未运行测试 | [实现记录](S04-shuffle-handoff.md) |
 | S03 输出跟踪 | 查询级有效输出、位置/摘要/版本、统一输入查询与精确失效 | [实现与验证](S03-output-tracker.md) |
 | Worker 直接输出 | LocalPlan 结果批次直接分桶写 Parquet，保留任务发布与取消 | [范围与验证](worker-direct-output.md) |
 | B00 | 原始交接基线及复现环境 | [基线](baseline.md)、[验证记录](baseline-validation.json) |

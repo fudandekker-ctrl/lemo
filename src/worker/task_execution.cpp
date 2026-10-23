@@ -6,7 +6,7 @@
 #include "cspark/storage/hdfs_bridge.hpp"
 #include <cstdlib>
 #include "cspark/executor/executor.hpp"
-#include "cspark/executor/output_writer.hpp"
+#include "cspark/worker/shuffle_io.hpp"
 #include "cspark/common/schema.hpp"
 
 #include <iostream>
@@ -134,19 +134,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor) {
                 executor.check_stopped();
                 auto output = std::find_if(spec.local_plan->outputs.begin(), spec.local_plan->outputs.end(), [&](const auto &o) { return o.id == port.port; });
                 auto node = std::find_if(spec.local_plan->nodes.begin(), spec.local_plan->nodes.end(), [&](const auto &n) { return n.id == output->node; });
-                const auto count = port.layout == OutputLayout::Hash ? port.buckets : 1;
-                std::vector<fs::path> paths;
-                for (uint32_t bucket = 0; bucket < count; ++bucket) {
-                    const auto partition = port.layout == OutputLayout::Hash ? bucket : port.partition;
-                    paths.push_back(temporary / output_file_name(spec.operation, port.port, partition));
-                }
-                std::optional<size_t> key;
-                if (port.layout == OutputLayout::Hash) {
-                    const auto field = std::find_if(node->schema.begin(), node->schema.end(),
-                        [&](const auto &f) { return f.id == port.key_field; });
-                    key = static_cast<size_t>(field - node->schema.begin());
-                }
-                auto writer = std::make_shared<ParquetOutputWriter>(executor, node->schema, paths, key);
+                auto writer = std::make_shared<ShuffleWriter>(executor, node->schema, port, temporary, committed);
                 executor.set_stop_handler([hdfs, writer] {
                     if (hdfs) hdfs->request_stop();
                     writer->request_stop();
@@ -163,11 +151,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor) {
                     return true;
                 });
                 const auto outputs = writer->finish();
-                for (uint32_t bucket = 0; bucket < count; ++bucket) {
-                    const auto partition = port.layout == OutputLayout::Hash ? bucket : port.partition;
-                    manifest.outputs.push_back({partition, committed / paths[bucket].filename(),
-                        outputs[bucket].rows, outputs[bucket].bytes, port.port});
-                }
+                manifest.outputs.insert(manifest.outputs.end(), outputs.begin(), outputs.end());
             }
             executor.check_stopped();
         } else {
