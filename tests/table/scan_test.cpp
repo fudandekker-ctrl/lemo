@@ -112,6 +112,8 @@ int main(int argc, char **argv) {
         commit.request_id = "second"; commit.expected_revision = 2; commit.metadata_uri = second; catalog.commit(commit);
         const auto current = planner.pin("orders");
         check(current.table.files.size() + current.table.object_uris.size() == 2 && current.table_snapshot_id != old.table_snapshot_id, "latest snapshot not advanced");
+        check(old.table.file_statistics.size() == old.table.files.size() + old.table.object_uris.size(), "fixed scan file metadata missing");
+        check(current.table.file_statistics.size() == current.table.files.size() + current.table.object_uris.size(), "new scan file metadata missing");
         check(old.table.statistics && current.table.statistics && old.table.statistics->rows == 4 && current.table.statistics->rows == 5 &&
             current.table.statistics->data_bytes > old.table.statistics->data_bytes, "snapshot statistics incorrect");
         const auto joined = compile_sql("SELECT l.user_id FROM orders l JOIN orders r ON l.user_id=r.user_id",

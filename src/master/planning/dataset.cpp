@@ -13,7 +13,7 @@ void require(bool condition, const char *message) {
 }
 }
 std::vector<std::vector<PlanInput>> group_source_inputs(const std::vector<PlanInput> &inputs,
-    uint64_t target_bytes, uint64_t open_cost_bytes) {
+    uint64_t target_bytes, uint64_t open_cost_bytes, const std::map<std::string, TableStatistics> &file_statistics) {
     require(target_bytes > 0, "zero scan target size");
     struct File { PlanInput input; std::optional<uint64_t> bytes; };
     std::vector<File> files;
@@ -22,7 +22,9 @@ std::vector<std::vector<PlanInput>> group_source_inputs(const std::vector<PlanIn
         require(unsigned(!input.file.empty()) + unsigned(!input.uri.empty()) + unsigned(input.empty) == 1,
             "invalid source grouping input");
         std::optional<uint64_t> bytes;
-        if (!input.file.empty() && input.uri.empty() && !input.empty) {
+        const auto known = file_statistics.find(input.uri.empty() ? input.file.string() : input.uri);
+        if (!input.empty && known != file_statistics.end()) bytes = known->second.data_bytes;
+        else if (!input.file.empty() && input.uri.empty() && !input.empty) {
             std::error_code error;
             const auto size = std::filesystem::file_size(input.file, error);
             // Planning can also carry symbolic or Worker-only local paths.

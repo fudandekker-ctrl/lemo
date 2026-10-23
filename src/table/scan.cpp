@@ -178,7 +178,9 @@ PlannedScan IcebergTableFormat::plan(const CatalogSnapshot &snapshot, const File
     result.table.statistics = TableStatistics{};
     for (const auto &identity : identities) {
         const auto file = io.scan_location(identity);
-        add_statistics(*result.table.statistics, parquet_statistics(executor, file));
+        const auto statistics = parquet_statistics(executor, file);
+        result.table.file_statistics.emplace(identity, statistics);
+        add_statistics(*result.table.statistics, statistics);
         size_t column = 0;
         executor.query("DESCRIBE SELECT * FROM read_parquet(" + sql_string(file) + ")", [&](duckdb_data_chunk chunk) {
             for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {

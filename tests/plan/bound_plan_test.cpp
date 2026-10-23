@@ -32,6 +32,18 @@ void scan_grouping() {
     unknown.push_back({{}, {}, "s3://bucket/fixed.parquet"});
     unknown.push_back({{}, {}, {}, true});
     check(group_source_inputs(unknown, 100, 10).size() == 6);
+    const std::vector<PlanInput> remote{{{}, {}, "s3://bucket/a.parquet"}, {{}, {}, "s3://bucket/b.parquet"}};
+    const std::map<std::string, TableStatistics> metadata{{remote[0].uri, {3, 60}}, {remote[1].uri, {2, 20}}};
+    check(group_source_inputs(remote, 100, 10, metadata).size() == 1);
+    check(group_source_inputs(remote, 100, 10).size() == 2);
+    TableDefinition source; source.object_uris = {remote[0].uri, remote[1].uri}; source.file_statistics = metadata;
+    LogicalPlan remote_scan; remote_scan.relations = {{1, "remote", "r", source}};
+    remote_scan.output_schema = source.schema;
+    for (const auto &field : source.schema)
+        remote_scan.projections.push_back({field.name, bind_column(1, "r", source.schema, field.name), AggregateFunction::None});
+    const auto remote_plan = lower_logical_plan(remote_scan, 7);
+    check(remote_plan.stages.size() == 1 && remote_plan.stages[0].tasks.size() == 1 &&
+        remote_plan.stages[0].tasks[0].inputs.size() == 2);
     rejects([&] { group_source_inputs(inputs, 0, 10); });
     const auto physical = scan_plan({inputs[0].file, inputs[1].file, inputs[2].file}, 7);
     check(physical.stages.size() == 1 && physical.stages[0].tasks.size() == 1 &&

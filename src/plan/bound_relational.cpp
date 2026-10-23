@@ -53,7 +53,7 @@ void validate_relational_bound_plan(const BoundPlan &p) {
         auto &source=relation.definition;
         require(!relation.table.empty() && relation.table.size()<=16384 && relation.table.find('\0')==std::string::npos &&
             relation.alias.size()<=16384 && relation.alias.find('\0')==std::string::npos,"invalid source name/alias");
-        require(source.files.empty() && source.object_uris.empty() && !source.empty_source && !source.statistics,"physical source binding in public plan");
+        require(source.files.empty() && source.object_uris.empty() && !source.empty_source && !source.statistics && source.file_statistics.empty(),"physical source binding in public plan");
         if(source.snapshot){const auto &s=*source.snapshot;require(!s.table_id.empty() && !s.metadata_uri.empty() && s.catalog_revision>0 && s.snapshot_id>=0 && s.table_id.find('\0')==std::string::npos && s.metadata_uri.find('\0')==std::string::npos,"invalid fixed snapshot");}
         source.empty_source=true; // Validation only: the master must resolve actual ranges.
     }

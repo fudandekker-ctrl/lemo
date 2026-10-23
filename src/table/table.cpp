@@ -87,6 +87,7 @@ TableDefinition discover_parquet_table(const std::vector<fs::path> &files) {
         if (!fs::is_regular_file(path)) throw std::invalid_argument("missing table file: " + path.string());
         result.files.push_back(path);
         if (!statistics.count(path)) statistics.emplace(path, parquet_statistics(executor, path.string()));
+        result.file_statistics.emplace(path.string(), statistics.at(path));
         add_statistics(*result.statistics, statistics.at(path));
         if (!inspected.insert(path).second) continue; // Preserve bag input multiplicity, inspect once.
         Schema schema;

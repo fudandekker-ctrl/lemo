@@ -49,7 +49,7 @@ public:
         require(source.files.empty() || source.object_uris.empty(),"mixed file/object source");
         if(source.empty_source){require(files.empty(),"empty source carries files");files.push_back({{},{},{},true});}
         require(!files.empty(),"source has no ranges");
-        auto groups=group_source_inputs(files);
+        auto groups=group_source_inputs(files,128ULL*1024*1024,4ULL*1024*1024,source.file_statistics);
         for(size_t i=0;i<groups.size();++i){result.logical_partitions.push_back(i);result.source_partitions.push_back({static_cast<uint32_t>(i),std::move(groups[i])});}
         if(source.snapshot)graph.snapshots.push_back(*source.snapshot);
         graph.datasets.push_back(result);return result.id;

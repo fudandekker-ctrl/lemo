@@ -17,6 +17,9 @@ struct TableDefinition {
     Schema schema = raw_schema();
     std::optional<SourceSnapshot> snapshot;
     std::optional<TableStatistics> statistics;
+    // Fixed-source adapter metadata, keyed by canonical local path/object URI.
+    // Planning hints only; never substitutes for snapshot/version validation.
+    std::map<std::string, TableStatistics> file_statistics;
     TableDefinition() = default;
     TableDefinition(std::initializer_list<std::filesystem::path> inputs) : files(inputs) {}
     TableDefinition(std::vector<std::filesystem::path> inputs, Schema columns = raw_schema())

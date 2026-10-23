@@ -27,7 +27,21 @@
 
 分组经 source_partitions → StagePlanner Source 输入端口 → Worker 多路径 read_parquet 交接，复用现有协议和检查点。扫描逻辑分区变少，Hash Exchange 桶数保持原有独立配置。显式 legacy SQL 的 source_dataset 保留旧的一文件一分区契约。新增规划检查覆盖降序稳定性、打开开销、超大完整文件、未知/远端/空来源，以及普通扫描/聚合入口；没有执行检查。
 
-参考固定 [Spark v4.0.1 FilePartition](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/FilePartition.scala) 的大小与打开成本分组机制。[PartitionedFileUtil](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/PartitionedFileUtil.scala) 的范围划分不能直接套用到当前 Parquet 读取器，下一步核对固定 DuckDB 行组能力。当前没有实现大文件范围拆分、远端文件大小元数据接入、并行度导出的自适应目标或完整扫描配置传递，第二项仍未完成。
+参考固定 [Spark v4.0.1 FilePartition](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/FilePartition.scala) 的大小与打开成本分组机制。[PartitionedFileUtil](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/PartitionedFileUtil.scala) 的范围划分不能直接套用到当前 Parquet 读取器。
+
+后续将 `TableDefinition::file_statistics` 作为固定来源适配的逐文件规划提示：普通文件发现保留已有 footer 统计，外部 Iceberg 扫描以 canonical identity 保存已有 footer 统计，内部表扫描保留 snapshot 中的 rows/bytes。GraphBuilder 将它交给完整文件分组；优先采用固定来源元数据，未知本地文件才 file_size，已知远端对象也可分组。不会为了取得大小在 master 引入 DuckDB。重复文件输入仍保留 bag 重数，逐文件元数据只存一份。公共 BoundPlan v3 拒绝携带这些物理绑定；大小提示来自执行时已固定来源。
+
+新增未执行检查覆盖带/不带远端大小的分组差异、正常远端扫描入口，以及来源扫描保留逐文件统计。当前没有实现大文件范围拆分、并行度导出的自适应目标或完整扫描配置传递，第二项仍未完成。
+
+### 固定 DuckDB 范围读取源码依据
+
+只读检查固定依赖归档 `.deps/duckdb/v1.4.3-source.tar.gz` 中 `extension/parquet/parquet_reader.cpp`：
+
+- `ParseSchema` 在 file_row_number 开启时加入 BIGINT 生成列，已有同名列会拒绝。
+- `ParquetColumnSchema::Stats` 对 FILE_ROW_NUMBER 计算每行组的累计行号上下界。
+- `PrepareRowGroupBuffer` 对过滤条件检查行组统计，判定 FILTER_ALWAYS_FALSE 时设置 offset_in_group 为 group.num_rows，返回而不初始化该组的列数据读取。
+
+因此行号过滤有源码支持的行组裁剪路径，不能据此直接宣称已经实现分布式范围扫描。仍需固定 footer/行组边界元数据、每输入范围的计划/检查点/任务编码、Worker 单文件过滤与隐藏生成列、同名列退避、取消/恢复及覆盖无遗漏无重复的检查。内部表 snapshot 目前只有整文件 rows/bytes，没有行组边界；本批先贯通已有逐文件元数据，没有以 LIMIT/OFFSET 或重复全文件扫描冒充拆分。
 
 ## 验证状态
 
