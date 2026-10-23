@@ -1,6 +1,6 @@
 # 内部事务与 Worker 直接输出 main 集成
 
-日期：2026-10-23。main `0708f85`、内部事务分支 `97ded08`、Worker 分支 `d5afbbf`，共同基线 `265e17d`。保留完整提交边界，分别合入 `dfa51c3`、`17e641e`；不 push，源工作树保留。
+日期：2026-10-23。main `0708f85`、内部事务分支 `97ded08`、Worker 分支 `d5afbbf`，共同基线 `265e17d`。保留完整提交边界，分别合入 `dfa51c3`、`17e641e`；不 push，两个源分支引用保留。本轮未执行源工作树清理；收尾检查时两个给定源目录已不存在，git worktree list 仅列出主目录，因此不声称源目录仍在。
 
 ## 合并与必要协调
 
@@ -20,6 +20,23 @@ PG 17.4 在主目录 `.deps/pg-internal` 从固定原包及 INSERT Portal patch 
 
 第一组聚焦 5 项仅 catalog_gc 通过：master_control 因 completed 下游的上游失效被 lifecycle 再检查拦截；internal_transaction 因 macOS /var 与 /private/var 路径字符串比较失败，持久回执已确认同一 retry-1 与 revision=10；pg_internal 和 network_cluster 遭遇 RPC 18 被 transport process-info 截获。保留 focused.log 原始结果。分别保留 begin 的依赖检查、完成按有效选中输出接受；将测试根目录 canonical；摘要 RPC 改为 20。未降低断言、数据规模或超时。
 
-聚焦复验及最终完整验收进行中；原始日志 `runs/transactions-direct-integration/`。历史 T01/T02 与 S03/S04 记录只属于对应源提交；不能覆盖此前未运行的 T03—T05/S05/失效处理，也不能代替本次组合验收。
+首次聚焦复验 4/4 通过（72.30 秒）。主构建完整首轮 64/68，611.34 秒；独立元信息服务 2/2，2.81 秒。原始 main.log/final.xml 和 metadata.log 保留，不以复验覆盖。
+
+完整首轮暴露四项：
+
+- typed_execution 是真实产品缺陷：Single 输出每任务一个文件，但 buckets 表示整个输出布局，允许非零 partition；写出器误要求 buckets=1。现与 TaskSpec 协议一致，保留 buckets/partition 范围、Single 无 key 和 Hash partition=0 校验。
+- consumption 的确定性测试 Worker 缺少新摘要 RPC；补齐选中 manifest 身份、实际文件长度及摘要响应，保留原取消/发布/失败闸门。
+- typed_recovery 仍要求 Master mirror；改为同 Worker 核对复用、重启后保留旧文件的 incarnation 围栏、删除旧文件后 lineage 修复及原始预算拒绝，继续真实 SIGKILL 和双向数据比较。
+- hudi_distributed 把重试固定为 attempt-1；无 mirror 时可先遇到丢失上游的 FetchFailed，再以 attempt-2 成功。改为验证恰好两个唯一选中任务、故障任务选择更新且预算内的 Attempt、原 Attempt 未选中、无关任务仍 attempt-0；原生 oracle、拒绝文件清理和孤儿围栏全部保留。
+
+修复后聚焦 5/6 通过（77.27 秒）：typed_execution 在布局修正后继续遇到删除旧 Master mirror 的测试步骤，改为明确断言 mirror 不存在，继续真实删除 Worker 文件及验证上游补算，单项 1/1（4.09 秒）通过。因真实通用写出器变更，再对修复后制品完整验收；这是失败触发的必要重验。原始日志 `runs/transactions-direct-integration/`。历史 T01/T02 与 S03/S04 记录只属于对应源提交；本次运行补足此前未运行的 T03—T05/S05/失效处理，不能将历史结果替代本次组合验收。
 
 同机共享目录、本地无分区单表，未扩展跨表/多语句事务、Linux、物理多机、HA 或远程内部存储。测试运行事实和功能限制分别记录。
+
+## 最终验收
+
+修复后源码提交 `60d29bc`（在最终验收过程中提交，内容与验收启动时一致）：主构建完整 **68/68 通过，653.46 秒**，见 `runs/transactions-direct-integration/main-repaired.log` 和 `final-repaired.xml`。独立元信息服务 **2/2 通过，2.81 秒**，见 `metadata.log`；其源码和制品未受后续通用写出器/测试修复影响，复用本轮该套完整记录，不重复运行。
+
+依赖预检、全目标编译及模块边界检查通过（197 个源码/头文件）；68 项注册齐全，包含 Hudi COW/分布式、S3、PG resident/internal、metadata、console 及拆分网络矩阵。最终启动前/结束后核对 342 项源码及关键制品 SHA-256，无漂移，见 `artifact-source-manifest-repaired.json`、`artifact-stability.json`。首次失败、聚焦复验和最终通过均保留独立日志。
+
+`97ded08`、`d5afbbf` 均为最终 main 祖先，原始提交历史完整。本轮末端只补交付文档，不改变验收制品，也不再次运行已覆盖检查。验证平台为 macOS ARM64 回环多进程；不代表 Linux、物理多机、性能容量或完整 Spark 兼容。
