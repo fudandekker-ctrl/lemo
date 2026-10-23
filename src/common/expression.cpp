@@ -114,6 +114,12 @@ std::string expression_sql(const Expression &e) {
     case ExpressionKind::Column: return sql_identifier(e->qualifier) + "." + sql_identifier(e->name);
     case ExpressionKind::Integer: return std::to_string(e->integer);
     case ExpressionKind::DecimalLiteral: return "CAST(" + e->name + " AS " + type_sql(e->type) + ")";
+    case ExpressionKind::BooleanLiteral: return e->integer ? "TRUE" : "FALSE";
+    case ExpressionKind::TextLiteral: {
+        std::string quoted="'";
+        for(char c:e->name){quoted+=c;if(c=='\'')quoted+='\'';}
+        return quoted+"'";
+    }
     case ExpressionKind::DateLiteral: return "DATE '" + e->name + "'";
     case ExpressionKind::Cast: return "CAST(" + expression_sql(e->children.at(0)) + " AS " + type_sql(e->type) + ")";
     case ExpressionKind::Add: case ExpressionKind::Subtract:

@@ -3,7 +3,7 @@
 #include <memory>
 
 namespace cspark {
-enum class ExpressionKind { Column, Integer, Null, Compare, And, Or, IsNull, IsNotNull, DecimalLiteral, DateLiteral, Cast, Multiply, Add, Subtract, Coalesce };
+enum class ExpressionKind { Column, Integer, Null, Compare, And, Or, IsNull, IsNotNull, DecimalLiteral, DateLiteral, Cast, Multiply, Add, Subtract, Coalesce, BooleanLiteral, TextLiteral };
 struct BoundExpression {
     ExpressionKind kind;
     DataType type;

@@ -31,3 +31,40 @@ Datum cspark_portal_probe(PG_FUNCTION_ARGS) {
     }
     PG_RETURN_BOOL(true);
 }
+
+/* Test-only malformed bindings cannot be produced by a valid wire Bind.
+ * Exercise adapter fences without exposing a production fault switch. */
+#include <tcop/pquery.h>
+#include <utils/portal.h>
+#include <catalog/pg_type_d.h>
+PG_FUNCTION_INFO_V1(cspark_parameter_probe);
+static bool internal_parameter(Node *node,void *context) {
+    (void)context;
+    if(!node)return false;
+    if(IsA(node,Param)){((Param *)node)->paramkind=PARAM_EXEC;return false;}
+    return expression_tree_walker(node,internal_parameter,NULL);
+}
+static void corrupt_parameters(Plan *plan) {
+    if(!plan)return;
+    (void)expression_tree_walker((Node *)plan->qual,internal_parameter,NULL);
+    corrupt_parameters(outerPlan(plan));corrupt_parameters(innerPlan(plan));
+}
+Datum cspark_parameter_probe(PG_FUNCTION_ARGS) {
+    int mode=PG_GETARG_INT32(0);
+    char *sql="SELECT user_id FROM business.orders WHERE user_id>$1";
+    Oid type=INT8OID;
+    List *raw=pg_parse_query(sql);
+    List *queries=pg_analyze_and_rewrite_fixedparams(linitial_node(RawStmt,raw),sql,&type,1,NULL);
+    List *plans=pg_plan_queries(queries,sql,0,NULL);
+    PlannedStmt *plan=copyObject(linitial_node(PlannedStmt,plans));
+    ParamListInfo params=NULL;
+    Portal portal;
+    if(mode==0)corrupt_parameters(plan->planTree);
+    if(mode==2){params=makeParamList(1);params->params[0].ptype=INT4OID;params->params[0].value=Int32GetDatum(1);}
+    portal=CreateNewPortal();
+    PortalDefineQuery(portal,NULL,sql,CMDTAG_SELECT,list_make1(plan),NULL);
+    PortalStart(portal,params,0,InvalidSnapshot);
+    PortalDrop(portal,false);
+    elog(ERROR,"malformed parameter binding was accepted");
+    PG_RETURN_BOOL(false);
+}

@@ -24,9 +24,11 @@
 | M01 | master 共享 FIFO、Stage 轮次、异常闭环与诊断 | [交付](M01-result.md)、[验证记录](M01-validation.json) |
 | M02 | Schema 多端口计算图、Spark 风格 Stage/Shuffle、Worker 原生 DuckDB 及同图恢复 | [交付](M02-result.md)、[验证记录](M02-validation.json)、[开发历史](M02-progress.md) |
 | P05 | PG 常驻原生协议 frontend、自有计划/固定 Catalog、有界结果及生命周期 | [交付](P05-result.md)、[验证记录](P05-validation.json)、[实施历史](P05-resident-frontend.md) |
+| C03/P07 集成 | Catalog 与 PG 参数分支合入 main，完整回归 50/50 + 2/2 | [交付](C03-P07-integration.md)、[验证记录](C03-P07-validation.json) |
 | C03 | Catalog/Namespace 管理、表发现与无扫描描述、原子管理回执及客户端/CLI | [任务](C03-catalog-management.md)、[交付](C03-result.md)、[验证记录](C03-validation.json) |
 | C02 | 全 C++ Catalog/TM、本地无分区 Iceberg v2 单语句单表闭环 | [交付](C02-result.md)、[验证记录](C02-validation.json)、[使用与恢复](../iceberg-cpp.md) |
 | E03 | Worker spill 配置、查询错误信息与失败输出生命周期 | [交付](E03-result.md)、[验证记录](E03-validation.json) |
+| P07 | PG 已绑定外部参数到 Portal 私有常量计划 | [任务与交付](P07-bound-parameters.md)、[验证记录](P07-validation.json) |
 | P06 | PG backend Portal 执行入口替换，业务绕过 Executor / CustomScan | [任务](P06-frontend-modules.md)、[交付](P06-result.md)、[验证记录](P06-validation.json) |
 
 状态以各交付记录及对应制品为准。历史测试成功不自动覆盖当前工作区，回环 TCP 或 VM 验证不代表物理多主机、规模容量或性能验证。
