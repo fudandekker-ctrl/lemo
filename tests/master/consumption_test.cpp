@@ -5,6 +5,9 @@
 #include "cspark/transport/client.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/protocol/query_status.hpp"
+#include "cspark/protocol/rpc_commands.hpp"
+#include <condition_variable>
+#include <mutex>
 #include <atomic>
 #include <chrono>
 #include <iomanip>
@@ -16,6 +19,140 @@ using namespace cspark;
 namespace fs=std::filesystem;
 void check(bool ok,const char *message){if(!ok)throw std::runtime_error(message);}
 std::string quote(const std::string &s){std::ostringstream out;out<<std::quoted(s);return out.str();}
+// Deterministic Worker-side gates: status holds before result selection;
+// close_query holds after Coordinator publication/failure but before service
+// handoff. No test hooks or sleeps are added to the production master.
+enum class TerminalRace { CancelFirst, PublishFirst, FailFirst, ExpireAfterPublish, WorkerCancelled };
+class TerminalWorker {
+public:
+    TerminalWorker(const fs::path &root, fs::path file, TerminalRace race)
+        : file_(std::move(file)), race_(race), server_({"127.0.0.1",0},"127.0.0.1",root) {
+        server_.set_rpc_handler([this](uint8_t command,const std::string &payload) { return handle(command,payload); });
+        server_.start();
+    }
+    ~TerminalWorker() { release(); }
+    Endpoint endpoint() const { return server_.endpoint(); }
+    std::string incarnation() const { return server_.incarnation(); }
+    void wait_for_gate() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        check(wake_.wait_for(lock,std::chrono::seconds(4),[&]{return entered_;}),"terminal Worker gate deadline");
+    }
+    void release() {
+        std::lock_guard<std::mutex> lock(mutex_);released_=true;wake_.notify_all();
+    }
+private:
+    void gate() {
+        std::unique_lock<std::mutex> lock(mutex_);entered_=true;wake_.notify_all();
+        check(wake_.wait_for(lock,std::chrono::seconds(4),[&]{return released_;}),"terminal Worker release deadline");
+    }
+    RpcResponse handle(uint8_t command,const std::string &payload) {
+        using namespace worker_rpc;
+        std::istringstream in(payload);std::string session;in>>std::quoted(session);
+        check(session==incarnation(),"terminal Worker session mismatch");
+        if(command==inventory_command)
+            return {0,"CSPARK_WORKER_INVENTORY 1 \"terminal-worker\" "+quote(DuckDBExecutor::version())+
+                " 2 6 \"duckdb_hash_1_4_3\" 1 1 64000000 0"};
+        if(command==submit_command) {
+            in>>std::ws;const auto request=decode_remote_task(std::string(std::istreambuf_iterator<char>(in),{}));
+            const auto key=remote_task_key(request.spec.identity)+"-part-0";
+            ResultManifest result{request.spec.identity,request.spec.operation,{{0,fs::path("/objects")/key,20,fs::file_size(file_)}}};
+            {std::lock_guard<std::mutex> lock(mutex_);result_=result;}
+            server_.publish(key,file_);return {0,"accepted"};
+        }
+        if(command==status_command) {
+            if(race_==TerminalRace::CancelFirst)gate();
+            if(race_==TerminalRace::FailFirst)return {0,"failed 1 \"fixture execution failed\" \"\""};
+            if(race_==TerminalRace::WorkerCancelled)return {0,"cancelled 1 \"fixture worker cancelled\" \"\""};
+            std::lock_guard<std::mutex> lock(mutex_);
+            return {0,"succeeded 1 \"\" "+quote(encode_result_manifest(*result_))};
+        }
+        if(command==close_query_command) {
+            if(race_!=TerminalRace::CancelFirst && race_!=TerminalRace::WorkerCancelled)gate();
+            return {0,"closed"};
+        }
+        if(command==cancel_command)return {0,"accepted"};
+        if(command==attempt_timings_command)return {0,"CSPARK_ATTEMPT_TIMINGS 1 0"};
+        throw std::runtime_error("unexpected terminal Worker RPC");
+    }
+    fs::path file_;
+    TerminalRace race_;
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    bool entered_=false,released_=false;
+    std::optional<ResultManifest> result_;
+    NetworkServer server_;
+};
+void terminal_races(const fs::path &root,const fs::path &file,const std::string &wire) {
+    for(const auto race:{TerminalRace::CancelFirst,TerminalRace::PublishFirst,TerminalRace::FailFirst,
+                         TerminalRace::ExpireAfterPublish,TerminalRace::WorkerCancelled}) {
+        const auto directory=root/std::to_string(static_cast<int>(race));
+        NetworkOptions options;options.rpc_timeout_ms=5000;
+        ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",directory/"master",{},options,10000,
+            [&](const BoundPlan &,uint32_t,const std::string &) {
+                ExecutionPlan plan;plan.partition_count=1;
+                PlanStage stage;stage.operation=TaskOperation::ScanProject;
+                stage.input_schema=stage.output_schema=raw_schema();stage.local_sql="SELECT * FROM input";
+                stage.tasks={{0,{{file,{}}},0,0}};plan.stages={stage};return plan;
+            },{500,10});
+        TerminalWorker worker(directory/"worker",file,race);
+        RpcClient client(service.endpoint(),2000);
+        auto call=[&](const std::string &body){return client.service(cluster_request(body));};
+        call("register \"terminal-worker\" "+quote(worker.incarnation())+" "+quote(worker.endpoint().str()));
+        call("submit_plan 1 \"race\" 1 \"reader\" "+quote(wire));
+        fs::path session;
+        for(const auto &entry:fs::directory_iterator(directory/"master"))
+            if(entry.path().filename().string().rfind("session-",0)==0)session=entry.path();
+        if(race!=TerminalRace::WorkerCancelled) {
+            worker.wait_for_gate();
+            check(decode_query_status(call("query_status \"race\"")).state=="running","gate did not hold service handoff");
+            if(race==TerminalRace::ExpireAfterPublish) {
+                check(fs::is_regular_file(session/"race/result.parquet"),"consumer expiry preceded publication");
+                // Let the real consumption deadline pass while cleanup is held.
+                // The subsequent rejection proves expiry; timing alone is not evidence.
+                std::this_thread::sleep_for(std::chrono::milliseconds(650));
+                bool expired=false;
+                try {call("query_status \"race\"");}catch(const std::exception &e){expired=std::string(e.what()).find("lease expired")!=std::string::npos;}
+                check(expired,"consumer did not expire during publication handoff");
+            } else {
+                const bool cancel_first=race==TerminalRace::CancelFirst;
+                if(race==TerminalRace::PublishFirst)
+                    check(fs::is_regular_file(session/"race/result.parquet"),"cleanup gate preceded publication");
+                check(call("cancel \"race\"")==(cancel_first?"accepted":"terminal"),"cancel ignored Coordinator terminal decision");
+            }
+            worker.release();
+        }
+        const auto expected=race==TerminalRace::CancelFirst || race==TerminalRace::WorkerCancelled ? "cancelled" :
+            race==TerminalRace::FailFirst ? "failed" : "succeeded";
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+        if(race==TerminalRace::ExpireAfterPublish) {
+            while(call("diagnostics").find("\"race\"")!=std::string::npos) {
+                check(std::chrono::steady_clock::now()<deadline,"expired published result not reclaimed");
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            const auto observation=call("observe");
+            check(observation.find("\"race\" \"succeeded\"")!=std::string::npos,"consumer expiry overwrote published success");
+            check(!fs::exists(session/"race"),"expired published result directory retained");
+        } else {
+            for(;;) {
+                const auto status=decode_query_status(call("query_status \"race\""));
+                if(status.state!="running" && status.state!="queued") {
+                    check(status.state==expected,"wrong terminal handoff outcome");break;
+                }
+                check(std::chrono::steady_clock::now()<deadline,"terminal handoff deadline");
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            if(race==TerminalRace::PublishFirst) {
+                call("open_result 1 \"race\" \"cursor\" 20 4096");
+                check(call("fetch_batch 1 \"race\" \"cursor\" 0").find("CSPARK_RESULT_BATCH")==0,"rejected cancel lost published result");
+                call("close_result 1 \"race\" \"cursor\"");
+                check(decode_query_status(call("query_status \"race\"")).state=="succeeded","cursor close changed execution result");
+            }
+            if(race==TerminalRace::CancelFirst)check(!fs::exists(session/"race/result.parquet"),"accepted cancel published result");
+            call("release \"race\"");
+        }
+    }
+    std::cout<<"PASS deterministic cancel-first, publish-first, failure-first, published-consumer expiry and Worker cancellation handoff\n";
+}
 int main(){
     auto root=fs::temp_directory_path()/("cspark-consumption-"+std::to_string(getpid()));
     try {
@@ -26,6 +163,7 @@ int main(){
         BoundPlanNode project;project.id=2;project.kind=BoundNodeKind::Project;project.input=1;
         for(const auto &field:raw_schema()){PlanExpression expr;expr.field_id=field.id;project.outputs.push_back({field,expr});}
         plan.nodes={scan,project};const auto wire=encode_bound_plan(plan);std::atomic<unsigned> resolved{0};
+        terminal_races(root/"terminal-races",file,wire);
         ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},5000,
             [&](const BoundPlan &bound,uint32_t partitions,const std::string &principal){
                 ++resolved;if(principal=="fail")throw std::runtime_error("fixture planning failure");

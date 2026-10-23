@@ -64,3 +64,9 @@ M02 已完成并纳入上表；[原始任务卡](M02-master-worker-compute.md)�
 - [测试选择与慢网络测试拆分](test-selection.md)：层级/模块标签、按影响验收及完整覆盖对应。
 
 - [E04 main 集成与测试耗时优化](E04-integration.md)：兼容性、分支证据复用和 oracle 单次计算。
+
+- [master DAG 边界归位](master-dag-boundaries.md)：`265e17d` 起的 Coordinator / DAGScheduler / 输出管理职责整理，验证状态见记录。
+
+- [查询终态交接](query-terminal-handoff.md)：QueryService 遵守 Coordinator 的取消接受与发布裁决，消费过期独立处理；新增确定性竞态短测试，本轮未跑完整回归。
+
+- [Backend 查询关闭边界](backend-query-close.md)：Coordinator 经 TaskScheduler / Backend 关闭 Worker 查询，保留未知关闭预留；已编译且 master_control 短测试通过，按用户要求未跑大型回归。

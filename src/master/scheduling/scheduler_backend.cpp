@@ -43,4 +43,8 @@ void NetworkSchedulerBackend::cancel(size_t index, const TaskIdentity &identity)
     const auto &node = nodes_.at(index);
     NetworkClient(node.endpoint, timeout_ms_).cancel(node.incarnation, identity);
 }
+bool NetworkSchedulerBackend::close_query(size_t index, const std::string &query) {
+    const auto &node = nodes_.at(index);
+    return NetworkClient(node.endpoint, timeout_ms_).close_query(node.incarnation, query);
+}
 } // namespace cspark

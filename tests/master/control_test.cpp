@@ -104,6 +104,8 @@ public:
     std::vector<SchedulingNode> nodes{{{"127.0.0.1", 1}, "instance", true, 2}};
     std::set<uint32_t> launched, published, active;
     size_t maximum_active = 0;
+    bool close_draining = false, close_unreachable = false;
+    std::vector<std::pair<SchedulingWorker, std::string>> close_requests;
     bool fetch_failure = false, failure_seen = false, producer_recomputed = false, delay_shared_failure = true;
     void initialize(const std::vector<Endpoint> &, bool) override {}
     void refresh() override {}
@@ -138,10 +140,53 @@ public:
         return {"succeeded", 1, {}, result, {}};
     }
     void cancel(size_t, const TaskIdentity &) override {}
+    bool close_query(size_t worker, const std::string &query) override {
+        close_requests.emplace_back(nodes.at(worker).descriptor(), query);
+        if (close_unreachable) throw NetworkError("test close unreachable");
+        return !close_draining;
+    }
 };
-enum class RecoveryScenario { None, SingleLoss, StaleConsumer, ConcurrentConsumers, Cancel };
+void backend_close(const fs::path &root) {
+    auto backend = std::make_unique<GatedBackend>();
+    auto *remote = backend.get();
+    // Cleanup must address the selected historical incarnation even when the
+    // node is no longer schedulable; it must not rediscover a replacement.
+    remote->nodes.push_back({{"127.0.0.1",2},"old-instance",false,1,"old-registration",false});
+    bool cancelled = false;
+    unsigned ledger_changes = 0;
+    SchedulingHooks resources;
+    resources.release = [&](const auto &, const auto &) { ++ledger_changes; };
+    resources.finish_query = [&](const auto &, const auto &, bool) { ++ledger_changes; };
+    NetworkSchedulingCallbacks hooks;
+    hooks.check_cancelled = [&] { if (cancelled) throw Cancelled(); };
+    hooks.submit_fenced = [](const auto &action) { action(); };
+    hooks.prepare_result = [](const auto &, const auto &, const auto &) {
+        return PreparedTaskResult{{}, {}, [] {}};
+    };
+    hooks.event = [](const auto &) {};
+    TaskSchedulerImpl scheduler("closing-query",root,{},resources,hooks,std::move(backend));
+    scheduler.initialize({},false);
+    cancelled = true;
+    scheduler.abandon(true);
+    check(scheduler.close_query(1), "confirmed close did not cross Backend boundary");
+    remote->close_draining = true;
+    check(!scheduler.close_query(1), "draining close became confirmed success");
+    remote->close_unreachable = true;
+    bool unknown = false;
+    try { scheduler.close_query(1); } catch (const NetworkError &) { unknown = true; }
+    check(unknown, "close communication failure did not remain unknown");
+    check(remote->close_requests.size() == 3, "cleanup skipped Backend or retried outside Coordinator");
+    for (const auto &request : remote->close_requests)
+        check(request.first.endpoint.str() == "127.0.0.1:2" && request.first.incarnation == "old-instance" &&
+            request.first.registration == "old-registration" && request.second == "closing-query",
+            "cleanup changed Worker or Query identity");
+    check(ledger_changes == 0, "Backend close bypassed Coordinator resource reconciliation");
+}
+enum class RecoveryScenario { None, SingleLoss, StaleConsumer, ConcurrentConsumers, Cancel, Restored };
 void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoveryScenario::None) {
-    const bool repair_failure = scenario != RecoveryScenario::None;
+    fs::create_directories(root);
+    const bool restored = scenario == RecoveryScenario::Restored;
+    const bool repair_failure = scenario != RecoveryScenario::None && !restored;
     const bool shared_failure = scenario == RecoveryScenario::StaleConsumer || scenario == RecoveryScenario::ConcurrentConsumers;
     const bool cancel_during_repair = scenario == RecoveryScenario::Cancel;
     ExecutionPlan plan; plan.partition_count = 1; plan.result_stage = 40;
@@ -164,11 +209,14 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     gate->delay_shared_failure = scenario != RecoveryScenario::ConcurrentConsumers;
     unsigned checks = 0;
     bool cancel_requested = false;
+    StageOutputTracker outputs(plan, "dag", std::string(64, 'a'), root);
     NetworkSchedulingCallbacks callbacks;
     callbacks.check_cancelled = [&] { if (cancel_requested) throw Cancelled(); check(++checks < 200, "DAG event pump failed to progress"); };
     callbacks.submit_fenced = [](const auto &action) { action(); };
-    callbacks.prepare_result = [](const auto &, const auto &, const auto &) {
-        return PreparedTaskResult{{}, {std::string(64, 'a')}, [] {}};
+    callbacks.prepare_result = [&](const auto &, const auto &, const ResultManifest &result) {
+        return PreparedTaskResult{{}, {std::string(64, 'a')}, [&, result] {
+            outputs.selected({result, {{{"127.0.0.1",1},remote_task_key(result.identity)+"-part-0",100,{}, {},InputOrigin::ExchangeOutput}}, {}});
+        }};
     };
     callbacks.event = [](const auto &) {};
     TaskSchedulerImpl scheduler("dag", root / "tasks", {}, {}, callbacks, std::move(backend));
@@ -181,40 +229,36 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
         return task;
     };
     unsigned repairs = 0, invalidations = 0;
-    std::map<uint32_t, ResultManifest> selected;
     StageExecutionState journal(plan, "dag", root);
-    DAGScheduler dag(plan);
+    DAGScheduler dag(plan, outputs, journal);
     DAGScheduler::Callbacks hooks;
-    hooks.submit = [&](uint32_t id) {
-        const auto execution = journal.begin(id, selected.count(id) ? std::vector<uint32_t>{} : std::vector<uint32_t>{0});
+    std::map<uint32_t, unsigned> restores;
+    hooks.restore = [&](uint32_t id) {
+        check(++restores[id] == 1, "DAG restored saved output more than once");
+        if (restored && id == 10) {
+            ResultManifest result{{"dag",10,0,0},TaskOperation::ScanProject,
+                {{0,"/restored/part-0",1,100}}};
+            outputs.restore({result, {{{"127.0.0.1",1},remote_task_key(result.identity)+"-part-0",100,{}, {},InputOrigin::ExchangeOutput}}, {}});
+        }
+    };
+    hooks.make_task = [&](const PlanStage &stage, const PlanTask &) {
+        const auto id = stage.id;
         auto work = request(id);
         if (id == 30 || id == 35) {
+            ++repairs;
             work.spec.inputs = {{"/network/input",100}};
-            work.files = {{{"127.0.0.1",1},remote_task_key(selected.at(10).identity)+"-part-0",100,{}, {},InputOrigin::ExchangeOutput}};
+            work.files = {{{"127.0.0.1",1},remote_task_key(outputs.find(10,0)->local.identity)+"-part-0",100,{}, {},InputOrigin::ExchangeOutput}};
         }
-        auto tasks = selected.count(id) ? std::vector<RemoteTask>{} : std::vector<RemoteTask>{work};
-        return DAGScheduler::Submission{execution, scheduler.submit_tasks(execution, std::move(tasks))};
+        return work;
     };
-    hooks.publish = [&](StageExecutionIdentity execution, const auto &results, bool parents_ready) {
-        for (const auto &result : results) selected[execution.stage_id] = result;
-        check(parents_ready && selected.count(execution.stage_id), "incomplete Stage published");
-        check(gate->published.insert(execution.stage_id).second, "Stage completed twice");
-        journal.complete(execution); return true;
+    hooks.completed = [&](uint32_t id) {
+        check(gate->published.insert(id).second, "Stage completed twice");
     };
-    hooks.failed = [&](StageExecutionIdentity execution, const auto &, const auto &detail) {
-        journal.fail(execution, false, detail);
-    };
-    hooks.input_lost = [&](const RemoteTask &failed, uint32_t) -> std::optional<uint32_t> {
-        ++repairs;
-        if (!selected.count(10)) return 10;
-        const auto identity = selected.at(10).identity;
-        if (failed.files[0].key != remote_task_key(identity)+"-part-0") return {};
+    hooks.invalidated = [&](const TaskIdentity &identity, const std::string &) {
         ++invalidations;
         invalidate_attempt_selection(root / "tasks", identity);
-        scheduler.invalidate(identity, "test lost producer");
-        selected.erase(10); gate->published.erase(10); journal.invalidate(10);
+        gate->published.erase(identity.stage_id);
         if (cancel_during_repair) cancel_requested = true;
-        return 10;
     };
     if (cancel_during_repair) {
         bool was_cancelled = false;
@@ -225,9 +269,19 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     }
     dag.run(scheduler, hooks);
     check(gate->maximum_active == (shared_failure?3u:2u) && gate->published.size() == (shared_failure?5u:4u) && gate->active.empty(), "branched DAG did not converge");
-    check(load_attempt_checkpoints(root / "tasks", "dag").size() == (shared_failure ? 8u : repair_failure ? 6u : 4u), "event pump lost durable selections");
-    check(repairs == (shared_failure ? 2u : repair_failure ? 1u : 0u), "unexpected dependency repair count");
+    check(load_attempt_checkpoints(root / "tasks", "dag").size() == (shared_failure ? 8u : repair_failure ? 6u : restored ? 3u : 4u), "event pump lost durable selections");
+    check(repairs == (shared_failure ? (repair_failure ? 4u : 2u) : (repair_failure ? 2u : 1u)), "unexpected consumer submission count");
     check(invalidations == (repair_failure ? 1u : 0u), "stale shared consumer invalidated a replacement producer");
+    check(restores.size() == plan.stages.size(), "Stage restore hook skipped");
+    if (restored) check(!gate->launched.count(10), "verified restored Stage was recomputed");
+    // Final result loss must use the same DAG path, preserve other stages, and
+    // allocate a fresh round/Attempt. An old identity cannot invalidate it.
+    const auto old_result = outputs.find(40,0)->local.identity;
+    check(dag.output_lost(old_result, scheduler, hooks, "test final output lost"), "final output not invalidated");
+    dag.run(scheduler, hooks);
+    check(outputs.find(40,0)->local.identity.attempt_id > old_result.attempt_id, "final repair reused Attempt");
+    check(!dag.output_lost(old_result, scheduler, hooks, "late old result loss"), "stale loss invalidated replacement");
+    check(outputs.missing(40).empty() && restores.at(40) == 1, "final repair lost output or replayed restore");
     const auto empty = scheduler.submit_tasks({99, 1}, {});
     const auto events = scheduler.poll();
     check(events.size() == 1 && events[0].task_set == empty && events[0].results.empty(), "restored-only Stage did not finish");
@@ -270,6 +324,7 @@ public:
         return {"succeeded",1,{},result,{}};
     }
     void cancel(size_t, const TaskIdentity &) override { ++cancelled; }
+    bool close_query(size_t, const std::string &) override { return true; }
 };
 void retired_rounds(const fs::path &root, bool executor_loss = false) {
     auto backend = std::make_unique<RetiringBackend>(); auto *remote = backend.get();
@@ -320,7 +375,7 @@ int main() {
     const auto root = fs::temp_directory_path() / ("cspark-control-" + std::to_string(getpid()));
     try {
         fs::create_directories(root);
-        fifo(); stages(root); dag_scheduling(root / "dag"); dag_scheduling(root / "repair", RecoveryScenario::SingleLoss);
+        fifo(); stages(root); backend_close(root / "close"); dag_scheduling(root / "dag"); dag_scheduling(root / "restored", RecoveryScenario::Restored); dag_scheduling(root / "repair", RecoveryScenario::SingleLoss);
         dag_scheduling(root / "shared-stale", RecoveryScenario::StaleConsumer);
         dag_scheduling(root / "shared-simultaneous", RecoveryScenario::ConcurrentConsumers);
         dag_scheduling(root / "cancel-repair", RecoveryScenario::Cancel);

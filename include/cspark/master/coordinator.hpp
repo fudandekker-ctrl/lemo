@@ -1,18 +1,11 @@
 #pragma once
 #include "cspark/master/scheduling.hpp"
+#include "cspark/master/stage_outputs.hpp"
 #include "cspark/plan/plan.hpp"
 #include <atomic>
 #include <memory>
 
 namespace cspark {
-struct PublishedTableOutput {
-    TaskIdentity identity;
-    RemoteTableWrite target;
-    uint64_t rows = 0, bytes = 0;
-    std::string sha256;
-    Endpoint worker;
-    std::string incarnation;
-};
 using PrepareTablePublication = std::function<RemoteTableWrite(const TaskIdentity &)>;
 // Return the Catalog-confirmed SHA-256 for the exact target and output byte count.
 using ConfirmTablePublication = std::function<std::string(const RemoteTableWrite &, const OutputFile &)>;
@@ -67,7 +60,8 @@ public:
     std::vector<PublishedTableOutput> execute_table_remote(const ExecutionPlan &plan,
         PrepareTablePublication prepare, ConfirmTablePublication confirm);
     // May run concurrently with execute. True means cancellation is accepted
-    // (including repeated cancellation); false means execution already terminated.
+    // (including repeated cancellation); false means publication or failure already
+    // won the terminal decision. Callers must preserve that execution outcome.
     // Accepted cancellation fences further submissions and final publication.
     // Execution exit sends best-effort remote cancellation; unreachable workers
     // may continue running.

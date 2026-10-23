@@ -4,6 +4,7 @@
 #include "cspark/protocol/query_status.hpp"
 #include "cspark/protocol/read_context.hpp"
 #include "cspark/common/wire_text.hpp"
+#include "cspark/common/cancellation.hpp"
 #include "cspark/master/fifo_queue.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include "../../protocol/cluster_detail.hpp"
@@ -35,7 +36,8 @@ struct ClusterQueryService::Impl {
         uint64_t bytes=0, ticket=UINT64_MAX;
         uint64_t created_ms=now_ms(), started_ms=0, finished_ms=0;
         std::string execution_plan;
-        bool cancelled=false, expired=false;
+        // Accepted execution cancellation and consumer expiry are independent.
+        bool cancel_accepted=false, expired=false;
         std::chrono::steady_clock::time_point deadline;
         std::shared_ptr<NetworkCoordinator> execution;
     };
@@ -90,7 +92,7 @@ struct ClusterQueryService::Impl {
     void shutdown() {
         {
             std::lock_guard<std::mutex> guard(mutex); stopping=true;
-            for (auto &q:queries) { q.second->cancelled=true; scheduling_queue.close(q.second->ticket); if (q.second->execution) q.second->execution->request_cancel(); }
+            for (auto &q:queries) cancel_execution(*q.second);
         }
         wake.notify_all();
         for (auto &t:threads) if (t.joinable()) t.join();
@@ -101,6 +103,19 @@ struct ClusterQueryService::Impl {
         server.reset();
     }
     ~Impl() { shutdown(); if (lock_fd>=0) ::close(lock_fd); }
+    // Called under the service mutex. The Coordinator's terminal lock is the
+    // authority once installed; a request alone must not overwrite its outcome.
+    bool cancel_execution(Query &q) {
+        if (q.state!="queued" && q.state!="running") return false;
+        if (q.execution && !q.execution->request_cancel()) return false;
+        q.cancel_accepted=true;
+        scheduling_queue.close(q.ticket);
+        if (q.state=="queued") {
+            queue.erase(std::remove(queue.begin(),queue.end(),queries.at(q.id)),queue.end());
+            q.state="cancelled";
+        }
+        return true;
+    }
     void renew(Query &q) {
         require(!q.expired,"query consumption lease expired");
         if(q.bound_plan)q.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(consumption.lease_ms);
@@ -147,9 +162,8 @@ struct ClusterQueryService::Impl {
                 for(auto &item:queries) {
                     auto &q=*item.second;
                     if(!q.bound_plan || (!q.expired && now<q.deadline))continue;
-                    q.expired=true;q.cancelled=true;scheduling_queue.close(q.ticket);
-                    if(q.execution)q.execution->request_cancel();
-                    if(q.state=="queued")q.state="cancelled";
+                    q.expired=true;
+                    cancel_execution(q);
                     expired.push_back(item.second);
                 }
             }
@@ -206,7 +220,7 @@ struct ClusterQueryService::Impl {
                 auto q=std::make_shared<Query>(); q->id=id;q->sql=std::move(sql);q->partitions=partitions;
                 q->bound_plan=std::move(plan);q->plan_wire=std::move(wire);q->principal=std::move(principal);
                 renew(*q);
-                if(fs::exists(root/".cancelled-ids"/id)) {q->cancelled=true;q->state="cancelled";}
+                if(fs::exists(root/".cancelled-ids"/id)) {q->cancel_accepted=true;q->state="cancelled";}
                 else {q->ticket=scheduling_queue.admit(id);queue.push_back(q);}
                 queries.emplace(id,q);wake.notify_all();
             }
@@ -282,19 +296,7 @@ struct ClusterQueryService::Impl {
             release(found);
             return "released";
         }
-        if (command=="cancel") {
-            if (q.state=="queued" || q.state=="running") {
-                q.cancelled=true;
-                scheduling_queue.close(q.ticket);
-                if (q.execution) q.execution->request_cancel();
-                if (q.state=="queued") {
-                    queue.erase(std::remove(queue.begin(),queue.end(),found->second),queue.end());
-                    q.state="cancelled";
-                }
-                return "accepted";
-            }
-            return "terminal";
-        }
+        if (command=="cancel") return cancel_execution(q) ? "accepted" : "terminal";
         if(command=="query_status")return encode_query_status({q.id,q.state,q.phase,
             q.state=="cancelled"?"57014":q.state=="failed"?"XX000":"",q.detail});
         std::ostringstream out;
@@ -309,7 +311,7 @@ struct ClusterQueryService::Impl {
                 wake.wait(guard,[this] { return stopping || !queue.empty(); });
                 if (stopping) return;
                 q=queue.front(); queue.pop_front();
-                if (q->cancelled) continue;
+                if (q->cancel_accepted) continue;
                 q->state="running";q->phase="planning";q->started_ms=now_ms();
             }
             try {
@@ -318,7 +320,7 @@ struct ClusterQueryService::Impl {
                 {
                     std::lock_guard<std::mutex> guard(mutex);
                     q->execution=execution;q->phase="execution";q->execution_plan=describe_plan(plan);
-                    if (q->cancelled || stopping) execution->request_cancel();
+                    if (q->cancel_accepted || stopping) execution->request_cancel();
                 }
                 Schema result_schema;
                 if(q->bound_plan) {
@@ -329,18 +331,21 @@ struct ClusterQueryService::Impl {
                 }
                 const auto result=execution->execute(plan);
                 std::lock_guard<std::mutex> guard(mutex);
-                if (q->cancelled || stopping) q->state="cancelled";
-                else {
+                // execute() returned only after successful publication. Consumer
+                // expiry/shutdown may discard the result, never cancel that fact.
+                q->phase="result";
+                if (!q->expired && !stopping) {
                     const auto fingerprint=fingerprint_local_file(result);
                     q->key="result-"+token(); q->bytes=fingerprint.bytes; q->sha256=fingerprint.sha256;
-                    server->publish(q->key,result);q->result_schema=std::move(result_schema); q->state="succeeded";q->phase="result";
+                    server->publish(q->key,result);
                 }
+                q->result_schema=std::move(result_schema);q->state="succeeded";
                 q->finished_ms=now_ms();
                 scheduling_queue.close(q->ticket);
                 q->execution.reset();
             } catch (const std::exception &e) {
                 std::lock_guard<std::mutex> guard(mutex);
-                q->finished_ms=now_ms();q->state=q->cancelled ? "cancelled" : "failed"; q->detail=std::string(e.what()).substr(0,4096); scheduling_queue.close(q->ticket); q->execution.reset();
+                q->finished_ms=now_ms();q->state=(q->cancel_accepted || dynamic_cast<const Cancelled *>(&e)) ? "cancelled" : "failed"; q->detail=std::string(e.what()).substr(0,4096); scheduling_queue.close(q->ticket); q->execution.reset();
             }
         }
     }

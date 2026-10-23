@@ -45,6 +45,9 @@ public:
     const std::vector<RemoteAttempt> &attempts() const { return history_; }
     void invalidate(const TaskIdentity &identity, const std::string &detail);
     void abandon(bool cancelled);
+    // Cleanup remains available after cancellation/retirement. Coordinator owns
+    // retries and reports confirmation to the authoritative resource ledger.
+    bool close_query(size_t worker);
 private:
     void withdraw(TaskSetManager &manager);
     friend class TaskSetManager;
