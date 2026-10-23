@@ -228,6 +228,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             request.registration = nodes_[selected].registration;
             if (!scheduler.transport_pool_) {
                 reserve_attempt(task_directory_, request.spec.identity, nodes_[selected].endpoint, nodes_[selected].incarnation);
+                if (callbacks_.validate_worker) callbacks_.validate_worker(request,nodes_[selected].descriptor());
                 if (callbacks_.prepare_attempt) callbacks_.prepare_attempt(request);
             }
             ++state.tries;
@@ -246,9 +247,11 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
         if (scheduler.transport_pool_ && !state.prepared) {
             const auto worker = nodes_[state.node].descriptor();
             auto prepare = callbacks_.prepare_attempt;
+            auto validate = callbacks_.validate_worker;
             auto directory = task_directory_;
-            auto work = scheduler.transport_pool_->submit([request, worker, directory, prepare]() mutable {
+            auto work = scheduler.transport_pool_->submit([request, worker, directory, prepare, validate]() mutable {
                 reserve_attempt(directory, request.spec.identity, worker.endpoint, worker.incarnation);
+                if (validate) validate(request,worker);
                 if (prepare) prepare(request);
                 save_attempt_request(directory, request);
                 return request;

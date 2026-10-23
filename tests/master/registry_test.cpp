@@ -5,9 +5,13 @@
 #include "cspark/master/registry.hpp"
 #include "cspark/master/fifo_queue.hpp"
 #include "cspark/executor/executor.hpp"
+#include "cspark/protocol/rpc_commands.hpp"
 #include <filesystem>
 #include <iostream>
 #include <thread>
+#include <mutex>
+#include <sstream>
+#include <iomanip>
 #include <unistd.h>
 
 namespace fs=std::filesystem;
@@ -18,6 +22,27 @@ int main() {
     const auto root=fs::temp_directory_path()/("cspark-registry-"+std::to_string(getpid()));
     try {
         fs::create_directory(root);
+        {
+            std::mutex wire_mutex;std::string inventory_wire;
+            const auto set_wire=[&](std::string wire) {std::lock_guard<std::mutex> lock(wire_mutex);inventory_wire=std::move(wire);};
+            std::ostringstream prefix;prefix << "CSPARK_WORKER_INVENTORY 3 \"cap-worker\" \"v1.4.3\" 3 7 \"duckdb_hash_1_4_3\" 2 4 512000000 0 1 1 "
+                << std::quoted(encode_worker_resources(WorkerResourceConfig{}));
+            NetworkServer fixture({"127.0.0.1",0},"127.0.0.1",root/"capability-worker");
+            fixture.set_rpc_handler([&](uint8_t command,const std::string &) {
+                check(command==worker_rpc::inventory_command,"unexpected capability fixture request");
+                std::lock_guard<std::mutex> lock(wire_mutex);return RpcResponse{0,inventory_wire};
+            });fixture.start();
+            NetworkClient client(fixture.endpoint(),1000);
+            set_wire(prefix.str()+" 1");check(client.inventory(fixture.incarnation()).result_lease_protocol==1,"inventory v3 capability lost");
+            set_wire(prefix.str());rejects([&]{client.inventory(fixture.incarnation());});
+            set_wire(prefix.str()+" invalid");rejects([&]{client.inventory(fixture.incarnation());});
+            set_wire(prefix.str()+" 1 trailing");rejects([&]{client.inventory(fixture.incarnation());});
+            auto older=prefix.str();older.replace(0,std::string("CSPARK_WORKER_INVENTORY 3").size(),"CSPARK_WORKER_INVENTORY 2");
+            set_wire(older);check(client.inventory(fixture.incarnation()).result_lease_protocol==0,"inventory v2 guessed result capability");
+            set_wire(prefix.str()+" 1");ClusterRegistry registry(5000,1000);
+            const auto registration=registry.register_worker("cap-worker",fixture.incarnation(),fixture.endpoint());
+            set_wire(prefix.str()+" 2");rejects([&]{registry.heartbeat("cap-worker",fixture.incarnation(),registration);});
+        }
         std::string stable,old_incarnation;
         {
             WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker"); worker.start();

@@ -18,6 +18,7 @@ struct WorkerInventory {
     uint64_t resource_revision = 0;
     bool resource_ready = true;
     WorkerResourceConfig resource_config;
+    uint32_t result_lease_protocol = 0; // Missing in inventory v1/v2.
 };
 
 enum class InputOrigin { Unknown, CoordinatorSource, ExchangeOutput };

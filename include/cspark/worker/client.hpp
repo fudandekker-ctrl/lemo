@@ -3,6 +3,10 @@
 #include "cspark/protocol/remote_task.hpp"
 
 namespace cspark {
+class WorkerCapabilityError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
 // Worker protocol client. Generic RPC and artifact transfer are inherited.
 class NetworkClient : public RpcClient {
 public:

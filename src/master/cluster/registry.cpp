@@ -12,6 +12,7 @@ void compatible(const WorkerInventory &inventory, const std::string &id) {
         inventory.hash_semantics=="duckdb_hash_1_4_3", "incompatible Worker identity/protocol/DuckDB/hash");
 }
 void resource_update(const WorkerInventory &old, const WorkerInventory &next) {
+    require(old.result_lease_protocol==next.result_lease_protocol,"Worker result capability changed within incarnation");
     const bool same = old.slots==next.slots && old.threads==next.threads && old.memory_bytes==next.memory_bytes &&
         old.resource_config==next.resource_config;
     require(next.resource_revision>=old.resource_revision &&

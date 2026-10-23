@@ -94,6 +94,8 @@ status 成功时返回服务登记的结果对象 key，文件通过现有 comma
 
 Worker inventory command 16 仍要求最前的 incarnation 信封；旧 v1 响应为 `CSPARK_WORKER_INVENTORY 1 "worker_id" "duckdb_version" task_protocol remote_protocol "hash_semantics" slots threads memory_bytes active_count "attempt_key"...`，活动 key 唯一且数量最多 4096。Remote v5 沿用 v4 全部输入来源和 publication 字段，末尾新增 `registration "token"`，托管 Worker submit 验证该 token。旧独立 Worker/静态入口仍支持 Remote v1–v4，不隐式依赖成员服务。
 
+当前 inventory v3 在 v2 的资源 revision/ready/config 后追加 result_lease_protocol，当前 Worker 通告 1；客户端仍读 v1/v2，缺失能力明确为 0，不从 Task/Remote 版本推断。结果保留能力在同一进程代内固定，Registry 在同代资源更新时拒绝改变。远端游标查询在每个选中 Worker 的第一次任务准备中读取该能力（每查询最多缓存 256 个 endpoint/incarnation），要求精确版本 1；不支持时在该节点实际 Submit 前以 0A000 使查询失败，不会等到结果发布才发现。旧整文件查询不要求该能力，原注册兼容检查保持；混合能力集群尚未增加自动过滤/路由池，不会自动降级重提查询。托管检查在已有有界 I/O 池中执行，静态入口用相同准备顺序；记录 Attempt/预留并通过原关闭确认清理，不新增能力权威。代码未编译、未运行验证。
+
 资源扩展使用 inventory v2，在 v1 的活动 Attempt 列表后追加 `resource_revision resource_ready "resource_config"`，头版本改为 2；配置格式见[Worker 管理](worker.md#资源策略与在线管理)。资源更新 RPC 为 command 19（18 保留给通用进程信息），支持 `get` 与 `set expected_revision "request_id" "resource_config"`，仍使用 incarnation 信封。master 仅接受单调资源版本；无新版本的预算跳变拒绝，合法更新不更换 registration 或清空未知预留。更新中成员状态 updating，不接纳新预留；在线缩容允许实际活动/预留暂时高于新容量，停止超额派发。
 ## Worker 输入下载准入
 

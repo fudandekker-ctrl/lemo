@@ -2,6 +2,7 @@
 #include "cspark/master/planning.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/worker/server.hpp"
+#include "cspark/worker/client.hpp"
 #include "cspark/worker/registration.hpp"
 #include "cspark/transport/client.hpp"
 #include "cspark/executor/executor.hpp"
@@ -36,6 +37,7 @@ public:
     ~TerminalWorker() { release(); }
     Endpoint endpoint() const { return server_.endpoint(); }
     std::string incarnation() const { return server_.incarnation(); }
+    bool was_submitted() {std::lock_guard<std::mutex> lock(mutex_);return bool(result_);}
     void wait_for_gate() {
         std::unique_lock<std::mutex> lock(mutex_);
         check(wake_.wait_for(lock,std::chrono::seconds(4),[&]{return entered_;}),"terminal Worker gate deadline");
@@ -94,6 +96,34 @@ private:
     std::optional<ResultManifest> result_;
     NetworkServer server_;
 };
+void capability_rejection(const fs::path &root,const fs::path &file,const std::string &wire) {
+    ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},10000,
+        [&](const BoundPlan &,uint32_t,const std::string &) {
+            ExecutionPlan plan;plan.partition_count=1;PlanStage stage;
+            stage.operation=TaskOperation::ScanProject;stage.input_schema=stage.output_schema=raw_schema();
+            stage.local_sql="SELECT * FROM input";stage.tasks={{0,{{file,{}}},0,0}};plan.stages={stage};return plan;
+        },{5000,10});
+    TerminalWorker worker(root/"worker",file,TerminalRace::CancelFirst);worker.release();
+    check(NetworkClient(worker.endpoint(),1000).inventory(worker.incarnation()).result_lease_protocol==0,"legacy inventory guessed capability");
+    RpcClient client(service.endpoint(),1000);
+    const auto call=[&](const std::string &request){return client.service(cluster_request(request));};
+    call("register \"terminal-worker\" "+quote(worker.incarnation())+" "+quote(worker.endpoint().str()));
+    const auto await_terminal=[&](const std::string &id) {
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        for(;;) {
+            const auto status=decode_query_status(call("query_status "+quote(id)));
+            if(status.state=="succeeded" || status.state=="failed")return status;
+            check(std::chrono::steady_clock::now()<deadline,"capability query deadline");std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    };
+    call("submit_cursor_plan 1 \"capability\" 1 \"reader\" "+quote(wire));
+    const auto failed=await_terminal("capability");
+    check(failed.state=="failed" && failed.sqlstate=="0A000" && !worker.was_submitted(),"unsupported Worker computed before capability rejection");
+    call("release \"capability\"");
+    call("submit_plan 1 \"legacy\" 1 \"reader\" "+quote(wire));
+    check(await_terminal("legacy").state=="succeeded" && worker.was_submitted(),"legacy delivery rejected a legacy Worker");
+    call("release \"legacy\"");
+}
 void terminal_races(const fs::path &root,const fs::path &file,const std::string &wire) {
     for(const auto race:{TerminalRace::CancelFirst,TerminalRace::PublishFirst,TerminalRace::FailFirst,
                          TerminalRace::ExpireAfterPublish,TerminalRace::WorkerCancelled}) {
@@ -175,6 +205,7 @@ int main(){
         BoundPlanNode project;project.id=2;project.kind=BoundNodeKind::Project;project.input=1;
         for(const auto &field:raw_schema()){PlanExpression expr;expr.field_id=field.id;project.outputs.push_back({field,expr});}
         plan.nodes={scan,project};const auto wire=encode_bound_plan(plan);std::atomic<unsigned> resolved{0};
+        capability_rejection(root/"capability",file,wire);
         terminal_races(root/"terminal-races",file,wire);
         ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},5000,
             [&](const BoundPlan &bound,uint32_t partitions,const std::string &principal){

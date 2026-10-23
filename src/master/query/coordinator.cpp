@@ -70,6 +70,8 @@ struct NetworkCoordinator::Impl {
     std::vector<fs::path> partitioned_files;
     bool remote_result = false;
     std::vector<RemoteResultFile> remote_result_files;
+    std::mutex capability_mutex;
+    std::map<std::pair<std::string,std::string>,uint32_t> result_capabilities;
     std::vector<ResultManifest> table_outputs;
     NativeWriteCallbacks native_write;
     PrepareTablePublication prepare_publication;
@@ -244,6 +246,24 @@ struct NetworkCoordinator::Impl {
                 check(publication_uris.insert(request.publication->uri).second,
                     "publication target reused across attempts");
             }
+        };
+        callbacks.validate_worker = [this](const RemoteTask &,const SchedulingWorker &worker) {
+            if(!remote_result)return;
+            check_cancelled();
+            const auto identity=std::make_pair(worker.endpoint.str(),worker.incarnation);
+            uint32_t protocol=0;bool cached=false;
+            {
+                std::lock_guard<std::mutex> lock(capability_mutex);
+                const auto found=result_capabilities.find(identity);
+                if(found!=result_capabilities.end()) {protocol=found->second;cached=true;}
+            }
+            if(!cached) {
+                protocol=NetworkClient(worker.endpoint,options.rpc_timeout_ms).inventory(worker.incarnation).result_lease_protocol;
+                std::lock_guard<std::mutex> lock(capability_mutex);
+                if(result_capabilities.size()<256)result_capabilities.emplace(identity,protocol);
+            }
+            check_cancelled();
+            if(protocol!=1)throw WorkerCapabilityError("Worker does not support result lease protocol 1; upgrade matching Worker before cursor execution");
         };
         callbacks.prepare_result = [this](const RemoteTask &request, const SchedulingWorker &worker, const ResultManifest &result) {
             auto selected = std::make_shared<Selected>(select_output(request, worker, result));

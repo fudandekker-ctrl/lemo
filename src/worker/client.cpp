@@ -18,7 +18,7 @@ WorkerCapacity NetworkClient::capacity(const std::string &incarnation) {
 WorkerInventory NetworkClient::inventory(const std::string &incarnation) {
     std::istringstream in(rpc(endpoint_, timeout_ms_, inventory_command, session_request(incarnation, "")));
     std::string magic, version, protocol, slots, threads, memory, count;
-    require(bool(in >> magic >> version) && magic == "CSPARK_WORKER_INVENTORY" && (version == "1" || version == "2"), "invalid inventory version");
+    require(bool(in >> magic >> version) && magic == "CSPARK_WORKER_INVENTORY" && (version == "1" || version == "2" || version == "3"), "invalid inventory version");
     WorkerInventory result;
     result.worker_id = quoted(in); result.duckdb_version = quoted(in);
     require(bool(in >> protocol), "missing inventory protocol"); result.task_protocol = static_cast<uint32_t>(integer(protocol, UINT32_MAX));
@@ -34,7 +34,7 @@ WorkerInventory NetworkClient::inventory(const std::string &incarnation) {
         auto key = quoted(in); require(valid_key(key) && keys.insert(key).second, "invalid active attempt");
         result.active_attempts.push_back(std::move(key));
     }
-    if (version == "2") {
+    if (version == "2" || version == "3") {
         std::string revision, ready;
         require(bool(in >> revision >> ready), "missing resource revision");
         result.resource_revision = integer(revision, UINT64_MAX);
@@ -43,6 +43,10 @@ WorkerInventory NetworkClient::inventory(const std::string &incarnation) {
         require(result.resource_revision>0 && result.resource_config.slots==result.slots &&
             result.resource_config.threads==result.threads && result.resource_config.memory_bytes==result.memory_bytes,
             "inconsistent resource inventory");
+    }
+    if (version == "3") {
+        require(bool(in>>protocol),"missing result lease capability");
+        result.result_lease_protocol=static_cast<uint32_t>(integer(protocol,UINT32_MAX));
     }
     finish(in); return result;
 }

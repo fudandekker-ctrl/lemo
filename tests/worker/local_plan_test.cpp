@@ -455,6 +455,7 @@ int main() {
             server.publish("left", left_file); server.publish("right", right_file); server.start();
             NetworkClient client(server.endpoint(), 1000);
             require(client.inventory(server.incarnation()).task_protocol == 3, "range task capability not advertised");
+            require(client.inventory(server.incarnation()).result_lease_protocol==1,"result lease capability not advertised");
             RemoteTask remote; remote.spec = task; remote.spec.identity.query_id = "typed-network";
             remote.spec.output_directory = "/network/output";
             remote.files = {{server.endpoint(), "left", fs::file_size(left_file), {}, {}, InputOrigin::CoordinatorSource},

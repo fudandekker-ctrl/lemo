@@ -22,6 +22,8 @@ principal 是受信任 frontend 转交的身份上下文，不是 RPC 自身的�
 
 PG SELECT 现在发送 `submit_cursor_plan 1 "request-id" PARTITIONS "principal" "CSPARK_BOUND_PLAN ..."`，参数和授权解析沿用 submit_plan，重复请求身份额外绑定交付方式，不能与 submit_plan/写入方式互换。此入口只供有界结果游标消费：status 的 key 为消费 token，bytes/sha256 为分区清单指纹，不注册可下载的合并 Parquet。旧 submit_plan、SQL submit 继续返回可下载文件，写入入口不变。PG 与 master 需同步升级，不自动回退重提，避免提交未知后换方式执行两次。
 
+远端游标需要 Worker inventory v3 的 result_lease_protocol=1。旧 v1/v2 能力为 0，原整文件 submit_plan 可继续使用它们；submit_cursor_plan 在 Worker 实际提交前检查，遇不支持的选中节点返回执行失败 0A000，调用方需升级匹配 Worker，不自动改为本地下载或重新提交。当前没有按能力自动避开旧节点的混合集群路由策略。
+
 正常 submit_cursor_plan 通过 execute_remote_partitioned 保留选中的 Worker 输出，并以原终态 fence/publication.receipt 发布 result-remote.txt；执行完成时不下载最终 payload。清单最多 10000 条/4 MiB，绑定内部 query、结果任务 Attempt、输出序号、owner/incarnation/key/bytes/SHA；execution.context 使用 remote_partitioned_query。恢复严格匹配有效结果任务和非失效选择回执，并显式返回 remote_result 标记；这是已发布选择的证明，消费前仍需检查 Worker 租约和实际 payload。旧独立 execute_partitioned API 保留本地 result-files.txt/result-data 的原恢复模式，不混用清单为 Parquet。
 
 ResultCursor 按清单顺序逐分区获取：首次需要一个分区时先申请共享额度、确认/续租原 Worker 进程代的保留，再下载到当前查询 result-fetch，校验 bytes/SHA 后才交给单文件 DuckDB 流。下载及摘要均响应游标关闭；跳过空分区前也先关闭流、删除副本并归还额度。每查询最多保留一个下载分区，一个 chunk、一个待发行和上次编码批次；同序号重放不重新下载。关闭先中断/等待取数，再删除剩余本地副本。消费中发现缺文件、进程代变化、租约失效、摘要错误或资源不足会令该游标粘性失败，不能跳过行或重新执行；已返回的上一批仍按原序号精确重放，查询执行成功事实不变。

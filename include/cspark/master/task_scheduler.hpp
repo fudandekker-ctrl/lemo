@@ -28,6 +28,9 @@ struct NetworkSchedulingCallbacks {
     // Nonblocking cancellation fence for selection on the control thread.
     // false means a concurrent submit owns the fence; retry the same candidate.
     std::function<bool(const std::function<void()> &)> select_fenced;
+    // Query-specific immutable capability checks, after reservation and before
+    // request preparation/submission. Managed queries run this on the I/O pool.
+    std::function<void(const RemoteTask &, const SchedulingWorker &)> validate_worker;
 };
 
 class TaskSchedulerImpl;
