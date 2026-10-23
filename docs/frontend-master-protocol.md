@@ -26,6 +26,8 @@ PG SELECT 现在发送 `submit_cursor_plan 1 "request-id" PARTITIONS "principal"
 
 正常 submit_cursor_plan 通过 execute_remote_partitioned 保留选中的 Worker 输出，并以原终态 fence/publication.receipt 发布 result-remote.txt；执行完成时不下载最终 payload。清单最多 10000 条/4 MiB，绑定内部 query、结果任务 Attempt、输出序号、owner/incarnation/key/bytes/SHA；execution.context 使用 remote_partitioned_query。恢复严格匹配有效结果任务和非失效选择回执，并显式返回 remote_result 标记；这是已发布选择的证明，消费前仍需检查 Worker 租约和实际 payload。旧独立 execute_partitioned API 保留本地 result-files.txt/result-data 的原恢复模式，不混用清单为 Parquet。
 
+结果保留准备位于 Publishing 围栏之前：明确不可用或连接失败可以按原选中 Attempt 失效并交 DAG 重算，整轮未提交保留先尽力释放，再用新有效选择准备。重试受既有任务 Attempt/恢复预算限制；容量/身份/协议错误不自动重算。清单已发布后，不因消费期租约或文件失败重新调度，避免已交付行重复。
+
 ResultCursor 按清单顺序逐分区获取：首次需要一个分区时先申请共享额度、确认/续租原 Worker 进程代的保留，再下载到当前查询 result-fetch，校验 bytes/SHA 后才交给单文件 DuckDB 流。下载及摘要均响应游标关闭；跳过空分区前也先关闭流、删除副本并归还额度。每查询最多保留一个下载分区，一个 chunk、一个待发行和上次编码批次；同序号重放不重新下载。关闭先中断/等待取数，再删除剩余本地副本。消费中发现缺文件、进程代变化、租约失效、摘要错误或资源不足会令该游标粘性失败，不能跳过行或重新执行；已返回的上一批仍按原序号精确重放，查询执行成功事实不变。
 
 当前服务共享本地 payload 预算默认 8 GiB，QueryConsumptionOptions.result_staging_bytes 或 --result-staging-bytes 可覆盖，0 拒绝非空分区的消费。每次完整分区下载前申请，不等待其他消费者；不足在 fetch 时返回容量错误，查询仍可处于 succeeded，当前游标不会在容量恢复后跳过失败重试。EOF/Close 只有在流关闭且副本目录删除成功后才归还额度，删除失败保留到查询清理重试。文件系统可用空间另外检查，不是物理空间预留；单个分区仍须完整落地且不能超过本地剩余额度，尚未分块传输 Parquet 分区。容量错误通过独立消费错误响应传递 54000，不改变 query_status 的 succeeded/空 SQLSTATE。

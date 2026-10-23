@@ -338,8 +338,9 @@ struct WorkerServer::Impl {
                 const auto key=quoted(input);finish(input);require(valid_key(key),"invalid result lease key");
                 std::lock_guard<std::mutex> lock(mutex);
                 const auto found=retained_results.find(key);
-                require(found!=retained_results.end() && !found->second.retiring &&
-                    std::chrono::steady_clock::now()<found->second.deadline,"result lease expired or unavailable");
+                if(found==retained_results.end() || found->second.retiring || std::chrono::steady_clock::now()>=found->second.deadline) {
+                    reply(2,"result lease expired or unavailable");return response;
+                }
                 found->second.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms);
                 reply(0,"renewed");return response;
             }
@@ -360,28 +361,46 @@ struct WorkerServer::Impl {
                 std::lock_guard<std::mutex> lock(mutex);
                 const auto held=retained_results.find(key);
                 if(held!=retained_results.end()) {
-                    require(!held->second.retiring && std::chrono::steady_clock::now()<held->second.deadline &&
-                        held->second.bytes==file.bytes && held->second.sha256==digest &&
-                        held->second.manifest_sha256==manifest_digest,"result lease conflict or expired");
+                    require(held->second.bytes==file.bytes && held->second.sha256==digest &&
+                        held->second.manifest_sha256==manifest_digest,"result lease identity conflict");
+                    if(held->second.retiring || std::chrono::steady_clock::now()>=held->second.deadline) {
+                        reply(2,"result lease expired or retiring");return response;
+                    }
                     held->second.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms);
                     reply(0,key);return response;
                 }
                 const auto found=entries.find(task);
-                require(found!=entries.end() && found->second->state=="succeeded" && !found->second->cancelled &&
-                    found->second->result && encode_result_manifest(*found->second->result)==wire,"result attempt unavailable");
+                if(found==entries.end() || found->second->state!="succeeded" || found->second->cancelled || !found->second->result) {
+                    reply(2,"result attempt unavailable");return response;
+                }
+                require(encode_result_manifest(*found->second->result)==wire,"result manifest identity conflict");
                 entry=found->second;
             }
             const auto source=session_root/"tasks"/task/"output"/output_file_name(manifest.operation,file.port,file.partition);
-            const auto fingerprint=fingerprint_local_file(source,[this,entry] {
-                std::lock_guard<std::mutex> lock(mutex);
-                if(stopping || entry->cancelled)throw Cancelled();
-            });
-            require(fingerprint.bytes==file.bytes && fingerprint.sha256==digest,"retained result fingerprint differs");
+            FileFingerprint fingerprint{};
+            try {
+                fingerprint=fingerprint_local_file(source,[this,entry] {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    if(stopping || entry->cancelled)throw Cancelled();
+                });
+            } catch(const std::bad_alloc &) {throw;}
+            catch(const std::exception &error) {reply(2,error.what());return response;}
+            if(fingerprint.bytes!=file.bytes || fingerprint.sha256!=digest) {reply(2,"retained result fingerprint differs");return response;}
             std::lock_guard<std::mutex> lock(mutex);
             const auto found=entries.find(task);
-            require(found!=entries.end() && found->second==entry && entry->state=="succeeded" && !entry->cancelled,
-                "result attempt retired during retention");
-            require(!retained_results.count(key),"concurrent result retention; retry");
+            if(found==entries.end() || found->second!=entry || entry->state!="succeeded" || entry->cancelled) {
+                reply(2,"result attempt retired during retention");return response;
+            }
+            const auto held=retained_results.find(key);
+            if(held!=retained_results.end()) {
+                require(held->second.bytes==file.bytes && held->second.sha256==digest && held->second.manifest_sha256==manifest_digest,
+                    "concurrent result lease identity conflict");
+                if(held->second.retiring || std::chrono::steady_clock::now()>=held->second.deadline) {
+                    reply(2,"concurrent result lease expired or retiring");return response;
+                }
+                held->second.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms);
+                reply(0,key);return response;
+            }
             require(retained_results.size()<4096 && file.bytes<=retained_limit-retained_bytes,"retained result capacity exhausted");
             const auto path=session_root/"results"/(key+".parquet");
             require(!fs::exists(fs::symlink_status(path)),"retained result path already exists");

@@ -514,6 +514,10 @@ int main() {
             auto restored = load_attempt_checkpoints(checkpoint, remote.spec.identity.query_id);
             require(restored.size() == 1 && restored[0].selected && restored[0].selected->outputs.size() == 8 &&
                 restored[0].request->spec.local_plan.has_value(), "typed multi-port attempt recovery");
+            bool unavailable=false;
+            try {client.retain_result(server.incarnation(),*status.result,2,std::string(64,'0'),30000);}
+            catch(const NetworkError &){unavailable=true;}
+            require(unavailable,"changed result fingerprint did not report unavailable output");
             const auto held=client.retain_result(server.incarnation(),*status.result,0,hashes[0],30000);
             require(client.retain_result(server.incarnation(),*status.result,0,hashes[0],30000)==held,
                 "result retention retry changed identity");
@@ -546,7 +550,7 @@ int main() {
             require(client.release_result(server.incarnation(),held) && client.release_result(server.incarnation(),held),
                 "retained result release was not idempotent");
             rejected=false;
-            try {client.renew_result(server.incarnation(),held,30000);}catch(const std::exception &){rejected=true;}
+            try {client.renew_result(server.incarnation(),held,30000);}catch(const NetworkError &){rejected=true;}
             require(rejected,"released result lease revived");
             const auto expiry_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
             for(;;) {

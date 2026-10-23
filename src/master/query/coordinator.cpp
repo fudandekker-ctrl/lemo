@@ -627,11 +627,18 @@ struct NetworkCoordinator::Impl {
         dag.run(*task_scheduler, dag_callbacks);
         stages_ns = elapsed(phase_start);
         phase_start = std::chrono::steady_clock::now();
-        const auto &result_stage = find_stage(plan.result_stage);
         std::vector<Selected> results;
         while (true) {
             results = outputs->completed(plan.result_stage);
-            if (remote_result) break; // Selected payloads stay on their original Workers.
+            if (remote_result) {
+                if (const auto missing=prepare_remote_results(results,plan.result_port)) {
+                    discard_remote_results();
+                    dag.output_lost(*missing,*task_scheduler,dag_callbacks,"final result retention unavailable; DAGScheduler resubmission");
+                    dag.run(*task_scheduler,dag_callbacks);
+                    continue;
+                }
+                break; // Retained selected payloads stay on their original Workers.
+            }
             if (partitioned_result) {
                 // Include stale attempts and interrupted downloads still owned by
                 // this query. Recompute can change selected sizes, never erase a
@@ -697,9 +704,10 @@ struct NetworkCoordinator::Impl {
         }
         final_fetch_ns = elapsed(phase_start);
         phase_start = std::chrono::steady_clock::now();
+        const auto &result_stage = find_stage(plan.result_stage);
         const auto output = prepare_publication ? finish_remote_table(results, result_stage.output_schema) :
             (table_mode ? finish_table(results, result_stage.output_schema) :
-                (remote_result ? finish_remote_partitioned(results, plan.result_port) :
+                (remote_result ? finish_remote_partitioned() :
                     (partitioned_result ? finish_partitioned(results, plan.result_port) : finish(results, plan.result_sql, plan.result_port))));
         finish_ns = elapsed(phase_start);
         // Publish diagnostics only after successful query publication, from the final
@@ -868,26 +876,43 @@ struct NetworkCoordinator::Impl {
         return marker;
     }
 
-    fs::path finish_remote_partitioned(const std::vector<Selected> &selected, uint32_t port) {
-        check_cancelled();
+    void discard_remote_results() {
+        std::set<std::pair<std::string,std::string>> released;
+        for(const auto &file:remote_result_files) {
+            if(!released.emplace(file.owner.str(),file.incarnation).second)continue;
+            try {NetworkClient(file.owner,std::max(3000,options.rpc_timeout_ms)).release_results(file.incarnation,query);}
+            catch (...) { /* Unknown releases retain Worker quota until expiry. */ }
+        }
+        remote_result_files.clear();
+    }
+    std::optional<TaskIdentity> prepare_remote_results(const std::vector<Selected> &selected,uint32_t port) {
+        check(remote_result_files.empty(),"remote result preparation was not retired");
         auto &files=remote_result_files;
-        for (const auto &item : selected) for (size_t i=0;i<item.local.outputs.size();++i) {
+        for(const auto &item:selected) for(size_t i=0;i<item.local.outputs.size();++i) {
             const auto &file=item.local.outputs[i];if(file.port!=port)continue;
-            check(files.size()<10000,"remote result file limit");
-            check_cancelled();
+            check(files.size()<10000,"remote result file limit");check_cancelled();
             const auto key=remote_task_key(item.local.identity)+"-result-"+std::to_string(i)+"-held";
             files.push_back({item.local.identity,static_cast<uint32_t>(i),item.worker.endpoint,item.worker.incarnation,
                 key,file.bytes,item.sha256.at(i)});
-            const auto held=NetworkClient(item.worker.endpoint,std::max(3000,options.rpc_timeout_ms))
-                .retain_result(item.worker.incarnation,item.local,static_cast<uint32_t>(i),item.sha256.at(i),3600000);
-            check(held==key,"unexpected retained result key");
+            try {
+                const auto held=NetworkClient(item.worker.endpoint,std::max(3000,options.rpc_timeout_ms))
+                    .retain_result(item.worker.incarnation,item.local,static_cast<uint32_t>(i),item.sha256.at(i),3600000);
+                check(held==key,"unexpected retained result key");
+            } catch(const NetworkError &) {check_cancelled();return item.local.identity;}
         }
         check(!files.empty(),"empty remote result selection");
-        std::ostringstream marker;
-        marker << "CSPARK_REMOTE_RESULT 1\n" << std::quoted(query) << ' ' << files.size() << '\n';
         for(const auto &file:files) {
             check_cancelled();
-            NetworkClient(file.owner,std::max(3000,options.rpc_timeout_ms)).renew_result(file.incarnation,file.key,3600000);
+            try {NetworkClient(file.owner,std::max(3000,options.rpc_timeout_ms)).renew_result(file.incarnation,file.key,3600000);}
+            catch(const NetworkError &) {check_cancelled();return file.identity;}
+        }
+        return {};
+    }
+    fs::path finish_remote_partitioned() {
+        check_cancelled();check(!remote_result_files.empty(),"remote result preparation missing");
+        std::ostringstream marker;
+        marker << "CSPARK_REMOTE_RESULT 1\n" << std::quoted(query) << ' ' << remote_result_files.size() << '\n';
+        for(const auto &file:remote_result_files) {
             marker << file.identity.stage_id << ' ' << file.identity.task_id << ' ' << file.identity.attempt_id << ' '
                 << file.output << ' ' << std::quoted(file.owner.str()) << ' ' << std::quoted(file.incarnation) << ' '
                 << std::quoted(file.key) << ' ' << file.bytes << ' ' << std::quoted(file.sha256) << '\n';

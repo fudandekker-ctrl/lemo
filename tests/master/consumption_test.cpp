@@ -7,6 +7,7 @@
 #include "cspark/transport/client.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/protocol/query_status.hpp"
+#include "cspark/protocol/result_batch.hpp"
 #include "cspark/protocol/rpc_commands.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include <condition_variable>
@@ -16,6 +17,7 @@
 #include <iomanip>
 #include <iostream>
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <thread>
 #include <unistd.h>
@@ -29,8 +31,8 @@ std::string quote(const std::string &s){std::ostringstream out;out<<std::quoted(
 enum class TerminalRace { CancelFirst, PublishFirst, FailFirst, ExpireAfterPublish, WorkerCancelled };
 class TerminalWorker {
 public:
-    TerminalWorker(const fs::path &root, fs::path file, TerminalRace race)
-        : file_(std::move(file)), race_(race), server_({"127.0.0.1",0},"127.0.0.1",root) {
+    TerminalWorker(const fs::path &root, fs::path file, TerminalRace race, bool retention_fault=false, bool permanent_retention=false)
+        : file_(std::move(file)), race_(race), retention_fault_(retention_fault), permanent_retention_(permanent_retention), server_({"127.0.0.1",0},"127.0.0.1",root) {
         server_.set_rpc_handler([this](uint8_t command,const std::string &payload) { return handle(command,payload); });
         server_.start();
     }
@@ -38,6 +40,7 @@ public:
     Endpoint endpoint() const { return server_.endpoint(); }
     std::string incarnation() const { return server_.incarnation(); }
     bool was_submitted() {std::lock_guard<std::mutex> lock(mutex_);return bool(result_);}
+    unsigned submissions() {std::lock_guard<std::mutex> lock(mutex_);return submissions_;}
     void wait_for_gate() {
         std::unique_lock<std::mutex> lock(mutex_);
         check(wake_.wait_for(lock,std::chrono::seconds(4),[&]{return entered_;}),"terminal Worker gate deadline");
@@ -54,6 +57,11 @@ private:
         using namespace worker_rpc;
         std::istringstream in(payload);std::string session;in>>std::quoted(session);
         check(session==incarnation(),"terminal Worker session mismatch");
+        if(command==inventory_command && retention_fault_) {
+            WorkerResourceConfig config;config.slots=1;config.threads=1;config.memory_bytes=64000000;
+            return {0,"CSPARK_WORKER_INVENTORY 3 \"terminal-worker\" "+quote(DuckDBExecutor::version())+
+                " 3 7 \"duckdb_hash_1_4_3\" 1 1 64000000 0 1 1 "+quote(encode_worker_resources(config))+" 1"};
+        }
         if(command==inventory_command)
             return {0,"CSPARK_WORKER_INVENTORY 1 \"terminal-worker\" "+quote(DuckDBExecutor::version())+
                 " 3 7 \"duckdb_hash_1_4_3\" 1 1 64000000 0"};
@@ -61,8 +69,36 @@ private:
             in>>std::ws;const auto request=decode_remote_task(std::string(std::istreambuf_iterator<char>(in),{}));
             const auto key=remote_task_key(request.spec.identity)+"-part-0";
             ResultManifest result{request.spec.identity,request.spec.operation,{{0,fs::path("/objects")/key,20,fs::file_size(file_)}}};
-            {std::lock_guard<std::mutex> lock(mutex_);result_=result;}
+            {std::lock_guard<std::mutex> lock(mutex_);result_=result;++submissions_;}
             server_.publish(key,file_);return {0,"accepted"};
+        }
+        if(command==result_lease_command && retention_fault_) {
+            std::string verb;in>>verb;std::lock_guard<std::mutex> lock(mutex_);
+            if(verb=="release_query") {
+                std::string query;in>>std::quoted(query);
+                for(auto it=held_.begin();it!=held_.end();) {
+                    if(it->second==query) {server_.erase_artifacts(it->first);it=held_.erase(it);}else ++it;
+                }
+                return {0,"released"};
+            }
+            unsigned ttl=0;in>>ttl;check(ttl>0,"missing retention fixture TTL");
+            if(verb=="hold") {
+                unsigned index=0;std::string digest,wire;in>>index>>std::quoted(digest)>>std::quoted(wire);
+                const auto manifest=decode_result_manifest(wire);
+                check(index==0 && result_ && encode_result_manifest(*result_)==wire,"retention fixture manifest mismatch");
+                if(!retention_failed_) {
+                    retention_failed_=true;
+                    return {static_cast<uint8_t>(permanent_retention_?1:2),"injected result retention failure"};
+                }
+                check(digest==fingerprint_local_file(file_).sha256,"retention fixture digest mismatch");
+                const auto key=remote_task_key(manifest.identity)+"-result-0-held";
+                if(held_.emplace(key,manifest.identity.query_id).second)server_.publish(key,file_);
+                return {0,key};
+            }
+            if(verb=="renew") {
+                std::string key;in>>std::quoted(key);return held_.count(key)?RpcResponse{0,"renewed"}:RpcResponse{2,"lease unavailable"};
+            }
+            throw std::runtime_error("unexpected result retention fixture action");
         }
         if(command==status_command) {
             if(race_==TerminalRace::CancelFirst)gate();
@@ -90,12 +126,52 @@ private:
     }
     fs::path file_;
     TerminalRace race_;
+    bool retention_fault_=false,retention_failed_=false,permanent_retention_=false;
+    unsigned submissions_=0;
+    std::map<std::string,std::string> held_;
     std::mutex mutex_;
     std::condition_variable wake_;
     bool entered_=false,released_=false;
     std::optional<ResultManifest> result_;
     NetworkServer server_;
 };
+void retention_recovery(const fs::path &root,const fs::path &file,const std::string &wire,bool permanent=false) {
+    ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},10000,
+        [&](const BoundPlan &,uint32_t,const std::string &) {
+            ExecutionPlan plan;plan.partition_count=1;PlanStage stage;
+            stage.operation=TaskOperation::ScanProject;stage.input_schema=stage.output_schema=raw_schema();
+            stage.local_sql="SELECT * FROM input";stage.tasks={{0,{{file,{}}},0,0}};plan.stages={stage};return plan;
+        },{5000,10});
+    TerminalWorker worker(root/"worker",file,TerminalRace::PublishFirst,true,permanent);worker.release();
+    RpcClient client(service.endpoint(),1000);const auto call=[&](const std::string &s){return client.service(cluster_request(s));};
+    call("register \"terminal-worker\" "+quote(worker.incarnation())+" "+quote(worker.endpoint().str()));
+    call("submit_cursor_plan 1 \"recover\" 1 \"reader\" "+quote(wire));
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    QueryStatus status;
+    for(;;) {
+        status=decode_query_status(call("query_status \"recover\""));
+        if(status.state=="succeeded" || status.state=="failed")break;
+        check(std::chrono::steady_clock::now()<deadline,"retention resubmission deadline");std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    fs::path session;for(const auto &entry:fs::directory_iterator(root/"master"))
+        if(entry.path().filename().string().rfind("session-",0)==0)session=entry.path();
+    if(permanent) {
+        check(status.state=="failed" && worker.submissions()==1 && !fs::exists(session/"recover/result-remote.txt"),
+            "permanent result retention error recomputed or published");
+        call("release \"recover\"");return;
+    }
+    check(status.state=="succeeded",status.message.c_str());
+    check(worker.submissions()==2,"retention loss did not resubmit exactly one task attempt");
+    std::ifstream marker(session/"recover/result-remote.txt");std::string magic,query;unsigned version=0;
+    check(bool(marker>>magic>>version>>std::quoted(query)),"retention recovery marker");
+    const auto files=read_remote_result(session/"recover",query);
+    check(files.size()==1 && files[0].identity.attempt_id==1,"retention recovery published the old attempt");
+    call("open_result 1 \"recover\" \"rows\" 20 4096");
+    const auto batch=decode_result_batch(call("fetch_batch 1 \"recover\" \"rows\" 0"),{20,4096});
+    check(batch.rows.size()==20,"retention recovery changed row count");
+    for(size_t i=0;i<batch.rows.size();++i)check(batch.rows[i][0]==std::to_string(i),"retention recovery duplicated rows");
+    call("close_result 1 \"recover\" \"rows\"");call("release \"recover\"");
+}
 void capability_rejection(const fs::path &root,const fs::path &file,const std::string &wire) {
     ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},10000,
         [&](const BoundPlan &,uint32_t,const std::string &) {
@@ -206,6 +282,8 @@ int main(){
         for(const auto &field:raw_schema()){PlanExpression expr;expr.field_id=field.id;project.outputs.push_back({field,expr});}
         plan.nodes={scan,project};const auto wire=encode_bound_plan(plan);std::atomic<unsigned> resolved{0};
         capability_rejection(root/"capability",file,wire);
+        retention_recovery(root/"retention-recovery",file,wire);
+        retention_recovery(root/"retention-permanent",file,wire,true);
         terminal_races(root/"terminal-races",file,wire);
         ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},5000,
             [&](const BoundPlan &bound,uint32_t partitions,const std::string &principal){
