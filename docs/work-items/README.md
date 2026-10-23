@@ -61,3 +61,5 @@ M02 已完成并纳入上表；[原始任务卡](M02-master-worker-compute.md)�
 - [开源表与 Spark 调度 main 集成](table-scheduling-integration.md)：保留双分支历史和 main，最终制品验证见记录。
 
 - [master DAG 边界归位](master-dag-boundaries.md)：`265e17d` 起的 Coordinator / DAGScheduler / 输出管理职责整理，验证状态见记录。
+
+- [查询终态交接](query-terminal-handoff.md)：QueryService 遵守 Coordinator 的取消接受与发布裁决，消费过期独立处理；新增确定性竞态短测试，本轮未跑完整回归。

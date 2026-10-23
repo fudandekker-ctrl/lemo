@@ -123,3 +123,5 @@ master 的 `result_cursor.cpp` 持有最近批次重放与单个待发行；exec
 共享 FIFO 的真实集群预留通过 `reserve_prioritized` 向 Registry 传递前序就绪任务与明确不可用注册代；Registry 在同一容量锁下检查全部当前成员和前序资格并预留。槽位释放、inventory 刷新、drain/resume 和注册变化不会穿过优先级检查与预留之间的窗口。旧 `can_reserve` 仅为观察/非权威单测兼容接口，不用于真实集群的 FIFO 原子裁决。
 
 P06 将公共构建拆为 `cspark_query_plan` / `cspark_query_protocol` 和执行侧 `cspark_plan` / `cspark_protocol`；固定来源引用在 `common/source_snapshot.hpp`。根构建和独立前端构建复用 `cmake/Frontend.cmake`，边界检查同时扫描该清单。详细职责及保留的 TableDefinition 兼容字段见[前端设计](design/frontend.md)。
+
+QueryService 的 `cancel_execution` 统一显式取消、消费过期和停服交接：仅 Coordinator 接受时保存 `cancel_accepted`；成功发布或失败后的取消返回 terminal。`expired` 仅表达消费终止，正常执行返回仍登记 succeeded，取消异常单独识别。清理未结束时可暂报 running，release 仍等待执行退出。设计见[终态交接](design/README.md#432-queryservice-与-coordinator-的执行终态交接)，本次短回归及未验证项见[交付记录](work-items/query-terminal-handoff.md)。
