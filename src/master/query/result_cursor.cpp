@@ -11,6 +11,11 @@ ResultCursor::ResultCursor(std::shared_ptr<DuckDBInstance> instance, std::vector
     wire_text::require(!files_.empty() && files_.size() <= 10000,"invalid result file count");
     encode_result_descriptor(descriptor_);
 }
+ResultCursor::~ResultCursor() {
+    // Destroy the stream before releasing its partition, just as explicit
+    // Close does. Owner accounting survives a failed cleanup callback.
+    try {close();} catch (...) {}
+}
 void ResultCursor::release_file() {
     if(active_file_ && release_)release_(*active_file_);
     active_file_.reset();

@@ -15,6 +15,7 @@ public:
     ResultCursor(std::shared_ptr<DuckDBInstance> instance, std::string file, ResultDescriptor descriptor);
     ResultCursor(std::shared_ptr<DuckDBInstance> instance, std::vector<std::string> files, ResultDescriptor descriptor,
         AcquireFile acquire = {}, ReleaseFile release = {});
+    ~ResultCursor();
     const ResultDescriptor &descriptor() const { return descriptor_; }
     std::string fetch(uint64_t sequence);
     // Async transport shares the immutable encoded response with replay state.

@@ -62,6 +62,27 @@ int main() {
         const auto initial=lazy.fetch(0);
         check(acquired==2 && released==1 && held==1 && lazy.fetch(0)==initial && acquired==2);
         lazy.close();check(!held && released==2);
+        {
+            ResultCursor scoped(instance,std::vector<std::string>(1),descriptor,
+                [&](size_t index,const std::function<void()> &check_cancelled) {
+                    check_cancelled();check(!held);held=index;++acquired;return file.string();
+                },[&](size_t index) {check(held && *held==index);held.reset();++released;});
+            scoped.fetch(0);check(held==0);
+        }
+        check(!held && acquired==3 && released==3);
+        unsigned cleanup_attempts=0;
+        {
+            ResultCursor retry_cleanup(instance,std::vector<std::string>(1),descriptor,
+                [&](size_t index,const std::function<void()> &) {check(!held);held=index;return file.string();},
+                [&](size_t index) {
+                    check(held && *held==index);
+                    if(++cleanup_attempts==1)throw std::runtime_error("temporary cleanup failure");
+                    held.reset();
+                });
+            retry_cleanup.fetch(0);retry_cleanup.close();
+            check(retry_cleanup.closed() && held==0 && cleanup_attempts==1);
+        }
+        check(!held && cleanup_attempts==2);
         std::promise<void> entered;auto entered_future=entered.get_future();
         ResultCursor downloading(instance,std::vector<std::string>(1),descriptor,
             [&](size_t,const std::function<void()> &check_cancelled)->std::string {
