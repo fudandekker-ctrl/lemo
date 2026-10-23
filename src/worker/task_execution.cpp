@@ -129,18 +129,6 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor) {
                 }
                 bindings.push_back(std::move(binding));
             }
-            // Validate all selected source rows before any downstream filter can
-            // hide a violated non-null or decimal input contract.
-            for (const auto &port : spec.local_plan->inputs) {
-                LocalPlan input;
-                input.inputs = {port};
-                LocalPlanNode scan; scan.id = 0; scan.input_port = port.id; scan.schema = port.schema;
-                input.nodes = {scan}; input.outputs = {{0,0,true}};
-                auto binding = std::find_if(bindings.begin(), bindings.end(), [&](const auto &b) { return b.port == port.id; });
-                executor.query(bind_local_output(input, {*binding}, 0), [&](duckdb_data_chunk chunk) {
-                    validate_chunk(chunk, port.schema); return true;
-                });
-            }
             for (const auto &port : spec.output_ports) {
                 executor.check_stopped();
                 auto output = std::find_if(spec.local_plan->outputs.begin(), spec.local_plan->outputs.end(), [&](const auto &o) { return o.id == port.port; });

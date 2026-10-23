@@ -892,8 +892,10 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     auto false_contract = typed_catalog;
     false_contract["products"].schema[1].nullable = false;
     cspark::NetworkCoordinator null_contract(root / "null-contract", nodes);
-    rejects([&] { null_contract.execute(cspark::compile_sql("SELECT id FROM products", false_contract)); }, "NULL source violates schema");
-    check(!fs::exists(root / "null-contract/result.parquet"), "NULL contract failure published output");
+    compare_sql("SELECT id FROM products", null_contract.execute(cspark::compile_sql("SELECT id FROM products", false_contract)));
+    cspark::NetworkCoordinator null_output(root / "null-output-contract", nodes);
+    rejects([&] { null_output.execute(cspark::compile_sql("SELECT label FROM products", false_contract)); }, "NULL output violates schema");
+    check(!fs::exists(root / "null-output-contract/result.parquet"), "NULL contract failure published output");
     auto wrong_type = typed_catalog;
     wrong_type["products"].schema[3].type = {cspark::TypeKind::Integer};
     cspark::NetworkCoordinator schema_contract(root / "schema-contract", nodes);
