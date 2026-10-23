@@ -32,6 +32,8 @@ PG SELECT 已改走明确的分区结果提交：Coordinator 发布有界清单�
 
 倾斜已接直接消费者重映射：非最终 Join 可保留原 Hash/Single 输出，将旧生产引用展开为全部子任务同端口/桶引用；后续任务 ID、算子和输出不变，Narrow/Gather/Shuffle 聚合在原任务边界收齐完整数据后计算。物理 v8、journal v7 保存该语义并重放；原终态 v6/v7 与历史 journal 保持原算法。维护三类聚合消费、漏引用证明拒绝和版本边界检查，未编译、未运行。Join 内融合聚合拆分、单块细分、更多 AQE/远端读取/扫描配置继续推进。
 
+扫描目标配置已贯通 LogicalPlan、BoundPlan v1/v3、CLI compile_sql 和正常 PG/master lowering。新增 --scan-max-bytes/--scan-open-cost-bytes/--scan-min-partitions，每来源按固定大小和打开开销推导目标，未知/溢出回退，Shuffle 桶数不变；物理计划保存分组/范围及配置诊断，恢复不重算。默认行为不变，行组元数据门槛和整文件 RPC 限制仍在。维护了大小/范围/入口检查，并修正此前服务 fixture 的非法单节点 Scan 和网络 fixture 的旧逐文件预期；未编译、未运行。
+
 本页是每次开发开始和结束时的交接入口，集中记录当前工作、下一步、待办及阻塞。初始状态依据现有交付与能力文档整理，未重新运行引擎验证；历史测试结果仅属于对应制品。
 
 ## 1. 文档分工

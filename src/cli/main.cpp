@@ -260,6 +260,7 @@ void run_sql_cli(int argc, char **argv) {
     };
     uint32_t count = 2;
     cspark::JoinStrategy strategy = cspark::JoinStrategy::Auto;
+    cspark::ScanPlanningOptions scan;
     bool count_set = false, host_set = false, sql_set = false, strategy_set = false;
     for (int i = start; i < argc; i += 2) {
         if (i + 1 >= argc) throw std::invalid_argument("missing option value");
@@ -273,6 +274,14 @@ void run_sql_cli(int argc, char **argv) {
         else if (insert && key == "--write-directory" && write_directory.empty() && !value.empty()) write_directory = fs::absolute(value).lexically_normal();
         else if (insert && key == "--s3-prefix" && s3_prefix.empty() && !value.empty()) s3_prefix = value;
         else if (key == "--extensions") extension_directory = value;
+        else if (key == "--scan-max-bytes" || key == "--scan-open-cost-bytes" || key == "--scan-min-partitions") {
+            uint64_t bytes = 0; const auto parsed = std::from_chars(value.data(), value.data()+value.size(), bytes);
+            if (parsed.ec != std::errc{} || parsed.ptr != value.data()+value.size() || (key == "--scan-min-partitions" && bytes > 10000))
+                throw std::invalid_argument("invalid scan planning option: "+key);
+            if (key == "--scan-max-bytes") scan.max_partition_bytes = bytes;
+            else if (key == "--scan-open-cost-bytes") scan.open_cost_bytes = bytes;
+            else scan.minimum_partitions = static_cast<uint32_t>(bytes);
+        }
         else if (key == "--join-strategy" && !strategy_set && (value == "shuffle" || value == "broadcast-right" || value == "auto")) {
             strategy_set = true;
             strategy = value == "shuffle" ? cspark::JoinStrategy::Shuffle : value == "broadcast-right" ? cspark::JoinStrategy::BroadcastRight : cspark::JoinStrategy::Auto;
@@ -294,6 +303,7 @@ void run_sql_cli(int argc, char **argv) {
             count_set = true;
         } else throw std::invalid_argument("unknown, repeated, or inapplicable SQL option: " + key);
     }
+    scan.validate();
     if (insert) {
         if (storage == "hdfs") throw std::invalid_argument("HDFS INSERT is not supported");
         throw std::invalid_argument("Legacy INSERT CLI is unsupported; use resident PG INSERT SELECT for registered internal tables");
@@ -362,11 +372,11 @@ void run_sql_cli(int argc, char **argv) {
     const auto plan = [&] {
         if (public_plan) {
             std::cout << cspark::encode_bound_plan(*public_plan);
-            return cspark::lower_bound_plan(*public_plan, tables, count, strategy);
+            return cspark::lower_bound_plan(*public_plan, tables, count, strategy, scan);
         }
         const auto logical = cspark::bind_sql(sql, tables);
         std::cout << cspark::encode_bound_plan(logical);
-        return cspark::lower_bound_plan(logical, tables, count, strategy);
+        return cspark::lower_bound_plan(logical, tables, count, strategy, scan);
     }();
     std::cout << cspark::describe_plan(plan);
     if (!explain) {

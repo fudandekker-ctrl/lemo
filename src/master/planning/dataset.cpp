@@ -508,6 +508,35 @@ std::optional<CoalescedResultPlan> split_skew_join_with_consumers(const Executio
     const Materialization &left, const Materialization &right, uint64_t target_bytes) {
     return split_skew_join_impl(plan, stage, left, right, target_bytes, true, true);
 }
+void ScanPlanningOptions::validate() const {
+    require(max_partition_bytes > 0 && minimum_partitions <= 10000, "invalid scan planning options");
+}
+uint64_t scan_target_bytes(const std::vector<PlanInput> &inputs, const ScanPlanningOptions &options,
+    const std::map<std::string, TableStatistics> &file_statistics) {
+    options.validate();
+    if (!options.minimum_partitions) return options.max_partition_bytes;
+    uint64_t total = 0;
+    for (const auto &input : inputs) {
+        require(!input.producer, "scan target cannot include producer outputs");
+        if (input.empty) continue;
+        std::optional<uint64_t> bytes;
+        const auto known = file_statistics.find(input.uri.empty() ? input.file.string() : input.uri);
+        if (known != file_statistics.end()) bytes = known->second.data_bytes;
+        else if (!input.file.empty()) {
+            std::error_code error;
+            const auto size = std::filesystem::file_size(input.file, error);
+            if (!error) bytes = size;
+        }
+        // Missing fixed metadata cannot justify treating remote files as zero;
+        // overflow also falls back to the configured maximum target.
+        if (!bytes || *bytes > UINT64_MAX-total) return options.max_partition_bytes;
+        total += *bytes;
+        if (options.open_cost_bytes > UINT64_MAX-total) return options.max_partition_bytes;
+        total += options.open_cost_bytes;
+    }
+    return std::min(options.max_partition_bytes,
+        std::max(uint64_t(1), std::max(options.open_cost_bytes, total/options.minimum_partitions)));
+}
 std::vector<std::vector<PlanInput>> group_source_inputs(const std::vector<PlanInput> &inputs,
     uint64_t target_bytes, uint64_t open_cost_bytes, const std::map<std::string, TableStatistics> &file_statistics) {
     require(target_bytes > 0, "zero scan target size");

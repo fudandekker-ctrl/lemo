@@ -251,6 +251,16 @@ coalesce_join_partitions 继续在该证明上单独限制无阶段内 Aggregate
 
 维护未运行合成 fixture：Narrow、Gather、Hash/Shuffle 后接 CountStar，校对原消费者 Task ID/LocalPlan 保持、每个旧引用恰好展开到所需全部子任务、原输出桶不变、v8 往返与旧版本拒绝、journal v7 重放；Narrow 中单独删一个合法物理引用仍会被 journal 决策证明拒绝。未编译、未启动测试、基准或运行验收；真实网络/NULL/精度和故障组合没有新增运行证据。倾斜阶段内融合聚合、单块细分、多次 AQE、远端结果按需取数与扫描配置继续推进。
 
+## 扫描目标、打开开销与期望并行度接正常入口（2026-10-24）
+
+对照固定 Spark v4.0.1 FilePartition.maxSplitBytes/getFilePartitions，将原 GraphBuilder 固定 128 MiB/4 MiB 改为 master.ScanPlanningOptions，默认值保持原行为。minimum_partitions=0 不推导；非零时按每个来源文件 stored bytes+open cost 的固定总量计算整数商，再用打开开销/至少 1 字节作下界、max_partition_bytes 作上界。未知大小和总量溢出回退最大目标，不把未知远端文件当成空文件。
+
+GraphBuilder 的完整文件分组与已有行组范围共用推导目标；源为空时仍一个空来源，不虚构期望数量任务。旧/新 BoundPlan 与 LogicalPlan、CLI compile_sql 均传入同一参数，普通 sql/explain 和 coordinator-serve 增加三个 scan 选项并在来源发现前校验；PG 固定来源回调、SQL 兼容回调及已接入读取 lowering 采用服务固定配置。非默认配置和每来源目标写入 strategy_reason，原 execution.plan 保存实际任务/范围，恢复不重新选择扫描布局。
+
+没有改变 SQL wire、Catalog/TM 或 Shuffle 桶数。期望数量是提示，不是任务数保证；整文件和行组不可拆时保持原块。适配当前仍主要在 >=128 MiB 时读取 footer 行组，缺元数据不因更小目标补造范围；本地范围 RPC 仍传完整文件，不称网络 I/O 已减少。动态 Worker 默认并行度和 maxPartitionNum 二次重分组未实现。
+
+维护未运行检查：本地/远端成本目标、未知/溢出/非法选项、打开开销下界、LogicalPlan/BoundPlan v1/v3 配置透传、行组 1/2/3 任务变化、Shuffle 数独立及网络入口配置任务对照。源码审计顺带修正此前 plan_service 的单节点 Scan（公共校验要求 Scan+Project/聚合）为 source_binding，以及 network 的旧逐文件数量为实际默认分组预期。所有改动只做源码/差异核对，未编译、未运行构建/测试/基准或验收。其余目标继续推进，不以本片配置交付收口整个分布式执行目标。
+
 ## 验证状态（当前）
 
 遵守用户当前约束：仅编辑代码、维护检查代码并做只读源码/差异核对；未启动构建、测试、基准或运行验收。当前改动未编译、未运行验证，历史通过不覆盖本批。目标保持进行中。

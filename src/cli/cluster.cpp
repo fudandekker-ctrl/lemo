@@ -67,7 +67,7 @@ bool run_cluster_cli(int argc,char **argv) {
         cspark::TableCatalog tables;std::map<std::string,std::string> catalog_tables;
         std::optional<cspark::Endpoint> catalog_endpoint;bool iceberg_metadata=false;
         std::set<std::string> internal_tables;fs::path internal_warehouse;
-        fs::path extensions=".deps/duckdb_extensions";cspark::QueryConsumptionOptions consumption;bool sql_compat=false;std::set<std::string> roles;
+        fs::path extensions=".deps/duckdb_extensions";cspark::QueryConsumptionOptions consumption;cspark::ScanPlanningOptions scan;bool sql_compat=false;std::set<std::string> roles;
         for(int i=4;i<argc;i+=2) {
             const std::string option=argv[i],value=argv[i+1];
             if(option=="--advertise-host")advertise=value;
@@ -77,6 +77,13 @@ bool run_cluster_cli(int argc,char **argv) {
             else if(option=="--extensions")extensions=fs::absolute(value);
             else if(option=="--consumer-lease-ms"){int lease=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),lease);require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && lease>=2000,"consumer lease must be at least 2000 ms");consumption.lease_ms=lease;}
             else if(option=="--result-staging-bytes"){uint64_t bytes=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),bytes);require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size(),"invalid result staging byte capacity");consumption.result_staging_bytes=bytes;}
+            else if(option=="--scan-max-bytes" || option=="--scan-open-cost-bytes" || option=="--scan-min-partitions") {
+                uint64_t bytes=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),bytes);
+                require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && (option!="--scan-min-partitions" || bytes<=10000),"invalid scan planning option");
+                if(option=="--scan-max-bytes")scan.max_partition_bytes=bytes;
+                else if(option=="--scan-open-cost-bytes")scan.open_cost_bytes=bytes;
+                else scan.minimum_partitions=static_cast<uint32_t>(bytes);
+            }
             else if(option=="--frontend-role"){require(!value.empty(),"empty frontend role");roles.insert(value);}
             else if(option=="--sql-compat"){require(value=="on","--sql-compat requires on");sql_compat=true;}
             else {
@@ -91,6 +98,7 @@ bool run_cluster_cli(int argc,char **argv) {
         require(!tables.empty() || !catalog_tables.empty(),"missing registered sources");
         require(catalog_tables.empty() || bool(catalog_endpoint),"Catalog tables require --catalog");
         require(internal_tables.empty() || (!iceberg_metadata && !internal_warehouse.empty()),"internal tables require --catalog and --internal-warehouse");
+        scan.validate();
         for(auto &entry:tables)entry.second=cspark::discover_parquet_table(entry.second.files);
         const auto authorize=[roles](const std::string &principal){require(roles.count(principal),"frontend role not authorized");};
         const auto resolve=[tables,catalog_tables,catalog_endpoint,extensions,iceberg_metadata,internal_tables](const std::string &name,std::optional<int64_t> revision) {
@@ -111,12 +119,12 @@ bool run_cluster_cli(int argc,char **argv) {
         cspark::ClusterCompiler compiler;
         if(sql_compat) {
             require(catalog_tables.empty(),"SQL compatibility compiler only supports explicit local tables");
-            compiler=[tables](const std::string &sql,uint32_t partitions){return cspark::lower_bound_plan(cspark::bind_sql(sql,tables),tables,partitions);};
+            compiler=[tables,scan](const std::string &sql,uint32_t partitions){return cspark::lower_bound_plan(cspark::bind_sql(sql,tables),tables,partitions,cspark::JoinStrategy::Auto,scan);};
         }
         std::vector<cspark::ClusterCatalogSource> source_catalogs;
         if(iceberg_metadata)for(const auto &entry:catalog_tables)
             source_catalogs.push_back({entry.first,catalog_endpoint->str(),entry.second});
-        const auto lower = [resolve,authorize](const cspark::BoundPlan &plan,uint32_t partitions,const std::string &principal) {
+        const auto lower = [resolve,authorize,scan](const cspark::BoundPlan &plan,uint32_t partitions,const std::string &principal) {
                 authorize(principal);cspark::TableCatalog fixed;
                 const auto add=[&](const std::string &name,const std::optional<cspark::SourceSnapshot> &snapshot) {
                     const auto table=resolve(name,snapshot?std::optional<int64_t>(snapshot->catalog_revision):std::nullopt);
@@ -124,7 +132,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 };
                 if(plan.relational)for(const auto &relation:plan.relational->relations)add(relation.table,relation.definition.snapshot);
                 else add(plan.source_name,plan.snapshot);
-                return cspark::lower_bound_plan(plan,fixed,partitions);
+                return cspark::lower_bound_plan(plan,fixed,partitions,cspark::JoinStrategy::Auto,scan);
             };
         cspark::ClusterQueryService service(bind,advertise,argv[3],std::move(compiler),{},5000,
             lower,consumption,[resolve,authorize](const std::vector<std::string> &names,const std::string &principal) {

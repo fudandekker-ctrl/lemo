@@ -14,7 +14,7 @@ const ColumnField &field(const Schema &schema, uint32_t id) {
     require(it != schema.end(), "unknown field ID"); return *it;
 }
 }
-DatasetGraph build_bound_graph(const BoundPlan &p, const TableCatalog &sources, uint32_t partitions,JoinStrategy strategy) {
+DatasetGraph build_bound_graph(const BoundPlan &p, const TableCatalog &sources, uint32_t partitions,JoinStrategy strategy,ScanPlanningOptions scan) {
     validate_bound_plan(p);
     if(p.format_version==3) {
         auto logical=*p.relational;
@@ -30,7 +30,7 @@ DatasetGraph build_bound_graph(const BoundPlan &p, const TableCatalog &sources, 
             }
             relation.definition=actual;
         }
-        return build_logical_graph(logical,partitions,strategy);
+        return build_logical_graph(logical,partitions,strategy,scan);
     }
     require(strategy==JoinStrategy::Shuffle || strategy==JoinStrategy::Auto,"Join strategy requires a multi-source query");
     auto it = sources.find(p.source_name); require(it != sources.end(), "unresolved source");
@@ -45,9 +45,9 @@ DatasetGraph build_bound_graph(const BoundPlan &p, const TableCatalog &sources, 
         const auto &actual = field(source.schema, f.id);
         require(actual.name == f.name && actual.type == f.type && (!actual.nullable || f.nullable), "stale source field");
     }
-    return build_bound_compute_graph(p,source,partitions);
+    return build_bound_compute_graph(p,source,partitions,scan);
 }
-ExecutionPlan lower_bound_plan(const BoundPlan &p,const TableCatalog &sources,uint32_t partitions,JoinStrategy strategy) {
-    return compile_dataset_graph(build_bound_graph(p,sources,partitions,strategy));
+ExecutionPlan lower_bound_plan(const BoundPlan &p,const TableCatalog &sources,uint32_t partitions,JoinStrategy strategy,ScanPlanningOptions scan) {
+    return compile_dataset_graph(build_bound_graph(p,sources,partitions,strategy,scan));
 }
 } // namespace cspark

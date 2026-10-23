@@ -36,6 +36,16 @@ void scan_grouping() {
     const std::map<std::string, TableStatistics> metadata{{remote[0].uri, {3, 60}}, {remote[1].uri, {2, 20}}};
     check(group_source_inputs(remote, 100, 10, metadata).size() == 1);
     check(group_source_inputs(remote, 100, 10).size() == 2);
+    ScanPlanningOptions sizing{100,10,2};
+    check(scan_target_bytes(remote,sizing,metadata) == 50);
+    check(scan_target_bytes(remote,sizing) == 100);
+    check(scan_target_bytes(inputs,{100,10,5}) == 50);
+    check(scan_target_bytes(inputs,{100,10,10000}) == 10);
+    check(scan_target_bytes(inputs,{100,0,0}) == 100);
+    auto overflow = metadata; overflow[remote[0].uri].data_bytes = UINT64_MAX;
+    check(scan_target_bytes(remote,sizing,overflow) == 100);
+    rejects([&] {scan_target_bytes(inputs,{0,0,0});});
+    rejects([&] {scan_target_bytes(inputs,{100,0,10001});});
     TableDefinition source; source.object_uris = {remote[0].uri, remote[1].uri}; source.file_statistics = metadata;
     LogicalPlan remote_scan; remote_scan.relations = {{1, "remote", "r", source}};
     remote_scan.output_schema = source.schema;
@@ -44,6 +54,15 @@ void scan_grouping() {
     const auto remote_plan = lower_logical_plan(remote_scan, 7);
     check(remote_plan.stages.size() == 1 && remote_plan.stages[0].tasks.size() == 1 &&
         remote_plan.stages[0].tasks[0].inputs.size() == 2);
+    const auto configured = lower_logical_plan(remote_scan,7,JoinStrategy::Auto,sizing);
+    check(configured.stages[0].tasks.size() == 2 && configured.partition_count == 7 &&
+        configured.strategy_reason.find("target_bytes=50") != std::string::npos);
+    const auto legacy_binding = source_binding("remote",source);
+    check(lower_bound_plan(legacy_binding,{{"remote",source}},7,JoinStrategy::Auto,sizing).stages[0].tasks.size() == 2);
+    BoundPlan relational_binding; relational_binding.format_version = 3; relational_binding.relational = remote_scan;
+    relational_binding.relational->relations[0].definition = TableDefinition{};
+    relational_binding.relational->relations[0].definition.schema = source.schema;
+    check(lower_bound_plan(relational_binding,{{"remote",source}},7,JoinStrategy::Auto,sizing).stages[0].tasks.size() == 2);
     auto split_scan = remote_scan;
     auto &split_source = split_scan.relations[0].definition;
     split_source.object_uris.resize(1);
@@ -62,6 +81,12 @@ void scan_grouping() {
         rejects([&] { encode_task_spec(spec); });
     }
     check(next == 30);
+    const auto wider = lower_logical_plan(split_scan,7,JoinStrategy::Auto,{256ULL*1024*1024,0,0});
+    check(wider.stages[0].tasks.size() == 1 && !wider.stages[0].tasks[0].inputs[0].range);
+    const auto two_ranges = lower_logical_plan(split_scan,7,JoinStrategy::Auto,{160ULL*1024*1024,0,0});
+    check(two_ranges.stages[0].tasks.size() == 2 && two_ranges.stages[0].tasks[0].inputs[0].range->end == 20);
+    const auto desired = lower_logical_plan(split_scan,7,JoinStrategy::Auto,{256ULL*1024*1024,0,3});
+    check(desired.stages[0].tasks.size() == 3 && desired.strategy_reason.find("target_bytes=83886080") != std::string::npos);
     const auto saved_split = encode_plan(split_plan, "ranges");
     check(saved_split.find("CSPARK_EXECUTION_PLAN 5") == 0);
     check(encode_plan(decode_plan(saved_split, "ranges"), "ranges") == saved_split);

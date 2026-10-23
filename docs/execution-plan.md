@@ -22,7 +22,7 @@
 
 常规 `build/lower_logical_plan`、`build/lower_bound_plan`、CLI `compile_sql` 及 SQL/BoundPlan 命令入口默认使用 JoinStrategy::Auto，常驻 PG 的计划入口也复用该默认值。单来源旧 BoundPlan v1/v2 接受 Auto，保持原单来源执行；显式 BroadcastRight 仍要求 Join。
 
-当前 Auto 只在右侧固定统计满足存储字节不超过 8 MiB、行数不超过 100000、按实际 probe 任务数计算的复制量不超过 64 MiB 时选择 BroadcastRight；未知/超限则 Shuffle。CLI 的 `--join-strategy shuffle|broadcast-right|auto` 和 C++ 显式参数继续覆盖默认值。规则是受支持范围内的静态启发式，不是完整成本模型，存储字节不等于 hash table 内存，也不表示已经实现运行时切换或 Worker 广播缓存。恢复继续读取保存策略，不按新默认值重规划。新入口改动未编译、未运行验证。
+当前 Auto 只在右侧固定统计满足存储字节不超过 8 MiB、行数不超过 100000、按实际 probe 任务数计算的复制量不超过 64 MiB 时选择 BroadcastRight；未知/超限则 Shuffle。CLI 的 `--join-strategy shuffle|broadcast-right|auto` 和 C++ 显式参数继续覆盖默认值。规则是受支持范围内的静态启发式，不是完整成本模型，存储字节不等于 hash table 内存，运行时切换与 Worker 广播缓存见后续章节及集群文档，均未运行验证。恢复继续读取保存策略，不按新默认值重规划。新入口改动未编译、未运行验证。
 
 带 Parquet 源范围的执行图使用后续 v5 编码，详见本文末尾。
 
@@ -129,7 +129,7 @@ auto result = coordinator.execute(plan);
 
 物理 ExecutionPlan 的 Broadcast 端口允许引用 Hash Exchange，但每个消费任务必须完整覆盖该生产端口的所有 task/partition 块，仍拒绝缺块和重复块。Exchange 的输出布局不变；改变的是消费者读取规格。正常 DatasetGraph 初始 lowering 的 Broadcast Exchange 契约不变。
 
-当前 prepare 在已有成对 Join 合并资格范围内优先尝试运行时右侧广播：双侧有效 Materialization 重验通过、普通单键等值 InnerJoin，Join 的两个输入只允许 Input/Filter，输出必须通过 Filter/Project/Aggregate 单子链依赖该 Join；拒绝 Union 和多个 Join。右侧所消费端口的已存储字节默认最多 8 MiB、最多 100000 行，字节乘消费任务数最多 64 MiB；Parquet 元数据和空块同样计字节，不能用压缩字节代表实际 hash table 内存。左侧原任务/桶读取不变，右侧每任务读取全部块，不合并输出任务，所以后续任务 ID/依赖不变。广播转换仅在两个以上消费者时启用，证明与任务合并资格分开；可保留阶段内聚合、输出 Exchange 和任意已有下游拓扑，不改变它们的任务、Schema、聚合阶段或验收。每任务输入及全图元数据超限时放弃候选，继续原布局。
+正常 prepare 在倾斜候选不适用时尝试运行时右侧广播：双侧有效 Materialization 重验通过、普通单键等值 InnerJoin，Join 的两个输入只允许 Input/Filter，输出必须通过 Filter/Project/Aggregate 单子链依赖该 Join；拒绝 Union 和多个 Join。右侧所消费端口的已存储字节默认最多 8 MiB、最多 100000 行，字节乘消费任务数最多 64 MiB；Parquet 元数据和空块同样计字节，不能用压缩字节代表实际 hash table 内存。左侧原任务/桶读取不变，右侧每任务读取全部块，不合并输出任务，所以后续任务 ID/依赖不变。广播转换仅在两个以上消费者时启用，证明与任务合并资格分开；可保留阶段内聚合、输出 Exchange 和任意已有下游拓扑，不改变它们的任务、Schema、聚合阶段或验收。每任务输入及全图元数据超限时放弃候选，继续原布局。
 
 同一 result-coalescing.plan 新增 v4，沿用双侧绑定格式，在原计划摘要后加入 quoted broadcast_right，再保存 consumer/父 Stage/generation/阈值/完整选中 Attempt 及有效计划。保存与恢复调用同一纯转换逐编码重放，不能把 v3 合并记录解释为策略切换。旧 v1/v2/v3 可读。每查询仍最多一次激活，恢复固定记录布局；生产者失效后的读取使用当前选中 Attempt，历史回执只证明原决策。静态 Shuffle 参数提供初始物理布局，当前没有持久的 SQL 强制策略 hint。
 
@@ -158,3 +158,13 @@ AQE journal v6 保存 skew_pair 类型并重放配对规则；保留 v5/skew_lef
 这不是把各子任务的局部聚合结果拼接：拆分 Join 输出仍是原行袋，后续 Aggregate 在原消费任务里先收齐对应子任务的完整行，再按原定义计算。Narrow、Gather、Shuffle、Broadcast 读取沿原规格组合；Hash 生产者的新子任务都发布全部输出桶，下游同桶读取展开全部子任务，因此原分组归属与验收边界不变。直接消费者输出任务集合不变，更远下游无需重写。输入/输出块增加仍纳入全图上限，消费者超每任务/全图输入预算则不采用候选。
 
 非最终或带输出 Exchange 的配对读取保存为物理计划 v8；字段沿 v7，旧 v7 明确拒绝这类非最终语义。原终态配对仍可编码 v7，左侧历史布局 v6 不变。AQE journal v7/skew_consumers 持久绑定双侧证明并重放原引用→子引用展开，仍重验所有 revised_stages。v5/v6 journal 继续按其原终态算法重放，不用新消费者策略解释旧记录。写表模式仍不进入 AQE，本片不新增表写入改写或融合聚合的拆分/再聚合。
+
+### 扫描大小与期望并行度配置（代码已接入，未验证）
+
+ScanPlanningOptions 由 master 规划层拥有：max_partition_bytes 默认 128 MiB（必须大于 0），open_cost_bytes 默认 4 MiB（可为 0），minimum_partitions 默认 0（关闭按并行度推导，最大 10000）。LogicalPlan、旧/新 BoundPlan、CLI compile_sql 共用，PG 正常提交由 master 的固定解析/规划回调应用；不在公共 BoundPlan wire 中增加物理参数。
+
+指定 minimum_partitions 后，每个固定来源独立汇总已知文件/对象的 stored bytes + 每文件打开开销，用 total/minimum 的整数商作为并行度目标，再取 min(max_bytes,max(1,open_cost,quotient))。缺失任一文件大小或总量溢出时回退 max_bytes，未知大小不按 0 处理。空来源不虚构多个空任务。此方向参照固定 [Spark FilePartition.maxSplitBytes](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/FilePartition.scala)，未实现 Spark 的 maxPartitionNum 二次重分组或动态 Worker 并行度默认值。
+
+同一来源的推导目标用于完整文件分组和已有 Parquet 行组范围；仍受行组不可再拆、元数据预算及字段碰撞等回退限制。来源适配当前仍主要为 >=128 MiB 文件收集行组，较小目标不代表较小文件一定有拆分元数据。目标是提示，超大不可拆文件单独成任务，不重复全文件扫描填足期望数。配置不改变 Shuffle 桶数，也不代表 RPC 下载字节上限（本地来源范围仍完整传输）。
+
+`sql`/`explain` 与 `coordinator-serve` 支持 `--scan-max-bytes`、`--scan-open-cost-bytes`、`--scan-min-partitions`，启动/规划前校验。非默认配置及各来源推导目标进入物理计划 strategy_reason；恢复使用已保存的实际分组/范围，不按新配置重新 lowering。

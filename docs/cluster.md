@@ -108,3 +108,9 @@ Worker inventory command 16 仍要求最前的 incarnation 信封；旧 v1 响�
 ## 分区结果暂存预算（代码已接入，未验证）
 
 Coordinator 的 `--result-staging-bytes BYTES` 控制当前服务分区结果 payload 共享预算，默认 8589934592，0 拒绝非空分区结果。PG 游标提交采用此预算；旧整文件下载接口、spill、源镜像、元数据和历史会话不在额度内。容量不足在下载前返回资源错误（54000），不等待其他消费者。结果 EOF/Close 后仍保留额度，成功删除查询目录才归还；删除失败保留预留。`diagnostics` 返回 `CSPARK_RESULT_STAGING 1 CAPACITY RESERVED`；预留为保守峰值，不能作为实测磁盘指标。详见 [结果交付契约](frontend-master-protocol.md)。
+
+## 扫描规划配置（代码已接入，未验证）
+
+`coordinator-serve` 可指定 `--scan-max-bytes BYTES`（默认 134217728）、`--scan-open-cost-bytes BYTES`（默认 4194304）、`--scan-min-partitions N`（默认 0，最多 10000）。配置应用于正常 PG 的固定来源 lowering 及 SQL 兼容编译回调，服务启动后捕获固定值。`sql`/`explain` 命令也可使用这三个选项。
+
+扫描期望并行度与 Shuffle 的 --partitions 分开；目标大小与文件分组/已有行组范围共用，但不是实际任务数或磁盘/网络字节硬上限。未知元数据回退、不可拆文件、默认行组元数据收集门槛与恢复规则见 [执行计划](execution-plan.md)。未从实时 Worker 数动态重规划，不宣称性能收益已验证。

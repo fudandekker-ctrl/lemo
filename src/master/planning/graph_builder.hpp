@@ -35,7 +35,7 @@ inline Expression local(const Expression &expression) {
 inline std::vector<uint32_t> domain(uint32_t count) {std::vector<uint32_t> result(count);std::iota(result.begin(),result.end(),0);return result;}
 class GraphBuilder {
 public:
-    GraphBuilder(){graph.format_version=2;}
+    explicit GraphBuilder(ScanPlanningOptions scan = {}) : scan_(scan) {scan_.validate();graph.format_version=2;}
     DatasetGraph graph;
     const PartitionedDataset &dataset(uint32_t id) const {
         auto found=std::find_if(graph.datasets.begin(),graph.datasets.end(),[&](const auto &d){return d.id==id;});
@@ -49,7 +49,13 @@ public:
         require(source.files.empty() || source.object_uris.empty(),"mixed file/object source");
         if(source.empty_source){require(files.empty(),"empty source carries files");files.push_back({{},{},{},true});}
         require(!files.empty(),"source has no ranges");
-        constexpr uint64_t target=128ULL*1024*1024;
+        const auto target=scan_target_bytes(files,scan_,source.file_statistics);
+        if(scan_.max_partition_bytes!=128ULL*1024*1024 || scan_.open_cost_bytes!=4ULL*1024*1024 || scan_.minimum_partitions) {
+            if(!graph.strategy_reason.empty())graph.strategy_reason+="; ";
+            graph.strategy_reason+="scan dataset="+std::to_string(result.id)+" target_bytes="+std::to_string(target)+
+                " max_bytes="+std::to_string(scan_.max_partition_bytes)+" open_cost_bytes="+std::to_string(scan_.open_cost_bytes)+
+                " minimum_partitions="+std::to_string(scan_.minimum_partitions);
+        }
         bool ordinal_collision=false;
         for(const auto &field:schema) {
             auto name=field.name;
@@ -87,7 +93,7 @@ public:
             if(ranges.size()<2 || splits.size()+ranges.size()+files.size()>10000)whole_files.push_back(file);
             else for(auto &range:ranges)splits.push_back(std::move(range));
         }
-        auto groups=group_source_inputs(whole_files,target,4ULL*1024*1024,source.file_statistics);
+        auto groups=group_source_inputs(whole_files,target,scan_.open_cost_bytes,source.file_statistics);
         for(auto &split:splits)groups.push_back(std::move(split));
         for(size_t i=0;i<groups.size();++i){result.logical_partitions.push_back(i);result.source_partitions.push_back({static_cast<uint32_t>(i),std::move(groups[i])});}
         if(source.snapshot)graph.snapshots.push_back(*source.snapshot);
@@ -124,6 +130,7 @@ public:
     }
     DatasetGraph finish(uint32_t result) {graph.result_dataset=result;validate_dataset_graph(graph);return std::move(graph);}
 private:
+    ScanPlanningOptions scan_;
     uint32_t next_dataset_=1,next_operator_=1,next_exchange_=1;
 };
 struct AggregateGroup {ColumnField field;Expression expression;};

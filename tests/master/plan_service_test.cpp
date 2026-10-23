@@ -37,7 +37,7 @@ int main() {
         ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},5000,
             [&](const BoundPlan &bound,uint32_t partitions,const std::string &principal) {
                 ++resolutions;check(principal=="reader","unrecognized frontend principal");
-                const std::vector<fs::path> files=bound.nodes.size()==1?std::vector<fs::path>(33,source):std::vector<fs::path>{source};
+                const std::vector<fs::path> files=bound.nodes.back().kind==BoundNodeKind::Project?std::vector<fs::path>(33,source):std::vector<fs::path>{source};
                 return lower_bound_plan(bound,{{"orders",TableDefinition(files,raw_schema())}},partitions);
             },QueryConsumptionOptions{120000,250,4096},[&](const std::vector<std::string> &names,const std::string &principal) {
                 check(names==std::vector<std::string>{"orders"} && principal=="reader","invalid read authorization");
@@ -102,7 +102,7 @@ int main() {
         rejects([&]{call(request);});
         rejects([&]{call("status \"bad\"");});
         check(resolutions==1,"invalid submissions reached plan resolver");
-        auto scan_plan=plan;scan_plan.nodes.resize(1);
+        auto scan_plan=source_binding("orders",TableDefinition({source},raw_schema()));
         const auto cursor_request="submit_cursor_plan 1 \"partitioned\" 3 \"reader\" "+quote(encode_bound_plan(scan_plan));
         check(call(cursor_request)=="accepted" && call(cursor_request)=="accepted","partitioned submission replay");
         rejects([&]{call("submit_plan 1 \"partitioned\" 3 \"reader\" "+quote(encode_bound_plan(scan_plan)));});

@@ -4,6 +4,15 @@
 #include "cspark/master/materialization.hpp"
 
 namespace cspark {
+struct ScanPlanningOptions {
+    uint64_t max_partition_bytes = 128ULL * 1024 * 1024;
+    uint64_t open_cost_bytes = 4ULL * 1024 * 1024;
+    uint32_t minimum_partitions = 0; // Hint; zero preserves fixed-size planning.
+    void validate() const;
+};
+uint64_t scan_target_bytes(const std::vector<PlanInput> &inputs, const ScanPlanningOptions &options,
+    const std::map<std::string, TableStatistics> &file_statistics = {});
+
 struct AdaptiveSourceBinding {
     uint32_t stage = 0;
     uint64_t generation = 0;
@@ -54,12 +63,12 @@ std::vector<std::vector<PlanInput>> group_source_inputs(const std::vector<PlanIn
     const std::map<std::string, TableStatistics> &file_statistics = {});
 // Physical planning belongs to compute-master; plan/ contains shared values and validation.
 // Source resolution belongs to the caller. Exact snapshot/schema checks precede lowering.
-DatasetGraph build_bound_graph(const BoundPlan &plan, const TableCatalog &pinned_sources, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto);
+DatasetGraph build_bound_graph(const BoundPlan &plan, const TableCatalog &pinned_sources, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
 
-ExecutionPlan lower_bound_plan(const BoundPlan &plan, const TableCatalog &pinned_sources, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto);
+ExecutionPlan lower_bound_plan(const BoundPlan &plan, const TableCatalog &pinned_sources, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
 
-ExecutionPlan lower_logical_plan(const LogicalPlan &plan, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto);
-DatasetGraph build_logical_graph(const LogicalPlan &plan, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto);
+ExecutionPlan lower_logical_plan(const LogicalPlan &plan, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
+DatasetGraph build_logical_graph(const LogicalPlan &plan, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
 
 ExecutionPlan scan_plan(const std::vector<std::filesystem::path> &inputs, uint32_t partitions = 2);
 // A nonempty map_sql explicitly requests the legacy custom-SQL contract.

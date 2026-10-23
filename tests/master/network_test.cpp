@@ -872,7 +872,14 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     const auto typed_plan = cspark::compile_sql(typed_sql, typed_catalog, 4);
     compare_sql(typed_sql, typed_query.execute(typed_plan));
     verify_statistics(root / "typed-query", typed_query.query_id());
-    check(typed_query.attempts().size() == 2, "plain scan unnecessarily shuffles");
+    check(typed_query.attempts().size() == 1, "small typed source files did not share a scan task");
+    {
+        const auto configured = cspark::compile_sql(typed_sql,typed_catalog,4,cspark::JoinStrategy::Auto,{1,0,0});
+        check(configured.partition_count == 4 && configured.stages[0].tasks.size() == 2,"scan target changed Shuffle count or lost whole-file isolation");
+        cspark::NetworkCoordinator query(root/"typed-query-scan-size",nodes);
+        compare_sql(typed_sql,query.execute(configured));
+        check(query.attempts().size() == 2,"configured scan grouping was not executed");
+    }
     for (const bool empty : {false, true}) {
         const auto job = root / (empty ? "single-empty-result" : "single-result");
         const auto sql = empty ? "SELECT label, price FROM products WHERE id < 0" :

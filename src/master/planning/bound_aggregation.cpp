@@ -17,9 +17,9 @@ LocalAggregateKind function(BoundAggregateFunction f) {
 }
 Expression bind_native(const PlanExpression &expression,const Schema &schema) {return local(bind_bound_expression(expression,schema));}
 }
-DatasetGraph build_bound_compute_graph(const BoundPlan &p,const TableDefinition &source,uint32_t partitions) {
+DatasetGraph build_bound_compute_graph(const BoundPlan &p,const TableDefinition &source,uint32_t partitions,const ScanPlanningOptions &scan) {
     require(partitions>0 && partitions<=10000,"partition count");
-    GraphBuilder builder;
+    GraphBuilder builder(scan);
     auto input=builder.source(source,p.source_schema);
     if(p.nodes.size()==3)input=builder.filter(input,bind_native(*p.nodes[1].predicate,p.source_schema));
     auto root=p.nodes.back();

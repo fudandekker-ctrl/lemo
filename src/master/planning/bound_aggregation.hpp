@@ -3,5 +3,6 @@
 #include "cspark/plan/dataset.hpp"
 
 namespace cspark {
-DatasetGraph build_bound_compute_graph(const BoundPlan &, const TableDefinition &, uint32_t);
+struct ScanPlanningOptions;
+DatasetGraph build_bound_compute_graph(const BoundPlan &, const TableDefinition &, uint32_t, const ScanPlanningOptions &);
 } // namespace cspark
