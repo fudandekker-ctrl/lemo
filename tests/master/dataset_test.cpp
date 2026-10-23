@@ -232,6 +232,48 @@ void adaptive_coalescing() {
         AttemptCheckpoint receipt; receipt.identity = manifest.identity; receipt.selected = manifest; receipts.push_back(std::move(receipt));
     }
     check(encode_plan(*load_coalesced_result_plan(chain_directory, plan, "adaptive", receipts), "adaptive") == encode_plan(chain->plan, "adaptive"));
+    const auto final = std::find_if(chain->plan.stages.begin(),chain->plan.stages.end(),[&](const auto &s) {return s.id == chain->plan.result_stage;});
+    const auto next_parent_id = final->tasks[0].inputs[0].producer->stage_id;
+    const auto next_parent = std::find_if(chain->plan.stages.begin(),chain->plan.stages.end(),[&](const auto &s) {return s.id == next_parent_id;});
+    std::vector<ResultManifest> next_outputs;
+    for (const auto &task : next_parent->tasks) {
+        ResultManifest manifest{{"adaptive",next_parent_id,task.id,0},next_parent->operation,{}};
+        for (const auto &port : task.output_ports) manifest.outputs.push_back({port.partition,"/tmp/next-"+std::to_string(task.id),5,10,port.port});
+        next_outputs.push_back(manifest); AttemptCheckpoint proof; proof.identity = manifest.identity; proof.selected = manifest; receipts.push_back(std::move(proof));
+    }
+    MaterializationState next_state(chain->plan,"adaptive",fingerprint_local_file(chain_directory/"execution.plan").sha256);
+    const auto next_view = next_state.commit(next_parent_id,next_outputs);
+    const auto next = coalesce_result_partitions(chain->plan,next_view,100);
+    check(next && next->task_groups.size() == 1);
+    check(save_adaptive_result_plan(chain_directory,chain->plan,next_view,*next,receipts));
+    check(fs::is_regular_file(chain_directory/"adaptive-revisions/1.plan"));
+    const auto combined = load_coalesced_result_plan(chain_directory,plan,"adaptive",receipts);
+    check(combined && encode_plan(*combined,"adaptive") == encode_plan(next->plan,"adaptive"));
+    auto missing_next = receipts; missing_next.pop_back();
+    rejects([&] {load_coalesced_result_plan(chain_directory,plan,"adaptive",missing_next);});
+    rejects([&] {save_adaptive_result_plan(chain_directory,chain->plan,next_view,*next,receipts);});
+    fs::rename(chain_directory/"adaptive-revisions/1.plan",chain_directory/"adaptive-revisions/2.plan");
+    rejects([&] {load_coalesced_result_plan(chain_directory,plan,"adaptive",receipts);});
+    fs::rename(chain_directory/"adaptive-revisions/2.plan",chain_directory/"adaptive-revisions/1.plan");
+    {std::ofstream pending(chain_directory/"adaptive-revisions/2.plan.tmp");pending << "unpublished";}
+    check(load_coalesced_result_plan(chain_directory,plan,"adaptive",receipts).has_value());
+    fs::remove(chain_directory/"adaptive-revisions/2.plan.tmp");
+    const auto revision = chain_directory/"adaptive-revisions/1.plan";
+    fs::permissions(revision,fs::perms::owner_write,fs::perm_options::add);
+    std::ifstream revision_input(revision,std::ios::binary);
+    const std::string revision_text{std::istreambuf_iterator<char>(revision_input),std::istreambuf_iterator<char>()}; revision_input.close();
+    auto wrong_previous = revision_text;
+    const auto previous_digest = fingerprint_local_file(chain_directory/"result-coalescing.plan").sha256;
+    const auto digest_at = wrong_previous.find(previous_digest); check(digest_at != std::string::npos);
+    wrong_previous[digest_at] = wrong_previous[digest_at] == 'a' ? 'b' : 'a';
+    {std::ofstream corrupt(revision,std::ios::binary);corrupt << wrong_previous;}
+    rejects([&] {load_coalesced_result_plan(chain_directory,plan,"adaptive",receipts);});
+    {std::ofstream restore(revision,std::ios::binary);restore << revision_text;}
+    fs::rename(chain_directory/"result-coalescing.plan",chain_directory/"initial-removed");
+    rejects([&] {load_coalesced_result_plan(chain_directory,plan,"adaptive",receipts);});
+    fs::rename(chain_directory/"initial-removed",chain_directory/"result-coalescing.plan");
+    {std::ofstream corrupt(revision,std::ios::app);corrupt << "trailing";}
+    rejects([&] {load_coalesced_result_plan(chain_directory,plan,"adaptive",receipts);});
     StageExecutionState lifecycle(plan, "adaptive", chain_directory);
     for (auto id : validate_plan(plan)) {
         if (id == consumer->id) break;

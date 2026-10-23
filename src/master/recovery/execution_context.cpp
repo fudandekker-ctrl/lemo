@@ -6,6 +6,9 @@
 #include <iomanip>
 #include <set>
 #include <sstream>
+#include <cerrno>
+#include <fcntl.h>
+#include <unistd.h>
 
 namespace cspark {
 namespace {
@@ -116,7 +119,10 @@ void verify_execution_inputs(const QueryExecutionContext &context) {
         require(actual.bytes == entry.second.bytes && actual.sha256 == entry.second.sha256, "local input changed since original execution");
     }
 }
-void save_coalesced_result_plan(const std::filesystem::path &directory, const ExecutionPlan &original,
+namespace {
+constexpr uint64_t adaptive_file_limit = 32ULL*1024*1024;
+constexpr uint64_t adaptive_total_limit = 64ULL*1024*1024;
+std::string adaptive_text(const std::filesystem::path &directory, const ExecutionPlan &original,
     const Materialization &source, const CoalescedResultPlan &decision, const Materialization *secondary) {
     require(bool(decision.secondary_source) == bool(secondary), "adaptive source count mismatch");
     require(unsigned(decision.broadcast_right)+unsigned(decision.skew_left)+unsigned(decision.skew_pair)+unsigned(decision.skew_consumers) <= 1, "ambiguous adaptive transformation");
@@ -137,8 +143,6 @@ void save_coalesced_result_plan(const std::filesystem::path &directory, const Ex
         candidate->secondary_source->selected == decision.secondary_source->selected, "adaptive secondary source mismatch");
     require(fingerprint_local_file(directory / "execution.plan").sha256 == decision.original_plan_sha256,
         "adaptive original plan digest mismatch");
-    require(encode_plan(load_plan(directory / "execution.plan", decision.query_id), decision.query_id) == encode_plan(original, decision.query_id),
-        "adaptive original plan differs from checkpoint");
     std::ostringstream out;
     out << "CSPARK_RESULT_COALESCING " << (decision.skew_consumers ? 7 : (decision.skew_pair ? 6 : (decision.skew_left ? 5 : (decision.broadcast_right ? 4 : (secondary ? 3 : 2))))) << '\n' << std::quoted(decision.query_id) << ' '
         << std::quoted(decision.original_plan_sha256) << ' ';
@@ -156,20 +160,9 @@ void save_coalesced_result_plan(const std::filesystem::path &directory, const Ex
     }
     out << std::quoted(encode_plan(decision.plan, decision.query_id)) << '\n';
     const auto text = out.str(); require(text.size() <= 32 * 1024 * 1024, "adaptive record too large");
-    const auto path = directory / "result-coalescing.plan";
-    const auto temporary = directory / "result-coalescing.plan.tmp";
-    require(!std::filesystem::exists(path) && !std::filesystem::exists(temporary), "adaptive record already exists");
-    { std::ofstream file(temporary, std::ios::binary); file << text; file.close(); require(bool(file), "adaptive record write failed"); }
-    publish_local_file(temporary, path); std::filesystem::remove(temporary);
+    return text;
 }
-std::optional<ExecutionPlan> load_coalesced_result_plan(const std::filesystem::path &directory,
-    const ExecutionPlan &original, const std::string &query, const std::vector<AttemptCheckpoint> &attempts) {
-    const auto path = directory / "result-coalescing.plan";
-    // An unpublished temporary cannot authorize tasks. Later request validation
-    // still rejects any revised request without a published record.
-    if (!std::filesystem::exists(path)) return {};
-    require(encode_plan(load_plan(directory / "execution.plan", query), query) == encode_plan(original, query),
-        "adaptive original plan differs from checkpoint");
+std::string read_adaptive_text(const std::filesystem::path &path) {
     require(std::filesystem::is_regular_file(std::filesystem::symlink_status(path)) &&
         std::filesystem::file_size(path) <= 32 * 1024 * 1024, "invalid adaptive record");
     const auto before = fingerprint_local_file(path);
@@ -181,6 +174,13 @@ std::optional<ExecutionPlan> load_coalesced_result_plan(const std::filesystem::p
     const auto after = fingerprint_local_file(path);
     require(text.size() == before.bytes && before.bytes == after.bytes && before.sha256 == after.sha256,
         "adaptive record changed while reading");
+    return text;
+}
+ExecutionPlan replay_adaptive_text(const std::filesystem::path &directory, const ExecutionPlan &original,
+    const std::string &query, const std::vector<AttemptCheckpoint> &attempts, const std::string &text) {
+    std::map<std::string,const AttemptCheckpoint *> receipts;
+    for (const auto &attempt : attempts)
+        require(receipts.emplace(remote_task_key(attempt.identity),&attempt).second,"duplicate adaptive proof receipt");
     std::istringstream in(text); std::string magic;
     require(bool(in >> magic) && magic == "CSPARK_RESULT_COALESCING", "invalid adaptive record");
     const auto version = number(in, 7); require(version >= 1, "invalid adaptive version");
@@ -196,9 +196,9 @@ std::optional<ExecutionPlan> load_coalesced_result_plan(const std::filesystem::p
     std::vector<ResultManifest> manifests;
     for (uint64_t i = 0; i < count; ++i) {
         const TaskIdentity id{query, parent, static_cast<uint32_t>(number(in, UINT32_MAX)), static_cast<uint32_t>(number(in, UINT32_MAX))};
-        const auto receipt = std::find_if(attempts.begin(), attempts.end(), [&](const auto &a) { return a.identity == id; });
-        require(receipt != attempts.end() && receipt->selected.has_value(), "adaptive binding lacks original selected receipt");
-        manifests.push_back(*receipt->selected);
+        const auto receipt = receipts.find(remote_task_key(id));
+        require(receipt != receipts.end() && receipt->second->selected.has_value(), "adaptive binding lacks original selected receipt");
+        manifests.push_back(*receipt->second->selected);
     }
     Materialization source; source.generation = generation;
     source.statistics = summarize_stage(original, query, digest, parent, manifests);
@@ -211,9 +211,9 @@ std::optional<ExecutionPlan> load_coalesced_result_plan(const std::filesystem::p
         std::vector<ResultManifest> second_manifests;
         for (uint64_t i = 0; i < second_count; ++i) {
             const TaskIdentity id{query, stage, static_cast<uint32_t>(number(in, UINT32_MAX)), static_cast<uint32_t>(number(in, UINT32_MAX))};
-            const auto receipt = std::find_if(attempts.begin(), attempts.end(), [&](const auto &a) { return a.identity == id; });
-            require(receipt != attempts.end() && receipt->selected.has_value(), "adaptive secondary binding lacks selected receipt");
-            second_manifests.push_back(*receipt->selected);
+            const auto receipt = receipts.find(remote_task_key(id));
+            require(receipt != receipts.end() && receipt->second->selected.has_value(), "adaptive secondary binding lacks selected receipt");
+            second_manifests.push_back(*receipt->second->selected);
         }
         secondary.emplace(); secondary->generation = second_generation;
         secondary->statistics = summarize_stage(original, query, digest, stage, second_manifests);
@@ -230,4 +230,106 @@ std::optional<ExecutionPlan> load_coalesced_result_plan(const std::filesystem::p
     require(replay.has_value() && encode_plan(replay->plan, query) == encoded, "adaptive mapping cannot be replayed");
     return replay->plan;
 }
+std::vector<std::filesystem::path> adaptive_paths(const std::filesystem::path &directory) {
+    const auto root = directory / "adaptive-revisions";
+    if (!std::filesystem::exists(root)) return {};
+    require(std::filesystem::is_directory(std::filesystem::symlink_status(root)), "invalid adaptive revision directory");
+    std::map<uint64_t,std::filesystem::path> paths;
+    size_t entries = 0;
+    for (const auto &entry : std::filesystem::directory_iterator(root)) {
+        require(++entries <= 256 && std::filesystem::is_regular_file(entry.symlink_status()), "invalid adaptive revision entry");
+        auto name = entry.path().filename().string();
+        if (name.rfind(".cspark-publish-",0) == 0) {
+            require(is_attempt_checkpoint_staging(entry.path()), "invalid adaptive publisher staging"); continue;
+        }
+        const bool staged = name.size() > 4 && name.substr(name.size()-4) == ".tmp";
+        if (staged) name.resize(name.size()-4);
+        const auto dot = name.find('.'); uint64_t index = 0;
+        require(dot != std::string::npos, "invalid adaptive revision name");
+        const auto parsed = std::from_chars(name.data(),name.data()+dot,index);
+        require(parsed.ec == std::errc{} && parsed.ptr == name.data()+dot && index > 0 && index <= 63 &&
+                name == std::to_string(index)+".plan", "invalid adaptive revision number");
+        if (!staged) require(paths.emplace(index,entry.path()).second,"duplicate adaptive revision");
+    }
+    std::vector<std::filesystem::path> result;
+    for (const auto &entry : paths) {
+        require(entry.first == result.size()+1,"adaptive revision gap"); result.push_back(entry.second);
+    }
+    return result;
+}
+std::string revision_payload(const std::string &text, const std::string &query, const std::string &root,
+    const std::string &previous, const ExecutionPlan &before) {
+    std::istringstream in(text); std::string magic;
+    require(bool(in >> magic) && magic == "CSPARK_ADAPTIVE_REVISION" && number(in,1) == 1,"invalid adaptive revision header");
+    require(quoted(in) == query && quoted(in) == root && quoted(in) == previous &&
+            quoted(in) == fingerprint_bytes(encode_plan(before,query)).sha256,"adaptive revision chain mismatch");
+    const auto payload = quoted(in); in >> std::ws; require(in.eof(),"adaptive revision trailing data"); return payload;
+}
+void sync_revision_parent(const std::filesystem::path &directory) {
+    const int fd = ::open(directory.c_str(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    require(fd >= 0,"cannot open adaptive revision parent");
+    int result;
+    do {result = ::fsync(fd);} while (result < 0 && errno == EINTR);
+    ::close(fd); require(result == 0,"cannot sync adaptive revision parent");
+}
+} // namespace
+void save_coalesced_result_plan(const std::filesystem::path &directory, const ExecutionPlan &original,
+    const Materialization &source, const CoalescedResultPlan &decision, const Materialization *secondary) {
+    require(encode_plan(load_plan(directory / "execution.plan", decision.query_id), decision.query_id) == encode_plan(original, decision.query_id),
+        "adaptive original plan differs from checkpoint");
+    const auto text = adaptive_text(directory,original,source,decision,secondary);
+    const auto path = directory / "result-coalescing.plan", temporary = directory / "result-coalescing.plan.tmp";
+    require(!std::filesystem::exists(path) && !std::filesystem::exists(temporary),"adaptive record already exists");
+    { std::ofstream file(temporary,std::ios::binary); file << text; file.close(); require(bool(file),"adaptive record write failed"); }
+    publish_local_file(temporary,path); std::filesystem::remove(temporary);
+}
+std::optional<ExecutionPlan> load_coalesced_result_plan(const std::filesystem::path &directory,
+    const ExecutionPlan &original, const std::string &query, const std::vector<AttemptCheckpoint> &attempts) {
+    const auto paths = adaptive_paths(directory);
+    const auto first = directory / "result-coalescing.plan";
+    if (!std::filesystem::exists(first)) { require(paths.empty(),"adaptive revisions lack initial decision"); return {}; }
+    require(encode_plan(load_plan(directory/"execution.plan",query),query) == encode_plan(original,query),"adaptive original plan differs from checkpoint");
+    auto text = read_adaptive_text(first); uint64_t bytes = text.size();
+    auto effective = replay_adaptive_text(directory,original,query,attempts,text);
+    auto previous = fingerprint_bytes(text).sha256;
+    const auto root = fingerprint_local_file(directory/"execution.plan").sha256;
+    for (const auto &path : paths) {
+        text = read_adaptive_text(path);
+        require(text.size() <= adaptive_total_limit-bytes,"adaptive revision total size exceeds limit"); bytes += text.size();
+        const auto payload = revision_payload(text,query,root,previous,effective);
+        effective = replay_adaptive_text(directory,effective,query,attempts,payload);
+        previous = fingerprint_bytes(text).sha256;
+    }
+    return effective;
+}
+bool save_adaptive_result_plan(const std::filesystem::path &directory, const ExecutionPlan &current,
+    const Materialization &source, const CoalescedResultPlan &decision, const std::vector<AttemptCheckpoint> &attempts,
+    const Materialization *secondary) {
+    if (!std::filesystem::exists(directory/"result-coalescing.plan")) {
+        require(adaptive_paths(directory).empty(),"orphan adaptive revision chain");
+        save_coalesced_result_plan(directory,current,source,decision,secondary); return true;
+    }
+    const auto paths = adaptive_paths(directory);
+    if (paths.size() >= 63) return false;
+    const auto original = load_plan(directory/"execution.plan",decision.query_id);
+    const auto effective = load_coalesced_result_plan(directory,original,decision.query_id,attempts);
+    require(effective && encode_plan(*effective,decision.query_id) == encode_plan(current,decision.query_id),"adaptive current plan differs from committed chain");
+    const auto previous_path = paths.empty() ? directory/"result-coalescing.plan" : paths.back();
+    std::ostringstream out;
+    out << "CSPARK_ADAPTIVE_REVISION 1\n" << std::quoted(decision.query_id) << ' '
+        << std::quoted(decision.original_plan_sha256) << ' ' << std::quoted(fingerprint_local_file(previous_path).sha256) << ' '
+        << std::quoted(fingerprint_bytes(encode_plan(current,decision.query_id)).sha256) << '\n'
+        << std::quoted(adaptive_text(directory,current,source,decision,secondary)) << '\n';
+    const auto text = out.str();
+    uint64_t bytes = std::filesystem::file_size(directory/"result-coalescing.plan");
+    for (const auto &path : paths) bytes += std::filesystem::file_size(path);
+    if (bytes > adaptive_total_limit || text.size() > adaptive_file_limit || text.size() > adaptive_total_limit-bytes) return false;
+    const auto root = directory/"adaptive-revisions"; std::filesystem::create_directories(root);
+    sync_revision_parent(directory); // Persist the new directory before its records authorize tasks.
+    const auto path = root/(std::to_string(paths.size()+1)+".plan"); const auto temporary = path.string()+".tmp";
+    require(!std::filesystem::exists(path) && !std::filesystem::exists(temporary),"adaptive revision already exists");
+    { std::ofstream file(temporary,std::ios::binary); file << text; file.close(); require(bool(file),"adaptive revision write failed"); }
+    publish_local_file(temporary,path); std::filesystem::remove(temporary); return true;
+}
+
 } // namespace cspark

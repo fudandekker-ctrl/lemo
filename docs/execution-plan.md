@@ -131,7 +131,7 @@ auto result = coordinator.execute(plan);
 
 正常 prepare 在倾斜候选不适用时尝试运行时右侧广播：双侧有效 Materialization 重验通过、普通单键等值 InnerJoin，Join 的两个输入只允许 Input/Filter，输出必须通过 Filter/Project/Aggregate 单子链依赖该 Join；拒绝 Union 和多个 Join。右侧所消费端口的已存储字节默认最多 8 MiB、最多 100000 行，字节乘消费任务数最多 64 MiB；Parquet 元数据和空块同样计字节，不能用压缩字节代表实际 hash table 内存。左侧原任务/桶读取不变，右侧每任务读取全部块，不合并输出任务，所以后续任务 ID/依赖不变。广播转换仅在两个以上消费者时启用，证明与任务合并资格分开；可保留阶段内聚合、输出 Exchange 和任意已有下游拓扑，不改变它们的任务、Schema、聚合阶段或验收。每任务输入及全图元数据超限时放弃候选，继续原布局。
 
-同一 result-coalescing.plan 新增 v4，沿用双侧绑定格式，在原计划摘要后加入 quoted broadcast_right，再保存 consumer/父 Stage/generation/阈值/完整选中 Attempt 及有效计划。保存与恢复调用同一纯转换逐编码重放，不能把 v3 合并记录解释为策略切换。旧 v1/v2/v3 可读。每查询仍最多一次激活，恢复固定记录布局；生产者失效后的读取使用当前选中 Attempt，历史回执只证明原决策。静态 Shuffle 参数提供初始物理布局，当前没有持久的 SQL 强制策略 hint。
+同一 result-coalescing.plan 新增 v4，沿用双侧绑定格式，在原计划摘要后加入 quoted broadcast_right，再保存 consumer/父 Stage/generation/阈值/完整选中 Attempt 及有效计划。保存与恢复调用同一纯转换逐编码重放，不能把 v3 合并记录解释为策略切换。旧 v1/v2/v3 可读。旧单记录限制已由后文有界版本链扩展，恢复固定记录布局；生产者失效后的读取使用当前选中 Attempt，历史回执只证明原决策。静态 Shuffle 参数提供初始物理布局，当前没有持久的 SQL 强制策略 hint。
 
 ### 最终 Join 的左侧倾斜块拆分（代码已接入，未验证）
 
@@ -168,3 +168,13 @@ ScanPlanningOptions 由 master 规划层拥有：max_partition_bytes 默认 128 
 同一来源的推导目标用于完整文件分组和已有 Parquet 行组范围；仍受行组不可再拆、元数据预算及字段碰撞等回退限制。来源适配当前仍主要为 >=128 MiB 文件收集行组，较小目标不代表较小文件一定有拆分元数据。目标是提示，超大不可拆文件单独成任务，不重复全文件扫描填足期望数。配置不改变 Shuffle 桶数，也不代表 RPC 下载字节上限（本地来源范围仍完整传输）。
 
 `sql`/`explain` 与 `coordinator-serve` 支持 `--scan-max-bytes`、`--scan-open-cost-bytes`、`--scan-min-partitions`，启动/规划前校验。非默认配置及各来源推导目标进入物理计划 strategy_reason；恢复使用已保存的实际分组/范围，不按新配置重新 lowering。
+
+### 多阶段 AQE 的有界版本链（代码已接入，未验证）
+
+正常查询不再在第一次改写后关闭全部 AQE。每个 Stage 仍只在首次依赖就绪时尝试一次，且所有 revised_stages 必须未派发；后续阶段可以基于前一步有效图和新物化继续改写。第一条 result-coalescing.plan 保留 v1–v7 原格式，后续发布到 adaptive-revisions/1.plan、2.plan…，文件连续、不可覆盖，最多 63 条追加（共 64 次），单文件最多 32 MiB、全部记录最多 64 MiB。达到追加预算返回不采用候选，继续当前图。
+
+追加外层 CSPARK_ADAPTIVE_REVISION 1 保存 query、原 execution.plan 摘要、前一条记录摘要、改写前有效计划的规范编码摘要，以及带原双侧/单侧证明的内层决策。写入前先重放完整已提交前缀并核对当前图；创建记录目录后先同步父目录，随后按原不可变发布同步文件和目录，再交接缓存与生命周期。恢复从原计划按序重放，每步用当时有效图及相应历史选中回执重验统计、读规格和转换，最终图再用于所有请求/输出恢复核对。缺号、孤立链、断摘要、缺回执、尾部篡改均拒绝；未发布 tmp 与严格识别的发布暂存文件不授权任务。
+
+运行时保留物化清单的历史证明副本（最多 100000 清单、编码字节 64 MiB），不扫描仍可能写入的 tasks 目录来补齐证明，也不以副本解析实际输入。副本只供已提交前缀和新决策核对，真正的读取/失效/选择仍归 Tracker；恢复必须来自磁盘回执。回执索引按完整 Attempt 身份查找，拒绝重复身份。资源上限不等同精确进程内存或磁盘硬配额。
+
+恢复只重放已提交版本，不新选 AQE；表写入模式仍跳过 AQE。此实现参考固定 [Spark AdaptiveSparkPlanExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala) 在阶段完成后使用有效物化统计继续优化剩余计划的职责，不承诺 Spark 成本模型、逻辑重优化或全部规则兼容。

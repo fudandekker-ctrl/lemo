@@ -7,10 +7,15 @@
 namespace cspark {
 struct CoalescedResultPlan;
 struct Materialization;
-// One immutable consumer-chain task revision. Original execution.plan is retained;
-// recovery replays the transformation against original selected receipts.
+// Original execution.plan is retained. The first immutable task revision keeps
+// its historical format; later revisions form a bounded, replayed proof chain.
 void save_coalesced_result_plan(const std::filesystem::path &directory, const ExecutionPlan &original,
     const Materialization &source, const CoalescedResultPlan &decision, const Materialization *secondary = nullptr);
+// Append a fenced decision to the committed effective plan. False means the
+// bounded revision budget is full; no changed tasks may be activated then.
+bool save_adaptive_result_plan(const std::filesystem::path &directory, const ExecutionPlan &current,
+    const Materialization &source, const CoalescedResultPlan &decision, const std::vector<AttemptCheckpoint> &attempts,
+    const Materialization *secondary = nullptr);
 std::optional<ExecutionPlan> load_coalesced_result_plan(const std::filesystem::path &directory,
     const ExecutionPlan &original, const std::string &query, const std::vector<AttemptCheckpoint> &attempts);
 // Cooperative local-filesystem ownership. Never unlink/replace the lock file.

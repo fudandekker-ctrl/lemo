@@ -462,10 +462,13 @@ struct NetworkCoordinator::Impl {
         };
         DAGScheduler dag(plan, *outputs, *stage_executions);
         DAGScheduler::Callbacks dag_callbacks;
-        bool adaptive_checked = bool(recovery);
         std::set<uint32_t> checked_stages;
+        // Historical proof copies only. Tracker remains the sole authority for
+        // dispatch/reuse; recovery obtains these facts from durable receipts.
+        std::map<std::string, AttemptCheckpoint> adaptive_proofs;
+        uint64_t adaptive_proof_bytes = 0;
         dag_callbacks.prepare = [&](uint32_t id) {
-            if (adaptive_checked || table_mode || !checked_stages.insert(id).second) return;
+            if (recovery || table_mode || !checked_stages.insert(id).second) return;
             const auto &sink = find_stage(id);
             if (sink.operation != TaskOperation::LocalPlan || sink.tasks.empty() || sink.tasks[0].inputs.empty() ||
                 !sink.tasks[0].inputs[0].producer) return;
@@ -501,11 +504,30 @@ struct NetworkCoordinator::Impl {
             check_cancelled();
             // The scheduler state lock fences selection/invalidation throughout
             // preparation. Publish the revision before any revised task exists.
-            save_coalesced_result_plan(job, plan, *materialized, *decision, secondary);
+            std::vector<AttemptCheckpoint> history;
+            for (const auto *source : {materialized, secondary}) if (source) {
+                std::map<uint32_t, ResultManifest> manifests;
+                for (const auto &block : source->blocks) {
+                    auto item = manifests.emplace(block.producer.task_id, ResultManifest{block.producer,find_stage(block.producer.stage_id).operation,{}});
+                    item.first->second.outputs.push_back(block.output);
+                }
+                for (auto &item : manifests) {
+                    const auto key = remote_task_key(item.second.identity);
+                    const auto text = encode_result_manifest(item.second);
+                    auto found = adaptive_proofs.find(key);
+                    if (found != adaptive_proofs.end()) check(encode_result_manifest(*found->second.selected) == text, "adaptive historical selection changed");
+                    else {
+                        if (adaptive_proofs.size() >= 100000 || text.size() > 64ULL*1024*1024-adaptive_proof_bytes) return;
+                        adaptive_proof_bytes += text.size();
+                        AttemptCheckpoint proof; proof.identity = item.second.identity; proof.selected = std::move(item.second); adaptive_proofs.emplace(key,std::move(proof));
+                    }
+                }
+            }
+            for (const auto &item : adaptive_proofs) history.push_back(item.second);
+            if (!save_adaptive_result_plan(job, plan, *materialized, *decision, history, secondary)) return;
             outputs->replace_unstarted_tasks(decision->plan, decision->revised_stages);
             stage_executions->replace_unstarted_tasks(decision->plan, decision->revised_stages);
             plan = decision->plan;
-            adaptive_checked = true;
         };
         dag_callbacks.make_task = make_request;
         dag_callbacks.invalidated = [&](const TaskIdentity &identity, const std::string &) {
