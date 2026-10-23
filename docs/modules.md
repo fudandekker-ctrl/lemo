@@ -74,8 +74,8 @@ CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 及 PG 
 - `master/planning.hpp` 与公共 `plan/{plan,dataset}.hpp`：保留当前计划生成接口和值定义，工作定义不引入 Worker 运行状态。来源适配经 `table/table.hpp` 读取 Parquet footer 的逐文件/行组元数据，公共 `plan/logical.hpp` 只承载值；master 规划不直接调用 DuckDB。
 - Parquet 源范围值由公共 `protocol/task.hpp` 承载，`plan/plan.hpp` 引用；规划生成与恢复核对属于 master，固定 DuckDB 的范围关系绑定属于 Worker。范围保存计划 v5/Task v3，节点 inventory 与 Registry 准入要求 task_protocol 3，避免旧节点忽略范围。
 - 小分区合并候选生成位于 master/planning，消费 master 的完整 Materialization 值并输出计划/输入映射及 generation/Attempt 来源；不进行输出选择或绕过查询协调激活计划。
-- 消费合并由 Coordinator 的 DAG 准备回调激活，recovery/execution_context 持久发布并重放 result-coalescing.plan；原 execution.plan 保留。Tracker/lifecycle 仅在整条修改链无尝试/输出时接纳新任务集合。当前支持无分支单输入 Shuffle 聚合及其后续纯逐行 Narrow 链，Join、后续 Exchange 与倾斜仍待补齐。
-- 双侧 Join 合并的候选规划同属 master/planning，与单源规划共享后续消费链重映射；双源 generation/Attempt 证明尚未接入 journal，当前正常执行不会激活该候选。
+- 消费合并由 Coordinator 的 DAG 准备回调激活，recovery/execution_context 持久发布并重放 result-coalescing.plan；原 execution.plan 保留。Tracker/lifecycle 仅在整条修改链无尝试/输出时接纳新任务集合。当前支持无分支单输入 Shuffle 聚合及双侧 Hash 等值 Join，与后续纯逐行 Narrow 链同步重映射；复杂后续操作与倾斜仍待补齐。
+- 双侧 Join 规划同属 master/planning，Coordinator 按局部 Join 子树输入端口取得左右 Materialization；journal v3 分别核对两侧 generation/Attempt，并在恢复时从两组原回执重放，继续读取单源 v1/v2。
 - `master/{query_service,coordinator}.hpp`：保留查询接纳、执行、取消及结果接口；`materialization.hpp` 保留已选择输出的有效性与引用状态。
 
 - `master/dag_scheduler.hpp` / `query/dag_scheduler.cpp`：固定执行图的正常与 FetchFailed 路径，按 Spark DAGScheduler 的 submitStage / submitWaitingChildStages / handleTaskCompletion 分工提交就绪 Stage、处理输入丢失并推进必要依赖。完成/失败事件按 TaskSet 身份及持久 Stage 轮次校验；旧事件不能完成新轮次。StagePlanner 和持久轮次仍是独立边界。DAGScheduler 根据 StageOutputTracker 的缺失集合生成任务子集，直接驱动 StageExecutionState 分配轮次及完成/失败/失效转移；Coordinator 回调只提供恢复核验、单任务请求适配和失效检查点写入，不再判断 Stage 完成。

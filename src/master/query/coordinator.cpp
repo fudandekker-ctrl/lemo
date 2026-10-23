@@ -446,15 +446,37 @@ struct NetworkCoordinator::Impl {
             const auto &sink = find_stage(id);
             if (sink.operation != TaskOperation::LocalPlan || sink.tasks.empty() || sink.tasks[0].inputs.empty() ||
                 !sink.tasks[0].inputs[0].producer) return;
-            const auto parent = sink.tasks[0].inputs[0].producer->stage_id;
-            const auto *materialized = outputs->materialization(parent);
-            if (!materialized) return;
-            const auto decision = coalesce_stage_partitions(plan, id, *materialized);
+            const Materialization *materialized = nullptr, *secondary = nullptr;
+            if (sink.local_plan->inputs.size() == 2) {
+                const auto join = std::find_if(sink.local_plan->nodes.begin(), sink.local_plan->nodes.end(),
+                    [](const auto &node) { return node.kind == LocalNodeKind::InnerJoin; });
+                if (join == sink.local_plan->nodes.end()) return;
+                for (uint32_t side = 0; side < 2; ++side) {
+                    auto child = join->children[side];
+                    uint32_t port = 0;
+                    while (true) {
+                        const auto node = std::find_if(sink.local_plan->nodes.begin(), sink.local_plan->nodes.end(),
+                            [&](const auto &n) { return n.id == child; });
+                        if (node->kind == LocalNodeKind::Input) { port = node->input_port; break; }
+                        if (node->kind != LocalNodeKind::Filter) return;
+                        child = node->children.front();
+                    }
+                    const auto read = std::find_if(sink.tasks[0].input_ports.begin(), sink.tasks[0].input_ports.end(),
+                        [&](const auto &p) { return p.port == port; });
+                    if (read == sink.tasks[0].input_ports.end() || read->kind != PartitionReadKind::Shuffle) return;
+                    const auto ref = *sink.tasks[0].inputs[read->inputs[0]].producer;
+                    const auto *value = outputs->materialization(ref.stage_id);
+                    if (side == 0) materialized = value; else secondary = value;
+                }
+            } else materialized = outputs->materialization(sink.tasks[0].inputs[0].producer->stage_id);
+            if (!materialized || (sink.local_plan->inputs.size() == 2 && !secondary)) return;
+            const auto decision = secondary ? coalesce_join_partitions(plan, id, *materialized, *secondary) :
+                coalesce_stage_partitions(plan, id, *materialized);
             if (!decision) return;
             check_cancelled();
             // The scheduler state lock fences selection/invalidation throughout
             // preparation. Publish the revision before any revised task exists.
-            save_coalesced_result_plan(job, plan, *materialized, *decision);
+            save_coalesced_result_plan(job, plan, *materialized, *decision, secondary);
             outputs->replace_unstarted_tasks(decision->plan, decision->revised_stages);
             stage_executions->replace_unstarted_tasks(decision->plan, decision->revised_stages);
             plan = decision->plan;

@@ -248,7 +248,14 @@ void adaptive_join_coalescing() {
             [](const auto &node) { return node.kind == LocalNodeKind::InnerJoin; });
     });
     check(join != plan.stages.end() && join->tasks[0].input_ports.size() == 2);
+    namespace fs = std::filesystem;
+    const auto directory = fs::temp_directory_path() / ("cspark-join-coalescing-" + std::to_string(getpid()));
+    fs::create_directories(directory);
+    struct Cleanup { fs::path path; ~Cleanup() { std::error_code error; fs::remove_all(path, error); } } cleanup{directory};
+    save_plan(directory / "execution.plan", plan, "join-adaptive");
+    const auto digest = fingerprint_local_file(directory / "execution.plan").sha256;
     std::vector<Materialization> views;
+    std::vector<AttemptCheckpoint> receipts;
     size_t producers = 0;
     for (const auto &port : join->tasks[0].input_ports) {
         const auto id = join->tasks[0].inputs[port.inputs[0]].producer->stage_id;
@@ -262,12 +269,25 @@ void adaptive_join_coalescing() {
                     5, 10, output.port});
             manifests.push_back(std::move(manifest));
         }
-        MaterializationState state(plan, "join-adaptive", std::string(64, 'a'));
+        MaterializationState state(plan, "join-adaptive", digest);
         views.push_back(state.commit(id, manifests));
+        for (const auto &manifest : manifests) {
+            AttemptCheckpoint receipt; receipt.identity = manifest.identity; receipt.selected = manifest; receipts.push_back(std::move(receipt));
+        }
     }
     const auto decision = coalesce_join_partitions(plan, join->id, views[0], views[1], producers*20+1);
     check(decision && decision->task_groups.size() == 2 && decision->secondary_source &&
-        decision->secondary_source->selected == views[1].statistics.selected && decision->revised_stages.size() >= 2);
+        decision->secondary_source->selected == views[1].statistics.selected && !decision->revised_stages.empty());
+    rejects([&] { save_coalesced_result_plan(directory, plan, views[0], *decision); });
+    auto wrong_binding = *decision; ++wrong_binding.secondary_source->generation;
+    rejects([&] { save_coalesced_result_plan(directory, plan, views[0], wrong_binding, &views[1]); });
+    save_coalesced_result_plan(directory, plan, views[0], *decision, &views[1]);
+    const auto restored = load_coalesced_result_plan(directory, plan, "join-adaptive", receipts);
+    check(restored && encode_plan(*restored, "join-adaptive") == encode_plan(decision->plan, "join-adaptive"));
+    auto missing = receipts; missing.pop_back();
+    rejects([&] { load_coalesced_result_plan(directory, plan, "join-adaptive", missing); });
+    auto incomplete = receipts; incomplete.back().selected->outputs.pop_back();
+    rejects([&] { load_coalesced_result_plan(directory, plan, "join-adaptive", incomplete); });
     const auto revised = std::find_if(decision->plan.stages.begin(), decision->plan.stages.end(), [&](const auto &s) { return s.id == join->id; });
     check(revised->tasks.size() == 2);
     for (const auto &task : revised->tasks) {

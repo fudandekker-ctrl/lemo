@@ -10,7 +10,7 @@ struct Materialization;
 // One immutable consumer-chain task revision. Original execution.plan is retained;
 // recovery replays the transformation against original selected receipts.
 void save_coalesced_result_plan(const std::filesystem::path &directory, const ExecutionPlan &original,
-    const Materialization &source, const CoalescedResultPlan &decision);
+    const Materialization &source, const CoalescedResultPlan &decision, const Materialization *secondary = nullptr);
 std::optional<ExecutionPlan> load_coalesced_result_plan(const std::filesystem::path &directory,
     const ExecutionPlan &original, const std::string &query, const std::vector<AttemptCheckpoint> &attempts);
 // Cooperative local-filesystem ownership. Never unlink/replace the lock file.

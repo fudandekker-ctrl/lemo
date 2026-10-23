@@ -110,23 +110,32 @@ void verify_execution_inputs(const QueryExecutionContext &context) {
     }
 }
 void save_coalesced_result_plan(const std::filesystem::path &directory, const ExecutionPlan &original,
-    const Materialization &source, const CoalescedResultPlan &decision) {
-    require(!decision.secondary_source, "paired Join activation requires a dual-source journal");
-    const auto candidate = coalesce_stage_partitions(original, decision.consumer_stage, source, decision.target_bytes);
+    const Materialization &source, const CoalescedResultPlan &decision, const Materialization *secondary) {
+    require(bool(decision.secondary_source) == bool(secondary), "adaptive source count mismatch");
+    const auto candidate = secondary ? coalesce_join_partitions(original, decision.consumer_stage, source, *secondary, decision.target_bytes) :
+        coalesce_stage_partitions(original, decision.consumer_stage, source, decision.target_bytes);
     require(candidate.has_value() && candidate->producer_generation == decision.producer_generation &&
         candidate->producer_stage == decision.producer_stage && candidate->original_plan_sha256 == decision.original_plan_sha256 &&
         candidate->revised_stages == decision.revised_stages && candidate->task_groups == decision.task_groups &&
         candidate->selected == decision.selected && candidate->query_id == decision.query_id &&
         encode_plan(candidate->plan, decision.query_id) == encode_plan(decision.plan, decision.query_id), "adaptive decision differs from materialization");
+    if (secondary) require(candidate->secondary_source && candidate->secondary_source->stage == decision.secondary_source->stage &&
+        candidate->secondary_source->generation == decision.secondary_source->generation &&
+        candidate->secondary_source->selected == decision.secondary_source->selected, "adaptive secondary source mismatch");
     require(fingerprint_local_file(directory / "execution.plan").sha256 == decision.original_plan_sha256,
         "adaptive original plan digest mismatch");
     require(encode_plan(load_plan(directory / "execution.plan", decision.query_id), decision.query_id) == encode_plan(original, decision.query_id),
         "adaptive original plan differs from checkpoint");
     std::ostringstream out;
-    out << "CSPARK_RESULT_COALESCING 2\n" << std::quoted(decision.query_id) << ' '
+    out << "CSPARK_RESULT_COALESCING " << (secondary ? 3 : 2) << '\n' << std::quoted(decision.query_id) << ' '
         << std::quoted(decision.original_plan_sha256) << ' ' << candidate->consumer_stage << ' ' << candidate->producer_stage << ' '
         << candidate->producer_generation << ' ' << decision.target_bytes << ' ' << decision.selected.size() << '\n';
     for (const auto &id : decision.selected) out << id.task_id << ' ' << id.attempt_id << '\n';
+    if (secondary) {
+        const auto &binding = *candidate->secondary_source;
+        out << binding.stage << ' ' << binding.generation << ' ' << binding.selected.size() << '\n';
+        for (const auto &id : binding.selected) out << id.task_id << ' ' << id.attempt_id << '\n';
+    }
     out << std::quoted(encode_plan(decision.plan, decision.query_id)) << '\n';
     const auto text = out.str(); require(text.size() <= 32 * 1024 * 1024, "adaptive record too large");
     const auto path = directory / "result-coalescing.plan";
@@ -156,7 +165,7 @@ std::optional<ExecutionPlan> load_coalesced_result_plan(const std::filesystem::p
         "adaptive record changed while reading");
     std::istringstream in(text); std::string magic;
     require(bool(in >> magic) && magic == "CSPARK_RESULT_COALESCING", "invalid adaptive record");
-    const auto version = number(in, 2); require(version >= 1, "invalid adaptive version");
+    const auto version = number(in, 3); require(version >= 1, "invalid adaptive version");
     require(quoted(in) == query, "adaptive query mismatch");
     const auto digest = quoted(in);
     require(digest == fingerprint_local_file(directory / "execution.plan").sha256, "adaptive base plan mismatch");
@@ -171,11 +180,29 @@ std::optional<ExecutionPlan> load_coalesced_result_plan(const std::filesystem::p
         require(receipt != attempts.end() && receipt->selected.has_value(), "adaptive binding lacks original selected receipt");
         manifests.push_back(*receipt->selected);
     }
-    const auto encoded = quoted(in); in >> std::ws; require(in.eof(), "adaptive record trailing data");
     Materialization source; source.generation = generation;
     source.statistics = summarize_stage(original, query, digest, parent, manifests);
     for (const auto &manifest : manifests) for (const auto &output : manifest.outputs) source.blocks.push_back({manifest.identity, output});
-    const auto replay = coalesce_stage_partitions(original, consumer, source, target);
+    std::optional<Materialization> secondary;
+    if (version >= 3) {
+        const auto stage = static_cast<uint32_t>(number(in, UINT32_MAX));
+        const auto second_generation = number(in, UINT64_MAX), second_count = number(in, 10000);
+        require(second_generation > 0 && second_count > 0, "invalid secondary adaptive binding");
+        std::vector<ResultManifest> second_manifests;
+        for (uint64_t i = 0; i < second_count; ++i) {
+            const TaskIdentity id{query, stage, static_cast<uint32_t>(number(in, UINT32_MAX)), static_cast<uint32_t>(number(in, UINT32_MAX))};
+            const auto receipt = std::find_if(attempts.begin(), attempts.end(), [&](const auto &a) { return a.identity == id; });
+            require(receipt != attempts.end() && receipt->selected.has_value(), "adaptive secondary binding lacks selected receipt");
+            second_manifests.push_back(*receipt->selected);
+        }
+        secondary.emplace(); secondary->generation = second_generation;
+        secondary->statistics = summarize_stage(original, query, digest, stage, second_manifests);
+        for (const auto &manifest : second_manifests) for (const auto &output : manifest.outputs)
+            secondary->blocks.push_back({manifest.identity, output});
+    }
+    const auto encoded = quoted(in); in >> std::ws; require(in.eof(), "adaptive record trailing data");
+    const auto replay = secondary ? coalesce_join_partitions(original, consumer, source, *secondary, target) :
+        coalesce_stage_partitions(original, consumer, source, target);
     require(replay.has_value() && encode_plan(replay->plan, query) == encoded, "adaptive mapping cannot be replayed");
     return replay->plan;
 }

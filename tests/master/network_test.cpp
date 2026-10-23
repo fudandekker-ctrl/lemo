@@ -928,6 +928,25 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         const std::string sql = "SELECT p.id FROM products p JOIN products d ON p.id=d.id";
         compare_sql(sql, query.execute(cspark::compile_sql(sql,typed_catalog)));
     }
+    {
+        const auto directory = root / "typed-self-join-coalesced";
+        cspark::NetworkCoordinator query(directory, nodes);
+        const std::string sql = "SELECT p.id FROM products p JOIN products d ON p.id=d.id";
+        const auto plan = cspark::compile_sql(sql, typed_catalog, 4, cspark::JoinStrategy::Shuffle);
+        compare_sql(sql, query.execute(plan));
+        const auto join = std::find_if(plan.stages.begin(), plan.stages.end(), [](const auto &stage) {
+            return stage.local_plan && std::any_of(stage.local_plan->nodes.begin(), stage.local_plan->nodes.end(),
+                [](const auto &node) { return node.kind == cspark::LocalNodeKind::InnerJoin; });
+        });
+        check(join != plan.stages.end(), "coalesced Join fixture lacks Join stage");
+        size_t selected = 0;
+        for (const auto &attempt : query.attempts()) selected += attempt.identity.stage_id == join->id && attempt.state == "selected";
+        check(selected == 1, "normal Join did not coalesce paired buckets");
+        std::ifstream record(directory / "result-coalescing.plan");
+        std::string header; std::getline(record, header);
+        check(header == "CSPARK_RESULT_COALESCING 3", "Join did not publish dual-source activation record");
+        verify_statistics(directory, query.query_id());
+    }
     auto false_contract = typed_catalog;
     false_contract["products"].schema[1].nullable = false;
     cspark::NetworkCoordinator null_contract(root / "null-contract", nodes);

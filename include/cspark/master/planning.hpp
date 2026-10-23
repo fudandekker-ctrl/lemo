@@ -28,8 +28,8 @@ std::optional<CoalescedResultPlan> coalesce_result_partitions(const ExecutionPla
     const Materialization &producer, uint64_t target_bytes = 64ULL * 1024 * 1024);
 std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &producer, uint64_t target_bytes = 64ULL * 1024 * 1024);
-// Paired Hash Join candidate only; activation requires durable proof of both
-// source generations/Attempt sets, not the unary journal overload.
+// Paired Hash Join candidate; activation requires supplying both source
+// materializations to the journal for generation/Attempt validation.
 std::optional<CoalescedResultPlan> coalesce_join_partitions(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024);
 // Pack whole local files by stored bytes plus an estimated per-file open cost.
