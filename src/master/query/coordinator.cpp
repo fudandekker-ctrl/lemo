@@ -369,7 +369,8 @@ struct NetworkCoordinator::Impl {
         return selected;
     }
 
-    fs::path execute(const ExecutionPlan &plan) {
+    fs::path execute(const ExecutionPlan &original_plan) {
+        auto plan = original_plan;
         auto phase_start = std::chrono::steady_clock::now();
         check_cancelled();
         check(!used, "coordinator instances run one query only");
@@ -438,6 +439,28 @@ struct NetworkCoordinator::Impl {
         };
         DAGScheduler dag(plan, *outputs, *stage_executions);
         DAGScheduler::Callbacks dag_callbacks;
+        bool adaptive_checked = bool(recovery);
+        dag_callbacks.prepare = [&](uint32_t id) {
+            if (id != plan.result_stage || adaptive_checked || table_mode) return;
+            adaptive_checked = true;
+            const auto &sink = find_stage(id);
+            if (sink.operation != TaskOperation::LocalPlan || sink.tasks.empty() || sink.tasks[0].inputs.empty() ||
+                !sink.tasks[0].inputs[0].producer) return;
+            const auto parent = sink.tasks[0].inputs[0].producer->stage_id;
+            const auto *materialized = outputs->materialization(parent);
+            if (!materialized) return;
+            const auto decision = coalesce_result_partitions(plan, *materialized);
+            if (!decision) return;
+            check_cancelled();
+            // The scheduler state lock fences selection/invalidation throughout
+            // preparation. Publish the revision before any revised task exists.
+            save_coalesced_result_plan(job, plan, *materialized, *decision);
+            outputs->replace_unstarted_result(decision->plan);
+            const auto updated = std::find_if(decision->plan.stages.begin(), decision->plan.stages.end(),
+                [&](const auto &stage) { return stage.id == id; });
+            stage_executions->replace_unstarted_result(*updated);
+            plan = decision->plan;
+        };
         dag_callbacks.make_task = make_request;
         dag_callbacks.invalidated = [&](const TaskIdentity &identity, const std::string &) {
             invalidate_attempt_selection(job / "tasks", identity);

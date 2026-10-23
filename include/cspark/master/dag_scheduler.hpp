@@ -15,6 +15,7 @@ public:
         std::function<void(const TaskIdentity &, const std::string &)> invalidated;
         std::function<void(uint32_t)> completed;
         std::function<std::vector<uint32_t>(const SchedulingWorker &)> worker_lost;
+        std::function<void(uint32_t)> prepare;
     };
     DAGScheduler(const ExecutionPlan &plan, StageOutputTracker &outputs, StageExecutionState &lifecycle);
     // Event-loop entry points: submit ready work, then consume one delivered

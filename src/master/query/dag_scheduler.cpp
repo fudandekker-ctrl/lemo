@@ -65,6 +65,7 @@ void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &
         if (!required.count(id)) continue;
         auto &stage = stages_.at(id);
         if (stage.state != State::Waiting || !parents_ready(stage)) continue;
+        if (callbacks.prepare) callbacks.prepare(id);
         if (!stage.restored) { callbacks.restore(id); stage.restored = true; }
         const auto missing = outputs_.missing(id);
         const auto definition = std::find_if(plan_.stages.begin(), plan_.stages.end(),

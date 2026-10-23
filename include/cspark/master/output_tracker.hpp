@@ -41,6 +41,7 @@ public:
     const Materialization *complete(uint32_t stage);
     bool ready(uint32_t stage) const;
     const Materialization *materialization(uint32_t stage) const;
+    void replace_unstarted_result(const ExecutionPlan &plan);
     std::vector<SelectedTaskOutput> stage_outputs(uint32_t stage) const;
     std::optional<TrackedOutputBlock> block(const ProducerPartition &ref, bool require_ready = true) const;
     // Invalidates a whole producing task atomically, preserving valid siblings.

@@ -52,8 +52,9 @@ void verify_statistics(const fs::path &job, const std::string &query, bool succe
     if (!success) { check(!fs::exists(path), "failed query retained valid statistics"); return; }
     // The successful in-process Coordinator still holds its directory lease.
     // Inspect immutable plan/selections directly; do not acquire a recovery lease.
-    const auto plan = cspark::load_plan(job / "execution.plan", query);
+    auto plan = cspark::load_plan(job / "execution.plan", query);
     const auto attempts = cspark::load_attempt_checkpoints(job / "tasks", query);
+    if (auto adapted = cspark::load_coalesced_result_plan(job, plan, query, attempts)) plan = std::move(*adapted);
     check(cspark::read_query_fence(job, query) == cspark::QueryFence::Publishing,
         "statistics without query publication intent");
     const auto digest = cspark::fingerprint_local_file(job / "execution.plan").sha256;
@@ -1585,6 +1586,14 @@ void run_aggregation_v2(const fs::path &executable, const fs::path &root) {
         NetworkCoordinator query(root/("grouped-"+std::to_string(partitions)),workers);
         auto graph=lower_bound_plan(decode_bound_plan(encode_bound_plan(p)),{{"orders",source}},partitions);
         verify(db,{a,b},query.execute(graph),oracle);
+        if (partitions == 4) {
+            check(fs::exists(root/"grouped-4"/"result-coalescing.plan"), "normal query did not persist result coalescing");
+            size_t selected = 0;
+            for (const auto &attempt : query.attempts())
+                selected += attempt.identity.stage_id == graph.result_stage && attempt.state == "selected";
+            check(selected == 1, "normal query retained uncoalesced final tasks");
+            verify_statistics(root/"grouped-4", query.query_id());
+        }
         check(graph.stages.size()>=3 && std::find_if(graph.stages.begin(),graph.stages.end(),[&](const auto &s){return s.id==graph.result_stage;})->tasks.size()==partitions,"v2 aggregate graph incomplete");
         for(const auto &stage:graph.stages) check(stage.operation==TaskOperation::LocalPlan && stage.local_sql.empty(),"aggregate retained a compute SQL task");
     }

@@ -16,6 +16,12 @@ StageOutputTracker::StageOutputTracker(const ExecutionPlan &plan, std::string qu
     events_ << "cspark_materializations 1\nvalidity coordinator_execution_only\n";
 }
 StageOutputTracker::~StageOutputTracker() { events_ << "closed\n"; }
+void StageOutputTracker::replace_unstarted_result(const ExecutionPlan &plan) {
+    for (const auto &entry : pending_) require(entry.second.local.identity.stage_id != plan_.result_stage,
+        "adaptive result has pending selections");
+    tracker_.replace_unstarted_result(plan);
+    plan_ = plan;
+}
 const PlanStage &StageOutputTracker::definition(uint32_t id) const {
     const auto found = std::find_if(plan_.stages.begin(), plan_.stages.end(),
         [&](const auto &stage) { return stage.id == id; });

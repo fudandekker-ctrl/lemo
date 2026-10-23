@@ -1,4 +1,6 @@
 #include "cspark/master/coordinator_checkpoint.hpp"
+#include "cspark/master/planning.hpp"
+#include <algorithm>
 #include <charconv>
 #include <fstream>
 #include <iomanip>
@@ -106,5 +108,67 @@ void verify_execution_inputs(const QueryExecutionContext &context) {
         const auto actual = fingerprint_local_file(entry.first);
         require(actual.bytes == entry.second.bytes && actual.sha256 == entry.second.sha256, "local input changed since original execution");
     }
+}
+void save_coalesced_result_plan(const std::filesystem::path &directory, const ExecutionPlan &original,
+    const Materialization &source, const CoalescedResultPlan &decision) {
+    const auto candidate = coalesce_result_partitions(original, source, decision.target_bytes);
+    require(candidate.has_value() && candidate->producer_generation == decision.producer_generation &&
+        candidate->producer_stage == decision.producer_stage && candidate->original_plan_sha256 == decision.original_plan_sha256 &&
+        candidate->selected == decision.selected && candidate->query_id == decision.query_id &&
+        encode_plan(candidate->plan, decision.query_id) == encode_plan(decision.plan, decision.query_id), "adaptive decision differs from materialization");
+    require(fingerprint_local_file(directory / "execution.plan").sha256 == decision.original_plan_sha256,
+        "adaptive original plan digest mismatch");
+    std::ostringstream out;
+    out << "CSPARK_RESULT_COALESCING 1\n" << std::quoted(decision.query_id) << ' '
+        << std::quoted(decision.original_plan_sha256) << ' ' << candidate->producer_stage << ' '
+        << candidate->producer_generation << ' ' << decision.target_bytes << ' ' << decision.selected.size() << '\n';
+    for (const auto &id : decision.selected) out << id.task_id << ' ' << id.attempt_id << '\n';
+    out << std::quoted(encode_plan(decision.plan, decision.query_id)) << '\n';
+    const auto text = out.str(); require(text.size() <= 32 * 1024 * 1024, "adaptive record too large");
+    const auto path = directory / "result-coalescing.plan";
+    const auto temporary = directory / "result-coalescing.plan.tmp";
+    require(!std::filesystem::exists(path) && !std::filesystem::exists(temporary), "adaptive record already exists");
+    { std::ofstream file(temporary, std::ios::binary); file << text; file.close(); require(bool(file), "adaptive record write failed"); }
+    publish_local_file(temporary, path); std::filesystem::remove(temporary);
+}
+std::optional<ExecutionPlan> load_coalesced_result_plan(const std::filesystem::path &directory,
+    const ExecutionPlan &original, const std::string &query, const std::vector<AttemptCheckpoint> &attempts) {
+    const auto path = directory / "result-coalescing.plan";
+    // An unpublished temporary cannot authorize tasks. Later request validation
+    // still rejects any revised request without a published record.
+    if (!std::filesystem::exists(path)) return {};
+    require(std::filesystem::is_regular_file(std::filesystem::symlink_status(path)) &&
+        std::filesystem::file_size(path) <= 32 * 1024 * 1024, "invalid adaptive record");
+    const auto before = fingerprint_local_file(path);
+    require(before.bytes <= 32 * 1024 * 1024, "adaptive record too large");
+    std::ifstream file(path, std::ios::binary);
+    std::string text(static_cast<size_t>(before.bytes), '\0');
+    file.read(text.data(), static_cast<std::streamsize>(text.size()));
+    require(bool(file) && file.peek() == std::char_traits<char>::eof(), "adaptive record size changed");
+    const auto after = fingerprint_local_file(path);
+    require(text.size() == before.bytes && before.bytes == after.bytes && before.sha256 == after.sha256,
+        "adaptive record changed while reading");
+    std::istringstream in(text); std::string magic;
+    require(bool(in >> magic) && magic == "CSPARK_RESULT_COALESCING" && number(in, 1) == 1, "invalid adaptive version");
+    require(quoted(in) == query, "adaptive query mismatch");
+    const auto digest = quoted(in);
+    require(digest == fingerprint_local_file(directory / "execution.plan").sha256, "adaptive base plan mismatch");
+    const auto parent = static_cast<uint32_t>(number(in, UINT32_MAX));
+    const auto generation = number(in, UINT64_MAX), target = number(in, UINT64_MAX), count = number(in, 10000);
+    require(generation > 0 && target > 0 && count > 0, "invalid adaptive binding");
+    std::vector<ResultManifest> manifests;
+    for (uint64_t i = 0; i < count; ++i) {
+        const TaskIdentity id{query, parent, static_cast<uint32_t>(number(in, UINT32_MAX)), static_cast<uint32_t>(number(in, UINT32_MAX))};
+        const auto receipt = std::find_if(attempts.begin(), attempts.end(), [&](const auto &a) { return a.identity == id; });
+        require(receipt != attempts.end() && receipt->selected.has_value(), "adaptive binding lacks original selected receipt");
+        manifests.push_back(*receipt->selected);
+    }
+    const auto encoded = quoted(in); in >> std::ws; require(in.eof(), "adaptive record trailing data");
+    Materialization source; source.generation = generation;
+    source.statistics = summarize_stage(original, query, digest, parent, manifests);
+    for (const auto &manifest : manifests) for (const auto &output : manifest.outputs) source.blocks.push_back({manifest.identity, output});
+    const auto replay = coalesce_result_partitions(original, source, target);
+    require(replay.has_value() && encode_plan(replay->plan, query) == encoded, "adaptive mapping cannot be replayed");
+    return replay->plan;
 }
 } // namespace cspark

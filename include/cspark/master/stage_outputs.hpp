@@ -20,6 +20,8 @@ public:
     bool invalidate(const TaskIdentity &identity);
     const SelectedStageOutput *find(uint32_t stage, uint32_t task) const;
     std::vector<SelectedStageOutput> completed(uint32_t stage) const;
+    const Materialization *materialization(uint32_t stage) const { return tracker_.materialization(stage); }
+    void replace_unstarted_result(const ExecutionPlan &plan);
     std::vector<TaskIdentity> on_worker(const SchedulingWorker &worker) const;
     void retire() { shuffle_.retire(); }
     void release() { shuffle_.release(); }
@@ -30,7 +32,7 @@ public:
     std::optional<InputLoss> input_lost(const RemoteTask &task, uint32_t index) const;
 private:
     const PlanStage &definition(uint32_t stage) const;
-    const ExecutionPlan &plan_;
+    ExecutionPlan plan_;
     std::string query_;
     OutputTracker tracker_;
     ShuffleManager shuffle_;

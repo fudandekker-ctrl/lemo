@@ -46,6 +46,18 @@ void StageExecutionState::event(uint32_t id, const std::string &detail) {
     events_ << std::quoted(query_) << ' ' << id << ' ' << stage.round << ' ' << stage.state << ' ' << std::quoted(detail) << std::endl;
     require(bool(events_), "cannot write lifecycle log");
 }
+void StageExecutionState::replace_unstarted_result(const PlanStage &definition) {
+    auto &stage = stages_.at(definition.id);
+    require(stage.round == 0 && stage.state == "waiting_dependencies", "adaptive stage already attempted");
+    std::set<uint32_t> tasks, parents;
+    for (const auto &task : definition.tasks) {
+        require(tasks.insert(task.id).second, "duplicate adaptive task");
+        for (const auto &input : task.inputs) if (input.producer) parents.insert(input.producer->stage_id);
+    }
+    require(!tasks.empty() && parents == stage.parents, "adaptive stage changes dependencies");
+    stage.tasks = std::move(tasks);
+    event(definition.id, "adaptive result task definition activated before first attempt");
+}
 StageExecutionIdentity StageExecutionState::begin(uint32_t id, const std::vector<uint32_t> &tasks) {
     auto &stage = stages_.at(id);
     require(stage.state != "submitted", "stage already running");

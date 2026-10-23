@@ -93,6 +93,18 @@ WorkerServer 通过原 ShuffleReader 统一下载输入，单任务最多 4 个�
 
 新增未运行检查构造真实类型化聚合计划的完整选中清单，检查四任务合并为两任务、候选计划编码往返、无合并收益、统计篡改、缺块和 generation 缺失的拒绝。未编译、未运行验证。
 
-## 验证状态（当前）
+## AQE 首次激活与恢复接入
+
+最终消费 Stage 的准备回调已接正常 DAGScheduler：在父 Stage 完整选中/commit 后、最终 Stage restore/missing/begin 之前，查询协调读取同一 OutputTracker 的 Materialization 并生成候选。持有原调度上下文状态锁完成来源核对和激活，避免与选择/失效并发改写；先不可变发布 result-coalescing.plan，再更新 Tracker 的定义缓存和 StageExecutionState 的任务集合，最后按新定义派发。没有改写原 execution.plan 或另外建立输出选择权威。
+
+激活记录保存原文件摘要、query、producer Stage/generation、选中 Attempt、目标字节和有效执行图。恢复先载入原回执，按原始计划重验统计并重放合并，核对有效图，再按有效图建立任务身份和验证历史请求。缺失/伪造来源、坏映射、错误 query/digest 和尾部内容拒绝。未发布 tmp 不参与授权。当前只允许新查询的最终阶段在首次轮次前激活一次，恢复不重新优化；保存映射在后续 FetchFailed 修复中保持语义有效，新的输入仍绑定当前选中生产 Attempt。旧回执允许作为历史变换证明，数据复用仍需现有远端可用性/摘要检查，不能靠旧 generation 恢复结果。
+
+源码核对同时修正上一片的范围判断：普通聚合会在 Aggregate 后保留验收物化边界，最终 Stage 往往是 Narrow Project，而非 Aggregate 直接读取 Shuffle。规划器现在也支持这类纯逐行最终消费的物化分区合并；没有融合掉 Aggregate 验收或重新分组。**这通常只减少最终消费任务，较早的 Shuffle 聚合任务合并仍未实现。** 直接 Hash 聚合的同键合并支持保留；Join、非最终 Stage、倾斜与运行时 Join 切换均待后续。
+
+StageOutputTracker 的计划定义改为自有缓存副本，避免可变查询局部计划退出后留下引用；其内部 MaterializationState/OutputTracker 只允许修改无选中输出的结果任务，其他计划字段必须编码相同；lifecycle 还要求 round=0、父依赖不变。Shuffle 注册、父统计和选中数据不因消费任务改写而清空。
+
+新增未运行检查：不可变激活记录重放、缺失来源回执拒绝、失效回执仅作历史证明、尾随破坏拒绝、更新任务定义不丢父物化；网络聚合 fixture 增加实际最终任务数减少与统计核对，统计检查读取有效计划版本。尚未执行构建或任何检查程序；运行、崩溃及真实失联组合未验证。
+
+## 验证状态
 
 遵守用户当前约束：仅编辑代码、维护检查代码并做只读源码/差异核对；未启动构建、测试、基准或运行验收。当前改动未编译、未运行验证，历史通过不覆盖本批。目标保持进行中。

@@ -6,6 +6,12 @@
 #include <stdexcept>
 
 namespace cspark {
+void OutputTracker::replace_unstarted_result(const ExecutionPlan &plan) {
+    if (selected_count(plan_.result_stage) != 0 || ready(plan_.result_stage))
+        throw std::invalid_argument("adaptive result already selected");
+    materializations_.replace_unstarted_result(plan);
+    plan_ = plan;
+}
 namespace {
 void require(bool ok, const char *message) {
     if (!ok) throw std::invalid_argument(std::string("output tracker: ") + message);

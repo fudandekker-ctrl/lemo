@@ -3,9 +3,13 @@
 #include "cspark/master/materialization.hpp"
 #include "cspark/master/output_tracker.hpp"
 #include "cspark/master/shuffle_manager.hpp"
+#include "cspark/master/coordinator_checkpoint.hpp"
+#include "cspark/storage/immutable_file.hpp"
 #include <iostream>
 #include <stdexcept>
 #include <algorithm>
+#include <fstream>
+#include <unistd.h>
 
 using namespace cspark;
 namespace {
@@ -143,8 +147,10 @@ void tracker_table_handoff() {
 }
 void adaptive_coalescing() {
     const auto plan = aggregate_plan({"/tmp/adaptive-a.parquet", "/tmp/adaptive-b.parquet"}, 4);
-    const auto parent = std::find_if(plan.stages.begin(), plan.stages.end(), [](const auto &stage) {
-        return std::any_of(stage.exchanges.begin(), stage.exchanges.end(), [](const auto &exchange) { return exchange.kind == ExchangeKind::Hash; });
+    const auto sink = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &stage) { return stage.id == plan.result_stage; });
+    const auto parent_id = sink->tasks[0].inputs[0].producer->stage_id;
+    const auto parent = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &stage) {
+        return stage.id == parent_id;
     });
     check(parent != plan.stages.end());
     std::vector<ResultManifest> manifests;
@@ -155,20 +161,41 @@ void adaptive_coalescing() {
                 5, 10, port.port});
         manifests.push_back(manifest);
     }
-    MaterializationState runtime(plan, "adaptive", std::string(64, 'a'));
+    namespace fs = std::filesystem;
+    const auto directory = fs::temp_directory_path() / ("cspark-coalescing-" + std::to_string(getpid()));
+    fs::create_directories(directory);
+    struct Cleanup { fs::path path; ~Cleanup() { std::error_code error; fs::remove_all(path, error); } } cleanup{directory};
+    save_plan(directory / "execution.plan", plan, "adaptive");
+    MaterializationState runtime(plan, "adaptive", fingerprint_local_file(directory / "execution.plan").sha256);
     const auto &materialized = runtime.commit(parent->id, manifests);
-    const auto decision = coalesce_result_partitions(plan, materialized, 45);
+    const auto decision = coalesce_result_partitions(plan, materialized, 25);
     check(decision && decision->producer_generation == 1 && decision->selected == materialized.statistics.selected &&
         decision->task_groups.size() == 2 && decision->task_groups[0].size() == 2 && decision->task_groups[1].size() == 2);
     const auto saved = encode_plan(decision->plan, "adaptive");
     check(encode_plan(decode_plan(saved, "adaptive"), "adaptive") == saved);
+    save_coalesced_result_plan(directory, plan, materialized, *decision);
+    std::vector<AttemptCheckpoint> receipts;
+    for (const auto &manifest : manifests) {
+        AttemptCheckpoint receipt; receipt.identity = manifest.identity; receipt.selected = manifest;
+        receipts.push_back(std::move(receipt));
+    }
+    const auto restored = load_coalesced_result_plan(directory, plan, "adaptive", receipts);
+    check(restored && encode_plan(*restored, "adaptive") == saved);
+    auto missing_receipt = receipts; missing_receipt.pop_back();
+    rejects([&] { load_coalesced_result_plan(directory, plan, "adaptive", missing_receipt); });
+    receipts[0].invalidated = true; // Historical proof is not authorization to reuse current outputs.
+    check(load_coalesced_result_plan(directory, plan, "adaptive", receipts).has_value());
+    { std::ofstream file(directory / "result-coalescing.plan", std::ios::app); file << "trailing"; }
+    rejects([&] { load_coalesced_result_plan(directory, plan, "adaptive", receipts); });
+    runtime.replace_unstarted_result(decision->plan);
+    check(runtime.ready(parent->id) != nullptr);
     check(!coalesce_result_partitions(plan, materialized, 1));
     auto bad = materialized; bad.statistics.port_partitions.begin()->second.stored_bytes++;
-    rejects([&] { coalesce_result_partitions(plan, bad, 45); });
+    rejects([&] { coalesce_result_partitions(plan, bad, 25); });
     bad = materialized; bad.blocks.pop_back();
-    rejects([&] { coalesce_result_partitions(plan, bad, 45); });
+    rejects([&] { coalesce_result_partitions(plan, bad, 25); });
     bad = materialized; bad.generation = 0;
-    rejects([&] { coalesce_result_partitions(plan, bad, 45); });
+    rejects([&] { coalesce_result_partitions(plan, bad, 25); });
 }
 int main() {
     try {

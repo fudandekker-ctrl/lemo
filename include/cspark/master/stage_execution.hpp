@@ -17,6 +17,7 @@ public:
     void fail(StageExecutionIdentity identity, bool cancelled, const std::string &detail);
     void invalidate(uint32_t stage);
     void abort(bool cancelled);
+    void replace_unstarted_result(const PlanStage &stage);
 private:
     struct Stage {
         uint64_t round = 0;

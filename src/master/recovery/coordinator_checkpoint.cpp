@@ -113,6 +113,8 @@ CoordinatorCheckpoint load_coordinator_checkpoint(const std::filesystem::path &d
     require(result.fence != QueryFence::None || !std::filesystem::exists(directory / "cleanup.log"),
             "cleaned query lacks terminal intent; reconcile before recovery");
     result.plan = load_plan(directory / "execution.plan", query);
+    if (std::filesystem::exists(directory / "tasks")) result.attempts = load_attempt_checkpoints(directory / "tasks", query);
+    if (auto adapted = load_coalesced_result_plan(directory, result.plan, query, result.attempts)) result.plan = std::move(*adapted);
     if (std::filesystem::exists(directory / "execution.context"))
         result.context = read_execution_context(directory, query, result.plan);
     else require(!std::filesystem::exists(directory / "execution.context.tmp"), "incomplete execution context");
@@ -121,7 +123,6 @@ CoordinatorCheckpoint load_coordinator_checkpoint(const std::filesystem::path &d
         const auto key = std::make_pair(stage.id, task.id);
         planned.emplace(key, std::make_pair(&stage, &task)); result.next_attempt.emplace(key, 0);
     }
-    if (std::filesystem::exists(directory / "tasks")) result.attempts = load_attempt_checkpoints(directory / "tasks", query);
     struct Produced { const AttemptCheckpoint *attempt; const OutputFile *file; };
     std::map<std::string, Produced> artifacts;
     for (const auto &attempt : result.attempts) if (attempt.selected) {

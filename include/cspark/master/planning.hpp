@@ -12,6 +12,7 @@ struct CoalescedResultPlan {
     std::vector<TaskIdentity> selected;
     // One entry per new result task, listing the original consumer task IDs.
     std::vector<std::vector<uint32_t>> task_groups;
+    uint64_t target_bytes = 64ULL * 1024 * 1024;
 };
 // Pure planning from a complete selected materialization. Does not publish a
 // new runtime plan or authorize reuse; the caller must fence/persist activation.

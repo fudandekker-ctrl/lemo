@@ -23,7 +23,7 @@ std::optional<CoalescedResultPlan> coalesce_result_partitions(const ExecutionPla
         sink->local_plan->inputs.size() != 1 || sink->local_plan->outputs.size() != 1) return {};
     const auto &fragment = *sink->local_plan;
     const auto &first = sink->tasks.front();
-    if (first.input_ports.size() != 1 || first.input_ports[0].kind != PartitionReadKind::Shuffle ||
+    if (first.input_ports.size() != 1 || (first.input_ports[0].kind != PartitionReadKind::Shuffle && first.input_ports[0].kind != PartitionReadKind::Narrow) ||
         first.output_ports.size() != 1 || first.output_ports[0].layout != OutputLayout::Single ||
         first.output_ports[0].buckets != 1 || first.output_ports[0].partition != 0) return {};
     const auto parent = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) {
@@ -33,14 +33,17 @@ std::optional<CoalescedResultPlan> coalesce_result_partitions(const ExecutionPla
     const auto exchange = std::find_if(parent->exchanges.begin(), parent->exchanges.end(), [&](const auto &e) {
         return e.id == first.input_ports[0].exchange && e.kind == ExchangeKind::Hash;
     });
-    if (exchange == parent->exchanges.end()) return {};
+    const bool shuffled = first.input_ports[0].kind == PartitionReadKind::Shuffle;
+    if (shuffled && exchange == parent->exchanges.end()) return {};
+    if (first.inputs.empty() || !first.inputs[0].producer) return {};
+    const auto source_port = shuffled ? exchange->port : first.inputs[0].producer->port;
     // Row-wise chains preserve bag union. A grouped aggregate may cross bucket
     // boundaries only when equality of its grouping key implies the same hash
     // bucket. Reject pre-aggregation projections/re-keying and global aggregates.
     for (const auto &node : fragment.nodes) {
         if (node.kind == LocalNodeKind::InnerJoin || node.kind == LocalNodeKind::UnionAll) return {};
         if (node.kind != LocalNodeKind::Aggregate) continue;
-        if (node.expressions.size() != 1 || node.expressions[0]->kind != ExpressionKind::Column ||
+        if (!shuffled || node.expressions.size() != 1 || node.expressions[0]->kind != ExpressionKind::Column ||
             node.expressions[0]->column_id != exchange->key_field) return {};
         auto child = node.children.front();
         while (true) {
@@ -67,6 +70,7 @@ std::optional<CoalescedResultPlan> coalesce_result_partitions(const ExecutionPla
     require(checked.selected == producer.statistics.selected &&
         encode_stage_statistics(checked) == encode_stage_statistics(producer.statistics), "adaptive statistics differ from complete blocks");
     CoalescedResultPlan result{plan, parent->id, producer.generation, checked.query_id, checked.plan_sha256, checked.selected, {}};
+    result.target_bytes = target_bytes;
     auto &tasks = std::find_if(result.plan.stages.begin(), result.plan.stages.end(), [&](const auto &s) { return s.id == sink->id; })->tasks;
     tasks.clear();
     uint64_t bytes = 0;
@@ -78,14 +82,14 @@ std::optional<CoalescedResultPlan> coalesce_result_partitions(const ExecutionPla
         group.clear(); bytes = 0;
     };
     for (const auto &original : sink->tasks) {
-        if (original.input_ports.size() != 1 || original.input_ports[0].kind != PartitionReadKind::Shuffle ||
-            original.input_ports[0].exchange != exchange->id || original.input_ports[0].port != first.input_ports[0].port ||
+        if (original.input_ports.size() != 1 || original.input_ports[0].kind != first.input_ports[0].kind ||
+            original.input_ports[0].exchange != first.input_ports[0].exchange || original.input_ports[0].port != first.input_ports[0].port ||
             original.output_ports.size() != 1 || original.output_ports[0].layout != OutputLayout::Single ||
             original.output_ports[0].buckets != 1 || original.output_ports[0].partition != 0 ||
             original.output_ports[0].port != first.output_ports[0].port) return {};
         uint64_t input_bytes = 0;
         for (const auto &input : original.inputs) {
-            if (!input.producer || input.producer->stage_id != parent->id || input.producer->port != exchange->port) return {};
+            if (!input.producer || input.producer->stage_id != parent->id || input.producer->port != source_port) return {};
             const auto &ref = *input.producer;
             const auto found = sizes.find(Block{ref.task_id, ref.port, ref.partition});
             require(found != sizes.end() && found->second <= UINT64_MAX - input_bytes, "missing or oversized adaptive input");
