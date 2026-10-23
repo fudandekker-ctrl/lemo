@@ -72,7 +72,9 @@ void add_statistics(TableStatistics &total, const TableStatistics &file) {
         throw std::runtime_error("table statistics overflow");
     total.rows += file.rows; total.data_bytes += file.data_bytes;
 }
-std::vector<ParquetRowGroup> parquet_row_groups(DuckDBExecutor &executor, const std::string &location, uint64_t expected_rows) {
+std::vector<ParquetRowGroup> parquet_row_groups(DuckDBExecutor &executor, const std::string &location, uint64_t expected_rows, uint64_t max_groups) {
+    if (max_groups > 10000) throw std::invalid_argument("row-group budget exceeds limit");
+    if (!max_groups) return {};
     std::vector<ParquetRowGroup> groups;
     uint64_t row_start = 0;
     uint64_t group_count = 0;
@@ -95,7 +97,7 @@ std::vector<ParquetRowGroup> parquet_row_groups(DuckDBExecutor &executor, const 
                 if (id != group_count++ || rows != max_rows ||
                     rows > uint64_t(INT64_MAX) - row_start)
                     throw std::runtime_error("invalid Parquet row groups");
-                if (group_count <= 10000) groups.push_back({row_start, rows, bytes});
+                if (group_count <= max_groups) groups.push_back({row_start, rows, bytes});
                 row_start += rows;
             }
             return true;
@@ -103,13 +105,15 @@ std::vector<ParquetRowGroup> parquet_row_groups(DuckDBExecutor &executor, const 
     if (row_start != expected_rows) throw std::runtime_error("Parquet row groups differ from fixed row count");
     // Too much split metadata falls back to a whole-file scan, rather than
     // rejecting a previously readable source or growing planning state unbound.
-    if (group_count > 10000) groups.clear();
+    if (group_count > max_groups) groups.clear();
     return groups;
 }
-std::vector<ParquetRowGroup> parquet_row_groups(const fs::path &file, uint64_t expected_rows) {
+std::vector<ParquetRowGroup> parquet_row_groups(const fs::path &file, uint64_t expected_rows, uint64_t max_groups) {
+    if (max_groups > 10000) throw std::invalid_argument("row-group budget exceeds limit");
+    if (!max_groups) return {};
     Temporary temporary;
     DuckDBExecutor executor((temporary.path / "spill").string());
-    return parquet_row_groups(executor, file.string(), expected_rows);
+    return parquet_row_groups(executor, file.string(), expected_rows, max_groups);
 }
 TableDefinition discover_parquet_table(const std::vector<fs::path> &files) {
     if (files.empty() || files.size() > 10000) throw std::invalid_argument("invalid table file count");
@@ -120,6 +124,7 @@ TableDefinition discover_parquet_table(const std::vector<fs::path> &files) {
     std::set<fs::path> inspected;
     std::map<fs::path, TableStatistics> statistics;
     result.statistics = TableStatistics{};
+    uint64_t remaining_groups = 10000;
     for (const auto &file : files) {
         if (file.empty()) throw std::invalid_argument("empty table path");
         const auto path = fs::absolute(file).lexically_normal();
@@ -127,8 +132,13 @@ TableDefinition discover_parquet_table(const std::vector<fs::path> &files) {
         result.files.push_back(path);
         if (!statistics.count(path)) statistics.emplace(path, parquet_statistics(executor, path.string()));
         result.file_statistics.emplace(path.string(), statistics.at(path));
-        if (statistics.at(path).data_bytes >= 128ULL * 1024 * 1024 && !result.file_row_groups.count(path.string()))
-            result.file_row_groups.emplace(path.string(), parquet_row_groups(executor, path.string(), statistics.at(path).rows));
+        if (!inspected.count(path) && remaining_groups) {
+            auto groups = parquet_row_groups(executor, path.string(), statistics.at(path).rows, remaining_groups);
+            if (groups.size() > 1) {
+                remaining_groups -= groups.size();
+                result.file_row_groups.emplace(path.string(), std::move(groups));
+            }
+        }
         add_statistics(*result.statistics, statistics.at(path));
         if (!inspected.insert(path).second) continue; // Preserve bag input multiplicity, inspect once.
         Schema schema;

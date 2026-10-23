@@ -6,9 +6,10 @@ class DuckDBExecutor;
 // Reads one file footer via the executor's configured FileIO/HTTPFS. No row scan.
 TableStatistics parquet_statistics(DuckDBExecutor &, const std::string &location);
 // Footer-only ordered row-group metadata. Rejects a row total different from
-// the already fixed source metadata; does not run a data scan.
-std::vector<ParquetRowGroup> parquet_row_groups(DuckDBExecutor &, const std::string &location, uint64_t expected_rows);
-std::vector<ParquetRowGroup> parquet_row_groups(const std::filesystem::path &file, uint64_t expected_rows);
+// the already fixed source metadata; does not run a data scan. Returns no
+// ranges when max_groups (at most 10000) is exceeded; zero skips collection.
+std::vector<ParquetRowGroup> parquet_row_groups(DuckDBExecutor &, const std::string &location, uint64_t expected_rows, uint64_t max_groups = 10000);
+std::vector<ParquetRowGroup> parquet_row_groups(const std::filesystem::path &file, uint64_t expected_rows, uint64_t max_groups = 10000);
 void add_statistics(TableStatistics &total, const TableStatistics &file);
 
 // Reads each local Parquet file's schema, rejects unsupported/mixed structures.

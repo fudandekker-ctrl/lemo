@@ -107,6 +107,25 @@ int main(int argc, char **argv) {
             }
             check(rows == 5000, "row group coverage differs from file");
             rejects([&] { parquet_row_groups(metadata_executor, file.string(), 4999); }, "differ from fixed row count");
+            check(parquet_row_groups(metadata_executor, file.string(), 5000, 1).empty(), "row-group budget did not fall back");
+            check(parquet_row_groups(metadata_executor, "missing.parquet", 0, 0).empty(), "zero budget accessed footer");
+            rejects([&] { parquet_row_groups(metadata_executor, file.string(), 5000, 10001); }, "budget");
+            rejects([&] { parquet_row_groups(metadata_executor, file.string(), 4999, 1); }, "differ from fixed row count");
+            const auto discovered = discover_parquet_table({file});
+            check(discovered.statistics->data_bytes < 128ULL*1024*1024 &&
+                discovered.file_row_groups.at(file.string()).size() == groups.size(), "small file lost row-group metadata");
+            const auto duplicate = discover_parquet_table({file,file});
+            check(duplicate.files.size()==2 && duplicate.statistics->rows==10000 && duplicate.file_row_groups.size()==1,
+                "row-group collection changed duplicate source multiplicity");
+            const auto binding = source_binding("small", discovered);
+            const auto graph = build_bound_graph(binding, {{"small",discovered}}, 2, JoinStrategy::Auto, {1,0,0});
+            uint64_t covered = 0; size_t ranges = 0;
+            for (const auto &dataset : graph.datasets) for (const auto &partition : dataset.source_partitions)
+                for (const auto &input : partition.inputs) {
+                    check(input.range && input.range->begin==covered, "configured small scan did not use contiguous ranges");
+                    covered=input.range->end;++ranges;
+                }
+            check(covered==5000 && ranges==groups.size(), "configured small scan lost range coverage");
         }
         CatalogStore store(root / "catalog.sqlite");
         NetworkServer catalog_server({"127.0.0.1", 0}, "127.0.0.1", root / "catalog",

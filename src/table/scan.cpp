@@ -176,12 +176,18 @@ PlannedScan IcebergTableFormat::plan(const CatalogSnapshot &snapshot, const File
     }
     result.table.empty_source = identities.empty();
     result.table.statistics = TableStatistics{};
+    uint64_t remaining_groups = 10000;
     for (const auto &identity : identities) {
         const auto file = io.scan_location(identity);
         const auto statistics = parquet_statistics(executor, file);
         result.table.file_statistics.emplace(identity, statistics);
-        if (statistics.data_bytes >= 128ULL * 1024 * 1024)
-            result.table.file_row_groups.emplace(identity, parquet_row_groups(executor, file, statistics.rows));
+        if (remaining_groups) {
+            auto groups = parquet_row_groups(executor, file, statistics.rows, remaining_groups);
+            if (groups.size() > 1) {
+                remaining_groups -= groups.size();
+                result.table.file_row_groups.emplace(identity, std::move(groups));
+            }
+        }
         add_statistics(*result.table.statistics, statistics);
         size_t column = 0;
         executor.query("DESCRIBE SELECT * FROM read_parquet(" + sql_string(file) + ")", [&](duckdb_data_chunk chunk) {
