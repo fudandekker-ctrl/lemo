@@ -109,6 +109,7 @@ std::vector<uint32_t> validate_plan(const ExecutionPlan &plan) {
             const auto &input = task.inputs[input_index];
             require(static_cast<int>(!input.file.empty()) + static_cast<int>(input.producer.has_value()) +
                     static_cast<int>(!input.uri.empty()) + static_cast<int>(input.empty) == 1, "input must have exactly one source");
+            require(!input.range, "Parquet ranges require typed execution");
             if (input.empty) {
                 require(task.inputs.size() == 1 && (stage.operation == TaskOperation::ScanProject || stage.operation == TaskOperation::HashProject || stage.operation == TaskOperation::WriteTable || stage.operation == TaskOperation::BroadcastRows),
                         "invalid empty source");
@@ -259,6 +260,7 @@ std::string describe_plan(const ExecutionPlan &plan) {
                             << input.producer->port << ' ' << input.producer->partition << '\n';
                         else if (input.empty) out << "empty_source\n";
                         else out << "source " << std::quoted(input.uri.empty() ? input.file.string() : input.uri) << '\n';
+                        if (input.range) out << "rows " << input.range->begin << ' ' << input.range->end << '\n';
                     }
                 }
                 for (const auto &port : task.output_ports) out << "output_port " << port.port << " layout " << unsigned(port.layout)

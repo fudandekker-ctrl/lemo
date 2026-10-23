@@ -119,6 +119,34 @@ private:
                 d::vector<d::Value> paths;
                 for (const auto &location : binding->locations) paths.emplace_back(location);
                 auto relation = connection_.TableFunction("read_parquet", {d::Value::LIST(d::LogicalType::VARCHAR, std::move(paths))});
+                const bool ranged = std::any_of(binding->ranges.begin(), binding->ranges.end(), [](const auto &r) { return r.has_value(); });
+                if (ranged) {
+                    d::shared_ptr<d::Relation> combined;
+                    for (size_t i = 0; i < binding->locations.size(); ++i) {
+                        const auto &range = binding->ranges[i];
+                        d::named_parameter_map_t options;
+                        if (range) options["file_row_number"] = d::Value::BOOLEAN(true);
+                        auto part = connection_.TableFunction("read_parquet", {d::Value(binding->locations[i])}, options);
+                        // Check the physical schema before dropping the generated
+                        // ordinal; a source column must never be hidden by name.
+                        const auto &physical = part->Columns();
+                        require(physical.size() == node.schema.size() + (range ? 1 : 0), "range scan schema width differs from contract");
+                        for (size_t j = 0; j < node.schema.size(); ++j)
+                            require(physical[j].Name() == node.schema[j].name && physical[j].Type() == type(node.schema[j].type), "range scan schema differs from contract");
+                        if (range) {
+                            part = part->Filter("file_row_number >= " + std::to_string(range->begin) +
+                                " AND file_row_number < " + std::to_string(range->end));
+                            std::string projection;
+                            for (const auto &field : node.schema) {
+                                if (!projection.empty()) projection += ", ";
+                                projection += sql_identifier(field.name);
+                            }
+                            part = part->Project(projection);
+                        }
+                        combined = combined ? combined->Union(part) : part;
+                    }
+                    relation = std::move(combined); // Relation::Union preserves bag semantics.
+                }
                 const auto &columns = relation->Columns();
                 require(columns.size() == node.schema.size(), "scan schema width differs from contract");
                 for (size_t i = 0; i < columns.size(); ++i)
@@ -187,6 +215,9 @@ DuckDBPlan bind_local_output(LocalPlan plan, std::vector<LocalInputBinding> inpu
     for (const auto &binding : inputs) {
         require(ports.emplace(binding.port, &binding).second && (binding.empty ? binding.locations.empty() : !binding.locations.empty()), "duplicate/empty input binding");
         for (const auto &location : binding.locations) require(!location.empty() && location.find('\0') == std::string::npos, "invalid input location");
+        require(binding.ranges.empty() || binding.ranges.size() == binding.locations.size(), "range binding count mismatch");
+        for (const auto &range : binding.ranges) if (range)
+            require(range->begin < range->end && range->end <= uint64_t(INT64_MAX), "invalid range binding");
     }
     for (const auto &port : plan.inputs) require(ports.count(port.id), "missing input binding");
     auto output = std::find_if(plan.outputs.begin(), plan.outputs.end(), [&](const auto &o) { return o.id == output_port; });

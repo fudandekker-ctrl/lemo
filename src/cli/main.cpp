@@ -122,6 +122,7 @@ fs::path aggregate(const fs::path &executable, const fs::path &job, const std::v
                         [&](const auto &item) { return item.partition == ref.partition && item.port == ref.port; });
                     spec.inputs.push_back({file.path, file.bytes});
                 }
+                spec.inputs.back().range = input.range;
             }
             tasks.push_back(std::move(spec));
         }

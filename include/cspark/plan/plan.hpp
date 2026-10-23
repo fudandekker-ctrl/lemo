@@ -25,6 +25,7 @@ struct PlanInput {
     std::optional<ProducerPartition> producer;
     std::string uri = {};
     bool empty = false;
+    std::optional<ParquetReadRange> range = {};
 };
 enum class PartitionReadKind { Source, Narrow, Shuffle, Broadcast, Gather };
 struct PlanInputPort {

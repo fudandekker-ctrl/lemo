@@ -20,6 +20,8 @@
 
 ## 类型化 Stage 与恢复格式 v3
 
+带 Parquet 源范围的执行图使用后续 v5 编码，详见本文末尾。
+
 M02 的 `LocalPlan` Stage 携带类型化局部计划；其旧 `local_sql`、单一输入/输出 Schema、左右边界、DatasetInputKind 和全局分区解释均不参与类型化计算。Schema 由局部计划端口唯一决定。`plan_task_spec` 从同一个不可变任务定义生成协议契约，Coordinator 再绑定有效生产 Attempt 的位置。
 
 - `PlanTask.input_ports`：端口、输入索引、Source/Narrow/Shuffle/Broadcast/Gather 读取种类和 Exchange ID；`PlanInput` 的生产引用增加输出端口，表示 `{stage, task, port, partition}`，不含 Attempt 或物理地址。
@@ -100,3 +102,7 @@ auto result = coordinator.execute(plan);
 类型化计算图后可接唯一终端 `WriteTable` Stage。它消费同一上游输出端口的完整有效块集合，具有显式输入 Schema、目标字段 ID/类型/可空性和一条 Worker 局部投影；不得夹带外部来源、重复或遗漏块。其上游仍全部是类型化 LocalPlan，不能借此开放任意类型化/旧图混排。当前终端聚集为一个物理写任务。
 
 此类计划保存为 `CSPARK_EXECUTION_PLAN 4`：沿用 v3 的端口/Exchange 编码，终端 Stage 的 `local_plan` 必须为空，其数据契约按 WriteTable 编码。纯类型化读计划仍保存为 v3；已有 v1/v2/v3 读取保持支持。master 仅交接经过验收和选择的完整 Attempt；TM 提交确认与计算成功分别记录。参见 [Catalog/TM 使用和恢复](iceberg-cpp.md)。
+
+## Parquet 源范围与恢复格式 v5
+
+任一源输入包含行号范围时，保存为 `CSPARK_EXECUTION_PLAN 5`；沿用类型化读图和可选 WriteTable 终端结构，每条 file/uri/empty/producer 后追加 `range 0` 或 `range 1 BEGIN END`。只有非空源文件/对象允许范围，producer/empty 和旧 SQL 计划拒绝范围。范围随 Task、输入端口及原始固定快照保存，不在重试时重新推导；恢复除原契约外逐输入核对范围，篡改或丢失范围会拒绝。无范围图仍使用原 v1–v4 编码。

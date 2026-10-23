@@ -421,6 +421,7 @@ struct NetworkCoordinator::Impl {
             for (const auto &input : task.inputs) {
                 if (!input.uri.empty() || input.empty) {
                     request.spec.inputs.push_back({{}, 0, input.uri, input.empty});
+                    request.spec.inputs.back().range = input.range;
                     request.files.push_back({}); continue;
                 }
                 RemoteFile file;
@@ -430,6 +431,7 @@ struct NetworkCoordinator::Impl {
                 }
                 request.spec.inputs.push_back({fs::path("/network") /
                     ("input-" + std::to_string(request.files.size()) + ".parquet"), file.bytes});
+                request.spec.inputs.back().range = input.range;
                 request.files.push_back(std::move(file));
             }
             return request;

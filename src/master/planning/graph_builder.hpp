@@ -49,7 +49,46 @@ public:
         require(source.files.empty() || source.object_uris.empty(),"mixed file/object source");
         if(source.empty_source){require(files.empty(),"empty source carries files");files.push_back({{},{},{},true});}
         require(!files.empty(),"source has no ranges");
-        auto groups=group_source_inputs(files,128ULL*1024*1024,4ULL*1024*1024,source.file_statistics);
+        constexpr uint64_t target=128ULL*1024*1024;
+        bool ordinal_collision=false;
+        for(const auto &field:schema) {
+            auto name=field.name;
+            for(auto &c:name)if(c>='A' && c<='Z')c=char(c-'A'+'a');
+            ordinal_collision|=name=="file_row_number";
+        }
+        std::vector<PlanInput> whole_files;
+        std::vector<std::vector<PlanInput>> splits;
+        for(const auto &file:files) {
+            const auto identity=file.uri.empty()?file.file.string():file.uri;
+            const auto metadata=source.file_row_groups.find(identity);
+            const auto statistics=source.file_statistics.find(identity);
+            if(ordinal_collision || file.empty || metadata==source.file_row_groups.end() ||
+                metadata->second.size()<2 || statistics==source.file_statistics.end() || statistics->second.data_bytes<target) {
+                whole_files.push_back(file);continue;
+            }
+            uint64_t next_row=0,begin=0,bytes=0;
+            std::vector<std::vector<PlanInput>> ranges;
+            const auto flush=[&] {
+                if(begin==next_row)return;
+                auto input=file;input.range=ParquetReadRange{begin,next_row};ranges.push_back({std::move(input)});
+                begin=next_row;bytes=0;
+            };
+            for(const auto &group:metadata->second) {
+                require(group.row_start==next_row && group.rows<=uint64_t(INT64_MAX)-next_row,"invalid fixed row-group coverage");
+                if(!group.rows)continue;
+                if(begin!=next_row && (group.compressed_bytes>target || bytes>target-group.compressed_bytes))flush();
+                next_row+=group.rows;
+                bytes=group.compressed_bytes>UINT64_MAX-bytes?UINT64_MAX:bytes+group.compressed_bytes;
+            }
+            flush();
+            require(next_row==statistics->second.rows,"row groups differ from fixed file statistics");
+            // Preserve whole-file fallback for unsplittable/small compressed
+            // content or plans whose ranges would exceed metadata bounds.
+            if(ranges.size()<2 || splits.size()+ranges.size()+files.size()>10000)whole_files.push_back(file);
+            else for(auto &range:ranges)splits.push_back(std::move(range));
+        }
+        auto groups=group_source_inputs(whole_files,target,4ULL*1024*1024,source.file_statistics);
+        for(auto &split:splits)groups.push_back(std::move(split));
         for(size_t i=0;i<groups.size();++i){result.logical_partitions.push_back(i);result.source_partitions.push_back({static_cast<uint32_t>(i),std::move(groups[i])});}
         if(source.snapshot)graph.snapshots.push_back(*source.snapshot);
         graph.datasets.push_back(result);return result.id;

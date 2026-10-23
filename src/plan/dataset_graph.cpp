@@ -122,6 +122,7 @@ void validate_dataset_graph(const DatasetGraph &graph) {
             require(ids.insert(partition.id).second && std::find(dataset.logical_partitions.begin(),dataset.logical_partitions.end(),partition.id)!=dataset.logical_partitions.end() && !partition.inputs.empty(),"invalid source partition");
             for(const auto &input:partition.inputs) {
                 require(!input.producer && unsigned(!input.file.empty())+unsigned(!input.uri.empty())+unsigned(input.empty)==1,"invalid source range");
+                if(input.range) require(!input.empty && input.range->begin<input.range->end && input.range->end<=uint64_t(INT64_MAX),"invalid Parquet source range");
                 if(input.empty) require(partition.inputs.size()==1,"mixed empty source");
                 else if(!input.uri.empty()) validate_object_uri(input.uri);
                 else require(input.file.is_absolute() && input.file==input.file.lexically_normal() && !input.file.filename().empty() && input.file.string().find('\0')==std::string::npos,"invalid source file");

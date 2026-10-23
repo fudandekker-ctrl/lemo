@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <string>
 #include <vector>
+#include <optional>
 
 namespace cspark {
 
@@ -25,11 +26,18 @@ bool partitions_output(TaskOperation operation);
 bool explicit_schema(TaskOperation operation);
 bool joins_inputs(TaskOperation operation);
 
+struct ParquetReadRange {
+    uint64_t begin = 0, end = 0; // Half-open file row numbers; row-group aligned.
+};
+inline bool operator==(const ParquetReadRange &a, const ParquetReadRange &b) {
+    return a.begin == b.begin && a.end == b.end;
+}
 struct TaskInput {
     std::filesystem::path path;
     uint64_t bytes = 0;
     std::string uri = {}; // Exact immutable S3/HDFS file; path empty and bytes zero.
     bool empty = false;
+    std::optional<ParquetReadRange> range = {};
 };
 struct TaskInputPort {
     uint32_t port = 0;

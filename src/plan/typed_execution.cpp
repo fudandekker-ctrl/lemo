@@ -51,6 +51,7 @@ TaskSpec plan_task_spec(const ExecutionPlan &plan, const PlanStage &stage, const
         const auto &input = task.inputs[i];
         if (input.empty || !input.uri.empty()) spec.inputs.push_back({{}, 0, input.uri, input.empty});
         else spec.inputs.push_back({input.producer ? directory / ("input-" + std::to_string(i)) : input.file, 0});
+        spec.inputs.back().range = input.range;
     }
     return spec;
 }
@@ -145,6 +146,8 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
             for (auto index : port.inputs) {
                 const auto &input = task.inputs.at(index);
                 require(unsigned(!input.file.empty()) + unsigned(input.producer.has_value()) + unsigned(!input.uri.empty()) + unsigned(input.empty) == 1, "input needs one source");
+                if (input.range) require(!input.producer && !input.empty && input.range->begin < input.range->end &&
+                    input.range->end <= uint64_t(INT64_MAX), "invalid Parquet source range");
                 if (input.empty && port.kind == PartitionReadKind::Narrow) { require(!port.exchange, "empty narrow read has exchange"); continue; }
                 require((port.kind == PartitionReadKind::Source) == !input.producer.has_value(), "source/dependency read mismatch");
                 if (!input.producer) {

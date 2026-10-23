@@ -160,7 +160,7 @@ CoordinatorCheckpoint load_coordinator_checkpoint(const std::filesystem::path &d
         for (size_t i = 0; i < task.inputs.size(); ++i) {
             const auto &input = task.inputs[i];
             const auto &file = attempt.request->files[i];
-            require(spec.inputs[i].uri == input.uri && spec.inputs[i].empty == input.empty,
+            require(spec.inputs[i].uri == input.uri && spec.inputs[i].empty == input.empty && spec.inputs[i].range == input.range,
                     "request source differs from saved plan");
             if (!input.file.empty()) {
                 require(file.origin == InputOrigin::Unknown || file.origin == InputOrigin::CoordinatorSource, "local source origin mismatch");

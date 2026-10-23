@@ -116,6 +116,17 @@ int main() {
         executor.query("COPY (SELECT k::BIGINT k FROM (VALUES (1),(1),(2),(NULL)) t(k)) TO " + sql_string(left_file) + " (FORMAT PARQUET)");
         executor.query("COPY (SELECT k::BIGINT k FROM (VALUES (1),(1),(3),(NULL)) t(k)) TO " + sql_string(right_file) + " (FORMAT PARQUET)");
         const Schema schema{{17, "k", {}, true}};
+        {
+            LocalPlan scan; scan.inputs = {{3, schema}};
+            LocalPlanNode input; input.id = 1; input.input_port = 3; input.schema = schema;
+            scan.nodes = {input}; scan.outputs = {{0, 1, true}};
+            LocalInputBinding first{3, {left_file}, false, {ParquetReadRange{0, 2}}};
+            require(executor.query(bind_local_output(scan, {first}, 0)).rows == 2, "range reads outside assigned rows");
+            LocalInputBinding all{3, {left_file, left_file}, false, {ParquetReadRange{0, 2}, ParquetReadRange{2, 4}}};
+            require(executor.query(bind_local_output(scan, {all}, 0)).rows == 4, "range union lost duplicates or NULL rows");
+            LocalInputBinding mixed{3, {left_file, right_file}, false, {ParquetReadRange{0, 2}, {}}};
+            require(executor.query(bind_local_output(scan, {mixed}, 0)).rows == 6, "mixed whole/range binding changed bag semantics");
+        }
         LocalPlan plan; plan.inputs = {{3, schema}, {7, schema}};
         LocalPlanNode left; left.id = 10; left.input_port = 3; left.schema = schema;
         LocalPlanNode right = left; right.id = 20; right.input_port = 7;
@@ -224,7 +235,7 @@ int main() {
             WorkerServer server({"127.0.0.1", 0}, "127.0.0.1", directory / "network-worker");
             server.publish("left", left_file); server.publish("right", right_file); server.start();
             NetworkClient client(server.endpoint(), 1000);
-            require(client.inventory(server.incarnation()).task_protocol == 2, "typed task capability not advertised");
+            require(client.inventory(server.incarnation()).task_protocol == 3, "range task capability not advertised");
             RemoteTask remote; remote.spec = task; remote.spec.identity.query_id = "typed-network";
             remote.spec.output_directory = "/network/output";
             remote.files = {{server.endpoint(), "left", fs::file_size(left_file), {}, {}, InputOrigin::CoordinatorSource},

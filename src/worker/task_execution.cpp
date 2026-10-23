@@ -63,6 +63,9 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor) {
     validate_task_spec(spec);
     if (spec.operation == TaskOperation::HashProject && DuckDBExecutor::version() != "v1.4.3")
         throw std::runtime_error("hash protocol requires DuckDB v1.4.3 on every worker");
+    if (std::any_of(spec.inputs.begin(), spec.inputs.end(), [](const auto &input) { return input.range.has_value(); }) &&
+        DuckDBExecutor::version() != "v1.4.3")
+        throw std::runtime_error("Parquet range protocol requires DuckDB v1.4.3");
     for (const auto &input : spec.inputs) {
         if (!input.uri.empty() || input.empty) continue;
         if (!fs::is_regular_file(input.path) || fs::file_size(input.path) != input.bytes) {
@@ -126,7 +129,10 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor) {
                 LocalInputBinding binding; binding.port = port.port;
                 for (auto index : port.inputs) {
                     if (spec.inputs[index].empty) binding.empty = true;
-                    else binding.locations.push_back(locations[index]);
+                    else {
+                        binding.locations.push_back(locations[index]);
+                        binding.ranges.push_back(spec.inputs[index].range);
+                    }
                 }
                 bindings.push_back(std::move(binding));
             }

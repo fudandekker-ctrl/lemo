@@ -44,6 +44,38 @@ void scan_grouping() {
     const auto remote_plan = lower_logical_plan(remote_scan, 7);
     check(remote_plan.stages.size() == 1 && remote_plan.stages[0].tasks.size() == 1 &&
         remote_plan.stages[0].tasks[0].inputs.size() == 2);
+    auto split_scan = remote_scan;
+    auto &split_source = split_scan.relations[0].definition;
+    split_source.object_uris.resize(1);
+    split_source.file_statistics = {{remote[0].uri, {30, 240ULL * 1024 * 1024}}};
+    split_source.file_row_groups = {{remote[0].uri, {{0, 10, 80ULL * 1024 * 1024},
+        {10, 10, 80ULL * 1024 * 1024}, {20, 10, 80ULL * 1024 * 1024}}}};
+    const auto split_plan = lower_logical_plan(split_scan, 7);
+    check(split_plan.stages.size() == 1 && split_plan.stages[0].tasks.size() == 3);
+    uint64_t next = 0;
+    for (const auto &task : split_plan.stages[0].tasks) {
+        check(task.inputs.size() == 1 && task.inputs[0].range && task.inputs[0].range->begin == next);
+        next = task.inputs[0].range->end;
+        auto spec = plan_task_spec(split_plan, split_plan.stages[0], task, {"ranges", 0, task.id, 0}, "/output");
+        check(decode_task_spec(encode_task_spec(spec)).inputs[0].range == task.inputs[0].range);
+        spec.inputs[0].range->end = spec.inputs[0].range->begin;
+        rejects([&] { encode_task_spec(spec); });
+    }
+    check(next == 30);
+    const auto saved_split = encode_plan(split_plan, "ranges");
+    check(saved_split.find("CSPARK_EXECUTION_PLAN 5") == 0);
+    check(encode_plan(decode_plan(saved_split, "ranges"), "ranges") == saved_split);
+    split_source.file_row_groups[remote[0].uri][1].row_start = 11;
+    rejects([&] { lower_logical_plan(split_scan, 7); });
+    auto collision_scan = split_scan;
+    auto &collision_source = collision_scan.relations[0].definition;
+    collision_source.schema[0].name = "FILE_ROW_NUMBER";
+    collision_scan.output_schema = collision_source.schema;
+    collision_scan.projections.clear();
+    for (const auto &field : collision_source.schema)
+        collision_scan.projections.push_back({field.name, bind_column(1, "r", collision_source.schema, field.name), AggregateFunction::None});
+    const auto collision_plan = lower_logical_plan(collision_scan, 7);
+    check(collision_plan.stages[0].tasks.size() == 1 && !collision_plan.stages[0].tasks[0].inputs[0].range);
     rejects([&] { group_source_inputs(inputs, 0, 10); });
     const auto physical = scan_plan({inputs[0].file, inputs[1].file, inputs[2].file}, 7);
     check(physical.stages.size() == 1 && physical.stages[0].tasks.size() == 1 &&

@@ -96,6 +96,9 @@ void check_spec(const TaskSpec &spec) {
     operation_name(spec.operation);
     check_path(spec.output_directory);
     require(!spec.inputs.empty() && spec.inputs.size() <= max_entries, "invalid input count");
+    for (const auto &input : spec.inputs) if (input.range)
+        require(spec.operation == TaskOperation::LocalPlan && !input.empty && input.range->begin < input.range->end &&
+            input.range->end <= uint64_t(INT64_MAX), "invalid Parquet read range");
     if (spec.operation == TaskOperation::LocalPlan) {
         require(spec.local_plan.has_value() && spec.local_sql.empty() && !spec.left_input_count &&
             spec.input_schema.empty() && spec.output_schema.empty() && spec.right_input_schema.empty() &&
@@ -263,7 +266,8 @@ std::string encode_task_spec(const TaskSpec &spec) {
     std::ostringstream out;
     {
         if (spec.operation == TaskOperation::LocalPlan) {
-            out << "CSPARK_TASK 2\n"; identity(out, spec.identity);
+            const bool ranged = std::any_of(spec.inputs.begin(), spec.inputs.end(), [](const auto &i) { return i.range.has_value(); });
+            out << "CSPARK_TASK " << (ranged ? 3 : 2) << '\n'; identity(out, spec.identity);
             out << "operation local_plan\noutput_directory " << std::quoted(spec.output_directory.string())
                 << "\nlocal_plan " << std::quoted(encode_local_plan(*spec.local_plan)) << "\ninput_ports " << spec.input_ports.size() << '\n';
             for (const auto &port : spec.input_ports) {
@@ -279,6 +283,11 @@ std::string encode_task_spec(const TaskSpec &spec) {
                 if (input.empty) out << "empty\n";
                 else if (input.uri.empty()) out << "input " << std::quoted(input.path.string()) << ' ' << input.bytes << '\n';
                 else out << "object " << std::quoted(input.uri) << '\n';
+                if (ranged) {
+                    out << "range " << input.range.has_value();
+                    if (input.range) out << ' ' << input.range->begin << ' ' << input.range->end;
+                    out << '\n';
+                }
             }
             return out.str();
         }
@@ -308,12 +317,12 @@ std::string encode_task_spec(const TaskSpec &spec) {
 TaskSpec decode_task_spec(const std::string &text) {
     require(!text.empty() && text.size() <= 16 * 1024 * 1024 && text.find('\0') == std::string::npos, "task payload limit/NUL");
     std::istringstream in(text);
-    field(in, "CSPARK_TASK"); const auto version = number(in, 2); require(version == 1 || version == 2, "unsupported task version");
+    field(in, "CSPARK_TASK"); const auto version = number(in, 3); require(version >= 1, "unsupported task version");
     TaskSpec spec;
     spec.identity = identity(in);
     spec.operation = operation(in);
-    require((version == 2) == (spec.operation == TaskOperation::LocalPlan), "task version/operation mismatch");
-    if (version == 2) {
+    require((version >= 2) == (spec.operation == TaskOperation::LocalPlan), "task version/operation mismatch");
+    if (version >= 2) {
         field(in, "output_directory"); spec.output_directory = quoted(in);
         field(in, "local_plan"); spec.local_plan = decode_local_plan(quoted(in));
         field(in, "input_ports"); auto count = number(in, max_entries);
@@ -356,6 +365,13 @@ TaskSpec decode_task_spec(const std::string &text) {
             require(kind == "input", "unknown input kind");
             auto path = quoted(in);
             spec.inputs.push_back({path, number(in)});
+        }
+        if (version >= 3) {
+            field(in, "range");
+            if (number(in, 1)) {
+                const auto begin = number(in, INT64_MAX), end = number(in, INT64_MAX);
+                spec.inputs.back().range = ParquetReadRange{begin, end};
+            }
         }
     }
     end(in);

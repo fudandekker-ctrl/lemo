@@ -92,7 +92,10 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id) 
     const bool table_sink = typed && std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &s){return s.operation==TaskOperation::WriteTable;});
     const bool extended = typed || std::any_of(plan.stages.begin(), plan.stages.end(),
         [](const auto &stage) { return stage.explicit_read_sets || stage.dataset_input != DatasetInputKind::None; });
-    out << "CSPARK_EXECUTION_PLAN " << (typed ? (table_sink ? 4 : 3) : (extended ? 2 : 1)) << "\nquery " << std::quoted(query_id)
+    bool ranged = false;
+    for (const auto &stage : plan.stages) for (const auto &task : stage.tasks) for (const auto &input : task.inputs)
+        ranged |= input.range.has_value();
+    out << "CSPARK_EXECUTION_PLAN " << (ranged ? 5 : (typed ? (table_sink ? 4 : 3) : (extended ? 2 : 1))) << "\nquery " << std::quoted(query_id)
         << "\npartitions " << plan.partition_count << ' ' << name(plan.partition_rule, rules)
         << "\nresult " << plan.result_stage << ' ' << std::quoted(plan.result_sql)
         << "\nstrategy " << std::quoted(plan.strategy_reason) << "\nsnapshots " << plan.snapshots.size() << '\n';
@@ -122,6 +125,10 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id) 
                 else if (i.empty) out << "empty";
                 else if (!i.uri.empty()) out << "uri " << std::quoted(i.uri);
                 else out << "file " << std::quoted(i.file.string());
+                if (ranged) {
+                    out << " range " << i.range.has_value();
+                    if (i.range) out << ' ' << i.range->begin << ' ' << i.range->end;
+                }
                 out << '\n';
             }
             if (typed) {
@@ -144,7 +151,7 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id) 
 }
 ExecutionPlan decode_plan(const std::string &text, const std::string &expected_query_id) {
     require(!text.empty() && text.size() <= max_bytes && text.find('\0') == std::string::npos, "invalid payload size or NUL");
-    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(4); require(version >= 1 && version <= 4, "unsupported version");
+    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(5); require(version >= 1, "unsupported version");
     r.field("query"); require(!expected_query_id.empty() && r.quoted() == expected_query_id, "query identity mismatch");
     ExecutionPlan plan;
     r.field("partitions"); plan.partition_count = static_cast<uint32_t>(r.number(max_entries)); plan.partition_rule = r.enumeration(rules);
@@ -165,7 +172,7 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
         s.input_schema = r.schema(); s.output_schema = r.schema(); s.right_input_schema = r.schema();
         if (version >= 3) {
             r.field("local_plan"); const auto fragment = r.quoted();
-            if(version==4 && s.operation==TaskOperation::WriteTable)require(fragment.empty(),"table sink cannot carry a local fragment");
+            if(version>=4 && s.operation==TaskOperation::WriteTable)require(fragment.empty(),"table sink cannot carry a local fragment");
             else s.local_plan = decode_local_plan(fragment);
             r.field("exchanges"); auto count = r.count();
             for (uint64_t j = 0; j < count; ++j) {
@@ -190,6 +197,13 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
                     input.producer = ProducerPartition{stage, task, static_cast<uint32_t>(r.number())};
                     if (version >= 3) input.producer->port = r.number();
                 } else throw std::runtime_error("saved plan: unknown source");
+                if (version >= 5) {
+                    r.field("range");
+                    if (r.number(1)) {
+                        const auto begin = r.number(INT64_MAX), end = r.number(INT64_MAX);
+                        input.range = ParquetReadRange{begin, end};
+                    }
+                }
                 t.inputs.push_back(input);
             }
             if (version >= 3) {

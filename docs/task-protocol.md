@@ -1,4 +1,4 @@
-# 任务与结果协议 v1 / v2
+# 任务与结果协议 v1 / v2 / v3
 
 > 本文描述现有接口、协议或对应交付范围；目标服务与模块职责以[架构与模块边界](design/README.md)为准，不据本文旧实现另定架构。
 
@@ -17,7 +17,13 @@ M02 新增 `CSPARK_TASK 2` 与 `operation local_plan`；旧 SQL 任务仍按 v1 
 
 `CSPARK_RESULT 2` 的每条 `output` 比 v1 多一个前导端口 ID，随后为分区、路径、行数、字节数。本地文件名为 `port-P-part-B.parquet`；网络对象为 `<attempt-key>-port-P-part-B`。`validate_result_layout` 统一用于本地验收、Coordinator 远程验收和 Attempt 检查点恢复；局部计划中的必需输出必须进入本次派发契约，未请求的可选输出可省略；此次派发声明的所有输出端口及全部布局桶均须完整，不接受不同端口/Attempt 的拼接。
 
-Worker 在临时目录中执行全部输出根，再发布一份完整清单及整个目录；后一个根失败会删除此前产生的全部候选输出，不产生成功清单。WorkerServer 仅在所有对象登记成功后返回 succeeded；查询释放按完整 Attempt 前缀清理所有端口。Task v2 / Result v2 不与 v1 操作混用，未知版本在执行前拒绝；v1 资料仍走原有恢复路径。Worker inventory 的 `task_protocol=2` 表示支持 v1/v2，新 master 集群准入要求 2，旧 Worker 须升级，避免将类型化任务派给只支持 v1 的节点。远程封装仍为 v5。
+Worker 在临时目录中执行全部输出根，再发布一份完整清单及整个目录；后一个根失败会删除此前产生的全部候选输出，不产生成功清单。WorkerServer 仅在所有对象登记成功后返回 succeeded；查询释放按完整 Attempt 前缀清理所有端口。Task v2 / Result v2 不与 v1 操作混用，未知版本在执行前拒绝；v1 资料仍走原有恢复路径。Worker inventory 的 `task_protocol=3` 表示支持 Task v1/v2/v3，新 master 集群准入要求 3，旧 Worker 须升级。远程封装支持 v5/v6。
+
+## Parquet 范围任务 v3
+
+存在范围输入的 `local_plan` 任务写为 `CSPARK_TASK 3`。结构沿用 v2，每条 input/object/empty 后追加 `range 0`，或 `range 1 BEGIN END`。范围是单文件从 0 开始的半开行号区间，必须满足 `0 <= BEGIN < END <= INT64_MAX`；空输入及旧 SQL 操作不得携带范围。无范围任务保持 v1/v2 编码；Result 格式不变。未知版本在执行前拒绝，不能忽略范围后读取完整文件。
+
+Worker 使用固定 DuckDB v1.4.3 `read_parquet(file_row_number=true)`，在源关系上施加范围过滤，再投影原声明列移除辅助行号。多个范围/完整文件输入使用保留袋语义的 Union 合并；每文件使用各自范围，不能把局部行号当作多文件全局行号。行号过滤利用固定版本的 Parquet 行组统计裁剪，保守统计可能额外读取边界组，实际 I/O 仍待验证。取消、完整输出发布及失败恢复沿用原任务机制。
 
 Worker 本地构造 DuckDB 原生逻辑树并通过 PendingQuery 流式执行；输出用同一共享实例中的独立临时表连接承接批次，仍共享实例线程、内存和 spill 预算。输入及输出 Schema 的非空和 DECIMAL 精度约束检查不依赖生成计算 SQL。局部表达式支持显式类型的 Coalesce，用于最终 COUNT 的空输入归零；安全加宽转换可保留在片段内，可能溢出的转换/运算须先形成输出验收边界。Hash 布局分桶和 Parquet COPY 是输出适配，仍沿用固定 DuckDB v1.4.3 Hash 语义。表提交不属于此操作。
 
