@@ -977,6 +977,26 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         }
         verify_statistics(directory, query.query_id());
     }
+    for (const bool grouped : {false, true}) {
+        const auto directory = root / (grouped ? "broadcast-join-grouped" : "broadcast-join-global");
+        const std::string sql = grouped ?
+            "SELECT p.id,COUNT(d.id) AS n FROM products p JOIN products d ON p.id=d.id GROUP BY p.id" :
+            "SELECT COUNT(d.id) AS n FROM products p JOIN products d ON p.id=d.id";
+        const auto plan = cspark::compile_sql(sql, typed_catalog, 4, cspark::JoinStrategy::Shuffle);
+        cspark::NetworkCoordinator query(directory, nodes);
+        compare_sql(sql, query.execute(plan));
+        std::ifstream record(directory / "result-coalescing.plan"); std::string header; std::getline(record, header);
+        check(header == "CSPARK_RESULT_COALESCING 4", "Join aggregate did not activate broadcast reads");
+        const auto join = std::find_if(plan.stages.begin(), plan.stages.end(), [](const auto &stage) {
+            return stage.local_plan && std::any_of(stage.local_plan->nodes.begin(), stage.local_plan->nodes.end(),
+                [](const auto &node) { return node.kind == cspark::LocalNodeKind::InnerJoin; });
+        });
+        check(join != plan.stages.end(), "Join aggregate fixture lacks Join");
+        size_t selected = 0;
+        for (const auto &attempt : query.attempts()) selected += attempt.identity.stage_id == join->id && attempt.state == "selected";
+        check(selected == join->tasks.size(), "Join aggregate changed task ownership");
+        verify_statistics(directory, query.query_id());
+    }
     auto false_contract = typed_catalog;
     false_contract["products"].schema[1].nullable = false;
     cspark::NetworkCoordinator null_contract(root / "null-contract", nodes);

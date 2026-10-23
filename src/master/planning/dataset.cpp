@@ -166,28 +166,46 @@ std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan
     validate_plan(result.plan);
     return result;
 }
-std::optional<CoalescedResultPlan> coalesce_join_partitions(const ExecutionPlan &plan, uint32_t stage_id,
-    const Materialization &left, const Materialization &right, uint64_t target_bytes) {
+namespace {
+struct JoinReadProof {
+    using Block = std::tuple<uint32_t, uint32_t, uint32_t>;
+    const PlanStage *stage = nullptr;
+    std::array<std::map<Block, uint64_t>, 2> sizes;
+    std::array<uint32_t, 2> ports{}, exchanges{}, parents{};
+    std::map<uint32_t, uint64_t> task_bytes;
+};
+std::optional<JoinReadProof> join_read_proof(const ExecutionPlan &plan, uint32_t stage_id,
+    const Materialization &left, const Materialization &right) {
     validate_plan(plan);
-    require(target_bytes > 0 && left.generation > 0 && right.generation > 0, "invalid Join coalescing bounds");
+    require(left.generation > 0 && right.generation > 0, "unversioned Join materialization");
     require(left.statistics.query_id == right.statistics.query_id && left.statistics.plan_sha256 == right.statistics.plan_sha256,
         "Join materializations belong to different query plans");
     const auto stage = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == stage_id; });
     require(stage != plan.stages.end(), "unknown adaptive Join stage");
-    if (stage->operation != TaskOperation::LocalPlan || stage->tasks.size() < 2 || !stage->exchanges.empty() ||
+    if (stage->operation != TaskOperation::LocalPlan || stage->tasks.empty() ||
         stage->local_plan->inputs.size() != 2 || stage->local_plan->outputs.size() != 1) return {};
     const LocalPlanNode *join = nullptr;
     for (const auto &node : stage->local_plan->nodes) {
-        if (node.kind == LocalNodeKind::Aggregate || node.kind == LocalNodeKind::UnionAll) return {};
+        if (node.kind == LocalNodeKind::UnionAll) return {};
         if (node.kind == LocalNodeKind::InnerJoin) { if (join) return {}; join = &node; }
     }
     if (!join || !join->predicate || (*join->predicate)->kind != ExpressionKind::Compare || (*join->predicate)->name != "=") return {};
+    // The output must depend solely on the Join through unary operators.
+    // This makes replacing its right read semantics-preserving even when the
+    // unchanged task also aggregates, emits an Exchange, or has later consumers.
+    auto root = stage->local_plan->outputs[0].node;
+    while (root != join->id) {
+        const auto node = std::find_if(stage->local_plan->nodes.begin(), stage->local_plan->nodes.end(), [&](const auto &n) { return n.id == root; });
+        if (node->children.size() != 1 || (node->kind != LocalNodeKind::Filter && node->kind != LocalNodeKind::Project &&
+            node->kind != LocalNodeKind::Aggregate)) return {};
+        root = node->children[0];
+    }
     const auto &condition = **join->predicate;
     if (condition.children.size() != 2 || condition.children[0]->kind != ExpressionKind::Column || condition.children[1]->kind != ExpressionKind::Column ||
         condition.children[0]->relation_id == condition.children[1]->relation_id) return {};
-    using Block = std::tuple<uint32_t, uint32_t, uint32_t>;
-    std::array<std::map<Block, uint64_t>, 2> sizes;
-    std::array<uint32_t, 2> ports{}, exchanges{}, parents{};
+    JoinReadProof proof; proof.stage = &*stage;
+    auto &sizes = proof.sizes;
+    auto &ports = proof.ports; auto &exchanges = proof.exchanges; auto &parents = proof.parents;
     uint32_t buckets = 0;
     std::optional<DataType> key_type;
     const std::array<const Materialization *, 2> views{{&left, &right}};
@@ -216,7 +234,7 @@ std::optional<CoalescedResultPlan> coalesce_join_partitions(const ExecutionPlan 
             auto inserted = manifests.emplace(block.producer.task_id, ResultManifest{block.producer, parent->operation, {}});
             require(inserted.first->second.identity == block.producer, "mixed Join producer attempts");
             inserted.first->second.outputs.push_back(block.output);
-            require(sizes[side].emplace(Block{block.producer.task_id, block.output.port, block.output.partition}, block.output.bytes).second,
+            require(sizes[side].emplace(JoinReadProof::Block{block.producer.task_id, block.output.port, block.output.partition}, block.output.bytes).second,
                 "duplicate Join materialization block");
         }
         std::vector<ResultManifest> selected;
@@ -224,6 +242,36 @@ std::optional<CoalescedResultPlan> coalesce_join_partitions(const ExecutionPlan 
         const auto checked = summarize_stage(plan, views[side]->statistics.query_id, views[side]->statistics.plan_sha256, parent->id, selected);
         require(encode_stage_statistics(checked) == encode_stage_statistics(views[side]->statistics), "Join statistics differ from complete blocks");
     }
+    for (const auto &task : stage->tasks) {
+        if (task.input_ports.size() != 2) return {};
+        uint64_t bytes = 0;
+        std::array<std::set<uint32_t>, 2> buckets_read;
+        for (uint32_t side = 0; side < 2; ++side) {
+            const auto read = std::find_if(task.input_ports.begin(), task.input_ports.end(), [&](const auto &p) { return p.port == ports[side]; });
+            if (read == task.input_ports.end() || read->kind != PartitionReadKind::Shuffle || read->exchange != exchanges[side]) return {};
+            for (auto index : read->inputs) {
+                const auto &ref = *task.inputs[index].producer;
+                if (ref.stage_id != parents[side]) return {};
+                const auto block = sizes[side].find(JoinReadProof::Block{ref.task_id, ref.port, ref.partition});
+                require(block != sizes[side].end() && block->second <= UINT64_MAX - bytes, "missing or oversized Join input");
+                bytes += block->second; buckets_read[side].insert(ref.partition);
+            }
+        }
+        if (buckets_read[0] != buckets_read[1]) return {};
+        proof.task_bytes.emplace(task.id, bytes);
+    }
+    return proof;
+}
+} // namespace
+std::optional<CoalescedResultPlan> coalesce_join_partitions(const ExecutionPlan &plan, uint32_t stage_id,
+    const Materialization &left, const Materialization &right, uint64_t target_bytes) {
+    require(target_bytes > 0, "zero Join coalescing target");
+    const auto proof = join_read_proof(plan, stage_id, left, right);
+    if (!proof) return {};
+    const auto stage = proof->stage;
+    if (stage->tasks.size() < 2 || !stage->exchanges.empty()) return {};
+    for (const auto &node : stage->local_plan->nodes) if (node.kind == LocalNodeKind::Aggregate) return {};
+    const auto &ports = proof->ports;
     CoalescedResultPlan result{plan, left.statistics.stage_id, left.generation, left.statistics.query_id,
         left.statistics.plan_sha256, left.statistics.selected, {}};
     result.consumer_stage = stage_id; result.target_bytes = target_bytes; result.revised_stages = {stage_id};
@@ -238,22 +286,10 @@ std::optional<CoalescedResultPlan> coalesce_join_partitions(const ExecutionPlan 
     for (const auto &task : stage->tasks) {
         if (task.input_ports.size() != 2 || task.output_ports.size() != 1 || task.output_ports[0].layout != OutputLayout::Single ||
             task.output_ports[0].buckets != 1 || task.output_ports[0].partition != 0) return {};
-        uint64_t task_bytes = 0;
+        const auto task_bytes = proof->task_bytes.at(task.id);
         std::array<const PlanInputPort *, 2> reads{};
-        std::array<std::set<uint32_t>, 2> bucket_sets;
-        for (uint32_t side = 0; side < 2; ++side) {
-            const auto read = std::find_if(task.input_ports.begin(), task.input_ports.end(), [&](const auto &p) { return p.port == ports[side]; });
-            if (read == task.input_ports.end() || read->kind != PartitionReadKind::Shuffle || read->exchange != exchanges[side]) return {};
-            reads[side] = &*read;
-            for (auto index : read->inputs) {
-                const auto &ref = *task.inputs[index].producer;
-                if (ref.stage_id != parents[side]) return {};
-                const auto block = sizes[side].find(Block{ref.task_id, ref.port, ref.partition});
-                require(block != sizes[side].end() && block->second <= UINT64_MAX - task_bytes, "missing or oversized Join input");
-                task_bytes += block->second; bucket_sets[side].insert(ref.partition);
-            }
-        }
-        if (bucket_sets[0] != bucket_sets[1]) return {};
+        for (uint32_t side = 0; side < 2; ++side)
+            reads[side] = &*std::find_if(task.input_ports.begin(), task.input_ports.end(), [&](const auto &p) { return p.port == ports[side]; });
         if (!group.empty() && (task_bytes > target_bytes || bytes > target_bytes - task_bytes || merged.inputs.size()+task.inputs.size()>10000)) flush();
         if (group.empty()) {
             merged = task; merged.inputs.clear(); merged.input_ports.clear();
@@ -272,19 +308,11 @@ std::optional<CoalescedResultPlan> coalesce_join_partitions(const ExecutionPlan 
 std::optional<CoalescedResultPlan> broadcast_join_partitions(const ExecutionPlan &plan, uint32_t stage_id,
     const Materialization &left, const Materialization &right, uint64_t max_bytes) {
     require(max_bytes > 0, "zero adaptive broadcast limit");
-    // Reuse complete dual-source/key/bucket validation and the existing safe
-    // downstream-chain eligibility. This proof is discarded, not activated.
-    auto proof = coalesce_join_partitions(plan, stage_id, left, right, UINT64_MAX);
-    if (!proof) return {};
-    const auto stage = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == stage_id; });
-    const auto join = std::find_if(stage->local_plan->nodes.begin(), stage->local_plan->nodes.end(),
-        [](const auto &n) { return n.kind == LocalNodeKind::InnerJoin; });
-    auto child = join->children[1]; uint32_t port = 0;
-    while (true) {
-        const auto node = std::find_if(stage->local_plan->nodes.begin(), stage->local_plan->nodes.end(), [&](const auto &n) { return n.id == child; });
-        if (node->kind == LocalNodeKind::Input) { port = node->input_port; break; }
-        child = node->children.front();
-    }
+    const auto binding = join_read_proof(plan, stage_id, left, right);
+    if (!binding) return {};
+    const auto stage = binding->stage;
+    if (stage->tasks.size() < 2) return {}; // No distribution benefit for one consumer.
+    const auto port = binding->ports[1];
     const auto read = std::find_if(stage->tasks[0].input_ports.begin(), stage->tasks[0].input_ports.end(), [&](const auto &p) { return p.port == port; });
     const auto output_port = stage->tasks[0].inputs[read->inputs[0]].producer->port;
     uint64_t bytes = 0, rows = 0;
@@ -299,9 +327,16 @@ std::optional<CoalescedResultPlan> broadcast_join_partitions(const ExecutionPlan
     std::sort(blocks.begin(), blocks.end(), [](const auto &a, const auto &b) {
         return std::tie(a.producer->task_id,a.producer->partition) < std::tie(b.producer->task_id,b.producer->partition);
     });
-    proof->plan = plan; proof->broadcast_right = true; proof->target_bytes = max_bytes;
-    proof->revised_stages = {stage_id}; proof->task_groups.clear();
-    auto &updated = *std::find_if(proof->plan.stages.begin(), proof->plan.stages.end(), [&](const auto &s) { return s.id == stage_id; });
+    CoalescedResultPlan decision{plan, left.statistics.stage_id, left.generation, left.statistics.query_id,
+        left.statistics.plan_sha256, left.statistics.selected, {}};
+    decision.consumer_stage = stage_id;
+    decision.secondary_source = AdaptiveSourceBinding{right.statistics.stage_id, right.generation, right.statistics.selected};
+    decision.broadcast_right = true; decision.target_bytes = max_bytes;
+    decision.revised_stages = {stage_id};
+    size_t total_inputs = 0;
+    for (const auto &other : plan.stages) if (other.id != stage_id)
+        for (const auto &task : other.tasks) total_inputs += task.inputs.size();
+    auto &updated = *std::find_if(decision.plan.stages.begin(), decision.plan.stages.end(), [&](const auto &s) { return s.id == stage_id; });
     for (auto &task : updated.tasks) {
         const auto original = task.inputs; task.inputs.clear();
         for (auto &binding : task.input_ports) {
@@ -312,10 +347,12 @@ std::optional<CoalescedResultPlan> broadcast_join_partitions(const ExecutionPlan
             } else for (auto index : indices) { binding.inputs.push_back(static_cast<uint32_t>(task.inputs.size())); task.inputs.push_back(original.at(index)); }
         }
         if (task.inputs.size() > 10000) return {};
-        proof->task_groups.push_back({task.id});
+        total_inputs += task.inputs.size();
+        if (total_inputs > 100000) return {}; // An optimization must not exceed the physical-plan metadata budget.
+        decision.task_groups.push_back({task.id});
     }
-    validate_plan(proof->plan);
-    return proof;
+    validate_plan(decision.plan);
+    return decision;
 }
 std::vector<std::vector<PlanInput>> group_source_inputs(const std::vector<PlanInput> &inputs,
     uint64_t target_bytes, uint64_t open_cost_bytes, const std::map<std::string, TableStatistics> &file_statistics) {

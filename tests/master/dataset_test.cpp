@@ -299,6 +299,35 @@ void adaptive_join_coalescing() {
     auto &partial_join = *std::find_if(partial_broadcast.stages.begin(), partial_broadcast.stages.end(), [&](const auto &s) { return s.id == join->id; });
     partial_join.tasks[0].input_ports[1].inputs.pop_back();
     rejects([&] { validate_plan(partial_broadcast); });
+    // Broadcasting preserves each task's Join rows; aggregation must remain
+    // task-local with exactly the same acceptance and output boundaries.
+    auto fused = plan;
+    std::set<uint32_t> needed{join->id};
+    for (size_t pass = 0; pass < plan.stages.size(); ++pass)
+        for (const auto &stage : plan.stages) if (needed.count(stage.id))
+            for (const auto &task : stage.tasks) for (const auto &input : task.inputs)
+                if (input.producer) needed.insert(input.producer->stage_id);
+    fused.stages.erase(std::remove_if(fused.stages.begin(), fused.stages.end(), [&](const auto &s) { return !needed.count(s.id); }), fused.stages.end());
+    auto &fused_join = *std::find_if(fused.stages.begin(), fused.stages.end(), [&](const auto &s) { return s.id == join->id; });
+    LocalPlanNode aggregate; aggregate.kind = LocalNodeKind::Aggregate;
+    for (const auto &node : fused_join.local_plan->nodes) aggregate.id = std::max(aggregate.id, node.id + 1);
+    aggregate.children = {fused_join.local_plan->outputs[0].node};
+    aggregate.schema = {{901, "count", {TypeKind::BigInt}, false}};
+    aggregate.aggregates = {{LocalAggregateKind::CountStar, {}}};
+    fused_join.local_plan->nodes.push_back(aggregate); fused_join.local_plan->outputs[0].node = aggregate.id;
+    fused_join.output_schema = aggregate.schema;
+    fused.result_stage = join->id; fused.result_port = fused_join.local_plan->outputs[0].id;
+    const auto fused_directory = directory / "fused"; fs::create_directory(fused_directory);
+    save_plan(fused_directory / "execution.plan", fused, "join-adaptive");
+    auto fused_views = views;
+    for (auto &view : fused_views) view.statistics.plan_sha256 = fingerprint_local_file(fused_directory / "execution.plan").sha256;
+    const auto fused_broadcast = broadcast_join_partitions(fused, join->id, fused_views[0], fused_views[1]);
+    check(fused_broadcast && !coalesce_join_partitions(fused, join->id, fused_views[0], fused_views[1]));
+    const auto changed_join = std::find_if(fused_broadcast->plan.stages.begin(), fused_broadcast->plan.stages.end(), [&](const auto &s) { return s.id == join->id; });
+    check(encode_local_plan(*changed_join->local_plan) == encode_local_plan(*fused_join.local_plan) && changed_join->tasks.size() == fused_join.tasks.size());
+    save_coalesced_result_plan(fused_directory, fused, fused_views[0], *fused_broadcast, &fused_views[1]);
+    const auto fused_restored = load_coalesced_result_plan(fused_directory, fused, "join-adaptive", receipts);
+    check(fused_restored && encode_plan(*fused_restored, "join-adaptive") == encode_plan(fused_broadcast->plan, "join-adaptive"));
     check(decision && decision->task_groups.size() == 2 && decision->secondary_source &&
         decision->secondary_source->selected == views[1].statistics.selected && !decision->revised_stages.empty());
     rejects([&] { save_coalesced_result_plan(directory, plan, views[0], *decision); });

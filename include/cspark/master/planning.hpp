@@ -33,6 +33,8 @@ std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan
 // materializations to the journal for generation/Attempt validation.
 std::optional<CoalescedResultPlan> coalesce_join_partitions(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024);
+// Retains all task IDs, outputs and downstream topology. The Join must dominate
+// the sole output through unary operators; aggregation/Exchange boundaries stay.
 std::optional<CoalescedResultPlan> broadcast_join_partitions(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &left, const Materialization &right, uint64_t max_bytes = 8ULL * 1024 * 1024);
 // Pack whole local files by stored bytes plus an estimated per-file open cost.
