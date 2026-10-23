@@ -6,6 +6,7 @@
 #include "cspark/worker/shuffle_io.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/client.hpp"
+#include "cspark/transport/client.hpp"
 #include "cspark/master/attempt_checkpoint.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include <chrono>
@@ -14,6 +15,7 @@
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <set>
 #include <unistd.h>
 
 namespace {
@@ -99,6 +101,48 @@ void reader_contract(const std::filesystem::path &directory) {
     try {reader.fetch(7,file,directory/"reader-cancelled",[]{throw Cancelled();});}
     catch (const Cancelled &) {failed=true;}
     require(failed && !std::filesystem::exists(directory/"reader-cancelled"),"Reader dispatched after cancellation");
+    ShuffleReadBudget budget(100, 1);
+    bool oversized = false;
+    try { budget.reserve_staging(101, []{}); } catch (const std::runtime_error &) { oversized = true; }
+    require(oversized, "oversized task bypassed staging budget");
+    auto staged = budget.reserve_staging(100, []{});
+    bool cancelled = false;
+    try { budget.reserve_staging(1, []{throw Cancelled();}); } catch (const Cancelled &) { cancelled = true; }
+    require(cancelled, "staging admission ignored cancellation");
+    staged.reset();
+    staged = budget.reserve_staging(100, []{});
+    auto reading = budget.reserve_read([]{});
+    cancelled = false;
+    try { budget.reserve_read([]{throw Cancelled();}); } catch (const Cancelled &) { cancelled = true; }
+    require(cancelled, "read admission ignored cancellation");
+    reading.reset();
+    std::vector<ShuffleReadRequest> requests;
+    file.key = "block"; file.fallback_key.clear();
+    for (uint32_t i = 0; i < 6; ++i) requests.push_back({i, file, directory/("prefetch-"+std::to_string(i))});
+    std::mutex completion_mutex;
+    std::set<uint32_t> completed;
+    reader.fetch_many(requests, budget, []{}, [&](uint32_t input, uint64_t, bool succeeded) {
+        if (succeeded) { std::lock_guard<std::mutex> lock(completion_mutex); completed.insert(input); }
+    });
+    require(completed.size() == requests.size(), "prefetch lost a completed logical input");
+    file.key = "missing";
+    failed = false;
+    try { reader.fetch_many({{17, file, directory/"prefetch-missing"}}, budget, []{}, [](uint32_t, uint64_t, bool){}); }
+    catch (const ShuffleFetchFailure &error) { failed = error.input == 17; }
+    require(failed, "prefetch lost FetchFailed input identity");
+    const auto large = directory/"large-transfer";
+    { std::ofstream output(large); output << std::string(200000, 'x'); }
+    depot.publish("large-block", large);
+    unsigned checks = 0;
+    cancelled = false;
+    const auto interrupted = directory/"interrupted-transfer";
+    try {
+        RpcClient(depot.endpoint(), 3000).download("large-block", 200000, interrupted, [&] {
+            if (++checks == 3) throw Cancelled(); // After one received chunk.
+        });
+    } catch (const Cancelled &) { cancelled = true; }
+    require(cancelled && !std::filesystem::exists(interrupted) &&
+        !std::filesystem::exists(interrupted.string()+".download"), "cancelled partial transfer leaked a file");
 }
 
 }

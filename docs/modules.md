@@ -165,6 +165,8 @@ LocalPlan 的输入继续由 WorkerServer 准备文件或固定 URI，`LocalInpu
 
 `worker/shuffle_io.hpp` / `worker/shuffle_io.cpp` 承接现有文件 Reader 与 LocalPlan 输出 Writer。Reader 使用通用 RpcClient 下载、主/镜像回退和带输入索引的 FetchFailure；URI 与空输入仍走原绑定。Writer 持有单端口布局与候选文件，复用 executor 的 ParquetOutputWriter；Task 仍负责所有端口完整验收和目录发布，WorkerServer 仍负责远程对象发布。接口未冻结第三方插件 ABI，也没有引入独立 Shuffle 服务。见 [S04 实现记录](work-items/S04-shuffle-handoff.md)；本次按用户要求未运行测试。
 
+后续 Reader 的批次并发和 Worker 级读取/暂存许可属于同一 worker/shuffle_io；WorkerServer 组织输入索引、计量及任务退出后的私有输入清理。通用 RpcClient 只增加分块取消回调，不依赖 Worker 状态。当前并发交接及未验证边界见[主链路推进](work-items/distributed-batch-execution.md)。
+
 ### Worker 失联与输出失效
 
 NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Registry valid 围栏识别注册过期/替换，direct endpoint 通过独立周期健康探测识别实例更换或连续不可达。TaskSchedulerQuery 在全局宿主推进时按 endpoint/incarnation/registration 去重失效通知，在推进任务集前撤销未完成 TaskSet 中该节点已选中的非持久分区，继续保留未知终止的资源占用语义。DAGScheduler 将通知交给 Coordinator，后者批量撤销 Tracker 和待交接的完整 Attempt、写持久失效记录；DAG 从未完成结果向上寻找缺失依赖，完成下游不因上游文件丢失而失效。已确认远端表发布不参与 Worker 输出撤销。该切片仅编译/静态检查，未运行测试，见[实现记录](work-items/worker-output-loss.md)。

@@ -11,6 +11,12 @@ namespace fs = std::filesystem;
 using namespace transport_detail;
 using namespace worker_rpc;
 namespace {
+uint64_t shuffle_staging_limit() {
+    const auto value = std::getenv("CSPARK_SHUFFLE_STAGING_BYTES");
+    const auto limit = value ? integer(value, INT64_MAX) : 8ULL * 1024 * 1024 * 1024;
+    require(limit > 0, "Shuffle staging budget must be positive");
+    return limit;
+}
 uint64_t elapsed_ns(std::chrono::steady_clock::time_point start) {
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now() - start).count());
@@ -67,6 +73,7 @@ struct WorkerServer::Impl {
         std::atomic<bool> publication_stop{false};
         bool active = false;
         std::shared_ptr<DuckDBExecutor> executor;
+        std::shared_ptr<void> staging_lease;
         std::string state = "queued";
         uint64_t executions = 0;
         std::string detail;
@@ -95,6 +102,7 @@ struct WorkerServer::Impl {
     std::mutex release_mutex;
     std::atomic<bool> stopping{false};
     std::mutex mutex;
+    ShuffleReadBudget read_budget{shuffle_staging_limit(), 4};
     std::condition_variable task_ready;
     std::deque<std::shared_ptr<Entry>> queue;
     std::map<std::string, std::shared_ptr<Entry>> entries;
@@ -515,30 +523,55 @@ struct WorkerServer::Impl {
         AttemptMeasurement measurement{timing_totals,mutex,entry->measurement,entry->measurement_ready,entry->finished_ms,{}};
         auto check_cancel = [&] {
             std::lock_guard<std::mutex> lock(mutex);
-            if (entry->cancelled) throw Cancelled();
+            if (entry->cancelled || stopping) throw Cancelled();
         };
         check_cancel();
         const auto key = remote_task_key(entry->request.spec.identity);
         const auto folder = session_root / "tasks" / key;
         fs::create_directories(folder / "inputs");
+        uint64_t staging_bytes = 0;
+        for (size_t i = 0; i < entry->request.files.size(); ++i) {
+            if (!entry->request.spec.inputs[i].uri.empty() || entry->request.spec.inputs[i].empty) continue;
+            require(entry->request.files[i].bytes <= UINT64_MAX - staging_bytes, "Shuffle input size overflow");
+            staging_bytes += entry->request.files[i].bytes;
+        }
+        entry->staging_lease = read_budget.reserve_staging(staging_bytes, check_cancel);
+        struct InputCleanup {
+            fs::path path;
+            std::shared_ptr<void> &lease;
+            ~InputCleanup() {
+                std::error_code error; fs::remove_all(path, error);
+                // Failed deletion still consumes disk. Retain the lease in the
+                // deduplication entry until query reaping removes its folder.
+                if (!error) lease.reset();
+            }
+        } input_cleanup{folder / "inputs", entry->staging_lease};
+        require(fs::space(folder).available >= staging_bytes, "insufficient free disk for task inputs");
         auto spec = entry->request.spec;
         spec.output_directory = folder / "output";
         {
             PhaseTimer phase{measurement.value.input_fetch_ns};
+            std::vector<ShuffleReadRequest> reads;
             for (size_t i = 0; i < entry->request.files.size(); ++i) {
                 check_cancel();
                 if (!spec.inputs[i].uri.empty() || spec.inputs[i].empty) continue;
+                reads.push_back({static_cast<uint32_t>(i), entry->request.files[i], folder / "inputs" / (std::to_string(i) + ".parquet")});
+            }
+            std::mutex measurements;
+            ShuffleReader{}.fetch_many(reads, read_budget, check_cancel, [&](uint32_t i, uint64_t elapsed, bool succeeded) {
+                std::lock_guard<std::mutex> lock(measurements);
                 const auto &file = entry->request.files[i];
                 auto &fetch_ns = file.origin == InputOrigin::CoordinatorSource ? measurement.value.source_fetch_ns :
                     (file.origin == InputOrigin::ExchangeOutput ? measurement.value.exchange_fetch_ns : measurement.value.unknown_fetch_ns);
                 auto &fetch_bytes = file.origin == InputOrigin::CoordinatorSource ? measurement.value.source_bytes :
                     (file.origin == InputOrigin::ExchangeOutput ? measurement.value.exchange_bytes : measurement.value.unknown_bytes);
-                PhaseTimer input_timer{fetch_ns};
                 const auto destination = folder / "inputs" / (std::to_string(i) + ".parquet");
-                ShuffleReader{}.fetch(static_cast<uint32_t>(i), file, destination, check_cancel);
-                fetch_bytes += file.bytes; // Completed logical fetch only, not failed partial transfers.
-                spec.inputs[i].path = destination;
-            }
+                fetch_ns += elapsed;
+                if (succeeded) {
+                    fetch_bytes += file.bytes; // Completed logical fetch only, not failed partial transfers.
+                    spec.inputs[i].path = destination;
+                }
+            });
         }
         write_task_spec(folder / "execution.task", spec);
         auto executor = node->open_task();

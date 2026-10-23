@@ -1,6 +1,7 @@
 #pragma once
 #include "cspark/transport/endpoint.hpp"
 #include <filesystem>
+#include <functional>
 
 namespace cspark {
 struct NetworkStats {
@@ -16,7 +17,8 @@ public:
     std::string health();
     std::string service(const std::string &request);
     NetworkStats stats();
-    void download(const std::string &key, uint64_t bytes, const std::filesystem::path &destination);
+    void download(const std::string &key, uint64_t bytes, const std::filesystem::path &destination,
+        const std::function<void()> &check_cancelled = {});
 protected:
     Endpoint endpoint_;
     int timeout_ms_;

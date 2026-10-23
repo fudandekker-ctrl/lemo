@@ -40,6 +40,8 @@ Shuffle 输入。旧任务保留 `unknown_*`，不根据文件名猜测。
 部分字节、协议头或 Coordinator 镜像下载，不能解释为物理链路总流量。受控基准要求
 source 字节等于生成输入总大小、Exchange 字节为正且无 unknown 分类。
 
+并发预取后，按来源分类的时间是各文件传输耗时之和，可大于 `input_fetch_ns` 的批次墙钟时间；不包含等待 Worker 读取许可的时间。`total_ns` 还包含暂存容量准入等待及本次私有输入清理，容量等待不计入传输阶段。URI 扫描、DuckDB spill 和输出文件不计入下载暂存字节预算。
+
 ### Coordinator elapsed phases
 
 A successful `NetworkCoordinator::execute` writes best-effort diagnostic

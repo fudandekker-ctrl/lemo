@@ -1,6 +1,8 @@
 #pragma once
 #include "cspark/executor/output_writer.hpp"
 #include "cspark/protocol/remote_task.hpp"
+#include <condition_variable>
+#include <mutex>
 
 namespace cspark {
 class ShuffleFetchFailure : public std::runtime_error {
@@ -8,12 +10,37 @@ public:
     ShuffleFetchFailure(uint32_t index, const std::string &message) : std::runtime_error(message), input(index) {}
     uint32_t input;
 };
+// Worker-owned leases, independent of DuckDB spill and the master's slot ledger.
+// Lifetimes must end before the owning Worker is destroyed.
+class ShuffleReadBudget {
+public:
+    explicit ShuffleReadBudget(uint64_t staging_bytes, uint32_t concurrent_reads = 4);
+    std::shared_ptr<void> reserve_staging(uint64_t bytes, const std::function<void()> &check_cancelled);
+    std::shared_ptr<void> reserve_read(const std::function<void()> &check_cancelled);
+private:
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    uint64_t staging_limit_, staged_ = 0;
+    uint32_t read_limit_, reading_ = 0;
+};
+struct ShuffleReadRequest {
+    uint32_t input;
+    RemoteFile source;
+    std::filesystem::path destination;
+};
 // The existing file backend: primary then mirror, full immutable files. The same
 // adapter serves downloaded Source inputs; URI/empty bindings bypass it.
 class ShuffleReader {
 public:
     void fetch(uint32_t input, const RemoteFile &source, const std::filesystem::path &destination,
         const std::function<void()> &check_cancelled) const;
+    // A bounded task-local prefetch batch, sharing a Worker-wide read budget.
+    // All readers join before returning/throwing; first failure retains input ID.
+    // finished(index, elapsed_ns, succeeded) can run concurrently; caller
+    // synchronizes its metrics and accounts bytes only for successful files.
+    void fetch_many(const std::vector<ShuffleReadRequest> &requests, ShuffleReadBudget &budget,
+        const std::function<void()> &check_cancelled,
+        const std::function<void(uint32_t, uint64_t, bool)> &finished) const;
 };
 // One output port of one Attempt. Single includes broadcast/gather/local output;
 // Hash uses the exact declared key/bucket layout. No selection or publication.
