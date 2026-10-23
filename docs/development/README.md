@@ -54,6 +54,8 @@ Shuffle 读取新增来源端点并发上限：Worker 默认全局 4、每实际
 
 远端结果交接的 Worker 保留端已实现：command 21 以完整成功 manifest/输出序号/SHA 固定独立硬链接，提供幂等 hold、续租与排空释放，默认 8 GiB/4096 条、100..3600000 ms，后台到期回收不占计算槽；普通 query close 不清除此保留。维护关闭任务后仍可读、身份冲突/旧代拒绝、续租/释放/到期检查。当前仅完成 Worker/client 端，Master 正常入口、远端清单、消费续租及恢复尚待接入，未编译、未运行。
 
+Master 执行器已接远端结果交接 API：最终有效选择转为 Worker 保留并发布 result-remote.txt，跳过 payload 下载，context/receipt/恢复明确区分 remote_partitioned_query；恢复校验完整结果任务及 Attempt/owner/incarnation/摘要回执，返回 remote_result 标记，存活性留给消费端检查。发布前失败按 Worker 批量释放，发布不确定保留证据。维护正常规划→Worker→清单/无本地结果→恢复证明→保留文件读取检查，未编译、未运行；QueryService/PG 游标按需获取与续租尚未接入。
+
 本页是每次开发开始和结束时的交接入口，集中记录当前工作、下一步、待办及阻塞。初始状态依据现有交付与能力文档整理，未重新运行引擎验证；历史测试结果仅属于对应制品。
 
 ## 1. 文档分工

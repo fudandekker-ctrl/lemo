@@ -120,3 +120,7 @@ Coordinator 的 `--result-staging-bytes BYTES` 控制当前服务分区结果 pa
 Worker RPC command 21 提供 incarnation 范围的结果保留：`hold <lease_ms> <output_index> "<sha256>" "<完整 ResultManifest>"` 返回确定性 artifact key，`renew <lease_ms> "<key>"` 续租，`release "<key>"` 返回 released/draining。TTL 为 100..3600000 ms；默认每 Worker 独立保留上限 8 GiB/4096 条，计入完整 payload bytes，硬链接不额外复制内容。首次 hold 检验成功任务的完整 manifest 和文件 SHA，在锁外摘要后重新核对条目，建立 session/results 独立硬链接；重复 hold 绑定原 manifest 摘要与 payload，不更换身份。close_query 的 closed 只确认普通任务清理，不代表这些独立结果保留被释放。
 
 结果保留不占计算槽，续租不接受已经过期/撤销的条目；后台约 100 ms 检查周期触发到期撤销与排空，删除失败保留额度继续重试，最后一个发送者退出也触发清理。此周期不保证实时回收/取消上限。保留仅在当前 Worker 进程代内有效，不提供跨重启结果恢复，旧 session 文件不被新进程自动重新发布，也未新增旧 session GC。当前只是 Worker/client 生命周期实现，正常 Master 分区结果仍走本地下载；远端清单、游标按需获取、续租传播与恢复交接尚未接入。新增代码未编译、未运行验证。
+
+Master 执行 API 新增 execute_remote_partitioned：身份投影查询保留选中的 Worker 结果后发布 result-remote.txt，不下载最终 payload，也不创建 result-data。execution.context 使用 remote_partitioned_query，清单 CSPARK_REMOTE_RESULT 1 最多 10000 条/4 MiB，绑定 query、stage/task/attempt、输出下标、owner/incarnation/key/bytes/SHA。发布和取消沿用原 Publishing fence/receipt；发布不确定时保留远端引用与暂存清单，发布前失败按 Worker 的 release_query 批量尝试回收，通信不确定由 TTL 兜底。
+
+恢复只在清单与回执摘要一致、有效计划结果任务完整且各引用匹配非失效选择回执后确认远端选择；PublishedQueryArtifact.remote_result 明确标记该交付模式。这是发布事实确认，未证明 Worker 当前存活、租约未到期或 payload 可读；消费者必须续租并在下载时验摘要，失败不得消费中途重算。当前正常 QueryService/PG 游标尚未切换到该模式，下一片接入逐分区获取、服务消费续租与释放。代码未编译、未运行。

@@ -67,6 +67,12 @@ bool NetworkClient::release_result(const std::string &incarnation, const std::st
     require(value=="released" || value=="draining","invalid result release");
     return value=="released";
 }
+bool NetworkClient::release_results(const std::string &incarnation, const std::string &query) {
+    std::ostringstream body;body << "release_query " << std::quoted(query);
+    const auto value=rpc(endpoint_,timeout_ms_,result_lease_command,session_request(incarnation,body.str()));
+    require(value=="released" || value=="draining","invalid query result release");
+    return value=="released";
+}
 WorkerResourceStatus NetworkClient::configure_resources(const std::string &incarnation, uint64_t revision,
     const std::string &id, const WorkerResourceConfig &config) {
     std::ostringstream body; body << "set " << revision << ' ' << std::quoted(id) << ' ' << std::quoted(encode_worker_resources(config));

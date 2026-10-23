@@ -7,6 +7,14 @@
 
 namespace cspark {
 class TaskSchedulerImpl;
+struct RemoteResultFile {
+    TaskIdentity identity;
+    uint32_t output = 0;
+    Endpoint owner;
+    std::string incarnation, key;
+    uint64_t bytes = 0;
+    std::string sha256;
+};
 using PrepareTablePublication = std::function<RemoteTableWrite(const TaskIdentity &)>;
 // Return the Catalog-confirmed SHA-256 for the exact target and output byte count.
 using ConfirmTablePublication = std::function<std::string(const RemoteTableWrite &, const OutputFile &)>;
@@ -37,7 +45,7 @@ public:
         std::shared_ptr<TaskSchedulerImpl> scheduler = {});
     ~NetworkCoordinator();
     // Same-host continuation of an unfinished ordinary query; keeps identity,
-    // retry budget and delivery mode. Partitioned mode returns result-files.txt.
+    // retry budget and delivery mode. Partitioned modes return their local/remote manifest.
     static std::filesystem::path resume(const std::filesystem::path &job, const std::string &query,
                                         const std::vector<Endpoint> &workers);
     // Resume only a local table handoff; does not commit Catalog metadata.
@@ -62,6 +70,9 @@ public:
     // scan. Recovery still validates the durable marker and every payload.
     std::vector<std::filesystem::path> execute_partitioned(const ExecutionPlan &plan,
         std::function<void(uint64_t)> admit_bytes = {});
+    // Publishes only a selected-file manifest; Worker leases retain payloads.
+    // Consumer must renew/release those leases. No final payload is downloaded.
+    std::vector<RemoteResultFile> execute_remote_partitioned(const ExecutionPlan &plan);
     // Requires a WriteTable result stage and identity result_sql. Preserves one
     // selected Attempt per task as durable local files; no row merge or table commit.
     // Success publishes table-output/selected.txt before normal Worker cleanup.

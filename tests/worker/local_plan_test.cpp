@@ -8,6 +8,8 @@
 #include "cspark/worker/client.hpp"
 #include "cspark/transport/client.hpp"
 #include "cspark/master/attempt_checkpoint.hpp"
+#include "cspark/master/coordinator_checkpoint.hpp"
+#include "cspark/master/planning.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include <chrono>
 #include <thread>
@@ -553,6 +555,39 @@ int main() {
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
             require(client.release_result(server.incarnation(),expiring),"expired result release failed");
+            const auto remote_directory=directory/"remote-result-query";
+            std::vector<RemoteResultFile> selected;
+            {
+                const TableDefinition source({fs::path(left_file)},schema);
+                const auto bound=source_binding("held_source",source);
+                const auto query_plan=lower_bound_plan(bound,{{"held_source",source}});
+                NetworkCoordinator coordinator(remote_directory,{server.endpoint()});
+                selected=coordinator.execute_remote_partitioned(query_plan);
+                require(!selected.empty() && fs::exists(remote_directory/"result-remote.txt") &&
+                    !fs::exists(remote_directory/"final-input") && !fs::exists(remote_directory/"result-data"),
+                    "remote result execution downloaded local final payloads");
+            }
+            const auto query=selected.front().identity.query_id;
+            require(read_remote_result(remote_directory,query).size()==selected.size(),"remote result marker lost files");
+            {
+                auto recovered=load_coordinator_checkpoint(remote_directory,query);
+                const auto publication=check_query_publication(remote_directory,recovered);
+                require(publication.artifact && publication.artifact->remote_result && !publication.artifact->table_handoff,
+                    "remote result receipt did not recover with explicit delivery mode");
+                auto saved=recovered.attempts;
+                recovered.attempts.clear();
+                require(!check_query_publication(remote_directory,recovered).artifact,"remote result recovered without selected proofs");
+                recovered.attempts=std::move(saved);
+                recovered.context->mode=QueryExecutionMode::PartitionedQuery;
+                require(!check_query_publication(remote_directory,recovered).artifact,"remote result context mismatch accepted");
+            }
+            for(size_t i=0;i<selected.size();++i) {
+                const auto destination=directory/("remote-result-"+std::to_string(i)+".parquet");
+                client.download(selected[i].key,selected[i].bytes,destination);
+                require(fingerprint_local_file(destination).sha256==selected[i].sha256,"remote result changed after query cleanup");
+            }
+            require(client.release_results(server.incarnation(),query) && client.release_results(server.incarnation(),query),
+                "remote result query release was not idempotent");
         }
         // Queries consume only their required rows/columns; input validation is
         // not a separate full-data quality scan. Emitted output remains checked.

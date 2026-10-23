@@ -26,6 +26,7 @@ const char *mode_name(QueryExecutionMode mode) {
     switch (mode) {
     case QueryExecutionMode::Query: return "query";
     case QueryExecutionMode::PartitionedQuery: return "partitioned_query";
+    case QueryExecutionMode::RemotePartitionedQuery: return "remote_partitioned_query";
     case QueryExecutionMode::LocalTable: return "local_table";
     case QueryExecutionMode::RemoteTable: return "remote_table";
     }
@@ -37,7 +38,7 @@ void validate(const QueryExecutionContext &context, const ExecutionPlan &plan) {
             o.task_timeout_ms > 0 && o.task_timeout_ms <= 3600000 && o.admission_timeout_ms > 0 &&
             o.admission_timeout_ms <= 3600000, "invalid retry/timeouts");
     Endpoint::parse(Endpoint{o.advertise_host, 1}.str()); Endpoint::parse(context.depot.str()); mode_name(context.mode);
-    if (context.mode == QueryExecutionMode::PartitionedQuery) {
+    if (context.mode == QueryExecutionMode::PartitionedQuery || context.mode == QueryExecutionMode::RemotePartitionedQuery) {
         require(plan.result_sql == "SELECT * FROM input", "partitioned result requires identity projection");
         for (const auto &stage : plan.stages)
             require(stage.operation != TaskOperation::WriteTable, "partitioned query cannot publish table writes");
@@ -99,6 +100,7 @@ QueryExecutionContext read_execution_context(const std::filesystem::path &direct
     QueryExecutionContext result;
     if (mode == "query") result.mode = QueryExecutionMode::Query;
     else if (mode == "partitioned_query") result.mode = QueryExecutionMode::PartitionedQuery;
+    else if (mode == "remote_partitioned_query") result.mode = QueryExecutionMode::RemotePartitionedQuery;
     else if (mode == "local_table") result.mode = QueryExecutionMode::LocalTable;
     else if (mode == "remote_table") result.mode = QueryExecutionMode::RemoteTable;
     else throw std::runtime_error("execution context: unknown mode");

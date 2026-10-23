@@ -68,6 +68,8 @@ struct NetworkCoordinator::Impl {
     // Populated only after this execution publishes its validated local files.
     // Recovery continues to derive its authority from the durable marker.
     std::vector<fs::path> partitioned_files;
+    bool remote_result = false;
+    std::vector<RemoteResultFile> remote_result_files;
     std::vector<ResultManifest> table_outputs;
     NativeWriteCallbacks native_write;
     PrepareTablePublication prepare_publication;
@@ -142,7 +144,9 @@ struct NetworkCoordinator::Impl {
             const auto expected_mode = restore_publication ? QueryExecutionMode::RemoteTable :
                 (resume_local_table ? QueryExecutionMode::LocalTable : QueryExecutionMode::Query);
             partitioned_result = !resume_local_table && !restore_publication &&
-                recovery->context->mode == QueryExecutionMode::PartitionedQuery;
+                (recovery->context->mode == QueryExecutionMode::PartitionedQuery ||
+                 recovery->context->mode == QueryExecutionMode::RemotePartitionedQuery);
+            remote_result = partitioned_result && recovery->context->mode == QueryExecutionMode::RemotePartitionedQuery;
             check(recovery->context->mode == expected_mode || partitioned_result, "resume mode differs from saved execution mode; remote writes require Catalog recovery");
             table_mode = resume_local_table || bool(restore_publication);
             if (restore_publication) {
@@ -388,6 +392,7 @@ struct NetworkCoordinator::Impl {
                 check(stage.operation != TaskOperation::WriteTable, "partitioned query cannot publish table writes");
             if (recovery) {
                 check(!fs::exists(job / "result-files.txt"), "result marker exists without publication fence");
+                check(!fs::exists(job / "result-remote.txt"), "remote result marker exists without publication fence");
                 // A crash between adoption link/unlink can leave final-input
                 // aliased to an abandoned payload. Obtain fresh private files.
                 for (const auto &name : {"result-data", "result-files.tmp", "final-input"}) {
@@ -422,7 +427,8 @@ struct NetworkCoordinator::Impl {
             save_plan(job / "execution.plan", plan, query);
             save_execution_context(job, query, plan, options,
                 prepare_publication ? QueryExecutionMode::RemoteTable : (table_mode ? QueryExecutionMode::LocalTable :
-                    (partitioned_result ? QueryExecutionMode::PartitionedQuery : QueryExecutionMode::Query)),
+                    (remote_result ? QueryExecutionMode::RemotePartitionedQuery :
+                        (partitioned_result ? QueryExecutionMode::PartitionedQuery : QueryExecutionMode::Query))),
                 depot->endpoint());
             { std::ofstream out(job / "plan.txt"); out << describe_plan(plan); check(bool(out), "cannot save execution plan"); }
         } else check(encode_plan(plan, query) == encode_plan(recovery->plan, query), "resume plan differs from original");
@@ -605,6 +611,7 @@ struct NetworkCoordinator::Impl {
         std::vector<Selected> results;
         while (true) {
             results = outputs->completed(plan.result_stage);
+            if (remote_result) break; // Selected payloads stay on their original Workers.
             if (partitioned_result) {
                 // Include stale attempts and interrupted downloads still owned by
                 // this query. Recompute can change selected sizes, never erase a
@@ -672,7 +679,8 @@ struct NetworkCoordinator::Impl {
         phase_start = std::chrono::steady_clock::now();
         const auto output = prepare_publication ? finish_remote_table(results, result_stage.output_schema) :
             (table_mode ? finish_table(results, result_stage.output_schema) :
-                (partitioned_result ? finish_partitioned(results, plan.result_port) : finish(results, plan.result_sql, plan.result_port)));
+                (remote_result ? finish_remote_partitioned(results, plan.result_port) :
+                    (partitioned_result ? finish_partitioned(results, plan.result_port) : finish(results, plan.result_sql, plan.result_port))));
         finish_ns = elapsed(phase_start);
         // Publish diagnostics only after successful query publication, from the final
         // selection set (including lineage and final-fetch recomputations).
@@ -709,6 +717,16 @@ struct NetworkCoordinator::Impl {
         if (outputs) outputs->retire();
         try {
             std::ofstream log(job / "cleanup.log");
+            // A prepared publication may already be durable; never revoke its
+            // references on uncertain publication. Unpublished holds are garbage.
+            if(remote_result && !preserve_publication_staging && !fs::exists(job/"result-remote.txt")) {
+                std::set<std::pair<std::string,std::string>> released;
+                for(const auto &file:remote_result_files) {
+                    if(!released.emplace(file.owner.str(),file.incarnation).second)continue;
+                    try {NetworkClient(file.owner,std::max(3000,options.rpc_timeout_ms)).release_results(file.incarnation,query);}
+                    catch(const std::exception &error) {log << "remote result retained until expiry " << std::quoted(error.what()) << '\n';}
+                }
+            }
             const auto &workers = task_scheduler->workers();
             for (size_t index = 0; index < workers.size(); ++index) {
                 const auto &node = workers[index];
@@ -735,8 +753,8 @@ struct NetworkCoordinator::Impl {
             // Stop file serving and join in-flight handlers before deleting mirrors.
             depot.reset();
             if (outputs) outputs->release();
-            for (const auto &name : {"mirror", "depot", "recovered", "final-input", "spill", "result.tmp.parquet", "result-files.tmp"}) {
-                if (preserve_publication_staging && (std::string(name) == "result.tmp.parquet" || std::string(name) == "result-files.tmp")) {
+            for (const auto &name : {"mirror", "depot", "recovered", "final-input", "spill", "result.tmp.parquet", "result-files.tmp", "result-remote.tmp"}) {
+                if (preserve_publication_staging && (std::string(name) == "result.tmp.parquet" || std::string(name) == "result-files.tmp" || std::string(name) == "result-remote.tmp")) {
                     log << "local " << name << " retained for publication recovery\n"; continue;
                 }
                 std::error_code error;
@@ -830,6 +848,40 @@ struct NetworkCoordinator::Impl {
         return marker;
     }
 
+    fs::path finish_remote_partitioned(const std::vector<Selected> &selected, uint32_t port) {
+        check_cancelled();
+        auto &files=remote_result_files;
+        for (const auto &item : selected) for (size_t i=0;i<item.local.outputs.size();++i) {
+            const auto &file=item.local.outputs[i];if(file.port!=port)continue;
+            check(files.size()<10000,"remote result file limit");
+            check_cancelled();
+            const auto key=remote_task_key(item.local.identity)+"-result-"+std::to_string(i)+"-held";
+            files.push_back({item.local.identity,static_cast<uint32_t>(i),item.worker.endpoint,item.worker.incarnation,
+                key,file.bytes,item.sha256.at(i)});
+            const auto held=NetworkClient(item.worker.endpoint,std::max(3000,options.rpc_timeout_ms))
+                .retain_result(item.worker.incarnation,item.local,static_cast<uint32_t>(i),item.sha256.at(i),3600000);
+            check(held==key,"unexpected retained result key");
+        }
+        check(!files.empty(),"empty remote result selection");
+        std::ostringstream marker;
+        marker << "CSPARK_REMOTE_RESULT 1\n" << std::quoted(query) << ' ' << files.size() << '\n';
+        for(const auto &file:files) {
+            check_cancelled();
+            NetworkClient(file.owner,std::max(3000,options.rpc_timeout_ms)).renew_result(file.incarnation,file.key,3600000);
+            marker << file.identity.stage_id << ' ' << file.identity.task_id << ' ' << file.identity.attempt_id << ' '
+                << file.output << ' ' << std::quoted(file.owner.str()) << ' ' << std::quoted(file.incarnation) << ' '
+                << std::quoted(file.key) << ' ' << file.bytes << ' ' << std::quoted(file.sha256) << '\n';
+        }
+        const auto text=marker.str();check(text.size()<=4*1024*1024,"remote result manifest exceeds limit");
+        const auto staged=job/"result-remote.tmp";
+        {std::ofstream out(staged);out<<text;out.close();check(bool(out),"cannot stage remote result");}
+        std::lock_guard<std::mutex> lock(terminal_mutex);check_cancelled();
+        write_query_fence(job,query,QueryFence::Publishing);
+        save_query_publication(job,query,"result-remote.txt",staged);
+        publish_local_file(staged,job/"result-remote.txt");
+        terminal=true;
+        return job/"result-remote.txt";
+    }
     fs::path finish_partitioned(const std::vector<Selected> &selected, uint32_t port) {
         check_cancelled();
         check(fs::create_directory(job / "result-data"), "partitioned result directory already exists");
@@ -985,6 +1037,12 @@ std::vector<fs::path> NetworkCoordinator::execute_partitioned(const ExecutionPla
     // entire result after publication and outside the cancellable preparation.
     check(!impl_->partitioned_files.empty(), "partitioned execution did not publish its files");
     return std::move(impl_->partitioned_files);
+}
+std::vector<RemoteResultFile> NetworkCoordinator::execute_remote_partitioned(const ExecutionPlan &plan) {
+    impl_->partitioned_result=true;impl_->remote_result=true;
+    execute(plan);
+    check(!impl_->remote_result_files.empty(),"remote execution did not publish its files");
+    return std::move(impl_->remote_result_files);
 }
 std::vector<ResultManifest> NetworkCoordinator::execute_table(const ExecutionPlan &plan, NativeWriteCallbacks native) {
     check(bool(native.prepare) == bool(native.confirm), "incomplete native write callbacks");

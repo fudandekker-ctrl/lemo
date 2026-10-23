@@ -349,6 +349,16 @@ Master QueryService release 在结果地址仍有发送者时明确失败并要�
 
 维护未运行检查代码：真实 Worker 多输出成功后保留并幂等重试，摘要/manifest 改变及旧代续租拒绝，普通 close 清理原地址但保留地址仍读出同一摘要，显式重复释放成功且不得续租复活，无续租的另一保留最终拒绝下载并可幂等清理。仅源码与差异核对，未编译、未运行构建/测试/基准或运行验收；完整正常入口与恢复组合未完成，整体目标保持进行中。
 
+## 远端结果交接：Master 选择发布及恢复证明（2026-10-24）
+
+对照 [Spark v4.0.1 RDD.toLocalIterator](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/rdd/RDD.scala#L988-L1000) 的逐分区消费职责，继续把本原型最终文件与集中下载解耦；本片不实现 Spark RDD API，也不以其逐分区重新提交作业替代已发布结果。NetworkCoordinator 新增 execute_remote_partitioned，沿用正常规划/调度/有效选择，跳过最终 payload 下载，只对结果 port 的完整选中 manifest/摘要向原 Worker 保留；续租确认后在原 terminal mutex/Publishing fence/receipt 下发布 result-remote.txt。暂存清单 4 MiB/10000 条上限，明示 RemotePartitionedQuery context，不改变本地 PartitionedQuery 或表写入模式。
+
+远端清单逐项记录 TaskIdentity、manifest 输出下标、端点/进程代、确定性保留 key、bytes/SHA。read_remote_result 稳定读取并严格解析完整清单，拒绝重复、错误 key/摘要、越界数字及尾部垃圾。恢复核对所有有效计划结果任务恰好有一份未失效选择，清单条数及每项的 owner/incarnation/bytes/SHA 必须匹配磁盘选择回执；缺证明、模式不符或不完整拒绝。PublishedQueryArtifact.remote_result 明确区分清单，恢复确认选择发布事实而非 Worker 当前数据可用性；不在检查中修改远端租约，消费端必须再确认并校验 payload。
+
+未发布保留记录在调用 hold 前就记入本实例，失败清理以 command 21 release_query 按 Worker 批量回收，避免逐文件清理往返；Worker 用原独立保留 query 字段定位并排空，重复释放幂等。Publishing 不确定或清单已发布时不撤销引用；原结果清理仍关闭普通 Worker 查询、释放调度和中间数据，独立保留不占计算槽。断线/未知 hold 回复等残留由 1 小时 TTL 保守兜底；保留/续租失败目前明确使发布前查询失败，未新增专门的最终保留失败重算策略。
+
+维护未运行的实际规划链检查：普通绑定来源经 lower_bound_plan 和真实 Worker 执行远端交接，确认有清单、无 final-input/result-data，本实例释放目录锁后检查发布恢复及 remote_result 模式标记；删除选择证明或改 delivery context 拒绝恢复；普通任务关闭后独立地址仍下载同一 SHA，批量重复释放幂等。未编译、未运行构建/测试/基准或运行验收；QueryService/PG 入口仍为原本地分区模式，游标逐分区获取、后台续租、容量及消费释放接入继续进行，不能据本执行 API 宣称用户链路已完成。
+
 ## 验证状态（当前）
 
 遵守用户当前约束：仅编辑代码、维护检查代码并做只读源码/差异核对；未启动构建、测试、基准或运行验收。当前改动未编译、未运行验证，历史通过不覆盖本批。目标保持进行中。

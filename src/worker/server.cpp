@@ -111,6 +111,7 @@ struct WorkerServer::Impl {
         uint64_t bytes;
         std::string sha256;
         std::string manifest_sha256;
+        std::string query;
         std::chrono::steady_clock::time_point deadline;
         bool retiring = false;
     };
@@ -305,6 +306,15 @@ struct WorkerServer::Impl {
         std::string rest((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         if (command == result_lease_command) {
             std::istringstream input(rest);std::string verb;input>>verb;
+            if(verb=="release_query") {
+                const auto query=quoted(input);finish(input);remote_task_key({query,0,0,0});
+                std::lock_guard<std::mutex> lock(mutex);bool drained=true;
+                for(auto it=retained_results.begin();it!=retained_results.end();) {
+                    const auto current=it++;
+                    if(current->second.query==query && !release_retained(current->first))drained=false;
+                }
+                reply(0,drained?"released":"draining");return response;
+            }
             if(verb=="release") {
                 const auto key=quoted(input);finish(input);require(valid_key(key),"invalid result lease key");
                 std::lock_guard<std::mutex> lock(mutex);
@@ -363,7 +373,7 @@ struct WorkerServer::Impl {
             require(retained_results.size()<4096 && file.bytes<=retained_limit-retained_bytes,"retained result capacity exhausted");
             const auto path=session_root/"results"/(key+".parquet");
             require(!fs::exists(fs::symlink_status(path)),"retained result path already exists");
-            retained_results.emplace(key,RetainedResult{path,file.bytes,digest,manifest_digest,
+            retained_results.emplace(key,RetainedResult{path,file.bytes,digest,manifest_digest,manifest.identity.query_id,
                 std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms)});
             retained_bytes+=file.bytes;
             bool linked=false;

@@ -33,7 +33,7 @@ enum class QueryFence { None, Cancelled, Failed, Publishing };
 // Immutable terminal intent, serialized by the coordinator's terminal mutex/lease.
 void write_query_fence(const std::filesystem::path &directory, const std::string &query, QueryFence fence);
 QueryFence read_query_fence(const std::filesystem::path &directory, const std::string &query);
-enum class QueryExecutionMode { Query, LocalTable, RemoteTable, PartitionedQuery };
+enum class QueryExecutionMode { Query, LocalTable, RemoteTable, PartitionedQuery, RemotePartitionedQuery };
 struct QueryExecutionContext {
     QueryExecutionMode mode = QueryExecutionMode::Query;
     NetworkOptions options;
@@ -74,17 +74,20 @@ LocalSelectionCheck check_local_selection(const std::filesystem::path &directory
 LocalSelectionCheck fetch_remote_selection(const std::filesystem::path &directory,
                                           const CoordinatorCheckpoint &checkpoint, const TaskIdentity &identity,
                                           int timeout_ms = 3000);
-// Records expected bytes before final publication. Only the three fixed query artifacts are allowed.
+// Records expected bytes before final publication. Only fixed query artifacts are allowed.
 void save_query_publication(const std::filesystem::path &directory, const std::string &query,
                             const std::string &artifact, const std::filesystem::path &staged);
 struct PublishedQueryArtifact {
     std::filesystem::path path;
     bool table_handoff = false; // Handoff publication does not prove a table commit.
+    bool remote_result = false; // Selection proof only; consumers must check/renew Worker leases.
 };
 // Bounded marker parsing and complete payload fingerprint validation. The marker
 // is covered separately by the ordinary query publication receipt.
 std::vector<std::filesystem::path> read_partitioned_result(
     const std::filesystem::path &directory, const std::string &query);
+// Parse a bounded remote selection; availability is separate from publication.
+std::vector<RemoteResultFile> read_remote_result(const std::filesystem::path &directory, const std::string &query);
 struct QueryPublicationCheck {
     std::optional<PublishedQueryArtifact> artifact;
     std::string reason;

@@ -1,6 +1,8 @@
 #include "cspark/worker/client.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/storage/immutable_file.hpp"
+#include "cspark/common/wire_text.hpp"
+#include <set>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -282,7 +284,7 @@ LocalSelectionCheck fetch_remote_selection(const std::filesystem::path &director
 }
 namespace {
 bool query_artifact(const std::string &name) {
-    return name == "result.parquet" || name == "result-files.txt" || name == "table-output/selected.txt" || name == "table-output/selected-remote.txt";
+    return name == "result.parquet" || name == "result-files.txt" || name == "result-remote.txt" || name == "table-output/selected.txt" || name == "table-output/selected-remote.txt";
 }
 std::string publication_text(const std::string &query, const std::string &artifact, const FileFingerprint &hash) {
     std::ostringstream out;
@@ -368,6 +370,38 @@ std::vector<std::filesystem::path> read_partitioned_result(const std::filesystem
     require(in.eof(), "trailing result marker content");
     return result;
 }
+std::vector<RemoteResultFile> read_remote_result(const std::filesystem::path &directory, const std::string &query) {
+    const auto path=directory/"result-remote.txt";
+    const auto before=fingerprint_local_file(path);
+    require(before.bytes>0 && before.bytes<=4*1024*1024,"remote result marker exceeds limit");
+    std::string text(static_cast<size_t>(before.bytes),'\0');
+    {std::ifstream in(path,std::ios::binary);in.read(text.data(),static_cast<std::streamsize>(text.size()));
+        require(bool(in) && in.peek()==EOF,"remote result marker size changed");}
+    const auto after=fingerprint_local_file(path);
+    require(before.bytes==after.bytes && before.sha256==after.sha256 && text.find('\0')==std::string::npos,
+        "remote result marker changed");
+    std::istringstream in(text);std::string magic,version,count_text;
+    require(bool(in>>magic>>version) && magic=="CSPARK_REMOTE_RESULT" && version=="1" &&
+        wire_text::quoted(in)==query,"invalid remote result marker identity");
+    require(bool(in>>count_text),"missing remote result count");
+    const auto count=wire_text::integer(count_text,10000);require(count>0,"empty remote result selection");
+    const auto number=[&](uint64_t limit) {std::string value;require(bool(in>>value),"missing remote result number");return wire_text::integer(value,limit);};
+    std::vector<RemoteResultFile> files;std::set<std::string> seen;
+    for(uint64_t i=0;i<count;++i) {
+        RemoteResultFile file;file.identity.query_id=query;
+        file.identity.stage_id=static_cast<uint32_t>(number(UINT32_MAX));
+        file.identity.task_id=static_cast<uint32_t>(number(UINT32_MAX));
+        file.identity.attempt_id=static_cast<uint32_t>(number(UINT32_MAX));
+        file.output=static_cast<uint32_t>(number(9999));
+        file.owner=Endpoint::parse(wire_text::quoted(in));file.incarnation=wire_text::quoted(in);file.key=wire_text::quoted(in);
+        file.bytes=number(UINT64_MAX);file.sha256=wire_text::quoted(in);
+        require(wire_text::valid_key(file.incarnation) && file.key==remote_task_key(file.identity)+"-result-"+std::to_string(file.output)+"-held" &&
+            wire_text::valid_key(file.key) && file.sha256.size()==64 && file.sha256.find_first_not_of("0123456789abcdef")==std::string::npos &&
+            seen.insert(file.key).second,"invalid or duplicate remote result reference");
+        files.push_back(std::move(file));
+    }
+    wire_text::finish(in);return files;
+}
 QueryPublicationCheck check_query_publication(const std::filesystem::path &directory,
                                              const CoordinatorCheckpoint &checkpoint) {
     require(bool(checkpoint.lease), "recovery lease required");
@@ -377,6 +411,8 @@ QueryPublicationCheck check_query_publication(const std::filesystem::path &direc
         const auto &artifact = saved.artifact;
         if (checkpoint.context && checkpoint.context->mode == QueryExecutionMode::PartitionedQuery)
             require(artifact == "result-files.txt", "partitioned context requires partitioned publication");
+        if (checkpoint.context && checkpoint.context->mode == QueryExecutionMode::RemotePartitionedQuery)
+            require(artifact == "result-remote.txt", "remote partitioned context requires remote publication");
         const auto bytes = saved.hash.bytes;
         const auto &digest = saved.hash.sha256;
         const auto path = std::filesystem::absolute(directory).lexically_normal() / artifact;
@@ -386,7 +422,35 @@ QueryPublicationCheck check_query_publication(const std::filesystem::path &direc
             require(checkpoint.context && checkpoint.context->mode == QueryExecutionMode::PartitionedQuery, "result mode differs from context");
             read_partitioned_result(directory, checkpoint.query_id);
         }
-        return {PublishedQueryArtifact{path, artifact == "table-output/selected.txt" || artifact == "table-output/selected-remote.txt"}, {}};
+        if (artifact == "result-remote.txt") {
+            require(checkpoint.context && checkpoint.context->mode==QueryExecutionMode::RemotePartitionedQuery,"remote result mode differs from context");
+            const auto files=read_remote_result(directory,checkpoint.query_id);
+            std::map<std::string,RemoteResultFile> expected;
+            std::set<uint32_t> planned_tasks,selected_tasks;
+            for(const auto &stage:checkpoint.plan.stages) if(stage.id==checkpoint.plan.result_stage)
+                for(const auto &task:stage.tasks)planned_tasks.insert(task.id);
+            require(!planned_tasks.empty(),"remote result stage missing");
+            for(const auto &attempt:checkpoint.attempts) {
+                if(attempt.invalidated || !attempt.selected || attempt.identity.stage_id!=checkpoint.plan.result_stage)continue;
+                require(planned_tasks.count(attempt.identity.task_id) && selected_tasks.insert(attempt.identity.task_id).second,
+                    "remote result task selection differs from effective plan");
+                for(size_t i=0;i<attempt.selected->outputs.size();++i) {
+                    const auto &output=attempt.selected->outputs[i];if(output.port!=checkpoint.plan.result_port)continue;
+                    require(i<attempt.output_sha256.size(),"remote result lacks selected digest");
+                    const auto key=remote_task_key(attempt.identity)+"-result-"+std::to_string(i)+"-held";
+                    require(expected.emplace(key,RemoteResultFile{attempt.identity,static_cast<uint32_t>(i),attempt.worker,
+                        attempt.incarnation,key,output.bytes,attempt.output_sha256[i]}).second,"duplicate remote result proof");
+                }
+            }
+            require(planned_tasks==selected_tasks && expected.size()==files.size(),"remote result selection differs from receipts");
+            for(const auto &file:files) {
+                const auto found=expected.find(file.key);
+                require(found!=expected.end() && found->second.owner.str()==file.owner.str() && found->second.incarnation==file.incarnation &&
+                    found->second.bytes==file.bytes && found->second.sha256==file.sha256,"remote result differs from selected receipt");
+            }
+        }
+        return {PublishedQueryArtifact{path, artifact == "table-output/selected.txt" || artifact == "table-output/selected-remote.txt",
+            artifact == "result-remote.txt"}, {}};
     } catch (const std::exception &error) {
         return {{}, std::string("query publication unconfirmed: ") + error.what()};
     }
@@ -404,7 +468,8 @@ QueryPublicationCheck resume_query_publication(const std::filesystem::path &dire
         require(!std::filesystem::exists(std::filesystem::symlink_status(target)), "unconfirmed destination already exists; will not overwrite");
         const auto staged_name = receipt.artifact == "result.parquet" ? "result.tmp.parquet" :
             (receipt.artifact == "result-files.txt" ? "result-files.tmp" :
-                (receipt.artifact == "table-output/selected.txt" ? "table-selected.tmp" : "remote-table-selected.tmp"));
+                (receipt.artifact == "result-remote.txt" ? "result-remote.tmp" :
+                    (receipt.artifact == "table-output/selected.txt" ? "table-selected.tmp" : "remote-table-selected.tmp")));
         const auto staged = directory / staged_name;
         const auto actual = fingerprint_local_file(staged);
         require(actual.bytes == receipt.hash.bytes && actual.sha256 == receipt.hash.sha256,
