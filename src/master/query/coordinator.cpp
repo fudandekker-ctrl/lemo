@@ -428,7 +428,12 @@ struct NetworkCoordinator::Impl {
                 RemoteFile file;
                 if (!input.producer) file = external.at(input.file);
                 else {
-                    file = outputs->input(*input.producer);
+                    std::string sha256;
+                    file = outputs->input(*input.producer, &sha256);
+                    const auto index = static_cast<uint32_t>(request.files.size());
+                    for (const auto &port : task.input_ports) if (port.kind == PartitionReadKind::Broadcast &&
+                        std::find(port.inputs.begin(), port.inputs.end(), index) != port.inputs.end())
+                        request.broadcast_inputs.emplace(index, sha256);
                 }
                 request.spec.inputs.push_back({fs::path("/network") /
                     ("input-" + std::to_string(request.files.size()) + ".parquet"), file.bytes});

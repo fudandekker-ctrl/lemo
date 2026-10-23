@@ -258,7 +258,7 @@ struct WorkerServer::Impl {
             std::ostringstream out;
             std::lock_guard<std::mutex> lock(mutex);
             out << "CSPARK_WORKER_INVENTORY 2 " << std::quoted(stable_worker_id) << ' '
-                << std::quoted(DuckDBExecutor::version()) << " 3 6 \"duckdb_hash_1_4_3\" "
+                << std::quoted(DuckDBExecutor::version()) << " 3 7 \"duckdb_hash_1_4_3\" "
                 << execution_slots << ' ' << resource_status.effective.threads << ' '
                 << resource_status.effective.memory_bytes;
             std::vector<std::string> active;
@@ -555,7 +555,9 @@ struct WorkerServer::Impl {
             for (size_t i = 0; i < entry->request.files.size(); ++i) {
                 check_cancel();
                 if (!spec.inputs[i].uri.empty() || spec.inputs[i].empty) continue;
-                reads.push_back({static_cast<uint32_t>(i), entry->request.files[i], folder / "inputs" / (std::to_string(i) + ".parquet")});
+                const auto digest = entry->request.broadcast_inputs.find(static_cast<uint32_t>(i));
+                reads.push_back({static_cast<uint32_t>(i), entry->request.files[i], folder / "inputs" / (std::to_string(i) + ".parquet"),
+                    digest == entry->request.broadcast_inputs.end() ? std::string{} : digest->second});
             }
             std::mutex measurements;
             ShuffleReader{}.fetch_many(reads, read_budget, check_cancel, [&](uint32_t i, uint64_t elapsed, bool succeeded) {

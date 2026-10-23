@@ -17,9 +17,11 @@ M02 新增 `CSPARK_TASK 2` 与 `operation local_plan`；旧 SQL 任务仍按 v1 
 
 `CSPARK_RESULT 2` 的每条 `output` 比 v1 多一个前导端口 ID，随后为分区、路径、行数、字节数。本地文件名为 `port-P-part-B.parquet`；网络对象为 `<attempt-key>-port-P-part-B`。`validate_result_layout` 统一用于本地验收、Coordinator 远程验收和 Attempt 检查点恢复；局部计划中的必需输出必须进入本次派发契约，未请求的可选输出可省略；此次派发声明的所有输出端口及全部布局桶均须完整，不接受不同端口/Attempt 的拼接。
 
-Worker 在临时目录中执行全部输出根，再发布一份完整清单及整个目录；后一个根失败会删除此前产生的全部候选输出，不产生成功清单。WorkerServer 仅在所有对象登记成功后返回 succeeded；查询释放按完整 Attempt 前缀清理所有端口。Task v2 / Result v2 不与 v1 操作混用，未知版本在执行前拒绝；v1 资料仍走原有恢复路径。Worker inventory 的 `task_protocol=3` 表示支持 Task v1/v2/v3，新 master 集群准入要求 3，旧 Worker 须升级。远程封装支持 v5/v6。
+Worker 在临时目录中执行全部输出根，再发布一份完整清单及整个目录；后一个根失败会删除此前产生的全部候选输出，不产生成功清单。WorkerServer 仅在所有对象登记成功后返回 succeeded；查询释放按完整 Attempt 前缀清理所有端口。Task v2 / Result v2 不与 v1 操作混用，未知版本在执行前拒绝；v1 资料仍走原有恢复路径。Worker inventory 的 `task_protocol=3` 表示支持 Task v1/v2/v3，新 master 集群准入要求 3，旧 Worker 须升级。远程封装支持 v1–v7，托管节点能力须为 Remote 7。
 
 ## Parquet 范围任务 v3
+
+广播来源证明由外层 Remote v7 承载，不改变 Task v3 的行号范围语义，见下节。
 
 存在范围输入的 `local_plan` 任务写为 `CSPARK_TASK 3`。结构沿用 v2，每条 input/object/empty 后追加 `range 0`，或 `range 1 BEGIN END`。范围是单文件从 0 开始的半开行号区间，必须满足 `0 <= BEGIN < END <= INT64_MAX`；空输入及旧 SQL 操作不得携带范围。无范围任务保持 v1/v2 编码；Result 格式不变。未知版本在执行前拒绝，不能忽略范围后读取完整文件。
 
@@ -28,6 +30,14 @@ Worker 使用固定 DuckDB v1.4.3 `read_parquet(file_row_number=true)`，在源�
 Worker 本地构造 DuckDB 原生逻辑树并通过 PendingQuery 流式执行；输出用同一共享实例中的独立临时表连接承接批次，仍共享实例线程、内存和 spill 预算。输入及输出 Schema 的非空和 DECIMAL 精度约束检查不依赖生成计算 SQL。局部表达式支持显式类型的 Coalesce，用于最终 COUNT 的空输入归零；安全加宽转换可保留在片段内，可能溢出的转换/运算须先形成输出验收边界。Hash 布局分桶和 Parquet COPY 是输出适配，仍沿用固定 DuckDB v1.4.3 Hash 语义。表提交不属于此操作。
 
 默认 Stage/Task 主路径、PG 双来源入口及默认便利构造器均已迁移到类型化计划。完整交付范围与最终验证见 [M02 交付](work-items/M02-result.md)，开发历史见 [实施进度](work-items/M02-progress.md)。后文 SQL 算子及取模布局描述仅属于 v1 显式兼容路径。
+
+## 广播来源证明：Remote v7
+
+Master 从任务 Broadcast 读取端口取得输入索引，并从唯一有效输出 Tracker 取得对应完整块 SHA256。非空 `RemoteTask::broadcast_inputs` 写为 Remote v7：沿用 v5 的来源分类、publication 标记和 registration（允许为空），末尾追加 `broadcast_inputs N` 及 N 条 `INDEX "sha256"`。该版本只用于 LocalPlan 的完整 Exchange 文件，拒绝 URI/empty/range、非 Exchange 来源、非法或重复索引和非法摘要；native_write 仍使用原 v6，不与广播输入混用。无广播证明的任务保持原 v1–v6 编码，读取继续支持这些旧版本。
+
+Worker 下载后核对完整块字节和 SHA256，再计为成功逻辑输入；不符按输入索引报告 FetchFailed。恢复除原来源检查外，还核对已标记索引属于保存计划中的 Broadcast 端口，且摘要等于其原选中生产回执。旧请求没有此标记则保持普通下载，不据此获得复用资格。
+
+新 Worker inventory 声明 remote_protocol=7，托管集群准入要求 Task 3 / Remote 7；旧节点须升级。这里只贯通来源与完整性契约，当前还没有 Worker 广播缓存或下载去重。新代码未编译、未运行验证。
 
 ## v1 任务描述
 

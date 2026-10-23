@@ -3,13 +3,14 @@
 #include "cspark/protocol/worker_resources.hpp"
 #include "cspark/transport/endpoint.hpp"
 #include <optional>
+#include <map>
 
 namespace cspark {
 struct WorkerCapacity { uint32_t slots = 0, running = 0, queued = 0; };
 struct WorkerInventory {
     std::string worker_id;
     std::string duckdb_version;
-    uint32_t task_protocol = 3, remote_protocol = 6;
+    uint32_t task_protocol = 3, remote_protocol = 7;
     std::string hash_semantics;
     uint32_t slots = 0;
     uint64_t threads = 0, memory_bytes = 0;
@@ -41,6 +42,8 @@ struct RemoteTask {
     std::string registration = {};
     // Opaque, bounded connector write context; never a Catalog publication.
     std::string native_write = {};
+    // Broadcast input index -> digest of the currently selected immutable block.
+    std::map<uint32_t, std::string> broadcast_inputs = {};
 };
 
 std::string remote_task_key(const TaskIdentity &id);

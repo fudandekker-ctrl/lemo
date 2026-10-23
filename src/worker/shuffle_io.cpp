@@ -5,6 +5,7 @@
 #include <thread>
 #include <chrono>
 #include "cspark/common/cancellation.hpp"
+#include "cspark/storage/immutable_file.hpp"
 
 namespace cspark {
 namespace {
@@ -88,7 +89,16 @@ void ShuffleReader::fetch_many(const std::vector<ShuffleReadRequest> &requests, 
                 const auto elapsed = [&] {
                     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-start).count());
                 };
-                try { fetch(request.input, request.source, request.destination, check); }
+                try {
+                    fetch(request.input, request.source, request.destination, check);
+                    if (!request.expected_sha256.empty()) {
+                        check();
+                        const auto actual = fingerprint_local_file(request.destination);
+                        check();
+                        if (actual.bytes != request.source.bytes || actual.sha256 != request.expected_sha256)
+                            throw ShuffleFetchFailure(request.input, "broadcast input digest differs from selected output");
+                    }
+                }
                 catch (...) { finished(request.input, elapsed(), false); throw; }
                 finished(request.input, elapsed(), true);
             }

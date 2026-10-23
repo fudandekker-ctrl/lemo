@@ -25,7 +25,7 @@ public:
     std::vector<TaskIdentity> on_worker(const SchedulingWorker &worker) const;
     void retire() { shuffle_.retire(); }
     void release() { shuffle_.release(); }
-    RemoteFile input(const ProducerPartition &producer) const;
+    RemoteFile input(const ProducerPartition &producer, std::string *sha256 = nullptr) const;
     // Null means a stale failure against an already replaced output. An absent
     // selected producer still returns its stage, deduplicating an ongoing repair.
     struct InputLoss { uint32_t stage; std::optional<TaskIdentity> identity; };

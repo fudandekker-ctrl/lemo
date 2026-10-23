@@ -27,6 +27,7 @@ struct ShuffleReadRequest {
     uint32_t input;
     RemoteFile source;
     std::filesystem::path destination;
+    std::string expected_sha256 = {};
 };
 // The existing file backend: primary then mirror, full immutable files. The same
 // adapter serves downloaded Source inputs; URI/empty bindings bypass it.

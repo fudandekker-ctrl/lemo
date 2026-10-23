@@ -24,9 +24,18 @@ std::string encode_remote_task(const RemoteTask &task) {
         require(valid_key(key + output_suffix(task.spec.operation, port.port, partition)), "output artifact key too long");
     }
     std::ostringstream out;
-    const bool classified = !task.native_write.empty() || !task.registration.empty() || std::any_of(task.files.begin(), task.files.end(), [](const auto &file) { return file.origin != InputOrigin::Unknown; });
+    const bool broadcast = !task.broadcast_inputs.empty();
+    for (const auto &entry : task.broadcast_inputs) {
+        require(task.spec.operation == TaskOperation::LocalPlan && entry.first < task.files.size(), "invalid broadcast input index");
+        const auto &input = task.spec.inputs[entry.first];
+        require(!input.empty && input.uri.empty() && !input.range && task.files[entry.first].origin == InputOrigin::ExchangeOutput,
+            "broadcast requires a whole Exchange block");
+        require(entry.second.size() == 64 && entry.second.find_first_not_of("0123456789abcdef") == std::string::npos,
+            "invalid broadcast input digest");
+    }
+    const bool classified = broadcast || !task.native_write.empty() || !task.registration.empty() || std::any_of(task.files.begin(), task.files.end(), [](const auto &file) { return file.origin != InputOrigin::Unknown; });
     const bool objects = classified || task.publication.has_value() || std::any_of(task.spec.inputs.begin(), task.spec.inputs.end(), [](const auto &input) { return !input.uri.empty() || input.empty; });
-    out << "CSPARK_REMOTE " << (!task.native_write.empty() ? 6 : (!task.registration.empty() ? 5 : (classified ? 4 : (task.publication ? 3 : (objects ? 2 : 1))))) << '\n' << std::quoted(encode_task_spec(task.spec)) << '\n' << task.files.size() << '\n';
+    out << "CSPARK_REMOTE " << (broadcast ? 7 : (!task.native_write.empty() ? 6 : (!task.registration.empty() ? 5 : (classified ? 4 : (task.publication ? 3 : (objects ? 2 : 1)))))) << '\n' << std::quoted(encode_task_spec(task.spec)) << '\n' << task.files.size() << '\n';
     for (size_t i = 0; i < task.files.size(); ++i) {
         const auto &file = task.files[i];
         if (!task.spec.inputs[i].uri.empty() || task.spec.inputs[i].empty) {
@@ -55,7 +64,7 @@ std::string encode_remote_task(const RemoteTask &task) {
         out << "publication " << std::quoted(target.catalog.str()) << ' ' << std::quoted(target.request_id) << ' '
             << std::quoted(target.uri) << '\n';
     }
-    if (!task.registration.empty() || !task.native_write.empty()) {
+    if (broadcast || !task.registration.empty() || !task.native_write.empty()) {
         require(task.registration.empty() || valid_key(task.registration), "invalid cluster registration");
         out << "registration " << std::quoted(task.registration) << '\n';
     }
@@ -63,13 +72,17 @@ std::string encode_remote_task(const RemoteTask &task) {
         require(!task.publication && task.spec.operation == TaskOperation::WriteTable && task.native_write.size() <= 16384 && task.native_write.find('\0') == std::string::npos, "invalid native write context");
         out << "native_write " << std::quoted(task.native_write) << '\n';
     }
+    if (broadcast) {
+        out << "broadcast_inputs " << task.broadcast_inputs.size() << '\n';
+        for (const auto &entry : task.broadcast_inputs) out << entry.first << ' ' << std::quoted(entry.second) << '\n';
+    }
     return out.str();
 }
 
 RemoteTask decode_remote_task(const std::string &text) {
     std::istringstream in(text);
     std::string name, version, count;
-    require(bool(in >> name >> version) && name == "CSPARK_REMOTE" && (version == "1" || version == "2" || version == "3" || version == "4" || version == "5" || version == "6"), "unsupported remote task");
+    require(bool(in >> name >> version) && name == "CSPARK_REMOTE" && (version == "1" || version == "2" || version == "3" || version == "4" || version == "5" || version == "6" || version == "7"), "unsupported remote task");
     RemoteTask task;
     task.spec = decode_task_spec(quoted(in));
     require(bool(in >> count), "missing input count");
@@ -85,7 +98,7 @@ RemoteTask decode_remote_task(const std::string &text) {
             require(kind == "file" && task.spec.inputs[i].uri.empty() && !task.spec.inputs[i].empty, "invalid file marker");
         } else require(task.spec.inputs[i].uri.empty() && !task.spec.inputs[i].empty, "object input requires remote v2");
         RemoteFile file;
-        if (version == "4" || version == "5" || version == "6") {
+        if (version == "4" || version == "5" || version == "6" || version == "7") {
             std::string origin; in >> origin;
             require(origin == "source" || origin == "exchange" || origin == "unknown", "invalid input origin");
             file.origin = origin == "source" ? InputOrigin::CoordinatorSource :
@@ -102,7 +115,7 @@ RemoteTask decode_remote_task(const std::string &text) {
         task.files.push_back(std::move(file));
     }
     bool has_publication = version == "3";
-    if (version == "4" || version == "5" || version == "6") {
+    if (version == "4" || version == "5" || version == "6" || version == "7") {
         std::string marker, flag; in >> marker >> flag;
         require(marker == "has_publication" && (flag == "0" || flag == "1"), "invalid publication flag");
         has_publication = flag == "1";
@@ -112,13 +125,23 @@ RemoteTask decode_remote_task(const std::string &text) {
         RemoteTableWrite target; target.catalog = Endpoint::parse(quoted(in));
         target.request_id = quoted(in); target.uri = quoted(in); task.publication = std::move(target);
     }
-    if (version == "5" || version == "6") {
+    if (version == "5" || version == "6" || version == "7") {
         std::string marker; in >> marker; require(marker == "registration", "missing cluster registration");
-        task.registration = quoted(in); require((version == "6" && task.registration.empty()) || valid_key(task.registration), "invalid cluster registration");
+        task.registration = quoted(in); require(((version == "6" || version == "7") && task.registration.empty()) || valid_key(task.registration), "invalid cluster registration");
     }
     if (version == "6") {
         std::string marker; in >> marker; require(marker == "native_write", "missing native write context");
         task.native_write = quoted(in); require(!task.native_write.empty(), "empty native write context");
+    }
+    if (version == "7") {
+        std::string marker, size; in >> marker >> size;
+        require(marker == "broadcast_inputs", "missing broadcast inputs");
+        const auto count = integer(size, 10000); require(count > 0, "empty broadcast inputs");
+        for (uint64_t i = 0; i < count; ++i) {
+            std::string index; require(bool(in >> index), "missing broadcast index");
+            const auto value = static_cast<uint32_t>(integer(index, UINT32_MAX));
+            require(task.broadcast_inputs.emplace(value, quoted(in)).second, "duplicate broadcast index");
+        }
     }
     finish(in);
     encode_remote_task(task);

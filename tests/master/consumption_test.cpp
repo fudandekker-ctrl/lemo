@@ -52,7 +52,7 @@ private:
         check(session==incarnation(),"terminal Worker session mismatch");
         if(command==inventory_command)
             return {0,"CSPARK_WORKER_INVENTORY 1 \"terminal-worker\" "+quote(DuckDBExecutor::version())+
-                " 3 6 \"duckdb_hash_1_4_3\" 1 1 64000000 0"};
+                " 3 7 \"duckdb_hash_1_4_3\" 1 1 64000000 0"};
         if(command==submit_command) {
             in>>std::ws;const auto request=decode_remote_task(std::string(std::istreambuf_iterator<char>(in),{}));
             const auto key=remote_task_key(request.spec.identity)+"-part-0";

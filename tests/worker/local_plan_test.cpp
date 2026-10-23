@@ -130,6 +130,15 @@ void reader_contract(const std::filesystem::path &directory) {
     try { reader.fetch_many({{17, file, directory/"prefetch-missing"}}, budget, []{}, [](uint32_t, uint64_t, bool){}); }
     catch (const ShuffleFetchFailure &error) { failed = error.input == 17; }
     require(failed, "prefetch lost FetchFailed input identity");
+    file.key = "block";
+    const auto digest = fingerprint_local_file(source).sha256;
+    reader.fetch_many({{19, file, directory/"digest-good", digest}}, budget, []{}, [](uint32_t, uint64_t, bool){});
+    failed = false; bool accepted = false;
+    try {
+        reader.fetch_many({{20, file, directory/"digest-bad", std::string(64, 'a')}}, budget, []{},
+            [&](uint32_t, uint64_t, bool success) { accepted |= success; });
+    } catch (const ShuffleFetchFailure &error) { failed = error.input == 20; }
+    require(failed && !accepted, "broadcast digest mismatch was counted as a successful input");
     const auto large = directory/"large-transfer";
     { std::ofstream output(large); output << std::string(200000, 'x'); }
     depot.publish("large-block", large);
@@ -183,6 +192,28 @@ int main() {
         aggregate.aggregates = {{LocalAggregateKind::Sum, column(0, join.schema[0])}};
         plan.nodes = {aggregate, right, join, left}; plan.outputs = {{5, 30, true}, {9, 40, true}};
         const auto decoded = decode_local_plan(encode_local_plan(plan));
+        {
+            RemoteTask broadcast;
+            broadcast.spec.identity = {"broadcast-wire", 1, 0, 0}; broadcast.spec.operation = TaskOperation::LocalPlan;
+            broadcast.spec.local_plan = decoded; broadcast.spec.output_directory = directory/"wire-output";
+            broadcast.spec.inputs = {{left_file, fs::file_size(left_file)}, {right_file, fs::file_size(right_file)}};
+            broadcast.spec.input_ports = {{3,{0}}, {7,{1}}};
+            broadcast.spec.output_ports = {{5,OutputLayout::Single,1,0,0}, {9,OutputLayout::Single,1,0,0}};
+            broadcast.files = {{{"127.0.0.1",1234},"left-block",fs::file_size(left_file),{},{},InputOrigin::ExchangeOutput},
+                {{"127.0.0.1",1234},"right-block",fs::file_size(right_file),{},{},InputOrigin::ExchangeOutput}};
+            broadcast.broadcast_inputs = {{1,fingerprint_local_file(right_file).sha256}};
+            const auto wire = encode_remote_task(broadcast);
+            require(wire.find("CSPARK_REMOTE 7") == 0 && decode_remote_task(wire).broadcast_inputs == broadcast.broadcast_inputs,
+                "broadcast digest contract lost in remote encoding");
+            const auto rejects_wire = [&](RemoteTask bad) {
+                bool rejected = false;
+                try { encode_remote_task(bad); } catch (const std::exception &) { rejected = true; }
+                require(rejected, "invalid broadcast contract accepted");
+            };
+            auto bad = broadcast; bad.broadcast_inputs = {{2,std::string(64,'a')}}; rejects_wire(bad);
+            bad = broadcast; bad.files[1].origin = InputOrigin::CoordinatorSource; rejects_wire(bad);
+            bad = broadcast; bad.broadcast_inputs[1] = "invalid"; rejects_wire(bad);
+        }
         std::vector<LocalInputBinding> inputs{{3, {left_file}, false}, {7, {right_file}, false}};
         require(executor.query(bind_local_output(decoded, inputs, 5)).rows == 4, "typed join duplicate/NULL bag semantics");
         std::string sum;

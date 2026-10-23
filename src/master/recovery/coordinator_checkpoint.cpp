@@ -156,6 +156,10 @@ CoordinatorCheckpoint load_coordinator_checkpoint(const std::filesystem::path &d
         auto expected = plan_task_spec(result.plan, stage, task, spec.identity, spec.output_directory);
         expected.inputs = spec.inputs;
         require(encode_task_spec(expected) == encode_task_spec(spec), "request differs from saved plan");
+        for (const auto &binding : attempt.request->broadcast_inputs)
+            require(std::any_of(task.input_ports.begin(), task.input_ports.end(), [&](const auto &port) {
+                return port.kind == PartitionReadKind::Broadcast && std::find(port.inputs.begin(), port.inputs.end(), binding.first) != port.inputs.end();
+            }), "broadcast binding differs from saved read kind");
         std::vector<std::optional<TaskIdentity>> inputs(task.inputs.size());
         std::map<std::pair<uint32_t, uint32_t>, uint32_t> producer_versions;
         for (size_t i = 0; i < task.inputs.size(); ++i) {
@@ -174,6 +178,12 @@ CoordinatorCheckpoint load_coordinator_checkpoint(const std::filesystem::path &d
             require(source != artifacts.end(), "input lacks a selected producer record");
             const auto &producer = *source->second.attempt;
             const auto &output = *source->second.file;
+            const auto broadcast = attempt.request->broadcast_inputs.find(static_cast<uint32_t>(i));
+            if (broadcast != attempt.request->broadcast_inputs.end()) {
+                const auto index = static_cast<size_t>(&output - producer.selected->outputs.data());
+                require(index < producer.output_sha256.size() && broadcast->second == producer.output_sha256[index],
+                    "broadcast digest differs from selected producer receipt");
+            }
             const auto &ref = *input.producer;
             require(producer.identity.stage_id == ref.stage_id && producer.identity.task_id == ref.task_id &&
                     output.partition == ref.partition && output.port == ref.port && file.owner.str() == producer.worker.str() &&

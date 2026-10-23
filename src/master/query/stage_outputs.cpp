@@ -83,9 +83,10 @@ bool StageOutputTracker::invalidate(const TaskIdentity &identity) {
 std::vector<SelectedStageOutput> StageOutputTracker::completed(uint32_t stage) const {
     return tracker_.stage_outputs(stage);
 }
-RemoteFile StageOutputTracker::input(const ProducerPartition &ref) const {
+RemoteFile StageOutputTracker::input(const ProducerPartition &ref, std::string *sha256) const {
     const auto block = ShuffleBlockResolver(shuffle_, tracker_).block(ref);
     require(block.has_value(), "selected producer missing");
+    if (sha256) *sha256 = block->sha256;
     return block->source;
 }
 std::vector<TaskIdentity> StageOutputTracker::on_worker(const SchedulingWorker &worker) const {
