@@ -145,6 +145,18 @@ struct WorkerServer::Impl {
     std::set<std::string> closed_queries;
     uint64_t total_executions = 0;
     WorkerTimings timing_totals;
+    // Acquire under mutex; all source-file reads finish before destruction.
+    struct MetadataRead {
+        Impl *owner;std::shared_ptr<Entry> entry;
+        ~MetadataRead() {
+            if(!entry)return;
+            try {
+                std::lock_guard<std::mutex> lock(owner->mutex);--entry->metadata_readers;
+                const auto &query=entry->request.spec.identity.query_id;
+                if(owner->closed_queries.count(query))owner->reap_query(query);
+            } catch (...) { /* Retain entries/ownership for a close retry. */ }
+        }
+    };
     std::vector<std::thread> execution_threads;
 
     Impl(Endpoint bind, const std::string &advertise, fs::path directory,
@@ -358,8 +370,10 @@ struct WorkerServer::Impl {
             // The ordinary output is immutable after success. Hash outside the
             // Worker lock, then recheck the same entry before creating its link.
             std::shared_ptr<Entry> entry;
+            MetadataRead reading{this,{}};
             {
                 std::lock_guard<std::mutex> lock(mutex);
+                if(stopping) {reply(2,"Worker stopping");return response;}
                 const auto held=retained_results.find(key);
                 if(held!=retained_results.end()) {
                     require(held->second.bytes==file.bytes && held->second.sha256==digest &&
@@ -375,7 +389,7 @@ struct WorkerServer::Impl {
                     reply(2,"result attempt unavailable");return response;
                 }
                 require(encode_result_manifest(*found->second->result)==wire,"result manifest identity conflict");
-                entry=found->second;
+                entry=found->second;reading.entry=entry;++entry->metadata_readers;
             }
             const auto source=session_root/"tasks"/task/"output"/output_file_name(manifest.operation,file.port,file.partition);
             FileFingerprint fingerprint{};
@@ -389,7 +403,7 @@ struct WorkerServer::Impl {
             if(fingerprint.bytes!=file.bytes || fingerprint.sha256!=digest) {reply(2,"retained result fingerprint differs");return response;}
             std::lock_guard<std::mutex> lock(mutex);
             const auto found=entries.find(task);
-            if(found==entries.end() || found->second!=entry || entry->state!="succeeded" || entry->cancelled) {
+            if(stopping || found==entries.end() || found->second!=entry || entry->state!="succeeded" || entry->cancelled) {
                 reply(2,"result attempt retired during retention");return response;
             }
             const auto held=retained_results.find(key);
@@ -649,16 +663,7 @@ struct WorkerServer::Impl {
                         encode_result_manifest(*found->second->result) == rest, "output attempt unavailable");
                     entry = found->second;++entry->metadata_readers;
                 }
-                struct MetadataRead {
-                    Impl *owner;std::shared_ptr<Entry> entry;
-                    ~MetadataRead() {
-                        try {
-                            std::lock_guard<std::mutex> lock(owner->mutex);--entry->metadata_readers;
-                            const auto &query=entry->request.spec.identity.query_id;
-                            if(owner->closed_queries.count(query))owner->reap_query(query);
-                        } catch (...) { /* Retain entries/ownership for a close retry. */ }
-                    }
-                } reading{this,entry};
+                MetadataRead reading{this,entry};
                 const auto check=[&] {
                     std::lock_guard<std::mutex> lock(mutex);if(stopping || entry->cancelled)throw Cancelled();
                 };
@@ -674,7 +679,7 @@ struct WorkerServer::Impl {
                 {
                     std::lock_guard<std::mutex> lock(mutex);
                     const auto found = entries.find(remote_task_key(expected.identity));
-                    require(found != entries.end() && found->second == entry && entry->state == "succeeded" &&
+                    require(!stopping && found != entries.end() && found->second == entry && entry->state == "succeeded" &&
                         !entry->cancelled, "output attempt retired");
                 }
                 reply(0, out.str());
