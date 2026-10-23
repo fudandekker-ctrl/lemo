@@ -189,6 +189,14 @@ QueryService 的请求登记、消费者租约和结果释放，与 Coordinator 
 
 本边界沿用现有 cancel/status/result 协议、发布围栏、消费者租约和异常契约，不新增事务语义、结果恢复、全局调度或异步镜像。
 
+### 4.3.3 查询结束的 Backend 交接
+
+Coordinator 组织查询结束后的 Worker 清理，经 TaskScheduler 的查询级入口转交 SchedulerBackend，不能为关闭查询另建一条直接调用 Worker 客户端的执行通信路径。Backend 只发送指定 Worker 启动实例和 Query 的关闭请求，返回已确认关闭或仍在清理；通信/协议异常保留为未知，不转换成关闭成功。
+
+Coordinator 保持原有有限重试、诊断及跨模块清理顺序，将是否确认关闭连同原 Worker 注册身份交给 Registry。Registry 是容量权威：确认关闭才释放对应 Query 的残留预留；draining 或异常保留预留及后续核对责任，旧注册关闭回执不得释放新注册的资源。Backend 和 TaskScheduler 的关闭入口不自行释放资源或改变 Query 终态；查询已取消或节点被标为不可派发也不能阻止清理尝试。
+
+此入口是 cspark 查询隔离与资源核对的适配，不声称 Spark 存在同名逐 Query Worker 关闭协议。Registry 自有心跳中的后续关闭核对保持既有实现；本切片不重构集群探测、文件传输、统计采集或 TaskSet 调度策略。
+
 ### 4.4 生命周期与不变量
 
 以下是概念状态，不规定现有协议枚举名称或持久化格式：

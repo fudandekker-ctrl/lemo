@@ -542,12 +542,14 @@ struct NetworkCoordinator::Impl {
         // Resource cleanup cannot change an already published result or query error.
         try {
             std::ofstream log(job / "cleanup.log");
-            for (const auto &node : task_scheduler->workers()) {
+            const auto &workers = task_scheduler->workers();
+            for (size_t index = 0; index < workers.size(); ++index) {
+                const auto &node = workers[index];
                 if (node.incarnation.empty()) continue;
                 bool closed = false;
                 try {
                     for (int retry = 0; retry < 3; ++retry) {
-                        closed = NetworkClient(node.endpoint, options.rpc_timeout_ms).close_query(node.incarnation, query);
+                        closed = task_scheduler->close_query(index);
                         if (closed) break;
                         std::this_thread::sleep_for(std::chrono::milliseconds(10));
                     }

@@ -12,7 +12,7 @@ struct SchedulingNode {
     SchedulingWorker descriptor() const { return {endpoint, incarnation, registration, slots}; }
 };
 // Spark SchedulerBackend boundary: membership/offers and task transport, without
-// TaskSet policy. Called only by the owning scheduler's event pump.
+// TaskSet policy. Called by the owning scheduler's event pump and cleanup.
 class SchedulerBackend {
 public:
     virtual ~SchedulerBackend() = default;
@@ -22,6 +22,9 @@ public:
     virtual void submit(size_t worker, const RemoteTask &task) = 0;
     virtual RemoteStatus status(size_t worker, const TaskIdentity &identity) = 0;
     virtual void cancel(size_t worker, const TaskIdentity &identity) = 0;
+    // True confirms all work for this query closed on the exact incarnation;
+    // false means draining. Exceptions mean unknown. No resource-ledger changes.
+    virtual bool close_query(size_t worker, const std::string &query) = 0;
 };
 class NetworkSchedulerBackend final : public SchedulerBackend {
 public:
@@ -32,6 +35,7 @@ public:
     void submit(size_t worker, const RemoteTask &task) override;
     RemoteStatus status(size_t worker, const TaskIdentity &identity) override;
     void cancel(size_t worker, const TaskIdentity &identity) override;
+    bool close_query(size_t worker, const std::string &query) override;
 private:
     int timeout_ms_;
     SchedulingHooks resources_;

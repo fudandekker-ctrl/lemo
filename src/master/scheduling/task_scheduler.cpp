@@ -56,6 +56,9 @@ void TaskSchedulerImpl::abandon(bool cancelled) {
 TaskSchedulerImpl::~TaskSchedulerImpl() {
     for (auto &entry : task_sets_) withdraw(*entry.second);
 }
+bool TaskSchedulerImpl::close_query(size_t worker) {
+    return backend_->close_query(worker, query_);
+}
 void TaskSchedulerImpl::withdraw(TaskSetManager &manager) {
     for (auto &task : manager.tasks_) if (task.queued) {
         if (scheduling_.withdraw) scheduling_.withdraw(*task.queued);
