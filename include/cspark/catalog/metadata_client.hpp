@@ -113,6 +113,10 @@ class MetadataClient {
     std::string call_v2(const std::string &body);
     MetadataCatalogDescription describe_catalog_v2(const std::string &);
     MetadataTableDescription describe_table_v2(const MetadataTable &);
+    void attach_catalog(const std::string &name, const std::string &connector,
+                        const std::string &warehouse, const std::string &operation);
+    void detach_catalog(const std::string &name, const std::string &operation);
+    void refresh_catalog(const std::string &name);
     std::vector<MetadataCatalog> list_catalogs();
     MetadataCatalog describe_catalog(const std::string &name);
     void create_catalog(const std::string &name, const std::string &operation);

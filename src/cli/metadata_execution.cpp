@@ -56,6 +56,15 @@ bool run_metadata_cli(int argc, char **argv) {
             if (action == "describe-v2") metadata_catalog_description(std::cout, client.describe_catalog_v2(argv[4]));
             else metadata_catalog(std::cout, client.describe_catalog(argv[4]));
             std::cout << '\n';
+        } else if (action == "attach") {
+            require(argc == 8, "metadata-catalog ENDPOINT attach NAME CONNECTOR WAREHOUSE OPERATION");
+            client.attach_catalog(argv[4], argv[5], argv[6], argv[7]); std::cout << "ok\n";
+        } else if (action == "detach") {
+            require(argc == 6, "metadata-catalog ENDPOINT detach NAME OPERATION");
+            client.detach_catalog(argv[4], argv[5]); std::cout << "ok\n";
+        } else if (action == "refresh") {
+            require(argc == 5, "metadata-catalog ENDPOINT refresh NAME");
+            client.refresh_catalog(argv[4]); std::cout << "ok\n";
         } else {
             require(action == "create" || action == "rename" || action == "drop", "unknown catalog action");
             require(argc == (action == "rename" ? 7 : 6),

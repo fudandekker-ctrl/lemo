@@ -151,6 +151,38 @@ public final class Main {
             return physical;
         }
     }
+    // Metadata-only: never enumerate base files or fall back to Parquet footers.
+    private static void describe(Path table, Path output) throws Exception {
+        String wire;
+        try {
+            String before = sha(table.resolve(".hoodie/hoodie.properties"));
+            HoodieTableMetaClient m = meta(table);
+            require(m.getActiveTimeline().filterInflightsAndRequested().empty(), "pending actions unsupported for metadata description");
+            HoodieTimeline timeline = m.getActiveTimeline().getCommitsTimeline().filterCompletedInstants();
+            Option<HoodieInstant> last = timeline.lastInstant();
+            String schemaText;
+            if (last.isPresent()) {
+                schemaText = timeline.readCommitMetadata(last.get()).getMetadata("schema");
+                require(schemaText != null && !schemaText.isEmpty(), "commit has no Schema metadata; data-file fallback forbidden");
+            } else {
+                schemaText = m.getTableConfig().getTableCreateSchema().map(Schema::toString).orElse("");
+                require(!schemaText.isEmpty(), "table has no creation Schema");
+            }
+            Schema s = new Schema.Parser().parse(schemaText); validate(s);
+            require(before.equals(sha(table.resolve(".hoodie/hoodie.properties"))), "configuration changed while describing table");
+            String instant = last.map(HoodieInstant::requestedTime).orElse("empty");
+            // Hudi has no native column IDs in this supported Avro representation.
+            // IDs are schema-local; the definition token binds their interpretation.
+            String identity = table.toString() + "#config=" + before;
+            String definition = identity + "#instant=" + instant + "#schema=" + sha(s.toString().getBytes(StandardCharsets.UTF_8));
+            wire = "CSPARK_HUDI_METADATA 1 " + quote(identity) + " " + quote(definition) + " " + schemaWire(s) + "\n";
+        } catch (IllegalArgumentException e) {
+            wire = "CSPARK_HUDI_METADATA_ERROR 6 " + quote(e.getMessage()) + "\n";
+        } catch (Exception e) {
+            wire = "CSPARK_HUDI_METADATA_ERROR 4 " + quote(e.toString()) + "\n";
+        }
+        Files.writeString(output, wire, StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW);
+    }
     private static void read(Path table, Path receipt) throws Exception {
         Properties p;
         if (Files.exists(receipt)) {
@@ -353,6 +385,7 @@ public final class Main {
         Path table = args[0].equals("create") ? path(args[1]) : path(args[1]).toRealPath();
         switch (args[0]) {
             case "create": require(args.length == 4, "create TABLE SCHEMA KEY"); create(table, path(args[2]), args[3]); break;
+            case "describe": require(args.length == 3, "describe TABLE OUTPUT"); describe(table, path(args[2])); break;
             case "read": require(args.length == 3, "read TABLE RECEIPT"); read(table, path(args[2])); break;
             case "write-distributed": require(args.length >= 7, "write-distributed TABLE OPDIR OP INPUT BINARY WORKERS..."); write(table, path(args[2]), args[3], path(args[4]), false, false, Arrays.asList(args).subList(5, args.length)); break;
             case "write": require(args.length == 5, "write TABLE OPDIR OP INPUT"); write(table, path(args[2]), args[3], path(args[4]), false, false); break;

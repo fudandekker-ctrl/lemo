@@ -431,4 +431,18 @@ MetadataTableDescription MetadataClient::describe_table_v2(const MetadataTable &
     std::istringstream in(call_v2(out.str()));
     auto value = metadata_table_description(in); end(in); return value;
 }
+void MetadataClient::attach_catalog(const std::string &name, const std::string &connector,
+                                     const std::string &warehouse, const std::string &operation) {
+    std::ostringstream out;
+    out << "catalog-attach " << std::quoted(operation) << ' ' << std::quoted(name) << ' '
+        << std::quoted(connector) << ' ' << std::quoted(warehouse);
+    require(call_v2(out.str()) == "ok");
+}
+void MetadataClient::detach_catalog(const std::string &name, const std::string &operation) {
+    std::ostringstream out; out << "catalog-detach " << std::quoted(operation) << ' ' << std::quoted(name);
+    require(call_v2(out.str()) == "ok");
+}
+void MetadataClient::refresh_catalog(const std::string &name) {
+    require(call_v2(management_request("catalog-refresh", name)) == "ok");
+}
 } // namespace cspark

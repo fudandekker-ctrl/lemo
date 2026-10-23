@@ -1,0 +1,304 @@
+#include "external_catalog.hpp"
+#include "iceberg/provider.hpp"
+#include <iceberg/arrow/arrow_io_internal.h>
+#include <iceberg/table_metadata.h>
+#include <iceberg/partition_spec.h>
+#include <iceberg/transform.h>
+#include <sqlite3.h>
+#include <algorithm>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <cerrno>
+#include <chrono>
+#include <thread>
+#include <signal.h>
+extern char **environ;
+namespace cspark::metadata {
+namespace fs = std::filesystem;
+namespace {
+[[noreturn]] void fail(MetadataErrorCode code, const std::string &message) { throw MetadataError(code, message); }
+struct DB {
+    sqlite3 *db = nullptr;
+    explicit DB(const fs::path &path) {
+        if (sqlite3_open(path.c_str(), &db) != SQLITE_OK) {
+            if (db) sqlite3_close(db);
+            fail(MetadataErrorCode::IO, "open external catalog registry");
+        }
+        sqlite3_busy_timeout(db, 5000);
+        try { exec("PRAGMA synchronous=FULL"); } catch (...) { sqlite3_close(db); throw; }
+    }
+    ~DB() { sqlite3_close(db); }
+    void exec(const char *sql) {
+        if (sqlite3_exec(db, sql, nullptr, nullptr, nullptr) != SQLITE_OK)
+            fail(MetadataErrorCode::IO, sqlite3_errmsg(db));
+    }
+};
+struct Row {
+    DB &db; sqlite3_stmt *s = nullptr;
+    Row(DB &d, const char *sql) : db(d) {
+        if (sqlite3_prepare_v2(db.db, sql, -1, &s, nullptr) != SQLITE_OK) fail(MetadataErrorCode::IO, sqlite3_errmsg(db.db));
+    }
+    ~Row() { sqlite3_finalize(s); }
+    void bind(int n, const std::string &value) {
+        if (sqlite3_bind_text(s, n, value.c_str(), -1, SQLITE_TRANSIENT) != SQLITE_OK) fail(MetadataErrorCode::IO, "registry bind");
+    }
+    bool next() {
+        int code = sqlite3_step(s);
+        if (code != SQLITE_ROW && code != SQLITE_DONE) fail(MetadataErrorCode::IO, sqlite3_errmsg(db.db));
+        return code == SQLITE_ROW;
+    }
+    std::string text(int n) { return reinterpret_cast<const char *>(sqlite3_column_text(s, n)); }
+};
+bool identifier(const std::string &value) {
+    return !value.empty() && value.size() <= 128 && value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == value.npos;
+}
+void source_root(const fs::path &p) {
+    if (!fs::is_directory(p)) fail(MetadataErrorCode::IO, "external warehouse unavailable: " + p.string());
+}
+std::string text_file(const fs::path &p) {
+    if (fs::file_size(p) > 16 * 1024 * 1024) fail(MetadataErrorCode::IO, "metadata response too large");
+    std::ifstream in(p); if (!in) fail(MetadataErrorCode::IO, "cannot read source metadata: " + p.string());
+    std::string value((std::istreambuf_iterator<char>(in)), {});
+    if (in.bad() || value.size() > 16 * 1024 * 1024) fail(MetadataErrorCode::IO, "invalid metadata response size");
+    return value;
+}
+template <class T> T take(iceberg::Result<T> value) {
+    if (!value) fail(value.error().kind == iceberg::ErrorKind::kNotSupported ? MetadataErrorCode::Unsupported : MetadataErrorCode::IO, value.error().message);
+    return std::move(*value);
+}
+std::vector<std::string> children(const fs::path &p) {
+    std::vector<std::string> values;
+    for (const auto &entry : fs::directory_iterator(p))
+        if (!entry.is_symlink() && entry.is_directory() && identifier(entry.path().filename().string()))
+            values.push_back(entry.path().filename().string());
+    std::sort(values.begin(), values.end()); return values;
+}
+struct Temporary {
+    fs::path path;
+    explicit Temporary(const fs::path &root) {
+        auto name = (root / "external-description-XXXXXX").string();
+        if (!mkdtemp(name.data())) fail(MetadataErrorCode::IO, "create bridge response directory");
+        path = name;
+    }
+    ~Temporary() { std::error_code ec; fs::remove_all(path, ec); }
+};
+void hudi(const std::string &bridge, const fs::path &table, const fs::path &result, const fs::path &log) {
+    if (!fs::is_regular_file(bridge)) fail(MetadataErrorCode::Unsupported, "provision native Hudi bridge before describing tables");
+    std::vector<std::string> args{bridge, "describe", table.string(), result.string()};
+    std::vector<char *> argv; for (auto &arg : args) argv.push_back(arg.data()); argv.push_back(nullptr);
+    posix_spawn_file_actions_t actions; posix_spawn_file_actions_init(&actions);
+    int setup = posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, log.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
+    if (!setup) setup = posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO);
+    pid_t pid = -1;
+    int code = setup ? setup : posix_spawn(&pid, bridge.c_str(), &actions, nullptr, argv.data(), environ);
+    posix_spawn_file_actions_destroy(&actions);
+    if (code) fail(MetadataErrorCode::IO, "cannot start native Hudi metadata bridge");
+    int status = 0;
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (true) {
+        auto waited = waitpid(pid, &status, WNOHANG);
+        if (waited == pid) break;
+        if (waited == -1 && errno != EINTR) fail(MetadataErrorCode::IO, "wait for Hudi metadata bridge");
+        if (std::chrono::steady_clock::now() >= deadline) {
+            kill(pid, SIGKILL);
+            while (waitpid(pid, &status, 0) == -1 && errno == EINTR) {}
+            fail(MetadataErrorCode::IO, "native Hudi metadata bridge timed out");
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) fail(MetadataErrorCode::IO, "native Hudi metadata bridge failed");
+}
+}
+CatalogRouter::CatalogRouter(CatalogProvider &internal, fs::path root, std::string bridge)
+    : internal_(internal), root_(std::move(root)), hudi_bridge_(std::move(bridge)) {
+    DB db(root_ / "catalog.db");
+    db.exec("CREATE TABLE IF NOT EXISTS external_catalogs(id TEXT PRIMARY KEY,name TEXT UNIQUE NOT NULL,connector TEXT NOT NULL,warehouse TEXT NOT NULL)");
+}
+std::vector<CatalogRouter::Mount> CatalogRouter::mounts() const {
+    DB db(root_ / "catalog.db"); Row row(db, "SELECT id,name,connector,warehouse FROM external_catalogs ORDER BY name");
+    std::vector<Mount> result; while (row.next()) result.push_back({row.text(0),row.text(1),row.text(2),row.text(3)}); return result;
+}
+bool CatalogRouter::external(const std::string &name) const {
+    for (const auto &value : mounts()) if (value.name == name) return true; return false;
+}
+CatalogRouter::Mount CatalogRouter::mount(const std::string &name) const {
+    for (const auto &value : mounts()) if (value.name == name) return value;
+    fail(MetadataErrorCode::NotFound, "external catalog not found");
+}
+fs::path CatalogRouter::directory(const Mount &m, const std::string &ns, const std::string &table) const {
+    fs::path root(m.warehouse); source_root(root); auto result = root;
+    for (const auto &part : {ns, table}) {
+        if (part.empty()) continue;
+        if (!identifier(part)) fail(MetadataErrorCode::Validation, "invalid source identifier");
+        result /= part;
+        if (fs::is_symlink(result)) fail(MetadataErrorCode::Unsupported, "source namespace/table symlinks unsupported");
+        if (!fs::exists(result)) fail(MetadataErrorCode::NotFound, "source object not found");
+        if (!fs::is_directory(result)) fail(MetadataErrorCode::Unsupported, "source object is not a directory");
+    }
+    return result;
+}
+bool CatalogRouter::marker(const Mount &m, const fs::path &path) const {
+    const auto marker = path / (m.connector == "iceberg-hadoop-local" ? "metadata" : ".hoodie");
+    if (fs::is_symlink(marker)) fail(MetadataErrorCode::Unsupported, "source metadata symlink unsupported");
+    return fs::is_directory(marker);
+}
+std::vector<MetadataCatalog> CatalogRouter::catalogs() const {
+    auto result = internal_.catalogs();
+    for (const auto &m : mounts()) result.push_back({m.id,m.name,m.connector,m.warehouse,1,false}); return result;
+}
+MetadataCatalogDescription CatalogRouter::catalog(const std::string &name) const {
+    if (!external(name)) {
+        auto value = internal_.catalog(name);
+        value.capabilities.push_back("catalog.attach.iceberg-hadoop-local");
+        value.capabilities.push_back("catalog.attach.hudi-cow-local");
+        return value;
+    }
+    auto m = mount(name);
+    return {{m.id,m.name,m.connector,m.warehouse,1,false},"external",
+            {"catalog.describe","namespace.list","namespace.describe","table.list","table.exists","table.describe","layout.describe","catalog.refresh","catalog.detach"}};
+}
+std::vector<MetadataNamespace> CatalogRouter::namespaces(const std::string &name) const {
+    if (!external(name)) return internal_.namespaces(name);
+    auto m = mount(name); std::vector<MetadataNamespace> result;
+    for (const auto &ns : children(directory(m))) result.push_back({name,ns,{}}); return result;
+}
+MetadataNamespace CatalogRouter::database(const std::string &name, const std::string &ns) const {
+    if (!external(name)) return internal_.database(name,ns);
+    (void)directory(mount(name),ns); return {name,ns,{}};
+}
+std::vector<MetadataTable> CatalogRouter::tables(const std::string &name, const std::string &ns) const {
+    if (!external(name)) return internal_.tables(name,ns);
+    auto m = mount(name); auto dir = directory(m,ns); std::vector<MetadataTable> result;
+    for (const auto &t : children(dir)) if (marker(m,dir/t)) result.push_back({name,ns,t}); return result;
+}
+bool CatalogRouter::exists(const MetadataTable &t) const {
+    if (!external(t.catalog)) return internal_.exists(t);
+    auto m = mount(t.catalog); source_root(m.warehouse);
+    try { return marker(m,directory(m,t.ns,t.name)); }
+    catch (const MetadataError &e) { if (e.code == MetadataErrorCode::NotFound) return false; throw; }
+}
+MetadataTableDescription CatalogRouter::table(const MetadataTable &t, const std::string &version) const {
+    if (!external(t.catalog)) return internal_.table(t,version);
+    if (!version.empty()) fail(MetadataErrorCode::Unsupported, "external historical descriptions unsupported");
+    auto m = mount(t.catalog);
+    if (!marker(m,directory(m,t.ns,t.name))) fail(MetadataErrorCode::NotFound, "source table marker absent");
+    try { return load(m,t); }
+    catch (const fs::filesystem_error &e) { fail(MetadataErrorCode::IO,e.what()); }
+}
+MetadataTableDescription CatalogRouter::table_layout(const MetadataTable &t, const std::string &version) const {
+    if (!external(t.catalog)) return internal_.table_layout(t,version);
+    return table(t,version);
+}
+void CatalogRouter::refresh(const std::string &name) const {
+    if (!external(name)) { internal_.refresh(name); return; }
+    (void)directory(mount(name)); // No Schema cache: all accesses load the source anew.
+}
+void CatalogRouter::change(const std::string &op, const std::string &action, const std::string &name,
+                            const std::string &connector, const std::string &warehouse) {
+    if (!identifier(op) || !identifier(name)) fail(MetadataErrorCode::Validation,"invalid management identity");
+    std::ostringstream payload; payload << "external " << std::quoted(action) << ' ' << std::quoted(name) << ' '
+                                      << std::quoted(connector) << ' ' << std::quoted(warehouse);
+    DB db(root_/"catalog.db"); db.exec("BEGIN IMMEDIATE");
+    try {
+        Row receipt(db,"SELECT payload FROM ice_management WHERE operation=?"); receipt.bind(1,op);
+        if (receipt.next()) {
+            if (receipt.text(0)!=payload.str()) fail(MetadataErrorCode::Conflict,"management operation content changed");
+            db.exec("ROLLBACK"); return;
+        }
+        Row local(db,"SELECT 1 FROM ice_catalogs WHERE name=?"); local.bind(1,name);
+        if (local.next()) fail(MetadataErrorCode::Conflict,"name belongs to an internal catalog");
+        if (action=="attach") {
+            if (connector!="iceberg-hadoop-local" && connector!="hudi-cow-local") fail(MetadataErrorCode::Unsupported,"unsupported external connector");
+            if (!fs::path(warehouse).is_absolute()) fail(MetadataErrorCode::Validation,"warehouse must be absolute");
+            source_root(warehouse); auto canonical=fs::canonical(warehouse).string();
+            Row exists(db,"SELECT 1 FROM external_catalogs WHERE name=?"); exists.bind(1,name);
+            if (exists.next()) fail(MetadataErrorCode::Conflict,"catalog name exists");
+            Row insert(db,"INSERT INTO external_catalogs VALUES(lower(hex(randomblob(16))),?,?,?)");
+            insert.bind(1,name);insert.bind(2,connector);insert.bind(3,canonical);insert.next();
+        } else {
+            Row remove(db,"DELETE FROM external_catalogs WHERE name=?"); remove.bind(1,name);remove.next();
+            if (sqlite3_changes(db.db)!=1) fail(MetadataErrorCode::NotFound,"external catalog not found");
+        }
+        Row save(db,"INSERT INTO ice_management VALUES(?,?)");save.bind(1,op);save.bind(2,payload.str());save.next();
+        try { db.exec("COMMIT"); } catch (...) { fail(MetadataErrorCode::Unknown,"external management COMMIT unknown; replay original operation"); }
+    } catch (...) { sqlite3_exec(db.db,"ROLLBACK",nullptr,nullptr,nullptr);throw; }
+}
+void CatalogRouter::attach(const std::string &op,const std::string &name,const std::string &connector,const std::string &warehouse) { change(op,"attach",name,connector,warehouse); }
+void CatalogRouter::detach(const std::string &op,const std::string &name) { change(op,"detach",name,"",""); }
+void CatalogRouter::manage(const std::string &op,const std::string &verb,const std::string &name,const std::string &ns,const MetadataProperties &props) {
+    // Acknowledged historical internal operations remain replayable even if
+    // their former name has since been reused by an external attachment.
+    bool replay = false;
+    { DB db(root_/"catalog.db"); Row receipt(db,"SELECT 1 FROM ice_management WHERE operation=?"); receipt.bind(1,op); replay=receipt.next(); }
+    if (!replay && (external(name) || (verb=="catalog-rename" && external(ns))))
+        fail(MetadataErrorCode::Unsupported,"external catalog is read-only; use explicit detach");
+    internal_.manage(op,verb,name,ns,props);
+}
+void CatalogRouter::legacy_manage(const std::string &verb,const std::string &name,const std::string &next) {
+    if (external(name) || (verb=="catalog-rename" && external(next))) fail(MetadataErrorCode::Unsupported,"external catalog is read-only; use explicit detach");
+    internal_.legacy_manage(verb,name,next);
+}
+MetadataTableDescription CatalogRouter::load(const Mount &m,const MetadataTable &t) const {
+    auto dir=directory(m,t.ns,t.name); MetadataTableDescription result; auto &info=result.table;
+    info.table=t;info.format=m.connector=="iceberg-hadoop-local"?"iceberg":"hudi";info.ownership="external";info.location=dir.string();
+    if (info.format=="iceberg") {
+        // A required Hadoop hint plus successor probing; never choose arbitrary UUID metadata by filename ordering.
+        auto hint=dir/"metadata/version-hint.text";
+        if (fs::is_symlink(hint)) fail(MetadataErrorCode::Unsupported,"metadata hint symlinks unsupported");
+        if (!fs::is_regular_file(hint)) fail(MetadataErrorCode::Unsupported,"Hadoop version-hint.text required; REST/HMS/SQL locations are not Hadoop tables");
+        std::istringstream in(text_file(hint)); int64_t version=0;in>>version;in>>std::ws;
+        if (!in.eof() || version<=0 || version>1000000000) fail(MetadataErrorCode::IO,"invalid Hadoop version hint");
+        auto file=[&](int64_t v) { return dir/"metadata"/("v"+std::to_string(v)+".metadata.json"); };
+        auto compressed=[&](int64_t v) {
+            return fs::exists(dir/"metadata"/("v"+std::to_string(v)+".gz.metadata.json")) ||
+                   fs::exists(dir/"metadata"/("v"+std::to_string(v)+".metadata.json.gz"));
+        };
+        if (compressed(version)) fail(MetadataErrorCode::Unsupported,"compressed Hadoop metadata unsupported");
+        if (!fs::is_regular_file(file(version))) fail(MetadataErrorCode::IO,"hinted uncompressed metadata version missing");
+        while (true) {
+            if (compressed(version+1)) fail(MetadataErrorCode::Unsupported,"compressed successor metadata unsupported");
+            if (!fs::is_regular_file(file(version+1))) break;
+            if (fs::is_symlink(file(version+1))) fail(MetadataErrorCode::Unsupported,"metadata file symlinks unsupported");
+            if (++version>1000000000) fail(MetadataErrorCode::IO,"metadata version limit");
+        }
+        auto location=file(version);
+        if (fs::is_symlink(location)) fail(MetadataErrorCode::Unsupported,"metadata file symlinks unsupported");
+        auto io=iceberg::arrow::ArrowFileSystemFileIO::MakeLocalFileIO();
+        auto md=take(iceberg::TableMetadataUtil::Read(*io,location.string()));
+        info.metadata=location.string();info.revision=version;info.schema_id=md->current_schema_id;
+        info.snapshot=md->current_snapshot_id>0?md->current_snapshot_id:0;info.schema=iceberg_public_schema(*take(md->Schema()));
+        result.source_identity=md->table_uuid;result.definition_version=location.string();
+        result.layout.default_spec_id=md->default_spec_id;
+        for (const auto &spec:md->partition_specs) {
+            MetadataPartitionSpec value;value.spec_id=spec->spec_id();
+            for (const auto &field:spec->fields()) value.fields.push_back({field.source_id(),field.field_id(),std::string(field.name()),field.transform()->ToString()});
+            result.layout.specs.push_back(std::move(value));
+        }
+    } else {
+        Temporary tmp(root_); auto output=tmp.path/"description.wire";
+        hudi(hudi_bridge_,dir,output,tmp.path/"bridge.log");
+        std::istringstream in(text_file(output));std::string magic;int version=0;in>>magic>>version;
+        if (magic=="CSPARK_HUDI_METADATA_ERROR") {
+            std::string message;in>>std::quoted(message);fail(version==6?MetadataErrorCode::Unsupported:MetadataErrorCode::IO,message);
+        }
+        if (magic!="CSPARK_HUDI_METADATA" || version!=1 || !(in>>std::quoted(result.source_identity)>>std::quoted(result.definition_version)))
+            fail(MetadataErrorCode::IO,"invalid native Hudi metadata response");
+        info.schema=metadata_schema(in);in>>std::ws;
+        if (!in.eof()) fail(MetadataErrorCode::IO,"trailing native Hudi metadata response");
+        info.metadata=(dir/".hoodie").string();result.layout.specs.push_back({0,{}});
+    }
+    if (result.source_identity.empty() || result.definition_version.empty()) fail(MetadataErrorCode::IO,"source identity/version missing");
+    info.table_id=m.id+":"+result.source_identity;
+    result.capabilities={"table.describe","layout.describe"};
+    if (info.format=="hudi") {
+        result.capabilities.push_back("schema.ids.definition-local");
+        result.capabilities.push_back("table.identity.config-fingerprint");
+    }
+    return result;
+}
+} // namespace cspark::metadata

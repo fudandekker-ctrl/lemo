@@ -2,6 +2,7 @@
 #include "../../catalog/iceberg/sqlite_store.hpp"
 #include "../../catalog/catalog_manager.hpp"
 #include "../../catalog/iceberg/provider.hpp"
+#include "../../catalog/external_catalog.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include <iceberg/arrow/arrow_io_internal.h>
 #include <iceberg/avro/avro_register.h>
@@ -324,6 +325,7 @@ struct Service::Impl {
     std::mutex mutex;
     std::unique_ptr<CatalogManager> manager;
     std::unique_ptr<InternalIcebergProvider> provider;
+    std::unique_ptr<CatalogRouter> router;
     std::function<void(bool)> publication_observer;
     explicit Impl(fs::path p, std::function<void(bool)> observer)
         : root(fs::absolute(p).lexically_normal()), database(root / "catalog.db"),
@@ -356,6 +358,7 @@ struct Service::Impl {
             [this](std::shared_ptr<SqliteStore> source) {
                 return std::make_shared<OwnedIO>(root, std::move(source));
             });
+        router = std::make_unique<CatalogRouter>(*provider, root, CSPARK_HUDI_BRIDGE);
     }
     ~Impl() {
         if (lock >= 0)
@@ -494,7 +497,7 @@ struct Service::Impl {
         std::string magic, version, verb;
         in >> magic >> version >> verb;
         require(magic == "CSPARK_METADATA" && (version == "1" || version == "2"), "unsupported metadata protocol");
-        if (auto response = dispatch_metadata(*provider, version == "1" ? 1 : 2, verb, in)) return *response;
+        if (auto response = dispatch_metadata(*router, version == "1" ? 1 : 2, verb, in)) return *response;
         std::ostringstream out;
         if (verb == "create") {
             auto t = metadata_table(in);
@@ -644,6 +647,10 @@ std::string Service::request(const std::string &wire) {
         out << "CSPARK_METADATA_ERROR " << code << ' ' << std::quoted(e.what());
         return out.str();
     } catch (const CatalogStorageError &e) {
+        std::ostringstream out;
+        out << "CSPARK_METADATA_ERROR 4 " << std::quoted(e.what());
+        return out.str();
+    } catch (const fs::filesystem_error &e) {
         std::ostringstream out;
         out << "CSPARK_METADATA_ERROR 4 " << std::quoted(e.what());
         return out.str();

@@ -23,14 +23,26 @@ MetadataTable table_name(std::istream &in) {
 std::optional<std::string> dispatch_metadata(CatalogProvider &provider, int version, const std::string &verb,
                                              std::istream &in) {
     std::ostringstream out;
-    // V2 is deliberately descriptive only; never reinterpret an old write.
+    // V2 directory attachment is independent of business table transactions.
     if (version == 2) {
         if (verb == "catalog-describe") {
             auto name = text(in); identifier(name); end(in);
             metadata_catalog_description(out, provider.catalog(name));
         } else if (verb == "table-describe") {
             auto t = table_name(in); end(in); metadata_table_description(out, provider.table(t));
-        } else throw MetadataError(MetadataErrorCode::Unsupported, "operation not supported by metadata v2");
+        } else if (verb == "catalog-attach") {
+            auto op = text(in), name = text(in), connector = text(in), root = text(in);
+            identifier(op); identifier(name); end(in);
+            provider.attach(op, name, connector, root); return "ok";
+        } else if (verb == "catalog-detach") {
+            auto op = text(in), name = text(in); identifier(op); identifier(name); end(in);
+            provider.detach(op, name); return "ok";
+        } else if (verb == "catalog-refresh") {
+            auto name = text(in); identifier(name); end(in); provider.refresh(name); return "ok";
+        } else if (verb != "catalogs" && verb != "namespaces" && verb != "namespace-describe" &&
+                   verb != "tables" && verb != "table-exists") {
+            throw MetadataError(MetadataErrorCode::Unsupported, "operation not supported by metadata v2");
+        } else return dispatch_metadata(provider, 1, verb, in);
         return out.str();
     }
     if (verb == "manage") {
@@ -85,7 +97,15 @@ std::optional<std::string> dispatch_metadata(CatalogProvider &provider, int vers
     } else if (verb == "catalog-create" || verb == "catalog-rename" || verb == "catalog-drop") {
         auto name = text(in); auto next = verb == "catalog-rename" ? text(in) : ""; end(in);
         provider.legacy_manage(verb, name, next); return "ok";
-    } else return std::nullopt;
+    } else {
+        if (verb == "create" || verb == "acquire" || verb == "release" || verb == "begin" ||
+            verb == "seal" || verb == "commit" || verb == "status" || verb == "abort" || verb == "reclaim") {
+            auto position = in.tellg(); auto t = metadata_table(in); in.clear(); in.seekg(position);
+            if (provider.external(t.catalog))
+                throw MetadataError(MetadataErrorCode::Unsupported, "external catalog is metadata-only; execution and writes unsupported");
+        }
+        return std::nullopt;
+    }
     return out.str();
 }
 } // namespace cspark::metadata

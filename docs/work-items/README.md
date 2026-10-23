@@ -6,6 +6,7 @@
 
 | 切片 | 范围 | 交付与证据 |
 |---|---|---|
+| 本地 Iceberg/Hudi 外部目录 | 挂接、发现、描述、刷新、卸载及只读围栏 | [实现与验证](external-catalog.md)；首轮 54/56，两项定向复验通过，独立服务 2/2 |
 | 元信息对象模型首段 | v1 兼容、统一描述、内部 Iceberg 提供者及旧目录保留 | [实现与验证](metadata-object-model.md)；首轮 54/55，路径环境修正后受影响项 1/1，独立服务 2/2 |
 | B00 | 原始交接基线及复现环境 | [基线](baseline.md)、[验证记录](baseline-validation.json) |
 | P01 | 真实 PG 分析/规划独立实验 | [交付](P01-result.md)、[原始任务卡](P01-pg-frontend.md) |

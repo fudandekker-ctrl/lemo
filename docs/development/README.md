@@ -2,9 +2,9 @@
 
 更新日期：2026-10-23。整理基线：`5437e90`。
 
-当前任务：在 metadata-discussion worktree（代码基线 `265e17d`）实现统一元信息描述与内部 Iceberg 提供者。已完成 v1 不变、v2 增量描述、内部提供者与旧多 Catalog 原样保留。主工程一次完整回归 54/55，唯一路径环境问题修正后单项 1/1，独立服务 2/2；无剩余失败。见[交付与证据](../work-items/metadata-object-model.md)。范围和兼容规则见[元信息服务](../metadata-service.md)。前次集成证据仍见[集成记录](../work-items/table-scheduling-integration.md)。
+当前任务：在 `codex/metadata-object-model`（基线 `715bd87`）接入本地 Iceberg/Hudi 外部目录。挂接、发现、描述、刷新、卸载与只读围栏已实现；真实 Java Iceberg / Spark-Hudi 检查通过；一次完整回归 54/56，两项失败定向复验均通过，独立服务 2/2。原始失败保留，按用户要求停止追加测试，详见[交付记录](../work-items/external-catalog.md)。范围见[外部目录](../external-catalog.md)，前段记录见[统一元信息交付](../work-items/metadata-object-model.md)。
 
-本次设计整理：已将元信息服务的统一描述、能力与错误契约、Doris 目录/对象管理、内部 Iceberg 原生元信息权威、第三方连接器及固定读取交接归入[总体设计第 6 节](../design/README.md#6-元信息服务)。Schema/分区信息不在目录数据库重复维护权威副本。设计已确定；本次仅实施统一描述与内部提供者，第三方连接器和分区执行未实施。索引与 transaction 算法不展开，目标能力不代表本次全部实现。
+本次设计整理：已将元信息服务的统一描述、能力与错误契约、Doris 目录/对象管理、内部 Iceberg 原生元信息权威、第三方连接器及固定读取交接归入[总体设计第 6 节](../design/README.md#6-元信息服务)。Schema/分区信息不在目录数据库重复维护权威副本。设计已确定；首段实施统一描述与内部提供者，本段增加受限本地 Iceberg/Hudi 目录，分区执行未扩展。索引与 transaction 算法不展开，目标能力不代表本次全部实现。
 
 本页是每次开发开始和结束时的交接入口，集中记录当前工作、下一步、待办及阻塞。初始状态依据现有交付与能力文档整理，未重新运行引擎验证；历史测试结果仅属于对应制品。
 
@@ -56,7 +56,7 @@ P06、C03、P07 和 Worker 输入预扫描移除均已完成并合入 main；控
 
 ## 3. 下一步
 
-1. 本轮完成：元信息统一描述与内部提供者；详见[交付记录](../work-items/metadata-object-model.md)。第三方连接器、分区执行等后续切片尚未授权；不自动启动。
+1. 本轮完成：本地 Iceberg/Hudi 外部目录元信息接入；详见[交付记录](../work-items/external-catalog.md)。首段统一描述与内部提供者见[前段交付](../work-items/metadata-object-model.md)。按用户要求先提交、继续讨论；不追加测试或自动展开外部 SQL 读取、transaction、分区数据读写。
 2. 前次集成：最终合并制品 `b9eb0b7` 主仓库 55/55（838.60 秒）及独立元信息服务 2/2（0.60 秒）通过；不推送，源分支/worktree 保留。
 3. S01、S02 和开源表已完成分支实现；分支历史验证不代替合并验证。S03—S07 仅为[后续计划](distributed-compute-plan.md)，不自动启动。
 4. 开源表缺口见[能力清单](../open-tables.md#未完成功能与待验证事项)；旧 JOL 探针问题保留在原交付记录，不能据此推断当前系统状态。
@@ -88,6 +88,7 @@ C03 和 P07 集成已完成；开源表原型以外的待办仍未排期。未�
 
 | 交付 | 已交付范围 | 对应历史验证与限制 |
 |---|---|---|
+| [本地 Iceberg/Hudi 外部目录](../work-items/external-catalog.md)，2026-10-23 | 挂接、发现、描述、刷新、卸载及只读围栏 | 一次完整回归 54/56，两项定向复验通过，独立服务 2/2；仅本地元信息，无外部 SQL 读取 |
 | [元信息对象模型首段](../work-items/metadata-object-model.md)，2026-10-23 | 公共对象访问接口、v2 布局/能力、内部提供者、v1/旧数据兼容 | 一次完整回归 54/55，路径环境修正后单项 1/1，独立服务 2/2；macOS ARM64/回环，无分区执行扩展 |
 | [P07](../work-items/P07-bound-parameters.md)，2026-10-23 | PG 已绑定参数到 Portal 常量，类型推断/文本二进制及 Portal 隔离 | 分支 50/50；main 合并制品 50/50 + 2/2；macOS ARM64/回环 |
 | [C03](../work-items/C03-result.md)，2026-10-23 | Catalog/Namespace 管理、无扫描表描述、原子管理回执、类型化客户端与 CLI | 主仓库 50/50、独立服务 2/2；macOS ARM64、本地/回环；不含 PG 自动发现或 SQL DDL |
