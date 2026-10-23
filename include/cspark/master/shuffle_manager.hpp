@@ -9,7 +9,8 @@ struct RegisteredExchange {
     std::set<uint32_t> producers;
 };
 // Query-scoped layout/lifecycle control, not a second output-selection ledger.
-// Registration is immutable; all physical locations remain in OutputTracker.
+// Registration follows the effective plan; AQE replaces it before dispatch.
+// All physical locations remain in OutputTracker.
 class ShuffleManager {
 public:
     enum class State { Active, Retiring, Released };

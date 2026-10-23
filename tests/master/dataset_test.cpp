@@ -5,6 +5,7 @@
 #include "cspark/master/shuffle_manager.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/master/stage_execution.hpp"
+#include "cspark/master/stage_outputs.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include <iostream>
 #include <stdexcept>
@@ -535,6 +536,27 @@ void adaptive_join_coalescing() {
                     check(actual == expected);
                 }
                 const auto remapped_wire = encode_plan(remapped->plan,"join-adaptive");
+                {
+                    StageOutputTracker outputs(continuation,"join-adaptive",child_views[0].statistics.plan_sha256,child_directory);
+                    outputs.replace_unstarted_tasks(remapped->plan,remapped->revised_stages);
+                    const auto producer=std::find_if(remapped->plan.stages.begin(),remapped->plan.stages.end(),
+                        [&](const auto &s){return s.id==join->id;});
+                    for(const auto &task:producer->tasks) {
+                        ResultManifest manifest{{"join-adaptive",producer->id,task.id,0},producer->operation,{}};
+                        for(const auto &port:task.output_ports)
+                            for(uint32_t bucket=0;bucket<(port.layout==OutputLayout::Hash?port.buckets:1);++bucket)
+                                manifest.outputs.push_back({bucket,child_directory/("selected-"+std::to_string(task.id)+"-"+
+                                    std::to_string(port.port)+"-"+std::to_string(bucket)),1,10,port.port});
+                        outputs.restore(tracked(manifest));
+                    }
+                    outputs.commit(producer->id);
+                    for(const auto &task:updated->tasks)for(const auto &input:task.inputs) {
+                        std::string digest;
+                        check(!outputs.input(*input.producer,&digest).key.empty() && digest==std::string(64,'b'));
+                    }
+                    outputs.retire();
+                    rejects([&]{outputs.replace_unstarted_tasks(remapped->plan,remapped->revised_stages);});
+                }
                 check(remapped_wire.rfind("CSPARK_EXECUTION_PLAN 8\n",0) == 0 && encode_plan(decode_plan(remapped_wire,"join-adaptive"),"join-adaptive") == remapped_wire);
                 auto old_version = remapped_wire; old_version.replace(0,std::string("CSPARK_EXECUTION_PLAN 8").size(),"CSPARK_EXECUTION_PLAN 7");
                 rejects([&] {decode_plan(old_version,"join-adaptive");});

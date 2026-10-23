@@ -455,6 +455,14 @@ StagePlanner 现在在聚合根向下收集到 Join 时物化该 Join，以 Narr
 
 development/README.md 顶部原逐片累积摘要包含多个已过时的当前状态（每查询只激活一次、未接广播/远端按需结果等）。改为按原六项目标列代码接入位置与当前限制，完整历史仍留在本记录；将下一步明确为新增 Join/聚合边界的 AQE 激活/失效/恢复组合核对。未修改生产代码，未启动测试/构建/基准或运行验收，目标继续进行。
 
+## AQE 任务集合与 Shuffle 生产登记同步（2026-10-24）
+
+沿 prepare/replace_unstarted_tasks 核对发现实际缺口：StageOutputTracker 更新其 plan_ 和 OutputTracker，但其 ShuffleManager 仍为初始计划的 Exchange/producers。非最终 Join 在原 Hash 输出上增加子任务后，消费者虽持有完整重映射引用，ShuffleBlockResolver.block 却按旧名单拒绝新增 task_id。此前纯规划/编码重放检查无法发现这个运行交接问题。
+
+replace_unstarted_tasks 现在先确认 Shuffle 仍 Active 并用候选计划构造登记，通过 pending/原 tracker 的未派发、无有效选择及字段边界核对后，再把新布局安装到原 ShuffleManager 对象。位置、摘要、Attempt/generation 仍由同一 OutputTracker 管理；无第二输出权威，不修改协议或 journal 格式。任何退役/已释放查询不能因布局重建变回 Active；正常恢复原本即从有效计划构建登记。
+
+扩展原倾斜消费者重映射检查：对 Narrow、Gather、Hash 三类计划建立真实 StageOutputTracker，执行任务改写，登记并提交所有拆分任务的完整输出，然后逐个解析消费者引用并核对摘要。Hash 情况明确包含新增生产任务并触发原来漏掉的布局校验；最后退役并确认改写被拒绝。仅源码/差异核对，未编译、未运行测试/构建/基准或运行验收；目标继续推进。
+
 ## 验证状态（当前）
 
 遵守用户当前约束：仅编辑代码、维护检查代码并做只读源码/差异核对；未启动构建、测试、基准或运行验收。当前改动未编译、未运行验证，历史通过不覆盖本批。目标保持进行中。

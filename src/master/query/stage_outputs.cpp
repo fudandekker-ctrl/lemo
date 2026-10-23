@@ -17,9 +17,15 @@ StageOutputTracker::StageOutputTracker(const ExecutionPlan &plan, std::string qu
 }
 StageOutputTracker::~StageOutputTracker() { events_ << "closed\n"; }
 void StageOutputTracker::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages) {
+    shuffle_.require_active();
+    // AQE can add/remove producers of an existing Exchange. Build the new
+    // registration before mutating the selected-output authority, then install
+    // it on the same object used by block resolvers. Retired queries stay fenced.
+    ShuffleManager revised_shuffle(plan);
     for (const auto &entry : pending_) require(std::find(stages.begin(), stages.end(), entry.second.local.identity.stage_id) == stages.end(),
         "adaptive stage has pending selections");
     tracker_.replace_unstarted_tasks(plan, stages);
+    shuffle_ = std::move(revised_shuffle);
     plan_ = plan;
 }
 const PlanStage &StageOutputTracker::definition(uint32_t id) const {
