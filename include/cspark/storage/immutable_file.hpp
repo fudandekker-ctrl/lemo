@@ -27,4 +27,13 @@ public:
 // Reserve the destination in Catalog before calling. This API alone does not authorize GC.
 LocalFileReceipt publish_local_file(const std::filesystem::path &source,
                                    const std::filesystem::path &destination);
+// Consume a caller-owned, closed, stable regular file with exactly one link.
+// Both normalized absolute paths and their parent directories must be private
+// and stable. Publishes on the SAME filesystem without copying or replacement,
+// protects/syncs the inode, then removes/syncs the source name. No writable
+// handles may remain. On pre-publication failure source can become read-only;
+// PublicationUncertain means destination may be visible and must be reconciled.
+// Unlike publish_local_file this transfers exclusive ownership of the inode.
+LocalFileReceipt adopt_local_file(const std::filesystem::path &source,
+                                 const std::filesystem::path &destination);
 } // namespace cspark

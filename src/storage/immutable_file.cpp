@@ -91,4 +91,41 @@ LocalFileReceipt publish_local_file(const std::filesystem::path &source,
     }
     return {destination, bytes};
 }
+LocalFileReceipt adopt_local_file(const std::filesystem::path &source,
+                                 const std::filesystem::path &destination) {
+    for (const auto &path : {source, destination}) {
+        if (!path.is_absolute() || path.lexically_normal() != path || !path.has_filename() ||
+            path.string().find('\0') != std::string::npos)
+            throw std::invalid_argument("immutable adoption requires normalized absolute file paths");
+    }
+    if (source == destination) throw std::invalid_argument("immutable adoption requires distinct paths");
+    Descriptor origin(::open(source.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    Descriptor target(::open(destination.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    Descriptor input(::openat(origin.get(), source.filename().c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+    struct stat initial {}, current {}, directory {};
+    if (::fstat(input.get(), &initial) < 0 || ::fstat(target.get(), &directory) < 0) fail("stat adoption source/destination");
+    if (!S_ISREG(initial.st_mode) || initial.st_size < 0 || initial.st_nlink != 1)
+        throw std::invalid_argument("immutable adoption requires an exclusively owned regular file");
+    if (initial.st_dev != directory.st_dev)
+        throw std::invalid_argument("immutable adoption requires the same filesystem");
+    if (::fstatat(origin.get(), source.filename().c_str(), &current, AT_SYMLINK_NOFOLLOW) < 0)
+        fail("stat adoption source name");
+    if (!S_ISREG(current.st_mode) || current.st_dev != initial.st_dev || current.st_ino != initial.st_ino ||
+        current.st_size != initial.st_size || current.st_nlink != 1)
+        throw std::runtime_error("immutable adoption source changed");
+    if (::fchmod(input.get(), 0444) < 0) fail("protect adopted immutable file");
+    sync_file(input.get());
+    // The caller owns both namespaces; linkat provides portable no-replace
+    // publication. The old name is retained until the new directory is durable.
+    if (::linkat(origin.get(), source.filename().c_str(), target.get(), destination.filename().c_str(), 0) < 0)
+        fail("adopt immutable file without replacement");
+    try {
+        sync_file(target.get());
+        if (::unlinkat(origin.get(), source.filename().c_str(), 0) < 0) fail("remove adopted source name");
+        sync_file(origin.get());
+    } catch (const std::exception &) {
+        throw PublicationUncertain("adopted immutable file visible; source cleanup/directory sync uncertain, reconcile publication");
+    }
+    return {destination, static_cast<uint64_t>(initial.st_size)};
+}
 } // namespace cspark

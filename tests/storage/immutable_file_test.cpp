@@ -83,6 +83,31 @@ int main() {
         auto b = std::async(std::launch::async, contender);
         const bool first = a.get(), second = b.get();
         require(first != second && read(root / "race") == "changed", "concurrent publication not exclusive");
+        const auto private_file=root/"private", adopted=root/"adopted";
+        write(private_file,original);
+        struct stat before {}, after {};
+        require(::stat(private_file.c_str(),&before)==0,"adoption fixture stat failed");
+        const auto adopted_receipt=cspark::adopt_local_file(private_file,adopted);
+        require(adopted_receipt.path==adopted && adopted_receipt.bytes==original.size() &&
+            !fs::exists(private_file) && read(adopted)==original,"adoption lost ownership/bytes");
+        require(::stat(adopted.c_str(),&after)==0 && after.st_dev==before.st_dev && after.st_ino==before.st_ino &&
+            after.st_nlink==1 && (after.st_mode&0222)==0,"adoption copied or left writable aliases");
+        write(private_file,"replacement");
+        rejected=false;
+        try{cspark::adopt_local_file(private_file,adopted);}catch(const std::system_error &e){rejected=e.code().value()==EEXIST;}
+        require(rejected && read(private_file)=="replacement" && read(adopted)==original,"adoption replaced existing target");
+        fs::create_hard_link(private_file,root/"private-alias");
+        rejected=false;
+        try{cspark::adopt_local_file(private_file,root/"shared-adoption");}catch(const std::invalid_argument &){rejected=true;}
+        require(rejected && fs::exists(private_file) && !fs::exists(root/"shared-adoption"),"shared inode adopted");
+        for(const auto &name:{"link","fifo","directory"}) {
+            rejected=false;
+            try{cspark::adopt_local_file(root/name,root/"bad-adoption");}catch(const std::exception &){rejected=true;}
+            require(rejected && !fs::exists(root/"bad-adoption"),"unsafe adoption source accepted");
+        }
+        write(root/"empty-private","");
+        require(cspark::adopt_local_file(root/"empty-private",root/"empty-adopted").bytes==0 &&
+            !fs::exists(root/"empty-private"),"empty adoption failed");
         for (const auto &entry : fs::directory_iterator(root))
             require(entry.path().filename().string().rfind(".cspark-publish-", 0) != 0, "temporary file leaked");
         fs::remove_all(root);

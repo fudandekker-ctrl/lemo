@@ -384,7 +384,9 @@ struct NetworkCoordinator::Impl {
                 check(stage.operation != TaskOperation::WriteTable, "partitioned query cannot publish table writes");
             if (recovery) {
                 check(!fs::exists(job / "result-files.txt"), "result marker exists without publication fence");
-                for (const auto &name : {"result-data", "result-files.tmp"}) {
+                // A crash between adoption link/unlink can leave final-input
+                // aliased to an abandoned payload. Obtain fresh private files.
+                for (const auto &name : {"result-data", "result-files.tmp", "final-input"}) {
                     if (fs::exists(job / name)) fs::rename(job / name, job / (std::string(name) + "-abandoned-" + query_token()));
                 }
             }
@@ -782,7 +784,7 @@ struct NetworkCoordinator::Impl {
             if (file.port != port) continue;
             check_cancelled();
             const auto name = "result-data/" + std::to_string(index++) + ".parquet";
-            publish_local_file(file.path, job / name);
+            adopt_local_file(file.path, job / name);
             const auto hash = fingerprint_local_file(job / name);
             check(hash.bytes == file.bytes && hash.sha256 == item.sha256.at(i), "partitioned result payload changed");
             marker << std::quoted(name) << ' ' << hash.bytes << ' ' << std::quoted(hash.sha256) << '\n';
