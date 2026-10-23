@@ -264,6 +264,21 @@ void reader_contract(const std::filesystem::path &directory) {
         other.reset(); after_release.reset();
         require(cache.release_query("another-query") && cache.release_query("full-query"), "broadcast leases were retained after use");
     }
+    {
+        BroadcastInputCache cache(directory/"range-source-reuse",file.bytes);
+        auto fixed=file;fixed.origin=InputOrigin::CoordinatorSource;
+        const ShuffleReadRequest request{0,fixed,{},{}};
+        auto first=cache.acquire_source("range-query",request,budget,[]{});
+        auto second=cache.acquire_source("range-query",request,budget,[]{});
+        require(first && second && first->downloaded && !second->downloaded && first->path==second->path,
+            "fixed source ranges did not reuse their complete file");
+        require(!cache.acquire_source("other-query",request,budget,[]{}),"source cache exceeded its byte budget");
+        require(!cache.release_query("range-query"),"source cache released an active range reader");
+        first.reset();second.reset();require(cache.release_query("range-query"),"source cache failed to return capacity");
+        auto other=cache.acquire_source("other-query",request,budget,[]{});
+        require(other && other->downloaded,"source cache reused another query's file");
+        other.reset();require(cache.release_query("other-query"),"source cache cleanup failed");
+    }
     const auto large = directory/"large-transfer";
     { std::ofstream output(large); output << std::string(200000, 'x'); }
     depot.publish("large-block", large);
@@ -467,6 +482,39 @@ int main() {
             WorkerServer server({"127.0.0.1", 0}, "127.0.0.1", directory / "network-worker");
             server.publish("left", left_file); server.publish("right", right_file); server.start();
             NetworkClient client(server.endpoint(), 1000);
+            const auto transfers_before=client.stats().files_sent;
+            for(uint32_t part=0;part<2;++part) {
+                LocalPlan range_plan;range_plan.inputs={{0,schema}};
+                LocalPlanNode input;input.schema=schema;
+                range_plan.nodes={input};range_plan.outputs={{0,0,true}};
+                RemoteTask range;range.spec.identity={"range-source-query",0,part,0};
+                range.spec.operation=TaskOperation::LocalPlan;range.spec.local_plan=range_plan;
+                range.spec.output_directory="/network/range-output";
+                range.spec.inputs={{"/network/source",fs::file_size(left_file)}};
+                range.spec.inputs[0].range=ParquetReadRange{part*2,part*2+2};
+                range.spec.input_ports={{0,{0}}};
+                range.spec.output_ports={{0,OutputLayout::Single,1,0,0}};
+                range.files={{server.endpoint(),"left",fs::file_size(left_file),{},{},InputOrigin::CoordinatorSource}};
+                client.submit(server.incarnation(),range);
+                const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+                for(;;) {
+                    const auto state=client.status(server.incarnation(),range.spec.identity);
+                    if(state.state=="succeeded") {
+                        require(state.result && state.result->outputs[0].rows==2,"cached range read wrong row count");break;
+                    }
+                    require(state.state=="queued" || state.state=="running",state.detail.c_str());
+                    require(std::chrono::steady_clock::now()<until,"cached range task deadline");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+            }
+            require(client.stats().files_sent==transfers_before+1,"range tasks downloaded their common source more than once");
+            const auto close_until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+            while(!client.close_query(server.incarnation(),"range-source-query")) {
+                require(std::chrono::steady_clock::now()<close_until,"range source cache did not drain");
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            require(fs::is_empty(directory/"network-worker"/("session-"+server.incarnation())/"broadcast"),
+                "closed range query retained its cached source");
             require(client.inventory(server.incarnation()).task_protocol == 3, "range task capability not advertised");
             require(client.inventory(server.incarnation()).result_lease_protocol==1,"result lease capability not advertised");
             RemoteTask remote; remote.spec = task; remote.spec.identity.query_id = "typed-network";

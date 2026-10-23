@@ -47,8 +47,14 @@ public:
     ~BroadcastInputCache();
     std::optional<BroadcastInputLease> acquire(const std::string &query, const ShuffleReadRequest &request,
         ShuffleReadBudget &budget, const std::function<void()> &check_cancelled);
+    // Fixed query-local coordinator source, shared by independent row ranges.
+    // Source identity is the depot owner/key/size, not a selected Shuffle digest.
+    std::optional<BroadcastInputLease> acquire_source(const std::string &query, const ShuffleReadRequest &request,
+        ShuffleReadBudget &budget, const std::function<void()> &check_cancelled);
     bool release_query(const std::string &query);
 private:
+    std::optional<BroadcastInputLease> acquire_impl(const std::string &query, const ShuffleReadRequest &request,
+        ShuffleReadBudget &budget, const std::function<void()> &check_cancelled, bool source);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

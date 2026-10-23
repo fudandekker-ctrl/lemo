@@ -49,3 +49,7 @@ TableDefinition.empty_source 明确区分已知为空与缺失表注册。逻辑
 本地与 S3 集成测试均检查两个空状态，在1和4分区下对照扫描、全局COUNT/SUM、分组及Join。新建空表计划在Catalog更新为非空表后仍保持为空；明确缺失输入不能被当作空源。
 
 读取依赖还包括显式固定的 Avro 扩展 `93da8a1`，由同一 bootstrap 脚本安装；不再依赖用户缓存中的隐式 Avro。写入方案与独立编码验证见 [Iceberg 写入](iceberg-writing.md)。
+
+## 同 Worker 的范围源文件复用
+
+范围任务通过 CoordinatorSource 下载本地源时，Worker 使用既有查询内有界副本存储归并同一 depot/key/字节的下载；每任务保持原 ParquetReadRange，读取同一完整副本的各自范围。独立任务和重复来源的 bag 语义保持，失败或取消遵守原许可/租约退出，关闭查询后删除副本。共享副本与广播 payload 共用 CSPARK_BROADCAST_CACHE_BYTES 容量（默认 256 MiB/4096 条目），容量不足或文件超限回退私有输入下载；URI 直接读取不走此路径。它减少重复整文件下载，不提供网络 byte-range 传输或跨 Worker 共享，首次下载延迟仍存在。

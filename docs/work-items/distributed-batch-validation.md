@@ -26,3 +26,11 @@
 ## 限制
 
 本机 macOS ARM64、回环网络，未做物理多机、基准或生产验收。后续新增源文件复用不自动继承本次通过结论，须另作影响范围验证。未合并 main、未推送。
+
+## 后续切片：范围源文件复用验收
+
+基线 61a388a，构建 cmake --build build -j 4 成功。新增 worker_local_plan 检查通过（2.08 秒）：真实 Worker 上两个独立任务分别读取同文件前后两个范围，各输出 2 行；transport files_sent 仅增加 1，close_query 确认后缓存根为空。独立缓存检查覆盖字节准入、活跃持有阻止回收、关闭归还容量以及跨查询重新下载。
+
+影响范围验收：typed_execution、pg_resident、consumption、file_tables、s3_scan、iceberg_scan、network_cluster、network_dag_recovery、network_resume_recompute，共 9/9 通过，65.35 秒。此组与上述 Worker 检查合计 10 个具名检查；Worker 检查已覆盖本片新样例，不再次重复。日志为 runs/source-reuse-build.log、runs/source-reuse-unit.log、runs/source-reuse-acceptance.log。没有运行完整 67 项。
+
+正常入口接入在 Worker 输入准备：仅范围非空的 CoordinatorSource 申请既有查询内缓存；来源 domain 与 Exchange 摘要键隔离，持有跨越执行并由 close_query 回收；失败与容量不足保持既有回退/取消路径。未修改 Remote/Task wire、来源快照权威或输出选择。尚无真实多机或性能数据，缓存共享不能称为网络范围传输。

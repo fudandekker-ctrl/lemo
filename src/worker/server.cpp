@@ -719,6 +719,19 @@ struct WorkerServer::Impl {
         std::vector<BroadcastInputLease> broadcast_leases;
         {
             PhaseTimer phase{measurement.value.input_fetch_ns};
+            for(size_t i=0;i<spec.inputs.size();++i) {
+                const auto &source=entry->request.files[i];
+                if(!spec.inputs[i].range || !spec.inputs[i].uri.empty() || spec.inputs[i].empty ||
+                    source.origin!=InputOrigin::CoordinatorSource)continue;
+                const auto start=std::chrono::steady_clock::now();
+                auto lease=broadcast_cache->acquire_source(spec.identity.query_id,
+                    {static_cast<uint32_t>(i),source,{},{}},read_budget,check_cancel);
+                if(!lease)continue;
+                measurement.value.source_fetch_ns+=elapsed_ns(start);
+                measurement.value.source_bytes+=source.bytes;
+                spec.inputs[i].path=lease->path;cached_inputs.insert(static_cast<uint32_t>(i));
+                broadcast_leases.push_back(std::move(*lease));
+            }
             for (const auto &binding : entry->request.broadcast_inputs) {
                 const auto start = std::chrono::steady_clock::now();
                 const auto &source = entry->request.files[binding.first];
