@@ -27,7 +27,7 @@ struct PlanInput {
     bool empty = false;
     std::optional<ParquetReadRange> range = {};
 };
-enum class PartitionReadKind { Source, Narrow, Shuffle, Broadcast, Gather, SkewProbe, SkewBuild };
+enum class PartitionReadKind { Source, Narrow, Shuffle, Broadcast, Gather, SkewProbe, SkewBuild, SkewPairLeft, SkewPairRight };
 struct PlanInputPort {
     uint32_t port = 0;
     std::vector<uint32_t> inputs;

@@ -98,7 +98,10 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id) 
     bool skew = false;
     for (const auto &stage : plan.stages) for (const auto &task : stage.tasks) for (const auto &port : task.input_ports)
         skew |= port.kind == PartitionReadKind::SkewProbe || port.kind == PartitionReadKind::SkewBuild;
-    out << "CSPARK_EXECUTION_PLAN " << (skew ? 6 : (ranged ? 5 : (typed ? (table_sink ? 4 : 3) : (extended ? 2 : 1)))) << "\nquery " << std::quoted(query_id)
+    bool paired = false;
+    for (const auto &stage : plan.stages) for (const auto &task : stage.tasks) for (const auto &port : task.input_ports)
+        paired |= port.kind == PartitionReadKind::SkewPairLeft || port.kind == PartitionReadKind::SkewPairRight;
+    out << "CSPARK_EXECUTION_PLAN " << (paired ? 7 : (skew ? 6 : (ranged ? 5 : (typed ? (table_sink ? 4 : 3) : (extended ? 2 : 1))))) << "\nquery " << std::quoted(query_id)
         << "\npartitions " << plan.partition_count << ' ' << name(plan.partition_rule, rules)
         << "\nresult " << plan.result_stage << ' ' << std::quoted(plan.result_sql)
         << "\nstrategy " << std::quoted(plan.strategy_reason) << "\nsnapshots " << plan.snapshots.size() << '\n';
@@ -128,7 +131,7 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id) 
                 else if (i.empty) out << "empty";
                 else if (!i.uri.empty()) out << "uri " << std::quoted(i.uri);
                 else out << "file " << std::quoted(i.file.string());
-                if (ranged || skew) {
+                if (ranged || skew || paired) {
                     out << " range " << i.range.has_value();
                     if (i.range) out << ' ' << i.range->begin << ' ' << i.range->end;
                 }
@@ -154,7 +157,7 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id) 
 }
 ExecutionPlan decode_plan(const std::string &text, const std::string &expected_query_id) {
     require(!text.empty() && text.size() <= max_bytes && text.find('\0') == std::string::npos, "invalid payload size or NUL");
-    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(6); require(version >= 1, "unsupported version");
+    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(7); require(version >= 1, "unsupported version");
     r.field("query"); require(!expected_query_id.empty() && r.quoted() == expected_query_id, "query identity mismatch");
     ExecutionPlan plan;
     r.field("partitions"); plan.partition_count = static_cast<uint32_t>(r.number(max_entries)); plan.partition_rule = r.enumeration(rules);
@@ -213,7 +216,7 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
                 r.field("input_ports"); auto count = r.count();
                 for (uint64_t k = 0; k < count; ++k) {
                     r.field("input_port"); PlanInputPort port; port.port = r.number();
-                    port.kind = static_cast<PartitionReadKind>(r.number(version >= 6 ? 6 : 4)); port.exchange = r.number();
+                    port.kind = static_cast<PartitionReadKind>(r.number(version >= 7 ? 8 : (version >= 6 ? 6 : 4))); port.exchange = r.number();
                     auto size = r.count();
                     for (uint64_t m = 0; m < size; ++m) port.inputs.push_back(r.number());
                     t.input_ports.push_back(std::move(port));

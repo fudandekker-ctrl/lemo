@@ -119,15 +119,16 @@ void verify_execution_inputs(const QueryExecutionContext &context) {
 void save_coalesced_result_plan(const std::filesystem::path &directory, const ExecutionPlan &original,
     const Materialization &source, const CoalescedResultPlan &decision, const Materialization *secondary) {
     require(bool(decision.secondary_source) == bool(secondary), "adaptive source count mismatch");
-    require(!(decision.broadcast_right && decision.skew_left), "ambiguous adaptive transformation");
-    require(!(decision.broadcast_right || decision.skew_left) || secondary, "Join decision requires both sources");
-    const auto candidate = decision.skew_left ? split_skew_join_partitions(original, decision.consumer_stage, source, *secondary, decision.target_bytes) :
+    require(unsigned(decision.broadcast_right)+unsigned(decision.skew_left)+unsigned(decision.skew_pair) <= 1, "ambiguous adaptive transformation");
+    require(!(decision.broadcast_right || decision.skew_left || decision.skew_pair) || secondary, "Join decision requires both sources");
+    const auto candidate = decision.skew_pair ? split_paired_skew_join_partitions(original, decision.consumer_stage, source, *secondary, decision.target_bytes) :
+        decision.skew_left ? split_skew_join_partitions(original, decision.consumer_stage, source, *secondary, decision.target_bytes) :
         decision.broadcast_right ? broadcast_join_partitions(original, decision.consumer_stage, source, *secondary, decision.target_bytes) :
         secondary ? coalesce_join_partitions(original, decision.consumer_stage, source, *secondary, decision.target_bytes) :
         coalesce_stage_partitions(original, decision.consumer_stage, source, decision.target_bytes);
     require(candidate.has_value() && candidate->producer_generation == decision.producer_generation &&
         candidate->producer_stage == decision.producer_stage && candidate->original_plan_sha256 == decision.original_plan_sha256 &&
-        candidate->broadcast_right == decision.broadcast_right && candidate->skew_left == decision.skew_left && candidate->revised_stages == decision.revised_stages && candidate->task_groups == decision.task_groups &&
+        candidate->broadcast_right == decision.broadcast_right && candidate->skew_left == decision.skew_left && candidate->skew_pair == decision.skew_pair && candidate->revised_stages == decision.revised_stages && candidate->task_groups == decision.task_groups &&
         candidate->selected == decision.selected && candidate->query_id == decision.query_id &&
         encode_plan(candidate->plan, decision.query_id) == encode_plan(decision.plan, decision.query_id), "adaptive decision differs from materialization");
     if (secondary) require(candidate->secondary_source && candidate->secondary_source->stage == decision.secondary_source->stage &&
@@ -138,9 +139,10 @@ void save_coalesced_result_plan(const std::filesystem::path &directory, const Ex
     require(encode_plan(load_plan(directory / "execution.plan", decision.query_id), decision.query_id) == encode_plan(original, decision.query_id),
         "adaptive original plan differs from checkpoint");
     std::ostringstream out;
-    out << "CSPARK_RESULT_COALESCING " << (decision.skew_left ? 5 : (decision.broadcast_right ? 4 : (secondary ? 3 : 2))) << '\n' << std::quoted(decision.query_id) << ' '
+    out << "CSPARK_RESULT_COALESCING " << (decision.skew_pair ? 6 : (decision.skew_left ? 5 : (decision.broadcast_right ? 4 : (secondary ? 3 : 2)))) << '\n' << std::quoted(decision.query_id) << ' '
         << std::quoted(decision.original_plan_sha256) << ' ';
-    if (decision.skew_left) out << std::quoted("skew_left") << ' ';
+    if (decision.skew_pair) out << std::quoted("skew_pair") << ' ';
+    else if (decision.skew_left) out << std::quoted("skew_left") << ' ';
     else if (decision.broadcast_right) out << std::quoted("broadcast_right") << ' ';
     out << candidate->consumer_stage << ' ' << candidate->producer_stage << ' '
         << candidate->producer_generation << ' ' << decision.target_bytes << ' ' << decision.selected.size() << '\n';
@@ -179,12 +181,12 @@ std::optional<ExecutionPlan> load_coalesced_result_plan(const std::filesystem::p
         "adaptive record changed while reading");
     std::istringstream in(text); std::string magic;
     require(bool(in >> magic) && magic == "CSPARK_RESULT_COALESCING", "invalid adaptive record");
-    const auto version = number(in, 5); require(version >= 1, "invalid adaptive version");
+    const auto version = number(in, 6); require(version >= 1, "invalid adaptive version");
     require(quoted(in) == query, "adaptive query mismatch");
     const auto digest = quoted(in);
     require(digest == fingerprint_local_file(directory / "execution.plan").sha256, "adaptive base plan mismatch");
-    const bool broadcast = version == 4, skew = version == 5;
-    if (broadcast || skew) require(quoted(in) == (skew ? "skew_left" : "broadcast_right"), "unknown adaptive transformation");
+    const bool broadcast = version == 4, skew = version == 5, paired = version == 6;
+    if (broadcast || skew || paired) require(quoted(in) == (paired ? "skew_pair" : (skew ? "skew_left" : "broadcast_right")), "unknown adaptive transformation");
     const auto consumer = version >= 2 ? static_cast<uint32_t>(number(in, UINT32_MAX)) : original.result_stage;
     const auto parent = static_cast<uint32_t>(number(in, UINT32_MAX));
     const auto generation = number(in, UINT64_MAX), target = number(in, UINT64_MAX), count = number(in, 10000);
@@ -217,7 +219,8 @@ std::optional<ExecutionPlan> load_coalesced_result_plan(const std::filesystem::p
             secondary->blocks.push_back({manifest.identity, output});
     }
     const auto encoded = quoted(in); in >> std::ws; require(in.eof(), "adaptive record trailing data");
-    const auto replay = skew ? split_skew_join_partitions(original, consumer, source, *secondary, target) :
+    const auto replay = paired ? split_paired_skew_join_partitions(original, consumer, source, *secondary, target) :
+        skew ? split_skew_join_partitions(original, consumer, source, *secondary, target) :
         broadcast ? broadcast_join_partitions(original, consumer, source, *secondary, target) :
         secondary ? coalesce_join_partitions(original, consumer, source, *secondary, target) :
         coalesce_stage_partitions(original, consumer, source, target);

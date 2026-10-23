@@ -180,3 +180,5 @@ Worker 命令 20 使用现有会话请求框架（18 已保留为通用进程信
 Coordinator 正常选中及恢复均只保存 Worker 位置与摘要，中间输入不设置 Master fallback；Worker 直接读取生产者，丢失由既有 DAG lineage 重算。最终结果汇总使用独立 final-input 暂存，不进入中间输出位置登记。
 
 分区倾斜的复制侧 SkewBuild 同样允许显式摘要标记：master 从物理读取端口派生索引，恢复核对该索引确为 Broadcast 或 SkewBuild，并仍逐块核对原选中回执摘要。Worker 接到的都是完整 Exchange 文件，沿 v7 原校验/缓存路径读取，不解释控制侧 SkewProbe/SkewBuild 枚举；这些枚举只存在于保存的物理执行计划 v6。该扩展没有提高 Task/Remote wire 版本。
+
+物理 v7 的 SkewPairLeft/SkewPairRight 也可逐块获得 v7 Remote 摘要标记。因为配对拆分可能复制任一侧，master 在两种端口都绑定当前选中块摘要，恢复逐索引/回执重验；Worker 仍只接完整 Exchange 文件和原 Task/Remote wire，不解释新的控制侧读取角色。

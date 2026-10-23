@@ -383,6 +383,60 @@ void adaptive_join_coalescing() {
     auto missing_skew_receipt = skew_receipts; missing_skew_receipt.pop_back();
     rejects([&] { load_coalesced_result_plan(skew_directory, skew_plan, "join-adaptive", missing_skew_receipt); });
     check(!split_skew_join_partitions(skew_plan,join->id,skew_views[0],skew_views[1],1000));
+    for (const bool right_only : {false, true}) {
+        const auto paired_directory = directory / (right_only ? "right-skew" : "paired-skew"); fs::create_directory(paired_directory);
+        save_plan(paired_directory / "execution.plan", skew_plan, "join-adaptive");
+        auto paired_views = skew_views; std::vector<AttemptCheckpoint> paired_receipts;
+        for (size_t side = 0; side < paired_views.size(); ++side) {
+            auto &view = paired_views[side]; std::map<uint32_t, ResultManifest> selected;
+            const auto parent = std::find_if(skew_plan.stages.begin(), skew_plan.stages.end(), [&](const auto &s) { return s.id == view.statistics.stage_id; });
+            for (auto &block : view.blocks) {
+                block.output.bytes = block.output.partition == 0 && (side || !right_only) ? 100 : 1;
+                auto entry = selected.emplace(block.producer.task_id, ResultManifest{block.producer, parent->operation, {}});
+                entry.first->second.outputs.push_back(block.output);
+            }
+            std::vector<ResultManifest> manifests;
+            for (const auto &entry : selected) {
+                manifests.push_back(entry.second);
+                AttemptCheckpoint receipt; receipt.identity = entry.second.identity; receipt.selected = entry.second; paired_receipts.push_back(std::move(receipt));
+            }
+            view.statistics = summarize_stage(skew_plan,"join-adaptive",skew_digest,parent->id,manifests);
+        }
+        const auto paired = split_paired_skew_join_partitions(skew_plan,join->id,paired_views[0],paired_views[1],64);
+        check(paired && paired->skew_pair && !paired->skew_left && paired->task_groups.size() == join->tasks.size()+(right_only?1:3));
+        const auto stage = std::find_if(paired->plan.stages.begin(), paired->plan.stages.end(), [&](const auto &s) { return s.id == join->id; });
+        std::set<std::tuple<uint32_t,uint32_t,uint32_t>> pairs;
+        for (const auto &task : stage->tasks) {
+            check(task.input_ports[0].kind == PartitionReadKind::SkewPairLeft && task.input_ports[1].kind == PartitionReadKind::SkewPairRight);
+            for (auto li : task.input_ports[0].inputs) for (auto ri : task.input_ports[1].inputs) {
+                const auto &l = *task.inputs[li].producer, &r = *task.inputs[ri].producer;
+                check(l.partition == r.partition && pairs.emplace(l.partition,l.task_id,r.task_id).second);
+            }
+        }
+        check(pairs.size() == 16); // Two left producers x two right producers x four buckets, exactly once.
+        const auto wire = encode_plan(paired->plan,"join-adaptive");
+        check(wire.rfind("CSPARK_EXECUTION_PLAN 7\n",0) == 0 && encode_plan(decode_plan(wire,"join-adaptive"),"join-adaptive") == wire);
+        save_coalesced_result_plan(paired_directory,skew_plan,paired_views[0],*paired,&paired_views[1]);
+        const auto restored = load_coalesced_result_plan(paired_directory,skew_plan,"join-adaptive",paired_receipts);
+        check(restored && encode_plan(*restored,"join-adaptive") == wire);
+        auto duplicate = paired->plan;
+        auto &tasks = std::find_if(duplicate.stages.begin(),duplicate.stages.end(),[&](const auto &s) {return s.id == join->id;})->tasks;
+        tasks[1].inputs = tasks[0].inputs; tasks[1].input_ports = tasks[0].input_ports;
+        rejects([&] {validate_plan(duplicate);});
+        auto incomplete = paired->plan;
+        auto &incomplete_tasks = std::find_if(incomplete.stages.begin(),incomplete.stages.end(),[&](const auto &s) {return s.id == join->id;})->tasks;
+        incomplete_tasks.erase(incomplete_tasks.begin()+1);
+        rejects([&] {validate_plan(incomplete);});
+        if (!right_only) {
+            auto overlap = paired->plan;
+            auto &overlap_tasks = std::find_if(overlap.stages.begin(),overlap.stages.end(),[&](const auto &s) {return s.id == join->id;})->tasks;
+            overlap_tasks[2].inputs.push_back(overlap_tasks[0].inputs[0]);
+            overlap_tasks[2].input_ports[0].inputs.push_back(static_cast<uint32_t>(overlap_tasks[2].inputs.size()-1));
+            rejects([&] {validate_plan(overlap);});
+        }
+        paired_receipts.pop_back();
+        rejects([&] {load_coalesced_result_plan(paired_directory,skew_plan,"join-adaptive",paired_receipts);});
+    }
     check(decision && decision->task_groups.size() == 2 && decision->secondary_source &&
         decision->secondary_source->selected == views[1].statistics.selected && !decision->revised_stages.empty());
     rejects([&] { save_coalesced_result_plan(directory, plan, views[0], *decision); });

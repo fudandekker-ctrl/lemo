@@ -37,6 +37,9 @@ void validate_skew_reads(const ExecutionPlan &plan, const PlanStage &stage) {
     const auto &keys = (*join->predicate)->children;
     require(keys.size() == 2 && keys[0]->kind == ExpressionKind::Column && keys[1]->kind == ExpressionKind::Column &&
             keys[0]->relation_id != keys[1]->relation_id, "invalid skew Join keys");
+    const bool paired = std::any_of(stage.tasks.front().input_ports.begin(), stage.tasks.front().input_ports.end(), [](const auto &p) {
+        return p.kind == PartitionReadKind::SkewPairLeft || p.kind == PartitionReadKind::SkewPairRight;
+    });
     std::array<uint32_t, 2> ports{};
     uint32_t bucket_count = 0;
     std::map<uint32_t, std::set<Block>> build_buckets;
@@ -61,23 +64,38 @@ void validate_skew_reads(const ExecutionPlan &plan, const PlanStage &stage) {
                 "skew Join key differs from exchange");
         if (side) for (const auto &block : blocks(*parent, ref.port)) build_buckets[std::get<2>(block)].insert(block);
     }
+    std::map<std::set<Block>, std::set<Block>> pair_groups;
+    std::map<Block, const std::set<Block> *> left_owners;
     for (const auto &task : stage.tasks) {
         require(task.input_ports.size() == 2 && task.output_ports.size() == 1 && task.output_ports[0].layout == OutputLayout::Single &&
                 task.output_ports[0].partition == 0, "invalid skew Join task shape");
         std::optional<uint32_t> bucket;
+        std::array<std::set<Block>, 2> parts;
         for (uint32_t side = 0; side < 2; ++side) {
             const auto read = std::find_if(task.input_ports.begin(), task.input_ports.end(), [&](const auto &p) { return p.port == ports[side]; });
-            require(read != task.input_ports.end() && read->kind == (side ? PartitionReadKind::SkewBuild : PartitionReadKind::SkewProbe) &&
+            require(read != task.input_ports.end() && read->kind == (paired ? (side ? PartitionReadKind::SkewPairRight : PartitionReadKind::SkewPairLeft) :
+                    (side ? PartitionReadKind::SkewBuild : PartitionReadKind::SkewProbe)) &&
                     !read->inputs.empty(), "skew Join read role mismatch");
-            std::set<Block> selected;
+            auto &selected = parts[side];
             for (auto index : read->inputs) {
                 const auto &ref = *task.inputs[index].producer;
                 require(!bucket || *bucket == ref.partition, "skew task mixes buckets"); bucket = ref.partition;
                 selected.emplace(ref.task_id, ref.port, ref.partition);
             }
-            if (side) require(selected == build_buckets.at(*bucket), "skew build does not replicate its complete bucket");
+            if (side && !paired) require(selected == build_buckets.at(*bucket), "skew build does not replicate its complete bucket");
+        }
+        if (paired) {
+            auto group = pair_groups.emplace(parts[0], std::set<Block>{}).first;
+            for (const auto &block : parts[0]) {
+                const auto owner = left_owners.emplace(block, &group->first);
+                require(owner.second || owner.first->second == &group->first, "overlapping distinct skew left groups");
+            }
+            for (const auto &block : parts[1])
+                require(group->second.insert(block).second, "repeated skew block pair");
         }
     }
+    for (const auto &group : pair_groups)
+        require(group.second == build_buckets.at(std::get<2>(*group.first.begin())), "incomplete skew block-pair coverage");
 }
 
 }
@@ -196,7 +214,8 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
         for (const auto &task : stage.tasks) for (const auto &port : task.input_ports) {
             require(port.kind == PartitionReadKind::Source || port.kind == PartitionReadKind::Narrow || port.kind == PartitionReadKind::Shuffle ||
                 port.kind == PartitionReadKind::Broadcast || port.kind == PartitionReadKind::Gather ||
-                port.kind == PartitionReadKind::SkewProbe || port.kind == PartitionReadKind::SkewBuild, "unknown read kind");
+                port.kind == PartitionReadKind::SkewProbe || port.kind == PartitionReadKind::SkewBuild ||
+                port.kind == PartitionReadKind::SkewPairLeft || port.kind == PartitionReadKind::SkewPairRight, "unknown read kind");
             auto read_kind = read_kinds.emplace(port.port,port.kind);
             require(read_kind.second || read_kind.first->second == port.kind, "inconsistent input read kind");
             const auto schema = std::find_if(stage.local_plan->inputs.begin(),stage.local_plan->inputs.end(),[&](const auto &p) { return p.id == port.port; });
@@ -227,7 +246,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                     auto exchange = exchanges.find(port.exchange);
                     require(exchange != exchanges.end() && exchange->second.first == ref.stage_id && exchange->second.second->port == ref.port, "read exchange identity mismatch");
                     const auto kind = exchange->second.second->kind;
-                    require(((port.kind == PartitionReadKind::Shuffle || port.kind == PartitionReadKind::SkewProbe || port.kind == PartitionReadKind::SkewBuild) && kind == ExchangeKind::Hash) ||
+                    require(((port.kind == PartitionReadKind::Shuffle || port.kind == PartitionReadKind::SkewProbe || port.kind == PartitionReadKind::SkewBuild || port.kind == PartitionReadKind::SkewPairLeft || port.kind == PartitionReadKind::SkewPairRight) && kind == ExchangeKind::Hash) ||
                         (port.kind == PartitionReadKind::Broadcast && (kind == ExchangeKind::Broadcast || kind == ExchangeKind::Hash)) ||
                         (port.kind == PartitionReadKind::Gather && kind == ExchangeKind::Gather), "read/exchange kind mismatch");
                     if (port.kind == PartitionReadKind::Shuffle) {
@@ -246,12 +265,13 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 require(inserted || (port.kind != PartitionReadKind::Shuffle && port.kind != PartitionReadKind::Narrow && port.kind != PartitionReadKind::SkewProbe), "repeated narrow/shuffle block");
             }
         }
-        for (const auto &kind : read_kinds) if (kind.second == PartitionReadKind::Shuffle || kind.second == PartitionReadKind::SkewProbe || kind.second == PartitionReadKind::SkewBuild) {
+        for (const auto &kind : read_kinds) if (kind.second == PartitionReadKind::Shuffle || kind.second == PartitionReadKind::SkewProbe || kind.second == PartitionReadKind::SkewBuild || kind.second == PartitionReadKind::SkewPairLeft || kind.second == PartitionReadKind::SkewPairRight) {
             const auto parent = parent_ports.at(kind.first);
             require(read_blocks[kind.first] == emitted(parent.first,parent.second), "incomplete shuffle coverage");
         }
         if (std::any_of(read_kinds.begin(), read_kinds.end(), [](const auto &p) {
-            return p.second == PartitionReadKind::SkewProbe || p.second == PartitionReadKind::SkewBuild;
+            return p.second == PartitionReadKind::SkewProbe || p.second == PartitionReadKind::SkewBuild ||
+                p.second == PartitionReadKind::SkewPairLeft || p.second == PartitionReadKind::SkewPairRight;
         })) validate_skew_reads(plan, stage);
     }
     std::map<uint32_t,unsigned> colors; std::vector<uint32_t> order;
