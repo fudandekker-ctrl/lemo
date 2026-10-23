@@ -242,6 +242,13 @@ public final class Main {
         }
         return "";
     }
+    private static boolean rolledBack(HoodieTableMetaClient m, String instant) throws Exception {
+        HoodieTimeline timeline = m.reloadActiveTimeline().getRollbackTimeline().filterCompletedInstants();
+        for (HoodieInstant rollback : timeline.getInstants()) {
+            if (timeline.readRollbackMetadata(rollback).getCommitsRollback().contains(instant)) return true;
+        }
+        return false;
+    }
     private static void write(Path table, Path dir, String operation, Path input, boolean resume, boolean abort) throws Exception {
         directories(dir);
         try (FileChannel channel = FileChannel.open(table.resolveSibling(table.getFileName() + ".cspark-writer.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
@@ -281,8 +288,12 @@ public final class Main {
                 String old = p.getProperty("instant", "");
                 if (!old.isEmpty()) {
                     require(resume || abort, "unfinished operation: use resume or abort");
-                    require(m.reloadActiveTimeline().getCommitsTimeline().filterInflightsAndRequested().getInstantsAsStream().anyMatch(i -> i.requestedTime().equals(old)), "native attempt missing: UNKNOWN");
-                    require(client.rollback(old), "native rollback not confirmed");
+                    if (!rolledBack(m, old)) {
+                        boolean pending = m.reloadActiveTimeline().getCommitsTimeline().filterInflightsAndRequested().getInstantsAsStream().anyMatch(i -> i.requestedTime().equals(old));
+                        pending |= client.getTableServiceClient().getPendingRollbackInfo(m, old, false).isPresent();
+                        require(pending, "native attempt missing: UNKNOWN");
+                        require(client.rollback(old) && rolledBack(m, old), "native rollback not confirmed");
+                    }
                     p.setProperty("previous", p.getProperty("previous", "") + "," + old); p.remove("instant");
                     p.setProperty("state", "prepared"); save(record, p);
                 }
@@ -329,7 +340,11 @@ public final class Main {
             case "resume": case "abort": require(args.length == 3, "resume/abort TABLE OPDIR"); write(table, path(args[2]), null, null, args[0].equals("resume"), args[0].equals("abort")); break;
             case "status": {
                 Properties p = load(path(args[2]).resolve("operation.properties")); require(table.toString().equals(p.getProperty("table")), "table mismatch");
-                String result = resolve(meta(table), p); System.out.println(result.isEmpty() ? "unresolved=" + p.getProperty("state") : "committed=" + result); break;
+                HoodieTableMetaClient m = meta(table);
+                String result = resolve(m, p);
+                String instant = p.getProperty("instant", "");
+                System.out.println(!result.isEmpty() ? "committed=" + result :
+                    !instant.isEmpty() && rolledBack(m, instant) ? "rolledback=" + instant : "unresolved=" + p.getProperty("state")); break;
             }
             default: throw new IllegalArgumentException("unknown command");
         }

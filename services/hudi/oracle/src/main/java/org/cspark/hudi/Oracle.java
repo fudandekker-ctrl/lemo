@@ -15,7 +15,21 @@ public final class Oracle {
             .config("spark.sql.shuffle.partitions", "1").getOrCreate();
         spark.sparkContext().setLogLevel("WARN");
         try {
-            if (args[0].equals("read")) {
+            if (args[0].equals("archive")) {
+                org.apache.hudi.common.table.HoodieTableMetaClient meta = org.apache.hudi.common.table.HoodieTableMetaClient.builder()
+                    .setConf(new org.apache.hudi.storage.hadoop.HadoopStorageConfiguration(spark.sparkContext().hadoopConfiguration())).setBasePath(args[1]).build();
+                java.util.Properties properties = new java.util.Properties();
+                properties.setProperty("hoodie.keep.min.commits", "2"); properties.setProperty("hoodie.keep.max.commits", "3");
+                properties.setProperty("hoodie.cleaner.commits.retained", "1"); properties.setProperty("hoodie.metadata.enable", "false");
+                org.apache.hudi.config.HoodieWriteConfig config = org.apache.hudi.config.HoodieWriteConfig.newBuilder()
+                    .withPath(args[1]).forTable(meta.getTableConfig().getTableName())
+                    .withSchema(new org.apache.hudi.common.table.TableSchemaResolver(meta).getTableAvroSchema(false).toString())
+                    .withProps(properties).build();
+                try (org.apache.hudi.client.SparkRDDWriteClient client = new org.apache.hudi.client.SparkRDDWriteClient(
+                    new org.apache.hudi.client.common.HoodieSparkEngineContext(org.apache.spark.api.java.JavaSparkContext.fromSparkContext(spark.sparkContext())), config)) {
+                    client.archive();
+                }
+            } else if (args[0].equals("read")) {
                 org.apache.spark.sql.DataFrameReader reader = spark.read().format("hudi");
                 if (args.length == 4) reader = reader.option("as.of.instant", args[3]);
                 Dataset<Row> data = reader.load(args[1]);
@@ -34,6 +48,7 @@ public final class Oracle {
                     .option("hoodie.insert.shuffle.parallelism", "1").option("hoodie.upsert.shuffle.parallelism", "1")
                     .mode("append").save(args[1]);
             } else throw new IllegalArgumentException("unknown oracle operation");
-        } finally { spark.stop(); }
+        } catch (Exception error) { throw new RuntimeException(error); }
+        finally { spark.stop(); }
     }
 }

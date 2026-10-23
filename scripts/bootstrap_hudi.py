@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,6 +65,13 @@ def main():
                           ' --add-opens=java.base/sun.nio.ch=ALL-UNNAMED -cp ' + shlex.quote(oracle_cp) +
                           ' org.cspark.hudi.Oracle "$@"\n')
         oracle.chmod(0o755)
+        buddy = next(Path(file) for file in oracle_cp.split(os.pathsep) if file.endswith('/byte-buddy-1.14.18.jar'))
+        shutil.copyfile(buddy, directory / 'byte-buddy.jar')
+        subprocess.run([str(home / 'bin/jar'), '--create', '--file', str(directory / 'probe.jar'),
+                        '--manifest', str(ROOT / 'services/hudi/oracle/probe.mf'),
+                        '-C', str(directory / 'oracle-build/classes'), 'org/cspark/hudi/Probe.class',
+                        '-C', str(directory / 'oracle-build/classes'), 'org/cspark/hudi/Probe$Pause.class',
+                        '-C', str(directory / 'oracle-build/classes'), 'org/cspark/hudi/Probe$AfterSchedule.class'], check=True)
         print('Native oracle=' + str(oracle))
 
 

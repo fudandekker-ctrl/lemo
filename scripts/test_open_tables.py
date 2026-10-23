@@ -118,6 +118,20 @@ def main():
         assert bag(root / 'read-two/result.parquet') == bag(expected)
         query('hudi-sql', 'read-old', '--table', table, '--read-receipt', receipt)
         assert bag(root / 'read-old/result.parquet') == bag(source)
+        for name, sql in [
+            ('direct-filter', 'SELECT user_id,amount FROM t WHERE amount IS NOT NULL'),
+            ('direct-self-join', 'SELECT l.user_id,l.amount FROM t l JOIN t r ON l.user_id=r.user_id'),
+            ('direct-aggregate', 'SELECT user_id,SUM(amount) AS total FROM t GROUP BY user_id')]:
+            run([binary, 'hudi-sql', root / name, '--table', table, '--sql', sql, '--worker', workers[0].endpoint,
+                 '--worker', workers[1].endpoint])
+            rows = pq.read_table(root / name / 'result.parquet').to_pylist()
+            reference = pq.read_table(expected).to_pylist()
+            if name == 'direct-aggregate':
+                assert {row['user_id']: row['total'] for row in rows} == {row['user_id']: row['amount'] for row in reference}
+            else:
+                if name == 'direct-filter':
+                    reference = [row for row in reference if row['amount'] is not None]
+                assert Counter(tuple(sorted(row.items())) for row in rows) == Counter(tuple(sorted(row.items())) for row in reference)
         # Fixed sources cannot silently accept changed bytes or switch to latest.
         original = native_files[0].read_bytes()
         try:
@@ -193,6 +207,61 @@ def main():
         assert bag(root / 'scalar-read/result.parquet') == bag(scalar_input)
         run([oracle, 'read', scalars, root / 'native-scalars'])
         assert bag(root / 'native-scalars') == bag(scalar_input)
+        probe = bridge.parent / 'probe.jar'
+        assert probe.is_file(), 'provision test probes with bootstrap_hudi.py --with-oracle'
+
+        def terminate_at(arguments, name, phase=None):
+            marker = root / (name + '.paused')
+            scoped = dict(env)
+            if phase:
+                scoped['JAVA_TOOL_OPTIONS'] = shlex.quote(f'-javaagent:{probe}={phase}:{marker}')
+            directory = Path(arguments[2])
+            with (root / (name + '.log')).open('w') as log:
+                child = subprocess.Popen([str(bridge), *map(str, arguments)], stdin=subprocess.PIPE,
+                                         stdout=log, stderr=log, env=scoped)
+                try:
+                    if phase:
+                        child.stdin.write(b'commit\n'); child.stdin.flush()
+                    deadline = time.monotonic() + 45
+                    record = directory / 'operation.properties'
+                    while time.monotonic() < deadline:
+                        if phase and marker.exists():
+                            break
+                        if not phase and record.exists() and '\nstate=ready\n' in record.read_text():
+                            break
+                        assert child.poll() is None, (root / (name + '.log')).read_text()
+                        time.sleep(.02)
+                    else:
+                        raise AssertionError('fault boundary timeout: ' + name)
+                    child.kill(); child.wait(timeout=5)
+                finally:
+                    if child.poll() is None:
+                        child.kill(); child.wait(timeout=5)
+                    child.stdin.close()
+
+        committed_input = fixture('late-commit.parquet', [6], [60])
+        late = root / 'late-commit'
+        terminate_at(['write', table, late, 'late-commit', committed_input], 'after-native-commit', 'committed')
+        assert '\nstate=committing\n' in (late / 'operation.properties').read_text()
+        assert 'committed=' in run([bridge, 'status', table, late])
+        run([bridge, 'resume', table, late])
+        total = bag(expected) + bag(more) + bag(committed_input)
+        for i, phase in enumerate(['rolledback', 'rollback-planned']):
+            extra = fixture(f'{phase}.parquet', [7 + i], [70 + 10 * i])
+            directory = root / phase
+            terminate_at(['write', table, directory, phase, extra], phase + '-prepare')
+            terminate_at(['resume', table, directory], phase + '-fault', phase)
+            if phase == 'rolledback':
+                assert 'rolledback=' in run([bridge, 'status', table, directory])
+            run([bridge, 'resume', table, directory])
+            total += bag(extra)
+        run([oracle, 'read', table, root / 'after-faults'])
+        assert bag(root / 'after-faults') == total
+        initial = next(line.split('=', 1)[1] for line in (opdir / 'operation.properties').read_text().splitlines() if line.startswith('instant='))
+        run([oracle, 'archive', table])
+        assert not list((table / '.hoodie/timeline').glob(initial + '*.commit')), 'oracle did not actually archive original instant'
+        assert 'committed=' in run([bridge, 'status', table, opdir])
+        run([bridge, 'resume', table, opdir])
         print('PASS Hudi native bidirectional interoperability, fixed COW view, process failure and native result confirmation', flush=True)
     finally:
         for worker in workers:

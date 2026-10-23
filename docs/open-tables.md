@@ -83,9 +83,9 @@ Hudi 建表使用 Avro 用户 Schema，例如：
 ./build/cspark hudi-abort /absolute/orders /absolute/original-job/hudi-operation
 ```
 
-恢复先检查 active/archived timeline 的精确原生提交及附加身份。已提交则确认原结果；不会因为当前 head 已前进而再插入。无确定结果保留 `unresolved/Unknown`，不能凭本地状态或超时宣布失败。
+恢复先检查 active/archived timeline 的精确原生提交及附加身份。已提交则确认原结果；不会因为当前 head 已前进而再插入。无确定结果保留 `unresolved/Unknown`，不能凭本地状态或超时宣布失败。原生 completed rollback metadata 确认某次尝试已回滚时，status 可返回 `rolledback=INSTANT`，它不表示整个逻辑操作已放弃。
 
-原执行已退出且仍有明确 pending instant 时，resume 通过固定版本原生 rollback 放弃该次尝试，再从保留输入生成新原生 instant，沿用逻辑操作身份。不是复用旧 WriteStatus 的跨进程续交，不重新计算 SQL。已提交操作拒绝 abort；输入、操作记录或原生证据丢失则停止，不能换身份盲目重放。原生 rollback 入口在该版本已 deprecated，后续升级须重新验证。
+原执行已退出时，resume 根据 pending instant、原生 pending rollback plan 或 completed rollback metadata 决定继续原生回滚还是确认已回滚，然后从保留输入生成新原生 instant，沿用逻辑操作身份。回滚已完成但本地记录未更新时，不再仅因旧 pending instant 消失而停在 Unknown。不是复用旧 WriteStatus 的跨进程续交，不重新计算 SQL。已提交操作拒绝 abort；输入、操作记录或原生证据丢失则停止，不能换身份盲目重放。原生 rollback 入口在该版本已 deprecated，后续升级须重新验证。
 
 计算输出、操作记录、表内操作目录登记和读记录均须保留。适配不实现广泛 orphan 删除，也不回收原生文件。CLI 的 Ctrl-C/断线不代表原生写入被撤销；确认 Java 进程已退出后再恢复，状态以原生证据为准。
 
@@ -95,4 +95,4 @@ Hudi 建表使用 Avro 用户 Schema，例如：
 ctest --test-dir build -R '^(file_tables|hudi_cow)$' --output-on-failure
 ```
 
-配置时存在 `.deps/hudi/run`、`.deps/hudi/oracle` 和 `CSPARK_S3_TEST_PYTHON`（复用已有 PyArrow 测试环境）才注册 Hudi 集成测试。测试采用两个真实 Worker、独立 Spark/Hudi oracle，比较完整行多重集合，并覆盖固定旧视图、原身份确认及原生写入进程退出。只构建成功不构成互操作验证；实际结果及未验证事项记录在[开发交付](work-items/open-table-prototype.md)。
+配置时存在 `.deps/hudi/run`、`.deps/hudi/oracle` 和 `CSPARK_S3_TEST_PYTHON`（复用已有 PyArrow 测试环境）才注册 Hudi 集成测试。测试采用两个真实 Worker、独立 Spark/Hudi oracle，比较完整行多重集合，并覆盖固定旧视图、原身份确认及原生写入进程退出。测试故障由 `oracle/Probe.java` 的独立 Java agent 在测试进程中制造，正常启动不加载 agent；Byte Buddy 1.14.18 仅为测试依赖。覆盖提交完成/回滚计划持久化/回滚完成后、本地记录更新前的真实 SIGKILL，并执行原生归档后确认。只构建成功不构成互操作验证；初版证据见[原型交付](work-items/open-table-prototype.md)，当前证据见[补强记录](work-items/open-table-hardening.md)。
