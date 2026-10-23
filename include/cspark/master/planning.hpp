@@ -24,6 +24,7 @@ struct CoalescedResultPlan {
     bool broadcast_right = false;
     bool skew_left = false;
     bool skew_pair = false;
+    bool skew_consumers = false;
 };
 // Pure planning from a complete selected materialization. Does not publish a
 // new runtime plan or authorize reuse; the caller must fence/persist activation.
@@ -42,6 +43,8 @@ std::optional<CoalescedResultPlan> broadcast_join_partitions(const ExecutionPlan
 std::optional<CoalescedResultPlan> split_skew_join_partitions(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024);
 std::optional<CoalescedResultPlan> split_paired_skew_join_partitions(const ExecutionPlan &plan, uint32_t stage,
+    const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024);
+std::optional<CoalescedResultPlan> split_skew_join_with_consumers(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024);
 // Pack whole local files by stored bytes plus an estimated per-file open cost.
 // Adapter metadata supports remote objects without master-side filesystem probes.

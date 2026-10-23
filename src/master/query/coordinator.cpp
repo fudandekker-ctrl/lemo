@@ -493,7 +493,7 @@ struct NetworkCoordinator::Impl {
                 }
             } else materialized = outputs->materialization(sink.tasks[0].inputs[0].producer->stage_id);
             if (!materialized || (sink.local_plan->inputs.size() == 2 && !secondary)) return;
-            auto decision = secondary ? split_paired_skew_join_partitions(plan, id, *materialized, *secondary) :
+            auto decision = secondary ? split_skew_join_with_consumers(plan, id, *materialized, *secondary) :
                 coalesce_stage_partitions(plan, id, *materialized);
             if (!decision && secondary) decision = broadcast_join_partitions(plan, id, *materialized, *secondary);
             if (!decision && secondary) decision = coalesce_join_partitions(plan, id, *materialized, *secondary);

@@ -25,8 +25,11 @@ std::set<Block> blocks(const PlanStage &stage, uint32_t port) {
     return result;
 }
 void validate_skew_reads(const ExecutionPlan &plan, const PlanStage &stage) {
-    require(stage.id == plan.result_stage && stage.exchanges.empty() && stage.local_plan->outputs.size() == 1 &&
-            stage.local_plan->inputs.size() == 2, "skew reads require a terminal two-input Join");
+    const bool paired = std::any_of(stage.tasks.front().input_ports.begin(), stage.tasks.front().input_ports.end(), [](const auto &p) {
+        return p.kind == PartitionReadKind::SkewPairLeft || p.kind == PartitionReadKind::SkewPairRight;
+    });
+    require((paired || (stage.id == plan.result_stage && stage.exchanges.empty())) && stage.local_plan->outputs.size() == 1 &&
+            stage.local_plan->inputs.size() == 2, "invalid skew Join scope");
     const LocalPlanNode *join = nullptr;
     for (const auto &node : stage.local_plan->nodes) {
         require(node.kind != LocalNodeKind::Aggregate && node.kind != LocalNodeKind::UnionAll, "skew Join requires separate aggregation proof");
@@ -37,9 +40,6 @@ void validate_skew_reads(const ExecutionPlan &plan, const PlanStage &stage) {
     const auto &keys = (*join->predicate)->children;
     require(keys.size() == 2 && keys[0]->kind == ExpressionKind::Column && keys[1]->kind == ExpressionKind::Column &&
             keys[0]->relation_id != keys[1]->relation_id, "invalid skew Join keys");
-    const bool paired = std::any_of(stage.tasks.front().input_ports.begin(), stage.tasks.front().input_ports.end(), [](const auto &p) {
-        return p.kind == PartitionReadKind::SkewPairLeft || p.kind == PartitionReadKind::SkewPairRight;
-    });
     std::array<uint32_t, 2> ports{};
     uint32_t bucket_count = 0;
     std::map<uint32_t, std::set<Block>> build_buckets;
@@ -67,8 +67,8 @@ void validate_skew_reads(const ExecutionPlan &plan, const PlanStage &stage) {
     std::map<std::set<Block>, std::set<Block>> pair_groups;
     std::map<Block, const std::set<Block> *> left_owners;
     for (const auto &task : stage.tasks) {
-        require(task.input_ports.size() == 2 && task.output_ports.size() == 1 && task.output_ports[0].layout == OutputLayout::Single &&
-                task.output_ports[0].partition == 0, "invalid skew Join task shape");
+        require(task.input_ports.size() == 2 && task.output_ports.size() == 1 && (paired || task.output_ports[0].layout == OutputLayout::Single) &&
+                (task.output_ports[0].layout != OutputLayout::Single || task.output_ports[0].partition == 0), "invalid skew Join task shape");
         std::optional<uint32_t> bucket;
         std::array<std::set<Block>, 2> parts;
         for (uint32_t side = 0; side < 2; ++side) {

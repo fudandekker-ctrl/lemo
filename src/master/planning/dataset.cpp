@@ -356,10 +356,10 @@ std::optional<CoalescedResultPlan> broadcast_join_partitions(const ExecutionPlan
 }
 namespace {
 std::optional<CoalescedResultPlan> split_skew_join_impl(const ExecutionPlan &plan, uint32_t stage_id,
-    const Materialization &left, const Materialization &right, uint64_t target_bytes, bool paired) {
+    const Materialization &left, const Materialization &right, uint64_t target_bytes, bool paired, bool remap) {
     require(target_bytes > 0, "zero skew split target");
     const auto proof = join_read_proof(plan, stage_id, left, right);
-    if (!proof || stage_id != plan.result_stage || !proof->stage->exchanges.empty()) return {};
+    if (!proof || (!remap && (stage_id != plan.result_stage || !proof->stage->exchanges.empty()))) return {};
     const auto &stage = *proof->stage;
     for (const auto &node : stage.local_plan->nodes) if (node.kind == LocalNodeKind::Aggregate) return {};
     const auto read_for = [&](const PlanTask &task, uint32_t side) -> const PlanInputPort & {
@@ -372,7 +372,8 @@ std::optional<CoalescedResultPlan> split_skew_join_impl(const ExecutionPlan &pla
     std::array<std::vector<uint64_t>, 2> weights;
     uint64_t next_id = 0;
     for (const auto &task : stage.tasks) {
-        if (task.output_ports.size() != 1 || task.output_ports[0].layout != OutputLayout::Single || task.output_ports[0].partition != 0) return {};
+        if (task.output_ports.size() != 1 || (!remap && task.output_ports[0].layout != OutputLayout::Single) ||
+            (task.output_ports[0].layout == OutputLayout::Single && task.output_ports[0].partition != 0)) return {};
         std::set<uint32_t> buckets;
         for (uint32_t side = 0; side < 2; ++side) {
             uint64_t bytes = 0;
@@ -394,7 +395,7 @@ std::optional<CoalescedResultPlan> split_skew_join_impl(const ExecutionPlan &pla
         left.statistics.plan_sha256, left.statistics.selected, {}};
     decision.consumer_stage = stage_id; decision.target_bytes = target_bytes; decision.revised_stages = {stage_id};
     decision.secondary_source = AdaptiveSourceBinding{right.statistics.stage_id, right.generation, right.statistics.selected};
-    decision.skew_left = !paired; decision.skew_pair = paired;
+    decision.skew_left = !paired; decision.skew_pair = paired && !remap; decision.skew_consumers = remap;
     auto &tasks = std::find_if(decision.plan.stages.begin(), decision.plan.stages.end(), [&](const auto &s) { return s.id == stage_id; })->tasks;
     tasks.clear();
     uint64_t replicated = 0, total_inputs = 0, total_blocks = 0;
@@ -429,14 +430,15 @@ std::optional<CoalescedResultPlan> split_skew_join_impl(const ExecutionPlan &pla
         }
         if (groups[0].size() > 10000/groups[1].size()) return {};
         const auto pairs = groups[0].size()*groups[1].size(), extra = pairs-1;
-        if (total_blocks > 100000-extra || tasks.size()+pairs > 10000) return {};
+        const auto outputs = original.output_ports[0].layout == OutputLayout::Hash ? original.output_ports[0].buckets : 1;
+        if (extra > (100000-total_blocks)/outputs || tasks.size()+pairs > 10000) return {};
         const uint64_t limit = (paired ? 256ULL : 64ULL)*1024*1024;
         for (uint32_t side = 0; side < 2; ++side) {
             const auto repeats = groups[1-side].size()-1;
             if (repeats && sizes[side] > (limit-replicated)/repeats) return {};
             replicated += sizes[side]*repeats;
         }
-        total_blocks += extra;
+        total_blocks += extra*outputs;
         size_t part = 0;
         for (const auto &left_group : groups[0]) for (const auto &right_group : groups[1]) {
             auto task = original;
@@ -455,17 +457,56 @@ std::optional<CoalescedResultPlan> split_skew_join_impl(const ExecutionPlan &pla
         }
     }
     if (tasks.size() == stage.tasks.size()) return {};
+    if (remap) {
+        std::map<uint32_t, std::vector<uint32_t>> replacements;
+        for (size_t i = 0; i < tasks.size(); ++i) replacements[decision.task_groups[i][0]].push_back(tasks[i].id);
+        for (auto &consumer : decision.plan.stages) {
+            if (consumer.id == stage_id) continue;
+            bool changed = false;
+            for (auto &task : consumer.tasks) {
+                bool expands = false;
+                for (const auto &input : task.inputs) if (input.producer && input.producer->stage_id == stage_id)
+                    expands |= replacements.at(input.producer->task_id).size() > 1;
+                if (!expands) continue;
+                if (consumer.operation != TaskOperation::LocalPlan) return {};
+                const auto original = task.inputs;
+                std::vector<std::vector<uint32_t>> indices(original.size());
+                task.inputs.clear();
+                for (size_t i = 0; i < original.size(); ++i) {
+                    const auto &input = original[i];
+                    if (input.producer && input.producer->stage_id == stage_id) {
+                        for (auto id : replacements.at(input.producer->task_id)) {
+                            auto replacement = input; replacement.producer->task_id = id;
+                            indices[i].push_back(static_cast<uint32_t>(task.inputs.size())); task.inputs.push_back(std::move(replacement));
+                        }
+                    } else { indices[i].push_back(static_cast<uint32_t>(task.inputs.size())); task.inputs.push_back(input); }
+                }
+                for (auto &port : task.input_ports) {
+                    const auto original_indices = port.inputs; port.inputs.clear();
+                    for (auto index : original_indices) port.inputs.insert(port.inputs.end(), indices[index].begin(), indices[index].end());
+                }
+                total_inputs += task.inputs.size()-original.size();
+                if (task.inputs.size() > 10000 || total_inputs > 100000) return {};
+                changed = true;
+            }
+            if (changed) decision.revised_stages.push_back(consumer.id);
+        }
+    }
     validate_plan(decision.plan);
     return decision;
 }
 } // namespace
 std::optional<CoalescedResultPlan> split_skew_join_partitions(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &left, const Materialization &right, uint64_t target_bytes) {
-    return split_skew_join_impl(plan, stage, left, right, target_bytes, false);
+    return split_skew_join_impl(plan, stage, left, right, target_bytes, false, false);
 }
 std::optional<CoalescedResultPlan> split_paired_skew_join_partitions(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &left, const Materialization &right, uint64_t target_bytes) {
-    return split_skew_join_impl(plan, stage, left, right, target_bytes, true);
+    return split_skew_join_impl(plan, stage, left, right, target_bytes, true, false);
+}
+std::optional<CoalescedResultPlan> split_skew_join_with_consumers(const ExecutionPlan &plan, uint32_t stage,
+    const Materialization &left, const Materialization &right, uint64_t target_bytes) {
+    return split_skew_join_impl(plan, stage, left, right, target_bytes, true, true);
 }
 std::vector<std::vector<PlanInput>> group_source_inputs(const std::vector<PlanInput> &inputs,
     uint64_t target_bytes, uint64_t open_cost_bytes, const std::map<std::string, TableStatistics> &file_statistics) {
