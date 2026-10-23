@@ -44,6 +44,7 @@ struct ClusterQueryService::Impl {
         std::string execution_plan;
         // Accepted execution cancellation and consumer expiry are independent.
         bool cancel_accepted=false, expired=false;
+        bool release_requested=false, releasing=false;
         unsigned cancellation_checks=0;
         std::chrono::steady_clock::time_point deadline;
         std::shared_ptr<NetworkCoordinator> execution;
@@ -147,6 +148,7 @@ struct ClusterQueryService::Impl {
     }
     void renew(Query &q) {
         require(!q.expired,"query consumption lease expired");
+        require(!q.release_requested,"query result release requested");
         if(q.bound_plan)q.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(consumption.lease_ms);
     }
     // Observation never renews consumption leases or retains result artifacts.
@@ -170,15 +172,33 @@ struct ClusterQueryService::Impl {
             << ' ' << std::quoted(diagnostic(root/q.id/"task-timings.log",32768));
         return out.str();
     }
-    void release(std::map<std::string,std::shared_ptr<Query>>::iterator found) {
-        auto &q=*found->second;
+    void release(std::map<std::string,std::shared_ptr<Query>>::iterator found, std::unique_lock<std::mutex> &guard) {
+        auto retained=found->second;auto &q=*retained;
+        require(!q.releasing,"query cleanup already in progress");
+        // A failed/retried release cannot reopen files that may already have
+        // been partially removed, or accept new raw downloads after retirement.
+        q.release_requested=true;
         if(!q.key.empty())require(server->erase_artifacts(q.key),"query result downloads still draining; retry release");
         queue.erase(std::remove(queue.begin(),queue.end(),found->second),queue.end());scheduling_queue.close(q.ticket);
-        {std::ofstream marker(root/".released-ids"/q.id);marker<<q.id<<'\n';require(bool(marker),"cannot mark released query");}
         if(!q.finished_ms)q.finished_ms=now_ms();
-        observations.emplace_back(q.id,observation(q));
-        if(observations.size()>16)observations.pop_front();
-        fs::remove_all(root/q.id);
+        const auto snapshot=q;
+        q.releasing=true;
+        guard.unlock();
+        std::string observed;
+        try {
+            {std::ofstream marker(root/".released-ids"/snapshot.id);marker<<snapshot.id<<'\n';
+                marker.close();require(bool(marker),"cannot mark released query");}
+            // Diagnostics are advisory and cannot prevent payload cleanup.
+            try {observed=observation(snapshot);} catch (...) {}
+            fs::remove_all(root/snapshot.id);
+        } catch (...) {
+            guard.lock();q.releasing=false;throw;
+        }
+        guard.lock();
+        try {
+            observations.emplace_back(q.id,std::move(observed));
+            if(observations.size()>16)observations.pop_front();
+        } catch (...) {}
         result_reserved-=q.result_reserved;q.result_reserved=0;
         queries.erase(found);
     }
@@ -202,10 +222,11 @@ struct ClusterQueryService::Impl {
                 // The cursor can be pulling a chunk. Interrupt outside the Query
                 // registry lock, wait for it to drop its file reference, then erase.
                 if(q->cursor)q->cursor->close();
-                std::lock_guard<std::mutex> guard(mutex);
+                std::unique_lock<std::mutex> guard(mutex);
                 const auto found=queries.find(q->id);
                 if(found!=queries.end() && found->second==q && !q->execution && q->state!="running") {
-                    try {release(found);}catch(const std::exception &e){q->detail=std::string("result cleanup: ")+e.what();}
+                    if(q->releasing)continue;
+                    try {release(found,guard);}catch(const std::exception &e){q->detail=std::string("result cleanup: ")+e.what();}
                 }
             }
         }
@@ -338,7 +359,7 @@ struct ClusterQueryService::Impl {
             require(q.state=="succeeded" || q.state=="failed" || q.state=="cancelled", "query is not terminal");
             require(!q.execution,"query cleanup still in progress");
             require(!q.cursor || q.cursor->closed(),"query result cursor still open");
-            release(found);
+            release(found,guard);
             return "released";
         }
         if (command=="cancel") return cancel_execution(q, guard) ? "accepted" : "terminal";

@@ -196,6 +196,23 @@ int main(){
         check(call("status \"unknown\"").find(" cancelled ")!=std::string::npos && resolved==0,"cancel tombstone did not fence submit");
         check(decode_query_status(call("query_status \"unknown\"")).sqlstate=="57014","cancel SQLSTATE");
         check(call("release \"unknown\"")=="released","release pre-cancelled");
+        submit("release-retry");terminal("release-retry");
+        fs::path session;
+        for(const auto &entry:fs::directory_iterator(root/"master"))
+            if(entry.path().filename().string().rfind("session-",0)==0)session=entry.path();
+        check(!session.empty(),"missing release retry namespace");
+        const auto marker=session/".released-ids"/"release-retry";
+        check(fs::create_directory(marker),"cannot inject release marker failure");
+        bool rejected=false;
+        try {call("release \"release-retry\"");} catch(const std::exception &){rejected=true;}
+        check(rejected && fs::exists(session/"release-retry"/"result.parquet"),"failed release deleted retained result");
+        rejected=false;
+        try {call("open_result 1 \"release-retry\" \"cursor\" 2 512");}
+        catch(const std::exception &e){rejected=std::string(e.what()).find("release requested")!=std::string::npos;}
+        check(rejected,"failed release allowed a new consuming cursor");
+        check(fs::remove(marker),"cannot repair release marker path");
+        check(call("release \"release-retry\"")=="released" && !fs::exists(session/"release-retry"),"release cleanup did not retry");
+        check(call("release \"release-retry\"")=="released","release retry lost idempotency");
         submit("alive");terminal("alive");
         call("open_result 1 \"alive\" \"cursor\" 2 512");call("fetch_batch 1 \"alive\" \"cursor\" 0");
         for(int i=0;i<15;++i){call("status \"alive\"");std::this_thread::sleep_for(std::chrono::milliseconds(50));}
