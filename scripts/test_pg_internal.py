@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 import getpass
+import hashlib
 import os
 from pathlib import Path
 import shlex
@@ -95,16 +96,35 @@ def main():
     def oracle():
         with sqlite3.connect(root / 'catalog.sqlite') as db:
             path = db.execute("SELECT metadata_uri FROM snapshots WHERE name='orders' ORDER BY revision DESC LIMIT 1").fetchone()[0]
-        words = shlex.split(Path(path).read_text())
-        assert words[:2] == ['CSPARK_INTERNAL_TABLE', '1']
-        offset = 8 + int(words[7]) * 6
-        count = int(words[offset])
-        offset += 1
+        def data_files(metadata_path):
+            words = shlex.split(Path(metadata_path).read_text())
+            assert words[0] == 'CSPARK_INTERNAL_TABLE' and words[1] in ('1', '2')
+            offset = 8 + int(words[7]) * 6
+            count = int(words[offset]); offset += 1
+            files = []
+            for _ in range(count):
+                if words[1] == '1':
+                    assert words[offset] == 'parquet'; files.append(words[offset + 1]); offset += 5
+                else:
+                    kind, uri, size, digest, file_count, expected_rows, expected_bytes = words[offset:offset + 7]
+                    raw = Path(uri).read_bytes()
+                    assert len(raw) == int(size) and hashlib.sha256(raw).hexdigest() == digest
+                    if kind == 'legacy-v1':
+                        items = data_files(uri)
+                    else:
+                        manifest = shlex.split(raw.decode())
+                        assert kind == 'manifest' and manifest[:2] == ['CSPARK_INTERNAL_MANIFEST', '1']
+                        assert manifest[2] == words[2] and int(manifest[3]) == int(file_count)
+                        assert len(manifest) == 4 + 5 * int(file_count)
+                        assert sum(int(manifest[i + 2]) for i in range(4, len(manifest), 5)) == int(expected_rows)
+                        assert sum(int(manifest[i + 3]) for i in range(4, len(manifest), 5)) == int(expected_bytes)
+                        items = [manifest[i + 1] for i in range(4, len(manifest), 5)]
+                    assert len(items) == int(file_count); files += items; offset += 7
+            assert offset == len(words) and len(files) == len(set(files))
+            return files
         rows = []
-        for _ in range(count):
-            assert words[offset] == 'parquet'
-            rows += pq.read_table(words[offset + 1]).to_pylist()
-            offset += 5
+        for file in data_files(path):
+            rows += pq.read_table(file).to_pylist()
         return Counter((row['user_id'], row['amount']) for row in rows)
 
     try:

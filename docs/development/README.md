@@ -2,7 +2,7 @@
 
 更新日期：2026-10-23。整理基线：`5437e90`。
 
-当前任务：T03 并发 append 自动重试，在 `codex/internal-table-transactions` 的 T02 提交 `d6ca669` 上实现；overwrite 保持严格 OCC。代码、恢复轮次、Catalog CAS 和 PG 回执校验已更新。用户明确要求本轮不运行测试：仅编译、模块边界与 diff 静态检查，新增用例尚未执行。本轮作为独立本地提交保存，未推送、未合并 main。见 [T03](../work-items/T03-append-retry.md)。T01/T02 的历史验证不覆盖本轮代码。
+当前任务：T04 内部快照 manifest 分层与复用，在 `codex/internal-table-transactions` 的 T03 提交 `d0ff88d` 上继续实现。新写入使用 v2 快照索引及不可变分片 manifest，append/重试复用清单；保留 v1 快照及既有事务日志恢复。Catalog 全量引用及容量限制保留。用户明确要求暂不运行测试，仅编译与静态检查；本轮作为独立本地提交保存，未推送、未合并 main。见 [T04](../work-items/T04-internal-manifests.md)。既有验证不覆盖本轮。
 
 本页是每次开发开始和结束时的交接入口，集中记录当前工作、下一步、待办及阻塞。初始状态依据现有交付与能力文档整理，未重新运行引擎验证；历史测试结果仅属于对应制品。
 

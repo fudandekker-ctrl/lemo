@@ -96,6 +96,34 @@ std::string encode(const Journal &j) {
     require(text.size() <= 8 * 1024 * 1024, "journal too large");
     return text;
 }
+std::vector<InternalDataFile> selected_files(const fs::path &dir, const Journal &j) {
+    std::vector<InternalDataFile> files;
+    for (size_t i = 0; i < j.selected.size(); ++i) {
+        auto file = j.selected[i].file; file.path = (dir / ("data-" + std::to_string(i) + ".parquet")).string();
+        files.push_back(std::move(file));
+    }
+    return files;
+}
+std::vector<InternalManifest> new_manifests(const fs::path &dir, const Journal &j) {
+    const auto files = selected_files(dir, j); std::vector<InternalManifest> manifests;
+    for (size_t offset = 0; offset < files.size(); offset += 512) {
+        const auto end = std::min(offset + 512, files.size());
+        manifests.push_back({j.candidate.table_id, {files.begin() + offset, files.begin() + end}});
+    }
+    return manifests;
+}
+std::vector<InternalManifestRef> new_manifest_refs(const fs::path &dir, const Journal &j) {
+    const auto manifests = new_manifests(dir, j); std::vector<InternalManifestRef> refs;
+    for (size_t i = 0; i < manifests.size(); ++i)
+        refs.push_back(describe_internal_manifest((dir / ("manifest-" + std::to_string(i) + ".txt")).string(), manifests[i]));
+    return refs;
+}
+void validate_manifest_tail(const fs::path &dir, const Journal &j) {
+    const auto own = new_manifest_refs(dir, j);
+    require(j.candidate.files.empty() && own.size() <= j.candidate.manifests.size(), "invalid manifest candidate");
+    require(std::equal(own.rbegin(), own.rend(), j.candidate.manifests.rbegin()), "selected manifests changed");
+    require(j.mode == InternalWriteMode::Append || own.size() == j.candidate.manifests.size(), "non-append inherited manifests");
+}
 Journal load(const fs::path &dir) {
     const auto text = LocalFileIO{}.read_metadata((dir / "operation.txt").string());
     std::istringstream in(text);
@@ -120,18 +148,21 @@ Journal load(const fs::path &dir) {
     require(in.eof() && encode(j) == text, "noncanonical operation journal");
     identifier(j.query);
     require(j.candidate.operation == dir.filename().string(), "journal operation mismatch");
-    require(j.selected.size() <= j.candidate.files.size(), "journal file count mismatch");
+    if (j.candidate.version == 1)
+        require(j.selected.size() <= j.candidate.files.size(), "journal file count mismatch");
+    else validate_manifest_tail(dir, j);
     if (j.mode == InternalWriteMode::Create)
-        require(j.candidate.revision == 1 && j.candidate.files.empty() && j.selected.empty(), "invalid create journal");
+        require(j.candidate.revision == 1 && j.candidate.files.empty() && j.candidate.manifests.empty() && j.selected.empty(), "invalid create journal");
     else
         require(j.candidate.revision > 1 && !j.selected.empty(), "invalid write journal");
-    const auto inherited = j.candidate.files.size() - j.selected.size();
+    const auto destinations = j.candidate.version == 2 ? selected_files(dir, j) : j.candidate.files;
+    const auto inherited = destinations.size() - j.selected.size();
     require(j.mode == InternalWriteMode::Append || inherited == 0, "non-append inherited data");
     std::set<uint32_t> tasks;
     std::set<std::string> sources;
     for (size_t i = 0; i < j.selected.size(); ++i) {
         const auto &f = j.selected[i];
-        const auto &dest = j.candidate.files[inherited + i];
+        const auto &dest = destinations[inherited + i];
         const auto source = fs::path(f.file.path);
         require(tasks.insert(f.identity.task_id).second && sources.insert(f.file.path).second &&
                 f.identity.stage_id == j.selected.front().identity.stage_id && source.is_absolute() &&
@@ -168,13 +199,17 @@ Journal active_journal(CatalogClient &catalog, const fs::path &dir, const Journa
         const auto &before = last.candidate;
         require(next.candidate.operation == original.candidate.operation && next.candidate.table_id == before.table_id &&
                 next.candidate.name == before.name && next.candidate.schema == before.schema &&
-                next.candidate.revision > before.revision && next.candidate.files.size() >= original.selected.size(),
+                next.candidate.revision > before.revision && next.candidate.version == before.version &&
+                (next.candidate.version == 2 || next.candidate.files.size() >= original.selected.size()),
                 "retry candidate identity mismatch");
-        const auto tail = next.candidate.files.size() - original.selected.size();
-        const auto old_tail = original.candidate.files.size() - original.selected.size();
-        for (size_t i = 0; i < original.selected.size(); ++i) {
-            const auto &a = next.candidate.files[tail+i], &b = original.candidate.files[old_tail+i];
-            require(a.path == b.path && a.rows == b.rows && same(a.fingerprint, b.fingerprint), "retry changed selected data");
+        if (next.candidate.version == 2) validate_manifest_tail(dir, next);
+        else {
+            const auto tail = next.candidate.files.size() - original.selected.size();
+            const auto old_tail = original.candidate.files.size() - original.selected.size();
+            for (size_t i = 0; i < original.selected.size(); ++i) {
+                const auto &a = next.candidate.files[tail+i], &b = original.candidate.files[old_tail+i];
+                require(a.path == b.path && a.rows == b.rows && same(a.fingerprint, b.fingerprint), "retry changed selected data");
+            }
         }
         if (stored && same_request(*stored, request(dir, next))) { active = next; found = true; }
         last = std::move(next);
@@ -199,16 +234,23 @@ Journal refresh_append(CatalogClient &catalog, const fs::path &dir, const Journa
     if (latest.table_id != j.candidate.table_id || latest.schema != j.candidate.schema ||
         latest.revision < j.candidate.revision || latest.revision == INT64_MAX)
         throw CatalogConflict("internal transaction: append base identity/schema changed or head did not advance");
-    InternalTableFormat{}.plan(latest, LocalFileIO{});
     const auto relative = fs::path(latest.metadata_uri).lexically_relative(dir.parent_path());
     require(!relative.empty() && *relative.begin() != "..", "append head outside warehouse");
-    auto old = decode_internal_snapshot(LocalFileIO{}.read_metadata(latest.metadata_uri));
     Journal next = j; ++next.round;
     next.candidate.parent_metadata = latest.metadata_uri;
     next.candidate.revision = latest.revision + 1;
-    next.candidate.files = std::move(old.files);
-    const auto inherited = j.candidate.files.size() - j.selected.size();
-    next.candidate.files.insert(next.candidate.files.end(), j.candidate.files.begin() + inherited, j.candidate.files.end());
+    if (j.candidate.version == 2) {
+        next.candidate.manifests = internal_snapshot_manifests(latest, LocalFileIO{});
+        const auto own = new_manifest_refs(dir, j);
+        next.candidate.manifests.insert(next.candidate.manifests.end(), own.begin(), own.end());
+    } else {
+        // Recover immutable v1 journals with their original full-list encoding.
+        InternalTableFormat{}.plan(latest, LocalFileIO{});
+        auto old = decode_internal_snapshot(LocalFileIO{}.read_metadata(latest.metadata_uri));
+        next.candidate.files = internal_snapshot_files(old, LocalFileIO{});
+        const auto inherited = j.candidate.files.size() - j.selected.size();
+        next.candidate.files.insert(next.candidate.files.end(), j.candidate.files.begin() + inherited, j.candidate.files.end());
+    }
     immutable_text(round_path(dir, next.round), encode_internal_snapshot(next.candidate));
     require(catalog.rebase_write(request(dir, j), request(dir, next)) == WriteState::Prepared, "write is terminated");
     return next;
@@ -241,9 +283,10 @@ void seal_locked(CatalogClient &catalog, const fs::path &dir, const Journal &j) 
     const auto state = catalog.begin_write(r);
     if (state == WriteState::Committed) return;
     require(state == WriteState::Prepared, "write is aborted");
-    const auto inherited = j.candidate.files.size() - j.selected.size();
+    const auto destinations = j.candidate.version == 2 ? selected_files(dir, j) : j.candidate.files;
+    const auto inherited = destinations.size() - j.selected.size();
     for (size_t i = 0; i < j.selected.size(); ++i) {
-        const auto &dest = j.candidate.files.at(inherited + i);
+        const auto &dest = destinations.at(inherited + i);
         catalog.reserve_files(r.request_id, {dest.path});
         if (!fs::exists(dest.path)) {
             validate_file(j.selected[i].file, j.candidate.schema, dir / "spill");
@@ -254,13 +297,26 @@ void seal_locked(CatalogClient &catalog, const fs::path &dir, const Journal &j) 
         catalog.record_published_file(r.request_id, {dest.path, static_cast<int64_t>(dest.fingerprint.bytes),
                                                     dest.fingerprint.sha256});
     }
+    if (j.candidate.version == 2) {
+        validate_manifest_tail(dir, j);
+        const auto manifests = new_manifests(dir, j); const auto own = new_manifest_refs(dir, j);
+        for (size_t i = 0; i < manifests.size(); ++i) {
+            const auto &ref = own[i]; catalog.reserve_files(r.request_id, {ref.path});
+            immutable_text(ref.path, encode_internal_manifest(manifests[i]));
+            require(same(fingerprint_local_file(ref.path), ref.fingerprint), "published manifest changed");
+            catalog.record_published_file(r.request_id, {ref.path, static_cast<int64_t>(ref.fingerprint.bytes), ref.fingerprint.sha256});
+        }
+    }
     catalog.reserve_files(r.request_id, {r.metadata_uri});
     immutable_text(r.metadata_uri, encode_internal_snapshot(j.candidate));
     const auto digest = fingerprint_local_file(r.metadata_uri);
     catalog.record_published_file(r.request_id, {r.metadata_uri, static_cast<int64_t>(digest.bytes), digest.sha256});
     std::vector<std::string> refs{r.metadata_uri};
     if (!j.candidate.parent_metadata.empty()) refs.push_back(j.candidate.parent_metadata);
-    for (const auto &f : j.candidate.files) refs.push_back(f.path);
+    for (const auto &manifest : j.candidate.manifests) refs.push_back(manifest.path);
+    for (const auto &f : internal_snapshot_files(j.candidate, LocalFileIO{})) refs.push_back(f.path);
+    // A legacy bridge may also be the parent metadata object.
+    std::sort(refs.begin(), refs.end()); refs.erase(std::unique(refs.begin(), refs.end()), refs.end());
     catalog.seal_references(r.request_id, refs);
 }
 }
@@ -281,7 +337,8 @@ void InternalTransaction::prepare(const InternalWrite &w) {
     directory(dir);
     Lock lock(dir);
     Journal j{w.mode, w.query, {w.base.table_id, w.base.name, w.operation, w.base.metadata_uri,
-                             w.base.revision + 1, w.base.schema, {}}, w.selected};
+                             w.base.revision + 1, w.base.schema, {}, 1, {}}, w.selected};
+    j.candidate.version = fs::exists(dir / "operation.txt") ? load(dir).candidate.version : 2;
     if (w.mode == InternalWriteMode::Create) {
         require(w.base.revision == 0 && w.base.metadata_uri.empty() && w.selected.empty(), "invalid create request");
     } else {
@@ -291,9 +348,12 @@ void InternalTransaction::prepare(const InternalWrite &w) {
                 base.schema == w.base.schema, "base snapshot mismatch");
         const auto relative = fs::path(base.metadata_uri).lexically_relative(warehouse_ / "operations");
         require(!relative.empty() && *relative.begin() != "..", "base is outside internal warehouse");
-        InternalTableFormat{}.plan(base, LocalFileIO{});
-        auto old = decode_internal_snapshot(LocalFileIO{}.read_metadata(base.metadata_uri));
-        if (w.mode == InternalWriteMode::Append) j.candidate.files = std::move(old.files);
+        if (j.candidate.version == 1) {
+            InternalTableFormat{}.plan(base, LocalFileIO{});
+            const auto old = decode_internal_snapshot(LocalFileIO{}.read_metadata(base.metadata_uri));
+            if (w.mode == InternalWriteMode::Append) j.candidate.files = internal_snapshot_files(old, LocalFileIO{});
+        } else if (w.mode == InternalWriteMode::Append)
+            j.candidate.manifests = internal_snapshot_manifests(base, LocalFileIO{});
     }
     std::set<uint32_t> tasks;
     std::set<std::string> paths;
@@ -307,7 +367,11 @@ void InternalTransaction::prepare(const InternalWrite &w) {
                 "mixed or duplicate selected Task/Attempt/source");
         auto dest = f.file;
         dest.path = (dir / ("data-" + std::to_string(i) + ".parquet")).string();
-        j.candidate.files.push_back(std::move(dest));
+        if (j.candidate.version == 1) j.candidate.files.push_back(std::move(dest));
+    }
+    if (j.candidate.version == 2) {
+        const auto own = new_manifest_refs(dir, j);
+        j.candidate.manifests.insert(j.candidate.manifests.end(), own.begin(), own.end());
     }
     immutable_text(dir / "operation.txt", encode(j));
     const auto active = active_journal(catalog_, dir, j, true);
@@ -376,6 +440,7 @@ uint64_t InternalTransaction::reclaim(const std::string &operation) {
     for (const auto &file : files) {
         const auto p = fs::path(file.uri);
         require(p.parent_path() == dir && (p.filename() == "snapshot.txt" ||
+                (p.filename().string().rfind("manifest-", 0) == 0 && p.extension() == ".txt") ||
                 (p.filename().string().rfind("snapshot-retry-", 0) == 0 && p.extension() == ".txt") ||
                 (p.filename().string().rfind("data-", 0) == 0 && p.extension() == ".parquet")),
                 "object outside operation ownership");

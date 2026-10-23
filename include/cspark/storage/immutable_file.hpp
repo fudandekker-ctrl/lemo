@@ -2,12 +2,15 @@
 #include <cstdint>
 #include <filesystem>
 #include <stdexcept>
+#include <string_view>
 
 namespace cspark {
 struct FileFingerprint {
     uint64_t bytes;
     std::string sha256;
 };
+// Fingerprint deterministic metadata before reserving/publishing its immutable object.
+FileFingerprint fingerprint_bytes(std::string_view bytes);
 // Streams a stable regular file using bounded memory; rejects symlink/FIFO inputs.
 FileFingerprint fingerprint_local_file(const std::filesystem::path &path);
 struct LocalFileReceipt {

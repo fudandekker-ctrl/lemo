@@ -250,7 +250,7 @@ master 负责 Task 重试、完整有效 Attempt 选择及结果交接；Worker 
 
 内部 transaction 拥有不可变操作日志、选定文件、快照构造及写入恢复流程；Catalog 拥有名称到稳定身份/当前快照的映射，以及原子版本校验、历史引用、操作回执与终态。两者复用同一持久化权威，不新增第二个可写表头。首期沿用既有 C++17 CatalogStore/CatalogClient 的 SQLite 事务实现，通过独立的内部表入口使用自有快照格式。
 
-首期单表单次写入，支持创建空表、append、全表 overwrite、固定历史读取、原身份确认、显式 abort/reclaim。每次提交都校验预期版本；append 遇到明确 head CAS 冲突可刷新最新版本并重用原文件有限重试，持久化候选轮次且保持同一操作身份；overwrite 仍严格检查原基准，冲突不自动 rebase。已提交历史快照及文件保留，不执行快照过期或已提交对象 GC。常驻 PG 支持内部表 SELECT 和受限自动提交 INSERT INTO … SELECT，通过已有 Portal 外部执行接入；CLI 保留全表 overwrite，PG 不提供 overwrite 或多语句事务。具体支持、入口及验证见[内部表使用说明](../internal-tables.md)和[前端详细设计](frontend.md#51-内部表-select-与单语句-insert)。
+首期单表单次写入，支持创建空表、append、全表 overwrite、固定历史读取、原身份确认、显式 abort/reclaim。 新内部快照以 manifest 索引引用不可变文件清单，追加及冲突重试复用已有 manifest；旧完整列表快照保持可读，详见[内部事务详细设计](internal-transactions.md)。每次提交都校验预期版本；append 遇到明确 head CAS 冲突可刷新最新版本并重用原文件有限重试，持久化候选轮次且保持同一操作身份；overwrite 仍严格检查原基准，冲突不自动 rebase。已提交历史快照及文件保留，不执行快照过期或已提交对象 GC。常驻 PG 支持内部表 SELECT 和受限自动提交 INSERT INTO … SELECT，通过已有 Portal 外部执行接入；CLI 保留全表 overwrite，PG 不提供 overwrite 或多语句事务。具体支持、入口及验证见[内部表使用说明](../internal-tables.md)和[前端详细设计](frontend.md#51-内部表-select-与单语句-insert)。
 
 ### 7.3 外部事务表与既有实现
 

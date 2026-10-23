@@ -4,6 +4,8 @@
 #include <atomic>
 #include <fstream>
 #include <iostream>
+#include <sstream>
+#include <iomanip>
 #include <thread>
 #include <unistd.h>
 using namespace cspark;
@@ -73,7 +75,7 @@ int main() {
         tx.commit(a.operation);
         rejects([&] { tx.commit(b.operation); }, "stale overwrite was rebased");
         tx.abort(b.operation);
-        check(tx.reclaim(b.operation) == 2 && tx.reclaim(b.operation) == 0, "aborted object reclamation not idempotent");
+        check(tx.reclaim(b.operation) == 3 && tx.reclaim(b.operation) == 0, "aborted object reclamation not idempotent");
         rejects([&] { tx.commit(b.operation); }, "aborted operation resurrected");
         // Historical table versions and committed file sets survive overwrite and reclamation.
         const auto old = InternalTableFormat{}.plan(client.load("orders", 2), LocalFileIO{});
@@ -107,6 +109,14 @@ int main() {
         first.join(); second.join();
         if (error_a) std::rethrow_exception(error_a);
         if (error_b) std::rethrow_exception(error_b);
+        const auto left_snapshot = decode_internal_snapshot(LocalFileIO{}.read_metadata(client.committed(left.operation)->metadata_uri));
+        const auto right_snapshot = decode_internal_snapshot(LocalFileIO{}.read_metadata(client.committed(right.operation)->metadata_uri));
+        check(left_snapshot.version == 2 && right_snapshot.version == 2, "new append did not use manifests");
+        const auto left_manifest = warehouse / "operations" / left.operation / "manifest-0.txt";
+        const auto right_manifest = warehouse / "operations" / right.operation / "manifest-0.txt";
+        check(client.snapshot_references(race_base.table_id, race_base.revision + 2)->size() >= 7,
+              "committed reference index omitted manifests or data");
+        const auto left_hash = fingerprint_local_file(left_manifest), right_hash = fingerprint_local_file(right_manifest);
         const auto head = client.load("orders");
         check(successes == 2 && head.revision == race_base.revision + 2, "concurrent append lost a commit");
         const auto all = InternalTableFormat{}.plan(head, LocalFileIO{});
@@ -120,6 +130,8 @@ int main() {
             rejects([&] { recovered.abort(op); }, "rebased committed write aborted");
             rejects([&] { recovered.reclaim(op); }, "rebased committed data reclaimed");
         }
+        check(fingerprint_local_file(left_manifest).sha256 == left_hash.sha256 &&
+              fingerprint_local_file(right_manifest).sha256 == right_hash.sha256, "replay rewrote append manifests");
         fs::rename(saved_input, input2);
         auto stale_append = write("late-registration", s1, input2, 1);
         tx.prepare(stale_append);
@@ -150,7 +162,7 @@ int main() {
             auto candidate = decode_internal_snapshot(LocalFileIO{}.read_metadata(new_base.metadata_uri));
             candidate.operation = op; candidate.parent_metadata = new_base.metadata_uri;
             candidate.revision = new_base.revision + 1;
-            candidate.files.push_back(original.files.back());
+            candidate.manifests.push_back(original.manifests.back());
             const auto dir = warehouse / "operations" / op;
             { std::ofstream out(dir / "retry-1.txt"); out << encode_internal_snapshot(candidate); }
             CatalogCommit next{op, new_base.table_id, new_base.name, new_base.revision,
@@ -169,7 +181,7 @@ int main() {
                 recovered.abort(op);
                 check(client.write_request(op)->metadata_uri == previous.metadata_uri &&
                       recovered.status(op) == WriteState::Aborted, "abort advanced pending candidate");
-                check(recovered.reclaim(op) == 2 && recovered.reclaim(op) == 0, "pending abort reclamation changed");
+                check(recovered.reclaim(op) == 3 && recovered.reclaim(op) == 0, "pending abort reclamation changed");
                 rejects([&] { recovered.commit(op); }, "pending candidate resurrected aborted write");
                 rejects([&] { client.rebase_write(previous, next); }, "rebase crossed abort fence");
                 continue;
@@ -252,6 +264,88 @@ int main() {
         for (const auto &bad : {text + "trailing", std::string("CSPARK_INTERNAL_TABLE 2\n"),
                                std::string("CSPARK_INTERNAL_TABLE 1\n\"x\" \"y\" \"z\" \"\" -1")})
             rejects([&] { decode_internal_snapshot(bad); }, "malformed metadata accepted");
+        // Checksums, summaries and union uniqueness are validated before planning.
+        auto metadata = decode_internal_snapshot(LocalFileIO{}.read_metadata(t2.metadata_uri));
+        check(metadata.version == 2 && metadata.files.empty() && metadata.manifests.size() == 1,
+              "snapshot still embeds the full data list");
+        const auto manifest_path = metadata.manifests[0].path;
+        const auto manifest_text = LocalFileIO{}.read_metadata(manifest_path);
+        auto manifest = decode_internal_manifest(manifest_text);
+        check(manifest.files.size() == 2 && manifest.table_id == t2.table_id, "manifest lost selected tasks");
+        auto wrong_summary = metadata; ++wrong_summary.manifests[0].rows;
+        rejects([&] { internal_snapshot_files(wrong_summary, LocalFileIO{}); }, "incorrect manifest summary accepted");
+        auto wrong_checksum = metadata; wrong_checksum.manifests[0].fingerprint.sha256[0] = 'z';
+        rejects([&] { internal_snapshot_files(wrong_checksum, LocalFileIO{}); }, "manifest checksum mismatch accepted");
+        auto repeated = metadata; auto copy_ref = repeated.manifests.front();
+        const auto copy_path = root / "duplicate-manifest.txt"; fs::copy_file(manifest_path, copy_path);
+        copy_ref.path = copy_path.string(); repeated.manifests.push_back(copy_ref);
+        rejects([&] { internal_snapshot_files(repeated, LocalFileIO{}); }, "same data in two manifests accepted");
+        fs::rename(manifest_path, manifest_path + ".saved");
+        rejects([&] { InternalTableFormat{}.plan(t2, LocalFileIO{}); }, "missing manifest became empty table");
+        fs::rename(manifest_path + ".saved", manifest_path);
+        // Legacy v1 metadata remains readable and is reused as an immutable bridge.
+        InternalSnapshot legacy{ "legacy-table", "legacy", "legacy-create", "", 1, types,
+                                 {{decimal.string(), 2, fingerprint_local_file(decimal)}}, 1, {} };
+        const auto legacy_path = (warehouse / "operations" / "legacy.txt").string();
+        { std::ofstream out(legacy_path); out << encode_internal_snapshot(legacy); }
+        const CatalogCommit legacy_request{"legacy-create", legacy.table_id, legacy.name, 0, legacy_path, types};
+        // Earlier explicit reclaim enabled indexed commits: register complete legacy references.
+        client.begin_write(legacy_request); client.reserve_files(legacy_request.request_id, {legacy_path});
+        const auto legacy_digest = fingerprint_local_file(legacy_path);
+        client.record_published_file(legacy_request.request_id, {legacy_path, static_cast<int64_t>(legacy_digest.bytes), legacy_digest.sha256});
+        client.seal_references(legacy_request.request_id, {legacy_path, decimal.string()});
+        const auto legacy_base = client.commit(legacy_request);
+        check(InternalTableFormat{}.plan(legacy_base, LocalFileIO{}).table.files.size() == 1, "legacy metadata unreadable");
+        // Persist the exact old v1 write journal and seal its owned file first.
+        auto old_write = write("legacy-prepared", legacy_base, decimal2, 2);
+        const auto old_dir = warehouse / "operations" / old_write.operation; fs::create_directory(old_dir);
+        auto old_candidate = legacy; old_candidate.operation = old_write.operation;
+        old_candidate.parent_metadata = legacy_path; old_candidate.revision = 2;
+        auto old_file = old_write.selected[0].file; old_file.path = (old_dir / "data-0.parquet").string();
+        old_candidate.files.push_back(old_file);
+        {
+            std::ofstream out(old_dir / "operation.txt");
+            out << "CSPARK_INTERNAL_WRITE 1 1 " << std::quoted(old_write.query) << '\n'
+                << std::quoted(encode_internal_snapshot(old_candidate)) << "\n1\n3 0 2 "
+                << std::quoted(decimal2.string()) << " 2 " << old_file.fingerprint.bytes << ' '
+                << std::quoted(old_file.fingerprint.sha256) << '\n';
+        }
+        tx.seal(old_write.operation);
+        auto migrate = write("legacy-append", legacy_base, decimal, 2);
+        tx.prepare(migrate);
+        std::istringstream journal(LocalFileIO{}.read_metadata((warehouse / "operations" / migrate.operation / "operation.txt").string()));
+        std::string magic, query, candidate_text; int journal_version, mode;
+        journal >> magic >> journal_version >> mode >> std::quoted(query) >> std::quoted(candidate_text);
+        const auto migrated = decode_internal_snapshot(candidate_text);
+        check(migrated.version == 2 && migrated.manifests.size() == 2 && migrated.manifests[0].legacy_snapshot &&
+              migrated.manifests[0].path == legacy_path && fingerprint_local_file(legacy_path).sha256 == legacy_digest.sha256,
+              "v1 bridge rewrote old metadata");
+        const auto migrated_head = tx.commit(migrate.operation);
+        check(InternalTableFormat{}.plan(migrated_head, LocalFileIO{}).table.statistics->rows == 4,
+              "legacy manifest bridge lost data");
+        const auto old_resumed = tx.commit(old_write.operation);
+        check(old_resumed.revision == migrated_head.revision + 1 &&
+              decode_internal_snapshot(LocalFileIO{}.read_metadata(old_resumed.metadata_uri)).version == 1 &&
+              InternalTableFormat{}.plan(old_resumed, LocalFileIO{}).table.statistics->rows == 6,
+              "v1 prepared journal could not rebase onto v2 head");
+        tx.prepare(old_write); // Exact original journal remains replayable after upgrade.
+        check(tx.commit(old_write.operation).revision == old_resumed.revision, "v1 journal replay advanced head");
+        // Chunk boundaries can be checked at prepare without generating hundreds of Parquet files.
+        auto sharded = write("manifest-shards", t2, decimal, 2); sharded.selected.clear();
+        for (uint32_t i = 0; i < 513; ++i) {
+            auto item = decimals.selected[0]; item.identity.query_id = sharded.query; item.identity.task_id = i;
+            item.file.path = (root / ("unpublished-" + std::to_string(i) + ".parquet")).string();
+            sharded.selected.push_back(item);
+        }
+        tx.prepare(sharded);
+        std::istringstream shard_journal(LocalFileIO{}.read_metadata((warehouse / "operations" / sharded.operation / "operation.txt").string()));
+        shard_journal >> magic >> journal_version >> mode >> std::quoted(query) >> std::quoted(candidate_text);
+        const auto shards = decode_internal_snapshot(candidate_text);
+        check(shards.files.empty() && shards.manifests.size() == 3 && shards.manifests[1].files == 512 &&
+              shards.manifests[2].files == 1 && shards.manifests[0] == metadata.manifests[0],
+              "manifest chunking or inherited reference reuse changed");
+        tx.abort(sharded.operation);
+        check(tx.reclaim(sharded.operation) == 0, "prepare-only manifest was treated as published");
         auto wrong_identity = t2; wrong_identity.table_id = "another-table";
         rejects([&] { InternalTableFormat{}.plan(wrong_identity, LocalFileIO{}); }, "metadata identity mismatch accepted");
         server.stop(); server.join();
