@@ -471,6 +471,14 @@ replace_unstarted_tasks 现在先确认 Shuffle 仍 Active 并用候选计划构
 
 仅源码及差异核对，未编译、未启动测试/构建/基准或运行验收；整体目标继续进行。
 
+## 恢复与范围读取的底层证据复核（2026-10-24）
+
+恢复源码：load_coordinator_checkpoint 先从原 execution.plan 和 Attempt 回执重放 AQE，之后按有效计划核对所有请求；replay_adaptive_text 对两侧选中回执重新 summarize_stage 并重算原版本变换。历史失效回执允许证明当时决策，已有 dataset 检查覆盖该规则；Coordinator.restore 只选择 selected 且未 invalidated 的最高 Attempt，再验收可复用输出。Attempt 回绕疑点排除：attempt_checkpoint 读取及 reserve_attempt 均明确要求 attempt_id < UINT32_MAX，恢复加一不会从上限回绕。此项无需新增保护或改变历史回执语义。
+
+核对固定 [DuckDB v1.4.3 parquet_reader.cpp](https://github.com/duckdb/duckdb/blob/v1.4.3/extension/parquet/parquet_reader.cpp#L474-L494)：FILE_ROW_NUMBER 有按前序行组行数计算的数值统计；PrepareRowGroupBuffer 在过滤统计判为恒假时跳过该行组（同文件 L1071-L1129）。cspark worker/local_plan.cpp 的范围分支对单文件打开 file_row_number，施加半开区间 Filter 后投影回原 Schema，未禁用优化器；固定依赖的 ClientContext 会执行优化。这提供行组剪枝能力的源码依据，不只是结果层删除无关行。统计上界是保守边界，可能额外读取相邻行组，不承诺精确 I/O 数量；本地 RPC 仍完整下载文件，不能称为网络范围传输。
+
+本轮未修改生产代码，不重复已有身份/计数保护。源码路径证据不替代实际计划下推、读量或性能验收；仍未编译、未运行测试/构建/基准。下一步对照原六项目标整理剩余代码闭环证据，目标未完成。
+
 ## 验证状态（当前）
 
 遵守用户当前约束：仅编辑代码、维护检查代码并做只读源码/差异核对；未启动构建、测试、基准或运行验收。当前改动未编译、未运行验证，历史通过不覆盖本批。目标保持进行中。
