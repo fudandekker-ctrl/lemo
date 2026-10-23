@@ -215,3 +215,9 @@ exact object digest, and safely handle interrupted deletion. The local append re
 常驻 metadata Catalog 支持只读 `CSPARK_METADATA 1 table-layout "catalog" "namespace" "table" "metadata-uri"`。URI 必须属于该表已有 revision；只读取该不可变表 metadata 的默认/历史 partition spec、字段 ID 与 transform（如 identity、day、bucket[N]）。不调用 PlanFiles、不读取 manifest 或 Parquet，不 acquire 引用、不修改表。
 
 响应 `CSPARK_TABLE_LAYOUT 2` 后依次为 quoted table-id、revision、snapshot-id、default-spec-id、spec 数量；每个 spec 为 id、字段数，字段为 source-id、field-id、quoted name、quoted transform。此版本删除了文件统计、布局组与文件清单，不为 Web 展示计算汇总。展示分区变换不代表已支持分区表写入或查询；原有仅未分区 Iceberg v2 的执行拒绝边界不变。
+
+## 完整请求放弃
+
+`CatalogStore/CatalogClient::abort_write(const CatalogCommit&)` 与旧的仅 request ID 重载分开。新增 trusted-cluster `CSPARK_CATALOG 1 abort-write-request` 命令携带与 begin/commit 相同的完整载荷；客户端需配套服务端。
+
+在一个 SQLite 写事务内校验已有 intent/成功回执的完整身份；若已提交，返回 Committed 而不撤销；若尚未登记 intent，直接持久化绑定该载荷的 Aborted 围栏；若 Prepared，则转 Aborted。同 ID 不同载荷返回 Conflict。这个接口处理内部表日志已持久化、但 begin 因版本过期或请求丢失而尚未登记的放弃，不要求恢复一个已经过期的 Prepared。旧仅 ID 的 abort 对未知身份继续拒绝。服务端不在此接口删除文件。

@@ -11,6 +11,8 @@ public:
     explicit CatalogClient(Endpoint endpoint, int timeout_ms = 10000);
     WriteState begin_write(const CatalogCommit &request);
     WriteState abort_write(const std::string &request_id);
+    // Bind the full payload and fence even a request whose begin was never registered.
+    WriteState abort_write(const CatalogCommit &request);
     std::optional<WriteState> write_state(const std::string &request_id);
     void reserve_files(const std::string &request_id, const std::vector<std::string> &uris);
     std::vector<std::string> owned_files(const std::string &request_id);

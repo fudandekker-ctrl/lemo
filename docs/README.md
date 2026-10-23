@@ -23,6 +23,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| [内部表事务](internal-tables.md)、[详细设计](design/internal-transactions.md) | 自有快照、Parquet、原子提交、历史读取和恢复 |
 | [Catalog](catalog.md)、[目录查询](catalog-query.md) | 当前 SQLite 服务、固定版本及外部表接入 |
 | [Hudi 与无事务表原型](open-tables.md) | 可选原生 Java COW 适配、固定读清单、显式提交恢复与普通 Parquet 读写 |
 | [iceberg-cpp 接入](iceberg-cpp.md) | 独立 C++23 构建、SqlCatalog 原子存储接缝及尚未完成的闭环 |

@@ -122,3 +122,9 @@ master 的 `result_cursor.cpp` 持有最近批次重放与单个待发行；exec
 共享 FIFO 的真实集群预留通过 `reserve_prioritized` 向 Registry 传递前序就绪任务与明确不可用注册代；Registry 在同一容量锁下检查全部当前成员和前序资格并预留。槽位释放、inventory 刷新、drain/resume 和注册变化不会穿过优先级检查与预留之间的窗口。旧 `can_reserve` 仅为观察/非权威单测兼容接口，不用于真实集群的 FIFO 原子裁决。
 
 P06 将公共构建拆为 `cspark_query_plan` / `cspark_query_protocol` 和执行侧 `cspark_plan` / `cspark_protocol`；固定来源引用在 `common/source_snapshot.hpp`。根构建和独立前端构建复用 `cmake/Frontend.cmake`，边界检查同时扫描该清单。详细职责及保留的 TableDefinition 兼容字段见[前端设计](design/frontend.md)。
+
+## 内部表自有 transaction
+
+`table/internal.hpp` / `src/table/internal.cpp` 拥有 `CSPARK_INTERNAL_TABLE 1` 快照编解码与固定读取，数据格式目前只接受 Parquet。`transaction/internal.hpp` / `src/transaction/internal.cpp` 拥有选定 Attempt、不可变操作日志、文件发布、快照构造、提交协调与恢复。二者在主 C++17 构建中，不链接 iceberg-cpp；复用既有 CatalogClient/SQLite 的条件提交、持久回执、引用索引及回收围栏，未另建表头权威。
+
+`cli/internal_execution.cpp` 组合 Catalog、内部事务、PG 编译及 master/Worker；计算角色不依赖 transaction。既有 `transaction/iceberg` 与 C++23 服务维持 Iceberg 格式路径。内部表详细职责见[权威详细设计](design/internal-transactions.md)。

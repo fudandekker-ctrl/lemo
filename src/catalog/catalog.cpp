@@ -249,6 +249,34 @@ WriteState CatalogStore::begin_write(const CatalogCommit &request) const {
     insert.bind(1, request.request_id); insert.bind(2, payload(request)); insert.next();
     transaction.commit(); return WriteState::Prepared;
 }
+WriteState CatalogStore::abort_write(const CatalogCommit &request) const {
+    validate_commit(request);
+    Database db(database_); db.exec("PRAGMA synchronous=FULL"); Transaction transaction(db, true);
+    Statement intent(db, "SELECT payload,state FROM write_intents WHERE request_id=?");
+    intent.bind(1, request.request_id);
+    const bool exists = intent.next();
+    if (exists && intent.text(0) != payload(request))
+        throw CatalogConflict("catalog: abort request payload mismatch");
+    Statement committed(db, "SELECT table_id,revision FROM commits WHERE request_id=?");
+    committed.bind(1, request.request_id);
+    if (committed.next()) {
+        const auto old = snapshot(db, committed.text(0), committed.number(1));
+        if (old.table_id != request.table_id || old.name != request.name ||
+            old.revision != request.expected_revision + 1 || old.metadata_uri != request.metadata_uri ||
+            old.schema != request.schema)
+            throw CatalogConflict("catalog: abort identity belongs to another commit");
+        transaction.commit(); return WriteState::Committed;
+    }
+    if (exists) {
+        require(decode_state(intent.text(1)) != WriteState::Committed, "committed intent missing receipt");
+        Statement update(db, "UPDATE write_intents SET state='aborted' WHERE request_id=?");
+        update.bind(1, request.request_id); update.next();
+    } else {
+        Statement insert(db, "INSERT INTO write_intents VALUES(?,?,'aborted')");
+        insert.bind(1, request.request_id); insert.bind(2, payload(request)); insert.next();
+    }
+    transaction.commit(); return WriteState::Aborted;
+}
 WriteState CatalogStore::abort_write(const std::string &request_id) const {
     valid_text(request_id);
     Database db(database_); db.exec("PRAGMA synchronous=FULL"); Transaction transaction(db, true);

@@ -42,6 +42,8 @@ public:
     WriteState begin_write(const CatalogCommit &request) const;
     // Unknown IDs are rejected; Aborted fences later commit of this request ID.
     WriteState abort_write(const std::string &request_id) const;
+    // Bind the full payload and fence even a request whose begin was never registered.
+    WriteState abort_write(const CatalogCommit &request) const;
     std::optional<WriteState> write_state(const std::string &request_id) const;
     void reserve_files(const std::string &request_id, const std::vector<std::string> &uris) const;
     std::vector<std::string> owned_files(const std::string &request_id) const;

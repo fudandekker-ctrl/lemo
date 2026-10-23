@@ -83,14 +83,14 @@ target_link_libraries(cspark_metadata_client PUBLIC cspark_common cspark_transpo
 # Metadata, table-format adapters and existing transaction implementation.
 cspark_module(cspark_catalog src/catalog/catalog.cpp src/catalog/catalog_service.cpp)
 target_link_libraries(cspark_catalog PUBLIC cspark_common cspark_transport cspark_storage_base PRIVATE SQLite::SQLite3)
-cspark_module(cspark_table src/table/scan.cpp src/table/hdfs_fileio.cpp src/table/table.cpp
+cspark_module(cspark_table src/table/scan.cpp src/table/internal.cpp src/table/hdfs_fileio.cpp src/table/table.cpp
   src/table/iceberg_references.cpp src/table/iceberg_data.cpp src/table/iceberg_write.cpp src/table/iceberg_metadata.cpp)
 target_link_libraries(cspark_table PUBLIC cspark_catalog cspark_plan cspark_storage)
-cspark_module(cspark_transaction src/transaction/append.cpp src/transaction/file_publication.cpp)
+cspark_module(cspark_transaction src/transaction/append.cpp src/transaction/internal.cpp src/transaction/file_publication.cpp)
 target_link_libraries(cspark_transaction PUBLIC cspark_table)
 
 # Current cross-role convenience entry points, not role-owned services.
-cspark_module(cspark_entry src/cli/sql_execution.cpp src/cli/insert_execution.cpp src/cli/metadata_execution.cpp src/cli/open_table_execution.cpp)
+cspark_module(cspark_entry src/cli/internal_execution.cpp src/cli/sql_execution.cpp src/cli/insert_execution.cpp src/cli/metadata_execution.cpp src/cli/open_table_execution.cpp)
 target_compile_definitions(cspark_entry PRIVATE CSPARK_HUDI_BRIDGE="${CMAKE_SOURCE_DIR}/.deps/hudi/run")
 target_link_libraries(cspark_entry PUBLIC cspark_frontend cspark_master cspark_transaction cspark_metadata_client)
 add_executable(cspark src/cli/main.cpp src/cli/cluster.cpp)
@@ -168,6 +168,15 @@ if(BUILD_TESTING)
       add_test(NAME hdfs_bridge COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/test_hdfs.py" $<TARGET_FILE:hdfs_test> "${CMAKE_SOURCE_DIR}/.deps/duckdb_extensions")
       set_tests_properties(hdfs_bridge PROPERTIES TIMEOUT 30)
     endif()
+  endif()
+  add_executable(internal_transaction_test tests/transaction/internal_test.cpp)
+  target_link_libraries(internal_transaction_test PRIVATE cspark_transaction)
+  target_compile_options(internal_transaction_test PRIVATE -Wall -Wextra -Wpedantic)
+  add_test(NAME internal_transaction COMMAND internal_transaction_test)
+  set_tests_properties(internal_transaction PROPERTIES TIMEOUT 60)
+  if(CSPARK_S3_TEST_PYTHON)
+    add_test(NAME internal_tables COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_internal_tables.py" $<TARGET_FILE:cspark>)
+    set_tests_properties(internal_tables PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
   endif()
   add_executable(catalog_gc_test tests/catalog/catalog_gc_test.cpp)
   target_link_libraries(catalog_gc_test PRIVATE cspark_transaction cspark_entry)

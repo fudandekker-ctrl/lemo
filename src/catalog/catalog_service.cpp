@@ -103,6 +103,9 @@ std::string handle_catalog_request(const CatalogStore &store, const std::string 
         if (operation == "begin-write") {
             return "CSPARK_CATALOG 1 " + state_text(store.begin_write(read_commit(in)));
         }
+        if (operation == "abort-write-request") {
+            return "CSPARK_CATALOG 1 " + state_text(store.abort_write(read_commit(in)));
+        }
         if (operation == "abort-write" || operation == "write-state") {
             const auto id = quoted(in); end(in);
             return "CSPARK_CATALOG 1 " + state_text(operation == "abort-write" ?
@@ -188,6 +191,10 @@ std::string handle_catalog_request(const CatalogStore &store, const std::string 
 CatalogClient::CatalogClient(Endpoint endpoint, int timeout_ms) : client_(std::move(endpoint), timeout_ms) {}
 WriteState CatalogClient::begin_write(const CatalogCommit &request) {
     const auto state = state_response(client_.service(commit_request("begin-write", request)));
+    require(state.has_value()); return *state;
+}
+WriteState CatalogClient::abort_write(const CatalogCommit &request) {
+    const auto state = state_response(client_.service(commit_request("abort-write-request", request)));
     require(state.has_value()); return *state;
 }
 WriteState CatalogClient::abort_write(const std::string &request_id) {
