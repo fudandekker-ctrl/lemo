@@ -60,3 +60,9 @@ SQL 兼容入口内部仍使用 v1.4.3 中已弃用的 `duckdb_pending_prepared_
 测试覆盖共享数据库/独立连接、同名临时对象并发、真实任务输出隔离、取消一个任务而另一个继续、断开连接清除临时对象、OOM 后同实例复用、实际排序 spill 与实例退出清理、真实服务进程的资源设置和忙碌退出。完整回归同时保留网络重试、表读写与恢复检查，具体结果以 E02 验证记录为准。
 
 两个槽位和现有集群准入保留；本轮不增加连接池、动态槽位、每任务内存隔离、优化器、AQE 或独立 Shuffle 服务。没有测量吞吐提升、峰值 RSS 或物理多机容量。
+
+## 每次 Attempt 的只读计时
+
+Worker RPC command 17 使用既有 incarnation + TaskIdentity 围栏，返回 `CSPARK_ATTEMPT_TIMINGS 1 READY STARTED_MS FINISHED_MS TOTAL_NS INPUT_NS COMPUTE_NS PUBLICATION_NS`。READY 为 0 表示尚未完成采集，不能把零值当作实测耗时。总耗时和各阶段使用 Worker 单调时钟，起止时间为 Worker Unix 毫秒；总耗时含未单列的校验等准备开销。节点内执行包括本地结果文件物化；只有独立存储发布才计入 publication。
+
+计时覆盖实际执行的成功/失败 Attempt，不依赖 `CSPARK_PROFILE_TASKS`。master 在已确认的成功、执行失败和输入失败路径读取并保留有界诊断，Worker 失联时不伪造实测值。诊断读取失败不改变调度选择或查询结果。接口不保留任务文件、不改变清理状态，原有执行协议和版本号保持不变。

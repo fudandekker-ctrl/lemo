@@ -14,6 +14,9 @@ uint64_t elapsed_ns(std::chrono::steady_clock::time_point start) {
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now() - start).count());
 }
+uint64_t wall_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
 struct PhaseTimer {
     uint64_t &counter;
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
@@ -22,11 +25,15 @@ struct PhaseTimer {
 struct AttemptMeasurement {
     WorkerTimings &destination;
     std::mutex &mutex;
+    WorkerTimings &attempt;
+    bool &ready;
+    uint64_t &finished_ms;
     WorkerTimings value;
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
     ~AttemptMeasurement() {
         value.total_ns = elapsed_ns(start);
         std::lock_guard<std::mutex> lock(mutex);
+        attempt=value;ready=true;finished_ms=wall_ms();
         ++destination.completed_attempts;
         destination.total_ns += value.total_ns;
         destination.input_fetch_ns += value.input_fetch_ns;
@@ -68,6 +75,9 @@ struct WorkerServer::Impl {
         std::string detail;
         std::optional<ResultManifest> result;
         std::optional<uint32_t> failed_input;
+        WorkerTimings measurement;
+        bool measurement_ready=false;
+        uint64_t started_ms=0, finished_ms=0;
     };
     fs::path root;
     Socket root_lock;
@@ -296,6 +306,15 @@ struct WorkerServer::Impl {
             }
             reply(0, "accepted"); return response;
         }
+        if(command==attempt_timings_command) {
+            std::lock_guard<std::mutex> lock(mutex);
+            const auto found=entries.find(rest);require(found!=entries.end(),"unknown timing attempt");
+            const auto &entry=*found->second;const auto &t=entry.measurement;
+            std::ostringstream out;
+            out << "CSPARK_ATTEMPT_TIMINGS 1 " << entry.measurement_ready << ' ' << entry.started_ms << ' ' << entry.finished_ms
+                << ' ' << t.total_ns << ' ' << t.input_fetch_ns << ' ' << t.task_execute_ns << ' ' << t.publication_ns;
+            reply(0,out.str());return response;
+        }
         if (command == profile_command) {
             std::string data;
             {
@@ -334,7 +353,7 @@ struct WorkerServer::Impl {
     }
 
     void execute(const std::shared_ptr<Entry> &entry) {
-        AttemptMeasurement measurement{timing_totals, mutex, {}};
+        AttemptMeasurement measurement{timing_totals,mutex,entry->measurement,entry->measurement_ready,entry->finished_ms,{}};
         auto check_cancel = [&] {
             std::lock_guard<std::mutex> lock(mutex);
             if (entry->cancelled) throw Cancelled();
@@ -439,7 +458,7 @@ struct WorkerServer::Impl {
                     task_ready.wait(lock, [&] { return stopping || !queue.empty(); });
                     if (stopping) return;
                     entry = queue.front(); queue.pop_front();
-                    entry->state = "running"; entry->active = true; ++entry->executions; ++total_executions;
+                    entry->started_ms=wall_ms();entry->state = "running"; entry->active = true; ++entry->executions; ++total_executions;
                 }
                 try { execute(entry); }
                 catch (const FetchFailure &error) {

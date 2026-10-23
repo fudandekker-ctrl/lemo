@@ -23,8 +23,8 @@ Datum cspark_execution_stats(PG_FUNCTION_ARGS) {
     (void)fcinfo;
     PG_RETURN_TEXT_P(cstring_to_text(psprintf("portal_starts=" UINT64_FORMAT " portal_runs=" UINT64_FORMAT
         " completed=" UINT64_FORMAT " cleaned=" UINT64_FORMAT " executor_entries=" UINT64_FORMAT
-        " custom_scan_plans=" UINT64_FORMAT " backend_pid=%d",
-        started,runs,finished,closed,portal_engine_executor_entries,custom_plans,MyProcPid)));
+        " custom_scan_plans=" UINT64_FORMAT " backend_pid=%d postmaster_pid=%d",
+        started,runs,finished,closed,portal_engine_executor_entries,custom_plans,MyProcPid,(int)PostmasterPid)));
 }
 static void close_state(void *arg) {
     ResidentState *state=arg;

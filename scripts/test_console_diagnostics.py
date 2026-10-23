@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Compatibility and precision checks for the console's diagnostic contracts."""
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/'tools/console'))
+from diagnostics import attempts,parse_plan
+from resident import Catalog,Tokens,process_info
+
+
+class DiagnosticContracts(unittest.TestCase):
+    def test_attempt_terminal_tail_retains_exact_duration(self):
+        rows=attempts('"query" stage-1-task-0-attempt-0 worker:1 selected "" round=2 started_ms=100000 finished_ms=100050 duration_ns=50000123')
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]['stage_round'],2)
+        self.assertEqual(rows[0]['duration_ns'],'50000123')
+        self.assertEqual(rows[0]['started_at'],100)
+        self.assertAlmostEqual(rows[0]['elapsed_seconds'],.050000123)
+    def test_retry_and_running_attempt_are_separate(self):
+        rows=attempts('''"q" stage-1-task-0-attempt-0 worker:1 lost "timeout" round=1 started_ms=100000 finished_ms=100020 duration_ns=20000000
+"q" stage-1-task-0-attempt-1 worker:2 running "" round=1 started_ms=100030''',100.080)
+        self.assertEqual(len(rows),2)
+        self.assertEqual(rows[0]['state'],'lost')
+        self.assertAlmostEqual(rows[1]['elapsed_seconds'],.05)
+        self.assertIsNone(rows[1]['finished_at'])
+        self.assertIsNone(rows[1]['duration_ns'])
+    def test_legacy_and_recovered_unknown_times_are_not_invented(self):
+        row=attempts('"q" stage-0-task-0-attempt-0 worker:1 selected "restored"',123)[0]
+        self.assertIsNone(row['elapsed_seconds'])
+        self.assertIsNone(row['started_at'])
+        self.assertEqual(attempts('truncated "event'),[])
+    def test_round_identity_and_invalidated_time(self):
+        rows=attempts('''"q" stage-0-task-0-attempt-0 w:1 selected "" round=1 started_ms=10 finished_ms=20 duration_ns=10000000
+"q" stage-0-task-0-attempt-0 w:1 invalidated "repair" round=1 started_ms=10 finished_ms=20 duration_ns=10000000
+"q" stage-0-task-0-attempt-0 w:2 running "" round=2 started_ms=30''')
+        self.assertEqual(len(rows),2)
+        self.assertEqual(rows[0]['state'],'invalidated')
+        self.assertEqual(rows[0]['duration_ns'],'10000000')
+    def test_native_plan_truncated_dependency(self):
+        stages=parse_plan('stage 1 local_plan\ntask 0\nproducer 0 0 0 0\nproducer ')
+        self.assertEqual(stages[0]['tasks'],1)
+        self.assertEqual(stages[0]['parents'],[0])
+    def test_worker_phase_measurement_takes_precedence(self):
+        event='"q" stage-0-task-0-attempt-0 w:1 selected "" round=3 started_ms=1000 finished_ms=1090 duration_ns=90000000'
+        measured='"stage-0-task-0-attempt-0" 3 CSPARK_ATTEMPT_TIMINGS 1 1 1020 1080 60000000 10000000 40000000 5000000'
+        row=attempts(event,2,measured)[0]
+        self.assertEqual(row['clock_source'],'worker')
+        self.assertEqual(row['duration_ns'],'60000000')
+        self.assertEqual(row['started_at'],1.02)
+        self.assertEqual(row['worker_timings']['compute_ns'],'40000000')
+        bad=measured.replace('60000000','1')
+        self.assertEqual(attempts(event,2,bad)[0]['clock_source'],'master')
+    def test_process_identity_and_restart_fence(self):
+        with patch('resident.rpc',return_value='CSPARK_PROCESS 1 1234 session-new'):
+            self.assertEqual(process_info('worker:1','session-new'),1234)
+            with self.assertRaises(ValueError):process_info('worker:1','session-old')
+        for invalid in ('CSPARK_PROCESS 1 0 session','CSPARK_PROCESS 1 -1 session','CSPARK_PROCESS 2 123 session','CSPARK_PROCESS 1 123 session extra'):
+            with patch('resident.rpc',return_value=invalid),self.assertRaises(ValueError):process_info('worker:1')
+    def test_bucket_layout_contract(self):
+        # Protocol fixture only: this does not claim partitioned execution support.
+        service=Catalog('unused')
+        service.call=lambda _:Tokens('''CSPARK_TABLE_LAYOUT 2 "table" 3 9223372036854775000 2 1
+2 1 1 1000 "id_bucket" "bucket[16]"
+''')
+        layout=service.layout('local.ns.table','metadata')
+        self.assertEqual(layout['snapshot_id'],'9223372036854775000')
+        self.assertEqual(layout['specs'][0]['fields'][0]['transform'],'bucket[16]')
+        self.assertNotIn('files',layout)
+        self.assertNotIn('record_count',layout)
+
+
+if __name__=='__main__':unittest.main()

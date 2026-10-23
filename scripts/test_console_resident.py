@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Real resident services -> Web -> PG Portal -> master -> Workers acceptance."""
+import argparse
+import csv
+import getpass
+import importlib.util
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.request import Request, urlopen
+
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/'tools/console'))
+from resident import PgLibrary,rpc,quote,observations
+
+
+class Fixture:
+    def __init__(self,args):
+        self.args=args;self.processes=[];self.logs=[];self.pg_started=False
+        self.root=Path(tempfile.mkdtemp(prefix='console-resident-test-',dir=ROOT/'runs'))
+        self.frontend=self.root/'frontend';self.socket=Path(tempfile.mkdtemp(prefix='cspark-web-pg-'))
+        self.config=None;self.server=None
+        self.environment={k:v for k,v in os.environ.items() if k not in ('CSPARK_PRIVATE_PG_DEBUG','CSPARK_FRONTEND_DSN','PGPASSWORD')}
+        print('artifacts='+str(self.root),flush=True)
+    def run(self,argv,env=None):
+        result=subprocess.run(list(map(str,argv)),env=env or self.environment,capture_output=True,text=True,timeout=90)
+        if result.returncode:raise RuntimeError(str(argv)+'\n'+result.stdout+result.stderr)
+        return result.stdout
+    def start(self,argv,label):
+        log=(self.root/(label+'.log')).open('w');self.logs.append(log)
+        process=subprocess.Popen(list(map(str,argv)),env=self.environment,stdout=log,stderr=log)
+        self.processes.append(process)
+        deadline=time.monotonic()+20
+        while time.monotonic()<deadline:
+            if process.poll() is not None:raise RuntimeError(Path(log.name).read_text())
+            for line in Path(log.name).read_text().splitlines():
+                if line.startswith(label+'='):return line.split()[0].split('=',1)[1]
+                if line.startswith('worker listening='):return line.split()[1].split('=',1)[1]
+            time.sleep(.02)
+        raise RuntimeError('Startup deadline: '+label)
+    def setup(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        a=self.args;self.catalog=self.start([a.metadata,'127.0.0.1:0',self.root/'catalog'],'metadata')
+        schema=self.root/'schema';schema.write_text('2\n1 "user_id" 0 0 0 1\n2 "amount" 0 0 0 1\n')
+        self.run([a.binary,'metadata-create',self.catalog,'local.default.orders','create-orders',schema])
+        data=self.root/'input.parquet';pq.write_table(pa.table({'user_id':list(range(3000)),'amount':[None if i%17==0 else i for i in range(3000)]}),data)
+        # Historical compilation is used ONLY to seed this independent fixture, before Web starts.
+        seed=self.start([a.binary,'serve','127.0.0.1','0',self.root/'seed-worker'],'worker')
+        seed_process=self.processes[-1]
+        self.run([a.binary,'metadata-sql',self.catalog,self.root/'seed','--table','local.default.orders',
+                  '--sql','SELECT user_id,amount FROM t','--input',data,'--write','append','--request-id','seed',
+                  '--worker',seed],dict(self.environment,CSPARK_PRIVATE_PG_DEBUG='1'))
+        seed_process.terminate();seed_process.wait(timeout=10);self.processes.remove(seed_process)
+        self.master=self.start([a.binary,'coordinator-serve','127.0.0.1:0',self.root/'master',
+                                '--metadata',self.catalog,'--catalog-table','orders=local.default.orders',
+                                '--frontend-role',getpass.getuser()],'coordinator')
+        self.workers=[self.start([a.binary,'join-worker',self.master,'127.0.0.1:0',self.root/('worker-'+str(i))],'worker') for i in range(2)]
+        password=self.root/'password';password.write_text('fixture-only-password\n');password.chmod(0o600)
+        with socket.socket() as frontend_port:
+            frontend_port.bind(('127.0.0.1',0));port=frontend_port.getsockname()[1]
+        self.run([sys.executable,ROOT/'scripts/pg_frontend.py','init',self.frontend,'--deps',a.pg_deps,'--module',a.pg_module,
+                  '--master',self.master,'--socket-dir',self.socket,'--port',str(port),'--listen','127.0.0.1','--auth-local','trust','--password-file',password])
+        self.run([sys.executable,ROOT/'scripts/pg_frontend.py','start',self.frontend]);self.pg_started=True
+        self.run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',self.frontend,'--schema','business','--relation','orders','--source','orders'])
+        self.config=json.loads((self.frontend/'frontend.json').read_text());self.postmaster=(self.frontend/'data/postmaster.pid').read_text().splitlines()[0]
+        ready=self.root/'web-ready.json';log=(self.root/'web.log').open('w');self.logs.append(log)
+        self.server=subprocess.Popen([sys.executable,str(ROOT/'tools/console/server.py'),'--frontend-dir',str(self.frontend),
+                                      '--catalog',self.catalog,'--port','0','--ready-file',str(ready)],env=self.environment,stdout=log,stderr=log)
+        deadline=time.monotonic()+15
+        while not ready.exists():
+            if self.server.poll() is not None or time.monotonic()>deadline:raise RuntimeError((self.root/'web.log').read_text())
+            time.sleep(.02)
+        self.url=json.loads(ready.read_text())['url']
+        (self.root/'preview.json').write_text(json.dumps({'url':self.url,'frontend':str(self.frontend),'catalog':self.catalog,'master':self.master}))
+    def api(self,path,body=None):
+        payload=None if body is None else json.dumps(body).encode()
+        with urlopen(Request(self.url+path,data=payload,headers={'Content-Type':'application/json'}),timeout=20) as response:return json.load(response)
+    def wait_state(self):
+        deadline=time.monotonic()+15
+        while time.monotonic()<deadline:
+            state=self.api('/api/state')
+            if len(state['catalogs'])==1 and len(state['workers'])==2 and not state['errors']:return state
+            time.sleep(.1)
+        raise AssertionError(state)
+    def query(self,sql,mode='execute'):
+        job=self.api('/api/queries',{'sql':sql,'mode':mode,'partitions':4})
+        deadline=time.monotonic()+45
+        while time.monotonic()<deadline:
+            detail=self.api('/api/queries/'+job['id'])
+            if detail['status'] not in ('queued','planning','running'):return detail
+            time.sleep(.03)
+        raise AssertionError('SQL deadline')
+    def close(self):
+        if self.server and self.server.poll() is None:self.server.terminate();self.server.wait(timeout=15)
+        if self.pg_started:
+            subprocess.run([sys.executable,str(ROOT/'scripts/pg_frontend.py'),'stop',str(self.frontend)],env=self.environment,capture_output=True,timeout=15)
+        for p in reversed(self.processes):
+            if p.poll() is None:p.terminate();p.wait(timeout=10)
+        for log in self.logs:log.close()
+        try:self.socket.rmdir()
+        except OSError:pass
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--binary',type=Path,default=ROOT/'build/cspark')
+    parser.add_argument('--metadata',type=Path,required=True)
+    parser.add_argument('--pg-deps',type=Path,default=ROOT/'.deps/pg-portal')
+    parser.add_argument('--pg-module',type=Path,default=ROOT/'build/cspark_pg.so')
+    parser.add_argument('--preview',action='store_true',help='Keep the independently provisioned fixture alive')
+    args=parser.parse_args();fixture=Fixture(args);passed=[]
+    try:
+        fixture.setup();state=fixture.wait_state()
+        if args.preview:
+            print(json.dumps({'preview':fixture.url,'artifacts':str(fixture.root)}),flush=True)
+            signal.signal(signal.SIGTERM,lambda *_:sys.exit(0))
+            while True:time.sleep(1)
+        assert {s['role'] for s in state['services']}=={'frontend','catalog','master'}
+        assert all(s['state']=='在线' for s in state['services']) and not state['processes']
+        assert next(s['endpoint'] for s in state['services'] if s['role']=='frontend').startswith('127.0.0.1:')
+        assert all(not w['owned'] and w['membership']=='alive' for w in state['workers'])
+        expected_services={'catalog':fixture.processes[0].pid,'master':fixture.processes[1].pid,'frontend':int(fixture.postmaster)}
+        assert {s['role']:s['pid'] for s in state['services']}==expected_services
+        assert {w['endpoint']:w['pid'] for w in state['workers']}==dict(zip(fixture.workers,[p.pid for p in fixture.processes[2:]]))
+        assert all(s['pid']!=fixture.server.pid for s in state['services'])
+        passed.append('existing services observed; Workers discovered from master; no Web-owned processes')
+        # Table browsing must succeed even when snapshot manifests are unavailable.
+        manifests=list((fixture.root/'catalog').rglob('*.avro'))
+        assert manifests,'fixture must contain real manifests'
+        try:
+            for manifest in manifests:manifest.rename(manifest.with_suffix('.avro.hidden'))
+            binding=fixture.api('/api/catalog/resolve',{'table':'local.default.orders'})
+            assert 'layout' in binding and 'layout_error' not in binding
+        finally:
+            for manifest in manifests:
+                hidden=manifest.with_suffix('.avro.hidden')
+                if hidden.exists():hidden.rename(manifest)
+        assert binding['location'].startswith('/') or binding['location'].startswith('file:')
+        assert len(binding['mapping']['fields'])==2 and binding['mapping']['pg_schema']=='business' and binding['mapping']['pg_relation']=='orders'
+        assert isinstance(binding['snapshot']['snapshot_id'],str)
+        layout=binding['layout']
+        assert layout['snapshot_id']==binding['snapshot']['snapshot_id'] and layout['revision']==binding['snapshot']['catalog_revision']
+        assert layout['specs']==[{'id':0,'fields':[]}]
+        assert not any(key in layout for key in ('file_count','record_count','bytes','group_count','groups','files'))
+        passed.append('Catalog-native table enumeration, Schema, exact snapshot IDs and Location; explicit frontend mapping')
+        before=observations(fixture.master)
+        explain=fixture.query('SELECT SUM(amount) AS total FROM business.orders','explain')
+        assert explain['status']=='succeeded' and not explain['execution_id'] and explain['plan'].startswith('CSPARK_BOUND_PLAN')
+        assert observations(fixture.master)==before
+        passed.append('resident compile-only produces no execution or Worker tasks')
+        expected=str(sum(i for i in range(3000) if i%17))
+        query=fixture.query('SELECT SUM(amount) AS total FROM business.orders')
+        assert query['status']=='succeeded',query
+        assert query['result']['rows']==[[expected]] and query['execution_id'],query
+        execution=fixture.api('/api/executions/'+query['execution_id'])
+        assert execution['sql_query_id']==query['id'] and execution['attempts'] and execution['timings']
+        assert sum(s['tasks'] for s in execution['stages'])>0 and any(s['parents'] for s in execution['stages'])
+        assert {a['worker'] for a in execution['attempts']}.issubset(set(fixture.workers))
+        assert all(a['stage_round']>0 for a in execution['attempts'])
+        assert all(a['started_at'] and a['finished_at'] and int(a['duration_ns'])>0 and a['elapsed_seconds']>0 and a['clock_source']=='worker' and int(a['worker_timings']['compute_ns'])>0 for a in execution['attempts'])
+        passed.append('PG Portal execution, exact result, frontend query identity, retained master Stage/Task/Attempt/timings')
+        scan=fixture.query('SELECT user_id,amount FROM business.orders')
+        assert scan['status']=='succeeded' and scan['result']['row_count']=='3000' and len(scan['result']['rows'])==100
+        with urlopen(fixture.url+'/api/queries/'+scan['id']+'/result') as response:
+            rows=list(csv.reader(response.read().decode().splitlines()))
+            assert response.headers['Content-Type'].startswith('text/csv') and len(rows)==3001 and any(r[1]=='\\N' for r in rows[1:])
+        bad=fixture.query('SELECT missing_column FROM business.orders')
+        assert bad['status']=='failed' and bad['sqlstate']=='42703' and not bad['execution_id']
+        multiple=fixture.query('SELECT * FROM business.orders; SELECT * FROM business.orders')
+        assert multiple['status']=='failed' and not multiple['execution_id']
+        passed.append('bounded preview, full streamed CSV, NULL distinction, PG errors and multiple-statement rejection')
+        connection=PgLibrary(fixture.config['install']).connect(fixture.config)
+        pid=connection.pid
+        try:assert connection.query('SELECT COUNT(*) FROM business.orders')==[['3000']]
+        finally:connection.close()
+        deadline=time.monotonic()+10
+        while time.monotonic()<deadline:
+            state=fixture.api('/api/state')
+            external=[q for q in state['executions'] if q['id'].startswith('pg-'+str(pid)+'-')]
+            if external:break
+            time.sleep(.1)
+        assert external and external[0]['sql_query_id'] is None
+        assert (fixture.frontend/'data/postmaster.pid').read_text().splitlines()[0]==fixture.postmaster
+        passed.append('external PG client executions visible; same resident postmaster across queries')
+        fixture.server.terminate();fixture.server.wait(timeout=15)
+        assert all(p.poll() is None for p in fixture.processes),'Web stopped a cluster service'
+        connection=PgLibrary(fixture.config['install']).connect(fixture.config)
+        try:assert connection.query('SELECT COUNT(*) FROM business.orders')==[['3000']]
+        finally:connection.close()
+        assert rpc(fixture.catalog,command=1)
+        passed.append('Web shutdown leaves catalog, frontend, master and Workers alive and queryable')
+        report={'status':'passed','cases':passed,'artifacts':str(fixture.root)}
+        (fixture.root/'result.json').write_text(json.dumps(report,ensure_ascii=False,indent=2));print(json.dumps(report,ensure_ascii=False))
+    finally:fixture.close()
+
+
+if __name__=='__main__':main()

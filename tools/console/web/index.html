@@ -2,25 +2,24 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>cspark · SQL Lab</title>
+<title>cspark · Console</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230d8b7d'/%3E%3Cpath d='m18 5-9 13h7l-2 9 10-14h-7z' fill='white'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script>
 </head>
 <body>
 <aside class="sidebar">
-  <a class="brand" href="/" aria-label="cspark 首页"><span class="brand-mark">ϟ</span><span>cspark<small>SQL LAB</small></span></a>
-  <div class="workspace-label"><span class="workspace-dot"></span> LOCAL WORKSPACE</div>
+  <a class="brand" href="/" aria-label="cspark 首页"><span class="brand-mark">ϟ</span><span>cspark<small>CONSOLE</small></span></a>
+  <div class="workspace-label"><span class="workspace-dot"></span> CLUSTER WORKSPACE</div>
   <nav class="navigation" aria-label="主导航">
-    <button data-view="workbench" class="nav-button active"><span class="nav-icon">⌘</span>SQL 工作台</button>
-    <button data-view="history" class="nav-button"><span class="nav-icon">◷</span>执行历史<span id="history-count" class="count">0</span></button>
-    <button data-view="resources" class="nav-button"><span class="nav-icon">▦</span>集群资源</button>
+    <button data-view="resources" class="nav-button"><span class="nav-icon">▦</span>集群</button>
+    <button data-view="tables" class="nav-button"><span class="nav-icon">▤</span>表</button>
+    <button data-view="workbench" class="nav-button active"><span class="nav-icon">⌘</span>SQL</button>
+    <button data-view="execution" class="nav-button"><span class="nav-icon">◷</span>执行</button>
   </nav>
-  <section class="sidebar-section"><div class="section-label">数据源 <span id="source-count">—</span></div><div id="sources"><p class="muted">正在读取数据源…</p></div></section>
-  <section class="sidebar-section recent-section"><div class="section-label">最近查询</div><div id="recent"><p class="muted">还没有执行记录</p></div></section>
-  <footer class="sidebar-footer"><span class="tiny-dot"></span>本地执行原型<small id="session-label">正在连接…</small></footer>
+  <footer class="sidebar-footer"><span class="tiny-dot"></span>常驻服务控制台<small id="session-label">正在连接…</small></footer>
 </aside>
 <div class="app-shell">
-  <header class="topbar"><div class="breadcrumb">Workspace <span>/</span> <strong id="breadcrumb-title">SQL 工作台</strong></div><div class="topbar-right"><span class="environment"><span class="tiny-dot"></span>Local environment</span><button id="help" class="icon-button" aria-label="打开使用说明">?</button></div></header>
+  <header class="topbar"><div class="breadcrumb">Workspace <span>/</span> <strong id="breadcrumb-title">SQL 工作台</strong></div><div class="topbar-right"><span class="environment"><span class="tiny-dot"></span>Resident services</span><button id="help" class="icon-button" aria-label="打开使用说明">?</button></div></header>
   <main>
     <div class="page-heading"><div><div class="eyebrow">CSPARK / DEVELOPER CONSOLE</div><h1 id="page-title">SQL 工作台</h1><p id="page-subtitle">从一条 SQL 开始，观察计划如何成为真实的分布式执行。</p></div><div class="live-label"><span class="pulse"></span><span id="refresh-label">每 2 秒刷新</span></div></div>
     <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
@@ -38,10 +37,10 @@
 FROM orders
 WHERE id &gt; 10;</textarea></div>
             <div class="source-hint" id="source-hint">数据源正在准备…</div>
-            <div class="editor-footer"><div class="query-options"><label>数据映射<select id="frontend" aria-label="数据映射"><option value="native">当前表（PG）</option><option value="pg" disabled>PG 固定测试表</option></select></label><label>分区数<input id="partitions" aria-label="分区数" type="number" min="1" max="64" value="4"></label><label>连接策略<select disabled id="strategy" aria-label="连接策略"><option value="shuffle">Shuffle</option><option value="auto">Auto</option><option value="broadcast-right">Broadcast right</option></select></label></div><div class="query-actions"><button id="explain" class="button secondary">查看计划</button><button id="execute" class="button primary"><span>▷</span>执行 SQL<kbd>⌘ ↵</kbd></button></div></div>
+            <div class="editor-footer"><div class="query-options"><label>执行入口<select id="frontend" aria-label="执行入口" disabled><option value="pg">frontend</option></select></label><label>计算分区数<input id="partitions" aria-label="计算分区数" type="number" min="1" max="64" value="4"></label><label>连接策略<select disabled id="strategy" aria-label="连接策略"><option value="shuffle">Shuffle</option><option value="auto">Auto</option><option value="broadcast-right">Broadcast right</option></select></label></div><div class="query-actions"><button id="explain" class="button secondary">查看计划</button><button id="execute" class="button primary"><span>▷</span>执行 SQL<kbd>⌘ ↵</kbd></button></div></div>
           </section>
           <section class="panel result-panel">
-            <div class="result-header"><div class="tabs" role="tablist" aria-label="查询详情"><button id="tab-result" class="tab active" role="tab" aria-selected="true" data-tab="result">查询结果</button><button id="tab-plan" class="tab" role="tab" aria-selected="false" data-tab="plan">执行计划</button><button id="tab-logs" class="tab" role="tab" aria-selected="false" data-tab="logs">任务日志</button><button id="tab-statistics" class="tab" role="tab" aria-selected="false" data-tab="statistics">执行统计</button></div><span id="query-state" role="status" aria-live="polite" class="status-badge neutral">尚未提交</span></div>
+            <div class="panel-header"><span class="panel-title">查询详情</span><button id="open-execution" class="button secondary">查看计算执行 →</button></div><div class="result-header"><div class="tabs" role="tablist" aria-label="查询详情"><button id="tab-result" class="tab active" role="tab" aria-selected="true" data-tab="result">查询结果</button><button id="tab-plan" class="tab" role="tab" aria-selected="false" data-tab="plan">执行计划</button><button id="tab-logs" class="tab" role="tab" aria-selected="false" data-tab="logs">任务日志</button><button id="tab-statistics" class="tab" role="tab" aria-selected="false" data-tab="statistics">执行统计</button></div><span id="query-state" role="status" aria-live="polite" class="status-badge neutral">尚未提交</span></div>
             <div id="query-meta" class="query-meta" hidden></div>
             <div id="query-binding" hidden></div>
             <div id="detail" class="detail" role="tabpanel" aria-labelledby="tab-result"><div class="empty-state"><div class="empty-symbol">⌁</div><h3>让查询跑起来</h3><p>提交 SQL 后，在这里查看真实结果与执行过程。</p><button id="first-plan" class="button secondary">先查看执行计划</button></div></div>
@@ -49,12 +48,20 @@ WHERE id &gt; 10;</textarea></div>
         </div>
         <aside class="cluster-aside"><section class="panel cluster-panel"><div class="panel-header"><div class="panel-title">集群概览</div><span class="subtle-badge">WORKERS</span></div><div id="compact-workers"><div class="loading-note">正在读取 Worker 状态…</div></div><div class="cluster-footnote">预算是 DuckDB 配置，RSS 是进程实测值；预算不代表进程内存硬上限。</div><button id="all-resources" class="cluster-link">查看全部资源 <span>↗</span></button></section><div class="tip-card"><span class="tip-icon">✧</span><h3>先看计划，再看结果</h3><p>EXPLAIN 只规划，不提交任务。执行时会展示实际采用的 Stage 图。</p><span class="tip-label">支持 NULL · 精确聚合 · 故障重试</span></div></aside>
       </div>
+    <section id="history-view" class="sql-history"><div class="panel"><div class="panel-header"><div class="panel-title">SQL 历史 <span id="history-count" class="count">0</span></div><label class="sr-only" for="history-filter">筛选执行状态</label><select id="history-filter"><option value="all">全部状态</option><option value="succeeded">已完成</option><option value="failed">失败</option><option value="running">执行中</option></select></div><div id="history-table"></div></div></section>
     </div>
-    <section id="history-view" class="view" hidden><div class="panel"><div class="panel-header"><div class="panel-title">本次会话的查询</div><label class="sr-only" for="history-filter">筛选执行状态</label><select id="history-filter"><option value="all">全部状态</option><option value="succeeded">已完成</option><option value="failed">失败</option><option value="running">执行中</option></select></div><div id="history-table"></div></div></section>
-    <section id="resources-view" class="view" hidden><div class="resource-intro"><h2>Worker 资源</h2><p>槽位来自实时 RPC；CPU 为本地进程平均占用，RSS 为进程实测值。外部节点没有本机进程数据时显示未知。</p></div><div id="resource-workers" class="resource-grid"></div><section class="panel telemetry-panel"><div class="panel-header"><div class="panel-title">累计运行指标</div><span class="muted">Worker 重启后清零</span></div><div id="telemetry"></div></section><p class="page-footnote">任务耗时为已完成 Attempt 的累计值；并发时间不可相加解释为单次查询延迟。发送字节不等于纯 Shuffle 流量。</p></section>
-    <footer class="main-footer"><span>cspark test console</span><span>真实引擎 · 本地会话 · 无模拟执行状态</span></footer>
+
+    <section id="tables-view" class="view" hidden>
+      <div class="table-browser"><section class="panel"><div class="panel-header"><div class="panel-title">目录与表</div></div><div id="table-list"></div></section><section class="panel"><div class="panel-header"><div class="panel-title">表详情</div><button id="table-refresh" class="button secondary">刷新表头</button><button id="table-query" class="button secondary">在 SQL 中查询</button></div><div id="table-info" class="detail"></div></section></div>
+    </section>
+    <section id="execution-view" class="view" hidden>
+      <section class="panel"><div class="panel-header"><div class="panel-title">计算执行记录</div><span class="muted">EXPLAIN 不产生计算执行</span></div><div id="execution-list"></div></section>
+      <section class="panel execution-detail"><div class="panel-header"><div class="panel-title">执行详情</div><button id="execution-sql" class="button secondary">查看 SQL 与结果</button></div><div id="execution-info"></div></section>
+    </section>
+    <section id="resources-view" class="view" hidden><section class="panel"><div class="panel-header"><div class="panel-title">角色与进程</div><span class="muted">当前控制台可观测范围</span></div><div id="role-processes"></div></section><div class="resource-intro"><h2>Worker 资源</h2><p>槽位、线程与内存预算来自 master 成员清单；CPU 与 RSS 未采集时显示未知。</p></div><div id="resource-workers" class="resource-grid"></div><section class="panel telemetry-panel"><div class="panel-header"><div class="panel-title">累计运行指标</div><span class="muted">未采集的计量显示未知</span></div><div id="telemetry"></div></section><p class="page-footnote">任务耗时为已完成 Attempt 的累计值；并发时间不可相加解释为单次查询延迟。发送字节不等于纯 Shuffle 流量。</p></section>
+    <footer class="main-footer"><span>cspark test console</span><span>真实引擎 · 当前会话观测</span></footer>
   </main>
 </div>
-<dialog id="help-dialog"><div class="dialog-heading"><h2>开始测试</h2><button id="close-help" class="icon-button" aria-label="关闭使用说明">×</button></div><div class="help-body"><p>选择一个示例，点击「查看计划」或「执行 SQL」。也可以使用 <kbd>⌘</kbd> / <kbd>Ctrl</kbd> + <kbd>Enter</kbd> 执行。</p><h3>目录与固定读取</h3><p>可选择已配置的自有目录或外部 Iceberg 表，查看字段和快照。每次提交重新解析表头并固定给该查询；历史记录保留原来的快照。外部目录只读，挂载配置从启动文件读取。</p><h3>统一 SQL 与数据映射</h3><p>所有 SQL 都由 PG 17.4 编译与规划。当前只支持单表；Join、DECIMAL 来源/算术、INSERT SELECT 等会明确报错。当前表映射使用注册的表名，如 orders。</p><p><strong>PG 动态目录表：</strong>选择目录表后自动使用 PG，支持单表扫描、过滤、投影、单字段分组、多聚合 SUM/COUNT/MIN/MAX 和受限 HAVING。SQL 名称见表信息中的提示。</p><p><strong>PG 固定测试表：</strong>真实 PG 17.4 编译，SQL 表名为 p01.catalog_orders。使用固定五字段映射，支持单表扫描、过滤、投影、分组/多聚合与受限 HAVING；不自动回退到其他入口。</p><h3>结果与资源</h3><p>结果最多预览 100 行，整数和 DECIMAL 保留精确文本。可以下载完整 Parquet 文件；没有 ORDER BY 时不承诺行序。</p><p>只查看计划不会向 Worker 提交任务。资源预算不是进程 RSS 硬上限；外部 Worker 未知的配置不会被填成默认值。</p><h3>会话与退出</h3><p>历史属于当前控制台会话，文件和日志保存在下方目录。关闭页面不会停止查询；停止服务会中断自己的查询进程并关闭自己启动的 Worker，这不等同于引擎的成功取消。外部 Worker 不会被停止。</p><code id="workspace-path"></code></div></dialog>
+<dialog id="help-dialog"><div class="dialog-heading"><h2>开始测试</h2><button id="close-help" class="icon-button" aria-label="关闭使用说明">×</button></div><div class="help-body"><p>Web 连接已部署的 frontend、catalog、master；Worker 由 master 成员清单发现。Web 不启动或停止集群服务。</p><h3>SQL</h3><p>使用 frontend 已配置的 SQL 表名。查看计划仅调用 frontend 编译接口，不提交任务；执行通过 PG 原生协议进入常驻 frontend。结果最多预览 100 行，完整结果可下载 CSV，NULL 写为 \N，空串保留为空串。</p><h3>表与执行</h3><p>表信息来自 catalog，当前表头不等于某次 SQL 的固定读取版本。执行详情来自 master 的只读观测接口，包含最近 16 条已释放查询；计划和事件各最多 32 KiB，可能截断。观测不延长查询消费租约。</p><h3>退出</h3><p>关闭 Web 会取消本 Web 在途 SQL 连接，不会停止 frontend、catalog、master 或 Worker。执行历史属于当前 master 启动周期，Web SQL 记录属于当前 Web 会话。</p><code id="workspace-path"></code></div></dialog>
 </body>
 </html>

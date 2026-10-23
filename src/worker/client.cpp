@@ -36,6 +36,9 @@ WorkerInventory NetworkClient::inventory(const std::string &incarnation) {
     }
     finish(in); return result;
 }
+std::string NetworkClient::attempt_timings(const std::string &incarnation, const TaskIdentity &id) {
+    return rpc(endpoint_,timeout_ms_,attempt_timings_command,session_request(incarnation,remote_task_key(id)));
+}
 WorkerTimings NetworkClient::timings() {
     std::istringstream in(rpc(endpoint_, timeout_ms_, timings_command, ""));
     std::string magic, version, count, total, fetch, execute, publish;
