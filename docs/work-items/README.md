@@ -62,3 +62,5 @@ M02 已完成并纳入上表；[原始任务卡](M02-master-worker-compute.md)�
 - [开源表与 Spark 调度 main 集成](table-scheduling-integration.md)：保留双分支历史和 main，最终制品验证见记录。
 
 - [测试选择与慢网络测试拆分](test-selection.md)：层级/模块标签、按影响验收及完整覆盖对应。
+
+- [E04 main 集成与测试耗时优化](E04-integration.md)：兼容性、分支证据复用和 oracle 单次计算。

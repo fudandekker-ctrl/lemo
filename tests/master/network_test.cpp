@@ -191,8 +191,10 @@ void verify(cspark::DuckDBExecutor &executor, const std::vector<fs::path> &input
     const auto expected = map_sql.empty() ?
         "SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS total FROM input GROUP BY user_id" : map_sql;
     const auto actual = "SELECT * FROM " + scan({result});
-    check(scalar(executor, "SELECT COUNT(*)::BIGINT FROM ((" + std::string(expected) + " EXCEPT ALL " + actual +
-                 ") UNION ALL (" + actual + " EXCEPT ALL " + expected + ")) differences") == 0,
+    check(scalar(executor, "WITH expected AS MATERIALIZED (" + std::string(expected) +
+                 "), actual AS MATERIALIZED (" + actual + ") "
+                 "SELECT COUNT(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) "
+                 "UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences") == 0,
           "network query differs from single DuckDB");
 }
 
@@ -201,8 +203,9 @@ void verify_join(cspark::DuckDBExecutor &executor, const std::vector<fs::path> &
     const auto expected = "SELECT l.user_id, l.amount AS left_amount, r.amount AS right_amount FROM " +
         scan(left) + " l JOIN " + scan(right) + " r ON l.user_id = r.user_id";
     const auto actual = "SELECT * FROM " + scan({result});
-    check(scalar(executor, "SELECT COUNT(*)::BIGINT FROM ((" + expected + " EXCEPT ALL " + actual +
-          ") UNION ALL (" + actual + " EXCEPT ALL " + expected + ")) differences") == 0,
+    check(scalar(executor, "WITH expected AS MATERIALIZED (" + expected + "), actual AS MATERIALIZED (" + actual + ") "
+          "SELECT COUNT(*)::BIGINT FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) "
+          "UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences") == 0,
           "distributed join differs from DuckDB including duplicate multiplicity");
 }
 

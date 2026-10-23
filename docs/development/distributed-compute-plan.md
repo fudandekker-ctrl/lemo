@@ -90,7 +90,7 @@ Spark Driver 的应用级作用域与本项目常驻多 Query Master 不完全�
 
 固定参考 Spark v4.0.1：[DAGScheduler](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala)、[TaskSchedulerImpl](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSchedulerImpl.scala)、[TaskSetManager](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSetManager.scala)、[MapOutputTracker](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/MapOutputTracker.scala)、[ShuffleManager](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/shuffle/ShuffleManager.scala)。后续任务记录对应方法、C++ 所有者、输入输出、保留差异及验收，不复制未使用的完整 Spark 子系统。
 
-每个切片按[测试选择规则](../testing.md)完成代码、文档和环境预检，对最终制品验收完整影响范围；开发期间仅运行聚焦测试，main 集成批次最终全量一次。提交本身不触发全仓库回归；相关慢测试不因成本省略。模块归属/include 改动检查模块边界。环境/bootstrap 错误单列，不计作功能失败或成功。代码制品未变时不因文档提交重跑引擎测试。
+每个切片按[测试选择规则](../testing.md)完成代码、文档和环境预检，对最终制品验收完整影响范围；开发期间仅运行聚焦测试，main 集成按该规则核对证据复用条件；有运行冲突、组合变化或不明确影响时最终全量一次。提交本身不触发全仓库回归；相关慢测试不因成本省略。模块归属/include 改动检查模块边界。环境/bootstrap 错误单列，不计作功能失败或成功。代码制品未变时不因文档提交重跑引擎测试。
 
 基础闭环验收包含正常多 Stage、多个分支及消费者、分区缺失、Worker 真实失效/重启、未知派发、迟到事件、取消、精度/NULL 和输出清理。性能验收另外固定数据量、分区数、节点配置及计量口径，不从测试通过推导性能优势。
 
