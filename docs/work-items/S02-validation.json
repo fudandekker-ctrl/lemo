@@ -1,0 +1,342 @@
+{
+  "task": "S02 event-driven Stage Attempt failure recovery",
+  "completed_at": "2026-10-23T15:58:47+08:00",
+  "baseline": "1f0df1468f858bbc8eaf464d3150c02c5f0e0500",
+  "branch": "codex/spark-scheduling",
+  "workspace": "/Users/dekker/.codex/worktrees/cspark-execution/cspark",
+  "environment": {
+    "system": "Darwin",
+    "release": "22.6.0",
+    "machine": "arm64",
+    "macos": "13.5.1",
+    "duckdb": "v1.4.3",
+    "spark_reference": "v4.0.1"
+  },
+  "build": {
+    "configuration": "Debug",
+    "generator": "Ninja",
+    "result": "passed"
+  },
+  "preflight": {
+    "module_boundaries": "passed, 167 source/header files",
+    "diff_whitespace": "passed",
+    "document_links": "passed",
+    "extension_directory": "real worktree-local directory, not symlink",
+    "main_checkout": "clean"
+  },
+  "focused": {
+    "passed": [
+      "master_control",
+      "cluster_service",
+      "typed_recovery",
+      "scheduler_retry",
+      "bound_aggregation_network",
+      "bound_plan_network",
+      "network_cluster"
+    ],
+    "network_seconds": 249.67,
+    "network_log": "runs/S02-network-final-focused.log",
+    "final_focused_log": "runs/S02-final-focused.log",
+    "dedicated_real_scenario": "./build/network_test --dag-recovery ./build/cspark; passed"
+  },
+  "full_regression": {
+    "command": "ctest --test-dir build --output-on-failure --output-log runs/S02-final-ctest.log --output-junit runs/S02-final-ctest.xml",
+    "passed": 50,
+    "failed": 0,
+    "skipped": 0,
+    "reported_wall_seconds": 660.11,
+    "log": "runs/S02-final-ctest.log",
+    "junit": "runs/S02-final-ctest.xml",
+    "cases": [
+      {
+        "name": "module_boundaries",
+        "seconds": 0.134914
+      },
+      {
+        "name": "worker_node",
+        "seconds": 0.601307
+      },
+      {
+        "name": "worker_local_plan",
+        "seconds": 0.444118
+      },
+      {
+        "name": "master_control",
+        "seconds": 0.416108
+      },
+      {
+        "name": "cluster_registry",
+        "seconds": 0.914739
+      },
+      {
+        "name": "worker_resources",
+        "seconds": 1.82263
+      },
+      {
+        "name": "hdfs_transport",
+        "seconds": 3.91787
+      },
+      {
+        "name": "hdfs_bridge",
+        "seconds": 18.4822
+      },
+      {
+        "name": "catalog_gc",
+        "seconds": 0.716798
+      },
+      {
+        "name": "immutable_file",
+        "seconds": 0.0705389
+      },
+      {
+        "name": "metadata_loop",
+        "seconds": 27.4647
+      },
+      {
+        "name": "pg_resident_catalog",
+        "seconds": 12.7212
+      },
+      {
+        "name": "pg_resident",
+        "seconds": 34.7312
+      },
+      {
+        "name": "cluster_service",
+        "seconds": 20.1482
+      },
+      {
+        "name": "pg_bound_plan",
+        "seconds": 8.21747
+      },
+      {
+        "name": "pg_relational",
+        "seconds": 23.458
+      },
+      {
+        "name": "pg_aggregation",
+        "seconds": 22.9913
+      },
+      {
+        "name": "catalog_frontend",
+        "seconds": 24.4936
+      },
+      {
+        "name": "s3_table_write",
+        "seconds": 34.3235
+      },
+      {
+        "name": "s3_write",
+        "seconds": 7.4954
+      },
+      {
+        "name": "iceberg_encoding",
+        "seconds": 9.47394
+      },
+      {
+        "name": "s3_scan",
+        "seconds": 67.3278
+      },
+      {
+        "name": "iceberg_scan",
+        "seconds": 82.2901
+      },
+      {
+        "name": "catalog_service",
+        "seconds": 0.676093
+      },
+      {
+        "name": "catalog",
+        "seconds": 0.735012
+      },
+      {
+        "name": "insert_context",
+        "seconds": 0.369882
+      },
+      {
+        "name": "coordinator_checkpoint",
+        "seconds": 0.937255
+      },
+      {
+        "name": "stage_statistics",
+        "seconds": 0.360498
+      },
+      {
+        "name": "dataset",
+        "seconds": 0.342796
+      },
+      {
+        "name": "result_batch",
+        "seconds": 0.0408491
+      },
+      {
+        "name": "result_stream",
+        "seconds": 0.11594
+      },
+      {
+        "name": "pg_gateway",
+        "seconds": 4.29399
+      },
+      {
+        "name": "pg_adapter",
+        "seconds": 0.0442105
+      },
+      {
+        "name": "consumption",
+        "seconds": 3.64702
+      },
+      {
+        "name": "result_cursor",
+        "seconds": 0.449002
+      },
+      {
+        "name": "plan_service",
+        "seconds": 0.748558
+      },
+      {
+        "name": "typed_recovery",
+        "seconds": 1.7814
+      },
+      {
+        "name": "typed_execution",
+        "seconds": 3.38754
+      },
+      {
+        "name": "bound_plan",
+        "seconds": 0.46052
+      },
+      {
+        "name": "pg_custom_scan",
+        "seconds": 2.5737
+      },
+      {
+        "name": "frontend",
+        "seconds": 25.7808
+      },
+      {
+        "name": "executor",
+        "seconds": 0.712813
+      },
+      {
+        "name": "native_plan",
+        "seconds": 0.0399694
+      },
+      {
+        "name": "task_protocol",
+        "seconds": 0.435288
+      },
+      {
+        "name": "local_plan",
+        "seconds": 0.00568554
+      },
+      {
+        "name": "scheduler_retry",
+        "seconds": 2.14183
+      },
+      {
+        "name": "bound_aggregation_network",
+        "seconds": 4.14977
+      },
+      {
+        "name": "bound_plan_network",
+        "seconds": 1.00072
+      },
+      {
+        "name": "network_cluster",
+        "seconds": 201.139
+      },
+      {
+        "name": "aggregation",
+        "seconds": 0.835163
+      }
+    ]
+  },
+  "development_failure": {
+    "log": "runs/S02-network-focused.log",
+    "result": "focused network check stopped at final mirror loss / exhausted-budget legacy expectation",
+    "analysis": "The new DAG path immediately invalidates a confirmed unavailable result, including when no retry can launch. The old history assertion expected invalidated only after successful replacement.",
+    "action": "Require immediate invalidation in the assertion; retain exact task retry bounds, result bag comparison, terminal failure fence and no-success-publication checks.",
+    "final_network_and_full_suite": "passed"
+  },
+  "source_and_main_binary_unchanged_during_full_regression": true,
+  "code_manifest": {
+    "baseline": "1f0df1468f858bbc8eaf464d3150c02c5f0e0500",
+    "files": [
+      {
+        "path": "include/cspark/master/dag_scheduler.hpp",
+        "sha256": "038702bfa27400fb33edb15b34eceab760785a333357271c983f6d42cb19e5f5"
+      },
+      {
+        "path": "include/cspark/master/scheduling.hpp",
+        "sha256": "008341ecf9e1e6fdb18978f9f4fc81709bc522edf9c1ae8607a092ce4225feea"
+      },
+      {
+        "path": "include/cspark/master/stage_execution.hpp",
+        "sha256": "2f721ece1230b0d69c308f162b9fcc7de35b1514731d7256c903999c91ceae4b"
+      },
+      {
+        "path": "include/cspark/master/task_scheduler.hpp",
+        "sha256": "e378d9660a78a9c27b798f5e1f0bbc90b6a178b45cae93871a2b71fa50360ef5"
+      },
+      {
+        "path": "include/cspark/master/task_set_manager.hpp",
+        "sha256": "7a2494764d362998e4466777cb8a33cab41ac186fcf163a0b9279a45a1ce42cf"
+      },
+      {
+        "path": "src/master/query/coordinator.cpp",
+        "sha256": "1291a53a49519b8d9c4d0749cc930ef31e12ac02d8b8f2fd5949b1a722e35144"
+      },
+      {
+        "path": "src/master/query/dag_scheduler.cpp",
+        "sha256": "1eef1c0afd0702ea1fe74acf45bc116b1a3a6c0d5b8cee4026ca5e630c1fd0ba"
+      },
+      {
+        "path": "src/master/scheduling/fifo_queue.cpp",
+        "sha256": "c560d0d058f96502bb256cff631e9f3561fb1fd82f880f7fa11b10d95e814707"
+      },
+      {
+        "path": "src/master/scheduling/task_scheduler.cpp",
+        "sha256": "8d7d7527e3328c8c92f148ea3a64d736db7dba8092b2f93f74edd54f747c871a"
+      },
+      {
+        "path": "src/master/scheduling/task_set_manager.cpp",
+        "sha256": "7d0e1353e925ad954c73b293e6232e4507cefe2399b3e3de72d4a1350fe5b544"
+      },
+      {
+        "path": "tests/master/control_test.cpp",
+        "sha256": "06a66b39878c7280bdd9c11226dbda40f484ff8386807466ef697b99a7d99b35"
+      },
+      {
+        "path": "tests/master/network_test.cpp",
+        "sha256": "f2a1fb1e263eaa77d4047f358e0797fdd756d9c7d7ae4542a00b254a3ea6e885"
+      },
+      {
+        "path": "tests/master/scheduler_test.cpp",
+        "sha256": "fd74960015ecf2142e5c69c0e6383dc7632fe8787933b9fc4535b395f2edfa83"
+      }
+    ],
+    "binary_sha256": "54d76f5ef22442bef030e875beb4c8071f96d644d6f9f907a0acac3f2607b197"
+  },
+  "coverage": [
+    "independent sibling continues while real Worker producer repair is selected and downstream retried",
+    "simultaneous consumer FetchFailed deduplicates producer recomputation",
+    "stale input failure cannot invalidate replacement producer",
+    "retired Stage Attempt late success cannot reach output selection",
+    "old queue withdrawal cannot delete new Attempt readiness",
+    "cancellation between FetchFailed and resubmission fences all new Attempts",
+    "abandon stops admission without relying on an external cancellation callback",
+    "ExecutorLost retries within the Stage round; malformed result is terminal",
+    "cascading and final-output repair, lost submit replies, Worker restart, retry cap and existing publication recovery"
+  ],
+  "limitations": [
+    "macOS ARM64 loopback only; Linux and physical multi-host unverified",
+    "Generic Worker failed remains a permanent SQL/input error; no complete Spark ExceptionFailure type system",
+    "Original per query/stage/task total Attempt cap is retained separately from task failure counting",
+    "Per-Query TaskSchedulerImpl with shared FIFO/resource ledger; RPC polling, Coordinator mirrors and final result materialization remain",
+    "No Shuffle data-plane/MapOutputTracker service rewrite, AQE, cache, speculation, HA or full Spark runtime equivalence"
+  ],
+  "git": {
+    "s01_commit": "1f0df14",
+    "save_s02_in_separate_local_commit_after_validation": true,
+    "pushed": false
+  }
+}

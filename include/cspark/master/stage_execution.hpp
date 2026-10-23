@@ -1,15 +1,12 @@
 #pragma once
 #include "cspark/plan/plan.hpp"
+#include "cspark/master/scheduling.hpp"
 #include <fstream>
 #include <map>
 #include <set>
 
 namespace cspark {
-struct StageExecutionIdentity {
-    uint32_t stage_id = 0;
-    uint64_t round = 0;
-};
-// Coordinator-owned lifecycle. Definitions remain in ExecutionPlan. Round marker
+// Durable lifecycle guard for DAGScheduler decisions. Definitions remain in ExecutionPlan. Round marker
 // names consume identities even after a crash; existing Attempt checkpoints
 // remain the only evidence authorizing output reuse.
 class StageExecutionState {

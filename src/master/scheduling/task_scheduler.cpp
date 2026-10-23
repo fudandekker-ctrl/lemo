@@ -47,6 +47,8 @@ void TaskSchedulerImpl::invalidate(const TaskIdentity &identity, const std::stri
         if (history_[i].identity == identity) record(i, "invalidated", detail);
 }
 void TaskSchedulerImpl::abandon(bool cancelled) {
+    stopped_ = true;
+    for (auto &entry : task_sets_) { entry.second->zombie_ = true; withdraw(*entry.second); }
     for (size_t i = 0; i < history_.size(); ++i)
         if (history_[i].state == "running" || history_[i].state == "pending" || history_[i].state == "waiting_capacity")
             record(i, cancelled ? "cancelled" : "abandoned", "query aborted; late results will not be selected");
@@ -55,38 +57,39 @@ TaskSchedulerImpl::~TaskSchedulerImpl() {
     for (auto &entry : task_sets_) withdraw(*entry.second);
 }
 void TaskSchedulerImpl::withdraw(TaskSetManager &manager) {
-    if (scheduling_.withdraw) for (const auto &request : manager.requests_)
-        scheduling_.withdraw(request.spec.identity);
+    for (auto &task : manager.tasks_) if (task.queued) {
+        if (scheduling_.withdraw) scheduling_.withdraw(*task.queued);
+        task.queued.reset();
+    }
 }
-uint64_t TaskSchedulerImpl::submit_tasks(std::vector<RemoteTask> requests, const RepairInput &repair, uint64_t round) {
+uint64_t TaskSchedulerImpl::submit_tasks(StageExecutionIdentity execution, std::vector<RemoteTask> requests) {
+    callbacks_.check_cancelled();
     check(initialized_, "scheduler not initialized");
-    for (const auto &request : requests) check(request.spec.identity.query_id == query_, "task belongs to another query");
-    auto manager = std::make_shared<TaskSetManager>(std::move(requests), repair, round);
-    if (!manager->requests_.empty()) for (const auto &entry : task_sets_)
-        check(entry.second->suspended_ || entry.second->requests_.empty() ||
-            entry.second->requests_.front().spec.identity.stage_id != manager->requests_.front().spec.identity.stage_id,
+    check(!stopped_, "scheduler stopped");
+    check(execution.round > latest_round_[execution.stage_id], "stale or duplicate Stage Attempt submission");
+    for (const auto &request : requests)
+        check(request.spec.identity.query_id == query_ && request.spec.identity.stage_id == execution.stage_id,
+            "task belongs to another query/stage");
+    for (const auto &entry : task_sets_)
+        check(entry.second->zombie_ || entry.second->execution_.stage_id != execution.stage_id,
             "stage already has an active task set");
+    auto manager = std::make_shared<TaskSetManager>(execution, std::move(requests));
     const auto id = next_task_set_++;
     task_sets_.emplace(id, std::move(manager));
+    latest_round_[execution.stage_id] = execution.round;
     return id;
 }
-std::vector<TaskSchedulerImpl::Completion> TaskSchedulerImpl::poll() {
+std::vector<TaskSetEvent> TaskSchedulerImpl::poll() {
     callbacks_.check_cancelled();
     backend_->refresh();
     const auto &nodes = backend_->workers();
     std::vector<uint32_t> occupied(nodes.size(), 0);
-    bool repairing = false;
-    // Publish all active TaskSets before any offer competes for global capacity.
-    for (const auto &entry : task_sets_) {
-        const auto &manager = *entry.second;
-        if (manager.suspended_) continue;
-        repairing = repairing || manager.repairing();
-        for (const auto &task : manager.tasks_) if (task.active && !task.selected) ++occupied.at(task.node);
-    }
+    // Retired TaskSets still own resources until terminal status is confirmed.
+    for (const auto &entry : task_sets_) for (const auto &task : entry.second->tasks_)
+        if (task.active && !task.selected) ++occupied.at(task.node);
     for (const auto &entry : task_sets_) {
         auto &manager = *entry.second;
-        if (manager.suspended_) continue;
-        if (repairing) { withdraw(manager); continue; }
+        if (manager.zombie_) { withdraw(manager); continue; }
         if (scheduling_.ready) {
             std::vector<SchedulingCandidate> candidates;
             for (size_t n = 0; n < nodes.size(); ++n)
@@ -95,50 +98,40 @@ std::vector<TaskSchedulerImpl::Completion> TaskSchedulerImpl::poll() {
                 auto identity = manager.requests_[i].spec.identity;
                 identity.attempt_id = next_attempt_[{identity.stage_id, identity.task_id}];
                 scheduling_.ready(identity, candidates);
+                manager.tasks_[i].queued = identity;
             }
         }
     }
-    for (auto &entry : task_sets_) if (!entry.second->suspended_) entry.second->advance(*this, occupied, repairing);
-    if (repairing) {
-        bool in_flight = false;
-        for (auto &entry : task_sets_) if (!entry.second->suspended_) {
-            withdraw(*entry.second);
-            in_flight = in_flight || entry.second->in_flight();
-        }
-        if (!in_flight) {
-            // Compatibility bridge only: drain and suspend all current sets so
-            // recursive repair cannot consume peers' completion events or slots.
-            std::vector<std::shared_ptr<TaskSetManager>> paused;
-            for (auto &entry : task_sets_) if (!entry.second->suspended_) {
-                entry.second->suspended_ = true; paused.push_back(entry.second);
-            }
-            struct Resume {
-                std::vector<std::shared_ptr<TaskSetManager>> &sets;
-                ~Resume() { for (auto &set : sets) set->suspended_ = false; }
-            } resume{paused};
-            for (auto &manager : paused) for (size_t i = 0; i < manager->tasks_.size(); ++i) {
-                auto &task = manager->tasks_[i];
-                if (!task.repair_input) continue;
-                manager->requests_[i] = manager->repair_(manager->requests_[i], *task.repair_input);
-                task.repair_input.reset(); task.waiting_since = std::chrono::steady_clock::now();
-            }
-        }
-    }
-    std::vector<Completion> events;
+    for (auto &entry : task_sets_) entry.second->advance(*this, occupied);
+    std::vector<TaskSetEvent> events;
     for (auto it = task_sets_.begin(); it != task_sets_.end();) {
-        if (!it->second->suspended_ && it->second->finished()) {
-            events.push_back({it->first, it->second->results()});
-            withdraw(*it->second); it = task_sets_.erase(it);
+        auto &manager = *it->second;
+        if (manager.failure_ && !manager.event_emitted_) {
+            auto event = *manager.failure_;
+            event.task_set = it->first;
+            event.results = manager.results();
+            events.push_back(std::move(event));
+            manager.event_emitted_ = true;
+            withdraw(manager);
+        }
+        if (!manager.zombie_ && manager.finished()) {
+            events.push_back({it->first, manager.execution_, TaskSetEventKind::Completed, manager.results(), {}, {}, {}, {}});
+            withdraw(manager); it = task_sets_.erase(it);
+        } else if (manager.zombie_ && !manager.in_flight()) {
+            withdraw(manager); it = task_sets_.erase(it);
         } else ++it;
     }
     return events;
 }
-std::vector<ResultManifest> TaskSchedulerImpl::run(std::vector<RemoteTask> requests, const RepairInput &repair, uint64_t round) {
-    for (const auto &entry : task_sets_) check(entry.second->suspended_, "synchronous run would consume another task set's events");
-    const auto id = submit_tasks(std::move(requests), repair, round);
+std::vector<ResultManifest> TaskSchedulerImpl::run(std::vector<RemoteTask> requests, uint64_t round) {
+    for (const auto &entry : task_sets_) check(entry.second->zombie_, "isolated run cannot consume another task set's events");
+    const uint32_t stage = requests.empty() ? 0 : requests.front().spec.identity.stage_id;
+    if (!round) round = latest_round_[stage] + 1;
+    const auto id = submit_tasks({stage, round}, std::move(requests));
     while (true) {
         for (auto &event : poll()) {
             check(event.task_set == id, "unexpected task set completion");
+            check(event.kind == TaskSetEventKind::Completed, event.detail.empty() ? "FetchFailed requires DAGScheduler" : event.detail);
             return std::move(event.results);
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));

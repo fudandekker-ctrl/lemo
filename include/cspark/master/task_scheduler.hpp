@@ -26,21 +26,20 @@ struct NetworkSchedulingCallbacks {
 // Spark TaskSchedulerImpl subset: owns all active TaskSetManagers in this query.
 // The coordinator drives one serialized event pump. Cross-query admission still
 // uses the existing master-wide FIFO and authoritative ClusterRegistry ledger.
-// Legacy input repair may reenter run only after every in-flight task is drained.
+// Failed Stage Attempts retire independently; DAG events own input repair.
 class TaskSchedulerImpl {
 public:
-    using RepairInput = std::function<RemoteTask(const RemoteTask &, uint32_t)>;
     TaskSchedulerImpl(std::string query, std::filesystem::path tasks, NetworkOptions options,
         SchedulingHooks resources, NetworkSchedulingCallbacks callbacks,
         std::unique_ptr<SchedulerBackend> backend = {});
     void initialize(const std::vector<Endpoint> &workers, bool recovering);
     void restore(std::map<std::pair<uint32_t, uint32_t>, uint32_t> next_attempt,
         std::vector<RemoteAttempt> history);
-    struct Completion { uint64_t task_set; std::vector<ResultManifest> results; };
-    uint64_t submit_tasks(std::vector<RemoteTask> requests, const RepairInput &repair, uint64_t stage_round);
-    std::vector<Completion> poll();
+    uint64_t submit_tasks(StageExecutionIdentity execution, std::vector<RemoteTask> requests);
+    std::vector<TaskSetEvent> poll();
     ~TaskSchedulerImpl();
-    std::vector<ResultManifest> run(std::vector<RemoteTask> requests, const RepairInput &repair, uint64_t stage_round = 0);
+    // Isolated compatibility entry point; FetchFailed requires DAGScheduler.
+    std::vector<ResultManifest> run(std::vector<RemoteTask> requests, uint64_t stage_round = 0);
     const std::vector<SchedulingNode> &workers() const { return backend_->workers(); }
     const std::vector<RemoteAttempt> &attempts() const { return history_; }
     void invalidate(const TaskIdentity &identity, const std::string &detail);
@@ -50,13 +49,14 @@ private:
     friend class TaskSetManager;
     void record(size_t index, const std::string &state, const std::string &detail = {});
     std::string query_;
-    bool initialized_ = false;
+    bool initialized_ = false, stopped_ = false;
     std::filesystem::path task_directory_;
     NetworkOptions options_;
     SchedulingHooks scheduling_;
     NetworkSchedulingCallbacks callbacks_;
     std::unique_ptr<SchedulerBackend> backend_;
     uint64_t next_task_set_ = 0;
+    std::map<uint32_t, uint64_t> latest_round_;
     std::map<uint64_t, std::shared_ptr<TaskSetManager>> task_sets_;
     std::vector<RemoteAttempt> history_;
     std::map<std::pair<uint32_t, uint32_t>, uint32_t> next_attempt_;

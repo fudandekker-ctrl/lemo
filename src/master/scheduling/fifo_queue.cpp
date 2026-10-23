@@ -37,7 +37,8 @@ SchedulingHooks FifoTaskQueue::scheduling(uint64_t ticket, SchedulingHooks resou
         std::lock_guard<std::mutex> lock(mutex_);
         const auto query = queries_.find(ticket);
         if (query == queries_.end()) return;
-        query->second.ready.erase({task.stage_id, task.task_id});
+        const auto ready = query->second.ready.find({task.stage_id, task.task_id});
+        if (ready != query->second.ready.end() && ready->second.identity == task) query->second.ready.erase(ready);
         if (query->second.ready.empty()) query->second.waiting = "no_ready_tasks";
     };
     hooks.place = [this, ticket, resources](const std::vector<SchedulingCandidate> &candidates,

@@ -1,11 +1,9 @@
-# 当前开发目标：Spark 基础调度正常执行链路
+# 当前开发目标：S02 事件式失败恢复
 
-日期：2026-10-23。用户授权“设定目标然后做”，在从本地 main 创建的 `cspark-execution` worktree 实施；基线 `a6f6530`。原 Catalog/参数集成目标已完成，历史证据见 [C03/P07 集成](../work-items/C03-P07-integration.md)。
+日期：2026-10-23。用户授权“提交吧，然后继续做”。已将 S01 保存为本地提交 `1f0df14`（Add Spark-style normal task scheduling），分支 `codex/spark-scheduling`，未推送；S01 原完整回归 50/50 的证据仍属于该提交之前的同内容制品。
 
-目标：按 Spark v4.0.1 的对象分工和正常执行流程，把同步逐 Stage 执行改为 DAGScheduler → TaskSchedulerImpl → TaskSetManager → SchedulerBackend → 既有 Worker/DuckDB；同一查询的独立就绪 Stage 一起竞争资源，已完成分支及时推进下游。
+本期以 `1f0df14` 为基线：按 Spark v4.0.1 TaskSetManager.handleFailedTask / DAGScheduler.handleTaskCompletion 的分工，移除整个 Query 排空与同步递归上游重算桥接。FetchFailed 使对应 Stage Attempt 退役，DAG 核对精确输入、失效对应输出、去重生产者修复并只提交缺失工作；无关兄弟分支继续运行。
 
-范围：固定类型化计划、任务集管理、资源交接与正常完成事件。保留既有身份/注册围栏、检查点、重试预算、取消、结果验收及恢复能力。Worker/DuckDB 计算实现与线协议不改。
+现有持久 Stage 轮次原样关联 TaskSet 事件，旧轮次结果和排队项清理不能覆盖或删除新轮次；Task Attempt 编号、注册围栏、检查点、取消与总预算保持。Worker/DuckDB 计算、线协议、Shuffle 数据面、Catalog/TM、AQE 和缓存不扩展。
 
-非目标：完整 Spark 运行时、RDD API、AQE、缓存、公平池、推测执行、Shuffle 数据面重构、完整 FetchFailed 状态机移植及 master HA。
-
-实现与 Spark 源码映射、适配差异、验证见 [S01 记录](../work-items/S01-spark-scheduling.md)。当前状态：本期第一步完成；最终完整回归 50/50 通过，代码与制品校验值已记录，未提交、未推送。
+本期状态：完成，最终完整回归 50/50 通过（660.11s）；映射、验收及限制见 [S02 记录](../work-items/S02-event-recovery.md)。已完成验证，作为独立本地提交保存，不推送。

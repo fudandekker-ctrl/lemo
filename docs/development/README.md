@@ -2,7 +2,7 @@
 
 更新日期：2026-10-23。整理基线：`5437e90`。
 
-当前目标见[Spark 基础调度正常链路](goal.md)。
+当前目标见[S02 事件式失败恢复](goal.md)。
 
 本页是每次开发开始和结束时的交接入口，集中记录当前工作、下一步、待办及阻塞。初始状态依据现有交付与能力文档整理，未重新运行引擎验证；历史测试结果仅属于对应制品。
 
@@ -23,18 +23,19 @@
 
 | 事项 | 状态 | 已完成 | 剩余工作 |
 |---|---|---|---|
-| [S01 Spark 基础调度](../work-items/S01-spark-scheduling.md) | 本期完成，完整回归 50/50 通过 | DAG 完成事件推进、同 Query 多 TaskSet、Backend 分离、既有 DuckDB 计算接入；[验证](../work-items/S01-validation.json) | 本期无未完成项；完整恢复移植与跨 Query 单调度实例留待后续 |
+| [S02 事件式失败恢复](../work-items/S02-event-recovery.md) | 完成，完整回归 50/50 通过 | Stage Attempt 失败事件、必要依赖重提、退役/队列围栏、真实兄弟分支并行恢复；[验证](../work-items/S02-validation.json) | 本期无未完成项，后续边界另定范围 |
+| [S01 Spark 基础调度](../work-items/S01-spark-scheduling.md) | 本期完成，完整回归 50/50 通过 | DAG 完成事件推进、同 Query 多 TaskSet、Backend 分离、既有 DuckDB 计算接入；[验证](../work-items/S01-validation.json) | 本期无未完成项；事件恢复已由 S02 完成，跨 Query 单调度实例留待后续 |
 | 建立统一文档分工与开发交接入口 | 完成（文档） | 新增本页，串联设计、任务和交付入口，整理已有能力边界 | 随后续任务持续更新 |
 | [P06 backend 执行入口替换](../work-items/P06-result.md) | 完成，完整回归通过 | 真实 PG backend 经 Portal 引擎执行；业务 Executor/CustomScan 为零；50/50 通过 | 无本任务未完成项；后续功能另定范围 |
 | [P07 已绑定参数](../work-items/P07-bound-parameters.md) | 完成，已合入 main | PG 绑定值到 Portal 私有类型化常量；合并完整回归 50/50 + 2/2 | 无本任务未完成项 |
 | [C03 Catalog 管理](../work-items/C03-result.md) | 完成，完整回归通过 | Catalog/Namespace 管理、表发现与无扫描描述、原子管理回执、客户端/CLI；50/50 + 2/2 | 无本期未完成项；后续能力另定范围 |
 
-P06 和 C03 已完成；P07 已按用户授权合入 main。当前用户已授权 S01 基础正常调度切片；以下其他功能待办仍未排期。
+P06 和 C03 已完成；P07 已按用户授权合入 main。当前用户已授权 S02 事件恢复切片，S01 已保存为本地提交 `1f0df14`；以下其他功能待办仍未排期。
 
 ## 3. 下一步
 
-1. S01 基于 main `a6f6530` 的本期第一步已完成；独立 worktree 最终完整回归 50/50 通过，代码未提交、未推送。
-2. 当前保留恢复桥接、每 Query 调度实例及 Shuffle 数据面；完整 Spark FetchFailed 移植和跨 Query 单 TaskScheduler 需要后续明确切片。
+1. S01 已保存为本地提交 `1f0df14`，未推送；S02 在同一独立 worktree 基于它继续。
+2. S02 完整回归 50/50 已通过并保存本地提交；跨 Query 单 TaskScheduler、Shuffle 管理与计算交接仍需后续切片。
 3. PG 自动发现、SQL DDL、AQE 与平台验证不由本次任务自动开启。
 
 ## 4. 待办与能力缺口

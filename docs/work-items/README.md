@@ -8,6 +8,7 @@
 |---|---|---|
 | B00 | 原始交接基线及复现环境 | [基线](baseline.md)、[验证记录](baseline-validation.json) |
 | P01 | 真实 PG 分析/规划独立实验 | [交付](P01-result.md)、[原始任务卡](P01-pg-frontend.md) |
+| S02 | 事件式失败恢复、Stage Attempt 退役、必要依赖去重重提与取消围栏 | [交付与映射](S02-event-recovery.md)、[验证记录](S02-validation.json) |
 | S01 | 最终有效 Attempt 阶段统计 | [交付](S01-result.md)、[原始任务卡](S01-stage-statistics.md) |
 | E01 | 既有 Worker 固定两槽资源配置 | [交付](E01-result.md)、[原始任务卡](E01-executor-resources.md)；该资源模型已不作为目标架构 |
 | 首批集成 | P01/S01/E01 组合验证 | [交付](integration-result.md)、[验证记录](integration-validation.json) |
