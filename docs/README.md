@@ -24,6 +24,7 @@
 | 文档 | 内容 |
 |---|---|
 | [Catalog](catalog.md)、[目录查询](catalog-query.md) | 当前 SQLite 服务、固定版本及外部表接入 |
+| [Hudi 与无事务表原型](open-tables.md) | 可选原生 Java COW 适配、固定读清单、显式提交恢复与普通 Parquet 读写 |
 | [iceberg-cpp 接入](iceberg-cpp.md) | 独立 C++23 构建、SqlCatalog 原子存储接缝及尚未完成的闭环 |
 | [扫描规划](scan-planning.md) | 当前固定快照及支持的文件集合 |
 | [Iceberg 写入](iceberg-writing.md) | 现有 C++ 写入 API、恢复及历史实现选择；不覆盖目标 TM 的 Iceberg 复用方向 |

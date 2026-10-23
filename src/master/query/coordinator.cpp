@@ -66,6 +66,7 @@ struct NetworkCoordinator::Impl {
     bool preserve_publication_staging = false;
     bool table_mode = false;
     std::vector<ResultManifest> table_outputs;
+    NativeWriteCallbacks native_write;
     PrepareTablePublication prepare_publication;
     ConfirmTablePublication confirm_publication;
     uint32_t publication_stage = 0;
@@ -220,6 +221,8 @@ struct NetworkCoordinator::Impl {
             submit();
         };
         callbacks.prepare_attempt = [this](RemoteTask &request) {
+            if (native_write.prepare && request.spec.operation == TaskOperation::WriteTable)
+                request.native_write = native_write.prepare(request.spec.identity);
             if (prepare_publication && request.spec.identity.stage_id == publication_stage) {
                 request.publication = prepare_publication(request.spec.identity);
                 check(publication_uris.insert(request.publication->uri).second,
@@ -323,6 +326,10 @@ struct NetworkCoordinator::Impl {
         const auto &spec = request.spec;
         check(result.identity == spec.identity && result.operation == spec.operation, "result identity/operation mismatch");
         validate_result_layout(spec, result);
+        if (!request.native_write.empty()) {
+            check(bool(native_write.confirm), "native confirmation unavailable");
+            native_write.confirm(spec.identity, request.native_write, result);
+        }
         for (const auto &file : result.outputs) {
             check(file.path.parent_path() == "/objects" && file.path.filename().string() ==
                   remote_task_key(spec.identity) + output_suffix(spec.operation, file.port, file.partition), "unexpected artifact key");
@@ -862,7 +869,9 @@ fs::path NetworkCoordinator::execute(const ExecutionPlan &plan) {
         throw;
     }
 }
-std::vector<ResultManifest> NetworkCoordinator::execute_table(const ExecutionPlan &plan) {
+std::vector<ResultManifest> NetworkCoordinator::execute_table(const ExecutionPlan &plan, NativeWriteCallbacks native) {
+    check(bool(native.prepare) == bool(native.confirm), "incomplete native write callbacks");
+    impl_->native_write = std::move(native);
     impl_->table_mode = true;
     execute(plan);
     return impl_->table_outputs;

@@ -1,5 +1,6 @@
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/protocol/task.hpp"
+#include "cspark/protocol/remote_task.hpp"
 #include "cspark/executor/executor.hpp"
 
 #include <filesystem>
@@ -205,6 +206,19 @@ void execution_tests(const fs::path &root) {
     sink.output_schema[0].id = 17; sink.output_schema[1].id = 29;
     sink.local_sql = "SELECT * FROM input"; sink.output_directory = root / "table-write";
     sink = cspark::decode_task_spec(cspark::encode_task_spec(sink));
+    cspark::RemoteTask native;
+    native.spec = sink; native.native_write = "connector 1 opaque";
+    native.files.push_back({{"127.0.0.1", 1234}, "input", fs::file_size(input), {}, {}});
+    const auto encoded_native = cspark::encode_remote_task(native);
+    require(encoded_native.find("CSPARK_REMOTE 6") == 0 &&
+        cspark::decode_remote_task(encoded_native).native_write == native.native_write, "native context lost");
+    rejects([&] { cspark::decode_remote_task(encoded_native + "trailing"); }, "trailing native data");
+    auto invalid_native = native; invalid_native.spec.operation = TaskOperation::ScanProject;
+    rejects([&] { cspark::encode_remote_task(invalid_native); }, "native write on compute task");
+    invalid_native = native; invalid_native.native_write.assign(16385, 'x');
+    rejects([&] { cspark::encode_remote_task(invalid_native); }, "oversize native context");
+    invalid_native = native; invalid_native.publication = cspark::RemoteTableWrite{{"127.0.0.1", 1234}, "request", "s3://bucket/key"};
+    rejects([&] { cspark::encode_remote_task(invalid_native); }, "mixed Catalog and native writes");
     cspark::execute_task(sink);
     const auto written = cspark::accept_result(sink);
     require(written.outputs.size() == 1 && written.outputs[0].rows == 13, "table sink row count wrong");

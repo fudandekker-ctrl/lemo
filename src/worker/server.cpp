@@ -89,6 +89,7 @@ struct WorkerServer::Impl {
     static constexpr uint32_t execution_slots = WorkerNode::execution_slots;
     std::unique_ptr<WorkerNode> node;
     TablePublisher publisher;
+    NativeTableWriter native_writer;
     TableReleaseCheck release_check, reconcile;
     std::mutex release_mutex;
     std::atomic<bool> stopping{false};
@@ -102,10 +103,10 @@ struct WorkerServer::Impl {
     std::vector<std::thread> execution_threads;
 
     Impl(Endpoint bind, const std::string &advertise, fs::path directory,
-         TablePublisher publish, TableReleaseCheck release, TableReleaseCheck recover)
+         TablePublisher publish, TableReleaseCheck release, TableReleaseCheck recover, NativeTableWriter native)
         : root(fs::absolute(directory).lexically_normal()), root_lock(lock_worker_root(root)),
           transport(bind, advertise, root),
-          session(transport.incarnation()), publisher(std::move(publish)),
+          session(transport.incarnation()), publisher(std::move(publish)), native_writer(std::move(native)),
           release_check(std::move(release)), reconcile(std::move(recover)) {
         {
             const auto identity = root / "worker.id";
@@ -179,7 +180,7 @@ struct WorkerServer::Impl {
             require(rest.empty(), "inventory request has trailing data");
             std::ostringstream out;
             out << "CSPARK_WORKER_INVENTORY 1 " << std::quoted(stable_worker_id) << ' '
-                << std::quoted(DuckDBExecutor::version()) << " 2 5 \"duckdb_hash_1_4_3\" "
+                << std::quoted(DuckDBExecutor::version()) << " 2 6 \"duckdb_hash_1_4_3\" "
                 << execution_slots << ' ' << node->resources().threads << ' '
                 << node->resources().memory_bytes;
             std::lock_guard<std::mutex> lock(mutex);
@@ -262,6 +263,7 @@ struct WorkerServer::Impl {
         }
         if (command == submit_command) {
             auto request = decode_remote_task(rest);
+            require(request.native_write.empty() || bool(native_writer), "native writer unavailable");
             require(!request.publication || bool(publisher), "table publisher unavailable");
             auto canonical = encode_remote_task(request);
             const auto key = remote_task_key(request.spec.identity);
@@ -420,6 +422,13 @@ struct WorkerServer::Impl {
             node->execute(spec, *executor);
         }
         auto result = accept_result(spec);
+        if (!entry->request.native_write.empty()) {
+            PhaseTimer phase{measurement.value.publication_ns};
+            check_cancel();
+            require(result.outputs.size() == 1, "native write requires one output");
+            native_writer(result.outputs[0].path, spec.identity, entry->request.native_write, &entry->publication_stop);
+            check_cancel();
+        }
         if (entry->request.publication) {
             PhaseTimer phase{measurement.value.publication_ns};
             check_cancel();
@@ -521,8 +530,8 @@ struct WorkerServer::Impl {
     }
 };
 WorkerServer::WorkerServer(Endpoint bind, std::string host, fs::path root,
-                           TablePublisher publisher, TableReleaseCheck release, TableReleaseCheck reconcile)
-    : impl_(std::make_unique<Impl>(bind, host, std::move(root), std::move(publisher), std::move(release), std::move(reconcile))) {}
+                           TablePublisher publisher, TableReleaseCheck release, TableReleaseCheck reconcile, NativeTableWriter native_writer)
+    : impl_(std::make_unique<Impl>(bind, host, std::move(root), std::move(publisher), std::move(release), std::move(reconcile), std::move(native_writer))) {}
 WorkerServer::~WorkerServer() = default;
 Endpoint WorkerServer::endpoint() const { return impl_->transport.endpoint(); }
 std::string WorkerServer::incarnation() const { return impl_->session; }

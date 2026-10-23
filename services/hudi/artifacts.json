@@ -1,0 +1,9 @@
+{
+  "org/apache/hudi/hudi-client-common/1.0.2/hudi-client-common-1.0.2.jar": "989f3ece01efbb4f6dcdc580a0fb223c13af439e7bffd9c33839dfc1d5b61065",
+  "org/apache/hudi/hudi-common/1.0.2/hudi-common-1.0.2.jar": "661ab7cf0be755e50ad6ad65230db6d9a793643360ba4f550b23b3edfb65177f",
+  "org/apache/hudi/hudi-hadoop-common/1.0.2/hudi-hadoop-common-1.0.2.jar": "8fbdb17f3966156a037cc8937405e571c1da6e779eca11921b35d07a3ff9c97e",
+  "org/apache/hudi/hudi-io/1.0.2/hudi-io-1.0.2.jar": "4921d34cc8f538a5e455bf4dc857bd7a9a783e43187d452857ff394a6b580d07",
+  "org/apache/hudi/hudi-java-client/1.0.2/hudi-java-client-1.0.2.jar": "8860cc73fdf55441031bbe32ee5972d97c9dc17685841e5eb559db546d2fcb46",
+  "org/apache/hudi/hudi-spark3.5-bundle_2.12/1.0.2/hudi-spark3.5-bundle_2.12-1.0.2.jar": "2c2ab65a11e91265e4b7346f954448c46df52d66fb72f52dad83767b621deae8",
+  "org/apache/hudi/hudi-timeline-service/1.0.2/hudi-timeline-service-1.0.2.jar": "a65ad274020f811375fd82786273080f0ff837832427ea683a6c1dd5baf28e30"
+}

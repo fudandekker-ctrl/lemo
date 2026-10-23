@@ -48,3 +48,14 @@ M02 已完成并纳入上表；[原始任务卡](M02-master-worker-compute.md)�
 按[标准设计的开发交接规则](../design/README.md#13-文档维护与交接)，依据用户当前指定范围和源码差距制定切片。新卡片填写真实基线、输入输出、文件所有权、非目标及验收；不继承已经完成卡片的旧启动命令、所有权或设计阶段限制。
 
 历史基线标签及原始卡片保留用于追溯与复现，不移动已有标签。没有新任务时，不自动创建分支/worktree、启动其他终端或改造引擎。
+
+## 开源表原型
+
+- [Hudi COW 与无事务表](open-table-prototype.md)：main `a6f6530` 上的独立原型；当前验证以记录为准，不表示完整生态兼容。
+- [开源表读取与恢复补强](open-table-hardening.md)：原生 Hudi 文件直接扫描、真实进程退出恢复与归档提交确认；分布式 Writer 仅评估。
+
+- [Hudi 分布式原生 Writer](hudi-distributed-writer.md)：同机共享目录、原生句柄写入、既有 Attempt 选择与原生统一提交；验证结果以交付记录为准。
+
+- [开源表分支合并交接](open-table-merge-handoff.md)：提交范围、设计入口、未完成事项、依赖准备及合并验证边界。
+
+- [开源表与 Spark 调度 main 集成](table-scheduling-integration.md)：保留双分支历史和 main，最终制品验证见记录。

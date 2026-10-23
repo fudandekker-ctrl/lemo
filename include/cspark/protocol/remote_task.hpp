@@ -8,7 +8,7 @@ struct WorkerCapacity { uint32_t slots = 0, running = 0, queued = 0; };
 struct WorkerInventory {
     std::string worker_id;
     std::string duckdb_version;
-    uint32_t task_protocol = 2, remote_protocol = 5;
+    uint32_t task_protocol = 2, remote_protocol = 6;
     std::string hash_semantics;
     uint32_t slots = 0;
     uint64_t threads = 0, memory_bytes = 0;
@@ -35,6 +35,8 @@ struct RemoteTask {
     std::vector<RemoteFile> files;
     std::optional<RemoteTableWrite> publication;
     std::string registration = {};
+    // Opaque, bounded connector write context; never a Catalog publication.
+    std::string native_write = {};
 };
 
 std::string remote_task_key(const TaskIdentity &id);
