@@ -284,14 +284,26 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
             if (dag.output_lost(identity, scheduler, hooks, "test Worker lost")) affected.insert(identity.stage_id);
         return std::vector<uint32_t>(affected.begin(), affected.end());
     };
+    const auto drive = [&] {
+        unsigned turns = 0;
+        while (!dag.finished()) {
+            check(++turns < 200, "external DAG event driver failed to progress");
+            const auto before = gate->active.size();
+            dag.submit_ready(scheduler, hooks);
+            check(gate->active.size() == before, "DAG submission polled or dispatched the backend");
+            const auto events = scheduler.poll();
+            const auto losses = scheduler.take_worker_losses();
+            dag.handle_events(scheduler, hooks, events, losses);
+        }
+    };
     if (cancel_during_repair) {
         bool was_cancelled = false;
-        try { dag.run(scheduler, hooks); } catch (const Cancelled &) { was_cancelled = true; }
+        try { drive(); } catch (const Cancelled &) { was_cancelled = true; }
         check(was_cancelled && gate->failure_seen && !gate->producer_recomputed, "cancel during FetchFailed did not fence repair");
         for (const auto &attempt : scheduler.attempts()) check(attempt.identity.attempt_id == 0, "cancelled repair dispatched a new Attempt");
         scheduler.abandon(true); journal.abort(true); return;
     }
-    dag.run(scheduler, hooks);
+    drive();
     check(gate->maximum_active == (shared_failure?3u:2u) && gate->published.size() == (shared_failure?5u:scenario == RecoveryScenario::WorkerLossNoDemand?3u:4u) && gate->active.empty(), "branched DAG did not converge");
     check(load_attempt_checkpoints(root / "tasks", "dag").size() == (shared_failure ? 8u : repair_failure ? 6u : restored ? 3u : 4u), "event pump lost durable selections");
     check(repairs == (shared_failure ? (repair_failure ? 4u : 2u) : (repair_failure ? 2u : 1u)), "unexpected consumer submission count");

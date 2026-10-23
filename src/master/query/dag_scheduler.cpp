@@ -46,70 +46,82 @@ std::set<uint32_t> DAGScheduler::required_stages() const {
     visit(visit, plan_.result_stage);
     return required;
 }
-void DAGScheduler::run(TaskSchedulerImpl &scheduler, const Callbacks &callbacks) {
+bool DAGScheduler::finished() const {
+    return stages_.at(plan_.result_stage).state == State::Completed;
+}
+void DAGScheduler::submit_ready(TaskSchedulerImpl &scheduler, const Callbacks &callbacks) {
     if (!callbacks.restore || !callbacks.make_task || !callbacks.invalidated)
         throw std::invalid_argument("incomplete DAG callbacks");
-    while (stages_.at(plan_.result_stage).state != State::Completed) {
-        const auto required = required_stages();
-        for (auto id : order_) {
-            if (!required.count(id)) continue;
-            auto &stage = stages_.at(id);
-            if (stage.state != State::Waiting || !parents_ready(stage)) continue;
-            if (!stage.restored) { callbacks.restore(id); stage.restored = true; }
-            const auto missing = outputs_.missing(id);
-            const auto definition = std::find_if(plan_.stages.begin(), plan_.stages.end(),
-                [&](const auto &value) { return value.id == id; });
-            std::vector<RemoteTask> tasks;
-            for (const auto &task : definition->tasks)
-                if (std::find(missing.begin(), missing.end(), task.id) != missing.end())
-                    tasks.push_back(callbacks.make_task(*definition, task));
-            const auto execution = lifecycle_.begin(id, missing);
-            const Submission submitted{execution, scheduler.submit_tasks(execution, std::move(tasks))};
-            stage.current = submitted; stage.state = State::Running;
-        }
-        if (std::none_of(stages_.begin(), stages_.end(), [](const auto &entry) { return entry.second.state == State::Running; }))
-            throw std::logic_error("DAG has waiting stages but no runnable work");
-        const auto events = scheduler.poll();
-        for (const auto &worker : scheduler.take_worker_losses()) {
-            if (!callbacks.worker_lost) throw std::logic_error("Worker loss requires output invalidation callback");
-            for (auto id : callbacks.worker_lost(worker)) invalidate_stage(id);
-        }
-        for (const auto &event : events) {
-            auto &stage = stages_.at(event.execution.stage_id);
-            if (!stage.current || stage.state != State::Running || stage.current->task_set != event.task_set ||
-                stage.current->execution.round != event.execution.round) continue; // old Stage Attempt
-            stage.current.reset();
-            if (event.kind == TaskSetEventKind::Completed) {
-                outputs_.collect(event.execution.stage_id, event.results);
-                if (outputs_.missing(event.execution.stage_id).empty()) {
-                    outputs_.commit(event.execution.stage_id);
-                    lifecycle_.complete(event.execution);
-                    stage.state = State::Completed;
-                    if (callbacks.completed) callbacks.completed(event.execution.stage_id);
-                } else {
-                    lifecycle_.fail(event.execution, false, "repair subset finished; waiting for missing output or parent");
-                    stage.state = State::Waiting;
+    if (finished()) return;
+    const auto required = required_stages();
+    for (auto id : order_) {
+        if (!required.count(id)) continue;
+        auto &stage = stages_.at(id);
+        if (stage.state != State::Waiting || !parents_ready(stage)) continue;
+        if (!stage.restored) { callbacks.restore(id); stage.restored = true; }
+        const auto missing = outputs_.missing(id);
+        const auto definition = std::find_if(plan_.stages.begin(), plan_.stages.end(),
+            [&](const auto &value) { return value.id == id; });
+        std::vector<RemoteTask> tasks;
+        for (const auto &task : definition->tasks)
+            if (std::find(missing.begin(), missing.end(), task.id) != missing.end())
+                tasks.push_back(callbacks.make_task(*definition, task));
+        const auto execution = lifecycle_.begin(id, missing);
+        const Submission submitted{execution, scheduler.submit_tasks(execution, std::move(tasks))};
+        stage.current = submitted; stage.state = State::Running;
+    }
+    if (std::none_of(stages_.begin(), stages_.end(), [](const auto &entry) { return entry.second.state == State::Running; }))
+        throw std::logic_error("DAG has waiting stages but no runnable work");
+}
+void DAGScheduler::handle_events(TaskSchedulerImpl &scheduler, const Callbacks &callbacks,
+    const std::vector<TaskSetEvent> &events, const std::vector<SchedulingWorker> &losses) {
+    if (!callbacks.invalidated) throw std::invalid_argument("incomplete DAG callbacks");
+    for (const auto &worker : losses) {
+        if (!callbacks.worker_lost) throw std::logic_error("Worker loss requires output invalidation callback");
+        for (auto id : callbacks.worker_lost(worker)) invalidate_stage(id);
+    }
+    for (const auto &event : events) {
+        auto &stage = stages_.at(event.execution.stage_id);
+        if (!stage.current || stage.state != State::Running || stage.current->task_set != event.task_set ||
+            stage.current->execution.round != event.execution.round) continue; // old Stage Attempt
+        stage.current.reset();
+        if (event.kind == TaskSetEventKind::Completed) {
+            outputs_.collect(event.execution.stage_id, event.results);
+            if (outputs_.missing(event.execution.stage_id).empty()) {
+                outputs_.commit(event.execution.stage_id);
+                lifecycle_.complete(event.execution);
+                stage.state = State::Completed;
+                if (callbacks.completed) callbacks.completed(event.execution.stage_id);
+            } else {
+                lifecycle_.fail(event.execution, false, "repair subset finished; waiting for missing output or parent");
+                stage.state = State::Waiting;
+            }
+        } else {
+            outputs_.collect(event.execution.stage_id, event.results);
+            lifecycle_.fail(event.execution, event.reason.kind == TaskFailureKind::Cancelled, event.detail);
+            stage.state = State::Waiting;
+            if (event.kind == TaskSetEventKind::FetchFailed) {
+                if (!event.failed_task || !event.failed_input) throw std::logic_error("FetchFailed without input identity");
+                const auto producer = outputs_.input_lost(*event.failed_task, *event.failed_input);
+                if (producer) {
+                    if (!stage.parents.count(producer->stage)) throw std::logic_error("FetchFailed producer is not a Stage parent");
+                    if (producer->identity)
+                        output_lost(*producer->identity, scheduler, callbacks,
+                            "shuffle input unavailable; producer invalidated by DAGScheduler");
+                    else invalidate_stage(producer->stage);
                 }
             } else {
-                outputs_.collect(event.execution.stage_id, event.results);
-                lifecycle_.fail(event.execution, event.reason.kind == TaskFailureKind::Cancelled, event.detail);
-                stage.state = State::Waiting;
-                if (event.kind == TaskSetEventKind::FetchFailed) {
-                    if (!event.failed_task || !event.failed_input) throw std::logic_error("FetchFailed without input identity");
-                    const auto producer = outputs_.input_lost(*event.failed_task, *event.failed_input);
-                    if (producer) {
-                        if (!stage.parents.count(producer->stage)) throw std::logic_error("FetchFailed producer is not a Stage parent");
-                        if (producer->identity)
-                            output_lost(*producer->identity, scheduler, callbacks,
-                                "shuffle input unavailable; producer invalidated by DAGScheduler");
-                        else invalidate_stage(producer->stage);
-                    }
-                } else {
-                    if (event.reason.kind == TaskFailureKind::Cancelled) throw Cancelled();
-                    throw std::runtime_error(event.detail);
-                }
+                if (event.reason.kind == TaskFailureKind::Cancelled) throw Cancelled();
+                throw std::runtime_error(event.detail);
             }
         }
+    }
+}
+void DAGScheduler::run(TaskSchedulerImpl &scheduler, const Callbacks &callbacks) {
+    while (!finished()) {
+        submit_ready(scheduler, callbacks);
+        const auto events = scheduler.poll();
+        handle_events(scheduler, callbacks, events, scheduler.take_worker_losses());
         if (events.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
 }
