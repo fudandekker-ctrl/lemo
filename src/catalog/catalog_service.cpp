@@ -49,8 +49,9 @@ void write_snapshot(std::ostream &out, const CatalogSnapshot &s) {
 std::optional<CatalogSnapshot> response(const std::string &text) {
     std::istringstream in(text); tag(in, "CSPARK_CATALOG"); tag(in, "1");
     std::string status; require(bool(in >> status));
-    if (status == "conflict" || status == "error") {
+    if (status == "conflict" || status == "revision-conflict" || status == "error") {
         const auto message = quoted(in); end(in);
+        if (status == "revision-conflict") throw CatalogRevisionConflict(message);
         if (status == "conflict") throw CatalogConflict(message);
         throw std::runtime_error(message);
     }
@@ -82,8 +83,9 @@ std::string state_text(std::optional<WriteState> state) {
 std::optional<WriteState> state_response(const std::string &text) {
     std::istringstream in(text); tag(in, "CSPARK_CATALOG"); tag(in, "1");
     std::string status; require(bool(in >> status));
-    if (status == "error" || status == "conflict") {
+    if (status == "error" || status == "conflict" || status == "revision-conflict") {
         const auto message = quoted(in); end(in);
+        if (status == "revision-conflict") throw CatalogRevisionConflict(message);
         if (status == "conflict") throw CatalogConflict(message);
         throw std::runtime_error(message);
     }
@@ -100,6 +102,22 @@ std::string handle_catalog_request(const CatalogStore &store, const std::string 
         require(request.size() <= 8 * 1024 * 1024);
         std::istringstream in(request); tag(in, "CSPARK_CATALOG"); tag(in, "1");
         std::string operation; require(bool(in >> operation));
+        if (operation == "rebase-write") {
+            std::string old_text, next_text;
+            require(bool(in >> std::quoted(old_text) >> std::quoted(next_text))); end(in);
+            std::istringstream old_in(old_text), next_in(next_text);
+            tag(old_in, "CSPARK_CATALOG"); tag(old_in, "1"); tag(old_in, "candidate");
+            tag(next_in, "CSPARK_CATALOG"); tag(next_in, "1"); tag(next_in, "candidate");
+            return "CSPARK_CATALOG 1 " + state_text(store.rebase_write(read_commit(old_in), read_commit(next_in)));
+        }
+        if (operation == "write-request") {
+            const auto id = quoted(in); end(in); const auto r = store.write_request(id);
+            if (!r) return "CSPARK_CATALOG 1 absent";
+            // Snapshot-shaped response carries expected revision + 1.
+            std::ostringstream out; out << "CSPARK_CATALOG 1 ok ";
+            write_snapshot(out, {r->table_id, r->name, r->expected_revision + 1, r->metadata_uri, r->schema});
+            return out.str();
+        }
         if (operation == "begin-write") {
             return "CSPARK_CATALOG 1 " + state_text(store.begin_write(read_commit(in)));
         }
@@ -182,6 +200,8 @@ std::string handle_catalog_request(const CatalogStore &store, const std::string 
         std::ostringstream out; out << "CSPARK_CATALOG 1 " << (result ? "ok\n" : "absent\n");
         if (result) write_snapshot(out, *result);
         return out.str();
+    } catch (const CatalogRevisionConflict &e) {
+        std::ostringstream out; out << "CSPARK_CATALOG 1 revision-conflict " << std::quoted(e.what()); return out.str();
     } catch (const CatalogConflict &e) {
         std::ostringstream out; out << "CSPARK_CATALOG 1 conflict " << std::quoted(e.what()); return out.str();
     } catch (const std::exception &e) {
@@ -192,6 +212,17 @@ CatalogClient::CatalogClient(Endpoint endpoint, int timeout_ms) : client_(std::m
 WriteState CatalogClient::begin_write(const CatalogCommit &request) {
     const auto state = state_response(client_.service(commit_request("begin-write", request)));
     require(state.has_value()); return *state;
+}
+WriteState CatalogClient::rebase_write(const CatalogCommit &previous, const CatalogCommit &next) {
+    std::ostringstream out; out << "CSPARK_CATALOG 1 rebase-write "
+        << std::quoted(commit_request("candidate", previous)) << ' ' << std::quoted(commit_request("candidate", next));
+    const auto state = state_response(client_.service(out.str())); require(state.has_value()); return *state;
+}
+std::optional<CatalogCommit> CatalogClient::write_request(const std::string &request_id) {
+    std::ostringstream out; out << "CSPARK_CATALOG 1 write-request " << std::quoted(request_id);
+    const auto s = response(client_.service(out.str()));
+    if (!s) return {};
+    return CatalogCommit{request_id, s->table_id, s->name, s->revision - 1, s->metadata_uri, s->schema};
 }
 WriteState CatalogClient::abort_write(const CatalogCommit &request) {
     const auto state = state_response(client_.service(commit_request("abort-write-request", request)));

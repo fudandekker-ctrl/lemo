@@ -95,3 +95,13 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCSPARK_PG_FRONTEND_DEPS=
 上面的库文件名用于 macOS；Linux 应使用对应 libpq.so。当前新链路验证平台仍为 macOS ARM64、本地/回环，具体交付见 [T02](work-items/T02-resident-internal-tables.md)。
 
 T02 验证：正常常驻 PG 链路通过；完整回归首轮 57/58，唯一既有调度断言原码单项复验 1/1 通过，失败记录保留。首版与本次交付证据分别记录，不能把 57/58 写成完整全绿。
+
+## 并发 append（T03，尚未运行测试）
+
+append 在明确的版本冲突后自动刷新最新表头，复用同一 operation 和已经选定的 Parquet 文件，再提交新候选；不重算查询。两个从相同版本开始的追加可以依次提交。查询输入仍是原固定快照，包括读取自身再追加的语句。
+
+overwrite 保持严格基准检查。overwrite 先提交时，后来的 append 可以在 overwrite 的结果上追加；append 先提交时，旧基准 overwrite 返回冲突。Schema/表身份变更、数据或引用校验错误均不自动重试。
+
+每次 seal/commit 最多 8 次刷新，commit 退避 10–320ms；单 operation 累计最多 64 轮。耗尽返回冲突（PG 为 40001），仍可使用原 operation 查询状态、恢复或显式放弃。网络/存储错误保持结果未知，不自动换身份、放弃或删除。恢复命令不变，禁止通过重新运行 SQL 代替原操作确认。
+
+操作目录增加不可变 retry-N.txt 与 snapshot-retry-N.txt。日志保留，只有确认 Aborted 且满足原回收围栏的已确认 metadata/数据才能回收。当前改动仅完成编译及静态检查，用户要求本轮不执行测试；T01/T02 的历史测试结果不覆盖 T03。

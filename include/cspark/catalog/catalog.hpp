@@ -9,6 +9,11 @@ class CatalogConflict : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
 };
+// Only this definite head-CAS failure authorizes automatic append rebase.
+class CatalogRevisionConflict : public CatalogConflict {
+public:
+    using CatalogConflict::CatalogConflict;
+};
 // Catalog revision is not an Iceberg snapshot ID. Metadata URI identifies an
 // immutable table-format metadata object; interpreting it belongs to TableFormat.
 struct CatalogSnapshot {
@@ -40,6 +45,9 @@ public:
     explicit CatalogStore(std::filesystem::path database);
     // Reserve the exact immutable commit payload before writing its files.
     WriteState begin_write(const CatalogCommit &request) const;
+    // Explicit CAS of a prepared candidate; preserves identity/ownership, clears its reference seal.
+    WriteState rebase_write(const CatalogCommit &previous, const CatalogCommit &next) const;
+    std::optional<CatalogCommit> write_request(const std::string &request_id) const;
     // Unknown IDs are rejected; Aborted fences later commit of this request ID.
     WriteState abort_write(const std::string &request_id) const;
     // Bind the full payload and fence even a request whose begin was never registered.

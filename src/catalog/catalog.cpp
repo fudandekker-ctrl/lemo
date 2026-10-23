@@ -184,7 +184,7 @@ CatalogSnapshot CatalogStore::commit(const CatalogCommit &request) const {
     current.bind(1, request.name);
     const bool exists = current.next();
     if (exists ? current.text(0) != request.table_id || current.number(1) != request.expected_revision : request.expected_revision != 0)
-        throw CatalogConflict("catalog: table identity or revision conflict");
+        throw CatalogRevisionConflict("catalog: table identity or revision conflict");
     if (!exists) {
         Statement identity(db, "SELECT name FROM tables WHERE table_id=?"); identity.bind(1, request.table_id);
         if (identity.next()) throw CatalogConflict("catalog: table ID already registered");
@@ -240,7 +240,7 @@ WriteState CatalogStore::begin_write(const CatalogCommit &request) const {
     Statement current(db, "SELECT table_id,revision FROM tables WHERE name=?"); current.bind(1, request.name);
     const bool exists = current.next();
     if (exists ? current.text(0) != request.table_id || current.number(1) != request.expected_revision : request.expected_revision != 0)
-        throw CatalogConflict("catalog: table identity or revision conflict");
+        throw CatalogRevisionConflict("catalog: table identity or revision conflict");
     if (!exists) {
         Statement identity(db, "SELECT name FROM tables WHERE table_id=?"); identity.bind(1, request.table_id);
         if (identity.next()) throw CatalogConflict("catalog: table ID already registered");
@@ -248,6 +248,55 @@ WriteState CatalogStore::begin_write(const CatalogCommit &request) const {
     Statement insert(db, "INSERT INTO write_intents VALUES(?,?,'prepared')");
     insert.bind(1, request.request_id); insert.bind(2, payload(request)); insert.next();
     transaction.commit(); return WriteState::Prepared;
+}
+WriteState CatalogStore::rebase_write(const CatalogCommit &previous, const CatalogCommit &next) const {
+    validate_commit(previous); validate_commit(next);
+    require(previous.request_id == next.request_id && previous.table_id == next.table_id &&
+            previous.name == next.name && previous.schema == next.schema &&
+            previous.expected_revision > 0 && next.expected_revision > previous.expected_revision &&
+            previous.metadata_uri != next.metadata_uri, "invalid candidate transition");
+    Database db(database_); db.exec("PRAGMA synchronous=FULL"); Transaction transaction(db, true);
+    Statement intent(db, "SELECT payload,state FROM write_intents WHERE request_id=?");
+    intent.bind(1, previous.request_id);
+    const bool exists = intent.next();
+    if (exists && intent.text(0) == payload(next)) {
+        const auto state = decode_state(intent.text(1)); transaction.commit(); return state;
+    }
+    if (exists && (intent.text(0) != payload(previous) || decode_state(intent.text(1)) != WriteState::Prepared))
+        throw CatalogConflict("catalog: candidate transition is fenced");
+    Statement committed(db, "SELECT 1 FROM commits WHERE request_id=?"); committed.bind(1, previous.request_id);
+    if (committed.next()) throw CatalogConflict("catalog: committed candidate cannot change");
+    // The new base was validated by the format layer. Head may advance again;
+    // commit still checks its exact revision and only a later explicit CAS may retry.
+    Statement current(db, "SELECT table_id,revision FROM tables WHERE name=?"); current.bind(1, next.name);
+    if (!current.next() || current.text(0) != next.table_id || current.number(1) < next.expected_revision)
+        throw CatalogConflict("catalog: candidate base does not exist");
+    const auto base = snapshot(db, next.table_id, next.expected_revision);
+    if (base.name != next.name || base.schema != next.schema)
+        throw CatalogConflict("catalog: candidate base schema or name changed");
+    reject_fenced(db, object_key(next.metadata_uri));
+    Statement update(db, exists ? "UPDATE write_intents SET payload=? WHERE request_id=?" :
+                                    "INSERT INTO write_intents(payload,request_id,state) VALUES(?,?,'prepared')");
+    update.bind(1, payload(next)); update.bind(2, next.request_id); update.next();
+    Statement refs(db, "DELETE FROM write_references WHERE request_id=?"); refs.bind(1, next.request_id); refs.next();
+    Statement seal(db, "DELETE FROM reference_sets WHERE request_id=?"); seal.bind(1, next.request_id); seal.next();
+    transaction.commit(); return WriteState::Prepared;
+}
+std::optional<CatalogCommit> CatalogStore::write_request(const std::string &request_id) const {
+    valid_text(request_id); Database db(database_);
+    Statement intent(db, "SELECT payload FROM write_intents WHERE request_id=?"); intent.bind(1, request_id);
+    if (!intent.next()) return {};
+    std::istringstream in(intent.text(0)); CatalogCommit r; size_t count = 0;
+    require(bool(in >> std::quoted(r.request_id) >> std::quoted(r.table_id) >> std::quoted(r.name) >>
+                 r.expected_revision >> std::quoted(r.metadata_uri) >> count) && count <= 10000, "invalid stored request");
+    for (size_t i = 0; i < count; ++i) {
+        ColumnField f; int kind;
+        require(bool(in >> f.id >> std::quoted(f.name) >> kind >> f.type.precision >> f.type.scale >> f.nullable),
+                "invalid stored field");
+        f.type.kind = static_cast<TypeKind>(kind); r.schema.push_back(std::move(f));
+    }
+    in >> std::ws; require(in.eof() && payload(r) == intent.text(0), "noncanonical stored request");
+    validate_commit(r); return r;
 }
 WriteState CatalogStore::abort_write(const CatalogCommit &request) const {
     validate_commit(request);

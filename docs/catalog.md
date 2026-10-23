@@ -221,3 +221,13 @@ exact object digest, and safely handle interrupted deletion. The local append re
 `CatalogStore/CatalogClient::abort_write(const CatalogCommit&)` 与旧的仅 request ID 重载分开。新增 trusted-cluster `CSPARK_CATALOG 1 abort-write-request` 命令携带与 begin/commit 相同的完整载荷；客户端需配套服务端。
 
 在一个 SQLite 写事务内校验已有 intent/成功回执的完整身份；若已提交，返回 Committed 而不撤销；若尚未登记 intent，直接持久化绑定该载荷的 Aborted 围栏；若 Prepared，则转 Aborted。同 ID 不同载荷返回 Conflict。这个接口处理内部表日志已持久化、但 begin 因版本过期或请求丢失而尚未登记的放弃，不要求恢复一个已经过期的 Prepared。旧仅 ID 的 abort 对未知身份继续拒绝。服务端不在此接口删除文件。
+
+## Prepared candidate CAS（T03）
+
+新增 `write_request(request_id)` 返回当前绑定的完整 CatalogCommit，未知返回 absent；wire `write-request` 的 ok 响应使用 snapshot-shaped 编码，revision 为 expected_revision + 1，客户端还原请求。新增 `rebase_write(previous,next)` / `rebase-write`，wire 为两个加引号的完整 `CSPARK_CATALOG 1 candidate ...` 请求，分别解析并拒绝尾部数据。
+
+previous/next 必须保持 request ID、table ID、名称及完整 Schema，预期版本严格递增、metadata URI 不同。SQLite 同一写事务比较旧 payload 和 Prepared 状态，核对新基准存在且 Schema 匹配，切换参数并清除旧引用集合/封存标记；文件所有权及发布确认保留。若当前 payload 已等于 next，原样重放返回现有状态，不重复清除 seal。Committed/Aborted 不接受新的切换。新基准允许落后当前 head，实际提交继续严格 CAS。
+
+该接口只提供参数切换，是否允许刷新和新快照内容由格式事务层验证；现有外部适配不调用它。原 `begin_write` 仍拒绝改变 payload。新增 `revision-conflict` 响应映射为 `CatalogRevisionConflict`（继承 CatalogConflict），仅表示 begin/commit 的 head CAS 不匹配；其他冲突保留 conflict。未知/网络/存储错误不能触发自动追加刷新。服务和客户端需一起升级，旧客户端不识别新增响应。
+
+本轮已增加实现及回归用例，按用户要求没有运行测试；既有验证记录不涵盖此扩展。

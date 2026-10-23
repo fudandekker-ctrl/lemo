@@ -10,6 +10,9 @@ class CatalogClient {
 public:
     explicit CatalogClient(Endpoint endpoint, int timeout_ms = 10000);
     WriteState begin_write(const CatalogCommit &request);
+    // Explicit CAS of a prepared candidate; preserves identity/ownership, clears its reference seal.
+    WriteState rebase_write(const CatalogCommit &previous, const CatalogCommit &next);
+    std::optional<CatalogCommit> write_request(const std::string &request_id);
     WriteState abort_write(const std::string &request_id);
     // Bind the full payload and fence even a request whose begin was never registered.
     WriteState abort_write(const CatalogCommit &request);

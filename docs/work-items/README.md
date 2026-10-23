@@ -6,6 +6,7 @@
 
 | 切片 | 范围 | 交付与证据 |
 |---|---|---|
+| T03 | 并发 append 自动重试，overwrite 严格冲突 | [实现记录](T03-append-retry.md)，编译/静态检查；用户要求暂不运行测试 |
 | T02 | 常驻 PG 内部表读写 | [交付](T02-resident-internal-tables.md)、[验证](T02-validation.json)，完整 57/58 + 原码单项复验 1/1，既有调度断言保留 |
 | T01 | 内部 Parquet 表自有事务 | [设计与交付](T01-internal-transactions.md)、[验证](T01-validation.json)，完整回归 57/57 |
 | B00 | 原始交接基线及复现环境 | [基线](baseline.md)、[验证记录](baseline-validation.json) |

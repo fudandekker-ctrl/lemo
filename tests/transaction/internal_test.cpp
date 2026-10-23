@@ -69,30 +69,18 @@ int main() {
         auto a = write("concurrent-a", s2, input2, 1);
         auto b = write("concurrent-b", s2, input2, 1, InternalWriteMode::Overwrite);
         tx.prepare(a); tx.prepare(b); tx.seal(a.operation); tx.seal(b.operation);
-        std::atomic<int> successes{0}, conflicts{0};
-        std::exception_ptr error_a, error_b;
-        auto race = [&](const std::string &op, std::exception_ptr &error) {
-            try { CatalogClient c(server.endpoint()); InternalTransaction t(c, warehouse); t.commit(op); ++successes; }
-            catch (const CatalogConflict &) { ++conflicts; }
-            catch (...) { error = std::current_exception(); }
-        };
-        std::thread first([&] { race(a.operation, error_a); });
-        std::thread second([&] { race(b.operation, error_b); });
-        first.join(); second.join();
-        if (error_a) std::rethrow_exception(error_a);
-        if (error_b) std::rethrow_exception(error_b);
-        check(successes == 1 && conflicts == 1 && client.load("orders").revision == 3,
-              "concurrent stale writes did not have one CAS winner");
-        const auto loser = *tx.status(a.operation) == WriteState::Committed ? b.operation : a.operation;
-        tx.abort(loser);
-        check(tx.reclaim(loser) == 2 && tx.reclaim(loser) == 0, "aborted object reclamation not idempotent");
-        rejects([&] { tx.commit(loser); }, "aborted operation resurrected");
+        // Overwrite must conflict if an append has already advanced its base.
+        tx.commit(a.operation);
+        rejects([&] { tx.commit(b.operation); }, "stale overwrite was rebased");
+        tx.abort(b.operation);
+        check(tx.reclaim(b.operation) == 2 && tx.reclaim(b.operation) == 0, "aborted object reclamation not idempotent");
+        rejects([&] { tx.commit(b.operation); }, "aborted operation resurrected");
         // Historical table versions and committed file sets survive overwrite and reclamation.
         const auto old = InternalTableFormat{}.plan(client.load("orders", 2), LocalFileIO{});
         check(old.table.files == plan.table.files && fs::exists(old.table.files[0]), "old snapshot changed");
         check(tx.commit(append.operation).revision == 2 && client.load("orders").revision == 3,
               "old receipt depends on current head");
-        auto stale = write("unregistered-stale", s1, input2, 1);
+        auto stale = write("unregistered-stale", s1, input2, 1, InternalWriteMode::Overwrite);
         rejects([&] { tx.prepare(stale); }, "stale begin accepted");
         check(!tx.status(stale.operation), "status registered a stale transaction");
         tx.abort(stale.operation);
@@ -101,6 +89,97 @@ int main() {
         rejects([&] { tx.prepare(stale); }, "journal-only aborted identity resurrected");
         CatalogCommit wrong_abort{create.operation, "foreign-table", "orders", 0, s1.metadata_uri, schema()};
         rejects([&] { client.abort_write(wrong_abort); }, "full-request abort accepted another identity");
+        // Two sealed appends from one base both publish, including recovery
+        // after their original Task output is gone. They retain separate copies.
+        auto race_base = client.load("orders");
+        auto left = write("append-race-left", race_base, input2, 1);
+        auto right = write("append-race-right", race_base, input2, 1);
+        tx.prepare(left); tx.seal(left.operation); tx.prepare(right); tx.seal(right.operation);
+        const auto saved_input = root / "saved-input.parquet";
+        fs::rename(input2, saved_input);
+        std::atomic<int> successes{0}; std::exception_ptr error_a, error_b;
+        auto race = [&](const std::string &op, std::exception_ptr &error) {
+            try { CatalogClient c(server.endpoint()); InternalTransaction t(c, warehouse); t.commit(op); ++successes; }
+            catch (...) { error = std::current_exception(); }
+        };
+        std::thread first([&] { race(left.operation, error_a); });
+        std::thread second([&] { race(right.operation, error_b); });
+        first.join(); second.join();
+        if (error_a) std::rethrow_exception(error_a);
+        if (error_b) std::rethrow_exception(error_b);
+        const auto head = client.load("orders");
+        check(successes == 2 && head.revision == race_base.revision + 2, "concurrent append lost a commit");
+        const auto all = InternalTableFormat{}.plan(head, LocalFileIO{});
+        check(all.table.statistics->rows == 5 && all.table.files.size() == 4, "concurrent append lost or duplicated data");
+        for (const auto &op : {left.operation, right.operation}) {
+            const auto receipt = *client.committed(op);
+            InternalTransaction recovered(client, warehouse);
+            check(recovered.commit(op).metadata_uri == receipt.metadata_uri && client.load("orders").revision == head.revision,
+                  "rebased receipt replay appended twice");
+            check(recovered.status(op) == WriteState::Committed, "rebased status lost identity");
+            rejects([&] { recovered.abort(op); }, "rebased committed write aborted");
+            rejects([&] { recovered.reclaim(op); }, "rebased committed data reclaimed");
+        }
+        fs::rename(saved_input, input2);
+        auto stale_append = write("late-registration", s1, input2, 1);
+        tx.prepare(stale_append);
+        check(tx.commit(stale_append.operation).revision == head.revision + 1, "stale append registration not refreshed");
+        // A pre-existing overwrite can win; the append applies only its own
+        // files to that new head and never resurrects the overwritten contents.
+        auto overwrite_base = client.load("orders");
+        auto trailing_append = write("after-overwrite", overwrite_base, input2, 1);
+        auto overwrite = write("overwrite-winner", overwrite_base, input2, 1, InternalWriteMode::Overwrite);
+        tx.prepare(trailing_append); tx.seal(trailing_append.operation);
+        tx.prepare(overwrite); tx.commit(overwrite.operation);
+        const auto after_overwrite = tx.commit(trailing_append.operation);
+        check(InternalTableFormat{}.plan(after_overwrite, LocalFileIO{}).table.statistics->rows == 2,
+              "append resurrected overwritten data");
+        // Simulate restart with a durable successor, first before its Catalog
+        // transition and then after an unconsumed transition response.
+        for (int recovery_case : {0, 1, 2}) {
+            const bool transition_applied = recovery_case == 1;
+            const std::string op = recovery_case == 2 ? "abort-pending-rebase" :
+                                   transition_applied ? "lost-rebase-response" : "pending-rebase";
+            auto base_round = client.load("orders");
+            auto pending = write(op, base_round, input2, 1);
+            tx.prepare(pending); tx.seal(op);
+            const auto previous = *client.write_request(op);
+            auto winner = write(op + "-winner", base_round, input2, 1);
+            tx.prepare(winner); const auto new_base = tx.commit(winner.operation);
+            auto original = decode_internal_snapshot(LocalFileIO{}.read_metadata(previous.metadata_uri));
+            auto candidate = decode_internal_snapshot(LocalFileIO{}.read_metadata(new_base.metadata_uri));
+            candidate.operation = op; candidate.parent_metadata = new_base.metadata_uri;
+            candidate.revision = new_base.revision + 1;
+            candidate.files.push_back(original.files.back());
+            const auto dir = warehouse / "operations" / op;
+            { std::ofstream out(dir / "retry-1.txt"); out << encode_internal_snapshot(candidate); }
+            CatalogCommit next{op, new_base.table_id, new_base.name, new_base.revision,
+                               (dir / "snapshot-retry-1.txt").string(), new_base.schema};
+            if (transition_applied) {
+                client.rebase_write(previous, next); // Discard reply, then reconstruct the transaction object.
+                check(!client.references(op), "rebase retained obsolete seal");
+                check(client.rebase_write(previous, next) == WriteState::Prepared, "transition replay not idempotent");
+                rejects([&] { client.commit(previous); }, "old candidate crossed rebase fence");
+            }
+            const auto before_status = *client.write_request(op);
+            InternalTransaction recovered(client, warehouse);
+            check(recovered.status(op) == WriteState::Prepared &&
+                  client.write_request(op)->metadata_uri == before_status.metadata_uri, "status advanced pending round");
+            if (recovery_case == 2) {
+                recovered.abort(op);
+                check(client.write_request(op)->metadata_uri == previous.metadata_uri &&
+                      recovered.status(op) == WriteState::Aborted, "abort advanced pending candidate");
+                check(recovered.reclaim(op) == 2 && recovered.reclaim(op) == 0, "pending abort reclamation changed");
+                rejects([&] { recovered.commit(op); }, "pending candidate resurrected aborted write");
+                rejects([&] { client.rebase_write(previous, next); }, "rebase crossed abort fence");
+                continue;
+            }
+            const auto committed = recovered.commit(op);
+            check(committed.metadata_uri == next.metadata_uri && committed.revision == new_base.revision + 1,
+                  "pending or applied transition did not recover");
+            check(recovered.commit(op).revision == committed.revision, "recovered candidate replay advanced head");
+            rejects([&] { client.rebase_write(next, previous); }, "committed transition rolled back");
+        }
         auto base = client.load("orders");
         auto duplicate = write("duplicate", base, input2, 1);
         duplicate.selected.push_back(duplicate.selected[0]);

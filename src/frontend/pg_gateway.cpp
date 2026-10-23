@@ -104,7 +104,7 @@ struct Session {
         if(statement.insert_target){
             auto result=decode_write_result(call("write_result 1 "+quote(id)));
             require(result.operation==id && result.table_id==statement.insert_target->snapshot->table_id &&
-                    result.revision==statement.insert_target->snapshot->catalog_revision+1,"INSERT confirmation mismatch");
+                    result.revision>statement.insert_target->snapshot->catalog_revision,"INSERT confirmation mismatch");
             std::lock_guard<std::mutex> lock(mutex);affected=result.rows;batch.end=true;ready=true;return;
         }
         auto d=decode_result_descriptor(call("open_result 1 "+quote(id)+" "+quote(cursor)+" "+std::to_string(limits.rows)+" "+std::to_string(limits.bytes)));

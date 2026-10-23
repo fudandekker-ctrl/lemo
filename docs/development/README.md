@@ -2,7 +2,7 @@
 
 更新日期：2026-10-23。整理基线：`5437e90`。
 
-当前任务：T01 已提交 `9040aa6`；T02 常驻 PG 内部表 SELECT/受限自动提交 INSERT SELECT 已完成。最终完整回归首轮 57/58，新增链路及网络恢复通过；唯一既有调度子进程观测断言原码单项复验 1/1 通过，失败与诊断分别保留，未声称修复该断言。frontend-only 构建及 1/1 通过。代码在 `codex/internal-table-transactions`，未合并 main、未推送。见 [T02](../work-items/T02-resident-internal-tables.md)及[验证](../work-items/T02-validation.json)。
+当前任务：T03 并发 append 自动重试，在 `codex/internal-table-transactions` 的 T02 提交 `d6ca669` 上实现；overwrite 保持严格 OCC。代码、恢复轮次、Catalog CAS 和 PG 回执校验已更新。用户明确要求本轮不运行测试：仅编译、模块边界与 diff 静态检查，新增用例尚未执行。本轮作为独立本地提交保存，未推送、未合并 main。见 [T03](../work-items/T03-append-retry.md)。T01/T02 的历史验证不覆盖本轮代码。
 
 本页是每次开发开始和结束时的交接入口，集中记录当前工作、下一步、待办及阻塞。初始状态依据现有交付与能力文档整理，未重新运行引擎验证；历史测试结果仅属于对应制品。
 

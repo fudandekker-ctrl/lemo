@@ -9,6 +9,8 @@
 #include <sstream>
 #include <system_error>
 #include <cerrno>
+#include <chrono>
+#include <thread>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
@@ -80,6 +82,7 @@ struct Journal {
     std::string query;
     InternalSnapshot candidate;
     std::vector<InternalSelectedFile> selected;
+    unsigned round = 0;
 };
 std::string encode(const Journal &j) {
     std::ostringstream out;
@@ -141,7 +144,74 @@ Journal load(const fs::path &dir) {
 }
 CatalogCommit request(const fs::path &dir, const Journal &j) {
     const auto &s = j.candidate;
-    return {s.operation, s.table_id, s.name, s.revision - 1, (dir / "snapshot.txt").string(), s.schema};
+    const auto metadata = j.round ? "snapshot-retry-" + std::to_string(j.round) + ".txt" : "snapshot.txt";
+    return {s.operation, s.table_id, s.name, s.revision - 1, (dir / metadata).string(), s.schema};
+}
+bool same_request(const CatalogCommit &a, const CatalogCommit &b) {
+    return a.request_id == b.request_id && a.table_id == b.table_id && a.name == b.name &&
+           a.expected_revision == b.expected_revision && a.metadata_uri == b.metadata_uri && a.schema == b.schema;
+}
+fs::path round_path(const fs::path &dir, unsigned round) {
+    return dir / ("retry-" + std::to_string(round) + ".txt");
+}
+// Immutable candidate rounds precede the Catalog transition. Read the Catalog
+// payload to distinguish a lost transition response from a not-yet-applied round.
+Journal active_journal(CatalogClient &catalog, const fs::path &dir, const Journal &original, bool finish_pending = false) {
+    const auto stored = catalog.write_request(original.candidate.operation);
+    Journal active = original;
+    bool found = !stored || same_request(*stored, request(dir, active));
+    Journal last = original;
+    for (unsigned n = 1; n <= 64 && fs::exists(round_path(dir, n)); ++n) {
+        require(original.mode == InternalWriteMode::Append, "non-append has retry journal");
+        Journal next = original; next.round = n;
+        next.candidate = decode_internal_snapshot(LocalFileIO{}.read_metadata(round_path(dir, n).string()));
+        const auto &before = last.candidate;
+        require(next.candidate.operation == original.candidate.operation && next.candidate.table_id == before.table_id &&
+                next.candidate.name == before.name && next.candidate.schema == before.schema &&
+                next.candidate.revision > before.revision && next.candidate.files.size() >= original.selected.size(),
+                "retry candidate identity mismatch");
+        const auto tail = next.candidate.files.size() - original.selected.size();
+        const auto old_tail = original.candidate.files.size() - original.selected.size();
+        for (size_t i = 0; i < original.selected.size(); ++i) {
+            const auto &a = next.candidate.files[tail+i], &b = original.candidate.files[old_tail+i];
+            require(a.path == b.path && a.rows == b.rows && same(a.fingerprint, b.fingerprint), "retry changed selected data");
+        }
+        if (stored && same_request(*stored, request(dir, next))) { active = next; found = true; }
+        last = std::move(next);
+    }
+    require(found, "Catalog candidate missing from durable retry journals");
+    // There can be one staged successor: the per-operation lock prevents a new
+    // round until the previous Catalog transition has been confirmed.
+    if (finish_pending && last.round > active.round &&
+        catalog.write_state(original.candidate.operation).value_or(WriteState::Prepared) == WriteState::Prepared) {
+        require(last.round == active.round + 1, "retry journal gap");
+        const auto &next = last;
+        require(catalog.rebase_write(request(dir, active), request(dir, next)) == WriteState::Prepared,
+                "retry candidate is terminated");
+        active = next;
+    }
+    return active;
+}
+Journal refresh_append(CatalogClient &catalog, const fs::path &dir, const Journal &j) {
+    if (j.mode != InternalWriteMode::Append || j.round >= 64)
+        throw CatalogConflict("internal transaction: strict conflict or append retry budget exhausted");
+    const auto latest = catalog.load(j.candidate.name);
+    if (latest.table_id != j.candidate.table_id || latest.schema != j.candidate.schema ||
+        latest.revision < j.candidate.revision || latest.revision == INT64_MAX)
+        throw CatalogConflict("internal transaction: append base identity/schema changed or head did not advance");
+    InternalTableFormat{}.plan(latest, LocalFileIO{});
+    const auto relative = fs::path(latest.metadata_uri).lexically_relative(dir.parent_path());
+    require(!relative.empty() && *relative.begin() != "..", "append head outside warehouse");
+    auto old = decode_internal_snapshot(LocalFileIO{}.read_metadata(latest.metadata_uri));
+    Journal next = j; ++next.round;
+    next.candidate.parent_metadata = latest.metadata_uri;
+    next.candidate.revision = latest.revision + 1;
+    next.candidate.files = std::move(old.files);
+    const auto inherited = j.candidate.files.size() - j.selected.size();
+    next.candidate.files.insert(next.candidate.files.end(), j.candidate.files.begin() + inherited, j.candidate.files.end());
+    immutable_text(round_path(dir, next.round), encode_internal_snapshot(next.candidate));
+    require(catalog.rebase_write(request(dir, j), request(dir, next)) == WriteState::Prepared, "write is terminated");
+    return next;
 }
 void validate_file(const InternalDataFile &f, const Schema &schema, const fs::path &spill) {
     require(same(fingerprint_local_file(f.path), f.fingerprint), "selected file fingerprint changed");
@@ -240,42 +310,73 @@ void InternalTransaction::prepare(const InternalWrite &w) {
         j.candidate.files.push_back(std::move(dest));
     }
     immutable_text(dir / "operation.txt", encode(j));
-    require(catalog_.begin_write(request(dir, j)) != WriteState::Aborted, "write is aborted");
+    const auto active = active_journal(catalog_, dir, j, true);
+    try {
+        require(catalog_.begin_write(request(dir, active)) != WriteState::Aborted, "write is aborted");
+    } catch (const CatalogRevisionConflict &) {
+        if (w.mode != InternalWriteMode::Append) throw;
+        // A stale fixed base may precede registration. Persist a new candidate
+        // through the same CAS protocol, without changing operation.txt.
+        refresh_append(catalog_, dir, active);
+    }
 }
 void InternalTransaction::seal(const std::string &operation) {
     const auto dir = operation_path(warehouse_, operation);
-    Lock lock(dir); const auto j = load(dir);
-    seal_locked(catalog_, dir, j);
+    Lock lock(dir); auto j = active_journal(catalog_, dir, load(dir), true);
+    for (unsigned attempt = 0;; ++attempt) {
+        try { seal_locked(catalog_, dir, j); return; }
+        catch (const CatalogRevisionConflict &) {
+            if (j.mode != InternalWriteMode::Append || attempt >= 8) throw;
+            j = refresh_append(catalog_, dir, j);
+        }
+    }
 }
 CatalogSnapshot InternalTransaction::commit(const std::string &operation) {
     const auto dir = operation_path(warehouse_, operation);
-    Lock lock(dir); const auto j = load(dir);
-    seal_locked(catalog_, dir, j);
-    // Exact replay resolves a lost response without inspecting the current head.
-    // Transport/COMMIT errors remain unknown; never auto-abort or delete here.
-    return catalog_.commit(request(dir, j));
+    Lock lock(dir); auto j = active_journal(catalog_, dir, load(dir), true);
+    for (unsigned attempt = 0;; ++attempt) {
+        // Transport errors propagate as unknown. Only a definite conflict can
+        // trigger refresh, and a durable receipt always wins over current head.
+        if (const auto receipt = catalog_.committed(operation)) {
+            require(same_request(request(dir, j), {operation, receipt->table_id, receipt->name,
+                    receipt->revision - 1, receipt->metadata_uri, receipt->schema}), "receipt candidate mismatch");
+            return *receipt;
+        }
+        try {
+            seal_locked(catalog_, dir, j);
+            return catalog_.commit(request(dir, j));
+        } catch (const CatalogRevisionConflict &) {
+            if (j.mode != InternalWriteMode::Append || attempt >= 8) throw;
+            // Reconfirm before changing any candidate, including on replay.
+            if (catalog_.committed(operation)) return catalog_.commit(request(dir, j));
+            if (catalog_.write_state(operation) == WriteState::Aborted) throw;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10u << std::min(attempt, 5u)));
+            j = refresh_append(catalog_, dir, j);
+        }
+    }
 }
 std::optional<WriteState> InternalTransaction::status(const std::string &operation) {
     const auto dir = operation_path(warehouse_, operation);
-    Lock lock(dir); const auto j = load(dir);
+    Lock lock(dir); const auto j = active_journal(catalog_, dir, load(dir));
     const auto state = catalog_.write_state(operation);
     if (state) require(catalog_.begin_write(request(dir, j)) == *state, "operation state changed");
     return state;
 }
 void InternalTransaction::abort(const std::string &operation) {
     const auto dir = operation_path(warehouse_, operation);
-    Lock lock(dir); const auto j = load(dir);
+    Lock lock(dir); const auto j = active_journal(catalog_, dir, load(dir));
     require(catalog_.abort_write(request(dir, j)) == WriteState::Aborted, "committed write cannot be aborted");
 }
 uint64_t InternalTransaction::reclaim(const std::string &operation) {
     const auto dir = operation_path(warehouse_, operation);
-    Lock lock(dir); const auto j = load(dir);
+    Lock lock(dir); const auto j = active_journal(catalog_, dir, load(dir));
     require(catalog_.begin_write(request(dir, j)) == WriteState::Aborted, "reclaim requires confirmed abort");
     const auto files = catalog_.fence_orphan_files(operation);
     uint64_t removed = 0;
     for (const auto &file : files) {
         const auto p = fs::path(file.uri);
         require(p.parent_path() == dir && (p.filename() == "snapshot.txt" ||
+                (p.filename().string().rfind("snapshot-retry-", 0) == 0 && p.extension() == ".txt") ||
                 (p.filename().string().rfind("data-", 0) == 0 && p.extension() == ".parquet")),
                 "object outside operation ownership");
         if (!fs::exists(p)) continue;
