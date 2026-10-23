@@ -1,7 +1,7 @@
-# 当前开发目标：DAG 边界合并与网络综合测试提速
+# 当前开发目标：元信息合并与其他私有 PG 测试复用
 
-日期：2026-10-23。main 输入 da763fe，保留源 90fafca、134459e、6c7e83c 的边界合入 69328a3。产品源码无冲突；协调开发入口及索引，保留 E04 与测试规范。
+日期：2026-10-23。元信息源分支先提交现有 demo 脚本及说明为 `5627e4a`，再完整合入 main 为 `3d0a8ff`；源 worktree 保留，未 push。合并不自动追加测试/构建/demo 或回归，历史失败及分支限制原样保留，见[合并记录](../work-items/metadata-integration.md)。
 
-完成：全目标构建/模块边界通过，短验收 7/7（16.61 秒）；网络分段诊断发现 SQL 组反复准备私有 PG 占约 91%，复用一次测试会话并重建每次映射，network_cluster 46.38 秒、session 等价/隔离 5.40 秒通过。未减少 SQL、断言、分区或故障覆盖，未跑全仓库大回归。
+独立测试优化：仅 frontend、iceberg_scan、s3_scan 接入现有复用 fixture，不改正文/断言/数据/故障/超时。为这些入口构建所需目标，相关三项及 pg_private_session 4/4（49.77 秒）通过，不跑无关大回归；不是元信息合并验收。见[优化交付](../work-items/private-pg-expansion.md)。
 
-记录见[交付](../work-items/master-dag-integration.md)。优化提交后确认 main 干净，已备份日志并清理该源分支/worktree，未 push；不启动异步镜像、全局调度或 Shuffle 重构。
+不接第三方 SQL 扫描，不展开 transaction、索引或分区数据读写；元信息按当前阶段收口。

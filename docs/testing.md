@@ -90,3 +90,11 @@ network_cluster 经 `scripts/test_network_planner.py` 在一次测试内拥有�
 `pg_private_session` 是新增短集成测试，覆盖映射/类型/来源身份隔离、未知列和旧表拒绝、错误后恢复、依赖不匹配拒绝、debug 门以及默认独立模式与复用模式 wire 一致。CTest 默认完整集合包含它，原有测试名仍全部保留。手动直接运行 network_test 仍使用原默认独立编译模式；需要复用 fixture 时用 CTest。
 
 计时和覆盖证据见[本轮交付](work-items/master-dag-integration.md)。全仓库回归未在本轮重跑，不能把短验收与单项诊断表述为完整回归。
+
+## 7. 其他私有 PG 重复准备
+
+`frontend`、`iceberg_scan`、`s3_scan` 也通过现有 `test_network_planner.py` 包装一次测试会话，测试命令原有参数和专用 Python 保持。frontend 每轮 11 次、scan_test 每轮 24 次请求都重新映射并真实编译，不再逐次 make/initdb/启停；不改 C++ 测试正文或扫描故障条件。
+
+`pg_bound_plan`、`pg_relational` 等 Python 场景原本已在一个 Planner 上批量 export；`pg_aggregation`、`catalog_frontend` 的部分映射组仍单独拥有 Planner 并检查其关闭边界，本轮不改变这些边界。正常 resident PG 测试要求关闭 private debug，不能套用该 wrapper。Hudi/Java 原生互操作和其他未改入口本轮不展开、不重跑。
+
+只运行修改入口与现有 fixture 隔离检查；不能将这组测试通过视作同时进行的元信息合并验收。实际结果见[其他私有 PG 测试优化](work-items/private-pg-expansion.md)。

@@ -244,12 +244,14 @@ if(BUILD_TESTING)
     add_test(NAME iceberg_encoding COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_iceberg_encoding.py"
       $<TARGET_FILE:iceberg_encoding_test> "${CMAKE_SOURCE_DIR}/.deps/duckdb_extensions" $<TARGET_FILE:cspark>)
     set_tests_properties(iceberg_encoding PROPERTIES TIMEOUT 30)
-    add_test(NAME s3_scan COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_s3_scan.py"
+    add_test(NAME s3_scan COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/test_network_planner.py"
+      --deps "${CSPARK_PG_FRONTEND_DEPS}" -- "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_s3_scan.py"
       $<TARGET_FILE:scan_test> "${CMAKE_SOURCE_DIR}/.deps/duckdb_extensions" $<TARGET_FILE:cspark>)
     set_tests_properties(s3_scan PROPERTIES TIMEOUT 240)
   endif()
   if(CSPARK_ICEBERG_FIXTURE)
-    add_test(NAME iceberg_scan COMMAND scan_test "${CSPARK_ICEBERG_FIXTURE}" "${CMAKE_SOURCE_DIR}/.deps/duckdb_extensions" $<TARGET_FILE:cspark>)
+    add_test(NAME iceberg_scan COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/test_network_planner.py"
+      --deps "${CSPARK_PG_FRONTEND_DEPS}" -- $<TARGET_FILE:scan_test> "${CSPARK_ICEBERG_FIXTURE}" "${CMAKE_SOURCE_DIR}/.deps/duckdb_extensions" $<TARGET_FILE:cspark>)
     set_tests_properties(iceberg_scan PROPERTIES TIMEOUT 180)
   endif()
   add_executable(catalog_service_test tests/catalog/catalog_service_test.cpp)
@@ -337,7 +339,8 @@ if(BUILD_TESTING)
   add_executable(frontend_test tests/frontend/frontend_test.cpp)
   target_link_libraries(frontend_test PRIVATE cspark_master cspark_entry cspark_table)
   target_compile_options(frontend_test PRIVATE -Wall -Wextra -Wpedantic)
-  add_test(NAME frontend COMMAND frontend_test)
+  add_test(NAME frontend COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/test_network_planner.py"
+    --deps "${CSPARK_PG_FRONTEND_DEPS}" -- $<TARGET_FILE:frontend_test>)
   set_tests_properties(frontend PROPERTIES TIMEOUT 120)
   add_executable(executor_test tests/executor/executor_test.cpp)
   target_link_libraries(executor_test PRIVATE cspark_executor cspark_storage)
