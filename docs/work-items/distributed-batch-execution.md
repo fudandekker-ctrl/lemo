@@ -487,6 +487,24 @@ replace_unstarted_tasks 现在先确认 Shuffle 仍 Active 并用候选计划构
 
 本片只修正检查代码并核对源码/差异，未编译、未运行测试/构建/基准或运行验收。此前未运行检查不被追认成证据，整体目标继续进行。
 
+## 原六项目标的代码交付核对（2026-10-24）
+
+收口范围沿用原目标：现有受支持批处理 SQL 的主链路代码集成，源码/差异核对；用户明确不允许构建、测试、基准或运行验收。本表不把未运行检查当作通过证据，也不证明制品可以编译或运行。
+
+| 原要求 | 当前实现与源码交接证据 | 交付结论及边界 |
+|---|---|---|
+| 1. 全局调度、取消/发布、旧轮次/Attempt、未知预留、异步寿命 | scheduling/task_scheduler.cpp 的 FIFO/异步池/detach drain，task_set_manager.cpp 的旧轮次丢弃与终止未知保留，Coordinator 的 terminal_mutex/发布意图，既有 Registry 资源账本 | 主链路已接入；无 FAIR、推测执行、Master HA。旧输出位置仍由唯一 tracker 管理 |
+| 2. 固定扫描、大小/开销分组、合法大文件范围、各层分区区分 | planning/graph_builder.hpp 分组/行组范围；table 行组元数据采集；plan/task 范围编码/恢复；worker/local_plan.cpp 单文件行号 Filter/原 Schema 投影；CLI 的扫描参数进入普通 lowering | 主链路已接入；固定 DuckDB 源码具备行组统计剪枝。未知/超元数据预算回退整文件，本地 RPC 仍完整文件；无读量收益证明 |
+| 3. Shuffle 并发/预取/容量/取消/FetchFailed/寿命 | worker/shuffle_io.cpp 的四路预取、全局/端点许可及 fallback；server.cpp 完整输入准入、失败删除保留额度；transport artifact 发送持有与 metadata_readers；DAG 输入失效修复 | 主链路已接入；先预取后计算，完整 Parquet 块传输，额外生命周期回调不形成第二选择账本 |
+| 4. 有效统计→AQE→generation/Attempt→失效恢复、合并/倾斜/必要聚合 | StageStatistics/Materialization 的完整选择与溢出校验；planning/dataset.cpp 成对合并/双侧倾斜/消费者展开；compute_graph.cpp 聚合域边界；stage_outputs.cpp 同步有效 Shuffle 名单；execution_context.cpp 绑定决策链及回执重放 | 主链路已接入；每阶段首次准备改写、有界决策/复制/元数据。历史融合聚合保持原布局，新规划保留原聚合域并增加物化；不要求单 Map 块内部细分 |
+| 5. 普通入口静态 Join、合法运行时切换、广播复用/容量/释放 | CLI/BoundPlan 默认 Auto → logical.cpp；Coordinator prepare → broadcast_join_partitions；Worker Remote 摘要绑定与 BroadcastInputCache，容量不足回退及查询释放 | 主链路已接入；仅当前支持的等值内连接形状，复用查询内文件，不是共享 hash table 或通用持久缓存 |
+| 6. 普通结果交付、减少集中物化、批次/取消/租约/恢复 | pg_gateway.cpp submit_cursor_plan/fetch_batch 2 → QueryService.execute_remote_partitioned；Worker 独立保留；Coordinator 发布前 DAG 修复和完整选中清单；单分区暂存、ResultCursor 共享重放/析构、异步池排空与回收 | 主链路已接入；单完整分区须满足容量。发布后消费失败粘性返回，不回放已消费行；持久清单证明选择，不能保证 Worker 永久在线或恢复游标偏移 |
+| 共用约束与交付物 | 沿用 Catalog/TM、Registry、固定快照、原发布/未知确认流程；标准设计与开发页已更新，各片独立本地提交 | 不扩展 SQL/API；未执行 merge/push；原 checkout 未用于写入。所有新增检查代码保持未运行状态 |
+
+本轮再次核对普通入口：CLI compiler/resolver 均传扫描选项和 Auto，SELECT statement 编码保持 BoundPlan wire，PG 只读提交走 submit_cursor_plan，服务执行 remote partitioned 并由 PG v2 Pending 协议消费。基线 8672ead 到当前代码的 git diff --check 通过；此命令只检查差异格式。未新增生产变更。
+
+六项目标按上述受限代码交付范围收口。后续编译、聚焦执行、真实故障/恢复与物理多机/性能验收属于明确未完成的验证工作；历史制品的通过记录不覆盖这些变更。
+
 ## 验证状态（当前）
 
-遵守用户当前约束：仅编辑代码、维护检查代码并做只读源码/差异核对；未启动构建、测试、基准或运行验收。当前改动未编译、未运行验证，历史通过不覆盖本批。目标保持进行中。
+代码交付已按原六项目标收口；遵守用户约束，仅编辑代码、维护检查代码并做源码/差异核对。未启动构建、测试、基准或运行验收，未编译，历史通过不覆盖本批。不宣称生产可用、物理多机或 Spark 兼容。
