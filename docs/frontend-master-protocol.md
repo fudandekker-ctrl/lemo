@@ -22,13 +22,15 @@ principal 是受信任 frontend 转交的身份上下文，不是 RPC 自身的�
 
 PG SELECT 现在发送 `submit_cursor_plan 1 "request-id" PARTITIONS "principal" "CSPARK_BOUND_PLAN ..."`，参数和授权解析沿用 submit_plan，重复请求身份额外绑定交付方式，不能与 submit_plan/写入方式互换。此入口只供有界结果游标消费：status 的 key 为消费 token，bytes/sha256 为分区清单指纹，不注册可下载的合并 Parquet。旧 submit_plan、SQL submit 继续返回可下载文件，写入入口不变。PG 与 master 需同步升级，不自动回退重提，避免提交未知后换方式执行两次。
 
-master 仍下载最终结果端口，但不合并重写；将已关闭且独占的下载文件在同一文件系统内接管为只读 result-data（不重复复制 payload），随后以原终态围栏和 publication.receipt 发布 result-files.txt。最多 10000 文件，清单不超过 4 MiB，包含内部执行 query 身份、固定序号相对路径、bytes 和 SHA256。恢复同时检查发布回执、清单以及每个 payload；缺失、修改或符号链接均不能确认成功。execution.context 保存 partitioned_query，任务恢复保持交付方式。未进入发布的残留分区、临时清单及下载目录在任务恢复前一起隔离；Publishing 的暂存清单和 payload 保留供发布恢复。
+正常 submit_cursor_plan 通过 execute_remote_partitioned 保留选中的 Worker 输出，并以原终态 fence/publication.receipt 发布 result-remote.txt；执行完成时不下载最终 payload。清单最多 10000 条/4 MiB，绑定内部 query、结果任务 Attempt、输出序号、owner/incarnation/key/bytes/SHA；execution.context 使用 remote_partitioned_query。恢复严格匹配有效结果任务和非失效选择回执，并显式返回 remote_result 标记；这是已发布选择的证明，消费前仍需检查 Worker 租约和实际 payload。旧独立 execute_partitioned API 保留本地 result-files.txt/result-data 的原恢复模式，不混用清单为 Parquet。
 
-ResultCursor 按清单顺序逐文件打开独立结果连接，跳过空文件，每次只持有一个文件流、一个 DuckDB chunk、一个待发行及上次编码批次；跨文件沿用序号、行/字节上限、响应重放和失败保留。消费关闭/过期先中断并等待游标，再释放整个查询目录。该路径消除重复 Parquet 编码，仍有 Master 全量下载与全量结果保留；尚未实现 Worker 远端按需取数，不代表分布式流式结果或性能收益已经验证。
+ResultCursor 按清单顺序逐分区获取：首次需要一个分区时先申请共享额度、确认/续租原 Worker 进程代的保留，再下载到当前查询 result-fetch，校验 bytes/SHA 后才交给单文件 DuckDB 流。下载及摘要均响应游标关闭；跳过空分区前也先关闭流、删除副本并归还额度。每查询最多保留一个下载分区，一个 chunk、一个待发行和上次编码批次；同序号重放不重新下载。关闭先中断/等待取数，再删除剩余本地副本。消费中发现缺文件、进程代变化、租约失效、摘要错误或资源不足会令该游标粘性失败，不能跳过行或重新执行；已返回的上一批仍按原序号精确重放，查询执行成功事实不变。
 
-分区结果的当前服务共享 payload 预算默认 8 GiB，`QueryConsumptionOptions.result_staging_bytes` 或 coordinator 的 `--result-staging-bytes BYTES` 可覆盖，0 表示不允许非空 payload。下载前按已选结果预留；重算时同时计入仍在 final-input 的旧 Attempt、残留下载和新候选增量，整数溢出拒绝。额度只增不减，直到查询目录删除成功才归还，EOF/Close 或执行结束本身不归还。即使清理失败也不提前释放额度。容量不足返回 SQLSTATE 54000，消费者可释放已有结果后以新请求提交；不排队等待消费持有的容量，原请求仍是一次终态失败。每轮下载另检查当前文件系统可用空间，此检查不等同文件系统级预留。
+当前服务共享本地 payload 预算默认 8 GiB，QueryConsumptionOptions.result_staging_bytes 或 --result-staging-bytes 可覆盖，0 拒绝非空分区的消费。每次完整分区下载前申请，不等待其他消费者；不足在 fetch 时返回容量错误，查询仍可处于 succeeded，当前游标不会在容量恢复后跳过失败重试。EOF/Close 只有在流关闭且副本目录删除成功后才归还额度，删除失败保留到查询清理重试。文件系统可用空间另外检查，不是物理空间预留；单个分区仍须完整落地且不能超过本地剩余额度，尚未分块传输 Parquet 分区。当前消费错误沿既有 RPC 异常路径交给 frontend，不等同于执行状态里的 SQLSTATE 54000。
 
-预算限于当前服务的 submit_cursor_plan 结果 payload，不含元数据、DuckDB spill、源镜像、Worker 输出、旧下载接口及历史服务会话。独立 NetworkCoordinator.execute_partitioned 可注入同一入站预留回调，未注入时仅做大小溢出与可用空间检查；手动恢复/旧会话保留文件没有自动加入新服务额度。诊断追加 `CSPARK_RESULT_STAGING 1 CAPACITY RESERVED`，RESERVED 是保守预留峰值而非精确物理磁盘使用。
+Worker 保留独立于本地暂存预算，默认各 Worker 8 GiB/4096 条，初始 TTL 1 小时。活跃消费由服务每约 10 分钟按 Worker/query 批量续租；续租失败约 1 分钟后重试，逐分区下载前也单独确认/续租。只有用户操作续租服务消费期限；后台 Worker 续租不延长无人消费查询。显式 release/消费过期停止本地读取后，锁外尝试按 Worker 批量释放保留，再删除本地查询目录；远端通信或排空不确定时 Worker 继续计账至 TTL 回收，Master 本地 released 不宣称远端物理删除已确认。服务关闭保留发布目录供人工恢复，未续租 Worker 仍会到期；不支持 Worker 重启后的保留重建或持久游标偏移恢复。
+
+本地预算不包含远端保留、元数据、DuckDB spill、源镜像、旧整文件下载接口及历史服务会话。这里按需指逐分区获取，不是边计算边输出，也不提供吞吐/峰值/取消时延的运行证据。PG/master/Worker 需使用包含结果租约协议的匹配构建；不自动回退重复执行。新增代码未编译、未运行验证。
 
 ## 当前验证
 

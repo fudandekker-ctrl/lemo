@@ -322,6 +322,18 @@ struct WorkerServer::Impl {
             }
             std::string duration;input>>duration;const auto lease_ms=integer(duration,3600000);
             require(lease_ms>=100,"result lease too short");
+            if(verb=="renew_query") {
+                const auto query=quoted(input);finish(input);remote_task_key({query,0,0,0});
+                std::lock_guard<std::mutex> lock(mutex);
+                const auto now=std::chrono::steady_clock::now();bool found=false;
+                for(const auto &item:retained_results) if(item.second.query==query) {
+                    require(!item.second.retiring && now<item.second.deadline,"query result lease expired");found=true;
+                }
+                require(found,"query result lease unavailable");
+                for(auto &item:retained_results) if(item.second.query==query)
+                    item.second.deadline=now+std::chrono::milliseconds(lease_ms);
+                reply(0,"renewed");return response;
+            }
             if(verb=="renew") {
                 const auto key=quoted(input);finish(input);require(valid_key(key),"invalid result lease key");
                 std::lock_guard<std::mutex> lock(mutex);

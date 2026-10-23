@@ -4,10 +4,15 @@
 namespace cspark {
 ResultCursor::ResultCursor(std::shared_ptr<DuckDBInstance> instance, std::string file, ResultDescriptor descriptor)
     : ResultCursor(std::move(instance), std::vector<std::string>{std::move(file)}, std::move(descriptor)) {}
-ResultCursor::ResultCursor(std::shared_ptr<DuckDBInstance> instance, std::vector<std::string> files, ResultDescriptor descriptor)
-    : instance_(std::move(instance)),files_(std::move(files)),descriptor_(std::move(descriptor)) {
+ResultCursor::ResultCursor(std::shared_ptr<DuckDBInstance> instance, std::vector<std::string> files, ResultDescriptor descriptor,
+    AcquireFile acquire, ReleaseFile release)
+    : instance_(std::move(instance)),files_(std::move(files)),acquire_(std::move(acquire)),release_(std::move(release)),descriptor_(std::move(descriptor)) {
     wire_text::require(!files_.empty() && files_.size() <= 10000,"invalid result file count");
     encode_result_descriptor(descriptor_);
+}
+void ResultCursor::release_file() {
+    if(active_file_ && release_)release_(*active_file_);
+    active_file_.reset();
 }
 std::string ResultCursor::fetch(uint64_t sequence) {
     std::lock_guard<std::mutex> guard(mutex_);
@@ -23,12 +28,16 @@ std::string ResultCursor::fetch(uint64_t sequence) {
         while(batch.rows.size()<descriptor_.limits.rows) {
             while(!pending_ && file_index_<files_.size()) {
                 if(stopping_)throw Cancelled();
-                if(!stream_)std::atomic_store(&stream_,std::make_shared<ParquetResultStream>(instance_,files_[file_index_],descriptor_.schema,
-                    ResultStreamStart::Deferred));
+                if(!stream_) {
+                    const auto file=acquire_ ? acquire_(file_index_,[this] {if(stopping_)throw Cancelled();}) : files_[file_index_];
+                    active_file_=file_index_;
+                    std::atomic_store(&stream_,std::make_shared<ParquetResultStream>(instance_,file,descriptor_.schema,ResultStreamStart::Deferred));
+                }
                 if(stopping_) {stream_->request_stop();throw Cancelled();}
                 pending_=stream_->next();
                 if(!pending_) {
                     std::atomic_store(&stream_,std::shared_ptr<ParquetResultStream>{});
+                    release_file();
                     ++file_index_;
                 }
             }
@@ -51,7 +60,11 @@ std::string ResultCursor::fetch(uint64_t sequence) {
 }
 void ResultCursor::close() {
     stopping_=true;auto stream=std::atomic_load(&stream_);if(stream)stream->request_stop();
+    stream.reset(); // Do not retain an open partition while its owner returns quota.
     std::lock_guard<std::mutex> guard(mutex_);
-    std::atomic_store(&stream_,std::shared_ptr<ParquetResultStream>{});pending_.reset();last_.clear();closed_=true;
+    std::atomic_store(&stream_,std::shared_ptr<ParquetResultStream>{});pending_.reset();last_.clear();
+    // Cleanup failure retains owner accounting; query-directory cleanup retries.
+    try {release_file();} catch (...) {}
+    closed_=true;
 }
 } // namespace cspark

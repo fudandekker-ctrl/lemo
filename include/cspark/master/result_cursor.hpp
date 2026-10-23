@@ -2,6 +2,7 @@
 #include "cspark/executor/result_stream.hpp"
 #include "cspark/protocol/result_batch.hpp"
 #include <mutex>
+#include <functional>
 #include <vector>
 
 namespace cspark {
@@ -9,8 +10,11 @@ namespace cspark {
 // lost-response retry; a later sequence acknowledges and replaces it.
 class ResultCursor {
 public:
+    using AcquireFile = std::function<std::string(size_t, const std::function<void()> &)>;
+    using ReleaseFile = std::function<void(size_t)>;
     ResultCursor(std::shared_ptr<DuckDBInstance> instance, std::string file, ResultDescriptor descriptor);
-    ResultCursor(std::shared_ptr<DuckDBInstance> instance, std::vector<std::string> files, ResultDescriptor descriptor);
+    ResultCursor(std::shared_ptr<DuckDBInstance> instance, std::vector<std::string> files, ResultDescriptor descriptor,
+        AcquireFile acquire = {}, ReleaseFile release = {});
     const ResultDescriptor &descriptor() const { return descriptor_; }
     std::string fetch(uint64_t sequence);
     void close();
@@ -19,6 +23,10 @@ private:
     std::shared_ptr<DuckDBInstance> instance_;
     std::vector<std::string> files_;
     size_t file_index_ = 0;
+    std::optional<size_t> active_file_;
+    AcquireFile acquire_;
+    ReleaseFile release_;
+    void release_file();
     ResultDescriptor descriptor_;
     std::mutex mutex_;
     std::shared_ptr<ParquetResultStream> stream_;

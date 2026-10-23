@@ -369,3 +369,5 @@ Join 分别追加 `--workload join --join-strategy shuffle --expect-join-strateg
 此模式要求旧 producer attempt 0 被失效，producer attempt 1 被重新选择，恢复 Worker 恰好执行一个生产者和两个消费者，重新拉取的 source_bytes 等于原始输入大小。最终数据仍与 DuckDB 双向 `EXCEPT ALL` 对照。报告同时保存历史选择文件和排除 invalidated 后的活动选择集合，不能把历史 `.selected` 文件误当成最终获选结果。
 
 该模式已于 2026-10-22 在 macOS/Linux VM 布局实测通过，证据位于 `runs/cross-os-lost-mirror/`。故障期间的 Linux Worker PID/命令核对及 SIGKILL 记录为 `worker-kill.json`；移走的镜像文件及摘要保留。恢复 Worker 完成 3 个任务、重新读取 399 字节源文件，活动选择集合仅包含 producer attempt 1 和两个 consumer attempt 1。旧 producer attempt 0 选择文件留作历史，但已有 invalidated 标记，不参与结果。生产代码未修改，故障仅注入到新建测试查询。
+
+正常 PG 游标现改为远端清单后逐分区下载。Coordinator 的 final_fetch_ns/finish_ns 不再覆盖游标消费期文件传输，不能与旧全量结果下载版本直接比较；本地结果暂存额度随副本删除归还，Worker 结果保留有独立额度及 TTL。当前未运行这一路径的基准，也无网络字节、峰值磁盘或延迟收益证据。

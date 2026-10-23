@@ -526,6 +526,7 @@ int main() {
             catch(const std::exception &){rejected=true;}
             require(rejected,"result retention retry changed manifest");
             client.renew_result(server.incarnation(),held,30000);
+            client.renew_results(server.incarnation(),remote.spec.identity.query_id,30000);
             rejected=false;
             try {client.renew_result("stale-incarnation",held,30000);}catch(const std::exception &){rejected=true;}
             require(rejected,"result lease accepted stale incarnation");

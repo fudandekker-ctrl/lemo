@@ -2,6 +2,9 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <future>
+#include <thread>
+#include <chrono>
 #include <unistd.h>
 using namespace cspark;
 namespace fs=std::filesystem;
@@ -48,6 +51,29 @@ int main() {
             if(batch.end)break;
         }
         check(count==6000);parts.close();
+        std::optional<size_t> held;size_t acquired=0,released=0;
+        const std::vector<std::string> remote_paths{empty.string(),file.string()};
+        ResultCursor lazy(instance,std::vector<std::string>(2),descriptor,
+            [&](size_t index,const std::function<void()> &check_cancelled) {
+                check_cancelled();check(!held);held=index;++acquired;return remote_paths.at(index);
+            },[&](size_t index) {check(held && *held==index);held.reset();++released;});
+        const auto initial=lazy.fetch(0);
+        check(acquired==2 && released==1 && held==1 && lazy.fetch(0)==initial && acquired==2);
+        lazy.close();check(!held && released==2);
+        std::promise<void> entered;auto entered_future=entered.get_future();
+        ResultCursor downloading(instance,std::vector<std::string>(1),descriptor,
+            [&](size_t,const std::function<void()> &check_cancelled)->std::string {
+                entered.set_value();const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+                for(;;) {
+                    check_cancelled();check(std::chrono::steady_clock::now()<deadline);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+            });
+        auto fetching=std::async(std::launch::async,[&] {return downloading.fetch(0);});
+        check(entered_future.wait_for(std::chrono::seconds(2))==std::future_status::ready);
+        downloading.close();bool cancelled=false;
+        try {fetching.get();}catch(const Cancelled &){cancelled=true;}
+        check(cancelled && downloading.closed());
         ResultCursor broken(instance,std::vector<std::string>{empty.string(),(root/"missing.parquet").string()},descriptor);
         rejects([&]{broken.fetch(0);});rejects([&]{broken.fetch(0);});broken.close();
         std::cout<<"PASS bounded multi-batch cursor, exact lost-response replay, order, NULL/UTF8, EOF, close and failed-row retention\n";

@@ -1,5 +1,6 @@
 #include "cspark/master/query_service.hpp"
 #include "cspark/master/planning.hpp"
+#include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/registration.hpp"
 #include "cspark/executor/executor.hpp"
@@ -10,6 +11,7 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -118,11 +120,16 @@ int main() {
         for(const auto &entry:fs::directory_iterator(root/"master"))
             if(entry.is_directory() && entry.path().filename().string().rfind("session-",0)==0)session=entry.path();
         check(!session.empty(),"missing Coordinator session namespace");
-        check(resolutions==2 && fs::exists(session/"partitioned/result-files.txt") &&
+        const auto remote_refs_for=[&](const std::string &id) {
+            std::ifstream marker(session/id/"result-remote.txt");std::string magic,query;unsigned version=0;
+            check(bool(marker>>magic>>version>>std::quoted(query)) && magic=="CSPARK_REMOTE_RESULT" && version==1,"remote result marker header");
+            return read_remote_result(session/id,query);
+        };
+        check(remote_refs_for("partitioned").size()==2,"partitioned fixture did not retain both remote outputs");
+        check(resolutions==2 && fs::exists(session/"partitioned/result-remote.txt") &&
+            !fs::exists(session/"partitioned/result-fetch") && !fs::exists(session/"partitioned/final-input") &&
             !fs::exists(session/"partitioned/result.parquet") && !fs::exists(session/"partitioned/spill"),"partitioned query merged output");
-        size_t partitions=0;
-        for(const auto &entry:fs::directory_iterator(session/"partitioned/result-data"))if(entry.is_regular_file())++partitions;
-        check(partitions==2,"partitioned fixture did not retain both outputs");
+        check(!fs::exists(session/"partitioned/result-data"),"remote result created local payloads before consumption");
         const auto partitioned_descriptor=decode_result_descriptor(call("open_result 1 \"partitioned\" \"rows\" 3 512"));
         uint64_t rows=0,nulls=0;int64_t sum=0;
         for(uint64_t sequence=0;;++sequence) {
@@ -133,8 +140,10 @@ int main() {
             if(batch.end)break;
         }
         check(rows==132 && nulls==33 && sum==726,"partitioned cursor lost or duplicated rows");
-        // Completed results retain capacity even after EOF while their consumer
-        // still owns them. A rejected query must not start payload downloads.
+        check(!fs::exists(session/"partitioned/result-fetch") &&
+            call("diagnostics").find("CSPARK_RESULT_STAGING 1 4096 0")!=std::string::npos,"EOF retained local partition capacity");
+        // Pause multiple cursors within their first partition to exercise the
+        // shared on-demand capacity. Execution success is independent of fetch failure.
         auto await_terminal=[&](const std::string &id) {
             const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
             for(;;) {
@@ -149,20 +158,57 @@ int main() {
             const auto id="held-"+std::to_string(i);
             check(call("submit_cursor_plan 1 "+quote(id)+" 3 \"reader\" "+quote(encode_bound_plan(scan_plan)))=="accepted","budget submit failed");
             const auto status=await_terminal(id);
-            if(status.state=="failed") {
-                check(status.sqlstate=="54000" && !fs::exists(session/id/"final-input") &&
-                    !fs::exists(session/id/"result-files.txt"),"budget rejection fetched or published payloads");
+            check(status.state=="succeeded","budget query execution failed unexpectedly");
+            call("open_result 1 "+quote(id)+" \"held\" 1 256");
+            try {call("fetch_batch 1 "+quote(id)+" \"held\" 0");}
+            catch(const std::exception &e) {
+                check(std::string(e.what()).find("capacity exhausted")!=std::string::npos &&
+                    !fs::exists(session/id/"result-fetch"),"capacity rejection started a partition download");
+                check(decode_query_status(call("query_status "+quote(id))).state=="succeeded","consumer failure changed execution success");
+                call("close_result 1 "+quote(id)+" \"held\"");
                 check(call("release "+quote(id))=="released","denied result release failed");denied=true;break;
             }
-            check(status.state=="succeeded","budget query cancelled unexpectedly");retained.push_back(id);
+            retained.push_back(id);
         }
-        check(denied,"retained result payloads bypassed shared capacity");
+        check(denied && !retained.empty(),"paused result partitions bypassed shared capacity");
         check(call("close_result 1 \"partitioned\" \"rows\"")=="closed","partitioned cursor close");
         check(call("release \"partitioned\"")=="released" && !fs::exists(session/"partitioned"),"partitioned release leaked payloads");
+        const auto freed=retained.back();retained.pop_back();
+        call("close_result 1 "+quote(freed)+" \"held\"");
+        check(call("release "+quote(freed))=="released","paused result did not release capacity");
         check(call("submit_cursor_plan 1 \"after-release\" 3 \"reader\" "+quote(encode_bound_plan(scan_plan)))=="accepted","reuse submit failed");
-        check(await_terminal("after-release").state=="succeeded","deleted result did not return capacity");
+        check(await_terminal("after-release").state=="succeeded","reused query execution failed");
+        call("open_result 1 \"after-release\" \"held\" 1 256");
+        check(call("fetch_batch 1 \"after-release\" \"held\" 0").find("CSPARK_RESULT_BATCH")==0,"deleted partition did not return capacity");
+        call("close_result 1 \"after-release\" \"held\"");
         check(call("release \"after-release\"")=="released","reused result release failed");
-        for(const auto &id:retained)check(call("release "+quote(id))=="released","held result release failed");
+        for(const auto &id:retained) {
+            call("close_result 1 "+quote(id)+" \"held\"");
+            check(call("release "+quote(id))=="released","held result release failed");
+        }
+        check(call("submit_cursor_plan 1 \"lost-result\" 3 \"reader\" "+quote(encode_bound_plan(scan_plan)))=="accepted","lost result submit");
+        check(await_terminal("lost-result").state=="succeeded","lost result execution failed");
+        const auto lost_refs=remote_refs_for("lost-result");check(lost_refs.size()==2,"lost result fixture partitions");
+        NetworkClient remote(worker.endpoint(),1000);
+        call("open_result 1 \"lost-result\" \"lost\" 3 512");
+        auto last=call("fetch_batch 1 \"lost-result\" \"lost\" 0");uint64_t last_sequence=0;
+        const auto executions=remote.stats().executions;
+        check(remote.release_results(worker.incarnation(),lost_refs.front().identity.query_id),"cannot retire result lease fixture");
+        bool failed=false;
+        for(uint64_t sequence=1;sequence<100;++sequence) {
+            try {
+                const auto response=call("fetch_batch 1 \"lost-result\" \"lost\" "+std::to_string(sequence));
+                check(!decode_result_batch(response,{3,512}).end,"missing remote partition silently skipped");
+                last=response;last_sequence=sequence;
+            } catch(const std::exception &e) {
+                check(std::string(e.what()).find("lease")!=std::string::npos,"wrong remote loss failure");failed=true;break;
+            }
+        }
+        check(failed && remote.stats().executions==executions && decode_query_status(call("query_status \"lost-result\"")).state=="succeeded",
+            "remote consumer loss recomputed or changed execution outcome");
+        check(call("fetch_batch 1 \"lost-result\" \"lost\" "+std::to_string(last_sequence))==last,"remote loss broke last batch replay");
+        rejects([&]{call("fetch_batch 1 \"lost-result\" \"lost\" "+std::to_string(last_sequence+1));});
+        call("close_result 1 \"lost-result\" \"lost\"");call("release \"lost-result\"");
         std::cout<<"PASS owned plan submission without SQL compiler, exact replay, fixed source execution, identity conflicts and release\n";
     } catch(const std::exception &error) {std::cerr<<error.what()<<" artifacts="<<root<<'\n';return 1;}
     fs::remove_all(root);return 0;

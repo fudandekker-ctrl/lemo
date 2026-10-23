@@ -37,6 +37,7 @@ public:
     std::string retain_result(const std::string &incarnation, const ResultManifest &result,
         uint32_t output, const std::string &sha256, uint32_t lease_ms);
     void renew_result(const std::string &incarnation, const std::string &key, uint32_t lease_ms);
+    void renew_results(const std::string &incarnation, const std::string &query, uint32_t lease_ms);
     bool release_result(const std::string &incarnation, const std::string &key);
     bool release_results(const std::string &incarnation, const std::string &query);
     RemoteStatus status(const std::string &incarnation, const TaskIdentity &id);

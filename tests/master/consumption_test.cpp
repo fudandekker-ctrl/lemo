@@ -1,5 +1,6 @@
 #include "cspark/master/query_service.hpp"
 #include "cspark/master/planning.hpp"
+#include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/registration.hpp"
 #include "cspark/transport/client.hpp"
@@ -13,6 +14,7 @@
 #include <chrono>
 #include <iomanip>
 #include <iostream>
+#include <fstream>
 #include <sstream>
 #include <thread>
 #include <unistd.h>
@@ -213,6 +215,23 @@ int main(){
         check(fs::remove(marker),"cannot repair release marker path");
         check(call("release \"release-retry\"")=="released" && !fs::exists(session/"release-retry"),"release cleanup did not retry");
         check(call("release \"release-retry\"")=="released","release retry lost idempotency");
+        check(call("submit_cursor_plan 1 \"remote-abandon\" 2 \"reader\" "+quote(wire))=="accepted","remote abandon submit");
+        terminal("remote-abandon");
+        std::ifstream remote_marker(session/"remote-abandon/result-remote.txt");
+        std::string remote_magic,remote_query;unsigned remote_version=0;
+        check(bool(remote_marker>>remote_magic>>remote_version>>std::quoted(remote_query)),"remote abandon marker");
+        const auto abandoned=read_remote_result(session/"remote-abandon",remote_query);
+        call("open_result 1 \"remote-abandon\" \"remote\" 2 512");call("fetch_batch 1 \"remote-abandon\" \"remote\" 0");
+        const auto remote_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while(call("diagnostics").find("\"remote-abandon\"")!=std::string::npos) {
+            check(std::chrono::steady_clock::now()<remote_deadline,"abandoned remote consumer retained");
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        check(!fs::exists(session/"remote-abandon"),"expired remote consumer retained Master files");
+        rejected=false;
+        try {RpcClient(abandoned.front().owner,1000).download(abandoned.front().key,abandoned.front().bytes,root/"expired-remote.parquet");}
+        catch(const NetworkError &){rejected=true;}
+        check(rejected,"expired remote consumer retained Worker payload");
         submit("alive");terminal("alive");
         call("open_result 1 \"alive\" \"cursor\" 2 512");call("fetch_batch 1 \"alive\" \"cursor\" 0");
         for(int i=0;i<15;++i){call("status \"alive\"");std::this_thread::sleep_for(std::chrono::milliseconds(50));}
