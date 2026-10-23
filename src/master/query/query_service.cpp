@@ -172,7 +172,7 @@ struct ClusterQueryService::Impl {
     }
     void release(std::map<std::string,std::shared_ptr<Query>>::iterator found) {
         auto &q=*found->second;
-        if(!q.key.empty())server->erase_artifacts(q.key);
+        if(!q.key.empty())require(server->erase_artifacts(q.key),"query result downloads still draining; retry release");
         queue.erase(std::remove(queue.begin(),queue.end(),found->second),queue.end());scheduling_queue.close(q.ticket);
         {std::ofstream marker(root/".released-ids"/q.id);marker<<q.id<<'\n';require(bool(marker),"cannot mark released query");}
         if(!q.finished_ms)q.finished_ms=now_ms();

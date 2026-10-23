@@ -22,7 +22,12 @@ public:
     std::string incarnation() const;
     void set_rpc_handler(RpcHandler handler, std::function<uint64_t()> executions = {});
     void publish(const std::string &key, const std::filesystem::path &file);
-    void erase_artifacts(const std::string &prefix);
+    // Revoke new reads immediately. False retains registrations until existing
+    // senders release them; callers must retain payloads/quota and retry.
+    bool erase_artifacts(const std::string &prefix);
+    // Installed before start(). Called outside the transport lock when the last
+    // sender of a revoked key exits (success or failure). Cleanup may retry here.
+    void set_artifact_drained_handler(std::function<void(const std::string &)> handler);
     void start();
     void stop();
     void join();

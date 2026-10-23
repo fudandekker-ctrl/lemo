@@ -163,6 +163,17 @@ struct WorkerServer::Impl {
         transport.set_rpc_handler([this](uint8_t command, const std::string &payload) {
             return handle(command, payload);
         }, [this] { std::lock_guard<std::mutex> lock(mutex); return total_executions; });
+        transport.set_artifact_drained_handler([this](const std::string &key) {
+            std::lock_guard<std::mutex> lock(mutex);
+            std::string query;
+            for (const auto &item : entries) {
+                const auto prefix = item.first + (item.second->request.spec.operation == TaskOperation::LocalPlan ? "-port-" : "-part-");
+                if (key.compare(0, prefix.size(), prefix) != 0) continue;
+                query = item.second->request.spec.identity.query_id;
+                break;
+            }
+            if (!query.empty() && closed_queries.count(query)) reap_query(query);
+        });
     }
 
     bool resources_ready() const { return resource_status.state=="applied" || resource_status.state=="failed"; }
@@ -225,7 +236,7 @@ struct WorkerServer::Impl {
             if (entry.request.spec.identity.query_id != query) { ++it; continue; }
             if (entry.active) { drained = false; ++it; continue; }
             const auto prefix = it->first + (entry.request.spec.operation == TaskOperation::LocalPlan ? "-port-" : "-part-");
-            transport.erase_artifacts(prefix);
+            if (!transport.erase_artifacts(prefix)) { drained = false; ++it; continue; }
             // On failure preserve the entry and the query fence for an explicit retry.
             fs::remove_all(session_root / "tasks" / it->first);
             it = entries.erase(it);
@@ -684,13 +695,17 @@ struct WorkerServer::Impl {
                 }
                 // Disconnect the task before removing its private files; keep the Worker database.
                 // Keep the deduplication entry so a delayed submit cannot restart it.
-                bool cancelled;
+                bool remove_cancelled = false;
                 {
                     std::lock_guard<std::mutex> lock(mutex);
                     entry->executor.reset();
-                    cancelled = entry->cancelled;
+                    if (entry->cancelled) {
+                        const auto prefix = remote_task_key(entry->request.spec.identity) +
+                            (entry->request.spec.operation == TaskOperation::LocalPlan ? "-port-" : "-part-");
+                        remove_cancelled = transport.erase_artifacts(prefix);
+                    }
                 }
-                if (cancelled) {
+                if (remove_cancelled) {
                     std::error_code ignored;
                     fs::remove_all(session_root / "tasks" / remote_task_key(entry->request.spec.identity), ignored);
                 }

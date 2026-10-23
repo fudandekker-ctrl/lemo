@@ -17,7 +17,27 @@ struct NetworkServer::Impl {
     std::mutex mutex;
     std::condition_variable rpc_ready;
     std::deque<int> connections;
-    std::map<std::string, fs::path> objects;
+    struct Artifact { fs::path file; size_t readers = 0; bool retiring = false; };
+    std::map<std::string, Artifact> objects;
+    std::function<void(const std::string &)> artifact_drained;
+    void release_reader(const std::string &key) noexcept {
+        try {
+            bool drained = false;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                auto found = objects.find(key);
+                if (found == objects.end() || !found->second.readers) return;
+                drained = !--found->second.readers && found->second.retiring;
+            }
+            if (drained && artifact_drained) artifact_drained(key);
+        } catch (...) { /* Keep the revoked registration for an explicit cleanup retry. */ }
+    }
+    struct ArtifactRead {
+        Impl *owner;
+        std::string key;
+        bool active = false;
+        ~ArtifactRead() { if (active) owner->release_reader(key); }
+    };
     std::thread accept_thread;
     std::vector<std::thread> rpc_threads;
     Impl(Endpoint bind, const std::string &advertise, fs::path directory,
@@ -72,12 +92,15 @@ struct NetworkServer::Impl {
             return;
         }
         if (packet.first == file_command) {
+            ArtifactRead lease{this, payload};
             fs::path file;
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 auto found = objects.find(payload);
-                require(found != objects.end(), "unknown artifact");
-                file = found->second;
+                require(found != objects.end() && !found->second.retiring, "unknown or retired artifact");
+                file = found->second.file;
+                ++found->second.readers;
+                lease.active = true;
             }
             std::ifstream source(file, std::ios::binary);
             require(bool(source), "artifact unavailable");
@@ -163,14 +186,23 @@ void NetworkServer::set_rpc_handler(RpcHandler handler, std::function<uint64_t()
 void NetworkServer::publish(const std::string &key, const fs::path &file) {
     require(valid_key(key) && fs::is_regular_file(file), "invalid published file");
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    require(impl_->objects.emplace(key, file).second, "artifact key already registered");
+    require(impl_->objects.emplace(key, Impl::Artifact{file}).second, "artifact key already registered");
 }
-void NetworkServer::erase_artifacts(const std::string &prefix) {
+bool NetworkServer::erase_artifacts(const std::string &prefix) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    bool drained = true;
     for (auto it = impl_->objects.begin(); it != impl_->objects.end();) {
-        if (it->first.compare(0, prefix.size(), prefix) == 0) it = impl_->objects.erase(it);
+        if (it->first.compare(0, prefix.size(), prefix) == 0) {
+            it->second.retiring = true;
+            if (it->second.readers) { drained = false; ++it; }
+            else it = impl_->objects.erase(it);
+        }
         else ++it;
     }
+    return drained;
+}
+void NetworkServer::set_artifact_drained_handler(std::function<void(const std::string &)> handler) {
+    impl_->artifact_drained = std::move(handler);
 }
 void NetworkServer::start() { impl_->start(); }
 void NetworkServer::stop() { impl_->stop(); }
