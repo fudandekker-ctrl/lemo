@@ -241,6 +241,9 @@ struct NetworkCoordinator::Impl {
             return prepared;
         };
         callbacks.event = [this](const RemoteAttempt &attempt) { record(attempt); };
+        callbacks.timing = [this](const RemoteAttempt &attempt,const SchedulingWorker &worker) {
+            collect_attempt_timing(attempt,worker);
+        };
         callbacks.profile = [this](const TaskIdentity &identity, const SchedulingWorker &worker) {
             collect_profile(identity, worker.endpoint, worker.incarnation);
         };
@@ -250,14 +253,48 @@ struct NetworkCoordinator::Impl {
         if (recovery) check(depot->endpoint().str() == recovery->context->depot.str(), "original depot address not restored");
     }
 
+    struct AttemptClock {
+        std::optional<std::chrono::steady_clock::time_point> started;
+        uint64_t started_ms=0, finished_ms=0, duration_ns=0;
+    };
+    std::map<std::pair<std::string,uint64_t>,AttemptClock> attempt_clocks;
     void record(const RemoteAttempt &attempt) {
         const auto &state = attempt.state;
         const auto &detail = attempt.detail;
+        auto &clock=attempt_clocks[{task_name(attempt.identity),attempt.stage_round}];
+        const auto wall_ms=[] {return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());};
+        if(state=="running" && !clock.started) {clock.started=std::chrono::steady_clock::now();clock.started_ms=wall_ms();}
+        if(clock.started && !clock.finished_ms && (state=="selected" || state=="failed" || state=="lost" ||
+            state=="fetch_failed" || state=="cancelled" || state=="abandoned")) {
+            clock.duration_ns=elapsed(*clock.started);clock.finished_ms=wall_ms();
+        }
         events << std::quoted(query) << ' ' << task_name(attempt.identity) << ' ' << attempt.worker.str()
-               << ' ' << state << ' ' << std::quoted(detail) << " round=" << attempt.stage_round << std::endl;
+               << ' ' << state << ' ' << std::quoted(detail) << " round=" << attempt.stage_round;
+        if(clock.started)events << " started_ms=" << clock.started_ms;
+        if(clock.finished_ms)events << " finished_ms=" << clock.finished_ms << " duration_ns=" << clock.duration_ns;
+        events << std::endl;
         check(bool(events), "cannot write event log");
         std::cout << "network " << task_name(attempt.identity) << " worker=" << attempt.worker.str()
                   << " state=" << state << (detail.empty() ? "" : " detail=" + detail) << std::endl;
+    }
+
+    void collect_attempt_timing(const RemoteAttempt &attempt,const SchedulingWorker &worker) noexcept {
+        try {
+            for(int retry=0;retry<3;++retry) {
+                const auto data=NetworkClient(worker.endpoint,options.rpc_timeout_ms).attempt_timings(worker.incarnation,attempt.identity);
+                std::istringstream in(data);std::string magic;unsigned version=0;bool ready=false;
+                check(bool(in>>magic>>version>>ready) && magic=="CSPARK_ATTEMPT_TIMINGS" && version==1,"invalid attempt timings");
+                if(ready) {
+                    std::ofstream out(job/"task-timings.log",std::ios::app);
+                    out << std::quoted(task_name(attempt.identity)) << ' ' << attempt.stage_round << ' ' << data << '\n';
+                    check(bool(out),"cannot save attempt timings");return;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        } catch(const std::exception &error) {
+            std::cerr << "attempt timing unavailable " << task_name(attempt.identity) << ": " << error.what() << '\n';
+        }
     }
 
     void collect_profile(const TaskIdentity &identity, const Endpoint &worker, const std::string &incarnation) noexcept {

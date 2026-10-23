@@ -17,7 +17,7 @@
 | [网络执行](network.md) | 任务传输、镜像、取消、故障与恢复 |
 | [任务协议](task-protocol.md)、[执行计划](execution-plan.md) | 当前版本的数据契约 |
 | [BoundPlan](bound-plan.md)、[聚合 v2](aggregate-v2.md)、[聚合使用](pg-aggregation.md) | 当前受限计划及聚合语义 |
-| [测试控制台](console.md) | 本地 HTTP 页面与执行入口；不是目标 PG 协议 frontend |
+| [Web 控制台](console.md) | 连接常驻 frontend、catalog、master 的展示与查询入口 |
 
 ## 元信息、表与存储
 

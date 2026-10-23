@@ -15,6 +15,7 @@
 #include <iceberg/table_identifier.h>
 #include <iceberg/table_metadata.h>
 #include <iceberg/transaction.h>
+#include <iceberg/transform.h>
 #include <iceberg/type.h>
 #include <iceberg/update/fast_append.h>
 #include <iceberg/update/merge_append.h>
@@ -574,6 +575,20 @@ struct Service::Impl {
                     auto entries = take(s->ListTableNames(ns)); out << entries.size() << ' ';
                     for (const auto &table : entries) metadata_table(out, {name, ns, table});
                 }
+            }
+            return out.str();
+        }
+        if (verb == "table-layout") {
+            auto t=metadata_table(in);table_identifier(t);auto location=read_text(in);end(in);
+            auto s=store(t);const auto revision=take(s->revision_of(t.ns,t.name,location));
+            auto table=fixed(t,location,s);auto md=table->metadata();
+            out << "CSPARK_TABLE_LAYOUT 2 " << std::quoted(take(s->table_identity(t.ns,t.name)))
+                << ' ' << revision << ' ' << std::max<int64_t>(0,md->current_snapshot_id) << ' ' << md->default_spec_id
+                << ' ' << md->partition_specs.size();
+            for(const auto &spec:md->partition_specs) {
+                out << ' ' << spec->spec_id() << ' ' << spec->fields().size();
+                for(const auto &f:spec->fields())out << ' ' << f.source_id() << ' ' << f.field_id()
+                    << ' ' << std::quoted(std::string(f.name())) << ' ' << std::quoted(f.transform()->ToString());
             }
             return out.str();
         }

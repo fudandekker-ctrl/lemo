@@ -9,6 +9,7 @@
 #include <thread>
 #include <filesystem>
 #include <iostream>
+#include <sstream>
 #include <unistd.h>
 
 namespace {
@@ -146,6 +147,20 @@ int main() {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             } while (true);
             require(status.state == "succeeded" && status.result.has_value(), status.detail.c_str());
+            bool measured=false;uint64_t started=0,finished=0,total=0,input=0,compute=0,publish=0;
+            do {
+                std::istringstream timing(client.attempt_timings(server.incarnation(),remote.spec.identity));
+                std::string magic;unsigned version=0;
+                require(bool(timing>>magic>>version>>measured>>started>>finished>>total>>input>>compute>>publish) &&
+                    magic=="CSPARK_ATTEMPT_TIMINGS" && version==1,"attempt timing protocol");
+                if(measured)break;
+                require(std::chrono::steady_clock::now()<deadline,"attempt timing deadline");
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            } while(true);
+            require(started>0 && finished>=started && compute>0 && total>=input+compute+publish,"Worker phase timings");
+            rejected=false;
+            try {client.attempt_timings("stale-incarnation",remote.spec.identity);}catch(const std::exception &){rejected=true;}
+            require(rejected,"attempt timing must fence stale Worker incarnation");
             validate_result_layout(remote.spec, *status.result);
             std::vector<std::string> hashes;
             for (const auto &file : status.result->outputs) {

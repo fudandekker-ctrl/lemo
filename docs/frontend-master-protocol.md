@@ -63,3 +63,15 @@ Cancel 未知 request-id 也可返回 accepted 并记录取消围栏；迟到的
 ## 生产链路验证
 
 `pg_resident` 经真实 PG/pq、master 和 Worker 检查 Schema、Portal、原生权限/认证、取消、故障及消费清理。`pg_resident_catalog` 使用真实 Catalog/Iceberg 历史版本：读取响应固定 v1 后在提交前推进 head 到 v2，仍执行 v1；下一次缓存执行刷新 v2；Schema 变化在提交前拒绝，管理员修正 PG 映射后重编译成功。故障代理只在测试中截断已接收的 Submit/Fetch 响应，确认同请求/序号重试、两次 Submit 响应丢失后的取消释放、提交未知时原生取消及计算完成/取批期间的取消竞态。NUL 转 Datum 错误与协商超大行失败也会清理远端引用。
+
+## 只读执行观测 v2
+
+`CSPARK_CLUSTER 1 observe` 返回 `CSPARK_OBSERVATIONS 2 OBSERVED_AT_MS COUNT`，随后每条记录依次为：quoted request-id、state、phase，毫秒 Unix created/started/finished（0 为未知），quoted error、actual execution plan、Attempt events、Coordinator timings JSON、Stage statistics、Worker Attempt timings。OBSERVED_AT_MS 是 master 最近采样的 Unix 毫秒时间。Web 读取器仍接受无新增计时文本的 v1。文本编码与现有 `std::quoted` 协议一致，可包含换行。
+
+最多返回最近 16 个活跃请求及最近 16 个已释放请求。计划/事件分别限 32 KiB，timings/statistics 分别限 8 KiB，Worker Attempt timings 限 32 KiB；诊断可能截断，不作为调度决定或完整审计记录。已释放记录只留内存诊断文本，不保留结果或任务文件，随 master 重启清空。接口不续消费租约、不打开游标、不改变查询状态。
+
+frontend 生成的随机 request-id 使用 `pg-PID-RANDOM` 形式；PID 是提交该请求的 PG backend PID，不是 postmaster PID。Web 为每条 SQL 使用独立 PG 连接，以 libpq 的 backend PID 和时间范围关联 master 生成的实际身份，不自行生成或提交 master Query。该命名只提供观测关联，不提供认证。
+
+`CSPARK_CLUSTER 1 sources` 返回 `CSPARK_SOURCES 1 COUNT`，随后每项为 quoted source、Catalog endpoint、完整 Catalog table 名称。映射由 CLI 部署时注入（当前仅 `--metadata` 来源），不枚举数据文件、不 acquire 快照、不续租。Web 以此关联 SQL 别名与 catalog 表，不能从表名或 Schema 相似性推测身份。
+
+Attempt events 保持原五个字段和 `round=`，新增可选 `started_ms=`、`finished_ms=`、`duration_ns=`。开始指 Worker 接收确认，结束指 master 观测到终态；duration 来自 master 单调时钟。invalidated 不覆盖已完成时长；恢复但没有原始开始事件的 Attempt 不补造计时。Worker 实测记录另存 `task-timings.log`，每行为 quoted task-name、stage-round、下述 `CSPARK_ATTEMPT_TIMINGS` 文本。

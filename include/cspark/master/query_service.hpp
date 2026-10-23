@@ -13,11 +13,14 @@ struct QueryConsumptionOptions {
     int lease_ms = 30000;
     int sweep_ms = 250;
 };
+struct ClusterCatalogSource {
+    std::string source, endpoint, table;
+};
 class ClusterQueryService {
 public:
     ClusterQueryService(Endpoint bind, std::string advertise_host, std::filesystem::path root,
                         ClusterCompiler compiler, NetworkOptions options = {}, int lease_ms = 5000,
-                        ClusterPlanResolver plan_resolver = {}, QueryConsumptionOptions consumption = {}, ClusterReadContextResolver read_context = {});
+                        ClusterPlanResolver plan_resolver = {}, QueryConsumptionOptions consumption = {}, ClusterReadContextResolver read_context = {}, std::vector<ClusterCatalogSource> catalog_sources = {});
     ~ClusterQueryService();
     Endpoint endpoint() const;
 private:

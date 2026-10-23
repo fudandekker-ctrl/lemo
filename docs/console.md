@@ -1,117 +1,76 @@
-# 本地 SQL 测试控制台
+# 常驻集群 Web 控制台
 
-控制台位于 `tools/console/`：无需 npm 安装，原生 HTML/CSS/JS 页面加 Python 标准库 HTTP 服务，调用现有 cspark CLI、真实 Worker RPC 和 DuckDB 结果读取。它是本地测试工具，不是多用户或生产服务，不对外部署。
+Web 是已部署 cspark 服务的客户端，只展示状态、浏览表、提交 SQL 和查看计算执行。它不启动、停止或替代 frontend、catalog、master、worker。页面不把网页 HTTP 进程作为集群角色。
 
-## 启动
+## 连接已有服务
 
-需要已编译的 cspark、完整 PG 17.4 和含 DuckDB 1.4.3 的 Python。当前仓库已有 `.deps/iceberg-tools/bin/python`，可直接使用；无此环境时按基线文档准备，不需要安装前端依赖。
+先按 [常驻 frontend](resident-frontend.md) 和 [Catalog 服务](catalog-query.md) 部署集群。这里的 catalog 使用 `cspark-metadata` 的 `CSPARK_METADATA 1` 接口，与 master 的 `--metadata` 来源保持一致。旧 SQLite `catalog-serve` 不是此浏览器接口。
 
 ```sh
-.deps/iceberg-tools/bin/python tools/console/server.py \
-  --demo --binary runs/bound-plan-final-build/cspark --port 18765
+python3 tools/console/server.py \
+  --frontend-dir /absolute/deployed/frontend \
+  --catalog 127.0.0.1:19092 --port 18765
 ```
 
-打开终端打印的 `http://127.0.0.1:18765`。启动时生成 20,000 行、两个文件的确定性五字段 orders 表，包含 NULL、负值、重复键；启动两个独立本地 Worker，端口自动分配。所有输入、日志和查询结果保存在新建的 `runs/console/session-*`，不会覆盖已有测试目录。
+`--frontend-dir` 指向 `scripts/pg_frontend.py init` 已生成的部署目录，包含 Portal ABI 1 的 `frontend.json`。Web 通过其中的 PG 地址、用户和安装路径加载原生 libpq，不启动 PG，不调用私有编译工具。认证沿用 libpq 的 `.pgpass` / `PGPASSFILE` 等环境设置，凭据不传给浏览器。Web 默认为本地回环 HTTP 服务，保留 Host/Origin 与静态内容限制，不是多用户权限系统。
 
-`--binary` 请指向你要测试的实际构建。省略时按修改时间从 `build/cspark` 和 `runs/*/cspark` 选择最近制品，这是方便启动的启发式，不证明制品与当前源码一致。端口占用时选新端口；`--port 0` 可让系统分配，不会终止已有监听进程。
+master 地址默认读取 frontend 部署信息；可显式指定 `--master`，但必须与 frontend 的配置一致。Worker 从该 master 的成员清单发现，不需要在 Web 再注册一份。Web 不生成演示表、不安装依赖、不开启 `CSPARK_PRIVATE_PG_DEBUG`，也不接受旧 `--demo` / `--local-workers` / `--binary` 参数。
 
-PG 入口自动检查固定五字段 orders Schema 和已准备的私有 PG 安装。可显式指定：
+## 四个入口
 
-```sh
-.deps/iceberg-tools/bin/python tools/console/server.py \
-  --demo --binary runs/bound-plan-final-build/cspark \
-  --pg-deps /Users/dekker/code/ai/cspark-p01/.deps/p01 --port 18765
-```
+- **集群**：frontend、catalog、master 服务接口的实际探测状态；worker 成员、启动身份、地址、在线/预下线/失联状态、槽位及线程/内存预算。PID 来自服务自身：frontend 显示 PostgreSQL 主进程 PID，其他角色显示监听服务所属进程 PID；Worker 还核对成员 incarnation。未采集进程 RSS 和 CPU，因此这些指标显示未知，不用角色数量推算物理进程数量。角色名称直接显示 frontend、catalog、master、worker。集群列表只显示角色、PID、地址和状态；frontend 地址读取 PG 实际 listen_addresses/port，内部 libpq 使用的 Unix socket 路径不作为服务地址。仅 Unix socket 部署会明确显示未启用 TCP，不能捏造 IP 监听。
+- **表**：通过 catalog 枚举 Catalog → Namespace → Table，读取 Schema、表 ID、revision、snapshot、表根 Location 与 Metadata Location。仅从表 metadata 读取当前/历史 partition spec、源字段与变换（包括 bucket[N]），不再调用 PlanFiles 或遍历 manifest，不获取文件数、行数、大小、实际布局组和文件明细。无规则明确显示“未分区、未分桶”。规则与表头按同一 metadata URI 读取；当前表读写实现仍只接受未分区 Iceberg v2，展示规则不代表扩展执行能力。
+- **SQL**：通过常驻 frontend 原生 PG 协议执行已支持的业务 SELECT。先调用同一 frontend 的 compile-only 接口作为单语句/业务能力检查；“查看计划”到此结束，执行则由 PG Portal 完成实际提交。设置只读默认事务、120 秒语句超时和请求分区数。真实 PG SQLSTATE 和错误保留。SQL 使用已部署的 Foreign Table 名称，Web 不创建映射、不修改 Catalog。表与 SQL 名称按 master 显式公布的 source → catalog 地址/表名映射关联，支持不同 SQL 别名；仅名称相似不视为同一表；展示过程不调用 acquire/read_context，不创建读取引用。
+- **执行**：从 master 的只读 `observe` 接口读取近期计算，不局限于本 Web 提交的查询。包含 Stage 显式依赖、Task 数、Attempt、执行轮次、Worker 分配、状态、错误、每次 Attempt 的起止时间/总耗时及输入准备、节点内执行、输出发布耗时，以及 Coordinator 分阶段统计。来自其他客户端的 SQL 原文/结果未采集，明确注明；本 Web 查询可按 frontend 实际生成的身份关联回 SQL。
 
-默认先找本仓库 `.deps/pg`，不存在时可复用同机兄弟目录 `cspark-p01/.deps/p01`。所有 SQL 都走完整 PG；缺少依赖时查询失败，不回退旧绑定器；不会在网页点击时隐式构建 PG。新环境先用 `python3 scripts/bootstrap_pg.py` 准备私有依赖。
+Web “查看表头”读取当前 Catalog 版本，不把它当作某条 SQL 的实际固定快照。执行时由 frontend 向 master 刷新和固定读取上下文；相关固定身份保留在实际执行计划的 `source_snapshot` 中。SQL 编译计划与实际 Stage 计划分别标注。
 
-服务仅监听 127.0.0.1，校验 Host、POST Origin 和 JSON 类型，无第三方脚本/CDN。不要将其通过反向代理暴露为远程服务；本切片没有账号、权限或租户隔离。
+左侧只保留四个主入口；目录表选择在表/SQL 页面中，查询历史留在 SQL 页面，不在侧栏重复。
 
-## 选择自有目录与外部表
+查询结果经 PG 逐行接收，最多在页面预览 100 行，完整结果流式写入当前 Web 会话的 CSV 下载文件。整数与 NUMERIC 保持文本精度。CSV 中 NULL 用未加引号的 `\N` 表示，所有非 NULL 字段均加双引号，空串与字面 `\N` 因而可区分；可按 PostgreSQL COPY CSV 的 `HEADER`、`NULL '\N'` 约定导入。没有 ORDER BY 不承诺行序。服务端不加载 DuckDB 读取查询结果。
 
-提供 C01 挂载文件，并显式列出允许在页面选择的表；可以与 `--demo` / `--table` 并存，也可以仅用目录表启动：
+## 生命周期和观测边界
 
-```sh
-.deps/iceberg-tools/bin/python tools/console/server.py \
-  --binary runs/catalog-final-build/cspark --port 18765 \
-  --catalog-config /absolute/mounts.json \
-  --catalog-table internal.sales.inventory \
-  --catalog-table lake.sales.payments
-```
+Web 退出只取消自己的在途 PG 请求、关闭自己的连接和 HTTP 服务，不停止集群进程。SQL 记录和下载文件保存在新建 `runs/console/resident-*`。Web 状态不是调度或事务权威。
 
-挂载格式见 [Catalog 查询](catalog-query.md)。配置在启动时读取，变更挂载或表列表需要重启。目录与表选择框及侧栏仅展示这些显式配置的表，尚不提供上游全目录枚举或网页修改连接。
+master 最近保留最多 16 个已释放查询的内存观测快照，同时最多返回 16 个活跃查询，按 master 当前启动周期管理。计划与事件分别最多 32 KiB，Coordinator 耗时和统计分别最多 8 KiB，Worker Attempt 计时最多 32 KiB，可能截断。观测失败、历史淘汰或 master 重启后，Web 仍保留自己成功接收的 SQL 结果，但不能承诺旧执行详情始终可查。
 
-选择表后显示真实字段 ID、类型、可空约束、表 UUID、快照 ID、metadata URI。自有表显示 Catalog revision；外部表标为只读，显示挂载版本，不能把挂载版本当作上游事务 revision。目录表自动使用 PG 动态入口，SQL 表名如 `"lake.sales".payments`，示例按当前结构生成。
+`observe` 不续消费租约，不打开结果游标，不保留结果 Parquet 或任务输出，也不阻止正常 Release 和故障回收。Worker 计时不依赖详细 profiling 开关，使用节点单调时钟记录一次实际执行的总时长和各阶段时长；输入准备、节点内执行和输出发布之外的准备/校验开销也计入总时长，本地结果文件写入属于节点内执行。起止墙钟时间用于展示，不用跨机器墙钟差计算持续时间。重试的各 Attempt 分开计时。Worker 不可达或旧记录没有实测值时，明确标注 Master 观测（接收确认至终态观测，包含排队/通信）；旧记录也无观测计时则显示未采集。进行中耗时截至 master 最近一次采样，失联截止不代表 Worker 已停止。并发 Task 耗时不能相加解释成查询延迟；DuckDB 内存预算不等于进程 RSS 硬限制。
 
-「刷新表信息」只更新当前表卡片。每次提交 SQL/EXPLAIN 会再解析一次表头，把返回的绑定固定给该查询；若表在编译或排队期间更新，不改变本次读取。查询详情单独显示「本次查询 · 已固定快照」。回看历史不重新运行查询，也不把历史快照改写为当前表头；再次提交则解析最新表头。
-
-快照 ID 和 revision 通过 HTTP 以十进制字符串返回，避免浏览器整数精度损失。后端仅接受本会话成功解析的绑定 token，校验其表身份；失效、未配置或跨表绑定明确拒绝，没有回退。最多保留 128 个可提交 token，已提交历史另外保存实际 binding.json 与 query.json，不受 token 淘汰影响。连接属性通过子进程 stdin 传递，不复制进查询记录或页面状态。
-
-启动一个可复现的本地测试目录（两个终端）：
+## 验证与独立示例集群
 
 ```sh
-# 终端一：创建自有表和独立第三方 Iceberg 表，保持示例 Catalog 服务运行
-.deps/iceberg-tools/bin/python scripts/console_catalog_demo.py \
-  --binary runs/catalog-final-build/cspark --ready-file runs/catalog-demo-ready.json
-
-# 终端二：把打印的 config 路径传给页面服务
-.deps/iceberg-tools/bin/python tools/console/server.py \
-  --binary runs/catalog-final-build/cspark --port 18765 \
-  --catalog-config /printed/path/mounts.json \
-  --catalog-table internal.sales.inventory --catalog-table lake.sales.payments
-```
-
-这是真实 PyIceberg 生成的数据与独立 Catalog，不是伪造页面状态。初始自有表 SUM(stock)=11，外部表 SUM(value)=50；示例表文件保存在 runs，停止示例服务保留文件。生产目录请使用自己的挂载配置。准备示例需要现有 PyIceberg/PyArrow 环境，不会访问用户已有目录。
-
-## 页面功能
-
-- SQL 编辑器、示例、清空、⌘/Ctrl+Enter 和 1–64 分区；当前单表入口禁用连接策略。
-- 「分组与多聚合」「全局多聚合」示例生成 COUNT/SUM/MIN/MAX 与 HAVING，默认 SQL 同样支持。
-- 「查看计划」调用真正的 EXPLAIN，不提交 Worker 任务。「执行 SQL」先规划，再运行真实分布式查询；执行开始后用持久化 plan.txt 替换预览，明确标识实际计划。
-- 当前表映射使用注册表名 orders；固定演示映射使用 p01.catalog_orders，两者都经过真实 PG→公共计划→现有执行图，默认使用固定五字段映射，也可使用动态目录结构。PG 聚合扩展见 [P04](pg-aggregation.md)。PG 不支持的能力直接报错，无静默 fallback。
-- 结果显示精确整数/DECIMAL 文本、类型、NULL、完整行数与文件大小，最多预览 100 行，可下载完整 Parquet。不承诺无排序查询的行序。
-- 实际 Stage 图、任务数量与生产者依赖，Attempt 的最后状态、Worker 地址及真实 CLI/编译日志。失败信息在结果/计划与日志中可见。
-- Coordinator 阶段耗时、最终有效 Stage 分区行数/存储字节。EXPLAIN 没有执行统计；失败查询也不补造成功统计。
-- 本次会话的执行历史，可按状态筛选并回看计划、结果和日志。服务重启是新会话；磁盘证据保留，页面会识别会话切换，暂不导入旧会话历史。
-- Worker 在线状态、RPC 槽位/运行/排队、任务线程和内存配置预算，以及本地拥有进程的 ps RSS/平均 CPU。累计完成次数、执行/拉取时间和字节来自 worker-stats。
-
-后台每两秒采样，页面每两秒读取，采样失败会显示不可达或未知，不填模拟值。RSS 是进程实测值，配置预算不是进程硬上限；CPU 是 ps 报告的进程平均值，不是瞬时利用率。累计 Attempt 时间不是查询端到端耗时，发送字节不等于纯 Shuffle 流量。预览读取是辅助功能：即使预览失败，引擎已经发布的成功结果仍可下载，不会被改写为失败。
-
-控制台最多同时运行两个查询进程，最多接收八条未完成请求；Worker 自身继续执行已有准入和资源预算规则。前端不实现新的调度、AQE 或执行器。
-
-## 自有数据与已有 Worker
-
-```sh
-.deps/iceberg-tools/bin/python tools/console/server.py \
-  --binary build/cspark \
-  --table orders=/absolute/a.parquet --table orders=/absolute/b.parquet \
-  --worker 127.0.0.1:9101 --worker 127.0.0.1:9102 --port 18765
-```
-
-可重复注册表和文件。未指定 `--worker` 时自动创建本地 Worker；有外部 Worker 时不再创建本地节点。外部 Worker 的内存/线程配置与进程 RSS/CPU 无法从现有协议获知，页面明确显示未知，关闭控制台也不停止它们。
-
-本地 Worker 启动参数：`--local-workers 2 --threads 4 --memory-bytes 512000000`，均为每 Worker 的任务配置总预算，固定两个槽位均分；不是修改系统物理资源。页面只查看节点配置，变更预算需重启自己启动的 Worker。为诊断开启已有任务 profile，不改变协议。
-
-网页现已支持本地 Parquet，以及挂载文件中显式列出的自有/外部 Iceberg 表。Catalog 的 S3/HDFS 读取沿用底层配置；本轮只验证本地目录实例，未验证远端外部服务部署。网页不提供连接配置编辑或写表入口。也不提供伪装成成功引擎取消的进程终止按钮。
-
-## 退出与文件
-
-在启动服务的终端按 Ctrl+C，或对其打印的 PID 发送 SIGTERM。服务停止自己的 CLI 进程和本地 Worker，并保留 query.json、编译日志、执行计划、events、统计与 result.parquet。停止服务造成的查询中断不等于引擎接受的取消；使用外部 Worker 时正在执行的远端任务可能继续运行。
-
-为清理调用方私有 PG，`tools/pg_frontend/compile.py` 增加 SIGTERM 清理和可选 `--run-dir`。控制台将私有实例放入查询目录。初始化阶段的 initdb 临时子进程也以调用方专属进程组清理；不访问或终止用户已有 PG。
-
-## 验证
-
-```sh
+python3 scripts/check_module_boundaries.py
+python3 -m py_compile tools/console/server.py tools/console/resident.py tools/console/diagnostics.py
 node --check tools/console/web/app.js
-.deps/iceberg-tools/bin/python scripts/test_console.py \
-  --binary runs/bound-plan-final-build/cspark \
-  --pg-deps /Users/dekker/code/ai/cspark-p01/.deps/p01
-ctest --test-dir runs/bound-plan-final-build -R '^pg_bound_plan$' --output-on-failure
+.deps/iceberg-tools/bin/python scripts/test_console_resident.py \
+  --metadata /absolute/cspark-metadata --binary build/cspark \
+  --pg-deps .deps/pg-portal --pg-module build/cspark_pg.so
 ```
 
-另运行 `scripts/test_console_catalog.py --binary runs/catalog-final-build/cspark --pg-deps PATH`，覆盖仅目录表启动、真实字段/精确快照、内部/外部固定旧读、表头刷新、新旧历史隔离及绑定拒绝。
+测试脚本显式部署独立 catalog、master、worker、frontend 后，再启动 Web 验证。它检查原生 PG 查询、同一 postmaster、任务/历史关联、外部 PG 查询可观测、Web 退出后集群仍存活，并最终清理自己的测试服务。测试数据初始化仅在独立 fixture 中使用历史私有编译入口；Web 路径从不使用它。旧测试脚本名 `test_console.py` / `test_console_catalog.py` 转发到此验证，不再启动旧控制台。
 
-Console 检查会新建自己的会话和随机 HTTP/Worker 端口，覆盖真实 SQL/PG、计划、结果下载、NULL/预览上限、失败、并发、历史、同源校验、外部资源未知值、外部 Worker 保留、预览故障保留成功结果、PG 初始化/启动中断后的清理。开发中曾发现 initdb 临时单用户进程的 PID 文件与普通 PG 服务不能用相同停止方式处理，已改为专属子进程组清理并覆盖实测。没有为此修改 C++ 引擎或重跑无关存储回归。
+给测试脚本增加 `--preview` 可显式保留独立示例集群，终端打印预览地址；停止该脚本会清理它部署的服务。这是测试脚本的行为，不是 Web 的服务管理能力。验证为同机真实独立进程，不代表物理多机或生产容量验证。
 
-浏览器交互验收与最终范围匹配回归记录见 [控制台交付](work-items/U01-result.md)。未声称物理多机、生产安全或完整 SQL/Spark 兼容。
+## 本次验证记录（2026-10-23）
+
+范围回归 `master_control|cluster_registry|console_resident|pg_resident_catalog|pg_resident|pg_gateway|consumption|plan_service|network_cluster` 9/9 通过，250.73 秒，见 `runs/console-resident-final.log` / `.xml`。补充只读 source 映射后，最终 `master_control|console_resident|consumption|plan_service` 4/4 通过，12.16 秒，见 `runs/console-sources-final.log` / `.xml`；控制台验收使用与 Catalog 完整表名不同的 master/SQL 别名，检查显式映射。
+
+模块边界、Python 编译、JS 语法和 diff 空白检查通过。Playwright 覆盖最终预览的真实角色清单、目录表 Location、从表进入 SQL、实际 PG 查询及执行详情；390px 页面和内容宽度均为 390px。截图和浏览器记录见 `runs/console-ui/`。验证使用 macOS ARM64、本机独立进程与真实 PostgreSQL 17.4 Portal 引擎，未声明物理多机或移动设备验证。
+
+### 本轮布局与计时验证（2026-10-23）
+
+- 表布局读取与 metadata runtime 检查通过；真实 orders 表的 3000 条文件记录、布局组和文件 Location 与固定 metadata 版本一致。分桶解析另有协议样例覆盖，不代表新增分区表执行支持。
+- 范围回归 9 项中 8 项首次通过；metadata_loop 首次因本地目录缺少 metadata_fault_worker 未能启动，补齐同版本测试程序后单项通过。另行运行的 Catalog metadata_runtime_test 通过。最终地址调整后的 console_resident 通过。
+- 浏览器实际提交 SQL，确认 Task 显示 Worker 实测的开始、结束、各阶段与总耗时；角色表 frontend 显示实际 TCP 地址，且没有观测依据列；侧栏仅四个入口。390px 视口无页面横向溢出，浏览器错误与警告为零。
+- Catalog 变更使用工作树源文件配合已有固定版本依赖构建，产物位于本工作树 build/catalog；命令记录在 runs/catalog-layout-build-commands.json。验证日志位于 runs/console-layout-final.log、runs/catalog-layout-environment-recheck.log、runs/catalog-layout-final.log 和 runs/console-address-final.log。
+
+### 服务 PID
+
+通用传输只读命令 18 要求空 payload，返回 `CSPARK_PROCESS 1 <pid> <transport-session>`，PID 在服务端取自 getpid。Worker 的 session 必须等于 master 成员清单中的 incarnation；失联或实例变化不沿用旧 PID。frontend 的 cspark_execution_stats 新增 postmaster_pid 字段，取自 PostgreSQL PostmasterPid，区别于每次探测连接的 backend_pid。旧服务未支持该接口或探测失败时仍明确显示未知，不能用 Web 本机进程猜测远端 PID。
+
+PID 验证（2026-10-23）：console_diagnostics、console_resident、pg_resident、worker_local_plan、plan_service、task_protocol 共 6/6 通过，59.83 秒，见 runs/console-pid-final.log / .xml。独立真实服务验收逐一比较启动进程 PID 与 API PID，frontend 对比 postmaster.pid，并排除 Web 自身 PID；协议测试覆盖错误 PID、响应版本及 Worker incarnation 变化。浏览器确认五行角色均显示数字 PID。
+
+角色列表按前端、元信息、计算节点分组；计算节点先列 master，再列 worker。同一角色按实例逐行展示，不用分组名称推断已实现高可用。
+
+模块分组与轻量表浏览验证（2026-10-23）：Catalog metadata_runtime_test 通过；console_diagnostics / console_resident 共 2/2 通过（runs/console-rules-final.log / .xml）。验收临时移走 fixture 的全部 manifest Avro 文件，表描述及规则仍成功读取，随后恢复文件并验证真实 SQL。浏览器确认前端、元信息、计算节点三组与 master 在 worker 之前，表页不再显示文件统计或明细。

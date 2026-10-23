@@ -106,6 +106,9 @@ bool run_cluster_cli(int argc,char **argv) {
             require(catalog_tables.empty(),"SQL compatibility compiler only supports explicit local tables");
             compiler=[tables](const std::string &sql,uint32_t partitions){return cspark::lower_bound_plan(cspark::bind_sql(sql,tables),tables,partitions);};
         }
+        std::vector<cspark::ClusterCatalogSource> source_catalogs;
+        if(iceberg_metadata)for(const auto &entry:catalog_tables)
+            source_catalogs.push_back({entry.first,catalog_endpoint->str(),entry.second});
         cspark::ClusterQueryService service(bind,advertise,argv[3],std::move(compiler),{},5000,
             [resolve,authorize](const cspark::BoundPlan &plan,uint32_t partitions,const std::string &principal) {
                 authorize(principal);cspark::TableCatalog fixed;
@@ -120,7 +123,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 authorize(principal);std::vector<cspark::BoundPlan> bindings;
                 for(const auto &name:names)bindings.push_back(cspark::source_binding(name,resolve(name,{})));
                 return bindings;
-            });
+            },std::move(source_catalogs));
         std::cout<<"coordinator="<<service.endpoint().str()<<std::endl;
         wait_for_stop(); return true;
     }

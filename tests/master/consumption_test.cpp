@@ -55,9 +55,11 @@ int main(){
         // Drop every frontend operation as a killed backend would. Reaper must
         // close its stream, erase the result and fence the request ID.
         auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
-        while(call("diagnostics").find("\"alive\"")!=std::string::npos){check(std::chrono::steady_clock::now()<deadline,"abandoned result retained");std::this_thread::sleep_for(std::chrono::milliseconds(20));}
+        while(call("diagnostics").find("\"alive\"")!=std::string::npos){
+            check(call("observe").find("CSPARK_OBSERVATIONS 2")==0,"observation protocol");check(std::chrono::steady_clock::now()<deadline,"abandoned result retained");std::this_thread::sleep_for(std::chrono::milliseconds(20));}
         check(call("release \"alive\"")=="released","expired result not marked released");
         bool rejected=false;try{submit("alive");}catch(const std::exception &){rejected=true;}check(rejected,"expired query re-executed");
+        check(call("observe").find("\"alive\"")!=std::string::npos,"released execution observation lost");
         submit("gated-a","gated");submit("gated-b","gated");submit("queued");
         deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
         for(;;){const auto d=call("diagnostics");if(d.find("CSPARK_QUERIES 1 0")!=std::string::npos)break;
@@ -70,6 +72,20 @@ int main(){
             check(std::chrono::steady_clock::now()<deadline,"failure deadline");std::this_thread::sleep_for(std::chrono::milliseconds(5));}
         call("release \"failure\"");
         submit("healthy");terminal("healthy");call("release \"healthy\"");
+        for(int i=0;i<20;++i) {
+            const auto id="bounded-"+std::to_string(i);submit(id,"fail");
+            auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+            while(decode_query_status(call("query_status "+std::string("\"")+id+"\"")).state!="failed") {
+                check(std::chrono::steady_clock::now()<until,"bounded history failure deadline");
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            call("release "+std::string("\"")+id+"\"");
+        }
+        const auto observed=call("observe");
+        std::istringstream observation_header(observed);std::string magic;unsigned version=0,count=0;uint64_t sampled=0;
+        observation_header>>magic>>version>>sampled>>count;check(version==2 && sampled>0 && count==16,"bounded observation count");
+        check(observed.rfind("CSPARK_OBSERVATIONS 2 ",0)==0 && observed.find("\"bounded-19\"")!=std::string::npos &&
+            observed.find("\"bounded-0\"")==std::string::npos,"observation history must be bounded");
         std::cout<<"PASS submit-unknown cancellation fence, consumer renewal, killed-consumer reclamation, queued/running expiry and healthy recovery\n";
     }catch(const std::exception &e){std::cerr<<e.what()<<" artifacts="<<root<<'\n';return 1;}
     fs::remove_all(root);return 0;

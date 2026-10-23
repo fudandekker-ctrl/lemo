@@ -18,6 +18,7 @@
 #include <thread>
 #include <pthread.h>
 #include <signal.h>
+#include <unistd.h>
 
 namespace cspark {
 namespace {
@@ -35,7 +36,7 @@ template<class F> void *guard(CsparkPgError *out,F action) noexcept {
 }
 void require(bool ok,const char *message){if(!ok)throw GatewayError("0A000",message);}
 std::string quote(const std::string &s){std::ostringstream out;out<<std::quoted(s);return out.str();}
-std::string token(){std::random_device random;std::ostringstream out;out<<"pg-";for(int i=0;i<4;++i)out<<std::hex<<std::setw(8)<<std::setfill('0')<<random();return out.str();}
+std::string token(){std::random_device random;std::ostringstream out;out<<"pg-"<<getpid()<<"-";for(int i=0;i<4;++i)out<<std::hex<<std::setw(8)<<std::setfill('0')<<random();return out.str();}
 // PG signal handlers belong to its backend thread. Network helpers inherit a
 // blocked mask; restore the creator before returning across the C ABI.
 struct HelperSignalMask {

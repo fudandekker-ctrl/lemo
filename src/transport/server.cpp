@@ -57,6 +57,11 @@ struct NetworkServer::Impl {
         const auto packet = read_header(fd);
         const auto payload = body(fd, packet.second);
         if (packet.first == health_command) { reply(fd, 0, session); return; }
+        if (packet.first == process_command) {
+            require(payload.empty(), "process info requires empty payload");
+            reply(fd, 0, "CSPARK_PROCESS 1 " + std::to_string(getpid()) + " " + session);
+            return;
+        }
         if (packet.first == service_command) {
             require(bool(service), "service endpoint unavailable");
             reply(fd, 0, service(payload)); return;

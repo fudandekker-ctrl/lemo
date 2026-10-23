@@ -209,3 +209,9 @@ both outcomes. This relies on trusted clients declaring complete references and
 immutable storage; it is not a mechanism for validating arbitrary hostile table
 metadata. A storage reclaimer must still stop concurrent producers, verify the
 exact object digest, and safely handle interrupted deletion. The local append reclaimer now performs this step under its operation-directory lock; see the writing guide.
+
+## 表数据布局观测
+
+常驻 metadata Catalog 支持只读 `CSPARK_METADATA 1 table-layout "catalog" "namespace" "table" "metadata-uri"`。URI 必须属于该表已有 revision；只读取该不可变表 metadata 的默认/历史 partition spec、字段 ID 与 transform（如 identity、day、bucket[N]）。不调用 PlanFiles、不读取 manifest 或 Parquet，不 acquire 引用、不修改表。
+
+响应 `CSPARK_TABLE_LAYOUT 2` 后依次为 quoted table-id、revision、snapshot-id、default-spec-id、spec 数量；每个 spec 为 id、字段数，字段为 source-id、field-id、quoted name、quoted transform。此版本删除了文件统计、布局组与文件清单，不为 Web 展示计算汇总。展示分区变换不代表已支持分区表写入或查询；原有仅未分区 Iceberg v2 的执行拒绝边界不变。

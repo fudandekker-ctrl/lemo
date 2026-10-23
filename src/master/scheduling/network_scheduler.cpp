@@ -231,10 +231,12 @@ std::vector<ResultManifest> NetworkTaskScheduler::run(std::vector<RemoteTask> re
                         scheduling_.release(nodes_[state.node].descriptor(),request.spec.identity);
                     } else publish();
                     --occupied[state.node];
+                    if(callbacks_.timing)callbacks_.timing(history_[state.history_index],nodes_[state.node].descriptor());
                     record(state.history_index, "selected");
                     if (callbacks_.profile) callbacks_.profile(request.spec.identity, nodes_[state.node].descriptor());
                 } else if (status.state == "fetch_failed") {
                     check(status.failed_input && *status.failed_input < request.files.size(), "invalid failed input index");
+                    if(callbacks_.timing)callbacks_.timing(history_[state.history_index],nodes_[state.node].descriptor());
                     record(state.history_index, "fetch_failed", status.detail);
                     if (scheduling_.release) scheduling_.release(nodes_[state.node].descriptor(),request.spec.identity);
                     --occupied[state.node];
@@ -245,6 +247,7 @@ std::vector<ResultManifest> NetworkTaskScheduler::run(std::vector<RemoteTask> re
                     state.repair_input = *status.failed_input;
                     withdraw_pending();
                 } else if (status.state == "failed") {
+                    if(callbacks_.timing)callbacks_.timing(history_[state.history_index],nodes_[state.node].descriptor());
                     record(state.history_index, "failed", status.detail);
                     throw std::runtime_error("remote task error: " + status.detail);
                 } else if (status.state == "lost") {

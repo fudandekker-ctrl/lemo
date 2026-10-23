@@ -8,6 +8,7 @@ class NetworkClient : public RpcClient {
 public:
     explicit NetworkClient(Endpoint endpoint, int timeout_ms = 500);
     WorkerTimings timings();
+    std::string attempt_timings(const std::string &incarnation, const TaskIdentity &id);
     // Empty if profiling was disabled; only successful live attempts are readable.
     std::string profile(const std::string &incarnation, const TaskIdentity &id);
     WorkerCapacity capacity(const std::string &incarnation);

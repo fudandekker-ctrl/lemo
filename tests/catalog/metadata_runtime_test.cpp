@@ -84,6 +84,9 @@ int main() {
             table_id = info.table_id; metadata = info.metadata;
             check(info.schema == schema && info.format == "iceberg" && info.ownership == "managed" &&
                   info.revision == 1 && info.snapshot == 0 && !info.location.empty(), "table description");
+            const auto layout=c.call("table-layout \"analytics\" \"sales\" \"orders\" \""+metadata+"\"");
+            check(layout.rfind("CSPARK_TABLE_LAYOUT 2 ",0)==0 && layout.find(table_id)!=std::string::npos,"table layout identity");
+            check(layout.substr(layout.size()-7)=="0 1 0 0","unpartitioned specification only");
             check(c.describe_table({"local", "sales", "orders"}).table_id != table_id, "catalog isolation");
             check(c.describe_table({"analytics", "other", "orders"}).table_id != table_id, "namespace isolation");
             check(c.table_exists(t) && !c.table_exists({"analytics", "sales", "absent"}), "existence");
