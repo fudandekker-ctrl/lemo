@@ -72,8 +72,7 @@ std::optional<BroadcastInputLease> BroadcastInputCache::acquire(const std::strin
     try {
         std::filesystem::create_directories(entry->path.parent_path());
         if (std::filesystem::space(impl_->root).available < entry->bytes) throw std::runtime_error("insufficient disk for broadcast cache");
-        auto permit = budget.reserve_read(check_cancelled);
-        ShuffleReader{}.fetch(request.input, request.source, entry->path, check_cancelled);
+        auto permit = ShuffleReader{}.fetch(request.input, request.source, entry->path, check_cancelled, &budget);
         check_cancelled();
         const auto actual = fingerprint_local_file(entry->path);
         check_cancelled();
@@ -108,9 +107,9 @@ bool BroadcastInputCache::release_query(const std::string &query) {
     }
     return released;
 }
-ShuffleReadBudget::ShuffleReadBudget(uint64_t staging_bytes, uint32_t concurrent_reads)
-    : staging_limit_(staging_bytes), read_limit_(concurrent_reads) {
-    if (!staging_bytes || !concurrent_reads || concurrent_reads > 64)
+ShuffleReadBudget::ShuffleReadBudget(uint64_t staging_bytes, uint32_t concurrent_reads, uint32_t reads_per_owner)
+    : staging_limit_(staging_bytes), read_limit_(concurrent_reads), owner_limit_(std::min(reads_per_owner,concurrent_reads)) {
+    if (!staging_bytes || !concurrent_reads || concurrent_reads > 64 || !reads_per_owner || reads_per_owner > 64)
         throw std::invalid_argument("invalid Shuffle read budget");
 }
 std::shared_ptr<void> ShuffleReadBudget::reserve_staging(uint64_t bytes, const std::function<void()> &check_cancelled) {
@@ -131,37 +130,52 @@ std::shared_ptr<void> ShuffleReadBudget::reserve_staging(uint64_t bytes, const s
     return lease;
 }
 std::shared_ptr<void> ShuffleReadBudget::reserve_read(const std::function<void()> &check_cancelled) {
+    return reserve_read_for({},check_cancelled);
+}
+std::shared_ptr<void> ShuffleReadBudget::reserve_read(const Endpoint &owner, const std::function<void()> &check_cancelled) {
+    if (owner.host.empty() || !owner.port) throw std::invalid_argument("missing Shuffle read owner");
+    return reserve_read_for(owner.str(),check_cancelled);
+}
+std::shared_ptr<void> ShuffleReadBudget::reserve_read_for(std::string owner, const std::function<void()> &check_cancelled) {
     auto lease = std::make_shared<ReadLease>();
-    lease->release = [this] {
-        { std::lock_guard<std::mutex> guard(mutex_); --reading_; }
+    lease->release = [this, owner] {
+        {
+            std::lock_guard<std::mutex> guard(mutex_); --reading_;
+            if (!owner.empty()) { auto entry = owner_reads_.find(owner); if (!--entry->second) owner_reads_.erase(entry); }
+        }
         changed_.notify_all();
     };
     std::unique_lock<std::mutex> lock(mutex_);
     while (true) {
         lock.unlock(); check_cancelled(); lock.lock();
-        if (reading_ < read_limit_) break;
+        const auto found = owner_reads_.find(owner);
+        if (reading_ < read_limit_ && (owner.empty() || found == owner_reads_.end() || found->second < owner_limit_)) break;
         changed_.wait_for(lock, std::chrono::milliseconds(50));
     }
+    if (!owner.empty()) ++owner_reads_[owner];
     ++reading_;
     lease->active = true;
     return lease;
 }
-void ShuffleReader::fetch(uint32_t input, const RemoteFile &source, const std::filesystem::path &destination,
-    const std::function<void()> &check_cancelled) const {
+std::shared_ptr<void> ShuffleReader::fetch(uint32_t input, const RemoteFile &source, const std::filesystem::path &destination,
+    const std::function<void()> &check_cancelled, ShuffleReadBudget *budget) const {
     check_cancelled();
+    const auto download = [&](const Endpoint &owner, const std::string &key) {
+        auto lease = budget ? budget->reserve_read(owner,check_cancelled) : std::shared_ptr<void>{};
+        RpcClient(owner,3000).download(key,source.bytes,destination,check_cancelled);
+        return lease;
+    };
     try {
-        try { RpcClient(source.owner,3000).download(source.key,source.bytes,destination,check_cancelled); }
+        try { return download(source.owner,source.key); }
         catch (const NetworkError &) {
             check_cancelled();
             if (source.fallback_key.empty()) throw;
-            RpcClient(source.fallback,3000).download(source.fallback_key,source.bytes,destination,check_cancelled);
+            return download(source.fallback,source.fallback_key);
         }
     } catch (const NetworkError &error) {
         check_cancelled();
         throw ShuffleFetchFailure(input,error.what());
     }
-    // The caller accounts a completed fetch before its next task cancellation
-    // fence, preserving the existing completed-logical-bytes metric.
 }
 void ShuffleReader::fetch_many(const std::vector<ShuffleReadRequest> &requests, ShuffleReadBudget &budget,
     const std::function<void()> &check_cancelled, const std::function<void(uint32_t, uint64_t, bool)> &finished) const {
@@ -176,14 +190,13 @@ void ShuffleReader::fetch_many(const std::vector<ShuffleReadRequest> &requests, 
                 check();
                 const auto index = next.fetch_add(1);
                 if (index >= requests.size()) return;
-                auto lease = budget.reserve_read(check);
                 const auto &request = requests[index];
                 const auto start = std::chrono::steady_clock::now();
                 const auto elapsed = [&] {
                     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-start).count());
                 };
                 try {
-                    fetch(request.input, request.source, request.destination, check);
+                    auto lease = fetch(request.input, request.source, request.destination, check, &budget);
                     if (!request.expected_sha256.empty()) {
                         check();
                         const auto actual = fingerprint_local_file(request.destination);

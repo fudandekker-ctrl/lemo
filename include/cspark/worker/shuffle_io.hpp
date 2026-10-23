@@ -3,6 +3,7 @@
 #include "cspark/protocol/remote_task.hpp"
 #include <condition_variable>
 #include <mutex>
+#include <map>
 
 namespace cspark {
 class ShuffleFetchFailure : public std::runtime_error {
@@ -14,14 +15,18 @@ public:
 // Lifetimes must end before the owning Worker is destroyed.
 class ShuffleReadBudget {
 public:
-    explicit ShuffleReadBudget(uint64_t staging_bytes, uint32_t concurrent_reads = 4);
+    explicit ShuffleReadBudget(uint64_t staging_bytes, uint32_t concurrent_reads = 4, uint32_t reads_per_owner = 2);
     std::shared_ptr<void> reserve_staging(uint64_t bytes, const std::function<void()> &check_cancelled);
     std::shared_ptr<void> reserve_read(const std::function<void()> &check_cancelled);
+    std::shared_ptr<void> reserve_read(const Endpoint &owner, const std::function<void()> &check_cancelled);
 private:
+    std::shared_ptr<void> reserve_read_for(std::string owner, const std::function<void()> &check_cancelled);
     std::mutex mutex_;
     std::condition_variable changed_;
     uint64_t staging_limit_, staged_ = 0;
     uint32_t read_limit_, reading_ = 0;
+    uint32_t owner_limit_;
+    std::map<std::string,uint32_t> owner_reads_;
 };
 struct ShuffleReadRequest {
     uint32_t input;
@@ -51,8 +56,10 @@ private:
 // adapter serves downloaded Source inputs; URI/empty bindings bypass it.
 class ShuffleReader {
 public:
-    void fetch(uint32_t input, const RemoteFile &source, const std::filesystem::path &destination,
-        const std::function<void()> &check_cancelled) const;
+    // Hold the successful owner's lease through validation. Failed primary
+    // attempts release both quotas before reserving the actual fallback owner.
+    std::shared_ptr<void> fetch(uint32_t input, const RemoteFile &source, const std::filesystem::path &destination,
+        const std::function<void()> &check_cancelled, ShuffleReadBudget *budget = nullptr) const;
     // A bounded task-local prefetch batch, sharing a Worker-wide read budget.
     // All readers join before returning/throwing; first failure retains input ID.
     // finished(index, elapsed_ns, succeeded) can run concurrently; caller

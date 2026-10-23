@@ -17,6 +17,7 @@
 #include <sstream>
 #include <set>
 #include <future>
+#include <atomic>
 #include <unistd.h>
 
 namespace {
@@ -103,6 +104,50 @@ void reader_contract(const std::filesystem::path &directory) {
     catch (const Cancelled &) {failed=true;}
     require(failed && !std::filesystem::exists(directory/"reader-cancelled"),"Reader dispatched after cancellation");
     ShuffleReadBudget budget(100, 1);
+    {
+        ShuffleReadBudget owners(100, 4, 1);
+        const auto a = depot.endpoint(); const Endpoint b{"127.0.0.1",1};
+        auto first = owners.reserve_read(a,[]{});
+        std::atomic<bool> stop{false}; std::atomic<unsigned> checks{0}; std::promise<void> waiting;
+        auto ready = waiting.get_future();
+        auto blocked = std::async(std::launch::async,[&] {
+            return owners.reserve_read(a,[&] { if (++checks == 2) waiting.set_value(); if (stop.load()) throw Cancelled(); });
+        });
+        struct StopWaiter {
+            std::atomic<bool> &stop; std::shared_ptr<void> &first;
+            ~StopWaiter() {stop = true; first.reset();}
+        } stop_waiter{stop,first};
+        const bool observed = ready.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+        if (!observed) {stop = true; first.reset();}
+        require(observed,"same-owner request did not wait");
+        // A waiter for A must not consume the otherwise free Worker permits.
+        const auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(2);
+        auto other = owners.reserve_read(b,[&] { if (std::chrono::steady_clock::now()>deadline) throw std::runtime_error("owner waiter held global quota"); });
+        stop = true;
+        bool cancelled = false;try {blocked.get();} catch (const Cancelled &) {cancelled = true;}
+        require(cancelled,"owner quota wait ignored cancellation");
+        first.reset();
+        auto reused = owners.reserve_read(a,[]{});
+        require(bool(reused) && bool(other),"owner cancellation/release leaked quota");
+    }
+    {
+        NetworkServer mirror({"127.0.0.1",0},"127.0.0.1",directory/"reader-mirror");
+        mirror.publish("block",source);mirror.start();
+        ShuffleReadBudget owners(100,2,1);
+        RemoteFile mirrored{depot.endpoint(),"missing",std::filesystem::file_size(source),mirror.endpoint(),"block",InputOrigin::ExchangeOutput};
+        auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(2);
+        const auto check = [&] {if (std::chrono::steady_clock::now()>deadline) throw std::runtime_error("fallback retained wrong owner quota");};
+        auto fetched = reader.fetch(21,mirrored,directory/"owner-fallback",check,&owners);
+        require(bool(fetched) && fingerprint_local_file(directory/"owner-fallback").sha256 == fingerprint_local_file(source).sha256,
+            "owner fallback changed payload");
+        // The successful fallback holds B, so A must be available immediately.
+        auto primary = owners.reserve_read(depot.endpoint(),check);
+        primary.reset();fetched.reset();
+        mirrored.fallback = depot.endpoint();
+        deadline = std::chrono::steady_clock::now()+std::chrono::seconds(2);
+        auto same_owner = reader.fetch(22,mirrored,directory/"same-owner-fallback",check,&owners);
+        require(bool(same_owner),"same-owner fallback did not release primary quota");
+    }
     bool oversized = false;
     try { budget.reserve_staging(101, []{}); } catch (const std::runtime_error &) { oversized = true; }
     require(oversized, "oversized task bypassed staging budget");
