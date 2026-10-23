@@ -27,6 +27,15 @@ int main() {
         try {decode_result_batch(error_wire,limits);}
         catch(const ResultFetchError &e) {typed=e.sqlstate=="54000" && std::string(e.what())==capacity.what();}
         check(typed);
+        const auto pending=encode_result_pending(UINT64_MAX);
+        check(decode_result_pending(pending,UINT64_MAX) && !decode_result_pending(wire,0));
+        rejects([&]{decode_result_pending(pending,0);});
+        rejects([&]{decode_result_pending(pending+"tail",UINT64_MAX);});
+        rejects([&]{decode_result_pending("CSPARK_RESULT_PENDING 2 0",0);});
+        rejects([&]{decode_result_pending("CSPARK_RESULT_PENDING 1 -1",0);});
+        rejects([&]{decode_result_pending(pending+std::string(1,'\0'),UINT64_MAX);});
+        rejects([&]{decode_result_pending("CSPARK_RESULT_PENDING "+std::string(129,'0'),0);});
+        rejects([&]{decode_result_batch(pending,limits);});
         rejects([&]{encode_result_error(ResultFetchError("00000","invalid success state"));});
         rejects([&]{encode_result_error(ResultFetchError("abcde","lowercase state"));});
         rejects([&]{encode_result_error(ResultFetchError("54000",std::string(4097,'x')));});

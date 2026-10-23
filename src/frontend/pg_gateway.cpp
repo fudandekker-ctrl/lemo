@@ -117,7 +117,13 @@ struct Session {
                 if(stopping)break;fetch=want;want=false;
             }
             if(fetch){
-                auto next=decode_result_batch(call("fetch_batch 1 "+quote(id)+" "+quote(cursor)+" "+std::to_string(sequence)),limits);
+                const auto response=call("fetch_batch 2 "+quote(id)+" "+quote(cursor)+" "+std::to_string(sequence));
+                if(decode_result_pending(response,sequence)) {
+                    std::unique_lock<std::mutex> lock(mutex);want=true;
+                    wake.wait_for(lock,std::chrono::milliseconds(25),[this]{return bool(stopping);});
+                    continue;
+                }
+                auto next=decode_result_batch(response,limits);
                 require(next.sequence==sequence && next.columns==schema.size(),"result batch identity/schema mismatch");++sequence;
                 {std::lock_guard<std::mutex> lock(mutex);batch=std::move(next);ready=true;}
             }

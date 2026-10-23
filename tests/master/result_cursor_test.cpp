@@ -24,6 +24,8 @@ int main() {
         rejects([&]{decode_result_descriptor("CSPARK_RESULT 2");});
         ResultCursor cursor(instance,file.string(),descriptor);uint64_t count=0,sequence=0,batches=0;
         rejects([&]{cursor.fetch(1);});
+        const auto shared=cursor.fetch_shared(0);
+        check(shared && cursor.fetch_shared(0)==shared);
         for(;;) {
             const auto response=cursor.fetch(sequence);check(response.size()<=900 && cursor.fetch(sequence)==response);
             const auto batch=decode_result_batch(response,descriptor.limits);check(batch.sequence==sequence && batch.rows.size()<=17);

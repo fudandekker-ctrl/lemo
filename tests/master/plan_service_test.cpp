@@ -209,6 +209,29 @@ int main() {
         check(call("fetch_batch 1 \"lost-result\" \"lost\" "+std::to_string(last_sequence))==last,"remote loss broke last batch replay");
         rejects([&]{decode_result_batch(call("fetch_batch 1 \"lost-result\" \"lost\" "+std::to_string(last_sequence+1)),{3,512});});
         call("close_result 1 \"lost-result\" \"lost\"");call("release \"lost-result\"");
+        call("submit_cursor_plan 1 \"async-result\" 3 \"reader\" "+quote(encode_bound_plan(scan_plan)));
+        check(await_terminal("async-result").state=="succeeded","async result execution failed");
+        call("open_result 1 \"async-result\" \"async\" 3 512");
+        const auto poll_batch=[&](uint64_t sequence) {
+            const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+            for(;;) {
+                auto response=call("fetch_batch 2 \"async-result\" \"async\" "+std::to_string(sequence));
+                if(!decode_result_pending(response,sequence))return response;
+                check(std::chrono::steady_clock::now()<deadline,"async fetch pending deadline");
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        };
+        rejects([&]{poll_batch(1);}); // A bad async sequence must not poison the next valid request.
+        const auto first=poll_batch(0);check(poll_batch(0)==first,"async response replay changed");
+        rejects([&]{call("fetch_batch 1 \"async-result\" \"async\" 0");});
+        uint64_t async_rows=decode_result_batch(first,{3,512}).rows.size();
+        for(uint64_t sequence=1;;++sequence) {
+            const auto batch=decode_result_batch(poll_batch(sequence),{3,512});async_rows+=batch.rows.size();if(batch.end)break;
+        }
+        check(async_rows==132,"async polling duplicated or skipped rows");
+        call("close_result 1 \"async-result\" \"async\"");
+        rejects([&]{decode_result_batch(call("fetch_batch 2 \"async-result\" \"async\" 0"),{3,512});});
+        call("release \"async-result\"");
         std::cout<<"PASS owned plan submission without SQL compiler, exact replay, fixed source execution, identity conflicts and release\n";
     } catch(const std::exception &error) {std::cerr<<error.what()<<" artifacts="<<root<<'\n';return 1;}
     fs::remove_all(root);return 0;

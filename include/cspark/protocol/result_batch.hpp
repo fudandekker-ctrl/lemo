@@ -15,6 +15,9 @@ public:
 // independent of negotiated data-batch bytes. Never represents rows or EOF.
 std::string encode_result_error(const ResultFetchError &error);
 ResultFetchError decode_result_error(const std::string &wire);
+std::string encode_result_pending(uint64_t sequence);
+// False for a different response kind; pending frames must match this request.
+bool decode_result_pending(const std::string &wire, uint64_t expected_sequence);
 struct ResultDescriptor {
     std::string token;
     Schema schema;

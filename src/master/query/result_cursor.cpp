@@ -16,9 +16,12 @@ void ResultCursor::release_file() {
     active_file_.reset();
 }
 std::string ResultCursor::fetch(uint64_t sequence) {
+    return *fetch_shared(sequence);
+}
+std::shared_ptr<const std::string> ResultCursor::fetch_shared(uint64_t sequence) {
     std::lock_guard<std::mutex> guard(mutex_);
     if(stopping_)throw Cancelled();
-    if(!last_.empty() && sequence==next_-1)return last_;
+    if(last_ && sequence==next_-1)return last_;
     wire_text::require(sequence==next_ && !ended_,"cursor sequence gap/stale/EOF");
     if(!failure_state_.empty())throw ResultFetchError(failure_state_,failure_);
     try {
@@ -50,7 +53,7 @@ std::string ResultCursor::fetch(uint64_t sequence) {
             bytes+=size;batch.rows.push_back(std::move(*pending_));pending_.reset();
         }
         if(stopping_)throw Cancelled();
-        auto response=encode_result_batch(batch,descriptor_.limits);
+        auto response=std::make_shared<const std::string>(encode_result_batch(batch,descriptor_.limits));
         wire_text::require(next_!=UINT64_MAX,"cursor sequence exhausted");
         last_=std::move(response);++next_;ended_=batch.end;
         if(ended_)std::atomic_store(&stream_,std::shared_ptr<ParquetResultStream>{});
@@ -72,7 +75,7 @@ void ResultCursor::close() {
     stopping_=true;auto stream=std::atomic_load(&stream_);if(stream)stream->request_stop();
     stream.reset(); // Do not retain an open partition while its owner returns quota.
     std::lock_guard<std::mutex> guard(mutex_);
-    std::atomic_store(&stream_,std::shared_ptr<ParquetResultStream>{});pending_.reset();last_.clear();
+    std::atomic_store(&stream_,std::shared_ptr<ParquetResultStream>{});pending_.reset();last_.reset();
     // Cleanup failure retains owner accounting; query-directory cleanup retries.
     try {release_file();} catch (...) {}
     closed_=true;

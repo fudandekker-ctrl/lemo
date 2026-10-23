@@ -7,6 +7,7 @@
 #include "cspark/common/wire_text.hpp"
 #include "cspark/master/fifo_queue.hpp"
 #include "cspark/master/task_scheduler.hpp"
+#include "cspark/master/async_work.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include "cspark/worker/client.hpp"
 #include "../../protocol/cluster_detail.hpp"
@@ -39,6 +40,9 @@ struct ClusterQueryService::Impl {
         Schema result_schema;
         std::string cursor_id;
         std::shared_ptr<ResultCursor> cursor;
+        uint32_t fetch_version=0;
+        uint64_t fetching_sequence=0;
+        std::shared_future<std::shared_ptr<const std::string>> fetching;
         uint32_t partitions=2;
         uint64_t bytes=0, ticket=UINT64_MAX;
         uint64_t result_reserved=0;
@@ -72,6 +76,7 @@ struct ClusterQueryService::Impl {
     std::deque<std::shared_ptr<Query>> queue;
     std::deque<std::pair<std::string,std::string>> observations;
     std::shared_ptr<TaskSchedulerImpl> task_scheduler = std::make_shared<TaskSchedulerImpl>();
+    std::unique_ptr<AsyncWorkPool> fetch_pool;
     struct QueryCaller { std::thread thread; std::shared_ptr<std::atomic<bool>> done; };
     std::vector<QueryCaller> callers;
     std::thread dispatcher;
@@ -95,6 +100,7 @@ struct ClusterQueryService::Impl {
             fs::create_directory(root/".released-ids");
             fs::create_directory(root/".cancelled-ids");
             result_instance=std::make_shared<DuckDBInstance>((root/"result-spill").string(),ExecutorResources{1,64000000,{}});
+            fetch_pool=std::make_unique<AsyncWorkPool>(4,64);
             scheduling_events.open(root/"scheduling.log"); require(bool(scheduling_events),"cannot open scheduling diagnostics");
             server=std::make_unique<NetworkServer>(bind,advertise,root/"rpc",
                 [this](const std::string &request) { return handle(request); });
@@ -120,6 +126,7 @@ struct ClusterQueryService::Impl {
         std::vector<std::shared_ptr<ResultCursor>> cursors;
         {std::lock_guard<std::mutex> guard(mutex);for(auto &item:queries)if(item.second->cursor)cursors.push_back(item.second->cursor);}
         for(auto &cursor:cursors)cursor->close();
+        fetch_pool.reset(); // Join active/queued fetches before callbacks lose this owner.
         server.reset();
     }
     ~Impl() { shutdown(); if (lock_fd>=0) ::close(lock_fd); }
@@ -294,6 +301,11 @@ struct ClusterQueryService::Impl {
             }
         }
     }
+    static std::shared_ptr<const std::string> fetch_response(const std::shared_ptr<ResultCursor> &cursor,uint64_t sequence) {
+        try {return cursor->fetch_shared(sequence);}
+        catch(const ResultFetchError &e) {return std::make_shared<const std::string>(encode_result_error(e));}
+        catch(const Cancelled &e) {return std::make_shared<const std::string>(encode_result_error(ResultFetchError("57014",e.what())));}
+    }
     std::string handle(const std::string &request) {
         std::string response;
         if (handle_membership_request(registry,request,response)) return response;
@@ -380,7 +392,8 @@ struct ClusterQueryService::Impl {
             return out.str();
         }
         if(command=="open_result" || command=="fetch_batch" || command=="close_result") {
-            require(in.number(1)==1,"result version");const auto id=in.text(80);identity(id);
+            const auto version=in.number(command=="fetch_batch"?2:1);
+            require(version>=1,"result version");const auto id=in.text(80);identity(id);
             const auto cursor_id=in.text(80);identity(cursor_id);
             ResultLimits limits;uint64_t sequence=0;
             if(command=="open_result") {limits.rows=in.number(1024);limits.bytes=in.number(1024*1024);limits.validate();}
@@ -412,12 +425,31 @@ struct ClusterQueryService::Impl {
                         q.cursor->descriptor().limits.rows==limits.rows && q.cursor->descriptor().limits.bytes==limits.bytes,"result cursor conflict/closed");
                 }
                 require(q.cursor && q.cursor_id==cursor_id,"unknown result cursor");cursor=q.cursor;
+                if(command=="fetch_batch") {
+                    if(!q.fetch_version)q.fetch_version=static_cast<uint32_t>(version);
+                    require(q.fetch_version==version,"result fetch version changed for cursor");
+                    if(version==2) {
+                        if(cursor->closed())return encode_result_error(ResultFetchError("57014","cursor closed"));
+                        if(q.fetching.valid()) {
+                            require(q.fetching_sequence==sequence,"another result sequence is pending");
+                            if(q.fetching.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready)
+                                return encode_result_pending(sequence);
+                            auto ready=q.fetching;q.fetching={};return *ready.get();
+                        }
+                        auto work=fetch_pool->submit([cursor,sequence] {return fetch_response(cursor,sequence);});
+                        if(work) {
+                            q.fetching_sequence=sequence;q.fetching=work->share();
+                            if(q.fetching.wait_for(std::chrono::milliseconds(0))==std::future_status::ready) {
+                                auto ready=q.fetching;q.fetching={};return *ready.get();
+                            }
+                        }
+                        return encode_result_pending(sequence);
+                    }
+                }
             }
             if(command=="open_result")return encode_result_descriptor(cursor->descriptor());
             if(command=="fetch_batch") {
-                try {return cursor->fetch(sequence);}
-                catch(const ResultFetchError &e) {return encode_result_error(e);}
-                catch(const Cancelled &e) {return encode_result_error(ResultFetchError("57014",e.what()));}
+                return *fetch_response(cursor,sequence);
             }
             cursor->close();return "closed";
         }

@@ -25,6 +25,17 @@ std::string encode_result_error(const ResultFetchError &error) {
     std::ostringstream out;out<<"CSPARK_RESULT_ERROR 1 "<<error.sqlstate<<' '<<std::quoted(message)<<'\n';
     return out.str();
 }
+std::string encode_result_pending(uint64_t sequence) {
+    return "CSPARK_RESULT_PENDING 1 "+std::to_string(sequence)+'\n';
+}
+bool decode_result_pending(const std::string &wire,uint64_t expected_sequence) {
+    if(wire.rfind("CSPARK_RESULT_PENDING ",0)!=0)return false;
+    require(wire.size()<=128 && wire.find('\0')==std::string::npos,"pending response size/NUL");
+    std::istringstream in(wire);std::string magic,version,sequence;
+    require(bool(in>>magic>>version>>sequence) && magic=="CSPARK_RESULT_PENDING" && version=="1" &&
+        wire_text::integer(sequence,UINT64_MAX)==expected_sequence,"pending response version/sequence");
+    wire_text::finish(in);return true;
+}
 ResultFetchError decode_result_error(const std::string &wire) {
     require(wire.size()<=16384 && wire.find('\0')==std::string::npos,"result error size/NUL");
     std::istringstream in(wire);std::string magic,version,state;
