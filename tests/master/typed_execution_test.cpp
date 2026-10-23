@@ -106,8 +106,9 @@ DatasetGraph graph_fixture(const std::vector<fs::path> &left,const fs::path &rig
     graph.operators={fo,po,jo,ag};graph.exchanges={{20,12,ExchangeKind::Hash,3,17},{21,20,ExchangeKind::Hash,3,17}};
     return graph;
 }
-void equivalent(DuckDBExecutor &db,const fs::path &result,const fs::path &a,const fs::path &b,const fs::path &right) {
-    const auto reference="SELECT l.k, SUM(l.v)::DECIMAL(38,0) total FROM read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+"]) l JOIN read_parquet("+sql_string(right.string())+") r ON l.k=r.k GROUP BY l.k";
+void equivalent(DuckDBExecutor &db,const fs::path &result,const fs::path &a,const fs::path &b,const fs::path &right,bool duplicate_right=false) {
+    const auto right_input=duplicate_right?"["+sql_string(right.string())+","+sql_string(right.string())+"]":sql_string(right.string());
+    const auto reference="SELECT l.k, SUM(l.v)::DECIMAL(38,0) total FROM read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+"]) l JOIN read_parquet("+right_input+") r ON l.k=r.k GROUP BY l.k";
     const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
     require(db.query("("+reference+" EXCEPT ALL "+actual+") UNION ALL ("+actual+" EXCEPT ALL "+reference+")").rows==0,"distributed typed bag result differs from DuckDB");
 }
@@ -196,38 +197,68 @@ int main() {
             multiple+=stage.local_plan->outputs.size()==2 && filter && project;
         }
         require(fused==0 && multiple==1,"Join aggregation boundary or multi-output planning missing");
-        {
-            const auto join=std::find_if(automatic.stages.begin(),automatic.stages.end(),[](const auto &stage) {
+        // Split the bucket containing the repeated matching key, rather than
+        // accidentally exercising only an empty partition under this hash ABI.
+        uint32_t hot_bucket=0,matched_buckets=0;
+        for(uint32_t bucket=0;bucket<3;++bucket)
+            if(db.query("SELECT 1 WHERE hash(1::BIGINT) % 3 = "+std::to_string(bucket)).rows) {
+                hot_bucket=bucket;++matched_buckets;
+            }
+        require(matched_buckets==1,"fixture cannot locate the matching-key hash bucket");
+        for(bool both_sides:{false,true}) {
+            auto candidate_graph=graph;
+            if(both_sides) {
+                // Repeated physical files are distinct bag inputs and must not
+                // be deduplicated when forming the Cartesian split pairing.
+                candidate_graph.datasets[1].logical_partitions={0,1};
+                candidate_graph.datasets[1].source_partitions.push_back({1,{{r,{}}}});
+            }
+            const auto candidate=compile_dataset_graph(candidate_graph);
+            const auto join=std::find_if(candidate.stages.begin(),candidate.stages.end(),[](const auto &stage) {
                 return std::any_of(stage.local_plan->nodes.begin(),stage.local_plan->nodes.end(),
                     [](const auto &node){return node.kind==LocalNodeKind::InnerJoin;});
             });
-            require(join!=automatic.stages.end(),"missing independent Join Stage");
-            MaterializationState selected(automatic,"split-aggregation",std::string(64,'a'));
+            require(join!=candidate.stages.end(),"missing independent Join Stage");
+            MaterializationState selected(candidate,"split-aggregation",std::string(64,'a'));
             std::vector<Materialization> views;
             for(const auto &port:join->tasks.front().input_ports) {
                 const auto id=join->tasks.front().inputs[port.inputs.front()].producer->stage_id;
-                const auto parent=std::find_if(automatic.stages.begin(),automatic.stages.end(),[&](const auto &s){return s.id==id;});
+                const auto parent=std::find_if(candidate.stages.begin(),candidate.stages.end(),[&](const auto &s){return s.id==id;});
                 std::vector<ResultManifest> manifests;
                 for(const auto &task:parent->tasks) {
                     ResultManifest manifest{{"split-aggregation",id,task.id,0},parent->operation,{}};
                     for(const auto &output:task.output_ports)for(uint32_t bucket=0;bucket<output.buckets;++bucket)
                         manifest.outputs.push_back({bucket,"/tmp/split-aggregation-"+std::to_string(id)+"-"+
                             std::to_string(task.id)+"-"+std::to_string(output.port)+"-"+std::to_string(bucket),
-                            1,bucket?1u:100u,output.port});
+                            1,bucket==hot_bucket?100u:1u,output.port});
                     manifests.push_back(std::move(manifest));
                 }
                 views.push_back(selected.commit(id,manifests));
             }
-            const auto split=split_skew_join_with_consumers(automatic,join->id,views[0],views[1],64);
+            const auto split=split_skew_join_with_consumers(candidate,join->id,views[0],views[1],64);
             require(split.has_value(),"normal planned Join cannot split before aggregation");
-            const auto original=std::find_if(automatic.stages.begin(),automatic.stages.end(),[&](const auto &s){return s.id==automatic.result_stage;});
-            const auto revised=std::find_if(split->plan.stages.begin(),split->plan.stages.end(),[&](const auto &s){return s.id==automatic.result_stage;});
+            const auto original=std::find_if(candidate.stages.begin(),candidate.stages.end(),[&](const auto &s){return s.id==candidate.result_stage;});
+            const auto revised=std::find_if(split->plan.stages.begin(),split->plan.stages.end(),[&](const auto &s){return s.id==candidate.result_stage;});
             require(encode_local_plan(*original->local_plan)==encode_local_plan(*revised->local_plan) &&
                 original->tasks.size()==revised->tasks.size(),"skew split changed aggregate acceptance or task domain");
-            require(revised->tasks[0].inputs.size()==2 && revised->tasks[0].input_ports[0].kind==PartitionReadKind::Narrow,
-                "aggregate must gather both replacement Join tasks before grouping");
+            require(revised->tasks[hot_bucket].inputs.size()==(both_sides?4u:2u) && revised->tasks[hot_bucket].input_ports[0].kind==PartitionReadKind::Narrow,
+                "aggregate must gather all replacement Join tasks before grouping");
             const auto wire=encode_plan(split->plan,"split-aggregation");
             require(encode_plan(decode_plan(wire,"split-aggregation"),"split-aggregation")==wire,"split aggregation plan lost recovery layout");
+            // Execute the rewritten graph as well as checking its shape: all
+            // Join task outputs for one old bucket must enter one aggregation,
+            // including duplicate keys, nullable values and unmatched rows.
+            const auto job=root/(both_sides?"split-paired-aggregation":"split-aggregation");
+            std::string query;
+            {
+                NetworkCoordinator coordinator(job,{server.endpoint()});query=coordinator.query_id();
+                equivalent(db,coordinator.execute(split->plan),a,b,r,both_sides);
+            }
+            const auto checkpoint=load_coordinator_checkpoint(job,query);
+            require(encode_plan(checkpoint.plan,query)==encode_plan(split->plan,query),
+                "persisted execution graph lost split Join or aggregate inputs");
+            require(check_query_publication(job,checkpoint).artifact.has_value(),
+                "split Join aggregation publication is not recoverable");
         }
         {
             NetworkCoordinator coordinator(root/"automatic",{server.endpoint()});
