@@ -107,6 +107,30 @@ int main() {
         }
         require(running.get(), "compute cancellation did not propagate");
         require(executor.query("SELECT 42").rows == 1, "executor unusable after compute cancellation");
+        // Cancelled task-local connections can be destroyed while an exception
+        // unwinds. Keep the database alive and verify all background tasks drain.
+        auto shared = std::make_shared<cspark::DuckDBInstance>((temp / "unwind").string(),
+            cspark::ExecutorResources{4, 512000000});
+        for (int attempt = 0; attempt < 100; ++attempt) {
+            bool interrupted = false;
+            try {
+                cspark::DuckDBExecutor local(shared);
+                std::atomic<bool> done{false};
+                std::thread interrupt([&] {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(3));
+                    while (!done.load()) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                        local.request_cancel();
+                    }
+                });
+                try { local.query("SELECT SUM(sin(i)) FROM range(100000000) t(i)"); }
+                catch (...) { done = true; interrupt.join(); throw; }
+                done = true; interrupt.join();
+            } catch (const cspark::Cancelled &) { interrupted = true; }
+            require(interrupted, "unwind query was not cancelled");
+            cspark::DuckDBExecutor healthy(shared);
+            require(healthy.query("SELECT 1").rows == 1, "shared database failed after connection unwind");
+        }
         int stops = 0;
         executor.set_stop_handler([&] { ++stops; });
         executor.request_stop();

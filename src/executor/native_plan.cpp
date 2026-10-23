@@ -1,9 +1,24 @@
 #include "cspark/executor/executor.hpp"
 #include "cspark/executor/native_plan.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
+#include <duckdb/main/client_context.hpp>
 #include <thread>
 
 namespace cspark {
+DuckDBExecutor::~DuckDBExecutor() {
+    if (connection_) {
+        // v1.4.3 skips ClientContext::Destroy during exception unwinding. Drain
+        // its tasks explicitly before disconnecting, including cancelled sinks.
+        try {
+            auto &connection = *reinterpret_cast<duckdb::Connection *>(connection_);
+            connection.context->Destroy();
+        } catch (...) {
+            // Destruction cannot replace the original task error.
+        }
+        duckdb_disconnect(&connection_);
+    }
+}
+
 QueryStats DuckDBExecutor::query(const DuckDBPlan &plan,
                                 const std::function<bool(duckdb_data_chunk)> &consume) {
     if (!plan.bind) throw std::invalid_argument("missing native plan binder");

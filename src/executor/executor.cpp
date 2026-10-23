@@ -110,7 +110,6 @@ DuckDBExecutor::DuckDBExecutor(std::shared_ptr<DuckDBInstance> instance) : insta
     if (duckdb_connect(instance_->database_, &connection_) == DuckDBError)
         throw std::runtime_error("cannot connect to DuckDB");
 }
-DuckDBExecutor::~DuckDBExecutor() { duckdb_disconnect(&connection_); }
 
 void DuckDBExecutor::initialize_shared(const std::string &key, const std::function<void()> &initialize) {
     std::lock_guard<std::mutex> lock(instance_->configuration_mutex_);
