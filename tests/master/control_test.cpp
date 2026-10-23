@@ -106,7 +106,12 @@ public:
     size_t maximum_active = 0;
     bool fetch_failure = false, failure_seen = false, producer_recomputed = false, delay_shared_failure = true;
     void initialize(const std::vector<Endpoint> &, bool) override {}
-    void refresh() override {}
+    bool lose_worker = false, worker_lost = false;
+    void refresh() override {
+        if (lose_worker && !worker_lost && launched.count(30)) {
+            nodes[0].outputs_lost = true; nodes[0].alive = false; worker_lost = true;
+        }
+    }
     std::vector<SchedulingNode> &workers() override { return nodes; }
     void submit(size_t, const RemoteTask &request) override {
         const auto stage = request.spec.identity.stage_id;
@@ -139,9 +144,10 @@ public:
     }
     void cancel(size_t, const TaskIdentity &) override {}
 };
-enum class RecoveryScenario { None, SingleLoss, StaleConsumer, ConcurrentConsumers, Cancel };
+enum class RecoveryScenario { None, SingleLoss, StaleConsumer, ConcurrentConsumers, Cancel, WorkerLoss, WorkerLossNoDemand };
 void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoveryScenario::None) {
-    const bool repair_failure = scenario != RecoveryScenario::None;
+    const bool worker_loss = scenario == RecoveryScenario::WorkerLoss || scenario == RecoveryScenario::WorkerLossNoDemand;
+    const bool repair_failure = scenario != RecoveryScenario::None && scenario != RecoveryScenario::WorkerLossNoDemand;
     const bool shared_failure = scenario == RecoveryScenario::StaleConsumer || scenario == RecoveryScenario::ConcurrentConsumers;
     const bool cancel_during_repair = scenario == RecoveryScenario::Cancel;
     ExecutionPlan plan; plan.partition_count = 1; plan.result_stage = 40;
@@ -160,6 +166,10 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     }
     auto backend = std::make_unique<GatedBackend>(); auto *gate = backend.get();
     if (shared_failure) gate->nodes[0].slots = 3;
+    if (worker_loss) {
+        gate->lose_worker = true;
+        gate->nodes.push_back({{"127.0.0.1", 2}, "replacement", true, 2});
+    }
     gate->fetch_failure = repair_failure;
     gate->delay_shared_failure = scenario != RecoveryScenario::ConcurrentConsumers;
     unsigned checks = 0;
@@ -171,7 +181,13 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
         return PreparedTaskResult{{}, {std::string(64, 'a')}, [] {}};
     };
     callbacks.event = [](const auto &) {};
-    TaskSchedulerImpl scheduler("dag", root / "tasks", {}, {}, callbacks, std::move(backend));
+    SchedulingHooks placement;
+    if (worker_loss) placement.place = [](const auto &candidates, size_t, const TaskIdentity &id) -> std::optional<size_t> {
+        const size_t node = id.stage_id == 10 && id.attempt_id == 0 ? 0 : 1;
+        if (!candidates[node].available || candidates[node].occupied >= candidates[node].worker.slots) return {};
+        return node;
+    };
+    TaskSchedulerImpl scheduler("dag", root / "tasks", {}, placement, callbacks, std::move(backend));
     scheduler.initialize({}, false);
     auto request = [&](uint32_t id) {
         const auto stage = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == id; });
@@ -197,12 +213,26 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     };
     hooks.publish = [&](StageExecutionIdentity execution, const auto &results, bool parents_ready) {
         for (const auto &result : results) selected[execution.stage_id] = result;
-        check(parents_ready && selected.count(execution.stage_id), "incomplete Stage published");
+        check((parents_ready || worker_loss) && selected.count(execution.stage_id), "incomplete Stage published");
         check(gate->published.insert(execution.stage_id).second, "Stage completed twice");
         journal.complete(execution); return true;
     };
     hooks.failed = [&](StageExecutionIdentity execution, const auto &, const auto &detail) {
         journal.fail(execution, false, detail);
+    };
+    unsigned worker_loss_events = 0;
+    if (worker_loss) hooks.worker_lost = [&](const SchedulingWorker &worker) {
+        check(worker.incarnation == "instance", "loss revoked replacement Worker");
+        ++worker_loss_events;
+        std::vector<uint32_t> affected;
+        if (selected.count(10)) {
+            const auto identity = selected.at(10).identity;
+            invalidate_attempt_selection(root / "tasks", identity);
+            scheduler.invalidate(identity, "test Worker membership lost");
+            selected.erase(10); gate->published.erase(10); journal.invalidate(10);
+            ++invalidations; affected.push_back(10);
+        }
+        return affected;
     };
     hooks.input_lost = [&](const RemoteTask &failed, uint32_t) -> std::optional<uint32_t> {
         ++repairs;
@@ -224,10 +254,13 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
         scheduler.abandon(true); journal.abort(true); return;
     }
     dag.run(scheduler, hooks);
-    check(gate->maximum_active == (shared_failure?3u:2u) && gate->published.size() == (shared_failure?5u:4u) && gate->active.empty(), "branched DAG did not converge");
+    check(gate->maximum_active == (shared_failure?3u:2u) && gate->published.size() == (shared_failure?5u:scenario == RecoveryScenario::WorkerLossNoDemand?3u:4u) && gate->active.empty(), "branched DAG did not converge");
     check(load_attempt_checkpoints(root / "tasks", "dag").size() == (shared_failure ? 8u : repair_failure ? 6u : 4u), "event pump lost durable selections");
     check(repairs == (shared_failure ? 2u : repair_failure ? 1u : 0u), "unexpected dependency repair count");
-    check(invalidations == (repair_failure ? 1u : 0u), "stale shared consumer invalidated a replacement producer");
+    check(invalidations == (repair_failure || worker_loss ? 1u : 0u), "stale shared consumer invalidated a replacement producer");
+    check(worker_loss_events == (worker_loss ? 1u : 0u), "Worker loss event duplicated or missing");
+    if (scenario == RecoveryScenario::WorkerLossNoDemand)
+        check(!gate->producer_recomputed, "completed downstream caused unnecessary upstream repair");
     const auto empty = scheduler.submit_tasks({99, 1}, {});
     const auto events = scheduler.poll();
     check(events.size() == 1 && events[0].task_set == empty && events[0].results.empty(), "restored-only Stage did not finish");
@@ -316,14 +349,95 @@ void retired_rounds(const fs::path &root, bool executor_loss = false) {
     rejects([&] { scheduler.submit_tasks({2,1},{simulated_task("retire",2,0)}); });
     check(remote->active.empty(), "cancelled scheduler dispatched new work");
 }
+// Two selected partitions are still inside an unfinished TaskSet when their
+// producing session disappears. They must not leak into the completion event.
+class SelectedLossBackend final : public SchedulerBackend {
+public:
+    std::vector<SchedulingNode> nodes{{{"127.0.0.1",1},"old",true,3}, {{"127.0.0.1",1},"new",true,3}};
+    unsigned selected = 0;
+    bool lost = false;
+    void initialize(const std::vector<Endpoint> &, bool) override {}
+    void refresh() override {
+        if (selected == 2 && !lost) {
+            lost = true; nodes[0].alive = false; nodes[0].outputs_lost = true;
+        }
+    }
+    std::vector<SchedulingNode> &workers() override { return nodes; }
+    void submit(size_t, const RemoteTask &) override {}
+    void cancel(size_t, const TaskIdentity &) override {}
+    RemoteStatus status(size_t node, const TaskIdentity &id) override {
+        if (id.task_id == 2 && !lost) return {"running",1,{},{},{}};
+        check(node == 1 || !lost, "old session selected a late output");
+        ++selected;
+        return {"succeeded",1,{},ResultManifest{id,TaskOperation::ScanProject,
+            {{0,fs::path("/objects")/(remote_task_key(id)+"-part-0"),1,100}}},{}};
+    }
+};
+void selected_worker_loss(const fs::path &root) {
+    auto backend = std::make_unique<SelectedLossBackend>();
+    NetworkSchedulingCallbacks callbacks;
+    callbacks.check_cancelled = [] {};
+    callbacks.submit_fenced = [](const auto &action) { action(); };
+    callbacks.prepare_result = [](const auto &, const auto &, const auto &) {
+        return PreparedTaskResult{{},{std::string(64,'a')},[] {}};
+    };
+    callbacks.event = [](const auto &) {};
+    SchedulingHooks placement;
+    placement.place = [](const auto &candidates, size_t, const TaskIdentity &id) -> std::optional<size_t> {
+        const size_t node = id.task_id < 2 && id.attempt_id == 0 ? 0 : 1;
+        if (!candidates[node].available || candidates[node].occupied >= candidates[node].worker.slots) return {};
+        return node;
+    };
+    TaskSchedulerImpl scheduler("batch",root / "tasks",{},placement,callbacks,std::move(backend));
+    scheduler.initialize({},false);
+    scheduler.submit_tasks({1,1},{simulated_task("batch",1,0),simulated_task("batch",1,1),simulated_task("batch",1,2)});
+    unsigned losses = 0;
+    std::vector<TaskSetEvent> done;
+    for (unsigned i = 0; i < 12 && done.empty(); ++i) {
+        done = scheduler.poll();
+        for (const auto &worker : scheduler.take_worker_losses()) {
+            check(worker.incarnation == "old", "loss crossed session identity at same address");
+            ++losses;
+            for (uint32_t task : {0u,1u}) {
+                invalidate_attempt_selection(root / "tasks",{"batch",1,task,0});
+                scheduler.invalidate({"batch",1,task,0},"test selected Worker lost");
+            }
+        }
+    }
+    check(losses == 1 && done.size() == 1 && done[0].kind == TaskSetEventKind::Completed &&
+        done[0].results.size() == 3, "batch Worker loss did not converge");
+    for (const auto &result : done[0].results)
+        check(result.identity.attempt_id == (result.identity.task_id < 2 ? 1u : 0u), "lost output retained or healthy sibling rerun");
+    check(scheduler.poll().empty() && scheduler.take_worker_losses().empty(), "duplicate Worker loss event");
+}
+void membership_loss_classification() {
+    SchedulingWorker old{{"127.0.0.1",1},"old","r1",2};
+    SchedulingWorker replacement{{"127.0.0.1",1},"new","r2",2};
+    std::vector<SchedulingWorker> discovered{old};
+    bool valid = true;
+    SchedulingHooks hooks;
+    hooks.discover = [&] { return discovered; };
+    hooks.valid = [&](const auto &worker) { return worker.incarnation == "new" || valid; };
+    NetworkSchedulerBackend backend(500,hooks);
+    backend.initialize({},false);
+    discovered.clear(); // Drain: no offers, but registration remains valid.
+    backend.refresh();
+    check(!backend.workers()[0].schedulable && !backend.workers()[0].outputs_lost, "drain revoked outputs");
+    valid = false; discovered = {replacement}; backend.refresh();
+    check(backend.workers().size() == 2 && backend.workers()[0].outputs_lost &&
+        !backend.workers()[1].outputs_lost && backend.workers()[1].schedulable, "membership replacement lost session fencing");
+}
 int main() {
     const auto root = fs::temp_directory_path() / ("cspark-control-" + std::to_string(getpid()));
     try {
         fs::create_directories(root);
+        membership_loss_classification(); selected_worker_loss(root / "batch-loss");
         fifo(); stages(root); dag_scheduling(root / "dag"); dag_scheduling(root / "repair", RecoveryScenario::SingleLoss);
         dag_scheduling(root / "shared-stale", RecoveryScenario::StaleConsumer);
         dag_scheduling(root / "shared-simultaneous", RecoveryScenario::ConcurrentConsumers);
         dag_scheduling(root / "cancel-repair", RecoveryScenario::Cancel);
+        dag_scheduling(root / "worker-loss", RecoveryScenario::WorkerLoss);
+        dag_scheduling(root / "worker-loss-no-demand", RecoveryScenario::WorkerLossNoDemand);
         retired_rounds(root / "retire"); retired_rounds(root / "executor-loss", true);
         fs::remove_all(root);
         std::cout << "PASS FIFO, stage epochs, simultaneous branches, dependency publication, incremental child scheduling and capacity\n";

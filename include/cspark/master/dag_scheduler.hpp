@@ -19,6 +19,8 @@ public:
         // Invalidate only the exact input Attempt still selected; nullopt means
         // a stale fetch has already been repaired. External input loss throws.
         std::function<std::optional<uint32_t>(const RemoteTask &, uint32_t)> input_lost;
+        // Batch-revoke only outputs owned by this exact membership generation.
+        std::function<std::vector<uint32_t>(const SchedulingWorker &)> worker_lost;
     };
     explicit DAGScheduler(const ExecutionPlan &plan);
     void run(TaskSchedulerImpl &scheduler, const Callbacks &callbacks);
@@ -31,6 +33,8 @@ private:
         std::optional<Submission> current;
     };
     bool parents_ready(const Stage &stage) const;
+    uint32_t result_stage_;
+    std::set<uint32_t> required_stages() const;
     std::vector<uint32_t> order_;
     std::map<uint32_t, Stage> stages_;
 };

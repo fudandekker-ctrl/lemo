@@ -79,10 +79,34 @@ uint64_t TaskSchedulerImpl::submit_tasks(StageExecutionIdentity execution, std::
     latest_round_[execution.stage_id] = execution.round;
     return id;
 }
+std::vector<SchedulingWorker> TaskSchedulerImpl::take_worker_losses() {
+    auto losses = std::move(worker_losses_);
+    worker_losses_.clear();
+    return losses;
+}
 std::vector<TaskSetEvent> TaskSchedulerImpl::poll() {
     callbacks_.check_cancelled();
     backend_->refresh();
     const auto &nodes = backend_->workers();
+    for (size_t n = 0; n < nodes.size(); ++n) {
+        const auto &node = nodes[n];
+        if (!node.outputs_lost || !reported_worker_losses_.emplace(
+                node.endpoint.str(), node.incarnation, node.registration).second) continue;
+        worker_losses_.push_back(node.descriptor());
+        // Completed partitions can still belong to an unfinished TaskSet.
+        // Revoke those selections before advance/results can publish them.
+        for (auto &entry : task_sets_) {
+            auto &manager = *entry.second;
+            for (size_t i = 0; i < manager.tasks_.size(); ++i) {
+                auto &task = manager.tasks_[i];
+                if (task.node != n || !task.selected || manager.requests_[i].publication) continue;
+                task.selected.reset();
+                task.active = false;
+                task.submitted = false;
+                task.waiting_since = std::chrono::steady_clock::now();
+            }
+        }
+    }
     std::vector<uint32_t> occupied(nodes.size(), 0);
     // Retired TaskSets still own resources until terminal status is confirmed.
     for (const auto &entry : task_sets_) for (const auto &task : entry.second->tasks_)

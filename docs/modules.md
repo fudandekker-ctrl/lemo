@@ -129,10 +129,14 @@ LocalPlan 的输入继续由 WorkerServer 准备文件或固定 URI，`LocalInpu
 
 ## S03 查询级输出跟踪
 
-`master/output_tracker.hpp` / `master/query/output_tracker.cpp` 属于 master/query。OutputTracker 持有每个逻辑任务唯一有效的选中结果、Worker 启动/注册身份、物理块及镜像位置、字节和内容摘要、变更 epoch；MaterializationState 成为其内部完整阶段统计派生视图。Coordinator 不再另外维护 completed 与 stage_outputs；只保留调度围栏回调到 DAG 事件之间的短期待收集队列。输入绑定、精确失效、最终输出及统计读取统一使用 Tracker。Tracker 不探测存储、不选 Attempt、不决定依赖补算；调度、DAG 和验证过的持久检查点继续承担原职责。表发布类型供既有接口复用，不因此取得表提交权。见 [S03 记录](work-items/S03-output-tracker.md)。
+`master/output_tracker.hpp` / `master/query/output_tracker.cpp` 属于 master/query。OutputTracker 持有每个逻辑任务唯一有效的选中结果、Worker 启动/注册身份、Worker 物理块位置、字节和内容摘要、变更 epoch；MaterializationState 成为其内部完整阶段统计派生视图。Coordinator 不再另外维护 completed 与 stage_outputs；只保留调度围栏回调到 DAG 事件之间的短期待收集队列。输入绑定、精确失效、最终输出及统计读取统一使用 Tracker。Tracker 不探测存储、不选 Attempt、不决定依赖补算；调度、DAG 和验证过的持久检查点继续承担原职责。表发布类型供既有接口复用，不因此取得表提交权。见 [S03 记录](work-items/S03-output-tracker.md)。
 
 ## S04 Shuffle 文件实现交接
 
 `master/shuffle_manager.hpp` / `master/query/shuffle_manager.cpp` 持有查询级 Exchange 布局登记和 Active/Retiring/Released 状态；BlockResolver 通过 OutputTracker 解析生产任务、端口和桶，也提供生产者/桶集合的完整块范围接口。布局登记不复制有效输出权威，不改调度选择或 DAG 恢复。Coordinator 在关闭文件服务并等待在途读取退出后释放登记和运行输出元数据；远程 Worker 仍遵循原 close_query 确认及未知占用规则。
 
 `worker/shuffle_io.hpp` / `worker/shuffle_io.cpp` 承接现有文件 Reader 与 LocalPlan 输出 Writer。Reader 使用通用 RpcClient 下载、主/镜像回退和带输入索引的 FetchFailure；URI 与空输入仍走原绑定。Writer 持有单端口布局与候选文件，复用 executor 的 ParquetOutputWriter；Task 仍负责所有端口完整验收和目录发布，WorkerServer 仍负责远程对象发布。接口未冻结第三方插件 ABI，也没有引入独立 Shuffle 服务。见 [S04 实现记录](work-items/S04-shuffle-handoff.md)；本次按用户要求未运行测试。
+
+### Worker 失联与输出失效
+
+NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Registry valid 围栏识别注册过期/替换，direct endpoint 通过独立周期健康探测识别实例更换或连续不可达。TaskSchedulerImpl 按 endpoint/incarnation/registration 去重失效通知，在推进任务集前撤销未完成 TaskSet 中该节点已选中的非持久分区，继续保留未知终止的资源占用语义。DAGScheduler 将通知交给 Coordinator，后者批量撤销 Tracker 和待交接的完整 Attempt、写持久失效记录；DAG 从未完成结果向上寻找缺失依赖，完成下游不因上游文件丢失而失效。已确认远端表发布不参与 Worker 输出撤销。该切片仅编译/静态检查，未运行测试，见[实现记录](work-items/worker-output-loss.md)。

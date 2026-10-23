@@ -107,6 +107,10 @@ void TaskSetManager::advance(TaskSchedulerImpl &scheduler, std::vector<uint32_t>
         auto &state = running[i];
         if (zombie_) break;
         if (state.selected) continue;
+        if (state.active && nodes_[state.node].outputs_lost) {
+            lose(i, "Worker membership/session confirmed lost");
+            continue;
+        }
         auto &request = requests[i];
         if (!state.active) {
             check(state.tries < options_.max_attempts, "attempt limit reached");

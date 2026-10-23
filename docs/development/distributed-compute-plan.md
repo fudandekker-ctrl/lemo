@@ -35,7 +35,7 @@ flowchart TB
 | 边界 | 现有实现 | 主要差距 |
 |---|---|---|
 | 计算图与执行规划 | 类型化 Dataset/Operator、窄依赖、ShuffleDependency、Hash/Broadcast/Gather、Stage/Task | 逐项核对 Stage 边界、读取规格及任务生成；有功能不表示完整移植 |
-| DAG 与失败恢复 | S01 正常推进，S02 FetchFailed 事件、缺失任务重提、旧轮次围栏 | 固定图为主；未覆盖完整 ActiveJob、共享 Stage 和缓存依赖 |
+| DAG 与失败恢复 | S01 正常推进，S02 FetchFailed 事件、缺失任务重提、旧轮次围栏 | 已接 Worker 失效整批撤销和结果依赖驱动的补算，尚未运行验证，见[本次记录](../work-items/worker-output-loss.md)；未覆盖完整 ActiveJob、共享 Stage 和缓存依赖 |
 | 任务调度 | 单 Query 多 TaskSet；Attempt、取消、基础设施重试；跨 Query 共享 FIFO/Registry | 每 Query 一个 TaskScheduler；失败体系及资源事件路径仍有适配 |
 | Backend / 集群 | 注册心跳、启动实例隔离、原子预留、未知派发核对 | 同步 RPC 轮询；不等同 Spark 的全部资源 offer / 状态回报机制 |
 | 输出跟踪 | S03 查询级 OutputTracker 统一有效任务输出、位置/摘要/epoch，物化统计为内部派生视图 | 本地接口已落地，验证见 [S03](../work-items/S03-output-tracker.md)；不是独立 Tracker 服务或 Worker 缓存协议 |

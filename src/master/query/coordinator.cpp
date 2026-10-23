@@ -470,6 +470,31 @@ struct NetworkCoordinator::Impl {
         };
         DAGScheduler dag(plan);
         DAGScheduler::Callbacks dag_callbacks;
+        dag_callbacks.worker_lost = [&](const SchedulingWorker &worker) {
+            check_cancelled();
+            std::set<uint32_t> affected;
+            for (const auto &identity : outputs.outputs_on_worker(worker.endpoint, worker.incarnation)) {
+                const auto *selected = outputs.selected(identity.stage_id, identity.task_id);
+                if (!selected || selected->publication || selected->worker.registration != worker.registration) continue;
+                if (invalidate_selected(identity, "Worker instance lost; selected output revoked"))
+                    affected.insert(identity.stage_id);
+            }
+            // Selected partitions of a still-running TaskSet have not yet been
+            // handed to Tracker. Fence their durable records and pending handoff too.
+            for (auto it = pending_selections.begin(); it != pending_selections.end();) {
+                const auto &selected = it->second;
+                if (selected.publication || selected.worker.endpoint.str() != worker.endpoint.str() ||
+                    selected.worker.incarnation != worker.incarnation || selected.worker.registration != worker.registration) {
+                    ++it;
+                    continue;
+                }
+                invalidate_attempt_selection(job / "tasks", selected.local.identity);
+                task_scheduler->invalidate(selected.local.identity, "Worker instance lost before Stage publication");
+                affected.insert(selected.local.identity.stage_id);
+                it = pending_selections.erase(it);
+            }
+            return std::vector<uint32_t>(affected.begin(), affected.end());
+        };
         dag_callbacks.submit = [&](uint32_t id) {
             check_cancelled();
             const auto &planned = find_stage(id);
@@ -501,8 +526,11 @@ struct NetworkCoordinator::Impl {
                 if (candidate) {
                     bool available = false;
                     try {
-                        available = NetworkClient(candidate->worker, std::max(3000, options.rpc_timeout_ms))
-                            .output_hashes(candidate->incarnation, *candidate->selected) == candidate->output_sha256;
+                        const SchedulingWorker owner{candidate->worker, candidate->incarnation,
+                            candidate->request ? candidate->request->registration : "", 0};
+                        available = (!scheduling.valid || scheduling.valid(owner)) &&
+                            NetworkClient(candidate->worker, std::max(3000, options.rpc_timeout_ms))
+                                .output_hashes(candidate->incarnation, *candidate->selected) == candidate->output_sha256;
                     } catch (const NetworkError &) {
                         // Lost Worker/output: retain lineage and resubmit this producer.
                     }
@@ -528,10 +556,12 @@ struct NetworkCoordinator::Impl {
             const auto execution = stage_executions->begin(id, task_ids);
             return DAGScheduler::Submission{execution, task_scheduler->submit_tasks(execution, std::move(requests))};
         };
-        dag_callbacks.publish = [&](StageExecutionIdentity execution, const std::vector<ResultManifest> &manifests, bool parents_ready) {
+        dag_callbacks.publish = [&](StageExecutionIdentity execution, const std::vector<ResultManifest> &manifests, bool /*parents_ready*/) {
             collect_selected(execution, manifests);
             const auto &planned = find_stage(execution.stage_id);
-            if (!parents_ready || outputs.selected_count(execution.stage_id) != planned.tasks.size()) {
+            // Already computed outputs remain valid when their source files are
+            // subsequently lost. Only missing output partitions require repair.
+            if (outputs.selected_count(execution.stage_id) != planned.tasks.size()) {
                 stage_executions->fail(execution, false, "repair subset finished; waiting for missing output or parent");
                 return false;
             }

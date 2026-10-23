@@ -4,6 +4,8 @@
 #include "cspark/master/task_set_manager.hpp"
 #include <map>
 #include <memory>
+#include <set>
+#include <tuple>
 
 namespace cspark {
 // Prepared data has been validated but is not selected until the scheduler
@@ -38,6 +40,7 @@ public:
         std::vector<RemoteAttempt> history);
     uint64_t submit_tasks(StageExecutionIdentity execution, std::vector<RemoteTask> requests);
     std::vector<TaskSetEvent> poll();
+    std::vector<SchedulingWorker> take_worker_losses();
     ~TaskSchedulerImpl();
     // Isolated compatibility entry point; FetchFailed requires DAGScheduler.
     std::vector<ResultManifest> run(std::vector<RemoteTask> requests, uint64_t stage_round = 0);
@@ -56,6 +59,8 @@ private:
     SchedulingHooks scheduling_;
     NetworkSchedulingCallbacks callbacks_;
     std::unique_ptr<SchedulerBackend> backend_;
+    std::set<std::tuple<std::string, std::string, std::string>> reported_worker_losses_;
+    std::vector<SchedulingWorker> worker_losses_;
     uint64_t next_task_set_ = 0;
     std::map<uint32_t, uint64_t> latest_round_;
     std::map<uint64_t, std::shared_ptr<TaskSetManager>> task_sets_;

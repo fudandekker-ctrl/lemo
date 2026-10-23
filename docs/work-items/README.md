@@ -6,6 +6,7 @@
 
 | 切片 | 范围 | 交付与证据 |
 |---|---|---|
+| Worker 输出失效 | 实例/注册失效通知、整批撤销、按需补算；未运行测试 | [实现记录](worker-output-loss.md) |
 | S05 Worker 直传 | 移除 Master 中间输出镜像、元数据确认与丢失重算；未运行测试 | [实现记录](S05-worker-exchange.md) |
 | S04 Shuffle 交接 | 查询级布局/释放、BlockResolver、文件 Reader 和直接 Writer 接口；未运行测试 | [实现记录](S04-shuffle-handoff.md) |
 | S03 输出跟踪 | 查询级有效输出、位置/摘要/版本、统一输入查询与精确失效 | [实现与验证](S03-output-tracker.md) |
