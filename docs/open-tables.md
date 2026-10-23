@@ -65,9 +65,11 @@ Hudi 建表使用 Avro 用户 Schema，例如：
 
 适配进程捕获 completed timeline，拒绝 pending actions，取得同一 instant 的用户 Schema，用原生 FileSystemView 选择可见 base files。读取记录保存 instant、Schema、配置指纹、精确原文件及内容 SHA-256。
 
-当前 Worker 要求物理列与输入契约完全匹配，而 Hudi base files 包含 `_hoodie_*` 字段。原型在适配进程内以原生 Parquet/Avro reader 投影用户列，生成 `<receipt>.data/` 的不可变扫描文件，随后由现有 Worker 计算。没有放宽 Worker Schema 校验。
+当前默认读取直接交付原生 COW Parquet。适配进程只取得原生文件清单、footer 物理 Schema 和内容指纹；CLI 在编译后为来源输入加入类型化物理列→用户列投影，保留用户稳定字段身份，Worker 按现有严格列名/类型校验扫描。`_hoodie_*` 不进入 SQL 可见 Schema；未修改公共计划、任务协议或 Worker 算子。
 
-这会增加一次完整读取、落盘及磁盘占用；不是零拷贝或性能实现。默认 receipt 为 `<JOB>.source`，另有 `.wire` 和 `.data/`；复用 `--read-receipt /absolute/previous-job.source` 可读原固定集合，不重新解析 latest。重放校验原文件、扫描文件和配置；缺失或变化则拒绝。读取记录及扫描文件需由使用者在查询及重试结束后管理，当前不自动回收。
+默认 receipt 为 `<JOB>.source`，对应 `.wire` 为 `CSPARK_HUDI_READ 2`，不再生成 `.data/` 用户列副本。固定清单复用 `--read-receipt /absolute/previous-job.source`；任务重试不重新解析 latest。文件 SHA-256 仍会读取原文件字节，且本地来源仍沿用 master→Worker 文件传输，不表示零拷贝、无预读或性能优化已完成。
+
+所有文件的物理 Schema 须一致；用户列按名称和准确类型映射，只接受已知 Hudi 元字段。旧 v1 投影读取记录及其已有扫描文件继续可读，不自动转换或重新生成。配置、原文件或旧扫描副本变化/缺失时拒绝。读取记录由使用者管理，当前不自动回收。
 
 ## 写入、确认与恢复
 

@@ -3,6 +3,8 @@
 import argparse
 import json
 import os
+import hashlib
+import shlex
 from pathlib import Path
 import subprocess
 import tempfile
@@ -91,6 +93,23 @@ def main():
         query('hudi-sql', 'read-one', '--table', table)
         assert bag(root / 'read-one/result.parquet') == bag(source)
         receipt = root / 'read-one.source'
+        wire = Path(str(receipt) + '.wire').read_text().splitlines()
+        assert wire[0] == 'CSPARK_HUDI_READ 2'
+        native_files = list(map(Path, shlex.split(wire[3])[1:]))
+        assert native_files and all(file.is_relative_to(table) for file in native_files)
+        assert not Path(str(receipt) + '.data').exists(), 'direct reads must not materialize projected copies'
+        saved_plan = (root / 'read-one/execution.plan').read_text()
+        assert '_hoodie_record_key' in saved_plan and all(str(file) in saved_plan for file in native_files)
+        # Keep old v1 projected receipts readable, without regenerating them.
+        legacy = root / 'legacy.source'
+        props = receipt.read_text().replace('read.mode=direct', 'read.mode=projected')
+        for i, file in enumerate(native_files):
+            projected = root / f'legacy-{i}.parquet'
+            pq.write_table(pq.read_table(file, columns=['user_id', 'amount']), projected)
+            props += f'\nscan.{i}={projected}\nscan.sha.{i}={hashlib.sha256(projected.read_bytes()).hexdigest()}\n'
+        legacy.write_text(props)
+        query('hudi-sql', 'read-legacy', '--table', table, '--read-receipt', legacy)
+        assert bag(root / 'read-legacy/result.parquet') == bag(source)
         # Native Spark updates existing COW file groups; frozen files must remain.
         update = fixture('update.parquet', [1, 4], [99, 40])
         run([oracle, 'upsert', table, update, 'user_id'])
@@ -99,6 +118,14 @@ def main():
         assert bag(root / 'read-two/result.parquet') == bag(expected)
         query('hudi-sql', 'read-old', '--table', table, '--read-receipt', receipt)
         assert bag(root / 'read-old/result.parquet') == bag(source)
+        # Fixed sources cannot silently accept changed bytes or switch to latest.
+        original = native_files[0].read_bytes()
+        try:
+            native_files[0].write_bytes(original + b'changed')
+            query('hudi-sql', 'reject-mutated-source', '--table', table, '--read-receipt', receipt, ok=False)
+            assert not (root / 'reject-mutated-source').exists()
+        finally:
+            native_files[0].write_bytes(original)
         # Same logical ID cannot be reused from another directory/query.
         run([bridge, 'write', table, root / 'duplicate-operation', 'insert-one', source], ok=False)
         run([binary, 'hudi-resume', table, opdir])

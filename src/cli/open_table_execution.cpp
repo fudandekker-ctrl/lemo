@@ -4,6 +4,7 @@
 #include "cspark/master/coordinator.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include "cspark/table/table.hpp"
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -12,6 +13,7 @@
 #include <iomanip>
 #include <iostream>
 #include <spawn.h>
+#include <set>
 #include <stdexcept>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -55,12 +57,13 @@ void bridge(std::vector<std::string> args) {
     require(waited == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
             "Hudi bridge failed; retain input/operation and use hudi-status before retry");
 }
-TableDefinition hudi_source(const fs::path &table, const fs::path &receipt) {
+TableDefinition hudi_source(const fs::path &table, const fs::path &receipt, Schema &physical) {
     bridge({"read", table.string(), receipt.string()});
     std::ifstream in(receipt.string() + ".wire");
     std::string magic; unsigned version = 0;
-    require(bool(in >> magic >> version) && magic == "CSPARK_HUDI_READ" && version == 1, "invalid Hudi read response");
+    require(bool(in >> magic >> version) && magic == "CSPARK_HUDI_READ" && (version == 1 || version == 2), "invalid Hudi read response");
     TableDefinition source; source.schema = metadata_schema(in);
+    physical = version == 2 ? metadata_schema(in) : source.schema;
     size_t count = 0; require(bool(in >> count) && count <= 10000, "invalid Hudi source count");
     for (size_t i = 0; i < count; ++i) {
         std::string file; require(bool(in >> std::quoted(file)), "truncated Hudi file list");
@@ -73,6 +76,48 @@ TableDefinition hudi_source(const fs::path &table, const fs::path &receipt) {
     // The connector receipt owns instant semantics. Do not fabricate an Iceberg
     // SourceSnapshot; the exact definition below is shared by compile and lower.
     return source;
+}
+void bind_hudi_scan(ExecutionPlan &plan, const TableDefinition &source, Schema physical) {
+    if (source.empty_source || physical == source.schema) return;
+    // Stable logical IDs belong to SQL. Physical IDs are port-local and may
+    // include Hudi metadata. Keep their conversion in this connector entry.
+    for (const auto &field : source.schema) {
+        auto found = std::find_if(physical.begin(), physical.end(), [&](const auto &p) { return p.name == field.name; });
+        require(found != physical.end() && found->type == field.type, "Hudi physical column differs from logical schema");
+        found->nullable = field.nullable;
+    }
+    const std::set<fs::path> files(source.files.begin(), source.files.end());
+    for (auto &stage : plan.stages) {
+        require(bool(stage.local_plan), "direct Hudi scan requires typed local plans");
+        auto &local = *stage.local_plan;
+        std::set<uint32_t> ports;
+        for (const auto &task : stage.tasks) for (const auto &port : task.input_ports) {
+            if (port.kind != PartitionReadKind::Source) continue;
+            for (auto index : port.inputs) {
+                const auto &input = task.inputs.at(index);
+                require(!input.producer && input.uri.empty() && files.count(input.file), "unexpected Hudi source binding");
+            }
+            ports.insert(port.port);
+        }
+        if (ports.empty()) continue;
+        for (auto &port : local.inputs) if (ports.count(port.id)) {
+            require(port.schema == source.schema, "stale Hudi logical input schema"); port.schema = physical;
+        }
+        uint32_t next = 0;
+        for (const auto &node : local.nodes) { require(node.id < UINT32_MAX, "local node identity exhausted"); next = std::max(next, node.id + 1); }
+        std::vector<LocalPlanNode> scans;
+        for (auto &node : local.nodes) if (node.kind == LocalNodeKind::Input && ports.count(node.input_port)) {
+            auto scan = node; scan.id = next++; scan.schema = physical; scans.push_back(scan);
+            node.kind = LocalNodeKind::Project; node.input_port = 0; node.children = {scan.id};
+            for (const auto &field : node.schema) {
+                const auto found = std::find_if(physical.begin(), physical.end(), [&](const auto &p) { return p.name == field.name; });
+                node.expressions.push_back(std::make_shared<const BoundExpression>(BoundExpression{
+                    ExpressionKind::Column, found->type, found->nullable, 0, found->id, {}, found->name, 0, {}}));
+            }
+        }
+        local.nodes.insert(local.nodes.end(), scans.begin(), scans.end());
+    }
+    validate_plan(plan);
 }
 }
 bool run_open_table_cli(int argc, char **argv) {
@@ -111,9 +156,11 @@ bool run_open_table_cli(int argc, char **argv) {
     require(hudi ? (!table.empty() && output.empty() && (mode.empty() || mode == "bulk-insert") && mode.empty() == operation.empty()) :
         (table.empty() && mode.empty() && operation.empty() && !inputs.empty()), "unsupported table/write options");
     require(output.empty() || !fs::exists(output), "file output already exists; no overwrite/transaction implied");
-    auto source = inputs.empty() ? hudi_source(table, receipt) : discover_parquet_table(inputs);
+    Schema physical;
+    auto source = inputs.empty() ? hudi_source(table, receipt, physical) : discover_parquet_table(inputs);
     TableCatalog tables{{alias, source}};
-    const auto plan = compile_sql(sql, tables, 2);
+    auto plan = compile_sql(sql, tables, 2);
+    if (!physical.empty()) bind_hudi_scan(plan, source, physical);
     NetworkCoordinator coordinator(job, workers);
     const auto result = coordinator.execute(plan);
     if (!mode.empty()) {

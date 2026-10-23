@@ -21,9 +21,10 @@ import org.apache.hudi.common.util.Option;
 import org.apache.hudi.config.HoodieWriteConfig;
 import org.apache.hudi.storage.hadoop.HadoopStorageConfiguration;
 import org.apache.parquet.avro.AvroParquetReader;
-import org.apache.parquet.avro.AvroParquetWriter;
+import org.apache.parquet.avro.AvroSchemaConverter;
 import org.apache.parquet.hadoop.ParquetReader;
-import org.apache.parquet.hadoop.ParquetWriter;
+import org.apache.parquet.hadoop.ParquetFileReader;
+import org.apache.parquet.hadoop.util.HadoopInputFile;
 
 import java.io.*;
 import java.nio.channels.FileChannel;
@@ -137,30 +138,18 @@ public final class Main {
     private static Schema schema(HoodieTableMetaClient m) throws Exception {
         Schema s = new TableSchemaResolver(m).getTableAvroSchema(false); validate(s); return s;
     }
-    private static void project(Path source, Path destination, Schema schema) throws Exception {
-        // The current Worker intentionally requires an exact physical schema.
-        // Keep Hudi meta-field handling inside this prototype instead of
-        // weakening every Worker scan's schema validation.
-        directories(destination.getParent());
-        Path temporary = Files.createTempFile(destination.getParent(), ".project-", ".parquet");
-        try {
-            try (ParquetReader<GenericRecord> reader = AvroParquetReader.<GenericRecord>builder(new org.apache.hadoop.fs.Path(source.toUri())).withConf(CONF).build();
-                 ParquetWriter<GenericRecord> writer = AvroParquetWriter.<GenericRecord>builder(new org.apache.hadoop.fs.Path(temporary.toUri()))
-                     .withSchema(schema).withConf(CONF).withWriteMode(org.apache.parquet.hadoop.ParquetFileWriter.Mode.OVERWRITE).build()) {
-                GenericRecord row;
-                while ((row = reader.read()) != null) {
-                    org.apache.avro.generic.GenericData.Record projected = new org.apache.avro.generic.GenericData.Record(schema);
-                    for (Schema.Field f : schema.getFields()) {
-                        require(row.getSchema().getField(f.name()) != null && kind(row.getSchema().getField(f.name()).schema()) == kind(f.schema()), "physical schema mismatch");
-                        Object value = row.get(f.name()); require(value != null || f.schema().isNullable(), "NULL in required source column"); projected.put(f.name(), value);
-                    }
-                    writer.write(projected);
-                }
+    private static Schema physicalSchema(Path file, Schema user) throws Exception {
+        try (ParquetFileReader reader = ParquetFileReader.open(HadoopInputFile.fromPath(new org.apache.hadoop.fs.Path(file.toUri()), CONF))) {
+            Schema physical = new AvroSchemaConverter().convert(reader.getFooter().getFileMetaData().getSchema());
+            Set<String> metadata = Set.of("_hoodie_commit_time", "_hoodie_commit_seqno", "_hoodie_record_key", "_hoodie_partition_path", "_hoodie_file_name");
+            for (Schema.Field field : physical.getFields()) {
+                if (user.getField(field.name()) != null) {
+                    require(kind(field.schema()) == kind(user.getField(field.name()).schema()), "physical user type mismatch");
+                } else require(metadata.contains(field.name()) && kind(field.schema()) == 3, "unsupported physical metadata column");
             }
-            try (FileChannel file = FileChannel.open(temporary, StandardOpenOption.WRITE)) { file.force(true); }
-            Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE);
-            try (FileChannel dir = FileChannel.open(destination.getParent(), StandardOpenOption.READ)) { dir.force(true); }
-        } finally { Files.deleteIfExists(temporary); }
+            for (Schema.Field field : user.getFields()) require(physical.getField(field.name()) != null, "physical user column missing");
+            return physical;
+        }
     }
     private static void read(Path table, Path receipt) throws Exception {
         Properties p;
@@ -185,24 +174,33 @@ public final class Main {
             }
             Collections.sort(files); require(files.size() <= 10000, "too many files");
             p.setProperty("count", Integer.toString(files.size()));
+            p.setProperty("read.mode", "direct");
+            String physical = files.isEmpty() ? schemaWire(s) : null;
             for (int i = 0; i < files.size(); ++i) {
                 Path f = local(files.get(i));
                 require(f.startsWith(table) && f.toString().endsWith(".parquet"), "external/non-Parquet file unsupported");
                 p.setProperty("file." + i, f.toString()); p.setProperty("sha." + i, sha(f));
-                Path projected = path(receipt + ".data").resolve(i + "-" + p.getProperty("sha." + i) + ".parquet");
-                require(!Files.exists(projected), "incomplete read preparation: retain artifacts and choose a new receipt");
-                project(f, projected, s);
-                require(sha(f).equals(p.getProperty("sha." + i)), "source changed during read preparation");
-                p.setProperty("scan." + i, projected.toString()); p.setProperty("scan.sha." + i, sha(projected));
+                String current = schemaWire(physicalSchema(f, s));
+                require(physical == null || physical.equals(current), "mixed physical schemas unsupported"); physical = current;
             }
+            p.setProperty("physical.schema.wire", physical);
             save(receipt, p);
         }
-        StringBuilder wire = new StringBuilder("CSPARK_HUDI_READ 1\n").append(schemaWire(new Schema.Parser().parse(p.getProperty("schema"))));
+        boolean direct = "direct".equals(p.getProperty("read.mode"));
+        Schema user = new Schema.Parser().parse(p.getProperty("schema")); validate(user);
+        StringBuilder wire = new StringBuilder("CSPARK_HUDI_READ " + (direct ? "2" : "1") + "\n").append(schemaWire(user));
+        if (direct) wire.append('\n').append(p.getProperty("physical.schema.wire"));
         int count = Integer.parseInt(p.getProperty("count")); require(count >= 0 && count <= 10000, "invalid read record count"); wire.append('\n').append(count);
         for (int i = 0; i < count; ++i) {
             Path f = path(p.getProperty("file." + i)); require(sha(f).equals(p.getProperty("sha." + i)), "fixed read file changed or unavailable");
-            Path projected = path(p.getProperty("scan." + i)); require(sha(projected).equals(p.getProperty("scan.sha." + i)), "prepared scan changed");
-            wire.append(' ').append(quote(projected.toString()));
+            if (direct) {
+                require(schemaWire(physicalSchema(f, user)).equals(p.getProperty("physical.schema.wire")), "fixed physical schema changed");
+                wire.append(' ').append(quote(f.toString()));
+            } else {
+                // Read existing v1 receipts without regenerating their projected data.
+                Path projected = path(p.getProperty("scan." + i)); require(sha(projected).equals(p.getProperty("scan.sha." + i)), "prepared scan changed");
+                wire.append(' ').append(quote(projected.toString()));
+            }
         }
         durable(Path.of(receipt + ".wire"), wire.append('\n').toString().getBytes(StandardCharsets.UTF_8));
         System.out.println("instant=" + p.getProperty("instant"));
