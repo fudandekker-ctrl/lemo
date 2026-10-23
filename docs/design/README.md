@@ -91,7 +91,7 @@ frontend 向 master 提交自有计划、幂等身份、固定来源、类型化
 
 PG 等待须处理中断，取消在正常清理路径转交 master；不在信号处理器里做 RPC。C++ 适配以窄 C ABI 返回错误，先离开 C++ 栈再进入 PG ERROR/longjmp；资源回调和租约负责兜底，清理错误不得覆盖原错误。错误分类和 SQLSTATE 显式映射，不猜原始错误文本。
 
-PG 本地事务只用于会话/目录，不表示业务表事务已实现。当前只读语句使用 autocommit 或 BEGIN READ ONLY、READ COMMITTED 的逐语句固定上下文；其他业务事务模式、混合系统目录/业务来源、用户函数、临时表及副作用组合明确拒绝。CTAS/SELECT INTO/物化视图及 EXPLAIN 包装不能把业务结果写入 PG 本地数据表；本地用户关系/函数在改写和内联前递归检查。受控 pg_catalog 探测和会话命令可本地执行；语义相关设置需传递或限制。Simple Query 与 Extended Query 分别验收；不能因复用 PG 就承诺完整 PG/JDBC 兼容。当前单机成本模型不等于分布式成本优化。
+PG 本地事务只用于会话/目录，不代表业务表多语句事务。读取使用 autocommit 或 BEGIN READ ONLY、READ COMMITTED 的逐语句固定上下文；内部表 INSERT INTO … SELECT 只允许 writable autocommit，提交以内部 transaction 回执为准。其他事务模式、混合系统目录/业务来源、用户函数、临时表及副作用组合明确拒绝。CTAS/SELECT INTO/物化视图及 EXPLAIN 包装不能把业务结果写入 PG 本地数据表；本地用户关系/函数在改写和内联前递归检查。受控 pg_catalog 探测和会话命令可本地执行；语义相关设置需传递或限制。Simple Query 与 Extended Query 分别验收；不能因复用 PG 就承诺完整 PG/JDBC 兼容。当前单机成本模型不等于分布式成本优化。
 
 PG Describe 前将 SUM(integer) 的 cspark DECIMAL(38,0) 语义声明为 NUMERIC 表示；来源 Date 常量采用与会话 DateStyle 无关的 ISO 序列化，文本限定 C collation。Schema 变更拒绝旧执行，管理员同步外部表映射并重新 PREPARE；每次执行刷新 snapshot，不宣称跨表原子读上下文或自动 Catalog 缓存失效。外部参数由 PG 推断类型并解码；Portal 内适配为类型化常量，不改共享缓存计划。内部执行参数及超出既有类型/表达式语义的绑定明确拒绝。
 
@@ -250,7 +250,7 @@ master 负责 Task 重试、完整有效 Attempt 选择及结果交接；Worker 
 
 内部 transaction 拥有不可变操作日志、选定文件、快照构造及写入恢复流程；Catalog 拥有名称到稳定身份/当前快照的映射，以及原子版本校验、历史引用、操作回执与终态。两者复用同一持久化权威，不新增第二个可写表头。首期沿用既有 C++17 CatalogStore/CatalogClient 的 SQLite 事务实现，通过独立的内部表入口使用自有快照格式。
 
-首期单表单次写入，支持创建空表、append、全表 overwrite、固定历史读取、原身份确认、显式 abort/reclaim。append 和 overwrite 都严格校验基准版本；并发 head 变化返回冲突，不自动 rebase。已提交历史快照及文件保留，不执行快照过期或已提交对象 GC。具体支持、入口及验证见[内部表使用说明](../internal-tables.md)。
+首期单表单次写入，支持创建空表、append、全表 overwrite、固定历史读取、原身份确认、显式 abort/reclaim。append 和 overwrite 都严格校验基准版本；并发 head 变化返回冲突，不自动 rebase。已提交历史快照及文件保留，不执行快照过期或已提交对象 GC。常驻 PG 支持内部表 SELECT 和受限自动提交 INSERT INTO … SELECT，通过已有 Portal 外部执行接入；CLI 保留全表 overwrite，PG 不提供 overwrite 或多语句事务。具体支持、入口及验证见[内部表使用说明](../internal-tables.md)和[前端详细设计](frontend.md#51-内部表-select-与单语句-insert)。
 
 ### 7.3 外部事务表与既有实现
 

@@ -6,6 +6,7 @@
 
 | 切片 | 范围 | 交付与证据 |
 |---|---|---|
+| T02 | 常驻 PG 内部表读写 | [交付](T02-resident-internal-tables.md)、[验证](T02-validation.json)，完整 57/58 + 原码单项复验 1/1，既有调度断言保留 |
 | T01 | 内部 Parquet 表自有事务 | [设计与交付](T01-internal-transactions.md)、[验证](T01-validation.json)，完整回归 57/57 |
 | B00 | 原始交接基线及复现环境 | [基线](baseline.md)、[验证记录](baseline-validation.json) |
 | P01 | 真实 PG 分析/规划独立实验 | [交付](P01-result.md)、[原始任务卡](P01-pg-frontend.md) |

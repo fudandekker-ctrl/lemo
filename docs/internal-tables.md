@@ -40,6 +40,58 @@ SQL 编译正常使用 `CSPARK_FRONTEND_DSN` 的已部署 frontend；仅显式�
 
 resume 使用 warehouse 中原操作日志，不重跑 SQL；数据交接完成后可以不保留计算 job。传输错误只表示结果未知，必须原身份确认；不要再次运行原 SQL 创建另一笔写入。日志尚未形成时不属于事务恢复范围。status 按不可变日志核对已有状态，不登记新的 begin，返回 absent/prepared/committed/aborted。absent 仅表示权威端尚未登记该操作，不能用于推断新身份可重复写入；可按原日志 resume 或通过完整请求 abort 建立永久围栏。
 
-abort 不能撤销已提交操作。reclaim 只删除已放弃操作拥有、已确认且可围栏的文件，日志与未确认对象保留。所有已提交历史快照和数据保留，不做自动 GC。第一版本地无分区、单表单次操作，不包括常驻 PG 写 SQL、跨表、多语句事务或远程存储。
+abort 不能撤销已提交操作。reclaim 只删除已放弃操作拥有、已确认且可围栏的文件，日志与未确认对象保留。所有已提交历史快照和数据保留，不做自动 GC。T01 首版本地无分区、单表单次操作；常驻 PG 写入由下文 T02 扩展，仍不包括跨表、多语句事务或远程内部存储。
 
-验证：macOS 13.5.1 ARM64、本地/回环；完整回归 57/57。新内部 SQL 链路使用显式私有 PG 测试 fixture，未验收内部表常驻 PG 注册或 DML。DECIMAL/DATE 的内部存储精度与空值验证不扩展现有 SQL 前端的表达式支持范围。使用混有旧未索引历史版本的 Catalog 时，既有保守回收围栏可能拒绝 reclaim；不绕过它删除对象。
+T01 历史验证：macOS 13.5.1 ARM64、本地/回环；完整回归 57/57。该次内部 SQL 链路使用显式私有 PG 测试 fixture；常驻 PG 注册和受限 INSERT 由后续 T02 验证。DECIMAL/DATE 的内部存储精度与空值验证不扩展现有 SQL 前端的表达式支持范围。使用混有旧未索引历史版本的 Catalog 时，既有保守回收围栏可能拒绝 reclaim；不绕过它删除对象。
+
+## 常驻 PG 的内部表读写
+
+T02 在现有入口新增内部表注册。Catalog 使用 C++17 `catalog-serve`；coordinator 将内部表、外部来源分别解析，master 不链接 transaction 实现。示例中 input 是已存在的普通 Parquet 输入，orders 是用 internal-create 建立的内部表：
+
+```sh
+./build/cspark coordinator-serve 127.0.0.1:9300 /absolute/master --catalog 127.0.0.1:9100 --internal-warehouse /absolute/warehouse --internal-table orders=orders --table input=/absolute/input.parquet --frontend-role YOUR_PG_ROLE
+./build/cspark join-worker 127.0.0.1:9300 127.0.0.1:9200 /absolute/worker
+```
+
+在常驻 frontend 初始化并启动后，用既有 provisioning 命令分别映射两个来源（--source 是 coordinator 注册名）：
+
+```sh
+python3 scripts/pg_frontend.py bind /absolute/frontend --schema business --relation orders --source orders
+python3 scripts/pg_frontend.py bind /absolute/frontend --schema business --relation input --source input
+```
+
+然后通过正常 PG 连接执行，不设置 CSPARK_PRIVATE_PG_DEBUG：
+
+```sql
+SELECT user_id, amount FROM business.orders;
+INSERT INTO business.orders SELECT user_id, amount FROM business.input;
+PREPARE load_filtered(bigint) AS
+    INSERT INTO business.orders SELECT user_id, amount FROM business.input WHERE user_id > $1;
+EXECUTE load_filtered(100);
+SHOW cspark.last_write_operation;
+```
+
+PG INSERT 目前只支持按目标列顺序提供所有列的 SELECT 输入，类型必须精确匹配；已有单表或双来源单键 inner Join、过滤及支持的聚合可作为输入，也可以读取目标自身的固定快照。非事务文件与受支持的外部来源可以作为输入，但目标必须是注册的内部表。数据格式仍只支持本地无分区 Parquet。
+
+写入必须是 writable autocommit、READ COMMITTED；BEGIN、BEGIN READ ONLY 及同一 Simple Query 多语句批次内的写入明确拒绝。INSERT VALUES、RETURNING、ON CONFLICT、部分列/重排/隐式类型转换、目标 trigger/rule/check constraint、UPDATE/DELETE、SQL overwrite/DDL、跨表/多语句事务未实现。CLI 的内部 overwrite 保留。SQL 前端原有类型及表达式边界仍生效。
+
+Parse/Bind/Describe 和普通 EXPLAIN 不提交写入，EXPLAIN ANALYZE INSERT 拒绝。同一 Portal 的重复 Execute 只确认原结果；重新 EXECUTE 一条 PREPARE 则是新的逻辑写入。只有原子提交回执确认后返回 `INSERT 0 N`，N 是实际写入行数，包含零行写入。PG 显式复核目标 INSERT 与输入 SELECT 权限，目标无需额外 SELECT 权限；master 校验可信 frontend 角色和内部目标注册。
+
+## 写入中断和结果确认
+
+`SHOW cspark.last_write_operation` 返回当前 backend 最近一次发起的内部写入 ID；它在 PG 语句报错后保留。提交/结果响应丢失按同一身份重试，不能再次运行 SQL 并假设是同一笔操作。
+
+写入中断、断线或未能确认结果时保守报告 SQLSTATE 08007（结果未知），错误包含可用的操作 ID；并发版本冲突为 40001。取消在 master 进入 publication 之前可以阻止提交；进入该阶段后，取消/租约/正常停机不声称回滚，先完成原操作确认。后台 PG backend SIGKILL 也不能撤销已生效的内部提交。
+
+用原操作 ID 连接实际 Catalog（而非 master）和同一 warehouse，执行 internal-status/internal-resume；已提交回执与当前表头是否继续前进无关。若计算尚未交接，可能还没有 operation.txt；日志/状态缺失不能单独证明没有在途请求，应先确认 master 查询已终止并围栏，再决定是否重新计算。backend 死亡会丢失该 backend 的 GUC，可从保留的 master 观测/事务日志和 Catalog 回执核对身份。本期不承诺跨连接自动恢复或 master HA。
+
+PG core 补丁允许非 RETURNING INSERT 经过既有外部 Portal 分派，仍禁止业务 Executor/CustomScan。需要新补丁摘要匹配的 PG 构建；用新目录保留旧安装：
+
+```sh
+python3 scripts/bootstrap_pg.py --deps .deps/pg-internal
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCSPARK_PG_FRONTEND_DEPS="$PWD/.deps/pg-internal" -DCSPARK_PQ_LIBRARY="$PWD/.deps/pg-internal/install/lib/libpq.dylib"
+```
+
+上面的库文件名用于 macOS；Linux 应使用对应 libpq.so。当前新链路验证平台仍为 macOS ARM64、本地/回环，具体交付见 [T02](work-items/T02-resident-internal-tables.md)。
+
+T02 验证：正常常驻 PG 链路通过；完整回归首轮 57/58，唯一既有调度断言原码单项复验 1/1 通过，失败记录保留。首版与本次交付证据分别记录，不能把 57/58 写成完整全绿。

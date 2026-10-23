@@ -2,7 +2,7 @@
 
 基于 PG、C++ 分布式执行层和 DuckDB 的 OLAP SQL 原型。
 
-内部表新增自有 Parquet 快照与事务入口，支持单表追加、全表覆盖、历史读取及原身份恢复，见[使用说明](docs/internal-tables.md)。外部 Iceberg/Hudi 和普通文件入口分别保留。
+内部表新增自有 Parquet 快照与事务入口，支持单表追加、全表覆盖、历史读取及原身份恢复，并接通常驻 PG SELECT/受限自动提交 INSERT SELECT，见[使用说明](docs/internal-tables.md)。外部 Iceberg/Hudi 和普通文件入口分别保留。
 
 [架构与模块边界](docs/design/README.md)是唯一总体设计：frontend 复用 PG 接入与编译，compute-master 管理分布式执行，compute-worker 调用 DuckDB，元信息参考 Doris，内部事务自行实现并借鉴 Iceberg，外部表遵守原生机制，Shuffle 支持内置及第三方实现。该设计不表示各服务已经全部实现。
 

@@ -3,9 +3,9 @@ cspark_module(cspark_common src/common/schema.cpp src/common/expression.cpp)
 cspark_module(cspark_transport src/transport/endpoint.cpp src/transport/client.cpp src/transport/server.cpp)
 target_link_libraries(cspark_transport PUBLIC cspark_common Threads::Threads)
 cspark_module(cspark_query_protocol src/protocol/local_plan.cpp src/protocol/local_plan_codec.cpp
-  src/protocol/result_batch.cpp src/protocol/query_status.cpp src/protocol/read_context.cpp)
+  src/protocol/result_batch.cpp src/protocol/query_status.cpp src/protocol/read_context.cpp src/protocol/write_result.cpp)
 target_link_libraries(cspark_query_protocol PUBLIC cspark_common)
-cspark_module(cspark_query_plan src/plan/logical.cpp src/plan/bound_plan.cpp
+cspark_module(cspark_query_plan src/plan/logical.cpp src/plan/bound_plan.cpp src/plan/statement.cpp
   src/plan/bound_aggregation.cpp src/plan/bound_relational.cpp)
 target_link_libraries(cspark_query_plan PUBLIC cspark_query_protocol)
 cspark_module(cspark_frontend_runtime src/frontend/pg_adapter.cpp src/frontend/pg_gateway.cpp)

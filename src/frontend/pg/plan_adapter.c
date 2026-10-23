@@ -1,4 +1,5 @@
 #include "internal.h"
+#include <parser/parsetree.h>
 
 static uint32_t owned_type(Oid type) {
     switch(type){case INT8OID:return 0;case NUMERICOID:return 1;case BOOLOID:return 2;case TEXTOID:return 3;case DATEOID:return 4;case INT4OID:return 5;default:cspark_pg_unsupported("unsupported PG type");}return 0;
@@ -6,6 +7,7 @@ static uint32_t owned_type(Oid type) {
 static bool check_parameter(Node *node,void *context) {
     (void)context;
     if(!node)return false;
+    if(IsA(node,Query))return query_tree_walker((Query *)node,check_parameter,NULL,0);
     if(IsA(node,Param)){
         Param *param=(Param *)node;
         if(param->paramkind!=PARAM_EXTERN)cspark_pg_unsupported("internal execution parameters are unsupported");
@@ -187,12 +189,65 @@ static void collect_input(Plan *node,PlanContext *context,CsparkPgQuery *query,i
     query->filter=combine((CsparkPgExpr *)query->filter,predicate(node->qual,node,context));
     if(outerPlan(node))collect_input(outerPlan(node),context,query,scans);if(innerPlan(node))collect_input(innerPlan(node),context,query,scans);
 }
+/* INSERT is compiled as an owned SELECT plus a fixed target descriptor.
+ * Its target ACL stays in PlannedStmt, but no ModifyTable or FDW writer runs. */
+static PlannedStmt *plan_insert(Query *q,const char *text,int options,ParamListInfo params,planner_hook_type previous) {
+    RangeTblEntry *target,*source=NULL,*target_copy;RTEPermissionInfo *permission;Relation relation;
+    Query *select;PlannedStmt *planned;ListCell *cell;int index=0,column=0;const char *names[1];
+    void *volatile context=NULL;char *binding=NULL;
+    if(!q->resultRelation || q->returningList || q->onConflict || q->cteList || q->hasSubLinks ||
+       q->hasModifyingCTE || q->withCheckOptions || q->override!=OVERRIDING_NOT_SET ||
+       !q->jointree || q->jointree->quals || list_length(q->jointree->fromlist)!=1)
+        cspark_pg_unsupported("INSERT requires a full-column SELECT without RETURNING/ON CONFLICT/CTE");
+    if(IsTransactionBlock() || XactReadOnly)
+        ereport(ERROR,(errcode(ERRCODE_READ_ONLY_SQL_TRANSACTION),errmsg("cspark INSERT requires autocommit and a writable session; PG transactions do not enlist business data")));
+    target=rt_fetch(q->resultRelation,q->rtable);
+    if(target->rtekind!=RTE_RELATION || !cspark_pg_mapped(target->relid) || !target->perminfoindex)
+        cspark_pg_unsupported("INSERT requires a mapped internal target");
+    foreach(cell,q->rtable){RangeTblEntry *r=lfirst(cell);++index;
+        if(index==q->resultRelation)continue;
+        if(r->rtekind!=RTE_SUBQUERY || source)cspark_pg_unsupported("INSERT requires one SELECT input");source=r;
+    }
+    if(!source || source->subquery->commandType!=CMD_SELECT || !cspark_pg_business(source->subquery))
+        cspark_pg_unsupported("INSERT VALUES and local input queries are unsupported");
+    ExecCheckPermissions(q->rtable,q->rteperminfos,true);
+    relation=table_open(target->relid,AccessShareLock);
+    if(relation->trigdesc || relation->rd_rel->relhasrules || (relation->rd_att->constr && relation->rd_att->constr->num_check))
+        cspark_pg_unsupported("INSERT target triggers/rules/check constraints are unsupported");
+    if(list_length(q->targetList)!=RelationGetDescr(relation)->natts)
+        cspark_pg_unsupported("INSERT must provide all target columns");
+    foreach(cell,q->targetList){TargetEntry *t=lfirst(cell);Var *v;Form_pg_attribute attr;
+        ++column;attr=TupleDescAttr(RelationGetDescr(relation),column-1);
+        if(t->resjunk || t->resno!=column || !IsA(t->expr,Var) || attr->attisdropped || attr->attgenerated || attr->attidentity)
+            cspark_pg_unsupported("INSERT target mapping/defaults/generated columns are unsupported");
+        v=(Var *)t->expr;
+        if(v->varlevelsup || v->varattno!=column || v->vartype!=attr->atttypid ||
+           rt_fetch(v->varno,q->rtable)!=source)cspark_pg_unsupported("INSERT requires exact ordered target types without coercion");
+    }
+    table_close(relation,AccessShareLock);
+    names[0]=cspark_pg_mapped_source(target->relid);context=cspark_pg_read_sources(names,1);
+    PG_TRY();{
+        if(cspark_pg_context_count(context)!=1)cspark_pg_unsupported("INSERT target context count");
+        binding=pstrdup(cspark_pg_context_binding(context,0));verify_mapping(target->relid,binding);
+    }PG_FINALLY();{cspark_pg_context_free(context);}PG_END_TRY();
+    select=copyObject(source->subquery);select->canSetTag=true;
+    planned=cspark_pg_plan_business(select,text,options,params,previous);
+    planned->commandType=CMD_INSERT;planned->canSetTag=q->canSetTag;
+    planned->stmt_location=q->stmt_location;planned->stmt_len=q->stmt_len;
+    target_copy=copyObject(target);permission=copyObject(list_nth(q->rteperminfos,target->perminfoindex-1));
+    target_copy->perminfoindex=list_length(planned->permInfos)+1;
+    planned->rtable=lappend(planned->rtable,target_copy);planned->permInfos=lappend(planned->permInfos,permission);
+    planned->relationOids=list_append_unique_oid(planned->relationOids,target->relid);
+    planned->externalBindings=lappend(planned->externalBindings,makeString(binding));
+    return planned;
+}
 PlannedStmt *cspark_pg_plan_business(Query *q,const char *text,int options,ParamListInfo params,planner_hook_type old_planner) {
     PlanContext context;PlannedStmt *planned;ListCell *cell;
     if(!cspark_pg_business(q)){
         cspark_pg_local_guard((Node *)q,NULL);
         return old_planner?old_planner(q,text,options,params):standard_planner(q,text,options,params);
     }
+    if(q->commandType==CMD_INSERT)return plan_insert(q,text,options,params,old_planner);
     if(q->commandType!=CMD_SELECT || q->hasSubLinks || q->hasModifyingCTE || q->cteList || q->setOperations || q->groupingSets ||
         list_length(q->groupClause)>1 || q->sortClause || q->limitCount || q->limitOffset || q->distinctClause || q->windowClause ||
         q->rowMarks || q->resultRelation || list_length(q->rtable)>3)cspark_pg_unsupported("unsupported business query shape");
@@ -221,7 +276,11 @@ char *cspark_pg_adapt_plan(PlannedStmt *planned,ParamListInfo params) {
     char *wire=NULL;
     if(!planned->externalExecution || !planned->externalBindings)cspark_pg_unsupported("plan lacks Portal engine ownership/source descriptions");
     ExecCheckPermissions(planned->rtable,planned->permInfos,true);
-    memset(&context,0,sizeof(context));context.params=params;memset(&query,0,sizeof(query));get_bindings(planned->rtable,planned->externalBindings,&context);
+    memset(&context,0,sizeof(context));context.params=params;memset(&query,0,sizeof(query));
+    if(planned->commandType==CMD_INSERT)
+        get_bindings(list_truncate(list_copy(planned->rtable),list_length(planned->rtable)-1),
+                     list_truncate(list_copy(planned->externalBindings),list_length(planned->externalBindings)-1),&context);
+    else get_bindings(planned->rtable,planned->externalBindings,&context);
     if(planned->subplans)cspark_pg_unsupported("planned subqueries unsupported");root=planned->planTree;input=root;
     if(IsA(root,Agg)){
         agg=(Agg *)root;if(agg->numCols>1 || agg->aggsplit!=AGGSPLIT_SIMPLE)cspark_pg_unsupported("unsupported initial aggregation");
@@ -237,5 +296,11 @@ char *cspark_pg_adapt_plan(PlannedStmt *planned,ParamListInfo params) {
     owned=cspark_pg_adapt(&query,&error);if(!owned)cspark_pg_abi_error(&error);
     PG_TRY();{
         wire=pstrdup(cspark_pg_plan_wire(owned));
-    }PG_FINALLY();{cspark_pg_plan_free(owned);}PG_END_TRY();return wire;
+    }PG_FINALLY();{cspark_pg_plan_free(owned);}PG_END_TRY();
+    if(planned->commandType==CMD_INSERT){
+        owned=cspark_pg_insert_plan(wire,strVal(llast(planned->externalBindings)),&error);
+        if(!owned)cspark_pg_abi_error(&error);
+        PG_TRY();{wire=pstrdup(cspark_pg_plan_wire(owned));}PG_FINALLY();{cspark_pg_plan_free(owned);}PG_END_TRY();
+    }
+    return wire;
 }

@@ -2,6 +2,7 @@
 #include "cspark/master/query_service.hpp"
 #include "cspark/master/result_cursor.hpp"
 #include "cspark/protocol/query_status.hpp"
+#include "cspark/common/cancellation.hpp"
 #include "cspark/protocol/read_context.hpp"
 #include "cspark/common/wire_text.hpp"
 #include "cspark/master/fifo_queue.hpp"
@@ -26,7 +27,10 @@ struct ClusterQueryService::Impl {
     }
     struct Query {
         std::string id, sql, state="queued", detail, key, sha256;
-        std::optional<BoundPlan> bound_plan;
+        std::optional<BoundPlan> bound_plan, insert_target;
+        std::optional<WriteResult> write_result;
+        std::string sqlstate="XX000";
+        bool publishing=false;
         std::string plan_wire, principal, phase="admission";
         Schema result_schema;
         std::string cursor_id;
@@ -43,6 +47,7 @@ struct ClusterQueryService::Impl {
     ClusterCompiler compiler;
     ClusterPlanResolver plan_resolver;
     ClusterReadContextResolver read_context;
+    ClusterWriteResolver write_resolver;
     std::vector<ClusterCatalogSource> catalog_sources;
     NetworkOptions options;
     ClusterRegistry registry;
@@ -60,8 +65,8 @@ struct ClusterQueryService::Impl {
     std::vector<std::thread> threads;
     std::unique_ptr<NetworkServer> server;
     int lock_fd=-1;
-    Impl(Endpoint bind,std::string advertise,fs::path directory,ClusterCompiler compile,NetworkOptions config,int lease,ClusterPlanResolver resolve,QueryConsumptionOptions consume,ClusterReadContextResolver read,std::vector<ClusterCatalogSource> sources)
-        : root(fs::absolute(directory)),compiler(std::move(compile)),plan_resolver(std::move(resolve)),read_context(std::move(read)),catalog_sources(std::move(sources)),options(std::move(config)),registry(lease,options.rpc_timeout_ms),consumption(consume),
+    Impl(Endpoint bind,std::string advertise,fs::path directory,ClusterCompiler compile,NetworkOptions config,int lease,ClusterPlanResolver resolve,QueryConsumptionOptions consume,ClusterReadContextResolver read,std::vector<ClusterCatalogSource> sources,ClusterWriteResolver write)
+        : root(fs::absolute(directory)),compiler(std::move(compile)),plan_resolver(std::move(resolve)),read_context(std::move(read)),write_resolver(std::move(write)),catalog_sources(std::move(sources)),options(std::move(config)),registry(lease,options.rpc_timeout_ms),consumption(consume),
           scheduling_queue([this](const std::string &event) {
               scheduling_events << event << std::endl;
               require(bool(scheduling_events),"cannot write scheduling diagnostics");
@@ -90,7 +95,7 @@ struct ClusterQueryService::Impl {
     void shutdown() {
         {
             std::lock_guard<std::mutex> guard(mutex); stopping=true;
-            for (auto &q:queries) { q.second->cancelled=true; scheduling_queue.close(q.second->ticket); if (q.second->execution) q.second->execution->request_cancel(); }
+            for (auto &q:queries) { if(q.second->publishing)continue; q.second->cancelled=true; scheduling_queue.close(q.second->ticket); if (q.second->execution) q.second->execution->request_cancel(); }
         }
         wake.notify_all();
         for (auto &t:threads) if (t.joinable()) t.join();
@@ -146,7 +151,7 @@ struct ClusterQueryService::Impl {
                 const auto now=std::chrono::steady_clock::now();
                 for(auto &item:queries) {
                     auto &q=*item.second;
-                    if(!q.bound_plan || (!q.expired && now<q.deadline))continue;
+                    if(!q.bound_plan || q.publishing || (!q.expired && now<q.deadline))continue;
                     q.expired=true;q.cancelled=true;scheduling_queue.close(q.ticket);
                     if(q.execution)q.execution->request_cancel();
                     if(q.state=="queued")q.state="cancelled";
@@ -172,31 +177,35 @@ struct ClusterQueryService::Impl {
         if(command=="read_context") {
             require(in.number(1)==1 && bool(read_context),"read context unavailable/version mismatch");
             const auto principal=in.text(256);require(!principal.empty(),"empty frontend principal");
-            const auto count=in.number(2);require(count>0,"empty read context");std::vector<std::string> names;
+            const auto count=in.number(3);require(count>0,"empty read context");std::vector<std::string> names;
             for(uint32_t i=0;i<count;++i){auto name=in.text(256);require(!name.empty() && std::find(names.begin(),names.end(),name)==names.end(),"invalid/duplicate source");names.push_back(name);}
             in.end();auto bindings=read_context(names,principal);require(bindings.size()==names.size(),"read context source count");
             std::vector<std::string> encoded;
             for(size_t i=0;i<names.size();++i){require(bindings[i].source_name==names[i] && !bindings[i].relational,"read context source mismatch");encoded.push_back(encode_bound_plan(bindings[i]));}
             return encode_read_context(encoded);
         }
-        if (command=="submit" || command=="submit_plan") {
-            const bool typed=command=="submit_plan";
+        if (command=="submit" || command=="submit_plan" || command=="submit_write_plan") {
+            const bool writing=command=="submit_write_plan";
+            const bool typed=command!="submit";
+            require(!writing || bool(write_resolver),"write submission unavailable");
             if (typed) require(in.number(1)==1 && bool(plan_resolver),"plan submission unavailable/version mismatch");
             else require(bool(compiler),"SQL submission unavailable");
             const auto id=in.text(80); identity(id);
             const auto partitions=in.number(10000); require(partitions>0,"zero partitions");
             std::string sql,wire,principal;
-            std::optional<BoundPlan> plan;
+            std::optional<BoundPlan> plan,target;
             if (typed) {
                 principal=in.text(256);require(!principal.empty(),"empty frontend principal");
-                plan=decode_bound_plan(in.text(512*1024));wire=encode_bound_plan(*plan);
+                if(writing){auto statement=decode_statement(in.text(512*1024));require(bool(statement.insert_target),"missing INSERT target");
+                    wire=encode_statement(statement);plan=std::move(statement.query);target=std::move(statement.insert_target);}
+                else {plan=decode_bound_plan(in.text(512*1024));wire=encode_bound_plan(*plan);}
             } else { sql=in.text();require(!sql.empty(),"empty SQL"); }
             in.end();
             std::lock_guard<std::mutex> guard(mutex); require(!stopping,"Coordinator stopping");
             const auto found=queries.find(id);
             if (found!=queries.end()) {
                 auto &q=*found->second;
-                require(bool(q.bound_plan)==typed && q.sql==sql && q.plan_wire==wire && q.principal==principal &&
+                require(bool(q.bound_plan)==typed && bool(q.insert_target)==writing && q.sql==sql && q.plan_wire==wire && q.principal==principal &&
                     q.partitions==partitions,"request ID reused with different query");
                 renew(q);
             } else {
@@ -204,13 +213,20 @@ struct ClusterQueryService::Impl {
                 require(!fs::exists(root/id),"request ID conflicts with an existing service path");
                 require(queue.size()<64 && queries.size()<1024,"query registry full");
                 auto q=std::make_shared<Query>(); q->id=id;q->sql=std::move(sql);q->partitions=partitions;
-                q->bound_plan=std::move(plan);q->plan_wire=std::move(wire);q->principal=std::move(principal);
+                q->bound_plan=std::move(plan);q->insert_target=std::move(target);q->plan_wire=std::move(wire);q->principal=std::move(principal);
                 renew(*q);
                 if(fs::exists(root/".cancelled-ids"/id)) {q->cancelled=true;q->state="cancelled";}
                 else {q->ticket=scheduling_queue.admit(id);queue.push_back(q);}
                 queries.emplace(id,q);wake.notify_all();
             }
             return "accepted";
+        }
+        if(command=="write_result") {
+            require(in.number(1)==1,"write result version");const auto id=in.text(80);identity(id);in.end();
+            std::lock_guard<std::mutex> guard(mutex);auto found=queries.find(id);
+            require(found!=queries.end(),"unknown write query");renew(*found->second);
+            require(found->second->state=="succeeded" && found->second->write_result,"write not committed");
+            return encode_write_result(*found->second->write_result);
         }
         if(command=="sources") {
             in.end();std::ostringstream out;out << "CSPARK_SOURCES 1 " << catalog_sources.size();
@@ -283,6 +299,7 @@ struct ClusterQueryService::Impl {
             return "released";
         }
         if (command=="cancel") {
+            if (q.publishing) return "terminal"; // Publication won the cancellation race.
             if (q.state=="queued" || q.state=="running") {
                 q.cancelled=true;
                 scheduling_queue.close(q.ticket);
@@ -296,7 +313,7 @@ struct ClusterQueryService::Impl {
             return "terminal";
         }
         if(command=="query_status")return encode_query_status({q.id,q.state,q.phase,
-            q.state=="cancelled"?"57014":q.state=="failed"?"XX000":"",q.detail});
+            q.state=="cancelled"?"57014":q.state=="failed"?q.sqlstate:"",q.detail});
         std::ostringstream out;
         out << "CSPARK_QUERY 1 " << q.state << ' ' << std::quoted(q.detail) << ' ' << std::quoted(q.key) << ' ' << q.bytes << ' ' << std::quoted(q.sha256);
         return out.str();
@@ -313,12 +330,32 @@ struct ClusterQueryService::Impl {
                 q->state="running";q->phase="planning";q->started_ms=now_ms();
             }
             try {
-                const auto plan=q->bound_plan ? plan_resolver(*q->bound_plan,q->partitions,q->principal) : compiler(q->sql,q->partitions);
+                std::optional<PreparedClusterWrite> writing;
+                if(q->insert_target){writing=write_resolver({*q->bound_plan,q->insert_target},q->partitions,q->principal,q->id);require(bool(writing->publish),"missing write publication callback");}
+                const auto plan=writing?writing->plan:q->bound_plan ? plan_resolver(*q->bound_plan,q->partitions,q->principal) : compiler(q->sql,q->partitions);
                 auto execution=std::make_shared<NetworkCoordinator>(root/q->id,std::vector<Endpoint>{},options,scheduling_queue.scheduling(q->ticket,registry.scheduling()));
                 {
                     std::lock_guard<std::mutex> guard(mutex);
                     q->execution=execution;q->phase="execution";q->execution_plan=describe_plan(plan);
                     if (q->cancelled || stopping) execution->request_cancel();
+                }
+                if(writing) {
+                    auto selected=execution->execute_table(plan);
+                    {
+                        std::lock_guard<std::mutex> guard(mutex);
+                        if(q->cancelled || stopping)throw Cancelled();
+                        q->publishing=true;q->phase="publication";
+                    }
+                    // No Query mutex held across the native transaction RPC. Once
+                    // publishing is set, cancel/lease/shutdown cannot claim rollback.
+                    auto result=writing->publish(selected,execution->query_id());
+                    require(result.operation==q->id && result.table_id==q->insert_target->snapshot->table_id &&
+                            result.revision==q->insert_target->snapshot->catalog_revision+1,"write confirmation mismatch");
+                    encode_write_result(result);
+                    std::lock_guard<std::mutex> guard(mutex);
+                    q->write_result=std::move(result);q->state="succeeded";q->phase="result";q->publishing=false;
+                    q->finished_ms=now_ms();scheduling_queue.close(q->ticket);q->execution.reset();
+                    continue;
                 }
                 Schema result_schema;
                 if(q->bound_plan) {
@@ -340,13 +377,16 @@ struct ClusterQueryService::Impl {
                 q->execution.reset();
             } catch (const std::exception &e) {
                 std::lock_guard<std::mutex> guard(mutex);
-                q->finished_ms=now_ms();q->state=q->cancelled ? "cancelled" : "failed"; q->detail=std::string(e.what()).substr(0,4096); scheduling_queue.close(q->ticket); q->execution.reset();
+                q->finished_ms=now_ms();
+                if(auto typed=dynamic_cast<const ClusterQueryError *>(&e))q->sqlstate=typed->sqlstate;
+                else if(q->publishing)q->sqlstate="08007";
+                q->publishing=false;q->state=q->cancelled ? "cancelled" : "failed"; q->detail=std::string(e.what()).substr(0,4096); scheduling_queue.close(q->ticket); q->execution.reset();
             }
         }
     }
 };
-ClusterQueryService::ClusterQueryService(Endpoint bind,std::string advertise,fs::path root,ClusterCompiler compiler,NetworkOptions options,int lease_ms,ClusterPlanResolver plan_resolver,QueryConsumptionOptions consumption,ClusterReadContextResolver read_context,std::vector<ClusterCatalogSource> catalog_sources)
-    : impl_(std::make_unique<Impl>(bind,std::move(advertise),std::move(root),std::move(compiler),std::move(options),lease_ms,std::move(plan_resolver),consumption,std::move(read_context),std::move(catalog_sources))) {}
+ClusterQueryService::ClusterQueryService(Endpoint bind,std::string advertise,fs::path root,ClusterCompiler compiler,NetworkOptions options,int lease_ms,ClusterPlanResolver plan_resolver,QueryConsumptionOptions consumption,ClusterReadContextResolver read_context,std::vector<ClusterCatalogSource> catalog_sources,ClusterWriteResolver write_resolver)
+    : impl_(std::make_unique<Impl>(bind,std::move(advertise),std::move(root),std::move(compiler),std::move(options),lease_ms,std::move(plan_resolver),consumption,std::move(read_context),std::move(catalog_sources),std::move(write_resolver))) {}
 ClusterQueryService::~ClusterQueryService()=default;
 Endpoint ClusterQueryService::endpoint() const { return impl_->server->endpoint(); }
 } // namespace cspark

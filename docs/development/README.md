@@ -2,7 +2,7 @@
 
 更新日期：2026-10-23。整理基线：`5437e90`。
 
-当前任务：内部 Parquet 表自有 transaction 首版完成，分支 `codex/internal-table-transactions`（基线 `265e17dd`）。建表、append/overwrite、历史读取、原身份确认与恢复、显式放弃/受限回收已实现；最终完整回归 57/57 通过（934.28 秒）。内部事务、外部原生事务、外部非事务三条路径分开；未合并 main、未推送。见 [T01 交付](../work-items/T01-internal-transactions.md)及[验证](../work-items/T01-validation.json)。
+当前任务：T01 已提交 `9040aa6`；T02 常驻 PG 内部表 SELECT/受限自动提交 INSERT SELECT 已完成。最终完整回归首轮 57/58，新增链路及网络恢复通过；唯一既有调度子进程观测断言原码单项复验 1/1 通过，失败与诊断分别保留，未声称修复该断言。frontend-only 构建及 1/1 通过。代码在 `codex/internal-table-transactions`，未合并 main、未推送。见 [T02](../work-items/T02-resident-internal-tables.md)及[验证](../work-items/T02-validation.json)。
 
 本页是每次开发开始和结束时的交接入口，集中记录当前工作、下一步、待办及阻塞。初始状态依据现有交付与能力文档整理，未重新运行引擎验证；历史测试结果仅属于对应制品。
 
@@ -41,6 +41,7 @@
 |---|---|---|---|
 | [S02 事件式失败恢复](../work-items/S02-event-recovery.md) | 完成，完整回归 50/50 通过 | Stage Attempt 失败事件、必要依赖重提、退役/队列围栏、真实兄弟分支并行恢复；[验证](../work-items/S02-validation.json) | 本期无未完成项，后续边界另定范围 |
 | [S01 Spark 基础调度](../work-items/S01-spark-scheduling.md) | 本期完成，完整回归 50/50 通过 | DAG 完成事件推进、同 Query 多 TaskSet、Backend 分离、既有 DuckDB 计算接入；[验证](../work-items/S01-validation.json) | 本期无未完成项；事件恢复已由 S02 完成，跨 Query 单调度实例留待后续 |
+| [T02 常驻内部表读写](../work-items/T02-resident-internal-tables.md) | 本期完成；完整 57/58 + 原码单项复验 1/1 | 无私有 PG 的 SELECT/INSERT SELECT、权限、回执和中断未知处理 | 既有调度观测断言仍可能瞬态失败；多语句/跨表等扩展另定 |
 | [T01 内部表 transaction](../work-items/T01-internal-transactions.md) | 首版完成，57/57 | C++17 自有快照、Parquet、严格 OCC、恢复/放弃/回收；外部适配保留 | 本地无分区单表；PG DML、多语句/跨表、远程内部存储及 GC 未实现 |
 | 建立统一文档分工与开发交接入口 | 完成（文档） | 新增本页，串联设计、任务和交付入口，整理已有能力边界 | 随后续任务持续更新 |
 | [控制台与常驻观测集成](../work-items/console-observability-integration.md) | 完成 | 无冲突合并、两套构建、真实浏览器 SQL/角色/计时验证；完整回归 52/52 + 2/2 | 合并提交后清理源分支，不推送 |
@@ -55,7 +56,7 @@ P06、C03、P07 和 Worker 输入预扫描移除均已完成并合入 main；控
 
 ## 3. 下一步
 
-内部表 T01 本期已完成；按用户后续授权决定接入常驻 PG、并发 append rebase、格式/存储扩展或维护能力，不自动扩展范围。当前代码保留在独立 worktree，是否合并由后续任务决定。
+内部表 T01/T02 本期已完成，常驻 PG 的内部表读写已接通；按用户后续授权决定并发 append rebase、格式/存储扩展、更多 SQL 写入或维护能力，不自动扩展范围。当前代码保留在独立 worktree，是否合并由后续任务决定。
 
 1. 本轮完成：最终合并制品 `b9eb0b7` 主仓库 55/55（838.60 秒）及独立元信息服务 2/2（0.60 秒）通过；不推送，源分支/worktree 保留。
 2. S01、S02 和开源表已完成分支实现；分支历史验证不代替合并验证。S03—S07 仅为[后续计划](distributed-compute-plan.md)，不自动启动。

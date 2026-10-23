@@ -11,6 +11,7 @@ static planner_hook_type old_planner;
 static post_parse_analyze_hook_type old_analyze;
 static ProcessUtility_hook_type old_utility;
 char *cspark_master_endpoint=NULL;
+static char *last_write_operation=NULL;
 int cspark_partition_count=2,cspark_batch_rows=256,cspark_batch_bytes=262144;
 void cspark_pg_unsupported(const char *message) {ereport(ERROR,(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),errmsg("cspark: %s",message)));}
 void cspark_pg_abi_error(const CsparkPgError *e) {
@@ -144,6 +145,7 @@ static PlannedStmt *plan_business(Query *query,const char *text,int options,Para
 }
 void _PG_init(void){
     DefineCustomStringVariable("cspark.master_endpoint","Trusted master endpoint",NULL,&cspark_master_endpoint,"",PGC_SUSET,0,NULL,NULL,NULL);
+    DefineCustomStringVariable("cspark.last_write_operation","Last internal write operation identity",NULL,&last_write_operation,"",PGC_INTERNAL,0,NULL,NULL,NULL);
     DefineCustomIntVariable("cspark.partitions","Business query partitions",NULL,&cspark_partition_count,2,1,10000,PGC_USERSET,0,NULL,NULL,NULL);
     DefineCustomIntVariable("cspark.batch_rows","Result batch row limit",NULL,&cspark_batch_rows,256,1,1024,PGC_USERSET,0,NULL,NULL,NULL);
     DefineCustomIntVariable("cspark.batch_bytes","Result batch encoded byte limit",NULL,&cspark_batch_bytes,262144,256,1048576,PGC_USERSET,0,NULL,NULL,NULL);

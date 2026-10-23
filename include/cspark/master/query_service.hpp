@@ -1,7 +1,9 @@
 #pragma once
 #include "cspark/master/coordinator.hpp"
-#include "cspark/plan/bound_plan.hpp"
+#include "cspark/plan/statement.hpp"
+#include "cspark/protocol/write_result.hpp"
 #include "cspark/master/registry.hpp"
+#include <stdexcept>
 
 namespace cspark {
 // The caller owns SQL semantics; this module only manages queries and execution.
@@ -9,6 +11,18 @@ using ClusterCompiler = std::function<ExecutionPlan(const std::string &, uint32_
 // Resolves fixed sources/authorization and lowers an owned plan. Never re-parses SQL.
 using ClusterPlanResolver = std::function<ExecutionPlan(const BoundPlan &, uint32_t, const std::string &)>;
 using ClusterReadContextResolver = std::function<std::vector<BoundPlan>(const std::vector<std::string> &, const std::string &)>;
+struct ClusterQueryError : std::runtime_error {
+    std::string sqlstate;
+    ClusterQueryError(std::string state, const std::string &message)
+        : std::runtime_error(message), sqlstate(std::move(state)) {}
+};
+struct PreparedClusterWrite {
+    ExecutionPlan plan;
+    // Called only after effective Attempt selection and cancellation/publication arbitration.
+    std::function<WriteResult(const std::vector<ResultManifest> &, const std::string &)> publish;
+};
+using ClusterWriteResolver = std::function<PreparedClusterWrite(const StatementPlan &, uint32_t,
+                                                               const std::string &, const std::string &)>;
 struct QueryConsumptionOptions {
     int lease_ms = 30000;
     int sweep_ms = 250;
@@ -20,7 +34,7 @@ class ClusterQueryService {
 public:
     ClusterQueryService(Endpoint bind, std::string advertise_host, std::filesystem::path root,
                         ClusterCompiler compiler, NetworkOptions options = {}, int lease_ms = 5000,
-                        ClusterPlanResolver plan_resolver = {}, QueryConsumptionOptions consumption = {}, ClusterReadContextResolver read_context = {}, std::vector<ClusterCatalogSource> catalog_sources = {});
+                        ClusterPlanResolver plan_resolver = {}, QueryConsumptionOptions consumption = {}, ClusterReadContextResolver read_context = {}, std::vector<ClusterCatalogSource> catalog_sources = {}, ClusterWriteResolver write_resolver = {});
     ~ClusterQueryService();
     Endpoint endpoint() const;
 private:

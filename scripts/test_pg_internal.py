@@ -1,0 +1,364 @@
+#!/usr/bin/env python3
+"""Resident PG -> owned INSERT/SELECT -> master/Workers -> native transaction."""
+import argparse
+from collections import Counter
+import getpass
+import os
+from pathlib import Path
+import shlex
+import shutil
+import signal
+import socket
+import sqlite3
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import pyarrow as pa
+import pyarrow.parquet as pq
+from catalog_fault_proxy import CommitFaultProxy
+from test_pg_custom_scan import Client, packet
+from test_pg_resident_catalog import Proxy
+from test_worker_resources import rpc
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class TaggedClient(Client):
+    def read_until(self, terminal):
+        rows, errors, description = [], [], None
+        self.tags = []
+        while True:
+            kind = self.receive(1)
+            data = self.receive(struct.unpack('!I', self.receive(4))[0] - 4)
+            if kind == b'K':
+                self.key = struct.unpack('!II', data)
+            elif kind == b'E':
+                errors.append(dict((f[:1].decode(), f[1:].decode()) for f in data.split(b'\0') if f))
+            elif kind == b'T':
+                description = data
+            elif kind == b'C':
+                self.tags.append(data.rstrip(b'\0').decode())
+            elif kind == b'D':
+                count = struct.unpack('!H', data[:2])[0]
+                offset, row = 2, []
+                for _ in range(count):
+                    size = struct.unpack('!i', data[offset:offset + 4])[0]
+                    offset += 4
+                    row.append(None if size < 0 else data[offset:offset + size].decode())
+                    offset += max(size, 0)
+                rows.append(row)
+            if kind == terminal or (terminal == b's' and kind in (b'C', b'E')):
+                return rows, errors, description, kind
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('binary', type=Path)
+    p.add_argument('deps', type=Path)
+    p.add_argument('module', type=Path)
+    a = p.parse_args()
+    assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG') != '1'
+    binary, deps, module = a.binary.resolve(), a.deps.resolve(), a.module.resolve()
+    root = Path(tempfile.mkdtemp(prefix='pg-internal-', dir=ROOT / 'runs'))
+    sockets = Path(tempfile.mkdtemp(prefix='cspark-t02-', dir='/tmp'))
+    frontend, warehouse = root / 'frontend', root / 'warehouse'
+    print('artifacts=' + str(root), flush=True)
+    children, logs = [], []
+    client = None
+    master_proxy = None
+    pg_started = False
+
+    def run(command):
+        result = subprocess.run(list(map(str, command)), text=True, capture_output=True, timeout=40)
+        assert result.returncode == 0, (command, result.stdout, result.stderr)
+        return result.stdout
+
+    def start(command, label):
+        log = (root / f'{label}-{len(children)}.log').open('w')
+        logs.append(log)
+        process = subprocess.Popen(list(map(str, command)), stdout=log, stderr=log)
+        children.append(process)
+        for _ in range(750):
+            assert process.poll() is None, Path(log.name).read_text()
+            for line in Path(log.name).read_text().splitlines():
+                if line.startswith(label + '='):
+                    return process, line.split()[0].split('=', 1)[1]
+            time.sleep(.02)
+        raise RuntimeError('startup deadline ' + str(log.name))
+
+    def head():
+        with sqlite3.connect(root / 'catalog.sqlite') as db:
+            return db.execute("SELECT revision FROM tables WHERE name='orders'").fetchone()[0]
+
+    def oracle():
+        with sqlite3.connect(root / 'catalog.sqlite') as db:
+            path = db.execute("SELECT metadata_uri FROM snapshots WHERE name='orders' ORDER BY revision DESC LIMIT 1").fetchone()[0]
+        words = shlex.split(Path(path).read_text())
+        assert words[:2] == ['CSPARK_INTERNAL_TABLE', '1']
+        offset = 8 + int(words[7]) * 6
+        count = int(words[offset])
+        offset += 1
+        rows = []
+        for _ in range(count):
+            assert words[offset] == 'parquet'
+            rows += pq.read_table(words[offset + 1]).to_pylist()
+            offset += 5
+        return Counter((row['user_id'], row['amount']) for row in rows)
+
+    try:
+        session = root / 'catalog'
+        session.mkdir()
+        log = (session / 'log').open('w')
+        logs.append(log)
+        catalog = subprocess.Popen([str(binary), 'catalog-serve', '127.0.0.1:0', str(root / 'catalog.sqlite'), str(session)], stdout=log, stderr=log)
+        children.append(catalog)
+        for _ in range(500):
+            assert catalog.poll() is None
+            if (session / 'endpoint').exists():
+                catalog_ep = (session / 'endpoint').read_text().split()[0]
+                break
+            time.sleep(.02)
+        else:
+            raise RuntimeError('Catalog startup deadline')
+        schema = root / 'schema.txt'
+        schema.write_text('2 11 "user_id" 0 0 0 1 29 "amount" 0 0 0 1\n')
+        run([binary, 'internal-create', catalog_ep, warehouse, 'orders', 'create-orders', schema])
+        source = root / 'source.parquet'
+        pq.write_table(pa.table({'user_id': pa.array([1, 2, None], pa.int64()),
+                                'amount': pa.array([10, None, 30], pa.int64())}), source)
+        source_bag = Counter([(1, 10), (2, None), (None, 30)])
+        with CommitFaultProxy(catalog_ep, after_commit=True) as native_proxy:
+            native_proxy.dropped = True  # Arm only the specific native commit fault below.
+            _, endpoint = start([binary, 'coordinator-serve', '127.0.0.1:0', root / 'master',
+                                 '--catalog', native_proxy.endpoint, '--internal-warehouse', warehouse,
+                                 '--internal-table', 'orders=orders', '--table', 'input=' + str(source), '--table', 'other=' + str(source),
+                                 '--frontend-role', getpass.getuser(), '--frontend-role', 'native_writer',
+                                 '--frontend-role', 'native_reader', '--consumer-lease-ms', '2500'], 'coordinator')
+            worker, _ = start([binary, 'join-worker', endpoint, '127.0.0.1:0', root / 'worker'], 'worker')
+            master_proxy = Proxy(endpoint)
+            password = root / 'password'
+            password.write_text('native-test-password\n')
+            password.chmod(0o600)
+            run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'init', frontend, '--deps', deps,
+                 '--module', module, '--master', master_proxy.endpoint, '--port', '55441',
+                 '--socket-dir', sockets, '--listen', '', '--password-file', password, '--auth-local', 'trust'])
+            run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'start', frontend])
+            pg_started = True
+            for name in ['orders', 'input', 'other']:
+                run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'bind', frontend,
+                     '--schema', 'business', '--relation', name, '--source', name])
+            client = TaggedClient(sockets / '.s.PGSQL.55441')
+            client.socket.settimeout(15)
+
+            def query(sql):
+                rows, errors, _, _ = client.query(sql)
+                assert not errors, (sql, errors, (frontend / 'postgres.log').read_text()[-4000:])
+                return rows
+
+            def failed(sql, state):
+                rows, errors, _, _ = client.query(sql)
+                assert errors and errors[0]['C'] == state, (sql, errors, rows)
+
+            def empty_registry():
+                for _ in range(350):
+                    if 'CSPARK_QUERIES 1 0' in rpc(endpoint, 6, 'CSPARK_CLUSTER 1 diagnostics'):
+                        return
+                    time.sleep(.02)
+                raise AssertionError('query consumption cleanup did not finish')
+
+            insert = 'INSERT INTO business.orders SELECT user_id,amount FROM business.input'
+            probe = root / 'portal-probe'
+            probe.mkdir()
+            shutil.copy2(ROOT / 'tests/frontend/pg_portal_probe.c', probe / 'cspark_portal_probe.c')
+            (probe / 'Makefile').write_text('MODULES = cspark_portal_probe\nPGXS := $(shell $(PG_CONFIG) --pgxs)\ninclude $(PGXS)\n')
+            run(['make', '-C', probe, 'PG_CONFIG=' + str(deps / 'install/bin/pg_config')])
+            quote = lambda value: "'" + str(value).replace("'", "''") + "'"
+            query('CREATE FUNCTION pg_catalog.cspark_insert_probe(text,boolean) RETURNS boolean AS ' +
+                  quote(probe / 'cspark_portal_probe') + ",'cspark_portal_probe' LANGUAGE C STRICT")
+            assert query('SELECT pg_catalog.cspark_insert_probe(' + quote(insert) + ',false)') == [['t']]
+            query('DROP FUNCTION pg_catalog.cspark_insert_probe(text,boolean)')
+            assert query('SELECT COUNT(*) FROM business.orders') == [['0']]
+            revision = head()
+            query('EXPLAIN ' + insert)
+            assert head() == revision
+            failed('EXPLAIN ANALYZE ' + insert, '0A000')
+            # Bind/Describe a write Portal, then close it: no Task or transaction.
+            client.socket.sendall(packet(b'P', b'pending\0' + insert.encode() + b'\0' + struct.pack('!H', 0)) +
+                                  packet(b'B', b'pending_portal\0pending\0' + struct.pack('!HHH', 0, 0, 0)) +
+                                  packet(b'D', b'Ppending_portal\0') + packet(b'S'))
+            rows, errors, description, _ = client.read_until(b'Z')
+            assert not errors and not rows and description is None, errors
+            assert head() == revision
+            empty_registry()
+            client.socket.sendall(packet(b'C', b'Ppending_portal\0') + packet(b'S'))
+            client.read_until(b'Z')
+            query(insert)
+            assert client.tags == ['INSERT 0 3'], client.tags
+            assert head() == revision + 1 and oracle() == source_bag
+            assert query('SELECT COUNT(*) FROM business.orders') == [['3']]
+            # Re-executing a prepared statement is a new operation; same Portal Execute is not.
+            query('PREPARE filtered(bigint) AS ' + insert + ' WHERE user_id>$1')
+            query('EXECUTE filtered(1)')
+            assert client.tags == ['INSERT 0 1']
+            expected = source_bag + Counter([(2, None)])
+            assert oracle() == expected
+            query('EXECUTE filtered(100)')
+            assert client.tags == ['INSERT 0 0'] and oracle() == expected
+            for command in ['submit_write_plan', 'write_result']:
+                master_proxy.drops[command] = 1
+                before = head()
+                query(insert)
+                assert client.tags == ['INSERT 0 3'] and head() == before + 1
+                expected += source_bag
+                assert oracle() == expected
+            native_proxy.dropped = False
+            before = head()
+            query(insert)
+            assert native_proxy.dropped and head() == before + 1
+            expected += source_bag
+            assert oracle() == expected
+            query('INSERT INTO business.orders SELECT l.user_id,r.amount FROM business.input l INNER JOIN business.other r ON l.user_id=r.user_id')
+            assert client.tags == ['INSERT 0 2']
+            expected += Counter([(1, 10), (2, None)])
+            self_input = Counter({pair: count for pair, count in expected.items() if pair[0] == 1})
+            query('INSERT INTO business.orders SELECT user_id,amount FROM business.orders WHERE user_id=1')
+            assert client.tags == ['INSERT 0 ' + str(sum(self_input.values()))]
+            expected += self_input
+            assert oracle() == expected
+            # A write ignores row-fetch limits, completes once, and replays the same Portal safely.
+            before = head()
+            client.socket.sendall(packet(b'P', b'once\0' + insert.encode() + b'\0' + struct.pack('!H', 0)) +
+                                  packet(b'B', b'once_portal\0once\0' + struct.pack('!HHH', 0, 0, 0)) +
+                                  packet(b'E', b'once_portal\0' + struct.pack('!I', 1)) + packet(b'H'))
+            rows, errors, _, terminal = client.read_until(b's')
+            assert not errors and not rows and terminal == b'C' and client.tags == ['INSERT 0 3'], (errors, terminal, client.tags)
+            assert head() == before + 1
+            client.socket.sendall(packet(b'E', b'once_portal\0' + struct.pack('!I', 0)) + packet(b'H'))
+            _, errors, _, terminal = client.read_until(b's')
+            assert not errors and terminal == b'C' and head() == before + 1, (errors, terminal)
+            client.socket.sendall(packet(b'S'))
+            client.read_until(b'Z')
+            expected += source_bag
+            assert oracle() == expected
+            revision = head()
+            failed(insert + '; SELECT 1', '25006')
+            assert head() == revision
+            for sql in [insert + ' RETURNING *', insert + ' ON CONFLICT DO NOTHING',
+                        'INSERT INTO business.orders VALUES (1,2)',
+                        'UPDATE business.orders SET amount=1', 'DELETE FROM business.orders',
+                        'INSERT INTO business.input SELECT user_id,amount FROM business.orders']:
+                failed(sql, '0A000')
+                assert head() == revision
+            query('ALTER FOREIGN TABLE business.orders ADD CONSTRAINT positive_amount CHECK (amount>0)')
+            failed(insert, '0A000')
+            query('ALTER FOREIGN TABLE business.orders DROP CONSTRAINT positive_amount')
+            query("CREATE FUNCTION public.reject_native_trigger() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'must never run'; END $$")
+            query('CREATE TRIGGER native_guard BEFORE INSERT ON business.orders FOR EACH ROW EXECUTE FUNCTION public.reject_native_trigger()')
+            failed(insert, '0A000')
+            query('DROP TRIGGER native_guard ON business.orders; DROP FUNCTION public.reject_native_trigger()')
+            assert head() == revision
+            for begin in ['BEGIN', 'BEGIN READ ONLY']:
+                query(begin)
+                failed(insert, '25006')
+                query('ROLLBACK')
+                assert head() == revision
+            query('CREATE ROLE native_writer; CREATE ROLE native_reader')
+            query('GRANT USAGE ON SCHEMA business TO native_writer,native_reader')
+            query('GRANT SELECT ON business.input TO native_writer,native_reader')
+            query('GRANT SELECT ON business.orders TO native_reader')
+            query('GRANT INSERT ON business.orders TO native_writer')
+            query('SET ROLE native_reader')
+            failed(insert, '42501')
+            assert query('SELECT COUNT(*) FROM business.orders') == [[str(sum(expected.values()))]]
+            query('RESET ROLE; SET ROLE native_writer')
+            query(insert)
+            assert client.tags == ['INSERT 0 3']
+            expected += source_bag
+            query('PREPARE revoked AS ' + insert)
+            query('RESET ROLE; REVOKE INSERT ON business.orders FROM native_writer; SET ROLE native_writer')
+            failed('EXECUTE revoked', '42501')
+            query('RESET ROLE')
+            assert oracle() == expected
+            empty_registry()
+            # Cancel while no Worker is available: no table publication.
+            worker.kill()
+            worker.wait(timeout=10)
+            time.sleep(.15)
+            before = head()
+            client.socket.sendall(packet(b'Q', insert.encode() + b'\0'))
+            time.sleep(.1)
+            client.cancel()
+            _, errors, _, _ = client.read_until(b'Z')
+            assert errors and errors[0]['C'] == '08007', errors
+            assert query('SHOW cspark.last_write_operation')[0][0].startswith('pg-')
+            empty_registry()
+            assert head() == before and oracle() == expected
+            worker, _ = start([binary, 'join-worker', endpoint, '127.0.0.1:0', root / 'replacement'], 'worker')
+            # Cancel after the native pointer commit: preserve the commit and expose its identity.
+            native_proxy.dropped = False
+            native_proxy.hold_reply = True
+            client.socket.sendall(packet(b'Q', insert.encode() + b'\0'))
+            assert native_proxy.reply_ready.wait(20), 'native INSERT did not reach durable publication'
+            assert head() == before + 1
+            client.cancel()
+            _, errors, _, _ = client.read_until(b'Z')
+            assert errors and errors[0]['C'] == '08007' and 'operation=' in errors[0]['M'], errors
+            operation = query('SHOW cspark.last_write_operation')[0][0]
+            native_proxy.release_reply.set()
+            assert native_proxy.reply_released.wait(5)
+            empty_registry()
+            expected += source_bag
+            assert head() == before + 1 and oracle() == expected
+            assert 'committed' in run([binary, 'internal-status', catalog_ep, warehouse, operation])
+            # Backend SIGKILL after native commit: the durable operation survives PG restart and lease cleanup.
+            native_proxy.reply_ready.clear()
+            native_proxy.reply_released.clear()
+            native_proxy.release_reply.clear()
+            native_proxy.dropped = False
+            before = head()
+            client.socket.sendall(packet(b'Q', insert.encode() + b'\0'))
+            assert native_proxy.reply_ready.wait(20)
+            assert head() == before + 1
+            os.kill(client.key[0], signal.SIGKILL)
+            client.socket.close()
+            client = None
+            native_proxy.release_reply.set()
+            assert native_proxy.reply_released.wait(5)
+            empty_registry()
+            expected += source_bag
+            assert head() == before + 1 and oracle() == expected
+            deadline = time.monotonic() + 15
+            while client is None:
+                try:
+                    client = TaggedClient(sockets / '.s.PGSQL.55441')
+                    client.socket.settimeout(15)
+                except (OSError, RuntimeError):
+                    assert time.monotonic() < deadline, 'PG did not recover after backend SIGKILL'
+                    time.sleep(.05)
+            assert query('SELECT COUNT(*) FROM business.orders') == [[str(sum(expected.values()))]]
+            stats = query('SELECT pg_catalog.cspark_execution_stats()')[0][0]
+            assert 'executor_entries=0' in stats and 'custom_scan_plans=0' in stats, stats
+            assert not master_proxy.errors, master_proxy.errors
+            print('PASS resident native reads/INSERT, command counts, parameters, ACL, replay, cancellation and unknown confirmation')
+    finally:
+        if client:
+            try:
+                client.close()
+            except OSError:
+                pass
+        if pg_started:
+            run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'stop', frontend])
+        if master_proxy:
+            master_proxy.close()
+        for process in children:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=10)
+        for log in logs:
+            log.close()
+
+
+if __name__ == '__main__':
+    main()

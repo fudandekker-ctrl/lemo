@@ -6,7 +6,7 @@ namespace {
 void validate(const QueryStatus &s) {
     wire_text::require(s.id.size()<=80 && !s.id.empty(),"query status ID");
     wire_text::require(s.state=="queued" || s.state=="running" || s.state=="succeeded" || s.state=="failed" || s.state=="cancelled","query status state");
-    wire_text::require(s.phase=="admission" || s.phase=="planning" || s.phase=="execution" || s.phase=="result","query status phase");
+    wire_text::require(s.phase=="admission" || s.phase=="planning" || s.phase=="execution" || s.phase=="publication" || s.phase=="result","query status phase");
     const bool error=s.state=="failed" || s.state=="cancelled";
     wire_text::require(error ? s.sqlstate.size()==5 : s.sqlstate.empty(),"query status SQLSTATE");
     wire_text::require(s.sqlstate.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")==std::string::npos && s.message.size()<=4096,"query status error fields");

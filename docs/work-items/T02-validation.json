@@ -1,0 +1,424 @@
+{
+  "date": "2026-10-23",
+  "baseline": "9040aa6",
+  "branch": "codex/internal-table-transactions",
+  "worktree": "/Users/dekker/.codex/worktrees/cspark-transaction/cspark",
+  "platform": {
+    "os": "macOS 13.5.1",
+    "architecture": "arm64",
+    "network": "local and loopback"
+  },
+  "scope": "Resident PostgreSQL internal-table SELECT and restricted autocommit INSERT SELECT; no private PG debug path",
+  "pg_build": {
+    "postgres_version": "17.4",
+    "archive_sha256": "c4605b73fea11963406699f949b966e5d173a7ee0ccaef8938dec0ca8a995fe7",
+    "patch_sha256": "084f5fcec6e07da6030bc97454d6a1584cbae856180d503ed99fd9305cb5d6ef",
+    "portal_abi": 1
+  },
+  "build": {
+    "result": "passed",
+    "cpp_standard": 17,
+    "log": "/tmp/cspark-t02-build.log"
+  },
+  "focused": {
+    "passed": 6,
+    "failed": 0,
+    "seconds": 56.63,
+    "log": "/tmp/cspark-t02-focused.log",
+    "tests": [
+      "pg_internal",
+      "pg_resident",
+      "pg_gateway",
+      "pg_adapter",
+      "consumption",
+      "plan_service"
+    ],
+    "expanded_pg_internal": {
+      "passed": 1,
+      "failed": 0,
+      "seconds": 17.88,
+      "log": "/tmp/cspark-t02-pg-internal.log"
+    }
+  },
+  "frontend_only": {
+    "build": "passed",
+    "tests_passed": 1,
+    "tests_failed": 0,
+    "seconds": 0.37,
+    "test_log": "/tmp/cspark-t02-frontend-tests.log",
+    "linked_libraries": [
+      "\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 1500.65.0)",
+      "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1319.100.3)"
+    ]
+  },
+  "full": {
+    "runs": 1,
+    "command": "ctest --test-dir build --output-on-failure --output-junit runs/t02-full.xml",
+    "passed": 57,
+    "failed": 1,
+    "skipped": 0,
+    "seconds": 1383.12,
+    "failed_tests": [
+      "scheduler_retry"
+    ],
+    "log": "/tmp/cspark-t02-full.log",
+    "junit": "runs/t02-full.xml",
+    "tests": [
+      {
+        "name": "module_boundaries",
+        "seconds": 0.171553,
+        "result": "passed"
+      },
+      {
+        "name": "worker_node",
+        "seconds": 0.958525,
+        "result": "passed"
+      },
+      {
+        "name": "worker_local_plan",
+        "seconds": 0.386547,
+        "result": "passed"
+      },
+      {
+        "name": "master_control",
+        "seconds": 0.863685,
+        "result": "passed"
+      },
+      {
+        "name": "cluster_registry",
+        "seconds": 0.908137,
+        "result": "passed"
+      },
+      {
+        "name": "worker_resources",
+        "seconds": 1.83377,
+        "result": "passed"
+      },
+      {
+        "name": "hdfs_transport",
+        "seconds": 3.69679,
+        "result": "passed"
+      },
+      {
+        "name": "hdfs_bridge",
+        "seconds": 19.7475,
+        "result": "passed"
+      },
+      {
+        "name": "internal_transaction",
+        "seconds": 1.18666,
+        "result": "passed"
+      },
+      {
+        "name": "internal_tables",
+        "seconds": 40.8561,
+        "result": "passed"
+      },
+      {
+        "name": "catalog_gc",
+        "seconds": 1.21545,
+        "result": "passed"
+      },
+      {
+        "name": "immutable_file",
+        "seconds": 0.0980966,
+        "result": "passed"
+      },
+      {
+        "name": "metadata_loop",
+        "seconds": 37.8444,
+        "result": "passed"
+      },
+      {
+        "name": "console_diagnostics",
+        "seconds": 0.319404,
+        "result": "passed"
+      },
+      {
+        "name": "console_resident",
+        "seconds": 17.5037,
+        "result": "passed"
+      },
+      {
+        "name": "file_tables",
+        "seconds": 10.2843,
+        "result": "passed"
+      },
+      {
+        "name": "hudi_cow",
+        "seconds": 170.877,
+        "result": "passed"
+      },
+      {
+        "name": "hudi_distributed",
+        "seconds": 79.3785,
+        "result": "passed"
+      },
+      {
+        "name": "pg_resident_catalog",
+        "seconds": 13.9091,
+        "result": "passed"
+      },
+      {
+        "name": "pg_internal",
+        "seconds": 18.7807,
+        "result": "passed"
+      },
+      {
+        "name": "pg_resident",
+        "seconds": 43.575,
+        "result": "passed"
+      },
+      {
+        "name": "cluster_service",
+        "seconds": 31.4669,
+        "result": "passed"
+      },
+      {
+        "name": "pg_bound_plan",
+        "seconds": 7.9921,
+        "result": "passed"
+      },
+      {
+        "name": "pg_relational",
+        "seconds": 24.6317,
+        "result": "passed"
+      },
+      {
+        "name": "pg_aggregation",
+        "seconds": 33.0949,
+        "result": "passed"
+      },
+      {
+        "name": "catalog_frontend",
+        "seconds": 35.9863,
+        "result": "passed"
+      },
+      {
+        "name": "s3_table_write",
+        "seconds": 43.4136,
+        "result": "passed"
+      },
+      {
+        "name": "s3_write",
+        "seconds": 11.9794,
+        "result": "passed"
+      },
+      {
+        "name": "iceberg_encoding",
+        "seconds": 12.4208,
+        "result": "passed"
+      },
+      {
+        "name": "s3_scan",
+        "seconds": 150.997,
+        "result": "passed"
+      },
+      {
+        "name": "iceberg_scan",
+        "seconds": 141.86,
+        "result": "passed"
+      },
+      {
+        "name": "catalog_service",
+        "seconds": 0.959168,
+        "result": "passed"
+      },
+      {
+        "name": "catalog",
+        "seconds": 1.75764,
+        "result": "passed"
+      },
+      {
+        "name": "insert_context",
+        "seconds": 0.470592,
+        "result": "passed"
+      },
+      {
+        "name": "coordinator_checkpoint",
+        "seconds": 1.6527,
+        "result": "passed"
+      },
+      {
+        "name": "stage_statistics",
+        "seconds": 0.522838,
+        "result": "passed"
+      },
+      {
+        "name": "dataset",
+        "seconds": 0.340142,
+        "result": "passed"
+      },
+      {
+        "name": "result_batch",
+        "seconds": 0.299579,
+        "result": "passed"
+      },
+      {
+        "name": "result_stream",
+        "seconds": 0.106738,
+        "result": "passed"
+      },
+      {
+        "name": "pg_gateway",
+        "seconds": 4.37973,
+        "result": "passed"
+      },
+      {
+        "name": "pg_adapter",
+        "seconds": 0.360882,
+        "result": "passed"
+      },
+      {
+        "name": "consumption",
+        "seconds": 3.74944,
+        "result": "passed"
+      },
+      {
+        "name": "result_cursor",
+        "seconds": 0.429159,
+        "result": "passed"
+      },
+      {
+        "name": "plan_service",
+        "seconds": 0.833081,
+        "result": "passed"
+      },
+      {
+        "name": "typed_recovery",
+        "seconds": 3.15453,
+        "result": "passed"
+      },
+      {
+        "name": "typed_execution",
+        "seconds": 5.50738,
+        "result": "passed"
+      },
+      {
+        "name": "bound_plan",
+        "seconds": 0.478439,
+        "result": "passed"
+      },
+      {
+        "name": "pg_custom_scan",
+        "seconds": 4.59078,
+        "result": "passed"
+      },
+      {
+        "name": "frontend",
+        "seconds": 51.6947,
+        "result": "passed"
+      },
+      {
+        "name": "executor",
+        "seconds": 0.961836,
+        "result": "passed"
+      },
+      {
+        "name": "native_plan",
+        "seconds": 0.085597,
+        "result": "passed"
+      },
+      {
+        "name": "task_protocol",
+        "seconds": 0.556905,
+        "result": "passed"
+      },
+      {
+        "name": "local_plan",
+        "seconds": 0.381604,
+        "result": "passed"
+      },
+      {
+        "name": "scheduler_retry",
+        "seconds": 3.89299,
+        "result": "failed"
+      },
+      {
+        "name": "bound_aggregation_network",
+        "seconds": 6.56488,
+        "result": "passed"
+      },
+      {
+        "name": "bound_plan_network",
+        "seconds": 2.0515,
+        "result": "passed"
+      },
+      {
+        "name": "network_cluster",
+        "seconds": 328.063,
+        "result": "passed"
+      },
+      {
+        "name": "aggregation",
+        "seconds": 0.784152,
+        "result": "passed"
+      }
+    ]
+  },
+  "scheduler_recheck": {
+    "passed": 1,
+    "failed": 0,
+    "seconds": 3.43,
+    "log": "/tmp/cspark-t02-scheduler-recheck.log",
+    "junit": "runs/t02-scheduler-recheck.xml",
+    "source_changed": false
+  },
+  "scheduler_diagnostic": {
+    "failure": "scheduler left an unreaped child; final waitpid(-1,WNOHANG) ECHILD assertion after ENOENT",
+    "history": "docs/work-items/worker-input-prescan-integration.md",
+    "independent_spawn_attempts": 40,
+    "transient_waitpid_zero_after_enoent": 33,
+    "all_settled_to_echild": true,
+    "raw": "runs/t02-spawn-diagnostic.json",
+    "interpretation": "Supports the previously observed macOS process-observation transient. Original full-suite failure retained; scheduler/test assertion not changed or claimed fixed."
+  },
+  "module_boundaries": {
+    "passed": true,
+    "source_header_files": 179
+  },
+  "product_unchanged_during_full_regression": true,
+  "product_sha256": {
+    "include/cspark/plan/statement.hpp": "2e5d9fc8e4c97e9a5024f985e42dde4ab227f9c941def91844397522e18024c0",
+    "include/cspark/protocol/write_result.hpp": "5f9bcadc95a867375fc977a4ed2d7e364941b4fe1ff6b2e6f711f21a4abb695a",
+    "scripts/test_pg_internal.py": "40b3739d98e2ae67a8635909c8f0538e864dfb85474493b90f9f27ca9a34af11",
+    "src/plan/statement.cpp": "39157c65932ecb8a8996515ae2702b8b45fae96321c4f765cf6c2e6119dd54a7",
+    "src/protocol/write_result.cpp": "9472d2a05d3d55c22685a2cc2dcf2d26bb69948d1e07168df15bc6c91d26da6e",
+    "CMakeLists.txt": "9b432a056915a3b629012a5a84f1be331b82a55eba791e2bcc16fe3f97fe4e14",
+    "cmake/Frontend.cmake": "f10c8d27b122b8138b4c64ed33add743f9f91e2f5655d2ae9d35b7232a9a49d2",
+    "include/cspark/cli/internal_execution.hpp": "2abb37118a8373a0275415180da35463cb963948c5dd9308ff9dec8113b64dd6",
+    "include/cspark/frontend/pg_bridge.h": "bccdeb9f3a1d7f210a530349e5b9ae380c30d1be13ef73d2241d02fe3c6d6a35",
+    "include/cspark/master/query_service.hpp": "77c609f9b6ee84a6b507808c43c08a66148fbf5573756b7e8a25442f52a47acb",
+    "patches/postgresql/0001-portal-engine.patch": "084f5fcec6e07da6030bc97454d6a1584cbae856180d503ed99fd9305cb5d6ef",
+    "src/cli/cluster.cpp": "c90b1b06faeb1b2f9b829603e79451595b951a8021705bd8b8d3cb8c5730ae58",
+    "src/cli/internal_execution.cpp": "4d3a32cbd91dfa1bbad9ac532aabd1e499f451c0e10a152e25fc515f4fa5169c",
+    "src/cli/main.cpp": "6ff72e7a18f50cd325c2444b30ff5f56ddd8964afc5eb683d0aa0b5d192a57d0",
+    "src/frontend/pg/plan_adapter.c": "4d923ad4540d6035a157f6344e21bf2707ae179cf206405481078d0161cc18f4",
+    "src/frontend/pg/resident.c": "63f6503a1afc57034b8a69a05be5967902f88383015fbb69c3bb07c1eb11f1e4",
+    "src/frontend/pg/runtime.c": "bea1a91f829c8c5ab96ecc4ce01af8bd5ef591f900139879249f85893fb88e7b",
+    "src/frontend/pg_adapter.cpp": "cfa7794910689cfcee408ffb8f732f2a68ed493dc04531f790431aabbeaa7f35",
+    "src/frontend/pg_gateway.cpp": "09a9b717f3ecd7f63d93348a867493c8e40fc13ffd16d8f4576a5b021bc6673d",
+    "src/master/query/query_service.cpp": "12e18da1b0014b6b8890207815751e5e57def7e73f1ed56b25643debbcceb015",
+    "src/protocol/query_status.cpp": "7a9077cdbc29357628278d6cec712dba88fccc4164ae75d07d1c3df6f3bf0d1c",
+    "src/protocol/read_context.cpp": "9ea084b25a6e3905876a574699d43604d1057740f659818067bf24045329f6a8",
+    "tests/frontend/pg_adapter_test.cpp": "fbcff986d156be9124670029e375ecc4085e2890f9559e665485191046972075"
+  },
+  "binary_sha256": {
+    "build/cspark": "fd4b48466f2e633161691ded3b3139d39a872df0b6e5b6c8f1098d26a8b37842",
+    "build/cspark_pg.so": "b4d964404b695c27247e05734f5a494d9f68d2b62ef799b76d7061410c59406a",
+    "build/frontend-only/cspark_pg.so": "54fb4e3ef59c3fcb18e042068ac4fbfeedfe665ade8c6d6a4e28dad4d4866d04"
+  },
+  "environment": "New checksum-pinned PG17.4 build in worktree .deps/pg-internal; old install preserved; existing other dependencies reused. Native PG integration asserts private debug flag absent.",
+  "early_issues_fixed": [
+    "Missing rt_fetch declaration include",
+    "PG test initialization missing required password-file",
+    "Unversioned INSERT target semantic error mapped XX000 instead of 0A000"
+  ],
+  "limitations": [
+    "Internal targets only; local unpartitioned Parquet; full ordered exact-type INSERT SELECT; no PG VALUES/RETURNING/UPDATE/DELETE/overwrite/DDL.",
+    "Writable autocommit READ COMMITTED only; no explicit/multi-statement or cross-table transactions.",
+    "Interrupted/unconfirmed writes return 08007 and need original operation confirmation; no automatic cross-connection or master-HA recovery.",
+    "No new Linux or physical multi-host validation; external adapters retain previous scope.",
+    "Known scheduler_retry process-observation assertion remains flaky; full suite was 57/58, not 58/58."
+  ]
+}

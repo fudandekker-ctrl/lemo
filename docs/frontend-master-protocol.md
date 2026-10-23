@@ -50,11 +50,11 @@ Cancel 未知 request-id 也可返回 accepted 并记录取消围栏；迟到的
 
 ## 结构化 Query 状态 v1
 
-`CSPARK_CLUSTER 1 query_status "request-id"` 返回 `CSPARK_QUERY_STATUS 1 "id" state phase "sqlstate" "message"`，并续消费租约。phase 为 admission/planning/execution/result；非错误状态 SQLSTATE 为空，cancelled 为 57014；当前不能结构化归因的规划/Worker 异常明确返回 XX000，保留最多 4096 字节诊断，不通过错误字符串猜测数据库错误码，也不承诺这些错误可重试。PG 自身解析/绑定/权限/取消的原生 SQLSTATE 应由 PG 保持。协议畸形/身份冲突及传输不可达仍是 RPC 错误，不冒充 Query 已经失败。旧 status 文件接口保留兼容。
+`CSPARK_CLUSTER 1 query_status "request-id"` 返回 `CSPARK_QUERY_STATUS 1 "id" state phase "sqlstate" "message"`，并续消费租约。phase 为 admission/planning/execution/publication/result；非错误状态 SQLSTATE 为空，cancelled 为 57014；当前不能结构化归因的规划/Worker 异常明确返回 XX000，保留最多 4096 字节诊断，不通过错误字符串猜测数据库错误码，也不承诺这些错误可重试。PG 自身解析/绑定/权限/取消的原生 SQLSTATE 应由 PG 保持。协议畸形/身份冲突及传输不可达仍是 RPC 错误，不冒充 Query 已经失败。旧 status 文件接口保留兼容。
 
 ## 固定读取上下文 v1
 
-`CSPARK_CLUSTER 1 read_context 1 "principal" COUNT "registered-source" ...` 返回 `CSPARK_READ_CONTEXT 1 COUNT "BoundPlan source binding" ...`，当前一次最多两个不同来源。绑定仅含名称、Schema、可选固定 Catalog revision/metadata URI/Iceberg snapshot，无物理文件、PG OID 或授权执行的 SQL。它是不可变读取身份，不持有独立长期事务；SubmitPlan 必须再次校验来源和固定版本。多表绑定逐表固定，不声称已有跨表原子 Catalog 快照。
+`CSPARK_CLUSTER 1 read_context 1 "principal" COUNT "registered-source" ...` 返回 `CSPARK_READ_CONTEXT 1 COUNT "BoundPlan source binding" ...`，当前一次最多三个不同来源（最多两个查询输入加一个 INSERT 目标）。绑定仅含名称、Schema、可选固定 Catalog revision/metadata URI/原生或内部 snapshot，无物理文件、PG OID 或授权执行的 SQL。它是不可变读取身份，不持有独立长期事务；SubmitPlan 必须再次校验来源和固定版本。多表绑定逐表固定，不声称已有跨表原子 Catalog 快照。
 
 默认 coordinator 现已安装此解析器和 SubmitPlan，允许 `--table NAME=FILE`（本地验收）及 `--catalog-table NAME=CATALOG_NAME --catalog ENDPOINT --extensions PATH`（当前 LocalFileIO Iceberg）。Catalog 按读取上下文的固定 revision 重新解析；lowering 检查表 ID/metadata/snapshot/Schema 一致，不能用最新 head 替换已固定版本。CLI `--frontend-role ROLE` 配置可信 frontend 可转交的角色集合（缺省 postgres）；PG 表权限仍须 PG 自身检查，此集合不构成 RPC 密码认证或细粒度业务 ACL。
 
@@ -75,3 +75,13 @@ frontend 生成的随机 request-id 使用 `pg-PID-RANDOM` 形式；PID 是提�
 `CSPARK_CLUSTER 1 sources` 返回 `CSPARK_SOURCES 1 COUNT`，随后每项为 quoted source、Catalog endpoint、完整 Catalog table 名称。映射由 CLI 部署时注入（当前仅 `--metadata` 来源），不枚举数据文件、不 acquire 快照、不续租。Web 以此关联 SQL 别名与 catalog 表，不能从表名或 Schema 相似性推测身份。
 
 Attempt events 保持原五个字段和 `round=`，新增可选 `started_ms=`、`finished_ms=`、`duration_ns=`。开始指 Worker 接收确认，结束指 master 观测到终态；duration 来自 master 单调时钟。invalidated 不覆盖已完成时长；恢复但没有原始开始事件的 Attempt 不补造计时。Worker 实测记录另存 `task-timings.log`，每行为 quoted task-name、stage-round、下述 `CSPARK_ATTEMPT_TIMINGS` 文本。
+
+## 内部表写入提交与确认（T02）
+
+新增 `submit_write_plan 1 "request-id" PARTITIONS "principal" "CSPARK_STATEMENT 1 INSERT …"`，以及 `write_result 1 "request-id"`。Statement 内携带两个 quoted BoundPlan：输入查询和 identity target binding。target 只有稳定身份、Schema 和固定版本，不带数据文件或 SQL 文本；现有 SELECT 的 submit_plan/BoundPlan wire 不变。Statement 总大小仍限 512 KiB；master 入口验证目标必须是已注册内部表，并注入 Writer sink 和事务发布回调。相同身份绑定完整 Statement、角色与分区配置，重发不重复执行。
+
+write_result 只对已确认成功的写入返回 `CSPARK_WRITE_RESULT 1 "operation" "table-id" "metadata" ROWS REVISION`。PG 校验操作/目标身份和提交版本，返回 INSERT 0 ROWS，不打开结果游标。写入提交未知为 08007，明确版本冲突为 40001；不根据异常字符串猜错误码。
+
+master 在有效终端输出选择后，在查询锁下从 execution 进入 publication，随后在锁外调用事务发布。此前取消可阻止发布，此后 Cancel 返回 terminal（表示取消太迟），消费租约及正常停机等待发布结果，不把已提交状态改为 cancelled。发布结束后继续既有消费/释放流程；持久事务回执不随 Query 目录删除。调用方中断不得重新生成身份盲目追加；PG 保留最近写入操作 ID 供查询，backend/服务死亡按持久日志人工确认，不承诺 master HA。
+
+coordinator 新增 `--internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT`，内部读取使用 C++17 CatalogClient 和 InternalTableFormat；旧 `--catalog-table`/`--metadata` 仍走既有 Iceberg 路径。新增能力需要配套前后端/PG patch，不宣称旧服务可接受新写协议或任意外部 Catalog 可写。

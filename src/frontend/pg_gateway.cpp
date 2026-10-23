@@ -1,5 +1,6 @@
 #include "cspark/frontend/pg_bridge.h"
-#include "cspark/plan/bound_plan.hpp"
+#include "cspark/plan/statement.hpp"
+#include "cspark/protocol/write_result.hpp"
 #include "cspark/protocol/cluster.hpp"
 #include "cspark/protocol/read_context.hpp"
 #include "cspark/protocol/query_status.hpp"
@@ -61,15 +62,15 @@ struct RpcHandle {
 struct Context {std::vector<std::string> bindings;};
 std::atomic<unsigned> active_sessions{0};
 struct Session {
-    RpcClient client;BoundPlan plan;std::string principal,id=token(),cursor=token();
+    RpcClient client;StatementPlan statement;BoundPlan &plan;std::string principal,id=token(),cursor=token();
     uint32_t partitions;ResultLimits limits;Schema schema;ResultBatch batch;
     std::mutex mutex;std::condition_variable wake;std::atomic<bool> stopping{false};
     bool ready=false,want=true,opened=false;int failed=0;CsparkPgError failure{};
-    std::thread thread;uint64_t sequence=0;
+    std::thread thread;uint64_t sequence=0,affected=0;
     Session(std::string endpoint,std::string wire,std::string role,uint32_t count,ResultLimits bounds)
-        :client(Endpoint::parse(endpoint),500),plan(decode_bound_plan(wire)),principal(std::move(role)),partitions(count),limits(bounds){
+        :client(Endpoint::parse(endpoint),500),statement(decode_statement(wire)),plan(statement.query),principal(std::move(role)),partitions(count),limits(bounds){
         limits.validate();require(partitions && partitions<=10000 && !principal.empty() && principal.size()<=256,"invalid session options");
-        if(plan.relational)schema=plan.relational->output_schema;else for(const auto &o:plan.nodes.back().outputs)schema.push_back(o.field);
+        if(!statement.insert_target)schema=statement_query_schema(plan);
         if(active_sessions.load()>=32)throw GatewayError("54000","too many active business Portals");
         HelperSignalMask mask;thread=std::thread([this]{run();});++active_sessions;
     }
@@ -84,6 +85,7 @@ struct Session {
         std::vector<std::string> names;
         if(plan.relational){for(const auto &r:plan.relational->relations)if(std::find(names.begin(),names.end(),r.table)==names.end())names.push_back(r.table);}
         else names.push_back(plan.source_name);
+        if(statement.insert_target && std::find(names.begin(),names.end(),statement.insert_target->source_name)==names.end())names.push_back(statement.insert_target->source_name);
         std::string request="read_context 1 "+quote(principal)+" "+std::to_string(names.size());for(const auto &name:names)request+=' '+quote(name);
         auto bindings=decode_read_context(call(request));require(bindings.size()==names.size(),"read context count mismatch");std::map<std::string,BoundPlan> fixed;
         for(size_t i=0;i<names.size();++i){auto seed=decode_bound_plan(bindings[i]);require(seed.source_name==names[i] && !seed.relational,"read context source mismatch");fixed.emplace(names[i],std::move(seed));}
@@ -92,11 +94,19 @@ struct Session {
         };
         if(plan.relational)for(auto &r:plan.relational->relations)bind(r.table,r.definition.schema,r.definition.snapshot);
         else bind(plan.source_name,plan.source_schema,plan.snapshot);
+        if(statement.insert_target)bind(statement.insert_target->source_name,statement.insert_target->source_schema,statement.insert_target->snapshot);
     }
     QueryStatus status(){auto s=decode_query_status(call("query_status "+quote(id)));require(s.id==id,"query status identity");if(s.state=="failed" || s.state=="cancelled")throw GatewayError(s.sqlstate,s.message.empty()?"remote query cancelled":s.message);return s;}
     void execute(){
-        refresh();require(call("submit_plan 1 "+quote(id)+" "+std::to_string(partitions)+" "+quote(principal)+" "+quote(encode_bound_plan(plan)))=="accepted","plan not accepted");
+        refresh();
+        require(call(std::string(statement.insert_target?"submit_write_plan 1 ":"submit_plan 1 ")+quote(id)+" "+std::to_string(partitions)+" "+quote(principal)+" "+quote(encode_statement(statement)))=="accepted","plan not accepted");
         for(;;){auto s=status();if(s.state=="succeeded")break;std::unique_lock<std::mutex> lock(mutex);wake.wait_for(lock,std::chrono::milliseconds(25),[this]{return bool(stopping);});}
+        if(statement.insert_target){
+            auto result=decode_write_result(call("write_result 1 "+quote(id)));
+            require(result.operation==id && result.table_id==statement.insert_target->snapshot->table_id &&
+                    result.revision==statement.insert_target->snapshot->catalog_revision+1,"INSERT confirmation mismatch");
+            std::lock_guard<std::mutex> lock(mutex);affected=result.rows;batch.end=true;ready=true;return;
+        }
         auto d=decode_result_descriptor(call("open_result 1 "+quote(id)+" "+quote(cursor)+" "+std::to_string(limits.rows)+" "+std::to_string(limits.bytes)));
         require(d.schema==schema && d.limits.rows==limits.rows && d.limits.bytes==limits.bytes,"result descriptor mismatch");opened=true;
         auto heartbeat=std::chrono::steady_clock::now();
@@ -122,7 +132,10 @@ struct Session {
     }
     void run() noexcept {
         CsparkPgError result{};
-        if(guard(&result,[&]()->void *{execute();return this;})==nullptr){std::lock_guard<std::mutex> lock(mutex);failure=result;failed=-1;}
+        if(guard(&result,[&]()->void *{
+            try{execute();}catch(const NetworkError &e){if(statement.insert_target)throw GatewayError("08007",std::string("internal INSERT result unknown; operation=")+id+"; "+e.what());throw;}
+            return this;
+        })==nullptr){std::lock_guard<std::mutex> lock(mutex);failure=result;failed=-1;}
         cleanup();
     }
 };
@@ -133,7 +146,7 @@ void *cspark_pg_read_context_start(const char *endpoint,const char *principal,
                                    const char *const *sources,uint32_t count,CsparkPgError *error) {
     return cspark::guard(error,[&]()->void *{
         cspark::require(endpoint && principal && *principal && std::strlen(principal)<=256 &&
-                        sources && count>=1 && count<=2,"invalid read context input");
+                        sources && count>=1 && count<=3,"invalid read context input");
         std::string request="read_context 1 "+cspark::quote(principal)+" "+std::to_string(count);
         for(uint32_t i=0;i<count;++i){
             cspark::require(sources[i] && *sources[i] && std::strlen(sources[i])<=256,"invalid read context source");
@@ -150,6 +163,8 @@ const char *cspark_pg_context_binding(const void *p,uint32_t i){if(!p)return nul
 void cspark_pg_context_free(void *p){delete static_cast<cspark::Context *>(p);}
 void *cspark_pg_session_start(const char *endpoint,const char *wire,const char *principal,uint32_t partitions,uint32_t rows,uint32_t bytes,CsparkPgError *error){return cspark::guard(error,[&]()->void *{cspark::require(endpoint && wire && principal,"missing session input");return new cspark::Session(endpoint,wire,principal,partitions,{rows,bytes});});}
 int cspark_pg_session_poll(void *p,CsparkPgError *error){if(!p)return -1;auto &s=*static_cast<cspark::Session *>(p);std::lock_guard<std::mutex> lock(s.mutex);if(s.failed){if(error)*error=s.failure;return -1;}return s.ready?1:0;}
+uint64_t cspark_pg_session_affected(const void *p){return p?static_cast<const cspark::Session *>(p)->affected:0;}
+const char *cspark_pg_session_id(const void *p){return p?static_cast<const cspark::Session *>(p)->id.c_str():nullptr;}
 uint32_t cspark_pg_session_rows(const void *p){return p?static_cast<const cspark::Session *>(p)->batch.rows.size():0;}
 int cspark_pg_session_end(const void *p){return p && static_cast<const cspark::Session *>(p)->batch.end;}
 int cspark_pg_session_cell(const void *p,uint32_t row,uint32_t col,const char **value,uint32_t *bytes){

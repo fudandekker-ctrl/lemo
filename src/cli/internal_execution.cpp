@@ -22,7 +22,8 @@ int64_t revision(const std::string &s) {
     require(p.ec == std::errc{} && p.ptr == s.data() + s.size() && n > 0, "invalid internal revision");
     return n;
 }
-void sink(ExecutionPlan &plan, const Schema &schema) {
+} // namespace
+void append_internal_table_sink(ExecutionPlan &plan, const Schema &schema) {
     const auto stage = std::find_if(plan.stages.begin(), plan.stages.end(),
                                     [&](const auto &s) { return s.id == plan.result_stage; });
     require(stage != plan.stages.end(), "missing result stage");
@@ -58,6 +59,7 @@ void sink(ExecutionPlan &plan, const Schema &schema) {
     plan.stages.push_back(std::move(terminal));
     validate_plan(plan);
 }
+namespace {
 void print(const CatalogSnapshot &s) {
     std::cout << "committed table=" << s.table_id << " revision=" << s.revision << " metadata=" << s.metadata_uri << '\n';
 }
@@ -128,7 +130,7 @@ bool run_internal_cli(int argc, char **argv) {
         std::cout << "result=" << result.string() << '\n';
         return true;
     }
-    sink(plan, base.schema);
+    append_internal_table_sink(plan, base.schema);
     InternalWrite w{operation, coordinator.query_id(), mode == "append" ? InternalWriteMode::Append :
                     InternalWriteMode::Overwrite, base, {}};
     for (const auto &m : coordinator.execute_table(plan)) {

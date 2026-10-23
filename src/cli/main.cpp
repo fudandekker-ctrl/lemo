@@ -295,7 +295,7 @@ void run_sql_cli(int argc, char **argv) {
     }
     if (insert) {
         if (storage == "hdfs") throw std::invalid_argument("HDFS INSERT is not supported");
-        throw std::invalid_argument("PG frontend: INSERT SELECT is not supported by the unified single-table frontend");
+        throw std::invalid_argument("Legacy INSERT CLI is unsupported; use resident PG INSERT SELECT for registered internal tables");
     }
     std::optional<cspark::BoundPlan> public_plan;
     if (!bound_plan_path.empty()) {

@@ -1,6 +1,6 @@
 # PG frontend 整体设计
 
-更新日期：2026-10-23。本文是[总体设计](README.md)第 3 节的详细设计。当前目标已由用户确认，替代此前顶层 CustomScan 方案；当前工作见 [P07](../work-items/P07-bound-parameters.md)，实现和验证不能从本文目标推断。
+更新日期：2026-10-23。本文是[总体设计](README.md)第 3 节的详细设计。当前目标已由用户确认，替代此前顶层 CustomScan 方案；当前工作见 [T02](../work-items/T02-resident-internal-tables.md)，实现和验证不能从本文目标推断。
 
 ## 1. 目标和边界
 
@@ -14,7 +14,7 @@ Simple：exec_simple_query → analyze/rewrite → pg_plan_queries → PortalDef
 
 Extended：Parse 保存 Query/CachedPlanSource；Bind 经 GetCachedPlan 取得初始计划并调用 PortalStart；Describe 返回已固定结果类型；Execute 调用 PortalRun，未完成则 PortalSuspended，后续 Execute 继续原 Portal。
 
-新增明确的外部业务执行标记与 Portal 策略。planner 保留 PG 原始计划，不包装 CustomScan。PortalStart 在 ExecutorStart 之前分派：业务分支经 adapter 转公共计划、准备 Schema 和运行状态；PortalRun 由专属引擎提交/取批，不调用 PG Executor。普通 PG 本地系统查询继续原路径。业务计划进入 Executor 时 core 强制报错，禁止回退。
+新增明确的外部业务执行标记与 Portal 策略。SELECT 保留 PG 原始计划；受限 INSERT 经 PG 原生解析/绑定后，规划输入 SELECT 并附加固定目标契约及目标权限，业务入口不生成 PG ModifyTable，也不包装 CustomScan。PortalStart 在 ExecutorStart 之前分派：业务分支经 adapter 转公共计划、准备 Schema 和运行状态；PortalRun 由专属引擎提交/取批，不调用 PG Executor。普通 PG 本地系统查询继续原路径。业务计划进入 Executor 时 core 强制报错，禁止回退。
 
 可缓存标记/描述与运行句柄分开，复制和缓存重建须验证。PlannedStmt 保存 externalExecution 与 externalBindings（编译期稳定表结构描述），不保存运行句柄；PortalStart 只从这些描述转换，不再次读取远端 head。Bind/Describe 不提交任务，首次实际 Execute 获取一次执行读取上下文、刷新固定版本并提交一次，分批/限行消费保持同一查询。
 
@@ -44,7 +44,17 @@ Portal 持有独立引擎状态而非 QueryDesc/EState。结果通过公共类�
 
 外部参数沿用 PG 类型推断、Bind 文本/二进制解码及 SQL PREPARE/EXECUTE 的 ParamListInfo。PG 初始规划不使用绑定值做常量折叠，避免 NULL/false 折叠改变支持形状。分析后先做值无关的类型及表达式检查；PortalStart 的 adapter 将 PARAM_EXTERN 复制为 Portal 私有的带类型 Const，再转换成公共计划常量。共享 Query/PlannedStmt 不被改写，也不携带运行绑定值；不同 Portal 独立，后续 Execute 沿用已转换计划与同一次后端查询。PG Result 的参数门控条件转换为公共过滤条件，不调用 PG ExecQual。内部 PARAM_EXEC、缺失/类型不匹配或不支持类型明确报错。
 
-首批保持现有只读 SQL、类型、固定读取及拒绝边界，不新增写入、复杂 SQL 或事务语义。参数仅用于已有表达式位置，输出仍限来源列或已有聚合。int4/int8、boolean、C collation text、有限 date 与既有 DECIMAL(38,0) 整值 NUMERIC 使用现有类型；text/boolean 常量补齐公共表示及 Worker 原生常量桥接，无后端参数缓存。参数复制、wire、错误清理由 Portal 内存上下文及现有清理回调管理；Bind/Describe 不提交计算。TableDefinition 的历史物理字段保留兼容，公共出站计划继续拒绝物理来源；这不等于完全拆分逻辑/物理表类型。
+参数层沿用已有表达式、类型和固定读取边界；内部表写入范围独立定义于下节，不扩展复杂 SQL 或多语句事务语义。参数仅用于已有表达式位置，输出仍限来源列或已有聚合。int4/int8、boolean、C collation text、有限 date 与既有 DECIMAL(38,0) 整值 NUMERIC 使用现有类型；text/boolean 常量补齐公共表示及 Worker 原生常量桥接，无后端参数缓存。参数复制、wire、错误清理由 Portal 内存上下文及现有清理回调管理；Bind/Describe 不提交计算。TableDefinition 的历史物理字段保留兼容，公共出站计划继续拒绝物理来源；这不等于完全拆分逻辑/物理表类型。
+
+### 5.1 内部表 SELECT 与单语句 INSERT
+
+内部表使用已有 Foreign Table 映射及固定读取上下文，来源解析由入口层选择自有 InternalTableFormat。INSERT 首期只接受完整有序目标列、精确类型的受支持 SELECT；目标必须注册为内部表。PG 解析绑定原始 INSERT，检查目标 INSERT 和输入 SELECT 权限；adapter 规划输入 SELECT，保存只含逻辑名称、Schema 和固定版本的目标 binding，目标权限追加到 PlannedStmt 并在实际 Execute 复核。目标 trigger/rule/check constraint、默认/生成列展开、RETURNING、ON CONFLICT、VALUES 和行级修改明确拒绝，不落回 PG Executor/FDW writer。
+
+公共 StatementPlan 包含输入 BoundPlan 和可选单一 INSERT target；SELECT 保持原 wire。PortalStart/Bind/Describe 只适配并固定输出描述，INSERT 返回 NoData。首次实际 Execute 按当前执行上下文刷新输入及目标版本、检查 Schema，然后提交一次。master 使用入口注入的写入解析/发布回调，执行已有 WriteTable sink、选择有效 Attempt，再交内部 transaction；不在 master 内解释原生事务或链接事务实现。持久回执确认后才返回 INSERT 0 N。同一 Portal 重复 Execute 不重复提交，新的 PREPARE Execute 使用新操作身份。
+
+内部 INSERT 只允许 writable autocommit、READ COMMITTED；显式事务及多语句 Simple Query 批次拒绝，不把 PG COMMIT/ROLLBACK 绑定为内部表事务。普通 EXPLAIN 无副作用；EXPLAIN ANALYZE INSERT 拒绝。业务 Executor 和 CustomScan 计数继续为零。
+
+取消与发布在 master 的查询锁下裁决，进入 publication 之前可取消；进入之后 RPC 在锁外进行，取消、消费租约和正常停止不能把已提交结果改成 cancelled。写入中断或提交确认未知保守报告 08007 并保留操作 ID；版本冲突返回 40001。backend 最近操作身份可通过只读 cspark.last_write_operation 查询，在语句错误后保留；backend 死亡后需依据持久日志核对，不承诺跨连接自动恢复。未知不能据此换身份重写或删除文件。
 
 ## 6. 构建、证据与验收
 
