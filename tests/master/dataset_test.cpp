@@ -554,6 +554,36 @@ void adaptive_join_coalescing() {
                         std::string digest;
                         check(!outputs.input(*input.producer,&digest).key.empty() && digest==std::string(64,'b'));
                     }
+                    // A FetchFailed from an expanded consumer must invalidate
+                    // the new producer, then become stale after its repair.
+                    const auto &consumer_task=updated->tasks.front();
+                    RemoteTask failed;failed.spec.identity={"join-adaptive",consumer_id,consumer_task.id,0};
+                    for(const auto &input:consumer_task.inputs)failed.files.push_back(outputs.input(*input.producer));
+                    const auto old_producer=std::find_if(continuation.stages.begin(),continuation.stages.end(),
+                        [&](const auto &s){return s.id==producer->id;});
+                    std::optional<uint32_t> added_input;
+                    for(uint32_t i=0;i<consumer_task.inputs.size();++i)
+                        if(std::none_of(old_producer->tasks.begin(),old_producer->tasks.end(),
+                            [&](const auto &task){return task.id==consumer_task.inputs[i].producer->task_id;}))added_input=i;
+                    check(added_input.has_value());
+                    const auto lost_index=*added_input;
+                    const auto ref=*consumer_task.inputs[lost_index].producer;
+                    const auto lost=outputs.input_lost(failed,lost_index);
+                    check(lost && lost->identity && lost->stage==producer->id);
+                    auto repair=outputs.find(ref.stage_id,ref.task_id)->local;
+                    const auto old=repair.identity;
+                    check(outputs.invalidate(old) && !outputs.materialization(producer->id));
+                    ++repair.identity.attempt_id;
+                    for(auto &output:repair.outputs)output.path += ".repair";
+                    outputs.restore(tracked(repair));outputs.commit(producer->id);
+                    check(outputs.materialization(producer->id)->generation==2 && !outputs.invalidate(old));
+                    check(!outputs.input_lost(failed,lost_index));
+                    failed.files[lost_index]=outputs.input(ref);
+                    check(outputs.input_lost(failed,lost_index)->identity==repair.identity);
+                    auto foreign=failed;foreign.spec.identity.query_id="foreign";
+                    rejects([&]{outputs.input_lost(foreign,lost_index);});
+                    auto malformed=failed;malformed.files.clear();
+                    rejects([&]{outputs.input_lost(malformed,lost_index);});
                     outputs.retire();
                     rejects([&]{outputs.replace_unstarted_tasks(remapped->plan,remapped->revised_stages);});
                 }

@@ -109,6 +109,8 @@ std::vector<TaskIdentity> StageOutputTracker::on_worker(const SchedulingWorker &
 }
 
 std::optional<StageOutputTracker::InputLoss> StageOutputTracker::input_lost(const RemoteTask &failed, uint32_t index) const {
+    require(failed.spec.identity.query_id == query_, "foreign query input failure");
+    require(index < failed.files.size(), "input failure missing remote source");
     const auto &stage = definition(failed.spec.identity.stage_id);
     const auto task = std::find_if(stage.tasks.begin(), stage.tasks.end(), [&](const auto &task) {
         return task.id == failed.spec.identity.task_id;
