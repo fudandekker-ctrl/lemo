@@ -2,6 +2,7 @@
 #include "cspark/common/schema.hpp"
 #include "cspark/transport/client.hpp"
 #include <iosfwd>
+#include <map>
 #include <stdexcept>
 namespace cspark {
 enum class MetadataErrorCode { Validation = 1, Conflict = 2, NotFound = 3, IO = 4, Unknown = 5 };
@@ -14,6 +15,34 @@ class MetadataError : public std::runtime_error {
 struct MetadataTable {
     std::string catalog = "local", ns = "default", name;
 };
+using MetadataProperties = std::map<std::string, std::string>;
+struct MetadataCatalog {
+    std::string id, name, type, warehouse;
+    int64_t configuration_version = 1;
+    bool managed = true;
+};
+struct MetadataNamespace {
+    std::string catalog, name;
+    MetadataProperties properties;
+};
+struct MetadataTableInfo {
+    MetadataTable table;
+    std::string table_id, format, ownership, metadata, location;
+    int64_t revision = 0, snapshot = 0;
+    int32_t schema_id = 0;
+    Schema schema;
+};
+// Case-sensitive ASCII identifiers; no SQL quoting or multi-level namespaces.
+MetadataTable resolve_metadata_table(const std::string &, const std::string &catalog = "local",
+                                     const std::string &ns = "default");
+void metadata_properties(std::ostream &, const MetadataProperties &);
+MetadataProperties metadata_properties(std::istream &);
+void metadata_catalog(std::ostream &, const MetadataCatalog &);
+MetadataCatalog metadata_catalog(std::istream &);
+void metadata_namespace(std::ostream &, const MetadataNamespace &);
+MetadataNamespace metadata_namespace(std::istream &);
+void metadata_table_info(std::ostream &, const MetadataTableInfo &);
+MetadataTableInfo metadata_table_info(std::istream &);
 struct MetadataRead {
     MetadataTable table;
     std::string read_id, table_id, metadata;
@@ -51,6 +80,21 @@ class MetadataClient {
   public:
     explicit MetadataClient(Endpoint endpoint) : client_(std::move(endpoint), 300000) {}
     std::string call(const std::string &body);
+    std::vector<MetadataCatalog> list_catalogs();
+    MetadataCatalog describe_catalog(const std::string &name);
+    void create_catalog(const std::string &name, const std::string &operation);
+    void rename_catalog(const std::string &name, const std::string &replacement, const std::string &operation);
+    void drop_catalog(const std::string &name, const std::string &operation);
+    std::vector<MetadataNamespace> list_namespaces(const std::string &catalog);
+    MetadataNamespace describe_namespace(const std::string &catalog, const std::string &ns);
+    void create_namespace(const std::string &catalog, const std::string &ns, const std::string &operation,
+                          const MetadataProperties &properties = {});
+    void replace_namespace_properties(const std::string &catalog, const std::string &ns,
+                                      const std::string &operation, const MetadataProperties &properties);
+    void drop_namespace(const std::string &catalog, const std::string &ns, const std::string &operation);
+    std::vector<MetadataTable> list_tables(const std::string &catalog, const std::string &ns);
+    MetadataTableInfo describe_table(const MetadataTable &);
+    bool table_exists(const MetadataTable &);
     MetadataRead create(const MetadataTable &, const std::string &operation, const Schema &);
     MetadataRead acquire(const MetadataTable &, const std::string &read_id, int64_t revision = 0);
     void release(const MetadataTable &, const std::string &read_id);

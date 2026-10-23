@@ -34,6 +34,18 @@ def main():
  def oracle(location):return StaticTable.from_metadata(location).scan().to_arrow().to_pylist()
  try:
   endpoint=start()
+  # Exercise public C++17 CLI management against the independently built service.
+  run(['metadata-catalog',endpoint,'create','analytics','c03-create'])
+  catalog_description=run(['metadata-catalog',endpoint,'describe','analytics'])
+  run(['metadata-namespace',endpoint,'create','analytics','sales','c03-sales','owner=finance'])
+  run(['metadata-namespace',endpoint,'replace','analytics','sales','c03-properties','team=data'])
+  assert 'data' in run(['metadata-namespace',endpoint,'describe','analytics','sales'])
+  assert 'sales' in run(['metadata-namespace',endpoint,'list','analytics'])
+  assert 'analytics' in run(['metadata-catalog',endpoint,'list'])
+  run(['metadata-namespace',endpoint,'create','analytics','empty','c03-empty'])
+  run(['metadata-namespace',endpoint,'drop','analytics','empty','c03-drop-empty'])
+  run(['metadata-namespace',endpoint,'drop','analytics','empty','c03-drop-empty'])
+  run(['metadata-catalog',endpoint,'rename','analytics','blocked','c03-blocked'],False)
   for i in range(2):workers.append(Worker(binary,root/f'worker-{i}','134217728','1').ready())
   schema=root/'schema';schema.write_text('2 1 "user_id" 0 0 0 1 2 "amount" 0 0 0 1')
   run(['metadata-create',endpoint,'local.default.orders','create-orders',schema]);empty=current();assert oracle(empty)==[]
@@ -45,6 +57,22 @@ def main():
    for w in workers:args+=['--worker',w.endpoint]
    return run(args)
   query('append-one',mode='append',source=file);first=current();assert len(oracle(first))==3
+  # Description remains available with manifest and Parquet files unavailable.
+  md=json.loads(Path(first).read_text())
+  manifest=Path(next(s['manifest-list'] for s in md['snapshots'] if s['snapshot-id']==md['current-snapshot-id']))
+  data_files=[Path(task.file.file_path) for task in StaticTable.from_metadata(first).scan().plan_files()]
+  with sqlite3.connect(root/'store/catalog.db') as db:before_pins=db.execute('SELECT count(*) FROM ice_reads').fetchone()[0]
+  hidden=[]
+  try:
+   for path in [manifest,*data_files]:
+    moved=path.with_name(path.name+'.hidden');path.rename(moved);hidden.append((path,moved))
+   description=run(['metadata-describe',endpoint,'orders'])
+   assert first in description and 'iceberg' in description
+   assert run(['metadata-exists',endpoint,'default.orders']).strip()=='1'
+   assert 'orders' in run(['metadata-tables',endpoint,'local','default'])
+  finally:
+   for path,moved in reversed(hidden):moved.rename(path)
+  with sqlite3.connect(root/'store/catalog.db') as db:assert db.execute('SELECT count(*) FROM ice_reads').fetchone()[0]==before_pins
   query('read-one');actual=pq.read_table(root/'read-one/result.parquet').to_pylist();assert len(actual)==3
   query('append-two',mode='append',source=file);second=current();assert len(oracle(second))==6 and len(oracle(first))==3
   # Exact saved identity confirms earlier success even after head moved.
@@ -57,6 +85,9 @@ def main():
   # Reader pin survives service process death and later head movement.
   read=call('acquire "local" "default" "orders" "held-reader" 0');held=shlex.split(read)[5]
   processes[-1].kill();processes[-1].wait();endpoint=start()
+  assert run(['metadata-catalog',endpoint,'describe','analytics'])==catalog_description
+  run(['metadata-catalog',endpoint,'create','analytics','c03-create'])
+  assert 'data' in run(['metadata-namespace',endpoint,'describe','analytics','sales'])
   again=call('acquire "local" "default" "orders" "held-reader" 0');assert shlex.split(again)[5]==held
   run(['metadata-resume',endpoint,root/'append-one'])
   call('release "local" "default" "orders" "held-reader"')

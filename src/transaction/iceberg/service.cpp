@@ -54,6 +54,7 @@ MetadataError convert(const ice::Error &e) {
         code = MetadataErrorCode::IO;
         break;
     case ice::ErrorKind::kNotFound:
+    case ice::ErrorKind::kNoSuchNamespace:
     case ice::ErrorKind::kNoSuchTable:
         code = MetadataErrorCode::NotFound;
         break;
@@ -391,7 +392,7 @@ struct Service::Impl {
     std::shared_ptr<ice::sql::SqlCatalog> catalog(const MetadataTable &t, std::shared_ptr<SqliteStore> s,
                                                   std::shared_ptr<ice::FileIO> io) {
         return take(ice::sql::SqlCatalog::Make(
-            {.name = t.catalog, .uri = database.string(), .warehouse_location = (root / t.catalog).string()},
+            {.name = t.catalog, .uri = database.string(), .warehouse_location = (root / manager->get(t.catalog).id).string()},
             std::move(io), std::move(s)));
     }
     std::shared_ptr<ice::Table> fixed(const MetadataTable &t, const std::string &location,
@@ -515,6 +516,85 @@ struct Service::Impl {
         in >> magic >> version >> verb;
         require(magic == "CSPARK_METADATA" && version == "1", "unsupported metadata protocol");
         std::ostringstream out;
+        auto catalog_info = [&](const CatalogObject &c) {
+            return MetadataCatalog{c.id, c.name, "sqlite-iceberg", (root / c.id).string(),
+                                   c.configuration_version, c.managed};
+        };
+        if (verb == "manage") {
+            auto op = read_text(in), action = read_text(in), name = read_text(in), ns = read_text(in);
+            auto props = metadata_properties(in);
+            end(in); identifier(op); identifier(name);
+            require(action == "catalog-create" || action == "catalog-rename" || action == "catalog-drop" ||
+                    action == "namespace-create" || action == "namespace-replace" || action == "namespace-drop",
+                    "unknown management action");
+            bool namespace_action = action.rfind("namespace-", 0) == 0;
+            if (namespace_action || action == "catalog-rename") identifier(ns);
+            else require(ns.empty(), "unexpected namespace");
+            require((namespace_action && action != "namespace-drop") || props.empty(), "unexpected properties");
+            std::ostringstream canonical;
+            canonical << std::quoted(action) << ' ' << std::quoted(name) << ' ' << std::quoted(ns) << ' ';
+            metadata_properties(canonical, props);
+            try {
+                if (!manager->manage(op, canonical.str(), action, name, ns, props))
+                    throw MetadataError(MetadataErrorCode::Conflict, "management operation content changed");
+            } catch (const ManagementUnknown &e) {
+                throw MetadataError(MetadataErrorCode::Unknown, e.what());
+            } catch (const std::out_of_range &e) {
+                throw MetadataError(MetadataErrorCode::NotFound, e.what());
+            } catch (const std::invalid_argument &e) {
+                throw MetadataError(MetadataErrorCode::Validation, e.what());
+            } catch (const std::logic_error &e) {
+                throw MetadataError(MetadataErrorCode::Conflict, e.what());
+            }
+            return "ok";
+        }
+        if (verb == "catalogs") {
+            end(in);
+            auto entries = manager->list(); out << entries.size() << ' ';
+            for (const auto &c : entries) metadata_catalog(out, catalog_info(c));
+            return out.str();
+        }
+        if (verb == "catalog-describe") {
+            auto name = read_text(in); identifier(name); end(in);
+            metadata_catalog(out, catalog_info(manager->get(name)));
+            return out.str();
+        }
+        if (verb == "namespaces" || verb == "namespace-describe" || verb == "tables") {
+            auto name = read_text(in); identifier(name);
+            if (verb == "namespaces") {
+                end(in);
+                auto entries = manager->namespaces(name); out << entries.size() << ' ';
+                for (const auto &n : entries) metadata_namespace(out, {name, n.name, n.properties});
+            } else {
+                auto ns = read_text(in); identifier(ns); end(in);
+                auto n = manager->describe_namespace(name, ns);
+                if (verb == "namespace-describe") metadata_namespace(out, {name, ns, n.properties});
+                else {
+                    auto s = store({name, ns, "_"});
+                    auto entries = take(s->ListTableNames(ns)); out << entries.size() << ' ';
+                    for (const auto &table : entries) metadata_table(out, {name, ns, table});
+                }
+            }
+            return out.str();
+        }
+        if (verb == "table-describe" || verb == "table-exists") {
+            auto t = metadata_table(in); table_identifier(t); end(in);
+            auto s = store(t);
+            auto location = take(s->GetTableMetadataLocation(t.ns, t.name));
+            if (verb == "table-exists") return location ? "1" : "0";
+            if (!location) throw MetadataError(MetadataErrorCode::NotFound, "table not found");
+            auto table = fixed(t, *location, s);
+            auto md = table->metadata();
+            MetadataTableInfo info;
+            info.table = t; info.table_id = take(s->table_identity(t.ns, t.name));
+            info.format = "iceberg"; info.ownership = manager->get(t.catalog).managed ? "managed" : "external";
+            info.metadata = *location; info.location = md->location;
+            info.revision = take(s->revision_of(t.ns, t.name, *location));
+            info.snapshot = md->current_snapshot_id > 0 ? md->current_snapshot_id : 0;
+            info.schema_id = md->current_schema_id; info.schema = public_schema(*take(table->schema()));
+            metadata_table_info(out, info);
+            return out.str();
+        }
         if (verb == "catalog-list") {
             end(in);
             for (const auto &c : manager->list())
@@ -680,6 +760,14 @@ std::string Service::request(const std::string &wire) {
     } catch (const MetadataError &e) {
         std::ostringstream out;
         out << "CSPARK_METADATA_ERROR " << static_cast<int>(e.code) << ' ' << std::quoted(e.what());
+        return out.str();
+    } catch (const CatalogStorageError &e) {
+        std::ostringstream out;
+        out << "CSPARK_METADATA_ERROR 4 " << std::quoted(e.what());
+        return out.str();
+    } catch (const std::out_of_range &e) {
+        std::ostringstream out;
+        out << "CSPARK_METADATA_ERROR 3 " << std::quoted(e.what());
         return out.str();
     } catch (const std::exception &e) {
         std::ostringstream out;

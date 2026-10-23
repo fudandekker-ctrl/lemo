@@ -204,6 +204,16 @@ Doris 的原生 Tablet、Replica、原生存储版本不搬入本架构，也不
 
 Catalog 原子检查预期元信息版本并更新指针，TM 决定事务过程。Catalog revision 与表格式 snapshot ID 分别表达。Catalog 不扫描数据文件、不管理计算任务；表快照与 manifest 解释归 TableFormat。
 
+### 6.1 首期目录管理契约
+
+Catalog 与 TM 同进程，权威状态仍分别归属。首期沿用本地无分区 Iceberg v2；Catalog 提供目录、命名空间的创建/列举/描述，命名空间属性整体替换及空命名空间删除，表创建/发现/描述/存在性查询。Catalog 改名与卸载维持受限管理。配置描述返回固定类型、管理标志、配置版本和 warehouse；不开放任意连接器配置。
+
+名称由 Catalog、单层 Namespace、Table 三段组成，服务端使用结构化名称；大小写敏感，不做隐式折叠。客户端允许一至三段名称，一段使用显式默认 Catalog/Namespace，两段使用默认 Catalog，默认值为 local/default。各段采用现有 ASCII 字母、数字、下划线、连字符规则，长度 1—128；不支持带点或 SQL 引号标识符。PG 的标识符解析仍归 PG。旧建表自动创建 Namespace 的行为保留。
+
+管理变更的显式 operation ID 在服务 root 内全局唯一，与 TM 操作身份分离；规范化参数、目录变更和成功回执在同一 SQLite 事务提交。同身份同参数重放成功，不同参数报 Conflict；失败不留下成功回执，结果未知通过原身份重放确认。Namespace 属性整体替换，内部 exists 及影响存储位置的 location 禁止设置。最后一个 Catalog 禁止卸载，防止重启隐式重建。目录改名与卸载不得遗留 Namespace、表或事务证据；Namespace 删除不级联，存在表、读写历史证据时拒绝。
+
+表描述返回稳定 table ID、完整名称、格式、所有权、Schema/字段 ID、Schema ID、Catalog revision、snapshot ID、元信息位置和表位置；不扫描 manifest/数据文件，不建立读取 pin。它是观察接口，不能替代 TM acquire 的固定读取契约。首期仅返回已支持的自有 Iceberg 表，所有权不从任意数据源类型推导。外部表注册、表删除/改名、Schema DDL、PG 自动发现、SQL DDL、GC 和 HA 留待后续。
+
 ## 7. transaction-manager
 
 TM 是业务表事务的服务边界，优先复用 Iceberg 的事务与提交实现，不另写通用快照、manifest、乐观并发与提交算法。直接采用其实现的表须遵守对应表格式和元信息契约；不据此自动赋予所有外部表写权限或承诺全部 Iceberg 能力。

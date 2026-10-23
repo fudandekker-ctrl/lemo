@@ -18,6 +18,75 @@ void end(std::istream &in) {
     require(in.eof());
 }
 } // namespace
+MetadataTable resolve_metadata_table(const std::string &name, const std::string &catalog,
+                                     const std::string &ns) {
+    std::vector<std::string> parts;
+    size_t start = 0;
+    do {
+        auto dot = name.find('.', start);
+        parts.push_back(name.substr(start, dot == name.npos ? dot : dot - start));
+        if (dot == name.npos) break;
+        start = dot + 1;
+    } while (true);
+    require(parts.size() <= 3);
+    MetadataTable t = parts.size() == 1 ? MetadataTable{catalog, ns, parts[0]} :
+                      parts.size() == 2 ? MetadataTable{catalog, parts[0], parts[1]} :
+                                          MetadataTable{parts[0], parts[1], parts[2]};
+    for (const auto &v : {t.catalog, t.ns, t.name})
+        require(!v.empty() && v.size() <= 128 &&
+                v.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == v.npos);
+    return t;
+}
+void metadata_properties(std::ostream &out, const MetadataProperties &p) {
+    require(p.size() <= 1000);
+    out << p.size() << ' ';
+    for (const auto &v : p) out << std::quoted(v.first) << ' ' << std::quoted(v.second) << ' ';
+}
+MetadataProperties metadata_properties(std::istream &in) {
+    size_t n = 0;
+    require(bool(in >> n) && n <= 1000);
+    MetadataProperties p;
+    while (n--) {
+        auto key = text(in), value = text(in);
+        require(!key.empty() && key.size() <= 128 && value.size() <= 16384 && key != "exists" &&
+                key != "location" && p.emplace(key, value).second);
+    }
+    return p;
+}
+void metadata_catalog(std::ostream &out, const MetadataCatalog &c) {
+    out << std::quoted(c.id) << ' ' << std::quoted(c.name) << ' ' << std::quoted(c.type) << ' '
+        << std::quoted(c.warehouse) << ' ' << c.configuration_version << ' ' << c.managed << ' ';
+}
+MetadataCatalog metadata_catalog(std::istream &in) {
+    MetadataCatalog c;
+    c.id = text(in); c.name = text(in); c.type = text(in); c.warehouse = text(in);
+    require(bool(in >> c.configuration_version >> c.managed));
+    return c;
+}
+void metadata_namespace(std::ostream &out, const MetadataNamespace &n) {
+    out << std::quoted(n.catalog) << ' ' << std::quoted(n.name) << ' ';
+    metadata_properties(out, n.properties);
+}
+MetadataNamespace metadata_namespace(std::istream &in) {
+    MetadataNamespace n;
+    n.catalog = text(in); n.name = text(in); n.properties = metadata_properties(in);
+    return n;
+}
+void metadata_table_info(std::ostream &out, const MetadataTableInfo &t) {
+    metadata_table(out, t.table);
+    out << std::quoted(t.table_id) << ' ' << std::quoted(t.format) << ' ' << std::quoted(t.ownership) << ' '
+        << std::quoted(t.metadata) << ' ' << std::quoted(t.location) << ' ' << t.revision << ' '
+        << t.snapshot << ' ' << t.schema_id << ' ';
+    metadata_schema(out, t.schema);
+}
+MetadataTableInfo metadata_table_info(std::istream &in) {
+    MetadataTableInfo t;
+    t.table = metadata_table(in); t.table_id = text(in); t.format = text(in); t.ownership = text(in);
+    t.metadata = text(in); t.location = text(in);
+    require(bool(in >> t.revision >> t.snapshot >> t.schema_id));
+    t.schema = metadata_schema(in);
+    return t;
+}
 void metadata_table(std::ostream &out, const MetadataTable &v) {
     out << std::quoted(v.catalog) << ' ' << std::quoted(v.ns) << ' ' << std::quoted(v.name) << ' ';
 }
@@ -184,5 +253,82 @@ void MetadataClient::reclaim(const MetadataWrite &w) {
     out << "reclaim ";
     metadata_write(out, w);
     call(out.str());
+}
+} // namespace cspark
+
+namespace cspark {
+namespace {
+template <class T, class Decode> std::vector<T> management_list(const std::string &body, Decode decode) {
+    std::istringstream in(body);
+    size_t count = 0;
+    require(bool(in >> count) && count <= 100000);
+    std::vector<T> result;
+    while (count--) result.push_back(decode(in));
+    end(in);
+    return result;
+}
+std::string management_request(const std::string &verb, const std::string &catalog,
+                               const std::string &ns = "") {
+    std::ostringstream out;
+    out << verb << ' ' << std::quoted(catalog) << ' ';
+    if (!ns.empty()) out << std::quoted(ns) << ' ';
+    return out.str();
+}
+void management_mutation(MetadataClient &client, const std::string &verb, const std::string &op,
+                         const std::string &catalog, const std::string &ns = "",
+                         const MetadataProperties &props = {}) {
+    std::ostringstream out;
+    out << "manage " << std::quoted(op) << ' ' << std::quoted(verb) << ' '
+        << std::quoted(catalog) << ' ' << std::quoted(ns) << ' ';
+    metadata_properties(out, props);
+    require(client.call(out.str()) == "ok");
+}
+}
+std::vector<MetadataCatalog> MetadataClient::list_catalogs() {
+    return management_list<MetadataCatalog>(call("catalogs"), [](std::istream &in) { return metadata_catalog(in); });
+}
+MetadataCatalog MetadataClient::describe_catalog(const std::string &name) {
+    std::istringstream in(call(management_request("catalog-describe", name)));
+    auto c = metadata_catalog(in); end(in); return c;
+}
+void MetadataClient::create_catalog(const std::string &name, const std::string &op) {
+    management_mutation(*this, "catalog-create", op, name);
+}
+void MetadataClient::rename_catalog(const std::string &name, const std::string &replacement, const std::string &op) {
+    management_mutation(*this, "catalog-rename", op, name, replacement);
+}
+void MetadataClient::drop_catalog(const std::string &name, const std::string &op) {
+    management_mutation(*this, "catalog-drop", op, name);
+}
+std::vector<MetadataNamespace> MetadataClient::list_namespaces(const std::string &name) {
+    return management_list<MetadataNamespace>(call(management_request("namespaces", name)),
+                                               [](std::istream &in) { return metadata_namespace(in); });
+}
+MetadataNamespace MetadataClient::describe_namespace(const std::string &c, const std::string &n) {
+    std::istringstream in(call(management_request("namespace-describe", c, n)));
+    auto value = metadata_namespace(in); end(in); return value;
+}
+void MetadataClient::create_namespace(const std::string &c, const std::string &n, const std::string &op,
+                                      const MetadataProperties &p) {
+    management_mutation(*this, "namespace-create", op, c, n, p);
+}
+void MetadataClient::replace_namespace_properties(const std::string &c, const std::string &n,
+                                                  const std::string &op, const MetadataProperties &p) {
+    management_mutation(*this, "namespace-replace", op, c, n, p);
+}
+void MetadataClient::drop_namespace(const std::string &c, const std::string &n, const std::string &op) {
+    management_mutation(*this, "namespace-drop", op, c, n);
+}
+std::vector<MetadataTable> MetadataClient::list_tables(const std::string &c, const std::string &n) {
+    return management_list<MetadataTable>(call(management_request("tables", c, n)),
+                                          [](std::istream &in) { return metadata_table(in); });
+}
+MetadataTableInfo MetadataClient::describe_table(const MetadataTable &t) {
+    std::ostringstream out; out << "table-describe "; metadata_table(out, t);
+    std::istringstream in(call(out.str())); auto value = metadata_table_info(in); end(in); return value;
+}
+bool MetadataClient::table_exists(const MetadataTable &t) {
+    std::ostringstream out; out << "table-exists "; metadata_table(out, t);
+    auto result = call(out.str()); require(result == "0" || result == "1"); return result == "1";
 }
 } // namespace cspark

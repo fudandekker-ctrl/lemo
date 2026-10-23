@@ -1,0 +1,62 @@
+{
+  "task": "C03",
+  "date": "2026-10-23",
+  "branch": "main",
+  "baseline": "c4373fe475bee47da8042d9a76028c235c741a97",
+  "state": "verified source and artifact digests; delivery identified by containing Git commit",
+  "platform": "macOS-13.5.1-arm64-arm-64bit",
+  "builds": {
+    "main": "Debug C++17, system Apple Clang",
+    "metadata": "Release C++23, Homebrew LLVM"
+  },
+  "final_regression": {
+    "main": {
+      "command": "ctest --test-dir build --output-on-failure --output-log /Users/dekker/code/ai/cspark/runs/c03-validation/main.log",
+      "passed": 50,
+      "failed": 0,
+      "elapsed_seconds": 584.49,
+      "log": "/Users/dekker/code/ai/cspark/runs/c03-validation/main.log",
+      "log_sha256": "1930d88b5762db160baef1d637ae9eb419d6b1e83754c79e085bc1500c092dbb"
+    },
+    "metadata": {
+      "command": "ctest --test-dir .deps/metadata-build --output-on-failure --output-log /Users/dekker/code/ai/cspark/runs/c03-validation/metadata.log",
+      "passed": 2,
+      "failed": 0,
+      "elapsed_seconds": 0.98,
+      "log": "/Users/dekker/code/ai/cspark/runs/c03-validation/metadata.log",
+      "log_sha256": "d869fa5cf0c39070ccd31a9696e2df568120168cf769b48a5eecc2b37049644c"
+    }
+  },
+  "source_sha256": {
+    "include/cspark/catalog/metadata_client.hpp": "b9ebee201715e38c81bf612c7bf36779184dc1ff4e41609001421e79a96f7c99",
+    "scripts/test_metadata_loop.py": "8d04d7301212aa89a17c1ebe475f03e2d04144eaa83b710e9cc3bb7d74dd24c4",
+    "src/catalog/iceberg/catalog_manager.cpp": "51a89a7f0d5595a4f37b034267768c5d4df931fe080106cac1ca0aad47e1f6f3",
+    "src/catalog/iceberg/catalog_manager.hpp": "23fb319aa9ebba9cb93a7d236e5abbf955ed246fa30bfb46eee8a7bdf06c969e",
+    "src/catalog/metadata_client.cpp": "acc0d122884812395faf03300c06b0390b00851ff3c6e784390f5cef35ae2851",
+    "src/cli/metadata_execution.cpp": "7b1ca207b1f28dc772ee9afa11f121a727c341b3d57bc42eb46b5fcfbb3c58fa",
+    "src/transaction/iceberg/service.cpp": "e9f0ed532ebdb9fbceedc1665cc8502031501bb4f16a518c6e845c13a9bffa37",
+    "tests/catalog/metadata_runtime_test.cpp": "e65e57b95a57f86331e9793c1da0c50760f2f935b3b23a2b39dd1e9c1d13b942"
+  },
+  "artifact_sha256": {
+    "build/cspark": "af18c8dc80db13e3a111508b988098e232459006adcf3e5f4f44ba5d89c7cf9e",
+    "build/cspark_pg.so": "724803af9f7beb1a2b17bce5d6a4d6999c5bd63fa74522bce6b94e5b9eb69dba",
+    ".deps/metadata-build/cspark-metadata": "ed94e63387a90259b5c6a81a46dfcaebcddec69548c4c6d23abfb5406921f9d8"
+  },
+  "preflight": [
+    "existing pinned dependencies present; no bootstrap required",
+    "pyarrow and pyiceberg imports succeeded",
+    "module ownership/include boundaries passed: 160 files",
+    "Python syntax and changed documentation file links passed",
+    "git diff --check passed"
+  ],
+  "scope_evidence": [
+    "metadata_runtime: real RPC, isolated names, stable identity/restart, replay conflict, property replacement, atomic rollback on receipt insertion failure",
+    "metadata_loop: CLI management, process restart/replay, manifest-list and Parquet unavailable while description/list/existence succeed without adding read pins",
+    "existing TM append/overwrite/fixed reads/crash recovery and resident frontend covered by metadata_loop and final suites"
+  ],
+  "limitations": [
+    "macOS ARM64, local storage and loopback only",
+    "no external table registration, table rename/drop, schema/SQL DDL, automatic PG mapping, partitioning, GC or HA",
+    "no Linux new-service, physical multi-host or performance verification"
+  ]
+}

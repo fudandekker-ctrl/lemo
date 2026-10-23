@@ -18,9 +18,7 @@ void require(bool ok, const std::string &s) {
         throw std::invalid_argument(s);
 }
 MetadataTable parse_table(const std::string &s) {
-    const auto a = s.find('.'), b = s.find('.', a == s.npos ? 0 : a + 1);
-    require(a != s.npos && b != s.npos && s.find('.', b + 1) == s.npos, "expected CATALOG.NAMESPACE.TABLE");
-    return {s.substr(0, a), s.substr(a + 1, b - a - 1), s.substr(b + 1)};
+    return resolve_metadata_table(s);
 }
 TableDefinition definition(const MetadataRead &r) {
     TableDefinition t;
@@ -44,8 +42,70 @@ bool run_metadata_cli(int argc, char **argv) {
     if (argc < 2 || std::string(argv[1]).rfind("metadata-", 0) != 0)
         return false;
     const std::string command = argv[1];
-    require(argc >= 4, "metadata command requires endpoint and table/job");
+    require(argc >= 4, "metadata command requires endpoint and arguments");
     MetadataClient client(Endpoint::parse(argv[2]));
+    if (command == "metadata-catalog") {
+        const std::string action = argv[3];
+        if (action == "list") {
+            require(argc == 4, "metadata-catalog ENDPOINT list");
+            for (const auto &c : client.list_catalogs()) {
+                metadata_catalog(std::cout, c); std::cout << '\n';
+            }
+        } else if (action == "describe") {
+            require(argc == 5, "metadata-catalog ENDPOINT describe NAME");
+            metadata_catalog(std::cout, client.describe_catalog(argv[4])); std::cout << '\n';
+        } else {
+            require(action == "create" || action == "rename" || action == "drop", "unknown catalog action");
+            require(argc == (action == "rename" ? 7 : 6),
+                    "metadata-catalog ENDPOINT create|drop NAME OPERATION; rename NAME NEW_NAME OPERATION");
+            if (action == "create") client.create_catalog(argv[4], argv[5]);
+            else if (action == "drop") client.drop_catalog(argv[4], argv[5]);
+            else client.rename_catalog(argv[4], argv[5], argv[6]);
+            std::cout << "ok\n";
+        }
+        return true;
+    }
+    if (command == "metadata-namespace") {
+        const std::string action = argv[3];
+        require(argc >= 5, "metadata-namespace ENDPOINT ACTION CATALOG [NAMESPACE OPERATION key=value...]");
+        if (action == "list") {
+            require(argc == 5, "namespace list requires CATALOG");
+            for (const auto &n : client.list_namespaces(argv[4])) {
+                metadata_namespace(std::cout, n); std::cout << '\n';
+            }
+        } else if (action == "describe") {
+            require(argc == 6, "namespace describe requires CATALOG NAMESPACE");
+            metadata_namespace(std::cout, client.describe_namespace(argv[4], argv[5])); std::cout << '\n';
+        } else {
+            require(action == "create" || action == "replace" || action == "drop", "unknown namespace action");
+            require(argc >= 7 && (action != "drop" || argc == 7), "namespace mutation requires CATALOG NAMESPACE OPERATION");
+            MetadataProperties properties;
+            for (int n = 7; n < argc; ++n) {
+                std::string pair = argv[n]; auto equal = pair.find('=');
+                require(equal != pair.npos && properties.emplace(pair.substr(0, equal), pair.substr(equal + 1)).second,
+                        "expected unique key=value properties");
+            }
+            if (action == "create") client.create_namespace(argv[4], argv[5], argv[6], properties);
+            else if (action == "replace") client.replace_namespace_properties(argv[4], argv[5], argv[6], properties);
+            else client.drop_namespace(argv[4], argv[5], argv[6]);
+            std::cout << "ok\n";
+        }
+        return true;
+    }
+    if (command == "metadata-tables") {
+        require(argc == 5, "metadata-tables ENDPOINT CATALOG NAMESPACE");
+        for (const auto &t : client.list_tables(argv[3], argv[4])) {
+            metadata_table(std::cout, t); std::cout << '\n';
+        }
+        return true;
+    }
+    if (command == "metadata-describe" || command == "metadata-exists") {
+        require(argc == 4, "metadata-describe|metadata-exists ENDPOINT [CATALOG.][NAMESPACE.]TABLE");
+        auto t = parse_table(argv[3]);
+        if (command == "metadata-exists") std::cout << client.table_exists(t) << '\n';
+        else { metadata_table_info(std::cout, client.describe_table(t)); std::cout << '\n'; }
+        return true;
+    }
     if (command == "metadata-rpc") {
         require(argc == 4, "metadata-rpc ENDPOINT BODY");
         std::cout << client.call(argv[3]) << '\n';
