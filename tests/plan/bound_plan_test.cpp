@@ -210,6 +210,12 @@ int main() {
         auto actual_left=left,actual_right=right;
         actual_left.files={"/left.parquet"};actual_right.files={"/right.parquet"};
         const TableCatalog bindings{{"left",actual_left},{"right",actual_right}};
+        auto automatic_bindings=bindings;
+        automatic_bindings.at("right").statistics=TableStatistics{1,100};
+        const auto default_join=lower_bound_plan(joined,automatic_bindings,2);
+        check(std::any_of(default_join.stages.begin(),default_join.stages.end(),[](const auto &stage) {
+            return std::any_of(stage.exchanges.begin(),stage.exchanges.end(),[](const auto &exchange) { return exchange.kind==ExchangeKind::Broadcast; });
+        }));
         for(auto strategy:{JoinStrategy::Shuffle,JoinStrategy::BroadcastRight,JoinStrategy::Auto}) {
             const auto graph=lower_bound_plan(joined,bindings,2,strategy);
             check(graph.snapshots.size()==2);

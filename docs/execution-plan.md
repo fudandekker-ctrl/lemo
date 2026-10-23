@@ -20,6 +20,10 @@
 
 ## 类型化 Stage 与恢复格式 v3
 
+常规 `build/lower_logical_plan`、`build/lower_bound_plan`、CLI `compile_sql` 及 SQL/BoundPlan 命令入口默认使用 JoinStrategy::Auto，常驻 PG 的计划入口也复用该默认值。单来源旧 BoundPlan v1/v2 接受 Auto，保持原单来源执行；显式 BroadcastRight 仍要求 Join。
+
+当前 Auto 只在右侧固定统计满足存储字节不超过 8 MiB、行数不超过 100000、按实际 probe 任务数计算的复制量不超过 64 MiB 时选择 BroadcastRight；未知/超限则 Shuffle。CLI 的 `--join-strategy shuffle|broadcast-right|auto` 和 C++ 显式参数继续覆盖默认值。规则是受支持范围内的静态启发式，不是完整成本模型，存储字节不等于 hash table 内存，也不表示已经实现运行时切换或 Worker 广播缓存。恢复继续读取保存策略，不按新默认值重规划。新入口改动未编译、未运行验证。
+
 带 Parquet 源范围的执行图使用后续 v5 编码，详见本文末尾。
 
 M02 的 `LocalPlan` Stage 携带类型化局部计划；其旧 `local_sql`、单一输入/输出 Schema、左右边界、DatasetInputKind 和全局分区解释均不参与类型化计算。Schema 由局部计划端口唯一决定。`plan_task_spec` 从同一个不可变任务定义生成协议契约，Coordinator 再绑定有效生产 Attempt 的位置。

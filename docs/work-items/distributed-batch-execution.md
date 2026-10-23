@@ -73,6 +73,16 @@ WorkerServer 通过原 ShuffleReader 统一下载输入，单任务最多 4 个�
 
 新增但未运行检查：预算拒绝过大任务、许可释放后复用、等待时取消、多文件批次完成、批次 FetchFailed 编号保留及传输一块后取消的临时文件清理。没有运行构建/测试/基准。尚未实现下载与 DuckDB 消费重叠、每来源地址独立配额、输入复用缓存或完整磁盘配额遥测；不把本切片宣称为整个第三项完成。
 
-## 验证状态（当前）
+## 常规入口静态 Join 选择
+
+源码核对 AQE 的现状：OutputTracker/MaterializationState 已将完整有效选择绑定 generation，StageStatistics 保存 query/plan digest/选中 Attempt/各端口桶统计；StageOutputTracker 和 StageExecutionState 仍依赖静态任务集合及保存计划。仅改 DAGScheduler 内存任务数会使输出验收、下游 ProducerPartition 和恢复契约冲突。AQE 尚未形成任务映射持久化及失效修复闭环，需要沿现有计划权威补齐，不能以统计存在视为完成。
+
+先将既有静态 Auto 策略接入所有普通入口：四个 master 规划默认参数、CLI compile_sql 和命令参数默认值从 Shuffle 改为 Auto；旧单来源 BoundPlan 明确接受 Auto，显式 BroadcastRight 仍拒绝非 Join。常驻计划服务、内部表、外部表的执行组合均经 lower_bound_plan/compile_sql 继承该默认值。显式 Shuffle/BroadcastRight 覆盖以及保存计划恢复保持原规则。
+
+参考固定 [SparkStrategies.JoinSelection](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkStrategies.scala) 与 [JoinSelectionHelper](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/joins.scala) 区分显式策略、统计阈值和 Join 语义支持。cspark 继续使用自己的右侧 8 MiB/100000 行/64 MiB 复制量上限，不声称复刻 Spark 全部选择或支持左侧广播、其他 Join 类型。范围/小文件分组后的实际 probe 任务数用于复制量估计。
+
+新增未运行检查覆盖默认 LogicalPlan、普通 SQL、公共 BoundPlan v3 会选广播，以及显式 Shuffle 仍生成 Hash Exchange；单来源 BoundPlan 的既有默认调用覆盖 Auto 接纳。未编译、未运行测试。运行时切换、Worker 广播复用/容量/释放和 AQE 均仍待完成，整体目标不收口。
+
+## 验证状态
 
 遵守用户当前约束：仅编辑代码、维护检查代码并做只读源码/差异核对；未启动构建、测试、基准或运行验收。当前改动未编译、未运行验证，历史通过不覆盖本批。目标保持进行中。

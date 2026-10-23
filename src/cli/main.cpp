@@ -259,7 +259,7 @@ void run_sql_cli(int argc, char **argv) {
         return number;
     };
     uint32_t count = 2;
-    cspark::JoinStrategy strategy = cspark::JoinStrategy::Shuffle;
+    cspark::JoinStrategy strategy = cspark::JoinStrategy::Auto;
     bool count_set = false, host_set = false, sql_set = false, strategy_set = false;
     for (int i = start; i < argc; i += 2) {
         if (i + 1 >= argc) throw std::invalid_argument("missing option value");

@@ -32,7 +32,7 @@ DatasetGraph build_bound_graph(const BoundPlan &p, const TableCatalog &sources, 
         }
         return build_logical_graph(logical,partitions,strategy);
     }
-    require(strategy==JoinStrategy::Shuffle,"Join strategy requires a multi-source query");
+    require(strategy==JoinStrategy::Shuffle || strategy==JoinStrategy::Auto,"Join strategy requires a multi-source query");
     auto it = sources.find(p.source_name); require(it != sources.end(), "unresolved source");
     const auto &source = it->second;
     require(bool(source.snapshot) == bool(p.snapshot), "source snapshot mode mismatch");

@@ -140,6 +140,12 @@ int main() {
         automatic["build"].statistics = TableStatistics{100000, 8388608};
         check(has_exchange(choose(),ExchangeKind::Broadcast) &&
             describe_plan(choose()).find("right_stored_bytes=8388608") != std::string::npos, "auto threshold or EXPLAIN wrong");
+        check(has_exchange(lower_logical_plan(join_fixture(automatic,"probe","build"),16),ExchangeKind::Broadcast),
+            "default logical entry bypassed Auto");
+        check(has_exchange(compile_sql("SELECT p.user_id FROM probe p JOIN build b ON p.user_id=b.user_id",automatic,16),ExchangeKind::Broadcast),
+            "normal SQL entry bypassed Auto");
+        check(has_exchange(compile_sql("SELECT p.user_id FROM probe p JOIN build b ON p.user_id=b.user_id",automatic,16,JoinStrategy::Shuffle),ExchangeKind::Hash),
+            "explicit Shuffle selection ignored");
         automatic["build"].statistics->rows = 100001;
         check(has_exchange(choose(),ExchangeKind::Hash), "row cap ignored");
         automatic["build"].statistics = TableStatistics{1, 8388609};

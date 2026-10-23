@@ -11,12 +11,12 @@ std::vector<std::vector<PlanInput>> group_source_inputs(const std::vector<PlanIn
     const std::map<std::string, TableStatistics> &file_statistics = {});
 // Physical planning belongs to compute-master; plan/ contains shared values and validation.
 // Source resolution belongs to the caller. Exact snapshot/schema checks precede lowering.
-DatasetGraph build_bound_graph(const BoundPlan &plan, const TableCatalog &pinned_sources, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Shuffle);
+DatasetGraph build_bound_graph(const BoundPlan &plan, const TableCatalog &pinned_sources, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto);
 
-ExecutionPlan lower_bound_plan(const BoundPlan &plan, const TableCatalog &pinned_sources, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Shuffle);
+ExecutionPlan lower_bound_plan(const BoundPlan &plan, const TableCatalog &pinned_sources, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto);
 
-ExecutionPlan lower_logical_plan(const LogicalPlan &plan, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Shuffle);
-DatasetGraph build_logical_graph(const LogicalPlan &plan, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Shuffle);
+ExecutionPlan lower_logical_plan(const LogicalPlan &plan, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto);
+DatasetGraph build_logical_graph(const LogicalPlan &plan, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto);
 
 ExecutionPlan scan_plan(const std::vector<std::filesystem::path> &inputs, uint32_t partitions = 2);
 // A nonempty map_sql explicitly requests the legacy custom-SQL contract.
