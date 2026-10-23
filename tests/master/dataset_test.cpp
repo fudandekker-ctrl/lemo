@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <algorithm>
 #include <fstream>
+#include <tuple>
 #include <unistd.h>
 
 using namespace cspark;
@@ -328,6 +329,60 @@ void adaptive_join_coalescing() {
     save_coalesced_result_plan(fused_directory, fused, fused_views[0], *fused_broadcast, &fused_views[1]);
     const auto fused_restored = load_coalesced_result_plan(fused_directory, fused, "join-adaptive", receipts);
     check(fused_restored && encode_plan(*fused_restored, "join-adaptive") == encode_plan(fused_broadcast->plan, "join-adaptive"));
+    auto skew_plan = plan;
+    skew_plan.stages.erase(std::remove_if(skew_plan.stages.begin(), skew_plan.stages.end(), [&](const auto &s) { return !needed.count(s.id); }), skew_plan.stages.end());
+    skew_plan.result_stage = join->id; skew_plan.result_port = join->local_plan->outputs[0].id;
+    const auto skew_directory = directory / "skew"; fs::create_directory(skew_directory);
+    save_plan(skew_directory / "execution.plan", skew_plan, "join-adaptive");
+    const auto skew_digest = fingerprint_local_file(skew_directory / "execution.plan").sha256;
+    auto skew_views = views; std::vector<AttemptCheckpoint> skew_receipts;
+    for (size_t side = 0; side < skew_views.size(); ++side) {
+        auto &view = skew_views[side];
+        std::map<uint32_t, ResultManifest> selected;
+        const auto parent = std::find_if(skew_plan.stages.begin(), skew_plan.stages.end(), [&](const auto &s) { return s.id == view.statistics.stage_id; });
+        for (auto &block : view.blocks) {
+            if (!side) block.output.bytes = block.output.partition == 0 ? 100 : 1;
+            auto entry = selected.emplace(block.producer.task_id, ResultManifest{block.producer, parent->operation, {}});
+            entry.first->second.outputs.push_back(block.output);
+        }
+        std::vector<ResultManifest> manifests;
+        for (const auto &entry : selected) {
+            manifests.push_back(entry.second);
+            AttemptCheckpoint receipt; receipt.identity = entry.second.identity; receipt.selected = entry.second; skew_receipts.push_back(std::move(receipt));
+        }
+        view.statistics = summarize_stage(skew_plan, "join-adaptive", skew_digest, parent->id, manifests);
+    }
+    const auto skew = split_skew_join_partitions(skew_plan, join->id, skew_views[0], skew_views[1], 64);
+    check(skew && skew->skew_left && !skew->broadcast_right && skew->task_groups.size() == join->tasks.size()+1);
+    const auto skew_stage = std::find_if(skew->plan.stages.begin(), skew->plan.stages.end(), [&](const auto &s) { return s.id == join->id; });
+    std::set<std::tuple<uint32_t,uint32_t,uint32_t>> probe_blocks;
+    size_t hot_tasks = 0;
+    for (const auto &task : skew_stage->tasks) {
+        check(task.input_ports[0].kind == PartitionReadKind::SkewProbe && task.input_ports[1].kind == PartitionReadKind::SkewBuild);
+        if (task.inputs[0].producer->partition == 0) ++hot_tasks;
+        for (auto index : task.input_ports[0].inputs) {
+            const auto &ref = *task.inputs[index].producer;
+            check(probe_blocks.emplace(ref.task_id, ref.port, ref.partition).second);
+        }
+        check(task.input_ports[1].inputs.size() == 2);
+    }
+    check(hot_tasks == 2 && probe_blocks.size() == skew_views[0].blocks.size());
+    const auto skew_wire = encode_plan(skew->plan, "join-adaptive");
+    check(skew_wire.rfind("CSPARK_EXECUTION_PLAN 6\n",0) == 0 && encode_plan(decode_plan(skew_wire,"join-adaptive"),"join-adaptive") == skew_wire);
+    save_coalesced_result_plan(skew_directory, skew_plan, skew_views[0], *skew, &skew_views[1]);
+    const auto skew_restored = load_coalesced_result_plan(skew_directory, skew_plan, "join-adaptive", skew_receipts);
+    check(skew_restored && encode_plan(*skew_restored,"join-adaptive") == skew_wire);
+    auto bad_skew = skew->plan;
+    auto &bad_stage = *std::find_if(bad_skew.stages.begin(), bad_skew.stages.end(), [&](const auto &s) { return s.id == join->id; });
+    bad_stage.tasks[1].inputs[0] = bad_stage.tasks[0].inputs[0];
+    rejects([&] { validate_plan(bad_skew); });
+    bad_skew = skew->plan;
+    auto &partial_stage = *std::find_if(bad_skew.stages.begin(), bad_skew.stages.end(), [&](const auto &s) { return s.id == join->id; });
+    partial_stage.tasks[0].inputs.pop_back(); partial_stage.tasks[0].input_ports[1].inputs.pop_back();
+    rejects([&] { validate_plan(bad_skew); });
+    auto missing_skew_receipt = skew_receipts; missing_skew_receipt.pop_back();
+    rejects([&] { load_coalesced_result_plan(skew_directory, skew_plan, "join-adaptive", missing_skew_receipt); });
+    check(!split_skew_join_partitions(skew_plan,join->id,skew_views[0],skew_views[1],1000));
     check(decision && decision->task_groups.size() == 2 && decision->secondary_source &&
         decision->secondary_source->selected == views[1].statistics.selected && !decision->revised_stages.empty());
     rejects([&] { save_coalesced_result_plan(directory, plan, views[0], *decision); });

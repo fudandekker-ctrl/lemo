@@ -178,3 +178,5 @@ SQL 聚合使用 HashProject 计算局部值，发送 `__key` 和精确 DECIMAL(
 Worker 命令 20 使用现有会话请求框架（18 已保留为通用进程信息，19 为资源配置），payload 为预期的完整 ResultManifest 文本；成功响应为 `CSPARK_OUTPUT_HASHES 1 N`，随后按 Manifest 输出顺序返回 N 个 quoted SHA-256。Worker 只接受本 incarnation 下已成功且 Manifest 完全相同的 Attempt，检查本地文件长度并计算摘要；输出缺失或已退役返回 unavailable。该调用不传输文件内容。Master 与 Worker 需同时升级。
 
 Coordinator 正常选中及恢复均只保存 Worker 位置与摘要，中间输入不设置 Master fallback；Worker 直接读取生产者，丢失由既有 DAG lineage 重算。最终结果汇总使用独立 final-input 暂存，不进入中间输出位置登记。
+
+分区倾斜的复制侧 SkewBuild 同样允许显式摘要标记：master 从物理读取端口派生索引，恢复核对该索引确为 Broadcast 或 SkewBuild，并仍逐块核对原选中回执摘要。Worker 接到的都是完整 Exchange 文件，沿 v7 原校验/缓存路径读取，不解释控制侧 SkewProbe/SkewBuild 枚举；这些枚举只存在于保存的物理执行计划 v6。该扩展没有提高 Task/Remote wire 版本。

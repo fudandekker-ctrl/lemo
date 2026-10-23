@@ -132,3 +132,13 @@ auto result = coordinator.execute(plan);
 当前 prepare 在已有成对 Join 合并资格范围内优先尝试运行时右侧广播：双侧有效 Materialization 重验通过、普通单键等值 InnerJoin，Join 的两个输入只允许 Input/Filter，输出必须通过 Filter/Project/Aggregate 单子链依赖该 Join；拒绝 Union 和多个 Join。右侧所消费端口的已存储字节默认最多 8 MiB、最多 100000 行，字节乘消费任务数最多 64 MiB；Parquet 元数据和空块同样计字节，不能用压缩字节代表实际 hash table 内存。左侧原任务/桶读取不变，右侧每任务读取全部块，不合并输出任务，所以后续任务 ID/依赖不变。广播转换仅在两个以上消费者时启用，证明与任务合并资格分开；可保留阶段内聚合、输出 Exchange 和任意已有下游拓扑，不改变它们的任务、Schema、聚合阶段或验收。每任务输入及全图元数据超限时放弃候选，继续原布局。
 
 同一 result-coalescing.plan 新增 v4，沿用双侧绑定格式，在原计划摘要后加入 quoted broadcast_right，再保存 consumer/父 Stage/generation/阈值/完整选中 Attempt 及有效计划。保存与恢复调用同一纯转换逐编码重放，不能把 v3 合并记录解释为策略切换。旧 v1/v2/v3 可读。每查询仍最多一次激活，恢复固定记录布局；生产者失效后的读取使用当前选中 Attempt，历史回执只证明原决策。静态 Shuffle 参数提供初始物理布局，当前没有持久的 SQL 强制策略 hint。
+
+### 最终 Join 的左侧倾斜块拆分（代码已接入，未验证）
+
+物理计划 v6 增加读取种类 5=SkewProbe、6=SkewBuild，沿用 v5 的 range 字段布局。无倾斜读取时仍按原规则编码 v1–v5，旧版读取器明确拒绝 v6。该读取契约当前仅允许无 Aggregate/Union、单个等值 InnerJoin 的最终 LocalPlan Stage，输入到 Join 只允许保留键的 Filter；两个 Hash Exchange 桶域/键类型相同，每任务只处理一个桶，输出为 Single partition 0。普通 Shuffle 仍禁止跨任务拆桶。
+
+SkewProbe 在全 Stage 覆盖所有左生产块且每块只读一次；每个任务的 SkewBuild 必须读取该桶全部右生产块，同任务两侧桶号一致。校验不枚举笛卡尔行对，而以左块唯一归属与右桶完整复制证明每个原匹配行对只出现一次。禁止通过这条规则拆聚合，后续 Exchange/聚合必须另有读取重映射与再聚合证明。
+
+正常 AQE 准备顺序改为可用的最终 Join 倾斜拆分、右侧广播、成对合并。按左桶存储字节的较低中位数检测热点，桶字节须同时超过默认 64 MiB 目标及中位数的四倍。热点左块按生产 task ID 形成目标大小的连续完整块组，不重复全块充当范围拆分；不可拆的单块保持原组。右桶额外复制总量 <=64 MiB；每任务/全图输入、输出块和任务数量均受原元数据上限控制，超过则不采用候选。第一子任务保留原 task ID，额外任务使用大于原最大 task ID 的新值；未派发阶段按完整新任务集合交接。
+
+同一 AQE journal v5 保存 quoted skew_left 和双侧 generation/选中 Attempt，重放同一拆分规则并逐编码核对。历史回执只证明原决策，修复继续绑定当前生产者。复制侧走原 Remote v7 摘要及 Worker payload 缓存，不增加新的选中输出权威。当前不处理右侧/双侧拆分、单块行组细分、下游引用重映射、聚合再汇总或每查询多次激活。

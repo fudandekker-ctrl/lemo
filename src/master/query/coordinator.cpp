@@ -448,7 +448,7 @@ struct NetworkCoordinator::Impl {
                     std::string sha256;
                     file = outputs->input(*input.producer, &sha256);
                     const auto index = static_cast<uint32_t>(request.files.size());
-                    for (const auto &port : task.input_ports) if (port.kind == PartitionReadKind::Broadcast &&
+                    for (const auto &port : task.input_ports) if ((port.kind == PartitionReadKind::Broadcast || port.kind == PartitionReadKind::SkewBuild) &&
                         std::find(port.inputs.begin(), port.inputs.end(), index) != port.inputs.end())
                         request.broadcast_inputs.emplace(index, sha256);
                 }
@@ -492,8 +492,9 @@ struct NetworkCoordinator::Impl {
                 }
             } else materialized = outputs->materialization(sink.tasks[0].inputs[0].producer->stage_id);
             if (!materialized || (sink.local_plan->inputs.size() == 2 && !secondary)) return;
-            auto decision = secondary ? broadcast_join_partitions(plan, id, *materialized, *secondary) :
+            auto decision = secondary ? split_skew_join_partitions(plan, id, *materialized, *secondary) :
                 coalesce_stage_partitions(plan, id, *materialized);
+            if (!decision && secondary) decision = broadcast_join_partitions(plan, id, *materialized, *secondary);
             if (!decision && secondary) decision = coalesce_join_partitions(plan, id, *materialized, *secondary);
             if (!decision) return;
             check_cancelled();

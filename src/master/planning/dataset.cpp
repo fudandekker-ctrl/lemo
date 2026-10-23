@@ -354,6 +354,88 @@ std::optional<CoalescedResultPlan> broadcast_join_partitions(const ExecutionPlan
     validate_plan(decision.plan);
     return decision;
 }
+std::optional<CoalescedResultPlan> split_skew_join_partitions(const ExecutionPlan &plan, uint32_t stage_id,
+    const Materialization &left, const Materialization &right, uint64_t target_bytes) {
+    require(target_bytes > 0, "zero skew split target");
+    const auto proof = join_read_proof(plan, stage_id, left, right);
+    if (!proof || stage_id != plan.result_stage || !proof->stage->exchanges.empty()) return {};
+    const auto &stage = *proof->stage;
+    for (const auto &node : stage.local_plan->nodes) if (node.kind == LocalNodeKind::Aggregate) return {};
+    const auto read_for = [&](const PlanTask &task, uint32_t side) -> const PlanInputPort & {
+        return *std::find_if(task.input_ports.begin(), task.input_ports.end(), [&](const auto &p) { return p.port == proof->ports[side]; });
+    };
+    const auto block_bytes = [&](const PlanInput &input, uint32_t side) {
+        const auto &ref = *input.producer;
+        return proof->sizes[side].at({ref.task_id, ref.port, ref.partition});
+    };
+    std::vector<uint64_t> weights;
+    uint64_t next_id = 0;
+    for (const auto &task : stage.tasks) {
+        if (task.output_ports.size() != 1 || task.output_ports[0].layout != OutputLayout::Single || task.output_ports[0].partition != 0) return {};
+        std::set<uint32_t> buckets;
+        uint64_t bytes = 0;
+        for (auto index : read_for(task, 0).inputs) {
+            buckets.insert(task.inputs[index].producer->partition); bytes += block_bytes(task.inputs[index], 0);
+        }
+        if (buckets.size() != 1) return {};
+        weights.push_back(bytes); next_id = std::max(next_id, uint64_t(task.id) + 1);
+    }
+    std::sort(weights.begin(), weights.end());
+    const auto median = weights[(weights.size()-1)/2];
+    const auto threshold = std::max(target_bytes, median > UINT64_MAX/4 ? UINT64_MAX : median*4);
+    CoalescedResultPlan decision{plan, left.statistics.stage_id, left.generation, left.statistics.query_id,
+        left.statistics.plan_sha256, left.statistics.selected, {}};
+    decision.consumer_stage = stage_id; decision.target_bytes = target_bytes; decision.revised_stages = {stage_id};
+    decision.secondary_source = AdaptiveSourceBinding{right.statistics.stage_id, right.generation, right.statistics.selected};
+    decision.skew_left = true;
+    auto &tasks = std::find_if(decision.plan.stages.begin(), decision.plan.stages.end(), [&](const auto &s) { return s.id == stage_id; })->tasks;
+    tasks.clear();
+    uint64_t replicated = 0, total_inputs = 0, total_blocks = 0;
+    for (const auto &other : plan.stages) for (const auto &task : other.tasks) {
+        if (other.id != stage_id) total_inputs += task.inputs.size();
+        for (const auto &output : task.output_ports) total_blocks += output.layout == OutputLayout::Hash ? output.buckets : 1;
+    }
+    for (size_t ordinal = 0; ordinal < stage.tasks.size(); ++ordinal) {
+        const auto &original = stage.tasks[ordinal];
+        std::vector<PlanInput> probe, build;
+        uint64_t probe_bytes = 0, build_bytes = 0;
+        for (auto index : read_for(original, 0).inputs) { probe.push_back(original.inputs[index]); probe_bytes += block_bytes(probe.back(), 0); }
+        for (auto index : read_for(original, 1).inputs) { build.push_back(original.inputs[index]); build_bytes += block_bytes(build.back(), 1); }
+        std::sort(probe.begin(), probe.end(), [](const auto &a, const auto &b) { return a.producer->task_id < b.producer->task_id; });
+        std::vector<std::vector<PlanInput>> chunks;
+        if (probe_bytes > threshold) {
+            uint64_t bytes = 0;
+            for (const auto &input : probe) {
+                const auto size = block_bytes(input, 0);
+                if (!chunks.empty() && !chunks.back().empty() && (size > target_bytes || bytes > target_bytes-size)) { chunks.push_back({}); bytes = 0; }
+                if (chunks.empty()) chunks.push_back({});
+                chunks.back().push_back(input); bytes += size;
+            }
+        } else chunks.push_back(probe);
+        if (chunks.size() > 1) {
+            const auto extra = chunks.size()-1;
+            if (build_bytes > (64ULL*1024*1024-replicated)/extra || total_blocks > 100000-extra) return {};
+            replicated += build_bytes*extra; total_blocks += extra;
+        }
+        for (size_t part = 0; part < chunks.size(); ++part) {
+            auto task = original;
+            if (part) { if (next_id > UINT32_MAX) return {}; task.id = static_cast<uint32_t>(next_id++); }
+            task.inputs.clear(); task.input_ports.clear();
+            for (uint32_t side = 0; side < 2; ++side) {
+                auto port = read_for(original, side); port.inputs.clear();
+                port.kind = side ? PartitionReadKind::SkewBuild : PartitionReadKind::SkewProbe;
+                for (const auto &input : (side ? build : chunks[part])) { port.inputs.push_back(static_cast<uint32_t>(task.inputs.size())); task.inputs.push_back(input); }
+                task.input_ports.push_back(std::move(port));
+            }
+            total_inputs += task.inputs.size();
+            if (task.inputs.size() > 10000 || total_inputs > 100000 || tasks.size() >= 10000) return {};
+            tasks.push_back(std::move(task)); decision.task_groups.push_back({original.id});
+        }
+    }
+    if (tasks.size() == stage.tasks.size()) return {};
+    validate_plan(decision.plan);
+    return decision;
+}
 std::vector<std::vector<PlanInput>> group_source_inputs(const std::vector<PlanInput> &inputs,
     uint64_t target_bytes, uint64_t open_cost_bytes, const std::map<std::string, TableStatistics> &file_statistics) {
     require(target_bytes > 0, "zero scan target size");

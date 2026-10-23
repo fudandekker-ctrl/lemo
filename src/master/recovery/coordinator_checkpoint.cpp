@@ -158,7 +158,7 @@ CoordinatorCheckpoint load_coordinator_checkpoint(const std::filesystem::path &d
         require(encode_task_spec(expected) == encode_task_spec(spec), "request differs from saved plan");
         for (const auto &binding : attempt.request->broadcast_inputs)
             require(std::any_of(task.input_ports.begin(), task.input_ports.end(), [&](const auto &port) {
-                return port.kind == PartitionReadKind::Broadcast && std::find(port.inputs.begin(), port.inputs.end(), binding.first) != port.inputs.end();
+                return (port.kind == PartitionReadKind::Broadcast || port.kind == PartitionReadKind::SkewBuild) && std::find(port.inputs.begin(), port.inputs.end(), binding.first) != port.inputs.end();
             }), "broadcast binding differs from saved read kind");
         std::vector<std::optional<TaskIdentity>> inputs(task.inputs.size());
         std::map<std::pair<uint32_t, uint32_t>, uint32_t> producer_versions;
