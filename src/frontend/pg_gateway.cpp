@@ -128,7 +128,19 @@ struct Session {
 }
 } // namespace cspark
 extern "C" {
-void *cspark_pg_rpc_start(const char *endpoint,const char *request,CsparkPgError *error){return cspark::guard(error,[&]()->void *{cspark::require(endpoint && request,"missing RPC input");return new cspark::RpcHandle(endpoint,request);});}
+void *cspark_pg_read_context_start(const char *endpoint,const char *principal,
+                                   const char *const *sources,uint32_t count,CsparkPgError *error) {
+    return cspark::guard(error,[&]()->void *{
+        cspark::require(endpoint && principal && *principal && std::strlen(principal)<=256 &&
+                        sources && count>=1 && count<=2,"invalid read context input");
+        std::string request="read_context 1 "+cspark::quote(principal)+" "+std::to_string(count);
+        for(uint32_t i=0;i<count;++i){
+            cspark::require(sources[i] && *sources[i] && std::strlen(sources[i])<=256,"invalid read context source");
+            request+=" "+cspark::quote(sources[i]);
+        }
+        return new cspark::RpcHandle(endpoint,cspark::cluster_request(request));
+    });
+}
 int cspark_pg_rpc_poll(void *p,const char **response,CsparkPgError *error){if(!p)return -1;return static_cast<cspark::RpcHandle *>(p)->poll(error,response);}
 void cspark_pg_rpc_free(void *p){delete static_cast<cspark::RpcHandle *>(p);}
 void *cspark_pg_context(const char *wire,CsparkPgError *error){return cspark::guard(error,[&]()->void *{cspark::require(wire,"missing read context");auto result=std::make_unique<cspark::Context>();result->bindings=cspark::decode_read_context(wire);for(const auto &s:result->bindings)cspark::decode_bound_plan(s);return result.release();});}

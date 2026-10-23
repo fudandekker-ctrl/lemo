@@ -1,6 +1,6 @@
 #pragma once
 #include "cspark/common/expression.hpp"
-#include "cspark/plan/plan.hpp"
+#include "cspark/common/source_snapshot.hpp"
 #include <filesystem>
 #include <map>
 #include <optional>

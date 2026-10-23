@@ -1,0 +1,61 @@
+#ifndef CSPARK_PG_INTERNAL_H
+#define CSPARK_PG_INTERNAL_H
+#include <postgres.h>
+#include "cspark/frontend/pg_bridge.h"
+#include <access/table.h>
+#include <access/reloptions.h>
+#include <access/xact.h>
+#include <catalog/pg_foreign_table_d.h>
+#include <catalog/pg_class_d.h>
+#include <catalog/pg_collation_d.h>
+#include <catalog/pg_namespace_d.h>
+#include <catalog/pg_type_d.h>
+#include <commands/defrem.h>
+#include <executor/executor.h>
+#include <foreign/fdwapi.h>
+#include <foreign/foreign.h>
+#include <fmgr.h>
+#include <lib/stringinfo.h>
+#include <miscadmin.h>
+#include <nodes/extensible.h>
+#include <nodes/makefuncs.h>
+#include <nodes/nodeFuncs.h>
+#include <optimizer/pathnode.h>
+#include <optimizer/planmain.h>
+#include <optimizer/planner.h>
+#include <optimizer/restrictinfo.h>
+#include <parser/analyze.h>
+#include <storage/latch.h>
+#include <tcop/utility.h>
+#include <tcop/portal_engine.h>
+#include <tcop/pquery.h>
+#include <utils/portal.h>
+#if PG_PORTAL_ENGINE_ABI != 1
+#error "cspark requires the patched PostgreSQL Portal engine ABI"
+#endif
+#include <tcop/tcopprot.h>
+#include <utils/builtins.h>
+#include <utils/date.h>
+#include <utils/datetime.h>
+#include <utils/guc.h>
+#include <utils/lsyscache.h>
+#include <utils/memutils.h>
+#include <utils/pg_locale.h>
+#include <utils/rel.h>
+#include <utils/wait_event.h>
+
+extern char *cspark_master_endpoint;
+extern int cspark_partition_count, cspark_batch_rows, cspark_batch_bytes;
+void cspark_pg_unsupported(const char *message) pg_attribute_noreturn();
+void cspark_pg_abi_error(const CsparkPgError *error) pg_attribute_noreturn();
+void cspark_pg_wait_interrupt(void);
+bool cspark_pg_mapped(Oid relid);
+const char *cspark_pg_mapped_source(Oid relid);
+bool cspark_pg_business(Query *query);
+bool cspark_pg_local_guard(Node *node, void *context);
+Oid cspark_pg_output_type(uint32_t type);
+void *cspark_pg_read_sources(const char **names, uint32_t count);
+PlannedStmt *cspark_pg_plan_business(Query *query, const char *text, int options, ParamListInfo params, planner_hook_type previous);
+char *cspark_pg_adapt_plan(PlannedStmt *plan);
+void cspark_pg_register_runtime(void);
+#endif

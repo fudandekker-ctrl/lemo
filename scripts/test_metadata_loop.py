@@ -10,7 +10,7 @@ from pyiceberg.table import StaticTable
 from test_worker_resources import Worker,quote,rpc
 ROOT=Path(__file__).resolve().parents[1]
 def main():
- p=argparse.ArgumentParser();p.add_argument('binary',type=Path);p.add_argument('metadata',type=Path);a=p.parse_args();binary=a.binary.resolve();metadata=a.metadata.resolve()
+ p=argparse.ArgumentParser();p.add_argument('binary',type=Path);p.add_argument('metadata',type=Path);p.add_argument('--pg-deps',type=Path,default=ROOT/'.deps/pg-portal');p.add_argument('--pg-module',type=Path,default=ROOT/'build/cspark_pg.so');a=p.parse_args();binary=a.binary.resolve();metadata=a.metadata.resolve()
  root=Path(tempfile.mkdtemp(prefix='metadata-loop-',dir=ROOT/'runs'));print('artifacts='+str(root),flush=True)
  processes=[];logs=[];workers=[];endpoint=None;frontend=None;pg_started=False;pg_client=None
  env=dict(os.environ,CSPARK_PRIVATE_PG_DEBUG='1')
@@ -142,7 +142,7 @@ def main():
   master=start_role([binary,'coordinator-serve','127.0.0.1:0',root/'master','--metadata',endpoint,'--catalog-table','orders=local.default.orders','--frontend-role',getpass.getuser()],'coordinator')
   start_role([binary,'join-worker',master,'127.0.0.1:0',root/'resident-worker'],'worker')
   frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-metadata-pg-'));password=root/'password';password.write_text('metadata-test-password\n');password.chmod(0o600)
-  external([sys.executable,ROOT/'scripts/pg_frontend.py','init',frontend,'--deps',ROOT/'.deps/pg','--module',ROOT/'build/cspark_pg.so','--master',master,'--socket-dir',sockets,'--port','55441','--listen','','--password-file',password,'--auth-local','trust'])
+  external([sys.executable,ROOT/'scripts/pg_frontend.py','init',frontend,'--deps',a.pg_deps,'--module',a.pg_module,'--master',master,'--socket-dir',sockets,'--port','55441','--listen','','--password-file',password,'--auth-local','trust'])
   external([sys.executable,ROOT/'scripts/pg_frontend.py','start',frontend]);pg_started=True
   external([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','orders','--source','orders'])
   pg_client=Client(sockets/'.s.PGSQL.55441')
@@ -159,7 +159,7 @@ def main():
    try:pg_client.close()
    except Exception:pass
   if pg_started:
-   subprocess.run([str(ROOT/'.deps/pg/install/bin/pg_ctl'),'-D',str(frontend/'data'),'-m','fast','-w','stop'],capture_output=True,timeout=20)
+   subprocess.run([str(a.pg_deps/'install/bin/pg_ctl'),'-D',str(frontend/'data'),'-m','fast','-w','stop'],capture_output=True,timeout=20)
   for w in workers:w.stop()
   for proc in reversed(processes):
    if proc.poll() is None:proc.terminate()

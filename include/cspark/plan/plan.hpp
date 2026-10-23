@@ -2,6 +2,7 @@
 
 #include "cspark/protocol/task.hpp"
 #include "cspark/common/schema.hpp"
+#include "cspark/common/source_snapshot.hpp"
 #include <optional>
 
 namespace cspark {
@@ -63,12 +64,6 @@ struct PlanStage {
     DatasetInputKind dataset_input = DatasetInputKind::None;
     std::optional<LocalPlan> local_plan = {};
     std::vector<PlanExchange> exchanges = {};
-};
-struct SourceSnapshot {
-    std::string table_id;
-    int64_t catalog_revision = 0;
-    std::string metadata_uri;
-    int64_t snapshot_id = 0;
 };
 struct ExecutionPlan {
     std::vector<SourceSnapshot> snapshots;

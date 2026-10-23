@@ -1,0 +1,122 @@
+#include "internal.h"
+#include <executor/tuptable.h>
+#include <commands/explain.h>
+#include <tcop/dest.h>
+
+typedef struct ResidentState {
+    Portal portal;
+    void *session;
+    const char *wire;
+    TupleTableSlot *slot;
+    bool done,ready;
+    uint32_t row;
+    MemoryContext row_context;
+    MemoryContextCallback cleanup;
+    Oid *input,*parameter;
+} ResidentState;
+static uint64 started=0,runs=0,finished=0,closed=0,custom_plans=0;
+static bool contains_custom(Plan *plan) {
+    return plan && (IsA(plan,CustomScan) || contains_custom(outerPlan(plan)) || contains_custom(innerPlan(plan)));
+}
+PG_FUNCTION_INFO_V1(cspark_execution_stats);
+Datum cspark_execution_stats(PG_FUNCTION_ARGS) {
+    (void)fcinfo;
+    PG_RETURN_TEXT_P(cstring_to_text(psprintf("portal_starts=" UINT64_FORMAT " portal_runs=" UINT64_FORMAT
+        " completed=" UINT64_FORMAT " cleaned=" UINT64_FORMAT " executor_entries=" UINT64_FORMAT
+        " custom_scan_plans=" UINT64_FORMAT " backend_pid=%d",
+        started,runs,finished,closed,portal_engine_executor_entries,custom_plans,MyProcPid)));
+}
+static void close_state(void *arg) {
+    ResidentState *state=arg;
+    if(state->session){void *session=state->session;state->session=NULL;cspark_pg_session_free(session);}
+    if(state->slot){ExecDropSingleTupleTableSlot(state->slot);state->slot=NULL;++closed;}
+    state->done=true;
+}
+static void portal_cleanup(Portal portal) {
+    ResidentState *state=portal->engineState;
+    portal->engineState=NULL;
+    if(state)close_state(state);
+}
+static void start(Portal portal,ParamListInfo params,int flags) {
+    ResidentState *state=palloc0(sizeof(*state));void *volatile owned=NULL;CsparkPgError error;
+    PlannedStmt *plan=linitial_node(PlannedStmt,portal->stmts);uint32_t i,count;
+    (void)flags;
+    if(params && params->numParams)cspark_pg_unsupported("business parameters are not supported yet");
+    if(portal->cursorOptions&(CURSOR_OPT_SCROLL|CURSOR_OPT_HOLD))cspark_pg_unsupported("SCROLL/WITH HOLD are unsupported by the Portal engine");
+    if(contains_custom(plan->planTree)){++custom_plans;cspark_pg_unsupported("CustomScan cannot enter the business Portal engine");}
+    portal->engineState=state;state->portal=portal;
+    state->cleanup.func=close_state;state->cleanup.arg=state;
+    MemoryContextRegisterResetCallback(portal->portalContext,&state->cleanup);
+    state->wire=cspark_pg_adapt_plan(plan);
+    owned=cspark_pg_decode_plan(state->wire,&error);if(!owned)cspark_pg_abi_error(&error);
+    PG_TRY();{
+        count=cspark_pg_field_count(owned);portal->tupDesc=CreateTemplateTupleDesc(count);
+        state->input=palloc0(sizeof(Oid)*count);state->parameter=palloc0(sizeof(Oid)*count);
+        for(i=0;i<count;++i){CsparkPgField field;
+            if(!cspark_pg_field(owned,i,&field))cspark_pg_unsupported("missing Portal result field");
+            TupleDescInitEntry(portal->tupDesc,i+1,field.name,cspark_pg_output_type(field.type),-1,0);
+            getTypeInputInfo(cspark_pg_output_type(field.type),&state->input[i],&state->parameter[i]);
+        }
+        state->slot=MakeSingleTupleTableSlot(portal->tupDesc,&TTSOpsVirtual);
+        state->row_context=AllocSetContextCreate(portal->portalContext,"cspark Portal row",ALLOCSET_SMALL_SIZES);
+    }PG_FINALLY();{cspark_pg_plan_free(owned);}PG_END_TRY();
+    ++started;
+}
+static bool next(ResidentState *state) {
+    TupleTableSlot *slot=state->slot;CsparkPgError error;int i;
+    ExecClearTuple(slot);MemoryContextReset(state->row_context);CHECK_FOR_INTERRUPTS();
+    if(state->done)return false;
+    for(;;){
+        if(!state->ready){int n;while(!(n=cspark_pg_session_poll(state->session,&error)))cspark_pg_wait_interrupt();if(n<0)cspark_pg_abi_error(&error);state->ready=true;state->row=0;}
+        if(state->row<cspark_pg_session_rows(state->session))break;
+        if(cspark_pg_session_end(state->session)){state->done=true;++finished;return false;}
+        state->ready=false;cspark_pg_session_next(state->session);
+    }
+    for(i=0;i<slot->tts_tupleDescriptor->natts;++i){const char *value;uint32_t bytes;int present=cspark_pg_session_cell(state->session,state->row,i,&value,&bytes);
+        slot->tts_isnull[i]=(present==0);if(present<0)cspark_pg_unsupported("result row width mismatch");
+        if(present){MemoryContext previous;char *input;
+            if(memchr(value,'\0',bytes))ereport(ERROR,(errcode(ERRCODE_CHARACTER_NOT_IN_REPERTOIRE),errmsg("cspark result contains NUL not representable in a PG scalar")));
+            previous=MemoryContextSwitchTo(state->row_context);input=pnstrdup(value,bytes);
+            slot->tts_values[i]=OidInputFunctionCall(state->input[i],input,state->parameter[i],TupleDescAttr(slot->tts_tupleDescriptor,i)->atttypmod);MemoryContextSwitchTo(previous);
+        }
+    }
+    ++state->row;ExecStoreVirtualTuple(slot);return true;
+}
+static uint64 run(Portal portal,bool forward,long count,DestReceiver *dest) {
+    ResidentState *state=portal->engineState;CsparkPgError error;uint64 processed=0;
+    PlannedStmt *plan=linitial_node(PlannedStmt,portal->stmts);
+    if(!forward || count<0 || !state)cspark_pg_unsupported("Portal engine supports nonnegative forward fetch only");
+    ++runs;dest->rStartup(dest,CMD_SELECT,portal->tupDesc);
+    if(count>0 && !state->done){
+        if(XactIsoLevel!=XACT_READ_COMMITTED)cspark_pg_unsupported("business execution requires READ COMMITTED");
+        if(IsTransactionBlock() && !XactReadOnly)
+            ereport(ERROR,(errcode(ERRCODE_READ_ONLY_SQL_TRANSACTION),errmsg("cspark business queries require autocommit or BEGIN READ ONLY")));
+        ExecCheckPermissions(plan->rtable,plan->permInfos,true);
+        if(!state->session){state->session=cspark_pg_session_start(cspark_master_endpoint,state->wire,GetUserNameFromId(GetUserId(),false),cspark_partition_count,cspark_batch_rows,cspark_batch_bytes,&error);if(!state->session)cspark_pg_abi_error(&error);}
+        while((count==FETCH_ALL || processed<(uint64)count) && next(state)){
+            ++processed;
+            if(!dest->receiveSlot(state->slot,dest))break;
+        }
+        if(!state->done && state->ready && state->row>=cspark_pg_session_rows(state->session) && cspark_pg_session_end(state->session)){state->done=true;++finished;}
+        if(state->done && state->session){void *session=state->session;state->session=NULL;cspark_pg_session_free(session);}
+    }
+    dest->rShutdown(dest);
+    if(processed)portal->atStart=false;
+    portal->portalPos+=processed;portal->atEnd=state->done;
+    return processed;
+}
+static void explain(PlannedStmt *stmt,ExplainState *es,const char *text,ParamListInfo params,QueryEnvironment *env) {
+    Portal volatile portal=NULL;QueryCompletion qc;
+    (void)env;
+    ExplainPropertyText("Execution Engine","Cspark Portal (PG Executor bypassed)",es);
+    if(!es->analyze){(void)cspark_pg_adapt_plan(stmt);return;}
+    PG_TRY();{
+        portal=CreateNewPortal();
+        PortalDefineQuery(portal,NULL,text,CMDTAG_SELECT,list_make1(stmt),NULL);
+        PortalStart(portal,params,0,InvalidSnapshot);
+        (void)PortalRun(portal,FETCH_ALL,false,true,None_Receiver,None_Receiver,&qc);
+        ExplainPropertyInteger("Actual Rows",NULL,qc.nprocessed,es);
+    }PG_FINALLY();{if(portal)PortalDrop(portal,false);}PG_END_TRY();
+}
+static const PortalEngineMethods methods={.start=start,.run=run,.cleanup=portal_cleanup,.explain=explain};
+void cspark_pg_register_runtime(void) {portal_engine_methods=&methods;}

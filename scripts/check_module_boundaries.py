@@ -57,13 +57,36 @@ def main():
                 client_api = source_owner == "master" and target == ROOT / "include/cspark/worker/client.hpp"
                 if source_owner != "cli" and target_owner not in ALLOWED[source_owner] and not client_api:
                     errors.append(f"{source.relative_to(ROOT)}: {source_owner} must not include {name}")
+    # The production frontend's public plan closure cannot pull Stage/Task or
+    # physical storage APIs back in through an indirect include.
+    pending = [ROOT / "include/cspark/plan/bound_plan.hpp",
+               *[p for base in (ROOT / "src/frontend", ROOT / "include/cspark/frontend")
+                 for p in base.rglob("*") if p.suffix in {".cpp", ".hpp", ".c", ".h"}]]
+    seen = set()
+    forbidden = {"cspark/plan/plan.hpp", "cspark/plan/dataset.hpp", "cspark/protocol/task.hpp",
+                 "cspark/protocol/remote_task.hpp"}
+    while pending:
+        source = pending.pop()
+        if source in seen:
+            continue
+        seen.add(source)
+        for name in INCLUDE.findall(source.read_text()):
+            if name in forbidden:
+                errors.append(f"frontend query contract reaches execution-only header: {name}")
+            if name.startswith("cspark/") and (ROOT / "include" / name).is_file():
+                pending.append(ROOT / "include" / name)
+    for source in (ROOT / "src/frontend/pg").glob("*.c"):
+        if "CSPARK_CLUSTER" in source.read_text():
+            errors.append(f"{source.relative_to(ROOT)}: PG integration must use the typed gateway")
     # Each implementation has one build owner; moving a file must not silently
     # leave it unbuilt or compile it into two role libraries.
     references = []
-    cmake_files = [ROOT / "CMakeLists.txt", *sorted((ROOT / "services").rglob("CMakeLists.txt"))]
+    cmake_files = [ROOT / "CMakeLists.txt", *sorted((ROOT / "cmake").glob("*.cmake")),
+                   *sorted((ROOT / "services").rglob("CMakeLists.txt"))]
     for cmake_file in cmake_files:
         for name in re.findall(r"(?:\.\./)*src/[\w/.-]+\.(?:cpp|c)\b", cmake_file.read_text()):
-            references.append(str((cmake_file.parent / name).resolve().relative_to(ROOT)))
+            base = ROOT if cmake_file.parent == ROOT / "cmake" else cmake_file.parent
+            references.append(str((base / name).resolve().relative_to(ROOT)))
     sources = {str(path.relative_to(ROOT)) for path in (ROOT / "src").rglob("*") if path.suffix in {".cpp", ".c"}}
     for source in sorted(sources | set(references)):
         occurrences = references.count(source)

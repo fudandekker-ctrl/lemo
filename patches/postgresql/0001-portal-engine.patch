@@ -1,0 +1,318 @@
+--- a/src/include/nodes/plannodes.h
++++ b/src/include/nodes/plannodes.h
+@@ -97,6 +97,10 @@
+ 	/* statement location in source string (copied from Query) */
+ 	ParseLoc	stmt_location;	/* start location, or -1 if unknown */
+ 	ParseLoc	stmt_len;		/* length in bytes; 0 means "rest of string" */
++	/* Business execution is owned by the external Portal engine. */
++	bool		externalExecution;
++	/* Compile-time source descriptions, never live execution handles. */
++	List	   *externalBindings;
+ } PlannedStmt;
+ 
+ /* macro for fetching the Plan associated with a SubPlan node */
+--- a/src/include/utils/portal.h
++++ b/src/include/utils/portal.h
+@@ -89,6 +89,7 @@
+ typedef enum PortalStrategy
+ {
+ 	PORTAL_ONE_SELECT,
++	PORTAL_EXTERNAL_SELECT,
+ 	PORTAL_ONE_RETURNING,
+ 	PORTAL_ONE_MOD_WITH,
+ 	PORTAL_UTIL_SELECT,
+@@ -203,6 +204,8 @@
+ 	/* Presentation data, primarily used by the pg_cursors system view */
+ 	TimestampTz creation_time;	/* time at which this portal was defined */
+ 	bool		visible;		/* include this portal in pg_cursors? */
++	/* Owned by the external engine, never an EState or PlanState. */
++	void	   *engineState;
+ }			PortalData;
+ 
+ /*
+--- /dev/null
++++ b/src/include/tcop/portal_engine.h
+@@ -0,0 +1,19 @@
++/* Versioned backend execution dispatch; no business execution in PG Executor. */
++#ifndef PORTAL_ENGINE_H
++#define PORTAL_ENGINE_H
++#include "utils/portal.h"
++#include "commands/explain.h"
++#define PG_PORTAL_ENGINE_ABI 1
++
++typedef struct PortalEngineMethods
++{
++    void (*start)(Portal portal, ParamListInfo params, int eflags);
++    uint64 (*run)(Portal portal, bool forward, long count, DestReceiver *dest);
++    void (*cleanup)(Portal portal);
++    void (*explain)(PlannedStmt *stmt, ExplainState *es, const char *text,
++                    ParamListInfo params, QueryEnvironment *env);
++} PortalEngineMethods;
++extern PGDLLIMPORT const PortalEngineMethods *portal_engine_methods;
++extern PGDLLIMPORT uint64 portal_engine_executor_entries;
++extern void PortalEngineRejectExecutor(PlannedStmt *stmt);
++#endif
+--- a/src/backend/tcop/pquery.c
++++ b/src/backend/tcop/pquery.c
+@@ -23,6 +23,7 @@
+ #include "miscadmin.h"
+ #include "pg_trace.h"
+ #include "tcop/pquery.h"
++#include "tcop/portal_engine.h"
+ #include "tcop/utility.h"
+ #include "utils/memutils.h"
+ #include "utils/snapmgr.h"
+@@ -33,6 +34,20 @@
+  * if there are several).
+  */
+ Portal		ActivePortal = NULL;
++const PortalEngineMethods *portal_engine_methods = NULL;
++uint64 portal_engine_executor_entries = 0;
++
++void
++PortalEngineRejectExecutor(PlannedStmt *stmt)
++{
++    if (stmt->externalExecution)
++    {
++        ++portal_engine_executor_entries;
++        ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
++                       errmsg("external business query cannot enter PG Executor")));
++    }
++}
++
+ 
+ 
+ static void ProcessQuery(PlannedStmt *plan,
+@@ -247,6 +262,14 @@
+ 		{
+ 			PlannedStmt *pstmt = (PlannedStmt *) stmt;
+ 
++            if (pstmt->externalExecution)
++            {
++                if (pstmt->commandType != CMD_SELECT || pstmt->hasModifyingCTE)
++                    elog(ERROR, "invalid external Portal statement");
++                return PORTAL_EXTERNAL_SELECT;
++            }
++
++
+ 			if (pstmt->canSetTag)
+ 			{
+ 				if (pstmt->commandType == CMD_SELECT)
+@@ -471,6 +494,15 @@
+ 		 */
+ 		switch (portal->strategy)
+ 		{
++			case PORTAL_EXTERNAL_SELECT:
++                if (!portal_engine_methods)
++                    elog(ERROR, "external Portal engine is not installed");
++                portal_engine_methods->start(portal, params, eflags);
++                portal->atStart = true;
++                portal->atEnd = false;
++                portal->portalPos = 0;
++                break;
++
+ 			case PORTAL_ONE_SELECT:
+ 
+ 				/* Must set snapshot before starting executor. */
+@@ -748,6 +780,7 @@
+ 		switch (portal->strategy)
+ 		{
+ 			case PORTAL_ONE_SELECT:
++			case PORTAL_EXTERNAL_SELECT:
+ 			case PORTAL_ONE_RETURNING:
+ 			case PORTAL_ONE_MOD_WITH:
+ 			case PORTAL_UTIL_SELECT:
+@@ -757,13 +790,16 @@
+ 				 * results in the portal's tuplestore.  But we don't do that
+ 				 * for the PORTAL_ONE_SELECT case.
+ 				 */
+-				if (portal->strategy != PORTAL_ONE_SELECT && !portal->holdStore)
++				if (portal->strategy != PORTAL_ONE_SELECT &&
++                    portal->strategy != PORTAL_EXTERNAL_SELECT && !portal->holdStore)
+ 					FillPortalStore(portal, isTopLevel);
+ 
+ 				/*
+ 				 * Now fetch desired portion of results.
+ 				 */
+-				nprocessed = PortalRunSelect(portal, true, count, dest);
++				nprocessed = portal->strategy == PORTAL_EXTERNAL_SELECT ?
++                    portal_engine_methods->run(portal, true, count, dest) :
++                    PortalRunSelect(portal, true, count, dest);
+ 
+ 				/*
+ 				 * If the portal result contains a command tag and the caller
+@@ -1421,6 +1457,13 @@
+ 
+ 		switch (portal->strategy)
+ 		{
++			case PORTAL_EXTERNAL_SELECT:
++                if (fdirection != FETCH_FORWARD)
++                    ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
++                                   errmsg("external Portal supports forward fetch only")));
++                result = portal_engine_methods->run(portal, true, count, dest);
++                break;
++
+ 			case PORTAL_ONE_SELECT:
+ 				result = DoPortalRunFetch(portal, fdirection, count, dest);
+ 				break;
+--- a/src/backend/commands/portalcmds.c
++++ b/src/backend/commands/portalcmds.c
+@@ -30,6 +30,7 @@
+ #include "miscadmin.h"
+ #include "rewrite/rewriteHandler.h"
+ #include "tcop/pquery.h"
++#include "tcop/portal_engine.h"
+ #include "tcop/tcopprot.h"
+ #include "utils/memutils.h"
+ #include "utils/snapmgr.h"
+@@ -133,7 +134,7 @@
+ 	portal->cursorOptions = cstmt->options;
+ 	if (!(portal->cursorOptions & (CURSOR_OPT_SCROLL | CURSOR_OPT_NO_SCROLL)))
+ 	{
+-		if (plan->rowMarks == NIL &&
++		if (!plan->externalExecution && plan->rowMarks == NIL &&
+ 			ExecSupportsBackwardScan(plan->planTree))
+ 			portal->cursorOptions |= CURSOR_OPT_SCROLL;
+ 		else
+@@ -145,7 +146,8 @@
+ 	 */
+ 	PortalStart(portal, params, 0, GetActiveSnapshot());
+ 
+-	Assert(portal->strategy == PORTAL_ONE_SELECT);
++	Assert(portal->strategy == PORTAL_ONE_SELECT ||
++           portal->strategy == PORTAL_EXTERNAL_SELECT);
+ 
+ 	/*
+ 	 * We're done; the query won't actually be run until PerformPortalFetch is
+@@ -275,6 +277,14 @@
+ 	 * since other mechanisms will take care of releasing executor resources,
+ 	 * and we can't be sure that ExecutorEnd itself wouldn't fail.
+ 	 */
++    /* Remote resources require cleanup even for PORTAL_FAILED. */
++    if (portal->engineState)
++    {
++        if (!portal_engine_methods)
++            elog(ERROR, "external Portal engine disappeared during cleanup");
++        portal_engine_methods->cleanup(portal);
++    }
++
+ 	queryDesc = portal->queryDesc;
+ 	if (queryDesc)
+ 	{
+--- a/src/backend/commands/explain.c
++++ b/src/backend/commands/explain.c
+@@ -30,6 +30,7 @@
+ #include "rewrite/rewriteHandler.h"
+ #include "storage/bufmgr.h"
+ #include "tcop/tcopprot.h"
++#include "tcop/portal_engine.h"
+ #include "utils/builtins.h"
+ #include "utils/guc_tables.h"
+ #include "utils/json.h"
+@@ -629,6 +630,15 @@
+ 	SerializeMetrics serializeMetrics = {0};
+ 
+ 	Assert(plannedstmt->commandType != CMD_UTILITY);
++    if (plannedstmt->externalExecution)
++    {
++        if (into || !portal_engine_methods)
++            ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
++                           errmsg("external EXPLAIN handoff unavailable")));
++        portal_engine_methods->explain(plannedstmt, es, queryString, params, queryEnv);
++        return;
++    }
++
+ 
+ 	if (es->analyze && es->timing)
+ 		instrument_option |= INSTRUMENT_TIMER;
+--- a/src/backend/executor/execMain.c
++++ b/src/backend/executor/execMain.c
+@@ -36,6 +36,7 @@
+  *-------------------------------------------------------------------------
+  */
+ #include "postgres.h"
++#include "tcop/portal_engine.h"
+ 
+ #include "access/sysattr.h"
+ #include "access/table.h"
+@@ -121,6 +122,8 @@
+ void
+ ExecutorStart(QueryDesc *queryDesc, int eflags)
+ {
++    PortalEngineRejectExecutor(queryDesc->plannedstmt);
++
+ 	/*
+ 	 * In some cases (e.g. an EXECUTE statement or an execute message with the
+ 	 * extended query protocol) the query_id won't be reported, so do it now.
+@@ -145,6 +148,7 @@
+ 
+ 	/* sanity checks: queryDesc must not be started already */
+ 	Assert(queryDesc != NULL);
++    PortalEngineRejectExecutor(queryDesc->plannedstmt);
+ 	Assert(queryDesc->estate == NULL);
+ 
+ 	/* caller must ensure the query's snapshot is active */
+@@ -301,6 +305,8 @@
+ 			ScanDirection direction, uint64 count,
+ 			bool execute_once)
+ {
++    PortalEngineRejectExecutor(queryDesc->plannedstmt);
++
+ 	if (ExecutorRun_hook)
+ 		(*ExecutorRun_hook) (queryDesc, direction, count, execute_once);
+ 	else
+@@ -319,6 +325,7 @@
+ 
+ 	/* sanity checks */
+ 	Assert(queryDesc != NULL);
++    PortalEngineRejectExecutor(queryDesc->plannedstmt);
+ 
+ 	estate = queryDesc->estate;
+ 
+@@ -400,6 +407,8 @@
+ void
+ ExecutorFinish(QueryDesc *queryDesc)
+ {
++    PortalEngineRejectExecutor(queryDesc->plannedstmt);
++
+ 	if (ExecutorFinish_hook)
+ 		(*ExecutorFinish_hook) (queryDesc);
+ 	else
+@@ -414,6 +423,7 @@
+ 
+ 	/* sanity checks */
+ 	Assert(queryDesc != NULL);
++    PortalEngineRejectExecutor(queryDesc->plannedstmt);
+ 
+ 	estate = queryDesc->estate;
+ 
+@@ -460,6 +470,8 @@
+ void
+ ExecutorEnd(QueryDesc *queryDesc)
+ {
++    PortalEngineRejectExecutor(queryDesc->plannedstmt);
++
+ 	if (ExecutorEnd_hook)
+ 		(*ExecutorEnd_hook) (queryDesc);
+ 	else
+@@ -474,6 +486,7 @@
+ 
+ 	/* sanity checks */
+ 	Assert(queryDesc != NULL);
++    PortalEngineRejectExecutor(queryDesc->plannedstmt);
+ 
+ 	estate = queryDesc->estate;
+ 
+--- a/src/backend/utils/cache/plancache.c
++++ b/src/backend/utils/cache/plancache.c
+@@ -1952,6 +1952,10 @@
+ 
+ 	switch (ChoosePortalStrategy(stmt_list))
+ 	{
++		case PORTAL_EXTERNAL_SELECT:
++            elog(ERROR, "external Portal strategy requires a planned statement");
++            break;
++
+ 		case PORTAL_ONE_SELECT:
+ 		case PORTAL_ONE_MOD_WITH:
+ 			query = linitial_node(Query, stmt_list);

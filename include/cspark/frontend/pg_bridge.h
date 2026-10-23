@@ -32,6 +32,7 @@ typedef struct CsparkPgQuery {
     const CsparkPgExpr *join, *filter, *group, *having;
     const CsparkPgOutput *target;
 } CsparkPgQuery;
+void *cspark_pg_decode_plan(const char *wire, CsparkPgError *error);
 void *cspark_pg_binding(const char *wire, CsparkPgError *error);
 void *cspark_pg_adapt(const CsparkPgQuery *query, CsparkPgError *error);
 const char *cspark_pg_plan_wire(const void *plan);
@@ -41,7 +42,8 @@ int cspark_pg_field(const void *plan, uint32_t index, CsparkPgField *out);
 void cspark_pg_plan_free(void *plan);
 /* Async RPC handles are created only in a backend after fork. poll never calls
  * PG; free waits for one bounded transport operation. */
-void *cspark_pg_rpc_start(const char *endpoint, const char *request, CsparkPgError *error);
+void *cspark_pg_read_context_start(const char *endpoint, const char *principal,
+                                   const char *const *sources, uint32_t count, CsparkPgError *error);
 int cspark_pg_rpc_poll(void *rpc, const char **response, CsparkPgError *error);
 void cspark_pg_rpc_free(void *rpc);
 void *cspark_pg_context(const char *wire, CsparkPgError *error);

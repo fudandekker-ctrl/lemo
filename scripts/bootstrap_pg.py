@@ -3,6 +3,8 @@
 import argparse
 import hashlib
 import os
+import json
+import shutil
 from pathlib import Path
 import subprocess
 import tarfile
@@ -19,9 +21,21 @@ def prepare(deps):
     deps.mkdir(parents=True, exist_ok=True)
     archive = deps / f'postgresql-{VERSION}.tar.bz2'
     if not archive.exists():
-        urllib.request.urlretrieve(URL, archive)
+        previous = Path(__file__).resolve().parents[1] / '.deps/pg' / archive.name
+        if previous.exists():
+            shutil.copy2(previous, archive)
+        else:
+            urllib.request.urlretrieve(URL, archive)
     if hashlib.sha256(archive.read_bytes()).hexdigest() != SHA256:
         raise RuntimeError('PostgreSQL archive checksum mismatch')
+    patch = Path(__file__).resolve().parents[1] / 'patches/postgresql/0001-portal-engine.patch'
+    patch_sha = hashlib.sha256(patch.read_bytes()).hexdigest()
+    manifest = deps / 'portal-build.json'
+    if manifest.exists() and json.loads(manifest.read_text()).get('patch_sha256') != patch_sha:
+        raise RuntimeError('PG patch changed; use a fresh --deps directory to preserve the previous build')
+    installed = deps / 'install/bin/pg_config'
+    if installed.exists() and not (deps/'install/include/postgresql/server/tcop/portal_engine.h').exists():
+        raise RuntimeError('Existing vanilla PG installation is preserved; use a fresh --deps directory')
     source = deps / f'postgresql-{VERSION}'
     if not source.exists():
         with tarfile.open(archive) as tar:
@@ -29,6 +43,12 @@ def prepare(deps):
                 if not (deps / m.name).resolve().is_relative_to(deps.resolve()):
                     raise RuntimeError('unsafe archive member')
             tar.extractall(deps)
+    applied = source / '.cspark-portal-patch'
+    if not applied.exists():
+        execute(['patch', '-p1', '--forward', '--batch', '-i', patch.resolve()], cwd=source)
+        applied.write_text(patch_sha+'\n')
+    elif applied.read_text().strip() != patch_sha:
+        raise RuntimeError('PG source patch digest mismatch; use a fresh --deps directory')
     install = deps / 'install'
     if not (install / 'bin/pg_config').exists():
         commands = [ ['./configure',f'--prefix={install}','--without-icu','--without-readline','--without-zlib'], ['make',f'-j{min(os.cpu_count() or 2,8)}'], ['make','install'] ]
@@ -38,10 +58,12 @@ def prepare(deps):
     actual = subprocess.check_output([str(install / 'bin/pg_config'),'--version'],text=True).strip()
     if actual != 'PostgreSQL '+VERSION:
         raise RuntimeError('unexpected PG version: '+actual)
+    manifest.write_text(json.dumps({'postgres_version':VERSION,'archive_sha256':SHA256,
+                                    'patch_sha256':patch_sha,'portal_abi':1},indent=2)+'\n')
     return install
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--deps', type=Path, default=Path(__file__).resolve().parents[1]/'.deps/pg')
+    parser.add_argument('--deps', type=Path, default=Path(__file__).resolve().parents[1]/'.deps/pg-portal')
     args = parser.parse_args()
     print(prepare(args.deps.resolve()))

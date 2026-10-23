@@ -27,12 +27,13 @@ def password_environment(args):
 def load(root):
     config=json.loads((root/'frontend.json').read_text())
     if config['version']!=1:raise ValueError('unsupported frontend deployment metadata')
+    if config.get('portal_abi')!=1:raise ValueError('Old execution-path deployment; initialize a new Portal frontend directory')
     return config
 def psql(config,sql,args):
     return command([Path(config['install'])/'bin/psql','-XAtw','-v','ON_ERROR_STOP=1','-h',config['socket'],'-p',config['port'],'-U',config['user'],'-d','postgres','-c',sql],password_environment(args),True)
 def main():
     parser=argparse.ArgumentParser(description=__doc__);sub=parser.add_subparsers(dest='command',required=True)
-    init=sub.add_parser('init');init.add_argument('root',type=Path);init.add_argument('--deps',type=Path,default=ROOT/'.deps/pg');init.add_argument('--module',type=Path,default=ROOT/'build/cspark_pg.so')
+    init=sub.add_parser('init');init.add_argument('root',type=Path);init.add_argument('--deps',type=Path,default=ROOT/'.deps/pg-portal');init.add_argument('--module',type=Path,default=ROOT/'build/cspark_pg.so')
     init.add_argument('--master',required=True);init.add_argument('--port',type=int,default=55432);init.add_argument('--listen',default='127.0.0.1');init.add_argument('--socket-dir',type=Path)
     init.add_argument('--user',default=getpass.getuser());init.add_argument('--password-file',type=Path,required=True);init.add_argument('--auth-local',choices=['scram-sha-256','trust','peer'],default='scram-sha-256')
     for name in ['start','stop','status','bind']:
@@ -42,6 +43,9 @@ def main():
     if args.command=='init':
         install=args.deps.resolve()/'install';module=args.module.resolve()
         if command([install/'bin/pg_config','--version'],capture=True).strip()!='PostgreSQL 17.4':raise ValueError('requires pinned PostgreSQL 17.4')
+        provenance=json.loads((args.deps.resolve()/'portal-build.json').read_text())
+        expected=hashlib.sha256((ROOT/'patches/postgresql/0001-portal-engine.patch').read_bytes()).hexdigest()
+        if provenance.get('portal_abi')!=1 or provenance.get('patch_sha256')!=expected:raise ValueError('requires the current PG Portal patch')
         if not module.is_file():raise ValueError('build cspark_pg before provisioning')
         if not 1<=args.port<=65535:raise ValueError('invalid port')
         password_environment(args)
@@ -52,7 +56,7 @@ def main():
         command([install/'bin/initdb','-D',root/'data','--username',args.user,'--auth-local',args.auth_local,'--auth-host','scram-sha-256','--pwfile',args.password_file.resolve(),'--no-locale','--encoding=UTF8'])
         with (root/'data/postgresql.conf').open('a') as f:
             f.write('\nshared_preload_libraries='+literal(root/'modules/cspark_pg.so')+'\ncspark.master_endpoint='+literal(args.master)+'\nlisten_addresses='+literal(args.listen)+'\nunix_socket_directories='+literal(socket)+'\nport='+str(args.port)+'\npassword_encryption=\'scram-sha-256\'\n')
-        config={'version':1,'postgres_version':'17.4','install':str(install),'module':str(root/'modules/cspark_pg.so'),'module_sha256':hashlib.sha256(module.read_bytes()).hexdigest(),'socket':str(socket),'port':str(args.port),'user':args.user,'master':args.master}
+        config={'version':1,'portal_abi':1,'pg_patch_sha256':expected,'postgres_version':'17.4','install':str(install),'module':str(root/'modules/cspark_pg.so'),'module_sha256':hashlib.sha256(module.read_bytes()).hexdigest(),'socket':str(socket),'port':str(args.port),'user':args.user,'master':args.master}
         (root/'frontend.json').write_text(json.dumps(config,indent=2)+'\n');print('Initialized resident frontend:',root);return
     config=load(root);ctl=Path(config['install'])/'bin/pg_ctl'
     if args.command=='start':
@@ -61,7 +65,7 @@ def main():
         elif status.returncode:raise RuntimeError(status.stderr)
         if not (root/'bootstrapped').exists():
             module=literal(config['module'])
-            sql="BEGIN; CREATE FUNCTION pg_catalog.cspark_compile(text) RETURNS text AS "+module+",'cspark_compile' LANGUAGE C STRICT; CREATE FUNCTION pg_catalog.cspark_source_ddl(text,text,text) RETURNS text AS "+module+",'cspark_source_ddl' LANGUAGE C STRICT; REVOKE ALL ON FUNCTION pg_catalog.cspark_source_ddl(text,text,text) FROM PUBLIC; CREATE FUNCTION cspark_fdw_handler() RETURNS fdw_handler AS "+module+",'cspark_fdw_handler' LANGUAGE C STRICT; CREATE FUNCTION cspark_fdw_validator(text[],oid) RETURNS void AS "+module+",'cspark_fdw_validator' LANGUAGE C STRICT; CREATE FOREIGN DATA WRAPPER cspark_fdw HANDLER cspark_fdw_handler VALIDATOR cspark_fdw_validator; CREATE SERVER cspark FOREIGN DATA WRAPPER cspark_fdw; COMMIT"
+            sql="BEGIN; CREATE FUNCTION pg_catalog.cspark_execution_stats() RETURNS text AS "+module+",'cspark_execution_stats' LANGUAGE C; CREATE FUNCTION pg_catalog.cspark_compile(text) RETURNS text AS "+module+",'cspark_compile' LANGUAGE C STRICT; CREATE FUNCTION pg_catalog.cspark_source_ddl(text,text,text) RETURNS text AS "+module+",'cspark_source_ddl' LANGUAGE C STRICT; REVOKE ALL ON FUNCTION pg_catalog.cspark_source_ddl(text,text,text) FROM PUBLIC; CREATE FUNCTION cspark_fdw_handler() RETURNS fdw_handler AS "+module+",'cspark_fdw_handler' LANGUAGE C STRICT; CREATE FUNCTION cspark_fdw_validator(text[],oid) RETURNS void AS "+module+",'cspark_fdw_validator' LANGUAGE C STRICT; CREATE FOREIGN DATA WRAPPER cspark_fdw HANDLER cspark_fdw_handler VALIDATOR cspark_fdw_validator; CREATE SERVER cspark FOREIGN DATA WRAPPER cspark_fdw; COMMIT"
             psql(config,sql,args);(root/'bootstrapped').write_text('PG 17.4 extension bootstrap completed\n')
         print('Resident frontend socket:',config['socket'],'port:',config['port']);return
     if args.command=='stop':command([ctl,'-D',root/'data','-m','fast','-w','stop']);return

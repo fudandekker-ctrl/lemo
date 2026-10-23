@@ -26,10 +26,13 @@
 | P05 | PG 常驻原生协议 frontend、自有计划/固定 Catalog、有界结果及生命周期 | [交付](P05-result.md)、[验证记录](P05-validation.json)、[实施历史](P05-resident-frontend.md) |
 | C02 | 全 C++ Catalog/TM、本地无分区 Iceberg v2 单语句单表闭环 | [交付](C02-result.md)、[验证记录](C02-validation.json)、[使用与恢复](../iceberg-cpp.md) |
 | E03 | Worker spill 配置、查询错误信息与失败输出生命周期 | [交付](E03-result.md)、[验证记录](E03-validation.json) |
+| P06 | PG backend Portal 执行入口替换，业务绕过 Executor / CustomScan | [任务](P06-frontend-modules.md)、[交付](P06-result.md)、[验证记录](P06-validation.json) |
 
 状态以各交付记录及对应制品为准。历史测试成功不自动覆盖当前工作区，回环 TCP 或 VM 验证不代表物理多主机、规模容量或性能验证。
 
 ## 新实现任务
+
+当前工作、下一步、待办和阻塞统一维护于[开发进展](../development/README.md)。本节保留交付背景与任务制定规则，具体新任务从进展入口链接至对应任务卡。
 
 P05 已完成并纳入上表；最终完整回归 49/49 通过。全 C++ Catalog/TM 本地单语句单表接入作为 C02 交付，具体范围以 [交付记录](C02-result.md) 为准；不将其外推为完整 PG DML、跨表事务或全部 Iceberg 特性。
 

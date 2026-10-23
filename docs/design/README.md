@@ -57,6 +57,8 @@ flowchart TB
 
 ## 3. 前端与自有计划
 
+前端内部结构、两段 adapter、公共依赖与独立演进原则见[PG frontend 整体设计](frontend.md)。
+
 frontend 是基于 PG 的接入与编译服务，可部署多个。它负责：
 
 - 复用 PG 的连接、认证接入、协议处理、会话、预处理语句及 Portal 机制。
@@ -74,11 +76,13 @@ frontend 持有客户端连接与协议会话；后端查询和业务事务的�
 
 ### 3.1 常驻 PG frontend：实现约束
 
-采用固定 PostgreSQL 17.4 服务端及原生进程/协议模型，扩展优先，只有出现可复现接口缺口时才维护可重放核心补丁。部署初始化与扩展构建和服务启动分开；正常查询不启动新的私有 postmaster、Python 或构建过程。
+采用固定 PostgreSQL 17.4 服务端及原生进程/协议模型，保留真实 backend，维护可重放核心补丁，在 Portal 分派层替换业务执行入口。部署初始化与扩展构建和服务启动分开；正常查询不启动新的私有 postmaster、Python 或构建过程。
 
 业务关系通过受控 Catalog 映射供 PG 原生绑定/权限检查；OID 与 attnum 只用于本地映射，出站使用稳定表/字段身份和每次执行的固定读取引用。优先采用外部表映射；使用占位表必须围栏本地执行和写入，不能让空本地表成为业务结果。映射需在 analyze 前准备，不能依赖 planner hook 创建未知表。
 
-接入点采用 planner hook 加顶层远端 CustomScan：PG 产生初始计划，自有适配器完成能力/语义检查；CustomScan 独占整条业务查询，PG Executor、Portal、DestReceiver 输出最终行。可缓存描述与运行句柄分开，EXPLAIN-only 不提交任务；Portal 重复拉取不重复提交。计划复制、setrefs、权限和缓存必须实测，不以存在 hook 代替验证。
+接入点在 PG 编译优化结束后的 Portal 执行分派层。PG 保留初始计划，业务标记随缓存计划复制；adapter 在执行准备入口转换自有计划。业务查询不包装 CustomScan，不进入 PG Executor 的 Start/Run/Finish/End，不建立本地业务算子树。PG backend 继续持有连接、Portal 和协议输出，通过独立 Portal 运行状态、TupleDesc/Slot 与 DestReceiver 返回结果。
+
+Bind/Describe/普通 EXPLAIN 不提交计算；首次实际 Execute 取得固定读取上下文并提交一次，后续 Execute 继续消费同一查询。Portal 清理及事务/子事务错误路径主动关闭远端状态，租约兜底进程死亡。必须显式保留权限复核；不能依赖已绕过的 InitPlan。EXPLAIN、SQL 游标和其他旁路需接入或明确拒绝，不能落回本地业务执行。详细接管及验收见[前端整体设计](frontend.md)。
 
 frontend 向 master 提交自有计划、幂等身份、固定来源、类型化参数/执行配置和认证身份；master 不重新编译 SQL。结果服务提供稳定 Schema、序号与行/字节上限的批次，frontend 不加载 DuckDB 读取 Parquet。提交未知按同一身份核对，游标关闭和 Query 释放分开；租约兜底 backend SIGKILL 和断线，不能仅依赖本地回调。
 
@@ -402,6 +406,7 @@ X/Y 的键语义与布局相容时，分区 Join 可消费相应桶；若 Join �
 本文只维护架构与边界，不维护源码映射、逐卡实施计划或实时能力矩阵。实施者先读本文及仓库 AGENTS.md，再核对实际代码与本次授权范围，自行制定实施切片。调整角色职责、状态归属或跨模块语义时更新本文，不追加并列总体设计或互相覆盖的补充段落。
 
 - [使用与协议索引](../README.md)：当前入口、接口、依赖和限制；现有协议不是目标架构的上限。
+- [开发进展](../development/README.md)：当前工作、下一步、待办与阻塞；任务开始和结束时更新，不将设计目标直接视为开发排期。
 - [实现与验证索引](../work-items/README.md)：对应制品的历史交付与证据，不作为新任务授权。
 - [历史资料](../history/README.md)：过往路线、能力盘点与验收，只用于追溯，不规定当前目标或实施顺序。
 

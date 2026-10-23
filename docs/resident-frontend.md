@@ -1,10 +1,10 @@
 # 常驻 PostgreSQL frontend
 
-P05 生产入口。标准职责和约束见[设计 3.1](design/README.md#31-常驻-pg-frontend实现约束)；实现与验证记录见[P05](work-items/P05-resident-frontend.md)。本页不承诺完整 PostgreSQL 兼容。
+当前生产入口采用 P06 Portal 引擎，P05 是旧路径历史证据。标准职责和约束见[设计 3.1](design/README.md#31-常驻-pg-frontend实现约束)；实现与验证记录见[P05](work-items/P05-resident-frontend.md)。本页不承诺完整 PostgreSQL 兼容。
 
 ## 一次部署、常驻运行
 
-先按 README bootstrap 固定的 PG 17.4 / DuckDB 并构建，`build/cspark_pg.so` 是 PG 扩展，不链接 DuckDB。当前无需修改 PG core。以下各个常驻角色在各自终端启动；输入须是实际存在的受支持 Parquet 文件：
+先按 README bootstrap 固定的 PG 17.4 / DuckDB 并构建，`build/cspark_pg.so` 是 PG 扩展，不链接 DuckDB。需要 checksum-pinned PG 17.4 加仓库中的 Portal core 补丁，默认安装到 `.deps/pg-portal`，原 `.deps/pg` 保留。以下各个常驻角色在各自终端启动；输入须是实际存在的受支持 Parquet 文件：
 
 ```sh
 ./build/cspark coordinator-serve 127.0.0.1:19090 runs/master --table orders=/absolute/orders.parquet --frontend-role "$USER"
@@ -21,9 +21,23 @@ init 只执行一次，复制构建模块、初始化 PG 数据目录、记录�
 
 Catalog 来源在 master 使用 `--catalog ENDPOINT --catalog-table orders=CATALOG_NAME --extensions /absolute/.deps/duckdb_extensions`，当前此入口为 LocalFileIO Iceberg；绑定仍使用同一 bind 命令。PG 只持有映射和计划，不解析 Iceberg、不读取 Parquet，也不加载 DuckDB。
 
+## 独立构建前端
+
+已准备固定 PG 17.4 后，可仅构建前端及必需公共库，无需配置 DuckDB、SQLite、CURL 或 Python：
+
+```sh
+cmake -S services/frontend -B build/frontend-only -G Ninja -DCMAKE_BUILD_TYPE=Debug
+cmake --build build/frontend-only
+ctest --test-dir build/frontend-only --output-on-failure
+```
+
+制品为 `build/frontend-only/frontend/cspark_pg.so`。部署时给 init 增加 `--module /absolute/build/frontend-only/frontend/cspark_pg.so`；master/worker 仍另行部署。独立 CTest 仅验证 adapter，不代替真实 PG/master/worker 集成验证。根入口也支持 `-DCSPARK_FRONTEND_ONLY=ON`，应使用独立构建目录。
+
+生产模块不链接 libpq；CLI compile-only 客户端及历史 debug 编译工具在完整构建中保留。模块分层和公共契约边界见[前端整体设计](design/frontend.md)。
+
 ## 查询路径与权限
 
-PG 解析、绑定、改写和原生初始规划后，frontend 将受支持的业务计划换为顶层 CustomScan。权限在请求远端元信息前检查，并保留 Executor 权限复核。首次取行重新取得固定读取上下文、核对 Schema、提交自有计划；master 按固定版本解析来源并沿用共享 Query/FIFO/Stage/Worker。结果在 master 转成有界类型化批次，由 PG 类型输入函数和原生协议返回；PG 不执行本地业务扫描。接口见[frontend–master 协议](frontend-master-protocol.md)。
+PG 解析、绑定、改写和原生初始规划后，frontend 保留真实 PG 初始计划，在 PortalStart 分派至独立引擎，经 adapter 转公共计划；业务不生成 CustomScan，不调用 PG Executor。权限在编译及实际执行时显式复核。首次取行重新取得固定读取上下文、核对 Schema、提交自有计划；master 按固定版本解析来源并沿用共享 Query/FIFO/Stage/Worker。结果在 master 转成有界类型化批次，由 PG 类型输入函数和原生协议返回；PG 不执行本地业务扫描。接口见[frontend–master 协议](frontend-master-protocol.md)。
 
 每个 Portal 提交一次；分次 Execute 继续拉取同一结果。后台只维持消费续租、不预取下一批；活 backend 挂起时保活，断线主动清理，进程死亡由默认 30 秒 master 消费租约兜底。`--consumer-lease-ms` 可配置不少于 2000 ms 的期限。停止 PG 用 fast shutdown 关闭事务和远端会话。
 
@@ -46,6 +60,8 @@ C++ 默认入口的历史私有编译回退仅 `CSPARK_PRIVATE_PG_DEBUG=1` 可�
 
 缓存计划每次执行刷新 snapshot，但必须保持全部来源字段 ID、名称、类型和可空性。Schema 变化会拒绝，不会把旧计划套到新 Schema。管理员需同步 ALTER FOREIGN TABLE 映射、重新 PREPARE；不声称已经具备远端 Catalog 自动失效通知。普通 EXPLAIN 仅取元信息和规划，不提交计算。
 
-当前聚焦证据来自 macOS ARM64 回环网络；包括真实 psql/libpq、SCRAM/权限、Portal 挂起、取消/timeout/子事务清理、Worker 替换、断线、backend SIGKILL 和 master 不可达。真实 Catalog 版本竞态、缓存 Schema 拒绝、提交/取批响应丢失、提交未知及完成竞态也已聚焦验证；最终完整回归 49/49 通过，见 [P05 交付记录](work-items/P05-result.md)。未做缓存复用、AQE、性能基线、物理多主机或新的 Linux 常驻服务验证。
+当前聚焦证据来自 macOS ARM64 回环网络；包括真实 psql/libpq、SCRAM/权限、Portal 挂起、取消/timeout/子事务清理、Worker 替换、断线、backend SIGKILL 和 master 不可达。真实 Catalog 版本竞态、缓存 Schema 拒绝、提交/取批响应丢失、提交未知及完成竞态也已聚焦验证；P05 历史完整回归 49/49 仅属于旧路径；新路径最终完整回归 50/50 通过，见 [P06](work-items/P06-result.md)。未做缓存复用、AQE、性能基线、物理多主机或新的 Linux 常驻服务验证。
 
 frontend 每个 backend 最多 32 个活动业务 Portal。每个 Portal 同时只消费一个批次，已消费的解码批次在请求下一批前释放；单个 wire 批次最多 1 MiB，解码容器开销另计。master 游标保留最近编码批次、一个待发行和一个 DuckDB chunk，构造下一批时短暂共存新旧编码；结果实例配置共享 64 MB 内存预算。DuckDB 预算不是进程 RSS 硬上限，chunk 的原生分配不等于 wire 上限；未做堆峰值/容量或性能基线测量。
+
+可用 `SELECT pg_catalog.cspark_execution_stats()` 查看当前 backend 的 Portal 启动/运行及业务 Executor 进入计数。该计数用于验证执行归属，不是查询性能指标。旧部署目录不能直接换入新模块；应使用新 PG 安装和新 frontend 目录初始化。

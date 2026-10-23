@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Actual resident PG CustomScan -> owned plan -> master/Worker -> native rows."""
+"""Actual resident PG Portal engine -> owned plan -> master/Worker -> native rows."""
 import argparse
 import getpass
 import ctypes
@@ -7,6 +7,7 @@ import os
 import json
 import sys
 import signal
+import shutil
 from collections import Counter
 from pathlib import Path
 import socket
@@ -69,7 +70,37 @@ def main():
             for _ in range(count):
                 offset=data.index(b'\0',offset)+1;types.append(struct.unpack_from('!I',data,offset+6)[0]);offset+=18
             return types
+        def engine_stats():
+            return {key:int(value) for key,value in (item.split('=') for item in query('SELECT pg_catalog.cspark_execution_stats()')[0][0].split())}
+        assert engine_stats()['backend_pid']==client.key[0]
+        # Bind and Describe must prepare the external Portal without scheduling.
+        query('BEGIN READ ONLY');initial=engine_stats();empty_registry()
+        parse=b'never_run\0SELECT user_id FROM business.orders\0'+struct.pack('!H',0)
+        bind=b'never_portal\0never_run\0'+struct.pack('!HHH',0,0,0)
+        client.socket.sendall(packet(b'P',parse)+packet(b'B',bind)+packet(b'D',b'Pnever_portal\0')+packet(b'S'))
+        _,errors,_,_=client.read_until(b'Z');assert not errors,errors
+        bound=engine_stats();assert bound['portal_starts']==initial['portal_starts']+1 and bound['portal_runs']==initial['portal_runs']
+        empty_registry()
+        client.socket.sendall(packet(b'C',b'Pnever_portal\0')+packet(b'S'));client.read_until(b'Z')
+        assert engine_stats()['cleaned']==bound['cleaned']+1
+        query('COMMIT')
+        # A separately loaded test probe verifies copyObject and node text
+        # roundtrips, then deliberately attempts forbidden Executor dispatch.
+        probe_dir=root/'portal-probe';probe_dir.mkdir()
+        shutil.copy2(ROOT/'tests/frontend/pg_portal_probe.c',probe_dir/'cspark_portal_probe.c')
+        (probe_dir/'Makefile').write_text('MODULES = cspark_portal_probe\nPGXS := $(shell $(PG_CONFIG) --pgxs)\ninclude $(PGXS)\n')
+        run(['make','-C',probe_dir,'PG_CONFIG='+str(install/'bin/pg_config')])
+        query('CREATE FUNCTION pg_catalog.cspark_portal_probe(text,boolean) RETURNS boolean AS '+literal(probe_dir/'cspark_portal_probe')+",'cspark_portal_probe' LANGUAGE C STRICT")
+        assert query("SELECT pg_catalog.cspark_portal_probe('SELECT SUM(amount) AS total FROM business.orders',false)")==[['t']]
+        probe=Client(sockets/'.s.PGSQL.55439');clients.append(probe)
+        _,errors,_,_=probe.query("SELECT pg_catalog.cspark_portal_probe('SELECT COUNT(*) FROM business.orders',true)")
+        assert errors and errors[0]['C']=='0A000' and 'cannot enter PG Executor' in errors[0]['M'],errors
+        rows,errors,_,_=probe.query('SELECT pg_catalog.cspark_execution_stats()')
+        assert not errors and 'executor_entries=1' in rows[0][0]
+        probe.close();clients.remove(probe)
+        query('DROP FUNCTION pg_catalog.cspark_portal_probe(text,boolean)')
         assert query('SELECT SUM(amount) AS total FROM business.orders')==[[str(db.execute('SELECT SUM(amount) FROM read_parquet('+literal(file)+')').fetchone()[0])]]
+        assert query('BEGIN READ ONLY; SELECT COUNT(*) FROM business.orders; SELECT COUNT(*) FROM business.orders; COMMIT')==[['1000'],['1000']]
         assert len(query('SELECT user_id,amount FROM business.orders'))==1000
         assert query('SELECT COUNT(*) AS n FROM business.orders')==[['1000']]
         assert query('SELECT user_id, SUM(amount) AS total FROM business.orders GROUP BY user_id HAVING COUNT(*)>0')
@@ -92,6 +123,16 @@ def main():
             result=pq.PQexec(connection,b'SELECT COUNT(*) FROM business.orders')
             try:assert pq.PQresultStatus(result)==2 and pq.PQgetvalue(result,0,0)==b'1000'
             finally:pq.PQclear(result)
+            pq.PQexecParams.argtypes=[ctypes.c_void_p,ctypes.c_char_p,ctypes.c_int,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_int]
+            pq.PQexecParams.restype=ctypes.c_void_p
+            result=pq.PQexecParams(connection,b'SELECT user_id,amount FROM business.orders WHERE user_id=3',0,None,None,None,None,1)
+            try:
+                assert pq.PQresultStatus(result)==2
+                pq.PQgetvalue.restype=ctypes.c_void_p
+                assert struct.unpack('!q',ctypes.string_at(pq.PQgetvalue(result,0,0),8))[0]==3
+                assert struct.unpack('!q',ctypes.string_at(pq.PQgetvalue(result,0,1),8))[0]==3
+            finally:
+                pq.PQgetvalue.restype=ctypes.c_char_p;pq.PQclear(result)
         finally:pq.PQfinish(connection)
         # Native errors and the read-only business transaction boundary.
         failed('SELECT missing FROM business.orders','42703');failed('SELECT user_id FROM business.orders ORDER BY user_id','0A000')
@@ -115,7 +156,8 @@ def main():
         query('BEGIN READ ONLY');assert query('SELECT COUNT(*) FROM business.orders')==[['1000']];query('COMMIT')
         query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');failed('SELECT COUNT(*) FROM business.orders','0A000');query('ROLLBACK')
         failed('PREPARE parameterized(bigint) AS SELECT user_id FROM business.orders WHERE user_id>$1','0A000')
-        query('PREPARE cached AS SELECT SUM(amount) AS total FROM business.orders');first=query('EXECUTE cached');assert query('EXECUTE cached')==first;query('DEALLOCATE cached')
+        query('PREPARE cached AS SELECT SUM(amount) AS total FROM business.orders');first=query('EXECUTE cached');assert query('EXECUTE cached')==first
+        query('BEGIN');failed('EXECUTE cached','25006');query('ROLLBACK');assert query('EXECUTE cached')==first;query('DEALLOCATE cached')
         # Simple rows preserve all admitted scalar types through PG conversion.
         actual=query('SELECT id,amount,label,active,day FROM business.items')
         def pg_value(v):return None if v is None else ('t' if v else 'f') if isinstance(v,bool) else str(v)
@@ -165,8 +207,18 @@ def main():
         finally:pq.PQfinish(reader)
         empty_registry()
         session_root=next((root/'master').glob('session-*'));before_dispatch=(session_root/'scheduling.log').read_bytes();before_ids=set((session_root/'.released-ids').iterdir())
-        explain=query('EXPLAIN SELECT SUM(amount) AS total FROM business.orders');assert any('CsparkDistributedQuery' in row[0] for row in explain)
+        explain=query('EXPLAIN SELECT SUM(amount) AS total FROM business.orders');assert any('Cspark Portal' in row[0] for row in explain)
         empty_registry();assert (session_root/'scheduling.log').read_bytes()==before_dispatch and set((session_root/'.released-ids').iterdir())==before_ids
+        analyzed=query('EXPLAIN ANALYZE SELECT COUNT(*) FROM business.orders')
+        assert any('Cspark Portal' in row[0] for row in analyzed) and any('Actual Rows' in row[0] for row in analyzed)
+        query('BEGIN READ ONLY; DECLARE forward_cursor NO SCROLL CURSOR FOR SELECT id FROM business.items')
+        assert len(query('FETCH FORWARD 2 FROM forward_cursor'))==2
+        assert len(query('FETCH FORWARD ALL FROM forward_cursor'))==21
+        query('SAVEPOINT negative_fetch');failed('FETCH FORWARD -1 FROM forward_cursor','0A000');query('ROLLBACK TO SAVEPOINT negative_fetch')
+        query('CLOSE forward_cursor; COMMIT');empty_registry()
+        path=engine_stats();assert path['portal_starts']>0 and path['portal_runs']>0
+        assert path['executor_entries']==0 and path['custom_scan_plans']==0,path
+        (root/'execution-path.json').write_text(json.dumps(path,indent=2)+'\n')
         # Real native cancellation and timeout while an owned test Worker is
         # stopped. No production fault-injection switches are installed.
         os.kill(worker_process.pid,signal.SIGSTOP)
@@ -217,7 +269,7 @@ def main():
         held.socket.sendall(packet(b'S'));held.read_until(b'Z')
         assert query('SELECT 1')==[['1']]
         assert (frontend/'data/postmaster.pid').read_text().splitlines()[0]==postmaster
-        (root/'result.json').write_text(json.dumps({'status':'passed','pg':'17.4','same_postmaster':True,'utility_and_recursive_local_side_effect_fences':True,'native_clients':['psql','libpq','raw protocol'],'scram_and_pg_permissions':True,'simple_and_parameterless_extended':True,'sum_integer_described_as_numeric':True,'datestyle_independent_date_constant':True,'cached_plan_and_portal_suspension':True,'native_cancel_timeout_subtransaction_cleanup':True,'worker_replacement':True,'disconnect_cleanup':True,'backend_sigkill_lease_cleanup':True,'master_loss_recovery_of_pg_session':True,'artifacts':str(root)},indent=2)+'\n')
+        (root/'result.json').write_text(json.dumps({'status':'passed','pg':'17.4','same_postmaster':True,'portal_engine':True,'pg_executor_bypassed':True,'no_custom_scan':True,'utility_and_recursive_local_side_effect_fences':True,'native_clients':['psql','libpq','raw protocol'],'scram_and_pg_permissions':True,'simple_and_parameterless_extended':True,'sum_integer_described_as_numeric':True,'datestyle_independent_date_constant':True,'cached_plan_and_portal_suspension':True,'native_cancel_timeout_subtransaction_cleanup':True,'worker_replacement':True,'disconnect_cleanup':True,'backend_sigkill_lease_cleanup':True,'master_loss_recovery_of_pg_session':True,'artifacts':str(root)},indent=2)+'\n')
         print('PASS resident PG Simple/Extended/Describe, typed rows, native SCRAM/permissions, cancellation/timeout/subtransaction cleanup, Worker replacement, disconnect, backend SIGKILL lease and master loss',root)
     finally:
         for client in clients:

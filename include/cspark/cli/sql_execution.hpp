@@ -1,4 +1,5 @@
 #pragma once
+#include "cspark/plan/plan.hpp"
 #include "cspark/frontend/sql.hpp"
 
 namespace cspark {

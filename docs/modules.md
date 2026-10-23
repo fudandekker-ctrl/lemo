@@ -24,8 +24,10 @@
 | 模块 | 构建库 | 边界 |
 |---|---|---|
 | `common/` | `cspark_common` | 类型、Schema、表达式；公共取消异常位于 `common/cancellation.hpp`，有界文本字段读取见 `common/wire_text.hpp` |
-| `protocol/` | `cspark_protocol` | Task/Result、远程任务编码、类型化局部计划、版本化结果 descriptor/批次、QueryStatus/ReadContext 值编码和集群封装；无角色运行状态 |
-| `plan/` | `cspark_plan` | BoundPlan、LogicalPlan、Dataset/Operator 计算图、ExecutionPlan 的值定义、计算图/类型化 Stage/Exchange/端口校验及 v3 编解码、表达式语义校验；不生成物理工作或持有物化状态 |
+| `protocol/` | `cspark_query_protocol` | 类型化局部计划、结果 descriptor/批次、QueryStatus/ReadContext 值编码；无角色运行状态或存储依赖 |
+| `protocol/` | `cspark_protocol` | Task/Result 与远程任务编码；复用查询协议库 |
+| `plan/` | `cspark_query_plan` | BoundPlan、LogicalPlan、查询编解码及语义校验；不依赖执行计划、任务协议或角色实现 |
+| `plan/` | `cspark_plan` | Dataset/Operator 计算图、ExecutionPlan、Stage/Exchange/端口校验与编解码；复用查询契约，不生成物理工作或持有物化状态 |
 | `transport/` | `cspark_transport` | Endpoint、帧传输、通用 RpcClient、RPC 服务与文件对象登记/传输；不执行任务 |
 | `storage/` | `cspark_storage_base` | URI 校验、文件指纹、不可变发布、S3 写入和 WebHDFS 访问；不链接 DuckDB |
 | `storage/` | `cspark_storage` | DuckDB 的 httpfs/S3 配置和 HDFS bridge，依赖存储基础与执行器 |
@@ -39,7 +41,8 @@
 箭头表示“依赖”，下列为主要直接依赖，具体以 `CMakeLists.txt` 为准：
 
 ```text
-frontend / cspark_pg ──→ plan / protocol / transport / pinned libpq
+cspark_pg → frontend_runtime → query_plan / query_protocol / transport / common
+frontend（compile-only/debug 工具）→ frontend_runtime / pinned libpq
 plan ──────────────────→ protocol → common / storage_base / transport
 master_planning ───────→ plan
 worker_client ─────────→ protocol / transport
@@ -105,8 +108,10 @@ CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 及 PG 
 
 ## PG 常驻入口与运行状态
 
-`src/frontend/pg/resident.c` 使用 PG 原生 analyze/planner hook、FDW 映射及顶层 CustomScan；本地 PG 对象/回调与 C++ 会话分开，私有计划字段只有可复制文本。`pg_adapter.cpp` 将类型化描述转为共享自有计划，`pg_gateway.cpp` 在线程内执行短 RPC 与消费续租，不调用 PG API。`pg_bridge.h` 是异常安全 C ABI；`sql.cpp` 是 libpq compile-only 客户端，`private_sql.cpp` 为显式兼容实现。PG 模块以独立 CMake target 构建，边界检查包含 C 源与头。
+`src/frontend/pg/resident.c` 管理 PG hook、FDW 映射、权限及能力门禁；`pg/plan_adapter.c` 在执行准备入口导出计划，`pg/runtime.c` 管理独立 Portal 引擎、结果及失败清理；本地 PG 对象/回调与 C++ 会话分开，缓存计划只含执行标记和可复制表结构描述，运行句柄归 Portal。`pg_adapter.cpp` 将类型化描述转为共享自有计划，`pg_gateway.cpp` 在线程内执行短 RPC 与消费续租，不调用 PG API。`pg_bridge.h` 是异常安全 C ABI；`sql.cpp` 是 libpq compile-only 客户端，`private_sql.cpp` 为显式兼容实现。PG 模块以独立 CMake target 构建，边界检查包含 C 源与头。
 
 master 的 `result_cursor.cpp` 持有最近批次重放与单个待发行；executor 的 `result_stream.cpp` 只适配 master 自有结果文件。共享协议描述数据，不持有这些角色状态。取批/关闭不持有 Query 全局锁；PG 错误/事务/子事务与上下文回调清理本地句柄，master 租约回收失联消费者。当前能力与真实验证见[常驻 frontend](resident-frontend.md)。
 
 共享 FIFO 的真实集群预留通过 `reserve_prioritized` 向 Registry 传递前序就绪任务与明确不可用注册代；Registry 在同一容量锁下检查全部当前成员和前序资格并预留。槽位释放、inventory 刷新、drain/resume 和注册变化不会穿过优先级检查与预留之间的窗口。旧 `can_reserve` 仅为观察/非权威单测兼容接口，不用于真实集群的 FIFO 原子裁决。
+
+P06 将公共构建拆为 `cspark_query_plan` / `cspark_query_protocol` 和执行侧 `cspark_plan` / `cspark_protocol`；固定来源引用在 `common/source_snapshot.hpp`。根构建和独立前端构建复用 `cmake/Frontend.cmake`，边界检查同时扫描该清单。详细职责及保留的 TableDefinition 兼容字段见[前端设计](design/frontend.md)。

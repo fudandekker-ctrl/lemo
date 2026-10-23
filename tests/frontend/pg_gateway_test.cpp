@@ -36,7 +36,8 @@ int main(){
             });
         WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker.start();WorkerRegistration registration(master.endpoint(),worker,50);
         const auto endpoint=master.endpoint().str();CsparkPgError error{};
-        std::unique_ptr<void,decltype(&cspark_pg_rpc_free)> rpc(cspark_pg_rpc_start(endpoint.c_str(),cluster_request("read_context 1 \"reader\" 1 \"orders\"").c_str(),&error),cspark_pg_rpc_free);
+        const char *sources[]={"orders"};
+        std::unique_ptr<void,decltype(&cspark_pg_rpc_free)> rpc(cspark_pg_read_context_start(endpoint.c_str(),"reader",sources,1,&error),cspark_pg_rpc_free);
         const char *response=nullptr;int state;
         while(!(state=cspark_pg_rpc_poll(rpc.get(),&response,&error)))std::this_thread::sleep_for(std::chrono::milliseconds(2));
         check(state==1,error.message);std::unique_ptr<void,decltype(&cspark_pg_context_free)> context(cspark_pg_context(response,&error),cspark_pg_context_free);

@@ -6,7 +6,7 @@
 
 ## 当前实现范围
 
-- 常驻 PG 17.4 frontend 复用原生连接、SCRAM/会话、分析/改写及初始规划，向 master 提交自有计划，通过 PG 原生协议返回有界结果和错误/取消。默认 `bind_sql` 通过 libpq 使用 `CSPARK_FRONTEND_DSN`；显式 BoundPlan 跳过编译。支持单表及双来源单等值 INNER JOIN（含自连接）、基础过滤及投影、单键分组和多 SUM/COUNT/MIN/MAX。单表保留受限 HAVING；Join HAVING、外连接、多等值键、DECIMAL 来源/算术、INSERT SELECT 等明确拒绝。见[SQL 说明](docs/sql.md)与[前端说明](docs/frontend.md)。
+- 常驻 PG 17.4 frontend（可重放 Portal core 补丁，默认 `.deps/pg-portal`）在编译后通过 Portal 引擎接管业务执行，绕过 PG Executor 和 CustomScan；复用原生连接、SCRAM/会话、分析/改写及初始规划，向 master 提交自有计划，通过 PG 原生协议返回有界结果和错误/取消。默认 `bind_sql` 通过 libpq 使用 `CSPARK_FRONTEND_DSN`；显式 BoundPlan 跳过编译。支持单表及双来源单等值 INNER JOIN（含自连接）、基础过滤及投影、单键分组和多 SUM/COUNT/MIN/MAX。单表保留受限 HAVING；Join HAVING、外连接、多等值键、DECIMAL 来源/算术、INSERT SELECT 等明确拒绝。见[SQL 说明](docs/sql.md)与[前端说明](docs/frontend.md)。
 - 常驻 Coordinator 默认接受自有计划，沿用 Worker 注册、共享调度和 Query 生命周期；固定 Catalog 来源、有界分批、幂等提交/取批、取消围栏及消费租约已经接通。部署与边界见[常驻 PG frontend](docs/resident-frontend.md)，协议见[frontend–master](docs/frontend-master-protocol.md)。
 - 常驻 Worker 共享一个 DuckDB 实例，任务使用独立连接。实例预算、可选 spill 上限、取消及清理边界见[Worker 说明](docs/worker.md)、[E02](docs/work-items/E02-result.md) 和 [E03](docs/work-items/E03-result.md)。
 - 已完成带 Schema、多输入多输出的 Dataset/Operator 计算图、窄依赖 Stage 合并、独立 Exchange 布局、Worker 原生 DuckDB 局部计划和同图故障恢复。见 [M02 交付与 39 项验收](docs/work-items/M02-result.md)。

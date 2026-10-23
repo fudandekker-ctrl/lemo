@@ -138,6 +138,9 @@ PlanHandle *handle(BoundPlan plan){
 }
 } // namespace cspark
 extern "C" {
+void *cspark_pg_decode_plan(const char *wire,CsparkPgError *error){return cspark::guard(error,[&]()->void *{
+    return cspark::handle(cspark::decode_bound_plan(cspark::Adapter::text_wire(wire)));
+});}
 void *cspark_pg_binding(const char *wire,CsparkPgError *error){return cspark::guard(error,[&]()->void *{
     auto plan=cspark::decode_bound_plan(cspark::Adapter::text_wire(wire));cspark::require(!plan.relational,"expected source binding");
     auto p=std::unique_ptr<cspark::PlanHandle>(cspark::handle(std::move(plan)));p->schema=p->plan.source_schema;return p.release();
