@@ -1,8 +1,22 @@
 #pragma once
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/plan/dataset.hpp"
+#include "cspark/master/materialization.hpp"
 
 namespace cspark {
+struct CoalescedResultPlan {
+    ExecutionPlan plan;
+    uint32_t producer_stage = 0;
+    uint64_t producer_generation = 0;
+    std::string query_id, original_plan_sha256;
+    std::vector<TaskIdentity> selected;
+    // One entry per new result task, listing the original consumer task IDs.
+    std::vector<std::vector<uint32_t>> task_groups;
+};
+// Pure planning from a complete selected materialization. Does not publish a
+// new runtime plan or authorize reuse; the caller must fence/persist activation.
+std::optional<CoalescedResultPlan> coalesce_result_partitions(const ExecutionPlan &plan,
+    const Materialization &producer, uint64_t target_bytes = 64ULL * 1024 * 1024);
 // Pack whole local files by stored bytes plus an estimated per-file open cost.
 // Adapter metadata supports remote objects without master-side filesystem probes.
 // Unknown sizes stay in dedicated partitions; this does not split files.

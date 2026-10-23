@@ -5,6 +5,7 @@
 #include "cspark/master/shuffle_manager.hpp"
 #include <iostream>
 #include <stdexcept>
+#include <algorithm>
 
 using namespace cspark;
 namespace {
@@ -140,9 +141,39 @@ void tracker_table_handoff() {
 }
 
 }
+void adaptive_coalescing() {
+    const auto plan = aggregate_plan({"/tmp/adaptive-a.parquet", "/tmp/adaptive-b.parquet"}, 4);
+    const auto parent = std::find_if(plan.stages.begin(), plan.stages.end(), [](const auto &stage) {
+        return std::any_of(stage.exchanges.begin(), stage.exchanges.end(), [](const auto &exchange) { return exchange.kind == ExchangeKind::Hash; });
+    });
+    check(parent != plan.stages.end());
+    std::vector<ResultManifest> manifests;
+    for (const auto &task : parent->tasks) {
+        ResultManifest manifest{{"adaptive", parent->id, task.id, 0}, parent->operation, {}};
+        for (const auto &port : task.output_ports) for (uint32_t bucket = 0; bucket < port.buckets; ++bucket)
+            manifest.outputs.push_back({bucket, "/tmp/adaptive-" + std::to_string(task.id) + "-" + std::to_string(port.port) + "-" + std::to_string(bucket),
+                5, 10, port.port});
+        manifests.push_back(manifest);
+    }
+    MaterializationState runtime(plan, "adaptive", std::string(64, 'a'));
+    const auto &materialized = runtime.commit(parent->id, manifests);
+    const auto decision = coalesce_result_partitions(plan, materialized, 45);
+    check(decision && decision->producer_generation == 1 && decision->selected == materialized.statistics.selected &&
+        decision->task_groups.size() == 2 && decision->task_groups[0].size() == 2 && decision->task_groups[1].size() == 2);
+    const auto saved = encode_plan(decision->plan, "adaptive");
+    check(encode_plan(decode_plan(saved, "adaptive"), "adaptive") == saved);
+    check(!coalesce_result_partitions(plan, materialized, 1));
+    auto bad = materialized; bad.statistics.port_partitions.begin()->second.stored_bytes++;
+    rejects([&] { coalesce_result_partitions(plan, bad, 45); });
+    bad = materialized; bad.blocks.pop_back();
+    rejects([&] { coalesce_result_partitions(plan, bad, 45); });
+    bad = materialized; bad.generation = 0;
+    rejects([&] { coalesce_result_partitions(plan, bad, 45); });
+}
 int main() {
     try {
         tracker_ports();
+        adaptive_coalescing();
         tracker_table_handoff();
         const Schema schema{{1, "key", {}, true}, {2, "value", {}, true}};
         const std::vector<PlanInput> inputs{{"/tmp/source-a.parquet", {}}, {"/tmp/source-b.parquet", {}}};

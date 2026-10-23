@@ -5,12 +5,107 @@
 #include <set>
 #include <stdexcept>
 #include <limits>
+#include <tuple>
 
 namespace cspark {
 namespace {
 void require(bool condition, const char *message) {
     if (!condition) throw std::runtime_error(std::string("dataset graph: ") + message);
 }
+}
+std::optional<CoalescedResultPlan> coalesce_result_partitions(const ExecutionPlan &plan,
+    const Materialization &producer, uint64_t target_bytes) {
+    validate_plan(plan);
+    require(target_bytes > 0, "zero adaptive target size");
+    require(producer.generation > 0, "unversioned materialization");
+    const auto sink = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == plan.result_stage; });
+    if (sink->operation != TaskOperation::LocalPlan || sink->tasks.size() < 2 || !sink->exchanges.empty() ||
+        sink->local_plan->inputs.size() != 1 || sink->local_plan->outputs.size() != 1) return {};
+    const auto &fragment = *sink->local_plan;
+    const auto &first = sink->tasks.front();
+    if (first.input_ports.size() != 1 || first.input_ports[0].kind != PartitionReadKind::Shuffle ||
+        first.output_ports.size() != 1 || first.output_ports[0].layout != OutputLayout::Single ||
+        first.output_ports[0].buckets != 1 || first.output_ports[0].partition != 0) return {};
+    const auto parent = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) {
+        return s.id == producer.statistics.stage_id;
+    });
+    require(parent != plan.stages.end(), "foreign adaptive materialization");
+    const auto exchange = std::find_if(parent->exchanges.begin(), parent->exchanges.end(), [&](const auto &e) {
+        return e.id == first.input_ports[0].exchange && e.kind == ExchangeKind::Hash;
+    });
+    if (exchange == parent->exchanges.end()) return {};
+    // Row-wise chains preserve bag union. A grouped aggregate may cross bucket
+    // boundaries only when equality of its grouping key implies the same hash
+    // bucket. Reject pre-aggregation projections/re-keying and global aggregates.
+    for (const auto &node : fragment.nodes) {
+        if (node.kind == LocalNodeKind::InnerJoin || node.kind == LocalNodeKind::UnionAll) return {};
+        if (node.kind != LocalNodeKind::Aggregate) continue;
+        if (node.expressions.size() != 1 || node.expressions[0]->kind != ExpressionKind::Column ||
+            node.expressions[0]->column_id != exchange->key_field) return {};
+        auto child = node.children.front();
+        while (true) {
+            const auto input = std::find_if(fragment.nodes.begin(), fragment.nodes.end(), [&](const auto &n) { return n.id == child; });
+            if (input->kind == LocalNodeKind::Input) break;
+            if (input->kind != LocalNodeKind::Filter) return {};
+            child = input->children.front();
+        }
+    }
+    std::map<uint32_t, ResultManifest> manifests;
+    using Block = std::tuple<uint32_t, uint32_t, uint32_t>;
+    std::map<Block, uint64_t> sizes;
+    for (const auto &block : producer.blocks) {
+        const auto &identity = block.producer;
+        auto inserted = manifests.emplace(identity.task_id, ResultManifest{identity, parent->operation, {}});
+        require(inserted.first->second.identity == identity, "mixed adaptive producer attempts");
+        inserted.first->second.outputs.push_back(block.output);
+        require(sizes.emplace(Block{identity.task_id, block.output.port, block.output.partition}, block.output.bytes).second,
+            "duplicate adaptive block");
+    }
+    std::vector<ResultManifest> selected;
+    for (const auto &entry : manifests) selected.push_back(entry.second);
+    const auto checked = summarize_stage(plan, producer.statistics.query_id, producer.statistics.plan_sha256, parent->id, selected);
+    require(checked.selected == producer.statistics.selected &&
+        encode_stage_statistics(checked) == encode_stage_statistics(producer.statistics), "adaptive statistics differ from complete blocks");
+    CoalescedResultPlan result{plan, parent->id, producer.generation, checked.query_id, checked.plan_sha256, checked.selected, {}};
+    auto &tasks = std::find_if(result.plan.stages.begin(), result.plan.stages.end(), [&](const auto &s) { return s.id == sink->id; })->tasks;
+    tasks.clear();
+    uint64_t bytes = 0;
+    PlanTask task;
+    std::vector<uint32_t> group;
+    const auto flush = [&] {
+        if (group.empty()) return;
+        tasks.push_back(std::move(task)); result.task_groups.push_back(std::move(group));
+        group.clear(); bytes = 0;
+    };
+    for (const auto &original : sink->tasks) {
+        if (original.input_ports.size() != 1 || original.input_ports[0].kind != PartitionReadKind::Shuffle ||
+            original.input_ports[0].exchange != exchange->id || original.input_ports[0].port != first.input_ports[0].port ||
+            original.output_ports.size() != 1 || original.output_ports[0].layout != OutputLayout::Single ||
+            original.output_ports[0].buckets != 1 || original.output_ports[0].partition != 0 ||
+            original.output_ports[0].port != first.output_ports[0].port) return {};
+        uint64_t input_bytes = 0;
+        for (const auto &input : original.inputs) {
+            if (!input.producer || input.producer->stage_id != parent->id || input.producer->port != exchange->port) return {};
+            const auto &ref = *input.producer;
+            const auto found = sizes.find(Block{ref.task_id, ref.port, ref.partition});
+            require(found != sizes.end() && found->second <= UINT64_MAX - input_bytes, "missing or oversized adaptive input");
+            input_bytes += found->second;
+        }
+        if (!group.empty() && (input_bytes > target_bytes || bytes > target_bytes - input_bytes ||
+            task.inputs.size() + original.inputs.size() > 10000)) flush();
+        if (group.empty()) {
+            task = original; task.inputs.clear(); task.input_ports[0].inputs.clear();
+        }
+        for (const auto &input : original.inputs) {
+            task.input_ports[0].inputs.push_back(static_cast<uint32_t>(task.inputs.size())); task.inputs.push_back(input);
+        }
+        group.push_back(original.id);
+        bytes = input_bytes > UINT64_MAX - bytes ? UINT64_MAX : bytes + input_bytes;
+    }
+    flush();
+    if (tasks.size() == sink->tasks.size()) return {};
+    validate_plan(result.plan);
+    return result;
 }
 std::vector<std::vector<PlanInput>> group_source_inputs(const std::vector<PlanInput> &inputs,
     uint64_t target_bytes, uint64_t open_cost_bytes, const std::map<std::string, TableStatistics> &file_statistics) {

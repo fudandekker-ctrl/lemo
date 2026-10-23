@@ -83,6 +83,16 @@ WorkerServer 通过原 ShuffleReader 统一下载输入，单任务最多 4 个�
 
 新增未运行检查覆盖默认 LogicalPlan、普通 SQL、公共 BoundPlan v3 会选广播，以及显式 Shuffle 仍生成 Hash Exchange；单来源 BoundPlan 的既有默认调用覆盖 Auto 接纳。未编译、未运行测试。运行时切换、Worker 广播复用/容量/释放和 AQE 均仍待完成，整体目标不收口。
 
-## 验证状态
+## AQE 小分区合并规划准备
+
+新增纯规划函数 `coalesce_result_partitions`，参考固定 [Spark v4.0.1 CoalesceShufflePartitions](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/CoalesceShufflePartitions.scala) 将物化规模转成消费读取映射的职责。当前实现不是空接口：从完整 Materialization 块重新构造并验证各生产 Attempt 清单、统计及计划身份，再按目标字节将原消费任务组成更少的任务，保留全部 ProducerPartition 和输入端口映射，最后验证整个候选执行图。
+
+首片限定无后续 Exchange 的最终类型化 Stage、单 Hash 输入、Single 输出。逐行链可合并；聚合只允许单列分组且与父 Exchange 键一致，聚合前仅可有保留 Schema 的 Filter。全局聚合、重算分组键、多个聚合嵌套、Join、Union、多输入和表写入不在本函数当前支持范围内，不据此缩减整体目标。字节目标默认 64 MiB，同时保留单任务 10000 输入上限，不重新分桶。
+
+候选返回原计划摘要、query、生产 Stage/generation、完整选中 Attempt 集合及新旧任务分组。后续激活必须在对应消费 Stage 从未提交/无选中输出时持久化，并核对仍为同一有效物化；失效和恢复按同一计划权威处理。**本批尚未接入 DAGScheduler，正常查询任务数不会因此改变，AQE 尚未生效。** 下一片补计划激活记录、Tracker/lifecycle 定义交接和检查点读取，再接正常阶段推进。
+
+新增未运行检查构造真实类型化聚合计划的完整选中清单，检查四任务合并为两任务、候选计划编码往返、无合并收益、统计篡改、缺块和 generation 缺失的拒绝。未编译、未运行验证。
+
+## 验证状态（当前）
 
 遵守用户当前约束：仅编辑代码、维护检查代码并做只读源码/差异核对；未启动构建、测试、基准或运行验收。当前改动未编译、未运行验证，历史通过不覆盖本批。目标保持进行中。
