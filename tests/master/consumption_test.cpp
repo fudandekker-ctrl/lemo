@@ -6,6 +6,7 @@
 #include "cspark/executor/executor.hpp"
 #include "cspark/protocol/query_status.hpp"
 #include "cspark/protocol/rpc_commands.hpp"
+#include "cspark/storage/immutable_file.hpp"
 #include <condition_variable>
 #include <mutex>
 #include <atomic>
@@ -65,6 +66,15 @@ private:
             if(race_==TerminalRace::WorkerCancelled)return {0,"cancelled 1 \"fixture worker cancelled\" \"\""};
             std::lock_guard<std::mutex> lock(mutex_);
             return {0,"succeeded 1 \"\" "+quote(encode_result_manifest(*result_))};
+        }
+        if(command==output_metadata_command) {
+            in>>std::ws;
+            const std::string manifest(std::istreambuf_iterator<char>(in),{});
+            std::lock_guard<std::mutex> lock(mutex_);
+            check(result_ && encode_result_manifest(*result_)==manifest,"terminal Worker output mismatch");
+            const auto fingerprint=fingerprint_local_file(file_);
+            check(fingerprint.bytes==result_->outputs.front().bytes,"terminal Worker output size changed");
+            return {0,"CSPARK_OUTPUT_HASHES 1 1 "+quote(fingerprint.sha256)};
         }
         if(command==close_query_command) {
             if(race_!=TerminalRace::CancelFirst && race_!=TerminalRace::WorkerCancelled)gate();

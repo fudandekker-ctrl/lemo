@@ -162,7 +162,7 @@ int main() {
                     const auto key=remote_task_key({id.query_id,0,0,0});
                     const auto name=output_file_name(TaskOperation::LocalPlan,10,0);
                     require(fs::remove(root/"worker"/("session-"+server.incarnation())/"tasks"/key/"output"/name),"cannot remove typed shuffle output");
-                    require(fs::remove(job/"mirror"/key/name),"cannot remove typed mirror"); removed=true;
+                    require(!fs::exists(job/"mirror"),"typed shuffle retained a Master mirror"); removed=true;
                 }
                 return true;
             };

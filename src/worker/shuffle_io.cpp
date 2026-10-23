@@ -24,7 +24,9 @@ ShuffleWriter::ShuffleWriter(DuckDBExecutor &executor, const Schema &schema, Tas
     const std::filesystem::path &temporary, const std::filesystem::path &committed)
     : port_(port), committed_(committed) {
     if ((port.layout != OutputLayout::Single && port.layout != OutputLayout::Hash) || !port.buckets ||
-        port.buckets > 10000 || (port.layout == OutputLayout::Single && port.buckets != 1))
+        port.buckets > 10000 || port.partition >= port.buckets ||
+        (port.layout == OutputLayout::Single && port.key_field != 0) ||
+        (port.layout == OutputLayout::Hash && port.partition != 0))
         throw std::invalid_argument("shuffle writer: invalid output layout");
     const auto count = port.layout == OutputLayout::Hash ? port.buckets : 1;
     std::optional<size_t> key;

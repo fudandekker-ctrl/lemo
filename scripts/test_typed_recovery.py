@@ -23,7 +23,7 @@ def main():
     workers=[];child=None
     try:
         worker=Worker(binary,root/'worker','512000000','2').ready();workers.append(worker)
-        for mode in ('selected','restart-mirror','restart-lineage','budget'):
+        for mode in ('selected','restart-retained','restart-lineage','budget'):
             job=root/mode
             with (root/(mode+'-coordinator.log')).open('w') as log:
                 child=subprocess.Popen([str(fixture),str(job),str(source),worker.endpoint,'1' if mode=='budget' else '3'],stdout=log,stderr=log)
@@ -59,14 +59,16 @@ def main():
             saved=(job/'execution.plan').read_bytes()
             if not saved.startswith(b'CSPARK_EXECUTION_PLAN 3\n'):raise AssertionError('legacy execution format')
             selections=list((job/'tasks').glob('*.selected'))
-            if len(selections)!=1 or not (job/'mirror').is_dir():raise AssertionError('producer selection/mirror not durable')
+            if len(selections)!=1 or (job/'mirror').exists():raise AssertionError('producer selection missing or Master mirror retained')
             if mode!='selected':
+                old_files=list((worker.root/('session-'+worker.session)/'tasks').rglob('*.parquet'))
+                if not old_files:raise AssertionError('missing original Worker outputs')
+                if mode in ('restart-lineage','budget'):
+                    for file in old_files:file.unlink()
                 old_session=worker.session;old_id=(worker.root/'worker.id').read_text();worker.stop()
                 worker=Worker(binary,root/'worker','512000000','2',existing=True).ready();workers.append(worker)
                 if worker.session==old_session or (worker.root/'worker.id').read_text()!=old_id:
                     raise AssertionError('Worker persistent identity/incarnation contract failed')
-            if mode in ('restart-lineage','budget'):
-                for file in (job/'mirror').rglob('*.parquet'):file.unlink()
             resumed=subprocess.run([str(binary),'resume-query',str(job),query,worker.endpoint],text=True,capture_output=True,timeout=20)
             (root/(mode+'-resume.log')).write_text(resumed.stdout+resumed.stderr)
             if (job/'execution.plan').read_bytes()!=saved:raise AssertionError('resume replanned original graph')
@@ -82,9 +84,9 @@ def main():
             if db.execute('('+actual+' EXCEPT ALL '+expected+') UNION ALL ('+expected+' EXCEPT ALL '+actual+')').fetchall():raise AssertionError('resume bag mismatch '+mode)
             producer_stage=selections[0].name.split('-task-')[0]
             replacements=list((job/'tasks').glob(producer_stage+'-task-0-attempt-1.reservation'))
-            if (mode=='restart-lineage') != bool(replacements):raise AssertionError('unexpected producer recomputation '+mode)
+            if (mode!='selected') != bool(replacements):raise AssertionError('unexpected producer recomputation '+mode)
             if (job/'mirror').exists() or (job/'depot').exists():raise AssertionError('resume retained intermediates')
-        print('PASS typed coordinator SIGKILL/resume, fixed graph, Worker restart, lost submit reply, mirror reuse, lineage repair and original budget',root)
+        print('PASS typed coordinator SIGKILL/resume, fixed graph, Worker restart, lost submit reply, incarnation fence with retained files, lineage repair and original budget',root)
     finally:
         if child and child.poll() is None:child.kill();child.wait()
         for worker in workers:worker.stop()

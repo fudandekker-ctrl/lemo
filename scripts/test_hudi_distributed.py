@@ -142,7 +142,13 @@ def main():
                 assert child.wait(timeout=100) == 0, (root / (phase + '.log')).read_text()[-5000:]
                 # Native finalize removes complete but unselected old-attempt files.
                 selected = (epoch / 'selected.txt').read_text()
-                assert 'attempt-1' in selected
+                chosen = [line.split()[0] for line in selected.splitlines() if line.strip()]
+                assert len(chosen) == 2 and len(set(chosen)) == 2, selected
+                base = key.rsplit('-attempt-', 1)[0]
+                replacement = [item for item in chosen if item.rsplit('-attempt-', 1)[0] == base]
+                assert len(replacement) == 1 and key not in chosen, selected
+                assert int(attempt) < int(replacement[0].rsplit('-attempt-', 1)[1]) < 3, selected
+                assert all(item.endswith('-attempt-0') for item in chosen if item not in replacement), selected
                 prefix = next(line.split('=', 1)[1] for line in (epoch / (key + '.properties')).read_text().splitlines() if line.startswith('file.prefix='))
                 assert not list(fault_table.glob(prefix + '*.parquet')), 'native finalize retained rejected Attempt files'
                 print('PASS Worker death, new Attempt, native finalize and no duplicate output', flush=True)
