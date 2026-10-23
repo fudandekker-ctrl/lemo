@@ -182,3 +182,7 @@ Coordinator 正常选中及恢复均只保存 Worker 位置与摘要，中间输
 分区倾斜的复制侧 SkewBuild 同样允许显式摘要标记：master 从物理读取端口派生索引，恢复核对该索引确为 Broadcast 或 SkewBuild，并仍逐块核对原选中回执摘要。Worker 接到的都是完整 Exchange 文件，沿 v7 原校验/缓存路径读取，不解释控制侧 SkewProbe/SkewBuild 枚举；这些枚举只存在于保存的物理执行计划 v6。该扩展没有提高 Task/Remote wire 版本。
 
 物理 v7 的 SkewPairLeft/SkewPairRight 也可逐块获得 v7 Remote 摘要标记。因为配对拆分可能复制任一侧，master 在两种端口都绑定当前选中块摘要，恢复逐索引/回执重验；Worker 仍只接完整 Exchange 文件和原 Task/Remote wire，不解释新的控制侧读取角色。
+
+## Worker 预取计时 v4
+
+命令 14 的 CSPARK_WORKER_TIMINGS 4 保持 v3 字段顺序与 CPU 字段，明确 source/exchange/unknown_fetch_ns 是各输入取得耗时的累计值；至多四个预取线程并行，因此分类之和可以超过 input_fetch_ns 的外层墙钟时间。新客户端允许分类总量不超过四倍外层时间，乘法饱和并以减法检查总量；总阶段时间仍遵守原不重叠约束。v1/v2/v3 继续按原串行分类关系读取，不将旧版本重新解释为并行计时。该指标含等待读取额度与校验，不代表网络独占耗时或 CPU 时间。

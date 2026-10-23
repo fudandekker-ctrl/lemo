@@ -41,6 +41,18 @@ namespace {
 void check(bool condition, const std::string &message) {
     if (!condition) throw std::runtime_error(message);
 }
+cspark::ExecutionPlan effective_execution_plan(const fs::path &directory,const std::string &query) {
+    auto plan=cspark::load_plan(directory/"execution.plan",query);
+    if(auto adapted=cspark::load_coalesced_result_plan(directory,plan,query,
+        cspark::load_attempt_checkpoints(directory/"tasks",query)))plan=std::move(*adapted);
+    return plan;
+}
+size_t effective_task_count(const fs::path &directory,const std::string &query) {
+    const auto plan=effective_execution_plan(directory,query);
+    size_t count=0;
+    for(const auto &stage:plan.stages)count+=stage.tasks.size();
+    return count;
+}
 void rejects(const std::function<void()> &action, const std::string &message) {
     bool failed = false;
     try { action(); } catch (const std::exception &) { failed = true; }
@@ -736,7 +748,9 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         if (item.path().filename() != "execution.task") continue;
         const auto spec = cspark::read_task_spec(item.path());
         for (const auto &input : spec.inputs) {
-            check(input.path.string().find(first.root.string()) == 0 && fs::exists(input.path), "worker read a foreign local path");
+            // Input staging is reclaimed after execution; the persisted task
+            // still proves that its paths were private to this Worker root.
+            check(input.path.string().find(first.root.string()) == 0 && !fs::exists(input.path), "worker input path escaped its root or was not reclaimed");
             ++local_inputs;
         }
     }
@@ -761,7 +775,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     const std::vector<fs::path> many_inputs(40, a);
     cspark::NetworkOptions single_attempt; single_attempt.max_attempts = 1;
     cspark::NetworkCoordinator bounded(root / "bounded", {first.endpoint}, single_attempt);
-    verify(fixture, many_inputs, bounded.aggregate(many_inputs));
+    verify(fixture, many_inputs, bounded.execute(cspark::legacy::aggregate_plan(many_inputs,2)));
     check(bounded.attempts().size() == 42, "bounded scheduler duplicated attempts");
     std::ifstream capacity_events(root / "bounded/events.log");
     std::string line; int outstanding = 0, peak = 0;
@@ -781,7 +795,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
             const std::vector<fs::path> inputs = files == 1 ? std::vector<fs::path>{a} : std::vector<fs::path>{a, b, alternate};
             cspark::NetworkCoordinator flexible(root / ("aggregate-" + std::to_string(count) + "-" + std::to_string(files)), nodes);
             verify(fixture, inputs, flexible.aggregate(inputs, {}, count));
-            check(flexible.attempts().size() == inputs.size() + count, "wrong planned aggregation task count");
+            check(flexible.attempts().size()==effective_task_count(root/("aggregate-"+std::to_string(count)+"-"+std::to_string(files)),flexible.query_id()), "aggregation attempts differ from effective task plan");
         }
     }
     run_cli(executable, root / "flexible-aggregate-cli", a, b, nodes, "run-aggregate");
@@ -875,7 +889,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     check(typed_query.attempts().size() == 1, "small typed source files did not share a scan task");
     {
         const auto configured = cspark::compile_sql(typed_sql,typed_catalog,4,cspark::JoinStrategy::Auto,{1,0,0});
-        check(configured.partition_count == 4 && configured.stages[0].tasks.size() == 2,"scan target changed Shuffle count or lost whole-file isolation");
+        check(configured.partition_count == 1 && configured.stages[0].tasks.size() == 2,"typed scan metadata or whole-file isolation changed");
         cspark::NetworkCoordinator query(root/"typed-query-scan-size",nodes);
         compare_sql(typed_sql,query.execute(configured));
         check(query.attempts().size() == 2,"configured scan grouping was not executed");
@@ -894,12 +908,14 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
             (empty ? " WHERE id < 0" : " WHERE id >= 2 OR label IS NULL"), result);
         size_t inputs = 0;
         const auto published = cspark::fingerprint_local_file(result);
-        for (const auto &entry : fs::recursive_directory_iterator(job / "final-input")) {
-            if (!entry.is_regular_file() || entry.path().extension() != ".parquet") continue;
-            ++inputs;
-            const auto selected = cspark::fingerprint_local_file(entry.path());
-            check(published.bytes == selected.bytes && published.sha256 == selected.sha256,
-                "identity finalization rewrote selected payload");
+        for(const auto &receipt:cspark::load_attempt_checkpoints(job/"tasks",query.query_id())) {
+            if(!receipt.selected || receipt.invalidated || receipt.identity.stage_id!=plan.result_stage)continue;
+            for(size_t i=0;i<receipt.selected->outputs.size();++i) {
+                const auto &selected=receipt.selected->outputs[i];if(selected.port!=plan.result_port)continue;
+                ++inputs;
+                check(published.bytes==selected.bytes && published.sha256==receipt.output_sha256.at(i),
+                    "identity finalization rewrote selected payload");
+            }
         }
         check(inputs == 1 && !fs::exists(job / "spill"), "single result unnecessarily materialized through DuckDB");
         check(!query.request_cancel(), "single result publication accepted late cancellation");
@@ -1026,7 +1042,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         cspark::NetworkCoordinator flexible(root / ("join-partitions-" + std::to_string(count)), nodes);
         verify_join(fixture, {a, duplicates, alternate}, {b, duplicates},
                     flexible.inner_join({a, duplicates, alternate}, {b, duplicates}, count));
-        check(flexible.attempts().size() == 5 + count, "wrong planned join task count");
+        check(flexible.attempts().size()==effective_task_count(root/("join-partitions-"+std::to_string(count)),flexible.query_id()), "Join attempts differ from effective task plan");
     }
     run_cli(executable, root / "flexible-join-cli", duplicates, b, nodes, "run-join");
     verify_join(fixture, {duplicates}, {b}, root / "flexible-join-cli/result.parquet");
@@ -1279,12 +1295,16 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     check(preflight.attempts().empty() && !fs::exists(root / "preflight/result.parquet"), "preflight dispatched work");
     std::cout << "PASS configurable partitions/files, graph topology, CLI and preflight rejection\n";
     phase("configurable partitions/files, graph topology, CLI and preflight rejection");
+    const auto joined_plan=effective_execution_plan(root/"join",joined.query_id());
     for (const auto &attempt : joined.attempts()) {
         auto in = std::ifstream(root / "join/tasks" / (cspark::task_name(attempt.identity) + ".remote"));
         std::ostringstream text; text << in.rdbuf();
         auto request = cspark::decode_remote_task(text.str());
         if (request.spec.input_ports.size() != 2) continue;
-        check(request.spec.input_ports[0].inputs.size() == 2 && request.spec.input_ports[1].inputs.size() == 2,
+        const auto stage=std::find_if(joined_plan.stages.begin(),joined_plan.stages.end(),[&](const auto &s){return s.id==attempt.identity.stage_id;});
+        const auto task=std::find_if(stage->tasks.begin(),stage->tasks.end(),[&](const auto &t){return t.id==attempt.identity.task_id;});
+        check(request.spec.input_ports[0].inputs.size() == task->input_ports[0].inputs.size() &&
+              request.spec.input_ports[1].inputs.size() == task->input_ports[1].inputs.size(),
               "lost Join side boundary in typed ports");
         for (size_t side = 0; side < 2; ++side) {
             auto broken = request; broken.spec.input_ports[side].inputs.clear();

@@ -120,10 +120,12 @@ private:
                 for (const auto &location : binding->locations) paths.emplace_back(location);
                 auto relation = connection_.TableFunction("read_parquet", {d::Value::LIST(d::LogicalType::VARCHAR, std::move(paths))});
                 const bool ranged = std::any_of(binding->ranges.begin(), binding->ranges.end(), [](const auto &r) { return r.has_value(); });
-                if (ranged) {
+                // Validate every file before Union: read_parquet(list) can
+                // silently cast later files to the first file's physical type.
+                if (ranged || binding->locations.size()>1) {
                     d::shared_ptr<d::Relation> combined;
                     for (size_t i = 0; i < binding->locations.size(); ++i) {
-                        const auto &range = binding->ranges[i];
+                        const auto range = binding->ranges.empty() ? std::optional<ParquetReadRange>{} : binding->ranges[i];
                         d::named_parameter_map_t options;
                         if (range) options["file_row_number"] = d::Value::BOOLEAN(true);
                         auto part = connection_.TableFunction("read_parquet", {d::Value(binding->locations[i])}, options);

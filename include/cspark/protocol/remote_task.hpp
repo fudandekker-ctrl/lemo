@@ -61,6 +61,8 @@ struct RemoteStatus {
 
 // Cumulative completed-attempt wall times in nanoseconds, including failed attempts.
 // Concurrent attempts add independently; totals are not query latency or CPU time.
+// Classified fetch counters sum per-input elapsed time (up to four parallel
+// readers), while input_fetch_ns is the outer phase wall time.
 struct WorkerTimings {
     uint64_t completed_attempts = 0, total_ns = 0, input_fetch_ns = 0, task_execute_ns = 0, publication_ns = 0;
     uint64_t source_fetch_ns = 0, exchange_fetch_ns = 0, unknown_fetch_ns = 0;

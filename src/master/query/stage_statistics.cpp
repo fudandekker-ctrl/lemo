@@ -52,6 +52,20 @@ StageStatistics summarize_stage(const ExecutionPlan &plan, const std::string &qu
     return result;
 }
 std::string encode_stage_statistics(const StageStatistics &statistics) {
+    // Port zero also has a legacy projection. Neither representation may hide
+    // changed statistics when the encoder is used to compare AQE proofs.
+    if (!statistics.port_partitions.empty()) {
+        for(const auto &entry:statistics.partitions) {
+            const auto found=statistics.port_partitions.find({0,entry.first});
+            require(found!=statistics.port_partitions.end() && found->second.rows==entry.second.rows &&
+                found->second.stored_bytes==entry.second.stored_bytes,"inconsistent port zero statistics");
+        }
+        for(const auto &entry:statistics.port_partitions)if(entry.first.first==0) {
+            const auto found=statistics.partitions.find(entry.first.second);
+            require(found!=statistics.partitions.end() && found->second.rows==entry.second.rows &&
+                found->second.stored_bytes==entry.second.stored_bytes,"inconsistent legacy statistics");
+        }
+    }
     std::ostringstream out;
     out << "stage " << statistics.stage_id << " query " << std::quoted(statistics.query_id)
         << " plan_sha256 " << statistics.plan_sha256 << '\n';

@@ -1,3 +1,4 @@
+#include "cspark/worker/client.hpp"
 #include "cspark/master/query_service.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"

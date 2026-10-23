@@ -305,7 +305,7 @@ int main(int argc, char **argv) {
             const auto audit_folder = root / "worker" / ("session-" + audit_session) / "tasks" / remote_task_key(request.spec.identity);
             const auto spec = read_task_spec(audit_folder / "execution.task");
             for (const auto &input : spec.inputs) check(!input.uri.empty() && input.path.empty(), "source was downloaded through coordinator");
-            check(fs::is_empty(audit_folder / "inputs"), "source data materialized in transfer directory");
+            check(!fs::exists(audit_folder / "inputs") || fs::is_empty(audit_folder / "inputs"), "source data materialized in transfer directory");
             while (!audit_client.close_query(audit_session, request.spec.identity.query_id)) {
                 check(std::chrono::steady_clock::now() < audit_deadline, "direct read audit did not clean up");
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));

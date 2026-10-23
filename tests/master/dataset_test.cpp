@@ -16,12 +16,16 @@
 
 using namespace cspark;
 namespace {
-void check(bool ok) { if (!ok) throw std::runtime_error("dataset assertion failed"); }
-template <class F> void rejects(F action) {
+void checked(bool ok,int line) {
+    if (!ok) throw std::runtime_error("dataset assertion failed at line "+std::to_string(line));
+}
+#define check(...) checked((__VA_ARGS__),__LINE__)
+template <class F> void rejects_at(F action,int line) {
     bool rejected = false;
     try { action(); } catch (const std::exception &) { rejected = true; }
-    check(rejected);
+    checked(rejected,line);
 }
+#define rejects(...) rejects_at((__VA_ARGS__),__LINE__)
 SelectedTaskOutput tracked(const ResultManifest &manifest) {
     SelectedTaskOutput value{manifest,{}, {}, {{"127.0.0.1",9001},"worker-a","registration-a",2}, {}};
     for (const auto &file:manifest.outputs) {
@@ -149,7 +153,25 @@ void tracker_table_handoff() {
 
 }
 void adaptive_coalescing() {
-    const auto plan = aggregate_plan({"/tmp/adaptive-a.parquet", "/tmp/adaptive-b.parquet"}, 4);
+    auto plan = aggregate_plan({"/tmp/adaptive-a.parquet", "/tmp/adaptive-b.parquet"}, 4);
+    // Exercise actual rowwise successors rather than assuming the normal SUM
+    // lowering manufactures redundant Project Stages after its final aggregate.
+    for(unsigned step=0;step<2;++step) {
+        const auto parent=*std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id==plan.result_stage;});
+        PlanStage pass;pass.operation=TaskOperation::LocalPlan;
+        pass.input_schema.clear();pass.output_schema.clear();
+        for(const auto &s:plan.stages)pass.id=std::max(pass.id,s.id+1);
+        const auto schema=stage_output_schema(parent,plan.result_port);
+        LocalPlanNode input;input.kind=LocalNodeKind::Input;input.schema=schema;
+        pass.local_plan=LocalPlan{1,{{0,schema}},{input},{{0,0,true}}};
+        for(const auto &task:parent.tasks) {
+            PlanTask next;next.id=task.id;
+            PlanInput reference;reference.producer=ProducerPartition{parent.id,task.id,0,plan.result_port};
+            next.inputs={reference};next.input_ports={{0,{0},PartitionReadKind::Narrow,0}};
+            next.output_ports={{0,OutputLayout::Single,1,0,0}};pass.tasks.push_back(std::move(next));
+        }
+        plan.result_stage=pass.id;plan.result_port=0;plan.stages.push_back(std::move(pass));
+    }
     const auto sink = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &stage) { return stage.id == plan.result_stage; });
     const auto parent_id = sink->tasks[0].inputs[0].producer->stage_id;
     const auto parent = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &stage) {
@@ -188,7 +210,8 @@ void adaptive_coalescing() {
     rejects([&] { load_coalesced_result_plan(directory, plan, "adaptive", missing_receipt); });
     receipts[0].invalidated = true; // Historical proof is not authorization to reuse current outputs.
     check(load_coalesced_result_plan(directory, plan, "adaptive", receipts).has_value());
-    { std::ofstream file(directory / "result-coalescing.plan", std::ios::app); file << "trailing"; }
+    fs::permissions(directory/"result-coalescing.plan",fs::perms::owner_write,fs::perm_options::add);
+    { std::ofstream file(directory / "result-coalescing.plan", std::ios::app); file << "trailing";check(bool(file)); }
     rejects([&] { load_coalesced_result_plan(directory, plan, "adaptive", receipts); });
     runtime.replace_unstarted_tasks(decision->plan, decision->revised_stages);
     check(runtime.ready(parent->id) != nullptr);
@@ -493,6 +516,7 @@ void adaptive_join_coalescing() {
                     }
                 }
                 PlanStage consumer; consumer.id = consumer_id; consumer.operation = TaskOperation::LocalPlan;
+                consumer.input_schema.clear();consumer.output_schema.clear();
                 LocalPlanNode input; input.id = 0; input.kind = LocalNodeKind::Input; input.schema = payload;
                 auto count = aggregate; count.id = 1; count.children = {0};
                 consumer.local_plan = LocalPlan{1,{{0,payload}},{input,count},{{0,1,true}}};
@@ -570,7 +594,7 @@ void adaptive_join_coalescing() {
                     check(lost && lost->identity && lost->stage==producer->id);
                     auto repair=outputs.find(ref.stage_id,ref.task_id)->local;
                     const auto old=repair.identity;
-                    check(outputs.invalidate(old) && !outputs.materialization(producer->id));
+                    check(outputs.invalidate(old) && outputs.missing(producer->id)==std::vector<uint32_t>{ref.task_id});
                     ++repair.identity.attempt_id;
                     for(auto &output:repair.outputs)output.path += ".repair";
                     outputs.restore(tracked(repair));outputs.commit(producer->id);

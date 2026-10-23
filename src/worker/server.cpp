@@ -304,7 +304,7 @@ struct WorkerServer::Impl {
                 return static_cast<uint64_t>(value.tv_sec) * 1000000000ULL +
                     static_cast<uint64_t>(value.tv_usec) * 1000ULL;
             };
-            reply(0, "CSPARK_WORKER_TIMINGS 3 " + std::to_string(snapshot.completed_attempts) + " " +
+            reply(0, "CSPARK_WORKER_TIMINGS 4 " + std::to_string(snapshot.completed_attempts) + " " +
                 std::to_string(snapshot.total_ns) + " " + std::to_string(snapshot.input_fetch_ns) + " " +
                 std::to_string(snapshot.task_execute_ns) + " " + std::to_string(snapshot.publication_ns) + " " +
                 std::to_string(snapshot.source_fetch_ns) + " " + std::to_string(snapshot.exchange_fetch_ns) + " " +

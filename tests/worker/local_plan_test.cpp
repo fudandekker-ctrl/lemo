@@ -308,6 +308,19 @@ int main() {
         DuckDBExecutor executor((directory / "spill").string());
         writer_contract(executor, directory);
         reader_contract(directory);
+        const std::vector<std::pair<std::string,bool>> timing_replies{
+            {"CSPARK_WORKER_TIMINGS 4 1 10 5 4 1 6 7 0 1 2 0 0 0",true},
+            {"CSPARK_WORKER_TIMINGS 3 1 10 5 4 1 6 7 0 1 2 0 0 0",false},
+            {"CSPARK_WORKER_TIMINGS 4 1 10 5 4 1 21 0 0 1 2 0 0 0",false},
+            {"CSPARK_WORKER_TIMINGS 4 1 9 5 4 1 6 7 0 1 2 0 0 0",false}};
+        for(size_t i=0;i<timing_replies.size();++i) {
+            NetworkServer timings({"127.0.0.1",0},"127.0.0.1",directory/("timings-"+std::to_string(i)));
+            const auto reply=timing_replies[i].first;
+            timings.set_rpc_handler([reply](uint8_t,const std::string &) {return RpcResponse{0,reply};});
+            timings.start();bool accepted=false;
+            try {NetworkClient(timings.endpoint()).timings();accepted=true;}catch(const std::exception &) {}
+            require(accepted==timing_replies[i].second,"parallel fetch timing version/bounds validation");
+        }
         const auto left_file = (directory / "left.parquet").string();
         const auto right_file = (directory / "right.parquet").string();
         executor.query("COPY (SELECT k::BIGINT k FROM (VALUES (1),(1),(2),(NULL)) t(k)) TO " + sql_string(left_file) + " (FORMAT PARQUET)");

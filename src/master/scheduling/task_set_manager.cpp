@@ -186,7 +186,11 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
         if (state.preparing.valid()) {
             if (!reply_ready(state.preparing)) continue;
             scheduler.preparation_busy_ = false;
-            requests[i] = state.preparing.get();
+            try { requests[i] = state.preparing.get(); }
+            catch (const NetworkError &error) {
+                lose(i,error.what());
+                continue;
+            }
             state.prepared = true;
         }
         if (state.submitting.valid() && !reply_ready(state.submitting)) continue;

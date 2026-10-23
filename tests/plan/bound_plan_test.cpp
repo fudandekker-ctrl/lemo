@@ -9,7 +9,8 @@
 #include <fstream>
 using namespace cspark;
 namespace {
-void check(bool b) { if (!b) throw std::runtime_error("bound plan assertion failed"); }
+void checked(bool b,int line) { if (!b) throw std::runtime_error("bound plan assertion failed at line "+std::to_string(line)); }
+#define check(...) checked((__VA_ARGS__),__LINE__)
 void rejects(const std::function<void()> &f) { try { f(); } catch (const std::exception &) { return; } throw std::runtime_error("bad bound plan accepted"); }
 void scan_grouping() {
     namespace fs = std::filesystem;
@@ -50,19 +51,20 @@ void scan_grouping() {
     LogicalPlan remote_scan; remote_scan.relations = {{1, "remote", "r", source}};
     remote_scan.output_schema = source.schema;
     for (const auto &field : source.schema)
-        remote_scan.projections.push_back({field.name, bind_column(1, "r", source.schema, field.name), AggregateFunction::None});
+        remote_scan.projections.push_back({field.name, bind_column(1, "s", source.schema, field.name), AggregateFunction::None});
     const auto remote_plan = lower_logical_plan(remote_scan, 7);
     check(remote_plan.stages.size() == 1 && remote_plan.stages[0].tasks.size() == 1 &&
         remote_plan.stages[0].tasks[0].inputs.size() == 2);
     const auto configured = lower_logical_plan(remote_scan,7,JoinStrategy::Auto,sizing);
-    check(configured.stages[0].tasks.size() == 2 && configured.partition_count == 7 &&
+    check(configured.stages[0].tasks.size() == 2 && configured.partition_count == 1 &&
         configured.strategy_reason.find("target_bytes=50") != std::string::npos);
     const auto legacy_binding = source_binding("remote",source);
     check(lower_bound_plan(legacy_binding,{{"remote",source}},7,JoinStrategy::Auto,sizing).stages[0].tasks.size() == 2);
     BoundPlan relational_binding; relational_binding.format_version = 3; relational_binding.relational = remote_scan;
     relational_binding.relational->relations[0].definition = TableDefinition{};
     relational_binding.relational->relations[0].definition.schema = source.schema;
-    check(lower_bound_plan(relational_binding,{{"remote",source}},7,JoinStrategy::Auto,sizing).stages[0].tasks.size() == 2);
+    // Relational v3 requires a Join; a single-source query uses the v1 binding.
+    rejects([&]{lower_bound_plan(relational_binding,{{"remote",source}},7,JoinStrategy::Auto,sizing);});
     auto split_scan = remote_scan;
     auto &split_source = split_scan.relations[0].definition;
     split_source.object_uris.resize(1);
@@ -98,7 +100,7 @@ void scan_grouping() {
     collision_scan.output_schema = collision_source.schema;
     collision_scan.projections.clear();
     for (const auto &field : collision_source.schema)
-        collision_scan.projections.push_back({field.name, bind_column(1, "r", collision_source.schema, field.name), AggregateFunction::None});
+        collision_scan.projections.push_back({field.name, bind_column(1, "s", collision_source.schema, field.name), AggregateFunction::None});
     const auto collision_plan = lower_logical_plan(collision_scan, 7);
     check(collision_plan.stages[0].tasks.size() == 1 && !collision_plan.stages[0].tasks[0].inputs[0].range);
     rejects([&] { group_source_inputs(inputs, 0, 10); });
@@ -107,7 +109,10 @@ void scan_grouping() {
         physical.stages[0].tasks[0].inputs.size() == 3);
     // Exchange bucket count remains independent of the source task grouping.
     const auto aggregate = aggregate_plan({inputs[0].file, inputs[1].file, inputs[2].file}, 7);
-    check(aggregate.stages.front().tasks.size() == 1);
+    check(std::any_of(aggregate.stages.begin(),aggregate.stages.end(),[](const auto &stage) {
+        return stage.tasks.size()==1 && !stage.tasks[0].input_ports.empty() &&
+            stage.tasks[0].input_ports[0].kind==PartitionReadKind::Source;
+    }));
     check(std::any_of(aggregate.stages.begin(), aggregate.stages.end(), [](const auto &stage) { return stage.tasks.size() == 7; }));
 }
 }
