@@ -873,6 +873,30 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     compare_sql(typed_sql, typed_query.execute(typed_plan));
     verify_statistics(root / "typed-query", typed_query.query_id());
     check(typed_query.attempts().size() == 2, "plain scan unnecessarily shuffles");
+    for (const bool empty : {false, true}) {
+        const auto job = root / (empty ? "single-empty-result" : "single-result");
+        const auto sql = empty ? "SELECT label, price FROM products WHERE id < 0" :
+            "SELECT label, price FROM products WHERE id >= 2 OR label IS NULL";
+        const cspark::TableCatalog catalog{{"products", cspark::TableDefinition({typed_file}, typed_schema)}};
+        const auto plan = cspark::compile_sql(sql, catalog, 4);
+        check(plan.result_sql == "SELECT * FROM input", "single result fixture needs identity finalization");
+        cspark::NetworkCoordinator query(job, nodes);
+        const auto result = query.execute(plan);
+        // Compare against the single-source bag, including nullable and empty output.
+        compare_sql("SELECT label, price FROM " + scan({typed_file}) +
+            (empty ? " WHERE id < 0" : " WHERE id >= 2 OR label IS NULL"), result);
+        size_t inputs = 0;
+        const auto published = cspark::fingerprint_local_file(result);
+        for (const auto &entry : fs::recursive_directory_iterator(job / "final-input")) {
+            if (!entry.is_regular_file() || entry.path().extension() != ".parquet") continue;
+            ++inputs;
+            const auto selected = cspark::fingerprint_local_file(entry.path());
+            check(published.bytes == selected.bytes && published.sha256 == selected.sha256,
+                "identity finalization rewrote selected payload");
+        }
+        check(inputs == 1 && !fs::exists(job / "spill"), "single result unnecessarily materialized through DuckDB");
+        check(!query.request_cancel(), "single result publication accepted late cancellation");
+    }
     {
         const auto blocked_job = root / "statistics-unavailable";
         cspark::NetworkCoordinator query(blocked_job, nodes);

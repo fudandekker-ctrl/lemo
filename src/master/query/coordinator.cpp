@@ -566,6 +566,7 @@ struct NetworkCoordinator::Impl {
                 check_cancelled();
                 for (size_t i = 0; i < selected.local.outputs.size(); ++i) {
                     auto &file = selected.local.outputs[i];
+                    if (!table_mode && !prepare_publication && file.port != plan.result_port) continue;
                     file.path = job / "final-input" / remote_task_key(selected.local.identity) /
                         output_file_name(selected.local.operation, file.port, file.partition);
                     if (fs::is_regular_file(file.path)) {
@@ -577,7 +578,7 @@ struct NetworkCoordinator::Impl {
                     fs::create_directories(file.path.parent_path());
                     try {
                         NetworkClient(source.owner, std::max(3000, options.rpc_timeout_ms))
-                            .download(source.key, file.bytes, file.path);
+                            .download(source.key, file.bytes, file.path, [this] { check_cancelled(); });
                         if (fingerprint_local_file(file.path).sha256 != selected.sha256.at(i)) {
                             fs::remove(file.path);
                             missing = selected.local.identity;
@@ -750,23 +751,35 @@ struct NetworkCoordinator::Impl {
 
     fs::path finish(const std::vector<Selected> &reduced, const std::string &result_sql, uint32_t port) {
         check_cancelled();
-        auto executor = std::make_shared<DuckDBExecutor>((job / "spill").string());
-        {
-            std::lock_guard<std::mutex> lock(terminal_mutex);
-            check_cancelled();
-            final_executor = executor;
-        }
-        std::string scan = "read_parquet([";
-        bool first = true;
+        std::vector<fs::path> files;
         for (const auto &result : reduced) for (const auto &file : result.local.outputs) {
-            if (file.port != port) continue;
-            if (!first) scan += ',';
-            first = false; scan += sql_string(file.path.string());
+            if (file.port == port) files.push_back(file.path);
         }
-        scan += "])";
         const auto temporary = job / "result.tmp.parquet";
-        executor->query("CREATE TEMP VIEW input AS SELECT * FROM " + scan);
-        executor->query("COPY (" + result_sql + ") TO " + sql_string(temporary.string()) + " (FORMAT PARQUET)");
+        if (result_sql == "SELECT * FROM input" && files.size() == 1) {
+            // The selected payload is already a complete, validated result. Keep
+            // the ordinary staged name so interrupted publication replays through
+            // the same receipt path. Publication makes its own immutable copy.
+            std::error_code error;
+            fs::create_hard_link(files.front(), temporary, error);
+            if (error) fs::copy_file(files.front(), temporary);
+        } else {
+            auto executor = std::make_shared<DuckDBExecutor>((job / "spill").string());
+            {
+                std::lock_guard<std::mutex> lock(terminal_mutex);
+                check_cancelled();
+                final_executor = executor;
+            }
+            std::string scan = "read_parquet([";
+            bool first = true;
+            for (const auto &file : files) {
+                if (!first) scan += ',';
+                first = false; scan += sql_string(file.string());
+            }
+            scan += "])";
+            executor->query("CREATE TEMP VIEW input AS SELECT * FROM " + scan);
+            executor->query("COPY (" + result_sql + ") TO " + sql_string(temporary.string()) + " (FORMAT PARQUET)");
+        }
         const auto result = job / "result.parquet";
         // Cancel acceptance and publication share one linearization point.
         std::lock_guard<std::mutex> lock(terminal_mutex);
