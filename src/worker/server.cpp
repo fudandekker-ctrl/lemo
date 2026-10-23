@@ -106,6 +106,35 @@ struct WorkerServer::Impl {
     std::mutex release_mutex;
     std::atomic<bool> stopping{false};
     std::mutex mutex;
+    struct RetainedResult {
+        fs::path path;
+        uint64_t bytes;
+        std::string sha256;
+        std::string manifest_sha256;
+        std::chrono::steady_clock::time_point deadline;
+        bool retiring = false;
+    };
+    std::map<std::string, RetainedResult> retained_results;
+    uint64_t retained_bytes = 0;
+    static constexpr uint64_t retained_limit = 8ULL*1024*1024*1024;
+    std::condition_variable retained_changed;
+    std::thread retained_reaper;
+    bool release_retained(const std::string &key) {
+        const auto found=retained_results.find(key);
+        if(found==retained_results.end())return true;
+        found->second.retiring=true;
+        if(!transport.erase_artifacts(key))return false;
+        std::error_code error;fs::remove(found->second.path,error);
+        if(error)return false;
+        retained_bytes-=found->second.bytes;retained_results.erase(found);return true;
+    }
+    void reap_retained() {
+        const auto now=std::chrono::steady_clock::now();
+        for(auto it=retained_results.begin();it!=retained_results.end();) {
+            const auto current=it++;
+            if(current->second.retiring || now>=current->second.deadline)release_retained(current->first);
+        }
+    }
     ShuffleReadBudget read_budget{shuffle_staging_limit(), 4};
     std::unique_ptr<BroadcastInputCache> broadcast_cache;
     std::condition_variable task_ready;
@@ -138,6 +167,7 @@ struct WorkerServer::Impl {
         }
         session_root = root / ("session-" + session);
         fs::create_directories(session_root / "tasks");
+        fs::create_directory(session_root / "results");
         broadcast_cache = std::make_unique<BroadcastInputCache>(session_root / "broadcast", broadcast_cache_limit());
         {
             std::ofstream marker(session_root / "exclusive-root-v1");
@@ -165,6 +195,9 @@ struct WorkerServer::Impl {
         }, [this] { std::lock_guard<std::mutex> lock(mutex); return total_executions; });
         transport.set_artifact_drained_handler([this](const std::string &key) {
             std::lock_guard<std::mutex> lock(mutex);
+            const auto retained=retained_results.find(key);
+            if(retained!=retained_results.end() && (retained->second.retiring ||
+                std::chrono::steady_clock::now()>=retained->second.deadline)) release_retained(key);
             std::string query;
             for (const auto &item : entries) {
                 const auto prefix = item.first + (item.second->request.spec.operation == TaskOperation::LocalPlan ? "-port-" : "-part-");
@@ -270,6 +303,80 @@ struct WorkerServer::Impl {
         if (quoted(in) != session) { reply(2, "worker incarnation changed"); return response; }
         in >> std::ws;
         std::string rest((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        if (command == result_lease_command) {
+            std::istringstream input(rest);std::string verb;input>>verb;
+            if(verb=="release") {
+                const auto key=quoted(input);finish(input);require(valid_key(key),"invalid result lease key");
+                std::lock_guard<std::mutex> lock(mutex);
+                reply(0,release_retained(key)?"released":"draining");return response;
+            }
+            std::string duration;input>>duration;const auto lease_ms=integer(duration,3600000);
+            require(lease_ms>=100,"result lease too short");
+            if(verb=="renew") {
+                const auto key=quoted(input);finish(input);require(valid_key(key),"invalid result lease key");
+                std::lock_guard<std::mutex> lock(mutex);
+                const auto found=retained_results.find(key);
+                require(found!=retained_results.end() && !found->second.retiring &&
+                    std::chrono::steady_clock::now()<found->second.deadline,"result lease expired or unavailable");
+                found->second.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms);
+                reply(0,"renewed");return response;
+            }
+            require(verb=="hold","invalid result lease action");
+            std::string index_text;input>>index_text;const auto index=integer(index_text,9999);
+            const auto digest=quoted(input), wire=quoted(input);finish(input);
+            require(digest.size()==64 && digest.find_first_not_of("0123456789abcdef")==std::string::npos,"invalid result digest");
+            const auto manifest=decode_result_manifest(wire);
+            const auto manifest_digest=fingerprint_bytes(wire).sha256;
+            require(index<manifest.outputs.size() && manifest.operation!=TaskOperation::WriteTable,"invalid retained result output");
+            const auto task=remote_task_key(manifest.identity);
+            const auto key=task+"-result-"+std::to_string(index)+"-held";
+            const auto &file=manifest.outputs[index];
+            // The ordinary output is immutable after success. Hash outside the
+            // Worker lock, then recheck the same entry before creating its link.
+            std::shared_ptr<Entry> entry;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                const auto held=retained_results.find(key);
+                if(held!=retained_results.end()) {
+                    require(!held->second.retiring && std::chrono::steady_clock::now()<held->second.deadline &&
+                        held->second.bytes==file.bytes && held->second.sha256==digest &&
+                        held->second.manifest_sha256==manifest_digest,"result lease conflict or expired");
+                    held->second.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms);
+                    reply(0,key);return response;
+                }
+                const auto found=entries.find(task);
+                require(found!=entries.end() && found->second->state=="succeeded" && !found->second->cancelled &&
+                    found->second->result && encode_result_manifest(*found->second->result)==wire,"result attempt unavailable");
+                entry=found->second;
+            }
+            const auto source=session_root/"tasks"/task/"output"/output_file_name(manifest.operation,file.port,file.partition);
+            const auto fingerprint=fingerprint_local_file(source,[this,entry] {
+                std::lock_guard<std::mutex> lock(mutex);
+                if(stopping || entry->cancelled)throw Cancelled();
+            });
+            require(fingerprint.bytes==file.bytes && fingerprint.sha256==digest,"retained result fingerprint differs");
+            std::lock_guard<std::mutex> lock(mutex);
+            const auto found=entries.find(task);
+            require(found!=entries.end() && found->second==entry && entry->state=="succeeded" && !entry->cancelled,
+                "result attempt retired during retention");
+            require(!retained_results.count(key),"concurrent result retention; retry");
+            require(retained_results.size()<4096 && file.bytes<=retained_limit-retained_bytes,"retained result capacity exhausted");
+            const auto path=session_root/"results"/(key+".parquet");
+            require(!fs::exists(fs::symlink_status(path)),"retained result path already exists");
+            retained_results.emplace(key,RetainedResult{path,file.bytes,digest,manifest_digest,
+                std::chrono::steady_clock::now()+std::chrono::milliseconds(lease_ms)});
+            retained_bytes+=file.bytes;
+            bool linked=false;
+            try {
+                fs::create_hard_link(source,path);linked=true;
+                transport.publish(key,path);
+            } catch (...) {
+                if(linked)release_retained(key);
+                else {retained_results.erase(key);retained_bytes-=file.bytes;}
+                throw;
+            }
+            reply(0,key);return response;
+        }
         if (command == inventory_command) {
             require(rest.empty(), "inventory request has trailing data");
             std::ostringstream out;
@@ -667,6 +774,15 @@ struct WorkerServer::Impl {
     }
 
     void start() {
+        retained_reaper=std::thread([this] {
+            std::unique_lock<std::mutex> lock(mutex);
+            while(!stopping) {
+                retained_changed.wait_for(lock,std::chrono::milliseconds(100));
+                if(!stopping) {
+                    try {reap_retained();} catch (...) { /* Retain ownership/quota and retry next cycle. */ }
+                }
+            }
+        });
         grow_threads(execution_slots);
         transport.start();
     }
@@ -740,6 +856,8 @@ struct WorkerServer::Impl {
             queue.clear();
         }
         transport.stop();
+        retained_changed.notify_all();
+        if(retained_reaper.joinable())retained_reaper.join();
         task_ready.notify_all();
         transport.join();
         if (resource_thread.joinable()) resource_thread.join();

@@ -511,6 +511,23 @@ int main() {
             auto restored = load_attempt_checkpoints(checkpoint, remote.spec.identity.query_id);
             require(restored.size() == 1 && restored[0].selected && restored[0].selected->outputs.size() == 8 &&
                 restored[0].request->spec.local_plan.has_value(), "typed multi-port attempt recovery");
+            const auto held=client.retain_result(server.incarnation(),*status.result,0,hashes[0],30000);
+            require(client.retain_result(server.incarnation(),*status.result,0,hashes[0],30000)==held,
+                "result retention retry changed identity");
+            rejected=false;
+            try {client.retain_result(server.incarnation(),*status.result,0,std::string(64,'0'),30000);}
+            catch(const std::exception &){rejected=true;}
+            require(rejected,"result retention accepted conflicting digest");
+            auto changed_manifest=*status.result;++changed_manifest.outputs[0].rows;
+            rejected=false;
+            try {client.retain_result(server.incarnation(),changed_manifest,0,hashes[0],30000);}
+            catch(const std::exception &){rejected=true;}
+            require(rejected,"result retention retry changed manifest");
+            client.renew_result(server.incarnation(),held,30000);
+            rejected=false;
+            try {client.renew_result("stale-incarnation",held,30000);}catch(const std::exception &){rejected=true;}
+            require(rejected,"result lease accepted stale incarnation");
+            const auto expiring=client.retain_result(server.incarnation(),*status.result,1,hashes[1],100);
             while (!client.close_query(server.incarnation(), remote.spec.identity.query_id)) {
                 require(std::chrono::steady_clock::now() < deadline, "typed network query cleanup deadline");
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -519,6 +536,23 @@ int main() {
             try { client.download(file.path.filename().string(), file.bytes, directory / "released.parquet"); }
             catch (const std::exception &) { rejected = true; }
             require(rejected, "typed output artifact survived query release");
+            const auto retained_file=directory/"retained-result.parquet";
+            client.download(held,file.bytes,retained_file);
+            require(fingerprint_local_file(retained_file).sha256==hashes[0],"retained result did not survive task cleanup");
+            require(client.release_result(server.incarnation(),held) && client.release_result(server.incarnation(),held),
+                "retained result release was not idempotent");
+            rejected=false;
+            try {client.renew_result(server.incarnation(),held,30000);}catch(const std::exception &){rejected=true;}
+            require(rejected,"released result lease revived");
+            const auto expiry_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+            for(;;) {
+                const auto destination=directory/"expiring-result.parquet";
+                try {client.download(expiring,status.result->outputs[1].bytes,destination);fs::remove(destination);}
+                catch(const NetworkError &){break;}
+                require(std::chrono::steady_clock::now()<expiry_deadline,"result lease did not expire");
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            require(client.release_result(server.incarnation(),expiring),"expired result release failed");
         }
         // Queries consume only their required rows/columns; input validation is
         // not a separate full-data quality scan. Emitted output remains checked.

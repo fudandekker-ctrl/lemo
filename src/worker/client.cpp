@@ -49,6 +49,24 @@ WorkerInventory NetworkClient::inventory(const std::string &incarnation) {
 WorkerResourceStatus NetworkClient::resources(const std::string &incarnation) {
     return decode_worker_resource_status(rpc(endpoint_, timeout_ms_, resources_command, session_request(incarnation,"get")));
 }
+std::string NetworkClient::retain_result(const std::string &incarnation, const ResultManifest &result,
+    uint32_t output, const std::string &sha256, uint32_t lease_ms) {
+    std::ostringstream body;
+    body << "hold " << lease_ms << ' ' << output << ' ' << std::quoted(sha256) << ' ' << std::quoted(encode_result_manifest(result));
+    const auto key = rpc(endpoint_, timeout_ms_, result_lease_command, session_request(incarnation,body.str()));
+    require(valid_key(key),"invalid retained result key");
+    return key;
+}
+void NetworkClient::renew_result(const std::string &incarnation, const std::string &key, uint32_t lease_ms) {
+    std::ostringstream body;body << "renew " << lease_ms << ' ' << std::quoted(key);
+    require(rpc(endpoint_,timeout_ms_,result_lease_command,session_request(incarnation,body.str()))=="renewed","invalid result renewal");
+}
+bool NetworkClient::release_result(const std::string &incarnation, const std::string &key) {
+    std::ostringstream body;body << "release " << std::quoted(key);
+    const auto value=rpc(endpoint_,timeout_ms_,result_lease_command,session_request(incarnation,body.str()));
+    require(value=="released" || value=="draining","invalid result release");
+    return value=="released";
+}
 WorkerResourceStatus NetworkClient::configure_resources(const std::string &incarnation, uint64_t revision,
     const std::string &id, const WorkerResourceConfig &config) {
     std::ostringstream body; body << "set " << revision << ' ' << std::quoted(id) << ' ' << std::quoted(encode_worker_resources(config));

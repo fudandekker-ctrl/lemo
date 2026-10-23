@@ -32,6 +32,12 @@ public:
     bool close_query(const std::string &incarnation, const std::string &query_id);
     // Worker hashes its local output; no artifact bytes cross this RPC.
     std::vector<std::string> output_hashes(const std::string &incarnation, const ResultManifest &result);
+    // Incarnation-scoped, bounded result payload retention independent of query
+    // task cleanup. Expiry/release revoke downloads and wait for active senders.
+    std::string retain_result(const std::string &incarnation, const ResultManifest &result,
+        uint32_t output, const std::string &sha256, uint32_t lease_ms);
+    void renew_result(const std::string &incarnation, const std::string &key, uint32_t lease_ms);
+    bool release_result(const std::string &incarnation, const std::string &key);
     RemoteStatus status(const std::string &incarnation, const TaskIdentity &id);
 };
 
