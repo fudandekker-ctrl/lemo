@@ -6,6 +6,7 @@
 #include <memory>
 
 namespace cspark {
+class TaskSchedulerImpl;
 using PrepareTablePublication = std::function<RemoteTableWrite(const TaskIdentity &)>;
 // Return the Catalog-confirmed SHA-256 for the exact target and output byte count.
 using ConfirmTablePublication = std::function<std::string(const RemoteTableWrite &, const OutputFile &)>;
@@ -32,7 +33,8 @@ struct NativeWriteCallbacks {
 
 class NetworkCoordinator {
 public:
-    NetworkCoordinator(std::filesystem::path job, std::vector<Endpoint> workers, NetworkOptions options = {}, SchedulingHooks scheduling = {});
+    NetworkCoordinator(std::filesystem::path job, std::vector<Endpoint> workers, NetworkOptions options = {}, SchedulingHooks scheduling = {},
+        std::shared_ptr<TaskSchedulerImpl> scheduler = {});
     ~NetworkCoordinator();
     // Same-host continuation of an unfinished ordinary query; keeps its identity and retry budget.
     static std::filesystem::path resume(const std::filesystem::path &job, const std::string &query,

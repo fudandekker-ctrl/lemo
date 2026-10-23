@@ -11,7 +11,7 @@ void check(bool condition, const std::string &message) {
     if (!condition) throw std::runtime_error("network coordinator: " + message);
 }
 }
-TaskSchedulerImpl::TaskSchedulerImpl(std::string query_id, std::filesystem::path tasks, NetworkOptions settings,
+TaskSchedulerQuery::TaskSchedulerQuery(std::string query_id, std::filesystem::path tasks, NetworkOptions settings,
     SchedulingHooks resources, NetworkSchedulingCallbacks hooks, std::unique_ptr<SchedulerBackend> backend)
     : query_(std::move(query_id)), task_directory_(std::move(tasks)), options_(settings), scheduling_(std::move(resources)), callbacks_(std::move(hooks)),
       backend_(backend ? std::move(backend) : std::make_unique<NetworkSchedulerBackend>(settings.rpc_timeout_ms, scheduling_)) {
@@ -24,51 +24,58 @@ TaskSchedulerImpl::TaskSchedulerImpl(std::string query_id, std::filesystem::path
         options_.task_timeout_ms > 0 && options_.task_timeout_ms <= 3600000 && options_.admission_timeout_ms > 0 &&
         options_.admission_timeout_ms <= 3600000, "invalid retry/timeout settings");
 }
-void TaskSchedulerImpl::initialize(const std::vector<Endpoint> &workers, bool recovering) {
+void TaskSchedulerQuery::initialize(const std::vector<Endpoint> &workers, bool recovering) {
+    auto lock = lock_state();
     check(!initialized_, "scheduler already initialized");
     initialized_ = true;
     backend_->initialize(workers, recovering);
 }
-void TaskSchedulerImpl::restore(std::map<std::pair<uint32_t, uint32_t>, uint32_t> attempts,
+void TaskSchedulerQuery::restore(std::map<std::pair<uint32_t, uint32_t>, uint32_t> attempts,
     std::vector<RemoteAttempt> restored) {
+    auto lock = lock_state();
     check(!initialized_ && history_.empty() && next_attempt_.empty(), "scheduler history already initialized");
     for (const auto &attempt : restored) check(attempt.identity.query_id == query_, "restored attempt belongs to another query");
     next_attempt_ = std::move(attempts);
     history_ = std::move(restored);
 }
-void TaskSchedulerImpl::record(size_t index, const std::string &state, const std::string &detail) {
+void TaskSchedulerQuery::record(size_t index, const std::string &state, const std::string &detail) {
     auto &attempt = history_.at(index);
     attempt.state = state;
     attempt.detail = detail;
     callbacks_.event(attempt);
 }
-void TaskSchedulerImpl::invalidate(const TaskIdentity &identity, const std::string &detail) {
+void TaskSchedulerQuery::invalidate(const TaskIdentity &identity, const std::string &detail) {
+    auto lock = lock_state();
     for (size_t i = 0; i < history_.size(); ++i)
         if (history_[i].identity == identity) record(i, "invalidated", detail);
 }
-void TaskSchedulerImpl::abandon(bool cancelled) {
+void TaskSchedulerQuery::abandon(bool cancelled) {
+    auto lock = lock_state();
     stopped_ = true;
     for (auto &entry : task_sets_) { entry.second->zombie_ = true; withdraw(*entry.second); }
     for (size_t i = 0; i < history_.size(); ++i)
         if (history_[i].state == "running" || history_[i].state == "pending" || history_[i].state == "waiting_capacity")
             record(i, cancelled ? "cancelled" : "abandoned", "query aborted; late results will not be selected");
 }
-TaskSchedulerImpl::~TaskSchedulerImpl() {
+TaskSchedulerQuery::~TaskSchedulerQuery() {
+    detach();
     for (auto &entry : task_sets_) withdraw(*entry.second);
 }
-bool TaskSchedulerImpl::close_query(size_t worker) {
+bool TaskSchedulerQuery::close_query(size_t worker) {
     return backend_->close_query(worker, query_);
 }
-void TaskSchedulerImpl::withdraw(TaskSetManager &manager) {
+void TaskSchedulerQuery::withdraw(TaskSetManager &manager) {
     for (auto &task : manager.tasks_) if (task.queued) {
         if (scheduling_.withdraw) scheduling_.withdraw(*task.queued);
         task.queued.reset();
     }
 }
-uint64_t TaskSchedulerImpl::submit_tasks(StageExecutionIdentity execution, std::vector<RemoteTask> requests) {
+uint64_t TaskSchedulerQuery::submit_tasks(StageExecutionIdentity execution, std::vector<RemoteTask> requests) {
+    auto lock = lock_state();
     callbacks_.check_cancelled();
     check(initialized_, "scheduler not initialized");
-    check(!stopped_, "scheduler stopped");
+    check(!stopped_ && !detached_, "scheduler stopped");
+    if (failure_) std::rethrow_exception(failure_);
     check(execution.round > latest_round_[execution.stage_id], "stale or duplicate Stage Attempt submission");
     for (const auto &request : requests)
         check(request.spec.identity.query_id == query_ && request.spec.identity.stage_id == execution.stage_id,
@@ -80,15 +87,48 @@ uint64_t TaskSchedulerImpl::submit_tasks(StageExecutionIdentity execution, std::
     const auto id = next_task_set_++;
     task_sets_.emplace(id, std::move(manager));
     latest_round_[execution.stage_id] = execution.round;
+    if (managed_) {
+        std::vector<uint32_t> occupied(backend_->workers().size(),0);
+        for (const auto &entry : task_sets_) for (const auto &task : entry.second->tasks_)
+            if (task.active && !task.selected) ++occupied.at(task.node);
+        // Publishing readiness is part of accepting a TaskSet, like adding a
+        // manager to Spark's Pool. Context iteration order cannot let a younger
+        // query overtake an already submitted older ready set.
+        announce_ready(occupied);
+    }
     return id;
 }
-std::vector<SchedulingWorker> TaskSchedulerImpl::take_worker_losses() {
-    auto losses = std::move(worker_losses_);
-    worker_losses_.clear();
+std::vector<SchedulingWorker> TaskSchedulerQuery::take_worker_losses() {
+    auto lock = lock_state();
+    auto &source = managed_ ? returned_losses_ : worker_losses_;
+    auto losses = std::move(source);
+    source.clear();
     return losses;
 }
-std::vector<TaskSetEvent> TaskSchedulerImpl::poll() {
+void TaskSchedulerQuery::announce_ready(const std::vector<uint32_t> &occupied) {
+    for (const auto &entry : task_sets_) {
+        auto &manager = *entry.second;
+        if (manager.zombie_) { withdraw(manager); continue; }
+        if (scheduling_.ready) {
+            std::vector<SchedulingCandidate> candidates;
+            for (size_t n = 0; n < backend_->workers().size(); ++n)
+                candidates.push_back({backend_->workers()[n].descriptor(), backend_->workers()[n].alive && backend_->workers()[n].schedulable, occupied[n]});
+            for (size_t i = 0; i < manager.requests_.size(); ++i) if (!manager.tasks_[i].active && !manager.tasks_[i].selected) {
+                auto identity = manager.requests_[i].spec.identity;
+                identity.attempt_id = next_attempt_[{identity.stage_id, identity.task_id}];
+                scheduling_.ready(identity, candidates);
+                manager.tasks_[i].queued = identity;
+            }
+        }
+    }
+}
+std::vector<TaskSetEvent> TaskSchedulerQuery::advance() {
     callbacks_.check_cancelled();
+    background_.erase(std::remove_if(background_.begin(), background_.end(), [](auto &work) {
+        if (!reply_ready(work)) return false;
+        try { work.get(); } catch (...) {} // Optional diagnostics cannot change execution.
+        return true;
+    }), background_.end());
     backend_->refresh();
     const auto &nodes = backend_->workers();
     for (size_t n = 0; n < nodes.size(); ++n) {
@@ -114,21 +154,7 @@ std::vector<TaskSetEvent> TaskSchedulerImpl::poll() {
     // Retired TaskSets still own resources until terminal status is confirmed.
     for (const auto &entry : task_sets_) for (const auto &task : entry.second->tasks_)
         if (task.active && !task.selected) ++occupied.at(task.node);
-    for (const auto &entry : task_sets_) {
-        auto &manager = *entry.second;
-        if (manager.zombie_) { withdraw(manager); continue; }
-        if (scheduling_.ready) {
-            std::vector<SchedulingCandidate> candidates;
-            for (size_t n = 0; n < nodes.size(); ++n)
-                candidates.push_back({nodes[n].descriptor(), nodes[n].alive && nodes[n].schedulable, occupied[n]});
-            for (size_t i = 0; i < manager.requests_.size(); ++i) if (!manager.tasks_[i].active && !manager.tasks_[i].selected) {
-                auto identity = manager.requests_[i].spec.identity;
-                identity.attempt_id = next_attempt_[{identity.stage_id, identity.task_id}];
-                scheduling_.ready(identity, candidates);
-                manager.tasks_[i].queued = identity;
-            }
-        }
-    }
+    announce_ready(occupied);
     for (auto &entry : task_sets_) entry.second->advance(*this, occupied);
     std::vector<TaskSetEvent> events;
     for (auto it = task_sets_.begin(); it != task_sets_.end();) {
@@ -150,7 +176,93 @@ std::vector<TaskSetEvent> TaskSchedulerImpl::poll() {
     }
     return events;
 }
-std::vector<ResultManifest> TaskSchedulerImpl::run(std::vector<RemoteTask> requests, uint64_t round) {
+std::vector<TaskSetEvent> TaskSchedulerQuery::poll() {
+    auto lock = lock_state();
+    if (!managed_) return advance();
+    callbacks_.check_cancelled();
+    if (failure_) std::rethrow_exception(failure_);
+    changed_.wait_for(lock, std::chrono::milliseconds(10), [&] {
+        return failure_ || !delivered_.empty() || !worker_losses_.empty() || detached_;
+    });
+    if (failure_) std::rethrow_exception(failure_);
+    auto events = std::move(delivered_); delivered_.clear();
+    // Losses and TaskSet events belong to the same control turn. A later loss
+    // cannot overtake an already delivered completion and delete its handoff.
+    returned_losses_ = std::move(worker_losses_); worker_losses_.clear();
+    return events;
+}
+void TaskSchedulerQuery::drain_work() {
+    for (auto &work : background_) if (work.valid()) work.wait();
+    for (auto &entry : task_sets_) for (auto &task : entry.second->tasks_) {
+        if (task.preparing.valid()) task.preparing.wait();
+        if (task.submitting.valid()) task.submitting.wait();
+        if (task.reading.valid()) task.reading.wait();
+        if (task.validating.valid()) task.validating.wait();
+        if (task.retiring.valid()) task.retiring.wait();
+    }
+}
+void TaskSchedulerQuery::detach() {
+    auto lock = lock_state();
+    detached_ = true;
+    changed_.notify_all();
+    // No pool work can enter Task/Attempt state. The control thread skips a
+    // detached context, so waiting here cannot block unrelated queries.
+    drain_work();
+}
+TaskSchedulerImpl::TaskSchedulerImpl() : control_([this] { run(); }) {}
+TaskSchedulerImpl::~TaskSchedulerImpl() {
+    { std::lock_guard<std::mutex> lock(mutex_); stopping_ = true; }
+    wake_.notify_all();
+    if (control_.joinable()) control_.join();
+    for (auto &weak : queries_) if (auto query = weak.lock()) {
+        auto lock = query->lock_state();
+        query->failure_ = std::make_exception_ptr(std::runtime_error("master scheduler stopped"));
+        query->detach();
+    }
+}
+std::shared_ptr<TaskSchedulerQuery> TaskSchedulerImpl::create_query(std::string query,
+    std::filesystem::path tasks, NetworkOptions options, SchedulingHooks resources,
+    NetworkSchedulingCallbacks callbacks, std::unique_ptr<SchedulerBackend> backend) {
+    check(bool(backend) || bool(resources.discover), "shared scheduler requires registered workers or an injected nonblocking backend");
+    auto context = std::make_shared<TaskSchedulerQuery>(std::move(query), std::move(tasks), options,
+        std::move(resources), std::move(callbacks), std::move(backend));
+    context->managed_ = true;
+    context->transport_pool_ = &transport_; context->result_pool_ = &results_;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        check(!stopping_, "master scheduler stopping");
+        for (const auto &weak : queries_) if (auto prior = weak.lock())
+            check(prior->query_ != context->query_, "query already attached to master scheduler");
+        queries_.push_back(context);
+    }
+    wake_.notify_one();
+    return context;
+}
+void TaskSchedulerImpl::run() {
+    while (true) {
+        std::vector<std::shared_ptr<TaskSchedulerQuery>> queries;
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            wake_.wait_for(lock, std::chrono::milliseconds(5));
+            if (stopping_) return;
+            for (auto it = queries_.begin(); it != queries_.end();) {
+                if (auto query = it->lock()) { queries.push_back(std::move(query)); ++it; }
+                else it = queries_.erase(it);
+            }
+        }
+        for (auto &query : queries) {
+            std::unique_lock<std::recursive_mutex> lock(query->mutex_, std::try_to_lock);
+            if (!lock || !query->initialized_ || query->detached_ || query->stopped_ || query->failure_) continue;
+            if (!query->delivered_.empty() || !query->worker_losses_.empty()) continue;
+            try {
+                auto events = query->advance();
+                for (auto &event : events) query->delivered_.push_back(std::move(event));
+            } catch (...) { query->failure_ = std::current_exception(); }
+            if (query->failure_ || !query->delivered_.empty() || !query->worker_losses_.empty()) query->changed_.notify_all();
+        }
+    }
+}
+std::vector<ResultManifest> TaskSchedulerQuery::run(std::vector<RemoteTask> requests, uint64_t round) {
     for (const auto &entry : task_sets_) check(entry.second->zombie_, "isolated run cannot consume another task set's events");
     const uint32_t stage = requests.empty() ? 0 : requests.front().spec.identity.stage_id;
     if (!round) round = latest_round_[stage] + 1;

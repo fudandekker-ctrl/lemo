@@ -46,7 +46,9 @@ using Selected = SelectedTaskOutput;
 
 struct NetworkCoordinator::Impl {
     SchedulingHooks scheduling;
-    std::unique_ptr<TaskSchedulerImpl> task_scheduler;
+    std::shared_ptr<TaskSchedulerQuery> task_scheduler;
+    std::shared_ptr<TaskSchedulerImpl> scheduler_owner;
+    std::mutex timing_log_mutex;
     std::unique_ptr<StageExecutionState> stage_executions;
     std::unique_ptr<StageOutputTracker> outputs;
     fs::path job;
@@ -125,8 +127,8 @@ struct NetworkCoordinator::Impl {
         return true;
     }
 
-    Impl(fs::path directory, std::vector<Endpoint> workers, NetworkOptions settings, const std::string &resume_query = {}, bool resume_local_table = false, RestoreTablePublication restore_publication = {}, SchedulingHooks hooks = {})
-        : scheduling(std::move(hooks)), job(fs::absolute(directory).lexically_normal()), options(settings) {
+    Impl(fs::path directory, std::vector<Endpoint> workers, NetworkOptions settings, const std::string &resume_query = {}, bool resume_local_table = false, RestoreTablePublication restore_publication = {}, SchedulingHooks hooks = {}, std::shared_ptr<TaskSchedulerImpl> scheduler = {})
+        : scheduling(std::move(hooks)), scheduler_owner(std::move(scheduler)), job(fs::absolute(directory).lexically_normal()), options(settings) {
         std::vector<RemoteAttempt> restored_history;
         check(!scheduling.discover || (scheduling.reserve && scheduling.release && scheduling.valid && scheduling.accept && scheduling.finish_query), "incomplete scheduling hooks");
         if (!resume_query.empty()) {
@@ -217,6 +219,13 @@ struct NetworkCoordinator::Impl {
             check_cancelled();
             submit();
         };
+        callbacks.select_fenced = [this](const std::function<void()> &select) {
+            std::unique_lock<std::mutex> lock(terminal_mutex, std::try_to_lock);
+            if (!lock) return false;
+            check_cancelled();
+            select();
+            return true;
+        };
         callbacks.prepare_attempt = [this](RemoteTask &request) {
             if (native_write.prepare && request.spec.operation == TaskOperation::WriteTable)
                 request.native_write = native_write.prepare(request.spec.identity);
@@ -246,10 +255,23 @@ struct NetworkCoordinator::Impl {
         callbacks.profile = [this](const TaskIdentity &identity, const SchedulingWorker &worker) {
             collect_profile(identity, worker.endpoint, worker.incarnation);
         };
-        task_scheduler = std::make_unique<TaskSchedulerImpl>(query, job / "tasks", options, scheduling, std::move(callbacks));
-        if (recovery) task_scheduler->restore(recovery->next_attempt, std::move(restored_history));
-        task_scheduler->initialize(workers, recovery.has_value());
-        if (recovery) check(depot->endpoint().str() == recovery->context->depot.str(), "original depot address not restored");
+        task_scheduler = scheduler_owner ? scheduler_owner->create_query(query, job / "tasks", options, scheduling, std::move(callbacks)) :
+            std::make_shared<TaskSchedulerQuery>(query, job / "tasks", options, scheduling, std::move(callbacks));
+        try {
+            if (recovery) task_scheduler->restore(recovery->next_attempt, std::move(restored_history));
+            task_scheduler->initialize(workers, recovery.has_value());
+            if (recovery) check(depot->endpoint().str() == recovery->context->depot.str(), "original depot address not restored");
+        } catch (...) {
+            // A shared control turn may already hold this context. Fence it
+            // before constructor unwinding destroys the callback owner.
+            task_scheduler->detach();
+            throw;
+        }
+    }
+    ~Impl() {
+        // Also covers callers that prepared a Coordinator but never executed it.
+        // Stop callbacks before member destruction, regardless of shared owners.
+        if (task_scheduler) task_scheduler->detach();
     }
 
     struct AttemptClock {
@@ -285,6 +307,7 @@ struct NetworkCoordinator::Impl {
                 std::istringstream in(data);std::string magic;unsigned version=0;bool ready=false;
                 check(bool(in>>magic>>version>>ready) && magic=="CSPARK_ATTEMPT_TIMINGS" && version==1,"invalid attempt timings");
                 if(ready) {
+                    std::lock_guard<std::mutex> guard(timing_log_mutex);
                     std::ofstream out(job/"task-timings.log",std::ios::app);
                     out << std::quoted(task_name(attempt.identity)) << ' ' << attempt.stage_round << ' ' << data << '\n';
                     check(bool(out),"cannot save attempt timings");return;
@@ -553,6 +576,7 @@ struct NetworkCoordinator::Impl {
 
     void cleanup() noexcept {
         // Resource cleanup cannot change an already published result or query error.
+        task_scheduler->detach();
         if (outputs) outputs->retire();
         try {
             std::ofstream log(job / "cleanup.log");
@@ -704,8 +728,8 @@ struct NetworkCoordinator::Impl {
     }
 };
 
-NetworkCoordinator::NetworkCoordinator(fs::path job, std::vector<Endpoint> workers, NetworkOptions options, SchedulingHooks scheduling)
-    : impl_(std::make_unique<Impl>(std::move(job), std::move(workers), options, std::string{}, false, RestoreTablePublication{}, std::move(scheduling))) {}
+NetworkCoordinator::NetworkCoordinator(fs::path job, std::vector<Endpoint> workers, NetworkOptions options, SchedulingHooks scheduling, std::shared_ptr<TaskSchedulerImpl> scheduler)
+    : impl_(std::make_unique<Impl>(std::move(job), std::move(workers), options, std::string{}, false, RestoreTablePublication{}, std::move(scheduling), std::move(scheduler))) {}
 NetworkCoordinator::NetworkCoordinator(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 NetworkCoordinator::~NetworkCoordinator() = default;
 fs::path NetworkCoordinator::resume(const fs::path &job, const std::string &query, const std::vector<Endpoint> &workers) {

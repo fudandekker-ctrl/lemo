@@ -20,12 +20,12 @@ public:
     // Event-loop entry points: submit ready work, then consume one delivered
     // batch. Neither waits nor polls the backend. The caller serializes them.
     bool finished() const;
-    void submit_ready(TaskSchedulerImpl &scheduler, const Callbacks &callbacks);
-    void handle_events(TaskSchedulerImpl &scheduler, const Callbacks &callbacks,
+    void submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &callbacks);
+    void handle_events(TaskSchedulerQuery &scheduler, const Callbacks &callbacks,
         const std::vector<TaskSetEvent> &events, const std::vector<SchedulingWorker> &losses);
     // Standalone/CLI compatibility driver over the same event transitions.
-    void run(TaskSchedulerImpl &scheduler, const Callbacks &callbacks);
-    bool output_lost(const TaskIdentity &identity, TaskSchedulerImpl &scheduler,
+    void run(TaskSchedulerQuery &scheduler, const Callbacks &callbacks);
+    bool output_lost(const TaskIdentity &identity, TaskSchedulerQuery &scheduler,
                      const Callbacks &callbacks, const std::string &detail);
 private:
     struct Submission { StageExecutionIdentity execution; uint64_t task_set; };

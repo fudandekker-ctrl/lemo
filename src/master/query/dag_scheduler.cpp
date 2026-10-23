@@ -28,8 +28,9 @@ void DAGScheduler::invalidate_stage(uint32_t id) {
         stage.state = State::Waiting; stage.current.reset();
     }
 }
-bool DAGScheduler::output_lost(const TaskIdentity &identity, TaskSchedulerImpl &scheduler,
+bool DAGScheduler::output_lost(const TaskIdentity &identity, TaskSchedulerQuery &scheduler,
     const Callbacks &callbacks, const std::string &detail) {
+    auto lock = scheduler.lock_state();
     if (!outputs_.invalidate(identity)) return false;
     callbacks.invalidated(identity, detail);
     scheduler.invalidate(identity, detail);
@@ -41,6 +42,11 @@ std::set<uint32_t> DAGScheduler::required_stages() const {
     const auto visit = [&](const auto &self, uint32_t id) -> void {
         const auto &stage = stages_.at(id);
         if (stage.state == State::Completed || !required.insert(id).second) return;
+        // Submitted consumers own fixed inputs. An upstream loss does not prove
+        // those consumers still need it: they may already have fetched it. Wait
+        // for their FetchFailed before repairing that dependency. This also
+        // prevents an asynchronous loss notification overtaking consumer success.
+        if (stage.state == State::Running) return;
         for (auto parent : stage.parents) self(self, parent);
     };
     visit(visit, plan_.result_stage);
@@ -49,7 +55,8 @@ std::set<uint32_t> DAGScheduler::required_stages() const {
 bool DAGScheduler::finished() const {
     return stages_.at(plan_.result_stage).state == State::Completed;
 }
-void DAGScheduler::submit_ready(TaskSchedulerImpl &scheduler, const Callbacks &callbacks) {
+void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &callbacks) {
+    auto lock = scheduler.lock_state();
     if (!callbacks.restore || !callbacks.make_task || !callbacks.invalidated)
         throw std::invalid_argument("incomplete DAG callbacks");
     if (finished()) return;
@@ -73,8 +80,9 @@ void DAGScheduler::submit_ready(TaskSchedulerImpl &scheduler, const Callbacks &c
     if (std::none_of(stages_.begin(), stages_.end(), [](const auto &entry) { return entry.second.state == State::Running; }))
         throw std::logic_error("DAG has waiting stages but no runnable work");
 }
-void DAGScheduler::handle_events(TaskSchedulerImpl &scheduler, const Callbacks &callbacks,
+void DAGScheduler::handle_events(TaskSchedulerQuery &scheduler, const Callbacks &callbacks,
     const std::vector<TaskSetEvent> &events, const std::vector<SchedulingWorker> &losses) {
+    auto lock = scheduler.lock_state();
     if (!callbacks.invalidated) throw std::invalid_argument("incomplete DAG callbacks");
     for (const auto &worker : losses) {
         if (!callbacks.worker_lost) throw std::logic_error("Worker loss requires output invalidation callback");
@@ -117,7 +125,7 @@ void DAGScheduler::handle_events(TaskSchedulerImpl &scheduler, const Callbacks &
         }
     }
 }
-void DAGScheduler::run(TaskSchedulerImpl &scheduler, const Callbacks &callbacks) {
+void DAGScheduler::run(TaskSchedulerQuery &scheduler, const Callbacks &callbacks) {
     while (!finished()) {
         submit_ready(scheduler, callbacks);
         const auto events = scheduler.poll();

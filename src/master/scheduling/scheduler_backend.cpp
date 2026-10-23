@@ -88,4 +88,16 @@ bool NetworkSchedulerBackend::close_query(size_t index, const std::string &query
     const auto &node = nodes_.at(index);
     return NetworkClient(node.endpoint, timeout_ms_).close_query(node.incarnation, query);
 }
+std::function<void()> NetworkSchedulerBackend::send(size_t index, RemoteTask task) {
+    const auto node = nodes_.at(index); const auto timeout = timeout_ms_;
+    return [node, timeout, task = std::move(task)] { NetworkClient(node.endpoint, timeout).submit(node.incarnation, task); };
+}
+std::function<RemoteStatus()> NetworkSchedulerBackend::fetch_status(size_t index, TaskIdentity identity) {
+    const auto node = nodes_.at(index); const auto timeout = timeout_ms_;
+    return [node, timeout, identity = std::move(identity)] { return NetworkClient(node.endpoint, timeout).status(node.incarnation, identity); };
+}
+std::function<void()> NetworkSchedulerBackend::send_cancel(size_t index, TaskIdentity identity) {
+    const auto node = nodes_.at(index); const auto timeout = timeout_ms_;
+    return [node, timeout, identity = std::move(identity)] { NetworkClient(node.endpoint, timeout).cancel(node.incarnation, identity); };
+}
 } // namespace cspark

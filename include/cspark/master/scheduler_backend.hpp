@@ -28,6 +28,17 @@ public:
     // True confirms all work for this query closed on the exact incarnation;
     // false means draining. Exceptions mean unknown. No resource-ledger changes.
     virtual bool close_query(size_t worker, const std::string &query) = 0;
+    // Snapshot transport work before handing it to an I/O thread. Production
+    // closures capture the exact incarnation and never access the mutable nodes.
+    virtual std::function<void()> send(size_t worker, RemoteTask task) {
+        return [this, worker, task = std::move(task)] { submit(worker, task); };
+    }
+    virtual std::function<RemoteStatus()> fetch_status(size_t worker, TaskIdentity identity) {
+        return [this, worker, identity = std::move(identity)] { return status(worker, identity); };
+    }
+    virtual std::function<void()> send_cancel(size_t worker, TaskIdentity identity) {
+        return [this, worker, identity = std::move(identity)] { cancel(worker, identity); };
+    }
 };
 class NetworkSchedulerBackend final : public SchedulerBackend {
 public:
@@ -39,6 +50,9 @@ public:
     RemoteStatus status(size_t worker, const TaskIdentity &identity) override;
     void cancel(size_t worker, const TaskIdentity &identity) override;
     bool close_query(size_t worker, const std::string &query) override;
+    std::function<void()> send(size_t worker, RemoteTask task) override;
+    std::function<RemoteStatus()> fetch_status(size_t worker, TaskIdentity identity) override;
+    std::function<void()> send_cancel(size_t worker, TaskIdentity identity) override;
 private:
     int timeout_ms_;
     SchedulingHooks resources_;

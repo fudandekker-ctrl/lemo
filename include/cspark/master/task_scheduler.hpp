@@ -2,6 +2,7 @@
 #include "cspark/master/scheduling.hpp"
 #include "cspark/master/scheduler_backend.hpp"
 #include "cspark/master/task_set_manager.hpp"
+#include "cspark/master/async_work.hpp"
 #include <map>
 #include <memory>
 #include <set>
@@ -24,15 +25,18 @@ struct NetworkSchedulingCallbacks {
     std::function<void(const RemoteAttempt &)> event;
     std::function<void(const RemoteAttempt &, const SchedulingWorker &)> timing;
     std::function<void(const TaskIdentity &, const SchedulingWorker &)> profile;
+    // Nonblocking cancellation fence for selection on the control thread.
+    // false means a concurrent submit owns the fence; retry the same candidate.
+    std::function<bool(const std::function<void()> &)> select_fenced;
 };
 
-// Spark TaskSchedulerImpl subset: owns all active TaskSetManagers in this query.
-// The coordinator drives one serialized event pump. Cross-query admission still
-// uses the existing master-wide FIFO and authoritative ClusterRegistry ledger.
-// Failed Stage Attempts retire independently; DAG events own input repair.
-class TaskSchedulerImpl {
+class TaskSchedulerImpl;
+// Query-owned identities, callbacks and event mailbox. Managed queries are
+// advanced exclusively by the master TaskSchedulerImpl, not their callers.
+// Standalone drivers reuse the same transitions for CLI/recovery fixtures.
+class TaskSchedulerQuery {
 public:
-    TaskSchedulerImpl(std::string query, std::filesystem::path tasks, NetworkOptions options,
+    TaskSchedulerQuery(std::string query, std::filesystem::path tasks, NetworkOptions options,
         SchedulingHooks resources, NetworkSchedulingCallbacks callbacks,
         std::unique_ptr<SchedulerBackend> backend = {});
     void initialize(const std::vector<Endpoint> &workers, bool recovering);
@@ -41,9 +45,11 @@ public:
     uint64_t submit_tasks(StageExecutionIdentity execution, std::vector<RemoteTask> requests);
     std::vector<TaskSetEvent> poll();
     std::vector<SchedulingWorker> take_worker_losses();
-    ~TaskSchedulerImpl();
+    ~TaskSchedulerQuery();
     // Isolated compatibility entry point; FetchFailed requires DAGScheduler.
     std::vector<ResultManifest> run(std::vector<RemoteTask> requests, uint64_t stage_round = 0);
+    // Read-only references require a quiescent/detached context. Active state
+    // access must hold lock_state(); the Coordinator reads these after cleanup.
     const std::vector<SchedulingNode> &workers() const { return backend_->workers(); }
     const std::vector<RemoteAttempt> &attempts() const { return history_; }
     void invalidate(const TaskIdentity &identity, const std::string &detail);
@@ -51,7 +57,15 @@ public:
     // Cleanup remains available after cancellation/retirement. Coordinator owns
     // retries and reports confirmation to the authoritative resource ledger.
     bool close_query(size_t worker);
+    std::unique_lock<std::recursive_mutex> lock_state() { return std::unique_lock<std::recursive_mutex>(mutex_); }
+    // Stop central advancement and join this query's in-flight callback/I/O work
+    // before the Coordinator releases outputs or callback owners.
+    void detach();
 private:
+    friend class TaskSchedulerImpl;
+    std::vector<TaskSetEvent> advance();
+    void drain_work();
+    void announce_ready(const std::vector<uint32_t> &occupied);
     void withdraw(TaskSetManager &manager);
     friend class TaskSetManager;
     void record(size_t index, const std::string &state, const std::string &detail = {});
@@ -69,5 +83,34 @@ private:
     std::map<uint64_t, std::shared_ptr<TaskSetManager>> task_sets_;
     std::vector<RemoteAttempt> history_;
     std::map<std::pair<uint32_t, uint32_t>, uint32_t> next_attempt_;
+    std::recursive_mutex mutex_;
+    std::condition_variable_any changed_;
+    bool managed_ = false, detached_ = false;
+    AsyncWorkPool *transport_pool_ = nullptr, *result_pool_ = nullptr;
+    bool preparation_busy_ = false, validation_busy_ = false;
+    std::vector<std::future<void>> background_;
+    std::exception_ptr failure_;
+    std::vector<TaskSetEvent> delivered_;
+    std::vector<SchedulingWorker> returned_losses_;
+};
+
+// Master-wide owner of all active query TaskSets. A single control thread applies
+// transitions; bounded I/O/result pools return replies without changing state.
+// Query-local locks let slow DAG preparation yield this query, never the master.
+class TaskSchedulerImpl {
+public:
+    TaskSchedulerImpl();
+    ~TaskSchedulerImpl();
+    std::shared_ptr<TaskSchedulerQuery> create_query(std::string query, std::filesystem::path tasks,
+        NetworkOptions options, SchedulingHooks resources, NetworkSchedulingCallbacks callbacks,
+        std::unique_ptr<SchedulerBackend> backend = {});
+private:
+    void run();
+    AsyncWorkPool transport_{8}, results_{4};
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    bool stopping_ = false;
+    std::vector<std::weak_ptr<TaskSchedulerQuery>> queries_;
+    std::thread control_;
 };
 } // namespace cspark

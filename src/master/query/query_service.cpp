@@ -6,6 +6,7 @@
 #include "cspark/protocol/read_context.hpp"
 #include "cspark/common/wire_text.hpp"
 #include "cspark/master/fifo_queue.hpp"
+#include "cspark/master/task_scheduler.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include "../../protocol/cluster_detail.hpp"
 #include <condition_variable>
@@ -41,6 +42,7 @@ struct ClusterQueryService::Impl {
         std::string execution_plan;
         // Accepted execution cancellation and consumer expiry are independent.
         bool cancel_accepted=false, expired=false;
+        unsigned cancellation_checks=0;
         std::chrono::steady_clock::time_point deadline;
         std::shared_ptr<NetworkCoordinator> execution;
     };
@@ -63,7 +65,10 @@ struct ClusterQueryService::Impl {
     std::map<std::string,std::shared_ptr<Query>> queries;
     std::deque<std::shared_ptr<Query>> queue;
     std::deque<std::pair<std::string,std::string>> observations;
-    std::vector<std::thread> threads;
+    std::shared_ptr<TaskSchedulerImpl> task_scheduler = std::make_shared<TaskSchedulerImpl>();
+    struct QueryCaller { std::thread thread; std::shared_ptr<std::atomic<bool>> done; };
+    std::vector<QueryCaller> callers;
+    std::thread dispatcher;
     std::unique_ptr<NetworkServer> server;
     int lock_fd=-1;
     Impl(Endpoint bind,std::string advertise,fs::path directory,ClusterCompiler compile,NetworkOptions config,int lease,ClusterPlanResolver resolve,QueryConsumptionOptions consume,ClusterReadContextResolver read,std::vector<ClusterCatalogSource> sources,ClusterWriteResolver write)
@@ -88,18 +93,23 @@ struct ClusterQueryService::Impl {
             server=std::make_unique<NetworkServer>(bind,advertise,root/"rpc",
                 [this](const std::string &request) { return handle(request); });
             options.advertise_host=advertise;
-            for (int i=0;i<2;++i) threads.emplace_back([this] { run(); });
+            callers.reserve(64);
+            dispatcher=std::thread([this] { dispatch(); });
             sweeper=std::thread([this]{sweep();});
             server->start();
         } catch (...) { shutdown(); ::close(lock_fd); lock_fd=-1; throw; }
     }
     void shutdown() {
         {
-            std::lock_guard<std::mutex> guard(mutex); stopping=true;
-            for (auto &q:queries) cancel_execution(*q.second);
+            std::unique_lock<std::mutex> guard(mutex); stopping=true;
+            std::vector<std::shared_ptr<Query>> active;
+            for (auto &q:queries) active.push_back(q.second);
+            for (auto &q:active) cancel_execution(*q, guard);
         }
         wake.notify_all();
-        for (auto &t:threads) if (t.joinable()) t.join();
+        if (dispatcher.joinable()) dispatcher.join();
+        for (auto &caller:callers) if (caller.thread.joinable()) caller.thread.join();
+        callers.clear();
         if(sweeper.joinable())sweeper.join();
         std::vector<std::shared_ptr<ResultCursor>> cursors;
         {std::lock_guard<std::mutex> guard(mutex);for(auto &item:queries)if(item.second->cursor)cursors.push_back(item.second->cursor);}
@@ -107,13 +117,23 @@ struct ClusterQueryService::Impl {
         server.reset();
     }
     ~Impl() { shutdown(); if (lock_fd>=0) ::close(lock_fd); }
-    // Called under the service mutex. The Coordinator's terminal lock is the
-    // authority once installed; a request alone must not overwrite its outcome.
-    bool cancel_execution(Query &q) {
+    // The Coordinator may wait for an in-flight submit fence. Never retain the
+    // service registry mutex across that wait, or one slow Worker blocks all RPCs.
+    bool cancel_execution(Query &q, std::unique_lock<std::mutex> &guard) {
         if (q.publishing || (q.state!="queued" && q.state!="running")) return false;
         // A write's physical table handoff can finish before native publication.
         // Until publishing is accepted here, cancellation may still prevent commit.
-        if (q.execution && !q.execution->request_cancel(q.insert_target.has_value())) return false;
+        if (q.execution) {
+            auto retained=queries.at(q.id);
+            auto execution=q.execution;
+            ++q.cancellation_checks;
+            guard.unlock();
+            bool accepted=false;
+            try { accepted=execution->request_cancel(q.insert_target.has_value()); }
+            catch (...) { guard.lock(); --q.cancellation_checks; wake.notify_all(); throw; }
+            guard.lock(); --q.cancellation_checks; wake.notify_all();
+            if (!accepted || q.publishing) return false;
+        }
         q.cancel_accepted=true;
         scheduling_queue.close(q.ticket);
         if (q.state=="queued") {
@@ -169,9 +189,9 @@ struct ClusterQueryService::Impl {
                     auto &q=*item.second;
                     if(!q.bound_plan || q.publishing || (!q.expired && now<q.deadline))continue;
                     q.expired=true;
-                    cancel_execution(q);
                     expired.push_back(item.second);
                 }
+                for (auto &q:expired) cancel_execution(*q, guard);
             }
             for(const auto &q:expired) {
                 // The cursor can be pulling a chunk. Interrupt outside the Query
@@ -297,7 +317,7 @@ struct ClusterQueryService::Impl {
         }
         require(command=="status" || command=="query_status" || command=="cancel" || command=="release","unknown command");
         const auto id=in.text(80); identity(id); in.end();
-        std::lock_guard<std::mutex> guard(mutex);
+        std::unique_lock<std::mutex> guard(mutex);
         const auto found=queries.find(id);
         if(command=="cancel" && found==queries.end()) {
             if(fs::exists(root/".released-ids"/id))return "terminal";
@@ -313,83 +333,104 @@ struct ClusterQueryService::Impl {
             release(found);
             return "released";
         }
-        if (command=="cancel") return cancel_execution(q) ? "accepted" : "terminal";
+        if (command=="cancel") return cancel_execution(q, guard) ? "accepted" : "terminal";
         if(command=="query_status")return encode_query_status({q.id,q.state,q.phase,
             q.state=="cancelled"?"57014":q.state=="failed"?q.sqlstate:"",q.detail});
         std::ostringstream out;
         out << "CSPARK_QUERY 1 " << q.state << ' ' << std::quoted(q.detail) << ' ' << std::quoted(q.key) << ' ' << q.bytes << ' ' << std::quoted(q.sha256);
         return out.str();
     }
-    void run() {
+    void dispatch() {
+        // These are query callers (planning, waiting for scheduler events, final
+        // result/table handoff), not independent task scheduling threads. Bound
+        // their number separately from Worker slots and reap completed callers.
         while (true) {
-            std::shared_ptr<Query> q;
-            {
-                std::unique_lock<std::mutex> guard(mutex);
-                wake.wait(guard,[this] { return stopping || !queue.empty(); });
-                if (stopping) return;
-                q=queue.front(); queue.pop_front();
-                if (q->cancel_accepted) continue;
-                q->state="running";q->phase="planning";q->started_ms=now_ms();
+            std::unique_lock<std::mutex> guard(mutex);
+            wake.wait_for(guard,std::chrono::milliseconds(10));
+            for (auto it=callers.begin();it!=callers.end();) {
+                if (it->done->load()) { it->thread.join(); it=callers.erase(it); }
+                else ++it;
             }
+            if(stopping)return;
+            if(queue.empty() || callers.size()>=64)continue;
+            auto q=queue.front();queue.pop_front();
+            if(q->cancel_accepted)continue;
+            auto done=std::make_shared<std::atomic<bool>>(false);
             try {
-                std::optional<PreparedClusterWrite> writing;
-                if(q->insert_target){writing=write_resolver({*q->bound_plan,q->insert_target},q->partitions,q->principal,q->id);require(bool(writing->publish),"missing write publication callback");}
-                const auto plan=writing?writing->plan:q->bound_plan ? plan_resolver(*q->bound_plan,q->partitions,q->principal) : compiler(q->sql,q->partitions);
-                auto execution=std::make_shared<NetworkCoordinator>(root/q->id,std::vector<Endpoint>{},options,scheduling_queue.scheduling(q->ticket,registry.scheduling()));
-                {
-                    std::lock_guard<std::mutex> guard(mutex);
-                    q->execution=execution;q->phase="execution";q->execution_plan=describe_plan(plan);
-                    if (q->cancel_accepted || stopping) execution->request_cancel();
-                }
-                if(writing) {
-                    auto selected=execution->execute_table(plan);
-                    {
-                        std::lock_guard<std::mutex> guard(mutex);
-                        if(q->cancel_accepted || stopping)throw Cancelled();
-                        q->publishing=true;q->phase="publication";
-                    }
-                    // No Query mutex held across the native transaction RPC. Once
-                    // publishing is set, cancel/lease/shutdown cannot claim rollback.
-                    auto result=writing->publish(selected,execution->query_id());
-                    require(result.operation==q->id && result.table_id==q->insert_target->snapshot->table_id &&
-                            result.revision>q->insert_target->snapshot->catalog_revision,"write confirmation mismatch");
-                    encode_write_result(result);
-                    std::lock_guard<std::mutex> guard(mutex);
-                    q->write_result=std::move(result);q->state="succeeded";q->phase="result";q->publishing=false;
-                    q->finished_ms=now_ms();scheduling_queue.close(q->ticket);q->execution.reset();
-                    continue;
-                }
-                Schema result_schema;
-                if(q->bound_plan) {
-                    const auto stage=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id==plan.result_stage;});
-                    require(stage!=plan.stages.end(),"missing result stage");
-                    result_schema=stage_output_schema(*stage,plan.result_port);validate_schema(result_schema);
-                    require(plan.result_sql=="SELECT * FROM input","typed result projection must be in plan");
-                }
-                const auto result=execution->execute(plan);
-                std::lock_guard<std::mutex> guard(mutex);
-                // execute() returned only after successful publication. Consumer
-                // expiry/shutdown may discard the result, never cancel that fact.
-                q->phase="result";
-                if (!q->expired && !stopping) {
-                    const auto fingerprint=fingerprint_local_file(result);
-                    q->key="result-"+token(); q->bytes=fingerprint.bytes; q->sha256=fingerprint.sha256;
-                    server->publish(q->key,result);
-                }
-                q->result_schema=std::move(result_schema);q->state="succeeded";
-                q->finished_ms=now_ms();
-                scheduling_queue.close(q->ticket);
-                q->execution.reset();
-            } catch (const std::exception &e) {
-                std::lock_guard<std::mutex> guard(mutex);
-                q->finished_ms=now_ms();
-                if(auto typed=dynamic_cast<const ClusterQueryError *>(&e))q->sqlstate=typed->sqlstate;
-                else if(q->publishing)q->sqlstate="08007";
-                q->publishing=false;
-                q->state=(q->cancel_accepted || dynamic_cast<const Cancelled *>(&e)) ? "cancelled" : "failed";
-                q->detail=std::string(e.what()).substr(0,4096);
-                scheduling_queue.close(q->ticket);q->execution.reset();
+                callers.push_back({std::thread([this,q,done] {
+                    execute_query(q);
+                    done->store(true); wake.notify_all();
+                }),done});
+            } catch(const std::exception &e) {
+                q->state="failed";q->detail=e.what();q->finished_ms=now_ms();scheduling_queue.close(q->ticket);
             }
+        }
+    }
+    void execute_query(const std::shared_ptr<Query> &q) {
+        {
+            std::lock_guard<std::mutex> guard(mutex);
+            if(q->cancel_accepted)return;
+            q->state="running";q->phase="planning";q->started_ms=now_ms();
+        }
+        try {
+            std::optional<PreparedClusterWrite> writing;
+            if(q->insert_target){writing=write_resolver({*q->bound_plan,q->insert_target},q->partitions,q->principal,q->id);require(bool(writing->publish),"missing write publication callback");}
+            const auto plan=writing?writing->plan:q->bound_plan ? plan_resolver(*q->bound_plan,q->partitions,q->principal) : compiler(q->sql,q->partitions);
+            auto execution=std::make_shared<NetworkCoordinator>(root/q->id,std::vector<Endpoint>{},options,scheduling_queue.scheduling(q->ticket,registry.scheduling()),task_scheduler);
+            {
+                std::lock_guard<std::mutex> guard(mutex);
+                q->execution=execution;q->phase="execution";q->execution_plan=describe_plan(plan);
+                if (q->cancel_accepted || stopping) execution->request_cancel();
+            }
+            if(writing) {
+                auto selected=execution->execute_table(plan);
+                {
+                    std::unique_lock<std::mutex> guard(mutex);
+                    wake.wait(guard,[&] { return q->cancellation_checks==0; });
+                    if(q->cancel_accepted || stopping)throw Cancelled();
+                    q->publishing=true;q->phase="publication";
+                }
+                // No Query mutex held across the native transaction RPC. Once
+                // publishing is set, cancel/lease/shutdown cannot claim rollback.
+                auto result=writing->publish(selected,execution->query_id());
+                require(result.operation==q->id && result.table_id==q->insert_target->snapshot->table_id &&
+                        result.revision>q->insert_target->snapshot->catalog_revision,"write confirmation mismatch");
+                encode_write_result(result);
+                std::lock_guard<std::mutex> guard(mutex);
+                q->write_result=std::move(result);q->state="succeeded";q->phase="result";q->publishing=false;
+                q->finished_ms=now_ms();scheduling_queue.close(q->ticket);q->execution.reset();
+                return;
+            }
+            Schema result_schema;
+            if(q->bound_plan) {
+                const auto stage=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id==plan.result_stage;});
+                require(stage!=plan.stages.end(),"missing result stage");
+                result_schema=stage_output_schema(*stage,plan.result_port);validate_schema(result_schema);
+                require(plan.result_sql=="SELECT * FROM input","typed result projection must be in plan");
+            }
+            const auto result=execution->execute(plan);
+            std::lock_guard<std::mutex> guard(mutex);
+            // execute() returned only after successful publication. Consumer
+            // expiry/shutdown may discard the result, never cancel that fact.
+            q->phase="result";
+            if (!q->expired && !stopping) {
+                const auto fingerprint=fingerprint_local_file(result);
+                q->key="result-"+token(); q->bytes=fingerprint.bytes; q->sha256=fingerprint.sha256;
+                server->publish(q->key,result);
+            }
+            q->result_schema=std::move(result_schema);q->state="succeeded";
+            q->finished_ms=now_ms();
+            scheduling_queue.close(q->ticket);
+            q->execution.reset();
+        } catch (const std::exception &e) {
+            std::lock_guard<std::mutex> guard(mutex);
+            q->finished_ms=now_ms();
+            if(auto typed=dynamic_cast<const ClusterQueryError *>(&e))q->sqlstate=typed->sqlstate;
+            else if(q->publishing)q->sqlstate="08007";
+            q->publishing=false;
+            q->state=(q->cancel_accepted || dynamic_cast<const Cancelled *>(&e)) ? "cancelled" : "failed";
+            q->detail=std::string(e.what()).substr(0,4096);
+            scheduling_queue.close(q->ticket);q->execution.reset();
         }
     }
 };

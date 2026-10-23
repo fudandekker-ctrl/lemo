@@ -96,11 +96,15 @@ try:
     cli('cluster-submit',address,'before-join','--sql','slow',ok=False)
     # Admission order alone does not block capacity while an earlier compiler waits.
     cli('cluster-submit',address,'gated','--sql','gated')
+    cli('cluster-submit',address,'gated-second','--sql','gated')
+    wait(lambda: state(address,'gated')=='running' and state(address,'gated-second')=='running')
+    # Both earlier callers are blocked in the real fixture compiler. A third
+    # query must finish before either gate opens, not just eventually converge.
     cli('cluster-submit',address,'bypass-idle','--sql','fast')
     finish(address,'bypass-idle')
-    assert state(address,'gated')=='running'
+    assert state(address,'gated')=='running' and state(address,'gated-second')=='running'
     (root/'release-gate').touch()
-    finish(address,'gated')
+    finish(address,'gated'); finish(address,'gated-second')
     # Freeze membership admission until both ready sets are visible; this also
     # checks FIFO when the eligible node set changes between scheduler polls.
     initial=members(address)
