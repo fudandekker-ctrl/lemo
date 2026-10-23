@@ -55,6 +55,21 @@ int main(){
         check(wait(stale.get(),error)==-1 && !strcmp(error.sqlstate,"0A000") && resolved==1,"changed schema submitted stale plan");stale.reset();
         RpcClient client(master.endpoint(),1000);const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
         while(client.service(cluster_request("diagnostics")).find("CSPARK_QUERIES 1 0")==std::string::npos){check(std::chrono::steady_clock::now()<deadline,"session cleanup retained Query");std::this_thread::sleep_for(std::chrono::milliseconds(20));}
+        {
+            ClusterQueryService limited({"127.0.0.1",0},"127.0.0.1",root/"limited-master",{}, {},5000,
+                [&](const BoundPlan &p,uint32_t partitions,const std::string &){
+                    return lower_bound_plan(p,{{"orders",TableDefinition({file},raw_schema())}},partitions);
+                },QueryConsumptionOptions{2500,20,0},
+                [&](const std::vector<std::string> &,const std::string &){return std::vector<BoundPlan>{plan};});
+            WorkerServer limited_worker({"127.0.0.1",0},"127.0.0.1",root/"limited-worker");limited_worker.start();
+            WorkerRegistration limited_registration(limited.endpoint(),limited_worker,50);
+            const auto limited_endpoint=limited.endpoint().str();
+            Session quota(cspark_pg_session_start(limited_endpoint.c_str(),wire.c_str(),"reader",2,3,256,&error),cspark_pg_session_free);
+            check(bool(quota),error.message);
+            check(wait(quota.get(),error)==-1 && !strcmp(error.sqlstate,"54000") &&
+                std::string(error.message).find("capacity exhausted")!=std::string::npos,"fetch SQLSTATE lost across frontend C ABI");
+            quota.reset();
+        }
         std::cout<<"PASS async frontend C ABI to real master/Worker, bounded batches, idle-Portal heartbeat, source refresh/schema fence and cleanup\n";
     }catch(const std::exception &e){std::cerr<<e.what()<<" artifacts="<<root<<'\n';return 1;}
     fs::remove_all(root);return 0;

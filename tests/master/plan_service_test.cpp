@@ -88,7 +88,7 @@ int main() {
         check(opened==call("open_result 1 \"query\" \"cursor\" 1 256"),"open retry");
         rejects([&]{call("open_result 1 \"query\" \"other\" 1 256");});
         rejects([&]{call("release \"query\"");});
-        rejects([&]{call("fetch_batch 1 \"query\" \"cursor\" 1");});
+        rejects([&]{decode_result_batch(call("fetch_batch 1 \"query\" \"cursor\" 1"),descriptor.limits);});
         const auto batch=call("fetch_batch 1 \"query\" \"cursor\" 0");
         check(batch==call("fetch_batch 1 \"query\" \"cursor\" 0"),"fetch response replay");
         const auto decoded=decode_result_batch(batch,descriptor.limits);
@@ -98,7 +98,7 @@ int main() {
         rejects([&]{call("fetch_batch 1 \"query\" \"cursor\" 0");});
         rejects([&]{call("fetch_batch 1 \"query\" \"cursor\" 2");});
         check(call("close_result 1 \"query\" \"cursor\"")=="closed" && call("close_result 1 \"query\" \"cursor\"")=="closed","idempotent close");
-        rejects([&]{call("fetch_batch 1 \"query\" \"cursor\" 1");});
+        rejects([&]{decode_result_batch(call("fetch_batch 1 \"query\" \"cursor\" 1"),descriptor.limits);});
         check(call(request)=="accepted" && resolutions==1,"terminal replay created another query");
         check(call("release \"query\"")=="released" && call("release \"query\"")=="released","query release not idempotent");
         rejects([&]{call(request);});
@@ -160,9 +160,9 @@ int main() {
             const auto status=await_terminal(id);
             check(status.state=="succeeded","budget query execution failed unexpectedly");
             call("open_result 1 "+quote(id)+" \"held\" 1 256");
-            try {call("fetch_batch 1 "+quote(id)+" \"held\" 0");}
-            catch(const std::exception &e) {
-                check(std::string(e.what()).find("capacity exhausted")!=std::string::npos &&
+            try {decode_result_batch(call("fetch_batch 1 "+quote(id)+" \"held\" 0"),{1,256});}
+            catch(const ResultFetchError &e) {
+                check(e.sqlstate=="54000" && std::string(e.what()).find("capacity exhausted")!=std::string::npos &&
                     !fs::exists(session/id/"result-fetch"),"capacity rejection started a partition download");
                 check(decode_query_status(call("query_status "+quote(id))).state=="succeeded","consumer failure changed execution success");
                 call("close_result 1 "+quote(id)+" \"held\"");
@@ -200,14 +200,14 @@ int main() {
                 const auto response=call("fetch_batch 1 \"lost-result\" \"lost\" "+std::to_string(sequence));
                 check(!decode_result_batch(response,{3,512}).end,"missing remote partition silently skipped");
                 last=response;last_sequence=sequence;
-            } catch(const std::exception &e) {
-                check(std::string(e.what()).find("lease")!=std::string::npos,"wrong remote loss failure");failed=true;break;
+            } catch(const ResultFetchError &e) {
+                check(e.sqlstate=="08006" && std::string(e.what()).find("lease")!=std::string::npos,"wrong remote loss failure");failed=true;break;
             }
         }
         check(failed && remote.stats().executions==executions && decode_query_status(call("query_status \"lost-result\"")).state=="succeeded",
             "remote consumer loss recomputed or changed execution outcome");
         check(call("fetch_batch 1 \"lost-result\" \"lost\" "+std::to_string(last_sequence))==last,"remote loss broke last batch replay");
-        rejects([&]{call("fetch_batch 1 \"lost-result\" \"lost\" "+std::to_string(last_sequence+1));});
+        rejects([&]{decode_result_batch(call("fetch_batch 1 \"lost-result\" \"lost\" "+std::to_string(last_sequence+1)),{3,512});});
         call("close_result 1 \"lost-result\" \"lost\"");call("release \"lost-result\"");
         std::cout<<"PASS owned plan submission without SQL compiler, exact replay, fixed source execution, identity conflicts and release\n";
     } catch(const std::exception &error) {std::cerr<<error.what()<<" artifacts="<<root<<'\n';return 1;}

@@ -13,6 +13,24 @@ unsigned unhex(char c) {
     require((c>='0' && c<='9') || (c>='a' && c<='f'),"invalid value encoding");
     return c<='9'?c-'0':c-'a'+10;
 }
+bool valid_error_state(const std::string &state) {
+    if(state.size()!=5 || state=="00000")return false;
+    for(const auto c:state)if(!((c>='0' && c<='9') || (c>='A' && c<='Z')))return false;
+    return true;
+}
+}
+std::string encode_result_error(const ResultFetchError &error) {
+    const std::string message=error.what();
+    require(valid_error_state(error.sqlstate) && message.size()<=4096 && message.find('\0')==std::string::npos,"invalid result error");
+    std::ostringstream out;out<<"CSPARK_RESULT_ERROR 1 "<<error.sqlstate<<' '<<std::quoted(message)<<'\n';
+    return out.str();
+}
+ResultFetchError decode_result_error(const std::string &wire) {
+    require(wire.size()<=16384 && wire.find('\0')==std::string::npos,"result error size/NUL");
+    std::istringstream in(wire);std::string magic,version,state;
+    require(bool(in>>magic>>version>>state) && magic=="CSPARK_RESULT_ERROR" && version=="1" && valid_error_state(state),"result error version/state");
+    auto message=wire_text::quoted(in);require(message.size()<=4096,"result error message size");wire_text::finish(in);
+    return ResultFetchError(state,message);
 }
 std::string encode_result_descriptor(const ResultDescriptor &d) {
     require(!d.schema.empty() && d.schema.size()<=10000,"descriptor width");
@@ -55,7 +73,9 @@ std::string encode_result_batch(const ResultBatch &batch,const ResultLimits &lim
     out+="end_batch\n";require(out.size()<=limits.bytes,"byte limit");return out;
 }
 ResultBatch decode_result_batch(const std::string &wire,const ResultLimits &limits) {
-    limits.validate();require(wire.size()<=limits.bytes && wire.find('\0')==std::string::npos,"payload size/NUL");
+    limits.validate();
+    if(wire.rfind("CSPARK_RESULT_ERROR ",0)==0)throw decode_result_error(wire);
+    require(wire.size()<=limits.bytes && wire.find('\0')==std::string::npos,"payload size/NUL");
     std::istringstream in(wire);auto word=[&] {std::string s;require(bool(in>>s),"truncated payload");return s;};
     auto tag=[&](const char *s){require(word()==s,"unexpected field");};
     auto number=[&](uint64_t max){return wire_text::integer(word(),max);};

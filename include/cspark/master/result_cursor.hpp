@@ -32,6 +32,7 @@ private:
     std::shared_ptr<ParquetResultStream> stream_;
     std::optional<ResultRow> pending_;
     std::string last_, failure_;
+    std::string failure_state_;
     uint64_t next_ = 0;
     bool ended_ = false;
     std::atomic<bool> stopping_{false}, closed_{false};

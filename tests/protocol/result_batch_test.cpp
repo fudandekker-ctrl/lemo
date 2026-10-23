@@ -20,6 +20,21 @@ int main() {
         check(decode_result_batch(encode_result_batch(empty,limits),limits).rows.empty());
         ResultDescriptor descriptor{"result-test",{{1,"n",{},true}},{3,256}};
         check(decode_result_descriptor(encode_result_descriptor(descriptor)).schema==descriptor.schema);
+        const ResultFetchError capacity("54000",std::string(4096,'"'));
+        const auto error_wire=encode_result_error(capacity);
+        check(error_wire.size()>limits.bytes && decode_result_error(error_wire).sqlstate=="54000");
+        bool typed=false;
+        try {decode_result_batch(error_wire,limits);}
+        catch(const ResultFetchError &e) {typed=e.sqlstate=="54000" && std::string(e.what())==capacity.what();}
+        check(typed);
+        rejects([&]{encode_result_error(ResultFetchError("00000","invalid success state"));});
+        rejects([&]{encode_result_error(ResultFetchError("abcde","lowercase state"));});
+        rejects([&]{encode_result_error(ResultFetchError("54000",std::string(4097,'x')));});
+        rejects([&]{decode_result_error(error_wire+"tail");});
+        rejects([&]{decode_result_error("CSPARK_RESULT_ERROR 2 54000 \"bad version\"");});
+        rejects([&]{decode_result_error("CSPARK_RESULT_ERROR 1 54000 not-quoted");});
+        rejects([&]{decode_result_error(error_wire+std::string(1,'\0'));});
+        rejects([&]{decode_result_error(std::string(16385,'x'));});
         descriptor.schema[0].name=std::string(16385,'x');rejects([&]{encode_result_descriptor(descriptor);});
         rejects([&]{limits={0,256};limits.validate();});
         std::cout<<"PASS bounded typed batch framing, exact bytes, NULL/empty/binary Unicode values, sequence and malformed wire\n";

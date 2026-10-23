@@ -29,6 +29,7 @@ void error(CsparkPgError *out,const char *state,const char *message) noexcept {
 }
 template<class F> void *guard(CsparkPgError *out,F action) noexcept {
     try{return action();}catch(const GatewayError &e){error(out,e.state.c_str(),e.what());}
+    catch(const ResultFetchError &e){error(out,e.sqlstate.c_str(),e.what());}
     catch(const std::bad_alloc &){error(out,"53200","frontend allocation failed");}
     catch(const NetworkError &e){error(out,"08006",e.what());}
     catch(const WorkerBusy &e){error(out,"53300",e.what());}

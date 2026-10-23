@@ -26,7 +26,7 @@ PG SELECT 现在发送 `submit_cursor_plan 1 "request-id" PARTITIONS "principal"
 
 ResultCursor 按清单顺序逐分区获取：首次需要一个分区时先申请共享额度、确认/续租原 Worker 进程代的保留，再下载到当前查询 result-fetch，校验 bytes/SHA 后才交给单文件 DuckDB 流。下载及摘要均响应游标关闭；跳过空分区前也先关闭流、删除副本并归还额度。每查询最多保留一个下载分区，一个 chunk、一个待发行和上次编码批次；同序号重放不重新下载。关闭先中断/等待取数，再删除剩余本地副本。消费中发现缺文件、进程代变化、租约失效、摘要错误或资源不足会令该游标粘性失败，不能跳过行或重新执行；已返回的上一批仍按原序号精确重放，查询执行成功事实不变。
 
-当前服务共享本地 payload 预算默认 8 GiB，QueryConsumptionOptions.result_staging_bytes 或 --result-staging-bytes 可覆盖，0 拒绝非空分区的消费。每次完整分区下载前申请，不等待其他消费者；不足在 fetch 时返回容量错误，查询仍可处于 succeeded，当前游标不会在容量恢复后跳过失败重试。EOF/Close 只有在流关闭且副本目录删除成功后才归还额度，删除失败保留到查询清理重试。文件系统可用空间另外检查，不是物理空间预留；单个分区仍须完整落地且不能超过本地剩余额度，尚未分块传输 Parquet 分区。当前消费错误沿既有 RPC 异常路径交给 frontend，不等同于执行状态里的 SQLSTATE 54000。
+当前服务共享本地 payload 预算默认 8 GiB，QueryConsumptionOptions.result_staging_bytes 或 --result-staging-bytes 可覆盖，0 拒绝非空分区的消费。每次完整分区下载前申请，不等待其他消费者；不足在 fetch 时返回容量错误，查询仍可处于 succeeded，当前游标不会在容量恢复后跳过失败重试。EOF/Close 只有在流关闭且副本目录删除成功后才归还额度，删除失败保留到查询清理重试。文件系统可用空间另外检查，不是物理空间预留；单个分区仍须完整落地且不能超过本地剩余额度，尚未分块传输 Parquet 分区。容量错误通过独立消费错误响应传递 54000，不改变 query_status 的 succeeded/空 SQLSTATE。
 
 Worker 保留独立于本地暂存预算，默认各 Worker 8 GiB/4096 条，初始 TTL 1 小时。活跃消费由服务每约 10 分钟按 Worker/query 批量续租；续租失败约 1 分钟后重试，逐分区下载前也单独确认/续租。只有用户操作续租服务消费期限；后台 Worker 续租不延长无人消费查询。显式 release/消费过期停止本地读取后，锁外尝试按 Worker 批量释放保留，再删除本地查询目录；远端通信或排空不确定时 Worker 继续计账至 TTL 回收，Master 本地 released 不宣称远端物理删除已确认。服务关闭保留发布目录供人工恢复，未续租 Worker 仍会到期；不支持 Worker 重启后的保留重建或持久游标偏移恢复。
 
@@ -49,6 +49,8 @@ CSPARK_CLUSTER 1 close_result 1 "request-id" "cursor-id"
 仅自有计划产生的显式 Schema 结果可打开；结果投影必须已纳入计划。每查询一个消费游标，同 ID/同限制 Open 重放返回不可变 descriptor（结果 token、完整字段 ID/名称/类型/精度/标度/可空性、协商限制）。不同游标/限制或关闭后重开拒绝；Close 幂等，Release 在游标关闭前拒绝。
 
 Fetch 从序号 0 起。只接受下一序号或最近一次序号；最近批次原样重放以处理响应丢失，跳号、旧序号和终止批次之后继续拉取拒绝。下一批次隐式确认上批，最多保留一个编码批次、一个待发行和一个 DuckDB chunk。结果读取使用 master 独立连接、共享 64 MB 实例；不在全局 Query 锁下取数。Close 中断本连接并同步清理，不影响其他连接。精确 wire 行/字节双限制，超大单行显式报错，错误后不会跳过坏行继续。
+
+Fetch 的数据读取失败返回 `CSPARK_RESULT_ERROR 1 SQLSTATE "message"`，这是消费响应而非 Query 执行失败、数据批次或 EOF。message 最多 4096 字节，wire 最多 16 KiB，独立于协商的数据批次字节上限；SQLSTATE 必须五位大写字母/数字且非 00000，版本/尾部/引号/NUL/上限严格校验。decode_result_batch 在识别该响应后抛出带状态的 ResultFetchError，PG 网关保留状态到 C ABI。Master 本地分区容量不足为 54000，远端租约/传输失效为 08006，取消为 57014，分配失败为 53200，已有非法参数为 0A000，不能精确归因的错误保持 XX000；不从消息字符串猜码，也不据此自动重算。游标保留错误状态及最多 4096 字节消息，包含空消息；后续同失败序号保持同类型失败，之前成功的最后批次仍可重放。请求序号/身份等畸形控制请求仍按原 RPC 错误处理。
 
 `CSPARK_RESULT_BATCH 1` 携带序号、列数、end 及 rows；end 可随最后一批数据或空批返回。NULL 和空串分别编码，非 NULL 是规范文本的十六进制字节；SQL 类型由 descriptor 决定。最大 1024 行/1 MiB，最小 256 B。字符串中的 NUL 能穿过该中立传输层，但 PG 类型是否可表示须由 PG 入口另行拒绝。
 

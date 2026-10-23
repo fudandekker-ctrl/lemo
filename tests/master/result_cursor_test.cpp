@@ -74,6 +74,14 @@ int main() {
         downloading.close();bool cancelled=false;
         try {fetching.get();}catch(const Cancelled &){cancelled=true;}
         check(cancelled && downloading.closed());
+        unsigned failed_loads=0;
+        ResultCursor empty_error(instance,std::vector<std::string>(1),descriptor,
+            [&](size_t,const std::function<void()> &)->std::string {++failed_loads;throw ResultFetchError("08006","");});
+        for(unsigned i=0;i<2;++i) {
+            bool typed=false;try {empty_error.fetch(0);}catch(const ResultFetchError &e){typed=e.sqlstate=="08006" && std::string(e.what()).empty();}
+            check(typed);
+        }
+        check(failed_loads==1);empty_error.close();
         ResultCursor broken(instance,std::vector<std::string>{empty.string(),(root/"missing.parquet").string()},descriptor);
         rejects([&]{broken.fetch(0);});rejects([&]{broken.fetch(0);});broken.close();
         std::cout<<"PASS bounded multi-batch cursor, exact lost-response replay, order, NULL/UTF8, EOF, close and failed-row retention\n";

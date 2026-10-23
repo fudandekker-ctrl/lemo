@@ -173,7 +173,7 @@ struct ClusterQueryService::Impl {
             require(q->result_reserved==0,"previous result partition cleanup incomplete");
             file=q->remote_files[index];
             if(file.bytes>consumption.result_staging_bytes-result_reserved)
-                throw ClusterQueryError("54000","result partition staging capacity exhausted");
+                throw ResultFetchError("54000","result partition staging capacity exhausted");
             result_reserved+=file.bytes;q->result_reserved=file.bytes;
         }
         const auto directory=root/q->id/"result-fetch";
@@ -182,7 +182,10 @@ struct ClusterQueryService::Impl {
             check();fs::create_directories(directory);
             require(fs::space(directory).available>=file.bytes,"insufficient result partition filesystem space");
             NetworkClient client(file.owner,std::max(3000,options.rpc_timeout_ms));
-            client.renew_result(file.incarnation,file.key,3600000);check();
+            try {client.renew_result(file.incarnation,file.key,3600000);}
+            catch(const std::bad_alloc &) {throw;}
+            catch(const std::exception &e) {throw ResultFetchError("08006",std::string("result lease unavailable: ")+e.what());}
+            check();
             client.download(file.key,file.bytes,path,check);
             const auto actual=fingerprint_local_file(path,check);
             require(actual.bytes==file.bytes && actual.sha256==file.sha256,"remote result partition changed");
@@ -411,7 +414,11 @@ struct ClusterQueryService::Impl {
                 require(q.cursor && q.cursor_id==cursor_id,"unknown result cursor");cursor=q.cursor;
             }
             if(command=="open_result")return encode_result_descriptor(cursor->descriptor());
-            if(command=="fetch_batch")return cursor->fetch(sequence);
+            if(command=="fetch_batch") {
+                try {return cursor->fetch(sequence);}
+                catch(const ResultFetchError &e) {return encode_result_error(e);}
+                catch(const Cancelled &e) {return encode_result_error(ResultFetchError("57014",e.what()));}
+            }
             cursor->close();return "closed";
         }
         require(command=="status" || command=="query_status" || command=="cancel" || command=="release","unknown command");

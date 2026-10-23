@@ -1,5 +1,6 @@
 #include "cspark/master/result_cursor.hpp"
 #include "cspark/common/wire_text.hpp"
+#include "cspark/transport/endpoint.hpp"
 
 namespace cspark {
 ResultCursor::ResultCursor(std::shared_ptr<DuckDBInstance> instance, std::string file, ResultDescriptor descriptor)
@@ -16,10 +17,10 @@ void ResultCursor::release_file() {
 }
 std::string ResultCursor::fetch(uint64_t sequence) {
     std::lock_guard<std::mutex> guard(mutex_);
-    wire_text::require(!stopping_,"cursor closed");
+    if(stopping_)throw Cancelled();
     if(!last_.empty() && sequence==next_-1)return last_;
     wire_text::require(sequence==next_ && !ended_,"cursor sequence gap/stale/EOF");
-    wire_text::require(failure_.empty(),failure_);
+    if(!failure_state_.empty())throw ResultFetchError(failure_state_,failure_);
     try {
         ResultBatch batch;batch.sequence=sequence;batch.columns=descriptor_.schema.size();
         // Reserve a conservative maximum framing length, including uint64 sequence
@@ -55,7 +56,16 @@ std::string ResultCursor::fetch(uint64_t sequence) {
         if(ended_)std::atomic_store(&stream_,std::shared_ptr<ParquetResultStream>{});
         return last_;
     } catch(const std::exception &e) {
-        failure_=e.what();if(stream_)stream_->request_stop();throw;
+        failure_=std::string(e.what()).substr(0,4096);
+        if(const auto typed=dynamic_cast<const ResultFetchError *>(&e))failure_state_=typed->sqlstate;
+        else if(dynamic_cast<const Cancelled *>(&e))failure_state_="57014";
+        else if(dynamic_cast<const NetworkError *>(&e))failure_state_="08006";
+        else if(dynamic_cast<const std::bad_alloc *>(&e))failure_state_="53200";
+        else if(dynamic_cast<const std::invalid_argument *>(&e))failure_state_="0A000";
+        else failure_state_="XX000";
+        if(stream_)stream_->request_stop();
+        if(dynamic_cast<const Cancelled *>(&e))throw;
+        throw ResultFetchError(failure_state_,failure_);
     }
 }
 void ResultCursor::close() {
