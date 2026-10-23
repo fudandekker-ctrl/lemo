@@ -26,4 +26,4 @@ CMake、src/include、标准设计与模块说明自动合并；冲突仅在开�
 
 日志 `runs/network-timing/`：build.log、merge-short.log、before.log、before-timings.txt、timings.json、configure-final.log、build-optimized.log、session-check.log（原失败）、session-check-fixed.log、after.log、optimized.xml、registered.json。源工作树三个交付目录共 9 份验证日志已保存在 `runs/network-timing/source-evidence/`；不备份无关依赖或生成数据。
 
-已验证三个提交均为 main 祖先、源工作树无未提交修改；提交本轮代码/文档并确认 main 干净后，按授权清理源分支/worktree。其他工作树保留。macOS ARM64、本地/回环，未验证 Linux、物理多机、异步镜像或新 Shuffle 能力。
+已验证三个提交均为 main 祖先、源工作树无未提交修改；优化提交 `774ed46` 后再次确认 main 与源工作树干净、源 HEAD 为 `6c7e83c`，已删除 `codex/master-dag-boundaries` 分支及 `/Users/dekker/.codex/worktrees/73cc/cspark`。必要日志先行保留，其他工作树保留。macOS ARM64、本地/回环，未验证 Linux、物理多机、异步镜像或新 Shuffle 能力。

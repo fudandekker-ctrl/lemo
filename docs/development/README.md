@@ -56,7 +56,7 @@ P06、C03、P07 和 Worker 输入预扫描移除均已完成并合入 main；控
 ## 3. 下一步
 
 1. 本轮合并与网络测试优化完成；短测 7/7、最终 fixture/网络项 2/2 通过。只做用户授权的短验收及单项诊断，未跑全仓库大回归，见[记录](../work-items/master-dag-integration.md)。
-2. 三个源提交均完整进入 main；先保留必要验证日志，再在 main 干净后清理 codex/master-dag-boundaries 和 73cc/cspark；其他 worktree 保留，不 push。
+2. 三个源提交均完整进入 main；已备份必要验证日志，并在确认 main/源工作树干净后清理 codex/master-dag-boundaries 和 73cc/cspark；其他 worktree 保留，不 push。
 3. 异步镜像、全局调度、Shuffle 重构及其他 S03—S07 内容没有因本次合并而启动。
 
 ## 4. 待办与能力缺口

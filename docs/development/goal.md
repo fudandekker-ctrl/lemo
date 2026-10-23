@@ -4,4 +4,4 @@
 
 完成：全目标构建/模块边界通过，短验收 7/7（16.61 秒）；网络分段诊断发现 SQL 组反复准备私有 PG 占约 91%，复用一次测试会话并重建每次映射，network_cluster 46.38 秒、session 等价/隔离 5.40 秒通过。未减少 SQL、断言、分区或故障覆盖，未跑全仓库大回归。
 
-记录见[交付](../work-items/master-dag-integration.md)。提交并确认 main 干净后清理已合入源分支/worktree，保留日志，不 push；不启动异步镜像、全局调度或 Shuffle 重构。
+记录见[交付](../work-items/master-dag-integration.md)。优化提交后确认 main 干净，已备份日志并清理该源分支/worktree，未 push；不启动异步镜像、全局调度或 Shuffle 重构。
