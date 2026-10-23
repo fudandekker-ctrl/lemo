@@ -92,6 +92,9 @@ cspark_module(cspark_master src/master/cluster/registry.cpp src/master/query/que
   src/master/recovery/coordinator_checkpoint.cpp src/master/recovery/execution_context.cpp)
 target_link_libraries(cspark_master PUBLIC cspark_master_planning cspark_worker_client cspark_executor)
 
+cspark_module(cspark_metadata_client src/catalog/metadata_client.cpp)
+target_link_libraries(cspark_metadata_client PUBLIC cspark_common cspark_transport)
+
 # Metadata, table-format adapters and existing transaction implementation.
 cspark_module(cspark_catalog src/catalog/catalog.cpp src/catalog/catalog_service.cpp)
 target_link_libraries(cspark_catalog PUBLIC cspark_common cspark_transport cspark_storage_base PRIVATE SQLite::SQLite3)
@@ -102,8 +105,8 @@ cspark_module(cspark_transaction src/transaction/append.cpp src/transaction/file
 target_link_libraries(cspark_transaction PUBLIC cspark_table)
 
 # Current cross-role convenience entry points, not role-owned services.
-cspark_module(cspark_entry src/cli/sql_execution.cpp src/cli/insert_execution.cpp)
-target_link_libraries(cspark_entry PUBLIC cspark_frontend cspark_master cspark_transaction)
+cspark_module(cspark_entry src/cli/sql_execution.cpp src/cli/insert_execution.cpp src/cli/metadata_execution.cpp)
+target_link_libraries(cspark_entry PUBLIC cspark_frontend cspark_master cspark_transaction cspark_metadata_client)
 add_executable(cspark src/cli/main.cpp src/cli/cluster.cpp)
 target_link_libraries(cspark PRIVATE cspark_entry cspark_worker)
 target_compile_options(cspark PRIVATE -Wall -Wextra -Wpedantic)
@@ -192,6 +195,11 @@ if(BUILD_TESTING)
   add_executable(scan_test tests/table/scan_test.cpp)
   target_link_libraries(scan_test PRIVATE cspark_transaction cspark_entry)
   target_compile_options(scan_test PRIVATE -Wall -Wextra -Wpedantic)
+  set(CSPARK_METADATA_BINARY "${CMAKE_SOURCE_DIR}/.deps/metadata-build/cspark-metadata" CACHE FILEPATH "Isolated C++23 metadata service")
+  if(CSPARK_S3_TEST_PYTHON AND EXISTS "${CSPARK_METADATA_BINARY}")
+    add_test(NAME metadata_loop COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_metadata_loop.py" $<TARGET_FILE:cspark> "${CSPARK_METADATA_BINARY}")
+    set_tests_properties(metadata_loop PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE)
+  endif()
   if(CSPARK_S3_TEST_PYTHON)
     add_test(NAME pg_resident_catalog COMMAND "${CSPARK_S3_TEST_PYTHON}" "${CMAKE_SOURCE_DIR}/scripts/test_pg_resident_catalog.py" $<TARGET_FILE:cspark> "${CSPARK_PG_FRONTEND_DEPS}" $<TARGET_FILE:cspark_pg> "${CMAKE_SOURCE_DIR}/.deps/duckdb_extensions")
     set_tests_properties(pg_resident_catalog PROPERTIES TIMEOUT 120)

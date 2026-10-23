@@ -57,6 +57,28 @@ TaskSpec plan_task_spec(const ExecutionPlan &plan, const PlanStage &stage, const
 std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
     require(!plan.stages.empty() && plan.stages.size() <= 10000, "invalid stage count");
     require(plan.result_sql == "SELECT * FROM input", "typed result collection cannot compute SQL");
+    auto sink = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id==plan.result_stage;});
+    if(sink!=plan.stages.end() && sink->operation==TaskOperation::WriteTable){
+        require(plan.result_port==0 && sink->tasks.size()==1 && !sink->local_plan && sink->exchanges.empty() &&
+            sink->dataset_input==DatasetInputKind::None && !sink->explicit_read_sets && sink->partition_key.empty() &&
+            sink->right_input_schema.empty(), "invalid typed table sink");
+        const auto &task=sink->tasks.front();require(!task.inputs.empty() && !task.left_input_count && !task.output_partition &&
+            task.input_ports.empty() && task.output_ports.empty(), "invalid table sink task");
+        require(task.inputs.front().producer.has_value(), "table sink requires selected producer blocks");
+        const auto first=*task.inputs.front().producer;
+        ExecutionPlan prefix=plan;prefix.stages.erase(prefix.stages.begin()+std::distance(plan.stages.begin(),sink));
+        require(std::all_of(prefix.stages.begin(),prefix.stages.end(),[&](const auto &s){return s.operation==TaskOperation::LocalPlan && s.id!=sink->id;}),"only a terminal table sink may follow typed stages");
+        prefix.result_stage=first.stage_id;prefix.result_port=first.port;
+        auto order=validate_typed_execution_plan(prefix);
+        auto parent=std::find_if(prefix.stages.begin(),prefix.stages.end(),[&](const auto &s){return s.id==first.stage_id;});
+        require(parent!=prefix.stages.end() && stage_output_schema(*parent,first.port)==sink->input_schema,"table sink input schema mismatch");
+        std::set<Block> reads;
+        for(const auto &input:task.inputs){require(input.file.empty() && input.uri.empty() && !input.empty && input.producer.has_value(),"table sink mixes external sources");const auto r=*input.producer;
+            require(r.stage_id==first.stage_id && r.port==first.port && reads.emplace(r.task_id,r.port,r.partition).second,"table sink duplicate or foreign producer");}
+        require(reads==blocks(*parent,first.port),"incomplete table sink gather");
+        validate_task_spec(plan_task_spec(plan,*sink,task,{"validate",sink->id,task.id,0},"/validate"));
+        order.push_back(sink->id);return order;
+    }
     std::map<uint32_t, const PlanStage *> stages;
     std::map<uint32_t, std::pair<uint32_t, const PlanExchange *>> exchanges;
     std::map<std::pair<uint32_t,uint32_t>, const PlanTask *> tasks;

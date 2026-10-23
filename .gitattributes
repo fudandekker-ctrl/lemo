@@ -1,0 +1,2 @@
+# Preserve upstream third-party legal texts verbatim, including their whitespace.
+services/catalog/licenses/* -whitespace

@@ -56,6 +56,12 @@ CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 及 PG 
 
 现有 `compile_sql` 是入口层组合接口，声明在 `cli/sql_execution.hpp`；`bind_sql` 留在 frontend 并通过 libpq 连接常驻服务，`lower_bound_plan` 归 master。`cli/insert_execution.hpp` 封装现有执行结果、查询恢复与表提交的组合过程；`transaction/append.hpp` 保留表提交自身的接口。
 
+## iceberg-cpp 独立构建
+
+`services/catalog/CMakeLists.txt` 单独拥有 `src/catalog/iceberg/{sqlite_store,catalog_manager}.cpp` 和 `src/transaction/iceberg/service.cpp`，构建 C++23 的 `cspark_iceberg_store`、`cspark_iceberg_service` 与常驻 `cspark-metadata`。Catalog 管理名称/身份；TM 服务拥有读写生命周期并直接调用 iceberg-cpp。`catalog/metadata_client.hpp` 是 C++17 RPC 接口，`cli/metadata_execution.cpp` 组合 frontend、master 和客户端；master/Worker 不链接 Catalog/TM 实现。
+
+主构建和独立构建共用的 common Schema、元信息客户端、文件指纹/不可变发布及 transport 源码分别在两套工具链编译，库对象不跨 C++ 标准库边界。源码归属检查只对这些明确列出的基础源码允许两个工具链构建，其他实现仍要求唯一构建归属。实际能力和验证限制见 [iceberg-cpp 接入](iceberg-cpp.md)。
+
 ## master 基础接口
 
 - `master/resources.hpp`：现有 `SchedulingWorker` 与 `SchedulingHooks` 的唯一值定义；注册表提供发现、预留、释放、注册有效性、围栏验收与查询结束回调。调用方须保证注册表生命周期覆盖这些回调的使用。

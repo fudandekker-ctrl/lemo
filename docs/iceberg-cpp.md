@@ -1,0 +1,118 @@
+# C++ Catalog / TM 单语句、单表读写
+
+更新：2026-10-23。目标架构以 [标准设计](design/README.md) 为准。本页记录接入范围、使用协议、恢复条件和验证边界。
+
+## 实现范围
+
+Catalog/TM 是独立 C++23 进程 `cspark-metadata`。现有 frontend、master、Worker 保持 C++17，通过版本化 RPC 连接；运行链路不启动 Python 或 JVM，也不在两套 C++ 标准库之间传递对象或异常。
+
+当前闭环为**本地持久存储、无分区 Iceberg v2、单语句单目标表**：
+
+- Doris 风格 Catalog → Namespace → Table/Column 组织；Catalog 的稳定 ID 与名称双索引、启动重建、重复检查、注册/改名/卸载与配置版本。必要管理流程按固定 Doris CatalogMgr 适配，持久化改用 SQLite；不移植 Env、Java FE 日志、Tablet/Replica 或 Doris 存储事务。
+- 直接调用 iceberg-cpp SqlCatalog、TableMetadata、固定 metadata/snapshot 扫描、FastAppend、多个有效 Task 文件的 MergeAppend、全表 Overwrite 和单表 Transaction。重试/requirements/updates/manifest/snapshot 算法由上游库执行。
+- master 用既有调度器执行类型化 SELECT，再接 WriteTable 终端。Worker 生成带目标字段 ID 的 Parquet；master 选择完整 Attempt，TM 验收并封存其精确描述，不从目录重新挑选文件。
+- TM 校验 query/stage/task/attempt、文件 SHA-256、大小、真实 footer 行数、字段 ID/名称、物理及逻辑类型、NULL 证据；按真实 footer 填充已知指标，缺失的可选上下界不伪造。
+- 受管 FileIO 为上游生成的 manifest/metadata 预留所有权、同步文件及目录并保存发布回执。自动删除关闭；显式回收仅作用于已确认放弃、且内容回执吻合的自有对象。
+- 固定读取通过 iceberg-cpp `UseSnapshot/PlanFiles` 规划；frontend 编译 Schema 与 master/Worker 输入匹配。无快照空表与已有空快照分别处理；直接 Parquet 路径遇到 delete files 明确拒绝。
+
+标量边界与现有 frontend 对齐：BIGINT、INTEGER、BOOLEAN、VARCHAR、DATE；DECIMAL 来源/写入、分区表、DELETE/UPDATE/MERGE、条件覆盖、Schema DDL、跨表/多语句业务事务不开放。CLI 写入口提交一条经 PG 编译的 SELECT 并指定 append/overwrite 目标；**PG 协议的直接 INSERT 仍明确拒绝**，不能据本接入声称已经支持 PG DML 或完整 JDBC 事务。
+
+## 构建与固定依赖
+
+```sh
+python3 scripts/bootstrap_iceberg.py --compiler /opt/homebrew/opt/llvm/bin/clang++
+cmake --build build
+```
+
+- iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9`；源码 SHA-256 `cc571f795cadcd28d047956cb6468a344b9b8bdcbd4ca5b39c0a5a9fdda63d68`。
+- Avro `3a207fa6e87c535b95eafca4cf5a6ef524d77df2`；源码 SHA-256 `058f3ba014be8cc4823b5e3e96a9309628a3f27548181bcea2a2f137ae67ddcd`。
+- Arrow/Parquet 25.0.0：使用官方 PyArrow wheel 中的 C++ 头和共享库；各平台下载地址、SHA-256 固定在 `services/catalog/arrow-wheels.json`。不加载 wheel 的 Python 扩展。
+- Doris 参考固定为 `96abadcc8fd3887847b45ee3858e5e8e62907af8`（3.0.8-rc02）；最小管理流程及归属见 `src/catalog/iceberg/catalog_manager.*`。
+- 上游公共 API 使用 `ICEBERG_CXX20_COMPAT=ON`，库本身仍按 C++23 构建；不是 C++17 支持。SQLite/zlib/Snappy/zstd 为目标环境库，解析版本须随验证记录保存。
+- macOS 必须配套 LLVM libc++、libc++abi **和 libunwind**，避免系统 `_Unwind_Resume` 与新异常运行库混用；独立构建已显式选择同套运行库并包含错误路径探针。基础公共模块在此构建中重新编译，不直接链接主构建的 C++17 静态库。
+- 许可证、NOTICE 和来源见 [第三方记录](../services/catalog/THIRD_PARTY.md)。不升级 DuckDB 或 PG。
+
+主构建不会隐式下载或编译 C++23 依赖。先 provision 独立服务，再运行主构建，使 CTest 注册集成测试。只有 macOS ARM64 是本次实际验证平台；Linux wheel/工具链配置不是已完成 Linux 运行验证。
+
+## 启动和使用
+
+```sh
+.deps/metadata-build/cspark-metadata 127.0.0.1:0 /absolute/store
+```
+
+标准输出返回 `metadata=HOST:PORT`。同一 root 只有一个进程持有服务锁，进程内串行裁决提交、放弃和回收。不是 HA 或多主写服务。
+
+建表 Schema 文件使用版本化内部协议的字段表示；例如两个可空 BIGINT 字段：
+
+```text
+2 1 "user_id" 0 0 0 1 2 "amount" 0 0 0 1
+```
+
+```sh
+./build/cspark metadata-create HOST:PORT local.default.orders create-orders /absolute/schema.txt
+./build/cspark metadata-sql HOST:PORT /absolute/new-job \
+  --table local.default.orders --alias orders \
+  --sql 'SELECT user_id,amount FROM business.orders' \
+  --worker WORKER_HOST:PORT
+./build/cspark metadata-sql HOST:PORT /absolute/new-write-job \
+  --table local.default.orders --alias orders \
+  --sql 'SELECT user_id,amount FROM business.orders WHERE user_id=1' \
+  --write append --request-id unique-operation \
+  --worker WORKER_HOST:PORT
+```
+
+写模式也可为 `overwrite`；它表示**全表覆盖为该 SELECT 的结果**。目标列按 SELECT 输出顺序匹配，类型必须相同，NULL 按目标约束验证。现有默认规划器仍负责计算，TM 不执行 SQL。初次导入可以加 `--input /absolute/input.parquet`，该来源需在 resident frontend 同样注册；`CSPARK_PRIVATE_PG_DEBUG=1` 仅用于显式历史测试 fixture。
+
+正常编译使用 `CSPARK_FRONTEND_DSN` 连接已部署 PG。常驻 PG 的业务表可通过 master 的新接入选项绑定：
+
+```sh
+./build/cspark coordinator-serve 127.0.0.1:0 /absolute/master \
+  --metadata HOST:PORT --catalog-table orders=local.default.orders \
+  --frontend-role ROLE
+# 按既有 pg_frontend.py init/start/bind 流程绑定 business.orders。
+```
+
+frontend 取得固定 Schema/head，提交时 master 按同一 Catalog revision 解析，不能静默改为 latest。PG 映射的 Schema 改变仍需要管理员同步并重新 PREPARE。
+
+## 持久化、原子提交与恢复
+
+数据库以 `ice_*` 表为唯一新权威；不再向旧 `tables/snapshots/write_intents` 双写。服务检测到旧权威表会在任何执行/回收之前拒绝启动并保留证据，需显式迁移到新目录。旧 Catalog 入口及恢复命令保留为历史兼容实现；它们不会自动切换为新 TM。
+
+`BeginWrite` 固定 operation/query、稳定 table_id、基准 metadata、Schema 和操作语义。请求采用规范化完整内容匹配；同 operation 不同内容拒绝。`SealSelectedFiles` 固定精确文件集合和 Attempt 身份，文件复制及发布回执完成后才进入 ready。master/CLI 保存原始请求和选中集合为同步的不可变恢复记录。
+
+状态为 preparing → ready → committing → committed；preparing/ready 可转 aborted。SqlCatalog 调用自定义 CatalogStore 时，在一个 SQLite `BEGIN IMMEDIATE` 事务内核对身份、预期 head 和写入围栏，CAS 表头，写入不可变结果并转 committed。失败一起回滚；旧提交的回执不依赖当前 head，后续提交不掩盖较早结果。
+
+SQLite COMMIT 错误保守报告 Unknown，网络失去响应也不能解释为失败。恢复必须先查结果。在**服务独占 root、请求串行、先前执行已经退出**的边界下，SQLite 原子日志没有回执即可确认该候选未发布，允许复用封存文件由上游库重新提交；不是对外部远程 SQL 连接器作相同保证。候选对象各自预留、同步并确认，旧候选保守保留。
+
+```sh
+./build/cspark metadata-resume HOST:PORT /absolute/original-write-job
+./build/cspark metadata-abort HOST:PORT /absolute/original-write-job
+./build/cspark metadata-reclaim HOST:PORT /absolute/original-write-job
+```
+
+resume 不重跑 SQL。已有回执直接确认原结果；已封存数据不需要原 Worker/master 文件。计算未完成且无完整交接记录时明确拒绝恢复，可由调用方放弃该操作；不会生成新身份盲目追加。服务提交成功后即使描述或回包失败，结果仍以持久化回执为准。
+
+append 允许在基准读快照之后追加，由上游处理其提交冲突。全表 overwrite 要求基准 head 未变，并显式配置上游冲突校验；不能简单换个预期 head 重放覆盖。取消/放弃和提交在服务侧串行裁决；已提交写入不能再放弃或回收。
+
+RPC 为 trusted-cluster `CSPARK_METADATA 1`，错误分类为 Validation/Conflict/NotFound/IO/Unknown。传输异常保持为传输异常，调用方按原身份核对。它不是 Iceberg REST Catalog 协议或公网鉴权入口。
+
+## 读取保护与回收
+
+读取事务原子固定 metadata 并建立持久 pin，随后用其 snapshot/Schema 扫描。CLI 执行完成后释放引用；相同活跃 read_id 返回原固定版本，已释放身份不可复用。
+
+resident master 当前保守保留其读取 pin，尚无自动租约回收。主动 snapshot expiration、已提交历史文件清理和广泛 orphan 扫描均关闭，因此客户端崩溃会多保留对象，不会授权删除活跃读取的数据。这个边界内读取保护与安全回收闭环成立，但不提供空间自动收敛或完整维护服务。
+
+显式 reclaim 仅删除 aborted 操作拥有、且大小/SHA-256 匹配的已确认对象；未确认的预留、Unknown、committed 操作和仍有读取引用的对象不能回收。所有权记录保留作为永久身份围栏，重复回收幂等。不能通过注册目录对象获得任意第三方文件的删除权限。Catalog 改名仅开放给未留下操作身份的空目录；非空改名、表删除等生命周期变更明确拒绝。
+
+## 验证
+
+```sh
+ctest --test-dir .deps/metadata-build --output-on-failure
+ctest --test-dir build --output-on-failure
+```
+
+`metadata_loop` 使用独立 C++ 服务、真实两个 Worker、master 写终端和 PyIceberg 独立 oracle，覆盖追加、多个 Task 的 MergeAppend、覆盖、空结果、固定旧快照、唯一 Attempt/字段/内容拒绝、已封存数据恢复、服务重启、真实进程在 CAS 前和提交后退出、原身份确认、真实并发 SqlCatalog 属性提交触发的上游刷新重试、覆盖冲突拒绝、放弃围栏和安全回收；同时通过常驻 PG 编译写入 SELECT，并从 PG 协议读取提交后结果。
+
+`iceberg_store` 验证真实 SqlCatalog 建表/加载/属性提交、并发 CAS、回执插入故障原子回滚、读取 pin、旧结果确认和进程退出事务恢复。`metadata_runtime` 验证错误请求不能终止服务。主 `typed_execution` 覆盖 v4 持久化往返及不完整/重复/异 Schema 的终端拒绝。最终命令、结果和制品摘要见交付验证记录。
+
+回环进程与本地存储验证不代表物理多主机、Linux 新路径、HA、S3/HDFS 新 TM、完整 PG DML 或 Spark 兼容；这些不属于此单表本地闭环的已验证能力。

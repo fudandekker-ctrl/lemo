@@ -7,6 +7,7 @@
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/table/table.hpp"
 #include "cspark/table/scan.hpp"
+#include "cspark/catalog/metadata_client.hpp"
 #include <set>
 #include "cspark/storage/immutable_file.hpp"
 #include <charconv>
@@ -62,12 +63,13 @@ bool run_cluster_cli(int argc,char **argv) {
         require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --table NAME=FILE | --catalog-table NAME=TABLE --catalog ENDPOINT [--frontend-role ROLE] [--sql-compat on]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         cspark::TableCatalog tables;std::map<std::string,std::string> catalog_tables;
-        std::optional<cspark::Endpoint> catalog_endpoint;
+        std::optional<cspark::Endpoint> catalog_endpoint;bool iceberg_metadata=false;
         fs::path extensions=".deps/duckdb_extensions";cspark::QueryConsumptionOptions consumption;bool sql_compat=false;std::set<std::string> roles;
         for(int i=4;i<argc;i+=2) {
             const std::string option=argv[i],value=argv[i+1];
             if(option=="--advertise-host")advertise=value;
             else if(option=="--catalog")catalog_endpoint=cspark::Endpoint::parse(value);
+            else if(option=="--metadata"){catalog_endpoint=cspark::Endpoint::parse(value);iceberg_metadata=true;}
             else if(option=="--extensions")extensions=fs::absolute(value);
             else if(option=="--consumer-lease-ms"){int lease=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),lease);require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && lease>=2000,"consumer lease must be at least 2000 ms");consumption.lease_ms=lease;}
             else if(option=="--frontend-role"){require(!value.empty(),"empty frontend role");roles.insert(value);}
@@ -85,10 +87,17 @@ bool run_cluster_cli(int argc,char **argv) {
         require(catalog_tables.empty() || bool(catalog_endpoint),"Catalog tables require --catalog");
         for(auto &entry:tables)entry.second=cspark::discover_parquet_table(entry.second.files);
         const auto authorize=[roles](const std::string &principal){require(roles.count(principal),"frontend role not authorized");};
-        const auto resolve=[tables,catalog_tables,catalog_endpoint,extensions](const std::string &name,std::optional<int64_t> revision) {
+        const auto resolve=[tables,catalog_tables,catalog_endpoint,extensions,iceberg_metadata](const std::string &name,std::optional<int64_t> revision) {
             const auto local=tables.find(name);
             if(local!=tables.end()){require(!revision,"local source cannot have Catalog revision");return local->second;}
             const auto remote=catalog_tables.find(name);require(remote!=catalog_tables.end(),"unregistered source");
+            if(iceberg_metadata){
+                const auto &s=remote->second;auto a=s.find('.'),b=s.find('.',a==s.npos?0:a+1);require(a!=s.npos&&b!=s.npos,"metadata registration requires CATALOG.NAMESPACE.TABLE");
+                cspark::MetadataClient client(*catalog_endpoint);cspark::MetadataTable id{s.substr(0,a),s.substr(a+1,b-a-1),s.substr(b+1)};
+                const auto read_id="resident-"+std::to_string(getpid())+"-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+                auto read=client.acquire(id,read_id,revision.value_or(0));cspark::TableDefinition result;result.schema=read.schema;result.empty_source=read.files.empty();for(const auto &file:read.files)result.files.emplace_back(file);
+                result.snapshot=cspark::SourceSnapshot{read.table_id,read.revision,read.metadata,read.snapshot};return result;
+            }
             cspark::CatalogClient catalog(*catalog_endpoint);cspark::LocalFileIO io;cspark::IcebergTableFormat format(extensions);
             return cspark::ScanPlanner(catalog,format,io).pin(remote->second,revision).table;
         };

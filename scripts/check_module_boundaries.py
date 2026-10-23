@@ -59,12 +59,22 @@ def main():
                     errors.append(f"{source.relative_to(ROOT)}: {source_owner} must not include {name}")
     # Each implementation has one build owner; moving a file must not silently
     # leave it unbuilt or compile it into two role libraries.
-    references = re.findall(r"\bsrc/[\w/.-]+\.(?:cpp|c)\b", (ROOT / "CMakeLists.txt").read_text())
+    references = []
+    cmake_files = [ROOT / "CMakeLists.txt", *sorted((ROOT / "services").rglob("CMakeLists.txt"))]
+    for cmake_file in cmake_files:
+        for name in re.findall(r"(?:\.\./)*src/[\w/.-]+\.(?:cpp|c)\b", cmake_file.read_text()):
+            references.append(str((cmake_file.parent / name).resolve().relative_to(ROOT)))
     sources = {str(path.relative_to(ROOT)) for path in (ROOT / "src").rglob("*") if path.suffix in {".cpp", ".c"}}
     for source in sorted(sources | set(references)):
         occurrences = references.count(source)
-        if source not in sources or occurrences != 1:
-            errors.append(f"{source}: expected one existing CMake owner, found {occurrences}")
+        isolated_foundations = {
+            "src/common/schema.cpp", "src/catalog/metadata_client.cpp",
+            "src/storage/fingerprint.cpp", "src/storage/immutable_file.cpp",
+            "src/transport/endpoint.cpp", "src/transport/client.cpp", "src/transport/server.cpp",
+        }
+        expected = 2 if source in isolated_foundations else 1
+        if source not in sources or occurrences != expected:
+            errors.append(f"{source}: expected {expected} CMake toolchain owner(s), found {occurrences}")
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1

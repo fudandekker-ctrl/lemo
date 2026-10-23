@@ -94,3 +94,9 @@ auto result = coordinator.execute(plan);
 这是显式物理执行计划，已有 [有限 SQL 编译器](sql.md)，尚无代价优化器或通用类型系统。`plan.txt` 是检查用描述，不支持反序列化或重启恢复。分区数的协议上限是 10000，不代表当前服务能承受此规模；Worker 队列、注册表容量及共享 FIFO 背压沿用既有实现，见 [M01](work-items/M01-result.md)。
 
 `network_cluster` 测试覆盖 1、2、4 个分区；单文件/三文件聚合；多文件 Join；三个阶段的分支依赖图、乱序存放和非连续 ID；非法图与缺失输入拒绝；新旧 CLI。结果用双向 `EXCEPT ALL` 对照单机 DuckDB，保留重复行语义。已有真实 Worker 故障、迟到结果、跨节点重试测试继续经由统一计划执行。验证仍限同机独立进程，不证明多机性能或 Spark 兼容。
+
+## 表写入终端与恢复格式 v4
+
+类型化计算图后可接唯一终端 `WriteTable` Stage。它消费同一上游输出端口的完整有效块集合，具有显式输入 Schema、目标字段 ID/类型/可空性和一条 Worker 局部投影；不得夹带外部来源、重复或遗漏块。其上游仍全部是类型化 LocalPlan，不能借此开放任意类型化/旧图混排。当前终端聚集为一个物理写任务。
+
+此类计划保存为 `CSPARK_EXECUTION_PLAN 4`：沿用 v3 的端口/Exchange 编码，终端 Stage 的 `local_plan` 必须为空，其数据契约按 WriteTable 编码。纯类型化读计划仍保存为 v3；已有 v1/v2/v3 读取保持支持。master 仅交接经过验收和选择的完整 Attempt；TM 提交确认与计算成功分别记录。参见 [Catalog/TM 使用和恢复](iceberg-cpp.md)。

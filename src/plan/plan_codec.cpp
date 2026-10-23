@@ -89,9 +89,10 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id) 
     require(!query_id.empty(), "empty query identity");
     std::ostringstream out;
     const bool typed = std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &stage) { return stage.operation == TaskOperation::LocalPlan; });
+    const bool table_sink = typed && std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &s){return s.operation==TaskOperation::WriteTable;});
     const bool extended = typed || std::any_of(plan.stages.begin(), plan.stages.end(),
         [](const auto &stage) { return stage.explicit_read_sets || stage.dataset_input != DatasetInputKind::None; });
-    out << "CSPARK_EXECUTION_PLAN " << (typed ? 3 : (extended ? 2 : 1)) << "\nquery " << std::quoted(query_id)
+    out << "CSPARK_EXECUTION_PLAN " << (typed ? (table_sink ? 4 : 3) : (extended ? 2 : 1)) << "\nquery " << std::quoted(query_id)
         << "\npartitions " << plan.partition_count << ' ' << name(plan.partition_rule, rules)
         << "\nresult " << plan.result_stage << ' ' << std::quoted(plan.result_sql)
         << "\nstrategy " << std::quoted(plan.strategy_reason) << "\nsnapshots " << plan.snapshots.size() << '\n';
@@ -106,7 +107,7 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id) 
         if (extended) out << "explicit_read_sets " << s.explicit_read_sets << " dataset_input " << name(s.dataset_input, dataset_inputs) << '\n';
         schema(out, s.input_schema); schema(out, s.output_schema); schema(out, s.right_input_schema);
         if (typed) {
-            out << "local_plan " << std::quoted(encode_local_plan(*s.local_plan)) << "\nexchanges " << s.exchanges.size() << '\n';
+            out << "local_plan " << std::quoted(s.local_plan ? encode_local_plan(*s.local_plan) : std::string{}) << "\nexchanges " << s.exchanges.size() << '\n';
             for (const auto &exchange : s.exchanges) out << "exchange " << exchange.id << ' ' << exchange.port << ' '
                 << unsigned(exchange.kind) << ' ' << exchange.buckets << ' ' << exchange.key_field << '\n';
         }
@@ -143,14 +144,14 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id) 
 }
 ExecutionPlan decode_plan(const std::string &text, const std::string &expected_query_id) {
     require(!text.empty() && text.size() <= max_bytes && text.find('\0') == std::string::npos, "invalid payload size or NUL");
-    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(3); require(version >= 1 && version <= 3, "unsupported version");
+    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(4); require(version >= 1 && version <= 4, "unsupported version");
     r.field("query"); require(!expected_query_id.empty() && r.quoted() == expected_query_id, "query identity mismatch");
     ExecutionPlan plan;
     r.field("partitions"); plan.partition_count = static_cast<uint32_t>(r.number(max_entries)); plan.partition_rule = r.enumeration(rules);
     r.field("result"); plan.result_stage = static_cast<uint32_t>(r.number()); plan.result_sql = r.quoted();
     r.field("strategy"); plan.strategy_reason = r.quoted();
     r.field("snapshots"); const auto snapshots = r.count();
-    if (version == 3) { r.field("result_port"); plan.result_port = r.number(); }
+    if (version >= 3) { r.field("result_port"); plan.result_port = r.number(); }
     for (uint64_t i = 0; i < snapshots; ++i) {
         r.field("snapshot"); SourceSnapshot s; s.table_id = r.quoted();
         s.catalog_revision = static_cast<int64_t>(r.number(INT64_MAX));
@@ -162,8 +163,10 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
         s.local_sql = r.quoted(); s.partition_key = r.quoted();
         if (version >= 2) { r.field("explicit_read_sets"); s.explicit_read_sets = r.number(1); r.field("dataset_input"); s.dataset_input = r.enumeration(dataset_inputs); }
         s.input_schema = r.schema(); s.output_schema = r.schema(); s.right_input_schema = r.schema();
-        if (version == 3) {
-            r.field("local_plan"); s.local_plan = decode_local_plan(r.quoted());
+        if (version >= 3) {
+            r.field("local_plan"); const auto fragment = r.quoted();
+            if(version==4 && s.operation==TaskOperation::WriteTable)require(fragment.empty(),"table sink cannot carry a local fragment");
+            else s.local_plan = decode_local_plan(fragment);
             r.field("exchanges"); auto count = r.count();
             for (uint64_t j = 0; j < count; ++j) {
                 r.field("exchange"); PlanExchange exchange; exchange.id = r.number(); exchange.port = r.number();
@@ -185,11 +188,11 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
                     const auto stage = static_cast<uint32_t>(r.number());
                     const auto task = static_cast<uint32_t>(r.number());
                     input.producer = ProducerPartition{stage, task, static_cast<uint32_t>(r.number())};
-                    if (version == 3) input.producer->port = r.number();
+                    if (version >= 3) input.producer->port = r.number();
                 } else throw std::runtime_error("saved plan: unknown source");
                 t.inputs.push_back(input);
             }
-            if (version == 3) {
+            if (version >= 3) {
                 r.field("input_ports"); auto count = r.count();
                 for (uint64_t k = 0; k < count; ++k) {
                     r.field("input_port"); PlanInputPort port; port.port = r.number();
@@ -210,6 +213,12 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
         plan.stages.push_back(std::move(s));
     }
     r.in >> std::ws; require(r.in.eof(), "trailing data");
+    if(version==4){
+        const auto sink=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id==plan.result_stage;});
+        require(sink!=plan.stages.end() && sink->operation==TaskOperation::WriteTable &&
+            std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &s){return s.operation==TaskOperation::LocalPlan;}),
+            "v4 requires a typed graph with a terminal table sink");
+    }
     validate_plan(plan);
     return plan;
 }

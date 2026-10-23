@@ -68,3 +68,7 @@ PG 使用原生密码文件/认证与表权限，默认 SCRAM；不在每次查�
 - [历史资料](docs/history/README.md)：旧实施日志、能力盘点及验收，不作为新任务计划。
 
 后续工作先按确认架构串起基本原型，再逐模块增加能力。本文不固定源码改造或 SQL 扩展顺序，也不从历史任务卡自动启动新工作。
+
+## 全 C++ Catalog / transaction-manager
+
+新 `cspark-metadata` 独立服务直接复用 iceberg-cpp，提供本地无分区 Iceberg v2 的固定快照读取、append/overwrite、原子提交回执、封存输出恢复和显式安全回收。入口包括 `metadata-create`、`metadata-sql --write append|overwrite`、`metadata-resume`，常驻 master 可通过 `--metadata` 接入。先运行 `python3 scripts/bootstrap_iceberg.py --compiler /opt/homebrew/opt/llvm/bin/clang++`，再构建主程序。正常 SELECT 编译仍连接 resident PG；PG 协议直接 INSERT 尚未开放。构建、使用、恢复及已验证边界见 [Catalog/TM](docs/iceberg-cpp.md)。

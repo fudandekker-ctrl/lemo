@@ -135,6 +135,24 @@ int main() {
         rejects([](auto &p){p.stages[0].tasks[0].output_ports[0].buckets=5;});
         rejects([](auto &p){p.stages[2].tasks[0].input_ports[0].exchange=21;});
         rejects([](auto &p){p.result_port=123;});
+        auto table_plan=plan;
+        PlanStage sink;sink.id=4;sink.operation=TaskOperation::WriteTable;
+        sink.input_schema=stage_output_schema(plan.stages.back(),plan.result_port);
+        sink.output_schema=sink.input_schema;sink.local_sql="SELECT * FROM input";
+        PlanTask sink_task;
+        for(const auto &producer:plan.stages.back().tasks)
+            sink_task.inputs.push_back({{},ProducerPartition{3,producer.id,producer.output_ports[0].partition,7}});
+        sink.tasks={sink_task};table_plan.stages.push_back(sink);table_plan.result_stage=4;table_plan.result_port=0;
+        const auto table_wire=encode_plan(table_plan,"table-roundtrip");
+        require(table_wire.find("CSPARK_EXECUTION_PLAN 4")==0 && encode_plan(decode_plan(table_wire,"table-roundtrip"),"table-roundtrip")==table_wire,"typed table sink v4 roundtrip");
+        for(int fault=0;fault<4;++fault){auto invalid=table_plan;
+            if(fault==0)invalid.stages.back().tasks[0].inputs.pop_back();
+            if(fault==1)invalid.stages.back().tasks[0].inputs.push_back(invalid.stages.back().tasks[0].inputs[0]);
+            if(fault==2)invalid.stages.back().input_schema[0].id=500;
+            if(fault==3)invalid.stages.back().local_plan=plan.stages.back().local_plan;
+            bool failed=false;try{validate_plan(invalid);}catch(const std::exception &){failed=true;}
+            require(failed,"malformed typed table sink accepted");
+        }
         WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker"); server.start();
         for (bool loss:{false,true}) {
             const auto job=root/(loss?"loss":"normal"); bool removed=false;
