@@ -27,3 +27,9 @@ Hudi 在 worktree 中重新 bootstrap 到独立 .deps/hudi，不覆盖原 checko
 - 独立元信息服务测试：2/2 通过，3.39 秒。
 
 原始日志与制品摘要保存在本 worktree 的 runs/external-catalog-delivery/（忽略的运行产物）。按用户要求停止追加测试，提交现有实现与记录，未推送。当前不宣称 HMS/REST/远端存储、外部固定读取或 SQL 接入已完成；未展开 transaction 或分区数据读写。
+
+## 元信息最小 demo（2026-10-23）
+
+按用户收窄后的范围，新增 `scripts/demo_external_catalog.py`；只复用既有连接器与制品，无生产 C++/Java 接口改动。实际完成两类原生空表的挂接、发现、描述、刷新、卸载，并展示 Iceberg 原生 Schema/桶规格变更后的描述。完整输出见 `runs/external-catalog-demo-psrqox5o/transcript.json`；服务已关闭，演示数据保留。[复现说明](../external-catalog.md#最小演示)。
+
+本次未运行测试、构建或回归，未接外部 SQL 扫描、Hudi timeline 演进、transaction 或分区数据读写。

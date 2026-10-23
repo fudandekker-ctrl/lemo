@@ -13,6 +13,20 @@
 
 使用现有 ASCII 大小写敏感名称规则，发现仅列举合法名称的直接子目录，跳过符号链接；直接访问符号链接 namespace/table 或 metadata/.hoodie 目录明确拒绝。挂接时将可访问的 warehouse 保存为规范化绝对路径。Catalog 列表/配置描述不要求远端可用，库表发现与 refresh 要求源目录可访问；不可达返回 IO，不能返回空列表或 exists=false。存在性按来源标记判断，格式能力或详细定义是否合法由 describe 明确报告。
 
+## 最小演示
+
+准备好现有 C++ CLI、独立元信息服务、Hudi bridge 及 Java Iceberg publisher 后，从仓库根目录运行：
+
+```sh
+python3 scripts/demo_external_catalog.py
+```
+
+该入口不调用测试框架，不编译或下载依赖；可用 `--binary`、`--service`、`--iceberg-publisher`、`--hudi` 指定已有制品。Java publisher 复用 `.deps/metadata-oracle/run`（准备方式见下文），仅为演示创建和演进原生表，不是业务元信息读取依赖。
+
+演示创建独立运行目录及真实的本地 Iceberg/Hudi 空表，启动独立元信息进程，依次执行挂接、列库、列表、描述和刷新；再经 Iceberg 原生 API 增加 `note` 字段和 `bucket(x,32)` 规格，重新描述后卸载两个目录。最后关闭自建服务，保留源表、服务数据、逐命令日志和 `transcript.json`。不执行 SQL、不读写分区数据，不演示 Hudi 已提交数据或 timeline 演进。
+
+2026-10-23 已使用已有制品实际完成一次，记录在 `runs/external-catalog-demo-psrqox5o/`：两个连接器各步骤成功；Iceberg 定义从 v1 更新到 v3，列由 `x` 增至 `x,note`，描述返回 `bucket[32]`。这是演示结果，本次未运行测试或追加回归。
+
 ## 管理接口
 
 ```sh
