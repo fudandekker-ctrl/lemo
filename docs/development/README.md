@@ -34,6 +34,8 @@
 
 P06、C03 和 P07 已完成。用户已授权 Hudi COW 原型与无事务表读写；其他功能待办仍不表示已排期或已授权实施。
 
+合并交接见[开源表分支交接](../work-items/open-table-merge-handoff.md)，当前未完成功能见[能力缺口清单](../open-tables.md#未完成功能与待验证事项)。
+
 ## 3. 下一步
 
 1. 原型、直接读取与恢复补强已完成并本地提交，见[补强记录](../work-items/open-table-hardening.md)；未推送，原 main 未改动。
@@ -46,6 +48,7 @@ P06、C03 和 P07 已完成。用户已授权 Hudi COW 原型与无事务表读�
 
 | 事项 | 状态 | 当前情况与证据 | 后续完成条件 |
 |---|---|---|---|
+| Hudi 与无事务表扩展 | 未排期 | CLI 原型与分布式 Writer 首片完成；细分边界见[未完成功能](../open-tables.md#未完成功能与待验证事项) | 按正式入口、多机围栏、格式能力和读取回收分别确定切片与原生引擎验收 |
 | 常驻 PG 业务写入 | 待讨论 | C02 已有 C++/CLI 单表写入闭环，PG 直接 INSERT 仍拒绝；见 [C02](../work-items/C02-result.md) | 先明确支持的写入语句和事务语义，再完成 PG→master→TM 的对应验收 |
 | SQL 能力扩展 | 待讨论（参数见 P07） | ORDER BY/LIMIT、复杂子查询等尚未支持；见 [常驻 frontend](../resident-frontend.md) | 按选定语义逐项设计、实现并验证，保留未支持形状的明确拒绝 |
 | AQE | 待讨论 | 总体设计定义职责；[M02](../work-items/M02-progress.md)及 [P05 使用说明](../resident-frontend.md)未提供 AQE 实现与验证结论 | 先核对源码差距，确定首个统计驱动调整场景及结果语义验收 |

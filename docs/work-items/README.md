@@ -51,3 +51,5 @@ M02 已完成并纳入上表；[原始任务卡](M02-master-worker-compute.md)�
 - [开源表读取与恢复补强](open-table-hardening.md)：原生 Hudi 文件直接扫描、真实进程退出恢复与归档提交确认；分布式 Writer 仅评估。
 
 - [Hudi 分布式原生 Writer](hudi-distributed-writer.md)：同机共享目录、原生句柄写入、既有 Attempt 选择与原生统一提交；验证结果以交付记录为准。
+
+- [开源表分支合并交接](open-table-merge-handoff.md)：提交范围、设计入口、未完成事项、依赖准备及合并验证边界。
