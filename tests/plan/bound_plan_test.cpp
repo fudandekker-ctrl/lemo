@@ -6,13 +6,45 @@
 #include <unistd.h>
 #include <functional>
 #include <iostream>
+#include <fstream>
 using namespace cspark;
 namespace {
 void check(bool b) { if (!b) throw std::runtime_error("bound plan assertion failed"); }
 void rejects(const std::function<void()> &f) { try { f(); } catch (const std::exception &) { return; } throw std::runtime_error("bad bound plan accepted"); }
+void scan_grouping() {
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path() / ("cspark-scan-groups-" + std::to_string(getpid()));
+    fs::create_directories(root);
+    struct Cleanup { fs::path path; ~Cleanup() { std::error_code error; fs::remove_all(path, error); } } cleanup{root};
+    std::vector<PlanInput> inputs;
+    for (uint32_t size : {20, 60, 20, 110}) {
+        const auto path = root / (std::to_string(inputs.size()) + ".parquet");
+        { std::ofstream file(path); file << std::string(size, 'x'); }
+        inputs.push_back({path, {}});
+    }
+    const auto grouped = group_source_inputs(inputs, 100, 10);
+    check(grouped.size() == 3 && grouped[0].size() == 1 && grouped[1].size() == 2 && grouped[2].size() == 1);
+    check(grouped[0][0].file == inputs[3].file && grouped[1][0].file == inputs[1].file &&
+        grouped[1][1].file == inputs[0].file && grouped[2][0].file == inputs[2].file);
+    check(group_source_inputs(inputs, 100, 0).size() == 2);
+    auto unknown = inputs;
+    unknown.push_back({root / "absent.parquet", {}});
+    unknown.push_back({{}, {}, "s3://bucket/fixed.parquet"});
+    unknown.push_back({{}, {}, {}, true});
+    check(group_source_inputs(unknown, 100, 10).size() == 6);
+    rejects([&] { group_source_inputs(inputs, 0, 10); });
+    const auto physical = scan_plan({inputs[0].file, inputs[1].file, inputs[2].file}, 7);
+    check(physical.stages.size() == 1 && physical.stages[0].tasks.size() == 1 &&
+        physical.stages[0].tasks[0].inputs.size() == 3);
+    // Exchange bucket count remains independent of the source task grouping.
+    const auto aggregate = aggregate_plan({inputs[0].file, inputs[1].file, inputs[2].file}, 7);
+    check(aggregate.stages.front().tasks.size() == 1);
+    check(std::any_of(aggregate.stages.begin(), aggregate.stages.end(), [](const auto &stage) { return stage.tasks.size() == 7; }));
+}
 }
 int main() {
     try {
+        scan_grouping();
         BoundPlan p; p.source_name = "orders";
         p.source_schema = {{11,"id",{},true},{29,"amount",{},true}};
         PlanExpression id{BoundExprKind::Column, {}, 11, {}, {}}, amount{BoundExprKind::Column, {}, 29, {}, {}};

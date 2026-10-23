@@ -15,12 +15,15 @@ DatasetGraph build_logical_graph(const LogicalPlan &logical,uint32_t partitions,
     validate_logical_plan(logical);
     require(partitions>0 && partitions<=10000,"partition count outside 1..10000");
     require(strategy==JoinStrategy::Shuffle || strategy==JoinStrategy::BroadcastRight || strategy==JoinStrategy::Auto,"invalid Join strategy");
+    GraphBuilder builder;
+    std::vector<uint32_t> sources;
+    for(const auto &relation:logical.relations)sources.push_back(builder.source(relation.definition,relation.definition.schema));
     std::string decision;
     if(strategy==JoinStrategy::Auto) {
         strategy=JoinStrategy::Shuffle;decision="auto: shuffle (no join)";
         if(logical.join_condition) {
-            const auto &right=logical.relations[1].definition,&left=logical.relations[0].definition;
-            const auto probes=std::min<uint64_t>(partitions,left.files.size()+left.object_uris.size()+(left.empty_source?1:0));
+            const auto &right=logical.relations[1].definition;
+            const auto probes=std::min<uint64_t>(partitions,builder.dataset(sources[0]).logical_partitions.size());
             decision="auto: shuffle (right statistics unavailable)";
             if(right.statistics) {
                 const auto &stats=*right.statistics;
@@ -32,9 +35,6 @@ DatasetGraph build_logical_graph(const LogicalPlan &logical,uint32_t partitions,
         }
     }
     require(strategy==JoinStrategy::Shuffle || logical.join_condition,"Broadcast strategy requires Join");
-    GraphBuilder builder;
-    std::vector<uint32_t> sources;
-    for(const auto &relation:logical.relations)sources.push_back(builder.source(relation.definition,relation.definition.schema));
     uint32_t input=sources[0];
     std::map<std::pair<uint32_t,uint32_t>,ColumnField> fields;
     if(logical.join_condition) {

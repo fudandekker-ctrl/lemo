@@ -3,6 +3,10 @@
 #include "cspark/plan/dataset.hpp"
 
 namespace cspark {
+// Pack whole local files by stored bytes plus an estimated per-file open cost.
+// Unknown/remote sizes stay in dedicated partitions; this does not split files.
+std::vector<std::vector<PlanInput>> group_source_inputs(const std::vector<PlanInput> &inputs,
+    uint64_t target_bytes = 128ULL * 1024 * 1024, uint64_t open_cost_bytes = 4ULL * 1024 * 1024);
 // Physical planning belongs to compute-master; plan/ contains shared values and validation.
 // Source resolution belongs to the caller. Exact snapshot/schema checks precede lowering.
 DatasetGraph build_bound_graph(const BoundPlan &plan, const TableCatalog &pinned_sources, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Shuffle);

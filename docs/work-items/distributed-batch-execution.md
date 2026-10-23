@@ -23,7 +23,11 @@
 - 托管 `poll` 累积尚未消费的 Worker 失联通知，重复 poll 不再覆盖旧批次。正常 DAG 仍按 poll 后立即 take_worker_losses 的顺序消费。
 - 在 `master_control` 中增加持锁提交后立即 detach 的检查，排除派发时序假设，覆盖上下文仍存活时撤回及重复 detach。
 
-扫描源码核对：正常 typed GraphBuilder 当前每文件一分区；StagePlanner 和 Worker 的多文件输入契约可承接小文件分组。后续先在来源规划接入，再核对 Parquet 行组范围读取；未知大小的远端来源不能假定为本地文件。
+扫描完整文件分组已接入正常 typed GraphBuilder，因此覆盖常规 scan/aggregate/join、BoundPlan v1/v2 和 v3 实际来源绑定。Master 用只读 file_size 获取本地文件大小，稳定降序后 next-fit 分组，默认目标 128 MiB、每文件打开成本 4 MiB；底层规划函数可传入其他阈值，尚无查询配置字段。加法饱和处理，超目标完整文件单独一组；未知/远端/空来源各自保留一组。文件大小不改变固定文件集合或快照，不构成对象版本验证。
+
+分组经 source_partitions → StagePlanner Source 输入端口 → Worker 多路径 read_parquet 交接，复用现有协议和检查点。扫描逻辑分区变少，Hash Exchange 桶数保持原有独立配置。显式 legacy SQL 的 source_dataset 保留旧的一文件一分区契约。新增规划检查覆盖降序稳定性、打开开销、超大完整文件、未知/远端/空来源，以及普通扫描/聚合入口；没有执行检查。
+
+参考固定 [Spark v4.0.1 FilePartition](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/FilePartition.scala) 的大小与打开成本分组机制。[PartitionedFileUtil](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/PartitionedFileUtil.scala) 的范围划分不能直接套用到当前 Parquet 读取器，下一步核对固定 DuckDB 行组能力。当前没有实现大文件范围拆分、远端文件大小元数据接入、并行度导出的自适应目标或完整扫描配置传递，第二项仍未完成。
 
 ## 验证状态
 

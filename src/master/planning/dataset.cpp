@@ -4,12 +4,58 @@
 #include <algorithm>
 #include <set>
 #include <stdexcept>
+#include <limits>
 
 namespace cspark {
 namespace {
 void require(bool condition, const char *message) {
     if (!condition) throw std::runtime_error(std::string("dataset graph: ") + message);
 }
+}
+std::vector<std::vector<PlanInput>> group_source_inputs(const std::vector<PlanInput> &inputs,
+    uint64_t target_bytes, uint64_t open_cost_bytes) {
+    require(target_bytes > 0, "zero scan target size");
+    struct File { PlanInput input; std::optional<uint64_t> bytes; };
+    std::vector<File> files;
+    for (const auto &input : inputs) {
+        require(!input.producer, "producer output in source grouping");
+        require(unsigned(!input.file.empty()) + unsigned(!input.uri.empty()) + unsigned(input.empty) == 1,
+            "invalid source grouping input");
+        std::optional<uint64_t> bytes;
+        if (!input.file.empty() && input.uri.empty() && !input.empty) {
+            std::error_code error;
+            const auto size = std::filesystem::file_size(input.file, error);
+            // Planning can also carry symbolic or Worker-only local paths.
+            // Missing metadata cannot justify grouping them as zero-byte files.
+            if (!error && size <= std::numeric_limits<uint64_t>::max()) bytes = size;
+        }
+        files.push_back({input, bytes});
+    }
+    std::stable_sort(files.begin(), files.end(), [](const auto &a, const auto &b) {
+        if (bool(a.bytes) != bool(b.bytes)) return bool(a.bytes);
+        return a.bytes && *a.bytes > *b.bytes;
+    });
+    std::vector<std::vector<PlanInput>> groups;
+    std::vector<PlanInput> current;
+    uint64_t current_bytes = 0;
+    const auto flush = [&] {
+        if (!current.empty()) { groups.push_back(std::move(current)); current.clear(); }
+        current_bytes = 0;
+    };
+    const auto add = [](uint64_t a, uint64_t b) {
+        return a > std::numeric_limits<uint64_t>::max() - b ? std::numeric_limits<uint64_t>::max() : a + b;
+    };
+    for (const auto &file : files) {
+        if (!file.bytes) { flush(); groups.push_back({file.input}); continue; }
+        // Next-fit decreasing, counting opening cost after each addition.
+        // Oversized whole files are isolated until a format-aware splitter exists.
+        if (!current.empty() && (*file.bytes > target_bytes || current_bytes > target_bytes - *file.bytes)) flush();
+        current.push_back(file.input);
+        current_bytes = add(current_bytes, add(*file.bytes, open_cost_bytes));
+        if (*file.bytes >= target_bytes) flush();
+    }
+    flush();
+    return groups;
 }
 PartitionedDataset source_dataset(uint32_t id, const Schema &input, const Schema &output,
     const std::string &sql, const std::vector<PlanInput> &sources, const std::string &hash_key) {

@@ -8,7 +8,7 @@
 |---|---|---|
 | frontend | `src/frontend/`、`include/cspark/frontend/`、`tools/pg_frontend/` | 常驻 PG 扩展、原生协议/权限/Portal、窄 C ABI、自有计划与异步网关；私有编译仅显式 debug fixture |
 | compute-master：集群 | `src/master/cluster/`、`master/registry.hpp` | Worker 成员、租约、容量与跨查询预留 |
-| compute-master：规划 | `src/master/planning/`、`master/planning.hpp` | 普通入口生成类型化计划，旧 SQL 仅显式兼容；按 Dataset/Operator 的窄依赖、Shuffle 与验收边界自动划分 Stage/Task；保留兼容及 BoundPlan lowering |
+| compute-master：规划 | `src/master/planning/`、`master/planning.hpp` | 普通入口生成类型化计划，旧 SQL 仅显式兼容；按文件大小/打开开销组织完整文件扫描分区，按 Dataset/Operator 的窄依赖、Shuffle 与验收边界自动划分 Stage/Task；保留兼容及 BoundPlan lowering |
 | compute-master：调度 | `src/master/scheduling/`、`master/local_scheduler.hpp` | 公共 Task/Attempt 报告、TaskSchedulerImpl、TaskSetManager、SchedulerBackend、共享 FIFO 与本地子进程调度 |
 | compute-master：查询 | `src/master/query/`、`master/{query_service,coordinator,stage_outputs,materialization,stage_statistics}.hpp` | 常驻查询服务、DAGScheduler 正常阶段推进与事件式依赖恢复、单查询协调与输出失效交接、输出验收与物化、统计与结果交付 |
 | compute-master：恢复 | `src/master/recovery/`、`master/{attempt_checkpoint,coordinator_checkpoint}.hpp` | Attempt 检查点、查询围栏、输入固定与发布恢复 |
