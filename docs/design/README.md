@@ -117,7 +117,7 @@ AQE 仅使用当前有效物化结果的统计，调整尚未执行的下游工�
 
 ### 4.1 基本定义与 Spark 对应
 
-采用 Spark v4.0.1 作为执行管理机制的固定参考版本；借鉴职责、状态机和算法，不引入 Spark 运行时或承诺其 API 兼容。cspark 的常驻 master 同时管理共享 Worker 集群和多个查询，覆盖 Spark 集群管理的一部分职责以及 Driver 内部执行管理职责，不能只参照 Standalone Master。
+采用 Spark v4.0.1 作为执行管理机制的固定移植参考版本；分布式管理尽量按其原有代码结构、对象分工和控制流程移植为 C++，适配点明确记录，不另建一套仅概念相似的调度框架。不引入 Spark JVM 运行时或承诺其 API 兼容。cspark 的常驻 master 同时管理共享 Worker 集群和多个查询，覆盖 Spark 集群管理的一部分职责以及 Driver 内部执行管理职责，不能只参照 Standalone Master。
 
 | 基本对象 | 定义与所有者 | Spark 参考 |
 |---|---|---|
@@ -130,7 +130,7 @@ AQE 仅使用当前有效物化结果的统计，调整尚未执行的下游工�
 | Task 与 Attempt | Task 定义工作，Attempt 记录一次实际执行及其 Worker 绑定；调度模块拥有运行状态 | Task、TaskInfo、TaskSetManager |
 | 有效物化结果 | 已验收并选中的输出身份、位置和统计；查询协调维护引用与失效关系，调度拥有 Attempt 选择决定 | MapOutputTracker 与 DAGScheduler 的输出跟踪 |
 
-这里定义的是目标职责契约，不要求直接沿用参考类名。基础实现中计划及任务集合固定，任务因失败而重试不改变工作定义；小 Shuffle 合并、倾斜拆分及其他动态任务改写统一属于后续独立 AQE 工作，不放进基础调度器。
+这里定义的是目标职责契约。基础调度保持 DAGScheduler、TaskSchedulerImpl、TaskSetManager、SchedulerBackend 的可追溯对应：DAG 层推进所有依赖已满足的 Stage，TaskScheduler 统一组织活跃 TaskSet 的资源竞争，TaskSetManager 拥有单个 Stage 执行轮次内的任务状态，Backend 处理成员/资源交接与任务传输。独立就绪分支不因 Stage 遍历顺序或同批其他分支未完成而等待；完成事件经输出验收后才能推进下游。基础实现中计划及任务集合固定，任务因失败而重试不改变工作定义；小 Shuffle 合并、倾斜拆分及其他动态任务改写统一属于后续独立 AQE 工作，不放进基础调度器。
 
 ### 4.2 集群资源与派发契约
 

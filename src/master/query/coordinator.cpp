@@ -1,6 +1,7 @@
+#include "cspark/master/dag_scheduler.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/master/coordinator.hpp"
-#include "cspark/master/network_scheduler.hpp"
+#include "cspark/master/task_scheduler.hpp"
 #include "cspark/master/stage_execution.hpp"
 #include "cspark/master/attempt_checkpoint.hpp"
 #include "cspark/transport/server.hpp"
@@ -49,7 +50,7 @@ struct Selected {
 
 struct NetworkCoordinator::Impl {
     SchedulingHooks scheduling;
-    std::unique_ptr<NetworkTaskScheduler> task_scheduler;
+    std::unique_ptr<TaskSchedulerImpl> task_scheduler;
     std::unique_ptr<StageExecutionState> stage_executions;
     fs::path job;
     std::string query = query_token();
@@ -244,7 +245,7 @@ struct NetworkCoordinator::Impl {
         callbacks.profile = [this](const TaskIdentity &identity, const SchedulingWorker &worker) {
             collect_profile(identity, worker.endpoint, worker.incarnation);
         };
-        task_scheduler = std::make_unique<NetworkTaskScheduler>(query, job / "tasks", options, scheduling, std::move(callbacks));
+        task_scheduler = std::make_unique<TaskSchedulerImpl>(query, job / "tasks", options, scheduling, std::move(callbacks));
         if (recovery) task_scheduler->restore(recovery->next_attempt, std::move(restored_history));
         task_scheduler->initialize(workers, recovery.has_value());
         if (recovery) check(depot->endpoint().str() == recovery->context->depot.str(), "original depot address not restored");
@@ -318,7 +319,7 @@ struct NetworkCoordinator::Impl {
         return selected;
     }
 
-    using RepairInput = NetworkTaskScheduler::RepairInput;
+    using RepairInput = TaskSchedulerImpl::RepairInput;
     // Only the coordinator owns mirrors/publication receipts. Nested input repair
     // uses the same map; distinct Attempt identities keep the results separate.
     std::map<std::string, Selected> selected_outputs;
@@ -347,7 +348,7 @@ struct NetworkCoordinator::Impl {
         auto phase_start = std::chrono::steady_clock::now();
         check_cancelled();
         check(!used, "coordinator instances run one query only");
-        const auto order = validate_plan(plan);
+        validate_plan(plan);
         stage_executions = std::make_unique<StageExecutionState>(plan, query, job);
         if (table_mode) {
             const auto sink = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == plan.result_stage; });
@@ -482,7 +483,10 @@ struct NetworkCoordinator::Impl {
             }
             return make_request(consumer_stage, consumer_task);
         };
-        for (auto id : order) {
+        DAGScheduler dag(plan);
+        std::map<uint32_t, std::vector<Selected>> restored_stages;
+        std::map<uint32_t, StageExecutionIdentity> executions;
+        dag.run(*task_scheduler, [&](uint32_t id) {
             check_cancelled();
             const auto &planned = find_stage(id);
             std::vector<RemoteTask> requests;
@@ -527,11 +531,24 @@ struct NetworkCoordinator::Impl {
                 }
                 requests.push_back(make_request(planned, task));
             }
-            auto executed = stage(id, std::move(requests), repair);
-            for (auto &selected : executed) restored.push_back(std::move(selected));
-            completed.emplace(id, std::move(restored));
+            std::vector<uint32_t> task_ids;
+            for (const auto &request : requests) task_ids.push_back(request.spec.identity.task_id);
+            const auto execution = stage_executions->begin(id, task_ids);
+            executions.emplace(id, execution);
+            restored_stages.emplace(id, std::move(restored));
+            return task_scheduler->submit_tasks(std::move(requests), repair, execution.round);
+        }, [&](uint32_t id, const std::vector<ResultManifest> &manifests) {
+            stage_executions->complete(executions.at(id));
+            auto selected = std::move(restored_stages.at(id));
+            restored_stages.erase(id);
+            for (const auto &manifest : manifests) {
+                const auto key = remote_task_key(manifest.identity);
+                selected.push_back(std::move(selected_outputs.at(key)));
+                selected_outputs.erase(key);
+            }
+            completed.emplace(id, std::move(selected));
             commit_materialization(id);
-        }
+        });
         stages_ns = elapsed(phase_start);
         phase_start = std::chrono::steady_clock::now();
         auto &results = completed.at(plan.result_stage);

@@ -1,8 +1,11 @@
 #include "cspark/master/fifo_queue.hpp"
+#include "cspark/master/dag_scheduler.hpp"
+#include "cspark/master/attempt_checkpoint.hpp"
 #include "cspark/master/scheduling.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/master/stage_execution.hpp"
 #include <filesystem>
+#include <algorithm>
 #include <iostream>
 #include <set>
 #include <thread>
@@ -91,13 +94,101 @@ void stages(const fs::path &root) {
         rejects([&] { restored.complete(next); });
     }
 }
+// A deterministic backend: the slow independent branch cannot complete until
+// the fast branch's child has launched. A serial Stage loop or wave barrier
+// fails instead of passing due to favorable timing.
+class GatedBackend final : public SchedulerBackend {
+public:
+    std::vector<SchedulingNode> nodes{{{"127.0.0.1", 1}, "instance", true, 2}};
+    std::set<uint32_t> launched, published, active;
+    size_t maximum_active = 0;
+    bool fetch_failure = false, failure_seen = false;
+    void initialize(const std::vector<Endpoint> &, bool) override {}
+    void refresh() override {}
+    std::vector<SchedulingNode> &workers() override { return nodes; }
+    void submit(size_t, const RemoteTask &request) override {
+        const auto stage = request.spec.identity.stage_id;
+        check(active.insert(stage).second, "duplicate launch");
+        launched.insert(stage); maximum_active = std::max(maximum_active, active.size());
+        check(active.size() <= nodes[0].slots, "TaskSets oversubscribed shared Worker capacity");
+        if (stage == 30) check(published.count(10), "child launched before parent publication");
+        if (stage == 40) check(published.count(20) && published.count(30), "join launched before both inputs");
+    }
+    RemoteStatus status(size_t, const TaskIdentity &identity) override {
+        const auto stage = identity.stage_id;
+        if (stage == 10) check(launched.count(20), "independent Stage was serialized");
+        if (stage == 20 && (!launched.count(30) || (fetch_failure && !failure_seen))) return {"running", 1, {}, {}, {}};
+        if (fetch_failure && stage == 30 && identity.attempt_id == 0) {
+            failure_seen = true; active.erase(stage);
+            return {"fetch_failed", 1, "test input loss", {}, 0};
+        }
+        active.erase(stage);
+        ResultManifest result{identity, TaskOperation::ScanProject,
+            {{0, fs::path("/objects") / (remote_task_key(identity) + "-part-0"), 1, 100}}};
+        return {"succeeded", 1, {}, result, {}};
+    }
+    void cancel(size_t, const TaskIdentity &) override {}
+};
+void dag_scheduling(const fs::path &root, bool repair_failure = false) {
+    ExecutionPlan plan; plan.partition_count = 1; plan.result_stage = 40;
+    auto definition = [](uint32_t id, std::vector<uint32_t> parents) {
+        PlanStage stage; stage.id = id; stage.operation = TaskOperation::ScanProject;
+        stage.input_schema = raw_schema(); stage.output_schema = raw_schema(); stage.local_sql = "SELECT * FROM input";
+        PlanTask task; task.id = 0;
+        for (auto parent : parents) task.inputs.push_back({{}, ProducerPartition{parent, 0, 0}});
+        if (parents.empty()) task.inputs.push_back({{}, {}, {}, true});
+        stage.tasks.push_back(task); return stage;
+    };
+    plan.stages = {definition(40, {20,30}), definition(30, {10}), definition(20, {}), definition(10, {})};
+    auto backend = std::make_unique<GatedBackend>(); auto *gate = backend.get();
+    gate->fetch_failure = repair_failure;
+    unsigned checks = 0;
+    NetworkSchedulingCallbacks callbacks;
+    callbacks.check_cancelled = [&] { check(++checks < 200, "DAG event pump failed to progress"); };
+    callbacks.submit_fenced = [](const auto &action) { action(); };
+    callbacks.prepare_result = [](const auto &, const auto &, const auto &) {
+        return PreparedTaskResult{{}, {std::string(64, 'a')}, [] {}};
+    };
+    callbacks.event = [](const auto &) {};
+    TaskSchedulerImpl scheduler("dag", root / "tasks", {}, {}, callbacks, std::move(backend));
+    scheduler.initialize({}, false);
+    auto request = [&](uint32_t id) {
+        const auto stage = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == id; });
+        RemoteTask task;
+        task.spec = plan_task_spec(plan, *stage, stage->tasks[0], {"dag", id, 0, 0}, "/output");
+        task.spec.inputs = {{{}, 0, {}, true}}; task.files = {{}};
+        return task;
+    };
+    unsigned repairs = 0;
+    TaskSchedulerImpl::RepairInput repair = [&](const RemoteTask &failed, uint32_t) {
+        check(gate->active.empty(), "recursive input repair retained a peer's execution slots");
+        ++repairs;
+        const auto results = scheduler.run({request(10)}, {}, 2);
+        check(results.size() == 1 && results[0].identity.attempt_id == 1, "repair reused producer Attempt identity");
+        return failed;
+    };
+    DAGScheduler dag(plan);
+    dag.run(scheduler, [&](uint32_t id) {
+        return scheduler.submit_tasks({request(id)}, repair, 1);
+    }, [&](uint32_t id, const auto &results) {
+        check(results.size() == 1 && results[0].identity.stage_id == id, "completion assigned to wrong Stage");
+        check(gate->published.insert(id).second, "Stage completed twice");
+    });
+    check(gate->maximum_active == 2 && gate->published.size() == 4 && gate->active.empty(), "branched DAG did not converge");
+    check(load_attempt_checkpoints(root / "tasks", "dag").size() == (repair_failure ? 6u : 4u), "event pump lost durable selections");
+    check(repairs == (repair_failure ? 1u : 0u), "unexpected dependency repair count");
+    const auto empty = scheduler.submit_tasks({}, {}, 2);
+    const auto events = scheduler.poll();
+    check(events.size() == 1 && events[0].task_set == empty && events[0].results.empty(), "restored-only Stage did not finish");
+    check(scheduler.poll().empty(), "completion delivered twice");
+}
 int main() {
     const auto root = fs::temp_directory_path() / ("cspark-control-" + std::to_string(getpid()));
     try {
         fs::create_directories(root);
-        fifo(); stages(root);
+        fifo(); stages(root); dag_scheduling(root / "dag"); dag_scheduling(root / "repair", true);
         fs::remove_all(root);
-        std::cout << "PASS FIFO priority, idle capacity, cancellation, retries, stage epochs and recovery\n";
+        std::cout << "PASS FIFO, stage epochs, simultaneous branches, dependency publication, incremental child scheduling and capacity\n";
         return 0;
     } catch (const std::exception &e) { std::cerr << e.what() << " root=" << root << '\n'; return 1; }
 }

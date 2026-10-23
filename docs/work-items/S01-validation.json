@@ -1,0 +1,322 @@
+{
+  "task": "S01 Spark basic normal scheduling",
+  "completed_at": "2026-10-23T14:52:29+08:00",
+  "baseline": "a6f65305eacc58fdf168fee516756c5f612d9f57",
+  "workspace": "/Users/dekker/.codex/worktrees/cspark-execution/cspark",
+  "environment": {
+    "system": "Darwin",
+    "release": "22.6.0",
+    "machine": "arm64",
+    "macos": "13.5.1",
+    "duckdb": "v1.4.3",
+    "spark_reference": "v4.0.1"
+  },
+  "build": {
+    "configuration": "Debug",
+    "generator": "Ninja",
+    "result": "passed"
+  },
+  "preflight": {
+    "module_boundaries": "passed, 167 source/header files",
+    "diff_whitespace": "passed",
+    "S01_document_links": "passed"
+  },
+  "focused_checks": [
+    "master_control",
+    "scheduler_retry",
+    "typed_recovery",
+    "bound_aggregation_network",
+    "bound_plan_network",
+    "network_cluster"
+  ],
+  "full_regression": {
+    "command": "ctest --test-dir build --output-on-failure --output-log runs/S01-final-ctest.log --output-junit runs/S01-final-ctest.xml",
+    "passed": 50,
+    "failed": 0,
+    "skipped": 0,
+    "reported_wall_seconds": 602.14,
+    "log": "runs/S01-final-ctest.log",
+    "junit": "runs/S01-final-ctest.xml",
+    "cases": [
+      {
+        "name": "module_boundaries",
+        "seconds": 0.291389
+      },
+      {
+        "name": "worker_node",
+        "seconds": 1.00322
+      },
+      {
+        "name": "worker_local_plan",
+        "seconds": 0.396718
+      },
+      {
+        "name": "master_control",
+        "seconds": 0.344916
+      },
+      {
+        "name": "cluster_registry",
+        "seconds": 0.585995
+      },
+      {
+        "name": "worker_resources",
+        "seconds": 1.12073
+      },
+      {
+        "name": "hdfs_transport",
+        "seconds": 3.35703
+      },
+      {
+        "name": "hdfs_bridge",
+        "seconds": 19.9751
+      },
+      {
+        "name": "catalog_gc",
+        "seconds": 0.319024
+      },
+      {
+        "name": "immutable_file",
+        "seconds": 0.056986
+      },
+      {
+        "name": "metadata_loop",
+        "seconds": 27.3138
+      },
+      {
+        "name": "pg_resident_catalog",
+        "seconds": 13.3478
+      },
+      {
+        "name": "pg_resident",
+        "seconds": 38.6942
+      },
+      {
+        "name": "cluster_service",
+        "seconds": 17.2673
+      },
+      {
+        "name": "pg_bound_plan",
+        "seconds": 5.59057
+      },
+      {
+        "name": "pg_relational",
+        "seconds": 14.6848
+      },
+      {
+        "name": "pg_aggregation",
+        "seconds": 20.0208
+      },
+      {
+        "name": "catalog_frontend",
+        "seconds": 20.7085
+      },
+      {
+        "name": "s3_table_write",
+        "seconds": 36.2089
+      },
+      {
+        "name": "s3_write",
+        "seconds": 8.08348
+      },
+      {
+        "name": "iceberg_encoding",
+        "seconds": 9.51707
+      },
+      {
+        "name": "s3_scan",
+        "seconds": 67.6765
+      },
+      {
+        "name": "iceberg_scan",
+        "seconds": 58.3627
+      },
+      {
+        "name": "catalog_service",
+        "seconds": 0.98283
+      },
+      {
+        "name": "catalog",
+        "seconds": 0.880832
+      },
+      {
+        "name": "insert_context",
+        "seconds": 0.379662
+      },
+      {
+        "name": "coordinator_checkpoint",
+        "seconds": 0.765988
+      },
+      {
+        "name": "stage_statistics",
+        "seconds": 0.585268
+      },
+      {
+        "name": "dataset",
+        "seconds": 0.329241
+      },
+      {
+        "name": "result_batch",
+        "seconds": 0.290727
+      },
+      {
+        "name": "result_stream",
+        "seconds": 0.353455
+      },
+      {
+        "name": "pg_gateway",
+        "seconds": 4.44855
+      },
+      {
+        "name": "pg_adapter",
+        "seconds": 0.340587
+      },
+      {
+        "name": "consumption",
+        "seconds": 3.58517
+      },
+      {
+        "name": "result_cursor",
+        "seconds": 0.660028
+      },
+      {
+        "name": "plan_service",
+        "seconds": 0.470918
+      },
+      {
+        "name": "typed_recovery",
+        "seconds": 1.92816
+      },
+      {
+        "name": "typed_execution",
+        "seconds": 3.19915
+      },
+      {
+        "name": "bound_plan",
+        "seconds": 0.388318
+      },
+      {
+        "name": "pg_custom_scan",
+        "seconds": 3.09507
+      },
+      {
+        "name": "frontend",
+        "seconds": 27.6996
+      },
+      {
+        "name": "executor",
+        "seconds": 1.0111
+      },
+      {
+        "name": "native_plan",
+        "seconds": 0.342447
+      },
+      {
+        "name": "task_protocol",
+        "seconds": 0.488867
+      },
+      {
+        "name": "local_plan",
+        "seconds": 0.321842
+      },
+      {
+        "name": "scheduler_retry",
+        "seconds": 2.45266
+      },
+      {
+        "name": "bound_aggregation_network",
+        "seconds": 4.33925
+      },
+      {
+        "name": "bound_plan_network",
+        "seconds": 1.26454
+      },
+      {
+        "name": "network_cluster",
+        "seconds": 175.012
+      },
+      {
+        "name": "aggregation",
+        "seconds": 1.32576
+      }
+    ]
+  },
+  "environment_interruption": {
+    "test": "s3_table_write",
+    "cause": "Symlinked extension directory made the fixture-saved absolute path differ from the test resolve() expectation.",
+    "action": "Copied the pinned extension artifacts into a real worktree-local directory; no product code or test assertions changed.",
+    "focused_recheck": "passed, 55.46 seconds",
+    "initial_suite": "interrupted during s3_scan; not a completed regression",
+    "initial_log": "runs/S01-environment-interrupted-ctest.log"
+  },
+  "code_manifest": {
+    "baseline": "a6f65305eacc58fdf168fee516756c5f612d9f57",
+    "files": [
+      {
+        "path": "CMakeLists.txt",
+        "sha256": "04bfdf8607d99b019cfdba0c4b87fdb04664428b7ee22df311b41ad7bbb74b89"
+      },
+      {
+        "path": "include/cspark/master/dag_scheduler.hpp",
+        "sha256": "8728dd83d1ee30a4375294a66e64c07867e4bdafa961512f7ecc43e3e6574dcb"
+      },
+      {
+        "path": "include/cspark/master/network_scheduler.hpp",
+        "sha256": "9288e02bc0c51124b0e9d351c37ce88eed0d9858d425c9a431f38cde7a5d8b32"
+      },
+      {
+        "path": "include/cspark/master/scheduler_backend.hpp",
+        "sha256": "d1ab233b73cc9a0cf5e63d153d20c55d34cb1db678502d573428853c00def544"
+      },
+      {
+        "path": "include/cspark/master/task_scheduler.hpp",
+        "sha256": "def44aacf8cf5f42d7c549ab61c09c2004606a2afea01f39c36deff110c1d5f7"
+      },
+      {
+        "path": "include/cspark/master/task_set_manager.hpp",
+        "sha256": "dbea9b3414374600b18e626ed8ab6a82dbf1163ae03c4d8b5fd4aa39ec521124"
+      },
+      {
+        "path": "src/master/query/coordinator.cpp",
+        "sha256": "05fb769abfbe0e8a34d2fbee1857085f3ede29c59ca4609d978bdbfac6046bc1"
+      },
+      {
+        "path": "src/master/query/dag_scheduler.cpp",
+        "sha256": "92db1cdc180d86d64d0839dff3959473a8419094050ed20be1ea0bb5cb5f27c8"
+      },
+      {
+        "path": "src/master/scheduling/scheduler_backend.cpp",
+        "sha256": "9b1ed3fc44ceaca32fe6b5a724d5d56050a93af120f8a216679bf45a584ba211"
+      },
+      {
+        "path": "src/master/scheduling/task_scheduler.cpp",
+        "sha256": "d0bbb6685d834e2988a94c8524186ef3061655cba6578b284e6a63e62e8bf4e8"
+      },
+      {
+        "path": "src/master/scheduling/task_set_manager.cpp",
+        "sha256": "135437ef5f3df8aaa044828db546b2c6b9d4bcfe4df4dc1bcf47876958ed10af"
+      },
+      {
+        "path": "tests/master/control_test.cpp",
+        "sha256": "214ce3a2ff2d0a7632e7d00849fc591a9d04e612650875d1bfdaa2a0d6977550"
+      },
+      {
+        "path": "tests/master/network_test.cpp",
+        "sha256": "74da046dae33ec8696d4919881f141c4dcc1de7f007273a4918d86359f870597"
+      }
+    ],
+    "binary_sha256": "c8e995e00114a0f7e012a4bc0576bdd9022122f9a719dd6bd7e73f2c2757d75e"
+  },
+  "source_and_binary_unchanged_during_final_regression": true,
+  "main_checkout_clean": true,
+  "limitations": [
+    "macOS ARM64 loopback only; Linux and physical multi-host unverified",
+    "TaskSchedulerImpl remains per Query; cross-query admission uses existing shared FIFO and resource ledger",
+    "FetchFailed uses the existing synchronous repair bridge after draining and suspending active TaskSets",
+    "No AQE, cache, fair pools, speculation, Shuffle data-plane rewrite or complete Spark runtime equivalence",
+    "Existing extra Stage acceptance boundaries, Coordinator output mirrors and final DuckDB result materialization remain"
+  ],
+  "git": {
+    "committed": false,
+    "pushed": false
+  }
+}

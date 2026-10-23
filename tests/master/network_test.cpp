@@ -227,6 +227,15 @@ void wait_running(Worker &worker, const cspark::TaskIdentity &id) {
     throw std::runtime_error("task did not start on expected worker");
 }
 
+void wait_selected(const fs::path &job, const cspark::TaskIdentity &identity) {
+    const auto marker = job / "tasks" / (cspark::task_name(identity) + ".selected");
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (!fs::is_regular_file(marker)) {
+        check(std::chrono::steady_clock::now() < deadline, "producer selection did not become durable");
+        std::this_thread::sleep_for(1ms);
+    }
+}
+
 void run(const fs::path &executable, const fs::path &root, const fs::path &test_executable) {
     cspark::DuckDBExecutor fixture((root / "fixture-spill").string());
     const auto a = root / "a.parquet", b = root / "b.parquet", alternate = root / "alternate.parquet";
@@ -928,6 +937,23 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     cspark::NetworkCoordinator dag(root / "dag", nodes);
     verify_join(fixture, {a}, {b}, dag.execute(graph));
     check(fs::is_regular_file(root / "dag/plan.txt"), "execution plan not saved");
+    {
+        std::ifstream in(root / "dag/events.log");
+        std::set<std::string> running;
+        std::string line;
+        while (std::getline(in, line)) {
+            std::istringstream event(line); std::string query, task, worker, state;
+            check(bool(event >> std::quoted(query) >> task >> worker >> state), "invalid Attempt event");
+            if (state == "running") running.insert(task);
+            if (state == "selected") {
+                check(running.count(cspark::task_name({dag.query_id(),10,7,0})) &&
+                      running.count(cspark::task_name({dag.query_id(),20,9,0})),
+                      "independent real Worker branches were serialized");
+                break;
+            }
+        }
+        check(!running.empty(), "missing real Worker dispatch events");
+    }
     const auto restored_graph = cspark::load_plan(root / "dag/execution.plan", dag.query_id());
     check(cspark::describe_plan(restored_graph) == cspark::describe_plan(graph), "checkpoint changed branched graph");
     std::string replay_query;
@@ -968,6 +994,9 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         cspark::NetworkCoordinator recovery(job, {first.endpoint}, recovery_options);
         auto future = std::async(std::launch::async, [&] { return recovery.execute(recovery_plan); });
         wait_running(first, {recovery.query_id(), 1, 0, 0});
+        // Independent branches now start together; running a sibling no longer
+        // proves the producer has completed and been selected.
+        wait_selected(job, {recovery.query_id(), 0, 0, 0});
         const auto key = cspark::remote_task_key({recovery.query_id(), 0, 0, 0});
         check(fs::remove(first.root / ("session-" + incarnation) / "tasks" / key / "output/part-0.parquet"),
               "test could not remove producer shuffle file");
@@ -1020,6 +1049,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         cspark::NetworkCoordinator cascade(job, {first.endpoint});
         auto future = std::async(std::launch::async, [&] { return cascade.execute(chain); });
         wait_running(first, {cascade.query_id(), 2, 0, 0});
+        wait_selected(job, {cascade.query_id(), 1, 0, 0});
         for (uint32_t stage : {0u, 1u}) {
             const auto key = cspark::remote_task_key({cascade.query_id(), stage, 0, 0});
             check(fs::remove(first.root / ("session-" + incarnation) / "tasks" / key / "output/part-0.parquet"),
