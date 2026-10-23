@@ -6,6 +6,7 @@
 
 | 切片 | 范围 | 交付与证据 |
 |---|---|---|
+| Worker 直接输出 | LocalPlan 结果批次直接分桶写 Parquet，保留任务发布与取消 | [范围与验证](worker-direct-output.md) |
 | B00 | 原始交接基线及复现环境 | [基线](baseline.md)、[验证记录](baseline-validation.json) |
 | P01 | 真实 PG 分析/规划独立实验 | [交付](P01-result.md)、[原始任务卡](P01-pg-frontend.md) |
 | S02 | 事件式失败恢复、Stage Attempt 退役、必要依赖去重重提与取消围栏 | [交付与映射](S02-event-recovery.md)、[验证记录](S02-validation.json) |

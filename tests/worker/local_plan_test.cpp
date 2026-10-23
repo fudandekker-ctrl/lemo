@@ -1,5 +1,6 @@
 #include "cspark/worker/local_plan.hpp"
 #include "cspark/executor/executor.hpp"
+#include "cspark/executor/output_writer.hpp"
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/client.hpp"
@@ -18,6 +19,64 @@ cspark::Expression column(uint32_t input, const cspark::ColumnField &field) {
     return std::make_shared<const cspark::BoundExpression>(cspark::BoundExpression{
         cspark::ExpressionKind::Column, field.type, field.nullable, input, field.id, {}, field.name, 0, {}});
 }
+void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::path &directory) {
+    using namespace cspark;
+    const Schema schema{{1,"k",{},true}, {2,"s",{TypeKind::Varchar},true},
+        {3,"d",{TypeKind::Date},true}, {4,"n",{TypeKind::Decimal,38,2},true},
+        {5,"b",{TypeKind::Boolean},true}, {6,"i",{TypeKind::Integer},true}};
+    const std::string source = "SELECT CASE WHEN i%11=0 THEN NULL ELSE i-3000 END::BIGINT k, "
+        "CASE WHEN i%13=0 THEN NULL ELSE repeat('wide-value-',20)||i END s, "
+        "(DATE '2024-02-29'+(i%31)::INTEGER) d, "
+        "CASE WHEN i%17=0 THEN NULL ELSE (i-3000)::DECIMAL(38,2) END n, "
+        "(i%2=0) b, i::INTEGER i FROM range(6000) t(i)";
+    for (size_t layout=0;layout<=schema.size();++layout) {
+        const size_t count=layout==0?1:7;
+        const size_t key=layout==0?0:layout-1;
+        std::vector<std::filesystem::path> paths;
+        for (size_t bucket=0;bucket<count;++bucket)
+            paths.push_back(directory/("writer-"+std::to_string(layout)+"-"+std::to_string(bucket)+".parquet"));
+        ParquetOutputWriter writer(executor,schema,paths,count==1?std::nullopt:std::optional<size_t>(key));
+        executor.query(source,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
+        const auto outputs=writer.finish();
+        uint64_t total=0;
+        for (size_t bucket=0;bucket<count;++bucket) {
+            const auto actual="SELECT * FROM read_parquet("+sql_string(paths[bucket].string())+")";
+            const auto expected="SELECT * FROM ("+source+") source"+
+                (count==1?std::string():" WHERE hash("+sql_identifier(schema[key].name)+")%"+std::to_string(count)+"="+std::to_string(bucket));
+            const auto difference="SELECT * FROM (("+actual+") EXCEPT ALL ("+expected+")) "
+                "UNION ALL SELECT * FROM (("+expected+") EXCEPT ALL ("+actual+"))";
+            require(executor.query(difference).rows==0,"writer values/hash differ from DuckDB SQL");
+            require(executor.query(actual).rows==outputs[bucket].rows &&
+                std::filesystem::file_size(paths[bucket])==outputs[bucket].bytes,"writer statistics differ");
+            total+=outputs[bucket].rows;
+        }
+        require(total==6000,"writer lost or duplicated rows across batches");
+    }
+    // A file-open failure after another bucket was written must remain an error.
+    bool rejected=false;
+    try {
+        ParquetOutputWriter writer(executor,{{1,"k",{},true}},
+            {directory/"partial-writer.parquet",directory/"absent"/"failure.parquet"},0);
+        executor.query("SELECT i::BIGINT k FROM range(100) t(i)",[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});
+        writer.finish();
+    } catch (const std::exception &) {rejected=true;}
+    require(rejected && executor.query("SELECT 42").rows==1,"writer I/O failure damaged compute connection");
+    DuckDBExecutor stopped((directory/"cancel-spill").string());
+    {
+        ParquetOutputWriter writer(stopped,{{1,"k",{},true}},{directory/"cancelled-writer.parquet"});
+        bool cancelled=false;
+        try {
+            stopped.query("SELECT i::BIGINT k FROM range(5000) t(i)",[&](duckdb_data_chunk chunk){
+                writer.append(chunk);stopped.request_stop();return true;
+            });
+        } catch (const Cancelled &) {cancelled=true;}
+        require(cancelled,"writer compute cancellation ignored");
+        cancelled=false;
+        try {writer.finish();} catch (const Cancelled &) {cancelled=true;}
+        require(cancelled,"cancelled writer finalized candidates");
+    }
+}
+
 }
 int main() {
     using namespace cspark;
@@ -26,6 +85,7 @@ int main() {
     try {
         fs::create_directories(directory);
         DuckDBExecutor executor((directory / "spill").string());
+        writer_contract(executor, directory);
         const auto left_file = (directory / "left.parquet").string();
         const auto right_file = (directory / "right.parquet").string();
         executor.query("COPY (SELECT k::BIGINT k FROM (VALUES (1),(1),(2),(NULL)) t(k)) TO " + sql_string(left_file) + " (FORMAT PARQUET)");
@@ -118,7 +178,7 @@ int main() {
                 return true;
             });
         }
-        require(published_sum == 4, "native Appender/Parquet output values");
+        require(published_sum == 4, "native direct Parquet output values");
         auto incomplete = manifest; incomplete.outputs.pop_back(); rejected = false;
         try { validate_result_layout(task, incomplete); } catch (const std::exception &) { rejected = true; }
         require(rejected, "partial required port selected");

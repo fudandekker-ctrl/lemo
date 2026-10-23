@@ -6,6 +6,7 @@
 #include "cspark/storage/hdfs_bridge.hpp"
 #include <cstdlib>
 #include "cspark/executor/executor.hpp"
+#include "cspark/executor/output_writer.hpp"
 #include "cspark/common/schema.hpp"
 
 #include <iostream>
@@ -133,28 +134,39 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor) {
                 executor.check_stopped();
                 auto output = std::find_if(spec.local_plan->outputs.begin(), spec.local_plan->outputs.end(), [&](const auto &o) { return o.id == port.port; });
                 auto node = std::find_if(spec.local_plan->nodes.begin(), spec.local_plan->nodes.end(), [&](const auto &n) { return n.id == output->node; });
-                auto sink = executor.materialize(bind_local_output(*spec.local_plan, bindings, port.port), node->schema,
-                    [&](const auto &output) {
-                        executor.set_stop_handler([hdfs, output] { if (hdfs) hdfs->request_stop(); output->request_stop(); });
-                    });
-                struct SinkRegistration {
+                const auto count = port.layout == OutputLayout::Hash ? port.buckets : 1;
+                std::vector<fs::path> paths;
+                for (uint32_t bucket = 0; bucket < count; ++bucket) {
+                    const auto partition = port.layout == OutputLayout::Hash ? bucket : port.partition;
+                    paths.push_back(temporary / output_file_name(spec.operation, port.port, partition));
+                }
+                std::optional<size_t> key;
+                if (port.layout == OutputLayout::Hash) {
+                    const auto field = std::find_if(node->schema.begin(), node->schema.end(),
+                        [&](const auto &f) { return f.id == port.key_field; });
+                    key = static_cast<size_t>(field - node->schema.begin());
+                }
+                auto writer = std::make_shared<ParquetOutputWriter>(executor, node->schema, paths, key);
+                executor.set_stop_handler([hdfs, writer] {
+                    if (hdfs) hdfs->request_stop();
+                    writer->request_stop();
+                });
+                struct WriterRegistration {
                     DuckDBExecutor &executor;
                     std::shared_ptr<HdfsRangeBridge> hdfs;
-                    ~SinkRegistration() { executor.set_stop_handler([bridge = hdfs] { if (bridge) bridge->request_stop(); }); }
-                } sink_registration{executor, hdfs};
-                const auto count = port.layout == OutputLayout::Hash ? port.buckets : 1;
-                for (uint32_t bucket = 0; bucket < count; ++bucket) {
-                    executor.check_stopped();
-                    const auto partition = port.layout == OutputLayout::Hash ? bucket : port.partition;
-                    auto select = std::string("SELECT * FROM computed");
-                    if (port.layout == OutputLayout::Hash) {
-                        const auto field = std::find_if(node->schema.begin(), node->schema.end(), [&](const auto &f) { return f.id == port.key_field; });
-                        select += " WHERE hash(" + sql_identifier(field->name) + ") % " + std::to_string(port.buckets) + " = " + std::to_string(bucket);
+                    ~WriterRegistration() {
+                        executor.set_stop_handler([bridge = hdfs] { if (bridge) bridge->request_stop(); });
                     }
-                    const auto name = output_file_name(spec.operation, port.port, partition);
-                    const auto file = temporary / name;
-                    sink->query("COPY (" + select + ") TO " + sql_string(file.string()) + " (FORMAT PARQUET)");
-                    manifest.outputs.push_back({partition, committed / name, row_count(*sink, select), fs::file_size(file), port.port});
+                } writer_registration{executor, hdfs};
+                executor.query(bind_local_output(*spec.local_plan, bindings, port.port), [&](duckdb_data_chunk chunk) {
+                    writer->append(chunk);
+                    return true;
+                });
+                const auto outputs = writer->finish();
+                for (uint32_t bucket = 0; bucket < count; ++bucket) {
+                    const auto partition = port.layout == OutputLayout::Hash ? bucket : port.partition;
+                    manifest.outputs.push_back({partition, committed / paths[bucket].filename(),
+                        outputs[bucket].rows, outputs[bucket].bytes, port.port});
                 }
             }
             executor.check_stopped();

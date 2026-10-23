@@ -122,3 +122,7 @@ master 的 `result_cursor.cpp` 持有最近批次重放与单个待发行；exec
 共享 FIFO 的真实集群预留通过 `reserve_prioritized` 向 Registry 传递前序就绪任务与明确不可用注册代；Registry 在同一容量锁下检查全部当前成员和前序资格并预留。槽位释放、inventory 刷新、drain/resume 和注册变化不会穿过优先级检查与预留之间的窗口。旧 `can_reserve` 仅为观察/非权威单测兼容接口，不用于真实集群的 FIFO 原子裁决。
 
 P06 将公共构建拆为 `cspark_query_plan` / `cspark_query_protocol` 和执行侧 `cspark_plan` / `cspark_protocol`；固定来源引用在 `common/source_snapshot.hpp`。根构建和独立前端构建复用 `cmake/Frontend.cmake`，边界检查同时扫描该清单。详细职责及保留的 TableDefinition 兼容字段见[前端设计](design/frontend.md)。
+
+## Worker 直接输出交接
+
+LocalPlan 的输入继续由 WorkerServer 准备文件或固定 URI，`LocalInputBinding` 按端口交给 Worker adapter，adapter 负责 DuckDB 本地扫描及原生计划绑定。`task_execution.cpp` 拥有端口与 Single/Hash 布局、候选目录和 Manifest；`executor/output_writer.hpp` / `output_writer.cpp` 只接收 Schema、目标路径和可选 Hash 列，以 DuckDB 批次 Hash 和 Parquet copy 回调完成写出与统计，不依赖任务协议或角色实现。任务取消衔接计算连接、Writer 连接及 HDFS bridge。文件完整验收、目录提交及远程发布继续由原任务路径负责。实现与验证见[直接输出切片](work-items/worker-direct-output.md)。

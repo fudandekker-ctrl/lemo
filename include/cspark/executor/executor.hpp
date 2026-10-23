@@ -63,6 +63,7 @@ private:
 
 // One active query per executor. request_cancel()/request_stop() may be called concurrently.
 class DuckDBExecutor {
+    friend class ParquetOutputWriter;
 public:
     explicit DuckDBExecutor(const std::string &temp_directory);
     DuckDBExecutor(const std::string &temp_directory, const ExecutorResources &resources);

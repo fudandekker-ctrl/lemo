@@ -1,0 +1,55 @@
+{
+  "baseline": "265e17dd14febea6c48f30fb25155d851f1a4753",
+  "branch": "codex/worker-direct-output",
+  "platform": "macOS ARM64 local/loopback",
+  "build": "passed",
+  "module_boundaries": {
+    "passed": true,
+    "files": 171
+  },
+  "full_regression": {
+    "passed": 54,
+    "total": 55,
+    "seconds": 1013.59,
+    "failed": [
+      "worker_node"
+    ],
+    "network_cluster_seconds": 206.51
+  },
+  "failure": "Existing spill-monitor discovery/stat ENOENT race; original failure retained",
+  "repair": "Only test stat handling changed; ignores missing files, preserves all other errors and spill/result/cleanup assertions",
+  "recheck": {
+    "test": "worker_node",
+    "consecutive_passes": 3,
+    "seconds": 2.97
+  },
+  "changed_since_full_regression": [
+    "tests/worker/worker_test.cpp"
+  ],
+  "production_source_and_binary_unchanged": true,
+  "cspark_sha256": "4e72d19f3604657a34d53e38744cd0ccbed9386c469fdebefe0a3ce7275edff5",
+  "focused": {
+    "passed": 4,
+    "total": 4
+  },
+  "benchmark": {
+    "rows": 1000000,
+    "buckets": 32,
+    "runs_per_mode": 3,
+    "legacy_median_seconds": 0.377619,
+    "direct_median_seconds": 0.348531,
+    "legacy_median_process_peak_rss_bytes": 215121920,
+    "direct_median_process_peak_rss_bytes": 136249344,
+    "legacy_output_bytes": 12781265,
+    "direct_output_bytes": 13005396
+  },
+  "not_verified": [
+    "Linux",
+    "physical multi-host",
+    "very high bucket count",
+    "spill/disk/network costs"
+  ],
+  "committed": true,
+  "pushed": false,
+  "test_repair_commit": "43a0880"
+}
