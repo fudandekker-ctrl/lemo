@@ -126,3 +126,7 @@ P06 将公共构建拆为 `cspark_query_plan` / `cspark_query_protocol` 和执�
 ## Worker 直接输出交接
 
 LocalPlan 的输入继续由 WorkerServer 准备文件或固定 URI，`LocalInputBinding` 按端口交给 Worker adapter，adapter 负责 DuckDB 本地扫描及原生计划绑定。`task_execution.cpp` 拥有端口与 Single/Hash 布局、候选目录和 Manifest；`executor/output_writer.hpp` / `output_writer.cpp` 只接收 Schema、目标路径和可选 Hash 列，以 DuckDB 批次 Hash 和 Parquet copy 回调完成写出与统计，不依赖任务协议或角色实现。任务取消衔接计算连接、Writer 连接及 HDFS bridge。文件完整验收、目录提交及远程发布继续由原任务路径负责。实现与验证见[直接输出切片](work-items/worker-direct-output.md)。
+
+## S03 查询级输出跟踪
+
+`master/output_tracker.hpp` / `master/query/output_tracker.cpp` 属于 master/query。OutputTracker 持有每个逻辑任务唯一有效的选中结果、Worker 启动/注册身份、物理块及镜像位置、字节和内容摘要、变更 epoch；MaterializationState 成为其内部完整阶段统计派生视图。Coordinator 不再另外维护 completed 与 stage_outputs；只保留调度围栏回调到 DAG 事件之间的短期待收集队列。输入绑定、精确失效、最终输出及统计读取统一使用 Tracker。Tracker 不探测存储、不选 Attempt、不决定依赖补算；调度、DAG 和验证过的持久检查点继续承担原职责。表发布类型供既有接口复用，不因此取得表提交权。见 [S03 记录](work-items/S03-output-tracker.md)。

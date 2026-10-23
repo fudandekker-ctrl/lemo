@@ -1,6 +1,7 @@
 #include "cspark/master/planning.hpp"
 #include "cspark/plan/dataset.hpp"
 #include "cspark/master/materialization.hpp"
+#include "cspark/master/output_tracker.hpp"
 #include <iostream>
 #include <stdexcept>
 
@@ -12,9 +13,115 @@ template <class F> void rejects(F action) {
     try { action(); } catch (const std::exception &) { rejected = true; }
     check(rejected);
 }
+SelectedTaskOutput tracked(const ResultManifest &manifest) {
+    SelectedTaskOutput value{manifest,{}, {}, {{"127.0.0.1",9001},"worker-a","registration-a",2}, {}};
+    for (const auto &file:manifest.outputs) {
+        const auto key=remote_task_key(manifest.identity)+output_suffix(manifest.operation,file.port,file.partition);
+        value.sources.push_back({value.worker.endpoint,key,file.bytes,{"127.0.0.1",9002},"mirror-"+key,InputOrigin::ExchangeOutput});
+        value.sha256.push_back(std::string(64,'b'));
+    }
+    return value;
+}
+void tracker_contract(const ExecutionPlan &plan,const std::vector<ResultManifest> &manifests) {
+    OutputTracker tracker(plan,"q",std::string(64,'a'));
+    auto first=tracked(manifests[0]),second=tracked(manifests[1]);
+    const auto stage=first.local.identity.stage_id;
+    const ProducerPartition ref{stage,first.local.identity.task_id,0,0};
+    check(tracker.epoch()==0 && !tracker.ready(stage));
+    check(tracker.register_selected(first) && tracker.epoch()==1);
+    rejects([&]{tracker.complete(stage);});
+    rejects([&]{tracker.block(ref);});
+    check(tracker.block(ref,false)->producer==first.local.identity);
+    check(!tracker.register_selected(first) && tracker.epoch()==1);
+    auto bad=first;bad.sha256[0]=std::string(64,'c');
+    rejects([&]{tracker.register_selected(bad);});
+    bad=first;bad.local.identity.query_id="foreign";
+    rejects([&]{tracker.register_selected(bad);});
+    bad=second;bad.sources.pop_back();rejects([&]{tracker.register_selected(bad);});
+    bad=second;bad.sources[0].bytes++;rejects([&]{tracker.register_selected(bad);});
+    bad=second;bad.sha256.clear();rejects([&]{tracker.register_selected(bad);});
+    check(tracker.selected_count(stage)==1 && tracker.epoch()==1);
+    check(tracker.register_selected(second));
+    const auto *view=tracker.complete(stage);
+    check(view && view->generation==1 && view->blocks.size()==8);
+    check(tracker.complete(stage)->generation==1 && tracker.epoch()==2);
+    const auto consumer1=tracker.block(ref),consumer2=tracker.block(ref);
+    check(consumer1->producer==consumer2->producer && consumer1->source.key==consumer2->source.key &&
+        consumer1->sha256==consumer2->sha256 && consumer1->epoch==consumer2->epoch);
+    check(consumer1->output.bytes==consumer1->source.bytes && consumer1->source.fallback.port==9002);
+    check(tracker.outputs_on_worker(first.worker.endpoint,"worker-a").size()==2 &&
+        tracker.outputs_on_worker(first.worker.endpoint,"worker-new").empty());
+    // A lost primary does not by itself invalidate a usable mirror.
+    check(tracker.ready(stage) && tracker.selected_count(stage)==2);
+    rejects([&]{tracker.block({stage,first.local.identity.task_id,0,99});});
+    check(!tracker.invalidate({"foreign",stage,0,0}) && tracker.epoch()==2);
+    check(tracker.invalidate(first.local.identity) && tracker.epoch()==3 && !tracker.ready(stage));
+    check(!tracker.invalidate(first.local.identity) && tracker.epoch()==3);
+    check(tracker.selected_count(stage)==1 && tracker.selected(stage,second.local.identity.task_id));
+    rejects([&]{tracker.stage_outputs(stage);});
+    rejects([&]{tracker.register_selected(first);});
+    auto replacement=first;replacement.local.identity.attempt_id++;
+    replacement=tracked(replacement.local);replacement.worker.incarnation="worker-new";
+    check(tracker.register_selected(replacement) && tracker.epoch()==4);
+    check(tracker.complete(stage)->generation==2 && tracker.stage_outputs(stage).size()==2);
+    check(!tracker.invalidate(first.local.identity) && tracker.ready(stage) && tracker.epoch()==4);
+    check(tracker.block(ref)->source.key!=consumer1->source.key && tracker.block(ref)->epoch>consumer1->epoch);
+    check(tracker.outputs_on_worker(first.worker.endpoint,"worker-a").size()==1 &&
+        tracker.outputs_on_worker(first.worker.endpoint,"worker-new").size()==1);
+    // Rebuild accepts only caller-verified records; runtime generations are not evidence.
+    OutputTracker restored(plan,"q",std::string(64,'a'));
+    restored.register_selected(replacement);restored.register_selected(second);
+    check(restored.complete(stage)->generation==1 && restored.block(ref)->sha256==tracker.block(ref)->sha256);
+}
+
+void tracker_ports() {
+    const Schema schema{{1,"key",{},true}};
+    LocalPlan local;local.inputs={{3,schema}};
+    LocalPlanNode scan;scan.id=0;scan.input_port=3;scan.schema=schema;
+    local.nodes={scan};local.outputs={{5,0,true},{9,0,true},{11,0,true}};
+    PlanStage stage;stage.id=0;stage.operation=TaskOperation::LocalPlan;stage.local_plan=local;
+    stage.input_schema.clear();stage.output_schema.clear();
+    PlanTask task;task.id=0;task.inputs={{"/tmp/source",{},{},false}};task.input_ports={{3,{0}}};
+    task.output_ports={{5,OutputLayout::Hash,2,0,1},{9,OutputLayout::Single,1,0,0},{11,OutputLayout::Single,1,0,0}};
+    stage.tasks={task};stage.exchanges={{1,5,ExchangeKind::Hash,2,1},{2,9,ExchangeKind::Gather,1,0},{3,11,ExchangeKind::Broadcast,1,0}};ExecutionPlan plan;plan.stages={stage};plan.result_port=9;
+    OutputTracker tracker(plan,"q",std::string(64,'a'));
+    ResultManifest manifest{{"q",0,0,0},TaskOperation::LocalPlan,
+        {{0,"/tmp/port-5-0",0,12,5},{1,"/tmp/port-5-1",3,30,5},{0,"/tmp/port-9-0",3,28,9},{0,"/tmp/port-11-0",3,28,11}}};
+    auto output=tracked(manifest),bad=output;bad.local.outputs.pop_back();bad.sources.pop_back();bad.sha256.pop_back();
+    rejects([&]{tracker.register_selected(bad);});
+    check(tracker.selected_count(0)==0 && tracker.epoch()==0);
+    tracker.register_selected(output);const auto *view=tracker.complete(0);
+    check(view->statistics.port_partitions.at({5,0}).rows==0 &&
+        view->statistics.port_partitions.at({5,1}).rows==3 &&
+        view->statistics.port_partitions.at({9,0}).stored_bytes==28);
+    check(tracker.block({0,0,0,5})->output.rows==0 && tracker.block({0,0,0,9})->output.rows==3);
+    check(tracker.block({0,0,0,5})->source.key!=tracker.block({0,0,0,9})->source.key &&
+        tracker.block({0,0,0,11})->output.port==11);
+    check(tracker.invalidate(manifest.identity) && tracker.selected_count(0)==0);
+    check(!tracker.block({0,0,0,5},false) && !tracker.block({0,0,0,9},false));
+}
+
+void tracker_table_handoff() {
+    auto plan=cspark::legacy::scan_plan({"/tmp/source"},1);
+    auto &stage=plan.stages[0];stage.operation=TaskOperation::WriteTable;
+    OutputTracker tracker(plan,"q",std::string(64,'a'));
+    ResultManifest manifest{{"q",stage.id,stage.tasks[0].id,0},TaskOperation::WriteTable,{{0,"/objects/table",1,30}}};
+    auto value=tracked(manifest);value.sources.clear();
+    value.publication=PublishedTableOutput{manifest.identity,{{"127.0.0.1",9003},"request","s3://bucket/table"},
+        1,30,value.sha256[0],value.worker.endpoint,value.worker.incarnation};
+    auto bad=value;bad.publication->identity.attempt_id++;
+    rejects([&]{tracker.register_selected(bad);});
+    tracker.register_selected(value);
+    check(!tracker.complete(stage.id) && tracker.ready(stage.id) && !tracker.materialization(stage.id));
+    check(tracker.stage_outputs(stage.id)[0].publication.has_value());
+    rejects([&]{tracker.block({stage.id,manifest.identity.task_id,0,0});});
+}
+
 }
 int main() {
     try {
+        tracker_ports();
+        tracker_table_handoff();
         const Schema schema{{1, "key", {}, true}, {2, "value", {}, true}};
         const std::vector<PlanInput> inputs{{"/tmp/source-a.parquet", {}}, {"/tmp/source-b.parquet", {}}};
         auto map = source_dataset(7, schema, schema, "SELECT * FROM input", inputs, "key");
@@ -55,6 +162,7 @@ int main() {
                 manifest.outputs.push_back({bucket, "/tmp/map-" + std::to_string(task) + "-" + std::to_string(bucket), bucket, 10});
             selected.push_back(manifest);
         }
+        tracker_contract(coalesced_plan,selected);
         check(!runtime.ready(7));
         const auto &materialized = runtime.commit(7, selected);
         check(materialized.generation == 1 && materialized.blocks.size() == 8 &&

@@ -1,0 +1,74 @@
+{
+  "baseline": "1485c8a",
+  "branch": "codex/worker-direct-output",
+  "scope": "S03 query-local selected output tracker",
+  "platform": "macOS ARM64 local/loopback",
+  "build": "passed",
+  "module_boundaries": {
+    "passed": true,
+    "files": 173
+  },
+  "full_regression": {
+    "passed": 54,
+    "total": 55,
+    "seconds": 876.99,
+    "parallelism": 2,
+    "failures": [
+      {
+        "test": "hdfs_bridge",
+        "kind": "timeout",
+        "limit_seconds": 30,
+        "elapsed_seconds": 30.21
+      }
+    ],
+    "network_cluster_seconds": 336.93
+  },
+  "hdfs_rechecks": [
+    {
+      "mode": "serial ctest, original timeout",
+      "status": "timeout",
+      "seconds": 30.08
+    },
+    {
+      "mode": "same interpreter/environment/cwd, step timing, all script assertions retained",
+      "status": "passed",
+      "seconds": 24.15
+    },
+    {
+      "mode": "serial ctest, original 30-second timeout",
+      "status": "passed",
+      "seconds": 25.99
+    }
+  ],
+  "hdfs_timeout_cause": "not established; timing variability remains",
+  "diagnostic_environment_error": "First extra diagnostic omitted private PG environment and used default Python; rejected at PG frontend entry and not counted as validation",
+  "source_and_binary_unchanged": true,
+  "cspark_sha256": "01c9198a0d734310c9f1acc55d8828330b7e9daa5822dcfb73c202704b5f22db",
+  "spark_reference": {
+    "version": "v4.0.1",
+    "file": "core/src/main/scala/org/apache/spark/MapOutputTracker.scala",
+    "sha256": "64e66839c84ccf09ce5f2f57cae4729e476cc330e98d5274a3e32021afe9b05f"
+  },
+  "focused_evidence": [
+    "Initial six focused checks passed",
+    "Expanded fixture initially invalid; corrected dataset passed",
+    "Real Worker --dag-recovery passed",
+    "Full suite covers final dataset/multiport/recovery/statistics checks"
+  ],
+  "unchanged_contracts": [
+    "Attempt selection and registration fencing",
+    "Stage round and DAG recovery",
+    "Checkpoint verification",
+    "Master mirror and file RPC",
+    "Cancellation and retry budget",
+    "Table native receipts"
+  ],
+  "not_verified": [
+    "Linux",
+    "physical multi-host",
+    "scale/performance",
+    "independent MapOutputTracker service or Worker cache protocol"
+  ],
+  "committed": true,
+  "pushed": false
+}

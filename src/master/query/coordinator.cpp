@@ -41,11 +41,7 @@ std::string query_token() {
 void check(bool condition, const std::string &message) {
     if (!condition) throw std::runtime_error("network coordinator: " + message);
 }
-struct Selected {
-    ResultManifest local;
-    std::vector<RemoteFile> sources;
-    std::optional<PublishedTableOutput> publication;
-};
+using Selected = SelectedTaskOutput;
 }
 
 struct NetworkCoordinator::Impl {
@@ -239,8 +235,9 @@ struct NetworkCoordinator::Impl {
                 check(fingerprint.bytes == file.bytes, "selected mirror size changed");
                 prepared.output_sha256.push_back(fingerprint.sha256);
             }
+            selected->sha256 = prepared.output_sha256;
             prepared.selected = [this, selected, identity = request.spec.identity] {
-                selected_outputs.emplace(remote_task_key(identity), std::move(*selected));
+                pending_selections.emplace(remote_task_key(identity), std::move(*selected));
             };
             return prepared;
         };
@@ -340,12 +337,12 @@ struct NetworkCoordinator::Impl {
             const auto digest = confirm_publication(*request.publication, file);
             check(digest.size() == 64 && digest.find_first_not_of("0123456789abcdef") == std::string::npos,
                 "invalid confirmed publication digest");
-            Selected selected{result, {}, PublishedTableOutput{spec.identity, *request.publication, file.rows, file.bytes, digest, worker.endpoint, worker.incarnation}};
+            Selected selected{result, {}, PublishedTableOutput{spec.identity, *request.publication, file.rows, file.bytes, digest, worker.endpoint, worker.incarnation}, worker, {}};
             return selected;
         }
         const auto directory = job / "mirror" / remote_task_key(spec.identity);
         fs::create_directories(directory);
-        Selected selected{result, {}, {}};
+        Selected selected{result, {}, {}, worker, {}};
         for (auto &file : selected.local.outputs) {
             check_cancelled();
             const auto key = file.path.filename().string();
@@ -365,7 +362,7 @@ struct NetworkCoordinator::Impl {
 
     // Candidate outputs are accepted only by a live TaskSet's round-fenced
     // selection callback, then consumed by DAGScheduler completion/failure.
-    std::map<std::string, Selected> selected_outputs;
+    std::map<std::string, Selected> pending_selections;
 
     fs::path execute(const ExecutionPlan &plan) {
         auto phase_start = std::chrono::steady_clock::now();
@@ -406,10 +403,8 @@ struct NetworkCoordinator::Impl {
         for (const auto &entry : external) depot->publish(entry.second.key, entry.first);
         setup_ns = elapsed(phase_start);
         phase_start = std::chrono::steady_clock::now();
-        std::map<uint32_t, std::vector<Selected>> completed;
-        std::map<uint32_t, std::map<uint32_t, Selected>> stage_outputs;
         std::set<uint32_t> restored_stages;
-        MaterializationState materializations(plan, query, fingerprint_local_file(job / "execution.plan").sha256);
+        OutputTracker outputs(plan, query, fingerprint_local_file(job / "execution.plan").sha256);
         // Reconstructed from verified selections on resume, never read as recovery evidence.
         std::ofstream materialization_events(job / "materializations.log", std::ios::out);
         check(bool(materialization_events), "cannot open materialization events");
@@ -419,25 +414,12 @@ struct NetworkCoordinator::Impl {
             ~CloseMaterializations() { log << "closed\n"; log.flush(); }
         } close_materializations{materialization_events};
         auto commit_materialization = [&](uint32_t id) {
-            const auto planned = std::find_if(plan.stages.begin(), plan.stages.end(),
-                [&](const auto &s) { return s.id == id; });
-            if (planned->operation == TaskOperation::WriteTable) return;
-            std::vector<ResultManifest> selected;
-            for (const auto &item : completed.at(id)) selected.push_back(item.local);
-            const auto &value = materializations.commit(id, selected);
-            materialization_events << "ready " << id << " generation " << value.generation << '\n'
-                << encode_stage_statistics(value.statistics);
+            const auto *value = outputs.complete(id);
+            if (!value) return; // Table handoffs are not Shuffle/materialization views.
+            materialization_events << "ready " << id << " generation " << value->generation << '\n'
+                << encode_stage_statistics(value->statistics) << "tracker_epoch " << outputs.epoch() << '\n';
             materialization_events.flush();
             check(bool(materialization_events), "cannot publish materialization event");
-        };
-        auto invalidate_materialization = [&](const TaskIdentity &identity) {
-            if (materializations.invalidate(identity)) {
-                stage_executions->invalidate(identity.stage_id);
-                materialization_events << "invalidated " << identity.stage_id << ' ' << identity.task_id
-                    << ' ' << identity.attempt_id << '\n';
-                materialization_events.flush();
-                check(bool(materialization_events), "cannot invalidate materialization event");
-            }
         };
         auto find_stage = [&](uint32_t id) -> const PlanStage & {
             const auto found = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &item) { return item.id == id; });
@@ -460,16 +442,9 @@ struct NetworkCoordinator::Impl {
                     if (!input.producer) file = external.at(input.file);
                     else {
                         const auto ref = *input.producer;
-                        const auto *materialized = materializations.ready(ref.stage_id);
-                        check(materialized, "parent dataset is not materialized");
-                        const auto &producers = completed.at(ref.stage_id);
-                        const auto producer = std::find_if(producers.begin(), producers.end(),
-                            [&](const auto &item) { return item.local.identity.task_id == ref.task_id; });
-                        check(producer != producers.end(), "selected producer missing");
-                        const auto output = std::find_if(producer->local.outputs.begin(), producer->local.outputs.end(),
-                            [&](const auto &item) { return item.partition == ref.partition && item.port == ref.port; });
-                        check(output != producer->local.outputs.end(), "selected partition missing");
-                        file = producer->sources.at(static_cast<size_t>(output - producer->local.outputs.begin()));
+                        const auto block = outputs.block(ref);
+                        check(block.has_value(), "selected producer missing");
+                        file = block->source;
                     }
                     request.spec.inputs.push_back({fs::path("/network") /
                         ("input-" + std::to_string(request.files.size()) + ".parquet"), file.bytes});
@@ -478,24 +453,28 @@ struct NetworkCoordinator::Impl {
                 return request;
         };
         auto invalidate_selected = [&](const TaskIdentity &identity, const std::string &detail) {
-            auto &available = stage_outputs[identity.stage_id];
-            const auto selected = available.find(identity.task_id);
-            if (selected == available.end() || !(selected->second.local.identity == identity)) return false;
-            invalidate_materialization(identity);
+            const bool was_ready = outputs.ready(identity.stage_id);
+            if (!outputs.invalidate(identity)) return false;
+            const auto planned = std::find_if(plan.stages.begin(), plan.stages.end(),
+                [&](const auto &s) { return s.id == identity.stage_id; });
+            if (was_ready && planned->operation != TaskOperation::WriteTable) {
+                stage_executions->invalidate(identity.stage_id);
+                materialization_events << "invalidated " << identity.stage_id << ' ' << identity.task_id
+                    << ' ' << identity.attempt_id << '\n' << "tracker_epoch " << outputs.epoch() << '\n';
+                materialization_events.flush();
+                check(bool(materialization_events), "cannot invalidate materialization event");
+            }
             invalidate_attempt_selection(job / "tasks", identity);
             task_scheduler->invalidate(identity, detail);
-            available.erase(selected);
             return true;
         };
         auto collect_selected = [&](StageExecutionIdentity execution, const std::vector<ResultManifest> &manifests) {
-            auto &available = stage_outputs[execution.stage_id];
             for (const auto &manifest : manifests) {
                 check(manifest.identity.query_id == query && manifest.identity.stage_id == execution.stage_id,
                     "Stage Attempt selected foreign output");
-                check(!available.count(manifest.identity.task_id), "Stage Attempt replaced a still-valid selected task");
                 const auto key = remote_task_key(manifest.identity);
-                available.emplace(manifest.identity.task_id, std::move(selected_outputs.at(key)));
-                selected_outputs.erase(key);
+                outputs.register_selected(std::move(pending_selections.at(key)));
+                pending_selections.erase(key);
             }
         };
         DAGScheduler dag(plan);
@@ -504,10 +483,9 @@ struct NetworkCoordinator::Impl {
             check_cancelled();
             const auto &planned = find_stage(id);
             std::vector<RemoteTask> requests;
-            auto &available = stage_outputs[id];
             const bool restore_saved = restored_stages.insert(id).second;
             for (const auto &task : planned.tasks) {
-                if (available.count(task.id)) continue;
+                if (outputs.selected(id, task.id)) continue;
                 const AttemptCheckpoint *candidate = nullptr;
                 if (restore_saved && recovery) for (const auto &saved : recovery->attempts)
                     if (saved.identity.stage_id == id && saved.identity.task_id == task.id && saved.selected && !saved.invalidated &&
@@ -523,8 +501,9 @@ struct NetworkCoordinator::Impl {
                     check(!candidate->publication_sha256.empty() &&
                           confirm_publication(original, file) == candidate->publication_sha256,
                           "restored publication receipt differs from original");
-                    available.emplace(task.id, Selected{*candidate->selected, {}, PublishedTableOutput{candidate->identity, original,
-                        file.rows, file.bytes, candidate->publication_sha256, candidate->worker, candidate->incarnation}});
+                    outputs.register_selected(Selected{*candidate->selected, {}, PublishedTableOutput{candidate->identity, original,
+                        file.rows, file.bytes, candidate->publication_sha256, candidate->worker, candidate->incarnation},
+                        {candidate->worker, candidate->incarnation, candidate->request->registration, 0}, {candidate->publication_sha256}});
                     collect_profile(candidate->identity, candidate->worker, candidate->incarnation);
                     continue;
                 }
@@ -532,13 +511,15 @@ struct NetworkCoordinator::Impl {
                     auto verified = check_local_selection(job, *recovery, candidate->identity);
                     if (!verified.result) verified = fetch_remote_selection(job, *recovery, candidate->identity, options.rpc_timeout_ms);
                     if (verified.result) {
-                        Selected selected{*verified.result, {}, {}};
+                        Selected selected{*verified.result, {}, {},
+                            {candidate->worker, candidate->incarnation, candidate->request ? candidate->request->registration : "", 0},
+                            candidate->output_sha256};
                         for (const auto &file : selected.local.outputs) {
                             const auto key = remote_task_key(candidate->identity) + output_suffix(planned.operation, file.port, file.partition);
                             depot->publish("mirror-" + key, file.path);
                             selected.sources.push_back({candidate->worker, key, file.bytes, depot->endpoint(), "mirror-" + key, InputOrigin::ExchangeOutput});
                         }
-                        available.emplace(task.id, std::move(selected));
+                        outputs.register_selected(std::move(selected));
                         collect_profile(candidate->identity, candidate->worker, candidate->incarnation);
                         continue;
                     }
@@ -555,14 +536,10 @@ struct NetworkCoordinator::Impl {
         dag_callbacks.publish = [&](StageExecutionIdentity execution, const std::vector<ResultManifest> &manifests, bool parents_ready) {
             collect_selected(execution, manifests);
             const auto &planned = find_stage(execution.stage_id);
-            const auto &available = stage_outputs.at(execution.stage_id);
-            if (!parents_ready || available.size() != planned.tasks.size()) {
+            if (!parents_ready || outputs.selected_count(execution.stage_id) != planned.tasks.size()) {
                 stage_executions->fail(execution, false, "repair subset finished; waiting for missing output or parent");
                 return false;
             }
-            std::vector<Selected> selected;
-            for (const auto &task : planned.tasks) selected.push_back(available.at(task.id));
-            completed[execution.stage_id] = std::move(selected);
             commit_materialization(execution.stage_id);
             stage_executions->complete(execution);
             return true;
@@ -577,16 +554,11 @@ struct NetworkCoordinator::Impl {
             check(index < consumer.inputs.size() && consumer.inputs[index].producer.has_value(),
                 "external input unavailable; no producer lineage to recompute");
             const auto ref = *consumer.inputs[index].producer;
-            auto &available = stage_outputs[ref.stage_id];
-            const auto selected = available.find(ref.task_id);
-            if (selected == available.end()) return ref.stage_id; // already queued/running repair
-            const auto &producer = selected->second;
-            const auto partition = std::find_if(producer.local.outputs.begin(), producer.local.outputs.end(),
-                [&](const auto &item) { return item.partition == ref.partition && item.port == ref.port; });
-            check(partition != producer.local.outputs.end(), "lineage partition missing");
-            const auto key = producer.sources.at(static_cast<size_t>(partition - producer.local.outputs.begin())).key;
-            if (key != failed.files.at(index).key) return {}; // stale failure, replacement is valid
-            invalidate_selected(producer.local.identity, "shuffle input unavailable; producer invalidated by DAGScheduler");
+            const auto block = outputs.block(ref, false);
+            if (!block) return ref.stage_id; // already queued/running repair
+            if (block->source.key != failed.files.at(index).key ||
+                block->source.owner.str() != failed.files.at(index).owner.str()) return {}; // stale location
+            invalidate_selected(block->producer, "shuffle input unavailable; producer invalidated by DAGScheduler");
             return ref.stage_id;
         };
         dag.run(*task_scheduler, dag_callbacks);
@@ -595,7 +567,7 @@ struct NetworkCoordinator::Impl {
         const auto &result_stage = find_stage(plan.result_stage);
         while (true) {
             std::optional<TaskIdentity> missing;
-            for (const auto &selected : completed.at(plan.result_stage)) {
+            for (const auto &selected : outputs.stage_outputs(plan.result_stage)) {
                 if (selected.publication) continue;
                 check_cancelled();
                 for (size_t i = 0; i < selected.local.outputs.size(); ++i) {
@@ -618,7 +590,7 @@ struct NetworkCoordinator::Impl {
             dag.invalidate_stage(missing->stage_id);
             dag.run(*task_scheduler, dag_callbacks);
         }
-        auto &results = completed.at(plan.result_stage);
+        const auto results = outputs.stage_outputs(plan.result_stage);
         final_fetch_ns = elapsed(phase_start);
         phase_start = std::chrono::steady_clock::now();
         const auto output = prepare_publication ? finish_remote_table(results, result_stage.output_schema) :
@@ -629,15 +601,14 @@ struct NetworkCoordinator::Impl {
         try {
             std::ostringstream diagnostic;
             diagnostic << "cspark_stage_statistics 1\nvalidity published_query_only\n";
-            const auto digest = fingerprint_local_file(job / "execution.plan").sha256;
             for (const auto &planned : plan.stages) {
                 if (planned.operation == TaskOperation::WriteTable) {
                     diagnostic << "stage " << planned.id << " unsupported write_table\n";
                     continue;
                 }
-                std::vector<ResultManifest> manifests;
-                for (const auto &item : completed.at(planned.id)) manifests.push_back(item.local);
-                diagnostic << encode_stage_statistics(summarize_stage(plan, query, digest, planned.id, manifests));
+                const auto *view = outputs.materialization(planned.id);
+                check(view, "selected stage statistics missing");
+                diagnostic << encode_stage_statistics(view->statistics);
             }
             const auto temporary = job / "stage-statistics.tmp";
             std::ofstream out(temporary);

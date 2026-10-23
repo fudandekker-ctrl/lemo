@@ -38,7 +38,7 @@ flowchart TB
 | DAG 与失败恢复 | S01 正常推进，S02 FetchFailed 事件、缺失任务重提、旧轮次围栏 | 固定图为主；未覆盖完整 ActiveJob、共享 Stage 和缓存依赖 |
 | 任务调度 | 单 Query 多 TaskSet；Attempt、取消、基础设施重试；跨 Query 共享 FIFO/Registry | 每 Query 一个 TaskScheduler；失败体系及资源事件路径仍有适配 |
 | Backend / 集群 | 注册心跳、启动实例隔离、原子预留、未知派发核对 | 同步 RPC 轮询；不等同 Spark 的全部资源 offer / 状态回报机制 |
-| 输出跟踪 | MaterializationState 及 Coordinator 的选中输出、位置、失效 | 权威状态与查询输入绑定散落，未形成完整 MapOutputTracker 边界 |
+| 输出跟踪 | S03 查询级 OutputTracker 统一有效任务输出、位置/摘要/epoch，物化统计为内部派生视图 | 本地接口已落地，验证见 [S03](../work-items/S03-output-tracker.md)；不是独立 Tracker 服务或 Worker 缓存协议 |
 | Shuffle | Parquet 分区输出、文件传输、读取与丢失恢复 | 尚未形成完整 Manager/Reader/Writer/BlockResolver 分工；Master 镜像保留 |
 | Worker 计算 | 共享 DuckDB 实例、独立任务连接、类型化局部计划 | 输入准备、分区写入及额外物化成本需核对与测量 |
 | 结果与清理 | Master 侧最终 DuckDB 物化、批次游标、取消及释放 | 仍需明确不同 Exchange 的生命周期和数据所有权 |
@@ -54,7 +54,7 @@ flowchart TB
 |---|---|---|
 | S01 基础正常调度 | 已提交 `1f0df14`；DAG → TaskScheduler → TaskSetManager → Backend | 独立 Stage 竞争、完成即推进下游；完整回归 50/50 |
 | S02 事件式依赖恢复 | 已提交 `8d8d696`；退役 Stage Attempt、精确失效、必要依赖重提 | 多消费者修复去重、迟到失败/成功围栏、取消禁止重提、兄弟继续运行；完整回归 50/50 |
-| S03 输出跟踪 | 待启动；按 MapOutputTracker 组织 Shuffle 状态、位置、大小、可用性、版本及失效查询 | 同一输出只有一个有效选择；旧失败不撤销新输出；节点输出失效可定位；多个消费者共享登记并只补缺失任务 |
+| S03 输出跟踪 | 本次完成；统一任务选择记录、块位置/摘要、完整阶段视图、epoch 与精确失效，见 [S03](../work-items/S03-output-tracker.md) | 同一输出只有一个有效选择；旧失败不撤销新输出；节点输出失效可定位；多个消费者共享登记并只补缺失任务 |
 | S04 Shuffle 控制与数据交接 | 待启动，依赖 S03；沿 ShuffleManager/Reader/Writer/BlockResolver 职责建立可追溯接口，先接现有文件实现 | 按 map/reduce 范围读取；空分区、重复读取、传输损坏、部分写入和 FetchFailed 正确；输出完整发布后才登记 |
 | S05 DuckDB 执行与输出生命周期 | 待启动，依赖 S04；核对任务输入、局部执行、分区写出、Broadcast/Gather、最终结果及清理 | NULL/类型/精度与结果一致；取消释放资源；活跃消费者输出不被清理；实际测量额外物化、磁盘/网络/内存成本 |
 | S06 调度与 Backend 差异收敛 | 待启动；核对 Query/Job/Stage 关系、失败分类、资源 offer 和状态回报；确定常驻多 Query 的适配方式 | 跨 Query 竞争与取消隔离；重复/乱序事件；Worker 重启/失联及未知终止不超卖；明确保留与移植的每项差异 |
@@ -96,7 +96,7 @@ Spark Driver 的应用级作用域与本项目常驻多 Query Master 不完全�
 
 ## 6. 当前交付与合并边界
 
-本分支包含 S01、S02 代码及本整体计划。仅 S01/S02 已实现，S03—S07 与扩展项都是后续工作。本次计划提交不改变运行代码。
+本分支包含 S01、S02 代码及本整体计划。S01/S02 已实现；S03 本次完成，完整回归与 HDFS 超时复验边界以其独立记录为准，S04—S07 与扩展项仍为后续工作。本次计划提交不改变运行代码。
 
 S02 最终完整回归 50/50（660.11s），源码及主程序在回归期间未变；见[S01 验证](../work-items/S01-validation.json)、[S02 实现记录](../work-items/S02-event-recovery.md)及[S02 验证](../work-items/S02-validation.json)。证据限 macOS ARM64 回环多进程，不覆盖 Linux 新路径、物理多机、容量或性能。
 
