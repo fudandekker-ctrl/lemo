@@ -117,6 +117,22 @@ int main(int argc, char **argv) {
             const auto duplicate = discover_parquet_table({file,file});
             check(duplicate.files.size()==2 && duplicate.statistics->rows==10000 && duplicate.file_row_groups.size()==1,
                 "row-group collection changed duplicate source multiplicity");
+            auto collected=duplicate;collected.file_row_groups.clear();
+            collect_local_row_groups(collected);
+            check(collected.file_row_groups.size()==1 && collected.file_row_groups.at(file.string()).size()==groups.size() &&
+                collected.files.size()==2 && collected.statistics->rows==10000,"bulk footer collection changed fixed source");
+            rejects([&] {collect_local_row_groups(collected);}, "invalid local");
+            auto limited=duplicate;limited.file_row_groups.clear();
+            collect_local_row_groups(limited,1);
+            check(limited.file_row_groups.empty(),"bulk footer collection exceeded source budget");
+            const auto other=root/"wrong-row-groups.parquet";fs::copy_file(file,other);
+            auto inconsistent=discovered;inconsistent.file_row_groups.clear();inconsistent.files.push_back(other);
+            inconsistent.file_statistics.emplace(other.string(),TableStatistics{4999,fs::file_size(other)});
+            rejects([&] {collect_local_row_groups(inconsistent);}, "differ from fixed row count");
+            check(inconsistent.file_row_groups.empty(),"failed bulk footer collection published partial hints");
+            TableDefinition empty_source;
+            collect_local_row_groups(empty_source);
+            check(empty_source.file_row_groups.empty(),"empty bulk footer collection changed source");
             const auto binding = source_binding("small", discovered);
             const auto graph = build_bound_graph(binding, {{"small",discovered}}, 2, JoinStrategy::Auto, {1,0,0});
             uint64_t covered = 0; size_t ranges = 0;

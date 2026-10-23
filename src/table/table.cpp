@@ -115,6 +115,30 @@ std::vector<ParquetRowGroup> parquet_row_groups(const fs::path &file, uint64_t e
     DuckDBExecutor executor((temporary.path / "spill").string());
     return parquet_row_groups(executor, file.string(), expected_rows, max_groups);
 }
+void collect_local_row_groups(TableDefinition &source, uint64_t max_groups) {
+    if (max_groups > 10000 || source.files.size() > 10000 || !source.object_uris.empty() || !source.file_row_groups.empty())
+        throw std::invalid_argument("invalid local row-group collection");
+    if (!max_groups || source.files.empty()) return;
+    // Validate all fixed identities before opening a metadata session. Even
+    // files after budget exhaustion retain their original statistics contract.
+    for (const auto &file : source.files)
+        if (file.empty() || !source.file_statistics.count(file.string()))
+            throw std::invalid_argument("missing fixed local file statistics");
+    Temporary temporary;
+    DuckDBExecutor executor((temporary.path / "spill").string());
+    std::map<std::string, std::vector<ParquetRowGroup>> collected;
+    std::set<fs::path> inspected;
+    for (const auto &file : source.files) {
+        if (!max_groups) break;
+        if (!inspected.insert(file).second) continue;
+        auto groups = parquet_row_groups(executor, file.string(), source.file_statistics.at(file.string()).rows, max_groups);
+        if (groups.size() > 1) {
+            max_groups -= groups.size();
+            collected.emplace(file.string(), std::move(groups));
+        }
+    }
+    source.file_row_groups = std::move(collected);
+}
 TableDefinition discover_parquet_table(const std::vector<fs::path> &files) {
     if (files.empty() || files.size() > 10000) throw std::invalid_argument("invalid table file count");
     Temporary temporary;

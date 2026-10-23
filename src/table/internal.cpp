@@ -180,20 +180,13 @@ PlannedScan InternalTableFormat::plan(const CatalogSnapshot &ref, const FileIO &
     result.table.snapshot = SourceSnapshot{ref.table_id, ref.revision, ref.metadata_uri, s.revision};
     result.table.statistics = TableStatistics{};
     const auto files = internal_snapshot_files(s, io);
-    uint64_t remaining_groups = 10000;
     for (const auto &f : files) {
         result.table.files.push_back(local->local_path(f.path));
         result.table.file_statistics.emplace(result.table.files.back().string(), TableStatistics{f.rows, f.fingerprint.bytes});
-        if (remaining_groups) {
-            auto groups = parquet_row_groups(result.table.files.back(), f.rows, remaining_groups);
-            if (groups.size() > 1) {
-                remaining_groups -= groups.size();
-                result.table.file_row_groups.emplace(result.table.files.back().string(), std::move(groups));
-            }
-        }
         add_statistics(*result.table.statistics, {f.rows, f.fingerprint.bytes});
     }
     result.table.empty_source = files.empty();
+    collect_local_row_groups(result.table);
     return result;
 }
 } // namespace cspark

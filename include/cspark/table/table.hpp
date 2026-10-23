@@ -10,6 +10,10 @@ TableStatistics parquet_statistics(DuckDBExecutor &, const std::string &location
 // ranges when max_groups (at most 10000) is exceeded; zero skips collection.
 std::vector<ParquetRowGroup> parquet_row_groups(DuckDBExecutor &, const std::string &location, uint64_t expected_rows, uint64_t max_groups = 10000);
 std::vector<ParquetRowGroup> parquet_row_groups(const std::filesystem::path &file, uint64_t expected_rows, uint64_t max_groups = 10000);
+// Local fixed-source footer collection with one shared metadata session and a
+// source-wide retained-group budget. Requires file_statistics and no existing
+// row-group hints; leaves the source unchanged on failure. Empty sources skip DB setup.
+void collect_local_row_groups(TableDefinition &source, uint64_t max_groups = 10000);
 void add_statistics(TableStatistics &total, const TableStatistics &file);
 
 // Reads each local Parquet file's schema, rejects unsupported/mixed structures.
