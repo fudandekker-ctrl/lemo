@@ -26,6 +26,9 @@ using ClusterWriteResolver = std::function<PreparedClusterWrite(const StatementP
 struct QueryConsumptionOptions {
     int lease_ms = 30000;
     int sweep_ms = 250;
+    // Current-service partitioned result payloads, including in-flight downloads
+    // and retained consumer files. Metadata, spill and legacy results excluded.
+    uint64_t result_staging_bytes = 8ULL * 1024 * 1024 * 1024;
 };
 struct ClusterCatalogSource {
     std::string source, endpoint, table;

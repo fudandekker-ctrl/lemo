@@ -56,7 +56,10 @@ public:
     std::filesystem::path execute(const ExecutionPlan &plan);
     // Identity typed results published as immutable local partitions plus a
     // durable selection marker. Does not produce a downloadable merged Parquet.
-    std::vector<std::filesystem::path> execute_partitioned(const ExecutionPlan &plan);
+    // Admission receives a conservative total of retained/download candidate
+    // bytes before transferring payloads; its owner retains quota through cleanup.
+    std::vector<std::filesystem::path> execute_partitioned(const ExecutionPlan &plan,
+        std::function<void(uint64_t)> admit_bytes = {});
     // Requires a WriteTable result stage and identity result_sql. Preserves one
     // selected Attempt per task as durable local files; no row merge or table commit.
     // Success publishes table-output/selected.txt before normal Worker cleanup.

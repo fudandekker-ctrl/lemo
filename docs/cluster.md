@@ -104,3 +104,7 @@ Worker inventory command 16 仍要求最前的 incarnation 信封；旧 v1 响�
 文件输入在计算前并发预取：每任务最多 4 个读取线程，共享每 Worker 最多 4 个在途文件读取许可，主位置与镜像回退占同一个许可。暂存预留覆盖整个任务的完整文件输入集合，默认 8 GiB，可在启动 Worker 时用正整数 `CSPARK_SHUFFLE_STAGING_BYTES` 调整；任务自身超过预算明确失败，容量暂时不足则等待，并响应取消及停机。不会部分预留输入集合后继续占用更多空间。
 
 预留覆盖 `.download` 与完整输入，任务退出后删除私有 inputs 目录，再释放容量；删除失败保留预留到查询清理移除目录为止。下载每 64 KiB 检查取消，单次连接/收取仍受现有 3000 ms RPC 超时约束。此预算不含 DuckDB spill、URI 读取缓存、生产输出或恢复文件；文件系统剩余空间检查也不能保证其他进程不会耗尽磁盘。当前新增代码未编译、未运行验证。
+
+## 分区结果暂存预算（代码已接入，未验证）
+
+Coordinator 的 `--result-staging-bytes BYTES` 控制当前服务分区结果 payload 共享预算，默认 8589934592，0 拒绝非空分区结果。PG 游标提交采用此预算；旧整文件下载接口、spill、源镜像、元数据和历史会话不在额度内。容量不足在下载前返回资源错误（54000），不等待其他消费者。结果 EOF/Close 后仍保留额度，成功删除查询目录才归还；删除失败保留预留。`diagnostics` 返回 `CSPARK_RESULT_STAGING 1 CAPACITY RESERVED`；预留为保守峰值，不能作为实测磁盘指标。详见 [结果交付契约](frontend-master-protocol.md)。

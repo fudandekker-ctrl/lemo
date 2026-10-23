@@ -26,6 +26,10 @@ master 仍下载最终结果端口，但不合并重写；将已关闭且独占�
 
 ResultCursor 按清单顺序逐文件打开独立结果连接，跳过空文件，每次只持有一个文件流、一个 DuckDB chunk、一个待发行及上次编码批次；跨文件沿用序号、行/字节上限、响应重放和失败保留。消费关闭/过期先中断并等待游标，再释放整个查询目录。该路径消除重复 Parquet 编码，仍有 Master 全量下载与全量结果保留；尚未实现 Worker 远端按需取数，不代表分布式流式结果或性能收益已经验证。
 
+分区结果的当前服务共享 payload 预算默认 8 GiB，`QueryConsumptionOptions.result_staging_bytes` 或 coordinator 的 `--result-staging-bytes BYTES` 可覆盖，0 表示不允许非空 payload。下载前按已选结果预留；重算时同时计入仍在 final-input 的旧 Attempt、残留下载和新候选增量，整数溢出拒绝。额度只增不减，直到查询目录删除成功才归还，EOF/Close 或执行结束本身不归还。即使清理失败也不提前释放额度。容量不足返回 SQLSTATE 54000，消费者可释放已有结果后以新请求提交；不排队等待消费持有的容量，原请求仍是一次终态失败。每轮下载另检查当前文件系统可用空间，此检查不等同文件系统级预留。
+
+预算限于当前服务的 submit_cursor_plan 结果 payload，不含元数据、DuckDB spill、源镜像、Worker 输出、旧下载接口及历史服务会话。独立 NetworkCoordinator.execute_partitioned 可注入同一入站预留回调，未注入时仅做大小溢出与可用空间检查；手动恢复/旧会话保留文件没有自动加入新服务额度。诊断追加 `CSPARK_RESULT_STAGING 1 CAPACITY RESERVED`，RESERVED 是保守预留峰值而非精确物理磁盘使用。
+
 ## 当前验证
 
 `plan_service` 启动真实 master 服务与注册 Worker，直接提交自有 SUM 计划并取回结果，确认没有 SQL 编译器也实际完成计算。覆盖请求重放、身份/配置/计划冲突、未知版本、畸形计划和幂等释放。与 `master_control` 聚焦 2/2 通过；模块边界检查通过。

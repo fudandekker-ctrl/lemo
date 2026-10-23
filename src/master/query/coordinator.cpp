@@ -64,6 +64,7 @@ struct NetworkCoordinator::Impl {
     bool terminal = false, table_handoff_published = false;
     bool preserve_publication_staging = false;
     bool table_mode = false, partitioned_result = false;
+    std::function<void(uint64_t)> admit_result_bytes;
     std::vector<ResultManifest> table_outputs;
     NativeWriteCallbacks native_write;
     PrepareTablePublication prepare_publication;
@@ -576,6 +577,37 @@ struct NetworkCoordinator::Impl {
         std::vector<Selected> results;
         while (true) {
             results = outputs->completed(plan.result_stage);
+            if (partitioned_result) {
+                // Include stale attempts and interrupted downloads still owned by
+                // this query. Recompute can change selected sizes, never erase a
+                // prior allocation from accounting while its bytes remain live.
+                std::map<fs::path, uint64_t> retained;
+                const auto directory = job / "final-input";
+                uint64_t bytes = 0, additional = 0;
+                const auto add = [](uint64_t &sum, uint64_t value) {
+                    check(value <= UINT64_MAX - sum, "result staging size overflow"); sum += value;
+                };
+                if (fs::exists(directory)) for (const auto &entry : fs::recursive_directory_iterator(directory)) {
+                    const auto status = entry.symlink_status();
+                    check(fs::is_directory(status) || fs::is_regular_file(status), "unexpected result staging entry");
+                    if (!fs::is_regular_file(status)) continue;
+                    const auto size = fs::file_size(entry.path());
+                    retained.emplace(entry.path(), size); add(bytes, size);
+                }
+                for (const auto &selected : results) for (const auto &file : selected.local.outputs) {
+                    if (file.port != plan.result_port) continue;
+                    const auto path = directory / remote_task_key(selected.local.identity) /
+                        output_file_name(selected.local.operation, file.port, file.partition);
+                    const auto found = retained.find(path);
+                    const auto existing = found == retained.end() ? 0 : found->second;
+                    if (file.bytes > existing) add(additional, file.bytes - existing);
+                }
+                add(bytes, additional);
+                check_cancelled();
+                if (admit_result_bytes) admit_result_bytes(bytes);
+                check_cancelled();
+                check(fs::space(job).available >= additional, "insufficient result staging filesystem space");
+            }
             std::optional<TaskIdentity> missing;
             for (auto &selected : results) {
                 if (selected.publication) continue;
@@ -911,8 +943,10 @@ fs::path NetworkCoordinator::execute(const ExecutionPlan &plan) {
         throw;
     }
 }
-std::vector<fs::path> NetworkCoordinator::execute_partitioned(const ExecutionPlan &plan) {
+std::vector<fs::path> NetworkCoordinator::execute_partitioned(const ExecutionPlan &plan,
+    std::function<void(uint64_t)> admit_bytes) {
     impl_->partitioned_result = true;
+    impl_->admit_result_bytes = std::move(admit_bytes);
     execute(plan);
     return read_partitioned_result(impl_->job, impl_->query);
 }

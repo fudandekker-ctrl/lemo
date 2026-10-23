@@ -39,7 +39,7 @@ int main() {
                 ++resolutions;check(principal=="reader","unrecognized frontend principal");
                 const std::vector<fs::path> files=bound.nodes.size()==1?std::vector<fs::path>(33,source):std::vector<fs::path>{source};
                 return lower_bound_plan(bound,{{"orders",TableDefinition(files,raw_schema())}},partitions);
-            },{},[&](const std::vector<std::string> &names,const std::string &principal) {
+            },QueryConsumptionOptions{120000,250,4096},[&](const std::vector<std::string> &names,const std::string &principal) {
                 check(names==std::vector<std::string>{"orders"} && principal=="reader","invalid read authorization");
                 return std::vector<BoundPlan>{source_binding("orders",TableDefinition({source},raw_schema()))};
             });
@@ -114,10 +114,14 @@ int main() {
             check(std::chrono::steady_clock::now()<partitioned_deadline,"partitioned query deadline");
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
-        check(resolutions==2 && fs::exists(root/"master/partitioned/result-files.txt") &&
-            !fs::exists(root/"master/partitioned/result.parquet") && !fs::exists(root/"master/partitioned/spill"),"partitioned query merged output");
+        fs::path session;
+        for(const auto &entry:fs::directory_iterator(root/"master"))
+            if(entry.is_directory() && entry.path().filename().string().rfind("session-",0)==0)session=entry.path();
+        check(!session.empty(),"missing Coordinator session namespace");
+        check(resolutions==2 && fs::exists(session/"partitioned/result-files.txt") &&
+            !fs::exists(session/"partitioned/result.parquet") && !fs::exists(session/"partitioned/spill"),"partitioned query merged output");
         size_t partitions=0;
-        for(const auto &entry:fs::directory_iterator(root/"master/partitioned/result-data"))if(entry.is_regular_file())++partitions;
+        for(const auto &entry:fs::directory_iterator(session/"partitioned/result-data"))if(entry.is_regular_file())++partitions;
         check(partitions==2,"partitioned fixture did not retain both outputs");
         const auto partitioned_descriptor=decode_result_descriptor(call("open_result 1 \"partitioned\" \"rows\" 3 512"));
         uint64_t rows=0,nulls=0;int64_t sum=0;
@@ -129,8 +133,36 @@ int main() {
             if(batch.end)break;
         }
         check(rows==132 && nulls==33 && sum==726,"partitioned cursor lost or duplicated rows");
+        // Completed results retain capacity even after EOF while their consumer
+        // still owns them. A rejected query must not start payload downloads.
+        auto await_terminal=[&](const std::string &id) {
+            const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+            for(;;) {
+                const auto status=decode_query_status(call("query_status "+quote(id)));
+                if(status.state=="succeeded" || status.state=="failed" || status.state=="cancelled")return status;
+                check(std::chrono::steady_clock::now()<deadline,"budget query deadline");
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        };
+        std::vector<std::string> retained;bool denied=false;
+        for(unsigned i=0;i<32;++i) {
+            const auto id="held-"+std::to_string(i);
+            check(call("submit_cursor_plan 1 "+quote(id)+" 3 \"reader\" "+quote(encode_bound_plan(scan_plan)))=="accepted","budget submit failed");
+            const auto status=await_terminal(id);
+            if(status.state=="failed") {
+                check(status.sqlstate=="54000" && !fs::exists(session/id/"final-input") &&
+                    !fs::exists(session/id/"result-files.txt"),"budget rejection fetched or published payloads");
+                check(call("release "+quote(id))=="released","denied result release failed");denied=true;break;
+            }
+            check(status.state=="succeeded","budget query cancelled unexpectedly");retained.push_back(id);
+        }
+        check(denied,"retained result payloads bypassed shared capacity");
         check(call("close_result 1 \"partitioned\" \"rows\"")=="closed","partitioned cursor close");
-        check(call("release \"partitioned\"")=="released" && !fs::exists(root/"master/partitioned"),"partitioned release leaked payloads");
+        check(call("release \"partitioned\"")=="released" && !fs::exists(session/"partitioned"),"partitioned release leaked payloads");
+        check(call("submit_cursor_plan 1 \"after-release\" 3 \"reader\" "+quote(encode_bound_plan(scan_plan)))=="accepted","reuse submit failed");
+        check(await_terminal("after-release").state=="succeeded","deleted result did not return capacity");
+        check(call("release \"after-release\"")=="released","reused result release failed");
+        for(const auto &id:retained)check(call("release "+quote(id))=="released","held result release failed");
         std::cout<<"PASS owned plan submission without SQL compiler, exact replay, fixed source execution, identity conflicts and release\n";
     } catch(const std::exception &error) {std::cerr<<error.what()<<" artifacts="<<root<<'\n';return 1;}
     fs::remove_all(root);return 0;

@@ -39,6 +39,7 @@ struct ClusterQueryService::Impl {
         std::shared_ptr<ResultCursor> cursor;
         uint32_t partitions=2;
         uint64_t bytes=0, ticket=UINT64_MAX;
+        uint64_t result_reserved=0;
         uint64_t created_ms=now_ms(), started_ms=0, finished_ms=0;
         std::string execution_plan;
         // Accepted execution cancellation and consumer expiry are independent.
@@ -57,6 +58,7 @@ struct ClusterQueryService::Impl {
     ClusterRegistry registry;
     std::shared_ptr<DuckDBInstance> result_instance;
     QueryConsumptionOptions consumption;
+    uint64_t result_reserved=0; // guarded by mutex, returned only after deletion
     std::thread sweeper;
     std::ofstream scheduling_events;
     FifoTaskQueue scheduling_queue;
@@ -176,7 +178,9 @@ struct ClusterQueryService::Impl {
         if(!q.finished_ms)q.finished_ms=now_ms();
         observations.emplace_back(q.id,observation(q));
         if(observations.size()>16)observations.pop_front();
-        fs::remove_all(root/q.id);queries.erase(found);
+        fs::remove_all(root/q.id);
+        result_reserved-=q.result_reserved;q.result_reserved=0;
+        queries.erase(found);
     }
     void sweep() {
         for(;;) {
@@ -285,6 +289,7 @@ struct ClusterQueryService::Impl {
             std::ostringstream out;
             out << scheduling_queue.describe() << '\n' << registry.describe();
             std::lock_guard<std::mutex> guard(mutex);
+            out << "\nCSPARK_RESULT_STAGING 1 " << consumption.result_staging_bytes << ' ' << result_reserved;
             out << "\nCSPARK_QUERIES 1 " << queries.size();
             for (const auto &item : queries) out << '\n' << std::quoted(item.first) << ' ' << item.second->state
                 << ' ' << std::quoted(item.second->detail);
@@ -414,7 +419,15 @@ struct ClusterQueryService::Impl {
             std::vector<std::string> result_files;
             fs::path result;
             if(q->partitioned_result) {
-                for(const auto &file:execution->execute_partitioned(plan))result_files.push_back(file.string());
+                for(const auto &file:execution->execute_partitioned(plan,[this,q](uint64_t bytes) {
+                    std::lock_guard<std::mutex> guard(mutex);
+                    if(q->expired || q->cancel_accepted || stopping)throw Cancelled();
+                    if(bytes<=q->result_reserved)return;
+                    const auto additional=bytes-q->result_reserved;
+                    if(additional>consumption.result_staging_bytes-result_reserved)
+                        throw ClusterQueryError("54000","partitioned result staging capacity exhausted; release retained results or increase capacity");
+                    result_reserved+=additional;q->result_reserved=bytes;
+                }))result_files.push_back(file.string());
                 result=root/q->id/"result-files.txt";
             } else result=execution->execute(plan);
             std::lock_guard<std::mutex> guard(mutex);
