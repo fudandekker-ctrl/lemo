@@ -1,9 +1,11 @@
-# 当前开发目标：Catalog 与参数分支集成
+# 当前开发目标：Worker 输入预扫描移除接入 main
 
-日期：2026-10-23。用户授权检查另一个 worktree 并在适合时合并至 main。
+日期：2026-10-23。状态：完成。输入分支 `codex/remove-worker-input-prescan`，源提交 `fada3bcb35edc391b0aedfe51b4f1ebe70fa3757`，基线 `a6f6530`。
 
-输入：main `c006567`（C03 Catalog 管理）及 `codex/pg-bound-parameters` 的 `caa6767`（P07 已绑定参数），共同基线 `c4373fe`。
+main 自基线无后续改动，直接快进，无冲突。移除类型化 Task 全量输入逐行预检，保留 Schema 绑定、输出 NULL/DECIMAL 校验、失败清理及完整发布，不扩展 Reader/Writer。
 
-源码自动合并，两个开发交接文档冲突按同时保留两边交付事实解决。C03 与 P07 原验证属于各自制品；合并后重新构建、模块/文档/环境预检，再执行一次完整主仓库回归及独立元信息服务回归，结果记录于[集成交付](../work-items/C03-P07-integration.md)。通过后创建合并提交，不推送。
+源完整回归 50/50；主目录构建、模块边界检查通过。8 项影响检查首轮 7/8，调度回收断言首次失败，随后单独一次及连续三次复测通过。独立实验观察到本机 ENOENT 后的 waitpid 瞬态，不声称修改或修复调度器；见[完整接入记录](../work-items/worker-input-prescan-integration.md)。
 
-状态：完成；main 合并制品完整回归 50/50、独立元信息服务 2/2 通过。既有目标见[C03](../work-items/C03-result.md)、[P07](../work-items/P07-bound-parameters.md)，不增加功能范围。
+源分支及 worktree 已清理，必要证据保留；未推送。后续由本聊天负责 main 集成、验证与已合入源工作树清理。
+
+前一目标及历史证据见[C03/P07 集成交付](../work-items/C03-P07-integration.md)。

@@ -28,6 +28,7 @@
 | C03 | Catalog/Namespace 管理、表发现与无扫描描述、原子管理回执及客户端/CLI | [任务](C03-catalog-management.md)、[交付](C03-result.md)、[验证记录](C03-validation.json) |
 | C02 | 全 C++ Catalog/TM、本地无分区 Iceberg v2 单语句单表闭环 | [交付](C02-result.md)、[验证记录](C02-validation.json)、[使用与恢复](../iceberg-cpp.md) |
 | E03 | Worker spill 配置、查询错误信息与失败输出生命周期 | [交付](E03-result.md)、[验证记录](E03-validation.json) |
+| Worker 输入预扫描移除 | `fada3bc` 快进至 main；保留 Schema/输出校验与完整发布，源分支/worktree 已清理 | [接入验证](worker-input-prescan-integration.md)、[验证记录](worker-input-prescan-validation.json) |
 | P07 | PG 已绑定外部参数到 Portal 私有常量计划 | [任务与交付](P07-bound-parameters.md)、[验证记录](P07-validation.json) |
 | P06 | PG backend Portal 执行入口替换，业务绕过 Executor / CustomScan | [任务](P06-frontend-modules.md)、[交付](P06-result.md)、[验证记录](P06-validation.json) |
 
