@@ -10,6 +10,11 @@ struct TableStatistics {
     uint64_t rows = 0;
     uint64_t data_bytes = 0; // Stored Parquet bytes, not decoded or hash-table memory.
 };
+struct ParquetRowGroup {
+    uint64_t row_start = 0;
+    uint64_t rows = 0;
+    uint64_t compressed_bytes = 0;
+};
 struct TableDefinition {
     std::vector<std::filesystem::path> files;
     std::vector<std::string> object_uris;
@@ -20,6 +25,8 @@ struct TableDefinition {
     // Fixed-source adapter metadata, keyed by canonical local path/object URI.
     // Planning hints only; never substitutes for snapshot/version validation.
     std::map<std::string, TableStatistics> file_statistics;
+    // Ordered footer row groups for files eligible for range planning.
+    std::map<std::string, std::vector<ParquetRowGroup>> file_row_groups;
     TableDefinition() = default;
     TableDefinition(std::initializer_list<std::filesystem::path> inputs) : files(inputs) {}
     TableDefinition(std::vector<std::filesystem::path> inputs, Schema columns = raw_schema())

@@ -4,6 +4,7 @@
 #include "cspark/cli/sql_execution.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/table/scan.hpp"
+#include "cspark/table/table.hpp"
 #include "cspark/frontend/sql.hpp"
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/executor/executor.hpp"
@@ -92,6 +93,21 @@ int main(int argc, char **argv) {
             fs::path path; bool success = false;
             ~Cleanup() { if (success) { std::error_code error; fs::remove_all(path, error); } }
         } cleanup{root};
+        {
+            DuckDBExecutor metadata_executor((root / "metadata-spill").string());
+            const auto file = root / "row-groups.parquet";
+            metadata_executor.query("COPY (SELECT i, i+1 AS j FROM range(5000) t(i)) TO " +
+                sql_string(file.string()) + " (FORMAT PARQUET, ROW_GROUP_SIZE 2048)");
+            const auto groups = parquet_row_groups(metadata_executor, file.string(), 5000);
+            uint64_t rows = 0;
+            check(groups.size() >= 2, "multiple row groups missing");
+            for (const auto &group : groups) {
+                check(group.row_start == rows && group.rows > 0 && group.compressed_bytes > 0, "invalid row group boundaries");
+                rows += group.rows;
+            }
+            check(rows == 5000, "row group coverage differs from file");
+            rejects([&] { parquet_row_groups(metadata_executor, file.string(), 4999); }, "differ from fixed row count");
+        }
         CatalogStore store(root / "catalog.sqlite");
         NetworkServer catalog_server({"127.0.0.1", 0}, "127.0.0.1", root / "catalog",
             [&](const std::string &request) { return handle_catalog_request(store, request); });

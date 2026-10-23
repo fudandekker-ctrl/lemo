@@ -72,6 +72,45 @@ void add_statistics(TableStatistics &total, const TableStatistics &file) {
         throw std::runtime_error("table statistics overflow");
     total.rows += file.rows; total.data_bytes += file.data_bytes;
 }
+std::vector<ParquetRowGroup> parquet_row_groups(DuckDBExecutor &executor, const std::string &location, uint64_t expected_rows) {
+    std::vector<ParquetRowGroup> groups;
+    uint64_t row_start = 0;
+    uint64_t group_count = 0;
+    // parquet_metadata emits one record per column, so aggregate columns once
+    // per group. Never infer row offsets from compressed byte offsets.
+    executor.query("SELECT CAST(row_group_id AS VARCHAR), CAST(MIN(row_group_num_rows) AS VARCHAR), "
+        "CAST(MAX(row_group_num_rows) AS VARCHAR), CAST(SUM(total_compressed_size) AS VARCHAR) "
+        "FROM parquet_metadata(" + sql_string(location) + ") GROUP BY row_group_id ORDER BY row_group_id",
+        [&](duckdb_data_chunk chunk) {
+            for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {
+                const auto value = [&](idx_t column) {
+                    const auto text = text_at(duckdb_data_chunk_get_vector(chunk, column), row);
+                    uint64_t number = 0;
+                    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), number);
+                    if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size())
+                        throw std::runtime_error("invalid Parquet row group metadata");
+                    return number;
+                };
+                const auto id = value(0), rows = value(1), max_rows = value(2), bytes = value(3);
+                if (id != group_count++ || rows != max_rows ||
+                    rows > uint64_t(INT64_MAX) - row_start)
+                    throw std::runtime_error("invalid Parquet row groups");
+                if (group_count <= 10000) groups.push_back({row_start, rows, bytes});
+                row_start += rows;
+            }
+            return true;
+        });
+    if (row_start != expected_rows) throw std::runtime_error("Parquet row groups differ from fixed row count");
+    // Too much split metadata falls back to a whole-file scan, rather than
+    // rejecting a previously readable source or growing planning state unbound.
+    if (group_count > 10000) groups.clear();
+    return groups;
+}
+std::vector<ParquetRowGroup> parquet_row_groups(const fs::path &file, uint64_t expected_rows) {
+    Temporary temporary;
+    DuckDBExecutor executor((temporary.path / "spill").string());
+    return parquet_row_groups(executor, file.string(), expected_rows);
+}
 TableDefinition discover_parquet_table(const std::vector<fs::path> &files) {
     if (files.empty() || files.size() > 10000) throw std::invalid_argument("invalid table file count");
     Temporary temporary;
@@ -88,6 +127,8 @@ TableDefinition discover_parquet_table(const std::vector<fs::path> &files) {
         result.files.push_back(path);
         if (!statistics.count(path)) statistics.emplace(path, parquet_statistics(executor, path.string()));
         result.file_statistics.emplace(path.string(), statistics.at(path));
+        if (statistics.at(path).data_bytes >= 128ULL * 1024 * 1024 && !result.file_row_groups.count(path.string()))
+            result.file_row_groups.emplace(path.string(), parquet_row_groups(executor, path.string(), statistics.at(path).rows));
         add_statistics(*result.statistics, statistics.at(path));
         if (!inspected.insert(path).second) continue; // Preserve bag input multiplicity, inspect once.
         Schema schema;

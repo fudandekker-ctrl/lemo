@@ -183,6 +183,8 @@ PlannedScan InternalTableFormat::plan(const CatalogSnapshot &ref, const FileIO &
     for (const auto &f : files) {
         result.table.files.push_back(local->local_path(f.path));
         result.table.file_statistics.emplace(result.table.files.back().string(), TableStatistics{f.rows, f.fingerprint.bytes});
+        if (f.fingerprint.bytes >= 128ULL * 1024 * 1024)
+            result.table.file_row_groups.emplace(result.table.files.back().string(), parquet_row_groups(result.table.files.back(), f.rows));
         add_statistics(*result.table.statistics, {f.rows, f.fingerprint.bytes});
     }
     result.table.empty_source = files.empty();
