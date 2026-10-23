@@ -16,6 +16,7 @@
 #include <iostream>
 #include <sstream>
 #include <set>
+#include <future>
 #include <unistd.h>
 
 namespace {
@@ -139,6 +140,41 @@ void reader_contract(const std::filesystem::path &directory) {
             [&](uint32_t, uint64_t, bool success) { accepted |= success; });
     } catch (const ShuffleFetchFailure &error) { failed = error.input == 20; }
     require(failed && !accepted, "broadcast digest mismatch was counted as a successful input");
+    {
+        BroadcastInputCache cache(directory/"broadcast-reuse", file.bytes*2);
+        const ShuffleReadRequest request{21, file, {}, digest};
+        std::promise<void> entered, waiting, release;
+        auto entered_future = entered.get_future(); auto waiting_future = waiting.get_future();
+        auto gate = release.get_future().share();
+        unsigned first_checks = 0, second_checks = 0;
+        auto first = std::async(std::launch::async, [&] {
+            return cache.acquire("broadcast-query", request, budget, [&] {
+                if (++first_checks == 2) {
+                    entered.set_value();
+                    if (gate.wait_for(std::chrono::seconds(5)) != std::future_status::ready) throw std::runtime_error("broadcast test gate deadline");
+                }
+            });
+        });
+        require(entered_future.wait_for(std::chrono::seconds(5)) == std::future_status::ready, "broadcast leader did not enter");
+        auto second = std::async(std::launch::async, [&] {
+            return cache.acquire("broadcast-query", request, budget, [&] { if (++second_checks == 2) waiting.set_value(); });
+        });
+        require(waiting_future.wait_for(std::chrono::seconds(5)) == std::future_status::ready, "broadcast follower did not wait");
+        release.set_value();
+        auto a = first.get(), b = second.get();
+        require(a && b && a->downloaded && !b->downloaded && a->path == b->path, "concurrent broadcast inputs did not share one download");
+        const auto shared = a->path;
+        require(fingerprint_local_file(shared).sha256 == digest && !cache.release_query("broadcast-query"), "broadcast lease did not protect payload");
+        auto other = cache.acquire("another-query", request, budget, []{});
+        require(other && other->downloaded && other->path != shared, "broadcast payload crossed query isolation");
+        require(!cache.acquire("full-query", request, budget, []{}), "broadcast cache exceeded byte budget");
+        a.reset(); b.reset();
+        require(cache.release_query("broadcast-query") && !std::filesystem::exists(shared), "broadcast query did not release payload");
+        auto after_release = cache.acquire("full-query", request, budget, []{});
+        require(after_release && after_release->downloaded, "broadcast release did not return capacity");
+        other.reset(); after_release.reset();
+        require(cache.release_query("another-query") && cache.release_query("full-query"), "broadcast leases were retained after use");
+    }
     const auto large = directory/"large-transfer";
     { std::ofstream output(large); output << std::string(200000, 'x'); }
     depot.publish("large-block", large);

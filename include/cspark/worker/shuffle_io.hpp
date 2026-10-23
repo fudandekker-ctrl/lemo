@@ -29,6 +29,24 @@ struct ShuffleReadRequest {
     std::filesystem::path destination;
     std::string expected_sha256 = {};
 };
+struct BroadcastInputLease {
+    std::filesystem::path path;
+    std::shared_ptr<void> hold;
+    bool downloaded = false;
+};
+// Query-scoped immutable payload reuse. Caller fences a query before release;
+// leases cover every local reader. No cross-query or persistent reuse.
+class BroadcastInputCache {
+public:
+    BroadcastInputCache(std::filesystem::path root, uint64_t capacity_bytes);
+    ~BroadcastInputCache();
+    std::optional<BroadcastInputLease> acquire(const std::string &query, const ShuffleReadRequest &request,
+        ShuffleReadBudget &budget, const std::function<void()> &check_cancelled);
+    bool release_query(const std::string &query);
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 // The existing file backend: primary then mirror, full immutable files. The same
 // adapter serves downloaded Source inputs; URI/empty bindings bypass it.
 class ShuffleReader {

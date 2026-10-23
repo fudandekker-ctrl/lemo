@@ -4,6 +4,9 @@
 #include <atomic>
 #include <thread>
 #include <chrono>
+#include <map>
+#include <sstream>
+#include <iomanip>
 #include "cspark/common/cancellation.hpp"
 #include "cspark/storage/immutable_file.hpp"
 
@@ -14,6 +17,96 @@ struct ReadLease {
     bool active = false;
     ~ReadLease() { if (active) release(); }
 };
+}
+struct BroadcastInputCache::Impl {
+    struct Entry {
+        std::string query;
+        std::filesystem::path path;
+        uint64_t bytes = 0;
+        bool loading = true, ready = false;
+        std::condition_variable changed;
+    };
+    std::filesystem::path root;
+    uint64_t capacity, used = 0, next = 0;
+    std::mutex mutex;
+    std::map<std::string, std::shared_ptr<Entry>> entries;
+    Impl(std::filesystem::path directory, uint64_t bytes) : root(std::filesystem::absolute(directory).lexically_normal()), capacity(bytes) {
+        std::filesystem::create_directories(root.parent_path());
+        if (!std::filesystem::create_directory(root)) throw std::invalid_argument("broadcast cache requires a new private directory");
+    }
+    ~Impl() { std::error_code ignored; std::filesystem::remove_all(root, ignored); }
+};
+BroadcastInputCache::BroadcastInputCache(std::filesystem::path root, uint64_t bytes)
+    : impl_(std::make_unique<Impl>(std::move(root), bytes)) {}
+BroadcastInputCache::~BroadcastInputCache() = default;
+std::optional<BroadcastInputLease> BroadcastInputCache::acquire(const std::string &query, const ShuffleReadRequest &request,
+    ShuffleReadBudget &budget, const std::function<void()> &check_cancelled) {
+    check_cancelled();
+    if (query.empty() || request.source.origin != InputOrigin::ExchangeOutput || request.expected_sha256.size() != 64 ||
+        request.expected_sha256.find_first_not_of("0123456789abcdef") != std::string::npos)
+        throw std::invalid_argument("broadcast cache requires query and selected block proof");
+    std::ostringstream identity;
+    identity << std::quoted(query) << ' ' << std::quoted(request.source.owner.str()) << ' ' << std::quoted(request.source.key)
+        << ' ' << request.source.bytes << ' ' << request.expected_sha256;
+    const auto key = identity.str();
+    std::shared_ptr<Impl::Entry> entry;
+    {
+        std::unique_lock<std::mutex> lock(impl_->mutex);
+        const auto existing = impl_->entries.find(key);
+        if (existing != impl_->entries.end()) {
+            entry = existing->second;
+            while (entry->loading) {
+                lock.unlock(); check_cancelled(); lock.lock();
+                if (entry->loading) entry->changed.wait_for(lock, std::chrono::milliseconds(50));
+            }
+            lock.unlock(); check_cancelled();
+            if (!entry->ready) return {};
+            return BroadcastInputLease{entry->path, entry, false};
+        }
+        // Bypass instead of waiting while queries retain other cache entries.
+        if (!impl_->capacity || request.source.bytes > impl_->capacity - impl_->used || impl_->entries.size() >= 4096 || impl_->next == UINT64_MAX) return {};
+        entry = std::make_shared<Impl::Entry>(); entry->query = query; entry->bytes = request.source.bytes;
+        entry->path = impl_->root / std::to_string(impl_->next++) / "data.parquet";
+        impl_->entries.emplace(key, entry); impl_->used += entry->bytes;
+    }
+    try {
+        std::filesystem::create_directories(entry->path.parent_path());
+        if (std::filesystem::space(impl_->root).available < entry->bytes) throw std::runtime_error("insufficient disk for broadcast cache");
+        auto permit = budget.reserve_read(check_cancelled);
+        ShuffleReader{}.fetch(request.input, request.source, entry->path, check_cancelled);
+        check_cancelled();
+        const auto actual = fingerprint_local_file(entry->path);
+        check_cancelled();
+        if (actual.bytes != entry->bytes || actual.sha256 != request.expected_sha256)
+            throw ShuffleFetchFailure(request.input, "broadcast cache digest differs from selected output");
+    } catch (...) {
+        std::error_code error; std::filesystem::remove_all(entry->path.parent_path(), error);
+        {
+            std::lock_guard<std::mutex> lock(impl_->mutex);
+            entry->loading = false;
+            if (!error) { impl_->used -= entry->bytes; impl_->entries.erase(key); }
+        }
+        entry->changed.notify_all();
+        throw;
+    }
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex); entry->loading = false; entry->ready = true;
+    }
+    entry->changed.notify_all();
+    return BroadcastInputLease{entry->path, entry, true};
+}
+bool BroadcastInputCache::release_query(const std::string &query) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    bool released = true;
+    for (auto it = impl_->entries.begin(); it != impl_->entries.end();) {
+        const auto &entry = it->second;
+        if (entry->query != query) { ++it; continue; }
+        if (entry->loading || entry.use_count() != 1) { released = false; ++it; continue; }
+        std::error_code error; std::filesystem::remove_all(entry->path.parent_path(), error);
+        if (error) { released = false; ++it; continue; }
+        impl_->used -= entry->bytes; it = impl_->entries.erase(it);
+    }
+    return released;
 }
 ShuffleReadBudget::ShuffleReadBudget(uint64_t staging_bytes, uint32_t concurrent_reads)
     : staging_limit_(staging_bytes), read_limit_(concurrent_reads) {

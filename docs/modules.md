@@ -76,7 +76,7 @@ CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 及 PG 
 - 小分区合并候选生成位于 master/planning，消费 master 的完整 Materialization 值并输出计划/输入映射及 generation/Attempt 来源；不进行输出选择或绕过查询协调激活计划。
 - 消费合并由 Coordinator 的 DAG 准备回调激活，recovery/execution_context 持久发布并重放 result-coalescing.plan；原 execution.plan 保留。Tracker/lifecycle 仅在整条修改链无尝试/输出时接纳新任务集合。当前支持无分支单输入 Shuffle 聚合及双侧 Hash 等值 Join，与后续纯逐行 Narrow 链同步重映射；复杂后续操作与倾斜仍待补齐。
 - 双侧 Join 规划同属 master/planning，Coordinator 按局部 Join 子树输入端口取得左右 Materialization；journal v3 分别核对两侧 generation/Attempt，并在恢复时从两组原回执重放，继续读取单源 v1/v2。
-- 广播来源证明由公共 Remote v7 携带索引/摘要，master 从 Broadcast 端口和 OutputTracker 派生；恢复核对原计划读取种类与选中回执。Worker ShuffleReader 下载后验证摘要，通用 transport 不解释广播或输出权威。当前尚未增加复用缓存。
+- 广播来源证明由公共 Remote v7 携带索引/摘要，master 从 Broadcast 端口和 OutputTracker 派生；恢复核对原计划读取种类与选中回执。worker/shuffle_io 的 BroadcastInputCache 负责经校验 payload 的并发归并、字节/条目预算和租约，WorkerServer 按既有查询围栏回收；通用 transport 不解释广播或输出权威。
 - `master/{query_service,coordinator}.hpp`：保留查询接纳、执行、取消及结果接口；`materialization.hpp` 保留已选择输出的有效性与引用状态。
 
 - `master/dag_scheduler.hpp` / `query/dag_scheduler.cpp`：固定执行图的正常与 FetchFailed 路径，按 Spark DAGScheduler 的 submitStage / submitWaitingChildStages / handleTaskCompletion 分工提交就绪 Stage、处理输入丢失并推进必要依赖。完成/失败事件按 TaskSet 身份及持久 Stage 轮次校验；旧事件不能完成新轮次。StagePlanner 和持久轮次仍是独立边界。DAGScheduler 根据 StageOutputTracker 的缺失集合生成任务子集，直接驱动 StageExecutionState 分配轮次及完成/失败/失效转移；Coordinator 回调只提供恢复核验、单任务请求适配和失效检查点写入，不再判断 Stage 完成。

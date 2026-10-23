@@ -42,6 +42,8 @@ source 字节等于生成输入总大小、Exchange 字节为正且无 unknown �
 
 并发预取后，按来源分类的时间是各文件传输耗时之和，可大于 `input_fetch_ns` 的批次墙钟时间；不包含等待 Worker 读取许可的时间。`total_ns` 还包含暂存容量准入等待及本次私有输入清理，容量等待不计入传输阶段。URI 扫描、DuckDB spill 和输出文件不计入下载暂存字节预算。
 
+广播共享后，`exchange_bytes` 继续按完整成功的逻辑消费累计，包含缓存命中；不能用它推断复用后的物理流量。`exchange_fetch_ns` 对广播还包含共享条目等待和入库校验，`input_fetch_ns` 包含广播准备与普通批次的墙钟。实际文件发送次数/字节可观察通用 transport stats；当前未运行缓存性能基准，也未测量吞吐、磁盘峰值或延迟收益。
+
 ### Coordinator elapsed phases
 
 A successful `NetworkCoordinator::execute` writes best-effort diagnostic

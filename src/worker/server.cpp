@@ -17,6 +17,10 @@ uint64_t shuffle_staging_limit() {
     require(limit > 0, "Shuffle staging budget must be positive");
     return limit;
 }
+uint64_t broadcast_cache_limit() {
+    const auto value = std::getenv("CSPARK_BROADCAST_CACHE_BYTES");
+    return value ? integer(value, INT64_MAX) : 256ULL * 1024 * 1024;
+}
 uint64_t elapsed_ns(std::chrono::steady_clock::time_point start) {
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now() - start).count());
@@ -103,6 +107,7 @@ struct WorkerServer::Impl {
     std::atomic<bool> stopping{false};
     std::mutex mutex;
     ShuffleReadBudget read_budget{shuffle_staging_limit(), 4};
+    std::unique_ptr<BroadcastInputCache> broadcast_cache;
     std::condition_variable task_ready;
     std::deque<std::shared_ptr<Entry>> queue;
     std::map<std::string, std::shared_ptr<Entry>> entries;
@@ -133,6 +138,7 @@ struct WorkerServer::Impl {
         }
         session_root = root / ("session-" + session);
         fs::create_directories(session_root / "tasks");
+        broadcast_cache = std::make_unique<BroadcastInputCache>(session_root / "broadcast", broadcast_cache_limit());
         {
             std::ofstream marker(session_root / "exclusive-root-v1");
             marker << session << '\n'; marker.close(); require(bool(marker), "cannot mark locked Worker session");
@@ -224,7 +230,7 @@ struct WorkerServer::Impl {
             fs::remove_all(session_root / "tasks" / it->first);
             it = entries.erase(it);
         }
-        return drained;
+        return drained && broadcast_cache->release_query(query);
     }
 
     RpcResponse handle(uint8_t command, const std::string &payload) {
@@ -529,9 +535,28 @@ struct WorkerServer::Impl {
         const auto key = remote_task_key(entry->request.spec.identity);
         const auto folder = session_root / "tasks" / key;
         fs::create_directories(folder / "inputs");
+        auto spec = entry->request.spec;
+        spec.output_directory = folder / "output";
+        std::set<uint32_t> cached_inputs;
+        std::vector<BroadcastInputLease> broadcast_leases;
+        {
+            PhaseTimer phase{measurement.value.input_fetch_ns};
+            for (const auto &binding : entry->request.broadcast_inputs) {
+                const auto start = std::chrono::steady_clock::now();
+                const auto &source = entry->request.files[binding.first];
+                auto lease = broadcast_cache->acquire(spec.identity.query_id,
+                    {binding.first, source, {}, binding.second}, read_budget, check_cancel);
+                if (!lease) continue;
+                measurement.value.exchange_fetch_ns += elapsed_ns(start);
+                measurement.value.exchange_bytes += source.bytes; // Logical consumption includes cache hits.
+                spec.inputs[binding.first].path = lease->path;
+                cached_inputs.insert(binding.first);
+                broadcast_leases.push_back(std::move(*lease));
+            }
+        }
         uint64_t staging_bytes = 0;
         for (size_t i = 0; i < entry->request.files.size(); ++i) {
-            if (!entry->request.spec.inputs[i].uri.empty() || entry->request.spec.inputs[i].empty) continue;
+            if (!entry->request.spec.inputs[i].uri.empty() || entry->request.spec.inputs[i].empty || cached_inputs.count(static_cast<uint32_t>(i))) continue;
             require(entry->request.files[i].bytes <= UINT64_MAX - staging_bytes, "Shuffle input size overflow");
             staging_bytes += entry->request.files[i].bytes;
         }
@@ -547,14 +572,12 @@ struct WorkerServer::Impl {
             }
         } input_cleanup{folder / "inputs", entry->staging_lease};
         require(fs::space(folder).available >= staging_bytes, "insufficient free disk for task inputs");
-        auto spec = entry->request.spec;
-        spec.output_directory = folder / "output";
         {
             PhaseTimer phase{measurement.value.input_fetch_ns};
             std::vector<ShuffleReadRequest> reads;
             for (size_t i = 0; i < entry->request.files.size(); ++i) {
                 check_cancel();
-                if (!spec.inputs[i].uri.empty() || spec.inputs[i].empty) continue;
+                if (!spec.inputs[i].uri.empty() || spec.inputs[i].empty || cached_inputs.count(static_cast<uint32_t>(i))) continue;
                 const auto digest = entry->request.broadcast_inputs.find(static_cast<uint32_t>(i));
                 reads.push_back({static_cast<uint32_t>(i), entry->request.files[i], folder / "inputs" / (std::to_string(i) + ".parquet"),
                     digest == entry->request.broadcast_inputs.end() ? std::string{} : digest->second});

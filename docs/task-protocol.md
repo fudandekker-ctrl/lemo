@@ -37,7 +37,7 @@ Master 从任务 Broadcast 读取端口取得输入索引，并从唯一有效�
 
 Worker 下载后核对完整块字节和 SHA256，再计为成功逻辑输入；不符按输入索引报告 FetchFailed。恢复除原来源检查外，还核对已标记索引属于保存计划中的 Broadcast 端口，且摘要等于其原选中生产回执。旧请求没有此标记则保持普通下载，不据此获得复用资格。
 
-新 Worker inventory 声明 remote_protocol=7，托管集群准入要求 Task 3 / Remote 7；旧节点须升级。这里只贯通来源与完整性契约，当前还没有 Worker 广播缓存或下载去重。新代码未编译、未运行验证。
+新 Worker inventory 声明 remote_protocol=7，托管集群准入要求 Task 3 / Remote 7；旧节点须升级。Worker 已在该显式证明上接入查询内完整 payload 复用，同块并发归并、容量及关闭清理见[集群说明](cluster.md)。未标记的旧请求仍按普通输入下载。新代码未编译、未运行验证。
 
 ## v1 任务描述
 
