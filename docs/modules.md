@@ -122,3 +122,8 @@ master 的 `result_cursor.cpp` 持有最近批次重放与单个待发行；exec
 共享 FIFO 的真实集群预留通过 `reserve_prioritized` 向 Registry 传递前序就绪任务与明确不可用注册代；Registry 在同一容量锁下检查全部当前成员和前序资格并预留。槽位释放、inventory 刷新、drain/resume 和注册变化不会穿过优先级检查与预留之间的窗口。旧 `can_reserve` 仅为观察/非权威单测兼容接口，不用于真实集群的 FIFO 原子裁决。
 
 P06 将公共构建拆为 `cspark_query_plan` / `cspark_query_protocol` 和执行侧 `cspark_plan` / `cspark_protocol`；固定来源引用在 `common/source_snapshot.hpp`。根构建和独立前端构建复用 `cmake/Frontend.cmake`，边界检查同时扫描该清单。详细职责及保留的 TableDefinition 兼容字段见[前端设计](design/frontend.md)。
+
+
+## 元信息服务的目录与对象访问
+
+独立 C++23 构建中，`cspark_catalog_management` 拥有 `src/catalog/catalog_manager.cpp`；`cspark_metadata_dispatch` 拥有来源无关请求分派；`cspark_internal_catalog` 拥有 Iceberg 描述加载和对象提供者。公共接口 `catalog/provider.hpp` 不依赖 transaction；具体 Service 注入已有文件 IO 并委托管理/描述，事务处理继续保留。客户端和描述编码仍由 `cspark_metadata_client` / 独立 metadata_foundations 各自在对应工具链编译。兼容与数据处理见[元信息服务](metadata-service.md)。

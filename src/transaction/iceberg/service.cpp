@@ -1,6 +1,7 @@
 #include "service.hpp"
 #include "../../catalog/iceberg/sqlite_store.hpp"
-#include "../../catalog/iceberg/catalog_manager.hpp"
+#include "../../catalog/catalog_manager.hpp"
+#include "../../catalog/iceberg/provider.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include <iceberg/arrow/arrow_io_internal.h>
 #include <iceberg/avro/avro_register.h>
@@ -138,34 +139,6 @@ std::shared_ptr<ice::Schema> ice_schema(const Schema &schema) {
     for (const auto &f : schema)
         fields.emplace_back(f.id, f.name, ice_type(f.type), f.nullable);
     return std::make_shared<ice::Schema>(std::move(fields), 0);
-}
-Schema public_schema(const ice::Schema &schema) {
-    Schema result;
-    for (const auto &f : schema.fields()) {
-        DataType t;
-        switch (f.type()->type_id()) {
-        case ice::TypeId::kLong:
-            t.kind = TypeKind::BigInt;
-            break;
-        case ice::TypeId::kInt:
-            t.kind = TypeKind::Integer;
-            break;
-        case ice::TypeId::kBoolean:
-            t.kind = TypeKind::Boolean;
-            break;
-        case ice::TypeId::kString:
-            t.kind = TypeKind::Varchar;
-            break;
-        case ice::TypeId::kDate:
-            t.kind = TypeKind::Date;
-            break;
-        default:
-            throw std::runtime_error("unsupported Iceberg type");
-        }
-        result.push_back({static_cast<uint32_t>(f.field_id()), std::string(f.name()), t, f.optional()});
-    }
-    validate_schema(result);
-    return result;
 }
 // All Iceberg-created objects pass through this gate. Automatic deletion is
 // denied; explicit reclaim below requires a durable abort and matching receipt.
@@ -350,6 +323,7 @@ struct Service::Impl {
     int lock = -1;
     std::mutex mutex;
     std::unique_ptr<CatalogManager> manager;
+    std::unique_ptr<InternalIcebergProvider> provider;
     std::function<void(bool)> publication_observer;
     explicit Impl(fs::path p, std::function<void(bool)> observer)
         : root(fs::absolute(p).lexically_normal()), database(root / "catalog.db"),
@@ -378,6 +352,10 @@ struct Service::Impl {
         sync_dir(root);
         sync_dir(root.parent_path());
         ice::avro::RegisterAll();
+        provider = std::make_unique<InternalIcebergProvider>(*manager, root,
+            [this](std::shared_ptr<SqliteStore> source) {
+                return std::make_shared<OwnedIO>(root, std::move(source));
+            });
     }
     ~Impl() {
         if (lock >= 0)
@@ -416,7 +394,7 @@ struct Service::Impl {
         r.revision = take(s->revision_of(t.ns, t.name, location));
         r.snapshot = md->current_snapshot_id;
         r.schema_id = md->current_schema_id;
-        r.schema = public_schema(*take(table->schema()));
+        r.schema = iceberg_public_schema(*take(table->schema()));
         if (r.snapshot != -1 && r.snapshot != 0) {
             auto builder = take(table->NewScan());
             builder->UseSnapshot(r.snapshot);
@@ -448,13 +426,13 @@ struct Service::Impl {
                 "target table identity changed");
         auto base = fixed(w.table, w.base_metadata, s);
         require(base->metadata()->current_schema_id == w.schema_id &&
-                    public_schema(*take(base->schema())) == w.schema,
+                    iceberg_public_schema(*take(base->schema())) == w.schema,
                 "target schema contract changed");
         auto head = take(s->GetTableMetadataLocation(w.table.ns, w.table.name));
         require(head.has_value(), "target removed");
         auto current = fixed(w.table, *head, s);
         require(current->metadata()->current_schema_id == w.schema_id &&
-                    public_schema(*take(current->schema())) == w.schema,
+                    iceberg_public_schema(*take(current->schema())) == w.schema,
                 "concurrent schema change");
         if (w.overwrite && *head != w.base_metadata)
             throw MetadataError(MetadataErrorCode::Conflict, "overwrite conflict: base head changed");
@@ -515,123 +493,9 @@ struct Service::Impl {
         std::istringstream in(wire);
         std::string magic, version, verb;
         in >> magic >> version >> verb;
-        require(magic == "CSPARK_METADATA" && version == "1", "unsupported metadata protocol");
+        require(magic == "CSPARK_METADATA" && (version == "1" || version == "2"), "unsupported metadata protocol");
+        if (auto response = dispatch_metadata(*provider, version == "1" ? 1 : 2, verb, in)) return *response;
         std::ostringstream out;
-        auto catalog_info = [&](const CatalogObject &c) {
-            return MetadataCatalog{c.id, c.name, "sqlite-iceberg", (root / c.id).string(),
-                                   c.configuration_version, c.managed};
-        };
-        if (verb == "manage") {
-            auto op = read_text(in), action = read_text(in), name = read_text(in), ns = read_text(in);
-            auto props = metadata_properties(in);
-            end(in); identifier(op); identifier(name);
-            require(action == "catalog-create" || action == "catalog-rename" || action == "catalog-drop" ||
-                    action == "namespace-create" || action == "namespace-replace" || action == "namespace-drop",
-                    "unknown management action");
-            bool namespace_action = action.rfind("namespace-", 0) == 0;
-            if (namespace_action || action == "catalog-rename") identifier(ns);
-            else require(ns.empty(), "unexpected namespace");
-            require((namespace_action && action != "namespace-drop") || props.empty(), "unexpected properties");
-            std::ostringstream canonical;
-            canonical << std::quoted(action) << ' ' << std::quoted(name) << ' ' << std::quoted(ns) << ' ';
-            metadata_properties(canonical, props);
-            try {
-                if (!manager->manage(op, canonical.str(), action, name, ns, props))
-                    throw MetadataError(MetadataErrorCode::Conflict, "management operation content changed");
-            } catch (const ManagementUnknown &e) {
-                throw MetadataError(MetadataErrorCode::Unknown, e.what());
-            } catch (const std::out_of_range &e) {
-                throw MetadataError(MetadataErrorCode::NotFound, e.what());
-            } catch (const std::invalid_argument &e) {
-                throw MetadataError(MetadataErrorCode::Validation, e.what());
-            } catch (const std::logic_error &e) {
-                throw MetadataError(MetadataErrorCode::Conflict, e.what());
-            }
-            return "ok";
-        }
-        if (verb == "catalogs") {
-            end(in);
-            auto entries = manager->list(); out << entries.size() << ' ';
-            for (const auto &c : entries) metadata_catalog(out, catalog_info(c));
-            return out.str();
-        }
-        if (verb == "catalog-describe") {
-            auto name = read_text(in); identifier(name); end(in);
-            metadata_catalog(out, catalog_info(manager->get(name)));
-            return out.str();
-        }
-        if (verb == "namespaces" || verb == "namespace-describe" || verb == "tables") {
-            auto name = read_text(in); identifier(name);
-            if (verb == "namespaces") {
-                end(in);
-                auto entries = manager->namespaces(name); out << entries.size() << ' ';
-                for (const auto &n : entries) metadata_namespace(out, {name, n.name, n.properties});
-            } else {
-                auto ns = read_text(in); identifier(ns); end(in);
-                auto n = manager->describe_namespace(name, ns);
-                if (verb == "namespace-describe") metadata_namespace(out, {name, ns, n.properties});
-                else {
-                    auto s = store({name, ns, "_"});
-                    auto entries = take(s->ListTableNames(ns)); out << entries.size() << ' ';
-                    for (const auto &table : entries) metadata_table(out, {name, ns, table});
-                }
-            }
-            return out.str();
-        }
-        if (verb == "table-layout") {
-            auto t=metadata_table(in);table_identifier(t);auto location=read_text(in);end(in);
-            auto s=store(t);const auto revision=take(s->revision_of(t.ns,t.name,location));
-            auto table=fixed(t,location,s);auto md=table->metadata();
-            out << "CSPARK_TABLE_LAYOUT 2 " << std::quoted(take(s->table_identity(t.ns,t.name)))
-                << ' ' << revision << ' ' << std::max<int64_t>(0,md->current_snapshot_id) << ' ' << md->default_spec_id
-                << ' ' << md->partition_specs.size();
-            for(const auto &spec:md->partition_specs) {
-                out << ' ' << spec->spec_id() << ' ' << spec->fields().size();
-                for(const auto &f:spec->fields())out << ' ' << f.source_id() << ' ' << f.field_id()
-                    << ' ' << std::quoted(std::string(f.name())) << ' ' << std::quoted(f.transform()->ToString());
-            }
-            return out.str();
-        }
-        if (verb == "table-describe" || verb == "table-exists") {
-            auto t = metadata_table(in); table_identifier(t); end(in);
-            auto s = store(t);
-            auto location = take(s->GetTableMetadataLocation(t.ns, t.name));
-            if (verb == "table-exists") return location ? "1" : "0";
-            if (!location) throw MetadataError(MetadataErrorCode::NotFound, "table not found");
-            auto table = fixed(t, *location, s);
-            auto md = table->metadata();
-            MetadataTableInfo info;
-            info.table = t; info.table_id = take(s->table_identity(t.ns, t.name));
-            info.format = "iceberg"; info.ownership = manager->get(t.catalog).managed ? "managed" : "external";
-            info.metadata = *location; info.location = md->location;
-            info.revision = take(s->revision_of(t.ns, t.name, *location));
-            info.snapshot = md->current_snapshot_id > 0 ? md->current_snapshot_id : 0;
-            info.schema_id = md->current_schema_id; info.schema = public_schema(*take(table->schema()));
-            metadata_table_info(out, info);
-            return out.str();
-        }
-        if (verb == "catalog-list") {
-            end(in);
-            for (const auto &c : manager->list())
-                out << std::quoted(c.id) << ' ' << std::quoted(c.name) << ' ' << c.configuration_version
-                    << ' ' << c.managed << '\n';
-            return out.str();
-        }
-        if (verb == "catalog-create" || verb == "catalog-rename" || verb == "catalog-drop") {
-            auto name = read_text(in);
-            if (verb == "catalog-create") {
-                end(in);
-                manager->create(name);
-            } else if (verb == "catalog-rename") {
-                auto next = read_text(in);
-                end(in);
-                manager->rename(name, next);
-            } else {
-                end(in);
-                manager->drop(name);
-            }
-            return "ok";
-        }
         if (verb == "create") {
             auto t = metadata_table(in);
             auto op = read_text(in);
@@ -774,7 +638,10 @@ std::string Service::request(const std::string &wire) {
         return impl_->request(wire);
     } catch (const MetadataError &e) {
         std::ostringstream out;
-        out << "CSPARK_METADATA_ERROR " << static_cast<int>(e.code) << ' ' << std::quoted(e.what());
+        std::istringstream header(wire); std::string magic, version; header >> magic >> version;
+        const bool legacy = magic == "CSPARK_METADATA" && version == "1";
+        const int code = legacy && static_cast<int>(e.code) > 5 ? 1 : static_cast<int>(e.code);
+        out << "CSPARK_METADATA_ERROR " << code << ' ' << std::quoted(e.what());
         return out.str();
     } catch (const CatalogStorageError &e) {
         std::ostringstream out;

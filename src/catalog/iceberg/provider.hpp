@@ -1,0 +1,35 @@
+#pragma once
+#include "cspark/catalog/provider.hpp"
+#include "../catalog_manager.hpp"
+#include "sqlite_store.hpp"
+#include <functional>
+#include <iceberg/file_io.h>
+#include <iceberg/schema.h>
+namespace cspark::metadata {
+// The IO factory injects existing immutable-file access. Neither
+// the public provider nor dispatcher depends on the transaction service.
+class InternalIcebergProvider final : public CatalogProvider {
+  public:
+    using IOFactory = std::function<std::shared_ptr<iceberg::FileIO>(std::shared_ptr<SqliteStore>)>;
+    InternalIcebergProvider(CatalogManager &, std::filesystem::path root, IOFactory);
+    std::vector<MetadataCatalog> catalogs() const override;
+    MetadataCatalogDescription catalog(const std::string &) const override;
+    std::vector<MetadataNamespace> namespaces(const std::string &) const override;
+    MetadataNamespace database(const std::string &, const std::string &) const override;
+    std::vector<MetadataTable> tables(const std::string &, const std::string &) const override;
+    bool exists(const MetadataTable &) const override;
+    MetadataTableDescription table(const MetadataTable &, const std::string &version = "") const override;
+    MetadataTableDescription table_layout(const MetadataTable &, const std::string &) const override;
+    void manage(const std::string &, const std::string &, const std::string &, const std::string &,
+                const MetadataProperties &) override;
+    void legacy_manage(const std::string &, const std::string &, const std::string &) override;
+  private:
+    CatalogManager &manager_;
+    std::filesystem::path root_;
+    IOFactory io_;
+    MetadataTableDescription load(const MetadataTable &, const std::string &, bool schema) const;
+    std::shared_ptr<SqliteStore> store(const MetadataTable &) const;
+    MetadataCatalog info(const CatalogObject &) const;
+};
+Schema iceberg_public_schema(const iceberg::Schema &);
+} // namespace cspark::metadata
