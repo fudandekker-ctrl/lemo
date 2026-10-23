@@ -215,3 +215,39 @@ exact object digest, and safely handle interrupted deletion. The local append re
 常驻 metadata Catalog 支持只读 `CSPARK_METADATA 1 table-layout "catalog" "namespace" "table" "metadata-uri"`。URI 必须属于该表已有 revision；只读取该不可变表 metadata 的默认/历史 partition spec、字段 ID 与 transform（如 identity、day、bucket[N]）。不调用 PlanFiles、不读取 manifest 或 Parquet，不 acquire 引用、不修改表。
 
 响应 `CSPARK_TABLE_LAYOUT 2` 后依次为 quoted table-id、revision、snapshot-id、default-spec-id、spec 数量；每个 spec 为 id、字段数，字段为 source-id、field-id、quoted name、quoted transform。此版本删除了文件统计、布局组与文件清单，不为 Web 展示计算汇总。展示分区变换不代表已支持分区表写入或查询；原有仅未分区 Iceberg v2 的执行拒绝边界不变。
+
+## 完整请求放弃
+
+`CatalogStore/CatalogClient::abort_write(const CatalogCommit&)` 与旧的仅 request ID 重载分开。新增 trusted-cluster `CSPARK_CATALOG 1 abort-write-request` 命令携带与 begin/commit 相同的完整载荷；客户端需配套服务端。
+
+在一个 SQLite 写事务内校验已有 intent/成功回执的完整身份；若已提交，返回 Committed 而不撤销；若尚未登记 intent，直接持久化绑定该载荷的 Aborted 围栏；若 Prepared，则转 Aborted。同 ID 不同载荷返回 Conflict。这个接口处理内部表日志已持久化、但 begin 因版本过期或请求丢失而尚未登记的放弃，不要求恢复一个已经过期的 Prepared。旧仅 ID 的 abort 对未知身份继续拒绝。服务端不在此接口删除文件。
+
+## Prepared candidate CAS（T03）
+
+新增 `write_request(request_id)` 返回当前绑定的完整 CatalogCommit，未知返回 absent；wire `write-request` 的 ok 响应使用 snapshot-shaped 编码，revision 为 expected_revision + 1，客户端还原请求。新增 `rebase_write(previous,next)` / `rebase-write`，wire 为两个加引号的完整 `CSPARK_CATALOG 1 candidate ...` 请求，分别解析并拒绝尾部数据。
+
+previous/next 必须保持 request ID、table ID、名称及完整 Schema，预期版本严格递增、metadata URI 不同。SQLite 同一写事务比较旧 payload 和 Prepared 状态，核对新基准存在且 Schema 匹配，切换参数并清除旧引用集合/封存标记；文件所有权及发布确认保留。若当前 payload 已等于 next，原样重放返回现有状态，不重复清除 seal。Committed/Aborted 不接受新的切换。新基准允许落后当前 head，实际提交继续严格 CAS。
+
+该接口只提供参数切换，是否允许刷新和新快照内容由格式事务层验证；现有外部适配不调用它。原 `begin_write` 仍拒绝改变 payload。新增 `revision-conflict` 响应映射为 `CatalogRevisionConflict`（继承 CatalogConflict），仅表示 begin/commit 的 head CAS 不匹配；其他冲突保留 conflict。未知/网络/存储错误不能触发自动追加刷新。服务和客户端需一起升级，旧客户端不识别新增响应。
+
+本轮已增加实现及回归用例，按用户要求没有运行测试；既有验证记录不涵盖此扩展。
+
+## 两层引用索引（T05）
+
+完整状态与兼容约束见[内部事务设计](design/internal-transactions.md#catalog-两层引用索引t05)。新增不可变 `reference_groups` / `reference_group_members`，操作与快照使用 `write_reference_groups` / `snapshot_reference_groups` 关联；旧平铺表保留。Catalog 不解析 manifest，可信 transaction 负责对象内容及成员关系验证。
+
+C++ Store/Client 新接口及 `CSPARK_CATALOG 1` wire：
+
+| 接口 / 操作 | 请求 | 响应 |
+|---|---|---|
+| register_reference_group / register-reference-group | request ID、group URI/bytes/SHA-256、成员数及 quoted URI 列表 | registered-group |
+| reference_group_registered / reference-group-registered | table ID、group URI/bytes/SHA-256 | registered-group / absent；描述不匹配为 conflict |
+| seal_reference_groups / seal-reference-groups | request ID、直接根数及列表、group 数及 URI/bytes/SHA-256 列表 | sealed |
+| reference_index / reference-index | request ID | reference-index，随后根数/列表、group 数/描述；未封存为 unsealed |
+| snapshot_reference_index / snapshot-reference-index | table ID、revision | 同上；未知快照报错 |
+
+每个直接根集合、单组成员集合各最多 10000 项/1 MiB；直接根自动包含 group URI 并去重。组对象最大 8 MiB、SHA-256 必须合法。仅一层 group→leaf，不允许自引用、嵌套及将已有叶改作组。每操作所有权和单帧原限制保留。
+
+原有 seal 仍绑定平铺集合。新版分层 seal 对已封存旧平铺事务，只接受完整闭包相同的恢复请求，并保留原行。旧查询接口完整展开且最多 10000 项/1 MiB，超限报错指向新索引查询；旧 backfill 不能改写已有分层索引。commit、rebase、文件预留与回收围栏在现有 SQLite 事务中纳入 group 关联，回收不依赖调用方传入完整文件清单。
+
+这是新版程序的旧数据/事务兼容，不提供旧二进制对新索引的理解；服务与客户端必须一起升级，不能在产生分层提交后直接降级旧 Catalog/回收器。本轮未运行测试。

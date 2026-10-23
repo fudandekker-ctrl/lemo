@@ -1,5 +1,6 @@
 #include "cspark/storage/immutable_file.hpp"
 #include <array>
+#include <algorithm>
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -24,6 +25,15 @@ bool unchanged(const struct stat &before, const struct stat &after) {
     return before.st_dev == after.st_dev && before.st_ino == after.st_ino && before.st_size == after.st_size &&
         bm.tv_sec == am.tv_sec && bm.tv_nsec == am.tv_nsec && bc.tv_sec == ac.tv_sec && bc.tv_nsec == ac.tv_nsec;
 }
+}
+FileFingerprint fingerprint_bytes(std::string_view bytes) {
+    detail::Sha256 digest;
+    // Bound updates for platform hash APIs with narrower length arguments.
+    for (size_t offset = 0; offset < bytes.size();) {
+        const auto count = std::min<size_t>(65536, bytes.size() - offset);
+        digest.update(bytes.data() + offset, count); offset += count;
+    }
+    return {static_cast<uint64_t>(bytes.size()), detail::finish_hex(digest)};
 }
 FileFingerprint fingerprint_local_file(const std::filesystem::path &path) {
     require(path.string().find('\0') == std::string::npos, "invalid fingerprint path");

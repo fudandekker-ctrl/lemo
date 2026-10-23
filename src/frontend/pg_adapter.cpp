@@ -1,5 +1,5 @@
 #include "cspark/frontend/pg_bridge.h"
-#include "cspark/plan/bound_plan.hpp"
+#include "cspark/plan/statement.hpp"
 #include <charconv>
 #include <cstring>
 #include <map>
@@ -146,7 +146,17 @@ PlanHandle *handle(BoundPlan plan){
 } // namespace cspark
 extern "C" {
 void *cspark_pg_decode_plan(const char *wire,CsparkPgError *error){return cspark::guard(error,[&]()->void *{
-    return cspark::handle(cspark::decode_bound_plan(cspark::Adapter::text_wire(wire)));
+    auto statement=cspark::decode_statement(cspark::Adapter::text_wire(wire));
+    auto p=std::unique_ptr<cspark::PlanHandle>(cspark::handle(std::move(statement.query)));
+    if(statement.insert_target){p->schema.clear();p->wire=wire;}
+    return p.release();
+});}
+void *cspark_pg_insert_plan(const char *query,const char *target,CsparkPgError *error){return cspark::guard(error,[&]()->void *{
+    cspark::StatementPlan statement{cspark::decode_bound_plan(cspark::Adapter::text_wire(query)),
+                                  cspark::decode_bound_plan(cspark::Adapter::text_wire(target))};
+    const auto wire=cspark::encode_statement(statement);
+    auto p=std::unique_ptr<cspark::PlanHandle>(cspark::handle(std::move(statement.query)));
+    p->schema.clear();p->wire=wire;return p.release();
 });}
 void *cspark_pg_binding(const char *wire,CsparkPgError *error){return cspark::guard(error,[&]()->void *{
     auto plan=cspark::decode_bound_plan(cspark::Adapter::text_wire(wire));cspark::require(!plan.relational,"expected source binding");

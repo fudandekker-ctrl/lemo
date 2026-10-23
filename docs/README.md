@@ -27,6 +27,8 @@
 |---|---|
 | [外部 Iceberg/Hudi 目录](external-catalog.md) | 本地 warehouse 挂接、原生元信息描述、刷新/卸载和只读能力限制 |
 | [统一元信息描述](metadata-service.md) | v1 兼容、v2 类型化布局/能力、内部 Iceberg 提供者及旧目录数据处理 |
+
+| [内部表事务](internal-tables.md)、[详细设计](design/internal-transactions.md) | 自有快照、Parquet、原子提交、历史读取和恢复 |
 | [Catalog](catalog.md)、[目录查询](catalog-query.md) | 当前 SQLite 服务、固定版本及外部表接入 |
 | [Hudi 与无事务表原型](open-tables.md) | 可选原生 Java COW 适配、固定读清单、显式提交恢复与普通 Parquet 读写 |
 | [iceberg-cpp 接入](iceberg-cpp.md) | 独立 C++23 构建、SqlCatalog 原子存储接缝及尚未完成的闭环 |

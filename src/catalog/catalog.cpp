@@ -106,6 +106,70 @@ void validate_references(Database &db, const std::string &request_id) {
         }
     }
 }
+bool live_group_leaf(Database &db, const std::string &uri) {
+    Statement live(db, "SELECT 1 FROM reference_group_members m WHERE m.leaf=? AND ("
+        "EXISTS(SELECT 1 FROM snapshot_reference_groups s WHERE s.uri=m.uri) OR "
+        "EXISTS(SELECT 1 FROM write_reference_groups r JOIN write_intents i ON i.request_id=r.request_id "
+        "WHERE r.uri=m.uri AND i.state IN ('prepared','committed'))) LIMIT 1");
+    live.bind(1, uri); return live.next();
+}
+std::set<std::string> reference_keys(const std::vector<std::string> &uris, bool nonempty = true) {
+    require((!nonempty || !uris.empty()) && uris.size() <= 10000, "invalid reference count");
+    std::set<std::string> keys; size_t bytes = 0;
+    for (const auto &uri : uris) {
+        const auto key = object_key(uri); bytes += key.size();
+        require(keys.insert(key).second && bytes <= 1024 * 1024, "duplicate reference or size limit exceeded");
+    }
+    return keys;
+}
+void validate_object_reference(Database &db, const std::string &request, const std::string &uri) {
+    reject_fenced(db, uri);
+    Statement owner(db, "SELECT w.request_id,i.state,p.sha256 FROM write_files w "
+        "LEFT JOIN write_intents i ON i.request_id=w.request_id LEFT JOIN published_files p ON p.uri=w.uri WHERE w.uri=?");
+    owner.bind(1, uri);
+    if (!owner.next()) return; // Trusted format layer validates unowned legacy objects.
+    if (owner.text(0) == request) {
+        if (sqlite3_column_type(owner.stmt, 2) == SQLITE_NULL || owner.text(2).empty())
+            throw CatalogConflict("catalog: group member lacks publication acknowledgement");
+    } else if (sqlite3_column_type(owner.stmt, 1) == SQLITE_NULL || owner.text(1) != "committed")
+        throw CatalogConflict("catalog: group member belongs to uncommitted write");
+}
+void validate_group(Database &db, const std::string &request, const std::string &uri) {
+    Statement group(db, "SELECT 1 FROM reference_groups WHERE uri=?"); group.bind(1, uri);
+    if (!group.next()) throw CatalogConflict("catalog: missing immutable reference group");
+    validate_object_reference(db, request, uri);
+}
+void validate_groups(Database &db, const std::string &request) {
+    Statement groups(db, "SELECT uri FROM write_reference_groups WHERE request_id=?"); groups.bind(1, request);
+    while (groups.next()) validate_group(db, request, groups.text(0));
+}
+std::set<std::string> expanded_write(Database &db, const std::string &request) {
+    std::set<std::string> keys;
+    Statement refs(db, "SELECT uri FROM write_references WHERE request_id=? UNION "
+        "SELECT m.leaf FROM write_reference_groups r JOIN reference_group_members m ON m.uri=r.uri WHERE r.request_id=?");
+    refs.bind(1, request); refs.bind(2, request);
+    size_t bytes = 0;
+    while (refs.next()) {
+        const auto key = refs.text(0); bytes += key.size();
+        require(keys.size() < 10000 && bytes <= 1024 * 1024, "expanded references exceed legacy API limit; use reference_index");
+        keys.insert(key);
+    }
+    return keys;
+}
+std::set<std::string> expanded_snapshot(Database &db, const std::string &table, int64_t revision) {
+    std::set<std::string> keys;
+    Statement refs(db, "SELECT uri FROM snapshot_references WHERE table_id=? AND revision=? UNION "
+        "SELECT m.leaf FROM snapshot_reference_groups s JOIN reference_group_members m ON m.uri=s.uri "
+        "WHERE s.table_id=? AND s.revision=?");
+    refs.bind(1, table); refs.bind(2, revision); refs.bind(3, table); refs.bind(4, revision);
+    size_t bytes = 0;
+    while (refs.next()) {
+        const auto key = refs.text(0); bytes += key.size();
+        require(keys.size() < 10000 && bytes <= 1024 * 1024, "expanded references exceed legacy API limit; use snapshot_reference_index");
+        keys.insert(key);
+    }
+    return keys;
+}
 CatalogSnapshot snapshot(Database &db, const std::string &id, int64_t revision) {
     Statement row(db, "SELECT name,metadata_uri FROM snapshots WHERE table_id=? AND revision=?");
     row.bind(1, id); row.bind(2, revision);
@@ -139,6 +203,13 @@ CatalogStore::CatalogStore(std::filesystem::path database) : database_(std::move
     db.exec("CREATE TABLE IF NOT EXISTS snapshot_reference_sets(table_id TEXT NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(table_id,revision))");
     db.exec("CREATE TABLE IF NOT EXISTS snapshot_references(table_id TEXT NOT NULL,revision INTEGER NOT NULL,uri TEXT NOT NULL,PRIMARY KEY(table_id,revision,uri))");
     db.exec("CREATE INDEX IF NOT EXISTS snapshot_references_uri ON snapshot_references(uri)");
+    db.exec("CREATE TABLE IF NOT EXISTS reference_groups(uri TEXT PRIMARY KEY,table_id TEXT NOT NULL,bytes INTEGER NOT NULL,sha256 TEXT NOT NULL)");
+    db.exec("CREATE TABLE IF NOT EXISTS reference_group_members(uri TEXT NOT NULL,leaf TEXT NOT NULL,PRIMARY KEY(uri,leaf))");
+    db.exec("CREATE INDEX IF NOT EXISTS group_members_leaf ON reference_group_members(leaf)");
+    db.exec("CREATE TABLE IF NOT EXISTS write_reference_groups(request_id TEXT NOT NULL,uri TEXT NOT NULL,PRIMARY KEY(request_id,uri))");
+    db.exec("CREATE INDEX IF NOT EXISTS write_groups_uri ON write_reference_groups(uri)");
+    db.exec("CREATE TABLE IF NOT EXISTS snapshot_reference_groups(table_id TEXT NOT NULL,revision INTEGER NOT NULL,uri TEXT NOT NULL,PRIMARY KEY(table_id,revision,uri))");
+    db.exec("CREATE INDEX IF NOT EXISTS snapshot_groups_uri ON snapshot_reference_groups(uri)");
     db.exec("CREATE TABLE IF NOT EXISTS catalog_settings(name TEXT PRIMARY KEY,value INTEGER NOT NULL)");
     db.exec("CREATE TABLE IF NOT EXISTS orphan_fences(uri TEXT PRIMARY KEY,request_id TEXT NOT NULL,bytes INTEGER NOT NULL,sha256 TEXT NOT NULL)");
     db.exec("CREATE TABLE IF NOT EXISTS published_files(uri TEXT PRIMARY KEY,bytes INTEGER NOT NULL CHECK(bytes>=0))");
@@ -180,11 +251,12 @@ CatalogSnapshot CatalogStore::commit(const CatalogCommit &request) const {
             throw CatalogConflict("catalog: write is not prepared");
     }
     validate_references(db, request.request_id);
+    validate_groups(db, request.request_id);
     Statement current(db, "SELECT table_id,revision FROM tables WHERE name=?");
     current.bind(1, request.name);
     const bool exists = current.next();
     if (exists ? current.text(0) != request.table_id || current.number(1) != request.expected_revision : request.expected_revision != 0)
-        throw CatalogConflict("catalog: table identity or revision conflict");
+        throw CatalogRevisionConflict("catalog: table identity or revision conflict");
     if (!exists) {
         Statement identity(db, "SELECT name FROM tables WHERE table_id=?"); identity.bind(1, request.table_id);
         if (identity.next()) throw CatalogConflict("catalog: table ID already registered");
@@ -212,6 +284,8 @@ CatalogSnapshot CatalogStore::commit(const CatalogCommit &request) const {
     if (sealed.next()) {
         Statement refs(db, "INSERT INTO snapshot_references SELECT ?,?,uri FROM write_references WHERE request_id=?");
         refs.bind(1, request.table_id); refs.bind(2, revision); refs.bind(3, request.request_id); refs.next();
+        Statement groups(db, "INSERT INTO snapshot_reference_groups SELECT ?,?,uri FROM write_reference_groups WHERE request_id=?");
+        groups.bind(1, request.table_id); groups.bind(2, revision); groups.bind(3, request.request_id); groups.next();
         Statement mark(db, "INSERT INTO snapshot_reference_sets VALUES(?,?)");
         mark.bind(1, request.table_id); mark.bind(2, revision); mark.next();
     }
@@ -240,7 +314,7 @@ WriteState CatalogStore::begin_write(const CatalogCommit &request) const {
     Statement current(db, "SELECT table_id,revision FROM tables WHERE name=?"); current.bind(1, request.name);
     const bool exists = current.next();
     if (exists ? current.text(0) != request.table_id || current.number(1) != request.expected_revision : request.expected_revision != 0)
-        throw CatalogConflict("catalog: table identity or revision conflict");
+        throw CatalogRevisionConflict("catalog: table identity or revision conflict");
     if (!exists) {
         Statement identity(db, "SELECT name FROM tables WHERE table_id=?"); identity.bind(1, request.table_id);
         if (identity.next()) throw CatalogConflict("catalog: table ID already registered");
@@ -248,6 +322,84 @@ WriteState CatalogStore::begin_write(const CatalogCommit &request) const {
     Statement insert(db, "INSERT INTO write_intents VALUES(?,?,'prepared')");
     insert.bind(1, request.request_id); insert.bind(2, payload(request)); insert.next();
     transaction.commit(); return WriteState::Prepared;
+}
+WriteState CatalogStore::rebase_write(const CatalogCommit &previous, const CatalogCommit &next) const {
+    validate_commit(previous); validate_commit(next);
+    require(previous.request_id == next.request_id && previous.table_id == next.table_id &&
+            previous.name == next.name && previous.schema == next.schema &&
+            previous.expected_revision > 0 && next.expected_revision > previous.expected_revision &&
+            previous.metadata_uri != next.metadata_uri, "invalid candidate transition");
+    Database db(database_); db.exec("PRAGMA synchronous=FULL"); Transaction transaction(db, true);
+    Statement intent(db, "SELECT payload,state FROM write_intents WHERE request_id=?");
+    intent.bind(1, previous.request_id);
+    const bool exists = intent.next();
+    if (exists && intent.text(0) == payload(next)) {
+        const auto state = decode_state(intent.text(1)); transaction.commit(); return state;
+    }
+    if (exists && (intent.text(0) != payload(previous) || decode_state(intent.text(1)) != WriteState::Prepared))
+        throw CatalogConflict("catalog: candidate transition is fenced");
+    Statement committed(db, "SELECT 1 FROM commits WHERE request_id=?"); committed.bind(1, previous.request_id);
+    if (committed.next()) throw CatalogConflict("catalog: committed candidate cannot change");
+    // The new base was validated by the format layer. Head may advance again;
+    // commit still checks its exact revision and only a later explicit CAS may retry.
+    Statement current(db, "SELECT table_id,revision FROM tables WHERE name=?"); current.bind(1, next.name);
+    if (!current.next() || current.text(0) != next.table_id || current.number(1) < next.expected_revision)
+        throw CatalogConflict("catalog: candidate base does not exist");
+    const auto base = snapshot(db, next.table_id, next.expected_revision);
+    if (base.name != next.name || base.schema != next.schema)
+        throw CatalogConflict("catalog: candidate base schema or name changed");
+    reject_fenced(db, object_key(next.metadata_uri));
+    Statement update(db, exists ? "UPDATE write_intents SET payload=? WHERE request_id=?" :
+                                    "INSERT INTO write_intents(payload,request_id,state) VALUES(?,?,'prepared')");
+    update.bind(1, payload(next)); update.bind(2, next.request_id); update.next();
+    Statement groups(db, "DELETE FROM write_reference_groups WHERE request_id=?"); groups.bind(1, next.request_id); groups.next();
+    Statement refs(db, "DELETE FROM write_references WHERE request_id=?"); refs.bind(1, next.request_id); refs.next();
+    Statement seal(db, "DELETE FROM reference_sets WHERE request_id=?"); seal.bind(1, next.request_id); seal.next();
+    transaction.commit(); return WriteState::Prepared;
+}
+std::optional<CatalogCommit> CatalogStore::write_request(const std::string &request_id) const {
+    valid_text(request_id); Database db(database_);
+    Statement intent(db, "SELECT payload FROM write_intents WHERE request_id=?"); intent.bind(1, request_id);
+    if (!intent.next()) return {};
+    std::istringstream in(intent.text(0)); CatalogCommit r; size_t count = 0;
+    require(bool(in >> std::quoted(r.request_id) >> std::quoted(r.table_id) >> std::quoted(r.name) >>
+                 r.expected_revision >> std::quoted(r.metadata_uri) >> count) && count <= 10000, "invalid stored request");
+    for (size_t i = 0; i < count; ++i) {
+        ColumnField f; int kind;
+        require(bool(in >> f.id >> std::quoted(f.name) >> kind >> f.type.precision >> f.type.scale >> f.nullable),
+                "invalid stored field");
+        f.type.kind = static_cast<TypeKind>(kind); r.schema.push_back(std::move(f));
+    }
+    in >> std::ws; require(in.eof() && payload(r) == intent.text(0), "noncanonical stored request");
+    validate_commit(r); return r;
+}
+WriteState CatalogStore::abort_write(const CatalogCommit &request) const {
+    validate_commit(request);
+    Database db(database_); db.exec("PRAGMA synchronous=FULL"); Transaction transaction(db, true);
+    Statement intent(db, "SELECT payload,state FROM write_intents WHERE request_id=?");
+    intent.bind(1, request.request_id);
+    const bool exists = intent.next();
+    if (exists && intent.text(0) != payload(request))
+        throw CatalogConflict("catalog: abort request payload mismatch");
+    Statement committed(db, "SELECT table_id,revision FROM commits WHERE request_id=?");
+    committed.bind(1, request.request_id);
+    if (committed.next()) {
+        const auto old = snapshot(db, committed.text(0), committed.number(1));
+        if (old.table_id != request.table_id || old.name != request.name ||
+            old.revision != request.expected_revision + 1 || old.metadata_uri != request.metadata_uri ||
+            old.schema != request.schema)
+            throw CatalogConflict("catalog: abort identity belongs to another commit");
+        transaction.commit(); return WriteState::Committed;
+    }
+    if (exists) {
+        require(decode_state(intent.text(1)) != WriteState::Committed, "committed intent missing receipt");
+        Statement update(db, "UPDATE write_intents SET state='aborted' WHERE request_id=?");
+        update.bind(1, request.request_id); update.next();
+    } else {
+        Statement insert(db, "INSERT INTO write_intents VALUES(?,?,'aborted')");
+        insert.bind(1, request.request_id); insert.bind(2, payload(request)); insert.next();
+    }
+    transaction.commit(); return WriteState::Aborted;
 }
 WriteState CatalogStore::abort_write(const std::string &request_id) const {
     valid_text(request_id);
@@ -295,7 +447,7 @@ void CatalogStore::reserve_files(const std::string &request_id, const std::vecto
             "WHERE r.uri=? AND i.state IN ('prepared','committed') LIMIT 1"); referenced.bind(1, key);
         if (referenced.next()) throw CatalogConflict("catalog: object already protected by references");
         Statement historical(db, "SELECT 1 FROM snapshot_references WHERE uri=? LIMIT 1"); historical.bind(1, key);
-        if (historical.next()) throw CatalogConflict("catalog: object already protected by historical references");
+        if (historical.next() || live_group_leaf(db, key)) throw CatalogConflict("catalog: object already protected by historical or group references");
         Statement insert(db, "INSERT INTO write_files VALUES(?,?)"); insert.bind(1, key); insert.bind(2, request_id); insert.next();
     }
     Statement count(db, "SELECT COUNT(*),COALESCE(SUM(length(CAST(uri AS BLOB))),0) FROM write_files WHERE request_id=?"); count.bind(1, request_id); count.next();
@@ -341,6 +493,155 @@ std::vector<PublishedFile> CatalogStore::published_files(const std::string &requ
     while (files.next()) result.push_back({files.text(0), files.number(1), files.text(2)});
     transaction.commit(); return result;
 }
+void CatalogStore::register_reference_group(const std::string &request_id, const PublishedFile &object,
+                                             const std::vector<std::string> &leaves) const {
+    valid_text(request_id); const auto uri = object_key(object.uri); const auto keys = reference_keys(leaves);
+    require(object.bytes > 0 && object.bytes <= 8 * 1024 * 1024 && object.sha256.size() == 64 &&
+            object.sha256.find_first_not_of("0123456789abcdef") == std::string::npos && !keys.count(uri), "invalid reference group object");
+    Database db(database_); db.exec("PRAGMA synchronous=FULL"); Transaction transaction(db, true);
+    Statement intent(db, "SELECT payload,state FROM write_intents WHERE request_id=?"); intent.bind(1, request_id);
+    require(intent.next(), "unknown write intent");
+    if (intent.text(1) == "aborted") throw CatalogConflict("catalog: aborted write cannot register groups");
+    std::istringstream payload_in(intent.text(0)); std::string id, table;
+    require(bool(payload_in >> std::quoted(id) >> std::quoted(table)), "invalid stored intent");
+    Statement previous(db, "SELECT table_id,bytes,sha256 FROM reference_groups WHERE uri=?"); previous.bind(1, uri);
+    if (previous.next()) {
+        if (previous.text(0) != table || previous.number(1) != object.bytes || previous.text(2) != object.sha256)
+            throw CatalogConflict("catalog: immutable group descriptor changed");
+        std::set<std::string> old;
+        Statement members(db, "SELECT leaf FROM reference_group_members WHERE uri=?"); members.bind(1, uri);
+        while (members.next()) old.insert(members.text(0));
+        if (old != keys) throw CatalogConflict("catalog: immutable group members changed");
+        validate_object_reference(db, request_id, uri); transaction.commit(); return;
+    }
+    if (intent.text(1) != "prepared") throw CatalogConflict("catalog: terminated write cannot create group");
+    validate_object_reference(db, request_id, uri);
+    Statement publication(db, "SELECT w.request_id,p.bytes,p.sha256 FROM write_files w "
+        "LEFT JOIN published_files p ON p.uri=w.uri WHERE w.uri=?"); publication.bind(1, uri);
+    bool own = false;
+    if (publication.next()) {
+        own = publication.text(0) == request_id;
+        if (sqlite3_column_type(publication.stmt, 1) != SQLITE_NULL && !publication.text(2).empty()) {
+            if (publication.number(1) != object.bytes || publication.text(2) != object.sha256)
+                throw CatalogConflict("catalog: group object publication mismatch");
+        } else require(!own, "group requires checksum publication");
+    }
+    if (!own) {
+        Statement history(db, "SELECT 1 FROM snapshots WHERE table_id=? AND (metadata_uri=? OR metadata_uri=?)");
+        history.bind(1, table); history.bind(2, uri); history.bind(3, "file://" + uri);
+        require(history.next(), "new group requires owned publication or historical metadata bridge");
+    }
+    Statement nested(db, "SELECT 1 FROM reference_group_members WHERE leaf=?"); nested.bind(1, uri);
+    require(!nested.next(), "group object was already registered as a leaf");
+    for (const auto &key : keys) {
+        Statement group(db, "SELECT 1 FROM reference_groups WHERE uri=?"); group.bind(1, key);
+        require(!group.next(), "nested reference groups are unsupported");
+        validate_object_reference(db, own ? request_id : std::string{}, key);
+    }
+    Statement add(db, "INSERT INTO reference_groups VALUES(?,?,?,?)");
+    add.bind(1, uri); add.bind(2, table); add.bind(3, object.bytes); add.bind(4, object.sha256); add.next();
+    for (const auto &key : keys) {
+        Statement member(db, "INSERT INTO reference_group_members VALUES(?,?)"); member.bind(1, uri); member.bind(2, key); member.next();
+    }
+    transaction.commit();
+}
+bool CatalogStore::reference_group_registered(const std::string &table_id, const PublishedFile &object) const {
+    valid_text(table_id); const auto uri = object_key(object.uri); Database db(database_); Transaction transaction(db, false);
+    reject_fenced(db, uri);
+    Statement group(db, "SELECT table_id,bytes,sha256 FROM reference_groups WHERE uri=?"); group.bind(1, uri);
+    if (!group.next()) { transaction.commit(); return false; }
+    if (group.text(0) != table_id || group.number(1) != object.bytes || group.text(2) != object.sha256)
+        throw CatalogConflict("catalog: reference group fingerprint or table mismatch");
+    transaction.commit(); return true;
+}
+void CatalogStore::seal_reference_groups(const std::string &request_id, const std::vector<std::string> &roots,
+                                          const std::vector<PublishedFile> &groups) const {
+    valid_text(request_id); auto keys = reference_keys(roots); require(groups.size() <= 10000, "too many groups");
+    std::set<std::string> group_keys;
+    for (const auto &group : groups) {
+        const auto key = object_key(group.uri); require(group_keys.insert(key).second, "duplicate reference group"); keys.insert(key);
+    }
+    reference_keys({keys.begin(), keys.end()});
+    Database db(database_); db.exec("PRAGMA synchronous=FULL"); Transaction transaction(db, true);
+    Statement intent(db, "SELECT payload,state FROM write_intents WHERE request_id=?"); intent.bind(1, request_id);
+    require(intent.next(), "unknown write intent");
+    std::istringstream in(intent.text(0)); std::string id, table, name, metadata; int64_t revision;
+    require(bool(in >> std::quoted(id) >> std::quoted(table) >> std::quoted(name) >> revision >> std::quoted(metadata)), "invalid stored intent");
+    for (const auto &object : groups) {
+        const auto uri = object_key(object.uri);
+        Statement group(db, "SELECT table_id,bytes,sha256 FROM reference_groups WHERE uri=?"); group.bind(1, uri);
+        if (!group.next() || group.text(0) != table || group.number(1) != object.bytes || group.text(2) != object.sha256)
+            throw CatalogConflict("catalog: missing group or immutable descriptor mismatch");
+    }
+    Statement sealed(db, "SELECT 1 FROM reference_sets WHERE request_id=?"); sealed.bind(1, request_id);
+    if (sealed.next()) {
+        std::set<std::string> old_roots, old_groups;
+        Statement old(db, "SELECT uri FROM write_references WHERE request_id=?"); old.bind(1, request_id);
+        while (old.next()) old_roots.insert(old.text(0));
+        Statement edges(db, "SELECT uri FROM write_reference_groups WHERE request_id=?"); edges.bind(1, request_id);
+        while (edges.next()) old_groups.insert(edges.text(0));
+        if (old_groups == group_keys && old_roots == keys) { transaction.commit(); return; }
+        // A pre-upgrade v2 transaction may already have an immutable flat seal.
+        // Accept the exact same closure; never silently rewrite its old seal.
+        if (old_groups.empty()) {
+            auto closure = keys;
+            for (const auto &uri : group_keys) {
+                Statement leaves(db, "SELECT leaf FROM reference_group_members WHERE uri=?"); leaves.bind(1, uri);
+                while (leaves.next()) { closure.insert(leaves.text(0)); require(closure.size() <= 10000, "legacy closure too large"); }
+            }
+            if (old_roots == closure) { transaction.commit(); return; }
+        }
+        throw CatalogConflict("catalog: sealed reference index changed");
+    }
+    if (intent.text(1) != "prepared") throw CatalogConflict("catalog: cannot seal terminated write");
+    if (!keys.count(object_key(metadata))) throw CatalogConflict("catalog: reference index omits metadata");
+    Statement owner(db, "SELECT request_id FROM write_files WHERE uri=?"); owner.bind(1, object_key(metadata));
+    if (!owner.next() || owner.text(0) != request_id) throw CatalogConflict("catalog: metadata requires own reservation");
+    for (const auto &uri : group_keys) {
+        validate_group(db, request_id, uri);
+        // A group that has reached a committed snapshot is protected forever
+        // in this no-expiry implementation. Newly attached groups need leaf checks.
+        Statement historical(db, "SELECT 1 FROM snapshot_reference_groups WHERE uri=? LIMIT 1"); historical.bind(1, uri);
+        if (!historical.next()) {
+            Statement leaves(db, "SELECT leaf FROM reference_group_members WHERE uri=?"); leaves.bind(1, uri);
+            while (leaves.next()) validate_object_reference(db, request_id, leaves.text(0));
+        }
+    }
+    for (const auto &key : keys) {
+        Statement add(db, "INSERT INTO write_references VALUES(?,?)"); add.bind(1, request_id); add.bind(2, key); add.next();
+    }
+    for (const auto &uri : group_keys) {
+        Statement add(db, "INSERT INTO write_reference_groups VALUES(?,?)"); add.bind(1, request_id); add.bind(2, uri); add.next();
+    }
+    validate_references(db, request_id);
+    Statement mark(db, "INSERT INTO reference_sets VALUES(?)"); mark.bind(1, request_id); mark.next(); transaction.commit();
+}
+std::optional<ReferenceIndex> CatalogStore::reference_index(const std::string &request_id) const {
+    valid_text(request_id); Database db(database_); Transaction transaction(db, false);
+    Statement intent(db, "SELECT 1 FROM write_intents WHERE request_id=?"); intent.bind(1, request_id); require(intent.next(), "unknown write intent");
+    Statement sealed(db, "SELECT 1 FROM reference_sets WHERE request_id=?"); sealed.bind(1, request_id);
+    if (!sealed.next()) { transaction.commit(); return {}; }
+    ReferenceIndex result;
+    Statement roots(db, "SELECT uri FROM write_references WHERE request_id=? ORDER BY uri"); roots.bind(1, request_id);
+    while (roots.next()) result.roots.push_back(roots.text(0));
+    Statement groups(db, "SELECT g.uri,g.bytes,g.sha256 FROM write_reference_groups r JOIN reference_groups g ON g.uri=r.uri WHERE r.request_id=? ORDER BY g.uri");
+    groups.bind(1, request_id); while (groups.next()) result.groups.push_back({groups.text(0), groups.number(1), groups.text(2)});
+    transaction.commit(); return result;
+}
+std::optional<ReferenceIndex> CatalogStore::snapshot_reference_index(const std::string &table_id, int64_t revision) const {
+    valid_text(table_id); require(revision > 0, "invalid snapshot revision"); Database db(database_); Transaction transaction(db, false);
+    Statement snapshot(db, "SELECT 1 FROM snapshots WHERE table_id=? AND revision=?"); snapshot.bind(1, table_id); snapshot.bind(2, revision);
+    require(snapshot.next(), "snapshot not found");
+    Statement sealed(db, "SELECT 1 FROM snapshot_reference_sets WHERE table_id=? AND revision=?"); sealed.bind(1, table_id); sealed.bind(2, revision);
+    if (!sealed.next()) { transaction.commit(); return {}; }
+    ReferenceIndex result;
+    Statement roots(db, "SELECT uri FROM snapshot_references WHERE table_id=? AND revision=? ORDER BY uri"); roots.bind(1, table_id); roots.bind(2, revision);
+    while (roots.next()) result.roots.push_back(roots.text(0));
+    Statement groups(db, "SELECT g.uri,g.bytes,g.sha256 FROM snapshot_reference_groups s JOIN reference_groups g ON g.uri=s.uri WHERE s.table_id=? AND s.revision=? ORDER BY g.uri");
+    groups.bind(1, table_id); groups.bind(2, revision);
+    while (groups.next()) result.groups.push_back({groups.text(0), groups.number(1), groups.text(2)});
+    transaction.commit(); return result;
+}
 void CatalogStore::seal_references(const std::string &request_id, const std::vector<std::string> &uris) const {
     valid_text(request_id); require(!uris.empty() && uris.size() <= 10000, "invalid reference count");
     std::set<std::string> keys; size_t bytes = 0;
@@ -353,6 +654,8 @@ void CatalogStore::seal_references(const std::string &request_id, const std::vec
     require(intent.next(), "unknown write intent");
     Statement sealed(db, "SELECT 1 FROM reference_sets WHERE request_id=?"); sealed.bind(1, request_id);
     if (sealed.next()) {
+        Statement groups(db, "SELECT 1 FROM write_reference_groups WHERE request_id=?"); groups.bind(1, request_id);
+        if (groups.next()) throw CatalogConflict("catalog: hierarchical seal requires seal_reference_groups replay");
         std::set<std::string> previous;
         Statement refs(db, "SELECT uri FROM write_references WHERE request_id=?"); refs.bind(1, request_id);
         while (refs.next()) previous.insert(refs.text(0));
@@ -380,8 +683,7 @@ std::optional<std::vector<std::string>> CatalogStore::references(const std::stri
     Statement sealed(db, "SELECT 1 FROM reference_sets WHERE request_id=?"); sealed.bind(1, request_id);
     std::optional<std::vector<std::string>> result;
     if (sealed.next()) {
-        result.emplace(); Statement refs(db, "SELECT uri FROM write_references WHERE request_id=? ORDER BY uri"); refs.bind(1, request_id);
-        while (refs.next()) result->push_back(refs.text(0));
+        const auto keys = expanded_write(db, request_id); result.emplace(keys.begin(), keys.end());
     }
     transaction.commit(); return result;
 }
@@ -404,9 +706,7 @@ void CatalogStore::backfill_references(const std::string &table_id, int64_t revi
     Statement sealed(db, "SELECT 1 FROM snapshot_reference_sets WHERE table_id=? AND revision=?");
     sealed.bind(1, table_id); sealed.bind(2, revision);
     if (sealed.next()) {
-        std::set<std::string> previous;
-        Statement refs(db, "SELECT uri FROM snapshot_references WHERE table_id=? AND revision=?");
-        refs.bind(1, table_id); refs.bind(2, revision); while (refs.next()) previous.insert(refs.text(0));
+        const auto previous = expanded_snapshot(db, table_id, revision);
         if (keys != previous) throw CatalogConflict("catalog: historical references changed");
         transaction.commit(); return;
     }
@@ -432,8 +732,7 @@ std::optional<std::vector<std::string>> CatalogStore::snapshot_references(const 
     sealed.bind(1, table_id); sealed.bind(2, revision);
     std::optional<std::vector<std::string>> result;
     if (sealed.next()) {
-        result.emplace(); Statement refs(db, "SELECT uri FROM snapshot_references WHERE table_id=? AND revision=? ORDER BY uri");
-        refs.bind(1, table_id); refs.bind(2, revision); while (refs.next()) result->push_back(refs.text(0));
+        const auto keys = expanded_snapshot(db, table_id, revision); result.emplace(keys.begin(), keys.end());
     }
     transaction.commit(); return result;
 }
@@ -457,7 +756,7 @@ std::vector<PublishedFile> CatalogStore::fence_orphan_files(const std::string &r
         Statement live(db, "SELECT 1 FROM snapshot_references WHERE uri=? UNION ALL "
             "SELECT 1 FROM write_references r JOIN write_intents i ON i.request_id=r.request_id "
             "WHERE r.uri=? AND i.state IN ('prepared','committed') LIMIT 1"); live.bind(1, uri); live.bind(2, uri);
-        if (live.next()) continue;
+        if (live.next() || live_group_leaf(db, uri)) continue;
         Statement insert(db, "INSERT OR IGNORE INTO orphan_fences VALUES(?,?,?,?)");
         insert.bind(1, uri); insert.bind(2, request_id); insert.bind(3, files.number(1)); insert.bind(4, files.text(2)); insert.next();
         result.push_back({uri, files.number(1), files.text(2)});

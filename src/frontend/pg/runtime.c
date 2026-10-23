@@ -8,7 +8,8 @@ typedef struct ResidentState {
     void *session;
     const char *wire;
     TupleTableSlot *slot;
-    bool done,ready;
+    bool done,ready,writing,cleaned;
+    uint64 affected;
     uint32_t row;
     MemoryContext row_context;
     MemoryContextCallback cleanup;
@@ -29,7 +30,8 @@ Datum cspark_execution_stats(PG_FUNCTION_ARGS) {
 static void close_state(void *arg) {
     ResidentState *state=arg;
     if(state->session){void *session=state->session;state->session=NULL;cspark_pg_session_free(session);}
-    if(state->slot){ExecDropSingleTupleTableSlot(state->slot);state->slot=NULL;++closed;}
+    if(state->slot){ExecDropSingleTupleTableSlot(state->slot);state->slot=NULL;if(!state->cleaned){++closed;state->cleaned=true;}}
+    if(state->writing && !state->cleaned){++closed;state->cleaned=true;}
     state->done=true;
 }
 static void portal_cleanup(Portal portal) {
@@ -46,7 +48,9 @@ static void start(Portal portal,ParamListInfo params,int flags) {
     portal->engineState=state;state->portal=portal;
     state->cleanup.func=close_state;state->cleanup.arg=state;
     MemoryContextRegisterResetCallback(portal->portalContext,&state->cleanup);
+    state->writing=plan->commandType==CMD_INSERT;
     state->wire=cspark_pg_adapt_plan(plan,params);
+    if(state->writing){portal->tupDesc=NULL;++started;return;}
     owned=cspark_pg_decode_plan(state->wire,&error);if(!owned)cspark_pg_abi_error(&error);
     PG_TRY();{
         count=cspark_pg_field_count(owned);portal->tupDesc=CreateTemplateTupleDesc(count);
@@ -85,7 +89,38 @@ static uint64 run(Portal portal,bool forward,long count,DestReceiver *dest) {
     ResidentState *state=portal->engineState;CsparkPgError error;uint64 processed=0;
     PlannedStmt *plan=linitial_node(PlannedStmt,portal->stmts);
     if(!forward || count<0 || !state)cspark_pg_unsupported("Portal engine supports nonnegative forward fetch only");
-    ++runs;dest->rStartup(dest,CMD_SELECT,portal->tupDesc);
+    ++runs;
+    if(state->writing){
+        if(!state->done && count>0){
+            if(XactIsoLevel!=XACT_READ_COMMITTED || IsTransactionBlock() || XactReadOnly)
+                ereport(ERROR,(errcode(ERRCODE_READ_ONLY_SQL_TRANSACTION),errmsg("cspark INSERT requires writable autocommit at READ COMMITTED")));
+            ExecCheckPermissions(plan->rtable,plan->permInfos,true);
+            if(!state->session){
+                state->session=cspark_pg_session_start(cspark_master_endpoint,state->wire,GetUserNameFromId(GetUserId(),false),cspark_partition_count,cspark_batch_rows,cspark_batch_bytes,&error);
+                if(!state->session)cspark_pg_abi_error(&error);
+                SetConfigOption("cspark.last_write_operation",cspark_pg_session_id(state->session),PGC_INTERNAL,PGC_S_OVERRIDE);
+            }
+            {
+                MemoryContext previous=CurrentMemoryContext;
+                const char *operation=pstrdup(cspark_pg_session_id(state->session));
+                PG_TRY();{
+                    int ready;while(!(ready=cspark_pg_session_poll(state->session,&error)))cspark_pg_wait_interrupt();
+                    if(ready<0)cspark_pg_abi_error(&error);
+                }PG_CATCH();{
+                    ErrorData *failure;MemoryContextSwitchTo(previous);failure=CopyErrorData();FlushErrorState();
+                    cspark_pg_session_free(state->session);state->session=NULL;
+                    if(failure->sqlerrcode==ERRCODE_QUERY_CANCELED)
+                        ereport(ERROR,(errcode(ERRCODE_TRANSACTION_RESOLUTION_UNKNOWN),errmsg("cspark INSERT interrupted; confirm result using operation=%s",operation)));
+                    ReThrowError(failure);
+                }PG_END_TRY();
+            }
+            state->affected=cspark_pg_session_affected(state->session);state->done=true;++finished;
+            cspark_pg_session_free(state->session);state->session=NULL;
+        }
+        SetQueryCompletion(&portal->qc,CMDTAG_INSERT,state->affected);
+        portal->atStart=false;portal->atEnd=state->done;return state->affected;
+    }
+    dest->rStartup(dest,CMD_SELECT,portal->tupDesc);
     if(count>0 && !state->done){
         if(XactIsoLevel!=XACT_READ_COMMITTED)cspark_pg_unsupported("business execution requires READ COMMITTED");
         if(IsTransactionBlock() && !XactReadOnly)
@@ -108,6 +143,7 @@ static void explain(PlannedStmt *stmt,ExplainState *es,const char *text,ParamLis
     Portal volatile portal=NULL;QueryCompletion qc;
     (void)env;
     ExplainPropertyText("Execution Engine","Cspark Portal (PG Executor bypassed)",es);
+    if(stmt->commandType==CMD_INSERT && es->analyze)cspark_pg_unsupported("EXPLAIN ANALYZE INSERT is unsupported");
     if(!es->analyze){(void)cspark_pg_adapt_plan(stmt,params);return;}
     PG_TRY();{
         portal=CreateNewPortal();

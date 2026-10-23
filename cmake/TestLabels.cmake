@@ -9,13 +9,13 @@ function(cspark_label_tests label)
 endfunction()
 
 cspark_label_tests(core
-  module_boundaries worker_node worker_local_plan master_control cluster_registry
+  internal_transaction module_boundaries worker_node worker_local_plan master_control cluster_registry
   catalog_gc immutable_file console_diagnostics catalog_service catalog insert_context
   coordinator_checkpoint stage_statistics dataset result_batch result_stream pg_gateway
   pg_adapter consumption result_cursor plan_service typed_execution bound_plan executor
   native_plan task_protocol local_plan)
 cspark_label_tests(integration
-  worker_resources hdfs_transport metadata_loop console_resident file_tables
+  internal_tables pg_internal worker_resources hdfs_transport metadata_loop console_resident file_tables
   pg_resident_catalog pg_resident cluster_service pg_bound_plan pg_relational
   pg_aggregation catalog_frontend s3_write iceberg_encoding typed_recovery
   pg_custom_scan pg_private_session frontend scheduler_retry bound_aggregation_network bound_plan_network
@@ -38,11 +38,11 @@ cspark_label_tests(worker
   network_resume_mirror network_resume_remote network_resume_recompute
   network_resume_repeated network_resume_budget network_resume_table hudi_distributed)
 cspark_label_tests(frontend
-  pg_gateway pg_adapter pg_custom_scan pg_private_session frontend pg_bound_plan pg_relational
+  pg_internal pg_gateway pg_adapter pg_custom_scan pg_private_session frontend pg_bound_plan pg_relational
   pg_aggregation pg_resident pg_resident_catalog catalog_frontend metadata_loop
   console_resident bound_plan bound_aggregation_network bound_plan_network)
 cspark_label_tests(table
-  external_catalog catalog_gc catalog_service catalog insert_context file_tables hudi_cow
+  internal_transaction internal_tables pg_internal external_catalog catalog_gc catalog_service catalog insert_context file_tables hudi_cow
   hudi_distributed s3_table_write iceberg_scan iceberg_encoding metadata_loop
   pg_resident_catalog catalog_frontend network_resume_table)
 cspark_label_tests(storage

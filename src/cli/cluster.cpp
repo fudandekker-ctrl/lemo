@@ -8,6 +8,8 @@
 #include "cspark/table/table.hpp"
 #include "cspark/table/scan.hpp"
 #include "cspark/catalog/metadata_client.hpp"
+#include "cspark/transaction/internal.hpp"
+#include "cspark/cli/internal_execution.hpp"
 #include <set>
 #include "cspark/storage/immutable_file.hpp"
 #include <charconv>
@@ -60,37 +62,41 @@ bool run_cluster_cli(int argc,char **argv) {
     if (argc<2) return false;
     const std::string command=argv[1];
     if (command=="coordinator-serve") {
-        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --table NAME=FILE | --catalog-table NAME=TABLE --catalog ENDPOINT [--frontend-role ROLE] [--sql-compat on]");
+        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --table NAME=FILE | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--sql-compat on]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         cspark::TableCatalog tables;std::map<std::string,std::string> catalog_tables;
         std::optional<cspark::Endpoint> catalog_endpoint;bool iceberg_metadata=false;
+        std::set<std::string> internal_tables;fs::path internal_warehouse;
         fs::path extensions=".deps/duckdb_extensions";cspark::QueryConsumptionOptions consumption;bool sql_compat=false;std::set<std::string> roles;
         for(int i=4;i<argc;i+=2) {
             const std::string option=argv[i],value=argv[i+1];
             if(option=="--advertise-host")advertise=value;
             else if(option=="--catalog")catalog_endpoint=cspark::Endpoint::parse(value);
             else if(option=="--metadata"){catalog_endpoint=cspark::Endpoint::parse(value);iceberg_metadata=true;}
+            else if(option=="--internal-warehouse")internal_warehouse=fs::absolute(value).lexically_normal();
             else if(option=="--extensions")extensions=fs::absolute(value);
             else if(option=="--consumer-lease-ms"){int lease=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),lease);require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && lease>=2000,"consumer lease must be at least 2000 ms");consumption.lease_ms=lease;}
             else if(option=="--frontend-role"){require(!value.empty(),"empty frontend role");roles.insert(value);}
             else if(option=="--sql-compat"){require(value=="on","--sql-compat requires on");sql_compat=true;}
             else {
-                require(option=="--table" || option=="--catalog-table","unknown Coordinator option");
+                require(option=="--table" || option=="--catalog-table" || option=="--internal-table","unknown Coordinator option");
                 const auto equal=value.find('=');require(equal!=std::string::npos && equal>0 && equal+1<value.size(),"expected NAME=SOURCE");
                 const auto name=value.substr(0,equal),source=value.substr(equal+1);
                 if(option=="--table"){require(!catalog_tables.count(name),"duplicate source");tables[name].files.push_back(fs::absolute(source));}
-                else {require(!tables.count(name) && catalog_tables.emplace(name,source).second,"duplicate source");}
+                else {require(!tables.count(name) && catalog_tables.emplace(name,source).second,"duplicate source");if(option=="--internal-table")internal_tables.insert(name);}
             }
         }
         if(roles.empty())roles.insert("postgres");
         require(!tables.empty() || !catalog_tables.empty(),"missing registered sources");
         require(catalog_tables.empty() || bool(catalog_endpoint),"Catalog tables require --catalog");
+        require(internal_tables.empty() || (!iceberg_metadata && !internal_warehouse.empty()),"internal tables require --catalog and --internal-warehouse");
         for(auto &entry:tables)entry.second=cspark::discover_parquet_table(entry.second.files);
         const auto authorize=[roles](const std::string &principal){require(roles.count(principal),"frontend role not authorized");};
-        const auto resolve=[tables,catalog_tables,catalog_endpoint,extensions,iceberg_metadata](const std::string &name,std::optional<int64_t> revision) {
+        const auto resolve=[tables,catalog_tables,catalog_endpoint,extensions,iceberg_metadata,internal_tables](const std::string &name,std::optional<int64_t> revision) {
             const auto local=tables.find(name);
             if(local!=tables.end()){require(!revision,"local source cannot have Catalog revision");return local->second;}
             const auto remote=catalog_tables.find(name);require(remote!=catalog_tables.end(),"unregistered source");
+            if(internal_tables.count(name)){cspark::CatalogClient catalog(*catalog_endpoint);return cspark::InternalTableFormat{}.plan(catalog.load(remote->second,revision),cspark::LocalFileIO{}).table;}
             if(iceberg_metadata){
                 const auto &s=remote->second;auto a=s.find('.'),b=s.find('.',a==s.npos?0:a+1);require(a!=s.npos&&b!=s.npos,"metadata registration requires CATALOG.NAMESPACE.TABLE");
                 cspark::MetadataClient client(*catalog_endpoint);cspark::MetadataTable id{s.substr(0,a),s.substr(a+1,b-a-1),s.substr(b+1)};
@@ -109,8 +115,7 @@ bool run_cluster_cli(int argc,char **argv) {
         std::vector<cspark::ClusterCatalogSource> source_catalogs;
         if(iceberg_metadata)for(const auto &entry:catalog_tables)
             source_catalogs.push_back({entry.first,catalog_endpoint->str(),entry.second});
-        cspark::ClusterQueryService service(bind,advertise,argv[3],std::move(compiler),{},5000,
-            [resolve,authorize](const cspark::BoundPlan &plan,uint32_t partitions,const std::string &principal) {
+        const auto lower = [resolve,authorize](const cspark::BoundPlan &plan,uint32_t partitions,const std::string &principal) {
                 authorize(principal);cspark::TableCatalog fixed;
                 const auto add=[&](const std::string &name,const std::optional<cspark::SourceSnapshot> &snapshot) {
                     const auto table=resolve(name,snapshot?std::optional<int64_t>(snapshot->catalog_revision):std::nullopt);
@@ -119,11 +124,46 @@ bool run_cluster_cli(int argc,char **argv) {
                 if(plan.relational)for(const auto &relation:plan.relational->relations)add(relation.table,relation.definition.snapshot);
                 else add(plan.source_name,plan.snapshot);
                 return cspark::lower_bound_plan(plan,fixed,partitions);
-            },consumption,[resolve,authorize](const std::vector<std::string> &names,const std::string &principal) {
+            };
+        cspark::ClusterQueryService service(bind,advertise,argv[3],std::move(compiler),{},5000,
+            lower,consumption,[resolve,authorize](const std::vector<std::string> &names,const std::string &principal) {
                 authorize(principal);std::vector<cspark::BoundPlan> bindings;
                 for(const auto &name:names)bindings.push_back(cspark::source_binding(name,resolve(name,{})));
                 return bindings;
-            },std::move(source_catalogs));
+            },std::move(source_catalogs),
+            [lower,authorize,internal_tables,catalog_tables,catalog_endpoint,internal_warehouse]
+            (const cspark::StatementPlan &statement,uint32_t partitions,const std::string &principal,const std::string &operation) {
+                authorize(principal);cspark::validate_statement(statement);
+                const auto &target=*statement.insert_target;
+                if(!internal_tables.count(target.source_name))throw cspark::ClusterQueryError("0A000","INSERT target is not a registered internal table");
+                cspark::CatalogClient catalog(*catalog_endpoint);
+                const auto base=catalog.load(catalog_tables.at(target.source_name),target.snapshot->catalog_revision);
+                require(base.table_id==target.snapshot->table_id && base.metadata_uri==target.snapshot->metadata_uri &&
+                        base.schema==target.source_schema && base.revision==target.snapshot->snapshot_id,"fixed INSERT target changed");
+                cspark::InternalTableFormat{}.plan(base,cspark::LocalFileIO{});
+                auto plan=lower(statement.query,partitions,principal);
+                cspark::append_internal_table_sink(plan,base.schema);
+                return cspark::PreparedClusterWrite{std::move(plan),
+                    [base,operation,catalog_endpoint,internal_warehouse](const std::vector<cspark::ResultManifest> &selected,const std::string &query) {
+                        cspark::CatalogClient client(*catalog_endpoint);cspark::InternalTransaction tx(client,internal_warehouse);
+                        cspark::InternalWrite write{operation,query,cspark::InternalWriteMode::Append,base,{}};
+                        uint64_t rows=0;
+                        for(const auto &m:selected){
+                            require(m.outputs.size()==1,"internal INSERT requires one terminal file per Task");const auto &f=m.outputs.front();
+                            require(f.rows<=UINT64_MAX-rows,"INSERT row count overflow");rows+=f.rows;
+                            const auto digest=cspark::fingerprint_local_file(f.path);require(digest.bytes==f.bytes,"INSERT output changed");
+                            write.selected.push_back({m.identity,{f.path.string(),f.rows,digest}});
+                        }
+                        try {
+                            tx.prepare(write);tx.seal(operation);
+                            cspark::CatalogSnapshot committed;
+                            try {committed=tx.commit(operation);}
+                            catch(const cspark::NetworkError &){committed=tx.commit(operation);}
+                            return cspark::WriteResult{operation,committed.table_id,committed.metadata_uri,rows,committed.revision};
+                        } catch(const cspark::CatalogConflict &e){throw cspark::ClusterQueryError("40001",std::string(e.what())+"; operation="+operation);}
+                        catch(const std::exception &e){throw cspark::ClusterQueryError("08007",std::string("internal INSERT not confirmed; operation=")+operation+"; "+e.what());}
+                    }};
+            });
         std::cout<<"coordinator="<<service.endpoint().str()<<std::endl;
         wait_for_stop(); return true;
     }

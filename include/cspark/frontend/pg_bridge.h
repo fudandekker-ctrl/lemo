@@ -35,6 +35,7 @@ typedef struct CsparkPgQuery {
 void *cspark_pg_decode_plan(const char *wire, CsparkPgError *error);
 void *cspark_pg_binding(const char *wire, CsparkPgError *error);
 void *cspark_pg_adapt(const CsparkPgQuery *query, CsparkPgError *error);
+void *cspark_pg_insert_plan(const char *query, const char *target, CsparkPgError *error);
 const char *cspark_pg_plan_wire(const void *plan);
 const char *cspark_pg_source_name(const void *plan);
 uint32_t cspark_pg_field_count(const void *plan);
@@ -54,6 +55,8 @@ void *cspark_pg_session_start(const char *endpoint, const char *wire, const char
                              uint32_t partitions, uint32_t rows, uint32_t bytes, CsparkPgError *error);
 int cspark_pg_session_poll(void *session, CsparkPgError *error); /* 0 wait, 1 batch, -1 error */
 uint32_t cspark_pg_session_rows(const void *session);
+uint64_t cspark_pg_session_affected(const void *session);
+const char *cspark_pg_session_id(const void *session);
 int cspark_pg_session_end(const void *session);
 int cspark_pg_session_cell(const void *session, uint32_t row, uint32_t column,
                           const char **value, uint32_t *bytes); /* -1 invalid, 0 NULL, 1 value */

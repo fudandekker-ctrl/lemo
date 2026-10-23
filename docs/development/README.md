@@ -4,6 +4,8 @@
 
 当前任务：元信息完整分支已本地合入（含先提交的 demo），按用户要求不追加元信息测试/回归；其他私有 PG 三个测试入口复用已完成，相关 4/4（49.77 秒）通过，未作元信息合并验收。见[当前目标](goal.md)。已有元信息交付、DAG/E04 与网络测试记录均保留。
 
+当前任务：T05 Catalog 两层引用索引复用，在 `codex/internal-table-transactions` 的 `00e905d` 上继续实现。不可变 manifest 成员登记一次，快照关联复用，commit/rebase/回收沿同一 SQLite 边界保护；旧索引、v1 日志及已封存 T04 v2 平铺事务保留。用户要求暂不跑测试，仅编译与静态检查，新增用例未执行。本轮作为独立本地提交保存，未推送、未合并 main。见 [T05](../work-items/T05-reference-groups.md)。历史验证不覆盖本轮。
+
 本页是每次开发开始和结束时的交接入口，集中记录当前工作、下一步、待办及阻塞。初始状态依据现有交付与能力文档整理，未重新运行引擎验证；历史测试结果仅属于对应制品。
 
 ## 1. 文档分工
@@ -42,6 +44,8 @@
 | [E04 Worker 资源策略与在线调整](../work-items/E04-worker-resource-policies.md) | 完成；完整回归 54/55 + 环境修复后 1/1 | 固定配额、原生共享、参数在线 SET、原地模式切换、配置版本及回执 | 无本期未完成项；Linux/硬隔离/性能容量另行验证 |
 | [S02 事件式失败恢复](../work-items/S02-event-recovery.md) | 完成，完整回归 50/50 通过 | Stage Attempt 失败事件、必要依赖重提、退役/队列围栏、真实兄弟分支并行恢复；[验证](../work-items/S02-validation.json) | 本期无未完成项，后续边界另定范围 |
 | [S01 Spark 基础调度](../work-items/S01-spark-scheduling.md) | 本期完成，完整回归 50/50 通过 | DAG 完成事件推进、同 Query 多 TaskSet、Backend 分离、既有 DuckDB 计算接入；[验证](../work-items/S01-validation.json) | 本期无未完成项；事件恢复已由 S02 完成，跨 Query 单调度实例留待后续 |
+| [T02 常驻内部表读写](../work-items/T02-resident-internal-tables.md) | 本期完成；完整 57/58 + 原码单项复验 1/1 | 无私有 PG 的 SELECT/INSERT SELECT、权限、回执和中断未知处理 | 既有调度观测断言仍可能瞬态失败；多语句/跨表等扩展另定 |
+| [T01 内部表 transaction](../work-items/T01-internal-transactions.md) | 首版完成，57/57 | C++17 自有快照、Parquet、严格 OCC、恢复/放弃/回收；外部适配保留 | 本地无分区单表；PG DML、多语句/跨表、远程内部存储及 GC 未实现 |
 | 建立统一文档分工与开发交接入口 | 完成（文档） | 新增本页，串联设计、任务和交付入口，整理已有能力边界 | 随后续任务持续更新 |
 | [控制台与常驻观测集成](../work-items/console-observability-integration.md) | 完成 | 无冲突合并、两套构建、真实浏览器 SQL/角色/计时验证；完整回归 52/52 + 2/2 | 合并提交后清理源分支，不推送 |
 | [P06 backend 执行入口替换](../work-items/P06-result.md) | 完成，完整回归通过 | 真实 PG backend 经 Portal 引擎执行；业务 Executor/CustomScan 为零；50/50 通过 | 无本任务未完成项；后续功能另定范围 |
@@ -58,6 +62,12 @@ P06、C03、P07 和 Worker 输入预扫描移除均已完成并合入 main；控
 1. 元信息按当前阶段收口：统一对象接口、内部提供者、旧协议/数据兼容及本地第三方元信息；不自动追加测试，不展开外部 SQL 扫描、transaction、索引或分区数据读写。见[交付](../work-items/external-catalog.md)。
 2. 其他私有 PG 三项入口已复用 fixture，4/4 相关验证通过；详见[优化记录](../work-items/private-pg-expansion.md)，不由此追加元信息测试。
 3. 所有源 worktree 暂保留，不 push；历史证据不改写为合并后新验证。
+
+内部表 T01/T02 本期已完成，常驻 PG 的内部表读写已接通；按用户后续授权决定并发 append rebase、格式/存储扩展、更多 SQL 写入或维护能力，不自动扩展范围。当前代码保留在独立 worktree，是否合并由后续任务决定。
+
+1. 本轮完成：最终合并制品 `b9eb0b7` 主仓库 55/55（838.60 秒）及独立元信息服务 2/2（0.60 秒）通过；不推送，源分支/worktree 保留。
+2. S01、S02 和开源表已完成分支实现；分支历史验证不代替合并验证。S03—S07 仅为[后续计划](distributed-compute-plan.md)，不自动启动。
+3. 开源表缺口见[能力清单](../open-tables.md#未完成功能与待验证事项)；旧 JOL 探针问题保留在原交付记录，不能据此推断当前系统状态。
 
 ## 4. 待办与能力缺口
 

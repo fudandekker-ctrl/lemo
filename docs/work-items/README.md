@@ -10,6 +10,12 @@
 
 | 本地 Iceberg/Hudi 外部目录 | 挂接、发现、描述、刷新、卸载及只读围栏 | [实现与验证](external-catalog.md)；首轮 54/56，两项定向复验通过，独立服务 2/2 |
 | 元信息对象模型首段 | v1 兼容、统一描述、内部 Iceberg 提供者及旧目录保留 | [实现与验证](metadata-object-model.md)；首轮 54/55，路径环境修正后受影响项 1/1，独立服务 2/2 |
+
+| T05 | Catalog 两层引用索引复用及旧事务兼容 | [实现记录](T05-reference-groups.md)，编译及静态检查，未运行测试 |
+| T04 | 内部快照 manifest 分层与复用 | [实现记录](T04-internal-manifests.md)，编译及静态检查；未运行测试 |
+| T03 | 并发 append 自动重试，overwrite 严格冲突 | [实现记录](T03-append-retry.md)，编译/静态检查；用户要求暂不运行测试 |
+| T02 | 常驻 PG 内部表读写 | [交付](T02-resident-internal-tables.md)、[验证](T02-validation.json)，完整 57/58 + 原码单项复验 1/1，既有调度断言保留 |
+| T01 | 内部 Parquet 表自有事务 | [设计与交付](T01-internal-transactions.md)、[验证](T01-validation.json)，完整回归 57/57 |
 | B00 | 原始交接基线及复现环境 | [基线](baseline.md)、[验证记录](baseline-validation.json) |
 | P01 | 真实 PG 分析/规划独立实验 | [交付](P01-result.md)、[原始任务卡](P01-pg-frontend.md) |
 | S02 | 事件式失败恢复、Stage Attempt 退役、必要依赖去重重提与取消围栏 | [交付与映射](S02-event-recovery.md)、[验证记录](S02-validation.json) |

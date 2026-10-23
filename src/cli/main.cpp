@@ -1,3 +1,4 @@
+#include "cspark/cli/internal_execution.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/master/planning.hpp"
@@ -294,7 +295,7 @@ void run_sql_cli(int argc, char **argv) {
     }
     if (insert) {
         if (storage == "hdfs") throw std::invalid_argument("HDFS INSERT is not supported");
-        throw std::invalid_argument("PG frontend: INSERT SELECT is not supported by the unified single-table frontend");
+        throw std::invalid_argument("Legacy INSERT CLI is unsupported; use resident PG INSERT SELECT for registered internal tables");
     }
     std::optional<cspark::BoundPlan> public_plan;
     if (!bound_plan_path.empty()) {
@@ -408,6 +409,7 @@ int main(int argc, char **argv) {
         const auto executable = fs::canonical(argv[0]);
         if (cspark::run_open_table_cli(argc, argv)) return 0;
         if (cspark::run_metadata_cli(argc, argv)) return 0;
+        if (cspark::run_internal_cli(argc, argv)) return 0;
         if (run_cluster_cli(argc, argv)) return 0;
         if (argc >= 3 && std::string(argv[1]) == "worker-resources") {
             cspark::NetworkClient client(cspark::Endpoint::parse(argv[2]),3000);
@@ -680,6 +682,9 @@ int main(int argc, char **argv) {
                       << "  cspark overwrite-local CATALOG TABLE REVISION REQUEST_ID SNAPSHOT_ID TIMESTAMP_MS SELECT_FILE WRITE_DIRECTORY EXTENSIONS\n"
                       << "  cspark append-local CATALOG TABLE REVISION REQUEST_ID SNAPSHOT_ID TIMESTAMP_MS SELECT_FILE WRITE_DIRECTORY EXTENSIONS\n"
                       << "  cspark catalog-serve IPV4:PORT DATABASE SESSION_DIRECTORY\n"
+                      << "  cspark internal-create ENDPOINT WAREHOUSE TABLE OPERATION SCHEMA_FILE\n"
+                      << "  cspark internal-sql ENDPOINT WAREHOUSE NEW_JOB --table TABLE --sql SELECT --worker HOST:PORT [--write append|overwrite --operation ID]\n"
+                      << "  cspark internal-resume|internal-status|internal-abort|internal-reclaim ENDPOINT WAREHOUSE OPERATION\n"
                       << "  cspark aggregate NEW_JOB_DIRECTORY INPUT_A.parquet INPUT_B.parquet\n"
                       << "  cspark self-test OUTPUT_DIRECTORY\n";
             std::cerr << "  cspark serve BIND_IPV4 PORT WORK_DIRECTORY [ADVERTISE_HOST]\n"
