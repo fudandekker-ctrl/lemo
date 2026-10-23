@@ -359,7 +359,6 @@ void adaptive_join_coalescing() {
     aggregate.schema = {{901, "count", {TypeKind::BigInt}, false}};
     aggregate.aggregates = {{LocalAggregateKind::CountStar, {}}};
     fused_join.local_plan->nodes.push_back(aggregate); fused_join.local_plan->outputs[0].node = aggregate.id;
-    fused_join.output_schema = aggregate.schema;
     fused.result_stage = join->id; fused.result_port = fused_join.local_plan->outputs[0].id;
     const auto fused_directory = directory / "fused"; fs::create_directory(fused_directory);
     save_plan(fused_directory / "execution.plan", fused, "join-adaptive");
@@ -494,7 +493,6 @@ void adaptive_join_coalescing() {
                     }
                 }
                 PlanStage consumer; consumer.id = consumer_id; consumer.operation = TaskOperation::LocalPlan;
-                consumer.input_schema = payload; consumer.output_schema = aggregate.schema;
                 LocalPlanNode input; input.id = 0; input.kind = LocalNodeKind::Input; input.schema = payload;
                 auto count = aggregate; count.id = 1; count.children = {0};
                 consumer.local_plan = LocalPlan{1,{{0,payload}},{input,count},{{0,1,true}}};
