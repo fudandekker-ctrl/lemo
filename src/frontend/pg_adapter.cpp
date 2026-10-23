@@ -61,6 +61,8 @@ struct Adapter {
         switch(e->kind){
         case CSPARK_PG_INTEGER:out.kind=BoundExprKind::Integer;out.value=text(e->value);break;
         case CSPARK_PG_NULL:out.kind=BoundExprKind::Null;break;
+        case CSPARK_PG_BOOLEAN:out.kind=BoundExprKind::Boolean;out.value=text(e->value);break;
+        case CSPARK_PG_TEXT:out.kind=BoundExprKind::Text;out.value=text(e->value);break;
         case CSPARK_PG_DATE:out.kind=BoundExprKind::Date;out.value=text(e->value);break;
         case CSPARK_PG_DECIMAL:{
             out.kind=BoundExprKind::Decimal;out.value=text(e->value);const auto dot=out.value.find('.');
@@ -79,6 +81,11 @@ struct Adapter {
         visit(e,depth);const auto t=type(e->type);
         if(e->kind==CSPARK_PG_COLUMN){const auto &f=column(*e);return bind_column(e->relation,e->relation==1?"l":"r",seeds[e->relation-1].source_schema,f.name);}
         if(e->kind==CSPARK_PG_INTEGER){auto s=text(e->value);int64_t v=0;auto p=std::from_chars(s.data(),s.data()+s.size(),v);require(p.ec==std::errc{} && p.ptr==s.data()+s.size(),"integer literal");return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Integer,t,false,0,0,{}, {},v,{}});}
+        if(e->kind==CSPARK_PG_BOOLEAN || e->kind==CSPARK_PG_TEXT){
+            auto value=text(e->value);bool boolean=e->kind==CSPARK_PG_BOOLEAN;
+            require(!boolean || value=="t" || value=="f","boolean literal");
+            return std::make_shared<const BoundExpression>(BoundExpression{boolean?ExpressionKind::BooleanLiteral:ExpressionKind::TextLiteral,t,false,0,0,{},boolean?"":value,boolean && value=="t",{}});
+        }
         if(e->kind==CSPARK_PG_NULL)return null_expression(t);
         if(e->kind==CSPARK_PG_DATE)return date_expression(text(e->value));
         std::vector<Expression> children;for(uint32_t i=0;i<e->children;++i)children.push_back(relational(e->args[i],depth+1));

@@ -67,6 +67,8 @@ private:
             return d::make_uniq<d::BoundColumnRefExpression>(type(e->type), child.root->GetColumnBindings().at(index));
         }
         if (e->kind == K::Integer) return d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(e->integer).DefaultCastAs(type(e->type)));
+        if (e->kind == K::BooleanLiteral) return d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(e->integer!=0));
+        if (e->kind == K::TextLiteral) return d::make_uniq<d::BoundConstantExpression>(d::Value(e->name));
         if (e->kind == K::Null) return d::make_uniq<d::BoundConstantExpression>(d::Value(type(e->type)));
         if (e->kind == K::DateLiteral || e->kind == K::DecimalLiteral)
             return d::make_uniq<d::BoundConstantExpression>(d::Value(e->name).DefaultCastAs(type(e->type), true));

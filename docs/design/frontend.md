@@ -1,6 +1,6 @@
 # PG frontend 整体设计
 
-更新日期：2026-10-23。本文是[总体设计](README.md)第 3 节的详细设计。当前目标已由用户确认，替代此前顶层 CustomScan 方案；当前工作见 [P06](../work-items/P06-frontend-modules.md)，实现和验证不能从本文目标推断。
+更新日期：2026-10-23。本文是[总体设计](README.md)第 3 节的详细设计。当前目标已由用户确认，替代此前顶层 CustomScan 方案；当前工作见 [P07](../work-items/P07-bound-parameters.md)，实现和验证不能从本文目标推断。
 
 ## 1. 目标和边界
 
@@ -42,7 +42,9 @@ Portal 持有独立引擎状态而非 QueryDesc/EState。结果通过公共类�
 
 普通业务 EXPLAIN 转换/展示但不提交；EXPLAIN ANALYZE 经专属路径远端执行，不调用本地 Executor。SQL PREPARE/EXECUTE 与前向 DECLARE/FETCH/CLOSE 接入 Portal 分派；SCROLL/WITH HOLD、SPI/函数包装、COPY/CTAS 等未支持路径明确拒绝，不退回本地业务扫描或写入。
 
-首批保持现有只读 SQL、类型、固定读取及拒绝边界，不新增业务参数、写入、复杂 SQL 或事务语义。TableDefinition 的历史物理字段保留兼容，公共出站计划继续拒绝物理来源；这不等于完全拆分逻辑/物理表类型。
+外部参数沿用 PG 类型推断、Bind 文本/二进制解码及 SQL PREPARE/EXECUTE 的 ParamListInfo。PG 初始规划不使用绑定值做常量折叠，避免 NULL/false 折叠改变支持形状。分析后先做值无关的类型及表达式检查；PortalStart 的 adapter 将 PARAM_EXTERN 复制为 Portal 私有的带类型 Const，再转换成公共计划常量。共享 Query/PlannedStmt 不被改写，也不携带运行绑定值；不同 Portal 独立，后续 Execute 沿用已转换计划与同一次后端查询。PG Result 的参数门控条件转换为公共过滤条件，不调用 PG ExecQual。内部 PARAM_EXEC、缺失/类型不匹配或不支持类型明确报错。
+
+首批保持现有只读 SQL、类型、固定读取及拒绝边界，不新增写入、复杂 SQL 或事务语义。参数仅用于已有表达式位置，输出仍限来源列或已有聚合。int4/int8、boolean、C collation text、有限 date 与既有 DECIMAL(38,0) 整值 NUMERIC 使用现有类型；text/boolean 常量补齐公共表示及 Worker 原生常量桥接，无后端参数缓存。参数复制、wire、错误清理由 Portal 内存上下文及现有清理回调管理；Bind/Describe 不提交计算。TableDefinition 的历史物理字段保留兼容，公共出站计划继续拒绝物理来源；这不等于完全拆分逻辑/物理表类型。
 
 ## 6. 构建、证据与验收
 

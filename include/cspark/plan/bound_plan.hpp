@@ -5,7 +5,7 @@ namespace cspark {
 // Public v1 is deliberately linear: Scan -> [Filter] -> Project or Aggregate.
 // Field references are stable source IDs, never PG slots/OIDs or SQL fragments.
 enum class BoundNodeKind { Scan, Filter, Project, Aggregate, AggregateSet };
-enum class BoundExprKind { Column, Integer, Null, Compare, And, Or, IsNull, IsNotNull, Date, Decimal };
+enum class BoundExprKind { Column, Integer, Null, Compare, And, Or, IsNull, IsNotNull, Date, Decimal, Boolean, Text };
 struct PlanExpression {
     BoundExprKind kind = BoundExprKind::Column;
     DataType type;

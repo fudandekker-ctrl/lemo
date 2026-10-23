@@ -44,7 +44,7 @@ struct Reader {
     }
     Expression expression(unsigned depth = 0) {
         require(depth < 64 && ++entries <= 100000, "expression limit");
-        tag("expression"); auto kind = static_cast<ExpressionKind>(number(unsigned(ExpressionKind::Coalesce)));
+        tag("expression"); auto kind = static_cast<ExpressionKind>(number(unsigned(ExpressionKind::TextLiteral)));
         auto t = type(); bool nullable = number(1); auto relation = number(); auto column = number(); auto name = text();
         auto integer_text = token(); int64_t integer = 0;
         auto parsed = std::from_chars(integer_text.data(), integer_text.data() + integer_text.size(), integer);

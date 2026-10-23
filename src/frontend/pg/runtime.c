@@ -41,13 +41,12 @@ static void start(Portal portal,ParamListInfo params,int flags) {
     ResidentState *state=palloc0(sizeof(*state));void *volatile owned=NULL;CsparkPgError error;
     PlannedStmt *plan=linitial_node(PlannedStmt,portal->stmts);uint32_t i,count;
     (void)flags;
-    if(params && params->numParams)cspark_pg_unsupported("business parameters are not supported yet");
     if(portal->cursorOptions&(CURSOR_OPT_SCROLL|CURSOR_OPT_HOLD))cspark_pg_unsupported("SCROLL/WITH HOLD are unsupported by the Portal engine");
     if(contains_custom(plan->planTree)){++custom_plans;cspark_pg_unsupported("CustomScan cannot enter the business Portal engine");}
     portal->engineState=state;state->portal=portal;
     state->cleanup.func=close_state;state->cleanup.arg=state;
     MemoryContextRegisterResetCallback(portal->portalContext,&state->cleanup);
-    state->wire=cspark_pg_adapt_plan(plan);
+    state->wire=cspark_pg_adapt_plan(plan,params);
     owned=cspark_pg_decode_plan(state->wire,&error);if(!owned)cspark_pg_abi_error(&error);
     PG_TRY();{
         count=cspark_pg_field_count(owned);portal->tupDesc=CreateTemplateTupleDesc(count);
@@ -109,7 +108,7 @@ static void explain(PlannedStmt *stmt,ExplainState *es,const char *text,ParamLis
     Portal volatile portal=NULL;QueryCompletion qc;
     (void)env;
     ExplainPropertyText("Execution Engine","Cspark Portal (PG Executor bypassed)",es);
-    if(!es->analyze){(void)cspark_pg_adapt_plan(stmt);return;}
+    if(!es->analyze){(void)cspark_pg_adapt_plan(stmt,params);return;}
     PG_TRY();{
         portal=CreateNewPortal();
         PortalDefineQuery(portal,NULL,text,CMDTAG_SELECT,list_make1(stmt),NULL);

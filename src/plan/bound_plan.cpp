@@ -46,6 +46,12 @@ Expression bind(const PlanExpression &e, const Schema &schema, unsigned depth = 
             break;
         }
         case BoundExprKind::Null: arity(0); require(e.value.empty(), "NULL carries value"); result = null_expression(e.type); break;
+        case BoundExprKind::Boolean:
+            arity(0); require(e.type==DataType{TypeKind::Boolean} && (e.value=="t" || e.value=="f"), "boolean literal");
+            result=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,e.type,false,0,0,{}, {},e.value=="t",{}}); break;
+        case BoundExprKind::Text:
+            arity(0); require(e.type==DataType{TypeKind::Varchar}, "text literal type");
+            result=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,e.type,false,0,0,{},e.value,0,{}}); break;
         case BoundExprKind::Date: arity(0); result = date_expression(e.value); break;
         case BoundExprKind::Decimal: {
             arity(0); require(e.type == DataType{TypeKind::Decimal,38,0}, "decimal literal type");
@@ -61,7 +67,8 @@ Expression bind(const PlanExpression &e, const Schema &schema, unsigned depth = 
             arity(2);
             require((sum_input(args[0]->type) && sum_input(args[1]->type)) ||
                 (args[0]->type == DataType{TypeKind::Boolean} && args[1]->type == args[0]->type) ||
-                (args[0]->type == DataType{TypeKind::Date} && args[1]->type == args[0]->type), "unsupported comparison semantics");
+                (args[0]->type == DataType{TypeKind::Date} && args[1]->type == args[0]->type) ||
+                (args[0]->type == DataType{TypeKind::Varchar} && args[1]->type == args[0]->type), "unsupported comparison semantics");
             result = comparison_expression(e.value, args[0], args[1]); break;
         case BoundExprKind::And: case BoundExprKind::Or:
             require(e.value.empty(), "boolean carries operator");
@@ -86,7 +93,7 @@ const char *expr_name(BoundExprKind k) {
     case BoundExprKind::Null:return "null"; case BoundExprKind::Compare:return "compare";
     case BoundExprKind::And:return "and"; case BoundExprKind::Or:return "or"; case BoundExprKind::IsNull:return "is_null";
     case BoundExprKind::IsNotNull:return "is_not_null"; case BoundExprKind::Date:return "date";
-    case BoundExprKind::Decimal:return "decimal"; }
+    case BoundExprKind::Decimal:return "decimal"; case BoundExprKind::Boolean:return "boolean"; case BoundExprKind::Text:return "text"; }
     throw std::invalid_argument("bound plan: unknown expression");
 }
 void write_type(std::ostream &out, const DataType &t) { out << static_cast<unsigned>(t.kind) << ' ' << t.precision << ' ' << t.scale; }
@@ -113,7 +120,7 @@ struct Reader {
     PlanExpression expression(unsigned depth = 0) {
         require(depth < 64 && ++expression_count <= 10000, "expression limit"); tag("expr"); auto name = word();
         PlanExpression e; bool found = false;
-        for (unsigned i = 0; i <= static_cast<unsigned>(BoundExprKind::Decimal); ++i)
+        for (unsigned i = 0; i <= static_cast<unsigned>(BoundExprKind::Text); ++i)
             if (name == expr_name(static_cast<BoundExprKind>(i))) { e.kind = static_cast<BoundExprKind>(i); found = true; }
         require(found, "unknown expression"); e.type = type(); e.field_id = number(); e.value = text();
         auto count = number(10000); for (size_t i = 0; i < count; ++i) e.children.push_back(expression(depth + 1)); return e;

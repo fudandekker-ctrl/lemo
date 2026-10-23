@@ -3,11 +3,28 @@
 static uint32_t owned_type(Oid type) {
     switch(type){case INT8OID:return 0;case NUMERICOID:return 1;case BOOLOID:return 2;case TEXTOID:return 3;case DATEOID:return 4;case INT4OID:return 5;default:cspark_pg_unsupported("unsupported PG type");}return 0;
 }
+static bool check_parameter(Node *node,void *context) {
+    (void)context;
+    if(!node)return false;
+    if(IsA(node,Param)){
+        Param *param=(Param *)node;
+        if(param->paramkind!=PARAM_EXTERN)cspark_pg_unsupported("internal execution parameters are unsupported");
+        if(param->paramid<=0)cspark_pg_unsupported("invalid external parameter number");
+        (void)owned_type(param->paramtype);
+        return false;
+    }
+    return expression_tree_walker(node,check_parameter,NULL);
+}
+void cspark_pg_check_parameters(Query *query) {
+    (void)query_tree_walker(query,check_parameter,NULL,0);
+}
 Oid cspark_pg_output_type(uint32_t type) {
     switch(type){case 0:return INT8OID;case 1:return NUMERICOID;case 2:return BOOLOID;case 3:return TEXTOID;case 4:return DATEOID;case 5:return INT4OID;default:cspark_pg_unsupported("invalid owned output type");}return InvalidOid;
 }
 typedef struct PlanContext {
     int relation_ids[4],sources,entries;
+    ParamListInfo params;
+    bool validating;
     const char *bindings[2],*aliases[2];
 } PlanContext;
 static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int depth);
@@ -18,6 +35,26 @@ static void children(CsparkPgExpr *out,List *args,Plan *owner,PlanContext *conte
 static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int depth) {
     CsparkPgExpr *out;
     if(!node || depth>=64 || ++context->entries>100000)cspark_pg_unsupported("expression limits");
+    if(IsA(node,Param)){
+        Param *param=(Param *)node;ParamExternData fetched,*value;int16 length;bool byval;
+        if(param->paramkind!=PARAM_EXTERN)cspark_pg_unsupported("internal execution parameters are unsupported");
+        if(param->paramid<=0)cspark_pg_unsupported("invalid external parameter number");
+        (void)owned_type(param->paramtype);
+        if(context->validating){
+            /* Type/shape validation only; no value belongs to the cached plan. */
+            node=(Node *)makeNullConst(param->paramtype,param->paramtypmod,param->paramcollid);
+        }else{
+            if(!context->params || param->paramid>context->params->numParams)
+                ereport(ERROR,(errcode(ERRCODE_UNDEFINED_PARAMETER),errmsg("cspark: missing parameter $%d",param->paramid)));
+            value=context->params->paramFetch?context->params->paramFetch(context->params,param->paramid,false,&fetched):&context->params->params[param->paramid-1];
+            if(!value || value->ptype!=param->paramtype)
+                ereport(ERROR,(errcode(ERRCODE_DATATYPE_MISMATCH),errmsg("cspark: parameter $%d type mismatch",param->paramid)));
+            get_typlenbyval(param->paramtype,&length,&byval);
+            /* Only this Portal owns the Const and copied pass-by-reference Datum. */
+            node=(Node *)makeConst(param->paramtype,param->paramtypmod,param->paramcollid,length,
+                value->isnull?(Datum)0:datumCopy(value->value,byval,length),value->isnull,byval);
+        }
+    }
     if(IsA(node,Var)){
         Var *v=(Var *)node;
         if(v->varlevelsup || v->varattno<=0)cspark_pg_unsupported("outer/system column reference");
@@ -45,6 +82,8 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
                 out->kind=CSPARK_PG_DATE;out->value=psprintf("%04d-%02d-%02d",year,month,day);
             }
             else if(c->consttype==NUMERICOID)out->kind=CSPARK_PG_DECIMAL;
+            else if(c->consttype==BOOLOID)out->kind=CSPARK_PG_BOOLEAN;
+            else if(c->consttype==TEXTOID)out->kind=CSPARK_PG_TEXT;
             else cspark_pg_unsupported("unsupported literal semantics");}
     }else if(IsA(node,OpExpr)){
         OpExpr *o=(OpExpr *)node;char *name=get_opname(o->opno);
@@ -137,6 +176,10 @@ static void collect_input(Plan *node,PlanContext *context,CsparkPgQuery *query,i
         NestLoop *join=(NestLoop *)node;
         if(query->join || join->join.jointype!=JOIN_INNER || join->nestParams || list_length(join->join.joinqual)!=1)cspark_pg_unsupported("requires an unparameterized inner equi Join");
         query->join=owned_expr(linitial(join->join.joinqual),node,context,0);
+    }else if(IsA(node,Result)){
+        Result *result=(Result *)node;
+        if(!outerPlan(node) || innerPlan(node))cspark_pg_unsupported("unsupported parameter gating plan");
+        if(result->resconstantqual)query->filter=combine((CsparkPgExpr *)query->filter,predicate((List *)result->resconstantqual,node,context));
     }else if(IsA(node,ForeignScan)){
         ForeignScan *scan=(ForeignScan *)node;
         if(scan->scan.scanrelid>=4 || !context->relation_ids[scan->scan.scanrelid] || node->lefttree || node->righttree || scan->fdw_scan_tlist || scan->fdw_exprs)cspark_pg_unsupported("unsupported foreign input plan");++*scans;
@@ -156,27 +199,29 @@ PlannedStmt *cspark_pg_plan_business(Query *q,const char *text,int options,Param
     if(XactIsoLevel!=XACT_READ_COMMITTED)cspark_pg_unsupported("business reads currently use statement-scoped fixed contexts at READ COMMITTED only");
     if(IsTransactionBlock() && !XactReadOnly)ereport(ERROR,(errcode(ERRCODE_READ_ONLY_SQL_TRANSACTION),errmsg("cspark business queries require autocommit or BEGIN READ ONLY; PG local transactions do not enlist business data")));
     ExecCheckPermissions(q->rtable,q->rteperminfos,true);
-    memset(&context,0,sizeof(context));get_bindings(q->rtable,NIL,&context);
+    memset(&context,0,sizeof(context));context.validating=true;get_bindings(q->rtable,NIL,&context);
     /* Validate analyzed expressions before constant folding can invoke or hide
-     * unsupported functions. Param nodes are deliberately rejected here. */
+     * unsupported functions. External parameters are validated without binding values. */
     foreach(cell,q->targetList){TargetEntry *t=lfirst(cell);owned_expr((Node *)t->expr,NULL,&context,0);
         if(!t->resjunk && !IsA(t->expr,Var) && !IsA(t->expr,Aggref))cspark_pg_unsupported("output requires source column or aggregate");}
     if(q->jointree->quals)owned_expr(q->jointree->quals,NULL,&context,0);
     foreach(cell,q->jointree->fromlist)if(IsA(lfirst(cell),JoinExpr)){JoinExpr *j=lfirst(cell);if(j->jointype!=JOIN_INNER || j->usingClause || j->isNatural)cspark_pg_unsupported("requires explicit inner Join");if(j->quals)owned_expr(j->quals,NULL,&context,0);}
     if(q->havingQual)owned_expr(q->havingQual,NULL,&context,0);
-    planned=old_planner?old_planner(q,text,options,params):standard_planner(q,text,options,params);
+    /* Keep a value-independent PG plan even for custom-plan requests. PG must
+     * not fold a NULL/false binding into Result or hide the admitted shape. */
+    planned=old_planner?old_planner(q,text,options,NULL):standard_planner(q,text,options,NULL);
     planned->externalExecution=true;
     planned->externalBindings=NIL;
     for(int i=0;i<context.sources;++i)planned->externalBindings=lappend(planned->externalBindings,makeString(pstrdup(context.bindings[i])));
     return planned;
 }
-char *cspark_pg_adapt_plan(PlannedStmt *planned) {
+char *cspark_pg_adapt_plan(PlannedStmt *planned,ParamListInfo params) {
     PlanContext context;Plan *root,*input;Agg *agg=NULL;int scans=0,outputs=0,i=0;ListCell *cell;
     CsparkPgQuery query;CsparkPgOutput *target;void *volatile owned=NULL;CsparkPgError error;
     char *wire=NULL;
     if(!planned->externalExecution || !planned->externalBindings)cspark_pg_unsupported("plan lacks Portal engine ownership/source descriptions");
     ExecCheckPermissions(planned->rtable,planned->permInfos,true);
-    memset(&context,0,sizeof(context));memset(&query,0,sizeof(query));get_bindings(planned->rtable,planned->externalBindings,&context);
+    memset(&context,0,sizeof(context));context.params=params;memset(&query,0,sizeof(query));get_bindings(planned->rtable,planned->externalBindings,&context);
     if(planned->subplans)cspark_pg_unsupported("planned subqueries unsupported");root=planned->planTree;input=root;
     if(IsA(root,Agg)){
         agg=(Agg *)root;if(agg->numCols>1 || agg->aggsplit!=AGGSPLIT_SIMPLE)cspark_pg_unsupported("unsupported initial aggregation");

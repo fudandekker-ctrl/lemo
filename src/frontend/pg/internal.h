@@ -36,6 +36,7 @@
 #include <tcop/tcopprot.h>
 #include <utils/builtins.h>
 #include <utils/date.h>
+#include <utils/datum.h>
 #include <utils/datetime.h>
 #include <utils/guc.h>
 #include <utils/lsyscache.h>
@@ -53,9 +54,10 @@ bool cspark_pg_mapped(Oid relid);
 const char *cspark_pg_mapped_source(Oid relid);
 bool cspark_pg_business(Query *query);
 bool cspark_pg_local_guard(Node *node, void *context);
+void cspark_pg_check_parameters(Query *query);
 Oid cspark_pg_output_type(uint32_t type);
 void *cspark_pg_read_sources(const char **names, uint32_t count);
 PlannedStmt *cspark_pg_plan_business(Query *query, const char *text, int options, ParamListInfo params, planner_hook_type previous);
-char *cspark_pg_adapt_plan(PlannedStmt *plan);
+char *cspark_pg_adapt_plan(PlannedStmt *plan, ParamListInfo params);
 void cspark_pg_register_runtime(void);
 #endif

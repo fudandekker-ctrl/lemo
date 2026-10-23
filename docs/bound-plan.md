@@ -115,3 +115,7 @@ Catalog 模式：编译时额外传 `--snapshot trusted-binding.json`，其中�
 - 既有 `iceberg_scan` 增加公共计划 CLI 的历史版本验证。为上述完整链路补齐现有 Iceberg int/date 映射，未改任务/网络/检查点协议。
 
 `pg_bound_plan` 需 `CSPARK_PG_FRONTEND_DEPS` 和 `CSPARK_S3_TEST_PYTHON`（含 DuckDB/PyIceberg/PyArrow），以及已安装 DuckDB 扩展；未注册该测试的构建不能声称验证了真实 PG 链路。最终证据见 [P02 交付](work-items/P02-result.md)。未验证 Linux、物理多机、通用 Catalog 镜像、分布式成本规划、AQE、全量 SQL 或完整 PG/Spark 兼容。
+
+## P07 参数常量
+
+外部参数在 frontend Portal 内替换为已绑定常量，公共计划及后端不含参数槽位。v1/v2 的表达式追加 `boolean`（值 `t`/`f`）与 `text`（引号编码字符串，单值最多 16384 字节），NULL 保留类型。v3 关系表达式及局部计划在原枚举末尾追加 BooleanLiteral、TextLiteral，既有序号不变；布尔 integer 字段仅 0/1，文本使用 name 字段。Worker 直接创建 DuckDB BoundConstantExpression。类型和 SQL 形状不增加；旧接收端遇到未知表达式明确拒绝，部署需同步更新 frontend/master/worker。

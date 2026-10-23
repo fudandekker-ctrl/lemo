@@ -38,6 +38,10 @@ void expression(const Expression &e, const std::vector<const Schema *> &inputs, 
         require(e->type.kind != TypeKind::Integer || (e->integer >= INT32_MIN && e->integer <= INT32_MAX), "integer overflow");
         break;
     case ExpressionKind::Null: arity(0); require(e->nullable, "non-null NULL literal"); break;
+    case ExpressionKind::BooleanLiteral:
+        arity(0); boolean(); require(!e->nullable && (e->integer==0 || e->integer==1) && e->name.empty(), "invalid boolean literal"); break;
+    case ExpressionKind::TextLiteral:
+        arity(0); require(e->type==DataType{TypeKind::Varchar} && !e->nullable && e->name.size()<=16384 && e->name.find('\0')==std::string::npos, "invalid text literal"); break;
     case ExpressionKind::DateLiteral:
         arity(0); require(date_expression(e->name)->type == e->type && !e->nullable, "date literal type"); break;
     case ExpressionKind::DecimalLiteral: {

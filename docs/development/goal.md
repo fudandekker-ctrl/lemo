@@ -1,11 +1,9 @@
-# 当前开发目标：替换 PG backend 的业务执行入口
+# 当前开发目标：接通 PG 已绑定外部参数
 
-状态：完成，50/50 完整回归通过；见[P06 交付](../work-items/P06-result.md)。
+确认日期：2026-10-23。基线：`c4373fe`。状态：完成，最终完整回归 50/50 通过（632.21 秒）。任务与证据：[P07](../work-items/P07-bound-parameters.md)。
 
-确认日期：2026-10-23。基线：`5437e90` 加当前未提交工作区。用户已确认 Portal 层接管方案。
+在独立 worktree、`codex/pg-bound-parameters` 分支实施，保持 main 工作区不变。复用 PG 原生类型推断、Bind 文本/二进制解码、SQL PREPARE/EXECUTE 和 Portal；在每个 Portal 内将已绑定参数复制为类型化常量，转换公共计划交 cspark。不同绑定、不同 Portal 独立，分次 Execute 沿用同一次查询，不改共享缓存计划。
 
-保留真实 PostgreSQL 17.4 服务和 backend 进程，复用连接、认证、协议、会话、SQL 解析、绑定、改写和初始优化。在编译完成后的 Portal 执行分派处，经 adapter 将计划交 cspark master/worker；业务查询不经过 CustomScan 或 PG Executor。Portal、结果发送、取消、错误与资源清理接入新的路径。
+保持真实 PG backend，业务绕过 PG Executor/CustomScan。不支持类型与内部执行参数明确拒绝。范围限当前只读 SQL、类型及表达式位置；不包含新增类型、ORDER BY/LIMIT、写入事务及后端参数计划缓存。
 
-允许维护可重放 PG core 补丁及必要公共模块/上下游接口。拆文件、拆依赖、独立构建是可复用的辅助工作，不是本目标的完成标准。原模块整理目标暂停并由本目标取代；旧 CustomScan 回归不作为新路径验收证据。
-
-实施任务：[P06](../work-items/P06-frontend-modules.md)。权威设计：[前端整体设计](../design/frontend.md)。
+验收覆盖重复绑定、多/重复参数、NULL、支持类型的文本/二进制、Portal 隔离/续取、错误/取消/Close/回滚及连接复用，检查零业务 Executor/CustomScan。完成聚焦检查与一次最终完整回归。权威设计：[前端设计](../design/frontend.md)。前置交付：[P06](../work-items/P06-result.md)。

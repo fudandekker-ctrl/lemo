@@ -39,15 +39,11 @@ bool cspark_pg_business(Query *q) {
  * public PG NUMERIC type before CompleteCachedPlan/Describe freeze resultDesc.
  * PG's aggregate executor never runs this business plan. HAVING retains PG's
  * separately bound comparison, then the owned adapter applies its exact types. */
-static bool has_parameter(Node *node,void *context) {
-    (void)context;if(!node)return false;if(IsA(node,Param))return true;
-    return expression_tree_walker(node,has_parameter,NULL);
-}
 static void analyze(ParseState *pstate,Query *q,JumbleState *jstate) {
     ListCell *cell;if(old_analyze)old_analyze(pstate,q,jstate);if(!cspark_pg_business(q)){
         if(q->commandType!=CMD_UTILITY)cspark_pg_local_guard((Node *)q,NULL);return;
     }
-    if(query_tree_walker(q,has_parameter,NULL,0))cspark_pg_unsupported("business query parameters are not supported yet");
+    cspark_pg_check_parameters(q);
     foreach(cell,q->targetList){TargetEntry *t=lfirst(cell);if(IsA(t->expr,Aggref)){
         Aggref *a=(Aggref *)t->expr;
         if(get_func_namespace(a->aggfnoid)==PG_CATALOG_NAMESPACE && !strcmp(get_func_name(a->aggfnoid),"sum") && a->aggtype==INT8OID)a->aggtype=NUMERICOID;
@@ -113,7 +109,7 @@ Datum cspark_compile(PG_FUNCTION_ARGS) {
     if(!cspark_pg_business(query))cspark_pg_unsupported("compiler requires registered business sources");planned=pg_plan_query(query,sql,0,NULL);
     ExecCheckPermissions(planned->rtable,planned->permInfos,true);
     if(!planned->externalExecution)cspark_pg_unsupported("compiler did not produce a Portal handoff");
-    PG_RETURN_TEXT_P(cstring_to_text(cspark_pg_adapt_plan(planned)));
+    PG_RETURN_TEXT_P(cstring_to_text(cspark_pg_adapt_plan(planned,NULL)));
 }
 static void rel_size(PlannerInfo *root,RelOptInfo *rel,Oid table){(void)root;(void)table;rel->rows=10000;}
 static void rel_paths(PlannerInfo *root,RelOptInfo *rel,Oid table){(void)table;add_path(rel,(Path *)create_foreignscan_path(root,rel,NULL,rel->rows,10,10010,NIL,NULL,NULL,NIL,NIL));}

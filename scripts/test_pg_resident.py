@@ -98,6 +98,11 @@ def main():
         rows,errors,_,_=probe.query('SELECT pg_catalog.cspark_execution_stats()')
         assert not errors and 'executor_entries=1' in rows[0][0]
         probe.close();clients.remove(probe)
+        query('CREATE FUNCTION pg_catalog.cspark_parameter_probe(integer) RETURNS boolean AS '+literal(probe_dir/'cspark_portal_probe')+",'cspark_parameter_probe' LANGUAGE C STRICT")
+        for mode,state in ((0,'0A000'),(1,'42P02'),(2,'42804')):
+            failed('SELECT pg_catalog.cspark_parameter_probe('+str(mode)+')',state)
+            assert query('SELECT 1')==[['1']]
+        query('DROP FUNCTION pg_catalog.cspark_parameter_probe(integer)')
         query('DROP FUNCTION pg_catalog.cspark_portal_probe(text,boolean)')
         assert query('SELECT SUM(amount) AS total FROM business.orders')==[[str(db.execute('SELECT SUM(amount) FROM read_parquet('+literal(file)+')').fetchone()[0])]]
         assert query('BEGIN READ ONLY; SELECT COUNT(*) FROM business.orders; SELECT COUNT(*) FROM business.orders; COMMIT')==[['1000'],['1000']]
@@ -155,7 +160,9 @@ def main():
         query('BEGIN');failed('SELECT user_id FROM business.orders','25006');query('ROLLBACK')
         query('BEGIN READ ONLY');assert query('SELECT COUNT(*) FROM business.orders')==[['1000']];query('COMMIT')
         query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');failed('SELECT COUNT(*) FROM business.orders','0A000');query('ROLLBACK')
-        failed('PREPARE parameterized(bigint) AS SELECT user_id FROM business.orders WHERE user_id>$1','0A000')
+        from test_pg_parameters import check_parameters
+        parameter_path=check_parameters(client,query,failed,engine_stats,empty_registry)
+        (root/'parameter-path.json').write_text(json.dumps(parameter_path,indent=2)+'\n')
         query('PREPARE cached AS SELECT SUM(amount) AS total FROM business.orders');first=query('EXECUTE cached');assert query('EXECUTE cached')==first
         query('BEGIN');failed('EXECUTE cached','25006');query('ROLLBACK');assert query('EXECUTE cached')==first;query('DEALLOCATE cached')
         # Simple rows preserve all admitted scalar types through PG conversion.
@@ -221,9 +228,10 @@ def main():
         (root/'execution-path.json').write_text(json.dumps(path,indent=2)+'\n')
         # Real native cancellation and timeout while an owned test Worker is
         # stopped. No production fault-injection switches are installed.
+        query('PREPARE cancel_bound AS SELECT COUNT(*) FROM business.orders WHERE user_id >= $1')
         os.kill(worker_process.pid,signal.SIGSTOP)
         try:
-            client.socket.sendall(packet(b'Q',b'SELECT COUNT(*) FROM business.orders\0'))
+            client.socket.sendall(packet(b'Q',b'EXECUTE cancel_bound(0)\0'))
             deadline=time.monotonic()+3
             while ' running ' not in diagnostics():assert time.monotonic()<deadline;time.sleep(.01)
             client.cancel();time.sleep(.05)
@@ -233,12 +241,14 @@ def main():
         query("SET statement_timeout='150ms'; BEGIN READ ONLY; SAVEPOINT cancellation")
         os.kill(worker_process.pid,signal.SIGSTOP)
         try:
-            client.socket.sendall(packet(b'Q',b'SELECT COUNT(*) FROM business.orders\0'));time.sleep(.25)
+            client.socket.sendall(packet(b'Q',b'EXECUTE cancel_bound(0)\0'));time.sleep(.25)
         finally:os.kill(worker_process.pid,signal.SIGCONT)
         _,errors,_,_=client.read_until(b'Z');assert errors and errors[0]['C']=='57014',errors
         # Subtransaction abort must close remote state before ROLLBACK TO is sent.
         empty_registry();query('ROLLBACK TO SAVEPOINT cancellation; COMMIT; SET statement_timeout=0')
         assert query('SELECT COUNT(*) FROM business.orders')==[['1000']]
+        cancel_path=engine_stats();assert cancel_path['executor_entries']==0 and cancel_path['custom_scan_plans']==0,cancel_path
+        (root/'parameter-cancel-path.json').write_text(json.dumps(cancel_path,indent=2)+'\n')
         # An actual killed Worker is replaced while the same native PG query waits.
         os.kill(worker_process.pid,signal.SIGSTOP)
         client.socket.sendall(packet(b'Q',b'SELECT COUNT(*) FROM business.orders\0'))
@@ -269,7 +279,7 @@ def main():
         held.socket.sendall(packet(b'S'));held.read_until(b'Z')
         assert query('SELECT 1')==[['1']]
         assert (frontend/'data/postmaster.pid').read_text().splitlines()[0]==postmaster
-        (root/'result.json').write_text(json.dumps({'status':'passed','pg':'17.4','same_postmaster':True,'portal_engine':True,'pg_executor_bypassed':True,'no_custom_scan':True,'utility_and_recursive_local_side_effect_fences':True,'native_clients':['psql','libpq','raw protocol'],'scram_and_pg_permissions':True,'simple_and_parameterless_extended':True,'sum_integer_described_as_numeric':True,'datestyle_independent_date_constant':True,'cached_plan_and_portal_suspension':True,'native_cancel_timeout_subtransaction_cleanup':True,'worker_replacement':True,'disconnect_cleanup':True,'backend_sigkill_lease_cleanup':True,'master_loss_recovery_of_pg_session':True,'artifacts':str(root)},indent=2)+'\n')
+        (root/'result.json').write_text(json.dumps({'status':'passed','pg':'17.4','same_postmaster':True,'portal_engine':True,'pg_executor_bypassed':True,'no_custom_scan':True,'utility_and_recursive_local_side_effect_fences':True,'native_clients':['psql','libpq','raw protocol'],'scram_and_pg_permissions':True,'simple_and_parameterized_extended':True,'sql_prepare_parameters':True,'sum_integer_described_as_numeric':True,'datestyle_independent_date_constant':True,'cached_plan_and_portal_suspension':True,'native_cancel_timeout_subtransaction_cleanup':True,'worker_replacement':True,'disconnect_cleanup':True,'backend_sigkill_lease_cleanup':True,'master_loss_recovery_of_pg_session':True,'artifacts':str(root)},indent=2)+'\n')
         print('PASS resident PG Simple/Extended/Describe, typed rows, native SCRAM/permissions, cancellation/timeout/subtransaction cleanup, Worker replacement, disconnect, backend SIGKILL lease and master loss',root)
     finally:
         for client in clients:

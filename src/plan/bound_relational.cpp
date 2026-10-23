@@ -34,7 +34,7 @@ struct Reader {
     }
     Expression expression(unsigned depth=0){
         require(depth<64 && ++entries<=100000,"expression limit");tag("expression");
-        auto kind=static_cast<ExpressionKind>(number(unsigned(ExpressionKind::Coalesce)));auto t=type();bool nullable=number(1);
+        auto kind=static_cast<ExpressionKind>(number(unsigned(ExpressionKind::TextLiteral)));auto t=type();bool nullable=number(1);
         auto relation=number(),column=number();auto qualifier=text(),name=text();auto value=token();int64_t integer=0;
         auto parsed=std::from_chars(value.data(),value.data()+value.size(),integer);
         require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size(),"invalid integer literal");
