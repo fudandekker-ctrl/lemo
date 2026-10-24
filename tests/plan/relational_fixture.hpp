@@ -27,3 +27,20 @@ inline cspark::BoundPlan relational_join_fixture() {
     graph.operators.nodes={left,right,join,project};graph.operators.outputs={{0,4,true}};
     validate_bound_plan(plan);return plan;
 }
+
+inline cspark::BoundPlan relational_project_fixture() {
+    using namespace cspark;
+    auto plan=relational_join_fixture();auto &g=*plan.graph;
+    g.sources.resize(1);g.operators.inputs.resize(1);g.operators.nodes.resize(1);
+    const auto col=[](const ColumnField &f) {
+        return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,f.type,f.nullable,0,f.id,{},f.name,0,{}});
+    };
+    LocalPlanNode project;project.id=2;project.kind=LocalNodeKind::Project;project.children={1};
+    project.schema={{51,"key_alias",{},true},{52,"value_alias",{},true},{53,"unused",{},true}};
+    for(const auto &f:g.sources.front().definition.schema)project.expressions.push_back(col(f));
+    g.operators.nodes.push_back(project);
+    project.id=3;project.children={2};project.schema={{61,"v",{},true},{62,"k",{},true}};
+    project.expressions={col(g.operators.nodes[1].schema[1]),col(g.operators.nodes[1].schema[0])};
+    g.operators.nodes.push_back(project);g.operators.outputs={{0,3,true}};
+    validate_bound_plan(plan);return plan;
+}

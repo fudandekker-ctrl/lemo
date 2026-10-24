@@ -70,7 +70,7 @@ cspark_module(cspark_worker src/worker/worker.cpp src/worker/task_execution.cpp 
   src/worker/server.cpp src/worker/registration.cpp src/worker/shuffle_io.cpp)
 target_link_libraries(cspark_worker PUBLIC cspark_worker_client cspark_storage)
 cspark_module(cspark_master_planning src/master/planning/legacy.cpp src/master/planning/defaults.cpp src/master/planning/logical.cpp
-  src/master/planning/bound_plan.cpp src/master/planning/relational.cpp src/master/planning/bound_aggregation.cpp src/master/planning/dataset.cpp src/master/planning/compute_graph.cpp src/master/planning/rdd.cpp src/master/planning/output.cpp)
+  src/master/planning/bound_plan.cpp src/master/planning/relational.cpp src/master/planning/relational_optimizer.cpp src/master/planning/bound_aggregation.cpp src/master/planning/dataset.cpp src/master/planning/compute_graph.cpp src/master/planning/rdd.cpp src/master/planning/output.cpp)
 target_link_libraries(cspark_master_planning PUBLIC cspark_plan)
 cspark_module(cspark_master src/master/cluster/registry.cpp src/master/query/query_service.cpp
     src/master/query/result_cursor.cpp

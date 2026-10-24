@@ -213,6 +213,41 @@ int main() {
         }
 
         {
+            const auto input=root/"rel-left.parquet";auto relation=relational_project_fixture();auto &g=relation.graph->operators;
+            LocalPlanNode filter;filter.id=4;filter.kind=LocalNodeKind::Filter;filter.children={3};filter.schema=g.nodes.back().schema;
+            filter.predicate=null_test_expression(column(0,filter.schema[0]),true);g.nodes.push_back(filter);
+            LocalPlanNode sort;sort.id=5;sort.kind=LocalNodeKind::Sort;sort.children={4};sort.schema=filter.schema;
+            sort.sort_keys={{column(0,sort.schema[0]),true,false},{column(0,sort.schema[1]),true,false}};g.nodes.push_back(sort);
+            LocalPlanNode limit;limit.id=6;limit.kind=LocalNodeKind::Limit;limit.children={5};limit.schema=filter.schema;limit.limit=2;limit.offset=1;
+            g.version=2;g.nodes.push_back(limit);g.outputs={{0,6,true}};const auto before=encode_bound_plan(relation);
+            const auto schema=relation.graph->sources[0].definition.schema;
+            TableCatalog tables{{"left",TableDefinition({input},schema)}};
+            for(bool enabled:{false,true}) {
+                const auto chosen=plan_bound_graph(relation,tables,3,JoinStrategy::Auto,{enabled,16,256});
+                require(enabled?!chosen.rewrites.empty():chosen.rewrites.empty(),"logical optimization did not have a controlled enabled/disabled boundary");
+                const auto physical=compile_rdd_graph(plan_rdds(chosen.graph,3));
+                NetworkCoordinator coordinator(root/(enabled?"rules-on":"rules-off"),{server.endpoint()});
+                const auto result=coordinator.execute(physical);
+                const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+                const auto expected="SELECT v,k FROM read_parquet("+sql_string(input.string())+") WHERE v IS NOT NULL ORDER BY v DESC NULLS LAST,k DESC NULLS LAST LIMIT 2 OFFSET 1";
+                require(db.query(expected).rows==2 && db.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"bounded rules changed typed rows, NULL or Sort/LIMIT semantics");
+            }
+            require(encode_bound_plan(relation)==before,"optimizer mutated the cached relation");
+            // A rejected row must not hide an overflow in a required earlier projection.
+            auto guarded=relational_project_fixture();auto &h=guarded.graph->operators;h.nodes.pop_back();
+            h.nodes[1].expressions[2]=arithmetic_expression(ExpressionKind::Add,column(0,h.nodes[0].schema[1]),integer_expression(INT64_MAX));
+            filter.id=3;filter.children={2};filter.schema=h.nodes[1].schema;
+            filter.predicate=comparison_expression("<",column(0,filter.schema[0]),integer_expression(0));h.nodes.push_back(filter);h.outputs={{0,3,true}};
+            for(bool enabled:{false,true}) {
+                const auto chosen=plan_bound_graph(guarded,tables,3,JoinStrategy::Auto,{enabled,16,256});
+                NetworkCoordinator coordinator(root/(enabled?"rules-overflow-on":"rules-overflow-off"),{server.endpoint()});
+                bool failed=false;
+                try {coordinator.execute(compile_rdd_graph(plan_rdds(chosen.graph,3)));}
+                catch(const std::exception &e){const auto text=std::string(e.what());failed=text.find("Overflow")!=text.npos || text.find("overflow")!=text.npos;}
+                require(failed,"logical rules hid a fallible projection behind a filter");
+            }
+        }
+        {
             const auto data=diamond_fixture(a,b);
             const auto local_rows=db.query(bind_local_output(data.operators.back().computation,{{0,{a.string(),b.string()},false},{1,{a.string(),b.string()},false}},0)).rows;
             require(local_rows==14,

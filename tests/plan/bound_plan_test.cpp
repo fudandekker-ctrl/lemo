@@ -50,6 +50,45 @@ void relational_boundaries() {
     check(select_relational_implementation(sorted,6,{d.output},JoinStrategy::Auto).inputs[0].distribution==DataDistribution::Preserve);
     check(select_relational_implementation(sorted,6,{{}},JoinStrategy::Auto).inputs[0].distribution==DataDistribution::Gather);
 }
+void relational_rules() {
+    auto plan=relational_project_fixture();auto &g=plan.graph->operators;
+    auto col=[](const ColumnField &f){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,f.type,f.nullable,0,f.id,{},f.name,0,{}});};
+    LocalPlanNode filter;filter.id=4;filter.kind=LocalNodeKind::Filter;filter.children={3};filter.schema=g.nodes.back().schema;
+    filter.predicate=null_test_expression(col(filter.schema[0]),true);g.nodes.push_back(filter);g.outputs={{0,4,true}};
+    const auto original=encode_bound_plan(plan);const auto optimized=optimize_bound_graph(plan);
+    check(optimized.changes.size()>=2 && encode_bound_plan(plan)==original);
+    check(std::any_of(optimized.changes.begin(),optimized.changes.end(),[](const auto &r){return r.rule=="collapse_project";}));
+    check(std::any_of(optimized.changes.begin(),optimized.changes.end(),[](const auto &r){return r.rule=="push_filter_through_project";}));
+    check(encode_bound_plan(optimize_bound_graph(optimized.plan).plan)==encode_bound_plan(optimized.plan));
+    check(encode_bound_plan(optimize_bound_graph(plan,{false,16,256}).plan)==original);
+    check(optimize_bound_graph(plan,{true,1,1}).limit_reached);
+    rejects([&]{optimize_bound_graph(plan,{true,0,1});});
+    // COUNT(*) still consumes a real relation with at least one output column.
+    auto counted=relational_project_fixture();auto &c=counted.graph->operators;c.nodes.pop_back();
+    LocalPlanNode count;count.id=3;count.kind=LocalNodeKind::Aggregate;count.children={2};
+    count.schema={{90,"n",{},false}};count.aggregates={{LocalAggregateKind::CountStar,{}}};c.nodes.push_back(count);c.outputs={{0,3,true}};
+    const auto pruned=optimize_bound_graph(counted);BoundGraphView pv(pruned.plan);
+    check(pv.node(2).schema.size()==1 && pruned.plan.graph->sources[0].definition.schema.size()==3);
+    check(std::any_of(pruned.changes.begin(),pruned.changes.end(),[](const auto &r){return r.rule=="prune_project" && r.removed_fields==2;}));
+    // A fallible, unused projection cannot move behind a rejecting filter.
+    auto guarded=relational_project_fixture();auto &f=guarded.graph->operators;f.nodes.pop_back();
+    f.nodes[1].expressions[2]=arithmetic_expression(ExpressionKind::Add,col(f.nodes[0].schema[1]),integer_expression(INT64_MAX));
+    filter.id=3;filter.children={2};filter.schema=f.nodes[1].schema;
+    filter.predicate=comparison_expression("<",col(filter.schema[0]),integer_expression(0));f.nodes.push_back(filter);f.outputs={{0,3,true}};
+    check(optimize_bound_graph(guarded).changes.empty());
+    // LIMIT is a row-selection boundary, even with a total predicate above it.
+    auto limited=relational_project_fixture();auto &l=limited.graph->operators;l.nodes.pop_back();l.version=2;
+    LocalPlanNode limit;limit.id=3;limit.kind=LocalNodeKind::Limit;limit.children={2};limit.schema=l.nodes[1].schema;limit.limit=1;
+    l.nodes.push_back(limit);filter.id=4;filter.children={3};filter.schema=limit.schema;
+    filter.predicate=null_test_expression(col(filter.schema[0]),true);l.nodes.push_back(filter);l.outputs={{0,4,true}};
+    check(optimize_bound_graph(limited).changes.empty());
+    // A shared producer must not acquire one consumer's predicate.
+    auto shared=relational_project_fixture();auto &h=shared.graph->operators;h.nodes.pop_back();
+    filter.id=3;filter.children={2};filter.schema=h.nodes[1].schema;filter.predicate=null_test_expression(col(filter.schema[0]),true);
+    h.nodes.push_back(filter);filter.id=4;filter.predicate=null_test_expression(col(filter.schema[1]),true);h.nodes.push_back(filter);
+    LocalPlanNode united;united.id=5;united.kind=LocalNodeKind::UnionAll;united.children={3,4};united.schema=filter.schema;
+    h.nodes.push_back(united);h.outputs={{0,5,true}};check(optimize_bound_graph(shared).changes.empty());
+}
 void scan_grouping() {
     namespace fs = std::filesystem;
     const auto root = fs::temp_directory_path() / ("cspark-scan-groups-" + std::to_string(getpid()));
@@ -157,6 +196,7 @@ void scan_grouping() {
 int main() {
     try {
         relational_boundaries();
+        relational_rules();
         scan_grouping();
         BoundPlan p; p.source_name = "orders";
         p.source_schema = {{11,"id",{},true},{29,"amount",{},true}};

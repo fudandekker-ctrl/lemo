@@ -1,6 +1,7 @@
 #pragma once
 #include "cspark/master/planning.hpp"
 #include "cspark/plan/bound_graph.hpp"
+#include "cspark/master/relational_optimizer.hpp"
 
 namespace cspark {
 enum class RelationalImplementation { Source, Partition, HashJoin, BroadcastRightJoin,
@@ -32,8 +33,10 @@ struct RelationalBinding {
 struct RelationalPlanningResult {
     DatasetGraph graph;
     std::vector<RelationalBinding> bindings;
+    std::vector<RelationalRewrite> rewrites;
+    std::map<uint32_t, uint32_t> identity_aliases;
 };
 // Owns only this compilation's provenance. No Task/Attempt/location enters it.
 RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCatalog &sources,
-    uint32_t partitions, JoinStrategy strategy);
+    uint32_t partitions, JoinStrategy strategy, RelationalOptimizerOptions optimizer = {});
 } // namespace cspark

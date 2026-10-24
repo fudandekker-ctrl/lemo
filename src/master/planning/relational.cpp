@@ -102,12 +102,15 @@ RelationalDecision select_relational_implementation(const BoundGraphView &view, 
     return decision;
 }
 RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCatalog &sources,
-    uint32_t partitions, JoinStrategy strategy) {
+    uint32_t partitions, JoinStrategy strategy, RelationalOptimizerOptions optimizer) {
     using namespace typed_lowering;
     require(partitions > 0 && partitions <= 10000, "partition count");
-    BoundGraphView view(plan); GraphBuilder builder;
+    auto optimized = optimize_bound_graph(plan, optimizer);
+    BoundGraphView view(optimized.plan); GraphBuilder builder;
     RelationalPlanningResult result; std::map<uint32_t, uint32_t> datasets;
     std::map<uint32_t, RelationalProperties> properties; std::ostringstream reasons;
+    result.rewrites = std::move(optimized.changes); result.identity_aliases = std::move(optimized.aliases);
+    reasons << "relational rewrites=" << result.rewrites.size() << "; bounded=" << optimized.limit_reached << "; ";
     for (auto id : view.order()) {
         const auto &node = view.node(id); std::vector<RelationalProperties> children;
         for (auto child : node.children) children.push_back(properties.at(child));
@@ -134,7 +137,7 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
         RelationalBinding binding; binding.node = id; binding.dataset = dataset;
         for (const auto &f : node.schema) binding.fields.emplace(f.id, f.id);
         properties.emplace(id, decision.output); datasets.emplace(id, dataset);
-        reasons << "n" << id << ": " << decision.reason << "; ";
+        if (reasons.tellp() < 16000) reasons << "n" << id << ": " << decision.reason << "; ";
         binding.decision = std::move(decision); result.bindings.push_back(std::move(binding));
     }
     result.graph = builder.finish(datasets.at(view.result())); result.graph.strategy_reason = reasons.str();
