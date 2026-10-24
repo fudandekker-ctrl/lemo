@@ -215,6 +215,41 @@ void reader_contract(const std::filesystem::path &directory) {
         if (succeeded) { std::lock_guard<std::mutex> lock(completion_mutex); completed.insert(input); }
     });
     require(completed.size() == requests.size(), "prefetch lost a completed logical input");
+    {
+        std::atomic<unsigned> fetched{0}; unsigned consumed = 0;
+        for (auto &request : requests) request.destination += "-pipeline";
+        reader.fetch_pipeline(requests, budget, []{}, [&](uint32_t, uint64_t, bool success) {
+            if (success) ++fetched;
+        }, [&](uint32_t input) {
+            require(std::filesystem::is_regular_file(requests[input].destination), "pipeline consumed an incomplete file");
+            require(fetched.load() <= consumed + 4, "pipeline exceeded four unacknowledged files");
+            if (!consumed) require(fetched.load() < requests.size(), "pipeline waited for the whole batch");
+            ++consumed;
+        });
+        require(consumed == requests.size(), "pipeline omitted input");
+        for (const auto &request : requests)
+            require(!std::filesystem::exists(request.destination), "pipeline retained consumed input");
+        bool consume_failed = false;
+        try {
+            reader.fetch_pipeline(requests, budget, []{}, [](uint32_t, uint64_t, bool){},
+                [](uint32_t) { throw std::runtime_error("consumer failure"); });
+        } catch (const std::runtime_error &error) { consume_failed = std::string(error.what()) == "consumer failure"; }
+        require(consume_failed, "pipeline replaced consumer failure with sibling cancellation");
+        auto available = budget.reserve_read([]{}); available.reset();
+        for (auto &request : requests) request.destination += "-read-failure";
+        auto missing = requests; missing[0].source.key = "missing";
+        bool read_failed = false;
+        try { reader.fetch_pipeline(missing, budget, []{}, [](uint32_t, uint64_t, bool){}, [](uint32_t){}); }
+        catch (const ShuffleFetchFailure &error) { read_failed = error.input == 0; }
+        require(read_failed, "pipeline lost failing input identity");
+        for (auto &request : requests) request.destination += "-cancel";
+        std::atomic<bool> stop{false}; bool interrupted = false;
+        try {
+            reader.fetch_pipeline(requests, budget, [&] { if (stop.load()) throw Cancelled(); },
+                [](uint32_t, uint64_t, bool){}, [&](uint32_t) { stop.store(true); });
+        } catch (const Cancelled &) { interrupted = true; }
+        require(interrupted, "pipeline ignored cancellation during consumption");
+    }
     file.key = "missing";
     failed = false;
     try { reader.fetch_many({{17, file, directory/"prefetch-missing"}}, budget, []{}, [](uint32_t, uint64_t, bool){}); }
@@ -324,6 +359,9 @@ int main() {
         writer_contract(executor, directory);
         reader_contract(directory);
         const std::vector<std::pair<std::string,bool>> timing_replies{
+            {"CSPARK_WORKER_TIMINGS 5 1 10 2 8 0 30 0 0 1 0 0 0 0",true},
+            {"CSPARK_WORKER_TIMINGS 4 1 10 2 8 0 30 0 0 1 0 0 0 0",false},
+            {"CSPARK_WORKER_TIMINGS 5 1 10 2 8 0 41 0 0 1 0 0 0 0",false},
             {"CSPARK_WORKER_TIMINGS 4 1 10 5 4 1 6 7 0 1 2 0 0 0",true},
             {"CSPARK_WORKER_TIMINGS 3 1 10 5 4 1 6 7 0 1 2 0 0 0",false},
             {"CSPARK_WORKER_TIMINGS 4 1 10 5 4 1 21 0 0 1 2 0 0 0",false},
@@ -517,6 +555,35 @@ int main() {
                 "closed range query retained its cached source");
             require(client.inventory(server.incarnation()).task_protocol == 3, "range task capability not advertised");
             require(client.inventory(server.incarnation()).result_lease_protocol==1,"result lease capability not advertised");
+            {
+                LocalPlan plan; plan.inputs = {{0,schema}};
+                LocalPlanNode input; input.schema = schema;
+                plan.nodes = {input}; plan.outputs = {{0,0,true}};
+                RemoteTask pipeline; pipeline.spec.identity = {"pipeline-network",0,0,0};
+                pipeline.spec.operation = TaskOperation::LocalPlan; pipeline.spec.local_plan = plan;
+                pipeline.spec.output_directory = "/network/pipeline-output";
+                pipeline.spec.input_ports = {{0,{0,1,2,3,4,5}}};
+                pipeline.spec.output_ports = {{0,OutputLayout::Single,1,0,0}};
+                for (unsigned i=0; i<6; ++i) {
+                    pipeline.spec.inputs.push_back({"/network/source",fs::file_size(left_file)});
+                    pipeline.files.push_back({server.endpoint(),"left",fs::file_size(left_file),{},{},InputOrigin::ExchangeOutput});
+                }
+                require(supports_input_pipeline(pipeline.spec), "rowwise network task bypassed pipeline");
+                client.submit(server.incarnation(),pipeline);
+                const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+                for (;;) {
+                    const auto status=client.status(server.incarnation(),pipeline.spec.identity);
+                    if(status.state=="succeeded") {
+                        require(status.result && status.result->outputs.size()==1 && status.result->outputs[0].rows==24,
+                            "pipeline network task changed duplicate bag semantics"); break;
+                    }
+                    require(status.state=="queued" || status.state=="running",status.detail.c_str());
+                    require(std::chrono::steady_clock::now()<deadline,"pipeline network deadline");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                client.timings(); // v5 classified overlap and disjoint totals.
+                require(client.close_query(server.incarnation(),"pipeline-network"),"pipeline query did not close");
+            }
             RemoteTask remote; remote.spec = task; remote.spec.identity.query_id = "typed-network";
             remote.spec.output_directory = "/network/output";
             remote.files = {{server.endpoint(), "left", fs::file_size(left_file), {}, {}, InputOrigin::CoordinatorSource},
@@ -701,6 +768,51 @@ int main() {
         source_task.output_directory = directory / "filtered-source";
         execute_task(source_task, &executor);
         require(accept_result(source_task).outputs[0].rows == 1, "filtered-out input NULL rejected");
+        {
+            auto streamed = source_task; streamed.inputs.push_back(streamed.inputs.front());
+            streamed.input_ports.front().inputs.push_back(1);
+            streamed.output_directory = directory / "pipeline-filtered";
+            require(supports_input_pipeline(streamed), "Filter/Project pipeline rejected");
+            execute_task(streamed, &executor, [&](const TaskInputConsumer &consume) {
+                consume(streamed.inputs[1]); consume(streamed.inputs[0]);
+            });
+            require(accept_result(streamed).outputs[0].rows == 2, "pipeline Filter/Project lost duplicate rows");
+            streamed.output_directory = directory / "pipeline-incomplete";
+            bool failed = false;
+            try {
+                execute_task(streamed, &executor, [&](const TaskInputConsumer &consume) {
+                    consume(streamed.inputs[0]); throw std::runtime_error("later fetch failed");
+                });
+            } catch (const std::runtime_error &) { failed = true; }
+            require(failed && !fs::exists(streamed.output_directory) && !fs::exists(streamed.output_directory.string()+".tmp"),
+                "failed pipeline published partial task or retained writer files");
+            auto hashed = streamed;
+            auto nullable_schema = source_schema; nullable_schema[1].nullable = true;
+            LocalPlan nullable_plan; nullable_plan.inputs = {{0,nullable_schema}};
+            auto nullable_scan = source_scan; nullable_scan.schema = nullable_schema;
+            nullable_plan.nodes = {nullable_scan}; nullable_plan.outputs = {{0,0,true}};
+            hashed.local_plan = nullable_plan; hashed.output_ports = {{0,OutputLayout::Hash,3,0,1}};
+            hashed.output_directory = directory / "pipeline-hash";
+            execute_task(hashed, &executor, [&](const TaskInputConsumer &consume) {
+                for (const auto &input : hashed.inputs) consume(input);
+            });
+            const auto result = accept_result(hashed); std::string files = "[";
+            uint64_t rows = 0;
+            for (const auto &output : result.outputs) {
+                if (files.size()>1) files += ",";
+                files += sql_string(output.path.string()); rows += output.rows;
+            }
+            files += "]";
+            require(result.outputs.size()==3 && rows==4,"pipeline Hash output lost rows or buckets");
+            const auto actual = "SELECT * FROM read_parquet("+files+")";
+            const auto expected = "SELECT * FROM read_parquet("+sql_string(source_file.string())+") UNION ALL SELECT * FROM read_parquet("+sql_string(source_file.string())+")";
+            require(executor.query("("+actual+") EXCEPT ALL ("+expected+")").rows==0 &&
+                executor.query("("+expected+") EXCEPT ALL ("+actual+")").rows==0,
+                "pipeline Hash output changed NULL or duplicate values");
+            auto ranged = streamed; ranged.inputs[0].range = ParquetReadRange{0,1};
+            require(!supports_input_pipeline(ranged) && !supports_input_pipeline(task),
+                "pipeline admitted ranges or cross-file Join/aggregate");
+        }
         const auto filtered_file = accept_result(source_task).outputs[0].path;
         int64_t filtered_value = 0;
         executor.query("SELECT v FROM read_parquet(" + sql_string(filtered_file.string()) + ")",

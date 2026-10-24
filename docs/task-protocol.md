@@ -186,3 +186,7 @@ Coordinator 正常选中及恢复均只保存 Worker 位置与摘要，中间输
 ## Worker 预取计时 v4
 
 命令 14 的 CSPARK_WORKER_TIMINGS 4 保持 v3 字段顺序与 CPU 字段，明确 source/exchange/unknown_fetch_ns 是各输入取得耗时的累计值；至多四个预取线程并行，因此分类之和可以超过 input_fetch_ns 的外层墙钟时间。新客户端允许分类总量不超过四倍外层时间，乘法饱和并以减法检查总量；总阶段时间仍遵守原不重叠约束。v1/v2/v3 继续按原串行分类关系读取，不将旧版本重新解释为并行计时。该指标含等待读取额度与校验，不代表网络独占耗时或 CPU 时间。
+
+## Worker 流水计时 v5
+
+命令 14 当前输出 CSPARK_WORKER_TIMINGS 5，字段及顺序保持 v4。逐行片段可在文件取得期间执行：分类 source/exchange/unknown_fetch_ns 仍累计各输入的实际取得耗时，包含额度等待与校验；input_fetch_ns 计未被消费计算隐藏的等待，task_execute_ns 扣除该等待，外层 input/execute/publication 继续满足总时间不重叠约束。分类总量上限改为饱和的 `4 * (input_fetch_ns + task_execute_ns)`。客户端继续按 v1–v3 串行关系、v4 四倍 fetch 关系读取旧响应；不重新解释历史记录。版本升级需客户端与 Worker 同步交付。下载与执行重叠不等于文件内流式读取，不能从分类耗时相加推导网络时间或加速比。

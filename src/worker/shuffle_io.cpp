@@ -5,6 +5,7 @@
 #include <thread>
 #include <chrono>
 #include <map>
+#include <deque>
 #include <sstream>
 #include <iomanip>
 #include "cspark/common/cancellation.hpp"
@@ -230,6 +231,88 @@ void ShuffleReader::fetch_many(const std::vector<ShuffleReadRequest> &requests, 
         { std::lock_guard<std::mutex> lock(failure_mutex); if (!failure) failure = std::current_exception(); }
         stopped.store(true);
     }
+    for (auto &reader : readers) reader.join();
+    if (failure) std::rethrow_exception(failure);
+    check_cancelled();
+}
+void ShuffleReader::fetch_pipeline(const std::vector<ShuffleReadRequest> &requests, ShuffleReadBudget &budget,
+    const std::function<void()> &check_cancelled,
+    const std::function<void(uint32_t, uint64_t, bool)> &finished,
+    const std::function<void(uint32_t)> &consume) const {
+    struct Slot { size_t index; bool acknowledged = false; };
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::deque<std::shared_ptr<Slot>> ready;
+    std::exception_ptr failure;
+    std::atomic<bool> stopped{false};
+    std::atomic<size_t> next{0};
+    size_t active = 0;
+    const auto fail = [&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!failure) failure = std::current_exception();
+        stopped.store(true);
+        changed.notify_all();
+    };
+    const auto check = [&] { check_cancelled(); if (stopped.load()) throw Cancelled(); };
+    const auto run = [&] {
+        try {
+            while (true) {
+                check();
+                const auto index = next.fetch_add(1);
+                if (index >= requests.size()) break;
+                const auto &request = requests[index];
+                const auto start = std::chrono::steady_clock::now();
+                const auto elapsed = [&] { return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now()-start).count()); };
+                try {
+                    auto lease = fetch(request.input, request.source, request.destination, check, &budget);
+                    if (!request.expected_sha256.empty()) {
+                        const auto actual = fingerprint_local_file(request.destination, check);
+                        check();
+                        if (actual.bytes != request.source.bytes || actual.sha256 != request.expected_sha256)
+                            throw ShuffleFetchFailure(request.input, "pipeline input digest differs from selected output");
+                    }
+                } catch (...) { finished(request.input, elapsed(), false); throw; }
+                finished(request.input, elapsed(), true);
+                auto slot = std::make_shared<Slot>(); slot->index = index;
+                std::unique_lock<std::mutex> lock(mutex);
+                ready.push_back(slot); changed.notify_all();
+                while (!slot->acknowledged && !stopped.load()) {
+                    changed.wait_for(lock, std::chrono::milliseconds(50));
+                    lock.unlock(); check(); lock.lock();
+                }
+            }
+        } catch (...) { fail(); }
+        std::lock_guard<std::mutex> lock(mutex);
+        --active; changed.notify_all();
+    };
+    std::vector<std::thread> readers;
+    try {
+        for (size_t i = 0; i < std::min<size_t>(4, requests.size()); ++i) {
+            // Keep registration atomic with the producer's completion.
+            std::lock_guard<std::mutex> lock(mutex);
+            readers.emplace_back(run); ++active;
+        }
+        while (true) {
+            check();
+            std::shared_ptr<Slot> slot;
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                changed.wait_for(lock, std::chrono::milliseconds(50), [&] { return stopped.load() || !ready.empty() || !active; });
+                if (stopped.load()) break;
+                if (!ready.empty()) { slot = ready.front(); ready.pop_front(); }
+                else if (!active) break;
+            }
+            if (!slot) continue;
+            const auto &request = requests[slot->index];
+            consume(request.input);
+            check();
+            if (!std::filesystem::remove(request.destination))
+                throw std::runtime_error("pipeline consumed input disappeared");
+            std::lock_guard<std::mutex> lock(mutex);
+            slot->acknowledged = true; changed.notify_all();
+        }
+    } catch (...) { fail(); }
     for (auto &reader : readers) reader.join();
     if (failure) std::rethrow_exception(failure);
     check_cancelled();

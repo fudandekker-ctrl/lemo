@@ -1,9 +1,13 @@
 #pragma once
 #include "cspark/protocol/task.hpp"
+#include <functional>
 
 namespace cspark {
 // Writes files and manifest together in a temporary directory, then publishes the directory.
 class DuckDBExecutor;
-void execute_task(const TaskSpec &spec, DuckDBExecutor *executor = nullptr);
+using TaskInputConsumer = std::function<void(const TaskInput &)>;
+using TaskInputPipeline = std::function<void(const TaskInputConsumer &)>;
+bool supports_input_pipeline(const TaskSpec &spec);
+void execute_task(const TaskSpec &spec, DuckDBExecutor *executor = nullptr, const TaskInputPipeline &pipeline = {});
 
 } // namespace cspark

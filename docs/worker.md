@@ -104,3 +104,9 @@ SQL 兼容入口内部仍使用 v1.4.3 中已弃用的 `duckdb_pending_prepared_
 Worker RPC command 17 使用既有 incarnation + TaskIdentity 围栏，返回 `CSPARK_ATTEMPT_TIMINGS 1 READY STARTED_MS FINISHED_MS TOTAL_NS INPUT_NS COMPUTE_NS PUBLICATION_NS`。READY 为 0 表示尚未完成采集，不能把零值当作实测耗时。总耗时和各阶段使用 Worker 单调时钟，起止时间为 Worker Unix 毫秒；总耗时含未单列的校验等准备开销。节点内执行包括本地结果文件物化；只有独立存储发布才计入 publication。
 
 计时覆盖实际执行的成功/失败 Attempt，不依赖 `CSPARK_PROFILE_TASKS`。master 在已确认的成功、执行失败和输入失败路径读取并保留有界诊断，Worker 失联时不伪造实测值。诊断读取失败不改变调度选择或查询结果。接口不保留任务文件、不改变清理状态，原有执行协议和版本号保持不变。
+
+## 就绪文件消费
+
+正常 Worker 入口对多完整文件、单输入/输出端口、仅 Input/Filter/Project 的 LocalPlan 自动采用就绪文件消费。四个槽包含下载中、等待消费和消费中的文件；每个文件成功消费并删除后才重新使用该槽。输入按就绪顺序执行，查询无序结果的重复行和 NULL 语义保持；所有文件共用同一输出端口 writer，最后才发布完整任务清单。任何失败先回收读取线程，再由既有任务清理撤销临时输出和输入。
+
+聚合、Join、多端口/多根、URI、范围及缓存输入继续走预取整批后执行路径。暂存仍整任务预留，提前删除文件尚不提前归还字节额度。命令 14 的流水计时采用 v5，命令 17 的外层阶段格式不变；具体解释见 task-protocol.md。推进与验证见 work-items/input-compute-pipeline.md。

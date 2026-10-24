@@ -59,15 +59,27 @@ void check_nullability(DuckDBExecutor &executor, const std::string &view, const 
 }
 } // namespace
 
-void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor) {
+bool supports_input_pipeline(const TaskSpec &spec) {
+    if (spec.operation != TaskOperation::LocalPlan || !spec.local_plan || spec.inputs.size() < 2 ||
+        spec.input_ports.size() != 1 || spec.output_ports.size() != 1 || spec.local_plan->inputs.size() != 1 ||
+        spec.local_plan->outputs.size() != 1) return false;
+    for (const auto &input : spec.inputs)
+        if (!input.uri.empty() || input.empty || input.range) return false;
+    for (const auto &node : spec.local_plan->nodes)
+        if (node.kind != LocalNodeKind::Input && node.kind != LocalNodeKind::Filter && node.kind != LocalNodeKind::Project)
+            return false;
+    return true;
+}
+void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, const TaskInputPipeline &pipeline) {
     validate_task_spec(spec);
+    if (pipeline && !supports_input_pipeline(spec)) throw std::invalid_argument("task does not support input pipeline");
     if (spec.operation == TaskOperation::HashProject && DuckDBExecutor::version() != "v1.4.3")
         throw std::runtime_error("hash protocol requires DuckDB v1.4.3 on every worker");
     if (std::any_of(spec.inputs.begin(), spec.inputs.end(), [](const auto &input) { return input.range.has_value(); }) &&
         DuckDBExecutor::version() != "v1.4.3")
         throw std::runtime_error("Parquet range protocol requires DuckDB v1.4.3");
     for (const auto &input : spec.inputs) {
-        if (!input.uri.empty() || input.empty) continue;
+        if (pipeline || !input.uri.empty() || input.empty) continue;
         if (!fs::is_regular_file(input.path) || fs::file_size(input.path) != input.bytes) {
             throw std::runtime_error("task input missing or resized: " + input.path.string());
         }
@@ -152,10 +164,20 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor) {
                         executor.set_stop_handler([bridge = hdfs] { if (bridge) bridge->request_stop(); });
                     }
                 } writer_registration{executor, hdfs};
-                executor.query(bind_local_output(*spec.local_plan, bindings, port.port), [&](duckdb_data_chunk chunk) {
-                    writer->append(chunk);
-                    return true;
-                });
+                const auto execute_bindings = [&](const std::vector<LocalInputBinding> &inputs) {
+                    executor.query(bind_local_output(*spec.local_plan, inputs, port.port), [&](duckdb_data_chunk chunk) {
+                        writer->append(chunk);
+                        return true;
+                    });
+                };
+                if (pipeline) {
+                    pipeline([&](const TaskInput &input) {
+                        executor.check_stopped();
+                        if (!fs::is_regular_file(input.path) || fs::file_size(input.path) != input.bytes)
+                            throw std::runtime_error("pipeline input missing or resized: " + input.path.string());
+                        execute_bindings({{spec.input_ports.front().port, {input.path.string()}, false}});
+                    });
+                } else execute_bindings(bindings);
                 const auto outputs = writer->finish();
                 manifest.outputs.insert(manifest.outputs.end(), outputs.begin(), outputs.end());
             }

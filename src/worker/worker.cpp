@@ -82,13 +82,13 @@ void WorkerNode::configure(const WorkerResourceConfig &target) {
         configuration_ = target;
     }
 }
-void WorkerNode::execute(const TaskSpec &spec, DuckDBExecutor &executor) {
+void WorkerNode::execute(const TaskSpec &spec, DuckDBExecutor &executor, const TaskInputPipeline &pipeline) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         bool found = false;
         for (const auto &instance : instances_) found |= executor.instance() == instance.get();
         if (!found) throw std::invalid_argument("task connection belongs to another Worker");
     }
-    execute_task(spec, &executor);
+    execute_task(spec, &executor, pipeline);
 }
 } // namespace cspark

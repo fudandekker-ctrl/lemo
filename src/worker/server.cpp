@@ -304,7 +304,7 @@ struct WorkerServer::Impl {
                 return static_cast<uint64_t>(value.tv_sec) * 1000000000ULL +
                     static_cast<uint64_t>(value.tv_usec) * 1000ULL;
             };
-            reply(0, "CSPARK_WORKER_TIMINGS 4 " + std::to_string(snapshot.completed_attempts) + " " +
+            reply(0, "CSPARK_WORKER_TIMINGS 5 " + std::to_string(snapshot.completed_attempts) + " " +
                 std::to_string(snapshot.total_ns) + " " + std::to_string(snapshot.input_fetch_ns) + " " +
                 std::to_string(snapshot.task_execute_ns) + " " + std::to_string(snapshot.publication_ns) + " " +
                 std::to_string(snapshot.source_fetch_ns) + " " + std::to_string(snapshot.exchange_fetch_ns) + " " +
@@ -763,31 +763,30 @@ struct WorkerServer::Impl {
             }
         } input_cleanup{folder / "inputs", entry->staging_lease};
         require(fs::space(folder).available >= staging_bytes, "insufficient free disk for task inputs");
-        {
+        const bool pipelined = cached_inputs.empty() && entry->request.broadcast_inputs.empty() && supports_input_pipeline(spec);
+        std::vector<ShuffleReadRequest> reads;
+        for (size_t i = 0; i < entry->request.files.size(); ++i) {
+            check_cancel();
+            if (!spec.inputs[i].uri.empty() || spec.inputs[i].empty || cached_inputs.count(static_cast<uint32_t>(i))) continue;
+            const auto digest = entry->request.broadcast_inputs.find(static_cast<uint32_t>(i));
+            spec.inputs[i].path = folder / "inputs" / (std::to_string(i) + ".parquet");
+            reads.push_back({static_cast<uint32_t>(i), entry->request.files[i], spec.inputs[i].path,
+                digest == entry->request.broadcast_inputs.end() ? std::string{} : digest->second});
+        }
+        std::mutex measurements;
+        const auto finished = [&](uint32_t i, uint64_t elapsed, bool succeeded) {
+            std::lock_guard<std::mutex> lock(measurements);
+            const auto &file = entry->request.files[i];
+            auto &fetch_ns = file.origin == InputOrigin::CoordinatorSource ? measurement.value.source_fetch_ns :
+                (file.origin == InputOrigin::ExchangeOutput ? measurement.value.exchange_fetch_ns : measurement.value.unknown_fetch_ns);
+            auto &fetch_bytes = file.origin == InputOrigin::CoordinatorSource ? measurement.value.source_bytes :
+                (file.origin == InputOrigin::ExchangeOutput ? measurement.value.exchange_bytes : measurement.value.unknown_bytes);
+            fetch_ns += elapsed;
+            if (succeeded) fetch_bytes += file.bytes;
+        };
+        if (!pipelined) {
             PhaseTimer phase{measurement.value.input_fetch_ns};
-            std::vector<ShuffleReadRequest> reads;
-            for (size_t i = 0; i < entry->request.files.size(); ++i) {
-                check_cancel();
-                if (!spec.inputs[i].uri.empty() || spec.inputs[i].empty || cached_inputs.count(static_cast<uint32_t>(i))) continue;
-                const auto digest = entry->request.broadcast_inputs.find(static_cast<uint32_t>(i));
-                reads.push_back({static_cast<uint32_t>(i), entry->request.files[i], folder / "inputs" / (std::to_string(i) + ".parquet"),
-                    digest == entry->request.broadcast_inputs.end() ? std::string{} : digest->second});
-            }
-            std::mutex measurements;
-            ShuffleReader{}.fetch_many(reads, read_budget, check_cancel, [&](uint32_t i, uint64_t elapsed, bool succeeded) {
-                std::lock_guard<std::mutex> lock(measurements);
-                const auto &file = entry->request.files[i];
-                auto &fetch_ns = file.origin == InputOrigin::CoordinatorSource ? measurement.value.source_fetch_ns :
-                    (file.origin == InputOrigin::ExchangeOutput ? measurement.value.exchange_fetch_ns : measurement.value.unknown_fetch_ns);
-                auto &fetch_bytes = file.origin == InputOrigin::CoordinatorSource ? measurement.value.source_bytes :
-                    (file.origin == InputOrigin::ExchangeOutput ? measurement.value.exchange_bytes : measurement.value.unknown_bytes);
-                const auto destination = folder / "inputs" / (std::to_string(i) + ".parquet");
-                fetch_ns += elapsed;
-                if (succeeded) {
-                    fetch_bytes += file.bytes; // Completed logical fetch only, not failed partial transfers.
-                    spec.inputs[i].path = destination;
-                }
-            });
+            ShuffleReader{}.fetch_many(reads, read_budget, check_cancel, finished);
         }
         write_task_spec(folder / "execution.task", spec);
         auto executor = node->open_task();
@@ -806,8 +805,28 @@ struct WorkerServer::Impl {
         resource_record.close();
         require(bool(resource_record), "cannot record task resource settings");
         {
+            // Attribute only unhidden pipeline wait to fetch. Keep the outer
+            // attempt phases disjoint even though per-file reads overlap compute.
+            uint64_t pipeline_ns = 0, consume_ns = 0;
+            struct PipelineAccounting {
+                WorkerTimings &value;
+                uint64_t &pipeline, &consume;
+                ~PipelineAccounting() {
+                    const auto wait = pipeline - consume;
+                    value.input_fetch_ns += wait;
+                    value.task_execute_ns -= wait;
+                }
+            } accounting{measurement.value, pipeline_ns, consume_ns};
             PhaseTimer phase{measurement.value.task_execute_ns};
-            node->execute(spec, *executor);
+            TaskInputPipeline pipeline;
+            if (pipelined) pipeline = [&](const TaskInputConsumer &consume) {
+                PhaseTimer pipeline_phase{pipeline_ns};
+                ShuffleReader{}.fetch_pipeline(reads, read_budget, check_cancel, finished, [&](uint32_t i) {
+                    PhaseTimer compute_phase{consume_ns};
+                    consume(spec.inputs[i]);
+                });
+            };
+            node->execute(spec, *executor, pipeline);
         }
         auto result = accept_result(spec);
         if (!entry->request.native_write.empty()) {

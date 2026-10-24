@@ -93,17 +93,17 @@ WorkerTimings NetworkClient::timings() {
     std::istringstream in(rpc(endpoint_, timeout_ms_, timings_command, ""));
     std::string magic, version, count, total, fetch, execute, publish;
     require(bool(in >> magic >> version >> count >> total >> fetch >> execute >> publish) &&
-        magic == "CSPARK_WORKER_TIMINGS" && (version == "1" || version == "2" || version == "3" || version == "4"), "bad timings response");
+        magic == "CSPARK_WORKER_TIMINGS" && (version == "1" || version == "2" || version == "3" || version == "4" || version == "5"), "bad timings response");
     WorkerTimings result{integer(count, UINT64_MAX), integer(total, UINT64_MAX), integer(fetch, UINT64_MAX),
         integer(execute, UINT64_MAX), integer(publish, UINT64_MAX)};
-    if (version == "2" || version == "3" || version == "4") {
+    if (version == "2" || version == "3" || version == "4" || version == "5") {
         std::string source_ns, exchange_ns, unknown_ns, source_bytes, exchange_bytes, unknown_bytes;
         require(bool(in >> source_ns >> exchange_ns >> unknown_ns >> source_bytes >> exchange_bytes >> unknown_bytes), "missing classified timings");
         result.source_fetch_ns = integer(source_ns, UINT64_MAX); result.exchange_fetch_ns = integer(exchange_ns, UINT64_MAX);
         result.unknown_fetch_ns = integer(unknown_ns, UINT64_MAX); result.source_bytes = integer(source_bytes, UINT64_MAX);
         result.exchange_bytes = integer(exchange_bytes, UINT64_MAX); result.unknown_bytes = integer(unknown_bytes, UINT64_MAX);
     } else result.unknown_fetch_ns = result.input_fetch_ns;
-    if (version == "3" || version == "4") {
+    if (version == "3" || version == "4" || version == "5") {
         std::string user, system;
         require(bool(in >> user >> system), "missing process CPU counters");
         result.process_user_ns = integer(user, UINT64_MAX);
@@ -111,10 +111,12 @@ WorkerTimings NetworkClient::timings() {
         result.process_cpu_available = true;
     }
     finish(in);
-    // v4 classified counters sum per-input elapsed time across at most four
-    // parallel prefetch readers. The outer phase remains a wall-clock counter.
-    const auto fetch_limit=version=="4" ?
-        (result.input_fetch_ns>UINT64_MAX/4?UINT64_MAX:result.input_fetch_ns*4) : result.input_fetch_ns;
+    // v5 also permits downloads hidden behind execution. Outer phases remain
+    // disjoint; classified counters are elapsed sums from at most four readers.
+    const auto fetch_wall = version == "5" ? result.input_fetch_ns +
+        std::min(result.task_execute_ns, UINT64_MAX - result.input_fetch_ns) : result.input_fetch_ns;
+    const auto fetch_limit = (version == "4" || version == "5") ?
+        (fetch_wall > UINT64_MAX/4 ? UINT64_MAX : fetch_wall*4) : fetch_wall;
     require(result.source_fetch_ns <= fetch_limit && result.exchange_fetch_ns <= fetch_limit - result.source_fetch_ns &&
         result.unknown_fetch_ns <= fetch_limit - result.source_fetch_ns - result.exchange_fetch_ns, "invalid classified fetch timings");
     require(result.input_fetch_ns <= result.total_ns && result.task_execute_ns <= result.total_ns - result.input_fetch_ns &&
