@@ -1,6 +1,6 @@
 # 当前源码与构建模块
 
-本页记录 2026-10-23 P05 后的现有代码归属，不定义新的服务能力或演进路线。目标职责以[标准架构](design/README.md)为准；本页中的目录、构建库和进程不是一一对应关系。
+本页按 2026-10-24 main `2ee0ae2` 核对现有代码归属，不定义新的服务能力或演进路线。目标职责以[标准架构](design/README.md)为准；本页中的目录、构建库和进程不是一一对应关系。
 
 ## 现有角色
 
@@ -14,7 +14,7 @@
 | compute-master：恢复 | `src/master/recovery/`、`master/{attempt_checkpoint,coordinator_checkpoint}.hpp` | Attempt 检查点、查询围栏、输入固定与发布恢复 |
 | compute-worker | `src/worker/`、`include/cspark/worker/` | 注册心跳、任务服务、输入准备、固定/共享资源策略、DuckDB 实例与任务连接、输出发布和清理 |
 | Catalog | `src/catalog/`、`include/cspark/catalog/` | 当前 SQLite 元信息及条件提交服务，保留已有写入状态和引用记录 |
-| 现有事务实现 | `src/transaction/`、`include/cspark/transaction/` | append/overwrite、提交确认、恢复、回收及文件发布辅助；未新增独立 TM 服务 |
+| 现有事务实现 | `src/transaction/`、`include/cspark/transaction/` | 自有内部表事务、既有 append/overwrite、提交确认、恢复、回收及文件发布；独立 Iceberg 服务见下文 |
 | 程序入口与组合 | `src/cli/`、`include/cspark/cli/` | 命令行组装、编译与 lowering 的组合调用、查询输出与表提交恢复的衔接 |
 
 `WorkerNode` 是节点内执行核心，`WorkerServer` 才是完整任务服务。`worker/client.hpp` 是远程调用接口，其构建库不链接 Worker 服务或 DuckDB。master 使用这个客户端，不依赖 Worker 实现。
@@ -74,7 +74,7 @@ CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 及 PG 
 - `master/planning.hpp` 与公共 `plan/{plan,dataset}.hpp`：保留当前计划生成接口和值定义，工作定义不引入 Worker 运行状态。来源适配经 `table/table.hpp` 读取 Parquet footer 的逐文件/行组元数据，公共 `plan/logical.hpp` 只承载值；master 规划不直接调用 DuckDB。
 - Parquet 源范围值由公共 `protocol/task.hpp` 承载，`plan/plan.hpp` 引用；规划生成与恢复核对属于 master，固定 DuckDB 的范围关系绑定属于 Worker。范围保存计划 v5/Task v3，节点 inventory 与 Registry 准入要求 task_protocol 3，避免旧节点忽略范围。
 - 小分区合并候选生成位于 master/planning，消费 master 的完整 Materialization 值并输出计划/输入映射及 generation/Attempt 来源；不进行输出选择或绕过查询协调激活计划。
-- 消费合并由 Coordinator 的 DAG 准备回调激活，recovery/execution_context 持久发布并重放 result-coalescing.plan；原 execution.plan 保留。Tracker/lifecycle 仅在整条修改链无尝试/输出时接纳新任务集合。当前支持无分支单输入 Shuffle 聚合及双侧 Hash 等值 Join，与后续纯逐行 Narrow 链同步重映射；复杂后续操作与倾斜仍待补齐。
+- 消费合并由 Coordinator 的 DAG 准备回调激活，recovery/execution_context 持久发布并重放 result-coalescing.plan；原 execution.plan 保留。Tracker/lifecycle 仅在整条修改链无尝试/输出时接纳新任务集合。当前已接单输入/成对合并、运行时右广播、单侧及双侧倾斜拆分和直接消费者引用展开，并持久重放有界多阶段决策链。新 Join 聚合计划保留独立物化边界；历史融合聚合计划仍拒绝倾斜拆分，具体适用条件见规划校验和[当前进展](development/README.md)。
 - 双侧 Join 规划同属 master/planning，Coordinator 按局部 Join 子树输入端口取得左右 Materialization；journal v3 分别核对两侧 generation/Attempt，并在恢复时从两组原回执重放，继续读取单源 v1/v2。
 - 广播来源证明由公共 Remote v7 携带索引/摘要，master 从 Broadcast 端口和 OutputTracker 派生；恢复核对原计划读取种类与选中回执。worker/shuffle_io 的 BroadcastInputCache 负责经校验 payload 的并发归并、字节/条目预算和租约，WorkerServer 按既有查询围栏回收；通用 transport 不解释广播或输出权威。
 - `master/{query_service,coordinator}.hpp`：保留查询接纳、执行、取消及结果接口；`materialization.hpp` 保留已选择输出的有效性与引用状态。
@@ -96,12 +96,12 @@ CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 及 PG 
 
 共享调度诊断见 `cluster-diagnostics`、服务目录 `scheduling.log` 和查询目录 `stages.log` / `events.log`；终态查询可显式 `cluster-release`。AQE、公平池、推测执行、自动扩缩容与 master HA 未实现。
 
-## 本轮保留的实现形态
+## 当前保留的实现形态
 
 - 常驻 PG frontend 与默认计划型 Coordinator 已接通；Coordinator 从 CLI 注入固定来源解析器，不重新编译自有计划。旧 SQL 回调仅显式兼容模式安装，历史私有 PG 仅 debug fixture。
 - master Query 管理幂等计划提交、消费租约、类型化结果游标与清理；结果读取使用 master 独立 DuckDB 连接，frontend 仅消费有界批次。
 - 正常阶段推进在 `master/query/dag_scheduler.cpp`，资源竞争在 `master/scheduling/task_scheduler.cpp`，TaskSet 内运行处理在 `task_set_manager.cpp`，RPC 在 `scheduler_backend.cpp`。依赖恢复决策在 DAGScheduler，StageOutputTracker 管理输出事实，Coordinator 衔接 Worker 元信息恢复核验及最终文件交付；没有新增独立服务进程。
-- Coordinator 的中间输出镜像和最终 DuckDB 结果计算保留。`NetworkServer` 只提供通用文件服务，不据此新增独立 Shuffle 角色。
+- 中间输出由 Worker 直传，Coordinator 保存原 Worker、Manifest 和摘要；输出丢失交 DAG 重算，不创建 Master 中间镜像。普通 PG 结果走远端分区保留、按需完整分区暂存及 DuckDB 有界读取；兼容结果入口另行保留。`NetworkServer` 提供通用文件服务，尚无独立 Shuffle 服务。
 - Catalog 中已有 Prepared/Committed/Aborted 写入状态、文件回执和引用记录保留；现有事务和 Iceberg 逻辑保留，不据目录整理宣称完成目标 TM。
 - TableFormat、Scan 和 FileIO 仍共处现有 `table/` 模块；执行器与存储适配的公共使用关系保留。
 

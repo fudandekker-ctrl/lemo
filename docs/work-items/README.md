@@ -4,24 +4,23 @@
 
 ## 交付索引
 
-进行中的整体目标：[批处理 SQL 分布式执行主链路](distributed-batch-execution.md)，起点 `8672ead`；只写代码及核对源码/差异，未启动构建或测试。逐片完成后在该记录交接。
+截至 2026-10-24，main `2ee0ae2` 已纳入[批处理 SQL 分布式执行主链路](distributed-batch-execution.md)、范围源文件复用和[流水化 P1](input-compute-pipeline.md)。主链路 42 项分次通过、源复用 10 个具名检查及 P1 最终 9/9 的证据与 main 一致制品复用见[验证记录](distributed-batch-validation.md)，不声明当前 main 全仓重验。下一片 P2 及当前任务见[开发进展](../development/README.md)。历史卡中的“未测试/未合并”属于当时制品，不作为当前状态。
 
 | 切片 | 范围 | 交付与证据 |
 |---|---|---|
+| 分布式批处理与 main 集成 | 调度、扫描、Shuffle、AQE、Join 和结果交付 | [实施](distributed-batch-execution.md)、[验证与集成](distributed-batch-validation.md) |
+| 输入流水化 P1 | 单输入逐行片段的就绪文件消费 | [计划与 9/9 验收](input-compute-pipeline.md)，P2—P5 待完成 |
 | E04 | Worker 固定配额、原生共享及资源在线更新 | [交付](E04-worker-resource-policies.md)、[验证记录](E04-validation.json) |
-
 | 本地 Iceberg/Hudi 外部目录 | 挂接、发现、描述、刷新、卸载及只读围栏 | [实现与验证](external-catalog.md)；首轮 54/56，两项定向复验通过，独立服务 2/2 |
 | 元信息对象模型首段 | v1 兼容、统一描述、内部 Iceberg 提供者及旧目录保留 | [实现与验证](metadata-object-model.md)；首轮 54/55，路径环境修正后受影响项 1/1，独立服务 2/2 |
-
-| T05 | Catalog 两层引用索引复用及旧事务兼容 | [实现记录](T05-reference-groups.md)，编译及静态检查，未运行测试 |
-| T04 | 内部快照 manifest 分层与复用 | [实现记录](T04-internal-manifests.md)，编译及静态检查；未运行测试 |
-| T03 | 并发 append 自动重试，overwrite 严格冲突 | [实现记录](T03-append-retry.md)，编译/静态检查；用户要求暂不运行测试 |
+| T05 | Catalog 两层引用索引复用及旧事务兼容 | [实现记录](T05-reference-groups.md)，初交付仅编译/静态检查；后续组合验收见[集成记录](transactions-direct-integration.md) |
+| T04 | 内部快照 manifest 分层与复用 | [实现记录](T04-internal-manifests.md)，初交付仅编译/静态检查；后续组合验收见[集成记录](transactions-direct-integration.md) |
+| T03 | 并发 append 自动重试，overwrite 严格冲突 | [实现记录](T03-append-retry.md)，初交付仅编译/静态检查；后续组合验收见[集成记录](transactions-direct-integration.md) |
 | T02 | 常驻 PG 内部表读写 | [交付](T02-resident-internal-tables.md)、[验证](T02-validation.json)，完整 57/58 + 原码单项复验 1/1，既有调度断言保留 |
 | T01 | 内部 Parquet 表自有事务 | [设计与交付](T01-internal-transactions.md)、[验证](T01-validation.json)，完整回归 57/57 |
-
-| Worker 输出失效 | 实例/注册失效通知、整批撤销、按需补算；未运行测试 | [实现记录](worker-output-loss.md) |
-| S05 Worker 直传 | 移除 Master 中间输出镜像、元数据确认与丢失重算；未运行测试 | [实现记录](S05-worker-exchange.md) |
-| S04 Shuffle 交接 | 查询级布局/释放、BlockResolver、文件 Reader 和直接 Writer 接口；未运行测试 | [实现记录](S04-shuffle-handoff.md) |
+| Worker 输出失效 | 实例/注册失效通知、整批撤销、按需补算；后续验收见[集成记录](transactions-direct-integration.md) | [实现记录](worker-output-loss.md) |
+| S05 Worker 直传 | 移除 Master 中间输出镜像、元数据确认与丢失重算；后续验收见[集成记录](transactions-direct-integration.md) | [实现记录](S05-worker-exchange.md) |
+| S04 Shuffle 交接 | 查询级布局/释放、BlockResolver、文件 Reader 和直接 Writer 接口；后续主链路验收见[验证记录](distributed-batch-validation.md) | [实现记录](S04-shuffle-handoff.md) |
 | S03 输出跟踪 | 查询级有效输出、位置/摘要/版本、统一输入查询与精确失效 | [实现与验证](S03-output-tracker.md) |
 | Worker 直接输出 | LocalPlan 结果批次直接分桶写 Parquet，保留任务发布与取消 | [范围与验证](worker-direct-output.md) |
 | B00 | 原始交接基线及复现环境 | [基线](baseline.md)、[验证记录](baseline-validation.json) |
@@ -55,9 +54,9 @@
 
 状态以各交付记录及对应制品为准。历史测试成功不自动覆盖当前工作区，回环 TCP 或 VM 验证不代表物理多主机、规模容量或性能验证。
 
-## 新实现任务
+## 后续任务与历史实施入口
 
-- [多查询推进与全局任务调度](global-task-scheduling.md)：代码交付，基线 `3b46712`；Spark 4.0.1 源码对照、共享调度和有界异步验收；用户要求只写代码，前段聚焦证据不覆盖末端未编译/未测改动。
+- [多查询推进与全局任务调度](global-task-scheduling.md)：代码交付，基线 `3b46712`；Spark 4.0.1 源码对照、共享调度和有界异步验收；初始代码阶段按要求未测试，后续已随主链路验证并合入 main；实际失败、修复、选中范围与证据复用见[验证记录](distributed-batch-validation.md)。
 
 当前工作、下一步、待办和阻塞统一维护于[开发进展](../development/README.md)。本节保留交付背景与任务制定规则，具体新任务从进展入口链接至对应任务卡。
 
@@ -72,7 +71,7 @@ M02 已完成并纳入上表；[原始任务卡](M02-master-worker-compute.md)�
 ## 开源表原型
 
 - [Hudi COW 与无事务表](open-table-prototype.md)：main `a6f6530` 上的独立原型；当前验证以记录为准，不表示完整生态兼容。
-- [开源表读取与恢复补强](open-table-hardening.md)：原生 Hudi 文件直接扫描、真实进程退出恢复与归档提交确认；分布式 Writer 仅评估。
+- [开源表读取与恢复补强](open-table-hardening.md)：原生 Hudi 文件直接扫描、真实进程退出恢复与归档提交确认；后续 Writer 交付见下项。
 
 - [Hudi 分布式原生 Writer](hudi-distributed-writer.md)：同机共享目录、原生句柄写入、既有 Attempt 选择与原生统一提交；验证结果以交付记录为准。
 

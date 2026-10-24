@@ -12,8 +12,9 @@
 - 常驻 Coordinator 默认接受自有计划，沿用 Worker 注册、共享调度和 Query 生命周期；固定 Catalog 来源、有界分批、幂等提交/取批、取消围栏及消费租约已经接通。部署与边界见[常驻 PG frontend](docs/resident-frontend.md)，协议见[frontend–master](docs/frontend-master-protocol.md)。
 - 常驻 Worker 默认共享一个 DuckDB 实例，也支持每槽位独立实例的固定配额；任务使用独立连接，资源参数可在线更新，模式切换 drain 后原地重建。实例预算、可选 spill 上限、取消及清理边界见[Worker 说明](docs/worker.md)、[E02](docs/work-items/E02-result.md) 和 [E03](docs/work-items/E03-result.md)。
 - 已完成带 Schema、多输入多输出的 Dataset/Operator 计算图、窄依赖 Stage 合并、独立 Exchange 布局、Worker 原生 DuckDB 局部计划和同图故障恢复。见 [M02 交付与 39 项验收](docs/work-items/M02-result.md)。
-- 已有任务重试、输出验收、物化统计和受限恢复能力；在线 AQE 与独立 Shuffle 服务不在本轮范围。现有网络执行仍保留 Coordinator 输出镜像，见[网络协议](docs/network.md)。
-- 现有 Catalog、固定快照扫描和 local/S3 表写入 API 保留；它们不代表目标中的 Doris 设计和 Iceberg 事务库接入已经完成，也不代表 SQL INSERT 已接通。见[Catalog](docs/catalog.md)、[扫描](docs/scan-planning.md)、[写入接口](docs/iceberg-writing.md)。
+- 已接通全局 FIFO、有界异步任务推进、事件式依赖修复和受限 AQE，包括小分区合并、倾斜拆分、运行时右广播及多阶段决策恢复。中间输出由 Worker 直传，Master 保存选中身份与摘要，不保留中间输出镜像；独立 Shuffle 服务尚未实现。当前范围与验收见[开发进展](docs/development/README.md)和[分布式执行验证](docs/work-items/distributed-batch-validation.md)。
+- 普通 PG 查询使用远端分区结果保留和按需分区暂存，经有界游标返回；Worker 单输入逐行 Input/Filter/Project 已支持就绪文件消费。仍以完整文件为单位，输入暂存仍整任务预留，聚合/Join 流水化与性能验收待完成，见[流水化计划](docs/work-items/input-compute-pipeline.md)。
+- 现有 Catalog、固定快照扫描和 local/S3 表写入 API 保留；旧 Catalog API、独立 Iceberg 服务与自有内部表分别保留各自支持边界；PG 仅开放注册内部表的受限自动提交 INSERT SELECT，不能外推为通用 DML 或完整 Doris/Iceberg 能力。见[Catalog](docs/catalog.md)、[扫描](docs/scan-planning.md)、[写入接口](docs/iceberg-writing.md)。
 
 当前能力以对应入口说明及[交付记录](docs/work-items/README.md)为准。底层 Join/写入 API 的存在不等于统一 SQL 支持。历史验收只证明对应制品，物理多主机、规模容量、生产可用性和性能优势未据此得到证明。
 
@@ -63,6 +64,7 @@ PG 使用原生密码文件/认证与表权限，默认 SCRAM；不在每次查�
 
 ## 文档
 
+- [开发进展](docs/development/README.md)：当前 main 状态、下一步和验收边界。
 - [架构与模块边界](docs/design/README.md)：已确认目标，供设计和实施交接。
 - [当前源码与构建模块](docs/modules.md)：现有角色的代码归属、公共基础模块、依赖及保留的实现边界。
 - [使用与协议索引](docs/README.md)：SQL、集群、Worker、存储、恢复、控制台与基准说明。
@@ -73,6 +75,6 @@ PG 使用原生密码文件/认证与表权限，默认 SCRAM；不在每次查�
 
 ## 全 C++ Catalog / transaction-manager
 
-新 `cspark-metadata` 独立服务直接复用 iceberg-cpp，提供本地无分区 Iceberg v2 的固定快照读取、append/overwrite、原子提交回执、封存输出恢复和显式安全回收。入口包括 `metadata-create`、`metadata-sql --write append|overwrite`、`metadata-resume`，常驻 master 可通过 `--metadata` 接入。先运行 `python3 scripts/bootstrap_iceberg.py --compiler /opt/homebrew/opt/llvm/bin/clang++`，再构建主程序。正常 SELECT 编译仍连接 resident PG；PG 协议直接 INSERT 尚未开放。构建、使用、恢复及已验证边界见 [Catalog/TM](docs/iceberg-cpp.md)。
+新 `cspark-metadata` 独立服务直接复用 iceberg-cpp，提供本地无分区 Iceberg v2 的固定快照读取、append/overwrite、原子提交回执、封存输出恢复和显式安全回收。入口包括 `metadata-create`、`metadata-sql --write append|overwrite`、`metadata-resume`，常驻 master 可通过 `--metadata` 接入。先运行 `python3 scripts/bootstrap_iceberg.py --compiler /opt/homebrew/opt/llvm/bin/clang++`，再构建主程序。正常 SELECT 编译仍连接 resident PG；该 Iceberg 服务路径尚未开放 PG 直接 INSERT，自有内部 Parquet 表的 PG INSERT SELECT 走另一事务入口。构建、使用、恢复及已验证边界见 [Catalog/TM](docs/iceberg-cpp.md)。
 
 常驻 PG 支持 Extended Query 和 SQL PREPARE/EXECUTE 外部参数；类型、表达式位置及拒绝边界见[外部参数说明](docs/resident-frontend.md#外部参数)。各 Portal 独立绑定，业务执行继续绕过 PG Executor/CustomScan。

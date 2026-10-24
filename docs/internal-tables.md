@@ -96,7 +96,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCSPARK_PG_FRONTEND_DEPS=
 
 T02 验证：正常常驻 PG 链路通过；完整回归首轮 57/58，唯一既有调度断言原码单项复验 1/1 通过，失败记录保留。首版与本次交付证据分别记录，不能把 57/58 写成完整全绿。
 
-## 并发 append（T03，尚未运行测试）
+## 并发 append（T03）
 
 append 在明确的版本冲突后自动刷新最新表头，复用同一 operation 和已经选定的 Parquet 文件，再提交新候选；不重算查询。两个从相同版本开始的追加可以依次提交。查询输入仍是原固定快照，包括读取自身再追加的语句。
 
@@ -104,9 +104,9 @@ overwrite 保持严格基准检查。overwrite 先提交时，后来的 append �
 
 每次 seal/commit 最多 8 次刷新，commit 退避 10–320ms；单 operation 累计最多 64 轮。耗尽返回冲突（PG 为 40001），仍可使用原 operation 查询状态、恢复或显式放弃。网络/存储错误保持结果未知，不自动换身份、放弃或删除。恢复命令不变，禁止通过重新运行 SQL 代替原操作确认。
 
-操作目录增加不可变 retry-N.txt 与 snapshot-retry-N.txt。日志保留，只有确认 Aborted 且满足原回收围栏的已确认 metadata/数据才能回收。当前改动仅完成编译及静态检查，用户要求本轮不执行测试；T01/T02 的历史测试结果不覆盖 T03。
+操作目录增加不可变 retry-N.txt 与 snapshot-retry-N.txt。日志保留，只有确认 Aborted 且满足原回收围栏的已确认 metadata/数据才能回收。初次交付仅编译及静态检查，未执行测试；后续 T03—T05 已纳入 `60d29bc` 组合验收，主仓库 68/68、独立服务 2/2，原始失败与修复见[集成记录](work-items/transactions-direct-integration.md)。该历史证据不代表当前 HEAD 重验。
 
-## Manifest 快照（T04，未运行测试）
+## Manifest 快照（T04）
 
 新操作写入 v2 快照：快照内嵌 manifest 索引，文件描述放入不可变 manifest-N.txt，每片最多 512 个新增 Parquet 文件。append 和追加重试复用旧 manifest；overwrite 只引用新清单。调用方式不变。
 
@@ -114,9 +114,9 @@ overwrite 保持严格基准检查。overwrite 先提交时，后来的 append �
 
 读取时核对 manifest 指纹、表身份、统计摘要和文件唯一性。缺失/损坏清单明确报错。回收继续依赖完整 Catalog 引用与原操作所有权；共享 manifest 不会归新操作回收。
 
-快照不再重复保存全量文件描述，但仍保存完整 manifest 索引；T04 的 Catalog 提交仍枚举全量文件并受 10000 引用/1 MiB 上限约束；T05 变化见下节。未实现 manifest 合并、分区裁剪、缓存、GC 或远程内部存储，也未测量性能收益。本轮仅编译及静态检查，没有执行测试。
+快照不再重复保存全量文件描述，但仍保存完整 manifest 索引；T04 的 Catalog 提交仍枚举全量文件并受 10000 引用/1 MiB 上限约束；T05 变化见下节。未实现 manifest 合并、分区裁剪、缓存、GC 或远程内部存储，也未测量性能收益。初次交付仅编译及静态检查，后续组合验收见上节链接。
 
-## Catalog 分层引用复用（T05，未运行测试）
+## Catalog 分层引用复用（T05）
 
 新 v2 事务将每个 manifest 的成员清单登记为不可变引用组；快照仅保存直接根和组关联。正常 append/rebase 复用旧组，仅新增文件登记新成员，不重新展开或逐快照复制旧成员。旧 manifest 首次接入新索引时需要一次完整校验。
 
@@ -126,4 +126,4 @@ overwrite 保持严格基准检查。overwrite 先提交时，后来的 append �
 
 Prepared/Committed 或历史快照引用的共享 group 与其数据成员均受回收保护。快照历史仍永久保留，没有新增 GC。服务与客户端需同步升级；不支持把新分层数据库交给不理解它的旧 Catalog/回收器。
 
-本轮只有编译和静态检查，新增回归用例未执行，代码已作为独立本地提交保存。
+初次交付只有编译和静态检查；后续已合入并完成组合验收，证据见上节的集成记录。
