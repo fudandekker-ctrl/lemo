@@ -1,4 +1,6 @@
 #include "cspark/master/planning.hpp"
+#include "cspark/master/relational_planning.hpp"
+#include "relational_fixture.hpp"
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/worker/local_plan.hpp"
@@ -12,6 +14,42 @@ namespace {
 void checked(bool b,int line) { if (!b) throw std::runtime_error("bound plan assertion failed at line "+std::to_string(line)); }
 #define check(...) checked((__VA_ARGS__),__LINE__)
 void rejects(const std::function<void()> &f) { try { f(); } catch (const std::exception &) { return; } throw std::runtime_error("bad bound plan accepted"); }
+void relational_boundaries() {
+    const auto plan=relational_join_fixture();const auto before=encode_bound_plan(plan);
+    BoundGraphView view(plan);check(view.order()==std::vector<uint32_t>({1,2,3,4}));
+    check(view.resolve(3,*view.node(3).expressions[0]).id==18);
+    check(view.field(4,81).name=="probe" && view.source(2).table=="right");
+    rejects([&]{view.field(4,18);});rejects([&]{view.node(900);});
+    auto bad=plan;bad.graph->operators.nodes.back().expressions[0]=
+        std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{},true,1,18,{},"v",0,{}});
+    rejects([&]{BoundGraphView invalid(bad);});
+    TableCatalog sources;for(const auto &r:plan.graph->sources)sources.emplace(r.table,TableDefinition({"/tmp/"+r.table},r.definition.schema));
+    const auto hash=plan_bound_graph(plan,sources,3,JoinStrategy::Auto);
+    const auto broadcast=plan_bound_graph(plan,sources,3,JoinStrategy::BroadcastRight);
+    check(encode_bound_plan(plan)==before && hash.bindings.size()==4 && broadcast.bindings.size()==4);
+    check(hash.bindings[2].decision.implementation==RelationalImplementation::HashJoin);
+    check(hash.bindings[2].decision.inputs[0].key_field==17 && hash.bindings[2].decision.inputs[1].key_field==17);
+    check(broadcast.bindings[2].decision.implementation==RelationalImplementation::BroadcastRightJoin);
+    check(broadcast.bindings[2].decision.inputs[0].distribution==DataDistribution::Preserve);
+    check(broadcast.bindings[2].decision.inputs[1].distribution==DataDistribution::Broadcast);
+    check(hash.bindings[3].fields.at(81)==81);
+    check(hash.graph.datasets.back().schema==view.node(view.result()).schema);
+    const auto &lowered=hash.graph.operators.back().computation.nodes.back();
+    check(lowered.expressions[0]->column_id==72 && lowered.expressions[1]->column_id==71);
+    sources["right"].schema[0].name="changed";rejects([&]{plan_bound_graph(plan,sources,3,JoinStrategy::Auto);});
+    // Whole-group aggregation, partial/merge and Global requirements are pure decisions.
+    auto aggregate=plan;auto &g=aggregate.graph->operators;
+    LocalPlanNode n;n.id=5;n.kind=LocalNodeKind::Aggregate;n.children={4};
+    n.schema={{95,"n",{},false}};n.aggregates={{LocalAggregateKind::CountStar,{}}};
+    g.nodes.push_back(n);g.outputs={{0,5,true}};BoundGraphView aggregated(aggregate);
+    const auto d=select_relational_implementation(aggregated,5,{{}},JoinStrategy::Auto);
+    check(d.implementation==RelationalImplementation::PartialMergeAggregate && d.output.partitioning==OutputPartitioning::Single);
+    n.id=6;n.kind=LocalNodeKind::Sort;n.children={5};n.aggregates.clear();
+    n.sort_keys={{std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{},false,0,95,{},"n",0,{}}),false,false}};
+    g.version=2;g.nodes.push_back(n);g.outputs={{0,6,true}};BoundGraphView sorted(aggregate);
+    check(select_relational_implementation(sorted,6,{d.output},JoinStrategy::Auto).inputs[0].distribution==DataDistribution::Preserve);
+    check(select_relational_implementation(sorted,6,{{}},JoinStrategy::Auto).inputs[0].distribution==DataDistribution::Gather);
+}
 void scan_grouping() {
     namespace fs = std::filesystem;
     const auto root = fs::temp_directory_path() / ("cspark-scan-groups-" + std::to_string(getpid()));
@@ -118,6 +156,7 @@ void scan_grouping() {
 }
 int main() {
     try {
+        relational_boundaries();
         scan_grouping();
         BoundPlan p; p.source_name = "orders";
         p.source_schema = {{11,"id",{},true},{29,"amount",{},true}};

@@ -48,7 +48,7 @@ Extended：Parse 保存 Query/CachedPlanSource；Bind 经 GetCachedPlan 取得�
 
 frontend 输出拥有关系语义的 C++ 公共计划；master 负责合法规则、物理属性、Exchange 与实现选择，再经现有 Dataset/RDD/Stage/Task 链路生成片段。当前 v4 复用 LocalPlan 的事实与长线逻辑/物理职责分开记录，演进契约见[标准设计](README.md#plan-evolution)。
 
-当前完整调用链、三层职责、字段映射以及首个 v4 Join 最小改造方案统一见[标准设计 3.2.1—3.2.4](README.md#plan-layering-current)。本次为源码核对和设计更新，尚未实施职责提取；前端继续沿现有 Portal/PlannedStmt → C 描述 → BoundPlan v4 路径，Query 直接关系图导出不作为首个 Join 切片的前置工作。公共关系图暂时复用 LocalPlan 存储不意味着前端承担 Task 分区/端口规划，也不意味着需要先另建一套 AST。
+当前完整调用链、三层职责、字段映射以及首个 v4 Join 最小改造方案统一见[标准设计 3.2.1—3.2.4](README.md#plan-layering-current)。`35efbac` 为只读设计阶段；后续长目标已实施关系视图/物理决策边界，实际状态见[进展](../work-items/architecture-evolution.md)。前端继续沿现有 Portal/PlannedStmt → C 描述 → BoundPlan v4 路径，Query 直接关系图导出不作为首个 Join 切片的前置工作。公共关系图暂时复用 LocalPlan 存储不意味着前端承担 Task 分区/端口规划，也不意味着需要先另建一套 AST。
 
 AQE 发生在 C++ master，使用当前有效物化结果及运行时统计修订未执行部分；不会回到 PG 执行 SQL、调用 JVM Catalyst，或让 DuckDB 改写全局分布。目标需要保留关系属性到物理子图/物化结果的对应；已有受限改写不能宣传为通用重规划。DuckDB 只在 Worker 内绑定任务边界输入和类型化局部计划，不需要 JNI，详见[物理重规划边界](README.md#adaptive-plan-evolution)。
 

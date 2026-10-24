@@ -1,5 +1,7 @@
 #include "cspark/master/coordinator.hpp"
 #include "cspark/master/planning.hpp"
+#include "cspark/master/relational_planning.hpp"
+#include "../plan/relational_fixture.hpp"
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/master/stage_statistics.hpp"
@@ -184,6 +186,32 @@ int main() {
             require(failed,"malformed typed table sink accepted");
         }
         WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker"); server.start();
+        {
+            const auto relation=relational_join_fixture();const auto unchanged=encode_bound_plan(relation);
+            const auto left=root/"rel-left.parquet",right=root/"rel-right.parquet",empty=root/"rel-empty.parquet";
+            db.query("COPY (SELECT k::BIGINT k,v::BIGINT v,g::BIGINT tag FROM (VALUES (1,10,1),(1,20,2),(1,10,1),(2,NULL,1),(NULL,30,1)) t(k,v,g)) TO "+sql_string(left.string())+" (FORMAT PARQUET)");
+            db.query("COPY (SELECT k::BIGINT k,v::BIGINT v,g::BIGINT tag FROM (VALUES (1,5,1),(1,7,2),(1,40,1),(1,5,1),(2,1,1),(NULL,2,1)) t(k,v,g)) TO "+sql_string(right.string())+" (FORMAT PARQUET)");
+            db.query("COPY (SELECT * FROM read_parquet("+sql_string(right.string())+") WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
+            const auto schema=relation.graph->sources.front().definition.schema;
+            for(bool no_rows:{false,true})for(auto strategy:{JoinStrategy::Shuffle,JoinStrategy::BroadcastRight}) {
+                const auto build=no_rows?empty:right;
+                TableCatalog tables{{"left",TableDefinition({left},schema)},{"right",TableDefinition({build},schema)}};
+                const auto chosen=plan_bound_graph(relation,tables,3,strategy);
+                const auto physical=compile_rdd_graph(plan_rdds(chosen.graph,3));size_t hashes=0,broadcasts=0;
+                for(const auto &stage:physical.stages)for(const auto &e:stage.exchanges){hashes+=e.kind==ExchangeKind::Hash;broadcasts+=e.kind==ExchangeKind::Broadcast;}
+                require(hashes==(strategy==JoinStrategy::Shuffle?2u:0u) && broadcasts==(strategy==JoinStrategy::BroadcastRight?1u:0u),"v4 selected distribution not present in actual Exchanges");
+                const auto expected="SELECT l.v,r.v,l.k FROM read_parquet("+sql_string(left.string())+") l JOIN read_parquet("+sql_string(build.string())+") r ON l.k=r.k AND l.tag=r.tag AND l.v>r.v";
+                require(db.query(expected).rows==(no_rows?0u:5u),"v4 fixture must prove duplicates, second equality and residual filtering");
+                NetworkCoordinator coordinator(root/(std::string("v4-")+(no_rows?"empty-":"nonempty-")+(strategy==JoinStrategy::Shuffle?"hash":"broadcast")),{server.endpoint()});
+                const auto result=coordinator.execute(physical);
+                const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+                require(db.query("("+actual+" EXCEPT ALL "+expected+") UNION ALL ("+expected+" EXCEPT ALL "+actual+")").rows==0,"v4 physical decision changed field provenance or Join row bag");
+                const auto result_stage=std::find_if(physical.stages.begin(),physical.stages.end(),[&](const auto &s){return s.id==physical.result_stage;});
+                require(result_stage!=physical.stages.end() && stage_output_schema(*result_stage,physical.result_port)==relation.graph->operators.nodes.back().schema,"v4 final output Schema changed");
+            }
+            require(encode_bound_plan(relation)==unchanged,"physical alternatives mutated the v4 relation");
+        }
+
         {
             const auto data=diamond_fixture(a,b);
             const auto local_rows=db.query(bind_local_output(data.operators.back().computation,{{0,{a.string(),b.string()},false},{1,{a.string(),b.string()},false}},0)).rows;
