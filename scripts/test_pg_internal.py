@@ -4,6 +4,7 @@ import argparse
 from collections import Counter
 import getpass
 import hashlib
+import json
 import os
 from pathlib import Path
 import shlex
@@ -77,10 +78,10 @@ def main():
         assert result.returncode == 0, (command, result.stdout, result.stderr)
         return result.stdout
 
-    def start(command, label):
+    def start(command, label, env=None):
         log = (root / f'{label}-{len(children)}.log').open('w')
         logs.append(log)
-        process = subprocess.Popen(list(map(str, command)), stdout=log, stderr=log)
+        process = subprocess.Popen(list(map(str, command)), stdout=log, stderr=log, env=env)
         children.append(process)
         for _ in range(750):
             assert process.poll() is None, Path(log.name).read_text()
@@ -147,17 +148,34 @@ def main():
         schema.write_text('2 11 "user_id" 0 0 0 1 29 "amount" 0 0 0 1\n')
         run([binary, 'internal-create', catalog_ep, warehouse, 'orders', 'create-orders', schema])
         source = root / 'source.parquet'
-        pq.write_table(pa.table({'user_id': pa.array([1, 2, None], pa.int64()),
-                                'amount': pa.array([10, None, 30], pa.int64())}), source)
+        source_second = root / 'source-second.parquet'
+        pq.write_table(pa.table({'user_id': pa.array([1, 2], pa.int64()),
+                                'amount': pa.array([10, None], pa.int64())}), source)
+        pq.write_table(pa.table({'user_id': pa.array([None], pa.int64()),
+                                'amount': pa.array([30], pa.int64())}), source_second)
         source_bag = Counter([(1, 10), (2, None), (None, 30)])
         with CommitFaultProxy(catalog_ep, after_commit=True) as native_proxy:
             native_proxy.dropped = True  # Arm only the specific native commit fault below.
             _, endpoint = start([binary, 'coordinator-serve', '127.0.0.1:0', root / 'master',
                                  '--catalog', native_proxy.endpoint, '--internal-warehouse', warehouse,
                                  '--internal-table', 'orders=orders', '--table', 'input=' + str(source), '--table', 'other=' + str(source),
+                                 '--table', 'input=' + str(source_second), '--table', 'other=' + str(source_second),
+                                 '--scan-max-bytes', '1',
                                  '--frontend-role', getpass.getuser(), '--frontend-role', 'native_writer',
                                  '--frontend-role', 'native_reader', '--consumer-lease-ms', '2500'], 'coordinator')
-            worker, _ = start([binary, 'join-worker', endpoint, '127.0.0.1:0', root / 'worker'], 'worker')
+            # One slot per Worker and two source partitions make both nodes
+            # eligible in the same TaskSet, even for this deliberately tiny bag.
+            worker_env = dict(os.environ, CSPARK_WORKER_SLOTS='1')
+            worker, worker_endpoint = start([binary, 'join-worker', endpoint, '127.0.0.1:0', root / 'worker'], 'worker', worker_env)
+            second_worker, second_endpoint = start([binary, 'join-worker', endpoint, '127.0.0.1:0', root / 'worker-second'], 'worker', worker_env)
+            assert worker.pid != second_worker.pid and worker_endpoint != second_endpoint
+            for _ in range(350):
+                members = run([binary, 'cluster-members', endpoint]).splitlines()[1:]
+                if len(members) == 2 and all(shlex.split(row)[4] == 'alive' for row in members):
+                    break
+                time.sleep(.02)
+            else:
+                raise AssertionError('two Workers did not register')
             master_proxy = Proxy(endpoint)
             password = root / 'password'
             password.write_text('native-test-password\n')
@@ -189,6 +207,12 @@ def main():
                     time.sleep(.02)
                 raise AssertionError('query consumption cleanup did not finish')
 
+            query('SET cspark.batch_rows=1')
+            assert Counter(map(tuple, query('SELECT user_id,SUM(amount) FROM business.input GROUP BY user_id'))) == Counter([
+                ('1', '10'), ('2', None), (None, '30')])
+            assert Counter(map(tuple, query('SELECT l.user_id,COUNT(*) FROM business.input l '
+                                           'JOIN business.other r ON l.user_id=r.user_id GROUP BY l.user_id'))) == Counter([
+                ('1', '1'), ('2', '1')])
             insert = 'INSERT INTO business.orders SELECT user_id,amount FROM business.input'
             probe = root / 'portal-probe'
             probe.mkdir()
@@ -303,7 +327,30 @@ def main():
             query('RESET ROLE')
             assert oracle() == expected
             empty_registry()
+            # Native PG, table publication and Shuffle must actually use both
+            # independent Workers, rather than merely registering a spare one.
+            worker_stats = {ep: json.loads(run([binary, 'worker-stats', ep]))
+                            for ep in (worker_endpoint, second_endpoint)}
+            for ep, counters in worker_stats.items():
+                assert all(counters[key] > 0 for key in
+                           ('completed_attempts', 'source_bytes', 'exchange_bytes', 'bytes_sent')), (ep, counters)
+            for row in run([binary, 'cluster-members', endpoint]).splitlines()[1:]:
+                fields = shlex.split(row)
+                assert fields[8:10] == ['0', '0'], fields
+            (root / 'multiprocess.json').write_text(json.dumps({
+                'topology': 'single_host_loopback', 'physical_multi_host': False,
+                'worker_pids': [worker.pid, second_worker.pid],
+                'worker_directories': [str(root / 'worker'), str(root / 'worker-second')],
+                'worker_stats': worker_stats,
+                'checks': ['native PG reads and INSERT SELECT', 'NULL and duplicate bag oracle',
+                           'both Workers execute and fetch source/exchange files',
+                           'table read after commit', 'empty query registry and zero reservations'],
+                'limitations': ['shared host and filesystem; no OS access isolation',
+                                'exchange_bytes measures logical consumption, not peer-only wire bytes']
+            }, indent=2) + '\n')
             # Cancel while no Worker is available: no table publication.
+            second_worker.kill()
+            second_worker.wait(timeout=10)
             worker.kill()
             worker.wait(timeout=10)
             time.sleep(.15)
