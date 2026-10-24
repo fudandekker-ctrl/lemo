@@ -60,9 +60,9 @@ int main(int argc, char **argv) {
                 cspark::CatalogClient catalog(catalog_server.endpoint());
                 cspark::ExecutionPlan plan;
                 cspark::PlanStage stage; stage.id = 0; stage.operation = cspark::TaskOperation::WriteTable;
-                stage.input_schema = stage.output_schema = cspark::raw_schema();
-                stage.local_sql = "SELECT 7::BIGINT AS user_id, 9::BIGINT AS amount";
-                for (uint32_t id = 0; id < 2; ++id) stage.tasks.push_back({id, {{{}, {}, {}, true}}, id, 0});
+                stage.legacy.input_schema = stage.legacy.output_schema = cspark::raw_schema();
+                stage.legacy.local_sql = "SELECT 7::BIGINT AS user_id, 9::BIGINT AS amount";
+                for (uint32_t id = 0; id < 2; ++id) stage.tasks.push_back({id, {{{}, {}, {}, true}}, {id, 0}});
                 plan.stages.push_back(stage); plan.result_stage = 0;
                 cspark::NetworkCoordinator coordinator(root / "query", {cspark::Endpoint::parse(address)});
                 bool rejected = false;
@@ -175,9 +175,9 @@ int main(int argc, char **argv) {
             cspark::RemoteTask task;
             task.spec.identity = {"publish", 0, 0, 0};
             task.spec.operation = cspark::TaskOperation::WriteTable;
-            task.spec.input_schema = task.spec.output_schema = cspark::raw_schema();
+            task.spec.legacy.input_schema = task.spec.legacy.output_schema = cspark::raw_schema();
             task.spec.inputs = {{{}, 0, {}, true}}; task.files.resize(1);
-            task.spec.local_sql = "SELECT 7::BIGINT AS user_id, 9::BIGINT AS amount";
+            task.spec.legacy.local_sql = "SELECT 7::BIGINT AS user_id, 9::BIGINT AS amount";
             task.spec.output_directory = root / "unused";
             task.publication = cspark::RemoteTableWrite{catalog_server.endpoint(), "write", argv[3]};
             task = cspark::decode_remote_task(cspark::encode_remote_task(task));

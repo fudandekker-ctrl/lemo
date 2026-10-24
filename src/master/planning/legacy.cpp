@@ -19,10 +19,10 @@ std::pair<Schema, Schema> schemas(TaskOperation op) {
 PlanStage source_stage(const std::vector<std::filesystem::path> &files, TaskOperation op, const std::string &sql) {
     require(!files.empty() && files.size() <= 10000, "invalid source file count");
     auto types = schemas(op);
-    PlanStage stage{0, op, types.first, types.second, sql, {}};
+    PlanStage stage{0, op, {types.first, types.second, sql}, {}};
     for (size_t i = 0; i < files.size(); ++i) {
         require(!files[i].empty(), "empty source path");
-        stage.tasks.push_back({static_cast<uint32_t>(i), {{std::filesystem::absolute(files[i]).lexically_normal(), {}}}, 0, 0});
+        stage.tasks.push_back({static_cast<uint32_t>(i), {{std::filesystem::absolute(files[i]).lexically_normal(), {}}}, {0, 0}});
     }
     return stage;
 }
@@ -41,10 +41,10 @@ ExecutionPlan aggregate_plan(const std::vector<std::filesystem::path> &inputs, u
     plan.partition_count = partitions; plan.result_stage = 1;
     plan.stages.push_back(source_stage(inputs, TaskOperation::PartialSum, map_sql.empty() ?
         "SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS partial_sum FROM input GROUP BY user_id" : map_sql));
-    PlanStage reduce{1, TaskOperation::FinalSum, partial_sum_schema(), total_schema(),
-                     "SELECT user_id, SUM(partial_sum) AS total FROM input GROUP BY user_id", {}};
+    PlanStage reduce{1, TaskOperation::FinalSum, {partial_sum_schema(), total_schema(),
+                     "SELECT user_id, SUM(partial_sum) AS total FROM input GROUP BY user_id"}, {}};
     for (uint32_t p = 0; p < partitions; ++p) {
-        PlanTask task{p, {}, p, 0};
+        PlanTask task{p, {}, {p, 0}};
         for (const auto &source : plan.stages[0].tasks) task.inputs.push_back({{}, ProducerPartition{0, source.id, p}});
         reduce.tasks.push_back(std::move(task));
     }
@@ -61,11 +61,11 @@ ExecutionPlan inner_join_plan(const std::vector<std::filesystem::path> &left,
     ExecutionPlan plan;
     plan.partition_count = partitions; plan.result_stage = 1;
     plan.stages.push_back(source_stage(files, TaskOperation::PartitionRows, "SELECT user_id, amount FROM input"));
-    PlanStage join{1, TaskOperation::InnerJoin, raw_schema(), joined_schema(),
+    PlanStage join{1, TaskOperation::InnerJoin, {raw_schema(), joined_schema(),
         "SELECT l.user_id, l.amount AS left_amount, r.amount AS right_amount FROM left_input l "
-        "INNER JOIN right_input r ON l.user_id = r.user_id", {}};
+        "INNER JOIN right_input r ON l.user_id = r.user_id"}, {}};
     for (uint32_t p = 0; p < partitions; ++p) {
-        PlanTask task{p, {}, p, static_cast<uint32_t>(left.size())};
+        PlanTask task{p, {}, {p, static_cast<uint32_t>(left.size())}};
         for (const auto &source : plan.stages[0].tasks) task.inputs.push_back({{}, ProducerPartition{0, source.id, p}});
         join.tasks.push_back(std::move(task));
     }

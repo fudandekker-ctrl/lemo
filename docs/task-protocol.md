@@ -19,6 +19,14 @@ M02 新增 `CSPARK_TASK 2` 与 `operation local_plan`；旧 SQL 任务仍按 v1 
 
 Worker 在临时目录中执行全部输出根，再发布一份完整清单及整个目录；后一个根失败会删除此前产生的全部候选输出，不产生成功清单。WorkerServer 仅在所有对象登记成功后返回 succeeded；查询释放按完整 Attempt 前缀清理所有端口。Task v2 / Result v2 不与 v1 操作混用，未知版本在执行前拒绝；v1 资料仍走原有恢复路径。Worker inventory 的 `task_protocol=3` 表示支持 Task v1/v2/v3，新 master 集群准入要求 3，旧 Worker 须升级。远程封装支持 v1–v7，托管节点能力须为 Remote 7。
 
+## 内存契约与兼容计算
+
+正常 Task 的计算契约是 `local_plan`、`input_ports` 和 `output_ports`；输入定位、Task/Attempt 身份及输出目录与计算分开。历史 SQL、左右输入边界、单 Schema、分区键和旧分区参数集中在 `TaskSpec::legacy`（`LegacyTaskComputation`）。正常片段要求该载荷为空；其中分区数 2 是旧内存默认值，不参与正常端口布局。非默认旧分区数或非零旧输出分区也会拒绝，避免编码时静默丢弃。
+
+Worker 的 `fragment_execution.cpp` 仅接收局部计划、绑定输入和端口布局，不接收旧算子枚举或 SQL 载荷。`legacy_task_execution.cpp` 处理 v1 SQL 兼容任务及当前 WriteTable；`task_execution.cpp` 统一管理输入准备、取消、临时目录、完整 Manifest 和原子目录发布。调度器继续按任务身份及依赖工作。
+
+这是源码契约整理，不改变 Task/Result/Remote 的线格式或能力版本。历史任务继续按原版本解码；现有 WriteTable 仍是表发布交接，尚未迁移为通用片段输出目的地。实现和验证见[本轮记录](work-items/task-computation-contract.md)。
+
 ## Parquet 范围任务 v3
 
 广播来源证明由外层 Remote v7 承载，不改变 Task v3 的行号范围语义，见下节。

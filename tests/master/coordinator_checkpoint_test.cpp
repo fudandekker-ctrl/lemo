@@ -39,13 +39,13 @@ int main(int argc, char **argv) {
         check(fs::create_directory(root), "test directory exists");
         rejects([&] { QueryDirectoryLease missing(root, "q", false); });
         ExecutionPlan plan;
-        PlanStage stage; stage.operation = TaskOperation::ScanProject; stage.output_schema = raw_schema();
-        stage.local_sql = "SELECT * FROM input";
-        stage.tasks = {{7, {{{}, {}, "s3://bucket/data.parquet", false}}, 0, 0}};
+        PlanStage stage; stage.operation = TaskOperation::ScanProject; stage.legacy.input_schema = cspark::raw_schema(); stage.legacy.output_schema = raw_schema();
+        stage.legacy.local_sql = "SELECT * FROM input";
+        stage.tasks = {{7, {{{}, {}, "s3://bucket/data.parquet", false}}, {0, 0}}};
         plan.stages = {stage};
         RemoteTask request; request.spec.identity = {"q", 0, 7, 2};
-        request.spec.operation = stage.operation; request.spec.local_sql = stage.local_sql;
-        request.spec.input_schema = stage.input_schema; request.spec.output_schema = stage.output_schema;
+        request.spec.operation = stage.operation; request.spec.legacy.local_sql = stage.legacy.local_sql;
+        request.spec.legacy.input_schema = stage.legacy.input_schema; request.spec.legacy.output_schema = stage.legacy.output_schema;
         request.spec.output_directory = "/network/output";
         request.spec.inputs = {{{}, 0, "s3://bucket/data.parquet", false}};
         request.files = {{}};
@@ -131,7 +131,7 @@ int main(int argc, char **argv) {
         const auto lineage_root = root / "lineage"; fs::create_directory(lineage_root);
         auto lineage_plan = plan;
         auto consumer_stage = stage; consumer_stage.id = 1;
-        consumer_stage.tasks = {{9, {{{}, ProducerPartition{0, 7, 0}, {}, false}}, 0, 0}};
+        consumer_stage.tasks = {{9, {{{}, ProducerPartition{0, 7, 0}, {}, false}}, {0, 0}}};
         lineage_plan.stages.push_back(consumer_stage); lineage_plan.result_stage = 1;
         auto source_request = request; source_request.spec.identity.query_id = "lineage";
         auto consumer_request = source_request; consumer_request.spec.identity = {"lineage", 1, 9, 0};
@@ -300,7 +300,7 @@ int main(int argc, char **argv) {
         rejects([&] { load_coordinator_checkpoint(root, "q"); });
         fs::remove(root / "tasks" / (task_name(unrelated) + ".reservation"));
         const auto payload = root / "tasks" / (task_name(request.spec.identity) + ".remote");
-        fs::remove(payload); request.spec.local_sql = "SELECT user_id, 0 AS amount FROM input";
+        fs::remove(payload); request.spec.legacy.local_sql = "SELECT user_id, 0 AS amount FROM input";
         save_attempt_request(root / "tasks", request);
         rejects([&] { load_coordinator_checkpoint(root, "q"); });
         fs::remove(root / "coordinator.lock");

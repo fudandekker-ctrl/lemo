@@ -139,8 +139,8 @@ void retention_recovery(const fs::path &root,const fs::path &file,const std::str
     ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},10000,
         [&](const BoundPlan &,uint32_t,const std::string &) {
             ExecutionPlan plan;plan.partition_count=1;PlanStage stage;
-            stage.operation=TaskOperation::ScanProject;stage.input_schema=stage.output_schema=raw_schema();
-            stage.local_sql="SELECT * FROM input";stage.tasks={{0,{{file,{}}},0,0}};plan.stages={stage};return plan;
+            stage.operation=TaskOperation::ScanProject;stage.legacy.input_schema=stage.legacy.output_schema=raw_schema();
+            stage.legacy.local_sql="SELECT * FROM input";stage.tasks={{0,{{file,{}}}, {0, 0}}};plan.stages={stage};return plan;
         },{5000,10});
     TerminalWorker worker(root/"worker",file,TerminalRace::PublishFirst,true,permanent);worker.release();
     RpcClient client(service.endpoint(),1000);const auto call=[&](const std::string &s){return client.service(cluster_request(s));};
@@ -176,8 +176,8 @@ void capability_rejection(const fs::path &root,const fs::path &file,const std::s
     ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{}, {},10000,
         [&](const BoundPlan &,uint32_t,const std::string &) {
             ExecutionPlan plan;plan.partition_count=1;PlanStage stage;
-            stage.operation=TaskOperation::ScanProject;stage.input_schema=stage.output_schema=raw_schema();
-            stage.local_sql="SELECT * FROM input";stage.tasks={{0,{{file,{}}},0,0}};plan.stages={stage};return plan;
+            stage.operation=TaskOperation::ScanProject;stage.legacy.input_schema=stage.legacy.output_schema=raw_schema();
+            stage.legacy.local_sql="SELECT * FROM input";stage.tasks={{0,{{file,{}}}, {0, 0}}};plan.stages={stage};return plan;
         },{5000,10});
     TerminalWorker worker(root/"worker",file,TerminalRace::CancelFirst);worker.release();
     check(NetworkClient(worker.endpoint(),1000).inventory(worker.incarnation()).result_lease_protocol==0,"legacy inventory guessed capability");
@@ -209,8 +209,8 @@ void terminal_races(const fs::path &root,const fs::path &file,const std::string 
             [&](const BoundPlan &,uint32_t,const std::string &) {
                 ExecutionPlan plan;plan.partition_count=1;
                 PlanStage stage;stage.operation=TaskOperation::ScanProject;
-                stage.input_schema=stage.output_schema=raw_schema();stage.local_sql="SELECT * FROM input";
-                stage.tasks={{0,{{file,{}}},0,0}};plan.stages={stage};return plan;
+                stage.legacy.input_schema=stage.legacy.output_schema=raw_schema();stage.legacy.local_sql="SELECT * FROM input";
+                stage.tasks={{0,{{file,{}}}, {0, 0}}};plan.stages={stage};return plan;
             },{500,10});
         TerminalWorker worker(directory/"worker",file,race);
         RpcClient client(service.endpoint(),2000);

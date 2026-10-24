@@ -26,8 +26,8 @@ int main() {
         check(fs::create_directory(root), "test directory exists");
         ExecutionPlan plan;
         PlanStage stage; stage.operation = TaskOperation::WriteTable;
-        stage.output_schema = raw_schema(); stage.local_sql = "SELECT * FROM input";
-        stage.tasks = {{0, {{{}, {}, {}, true}}, 0, 0}};
+        stage.legacy.input_schema = cspark::raw_schema(); stage.legacy.output_schema = raw_schema(); stage.legacy.local_sql = "SELECT * FROM input";
+        stage.tasks = {{0, {{{}, {}, {}, true}}, {0, 0}}};
         plan.stages = {stage};
         InsertRecoveryContext original{"q-1", Endpoint::parse("127.0.0.1:18080"), "table-uuid",
             {"orders", 7, "request-1", 1234, 1792600000000, "", root / "write files", root / "extensions"},
@@ -48,7 +48,7 @@ int main() {
                 "request round trip differs");
             rejects([&] { save_insert_context(job, expected, plan); });
             rejects([&] { read_insert_context(job, "other-query", plan); });
-            auto changed = plan; changed.stages[0].output_schema[0].id = 99;
+            auto changed = plan; changed.stages[0].legacy.output_schema[0].id = 99;
             rejects([&] { read_insert_context(job, expected.query_id, changed); });
         }
         const auto canonical = read(root / "local" / "insert.context");

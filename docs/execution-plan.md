@@ -34,7 +34,7 @@ v10 增加可选 Task 局部计划；未覆盖的 Task 继续使用 Stage 默认
 
 带 Parquet 源范围的执行图使用后续 v5 编码，详见本文末尾。
 
-M02 的 `LocalPlan` Stage 携带类型化局部计划；其旧 `local_sql`、单一输入/输出 Schema、左右边界、DatasetInputKind 和全局分区解释均不参与类型化计算。Schema 由局部计划端口唯一决定。`plan_task_spec` 从同一个不可变任务定义生成协议契约，Coordinator 再绑定有效生产 Attempt 的位置。
+M02 的 `LocalPlan` Stage 携带类型化局部计划；其旧 `local_sql`、单一输入/输出 Schema、左右边界、DatasetInputKind 和全局分区解释均不参与类型化计算。Schema 由局部计划端口唯一决定。旧计算字段现集中在 `PlanStage::legacy` 和 `PlanTask::legacy`；正常 Stage 默认无旧 Schema，且派发拒绝混入旧载荷。`plan_task_spec` 从同一个不可变任务定义生成协议契约，Coordinator 再绑定有效生产 Attempt 的位置。
 
 - `PlanTask.input_ports`：端口、输入索引、Source/Narrow/Shuffle/Broadcast/Gather 读取种类和 Exchange ID；`PlanInput` 的生产引用增加输出端口，表示 `{stage, task, port, partition}`，不含 Attempt 或物理地址。
 - `PlanStage.exchanges`：独立 Exchange 身份、Hash/Broadcast/Gather 方式、输出端口与 Hash 布局；各 Task 的输出契约必须与其一致。

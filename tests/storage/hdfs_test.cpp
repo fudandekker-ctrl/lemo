@@ -38,8 +38,8 @@ int main(int argc, char **argv) {
             task.spec.identity = {"hdfs-rpc-cancel", 0, 0, 0};
             task.spec.operation = cspark::TaskOperation::ScanProject;
             task.spec.inputs = {{{}, 0, argv[3]}};
-            task.spec.input_schema = task.spec.output_schema = cspark::raw_schema();
-            task.spec.local_sql = "SELECT * FROM input";
+            task.spec.legacy.input_schema = task.spec.legacy.output_schema = cspark::raw_schema();
+            task.spec.legacy.local_sql = "SELECT * FROM input";
             task.spec.output_directory = root / "remote-output";
             task.files.resize(1);
             client.submit(incarnation, task);
@@ -156,10 +156,10 @@ int main(int argc, char **argv) {
             spec.identity = {"hdfs", 0, 0, 0};
             spec.operation = cspark::TaskOperation::ScanProject;
             spec.inputs = {{{}, 0, argv[3]}};
-            spec.input_schema = {{1, "id", {cspark::TypeKind::BigInt}, false},
+            spec.legacy.input_schema = {{1, "id", {cspark::TypeKind::BigInt}, false},
                                  {2, "value", {cspark::TypeKind::BigInt}, true}};
-            spec.output_schema = spec.input_schema;
-            spec.local_sql = "SELECT id,value FROM input WHERE id%7=0";
+            spec.legacy.output_schema = spec.legacy.input_schema;
+            spec.legacy.local_sql = "SELECT id,value FROM input WHERE id%7=0";
             spec.output_directory = root / "output";
             spec = cspark::decode_task_spec(cspark::encode_task_spec(spec));
             if (spec.inputs[0].uri != argv[3]) throw std::runtime_error("logical HDFS URI lost in protocol");

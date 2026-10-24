@@ -75,30 +75,30 @@ std::vector<uint32_t> validate_plan(const ExecutionPlan &plan) {
     std::map<uint32_t, const PlanStage *> stages;
     std::map<std::pair<uint32_t, uint32_t>, const PlanTask *> tasks;
     for (const auto &stage : plan.stages) {
-        require(!stage.explicit_read_sets || stage.operation == TaskOperation::ScanProject,
+        require(!stage.legacy.explicit_read_sets || stage.operation == TaskOperation::ScanProject,
             "explicit read sets require unary scan/project");
-        validate_schema(stage.input_schema);
-        validate_schema(stage.output_schema);
+        validate_schema(stage.legacy.input_schema);
+        validate_schema(stage.legacy.output_schema);
         if (stage.operation == TaskOperation::WriteTable)
-            for (const auto &column : stage.output_schema) require(column.id <= INT32_MAX, "table field ID exceeds signed int");
-        if (stage.operation == TaskOperation::JoinProject) validate_schema(stage.right_input_schema);
-        else require(stage.right_input_schema.empty(), "unexpected right input schema");
+            for (const auto &column : stage.legacy.output_schema) require(column.id <= INT32_MAX, "table field ID exceeds signed int");
+        if (stage.operation == TaskOperation::JoinProject) validate_schema(stage.legacy.right_input_schema);
+        else require(stage.legacy.right_input_schema.empty(), "unexpected right input schema");
         require(stages.emplace(stage.id, &stage).second, "duplicate stage ID");
         if (!explicit_schema(stage.operation))
-            require(std::make_pair(stage.input_schema, stage.output_schema) == schemas(stage.operation), "operation/schema mismatch");
+            require(std::make_pair(stage.legacy.input_schema, stage.legacy.output_schema) == schemas(stage.operation), "operation/schema mismatch");
         if (stage.operation == TaskOperation::HashProject) {
             require(plan.partition_rule == PartitionRule::DuckDBHash, "hash stage requires hash partition rule");
-            find_column(stage.output_schema, stage.partition_key);
-        } else require(stage.partition_key.empty(), "key on non-hash stage");
-        require(!stage.local_sql.empty() && stage.local_sql.find('\0') == std::string::npos, "invalid stage SQL");
+            find_column(stage.legacy.output_schema, stage.legacy.partition_key);
+        } else require(stage.legacy.partition_key.empty(), "key on non-hash stage");
+        require(!stage.legacy.local_sql.empty() && stage.legacy.local_sql.find('\0') == std::string::npos, "invalid stage SQL");
         require(!stage.tasks.empty() && stage.tasks.size() <= 10000, "invalid task count");
         for (const auto &task : stage.tasks) {
             require(tasks.emplace(std::make_pair(stage.id, task.id), &task).second, "duplicate task ID");
             require(!task.inputs.empty() && task.inputs.size() <= 10000, "invalid input count");
-            require(task.output_partition < plan.partition_count, "invalid output partition");
-            require(stage.operation != TaskOperation::BroadcastRows || task.output_partition == 0, "broadcast output must use partition zero");
+            require(task.legacy.output_partition < plan.partition_count, "invalid output partition");
+            require(stage.operation != TaskOperation::BroadcastRows || task.legacy.output_partition == 0, "broadcast output must use partition zero");
             require(joins_inputs(stage.operation) ?
-                    task.left_input_count > 0 && task.left_input_count < task.inputs.size() : task.left_input_count == 0,
+                    task.legacy.left_input_count > 0 && task.legacy.left_input_count < task.inputs.size() : task.legacy.left_input_count == 0,
                     "invalid join input boundary");
         }
     }
@@ -121,7 +121,7 @@ std::vector<uint32_t> validate_plan(const ExecutionPlan &plan) {
                 continue;
             }
             if (!input.producer) {
-                require(explicit_schema(stage.operation) || stage.input_schema == raw_schema(), "external files require raw input schema");
+                require(explicit_schema(stage.operation) || stage.legacy.input_schema == raw_schema(), "external files require raw input schema");
                 require(input.file.is_absolute() && input.file == input.file.lexically_normal() &&
                         input.file.string().find('\0') == std::string::npos, "invalid source path");
                 // Consumers must get all corresponding partitions through graph edges.
@@ -132,23 +132,23 @@ std::vector<uint32_t> validate_plan(const ExecutionPlan &plan) {
             auto producer = tasks.find({ref.stage_id, ref.task_id});
             require(producer != tasks.end(), "missing producer task");
             const auto &source = *stages.at(ref.stage_id);
-            const auto &expected = stage.operation == TaskOperation::JoinProject && input_index >= task.left_input_count ?
-                stage.right_input_schema : stage.input_schema;
-            require(source.output_schema == expected, "edge schema mismatch");
+            const auto &expected = stage.operation == TaskOperation::JoinProject && input_index >= task.legacy.left_input_count ?
+                stage.legacy.right_input_schema : stage.legacy.input_schema;
+            require(source.legacy.output_schema == expected, "edge schema mismatch");
             require(ref.partition < plan.partition_count &&
-                    (partitions_output(source.operation) || ref.partition == producer->second->output_partition),
+                    (partitions_output(source.operation) || ref.partition == producer->second->legacy.output_partition),
                     "producer does not emit requested partition");
             if (source.operation == TaskOperation::BroadcastRows)
-                require(stage.operation == TaskOperation::JoinProject && input_index >= task.left_input_count,
+                require(stage.operation == TaskOperation::JoinProject && input_index >= task.legacy.left_input_count,
                     "broadcast input is only supported on the right of JoinProject");
-            else if (!partitions_output(stage.operation) && !stage.explicit_read_sets)
-                require(ref.partition == task.output_partition, "consumer partition mismatch");
+            else if (!partitions_output(stage.operation) && !stage.legacy.explicit_read_sets)
+                require(ref.partition == task.legacy.output_partition, "consumer partition mismatch");
             dependencies[stage.id].insert(ref.stage_id);
         }
     }
     // Explicit consumers must cover every block of each parent exactly once.
     // This permits coalescing buckets without weakening legacy aligned edges.
-    for (const auto &stage : plan.stages) if (stage.explicit_read_sets) {
+    for (const auto &stage : plan.stages) if (stage.legacy.explicit_read_sets) {
         std::set<std::tuple<uint32_t, uint32_t, uint32_t>> actual, expected;
         std::set<uint32_t> parents;
         for (const auto &task : stage.tasks) for (const auto &input : task.inputs) {
@@ -164,18 +164,18 @@ std::vector<uint32_t> validate_plan(const ExecutionPlan &plan) {
             if (partitions_output(parent.operation))
                 for (uint32_t bucket = 0; bucket < plan.partition_count; ++bucket)
                     expected.emplace(parent.id, task.id, bucket);
-            else expected.emplace(parent.id, task.id, task.output_partition);
+            else expected.emplace(parent.id, task.id, task.legacy.output_partition);
         }
         require(actual == expected, "incomplete read block coverage");
     }
     for (const auto &stage : plan.stages) {
-        dataset_input_name(stage.dataset_input);
-        if (stage.dataset_input == DatasetInputKind::None) continue;
+        dataset_input_name(stage.legacy.dataset_input);
+        if (stage.legacy.dataset_input == DatasetInputKind::None) continue;
         require(stage.operation == TaskOperation::ScanProject || stage.operation == TaskOperation::HashProject,
             "dataset requires unary compute fragment");
         const auto &parents = dependencies[stage.id];
-        if (stage.dataset_input == DatasetInputKind::Source) {
-            require(parents.empty() && !stage.explicit_read_sets, "source dataset has parent dependency");
+        if (stage.legacy.dataset_input == DatasetInputKind::Source) {
+            require(parents.empty() && !stage.legacy.explicit_read_sets, "source dataset has parent dependency");
             continue;
         }
         require(parents.size() == 1 && stage.operation == TaskOperation::ScanProject,
@@ -187,19 +187,19 @@ std::vector<uint32_t> validate_plan(const ExecutionPlan &plan) {
             const auto ref = *input.producer;
             require(blocks.emplace(ref.stage_id, ref.task_id, ref.partition).second, "dataset repeats physical block");
         }
-        if (stage.dataset_input == DatasetInputKind::Narrow) {
+        if (stage.legacy.dataset_input == DatasetInputKind::Narrow) {
             require(!partitions_output(parent.operation) && stage.tasks.size() == parent.tasks.size() &&
-                !stage.explicit_read_sets, "invalid narrow dependency");
+                !stage.legacy.explicit_read_sets, "invalid narrow dependency");
             for (const auto &task : stage.tasks) {
                 require(task.inputs.size() == 1 && task.inputs[0].producer->task_id == task.id,
                     "narrow dependency requires one-to-one partition identity");
             }
         } else {
-            if (stage.dataset_input == DatasetInputKind::HashExchange)
+            if (stage.legacy.dataset_input == DatasetInputKind::HashExchange)
                 require(parent.operation == TaskOperation::HashProject && plan.partition_rule == PartitionRule::DuckDBHash,
                     "hash dependency distribution mismatch");
             else require(stage.tasks.size() == 1, "gather requires one consumer");
-            if (stage.dataset_input == DatasetInputKind::HashExchange) {
+            if (stage.legacy.dataset_input == DatasetInputKind::HashExchange) {
                 std::map<uint32_t, uint32_t> bucket_owner;
                 for (const auto &task : stage.tasks) for (const auto &input : task.inputs) {
                     const auto bucket = input.producer->partition;
@@ -212,7 +212,7 @@ std::vector<uint32_t> validate_plan(const ExecutionPlan &plan) {
             for (const auto &producer : parent.tasks) {
                 const auto count = partitions_output(parent.operation) ? plan.partition_count : 1;
                 for (uint32_t bucket = 0; bucket < count; ++bucket) {
-                    const auto physical = partitions_output(parent.operation) ? bucket : producer.output_partition;
+                    const auto physical = partitions_output(parent.operation) ? bucket : producer.legacy.output_partition;
                     require(blocks.count({parent.id, producer.id, physical}), "dataset missing producer block");
                     ++expected;
                 }
@@ -271,15 +271,15 @@ std::string describe_plan(const ExecutionPlan &plan) {
             }
             continue;
         }
-        out << "stage " << id << ' ' << operation_name(stage.operation) << "\ninput_schema " << std::quoted(describe_schema(stage.input_schema))
-            << "\noutput_schema " << std::quoted(describe_schema(stage.output_schema)) << "\nsql " << std::quoted(stage.local_sql) << '\n';
-        if (stage.dataset_input != DatasetInputKind::None)
-            out << "dataset " << id << " dependency " << dataset_input_name(stage.dataset_input)
-                << " read_sets " << (stage.explicit_read_sets ? "explicit" : "aligned") << '\n';
-        if (!stage.right_input_schema.empty()) out << "right_input_schema " << std::quoted(describe_schema(stage.right_input_schema)) << '\n';
-        if (!stage.partition_key.empty()) out << "partition_key " << std::quoted(stage.partition_key) << '\n';
+        out << "stage " << id << ' ' << operation_name(stage.operation) << "\ninput_schema " << std::quoted(describe_schema(stage.legacy.input_schema))
+            << "\noutput_schema " << std::quoted(describe_schema(stage.legacy.output_schema)) << "\nsql " << std::quoted(stage.legacy.local_sql) << '\n';
+        if (stage.legacy.dataset_input != DatasetInputKind::None)
+            out << "dataset " << id << " dependency " << dataset_input_name(stage.legacy.dataset_input)
+                << " read_sets " << (stage.legacy.explicit_read_sets ? "explicit" : "aligned") << '\n';
+        if (!stage.legacy.right_input_schema.empty()) out << "right_input_schema " << std::quoted(describe_schema(stage.legacy.right_input_schema)) << '\n';
+        if (!stage.legacy.partition_key.empty()) out << "partition_key " << std::quoted(stage.legacy.partition_key) << '\n';
         for (const auto &task : stage.tasks) {
-            out << "  task " << task.id << " output_partition " << task.output_partition << " left_inputs " << task.left_input_count << '\n';
+            out << "  task " << task.id << " output_partition " << task.legacy.output_partition << " left_inputs " << task.legacy.left_input_count << '\n';
             for (const auto &input : task.inputs) {
                 if (input.producer) out << "    producer " << input.producer->stage_id << ' ' << input.producer->task_id << ' ' << input.producer->partition << '\n';
                 else if (input.empty) out << "    empty_source\n";

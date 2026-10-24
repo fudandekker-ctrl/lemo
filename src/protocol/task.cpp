@@ -100,9 +100,7 @@ void check_spec(const TaskSpec &spec) {
         require(spec.operation == TaskOperation::LocalPlan && !input.empty && input.range->begin < input.range->end &&
             input.range->end <= uint64_t(INT64_MAX), "invalid Parquet read range");
     if (spec.operation == TaskOperation::LocalPlan) {
-        require(spec.local_plan.has_value() && spec.local_sql.empty() && !spec.left_input_count &&
-            spec.input_schema.empty() && spec.output_schema.empty() && spec.right_input_schema.empty() &&
-            spec.partition_key.empty(), "typed task carries legacy computation");
+        require(spec.local_plan.has_value() && spec.legacy.empty(), "typed task carries legacy computation");
         validate_local_plan(*spec.local_plan);
         require(spec.input_ports.size() == spec.local_plan->inputs.size() &&
             !spec.output_ports.empty() && spec.output_ports.size() <= spec.local_plan->outputs.size(), "port count differs from local plan");
@@ -139,22 +137,22 @@ void check_spec(const TaskSpec &spec) {
         require(total <= max_entries, "too many output blocks"); return;
     }
     require(!spec.local_plan && spec.input_ports.empty() && spec.output_ports.empty(), "typed fields on legacy task");
-    require(!spec.local_sql.empty() && spec.local_sql.find('\0') == std::string::npos, "invalid local SQL");
-    require(spec.partition_count > 0 && spec.partition_count <= max_entries &&
-            spec.output_partition < spec.partition_count, "invalid partition rule");
+    require(!spec.legacy.local_sql.empty() && spec.legacy.local_sql.find('\0') == std::string::npos, "invalid local SQL");
+    require(spec.legacy.partition_count > 0 && spec.legacy.partition_count <= max_entries &&
+            spec.legacy.output_partition < spec.legacy.partition_count, "invalid partition rule");
     require(joins_inputs(spec.operation) ?
-            spec.left_input_count > 0 && spec.left_input_count < spec.inputs.size() : spec.left_input_count == 0,
+            spec.legacy.left_input_count > 0 && spec.legacy.left_input_count < spec.inputs.size() : spec.legacy.left_input_count == 0,
             "invalid left/right input boundary");
-    require(spec.operation != TaskOperation::BroadcastRows || spec.output_partition == 0, "broadcast output must use partition zero");
+    require(spec.operation != TaskOperation::BroadcastRows || spec.legacy.output_partition == 0, "broadcast output must use partition zero");
     if (explicit_schema(spec.operation)) {
-        validate_schema(spec.input_schema); validate_schema(spec.output_schema);
-    } else require(spec.input_schema.empty() && spec.output_schema.empty(), "schema fields on legacy operation");
+        validate_schema(spec.legacy.input_schema); validate_schema(spec.legacy.output_schema);
+    } else require(spec.legacy.input_schema.empty() && spec.legacy.output_schema.empty(), "schema fields on legacy operation");
     if (spec.operation == TaskOperation::WriteTable)
-        for (const auto &column : spec.output_schema) require(column.id <= INT32_MAX, "table field ID exceeds signed int");
-    if (spec.operation == TaskOperation::JoinProject) validate_schema(spec.right_input_schema);
-    else require(spec.right_input_schema.empty(), "right schema on single-input operation");
-    if (spec.operation == TaskOperation::HashProject) find_column(spec.output_schema, spec.partition_key);
-    else require(spec.partition_key.empty(), "partition key on non-hash operation");
+        for (const auto &column : spec.legacy.output_schema) require(column.id <= INT32_MAX, "table field ID exceeds signed int");
+    if (spec.operation == TaskOperation::JoinProject) validate_schema(spec.legacy.right_input_schema);
+    else require(spec.legacy.right_input_schema.empty(), "right schema on single-input operation");
+    if (spec.operation == TaskOperation::HashProject) find_column(spec.legacy.output_schema, spec.legacy.partition_key);
+    else require(spec.legacy.partition_key.empty(), "partition key on non-hash operation");
     std::set<fs::path> paths;
     std::set<std::string> uris;
     for (const auto &input : spec.inputs) {
@@ -293,17 +291,17 @@ std::string encode_task_spec(const TaskSpec &spec) {
         }
         out << "CSPARK_TASK 1\n";
         identity(out, spec.identity);
-        out << "operation " << operation_name(spec.operation) << "\nsql " << std::quoted(spec.local_sql)
+        out << "operation " << operation_name(spec.operation) << "\nsql " << std::quoted(spec.legacy.local_sql)
             << "\noutput_directory " << std::quoted(spec.output_directory.string())
             << "\npartition_rule " << (spec.operation == TaskOperation::HashProject ? "duckdb_hash_1_4_3" : "user_id_modulo_null_zero")
-            << "\npartition_count " << spec.partition_count
-            << "\noutput_partition " << spec.output_partition << '\n';
-        if (joins_inputs(spec.operation)) out << "left_input_count " << spec.left_input_count << '\n';
+            << "\npartition_count " << spec.legacy.partition_count
+            << "\noutput_partition " << spec.legacy.output_partition << '\n';
+        if (joins_inputs(spec.operation)) out << "left_input_count " << spec.legacy.left_input_count << '\n';
         if (explicit_schema(spec.operation)) {
-            schema(out, "input_schema", spec.input_schema); schema(out, "output_schema", spec.output_schema);
+            schema(out, "input_schema", spec.legacy.input_schema); schema(out, "output_schema", spec.legacy.output_schema);
         }
-        if (spec.operation == TaskOperation::JoinProject) schema(out, "right_input_schema", spec.right_input_schema);
-        if (spec.operation == TaskOperation::HashProject) out << "partition_key " << std::quoted(spec.partition_key) << '\n';
+        if (spec.operation == TaskOperation::JoinProject) schema(out, "right_input_schema", spec.legacy.right_input_schema);
+        if (spec.operation == TaskOperation::HashProject) out << "partition_key " << std::quoted(spec.legacy.partition_key) << '\n';
         out << "inputs " << spec.inputs.size() << '\n';
         for (const auto &input : spec.inputs) {
             if (input.empty) out << "empty\n";
@@ -341,20 +339,20 @@ TaskSpec decode_task_spec(const std::string &text) {
             spec.output_ports.push_back(port);
         }
     } else {
-    field(in, "sql"); spec.local_sql = quoted(in);
+    field(in, "sql"); spec.legacy.local_sql = quoted(in);
     field(in, "output_directory"); spec.output_directory = quoted(in);
     field(in, "partition_rule");
     field(in, spec.operation == TaskOperation::HashProject ? "duckdb_hash_1_4_3" : "user_id_modulo_null_zero");
-    field(in, "partition_count"); spec.partition_count = number(in, max_entries);
-    field(in, "output_partition"); spec.output_partition = number(in, UINT32_MAX);
+    field(in, "partition_count"); spec.legacy.partition_count = number(in, max_entries);
+    field(in, "output_partition"); spec.legacy.output_partition = number(in, UINT32_MAX);
     if (joins_inputs(spec.operation)) {
-        field(in, "left_input_count"); spec.left_input_count = number(in, max_entries);
+        field(in, "left_input_count"); spec.legacy.left_input_count = number(in, max_entries);
     }
     if (explicit_schema(spec.operation)) {
-        spec.input_schema = schema(in, "input_schema"); spec.output_schema = schema(in, "output_schema");
+        spec.legacy.input_schema = schema(in, "input_schema"); spec.legacy.output_schema = schema(in, "output_schema");
     }
-    if (spec.operation == TaskOperation::JoinProject) spec.right_input_schema = schema(in, "right_input_schema");
-    if (spec.operation == TaskOperation::HashProject) { field(in, "partition_key"); spec.partition_key = quoted(in); }
+    if (spec.operation == TaskOperation::JoinProject) spec.legacy.right_input_schema = schema(in, "right_input_schema");
+    if (spec.operation == TaskOperation::HashProject) { field(in, "partition_key"); spec.legacy.partition_key = quoted(in); }
     }
     field(in, "inputs"); const auto count = number(in, max_entries);
     for (uint64_t i = 0; i < count; ++i) {
@@ -505,8 +503,8 @@ void validate_result_layout(const TaskSpec &spec, const ResultManifest &result) 
             for (uint32_t i = 0; i < count; ++i) expected.insert({port.port, port.layout == OutputLayout::Hash ? i : port.partition});
         }
     } else {
-        const auto count = partitions_output(spec.operation) ? spec.partition_count : 1;
-        for (uint32_t i = 0; i < count; ++i) expected.insert({0, partitions_output(spec.operation) ? i : spec.output_partition});
+        const auto count = partitions_output(spec.operation) ? spec.legacy.partition_count : 1;
+        for (uint32_t i = 0; i < count; ++i) expected.insert({0, partitions_output(spec.operation) ? i : spec.legacy.output_partition});
     }
     require(result.outputs.size() == expected.size(), "incomplete result ports/partitions");
     std::set<fs::path> paths;

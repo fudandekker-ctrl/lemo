@@ -65,7 +65,8 @@ target_compile_definitions(cspark_frontend PRIVATE
   CSPARK_PG_DEPS="${CSPARK_PG_FRONTEND_DEPS}")
 cspark_module(cspark_worker_client src/worker/client.cpp)
 target_link_libraries(cspark_worker_client PUBLIC cspark_protocol cspark_transport)
-cspark_module(cspark_worker src/worker/worker.cpp src/worker/task_execution.cpp src/worker/local_plan.cpp
+cspark_module(cspark_worker src/worker/worker.cpp src/worker/task_execution.cpp src/worker/fragment_execution.cpp
+  src/worker/legacy_task_execution.cpp src/worker/local_plan.cpp
   src/worker/server.cpp src/worker/registration.cpp src/worker/shuffle_io.cpp)
 target_link_libraries(cspark_worker PUBLIC cspark_worker_client cspark_storage)
 cspark_module(cspark_master_planning src/master/planning/legacy.cpp src/master/planning/defaults.cpp src/master/planning/logical.cpp

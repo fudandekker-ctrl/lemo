@@ -493,6 +493,32 @@ int main() {
         task.inputs = {{left_file, fs::file_size(left_file)}, {right_file, fs::file_size(right_file)}};
         task.input_ports = {{3, {0}}, {7, {1}}};
         task.output_ports = {{5, OutputLayout::Hash, 3, 0, 91}, {9, OutputLayout::Hash, 5, 0, 92}};
+        // A fragment must never silently drop a SQL/partition-side contract
+        // during encoding or dispatch. Reject every compatibility-only field.
+        for (unsigned field = 0; field < 8; ++field) {
+            auto mixed = task;
+            switch (field) {
+            case 0: mixed.legacy.local_sql = "SELECT * FROM input"; break;
+            case 1: mixed.legacy.partition_count = 7; break;
+            case 2: mixed.legacy.output_partition = 1; break;
+            case 3: mixed.legacy.left_input_count = 1; break;
+            case 4: mixed.legacy.input_schema = raw_schema(); break;
+            case 5: mixed.legacy.output_schema = raw_schema(); break;
+            case 6: mixed.legacy.right_input_schema = raw_schema(); break;
+            case 7: mixed.legacy.partition_key = "k"; break;
+            }
+            bool invalid = false;
+            try { encode_task_spec(mixed); } catch (const std::runtime_error &error) {
+                invalid = std::string(error.what()).find("typed task carries legacy computation") != std::string::npos;
+            }
+            require(invalid, "fragment encoding silently discarded a legacy computation field");
+            invalid = false;
+            try { execute_task(mixed, &executor); } catch (const std::runtime_error &error) {
+                invalid = std::string(error.what()).find("typed task carries legacy computation") != std::string::npos;
+            }
+            require(invalid && !fs::exists(mixed.output_directory) &&
+                !fs::exists(mixed.output_directory.string() + ".tmp"), "mixed fragment reached task publication");
+        }
         auto wire = encode_task_spec(task);
         require(encode_task_spec(decode_task_spec(wire)) == wire, "typed task codec roundtrip");
         auto invalid_task = task; invalid_task.input_ports[1].inputs = {0}; rejected = false;

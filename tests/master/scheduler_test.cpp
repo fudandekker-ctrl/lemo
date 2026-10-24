@@ -92,7 +92,7 @@ cspark::TaskSpec map_task(const fs::path &root, const std::string &query, uint32
     spec.identity = {query, 0, task, 0};
     spec.inputs = {{input, fs::file_size(input)}};
     spec.output_directory = job / cspark::task_name(spec.identity);
-    spec.local_sql = expensive ?
+    spec.legacy.local_sql = expensive ?
         "SELECT user_id, CAST(SUM(amount + CAST(SIN(i::DOUBLE)*1000 AS BIGINT)) AS DECIMAL(38,0)) AS partial_sum "
         "FROM input CROSS JOIN range(5000000) t(i) GROUP BY user_id" :
         "SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS partial_sum FROM input GROUP BY user_id";
@@ -123,8 +123,8 @@ void test_recovery(const fs::path &self, const fs::path &production, const fs::p
         spec.operation = TaskOperation::FinalSum;
         spec.inputs = cspark::select_partition(maps, partition);
         spec.output_directory = first.output_directory.parent_path() / cspark::task_name(spec.identity);
-        spec.output_partition = partition;
-        spec.local_sql = "SELECT user_id, SUM(partial_sum) AS total FROM input GROUP BY user_id";
+        spec.legacy.output_partition = partition;
+        spec.legacy.local_sql = "SELECT user_id, SUM(partial_sum) AS total FROM input GROUP BY user_id";
         reducers.push_back(spec);
     }
     cspark::LocalScheduler reduce(production);
@@ -154,10 +154,10 @@ void test_failures(const fs::path &self, const fs::path &production, const fs::p
     }
     auto killed_peer = map_task(root, "terminal-peer", 0, input);
     killed_peer.identity.query_id = "always-kill";
-    killed_peer.local_sql = killed.local_sql;
+    killed_peer.legacy.local_sql = killed.legacy.local_sql;
     auto terminal_peer = map_task(root, "terminal-peer", 1, input);
     terminal_peer.identity.query_id = "always-kill";
-    terminal_peer.local_sql = "SELECT missing_column FROM input";
+    terminal_peer.legacy.local_sql = "SELECT missing_column FROM input";
     rejects([&] { scheduler.run({killed_peer, terminal_peer}); }, "stage with terminal peer failure");
     require(scheduler.reports()[0].attempts.size() == 1 && scheduler.reports()[0].state == TaskState::Failed &&
             scheduler.reports()[1].attempts.size() == 1 && scheduler.reports()[1].state == TaskState::Failed,
@@ -171,7 +171,7 @@ void test_failures(const fs::path &self, const fs::path &production, const fs::p
 
     cspark::LocalScheduler actual(production);
     auto bad_sql = map_task(root, "bad-sql", 0, input);
-    bad_sql.local_sql = "SELECT missing_column FROM input";
+    bad_sql.legacy.local_sql = "SELECT missing_column FROM input";
     rejects([&] { actual.run({bad_sql}); }, "invalid SQL");
     require(actual.reports()[0].attempts.size() == 1 &&
             actual.reports()[0].attempts[0].failure == FailureKind::TaskError, "SQL error was retried");

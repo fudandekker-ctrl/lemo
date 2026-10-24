@@ -40,9 +40,9 @@ void append_internal_table_sink(ExecutionPlan &plan, const Schema &schema) {
     for (const auto &s : plan.stages) terminal.id = std::max(terminal.id, s.id);
     ++terminal.id;
     terminal.operation = TaskOperation::WriteTable;
-    terminal.input_schema = output;
-    terminal.output_schema = schema;
-    terminal.local_sql = projection;
+    terminal.legacy.input_schema = output;
+    terminal.legacy.output_schema = schema;
+    terminal.legacy.local_sql = projection;
     PlanTask task;
     task.id = 0;
     for (const auto &upstream : stage->tasks) {

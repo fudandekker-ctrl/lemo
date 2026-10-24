@@ -206,7 +206,7 @@ void dag_scheduling(const fs::path &root, RecoveryScenario scenario = RecoverySc
     ExecutionPlan plan; plan.partition_count = 1; plan.result_stage = 40;
     auto definition = [](uint32_t id, std::vector<uint32_t> parents) {
         PlanStage stage; stage.id = id; stage.operation = TaskOperation::ScanProject;
-        stage.input_schema = raw_schema(); stage.output_schema = raw_schema(); stage.local_sql = "SELECT * FROM input";
+        stage.legacy.input_schema = raw_schema(); stage.legacy.output_schema = raw_schema(); stage.legacy.local_sql = "SELECT * FROM input";
         PlanTask task; task.id = 0;
         for (auto parent : parents) task.inputs.push_back({{}, ProducerPartition{parent, 0, 0}});
         if (parents.empty()) task.inputs.push_back({{}, {}, {}, true});
@@ -349,8 +349,8 @@ RemoteTask simulated_task(const std::string &query, uint32_t stage, uint32_t tas
     RemoteTask result;
     result.spec.identity = {query, stage, task, 0};
     result.spec.operation = TaskOperation::ScanProject;
-    result.spec.input_schema = result.spec.output_schema = raw_schema();
-    result.spec.local_sql = "SELECT * FROM input";
+    result.spec.legacy.input_schema = result.spec.legacy.output_schema = raw_schema();
+    result.spec.legacy.local_sql = "SELECT * FROM input";
     result.spec.output_directory = "/output";
     result.spec.inputs = {{{},0,{},true}}; result.files = {{}};
     return result;

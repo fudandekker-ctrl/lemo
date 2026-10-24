@@ -226,7 +226,7 @@ cspark::RemoteTask simple_task(const std::string &query, const cspark::RemoteFil
     cspark::RemoteTask task;
     task.spec.identity = {query, 0, 0, 0};
     task.spec.inputs = {{"/network/input.parquet", file.bytes}};
-    task.spec.local_sql = "SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS partial_sum FROM input GROUP BY user_id";
+    task.spec.legacy.local_sql = "SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS partial_sum FROM input GROUP BY user_id";
     task.spec.output_directory = "/network/output";
     task.files = {file};
     return task;
@@ -472,7 +472,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     } while (true);
     client.submit(incarnation, request);
     check(client.status(incarnation, request.spec.identity).executions == 1, "same attempt executed more than once");
-    auto conflicting = request; conflicting.spec.local_sql += " LIMIT 1";
+    auto conflicting = request; conflicting.spec.legacy.local_sql += " LIMIT 1";
     rejects([&] { client.submit(incarnation, conflicting); }, "conflicting repeated attempt");
     rejects([&] { client.submit("old-incarnation", request); }, "stale worker incarnation");
     rejects([&] { client.download("missing-key", 10, root / "missing.bin"); }, "unknown artifact");
@@ -485,7 +485,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         selected_hashes.push_back(cspark::fingerprint_local_file(worker_output / ("part-" + std::to_string(file.partition) + ".parquet")).sha256);
     {
         cspark::QueryDirectoryLease owner(fetch_job, "duplicate", true);
-        cspark::save_plan(fetch_job / "execution.plan", cspark::aggregate_plan({a}, 2, request.spec.local_sql), "duplicate");
+        cspark::save_plan(fetch_job / "execution.plan", cspark::aggregate_plan({a}, 2, request.spec.legacy.local_sql), "duplicate");
         cspark::reserve_attempt(fetch_job / "tasks", request.spec.identity, first.endpoint, incarnation);
         cspark::save_attempt_request(fetch_job / "tasks", request);
         cspark::save_attempt_selection(fetch_job / "tasks", *status.result, {}, selected_hashes);
@@ -523,9 +523,9 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         auto sink = simple_task("table-write-workers", {depot.endpoint(), "source-a", fs::file_size(a), {}, {}});
         sink.spec.identity.task_id = static_cast<uint32_t>(i);
         sink.spec.operation = cspark::TaskOperation::WriteTable;
-        sink.spec.input_schema = cspark::raw_schema(); sink.spec.output_schema = cspark::raw_schema();
-        sink.spec.output_schema[0].id = 17; sink.spec.output_schema[1].id = 29;
-        sink.spec.local_sql = "SELECT * FROM input";
+        sink.spec.legacy.input_schema = cspark::raw_schema(); sink.spec.legacy.output_schema = cspark::raw_schema();
+        sink.spec.legacy.output_schema[0].id = 17; sink.spec.legacy.output_schema[1].id = 29;
+        sink.spec.legacy.local_sql = "SELECT * FROM input";
         cspark::NetworkClient node(nodes[i]); const auto session = node.health();
         node.submit(session, sink); node.submit(session, sink);
         table_tasks.push_back(std::move(sink)); table_sessions.push_back(session);
@@ -557,7 +557,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     phase("two Worker table sinks, field IDs, NULL/BIGINT rows and duplicate delivery");
     auto write_plan = cspark::legacy::scan_plan({a, b}, 2);
     write_plan.stages[0].operation = cspark::TaskOperation::WriteTable;
-    write_plan.stages[0].output_schema[0].id = 17; write_plan.stages[0].output_schema[1].id = 29;
+    write_plan.stages[0].legacy.output_schema[0].id = 17; write_plan.stages[0].legacy.output_schema[1].id = 29;
     const auto handoff_job = root / "table-handoff";
     std::vector<cspark::ResultManifest> handed;
     {
@@ -584,7 +584,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     }
     check(total_table_rows == 10, "handoff lost or duplicated rows");
     const auto handoff_directory = handoff_job / "table-output";
-    const auto &target_schema = write_plan.stages[0].output_schema;
+    const auto &target_schema = write_plan.stages[0].legacy.output_schema;
     auto restored = cspark::read_table_outputs(handoff_directory, target_schema);
     check(restored.size() == handed.size() && restored[0].identity == handed[0].identity, "handoff restore changed selected identity");
     fs::copy_file(a, handoff_directory / "unlisted.parquet");
@@ -642,7 +642,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     }
     {
         auto slow = write_plan;
-        slow.stages[0].local_sql = "SELECT user_id,amount FROM input WHERE (SELECT SUM(SIN(i::DOUBLE)) FROM range(1000000000) t(i)) IS NOT NULL";
+        slow.stages[0].legacy.local_sql = "SELECT user_id,amount FROM input WHERE (SELECT SUM(SIN(i::DOUBLE)) FROM range(1000000000) t(i)) IS NOT NULL";
         const auto cancelled_job = root / "table-handoff-cancel";
         cspark::NetworkCoordinator coordinator(cancelled_job, nodes);
         auto pending = std::async(std::launch::async, [&] { return coordinator.execute_table(slow); });
@@ -963,7 +963,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     for (uint32_t count : {1u, 4u}) for (const auto &sql : typed_aggregates) {
         cspark::NetworkCoordinator query(root / ("typed-aggregate-" + std::to_string(aggregate_index++)), nodes);
         const auto plan = cspark::compile_sql(sql, typed_catalog, count);
-        for(const auto &stage:plan.stages)check(stage.operation==cspark::TaskOperation::LocalPlan && stage.local_plan && stage.local_sql.empty(),
+        for(const auto &stage:plan.stages)check(stage.operation==cspark::TaskOperation::LocalPlan && stage.local_plan && stage.legacy.local_sql.empty(),
               "typed aggregate retained compute SQL");
         compare_sql(sql, query.execute(plan));
     }
@@ -1054,8 +1054,8 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     right_stage.id = 20; right_stage.tasks = {right_stage.tasks[1]}; right_stage.tasks[0].id = 9;
     sink.id = 30;
     for (auto &task : sink.tasks) {
-        task.inputs[0].producer = cspark::ProducerPartition{10, 7, task.output_partition};
-        task.inputs[1].producer = cspark::ProducerPartition{20, 9, task.output_partition};
+        task.inputs[0].producer = cspark::ProducerPartition{10, 7, task.legacy.output_partition};
+        task.inputs[1].producer = cspark::ProducerPartition{20, 9, task.legacy.output_partition};
     }
     graph.stages = {sink, right_stage, left_stage}; graph.result_stage = 30;
     check(cspark::validate_plan(graph) == std::vector<uint32_t>({10, 20, 30}), "wrong graph order");
@@ -1108,7 +1108,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         auto producer = recovery_plan.stages[0], barrier = recovery_plan.stages[0], consumer = recovery_plan.stages[1];
         producer.tasks = {producer.tasks[0]};
         barrier.id = 1; barrier.tasks = {barrier.tasks[1]}; barrier.tasks[0].id = 0;
-        barrier.local_sql = "SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS partial_sum FROM input "
+        barrier.legacy.local_sql = "SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS partial_sum FROM input "
             "WHERE (SELECT SUM(SIN(i::DOUBLE)) FROM range(100000000) t(i)) IS NOT NULL GROUP BY user_id";
         consumer.id = 2;
         consumer.tasks[0].inputs[1].producer = cspark::ProducerPartition{1, 0, 0};
@@ -1160,10 +1160,10 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
         auto chain = cspark::legacy::aggregate_plan({a, b}, 1);
         auto source = chain.stages[0], barrier = chain.stages[0], consumers = chain.stages[1];
         source.tasks = {source.tasks[0]};
-        cspark::PlanStage middle{1, cspark::TaskOperation::ScanProject, cspark::partial_sum_schema(),
-            cspark::partial_sum_schema(), "SELECT * FROM input", {{0, {{{}, cspark::ProducerPartition{0, 0, 0}}}, 0, 0}}};
+        cspark::PlanStage middle{1, cspark::TaskOperation::ScanProject, {cspark::partial_sum_schema(),
+            cspark::partial_sum_schema(), "SELECT * FROM input"}, {{0, {{{}, cspark::ProducerPartition{0, 0, 0}}}, {0, 0}}}};
         barrier.id = 2; barrier.tasks = {barrier.tasks[1]}; barrier.tasks[0].id = 0;
-        barrier.local_sql = "SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS partial_sum FROM input "
+        barrier.legacy.local_sql = "SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS partial_sum FROM input "
             "WHERE (SELECT SUM(SIN(i::DOUBLE)) FROM range(100000000) t(i)) IS NOT NULL GROUP BY user_id";
         consumers.id = 3;
         consumers.tasks[0].inputs = {{{}, cspark::ProducerPartition{1, 0, 0}}, {{}, cspark::ProducerPartition{2, 0, 0}}};
@@ -1219,8 +1219,8 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     for (int loss = 0; loss < 3; ++loss) {
         auto final_plan = cspark::legacy::aggregate_plan({a, b}, 1);
         auto output = final_plan.stages[0];
-        output.operation = cspark::TaskOperation::ScanProject; output.output_schema = cspark::total_schema();
-        output.local_sql = "SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS total FROM input WHERE "
+        output.operation = cspark::TaskOperation::ScanProject; output.legacy.output_schema = cspark::total_schema();
+        output.legacy.local_sql = "SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS total FROM input WHERE "
             "(SELECT SUM(SIN(i::DOUBLE)) FROM range(CASE WHEN (SELECT MAX(amount) FROM input)>30 "
             "THEN 100000000 ELSE 1 END) t(i)) IS NOT NULL GROUP BY user_id";
         final_plan.stages = {output}; final_plan.result_stage = 0;
@@ -1282,8 +1282,8 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     invalid_graph([](auto &g) { g.stages[0].tasks[0].inputs[0].producer->task_id = 99; });
     invalid_graph([](auto &g) { g.stages[0].tasks[0].inputs[0].producer->partition = 4; });
     invalid_graph([](auto &g) { g.stages[0].tasks[0].inputs[0].producer->partition = 1; });
-    invalid_graph([](auto &g) { g.stages[0].input_schema = cspark::total_schema(); });
-    invalid_graph([](auto &g) { g.stages[0].tasks[0].left_input_count = 0; });
+    invalid_graph([](auto &g) { g.stages[0].legacy.input_schema = cspark::total_schema(); });
+    invalid_graph([](auto &g) { g.stages[0].tasks[0].legacy.left_input_count = 0; });
     invalid_graph([](auto &g) { g.stages[0].tasks[0].inputs[0].file = "/ambiguous"; });
     invalid_graph([](auto &g) { g.stages[2].tasks[0].inputs[0] = {{}, cspark::ProducerPartition{20, 9, 0}};
                               g.stages[1].tasks[0].inputs[0] = {{}, cspark::ProducerPartition{10, 7, 0}}; });
@@ -1357,7 +1357,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     depot.publish("fallback-a", backup);
     auto fallback = simple_task("fallback", {{"127.0.0.1", 1}, "unavailable", output.bytes, depot.endpoint(), "fallback-a"});
     fallback.spec.operation = cspark::TaskOperation::FinalSum;
-    fallback.spec.local_sql = "SELECT user_id, SUM(partial_sum) AS total FROM input GROUP BY user_id";
+    fallback.spec.legacy.local_sql = "SELECT user_id, SUM(partial_sum) AS total FROM input GROUP BY user_id";
     auto peer = cspark::NetworkClient(second.endpoint);
     const auto peer_session = peer.health();
     peer.submit(peer_session, fallback);
@@ -1377,7 +1377,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     const auto expected = "SELECT user_id, CAST(SUM(amount + CAST(SIN(i::DOUBLE)*1000 AS BIGINT)) AS DECIMAL(38,0)) AS total "
                           "FROM input CROSS JOIN range(3000000) t(i) GROUP BY user_id";
     auto remote_cancel = simple_task("remote-cancel", {depot.endpoint(), "source-a", fs::file_size(a), {}, {}});
-    remote_cancel.spec.local_sql = "SELECT user_id, CAST(SUM(amount + CAST(SIN(i::DOUBLE)*1000 AS BIGINT)) AS DECIMAL(38,0)) AS partial_sum FROM input CROSS JOIN range(1000000000000) t(i) GROUP BY user_id";
+    remote_cancel.spec.legacy.local_sql = "SELECT user_id, CAST(SUM(amount + CAST(SIN(i::DOUBLE)*1000 AS BIGINT)) AS DECIMAL(38,0)) AS partial_sum FROM input CROSS JOIN range(1000000000000) t(i) GROUP BY user_id";
     client.submit(incarnation, remote_cancel);
     wait_running(first, remote_cancel.spec.identity);
     const auto cancelled_folder = first.root / ("session-" + incarnation) / "tasks" /
@@ -1418,7 +1418,7 @@ void run(const fs::path &executable, const fs::path &root, const fs::path &test_
     const auto published = client.status(incarnation, lifecycle.spec.identity).result->outputs.front();
     auto active_lifecycle = lifecycle;
     active_lifecycle.spec.identity.task_id = 1;
-    active_lifecycle.spec.local_sql = remote_cancel.spec.local_sql;
+    active_lifecycle.spec.legacy.local_sql = remote_cancel.spec.legacy.local_sql;
     const auto timings_before_close = client.timings();
     client.submit(incarnation, active_lifecycle);
     wait_running(first, active_lifecycle.spec.identity);
@@ -1698,7 +1698,7 @@ void run_aggregation_v2(const fs::path &executable, const fs::path &root) {
             verify_statistics(root/"grouped-4", query.query_id());
         }
         check(graph.stages.size()==2 && std::find_if(graph.stages.begin(),graph.stages.end(),[&](const auto &s){return s.id==graph.result_stage;})->tasks.size()==partitions,"v2 aggregate graph incomplete");
-        for(const auto &stage:graph.stages) check(stage.operation==TaskOperation::LocalPlan && stage.local_sql.empty(),"aggregate retained a compute SQL task");
+        for(const auto &stage:graph.stages) check(stage.operation==TaskOperation::LocalPlan && stage.legacy.local_sql.empty(),"aggregate retained a compute SQL task");
     }
     auto global=p;global.nodes.back().group.reset();global.nodes.back().outputs.erase(global.nodes.back().outputs.begin());
     NetworkCoordinator qglobal(root/"global",workers);
@@ -1811,11 +1811,11 @@ void run_concurrent_recovery(const fs::path &executable, const fs::path &root) {
     auto source=plan.stages[0], sibling=plan.stages[0], sink=plan.stages[1];
     source.tasks={source.tasks[0]};
     sibling.id=2; sibling.tasks={sibling.tasks[1]}; sibling.tasks[0].id=0;
-    sibling.local_sql="SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS partial_sum FROM input "
+    sibling.legacy.local_sql="SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS partial_sum FROM input "
         "WHERE (SELECT SUM(SIN(i::DOUBLE)) FROM range(200000000) t(i)) IS NOT NULL GROUP BY user_id";
     cspark::PlanStage middle;
     middle.id=1; middle.operation=cspark::TaskOperation::ScanProject;
-    middle.input_schema=middle.output_schema=cspark::partial_sum_schema(); middle.local_sql="SELECT * FROM input";
+    middle.legacy.input_schema=middle.legacy.output_schema=cspark::partial_sum_schema(); middle.legacy.local_sql="SELECT * FROM input";
     cspark::PlanTask task;task.id=0;task.inputs={{{},cspark::ProducerPartition{0,0,0}}};middle.tasks={task};
     sink.id=3;sink.tasks[0].inputs={{{},cspark::ProducerPartition{1,0,0}},{{},cspark::ProducerPartition{2,0,0}}};
     plan.stages={source,middle,sibling,sink};plan.result_stage=3;
@@ -1919,7 +1919,7 @@ int main(int argc, char **argv) {
             // A larger real computation leaves time to observe and stop an
             // external Worker; no delay/fault behavior is added to production.
             const std::string iterations = argc == 6 ? "1000000000" : "100000000";
-            plan.stages.back().local_sql = "SELECT user_id, CAST(SUM(partial_sum) AS DECIMAL(38,0)) AS total FROM input "
+            plan.stages.back().legacy.local_sql = "SELECT user_id, CAST(SUM(partial_sum) AS DECIMAL(38,0)) AS total FROM input "
                 "WHERE (SELECT SUM(SIN(i::DOUBLE)) FROM range(" + iterations + ") t(i)) IS NOT NULL GROUP BY user_id";
             cspark::NetworkOptions settings;
             if (argc == 6) settings.advertise_host = argv[5];

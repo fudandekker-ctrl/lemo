@@ -52,27 +52,31 @@ struct TaskOutputPort {
     uint32_t key_field = 0;
 };
 
-struct TaskSpec {
-    TaskIdentity identity;
-    TaskOperation operation = TaskOperation::PartialSum;
-    std::vector<TaskInput> inputs;
-    // Executes against input, or left_input/right_input for InnerJoin; schemas are checked.
+// Compatibility payload for historical SQL tasks and the existing table sink.
+// The normal fragment contract never reads these fields; wire v1 preserves them.
+struct LegacyTaskComputation {
     std::string local_sql;
-    std::filesystem::path output_directory;
-    // PartialSum/PartitionRows: normalized user_id modulo partition_count, NULL -> 0.
     uint32_t partition_count = 2;
-    // FinalSum/InnerJoin emit one output for this downstream partition.
     uint32_t output_partition = 0;
-    // InnerJoin: first left_input_count files form left_input, the rest right_input.
     uint32_t left_input_count = 0;
-    // Explicit contracts for ScanProject/HashProject; empty for legacy operations.
     Schema input_schema;
     Schema output_schema;
     std::string partition_key;
     Schema right_input_schema;
+    bool empty() const {
+        return local_sql.empty() && partition_count == 2 && !output_partition && !left_input_count &&
+            input_schema.empty() && output_schema.empty() && partition_key.empty() && right_input_schema.empty();
+    }
+};
+struct TaskSpec {
+    TaskIdentity identity;
+    TaskOperation operation = TaskOperation::PartialSum;
+    std::vector<TaskInput> inputs;
+    std::filesystem::path output_directory;
     std::optional<LocalPlan> local_plan = {};
     std::vector<TaskInputPort> input_ports = {};
     std::vector<TaskOutputPort> output_ports = {};
+    LegacyTaskComputation legacy = {};
 };
 
 struct OutputFile {

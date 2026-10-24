@@ -45,30 +45,39 @@ struct PlanExchange {
     uint32_t buckets = 1;
     uint32_t key_field = 0;
 };
+struct LegacyPlanTask {
+    uint32_t output_partition = 0;
+    uint32_t left_input_count = 0;
+    bool empty() const { return !output_partition && !left_input_count; }
+};
 struct PlanTask {
     uint32_t id = 0;
     std::vector<PlanInput> inputs;
-    uint32_t output_partition = 0;
-    uint32_t left_input_count = 0;
+    LegacyPlanTask legacy = {};
     std::vector<PlanInputPort> input_ports = {};
     std::vector<TaskOutputPort> output_ports = {};
     // A partition mapping may produce a different fragment shape while keeping
     // the Stage's output contracts. Most tasks share the Stage template.
     std::optional<LocalPlan> local_plan = {};
 };
-struct PlanStage {
-    uint32_t id = 0;
-    TaskOperation operation = TaskOperation::PartialSum;
-    Schema input_schema = raw_schema();
-    Schema output_schema = partial_sum_schema();
-    std::string local_sql;
-    std::vector<PlanTask> tasks;
+struct LegacyStageComputation {
+    Schema input_schema = {};
+    Schema output_schema = {};
+    std::string local_sql = {};
     std::string partition_key = {};
     Schema right_input_schema = {};
-    // Explicit block references may span multiple physical buckets per task.
-    // Only unary ScanProject supports this; input coverage is checked globally.
     bool explicit_read_sets = false;
     DatasetInputKind dataset_input = DatasetInputKind::None;
+    bool empty() const {
+        return input_schema.empty() && output_schema.empty() && local_sql.empty() && partition_key.empty() &&
+            right_input_schema.empty() && !explicit_read_sets && dataset_input == DatasetInputKind::None;
+    }
+};
+struct PlanStage {
+    uint32_t id = 0;
+    TaskOperation operation = TaskOperation::LocalPlan;
+    LegacyStageComputation legacy = {};
+    std::vector<PlanTask> tasks;
     std::optional<LocalPlan> local_plan = {};
     std::vector<PlanExchange> exchanges = {};
 };

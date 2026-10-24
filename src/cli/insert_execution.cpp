@@ -19,7 +19,7 @@ const Schema &target_schema(const ExecutionPlan &plan) {
     validate_plan(plan);
     for (const auto &stage : plan.stages) if (stage.id == plan.result_stage) {
         require(stage.operation == TaskOperation::WriteTable && plan.result_sql == "SELECT * FROM input", "expected table handoff plan");
-        return stage.output_schema;
+        return stage.legacy.output_schema;
     }
     throw std::runtime_error("INSERT recovery context: result stage missing");
 }

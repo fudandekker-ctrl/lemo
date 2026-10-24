@@ -705,8 +705,8 @@ struct NetworkCoordinator::Impl {
         final_fetch_ns = elapsed(phase_start);
         phase_start = std::chrono::steady_clock::now();
         const auto &result_stage = find_stage(plan.result_stage);
-        const auto output = prepare_publication ? finish_remote_table(results, result_stage.output_schema) :
-            (table_mode ? finish_table(results, result_stage.output_schema) :
+        const auto output = prepare_publication ? finish_remote_table(results, result_stage.legacy.output_schema) :
+            (table_mode ? finish_table(results, result_stage.legacy.output_schema) :
                 (remote_result ? finish_remote_partitioned() :
                     (partitioned_result ? finish_partitioned(results, plan.result_port) : finish(results, plan.result_sql, plan.result_port))));
         finish_ns = elapsed(phase_start);

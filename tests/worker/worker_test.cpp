@@ -39,8 +39,8 @@ int main() {
             auto executor=node.open_task();
             TaskSpec spec; spec.identity={"local",0,static_cast<uint32_t>(id),0};
             spec.operation=TaskOperation::ScanProject; spec.inputs={{data,fs::file_size(data)}};
-            spec.input_schema=raw_schema(); spec.output_schema=raw_schema(); spec.output_directory=root/("task-"+std::to_string(id));
-            spec.local_sql="SELECT user_id,(amount+"+std::to_string(id)+")::BIGINT amount FROM input";
+            spec.legacy.input_schema=raw_schema(); spec.legacy.output_schema=raw_schema(); spec.output_directory=root/("task-"+std::to_string(id));
+            spec.legacy.local_sql="SELECT user_id,(amount+"+std::to_string(id)+")::BIGINT amount FROM input";
             node.execute(spec,*executor);
             return spec;
         };
@@ -51,7 +51,7 @@ int main() {
         {
             auto spec=l;
             spec.output_directory=root/"failed-task";
-            spec.local_sql="SELECT missing_column FROM input";
+            spec.legacy.local_sql="SELECT missing_column FROM input";
             auto failing=node.open_task();
             bool failed=false;
             try { node.execute(spec,*failing); } catch (const DuckDBQueryError &) { failed=true; }

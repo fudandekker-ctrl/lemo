@@ -4,9 +4,11 @@
 
 ## 交付索引
 
-当前新增：[Dataset/RDD 固定图框架收敛](dataset-rdd-framework.md)，基线 `8d4ab25`；状态及实际验证以该记录为准。
+当前新增：[Stage/Task/Worker 执行契约收敛](task-computation-contract.md)，基线 `f477481`，主构建 68/68、独立服务 2/2，随本提交交付。
 
-截至 2026-10-24，main `2ee0ae2` 已纳入[批处理 SQL 分布式执行主链路](distributed-batch-execution.md)、范围源文件复用和[流水化 P1](input-compute-pipeline.md)。主链路 42 项分次通过、源复用 10 个具名检查及 P1 最终 9/9 的证据与 main 一致制品复用见[验证记录](distributed-batch-validation.md)，不声明当前 main 全仓重验。下一片 P2 及当前任务见[开发进展](../development/README.md)。历史卡中的“未测试/未合并”属于当时制品，不作为当前状态。
+前轮：[Dataset/RDD 固定图框架收敛](dataset-rdd-framework.md)，基线 `8d4ab25`；状态及实际验证以该记录为准。
+
+截至 2026-10-24，main `2ee0ae2` 已纳入[批处理 SQL 分布式执行主链路](distributed-batch-execution.md)、范围源文件复用和[流水化 P1](input-compute-pipeline.md)。主链路 42 项分次通过、源复用 10 个具名检查及 P1 最终 9/9 的证据与 main 一致制品复用见[验证记录](distributed-batch-validation.md)，不声明当前 main 全仓重验。当前计算框架任务见[开发进展](../development/README.md)，流水化 P2 不作为默认下一步。历史卡中的“未测试/未合并”属于当时制品，不作为当前状态。
 
 | 切片 | 范围 | 交付与证据 |
 |---|---|---|

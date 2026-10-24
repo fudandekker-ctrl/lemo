@@ -90,7 +90,6 @@ private:
         const auto stage_id=next_stage_++;
         require(next_stage_<=10000,"too many Stages");
         auto &stage=stages_[stage_id]; stage.id=stage_id;stage.operation=TaskOperation::LocalPlan;
-        stage.input_schema.clear();stage.output_schema.clear();
         std::vector<Root> roots{{dataset,0,exchange}};
         auto producer=producers_.find(dataset);
         const RDDOperator *root_op=producer==producers_.end()?nullptr:producer->second;

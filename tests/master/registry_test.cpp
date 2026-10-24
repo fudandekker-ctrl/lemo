@@ -99,7 +99,7 @@ int main() {
             rejects([&] { registry.heartbeat(stable,old_incarnation,lease); });
             worker.set_cluster_registration(next);
             RemoteTask task; task.spec.identity={"stale",0,0,0}; task.spec.operation=TaskOperation::ScanProject;
-            task.spec.input_schema=raw_schema(); task.spec.output_schema=raw_schema(); task.spec.local_sql="SELECT user_id,(SELECT SUM(i)::BIGINT FROM range(200000000) t(i)) amount FROM input";
+            task.spec.legacy.input_schema=raw_schema(); task.spec.legacy.output_schema=raw_schema(); task.spec.legacy.local_sql="SELECT user_id,(SELECT SUM(i)::BIGINT FROM range(200000000) t(i)) amount FROM input";
             task.spec.output_directory="/remote/output";
             // Use a real input so rejection is specifically membership admission, before execution.
             const auto data=root/"a.parquet"; DuckDBExecutor db((root/"db").string());

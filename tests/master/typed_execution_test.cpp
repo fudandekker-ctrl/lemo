@@ -20,8 +20,7 @@ Expression column(uint32_t input, const ColumnField &field) {
     return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,field.type,field.nullable,input,field.id,{},field.name,0,{}});
 }
 PlanStage typed(uint32_t id, LocalPlan local) {
-    PlanStage stage; stage.id = id; stage.operation = TaskOperation::LocalPlan;
-    stage.input_schema.clear(); stage.output_schema.clear(); stage.local_plan = std::move(local); return stage;
+    PlanStage stage; stage.id = id; stage.operation = TaskOperation::LocalPlan; stage.local_plan = std::move(local); return stage;
 }
 ExecutionPlan fixture(const std::vector<fs::path> &left, const fs::path &right) {
     Schema source{{17,"k",{},true},{18,"v",{},true}};
@@ -137,10 +136,26 @@ int main() {
         rejects([](auto &p){p.stages[0].tasks[0].output_ports[0].buckets=5;});
         rejects([](auto &p){p.stages[2].tasks[0].input_ports[0].exchange=21;});
         rejects([](auto &p){p.result_port=123;});
+        require(PlanStage{}.operation == TaskOperation::LocalPlan && PlanStage{}.legacy.empty(),
+            "default Stage depends on a legacy aggregate schema");
+        rejects([](auto &p){p.stages[0].legacy.local_sql="SELECT * FROM input";});
+        rejects([](auto &p){p.stages[0].legacy.input_schema=raw_schema();});
+        rejects([](auto &p){p.stages[0].tasks[0].legacy.output_partition=1;});
+        rejects([](auto &p){p.stages[0].tasks[0].legacy.left_input_count=1;});
+        for (unsigned field = 0; field < 2; ++field) {
+            auto mixed = plan.stages[0];
+            if (field) mixed.tasks[0].legacy.output_partition = 1;
+            else mixed.legacy.local_sql = "SELECT * FROM input";
+            bool failed = false;
+            try { plan_task_spec(plan,mixed,mixed.tasks[0],{"mixed",0,0,0},root/"mixed"); }
+            catch (const std::invalid_argument &) { failed = true; }
+            require(failed,"dispatch silently discarded a legacy Stage/Task contract");
+        }
+
         auto table_plan=plan;
         PlanStage sink;sink.id=4;sink.operation=TaskOperation::WriteTable;
-        sink.input_schema=stage_output_schema(plan.stages.back(),plan.result_port);
-        sink.output_schema=sink.input_schema;sink.local_sql="SELECT * FROM input";
+        sink.legacy.input_schema=stage_output_schema(plan.stages.back(),plan.result_port);
+        sink.legacy.output_schema=sink.legacy.input_schema;sink.legacy.local_sql="SELECT * FROM input";
         PlanTask sink_task;
         for(const auto &producer:plan.stages.back().tasks)
             sink_task.inputs.push_back({{},ProducerPartition{3,producer.id,producer.output_ports[0].partition,7}});
@@ -150,7 +165,7 @@ int main() {
         for(int fault=0;fault<4;++fault){auto invalid=table_plan;
             if(fault==0)invalid.stages.back().tasks[0].inputs.pop_back();
             if(fault==1)invalid.stages.back().tasks[0].inputs.push_back(invalid.stages.back().tasks[0].inputs[0]);
-            if(fault==2)invalid.stages.back().input_schema[0].id=500;
+            if(fault==2)invalid.stages.back().legacy.input_schema[0].id=500;
             if(fault==3)invalid.stages.back().local_plan=plan.stages.back().local_plan;
             bool failed=false;try{validate_plan(invalid);}catch(const std::exception &){failed=true;}
             require(failed,"malformed typed table sink accepted");

@@ -18,10 +18,10 @@ int main(int argc,char **argv) {
                     }
                 }
                 cspark::ExecutionPlan plan; cspark::PlanStage stage;
-                stage.operation=cspark::TaskOperation::ScanProject; stage.output_schema=cspark::raw_schema();
-                stage.local_sql=(sql=="slow" || sql=="slow-many") ? "SELECT user_id,(SELECT SUM(i)::BIGINT FROM range(500000000) t(i)) amount FROM input" : "SELECT * FROM input";
-                stage.tasks={{0,{{file,{}}},0,0},{1,{{file,{}}},0,0}};
-                if (sql=="slow-many") for (uint32_t i=2;i<8;++i) stage.tasks.push_back({i,{{file,{}}},0,0});
+                stage.operation=cspark::TaskOperation::ScanProject; stage.legacy.input_schema=cspark::raw_schema(); stage.legacy.output_schema=cspark::raw_schema();
+                stage.legacy.local_sql=(sql=="slow" || sql=="slow-many") ? "SELECT user_id,(SELECT SUM(i)::BIGINT FROM range(500000000) t(i)) amount FROM input" : "SELECT * FROM input";
+                stage.tasks={{0,{{file,{}}}, {0, 0}},{1,{{file,{}}}, {0, 0}}};
+                if (sql=="slow-many") for (uint32_t i=2;i<8;++i) stage.tasks.push_back({i,{{file,{}}}, {0, 0}});
                 plan.stages={stage}; return plan;
             },options,1500);
         std::cout<<"coordinator="<<service.endpoint().str()<<std::endl;

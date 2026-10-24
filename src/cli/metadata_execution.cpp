@@ -241,9 +241,9 @@ bool run_metadata_cli(int argc, char **argv) {
         max_id = std::max(max_id, stage.id);
     sink.id = max_id + 1;
     sink.operation = TaskOperation::WriteTable;
-    sink.input_schema = output;
-    sink.output_schema = read.schema;
-    sink.local_sql = projection;
+    sink.legacy.input_schema = output;
+    sink.legacy.output_schema = read.schema;
+    sink.legacy.local_sql = projection;
     PlanTask task;
     task.id = 0;
     for (const auto &upstream : found->tasks) {

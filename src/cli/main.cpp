@@ -75,9 +75,9 @@ cspark::TaskSpec make_task(const fs::path &job, cspark::TaskOperation operation,
     spec.identity = {job.filename().string(), partial ? 0U : 1U, task, attempt};
     spec.operation = operation;
     spec.inputs = inputs;
-    spec.partition_count = partitions;
-    spec.output_partition = partial ? 0 : task;
-    spec.local_sql = partial ?
+    spec.legacy.partition_count = partitions;
+    spec.legacy.output_partition = partial ? 0 : task;
+    spec.legacy.local_sql = partial ?
         "SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS partial_sum FROM input GROUP BY user_id" :
         "SELECT user_id, SUM(partial_sum) AS total FROM input GROUP BY user_id";
     spec.output_directory = job / cspark::task_name(spec.identity);

@@ -93,7 +93,6 @@ void tracker_ports() {
     LocalPlanNode scan;scan.id=0;scan.input_port=3;scan.schema=schema;
     local.nodes={scan};local.outputs={{5,0,true},{9,0,true},{11,0,true}};
     PlanStage stage;stage.id=0;stage.operation=TaskOperation::LocalPlan;stage.local_plan=local;
-    stage.input_schema.clear();stage.output_schema.clear();
     PlanTask task;task.id=0;task.inputs={{"/tmp/source",{},{},false}};task.input_ports={{3,{0}}};
     task.output_ports={{5,OutputLayout::Hash,2,0,1},{9,OutputLayout::Single,1,0,0},{11,OutputLayout::Single,1,0,0}};
     stage.tasks={task};stage.exchanges={{1,5,ExchangeKind::Hash,2,1},{2,9,ExchangeKind::Gather,1,0},{3,11,ExchangeKind::Broadcast,1,0}};ExecutionPlan plan;plan.stages={stage};plan.result_port=9;
@@ -159,7 +158,6 @@ void adaptive_coalescing() {
     for(unsigned step=0;step<2;++step) {
         const auto parent=*std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id==plan.result_stage;});
         PlanStage pass;pass.operation=TaskOperation::LocalPlan;
-        pass.input_schema.clear();pass.output_schema.clear();
         for(const auto &s:plan.stages)pass.id=std::max(pass.id,s.id+1);
         const auto schema=stage_output_schema(parent,plan.result_port);
         LocalPlanNode input;input.kind=LocalNodeKind::Input;input.schema=schema;
@@ -516,7 +514,6 @@ void adaptive_join_coalescing() {
                     }
                 }
                 PlanStage consumer; consumer.id = consumer_id; consumer.operation = TaskOperation::LocalPlan;
-                consumer.input_schema.clear();consumer.output_schema.clear();
                 LocalPlanNode input; input.id = 0; input.kind = LocalNodeKind::Input; input.schema = payload;
                 auto count = aggregate; count.id = 1; count.children = {0};
                 consumer.local_plan = LocalPlan{1,{{0,payload}},{input,count},{{0,1,true}}};
@@ -677,14 +674,14 @@ int main() {
         // compiler exists. Build the historical tracker fixture explicitly.
         ExecutionPlan coalesced_plan;coalesced_plan.partition_count=4;
         coalesced_plan.partition_rule=PartitionRule::DuckDBHash;coalesced_plan.result_stage=11;
-        PlanStage map;map.id=7;map.operation=TaskOperation::HashProject;map.input_schema=schema;
-        map.output_schema=schema;map.local_sql="SELECT * FROM input";map.partition_key="key";map.dataset_input=DatasetInputKind::Source;
-        for(uint32_t i=0;i<inputs.size();++i)map.tasks.push_back({i,{inputs[i]},0,0});
-        PlanStage merge;merge.id=11;merge.operation=TaskOperation::ScanProject;merge.input_schema=schema;
-        merge.output_schema=schema;merge.local_sql="SELECT * FROM input";
-        merge.dataset_input=DatasetInputKind::HashExchange;merge.explicit_read_sets=true;
+        PlanStage map;map.id=7;map.operation=TaskOperation::HashProject;map.legacy.input_schema=schema;
+        map.legacy.output_schema=schema;map.legacy.local_sql="SELECT * FROM input";map.legacy.partition_key="key";map.legacy.dataset_input=DatasetInputKind::Source;
+        for(uint32_t i=0;i<inputs.size();++i)map.tasks.push_back({i,{inputs[i]}, {0, 0}});
+        PlanStage merge;merge.id=11;merge.operation=TaskOperation::ScanProject;merge.legacy.input_schema=schema;
+        merge.legacy.output_schema=schema;merge.legacy.local_sql="SELECT * FROM input";
+        merge.legacy.dataset_input=DatasetInputKind::HashExchange;merge.legacy.explicit_read_sets=true;
         for(uint32_t i=0;i<2;++i) {
-            PlanTask task;task.id=i;task.output_partition=i;
+            PlanTask task;task.id=i;task.legacy.output_partition=i;
             for(uint32_t producer=0;producer<2;++producer)for(uint32_t bucket:{i,i+2})
                 task.inputs.push_back({{},ProducerPartition{7,producer,bucket}});
             merge.tasks.push_back(task);
@@ -722,9 +719,9 @@ int main() {
         check(!runtime.invalidate({"q", 7, 0, 0}));
         auto legacy = cspark::legacy::scan_plan({"/tmp/legacy.parquet"}, 2);
         check(encode_plan(legacy, "legacy").find("CSPARK_EXECUTION_PLAN 1") == 0);
-        check(decode_plan(encode_plan(legacy, "legacy"), "legacy").stages[0].dataset_input == DatasetInputKind::None);
+        check(decode_plan(encode_plan(legacy, "legacy"), "legacy").stages[0].legacy.dataset_input == DatasetInputKind::None);
         auto bad_contract = coalesced_plan;
-        bad_contract.stages[1].dataset_input = DatasetInputKind::Gather;
+        bad_contract.stages[1].legacy.dataset_input = DatasetInputKind::Gather;
         rejects([&] { decode_plan(encode_plan(bad_contract, "q"), "q"); });
         // Data definitions are independent of source splitting and RDD domains.
         DatasetGraph data;

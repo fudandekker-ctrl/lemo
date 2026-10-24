@@ -198,7 +198,7 @@ int main() {
             check(encode_plan(normal,recovery_query).find("CSPARK_EXECUTION_PLAN 3\n") == 0,
                   "default entry retained legacy execution format");
             for (const auto &stage : normal.stages)
-                check(stage.local_plan && stage.operation == TaskOperation::LocalPlan && stage.local_sql.empty(),
+                check(stage.local_plan && stage.operation == TaskOperation::LocalPlan && stage.legacy.local_sql.empty(),
                       "default entry retained computation SQL");
         }
         const auto checkpoint = root / "execution.plan";
@@ -235,16 +235,16 @@ int main() {
         hash_task.inputs = {{root / "source.parquet", 1}};
         hash_task.output_directory = root / "hash-output";
         // Keep the v1 compatibility codec check as an explicit legacy contract.
-        hash_task.local_sql = "SELECT user_id AS __group,CAST(SUM(amount) AS DECIMAL(38,0)) AS __state0 FROM input GROUP BY user_id";
-        hash_task.input_schema = raw_schema();
-        hash_task.output_schema = {{1,"__group",{},true},{2,"__state0",{TypeKind::Decimal,38,0},true}};
-        hash_task.partition_key = "__group";
-        hash_task.partition_count = 4;
+        hash_task.legacy.local_sql = "SELECT user_id AS __group,CAST(SUM(amount) AS DECIMAL(38,0)) AS __state0 FROM input GROUP BY user_id";
+        hash_task.legacy.input_schema = raw_schema();
+        hash_task.legacy.output_schema = {{1,"__group",{},true},{2,"__state0",{TypeKind::Decimal,38,0},true}};
+        hash_task.legacy.partition_key = "__group";
+        hash_task.legacy.partition_count = 4;
         const auto encoded = encode_task_spec(hash_task);
         const auto decoded = decode_task_spec(encoded);
-        check(decoded.partition_key == "__group" && decoded.output_schema == hash_task.output_schema,
+        check(decoded.legacy.partition_key == "__group" && decoded.legacy.output_schema == hash_task.legacy.output_schema,
               "hash partition contract lost on wire");
-        hash_task.partition_key = "missing";
+        hash_task.legacy.partition_key = "missing";
         rejects([&] { encode_task_spec(hash_task); });
         auto wrong_rule = encoded;
         const auto rule_pos = wrong_rule.find("duckdb_hash_1_4_3");

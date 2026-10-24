@@ -78,6 +78,16 @@ def main():
     for source in (ROOT / "src/frontend/pg").glob("*.c"):
         if "CSPARK_CLUSTER" in source.read_text():
             errors.append(f"{source.relative_to(ROOT)}: PG integration must use the typed gateway")
+    # The normal Stage compiler and fragment executor must stay independent of
+    # operation-specific compatibility payloads. Dispatch/codec adapters own them.
+    for name in ("src/master/planning/compute_graph.cpp", "src/worker/fragment_execution.cpp"):
+        source = ROOT / name
+        text = source.read_text()
+        if re.search(r"(?:\.|->)legacy\b|\blocal_sql\b", text):
+            errors.append(f"{name}: normal computation reaches SQL compatibility fields")
+        operations = set(re.findall(r"TaskOperation::(\w+)", text))
+        if operations - {"LocalPlan"}:
+            errors.append(f"{name}: normal computation depends on dedicated task operations")
     # Each implementation has one build owner; moving a file must not silently
     # leave it unbuilt or compile it into two role libraries.
     references = []

@@ -101,7 +101,7 @@ void validate_skew_reads(const ExecutionPlan &plan, const PlanStage &stage) {
 }
 const Schema &stage_output_schema(const PlanStage &stage, uint32_t port) {
     if (stage.operation != TaskOperation::LocalPlan) {
-        require(port == 0, "legacy output port must be zero"); return stage.output_schema;
+        require(port == 0, "legacy output port must be zero"); return stage.legacy.output_schema;
     }
     require(stage.local_plan.has_value(), "missing local plan");
     const auto &plan = *stage.local_plan;
@@ -114,13 +114,14 @@ TaskSpec plan_task_spec(const ExecutionPlan &plan, const PlanStage &stage, const
     const TaskIdentity &identity, const std::filesystem::path &directory) {
     TaskSpec spec; spec.identity = identity; spec.operation = stage.operation; spec.output_directory = directory;
     if (stage.operation == TaskOperation::LocalPlan) {
+        require(stage.legacy.empty() && task.legacy.empty(), "legacy contracts on fragment task");
         spec.local_plan = task.local_plan ? task.local_plan : stage.local_plan; spec.output_ports = task.output_ports;
         for (const auto &port : task.input_ports) spec.input_ports.push_back({port.port, port.inputs});
     } else {
-        spec.local_sql = stage.local_sql; spec.partition_count = plan.partition_count;
-        spec.output_partition = task.output_partition; spec.left_input_count = task.left_input_count;
-        spec.partition_key = stage.partition_key; spec.right_input_schema = stage.right_input_schema;
-        if (explicit_schema(stage.operation)) { spec.input_schema = stage.input_schema; spec.output_schema = stage.output_schema; }
+        spec.legacy.local_sql = stage.legacy.local_sql; spec.legacy.partition_count = plan.partition_count;
+        spec.legacy.output_partition = task.legacy.output_partition; spec.legacy.left_input_count = task.legacy.left_input_count;
+        spec.legacy.partition_key = stage.legacy.partition_key; spec.legacy.right_input_schema = stage.legacy.right_input_schema;
+        if (explicit_schema(stage.operation)) { spec.legacy.input_schema = stage.legacy.input_schema; spec.legacy.output_schema = stage.legacy.output_schema; }
     }
     for (size_t i = 0; i < task.inputs.size(); ++i) {
         const auto &input = task.inputs[i];
@@ -136,9 +137,9 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
     auto sink = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id==plan.result_stage;});
     if(sink!=plan.stages.end() && sink->operation==TaskOperation::WriteTable){
         require(plan.result_port==0 && sink->tasks.size()==1 && !sink->local_plan && sink->exchanges.empty() &&
-            sink->dataset_input==DatasetInputKind::None && !sink->explicit_read_sets && sink->partition_key.empty() &&
-            sink->right_input_schema.empty(), "invalid typed table sink");
-        const auto &task=sink->tasks.front();require(!task.inputs.empty() && !task.left_input_count && !task.output_partition &&
+            sink->legacy.dataset_input==DatasetInputKind::None && !sink->legacy.explicit_read_sets && sink->legacy.partition_key.empty() &&
+            sink->legacy.right_input_schema.empty(), "invalid typed table sink");
+        const auto &task=sink->tasks.front();require(!task.inputs.empty() && !task.legacy.left_input_count && !task.legacy.output_partition &&
             task.input_ports.empty() && task.output_ports.empty() && !task.local_plan, "invalid table sink task");
         require(task.inputs.front().producer.has_value(), "table sink requires selected producer blocks");
         const auto first=*task.inputs.front().producer;
@@ -147,7 +148,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
         prefix.result_stage=first.stage_id;prefix.result_port=first.port;
         auto order=validate_typed_execution_plan(prefix);
         auto parent=std::find_if(prefix.stages.begin(),prefix.stages.end(),[&](const auto &s){return s.id==first.stage_id;});
-        require(parent!=prefix.stages.end() && stage_output_schema(*parent,first.port)==sink->input_schema,"table sink input schema mismatch");
+        require(parent!=prefix.stages.end() && stage_output_schema(*parent,first.port)==sink->legacy.input_schema,"table sink input schema mismatch");
         std::set<Block> reads;
         for(const auto &input:task.inputs){require(input.file.empty() && input.uri.empty() && !input.empty && input.producer.has_value(),"table sink mixes external sources");const auto r=*input.producer;
             require(r.stage_id==first.stage_id && r.port==first.port && reads.emplace(r.task_id,r.port,r.partition).second,"table sink duplicate or foreign producer");}
@@ -161,9 +162,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
     uint64_t total_blocks = 0, total_inputs = 0;
     for (const auto &stage : plan.stages) {
         require(stage.operation == TaskOperation::LocalPlan && stage.local_plan.has_value(), "mixed typed and legacy stage graph");
-        require(stage.local_sql.empty() && stage.input_schema.empty() && stage.output_schema.empty() &&
-            stage.right_input_schema.empty() && stage.partition_key.empty() && !stage.explicit_read_sets &&
-            stage.dataset_input == DatasetInputKind::None, "legacy contracts on typed stage");
+        require(stage.legacy.empty(), "legacy contracts on typed stage");
         validate_local_plan(*stage.local_plan);
         require(stages.emplace(stage.id, &stage).second && !stage.tasks.empty() && stage.tasks.size() <= 10000, "duplicate stage/invalid tasks");
         for (const auto &exchange : stage.exchanges) {
@@ -174,7 +173,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
             require(exchange.kind == ExchangeKind::Hash || (!exchange.key_field && exchange.buckets == 1), "non-hash exchange layout");
         }
         for (const auto &task : stage.tasks) {
-            require(!task.output_partition && !task.left_input_count && tasks.emplace(std::make_pair(stage.id,task.id), &task).second, "legacy task fields/duplicate task");
+            require(task.legacy.empty() && tasks.emplace(std::make_pair(stage.id,task.id), &task).second, "legacy task fields/duplicate task");
             validate_task_spec(plan_task_spec(plan,stage,task,{"validate",stage.id,task.id,0},"/validate"));
             if(task.local_plan) {
                 const auto &fragment=*task.local_plan;

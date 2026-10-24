@@ -28,15 +28,15 @@ int main(int argc, char **argv) {
             const auto source=format.plan(target,io).table;
             cspark::ExecutionPlan plan;
             cspark::PlanStage stage; stage.operation=cspark::TaskOperation::WriteTable;
-            stage.input_schema=source.schema; stage.output_schema=target.schema;
+            stage.legacy.input_schema=source.schema; stage.legacy.output_schema=target.schema;
             const auto selection=options.at("--fixture");
             if (selection!="copy" && selection!="empty") throw std::runtime_error("invalid fixture");
-            stage.local_sql=selection=="copy" ? "SELECT * FROM input" : "SELECT * FROM input WHERE user_id > 999999";
+            stage.legacy.local_sql=selection=="copy" ? "SELECT * FROM input" : "SELECT * FROM input WHERE user_id > 999999";
             uint32_t id=0;
             for (const auto &uri:source.object_uris) {
-                stage.tasks.push_back({id,{{{},{},uri,false}},id,0}); ++id;
+                stage.tasks.push_back({id,{{{},{},uri,false}},{id,0}}); ++id;
             }
-            if (source.empty_source) stage.tasks.push_back({0,{{{},{},{},true}},0,0});
+            if (source.empty_source) stage.tasks.push_back({0,{{{},{},{},true}}, {0, 0}});
             plan.partition_count=std::max<uint32_t>(2,id);
             plan.stages={stage};
             cspark::NetworkCoordinator coordinator(argv[2],workers);
@@ -65,10 +65,10 @@ int main(int argc, char **argv) {
             const auto target = catalog.load("orders");
             cspark::ExecutionPlan plan;
             cspark::PlanStage stage; stage.operation = cspark::TaskOperation::WriteTable;
-            stage.output_schema = target.schema;
-            stage.local_sql = "SELECT user_id, CAST(SUM(sin(i)) AS BIGINT) AS amount FROM input, range(100000000) r(i) WHERE i < amount GROUP BY user_id";
-            stage.tasks = {{0, {{{}, {}, "s3://cspark-test/resume-fast.parquet", false}}, 0, 0},
-                           {1, {{{}, {}, "s3://cspark-test/resume-slow.parquet", false}}, 1, 0}};
+            stage.legacy.input_schema = cspark::raw_schema(); stage.legacy.output_schema = target.schema;
+            stage.legacy.local_sql = "SELECT user_id, CAST(SUM(sin(i)) AS BIGINT) AS amount FROM input, range(100000000) r(i) WHERE i < amount GROUP BY user_id";
+            stage.tasks = {{0, {{{}, {}, "s3://cspark-test/resume-fast.parquet", false}}, {0, 0}},
+                           {1, {{{}, {}, "s3://cspark-test/resume-slow.parquet", false}}, {1, 0}}};
             plan.stages = {stage};
             cspark::NetworkCoordinator coordinator(argv[3], {cspark::Endpoint::parse(argv[4])});
             cspark::InsertRecoveryContext context{coordinator.query_id(), cspark::Endpoint::parse(argv[2]), target.table_id,

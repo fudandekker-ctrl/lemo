@@ -146,12 +146,12 @@ bool run_open_table_cli(int argc, char **argv) {
         auto source = discover_parquet_table({input});
         ExecutionPlan plan; plan.partition_count = 2; plan.partition_rule = PartitionRule::DuckDBHash; plan.result_stage = 1;
         PlanStage map; map.id = 0; map.operation = TaskOperation::HashProject;
-        map.input_schema = map.output_schema = source.schema; map.local_sql = "SELECT * FROM input";
-        map.partition_key = source.schema.front().name;
+        map.legacy.input_schema = map.legacy.output_schema = source.schema; map.legacy.local_sql = "SELECT * FROM input";
+        map.legacy.partition_key = source.schema.front().name;
         PlanTask producer; producer.id = 0; producer.inputs.push_back({input, {}}); map.tasks.push_back(producer);
         PlanStage sink; sink.id = 1; sink.operation = TaskOperation::WriteTable;
-        sink.input_schema = sink.output_schema = source.schema; sink.local_sql = "SELECT * FROM input";
-        for (uint32_t i = 0; i < 2; ++i) { PlanTask task; task.id = i; task.output_partition = i; task.inputs.push_back({{}, ProducerPartition{0, 0, i}}); sink.tasks.push_back(task); }
+        sink.legacy.input_schema = sink.legacy.output_schema = source.schema; sink.legacy.local_sql = "SELECT * FROM input";
+        for (uint32_t i = 0; i < 2; ++i) { PlanTask task; task.id = i; task.legacy.output_partition = i; task.inputs.push_back({{}, ProducerPartition{0, 0, i}}); sink.tasks.push_back(task); }
         plan.stages = {map, sink};
         std::vector<Endpoint> workers; for (int i = 4; i < argc; ++i) workers.push_back(Endpoint::parse(argv[i]));
         NetworkCoordinator coordinator(epoch / "dispatch", workers);

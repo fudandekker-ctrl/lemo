@@ -91,7 +91,7 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id) 
     const bool typed = std::any_of(plan.stages.begin(), plan.stages.end(), [](const auto &stage) { return stage.operation == TaskOperation::LocalPlan; });
     const bool table_sink = typed && std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &s){return s.operation==TaskOperation::WriteTable;});
     const bool extended = typed || std::any_of(plan.stages.begin(), plan.stages.end(),
-        [](const auto &stage) { return stage.explicit_read_sets || stage.dataset_input != DatasetInputKind::None; });
+        [](const auto &stage) { return stage.legacy.explicit_read_sets || stage.legacy.dataset_input != DatasetInputKind::None; });
     bool ranged = false;
     for (const auto &stage : plan.stages) for (const auto &task : stage.tasks) for (const auto &input : task.inputs)
         ranged |= input.range.has_value();
@@ -123,10 +123,10 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id) 
             << s.snapshot_id << ' ' << std::quoted(s.metadata_uri) << '\n';
     out << "stages " << plan.stages.size() << '\n';
     for (const auto &s : plan.stages) {
-        out << "stage " << s.id << ' ' << name(s.operation, operations) << ' ' << std::quoted(s.local_sql)
-            << ' ' << std::quoted(s.partition_key) << '\n';
-        if (extended) out << "explicit_read_sets " << s.explicit_read_sets << " dataset_input " << name(s.dataset_input, dataset_inputs) << '\n';
-        schema(out, s.input_schema); schema(out, s.output_schema); schema(out, s.right_input_schema);
+        out << "stage " << s.id << ' ' << name(s.operation, operations) << ' ' << std::quoted(s.legacy.local_sql)
+            << ' ' << std::quoted(s.legacy.partition_key) << '\n';
+        if (extended) out << "explicit_read_sets " << s.legacy.explicit_read_sets << " dataset_input " << name(s.legacy.dataset_input, dataset_inputs) << '\n';
+        schema(out, s.legacy.input_schema); schema(out, s.legacy.output_schema); schema(out, s.legacy.right_input_schema);
         if (typed) {
             out << "local_plan " << std::quoted(s.local_plan ? encode_local_plan(*s.local_plan) : std::string{}) << "\nexchanges " << s.exchanges.size() << '\n';
             for (const auto &exchange : s.exchanges) out << "exchange " << exchange.id << ' ' << exchange.port << ' '
@@ -134,7 +134,7 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id) 
         }
         out << "tasks " << s.tasks.size() << '\n';
         for (const auto &t : s.tasks) {
-            out << "task " << t.id << ' ' << t.output_partition << ' ' << t.left_input_count << ' ' << t.inputs.size() << '\n';
+            out << "task " << t.id << ' ' << t.legacy.output_partition << ' ' << t.legacy.left_input_count << ' ' << t.inputs.size() << '\n';
             if(task_fragments)out << "task_plan " << std::quoted(t.local_plan ? encode_local_plan(*t.local_plan) : std::string{}) << '\n';
             for (const auto &i : t.inputs) {
                 if (i.producer) {
@@ -187,9 +187,9 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
     r.field("stages"); const auto stages = r.count();
     for (uint64_t i = 0; i < stages; ++i) {
         r.field("stage"); PlanStage s; s.id = static_cast<uint32_t>(r.number()); s.operation = r.enumeration(operations);
-        s.local_sql = r.quoted(); s.partition_key = r.quoted();
-        if (version >= 2) { r.field("explicit_read_sets"); s.explicit_read_sets = r.number(1); r.field("dataset_input"); s.dataset_input = r.enumeration(dataset_inputs); }
-        s.input_schema = r.schema(); s.output_schema = r.schema(); s.right_input_schema = r.schema();
+        s.legacy.local_sql = r.quoted(); s.legacy.partition_key = r.quoted();
+        if (version >= 2) { r.field("explicit_read_sets"); s.legacy.explicit_read_sets = r.number(1); r.field("dataset_input"); s.legacy.dataset_input = r.enumeration(dataset_inputs); }
+        s.legacy.input_schema = r.schema(); s.legacy.output_schema = r.schema(); s.legacy.right_input_schema = r.schema();
         if (version >= 3) {
             r.field("local_plan"); const auto fragment = r.quoted();
             if(version>=4 && s.operation==TaskOperation::WriteTable)require(fragment.empty(),"table sink cannot carry a local fragment");
@@ -204,7 +204,7 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
         r.field("tasks"); const auto tasks = r.count();
         for (uint64_t j = 0; j < tasks; ++j) {
             r.field("task"); PlanTask t; t.id = static_cast<uint32_t>(r.number());
-            t.output_partition = static_cast<uint32_t>(r.number()); t.left_input_count = static_cast<uint32_t>(r.number());
+            t.legacy.output_partition = static_cast<uint32_t>(r.number()); t.legacy.left_input_count = static_cast<uint32_t>(r.number());
             const auto inputs = r.count();
             if(version>=10){r.field("task_plan");const auto fragment=r.quoted();if(!fragment.empty())t.local_plan=decode_local_plan(fragment);}
             for (uint64_t k = 0; k < inputs; ++k) {
