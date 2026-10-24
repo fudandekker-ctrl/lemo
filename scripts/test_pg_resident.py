@@ -585,13 +585,15 @@ def main():
         client=replacement;clients.append(client);assert query('SELECT COUNT(*) FROM business.orders')==[['1000']]
         # Losing master reports a bounded native connection error; local PG
         # metadata/session queries remain usable after that statement fails.
-        held=suspended();master_process.terminate();master_process.wait(timeout=5)
+        held=suspended()
+        from test_pg_aqe_recovery import check_aqe_crash
+        check_aqe_crash(binary,root,endpoint,master_process,client,db,run)
         held.socket.sendall(packet(b'E',b'held_portal\0'+struct.pack('!I',0))+packet(b'H'))
         _,errors,_,kind=held.read_until(b's');assert errors and errors[0]['C']=='08006',errors
         held.socket.sendall(packet(b'S'));held.read_until(b'Z')
         assert query('SELECT 1')==[['1']]
         assert (frontend/'data/postmaster.pid').read_text().splitlines()[0]==postmaster
-        (root/'result.json').write_text(json.dumps({'status':'passed','pg':'17.4','same_postmaster':True,'portal_engine':True,'pg_executor_bypassed':True,'no_custom_scan':True,'utility_and_recursive_local_side_effect_fences':True,'native_clients':['psql','libpq','raw protocol'],'scram_and_pg_permissions':True,'simple_and_parameterized_extended':True,'sql_prepare_parameters':True,'sum_integer_described_as_numeric':True,'datestyle_independent_date_constant':True,'cached_plan_and_portal_suspension':True,'native_cancel_timeout_subtransaction_cleanup':True,'worker_replacement':True,'disconnect_cleanup':True,'backend_sigkill_lease_cleanup':True,'master_loss_recovery_of_pg_session':True,'artifacts':str(root)},indent=2)+'\n')
+        (root/'result.json').write_text(json.dumps({'status':'passed','pg':'17.4','same_postmaster':True,'portal_engine':True,'pg_executor_bypassed':True,'no_custom_scan':True,'utility_and_recursive_local_side_effect_fences':True,'native_clients':['psql','libpq','raw protocol'],'scram_and_pg_permissions':True,'simple_and_parameterized_extended':True,'sql_prepare_parameters':True,'sum_integer_described_as_numeric':True,'datestyle_independent_date_constant':True,'cached_plan_and_portal_suspension':True,'native_cancel_timeout_subtransaction_cleanup':True,'worker_replacement':True,'disconnect_cleanup':True,'backend_sigkill_lease_cleanup':True,'master_loss_recovery_of_pg_session':True,'aqe_inflight_crash_fixed_worker_replay':True,'artifacts':str(root)},indent=2)+'\n')
         print('PASS resident PG Simple/Extended/Describe, typed rows, native SCRAM/permissions, cancellation/timeout/subtransaction cleanup, Worker replacement, disconnect, backend SIGKILL lease and master loss',root)
     finally:
         for client in clients:

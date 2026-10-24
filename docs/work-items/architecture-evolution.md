@@ -16,7 +16,7 @@ Auto 保持保守 Hash；显式右广播保留左侧覆盖与右侧完整输入�
 
 - 有界逻辑规则：已实现首批四条规则，详见阶段二；不代表通用优化器完成。
 - 物理规划深化：关系/决策/片段边界已接入，后续根据具体需要增加属性证明与聚合规划验证，不顺手改变交换布局。
-- 主路径 AQE：普通 PG 合并与右广播已取得查询身份、双侧统计绑定和有效计划证据；任务覆盖限制仅按已证明的改写域放行，运行中崩溃组合仍是验证缺口。
+- 主路径 AQE：普通 PG 合并与右广播已取得查询身份、双侧统计绑定和有效计划证据；任务覆盖限制仅按已证明的改写域放行，固定 Worker 的运行中崩溃/重放已补证，managed 注册/会话 HA 不在当前证明内。
 - 完整验收：最终主 CTest 68/68、metadata 2/2、frontend adapter 1/1；原始 99 条 26 条精确一致，详细结果见末尾。阶段探测不替代最终证据。
 
 ## 阶段二：有界关系规则（2026-10-25）
@@ -33,7 +33,7 @@ master 的 `relational_optimizer.cpp` 在物理决策前复制既有 BoundPlan�
 
 `pg_resident` 新普通查询使用现有分组 COUNT、3 分区、双 Worker，在 Extended Portal 暂停期间复制 job 及完整证明，再继续读取并核对 23 行精确行袋。首次聚焦 2/2（82.78 秒，其中 resident 81.33 秒），证据 `runs/pg-resident-kw9l9hq7/main-path-aqe/`：消费 stage 0 从 3→1、生产 stage 1 保持 1，绑定原计划摘要、generation 1 和 producer task 0/attempt 0 的选中回执。补强后的测试还会直接断言任务数、原摘要和回执路径，纳入最终回归。该查询证明现有普通主路径已能合并；不声称这是新接入全部 AQE 或新获得 99 条覆盖。
 
-现有 NetworkOptions 没有 AQE 开关。新增关闭开关并保持恢复配置一致将涉及公共配置/恢复契约；本轮不为测试增加该契约，保留最小方案为后续显式查询规划配置与持久上下文绑定。当前对照采用原计划/有效计划及同一 SQL oracle，不能宣称完成普通主路径 AQE 开/关对照。普通 PG 故障后的计划重放证据还需与既有网络恢复场景区分；组件重放不能冒充该组合场景。
+现有 NetworkOptions 没有 AQE 开关。新增关闭开关并保持恢复配置一致将涉及公共配置/恢复契约；本轮不为测试增加该契约，保留最小方案为后续显式查询规划配置与持久上下文绑定。当前对照采用原计划/有效计划及同一 SQL oracle，不能宣称完成普通主路径 AQE 开/关对照。当时普通 PG 故障后的计划重放证据仍缺失，现已由末尾独立时点控制场景补证；组件重放不冒充该组合场景。
 
 ## 最终整合验收选择
 
@@ -41,7 +41,7 @@ master 的 `relational_optimizer.cpp` 在物理决策前复制既有 BoundPlan�
 
 普通 Join 补充：`runs/pg-resident-ne93ln1t/main-path-aqe-join/` 保存普通自连接的实际右广播记录，左右 producer 分别 stage 1/2，consumer stage 0 保持 3 个任务，两侧各 1 个生产任务，23 行精确一致。此补充 resident 聚焦 1/1（83.36 秒）。最终测试分别验证主/次来源 generation 和选中回执，不能用左侧统计冒充双侧证明。开发中生产片段 fixture 曾误用要求非零关系 ID 的绑定辅助函数而失败，已改为合法 Task 子坐标表达式后通过；不属于 bootstrap 故障或生产引擎失败。
 
-恢复组合探测的实际失败：`aqe-replay-main-path.log`（33.50 秒）尝试恢复暂停 Portal 已成功终结的任务副本，被既有 `query is terminal; reconcile publication instead of resuming tasks` 拒绝。这不是环境故障，亦不据此删除终态记录或放宽恢复围栏。测试改为明确验证终态拒绝及原计划不变。它不能证明运行中 Coordinator 崩溃后的普通 PG/AQE 组合恢复；需要在 AQE 发布后、结果终结前控制故障的专用场景，当前记录该验证缺口，既有网络恢复及组件候选重放继续纳入完整回归。
+恢复组合探测的实际失败：`aqe-replay-main-path.log`（33.50 秒）尝试恢复暂停 Portal 已成功终结的任务副本，被既有 `query is terminal; reconcile publication instead of resuming tasks` 拒绝。这不是环境故障，亦不据此删除终态记录或放宽恢复围栏。测试改为明确验证终态拒绝及原计划不变。它不能证明运行中 Coordinator 崩溃后的普通 PG/AQE 组合恢复；需要在 AQE 发布后、结果终结前控制故障的专用场景，该阶段先记录验证缺口，既有网络恢复及组件候选重放纳入完整回归；末尾后续切片补上运行中时点。
 
 ## 需另行讨论的核心契约边界：Q19
 
@@ -61,4 +61,31 @@ master 的 `relational_optimizer.cpp` 在物理决策前复制既有 BoundPlan�
 
 唯一汇总 [summary.json](../../runs/architecture-evolution-validation/summary.json)，输入摘要 [validated-inputs.json](../../runs/architecture-evolution-validation/validated-inputs.json)，主日志 [main-final.log](../../runs/architecture-evolution-validation/main-final.log)，详细故障断言输出 [main-final-details.log](../../runs/architecture-evolution-validation/main-final-details.log)。独立构建和原始 99 条日志在同一 validation 目录。均为 macOS ARM64、单机双 Worker/loopback，未验证新 Linux 路径、物理多机或生产性能容量。
 
-本次在已有算子范围完成关系访问→有界规则→物理决策→现有片段构造的可校验交接，并取得普通主路径受限 AQE 证据；它不是整个 C++ Spark 目标的完成。跨 RDD/Stage 的一般字段来源映射、通用属性满足/Exchange 消除、成本模型、其余 SQL 能力及上述恢复组合仍待后续切片。共享计算/物化 CTE 未实现；Q19 的公共分布契约问题按前节方案等待讨论。所有提交仅本地，不推送。
+本次在已有算子范围完成关系访问→有界规则→物理决策→现有片段构造的可校验交接，并取得普通主路径受限 AQE 证据；它不是整个 C++ Spark 目标的完成。跨 RDD/Stage 的一般字段来源映射、通用属性满足/Exchange 消除、成本模型、其余 SQL 能力仍待后续切片；固定 Worker 的上述恢复组合由末尾后续切片补证。共享计算/物化 CTE 未实现；Q19 的公共分布契约问题按前节方案等待讨论。所有提交仅本地，不推送。
+
+## 后续切片：普通 PG 在 AQE 发布后的运行中崩溃恢复
+
+此前暂停 Portal 已终结的副本不能验证此时点。本切片只扩展既有 `pg_resident` 场景，并增加 test-only `scripts/test_pg_aqe_recovery.py` 辅助；没有新测试注册、生产故障开关、运行接口或调度状态。测试启动真实 standalone Worker，经公共 register 协议注册到正常 master，在该测试 Worker 的 CSP1 前端拦住含 Exchange 输入的提交；其他请求原样转发。普通 PG 查询产生自己的 BoundPlan/物理图/AQE，测试不手工拼装物理计划。Worker status 确认消费 Attempt 未被提交后，才允许控制端 SIGKILL master；此时必须已有 AQE 持久记录和选中生产回执，且没有 terminal.intent。
+
+测试随后使用同一原目录和固定 Worker 地址调用正常 resume-query，读取其原生 remote result 记录并通过协议下载/校验摘要，与 DuckDB oracle 精确比较。查询按 nullable amount 分组，前 23 行形成 20 个结果组，其中 NULL 组 COUNT=4；证明重复与 NULL 语义。必须验证 consumer 3→1、生产任务数不变、原计划和 AQE 摘要不变、生产回执和选中 Attempt 不变，恢复消费者 Attempt 严格递增。原 resident 的已终结 Portal 失去 master 后报错和 PG 本地会话可用性检查保留。
+
+首次开发聚焦 `aqe-inflight-development.log`：pg_resident 1/1（84.35 秒），证据 `runs/pg-resident-n0p7fx_q/main-path-aqe-crash.json`，producer stage 1/task 0/attempt 0 被复用，consumer stage 0/task 0 从未确认的 attempt 0 恢复为选中 attempt 1，20 行精确一致。随后补强 Worker unknown-attempt、精确任务数与 Attempt 递增的自动断言；最终完整 pg_resident 范围 **1/1（85.96 秒）**，见 `aqe-inflight-final.log`，最终证据 `runs/pg-resident-iclrzb6b/main-path-aqe-crash.json`。
+
+范围限制：这是普通 PG 生成计划在计算中崩溃后，经正常计算恢复入口接管的闭环；不是 PG Portal 自动续接、master 成员/会话 registry HA 或 managed Worker 注册恢复。当前 fixture 的 standalone Worker 经公开注册参与正常调度，恢复时使用固定地址，以保持已有恢复契约；不据此放宽 managed Worker 的 registration 围栏。两 Worker 主路径合并/广播证据与真实网络其他故障仍复用前序完整验收。
+
+验证选择：未改变产品运行源码、CMake、协议或依赖，前序冻结输入中 242 项运行/构建输入和 cspark/cspark_pg 主制品摘要均一致。只扩展既有场景、不调整测试注册/标签或选择规则，依据 docs/testing.md 的证据复用规则，最终运行完整 `pg_resident` 影响范围；68/68、独立服务与原始 26/99 结果属于同一运行制品，可复用，不重复无关全量或 99 条。不声称这次把所有 68 项再次运行。
+
+## 本轮授权范围核对
+
+| 要求 | 当前对应与证据 | 结论 |
+|---|---|---|
+| PG 前端、自有关系语义、C++ 物理规划/AQE、DuckDB 局部计算的职责，沿单一计划/调度链 | 标准设计 3.2 与 4.5；BoundGraphView、RelationalDecision、既有 GraphBuilder→RDD→Stage/Task，模块边界及 frontend-only adapter | 既有算子主路径已建立并验收；不引入并行权威 |
+| 来源/字段/类型化子结果及实际需求的节点转换基础 | 前序作用域转换、BoundGraphView::resolve、RelationalBinding、每节点精确 Schema 核对；同类型字段换位、NULL、空侧及多等值/残余谓词用例 | 保留类型/身份及求值边界；一般跨阶段来源系统另列未来目标 |
+| 有界逻辑优化 | 四规则、每次校验、预算和改写记录；真实优化开/关精确结果与错误保持测试 | 已实现并验证，不等于通用优化器 |
+| 已有 Join/聚合/Sort/Limit 的物理决策与片段交接 | 独立实现/分布要求/输出属性，复用聚合状态展开及现有 Dataset/RDD/Exchange；typed_execution、PG 和完整回归 | 已验证现有范围，不宣称成本搜索或 Exchange 消除 |
+| 普通 PG 主路径受限 AQE 及有效物化关联 | 原始/有效计划、generation、双侧 Attempt；普通合并、广播及本切片 SIGKILL 后固定 Worker 重放 | 该范围证据闭合；Portal/registry HA 未扩展 |
+| 原始 TPC-DS 99、SQL 和来源类型不变 | report.json 的固定清单、oracle 99/99、来源 24/24、26/99 精确一致；18→26 的来源及本轮零回退单列 | 已完成阶段验收，未承诺 99 条全部兼容 |
+| 核心契约问题先记录；共享计算继续暂缓 | Q19 原始公共图及两处等值键校验、最小兼容重关联/单任务替代方案；managed 恢复边界明确 | 未越过需讨论的契约，独立部分完成；未实现共享计算 |
+| 标准设计/当前状态、按功能本地提交、不推送 | 标准设计/开发入口与本记录，三个运行功能提交及后续测试边界提交 | 已保存源码、验证、实际失败和限制；最终工作区检查另行确认 |
+
+本轮完成的是用户授权的已有算子范围内架构、有界规则、物理规划和受限主路径 AQE 闭环，长期 C++ Spark 能力迁移仍有后续工作；这些未来范围不被称为本轮已经实现。
