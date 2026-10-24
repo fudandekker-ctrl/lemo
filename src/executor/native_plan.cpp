@@ -5,6 +5,13 @@
 #include <thread>
 
 namespace cspark {
+namespace {
+bool contains_union(const duckdb::LogicalOperator &node) {
+    if (node.type == duckdb::LogicalOperatorType::LOGICAL_UNION) return true;
+    for (const auto &child : node.children) if (contains_union(*child)) return true;
+    return false;
+}
+}
 DuckDBExecutor::~DuckDBExecutor() {
     if (connection_) {
         // v1.4.3 skips ClientContext::Destroy during exception unwinding. Drain
@@ -44,7 +51,12 @@ QueryStats DuckDBExecutor::query(const DuckDBPlan &plan,
     } catch (const Cancelled &) { throw; }
     catch (const std::exception &error) { fail(error.what(), DuckDBQueryPhase::Prepare); }
     check();
-    auto pending = connection.PendingQuery(duckdb::make_uniq<duckdb::LogicalPlanStatement>(std::move(root)), true);
+    // The pinned v1.4.3 streaming collector can end before all native Union
+    // branches are delivered (including unions introduced by multi-file reads).
+    // Materialize those local results inside DuckDB; preserve streaming for
+    // other fragments. This is a task-local boundary, never another Stage.
+    const bool stream_result = !contains_union(*root);
+    auto pending = connection.PendingQuery(duckdb::make_uniq<duckdb::LogicalPlanStatement>(std::move(root)), stream_result);
     if (pending->HasError()) fail(pending->GetError(), DuckDBQueryPhase::Pending);
     while (true) {
         check();

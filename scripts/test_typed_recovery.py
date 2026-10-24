@@ -23,11 +23,13 @@ def main():
     workers=[];child=None
     try:
         worker=Worker(binary,root/'worker','512000000','2').ready();workers.append(worker)
-        for mode in ('selected','restart-retained','restart-lineage','budget','table-selected','table-restart-lineage','table-budget'):
-            table=mode.startswith('table-');base_mode=mode[6:] if table else mode
+        for mode in ('selected','restart-retained','restart-lineage','budget','table-selected','table-restart-lineage','table-budget',
+                     'diamond-selected','diamond-restart-lineage','diamond-budget'):
+            table=mode.startswith('table-');diamond=mode.startswith('diamond-')
+            base_mode=mode.split('-',1)[1] if table or diamond else mode
             job=root/mode
             with (root/(mode+'-coordinator.log')).open('w') as log:
-                child=subprocess.Popen([str(fixture),str(job),str(source),worker.endpoint,'1' if base_mode=='budget' else '3']+(['table'] if table else []),stdout=log,stderr=log)
+                child=subprocess.Popen([str(fixture),str(job),str(source),worker.endpoint,'1' if base_mode=='budget' else '3']+(['table'] if table else ['diamond'] if diamond else []),stdout=log,stderr=log)
                 ready=job/'test-consumer-ready';deadline=time.monotonic()+15
                 while not ready.exists() or not ready.read_text().strip():
                     if child.poll() is not None or time.monotonic()>deadline:raise RuntimeError('coordinator did not reach gate '+mode)
@@ -60,7 +62,9 @@ def main():
             saved=(job/'execution.plan').read_bytes()
             if not saved.startswith(b'CSPARK_EXECUTION_PLAN 11\n' if table else b'CSPARK_EXECUTION_PLAN 3\n'):raise AssertionError('legacy execution format')
             selections=list((job/'tasks').glob('*.selected'))
-            if len(selections)!=1 or (job/'mirror').exists():raise AssertionError('producer selection missing or Master mirror retained '+mode)
+            if len(selections)!=(8 if diamond else 1) or (job/'mirror').exists():raise AssertionError('producer selection missing or Master mirror retained '+mode)
+            shared_selections=[file for file in selections if '\noutput 1 0 ' in file.read_text()]
+            if diamond and len(shared_selections)!=2:raise AssertionError('missing multi-output shared producer')
             if base_mode!='selected':
                 old_files=list((worker.root/('session-'+worker.session)/'tasks').rglob('*.parquet'))
                 if not old_files:raise AssertionError('missing original Worker outputs')
@@ -82,12 +86,23 @@ def main():
             if resumed.returncode:raise RuntimeError(mode+': '+resumed.stderr)
             actual="SELECT * FROM read_parquet('"+str(job/('table-output/*.parquet' if table else 'result.parquet'))+"')"
             expected="SELECT user_id,SUM(amount)::DECIMAL(38,0) total FROM read_parquet('"+str(source)+"') GROUP BY user_id"
-            if db.execute('('+actual+' EXCEPT ALL '+expected+') UNION ALL ('+expected+' EXCEPT ALL '+actual+')').fetchall():raise AssertionError('resume bag mismatch '+mode)
-            producer_stage=selections[0].name.split('-task-')[0]
-            replacements=list((job/'tasks').glob(producer_stage+'-task-0-attempt-1.reservation'))
-            if (base_mode!='selected') != bool(replacements):raise AssertionError('unexpected producer recomputation '+mode)
+            if diamond:
+                scan="read_parquet(['"+str(source)+"','"+str(source)+"'])"
+                expected="SELECT * FROM "+scan+" WHERE user_id>=1 UNION ALL SELECT * FROM "+scan+" WHERE user_id<=2"
+            difference=('WITH actual AS MATERIALIZED ('+actual+'), expected AS MATERIALIZED ('+expected+') '
+                        '(SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL '
+                        '(SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)')
+            if db.execute(difference).fetchall():raise AssertionError('resume bag mismatch '+mode)
+            if diamond:
+                producer_stage=shared_selections[0].name.split('-task-')[0]
+                replacements=list((job/'tasks').glob(producer_stage+'-task-*-attempt-1.reservation'))
+                if len(replacements)!=(0 if base_mode=='selected' else 2):raise AssertionError('shared producer was not repaired exactly once '+mode)
+            else:
+                producer_stage=selections[0].name.split('-task-')[0]
+                replacements=list((job/'tasks').glob(producer_stage+'-task-0-attempt-1.reservation'))
+                if (base_mode!='selected') != bool(replacements):raise AssertionError('unexpected producer recomputation '+mode)
             if (job/'mirror').exists() or (job/'depot').exists():raise AssertionError('resume retained intermediates')
-        print('PASS typed query/table coordinator SIGKILL/resume, fixed graph, Worker restart, lost submit reply, incarnation fence with retained files, lineage repair and original budget',root)
+        print('PASS typed query/table/diamond coordinator SIGKILL/resume, fixed graph, Worker restart, lost submit reply, incarnation fence with retained files, lineage repair and original budget',root)
     finally:
         if child and child.poll() is None:child.kill();child.wait()
         for worker in workers:worker.stop()

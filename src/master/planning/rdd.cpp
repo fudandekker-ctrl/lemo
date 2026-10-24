@@ -125,7 +125,15 @@ RDDGraph plan_rdds(const DatasetGraph &data,uint32_t partitions,ScanPlanningOpti
                 exchange.buckets=exchange.kind==ExchangeKind::Hash?partitions:1;exchange.key_field=input.key_field;
                 dependency.kind=input.distribution==DataDistribution::Hash?DependencyKind::HashExchange:
                     input.distribution==DataDistribution::Broadcast?DependencyKind::Broadcast:DependencyKind::Gather;
-                dependency.exchange=exchange.id;graph.exchanges.push_back(exchange);
+                // A fixed RDD and identical layout describe the same exchange
+                // work even when independent branches request it. Keep the
+                // consumer dependencies separate, but share producer identity.
+                const auto shared=std::find_if(graph.exchanges.begin(),graph.exchanges.end(),[&](const auto &prior) {
+                    return prior.rdd_id==exchange.rdd_id && prior.kind==exchange.kind &&
+                        prior.buckets==exchange.buckets && prior.key_field==exchange.key_field;
+                });
+                if(shared!=graph.exchanges.end())dependency.exchange=shared->id;
+                else {dependency.exchange=exchange.id;graph.exchanges.push_back(exchange);}
             }
             physical.inputs.push_back(std::move(dependency));
         }

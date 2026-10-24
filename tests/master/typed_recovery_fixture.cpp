@@ -1,5 +1,6 @@
 #include "cspark/master/coordinator.hpp"
 #include "cspark/master/planning.hpp"
+#include "typed_graph_fixture.hpp"
 #include <chrono>
 #include <fstream>
 #include <thread>
@@ -13,6 +14,10 @@ int main(int argc, char **argv) {
         const std::filesystem::path job = argv[1];
         auto plan = cspark::aggregate_plan({argv[2]}, 3);
         const bool table = argc == 6 && std::string(argv[5]) == "table";
+        if(argc == 6 && std::string(argv[5]) == "diamond") {
+            cspark::ScanPlanningOptions scan;scan.max_partition_bytes=1;
+            plan=cspark::compile_rdd_graph(cspark::plan_rdds(diamond_fixture(argv[2],argv[2],cspark::raw_schema()),3,scan));
+        }
         if (table) cspark::plan_table_output(plan,cspark::total_schema());
         const auto consumer = plan.result_stage;
         cspark::SchedulingHooks hooks;

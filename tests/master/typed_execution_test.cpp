@@ -5,6 +5,8 @@
 #include "cspark/master/stage_statistics.hpp"
 #include "cspark/master/materialization.hpp"
 #include "cspark/worker/server.hpp"
+#include "cspark/worker/local_plan.hpp"
+#include "typed_graph_fixture.hpp"
 #include "cspark/executor/executor.hpp"
 #include <algorithm>
 #include <filesystem>
@@ -172,6 +174,83 @@ int main() {
             require(failed,"malformed typed table sink accepted");
         }
         WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker"); server.start();
+        {
+            const auto data=diamond_fixture(a,b);
+            const auto local_rows=db.query(bind_local_output(data.operators.back().computation,{{0,{a.string(),b.string()},false},{1,{a.string(),b.string()},false}},0)).rows;
+            require(local_rows==14,
+                "multi-file local UnionAll lost an input");
+            ScanPlanningOptions scan;scan.max_partition_bytes=1;
+            const auto rdds=plan_rdds(data,3,scan);
+            require(rdds.exchanges.size()==3 && rdds.operators[1].inputs[0].exchange==rdds.operators[2].inputs[0].exchange,
+                "identical Dataset distribution requirements duplicated a shared Exchange");
+            for(bool other_source:{false,true}) {
+                auto distinct=data;
+                if(other_source)distinct.operators[2].inputs[0].dataset_id=8;
+                else distinct.operators[2].inputs[0].key_field=18;
+                const auto separate=plan_rdds(distinct,3,scan);
+                require(separate.exchanges.size()==4 && separate.operators[1].inputs[0].exchange!=separate.operators[2].inputs[0].exchange,
+                    "different RDD output or Hash key shared an Exchange");
+            }
+            for(auto distribution:{DataDistribution::Gather,DataDistribution::Broadcast}) {
+                auto repeated=data;
+                for(size_t branch=1;branch<3;++branch) {
+                    repeated.operators[branch].inputs[0].distribution=distribution;
+                    repeated.operators[branch].inputs[0].key_field=0;
+                }
+                const auto shared_layout=plan_rdds(repeated,3,scan);
+                require(shared_layout.exchanges.size()==3 && shared_layout.operators[1].inputs[0].exchange==shared_layout.operators[2].inputs[0].exchange,
+                    "identical non-Hash Exchange was not shared");
+            }
+            auto fused_data=data;
+            for(auto &input:fused_data.operators.back().inputs) {input.distribution=DataDistribution::Preserve;input.key_field=0;}
+            const auto fused_plan=compile_rdd_graph(plan_rdds(fused_data,3,scan));
+            require(fused_plan.stages.size()==2,"narrow diamond branches introduced extra Stages");
+            {
+                NetworkCoordinator coordinator(root/"diamond-fused",{server.endpoint()});
+                const auto result=coordinator.execute(fused_plan);
+                require(db.query("SELECT * FROM read_parquet("+sql_string(result.string())+")").rows==11,
+                    "two reads of one Exchange in a fused Stage lost multiplicity");
+            }
+            const auto diamond=compile_rdd_graph(rdds);
+            require(diamond.stages.size()==4,"diamond did not share its Exchange producer");
+            const auto shared=std::find_if(diamond.stages.begin(),diamond.stages.end(),[](const auto &s){return s.local_plan->outputs.size()==2;});
+            require(shared!=diamond.stages.end() && shared->tasks.size()==2,"diamond lost multi-output producer partitions");
+            const auto wire=encode_plan(diamond,"diamond");
+            require(encode_plan(decode_plan(wire,"diamond"),"diamond")==wire,"diamond roundtrip changed shared dependencies");
+            for(bool loss:{false,true}) {
+                bool removed=false;SchedulingHooks hooks;
+                hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &id) {
+                    if(loss && id.stage_id!=shared->id && !removed) {
+                        const auto key=remote_task_key({id.query_id,shared->id,0,0});
+                        require(fs::remove(root/"worker"/("session-"+server.incarnation())/"tasks"/key/"output"/
+                            output_file_name(TaskOperation::LocalPlan,0,0)),"cannot remove shared diamond output");
+                        removed=true;
+                    }
+                    return true;
+                };
+                const auto job=root/(loss?"diamond-loss":"diamond");
+                std::string query;
+                {
+                    NetworkCoordinator coordinator(job,{server.endpoint()},{},hooks);query=coordinator.query_id();
+                    const auto result=coordinator.execute(diamond);
+                    const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+"])";
+                    const auto expected="SELECT * FROM "+source+" WHERE k>=1 UNION ALL SELECT * FROM "+source+" WHERE k<=2";
+                    const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+                    require(db.query("WITH actual AS MATERIALIZED ("+actual+"), expected AS MATERIALIZED ("+expected+") "
+                        "(SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL "
+                        "(SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"diamond lost branch multiplicity or NULL semantics");
+                    size_t original=0,repaired=0;
+                    for(const auto &attempt:coordinator.attempts())if(attempt.identity.stage_id==shared->id) {
+                        if(attempt.identity.attempt_id==0)++original;
+                        else {require(attempt.identity.task_id==0 && attempt.identity.attempt_id==1,"shared loss recomputed an unaffected partition");++repaired;}
+                    }
+                    require(original==2 && repaired==(loss?1u:0u) && removed==loss,"shared producer was duplicated or repaired more than once");
+                }
+                const auto checkpoint=load_coordinator_checkpoint(job,query);
+                require(encode_plan(checkpoint.plan,"diamond")==wire && check_query_publication(job,checkpoint).artifact.has_value(),
+                    "diamond repair changed the saved graph or lost publication");
+            }
+        }
         {
             auto multiple = plan;
             auto &stage = multiple.stages.back();
