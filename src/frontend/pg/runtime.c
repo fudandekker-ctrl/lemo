@@ -57,7 +57,7 @@ static void start(Portal portal,ParamListInfo params,int flags) {
         state->input=palloc0(sizeof(Oid)*count);state->parameter=palloc0(sizeof(Oid)*count);
         for(i=0;i<count;++i){CsparkPgField field;
             if(!cspark_pg_field(owned,i,&field))cspark_pg_unsupported("missing Portal result field");
-            TupleDescInitEntry(portal->tupDesc,i+1,field.name,cspark_pg_output_type(field.type),-1,0);
+            TupleDescInitEntry(portal->tupDesc,i+1,field.name,cspark_pg_output_type(field.type),field.type==1?(int32)(((field.precision<<16)|field.scale)+VARHDRSZ):-1,0);
             getTypeInputInfo(cspark_pg_output_type(field.type),&state->input[i],&state->parameter[i]);
         }
         state->slot=MakeSingleTupleTableSlot(portal->tupDesc,&TTSOpsVirtual);

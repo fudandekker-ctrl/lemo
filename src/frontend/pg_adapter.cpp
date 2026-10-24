@@ -10,7 +10,7 @@ namespace {
 struct PlanHandle {BoundPlan plan;Schema schema;std::string wire;};
 void require(bool ok,const char *message){if(!ok)throw std::invalid_argument(message);}
 std::string text(const char *s){require(s && std::strlen(s)<=16384,"invalid PG adapter text");return s;}
-DataType type(uint32_t kind){require(kind<=unsigned(TypeKind::Integer),"unsupported PG adapter type");return kind==1?DataType{TypeKind::Decimal,38,0}:DataType{static_cast<TypeKind>(kind)};}
+DataType type(uint32_t kind){require(kind<=unsigned(TypeKind::Last),"unsupported PG adapter type");return kind==1?DataType{TypeKind::Decimal,38,0}:DataType{static_cast<TypeKind>(kind)};}
 struct Adapter {
     const CsparkPgQuery &q;
     std::vector<BoundPlan> seeds;
@@ -25,7 +25,10 @@ struct Adapter {
     static std::string text_wire(const char *wire){require(wire && std::strlen(wire)<=512*1024,"invalid binding wire size");return wire;}
     const ColumnField &column(const CsparkPgExpr &e){
         require(e.relation>=1 && e.relation<=seeds.size(),"PG relation slot");const auto &schema=seeds[e.relation-1].source_schema;
-        require(e.slot && e.slot<=schema.size(),"PG attribute slot");const auto &field=schema[e.slot-1];require(field.type==type(e.type),"PG source type mismatch");return field;
+        require(e.slot && e.slot<=schema.size(),"PG attribute slot");const auto &field=schema[e.slot-1];
+        // PG's numeric OID does not carry precision/scale in this ABI. The C
+        // layer verifies the relation typmod against this fixed source first.
+        require(field.type.kind==TypeKind::Decimal ? e.type==unsigned(TypeKind::Decimal) : field.type==type(e.type),"PG source type mismatch");return field;
     }
     void visit(const CsparkPgExpr *e,unsigned depth){require(e && depth<64 && ++entries<=100000 && e->children<=10000 && (!e->children || e->args),"PG expression limits");}
     PlanExpression linear(const CsparkPgExpr *e,bool result=false,unsigned depth=0){
@@ -54,7 +57,7 @@ struct Adapter {
         }
         if(e->kind==CSPARK_PG_NUMERIC_WIDEN){require(e->children==1,"numeric cast arity");return linear(e->args[0],result,depth+1);}
         if(e->kind==CSPARK_PG_COLUMN){
-            require(!e->children && e->relation==1,"single source column");const auto &field=column(*e);out.field_id=field.id;
+            require(!e->children && e->relation==1,"single source column");const auto &field=column(*e);out.field_id=field.id;out.type=field.type;
             if(result){require(q.group && q.group->kind==CSPARK_PG_COLUMN && q.group->slot==e->slot,"ungrouped result column");out.field_id=1;}
             return out;
         }
@@ -139,7 +142,7 @@ template<class F> void *guard(CsparkPgError *out,F action) noexcept {
 }
 PlanHandle *handle(BoundPlan plan){
     auto result=std::make_unique<PlanHandle>();result->wire=encode_bound_plan(plan);
-    if(plan.relational)result->schema=plan.relational->output_schema;else for(const auto &o:plan.nodes.back().outputs)result->schema.push_back(o.field);
+    result->schema=statement_query_schema(plan);
     result->plan=std::move(plan);return result.release();
 }
 }

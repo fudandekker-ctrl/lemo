@@ -49,13 +49,13 @@ C++ 默认入口的历史私有编译回退仅 `CSPARK_PRIVATE_PG_DEBUG=1` 可�
 
 | 范围 | 当前行为 |
 |---|---|
-| Simple Query | 受支持的扫描/投影、WHERE、单键分组、SUM/COUNT/MIN/MAX/HAVING、两关系内等值 Join（含自 Join） |
+| Simple Query | 受支持的扫描/投影、WHERE、多键分组、SUM/COUNT/MIN/MAX/AVG/HAVING、数值算术/CAST、CASE/COALESCE、多来源内等值 Join（含自 Join、多个等值条件）、全局 ORDER BY、LIMIT/OFFSET |
 | Extended Query | Parse/Bind/Describe/Execute、外部参数类型推断和文本/二进制绑定、限行挂起及继续、缓存计划；SQL PREPARE/EXECUTE 同样支持参数，各 Portal 绑定独立 |
-| 类型 | 来源 INTEGER/BIGINT/TEXT/BOOLEAN/DATE；NULL 保留，SUM 为 cspark DECIMAL(38,0)，以 PG NUMERIC 暴露；不采用 PG SUM(int4) 的 int8 上限；Date 字面量转 ISO，不依赖 DateStyle；文本限 C collation |
+| 类型 | 来源 INTEGER/BIGINT/TEXT/BOOLEAN/DATE/DOUBLE，另支持 DECIMAL(p,s) 原样投影、NULL 判断、排序及聚合（精确 NUMERIC typmod 映射，含四则算术及数值 CAST）；NULL 保留，整数/DECIMAL 的 SUM 为 cspark DECIMAL(38,s)，整数输入 s=0，以 PG NUMERIC 暴露；DOUBLE SUM 保持 DOUBLE；不采用 PG SUM(int4) 的 int8 上限；Date 字面量转 ISO，不依赖 DateStyle；文本限 C collation |
 | 错误与取消 | 保持 PG 原生解析/权限/取消 SQLSTATE；远程状态保留有界诊断，无法结构化归因时 XX000；传输故障 08006，不按错误字符串猜测重试语义 |
 | 本地 PG 路由 | 系统目录、会话设置和必要的本地表达式；普通本地用户关系及用户函数在改写/内联前递归拒绝，工具命令不能把业务结果写入 PG 本地表；业务 FDW 逃逸到本地执行明确拒绝 |
 | 内部表写入 | 受限 autocommit INSERT INTO … SELECT，目标须注册为内部表；原子回执后返回行数，见[内部表](internal-tables.md) |
-| 尚未支持 | VALUES/RETURNING/UPDATE/DELETE、多语句/跨表事务、ORDER BY/LIMIT/复杂子查询、COPY、CTAS/SELECT INTO/物化视图、DO/CALL、本地数据表创建、WITH HOLD/SCROLL；无完整 JDBC/PG 兼容承诺 |
+| 尚未支持 | VALUES/RETURNING/UPDATE/DELETE、多语句/跨表事务、复杂子查询/窗口/外连接/一般函数、COPY、CTAS/SELECT INTO/物化视图、DO/CALL、本地数据表创建、WITH HOLD/SCROLL；无完整 JDBC/PG 兼容承诺 |
 
 业务读取仅允许 autocommit 或 `BEGIN READ ONLY`，且隔离级别为 READ COMMITTED。每次执行逐表取得固定读取上下文，单个查询不漂移到新 head；多个语句可看到不同业务版本，不承诺跨表原子快照或 PG REPEATABLE READ/Serializable。PG 本地事务仅管理 PG 元信息/会话；业务读取不会加入 PG 本地 WAL、锁或两阶段提交，PG COMMIT/ROLLBACK 不提交或回滚业务表写入。内部表新增受限自动提交 INSERT INTO … SELECT；它不加入 PG 本地事务，写入中断可能结果未知，需按操作 ID 核对，见[内部表使用说明](internal-tables.md)。
 
@@ -71,7 +71,7 @@ frontend 每个 backend 最多 32 个活动业务 Portal。每个 Portal 同时�
 
 PG 17.4 推断 `$1` 等参数类型，原生 Bind 负责文本/二进制解码。PortalStart 将绑定值复制为带类型常量后转换公共计划；不修改共享缓存计划，不在后端保存参数计划缓存。Bind/Describe 不提交，首次 Execute 提交一次，后续 Execute 消费同一次查询。
 
-参数用于已有 WHERE、内连接条件/过滤、布尔组合、NULL 测试及单表 HAVING。SELECT 输出仍仅来源列或支持聚合，聚合参数仍须来源列。支持 int4/int8、boolean、C collation text、有限 date（公元 1—9999 年），以及已有 DECIMAL(38,0) 可表达的整值 NUMERIC（包括二进制 numeric）。不支持类型、内部执行参数、分数 numeric、NaN/Infinity 和超范围日期明确拒绝；NULL 保留类型。字符串仍受公共计划单值 16384 字节限制。日期输入由 PG 按会话 DateStyle 解码，出站规范化 ISO。
+参数用于已有 WHERE、内连接条件/过滤、布尔组合、NULL 测试、HAVING 及 LIMIT/OFFSET。SELECT 输出仍仅来源列或支持聚合，聚合参数仍须来源列。支持 int4/int8、boolean、C collation text、有限 date（公元 1—9999 年），以及已有 DECIMAL(38,0) 可表达的整值 NUMERIC（包括二进制 numeric）。不支持类型、内部执行参数、分数 numeric、NaN/Infinity 和超范围日期明确拒绝；NULL 保留类型。字符串仍受公共计划单值 16384 字节限制。日期输入由 PG 按会话 DateStyle 解码，出站规范化 ISO。
 
 ```sql
 PREPARE ranged AS

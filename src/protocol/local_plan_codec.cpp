@@ -31,7 +31,7 @@ struct Reader {
     uint32_t count() { auto n = number(10000); entries += n; require(entries <= 100000, "entry limit"); return n; }
     std::string text() { auto s = wire_text::quoted(in); require(s.size() <= 16384, "string limit"); return s; }
     DataType type() {
-        DataType t{static_cast<TypeKind>(number(unsigned(TypeKind::Integer))), number(38), number(38)};
+        DataType t{static_cast<TypeKind>(number(unsigned(TypeKind::Last))), number(38), number(38)};
         type_sql(t); return t;
     }
     Schema schema() {
@@ -44,7 +44,7 @@ struct Reader {
     }
     Expression expression(unsigned depth = 0) {
         require(depth < 64 && ++entries <= 100000, "expression limit");
-        tag("expression"); auto kind = static_cast<ExpressionKind>(number(unsigned(ExpressionKind::TextLiteral)));
+        tag("expression"); auto kind = static_cast<ExpressionKind>(number(unsigned(ExpressionKind::Last)));
         auto t = type(); bool nullable = number(1); auto relation = number(); auto column = number(); auto name = text();
         auto integer_text = token(); int64_t integer = 0;
         auto parsed = std::from_chars(integer_text.data(), integer_text.data() + integer_text.size(), integer);
@@ -73,6 +73,11 @@ std::string encode_local_plan(const LocalPlan &plan) {
             out << "aggregate " << unsigned(a.kind) << ' ' << bool(a.argument) << '\n';
             if (a.argument) expression(out, *a.argument);
         }
+        if(plan.version>=2) {
+            out<<"sort "<<node.sort_keys.size()<<'\n';
+            for(const auto &key:node.sort_keys){out<<key.descending<<' '<<key.nulls_first<<'\n';expression(out,key.expression);}
+            out<<"limit "<<bool(node.limit)<<' '<<node.limit.value_or(0)<<' '<<node.offset<<'\n';
+        }
     }
     out << "outputs " << plan.outputs.size() << '\n';
     for (const auto &output : plan.outputs) out << "output " << output.id << ' ' << output.node << ' ' << output.required << '\n';
@@ -80,14 +85,14 @@ std::string encode_local_plan(const LocalPlan &plan) {
 }
 LocalPlan decode_local_plan(const std::string &text) {
     require(!text.empty() && text.size() <= 8 * 1024 * 1024 && text.find('\0') == std::string::npos, "payload limit/NUL");
-    Reader r(text); r.tag("CSPARK_LOCAL_PLAN"); LocalPlan plan; plan.version = r.number(1);
-    require(plan.version == 1, "unsupported version");
+    Reader r(text); r.tag("CSPARK_LOCAL_PLAN"); LocalPlan plan; plan.version = r.number(2);
+    require(plan.version == 1 || plan.version == 2, "unsupported version");
     r.tag("inputs"); auto n = r.count();
     for (uint32_t i = 0; i < n; ++i) { r.tag("input"); auto id = r.number(); plan.inputs.push_back({id, r.schema()}); }
     r.tag("nodes"); n = r.count();
     for (uint32_t i = 0; i < n; ++i) {
         r.tag("node"); LocalPlanNode node;
-        node.id = r.number(); node.kind = static_cast<LocalNodeKind>(r.number(unsigned(LocalNodeKind::UnionAll)));
+        node.id = r.number(); node.kind = static_cast<LocalNodeKind>(r.number(unsigned(LocalNodeKind::Limit)));
         node.input_port = r.number(); auto children = r.count();
         for (uint32_t j = 0; j < children; ++j) node.children.push_back(r.number());
         node.schema = r.schema(); r.tag("predicate"); if (r.number(1)) node.predicate = r.expression();
@@ -98,6 +103,13 @@ LocalPlan decode_local_plan(const std::string &text) {
             r.tag("aggregate"); LocalAggregate a; a.kind = static_cast<LocalAggregateKind>(r.number(unsigned(LocalAggregateKind::Max)));
             if (r.number(1)) a.argument = r.expression();
             node.aggregates.push_back(std::move(a));
+        }
+        if(plan.version>=2) {
+            r.tag("sort");auto keys=r.count();
+            for(uint32_t k=0;k<keys;++k){bool desc=r.number(1),nulls=r.number(1);node.sort_keys.push_back({r.expression(),desc,nulls});}
+            r.tag("limit");bool present=r.number(1);
+            auto count=wire_text::integer(r.token(),INT64_MAX);if(present)node.limit=count;else require(!count,"unused limit value");
+            node.offset=wire_text::integer(r.token(),INT64_MAX);
         }
         plan.nodes.push_back(std::move(node));
     }

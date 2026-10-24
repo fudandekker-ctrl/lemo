@@ -58,6 +58,7 @@ public:
     uint32_t unary(uint32_t parent,LocalPlanNode node,std::optional<DatasetInput> dependency={}) {
         const auto schema=dataset(parent).schema;
         LocalPlan plan;plan.inputs={{0,schema}};
+        if(node.kind==LocalNodeKind::Sort || node.kind==LocalNodeKind::Limit)plan.version=2;
         LocalPlanNode input;input.id=0;input.schema=schema;
         node.id=1;node.children={0};node.input_port=0;
         plan.nodes={input,node};plan.outputs={{0,1,true}};

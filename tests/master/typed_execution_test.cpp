@@ -125,6 +125,16 @@ int main() {
         db.query("COPY (SELECT k::BIGINT k,v::BIGINT v FROM (VALUES (1,40),(2,50),(3,60)) t(k,v)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
         db.query("COPY (SELECT k::BIGINT k,v::BIGINT v FROM (VALUES (1,1),(1,2),(2,3),(NULL,4)) t(k,v)) TO "+sql_string(r.string())+" (FORMAT PARQUET)");
         const auto plan=fixture({a,b},r); require(validate_plan(plan)==std::vector<uint32_t>({0,1,2,3}),"typed Stage order");
+        {
+            auto invalid=plan;auto &fragment=*invalid.stages[0].local_plan;
+            const auto root=fragment.outputs[0].node;
+            const auto schema=std::find_if(fragment.nodes.begin(),fragment.nodes.end(),[&](const auto &n){return n.id==root;})->schema;
+            LocalPlanNode sort;sort.id=90;sort.kind=LocalNodeKind::Sort;sort.children={root};sort.schema=schema;sort.sort_keys={{column(0,schema[0]),false,false}};
+            fragment.nodes.push_back(sort);fragment.outputs[0].node=sort.id;fragment.version=2;
+            validate_local_plan(fragment);bool rejected=false;
+            try{validate_plan(invalid);}catch(const std::invalid_argument &e){rejected=std::string(e.what()).find("global operator")!=std::string::npos;}
+            require(rejected,"distributed per-partition sort was accepted as global ordering");
+        }
         const auto encoded=encode_plan(plan,"roundtrip");
         require(encoded.find("CSPARK_EXECUTION_PLAN 3")==0 && encode_plan(decode_plan(encoded,"roundtrip"),"roundtrip")==encoded,"plan v3 roundtrip");
         auto rejects=[&](const std::function<void(ExecutionPlan &)> &change) {

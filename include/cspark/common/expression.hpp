@@ -3,7 +3,7 @@
 #include <memory>
 
 namespace cspark {
-enum class ExpressionKind { Column, Integer, Null, Compare, And, Or, IsNull, IsNotNull, DecimalLiteral, DateLiteral, Cast, Multiply, Add, Subtract, Coalesce, BooleanLiteral, TextLiteral };
+enum class ExpressionKind { Column, Integer, Null, Compare, And, Or, IsNull, IsNotNull, DecimalLiteral, DateLiteral, Cast, Multiply, Add, Subtract, Coalesce, BooleanLiteral, TextLiteral, DoubleLiteral, Divide, Case, Scalar, Last = Scalar };
 struct BoundExpression {
     ExpressionKind kind;
     DataType type;
@@ -22,6 +22,16 @@ Expression decimal_expression(const std::string &value);
 Expression date_expression(const std::string &value);
 Expression multiply_expression(Expression left, Expression right);
 Expression add_expression(Expression left, Expression right, bool subtract = false);
+// New SQL scalar rules; legacy add/multiply helpers retain saved-plan semantics.
+DataType common_numeric_type(DataType left, DataType right);
+Expression cast_expression(Expression value, DataType target);
+Expression arithmetic_expression(ExpressionKind kind, Expression left, Expression right);
+Expression case_expression(std::vector<Expression> children); // WHEN,value,...,ELSE
+// Whitelisted scalar signatures are shared by inference, wire validation and execution.
+enum class ScalarFamily { BooleanNot, Membership, Substring, TextConcat, TextPredicate };
+struct ScalarContract { const char *name; const char *native_name; size_t min_args, max_args; ScalarFamily family; bool requires_acceptance; };
+ScalarContract scalar_contract(const std::string &name);
+Expression scalar_expression(const std::string &name, std::vector<Expression> arguments);
 DataType sum_type(const DataType &argument);
 Expression null_expression(DataType type = {});
 Expression comparison_expression(const std::string &op, Expression left, Expression right);

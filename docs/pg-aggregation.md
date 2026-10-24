@@ -26,10 +26,10 @@ HAVING COUNT(*) > 0;
 
 - 一个来源表，0 或 1 个直接字段分组键；支持 INTEGER、BIGINT、TEXT、BOOLEAN、DATE 的键与 NULL 分组。COUNT(*)、COUNT(任一基础字段)、多个 SUM，以及 MIN/MAX 可组合。SUM 输入 INTEGER/BIGINT；MIN/MAX 输入 INTEGER/BIGINT/DATE/TEXT。PG 不支持 MIN/MAX(BOOLEAN)，这里也不引入替代语义。
 - WHERE 继续采用原基础谓词。HAVING 支持分组键或聚合结果与整数/有限日期等已支持常量的比较，AND/OR、IS NULL/IS NOT NULL；允许 HAVING 引用未投影的聚合。字符串比较、NOT 和任意函数仍未开放。
-- SUM 输出统一 DECIMAL(38,0)，空/全 NULL 为 NULL；COUNT 输出非空 BIGINT。MIN/MAX 保持输入类型，空/全 NULL 为 NULL。无分组空输入返回一行；分组空输入零行。HAVING 按 SQL 三值逻辑过滤，也可过滤掉无分组聚合的一行。
+- 正常常驻 PG 的 SUM 输出为 DECIMAL(38,s)，整数输入 s=0；历史私有 fixture 的 SUM 为 DECIMAL(38,0)，空/全 NULL 为 NULL；COUNT 输出非空 BIGINT。MIN/MAX 保持输入类型，空/全 NULL 为 NULL。无分组空输入返回一行；分组空输入零行。HAVING 按 SQL 三值逻辑过滤，也可过滤掉无分组聚合的一行。
 - PG SUM(INTEGER) 为 BIGINT、SUM(BIGINT) 为 NUMERIC，本实现有意采用统一的有界 DECIMAL(38,0)。PG 内置聚合结果和无损隐式整数→NUMERIC 转换由适配器映射，不代表任意 CAST 已开放。HAVING 的 NUMERIC 常量暂限不超过 38 位的整数值，拒绝小数和非有限值。
 - TEXT 聚合/分组采用私有 PG 的 C 环境和 DuckDB 二进制文本语义，测试包含 Unicode、组合字符、大小写和重复文本。显式 COLLATE 拒绝，不承诺任意 locale 或非确定性排序规则。
-- 不支持 DISTINCT 聚合、FILTER、聚合内 ORDER BY、AVG、窗口、自定义聚合、多字段分组、分组表达式或 GROUPING SETS。当前结果 Schema 需要唯一列名，多个同名聚合应分别起别名。单独 GROUP BY 而没有任何聚合状态仍拒绝。
+- 不支持 DISTINCT 聚合、FILTER、聚合内 ORDER BY、窗口、自定义聚合、分组表达式或 GROUPING SETS。当前结果 Schema 需要唯一列名，多个同名聚合应分别起别名。单独 GROUP BY 而没有任何聚合状态仍拒绝。
 
 ## 实际执行
 
@@ -50,3 +50,5 @@ v2 保留来源字段、聚合结果槽和最终输出三个 ID 空间，PG 列�
 - 控制台回归增加动态目录的分组多聚合/HAVING，核对实际三个 Stage 与固定快照。
 
 最终构建、完整回归、浏览器证据及未验证项见 [P04 交付记录](work-items/P04-result.md)。
+
+正常 resident PG 新增 AVG：共享 converter 展开为 SUM/非 NULL COUNT，空输入或全 NULL 通过 CASE 返回 NULL，其余最终除法返回 DOUBLE；局部平均值不参与合并。相同参数的显式 SUM/COUNT 复用状态。原私有 fixture 的范围保持，类型差异见[独立记录](type-semantics-differences.md)。

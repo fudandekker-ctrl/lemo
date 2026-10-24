@@ -84,7 +84,7 @@ struct Session {
     }
     void refresh(){
         std::vector<std::string> names;
-        if(plan.relational){for(const auto &r:plan.relational->relations)if(std::find(names.begin(),names.end(),r.table)==names.end())names.push_back(r.table);}
+        if(const auto *relations=bound_relations(plan)){for(const auto &r:*relations)if(std::find(names.begin(),names.end(),r.table)==names.end())names.push_back(r.table);}
         else names.push_back(plan.source_name);
         if(statement.insert_target && std::find(names.begin(),names.end(),statement.insert_target->source_name)==names.end())names.push_back(statement.insert_target->source_name);
         std::string request="read_context 1 "+quote(principal)+" "+std::to_string(names.size());for(const auto &name:names)request+=' '+quote(name);
@@ -93,7 +93,7 @@ struct Session {
         auto bind=[&](const std::string &name,const Schema &expected,std::optional<SourceSnapshot> &snapshot){
             const auto &seed=fixed.at(name);require(seed.source_schema==expected,"business Schema changed; reprepare the statement after refreshing its foreign table mapping");snapshot=seed.snapshot;
         };
-        if(plan.relational)for(auto &r:plan.relational->relations)bind(r.table,r.definition.schema,r.definition.snapshot);
+        if(auto *relations=bound_relations(plan))for(auto &r:*relations)bind(r.table,r.definition.schema,r.definition.snapshot);
         else bind(plan.source_name,plan.source_schema,plan.snapshot);
         if(statement.insert_target)bind(statement.insert_target->source_name,statement.insert_target->source_schema,statement.insert_target->snapshot);
     }
@@ -153,7 +153,7 @@ void *cspark_pg_read_context_start(const char *endpoint,const char *principal,
                                    const char *const *sources,uint32_t count,CsparkPgError *error) {
     return cspark::guard(error,[&]()->void *{
         cspark::require(endpoint && principal && *principal && std::strlen(principal)<=256 &&
-                        sources && count>=1 && count<=3,"invalid read context input");
+                        sources && count>=1 && count<=129,"invalid read context input");
         std::string request="read_context 1 "+cspark::quote(principal)+" "+std::to_string(count);
         for(uint32_t i=0;i<count;++i){
             cspark::require(sources[i] && *sources[i] && std::strlen(sources[i])<=256,"invalid read context source");

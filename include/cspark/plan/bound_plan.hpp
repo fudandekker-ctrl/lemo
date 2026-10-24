@@ -1,5 +1,6 @@
 #pragma once
 #include "cspark/plan/logical.hpp"
+#include "cspark/protocol/local_plan.hpp"
 
 namespace cspark {
 // Public v1 is deliberately linear: Scan -> [Filter] -> Project or Aggregate.
@@ -33,9 +34,13 @@ struct BoundPlanNode {
     std::vector<PlanAggregate> aggregates = {};
     std::optional<PlanExpression> having = {};
 };
+struct BoundOperatorGraph {
+    std::vector<BoundRelation> sources;
+    LocalPlan operators; // Typed operators; Input ports name fixed logical sources.
+};
 struct BoundPlan {
     uint32_t format_version = 1;
-    uint32_t semantic_version = 1; // SQL 3VL; SUM -> DECIMAL(38,0), NULL if no values, overflow error.
+    uint32_t semantic_version = 1; // SQL 3VL; SUM -> DECIMAL(38,input scale), NULL if no values, overflow error.
     std::string source_name;
     std::optional<SourceSnapshot> snapshot;
     Schema source_schema;
@@ -43,7 +48,13 @@ struct BoundPlan {
     // v3 owns a relational query with source Schema/snapshot bindings only.
     // Files, object locations and statistics are resolved by master, not sent by PG.
     std::optional<LogicalPlan> relational = {};
+    std::optional<BoundOperatorGraph> graph = {};
 };
+const std::vector<BoundRelation> *bound_relations(const BoundPlan &plan);
+std::vector<BoundRelation> *bound_relations(BoundPlan &plan);
+void validate_graph_bound_plan(const BoundPlan &plan);
+std::string encode_graph_bound_plan(const BoundPlan &plan);
+BoundPlan decode_graph_bound_plan(const std::string &wire);
 BoundPlan source_binding(const std::string &name, const TableDefinition &table);
 void validate_bound_plan(const BoundPlan &plan);
 std::string encode_bound_plan(const BoundPlan &plan);

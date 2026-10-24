@@ -16,17 +16,19 @@ Extended：Parse 保存 Query/CachedPlanSource；Bind 经 GetCachedPlan 取得�
 
 新增明确的外部业务执行标记与 Portal 策略。SELECT 保留 PG 原始计划；受限 INSERT 经 PG 原生解析/绑定后，规划输入 SELECT 并附加固定目标契约及目标权限，业务入口不生成 PG ModifyTable，也不包装 CustomScan。PortalStart 在 ExecutorStart 之前分派：业务分支经 adapter 转公共计划、准备 Schema 和运行状态；PortalRun 由专属引擎提交/取批，不调用 PG Executor。普通 PG 本地系统查询继续原路径。业务计划进入 Executor 时 core 强制报错，禁止回退。
 
-可缓存标记/描述与运行句柄分开，复制和缓存重建须验证。PlannedStmt 保存 externalExecution 与 externalBindings（编译期稳定表结构描述），不保存运行句柄；PortalStart 只从这些描述转换，不再次读取远端 head。Bind/Describe 不提交任务，首次实际 Execute 获取一次执行读取上下文、刷新固定版本并提交一次，分批/限行消费保持同一查询。
+可缓存标记/描述与运行句柄分开，复制和缓存重建须验证。PlannedStmt 保存 externalExecution 与 externalBindings（编译期稳定表结构描述、全局排序要求及 converter 输出签名），不保存运行句柄；PortalStart 只从这些描述转换，不再次读取远端 head。Bind/Describe 不提交任务，首次实际 Execute 获取一次执行读取上下文、刷新固定版本并提交一次，分批/限行消费保持同一查询。
 
 ## 3. 分层与所有权
 
 - PG core 补丁：Portal 策略、分派回调、业务计划标记、Executor 围栏、清理及 EXPLAIN 分派。
 - resident.c：PG hook、业务归属、权限和能力门禁、Foreign Table 元信息映射；保留改写/常量折叠前检查。
-- plan_adapter.c：PG Query/Plan/Expr → 纯 C 描述；执行准备入口调用。
-- pg_adapter.cpp：纯 C 描述 → 公共 BoundPlan；无 PG 内部对象。
+- plan_adapter.c：PG Query/Plan/Expr → 纯 C 描述；分析阶段调用共享定型并映射结果描述，执行准备阶段转换实际计划和参数。
+- pg_operator_graph.cpp：纯 C 算子描述 → 公共 BoundPlan v4；pg_adapter.cpp 保留旧描述兼容。无 PG 内部对象。
 - runtime.c：Portal 私有状态、结果描述/Slot、限行/EOF、DestReceiver 调用及幂等清理，无业务 EState/PlanState。
 - pg_gateway.cpp：后端 RPC、固定上下文、查询/游标身份、批次序号、续租、取消和释放。
 - 公共模块：类型、Schema、SourceSnapshot、查询计划/表达式和协议；Stage/Task 与运行状态仍归后端。
+
+分析 hook 在 PG 缓存结果描述之前调用同一 C++ converter 的类型推导；以合法 PG coercion 节点映射输出 OID/NUMERIC typmod，保持 PG 函数签名及 sort/group 元数据正确，保留原始 SQL 和来源定义。输出签名随缓存计划保留，最终公共投影显式恢复该签名，防止 PG 常量折叠缩窄结果精度；Portal 再从公共输出 Schema 映射同一描述，语句 Describe、Portal Describe 和实际返回不得各选一套结果规则。编译和定型不提交任务，不绑定 Worker/Attempt。整数及 DECIMAL `/` 按采用的 DuckDB 规则转换为 DOUBLE 运算；AVG 在公共图中展开为 SUM/COUNT 和 NULL 保护的最终除法，复用相同参数的聚合状态。
 
 两段 adapter 控制 PG ERROR/longjmp 和 C++ 异常边界。PG 指针、OID 和回调不跨服务；C++ 异常在窄 ABI 内捕获，后台线程不调用 PG API。
 
@@ -61,3 +63,5 @@ Portal 持有独立引擎状态而非 QueryDesc/EState。结果通过公共类�
 固定 PG 17.4 原包摘要，版本化保存 core 补丁和摘要，干净来源可重建到独立安装目录，保留旧 vanilla 安装。生产扩展要求 Portal ABI，缺少补丁则构建/加载失败，不静默退回 CustomScan。
 
 验收重点是实际业务轨迹证明：真实 backend、无 CustomScan、业务 Executor 入口计数为零、Portal 引擎运行计数非零，以及 Simple/Extended/Describe/限行/取消/错误清理闭环。独立构建和旧路径测试不能替代这些证据。完整要求见 P06；当前不声称 Linux、物理多机、容量或性能已验证。
+
+普通标量函数经公共白名单契约统一推导类型、参数及可空性，Describe 推导和真实 converter 复用；执行侧显式适配跨引擎语义差异。函数登记与本地绑定不改变 master 调度和恢复职责，当前实现与边界见[标量函数交付](../work-items/scalar-functions.md)。

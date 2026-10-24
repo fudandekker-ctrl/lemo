@@ -26,7 +26,7 @@ struct Reader {
     uint32_t number(uint32_t max=UINT32_MAX){return wire_text::integer(token(),max);}
     uint32_t count(){auto n=number(10000);entries+=n;require(entries<=100000,"entry limit");return n;}
     std::string text(){auto result=wire_text::quoted(in);require(result.size()<=16384,"string limit");return result;}
-    DataType type(){DataType result{static_cast<TypeKind>(number(unsigned(TypeKind::Integer))),number(38),number(38)};type_sql(result);return result;}
+    DataType type(){DataType result{static_cast<TypeKind>(number(unsigned(TypeKind::Last))),number(38),number(38)};type_sql(result);return result;}
     Schema schema(){
         tag("schema");auto n=count();Schema result;
         for(uint32_t i=0;i<n;++i){tag("field");auto id=number();auto name=text();auto t=type();bool nullable=number(1);result.push_back({id,name,t,nullable});}

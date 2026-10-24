@@ -7,17 +7,19 @@ SQL 经完整 PG 17.4 分析、改写和规划，转换为 cspark 自有 BoundPl
 ./build/cspark sql runs/query --table orders=runs/input/a.parquet --worker 127.0.0.1:9001 --sql 'SELECT SUM(amount) AS total FROM orders'
 ```
 
-重复 `--table orders=FILE` 注册同一表多个文件；当前允许一个或两个注册来源；同一注册来源可自连接。Catalog 来源仍通过 `--catalog` / `--catalog-table` 固定快照，外部 Iceberg 通过 PG Catalog 工具生成绑定计划。显式 `--bound-plan FILE` 是已编译输入，不是另一套 SQL 实现。
+重复 `--table orders=FILE` 注册同一表多个文件；常驻入口最多 128 个关系来源；同一注册来源可自连接。Catalog 来源仍通过 `--catalog` / `--catalog-table` 固定快照，外部 Iceberg 通过 PG Catalog 工具生成绑定计划。显式 `--bound-plan FILE` 是已编译输入，不是另一套 SQL 实现。
 
-支持 INTEGER/BIGINT/TEXT/BOOLEAN/DATE 来源，直接列投影、基础比较、AND/OR、NULL 判断，单字段分组、多 SUM/COUNT/MIN/MAX、受限 HAVING。SUM 采用 DECIMAL(38,0)，COUNT 为 BIGINT；空输入、NULL 和溢出规则见[聚合说明](pg-aggregation.md)。结果保存到新查询目录的 `result.parquet`；未指定全局 ORDER BY 不承诺顺序。
+支持 INTEGER/BIGINT/TEXT/BOOLEAN/DATE/DECIMAL(p,s)/DOUBLE 来源，直接列投影、基础比较、AND/OR、NULL 判断，多字段分组、多 SUM/COUNT/MIN/MAX/AVG 与 HAVING。整数/DECIMAL 的 SUM 采用 DECIMAL(38,s)（整数输入 s=0），DOUBLE 的 SUM 保持 DOUBLE，COUNT 为 BIGINT；空输入、NULL 和溢出规则见[聚合说明](pg-aggregation.md)。结果保存到新查询目录的 `result.parquet`；未指定全局 ORDER BY 不承诺顺序。
 
-双来源单等值 INNER JOIN 支持列投影，以及 Join 后单键/全局 SUM/COUNT/MIN/MAX。两侧注册名不同或同一表自连接都保留独立关系身份；列名重叠时使用限定名，输出名须唯一。
+DECIMAL 映射使用精确 NUMERIC(p,s)，精度或小数位改变时拒绝旧映射；原样投影、排序及 SUM/MIN/MAX 保持精度规则，四则算术、CASE/COALESCE 及数值 CAST 已接入。原始 SQL 与类型不改写，见[算子扩展记录](work-items/operator-extension.md)。
+
+多来源 INNER JOIN 可组合，支持多个等值键和残余过滤、Join 后多键/全局聚合与 HAVING。不同表及同一表自连接都保留独立关系身份；列名重叠时使用限定名，输出名须唯一。
 
 ```sh
 ./build/cspark sql runs/join-query --table orders=runs/input/a.parquet --table users=runs/input/users.parquet --worker 127.0.0.1:9001 --join-strategy shuffle --sql 'SELECT o.user_id, SUM(o.amount) AS total, COUNT(*) AS n FROM orders o JOIN users u ON o.user_id=u.user_id GROUP BY o.user_id'
 ```
 
-`--join-strategy shuffle|broadcast-right|auto` 适用于双来源计划和显式 BoundPlan v3；单表拒绝非 shuffle 策略。Join HAVING、外连接、多等值键、DECIMAL 来源/算术、AVG、多字段分组、任意 CAST/函数、全局 ORDER BY/LIMIT、CTE/子查询、DISTINCT 等明确拒绝。
+正常 PG 输出 BoundPlan v4 类型化算子图；显式 v1/v2/v3 计划保持兼容。`--join-strategy shuffle|broadcast-right|auto` 可选择 Join 分布；v4 的 auto 当前保守采用 Hash。全局 ORDER BY 支持多字段、升降序与 NULLS FIRST/LAST；LIMIT/OFFSET 支持非负整数及外部参数，LIMIT NULL 表示无限制。当前 Gather 到一个最终任务完成排序/截断，无分布式范围排序或 TopN 优化。AVG 与 `/` 返回 DOUBLE；CASE 的分支统一为公共结果类型，数值 CAST 支持 INTEGER/BIGINT/DOUBLE/DECIMAL(p,s)。PG SQL 的浮点类型拼写为 `double precision`。标量白名单支持固定列表 IN/NOT IN、NOT、文本 SUBSTRING（二/三参数）与 CONCAT、LIKE/NOT LIKE（含 ESCAPE）；动态数组及任意类型转文本不开放。外连接、一般函数、非数值 CAST、CTE/子查询、DISTINCT 等仍明确拒绝。PG 解析/常量折叠与节点内计算仍有语义差异，见[独立记录](type-semantics-differences.md)。
 
 常驻 PG 另支持注册内部 Parquet 表的受限自动提交 `INSERT INTO … SELECT`：按目标顺序提供全部列且类型精确匹配，仅 writable autocommit、READ COMMITTED；VALUES、RETURNING、UPDATE/DELETE、显式或多语句写事务仍拒绝。上述 `cspark sql` SELECT 示例不代表通用写入入口，独立 Iceberg 服务也未开放 PG 直接 INSERT。部署、权限及提交回执见[内部表读写](internal-tables.md#常驻-pg-的内部表读写)。
 

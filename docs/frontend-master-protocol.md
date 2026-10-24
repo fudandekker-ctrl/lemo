@@ -10,7 +10,7 @@
 CSPARK_CLUSTER 1 submit_plan 1 "request-id" PARTITIONS "frontend-principal" "CSPARK_BOUND_PLAN ..."
 ```
 
-request-id 沿用 1..80 字符集群身份，分区 1..10000，principal 必填且不超过 256 字节，计划文本不超过 512 KiB（整体仍受现有 1 MiB 消息限制）。公共 BoundPlan v1/v2/v3 均由共享校验器解析，不能携带任意物理文件绑定。语义版本和来源 Schema/固定快照仍属于公共计划。
+request-id 沿用 1..80 字符集群身份，分区 1..10000，principal 必填且不超过 256 字节，计划文本不超过 512 KiB（整体仍受现有 1 MiB 消息限制）。公共 BoundPlan v1/v2/v3/v4 均由共享校验器解析，不能携带任意物理文件绑定。语义版本和来源 Schema/固定快照仍属于公共计划。
 
 master 使用入口注入的 `ClusterPlanResolver` 处理身份授权、固定来源解析和 lowering，接着复用既有 Query/FIFO/Stage/Worker 生命周期。该回调与 SQL 编译回调分开；plan-only 服务不安装 SQL 编译器也可运行。默认 coordinator CLI 和生产 PG frontend 均使用该回调（见下节）。
 
@@ -78,7 +78,7 @@ Cancel 未知 request-id 也可返回 accepted 并记录取消围栏；迟到的
 
 ## 固定读取上下文 v1
 
-`CSPARK_CLUSTER 1 read_context 1 "principal" COUNT "registered-source" ...` 返回 `CSPARK_READ_CONTEXT 1 COUNT "BoundPlan source binding" ...`，当前一次最多三个不同来源（最多两个查询输入加一个 INSERT 目标）。绑定仅含名称、Schema、可选固定 Catalog revision/metadata URI/原生或内部 snapshot，无物理文件、PG OID 或授权执行的 SQL。它是不可变读取身份，不持有独立长期事务；SubmitPlan 必须再次校验来源和固定版本。多表绑定逐表固定，不声称已有跨表原子 Catalog 快照。
+`CSPARK_CLUSTER 1 read_context 1 "principal" COUNT "registered-source" ...` 返回 `CSPARK_READ_CONTEXT 1 COUNT "BoundPlan source binding" ...`，当前一次最多 129 个不同来源（最多 128 个关系输入加一个 INSERT 目标）。绑定仅含名称、Schema、可选固定 Catalog revision/metadata URI/原生或内部 snapshot，无物理文件、PG OID 或授权执行的 SQL。它是不可变读取身份，不持有独立长期事务；SubmitPlan 必须再次校验来源和固定版本。多表绑定逐表固定，不声称已有跨表原子 Catalog 快照。
 
 默认 coordinator 现已安装此解析器和 SubmitPlan，允许 `--table NAME=FILE`（本地验收）及 `--catalog-table NAME=CATALOG_NAME --catalog ENDPOINT --extensions PATH`（当前 LocalFileIO Iceberg）。Catalog 按读取上下文的固定 revision 重新解析；lowering 检查表 ID/metadata/snapshot/Schema 一致，不能用最新 head 替换已固定版本。CLI `--frontend-role ROLE` 配置可信 frontend 可转交的角色集合（缺省 postgres）；PG 表权限仍须 PG 自身检查，此集合不构成 RPC 密码认证或细粒度业务 ACL。
 

@@ -35,7 +35,7 @@ Schema read_schema(std::istream &in) {
     for (int64_t i = 0; i < count; ++i) {
         ColumnField field;
         field.id = static_cast<uint32_t>(number(in, UINT32_MAX)); field.name = quoted(in);
-        field.type.kind = static_cast<TypeKind>(number(in, static_cast<int64_t>(TypeKind::Integer)));
+        field.type.kind = static_cast<TypeKind>(number(in, static_cast<int64_t>(TypeKind::Last)));
         field.type.precision = static_cast<uint32_t>(number(in, 38));
         field.type.scale = static_cast<uint32_t>(number(in, 38)); field.nullable = number(in, 1) != 0;
         schema.push_back(std::move(field));

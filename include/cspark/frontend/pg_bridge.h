@@ -15,13 +15,20 @@ typedef struct CsparkPgField {
 typedef enum CsparkPgExprKind {
     CSPARK_PG_COLUMN, CSPARK_PG_INTEGER, CSPARK_PG_NULL, CSPARK_PG_COMPARE,
     CSPARK_PG_AND, CSPARK_PG_OR, CSPARK_PG_IS_NULL, CSPARK_PG_IS_NOT_NULL,
-    CSPARK_PG_DATE, CSPARK_PG_DECIMAL, CSPARK_PG_AGGREGATE, CSPARK_PG_NUMERIC_WIDEN, CSPARK_PG_BOOLEAN, CSPARK_PG_TEXT
+    CSPARK_PG_DATE, CSPARK_PG_DECIMAL, CSPARK_PG_AGGREGATE, CSPARK_PG_NUMERIC_WIDEN, CSPARK_PG_BOOLEAN, CSPARK_PG_TEXT,
+    CSPARK_PG_CHILD_COLUMN, CSPARK_PG_ARITHMETIC, CSPARK_PG_CASE, CSPARK_PG_CAST, CSPARK_PG_DOUBLE, CSPARK_PG_COALESCE, CSPARK_PG_SCALAR
 } CsparkPgExprKind;
 typedef struct CsparkPgExpr {
     CsparkPgExprKind kind;
     uint32_t type, relation, slot, children;
     const char *value;
     const struct CsparkPgExpr **args;
+    /* Exact numeric cast target; zero means unconstrained. */
+#ifdef __cplusplus
+    uint32_t precision=0,scale=0;
+#else
+    uint32_t precision,scale;
+#endif
 } CsparkPgExpr;
 typedef struct CsparkPgOutput { const char *name; const CsparkPgExpr *expression; } CsparkPgOutput;
 typedef struct CsparkPgQuery {
@@ -32,6 +39,30 @@ typedef struct CsparkPgQuery {
     const CsparkPgExpr *join, *filter, *group, *having;
     const CsparkPgOutput *target;
 } CsparkPgQuery;
+/* Composable PG plan handoff. Scan expressions name source attributes; other
+ * nodes address their direct child's planned slots. PG slots end in this
+ * adapter; the public graph uses stable field identities and child ports. */
+typedef struct CsparkPgOrder {const CsparkPgExpr *expression;int descending,nulls_first;} CsparkPgOrder;
+typedef enum CsparkPgOperatorKind {CSPARK_PG_OP_INPUT,CSPARK_PG_OP_FILTER,CSPARK_PG_OP_PROJECT,
+    CSPARK_PG_OP_AGGREGATE,CSPARK_PG_OP_INNER_JOIN,CSPARK_PG_OP_UNION_ALL,CSPARK_PG_OP_SORT,CSPARK_PG_OP_LIMIT} CsparkPgOperatorKind;
+typedef struct CsparkPgOperator {
+    uint32_t id,kind,source,children,outputs,groups,orders;
+    const uint32_t *child_ids;
+    const CsparkPgOutput *target;
+    const CsparkPgExpr *predicate;
+    const CsparkPgExpr **group;
+    const CsparkPgOrder *order;
+    int has_limit;
+    uint64_t limit,offset;
+    int final_output;
+} CsparkPgOperator;
+typedef struct CsparkPgGraph {
+    uint32_t sources,nodes,result;
+    const char **bindings,**aliases;
+    const CsparkPgOperator *operators;
+} CsparkPgGraph;
+int cspark_pg_infer_expression(const CsparkPgGraph *graph,const CsparkPgExpr *expression,CsparkPgField *field,CsparkPgError *error);
+void *cspark_pg_adapt_graph(const CsparkPgGraph *graph,CsparkPgError *error);
 void *cspark_pg_decode_plan(const char *wire, CsparkPgError *error);
 void *cspark_pg_binding(const char *wire, CsparkPgError *error);
 void *cspark_pg_adapt(const CsparkPgQuery *query, CsparkPgError *error);

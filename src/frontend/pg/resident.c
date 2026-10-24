@@ -36,19 +36,13 @@ bool cspark_pg_business(Query *q) {
     foreach(cell,q->rtable){RangeTblEntry *r=lfirst(cell);if(r->rtekind==RTE_RELATION && cspark_pg_mapped(r->relid))return true;if(r->rtekind==RTE_SUBQUERY && cspark_pg_business(r->subquery))return true;}
     foreach(cell,q->cteList){CommonTableExpr *cte=lfirst(cell);if(IsA(cte->ctequery,Query) && cspark_pg_business((Query *)cte->ctequery))return true;}return false;
 }
-/* The cspark semantic profile adopts SUM(integer) -> DECIMAL(38,0). Set the
- * public PG NUMERIC type before CompleteCachedPlan/Describe freeze resultDesc.
- * PG's aggregate executor never runs this business plan. HAVING retains PG's
- * separately bound comparison, then the owned adapter applies its exact types. */
+/* Converter fixes result types before PG freezes cached Describe metadata.
+ * Real PG coercion nodes preserve function signatures during PG optimization. */
 static void analyze(ParseState *pstate,Query *q,JumbleState *jstate) {
-    ListCell *cell;if(old_analyze)old_analyze(pstate,q,jstate);if(!cspark_pg_business(q)){
+    if(old_analyze)old_analyze(pstate,q,jstate);if(!cspark_pg_business(q)){
         if(q->commandType!=CMD_UTILITY)cspark_pg_local_guard((Node *)q,NULL);return;
     }
-    cspark_pg_check_parameters(q);
-    foreach(cell,q->targetList){TargetEntry *t=lfirst(cell);if(IsA(t->expr,Aggref)){
-        Aggref *a=(Aggref *)t->expr;
-        if(get_func_namespace(a->aggfnoid)==PG_CATALOG_NAMESPACE && !strcmp(get_func_name(a->aggfnoid),"sum") && a->aggtype==INT8OID)a->aggtype=NUMERICOID;
-    }}
+    cspark_pg_check_parameters(q);cspark_pg_convert_query(pstate,q);
 }
 /* Acquire metadata without a PG API call on a C++ stack. */
 void *cspark_pg_read_sources(const char **names,uint32_t count) {
@@ -95,8 +89,11 @@ Datum cspark_source_ddl(PG_FUNCTION_ARGS) {
         if(strcmp(cspark_pg_source_name(binding),source) || cspark_pg_field_count(binding)>1600)cspark_pg_unsupported("source binding identity/width");
         appendStringInfo(&ddl,"CREATE FOREIGN TABLE %s.%s (",quote_identifier(schema),quote_identifier(relation));
         for(i=0;i<cspark_pg_field_count(binding);++i){CsparkPgField field;
-            if(!cspark_pg_field(binding,i,&field) || field.type==1 || strlen(field.name)>=NAMEDATALEN)cspark_pg_unsupported("unsupported PG source field mapping");
-            appendStringInfo(&ddl,"%s%s %s%s",i?", ":"",quote_identifier(field.name),format_type_be(cspark_pg_output_type(field.type)),field.nullable?"":" NOT NULL");
+            if(!cspark_pg_field(binding,i,&field) || strlen(field.name)>=NAMEDATALEN)cspark_pg_unsupported("unsupported PG source field mapping");
+            appendStringInfo(&ddl,"%s%s ",i?", ":"",quote_identifier(field.name));
+            if(field.type==1)appendStringInfo(&ddl,"numeric(%u,%u)",field.precision,field.scale);
+            else appendStringInfoString(&ddl,format_type_be(cspark_pg_output_type(field.type)));
+            if(!field.nullable)appendStringInfoString(&ddl," NOT NULL");
         }
         appendStringInfo(&ddl,") SERVER cspark OPTIONS (source %s)",quote_literal_cstr(source));
     }PG_FINALLY();{cspark_pg_plan_free(binding);cspark_pg_context_free(context);}PG_END_TRY();PG_RETURN_TEXT_P(cstring_to_text(ddl.data));

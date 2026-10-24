@@ -10,7 +10,7 @@ Coordinator 写任务描述，Worker 读取描述并执行；成功后提交数�
 
 M02 新增 `CSPARK_TASK 2` 与 `operation local_plan`；旧 SQL 任务仍按 v1 读写。v2 不携带计算 SQL、旧左右输入边界或全局分区规则，而携带：
 
-- `local_plan`：经 `std::quoted` 封装的 `CSPARK_LOCAL_PLAN 1`，包含带 Schema 的输入端口、类型化算子树和多个声明输出根。字段绑定使用子输入序号及稳定字段 ID。
+- `local_plan`：经 `std::quoted` 封装的 `CSPARK_LOCAL_PLAN 1/2`，v2 增加 Sort 的表达式/方向/NULL 顺序及 Limit 的可选 count/offset，v1 字节布局保留；包含带 Schema 的输入端口、类型化算子树和多个声明输出根。字段绑定使用子输入序号及稳定字段 ID。
 - `input_ports`：每个端口对应平面传输输入列表的精确索引；索引必须完整覆盖且不重叠。不同输入索引可以显式引用同一固定来源以保留袋语义，不按路径去重；索引本身不能重复分配。空端口只有一个 `empty` 标记。
 - `output_ports`：端口 ID、Single/Hash 布局、独立桶数、Single 输出分区以及 Hash 键的稳定字段 ID。每个布局独立，不能以 Worker 槽位或旧 `partition_count` 代替。
 - `inputs` 与 `output_directory`：沿用固定文件/对象、大小及独占输出目录规则。计算图与端口契约不携带生产 Attempt 的选择状态。
@@ -25,7 +25,7 @@ Worker 在临时目录中执行全部输出根，再发布一份完整清单及�
 
 Worker 的 `fragment_execution.cpp` 仅接收局部计划、绑定输入和端口布局，不接收旧算子枚举或 SQL 载荷。`legacy_task_execution.cpp` 处理 v1 SQL 兼容任务及历史 WriteTable；`task_execution.cpp` 统一管理输入准备、取消、临时目录、完整 Manifest 和原子目录发布。调度器继续按任务身份及依赖工作。
 
-这是源码契约整理，不改变 Task/Result/Remote 的当时的线格式或能力版本。当前已接入独立表输出目的地，见下节；历史任务继续按原版本解码。实现和验证见[本轮记录](work-items/task-computation-contract.md)。
+历史任务契约整理不改变 Task/Result/Remote 当时的线格式或能力版本。本轮 LocalPlan v2 扩展须使用匹配的 frontend/master/worker，未验证混合版本滚动升级；全局 Sort/Limit 在保存 ExecutionPlan 中也须处于单 Task Stage。当前已接入独立表输出目的地，见下节；历史任务继续按原版本解码。实现和验证见[本轮记录](work-items/task-computation-contract.md)。
 
 ## 表输出任务 v4 与结果 v3
 
@@ -208,3 +208,5 @@ Coordinator 正常选中及恢复均只保存 Worker 位置与摘要，中间输
 ## Worker 流水计时 v5
 
 命令 14 当前输出 CSPARK_WORKER_TIMINGS 5，字段及顺序保持 v4。逐行片段可在文件取得期间执行：分类 source/exchange/unknown_fetch_ns 仍累计各输入的实际取得耗时，包含额度等待与校验；input_fetch_ns 计未被消费计算隐藏的等待，task_execute_ns 扣除该等待，外层 input/execute/publication 继续满足总时间不重叠约束。分类总量上限改为饱和的 `4 * (input_fetch_ns + task_execute_ns)`。客户端继续按 v1–v3 串行关系、v4 四倍 fetch 关系读取旧响应；不重新解释历史记录。版本升级需客户端与 Worker 同步交付。下载与执行重叠不等于文件内流式读取，不能从分类耗时相加推导网络时间或加速比。
+
+标量扩展由 ExpressionKind::Scalar 的白名单 name 和类型化 children 表达，沿用现有表达式 wire 字段，旧枚举编号不变；不认识该 kind 的旧读取端明确拒绝。契约集中记录参数数量、语义类别、原生绑定及验收要求。SUBSTRING 和 LIKE 的参数可能引发执行错误，复用既有计算验收边界，完成检查后才允许发布输出，不新增 Stage/Attempt 状态。

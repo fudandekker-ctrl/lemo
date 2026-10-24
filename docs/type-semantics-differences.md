@@ -1,0 +1,62 @@
+# PG、cspark 与 DuckDB 的类型和数值语义差异
+
+日期：2026-10-24。本文集中记录已观察到的差异、采用方向和待讨论事项；不宣称条目已修复。总体服务职责仍以 [标准设计](design/README.md) 为准，本文不建立另一套执行架构。
+
+用户已确认：本轮补算术、CASE、必要 CAST 和 AVG 时采用 DuckDB 1.4.3 的计算结果类型规则，保持原始 SQL 和来源类型，不为通过 TPC-DS 改写输入。类型差异单独保留，后续独立讨论。涉及框架问题须先讨论。
+
+这些计算规则用于 cspark 接管的业务查询；无业务来源的本地 PG 会话/目录查询继续采用原生 PG 语义。
+
+## 1. 结果类型与数值行为
+
+| 范围 | PG 17.4 | DuckDB 1.4.3 | 当前 cspark / 采用方向 |
+|---|---|---|---|
+| AVG(BIGINT/DECIMAL) | NUMERIC | DOUBLE | 已接入 DOUBLE，SUM/COUNT 展开，不强转为指定小数位 DECIMAL |
+| DECIMAL 除法 | NUMERIC，结果小数位由运行数值/规则决定 | DOUBLE | 已接入 DOUBLE 全链路 |
+| 整数 `/` | 整数截断，例如 1/2=0，-3/2=-1 | DOUBLE，例如 1/2=0.5 | 已在 PG 优化前归一化为 DOUBLE 运算，使用公共结果类型 |
+| 除以零 | 报错 | 浮点除法可返回 Infinity；0/0 为 NaN | 非恒定表达式已验证 Infinity；公共 DOUBLE 及协议保留非有限值。PG 常量折叠仍可能先报错，见下述限制 |
+| SUM(INTEGER) | BIGINT | HUGEINT | 既有 cspark 规则为 DECIMAL(38,0)，不是完全采用任一引擎的类型；保留历史兼容事实，后续讨论 |
+| SUM(BIGINT/DECIMAL) | NUMERIC | 整数通常 HUGEINT，DECIMAL 为 DECIMAL(38,s) | 当前有界 DECIMAL(38,s)，存在溢出上限；不宣称支持 PG 无约束 NUMERIC |
+| DECIMAL 加减乘 | NUMERIC 表示不固定精度的中间结果 | 按输入类型推导有界 DECIMAL；存在 18/38 位边界 | 新 SQL 使用独立集中构造器，按固定 DuckDB 18/38 位规则推导；旧直接计划扩宽助手保持兼容，后续可单独讨论收敛 |
+| CASE / CAST | 按 PG 类型提升、隐式转换规则绑定 | 有自身公共类型与舍入/错误规则 | 已补 CASE/COALESCE、数值转换和共同结果类型；来源 Schema 保持不变，文本/日期等一般 CAST 仍不开放 |
+
+本次实测例子（使用固定安装，不来自记忆）：
+
+- AVG(1,2,2)：PG 返回 NUMERIC `1.6666666666666667`；DuckDB 返回 DOUBLE `1.6666666666666667`。显示相同不表示类型和精度相同。
+- DECIMAL(18,2) 的 1/3：PG 返回 NUMERIC `0.33333333333333333333`；DuckDB 返回 DOUBLE `0.3333333333333333`。
+- DuckDB DECIMAL(18,2)+DECIMAL(18,2) 的结果为 DECIMAL(18,2)，乘法为 DECIMAL(18,4)。旧 `add_expression` / `multiply_expression` 会根据自己的扩宽规则推导其他精度。
+- DuckDB DECIMAL 的 1/0、0/0 分别返回 DOUBLE Infinity、NaN。
+
+## 2. 结果 Schema 映射——已沿 converter 设计补齐
+
+初查发现两个描述来源：PG 缓存的 Query targetList → Describe Statement；公共计划 Schema → Portal.tupDesc → Describe Portal/实际返回。此前把“Portal ABI 没有 Describe 回调”推导成需要新框架接口，判断过早；用户明确按现有 converter 职责收敛。
+
+现在分析 hook 在 PG 冻结缓存描述前导出纯 C 表达式，调用与公共图适配相同的 C++ 类型推导；通过合法 PG coercion 节点映射 OID 和 NUMERIC typmod，同时更新 sort/group 元数据。需要改变参数类型的运算符/聚合/转换在 PG 内重新解析，保持函数签名有效；移除原来只改顶层 SUM Aggref OID 的特判。converter 的输出签名随既有 externalBindings 缓存，并在公共图的最终投影中恢复。这样 PG 把常量折叠成更窄的数值后，也不能改变原已声明的结果精度；Portal 从该公共 Schema 映射相同类型及 typmod。内部缓存描述更新为 CSPARK_ORDER 2（排序要求及 RESULT 签名），不改变 PG core 结构。
+
+未修改 PG core 补丁或 Portal ABI，未改变 master/worker 的状态所有权、调度、发布和恢复框架。类型推导只读取固定来源 Schema，不提交计算。原始 SQL 文件和来源类型不改写；converter 的表达式归一化是内部计划适配。
+
+语句 Describe、Portal Describe、文本与 DOUBLE 二进制结果有定向验证；缓存 Describe 之前的推导与真实执行复用同一规则。schema 对比包括 OID、DECIMAL typmod 和结果列名，两个 Describe 都不得调度任务。
+
+## 3. AVG 的分布式状态
+
+AVG 应基于完整的 SUM 与非 NULL COUNT 状态合并，再执行最终除法；不能合并各分区平均值。空输入/全 NULL 要返回 NULL，不产生 0/0 的 NaN。不同分区大小、NULL 比例、重试与有效 Attempt 选择必须覆盖。
+
+现有 Dataset/RDD/Stage/Task 图能表达这些状态和最终投影，当前未发现需要重做调度、Shuffle、输出发布或恢复状态机。具体累计类型、浮点累加误差与 DuckDB 原生 AVG 的结果一致性仍需实现后验证；“SUM/COUNT 展开”不等于已证明任意输入逐位等同 DuckDB AVG。
+
+## 4. 保留差异及当前边界
+
+- PG 仍决定可解析语法、函数名及初始绑定。例如 SQL 浮点类型使用 `double precision`，不增加 DuckDB 的 `DOUBLE` 语法别名。来源类型及原始 TPC-DS 文件保持原样。
+- PG 优化器仍可能先计算常量表达式；采用 DuckDB 的计算结果类型不等于所有错误、常量折叠或舍入行为已经完全等同。常量除零、浮点常量转整数等需要后续独立检查，不以 Worker 非恒定表达式测试推断覆盖。
+- unconstrained NUMERIC 外部参数沿用固定整值契约，新增投影同样拒绝非整值，不默默按缓存 DECIMAL(38,0) 舍入；具有固定小数位的来源和 SQL NUMERIC 字面量不受该参数限制。PG 无约束 NUMERIC 不等于有界 DECIMAL。
+- 数值公共类型的共同精度超过 38 时仍可能拒绝（例如 DECIMAL(38,0) 与非整值字面量比较）；高精度乘法小数位超过 38 也拒绝。固定精度溢出继续报错，不截断小数位取巧。
+- AVG 展开存在浮点累加顺序和数值范围差异，不能推断任意数据逐位等同 DuckDB 原生 AVG。最终基线精确比较 DOUBLE 数值；例如 PG `20` 与 DuckDB `20.0` 只按真实 DOUBLE 值比较，不使用数值容差，原始文本保留。定向多进程浮点测试使用明确的 1e-12 相对/绝对阈值，其他类型精确比较。
+- 新 DOUBLE 支持 Parquet 来源、内部类型/wire、Worker、结果及 PG 映射；没有由此开放所有外部格式写入。历史 Iceberg SQL 写桥仍明确拒绝 DOUBLE，不能用 enum 存在推断该桥已支持。
+- 旧 BoundPlan/直接算术助手保留历史类型语义；新 SQL 的公共表达式规则与新类型需要匹配版本的所有角色，未验证混合版本升级。
+
+实现、原始 99 查询结果和最终测试见[交付记录](work-items/expression-types.md)。源码位置：`common/expression.cpp`、`frontend/pg/plan_adapter.c`、`frontend/pg_operator_graph.cpp`、`frontend/pg/runtime.c`、`master/planning/bound_aggregation.cpp`、`worker/local_plan.cpp`。
+
+## 5. 字符串与集合语义
+
+- SUBSTRING 的 SQL/PG 起点 <=0 表示截断请求区间；DuckDB 原生负起点从尾部计数、负长度反向截取。cspark 在执行适配中显式规范化起点和长度，负长度报错，任一参数为 NULL 时优先返回 NULL。来源文本和 SQL 不变。
+- LIKE 的 PG 默认转义符是反斜线；DuckDB 的默认 LIKE 不采用相同隐式规则。cspark 显式绑定 like_escape / not_like_escape，默认注入反斜线，ESCAPE 参数保持原意；仅支持已有 C collation 文本。
+- CONCAT 忽略 NULL，全部为 NULL 时返回空串，结果非 NULL。目前只开放文本实参与未定类型文本字面量；不扩展 PG concat(any) 的任意类型文本格式化，不开放一般文本 CAST。
+- IN/NOT IN 保留 NULL 三值逻辑及列表重复值。固定列表通过公共标量表达式表达，不增加数组来源类型；动态数组参数、多维数组及子查询 IN 继续拒绝。

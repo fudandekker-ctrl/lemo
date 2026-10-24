@@ -3,6 +3,7 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <cstdlib>
 #include <stdexcept>
 
 namespace cspark {
@@ -11,7 +12,7 @@ void require(bool ok, const char *message) {
     if (!ok) throw std::invalid_argument(std::string("local plan: ") + message);
 }
 bool numeric(DataType type) {
-    return type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
+    return type.kind == TypeKind::Double || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
 }
 void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0) {
     require(e && depth < 64, "missing/deep expression");
@@ -32,6 +33,22 @@ void expression(const Expression &e, const std::vector<const Schema *> &inputs, 
     }
     require(!e->relation_id && !e->column_id, "field identity on non-column");
     switch (e->kind) {
+    case ExpressionKind::DoubleLiteral: {
+        arity(0);require(e->type==DataType{TypeKind::Double} && !e->nullable && !e->name.empty(),"double literal type");
+        char *end=nullptr;std::strtod(e->name.c_str(),&end);require(end==e->name.c_str()+e->name.size(),"double literal syntax");break;
+    }
+    case ExpressionKind::Scalar: {
+        auto inferred=scalar_expression(e->name,e->children);
+        require(inferred->type==e->type && inferred->nullable==e->nullable,"scalar result contract");
+        for(size_t i=0;i<e->children.size();++i)require(inferred->children[i]->type==e->children[i]->type,"scalar requires explicit argument types");
+        break;
+    }
+    case ExpressionKind::Case: {
+        require(e->children.size()>=3 && e->children.size()%2==1,"CASE arity");bool nullable=e->children.back()->nullable;
+        require(e->children.back()->type==e->type,"CASE else type");
+        for(size_t i=0;i+1<e->children.size();i+=2){require(e->children[i]->type==DataType{TypeKind::Boolean} && e->children[i+1]->type==e->type,"CASE branch type");nullable|=e->children[i+1]->nullable;}
+        require(e->nullable==nullable,"CASE nullability");break;
+    }
     case ExpressionKind::Integer:
         arity(0); require((e->type.kind == TypeKind::Integer || e->type.kind == TypeKind::BigInt) && !e->nullable,
             "invalid integer literal");
@@ -80,11 +97,12 @@ void expression(const Expression &e, const std::vector<const Schema *> &inputs, 
         require(e->nullable == nullable, "coalesce nullability"); break;
     }
     case ExpressionKind::Cast:
-        arity(1); require(numeric(e->type) && numeric(e->children[0]->type) && e->nullable == e->children[0]->nullable,
+        arity(1); require((e->type==e->children[0]->type || (numeric(e->type) && numeric(e->children[0]->type))) && e->nullable == e->children[0]->nullable,
             "unsupported cast"); break;
-    case ExpressionKind::Add: case ExpressionKind::Subtract: case ExpressionKind::Multiply:
+    case ExpressionKind::Divide: case ExpressionKind::Add: case ExpressionKind::Subtract: case ExpressionKind::Multiply:
         arity(2); require(numeric(e->type) && numeric(e->children[0]->type) && numeric(e->children[1]->type) &&
-            (e->kind == ExpressionKind::Multiply || (e->children[0]->type == e->type && e->children[1]->type == e->type)),
+            (e->kind == ExpressionKind::Multiply || (e->children[0]->type == e->type && e->children[1]->type == e->type) ||
+             arithmetic_expression(e->kind,e->children[0],e->children[1])->type==e->type),
             "arithmetic requires explicit calculation types");
         require(e->nullable == (e->children[0]->nullable || e->children[1]->nullable), "arithmetic nullability"); break;
     default: require(false, "unknown expression");
@@ -97,8 +115,32 @@ void output_expression(const ColumnField &field, const Expression &e) {
 void validate_local_expression(const Expression &e, const std::vector<const Schema *> &inputs) {
     expression(e, inputs);
 }
+OperatorContract operator_contract(LocalNodeKind kind) {
+    switch(kind) {
+    case LocalNodeKind::Input:return {"input",0,0,OperatorScope::Source};
+    case LocalNodeKind::Filter:return {"filter",1,1,OperatorScope::Partition};
+    case LocalNodeKind::Project:return {"project",1,1,OperatorScope::Partition};
+    case LocalNodeKind::Aggregate:return {"aggregate",1,1,OperatorScope::Keyed};
+    case LocalNodeKind::InnerJoin:return {"inner_join",2,2,OperatorScope::Keyed};
+    case LocalNodeKind::UnionAll:return {"union_all",2,10000,OperatorScope::Partition};
+    case LocalNodeKind::Sort:return {"sort",1,1,OperatorScope::Global};
+    case LocalNodeKind::Limit:return {"limit",1,1,OperatorScope::Global};
+    }
+    throw std::invalid_argument("unknown operator kind");
+}
+std::optional<std::pair<Expression,Expression>> equi_join_keys(const Expression &e) {
+    if(!e)return {};
+    if(e->kind==ExpressionKind::Compare && e->name=="=" && e->children.size()==2 &&
+       e->children[0]->kind==ExpressionKind::Column && e->children[1]->kind==ExpressionKind::Column &&
+       e->children[0]->relation_id!=e->children[1]->relation_id) {
+        auto left=e->children[0],right=e->children[1];if(left->relation_id==1)std::swap(left,right);
+        if(left->relation_id==0 && right->relation_id==1 && left->type==right->type)return std::make_pair(left,right);
+    }
+    if(e->kind==ExpressionKind::And)for(const auto &child:e->children)if(auto keys=equi_join_keys(child))return keys;
+    return {};
+}
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version == 1, "unsupported version");
+    require(plan.version == 1 || plan.version == 2, "unsupported version");
     require(!plan.inputs.empty() && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -119,6 +161,11 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
         state[id] = 1; const auto &node = *found->second;
         std::vector<const Schema *> inputs;
         for (auto child : node.children) { visit(child, depth + 1); inputs.push_back(&nodes.at(child)->schema); }
+        const auto contract=operator_contract(node.kind);
+        require(inputs.size()>=contract.min_children && inputs.size()<=contract.max_children,"operator child arity");
+        require(node.kind==LocalNodeKind::Sort || node.sort_keys.empty(),"sort keys on other operator");
+        require(node.kind==LocalNodeKind::Limit || (!node.limit && !node.offset),"limit on other operator");
+        require((node.kind!=LocalNodeKind::Sort && node.kind!=LocalNodeKind::Limit) || plan.version==2,"operator requires v2");
         if (node.kind == LocalNodeKind::Input) {
             require(inputs.empty() && ports.count(node.input_port) && node.schema == *ports.at(node.input_port), "input port schema");
             require(!node.predicate && node.expressions.empty() && node.aggregates.empty(), "input has computation");
@@ -132,6 +179,13 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
             for (const auto &e : node.expressions) expression(e, inputs);
             if (node.kind != LocalNodeKind::Aggregate) require(node.aggregates.empty(), "aggregates on non-aggregate node");
             switch (node.kind) {
+            case LocalNodeKind::Sort: case LocalNodeKind::Limit:
+                require(!node.predicate && node.expressions.empty() && node.schema==*inputs[0],"sort/limit schema contract");
+                if(node.kind==LocalNodeKind::Sort) {
+                    require(!node.sort_keys.empty(),"empty sort keys");
+                    for(const auto &key:node.sort_keys)expression(key.expression,inputs);
+                } else require(node.offset<=uint64_t(INT64_MAX) && (!node.limit || *node.limit<=uint64_t(INT64_MAX)),"limit range");
+                break;
             case LocalNodeKind::Filter:
                 require(inputs.size() == 1 && node.predicate && node.schema == *inputs[0] && node.expressions.empty(), "filter contract"); break;
             case LocalNodeKind::Project: case LocalNodeKind::InnerJoin:
@@ -145,7 +199,7 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
                 for (const auto *schema : inputs) require(*schema == node.schema, "union schema");
                 break;
             case LocalNodeKind::Aggregate:
-                require(inputs.size() == 1 && !node.predicate && !node.aggregates.empty() &&
+                require(inputs.size() == 1 && !node.predicate && (!node.aggregates.empty() || !node.expressions.empty()) &&
                     node.schema.size() == node.expressions.size() + node.aggregates.size(), "aggregate contract");
                 for (size_t i = 0; i < node.expressions.size(); ++i) output_expression(node.schema[i], node.expressions[i]);
                 for (size_t i = 0; i < node.aggregates.size(); ++i) {

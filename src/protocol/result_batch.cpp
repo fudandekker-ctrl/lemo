@@ -60,7 +60,7 @@ ResultDescriptor decode_result_descriptor(const std::string &wire) {
     d.token=wire_text::quoted(in);require(wire_text::valid_key(d.token),"invalid token");
     d.limits.rows=number(1024);d.limits.bytes=number(1024*1024);d.limits.validate();auto count=number(10000);
     for(uint64_t i=0;i<count;++i) {
-        ColumnField f;f.id=number(UINT32_MAX);f.name=wire_text::quoted(in);f.type.kind=static_cast<TypeKind>(number(static_cast<unsigned>(TypeKind::Integer)));
+        ColumnField f;f.id=number(UINT32_MAX);f.name=wire_text::quoted(in);f.type.kind=static_cast<TypeKind>(number(static_cast<unsigned>(TypeKind::Last)));
         f.type.precision=number(38);f.type.scale=number(38);f.nullable=number(1);d.schema.push_back(std::move(f));
     }
     validate_schema(d.schema);wire_text::finish(in);return d;

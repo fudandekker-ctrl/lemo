@@ -3,12 +3,16 @@
 import argparse
 import getpass
 import ctypes
+import hashlib
 import os
 import json
+import math
 import sys
 import signal
 import shutil
+import shlex
 from collections import Counter
+from decimal import Decimal
 from pathlib import Path
 import socket
 import struct
@@ -33,18 +37,45 @@ def main():
         if p.returncode:raise RuntimeError(str(argv)+'\n'+p.stdout+p.stderr)
         return p.stdout
     def start(argv,label):
-        path=root/(label+'.log');log=path.open('w');logs.append(log);p=subprocess.Popen(list(map(str,argv)),stdout=log,stderr=log);children.append(p)
+        path=root/(label+'.log');log=path.open('w');logs.append(log);p=subprocess.Popen(list(map(str,argv)),stdout=log,stderr=log,env=dict(os.environ,CSPARK_WORKER_SLOTS='1'));children.append(p)
         deadline=time.monotonic()+15
         while time.monotonic()<deadline:
             if p.poll() is not None:raise RuntimeError(path.read_text())
             for line in path.read_text().splitlines():
-                if line.startswith(label+'='):return line.split()[0].split('=',1)[1]
+                if line.startswith(label.split('-')[0]+'='):return line.split()[0].split('=',1)[1]
             time.sleep(.02)
         raise RuntimeError('startup deadline '+str(path))
     try:
         file=root/'source.parquet';db=duckdb.connect();db.execute("COPY (SELECT i::BIGINT user_id, CASE WHEN i%7=0 THEN NULL ELSE i END::BIGINT amount FROM range(1000) t(i)) TO "+literal(file)+" (FORMAT PARQUET)")
         typed=root/'typed.parquet';db.execute("COPY (SELECT i::INTEGER AS id, (i*10)::BIGINT AS amount,CASE WHEN i%5=0 THEN NULL ELSE '你好' END::VARCHAR AS label,CASE WHEN i%7=0 THEN NULL ELSE i%2=0 END::BOOLEAN AS active, DATE '2026-10-23' AS day FROM range(23) t(i)) TO "+literal(typed)+" (FORMAT PARQUET)")
-        endpoint=start([binary,'coordinator-serve','127.0.0.1:0',root/'master','--table','orders='+str(file),'--table','items='+str(typed),'--frontend-role',getpass.getuser(),'--frontend-role','cspark_reader','--consumer-lease-ms','2500'],'coordinator')
+        money=root/'money.parquet'
+        db.execute('CREATE TABLE money(id BIGINT,price DECIMAL(18,2),wide DECIMAL(38,0),fraction DECIMAL(38,38))')
+        maximum='9'*38;small='0.'+'0'*37+'1'
+        db.execute("INSERT INTO money VALUES (1,12.34,?,?),(2,-0.01,?,?),(3,NULL,NULL,NULL)",
+                   [maximum,small,'-'+maximum,'-'+small])
+        db.execute('COPY money TO '+literal(money)+' (FORMAT PARQUET)')
+        pin=json.loads((ROOT/'scripts/tpcds/query-manifest.json').read_text())
+        q96_path=ROOT/'scripts/tpcds/queries/q96.sql'
+        assert hashlib.sha256(q96_path.read_bytes()).hexdigest()==pin['query_sha256']['q96.sql']
+        extra_tables=['store_sales','household_demographics','time_dim','store']
+        for name in extra_tables:
+            fields=pin['schemas'][name]
+            db.execute('CREATE TABLE '+name+'('+','.join('"'+f['name']+'" '+f['type'] for f in fields)+')')
+        db.execute("INSERT INTO time_dim(t_time_sk,t_hour,t_minute) VALUES (100,20,30),(101,20,29)")
+        db.execute("INSERT INTO household_demographics(hd_demo_sk,hd_dep_count) VALUES (200,7),(201,6)")
+        db.execute("INSERT INTO store(s_store_sk,s_store_name) VALUES (300,'ese'),(301,'other')")
+        db.execute("INSERT INTO store_sales(ss_sold_time_sk,ss_hdemo_sk,ss_store_sk) VALUES (100,200,300),(100,200,300),(101,200,300),(100,201,300),(100,200,301),(NULL,200,300)")
+        floating_file=root/'floating.parquet'
+        db.execute('CREATE TABLE floating AS SELECT v AS value FROM (VALUES (1.5::DOUBLE),(-2.5::DOUBLE),(NULL::DOUBLE)) t(v)')
+        db.execute('COPY floating TO '+literal(floating_file)+' (FORMAT PARQUET)')
+        money_overflow=root/'money-overflow.parquet'
+        db.execute('COPY (SELECT * FROM money WHERE id=1 UNION ALL SELECT * FROM money WHERE id=1) TO '+literal(money_overflow)+' (FORMAT PARQUET)')
+        master_args=[binary,'coordinator-serve','127.0.0.1:0',root/'master','--table','orders='+str(file),'--table','items='+str(typed),'--table','money='+str(money),'--table','money_overflow='+str(money_overflow),'--frontend-role',getpass.getuser(),'--frontend-role','cspark_reader','--consumer-lease-ms','2500']
+        master_args.extend(['--table','floating='+str(floating_file)])
+        for name in extra_tables:
+            path=root/(name+'.parquet');db.execute('COPY '+name+' TO '+literal(path)+' (FORMAT PARQUET)')
+            master_args.extend(['--table',name+'='+str(path)])
+        endpoint=start(master_args,'coordinator')
         master_process=children[-1]
         worker_endpoint=start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'worker'],'worker');worker_process=children[-1]
         password=root/'password';password.write_text('resident-test-password\n');password.chmod(0o600)
@@ -58,8 +89,111 @@ def main():
             return rows
         run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','orders','--source','orders'])
         run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','items','--source','items'])
+        run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','money','--source','money'])
+        for name in extra_tables+['money_overflow','floating']:
+            run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation',name,'--source',name])
         def failed(sql,state):
             rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']==state,(sql,errors,rows)
+        # Original precision/scale survives source binding, native execution and
+        # PG conversion, including 128-bit limits, tiny fractions and NULL.
+        expected_money=[[None if v is None else format(v,'f') if isinstance(v,Decimal) else str(v) for v in row]
+                        for row in db.execute('SELECT * FROM money').fetchall()]
+        actual_money=query('SELECT id,price,wide,fraction FROM business.money')
+        assert Counter(map(tuple,actual_money))==Counter(map(tuple,expected_money)),(actual_money,expected_money)
+        assert query('SELECT id FROM business.money WHERE price IS NULL')==[['3']]
+        assert query('SELECT SUM(price),MIN(price),MAX(price),COUNT(price) FROM business.money')==[['12.33','-0.01','12.34','2']]
+        assert query('SELECT SUM(price),MIN(price),MAX(price),COUNT(price) FROM business.money WHERE id>10')==[[None,None,None,'0']]
+        assert query('SELECT price+1 AS value FROM business.money ORDER BY id')==[['13.34'],['0.99'],[None]]
+        _,overflow_errors,_,_=client.query('SELECT SUM(wide) FROM business.money_overflow')
+        assert overflow_errors, 'DECIMAL SUM overflow silently published a value'
+        for typ in ('numeric(19,2)','numeric(18,3)','numeric'):
+            query('ALTER FOREIGN TABLE business.money ALTER COLUMN price TYPE '+typ)
+            failed('SELECT id FROM business.money','0A000')
+        query('ALTER FOREIGN TABLE business.money ALTER COLUMN price TYPE numeric(18,2)')
+        assert Counter(map(tuple,query('SELECT id,price,wide,fraction FROM business.money')))==Counter(map(tuple,expected_money))
+        # The unchanged pinned Q96 must also work with actual matching rows,
+        # duplicates and NULL join keys, on two independently owned Workers.
+        peer_endpoint=start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'worker-peer'],'worker-peer')
+        peer_process=children[-1]
+        query('SET search_path=business,pg_catalog,public; SET cspark.partitions=3')
+        q96=q96_path.read_text()
+        expected_q96=[[str(v) for v in row] for row in db.execute(q96).fetchall()]
+        assert expected_q96==[['2']] and query(q96)==expected_q96
+        (root/'q96.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q96)+')')[0][0])
+        db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+        operator_queries=[
+            'SELECT user_id,amount IN (1,2,NULL) AS member,amount NOT IN (1,2,NULL) AS absent,NOT (amount>2) AS negated FROM orders WHERE user_id<8 ORDER BY user_id',
+            'SELECT user_id,user_id IN (amount,1,NULL) AS member FROM orders WHERE user_id<8 ORDER BY user_id',
+            "SELECT id,NOT active AS negated,label IN ('你好','other',NULL) AS member FROM business.items ORDER BY id",
+            "SELECT id,SUBSTRING(label,1,1) AS first,SUBSTRING(label,2) AS suffix,SUBSTRING(label,1,0) AS empty,CONCAT(label,',',label) AS joined FROM business.items ORDER BY id",
+            "SELECT id,label LIKE '你_' AS matched,label NOT LIKE '你%' AS absent,CONCAT(label,'_%') LIKE '%!_!%' ESCAPE '!' AS escaped FROM business.items ORDER BY id",
+            "SELECT id,CONCAT(label,NULL) AS joined,CONCAT(NULL,NULL) AS empty FROM business.items ORDER BY id",
+
+            'SELECT user_id,amount FROM orders ORDER BY amount ASC NULLS FIRST,user_id DESC LIMIT 11 OFFSET 3',
+            'SELECT user_id FROM orders ORDER BY user_id DESC LIMIT 0',
+            'SELECT user_id FROM orders ORDER BY user_id LIMIT 5 OFFSET 2000',
+            'SELECT id,price FROM business.money ORDER BY price DESC NULLS FIRST,id',
+            'SELECT 1.2*2.4 AS constant FROM orders WHERE user_id=1',
+            'SELECT CAST(1.2 AS NUMERIC(10,3)) AS constant FROM orders WHERE user_id=1',
+            'SELECT user_id+2 AS plus,amount-3 AS minus,amount*2 AS product,amount/3 AS quotient FROM orders WHERE user_id<8 ORDER BY user_id',
+            'SELECT id,price*1.5 AS product,CAST(price AS DECIMAL(20,3)) AS widened,CAST(price AS DOUBLE PRECISION) AS floating FROM business.money ORDER BY id',
+            'SELECT user_id,CASE WHEN amount IS NULL THEN CAST(NULL AS DOUBLE PRECISION) WHEN amount=0 THEN 0 ELSE amount/amount END AS chosen FROM orders WHERE user_id<8 ORDER BY user_id',
+            'SELECT CASE WHEN amount IS NULL THEN CAST(NULL AS DOUBLE PRECISION) ELSE amount END AS chosen FROM orders WHERE user_id<8 ORDER BY user_id',
+            'SELECT CASE WHEN COUNT(*)>0 THEN COUNT(*) ELSE 0 END AS n FROM orders',
+            'SELECT CASE id WHEN 1 THEN price WHEN 2 THEN -price ELSE CAST(NULL AS DECIMAL(18,2)) END AS chosen FROM business.money ORDER BY id',
+            'SELECT AVG(amount) AS mean,SUM(amount+1) AS total FROM orders WHERE user_id<13',
+            'SELECT AVG(price) AS mean FROM business.money',
+            'SELECT value FROM business.floating ORDER BY value NULLS FIRST',
+            'SELECT CAST(value AS BIGINT) AS rounded FROM business.floating ORDER BY value NULLS FIRST',
+            'SELECT AVG(value) AS mean,SUM(value) AS total FROM business.floating',
+            'SELECT CASE WHEN id<0 THEN wide+wide ELSE wide END AS chosen FROM business.money ORDER BY id',
+            'SELECT user_id,CAST(user_id AS DOUBLE PRECISION)/(user_id-1) AS value FROM orders WHERE user_id<3 ORDER BY user_id',
+            'SELECT AVG(price) AS mean FROM business.money WHERE id>10',
+            'SELECT user_id,AVG(amount) AS mean FROM orders WHERE user_id<8 GROUP BY user_id HAVING AVG(amount)>1 ORDER BY mean,user_id',
+            'SELECT user_id,COUNT(*) AS n FROM orders GROUP BY user_id ORDER BY user_id DESC LIMIT 5',
+            'SELECT amount,user_id,SUM(user_id) AS total FROM orders WHERE amount=1 GROUP BY amount,user_id ORDER BY user_id',
+            'SELECT active,label,COUNT(*) AS n FROM business.items GROUP BY active,label ORDER BY active NULLS FIRST,label NULLS LAST',
+            'SELECT a.user_id FROM orders a JOIN orders b ON a.user_id=b.user_id AND a.amount=b.amount JOIN orders c ON b.user_id=c.user_id WHERE a.user_id<10 ORDER BY a.user_id']
+        for sql in operator_queries:
+            oracle=db.execute(sql.replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money').replace('business.floating','floating'))
+            floating=[str(d[1])=='DOUBLE' for d in oracle.description]
+            expected=[[None if v is None else ('t' if v else 'f') if isinstance(v,bool) else str(v) for v in row] for row in oracle.fetchall()]
+            actual=query(sql)
+            def equal_cell(a,b,is_float):
+                if a==b:return True
+                if a is None or b is None or not is_float:return False
+                try:
+                    x,y=float(a),float(b)
+                    return x==y or (math.isnan(x) and math.isnan(y)) or (math.isfinite(x) and math.isfinite(y) and abs(x-y)<=1e-12*max(1,abs(y)))
+                except ValueError:return False
+            equal=len(actual)==len(expected) and all(len(a)==len(b) and all(equal_cell(x,y,f) for x,y,f in zip(a,b,floating)) for a,b in zip(actual,expected))
+            if not equal:
+                (root/'operator-mismatch.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+            assert equal,(sql,actual,expected)
+        assert query("SELECT SUBSTRING(label,CAST(NULL AS INTEGER),2) AS missing_start,SUBSTRING(label,1,CAST(NULL AS INTEGER)) AS missing_length FROM business.items WHERE id=1")==[[None,None]]
+        assert query("SELECT SUBSTRING(label,1,-1) FROM business.items WHERE id=0")==[[None]]
+        # SQL/PG interval semantics differ from DuckDB's negative offsets.
+        assert query("SELECT SUBSTRING(label,0,2) AS zero_start,SUBSTRING(label,-1,3) AS negative_start,SUBSTRING(label,-1) AS suffix FROM business.items WHERE id=1")==[['你','你','你好']]
+        _,errors,_,_=client.query("SELECT SUBSTRING(label,1,-1) FROM business.items WHERE id=1")
+        assert errors and 'negative substring length' in errors[0]['M'],errors
+        query("PREPARE scalar_membership(bigint,text) AS SELECT user_id,user_id IN (1,$1,NULL) AS member,CONCAT($2,NULL) AS joined FROM orders WHERE user_id<3 ORDER BY user_id")
+        assert query("EXECUTE scalar_membership(2,'x')")==[['0',None,'x'],['1','t','x'],['2','t','x']]
+        assert query("EXECUTE scalar_membership(NULL,NULL)")==[['0',None,''],['1','t',''],['2',None,'']]
+        query('DEALLOCATE scalar_membership')
+        query('PREPARE operator_limit(bigint) AS SELECT user_id FROM orders WHERE user_id>995 ORDER BY user_id DESC LIMIT $1 OFFSET 1')
+        assert query('EXECUTE operator_limit(2)')==[['998'],['997']]
+        assert query('EXECUTE operator_limit(0)')==[]
+        assert query('EXECUTE operator_limit(NULL)')==[['998'],['997'],['996']]
+        failed('EXECUTE operator_limit(-1)','0A000')
+        query('DEALLOCATE operator_limit')
+        counters={ep:json.loads(run([binary,'worker-stats',ep])) for ep in [worker_endpoint,peer_endpoint]}
+        assert all(c['completed_attempts']>0 and c['exchange_bytes']>0 for c in counters.values()),counters
+        (root/'operator-acceptance.json').write_text(json.dumps({'q96_sha256':pin['query_sha256']['q96.sql'],'q96_nonempty_rows':expected_q96,'partitions':3,'workers':counters,'ordered_queries':operator_queries},indent=2)+'\n')
+        query('RESET search_path; RESET cspark.partitions')
+        member=next(shlex.split(line) for line in run([binary,'cluster-members',endpoint]).splitlines()[1:]
+                    if shlex.split(line)[3]==peer_endpoint)
+        run([binary,'cluster-drain',endpoint,member[0]])
+        peer_process.terminate();peer_process.wait(timeout=5)
         def diagnostics():return rpc(endpoint,6,'CSPARK_CLUSTER 1 diagnostics')
         def empty_registry(timeout=6):
             deadline=time.monotonic()+timeout
@@ -73,6 +207,36 @@ def main():
         def engine_stats():
             return {key:int(value) for key,value in (item.split('=') for item in query('SELECT pg_catalog.cspark_execution_stats()')[0][0].split())}
         assert engine_stats()['backend_pid']==client.key[0]
+        # Statement and Portal descriptions must expose the same converted
+        # OID and decimal typmod, before either path schedules a Task.
+        def description_fields(data):
+            count=struct.unpack_from('!H',data)[0];offset=2;fields=[]
+            for _ in range(count):
+                end=data.index(b'\0',offset);name=data[offset:end].decode();offset=end+1
+                fields.append((name,struct.unpack_from('!I',data,offset+6)[0],struct.unpack_from('!i',data,offset+12)[0]));offset+=18
+            return fields
+        schemas=[("SELECT label IN ('你好',NULL) AS member,NOT active AS negated,SUBSTRING(label,1,1) AS part,CONCAT(label,'x') AS joined,label LIKE '你%' AS matched FROM business.items",[16,16,25,25,16]),
+            ('SELECT 1.2*2.4 AS constant FROM business.orders WHERE user_id=1',[1700]),
+            ('SELECT CAST(1.2 AS NUMERIC(10,3)) AS constant FROM business.orders WHERE user_id=1',[1700]),
+            ('SELECT AVG(amount) AS mean,amount/3 AS quotient FROM business.orders GROUP BY amount', [701,701]),
+            ('SELECT price AS original,SUM(price) AS total FROM business.money GROUP BY price', [1700,1700]),
+            ('SELECT CASE WHEN amount IS NULL THEN NULL ELSE amount/2 END AS value FROM business.orders',[701]),
+            ('SELECT CAST(price AS NUMERIC(20,3)) AS widened FROM business.money',[1700]),
+            ('SELECT CASE WHEN COUNT(*)>0 THEN COUNT(*) ELSE 0 END AS n FROM business.orders',[20]),
+            ('SELECT CASE WHEN amount IS NULL THEN CAST(NULL AS DOUBLE PRECISION) ELSE amount END AS n FROM business.orders',[701])]
+        schema_evidence=[]
+        for i,(sql,oids) in enumerate(schemas):
+            statement=('schema'+str(i)).encode();portal=('schema_portal'+str(i)).encode()
+            initial=engine_stats()
+            client.socket.sendall(packet(b'P',statement+b'\0'+sql.encode()+b'\0'+struct.pack('!H',0))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
+            _,errors,desc,_=client.read_until(b'Z');assert not errors,(sql,errors);statement_fields=description_fields(desc)
+            client.socket.sendall(packet(b'B',portal+b'\0'+statement+b'\0'+struct.pack('!HHH',0,0,0))+packet(b'D',b'P'+portal+b'\0')+packet(b'S'))
+            _,errors,desc,_=client.read_until(b'Z');assert not errors,(sql,errors);portal_fields=description_fields(desc)
+            assert statement_fields==portal_fields and [f[1] for f in portal_fields]==oids,(sql,statement_fields,portal_fields)
+            assert engine_stats()['portal_runs']==initial['portal_runs'];empty_registry()
+            schema_evidence.append({'sql':sql,'fields':portal_fields})
+            client.socket.sendall(packet(b'C',b'P'+portal+b'\0')+packet(b'C',b'S'+statement+b'\0')+packet(b'S'));client.read_until(b'Z')
+        (root/'converter-schema.json').write_text(json.dumps(schema_evidence,indent=2)+'\n')
         # Bind and Describe must prepare the external Portal without scheduling.
         query('BEGIN READ ONLY');initial=engine_stats();empty_registry()
         parse=b'never_run\0SELECT user_id FROM business.orders\0'+struct.pack('!H',0)
@@ -110,7 +274,7 @@ def main():
         assert query('SELECT COUNT(*) AS n FROM business.orders')==[['1000']]
         assert query('SELECT user_id, SUM(amount) AS total FROM business.orders GROUP BY user_id HAVING COUNT(*)>0')
         assert len(query('SELECT l.user_id AS a,r.user_id AS b FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id'))==1000
-        assert query("SELECT pg_catalog.cspark_compile('SELECT SUM(amount) AS total FROM business.orders')")[0][0].startswith('CSPARK_BOUND_PLAN 2')
+        assert query("SELECT pg_catalog.cspark_compile('SELECT SUM(amount) AS total FROM business.orders')")[0][0].startswith('CSPARK_BOUND_PLAN 4')
         environment=dict(os.environ,CSPARK_FRONTEND_DSN='host='+str(sockets)+' port=55439 dbname=postgres user='+getpass.getuser())
         compiled=subprocess.run([str(binary),'explain','--sql','SELECT SUM(amount) AS total FROM business.orders','--table','orders='+str(file)],env=environment,capture_output=True,text=True,timeout=30)
         assert compiled.returncode==0,(compiled.stdout,compiled.stderr)
@@ -138,9 +302,19 @@ def main():
                 assert struct.unpack('!q',ctypes.string_at(pq.PQgetvalue(result,0,1),8))[0]==3
             finally:
                 pq.PQgetvalue.restype=ctypes.c_char_p;pq.PQclear(result)
+            result=pq.PQexecParams(connection,b'SELECT AVG(amount) AS mean FROM business.orders WHERE user_id<4',0,None,None,None,None,1)
+            try:
+                assert pq.PQresultStatus(result)==2
+                pq.PQftype.argtypes=[ctypes.c_void_p,ctypes.c_int];pq.PQftype.restype=ctypes.c_uint
+                assert pq.PQftype(result,0)==701
+                pq.PQgetvalue.restype=ctypes.c_void_p
+                assert struct.unpack('!d',ctypes.string_at(pq.PQgetvalue(result,0,0),8))[0]==2.0
+            finally:
+                pq.PQgetvalue.restype=ctypes.c_char_p;pq.PQclear(result)
         finally:pq.PQfinish(connection)
         # Native errors and the read-only business transaction boundary.
-        failed('SELECT missing FROM business.orders','42703');failed('SELECT user_id FROM business.orders ORDER BY user_id','0A000')
+        failed('SELECT missing FROM business.orders','42703')
+        assert query('SELECT user_id FROM business.orders ORDER BY user_id DESC LIMIT 3')==[['999'],['998'],['997']]
         failed('INSERT INTO business.orders VALUES (1,2)','0A000')
         # Utility wrappers cannot redirect remote business rows into PG data.
         failed('CREATE TABLE public.forbidden AS SELECT user_id FROM business.orders','0A000')
@@ -251,12 +425,13 @@ def main():
         (root/'parameter-cancel-path.json').write_text(json.dumps(cancel_path,indent=2)+'\n')
         # An actual killed Worker is replaced while the same native PG query waits.
         os.kill(worker_process.pid,signal.SIGSTOP)
-        client.socket.sendall(packet(b'Q',b'SELECT COUNT(*) FROM business.orders\0'))
+        client.socket.sendall(packet(b'Q',b'SELECT COUNT(*) AS n,AVG(amount) AS mean FROM business.orders\0'))
         deadline=time.monotonic()+3
         while ' running ' not in diagnostics():assert time.monotonic()<deadline;time.sleep(.01)
         worker_process.kill();worker_process.wait(timeout=3)
         start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'worker-replacement'],'worker');worker_process=children[-1]
-        rows,errors,_,_=client.read_until(b'Z');assert not errors and rows==[['1000']],errors;empty_registry()
+        rows,errors,_,_=client.read_until(b'Z');expected_mean=db.execute('SELECT AVG(amount) FROM orders').fetchone()[0]
+        assert not errors and rows[0][0]=='1000' and math.isclose(float(rows[0][1]),expected_mean,rel_tol=1e-12),(rows,errors);empty_registry()
         # Disconnect and SIGKILL cover both proactive cleanup and lease fallback.
         def suspended():
             c=Client(sockets/'.s.PGSQL.55439');clients.append(c)

@@ -108,7 +108,7 @@ Schema metadata_schema(std::istream &in) {
         int kind = 0;
         require(bool(in >> f.id));
         f.name = text(in);
-        require(bool(in >> kind >> f.type.precision >> f.type.scale >> f.nullable) && kind >= 0 && kind <= 5);
+        require(bool(in >> kind >> f.type.precision >> f.type.scale >> f.nullable) && kind >= 0 && kind <= static_cast<int>(TypeKind::Last));
         f.type.kind = static_cast<TypeKind>(kind);
         result.push_back(f);
     }

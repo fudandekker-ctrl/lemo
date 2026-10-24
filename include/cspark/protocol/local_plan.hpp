@@ -2,11 +2,24 @@
 
 #include "cspark/common/expression.hpp"
 #include <optional>
+#include <utility>
 
 namespace cspark {
 // A fragment is independent of files, Attempts and placement. Column references
 // use the child ordinal as relation_id and the child's stable field ID.
-enum class LocalNodeKind { Input, Filter, Project, Aggregate, InnerJoin, UnionAll };
+enum class LocalNodeKind { Input, Filter, Project, Aggregate, InnerJoin, UnionAll, Sort, Limit };
+enum class OperatorScope { Source, Partition, Keyed, Global };
+struct OperatorContract {
+    const char *name;
+    uint32_t min_children, max_children;
+    OperatorScope scope;
+};
+OperatorContract operator_contract(LocalNodeKind kind);
+std::optional<std::pair<Expression,Expression>> equi_join_keys(const Expression &predicate);
+struct LocalSortKey {
+    Expression expression;
+    bool descending = false, nulls_first = false;
+};
 enum class LocalAggregateKind { Sum, Count, CountStar, Min, Max };
 struct LocalInputPort {
     uint32_t id = 0;
@@ -27,6 +40,9 @@ struct LocalPlanNode {
     // by aggregates, in schema order. Filter/UnionAll preserve the input schema.
     std::vector<Expression> expressions;
     std::vector<LocalAggregate> aggregates;
+    std::vector<LocalSortKey> sort_keys;
+    std::optional<uint64_t> limit;
+    uint64_t offset = 0;
 };
 struct LocalOutputPort {
     uint32_t id = 0;

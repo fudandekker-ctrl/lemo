@@ -27,8 +27,8 @@ std::string schema_json(DuckDBExecutor &executor, const Schema &schema, int32_t 
         std::string type;
         switch (column.type.kind) {
         case TypeKind::BigInt: type = "long"; break;
-        case TypeKind::Date: case TypeKind::Integer:
-            throw std::invalid_argument("Iceberg writes of DATE/INTEGER are not supported yet");
+        case TypeKind::Double: case TypeKind::Date: case TypeKind::Integer:
+            throw std::invalid_argument("Iceberg writes of DOUBLE/DATE/INTEGER are not supported yet");
         case TypeKind::Boolean: type = "boolean"; break;
         case TypeKind::Varchar: type = "string"; break;
         case TypeKind::Decimal: type = "decimal(" + std::to_string(column.type.precision) + "," + std::to_string(column.type.scale) + ")"; break;

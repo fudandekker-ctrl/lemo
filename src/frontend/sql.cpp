@@ -29,7 +29,7 @@ BoundPlan bind_sql(const std::string &sql,const TableCatalog &tables){
         const auto found=tables.find(name);if(found==tables.end() || found->second.schema!=schema || bool(found->second.snapshot)!=bool(snapshot))fail("resident mapping differs from requested fixed source");
         if(snapshot){const auto &a=*snapshot,&b=*found->second.snapshot;if(a.table_id!=b.table_id || a.catalog_revision!=b.catalog_revision || a.metadata_uri!=b.metadata_uri || a.snapshot_id!=b.snapshot_id)fail("resident snapshot differs from requested fixed source");}
     };
-    if(plan.relational)for(const auto &relation:plan.relational->relations)check(relation.table,relation.definition.schema,relation.definition.snapshot);
+    if(const auto *relations=bound_relations(plan))for(const auto &relation:*relations)check(relation.table,relation.definition.schema,relation.definition.snapshot);
     else check(plan.source_name,plan.source_schema,plan.snapshot);
     return plan;
 }

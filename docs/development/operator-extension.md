@@ -1,0 +1,38 @@
+# 算子扩展开发说明
+
+权威职责与分布设计见[标准架构第 9 节](../design/README.md#9-公共模块与核心抽象)。本文只记录当前代码扩展位置，不建立另一套架构。
+
+## 当前调用链
+
+PG Plan → `frontend/pg/plan_adapter.c` 的纯 C 算子描述 → `frontend/pg_operator_graph.cpp` 的 BoundPlan v4 → `master/planning/bound_plan.cpp` 的 Dataset → 既有 RDD/Exchange/Stage/Task → `worker/local_plan.cpp` 的 DuckDB 原生逻辑节点。
+
+公共图只包含逻辑来源名称、Schema、固定 snapshot 和类型化节点。PG OID、OUTER/INNER slot、源文件路径、Attempt 和 Worker 位置不进入前端公共图。PG slot 在 adapter 内转换为直接子节点序号和稳定字段 ID；每层投影重新声明输出 Schema，避免跨层表达式签名或列名猜测。聚合输出中的非聚合 child slot 若被 PG 从分组键中消去，则保留为附加键，以表达 PG 已证明的常量/函数依赖值，不依赖任选一行的隐含行为。
+
+## 新增一个算子的最小路径
+
+| 层 | 修改位置 | 必须声明的内容 |
+|---|---|---|
+| 公共语义 | `include/cspark/protocol/local_plan.hpp`、`src/protocol/local_plan.cpp` | 节点参数、输入元数、输出 Schema、类型/NULL 规则；`operator_contract` 声明 Source/Partition/Keyed/Global 作用域，未知节点拒绝 |
+| 持久协议 | `src/protocol/local_plan_codec.cpp` | 有界编码/解码及版本；保持旧格式含义，不能让旧版本接受新参数 |
+| SQL 适配 | `src/frontend/pg/plan_adapter.c`、`src/frontend/pg_operator_graph.cpp` | 支持的 PG 结构转自有语义；缓存稳定描述与每次执行值分开；没有 SQL 字符串执行回退 |
+| 分布要求 | `src/master/planning/bound_plan.cpp` | Partition 算子走公共默认路径；Keyed 算子明确完整组/匹配对归属；Global 算子自动请求 Gather，单分区父节点可保留窄依赖 |
+| 原生计算 | `src/worker/local_plan.cpp` | 只绑定 Task 输入并创建 DuckDB 逻辑节点；不选 Worker、不调整 Exchange/全局分区 |
+| 验证 | 现有 protocol/frontend/master/worker 和 resident/recovery 测试 | wire roundtrip、非法元数/类型/计算域、NULL/空/重复、真实多进程结果、所需恢复/预算场景 |
+
+普通新单输入算子无需改 QueryService、调度器、RPC 服务、Attempt 选择、输出发布或恢复状态机。新全局算子继承作用域校验；新的键分布语义仍必须明确实现和验证，不能用一个注册项声称任意算子自动支持。新增表达式则还需扩展公共表达式类型规则及 Worker 绑定，不能仅增加 PG 识别分支。
+
+## Sort / Limit 的本轮实例
+
+Sort 的参数是带类型表达式、升降序和 NULLS FIRST/LAST；Limit 是可选 count 及 offset。LocalPlan v2 增加这些参数，v1 编码保留；正常 PG 使用 BoundPlan v4 包含该图，旧 BoundPlan v1/v2/v3 继续读取。新版本必须使用匹配的 frontend/master/worker；未验证混合版本滚动升级。
+
+Sort/Limit 的 Global 作用域在 Dataset/RDD 和保存的 ExecutionPlan（包括 task-specific 片段）校验，防止把每分区各取 N 行误认为全局 LIMIT。排序语义来自 SQL 的 sort-group 引用，保存到现有可复制的 PlannedStmt.externalBindings；PG 的物理 Sort 被当作投影，因为 MergeJoin/GroupAggregate 的隐含输入顺序不能约束 DuckDB 选择的算法。最终显式排序在 Limit 前执行，并保留隐藏排序字段，最终投影再删除 resjunk。
+
+多来源 Join 复用二输入 InnerJoin 的组合，Hash 使用第一个跨输入等值键；全部等值及残余谓词由原生 Join 执行。多键分组按首个分组字段 Hash，保持完整分组后执行；零/单键聚合复用既有 partial/merge。当前未实现组合键 Hash 优化、多键 partial/merge、范围分布排序或局部 TopN；全局排序/截断集中在一个任务，可能成为大数据瓶颈。
+
+表达式和类型的扩展入口：`common/expression.cpp` 集中推导及构造，`protocol/local_plan.cpp` 校验，`worker/local_plan.cpp` 原生绑定；未知表达式/算术操作明确拒绝。`TypeKind::Last` / `ExpressionKind::Last` 集中提供 wire 枚举上界，新增类型不需逐个修改读者硬编码数值。PG 窄 ABI 同时提供推导和计划转换入口，分析阶段和执行阶段复用同一规则；不能新增一套仅供 Describe 的类型公式。AVG 复用 SUM/COUNT 状态及普通 Project/CASE，不新增调度状态。旧直接计划的扩宽算术助手保持兼容，新 SQL 使用集中采用的 DuckDB 推导规则；差异见[独立记录](../type-semantics-differences.md)。
+
+验收证据及 TPC-DS 原始查询变化见[本轮记录](../work-items/operator-extension.md)。低成本扩展指依赖和状态复用，不代表插件热加载或任意 SQL 已兼容。
+
+## 登记普通标量函数
+
+普通函数走 ExpressionKind::Scalar，不为每个函数新增 wire 枚举。在 common 的 ScalarContract 表登记名称、参数个数、语义类别和原生绑定名；scalar_expression 负责公共推导，协议校验、PG converter 推导/实际适配复用它。PG C adapter 只识别受控 pg_catalog 形状、导出纯 C 参数；Worker 通过白名单绑定原生函数。需要语义适配的函数在 Worker 明确处理，例如 SQL SUBSTRING 区间与 LIKE 转义，不依赖同名函数天然等价。新语义类别必须补类型/NULL 契约，禁止任意函数名透传。函数扩展不应改调度、Shuffle 或恢复状态机。

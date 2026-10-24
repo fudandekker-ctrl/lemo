@@ -1,8 +1,16 @@
 # 实现与验证索引
 
+当前新增：[converter、DOUBLE 与表达式/AVG](expression-types.md)，原始 TPC-DS 验证及差异以记录为准。
+
+当前新增：[组合式算子扩展](operator-extension.md)，支持多来源 Join、Sort/Limit、多键与 DECIMAL 聚合；验证与限制见记录。
+
 总体架构唯一入口为[标准架构设计](../design/README.md)。本目录保存已完成切片的范围、代码映射、复现及验证证据；历史任务卡不自动授权新工作，不再从旧基线重新领取已完成任务。
 
 ## 交付索引
+
+当前新增：[TPC-DS 99 条基线与 DECIMAL 来源接入](tpcds-baseline.md)，原始 SQL/类型固定，不以改写查询或缩减类型取得通过；查询结果与验证限制以该记录为准。
+
+当前新增：[单机多进程闭环验收](multiprocess-closure.md)，复用现有故障/恢复矩阵，补常驻 PG 双 Worker 读写与传输参与断言；结果以该记录为准。
 
 当前新增：[Union 流式读取修复](union-streaming-fix.md)，撤销完整物化；最终全仓 67/68（Hudi oracle HTTP 400），原代码单项复验 1/1、独立服务 2/2，已本地提交。
 
@@ -108,3 +116,5 @@ M02 已完成并纳入上表；[原始任务卡](M02-master-worker-compute.md)�
 - [内部事务与 Worker 直接输出 main 集成](transactions-direct-integration.md)：组合冲突、独立 PG 补丁、未测末端的运行验收。
 
 - [输入读取与计算流水化计划](input-compute-pipeline.md)：逐行执行、逐文件背压、聚合状态、Join 推进及恢复/性能的五片计划和交付证据。
+
+- [标量函数与集合判断](scalar-functions.md)：IN/NOT IN、NOT、SUBSTRING、CONCAT、LIKE/NOT LIKE 的统一扩展与原始 99 条验证。

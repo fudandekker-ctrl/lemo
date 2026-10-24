@@ -60,4 +60,5 @@ void *cspark_pg_read_sources(const char **names, uint32_t count);
 PlannedStmt *cspark_pg_plan_business(Query *query, const char *text, int options, ParamListInfo params, planner_hook_type previous);
 char *cspark_pg_adapt_plan(PlannedStmt *plan, ParamListInfo params);
 void cspark_pg_register_runtime(void);
+void cspark_pg_convert_query(ParseState *pstate,Query *query);
 #endif

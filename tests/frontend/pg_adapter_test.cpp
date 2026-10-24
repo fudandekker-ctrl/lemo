@@ -53,6 +53,59 @@ int main(){
         auto relational=decode_bound_plan(cspark_pg_plan_wire(joined.get()));check(relational.relational && relational.relational->relations.size()==2 && relational.relational->relations[1].table=="orders","self Join identity");
         right.slot=3;Handle invalid(cspark_pg_adapt(&q,&error),cspark_pg_plan_free);check(!invalid && !strcmp(error.sqlstate,"0A000"),"exception escaped ABI");
         Handle malformed(cspark_pg_binding("malformed",&error),cspark_pg_plan_free);check(!malformed,"malformed binding accepted");
+        {
+            uint32_t child1=1,child2=2,child3=3;
+            CsparkPgOperator ops[4]{};
+            ops[0].id=1;ops[0].kind=CSPARK_PG_OP_INPUT;ops[0].source=1;ops[0].outputs=2;ops[0].target=output;
+            CsparkPgOrder order{&amount,1,1};
+            ops[1].id=2;ops[1].kind=CSPARK_PG_OP_SORT;ops[1].children=1;ops[1].child_ids=&child1;ops[1].orders=1;ops[1].order=&order;
+            ops[2].id=3;ops[2].kind=CSPARK_PG_OP_LIMIT;ops[2].children=1;ops[2].child_ids=&child2;ops[2].has_limit=1;ops[2].limit=0;ops[2].offset=2;
+            ops[3].id=4;ops[3].kind=CSPARK_PG_OP_PROJECT;ops[3].children=1;ops[3].child_ids=&child3;ops[3].outputs=2;ops[3].target=output;ops[3].final_output=1;
+            CsparkPgGraph graph{1,4,4,bindings,aliases,ops};
+            Handle owned(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(bool(owned),error.message);
+            auto wire=std::string(cspark_pg_plan_wire(owned.get()));auto decoded=decode_bound_plan(wire);
+            check(decoded.graph && decoded.graph->sources[0].definition.schema==schema,"graph source Schema changed");
+            check(encode_bound_plan(decoded)==wire,"operator graph wire roundtrip");
+            decoded.graph->sources[0].definition.files.push_back("/tmp/forbidden");
+            bool physical=false;try{validate_bound_plan(decoded);}catch(const std::invalid_argument &){physical=true;}
+            check(physical,"operator graph accepted a physical source");
+            uint32_t unknown=99;ops[1].child_ids=&unknown;
+            Handle invalid_graph(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(!invalid_graph,"operator graph accepted a missing child");
+        }
+        {
+            Schema decimals{{7,"price",{TypeKind::Decimal,18,2},true},
+                            {11,"fraction",{TypeKind::Decimal,38,38},true}};
+            auto wire=encode_bound_plan(source_binding("money",TableDefinition({},decimals)));
+            const char *sources[]={wire.c_str()};
+            CsparkPgExpr price{CSPARK_PG_COLUMN,1,1,1,0,nullptr,nullptr};
+            CsparkPgExpr fraction{CSPARK_PG_COLUMN,1,1,2,0,nullptr,nullptr};
+            CsparkPgOutput outputs[]={{"price",&price},{"fraction",&fraction}};
+            CsparkPgQuery decimal_query{1,2,0,sources,nullptr,nullptr,nullptr,nullptr,nullptr,outputs};
+            Handle decimal_plan(cspark_pg_adapt(&decimal_query,&error),cspark_pg_plan_free);
+            check(bool(decimal_plan),error.message);
+            check(cspark_pg_field(decimal_plan.get(),0,&field) && field.precision==18 && field.scale==2,"decimal source precision/scale lost");
+            check(cspark_pg_field(decimal_plan.get(),1,&field) && field.precision==38 && field.scale==38,"fraction source precision/scale lost");
+            price.type=0;
+            Handle wrong_type(cspark_pg_adapt(&decimal_query,&error),cspark_pg_plan_free);
+            check(!wrong_type,"decimal source accepted a nonnumeric PG column");
+        }
+        {
+            Schema source{{1,"price",{TypeKind::Decimal,18,2},true}};
+            auto binding=encode_bound_plan(source_binding("prices",TableDefinition({},source)));const char *sources[]={binding.c_str()},*names[]={"p"};
+            CsparkPgOperator placeholder{};CsparkPgGraph graph{1,1,1,sources,names,&placeholder};
+            CsparkPgExpr price{};price.kind=CSPARK_PG_COLUMN;price.type=1;price.relation=1;price.slot=1;
+            CsparkPgExpr fraction{};fraction.kind=CSPARK_PG_DECIMAL;fraction.type=1;fraction.value="1.5";
+            const CsparkPgExpr *args[]={&price,&fraction};CsparkPgExpr product{};product.kind=CSPARK_PG_ARITHMETIC;product.type=1;product.value="*";product.children=2;product.args=args;
+            CsparkPgField inferred{};check(cspark_pg_infer_expression(&graph,&product,&inferred,&error),error.message);
+            check(inferred.type==1 && inferred.precision==18 && inferred.scale==3,"shared converter DECIMAL multiplication typing");
+            product.value="/";check(cspark_pg_infer_expression(&graph,&product,&inferred,&error) && inferred.type==6,"shared converter division typing");
+            CsparkPgExpr mean{};mean.kind=CSPARK_PG_AGGREGATE;mean.type=1;mean.value="avg";mean.children=1;mean.args=args;
+            check(cspark_pg_infer_expression(&graph,&mean,&inferred,&error) && inferred.type==6,"shared converter AVG typing");
+            CsparkPgExpr member{};member.kind=CSPARK_PG_SCALAR;member.type=2;member.value="in";member.children=2;member.args=args;
+            check(cspark_pg_infer_expression(&graph,&member,&inferred,&error) && inferred.type==2,"shared scalar membership typing");
+            member.value="unregistered";
+            check(!cspark_pg_infer_expression(&graph,&member,&inferred,&error) && !strcmp(error.sqlstate,"0A000"),"unknown scalar escaped converter boundary");
+        }
         std::cout<<"PASS PG-free owned adapter, stable slots, nullable schema, adopted SUM, aggregate reuse/HAVING, self Join and exception boundary\n";
     }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}
 }

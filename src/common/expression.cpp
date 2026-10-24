@@ -23,7 +23,7 @@ Expression null_expression(DataType type) {
 }
 namespace {
 bool numeric(DataType t) {
-    return t.kind == TypeKind::Decimal || t.kind == TypeKind::BigInt || t.kind == TypeKind::Integer;
+    return t.kind == TypeKind::Double || t.kind == TypeKind::Decimal || t.kind == TypeKind::BigInt || t.kind == TypeKind::Integer;
 }
 DataType decimal_type(DataType t) {
     require(numeric(t), "numeric operand required");
@@ -35,7 +35,8 @@ Expression cast(Expression e, DataType t) {
 }
 }
 DataType sum_type(const DataType &argument) {
-    require(numeric(argument), "SUM requires integer or DECIMAL");
+    require(numeric(argument), "SUM requires numeric input");
+    if(argument.kind==TypeKind::Double)return argument;
     return {TypeKind::Decimal, 38, argument.kind == TypeKind::Decimal ? argument.scale : 0};
 }
 Expression decimal_expression(const std::string &value) {
@@ -85,10 +86,13 @@ Expression comparison_expression(const std::string &op, Expression left, Express
     require(left && right, "missing comparison operand");
     require(op == "=" || op == "<>" || op == "<" || op == ">" || op == "<=" || op == ">=", "unsupported comparison");
     if (left->type != right->type && numeric(left->type) && numeric(right->type)) {
+        if(left->type.kind==TypeKind::Double || right->type.kind==TypeKind::Double) {left=cast(left,{TypeKind::Double});right=cast(right,{TypeKind::Double});}
+        else {
         const auto a = decimal_type(left->type), b = decimal_type(right->type);
         const auto scale = std::max(a.scale, b.scale);
         DataType common{TypeKind::Decimal, std::max(a.precision-a.scale, b.precision-b.scale) + scale, scale};
         type_sql(common); left = cast(left, common); right = cast(right, common);
+        }
     }
     require(left->type == right->type, "comparison type mismatch");
     return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Compare, {TypeKind::Boolean},
@@ -113,6 +117,7 @@ std::string expression_sql(const Expression &e) {
     switch (e->kind) {
     case ExpressionKind::Column: return sql_identifier(e->qualifier) + "." + sql_identifier(e->name);
     case ExpressionKind::Integer: return std::to_string(e->integer);
+    case ExpressionKind::DoubleLiteral: return "CAST('" + e->name + "' AS DOUBLE)";
     case ExpressionKind::DecimalLiteral: return "CAST(" + e->name + " AS " + type_sql(e->type) + ")";
     case ExpressionKind::BooleanLiteral: return e->integer ? "TRUE" : "FALSE";
     case ExpressionKind::TextLiteral: {
@@ -126,6 +131,29 @@ std::string expression_sql(const Expression &e) {
         return "CAST((" + expression_sql(e->children.at(0)) + (e->kind == ExpressionKind::Add ? " + " : " - ") +
             expression_sql(e->children.at(1)) + ") AS " + type_sql(e->type) + ")";
     case ExpressionKind::Multiply: return "CAST((" + expression_sql(e->children.at(0)) + " * " + expression_sql(e->children.at(1)) + ") AS " + type_sql(e->type) + ")";
+    case ExpressionKind::Divide: return "("+expression_sql(e->children.at(0))+" / "+expression_sql(e->children.at(1))+")";
+    case ExpressionKind::Case: {
+        std::string s="CASE";for(size_t i=0;i+1<e->children.size();i+=2)s+=" WHEN "+expression_sql(e->children[i])+" THEN "+expression_sql(e->children[i+1]);
+        return s+" ELSE "+expression_sql(e->children.back())+" END";
+    }
+    case ExpressionKind::Scalar: {
+        scalar_contract(e->name);
+        if(e->name=="not")return "(NOT "+expression_sql(e->children.at(0))+")";
+        if(e->name=="in" || e->name=="not_in"){
+            std::string result="("+expression_sql(e->children.at(0))+(e->name=="in"?" IN (":" NOT IN (");
+            for(size_t i=1;i<e->children.size();++i){if(i>1)result+=",";result+=expression_sql(e->children[i]);}return result+"))";
+        }
+        if(e->name=="like" || e->name=="not_like")return "("+expression_sql(e->children.at(0))+(e->name=="like"?" LIKE ":" NOT LIKE ")+expression_sql(e->children.at(1))+" ESCAPE "+(e->children.size()==3?expression_sql(e->children[2]):"'\\'")+")";
+        if(e->name=="substring"){
+            auto value=expression_sql(e->children[0]),start=expression_sql(e->children[1]);
+            auto position="CASE WHEN "+start+">=1 THEN "+start+" ELSE 1 END";
+            if(e->children.size()==2)return "CASE WHEN "+start+" IS NULL THEN NULL ELSE substring("+value+","+position+") END";
+            auto length=expression_sql(e->children[2]);
+            return "CASE WHEN "+value+" IS NULL OR "+start+" IS NULL OR "+length+" IS NULL THEN NULL WHEN "+length+"<0 THEN error('negative substring length not allowed') ELSE substring("+value+","+position+",greatest(CASE WHEN "+start+">=1 THEN "+length+" ELSE "+length+"+"+start+"-1 END,0)) END";
+        }
+        std::string result=e->name+"(";
+        for(size_t i=0;i<e->children.size();++i){if(i)result+=",";result+=expression_sql(e->children[i]);}return result+")";
+    }
     case ExpressionKind::Coalesce: {
         std::string result = "COALESCE(";
         for (size_t i = 0; i < e->children.size(); ++i) { if (i) result += ','; result += expression_sql(e->children[i]); }
@@ -153,7 +181,8 @@ bool expression_requires_acceptance(const Expression &expression,unsigned depth)
     if(!expression)return false;
     if(depth>=64)throw std::invalid_argument("expression acceptance depth");
     const auto &e=*expression;
-    if(e.kind==ExpressionKind::Add || e.kind==ExpressionKind::Subtract || e.kind==ExpressionKind::Multiply)return true;
+    if(e.kind==ExpressionKind::Scalar && scalar_contract(e.name).requires_acceptance)return true;
+    if(e.kind==ExpressionKind::Add || e.kind==ExpressionKind::Subtract || e.kind==ExpressionKind::Multiply || e.kind==ExpressionKind::Divide)return true;
     if(e.kind==ExpressionKind::Cast && e.children.size()==1 && e.children[0]) {
         const auto source=e.children[0]->type,target=e.type;
         bool widening=source==target || (source.kind==TypeKind::Integer && target.kind==TypeKind::BigInt);
@@ -166,5 +195,74 @@ bool expression_requires_acceptance(const Expression &expression,unsigned depth)
     }
     for(const auto &child:e.children)if(expression_requires_acceptance(child,depth+1))return true;
     return false;
+}
+} // namespace cspark
+
+namespace cspark {
+DataType common_numeric_type(DataType a,DataType b) {
+    if(a==b)return a;
+    require(numeric(a) && numeric(b),"no common numeric type");
+    if(a.kind==TypeKind::Double || b.kind==TypeKind::Double)return {TypeKind::Double};
+    if(a.kind!=TypeKind::Decimal && b.kind!=TypeKind::Decimal)return {};
+    a=decimal_type(a);b=decimal_type(b);const auto scale=std::max(a.scale,b.scale);
+    return {TypeKind::Decimal,std::min(38u,std::max(a.precision-a.scale,b.precision-b.scale)+scale),scale};
+}
+Expression cast_expression(Expression e,DataType t) {require(bool(e),"missing cast argument");type_sql(t);return cast(e,t);}
+Expression arithmetic_expression(ExpressionKind kind,Expression left,Expression right) {
+    require(left && right && numeric(left->type) && numeric(right->type),"numeric arguments required");
+    require(kind==ExpressionKind::Add || kind==ExpressionKind::Subtract || kind==ExpressionKind::Multiply || kind==ExpressionKind::Divide,"unknown arithmetic");
+    auto a=left->type,b=right->type;DataType result;
+    if(kind==ExpressionKind::Divide || a.kind==TypeKind::Double || b.kind==TypeKind::Double){
+        result={TypeKind::Double};left=cast(left,result);right=cast(right,result);
+    }else if(a.kind!=TypeKind::Decimal && b.kind!=TypeKind::Decimal){
+        result=common_numeric_type(a,b);left=cast(left,result);right=cast(right,result);
+    }else{
+        a=decimal_type(a);b=decimal_type(b);uint32_t scale,width;
+        if(kind==ExpressionKind::Multiply){scale=a.scale+b.scale;require(scale<=38,"multiplication scale exceeds 38");width=a.precision+b.precision;}
+        else {scale=std::max(a.scale,b.scale);width=std::max(std::max(a.precision,b.precision),std::max(a.precision-a.scale,b.precision-b.scale)+scale)+1;}
+        if(width>18 && std::max(a.precision,b.precision)<=18 && (kind!=ExpressionKind::Multiply || scale<18))width=18;
+        result={TypeKind::Decimal,std::min(38u,width),scale};left=cast(left,a);right=cast(right,b);
+    }
+    return std::make_shared<const BoundExpression>(BoundExpression{kind,result,left->nullable||right->nullable,0,0,{}, {},0,{left,right}});
+}
+Expression case_expression(std::vector<Expression> children) {
+    require(children.size()>=3 && children.size()%2==1,"CASE arity");
+    for(const auto &child:children)require(bool(child),"missing CASE child");
+    auto t=children.back()->type;bool nullable=children.back()->nullable;bool known=children.back()->kind!=ExpressionKind::Null;
+    for(size_t i=0;i+1<children.size();i+=2){require(children[i]->type==DataType{TypeKind::Boolean},"CASE condition must be boolean");
+        if(children[i+1]->kind!=ExpressionKind::Null){t=known?common_numeric_type(t,children[i+1]->type):children[i+1]->type;known=true;}
+        nullable|=children[i+1]->nullable;}
+    for(size_t i=1;i<children.size();i+=2)children[i]=cast(children[i],t);
+    children.back()=cast(children.back(),t);
+    return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Case,t,nullable,0,0,{}, {},0,std::move(children)});
+}
+} // namespace cspark
+
+namespace cspark {
+ScalarContract scalar_contract(const std::string &name) {
+    static const ScalarContract contracts[]{
+        {"not","",1,1,ScalarFamily::BooleanNot,false}, {"in","",2,10000,ScalarFamily::Membership,false}, {"not_in","",2,10000,ScalarFamily::Membership,false},
+        {"substring","substring",2,3,ScalarFamily::Substring,true}, {"concat","concat",1,10000,ScalarFamily::TextConcat,false},
+        {"like","like_escape",2,3,ScalarFamily::TextPredicate,true}, {"not_like","not_like_escape",2,3,ScalarFamily::TextPredicate,true}};
+    for(const auto &contract:contracts)if(name==contract.name)return contract;
+    throw std::invalid_argument("unsupported scalar function: "+name);
+}
+Expression scalar_expression(const std::string &name,std::vector<Expression> args) {
+    auto contract=scalar_contract(name);
+    require(args.size()>=contract.min_args && args.size()<=contract.max_args,"scalar function arity");
+    bool nullable=false;for(const auto &arg:args){require(bool(arg),"missing scalar argument");nullable|=arg->nullable;}
+    DataType result{TypeKind::Boolean};
+    if(contract.family==ScalarFamily::BooleanNot)require(args[0]->type==result,"NOT requires boolean");
+    else if(contract.family==ScalarFamily::Membership){
+        auto common=args[0]->type;for(size_t i=1;i<args.size();++i)common=common_numeric_type(common,args[i]->type);
+        for(auto &arg:args)arg=cast_expression(arg,common);
+    }else if(contract.family==ScalarFamily::Substring){
+        result={TypeKind::Varchar};require(args[0]->type==result,"SUBSTRING requires text");
+        for(size_t i=1;i<args.size();++i){require(args[i]->type.kind==TypeKind::Integer || args[i]->type.kind==TypeKind::BigInt,"SUBSTRING index requires integer");args[i]=cast_expression(args[i],{TypeKind::BigInt});}
+    }else{
+        for(const auto &arg:args)require(arg->type==DataType{TypeKind::Varchar},"string scalar requires text arguments");
+        if(contract.family==ScalarFamily::TextConcat){result={TypeKind::Varchar};nullable=false;}
+    }
+    return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Scalar,result,nullable,0,0,{},name,0,std::move(args)});
 }
 } // namespace cspark

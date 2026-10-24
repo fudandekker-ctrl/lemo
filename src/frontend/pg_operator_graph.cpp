@@ -1,0 +1,240 @@
+#include "cspark/frontend/pg_bridge.h"
+#include "cspark/plan/bound_plan.hpp"
+#include <algorithm>
+#include <charconv>
+#include <cstring>
+#include <functional>
+#include <map>
+#include <stdexcept>
+
+namespace cspark {
+static_assert(unsigned(LocalNodeKind::Limit)==CSPARK_PG_OP_LIMIT && unsigned(LocalNodeKind::Sort)==CSPARK_PG_OP_SORT && unsigned(LocalNodeKind::InnerJoin)==CSPARK_PG_OP_INNER_JOIN,"PG operator ABI kinds differ");
+namespace {
+void require(bool ok,const char *message){if(!ok)throw std::invalid_argument(message);}
+std::string text(const char *s){require(s && std::strlen(s)<=16384,"invalid operator text");return s;}
+DataType scalar(uint32_t t){require(t<=unsigned(TypeKind::Last),"operator expression type");return t==1?DataType{TypeKind::Decimal,38,0}:DataType{static_cast<TypeKind>(t)};}
+struct View {uint32_t node;Schema schema;std::map<std::string,uint32_t> fields;};
+class GraphAdapter {
+    const CsparkPgGraph &input_;
+    BoundPlan plan_;
+    std::map<uint32_t,View> views_;
+    uint32_t next_=1,entries_=0;
+    bool inferring_=false;
+    LocalPlan &graph(){return plan_.graph->operators;}
+    std::string signature(const CsparkPgExpr *e,unsigned depth=0) {
+        require(e && depth<64 && ++entries_<=1000000 && e->children<=10000 && (!e->children || e->args),"operator expression limits");
+        std::string s=std::to_string(e->kind)+":"+std::to_string(e->type)+":"+std::to_string(e->relation)+":"+std::to_string(e->slot);
+        s+=":"+std::to_string(e->precision)+":"+std::to_string(e->scale);
+        if(e->value)s+=":"+text(e->value);
+        for(uint32_t i=0;i<e->children;++i)s+="("+signature(e->args[i],depth+1)+")";
+        return s;
+    }
+    Expression column(const View &v,uint32_t id,uint32_t child) {
+        auto f=std::find_if(v.schema.begin(),v.schema.end(),[&](const auto &f){return f.id==id;});require(f!=v.schema.end(),"missing operator field");
+        return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,f->type,f->nullable,child,f->id,{},f->name,0,{}});
+    }
+    Expression expression(const CsparkPgExpr *e,const std::vector<View> &children,unsigned depth=0,bool aggregate_result=false) {
+        const auto key=signature(e);require(depth<64,"operator expression depth");
+        if(e->kind==CSPARK_PG_CHILD_COLUMN && !aggregate_result) {
+            require(e->relation<children.size() && e->slot>0 && e->slot<=children[e->relation].schema.size(),"planned child slot outside Schema");
+            const auto &view=children[e->relation];const auto &f=view.schema[e->slot-1];
+            /* Child Schema is authoritative after converter semantic typing. */return column(view,f.id,e->relation);
+        }
+        for(uint32_t i=0;i<children.size();++i){auto found=children[i].fields.find(key);if(found!=children[i].fields.end())return column(children[i],found->second,i);}
+        const auto type=scalar(e->type);
+        if(e->kind==CSPARK_PG_AGGREGATE && inferring_){
+            auto name=text(e->value);if(name=="count" || name=="count_star")return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{},false,0,1,{},"__type_only",0,{}});
+            require(e->children==1,"aggregate argument arity");auto arg=expression(e->args[0],children,depth+1);
+            auto inferred=name=="avg"?DataType{TypeKind::Double}:name=="sum"?sum_type(arg->type):arg->type;
+            return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,inferred,true,0,1,{},"__type_only",0,{}});
+        }
+        if(e->kind==CSPARK_PG_COLUMN || e->kind==CSPARK_PG_AGGREGATE || e->kind==CSPARK_PG_CHILD_COLUMN)throw std::invalid_argument("expression is not produced by an operator child: "+key);
+        if(e->kind==CSPARK_PG_NULL){
+            if(type.kind==TypeKind::Decimal && !e->precision)return null_expression(type);
+            auto declared=e->precision?DataType{TypeKind::Decimal,e->precision,e->scale}:type;
+            // Preserve a typed NULL as a branch type constraint. An identity
+            // cast distinguishes it from an unconstrained NUMERIC NULL.
+            return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Cast,declared,true,0,0,{}, {},0,{null_expression(declared)}});
+        }
+        if(e->kind==CSPARK_PG_INTEGER){auto value=text(e->value);int64_t n=0;auto parsed=std::from_chars(value.data(),value.data()+value.size(),n);require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size(),"integer literal");return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Integer,type,false,0,0,{},{},n,{}});}
+        if(e->kind==CSPARK_PG_TEXT || e->kind==CSPARK_PG_BOOLEAN){auto value=text(e->value);bool boolean=e->kind==CSPARK_PG_BOOLEAN;return std::make_shared<const BoundExpression>(BoundExpression{boolean?ExpressionKind::BooleanLiteral:ExpressionKind::TextLiteral,type,false,0,0,{},boolean?"":value,boolean && value=="t",{}});}
+        if(e->kind==CSPARK_PG_DATE)return date_expression(text(e->value));
+        if(e->kind==CSPARK_PG_DECIMAL){auto value=text(e->value);if(value.find('.')!=value.npos)return decimal_expression(value);
+            auto digits=uint32_t(value.size()-(value[0]=='-'));return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DecimalLiteral,{TypeKind::Decimal,digits,0},false,0,0,{},value,0,{}});}
+        if(e->kind==CSPARK_PG_DOUBLE)return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DoubleLiteral,{TypeKind::Double},false,0,0,{},text(e->value),0,{}});
+        std::vector<Expression> args;for(uint32_t i=0;i<e->children;++i)args.push_back(expression(e->args[i],children,depth+1,aggregate_result));
+        if(e->kind==CSPARK_PG_SCALAR)return scalar_expression(text(e->value),std::move(args));
+        if(e->kind==CSPARK_PG_NUMERIC_WIDEN){require(args.size()==1,"numeric widen arity");return args[0];}
+        if(e->kind==CSPARK_PG_CAST){require(args.size()==1,"cast arity");auto target=type;
+            if(target.kind==TypeKind::Decimal){
+                if(e->precision)target={TypeKind::Decimal,e->precision,e->scale};
+                else if(args[0]->type.kind==TypeKind::Decimal)return args[0];
+                else if(args[0]->type.kind==TypeKind::Integer)target={TypeKind::Decimal,10,0};
+                else if(args[0]->type.kind==TypeKind::BigInt)target={TypeKind::Decimal,19,0};
+                else throw std::invalid_argument("unconstrained NUMERIC cast from floating point unsupported");
+            }
+            return cast_expression(args[0],target);
+        }
+        if(e->kind==CSPARK_PG_ARITHMETIC){auto op=text(e->value);require(op=="+" || op=="-" || op=="*" || op=="/","unknown arithmetic operator");require(args.size()==1 || args.size()==2,"arithmetic arity");
+            if(args.size()==1){if(op=="+")return args[0];require(op=="-","unary operator");args.insert(args.begin(),cast_expression(integer_expression(0),args[0]->type));}
+            return arithmetic_expression(op=="+"?ExpressionKind::Add:op=="-"?ExpressionKind::Subtract:op=="*"?ExpressionKind::Multiply:ExpressionKind::Divide,args[0],args[1]);}
+        if(e->kind==CSPARK_PG_CASE)return case_expression(std::move(args));
+        if(e->kind==CSPARK_PG_COALESCE){require(args.size()>=2,"COALESCE arity");auto t=args[0]->type;bool nullable=true,known=false;
+            for(const auto &arg:args){if(arg->kind!=ExpressionKind::Null){t=known?common_numeric_type(t,arg->type):arg->type;known=true;}nullable&=arg->nullable;}
+            for(auto &arg:args)arg=cast_expression(arg,t);
+            return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Coalesce,t,nullable,0,0,{}, {},0,std::move(args)});}
+        if(e->kind==CSPARK_PG_COMPARE){require(args.size()==2,"comparison arity");return comparison_expression(text(e->value),args[0],args[1]);}
+        if(e->kind==CSPARK_PG_AND || e->kind==CSPARK_PG_OR)return boolean_expression(e->kind==CSPARK_PG_AND?ExpressionKind::And:ExpressionKind::Or,args);
+        if(e->kind==CSPARK_PG_IS_NULL || e->kind==CSPARK_PG_IS_NOT_NULL){require(args.size()==1,"NULL test arity");return null_test_expression(args[0],e->kind==CSPARK_PG_IS_NOT_NULL);}
+        throw std::invalid_argument("unsupported operator expression");
+    }
+    View append(LocalPlanNode node,std::map<std::string,uint32_t> fields) {
+        try {validate_schema(node.schema);} catch(const std::exception &e) {
+            std::string details=operator_contract(node.kind).name;
+            for(const auto &f:node.schema)details+=" "+std::to_string(f.id)+":"+f.name;
+            throw std::invalid_argument(details+": "+e.what());
+        }
+        node.id=next_++;View result{node.id,node.schema,std::move(fields)};graph().nodes.push_back(std::move(node));return result;
+    }
+    View filter(View child,const CsparkPgExpr *predicate,bool aggregate_result=false) {
+        if(!predicate)return child;
+        LocalPlanNode n;n.kind=LocalNodeKind::Filter;n.children={child.node};n.schema=child.schema;n.predicate=expression(predicate,{child},0,aggregate_result);
+        return append(std::move(n),child.fields);
+    }
+    View project(const CsparkPgOperator &op,const std::vector<View> &children,LocalNodeKind kind=LocalNodeKind::Project,bool aggregate_result=false) {
+        if(!op.outputs && kind==LocalNodeKind::Project && children.size()==1 && !op.final_output)return children[0];
+        LocalPlanNode n;n.kind=kind;for(const auto &v:children)n.children.push_back(v.node);
+        if(kind==LocalNodeKind::InnerJoin){require(op.predicate,"missing Join predicate");n.predicate=expression(op.predicate,children);}
+        std::map<std::string,uint32_t> fields;
+        if(!op.outputs && kind==LocalNodeKind::InnerJoin) {
+            for(uint32_t side=0;side<children.size();++side)for(const auto &f:children[side].schema){
+                uint32_t id=n.schema.size()+1;auto output=f;output.id=id;output.name="__join"+std::to_string(next_)+"_f"+std::to_string(id);
+                n.schema.push_back(output);n.expressions.push_back(column(children[side],f.id,side));
+                for(const auto &entry:children[side].fields)if(entry.second==f.id)fields.emplace(entry.first,id);
+            }
+            return append(std::move(n),std::move(fields));
+        }
+        require(op.outputs && op.outputs<=10000 && op.target,"operator output dimensions");
+        for(uint32_t i=0;i<op.outputs;++i){auto e=expression(op.target[i].expression,children,0,aggregate_result);const auto id=i+1;
+            auto name=op.final_output?text(op.target[i].name):"__n"+std::to_string(next_)+"_f"+std::to_string(id);
+            n.schema.push_back({id,name,e->type,e->nullable});n.expressions.push_back(e);fields.emplace(signature(op.target[i].expression),id);}
+        return append(std::move(n),std::move(fields));
+    }
+    View aggregate(const CsparkPgOperator &op,const View &child) {
+        LocalPlanNode n;n.kind=LocalNodeKind::Aggregate;n.children={child.node};std::map<std::string,uint32_t> fields;
+        require(op.groups<=10000 && (!op.groups || op.group),"group dimensions");
+        for(uint32_t i=0;i<op.groups;++i){auto e=expression(op.group[i],{child});auto id=i+1;n.expressions.push_back(e);n.schema.push_back({id,"__group"+std::to_string(id),e->type,e->nullable});fields.emplace(signature(op.group[i]),id);}
+        // PG may remove constant/functionally determined grouping columns while
+        // retaining their child slots in the output. Keep those values as keys:
+        // expanding a proven group this way preserves its complete row domain.
+        std::function<void(const CsparkPgExpr *)> retain_group=[&](const CsparkPgExpr *e){
+            if(e->kind==CSPARK_PG_AGGREGATE)return;
+            if(e->kind==CSPARK_PG_CHILD_COLUMN){const auto key=signature(e);if(!fields.count(key)){
+                auto value=expression(e,{child});uint32_t id=n.schema.size()+1;
+                n.expressions.push_back(value);n.schema.push_back({id,"__group"+std::to_string(id),value->type,value->nullable});fields.emplace(key,id);
+            }return;}
+            for(uint32_t i=0;i<e->children;++i)retain_group(e->args[i]);
+        };
+        for(uint32_t i=0;i<op.outputs;++i)retain_group(op.target[i].expression);
+        if(op.predicate)retain_group(op.predicate);
+        std::map<std::string,uint32_t> states;
+        auto state=[&](LocalAggregateKind kind,const CsparkPgExpr *source,std::optional<Expression> argument){
+            const auto key=std::to_string(unsigned(kind))+":"+(source?signature(source):"star");
+            auto found=states.find(key);if(found!=states.end())return found->second;
+            const bool count=kind==LocalAggregateKind::Count || kind==LocalAggregateKind::CountStar;
+            require(count || bool(argument),"aggregate argument missing");
+            auto type=count?DataType{}:kind==LocalAggregateKind::Sum?sum_type((*argument)->type):(*argument)->type;
+            auto id=uint32_t(n.schema.size()+1);n.schema.push_back({id,"__state"+std::to_string(id),type,!count});
+            n.aggregates.push_back({kind,argument});states.emplace(key,id);return id;
+        };
+        std::map<std::string,std::pair<uint32_t,uint32_t>> averages;
+        std::function<void(const CsparkPgExpr *)> collect=[&](const CsparkPgExpr *e){
+            const auto key=signature(e);
+            if(e->kind==CSPARK_PG_AGGREGATE){
+                if(fields.count(key))return;
+                const auto name=text(e->value);LocalAggregate a;require(e->children<=1,"aggregate arity");
+                if(e->children)a.argument=expression(e->args[0],{child});
+                if(name=="avg"){
+                    require(bool(a.argument),"AVG argument missing");auto argument=*a.argument;
+                    auto sum_id=state(LocalAggregateKind::Sum,e->args[0],argument);
+                    auto count_id=state(LocalAggregateKind::Count,e->args[0],argument);
+                    averages.emplace(key,std::make_pair(sum_id,count_id));fields.emplace(key,sum_id);return;
+                }
+                if(name=="sum")a.kind=LocalAggregateKind::Sum;
+                else if(name=="count")a.kind=LocalAggregateKind::Count;
+                else if(name=="count_star")a.kind=LocalAggregateKind::CountStar;
+                else if(name=="min")a.kind=LocalAggregateKind::Min;
+                else if(name=="max")a.kind=LocalAggregateKind::Max;
+                else throw std::invalid_argument("unsupported aggregate operator");
+                fields.emplace(key,state(a.kind,e->children?e->args[0]:nullptr,a.argument));return;
+            }
+            for(uint32_t i=0;i<e->children;++i)collect(e->args[i]);
+        };
+        for(uint32_t i=0;i<op.outputs;++i)collect(op.target[i].expression);
+        if(op.predicate)collect(op.predicate);
+        auto result=append(std::move(n),std::move(fields));
+        if(!averages.empty()){
+            LocalPlanNode derived;derived.kind=LocalNodeKind::Project;derived.children={result.node};derived.schema=result.schema;
+            for(const auto &f:result.schema)derived.expressions.push_back(column(result,f.id,0));
+            auto mapped=result.fields;
+            for(const auto &avg:averages){auto count=column(result,avg.second.second,0);auto sum=column(result,avg.second.first,0);
+                auto value=case_expression({comparison_expression("=",count,integer_expression(0)),null_expression({TypeKind::Double}),arithmetic_expression(ExpressionKind::Divide,sum,count)});
+                auto id=uint32_t(derived.schema.size()+1);derived.schema.push_back({id,"__avg"+std::to_string(id),value->type,true});derived.expressions.push_back(value);mapped[avg.first]=id;
+            }
+            result=append(std::move(derived),std::move(mapped));
+        }
+        result=filter(std::move(result),op.predicate,true);return project(op,{result},LocalNodeKind::Project,true);
+    }
+public:
+    explicit GraphAdapter(const CsparkPgGraph &input):input_(input){
+        require(input.sources && input.sources<=128 && input.nodes && input.nodes<=10000 && input.bindings && input.aliases && input.operators,"operator graph dimensions");
+        plan_.format_version=4;plan_.graph=BoundOperatorGraph{};graph().version=2;
+        for(uint32_t i=0;i<input.sources;++i){auto seed=decode_bound_plan(text_wire(input.bindings[i]));require(!bound_relations(seed) && !seed.source_name.empty(),"invalid graph source binding");TableDefinition t;t.schema=seed.source_schema;t.snapshot=seed.snapshot;plan_.graph->sources.push_back({i+1,seed.source_name,text(input.aliases[i]),t});graph().inputs.push_back({i+1,t.schema});}
+    }
+    static std::string text_wire(const char *wire){require(wire && std::strlen(wire)<=512*1024,"binding wire limit");return wire;}
+    DataType infer(const CsparkPgExpr *e){
+        inferring_=true;std::vector<View> sources;
+        for(const auto &source:plan_.graph->sources){View v{source.id,source.definition.schema,{}};
+            for(uint32_t i=0;i<v.schema.size();++i){CsparkPgExpr ref{};ref.kind=CSPARK_PG_COLUMN;ref.type=unsigned(v.schema[i].type.kind);ref.relation=source.id;ref.slot=i+1;v.fields.emplace(signature(&ref),v.schema[i].id);}
+            sources.push_back(std::move(v));}
+        return expression(e,sources)->type;
+    }
+    BoundPlan build() {
+        for(uint32_t i=0;i<input_.nodes;++i){const auto &op=input_.operators[i];require(!views_.count(op.id) && op.kind<=unsigned(LocalNodeKind::Limit) && op.children<=128 && (!op.children || op.child_ids),"operator identity/arity");
+            auto kind=static_cast<LocalNodeKind>(op.kind);std::vector<View> children;for(uint32_t j=0;j<op.children;++j){require(views_.count(op.child_ids[j]),"operator topology");children.push_back(views_.at(op.child_ids[j]));}
+            View result;
+            if(kind==LocalNodeKind::Input){
+                require(op.source>=1 && op.source<=input_.sources && children.empty(),"source operator");const auto &s=plan_.graph->sources[op.source-1].definition.schema;
+                LocalPlanNode n;n.input_port=op.source;n.schema=s;std::map<std::string,uint32_t> fields;
+                for(uint32_t k=0;k<s.size();++k){CsparkPgExpr e{CSPARK_PG_COLUMN,unsigned(s[k].type.kind),op.source,k+1,0,nullptr,nullptr,0,0};fields.emplace(signature(&e),s[k].id);}
+                auto source=filter(append(std::move(n),std::move(fields)),op.predicate);result=op.outputs?project(op,{source}):source;
+            }else if(kind==LocalNodeKind::Filter){require(children.size()==1 && op.predicate,"filter children/predicate");result=filter(children[0],op.predicate);}
+            else if(kind==LocalNodeKind::Aggregate){require(children.size()==1,"aggregate children");result=aggregate(op,children[0]);}
+            else if(kind==LocalNodeKind::Project) {require(children.size()==1,"project children");result=project(op,{filter(children[0],op.predicate)});}
+            else if(kind==LocalNodeKind::InnerJoin){require(children.size()==2,"Join children");result=project(op,children,kind);}
+            else if(kind==LocalNodeKind::Sort || kind==LocalNodeKind::Limit){
+                require(children.size()==1,"sort/limit children");LocalPlanNode n;n.kind=kind;n.children={children[0].node};n.schema=children[0].schema;
+                if(kind==LocalNodeKind::Sort){require(op.orders && op.orders<=10000 && op.order,"sort dimensions");for(uint32_t j=0;j<op.orders;++j)n.sort_keys.push_back({expression(op.order[j].expression,children),bool(op.order[j].descending),bool(op.order[j].nulls_first)});}
+                else {if(op.has_limit)n.limit=op.limit;n.offset=op.offset;}
+                result=append(std::move(n),children[0].fields);
+            }else throw std::invalid_argument("unsupported PG operator kind");
+            views_.emplace(op.id,std::move(result));
+        }
+        require(views_.count(input_.result),"operator graph result");graph().outputs={{0,views_.at(input_.result).node,true}};validate_bound_plan(plan_);return plan_;
+    }
+};
+}
+} // namespace cspark
+extern "C" void *cspark_pg_adapt_graph(const CsparkPgGraph *graph,CsparkPgError *error) {
+    try {if(!graph)throw std::invalid_argument("missing PG operator graph");auto plan=cspark::GraphAdapter(*graph).build();return cspark_pg_decode_plan(cspark::encode_bound_plan(plan).c_str(),error);}
+    catch(const std::bad_alloc &){if(error){std::memcpy(error->sqlstate,"53200",6);std::strcpy(error->message,"operator graph allocation failed");}return nullptr;}
+    catch(const std::exception &e){if(error){std::memcpy(error->sqlstate,"0A000",6);std::strncpy(error->message,e.what(),4096);error->message[4096]=0;}return nullptr;}
+    catch(...){if(error){std::memcpy(error->sqlstate,"XX000",6);std::strcpy(error->message,"unknown operator graph failure");}return nullptr;}
+}
+
+extern "C" int cspark_pg_infer_expression(const CsparkPgGraph *graph,const CsparkPgExpr *expr,CsparkPgField *field,CsparkPgError *error){
+    try {if(!graph || !field)throw std::invalid_argument("missing inference input");auto t=cspark::GraphAdapter(*graph).infer(expr);
+        field->type=unsigned(t.kind);field->precision=t.precision;field->scale=t.scale;return 1;
+    }catch(const std::exception &e){if(error){std::memcpy(error->sqlstate,"0A000",6);std::strncpy(error->message,e.what(),4096);error->message[4096]=0;}return 0;}
+    catch(...){if(error){std::memcpy(error->sqlstate,"XX000",6);std::strcpy(error->message,"type inference failed");}return 0;}
+}

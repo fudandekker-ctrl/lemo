@@ -179,6 +179,6 @@ NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Re
 
 ## Dataset/RDD 框架收敛
 
-`plan/dataset.hpp` 是无执行分区的表式数据定义；`plan/rdd.hpp` 是执行分区、依赖、源 Split 和记录描述。两者都不拥有运行状态。`master/planning/graph_builder.hpp` 只构建数据转换，`rdd.cpp` 执行数据图到分区图的规划，`compute_graph.cpp` 生成 Stage/Task；旧图编译分支和构造接口已删除，调用方和测试同步迁移。
+`plan/dataset.hpp` 是无执行分区的表式数据定义；`plan/rdd.hpp` 是执行分区、依赖、源 Split 和记录描述。两者都不拥有运行状态。正常 PG 的 `frontend/pg_operator_graph.cpp` 生成 BoundPlan v4，`plan/bound_graph.cpp` 负责公共编码/校验，`master/planning/bound_plan.cpp` 按算子分布要求降低；`protocol/local_plan.hpp` 集中声明算子元数和作用域。`master/planning/graph_builder.hpp` 只构建数据转换，`rdd.cpp` 执行数据图到分区图的规划，`compute_graph.cpp` 生成 Stage/Task；旧图编译分支和构造接口已删除，调用方和测试同步迁移。
 
 `protocol/local_plan.cpp` 负责计算合法性，不要求受检查节点必须成为 Stage 输出。`worker/local_plan.cpp::execute_local_output` 在 Task 内保证中间验收，`task_execution.cpp` 仍统一负责全部必需输出与原子发布。`PlanTask::local_plan` 和 `PlanInputPort::read_group` 由保存计划 v10/v9 承接；Task 派发继续通过 `plan_task_spec`，不另建执行协议或恢复权威。证据及局限见[本轮交付](work-items/dataset-rdd-framework.md)。

@@ -59,6 +59,10 @@ def check_parameters(client,query,failed,stats,empty_registry):
     bound('p_numeric',[struct.pack('!hhhhH',1,0,0,0,1)],[['428429']],(1,))
     bound('p_numeric',[None],[])
     bind_error('p_numeric',[b'1.5'],'0A000');bind_error('p_numeric',[b'NaN'],'0A000')
+    parse('p_numeric_projection','SELECT $1 AS value FROM business.orders WHERE user_id=1',(1700,))
+    bound('p_numeric_projection',[b'1.0'],[['1']])
+    bind_error('p_numeric_projection',[b'1.5'],'0A000')
+
     parse('p_null','SELECT COUNT(*) FROM business.orders WHERE $1 IS NULL',(20,))
     bound('p_null',[None],[['1000']]);bound('p_null',[b'1'],[['0']])
     parse('p_join','SELECT COUNT(*) FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id WHERE l.user_id>$1')
@@ -66,10 +70,12 @@ def check_parameters(client,query,failed,stats,empty_registry):
     parse('p_join_types','SELECT COUNT(*) FROM business.items l JOIN business.items r ON l.id=r.id WHERE l.label=$1 AND r.active=$2 AND l.day=$3')
     bound('p_join_types',['你好'.encode(),b'\x01',typed[-1][4]],[['8']],(0,1,1))
     bound('p_join_types',[None,b't',b'2026-10-23'],[['0']])
-    failed('PREPARE unsupported(double precision) AS SELECT user_id FROM business.orders WHERE user_id>$1','0A000')
+    query('PREPARE floating(double precision) AS SELECT user_id FROM business.orders WHERE user_id>$1 ORDER BY user_id')
+    assert query('EXECUTE floating(997.5)')==[['998'],['999']]
+    query('DEALLOCATE floating')
     failed('PREPARE unsupported_array(bigint[]) AS SELECT user_id FROM business.orders WHERE $1 IS NULL','0A000')
     query('PREPARE projected(bigint) AS SELECT $1 FROM business.orders')
-    failed('EXECUTE projected(1)','0A000');query('DEALLOCATE projected')
+    projected=query('EXECUTE projected(1)');assert len(projected)==1000 and all(row==['1'] for row in projected);query('DEALLOCATE projected')
     query('PREPARE p_sql AS SELECT COUNT(*) FROM business.orders WHERE user_id>$1')
     for value,n in ((996,3),(997,2),(998,1),(999,0),(9999,0),(0,999)):
         assert query('EXECUTE p_sql('+str(value)+')')==[[str(n)]]

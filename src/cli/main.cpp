@@ -316,9 +316,9 @@ void run_sql_cli(int argc, char **argv) {
     const auto fixed_source = [&](const std::string &name) {
         cspark::TableDefinition result;
         if (!public_plan) throw std::invalid_argument("fixed source requires a bound plan");
-        if (public_plan->relational) {
+        if (const auto *relations = cspark::bound_relations(*public_plan)) {
             bool found = false;
-            for (const auto &relation : public_plan->relational->relations) if (relation.table == name) {
+            for (const auto &relation : *relations) if (relation.table == name) {
                 if (found) {
                     const auto &a = result.snapshot, &b = relation.definition.snapshot;
                     if (result.schema != relation.definition.schema || bool(a) != bool(b) ||

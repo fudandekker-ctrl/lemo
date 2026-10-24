@@ -8,7 +8,7 @@
 
 ## 当前实现范围
 
-- 常驻 PG 17.4 frontend（可重放 Portal core 补丁，默认 `.deps/pg-portal`）在编译后通过 Portal 引擎接管业务执行，绕过 PG Executor 和 CustomScan；复用原生连接、SCRAM/会话、分析/改写及初始规划，向 master 提交自有计划，通过 PG 原生协议返回有界结果和错误/取消。默认 `bind_sql` 通过 libpq 使用 `CSPARK_FRONTEND_DSN`；显式 BoundPlan 跳过编译。支持单表及双来源单等值 INNER JOIN（含自连接）、基础过滤及投影、单键分组和多 SUM/COUNT/MIN/MAX。单表保留受限 HAVING；Join HAVING、外连接、多等值键、DECIMAL 来源/算术、INSERT SELECT 等明确拒绝。见[SQL 说明](docs/sql.md)与[前端说明](docs/frontend.md)。
+- 常驻 PG 17.4 frontend（可重放 Portal core 补丁，默认 `.deps/pg-portal`）在编译后通过 Portal 引擎接管业务执行，绕过 PG Executor 和 CustomScan；复用原生连接、SCRAM/会话、分析/改写及初始规划，向 master 提交自有计划，通过 PG 原生协议返回有界结果和错误/取消。默认 `bind_sql` 通过 libpq 使用 `CSPARK_FRONTEND_DSN`；显式 BoundPlan 跳过编译。支持多来源（含重复来源自连接）的内等值 Join、多个等值条件与残余过滤、直接列投影、多字段分组、SUM/COUNT/MIN/MAX/AVG 与 HAVING，以及全局 ORDER BY、LIMIT/OFFSET。DECIMAL(p,s) 来源精度和小数位保持；整数/DECIMAL 的 SUM 为 DECIMAL(38,s)，DOUBLE 的 SUM 保持 DOUBLE，MIN/MAX 保持输入类型，COUNT 为 BIGINT。新增 DOUBLE、四则算术、CASE、COALESCE、数值 CAST，以及 IN/NOT IN、NOT、文本 SUBSTRING/CONCAT、LIKE/NOT LIKE；AVG 与除法返回 DOUBLE。外连接、一般函数、非数值 CAST、CTE/子查询及窗口仍拒绝。受限内部表 INSERT SELECT 见下述入口说明。见[SQL 说明](docs/sql.md)与[前端说明](docs/frontend.md)。
 - 常驻 Coordinator 默认接受自有计划，沿用 Worker 注册、共享调度和 Query 生命周期；固定 Catalog 来源、有界分批、幂等提交/取批、取消围栏及消费租约已经接通。部署与边界见[常驻 PG frontend](docs/resident-frontend.md)，协议见[frontend–master](docs/frontend-master-protocol.md)。
 - 常驻 Worker 默认共享一个 DuckDB 实例，也支持每槽位独立实例的固定配额；任务使用独立连接，资源参数可在线更新，模式切换 drain 后原地重建。实例预算、可选 spill 上限、取消及清理边界见[Worker 说明](docs/worker.md)、[E02](docs/work-items/E02-result.md) 和 [E03](docs/work-items/E03-result.md)。
 - 计算定义已分为 Dataset 表式数据图与 RDD 分区计算图，经单一链路规划 Stage/Task；支持多输入多输出、窄依赖与独立 Exchange，Worker 原生 DuckDB 执行及同图恢复。当前框架改动与验证见[本轮交付](docs/work-items/dataset-rdd-framework.md)；[M02](docs/work-items/M02-result.md)是历史证据。

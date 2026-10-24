@@ -72,7 +72,7 @@ InternalSnapshot decode_internal_snapshot(const std::string &text) {
     for (uint64_t i = 0; i < fields; ++i) {
         ColumnField f;
         f.id = static_cast<uint32_t>(number(in, UINT32_MAX)); f.name = quoted(in);
-        f.type.kind = static_cast<TypeKind>(number(in, static_cast<uint64_t>(TypeKind::Integer)));
+        f.type.kind = static_cast<TypeKind>(number(in, static_cast<uint64_t>(TypeKind::Last)));
         f.type.precision = static_cast<uint32_t>(number(in, 38));
         f.type.scale = static_cast<uint32_t>(number(in, 38));
         f.nullable = number(in, 1) != 0;

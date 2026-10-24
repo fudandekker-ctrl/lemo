@@ -130,7 +130,7 @@ bool run_cluster_cli(int argc,char **argv) {
                     const auto table=resolve(name,snapshot?std::optional<int64_t>(snapshot->catalog_revision):std::nullopt);
                     fixed.emplace(name,table);
                 };
-                if(plan.relational)for(const auto &relation:plan.relational->relations)add(relation.table,relation.definition.snapshot);
+                if(const auto *relations=cspark::bound_relations(plan))for(const auto &relation:*relations)add(relation.table,relation.definition.snapshot);
                 else add(plan.source_name,plan.snapshot);
                 return cspark::lower_bound_plan(plan,fixed,partitions,cspark::JoinStrategy::Auto,scan);
             };

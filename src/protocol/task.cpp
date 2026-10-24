@@ -203,7 +203,7 @@ Schema schema(std::istream &in, const char *name) {
         field(in, "column");
         const auto id = static_cast<uint32_t>(number(in, UINT32_MAX));
         const auto column_name = quoted(in);
-        const auto kind = static_cast<TypeKind>(number(in, static_cast<uint32_t>(TypeKind::Integer)));
+        const auto kind = static_cast<TypeKind>(number(in, static_cast<uint32_t>(TypeKind::Last)));
         const auto precision = static_cast<uint32_t>(number(in, 38));
         const auto scale = static_cast<uint32_t>(number(in, 38));
         const bool nullable = number(in, 1);

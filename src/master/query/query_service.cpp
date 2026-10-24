@@ -313,7 +313,7 @@ struct ClusterQueryService::Impl {
         if(command=="read_context") {
             require(in.number(1)==1 && bool(read_context),"read context unavailable/version mismatch");
             const auto principal=in.text(256);require(!principal.empty(),"empty frontend principal");
-            const auto count=in.number(3);require(count>0,"empty read context");std::vector<std::string> names;
+            const auto count=in.number(129);require(count>0,"empty read context");std::vector<std::string> names;
             for(uint32_t i=0;i<count;++i){auto name=in.text(256);require(!name.empty() && std::find(names.begin(),names.end(),name)==names.end(),"invalid/duplicate source");names.push_back(name);}
             in.end();auto bindings=read_context(names,principal);require(bindings.size()==names.size(),"read context source count");
             std::vector<std::string> encoded;

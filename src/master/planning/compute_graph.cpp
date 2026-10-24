@@ -148,6 +148,7 @@ private:
         auto output=std::find_if(op.outputs.begin(),op.outputs.end(),[&](const auto &p){return p.rdd_id==dataset;});
         auto root=std::find_if(op.local_plan.outputs.begin(),op.local_plan.outputs.end(),[&](const auto &p){return p.id==output->port;});
         std::map<uint32_t,const LocalPlanNode *> nodes;
+        fragment.plan.version=std::max(fragment.plan.version,op.local_plan.version);
         for(const auto &node:op.local_plan.nodes)nodes.emplace(node.id,&node);
         std::map<uint32_t,uint32_t> translated;
         std::function<uint32_t(uint32_t)> clone=[&](uint32_t id)->uint32_t {

@@ -116,7 +116,7 @@ struct Reader {
         in >> std::ws; require(in.peek() == '"', "expected quoted string"); std::string s;
         require(bool(in >> std::quoted(s)) && s.size() <= 16384 && s.find('\0') == std::string::npos, "invalid string"); return s;
     }
-    DataType type() { DataType t{static_cast<TypeKind>(number(5)), static_cast<uint32_t>(number(38)), static_cast<uint32_t>(number(38))}; type_sql(t); return t; }
+    DataType type() { DataType t{static_cast<TypeKind>(number(static_cast<uint32_t>(TypeKind::Last))), static_cast<uint32_t>(number(38)), static_cast<uint32_t>(number(38))}; type_sql(t); return t; }
     PlanExpression expression(unsigned depth = 0) {
         require(depth < 64 && ++expression_count <= 10000, "expression limit"); tag("expr"); auto name = word();
         PlanExpression e; bool found = false;
@@ -139,6 +139,8 @@ BoundPlan source_binding(const std::string &name,const TableDefinition &table) {
     seed.nodes={scan,project};validate_bound_plan(seed);return seed;
 }
 void validate_bound_plan(const BoundPlan &p) {
+    if(p.format_version==4){validate_graph_bound_plan(p);return;}
+    require(!p.graph,"operator graph on legacy plan");
     if(p.format_version==3){validate_relational_bound_plan(p);return;}
     require(!p.relational,"relational query on legacy bound plan");
     require((p.format_version == 1 || p.format_version == 2) && p.semantic_version == 1, "unsupported format/semantic version");
@@ -193,6 +195,7 @@ void validate_bound_plan(const BoundPlan &p) {
     }
 }
 std::string encode_bound_plan(const BoundPlan &p) {
+    if(p.format_version==4)return encode_graph_bound_plan(p);
     if(p.format_version==3)return encode_relational_bound_plan(p);
     validate_bound_plan(p); std::ostringstream out;
     out << "CSPARK_BOUND_PLAN " << p.format_version << "\nsemantics " << p.semantic_version << "\nsource " << std::quoted(p.source_name)
@@ -225,6 +228,7 @@ std::string encode_bound_plan(const BoundPlan &p) {
 BoundPlan decode_bound_plan(const std::string &text) {
     require(text.size() <= 4 * 1024 * 1024, "protocol exceeds 4 MiB"); Reader r(text); BoundPlan p;
     r.tag("CSPARK_BOUND_PLAN"); p.format_version = r.number(); if(p.format_version==3)return decode_relational_bound_plan(text);
+    if(p.format_version==4)return decode_graph_bound_plan(text);
     r.tag("semantics"); p.semantic_version = r.number();
     require((p.format_version == 1 || p.format_version == 2) && p.semantic_version == 1, "unsupported format/semantics");
     r.tag("source"); p.source_name = r.text(); r.tag("snapshot");

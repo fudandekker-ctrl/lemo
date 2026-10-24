@@ -93,7 +93,9 @@ PG 等待须处理中断，取消在正常清理路径转交 master；不在信�
 
 PG 本地事务只用于会话/目录，不代表业务表多语句事务。读取使用 autocommit 或 BEGIN READ ONLY、READ COMMITTED 的逐语句固定上下文；内部表 INSERT INTO … SELECT 只允许 writable autocommit，提交以内部 transaction 回执为准。其他事务模式、混合系统目录/业务来源、用户函数、临时表及副作用组合明确拒绝。CTAS/SELECT INTO/物化视图及 EXPLAIN 包装不能把业务结果写入 PG 本地数据表；本地用户关系/函数在改写和内联前递归检查。受控 pg_catalog 探测和会话命令可本地执行；语义相关设置需传递或限制。Simple Query 与 Extended Query 分别验收；不能因复用 PG 就承诺完整 PG/JDBC 兼容。当前单机成本模型不等于分布式成本优化。
 
-PG Describe 前将 SUM(integer) 的 cspark DECIMAL(38,0) 语义声明为 NUMERIC 表示；来源 Date 常量采用与会话 DateStyle 无关的 ISO 序列化，文本限定 C collation。Schema 变更拒绝旧执行，管理员同步外部表映射并重新 PREPARE；每次执行刷新 snapshot，不宣称跨表原子读上下文或自动 Catalog 缓存失效。外部参数由 PG 推断类型并解码；Portal 内适配为类型化常量，不改共享缓存计划。内部执行参数及超出既有类型/表达式语义的绑定明确拒绝。
+converter 在 PG 缓存 Describe 前统一推导支持表达式的类型，再用合法 coercion 节点将公共结果 Schema 映射为 OID/NUMERIC typmod；Portal 从同一公共类型映射描述。DOUBLE 对应 float8，AVG 与 `/` 使用 DOUBLE，CASE/数值 CAST 和算术遵循明确的公共类型规则；既有 SUM(integer) 保留 cspark DECIMAL(38,0) 兼容语义。差异与尚未覆盖的行为集中见[类型语义差异](../type-semantics-differences.md)。来源 Date 常量采用与会话 DateStyle 无关的 ISO 序列化，文本限定 C collation。Schema 变更拒绝旧执行，管理员同步外部表映射并重新 PREPARE；每次执行刷新 snapshot，不宣称跨表原子读上下文或自动 Catalog 缓存失效。外部参数由 PG 推断类型并解码；Portal 内适配为类型化常量，不改共享缓存计划。内部执行参数及超出既有类型/表达式语义的绑定明确拒绝。
+
+DECIMAL 来源映射为精确 NUMERIC(p,s)，固定读取 Schema 与 PG typmod 的精度/小数位必须一致；列适配使用固定 Schema 的完整类型，不能仅从 NUMERIC OID 推断。当前支持原样投影、排序与 SUM/MIN/MAX；SUM 使用 DECIMAL(38,s)，整数输入 s=0；MIN/MAX 保持输入类型。算术不由来源接入推断为已支持。
 
 上述约束归入本标准设计；开发映射与实际证据见 [P05 实施记录](../work-items/P05-resident-frontend.md)，不另设平行架构。
 
@@ -586,7 +588,7 @@ Dataset 到 RDD 是分布式规划，不是把一个类改名。一个数据转�
 | Attempt | 一次 Task 执行身份、节点绑定及运行状态 | 改写 Task 的计算语义 |
 | 有效物化结果 | 已选 Attempt 的完整输出、位置、摘要与统计 | 另一份计算定义或输出选择策略 |
 
-多输入、多输出、分支与共享引用是图能力，不依赖新增特定算子；是否共享实际执行由规划明确，不由引用次数隐含决定。算子和类型按需扩展，本轮框架收敛不以其覆盖范围为验收目标。
+多输入、多输出、分支与共享引用是图能力，不依赖新增特定算子；是否共享实际执行由规划明确，不由引用次数隐含决定。算子和类型按需扩展。正常 PG 通过 BoundPlan v4 输出来源契约和组合式类型化算子图，列绑定只引用直接子节点稳定字段 ID。公共 OperatorContract 集中声明节点元数和 Source/Partition/Keyed/Global 作用域；master 生成显式分布要求，Worker 只构造对应 DuckDB 原生算子。当前 Sort/Limit 为 Global，通过 Gather 形成单任务，局部计划和保存执行计划均校验计算域。PG 物理 Sort/Join 的隐含顺序不传递为全局 SQL 保证；分析阶段保存语义排序键，在 Limit 前显式建立排序。扩展位置与验收要求见[算子扩展开发说明](../development/operator-extension.md)。
 
 ### 9.2 Dependency、Exchange 与 Stage：采用 Spark 机制
 

@@ -5,6 +5,7 @@
 #include <fstream>
 #include <thread>
 #include <iostream>
+#include <algorithm>
 
 // A coordinator-side test gate stops after durable producer selection and
 // before consumer reservation. No production Worker or execution hook is added.
@@ -17,6 +18,25 @@ int main(int argc, char **argv) {
         if(argc == 6 && std::string(argv[5]) == "diamond") {
             cspark::ScanPlanningOptions scan;scan.max_partition_bytes=1;
             plan=cspark::compile_rdd_graph(cspark::plan_rdds(diamond_fixture(argv[2],argv[2],cspark::raw_schema()),3,scan));
+        }
+        if(argc==6 && std::string(argv[5])=="ordered") {
+            cspark::LogicalPlan logical;logical.relations={{1,"source","s",cspark::TableDefinition({argv[2]},cspark::raw_schema())}};
+            auto key=cspark::bind_column(1,"s",cspark::raw_schema(),"user_id");logical.group_key=key;
+            logical.projections={{"user_id",key,cspark::AggregateFunction::None},{"total",cspark::bind_column(1,"s",cspark::raw_schema(),"amount"),cspark::AggregateFunction::Sum}};
+            logical.output_schema=cspark::total_schema();
+            auto graph=cspark::build_logical_dataset(logical,3);
+            uint32_t next=1;for(const auto &d:graph.datasets)next=std::max(next,d.id+1);
+            uint32_t operator_id=1;for(const auto &op:graph.operators)operator_id=std::max(operator_id,op.id+1);
+            cspark::LocalPlan fragment;fragment.version=2;fragment.inputs={{0,cspark::total_schema()}};
+            cspark::LocalPlanNode input;input.schema=cspark::total_schema();
+            cspark::LocalPlanNode sort;sort.id=1;sort.kind=cspark::LocalNodeKind::Sort;sort.children={0};sort.schema=input.schema;
+            const auto &f=input.schema.front();auto order=std::make_shared<const cspark::BoundExpression>(cspark::BoundExpression{cspark::ExpressionKind::Column,f.type,f.nullable,0,f.id,{},f.name,0,{}});
+            sort.sort_keys={{order,true,true}};
+            cspark::LocalPlanNode limit;limit.id=2;limit.kind=cspark::LocalNodeKind::Limit;limit.children={1};limit.schema=input.schema;limit.limit=2;
+            fragment.nodes={input,sort,limit};fragment.outputs={{0,2,true}};
+            cspark::DatasetOperator op;op.id=operator_id;op.computation=fragment;op.inputs={{graph.result_dataset,0,cspark::DataDistribution::Gather,0}};op.outputs={{0,next}};
+            graph.datasets.push_back({next,input.schema,{}});graph.operators.push_back(op);graph.result_dataset=next;
+            plan=cspark::compile_rdd_graph(cspark::plan_rdds(graph,3));
         }
         if (table) cspark::plan_table_output(plan,cspark::total_schema());
         const auto consumer = plan.result_stage;

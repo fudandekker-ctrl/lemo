@@ -11,12 +11,15 @@
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
 #include <duckdb/planner/operator/logical_set_operation.hpp>
+#include <duckdb/planner/operator/logical_order.hpp>
+#include <duckdb/planner/operator/logical_limit.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression/bound_comparison_expression.hpp>
 #include <duckdb/planner/expression/bound_conjunction_expression.hpp>
 #include <duckdb/planner/expression/bound_operator_expression.hpp>
 #include <duckdb/planner/expression/bound_cast_expression.hpp>
+#include <duckdb/planner/expression/bound_case_expression.hpp>
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp>
@@ -34,6 +37,7 @@ void require(bool ok, const char *message) {
 d::LogicalType type(DataType t) {
     switch (t.kind) {
     case TypeKind::BigInt: return d::LogicalType::BIGINT;
+    case TypeKind::Double: return d::LogicalType::DOUBLE;
     case TypeKind::Integer: return d::LogicalType::INTEGER;
     case TypeKind::Boolean: return d::LogicalType::BOOLEAN;
     case TypeKind::Varchar: return d::LogicalType::VARCHAR;
@@ -73,7 +77,7 @@ private:
         if (e->kind == K::BooleanLiteral) return d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(e->integer!=0));
         if (e->kind == K::TextLiteral) return d::make_uniq<d::BoundConstantExpression>(d::Value(e->name));
         if (e->kind == K::Null) return d::make_uniq<d::BoundConstantExpression>(d::Value(type(e->type)));
-        if (e->kind == K::DateLiteral || e->kind == K::DecimalLiteral)
+        if (e->kind == K::DoubleLiteral || e->kind == K::DateLiteral || e->kind == K::DecimalLiteral)
             return d::make_uniq<d::BoundConstantExpression>(d::Value(e->name).DefaultCastAs(type(e->type), true));
         d::vector<d::unique_ptr<d::Expression>> args;
         for (const auto &child : e->children) args.push_back(expression_internal(child, children));
@@ -96,9 +100,58 @@ private:
             auto result = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_COALESCE, type(e->type));
             result->children = std::move(args); return std::move(result);
         }
+        if(e->kind==K::Case){auto result=d::make_uniq<d::BoundCaseExpression>(type(e->type));
+            for(size_t i=0;i+1<args.size();i+=2)result->case_checks.push_back({std::move(args[i]),std::move(args[i+1])});
+            result->else_expr=std::move(args.back());return std::move(result);}
+        if(e->kind==K::Scalar){
+            auto contract=scalar_contract(e->name);
+            if(e->name=="not" || e->name=="in" || e->name=="not_in"){
+                auto operation=e->name=="not"?d::ExpressionType::OPERATOR_NOT:e->name=="in"?d::ExpressionType::COMPARE_IN:d::ExpressionType::COMPARE_NOT_IN;
+                auto result=d::make_uniq<d::BoundOperatorExpression>(operation,d::LogicalType::BOOLEAN);
+                result->children=std::move(args);return std::move(result);
+            }
+            auto bind=[&](const std::string &name,d::vector<d::unique_ptr<d::Expression>> arguments){
+                d::ErrorData error;auto value=d::FunctionBinder(*connection_.context).BindScalarFunction("main",name,std::move(arguments),error,true);
+                require(bool(value),"registered scalar function binding failed");return value;
+            };
+            if((e->name=="like" || e->name=="not_like") && args.size()==2)
+                args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("\\")));
+            if(e->name=="substring"){
+                // SQL/PG start<=0 truncates the requested interval; DuckDB's
+                // negative start counts from the end. Normalize before binding.
+                auto strict=[&](d::unique_ptr<d::Expression> value)->d::unique_ptr<d::Expression>{
+                    std::vector<Expression> nulls;for(const auto &child:e->children)nulls.push_back(null_test_expression(child,false));
+                    auto result=d::make_uniq<d::BoundCaseExpression>(d::LogicalType::VARCHAR);
+                    result->case_checks.push_back({expression_internal(boolean_expression(K::Or,nulls),children),
+                        d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::VARCHAR))});
+                    result->else_expr=std::move(value);return std::move(result);
+                };
+                auto start=e->children[1],one=integer_expression(1),zero=integer_expression(0);
+                auto positive=comparison_expression(">=",start,one);
+                auto normalized=case_expression({positive,start,one});
+                args[1]=expression_internal(normalized,children);
+                if(args.size()==3){
+                    auto length=e->children[2];
+                    auto adjusted=arithmetic_expression(K::Add,length,arithmetic_expression(K::Subtract,start,one));
+                    auto interval=case_expression({positive,length,adjusted});
+                    auto clamped=case_expression({comparison_expression("<",interval,zero),zero,interval});
+                    args[2]=expression_internal(clamped,children);
+                    auto result=d::make_uniq<d::BoundCaseExpression>(d::LogicalType::VARCHAR);
+                    d::vector<d::unique_ptr<d::Expression>> message;
+                    message.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("negative substring length not allowed")));
+                    auto failure=bind("error",std::move(message));
+                    result->case_checks.push_back({expression_internal(comparison_expression("<",length,zero),children),
+                        d::BoundCastExpression::AddCastToType(*connection_.context,std::move(failure),d::LogicalType::VARCHAR)});
+                    result->else_expr=bind(contract.native_name,std::move(args));return strict(std::move(result));
+                }
+                return strict(bind(contract.native_name,std::move(args)));
+            }
+            return bind(contract.native_name,std::move(args));
+        }
         if (e->kind == K::Cast) return d::BoundCastExpression::AddCastToType(*connection_.context, std::move(args[0]), type(e->type));
         d::ErrorData error;
-        auto name = e->kind == K::Add ? "+" : e->kind == K::Subtract ? "-" : "*";
+        require(e->kind==K::Add || e->kind==K::Subtract || e->kind==K::Multiply || e->kind==K::Divide,"unknown scalar expression");
+        auto name = e->kind == K::Add ? "+" : e->kind == K::Subtract ? "-" : e->kind==K::Divide ? "/" : "*";
         auto result = d::FunctionBinder(*connection_.context).BindScalarFunction("main", name, std::move(args), error, true);
         require(bool(result), "scalar function binding failed");
         return d::BoundCastExpression::AddCastToType(*connection_.context, std::move(result), type(e->type));
@@ -179,7 +232,19 @@ private:
             } else root = std::move(children[0].root);
             auto project = d::make_uniq<d::LogicalProjection>(binder_->GenerateTableIndex(), std::move(projections));
             project->children.push_back(std::move(root)); root = std::move(project);
-        } else {
+        } else if(node.kind==LocalNodeKind::Sort) {
+            d::vector<d::BoundOrderByNode> orders;
+            for(const auto &key:node.sort_keys)
+                orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
+                    key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,
+                    expression(key.expression,children));
+            root=d::make_uniq<d::LogicalOrder>(std::move(orders));
+            root->children.push_back(std::move(children[0].root));
+        } else if(node.kind==LocalNodeKind::Limit) {
+            root=d::make_uniq<d::LogicalLimit>(node.limit?d::BoundLimitNode::ConstantValue(*node.limit):d::BoundLimitNode(),
+                                             d::BoundLimitNode::ConstantValue(node.offset));
+            root->children.push_back(std::move(children[0].root));
+        } else if(node.kind==LocalNodeKind::Aggregate) {
             d::vector<d::unique_ptr<d::Expression>> aggregates;
             d::vector<d::unique_ptr<d::Expression>> groups;
             for (const auto &e : node.expressions) groups.push_back(expression(e, children));
@@ -205,7 +270,7 @@ private:
             }
             auto aggregate = d::make_uniq<d::LogicalAggregate>(binder_->GenerateTableIndex(), binder_->GenerateTableIndex(), std::move(aggregates));
             aggregate->groups = std::move(groups); aggregate->children.push_back(std::move(children[0].root)); root = std::move(aggregate);
-        }
+        } else throw std::invalid_argument("unsupported native operator");
         root->ResolveOperatorTypes();
         require(root->types.size() == node.schema.size(), "native root width mismatch");
         for (size_t i = 0; i < node.schema.size(); ++i) require(root->types[i] == type(node.schema[i].type), "native root type mismatch");
@@ -240,7 +305,7 @@ LocalPlan rooted(const LocalPlan &plan,uint32_t root) {
         if(node->kind==LocalNodeKind::Input)ports.insert(node->input_port);
         for(auto child:node->children)visit(child);
     };
-    visit(root);LocalPlan result;result.outputs={{0,root,true}};
+    visit(root);LocalPlan result;result.version=plan.version;result.outputs={{0,root,true}};
     for(const auto &node:plan.nodes)if(needed.count(node.id))result.nodes.push_back(node);
     for(const auto &port:plan.inputs)if(ports.count(port.id))result.inputs.push_back(port);
     return result;

@@ -181,6 +181,8 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 "table output must be a terminal result port");
         }
         validate_local_plan(*stage.local_plan);
+        for(const auto &node:stage.local_plan->nodes)if(operator_contract(node.kind).scope==OperatorScope::Global)
+            require(stage.tasks.size()==1,"global operator requires one complete Task");
         require(stages.emplace(stage.id, &stage).second && !stage.tasks.empty() && stage.tasks.size() <= 10000, "duplicate stage/invalid tasks");
         for (const auto &exchange : stage.exchanges) {
             require(exchanges.emplace(exchange.id, std::make_pair(stage.id, &exchange)).second, "duplicate exchange ID");
@@ -194,6 +196,8 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
             validate_task_spec(plan_task_spec(plan,stage,task,{"validate",stage.id,task.id,0},"/validate"));
             if(task.local_plan) {
                 const auto &fragment=*task.local_plan;
+                for(const auto &node:fragment.nodes)if(operator_contract(node.kind).scope==OperatorScope::Global)
+                    require(stage.tasks.size()==1,"task fragment global operator requires one complete Task");
                 require(fragment.outputs.size()==stage.local_plan->outputs.size(),"task fragment output count");
                 for(const auto &output:fragment.outputs) {
                     auto contract=std::find_if(stage.local_plan->outputs.begin(),stage.local_plan->outputs.end(),[&](const auto &o){return o.id==output.id;});

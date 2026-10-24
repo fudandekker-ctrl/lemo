@@ -181,6 +181,9 @@ void validate_rdd_graph(const RDDGraph &graph) {
         colors[id]=2;
     };
     for(const auto &dataset:graph.rdds) visit(dataset.id,0);
+    for(const auto &op:graph.operators)for(const auto &node:op.local_plan.nodes)
+        if(operator_contract(node.kind).scope==OperatorScope::Global)
+            for(const auto &output:op.outputs)require(datasets.at(output.rdd_id)->partitions.size()==1,"global operator requires one complete output partition");
     struct Layout {
         uint32_t buckets=1;
         std::map<uint32_t,std::set<uint32_t>> partitions;
@@ -191,7 +194,7 @@ void validate_rdd_graph(const RDDGraph &graph) {
     origins=[&](const RDDOperator &op,uint32_t node_id,uint32_t field)->std::vector<Origin> {
         const auto node=std::find_if(op.local_plan.nodes.begin(),op.local_plan.nodes.end(),[&](const auto &n){return n.id==node_id;});
         if(node->kind==LocalNodeKind::Input)return {{node->input_port,field}};
-        if(node->kind==LocalNodeKind::Filter)return origins(op,node->children[0],field);
+        if(node->kind==LocalNodeKind::Filter || node->kind==LocalNodeKind::Sort || node->kind==LocalNodeKind::Limit)return origins(op,node->children[0],field);
         if(node->kind==LocalNodeKind::UnionAll) {
             std::vector<Origin> result;
             for(auto child:node->children) {auto source=origins(op,child,field);if(source.empty())return {};result.insert(result.end(),source.begin(),source.end());}
@@ -260,11 +263,8 @@ void validate_rdd_graph(const RDDGraph &graph) {
         layouts.emplace(key,result);return result;
     };
     for(const auto &op:graph.operators)for(const auto &node:op.local_plan.nodes)if(node.kind==LocalNodeKind::InnerJoin) {
-        const auto &predicate=**node.predicate;
-        require(predicate.kind==ExpressionKind::Compare && predicate.name=="=" && predicate.children[0]->kind==ExpressionKind::Column &&
-            predicate.children[1]->kind==ExpressionKind::Column && predicate.children[0]->relation_id!=predicate.children[1]->relation_id,
-            "distributed Join needs explicit equi-key columns");
-        auto left=predicate.children[0],right=predicate.children[1];if(left->relation_id==1)std::swap(left,right);
+        const auto keys=equi_join_keys(*node.predicate);require(bool(keys),"distributed Join needs explicit equi-key columns");
+        auto left=keys->first,right=keys->second;
         auto l=origins(op,node.children[0],left->column_id),r=origins(op,node.children[1],right->column_id);
         auto broadcast=[&](const std::vector<Origin> &source) {
             if(source.empty())return false;

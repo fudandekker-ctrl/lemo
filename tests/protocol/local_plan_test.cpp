@@ -53,9 +53,57 @@ int main() {
         bool rejected = false;
         try { decode_local_plan(encoded + "trailing"); } catch (const std::exception &) { rejected = true; }
         require(rejected, "trailing wire data accepted");
-        auto version = encoded; version.replace(version.find(" 1"), 2, " 2"); rejected = false;
+        auto version = encoded; version.replace(version.find(" 1"), 2, " 3"); rejected = false;
         try { decode_local_plan(version); } catch (const std::exception &) { rejected = true; }
         require(rejected, "future wire version accepted");
+        auto ordered=plan;ordered.version=2;
+        LocalPlanNode sort;sort.id=60;sort.kind=LocalNodeKind::Sort;sort.children={40};sort.schema=aggregate.schema;
+        sort.sort_keys={{column(0,sort.schema[0]),true,true}};
+        LocalPlanNode limit;limit.id=70;limit.kind=LocalNodeKind::Limit;limit.children={60};limit.schema=sort.schema;limit.limit=0;limit.offset=9;
+        ordered.nodes.push_back(sort);ordered.nodes.push_back(limit);ordered.outputs={{0,70,true}};
+        auto roundtrip=decode_local_plan(encode_local_plan(ordered));
+        require(roundtrip.nodes.back().limit==std::optional<uint64_t>{0} && roundtrip.nodes.back().offset==9 &&
+            roundtrip.nodes[roundtrip.nodes.size()-2].sort_keys[0].nulls_first,"sort/zero-limit wire semantics lost");
+        require(operator_contract(LocalNodeKind::Sort).scope==OperatorScope::Global &&
+            operator_contract(LocalNodeKind::Filter).scope==OperatorScope::Partition,"operator distribution contract");
+        auto malformed=ordered;malformed.version=1;rejected=false;
+        try{validate_local_plan(malformed);}catch(const std::exception &){rejected=true;}require(rejected,"v1 accepted new operator");
+        malformed=ordered;malformed.nodes[0].limit=1;rejected=false;
+        try{validate_local_plan(malformed);}catch(const std::exception &){rejected=true;}require(rejected,"misplaced limit metadata accepted");
+        {
+            LocalPlan scalar;scalar.version=2;Schema schema{{7,"n",{TypeKind::Integer},true}};scalar.inputs={{1,schema}};
+            LocalPlanNode input;input.id=1;input.input_port=1;input.schema=schema;
+            auto n=column(0,schema[0]);auto quotient=arithmetic_expression(ExpressionKind::Divide,n,integer_expression(2));
+            auto value=case_expression({null_test_expression(n,false),null_expression({TypeKind::Double}),quotient});
+            LocalPlanNode project;project.id=2;project.kind=LocalNodeKind::Project;project.children={1};project.schema={{1,"value",{TypeKind::Double},true}};project.expressions={value};
+            scalar.nodes={input,project};scalar.outputs={{0,2,true}};auto wire=encode_local_plan(scalar);
+            require(encode_local_plan(decode_local_plan(wire))==wire,"CASE/DOUBLE/division wire roundtrip");
+            project.expressions={std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Case,{TypeKind::Double},true,0,0,{}, {},0,{n,quotient}})};
+            scalar.nodes.back()=project;bool bad=false;try{validate_local_plan(scalar);}catch(const std::exception &){bad=true;}
+            require(bad,"malformed CASE accepted");
+        }
+        {
+            auto text=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},"你好",0,{}});
+            auto membership=scalar_expression("not_in",{integer_expression(1),integer_expression(2),null_expression()});
+            auto negated=scalar_expression("not",{membership});validate_local_expression(negated,{});
+            auto joined=scalar_expression("concat",{text,null_expression({TypeKind::Varchar})});
+            require(!joined->nullable,"CONCAT ignores NULL arguments");validate_local_expression(joined,{});
+            auto substring=scalar_expression("substring",{text,integer_expression(1),integer_expression(2)});validate_local_expression(substring,{});
+            auto like=scalar_expression("like",{text,text});validate_local_expression(like,{});
+            require(expression_requires_acceptance(substring) && expression_requires_acceptance(like),"fallible scalar must complete before publication");
+            auto malformed=*joined;malformed.name="unregistered";bool bad=false;
+            try{validate_local_expression(std::make_shared<const BoundExpression>(malformed),{});}catch(const std::exception &){bad=true;}
+            require(bad,"unknown scalar function accepted");
+            malformed=*joined;malformed.nullable=true;bad=false;
+            try{validate_local_expression(std::make_shared<const BoundExpression>(malformed),{});}catch(const std::exception &){bad=true;}
+            require(bad,"invalid scalar nullability accepted");
+            LocalPlan scalar;scalar.inputs={{1,{{1,"dummy",{},false}}}};
+            LocalPlanNode input;input.id=1;input.input_port=1;input.schema=scalar.inputs[0].schema;
+            LocalPlanNode project;project.id=2;project.kind=LocalNodeKind::Project;project.children={1};
+            project.schema={{1,"membership",negated->type,negated->nullable},{2,"text",joined->type,joined->nullable}};project.expressions={negated,joined};
+            scalar.nodes={input,project};scalar.outputs={{0,2,true}};auto wire=encode_local_plan(scalar);
+            require(encode_local_plan(decode_local_plan(wire))==wire,"registered scalar wire roundtrip");
+        }
         std::cout << "PASS typed multi-input/output graph, schema, fields, cycles, arity, versioned wire\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

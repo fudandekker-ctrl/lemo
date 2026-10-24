@@ -117,7 +117,11 @@ int main() {
         const auto data = root / "typed 'input'.parquet", empty = root / "empty.parquet", bad = root / "bad.parquet";
         executor.query("COPY (SELECT 1::BIGINT AS id, 'text'::VARCHAR AS label, TRUE AS enabled, 1.25::DECIMAL(12,2) AS price) TO " + sql_string(data.string()) + " (FORMAT PARQUET)");
         executor.query("COPY (SELECT * FROM read_parquet(" + sql_string(data.string()) + ") WHERE false) TO " + sql_string(empty.string()) + " (FORMAT PARQUET)");
-        executor.query("COPY (SELECT 1::DOUBLE AS id) TO " + sql_string(bad.string()) + " (FORMAT PARQUET)");
+        const auto floating = root / "floating.parquet";
+        executor.query("COPY (SELECT 1::DOUBLE AS id) TO " + sql_string(floating.string()) + " (FORMAT PARQUET)");
+        const auto double_source = discover_parquet_table({floating});
+        check(double_source.schema.size()==1 && double_source.schema[0].type==DataType{TypeKind::Double}, "DOUBLE source discovery lost type");
+        executor.query("COPY (SELECT TIMESTAMP '2026-10-24 00:00:00' AS id) TO " + sql_string(bad.string()) + " (FORMAT PARQUET)");
         auto discovered = discover_parquet_table({data, empty, data});
         check(discovered.files.size() == 3 && discovered.schema.size() == 4 && discovered.schema[0].nullable &&
               discovered.schema[1].type == DataType{TypeKind::Varchar} &&
