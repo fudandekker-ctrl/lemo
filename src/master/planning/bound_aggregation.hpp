@@ -4,5 +4,5 @@
 
 namespace cspark {
 struct ScanPlanningOptions;
-DatasetGraph build_bound_compute_graph(const BoundPlan &, const TableDefinition &, uint32_t, const ScanPlanningOptions &);
+DatasetGraph build_bound_compute_graph(const BoundPlan &, const TableDefinition &, uint32_t);
 } // namespace cspark

@@ -1,6 +1,6 @@
 #pragma once
 #include "cspark/plan/bound_plan.hpp"
-#include "cspark/plan/dataset.hpp"
+#include "cspark/plan/rdd.hpp"
 #include "cspark/master/materialization.hpp"
 
 namespace cspark {
@@ -63,12 +63,12 @@ std::vector<std::vector<PlanInput>> group_source_inputs(const std::vector<PlanIn
     const std::map<std::string, TableStatistics> &file_statistics = {});
 // Physical planning belongs to compute-master; plan/ contains shared values and validation.
 // Source resolution belongs to the caller. Exact snapshot/schema checks precede lowering.
-DatasetGraph build_bound_graph(const BoundPlan &plan, const TableCatalog &pinned_sources, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
+RDDGraph build_bound_rdds(const BoundPlan &plan, const TableCatalog &pinned_sources, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
 
 ExecutionPlan lower_bound_plan(const BoundPlan &plan, const TableCatalog &pinned_sources, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
 
 ExecutionPlan lower_logical_plan(const LogicalPlan &plan, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
-DatasetGraph build_logical_graph(const LogicalPlan &plan, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
+RDDGraph build_logical_rdds(const LogicalPlan &plan, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
 
 ExecutionPlan scan_plan(const std::vector<std::filesystem::path> &inputs, uint32_t partitions = 2);
 // A nonempty map_sql explicitly requests the legacy custom-SQL contract.
@@ -88,18 +88,10 @@ ExecutionPlan inner_join_plan(const std::vector<std::filesystem::path> &left,
 }
 
 
-DatasetProperties dataset_properties(const DatasetGraph &graph, uint32_t dataset);
-
-// One source partition per pinned file/object (including an explicit empty source).
-PartitionedDataset source_dataset(uint32_t id, const Schema &input, const Schema &output,
-    const std::string &sql, const std::vector<PlanInput> &sources, const std::string &hash_key = {});
-// Hash: one consumer per bucket; Gather: one consumer reads all parent outputs;
-// Narrow: each parent partition maps to exactly one child partition.
-PartitionedDataset dependent_dataset(uint32_t id, const PartitionedDataset &parent,
-    DependencyKind dependency, uint32_t buckets, const Schema &output, const std::string &sql,
-    const std::vector<std::vector<uint32_t>> &read_sets = {});
-// Validates dependency semantics before expanding to the existing recovery protocol.
-ExecutionPlan compile_dataset_graph(const DatasetGraph &graph);
-ExecutionPlan compile_typed_dataset_graph(const DatasetGraph &graph);
-
+DatasetGraph build_bound_dataset(const BoundPlan &plan, const TableCatalog &pinned_sources,
+    uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
+DatasetGraph build_logical_dataset(const LogicalPlan &plan, uint32_t partitions = 2,
+    JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
+RDDGraph plan_rdds(const DatasetGraph &graph, uint32_t partitions = 2, ScanPlanningOptions scan = {});
+ExecutionPlan compile_rdd_graph(const RDDGraph &graph);
 } // namespace cspark

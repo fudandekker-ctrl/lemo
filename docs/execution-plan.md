@@ -4,25 +4,33 @@
 
 `include/cspark/plan/plan.hpp` 定义查询计划，`src/plan/plan.cpp` 校验依赖；计划构造与 lowering 统一归 `src/master/planning/`，入口声明在 `include/cspark/master/planning.hpp`。`NetworkCoordinator::execute(plan)` 位于 `src/master/query/coordinator.cpp`。原有网络 `aggregate`、`inner_join` 接口只负责构造计划。本地聚合也使用同一个计划构造器，通过 LocalScheduler 执行阶段。
 
-## DatasetGraph v2：从计算图自动规划
+## Dataset 与 RDD：单一规划链路
 
-`PartitionedDataset` 的 v2 定义只有身份、Schema、逻辑分区和固定源分区；转换放在独立 `DatasetOperator` 中。Operator 的输入依赖关联父 Dataset 与局部输入端口，输出端口关联唯一生成的 Dataset。真正多输出的 Dataset 具有同一逻辑分区域和各自 Schema；一个 Dataset 被多次引用不等于算子多输出。v1 字段只用于旧 SQL 计划兼容，不能混入 v2。
+`plan/dataset.hpp` 定义 Dataset、DatasetOperator 和 DatasetGraph，保存表式数据身份、Schema、固定来源及数据转换。Dataset 不保存执行分区、Task 或 Attempt。输入的 Preserve/Hash/Gather/Broadcast 是分布要求，不是已经展开的父分区或物理块。
 
-`DatasetDependency` 沿用 [Spark v4.0.1 NarrowDependency.getParents](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/Dependency.scala) 的父分区映射：默认身份映射，或显式 `child → parent partitions`，允许一对多、空父集合及 Range 风格 Union 映射。当前固定计划要求完整覆盖，不静默裁剪源分区。窄依赖中同一父分区不重复分配到不同子分区。Hash 依赖的显式映射选择目标桶，Broadcast/Gather 必须读取完整父集合；源分区数、桶数和物理任务数分别表达。
+`plan/rdd.hpp` 定义 RDD、RDDOperator、RDDDependency 和 RDDExchange。RDD 保存执行分区、源 Split、记录描述和对应 Dataset 身份；依赖保存父 RDD 与子分区映射。算子和类型仍使用既有 LocalPlan，不增加 SQL 支持范围。
 
-`DatasetExchange` 独立持有身份、父 Dataset、方式、桶数及稳定键字段。Join 校验沿投影/过滤/分组键追踪字段与已证明布局，拒绝键、桶布局或消费映射不相容的分区 Join；Broadcast 使用完整右侧输入。单分区是完整布局保证，多文件未重分布的来源不会被自动当作已按键分区。
+正常入口依次经过 `build_bound_dataset` / `build_logical_dataset`、`plan_rdds`、`compile_rdd_graph`。源文件分组及行组范围只在 `master/planning/rdd.cpp` 中生成；修改执行并行度无需修改 Dataset 图。`build_bound_rdds` / `build_logical_rdds` 是同一链路的组合入口，不是另一种模型。
 
-`compile_dataset_graph` 的 v2 路径参照 [Spark DAGScheduler](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala)，递归收集窄依赖，在 Shuffle 输出处创建生产 Stage。普通行级 Filter/Project/Union 可以组合，并可直接合并父源范围。聚合及可能溢出的计算结果在下游操作前保留验收边界；多输出 Operator 完整发布也保留独立边界。合并多个父 Join/聚合分区时，先保持其逐分区配对或聚合结果，再读取并合并，避免把原本不同分区的数据交叉 Join。
+旧 `PartitionedDataset`、v1/v2 双形态图及旧图编译器已移除；既有保存的 ExecutionPlan 和显式历史 SQL Task 仍按原协议读取，不重新引入旧 Dataset 编译路径。
 
-一个带相容 Hash 分布的 Join 后按同键聚合，可进入同一局部计划和结果 Stage，不机械再 Shuffle。相同纯计算被不同分支需要时允许重复展开，不增加缓存、共享执行或 AQE。生成的 Stage/Task 保存为下节 v3 恢复格式；故障恢复仍从这份原始规划结果读取，不重新选择 SQL 语义。
+StagePlanner 沿 RDD 窄依赖组织计算，仅在 Exchange 与结果处形成阶段，不按 Join、Aggregate、多输出或语义验收切 Stage。多个父分区在任务内先分别执行，再按袋语义合并，不能把其原始输入拼在一起改变分区计算域。不同 Task 的分区映射可产生不同片段形状，以任务片段覆盖 Stage 默认片段，输出端口、Schema 和 required 契约必须一致。
 
-`typed_execution` 现在同时覆盖自动计算图和手工 Stage：Scan→Filter→Project 融合、真正多输出、Hash/Broadcast Join→Aggregate 融合、父分区合并、空父映射的多输入 Union，以及非法图、覆盖、布局拒绝。这里只说明图规划已接入真实 Worker 路径；PG 双来源 Join 及聚合已进入同一类型化 lowering，见[前端范围](frontend.md)。
+Worker 的 `execute_local_output` 在任务内部完整计算并校验受检查的中间节点，再执行下游。私有临时 Parquet 文件不进入输出 Manifest，查询结束和异常路径清理；正常路径清理失败阻止成功发布。这样保留不可被 HAVING/过滤隐藏的溢出验收，不额外产生分布式 Stage。该实现仍有节点内物化成本，不宣称性能提升。
+
+## 依赖读取与保存计划 v9/v10
+
+v9 的输入端口可携带 `read_group`：多个局部输入端口属于同一原始 RDD 依赖时，Shuffle 桶全覆盖、唯一消费及父端口身份按依赖组校验；Worker 仍按实际输入端口执行。普通未复制的端口省略此字段，继续使用旧保存版本。组标识与普通端口标识分属不同命名空间，Source 端口不能声明依赖组。
+
+v10 增加可选 Task 局部计划；未覆盖的 Task 继续使用 Stage 默认计划。编码、解码和 `plan_task_spec` 保持同一选择，恢复不能用默认模板替换已保存的任务片段。v9/v10 保留之前版本的范围、倾斜读取和类型化表输出字段；老二进制拒绝新版本，不声称混合版本部署兼容。
+
+本轮不扩展 AQE。已有规则保留；包含 Task 专属片段的图尚无改写证明时明确保持原图。历史独立物化布局仍保留其 AQE 与恢复验收，不能为了新固定图规则静默改写旧检查点。
 
 ## 类型化 Stage 与恢复格式 v3
 
 常规 `build/lower_logical_plan`、`build/lower_bound_plan`、CLI `compile_sql` 及 SQL/BoundPlan 命令入口默认使用 JoinStrategy::Auto，常驻 PG 的计划入口也复用该默认值。单来源旧 BoundPlan v1/v2 接受 Auto，保持原单来源执行；显式 BroadcastRight 仍要求 Join。
 
-当前 Auto 只在右侧固定统计满足存储字节不超过 8 MiB、行数不超过 100000、按实际 probe 任务数计算的复制量不超过 64 MiB 时选择 BroadcastRight；未知/超限则 Shuffle。CLI 的 `--join-strategy shuffle|broadcast-right|auto` 和 C++ 显式参数继续覆盖默认值。规则是受支持范围内的静态启发式，不是完整成本模型，存储字节不等于 hash table 内存，运行时切换与 Worker 广播缓存见后续章节及集群文档，均未运行验证。恢复继续读取保存策略，不按新默认值重规划。新入口改动未编译、未运行验证。
+当前 Auto 只在右侧固定统计满足存储字节不超过 8 MiB、行数不超过 100000、按 RDD 来源规划估算的实际 probe 任务数计算的复制量不超过 64 MiB 时选择 BroadcastRight；未知/超限则 Shuffle。CLI 的 `--join-strategy shuffle|broadcast-right|auto` 和 C++ 显式参数继续覆盖默认值。规则是受支持范围内的静态启发式，不是完整成本模型，存储字节不等于 hash table 内存，运行时切换与 Worker 广播缓存见后续章节及集群文档，均未运行验证。恢复继续读取保存策略，不按新默认值重规划。新入口改动未编译、未运行验证。
 
 带 Parquet 源范围的执行图使用后续 v5 编码，详见本文末尾。
 
@@ -127,7 +135,7 @@ auto result = coordinator.execute(plan);
 
 ### 运行时右侧广播读取（代码已接入，未验证）
 
-物理 ExecutionPlan 的 Broadcast 端口允许引用 Hash Exchange，但每个消费任务必须完整覆盖该生产端口的所有 task/partition 块，仍拒绝缺块和重复块。Exchange 的输出布局不变；改变的是消费者读取规格。正常 DatasetGraph 初始 lowering 的 Broadcast Exchange 契约不变。
+物理 ExecutionPlan 的 Broadcast 端口允许引用 Hash Exchange，但每个消费任务必须完整覆盖该生产端口的所有 task/partition 块，仍拒绝缺块和重复块。Exchange 的输出布局不变；改变的是消费者读取规格。正常 Dataset→RDD 初始 lowering 的 Broadcast Exchange 契约不变。
 
 正常 prepare 在倾斜候选不适用时尝试运行时右侧广播：双侧有效 Materialization 重验通过、普通单键等值 InnerJoin，Join 的两个输入只允许 Input/Filter，输出必须通过 Filter/Project/Aggregate 单子链依赖该 Join；拒绝 Union 和多个 Join。右侧所消费端口的已存储字节默认最多 8 MiB、最多 100000 行，字节乘消费任务数最多 64 MiB；Parquet 元数据和空块同样计字节，不能用压缩字节代表实际 hash table 内存。左侧原任务/桶读取不变，右侧每任务读取全部块，不合并输出任务，所以后续任务 ID/依赖不变。广播转换仅在两个以上消费者时启用，证明与任务合并资格分开；可保留阶段内聚合、输出 Exchange 和任意已有下游拓扑，不改变它们的任务、Schema、聚合阶段或验收。每任务输入及全图元数据超限时放弃候选，继续原布局。
 

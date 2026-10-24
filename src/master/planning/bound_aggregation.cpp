@@ -17,9 +17,9 @@ LocalAggregateKind function(BoundAggregateFunction f) {
 }
 Expression bind_native(const PlanExpression &expression,const Schema &schema) {return local(bind_bound_expression(expression,schema));}
 }
-DatasetGraph build_bound_compute_graph(const BoundPlan &p,const TableDefinition &source,uint32_t partitions,const ScanPlanningOptions &scan) {
+DatasetGraph build_bound_compute_graph(const BoundPlan &p,const TableDefinition &source,uint32_t partitions) {
     require(partitions>0 && partitions<=10000,"partition count");
-    GraphBuilder builder(scan);
+    GraphBuilder builder;
     auto input=builder.source(source,p.source_schema);
     if(p.nodes.size()==3)input=builder.filter(input,bind_native(*p.nodes[1].predicate,p.source_schema));
     auto root=p.nodes.back();
@@ -52,6 +52,7 @@ namespace {
 bool count(const AggregateSpec &a) {return a.function==LocalAggregateKind::Count || a.function==LocalAggregateKind::CountStar;}
 }
 uint32_t append_aggregation(GraphBuilder &builder,uint32_t input,const AggregateQuery &requested,uint32_t partitions,bool already_partitioned) {
+    (void)partitions;
     auto query=requested;
     // Check potentially overflowing row expressions before an aggregate can
     // cancel their values or HAVING can discard the resulting group.
@@ -85,7 +86,6 @@ uint32_t append_aggregation(GraphBuilder &builder,uint32_t input,const Aggregate
             partial.schema.push_back({static_cast<uint32_t>(i+2),"__state"+std::to_string(i),aggregate.field.type,!count(aggregate)});
         }
         input=builder.unary(input,partial);const auto intermediate=builder.dataset(input).schema;
-        const auto exchange=builder.exchange(input,query.group?ExchangeKind::Hash:ExchangeKind::Gather,query.group?partitions:1,query.group?1:0);
         LocalPlanNode merged;merged.kind=LocalNodeKind::Aggregate;
         const size_t offset=query.group?1:0;
         if(query.group){merged.expressions={column(intermediate[0])};merged.schema.push_back(query.group->field);}
@@ -97,7 +97,7 @@ uint32_t append_aggregation(GraphBuilder &builder,uint32_t input,const Aggregate
             merged.aggregates.push_back({count(aggregate)?LocalAggregateKind::Sum:aggregate.function,column(intermediate[offset+i])});
             has_count|=count(aggregate);
         }
-        input=builder.unary(input,merged,DatasetDependency{input,query.group?DependencyKind::HashExchange:DependencyKind::Gather,0,{},exchange},domain(query.group?partitions:1));
+        input=builder.unary(input,merged,DatasetInput{input,0,query.group?DataDistribution::Hash:DataDistribution::Gather,query.group?1u:0u});
         if(has_count) {
             LocalPlanNode normalized;normalized.kind=LocalNodeKind::Project;normalized.schema=result;
             for(size_t i=0;i<result.size();++i) {

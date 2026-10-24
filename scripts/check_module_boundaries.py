@@ -63,7 +63,7 @@ def main():
                *[p for base in (ROOT / "src/frontend", ROOT / "include/cspark/frontend")
                  for p in base.rglob("*") if p.suffix in {".cpp", ".hpp", ".c", ".h"}]]
     seen = set()
-    forbidden = {"cspark/plan/plan.hpp", "cspark/plan/dataset.hpp", "cspark/protocol/task.hpp",
+    forbidden = {"cspark/plan/plan.hpp", "cspark/plan/rdd.hpp", "cspark/protocol/task.hpp",
                  "cspark/protocol/remote_task.hpp"}
     while pending:
         source = pending.pop()

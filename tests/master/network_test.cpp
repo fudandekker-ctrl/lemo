@@ -1697,7 +1697,7 @@ void run_aggregation_v2(const fs::path &executable, const fs::path &root) {
             check(reduced == 1, "normal query only coalesced the final projection");
             verify_statistics(root/"grouped-4", query.query_id());
         }
-        check(graph.stages.size()>=3 && std::find_if(graph.stages.begin(),graph.stages.end(),[&](const auto &s){return s.id==graph.result_stage;})->tasks.size()==partitions,"v2 aggregate graph incomplete");
+        check(graph.stages.size()==2 && std::find_if(graph.stages.begin(),graph.stages.end(),[&](const auto &s){return s.id==graph.result_stage;})->tasks.size()==partitions,"v2 aggregate graph incomplete");
         for(const auto &stage:graph.stages) check(stage.operation==TaskOperation::LocalPlan && stage.local_sql.empty(),"aggregate retained a compute SQL task");
     }
     auto global=p;global.nodes.back().group.reset();global.nodes.back().outputs.erase(global.nodes.back().outputs.begin());
@@ -1739,13 +1739,13 @@ void run_aggregation_v2(const fs::path &executable, const fs::path &root) {
     // Exercise the same public graph builder with fixed 4-to-2 reads and a
     // deterministic test-driver data loss after all map outputs are selected.
     for (bool loss : {false, true}) {
-        auto definition=build_bound_graph(p,{{"orders",source}},4);
+        auto definition=build_bound_rdds(p,{{"orders",source}},4);
         if(!loss) {
-            for(auto &dataset:definition.datasets)if(dataset.logical_partitions==std::vector<uint32_t>({0,1,2,3}))dataset.logical_partitions={0,1};
+            for(auto &dataset:definition.rdds)if(dataset.partitions==std::vector<uint32_t>({0,1,2,3}))dataset.partitions={0,1};
             for(auto &op:definition.operators)for(auto &dependency:op.inputs)
                 if(dependency.kind==DependencyKind::HashExchange)dependency.partition_map={{0,{0,2}},{1,{1,3}}};
         }
-        const auto graph=compile_dataset_graph(definition);
+        const auto graph=compile_rdd_graph(definition);
         const auto map=std::find_if(graph.stages.begin(),graph.stages.end(),[](const auto &s){return !s.exchanges.empty();});
         const auto merge=std::find_if(graph.stages.begin(),graph.stages.end(),[](const auto &s){
             for(const auto &port:s.tasks[0].input_ports)if(port.kind==PartitionReadKind::Shuffle)return true;

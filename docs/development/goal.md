@@ -1,9 +1,9 @@
-# 当前目标：文档状态收敛与流水化交接
+# 当前目标：Dataset/RDD 与固定图计算框架收敛
 
-更新日期：2026-10-24。基线 main `2ee0ae2`；最新运行源码来自 `8cf3b27`。当前状态以[开发进展](README.md)为准。
+更新日期：2026-10-24。源码核对基线 main `8d4ab25`。状态入口见[开发进展](README.md)，具体源码映射和实施分解见[框架收敛计划](distributed-compute-plan.md)，目标契约以[总体设计第 9 节](../design/README.md#91-分布式计算模型已确认决策)为准。
 
-本次已整理文档入口，将已合入的分布式执行、范围源文件复用及流水化 P1 与对应验证记录对齐，删除当前摘要中的过期待办；不改运行源码，不运行引擎测试。
+采用一套模型：Dataset 表达表式数据及转换，RDD 表达分区集合、计算和依赖；RDD 图按 Shuffle 依赖生成 Stage，再展开 Task/Attempt。收敛当前两种图表示，不保留平行计算路径。算子、类型及其他服务按需扩展，AQE 后置，流水化 P2—P5 不再作为默认主线。
 
-后续执行主线是[流水化计划](../work-items/input-compute-pipeline.md)的 P2：逐文件暂存准入、成功删除后归还额度和失败清理所有权。P3 聚合、P4 Join、P5 组合恢复及性能尚未完成，本次不启动实现。
+本次已实现 Dataset/RDD 两层定义、单一图编译、依赖驱动 Stage、Task 内中间验收，以及不等形状任务片段的保存/恢复。本轮验收完成：首轮全仓 63/68，最终影响范围 25/25，独立服务 2/2；实际结果、早期失败及限制见[本轮交付](../work-items/dataset-rdd-framework.md)。
 
-最新验收与 main 快进证据见[验证记录](../work-items/distributed-batch-validation.md)。原目录 build 未在快进集成重建，不声明当前 HEAD 全仓重验通过。上一轮内部事务与直接输出组合集成已完成，历史范围及失败保留在[交付记录](../work-items/transactions-direct-integration.md)。
+现有实现的验收及 main 快进证据仍见[历史验证](../work-items/distributed-batch-validation.md)。该次快进集成未重建；本轮已经重建原目录 build，当前范围证据与历史记录分开保存。

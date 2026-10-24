@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import threading
 import pyarrow as pa
 import pyarrow.parquet as pq
 from catalog_fault_proxy import CommitFaultProxy
@@ -307,10 +308,20 @@ def main():
             worker.wait(timeout=10)
             time.sleep(.15)
             before = head()
+            accepted, release = threading.Event(), threading.Event()
+            def hold_submit():
+                accepted.set()
+                assert release.wait(10), 'write cancellation fixture did not release Submit'
+            with master_proxy.lock:
+                master_proxy.callback_kind = 'submit_write_plan'
+                master_proxy.callback = hold_submit
             client.socket.sendall(packet(b'Q', insert.encode() + b'\0'))
-            time.sleep(.1)
-            client.cancel()
-            _, errors, _, _ = client.read_until(b'Z')
+            assert accepted.wait(10), 'write did not reach accepted remote Submit'
+            try:
+                client.cancel()
+                _, errors, _, _ = client.read_until(b'Z')
+            finally:
+                release.set()
             assert errors and errors[0]['C'] == '08007', errors
             assert query('SHOW cspark.last_write_operation')[0][0].startswith('pg-')
             empty_registry()

@@ -166,7 +166,7 @@ int main() {
         grouped.nodes={{1,BoundNodeKind::Scan,0,{},{}},root};
         const auto v2=encode_bound_plan(grouped);check(encode_bound_plan(decode_bound_plan(v2))==v2);
         const auto g=lower_bound_plan(grouped,{{"orders",definition}},4);
-        check(g.stages.size()>=3);
+        check(g.stages.size()==2);
         for(const auto &stage:g.stages) check(stage.operation==TaskOperation::LocalPlan && stage.local_sql.empty());
         check(std::find_if(g.stages.begin(),g.stages.end(),[&](const auto &s){return s.id==g.result_stage;})->tasks.size()==4);
         auto invalid=grouped;invalid.nodes.back().aggregates[1].field.nullable=true;rejects([&]{validate_bound_plan(invalid);});
@@ -194,22 +194,21 @@ int main() {
             if(node.kind==LocalNodeKind::Project && node.expressions[0]->kind==ExpressionKind::Cast)normalize=&stage;
         }
         check(merge && normalize);
-        auto merge_count=[&](int value,const std::string &name) {
-            const auto input=count_root/(name+"-state.parquet"),output=count_root/(name+"-merged.parquet");
+        check(merge==normalize); // Acceptance is inside the same Stage.
+        auto execute_count=[&](int value,const std::string &name,const std::function<bool(duckdb_data_chunk)> &consume) {
+            const auto input=count_root/(name+"-state.parquet");
             count_db.query("COPY (SELECT v::BIGINT __state0 FROM (VALUES ('9223372036854775807'),('"+std::to_string(value)+"')) t(v)) TO "+sql_string(input.string())+" (FORMAT PARQUET)");
-            const auto port=merge->local_plan->outputs[0].id;
-            auto materialized=count_db.materialize(bind_local_output(*merge->local_plan,{{merge->local_plan->inputs[0].id,{input.string()},false}},port),stage_output_schema(*merge,port));
-            materialized->query("COPY computed TO "+sql_string(output.string())+" (FORMAT PARQUET)");
-            return output;
+            execute_local_output(*normalize->local_plan,{{normalize->local_plan->inputs[0].id,{input.string()},false}},
+                normalize->local_plan->outputs[0].id,count_db,count_root,consume);
         };
-        const auto maximum=merge_count(0,"maximum");bool count_seen=false;
-        count_db.query(bind_local_output(*normalize->local_plan,{{normalize->local_plan->inputs[0].id,{maximum.string()},false}},normalize->local_plan->outputs[0].id),[&](duckdb_data_chunk chunk) {
+        bool count_seen=false;
+        execute_count(0,"maximum",[&](duckdb_data_chunk chunk) {
             const auto count_value=*static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk,0)));
             count_seen=duckdb_data_chunk_get_size(chunk)==1 && count_value==INT64_MAX;return true;
         });
         check(count_seen);
-        const auto overflow=merge_count(1,"overflow");bool count_overflow=false;std::string count_error;
-        try {count_db.query(bind_local_output(*normalize->local_plan,{{normalize->local_plan->inputs[0].id,{overflow.string()},false}},normalize->local_plan->outputs[0].id));}
+        bool count_overflow=false;std::string count_error;
+        try {execute_count(1,"overflow",{});}
         catch(const std::exception &e){count_error=e.what();count_overflow=count_error.find("9223372036854775808")!=std::string::npos && count_error.find("INT64")!=std::string::npos;}
         if(!count_overflow)throw std::runtime_error("native COUNT overflow boundary did not fail: "+count_error);
         p.snapshot=SourceSnapshot{"table",7,"file:///metadata-7.json",42};definition.snapshot=p.snapshot;

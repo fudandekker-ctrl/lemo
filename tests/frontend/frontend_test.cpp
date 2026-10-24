@@ -112,7 +112,7 @@ int main() {
         const auto sum_plan = bind_sql("SELECT SUM(user_id) AS total FROM t", catalog);
         check(sum_plan.nodes.back().outputs[0].field.type == DataType{TypeKind::Decimal,38,0}, "SUM type");
         const auto multiple = compile_sql("SELECT user_id,COUNT(*) AS n,SUM(amount) AS total FROM t GROUP BY user_id HAVING COUNT(*)>0", catalog,4);
-        check(multiple.stages.size()>=3,"default SQL did not use PG aggregate v2");
+        check(multiple.stages.size()==2,"aggregate added a non-Exchange Stage");
         const auto broadcast = lower_logical_plan(join_fixture(catalog,"t","t"),4,JoinStrategy::BroadcastRight);
         const auto data = root / "typed 'input'.parquet", empty = root / "empty.parquet", bad = root / "bad.parquet";
         executor.query("COPY (SELECT 1::BIGINT AS id, 'text'::VARCHAR AS label, TRUE AS enabled, 1.25::DECIMAL(12,2) AS price) TO " + sql_string(data.string()) + " (FORMAT PARQUET)");

@@ -1,6 +1,6 @@
 # 当前源码与构建模块
 
-本页按 2026-10-24 main `2ee0ae2` 核对现有代码归属，不定义新的服务能力或演进路线。目标职责以[标准架构](design/README.md)为准；本页中的目录、构建库和进程不是一一对应关系。
+本页按 2026-10-24 main `8d4ab25` 后的 Dataset/RDD 框架改动核对现有代码归属，不定义新的服务能力或演进路线。目标职责以[标准架构](design/README.md)为准；本页中的目录、构建库和进程不是一一对应关系。
 
 ## 现有角色
 
@@ -8,7 +8,7 @@
 |---|---|---|
 | frontend | `src/frontend/`、`include/cspark/frontend/`、`tools/pg_frontend/` | 常驻 PG 扩展、原生协议/权限/Portal、窄 C ABI、自有计划与异步网关；私有编译仅显式 debug fixture |
 | compute-master：集群 | `src/master/cluster/`、`master/registry.hpp` | Worker 成员、租约、容量与跨查询预留 |
-| compute-master：规划 | `src/master/planning/`、`master/planning.hpp` | 普通入口生成类型化计划，旧 SQL 仅显式兼容；按文件大小/打开开销组织完整文件扫描分区，按 Dataset/Operator 的窄依赖、Shuffle 与验收边界自动划分 Stage/Task；保留兼容及 BoundPlan lowering |
+| compute-master：规划 | `src/master/planning/`、`master/planning.hpp` | 普通入口生成类型化计划，旧 SQL 仅显式兼容；按文件大小/打开开销组织完整文件扫描分区，将 Dataset 数据图规划为 RDD 分区图，再按窄依赖与 Exchange 划分 Stage/Task，语义验收在任务内完成；保留兼容及 BoundPlan lowering |
 | compute-master：调度 | `src/master/scheduling/`、`master/local_scheduler.hpp` | 公共 Task/Attempt 报告、TaskSchedulerImpl、TaskSetManager、SchedulerBackend、共享 FIFO 与本地子进程调度 |
 | compute-master：查询 | `src/master/query/`、`master/{query_service,coordinator,stage_outputs,materialization,stage_statistics}.hpp` | 常驻查询服务、DAGScheduler 正常阶段推进与事件式依赖恢复、单查询协调与输出失效交接、输出验收与物化、统计与结果交付 |
 | compute-master：恢复 | `src/master/recovery/`、`master/{attempt_checkpoint,coordinator_checkpoint}.hpp` | Attempt 检查点、查询围栏、输入固定与发布恢复 |
@@ -29,7 +29,7 @@
 | `protocol/` | `cspark_query_protocol` | 类型化局部计划、结果 descriptor/批次、QueryStatus/ReadContext 值编码；无角色运行状态或存储依赖 |
 | `protocol/` | `cspark_protocol` | Task/Result 与远程任务编码；复用查询协议库 |
 | `plan/` | `cspark_query_plan` | BoundPlan、LogicalPlan、查询编解码及语义校验；不依赖执行计划、任务协议或角色实现 |
-| `plan/` | `cspark_plan` | Dataset/Operator 计算图、ExecutionPlan、Stage/Exchange/端口校验与编解码；复用查询契约，不生成物理工作或持有物化状态 |
+| `plan/` | `cspark_plan` | Dataset 数据图、RDD 分区图、ExecutionPlan、Stage/Exchange/端口校验与编解码；复用查询契约，不生成物理工作或持有物化状态 |
 | `transport/` | `cspark_transport` | Endpoint、帧传输、通用 RpcClient、RPC 服务与文件对象登记/传输；不执行任务 |
 | `storage/` | `cspark_storage_base` | URI 校验、文件指纹、不可变发布、S3 写入和 WebHDFS 访问；不链接 DuckDB |
 | `storage/` | `cspark_storage` | DuckDB 的 httpfs/S3 配置和 HDFS bridge，依赖存储基础与执行器 |
@@ -74,7 +74,7 @@ CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 及 PG 
 - `master/planning.hpp` 与公共 `plan/{plan,dataset}.hpp`：保留当前计划生成接口和值定义，工作定义不引入 Worker 运行状态。来源适配经 `table/table.hpp` 读取 Parquet footer 的逐文件/行组元数据，公共 `plan/logical.hpp` 只承载值；master 规划不直接调用 DuckDB。
 - Parquet 源范围值由公共 `protocol/task.hpp` 承载，`plan/plan.hpp` 引用；规划生成与恢复核对属于 master，固定 DuckDB 的范围关系绑定属于 Worker。范围保存计划 v5/Task v3，节点 inventory 与 Registry 准入要求 task_protocol 3，避免旧节点忽略范围。
 - 小分区合并候选生成位于 master/planning，消费 master 的完整 Materialization 值并输出计划/输入映射及 generation/Attempt 来源；不进行输出选择或绕过查询协调激活计划。
-- 消费合并由 Coordinator 的 DAG 准备回调激活，recovery/execution_context 持久发布并重放 result-coalescing.plan；原 execution.plan 保留。Tracker/lifecycle 仅在整条修改链无尝试/输出时接纳新任务集合。当前已接单输入/成对合并、运行时右广播、单侧及双侧倾斜拆分和直接消费者引用展开，并持久重放有界多阶段决策链。新 Join 聚合计划保留独立物化边界；历史融合聚合计划仍拒绝倾斜拆分，具体适用条件见规划校验和[当前进展](development/README.md)。
+- 消费合并由 Coordinator 的 DAG 准备回调激活，recovery/execution_context 持久发布并重放 result-coalescing.plan；原 execution.plan 保留。Tracker/lifecycle 仅在整条修改链无尝试/输出时接纳新任务集合。当前已接单输入/成对合并、运行时右广播、单侧及双侧倾斜拆分和直接消费者引用展开，并持久重放有界多阶段决策链。新固定图不因 Join 后聚合额外切 Stage；任务专属片段未建立改写证明时保持原图，历史独立物化布局的 AQE 契约保留，具体适用条件见规划校验和[当前进展](development/README.md)。
 - 双侧 Join 规划同属 master/planning，Coordinator 按局部 Join 子树输入端口取得左右 Materialization；journal v3 分别核对两侧 generation/Attempt，并在恢复时从两组原回执重放，继续读取单源 v1/v2。
 - 广播来源证明由公共 Remote v7 携带索引/摘要，master 从 Broadcast 端口和 OutputTracker 派生；恢复核对原计划读取种类与选中回执。worker/shuffle_io 的 BroadcastInputCache 负责经校验 payload 的并发归并、字节/条目预算和租约，WorkerServer 按既有查询围栏回收；通用 transport 不解释广播或输出权威。
 - `master/{query_service,coordinator}.hpp`：保留查询接纳、执行、取消及结果接口；`materialization.hpp` 保留已选择输出的有效性与引用状态。
@@ -176,3 +176,9 @@ LocalPlan 的输入继续由 WorkerServer 准备文件或固定 URI，`LocalInpu
 NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Registry valid 围栏识别注册过期/替换，direct endpoint 通过独立周期健康探测识别实例更换或连续不可达。TaskSchedulerQuery 在全局宿主推进时按 endpoint/incarnation/registration 去重失效通知，在推进任务集前撤销未完成 TaskSet 中该节点已选中的非持久分区，继续保留未知终止的资源占用语义。DAGScheduler 将通知交给 Coordinator，后者批量撤销 Tracker 和待交接的完整 Attempt、写持久失效记录；DAG 从未完成结果向上寻找缺失依赖，完成下游不因上游文件丢失而失效。已确认远端表发布不参与 Worker 输出撤销。该切片仅编译/静态检查，未运行测试，见[实现记录](work-items/worker-output-loss.md)。
 
 本次 main 组合保留 DAGScheduler 的阶段裁决和 StageExecutionState 持久轮次守卫。StageOutputTracker 是 OutputTracker/ShuffleManager 的窄交接外观，不再保存 available/completed 等第二份有效结果账本；pending 只覆盖围栏回调至 DAG 事件之间。Worker 摘要 RPC 使用 20，避开通用 transport 进程信息 18 和资源管理 19。生命周期的父依赖检查在 begin 时执行；已经验收的下游输出不会因为上游后续失联而被否定。
+
+## Dataset/RDD 框架收敛
+
+`plan/dataset.hpp` 是无执行分区的表式数据定义；`plan/rdd.hpp` 是执行分区、依赖、源 Split 和记录描述。两者都不拥有运行状态。`master/planning/graph_builder.hpp` 只构建数据转换，`rdd.cpp` 执行数据图到分区图的规划，`compute_graph.cpp` 生成 Stage/Task；旧图编译分支和构造接口已删除，调用方和测试同步迁移。
+
+`protocol/local_plan.cpp` 负责计算合法性，不要求受检查节点必须成为 Stage 输出。`worker/local_plan.cpp::execute_local_output` 在 Task 内保证中间验收，`task_execution.cpp` 仍统一负责全部必需输出与原子发布。`PlanTask::local_plan` 和 `PlanInputPort::read_group` 由保存计划 v10/v9 承接；Task 派发继续通过 `plan_task_spec`，不另建执行协议或恢复权威。证据及局限见[本轮交付](work-items/dataset-rdd-framework.md)。

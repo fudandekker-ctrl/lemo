@@ -33,9 +33,11 @@ class Proxy:
                     with socket.create_connection((owner.target[0],int(owner.target[1])),timeout=5) as upstream:
                         upstream.sendall(header+body);reply=receive(upstream,13);payload=receive(upstream,struct.unpack('!Q',reply[5:])[0])
                     with owner.lock:
-                        owner.requests.append((kind,body,payload));drop=owner.drops.get(kind,0)>0
+                        owner.requests.append((kind,body,payload))
+                        pending=kind=='fetch_batch' and payload.startswith(b'CSPARK_RESULT_PENDING ')
+                        drop=owner.drops.get(kind,0)>0 and not pending
                         if drop:owner.drops[kind]-=1
-                        callback=owner.callback if kind==owner.callback_kind else None
+                        callback=owner.callback if kind==owner.callback_kind and not pending else None
                         if callback:owner.callback=None
                     if callback:callback()
                     if not drop:self.request.sendall(reply+payload)
@@ -108,25 +110,25 @@ def main():
         assert query('EXECUTE fixed')==[['30']]
         assert query('EXECUTE fixed')==[['99']]
         # Lost Submit response retries exactly one owned identity and plan.
-        mark=proxy.arm('submit_plan');assert query('SELECT SUM(amount) AS total FROM business.lake')==[['99']]
-        submits=proxy.matching(mark,'submit_plan');assert len(submits)==2 and submits[0][1]==submits[1][1],submits
+        mark=proxy.arm('submit_cursor_plan');assert query('SELECT SUM(amount) AS total FROM business.lake')==[['99']]
+        submits=proxy.matching(mark,'submit_cursor_plan');assert len(submits)==2 and submits[0][1]==submits[1][1],submits
         # Lost Fetch response retries the same cursor/sequence, never skips rows.
         mark=proxy.arm('fetch_batch');assert query('SELECT amount,key,label FROM business.lake')==[['99','9','new']]
-        batches=proxy.matching(mark,'fetch_batch');assert len(batches)>=2 and batches[0][1]==batches[1][1] and batches[0][2]==batches[1][2]
+        batches=[entry for entry in proxy.matching(mark,'fetch_batch') if not entry[2].startswith(b'CSPARK_RESULT_PENDING ')];assert len(batches)>=2 and batches[0][1]==batches[1][1] and batches[0][2]==batches[1][2]
         # Both Submit responses lost: PG reports unknown connection outcome and
         # cleanup fences that same ID, then the remote lease removes any residue.
-        mark=proxy.arm('submit_plan',2);_,errors,_,_=client.query('SELECT COUNT(*) AS n FROM business.lake')
+        mark=proxy.arm('submit_cursor_plan',2);_,errors,_,_=client.query('SELECT COUNT(*) AS n FROM business.lake')
         assert errors and errors[0]['C']=='08006',errors;empty_registry();assert query('SELECT 1')==[['1']]
-        submits=proxy.matching(mark,'submit_plan');assert len(submits)==2 and submits[0][1]==submits[1][1]
+        submits=proxy.matching(mark,'submit_cursor_plan');assert len(submits)==2 and submits[0][1]==submits[1][1]
         # Cancel while Submit has been accepted but its reply is still unknown.
         accepted=threading.Event();release=threading.Event()
         def hold_response():accepted.set();assert release.wait(3)
-        with proxy.lock:proxy.callback_kind='submit_plan';proxy.callback=hold_response
-        mark=proxy.arm('submit_plan')
+        with proxy.lock:proxy.callback_kind='submit_cursor_plan';proxy.callback=hold_response
+        mark=proxy.arm('submit_cursor_plan')
         client.socket.sendall(packet(b'Q',b'SELECT COUNT(*) AS n FROM business.lake\0'))
         assert accepted.wait(3);client.cancel();time.sleep(.05);release.set()
         _,errors,_,_=client.read_until(b'Z');assert errors and errors[0]['C']=='57014',errors;empty_registry()
-        assert len(proxy.matching(mark,'submit_plan'))==1
+        assert len(proxy.matching(mark,'submit_cursor_plan'))==1
         # Completion race: master already fetched a successful result, while PG
         # is still cancellable waiting for that batch's native-protocol response.
         completed=threading.Event();release=threading.Event()
@@ -141,7 +143,7 @@ def main():
         renamed=pa.schema([pa.field('amount',pa.int64()),pa.field('key',pa.int32()),pa.field('title',pa.string(),nullable=False)])
         table.overwrite(pa.Table.from_pylist([{'amount':7,'key':7,'title':'renamed'}],schema=renamed));commit('rename',2,table.metadata_location)
         mark=len(proxy.requests);_,errors,_,_=client.query('EXECUTE fixed');assert errors and errors[0]['C']=='0A000',errors
-        assert not proxy.matching(mark,'submit_plan');empty_registry()
+        assert not proxy.matching(mark,'submit_cursor_plan');empty_registry()
         query('ALTER FOREIGN TABLE business.lake RENAME COLUMN label TO title; DEALLOCATE fixed')
         assert query('SELECT SUM(amount) AS total FROM business.lake')==[['7']]
         assert query('SELECT key,title FROM business.lake')==[['7','renamed']]

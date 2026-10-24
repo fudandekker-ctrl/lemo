@@ -33,6 +33,9 @@ struct PlanInputPort {
     std::vector<uint32_t> inputs;
     PartitionReadKind kind = PartitionReadKind::Source;
     uint32_t exchange = 0;
+    // Cloned local input ports can consume disjoint pieces of one RDD
+    // dependency. Coverage and ownership apply to the original dependency.
+    std::optional<uint32_t> read_group = {};
 };
 enum class ExchangeKind { Hash, Broadcast, Gather };
 struct PlanExchange {
@@ -49,6 +52,9 @@ struct PlanTask {
     uint32_t left_input_count = 0;
     std::vector<PlanInputPort> input_ports = {};
     std::vector<TaskOutputPort> output_ports = {};
+    // A partition mapping may produce a different fragment shape while keeping
+    // the Stage's output contracts. Most tasks share the Stage template.
+    std::optional<LocalPlan> local_plan = {};
 };
 struct PlanStage {
     uint32_t id = 0;

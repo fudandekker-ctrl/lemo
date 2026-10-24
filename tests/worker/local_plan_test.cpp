@@ -401,6 +401,28 @@ int main() {
         aggregate.children = {30}; aggregate.schema = {{92, "total", {TypeKind::Decimal, 38, 0}, true}};
         aggregate.aggregates = {{LocalAggregateKind::Sum, column(0, join.schema[0])}};
         plan.nodes = {aggregate, right, join, left}; plan.outputs = {{5, 30, true}, {9, 40, true}};
+        // A downstream false predicate cannot hide an invalid intermediate
+        // aggregate. Acceptance happens inside the Task, without a Stage cut.
+        {
+            const auto huge_file=directory/"checked-overflow.parquet";
+            executor.query("COPY (SELECT 60000000000000000000000000000000000000::DECIMAL(38,0) v FROM range(2)) TO "+sql_string(huge_file.string())+" (FORMAT PARQUET)");
+            const Schema huge{{1,"v",{TypeKind::Decimal,38,0},true}};
+            LocalPlan checked;checked.inputs={{0,huge}};
+            LocalPlanNode scan;scan.schema=huge;
+            LocalPlanNode sum;sum.id=1;sum.kind=LocalNodeKind::Aggregate;sum.children={0};
+            sum.schema={{2,"s",{TypeKind::Decimal,38,0},true}};
+            sum.aggregates={{LocalAggregateKind::Sum,column(0,huge[0])}};
+            LocalPlanNode hide;hide.id=2;hide.kind=LocalNodeKind::Filter;hide.children={1};hide.schema=sum.schema;
+            hide.predicate=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false,0,0,{}, {},0,{}});
+            checked.nodes={scan,sum,hide};checked.outputs={{0,2,true}};
+            TaskSpec rejected;rejected.identity={"checked-overflow",0,0,0};rejected.operation=TaskOperation::LocalPlan;
+            rejected.local_plan=checked;rejected.inputs={{huge_file,fs::file_size(huge_file)}};
+            rejected.input_ports={{0,{0}}};rejected.output_ports={{0,OutputLayout::Single,1,0,0}};
+            rejected.output_directory=directory/"checked-overflow-output";
+            bool failed=false;try {execute_task(rejected,&executor);}catch(const std::exception &error){failed=std::string(error.what()).find("exceeds declared DECIMAL precision")!=std::string::npos;}
+            require(failed && !fs::exists(rejected.output_directory) && !fs::exists(rejected.output_directory.string()+".tmp"),"hidden intermediate overflow published output or leaked files");
+            executor.query("SELECT 1");
+        }
         const auto decoded = decode_local_plan(encode_local_plan(plan));
         {
             RemoteTask broadcast;

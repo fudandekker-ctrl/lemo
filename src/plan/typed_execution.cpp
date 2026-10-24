@@ -114,7 +114,7 @@ TaskSpec plan_task_spec(const ExecutionPlan &plan, const PlanStage &stage, const
     const TaskIdentity &identity, const std::filesystem::path &directory) {
     TaskSpec spec; spec.identity = identity; spec.operation = stage.operation; spec.output_directory = directory;
     if (stage.operation == TaskOperation::LocalPlan) {
-        spec.local_plan = stage.local_plan; spec.output_ports = task.output_ports;
+        spec.local_plan = task.local_plan ? task.local_plan : stage.local_plan; spec.output_ports = task.output_ports;
         for (const auto &port : task.input_ports) spec.input_ports.push_back({port.port, port.inputs});
     } else {
         spec.local_sql = stage.local_sql; spec.partition_count = plan.partition_count;
@@ -139,7 +139,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
             sink->dataset_input==DatasetInputKind::None && !sink->explicit_read_sets && sink->partition_key.empty() &&
             sink->right_input_schema.empty(), "invalid typed table sink");
         const auto &task=sink->tasks.front();require(!task.inputs.empty() && !task.left_input_count && !task.output_partition &&
-            task.input_ports.empty() && task.output_ports.empty(), "invalid table sink task");
+            task.input_ports.empty() && task.output_ports.empty() && !task.local_plan, "invalid table sink task");
         require(task.inputs.front().producer.has_value(), "table sink requires selected producer blocks");
         const auto first=*task.inputs.front().producer;
         ExecutionPlan prefix=plan;prefix.stages.erase(prefix.stages.begin()+std::distance(plan.stages.begin(),sink));
@@ -176,6 +176,16 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
         for (const auto &task : stage.tasks) {
             require(!task.output_partition && !task.left_input_count && tasks.emplace(std::make_pair(stage.id,task.id), &task).second, "legacy task fields/duplicate task");
             validate_task_spec(plan_task_spec(plan,stage,task,{"validate",stage.id,task.id,0},"/validate"));
+            if(task.local_plan) {
+                const auto &fragment=*task.local_plan;
+                require(fragment.outputs.size()==stage.local_plan->outputs.size(),"task fragment output count");
+                for(const auto &output:fragment.outputs) {
+                    auto contract=std::find_if(stage.local_plan->outputs.begin(),stage.local_plan->outputs.end(),[&](const auto &o){return o.id==output.id;});
+                    require(contract!=stage.local_plan->outputs.end() && contract->required==output.required,"task fragment output requirement");
+                    auto node=std::find_if(fragment.nodes.begin(),fragment.nodes.end(),[&](const auto &n){return n.id==output.node;});
+                    require(node!=fragment.nodes.end() && node->schema==stage_output_schema(stage,output.id),"task fragment output Schema");
+                }
+            }
             total_inputs += task.inputs.size();
             for (const auto &output : task.output_ports) total_blocks += output.layout == OutputLayout::Hash ? output.buckets : 1;
             require(total_blocks <= 100000 && total_inputs <= 100000, "physical graph metadata limit");
@@ -207,18 +217,22 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
     for (const auto &stage : plan.stages) {
         // Per logical input port: shuffled buckets belong to exactly one task;
         // each assigned bucket includes all producers. Broadcast repeats all.
-        std::map<uint32_t,std::set<Block>> read_blocks;
-        std::map<uint32_t,std::pair<uint32_t,uint32_t>> parent_ports;
-        std::map<uint32_t,PartitionReadKind> read_kinds;
-        std::map<std::pair<uint32_t,uint32_t>,uint32_t> bucket_owners;
+        using ReadKey=std::pair<bool,uint32_t>;
+        std::map<ReadKey,std::set<Block>> read_blocks;
+        std::map<ReadKey,std::pair<uint32_t,uint32_t>> parent_ports;
+        std::map<ReadKey,PartitionReadKind> read_kinds;
+        std::map<std::pair<ReadKey,uint32_t>,uint32_t> bucket_owners;
         for (const auto &task : stage.tasks) for (const auto &port : task.input_ports) {
+            require(!port.read_group || port.kind!=PartitionReadKind::Source,"source cannot alias dependency reads");
+            const auto logical_port=std::make_pair(bool(port.read_group),port.read_group.value_or(port.port));
             require(port.kind == PartitionReadKind::Source || port.kind == PartitionReadKind::Narrow || port.kind == PartitionReadKind::Shuffle ||
                 port.kind == PartitionReadKind::Broadcast || port.kind == PartitionReadKind::Gather ||
                 port.kind == PartitionReadKind::SkewProbe || port.kind == PartitionReadKind::SkewBuild ||
                 port.kind == PartitionReadKind::SkewPairLeft || port.kind == PartitionReadKind::SkewPairRight, "unknown read kind");
-            auto read_kind = read_kinds.emplace(port.port,port.kind);
+            auto read_kind = read_kinds.emplace(logical_port,port.kind);
             require(read_kind.second || read_kind.first->second == port.kind, "inconsistent input read kind");
-            const auto schema = std::find_if(stage.local_plan->inputs.begin(),stage.local_plan->inputs.end(),[&](const auto &p) { return p.id == port.port; });
+            const auto &fragment=task.local_plan ? *task.local_plan : *stage.local_plan;
+            const auto schema = std::find_if(fragment.inputs.begin(),fragment.inputs.end(),[&](const auto &p) { return p.id == port.port; });
             std::set<Block> task_blocks;
             for (auto index : port.inputs) {
                 const auto &input = task.inputs.at(index);
@@ -237,7 +251,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 require(schema->schema == stage_output_schema(parent,ref.port), "edge schema mismatch");
                 const auto &available = emitted(ref.stage_id,ref.port);
                 require(available.count({ref.task_id,ref.port,ref.partition}), "producer does not emit requested block");
-                auto parent_port = parent_ports.emplace(port.port,std::make_pair(ref.stage_id,ref.port));
+                auto parent_port = parent_ports.emplace(logical_port,std::make_pair(ref.stage_id,ref.port));
                 require(parent_port.second || parent_port.first->second == std::make_pair(ref.stage_id,ref.port), "one input port mixes datasets");
                 require(task_blocks.emplace(ref.task_id,ref.port,ref.partition).second, "duplicate block within input port");
                 dependencies[stage.id].insert(ref.stage_id);
@@ -250,18 +264,18 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                         (port.kind == PartitionReadKind::Broadcast && (kind == ExchangeKind::Broadcast || kind == ExchangeKind::Hash)) ||
                         (port.kind == PartitionReadKind::Gather && kind == ExchangeKind::Gather), "read/exchange kind mismatch");
                     if (port.kind == PartitionReadKind::Shuffle) {
-                        auto owner = bucket_owners.emplace(std::make_pair(port.port,ref.partition),task.id);
+                        auto owner = bucket_owners.emplace(std::make_pair(logical_port,ref.partition),task.id);
                         require(owner.second || owner.first->second == task.id, "shuffle bucket split across consumers");
                     }
                 }
             }
             if (port.kind == PartitionReadKind::Broadcast || port.kind == PartitionReadKind::Gather) {
-                auto parent = parent_ports.at(port.port);
+                auto parent = parent_ports.at(logical_port);
                 require(task_blocks == emitted(parent.first,parent.second), "incomplete broadcast/gather read");
                 require(port.kind != PartitionReadKind::Gather || stage.tasks.size() == 1, "gather needs one consumer");
             }
             for (const auto &block : task_blocks) {
-                bool inserted = read_blocks[port.port].insert(block).second;
+                bool inserted = read_blocks[logical_port].insert(block).second;
                 require(inserted || (port.kind != PartitionReadKind::Shuffle && port.kind != PartitionReadKind::Narrow && port.kind != PartitionReadKind::SkewProbe), "repeated narrow/shuffle block");
             }
         }

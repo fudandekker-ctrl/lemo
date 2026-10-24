@@ -673,36 +673,28 @@ int main() {
         tracker_table_handoff();
         const Schema schema{{1, "key", {}, true}, {2, "value", {}, true}};
         const std::vector<PlanInput> inputs{{"/tmp/source-a.parquet", {}}, {"/tmp/source-b.parquet", {}}};
-        auto map = source_dataset(7, schema, schema, "SELECT * FROM input", inputs, "key");
-        auto merge = dependent_dataset(11, map, DependencyKind::HashExchange, 4, schema, "SELECT * FROM input");
-        auto project = dependent_dataset(19, merge, DependencyKind::Narrow, 4, schema, "SELECT * FROM input");
-        DatasetGraph graph{{}, 4, PartitionRule::DuckDBHash, {project, map, merge}, 19};
-        const auto plan = compile_dataset_graph(graph);
-        const auto distribution = dataset_properties(graph, 7);
-        check(distribution.output == DistributionKind::Hash && distribution.buckets == 4 &&
-            distribution.physical_blocks == 8 && distribution.hash_key == "key" && distribution.ordering.empty());
-        check(dataset_properties(graph, 11).output == DistributionKind::Unknown);
-        check(validate_plan(plan) == std::vector<uint32_t>({7, 11, 19}));
-        check(plan.stages[2].tasks.size() == 4 && plan.stages[2].tasks[3].inputs.size() == 2);
-        check(encode_plan(decode_plan(encode_plan(plan, "dataset-test"), "dataset-test"), "dataset-test") ==
-            encode_plan(plan, "dataset-test"));
-        auto coalesced = dependent_dataset(11, map, DependencyKind::HashExchange, 4, schema,
-            "SELECT * FROM input", {{0, 2}, {1, 3}});
-        const auto coalesced_plan = compile_dataset_graph({{}, 4, PartitionRule::DuckDBHash, {map, coalesced}, 11});
-        check(coalesced_plan.stages[1].tasks.size() == 2 && coalesced_plan.stages[1].tasks[0].inputs.size() == 4);
-        check(encode_plan(coalesced_plan, "q").find("CSPARK_EXECUTION_PLAN 2") == 0);
-        check(decode_plan(encode_plan(coalesced_plan, "q"), "q").stages[1].explicit_read_sets);
-        auto split = coalesced_plan;
-        std::swap(split.stages[1].tasks[0].inputs[0], split.stages[1].tasks[1].inputs[0]);
-        rejects([&] { validate_plan(split); });
-        auto incomplete = coalesced_plan;
-        incomplete.stages[1].tasks[0].inputs.pop_back();
-        rejects([&] { validate_plan(incomplete); });
-        rejects([&] { dependent_dataset(11, map, DependencyKind::HashExchange, 4, schema,
-            "SELECT * FROM input", {{0, 1}, {1, 2, 3}}); });
-        auto gather_hash = dependent_dataset(11, map, DependencyKind::Gather, 4, schema, "SELECT * FROM input");
-        check(compile_dataset_graph({{}, 4, PartitionRule::DuckDBHash, {map, gather_hash}, 11})
-            .stages[1].tasks[0].inputs.size() == 8);
+        // Saved legacy execution plans remain decodable, but no second graph
+        // compiler exists. Build the historical tracker fixture explicitly.
+        ExecutionPlan coalesced_plan;coalesced_plan.partition_count=4;
+        coalesced_plan.partition_rule=PartitionRule::DuckDBHash;coalesced_plan.result_stage=11;
+        PlanStage map;map.id=7;map.operation=TaskOperation::HashProject;map.input_schema=schema;
+        map.output_schema=schema;map.local_sql="SELECT * FROM input";map.partition_key="key";map.dataset_input=DatasetInputKind::Source;
+        for(uint32_t i=0;i<inputs.size();++i)map.tasks.push_back({i,{inputs[i]},0,0});
+        PlanStage merge;merge.id=11;merge.operation=TaskOperation::ScanProject;merge.input_schema=schema;
+        merge.output_schema=schema;merge.local_sql="SELECT * FROM input";
+        merge.dataset_input=DatasetInputKind::HashExchange;merge.explicit_read_sets=true;
+        for(uint32_t i=0;i<2;++i) {
+            PlanTask task;task.id=i;task.output_partition=i;
+            for(uint32_t producer=0;producer<2;++producer)for(uint32_t bucket:{i,i+2})
+                task.inputs.push_back({{},ProducerPartition{7,producer,bucket}});
+            merge.tasks.push_back(task);
+        }
+        coalesced_plan.stages={map,merge};validate_plan(coalesced_plan);
+        check(encode_plan(decode_plan(encode_plan(coalesced_plan,"q"),"q"),"q")==encode_plan(coalesced_plan,"q"));
+        auto split=coalesced_plan;std::swap(split.stages[1].tasks[0].inputs[0],split.stages[1].tasks[1].inputs[0]);
+        rejects([&]{validate_plan(split);});
+        auto incomplete=coalesced_plan;incomplete.stages[1].tasks[0].inputs.pop_back();
+        rejects([&]{validate_plan(incomplete);});
         MaterializationState runtime(coalesced_plan, "q", std::string(64, 'a'));
         std::vector<ResultManifest> selected;
         for (uint32_t task = 0; task < 2; ++task) {
@@ -734,23 +726,33 @@ int main() {
         auto bad_contract = coalesced_plan;
         bad_contract.stages[1].dataset_input = DatasetInputKind::Gather;
         rejects([&] { decode_plan(encode_plan(bad_contract, "q"), "q"); });
-        auto broken = graph;
-        broken.datasets[2].partitions[0].inputs.pop_back();
-        rejects([&] { compile_dataset_graph(broken); });
-        broken = graph;
-        broken.datasets[2].partitions[0].inputs[0].producer->partition = 1;
-        rejects([&] { compile_dataset_graph(broken); });
-        broken = graph; broken.datasets[2].dependencies.clear();
-        rejects([&] { compile_dataset_graph(broken); });
-        rejects([&] { dependent_dataset(12, map, DependencyKind::Narrow, 4, schema, "SELECT * FROM input"); });
-        auto plain = source_dataset(1, schema, schema, "SELECT * FROM input", inputs);
-        auto global = dependent_dataset(2, plain, DependencyKind::Gather, 4, schema, "SELECT * FROM input");
-        check(dataset_properties({{}, 4, PartitionRule::FileRoundRobin, {plain, global}, 2}, 2).output == DistributionKind::Single);
-        const auto gathered = compile_dataset_graph({{}, 4, PartitionRule::FileRoundRobin, {plain, global}, 2});
-        check(gathered.stages.back().tasks.size() == 1 && gathered.stages.back().tasks[0].inputs.size() == 2);
-        rejects([&] { dependent_dataset(2, plain, DependencyKind::HashExchange, 4, schema, "SELECT * FROM input"); });
-        auto empty = source_dataset(1, schema, schema, "SELECT * FROM input", {{{}, {}, {}, true}});
-        check(compile_dataset_graph({{}, 1, PartitionRule::FileRoundRobin, {empty}, 1}).stages[0].tasks[0].inputs[0].empty);
+        // Data definitions are independent of source splitting and RDD domains.
+        DatasetGraph data;
+        data.datasets={{1,schema,TableDefinition({"/tmp/source-a.parquet","/tmp/source-b.parquet"},schema)},
+            {2,schema,{}},{3,schema,{}}};data.result_dataset=3;
+        LocalPlan identity;identity.inputs={{0,schema}};
+        LocalPlanNode input;input.schema=schema;identity.nodes={input};identity.outputs={{0,0,true}};
+        data.operators={{1,identity,{{1,0,DataDistribution::Hash,1}},{{0,2}}},
+            {2,identity,{{2,0,DataDistribution::Preserve,0}},{{0,3}}}};
+        validate_dataset_graph(data);
+        const auto rdds=plan_rdds(data,4);
+        check(rdds.rdds.size()==3 && rdds.rdds[0].source_partitions.size()==2 && rdds.rdds.back().partitions.size()==4);
+        check(rdds.rdds.back().dataset_id==3 && data.datasets[0].source->files.size()==2);
+        const auto planned=compile_rdd_graph(rdds);
+        check(planned.stages.size()==2 && planned.stages[0].tasks.size()==4);
+        // Changing execution parallelism leaves the table-style data graph intact.
+        check(plan_rdds(data,2).rdds.back().partitions.size()==2);
+        auto bad_data=data;bad_data.operators[1].inputs[0].dataset_id=3;
+        rejects([&]{plan_rdds(bad_data);});
+        bad_data=data;bad_data.datasets[1].schema[0].name="wrong";
+        rejects([&]{plan_rdds(bad_data);});
+        auto bad_rdd=rdds;bad_rdd.operators[0].inputs[0].partition_map={{0,{0,1}},{1,{1,2,3}},{2,{2}},{3,{3}}};
+        rejects([&]{compile_rdd_graph(bad_rdd);});
+        bad_rdd=rdds;bad_rdd.rdds.back().partitions={9};
+        rejects([&]{compile_rdd_graph(bad_rdd);});
+        data.datasets[0].source=TableDefinition({},schema);data.datasets[0].source->empty_source=true;
+        const auto empty_plan=compile_rdd_graph(plan_rdds(data,2));
+        check(std::any_of(empty_plan.stages.begin(),empty_plan.stages.end(),[](const auto &stage){return stage.tasks[0].inputs[0].empty;}));
         std::cout << "PASS dataset dependency expansion and validation\n";
         return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }

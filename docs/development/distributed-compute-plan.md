@@ -1,103 +1,45 @@
-# 分布式计算模块整体实施计划
+# 分布式计算框架收敛计划
 
-更新日期：2026-10-23。现状基线：`8d8d696`，分支 `codex/spark-scheduling`。本文是开发路线及验收计划，不是第二份架构设计；职责、状态归属与跨角色契约以[总体设计](../design/README.md)为准。后续切片在启动时核对代码并细化任务，不因列入本文而自动获得实施授权。
+更新日期：2026-10-24。源码核对基线 main `8d4ab25`。本文记录实现差距与工作分解，目标定义以[总体设计第 9 节](../design/README.md#91-分布式计算模型已确认决策)为唯一权威。本次已进入代码实施：两层定义、单一图规划、依赖驱动 Stage、任务内验收与保存格式已实现，构建及聚焦验证见[交付记录](../work-items/dataset-rdd-framework.md)。下表是改造前源码的职责映射，不是当前仍保留两种模型的声明。
 
-## 1. 目标与完成口径
+## 1. 当前结论
 
-将批处理分布式执行管理尽量按 Spark v4.0.1 原有代码结构、对象分工和控制流程移植为 C++；节点内计算复用固定 DuckDB v1.4.3。保留现有注册围栏、共享资源账本、检查点、取消和表输出发布能力。适配差异必须逐项记录，不能只复用类名就宣称完成移植。
+现有计算框架已具备依赖图、端口、Stage/Task、共享调度、输出选择、失败重算和恢复。改造前没有独立 RDD 定义，Dataset 混有表式数据与分区计算职责；现已分离。收敛为 Dataset → RDD → Stage/Task 的单一链路，算子、类型、前端、Catalog 与存储仅按接入需要调整；AQE、缓存、流水化、性能优化不作为本轮主线。
 
-目标不包括 Spark JVM、Catalyst、用户 RDD/DataFrame API 或 Streaming。PG 编译、Catalog/TM 有自己的模块计划；本计划只维护它们与执行层的交接。AQE 与缓存暂缓，公平调度、推测执行、自动扩缩容、HA 不作为基础阶段前置。
+## 2. 源码职责映射
 
-完成口径分三层，不使用无依据的完成百分比：
-
-| 层次 | 条件 | 当前判断 |
+| 当前源码 | 当前职责及混合点 | 收敛去向 |
 |---|---|---|
-| 可运行原型 | 正常执行、并行分支、故障恢复与结果正确性有证据 | 已具备受限闭环 |
-| 基础移植闭环 | 规划、DAG、任务调度、输出跟踪、Shuffle 与 DuckDB 交接各有明确对应和验收 | 未完成 |
-| 运行成熟度 | 固定制品在 Linux、物理多机、规模和持续故障下有正确性与资源证据 | 未验证，不能外推 Spark 成熟度 |
+| `plan/logical.hpp`、`plan/bound_plan.hpp` | 上层已绑定来源、Schema 与转换语义；入口形状受限 | 作为现有上层接入，转换到统一 Dataset 数据图，不在本轮扩展 SQL 或算子 |
+| `plan/dataset.hpp::PartitionedDataset` | Schema 与来源、执行分区、旧 operation/local_sql 等字段共处 | 数据身份/Schema/来源归 Dataset；执行分区/固定 Split 归 RDD；移除双形态核心表示 |
+| `DatasetOperator` | 局部可执行计划、输入依赖、数据输出端口混合 | 数据转换端口归 Dataset 图；可执行片段及分区依赖归 RDD 图；保留两层关联 |
+| `DatasetDependency`、`ParentPartitionMapping` | 依赖父 Dataset，parents 在不同模式指父分区或桶 | 改为父 RDD 依赖，显式区分分区映射与交换读取，不与实际块位置混用 |
+| `DatasetExchange` | 分布转换、键与桶布局 | RDD 规划的显式 Exchange/依赖契约，独立于具体算子实现 |
+| `master/planning/graph_builder.hpp` | 在 source() 立即做文件分组和范围拆分，在 apply() 固定执行分区 | 拆开 Dataset 构造与 Dataset→RDD 规划；来源拆分只在后者生成 |
+| `master/planning/{bound_plan,logical,bound_aggregation}.cpp` | 数据语义转换直接生成分区图，聚合可展开局部/合并节点 | 接入单一规划链路，保存数据转换到分区计算的映射，不要求一对一 |
+| `master/planning/compute_graph.cpp` | 构造 Stage，直接检查 Aggregate/InnerJoin/多输出/验收要求切边界 | 从 RDD 依赖划分 Stage；节点内语义验收回归执行适配 |
+| `master/planning/dataset.cpp` | AQE、来源分组、旧图编译同时存在；compile_dataset_graph 按 v1/v2 分支 | 基础规划与 AQE 职责分开；迁移现有调用后删除旧图编译路径，不新增长期兼容模型 |
+| `plan/plan.hpp`、`protocol/task.hpp` | 固定 Stage/Task 与类型化局部计划已有，仍混专用任务字段 | 通用执行定义承接 RDD 片段、端口和输出契约；迁移专用字段消费者后统一 |
+| `master/{query,scheduling,recovery}` | 定义、运行轮次、Attempt、输出与检查点已有分工 | 复用身份、调度和输出权威，调整计划交接；不重建第二套调度或恢复 |
 
-## 2. 当前整体视图
+改造前的 v1/v2 图不是同一主路径上的 Dataset/RDD 两层：`compile_dataset_graph` 在两种编译器中择一。正常 bound/logical 入口走 v2；v1 仍被 `source_dataset`/`dependent_dataset` 及 dataset 测试调用。迁移这些消费者后统一编译路径，不能将两种版本分别改名就宣称分层完成。
 
-```mermaid
-flowchart TB
-    P[PG 自有计划] --> G[Dataset / Dependency / Stage / Task 规划]
-    G --> D[DAGScheduler]
-    D --> T[TaskSchedulerImpl / TaskSetManager]
-    T --> B[SchedulerBackend / 共享资源账本]
-    B --> W[Worker / DuckDB]
-    W --> O[输出登记与 Shuffle]
-    O --> D
-    O --> R[结果交付 / 清理 / 表输出交接]
-    O -.有效统计.-> A[AQE：暂缓]
-    A -.下游调整.-> G
-```
+## 3. 收敛顺序与验收
 
-| 边界 | 现有实现 | 主要差距 |
+以下是同一目标的实施分解；本轮实现及实际测试结果统一见交付记录，不扩展算子/类型。
+
+| 步骤 | 交付内容 | 必须证明 |
 |---|---|---|
-| 计算图与执行规划 | 类型化 Dataset/Operator、窄依赖、ShuffleDependency、Hash/Broadcast/Gather、Stage/Task | 逐项核对 Stage 边界、读取规格及任务生成；有功能不表示完整移植 |
-| DAG 与失败恢复 | S01 正常推进，S02 FetchFailed 事件、缺失任务重提、旧轮次围栏 | 已接 Worker 失效整批撤销和结果依赖驱动的补算，尚未运行验证，见[本次记录](../work-items/worker-output-loss.md)；未覆盖完整 ActiveJob、共享 Stage 和缓存依赖 |
-| 任务调度 | 单 Query 多 TaskSet；Attempt、取消、基础设施重试；跨 Query 共享 FIFO/Registry | 每 Query 一个 TaskScheduler；失败体系及资源事件路径仍有适配 |
-| Backend / 集群 | 注册心跳、启动实例隔离、原子预留、未知派发核对 | 同步 RPC 轮询；不等同 Spark 的全部资源 offer / 状态回报机制 |
-| 输出跟踪 | S03 查询级 OutputTracker 统一有效任务输出、位置/摘要/epoch，物化统计为内部派生视图 | 本地接口已落地，验证见 [S03](../work-items/S03-output-tracker.md)；不是独立 Tracker 服务或 Worker 缓存协议 |
-| Shuffle | S04 首片已接入 Manager/BlockResolver/Reader/Writer，保留 Parquet 和文件传输 | S05 已移除 Master 中间镜像，未运行本次测试；第三方替换、独立服务未实现，见 [S05](../work-items/S05-worker-exchange.md) |
-| Worker 计算 | 共享 DuckDB 实例、独立任务连接、类型化局部计划 | 输入准备、分区写入及额外物化成本需核对与测量 |
-| 结果与清理 | Master 侧最终 DuckDB 物化、批次游标、取消及释放 | 仍需明确不同 Exchange 的生命周期和数据所有权 |
-| 验证 | S02 最终完整 CTest 50/50，macOS ARM64 回环 | Linux 新路径、物理多机、规模、性能及持续故障未验证 |
+| Dataset/RDD 定义 | 明确两层身份、端口、来源、分区与 lineage；建立规划映射 | 数据图不含执行分区和运行状态；RDD 的记录描述由上层派生，不是第二份 Catalog |
+| 单一规划链路 | 现有 bound/logical 与手工图调用接入 Dataset→RDD→Stage；迁移 v1 消费者 | 同一输入只有一条核心编译路径；既有纯计算多输入/输出和分支关系保持 |
+| Stage 按依赖划分 | 窄依赖连续计算、Shuffle 边界与结果 Stage；明确 Broadcast 准备关系 | 新增或替换局部计算不要求 StagePlanner 识别其算子名；多输入/阻塞/多输出本身不切 Stage |
+| 执行语义交接 | 把原依赖物化的语义验收放入 Stage 内，统一 Task 输入输出 | 精度、NULL、必须暴露的错误、取消、完整发布不因融合丢失；未能等价承接前不删除旧保护 |
+| 固定图运行闭环 | 接既有调度、输出跟踪、恢复和查询终态 | 分支推进、缺失分区补算、旧 Attempt 隔离、取消、恢复均沿同一固定图；无旁路工作定义 |
 
-当前源码映射见[模块现状](../modules.md)。S01、S02 的“完成”只针对对应切片，不代表整行能力全部完成。
+先完成代码/文档/环境预检，迭代只跑影响范围聚焦检查。最终公共模型与跨模块契约变化影响广泛，按[测试规则](../testing.md)对最终制品做一次完整范围回归；注册预览与静态检查不算引擎验收。旧回环证据不外推 Linux、物理多机或容量。
 
-## 3. 实施顺序与验收
+## 4. 本轮保留与后置
 
-以下编号是后续切片的计划标识，尚未建立实施任务卡。S03 → S04 → S05 是优先主线；S06 在这些交接稳定后收敛调度差异；S07 验证最终基础制品。各阶段先形成聚焦证据，不等到最后才检查正确性。
+保留固定来源、类型化局部计划、DuckDB 计算、共享资源账本、Stage 轮次、Attempt、完整输出选择和取消/发布围栏。算子和类型作为扩展内容，不以增加 Join/GroupBy 形状验收框架。
 
-| 阶段 | 状态与交付边界 | 核心验收 |
-|---|---|---|
-| S01 基础正常调度 | 已提交 `1f0df14`；DAG → TaskScheduler → TaskSetManager → Backend | 独立 Stage 竞争、完成即推进下游；完整回归 50/50 |
-| S02 事件式依赖恢复 | 已提交 `8d8d696`；退役 Stage Attempt、精确失效、必要依赖重提 | 多消费者修复去重、迟到失败/成功围栏、取消禁止重提、兄弟继续运行；完整回归 50/50 |
-| S03 输出跟踪 | 本次完成；统一任务选择记录、块位置/摘要、完整阶段视图、epoch 与精确失效，见 [S03](../work-items/S03-output-tracker.md) | 同一输出只有一个有效选择；旧失败不撤销新输出；节点输出失效可定位；多个消费者共享登记并只补缺失任务 |
-| S04 Shuffle 控制与数据交接 | 接口首片已实现、仅构建/静态检查，按用户要求不运行测试；先接现有文件实现，见 [S04](../work-items/S04-shuffle-handoff.md) | 按 map/reduce 范围读取；空分区、重复读取、传输损坏、部分写入和 FetchFailed 正确；输出完整发布后才登记 |
-| S05 DuckDB 执行与输出生命周期 | 中间镜像移除及 Worker 元数据确认已实现、构建通过，未运行测试，见 [S05](../work-items/S05-worker-exchange.md)；其余输入/输出生命周期核对与运行验收待完成 | NULL/类型/精度与结果一致；取消释放资源；活跃消费者输出不被清理；实际测量额外物化、磁盘/网络/内存成本 |
-| S06 调度与 Backend 差异收敛 | 待启动；核对 Query/Job/Stage 关系、失败分类、资源 offer 和状态回报；确定常驻多 Query 的适配方式 | 跨 Query 竞争与取消隔离；重复/乱序事件；Worker 重启/失联及未知终止不超卖；明确保留与移植的每项差异 |
-| S07 基础移植整体验证 | 待启动；固定部署、负载、制品及故障矩阵 | Linux 与物理多机正确性、故障恢复、资源释放、容量和长时间运行；分别报告性能与正确性，不宣称完整 Spark 兼容 |
-
-### S03：先统一输出权威
-
-从现有 MaterializationState、Coordinator 的 completed/stage_outputs 及输入绑定逻辑抽取职责，避免再造一份平行权威状态。调度拥有 Attempt 选择，Tracker 登记已验收选择及可用位置，DAG 根据缺失输出决定恢复。持久检查点与 Tracker 的重建关系须明确。
-
-S04 保留 Parquet、文件 RPC、Master 镜像和 DuckDB 算法；S05 移除中间输出镜像，保留文件传输与 DuckDB 算法。Hash Shuffle 的输出跟踪与 Broadcast/Gather/最终结果分别建模，不能把所有 Exchange 直接当作 ShuffleMapStage。
-
-### S04—S05：形成完整数据链路
-
-S04 先用接口接住现有实现，明确 shuffle 注册、完整写入发布、块定位、读取范围、错误分类和释放。S05 已按用户要求移除中间镜像，接入 Worker 元数据确认、恢复与最终结果独立拉取；输出丢失恢复、结果交付和取消清理尚待运行验收，本次明确不跑测试。DuckDB 内部计算与缓冲管理优先复用，不移植 Spark JVM 算子。
-
-输出统计区分行数、文件字节、累计网络传输、磁盘占用和内存峰值。数据格式、传输协议或兼容策略变更在对应切片记录，不隐含于接口整理。
-
-### S06：明确常驻服务适配
-
-Spark Driver 的应用级作用域与本项目常驻多 Query Master 不完全相同。不能把跨 Query 合成一个 TaskScheduler 实例本身作为完成标准；先确定 Query/Job 所有权、资源竞争及隔离契约，再选择共享实例或保留适配结构，并列出相对 Spark 的差异。公平池、本地性和推测执行在基础正确性稳定后独立立项。
-
-## 4. 暂缓能力与扩展入口
-
-| 能力 | 启动前置条件 |
-|---|---|
-| AQE | 有效 Shuffle 统计与读取规格稳定，明确计划版本和在途任务边界；首个场景单独定范围 |
-| 缓存与共享 Stage | 先明确快照、输出引用、跨 Query 生命周期和回收；不从当前输出复用推导出缓存能力 |
-| 公平调度、本地性、推测执行 | 基础调度差异有清单，具备相应负载与故障验收 |
-| 自动扩缩容、HA | 单 Master 与物理多机验证后单独设计所有权与部署交接 |
-| SQL/Catalog/TM 扩展 | 由各模块独立授权；本模块只验证固定来源、取消、结果和有效待提交输出契约 |
-
-## 5. 源码对照与验证规则
-
-固定参考 Spark v4.0.1：[DAGScheduler](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala)、[TaskSchedulerImpl](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSchedulerImpl.scala)、[TaskSetManager](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/TaskSetManager.scala)、[MapOutputTracker](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/MapOutputTracker.scala)、[ShuffleManager](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/shuffle/ShuffleManager.scala)。后续任务记录对应方法、C++ 所有者、输入输出、保留差异及验收，不复制未使用的完整 Spark 子系统。
-
-每个切片按[测试选择规则](../testing.md)完成代码、文档和环境预检，对最终制品验收完整影响范围；开发期间仅运行聚焦测试，main 集成按该规则核对证据复用条件；有运行冲突、组合变化或不明确影响时最终全量一次。提交本身不触发全仓库回归；相关慢测试不因成本省略。模块归属/include 改动检查模块边界。环境/bootstrap 错误单列，不计作功能失败或成功。代码制品未变时不因文档提交重跑引擎测试。
-
-基础闭环验收包含正常多 Stage、多个分支及消费者、分区缺失、Worker 真实失效/重启、未知派发、迟到事件、取消、精度/NULL 和输出清理。性能验收另外固定数据量、分区数、节点配置及计量口径，不从测试通过推导性能优势。
-
-## 6. 当前交付与合并边界
-
-本分支包含 S01、S02 代码及本整体计划。S01/S02 已实现；S03 本次完成，完整回归与 HDFS 超时复验边界以其独立记录为准，S04 接口首片已实现但未测试，S05—S07 与扩展项仍为后续工作。本次计划提交不改变运行代码。
-
-S02 最终完整回归 50/50（660.11s），源码及主程序在回归期间未变；见[S01 验证](../work-items/S01-validation.json)、[S02 实现记录](../work-items/S02-event-recovery.md)及[S02 验证](../work-items/S02-validation.json)。证据限 macOS ARM64 回环多进程，不覆盖 Linux 新路径、物理多机、容量或性能。
-
-合并时保留现有提交顺序并核对主分支新变化；若解决冲突改变代码或构建制品，对合并后的最终制品按受影响范围重新验证。不得把后续计划标为已完成，也不要自动开始 S03。
+AQE 本轮后置，现有代码未删除、未停用、未扩展；后续适配不能绕过原计划版本和选择证明。流水化 P2—P5 保留为局部历史计划，不是当前默认优先级。完整历史移植和交付证据从[交付索引](../work-items/README.md)追溯，不沿用旧 S03—S07 排期。

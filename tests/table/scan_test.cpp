@@ -134,9 +134,9 @@ int main(int argc, char **argv) {
             collect_local_row_groups(empty_source);
             check(empty_source.file_row_groups.empty(),"empty bulk footer collection changed source");
             const auto binding = source_binding("small", discovered);
-            const auto graph = build_bound_graph(binding, {{"small",discovered}}, 2, JoinStrategy::Auto, {1,0,0});
+            const auto graph = build_bound_rdds(binding, {{"small",discovered}}, 2, JoinStrategy::Auto, {1,0,0});
             uint64_t covered = 0; size_t ranges = 0;
-            for (const auto &dataset : graph.datasets) for (const auto &partition : dataset.source_partitions)
+            for (const auto &dataset : graph.rdds) for (const auto &partition : dataset.source_partitions)
                 for (const auto &input : partition.inputs) {
                     check(input.range && input.range->begin==covered, "configured small scan did not use contiguous ranges");
                     covered=input.range->end;++ranges;

@@ -11,11 +11,11 @@ bool same_column(const Expression &a,const Expression &b) {
         a->relation_id==b->relation_id && a->column_id==b->column_id;
 }
 }
-DatasetGraph build_logical_graph(const LogicalPlan &logical,uint32_t partitions,JoinStrategy strategy,ScanPlanningOptions scan) {
+DatasetGraph build_logical_dataset(const LogicalPlan &logical,uint32_t partitions,JoinStrategy strategy,ScanPlanningOptions scan) {
     validate_logical_plan(logical);
     require(partitions>0 && partitions<=10000,"partition count outside 1..10000");
     require(strategy==JoinStrategy::Shuffle || strategy==JoinStrategy::BroadcastRight || strategy==JoinStrategy::Auto,"invalid Join strategy");
-    GraphBuilder builder(scan);
+    GraphBuilder builder;
     std::vector<uint32_t> sources;
     for(const auto &relation:logical.relations)sources.push_back(builder.source(relation.definition,relation.definition.schema));
     std::string decision;
@@ -23,7 +23,9 @@ DatasetGraph build_logical_graph(const LogicalPlan &logical,uint32_t partitions,
         strategy=JoinStrategy::Shuffle;decision="auto: shuffle (no join)";
         if(logical.join_condition) {
             const auto &right=logical.relations[1].definition;
-            const auto probes=std::min<uint64_t>(partitions,builder.dataset(sources[0]).logical_partitions.size());
+            DatasetGraph probe;probe.datasets={builder.dataset(sources[0])};probe.result_dataset=sources[0];
+            const auto probe_rdds=plan_rdds(probe,partitions,scan);
+            const auto probes=std::min<uint64_t>(partitions,probe_rdds.rdds.front().partitions.size());
             decision="auto: shuffle (right statistics unavailable)";
             if(right.statistics) {
                 const auto &stats=*right.statistics;
@@ -53,24 +55,18 @@ DatasetGraph build_logical_graph(const LogicalPlan &logical,uint32_t partitions,
             node.schema.push_back(output);node.expressions.push_back(column(field,side));fields.emplace(std::make_pair(logical.relations[side].id,field.id),output);
         }
         join.nodes.push_back(node);join.outputs={{0,2,true}};
-        std::vector<DatasetDependency> dependencies;
-        std::vector<uint32_t> children;
+        std::vector<DatasetInput> dependencies;
         if(strategy==JoinStrategy::BroadcastRight) {
-            const auto &parents=builder.dataset(sources[0]).logical_partitions;
-            children=domain(std::min<size_t>(partitions,parents.size()));
-            DatasetDependency left{sources[0],DependencyKind::Narrow,0,{},0};
-            for(auto child:children)left.partition_map.push_back({child,{}});
-            for(size_t i=0;i<parents.size();++i)left.partition_map[i%children.size()].parents.push_back(parents[i]);
-            dependencies={left,{sources[1],DependencyKind::Broadcast,1,{},builder.exchange(sources[1],ExchangeKind::Broadcast)}};
+            dependencies={{sources[0],0,DataDistribution::Preserve,0},
+                {sources[1],1,DataDistribution::Broadcast,0}};
         } else {
-            children=domain(partitions);
             for(uint32_t side=0;side<2;++side) {
                 const auto &keys=logical.join_condition->children;
                 const auto &key=keys[0]->relation_id==logical.relations[side].id?keys[0]:keys[1];
-                dependencies.push_back({sources[side],DependencyKind::HashExchange,side,{},builder.exchange(sources[side],ExchangeKind::Hash,partitions,key->column_id)});
+                dependencies.push_back({sources[side],side,DataDistribution::Hash,key->column_id});
             }
         }
-        input=builder.apply(std::move(join),std::move(dependencies),children).front();
+        input=builder.apply(std::move(join),std::move(dependencies)).front();
     } else for(const auto &field:logical.relations[0].definition.schema)fields.emplace(std::make_pair(logical.relations[0].id,field.id),field);
     auto flattened=[&](const Expression &e) {
         return rewrite(e,[&](const BoundExpression &source){return column(fields.at({source.relation_id,source.column_id}));});
@@ -111,7 +107,10 @@ DatasetGraph build_logical_graph(const LogicalPlan &logical,uint32_t partitions,
     }
     auto graph=builder.finish(input);if(!decision.empty())graph.strategy_reason=decision+(graph.strategy_reason.empty()?"":"; "+graph.strategy_reason);return graph;
 }
+RDDGraph build_logical_rdds(const LogicalPlan &logical,uint32_t partitions,JoinStrategy strategy,ScanPlanningOptions scan) {
+    return plan_rdds(build_logical_dataset(logical,partitions,strategy,scan),partitions,scan);
+}
 ExecutionPlan lower_logical_plan(const LogicalPlan &logical,uint32_t partitions,JoinStrategy strategy,ScanPlanningOptions scan) {
-    return compile_dataset_graph(build_logical_graph(logical,partitions,strategy,scan));
+    return compile_rdd_graph(build_logical_rdds(logical,partitions,strategy,scan));
 }
 } // namespace cspark

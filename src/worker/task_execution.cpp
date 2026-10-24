@@ -165,7 +165,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, const
                     }
                 } writer_registration{executor, hdfs};
                 const auto execute_bindings = [&](const std::vector<LocalInputBinding> &inputs) {
-                    executor.query(bind_local_output(*spec.local_plan, inputs, port.port), [&](duckdb_data_chunk chunk) {
+                    execute_local_output(*spec.local_plan, inputs, port.port, executor, temporary, [&](duckdb_data_chunk chunk) {
                         writer->append(chunk);
                         return true;
                     });

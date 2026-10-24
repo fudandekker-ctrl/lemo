@@ -66,7 +66,7 @@ std::vector<uint32_t> validate_plan(const ExecutionPlan &plan) {
     for (const auto &stage : plan.stages) {
         require(!stage.local_plan && stage.exchanges.empty(), "typed fields on legacy stage");
         for (const auto &task : stage.tasks) {
-            require(task.input_ports.empty() && task.output_ports.empty(), "ports on legacy task");
+            require(task.input_ports.empty() && task.output_ports.empty() && !task.local_plan, "ports on legacy task");
             for (const auto &input : task.inputs) require(!input.producer || input.producer->port == 0, "nonzero legacy producer port");
         }
     }
@@ -252,8 +252,11 @@ std::string describe_plan(const ExecutionPlan &plan) {
                 << " kind " << unsigned(exchange.kind) << " buckets " << exchange.buckets << " key_field " << exchange.key_field << '\n';
             for (const auto &task : stage.tasks) {
                 out << "task " << task.id << '\n';
+                if(task.local_plan)out << "task_fragment " << std::quoted(encode_local_plan(*task.local_plan)) << '\n';
                 for (const auto &port : task.input_ports) {
-                    out << "read_port " << port.port << " kind " << unsigned(port.kind) << " exchange " << port.exchange << '\n';
+                    out << "read_port " << port.port << " kind " << unsigned(port.kind) << " exchange " << port.exchange;
+                    if(port.read_group)out << " dependency_group " << *port.read_group;
+                    out << '\n';
                     for (auto index : port.inputs) {
                         const auto &input = task.inputs.at(index);
                         if (input.producer) out << "producer " << input.producer->stage_id << ' ' << input.producer->task_id << ' '
