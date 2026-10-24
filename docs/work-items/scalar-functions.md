@@ -45,3 +45,7 @@ SUBSTRING 支持文本及整数索引的两/三参数形式。Worker 将 SQL/PG 
 | GROUPING expression | 1 | Q86，未实现 GROUPING/分组集 |
 
 这些都是首次错误，不是互斥的 SQL 功能清单；补齐一个后仍可能有下一层缺口。下一步涉及窗口、子查询/CTE、外连接及 Join 分布规则时先讨论，不在本次顺手扩展。
+
+## 本地提交收尾（2026-10-24）
+
+本次及相互依赖的运行时改动以 `2cbc192` 本地提交，前序多进程测试 `7ef2d89`、原始基线工具 `7a67884` 分开提交，均未推送。收尾前 323 个冻结输入与原验收一致；仅基线 Python 脚本尾随空格作格式清理，清理前后 AST 完全一致，固定 Q96 文本/SHA 未改。未改变运行二进制或其他测试脚本，因此复用本页 68/68 与独立验证，不重跑引擎。原 summary 的 committed=false 是验收当时状态，原始日志不追改；格式等价证明另存 runs/scalar-functions-validation/commit-closeout.json。

@@ -1,5 +1,7 @@
 # 实现与验证索引
 
+2026-10-24 收尾：`7ef2d89` 多进程验收、`7a67884` 原始 TPC-DS 工具、`2cbc192` 类型化 SQL 能力已本地提交，未推送。最新组合运行制品见[标量函数交付](scalar-functions.md)：主回归 68/68、元信息 2/2、原始查询 18/99 精确一致。历史卡中的“未提交”和较低通过数属于各次验收时状态，不是当前待办；架构原则与当前工作见[开发进展](../development/README.md)。
+
 当前新增：[converter、DOUBLE 与表达式/AVG](expression-types.md)，原始 TPC-DS 验证及差异以记录为准。
 
 当前新增：[组合式算子扩展](operator-extension.md)，支持多来源 Join、Sort/Limit、多键与 DECIMAL 聚合；验证与限制见记录。

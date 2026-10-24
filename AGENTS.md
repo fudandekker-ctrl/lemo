@@ -1,5 +1,20 @@
 # Repository Guidelines
 
+## Architecture Commitments — Read First
+
+The authoritative architecture is `docs/design/README.md`, especially its C++ Spark target, plan evolution and architecture change policy. Treat the confirmed architecture as a constraint for implementation, not as an open runtime-selection question on every task.
+
+- cspark continuously migrates the corresponding Spark SQL planning/optimization, distributed planning, RDD/Stage/Task/Shuffle, scheduling/recovery and AQE capabilities into C++. Existing C++ master/worker code is the evolving implementation, not a placeholder to replace with JVM Spark.
+- PG owns protocol/session, parsing, binding, permissions and frontend compilation; the adapter converts PG descriptions into owned C++ relational semantics. C++ master owns distributed physical planning and AQE; DuckDB owns task-local optimization and execution. PG plan choices must not freeze distributed implementation choices.
+- Do not silently introduce JVM Spark/Catalyst, replace the C++ runtime with Spark Driver/Executor, add a JNI production path, regenerate business SQL as the normal execution contract, or create a parallel scheduler/optimizer. JVM tools in explicit interoperability tests do not change the production architecture.
+- Missing operators, CTE/subquery conversion or limited AQE coverage are implementation gaps, not evidence by themselves that the architecture must be replaced. Trace the current call chain and relevant pinned Spark/DuckDB source before proposing a structural change.
+- Report concrete correctness, feasibility or boundary conflicts candidly. A proposal to change an established architecture must identify the violated contract, source/reproduction evidence, impact and smallest compatible alternative; discuss it with the user before implementing that change. This is not a ban on finding problems. Ordinary operators/types/functions and compatible converter helpers proceed within the authorized slice without renewed architecture approval.
+- Keep target design, current implementation and validation separate. Maintain a capability-to-source-to-test correspondence; similar class names or a passing small fixture do not prove a full Spark capability migration. Do not add speculative base classes or duplicate plan systems merely to resemble Spark's class hierarchy.
+
+## Execution Discipline
+
+Batch independent read-only checks. Make the smallest complete change within the assigned slice. During iteration run focused affected tests; finish code, documentation and environment checks before one final scope-appropriate regression. Reuse unchanged validated artifacts, do not repeat quick checks covered by acceptance, and separate bootstrap/environment failures from actual test failures. A documentation-only change does not require another engine regression.
+
 ## Project Structure & Module Organization
 
 `cspark` is a C++17 execution prototype embedding DuckDB. Public interfaces live in `include/cspark/<module>/`, implementations in `src/<module>/`, and C++ tests in `tests/<module>/`. Existing roles are frontend, master, worker, catalog and transaction; shared modules are common, protocol, plan, transport, storage, executor and table. `src/master/{cluster,planning,scheduling,query,recovery}/` owns computation control. Worker owns registration, task service and a `WorkerNode` execution core with one shared DuckDB instance and per-task connections. Transport hosts generic RPC/files without depending on Worker execution. CLI composes roles and injects fixed-source resolvers; the PG compiler callback is compatibility-only; master and worker do not depend on frontend. Source ownership and current exceptions are recorded in `docs/modules.md`; the authoritative architecture remains `docs/design/README.md`. Protocol documentation lives in `docs/`, dependency installation in `scripts/`; `.deps/`, `build/` and `runs/` contain ignored generated files.

@@ -1,10 +1,10 @@
 # PG frontend 整体设计
 
-更新日期：2026-10-23。本文是[总体设计](README.md)第 3 节的详细设计。当前目标已由用户确认，替代此前顶层 CustomScan 方案；当前工作见 [T02](../work-items/T02-resident-internal-tables.md)，实现和验证不能从本文目标推断。
+更新日期：2026-10-24。本文是[总体设计](README.md)第 3 节的详细设计。当前目标由用户确认：PG 编译接入 → 自有 C++ 关系计划/分布式规划与 AQE → C++ Worker/DuckDB。T02 等任务卡保存历史切片；当前状态见[开发进展](../development/README.md)，实现和验证不能从本文目标推断。
 
 ## 1. 目标和边界
 
-真实 PostgreSQL 17.4 服务及 backend 进程保留连接、认证、协议、会话、解析、绑定、改写和初始优化。业务查询编译后在 Portal 执行分派层接管，由 adapter 转公共计划交 cspark master/worker。PG 的本地执行、数据存储及事务不承担业务数据职责。PG 元信息/会话事务仍正常服务编译与协议。
+真实 PostgreSQL 17.4 服务及 backend 进程保留连接、认证、协议、会话、解析、绑定、改写和初始优化。Spark 对应的后端关系优化、分布式物理规划和 AQE 在 cspark 的 C++ 主体内持续迁移；本设计不接入 JVM Catalyst/Spark Driver/Executor 或 JNI 计算路径。业务查询编译后在 Portal 执行分派层接管，由 adapter 转公共计划交 cspark master/worker。PG 的本地执行、数据存储及事务不承担业务数据职责。PG 元信息/会话事务仍正常服务编译与协议。
 
 允许维护 PG core 补丁和必需公共/上下游接口。模块职责保持清楚，早期允许契约协同演进；成熟后通过稳定契约减少内部修改传播。拆文件、依赖或独立构建仅为辅助。
 
@@ -31,6 +31,20 @@ Extended：Parse 保存 Query/CachedPlanSource；Bind 经 GetCachedPlan 取得�
 分析 hook 在 PG 缓存结果描述之前调用同一 C++ converter 的类型推导；以合法 PG coercion 节点映射输出 OID/NUMERIC typmod，保持 PG 函数签名及 sort/group 元数据正确，保留原始 SQL 和来源定义。输出签名随缓存计划保留，最终公共投影显式恢复该签名，防止 PG 常量折叠缩窄结果精度；Portal 再从公共输出 Schema 映射同一描述，语句 Describe、Portal Describe 和实际返回不得各选一套结果规则。编译和定型不提交任务，不绑定 Worker/Attempt。整数及 DECIMAL `/` 按采用的 DuckDB 规则转换为 DOUBLE 运算；AVG 在公共图中展开为 SUM/COUNT 和 NULL 保护的最终除法，复用相同参数的聚合状态。
 
 两段 adapter 控制 PG ERROR/longjmp 和 C++ 异常边界。PG 指针、OID 和回调不跨服务；C++ 异常在窄 ABI 内捕获，后台线程不调用 PG API。
+
+### 3.1 PG 描述到 C++ 关系语义
+
+当前正常入口从 PlannedStmt/Plan 导出纯 C 算子图，分析 hook 复用 C++ 推导固定 Describe；这条可运行路径保留，不能将目标调整误报为已改用 Query 导出。长期优先利用已分析 Query 的绑定与查询层级，避免让 PG 的物理算法限制 C++ 分布式策略；Portal 接管和 PG core ABI 可在不破坏现有行为的前提下分步演进。
+
+转换基础围绕现有 PlanContext、GraphBuild、View/GraphAdapter 提取：查询作用域、真实来源及引用绑定、CTE/InitPlan/SubPlan 解析、带 Schema 的子图结果、稳定输出属性映射及共享图构建/校验。显示名称不替代属性身份；内层排序/LIMIT、外层引用、NULL、基数和求值时机必须明确。基础类用于实际语义转换，不重新承担全局优化，也不在 frontend 内访问 Worker/Attempt。
+
+跨 ABI 只传自有值描述，跨服务不传 PG 指针/OID 内存结构。PG 已接受某种 SQL 不代表 C++ 能执行，转换后须校验公共计划能力；C++ 已有算子也不代表 PG 描述已接通。普通函数和数值类型推导继续共用公共契约，禁止建立仅供 Describe 的另一套公式。
+
+### 3.2 自有计划到物理执行与 AQE
+
+frontend 输出拥有关系语义的 C++ 公共计划；master 负责合法规则、物理属性、Exchange 与实现选择，再经现有 Dataset/RDD/Stage/Task 链路生成片段。当前 v4 复用 LocalPlan 的事实与长线逻辑/物理职责分开记录，演进契约见[标准设计](README.md#plan-evolution)。
+
+AQE 发生在 C++ master，使用当前有效物化结果及运行时统计修订未执行部分；不会回到 PG 执行 SQL、调用 JVM Catalyst，或让 DuckDB 改写全局分布。目标需要保留关系属性到物理子图/物化结果的对应；已有受限改写不能宣传为通用重规划。DuckDB 只在 Worker 内绑定任务边界输入和类型化局部计划，不需要 JNI，详见[物理重规划边界](README.md#adaptive-plan-evolution)。
 
 ## 4. Portal、结果及取消
 

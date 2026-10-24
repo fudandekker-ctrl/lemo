@@ -1,6 +1,6 @@
 # 当前源码与构建模块
 
-本页按 2026-10-24 main `8d4ab25` 后的 Dataset/RDD 框架改动核对现有代码归属，不定义新的服务能力或演进路线。目标职责以[标准架构](design/README.md)为准；本页中的目录、构建库和进程不是一一对应关系。
+本页按 2026-10-24 运行时收尾 `2cbc192` 核对现有代码归属，不定义新的服务能力或演进路线。目标职责以[标准架构](design/README.md)为准；本页中的目录、构建库和进程不是一一对应关系。
 
 ## 现有角色
 
@@ -16,6 +16,8 @@
 | Catalog | `src/catalog/`、`include/cspark/catalog/` | 当前 SQLite 元信息及条件提交服务，保留已有写入状态和引用记录 |
 | 现有事务实现 | `src/transaction/`、`include/cspark/transaction/` | 自有内部表事务、既有 append/overwrite、提交确认、恢复、回收及文件发布；独立 Iceberg 服务见下文 |
 | 程序入口与组合 | `src/cli/`、`include/cspark/cli/` | 命令行组装、编译与 lowering 的组合调用、查询输出与表提交恢复的衔接 |
+
+长线 Spark SQL/分布式/AQE 能力在上述 C++ master/worker 中持续迁移，目标计划分层见[标准设计](design/README.md#plan-evolution)；本页仍只映射现有实现，不把目标优化器、CTE 或通用 AQE 记为已完成，也不引入 JVM Spark/Catalyst/JNI 生产链路。
 
 `WorkerNode` 是节点内执行核心，`WorkerServer` 才是完整任务服务。`worker/client.hpp` 是远程调用接口，其构建库不链接 Worker 服务或 DuckDB。master 使用这个客户端，不依赖 Worker 实现。
 

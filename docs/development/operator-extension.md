@@ -2,6 +2,10 @@
 
 权威职责与分布设计见[标准架构第 9 节](../design/README.md#9-公共模块与核心抽象)。本文只记录当前代码扩展位置，不建立另一套架构。
 
+## 当前实现与长线演进
+
+本文描述现有 BoundPlan v4/LocalPlan 的扩展位置，不把这种复用永久固定为逻辑/物理计划的最终分层。C++ Spark 的计划/规则/属性、converter 基础及 AQE 演进以[标准设计](../design/README.md#plan-evolution)为准；不切换到 JVM Catalyst/Spark，不增加并行调度链。新增表达式沿现有公共规则，新的关系/分布/求值契约按任务范围讨论后完善。
+
 ## 当前调用链
 
 PG Plan → `frontend/pg/plan_adapter.c` 的纯 C 算子描述 → `frontend/pg_operator_graph.cpp` 的 BoundPlan v4 → `master/planning/bound_plan.cpp` 的 Dataset → 既有 RDD/Exchange/Stage/Task → `worker/local_plan.cpp` 的 DuckDB 原生逻辑节点。

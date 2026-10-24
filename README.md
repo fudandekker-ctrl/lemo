@@ -6,6 +6,21 @@
 
 [架构与模块边界](docs/design/README.md)是唯一总体设计：frontend 复用 PG 接入与编译，compute-master 管理分布式执行，compute-worker 调用 DuckDB，元信息参考 Doris，内部事务自行实现并借鉴 Iceberg，外部表遵守原生机制，Shuffle 支持内置及第三方实现。该设计不表示各服务已经全部实现。
 
+## 已确认的架构方向
+
+cspark 的目标是持续把 Spark 对应的 SQL 规划/优化、分布式物理规划、RDD/Stage/Task/Shuffle、调度恢复和 AQE 能力迁移到 C++，节点内计算采用 DuckDB。现有 C++ master/worker 是持续完善的主体；这里的“Spark”不是接入 JVM Spark、Catalyst 库或 Spark Driver/Executor，不需要用 JNI 连接两个 C++ 执行模块。测试中使用 Java/Spark oracle 不改变生产链路。
+
+```text
+PG 编译与绑定 → adapter → C++ 关系逻辑计划
+  → C++ 优化与分布式物理规划 → Dataset/RDD/Exchange → Stage/Task
+  → C++ Worker → DuckDB 原生计算片段
+运行时有效物化统计 → C++ AQE → 尚未执行的下游计划
+```
+
+这是目标分层，不代表完整逻辑优化器和通用 AQE 已实现。当前 BoundPlan v4 复用 LocalPlan 算子图，物理属性与策略仍有限，已有 AQE 适用于受限拓扑。迁移应沿现有代码逐步明确计划层次、规则、属性和两段 adapter，不另起一套并行执行框架。具体契约见[目标与迁移边界](docs/design/README.md#cpp-spark-target)、[计划演进](docs/design/README.md#plan-evolution)。
+
+架构是已经确认的开发约束，不能仅因某个 SQL 或 AQE 规则尚未支持就默认更换运行时。发现真实问题应基于源码/复现证据说明影响和最小修正，架构变更先讨论；常规功能补齐不需要反复重新选型。见[架构变更原则](docs/design/README.md#architecture-change-policy)和[开发约束](AGENTS.md)。
+
 ## 当前实现范围
 
 - 常驻 PG 17.4 frontend（可重放 Portal core 补丁，默认 `.deps/pg-portal`）在编译后通过 Portal 引擎接管业务执行，绕过 PG Executor 和 CustomScan；复用原生连接、SCRAM/会话、分析/改写及初始规划，向 master 提交自有计划，通过 PG 原生协议返回有界结果和错误/取消。默认 `bind_sql` 通过 libpq 使用 `CSPARK_FRONTEND_DSN`；显式 BoundPlan 跳过编译。支持多来源（含重复来源自连接）的内等值 Join、多个等值条件与残余过滤、直接列投影、多字段分组、SUM/COUNT/MIN/MAX/AVG 与 HAVING，以及全局 ORDER BY、LIMIT/OFFSET。DECIMAL(p,s) 来源精度和小数位保持；整数/DECIMAL 的 SUM 为 DECIMAL(38,s)，DOUBLE 的 SUM 保持 DOUBLE，MIN/MAX 保持输入类型，COUNT 为 BIGINT。新增 DOUBLE、四则算术、CASE、COALESCE、数值 CAST，以及 IN/NOT IN、NOT、文本 SUBSTRING/CONCAT、LIKE/NOT LIKE；AVG 与除法返回 DOUBLE。外连接、一般函数、非数值 CAST、CTE/子查询及窗口仍拒绝。受限内部表 INSERT SELECT 见下述入口说明。见[SQL 说明](docs/sql.md)与[前端说明](docs/frontend.md)。
@@ -15,6 +30,8 @@
 - 已接通全局 FIFO、有界异步任务推进、事件式依赖修复和受限 AQE，包括小分区合并、倾斜拆分、运行时右广播及多阶段决策恢复。中间输出由 Worker 直传，Master 保存选中身份与摘要，不保留中间输出镜像；独立 Shuffle 服务尚未实现。当前范围与验收见[开发进展](docs/development/README.md)和[分布式执行验证](docs/work-items/distributed-batch-validation.md)。
 - 普通 PG 查询使用远端分区结果保留和按需分区暂存，经有界游标返回；Worker 单输入逐行 Input/Filter/Project 已支持就绪文件消费。仍以完整文件为单位，输入暂存仍整任务预留，聚合/Join 流水化与性能验收待完成，见[流水化计划](docs/work-items/input-compute-pipeline.md)。
 - 现有 Catalog、固定快照扫描和 local/S3 表写入 API 保留；旧 Catalog API、独立 Iceberg 服务与自有内部表分别保留各自支持边界；PG 仅开放注册内部表的受限自动提交 INSERT SELECT，不能外推为通用 DML 或完整 Doris/Iceberg 能力。见[Catalog](docs/catalog.md)、[扫描](docs/scan-planning.md)、[写入接口](docs/iceberg-writing.md)。
+
+最新运行时代码收尾为 `2cbc192`：组合制品主回归 68/68、元信息 2/2，SF=0.01 单机双 Worker 的原始 TPC-DS 18/99 精确一致，剩余 81 条有明确缺口；详见[标量交付](docs/work-items/scalar-functions.md)。本次架构文档整理没有新增运行能力或重跑引擎。
 
 当前能力以对应入口说明及[交付记录](docs/work-items/README.md)为准。底层 Join/写入 API 的存在不等于统一 SQL 支持。历史验收只证明对应制品，物理多主机、规模容量、生产可用性和性能优势未据此得到证明。
 

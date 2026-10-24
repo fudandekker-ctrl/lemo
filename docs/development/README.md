@@ -1,43 +1,37 @@
 # 开发进展
 
-当前新增：[converter、DOUBLE 与表达式/AVG](../work-items/expression-types.md)，原始 TPC-DS 验证及差异以记录为准。
-
-当前新增：[组合式算子扩展](../work-items/operator-extension.md)，支持多来源 Join、Sort/Limit、多键与 DECIMAL 聚合；验证与限制见记录。
-
-更新日期：2026-10-24。本轮起点为原目录 main `108f851`，前两轮 Dataset/RDD 与任务契约收敛已提交；分布式批处理主链路、范围源文件复用与流水化 P1 已合入，来源分支/worktree 已清理，未推送。本页维护当前状态；阶段过程及原始失败保留在交付记录，不作为当前待办重复累积。
+更新日期：2026-10-24。当前运行时代码收尾提交为 `2cbc192`（多进程验收 `7ef2d89`、原始 TPC-DS 基线工具 `7a67884`）。前序 main `3582e13` 及历史切片的原始失败、修复和验证保留在交付记录。当前架构以[标准设计](../design/README.md)为准，不从旧任务卡自动恢复工作。
 
 ## 1. 当前状态
 
 | 目标 | 当前已接入代码 | 仍需保留的边界 |
 |---|---|---|
+| SQL/转换 | BoundPlan v4、多来源内等值 Join、全局 Sort/Limit、DOUBLE/CASE/CAST/AVG 及标量白名单；原始 TPC-DS 18/99 | CTE/子查询、窗口、外连接等仍拒绝，逻辑/物理分层和通用规则尚待演进；见[最新交付](../work-items/scalar-functions.md) |
 | 调度与生命周期 | 全局 FIFO、异步任务传输/结果准备、取消/发布围栏、未知预留保留、旧 Attempt 隔离；入口见 task_scheduler/task_set_manager、DAG 与 Coordinator | 继续核对组合改写与恢复后的状态交接；无公平池、推测执行或 Master HA |
 | 扫描 | 固定大小/打开开销分组、行组范围、正常 PG/BoundPlan 配置传递；入口见 planning/graph_builder.hpp、worker/local_plan.cpp | 本地文件 RPC 首次仍传完整文件，同 Worker 范围任务可查询内复用；范围是合法行组读取，不是网络范围传输；未知统计及不可拆行组回退 |
 | Shuffle | 完整输入暂存准入、任务四路预取、Worker 全局四路/来源端点两路限额、取消、FetchFailed、删除失败保留额度、发送/元数据读取寿命 | 单输入逐行片段已接就绪文件消费；聚合/Join/缓存/范围输入仍等待预取；保持整块读取，暂存额度仍整任务预留 |
 | AQE | 有效物化统计绑定、单输入/成对合并、双侧倾斜配对、直接消费者引用展开、多阶段有界决策链及恢复；入口见 planning/dataset.cpp、recovery/execution_context.cpp | 历史独立物化布局的改写证明保留；新固定图不按 Join/聚合额外切 Stage，任务专属片段的 AQE 适配后置 |
-| Join | 常规静态 Auto、合法运行时右广播、带摘要的 Worker 查询内文件缓存及容量/释放；入口见 planning/logical.cpp、worker/shuffle_io.cpp | 复用 Parquet 文件，不共享 hash table；缓存阈值不证明解码内存；无通用跨查询持久缓存 |
+| Join | 旧入口统计 Auto、v4 保守 Hash、合法运行时右广播、带摘要的 Worker 查询内文件缓存及容量/释放；入口见 planning/logical.cpp、worker/shuffle_io.cpp | 复用 Parquet 文件，不共享 hash table；缓存阈值不证明解码内存；无通用跨查询持久缓存 |
 | 结果交付 | 普通 PG 远端分区结果、Worker 有界保留、发布前 DAG 修复、按需分区暂存、有界游标/异步 Pending、类型化错误、消费租约、关闭/析构清理 | 每次仍下载一个完整分区，须满足暂存预算；发布后消费失败不重算；无 Worker 重启租约重建或持久游标偏移恢复 |
 
 ## 2. 当前任务与下一步
 
-本轮转为[TPC-DS 99 条基线](../work-items/tpcds-baseline.md)驱动：固定 DuckDB 1.4.3 原始 SQL/类型，SF 0.01 参考侧 99/99 成功，cspark 0/99 进入执行。已先补 DECIMAL 来源精确映射/单表投影，正常来源映射由 11/24 增至 24/24；查询形状等限制仍在，不能计为查询通过。最终主完整回归 68/68、独立服务 2/2 通过；未提交、未推送。下一完整查询目标为原始 Q96，需要多来源 Join 与通用末端排序/限制；共同缺口及实际限制见本轮记录。
+本轮任务完成：前序实现本地收尾提交，整理 C++ Spark 架构约束与持续演进设计。文档本地链接/锚点和差异检查通过；本次只改文档，不实施新的 converter/优化器/AQE。代码收尾和本文档提交分开，均未推送。
 
-本轮完成[单机多进程闭环验收](../work-items/multiprocess-closure.md)：仅补现有 pg_internal 的双 Worker 参与、原生 PG 聚合/Join 与传输/资源断言，复用已有故障及恢复入口；最终范围 19/19、独立服务 2/2 通过。未修改运行时代码，不外推全仓重验、物理多机或 Linux 验证；本轮改动未提交、未推送。
+已确认目标：将 Spark 对应的 SQL 计划/优化、分布式规划、RDD/Stage/Task/Shuffle、调度恢复及 AQE 能力持续迁移到现有 C++ cspark，DuckDB 负责节点内计算。没有采用 JVM Spark/Catalyst、Driver/Executor 或 JNI 路线。架构不是每轮功能开发的重新选型题；实际正确性/职责冲突须以源码、复现和影响说明提出，架构变更先讨论。普通兼容功能补齐在授权范围内直接完成。
 
-当前流式修复已完成：主完整回归 67/68，唯一独立 Hudi oracle HTTP 400 项原代码复验 1/1；独立服务 2/2。详见[修复与原始失败记录](../work-items/union-streaming-fix.md)，已本地提交。
+后续演进方向（已讨论，不代表本次授权编码）：
 
-当前切片：固定 DAG 的分支、共享 Exchange、汇合与失败恢复。Dataset 同源同分布要求复用生产身份，各消费者保留读取次数；正常/丢失修复与崩溃恢复使用同一保存图。含 Union 的原生片段已改为连接内、本次查询的无隐式顺序流式读取，先前完整物化规避已撤销；详见[流式修复](../work-items/union-streaming-fix.md)。最终主回归 68/68、独立服务 2/2，已本地提交；验收见[固定 DAG 交付](../work-items/fixed-dag-closure.md)。
+1. 明确关系逻辑计划、分布式物理计划与 Task 片段的职责，提取作用域/属性绑定、节点访问/改写和规则基础，先覆盖已有算子范围的派生表与非递归 CTE。
+2. 逐步完善分布/排序属性、partial/final 状态、候选策略和统计，复用当前 Dataset/RDD/Exchange 与调度恢复。
+3. 将现有 AQE 接到普通 PG 主路径，证明有效物化统计、实际计划/消费任务改写、结果及失败恢复，再扩展剩余计划重优化。
+4. 按固定 Spark 版本建立能力—源码—C++ 契约—测试对应；以原始 SQL/来源类型补更多算子，不用绕过编译或改数据类型换取通过。
 
-本轮已完成：统一计算输出与作业完成契约。表输出目的地独立于 LocalPlan 计算，字段映射进入末端分区片段；沿用原有有效输出交接、取消与表提交确认。Spark v4.0.1 的 ResultTask / FileFormatWriter / FileCommitProtocol 已作源码对照。不扩展算子、类型、存储功能或 AQE。首轮全仓 67/68，修复 Hudi 入口身份后受影响 1/1，独立服务 2/2；已本地提交。实际证据见[本轮记录](../work-items/output-completion-contract.md)。
+最新 SQL 验收：[标量函数与集合判断](../work-items/scalar-functions.md)。原始 TPC-DS 从初始 0/99，经算子 6/99、表达式/类型 10/99 到当前 18/99 精确一致；80 条编译拒绝，Q19 在分布规划阶段失败。首次缺口仍包含复杂查询/派生来源、内部子计划参数、窗口、外连接、STDDEV_SAMP、GROUPING 和 collation；不是单纯“还缺几个函数”。小规模 SF=0.01、单机双 Worker，不能外推为 TPC-DS 全面兼容或性能结论。
 
-前轮已完成（提交 `108f851`）：以 main `f477481` 为基线，收敛 Stage/Task/Worker 执行契约。正常片段只依赖计算图、端口和输入；历史 SQL 字段进入独立兼容载荷，Worker SQL 执行隔离，保留已有 WriteTable 发布与恢复。主构建完整回归 68/68、独立元信息服务 2/2，通过；随本提交交付。实现、首轮测试失败及最终证据见[本轮记录](../work-items/task-computation-contract.md)。
+最终组合制品主完整回归一次 68/68（729.20 秒）、元信息 2/2、独立 frontend adapter 1/1；运行源码/测试/二进制哈希复核不变。收尾仅清理 baseline runner 的尾随空格，Python AST 一致；固定 Q96 的原始末尾空行及 SHA 保持。此次提交及文档整理复用该证据，不重复 quick 或完整引擎回归。完整日志留在 `runs/scalar-functions-validation/`，数据与原始 99 条在 `runs/tpcds-sf001/`。
 
-当前主线是[Dataset/RDD 与固定图框架收敛](distributed-compute-plan.md)：一套模型，Dataset 表达表式数据和转换，RDD 表达分区计算及依赖，Stage 按 Shuffle 依赖划分。已完成代码收敛及源码职责映射，回写[标准设计第 9 节](../design/README.md#91-分布式计算模型已确认决策)，实现和验证状态见[本轮交付](../work-items/dataset-rdd-framework.md)。
-
-当前已经分离 Dataset/RDD、迁移旧图入口、按依赖生成 Stage，并把必要中间验收放回 Task 内；不等形状的任务片段和依赖读取组均进入保存格式。本轮验收已完成：首轮全仓 63/68，修正夹具及 Auto 估算后最终影响范围 25/25，另有独立服务 2/2；保留原始失败，详见本轮交付。AQE 不扩展；含任务专属片段的图没有证明时保持原图。[输入流水化计划](../work-items/input-compute-pipeline.md)的 P2—P5 不再是默认主线。
-
-SQL 扩展、Iceberg/Hudi 扩展、自动历史文件回收、Linux 新路径、物理多机、HA 和性能容量另定范围；已有 AQE 和内部 PG 写入不再列为“尚未实现”。内部 PG 写入仅限[内部表说明](../internal-tables.md)规定的 INSERT SELECT；独立 Iceberg 服务的 PG 写入仍未开放。
-
-本次已重建原目录 build 并完成范围验收；与历史快进集成时未重建的状态分开记录。后续工作范围由用户指定，不自动恢复 AQE 或流水化 P2。
+[单机多进程验收](../work-items/multiprocess-closure.md)的历史范围为 19/19、元信息 2/2，后续组合回归覆盖其测试。当前查询闭环为一个 master、两个独立 C++ Worker，PG 与 Catalog 可另有进程，不是三个物理主机。旧流水化 P2—P5、外部格式扩展、Linux 新路径、物理多机、HA 和性能容量仍需单独明确范围。
 
 ## 3. 最近交付与证据
 
@@ -49,7 +43,7 @@ SQL 扩展、Iceberg/Hudi 扩展、自动历史文件回收、Linux 新路径、
 | [main 快进集成](../work-items/distributed-batch-validation.md#main-集成与证据保留) | 56 个来源提交，运行源码一致，20 份日志保留 | 复用上述分支证据，未重新构建原目录或重跑引擎；macOS ARM64/回环 |
 | [内部事务与直接输出集成](../work-items/transactions-direct-integration.md) | 已完成的前序集成，包含 T03—T05、S05 和 Worker 输出失效 | 对应历史制品 `60d29bc` 主仓库 68/68、独立服务 2/2；不覆盖此后全部改动 |
 
-其他交付和原始失败见[交付索引](../work-items/README.md)。历史测试只属于对应制品；当前 main 不声明全仓最新回归通过，也没有物理多机、生产容量或性能优势结论。
+其他交付和原始失败见[交付索引](../work-items/README.md)。历史测试只属于对应制品；当前代码收尾的 68/68 证据以本页第 2 节及标量交付为准。本次文档不增加物理多机、生产容量或性能优势结论。
 
 ## 4. 文档分工
 
