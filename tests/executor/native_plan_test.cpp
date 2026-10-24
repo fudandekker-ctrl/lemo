@@ -6,6 +6,8 @@
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/operator/logical_set_operation.hpp"
+#include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -17,6 +19,8 @@
 #include <future>
 #include <iostream>
 #include <unistd.h>
+#include <optional>
+#include <algorithm>
 
 namespace {
 void require(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
@@ -61,6 +65,132 @@ cspark::DuckDBPlan scan(const std::string &path, int64_t threshold, bool aggrega
         }
         return root;
     }};
+}
+// shape: balanced, right-deep, left-deep. The projection above the Union also
+// checks that the externally referenced table binding is preserved.
+cspark::DuckDBPlan union_plan(std::vector<std::string> paths, unsigned shape, bool distinct_right = false,
+                             bool enormous_tail = false, bool failing_tail = false, bool ordered = false) {
+    return {[=](duckdb::Connection &connection) {
+        using namespace duckdb;
+        auto binder = Binder::CreateBinder(*connection.context);
+        std::function<unique_ptr<LogicalOperator>(size_t,size_t)> build = [&](size_t begin,size_t end) -> unique_ptr<LogicalOperator> {
+            if (end-begin == 1) {
+                auto relation = (enormous_tail || failing_tail) && end == paths.size() ?
+                    connection.TableFunction("range", {Value::BIGINT(enormous_tail ? 1000000000000LL : 3)}) :
+                    connection.TableFunction("read_parquet", {Value(paths[begin])});
+                if (failing_tail && end == paths.size())
+                    relation = relation->Project("CAST(CASE WHEN range=1 THEN 'invalid' ELSE '3' END AS BIGINT)");
+                unique_ptr<LogicalOperator> root;
+                connection.context->RunFunctionInTransaction([&] {
+                    auto child = Binder::CreateBinder(*connection.context,binder.get());
+                    auto query = relation->GetQueryNode();root = std::move(child->Bind(*query).plan);
+                });
+                return root;
+            }
+            const auto mid = shape == 1 ? begin+1 : shape == 2 ? end-1 : begin+(end-begin)/2;
+            auto left = build(begin,mid), right = build(mid,end);
+            return make_uniq<LogicalSetOperation>(binder->GenerateTableIndex(),1,std::move(left),std::move(right),
+                LogicalOperatorType::LOGICAL_UNION,!(distinct_right && begin > 0));
+        };
+        auto root = build(0,paths.size());root->ResolveOperatorTypes();
+        vector<unique_ptr<Expression>> columns;
+        columns.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT,root->GetColumnBindings()[0]));
+        auto projected = make_uniq<LogicalProjection>(binder->GenerateTableIndex(),std::move(columns));
+        projected->children.push_back(std::move(root));
+        if (!ordered) return unique_ptr<LogicalOperator>(std::move(projected));
+        vector<BoundOrderByNode> orders;
+        orders.emplace_back(OrderType::DESCENDING,OrderByNullType::NULLS_LAST,
+            make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT,projected->GetColumnBindings()[0]));
+        auto sorted = make_uniq<LogicalOrder>(std::move(orders));sorted->children.push_back(std::move(projected));
+        return unique_ptr<LogicalOperator>(std::move(sorted));
+    }};
+}
+void streaming_union_contract(const std::filesystem::path &directory) {
+    auto instance = std::make_shared<cspark::DuckDBInstance>((directory/"union-spill").string(),cspark::ExecutorResources{});
+    cspark::DuckDBExecutor executor(instance), observer(instance);
+    const auto preserves_order = [](cspark::DuckDBExecutor &query) {
+        bool setting = false;
+        query.query("SELECT current_setting('preserve_insertion_order')",[&](duckdb_data_chunk chunk) {
+            setting = reinterpret_cast<duckdb::DataChunk *>(chunk)->GetValue(0,0).GetValue<bool>();return true;
+        });
+        return setting;
+    };
+    require(preserves_order(executor) && preserves_order(observer),"unexpected insertion order default");
+    executor.query("SET SESSION preserve_insertion_order=true");
+    const auto a = (directory/"union-a.parquet").string(), b = (directory/"union-b.parquet").string(),
+        empty = (directory/"union-empty.parquet").string();
+    executor.query("COPY (SELECT k::BIGINT k FROM (VALUES (1),(1),(NULL)) t(k)) TO "+cspark::sql_string(a)+" (FORMAT PARQUET)");
+    executor.query("COPY (SELECT k::BIGINT k FROM (VALUES (2),(NULL)) t(k)) TO "+cspark::sql_string(b)+" (FORMAT PARQUET)");
+    executor.query("COPY (SELECT 0::BIGINT k WHERE false) TO "+cspark::sql_string(empty)+" (FORMAT PARQUET)");
+    for (unsigned shape = 0;shape < 3;++shape) {
+        std::vector<std::optional<int64_t>> actual;
+        const auto stats = executor.query(union_plan({a,b,empty,a,empty,b,a,empty},shape),[&](duckdb_data_chunk chunk) {
+            auto &native = *reinterpret_cast<duckdb::DataChunk *>(chunk);
+            for (idx_t i=0;i<native.size();++i) {
+                auto value = native.GetValue(0,i);
+                actual.push_back(value.IsNull() ? std::optional<int64_t>{} : value.GetValue<int64_t>());
+            }
+            require(preserves_order(observer),"native Union changed the shared database or another connection");
+            return true;
+        });
+        std::vector<std::optional<int64_t>> expected{1,1,{},2,{},1,1,{},2,{},1,1,{}};
+        std::sort(expected.begin(),expected.end());std::sort(actual.begin(),actual.end());
+        require(stats.rows == expected.size() && actual == expected,"nested streaming Union lost rows, NULLs or duplicates");
+        require(preserves_order(executor),"native Union did not restore the connection setting");
+        require(executor.query(union_plan({empty,empty,empty,empty},shape)).rows == 0,"empty streaming Union produced rows");
+    }
+    require(executor.query(union_plan({a,a,b},1,true)).rows == 6,"streaming Union changed a DISTINCT boundary");
+    const auto large = (directory/"union-large.parquet").string();
+    executor.query("COPY (SELECT CASE WHEN i%1000=0 THEN NULL ELSE i%97 END::BIGINT k FROM range(250000) t(i)) TO "+
+        cspark::sql_string(large)+" (FORMAT PARQUET)");
+    int64_t expected_sum = 0, actual_sum = 0;uint64_t nulls = 0;
+    for (int64_t i=0;i<250000;++i) if (i%1000) expected_sum += i%97;
+    const auto large_stats = executor.query(union_plan({large,empty,large,large,large,large,empty,large},0),[&](duckdb_data_chunk chunk) {
+        auto &native = *reinterpret_cast<duckdb::DataChunk *>(chunk);
+        for (idx_t i=0;i<native.size();++i) {
+            auto value = native.GetValue(0,i);
+            if (value.IsNull()) ++nulls;else actual_sum += value.GetValue<int64_t>();
+        }
+        return true;
+    });
+    require(large_stats.rows == 1500000 && large_stats.batches > 1 && nulls == 1500 && actual_sum == expected_sum*6,
+        "streaming Union lost rows across buffer replenishment");
+    std::vector<std::optional<int64_t>> ordered;
+    executor.query(union_plan({a,b,a,b},0,false,false,false,true),[&](duckdb_data_chunk chunk) {
+        auto &native = *reinterpret_cast<duckdb::DataChunk *>(chunk);
+        for (idx_t i=0;i<native.size();++i) {
+            auto value = native.GetValue(0,i);
+            ordered.push_back(value.IsNull() ? std::optional<int64_t>{} : value.GetValue<int64_t>());
+        }
+        return true;
+    });
+    require(ordered == std::vector<std::optional<int64_t>>({2,2,1,1,1,1,{},{},{},{}}),"native Union changed explicit ORDER BY");
+    bool failed = false;
+    try {executor.query(union_plan({a,b,a,b},0,false,false,true));}
+    catch (const cspark::DuckDBQueryError &) {failed = true;}
+    require(failed && preserves_order(executor),"late Union error was lost or did not restore the connection setting");
+    executor.query("SET SESSION preserve_insertion_order=false");
+    require(executor.query(union_plan({a,b,a,b},0)).rows == 10 && !preserves_order(executor),"Union overwrote an existing false setting");
+    executor.query("RESET SESSION preserve_insertion_order");
+
+    // A full-result workaround must fail this test: the final branch has a
+    // trillion rows. A streaming consumer can cancel after the first batch.
+    bool callback = false;
+    auto running = std::async(std::launch::async,[&] {
+        try {
+            executor.query(union_plan({a,b,empty,a},0,false,true),[&](duckdb_data_chunk) {callback = true;return false;});
+        } catch (const cspark::Cancelled &) {return true;}
+        return false;
+    });
+    const auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    bool timed_out = false;
+    while (running.wait_for(std::chrono::milliseconds(2)) != std::future_status::ready) {
+        if (std::chrono::steady_clock::now() > deadline) {timed_out = true;executor.request_cancel();}
+        if (std::chrono::steady_clock::now() > deadline+std::chrono::seconds(5)) std::_Exit(2);
+    }
+    require(running.get() && callback && !timed_out,"Union did not deliver a cancellable batch before materializing the tail");
+    require(executor.query("SELECT 42").rows == 1 && preserves_order(executor) && preserves_order(observer),
+        "streaming Union cancellation did not release the connection or restore settings");
 }
 }
 int main() {
@@ -122,6 +252,7 @@ int main() {
                 std::string(e.what()).find("expected BIGINT") != std::string::npos;
         }
         require(failed && executor.query(scan(input, 10000)).rows == 0, "native wrong input type cleanup");
+        streaming_union_contract(directory);
         executor.request_stop(); cancelled = false;
         try { executor.query(scan(input, 0)); } catch (const cspark::Cancelled &) { cancelled = true; }
         require(cancelled, "native permanent stop");

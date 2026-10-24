@@ -15,7 +15,9 @@
 
 ## 2. 当前任务与下一步
 
-当前切片：固定 DAG 的分支、共享 Exchange、汇合与失败恢复。Dataset 同源同分布要求复用生产身份，各消费者保留读取次数；正常/丢失修复与崩溃恢复使用同一保存图。含 Union 的原生片段采用 Task 内完整物化，局部资源峰值限制另行保留。最终主回归 68/68、独立服务 2/2，已本地提交；验收见[固定 DAG 交付](../work-items/fixed-dag-closure.md)。
+当前流式修复已完成：主完整回归 67/68，唯一独立 Hudi oracle HTTP 400 项原代码复验 1/1；独立服务 2/2。详见[修复与原始失败记录](../work-items/union-streaming-fix.md)，已本地提交。
+
+当前切片：固定 DAG 的分支、共享 Exchange、汇合与失败恢复。Dataset 同源同分布要求复用生产身份，各消费者保留读取次数；正常/丢失修复与崩溃恢复使用同一保存图。含 Union 的原生片段已改为连接内、本次查询的无隐式顺序流式读取，先前完整物化规避已撤销；详见[流式修复](../work-items/union-streaming-fix.md)。最终主回归 68/68、独立服务 2/2，已本地提交；验收见[固定 DAG 交付](../work-items/fixed-dag-closure.md)。
 
 本轮已完成：统一计算输出与作业完成契约。表输出目的地独立于 LocalPlan 计算，字段映射进入末端分区片段；沿用原有有效输出交接、取消与表提交确认。Spark v4.0.1 的 ResultTask / FileFormatWriter / FileCommitProtocol 已作源码对照。不扩展算子、类型、存储功能或 AQE。首轮全仓 67/68，修复 Hudi 入口身份后受影响 1/1，独立服务 2/2；已本地提交。实际证据见[本轮记录](../work-items/output-completion-contract.md)。
 

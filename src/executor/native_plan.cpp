@@ -2,6 +2,7 @@
 #include "cspark/executor/native_plan.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/main/client_context.hpp>
+#include <duckdb/main/client_config.hpp>
 #include <thread>
 
 namespace cspark {
@@ -11,6 +12,31 @@ bool contains_union(const duckdb::LogicalOperator &node) {
     for (const auto &child : node.children) if (contains_union(*child)) return true;
     return false;
 }
+// v1.4.3's ordered streaming collector can lose the last branch of a
+// right-nested Union: PhysicalUnion assigns the RHS batch index after building
+// that subtree. Optimizers can expose such a shape through Filter/Project, so
+// reassociating the incoming logical tree alone is insufficient.
+// These partition results have bag semantics, not implicit insertion order.
+// Select the ordinary streaming collector with a connection-local override;
+// never SET the shared database option or materialize the entire result.
+class UnionResultOrder {
+public:
+    UnionResultOrder(duckdb::Connection &connection, bool enabled)
+        : config_(enabled ? &duckdb::ClientConfig::GetConfig(*connection.context) : nullptr) {
+        if (!config_) return;
+        const auto found = config_->set_variables.find("preserve_insertion_order");
+        if (found != config_->set_variables.end()) prior_ = found->second;
+        config_->set_variables["preserve_insertion_order"] = duckdb::Value::BOOLEAN(false);
+    }
+    ~UnionResultOrder() {
+        if (!config_) return;
+        if (prior_) config_->set_variables.at("preserve_insertion_order") = std::move(*prior_);
+        else config_->set_variables.erase("preserve_insertion_order");
+    }
+private:
+    duckdb::ClientConfig *config_;
+    std::optional<duckdb::Value> prior_;
+};
 }
 DuckDBExecutor::~DuckDBExecutor() {
     if (connection_) {
@@ -51,12 +77,8 @@ QueryStats DuckDBExecutor::query(const DuckDBPlan &plan,
     } catch (const Cancelled &) { throw; }
     catch (const std::exception &error) { fail(error.what(), DuckDBQueryPhase::Prepare); }
     check();
-    // The pinned v1.4.3 streaming collector can end before all native Union
-    // branches are delivered (including unions introduced by multi-file reads).
-    // Materialize those local results inside DuckDB; preserve streaming for
-    // other fragments. This is a task-local boundary, never another Stage.
-    const bool stream_result = !contains_union(*root);
-    auto pending = connection.PendingQuery(duckdb::make_uniq<duckdb::LogicalPlanStatement>(std::move(root)), stream_result);
+    UnionResultOrder result_order(connection, contains_union(*root));
+    auto pending = connection.PendingQuery(duckdb::make_uniq<duckdb::LogicalPlanStatement>(std::move(root)), true);
     if (pending->HasError()) fail(pending->GetError(), DuckDBQueryPhase::Pending);
     while (true) {
         check();

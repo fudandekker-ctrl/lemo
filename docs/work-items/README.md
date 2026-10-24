@@ -4,6 +4,8 @@
 
 ## 交付索引
 
+当前新增：[Union 流式读取修复](union-streaming-fix.md)，撤销完整物化；最终全仓 67/68（Hudi oracle HTTP 400），原代码单项复验 1/1、独立服务 2/2，已本地提交。
+
 当前新增：[固定 DAG 分支、共享 Exchange 与恢复](fixed-dag-closure.md)，基于输出契约切片；最终主回归 68/68、独立服务 2/2，已本地提交。
 
 当前新增：[计算输出与作业完成契约](output-completion-contract.md)，基线 `108f851`，首轮全仓 67/68，Hudi 修复后 1/1，独立服务 2/2；已本地提交。
