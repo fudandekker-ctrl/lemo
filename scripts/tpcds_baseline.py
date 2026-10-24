@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""Unmodified DuckDB 1.4.3 TPC-DS queries through the resident PG frontend.
+
+This is a compatibility baseline, not an audited TPC-DS performance result.
+"""
+import argparse
+from collections import Counter
+from decimal import Decimal
+import getpass
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import platform
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+import duckdb
+from test_pg_custom_scan import Client
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def literal(value):
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def identifier(value):
+    return '"' + value.replace('"', '""') + '"'
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def cell(value):
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return 't' if value else 'f'
+    if isinstance(value, Decimal):
+        return format(value, 'f')
+    return str(value)
+
+
+def oracle(database, sql_path, output):
+    with duckdb.connect(str(database), read_only=True) as db:
+        db.execute("SET default_null_order='NULLS_LAST_ON_ASC_FIRST_ON_DESC'")
+        result = db.execute(sql_path.read_text())
+        types = [str(c[1]) for c in result.description]
+        rows = [[cell(v) for v in row] for row in result.fetchall()]
+    output.write_text(json.dumps({'types': types, 'rows': rows}, ensure_ascii=False) + '\n')
+
+
+def inventory(dataset):
+    """Independent syntax inventory; never an execution/support claim."""
+    result = {}
+    with duckdb.connect() as db:
+        for path in sorted((dataset / 'queries').glob('*.sql')):
+            tree = json.loads(db.execute('SELECT json_serialize_sql(?)', [path.read_text()]).fetchone()[0])
+            if tree.get('error'):
+                raise RuntimeError(str(tree))
+            features = set()
+
+            def sources(node):
+                if not isinstance(node, dict):
+                    return 0
+                if node.get('type') in ('BASE_TABLE', 'SUBQUERY'):
+                    return 1
+                return sources(node.get('left')) + sources(node.get('right'))
+
+            def visit(node):
+                if isinstance(node, list):
+                    for value in node:
+                        visit(value)
+                if not isinstance(node, dict):
+                    return
+                kind = node.get('type')
+                if kind == 'SELECT_NODE':
+                    if node.get('cte_map', {}).get('map'):
+                        features.add('cte')
+                    if len(node.get('group_expressions', [])) > 1:
+                        features.add('multiple_group_keys')
+                    if sources(node.get('from_table')) > 2:
+                        features.add('more_than_two_sources')
+                if kind == 'ORDER_MODIFIER' and node.get('orders'):
+                    features.add('order_by')
+                if kind == 'LIMIT_MODIFIER' and node.get('limit'):
+                    features.add('limit')
+                if kind in ('SUBQUERY', 'SET_OPERATION_NODE'):
+                    features.add(kind.lower())
+                if node.get('class') in ('SUBQUERY', 'WINDOW', 'CASE'):
+                    features.add(node['class'].lower())
+                if node.get('function_name') in ('avg', 'stddev_samp', 'stddev_pop', 'coalesce'):
+                    features.add(node['function_name'])
+                if node.get('function_name') in ('+', '-', '*', '/'):
+                    features.add('arithmetic')
+                for value in node.values():
+                    visit(value)
+            visit(tree)
+            result[path.name] = sorted(features)
+    return result
+
+
+def prepare(directory, scale):
+    directory.mkdir(parents=True, exist_ok=False)
+    queries = directory / 'queries'
+    queries.mkdir()
+    with duckdb.connect(str(directory / 'oracle.duckdb')) as db:
+        db.execute('LOAD tpcds')
+        extension = db.execute("SELECT install_path,extension_version,installed_from FROM duckdb_extensions() "
+                               "WHERE extension_name='tpcds'").fetchone()
+        sqls = db.execute('SELECT query_nr,query FROM tpcds_queries() ORDER BY query_nr').fetchall()
+        assert [n for n, _ in sqls] == list(range(1, 100))
+        for n, sql in sqls:
+            (queries / f'q{n:02}.sql').write_text(sql)
+        db.execute('CALL dsdgen(sf=' + str(scale) + ')')
+        tables = []
+        for (name,) in db.execute('SHOW TABLES').fetchall():
+            fields = db.execute('DESCRIBE ' + identifier(name)).fetchall()
+            file = directory / (name + '.parquet')
+            db.execute('COPY ' + identifier(name) + ' TO ' + literal(file) + ' (FORMAT PARQUET)')
+            tables.append({'name': name, 'fields': [{'name': f[0], 'type': f[1]} for f in fields],
+                           'rows': db.execute('SELECT COUNT(*) FROM ' + identifier(name)).fetchone()[0],
+                           'file': file.name, 'sha256': digest(file)})
+    manifest = {'duckdb': duckdb.__version__, 'scale': scale, 'tables': tables,
+                'query_sha256': {p.name: digest(p) for p in sorted(queries.glob('*.sql'))},
+                'extension': {'path': extension[0], 'version': extension[1], 'repository': extension[2],
+                              'sha256': digest(Path(extension[0]))}}
+    (directory / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--dataset', required=True, type=Path, help='create if absent; reuse checked manifest otherwise')
+    parser.add_argument('--scale', type=float, default=.01)
+    parser.add_argument('--binary', type=Path, default=ROOT / 'build/cspark')
+    parser.add_argument('--deps', type=Path, default=ROOT / '.deps/pg-internal')
+    parser.add_argument('--module', type=Path, default=ROOT / 'build/cspark_pg.so')
+    parser.add_argument('--timeout', type=int, default=20)
+    parser.add_argument('--query', type=int, action='append', choices=range(1,100), help='focused development subset; default all 99')
+    args = parser.parse_args()
+    assert duckdb.__version__ == '1.4.3', 'pinned DuckDB required'
+    assert args.scale > 0 and args.timeout > 0
+    assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG') != '1'
+    dataset, output = args.dataset.resolve(), args.output.resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    if not dataset.exists():
+        prepare(dataset, args.scale)
+    manifest = json.loads((dataset / 'manifest.json').read_text())
+    pin = json.loads((ROOT / 'scripts/tpcds/query-manifest.json').read_text())
+    assert manifest['duckdb'] == '1.4.3' and manifest['scale'] == args.scale
+    assert len(manifest['tables']) == 24 and len(manifest['query_sha256']) == 99
+    assert manifest['query_sha256'] == pin['query_sha256'], 'original query text changed'
+    assert {t['name']: t['fields'] for t in manifest['tables']} == pin['schemas'], 'original source types changed'
+    for name, expected in manifest['query_sha256'].items():
+        assert digest(dataset / 'queries' / name) == expected
+    for table in manifest['tables']:
+        assert digest(dataset / table['file']) == table['sha256']
+    binary, module = args.binary.resolve(), args.module.resolve()
+    report = {'status': 'running', 'platform': platform.platform(), 'topology': 'single_host_two_workers',
+              'oracle_profile': {'default_null_order': 'NULLS_LAST_ON_ASC_FIRST_ON_DESC', 'collation': 'binary/C'},
+              'dataset': str(dataset), 'manifest_sha256': digest(dataset / 'manifest.json'),
+              'binary_sha256': digest(binary), 'module_sha256': digest(module),
+              'baseline': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
+              'runner_sha256': digest(Path(__file__)), 'syntax_inventory': inventory(dataset),
+              'source_mapping': [], 'queries': [], 'limitations': [
+                  'Not a performance benchmark; small scale may produce empty answers.',
+                  'First rejection masks deeper unsupported features.',
+                  'Explicit foreign DDL preserves generated types even when source_ddl rejects a mapping.',
+                  'Ordered results use exact sequence equality; mismatches involving unspecified ties need separate diagnosis.']}
+    children, logs, client, started = [], [], None, False
+    frontend = output / 'frontend'
+    sockets = Path(tempfile.mkdtemp(prefix='cspark-tpcds-'))
+
+    def save():
+        (output / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
+
+    def run(argv):
+        result = subprocess.run(list(map(str, argv)), capture_output=True, text=True, timeout=40)
+        if result.returncode:
+            raise RuntimeError(result.stdout + result.stderr)
+        return result.stdout
+
+    def start(argv, label):
+        path = output / (label + '.log')
+        log = path.open('w'); logs.append(log)
+        process = subprocess.Popen(list(map(str, argv)), stdout=log, stderr=log,
+                                   env=dict(os.environ, CSPARK_WORKER_SLOTS='1'))
+        children.append(process)
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            assert process.poll() is None, path.read_text()
+            for line in path.read_text().splitlines():
+                if line.startswith(label.split('-')[0] + '='):
+                    return line.split()[0].split('=', 1)[1]
+            time.sleep(.02)
+        raise RuntimeError('startup deadline: ' + label)
+
+    def query(sql):
+        rows, errors, _, _ = client.query(sql)
+        if errors:
+            raise RuntimeError(str(errors))
+        return rows
+
+    save()
+    try:
+        command = [binary, 'coordinator-serve', '127.0.0.1:0', output / 'master',
+                   '--frontend-role', getpass.getuser(), '--scan-max-bytes', '1']
+        for table in manifest['tables']:
+            command += ['--table', table['name'] + '=' + str(dataset / table['file'])]
+        endpoint = start(command, 'coordinator')
+        workers = [start([binary, 'join-worker', endpoint, '127.0.0.1:0', output / f'worker-{i}'],
+                         f'worker-{i}') for i in range(2)]
+        password = output / 'password'; password.write_text('tpcds-local-fixture\n'); password.chmod(0o600)
+        run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'init', frontend, '--deps', args.deps,
+             '--module', module, '--master', endpoint, '--socket-dir', sockets, '--port', '55443',
+             '--listen', '', '--password-file', password, '--auth-local', 'trust'])
+        run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'start', frontend]); started = True
+        client = Client(sockets / '.s.PGSQL.55443'); client.socket.settimeout(args.timeout + 10)
+        query('SET statement_timeout=' + literal(str(args.timeout * 1000)))
+        query('CREATE SCHEMA business; SET search_path TO business,pg_catalog,public')
+        ddls = []
+        for table in manifest['tables']:
+            name = table['name']
+            mapping, errors, _, _ = client.query('SELECT pg_catalog.cspark_source_ddl(' +
+                                           ','.join(literal(x) for x in ('business', name, name)) + ')')
+            report['source_mapping'].append({'table': name, 'status': 'rejected' if errors else 'accepted', 'errors': errors,
+                                            'provisioning': 'exact_type_diagnostic' if errors else 'source_ddl'})
+            fields = []
+            for field in table['fields']:
+                typ = 'text' if field['type'] == 'VARCHAR' else field['type']
+                fields.append(identifier(field['name']) + ' ' + typ)
+            ddl = 'CREATE FOREIGN TABLE business.' + identifier(name) + '(' + ','.join(fields) + \
+                  ') SERVER cspark OPTIONS(source ' + literal(name) + ')'
+            if not errors:
+                ddl = mapping[0][0]
+            query(ddl); ddls.append(ddl + ';')
+        (output / 'mapping.sql').write_text('\n'.join(ddls) + '\n')
+        for number in (args.query or range(1, 100)):
+            path = dataset / 'queries' / f'q{number:02}.sql'
+            sql = path.read_text()
+            row = {'query': number, 'sql_sha256': digest(path), 'execution': 'not_run', 'comparison': 'not_run'}
+            begin = time.monotonic()
+            expected_file = output / f'q{number:02}-oracle.json'
+            try:
+                reference = subprocess.run([sys.executable, __file__, '--oracle', str(dataset / 'oracle.duckdb'),
+                                            str(path), str(expected_file)], capture_output=True, text=True,
+                                           timeout=args.timeout)
+                row['oracle'] = 'succeeded' if reference.returncode == 0 else 'failed'
+                if reference.returncode:
+                    row['oracle_error'] = reference.stderr
+            except subprocess.TimeoutExpired:
+                row['oracle'] = 'timeout'
+            _, errors, _, _ = client.query('SELECT pg_catalog.cspark_compile(' + literal(sql) + ')')
+            row['compile'] = 'rejected' if errors else 'accepted'
+            row['errors'] = errors
+            if not errors:
+                actual, errors, description, _ = client.query(sql)
+                row['execution'] = 'failed' if errors else 'succeeded'; row['errors'] = errors
+                if not errors:
+                    try:
+                        if row['oracle'] != 'succeeded':
+                            raise RuntimeError('reference did not succeed')
+                        reference_result = json.loads(expected_file.read_text())
+                        expected = reference_result['rows']
+                        # Compare DOUBLE values, not PG/DuckDB text spellings
+                        # (e.g. '20' vs '20.0'). No numeric tolerance is used.
+                        import struct
+                        offset=2;oids=[]
+                        for _ in range(struct.unpack_from('!H',description)[0]):
+                            offset=description.index(b'\0',offset)+1
+                            oids.append(struct.unpack_from('!I',description,offset+6)[0]);offset+=18
+                        row['result_type_oids']=oids
+                        floating=[t=='DOUBLE' for t in reference_result['types']]
+                        if any(f and oid!=701 for f,oid in zip(floating,oids)):
+                            raise RuntimeError('DOUBLE oracle column returned a different PG type')
+                        def values(rows):
+                            converted=[]
+                            for values_row in rows:
+                                result=[]
+                                for value,is_double in zip(values_row,floating):
+                                    if value is not None and is_double:
+                                        value=float(value)
+                                        if math.isnan(value):value=('double_nan',)
+                                    result.append(value)
+                                converted.append(tuple(result))
+                            return converted
+                        row['comparison_profile']='typed_double_exact' if any(floating) else 'exact_text'
+                        row['raw_text_equal']=actual==expected
+                        actual_values,expected_values=values(actual),values(expected)
+                        with duckdb.connect() as syntax_db:
+                            ast = json.loads(syntax_db.execute('SELECT json_serialize_sql(?)', [sql]).fetchone()[0])
+                        ordered = any(m['type'] == 'ORDER_MODIFIER' and m.get('orders')
+                                      for m in ast['statements'][0]['node'].get('modifiers', []))
+                        if ordered:
+                            row['comparison'] = 'ordered_equal' if actual_values == expected_values else 'order_or_value_mismatch'
+                        else:
+                            row['comparison'] = 'bag_equal' if Counter(actual_values) == Counter(expected_values) else 'mismatch'
+                        (output / f'q{number:02}-actual.json').write_text(json.dumps(actual, ensure_ascii=False) + '\n')
+                    except (subprocess.TimeoutExpired, RuntimeError) as error:
+                        row['comparison'] = 'oracle_failed'; row['oracle_error'] = str(error)
+            row['seconds'] = time.monotonic() - begin
+            report['queries'].append(row); save()
+            print(f"Q{number:02} compile={row['compile']} execute={row['execution']} "
+                  f"{errors[0].get('M', '') if errors else row['comparison']}", flush=True)
+        report['worker_stats'] = {ep: json.loads(run([binary, 'worker-stats', ep])) for ep in workers}
+        report['first_error_counts'] = dict(Counter(row['errors'][0]['M'] for row in report['queries'] if row['errors']))
+        report['status'] = 'completed'
+    finally:
+        if client:
+            try:
+                client.close()
+            except OSError:
+                pass
+        if started:
+            run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'stop', frontend])
+        for process in reversed(children):
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill(); process.wait(timeout=5)
+        for log in logs:
+            log.close()
+        sockets.rmdir()
+        save()
+    print('report=' + str(output / 'report.json'))
+
+
+if __name__ == '__main__':
+    if len(sys.argv) == 5 and sys.argv[1] == '--oracle':
+        oracle(*map(Path, sys.argv[2:]))
+    else:
+        main()
