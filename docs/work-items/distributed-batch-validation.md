@@ -34,3 +34,11 @@
 影响范围验收：typed_execution、pg_resident、consumption、file_tables、s3_scan、iceberg_scan、network_cluster、network_dag_recovery、network_resume_recompute，共 9/9 通过，65.35 秒。此组与上述 Worker 检查合计 10 个具名检查；Worker 检查已覆盖本片新样例，不再次重复。日志为 runs/source-reuse-build.log、runs/source-reuse-unit.log、runs/source-reuse-acceptance.log。没有运行完整 67 项。
 
 正常入口接入在 Worker 输入准备：仅范围非空的 CoordinatorSource 申请既有查询内缓存；来源 domain 与 Exchange 摘要键隔离，持有跨越执行并由 close_query 回收；失败与容量不足保持既有回退/取消路径。未修改 Remote/Task wire、来源快照权威或输出选择。尚无真实多机或性能数据，缓存共享不能称为网络范围传输。
+
+## main 集成与证据保留
+
+2026-10-24，用户授权切回原目录并合并 main。目标目录 `/Users/dekker/code/ai/cspark`，合并前 main 为 `3b46712`，来源 `codex/global-task-scheduling` 为 `8cf3b27`，两侧工作区均干净。main 没有独立新增提交，56 个来源提交以 fast-forward 整体合入；合并后 `git diff --exit-code 8cf3b27 HEAD` 通过，完整文件树与已验收来源一致，无运行源码冲突或额外功能组合。
+
+按 docs/testing.md 的一致制品证据复用规则，本次不重复运行引擎测试。复用上文批处理 42 项分次通过、源文件复用 10 个具名检查，以及 input-compute-pipeline.md 的最终 9/9 验收；不声明 main 全仓重验。20 份原始日志已复制到原目录 `runs/global-task-scheduling-integration-8cf3b27/`，该目录为本地忽略制品。原目录已有 build 未在本次重新构建，不能将其旧二进制视为最新源码的构建结果。
+
+收尾仅更新集成记录和开发入口，不改变已验收运行源码；已合并的独立 worktree 与本地分支按既有偏好清理，不推送。后续工作目录为原目录，分支为 main；P2–P5 仍按流水化计划逐片推进。
