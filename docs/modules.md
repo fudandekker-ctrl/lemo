@@ -185,4 +185,4 @@ NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Re
 
 `protocol/local_plan.cpp` 负责计算合法性，不要求受检查节点必须成为 Stage 输出。`worker/local_plan.cpp::execute_local_output` 在 Task 内保证中间验收，`task_execution.cpp` 仍统一负责全部必需输出与原子发布。`PlanTask::local_plan` 和 `PlanInputPort::read_group` 由保存计划 v10/v9 承接；Task 派发继续通过 `plan_task_spec`，不另建执行协议或恢复权威。证据及局限见[本轮交付](work-items/dataset-rdd-framework.md)。
 
-`plan/bound_graph.hpp` / `plan/bound_graph_view.cpp` 提供借用现有 v4 图的只读关系访问，不包含角色实现。`master/relational_planning.hpp` / `master/planning/relational.cpp` 拥有纯物理决策、Dataset 构造与编译期字段映射；不改变 plan/Task wire，完整阶段状态见[规划演进长目标](work-items/architecture-evolution.md)。
+`plan/bound_graph.hpp` / `plan/bound_graph_view.cpp` 提供借用现有 v4 图的只读关系访问，不包含角色实现。`master/relational_planning.hpp` / `master/planning/relational.cpp` 拥有纯物理决策、Dataset 构造与编译期字段映射；`master/relational_optimizer.hpp` / `master/planning/relational_optimizer.cpp` 在该边界前拥有有界关系改写与校验，不含 frontend/Worker 依赖；不改变 plan/Task wire，完整阶段状态见[规划演进长目标](work-items/architecture-evolution.md)。

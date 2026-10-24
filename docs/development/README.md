@@ -10,7 +10,7 @@
 | 调度与生命周期 | 全局 FIFO、异步任务传输/结果准备、取消/发布围栏、未知预留保留、旧 Attempt 隔离；入口见 task_scheduler/task_set_manager、DAG 与 Coordinator | 继续核对组合改写与恢复后的状态交接；无公平池、推测执行或 Master HA |
 | 扫描 | 固定大小/打开开销分组、行组范围、正常 PG/BoundPlan 配置传递；入口见 planning/graph_builder.hpp、worker/local_plan.cpp | 本地文件 RPC 首次仍传完整文件，同 Worker 范围任务可查询内复用；范围是合法行组读取，不是网络范围传输；未知统计及不可拆行组回退 |
 | Shuffle | 完整输入暂存准入、任务四路预取、Worker 全局四路/来源端点两路限额、取消、FetchFailed、删除失败保留额度、发送/元数据读取寿命 | 单输入逐行片段已接就绪文件消费；聚合/Join/缓存/范围输入仍等待预取；保持整块读取，暂存额度仍整任务预留 |
-| AQE | 有效物化统计绑定、单输入/成对合并、双侧倾斜配对、直接消费者引用展开、多阶段有界决策链及恢复；入口见 planning/dataset.cpp、recovery/execution_context.cpp | 历史独立物化布局的改写证明保留；新固定图不按 Join/聚合额外切 Stage，任务专属片段的 AQE 适配后置 |
+| AQE | 有效物化统计绑定、单输入/成对合并、双侧倾斜配对、直接消费者引用展开、多阶段有界决策链及恢复；入口见 planning/dataset.cpp、recovery/execution_context.cpp | 历史独立物化布局的改写证明保留；新固定图不按 Join/聚合额外切 Stage，本次只放行未改动的生产者任务覆盖片段，被改写阶段仍拒绝覆盖；普通 PG 合并证据见长目标进展 |
 | Join | 旧入口统计 Auto、v4 保守 Hash、合法运行时右广播、带摘要的 Worker 查询内文件缓存及容量/释放；入口见 planning/logical.cpp、worker/shuffle_io.cpp | 复用 Parquet 文件，不共享 hash table；缓存阈值不证明解码内存；无通用跨查询持久缓存 |
 | 结果交付 | 普通 PG 远端分区结果、Worker 有界保留、发布前 DAG 修复、按需分区暂存、有界游标/异步 Pending、类型化错误、消费租约、关闭/析构清理 | 每次仍下载一个完整分区，须满足暂存预算；发布后消费失败不重算；无 Worker 重启租约重建或持久游标偏移恢复 |
 
@@ -18,17 +18,17 @@
 
 本轮完成：第一阶段 PG → C++ 关系转换基础。已实现作用域/位置绑定、由内而外定型、普通 FROM 子查询、安全 CTE 内联及各层排序/LIMIT；沿用 BoundPlan v4 与现有执行主体。真实 PG 双 Worker 验证通过；最终主完整回归一次 68/68（743.09 秒）、独立 metadata 2/2、frontend adapter 1/1，336 个冻结输入摘要复核不变。原始 99 条 26 条精确一致，新增 Q21/Q34/Q46/Q62/Q65/Q68/Q73/Q79，原有 18 条全部保留；72 条编译拒绝，Q19 仍在分布规划阶段失败。完整交付与唯一验证报告见[作用域和派生关系](../work-items/relational-scopes.md)。
 
-长目标已开始（基线 `35efbac`）：阶段一完成关系图只读访问、独立物理决策与现有片段构造边界，真实 v4 两种 Join 策略及 PG/原始 99 条已取得聚焦证据；阶段全量验收尚未完成。后续继续有界逻辑规则、物理规划与主路径受限 AQE，详见[唯一进展记录](../work-items/architecture-evolution.md)。共享计算继续暂缓，核心契约问题记录证据后继续独立部分；不推送。
+长目标实施中（基线 `35efbac`）：关系图访问、物理决策/片段构造边界及首批四条有界逻辑规则已实现；普通 PG 分组查询的 AQE 合并已保存原计划、统计绑定和消费任务 3→1 证据。最终整合回归待执行，详见[唯一进展记录](../work-items/architecture-evolution.md)。共享计算继续暂缓，核心契约问题记录证据后继续独立部分；不推送。
 
 已确认目标：将 Spark 对应的 SQL 计划/优化、分布式规划、RDD/Stage/Task/Shuffle、调度恢复及 AQE 能力持续迁移到现有 C++ cspark，DuckDB 负责节点内计算。没有采用 JVM Spark/Catalyst、Driver/Executor 或 JNI 路线。架构不是每轮功能开发的重新选型题；实际正确性/职责冲突须以源码、复现和影响说明提出，架构变更先讨论。普通兼容功能补齐在授权范围内直接完成。
 
-下一步优先级已确认：**先推进架构分层，暂不推进共享计算功能。** 基于 `9a027ec`，先梳理 PG adapter → BoundPlan v4 → master lowering → Dataset/RDD/Exchange → LocalPlan/Task 的当前链路，明确关系语义、分布式实现选择及任务片段各自承载的信息、字段身份和类型/属性交接；再选择已有算子上的最小完整切片验证边界。围绕实际使用补节点遍历、替换和校验基础，不先建立无使用者的通用优化器，也不复制计划体系。原始 TPC-DS 通过数用作回归证据，不作为架构演进顺序的唯一依据。此次确认不授权立即修改运行时代码。
+此前架构梳理授权（仅保留历史）：**先推进架构分层，暂不推进共享计算功能。** 基于 `9a027ec`，先梳理 PG adapter → BoundPlan v4 → master lowering → Dataset/RDD/Exchange → LocalPlan/Task 的当前链路，明确关系语义、分布式实现选择及任务片段各自承载的信息、字段身份和类型/属性交接；再选择已有算子上的最小完整切片验证边界。围绕实际使用补节点遍历、替换和校验基础，不先建立无使用者的通用优化器，也不复制计划体系。原始 TPC-DS 通过数用作回归证据，不作为架构演进顺序的唯一依据。此次确认不授权立即修改运行时代码。
 
-本轮架构梳理完成（基线 `8e73e25`，仅文档）：已核对 PG/Portal → BoundPlan v4 → 来源解析 → build_bound_dataset → plan_rdds → compile_rdd_graph → 调度/TaskSpec → Worker/DuckDB 调用链。主要差距为关系图/片段共用 LocalPlan、分布决策/片段构造混合、缺少通用跨层输出映射；标准设计已明确三层职责和[最小改造及验收](../design/README.md#plan-layering-slice)。首个待实施切片是在现有 v4 Join 上分开关系访问、Hash/右广播决策和物理构造，继续用 Dataset/RDD/Exchange；不先新增 AST/计划容器、wire 或通用优化器。当前仅方案完成，运行时提取与新验收均未实施；未重跑引擎或原始 99 条。源码对应、82 个本地链接/锚点及差异检查通过；336 个既有运行/测试/制品摘要复核不变，仅证明本轮未改变制品，不构成新分层验收。
+此前架构梳理完成（基线 `8e73e25`，仅文档）：已核对 PG/Portal → BoundPlan v4 → 来源解析 → build_bound_dataset → plan_rdds → compile_rdd_graph → 调度/TaskSpec → Worker/DuckDB 调用链。主要差距为关系图/片段共用 LocalPlan、分布决策/片段构造混合、缺少通用跨层输出映射；标准设计已明确三层职责和[最小改造及验收](../design/README.md#plan-layering-slice)。首个待实施切片是在现有 v4 Join 上分开关系访问、Hash/右广播决策和物理构造，继续用 Dataset/RDD/Exchange；不先新增 AST/计划容器、wire 或通用优化器。当前仅方案完成，运行时提取与新验收均未实施；未重跑引擎或原始 99 条。源码对应、82 个本地链接/锚点及差异检查通过；336 个既有运行/测试/制品摘要复核不变，仅证明本轮未改变制品，不构成新分层验收。
 
 **暂缓事项：共享计算与物化 CTE（非当前主线，未实施、未验证）。** 保留“一个逻辑 producer、多处 consumer、输出字段映射、有效 Attempt/generation、失败重算与释放”的后续议题；默认多引用及显式 MATERIALIZED CTE 继续明确拒绝，不为了覆盖当前 14 条首次门禁错误而提前实现。将来恢复此项时先讨论语义、结果引用和生命周期契约。暂缓的是新增共享计算功能，不撤销现有 DAG/物化/恢复资产，也不妨碍架构层明确未来物化结果的关联位置。
 
-后续演进方向（已讨论，不代表本次授权编码）：
+长目标方向（架构、规则、物理规划与受限 AQE 已授权；新增 SQL 算子仍需另定范围）：
 
 1. 明确关系逻辑计划、分布式物理计划与 Task 片段的职责，提取作用域/属性绑定、节点访问/改写和规则基础，本轮已接通已有算子范围的派生表与安全非递归 CTE，物化及关联子计划仍待契约讨论。
 2. 逐步完善分布/排序属性、partial/final 状态、候选策略和统计，复用当前 Dataset/RDD/Exchange 与调度恢复。

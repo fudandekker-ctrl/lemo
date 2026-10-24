@@ -194,6 +194,33 @@ void adaptive_coalescing() {
     const auto decision = coalesce_result_partitions(plan, materialized, 25);
     check(decision && decision->producer_generation == 1 && decision->selected == materialized.statistics.selected &&
         decision->task_groups.size() == 2 && decision->task_groups[0].size() == 2 && decision->task_groups[1].size() == 2);
+    // An unchanged producer's override is independent of the merged consumer
+    // domain. A consumer override still requires a separate fragment proof.
+    auto producer_override = plan;
+    auto &producer_stage = *std::find_if(producer_override.stages.begin(), producer_override.stages.end(),
+        [&](const auto &s) { return s.id == parent_id; });
+    auto fragment = *producer_stage.local_plan;
+    LocalPlanNode identity;
+    identity.kind = LocalNodeKind::Project;
+    for (const auto &n : fragment.nodes) identity.id = std::max(identity.id, n.id + 1);
+    identity.children = {fragment.outputs.front().node};
+    identity.schema = stage_output_schema(producer_stage, plan.result_port);
+    for (const auto &field : identity.schema)
+        identity.expressions.push_back(std::make_shared<const BoundExpression>(BoundExpression{
+                ExpressionKind::Column, field.type, field.nullable, 0, field.id, {}, field.name, 0, {}}));
+    fragment.outputs.front().node = identity.id;
+    fragment.nodes.push_back(std::move(identity));
+    producer_stage.tasks.front().local_plan = std::move(fragment);
+    const auto override_decision = coalesce_result_partitions(producer_override, materialized, 25);
+    check(override_decision && override_decision->task_groups == decision->task_groups);
+    check(encode_local_plan(*std::find_if(override_decision->plan.stages.begin(), override_decision->plan.stages.end(),
+        [&](const auto &s) { return s.id == parent_id; })->tasks.front().local_plan) ==
+        encode_local_plan(*producer_stage.tasks.front().local_plan));
+    auto consumer_override = plan;
+    auto &consumer_stage = *std::find_if(consumer_override.stages.begin(), consumer_override.stages.end(),
+        [&](const auto &s) { return s.id == plan.result_stage; });
+    consumer_stage.tasks.front().local_plan = consumer_stage.local_plan;
+    check(!coalesce_result_partitions(consumer_override, materialized, 25));
     const auto saved = encode_plan(decision->plan, "adaptive");
     check(encode_plan(decode_plan(saved, "adaptive"), "adaptive") == saved);
     save_coalesced_result_plan(directory, plan, materialized, *decision);
@@ -202,6 +229,17 @@ void adaptive_coalescing() {
         AttemptCheckpoint receipt; receipt.identity = manifest.identity; receipt.selected = manifest;
         receipts.push_back(std::move(receipt));
     }
+    const auto override_directory = directory / "producer-override";
+    fs::create_directories(override_directory);
+    save_plan(override_directory / "execution.plan", producer_override, "adaptive");
+    MaterializationState override_runtime(producer_override, "adaptive",
+        fingerprint_local_file(override_directory / "execution.plan").sha256);
+    const auto &override_view = override_runtime.commit(parent_id, manifests);
+    const auto replayable = coalesce_result_partitions(producer_override, override_view, 25);
+    check(replayable.has_value());
+    save_coalesced_result_plan(override_directory, producer_override, override_view, *replayable);
+    const auto replayed = load_coalesced_result_plan(override_directory, producer_override, "adaptive", receipts);
+    check(replayed && encode_plan(*replayed, "adaptive") == encode_plan(replayable->plan, "adaptive"));
     const auto restored = load_coalesced_result_plan(directory, plan, "adaptive", receipts);
     check(restored && encode_plan(*restored, "adaptive") == saved);
     auto missing_receipt = receipts; missing_receipt.pop_back();
@@ -237,6 +275,12 @@ void adaptive_coalescing() {
     const auto &map_view = early.commit(upstream_id, map_outputs);
     const auto chain = coalesce_stage_partitions(plan, consumer->id, map_view, upstream->tasks.size()*20+1);
     check(chain && chain->consumer_stage == consumer->id && chain->revised_stages.size() >= 2);
+    auto downstream_override = plan;
+    auto &downstream = *std::find_if(downstream_override.stages.begin(), downstream_override.stages.end(),
+        [&](const auto &s) { return s.id == plan.result_stage; });
+    downstream.tasks.front().local_plan = downstream.local_plan;
+    check(!coalesce_stage_partitions(downstream_override, consumer->id, map_view, upstream->tasks.size()*20+1));
+
     for (auto id : chain->revised_stages) {
         const auto revised = std::find_if(chain->plan.stages.begin(), chain->plan.stages.end(), [&](const auto &s) { return s.id == id; });
         check(revised->tasks.size() == 2);

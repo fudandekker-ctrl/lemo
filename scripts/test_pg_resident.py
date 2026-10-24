@@ -237,6 +237,83 @@ def main():
             expected=[[str(v) for v in row] for row in db.execute(sql).fetchall()]
             assert query(sql)==expected,sql
         query('RESET enable_hashagg; RESET enable_hashjoin; RESET enable_nestloop')
+        # Hold an ordinary PG Portal while saving the original plan and the
+        # committed AQE proof chain, before cursor cleanup removes the job.
+        def check_main_path_aqe(aqe_sql,label,broadcast=False):
+            aqe_expected=[[None if v is None else str(v) for v in row] for row in db.execute(aqe_sql).fetchall()]
+            before_plans=set((root/'master').glob('session-*/**/execution.plan'))
+            parse=b'aqe_stmt\0'+aqe_sql.encode()+b'\0'+struct.pack('!H',0)
+            bind=b'aqe_portal\0aqe_stmt\0'+struct.pack('!HHH',0,0,0)
+            execute_aqe=lambda n:packet(b'E',b'aqe_portal\0'+struct.pack('!I',n))
+            client.socket.sendall(packet(b'P',parse)+packet(b'B',bind)+execute_aqe(1)+packet(b'H'))
+            aqe_first,errors,_,kind=client.read_until(b's')
+            assert not errors and kind==b's' and len(aqe_first)==1,(errors,kind)
+            active_plans=set((root/'master').glob('session-*/**/execution.plan'))-before_plans
+            assert len(active_plans)==1,active_plans
+            job=next(iter(active_plans)).parent
+            proof=job/'result-coalescing.plan'
+            assert proof.is_file(),list(job.iterdir())
+            evidence=root/label;shutil.copytree(job,evidence)
+            original=(evidence/'execution.plan').read_text()
+            records=[evidence/'result-coalescing.plan']+sorted((evidence/'adaptive-revisions').glob('*.plan'))
+            assert all('CSPARK_RESULT_COALESCING' in p.read_text() for p in records)
+            # The published record includes its effective ExecutionPlan. Keep the
+            # byte hashes and complete proof artifacts alongside the row oracle.
+            assert 'CSPARK_EXECUTION_PLAN' in records[-1].read_text()
+            binding=shlex.split(proof.read_text())
+            assert binding[0]=='CSPARK_RESULT_COALESCING' and binding[1]==('4' if broadcast else '2'),binding[:5]
+            offset=5 if broadcast else 4
+            if broadcast:assert binding[4]=='broadcast_right'
+            assert binding[3]==hashlib.sha256(original.encode()).hexdigest()
+            consumer,producer,generation=map(int,binding[offset:offset+3]);selected_count=int(binding[offset+4])
+            assert generation>0 and selected_count>0
+            selected=[tuple(map(int,binding[offset+5+2*i:offset+7+2*i])) for i in range(selected_count)]
+            assert all((evidence/'tasks'/('stage-%d-task-%d-attempt-%d.selected'%(producer,t,a))).is_file() for t,a in selected)
+            secondary=None
+            if broadcast:
+                start=offset+5+2*selected_count
+                stage,version,count=map(int,binding[start:start+3])
+                attempts=[tuple(map(int,binding[start+3+2*i:start+5+2*i])) for i in range(count)]
+                assert version>0 and count>0
+                assert all((evidence/'tasks'/('stage-%d-task-%d-attempt-%d.selected'%(stage,t,a))).is_file() for t,a in attempts)
+                secondary={'stage':stage,'generation':version,'selected':attempts}
+            effective=binding[-1]
+            def task_counts(wire):
+                tokens=shlex.split(wire);counts={};stage=None
+                for i,t in enumerate(tokens):
+                    if t=='stage':stage=int(tokens[i+1])
+                    elif t=='tasks':counts[stage]=int(tokens[i+1])
+                return counts
+            original_tasks,effective_tasks=task_counts(original),task_counts(effective)
+            if broadcast:
+                assert effective!=original and effective_tasks[consumer]==original_tasks[consumer]
+            else:assert effective_tasks[consumer]<original_tasks[consumer],(original_tasks,effective_tasks)
+            assert effective_tasks[producer]==original_tasks[producer]
+
+            client.socket.sendall(execute_aqe(0)+packet(b'H'))
+            aqe_rest,errors,_,kind=client.read_until(b's')
+            assert not errors and kind==b'C',(errors,kind)
+            assert Counter(map(tuple,aqe_first+aqe_rest))==Counter(map(tuple,aqe_expected))
+            client.socket.sendall(packet(b'C',b'Saqe_stmt\0')+packet(b'S'));client.read_until(b'Z')
+            deadline=time.monotonic()+6
+            while 'CSPARK_QUERIES 1 0' not in rpc(endpoint,6,'CSPARK_CLUSTER 1 diagnostics'):
+                assert time.monotonic()<deadline;time.sleep(.02)
+            # A suspended Portal already owns a successful distributed result.
+            # Recovery must respect that terminal fence rather than rerun it.
+            replay=root/(label+'-terminal-check');shutil.copytree(evidence,replay)
+            resumed=subprocess.run(list(map(str,[binary,'resume-query',replay,binding[2],worker_endpoint,peer_endpoint])),
+                                   capture_output=True,text=True,timeout=30)
+            assert resumed.returncode!=0 and 'query is terminal; reconcile publication' in resumed.stderr,resumed
+            assert (replay/'execution.plan').read_bytes()==(evidence/'execution.plan').read_bytes()
+            (root/(label+'.json')).write_text(json.dumps({
+                'sql':aqe_sql,'rows':len(aqe_expected),'partitions':3,
+                'original_sha256':hashlib.sha256(original.encode()).hexdigest(),
+                'records':{str(p.relative_to(evidence)):hashlib.sha256(p.read_bytes()).hexdigest() for p in records},
+                'workers':[worker_endpoint,peer_endpoint],'evidence':str(evidence),
+                'consumer_stage':consumer,'producer_stage':producer,'generation':generation,
+                'terminal_check':str(replay),'selected':selected,'secondary':secondary,'original_tasks':original_tasks,'effective_tasks':effective_tasks},indent=2)+'\n')
+        check_main_path_aqe('SELECT user_id,COUNT(*) AS n FROM orders WHERE user_id<23 GROUP BY user_id','main-path-aqe')
+        check_main_path_aqe('SELECT a.user_id,a.amount FROM orders a JOIN orders b ON a.user_id=b.user_id WHERE a.user_id<23','main-path-aqe-join',True)
         counters={ep:json.loads(run([binary,'worker-stats',ep])) for ep in [worker_endpoint,peer_endpoint]}
         assert all(c['completed_attempts']>0 and c['exchange_bytes']>0 for c in counters.values()),counters
         (root/'operator-acceptance.json').write_text(json.dumps({'q96_sha256':pin['query_sha256']['q96.sql'],'q96_nonempty_rows':expected_q96,'partitions':3,'workers':counters,'ordered_queries':operator_queries},indent=2)+'\n')

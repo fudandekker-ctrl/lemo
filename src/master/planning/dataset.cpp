@@ -35,7 +35,7 @@ bool remap_consumer_chain(const ExecutionPlan &plan, CoalescedResultPlan &result
         std::map<uint32_t, std::vector<const PlanTask *>> grouped;
         std::set<uint32_t> seen;
         for (const auto &t : child->tasks) {
-            if (t.inputs.size() != 1 || !t.inputs[0].producer || t.inputs[0].producer->stage_id != current ||
+            if (t.local_plan || t.inputs.size() != 1 || !t.inputs[0].producer || t.inputs[0].producer->stage_id != current ||
                 t.inputs[0].producer->partition != 0 || t.input_ports.size() != 1 || t.input_ports[0].kind != PartitionReadKind::Narrow ||
                 t.output_ports.size() != 1 || t.output_ports[0].layout != OutputLayout::Single ||
                 t.output_ports[0].buckets != 1 || t.output_ports[0].partition != 0) return false;
@@ -67,16 +67,16 @@ std::optional<CoalescedResultPlan> coalesce_result_partitions(const ExecutionPla
 std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan &plan, uint32_t stage_id,
     const Materialization &producer, uint64_t target_bytes) {
     validate_plan(plan);
-    for(const auto &stage:plan.stages) {
-        if(stage.table_output) return {};
-        for(const auto &task:stage.tasks)if(task.local_plan)return {};
-    }
+    for (const auto &stage : plan.stages) if (stage.table_output) return {};
+    // Producers and unrelated branches remain unchanged. Only stages whose
+    // task domains are merged must use the proven common fragment.
     require(target_bytes > 0, "zero adaptive target size");
     require(producer.generation > 0, "unversioned materialization");
     const auto sink = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == stage_id; });
     require(sink != plan.stages.end(), "unknown adaptive consumer stage");
     if (sink->operation != TaskOperation::LocalPlan || sink->tasks.size() < 2 || !sink->exchanges.empty() ||
         sink->local_plan->inputs.size() != 1 || sink->local_plan->outputs.size() != 1) return {};
+    for (const auto &task : sink->tasks) if (task.local_plan) return {};
     const auto &fragment = *sink->local_plan;
     const auto &first = sink->tasks.front();
     if (first.input_ports.size() != 1 || (first.input_ports[0].kind != PartitionReadKind::Shuffle && first.input_ports[0].kind != PartitionReadKind::Narrow) ||
