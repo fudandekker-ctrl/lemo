@@ -135,7 +135,7 @@ PG Query/Plan → 语义 adapter → C++ 关系逻辑计划（沿 BoundPlan 演�
 | 层次 | 契约 | 当前差距与演进方向 |
 |---|---|---|
 | 关系逻辑与表达式 | Join/聚合/子查询等语义、稳定输出属性、类型/NULL、确定性及基数约束 | v4 已是组合图，作用域/普通 FROM 与安全内联 CTE 已接通；旧 LogicalPlan 仍较扁平，逻辑容器职责、跨层字段映射和其余子计划语义尚待演进，显示列名和属性身份应分开 |
-| 规则与优化 | 可遍历/替换/校验的计划、规则批次、终止条件及改写记录 | 当前多为按形状直接 lowering；逐步提取通用转换基础和规则，不先造无使用者的大型基类层次 |
+| 规则与优化 | 可遍历/替换/校验的计划、规则批次、终止条件及改写记录 | 已在 master 物理选择前接入有界四规则批次，逐次校验并保留改写记录；其余仍按形状 lowering，不先造无使用者的大型基类层次 |
 | 分布式物理规划 | 候选实现、输入分布要求、输出分区/排序、Exchange 与局部/最终聚合状态 | 已有 Preserve/Hash/Gather/Broadcast 与首键 Hash；逐步明确多键/表达式、属性满足/复用、策略及统计，不将合法但有限的现有首键方案误报为完整多键优化 |
 | Dataset/RDD/Stage/Task | 数据定义、分区依赖、Exchange、物理任务及尝试 | 复用当前单一链路和状态所有权；计划演进不建立第二个调度器 |
 | 自适应物理重规划 | 物化结果与关系语义关联、运行时统计、下游候选及计划修订 | 保留受限 AQE，逐步扩展到可证明正确的剩余计划重规划，见第 4.5 节 |
@@ -146,7 +146,7 @@ PG Query/Plan → 语义 adapter → C++ 关系逻辑计划（沿 BoundPlan 演�
 <a id="plan-layering-current"></a>
 #### 3.2.1 当前调用链：源码事实
 
-以下在 `8e73e25`（运行时实现 `9a027ec`）只读核对。它描述已存在的主路径，不表示下述最小改造已经实施。普通 resident SELECT 与受限 INSERT 共用关系输入；本节以 SELECT 说明。`bind_sql` 的 libpq compile-only 入口及显式旧格式仅为入口/兼容差异，不另设后端执行体系。
+以下调用链最初在 `8e73e25`（运行时实现 `9a027ec`）只读核对，现已按长目标前三阶段更新 master 规划交接；新验证范围单列在进展记录。普通 resident SELECT 与受限 INSERT 共用关系输入；本节以 SELECT 说明。`bind_sql` 的 libpq compile-only 入口及显式旧格式仅为入口/兼容差异，不另设后端执行体系。
 
 ```text
 PG analyze hook → Query 作用域转换/定型 → PG 初始 PlannedStmt
@@ -154,7 +154,10 @@ PG analyze hook → Query 作用域转换/定型 → PG 初始 PlannedStmt
   → PortalRun 首次执行：刷新固定读取上下文 → 提交类型化计划
   → ClusterQueryService → 入口注入的来源解析/lowering 回调
   → lower_bound_plan
-      → build_bound_dataset：来源核对、策略选择、局部计算构造
+      → build_bound_dataset：v4 委托 plan_bound_graph
+          → optimize_bound_graph：有界关系规则与校验
+          → select_relational_implementation：分布要求及保守属性
+          → Dataset 构造：来源核对、聚合状态展开、局部计算与字段映射
       → plan_rdds：来源拆分、执行分区、Dependency/Exchange
       → compile_rdd_graph：Stage 与任务专属 LocalPlan、输入输出契约
   → NetworkCoordinator / DAGScheduler / TaskScheduler
@@ -169,14 +172,14 @@ PG analyze hook → Query 作用域转换/定型 → PG 初始 PlannedStmt
 | PG 分析与编译 | [resident.c](../../src/frontend/pg/resident.c) 的 analyze/plan_business → [plan_adapter.c](../../src/frontend/pg/plan_adapter.c) 的 cspark_pg_convert_query/cspark_pg_plan_business；分析阶段已逐层定型、绑定和检查，PG 初始规划仍由 standard_planner 或原 hook 完成 |
 | Portal 准备与公共关系图 | [runtime.c](../../src/frontend/pg/runtime.c) 的 start → cspark_pg_adapt_plan/graph_plan → [pg_operator_graph.cpp](../../src/frontend/pg_operator_graph.cpp) 的 GraphAdapter::build；C++ View 持有 Schema 与字段映射，产物为 [BoundOperatorGraph](../../include/cspark/plan/bound_plan.hpp)，当前 operators 的存储类型仍是 LocalPlan；[bound_graph.cpp](../../src/plan/bound_graph.cpp) 负责编码和公共图校验 |
 | 实际提交与来源解析 | runtime 的 run 首次创建 session；[pg_gateway.cpp](../../src/frontend/pg_gateway.cpp) 的 Session::execute 先 refresh 再 submit_cursor_plan；[query_service.cpp](../../src/master/query/query_service.cpp) 的 execute_query 调用 plan_resolver。正常部署由 [cli/cluster.cpp](../../src/cli/cluster.cpp) 注入鉴权及固定来源解析，再调用 lower_bound_plan；master 不依赖 frontend 重新编译 SQL |
-| 关系图到已选分布要求 | [master/planning/bound_plan.cpp](../../src/master/planning/bound_plan.cpp) 的 build_bound_dataset 同时校验来源快照/Schema、遍历图、选择分布、拆聚合并构造 LocalPlan；[graph_builder.hpp](../../src/master/planning/graph_builder.hpp) 将局部计算与 DatasetInput 组装为 DatasetGraph |
-| 聚合的当前物理展开 | [bound_aggregation.cpp](../../src/master/planning/bound_aggregation.cpp) 的 append_aggregation 构造参数验收、partial/merge、COUNT 归一化和 HAVING/投影。v4 当前对至多一个分组表达式且含聚合状态的节点走此分支；其他分组图在 bound_plan.cpp 中选择完整组 Hash 或 Gather，不应误报为统一的 partial/final 规划 |
+| 关系图到已选分布要求 | [master/planning/bound_plan.cpp](../../src/master/planning/bound_plan.cpp) 的 v4 入口委托 plan_bound_graph；[relational_optimizer.cpp](../../src/master/planning/relational_optimizer.cpp) 拥有有界关系改写，[relational.cpp](../../src/master/planning/relational.cpp) 分开纯物理决策与来源核对/片段构造；[graph_builder.hpp](../../src/master/planning/graph_builder.hpp) 将局部计算与 DatasetInput 组装为 DatasetGraph |
+| 聚合的当前物理展开 | [bound_aggregation.cpp](../../src/master/planning/bound_aggregation.cpp) 的 append_aggregation 构造参数验收、partial/merge、COUNT 归一化和 HAVING/投影。v4 当前对至多一个分组表达式且含聚合状态的节点走此分支；其他分组图在 relational.cpp 中选择完整组 Hash 或 Gather，不应误报为统一的 partial/final 规划 |
 | Dataset 到 RDD | [rdd.cpp](../../src/master/planning/rdd.cpp) 的 plan_rdds 根据已选 DataDistribution 生成分区域、Narrow/Hash/Gather/Broadcast 依赖与 RDDExchange，源读取在此拆分；现有相同 Exchange 复用是已实现资产，不等于已支持物化 CTE |
 | RDD 到 Stage/Task | [compute_graph.cpp](../../src/master/planning/compute_graph.cpp) 的 compile_rdd_graph/StagePlanner 从依赖及结果根构造 Stage，沿窄依赖组织片段、展开分区读取；[plan.hpp](../../include/cspark/plan/plan.hpp) 同时允许 Stage 模板和 PlanTask::local_plan 覆盖，不能假设所有 Task 片段形状相同 |
 | 定义到运行绑定 | [typed_execution.cpp](../../src/plan/typed_execution.cpp) 的 plan_task_spec 选择 Task 覆盖或 Stage 模板；[coordinator.cpp](../../src/master/query/coordinator.cpp) 组织 DAG/调度，并通过 OutputTracker 为生产者引用绑定当前有效输出。Attempt、位置、预留和重试仍属于运行管理，不写回关系定义 |
 | Worker 到 DuckDB | [worker.cpp](../../src/worker/worker.cpp) 的 WorkerNode::execute → [task_execution.cpp](../../src/worker/task_execution.cpp) → [fragment_execution.cpp](../../src/worker/fragment_execution.cpp) → [local_plan.cpp](../../src/worker/local_plan.cpp)；本地构造 DuckDB 逻辑对象后由 [native_plan.cpp](../../src/executor/native_plan.cpp) 的 DuckDBExecutor::query 调用 PendingQuery 执行，输出仍受本任务 Schema、布局与发布契约约束 |
 
-当前有四个需要收敛的混合点：关系图与 Task 片段复用同一 LocalPlan 容器及校验；build_bound_dataset 同时承担关系读取、实现选择和片段构造；DatasetOperator 已包含选中的分布要求与 LocalPlan，因而当前 DatasetGraph 不能整体称为纯逻辑计划；关系节点到派生 Dataset/RDD 的映射主要是 lowering 内部的 data 表，后续 Stage 又会融合、克隆和重编号，不存在已验证的端到端通用属性/来源映射。现有 OperatorContract 只声明元数和粗粒度计算域，single 布尔值也不是完整的输出分区/排序属性系统。
+基线梳理发现的关系访问、规则和物理决策/构造混合已通过轻量视图及 master 边界收敛。仍有以下差距：关系图与 Task 片段复用同一 LocalPlan 容器及校验；DatasetOperator 已包含选中的分布要求与 LocalPlan，因而当前 DatasetGraph 不能整体称为纯逻辑计划；关系节点到 Dataset 的编译期映射已显式返回，但到 RDD/Stage 的一般映射仍不完整，后续 Stage 又会融合、克隆和重编号，不存在已验证的端到端通用属性/来源映射。现有 OperatorContract 只声明元数和粗粒度计算域，single 布尔值也不是完整的输出分区/排序属性系统。
 
 <a id="plan-layering-contract"></a>
 #### 3.2.2 三层职责与交接契约
@@ -202,7 +205,7 @@ PG analyze hook → Query 作用域转换/定型 → PG 初始 PlannedStmt
 
 建议改动集中在 `plan` 的关系访问/验证职责、`master/planning/bound_plan.cpp` 与实际需要的 Join/helper；`protocol/local_plan`、Worker 和调度保持既有语义。若发现必须改变公共字段身份、协议、恢复格式、PG core 或先增加新算子才能闭环，须补源码/复现证据和最小替代方案后讨论，不能将该变化夹带进本切片。仅分文件、改类型名或给原函数增加包装不能作为分层完成证据；必须能独立检查“关系输入 → 分布决策 → 片段构造”三个边界及输出一致性。
 
-Sort/Limit 和聚合暂时继续原有 lowering 分支，不声称整个 v4 图已完成职责迁移。首个切片成立后，下一项再明确聚合语义与 partial/final 物理状态的分离，以及排序要求与实际排序属性；AQE 仍复用现有运行权威，待对应边界和主路径证据具备后单独推进。
+起点方案当时保留 Sort/Limit 和聚合原 lowering 分支；长目标实施现已使这些节点共用 RelationalDecision，但聚合状态仍复用原有构造，不声称已有完整的聚合策略搜索或排序属性满足系统。AQE 继续复用现有运行权威，主路径受限合并/广播与尚未验证的组合分开记录。
 
 <a id="plan-layering-validation"></a>
 当前长目标实施已接入 BoundGraphView、独立 RelationalDecision 与既有 Dataset/RDD 构造；存储和 wire 暂不替换，现有 Join/聚合/Sort/Limit 共用这一边界。阶段聚焦、普通 PG 和原始 99 条证据见[长目标进展](../work-items/architecture-evolution.md)；不将其扩大为通用规则、完整属性推导或 AQE 全覆盖。
@@ -211,7 +214,7 @@ master 当前在物理选择前执行有界关系规则批次：恒等投影删�
 
 #### 3.2.4 实施验收与本次验证状态
 
-未来实现应扩展现有测试，建立以下对应；此处列出要求，不表示已经执行或通过新验收：
+以下列出验收要求；各阶段的已执行证据与未覆盖组合以进展记录为准，不能由要求本身推断已经通过：
 
 - `pg_adapter` / `bound_plan`：同一 v4 关系图及输出契约能被两个物理方案读取，选择前后关系输入不变；子节点字段坐标、重名来源、类型/NULL、完整谓词、非法引用和来源快照校验保持。Schema 相等之外还需核对输出表达式的来源映射，避免等类型列被交换。
 - `dataset` / `typed_execution`：同一 v4 图经独立决策进入 Hash 与 BroadcastRight；核对所选分布要求、分区覆盖、Exchange 与实际 Stage/Task 片段，不只检查 strategy_reason。用重复键、NULL 键、多等值条件、残余过滤和空侧数据验证精确行袋相等，并确保图结构断言确实区分两种策略。已有 typed_execution 中 v3 LogicalPlan 的策略对比和手工 RDD fixture 是可复用资产，不能直接作为这个 v4 新边界的完成证据。

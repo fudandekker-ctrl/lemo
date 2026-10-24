@@ -12,12 +12,12 @@ Auto 保持保守 Hash；显式右广播保留左侧覆盖与右侧完整输入�
 
 日志在 `runs/architecture-evolution-validation/`。当前新增 AQE 观察：普通 PG 阶段执行期间已发现 result-coalescing.plan 和多份 adaptive-revisions；这表明存在主路径候选生效，后续需保存查询身份、原/有效计划和统计/恢复证据，不能再假设所有普通 PG 查询都未接通 AQE。查询释放后相关运行目录可清理，文件瞬时存在不等于持久交付证据。
 
-## 后续阶段与状态
+## 本次实现状态（完整验收后更新）
 
 - 有界逻辑规则：已实现首批四条规则，详见阶段二；不代表通用优化器完成。
 - 物理规划深化：关系/决策/片段边界已接入，后续根据具体需要增加属性证明与聚合规划验证，不顺手改变交换布局。
-- 主路径 AQE：正在核对现有生效条件；特别检查 task.local_plan 覆盖、消费者重映射和恢复证明。不删除现有拒绝而跳过证明。
-- 完整验收：待阶段代码、文档和环境稳定后，依 docs/testing.md 运行一次完整影响集合，另跑原始 99 条；阶段探测与最终证据区分。
+- 主路径 AQE：普通 PG 合并与右广播已取得查询身份、双侧统计绑定和有效计划证据；任务覆盖限制仅按已证明的改写域放行，运行中崩溃组合仍是验证缺口。
+- 完整验收：最终主 CTest 68/68、metadata 2/2、frontend adapter 1/1；原始 99 条 26 条精确一致，详细结果见末尾。阶段探测不替代最终证据。
 
 ## 阶段二：有界关系规则（2026-10-25）
 
@@ -35,10 +35,30 @@ master 的 `relational_optimizer.cpp` 在物理决策前复制既有 BoundPlan�
 
 现有 NetworkOptions 没有 AQE 开关。新增关闭开关并保持恢复配置一致将涉及公共配置/恢复契约；本轮不为测试增加该契约，保留最小方案为后续显式查询规划配置与持久上下文绑定。当前对照采用原计划/有效计划及同一 SQL oracle，不能宣称完成普通主路径 AQE 开/关对照。普通 PG 故障后的计划重放证据还需与既有网络恢复场景区分；组件重放不能冒充该组合场景。
 
-## 最终整合验收计划
+## 最终整合验收选择
 
-本轮改变 master 的关系规则、物理 lowering、AQE eligibility 和全局构建输入，影响不能只限定到单个模块，依 docs/testing.md 选择一次无过滤主 CTest（当前注册 68），另运行 metadata 与独立 frontend adapter，并运行原始 99 条。聚焦日志保留为开发证据；完整结果在执行后填写。共享计算、新 SQL 算子、通用优化器、成本模型、多键 Exchange 消除、普通 PG 所有 Join/AQE 组合及物理多机仍不作为本轮已完成能力。
+本轮改变 master 的关系规则、物理 lowering、AQE eligibility 和全局构建输入，影响不能只限定到单个模块，依 docs/testing.md 选择一次无过滤主 CTest（当前注册 68），另运行 metadata 与独立 frontend adapter，并运行原始 99 条。聚焦日志保留为开发证据；最终结果见末尾，之前聚焦及探测失败均保留。共享计算、新 SQL 算子、通用优化器、成本模型、多键 Exchange 消除、普通 PG 所有 Join/AQE 组合及物理多机仍不作为本轮已完成能力。
 
 普通 Join 补充：`runs/pg-resident-ne93ln1t/main-path-aqe-join/` 保存普通自连接的实际右广播记录，左右 producer 分别 stage 1/2，consumer stage 0 保持 3 个任务，两侧各 1 个生产任务，23 行精确一致。此补充 resident 聚焦 1/1（83.36 秒）。最终测试分别验证主/次来源 generation 和选中回执，不能用左侧统计冒充双侧证明。开发中生产片段 fixture 曾误用要求非零关系 ID 的绑定辅助函数而失败，已改为合法 Task 子坐标表达式后通过；不属于 bootstrap 故障或生产引擎失败。
 
 恢复组合探测的实际失败：`aqe-replay-main-path.log`（33.50 秒）尝试恢复暂停 Portal 已成功终结的任务副本，被既有 `query is terminal; reconcile publication instead of resuming tasks` 拒绝。这不是环境故障，亦不据此删除终态记录或放宽恢复围栏。测试改为明确验证终态拒绝及原计划不变。它不能证明运行中 Coordinator 崩溃后的普通 PG/AQE 组合恢复；需要在 AQE 发布后、结果终结前控制故障的专用场景，当前记录该验证缺口，既有网络恢复及组件候选重放继续纳入完整回归。
+
+## 需另行讨论的核心契约边界：Q19
+
+原始 Q19 包含六来源等值连接及地址/门店邮编的 SUBSTRING 不等式；当前前端编译接受，但实际图在 `relational.cpp::select_relational_implementation` 找不到跨子输入等类型列等值键而拒绝。`protocol/local_plan.cpp::equi_join_keys` 只接受直接列等值（可在 AND 中搜索）；`plan/dataset_graph.cpp` 的公共分布正确性校验同样对每个 InnerJoin 强制要求这种键，再验证两侧 Hash 布局或合法广播。因此不能只删除 lowering 的拒绝、强行 Gather 两侧来声称修复。
+
+最小兼容优先方案：保存原始 PG 导出图，确认不等式所在子树和字段映射后，在自有关系层对纯 InnerJoin 的已证明安全区域做有限重关联，将可用的等值连接先建立，完整不等式仍作为原语义谓词执行；必须证明字段身份、重复/NULL、表达式失败边界和结果 Schema，不做无证明的通用重排。若该方案仍不足，备选才是显式单分区非等值 Join 的公共分布证明：两侧完整覆盖且同一唯一任务、保持谓词及输出契约，并补公共校验、原生执行及恢复矩阵。后者涉及改变已有分布契约，需先讨论，不能作为本轮顺带改动。当前只记录方案，未实施，未声称 Q19 已修复。
+
+最终 99 条期间额外保存了同一原始 Q19 的 compile-only 公共图（未改 runner、SQL 或类型）：`runs/architecture-evolution-validation/q19-original.bound`，SHA256 `bb17f55af137661355b71347b76d48590e258dfeb2f4adce982760991d5c3f29`。图中节点 6 是来源 5 customer_address（节点 1→2）与来源 6 store（节点 3→4→5）的 InnerJoin，谓词只有两个 SUBSTRING 的 `<>`；节点 31 才把该子结果通过两个等值条件连接到其余来源。这确认了当前图确实继承了 PG 的非等值中间连接顺序，不是 SUBSTRING 不识别或漏掉整个查询的等值谓词。前述有限重关联方案仍需专门实现与验证，未据此改动既有公共契约。
+
+## 最终整合结果（2026-10-25）
+
+运行制品提交 `8173ed8`，前序功能提交 `e70ea1a`（关系访问/物理决策）与 `c851ff0`（有界规则）。最终按上述选择只运行一次主完整 CTest：**68/68，765.10 秒**，含 Hudi/S3/真实 PG、typed_execution、网络综合、DAG 修复及全部六个拆分恢复场景；独立 metadata **2/2，1.09 秒**，独立 frontend adapter **1/1，0.36 秒**。模块边界 212 文件、68 项注册/标签、Python 语法、文档本地目标及差异检查通过。主制品与源码/测试/构建输入 **343 项摘要在最终回归和原始 99 条结束后全部不变**。文档收尾不重新触发引擎回归。
+
+最终原始 SQL 在 [report.json](../../runs/architecture-evolution-final/report.json)：**26/99 精确一致，27 条编译接受，72 条编译拒绝，Q19 分布规划失败，0 条结果不一致**；oracle 99/99，固定来源映射 24/24。SQL、来源类型及 SF=0.01 数据清单保持。相对最初 18/99 增加 Q21/Q34/Q46/Q62/Q65/Q68/Q73/Q79，来自此前 `9a027ec` 作用域转换交付；相对该 26/99 基线，本轮新增 0、回退 0。这个结果证明兼容性保持，不证明原始 99 条全部支持或性能提升。
+
+本次普通 PG AQE 最终证据：`runs/pg-resident-9mztbiai/main-path-aqe.json` 与 `main-path-aqe-join.json`；完整原计划/证明/选中回执保存在相邻目录。前者 consumer 3→1，后者持久右广播并保留 3 个 probe 任务，两条各 23 行精确一致；generation、两侧完整选中 Attempt 及终态拒绝重执行均由测试断言。组件候选重放和真实网络恢复通过，但没有把它们表述成普通 PG 在 AQE 后运行中崩溃的完整组合证明。
+
+唯一汇总 [summary.json](../../runs/architecture-evolution-validation/summary.json)，输入摘要 [validated-inputs.json](../../runs/architecture-evolution-validation/validated-inputs.json)，主日志 [main-final.log](../../runs/architecture-evolution-validation/main-final.log)，详细故障断言输出 [main-final-details.log](../../runs/architecture-evolution-validation/main-final-details.log)。独立构建和原始 99 条日志在同一 validation 目录。均为 macOS ARM64、单机双 Worker/loopback，未验证新 Linux 路径、物理多机或生产性能容量。
+
+本次在已有算子范围完成关系访问→有界规则→物理决策→现有片段构造的可校验交接，并取得普通主路径受限 AQE 证据；它不是整个 C++ Spark 目标的完成。跨 RDD/Stage 的一般字段来源映射、通用属性满足/Exchange 消除、成本模型、其余 SQL 能力及上述恢复组合仍待后续切片。共享计算/物化 CTE 未实现；Q19 的公共分布契约问题按前节方案等待讨论。所有提交仅本地，不推送。
