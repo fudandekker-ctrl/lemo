@@ -38,6 +38,10 @@ Extended：Parse 保存 Query/CachedPlanSource；Bind 经 GetCachedPlan 取得�
 
 转换基础围绕现有 PlanContext、GraphBuild、View/GraphAdapter 提取：查询作用域、真实来源及引用绑定、CTE/InitPlan/SubPlan 解析、带 Schema 的子图结果、稳定输出属性映射及共享图构建/校验。显示名称不替代属性身份；内层排序/LIMIT、外层引用、NULL、基数和求值时机必须明确。基础类用于实际语义转换，不重新承担全局优化，也不在 frontend 内访问 Worker/Attempt。
 
+当前第一阶段在原路径内接通普通 FROM 派生表和安全 CTE：`QueryScope` 区分每层 rtable 与真实来源身份；子查询先定型，再按 resno 更新外层 Var 并重解算术、聚合与 CAST。CTE 采用 PG 17.4 inline_cte 同样的词法层级匹配/外层层级调整，默认仅单引用非易变 SELECT，显式 NOT MATERIALIZED 可多引用；不把默认多引用或 MATERIALIZED 误当普通复制。来源签名在 PG 扁平 rtable 形成后重新对应，执行时继续复核固定 Schema 和权限。
+
+计划导出接通 SubqueryScan 的独立 subplan 与位置引用。C 层子图结果携带输出位置的排序属性，C++ 现有 View 携带真实 Schema、类型/可空性及字段映射；作用域、节点、表达式深度仍有上限。PG 辅助 Sort 只提供属性，不强迫 C++ 采用 MergeJoin/有序聚合；排序经过投影按字段位置重绑定，在内层 LIMIT/派生边界重建公共 Sort，最外层 SQL 排序仍由原始查询要求独立固定。BoundPlan v4、LocalPlan、Dataset/RDD 和现有 master/Worker 不变，不新增优化器、物化权威或 AQE 规则。逻辑属性到未来物化结果的对应仍由后端演进，当前不声称完整逻辑/物理分层。实现、真实用例与限制见[作用域和派生关系交付](../work-items/relational-scopes.md)。
+
 跨 ABI 只传自有值描述，跨服务不传 PG 指针/OID 内存结构。PG 已接受某种 SQL 不代表 C++ 能执行，转换后须校验公共计划能力；C++ 已有算子也不代表 PG 描述已接通。普通函数和数值类型推导继续共用公共契约，禁止建立仅供 Describe 的另一套公式。
 
 ### 3.2 自有计划到物理执行与 AQE

@@ -100,6 +100,7 @@ def main():
                         for row in db.execute('SELECT * FROM money').fetchall()]
         actual_money=query('SELECT id,price,wide,fraction FROM business.money')
         assert Counter(map(tuple,actual_money))==Counter(map(tuple,expected_money)),(actual_money,expected_money)
+        assert query('SELECT s.id,s.price,s.wide,s.fraction FROM (SELECT id,price,wide,fraction FROM business.money ORDER BY id LIMIT 3) s ORDER BY s.id')==sorted(expected_money,key=lambda row:int(row[0]))
         assert query('SELECT id FROM business.money WHERE price IS NULL')==[['3']]
         assert query('SELECT SUM(price),MIN(price),MAX(price),COUNT(price) FROM business.money')==[['12.33','-0.01','12.34','2']]
         assert query('SELECT SUM(price),MIN(price),MAX(price),COUNT(price) FROM business.money WHERE id>10')==[[None,None,None,'0']]
@@ -122,6 +123,29 @@ def main():
         (root/'q96.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q96)+')')[0][0])
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
         operator_queries=[
+            'SELECT s.id,s.x*1.5 AS product FROM (SELECT user_id AS id,CAST(1.2*2.4 AS NUMERIC(10,3)) AS x FROM orders WHERE user_id<3 ORDER BY user_id LIMIT 2) s ORDER BY s.id',
+            'SELECT CASE s.x WHEN 1 THEN 7 ELSE 9 END AS chosen FROM (SELECT 2/2 AS x FROM orders WHERE user_id=1) s',
+            'SELECT CASE s.x WHEN 1 THEN 7 ELSE 9 END AS chosen FROM (SELECT amount/2 AS x,user_id FROM orders WHERE user_id<8) s ORDER BY s.user_id',
+            'SELECT s.x,s.y FROM (SELECT user_id,user_id+1 AS user_id FROM orders WHERE user_id<4) s(x,y) ORDER BY s.x',
+            'WITH s AS NOT MATERIALIZED (SELECT user_id,amount FROM orders WHERE user_id<8) SELECT a.user_id FROM s a JOIN s b ON a.user_id=b.user_id ORDER BY a.user_id',
+            'SELECT s.mean FROM (SELECT AVG(price) AS mean FROM business.money) s WHERE s.mean IS NOT NULL',
+            'SELECT SUM(s.x) AS total,AVG(s.x) AS mean FROM (SELECT amount/3 AS x FROM orders WHERE user_id<8) s',
+            'SELECT s.id,s.product*1.5 AS product FROM (SELECT id,price*1.5 AS product FROM business.money) s ORDER BY id',
+            'SELECT CAST(s.x AS NUMERIC(20,3)) AS value FROM (SELECT amount/3 AS x,user_id FROM orders WHERE user_id<8) s ORDER BY s.user_id',
+            'SELECT s.user_id,s.amount FROM (SELECT user_id,amount FROM orders WHERE user_id<8) s ORDER BY s.user_id',
+            'SELECT s.id,s.product FROM (SELECT id,price*1.5 AS product FROM business.money ORDER BY price DESC NULLS FIRST,id LIMIT 3) s ORDER BY id',
+            'SELECT s.user_id,s.mean FROM (SELECT user_id,AVG(amount) AS mean FROM orders GROUP BY user_id ORDER BY user_id DESC LIMIT 5) s WHERE s.mean IS NOT NULL ORDER BY user_id',
+            'SELECT s.user_id FROM (SELECT user_id FROM orders ORDER BY user_id DESC LIMIT 9 OFFSET 2) s ORDER BY user_id LIMIT 3 OFFSET 1',
+            'SELECT s.user_id FROM (SELECT user_id FROM orders ORDER BY user_id DESC LIMIT 0) s ORDER BY user_id',
+            'SELECT a.user_id AS left_id,b.user_id AS right_id FROM (SELECT user_id,amount FROM orders ORDER BY user_id LIMIT 8) a JOIN (SELECT user_id,amount FROM orders ORDER BY user_id DESC LIMIT 1000) b ON a.user_id=b.user_id AND a.amount=b.amount ORDER BY a.user_id',
+            'WITH s AS (SELECT user_id,amount FROM orders WHERE user_id<8) SELECT user_id,amount FROM s ORDER BY user_id',
+            'WITH s AS (SELECT user_id,AVG(amount) AS mean FROM orders GROUP BY user_id ORDER BY user_id DESC LIMIT 5), t AS (SELECT user_id,mean/2 AS half FROM s) SELECT user_id,half FROM t ORDER BY user_id',
+            'WITH s(x,y) AS (SELECT id,price FROM business.money) SELECT x,y FROM s ORDER BY x',
+            'SELECT s.x,s.y FROM (SELECT id,price FROM business.money) s(x,y) ORDER BY s.x',
+            'WITH s AS (SELECT user_id FROM orders WHERE user_id<4) SELECT t.user_id FROM (WITH s AS (SELECT user_id FROM orders WHERE user_id>1995) SELECT user_id FROM s) t ORDER BY user_id',
+            'WITH s AS NOT MATERIALIZED (SELECT id,price*1.5 AS price FROM business.money) SELECT id,price FROM s ORDER BY id',
+            'SELECT s.mean FROM (SELECT AVG(price) AS mean FROM business.money WHERE id>100) s',
+            'SELECT s.x,s.x+1 AS y FROM (SELECT amount/3 AS x,user_id FROM orders WHERE user_id<8) s ORDER BY s.user_id',
             'SELECT user_id,amount IN (1,2,NULL) AS member,amount NOT IN (1,2,NULL) AS absent,NOT (amount>2) AS negated FROM orders WHERE user_id<8 ORDER BY user_id',
             'SELECT user_id,user_id IN (amount,1,NULL) AS member FROM orders WHERE user_id<8 ORDER BY user_id',
             "SELECT id,NOT active AS negated,label IN ('你好','other',NULL) AS member FROM business.items ORDER BY id",
@@ -170,6 +194,18 @@ def main():
             if not equal:
                 (root/'operator-mismatch.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
             assert equal,(sql,actual,expected)
+        for sql in [
+            'WITH s AS MATERIALIZED (SELECT user_id FROM orders) SELECT * FROM s',
+            'WITH s AS (SELECT user_id FROM orders) SELECT a.user_id FROM s a JOIN s b ON a.user_id=b.user_id',
+            'WITH RECURSIVE s AS (SELECT user_id FROM orders UNION ALL SELECT user_id FROM s) SELECT * FROM s',
+            'SELECT * FROM orders a JOIN LATERAL (SELECT user_id FROM orders b WHERE b.user_id=a.user_id LIMIT 1) s ON true',
+            'SELECT * FROM (SELECT row_number() OVER () AS n FROM orders) s',
+            'SELECT * FROM (SELECT a.user_id FROM orders a LEFT JOIN orders b ON a.user_id=b.user_id) s',
+            'SELECT * FROM (SELECT user_id FROM orders WHERE user_id IN (SELECT user_id FROM orders)) s',
+            'SELECT * FROM (SELECT user_id FROM orders WHERE false AND random()>0) s',
+        ]:
+            _,errors,_,_=client.query(sql)
+            assert errors and errors[0]['C']=='0A000',(sql,errors)
         assert query("SELECT SUBSTRING(label,CAST(NULL AS INTEGER),2) AS missing_start,SUBSTRING(label,1,CAST(NULL AS INTEGER)) AS missing_length FROM business.items WHERE id=1")==[[None,None]]
         assert query("SELECT SUBSTRING(label,1,-1) FROM business.items WHERE id=0")==[[None]]
         # SQL/PG interval semantics differ from DuckDB's negative offsets.
@@ -186,6 +222,21 @@ def main():
         assert query('EXECUTE operator_limit(NULL)')==[['998'],['997'],['996']]
         failed('EXECUTE operator_limit(-1)','0A000')
         query('DEALLOCATE operator_limit')
+        query('PREPARE derived_limit(bigint,bigint) AS WITH s AS (SELECT user_id,amount/3 AS x FROM orders WHERE user_id<$1 ORDER BY user_id DESC LIMIT $2 OFFSET 1) SELECT user_id,x FROM s ORDER BY user_id')
+        assert query('EXECUTE derived_limit(4,2)')==[['1',str(1/3)],['2',str(2/3)]]
+        assert query('EXECUTE derived_limit(4,0)')==[]
+        assert query('EXECUTE derived_limit(NULL,2)')==[]
+        query('DEALLOCATE derived_limit')
+        # PG can satisfy ordering through sorted aggregation or MergeJoin.
+        # C++ retains its own algorithms and must sort before the inner LIMIT.
+        query('SET enable_hashagg=off; SET enable_hashjoin=off; SET enable_nestloop=off')
+        for sql in [
+            'SELECT s.user_id,s.n FROM (SELECT user_id,COUNT(*) AS n FROM orders GROUP BY user_id ORDER BY user_id LIMIT 5 OFFSET 2) s ORDER BY user_id DESC',
+            'SELECT s.user_id FROM (SELECT a.user_id FROM orders a JOIN orders b ON a.user_id=b.user_id WHERE a.user_id<8 ORDER BY a.user_id LIMIT 3 OFFSET 1) s ORDER BY user_id DESC',
+        ]:
+            expected=[[str(v) for v in row] for row in db.execute(sql).fetchall()]
+            assert query(sql)==expected,sql
+        query('RESET enable_hashagg; RESET enable_hashjoin; RESET enable_nestloop')
         counters={ep:json.loads(run([binary,'worker-stats',ep])) for ep in [worker_endpoint,peer_endpoint]}
         assert all(c['completed_attempts']>0 and c['exchange_bytes']>0 for c in counters.values()),counters
         (root/'operator-acceptance.json').write_text(json.dumps({'q96_sha256':pin['query_sha256']['q96.sql'],'q96_nonempty_rows':expected_q96,'partitions':3,'workers':counters,'ordered_queries':operator_queries},indent=2)+'\n')
@@ -215,7 +266,11 @@ def main():
                 end=data.index(b'\0',offset);name=data[offset:end].decode();offset=end+1
                 fields.append((name,struct.unpack_from('!I',data,offset+6)[0],struct.unpack_from('!i',data,offset+12)[0]));offset+=18
             return fields
-        schemas=[("SELECT label IN ('你好',NULL) AS member,NOT active AS negated,SUBSTRING(label,1,1) AS part,CONCAT(label,'x') AS joined,label LIKE '你%' AS matched FROM business.items",[16,16,25,25,16]),
+        schemas=[
+            ('SELECT s.mean FROM (SELECT AVG(price) AS mean FROM business.money) s',[701]),
+            ('WITH s AS (SELECT amount/3 AS x FROM business.orders) SELECT SUM(x) AS total FROM s',[701]),
+            ('SELECT s.product FROM (SELECT price*1.5 AS product FROM business.money) s',[1700]),
+            ("SELECT label IN ('你好',NULL) AS member,NOT active AS negated,SUBSTRING(label,1,1) AS part,CONCAT(label,'x') AS joined,label LIKE '你%' AS matched FROM business.items",[16,16,25,25,16]),
             ('SELECT 1.2*2.4 AS constant FROM business.orders WHERE user_id=1',[1700]),
             ('SELECT CAST(1.2 AS NUMERIC(10,3)) AS constant FROM business.orders WHERE user_id=1',[1700]),
             ('SELECT AVG(amount) AS mean,amount/3 AS quotient FROM business.orders GROUP BY amount', [701,701]),
@@ -233,6 +288,8 @@ def main():
             client.socket.sendall(packet(b'B',portal+b'\0'+statement+b'\0'+struct.pack('!HHH',0,0,0))+packet(b'D',b'P'+portal+b'\0')+packet(b'S'))
             _,errors,desc,_=client.read_until(b'Z');assert not errors,(sql,errors);portal_fields=description_fields(desc)
             assert statement_fields==portal_fields and [f[1] for f in portal_fields]==oids,(sql,statement_fields,portal_fields)
+            if sql=='SELECT s.product FROM (SELECT price*1.5 AS product FROM business.money) s':
+                assert portal_fields==[('product',1700,((18<<16)|3)+4)],portal_fields
             assert engine_stats()['portal_runs']==initial['portal_runs'];empty_registry()
             schema_evidence.append({'sql':sql,'fields':portal_fields})
             client.socket.sendall(packet(b'C',b'P'+portal+b'\0')+packet(b'C',b'S'+statement+b'\0')+packet(b'S'));client.read_until(b'Z')
@@ -378,9 +435,12 @@ def main():
         reader=pq.PQconnectdb((role_dsn+'wrong').encode());assert pq.PQstatus(reader)!=0;pq.PQfinish(reader)
         reader=pq.PQconnectdb((role_dsn+'reader-fixture-password').encode());assert pq.PQstatus(reader)==0,pq.PQerrorMessage(reader)
         try:
-            result=pq.PQexec(reader,b'SELECT COUNT(*) FROM business.orders')
-            try:assert pq.PQresultStatus(result)==7 and pq.PQresultErrorField(result,ord('C'))==b'42501'
-            finally:pq.PQclear(result)
+            for sql in [b'SELECT COUNT(*) FROM business.orders',
+                        b'SELECT COUNT(*) FROM (SELECT user_id FROM business.orders) s',
+                        b'WITH s AS (SELECT user_id FROM business.orders) SELECT COUNT(*) FROM s']:
+                result=pq.PQexec(reader,sql)
+                try:assert pq.PQresultStatus(result)==7 and pq.PQresultErrorField(result,ord('C'))==b'42501'
+                finally:pq.PQclear(result)
             query('GRANT SELECT ON business.orders TO cspark_reader')
             result=pq.PQexec(reader,b'SELECT COUNT(*) FROM business.orders')
             try:assert pq.PQresultStatus(result)==2 and pq.PQgetvalue(result,0,0)==b'1000'

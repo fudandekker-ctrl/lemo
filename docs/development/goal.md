@@ -1,9 +1,11 @@
 # 当前目标：C++ Spark 架构收敛与持续演进
 
-更新日期：2026-10-24。运行时收尾基线 `2cbc192`；当前只整理已确认的架构原则和设计，不实施新框架。状态入口为[开发进展](README.md)，唯一目标架构为[标准设计](../design/README.md)。
+更新日期：2026-10-24。本轮基线 `3a8de87`；当前实施第一阶段作用域/派生关系转换，最终验收通过。状态入口为[开发进展](README.md)，唯一目标架构为[标准设计](../design/README.md)。
 
 PG 负责 SQL 接入、绑定与前端编译；converter 转自有 C++ 关系语义；C++ master 拥有后端优化、分布式物理规划及 AQE；现有 Dataset/RDD/Stage/Task/Shuffle、调度与恢复持续完善；C++ Worker 直接交 DuckDB 做局部优化和执行。迁移 Spark 对应能力不是引入 JVM Spark/Catalyst 或 JNI，不替换现有 C++ 执行主体。
 
 下一阶段逐步明确逻辑/物理/片段的职责、作用域/属性绑定及规则基础，再完善物理属性和普通 PG 主路径的 AQE。详细契约在[计划演进](../design/README.md#plan-evolution)与[AQE 演进](../design/README.md#adaptive-plan-evolution)，具体实现切片由用户另行确定，不能从本文自动领取全部开发工作。
 
-前序代码已本地提交：单机双 Worker 验收、原始 TPC-DS 基线、组合算子/DOUBLE/表达式及标量函数。最新主回归 68/68、元信息 2/2，原始 99 条中 18 条精确一致；全部来源类型与原始 SQL 保持。范围及限制见[标量交付](../work-items/scalar-functions.md)。未推送，物理多机及 Linux 新原生路径未验证。
+前序代码已本地提交：单机双 Worker 验收、原始 TPC-DS 基线、组合算子/DOUBLE/表达式及标量函数。当时主回归 68/68、元信息 2/2，原始 99 条中 18 条精确一致；全部来源类型与原始 SQL 保持。范围及限制见[标量交付](../work-items/scalar-functions.md)。未推送，物理多机及 Linux 新原生路径未验证。
+
+本轮已接通普通 FROM 子查询及安全非递归 CTE，最终完整原始 SQL 验收 26/99（原有 18 条全部保留）。主完整回归一次 68/68（743.09 秒）、元信息 2/2、独立 frontend adapter 1/1。最终验证与尚未支持的物化/关联边界见[交付记录](../work-items/relational-scopes.md)。
