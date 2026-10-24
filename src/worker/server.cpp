@@ -363,7 +363,7 @@ struct WorkerServer::Impl {
             require(digest.size()==64 && digest.find_first_not_of("0123456789abcdef")==std::string::npos,"invalid result digest");
             const auto manifest=decode_result_manifest(wire);
             const auto manifest_digest=fingerprint_bytes(wire).sha256;
-            require(index<manifest.outputs.size() && manifest.operation!=TaskOperation::WriteTable,"invalid retained result output");
+            require(index<manifest.outputs.size() && !is_table_output(manifest),"invalid retained result output");
             const auto task=remote_task_key(manifest.identity);
             const auto key=task+"-result-"+std::to_string(index)+"-held";
             const auto &file=manifest.outputs[index];
@@ -438,7 +438,7 @@ struct WorkerServer::Impl {
             std::ostringstream out;
             std::lock_guard<std::mutex> lock(mutex);
             out << "CSPARK_WORKER_INVENTORY 3 " << std::quoted(stable_worker_id) << ' '
-                << std::quoted(DuckDBExecutor::version()) << " 3 7 \"duckdb_hash_1_4_3\" "
+                << std::quoted(DuckDBExecutor::version()) << " 4 7 \"duckdb_hash_1_4_3\" "
                 << execution_slots << ' ' << resource_status.effective.threads << ' '
                 << resource_status.effective.memory_bytes;
             std::vector<std::string> active;

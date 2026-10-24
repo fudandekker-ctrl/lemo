@@ -318,7 +318,7 @@ void ShuffleReader::fetch_pipeline(const std::vector<ShuffleReadRequest> &reques
     check_cancelled();
 }
 ShuffleWriter::ShuffleWriter(DuckDBExecutor &executor, const Schema &schema, TaskOutputPort port,
-    const std::filesystem::path &temporary, const std::filesystem::path &committed)
+    const std::filesystem::path &temporary, const std::filesystem::path &committed, bool field_ids)
     : port_(port), committed_(committed) {
     if ((port.layout != OutputLayout::Single && port.layout != OutputLayout::Hash) || !port.buckets ||
         port.buckets > 10000 || port.partition >= port.buckets ||
@@ -336,7 +336,7 @@ ShuffleWriter::ShuffleWriter(DuckDBExecutor &executor, const Schema &schema, Tas
         const auto partition = port.layout == OutputLayout::Hash ? bucket : port.partition;
         files_.push_back(temporary / output_file_name(TaskOperation::LocalPlan,port.port,partition));
     }
-    writer_ = std::make_unique<ParquetOutputWriter>(executor,schema,files_,key);
+    writer_ = std::make_unique<ParquetOutputWriter>(executor,schema,files_,key,field_ids);
 }
 void ShuffleWriter::append(duckdb_data_chunk chunk) { writer_->append(chunk); }
 std::vector<OutputFile> ShuffleWriter::finish() {

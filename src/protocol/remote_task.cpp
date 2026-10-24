@@ -57,7 +57,7 @@ std::string encode_remote_task(const RemoteTask &task) {
     if (classified) out << "has_publication " << (task.publication ? 1 : 0) << '\n';
     if (task.publication) {
         const auto &target = *task.publication;
-        require(task.spec.operation == TaskOperation::WriteTable, "publication requires WriteTable");
+        require(is_table_output(task.spec), "publication requires WriteTable");
         require(target.catalog.port && !target.request_id.empty() && target.request_id.size() <= 16384 &&
             target.request_id.find('\0') == std::string::npos, "invalid publication target");
         Endpoint::parse(target.catalog.str()); validate_s3_uri(target.uri);
@@ -69,7 +69,7 @@ std::string encode_remote_task(const RemoteTask &task) {
         out << "registration " << std::quoted(task.registration) << '\n';
     }
     if (!task.native_write.empty()) {
-        require(!task.publication && task.spec.operation == TaskOperation::WriteTable && task.native_write.size() <= 16384 && task.native_write.find('\0') == std::string::npos, "invalid native write context");
+        require(!task.publication && is_table_output(task.spec) && task.native_write.size() <= 16384 && task.native_write.find('\0') == std::string::npos, "invalid native write context");
         out << "native_write " << std::quoted(task.native_write) << '\n';
     }
     if (broadcast) {

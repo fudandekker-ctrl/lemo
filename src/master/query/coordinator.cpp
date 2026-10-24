@@ -239,7 +239,7 @@ struct NetworkCoordinator::Impl {
             return true;
         };
         callbacks.prepare_attempt = [this](RemoteTask &request) {
-            if (native_write.prepare && request.spec.operation == TaskOperation::WriteTable)
+            if (native_write.prepare && is_table_output(request.spec))
                 request.native_write = native_write.prepare(request.spec.identity);
             if (prepare_publication && request.spec.identity.stage_id == publication_stage) {
                 request.publication = prepare_publication(request.spec.identity);
@@ -404,12 +404,12 @@ struct NetworkCoordinator::Impl {
         auto phase_start = std::chrono::steady_clock::now();
         check_cancelled();
         check(!used, "coordinator instances run one query only");
-        validate_plan(plan);
+        validate_output_action(plan, table_mode);
         stage_executions = std::make_unique<StageExecutionState>(plan, query, job);
         if (partitioned_result) {
             check(plan.result_sql == "SELECT * FROM input", "partitioned result requires identity final projection");
             for (const auto &stage : plan.stages)
-                check(stage.operation != TaskOperation::WriteTable, "partitioned query cannot publish table writes");
+                check(!is_table_output(stage), "partitioned query cannot publish table writes");
             if (recovery) {
                 check(!fs::exists(job / "result-files.txt"), "result marker exists without publication fence");
                 check(!fs::exists(job / "result-remote.txt"), "remote result marker exists without publication fence");
@@ -422,7 +422,7 @@ struct NetworkCoordinator::Impl {
         }
         if (table_mode) {
             const auto sink = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == plan.result_stage; });
-            check(sink != plan.stages.end() && sink->operation == TaskOperation::WriteTable && plan.result_sql == "SELECT * FROM input",
+            check(sink != plan.stages.end() && is_table_output(*sink) && plan.result_sql == "SELECT * FROM input",
                 "table handoff requires WriteTable result stage and identity final projection");
         }
         if (prepare_publication) {
@@ -705,8 +705,8 @@ struct NetworkCoordinator::Impl {
         final_fetch_ns = elapsed(phase_start);
         phase_start = std::chrono::steady_clock::now();
         const auto &result_stage = find_stage(plan.result_stage);
-        const auto output = prepare_publication ? finish_remote_table(results, result_stage.legacy.output_schema) :
-            (table_mode ? finish_table(results, result_stage.legacy.output_schema) :
+        const auto output = prepare_publication ? finish_remote_table(results, table_output_schema(result_stage)) :
+            (table_mode ? finish_table(results, table_output_schema(result_stage)) :
                 (remote_result ? finish_remote_partitioned() :
                     (partitioned_result ? finish_partitioned(results, plan.result_port) : finish(results, plan.result_sql, plan.result_port))));
         finish_ns = elapsed(phase_start);
@@ -717,7 +717,7 @@ struct NetworkCoordinator::Impl {
             diagnostic << "cspark_stage_statistics 1\nvalidity published_query_only\n";
             const auto digest = fingerprint_local_file(job / "execution.plan").sha256;
             for (const auto &planned : plan.stages) {
-                if (planned.operation == TaskOperation::WriteTable) {
+                if (is_table_output(planned)) {
                     diagnostic << "stage " << planned.id << " unsupported write_table\n";
                     continue;
                 }
@@ -839,7 +839,7 @@ struct NetworkCoordinator::Impl {
         for (const auto &task : selected) {
             check_cancelled();
             auto manifest = task.local;
-            check(manifest.operation == TaskOperation::WriteTable && manifest.outputs.size() == 1, "invalid selected table output");
+            check(is_table_output(manifest) && manifest.outputs.size() == 1, "invalid selected table output");
             auto &file = manifest.outputs.front();
             const auto name = task_name(manifest.identity);
             const auto destination = directory / (name + ".parquet");

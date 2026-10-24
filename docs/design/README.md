@@ -602,6 +602,7 @@ Exchange 的分布语义与具体传输方式分开。Hash 与需要跨分区收
 
 纯计算的共享引用可以按明确规划重复展开或共享；副作用、非确定性与重试须遵守原语义。Stage 规划不申请资源，不选择 Worker，不因下游运行失败修改 RDD 定义。
 
+
 本轮只收敛固定图。AQE 后置，现有实现及历史证据保留；不将其拆并策略或旧计划布局当作基础 RDD/Stage 设计前提，也不在本轮暗中删除或停用既有 AQE。
 
 ### 9.3 计划下发与 DuckDB 交接
@@ -655,6 +656,10 @@ master 固定任务读取范围、分布式依赖、计算语义、字段类型�
 输入/输出数量、端口 Schema、输出分布、消费关系及是否形成任务边界，由执行计划决定。调度器只执行这些工作定义，不能重新解释 SQL 操作或自行发明多输出策略。
 
 每次物理执行以明确端口报告候选输出。计划指定的必需输出完整发布和验收后，master 才能选用该 Attempt；不得把同一 Task 不同 Attempt 的输出混在一起。表发布由相应适配承接，内部表以自有事务回执为准、外部事务表以原生提交结果为准，不把 Task 成功等同于表写入成功。分布式状态及资源占用不进入 Worker 本地算子定义。
+
+中间交换、查询结果和表输出是计算输出的不同用途。中间数据由 Exchange 与读取依赖声明，查询结果由指定 Stage/端口声明，表输出另有目标字段和写出验收契约；不以专用计算算子枚举替代输出用途。纯字段映射可以在末端分区片段内完成，不能仅因写文件额外产生 Gather 或 Stage；需要重分布时仍由显式依赖表达。计算推导的可空性与目标列非空约束分开，目标约束在候选写出时验收，不向优化器提供未经证明的非空事实。
+
+任务候选输出、作业有效输出交接和表事务提交是不同完成边界。表写任务完成后，master 验收并交接选中 Attempt 的文件；表适配获得提交确认后，查询服务才报告写入成功。输出发布后的核对与读取不得重新授权计算。此分工参考 Spark v4.0.1 的 [ResultTask](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/ResultTask.scala)、[FileFormatWriter.writeAndCommit](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/FileFormatWriter.scala) 与 [FileCommitProtocol](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/internal/io/FileCommitProtocol.scala)；cspark 的表事务仍由现有来源适配负责，不将 Spark 文件提交等同于通用数据库事务。
 
 ### 9.6 关系示例与接口职责
 

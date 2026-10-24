@@ -111,6 +111,7 @@ void equivalent(DuckDBExecutor &db,const fs::path &result,const fs::path &a,cons
     const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
     require(db.query("("+reference+" EXCEPT ALL "+actual+") UNION ALL ("+actual+" EXCEPT ALL "+reference+")").rows==0,"distributed typed bag result differs from DuckDB");
 }
+
 }
 int main() {
     const auto root=fs::temp_directory_path()/("cspark-typed-execution-"+std::to_string(getpid()));
@@ -171,6 +172,101 @@ int main() {
             require(failed,"malformed typed table sink accepted");
         }
         WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker"); server.start();
+        {
+            auto multiple = plan;
+            auto &stage = multiple.stages.back();
+            stage.local_plan->outputs.push_back({99,stage.local_plan->outputs.front().node,true});
+            for (auto &task : stage.tasks) { auto port = task.output_ports.front(); port.port = 99; task.output_ports.push_back(port); }
+            const auto before = encode_plan(multiple,"multiple-required");
+            bool rejected = false;
+            try { plan_table_output(multiple,stage_output_schema(stage,plan.result_port)); }
+            catch (const std::invalid_argument &) { rejected = true; }
+            require(rejected && encode_plan(multiple,"multiple-required") == before,
+                "table planning discarded required roots or changed a rejected plan");
+        }
+        // Table output is a purpose of the existing partition tasks, not a
+        // SQL computation or a new Gather Stage. Preserve target IDs and NULL
+        // acceptance independently of inferred fragment nullability.
+        for (bool loss : {false,true}) {
+            auto writing = plan;
+            auto target = stage_output_schema(plan.stages.back(),plan.result_port);
+            target[0].id = 501; target[0].name = "target_key"; target[0].nullable = false;
+            target[1].id = 502; target[1].name = "target_total";
+            // Keep a different but equivalent fragment on one partition, so
+            // output planning and v11 recovery must honor task overrides.
+            auto fragment = *writing.stages.back().local_plan;
+            auto &root_output = fragment.outputs.front();
+            const auto root_node = std::find_if(fragment.nodes.begin(),fragment.nodes.end(),[&](const auto &n){ return n.id == root_output.node; });
+            LocalPlanNode identity; identity.kind = LocalNodeKind::Project; identity.children = {root_node->id}; identity.schema = root_node->schema;
+            for (const auto &node : fragment.nodes) identity.id = std::max(identity.id,node.id+1);
+            for (const auto &field : identity.schema) identity.expressions.push_back(column(0,field));
+            root_output.node = identity.id; fragment.nodes.push_back(identity);
+            writing.stages.back().tasks[1].local_plan = fragment;
+            plan_table_output(writing,target);
+            require(writing.stages.size() == plan.stages.size() && writing.stages.back().tasks.size() == plan.stages.back().tasks.size() &&
+                writing.stages.back().legacy.empty(),"table output changed partition work or used SQL");
+            const auto wire = encode_plan(writing,"table-fragment");
+            require(wire.find("CSPARK_EXECUTION_PLAN 11") == 0 &&
+                encode_plan(decode_plan(wire,"table-fragment"),"table-fragment") == wire,"table intent plan roundtrip");
+            bool mismatch = false;
+            try { validate_output_action(writing,false); } catch (const std::exception &) { mismatch = true; }
+            require(mismatch,"query action accepted a table output");
+            auto wrong = writing; wrong.stages[0].table_output = writing.stages.back().table_output; mismatch = false;
+            try { validate_plan(wrong); } catch (const std::exception &) { mismatch = true; }
+            require(mismatch,"nonterminal table output accepted");
+            const auto job = root/(loss ? "table-fragment-loss" : "table-fragment");
+            bool removed = false; std::string query;
+            SchedulingHooks hooks;
+            if (loss) hooks.reserve = [&](const SchedulingWorker &, const TaskIdentity &id) {
+                if (id.stage_id == 3 && !removed) {
+                    const auto producer = remote_task_key({id.query_id,2,0,0});
+                    require(fs::remove(root/"worker"/("session-"+server.incarnation())/"tasks"/producer/"output"/
+                        output_file_name(TaskOperation::LocalPlan,6,0)),"cannot remove table input");
+                    removed = true;
+                }
+                return true;
+            };
+            {
+                NetworkCoordinator coordinator(job,{server.endpoint()},{},hooks); query = coordinator.query_id();
+                const auto selected = coordinator.execute_table(writing);
+                require(selected.size() == writing.stages.back().tasks.size(),"table handoff lost partition tasks");
+                std::string files = "[";
+                for (const auto &result : selected) {
+                    require(result.operation == TaskOperation::LocalPlan && result.table_output && result.outputs.size() == 1,
+                        "typed table handoff lost output purpose");
+                    const auto &file = result.outputs[0];
+                    require(db.query("SELECT * FROM parquet_schema("+sql_string(file.path.string())+") WHERE "
+                        "(name='target_key' AND field_id=501) OR (name='target_total' AND field_id=502)").rows == 2,
+                        "table writer lost target field IDs");
+                    if (files.size() > 1) files += ',';
+                    files += sql_string(file.path.string());
+                }
+                files += ']';
+                const auto actual = "SELECT target_key k,target_total total FROM read_parquet("+files+")";
+                const auto expected = "SELECT l.k,SUM(l.v)::DECIMAL(38,0) total FROM read_parquet(["+
+                    sql_string(a.string())+","+sql_string(b.string())+"]) l JOIN read_parquet("+sql_string(r.string())+") r ON l.k=r.k GROUP BY l.k";
+                require(db.query("("+actual+" EXCEPT ALL "+expected+") UNION ALL ("+expected+" EXCEPT ALL "+actual+")").rows == 0,
+                    "typed table output changed bag semantics");
+                if (loss) {
+                    bool repaired = false;
+                    for (const auto &attempt : coordinator.attempts())
+                        repaired |= attempt.identity.stage_id == 2 && attempt.identity.task_id == 0 && attempt.identity.attempt_id == 1;
+                    require(removed && repaired,"table output did not repair its missing input");
+                }
+            }
+            require(read_table_outputs(job/"table-output",target).size() == writing.stages.back().tasks.size(),
+                "typed table manifest restore failed");
+            {
+                auto checkpoint = load_coordinator_checkpoint(job,query);
+                require(checkpoint.plan.stages.back().table_output.has_value() &&
+                    check_query_publication(job,checkpoint).artifact.has_value(),"published table handoff not recoverable");
+            }
+            bool terminal = false;
+            try { NetworkCoordinator::resume_table(job,query,{server.endpoint()}); }
+            catch (const std::runtime_error &error) { terminal = std::string(error.what()).find("query is terminal") != std::string::npos; }
+            require(terminal,"published table handoff authorized task reexecution");
+        }
+
         for (bool loss:{false,true}) {
             const auto job=root/(loss?"loss":"normal"); bool removed=false;
             SchedulingHooks hooks;

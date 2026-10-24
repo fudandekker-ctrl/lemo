@@ -80,7 +80,12 @@ struct PlanStage {
     std::vector<PlanTask> tasks;
     std::optional<LocalPlan> local_plan = {};
     std::vector<PlanExchange> exchanges = {};
+    std::optional<TableOutput> table_output = {};
 };
+inline bool is_table_output(const PlanStage &stage) {
+    return stage.table_output.has_value() || stage.operation == TaskOperation::WriteTable;
+}
+const Schema &table_output_schema(const PlanStage &stage);
 struct ExecutionPlan {
     std::vector<SourceSnapshot> snapshots;
     std::string strategy_reason;
@@ -93,6 +98,9 @@ struct ExecutionPlan {
     uint32_t result_port = 0;
 };
 
+// Validate the chosen action before dispatch/recovery. Table files are a
+// computation handoff, never evidence that a table transaction committed.
+void validate_output_action(const ExecutionPlan &plan, bool table_files);
 const Schema &stage_output_schema(const PlanStage &stage, uint32_t port = 0);
 // Derive the dispatched contract from the immutable task definition. Producer
 // locations remain placeholders until the coordinator selects valid Attempts.

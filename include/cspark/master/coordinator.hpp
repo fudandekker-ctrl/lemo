@@ -73,7 +73,7 @@ public:
     // Publishes only a selected-file manifest; Worker leases retain payloads.
     // Consumer must renew/release those leases. No final payload is downloaded.
     std::vector<RemoteResultFile> execute_remote_partitioned(const ExecutionPlan &plan);
-    // Requires a WriteTable result stage and identity result_sql. Preserves one
+    // Requires a table-output result stage and identity result_sql. Preserves one
     // selected Attempt per task as durable local files; no row merge or table commit.
     // Success publishes table-output/selected.txt before normal Worker cleanup.
     std::vector<ResultManifest> execute_table(const ExecutionPlan &plan, NativeWriteCallbacks native = {});

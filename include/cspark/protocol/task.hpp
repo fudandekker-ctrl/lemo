@@ -52,6 +52,12 @@ struct TaskOutputPort {
     uint32_t key_field = 0;
 };
 
+// Output intent is independent of computation. Absence means ordinary data,
+// used by an Exchange or by the plan's explicitly selected query result port.
+struct TableOutput {
+    uint32_t port = 0;
+    Schema schema;
+};
 // Compatibility payload for historical SQL tasks and the existing table sink.
 // The normal fragment contract never reads these fields; wire v1 preserves them.
 struct LegacyTaskComputation {
@@ -77,6 +83,7 @@ struct TaskSpec {
     std::vector<TaskInputPort> input_ports = {};
     std::vector<TaskOutputPort> output_ports = {};
     LegacyTaskComputation legacy = {};
+    std::optional<TableOutput> table_output = {};
 };
 
 struct OutputFile {
@@ -91,7 +98,14 @@ struct ResultManifest {
     TaskIdentity identity;
     TaskOperation operation = TaskOperation::PartialSum;
     std::vector<OutputFile> outputs;
+    bool table_output = false;
 };
+inline bool is_table_output(const TaskSpec &task) {
+    return task.table_output.has_value() || task.operation == TaskOperation::WriteTable;
+}
+inline bool is_table_output(const ResultManifest &result) {
+    return result.table_output || result.operation == TaskOperation::WriteTable;
+}
 // Layout validation is shared by local acceptance, network mirroring and recovery.
 void validate_result_layout(const TaskSpec &spec, const ResultManifest &manifest);
 std::string output_suffix(TaskOperation operation, uint32_t port, uint32_t partition);

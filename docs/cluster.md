@@ -53,7 +53,7 @@ CSPARK_PRIVATE_PG_DEBUG=1 ./build/cspark coordinator-serve 127.0.0.1:19090 runs/
 
 Worker 根目录 `worker.id` 是 32 位十六进制稳定身份；每次进程启动的新 incarnation 标识本次执行进程。注册记录另含 registration，租约过期重入及重启均更换，正常注册重发不更换。活跃身份不能被另一地址覆盖；换地址重启需等待旧租约过期。根目录独占锁防止同目录两个 Worker 同时运行，不能把 worker.id 复制给另一个节点。
 
-Worker 主动每 500ms 心跳；Coordinator 对 Worker 反向读取 inventory，默认 5000ms 未完成有效心跳即标记 lost。inventory 核对稳定 ID、incarnation、DuckDB v1.4.3、Task v3/Remote v7、Hash 语义及当前生效资源版本/预算。Worker 使用 `CSPARK_WORKER_THREADS` / `CSPARK_WORKER_MEMORY_BYTES` 设置；默认两个槽位共享一个常驻实例；fixed 配额及在线调整详见[单机 Worker](worker.md)；资源预留是槽位准入，不是操作系统内存硬限制。
+Worker 主动每 500ms 心跳；Coordinator 对 Worker 反向读取 inventory，默认 5000ms 未完成有效心跳即标记 lost。inventory 核对稳定 ID、incarnation、DuckDB v1.4.3、Task v4/Remote v7、Hash 语义及当前生效资源版本/预算。Worker 使用 `CSPARK_WORKER_THREADS` / `CSPARK_WORKER_MEMORY_BYTES` 设置；默认两个槽位共享一个常驻实例；fixed 配额及在线调整详见[单机 Worker](worker.md)；资源预留是槽位准入，不是操作系统内存硬限制。
 
 members 每行字段为 ID、incarnation、registration、endpoint、state、slots、threads、memory_bytes、reserved、occupied。occupied 是实际活动和预留 Attempt key 的并集；实际活动包含正在取消但尚未退出的执行器，因此瞬时值可以高于槽位，期间停止新预留。每个任务原子预留后才能提交，多个查询共享同一成员表。
 

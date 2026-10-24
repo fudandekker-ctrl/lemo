@@ -99,6 +99,18 @@ void validate_skew_reads(const ExecutionPlan &plan, const PlanStage &stage) {
 }
 
 }
+const Schema &table_output_schema(const PlanStage &stage) {
+    require(is_table_output(stage), "not a table output stage");
+    return stage.table_output ? stage.table_output->schema : stage.legacy.output_schema;
+}
+void validate_output_action(const ExecutionPlan &plan, bool table_files) {
+    validate_plan(plan);
+    const auto sink = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){ return s.id == plan.result_stage; });
+    require(sink != plan.stages.end() && is_table_output(*sink) == table_files, "output action does not match plan");
+    for (const auto &stage : plan.stages)
+        require(!is_table_output(stage) || (table_files && stage.id == plan.result_stage), "nonterminal table output");
+    require(!table_files || plan.result_sql == "SELECT * FROM input", "table output cannot compute result SQL");
+}
 const Schema &stage_output_schema(const PlanStage &stage, uint32_t port) {
     if (stage.operation != TaskOperation::LocalPlan) {
         require(port == 0, "legacy output port must be zero"); return stage.legacy.output_schema;
@@ -116,6 +128,7 @@ TaskSpec plan_task_spec(const ExecutionPlan &plan, const PlanStage &stage, const
     if (stage.operation == TaskOperation::LocalPlan) {
         require(stage.legacy.empty() && task.legacy.empty(), "legacy contracts on fragment task");
         spec.local_plan = task.local_plan ? task.local_plan : stage.local_plan; spec.output_ports = task.output_ports;
+        spec.table_output = stage.table_output;
         for (const auto &port : task.input_ports) spec.input_ports.push_back({port.port, port.inputs});
     } else {
         spec.legacy.local_sql = stage.legacy.local_sql; spec.legacy.partition_count = plan.partition_count;
@@ -136,7 +149,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
     require(plan.result_sql == "SELECT * FROM input", "typed result collection cannot compute SQL");
     auto sink = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id==plan.result_stage;});
     if(sink!=plan.stages.end() && sink->operation==TaskOperation::WriteTable){
-        require(plan.result_port==0 && sink->tasks.size()==1 && !sink->local_plan && sink->exchanges.empty() &&
+        require(plan.result_port==0 && sink->tasks.size()==1 && !sink->table_output && !sink->local_plan && sink->exchanges.empty() &&
             sink->legacy.dataset_input==DatasetInputKind::None && !sink->legacy.explicit_read_sets && sink->legacy.partition_key.empty() &&
             sink->legacy.right_input_schema.empty(), "invalid typed table sink");
         const auto &task=sink->tasks.front();require(!task.inputs.empty() && !task.legacy.left_input_count && !task.legacy.output_partition &&
@@ -163,6 +176,10 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
     for (const auto &stage : plan.stages) {
         require(stage.operation == TaskOperation::LocalPlan && stage.local_plan.has_value(), "mixed typed and legacy stage graph");
         require(stage.legacy.empty(), "legacy contracts on typed stage");
+        if (stage.table_output) {
+            require(stage.id == plan.result_stage && stage.exchanges.empty() && plan.result_port == stage.table_output->port,
+                "table output must be a terminal result port");
+        }
         validate_local_plan(*stage.local_plan);
         require(stages.emplace(stage.id, &stage).second && !stage.tasks.empty() && stage.tasks.size() <= 10000, "duplicate stage/invalid tasks");
         for (const auto &exchange : stage.exchanges) {
@@ -247,6 +264,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 const auto &ref = *input.producer;
                 require(stages.count(ref.stage_id) && tasks.count({ref.stage_id,ref.task_id}), "missing producer stage/task");
                 const auto &parent = *stages.at(ref.stage_id);
+                require(!is_table_output(parent), "table output cannot feed another stage");
                 require(schema->schema == stage_output_schema(parent,ref.port), "edge schema mismatch");
                 const auto &available = emitted(ref.stage_id,ref.port);
                 require(available.count({ref.task_id,ref.port,ref.partition}), "producer does not emit requested block");

@@ -72,7 +72,7 @@ CMake 检查传递依赖：基础库不依赖角色或 DuckDB；frontend 及 PG 
 - `master/resources.hpp`：现有 `SchedulingWorker` 与 `SchedulingHooks` 的唯一值定义；注册表提供发现、预留、释放、注册有效性、围栏验收与查询结束回调。调用方须保证注册表生命周期覆盖这些回调的使用。
 - `master/scheduling.hpp`：统一已有本地 Task/Attempt 报告及网络 `RemoteAttempt` 定义；提供 `validate_task_set` 与 `reserve_worker`，网络调度器直接使用。候选节点占用属于查询局部视图，全局预留仍由注册表原子裁决。返回节点索引时已取得预留；调用者继续负责原有释放及未知结果核对。
 - `master/planning.hpp` 与公共 `plan/{plan,dataset}.hpp`：保留当前计划生成接口和值定义，工作定义不引入 Worker 运行状态。来源适配经 `table/table.hpp` 读取 Parquet footer 的逐文件/行组元数据，公共 `plan/logical.hpp` 只承载值；master 规划不直接调用 DuckDB。
-- Parquet 源范围值由公共 `protocol/task.hpp` 承载，`plan/plan.hpp` 引用；规划生成与恢复核对属于 master，固定 DuckDB 的范围关系绑定属于 Worker。范围保存计划 v5/Task v3，节点 inventory 与 Registry 准入要求 task_protocol 3，避免旧节点忽略范围。
+- Parquet 源范围值由公共 `protocol/task.hpp` 承载，`plan/plan.hpp` 引用；规划生成与恢复核对属于 master，固定 DuckDB 的范围关系绑定属于 Worker。范围保存计划 v5/Task v3，节点 inventory 与 Registry 准入要求 task_protocol 4，避免旧节点忽略范围。
 - 小分区合并候选生成位于 master/planning，消费 master 的完整 Materialization 值并输出计划/输入映射及 generation/Attempt 来源；不进行输出选择或绕过查询协调激活计划。
 - 消费合并由 Coordinator 的 DAG 准备回调激活，recovery/execution_context 持久发布并重放 result-coalescing.plan；原 execution.plan 保留。Tracker/lifecycle 仅在整条修改链无尝试/输出时接纳新任务集合。当前已接单输入/成对合并、运行时右广播、单侧及双侧倾斜拆分和直接消费者引用展开，并持久重放有界多阶段决策链。新固定图不因 Join 后聚合额外切 Stage；任务专属片段未建立改写证明时保持原图，历史独立物化布局的 AQE 契约保留，具体适用条件见规划校验和[当前进展](development/README.md)。
 - 双侧 Join 规划同属 master/planning，Coordinator 按局部 Join 子树输入端口取得左右 Materialization；journal v3 分别核对两侧 generation/Attempt，并在恢复时从两组原回执重放，继续读取单源 v1/v2。
@@ -157,7 +157,7 @@ T05 Catalog 在原持久化后端中维护不可变 URI 引用组及操作/快�
 
 ## Worker 直接输出交接
 
-LocalPlan 的输入继续由 WorkerServer 准备文件或固定 URI，`LocalInputBinding` 按端口交给 Worker adapter，adapter 负责 DuckDB 本地扫描及原生计划绑定。`fragment_execution.cpp` 按端口与 Single/Hash 布局执行正常片段，`legacy_task_execution.cpp` 隔离历史 SQL 与现有表写计算；`task_execution.cpp` 统一拥有候选目录、完整 Manifest、取消和原子发布；`executor/output_writer.hpp` / `output_writer.cpp` 只接收 Schema、目标路径和可选 Hash 列，以 DuckDB 批次 Hash 和 Parquet copy 回调完成写出与统计，不依赖任务协议或角色实现。任务取消衔接计算连接、Writer 连接及 HDFS bridge。文件完整验收、目录提交及远程发布继续由原任务路径负责。实现与验证见[直接输出切片](work-items/worker-direct-output.md)。
+LocalPlan 的输入继续由 WorkerServer 准备文件或固定 URI，`LocalInputBinding` 按端口交给 Worker adapter，adapter 负责 DuckDB 本地扫描及原生计划绑定。`master/planning/output.cpp` 在已有末端任务中规划表输出字段投影及目标契约，不增加 Stage；`fragment_execution.cpp` 按端口与 Single/Hash 布局执行正常片段和表候选文件，`legacy_task_execution.cpp` 隔离历史 SQL 与现有表写计算；`task_execution.cpp` 统一拥有候选目录、完整 Manifest、取消和原子发布；`executor/output_writer.hpp` / `output_writer.cpp` 只接收 Schema、目标路径和可选 Hash 列，以 DuckDB 批次 Hash 和 Parquet copy 回调完成写出与统计，不依赖任务协议或角色实现。任务取消衔接计算连接、Writer 连接及 HDFS bridge。文件完整验收、目录提交及远程发布继续由原任务路径负责。实现与验证见[直接输出切片](work-items/worker-direct-output.md)。
 
 ## S03 查询级输出跟踪
 

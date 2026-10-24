@@ -67,7 +67,10 @@ std::optional<CoalescedResultPlan> coalesce_result_partitions(const ExecutionPla
 std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan &plan, uint32_t stage_id,
     const Materialization &producer, uint64_t target_bytes) {
     validate_plan(plan);
-    for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)if(task.local_plan)return {};
+    for(const auto &stage:plan.stages) {
+        if(stage.table_output) return {};
+        for(const auto &task:stage.tasks)if(task.local_plan)return {};
+    }
     require(target_bytes > 0, "zero adaptive target size");
     require(producer.generation > 0, "unversioned materialization");
     const auto sink = std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == stage_id; });
@@ -178,7 +181,10 @@ struct JoinReadProof {
 std::optional<JoinReadProof> join_read_proof(const ExecutionPlan &plan, uint32_t stage_id,
     const Materialization &left, const Materialization &right) {
     validate_plan(plan);
-    for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)if(task.local_plan)return {};
+    for(const auto &stage:plan.stages) {
+        if(stage.table_output) return {};
+        for(const auto &task:stage.tasks)if(task.local_plan)return {};
+    }
     require(left.generation > 0 && right.generation > 0, "unversioned Join materialization");
     require(left.statistics.query_id == right.statistics.query_id && left.statistics.plan_sha256 == right.statistics.plan_sha256,
         "Join materializations belong to different query plans");

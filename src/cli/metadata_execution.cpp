@@ -220,46 +220,7 @@ bool run_metadata_cli(int argc, char **argv) {
         std::cout << "result=" << coordinator.execute(plan) << '\n';
         return true;
     }
-    auto found = std::find_if(plan.stages.begin(), plan.stages.end(),
-                              [&](const auto &s) { return s.id == plan.result_stage; });
-    require(found != plan.stages.end(), "missing result stage");
-    // A table sink gathers the final result and writes target field IDs, including
-    // master final projection SQL. It does not merge different Attempt outputs.
-    Schema output = stage_output_schema(*found, plan.result_port);
-    require(output.size() == read.schema.size(), "write output width mismatch");
-    std::string projection = "SELECT ";
-    for (size_t i = 0; i < output.size(); ++i) {
-        require(output[i].type == read.schema[i].type, "write output type mismatch");
-        if (i)
-            projection += ',';
-        projection += sql_identifier(output[i].name) + " AS " + sql_identifier(read.schema[i].name);
-    }
-    projection += " FROM (" + plan.result_sql + ") AS write_input";
-    PlanStage sink;
-    uint32_t max_id = 0;
-    for (const auto &stage : plan.stages)
-        max_id = std::max(max_id, stage.id);
-    sink.id = max_id + 1;
-    sink.operation = TaskOperation::WriteTable;
-    sink.legacy.input_schema = output;
-    sink.legacy.output_schema = read.schema;
-    sink.legacy.local_sql = projection;
-    PlanTask task;
-    task.id = 0;
-    for (const auto &upstream : found->tasks) {
-        auto port = std::find_if(upstream.output_ports.begin(), upstream.output_ports.end(),
-                                 [&](const auto &p) { return p.port == plan.result_port; });
-        require(port != upstream.output_ports.end() && port->layout == OutputLayout::Single,
-                "table result must have single output per task");
-        task.inputs.push_back(
-            {{}, ProducerPartition{found->id, upstream.id, port->partition, plan.result_port}});
-    }
-    sink.tasks.push_back(task);
-    plan.stages.push_back(sink);
-    plan.result_stage = sink.id;
-    plan.result_port = 0;
-    plan.result_sql = "SELECT * FROM input";
-    validate_plan(plan);
+    plan_table_output(plan, read.schema);
     NetworkCoordinator coordinator(job, workers);
     MetadataWrite write{table,         operation,           coordinator.query_id(), read.table_id,
                         read.metadata, mode == "overwrite", read.schema_id,         read.schema};

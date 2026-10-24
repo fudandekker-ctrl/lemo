@@ -4,6 +4,11 @@
 #include "cspark/master/materialization.hpp"
 
 namespace cspark {
+// Configure the existing result tasks to write table candidates. No new Stage,
+// shuffle, or transaction commit is introduced. Target constraints are checked
+// by the output writer, independently of the fragment's inferred nullability.
+void plan_table_output(ExecutionPlan &plan, const Schema &target);
+
 struct ScanPlanningOptions {
     uint64_t max_partition_bytes = 128ULL * 1024 * 1024;
     uint64_t open_cost_bytes = 4ULL * 1024 * 1024;

@@ -14,7 +14,7 @@ struct WrittenPartition {
 class ParquetOutputWriter {
 public:
     ParquetOutputWriter(DuckDBExecutor &executor, Schema schema,
-        std::vector<std::filesystem::path> files, std::optional<size_t> hash_column = {});
+        std::vector<std::filesystem::path> files, std::optional<size_t> hash_column = {}, bool field_ids = false);
     ~ParquetOutputWriter();
     void append(duckdb_data_chunk chunk);
     std::vector<WrittenPartition> finish();

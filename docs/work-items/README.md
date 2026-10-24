@@ -4,7 +4,11 @@
 
 ## 交付索引
 
-当前新增：[Stage/Task/Worker 执行契约收敛](task-computation-contract.md)，基线 `f477481`，主构建 68/68、独立服务 2/2，随本提交交付。
+
+
+当前新增：[计算输出与作业完成契约](output-completion-contract.md)，基线 `108f851`，首轮全仓 67/68，Hudi 修复后 1/1，独立服务 2/2；已本地提交。
+
+前轮：[Stage/Task/Worker 执行契约收敛](task-computation-contract.md)，基线 `f477481`，提交 `108f851`，主构建 68/68、独立服务 2/2。
 
 前轮：[Dataset/RDD 固定图框架收敛](dataset-rdd-framework.md)，基线 `8d4ab25`；状态及实际验证以该记录为准。
 

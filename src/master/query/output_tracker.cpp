@@ -58,7 +58,7 @@ bool OutputTracker::register_selected(SelectedTaskOutput value) {
     for (const auto &hash:value.sha256) require(digest(hash),"invalid output hash");
     if (value.publication) {
         const auto &p=*value.publication;
-        require(planned.operation==TaskOperation::WriteTable && value.sources.empty() && value.local.outputs.size()==1,
+        require(is_table_output(planned) && value.sources.empty() && value.local.outputs.size()==1,
             "invalid table publication");
         const auto &file=value.local.outputs[0];
         require(p.identity==id && p.rows==file.rows && p.bytes==file.bytes && p.sha256==value.sha256[0] &&
@@ -96,7 +96,7 @@ const Materialization *OutputTracker::complete(uint32_t id) {
     const auto &planned=stage(id);auto &outputs=stages_.at(id);
     require(outputs.tasks.size()==planned.tasks.size(),"incomplete stage");
     const Materialization *view=nullptr;
-    if (planned.operation!=TaskOperation::WriteTable) {
+    if (!is_table_output(planned)) {
         std::vector<ResultManifest> manifests;
         for (const auto &task:planned.tasks) manifests.push_back(outputs.tasks.at(task.id).local);
         view=&materializations_.commit(id,manifests);
@@ -113,7 +113,7 @@ std::vector<SelectedTaskOutput> OutputTracker::stage_outputs(uint32_t id) const 
     return result;
 }
 std::optional<TrackedOutputBlock> OutputTracker::block(const ProducerPartition &ref,bool require_ready) const {
-    require(stage(ref.stage_id).operation!=TaskOperation::WriteTable,"table handoff is not an Exchange block");
+    require(!is_table_output(stage(ref.stage_id)),"table handoff is not an Exchange block");
     if (require_ready) require(ready(ref.stage_id),"stage not ready for binding");
     const auto *producer=selected(ref.stage_id,ref.task_id);
     if (!producer) return {};

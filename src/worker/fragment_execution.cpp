@@ -17,13 +17,14 @@ bool supports_input_pipeline(const LocalPlan &plan) {
 std::vector<OutputFile> execute_fragment(const LocalPlan &plan, const std::vector<LocalInputBinding> &bindings,
     const std::vector<TaskOutputPort> &outputs, DuckDBExecutor &executor,
     const fs::path &temporary, const fs::path &committed,
-    const std::shared_ptr<HdfsRangeBridge> &hdfs, const TaskInputPipeline &pipeline) {
+    const std::shared_ptr<HdfsRangeBridge> &hdfs, const TaskInputPipeline &pipeline,
+    const std::optional<TableOutput> &table_output) {
     std::vector<OutputFile> result;
     for (const auto &port : outputs) {
         executor.check_stopped();
         auto output = std::find_if(plan.outputs.begin(), plan.outputs.end(), [&](const auto &o) { return o.id == port.port; });
         auto node = std::find_if(plan.nodes.begin(), plan.nodes.end(), [&](const auto &n) { return n.id == output->node; });
-        auto writer = std::make_shared<ShuffleWriter>(executor, node->schema, port, temporary, committed);
+        auto writer = std::make_shared<ShuffleWriter>(executor, table_output ? table_output->schema : node->schema, port, temporary, committed, table_output.has_value());
         executor.set_stop_handler([hdfs, writer] {
             if (hdfs) hdfs->request_stop();
             writer->request_stop();

@@ -33,6 +33,7 @@ const char *mode_name(QueryExecutionMode mode) {
     throw std::runtime_error("execution context: unknown mode");
 }
 void validate(const QueryExecutionContext &context, const ExecutionPlan &plan) {
+    validate_output_action(plan,context.mode == QueryExecutionMode::LocalTable || context.mode == QueryExecutionMode::RemoteTable);
     const auto &o = context.options;
     require(o.max_attempts > 0 && o.max_attempts <= 1000 && o.rpc_timeout_ms > 0 && o.rpc_timeout_ms <= 60000 &&
             o.task_timeout_ms > 0 && o.task_timeout_ms <= 3600000 && o.admission_timeout_ms > 0 &&
@@ -41,11 +42,11 @@ void validate(const QueryExecutionContext &context, const ExecutionPlan &plan) {
     if (context.mode == QueryExecutionMode::PartitionedQuery || context.mode == QueryExecutionMode::RemotePartitionedQuery) {
         require(plan.result_sql == "SELECT * FROM input", "partitioned result requires identity projection");
         for (const auto &stage : plan.stages)
-            require(stage.operation != TaskOperation::WriteTable, "partitioned query cannot publish table writes");
+            require(!is_table_output(stage), "partitioned query cannot publish table writes");
     }
     if (context.mode == QueryExecutionMode::LocalTable || context.mode == QueryExecutionMode::RemoteTable) {
         bool sink = false;
-        for (const auto &stage : plan.stages) if (stage.id == plan.result_stage) sink = stage.operation == TaskOperation::WriteTable;
+        for (const auto &stage : plan.stages) if (stage.id == plan.result_stage) sink = is_table_output(stage);
         require(sink && plan.result_sql == "SELECT * FROM input", "table mode does not match plan");
     }
     const auto expected = sources(plan);

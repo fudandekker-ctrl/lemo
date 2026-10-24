@@ -28,7 +28,7 @@ struct ParquetOutputWriter::Impl {
     bool finished = false;
 
     Impl(DuckDBExecutor &executor, Schema fields, std::vector<std::filesystem::path> paths,
-         std::optional<size_t> key, std::shared_ptr<DuckDBInstance> instance)
+         std::optional<size_t> key, std::shared_ptr<DuckDBInstance> instance, bool field_ids)
         : owner(executor), schema(std::move(fields)), files(std::move(paths)), hash_column(key),
           sink(std::move(instance)), connection(*reinterpret_cast<d::Connection *>(sink.connection_)),
           thread(*connection.context), context(*connection.context, thread, nullptr), function("parquet") {
@@ -63,6 +63,14 @@ struct ParquetOutputWriter::Impl {
         // Flush at 2048 rows per bucket; this is not a hard byte/RSS limit.
         // DuckDB's buffer manager owns row-group storage and spill.
         info.options["row_group_size"] = {d::Value::UBIGINT(2048)};
+        if (field_ids) {
+            d::child_list_t<d::Value> ids;
+            for (const auto &field : schema) {
+                if (field.id > INT32_MAX) throw std::invalid_argument("Parquet field ID exceeds signed int");
+                ids.emplace_back(field.name,d::Value::INTEGER(static_cast<int32_t>(field.id)));
+            }
+            info.options["field_ids"] = {d::Value::STRUCT(std::move(ids))};
+        }
         d::CopyFunctionBindInput input(info);
         bind = function.copy_to_bind(*connection.context, input, names, types);
         buckets.resize(files.size());
@@ -122,8 +130,8 @@ struct ParquetOutputWriter::Impl {
     }
 };
 ParquetOutputWriter::ParquetOutputWriter(DuckDBExecutor &executor, Schema schema,
-    std::vector<std::filesystem::path> files, std::optional<size_t> hash_column)
-    : impl_(std::make_unique<Impl>(executor, std::move(schema), std::move(files), hash_column, executor.instance_)) {}
+    std::vector<std::filesystem::path> files, std::optional<size_t> hash_column, bool field_ids)
+    : impl_(std::make_unique<Impl>(executor, std::move(schema), std::move(files), hash_column, executor.instance_, field_ids)) {}
 ParquetOutputWriter::~ParquetOutputWriter() = default;
 void ParquetOutputWriter::append(duckdb_data_chunk chunk) { impl_->append(chunk); }
 std::vector<WrittenPartition> ParquetOutputWriter::finish() { return impl_->finish(); }

@@ -2,6 +2,7 @@
 #include "cspark/catalog/metadata_client.hpp"
 #include "cspark/cli/sql_execution.hpp"
 #include "cspark/master/coordinator.hpp"
+#include "cspark/master/planning.hpp"
 #include "cspark/storage/immutable_file.hpp"
 #include "cspark/table/table.hpp"
 #include <algorithm>
@@ -144,15 +145,14 @@ bool run_open_table_cli(int argc, char **argv) {
         require(argc >= 6, "hudi-dispatch EPOCH INPUT WORKER WORKER...");
         const auto epoch = absolute(argv[2]), input = absolute(argv[3]);
         auto source = discover_parquet_table({input});
-        ExecutionPlan plan; plan.partition_count = 2; plan.partition_rule = PartitionRule::DuckDBHash; plan.result_stage = 1;
-        PlanStage map; map.id = 0; map.operation = TaskOperation::HashProject;
-        map.legacy.input_schema = map.legacy.output_schema = source.schema; map.legacy.local_sql = "SELECT * FROM input";
-        map.legacy.partition_key = source.schema.front().name;
-        PlanTask producer; producer.id = 0; producer.inputs.push_back({input, {}}); map.tasks.push_back(producer);
-        PlanStage sink; sink.id = 1; sink.operation = TaskOperation::WriteTable;
-        sink.legacy.input_schema = sink.legacy.output_schema = source.schema; sink.legacy.local_sql = "SELECT * FROM input";
-        for (uint32_t i = 0; i < 2; ++i) { PlanTask task; task.id = i; task.legacy.output_partition = i; task.inputs.push_back({{}, ProducerPartition{0, 0, i}}); sink.tasks.push_back(task); }
-        plan.stages = {map, sink};
+        LocalPlan identity; identity.inputs = {{0,source.schema}};
+        LocalPlanNode scan; scan.schema = source.schema; identity.nodes = {scan}; identity.outputs = {{0,0,true}};
+        DatasetGraph data; data.result_dataset = 3;
+        data.datasets = {{1,source.schema,source},{2,source.schema,{}},{3,source.schema,{}}};
+        data.operators = {{0,identity,{{1,0,DataDistribution::Preserve,0}},{{0,2}}},
+            {1,identity,{{2,0,DataDistribution::Hash,source.schema.front().id}},{{0,3}}}};
+        auto plan = compile_rdd_graph(plan_rdds(data,2));
+        plan_table_output(plan,source.schema);
         std::vector<Endpoint> workers; for (int i = 4; i < argc; ++i) workers.push_back(Endpoint::parse(argv[i]));
         NetworkCoordinator coordinator(epoch / "dispatch", workers);
         NativeWriteCallbacks native;

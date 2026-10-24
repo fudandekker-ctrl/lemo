@@ -519,6 +519,44 @@ int main() {
             require(invalid && !fs::exists(mixed.output_directory) &&
                 !fs::exists(mixed.output_directory.string() + ".tmp"), "mixed fragment reached task publication");
         }
+        {
+            TaskSpec writing;
+            writing.identity = {"table-acceptance",0,0,0}; writing.operation = TaskOperation::LocalPlan;
+            LocalPlan scan; scan.inputs = {{3,schema}};
+            LocalPlanNode input; input.input_port = 3; input.schema = schema;
+            scan.nodes = {input}; scan.outputs = {{0,0,true}};
+            writing.local_plan = scan; writing.inputs = {{left_file,fs::file_size(left_file)}};
+            writing.input_ports = {{3,{0}}}; writing.output_ports = {{0,OutputLayout::Single,1,0,0}};
+            writing.table_output = TableOutput{0,schema}; writing.output_directory = directory/"table-null";
+            const auto encoded = encode_task_spec(writing);
+            require(encoded.find("CSPARK_TASK 4") == 0 && encode_task_spec(decode_task_spec(encoded)) == encoded,
+                "table task v4 lost intent/schema");
+            {
+                RemoteTask remote; remote.spec = writing;
+                remote.files = {{{"127.0.0.1",1234},"source",writing.inputs[0].bytes,{},{},InputOrigin::CoordinatorSource}};
+                remote.publication = RemoteTableWrite{{"127.0.0.1",4321},"attempt-publication","s3://bucket/attempt.parquet"};
+                const auto wire = encode_remote_task(remote);
+                require(encode_remote_task(decode_remote_task(wire)) == wire,"remote table publication lost typed intent");
+            }
+            writing.table_output->schema[0].nullable = false;
+            bool rejected_null = false;
+            try { execute_task(writing,&executor); } catch (const std::runtime_error &error) {
+                rejected_null = std::string(error.what()).find("NULL violates task schema contract") != std::string::npos;
+            }
+            require(rejected_null && !fs::exists(writing.output_directory) && !fs::exists(writing.output_directory.string()+".tmp"),
+                "table NOT NULL constraint published candidates or leaked files");
+            writing.table_output->schema[0].nullable = true; writing.output_directory = directory/"table-values";
+            execute_task(writing,&executor);
+            auto result = accept_result(writing);
+            require(result.table_output && result.outputs[0].rows == 4 &&
+                encode_result_manifest(result).find("CSPARK_RESULT 3") == 0,"table result lost purpose");
+            auto changed = result; changed.table_output = false; bool mismatch = false;
+            try { validate_result_layout(writing,changed); } catch (const std::exception &) { mismatch = true; }
+            require(mismatch,"ordinary data manifest accepted for table output");
+            writing.table_output->schema[0].id = 99; mismatch = false;
+            try { validate_task_spec(writing); } catch (const std::exception &) { mismatch = true; }
+            require(mismatch,"table target ID differs from fragment output");
+        }
         auto wire = encode_task_spec(task);
         require(encode_task_spec(decode_task_spec(wire)) == wire, "typed task codec roundtrip");
         auto invalid_task = task; invalid_task.input_ports[1].inputs = {0}; rejected = false;
@@ -601,7 +639,7 @@ int main() {
             }
             require(fs::is_empty(directory/"network-worker"/("session-"+server.incarnation())/"broadcast"),
                 "closed range query retained its cached source");
-            require(client.inventory(server.incarnation()).task_protocol == 3, "range task capability not advertised");
+            require(client.inventory(server.incarnation()).task_protocol == 4, "range task capability not advertised");
             require(client.inventory(server.incarnation()).result_lease_protocol==1,"result lease capability not advertised");
             {
                 LocalPlan plan; plan.inputs = {{0,schema}};

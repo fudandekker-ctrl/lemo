@@ -94,6 +94,7 @@ void check_identity(const TaskIdentity &id) {
 void check_spec(const TaskSpec &spec) {
     check_identity(spec.identity);
     operation_name(spec.operation);
+    require(!spec.table_output || spec.operation == TaskOperation::LocalPlan, "table intent requires a fragment");
     check_path(spec.output_directory);
     require(!spec.inputs.empty() && spec.inputs.size() <= max_entries, "invalid input count");
     for (const auto &input : spec.inputs) if (input.range)
@@ -134,6 +135,22 @@ void check_spec(const TaskSpec &spec) {
         }
         for (const auto &output : spec.local_plan->outputs)
             require(!output.required || ports.count(output.id), "missing required output contract");
+        if (spec.table_output) {
+            const auto &table = *spec.table_output;
+            validate_schema(table.schema);
+            require(spec.output_ports.size() == 1 && spec.output_ports[0].port == table.port &&
+                spec.output_ports[0].layout == OutputLayout::Single, "invalid table output layout");
+            const auto output = std::find_if(spec.local_plan->outputs.begin(),spec.local_plan->outputs.end(),
+                [&](const auto &port) { return port.id == table.port; });
+            const auto node = std::find_if(spec.local_plan->nodes.begin(),spec.local_plan->nodes.end(),
+                [&](const auto &node) { return node.id == output->node; });
+            require(node->schema.size() == table.schema.size(), "table output width mismatch");
+            for (size_t i = 0; i < table.schema.size(); ++i) {
+                const auto &field = table.schema[i], &computed = node->schema[i];
+                require(field.id <= INT32_MAX && field.id == computed.id && field.name == computed.name &&
+                    field.type == computed.type, "table output field mismatch");
+            }
+        }
         require(total <= max_entries, "too many output blocks"); return;
     }
     require(!spec.local_plan && spec.input_ports.empty() && spec.output_ports.empty(), "typed fields on legacy task");
@@ -264,9 +281,14 @@ std::string encode_task_spec(const TaskSpec &spec) {
     std::ostringstream out;
     {
         if (spec.operation == TaskOperation::LocalPlan) {
-            const bool ranged = std::any_of(spec.inputs.begin(), spec.inputs.end(), [](const auto &i) { return i.range.has_value(); });
-            out << "CSPARK_TASK " << (ranged ? 3 : 2) << '\n'; identity(out, spec.identity);
-            out << "operation local_plan\noutput_directory " << std::quoted(spec.output_directory.string())
+            const bool ranged = spec.table_output.has_value() || std::any_of(spec.inputs.begin(), spec.inputs.end(), [](const auto &i) { return i.range.has_value(); });
+            out << "CSPARK_TASK " << (spec.table_output ? 4 : (ranged ? 3 : 2)) << '\n'; identity(out, spec.identity);
+            out << "operation local_plan\n";
+            if (spec.table_output) {
+                out << "table_output " << spec.table_output->port << '\n';
+                schema(out,"table_schema",spec.table_output->schema);
+            }
+            out << "output_directory " << std::quoted(spec.output_directory.string())
                 << "\nlocal_plan " << std::quoted(encode_local_plan(*spec.local_plan)) << "\ninput_ports " << spec.input_ports.size() << '\n';
             for (const auto &port : spec.input_ports) {
                 out << "port " << port.port << ' ' << port.inputs.size();
@@ -315,12 +337,16 @@ std::string encode_task_spec(const TaskSpec &spec) {
 TaskSpec decode_task_spec(const std::string &text) {
     require(!text.empty() && text.size() <= 16 * 1024 * 1024 && text.find('\0') == std::string::npos, "task payload limit/NUL");
     std::istringstream in(text);
-    field(in, "CSPARK_TASK"); const auto version = number(in, 3); require(version >= 1, "unsupported task version");
+    field(in, "CSPARK_TASK"); const auto version = number(in, 4); require(version >= 1, "unsupported task version");
     TaskSpec spec;
     spec.identity = identity(in);
     spec.operation = operation(in);
     require((version >= 2) == (spec.operation == TaskOperation::LocalPlan), "task version/operation mismatch");
     if (version >= 2) {
+        if (version >= 4) {
+            field(in,"table_output"); TableOutput table; table.port = number(in,UINT32_MAX);
+            table.schema = schema(in,"table_schema"); spec.table_output = std::move(table);
+        }
         field(in, "output_directory"); spec.output_directory = quoted(in);
         field(in, "local_plan"); spec.local_plan = decode_local_plan(quoted(in));
         field(in, "input_ports"); auto count = number(in, max_entries);
@@ -380,11 +406,14 @@ TaskSpec decode_task_spec(const std::string &text) {
 std::string encode_result_manifest(const ResultManifest &manifest) {
     check_identity(manifest.identity);
     require(!manifest.outputs.empty() && manifest.outputs.size() <= max_entries, "invalid output count");
+    require(!manifest.table_output || manifest.operation == TaskOperation::LocalPlan, "table result requires a fragment");
     std::ostringstream out;
     {
-        out << "CSPARK_RESULT " << (manifest.operation == TaskOperation::LocalPlan ? 2 : 1) << "\n";
+        out << "CSPARK_RESULT " << (manifest.table_output ? 3 : (manifest.operation == TaskOperation::LocalPlan ? 2 : 1)) << "\n";
         identity(out, manifest.identity);
-        out << "operation " << operation_name(manifest.operation) << "\nstatus succeeded\noutputs " << manifest.outputs.size() << '\n';
+        out << "operation " << operation_name(manifest.operation) << '\n';
+        if (manifest.table_output) out << "table_output 1\n";
+        out << "status succeeded\noutputs " << manifest.outputs.size() << '\n';
         for (const auto &output : manifest.outputs) {
             check_path(output.path);
             require(manifest.operation == TaskOperation::LocalPlan || output.port == 0, "port on legacy result");
@@ -400,17 +429,18 @@ std::string encode_result_manifest(const ResultManifest &manifest) {
 ResultManifest decode_result_manifest(const std::string &text) {
     require(!text.empty() && text.size() <= 8 * 1024 * 1024 && text.find('\0') == std::string::npos, "result payload limit/NUL");
     std::istringstream in(text);
-    field(in, "CSPARK_RESULT"); auto version = number(in, 2); require(version == 1 || version == 2, "unsupported result version");
+    field(in, "CSPARK_RESULT"); auto version = number(in, 3); require(version >= 1, "unsupported result version");
     ResultManifest manifest;
     manifest.identity = identity(in);
     manifest.operation = operation(in);
-    require((version == 2) == (manifest.operation == TaskOperation::LocalPlan), "result version/operation mismatch");
+    require((version >= 2) == (manifest.operation == TaskOperation::LocalPlan), "result version/operation mismatch");
+    if (version >= 3) { field(in,"table_output"); require(number(in,1) == 1,"missing table result intent"); manifest.table_output = true; }
     field(in, "status"); field(in, "succeeded");
     field(in, "outputs"); const auto count = number(in, max_entries);
     require(count > 0, "empty result manifest");
     for (uint64_t i = 0; i < count; ++i) {
         field(in, "output");
-        const auto port = version == 2 ? number(in, UINT32_MAX) : 0;
+        const auto port = version >= 2 ? number(in, UINT32_MAX) : 0;
         const auto partition = number(in, UINT32_MAX);
         auto path = quoted(in);
         const auto rows = number(in);
@@ -471,7 +501,7 @@ std::vector<ResultManifest> read_table_outputs(const fs::path &directory, const 
         require(manifest_fingerprint.bytes > 0 && manifest_fingerprint.sha256.size() == 64 &&
             manifest_fingerprint.sha256.find_first_not_of("0123456789abcdef") == std::string::npos, "invalid manifest fingerprint");
         auto manifest = decode_result_manifest(bounded_text(directory / name, &manifest_fingerprint));
-        require(manifest.identity.query_id == query && manifest.operation == TaskOperation::WriteTable && manifest.outputs.size() == 1,
+        require(manifest.identity.query_id == query && is_table_output(manifest) && manifest.outputs.size() == 1,
             "table handoff identity/operation mismatch");
         require(name == task_name(manifest.identity) + ".manifest" && tasks.insert(manifest.identity.task_id).second &&
             (selected.empty() || selected.front().identity.stage_id == manifest.identity.stage_id), "duplicate or inconsistent table task");
@@ -495,6 +525,7 @@ std::string output_file_name(TaskOperation operation, uint32_t port, uint32_t pa
 }
 void validate_result_layout(const TaskSpec &spec, const ResultManifest &result) {
     check_spec(spec);
+    require(result.table_output == spec.table_output.has_value(), "result output intent mismatch");
     require(result.identity == spec.identity && result.operation == spec.operation, "result identity/operation mismatch");
     std::set<std::pair<uint32_t, uint32_t>> expected;
     if (spec.operation == TaskOperation::LocalPlan) {

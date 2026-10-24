@@ -16,7 +16,7 @@ namespace cspark {
 namespace fs = std::filesystem;
 bool supports_input_pipeline(const TaskSpec &spec) {
     if (spec.operation != TaskOperation::LocalPlan || !spec.local_plan || spec.inputs.size() < 2 ||
-        spec.input_ports.size() != 1 || spec.output_ports.size() != 1 || spec.local_plan->inputs.size() != 1 ||
+        spec.input_ports.size() != 1 || spec.output_ports.size() != 1 || spec.table_output || spec.local_plan->inputs.size() != 1 ||
         spec.local_plan->outputs.size() != 1) return false;
     for (const auto &input : spec.inputs)
         if (!input.uri.empty() || input.empty || input.range) return false;
@@ -51,7 +51,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, const
             }
         }
     } incomplete{temporary};
-    ResultManifest manifest{spec.identity, spec.operation, {}};
+    ResultManifest manifest{spec.identity, spec.operation, {}, spec.table_output.has_value()};
     {
         auto owned = provided_executor ? nullptr : std::make_unique<DuckDBExecutor>((temporary / "spill").string());
         auto &executor = provided_executor ? *provided_executor : *owned;
@@ -99,7 +99,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, const
                 bindings.push_back(std::move(binding));
             }
             manifest.outputs = worker_detail::execute_fragment(*spec.local_plan, bindings, spec.output_ports,
-                executor, temporary, committed, hdfs, pipeline);
+                executor, temporary, committed, hdfs, pipeline, spec.table_output);
         } else {
             manifest.outputs = worker_detail::execute_legacy_task(spec, executor, locations, temporary);
         }

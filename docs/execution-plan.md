@@ -18,6 +18,14 @@ StagePlanner 沿 RDD 窄依赖组织计算，仅在 Exchange 与结果处形成�
 
 Worker 的 `execute_local_output` 在任务内部完整计算并校验受检查的中间节点，再执行下游。私有临时 Parquet 文件不进入输出 Manifest，查询结束和异常路径清理；正常路径清理失败阻止成功发布。这样保留不可被 HAVING/过滤隐藏的溢出验收，不额外产生分布式 Stage。该实现仍有节点内物化成本，不宣称性能提升。
 
+## 输出用途与保存计划 v11
+
+普通数据端口可由 Exchange 引用，或由 ExecutionPlan 的 result_stage/result_port 选为查询结果。正常表输出在末端 Stage 单独声明 TableOutput（端口与目标 Schema），所有 Task 保持原定义、依赖及并行分区，字段名/ID 映射融合到各自片段；不再为写表插入 SQL Gather Stage。目标非空约束由输出验收，不修改计算推导事实。
+
+声明表输出的计划保存为 v11，在各 Stage 的旧字段之后增加 table_output 标记，存在时保存 table_port 与目标 Schema；同时沿用 v10 的 Task 片段、依赖组和范围结构。无新表契约的图继续使用原版本。旧 v1–v10 包括 WriteTable 终端布局继续读取，正常新增表写使用 LocalPlan，不通过旧 SQL 执行器。
+
+validate_output_action 在派发及恢复时检查计划与动作一致：查询只交付数据端口，表写只交接终端候选文件。表输出不能供其他 Stage 消费。交接发布不代表事务提交，恢复核对沿用同一计划、Attempt 身份和发布回执；已发布执行不能重跑。详见[本轮交付](work-items/output-completion-contract.md)。
+
 ## 依赖读取与保存计划 v9/v10
 
 v9 的输入端口可携带 `read_group`：多个局部输入端口属于同一原始 RDD 依赖时，Shuffle 桶全覆盖、唯一消费及父端口身份按依赖组校验；Worker 仍按实际输入端口执行。普通未复制的端口省略此字段，继续使用旧保存版本。组标识与普通端口标识分属不同命名空间，Source 端口不能声明依赖组。

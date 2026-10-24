@@ -114,17 +114,20 @@ def main():
             wait_for(marker.exists, child)
             orphan = int(marker.read_text().splitlines()[0])
             epoch = next(operation.glob('[0-9]*'))
-            requests = list((epoch / 'dispatch/tasks').glob('stage-1-*.remote'))
+            requests = list((epoch / 'dispatch/tasks').glob('*.remote'))
             # Repeated submit of a running attempt is idempotent in the real Worker.
             # Pick the exact running entry on this Worker; other task could be on healthy.
             for f in requests:
                 remote = f.read_text()
                 fields = shlex.split(remote)
                 spec = shlex.split(fields[2])
+                if 'table_output' not in spec:
+                    continue
+                stage = spec[spec.index('stage') + 1]
                 query = spec[spec.index('query') + 1]
                 tid = spec[spec.index('task') + 1]
                 attempt = spec[spec.index('attempt') + 1]
-                key = 'q' + query.encode().hex() + f'-stage-1-task-{tid}-attempt-{attempt}'
+                key = 'q' + query.encode().hex() + f'-stage-{stage}-task-{tid}-attempt-{attempt}'
                 try:
                     status = faulty.call(3, key)
                 except AssertionError:

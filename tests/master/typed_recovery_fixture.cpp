@@ -8,10 +8,12 @@
 // A coordinator-side test gate stops after durable producer selection and
 // before consumer reservation. No production Worker or execution hook is added.
 int main(int argc, char **argv) {
-    if (argc != 5) return 2;
+    if (argc != 5 && argc != 6) return 2;
     try {
         const std::filesystem::path job = argv[1];
         auto plan = cspark::aggregate_plan({argv[2]}, 3);
+        const bool table = argc == 6 && std::string(argv[5]) == "table";
+        if (table) cspark::plan_table_output(plan,cspark::total_schema());
         const auto consumer = plan.result_stage;
         cspark::SchedulingHooks hooks;
         hooks.reserve = [job,consumer](const cspark::SchedulingWorker &, const cspark::TaskIdentity &id) {
@@ -28,7 +30,8 @@ int main(int argc, char **argv) {
         cspark::NetworkOptions options;
         options.max_attempts = static_cast<uint32_t>(std::stoul(argv[4]));
         cspark::NetworkCoordinator coordinator(job,{cspark::Endpoint::parse(argv[3])},options,hooks);
-        coordinator.execute(plan);
+        if (table) coordinator.execute_table(plan);
+        else coordinator.execute(plan);
         return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

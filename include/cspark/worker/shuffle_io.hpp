@@ -87,7 +87,7 @@ public:
 class ShuffleWriter {
 public:
     ShuffleWriter(DuckDBExecutor &executor, const Schema &schema, TaskOutputPort port,
-        const std::filesystem::path &temporary, const std::filesystem::path &committed);
+        const std::filesystem::path &temporary, const std::filesystem::path &committed, bool field_ids = false);
     void append(duckdb_data_chunk chunk);
     std::vector<OutputFile> finish();
     void request_stop();

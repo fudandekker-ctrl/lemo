@@ -25,7 +25,7 @@ StageStatistics summarize_stage(const ExecutionPlan &plan, const std::string &qu
     const auto stage = std::find_if(plan.stages.begin(), plan.stages.end(),
         [&](const auto &s) { return s.id == stage_id; });
     require(stage != plan.stages.end(), "unknown stage");
-    require(stage->operation != TaskOperation::WriteTable, "write table unsupported");
+    require(!is_table_output(*stage), "write table unsupported");
     require(selected.size() == stage->tasks.size(), "missing or excess selected tasks");
     StageStatistics result{query_id, plan_sha256, stage_id, {}, {}};
     std::set<uint32_t> tasks;

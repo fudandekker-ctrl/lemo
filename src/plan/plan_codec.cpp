@@ -111,9 +111,10 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id) 
     bool grouped=false;
     for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &port:task.input_ports)
         grouped|=port.read_group.has_value();
-    bool task_fragments=false;
+    const bool table_intent = std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &s){ return s.table_output.has_value(); });
+    bool task_fragments=table_intent;
     for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)task_fragments|=task.local_plan.has_value();
-    out << "CSPARK_EXECUTION_PLAN " << (task_fragments ? 10 : (grouped ? 9 : (skew_consumers ? 8 : (paired ? 7 : (skew ? 6 : (ranged ? 5 : (typed ? (table_sink ? 4 : 3) : (extended ? 2 : 1)))))))) << "\nquery " << std::quoted(query_id)
+    out << "CSPARK_EXECUTION_PLAN " << (table_intent ? 11 : (task_fragments ? 10 : (grouped ? 9 : (skew_consumers ? 8 : (paired ? 7 : (skew ? 6 : (ranged ? 5 : (typed ? (table_sink ? 4 : 3) : (extended ? 2 : 1))))))))) << "\nquery " << std::quoted(query_id)
         << "\npartitions " << plan.partition_count << ' ' << name(plan.partition_rule, rules)
         << "\nresult " << plan.result_stage << ' ' << std::quoted(plan.result_sql)
         << "\nstrategy " << std::quoted(plan.strategy_reason) << "\nsnapshots " << plan.snapshots.size() << '\n';
@@ -126,6 +127,10 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id) 
         out << "stage " << s.id << ' ' << name(s.operation, operations) << ' ' << std::quoted(s.legacy.local_sql)
             << ' ' << std::quoted(s.legacy.partition_key) << '\n';
         if (extended) out << "explicit_read_sets " << s.legacy.explicit_read_sets << " dataset_input " << name(s.legacy.dataset_input, dataset_inputs) << '\n';
+        if (table_intent) {
+            out << "table_output " << bool(s.table_output) << '\n';
+            if (s.table_output) { out << "table_port " << s.table_output->port << '\n'; schema(out,s.table_output->schema); }
+        }
         schema(out, s.legacy.input_schema); schema(out, s.legacy.output_schema); schema(out, s.legacy.right_input_schema);
         if (typed) {
             out << "local_plan " << std::quoted(s.local_plan ? encode_local_plan(*s.local_plan) : std::string{}) << "\nexchanges " << s.exchanges.size() << '\n';
@@ -171,7 +176,7 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id) 
 }
 ExecutionPlan decode_plan(const std::string &text, const std::string &expected_query_id) {
     require(!text.empty() && text.size() <= max_bytes && text.find('\0') == std::string::npos, "invalid payload size or NUL");
-    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(10); require(version >= 1, "unsupported version");
+    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(11); require(version >= 1, "unsupported version");
     r.field("query"); require(!expected_query_id.empty() && r.quoted() == expected_query_id, "query identity mismatch");
     ExecutionPlan plan;
     r.field("partitions"); plan.partition_count = static_cast<uint32_t>(r.number(max_entries)); plan.partition_rule = r.enumeration(rules);
@@ -189,6 +194,10 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
         r.field("stage"); PlanStage s; s.id = static_cast<uint32_t>(r.number()); s.operation = r.enumeration(operations);
         s.legacy.local_sql = r.quoted(); s.legacy.partition_key = r.quoted();
         if (version >= 2) { r.field("explicit_read_sets"); s.legacy.explicit_read_sets = r.number(1); r.field("dataset_input"); s.legacy.dataset_input = r.enumeration(dataset_inputs); }
+        if (version >= 11) {
+            r.field("table_output");
+            if (r.number(1)) { r.field("table_port"); TableOutput table; table.port = r.number(); table.schema = r.schema(); s.table_output = std::move(table); }
+        }
         s.legacy.input_schema = r.schema(); s.legacy.output_schema = r.schema(); s.legacy.right_input_schema = r.schema();
         if (version >= 3) {
             r.field("local_plan"); const auto fragment = r.quoted();

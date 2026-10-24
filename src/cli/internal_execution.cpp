@@ -24,40 +24,7 @@ int64_t revision(const std::string &s) {
 }
 } // namespace
 void append_internal_table_sink(ExecutionPlan &plan, const Schema &schema) {
-    const auto stage = std::find_if(plan.stages.begin(), plan.stages.end(),
-                                    [&](const auto &s) { return s.id == plan.result_stage; });
-    require(stage != plan.stages.end(), "missing result stage");
-    const auto output = stage_output_schema(*stage, plan.result_port);
-    require(output.size() == schema.size(), "internal write output width mismatch");
-    std::string projection = "SELECT ";
-    for (size_t i = 0; i < output.size(); ++i) {
-        require(output[i].type == schema[i].type, "internal write output type mismatch");
-        if (i) projection += ',';
-        projection += sql_identifier(output[i].name) + " AS " + sql_identifier(schema[i].name);
-    }
-    projection += " FROM (" + plan.result_sql + ") AS write_input";
-    PlanStage terminal;
-    for (const auto &s : plan.stages) terminal.id = std::max(terminal.id, s.id);
-    ++terminal.id;
-    terminal.operation = TaskOperation::WriteTable;
-    terminal.legacy.input_schema = output;
-    terminal.legacy.output_schema = schema;
-    terminal.legacy.local_sql = projection;
-    PlanTask task;
-    task.id = 0;
-    for (const auto &upstream : stage->tasks) {
-        const auto port = std::find_if(upstream.output_ports.begin(), upstream.output_ports.end(),
-                                       [&](const auto &p) { return p.port == plan.result_port; });
-        require(port != upstream.output_ports.end() && port->layout == OutputLayout::Single,
-                "internal table sink requires single output per task");
-        task.inputs.push_back({{}, ProducerPartition{stage->id, upstream.id, port->partition, plan.result_port}});
-    }
-    terminal.tasks.push_back(task);
-    plan.result_stage = terminal.id;
-    plan.result_port = 0;
-    plan.result_sql = "SELECT * FROM input";
-    plan.stages.push_back(std::move(terminal));
-    validate_plan(plan);
+    plan_table_output(plan, schema);
 }
 namespace {
 void print(const CatalogSnapshot &s) {

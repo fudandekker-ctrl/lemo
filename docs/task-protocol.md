@@ -1,4 +1,4 @@
-# 任务与结果协议 v1 / v2 / v3
+# 任务与结果协议 v1 / v2 / v3 / v4
 
 > 本文描述现有接口、协议或对应交付范围；目标服务与模块职责以[架构与模块边界](design/README.md)为准，不据本文旧实现另定架构。
 
@@ -17,15 +17,25 @@ M02 新增 `CSPARK_TASK 2` 与 `operation local_plan`；旧 SQL 任务仍按 v1 
 
 `CSPARK_RESULT 2` 的每条 `output` 比 v1 多一个前导端口 ID，随后为分区、路径、行数、字节数。本地文件名为 `port-P-part-B.parquet`；网络对象为 `<attempt-key>-port-P-part-B`。`validate_result_layout` 统一用于本地验收、Coordinator 远程验收和 Attempt 检查点恢复；局部计划中的必需输出必须进入本次派发契约，未请求的可选输出可省略；此次派发声明的所有输出端口及全部布局桶均须完整，不接受不同端口/Attempt 的拼接。
 
-Worker 在临时目录中执行全部输出根，再发布一份完整清单及整个目录；后一个根失败会删除此前产生的全部候选输出，不产生成功清单。WorkerServer 仅在所有对象登记成功后返回 succeeded；查询释放按完整 Attempt 前缀清理所有端口。Task v2 / Result v2 不与 v1 操作混用，未知版本在执行前拒绝；v1 资料仍走原有恢复路径。Worker inventory 的 `task_protocol=3` 表示支持 Task v1/v2/v3，新 master 集群准入要求 3，旧 Worker 须升级。远程封装支持 v1–v7，托管节点能力须为 Remote 7。
+Worker 在临时目录中执行全部输出根，再发布一份完整清单及整个目录；后一个根失败会删除此前产生的全部候选输出，不产生成功清单。WorkerServer 仅在所有对象登记成功后返回 succeeded；查询释放按完整 Attempt 前缀清理所有端口。Task v2 / Result v2 不与 v1 操作混用，未知版本在执行前拒绝；v1 资料仍走原有恢复路径。Worker inventory 的 `task_protocol=4` 表示支持 Task v1/v2/v3/v4，新 master 集群准入要求 4，旧 Worker 须升级。远程封装支持 v1–v7，托管节点能力须为 Remote 7。
 
 ## 内存契约与兼容计算
 
 正常 Task 的计算契约是 `local_plan`、`input_ports` 和 `output_ports`；输入定位、Task/Attempt 身份及输出目录与计算分开。历史 SQL、左右输入边界、单 Schema、分区键和旧分区参数集中在 `TaskSpec::legacy`（`LegacyTaskComputation`）。正常片段要求该载荷为空；其中分区数 2 是旧内存默认值，不参与正常端口布局。非默认旧分区数或非零旧输出分区也会拒绝，避免编码时静默丢弃。
 
-Worker 的 `fragment_execution.cpp` 仅接收局部计划、绑定输入和端口布局，不接收旧算子枚举或 SQL 载荷。`legacy_task_execution.cpp` 处理 v1 SQL 兼容任务及当前 WriteTable；`task_execution.cpp` 统一管理输入准备、取消、临时目录、完整 Manifest 和原子目录发布。调度器继续按任务身份及依赖工作。
+Worker 的 `fragment_execution.cpp` 仅接收局部计划、绑定输入和端口布局，不接收旧算子枚举或 SQL 载荷。`legacy_task_execution.cpp` 处理 v1 SQL 兼容任务及历史 WriteTable；`task_execution.cpp` 统一管理输入准备、取消、临时目录、完整 Manifest 和原子目录发布。调度器继续按任务身份及依赖工作。
 
-这是源码契约整理，不改变 Task/Result/Remote 的线格式或能力版本。历史任务继续按原版本解码；现有 WriteTable 仍是表发布交接，尚未迁移为通用片段输出目的地。实现和验证见[本轮记录](work-items/task-computation-contract.md)。
+这是源码契约整理，不改变 Task/Result/Remote 的当时的线格式或能力版本。当前已接入独立表输出目的地，见下节；历史任务继续按原版本解码。实现和验证见[本轮记录](work-items/task-computation-contract.md)。
+
+## 表输出任务 v4 与结果 v3
+
+正常表写仍执行 LocalPlan；`TaskSpec::table_output` 单独保存结果端口及目标 Schema，不携带计算 SQL。Worker 以目标字段 ID 写 Parquet，并以目标可空性和精度验收候选批次；片段中的字段映射保留真实推导可空性。每 Task 一个 Single 文件，保留原端口与分区编号，不要求所有任务分区号为零。计算与文件发布共用现有 Attempt 流程。
+
+表任务编码 `CSPARK_TASK 4`，在 operation 后保存 `table_output PORT` 与 `table_schema`；输入均保存 range 标记，支持合法源范围。其结果编码 `CSPARK_RESULT 3`，增加 `table_output 1` 并保留端口输出格式。验收必须同时匹配身份、计算方式、输出用途及完整布局，普通数据清单不能替代表输出清单。普通数据任务/结果继续使用旧版本，不自动升级编码；历史 WriteTable v1 继续读取。
+
+Worker 通告 Task 4 / Remote 7；托管集群拒绝旧 Task 3 能力，不能把表输出降级为普通数据重提。Remote 封装和原表发布目标协议不变。表输出不取得普通查询结果租约，也不能成为下游 Exchange 输入。
+
+Task 成功只表示候选文件完整；Coordinator 的 execute_table 成功表示选中输出已持久交接；QueryService 在表适配确认提交之后才报告写入成功。已经发布的交接可以核对和读取，resume_table 仅用于未完成执行，不重跑已发布任务。实现、Spark 对照及本轮验证见[表输出与完成契约](work-items/output-completion-contract.md)。
 
 ## Parquet 范围任务 v3
 
@@ -45,7 +55,7 @@ Master 从任务 Broadcast 读取端口取得输入索引，并从唯一有效�
 
 Worker 下载后核对完整块字节和 SHA256，再计为成功逻辑输入；不符按输入索引报告 FetchFailed。恢复除原来源检查外，还核对已标记索引属于保存计划中的 Broadcast 端口，且摘要等于其原选中生产回执。旧请求没有此标记则保持普通下载，不据此获得复用资格。
 
-新 Worker inventory 声明 remote_protocol=7，托管集群准入要求 Task 3 / Remote 7；旧节点须升级。Worker 已在该显式证明上接入查询内完整 payload 复用，同块并发归并、容量及关闭清理见[集群说明](cluster.md)。未标记的旧请求仍按普通输入下载。新代码未编译、未运行验证。
+新 Worker inventory 声明 remote_protocol=7，托管集群准入要求 Task 4 / Remote 7；旧节点须升级。Worker 已在该显式证明上接入查询内完整 payload 复用，同块并发归并、容量及关闭清理见[集群说明](cluster.md)。未标记的旧请求仍按普通输入下载。新代码未编译、未运行验证。
 
 ## v1 任务描述
 

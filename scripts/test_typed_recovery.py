@@ -23,10 +23,11 @@ def main():
     workers=[];child=None
     try:
         worker=Worker(binary,root/'worker','512000000','2').ready();workers.append(worker)
-        for mode in ('selected','restart-retained','restart-lineage','budget'):
+        for mode in ('selected','restart-retained','restart-lineage','budget','table-selected','table-restart-lineage','table-budget'):
+            table=mode.startswith('table-');base_mode=mode[6:] if table else mode
             job=root/mode
             with (root/(mode+'-coordinator.log')).open('w') as log:
-                child=subprocess.Popen([str(fixture),str(job),str(source),worker.endpoint,'1' if mode=='budget' else '3'],stdout=log,stderr=log)
+                child=subprocess.Popen([str(fixture),str(job),str(source),worker.endpoint,'1' if base_mode=='budget' else '3']+(['table'] if table else []),stdout=log,stderr=log)
                 ready=job/'test-consumer-ready';deadline=time.monotonic()+15
                 while not ready.exists() or not ready.read_text().strip():
                     if child.poll() is not None or time.monotonic()>deadline:raise RuntimeError('coordinator did not reach gate '+mode)
@@ -57,36 +58,36 @@ def main():
                     worker.call(9,quote(replay_query))
                 child.kill();child.wait(timeout=5);child=None
             saved=(job/'execution.plan').read_bytes()
-            if not saved.startswith(b'CSPARK_EXECUTION_PLAN 3\n'):raise AssertionError('legacy execution format')
+            if not saved.startswith(b'CSPARK_EXECUTION_PLAN 11\n' if table else b'CSPARK_EXECUTION_PLAN 3\n'):raise AssertionError('legacy execution format')
             selections=list((job/'tasks').glob('*.selected'))
-            if len(selections)!=1 or (job/'mirror').exists():raise AssertionError('producer selection missing or Master mirror retained')
-            if mode!='selected':
+            if len(selections)!=1 or (job/'mirror').exists():raise AssertionError('producer selection missing or Master mirror retained '+mode)
+            if base_mode!='selected':
                 old_files=list((worker.root/('session-'+worker.session)/'tasks').rglob('*.parquet'))
                 if not old_files:raise AssertionError('missing original Worker outputs')
-                if mode in ('restart-lineage','budget'):
+                if base_mode in ('restart-lineage','budget'):
                     for file in old_files:file.unlink()
                 old_session=worker.session;old_id=(worker.root/'worker.id').read_text();worker.stop()
                 worker=Worker(binary,root/'worker','512000000','2',existing=True).ready();workers.append(worker)
                 if worker.session==old_session or (worker.root/'worker.id').read_text()!=old_id:
                     raise AssertionError('Worker persistent identity/incarnation contract failed')
-            resumed=subprocess.run([str(binary),'resume-query',str(job),query,worker.endpoint],text=True,capture_output=True,timeout=20)
+            resumed=subprocess.run([str(binary),'resume-table-handoff' if table else 'resume-query',str(job),query,worker.endpoint],text=True,capture_output=True,timeout=20)
             (root/(mode+'-resume.log')).write_text(resumed.stdout+resumed.stderr)
             if (job/'execution.plan').read_bytes()!=saved:raise AssertionError('resume replanned original graph')
-            if mode=='budget':
-                if resumed.returncode==0 or (job/'result.parquet').exists():raise AssertionError('exhausted producer budget published result')
+            if base_mode=='budget':
+                if resumed.returncode==0 or (job/('table-output/selected.txt' if table else 'result.parquet')).exists():raise AssertionError('exhausted producer budget published result')
                 if 'attempt limit reached during lineage recovery' not in resumed.stderr or 'failed' not in (job/'terminal.intent').read_text():
                     raise AssertionError('budget case did not fail for the saved attempt limit')
                 if list((job/'tasks').glob('*attempt-1.reservation')):raise AssertionError('budget allocated an unauthorized attempt')
                 continue
             if resumed.returncode:raise RuntimeError(mode+': '+resumed.stderr)
-            actual="SELECT * FROM read_parquet('"+str(job/'result.parquet')+"')"
+            actual="SELECT * FROM read_parquet('"+str(job/('table-output/*.parquet' if table else 'result.parquet'))+"')"
             expected="SELECT user_id,SUM(amount)::DECIMAL(38,0) total FROM read_parquet('"+str(source)+"') GROUP BY user_id"
             if db.execute('('+actual+' EXCEPT ALL '+expected+') UNION ALL ('+expected+' EXCEPT ALL '+actual+')').fetchall():raise AssertionError('resume bag mismatch '+mode)
             producer_stage=selections[0].name.split('-task-')[0]
             replacements=list((job/'tasks').glob(producer_stage+'-task-0-attempt-1.reservation'))
-            if (mode!='selected') != bool(replacements):raise AssertionError('unexpected producer recomputation '+mode)
+            if (base_mode!='selected') != bool(replacements):raise AssertionError('unexpected producer recomputation '+mode)
             if (job/'mirror').exists() or (job/'depot').exists():raise AssertionError('resume retained intermediates')
-        print('PASS typed coordinator SIGKILL/resume, fixed graph, Worker restart, lost submit reply, incarnation fence with retained files, lineage repair and original budget',root)
+        print('PASS typed query/table coordinator SIGKILL/resume, fixed graph, Worker restart, lost submit reply, incarnation fence with retained files, lineage repair and original budget',root)
     finally:
         if child and child.poll() is None:child.kill();child.wait()
         for worker in workers:worker.stop()

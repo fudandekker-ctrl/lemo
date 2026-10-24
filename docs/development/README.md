@@ -1,6 +1,6 @@
 # 开发进展
 
-更新日期：2026-10-24。本轮起点为原目录 main `f477481`，前轮 Dataset/RDD 收敛已提交；分布式批处理主链路、范围源文件复用与流水化 P1 已合入，来源分支/worktree 已清理，未推送。本页维护当前状态；阶段过程及原始失败保留在交付记录，不作为当前待办重复累积。
+更新日期：2026-10-24。本轮起点为原目录 main `108f851`，前两轮 Dataset/RDD 与任务契约收敛已提交；分布式批处理主链路、范围源文件复用与流水化 P1 已合入，来源分支/worktree 已清理，未推送。本页维护当前状态；阶段过程及原始失败保留在交付记录，不作为当前待办重复累积。
 
 ## 1. 当前状态
 
@@ -15,7 +15,11 @@
 
 ## 2. 当前任务与下一步
 
-本轮已完成：以 main `f477481` 为基线，收敛 Stage/Task/Worker 执行契约。正常片段只依赖计算图、端口和输入；历史 SQL 字段进入独立兼容载荷，Worker SQL 执行隔离，保留已有 WriteTable 发布与恢复。主构建完整回归 68/68、独立元信息服务 2/2，通过；随本提交交付。实现、首轮测试失败及最终证据见[本轮记录](../work-items/task-computation-contract.md)。
+
+
+本轮已完成：统一计算输出与作业完成契约。表输出目的地独立于 LocalPlan 计算，字段映射进入末端分区片段；沿用原有有效输出交接、取消与表提交确认。Spark v4.0.1 的 ResultTask / FileFormatWriter / FileCommitProtocol 已作源码对照。不扩展算子、类型、存储功能或 AQE。首轮全仓 67/68，修复 Hudi 入口身份后受影响 1/1，独立服务 2/2；已本地提交。实际证据见[本轮记录](../work-items/output-completion-contract.md)。
+
+前轮已完成（提交 `108f851`）：以 main `f477481` 为基线，收敛 Stage/Task/Worker 执行契约。正常片段只依赖计算图、端口和输入；历史 SQL 字段进入独立兼容载荷，Worker SQL 执行隔离，保留已有 WriteTable 发布与恢复。主构建完整回归 68/68、独立元信息服务 2/2，通过；随本提交交付。实现、首轮测试失败及最终证据见[本轮记录](../work-items/task-computation-contract.md)。
 
 当前主线是[Dataset/RDD 与固定图框架收敛](distributed-compute-plan.md)：一套模型，Dataset 表达表式数据和转换，RDD 表达分区计算及依赖，Stage 按 Shuffle 依赖划分。已完成代码收敛及源码职责映射，回写[标准设计第 9 节](../design/README.md#91-分布式计算模型已确认决策)，实现和验证状态见[本轮交付](../work-items/dataset-rdd-framework.md)。
 

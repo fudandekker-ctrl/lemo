@@ -64,7 +64,7 @@ std::vector<uint32_t> validate_plan(const ExecutionPlan &plan) {
         return validate_typed_execution_plan(plan);
     require(plan.result_port == 0, "result port on legacy plan");
     for (const auto &stage : plan.stages) {
-        require(!stage.local_plan && stage.exchanges.empty(), "typed fields on legacy stage");
+        require(!stage.table_output && !stage.local_plan && stage.exchanges.empty(), "typed fields on legacy stage");
         for (const auto &task : stage.tasks) {
             require(task.input_ports.empty() && task.output_ports.empty() && !task.local_plan, "ports on legacy task");
             for (const auto &input : task.inputs) require(!input.producer || input.producer->port == 0, "nonzero legacy producer port");
@@ -246,6 +246,8 @@ std::string describe_plan(const ExecutionPlan &plan) {
     out << "result_sql " << std::quoted(plan.result_sql) << '\n';
     for (auto id : order) {
         const auto &stage = *std::find_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) { return s.id == id; });
+        if (stage.table_output) out << "table_output port " << stage.table_output->port << " schema "
+            << std::quoted(describe_schema(stage.table_output->schema)) << '\n';
         if (stage.operation == TaskOperation::LocalPlan) {
             out << "stage " << id << " local_plan\nfragment " << std::quoted(encode_local_plan(*stage.local_plan)) << '\n';
             for (const auto &exchange : stage.exchanges) out << "exchange " << exchange.id << " output_port " << exchange.port
