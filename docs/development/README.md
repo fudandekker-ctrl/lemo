@@ -16,6 +16,8 @@
 
 ## 2. 当前任务与下一步
 
+Spark 源码对照（`f63d1c2` 后续，仅文档）：已按固定 v4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 读取并核对 11 个文件，明确 ExprId/输出重写、logicalLink、EnsureRequirements、QueryStageExec/LogicalQueryStage 与 AQE 再规划链路，见[标准设计](../design/README.md#spark-planning-source-review)。将前序“贯通字段映射”收窄为转换边界的输出身份、物理来源关联和真实物化切点，不先建设全 Task 通用血缘；PG/adapter 职责不变。实现方案待实施，未运行 Spark/cspark 引擎、未新增 TPC-DS 证据，共享计算继续暂缓。
+
 本次职责边界核对（`68644a4`，仅文档）：确认 PG 自行初始规划 → adapter 翻译 → cspark 独立执行前优化/分布规划 → 执行中 AQE → DuckDB 任务内优化。PlannedStmt 入口符合架构，不把 Query 直接导出作为既定目标。当前缺口与首选最小切片见[标准设计](../design/README.md#planning-boundary-next)：保留已有计划存储，在 master 编译期补 Join/Project 的关系输出到 RDD/Stage/片段字段映射；不改运行时代码，方案待实施。当前 build_bound_dataset 只取规划结果的 .graph，已有 bindings 尚未沿正常链路传递。本轮只做文档/源码核对，未新增引擎或 TPC-DS 验证；共享计算继续暂缓。
 
 当前 Q19 切片（基线 `eb3a074`）已验收：两层 InnerJoin 的有限重关联保留既有等值分布契约、来源类型和残余谓词；非空 Hash/广播及真实 PG fixture 通过。最终完整主 CTest 68/68（733.41 秒），独立 metadata 2/2、frontend adapter 1/1；原始 99 条 27/99 精确一致，仅新增 Q19，无回退。原数据 Q19 为空，非空 fixture 聚合 49.36 单独补证。原始 Q19 SQL 作为摘要固定的测试 fixture，未修改正文；详情见[进展记录](../work-items/architecture-evolution.md#q19-reassociation)。共享计算仍暂缓。

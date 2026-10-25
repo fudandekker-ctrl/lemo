@@ -46,7 +46,7 @@ Extended：Parse 保存 Query/CachedPlanSource；Bind 经 GetCachedPlan 取得�
 
 ### 3.2 自有计划到物理执行与 AQE
 
-frontend 输出拥有关系语义的 C++ 公共计划；master 负责合法规则、物理属性、Exchange 与实现选择，再经现有 Dataset/RDD/Stage/Task 链路生成片段。当前 master 的 v4 入口先对计划副本执行有界关系规则，再独立选择已有 Join/聚合/Sort/Limit 的分布要求，最后生成 Dataset 和 Task 局部片段；类型和来源 Schema 不由规则重新解释，实际 Attempt 与 AQE 统计仍在调度/物化权威中绑定。当前 v4 复用 LocalPlan 的事实与长线逻辑/物理职责分开记录，演进契约见[标准设计](README.md#plan-evolution)。
+frontend 输出拥有关系语义的 C++ 公共计划；master 负责合法规则、物理属性、Exchange 与实现选择，再经现有 Dataset/RDD/Stage/Task 链路生成片段。当前 master 的 v4 入口先对计划副本执行有界关系规则，再独立选择已有 Join/聚合/Sort/Limit 的分布要求，最后生成 Dataset 和 Task 局部片段；类型和来源 Schema 不由规则重新解释，实际 Attempt 与 AQE 统计仍在调度/物化权威中绑定。当前 v4 复用 LocalPlan 的事实与长线逻辑/物理职责分开记录，演进契约见[标准设计](README.md#plan-evolution)。 Spark v4.0.1 的独立计划类型、输出属性重写、logicalLink 与 AQE 物化关联已完成[源码对照](README.md#spark-planning-source-review)；下一步优先沿现有降低边界补身份与来源关联，不要求 adapter 改为 Query 直接导出。
 
 当前完整调用链、三层职责、字段映射以及首个 v4 Join 最小改造方案统一见[标准设计 3.2.1—3.2.4](README.md#plan-layering-current)。`35efbac` 为只读设计阶段；后续长目标已实施关系视图/物理决策边界，实际状态见[进展](../work-items/architecture-evolution.md)。前端继续沿现有 Portal/PlannedStmt → C 描述 → BoundPlan v4 路径，Query 直接关系图导出不作为首个 Join 切片的前置工作。公共关系图暂时复用 LocalPlan 存储不意味着前端承担 Task 分区/端口规划，也不意味着需要先另建一套 AST。
 

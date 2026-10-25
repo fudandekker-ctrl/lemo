@@ -228,8 +228,7 @@ master 当前在物理选择前执行有界关系规则批次：恒等投影删�
 | RelationalProperties 只有 Unknown/Single/单键 Hash 与有限 ordering；Join Auto 保守 Hash，其他环节有独立属性表示 | 无通用属性满足、排序传播或 Exchange 消除证明，容易重复交换；当前保守行为不等于错误 | 映射稳定后再选一种已有输入要求补满足证明；证明不足继续原交换，不同时引入成本模型/多键策略搜索 |
 | AQE 有受限合并/广播/倾斜及恢复证明，缺少一般关系输出到已物化子图的对应 | 不能据此宣称任意剩余图再优化 | 延续现有 OutputTracker 与决策恢复；一般关联依赖前述映射，后续单独定范围；共享计算与物化 CTE 继续暂缓 |
 
-**首选切片的交付边界：** 不先新增逻辑/物理 AST。先让 master 内部可追踪一个现有 Join→Project 的关系输出，经 Dataset/RDD 到 Stage 片段端口/字段的位置；映射允许多个来源和融合后的局部节点，不以数字 ID 相等代替证明。通过编译期附带信息服务诊断/校验，不改变现有公共 build_bound_dataset 返回契约、BoundPlan/Task wire、持久恢复格式或运行选择权威；具体内部承载位置实施前核对。先验证 Hash 与右广播两种实现、投影重排/别名/裁剪、等类型列不可互换、字段类型/NULL 和融合后坐标。映射若无法在不改核心契约下闭环，记录具体断点、影响和最小替代方案后讨论，不悄悄增加持久关系身份。
-
+**首选切片的交付边界（经下节 Spark 源码对照收窄）：** 先沿用已有存储，为 master 编译期补齐“物理计算来源于哪个关系节点”的关联和边界输出字段映射。通过已有 Join→Project 的 Hash/右广播案例，验证 Dataset/RDD 及实际 Stage 输出切点的对应；不建设覆盖全部 Task 内部表达式的通用血缘系统。复用现有 RDD.dataset_id 和 StagePlanner 的物化切点，不以数字 ID 相等代替语义证明。暂不改变公共 build_bound_dataset 返回契约、BoundPlan/Task wire、持久恢复格式或有效 Attempt 权威；具体内部承载位置实施前核对。完整/部分逻辑子树、片段融合、任务专属片段必须能明确区分；无法证明时标记不支持后续替换。若必须改变核心契约，先记录具体断点、影响和最小替代方案再讨论。
 本节为方案，不是已实现能力。现有 27/99 和完整回归属于 Q19 制品，不能作为该映射切片验收。本次仅更新标准设计和当前状态，核对源码与文档差异，不运行引擎回归。
 
 #### 3.2.4 实施验收与本次验证状态
@@ -249,6 +248,44 @@ master 当前在物理选择前执行有界关系规则批次：恒等投影删�
 **C++ 分布式物理片段 → DuckDB：** master 固定输入范围、表达式/聚合语义、分布要求和输出契约，Worker 本地构造 DuckDB 原生对象，交 DuckDB 做局部优化和物理执行。对象、连接和函数指针不进入跨进程计划；读取、Hash/比较规则、partial/final 状态、批次生命周期、取消、内存/spill 及输出验收均需明确。两边都是 C++，reader/writer 对齐只是接口的一部分；片段边界及验收要求沿用第 9.3 节。
 
 非递归 CTE/普通 FROM 子查询在已有算子范围内主要补转换；Semi/Anti、NULL-aware 判断、标量单行基数等需有公共语义能力。安全内联须按词法作用域复制引用并保留输出属性/类型；非易变 SELECT 在默认单引用或显式 NOT MATERIALIZED 时可内联，多引用默认物化与显式 MATERIALIZED 保留为独立契约。多引用子图不自动保证一次求值，显式物化/优化屏障需单独契约；一般 Apply/递归工作表不能直接塞入当前无环图。新的契约通过讨论后逐项完善，不能将这些目标记作当前已支持。
+
+<a id="spark-planning-source-review"></a>
+#### 3.2.5 Spark v4.0.1 源码对照与迁移顺序（2026-10-25）
+
+**参考基线及证据范围：** 沿用本设计已经固定的 Spark v4.0.1；tag 指向 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。本次读取下列 11 个源文件，并将 tag 内容与该 commit 原文逐文件 SHA256 比较一致；本地临时副本与摘要在 `/tmp/cspark-spark-v4.0.1-review/`，不作为持久交付依赖。下列链接固定到 commit，结论来自源码核对，没有运行 Spark 或新增 cspark 引擎验证。迁移遵循原职责、数据结构和控制流程，适配 PG 与 DuckDB，不能用概念相似的自创框架替代。
+
+| 问题 | Spark 固定源码机制 | cspark 对应、缺口及迁移方向 |
+|---|---|---|
+| 逻辑/物理是否必须共用节点类型 | [LogicalPlan.scala][sp-logical] L37 与 [SparkPlan.scala][sp-physical] L65 分别继承 QueryPlan 的不同类型参数；共享表达式/遍历基础，不共用同一具体节点类型。[QueryExecution.scala][sp-execution] L195—248 分别保存优化逻辑计划、初始物理计划、执行准备后的计划 | 当前 BoundOperatorGraph 与 Task 片段共用 LocalPlan 是阶段性差距。先落实两个入口语义和不可越界约束；后续实际算子需求需要独立逻辑节点时再演进现有容器，不因 Spark 有两个类型就立刻复制全部 AST，也不将永远共用具体节点作为目标 |
+| 字段身份与重写 | [namedExpressions.scala][sp-attributes] L35—62、L149—197、L276—285 使用 ExprId；Alias 的输出携带自身身份，名称不是身份。[QueryPlan.scala][sp-query] L318—389 的 transformUpWithNewOutput 合成旧/新输出映射，只向父节点传播仍有效的输出引用；L395 起 rewriteAttrs 更新引用 | 当前坐标是节点/子输入 + 字段 ID；不直接照搬 JVM UUID 或在本轮改公共字段 ID。先以查询内作用域坐标保持身份，规则保留明确旧/新输出对应；identity_aliases 只代表已有受限恒等别名，不能充当所有表达式的来源映射 |
+| 逻辑身份与局部位置 | [BoundAttribute.scala][sp-bind] L70—95 按输入属性 ExprId 查找 ordinal，构造 BoundReference | 逻辑字段身份与 Task 端口/局部坐标应在降低时显式绑定。cspark 复用公共表达式，Worker 再构造 DuckDB 原生对象；无需复制 Spark InternalRow/UnsafeRow 或代码生成执行器 |
+| 物理节点如何关联逻辑来源 | [SparkStrategies.scala][sp-strategies] L69—79 给策略产物 setLogicalLink；SparkPlan.scala L112—135 区分直接/继承关联，传播时停在已有直接关联的子树 | RelationalBinding 已有关系→Dataset 对应，但正常 build_bound_dataset 仅取 .graph。RDD.dataset_id 已保留 Dataset 来源，StagePlanner 内部也知道物化根；应沿这些现有边界保留来源关联，区分直接产物、继承来源和多节点融合，不能只为 Stage 放一个未经证明的逻辑 ID |
+| 分布要求与实际属性 | [EnsureRequirements.scala][sp-requirements] L59—84 先检验 child.outputPartitioning.satisfies(distribution)，缺失时插入广播或 Shuffle；L221 起单独核对排序。多子输入还需核对共同分区兼容性 | 已有 RelationalInputRequirement/Properties，但有限单键属性不足以证明一般满足关系。后续按 Spark 的“要求—输出属性—满足/兼容—补 Exchange/Sort”顺序迁移；不能仅凭 Hash 名称相同或分区数相同就删交换 |
+| AQE 如何关联已完成计算 | [QueryStageExec.scala][sp-stage] L43—110 包装物理子图，materialize 并在完成后提供运行时统计；[LogicalQueryStage.scala][sp-logical-stage] L28—79 包装逻辑节点及对应物理片段，输出仍来自逻辑节点，统计来自物理 Stage。[AdaptiveSparkPlanExec.scala][sp-adaptive] L718—790 通过 logicalLink 替换对应逻辑子树，L793—820 重新优化和物理规划 | 当前 AQE 主要改既有 ExecutionPlan 的分区/消费布局，尚无通用逻辑物化叶子。未来迁移这一桥接机制时，引用必须绑定现有 OutputTracker 的有效 generation/Attempt 和恢复证明；不另设物化权威、不顺带实现共享 CTE |
+
+Spark 的 AQE QueryStageExec 是 SQL 物理子图包装，不等于 scheduler.Stage，也不等于 cspark 的 PlanStage；不能逐类按名字硬配。尤其一个逻辑聚合可能展开为 FinalAgg→Exchange→PartialAgg，LogicalQueryStage 实际可包装 FinalAgg→QueryStage，而非直接宣称某个 Stage 已产生完整逻辑聚合结果。Spark 源码也明确注明此类统计可能不精确。因此，cspark 必须区分“完整逻辑结果”“中间状态/部分片段”，类型相同也不能替换。
+
+**对前节方案的修正：** 优先迁移的是稳定输出身份、改写映射和 logicalLink 式物理来源关联，不是先建设一张覆盖全部 RDD/Stage/Task 的通用字段血缘表。后者不是这组 Spark 源码中支撑 AQE 的主要桥接方式。现有映射缺口成立，但应把关联放在真实转换/输出边界，复用已保留的 dataset_id、物化根和现有运行权威。
+
+**建议实施顺序（均待实施，不因本节自动授权代码改造）：**
+
+1. 在现有 BoundGraphView/规则及物理构造入口核对输出身份不变量，明确关系来源与 Task 端口的不同校验；保留现有表达式/Schema。
+2. 以已有 Join→Project 做完整纵向切片，保留关系节点到物理产物的来源关联、输出字段映射及真实物化切点。先覆盖 Hash/右广播、别名/裁剪/重排、等类型不同来源、NULL 和片段融合；对任务专属 LocalPlan 不作模板一致假设。仅 master 编译期附带信息，不新增公共 wire 或恢复身份；不增加新 SQL 算子、成本模型或第二套计划/调度。
+3. 再分别选择一种属性满足证明和一种完整物化结果关联补齐；聚合 partial/final 必须单独证明状态与结果的区别。AQE 通用逻辑重规划涉及持久关系身份/恢复契约时先提交证据和方案讨论，共享计算继续暂缓。
+
+验收应同时检查结构关联和实际结果；原始 TPC-DS SQL/来源类型保持，现有 27/99 仅作为旧制品回归基线。源码对照不能替代未来实现后的聚焦测试、范围回归和原始 99 条验收。
+
+[sp-logical]: https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/LogicalPlan.scala
+[sp-physical]: https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkPlan.scala
+[sp-execution]: https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/QueryExecution.scala
+[sp-attributes]: https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/namedExpressions.scala
+[sp-query]: https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/QueryPlan.scala
+[sp-bind]: https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/BoundAttribute.scala
+[sp-strategies]: https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkStrategies.scala
+[sp-requirements]: https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala
+[sp-stage]: https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/QueryStageExec.scala
+[sp-logical-stage]: https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/LogicalQueryStage.scala
+[sp-adaptive]: https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala
 
 ## 4. compute-master
 
