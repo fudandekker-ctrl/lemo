@@ -292,6 +292,51 @@ Spark 的 AQE QueryStageExec 是 SQL 物理子图包装，不等于 scheduler.St
 [sp-logical-stage]: https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/LogicalQueryStage.scala
 [sp-adaptive]: https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala
 
+<a id="distribution-ordering-slice"></a>
+#### 3.2.6 分布/排序满足与 Exchange：源码核对及最小方案（基线 867c787，仅设计）
+
+继续采用 Spark v4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。本次读取下列固定源码及现有 cspark 实现，未修改运行时代码、构建、协议或测试，未运行新的引擎/TPC-DS 验收。临时原文与 7 项摘要在 `/tmp/cspark-spark-v4.0.1-review/properties-manifest.json`；固定链接是可重查依据。本方案不改变 PG 规划→adapter 翻译→cspark 独立规划的职责，共享计算继续暂缓。
+
+**Spark 的处理顺序：**
+
+1. [partitioning.scala][sp-partitioning] 的 Distribution 表达父算子要求，Partitioning 表达子算子保证；satisfies 先检查规定分区数，再检查分布语义。SinglePartition 不满足 BroadcastDistribution；一般 Hash 聚集满足与两个 Join 输入共同分区兼容是两项检查。
+2. [EnsureRequirements.scala][sp-requirements] 的 ensureDistributionAndOrdering 先满足单侧分布，缺失时补 BroadcastExchangeExec/ShuffleExchangeExec；随后用 ShuffleSpec 检查多侧分区数、键在各自连接条件中的对应位置及布局兼容，必要时调整交换。不能只看“两边都是 Hash”或“两边分区数相同”。
+3. 交换之后再检查排序。[SortOrder.scala][sp-sort-order] 的 orderingSatisfies 按前缀匹配，逐键检查表达式语义、方向和 NULL 顺序。例如 `[a ASC NULLS LAST,b DESC]` 满足 `[a ASC NULLS LAST]`，反向不成立。这里的局部分区有序，不自动等于全局 ORDER BY。
+4. 三种机制分开：满足输入要求后不必插入新 Exchange；EnsureRequirements.apply 还在限定 shuffleOrigin 下消除等价显式重分区；[ReuseExchangeAndSubquery.scala][sp-exchange-reuse] 用 canonicalized 识别重复计算并关联 ReusedExchangeExec。这不是一个通用“删所有 Exchange”的规则。cspark 已有同一 RDD/同布局 Exchange 复用，但不因此实现任意等价子图共享或物化 CTE。
+5. 属性传递依赖实际执行算子。[basicPhysicalOperators.scala][sp-basic-operators] 的 Project/Filter 和 [HashJoin.scala][sp-hash-join]、[ShuffledHashJoinExec.scala][sp-shuffled-hash] 有各自声明；不能把 Spark 自身执行器的保序结论直接赋给 DuckDB 执行的所有 cspark 算子。
+
+**现有实现及最关键缺口：**
+
+| 位置 | 已有事实 | 下一步要补什么 |
+|---|---|---|
+| `RelationalInputRequirement` / `RelationalProperties`；relational.cpp | 输入值直接使用 Preserve/Hash/Gather/Broadcast，输出只有 Unknown/Single/单键 Hash 和有限 ordering；Sort/Limit 只在输入非 Single 时请求 Gather，Join 输出保守 Unknown | 区分父输入要求、当前可证明属性与选中动作；关系阶段的 Hash/Single 声明不能代替实际 RDD 域/布局证据 |
+| `master/planning/rdd.cpp::plan_rdds` | Hash 要求总是生成或复用 RDDExchange；Preserve 生成 Narrow，可能合并父分区；相同 rdd/kind/buckets/key_field 才共享 Exchange | 在实际分区域已经确定的位置检查要求是否满足，满足才选 Narrow，否则维持原 HashExchange；不能在较早关系层直接用 Preserve 冒充已满足 |
+| `plan/dataset_graph.cpp::validate_rdd_graph` | 已有 origins / dataset_layout / input_layout / origin_layout，能沿 Filter/Sort/Limit、直接投影、Join 和 Narrow 映射追踪键布局；检查 Join 两侧桶数和分区→桶集合相同 | 这是已有公共正确性资产，不是只支持直接 Hash 边的校验。优先复用/提取其中纯布局推导辅助函数，供 master 规划选择与最终校验共用，避免两套相似但不一致的证明 |
+| `executor/output_writer.cpp` | 当前 Hash 路由使用 pinned DuckDB VectorOperations::Hash 后对桶数取模 | 迁移 Spark 的满足/兼容机制，保持 cspark 原路由与类型语义；不把 Spark 的 Murmur3 算法作为已建立的 cspark 布局，更不按来源统计/文件数猜测外部数据已分桶 |
+| `compute_graph.cpp::StagePlanner`、`executor/native_plan.cpp` | Narrow 可以融合/复制局部计算，多父分区可出现 UnionAll；原生 Union 路径明确按行袋处理，没有隐式插入顺序保证 | Exchange、文件读回、Narrow 多父合并和 UnionAll 后保守清除排序证据。单分区只证明数据共址；当前首批不据此删 SQL Sort |
+| `master/planning/dataset.cpp`、`plan/typed_execution.cpp` | 部分广播/倾斜 AQE 候选要求单个 Join 等形状，多 Join 或含聚合缺少证明时拒绝 | 消除 Exchange 可能融合两个 Join，减少原 AQE 候选机会。必须显式验收保守回退，不为使测试通过而扩大 AQE 规则；需要保留原机会时保留原 Exchange |
+
+**建议最小完整切片：同一单键布局的 Hash 输入满足判断，排序先建立明确规则而不删 Sort。**
+
+- 范围只取现有 InnerJoin→直接 Project/Filter→InnerJoin，第二个 Join 复用第一步已按同一连接键建立的布局；固定来源、完整谓词、类型/NULL、输出字段身份不变。首批不做多键/表达式等价、聚合状态重分区、外部 bucket 推断、Range 分区、Broadcast 策略搜索或 AQE 扩展。
+- 在 master 内形成“要求→实际属性→满足/不满足/未知→动作与理由”的可检查交接。排序要求与实际 ordering 独立，比较必须先经现有字段映射重绑定到同一输入输出域，再按前缀/方向/NULL/C collation 检查；不以相同列名、相同字段数字或共享 Expression 指针当作语义相等。
+- 满足判断落在 RDD 规划处：借用已有键来源/布局推导，首批严格限定同一现有 Hash 路由、精确完整类型、请求桶数相同、分区域相同且每个子分区恰覆盖对应单桶，Narrow 一对一不重编号、不合并/拆桶。两侧必须按当前 Join 键对应位置共同兼容；一侧满足而另一侧不满足时，后一侧按同一请求桶数生成原 HashExchange。未知、键被计算/裁剪、域改变或映射证明不足一律保留原交换。Single→Hash 的特例与已有桶合并暂不优化。
+- 复用上轮逻辑来源/输出映射重绑定投影别名；实际布局保证仍由物理依赖/输出推出，不由诊断标签授权。辅助函数可以沿现有 plan/master 边界提取，但不改现有 Dataset/RDD 公共数据结构或 Task wire、公共校验含义、恢复格式、有效 Attempt/generation 或调度所有权，不新增第二个计划权威。
+- 同步定义排序满足的纯比较及未知回退：保留现有全局 Gather→Sort/Limit，保留所有 SQL Sort；局部有序和全局有序必须分开。直接 Project/Filter 只有在实际执行路径保序得到证明后才传递 ordering，不能先复制 Spark 声明；跨文件/Exchange/UnionAll 首批无保序证明。真正消除 Sort 另选后续切片，并先核对 pinned DuckDB 的局部优化/输出路径。
+
+**预期结构案例（方案推演，未实施/未执行）：** `Join(A,B on k) → Project(k 的直接别名) → Join(C on 同一 k)`。当前两层 Join 分别请求两侧 Hash，预期产生四份 Hash Exchange；若上游输出键未改变且布局精确满足，第二层左侧可用 Narrow，预期降为三份。对 C 仍保留必要的交换。此数只作特定 fixture 的验收目标，不是原始 TPC-DS 或性能收益结论；实际 Stage 数、融合和任务覆盖以生成图为准。
+
+**必须先讲清的影响：** 少一个 Exchange 通常改变 Stage 切点，可能让一个片段含两个 Join；现有 AQE 单 Join 限制仍生效。这不改变结果/恢复契约，但可能减少该形状的受限 AQE 机会。实施时应比较原图和候选图、保留决策理由；若切片要求保留原 AQE 能力，则对此形状保留 Exchange，而不是暗中拓宽广播/倾斜证明。持久身份、公共属性协议或重新划分物化/恢复边界若确有必要，先补证讨论。
+
+**未来验收要求：** 先扩展 dataset/bound_plan/typed_execution 的正反例，检查已满足、未知、不同键/桶数/域、计算键/裁剪、相同类型不同来源、Narrow 合并与双侧兼容；排序覆盖空要求、前缀、键顺序、方向/NULL 差异及边界清除。正例必须证明 Exchange 减少和真实 Worker 行袋/最终排序/LIMIT 正确，不能只检查 reason。校验器必须继续拒绝不兼容布局。实际多 Join Stage 的 AQE 保守拒绝及普通执行/恢复也要覆盖。最终依据实际改动按 docs/testing.md 选择一次范围回归，并跑原始 99 条对照现有 27/99；本次只做设计，不产生这些验收结果。
+
+[sp-partitioning]: https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/physical/partitioning.scala
+[sp-sort-order]: https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/SortOrder.scala
+[sp-exchange-reuse]: https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/reuse/ReuseExchangeAndSubquery.scala
+[sp-basic-operators]: https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala
+[sp-hash-join]: https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/HashJoin.scala
+[sp-shuffled-hash]: https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/ShuffledHashJoinExec.scala
+
 ## 4. compute-master
 
 master 接收自有计划和查询上下文，不重新解析 SQL 或另建一套初始全局优化器。内部保持四个模块：

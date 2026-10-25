@@ -143,3 +143,15 @@ master 的 `relational_optimizer.cpp` 在物理决策前复制既有 BoundPlan�
 完整[原始 99 条](../../runs/relational-links-tpcds-final/report.json)：**27/99 精确一致**（25 条 ordered_equal、2 条 bag_equal），27 条编译接受且执行成功，72 条编译拒绝，0 条结果不一致；oracle 99/99、来源映射 24/24。前序 Q19 27/99 集合完全保持，新增 0、回退 0；最初 scalar-functions 的 18 条也全部保留。SQL SHA、来源映射、数据 manifest 与 runner 摘要均与 Q19 制品一致。普通 PG 非空 Q19 断言由本轮 pg_resident 再验，原始 SF=0.01 Q19 空结果不单独充当语义证明。
 
 未改公共 BoundPlan/Task/ExecutionPlan 编码、PG/Worker、恢复日志或有效 Attempt 权威；新增编译关联不等于已完成 AQE 逻辑结果替换，也不是通用表达式血缘。验证限 macOS ARM64 单机 loopback，不外推物理多机/性能。按完整功能边界本地提交，不推送；共享计算、物化 CTE、独立逻辑 AST、属性满足/Exchange 消除和通用 AQE 留在后续范围。
+
+
+<a id="distribution-ordering-review"></a>
+## 分布/排序满足与 Exchange：只读设计核对（基线 867c787）
+
+核对 Spark v4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的七个相关文件，保留固定源码链接和临时 SHA 清单；分布单侧满足、两侧共同兼容、排序前缀满足、必要 Exchange 插入、显式 repartition 消除及 canonicalized Exchange reuse 分开说明。下载时首次使用 exchange/ReuseExchangeAndSubquery.scala 返回 404，已按真实 reuse/ 路径取得源码；不是引擎测试失败。
+
+现有 `validate_rdd_graph` 已含 origins/layout 和 Narrow 桶映射证明，不能误报为必须修改公共校验契约才能省交换。最小方案是在 RDD 规划阶段复用该纯推导，为串联 Join 经直接 Project/Filter 的精确单键布局选择 Narrow；其他布局保持原交换。排序比较须重绑定身份并检查前缀/方向/NULL 与局部/全局作用域，首批不删除 SQL Sort，也不复制 Spark 本地执行器的保序假设。
+
+已记录关键影响：去掉 Exchange 会改变 Stage 切点，可能让多个 Join 融合，现有单 Join AQE 规则会保守拒绝。不能为追求交换数量或测试通过扩展 AQE；若必须保留旧 AQE 机会则保留交换。特定三表两层 Join 的四份→三份 Hash Exchange 只是待验证结构目标，非已执行结果。方案、源码对应和未来正反例/恢复验收统一见[标准设计 3.2.6](../design/README.md#distribution-ordering-slice)。
+
+本轮只更新三份设计/状态文档，不改运行时代码、协议、构建和测试；357 个前序验证输入摘要复核一致。未运行引擎、Spark 或原始 99 条，未获得新性能/多机/AQE 证据；共享计算继续暂缓。源码与文档链接/差异核对作为本次验证，不重复前序引擎回归。

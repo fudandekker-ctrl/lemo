@@ -16,6 +16,8 @@
 
 ## 2. 当前任务与下一步
 
+分布/排序满足与 Exchange 梳理（基线 `867c787`，仅设计）：核对 Spark 固定源码的 Distribution/Partitioning、ShuffleSpec、SortOrder、EnsureRequirements 与 Exchange reuse，对照 cspark 发现已有 RDD 键来源/布局校验可复用，主要缺口在 planner 尚未据此选择 Narrow。建议首批仅做串联 Join 经直接 Project/Filter 的精确单键 Hash 满足判断，排序建立明确的前缀/方向/NULL 与作用域规则，保留 SQL Sort。消除 Exchange 会影响融合及单 Join AQE 机会，须保守回退，不扩 AQE；完整证据、最小方案和未来验收见[标准设计](../design/README.md#distribution-ordering-slice)。本轮未改代码/协议/测试，未跑引擎，357 个已有运行/测试/制品摘要复核一致；不将前序 68/68、27/99 当作新方案验收。共享计算继续暂缓。
+
 Join→Project 来源关联切片（基线 `e16e308`，已完成并通过最终验收）：新增 master 编译期 RelationalCompilation，将关系输出/直接输入身份经 Dataset、RDD 来源关联到实际 Stage/Task 片段节点及端口；正常 v4 lower_bound_plan 执行该校验后仍返回原 ExecutionPlan。未改变公共协议/恢复、PG/Worker 或调度契约，未新增共享计算/AQE 规则。最终主完整回归 68/68（764.30 秒）、metadata 2/2（1.06 秒），原始 99 条维持 27/99 精确一致、72 条编译拒绝，前序通过集合及最初 18 条全部保留；357 个冻结输入摘要不变。聚焦测试和边界证据见[唯一实施记录](../work-items/architecture-evolution.md#join-project-links)。下一步仍是属性满足证明与受控物化关联，分别定范围；本切片不意味着通用血缘或运行时逻辑替换已完成。
 
 Spark 源码对照（`f63d1c2` 后续，仅文档）：已按固定 v4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 读取并核对 11 个文件，明确 ExprId/输出重写、logicalLink、EnsureRequirements、QueryStageExec/LogicalQueryStage 与 AQE 再规划链路，见[标准设计](../design/README.md#spark-planning-source-review)。将前序“贯通字段映射”收窄为转换边界的输出身份、物理来源关联和真实物化切点，不先建设全 Task 通用血缘；PG/adapter 职责不变。实现方案待实施，未运行 Spark/cspark 引擎、未新增 TPC-DS 证据，共享计算继续暂缓。
