@@ -89,3 +89,5 @@ Do not commit credentials or generated query data. Keep DuckDB version and check
 当前行内极值增量：LocalPlan v29支持GREATEST/LEAST，忽略NULL、全NULL返回NULL，nullable为参数AND；公共类型显式转换，C排序规则和精确域错误保持。保留PG单参数形式，不是聚合MIN/MAX或UDF扩展。
 
 当前分隔连接增量：LocalPlan v30支持文本CONCAT_WS，nullable仅由分隔符决定；NULL内容跳过、空串保留。新managed frontend bootstrap注册pg_catalog.concat_ws(text)精确重载（builtin_compatibility_revision=1），需新frontend目录，核心ABI2不变；数组和通用转文本未开放。
+
+当前计算键增量：InnerJoin安全计算/扩宽CAST键可经现有私有Project接Hash/Broadcast，整个谓词必须通过已有可失败求值门禁；原字段身份/公开Schema保持。PG已有输入Project边界不撤回，可失败键/残余不提前；无新协议版本或共享计算。

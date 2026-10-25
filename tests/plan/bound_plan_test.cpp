@@ -43,6 +43,33 @@ void relational_boundaries() {
         check(!equi_join_keys(scalar_expression("not",{scalar_expression("distinct_from",args)})));
         check(encode_bound_plan(safe)==original);
     }
+    for(bool null_safe:{false,true}) {
+        const auto computed=relational_computed_join_fixture(null_safe);const auto original=encode_bound_plan(computed);
+        const auto prepared=optimize_bound_graph(computed);
+        check(std::any_of(prepared.changes.begin(),prepared.changes.end(),[](const auto &r){return r.rule=="project_join_keys";}));
+        BoundGraphView view(prepared.plan);const auto &join=view.node(3);check(equi_join_keys(*join.predicate).has_value());
+        const auto keys=equi_join_keys(*join.predicate);
+        for(uint32_t side=0;side<2;++side){
+            const auto &project=view.node(join.children[side]);check(project.kind==LocalNodeKind::Project);
+            const auto &key=side?keys->second:keys->first;
+            check(std::any_of(project.schema.begin(),project.schema.end(),[&](const auto &f){return f.id==key->column_id && f.type==DataType{TypeKind::Decimal,38,0};}));
+        }
+        check(view.node(view.result()).schema==computed.graph->operators.nodes.back().schema);
+        check(encode_bound_plan(optimize_bound_graph(prepared.plan).plan)==encode_bound_plan(prepared.plan));
+        const auto planned=plan_bound_graph(computed,sources,3,JoinStrategy::Auto);
+        check(std::any_of(planned.bindings.begin(),planned.bindings.end(),[](const auto &b){return b.node==3 && b.decision.implementation==RelationalImplementation::HashJoin;}));
+        const auto disabled=plan_bound_graph(computed,sources,3,JoinStrategy::Auto,{false,16,256});
+        check(disabled.bindings[2].decision.implementation==RelationalImplementation::BroadcastNestedLoopJoin);
+        const auto unsafe=relational_computed_join_fixture(null_safe,true);const auto kept=optimize_bound_graph(unsafe);
+        check(!std::any_of(kept.changes.begin(),kept.changes.end(),[](const auto &r){return r.rule=="project_join_keys";}));
+        auto aliased=computed;auto &ag=aliased.graph->operators;LocalPlanNode identity;
+        identity.id=999;identity.kind=LocalNodeKind::Project;identity.children={1};identity.schema=ag.nodes[0].schema;
+        for(const auto &f:identity.schema)identity.expressions.push_back(std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,f.type,f.nullable,0,f.id,{},f.name,0,{}}));
+        ag.nodes[2].children[0]=999;ag.nodes.push_back(identity);
+        const auto reserved=optimize_bound_graph(aliased);check(reserved.aliases.at(999)==1);
+        BoundGraphView reserved_view(reserved.plan);for(auto child:reserved_view.node(3).children)check(child>999);
+        check(encode_bound_plan(computed)==original);
+    }
     check(encode_bound_plan(plan)==before && hash.bindings.size()==4 && broadcast.bindings.size()==4);
     check(hash.bindings[2].decision.implementation==RelationalImplementation::HashJoin);
     check(hash.bindings[2].decision.inputs[0].key_field==17 && hash.bindings[2].decision.inputs[1].key_field==17);

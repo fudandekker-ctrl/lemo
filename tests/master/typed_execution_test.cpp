@@ -494,6 +494,26 @@ int main() {
             }
         }
         {
+            const auto left=root/"computed-left.parquet",right=root/"computed-right.parquet",empty=root/"computed-empty.parquet";
+            db.query("COPY (SELECT k::BIGINT k,v::BIGINT v,g::BIGINT tag FROM (VALUES (NULL,10,1),(NULL,30,2),(0,20,2),(0,20,2),(1,40,1)) t(k,v,g)) TO "+sql_string(left.string())+" (FORMAT PARQUET)");
+            db.query("COPY (SELECT k::BIGINT k,v::BIGINT v,g::BIGINT tag FROM (VALUES (NULL,5,1),(NULL,15,2),(0,10,1),(NULL,5,1),(1,10,1)) t(k,v,g)) TO "+sql_string(right.string())+" (FORMAT PARQUET)");
+            db.query("COPY (SELECT * FROM read_parquet("+sql_string(right.string())+") WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
+            for(bool null_safe:{false,true})for(bool no_rows:{false,true})for(auto strategy:{JoinStrategy::Auto,JoinStrategy::BroadcastRight}){
+                const auto relation=relational_computed_join_fixture(null_safe);const auto schema=relation.graph->sources.front().definition.schema;
+                const auto build=no_rows?empty:right;TableCatalog tables{{"left",TableDefinition({left,left},schema)},{"right",TableDefinition({build,build},schema)}};
+                const auto compiled=compile_bound_graph(relation,tables,3,strategy);
+                require(std::any_of(compiled.rewrites.begin(),compiled.rewrites.end(),[](const auto &r){return r.rule=="project_join_keys";}),"computed Join key projection absent");
+                size_t hashes=0;for(const auto &stage:compiled.plan.stages)for(const auto &e:stage.exchanges)hashes+=e.kind==ExchangeKind::Hash;
+                require(hashes==(strategy==JoinStrategy::Auto?2u:0u),"computed key projection did not reach requested distribution");
+                const auto wire=encode_plan(compiled.plan,"computed-key");require(encode_plan(decode_plan(wire,"computed-key"),"computed-key")==wire,"computed key SavedPlan roundtrip");
+                NetworkCoordinator coordinator(root/("computed-key-"+std::to_string(null_safe)+"-"+std::to_string(no_rows)+"-"+std::to_string(unsigned(strategy))),{server.endpoint()});
+                const auto result=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+                const auto expected="SELECT l.v,r.v,l.k FROM read_parquet(["+sql_string(left.string())+","+sql_string(left.string())+"]) l JOIN read_parquet(["+sql_string(build.string())+","+sql_string(build.string())+"]) r ON CAST(l.k AS DECIMAL(38,0)) "+std::string(null_safe?"IS NOT DISTINCT FROM":"=")+" CAST(r.k AS DECIMAL(38,0)) AND l.tag>=r.tag AND l.v>r.v";
+                require(db.query("("+actual+" EXCEPT ALL "+expected+") UNION ALL ("+expected+" EXCEPT ALL "+actual+")").rows==0,"computed key changed NULL, duplicate, residual or output field semantics");
+                require(stage_output_schema(*std::find_if(compiled.plan.stages.begin(),compiled.plan.stages.end(),[&](const auto &s){return s.id==compiled.plan.result_stage;}),compiled.plan.result_port)==relation.graph->operators.nodes.back().schema,"hidden Join key leaked to public Schema");
+            }
+        }
+        {
             const auto relation=relational_null_safe_join_fixture();const auto unchanged=encode_bound_plan(relation);
             const auto left=root/"null-safe-left.parquet",right=root/"null-safe-right.parquet",empty=root/"null-safe-empty.parquet";
             db.query("COPY (SELECT k::BIGINT k,v::BIGINT v,g::BIGINT tag FROM (VALUES (NULL,10,NULL),(NULL,30,NULL),(0,20,NULL),(0,20,NULL),(1,40,0),(NULL,0,NULL),(NULL,30,0)) t(k,v,g)) TO "+sql_string(left.string())+" (FORMAT PARQUET)");

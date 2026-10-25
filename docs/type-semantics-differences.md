@@ -189,3 +189,5 @@ LocalPlan v28 NULLIF返回自有转换后的第一参数类型，结果可NULL�
 LocalPlan v29 GREATEST/LEAST忽略NULL，只有全NULL才NULL；结果nullable为参数AND，与Spark/PG一致。公共类型沿既有numeric widening/DECIMAL<=38和同型文本/布尔/日期规则；精确域超宽报错，不退DOUBLE。PG单参数形式保留，区别于Spark最少2参数。C排序规则、既有浮点NaN排序保持，不保证负零/NaN payload代表值；不是关系聚合MIN/MAX。
 
 LocalPlan v30 CONCAT_WS文本域沿Spark：分隔符NULL才NULL、其余NULL跳过、空串保留并参与分隔，结果nullable仅取分隔符。单参数兼容重载由新managed PG frontend bootstrap注册，复用PG固定text_concat_ws内部实现；DuckDB任务内追加typed NULL内容参数。旧部署仍缺少该签名，需新frontend目录。UNKNOWN字面安全转TEXT，不开放数组/任意值转文本；NULL分隔符下已要求求值的错误内容仍须零行失败。
+
+计算Join键投影只移动既有安全门禁允许的整个谓词中的单侧表达式，原字段/最终结果Schema不变。可失败CAST/算术/残余不提前；PG已有输入Project中的窄化CAST保留原边界，其直接属性仍可走Hash。该边界保留当前错误语义，不宣称Spark所有计算键与异常顺序完全兼容；外连接键移动未扩展。

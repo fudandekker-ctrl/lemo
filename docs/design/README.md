@@ -1337,3 +1337,15 @@ adapter仅白名单文本concat_ws，UNKNOWN文字/NULL沿已有concat安全转T
 现有equi_join_keys只扩展规范not(distinct_from(leftColumn,rightColumn))，仅两侧同类型、不同输入、直接列；反向次序统一为child0/1。AND中可取一对已证明键，完整其他相等/残余谓词保持；IS DISTINCT FROM、OR、同侧字段及CAST/计算键不提取。master既有Auto/Shuffle据此选HashJoin及两侧Hash Exchange，显式BroadcastRight仍原策略。Worker将规范NOT+DISTINCT直接绑定COMPARE_NOT_DISTINCT_FROM，交给DuckDB LogicalComparisonJoin提取原生条件；DuckDB仍自主选择任务内物理算法，不强制其小表必须Hash。
 
 沿v26比较表达式和现有InnerJoin/Hash协议，无新增LocalPlan版本、字段、RDD或调度器；SavedPlan直接保存原谓词。外连接/Semi/Anti的master分布策略仍既有边界。Hash字段身份、NULL/重复行及多条件语义不变；计算键投影、复合分布键、NULL偏斜专用AQE和物理多机尚未验证。
+
+
+<a id="computed-join-keys"></a>
+### 计算Join键投影（当前实现，无新wire版本）
+
+固定Spark4.0.1 ExtractEquiJoinKeys接受可在单侧求值的表达式；ShuffleExchangeExec.prepareShuffleDependency用投影计算HashPartitioning.partitionIdExpression。cspark既有Hash Exchange字段契约不直接承载任意表达式，故在现有有界C++关系规则批次增加project_join_keys：对尚无直接等值分布键的InnerJoin，在两侧输入边界之后插入现有Project，保留所需原字段并增加私有计算键，再将选中的普通/NULL安全等号参数换为私有属性，沿既有Hash/Broadcast→Dataset/RDD→LocalPlan。没有并行优化器、协议表达式系统或新的调度器。
+
+规则要求整个Join谓词通过既有expression_requires_acceptance安全门禁；键必须各有单侧列引用、两侧同类型，不能含跨侧/常量独立键或OR。当前包括LOWER、LEFT、COALESCE等既有无可失败标记表达式和已证明扩宽的CAST。可失败CAST、算术或可失败残余仍在原位置，不以提前计算改变空输入/短路错误时机。PG已放在输入Project的窄化CAST是既有求值边界，仍可沿原直接属性Hash，不应据SQL字面误判为本规则移动。
+
+私有节点ID保留原图及本批已分配ID，避免复用已退休身份别名；原字段ID/类型/NULL/来源保持，私有键用未占用字段ID/名称，最终公开Schema不变。生成Project参加原有裁剪/合并规则并遵守max_passes/max_changes及图宽度/表达式预算；预算不足保留既有fallback，不隐藏失败。双侧计算只为必要分布键，其他完整残余条件保留。optimizer关闭时不做此转换，输入计划不被原地修改，稳定批次再次优化不继续增加键。
+
+复用既有Project/比较及Scalar最低版本，wire无新增字段/版本。只扩展InnerJoin的有证明安全计算键；外连接、可失败键移动、复合分布键、专用计算键AQE和一般UDF/共享CTE仍未开放。不承诺与Spark所有异常求值时机/键规则完全相同，也没有性能或物理多机结论。

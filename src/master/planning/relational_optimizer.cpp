@@ -339,6 +339,70 @@ bool reassociate_join(RelationalOptimization &result) {
     return false;
 }
 
+// Prepare expression keys for the existing field-based Hash Exchange. This
+// rule never moves fallible predicates before a Join or through a child bound.
+bool project_join_keys(RelationalOptimization &result, std::set<uint32_t> &reserved) {
+    auto &g=result.plan.graph->operators;
+    for(const auto &n:g.nodes)reserved.insert(n.id);
+    for(const auto &join:g.nodes){
+        if(join.kind!=LocalNodeKind::InnerJoin || !join.predicate || equi_join_keys(*join.predicate) ||
+            expression_requires_acceptance(*join.predicate))continue;
+        std::vector<Expression> parts;conjuncts(*join.predicate,parts);
+        for(size_t part=0;part<parts.size();++part){
+            try {
+            auto comparison=parts[part];bool null_safe=false;
+            if(comparison->kind==ExpressionKind::Scalar && comparison->name=="not" && comparison->children.size()==1 &&
+                comparison->children[0]->kind==ExpressionKind::Scalar && comparison->children[0]->name=="distinct_from"){
+                comparison=comparison->children[0];null_safe=true;
+            }
+            if(!null_safe && !(comparison->kind==ExpressionKind::Compare && comparison->name=="="))continue;
+            if(comparison->children.size()!=2 || comparison->children[0]->type!=comparison->children[1]->type)continue;
+            std::array<Expression,2> keys;bool eligible=true;
+            for(const auto &key:comparison->children){
+                std::set<std::pair<uint32_t,uint32_t>> refs;columns(key,refs);
+                if(refs.empty()){eligible=false;break;}
+                const auto side=refs.begin()->first;
+                if(side>1 || keys[side] || std::any_of(refs.begin(),refs.end(),[&](const auto &r){return r.first!=side;})) {eligible=false;break;}
+                keys[side]=key;
+            }
+            if(!eligible || !keys[0] || !keys[1])continue;
+            const size_t count=(keys[0]->kind!=ExpressionKind::Column)+(keys[1]->kind!=ExpressionKind::Column);
+            if(!count || g.nodes.size()+count>10000 || uint64_t(*reserved.rbegin())+count>UINT32_MAX)continue;
+            auto updated=join;std::vector<LocalPlanNode> projects;auto next=uint64_t(*reserved.rbegin())+1;
+            size_t budget=100000;
+            for(uint32_t side=0;side<2;++side){
+                if(keys[side]->kind==ExpressionKind::Column)continue;
+                const auto &child=node(g,join.children[side]);
+                if(child.schema.size()>=10000){eligible=false;break;}
+                LocalPlanNode project;project.id=uint32_t(next++);project.kind=LocalNodeKind::Project;
+                project.children={child.id};project.schema=child.schema;
+                std::set<uint32_t> fields;std::set<std::string> names;
+                for(const auto &f:child.schema){fields.insert(f.id);names.insert(f.name);project.expressions.push_back(attribute(0,f));}
+                uint32_t field=1;while(fields.count(field))++field;
+                auto name="__join_key_"+std::to_string(join.id)+"_"+std::to_string(side);
+                while(names.count(name))name+='_';
+                auto expression=rewrite_columns(keys[side],[&](uint32_t input,uint32_t id){
+                    if(input!=side)throw std::length_error("computed Join key crosses inputs");
+                    const auto found=std::find_if(child.schema.begin(),child.schema.end(),[&](const auto &f){return f.id==id;});
+                    if(found==child.schema.end())throw std::invalid_argument("computed Join key field missing");
+                    return attribute(0,*found);
+                },budget);
+                ColumnField hidden{field,name,keys[side]->type,keys[side]->nullable};
+                project.schema.push_back(hidden);project.expressions.push_back(std::move(expression));
+                keys[side]=attribute(side,hidden);updated.children[side]=project.id;projects.push_back(std::move(project));
+            }
+            if(!eligible)continue;
+            parts[part]=null_safe?scalar_expression("not",{scalar_expression("distinct_from",{keys[0],keys[1]})}):comparison_expression("=",keys[0],keys[1]);
+            updated.predicate=conjunction(parts);const auto id=join.id;
+            node(g,id)=std::move(updated);
+            for(auto &project:projects){reserved.insert(project.id);g.nodes.push_back(std::move(project));}
+            result.changes.push_back({"project_join_keys",id,id,0});return true;
+            } catch(const std::length_error &) { /* Retain the existing Join when proof exceeds its budget. */ }
+        }
+    }
+    return false;
+}
+
 }
 RelationalOptimization optimize_bound_graph(const BoundPlan &plan, RelationalOptimizerOptions options) {
     BoundGraphView before(plan);
@@ -346,6 +410,7 @@ RelationalOptimization optimize_bound_graph(const BoundPlan &plan, RelationalOpt
         throw std::invalid_argument("invalid relational optimizer limits");
     RelationalOptimization result; result.plan = plan;
     if (!options.enabled) return result;
+    std::set<uint32_t> reserved;for(const auto &n:plan.graph->operators.nodes)reserved.insert(n.id);
     using Rule = bool (*)(RelationalOptimization &);
     const Rule rules[] = {remove_identity, collapse_project, push_filter, prune_project, reassociate_join};
     bool changed = false;
@@ -354,6 +419,9 @@ RelationalOptimization optimize_bound_graph(const BoundPlan &plan, RelationalOpt
         for (auto rule : rules) {
             if (result.changes.size() >= options.max_changes) break;
             if (rule(result)) { validate_bound_plan(result.plan); changed = true; }
+        }
+        if(result.changes.size()<options.max_changes && project_join_keys(result,reserved)){
+            validate_bound_plan(result.plan);changed=true;
         }
     } while (changed && result.passes < options.max_passes && result.changes.size() < options.max_changes);
     result.limit_reached = changed && (result.passes == options.max_passes || result.changes.size() == options.max_changes);

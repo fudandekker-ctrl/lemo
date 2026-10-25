@@ -146,3 +146,5 @@ LocalPlan v29行内GREATEST/LEAST已接：忽略NULL、全NULL返回NULL、显�
 LocalPlan v30 CONCAT_WS文本连接已接：仅分隔符决定NULL性、跳过NULL内容并保留空串，单参数形式由新managed PG精确重载及任务内typed NULL适配；验收见[记录](../work-items/architecture-evolution.md#concat-ws-v30)。新frontend部署记录builtin_compatibility_revision=1，旧目录保留且不自动升级；数组、通用转文本/UDF仍拒绝。
 
 NULL安全Join直接列键已沿既有Hash/Broadcast接入：Auto/Shuffle保留NULL分桶，Worker原生NOT DISTINCT条件，原v26谓词wire不变；验收见[记录](../work-items/architecture-evolution.md#null-safe-hash-join)。前文v26右广播边界为初次交付历史；CAST/计算键、复合分布键及专用NULL偏斜AQE仍待补。
+
+安全计算Join键已沿现有Project→Hash/Broadcast接入，包括既有安全表达式和扩宽CAST；整个Join谓词须通过可失败求值门禁。验证见[记录](../work-items/architecture-evolution.md#computed-join-keys)。PG已提供的输入计算属性保持原边界，窄化CAST/可失败残余不被本规则提前；无新wire、调度或共享计算能力。

@@ -721,3 +721,15 @@ equi_join_keys仅扩展规范not(distinct_from(不同侧同型直接列))，反�
 最终真实单机双Worker/3分区 `runs/pg-resident-qt3wyqj2/null-safe-equality-acceptance.json`：23条组合与12组PG编译BoundPlan→C++实际Exchange检查通过；同型直接列覆盖INTEGER/SMALLINT/REAL/DOUBLE/DECIMAL两域/BOOLEAN/DATE/VARCHAR，REAL含NaN/Infinity/正负零/次正规数。Auto/Shuffle确有2个Hash Exchange，显式Broadcast与IS DISTINCT FROM fallback保持1个Broadcast；NULL/重复、反向键、多条件普通相等、残余/OR/外连接、窗口/TopK、参数、错误零交付和原始函数权限保持。实际计划文件附在专项JSON，未只用决策类名证明分布选择。
 
 C++网络专项增加6种Auto/Shuffle/Broadcast×非空/空右输入，重复来源、NULL键/NULL第二条件、真实0键及非等值残余、来源字段身份和SavedPlan往返；BoundPlan负例覆盖反向键、IS DISTINCT FROM、OR与CAST。最终受影响10/10（70.21秒）通过：worker_local_plan、dataset、pg_adapter、typed_execution、bound_plan、frontend、native_plan、task_protocol、local_plan、scheduler_retry。新增6种网络执行在typed_execution内全部通过，未提高90秒预算；原生NOT绑定也影响布尔真值测试，追加最终resident boolean-tests通过，证据 `runs/pg-resident-l2fcuq8e/boolean-tests-acceptance.json`（15条组合、三种参数真值表、六种错误零交付及权限）。其余已覆盖检查未重复。模块边界213文件、构建/Python语法/差异预检通过；无吞吐或物理多机结论，没有重型全仓或原始TPC-DS99复跑，历史默认78/99与延长Q88累计79不更新，原SQL/来源类型/比较标准/共享CTE边界不变。
+
+
+<a id="computed-join-keys"></a>
+### 安全计算Join键投影（2026-10-26，无新wire版本）
+
+基线567be92。固定Spark4.0.1 ExtractEquiJoinKeys允许各自在单侧计算的键， [ShuffleExchangeExec.prepareShuffleDependency](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/ShuffleExchangeExec.scala)以投影计算HashPartitioning.partitionIdExpression。cspark现有Hash端口使用稳定字段，故在原bounded关系规则批次加入project_join_keys：InnerJoin尚无直接等值键、整个谓词通过既有可失败检查、候选键各有单侧引用且同型时，用已有Project发布私有键，原比较改引用私有属性。保留普通/NULL安全匹配和其他残余；无新协议/调度/表达式系统。
+
+原节点ID与本批私有节点ID保留，避免复用已退休别名；原字段/最终公开Schema/来源不变，私有字段用空闲ID和名称。Project参加原有裁剪/合并及max_passes/max_changes预算；证明超预算时不改原Join，输入BoundPlan保持只读，稳定优化幂等。首次单测误假设两侧Project固定4列，右侧原键只供计算后可合法不再输出，已改为检查私有键ID/类型与公开Schema，不禁止正确裁剪；增加退休identity节点999与私有节点不冲突验证。该测试新增时一次编译误用未导出的column测试助手，改为既有BoundExpression构造，非环境问题。
+
+保守保持错误边界：可失败CAST/算术/残余不由此规则提前。真实PG会把部分普通窄化CAST放在已有输入Project并形成直接键，该原边界仍可Hash；不能按SQL字面断言其一定fallback。NULL安全窄化CAST若仍在Join谓词则不移动；C++反例也验证不触发新规则。LEFT/LOWER/COALESCE及已证明扩宽CAST正例，不代表所有Spark键规则、异常顺序、外连接计算键、复合分布键或共享计算已迁移。
+
+最终单机双Worker/3分区 `runs/pg-resident-gyvghu2r/computed-join-acceptance.json`：9条查询与16组PG编译实际Exchange检查通过，含Auto两侧Hash、显式Broadcast、普通/NULL安全计算键、Unicode/NULL/重复/残余、扩宽与原投影窄化、未移动窄化/OR及可失败残余错误零交付。C++网络专项新增普通/NULL安全×空/非空右侧×Auto/Broadcast共8组，重复来源与非等值残余、隐藏键不泄漏公开Schema、SavedPlan往返；BoundPlan验证幂等、关闭优化器、身份别名和可失败拒绝。最终受影响10/10（71.00秒）通过：worker_local_plan、dataset、pg_adapter、typed_execution、bound_plan、frontend、native_plan、task_protocol、local_plan、scheduler_retry；8组新增网络执行均通过，未调整90秒预算。构建/Python语法、213文件模块边界/差异预检通过；无重型全仓或原始99复跑，历史默认78/99、延长Q88累计79不更新，源类型/比较标准/共享CTE边界不变。

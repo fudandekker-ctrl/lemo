@@ -37,6 +37,16 @@ inline cspark::BoundPlan relational_null_safe_join_fixture() {
     validate_bound_plan(plan);return plan;
 }
 
+inline cspark::BoundPlan relational_computed_join_fixture(bool null_safe=false,bool fallible=false) {
+    using namespace cspark;
+    auto plan=relational_join_fixture();auto &g=plan.graph->operators;g.version=null_safe?26:1;
+    auto &join=g.nodes[2];auto parts=(*join.predicate)->children;
+    std::vector<Expression> keys;for(const auto &e:parts[0]->children)keys.push_back(cast_expression(e,fallible?DataType{TypeKind::Integer}:DataType{TypeKind::Decimal,38,0}));
+    parts[0]=null_safe?scalar_expression("not",{scalar_expression("distinct_from",keys)}):comparison_expression("=",keys[0],keys[1]);
+    parts[1]=comparison_expression(">=",parts[1]->children[0],parts[1]->children[1]);
+    join.predicate=boolean_expression(ExpressionKind::And,parts);validate_bound_plan(plan);return plan;
+}
+
 // A real per-partition computation below the probe prevents source-file
 // grouping from hiding unequal Narrow partition mappings in Stage fragments.
 inline cspark::BoundPlan relational_partition_join_fixture() {
