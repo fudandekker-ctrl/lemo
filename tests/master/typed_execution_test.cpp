@@ -188,6 +188,29 @@ int main() {
         }
         WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker"); server.start();
         {
+            for(unsigned mode=0;mode<4;++mode){
+                const bool grouped=mode!=0;
+                auto query=relational_complete_aggregate_fixture({{1,"k",{},true},{2,"v",{},true}},grouped);
+                if(mode>=2){
+                    auto &aggregate=query.graph->operators.nodes.back();
+                    aggregate.expressions.push_back(mode==2?aggregate.expressions.front():integer_expression(7));
+                    aggregate.schema.insert(aggregate.schema.begin()+1,{102,"extra",{},mode==2});
+                }
+                TableCatalog sources{{"source",TableDefinition({a,b,a},query.graph->sources[0].definition.schema)}};
+                const auto planned=compile_bound_graph(query,sources,3,JoinStrategy::Auto);
+                const auto &binding=planned.bindings.back();
+                require(binding.decision.implementation==RelationalImplementation::CompleteAggregate,"complete-only aggregate used scalar partial merge");
+                require(binding.decision.inputs[0].distribution==(grouped?DataDistribution::Hash:DataDistribution::Gather),"complete aggregate input domain");
+                auto encoded=encode_plan(planned.plan,"complete-aggregate");
+                require(encode_plan(decode_plan(encoded,"complete-aggregate"),"complete-aggregate")==encoded,"v3 aggregate execution wire");
+                NetworkCoordinator coordinator(root/("complete-"+std::to_string(mode)),{server.endpoint()});
+                auto result=coordinator.execute(planned.plan);
+                const auto actual="SELECT "+std::string(grouped?(mode>=2?"key,extra,":"key,"):"")+"ndv,round(sd,10) sd,n,total FROM read_parquet("+sql_string(result.string())+")";
+                const auto expected="SELECT "+std::string(grouped?(mode==2?"k,k,":mode==3?"k,7::BIGINT,":"k,"):"")+"count(DISTINCT v) ndv,round(stddev_samp(v),10) sd,count(v) n,sum(v)::DECIMAL(38,0) total FROM read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])"+(grouped?" GROUP BY k":"");
+                require(db.query("("+actual+" EXCEPT ALL "+expected+") UNION ALL ("+expected+" EXCEPT ALL "+actual+")").rows==0,"complete aggregate duplicate/NULL domain mismatch");
+            }
+        }
+        {
             const auto relation=relational_join_fixture();const auto unchanged=encode_bound_plan(relation);
             const auto left=root/"rel-left.parquet",right=root/"rel-right.parquet",empty=root/"rel-empty.parquet";
             db.query("COPY (SELECT k::BIGINT k,v::BIGINT v,g::BIGINT tag FROM (VALUES (1,10,1),(1,20,2),(1,10,1),(2,NULL,1),(NULL,30,1)) t(k,v,g)) TO "+sql_string(left.string())+" (FORMAT PARQUET)");

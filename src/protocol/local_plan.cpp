@@ -140,7 +140,7 @@ std::optional<std::pair<Expression,Expression>> equi_join_keys(const Expression 
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version == 1 || plan.version == 2, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 3, "unsupported version");
     require(!plan.inputs.empty() && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -165,7 +165,7 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
         require(inputs.size()>=contract.min_children && inputs.size()<=contract.max_children,"operator child arity");
         require(node.kind==LocalNodeKind::Sort || node.sort_keys.empty(),"sort keys on other operator");
         require(node.kind==LocalNodeKind::Limit || (!node.limit && !node.offset),"limit on other operator");
-        require((node.kind!=LocalNodeKind::Sort && node.kind!=LocalNodeKind::Limit) || plan.version==2,"operator requires v2");
+        require((node.kind!=LocalNodeKind::Sort && node.kind!=LocalNodeKind::Limit) || plan.version>=2,"operator requires v2");
         if (node.kind == LocalNodeKind::Input) {
             require(inputs.empty() && ports.count(node.input_port) && node.schema == *ports.at(node.input_port), "input port schema");
             require(!node.predicate && node.expressions.empty() && node.aggregates.empty(), "input has computation");
@@ -205,9 +205,13 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
                 for (size_t i = 0; i < node.aggregates.size(); ++i) {
                     const auto &a = node.aggregates[i]; const auto &field = node.schema[node.expressions.size() + i];
                     require(bool(a.argument) == (a.kind != LocalAggregateKind::CountStar), "aggregate argument arity");
+                    require((!a.distinct && a.kind!=LocalAggregateKind::StddevSamp) || plan.version>=3,"aggregate requires v3");
+                    require(!a.distinct || a.kind==LocalAggregateKind::Count,"DISTINCT is supported only for COUNT(expression)");
                     if (a.argument) expression(*a.argument, inputs);
                     if (a.kind == LocalAggregateKind::Count || a.kind == LocalAggregateKind::CountStar)
                         require(field.type == DataType{} && !field.nullable, "COUNT result schema");
+                    else if (a.kind == LocalAggregateKind::StddevSamp)
+                        require(numeric((*a.argument)->type) && field.type==DataType{TypeKind::Double} && field.nullable,"STDDEV_SAMP result schema");
                     else if (a.kind == LocalAggregateKind::Sum)
                         require(field.type == sum_type((*a.argument)->type) && field.nullable, "SUM result schema");
                     else {
@@ -228,5 +232,14 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
     }
     require(required_output && order.size() == nodes.size() && used_ports.size() == ports.size(), "unused node/port or no required output");
     return order;
+}
+bool supports_partial_merge(const LocalAggregate &aggregate) {
+    if(aggregate.distinct)return false;
+    switch(aggregate.kind){
+    case LocalAggregateKind::Sum:case LocalAggregateKind::Count:case LocalAggregateKind::CountStar:
+    case LocalAggregateKind::Min:case LocalAggregateKind::Max:return true;
+    case LocalAggregateKind::StddevSamp:return false;
+    }
+    throw std::invalid_argument("unknown aggregate capability");
 }
 } // namespace cspark

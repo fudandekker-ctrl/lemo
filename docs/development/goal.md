@@ -1,6 +1,8 @@
 # 当前目标：C++ Spark 架构收敛与持续演进
 
-更新日期：2026-10-24。第一阶段作用域/派生关系转换已于 `9a027ec` 完成并通过最终验收；长目标已获授权，正实施架构、有界逻辑优化、物理规划及普通主路径 AQE。状态入口为[开发进展](README.md)，唯一目标架构为[标准设计](../design/README.md)。
+更新日期：2026-10-25。第一阶段作用域/派生关系转换已于 `9a027ec` 完成并通过最终验收；长目标已获授权，正实施架构、有界逻辑优化、物理规划及普通主路径 AQE。状态入口为[开发进展](README.md)，唯一目标架构为[标准设计](../design/README.md)。
+
+当前已进入用户授权的已知 SQL 能力持续补齐，普通算子及必要协议扩展按固定 Spark/DuckDB 源码直接实施，真实架构冲突才先讨论。首批验收 32/99；第二批 STDDEV_SAMP / 单参数 COUNT DISTINCT 已接通完整组计算和 LocalPlan v3，以用户指定的原始 TPC-DS 为主要阶段验收：33/99，新增 Q17、无回退；重型全回归已按用户要求中止，不声明完成。以[当前进展](README.md)和[唯一验证记录](../work-items/architecture-evolution.md#complete-aggregates)为准；下述阶段候选和早期计数保留历史，不替代当前状态。共享计算仍暂缓。
 
 PG 负责 SQL 接入、绑定与前端编译；converter 转自有 C++ 关系语义；C++ master 拥有后端优化、分布式物理规划及 AQE；现有 Dataset/RDD/Stage/Task/Shuffle、调度与恢复持续完善；C++ Worker 直接交 DuckDB 做局部优化和执行。迁移 Spark 对应能力不是引入 JVM Spark/Catalyst 或 JNI，不替换现有 C++ 执行主体。
 

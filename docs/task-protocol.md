@@ -10,7 +10,7 @@ Coordinator 写任务描述，Worker 读取描述并执行；成功后提交数�
 
 M02 新增 `CSPARK_TASK 2` 与 `operation local_plan`；旧 SQL 任务仍按 v1 读写。v2 不携带计算 SQL、旧左右输入边界或全局分区规则，而携带：
 
-- `local_plan`：经 `std::quoted` 封装的 `CSPARK_LOCAL_PLAN 1/2`，v2 增加 Sort 的表达式/方向/NULL 顺序及 Limit 的可选 count/offset，v1 字节布局保留；包含带 Schema 的输入端口、类型化算子树和多个声明输出根。字段绑定使用子输入序号及稳定字段 ID。
+- `local_plan`：经 `std::quoted` 封装的 `CSPARK_LOCAL_PLAN 1/2/3`，v2 增加 Sort 的表达式/方向/NULL 顺序及 Limit 的可选 count/offset，v1 字节布局保留；包含带 Schema 的输入端口、类型化算子树和多个声明输出根。字段绑定使用子输入序号及稳定字段 ID。
 - `input_ports`：每个端口对应平面传输输入列表的精确索引；索引必须完整覆盖且不重叠。不同输入索引可以显式引用同一固定来源以保留袋语义，不按路径去重；索引本身不能重复分配。空端口只有一个 `empty` 标记。
 - `output_ports`：端口 ID、Single/Hash 布局、独立桶数、Single 输出分区以及 Hash 键的稳定字段 ID。每个布局独立，不能以 Worker 槽位或旧 `partition_count` 代替。
 - `inputs` 与 `output_directory`：沿用固定文件/对象、大小及独占输出目录规则。计算图与端口契约不携带生产 Attempt 的选择状态。
@@ -26,6 +26,8 @@ Worker 在临时目录中执行全部输出根，再发布一份完整清单及�
 Worker 的 `fragment_execution.cpp` 仅接收局部计划、绑定输入和端口布局，不接收旧算子枚举或 SQL 载荷。`legacy_task_execution.cpp` 处理 v1 SQL 兼容任务及历史 WriteTable；`task_execution.cpp` 统一管理输入准备、取消、临时目录、完整 Manifest 和原子目录发布。调度器继续按任务身份及依赖工作。
 
 历史任务契约整理不改变 Task/Result/Remote 当时的线格式或能力版本。本轮 LocalPlan v2 扩展须使用匹配的 frontend/master/worker，未验证混合版本滚动升级；全局 Sort/Limit 在保存 ExecutionPlan 中也须处于单 Task Stage。当前已接入独立表输出目的地，见下节；历史任务继续按原版本解码。实现和验证见[本轮记录](work-items/task-computation-contract.md)。
+
+LocalPlan v3 在每条 `aggregate KIND HAS_ARGUMENT` 后增加 `DISTINCT`（0/1），新 kind StddevSamp 追加到既有枚举末尾；v1/v2 不带该位且拒绝新 kind/模式。v3 包含既有 v2 Sort/Limit 字段。当前仅 Count(expression) 允许 distinct；StddevSamp 要求数值参数及可空 DOUBLE 输出。协议仍表达任务内完整聚合，partial/complete 分布选择由 master 承担。BoundPlan、Task、RemoteTask 和 ExecutionPlan 外层不另起版本，嵌套片段按自己的版本解码；需匹配的新 frontend/master/worker，旧读端拒绝 v3，未验证混合版本。恢复原样承接持久片段，不将新聚合按同名标量重新合并。见[本批记录](work-items/architecture-evolution.md#complete-aggregates)。
 
 ## 表输出任务 v4 与结果 v3
 

@@ -99,7 +99,8 @@ RelationalDecision select_relational_implementation(const BoundGraphView &view, 
             decision.reason = strategy == JoinStrategy::Auto ? "Auto conservative Hash; no cost claim" : "explicit Hash shuffle";
         }
     } else if (node.kind == LocalNodeKind::Aggregate) {
-        const bool partial = node.expressions.size() <= 1 && !node.aggregates.empty();
+        const bool partial = node.expressions.size() <= 1 && !node.aggregates.empty() &&
+            std::all_of(node.aggregates.begin(),node.aggregates.end(),supports_partial_merge);
         decision.implementation = partial ? RelationalImplementation::PartialMergeAggregate : RelationalImplementation::CompleteAggregate;
         if (node.expressions.empty() || (!partial && node.expressions.front()->kind != ExpressionKind::Column)) {
             decision.output.partitioning = OutputPartitioning::Single;

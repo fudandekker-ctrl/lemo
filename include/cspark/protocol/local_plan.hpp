@@ -20,7 +20,7 @@ struct LocalSortKey {
     Expression expression;
     bool descending = false, nulls_first = false;
 };
-enum class LocalAggregateKind { Sum, Count, CountStar, Min, Max };
+enum class LocalAggregateKind { Sum, Count, CountStar, Min, Max, StddevSamp };
 struct LocalInputPort {
     uint32_t id = 0;
     Schema schema;
@@ -28,7 +28,9 @@ struct LocalInputPort {
 struct LocalAggregate {
     LocalAggregateKind kind = LocalAggregateKind::Sum;
     std::optional<Expression> argument;
+    bool distinct = false; // v3; currently COUNT(expression) only.
 };
+bool supports_partial_merge(const LocalAggregate &aggregate);
 struct LocalPlanNode {
     uint32_t id = 0;
     LocalNodeKind kind = LocalNodeKind::Input;

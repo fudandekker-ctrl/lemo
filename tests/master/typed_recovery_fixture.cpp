@@ -1,6 +1,8 @@
 #include "cspark/master/coordinator.hpp"
 #include "cspark/master/planning.hpp"
 #include "typed_graph_fixture.hpp"
+#include "../plan/relational_fixture.hpp"
+#include "cspark/master/relational_planning.hpp"
 #include <chrono>
 #include <fstream>
 #include <thread>
@@ -37,6 +39,11 @@ int main(int argc, char **argv) {
             cspark::DatasetOperator op;op.id=operator_id;op.computation=fragment;op.inputs={{graph.result_dataset,0,cspark::DataDistribution::Gather,0}};op.outputs={{0,next}};
             graph.datasets.push_back({next,input.schema,{}});graph.operators.push_back(op);graph.result_dataset=next;
             plan=cspark::compile_rdd_graph(cspark::plan_rdds(graph,3));
+        }
+        if(argc==6 && std::string(argv[5])=="complete"){
+            const auto bound=relational_complete_aggregate_fixture(cspark::raw_schema());
+            cspark::TableCatalog sources{{"source",cspark::TableDefinition({argv[2]},cspark::raw_schema())}};
+            plan=cspark::compile_bound_graph(bound,sources,3,cspark::JoinStrategy::Auto).plan;
         }
         if (table) cspark::plan_table_output(plan,cspark::total_schema());
         const auto consumer = plan.result_stage;

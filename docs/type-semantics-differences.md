@@ -77,3 +77,9 @@ LOWER 明确采用 PG C locale 的 ASCII 转换：仅 A—Z 变为 a—z，非 A
 ROUND 保持 PG 已绑定签名的舍入方式：原生单参 FLOAT8 使用 ties-to-even（如 2.5→2、-2.5→-2），adapter 通过现有 CASE/算术/ROUND 组合表达；NUMERIC 签名使用 ties-away。数值类型沿已采用的有界规则：整数/DOUBLE 保持类型；DECIMAL(p,s) 单参得到 DECIMAL(p,0)，双参固定整数 k 得到 DECIMAL(p,min(s,max(k,0)))，负 scale 在数值上向小数点左边舍入。DECIMAL 的 scale 目前仅接纳整数 literal（可带整数 CAST 包装），任意常量表达式、动态及 NULL scale 在公共定型时拒绝，不通过 DOUBLE 降精度绕过。整数/DOUBLE scale 可在执行时绑定，NULL scale 得 NULL；PG 先绑定合法 SQL，原生 PG 不支持的 round(double,integer) 调用仍报 PG 绑定错误。Describe 与 Portal 复用上述结果类型。
 
 DISTINCT 的 NULL 去重及字段身份复用现有 Aggregate；UNION DISTINCT 先按 UNION ALL 的共同类型对齐，再去重。均保持原始来源类型。DISTINCT ON 与 INTERSECT/EXCEPT 尚不支持。具体测试及当前验证状态以[交付记录](work-items/architecture-evolution.md#operator-completion)为准。
+
+## STDDEV_SAMP 与 COUNT DISTINCT
+
+STDDEV_SAMP 采用 DuckDB v1.4.3 的 DOUBLE 输入/输出和 Welford 状态，忽略 NULL，非 NULL 计数少于 2 返回 NULL。非有限最终标准差报 out-of-range；这与 Spark 对部分 NaN 输入返回 NaN 的策略不同，不能据此声称全部 Spark 数值行为一致。当前不提供跨 Task 中心矩状态合并，必须先将完整组送入同一 Task。原始 TPC-DS 仍严格比较，不放宽浮点判定。
+
+COUNT DISTINCT 忽略 NULL，空输入返回 BIGINT 0，按原参数类型去重（包括高精度 DECIMAL），不先转 DOUBLE。多个不同去重参数与普通 COUNT/AVG 使用独立状态但相同完整组域。仅单参数 COUNT DISTINCT；行值去重、SUM DISTINCT、STDDEV DISTINCT、聚合 FILTER/ORDER BY 不在当前范围。完整组方案是正确性实现，不代表已经完成 Spark 的多阶段 distinct 性能机制。见[对应验证](work-items/architecture-evolution.md#complete-aggregates)。

@@ -86,3 +86,19 @@ inline cspark::BoundPlan relational_reassociation_fixture() {
         comparison_expression("=",col(0,bridge.schema[0]),col(1,facts[1]))});
     g.nodes.push_back(outer);g.outputs={{0,6,true}};validate_bound_plan(plan);return plan;
 }
+
+// Mixed scalar-state and complete-only aggregates must share complete groups.
+inline cspark::BoundPlan relational_complete_aggregate_fixture(cspark::Schema source,bool grouped=true) {
+    using namespace cspark;
+    const auto col=[](const ColumnField &f){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,f.type,f.nullable,0,f.id,{},f.name,0,{}});};
+    BoundPlan plan;plan.format_version=4;plan.graph=BoundOperatorGraph{};auto &g=*plan.graph;
+    g.sources={{1,"source","s",TableDefinition({},source)}};g.operators.version=3;g.operators.inputs={{1,source}};
+    LocalPlanNode input;input.id=1;input.input_port=1;input.schema=source;
+    LocalPlanNode agg;agg.id=2;agg.kind=LocalNodeKind::Aggregate;agg.children={1};
+    if(grouped){agg.expressions={col(source[0])};agg.schema={{101,"key",source[0].type,source[0].nullable}};}
+    agg.aggregates={{LocalAggregateKind::Count,col(source[1]),true},{LocalAggregateKind::StddevSamp,col(source[1])},
+                    {LocalAggregateKind::Count,col(source[1])},{LocalAggregateKind::Sum,col(source[1])}};
+    agg.schema.push_back({201,"ndv",{},false});agg.schema.push_back({202,"sd",{TypeKind::Double},true});
+    agg.schema.push_back({203,"n",{},false});agg.schema.push_back({204,"total",sum_type(source[1].type),true});
+    g.operators.nodes={input,agg};g.operators.outputs={{0,2,true}};validate_bound_plan(plan);return plan;
+}

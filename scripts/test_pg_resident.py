@@ -275,6 +275,39 @@ def main():
         _,errors,_,_=client.query('SELECT DISTINCT ON (user_id) user_id,amount FROM orders ORDER BY user_id,amount')
         assert errors and errors[0]['C']=='0A000',errors
         assert query('SELECT ROUND(CAST(2.5 AS DOUBLE PRECISION)) AS constant,ROUND(value) AS value FROM business.floating ORDER BY value NULLS FIRST')==[['2',None],['2','-2'],['2','2']]
+        for sql in [
+            'SELECT COUNT(DISTINCT amount) AS ndv,COUNT(amount) AS n,STDDEV_SAMP(amount) AS sd,SUM(amount) AS total,AVG(amount) AS mean FROM orders WHERE user_id<8',
+            'SELECT COUNT(DISTINCT label) AS labels,COUNT(DISTINCT active) AS flags,COUNT(DISTINCT day) AS days FROM business.items',
+            'SELECT label,COUNT(DISTINCT amount) AS ndv,COUNT(DISTINCT id) AS ids,STDDEV_SAMP(amount) AS sd,COUNT(*) AS n FROM business.items GROUP BY label ORDER BY label NULLS FIRST',
+            'SELECT label,active,COUNT(DISTINCT amount) AS ndv,STDDEV_SAMP(amount) AS sd FROM business.items GROUP BY label,active HAVING COUNT(DISTINCT amount)>1 ORDER BY label NULLS FIRST,active NULLS FIRST',
+            'SELECT COUNT(DISTINCT price) AS ndv,STDDEV_SAMP(price) AS sd,COUNT(price) AS n FROM business.money',
+            'SELECT COUNT(DISTINCT value) AS ndv,STDDEV_SAMP(value) AS sd FROM business.floating',
+            'SELECT COUNT(DISTINCT wide) AS wide,COUNT(DISTINCT fraction) AS fraction FROM business.money',
+            'SELECT COUNT(DISTINCT CASE WHEN id=1 THEN wide ELSE CAST(99999999999999999999999999999999999998 AS NUMERIC(38,0)) END) AS exact_ndv FROM business.money',
+            'SELECT COUNT(DISTINCT price) AS ndv,STDDEV_SAMP(price) AS sd FROM business.money WHERE id=3',
+            'SELECT COUNT(DISTINCT price) AS ndv,STDDEV_SAMP(price) AS sd FROM business.money WHERE id=1',
+            'SELECT COUNT(DISTINCT price) AS ndv,STDDEV_SAMP(price) AS sd FROM business.money WHERE id<0',
+            'SELECT COUNT(DISTINCT id/2) AS ndv,STDDEV_SAMP(price/2) AS sd FROM business.money',
+            'WITH s AS (SELECT user_id,amount FROM orders UNION ALL SELECT user_id,amount FROM orders) SELECT COUNT(DISTINCT amount) AS ndv,COUNT(amount) AS n,STDDEV_SAMP(amount) AS sd FROM s WHERE user_id<8',
+            'SELECT id,COUNT(DISTINCT price) AS ndv,STDDEV_SAMP(price) AS sd FROM business.money GROUP BY id ORDER BY id DESC LIMIT 2',
+        ]:
+            oracle=db.execute(sql.replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money').replace('business.floating','floating'))
+            floating=[str(d[1])=='DOUBLE' for d in oracle.description]
+            expected=[[None if v is None else format(v,'f') if isinstance(v,Decimal) else str(v) for v in row] for row in oracle.fetchall()]
+            # BOOLEAN grouping output uses PG wire text.
+            expected=[['t' if value=='True' else 'f' if value=='False' else value for value in row] for row in expected]
+            actual=query(sql)
+            assert len(actual)==len(expected) and all(all(equal_cell(a,b,f) for a,b,f in zip(row,want,floating)) for row,want in zip(actual,expected)),(sql,actual,expected)
+        for sql in ['SELECT SUM(DISTINCT amount) FROM orders','SELECT STDDEV_SAMP(DISTINCT amount) FROM orders','SELECT COUNT(DISTINCT (user_id,amount)) FROM orders','SELECT COUNT(DISTINCT amount) FILTER (WHERE user_id<2) FROM orders']:
+            _,errors,_,_=client.query(sql);assert errors and errors[0]['C']=='0A000',(sql,errors)
+        for literal_value in ['NaN','Infinity']:
+            sql="SELECT STDDEV_SAMP(CASE WHEN id=1 THEN CAST('"+literal_value+"' AS DOUBLE PRECISION) ELSE price END) FROM business.money"
+            rows,errors,_,_=client.query(sql)
+            assert not rows and errors and 'out of range' in errors[0]['M'],(sql,rows,errors)
+        query('PREPARE complete_agg(bigint) AS SELECT COUNT(DISTINCT amount),STDDEV_SAMP(amount) FROM orders WHERE user_id<$1')
+        assert query('EXECUTE complete_agg(2)')==[['1',None]]
+        assert query('EXECUTE complete_agg(0)')==[['0',None]]
+        query('DEALLOCATE complete_agg')
         query('PREPARE scalar_round(integer) AS SELECT id,ROUND(price/1,$1) AS x FROM business.money ORDER BY id')
         actual=query('EXECUTE scalar_round(0)')
         expected=[['1','12'],['2','0'],['3',None]]
@@ -446,6 +479,8 @@ def main():
                 fields.append((name,struct.unpack_from('!I',data,offset+6)[0],struct.unpack_from('!i',data,offset+12)[0]));offset+=18
             return fields
         schemas=[
+            ('SELECT COUNT(DISTINCT price) AS n,STDDEV_SAMP(price) AS sd FROM business.money',[20,701]),
+            ('SELECT STDDEV_SAMP(amount) AS sd,COUNT(DISTINCT amount) AS n FROM business.orders',[701,20]),
             ('SELECT ROUND(price) AS whole,ROUND(price,1) AS tenth FROM business.money',[1700,1700]),
             ('SELECT ROUND(price/3,1) AS value FROM business.money',[701]),
             ('SELECT LOWER(label) AS value FROM business.items',[25]),

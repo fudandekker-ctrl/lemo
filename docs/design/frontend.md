@@ -32,6 +32,8 @@ Extended：Parse 保存 Query/CachedPlanSource；Bind 经 GetCachedPlan 取得�
 
 两段 adapter 控制 PG ERROR/longjmp 和 C++ 异常边界。PG 指针、OID 和回调不跨服务；C++ 异常在窄 ABI 内捕获，后台线程不调用 PG API。
 
+聚合适配接通 STDDEV_SAMP 与单参数 COUNT DISTINCT：C 描述保留去重语义，数值重新定型/函数重解时保留 DISTINCT；C++ 聚合状态按函数、distinct 标志和参数身份区分，不能将 AVG 的普通 COUNT 与 COUNT DISTINCT 合并。STDDEV_SAMP 定型为可空 DOUBLE，COUNT DISTINCT 为非空 BIGINT，与缓存 Describe 和 Portal 一致。新聚合提升内嵌 LocalPlan 至 v3，外层 BoundPlan v4 沿用。排序/LIMIT、HAVING、派生表和安全 CTE 仍通过现有公共关系图转换；分布与 Complete/partial 选择由 master 决定。SUM/STDDEV DISTINCT、聚合 FILTER/ORDER BY、多参数/行值去重仍明确拒绝。验证以[本批记录](../work-items/architecture-evolution.md#complete-aggregates)为准。
+
 ### 3.1 PG 描述到 C++ 关系语义
 
 当前正常入口从 PlannedStmt/Plan 导出纯 C 算子图，分析 hook 复用 C++ 推导固定 Describe。PG 按自己的机制规划，adapter 负责翻译，cspark 在接收自有关系图后独立优化与规划；该路径符合确认的职责边界，直接 Query 导出不作为既定目标。Query 的绑定和查询层级可以辅助语义转换；adapter 不替后端选择 Join 顺序或分布策略。PG 的物理算法不冻结 cspark 的实现选择，SQL 的类型/NULL、重复行及排序/LIMIT 等语义必须保留。具体边界见[总体设计第 3 节](README.md#3-前端与自有计划)。
@@ -92,4 +94,4 @@ Portal 持有独立引擎状态而非 QueryDesc/EState。结果通过公共类�
 
 当前增量沿现有 scalar 白名单登记 LOWER、ROUND；公共类型/NULL 推导同时用于 Describe、协议校验和原生绑定。DECIMAL ROUND 按 pinned DuckDB 固定整数 scale 推导结果，动态或 NULL scale 明确拒绝；DOUBLE/整数支持运行 scale。原生单参 FLOAT8 ROUND 通过已有表达式组合保留 PG rint 的 ties-to-even，避免常量/列值不一致；NUMERIC 签名仍按 ties-away。PG 原本绑定合法的 NUMERIC ROUND 在 division/AVG 转 DOUBLE 后，保留合法 PG 函数签名的隐式 NUMERIC 包装，自有 converter 沿已有 NUMERIC_WIDEN 语义去除包装。未注册 PG 新函数或重写业务 SQL。LOWER 采用 PG C locale 的 ASCII 规则，用 DuckDB 原生 translate 计算，以保持 PG 常量折叠与列值行为一致；非 ASCII 保持，不承诺 Unicode 大小写转换，见[差异记录](../type-semantics-differences.md)。
 
-SELECT DISTINCT 与 UNION DISTINCT 转现有分组聚合；SetOperationStmt、distinctClause 的比较元数据跟随公共类型刷新。Unique 的隐藏非键字段占位为带类型 NULL，避免成为附加分组键；这些字段不属于可见去重结果。PG 去除结果 collation 的文本 Relabel 只在输入仍可证明为 C 时穿透，其他表达式仍按原门禁校验。实现、失败与最终验证见[唯一记录](../work-items/architecture-evolution.md#operator-completion)；DISTINCT ON、INTERSECT/EXCEPT、COUNT DISTINCT、窗口、外连接等仍未开放。
+SELECT DISTINCT 与 UNION DISTINCT 转现有分组聚合；SetOperationStmt、distinctClause 的比较元数据跟随公共类型刷新。Unique 的隐藏非键字段占位为带类型 NULL，避免成为附加分组键；这些字段不属于可见去重结果。PG 去除结果 collation 的文本 Relabel 只在输入仍可证明为 C 时穿透，其他表达式仍按原门禁校验。实现、失败与最终验证见[唯一记录](../work-items/architecture-evolution.md#operator-completion)；DISTINCT ON、INTERSECT/EXCEPT、窗口、外连接等仍未开放；COUNT DISTINCT 已由后续[完整组聚合切片](../work-items/architecture-evolution.md#complete-aggregates)接通。

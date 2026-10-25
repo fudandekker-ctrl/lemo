@@ -54,6 +54,7 @@ bool count(const AggregateSpec &a) {return a.function==LocalAggregateKind::Count
 uint32_t append_aggregation(GraphBuilder &builder,uint32_t input,const AggregateQuery &requested,uint32_t partitions,bool already_partitioned) {
     (void)partitions;
     auto query=requested;
+    if(!already_partitioned)for(const auto &a:query.aggregates)require(supports_partial_merge({a.function,a.argument}),"aggregate has no scalar partial/merge contract");
     // Check potentially overflowing row expressions before an aggregate can
     // cancel their values or HAVING can discard the resulting group.
     LocalPlanNode arguments;arguments.kind=LocalNodeKind::Project;arguments.schema=builder.dataset(input).schema;

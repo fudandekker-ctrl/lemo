@@ -2,13 +2,15 @@
 
 更新日期：2026-10-25。本轮基线 `3a8de87`，作用域/派生关系切片已完成并通过最终验收。前序运行时代码收尾提交为 `2cbc192`（多进程验收 `7ef2d89`、原始 TPC-DS 基线工具 `7a67884`）。前序 main `3582e13` 及历史切片的原始失败、修复和验证保留在交付记录。当前架构以[标准设计](../design/README.md)为准，不从旧任务卡自动恢复工作。
 
-当前持续目标进行中：按用户授权补齐已知 SQL 能力。首批 LOWER/ROUND、SELECT DISTINCT/UNION DISTINCT 和 Q85 的非语义 collation 包装修复已完成并验收：最终主完整 CTest 68/68（754.89 秒）、metadata 2/2（0.87 秒，复用相同制品）、frontend-only 1/1（0.35 秒）；完整原始 99 条 32/99 精确一致，新增 Q85/Q99、无回退，最初 18 条全部保留，67 条编译拒绝。LOWER 明确为 C ASCII，原生 FLOAT8 单参 ROUND 保持 ties-to-even，NUMERIC 签名保持 ties-away；前序测试错误和语义修正均保留，不当作环境失败。目标不是仅加名称；聚合状态、外连接、子查询基数/NULL 和窗口 frame 的公共语义扩展先记录最小方案讨论。共享计算继续暂缓。唯一状态与验证见[持续补齐](../work-items/architecture-evolution.md#operator-completion)。
+当前持续目标进行中：按用户授权补齐已知 SQL 能力。首批 LOWER/ROUND、SELECT DISTINCT/UNION DISTINCT 交付 `91bffe4` 为 32/99；本批 STDDEV_SAMP 和单参数 COUNT DISTINCT 已接通完整组 Hash/Gather、LocalPlan v3、类型/字段映射及原生计算。完整原始 99 条 **33/99 精确一致**，新增 Q17、无回退，最初 18 条全部保留；66 条明确拒绝，0 执行失败、0 mismatch，SQL/来源类型/数据/比较规则不变。Q28 的下一门禁为无 Join 谓词的全局结果组合。跨 Stage 中心矩和多阶段 distinct 优化仍未实现，共享计算继续暂缓。
+
+本批聚焦开发通过；首次主完整回归 65/68，三个失败入口定位为 Ninja 漏依赖的旧 network_test 对象与新库混用，全量重建后聚焦 3/3 通过。随后用户明确重型测试可暂不跑、以 TPC-DS cases 为主，已停止第二轮主完整回归（21 项通过、无已报告失败），不声称本批 68/68。独立 frontend-only 1/1、metadata 2/2 保留未变制品证据；冻结 360 项摘要复核不变。普通算子及必要协议扩展直接参考固定源码实施，真实架构冲突才先讨论。唯一实现、失败、验证及限制见[完整组聚合记录](../work-items/architecture-evolution.md#complete-aggregates)。
 
 ## 1. 当前状态
 
 | 目标 | 当前已接入代码 | 仍需保留的边界 |
 |---|---|---|
-| SQL/转换 | BoundPlan v4、多来源内等值 Join、全局 Sort/Limit、DOUBLE/CASE/CAST/AVG 及标量白名单；普通 FROM 子查询、安全非递归 CTE；原始 TPC-DS 当前 30/99 | 物化 CTE、关联/表达式子查询、窗口、外连接等仍拒绝，逻辑/物理分层和通用规则尚待演进；见[最新交付](../work-items/architecture-evolution.md#q19-reassociation) |
+| SQL/转换 | BoundPlan v4、多来源内等值 Join、全局 Sort/Limit、DOUBLE/CASE/CAST/AVG 及标量白名单；普通 FROM 子查询、安全非递归 CTE；原始 TPC-DS 33/99 | 物化 CTE、关联/表达式子查询、窗口、外连接等仍拒绝，逻辑/物理分层和通用规则尚待演进；见[最新交付](../work-items/architecture-evolution.md#q19-reassociation) |
 | 调度与生命周期 | 全局 FIFO、异步任务传输/结果准备、取消/发布围栏、未知预留保留、旧 Attempt 隔离；入口见 task_scheduler/task_set_manager、DAG 与 Coordinator | 继续核对组合改写与恢复后的状态交接；无公平池、推测执行或 Master HA |
 | 扫描 | 固定大小/打开开销分组、行组范围、正常 PG/BoundPlan 配置传递；入口见 planning/graph_builder.hpp、worker/local_plan.cpp | 本地文件 RPC 首次仍传完整文件，同 Worker 范围任务可查询内复用；范围是合法行组读取，不是网络范围传输；未知统计及不可拆行组回退 |
 | Shuffle | 完整输入暂存准入、任务四路预取、Worker 全局四路/来源端点两路限额、取消、FetchFailed、删除失败保留额度、发送/元数据读取寿命 | 单输入逐行片段已接就绪文件消费；聚合/Join/缓存/范围输入仍等待预取；保持整块读取，暂存额度仍整任务预留 |

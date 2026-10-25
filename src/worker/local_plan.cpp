@@ -54,7 +54,19 @@ class Adapter {
 public:
     Adapter(d::Connection &connection, const LocalPlan &plan, const std::vector<LocalInputBinding> &inputs)
         : connection_(connection), plan_(plan), inputs_(inputs), binder_(d::Binder::CreateBinder(*connection.context)) {}
-    d::unique_ptr<d::LogicalOperator> output(uint32_t node) { return build(node).root; }
+    d::unique_ptr<d::LogicalOperator> output(uint32_t node) {
+        auto tree = build(node);
+        // DuckDB may remove constant/duplicate grouping columns. Keep explicit
+        // output references so its optimizer remaps them without changing the
+        // task's public output shape, including intermediate aggregate sinks.
+        d::vector<d::unique_ptr<d::Expression>> columns;
+        const auto bindings = tree.root->GetColumnBindings();
+        for (size_t i = 0; i < tree.schema.size(); ++i)
+            columns.push_back(d::make_uniq<d::BoundColumnRefExpression>(type(tree.schema[i].type), bindings.at(i)));
+        auto output = d::make_uniq<d::LogicalProjection>(binder_->GenerateTableIndex(), std::move(columns));
+        output->children.push_back(std::move(tree.root));
+        return output;
+    }
 private:
     d::Connection &connection_;
     const LocalPlan &plan_;
@@ -257,12 +269,14 @@ private:
             d::vector<d::unique_ptr<d::Expression>> groups;
             for (const auto &e : node.expressions) groups.push_back(expression(e, children));
             for (const auto &aggregate : node.aggregates) {
-                const char *name = aggregate.kind == LocalAggregateKind::Sum ? "sum" :
+                const char *name = aggregate.kind == LocalAggregateKind::StddevSamp ? "stddev_samp" : aggregate.kind == LocalAggregateKind::Sum ? "sum" :
                     aggregate.kind == LocalAggregateKind::Min ? "min" : aggregate.kind == LocalAggregateKind::Max ? "max" :
                     aggregate.kind == LocalAggregateKind::CountStar ? "count_star" : "count";
                 d::vector<d::unique_ptr<d::Expression>> args;
                 if (aggregate.argument) {
                     auto argument = expression(*aggregate.argument, children);
+                    if(aggregate.kind==LocalAggregateKind::StddevSamp)
+                        argument=d::BoundCastExpression::AddCastToType(*connection_.context,std::move(argument),d::LogicalType::DOUBLE);
                     if (aggregate.kind == LocalAggregateKind::Sum)
                         argument = d::BoundCastExpression::AddCastToType(*connection_.context, std::move(argument),
                             type(sum_type((*aggregate.argument)->type)));
@@ -273,7 +287,7 @@ private:
                 connection_.context->RunFunctionInTransaction([&] {
                     auto &entry = d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(*connection_.context, "system", "main", name);
                     auto function = entry.functions.GetFunctionByArguments(*connection_.context, types);
-                    aggregates.push_back(d::FunctionBinder(*connection_.context).BindAggregateFunction(function, std::move(args)));
+                    aggregates.push_back(d::FunctionBinder(*connection_.context).BindAggregateFunction(function, std::move(args),nullptr,aggregate.distinct?d::AggregateType::DISTINCT:d::AggregateType::NON_DISTINCT));
                 });
             }
             auto aggregate = d::make_uniq<d::LogicalAggregate>(binder_->GenerateTableIndex(), binder_->GenerateTableIndex(), std::move(aggregates));

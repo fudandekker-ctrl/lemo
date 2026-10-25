@@ -250,7 +250,7 @@ master 的 `relational_optimizer.cpp` 在物理决策前复制既有 BoundPlan�
 
 本次公共表达式规则及 PG 转换影响多入口，最终运行一次主完整 CTest，包含既有 typed/recovery/网络矩阵；独立 frontend-only 重新构建/验收，系统集成按规则另验 metadata；完整原始 99 条一次，与前序 30/99、最初 18/99 对照。代码/文档/环境预检后冻结制品；结果待补。
 
-### 后续公共契约问题：证据、影响及最小兼容方案（待讨论，未实施）
+### 当时的公共语义缺口与方案（91bffe4 历史快照）
 
 | 能力 | 当前证据与影响 | 最小方案 |
 |---|---|---|
@@ -278,3 +278,27 @@ master 的 `relational_optimizer.cpp` 在物理决策前复制既有 BoundPlan�
 最终真实 PG [17 组 Statement/Portal 描述证据](../../runs/pg-resident-uum2inoa/converter-schema.json)覆盖 ROUND 的 DECIMAL typmod 与 DOUBLE、LOWER、DISTINCT/UNION DISTINCT 类型；同次 resident 的非空断言验证 C LOWER（含非 ASCII 保持）、DOUBLE ties-to-even、NUMERIC ROUND 的值与结果 scale、NULL、动态 DOUBLE scale、去重/排序/LIMIT、聚合后去重。原始 Q19/Q71/Q96 的非空 fixture 与既有权限/取消/恢复仍通过。未为本批每个新组合单独注入崩溃；已有恢复矩阵通过，不外推为所有组合或物理多机证明。
 
 [汇总](../../runs/operator-completion-validation/summary.json)、[最终主日志](../../runs/operator-completion-validation/main-final-v3.log)、[冻结 360 项清单](../../runs/operator-completion-validation/validated-inputs-v3.json)、[当前缺口](../../runs/operator-completion-tpcds-final/gap-analysis.json)保留。最终制品摘要在完整回归及 99 条之后复核一致，181 个文档目标预检及模块边界通过；仅文档收尾不再跑引擎。首批实现已完成并验收，持续补齐目标未完成；下一批完整组聚合方案已按既定核心契约政策提交讨论，未提前实现。按本批完整转换功能边界本地提交，不推送。
+
+
+<a id="complete-aggregates"></a>
+## 完整组聚合切片：STDDEV_SAMP 与 COUNT DISTINCT
+
+2026-10-25，实施基线 `91bffe4`。用户澄清普通算子直接参考开源机制实现，无需逐个讨论协议新增；只有真实架构冲突才先给证据/最小方案。前节“待讨论”的普通聚合已由此授权推进，其余清单不代表完成。共享计算/物化 CTE 继续暂缓，本地提交、不推送。
+
+**源码与方案：** Spark v4.0.1（`29434ea766b0fc3c3bf6eaadb43a8f931133649e`）[AggUtils](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/AggUtils.scala) 区分 Complete/Partial/Final 与 distinct 组域；[CentralMomentAgg](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/aggregate/CentralMomentAgg.scala) 合并 n/avg/m2，不能合并最终标准差标量。DuckDB v1.4.3 [stddev.cpp](https://github.com/duckdb/duckdb/blob/v1.4.3/extension/core_functions/aggregate/algebraic/stddev.cpp)、[stddev.hpp](https://github.com/duckdb/duckdb/blob/v1.4.3/extension/core_functions/include/core_functions/aggregate/algebraic/stddev.hpp) 负责任务内 Welford 状态；本地固定源码 FunctionBinder 通过 AggregateType::DISTINCT 绑定去重，不生成业务 SQL。
+
+**已实现：** LocalPlan v3 追加 StddevSamp 与 distinct 位，v1/v2 布局及含义不变；仅 COUNT(expression) 允许 distinct。PG 数值重解保留标志，C++ 状态键区分普通 COUNT、COUNT DISTINCT 和 AVG 的 COUNT。master 通过明确的合并能力选择整个节点 Complete（直接首键 Hash / 复杂键或全局 Gather），Worker 接原生聚合；不引入另一套计划或调度权威。STDDEV 返回可空 DOUBLE，COUNT DISTINCT 非空 BIGINT且原参数精度不变。含 Sort/Limit 的 v3 片段及原 ExecutionPlan/Task 保存、重放继续校验原身份。
+
+**实际发现与修复：** 首批聚焦 5/5（121.80 秒），随后 DECIMAL(38) 相邻大数去重、NaN/Infinity 报错 resident 1/1（114.05 秒）。原始 Q17 最初转换通过、执行报 `native chunk schema width mismatch`；任务内聚合验收根直接交给 DuckDB 优化，缺少公共输出引用。依据 DuckDB [RemoveDuplicateGroups](https://github.com/duckdb/duckdb/blob/v1.4.3/src/optimizer/remove_duplicate_groups.cpp) 的绑定替换机制，在原生出口显式投影全部公共列后，原始 Q17 执行成功并 ordered_equal。新增重复/常量分组与 global/单键/多键完整聚合的真实 Worker 验证，聚焦 2/2（8.51 秒）；这里不把通过参考结果当作对每个内部优化器触发点的追踪证明。Q28 越过聚合门禁后仍因 `missing Join predicate` 拒绝，属于待补的无谓词全局关系组合。
+
+**验证设计与限制：** 现有 protocol/typed_execution/typed_recovery/pg_resident 测试增补版本拒绝、Schema、分区间重复/NULL/空/单行、多个 distinct、混合 SUM/AVG、DECIMAL 精度、HAVING/排序/LIMIT、参数/Describe，以及真实 SIGKILL 后 selected 复用、lineage 重算和预算拒绝。未实现跨 Stage 中心矩合并/多阶段 distinct，Complete 可能增大网络和 Task 压力；非有限标准差采用 DuckDB out-of-range，与 Spark 部分 NaN 策略有差异。SUM/STDDEV DISTINCT、聚合 FILTER/ORDER BY、row distinct 继续拒绝。未扩展 AQE，现有分组合并仅在其已证明完整组条件下适用；共享计算暂缓，混合版本/Linux 新路径/物理多机和性能未验证。
+
+首次完整主回归 65/68（723.25 秒），bound_aggregation_network、bound_plan_network 崩溃，network_cluster 提前失败。崩溃栈位于 LocalAggregate vector 扩容，尚未进入 Worker。核对发现 `network_test.cpp.o` 为 2026-10-24 21:17 的旧对象，Ninja 记录 `#deps 0`，漏掉本次公共头变更而与新库 ABI 混用；证据保留 `runs/complete-aggregates-validation/crash-backtrace-v2.log` 和 `stale-network-dependencies.log`。按构建环境故障单独记录，不将它归为聚合语义失败或忽略为绿；执行 clean-first 全量重建，恢复到 846 条有效头依赖后先复验三个失败入口，再重新冻结并启动完整回归。同一环境的初次通过项目不能替代新制品完整证据。
+
+**验收范围调整：** 用户随后明确重型测试可以先不跑，主要验证原始 TPC-DS cases。已停止第二轮主完整回归（21/68 已通过，pg_resident 正在运行时中断，无已报告失败），清理该进程组；不再补跑重型全回归、不声称最终制品 68/68。全量重建后的三个原失败入口已聚焦通过 3/3（47.43 秒）；独立 frontend-only 1/1（0.32 秒）和 metadata 2/2（0.90 秒）沿用摘要未变的制品证据。原始 99 条改为本批主要阶段验收，仍保留 SQL/来源类型/严格比较规则。
+
+**最终 TPC-DS 阶段验收：** 完整原始 99 条 33/99 精确一致，较本批基线 32/99 新增 Q17，无回退；最初 18/99 全部保留。33 条转换接受并执行成功，66 条明确拒绝，执行失败 0、mismatch 0。Q17 为 ordered_equal，比较仍为原有 typed_double_exact；未改 SQL、来源字段类型、源 Parquet、原 oracle 或 runner。manifest、全部 99 条 SQL 摘要、source_mapping 和 runner 与上一批一致，冻结 360 个运行/测试/构建输入摘要在验收后复核无差异。
+
+拒绝的首次门禁为：business query shape 19、CTE 14、窗口 10、内部执行参数 9、外连接 5、无 Join 谓词 4、其余集合运算 3、query scope 1、GROUPING 1。首次门禁仍会遮住更深缺口，不将该统计当完整算子清单。Q28 的 COUNT DISTINCT 已支持，但尚不能执行其全局结果的无谓词组合；下一最小候选为按开源机制补该组合的基数、空关系和完整域语义，继续复用现有规划/Stage，不注入假 Join 键。共享计算不推进。
+
+唯一汇总 [summary.json](../../runs/complete-aggregates-validation/summary.json)，原始 99 条 [report.json](../../runs/complete-aggregates-tpcds-final/report.json)，最终输入摘要 [validated-inputs.json](../../runs/complete-aggregates-validation/validated-inputs.json)。完整回归初次失败日志 `main-final.log` / `main-final-details.log`、重建后三入口复验 `stale-artifact-focused.log`、用户中止的第二轮 `main-final-clean.log` / `main-final-clean-partial-details.log` 均在 `runs/complete-aggregates-validation/`。独立 frontend/metadata 最终日志亦在该目录，未补跑被用户取消的重型范围。模块边界检查通过；文档链接与差异检查通过。验证仍限 macOS ARM64、单机双 Worker，不证明物理多机或性能。按完整功能边界本地提交、不推送。

@@ -24,12 +24,12 @@ def main():
     try:
         worker=Worker(binary,root/'worker','512000000','2').ready();workers.append(worker)
         for mode in ('selected','restart-retained','restart-lineage','budget','table-selected','table-restart-lineage','table-budget',
-                     'diamond-selected','diamond-restart-lineage','diamond-budget','ordered-selected','ordered-restart-lineage','ordered-budget'):
-            table=mode.startswith('table-');diamond=mode.startswith('diamond-');ordered=mode.startswith('ordered-')
-            base_mode=mode.split('-',1)[1] if table or diamond or ordered else mode
+                     'diamond-selected','diamond-restart-lineage','diamond-budget','ordered-selected','ordered-restart-lineage','ordered-budget','complete-selected','complete-restart-lineage','complete-budget'):
+            table=mode.startswith('table-');diamond=mode.startswith('diamond-');ordered=mode.startswith('ordered-');complete=mode.startswith('complete-')
+            base_mode=mode.split('-',1)[1] if table or diamond or ordered or complete else mode
             job=root/mode
             with (root/(mode+'-coordinator.log')).open('w') as log:
-                child=subprocess.Popen([str(fixture),str(job),str(source),worker.endpoint,'1' if base_mode=='budget' else '3']+(['table'] if table else ['diamond'] if diamond else ['ordered'] if ordered else []),stdout=log,stderr=log)
+                child=subprocess.Popen([str(fixture),str(job),str(source),worker.endpoint,'1' if base_mode=='budget' else '3']+(['table'] if table else ['diamond'] if diamond else ['ordered'] if ordered else ['complete'] if complete else []),stdout=log,stderr=log)
                 ready=job/'test-consumer-ready';deadline=time.monotonic()+15
                 while not ready.exists() or not ready.read_text().strip():
                     if child.poll() is not None or time.monotonic()>deadline:raise RuntimeError('coordinator did not reach gate '+mode)
@@ -89,6 +89,7 @@ def main():
             if diamond:
                 scan="read_parquet(['"+str(source)+"','"+str(source)+"'])"
                 expected="SELECT * FROM "+scan+" WHERE user_id>=1 UNION ALL SELECT * FROM "+scan+" WHERE user_id<=2"
+            if complete:expected="SELECT user_id,count(DISTINCT amount) ndv,stddev_samp(amount) sd,count(amount) n,sum(amount)::DECIMAL(38,0) total FROM read_parquet('"+str(source)+"') GROUP BY user_id"
             if ordered:expected+=' ORDER BY user_id DESC NULLS FIRST LIMIT 2'
             difference=('WITH actual AS MATERIALIZED ('+actual+'), expected AS MATERIALIZED ('+expected+') '
                         '(SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL '

@@ -53,9 +53,26 @@ int main() {
         bool rejected = false;
         try { decode_local_plan(encoded + "trailing"); } catch (const std::exception &) { rejected = true; }
         require(rejected, "trailing wire data accepted");
-        auto version = encoded; version.replace(version.find(" 1"), 2, " 3"); rejected = false;
+        auto version = encoded; version.replace(version.find(" 1"), 2, " 4"); rejected = false;
         try { decode_local_plan(version); } catch (const std::exception &) { rejected = true; }
         require(rejected, "future wire version accepted");
+        {
+            auto complete=plan;complete.version=3;auto &a=complete.nodes.front();
+            // Existing aggregate fixture is replaced without altering its grouping output.
+            a.aggregates={{LocalAggregateKind::Count,column(0,join.schema[0]),true}};
+            a.schema.back().type={};a.schema.back().nullable=false;
+            auto wire=encode_local_plan(complete);auto copy=decode_local_plan(wire);
+            require(copy.nodes.front().aggregates[0].distinct,"distinct flag lost");
+            require(!supports_partial_merge(a.aggregates[0]) && !supports_partial_merge({LocalAggregateKind::StddevSamp,a.aggregates[0].argument}),"complete-only aggregate capability");
+            complete.version=2;bool bad=false;try{validate_local_plan(complete);}catch(const std::exception &){bad=true;}require(bad,"v2 accepted distinct aggregate");
+            complete.version=3;a.aggregates[0].distinct=false;a.aggregates[0].kind=LocalAggregateKind::StddevSamp;
+            a.schema.back().type={TypeKind::Double,0,0};a.schema.back().nullable=true;
+            require(encode_local_plan(decode_local_plan(encode_local_plan(complete)))==encode_local_plan(complete),"stddev wire roundtrip");
+            complete.version=2;bad=false;try{validate_local_plan(complete);}catch(const std::exception &){bad=true;}require(bad,"v2 accepted stddev");
+            complete.version=3;a.schema.back().nullable=false;bad=false;try{validate_local_plan(complete);}catch(const std::exception &){bad=true;}require(bad,"nonnullable stddev accepted");
+            a.schema.back().nullable=true;a.aggregates[0].distinct=true;
+            complete.version=3;a.aggregates[0].kind=LocalAggregateKind::Sum;bad=false;try{validate_local_plan(complete);}catch(const std::exception &){bad=true;}require(bad,"unsupported distinct mode accepted");
+        }
         auto ordered=plan;ordered.version=2;
         LocalPlanNode sort;sort.id=60;sort.kind=LocalNodeKind::Sort;sort.children={40};sort.schema=aggregate.schema;
         sort.sort_keys={{column(0,sort.schema[0]),true,true}};

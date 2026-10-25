@@ -4,7 +4,7 @@
 
 ## 当前实现与长线演进
 
-本文描述现有 BoundPlan v4/LocalPlan 的扩展位置，不把这种复用永久固定为逻辑/物理计划的最终分层。C++ Spark 的计划/规则/属性、converter 基础及 AQE 演进以[标准设计](../design/README.md#plan-evolution)为准；不切换到 JVM Catalyst/Spark，不增加并行调度链。新增表达式沿现有公共规则，新的关系/分布/求值契约按任务范围讨论后完善。
+本文描述现有 BoundPlan v4/LocalPlan 的扩展位置，不把这种复用永久固定为逻辑/物理计划的最终分层。C++ Spark 的计划/规则/属性、converter 基础及 AQE 演进以[标准设计](../design/README.md#plan-evolution)为准；不切换到 JVM Catalyst/Spark，不增加并行调度链。新增表达式沿现有公共规则，新增关系/分布/求值语义在已授权范围内参照固定源码实现并版本化验证；真实架构冲突才先讨论。
 
 ## 当前调用链
 
@@ -40,3 +40,9 @@ Sort/Limit 的 Global 作用域在 Dataset/RDD 和保存的 ExecutionPlan（包�
 ## 登记普通标量函数
 
 普通函数走 ExpressionKind::Scalar，不为每个函数新增 wire 枚举。在 common 的 ScalarContract 表登记名称、参数个数、语义类别和原生绑定名；scalar_expression 负责公共推导，协议校验、PG converter 推导/实际适配复用它。PG C adapter 只识别受控 pg_catalog 形状、导出纯 C 参数；Worker 通过白名单绑定原生函数。需要语义适配的函数在 Worker 明确处理，例如 SQL SUBSTRING 区间与 LIKE 转义，不依赖同名函数天然等价。新语义类别必须补类型/NULL 契约，禁止任意函数名透传。函数扩展不应改调度、Shuffle 或恢复状态机。
+
+## STDDEV_SAMP / COUNT DISTINCT 实例
+
+新增普通聚合同时完善公共枚举/参数、LocalPlan v3 codec/验证、PG 数值重解、C++ 状态身份、master 合并能力和 Worker 原生绑定。`supports_partial_merge` 当前只批准已实现标量合并的普通聚合；任何新聚合在同一节点内触发 Complete，先保证完整组，再考虑后续中心矩或 distinct 多阶段状态。`graph_builder` 和 StagePlanner 传播内嵌片段版本，不能漏掉非 PG 构造入口。Worker 出口明确投影公共列以承接 DuckDB 内部聚合裁剪。
+
+现有 local_plan、typed_execution、typed_recovery 和 pg_resident 增补 wire、完整组、重复/NULL/空/单行、高精度去重、混合 AVG、Describe、失败重放/重算/预算；原始 TPC-DS 不改写。源码参照与实际最终验收见[完整组聚合](../work-items/architecture-evolution.md#complete-aggregates)。

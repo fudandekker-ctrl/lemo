@@ -18,6 +18,12 @@ StagePlanner 沿 RDD 窄依赖组织计算，仅在 Exchange 与结果处形成�
 
 Worker 的 `execute_local_output` 在任务内部完整计算并校验受检查的中间节点，再执行下游。私有临时 Parquet 文件不进入输出 Manifest，查询结束和异常路径清理；正常路径清理失败阻止成功发布。这样保留不可被 HAVING/过滤隐藏的溢出验收，不额外产生分布式 Stage。该实现仍有节点内物化成本，不宣称性能提升。
 
+## 完整组聚合与输出映射
+
+master 的 `supports_partial_merge` 表示现有标量状态是否具备正确合并实现，不表示函数数学上不可合并。STDDEV_SAMP、COUNT DISTINCT 的整个 Aggregate 节点走 Complete；全局 Gather，分组直接字段按首键 Hash，其余 Gather。混合普通聚合及 AVG 不能退回局部计算后拼接。旧 SUM/COUNT/MIN/MAX 仍按已实现的受限 partial/merge 路径执行；既有辅助聚合构造器也拒绝把新 kind 当作标量合并。
+
+Worker 原生计划出口显式引用所有公共输出列，包括聚合中间验收根；DuckDB 常量/重复分组等优化可以调整内部绑定，但须保留出口 Schema。LocalPlan v3 随原 Task 片段和计划编码保存，恢复/重算读取同一契约；没有新的调度、物化权威或 AQE 扩展。详见[聚合实现与验证](work-items/architecture-evolution.md#complete-aggregates)。
+
 ## 输出用途与保存计划 v11
 
 普通数据端口可由 Exchange 引用，或由 ExecutionPlan 的 result_stage/result_port 选为查询结果。正常表输出在末端 Stage 单独声明 TableOutput（端口与目标 Schema），所有 Task 保持原定义、依赖及并行分区，字段名/ID 映射融合到各自片段；不再为写表插入 SQL Gather Stage。目标非空约束由输出验收，不修改计算推导事实。

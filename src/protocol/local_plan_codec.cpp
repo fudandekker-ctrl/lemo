@@ -70,7 +70,9 @@ std::string encode_local_plan(const LocalPlan &plan) {
         for (const auto &e : node.expressions) expression(out, e);
         out << "aggregates " << node.aggregates.size() << '\n';
         for (const auto &a : node.aggregates) {
-            out << "aggregate " << unsigned(a.kind) << ' ' << bool(a.argument) << '\n';
+            out << "aggregate " << unsigned(a.kind) << ' ' << bool(a.argument);
+            if(plan.version>=3)out << ' ' << a.distinct;
+            out << '\n';
             if (a.argument) expression(out, *a.argument);
         }
         if(plan.version>=2) {
@@ -85,8 +87,8 @@ std::string encode_local_plan(const LocalPlan &plan) {
 }
 LocalPlan decode_local_plan(const std::string &text) {
     require(!text.empty() && text.size() <= 8 * 1024 * 1024 && text.find('\0') == std::string::npos, "payload limit/NUL");
-    Reader r(text); r.tag("CSPARK_LOCAL_PLAN"); LocalPlan plan; plan.version = r.number(2);
-    require(plan.version == 1 || plan.version == 2, "unsupported version");
+    Reader r(text); r.tag("CSPARK_LOCAL_PLAN"); LocalPlan plan; plan.version = r.number(3);
+    require(plan.version >= 1 && plan.version <= 3, "unsupported version");
     r.tag("inputs"); auto n = r.count();
     for (uint32_t i = 0; i < n; ++i) { r.tag("input"); auto id = r.number(); plan.inputs.push_back({id, r.schema()}); }
     r.tag("nodes"); n = r.count();
@@ -100,8 +102,9 @@ LocalPlan decode_local_plan(const std::string &text) {
         for (uint32_t j = 0; j < expressions; ++j) node.expressions.push_back(r.expression());
         r.tag("aggregates"); auto aggregates = r.count();
         for (uint32_t j = 0; j < aggregates; ++j) {
-            r.tag("aggregate"); LocalAggregate a; a.kind = static_cast<LocalAggregateKind>(r.number(unsigned(LocalAggregateKind::Max)));
-            if (r.number(1)) a.argument = r.expression();
+            r.tag("aggregate"); LocalAggregate a; a.kind = static_cast<LocalAggregateKind>(r.number(unsigned(plan.version>=3?LocalAggregateKind::StddevSamp:LocalAggregateKind::Max)));
+            const bool argument=r.number(1);if(plan.version>=3)a.distinct=r.number(1);
+            if (argument) a.argument = r.expression();
             node.aggregates.push_back(std::move(a));
         }
         if(plan.version>=2) {

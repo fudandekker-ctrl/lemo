@@ -52,9 +52,9 @@ class GraphAdapter {
         for(uint32_t i=0;i<children.size();++i){auto found=children[i].fields.find(key);if(found!=children[i].fields.end())return column(children[i],found->second,i);}
         const auto type=scalar(e->type);
         if(e->kind==CSPARK_PG_AGGREGATE && inferring_){
-            auto name=text(e->value);if(name=="count" || name=="count_star")return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{},false,0,1,{},"__type_only",0,{}});
+            auto name=text(e->value);if(name=="count" || name=="count_star" || name=="count_distinct")return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{},false,0,1,{},"__type_only",0,{}});
             require(e->children==1,"aggregate argument arity");auto arg=expression(e->args[0],children,depth+1);
-            auto inferred=name=="avg"?DataType{TypeKind::Double}:name=="sum"?sum_type(arg->type):arg->type;
+            auto inferred=(name=="avg" || name=="stddev_samp")?DataType{TypeKind::Double}:name=="sum"?sum_type(arg->type):arg->type;
             return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,inferred,true,0,1,{},"__type_only",0,{}});
         }
         if(e->kind==CSPARK_PG_COLUMN || e->kind==CSPARK_PG_AGGREGATE || e->kind==CSPARK_PG_CHILD_COLUMN)throw std::invalid_argument("expression is not produced by an operator child: "+key);
@@ -171,14 +171,15 @@ class GraphAdapter {
         for(uint32_t i=0;i<op.outputs;++i)retain_group(op.target[i].expression);
         if(op.predicate)retain_group(op.predicate);
         std::map<std::string,uint32_t> states;
-        auto state=[&](LocalAggregateKind kind,const CsparkPgExpr *source,std::optional<Expression> argument){
-            const auto key=std::to_string(unsigned(kind))+":"+(source?signature(source):"star");
+        auto state=[&](LocalAggregateKind kind,const CsparkPgExpr *source,std::optional<Expression> argument,bool distinct=false){
+            const auto key=std::to_string(unsigned(kind))+(distinct?":distinct:":":")+(source?signature(source):"star");
             auto found=states.find(key);if(found!=states.end())return found->second;
             const bool count=kind==LocalAggregateKind::Count || kind==LocalAggregateKind::CountStar;
             require(count || bool(argument),"aggregate argument missing");
-            auto type=count?DataType{}:kind==LocalAggregateKind::Sum?sum_type((*argument)->type):(*argument)->type;
+            auto type=count?DataType{}:kind==LocalAggregateKind::StddevSamp?DataType{TypeKind::Double}:kind==LocalAggregateKind::Sum?sum_type((*argument)->type):(*argument)->type;
             auto id=uint32_t(n.schema.size()+1);n.schema.push_back({id,"__state"+std::to_string(id),type,!count});
-            n.aggregates.push_back({kind,argument});states.emplace(key,id);return id;
+            if(distinct || kind==LocalAggregateKind::StddevSamp)graph().version=3;
+            n.aggregates.push_back({kind,argument,distinct});states.emplace(key,id);return id;
         };
         std::map<std::string,std::pair<uint32_t,uint32_t>> averages;
         std::function<void(const CsparkPgExpr *)> collect=[&](const CsparkPgExpr *e){
@@ -194,12 +195,13 @@ class GraphAdapter {
                     averages.emplace(key,std::make_pair(sum_id,count_id));fields.emplace(key,sum_id);return;
                 }
                 if(name=="sum")a.kind=LocalAggregateKind::Sum;
-                else if(name=="count")a.kind=LocalAggregateKind::Count;
+                else if(name=="count" || name=="count_distinct"){a.kind=LocalAggregateKind::Count;a.distinct=name=="count_distinct";}
+                else if(name=="stddev_samp")a.kind=LocalAggregateKind::StddevSamp;
                 else if(name=="count_star")a.kind=LocalAggregateKind::CountStar;
                 else if(name=="min")a.kind=LocalAggregateKind::Min;
                 else if(name=="max")a.kind=LocalAggregateKind::Max;
                 else throw std::invalid_argument("unsupported aggregate operator");
-                fields.emplace(key,state(a.kind,e->children?e->args[0]:nullptr,a.argument));return;
+                fields.emplace(key,state(a.kind,e->children?e->args[0]:nullptr,a.argument,a.distinct));return;
             }
             for(uint32_t i=0;i<e->children;++i)collect(e->args[i]);
         };
