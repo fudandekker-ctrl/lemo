@@ -1406,3 +1406,14 @@ C++ master在构造旧AggregateSpec前，把普通Count向量降低为`COUNT(CAS
 复用已有CASE/NULL检查/Count/Sum/Project、Dataset/RDD与task协议，没有新kind/字段或版本。公共BoundPlan仍保留原v31参数向量，窗口最低v32规则不变；新造片段按实际表达式/类型保留最低版本，原始输入计划不被原地改写。错误/溢出规则继承既有Count partial/merge，不宣称所有Spark配置的异常与溢出行为完全相同。
 
 验收同时检查物理partial/complete选择及结果，覆盖非空/空输入、NULL组、重复文件、参数NULL、FILTER、HAVING、窄化CAST/除零零交付、NULL前参数短路和保存计划。按函数名相似或总结果正确不能证明使用了partial；相应决策、CASE参数和SUM状态须在计划中可见。
+
+<a id="multi-group-partial-merge"></a>
+### 多分组键partial/merge（当前实现，无新wire版本）
+
+固定Spark4.0.1 [AggUtils.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/AggUtils.scala)的planAggregateWithoutDistinct为全部groupingExpressions建立partial输出及final分组，buffer偏移取分组属性数量。cspark将私有AggregateQuery由单个可选group改为groups向量，沿现有普通Aggregate→Dataset/RDD路径保留全部键；不是新增逻辑/物理计划系统。旧BoundPlan线性入口及LogicalPlan仍按原单键接口填一个元素，零/单键的中间字段名和状态ID布局保持。
+
+Partial Schema先放全部键（私有ID1…G），再放标量聚合状态；merge按全部键分组，状态偏移为G，最终恢复原字段ID/名称/类型/nullable。分发仍用既有首个中间键Hash，同一完整键必然同桶，桶内原生聚合区分其他键/NULL；这是现有分发契约的正确性承接，不声称已复制Spark复合Hash、分布均衡或代价优化。没有将元组变成公共STRUCT，也不将多键压成文本。全局仍Gather，空输入/计数零归一化、参数acceptance和HAVING顺序沿原路径。
+
+只对现有supports_partial_merge批准的普通标量状态开放，包括SUM/COUNT/MIN/MAX、降低后的布尔聚合、非DECIMAL AVG展开状态及普通多参数Count的NULL CASE。DISTINCT、原生Average/统计及任意complete-only混合仍完整组；GroupingSets/ROLLUP/CUBE不因此开放partial。仅分组去重但无聚合的节点仍走原完整路径。若保留整个child并追加验收表达式会超过既有10000列私有Schema上限，选择完整组而不构造非法投影。
+
+验证须看见所有键同时存在于partial和merge及其类型/引用，而不只看reason文字；同时覆盖不同键顺序、计算键、NULL/重复/空输入、浮点/DECIMAL与混合聚合、保存计划、错误零交付及预算fallback。浮点归约沿既有partial语义，不承诺无序分布聚合逐bit等同任意顺序的单任务累加；原始TPC-DS比较标准保持不变。新计划组合及平台验证范围见当前验收，未证明物理多机或Spark全部聚合迁移完成。

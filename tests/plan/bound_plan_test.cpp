@@ -71,6 +71,21 @@ void relational_boundaries() {
             merge|=a.kind==LocalAggregateKind::Sum;
         }
         check(case_argument && merge && partial.graph.datasets.back().schema==aggregate.schema);
+        auto multikey=ordinary;auto &multi_aggregate=multikey.graph->operators.nodes.back();
+        const auto output=multi_aggregate.schema.back();multi_aggregate.expressions=multi_aggregate.aggregates[0].arguments;
+        multi_aggregate.schema.clear();BoundGraphView grouped_view(ordinary);
+        for(const auto &key:multi_aggregate.expressions)multi_aggregate.schema.push_back(grouped_view.resolve(5,*key));multi_aggregate.schema.push_back(output);
+        auto grouped=plan_bound_graph(multikey,sources,3,JoinStrategy::Auto);
+        check(grouped.bindings.back().decision.implementation==RelationalImplementation::PartialMergeAggregate);
+        size_t grouped_stages=0;for(const auto &op:grouped.graph.operators)for(const auto &n:op.computation.nodes)if(n.kind==LocalNodeKind::Aggregate){check(n.expressions.size()==2);++grouped_stages;}
+        check(grouped_stages==2 && grouped.graph.datasets.back().schema==multi_aggregate.schema);
+        auto wide=ordinary;auto &projection=wide.graph->operators.nodes[3];projection.schema.clear();projection.expressions.clear();
+        const auto &source_field=wide.graph->operators.nodes[2].schema[0];
+        for(uint32_t i=0;i<10000;++i){projection.schema.push_back({i+10000,"w"+std::to_string(i),source_field.type,source_field.nullable});projection.expressions.push_back(col(source_field));}
+        auto &wide_aggregate=wide.graph->operators.nodes.back();wide_aggregate.expressions={col(projection.schema[0]),col(projection.schema[1])};
+        wide_aggregate.schema={projection.schema[0],projection.schema[1],output};wide_aggregate.aggregates={{LocalAggregateKind::Count,arithmetic_expression(ExpressionKind::Add,col(projection.schema[2]),col(projection.schema[3]))}};
+        BoundGraphView wide_view(wide);check(select_relational_implementation(wide_view,5,{{}},JoinStrategy::Auto).implementation==RelationalImplementation::CompleteAggregate);
+
     }
     for(bool null_safe:{false,true}) {
         const auto computed=relational_computed_join_fixture(null_safe);const auto original=encode_bound_plan(computed);

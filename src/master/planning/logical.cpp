@@ -89,11 +89,11 @@ DatasetGraph build_logical_dataset(const LogicalPlan &logical,uint32_t partition
                 std::string name="__cspark_group";while(used_names.count(name))name+='_';
                 group=ColumnField{id,name,logical.group_key->type,logical.group_key->nullable};
             }
-            query.group=AggregateGroup{*group,flattened(logical.group_key)};
+            query.groups.push_back({*group,flattened(logical.group_key)});
         }
         for(size_t i=0;i<logical.projections.size();++i) {
             const auto &projection=logical.projections[i];
-            if(projection.aggregate==AggregateFunction::None) {query.outputs.push_back(column(query.group->field));continue;}
+            if(projection.aggregate==AggregateFunction::None) {query.outputs.push_back(column(query.groups.at(0).field));continue;}
             LocalAggregateKind function=projection.aggregate==AggregateFunction::Sum?LocalAggregateKind::Sum:
                 projection.aggregate==AggregateFunction::Count?(projection.expression?LocalAggregateKind::Count:LocalAggregateKind::CountStar):
                 projection.aggregate==AggregateFunction::Min?LocalAggregateKind::Min:LocalAggregateKind::Max;

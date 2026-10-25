@@ -4,7 +4,7 @@
 
 ## 契约与源码坐标
 
-固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`；DuckDB v1.4.3；PG 17.4。Spark 对照入口均在其 `sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/` 下。功能相似不表示 Spark 语义已完整迁移；PG 已采用的类型和错误规则继续保留，差异写入类型语义文档。
+固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`；DuckDB v1.4.3；PG 17.4。未写完整路径的 Catalyst 源码入口位于其 `sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/` 下。功能相似不表示 Spark 语义已完整迁移；PG 已采用的类型和错误规则继续保留，差异写入类型语义文档。
 
 统一调用链：`src/frontend/pg/plan_adapter.c` → `pg_operator_graph.cpp` → BoundPlan/operator graph → master `planning/relational.cpp`、`graph_builder.hpp`、Dataset/RDD → LocalPlan codec/validation → Worker `local_plan.cpp` 原生绑定。新增可执行表达式须同时考虑版本提升、持久计划、发布前错误检查和部分/最终聚合片段。
 
@@ -25,6 +25,7 @@
 | 数学/日期提取、时间戳运算 | expressions/mathExpressions.scala、datetimeExpressions.scala | 白名单外拒绝；DATE按天运算及v25九字段EXTRACT、DATE_PART(text,date)别名已接 | v20 FLOOR/CEIL/CEILING/TRUNC/SIGN/MOD与%[聚焦与resident通过](../work-items/architecture-evolution.md#numeric-functions-v20)；v25 DATE提取[聚焦与resident通过](../work-items/architecture-evolution.md#date-extract-v25)；其他数学/日期分域补齐，保留溢出/时区/非有限值反例 |
 | SUM/COUNT/MIN/MAX/AVG/STDDEV_SAMP/VAR_SAMP/VAR_POP/STDDEV_POP | expressions/aggregate/ | 已接 partial/merge 或完整组；精度和空组有既定契约 | typed_execution、resident；继续多表达式组合 |
 | COUNT普通/去重单参及多参数 | expressions/aggregate/Count.scala、optimizer/RewriteDistinctAggregates.scala | 完整组原生 distinct | v17 已接 SUM/AVG/MIN/MAX DISTINCT 与多个单参数 distinct 域；[本批聚焦及resident通过](../work-items/architecture-evolution.md#distinct-aggregates-v17)；v23四种统计单参数DISTINCT已闭环；v31多参数COUNT沿完整组已实现，v32已接窗口普通多参数，普通多参数已沿零/单键partial-merge，DISTINCT保持完整组；见[参数向量](../design/README.md#multi-count-v31)及[窗口契约](../design/README.md#window-multi-count-v32)；聚合 FILTER 已通过[本批验收](../work-items/architecture-evolution.md#aggregate-filter-case) |
+| 多键GROUP BY普通partial/merge | sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/AggUtils.scala | 保留全部键前缀与G个键偏移，首键Hash后按完整键合并；支持既有标量状态，complete-only保持 | [契约](../design/README.md#multi-group-partial-merge)；双Worker20条与原始Q3/Q18/Q42/Q52严格子集通过，最终范围见记录 |
 | GROUP BY/ROLLUP/CUBE/GROUPING SETS/GROUPING | analysis/Analyzer.scala (ResolveGroupingAnalytics)、expressions/grouping.scala | v12 显式分组集，完整输入 Gather | 分组空输入、重复集、真实 NULL 与合成 NULL 已有专项；后续分布优化需证明 |
 | GROUP 聚合 FILTER、布尔/统计聚合 | expressions/aggregate/ | 现有聚合 FILTER 通过 typed CASE 降低，聚焦及resident专项通过；BOOL_AND/EVERY、BOOL_OR按Spark降低为MIN/MAX，[聚焦及resident通过](../work-items/architecture-evolution.md#boolean-aggregates) | FILTER保留组域和错误分支验证通过；v23统计扩展[聚焦7/7与resident通过](../work-items/architecture-evolution.md#statistical-aggregates-v23)；多参数统计仍待独立契约 |
 | DISTINCT、UNION、INTERSECT/EXCEPT ALL/DISTINCT | optimizer/ReplaceOperators.scala | 已有关系节点及完整输入执行 | resident set-operations；多列 NULL/重复和表达式组合继续扩展 |
@@ -42,7 +43,7 @@
 ## 批次顺序与闭环要求
 
 1. 文本函数 v16：schema/版本/错误及真实 resident 组合验证已完成，见[交付记录](../work-items/architecture-evolution.md#text-functions-v16)。
-2. 聚合增量：v17 单参数 SUM/AVG/MIN/MAX DISTINCT 已通过聚焦6/6与resident组合专项；现有聚合 FILTER 也已闭环；v23四种统计去重域已闭环；v31已接多参数Count完整组执行，普通多参数partial/merge已接既有零/单键路径，Expand去重及多键partial优化仍待后续。
+2. 聚合增量：v17 单参数 SUM/AVG/MIN/MAX DISTINCT 已通过聚焦6/6与resident组合专项；现有聚合 FILTER 也已闭环；v23四种统计去重域已闭环；v31已接多参数Count完整组执行，普通多参数及一般多键scalar partial/merge已接现有路径，Expand去重与统计状态优化仍待后续。
 3. 窗口组合及偏移帧：v18 同spec混合排名与聚合已闭环；v19 ROWS显式边界已闭环；先明确排序、peer、边界、NULL、空帧与完整输入要求，再推进。
 4. 逐类型补齐与常用数学/日期函数：v20六个数值函数与%已闭环；SMALLINT v21读取/规划/执行/返回链路已闭环；每个类型覆盖全链路；不批量放行未知函数。
 5. 有限直接Sort→Limit的v24候选裁剪已闭环；一般分布Sort/TopN、多键Join与属性满足继续证明，保持Dataset/RDD/AQE职责。

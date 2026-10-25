@@ -99,3 +99,5 @@ Do not commit credentials or generated query data. Keep DuckDB version and check
 当前窗口多参数计数增量：LocalPlan v32已接Count参数向量到原WindowAggregate/WindowRows/WindowRange和混合排名，编码沿v31，窗口向量最低32；复用revision2签名/ABI2。窗口DISTINCT/FILTER按固定Spark仍拒绝，RANGE值偏移/GROUPS/EXCLUDE、向量partial/merge和共享计算未开放。
 
 当前普通多参数COUNT分布增量：非DISTINCT向量在既有零/单键Aggregate中可降低为全参数NULL谓词CASE，沿Count partial→SUM merge/零归一化；可失败参数只物化整CASE。DISTINCT/complete-only混合、多键及GroupingSets保持完整组；窗口仍原Gather。无新wire版本，验证见最新记录。
+
+当前多键分组增量：普通Aggregate的私有聚合规格已改为groups向量，partial/merge保留全部键与状态偏移，沿原首键Hash。支持既有标量可合并状态；DISTINCT/原生AVG/统计及GroupingSets不变，超验收投影宽度预算回退Complete。无新wire版本；最新原始case子集及范围验收见记录。

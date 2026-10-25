@@ -127,8 +127,18 @@ RelationalDecision select_relational_implementation(const BoundGraphView &view, 
             decision.reason = strategy == JoinStrategy::Auto ? "Auto conservative Hash; no cost claim" : "explicit Hash shuffle";
         }
     } else if (node.kind == LocalNodeKind::Aggregate) {
-        const bool partial = node.expressions.size() <= 1 && !node.aggregates.empty() &&
+        bool partial = !node.aggregates.empty() &&
             std::all_of(node.aggregates.begin(),node.aggregates.end(),supports_partial_merge);
+        size_t checked_arguments=0;
+        for(const auto &aggregate:node.aggregates){
+            bool checked=aggregate.argument && expression_requires_acceptance(*aggregate.argument);
+            for(const auto &argument:aggregate.arguments)checked|=expression_requires_acceptance(argument);
+            checked_arguments+=checked;
+        }
+        // Acceptance preserves the whole child and appends one scalar per
+        // checked aggregate. Retain complete execution if that private schema
+        // would exceed the existing width contract.
+        if(view.node(node.children[0]).schema.size()+checked_arguments>10000)partial=false;
         decision.implementation = partial ? RelationalImplementation::PartialMergeAggregate : RelationalImplementation::CompleteAggregate;
         if (node.expressions.empty() || (!partial && node.expressions.front()->kind != ExpressionKind::Column)) {
             decision.output.partitioning = OutputPartitioning::Single;
@@ -210,7 +220,7 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
             dataset=builder.apply(std::move(final),{{candidates,0,DataDistribution::Gather,0}}).front();
         } else if (decision.implementation == RelationalImplementation::PartialMergeAggregate) {
             AggregateQuery query; const auto groups = node.expressions.size();
-            if (groups) query.group = AggregateGroup{node.schema[0], node.expressions[0]};
+            for(size_t i=0;i<groups;++i)query.groups.push_back({node.schema[i],node.expressions[i]});
             for (size_t i = 0; i < node.aggregates.size(); ++i) {
                 const auto &aggregate=node.aggregates[i];auto argument=aggregate.argument;
                 if(!aggregate.arguments.empty()){

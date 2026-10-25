@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -731,6 +731,50 @@ def main():
                 rows,errors,_,_=client.query('SELECT '+function+'('+fallible+') FROM business.items');assert errors and not rows,(rows,errors)
             (root/'statistical-aggregates-acceptance.json').write_text(json.dumps({'queries':statistics_queries,'describe_oids':types,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'floating_comparison':{'rel_tol':1e-9,'abs_tol':1e-12},'nonfinite_policy':'native DuckDB error for multirow nonfinite input; not full Spark parity'},indent=2)+'\n')
             print('PASS statistical complete-group and window aggregates, aliases/DISTINCT/FILTER, NULL/single/empty and native error boundaries',flush=True)
+            return
+        if args.case=='multi-group-partial':
+            cases=[
+                (['active', 'label'],'COUNT(*),COUNT(amount),COUNT(id,amount),SUM(id),MIN(day),MAX(id)',True),
+                (['label', 'active'],'COUNT(id,label),SUM(amount),MIN(day),MAX(id)',True),
+                (['COALESCE(active,FALSE)', 'LEFT(label,1)'],'COUNT(*),COUNT(id,label),SUM(id)',True),
+                (['CAST(id%3 AS SMALLINT)', 'CAST(id%2 AS REAL)', 'active'],'COUNT(*),SUM(amount),MIN(day),MAX(id)',True),
+                (['day', 'active'],'COUNT(*),SUM(amount),AVG(id)',True),
+                (['active', 'label'],'BOOL_AND(active),BOOL_OR(active),COUNT(*)',True),
+                (['CAST(id%3 AS REAL)', 'active'],'SUM(CAST(id AS REAL)),AVG(CAST(id AS REAL)),COUNT(*)',True),
+                (['active', 'label'],'COUNT(DISTINCT id,amount),COUNT(*)',False),
+                (['active', 'label'],'VAR_POP(id),COUNT(*)',False),
+                (['active', 'label'],'AVG(CAST(amount AS NUMERIC(18,2))),COUNT(*)',False),
+            ]
+            evidence=[]
+            def expected_rows(sql):
+                native=sql.replace('COUNT(id,amount)','COUNT(CASE WHEN id IS NOT NULL AND amount IS NOT NULL THEN 1 END)').replace('COUNT(id,label)','COUNT(CASE WHEN id IS NOT NULL AND label IS NOT NULL THEN 1 END)').replace('COUNT(DISTINCT id,amount)','COUNT(DISTINCT CASE WHEN id IS NOT NULL AND amount IS NOT NULL THEN (id,amount) END)')
+                return db.execute(native.replace('business.items',"read_parquet("+literal(typed)+")")).fetchall()
+            for group,aggregates,partial in cases:
+                for empty in [False,True]:
+                    sql='SELECT '+','.join(group)+','+aggregates+' FROM business.items'+(' WHERE id<0' if empty else '')+' GROUP BY '+','.join(group)+' ORDER BY '+','.join(str(i+1)+' NULLS FIRST' for i in range(len(group)))
+                    expected=expected_rows(sql);rows=query(sql);assert len(rows)==len(expected),(sql,rows,expected)
+                    for observed,wanted in zip(rows,expected):
+                        assert len(observed)==len(wanted),(sql,observed,wanted)
+                        for value,reference in zip(observed,wanted):
+                            if reference is None:assert value is None,(sql,value,reference)
+                            elif isinstance(reference,bool):assert value==('t' if reference else 'f'),(sql,value,reference)
+                            elif isinstance(reference,float):assert math.isclose(float(value),reference,rel_tol=1e-12,abs_tol=1e-12),(sql,value,reference)
+                            elif isinstance(reference,(int,Decimal)):assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
+                            else:assert value==str(reference),(sql,value,reference)
+                    path=root/('multi-group-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                    physical=run([binary,'explain','--bound-plan',path,'--table','items='+str(typed),'--partitions','3']);assert ('partial/merge' in physical)==partial,(sql,partial,physical)
+                    output=root/('multi-group-'+str(len(evidence))+'.txt');output.write_text(physical);evidence.append({'sql':sql,'partial_merge':partial,'rows':len(rows),'physical_plan':str(output)})
+            for sql in [
+                'SELECT active,label,COUNT(id,MOD(1,id-id)) FROM business.items GROUP BY active,label HAVING COUNT(*)=0',
+                'SELECT active,label,SUM(CAST(id+40000 AS SMALLINT)) FROM business.items GROUP BY active,label HAVING COUNT(*)=0',
+                'SELECT CAST(id+40000 AS SMALLINT),active,COUNT(*) FROM business.items GROUP BY CAST(id+40000 AS SMALLINT),active',
+            ]:
+                rows,errors,_,_=client.query(sql);assert not rows and errors,(sql,rows,errors)
+            query('PREPARE multi_group(integer) AS SELECT active,COALESCE($1,id),COUNT(*) FROM business.items GROUP BY active,COALESCE($1,id) ORDER BY 1 NULLS FIRST,2 NULLS FIRST')
+            assert query('EXECUTE multi_group(NULL)')==query('SELECT active,id,COUNT(*) FROM business.items GROUP BY active,id ORDER BY 1 NULLS FIRST,2 NULLS FIRST')
+            assert query('EXECUTE multi_group(1)')==query('SELECT active,1,COUNT(*) FROM business.items GROUP BY active ORDER BY active NULLS FIRST');query('DEALLOCATE multi_group')
+            (root/'multi-group-partial-acceptance.json').write_text(json.dumps({'queries':evidence,'fallible_zero_delivery':True,'prepared_parameters':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
+            print('PASS multi-key aggregate partial/merge, complete-only domains, typed/NULL/empty keys and errors',flush=True)
             return
         if args.case=='count-partial':
             queries=[

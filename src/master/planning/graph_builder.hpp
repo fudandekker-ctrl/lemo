@@ -99,7 +99,7 @@ private:
 struct AggregateGroup {ColumnField field;Expression expression;};
 struct AggregateSpec {LocalAggregateKind function;ColumnField field;std::optional<Expression> argument;};
 struct AggregateQuery {
-    std::optional<AggregateGroup> group;
+    std::vector<AggregateGroup> groups;
     std::vector<AggregateSpec> aggregates;
     Expression having;
     Schema output_schema;

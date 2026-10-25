@@ -780,3 +780,14 @@ C++网络专项增加6种Auto/Shuffle/Broadcast×非空/空右输入，重复来
 证据纠正：复核4f0e5cc窗口网络测试时发现mode==3分支已添加，但循环仍mode<3，未实际进入。因此此前“新增4组网络已验证”的声明撤回；本批改为mode<4，按原3种partition×空/非空实际覆盖6组，并以执行计数断言防止再次漏跑。前批33条真实resident及5000行6种Worker场景独立执行，不受此测试漏跑影响。本批以实际受影响验收结果补足窗口网络/保存计划证据，不把旧绿灯当作已触发新分支的证明。
 
 开发聚焦：真实双Worker10条原SQL与物理explain通过，含8项partial和2项DISTINCT完整组；NULL/空组、FILTER保护、HAVING前窄化CAST/除零零交付、参数NULL/恢复通过。产物runs/pg-resident-7_1tp5g7/count-partial-acceptance.json；bound_plan/local_plan 2/2通过（3.53秒），验证公开计划不变、CASE参数与SUM状态及Distinct拒绝。typed_execution另加8组group/global×data/empty×ordinary/distinct及保存计划/重复文件，执行次数断言为8；窗口修正断言为6。最终受影响CTest 10/10通过（64.53秒）：worker_local_plan、dataset、pg_adapter、typed_execution、bound_plan、frontend、native_plan、task_protocol、local_plan、scheduler_retry；typed_execution48.33秒，原90秒预算保持，8组新计数及6组修正窗口场景执行断言均通过。模块边界213文件、Python编译、差异检查通过；摘要runs/count-partial-validation/summary.json。无新协议版本；本批PG编译/Portal实现未变，复用4f0e5cc前端完整验收，新增master向量分支由双Worker专项及受影响执行范围验收。原始99与重型全仓回归未跑。
+
+<a id="multi-group-partial-merge"></a>
+### 多键GROUP BY partial/merge（2026-10-26）
+
+实现：私有AggregateQuery.groups保留全部键，partial前缀分配私有键ID、状态偏移取G，merge按全部键聚合并恢复公开字段身份。沿原首键Hash与SUM/COUNT/MIN/MAX状态、Count零归一化和验收Project，不改BoundPlan/LocalPlan/task版本。旧零/单键中间名称/ID布局保持，支持旧logical/linear入口。DISTINCT、原生AVG/统计、GroupingSets及complete-only混合仍完整组；纯分组去重路径未变。验收Project超过10000列时保留Complete，防止扩大partial范围后构造非法私有Schema。
+
+聚焦开发：bound_plan通过（2.96秒），直接验证两层Aggregate均有两个键、输入计划/结果身份与10000列预算fallback。双Worker20条真实SQL及物理explain全部通过（14项partial，6项complete-only），包含2/3键、键顺序/计算、SMALLINT/REAL/BOOLEAN/DATE/text、空/NULL、SUM/AVG/BOOL与Count多参数；日志确认一项除零、两项INT16越界，均零交付。准备参数NULL/固定值恢复通过。产物runs/pg-resident-e8ej22f1/multi-group-partial-acceptance.json。
+
+相关原始TPC-DS仅Q3/Q18/Q42/Q52，固定runs/tpcds-sf001、原始SQL/来源类型/默认20秒及原严格无数值容差比较，4/4均ordered_equal；Q3空输出，Q18 45行，Q42/Q52各1行。报告runs/multi-group-tpcds-focused-b6174ae/report.json。不更新完整99条历史统计，不把相关子集当作整批回归。
+
+typed_execution将原0/1键Count网络矩阵扩成0—3键，共16组（data/empty×ordinary/distinct），混合SUM/MIN/MAX并验证重复文件、保存计划及执行次数；此前修正的6组窗口网络断言保持。最终受影响CTest 10/10通过（77.09秒）：worker_local_plan、dataset、pg_adapter、typed_execution、bound_plan、frontend、native_plan、task_protocol、local_plan、scheduler_retry；typed_execution57.50秒，原90秒预算保持，16组聚合及6组窗口次数断言均通过。模块边界213文件、Python编译、差异检查通过，摘要runs/multi-group-partial-validation/summary.json固定制品及子集/范围证据。原始99与重型全仓回归未跑，shared/物化CTE、统计/去重多阶段状态及复合Hash分布仍未开放。

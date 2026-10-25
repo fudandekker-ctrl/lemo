@@ -35,7 +35,7 @@ DatasetGraph build_bound_compute_graph(const BoundPlan &p,const TableDefinition 
         root.outputs={{output.field,ref}};
     }
     AggregateQuery query;
-    if(root.group)query.group=AggregateGroup{root.group->field,bind_native(root.group->expression,p.source_schema)};
+    if(root.group)query.groups.push_back({root.group->field,bind_native(root.group->expression,p.source_schema)});
     Schema result;if(root.group)result.push_back(root.group->field);
     for(const auto &aggregate:root.aggregates) {
         std::optional<Expression> argument;if(aggregate.argument)argument=bind_native(*aggregate.argument,p.source_schema);
@@ -69,27 +69,28 @@ uint32_t append_aggregation(GraphBuilder &builder,uint32_t input,const Aggregate
         arguments.schema.push_back(field);arguments.expressions.push_back(expression);aggregate.argument=column(field);calculated=true;
     }
     if(calculated)input=builder.unary(input,std::move(arguments));
-    Schema result;if(query.group)result.push_back(query.group->field);
+    Schema result;for(const auto &group:query.groups)result.push_back(group.field);
     for(const auto &aggregate:query.aggregates)result.push_back(aggregate.field);
     if(already_partitioned) {
         LocalPlanNode direct;direct.kind=LocalNodeKind::Aggregate;direct.schema=result;
-        if(query.group)direct.expressions={query.group->expression};
+        for(const auto &group:query.groups)direct.expressions.push_back(group.expression);
         for(const auto &aggregate:query.aggregates)direct.aggregates.push_back({aggregate.function,aggregate.argument});
         input=builder.unary(input,std::move(direct));
     } else {
         LocalPlanNode partial;partial.kind=LocalNodeKind::Aggregate;
-        if(query.group) {
-            const auto &expression=query.group->expression;
-            partial.expressions={expression};partial.schema={{1,"__group",expression->type,expression->nullable}};
+        for(size_t i=0;i<query.groups.size();++i){
+            const auto &expression=query.groups[i].expression;
+            partial.expressions.push_back(expression);
+            partial.schema.push_back({static_cast<uint32_t>(i+1),query.groups.size()==1?"__group":"__group"+std::to_string(i),expression->type,expression->nullable});
         }
         for(size_t i=0;i<query.aggregates.size();++i) {
             const auto &aggregate=query.aggregates[i];partial.aggregates.push_back({aggregate.function,aggregate.argument});
-            partial.schema.push_back({static_cast<uint32_t>(i+2),"__state"+std::to_string(i),aggregate.field.type,!count(aggregate)});
+            partial.schema.push_back({static_cast<uint32_t>(i+std::max<size_t>(1,query.groups.size())+1),"__state"+std::to_string(i),aggregate.field.type,!count(aggregate)});
         }
         input=builder.unary(input,partial);const auto intermediate=builder.dataset(input).schema;
         LocalPlanNode merged;merged.kind=LocalNodeKind::Aggregate;
-        const size_t offset=query.group?1:0;
-        if(query.group){merged.expressions={column(intermediate[0])};merged.schema.push_back(query.group->field);}
+        const size_t offset=query.groups.size();
+        for(size_t i=0;i<query.groups.size();++i){merged.expressions.push_back(column(intermediate[i]));merged.schema.push_back(query.groups[i].field);}
         bool has_count=false;
         for(size_t i=0;i<query.aggregates.size();++i) {
             const auto &aggregate=query.aggregates[i];
@@ -98,7 +99,7 @@ uint32_t append_aggregation(GraphBuilder &builder,uint32_t input,const Aggregate
             merged.aggregates.push_back({count(aggregate)?LocalAggregateKind::Sum:aggregate.function,column(intermediate[offset+i])});
             has_count|=count(aggregate);
         }
-        input=builder.unary(input,merged,DatasetInput{input,0,query.group?DataDistribution::Hash:DataDistribution::Gather,query.group?1u:0u});
+        input=builder.unary(input,merged,DatasetInput{input,0,query.groups.empty()?DataDistribution::Gather:DataDistribution::Hash,query.groups.empty()?0u:1u});
         if(has_count) {
             LocalPlanNode normalized;normalized.kind=LocalNodeKind::Project;normalized.schema=result;
             for(size_t i=0;i<result.size();++i) {

@@ -407,12 +407,16 @@ int main() {
         {
             const auto left=root/"set-left.parquet",empty=root/"set-empty.parquet";
             unsigned partial_count_cases=0;
-            for(bool grouped:{false,true})for(bool no_rows:{false,true})for(bool distinct:{false,true}){
+            for(unsigned grouped=0;grouped<4;++grouped)for(bool no_rows:{false,true})for(bool distinct:{false,true}){
                 auto bound=relational_window_fixture(0);auto &graph=bound.graph->operators;graph.version=31;const auto schema=bound.graph->sources.front().definition.schema;
                 auto &node=graph.nodes.back();node.kind=LocalNodeKind::Aggregate;node.schema.clear();node.expressions.clear();node.aggregates.clear();
-                if(grouped){node.expressions={column(0,schema[0])};node.schema.push_back(schema[0]);}
+                const size_t group_indices[]={0,2,1};std::string group_sql;
+                for(unsigned i=0;i<grouped;++i){auto index=group_indices[i];node.expressions.push_back(column(0,schema[index]));node.schema.push_back(schema[index]);if(i)group_sql+=",";group_sql+=schema[index].name;}
                 node.aggregates={{LocalAggregateKind::Count,{},distinct,{column(0,schema[0]),column(0,schema[2])}},{LocalAggregateKind::CountStar,{}}};
                 node.schema.push_back({4,"n",{},false});node.schema.push_back({5,"star",{},false});
+                node.aggregates.push_back({LocalAggregateKind::Sum,column(0,schema[1])});node.schema.push_back({6,"total",sum_type(schema[1].type),true});
+                node.aggregates.push_back({LocalAggregateKind::Min,column(0,schema[2])});node.schema.push_back({7,"first_date",schema[2].type,true});
+                node.aggregates.push_back({LocalAggregateKind::Max,column(0,schema[1])});node.schema.push_back({8,"last_value",schema[1].type,true});
                 const auto file=no_rows?empty:left;ScanPlanningOptions scan;scan.max_partition_bytes=1;
                 auto compiled=compile_bound_graph(bound,{{"left",TableDefinition({file,file,file},schema)}},3,JoinStrategy::Auto,scan);
                 require(compiled.bindings.back().decision.implementation==(distinct?RelationalImplementation::CompleteAggregate:RelationalImplementation::PartialMergeAggregate),"multi-count partial/complete selection");
@@ -420,11 +424,11 @@ int main() {
                 NetworkCoordinator coordinator(root/("count-partial-"+std::to_string(grouped)+"-"+std::to_string(no_rows)+"-"+std::to_string(distinct)),{server.endpoint()});
                 const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
                 const auto count=distinct?"COUNT(DISTINCT CASE WHEN k IS NOT NULL AND d IS NOT NULL THEN (k,d) END)":"COUNT(CASE WHEN k IS NOT NULL AND d IS NOT NULL THEN 1 END)";
-                const auto expected=std::string("SELECT ")+(grouped?"k,":"")+count+",COUNT(*) FROM read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+","+sql_string(file.string())+"])"+(grouped?" GROUP BY k":"");
+                const auto expected=std::string("SELECT ")+(grouped?group_sql+",":"")+count+",COUNT(*),SUM(v),MIN(d),MAX(v) FROM read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+","+sql_string(file.string())+"])"+(grouped?" GROUP BY "+group_sql:"");
                 require(db.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"multi-count partial/complete NULL/empty/duplicate bag mismatch");
                 ++partial_count_cases;
             }
-            require(partial_count_cases==8,"partial count network coverage not executed");
+            require(partial_count_cases==16,"partial count network coverage not executed");
         }
         {
             const auto left=root/"set-left.parquet",empty=root/"set-empty.parquet";

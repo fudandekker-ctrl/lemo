@@ -199,3 +199,5 @@ PG重复结果标签：Portal与Statement Describe保留原SQL标签，允许重
 窗口多参数COUNT v32复用v31全参数非NULL计数；保留窗口输入行，空帧零、空输入无行。窗口DISTINCT/FILTER仍拒绝，与固定Spark CheckAnalysis/Analyzer的拒绝方向一致；分组聚合的多参数DISTINCT/FILTER不受此窗口限制。v31旧窗口向量门禁不变。
 
 普通多参数COUNT的零/单键partial/merge复用全参数非NULL CASE谓词、既有计数状态SUM与空输入零归一化；只物化整CASE以保留NULL前参数短路和FILTER保护。DISTINCT保持完整组，窗口仍原Gather路径，参数数据类型和公开BIGINT结果不变。多键partial/Expand去重未因此开放。
+
+多键普通分组partial/merge保留每键自有类型及NULL，按全部键再次分组，不能把仅首键Hash误认为只按首键聚合；零/单键布局、Count空输入归一化保持。浮点分布归约沿已有语义，相关原始TPC-DS仍用原严格比较，不放宽数值容差。DISTINCT/原生AVG/统计或GroupingSets仍完整组。
