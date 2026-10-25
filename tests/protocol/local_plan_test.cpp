@@ -90,7 +90,7 @@ int main() {
         bool rejected = false;
         try { decode_local_plan(encoded + "trailing"); } catch (const std::exception &) { rejected = true; }
         require(rejected, "trailing wire data accepted");
-        auto version = encoded; version.replace(version.find(" 1"), 2, " 23"); rejected = false;
+        auto version = encoded; version.replace(version.find(" 1"), 2, " 24"); rejected = false;
         try { decode_local_plan(version); } catch (const std::exception &) { rejected = true; }
         require(rejected, "future wire version accepted");
         {
@@ -109,6 +109,27 @@ int main() {
             complete.version=3;a.schema.back().nullable=false;bad=false;try{validate_local_plan(complete);}catch(const std::exception &){bad=true;}require(bad,"nonnullable stddev accepted");
             a.schema.back().nullable=true;a.aggregates[0].distinct=true;
             complete.version=3;a.aggregates[0].kind=LocalAggregateKind::Sum;bad=false;try{validate_local_plan(complete);}catch(const std::exception &){bad=true;}require(bad,"unsupported distinct mode accepted");
+        }
+        {
+            for(auto kind:{LocalAggregateKind::StddevSamp,LocalAggregateKind::VarianceSamp,LocalAggregateKind::VariancePop,LocalAggregateKind::StddevPop})for(bool distinct:{false,true}){
+                auto statistics=plan;statistics.version=23;auto &a=statistics.nodes.front();
+                a.aggregates={{kind,column(0,join.schema[0]),distinct}};a.schema={{92,"statistic",{TypeKind::Double},true}};
+                auto wire=encode_local_plan(statistics);require(encode_local_plan(decode_local_plan(wire))==wire,"statistical aggregate codec");
+                require(is_statistical_aggregate(kind) && !supports_partial_merge(a.aggregates.front()),"statistical scalar partial merge admitted");
+                if(kind!=LocalAggregateKind::StddevSamp || distinct){auto old=statistics;old.version=22;bool bad=false;try{validate_local_plan(old);}catch(const std::exception &){bad=true;}require(bad,"old version accepted statistical extension");}
+                for(unsigned invalid=0;invalid<3;++invalid){auto wrong=statistics;
+                    if(invalid==0)wrong.nodes.front().schema.front().nullable=false;
+                    if(invalid==1)wrong.nodes.front().schema.front().type={TypeKind::Float};
+                    if(invalid==2)wrong.nodes.front().aggregates.front().argument=null_expression({TypeKind::Boolean});
+                    bool bad=false;try{validate_local_plan(wrong);}catch(const std::exception &){bad=true;}require(bad,"bad statistical type/nullable accepted");
+                }
+                if(!distinct){LocalPlan window;window.version=23;window.inputs={{3,schema}};window.nodes={left};
+                    LocalPlanNode w;w.id=11;w.kind=LocalNodeKind::WindowAggregate;w.children={10};w.schema=schema;w.schema.push_back({92,"statistic",{TypeKind::Double},true});w.aggregates={{kind,column(0,schema[0])}};
+                    window.nodes.push_back(w);window.outputs={{0,11,true}};
+                    require(encode_local_plan(decode_local_plan(encode_local_plan(window)))==encode_local_plan(window),"statistical window codec");
+                    window.nodes.back().aggregates.front().distinct=true;bool bad=false;try{validate_local_plan(window);}catch(const std::exception &){bad=true;}require(bad,"statistical window DISTINCT admitted");
+                }
+            }
         }
         {
             auto nested=plan;nested.version=4;auto &join=nested.nodes[2];join.kind=LocalNodeKind::NestedLoopJoin;join.predicate.reset();

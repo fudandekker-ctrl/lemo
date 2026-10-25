@@ -165,3 +165,9 @@ MOD(SMALLINT_MIN,-1)仍应0，与固定DuckDB原始异常不同；SIGN/FLOOR/CEI
 来源保持IEEE binary32、PG OID700，FLOAT转DOUBLE精确扩大。公共Float与整数提升Float，与Decimal/Double提升Double；PG已绑定转换优先保留。除法沿既有DOUBLE，SUM/AVG为DOUBLE（PG SUM(real)返回real），MIN/MAX保持Float。既定原生DuckDB算术下Float溢出得到Infinity，与PG float4溢出错误不同；缩窄CAST越界仍报错。未据此声称所有CAST舍入与Spark/PG一致。
 
 负零、最小次正规数、最大有限数和普通小数通过来源及二进制参数/结果验证；NaN按isnan验证，不承诺payload。分组/DISTINCT的零代表值没有符号选择保证，测试明确规范化零后比较；不修改TPC-DS比较标准。PG函数可能选择Double/NUMERIC重载，ROUND保留既有ties-even；本批未开放Float MOD及双参数TRUNC。Iceberg Float写入明确拒绝，其他格式及内部事务写入另验。
+
+## v23 统计聚合
+
+VAR_SAMP/VAR_POP/STDDEV_POP与STDDEV_SAMP均将数值输入原生CAST DOUBLE，结果DOUBLE；VARIANCE/STDDEV为样本别名。PG整数/NUMERIC对应函数返回NUMERIC，而本引擎沿既有STDDEV_SAMP/Spark DOUBLE契约。空输入/全NULL为NULL，单个非NULL样本统计NULL、总体统计0；忽略NULL和重复袋语义不变，DISTINCT按完整组单参数域处理。大整数/DECIMAL转换DOUBLE会丢精度，不把PG精确NUMERIC统计作为已实现能力。
+
+沿固定DuckDB统计规则：多行NaN/Infinity或最终统计非有限通常报out of range，样本单行返回NULL、总体单行返回0（即使单值非有限）；不同于Spark CentralMomentAgg的NaN传播，不支持Spark legacy单行NaN开关。窗口/顺序可引入浮点误差；本批专项独立参照使用rel_tol=1e-9、abs_tol=1e-12，原始TPC-DS标准未改变。FILTER排除的错误参数不求值，未排除错误须在交付前失败。尚未承诺全部极值/消减误差界或跨线程浮点逐位一致。

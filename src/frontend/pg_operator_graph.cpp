@@ -65,7 +65,7 @@ class GraphAdapter {
         if((e->kind==CSPARK_PG_AGGREGATE || e->kind==CSPARK_PG_WINDOW) && inferring_){
             auto name=text(e->value);const bool filtered=name.size()>9 && name.substr(name.size()-9)=="_filtered";if(filtered)name.resize(name.size()-9);if(name.size()>9 && name.substr(name.size()-9)=="_distinct")name.resize(name.size()-9);if(name=="count" || name=="count_star" || name=="count_distinct" || name=="rank" || name=="dense_rank" || name=="row_number")return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{},false,0,1,{},"__type_only",0,{}});
             require(e->children==(filtered?2u:1u),"aggregate argument arity");auto arg=expression(e->args[0],children,depth+1);
-            auto inferred=(name=="avg" || name=="stddev_samp")?DataType{TypeKind::Double}:name=="sum"?sum_type(arg->type):arg->type;
+            auto inferred=(name=="avg" || name=="stddev_samp" || name=="var_samp" || name=="var_pop" || name=="stddev_pop")?DataType{TypeKind::Double}:name=="sum"?sum_type(arg->type):arg->type;
             return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,inferred,true,0,1,{},"__type_only",0,{}});
         }
         if(e->kind==CSPARK_PG_COLUMN || e->kind==CSPARK_PG_AGGREGATE || e->kind==CSPARK_PG_WINDOW || e->kind==CSPARK_PG_CHILD_COLUMN)throw std::invalid_argument("expression is not produced by an operator child: "+key);
@@ -240,14 +240,15 @@ class GraphAdapter {
                     fields.emplace(key,id);return;
                 }
                 const bool star=name=="count_star",count=star || name=="count";
-                require(count || name=="stddev_samp" || name=="avg" || name=="sum" || name=="min" || name=="max","unsupported whole-partition window function");
+                require(count || name=="var_samp" || name=="var_pop" || name=="stddev_pop" || name=="stddev_samp" || name=="avg" || name=="sum" || name=="min" || name=="max","unsupported whole-partition window function");
+                if(name=="var_samp" || name=="var_pop" || name=="stddev_pop")graph().version=std::max<uint32_t>(graph().version,23);
                 if(name=="stddev_samp")graph().version=std::max<uint32_t>(graph().version,10);
                 if(name=="avg")graph().version=std::max<uint32_t>(graph().version,8);
                 require(e->children==(star?0u:1u),"window aggregate arity");
                 std::optional<Expression> argument;if(!star)argument=expression(e->args[0],{child});
-                const auto type=count?DataType{}:(name=="avg" || name=="stddev_samp")?DataType{TypeKind::Double}:name=="sum"?sum_type((*argument)->type):(*argument)->type;
+                const auto type=count?DataType{}:(name=="avg" || name=="stddev_samp" || name=="var_samp" || name=="var_pop" || name=="stddev_pop")?DataType{TypeKind::Double}:name=="sum"?sum_type((*argument)->type):(*argument)->type;
                 const auto id=++next_field;n.schema.push_back({id,"__window"+std::to_string(id),type,!count});
-                n.aggregates.push_back({star?LocalAggregateKind::CountStar:count?LocalAggregateKind::Count:name=="stddev_samp"?LocalAggregateKind::StddevSamp:name=="avg"?LocalAggregateKind::Average:name=="sum"?LocalAggregateKind::Sum:name=="min"?LocalAggregateKind::Min:LocalAggregateKind::Max,argument,false});
+                n.aggregates.push_back({star?LocalAggregateKind::CountStar:count?LocalAggregateKind::Count:name=="var_samp"?LocalAggregateKind::VarianceSamp:name=="var_pop"?LocalAggregateKind::VariancePop:name=="stddev_pop"?LocalAggregateKind::StddevPop:name=="stddev_samp"?LocalAggregateKind::StddevSamp:name=="avg"?LocalAggregateKind::Average:name=="sum"?LocalAggregateKind::Sum:name=="min"?LocalAggregateKind::Min:LocalAggregateKind::Max,argument,false});
                 fields.emplace(key,id);return;
             }
             for(uint32_t i=0;i<e->children;++i)collect(e->args[i]);
@@ -335,8 +336,9 @@ class GraphAdapter {
             auto found=states.find(key);if(found!=states.end())return found->second;
             const bool count=kind==LocalAggregateKind::Count || kind==LocalAggregateKind::CountStar;
             require(count || bool(argument),"aggregate argument missing");
-            auto type=count?DataType{}:(kind==LocalAggregateKind::StddevSamp || kind==LocalAggregateKind::Average)?DataType{TypeKind::Double}:kind==LocalAggregateKind::Sum?sum_type((*argument)->type):(*argument)->type;
+            auto type=count?DataType{}:(is_statistical_aggregate(kind) || kind==LocalAggregateKind::Average)?DataType{TypeKind::Double}:kind==LocalAggregateKind::Sum?sum_type((*argument)->type):(*argument)->type;
             auto id=uint32_t(n.schema.size()+1);n.schema.push_back({id,"__state"+std::to_string(id),type,!count});
+            if(is_statistical_aggregate(kind) && (kind!=LocalAggregateKind::StddevSamp || distinct))graph().version=std::max<uint32_t>(graph().version,23);
             if(kind==LocalAggregateKind::Average)graph().version=std::max<uint32_t>(graph().version,4);
             if(distinct || kind==LocalAggregateKind::StddevSamp)graph().version=std::max<uint32_t>(graph().version,distinct && kind!=LocalAggregateKind::Count?17:3);
             n.aggregates.push_back({kind,argument,distinct});states.emplace(key,id);return id;
@@ -374,6 +376,9 @@ class GraphAdapter {
                 if(name=="sum")a.kind=LocalAggregateKind::Sum;
                 else if(name=="count")a.kind=LocalAggregateKind::Count;
                 else if(name=="stddev_samp")a.kind=LocalAggregateKind::StddevSamp;
+                else if(name=="var_samp")a.kind=LocalAggregateKind::VarianceSamp;
+                else if(name=="var_pop")a.kind=LocalAggregateKind::VariancePop;
+                else if(name=="stddev_pop")a.kind=LocalAggregateKind::StddevPop;
                 else if(name=="count_star")a.kind=LocalAggregateKind::CountStar;
                 else if(name=="min")a.kind=LocalAggregateKind::Min;
                 else if(name=="max")a.kind=LocalAggregateKind::Max;

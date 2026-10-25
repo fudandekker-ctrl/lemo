@@ -67,3 +67,5 @@ Do not commit credentials or generated query data. Keep DuckDB version and check
 当前浮点增量：LocalPlan v22贯通REAL/FLOAT32（TypeKind8、PG OID700、Parquet/native/计划/结果）；Float到Double精确扩大，SUM/AVG沿DOUBLE，NaN不保证payload，Iceberg Float写入暂拒绝。验证与差异以标准设计、能力矩阵和最新切片记录为准。
 
 当前布尔聚合增量：BOOL_AND/EVERY、BOOL_OR按固定Spark替换为既有Min/Max，BOOLEAN来源/结果和NULL语义保留；Partial/Merge、DISTINCT/FILTER/ROLLUP、混合移动窗口已专项验证，无新wire版本。窗口FILTER/DISTINCT仍拒绝。
+
+当前统计增量：LocalPlan v23新增VAR_SAMP/VAR_POP/STDDEV_POP，接VARIANCE/STDDEV别名及四种统计单参数DISTINCT；结果nullable DOUBLE，仍完整组Hash/Gather或窗口原生执行，拒绝scalar统计Partial/Merge。NULL/单值/空组、FILTER/ROLLUP/Join/混合移动窗口与错误交付已专项验证；NaN/legacy等Spark差异见类型语义文档。窗口FILTER/DISTINCT及多参数统计仍拒绝。

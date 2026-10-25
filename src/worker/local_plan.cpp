@@ -198,13 +198,13 @@ private:
     }
     d::unique_ptr<d::BoundAggregateExpression> bound_aggregate(const LocalAggregate &aggregate,const std::vector<Tree> &children) {
         d::unique_ptr<d::BoundAggregateExpression> result;
-        const char *name = aggregate.kind == LocalAggregateKind::Average ? "avg" : aggregate.kind == LocalAggregateKind::StddevSamp ? "stddev_samp" : aggregate.kind == LocalAggregateKind::Sum ? "sum" :
+        const char *name = aggregate.kind == LocalAggregateKind::VarianceSamp ? "var_samp" : aggregate.kind == LocalAggregateKind::VariancePop ? "var_pop" : aggregate.kind == LocalAggregateKind::StddevPop ? "stddev_pop" : aggregate.kind == LocalAggregateKind::Average ? "avg" : aggregate.kind == LocalAggregateKind::StddevSamp ? "stddev_samp" : aggregate.kind == LocalAggregateKind::Sum ? "sum" :
             aggregate.kind == LocalAggregateKind::Min ? "min" : aggregate.kind == LocalAggregateKind::Max ? "max" :
             aggregate.kind == LocalAggregateKind::CountStar ? "count_star" : "count";
         d::vector<d::unique_ptr<d::Expression>> args;
         if (aggregate.argument) {
             auto argument = expression(*aggregate.argument, children);
-            if(aggregate.kind==LocalAggregateKind::StddevSamp)
+            if(is_statistical_aggregate(aggregate.kind))
                 argument=d::BoundCastExpression::AddCastToType(*connection_.context,std::move(argument),d::LogicalType::DOUBLE);
             if (aggregate.kind == LocalAggregateKind::Sum)
                 argument = d::BoundCastExpression::AddCastToType(*connection_.context, std::move(argument),

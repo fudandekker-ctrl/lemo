@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -191,6 +191,56 @@ def main():
         (root/'q19.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q19)+')')[0][0])
         (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+        if args.case=='statistical-aggregates':
+            statistics_queries=[
+                'SELECT VAR_SAMP(id),VAR_POP(id),STDDEV_POP(id),STDDEV_SAMP(id),VARIANCE(id),STDDEV(id) FROM business.items',
+                'SELECT VAR_SAMP(id),VAR_POP(id),STDDEV_POP(id),STDDEV_SAMP(id) FROM business.items WHERE id<0',
+                'SELECT VAR_SAMP(id),VAR_POP(id),STDDEV_POP(id),STDDEV_SAMP(id) FROM business.items WHERE id=1',
+                'SELECT VAR_SAMP(CASE WHEN active IS NULL THEN NULL ELSE id END),VAR_POP(CASE WHEN active IS NULL THEN NULL ELSE id END) FROM business.items WHERE active IS NULL',
+                'SELECT active,VAR_SAMP(amount),VAR_POP(amount),STDDEV_POP(amount),STDDEV_SAMP(amount) FROM business.items GROUP BY active ORDER BY active NULLS LAST',
+                'SELECT VAR_SAMP(DISTINCT amount),VAR_POP(DISTINCT amount),STDDEV_POP(DISTINCT amount),STDDEV_SAMP(DISTINCT amount) FROM business.items',
+                'SELECT VAR_SAMP(price),VAR_POP(price),STDDEV_POP(price),VARIANCE(wide),STDDEV(fraction) FROM business.money',
+                'SELECT VAR_SAMP(value),VAR_POP(value),STDDEV_POP(value) FROM business.real_numbers WHERE id<6',
+                'SELECT VAR_SAMP(value),VAR_POP(value),STDDEV_POP(value) FROM business.small_numbers',
+                'SELECT VAR_SAMP(id) FILTER(WHERE active),VAR_POP(DISTINCT amount) FILTER(WHERE id<10),STDDEV_POP(id) FILTER(WHERE id<0),STDDEV_SAMP(id) FILTER(WHERE id=1) FROM business.items',
+                'SELECT active,VAR_SAMP(id),VAR_POP(id),STDDEV_POP(id),GROUPING(active) FROM business.items GROUP BY ROLLUP(active) ORDER BY GROUPING(active),active NULLS LAST',
+                'SELECT a.active,VAR_SAMP(b.id),VAR_POP(b.id),STDDEV_POP(b.id) FROM business.items a JOIN business.items b ON a.label=b.label GROUP BY a.active HAVING VAR_POP(b.id)>0 ORDER BY a.active NULLS LAST',
+                'SELECT id,VAR_SAMP(id) OVER(),VAR_POP(id) OVER(PARTITION BY active),STDDEV_POP(id) OVER() FROM business.items ORDER BY id',
+                'SELECT id,VAR_SAMP(id) OVER w,VAR_POP(id) OVER w,STDDEV_POP(id) OVER w,STDDEV_SAMP(id) OVER w,ROW_NUMBER() OVER w FROM business.items WINDOW w AS (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) ORDER BY id',
+                'SELECT id,VARIANCE(id) OVER(ORDER BY id ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING),STDDEV(id) OVER(ORDER BY id RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM business.items ORDER BY id',
+                'SELECT id,VAR_SAMP(id) OVER(ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 1 FOLLOWING),VAR_POP(id) OVER(ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 1 FOLLOWING) FROM business.items ORDER BY id',
+            ]
+            for sql in statistics_queries:
+                oracle=sql.replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money').replace('business.real_numbers','real_numbers').replace('business.small_numbers','small_numbers')
+                expected=db.execute(oracle).fetchall();actual=query(sql)
+                assert len(actual)==len(expected),(sql,actual,expected)
+                for observed,wanted in zip(actual,expected):
+                    for value,reference in zip(observed,wanted):
+                        if reference is None:assert value is None,(sql,value,reference)
+                        elif isinstance(reference,bool):assert value==('t' if reference else 'f'),(sql,value,reference)
+                        elif isinstance(reference,float):assert math.isclose(float(value),reference,rel_tol=1e-9,abs_tol=1e-12),(sql,value,reference)
+                        else:assert value==str(reference),(sql,value,reference)
+            _,errors,desc,_=client.query('SELECT VAR_SAMP(id),VAR_POP(id),STDDEV_POP(id),VARIANCE(id),STDDEV(id) FROM business.items')
+            assert not errors and desc,(errors,desc)
+            offset=2;types=[]
+            for _ in range(struct.unpack_from('!H',desc)[0]):
+                offset=desc.index(b'\0',offset)+1;types.append(struct.unpack_from('!I',desc,offset+6)[0]);offset+=18
+            assert types==[701]*5,types
+            failed('SELECT VAR_POP(label) FROM business.items','42883')
+            failed('SELECT VAR_SAMP(DISTINCT id) OVER() FROM business.items','0A000')
+            failed('SELECT VAR_POP(id) FILTER(WHERE active) OVER() FROM business.items','0A000')
+            for function in ('VAR_SAMP','VAR_POP','STDDEV_POP','STDDEV_SAMP'):
+                for value in ('NaN','Infinity'):
+                    single="SELECT "+function+"(CAST('"+value+"' AS DOUBLE PRECISION)) FROM business.items WHERE id=1"
+                    assert query(single)==([[None]] if function in ('VAR_SAMP','STDDEV_SAMP') else [['0']]),(single,query(single))
+                    sql="SELECT "+function+"(CASE WHEN id=1 THEN CAST('"+value+"' AS DOUBLE PRECISION) ELSE id END) FROM business.items"
+                    rows,errors,_,_=client.query(sql);assert errors and not rows and 'out of range' in errors[0]['M'],(sql,rows,errors)
+                fallible='ABS(CASE WHEN id=22 THEN (-2147483648)::INTEGER ELSE id END)'
+                assert len(query('SELECT '+function+'('+fallible+') FILTER(WHERE id<22) FROM business.items'))==1
+                rows,errors,_,_=client.query('SELECT '+function+'('+fallible+') FROM business.items');assert errors and not rows,(rows,errors)
+            (root/'statistical-aggregates-acceptance.json').write_text(json.dumps({'queries':statistics_queries,'describe_oids':types,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'floating_comparison':{'rel_tol':1e-9,'abs_tol':1e-12},'nonfinite_policy':'native DuckDB error for multirow nonfinite input; not full Spark parity'},indent=2)+'\n')
+            print('PASS statistical complete-group and window aggregates, aliases/DISTINCT/FILTER, NULL/single/empty and native error boundaries',flush=True)
+            return
         if args.case=='sql-udf-contract':
             query('CREATE SEQUENCE public.udf_calls')
             definitions=[
@@ -290,7 +340,7 @@ def main():
                         elif isinstance(reference,bool):assert value==('t' if reference else 'f'),(sql,value,reference)
                         elif isinstance(reference,(int,float,Decimal)):assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                         else:assert value==str(reference),(sql,value,reference)
-            failed('SELECT STDDEV_SAMP(DISTINCT id) FROM business.items','0A000')
+            assert len(query('SELECT STDDEV_SAMP(DISTINCT id) FROM business.items'))==1
             (root/(args.case+'-acceptance.json')).write_text(json.dumps({'queries':distinct_queries,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'null_empty_duplicates':True},indent=2)+'\n')
             print('PASS '+args.case+' complete groups, mixed domains, NULL/empty/error guards, Join/HAVING/ROLLUP',flush=True)
             return
@@ -1026,7 +1076,10 @@ def main():
             expected=[['t' if value=='True' else 'f' if value=='False' else value for value in row] for row in expected]
             actual=query(sql)
             assert len(actual)==len(expected) and all(all(equal_cell(a,b,f) for a,b,f in zip(row,want,floating)) for row,want in zip(actual,expected)),(sql,actual,expected)
-        for sql in ['SELECT SUM(DISTINCT amount) FROM orders','SELECT STDDEV_SAMP(DISTINCT amount) FROM orders','SELECT COUNT(DISTINCT (user_id,amount)) FROM orders','SELECT COUNT(DISTINCT amount) FILTER (WHERE user_id<2) FROM orders']:
+        for sql in ['SELECT SUM(DISTINCT amount) FROM orders','SELECT STDDEV_SAMP(DISTINCT amount) FROM orders','SELECT COUNT(DISTINCT amount) FILTER (WHERE user_id<2) FROM orders']:
+            expected=db.execute(sql).fetchall();actual=query(sql)
+            assert len(actual)==len(expected) and all(all((v is None and reference is None) or (v is not None and reference is not None and math.isclose(float(v),float(reference),rel_tol=1e-9,abs_tol=1e-12)) for v,reference in zip(row,wanted)) for row,wanted in zip(actual,expected)),(sql,actual,expected)
+        for sql in ['SELECT COUNT(DISTINCT (user_id,amount)) FROM orders']:
             _,errors,_,_=client.query(sql);assert errors and errors[0]['C']=='0A000',(sql,errors)
         for literal_value in ['NaN','Infinity']:
             sql="SELECT STDDEV_SAMP(CASE WHEN id=1 THEN CAST('"+literal_value+"' AS DOUBLE PRECISION) ELSE price END) FROM business.money"

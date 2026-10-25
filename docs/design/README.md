@@ -1235,3 +1235,11 @@ Float与整数的公共数值类型为Float，与Double或Decimal为Double；Flo
 LocalAggregate Min/Max原已支持BOOLEAN，沿现有wire、Partial/Merge、完整组DISTINCT、typed CASE FILTER、GroupingSets和窗口，不新增类型/节点/版本。窗口FILTER/DISTINCT继续按既有边界拒绝；EVERY仅是PG入口别名，不宣称新增Spark函数名。版本不变是因为执行契约已有完整表达能力，不代表通用用户聚合函数开放。专项验证见最新切片记录。
 
 UDF实现前核对（2026-10-26）：cspark_pg_plan_business先validate_scope/owned_expr再调用standard_planner，因此安全SQL用户函数也在PG inline前被拒绝；本地兼容路径另有local_guard门禁。PG17.4 clauses.c:inline_function会检查SQL语言、security invoker、无proconfig/集合返回/递归、ACL、单个无来源SELECT、声明volatility、严格NULL参数覆盖和参数重复求值代价。不能简单将用户FuncExpr放进普通cast分支，也不能用eval_const_expressions先执行用户函数来“验证”。若提前展开，还必须证明CachedPlanSource及持久计划在CREATE OR REPLACE/权限变更后不会继续使用失效实现。下一实现需保留PG函数依赖/权限至分析结束，先交付可复现的替换/撤权与重复求值测试，再开放表达式UDF；这属于现有PG编译职责，不需要新执行器。
+
+### 统计聚合扩展 v23
+
+固定Spark [CentralMomentAgg.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/aggregate/CentralMomentAgg.scala) 以DOUBLE、count/mean/M2计算样本/总体统计，忽略NULL；默认样本少于2个非NULL值为NULL，总体空组NULL、单值0。其分布合并需要多字段统计状态，不能合并最终标量方差。本批复用现有完整组Hash/Gather分布要求，所有统计聚合supports_partial_merge=false；未声明迁移Spark多字段统计状态。Worker使用固定DuckDB [stddev.cpp](https://github.com/duckdb/duckdb/blob/v1.4.3/extension/core_functions/aggregate/algebraic/stddev.cpp)、[stddev.hpp](https://github.com/duckdb/duckdb/blob/v1.4.3/extension/core_functions/include/core_functions/aggregate/algebraic/stddev.hpp)原生DOUBLE聚合，不生成业务SQL。
+
+LocalAggregateKind末尾追加VarianceSamp=7、VariancePop=8、StddevPop=9，原0..6不变；新增种类及四种统计聚合的DISTINCT需LocalPlan v23，旧版拒绝，codec、adapter、master新片段保留最低版本。PG VARIANCE/STDDEV分别规范化为VAR_SAMP/STDDEV_SAMP，保留PG函数OID到规划阶段。参数仅已开放数值，结果统一nullable DOUBLE并在Describe前确定；PG整数/NUMERIC统计原本返回NUMERIC的差异明确保留。
+
+支持完整组统计、单参数DISTINCT及typed CASE FILTER、分组集、已有完整/累计/ROWS移动窗口和同spec排名组合。窗口FILTER/DISTINCT、一般多参数统计及自定义聚合仍拒绝。Spark的NaN传播/legacy统计开关与固定DuckDB非有限多行状态报错不同，沿既有原生统计语义记录于类型差异；不以同名函数声称完整Spark一致。专项参照仅使用已记录浮点误差，不修改原始TPC-DS比较规则。

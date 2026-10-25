@@ -27,7 +27,7 @@ struct LocalSortKey {
     Expression expression;
     bool descending = false, nulls_first = false;
 };
-enum class LocalAggregateKind { Sum, Count, CountStar, Min, Max, StddevSamp, Average };
+enum class LocalAggregateKind { Sum, Count, CountStar, Min, Max, StddevSamp, Average, VarianceSamp, VariancePop, StddevPop };
 struct LocalInputPort {
     uint32_t id = 0;
     Schema schema;
@@ -79,6 +79,7 @@ struct LocalPlan {
     std::vector<LocalPlanNode> nodes;
     std::vector<LocalOutputPort> outputs;
 };
+bool is_statistical_aggregate(LocalAggregateKind kind);
 // All nodes and input ports must contribute to a declared output. Validation
 // returns topological node IDs and rejects malformed graphs before dispatch.
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan);

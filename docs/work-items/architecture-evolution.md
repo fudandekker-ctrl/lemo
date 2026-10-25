@@ -585,3 +585,14 @@ resident 新 `--case rank-window` 开发通过，含 13 条合成 SQL、原始 Q
 新增可重放resident `--case sql-udf-contract`；实际 `runs/pg-resident-tey2jqrs/sql-udf-contract.json` 通过。注册IMMUTABLE STRICT加法、IMMUTABLE非strict COALESCE及VOLATILE nextval函数，6条业务/本地调用（含类型化NULL）均0A000且无结果行；pg_sequences确认volatile函数没有消耗序列。原始非空Q19/Q96随setup通过。这个结果证明当前准入缺口及无副作用，不证明函数语义已实现，不更新TPC-DS数字。
 
 不放宽门禁、不增加新执行链或wire。下一实现验收须包含安全函数正例、输出typmod/Describe、严格与非严格NULL、参数使用/重复求值、嵌套与递归、命名空间/ACL、CREATE OR REPLACE/撤权后的缓存失效、错误零交付与持久计划身份；原生C++及Python实现另沿已记录Spark契约推进。仅测试/设计增量，复用前一布尔聚合切片7/7运行时证据，没有重复引擎回归。
+
+<a id="statistical-aggregates-v23"></a>
+### 统计聚合与去重域 v23（2026-10-26）
+
+基线 `2fef204` 后续：新增VAR_SAMP、VAR_POP、STDDEV_POP，VARIANCE/STDDEV为样本统计别名；四种统计（含已有STDDEV_SAMP）接单参数DISTINCT。LocalAggregateKind追加7..9，LocalPlan v23门禁/编解码、adapter类型推导与master新片段版本、Worker原生DOUBLE绑定同步；既有编号/字段布局不变。PG保留函数OID至规划，输出Describe前统一DOUBLE。分布式完整组Hash/Gather输入要求不变，所有统计拒绝scalar Partial/Merge，未用最终标量统计合并代替Spark多字段状态。
+
+最终受影响 **7/7（56.87秒）**：worker_local_plan、pg_adapter、typed_execution、bound_plan、frontend、task_protocol、local_plan。协议含新kind/四种DISTINCT往返、旧版拒绝、错误参数/结果类型/nullable与窗口DISTINCT拒绝。网络新增8组全局/分组、distinct/非distinct统计组合，重复来源文件/NULL、常量额外分组键、与COUNT DISTINCT及SUM混合；明确检查CompleteAggregate及Hash/Gather选择，持久执行计划往返。构建、213文件模块边界、Python语法、差异检查通过。
+
+最终真实resident `runs/pg-resident-7r1d0cyv/statistical-aggregates-acceptance.json`：单机双Worker、3分区、16条组合覆盖全NULL/空组/单值、INTEGER/BIGINT/SMALLINT/REAL/DECIMAL、多个distinct域、FILTER/空过滤域、ROLLUP、Join/HAVING、完整/累计RANGE/移动ROWS窗口与同spec排名、空帧。Describe五项OID701；非数值参数42883、窗口DISTINCT/FILTER仍0A000。四函数分别验证多行NaN/Infinity报错且无行交付，单非有限值样本NULL/总体0；被FILTER排除的ABS溢出不求值，未排除时交付前报错。专项浮点参照rel_tol=1e-9、abs_tol=1e-12，原始TPC-DS规则未改。原始非空Q19/Q96随setup通过。
+
+固定Spark CentralMomentAgg对NaN的传播、legacy单行开关及多字段合并未迁移；沿既有固定DuckDB原生统计语义，不能声称完整Spark一致。未验证全部浮点极值/消减误差界、物理多机、混合版本或新恢复场景。旧resident脚本对应准入断言已更新，但没有运行完整resident生命周期脚本、重型全仓或原始99条；历史默认78/99、延长Q88累计79不更新。共享计算/物化CTE仍暂缓。

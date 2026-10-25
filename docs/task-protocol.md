@@ -260,3 +260,7 @@ TypeKind末尾追加7=SmallInt，precision/scale必须0；既有0..6编号不变
 ### LocalPlan v22 REAL/FLOAT32
 
 TypeKind追加8=Float（precision/scale为0），v22允许其输入/输出/嵌套表达式；旧版本拒绝。DoubleLiteral沿既有字段携带Float或Double结果类型，禁止把Float常量重建为Double。已有v19/v18节点布局保持；master片段、Stage叶、adapter均保留最低版本。SavedPlan名float，通用类型帧值8；旧端未知值拒绝，无混合部署保证。结果文本帧沿既有契约，Portal用PG float4函数转为4字节binary。
+
+### LocalPlan v23 统计聚合
+
+LocalAggregateKind追加7=VarianceSamp、8=VariancePop、9=StddevPop；字段布局不变，v22及以前拒绝新kind。StddevSamp=5及原有非DISTINCT版本边界不变，四种统计的单参数DISTINCT从v23准入。所有统计要求数值参数、nullable DOUBLE输出；不能scalar Partial/Merge。窗口允许新增kind但仍拒绝DISTINCT，其他窗口边界沿原版本。持久LocalPlan/Task、master新片段及PG adapter保留v23；不新增混合版本协商。
