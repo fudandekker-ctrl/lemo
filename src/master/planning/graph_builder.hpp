@@ -62,6 +62,7 @@ public:
         for(const auto &a:node.aggregates)if(a.distinct || a.kind==LocalAggregateKind::StddevSamp)plan.version=3;
         if(node.kind==LocalNodeKind::NestedLoopJoin || std::any_of(node.aggregates.begin(),node.aggregates.end(),[](const auto &a){return a.kind==LocalAggregateKind::Average;}))plan.version=4;
         if(node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::LeftAntiJoin || node.kind==LocalNodeKind::RightAntiJoin)plan.version=5;
+        for(const auto &a:node.aggregates)if(a.distinct && a.kind!=LocalAggregateKind::Count)plan.version=std::max<uint32_t>(plan.version,17);
         // Partial/merge lowering constructs fresh fragments rather than copying
         // the frontend graph version. Retain the minimum version of every nested registered scalar.
         std::function<void(const Expression &)> promote=[&](const Expression &e){

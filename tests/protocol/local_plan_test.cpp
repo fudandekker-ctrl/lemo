@@ -90,7 +90,7 @@ int main() {
         bool rejected = false;
         try { decode_local_plan(encoded + "trailing"); } catch (const std::exception &) { rejected = true; }
         require(rejected, "trailing wire data accepted");
-        auto version = encoded; version.replace(version.find(" 1"), 2, " 17"); rejected = false;
+        auto version = encoded; version.replace(version.find(" 1"), 2, " 18"); rejected = false;
         try { decode_local_plan(version); } catch (const std::exception &) { rejected = true; }
         require(rejected, "future wire version accepted");
         {
@@ -250,6 +250,23 @@ int main() {
             project.schema={{1,"membership",negated->type,negated->nullable},{2,"text",joined->type,joined->nullable}};project.expressions={negated,joined};
             scalar.nodes={input,project};scalar.outputs={{0,2,true}};auto wire=encode_local_plan(scalar);
             require(encode_local_plan(decode_local_plan(wire))==wire,"registered scalar wire roundtrip");
+        }
+        {
+            Schema source{{1,"v",{TypeKind::Integer},true}};
+            LocalPlan distinct;distinct.version=17;distinct.inputs={{0,source}};
+            LocalPlanNode input;input.id=1;input.schema=source;
+            LocalPlanNode aggregate;aggregate.id=2;aggregate.kind=LocalNodeKind::Aggregate;aggregate.children={1};
+            for(auto kind:{LocalAggregateKind::Sum,LocalAggregateKind::Average,LocalAggregateKind::Min,LocalAggregateKind::Max}){
+                auto type=kind==LocalAggregateKind::Sum?sum_type(source[0].type):kind==LocalAggregateKind::Average?DataType{TypeKind::Double}:source[0].type;
+                aggregate.schema.push_back({static_cast<uint32_t>(aggregate.schema.size()+1),"v"+std::to_string(aggregate.schema.size()),type,true});
+                aggregate.aggregates.push_back({kind,column(0,source[0]),true});
+                require(!supports_partial_merge(aggregate.aggregates.back()),"DISTINCT permitted scalar partial merge");
+            }
+            distinct.nodes={input,aggregate};distinct.outputs={{0,2,true}};
+            auto wire=encode_local_plan(distinct);require(encode_local_plan(decode_local_plan(wire))==wire,"v17 distinct wire roundtrip");
+            distinct.version=16;bool rejected=false;try{validate_local_plan(distinct);}catch(const std::exception &){rejected=true;}require(rejected,"v16 accepted extended DISTINCT");
+            distinct.version=17;distinct.nodes.back().aggregates[0]={LocalAggregateKind::CountStar,{},true};rejected=false;
+            try{validate_local_plan(distinct);}catch(const std::exception &){rejected=true;}require(rejected,"DISTINCT star accepted");
         }
         std::cout << "PASS typed multi-input/output graph, schema, fields, cycles, arity, versioned wire\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }

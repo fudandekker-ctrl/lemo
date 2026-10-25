@@ -35,7 +35,7 @@ struct LocalInputPort {
 struct LocalAggregate {
     LocalAggregateKind kind = LocalAggregateKind::Sum;
     std::optional<Expression> argument;
-    bool distinct = false; // v3; currently COUNT(expression) only.
+    bool distinct = false; // v3 COUNT(expression); v17 extends to other argument aggregates.
 };
 bool supports_partial_merge(const LocalAggregate &aggregate);
 struct LocalPlanNode {

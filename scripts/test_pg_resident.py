@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -183,6 +183,34 @@ def main():
         (root/'q19.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q19)+')')[0][0])
         (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+        if args.case=='aggregate-distinct':
+            distinct_queries=[
+                'SELECT SUM(DISTINCT LENGTH(label)) AS s,AVG(DISTINCT LENGTH(label)) AS a,MIN(DISTINCT label) AS lo,MAX(DISTINCT label) AS hi,COUNT(DISTINCT label) AS c,COUNT(*) AS n,SUM(LENGTH(label)) AS total FROM business.items',
+                'SELECT active,SUM(DISTINCT id) AS s,AVG(DISTINCT id) AS a,COUNT(DISTINCT label) AS l,COUNT(DISTINCT LENGTH(label)) AS n FROM business.items GROUP BY active ORDER BY active NULLS LAST',
+                'SELECT SUM(DISTINCT price) AS s,AVG(DISTINCT price) AS a,MIN(DISTINCT wide) AS lo,MAX(DISTINCT fraction) AS hi FROM business.money',
+                'SELECT SUM(DISTINCT id) AS s,AVG(DISTINCT id) AS a,MIN(DISTINCT label) AS lo,COUNT(DISTINCT label) AS c FROM business.items WHERE id<0',
+                'SELECT SUM(DISTINCT label) FROM business.items',
+            ]
+            # The invalid SUM text signature is rejected by PG before export.
+            rows,errors,_,_=client.query(distinct_queries.pop());assert errors,(rows,errors)
+            distinct_queries.extend([
+                'SELECT SUM(DISTINCT LENGTH(label)) AS s,AVG(DISTINCT LENGTH(label)) AS a,COUNT(DISTINCT label) AS c FROM business.items WHERE label IS NULL',
+                'SELECT a.active,SUM(DISTINCT b.id) AS s,AVG(DISTINCT LENGTH(b.label)) AS a,COUNT(*) AS n FROM business.items a JOIN business.items b ON a.label=b.label GROUP BY a.active HAVING SUM(DISTINCT b.id)>0 ORDER BY a.active NULLS LAST',
+                'SELECT active,SUM(DISTINCT LENGTH(label)) AS s,COUNT(DISTINCT label) AS n,GROUPING(active) AS g FROM business.items GROUP BY ROLLUP(active) ORDER BY g,active NULLS LAST',
+            ])
+            for sql in distinct_queries:
+                expected=db.execute(sql.replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money')).fetchall()
+                actual=query(sql);assert len(actual)==len(expected),(sql,actual,expected)
+                for observed,wanted in zip(actual,expected):
+                    for value,reference in zip(observed,wanted):
+                        if reference is None:assert value is None,(sql,value,reference)
+                        elif isinstance(reference,bool):assert value==('t' if reference else 'f'),(sql,value,reference)
+                        elif isinstance(reference,(int,float,Decimal)):assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
+                        else:assert value==str(reference),(sql,value,reference)
+            failed('SELECT STDDEV_SAMP(DISTINCT id) FROM business.items','0A000')
+            (root/'aggregate-distinct-acceptance.json').write_text(json.dumps({'queries':distinct_queries,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'null_empty_duplicates':True},indent=2)+'\n')
+            print('PASS complete-group DISTINCT SUM/AVG/MIN/MAX and mixed domains, Join/HAVING/ROLLUP',flush=True)
+            return
         if args.case=='text-functions':
             db.execute("CREATE MACRO cspark_c_upper(value) AS translate(value,'abcdefghijklmnopqrstuvwxyz','ABCDEFGHIJKLMNOPQRSTUVWXYZ')")
             source="(SELECT id,CASE id WHEN 1 THEN ' Aaé你好 ' WHEN 2 THEN ' x ' WHEN 3 THEN '' WHEN 4 THEN '😀é' WHEN 6 THEN 'xxabxx' ELSE label END AS s FROM business.items) t"

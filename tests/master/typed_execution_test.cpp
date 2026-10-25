@@ -188,7 +188,7 @@ int main() {
         }
         WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker"); server.start();
         {
-            for(unsigned mode=0;mode<5;++mode){
+            for(unsigned mode=0;mode<7;++mode){
                 const bool grouped=mode!=0;
                 auto query=relational_complete_aggregate_fixture({{1,"k",{},true},{2,"v",{},true}},grouped);
                 if(mode>=2){
@@ -197,6 +197,11 @@ int main() {
                     aggregate.schema.insert(aggregate.schema.begin()+1,{102,"extra",{},mode==2});
                 }
                 if(mode==4){query.graph->operators.version=4;query.graph->operators.nodes.back().aggregates[1].kind=LocalAggregateKind::Average;}
+                if(mode>=5){
+                    query.graph->operators.version=17;auto &aggregate=query.graph->operators.nodes.back();
+                    aggregate.aggregates.back().distinct=true;
+                    if(mode==6){aggregate.aggregates[1].kind=LocalAggregateKind::Average;aggregate.aggregates[1].distinct=true;}
+                }
                 TableCatalog sources{{"source",TableDefinition({a,b,a},query.graph->sources[0].definition.schema)}};
                 const auto planned=compile_bound_graph(query,sources,3,JoinStrategy::Auto);
                 const auto &binding=planned.bindings.back();
@@ -207,7 +212,7 @@ int main() {
                 NetworkCoordinator coordinator(root/("complete-"+std::to_string(mode)),{server.endpoint()});
                 auto result=coordinator.execute(planned.plan);
                 const auto actual="SELECT "+std::string(grouped?(mode>=2?"key,extra,":"key,"):"")+"ndv,round(sd,10) sd,n,total FROM read_parquet("+sql_string(result.string())+")";
-                const auto expected="SELECT "+std::string(grouped?(mode==2?"k,k,":mode>=3?"k,7::BIGINT,":"k,"):"")+"count(DISTINCT v) ndv,round("+(mode==4?"avg":"stddev_samp")+"(v),10) sd,count(v) n,sum(v)::DECIMAL(38,0) total FROM read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])"+(grouped?" GROUP BY k":"");
+                const auto expected="SELECT "+std::string(grouped?(mode==2?"k,k,":mode>=3?"k,7::BIGINT,":"k,"):"")+"count(DISTINCT v) ndv,round("+(mode==4?"avg":mode==6?"avg":"stddev_samp")+"("+(mode==6?"DISTINCT ":"")+"v),10) sd,count(v) n,sum("+(mode>=5?"DISTINCT ":"")+"v)::DECIMAL(38,0) total FROM read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])"+(grouped?" GROUP BY k":"");
                 require(db.query("("+actual+" EXCEPT ALL "+expected+") UNION ALL ("+expected+" EXCEPT ALL "+actual+")").rows==0,"complete aggregate duplicate/NULL domain mismatch");
             }
         }

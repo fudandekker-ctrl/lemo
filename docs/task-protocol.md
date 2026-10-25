@@ -236,3 +236,7 @@ v12 GroupingSets 显式编码 grouping_sets 与 grouping_functions（集合和�
 ### LocalPlan v16 文本标量
 
 v16 增加 UPPER、LENGTH/CHAR_LENGTH、OCTET_LENGTH、BTRIM/LTRIM/RTRIM、REPLACE、STRPOS、REVERSE、LEFT/RIGHT 白名单，无新增节点或 wire 字段。ScalarContract 声明最低版本；前端和 master 新建片段递归提升版本，旧于 v16 的片段拒绝这些表达式，ABS 仍要求 v8。长度和位置为可空 INTEGER、有检查的原生结果转换；所有本批函数严格传播 NULL。来源和公开 schema 不变，持久计划保留版本，未验证混合版本部署。
+
+### LocalPlan v17 DISTINCT 聚合
+
+无新增 wire 字段；v3 起已有 distinct 位，v17 允许在 SUM/AVG/MIN/MAX 上使用。COUNT DISTINCT 仍可用 v3；其他 DISTINCT 旧版本拒绝。CountStar/STDDEV_SAMP DISTINCT 拒绝；窗口 DISTINCT 继续拒绝。master 生成完整组新片段时必须保留 v17；supports_partial_merge 对任意 distinct 返回 false。新功能的持久计划编码/解码保留版本，不宣称混合节点版本兼容。

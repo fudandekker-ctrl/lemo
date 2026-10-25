@@ -1169,3 +1169,9 @@ Shuffle 文件读取应同时限制节点总并发和来源端点并发，并原
 原生 C++ UDF 对照 Spark 原生语言 UDF 的表达式与注册机制迁移，不能直接序列化函数指针。最小可评审接口应包含稳定函数名/实现版本摘要、精确参数与结果类型、逐参数 NULL 接收策略、结果 nullable、deterministic/stateful、错误及取消行为。计划只携带解析后的身份与类型；Worker 执行前核对注册表和实现摘要，未知/不匹配拒绝；恢复重放也必须固定同一实现。每 Task 的有状态实例不得跨 Task 共享。第一批可研究静态链接注册表，动态库分发、环境管理、隔离和 Python 执行分别核对 Spark 源码后再定，不偷偷添加旁路调度或更换执行内核。
 
 验收至少覆盖命名空间/权限、同名重载/替换、参数数量/类型、NULL 与 nullable 违约、确定性与求值次数、嵌套调用、错误发生在发布前、未知 Worker 实现及持久计划重放。当前仅完成源码对照和设计；SQL UDF 安全内联的实际行为、原生注册器、分发/隔离/Python 均未验证或实现。
+
+### DISTINCT 聚合增量 v17
+
+v17 沿已有 Aggregate/GroupingSets 的 distinct 标志开放单参数 SUM/AVG/MIN/MAX DISTINCT，保持 COUNT DISTINCT v3 兼容。Spark 固定源码 [RewriteDistinctAggregates.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/RewriteDistinctAggregates.scala) 将多个 DISTINCT 域隔离再聚合；cspark 当前使用既有完整组 Hash/Gather 输入并在 Worker 独立维护原生 DISTINCT 域，尚未移植该 Expand 分布优化。所有 distinct 聚合仍禁止 scalar partial/merge，不能相加分区 ndv/sum 代替全组去重。AVG 非 DECIMAL 沿既有 SUM/COUNT 展开并对两状态应用同一 DISTINCT，DECIMAL 用原生 Average；类型与空组语义不变。
+
+STDDEV_SAMP DISTINCT 暂不开放：既有 Worker 在统计前转 DOUBLE，对超出精确浮点表示的整数/DECIMAL 可能先丢失 DISTINCT 身份。应先在原类型上形成独立去重域再统计，不能仅放开标志。多参数 COUNT、聚合 FILTER/ORDER BY 和 DISTINCT 窗口不由 v17 自动开放。

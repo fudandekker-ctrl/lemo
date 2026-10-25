@@ -104,3 +104,5 @@ Spark 源码对照（`f63d1c2` 后续，仅文档）：已按固定 v4.0.1 commi
 - 每次更新修改日期；整理基线仅代表首次盘点，后续任务各自记录实际基线。历史交付保留原始验证结论，不改写成当前状态。
 
 后续能力推进见 [SQL 能力矩阵](sql-capabilities.md)：类型、函数、聚合、窗口、Sort/Join、DISTINCT 与 UDF 分批闭环。LocalPlan v16 的12个文本函数已通过聚焦6/6（40.59秒）与真实resident组合专项，见[本批记录](../work-items/architecture-evolution.md#text-functions-v16)；尚未作为新的原始 TPC-DS 全量验收结果。
+
+LocalPlan v17 单参数 SUM/AVG/MIN/MAX DISTINCT 已完成，聚焦6/6（46.98秒）、真实resident多域/Join/HAVING/ROLLUP专项通过，见[本批记录](../work-items/architecture-evolution.md#distinct-aggregates-v17)。FILTER、多参数COUNT及统计DISTINCT继续列在能力矩阵，不计作已实现。

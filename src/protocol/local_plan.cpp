@@ -14,7 +14,7 @@ void require(bool ok, const char *message) {
 bool numeric(DataType type) {
     return type.kind == TypeKind::Double || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
 }
-void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=16) {
+void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=17) {
     require(e && depth < 64, "missing/deep expression");
     type_sql(e->type);
     require(e->qualifier.empty(), "SQL qualifier in local expression");
@@ -115,7 +115,7 @@ void aggregate_result(const ColumnField &field,const LocalAggregate &a,const std
     require(bool(a.argument) == (a.kind != LocalAggregateKind::CountStar), "aggregate argument arity");
     require(a.kind!=LocalAggregateKind::Average || version>=4,"AVG requires v4");
     require((!a.distinct && a.kind!=LocalAggregateKind::StddevSamp) || version>=3,"aggregate requires v3");
-    require(!a.distinct || a.kind==LocalAggregateKind::Count,"DISTINCT is supported only for COUNT(expression)");
+    require(!a.distinct || (a.argument && a.kind!=LocalAggregateKind::StddevSamp && (a.kind==LocalAggregateKind::Count || version>=17)),"DISTINCT aggregate requires argument and v17 unless COUNT");
     if (a.argument) expression(*a.argument, inputs,0,version);
     if (a.kind == LocalAggregateKind::Count || a.kind == LocalAggregateKind::CountStar)
         require(field.type == DataType{} && !field.nullable, "COUNT result schema");
@@ -175,7 +175,7 @@ std::optional<std::pair<Expression,Expression>> equi_join_keys(const Expression 
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 16, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 17, "unsupported version");
     require(!plan.inputs.empty() && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;

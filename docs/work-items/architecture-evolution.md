@@ -486,3 +486,10 @@ resident 新 `--case rank-window` 开发通过，含 13 条合成 SQL、原始 Q
 基线 `722f4f9` 后续：新增 UPPER、LENGTH/CHAR_LENGTH、OCTET_LENGTH、BTRIM/LTRIM/RTRIM、REPLACE、STRPOS、REVERSE、LEFT/RIGHT；ScalarContract 最低协议版本贯穿 adapter、master 片段生成和 Worker 校验。沿现有 BoundPlan/Dataset/RDD/LocalPlan，不改变调度或共享计算边界。新增[能力矩阵](../development/sql-capabilities.md)，其待办不表示已迁移完成。
 
 本批聚焦 6/6，40.59 秒（worker_local_plan、pg_adapter、typed_execution、bound_plan、frontend、local_plan）；Worker 原生测试覆盖 Unicode、组合音标、空串、NULL、重复、空搜索、显式 trim 集合和负数截取、wire roundtrip/v15拒绝及错误类型。真实 resident 专项 `runs/pg-resident-3_0am3ws/text-functions-acceptance.json` 通过：PG 编译→master→单机双 Worker、3 分区，覆盖 GROUP BY、COUNT DISTINCT、SUM、DISTINCT、Sort/Limit 和 Join；长度/位置结果 OID 23。附带原始非空 Q19/Q96 校验通过。未跑重型全仓及原始99条，历史78/99与Q88延长累计79只属于前序验收；物理多机、混合版本和超大字符串溢出压力未验证。
+
+<a id="distinct-aggregates-v17"></a>
+### DISTINCT 聚合 v17
+
+基线 `5b7c77e` 后续：单参数 SUM/AVG/MIN/MAX DISTINCT，允许多个 DISTINCT 域与普通聚合混合，沿已有完整组 Hash/Gather；未实现 Spark Expand 双层分布改写。AVG 保留已有数值类型/DECIMAL分支；所有 distinct 禁止 scalar partial/merge。STDDEV_SAMP DISTINCT 因原类型去重与 DOUBLE 转换顺序尚无契约而拒绝；多参数 COUNT、FILTER/ORDER BY、窗口 DISTINCT 待补。
+
+本批聚焦6/6，46.98秒；新增真实网络完整组 SUM/AVG DISTINCT 和执行计划 roundtrip、v16拒绝及无参 DISTINCT 拒绝。resident 单机双Worker、3分区专项 `runs/pg-resident-7haqt3ib/aggregate-distinct-acceptance.json` 通过非空、NULL/空输入、多DISTINCT域、普通COUNT/SUM、DECIMAL、Join/HAVING/ROLLUP与错误类型/统计DISTINCT拒绝，附带原始非空Q19/Q96通过。未跑重型全仓/原始99条、物理多机或混合版本；不更新历史78/99、Q88延长累计79的验收结论。

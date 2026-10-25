@@ -129,3 +129,7 @@ RANK 按完整排序元组判断 peers，重复行仍逐行保留，相等元组
 UPPER 与既有 LOWER 在 PG C locale 下只转换 ASCII，不能直接用 DuckDB Unicode upper/lower 替代；非 C locale 仍拒绝。LENGTH/CHAR_LENGTH 数 Unicode 字符，OCTET_LENGTH 数 UTF-8 字节，STRPOS 返回从 1 开始的字符位置、未找到为 0；公开结果沿 PG 为 INTEGER，DuckDB BIGINT 结果须检查转换。REVERSE 以字符而非字形簇处理，组合音标不作重排修复。默认 BTRIM/LTRIM/RTRIM 只删除普通空格，显式字符集合按字符删除，不采用 DuckDB 默认 Unicode ZS 集合。
 
 LEFT/RIGHT 的负数参数沿 PG/DuckDB 去掉另一端相应字符，和 Spark 非正参数为空串的行为不同；这不是通用 Spark 字符串语义一致性声明。REPLACE 空搜索串不插入文本。仅接 VARCHAR 与整数截取参数，不开放 bytea、定长字符隐式泛化或任意类型转文本。NULL/空字符串/Unicode/重复行与算子组合有本批专项；超长字符串 INTEGER 范围错误的实际大内存压力未验证。
+
+## v17 DISTINCT 聚合
+
+SUM/AVG/MIN/MAX DISTINCT 接单个现有类型表达式，NULL 不作为非空值累计；全 NULL/空输入的全局 SUM/AVG/MIN/MAX 为 NULL，COUNT DISTINCT 为 0。分组输入没有行时不凭空生成组；GroupingSets 使用其既有空集规则。不同 DISTINCT 参数域彼此独立，普通 SUM/COUNT 仍保留重复。类型沿既有聚合规则，AVG 输出 DOUBLE；浮点累加顺序不保证跨实现逐位相同。STDDEV_SAMP DISTINCT、COUNT 多参数、FILTER/ORDER BY 及 DISTINCT 窗口仍未开放。

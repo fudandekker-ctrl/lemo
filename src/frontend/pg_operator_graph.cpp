@@ -63,7 +63,7 @@ class GraphAdapter {
         if(!literal)for(uint32_t i=0;i<children.size();++i){auto found=children[i].fields.find(key);if(found!=children[i].fields.end())return e->kind==CSPARK_PG_GROUPING?cast_expression(column(children[i],found->second,i),{TypeKind::Integer}):column(children[i],found->second,i);}
         const auto type=scalar(e->type);
         if((e->kind==CSPARK_PG_AGGREGATE || e->kind==CSPARK_PG_WINDOW) && inferring_){
-            auto name=text(e->value);if(name=="count" || name=="count_star" || name=="count_distinct" || name=="rank" || name=="dense_rank" || name=="row_number")return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{},false,0,1,{},"__type_only",0,{}});
+            auto name=text(e->value);if(name.size()>9 && name.substr(name.size()-9)=="_distinct")name.resize(name.size()-9);if(name=="count" || name=="count_star" || name=="count_distinct" || name=="rank" || name=="dense_rank" || name=="row_number")return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{},false,0,1,{},"__type_only",0,{}});
             require(e->children==1,"aggregate argument arity");auto arg=expression(e->args[0],children,depth+1);
             auto inferred=(name=="avg" || name=="stddev_samp")?DataType{TypeKind::Double}:name=="sum"?sum_type(arg->type):arg->type;
             return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,inferred,true,0,1,{},"__type_only",0,{}});
@@ -325,7 +325,7 @@ class GraphAdapter {
             auto type=count?DataType{}:(kind==LocalAggregateKind::StddevSamp || kind==LocalAggregateKind::Average)?DataType{TypeKind::Double}:kind==LocalAggregateKind::Sum?sum_type((*argument)->type):(*argument)->type;
             auto id=uint32_t(n.schema.size()+1);n.schema.push_back({id,"__state"+std::to_string(id),type,!count});
             if(kind==LocalAggregateKind::Average)graph().version=std::max<uint32_t>(graph().version,4);
-            if(distinct || kind==LocalAggregateKind::StddevSamp)graph().version=std::max<uint32_t>(graph().version,3);
+            if(distinct || kind==LocalAggregateKind::StddevSamp)graph().version=std::max<uint32_t>(graph().version,distinct && kind!=LocalAggregateKind::Count?17:3);
             n.aggregates.push_back({kind,argument,distinct});states.emplace(key,id);return id;
         };
         std::vector<const CsparkPgExpr *> grouping;
@@ -336,19 +336,20 @@ class GraphAdapter {
             if(e->kind==CSPARK_PG_AGGREGATE){
                 if(fields.count(key))return;
                 require(e->relation==op.window_ref,"window scope mismatch");
-                const auto name=text(e->value);LocalAggregate a;require(e->children<=1,"aggregate arity");
+                auto name=text(e->value);LocalAggregate a;require(e->children<=1,"aggregate arity");
+                a.distinct=name.size()>9 && name.substr(name.size()-9)=="_distinct";if(a.distinct)name.resize(name.size()-9);
                 if(e->children)a.argument=expression(e->args[0],{child});
                 if(name=="avg"){
                     require(bool(a.argument),"AVG argument missing");auto argument=*a.argument;
                     if(argument->type.kind==TypeKind::Decimal){
-                        fields.emplace(key,state(LocalAggregateKind::Average,e->args[0],argument));return;
+                        fields.emplace(key,state(LocalAggregateKind::Average,e->args[0],argument,a.distinct));return;
                     }
-                    auto sum_id=state(LocalAggregateKind::Sum,e->args[0],argument);
-                    auto count_id=state(LocalAggregateKind::Count,e->args[0],argument);
+                    auto sum_id=state(LocalAggregateKind::Sum,e->args[0],argument,a.distinct);
+                    auto count_id=state(LocalAggregateKind::Count,e->args[0],argument,a.distinct);
                     averages.emplace(key,std::make_pair(sum_id,count_id));fields.emplace(key,sum_id);return;
                 }
                 if(name=="sum")a.kind=LocalAggregateKind::Sum;
-                else if(name=="count" || name=="count_distinct"){a.kind=LocalAggregateKind::Count;a.distinct=name=="count_distinct";}
+                else if(name=="count")a.kind=LocalAggregateKind::Count;
                 else if(name=="stddev_samp")a.kind=LocalAggregateKind::StddevSamp;
                 else if(name=="count_star")a.kind=LocalAggregateKind::CountStar;
                 else if(name=="min")a.kind=LocalAggregateKind::Min;
