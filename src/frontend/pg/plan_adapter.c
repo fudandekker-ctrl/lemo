@@ -238,7 +238,14 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         args=lappend(args,c->defresult);out->kind=CSPARK_PG_CASE;children(out,args,owner,context,depth);context->case_argument=saved;
     }else if(IsA(node,CoalesceExpr)){out->kind=CSPARK_PG_COALESCE;children(out,((CoalesceExpr *)node)->args,owner,context,depth);
     }else if(IsA(node,RelabelType)){return owned_expr((Node *)((RelabelType *)node)->arg,owner,context,depth+1);
-    }else if(IsA(node,WindowFunc))cspark_pg_unsupported("window expression unsupported");
+    }else if(IsA(node,WindowFunc)){
+        WindowFunc *w=(WindowFunc *)node;char *name=get_func_name(w->winfnoid);
+        if(!w->winagg || w->aggfilter || w->runCondition || get_func_namespace(w->winfnoid)!=PG_CATALOG_NAMESPACE || !name ||
+            (strcmp(name,"sum") && strcmp(name,"count") && strcmp(name,"min") && strcmp(name,"max")))cspark_pg_unsupported("unsupported whole-partition window function");
+        if(w->winstar){if(strcmp(name,"count") || w->args)cspark_pg_unsupported("invalid star window aggregate");name="count_star";}
+        else if(list_length(w->args)!=1)cspark_pg_unsupported("window aggregate requires one argument");
+        out->kind=CSPARK_PG_WINDOW;out->relation=w->winref;out->value=name;children(out,w->args,owner,context,depth);
+    }
     else if(IsA(node,GroupingFunc))cspark_pg_unsupported("GROUPING expression unsupported");
     else cspark_pg_unsupported(psprintf("unsupported expression node tag=%d",(int)nodeTag(node)));
     /* PG can fold a typed inner projection to Const. Keep its declared
@@ -459,6 +466,13 @@ static Node *normalize_numeric(Node *node,void *opaque) {
             FuncCall *call=makeFuncCall(name,NIL,COERCE_EXPLICIT_CALL,a->location);call->agg_distinct=old->aggdistinct!=NIL;
             return (Node *)ParseFuncOrColumn(pstate,name,args,NULL,call,false,a->location);
         }
+    }else if(IsA(result,WindowFunc)){
+        WindowFunc *w=(WindowFunc *)result,*old=(WindowFunc *)node;ListCell *before;bool changed=false;Oid types[1];
+        forboth(cell,w->args,before,old->args)changed|=exprType(lfirst(cell))!=exprType(lfirst(before));
+        if(changed && list_length(w->args)==1 && w->winagg && !w->aggfilter){
+            types[0]=exprType(linitial(w->args));w->winfnoid=LookupFuncName(list_make2(makeString("pg_catalog"),makeString(get_func_name(old->winfnoid))),1,types,false);
+            w->wintype=get_func_rettype(w->winfnoid);
+        }
     }else if(IsA(result,FuncExpr)){
         FuncExpr *f=(FuncExpr *)result,*old=(FuncExpr *)node;
         /* ROUND(NUMERIC, INTEGER) has no PG DOUBLE overload. Keep its PG
@@ -585,13 +599,19 @@ static void validate_from(Node *node,PlanContext *context) {
         validate_from(join->larg,context);validate_from(join->rarg,context);
     }else if(!IsA(node,RangeTblRef))cspark_pg_unsupported("unsupported FROM node");
 }
+static void whole_partition_frame(int options,bool ordered,Node *start,Node *end) {
+    if(ordered || start || end || (options&FRAMEOPTION_EXCLUSION) || !(options&FRAMEOPTION_START_UNBOUNDED_PRECEDING) ||
+       !((options&FRAMEOPTION_END_UNBOUNDED_FOLLOWING) || ((options&FRAMEOPTION_RANGE) && (options&FRAMEOPTION_END_CURRENT_ROW))))
+        cspark_pg_unsupported("window requires unordered whole-partition frame");
+}
 /* Validate every scope before PG folding can hide an unsupported call. */
 static void validate_scope(QueryScope *scope,PlanContext *context) {
     Query *q=scope->query;ListCell *cell;QueryScope *saved=context->scope;
     if(q->commandType!=CMD_SELECT || q->hasSubLinks || q->hasModifyingCTE || q->cteList ||
-       q->groupingSets || q->hasDistinctOn || q->windowClause || q->rowMarks || q->resultRelation)
+       q->groupingSets || q->hasDistinctOn || q->rowMarks || q->resultRelation)
         cspark_pg_unsupported("unsupported business query scope");
     ExecCheckPermissions(q->rtable,q->rteperminfos,true);context->scope=scope;
+    foreach(cell,q->windowClause){WindowClause *window=lfirst(cell);whole_partition_frame(window->frameOptions,window->orderClause!=NIL,window->startOffset,window->endOffset);}
     foreach(cell,q->rtable){RangeTblEntry *r=lfirst(cell);
         if(r->rtekind==RTE_JOIN && !supported_join(r->jointype))cspark_pg_unsupported("outer Join unsupported");
     }
@@ -609,7 +629,7 @@ PlannedStmt *cspark_pg_plan_business(Query *q,const char *text,int options,Param
     }
     if(q->commandType==CMD_INSERT)return plan_insert(q,text,options,params,old_planner);
     if(q->commandType!=CMD_SELECT || q->hasSubLinks || q->hasModifyingCTE || q->cteList || q->groupingSets ||
-        q->hasDistinctOn || q->windowClause ||
+        q->hasDistinctOn ||
         q->rowMarks || q->resultRelation || list_length(q->rtable)>256)cspark_pg_unsupported("unsupported business query shape");
     if(XactIsoLevel!=XACT_READ_COMMITTED)cspark_pg_unsupported("business reads currently use statement-scoped fixed contexts at READ COMMITTED only");
     if(IsTransactionBlock() && !XactReadOnly)ereport(ERROR,(errcode(ERRCODE_READ_ONLY_SQL_TRANSACTION),errmsg("cspark business queries require autocommit or BEGIN READ ONLY; PG local transactions do not enlist business data")));
@@ -833,6 +853,13 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
             op.post_predicate=op.predicate;op.predicate=condition;
             op.kind=join->jointype==JOIN_ANTI?CSPARK_PG_OP_ANTI_JOIN:join->jointype==JOIN_RIGHT_ANTI?CSPARK_PG_OP_RIGHT_ANTI_JOIN:join->jointype==JOIN_LEFT?CSPARK_PG_OP_LEFT_JOIN:join->jointype==JOIN_RIGHT?CSPARK_PG_OP_RIGHT_JOIN:CSPARK_PG_OP_FULL_JOIN;
         }
+    }else if(IsA(plan,WindowAgg)) {
+        WindowAgg *window=(WindowAgg *)plan;const CsparkPgExpr **groups;
+        whole_partition_frame(window->frameOptions,window->ordNumCols!=0,window->startOffset,window->endOffset);
+        if(op.children!=1 || plan->qual || window->runCondition || window->partNumCols>10000)cspark_pg_unsupported("unsupported window operator conditions");
+        op.kind=CSPARK_PG_OP_WINDOW_AGGREGATE;op.window_ref=window->winref;op.groups=window->partNumCols;
+        groups=palloc0(sizeof(*groups)*op.groups);op.group=groups;
+        for(uint32 i=0;i<op.groups;++i)groups[i]=child_slot(outerPlan(plan),window->partColIdx[i]);
     }else if(IsA(plan,Agg)) {
         Agg *agg=(Agg *)plan;const CsparkPgExpr **groups;Plan *child=outerPlan(plan);uint32 i;
         if(agg->aggsplit!=AGGSPLIT_SIMPLE || agg->numCols>10000 || agg->groupingSets || agg->chain)cspark_pg_unsupported("unsupported aggregate operator");
@@ -881,7 +908,7 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
         uint32 id=graph_append(build,&op);SubgraphResult result={id,0,NULL};
         if(IsA(plan,Sort) || IsA(plan,IncrementalSort)){result.orders=op.orders;result.order=(CsparkPgOrder *)op.order;}
         else if(IsA(plan,Limit)){result.orders=left.orders;result.order=left.order;}
-        else if(!IsA(plan,HashJoin) && !IsA(plan,Unique) && (!IsA(plan,Agg) || ((Agg *)plan)->aggstrategy==AGG_SORTED))result=output_order(plan,left,id);
+        else if(!IsA(plan,HashJoin) && !IsA(plan,Unique) && !IsA(plan,WindowAgg) && (!IsA(plan,Agg) || ((Agg *)plan)->aggstrategy==AGG_SORTED))result=output_order(plan,left,id);
         return result;
     }
 }

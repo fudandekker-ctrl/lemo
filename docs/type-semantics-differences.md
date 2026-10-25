@@ -101,3 +101,7 @@ SQL 常量 `ON NULL` 可被 PG 折成无来源 Result，当前明确拒绝，不
 ## INTERSECT / EXCEPT
 
 集合比较与普通 SQL 等值 Join 不同：NULL 与 NULL 在同一列上相等，所有列共同确定一行，按位置对齐公共类型。DISTINCT 每种行最多一次；INTERSECT ALL 保留 min(左次数,右次数)，EXCEPT ALL 保留 max(左次数-右次数,0)，不能按文件路径去重输入。共同 DECIMAL 超过精度 38 仍拒绝，源类型不改。输出 nullable 采用两侧 OR 的保守描述；集合自身没有顺序，分支和外层 LIMIT 各自保留。当前双 Gather 单任务保证正确性，未实现分区集合策略/相关 AQE，浮点极值/NaN 全面兼容未验证。
+
+## 整分区聚合窗口
+
+当前仅无窗口 ORDER BY 的完整 frame：SUM/COUNT/COUNT(*)/MIN/MAX。结果逐输入行追加，NULL 分区键归同组；全 NULL 组的 SUM/MIN/MAX 为 NULL，COUNT(expr)=0、COUNT(*) 为组行数，空输入仍零行。SUM 沿原数值类型规则，不把 DECIMAL 来源改为 DOUBLE；COUNT 为非空 BIGINT，MIN/MAX 保留参数类型。默认无排序 RANGE 包含整组 peers；ROWS UNBOUNDED PRECEDING 到 CURRENT ROW 是逐行 frame，当前拒绝。显式完整 ROWS 可接入；EXCLUDE、FILTER、DISTINCT、AVG/STDDEV 窗口、排名/滑动窗口仍拒绝。当前双层聚合后的窗口与比值采用既有 DOUBLE 除法，不承诺全面 PG/Spark 数值一致。

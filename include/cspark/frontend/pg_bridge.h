@@ -16,7 +16,7 @@ typedef enum CsparkPgExprKind {
     CSPARK_PG_COLUMN, CSPARK_PG_INTEGER, CSPARK_PG_NULL, CSPARK_PG_COMPARE,
     CSPARK_PG_AND, CSPARK_PG_OR, CSPARK_PG_IS_NULL, CSPARK_PG_IS_NOT_NULL,
     CSPARK_PG_DATE, CSPARK_PG_DECIMAL, CSPARK_PG_AGGREGATE, CSPARK_PG_NUMERIC_WIDEN, CSPARK_PG_BOOLEAN, CSPARK_PG_TEXT,
-    CSPARK_PG_CHILD_COLUMN, CSPARK_PG_ARITHMETIC, CSPARK_PG_CASE, CSPARK_PG_CAST, CSPARK_PG_DOUBLE, CSPARK_PG_COALESCE, CSPARK_PG_SCALAR
+    CSPARK_PG_CHILD_COLUMN, CSPARK_PG_ARITHMETIC, CSPARK_PG_CASE, CSPARK_PG_CAST, CSPARK_PG_DOUBLE, CSPARK_PG_COALESCE, CSPARK_PG_SCALAR, CSPARK_PG_WINDOW
 } CsparkPgExprKind;
 typedef struct CsparkPgExpr {
     CsparkPgExprKind kind;
@@ -44,7 +44,7 @@ typedef struct CsparkPgQuery {
  * adapter; the public graph uses stable field identities and child ports. */
 typedef struct CsparkPgOrder {const CsparkPgExpr *expression;int descending,nulls_first;} CsparkPgOrder;
 typedef enum CsparkPgOperatorKind {CSPARK_PG_OP_INPUT,CSPARK_PG_OP_FILTER,CSPARK_PG_OP_PROJECT,
-    CSPARK_PG_OP_AGGREGATE,CSPARK_PG_OP_INNER_JOIN,CSPARK_PG_OP_UNION_ALL,CSPARK_PG_OP_SORT,CSPARK_PG_OP_LIMIT,CSPARK_PG_OP_LEFT_JOIN,CSPARK_PG_OP_RIGHT_JOIN,CSPARK_PG_OP_FULL_JOIN,CSPARK_PG_OP_ANTI_JOIN,CSPARK_PG_OP_RIGHT_ANTI_JOIN,CSPARK_PG_OP_INTERSECT,CSPARK_PG_OP_INTERSECT_ALL,CSPARK_PG_OP_EXCEPT,CSPARK_PG_OP_EXCEPT_ALL} CsparkPgOperatorKind;
+    CSPARK_PG_OP_AGGREGATE,CSPARK_PG_OP_INNER_JOIN,CSPARK_PG_OP_UNION_ALL,CSPARK_PG_OP_SORT,CSPARK_PG_OP_LIMIT,CSPARK_PG_OP_LEFT_JOIN,CSPARK_PG_OP_RIGHT_JOIN,CSPARK_PG_OP_FULL_JOIN,CSPARK_PG_OP_ANTI_JOIN,CSPARK_PG_OP_RIGHT_ANTI_JOIN,CSPARK_PG_OP_INTERSECT,CSPARK_PG_OP_INTERSECT_ALL,CSPARK_PG_OP_EXCEPT,CSPARK_PG_OP_EXCEPT_ALL,CSPARK_PG_OP_WINDOW_AGGREGATE} CsparkPgOperatorKind;
 typedef struct CsparkPgOperator {
     uint32_t id,kind,source,children,outputs,groups,orders;
     const uint32_t *child_ids;
@@ -56,6 +56,7 @@ typedef struct CsparkPgOperator {
     uint64_t limit,offset;
     int final_output;
     const CsparkPgExpr *post_predicate; /* Outer Join WHERE/plan qual, after NULL extension. */
+    uint32_t window_ref; /* Private PG scope identity, never a public field ID. */
 } CsparkPgOperator;
 typedef struct CsparkPgGraph {
     uint32_t sources,nodes,result;

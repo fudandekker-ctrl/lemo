@@ -8,6 +8,8 @@
 #include <duckdb/planner/operator/logical_filter.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
+#include <duckdb/planner/operator/logical_window.hpp>
+#include <duckdb/planner/expression/bound_window_expression.hpp>
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/planner/operator/logical_cross_product.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
@@ -177,6 +179,30 @@ private:
         require(bool(result), "scalar function binding failed");
         return d::BoundCastExpression::AddCastToType(*connection_.context, std::move(result), type(e->type));
     }
+    d::unique_ptr<d::BoundAggregateExpression> bound_aggregate(const LocalAggregate &aggregate,const std::vector<Tree> &children) {
+        d::unique_ptr<d::BoundAggregateExpression> result;
+        const char *name = aggregate.kind == LocalAggregateKind::Average ? "avg" : aggregate.kind == LocalAggregateKind::StddevSamp ? "stddev_samp" : aggregate.kind == LocalAggregateKind::Sum ? "sum" :
+            aggregate.kind == LocalAggregateKind::Min ? "min" : aggregate.kind == LocalAggregateKind::Max ? "max" :
+            aggregate.kind == LocalAggregateKind::CountStar ? "count_star" : "count";
+        d::vector<d::unique_ptr<d::Expression>> args;
+        if (aggregate.argument) {
+            auto argument = expression(*aggregate.argument, children);
+            if(aggregate.kind==LocalAggregateKind::StddevSamp)
+                argument=d::BoundCastExpression::AddCastToType(*connection_.context,std::move(argument),d::LogicalType::DOUBLE);
+            if (aggregate.kind == LocalAggregateKind::Sum)
+                argument = d::BoundCastExpression::AddCastToType(*connection_.context, std::move(argument),
+                    type(sum_type((*aggregate.argument)->type)));
+            args.push_back(std::move(argument));
+        }
+        d::vector<d::LogicalType> types;
+        for (const auto &arg : args) types.push_back(arg->return_type);
+        connection_.context->RunFunctionInTransaction([&] {
+            auto &entry = d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(*connection_.context, "system", "main", name);
+            auto function = entry.functions.GetFunctionByArguments(*connection_.context, types);
+            result=d::FunctionBinder(*connection_.context).BindAggregateFunction(function, std::move(args),nullptr,aggregate.distinct?d::AggregateType::DISTINCT:d::AggregateType::NON_DISTINCT);
+        });
+        return result;
+    }
     Tree build(uint32_t id) {
         const auto found = std::find_if(plan_.nodes.begin(), plan_.nodes.end(), [&](const auto &n) { return n.id == id; });
         const auto &node = *found;
@@ -278,31 +304,23 @@ private:
             root=d::make_uniq<d::LogicalLimit>(node.limit?d::BoundLimitNode::ConstantValue(*node.limit):d::BoundLimitNode(),
                                              d::BoundLimitNode::ConstantValue(node.offset));
             root->children.push_back(std::move(children[0].root));
+        } else if(node.kind==LocalNodeKind::WindowAggregate) {
+            auto window=d::make_uniq<d::LogicalWindow>(binder_->GenerateTableIndex());
+            for(const auto &aggregate:node.aggregates){
+                auto bound=bound_aggregate(aggregate,children);
+                auto value=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_AGGREGATE,bound->return_type,
+                    d::make_uniq<d::AggregateFunction>(bound->function),std::move(bound->bind_info));
+                value->children=std::move(bound->children);value->start=d::WindowBoundary::UNBOUNDED_PRECEDING;value->end=d::WindowBoundary::UNBOUNDED_FOLLOWING;
+                for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
+                window->expressions.push_back(std::move(value));
+            }
+            window->children.push_back(std::move(children[0].root));root=std::move(window);
         } else if(node.kind==LocalNodeKind::Aggregate) {
             d::vector<d::unique_ptr<d::Expression>> aggregates;
             d::vector<d::unique_ptr<d::Expression>> groups;
             for (const auto &e : node.expressions) groups.push_back(expression(e, children));
             for (const auto &aggregate : node.aggregates) {
-                const char *name = aggregate.kind == LocalAggregateKind::Average ? "avg" : aggregate.kind == LocalAggregateKind::StddevSamp ? "stddev_samp" : aggregate.kind == LocalAggregateKind::Sum ? "sum" :
-                    aggregate.kind == LocalAggregateKind::Min ? "min" : aggregate.kind == LocalAggregateKind::Max ? "max" :
-                    aggregate.kind == LocalAggregateKind::CountStar ? "count_star" : "count";
-                d::vector<d::unique_ptr<d::Expression>> args;
-                if (aggregate.argument) {
-                    auto argument = expression(*aggregate.argument, children);
-                    if(aggregate.kind==LocalAggregateKind::StddevSamp)
-                        argument=d::BoundCastExpression::AddCastToType(*connection_.context,std::move(argument),d::LogicalType::DOUBLE);
-                    if (aggregate.kind == LocalAggregateKind::Sum)
-                        argument = d::BoundCastExpression::AddCastToType(*connection_.context, std::move(argument),
-                            type(sum_type((*aggregate.argument)->type)));
-                    args.push_back(std::move(argument));
-                }
-                d::vector<d::LogicalType> types;
-                for (const auto &arg : args) types.push_back(arg->return_type);
-                connection_.context->RunFunctionInTransaction([&] {
-                    auto &entry = d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(*connection_.context, "system", "main", name);
-                    auto function = entry.functions.GetFunctionByArguments(*connection_.context, types);
-                    aggregates.push_back(d::FunctionBinder(*connection_.context).BindAggregateFunction(function, std::move(args),nullptr,aggregate.distinct?d::AggregateType::DISTINCT:d::AggregateType::NON_DISTINCT));
-                });
+                aggregates.push_back(bound_aggregate(aggregate,children));
             }
             auto aggregate = d::make_uniq<d::LogicalAggregate>(binder_->GenerateTableIndex(), binder_->GenerateTableIndex(), std::move(aggregates));
             aggregate->groups = std::move(groups); aggregate->children.push_back(std::move(children[0].root)); root = std::move(aggregate);

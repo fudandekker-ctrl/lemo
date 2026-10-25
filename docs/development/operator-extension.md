@@ -60,3 +60,7 @@ PG 的 LEFT ... IS NULL 可能已变成 ANTI/RIGHT_ANTI；按其行语义翻译�
 ## 集合运算实例
 
 LocalPlan v6 追加四种 INTERSECT/EXCEPT 语义，保留公共节点而由 Worker 原生后端实现局部算法。PG 17.4 flagged Append 仅属于初始物理描述，adapter 必须恢复语义左右、移除比较域中的 flag，不能把其排序/标记当作 cspark 集合定义。完整域先双 Gather；RDD/ExecutionPlan 对不完整读取明确拒绝。现有测试扩展版本/Schema、真实多分区 NULL/重复/双空、DECIMAL/DATE/text、持久计划 roundtrip，以及 `test_pg_resident.py --case set-operations`（原始权限/类型前置用例仍保留）。详见[实际交付](../work-items/architecture-evolution.md#set-operations-slice)。
+
+## 整分区窗口实例
+
+WindowAggregate 是单输入、保留全部 child 字段并追加聚合结果的节点，不能把分区键表达式当作输出表达式。当前以 v7 沿用原字段布局，窗口 frame 固定为无序完整分区；新语义不复用普通 Aggregate 的收缩输出契约。公共聚合结果校验、Worker 函数绑定分别提取为真正有两个调用者的辅助函数。PG winref 仅在 adapter 完成关联，master 先 Gather，RDD/保存计划检查完整读取，新增形状不直接套旧 AQE。新增测试入口 `test_pg_resident.py --case window-aggregate`；原始 Q12 fixture 保持 manifest 摘要和来源类型，用非空合成行证明结果，不能只靠空结果验收。

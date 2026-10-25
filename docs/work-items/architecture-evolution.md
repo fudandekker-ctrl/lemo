@@ -364,3 +364,27 @@ manifest、99 条 SQL 摘要、24 个 source_mapping 和 runner 与前批完全�
 **收尾证据：** 最终复核将未知协议版本负例从已合法的 v6 改为 v7，单独 local_plan 1/1（1.32 秒）通过；运行时制品保持原摘要。冻结 358 项输入仅更新这两项测试源/测试二进制摘要，之前清单保留对照；99 条验收使用的 cspark/PG module 与最终摘要一致。manifest、全部 SQL 摘要、24 个 source_mapping 和 runner 与上批完全相同，来源类型/文件与严格比较未改。模块边界（213 文件）、Python 语法、文档链接和差异检查通过，Ninja 未发现零依赖对象；无 bootstrap 故障。验证限 macOS ARM64、单机双 Worker，不证明性能、Linux 新路径、混合版本或物理多机。
 
 唯一汇总 [summary.json](../../runs/set-operations-validation/summary.json)，默认完整 [99 条报告](../../runs/set-operations-tpcds-final/report.json)，[最终输入摘要](../../runs/set-operations-validation/validated-inputs.json)。聚焦 `focused-final.log`、负例更新 `protocol-test-final.log`、resident `resident-final.log`、开发真实失败 `focused.log` 与构建日志均在 `runs/set-operations-validation/`。同一最终制品仅将原始 Q88 上限延长至 180 秒，60.02 秒 bag_equal；累计 45 条已验证正确，默认条件分数仍为 44/99。见 [Q88 延长报告](../../runs/set-operations-q88-extended/report.json)。当前集合算子先保证完整域，尚无分布式 Hash 集合或相关 AQE；剩余子查询、窗口/GROUPING 等独立能力按后续切片推进，共享计算继续暂缓。
+
+<a id="whole-partition-window"></a>
+## 整分区聚合窗口切片
+
+2026-10-25，基线 `a10710a`，默认 20 秒原始 TPC-DS 44/99、Q88 延长后累计 45 条正确。用户授权继续补剩余 case 的算子，原始 SQL/来源类型不变，主要跑 case，不跑重型全回归；共享计算暂缓，本地提交、不推送。
+
+**选择与固定机制：** Q12/Q20/Q98 首次门禁为窗口，实际需求为无窗口排序的整分区 SUM。对照 Spark v4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` [WindowExecBase](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExecBase.scala) 的保留 child/追加结果、AllTuples/ClusteredDistribution，以及 [WindowEvaluatorFactoryBase](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowEvaluatorFactoryBase.scala) 的完整 frame 分支。C++ 先实现整分区 SUM/COUNT/COUNT(*)/MIN/MAX，不因同名 Window 类开放排名或移动 frame。固定 DuckDB v1.4.3 `bind_window_expression.cpp`、`bound_window_expression.hpp` 和 LogicalWindow 为任务内绑定与执行依据。
+
+**实现：** LocalPlan v7 追加 WindowAggregate，沿原字段布局声明分区表达式和聚合，Schema 严格保留 child 前缀再追加结果。公共聚合结果校验、Worker 聚合绑定提取为普通聚合/窗口共同使用的辅助函数；旧分组聚合类型、NUMERIC SUM、distinct/AVG/STDDEV 路径含义不变。PG 分析期/计划期同时校验 frame，无排序默认 RANGE 与显式整分区可接，ROWS 到 CURRENT ROW、EXCLUDE 等明确拒绝。PG winref 留在私有 ABI 关联结果，所属校验和重复结果收集后转公共字段；嵌套聚合参数 OID 改变时重解 WindowFunc 函数签名，Describe/Portal 仍用统一推导。C++ 计划版本只升不降。
+
+master 对有键/无键均先 Gather 单任务，RDD/保存计划拒绝不完整 Narrow/Shuffle 和多任务全局计算；原字段身份沿关系绑定和 RDD 来源保留，分区表达式不冒充投影、结果列不继承原值域身份。窗口清除 PG 实现排序属性，实际 SQL ORDER BY/LIMIT 在原语义消费处恢复。没有新计划/调度/物化 producer、业务 SQL 回退或 AQE 扩展。
+
+**开发验证与实际失败：** 首轮 focused 4/4（30.52 秒），新增六个真实 Worker 场景：全局/单键/多键 × 非空/空输入，来源强制多分区与重复文件，NULL 分区、全 NULL 组、DECIMAL/text/DATE，SUM/COUNT/MIN/MAX、保留重复行及空输入零行；同时验证直接字段关联、保存计划 roundtrip、篡改 Gather 拒绝。PG ABI 增补结果去重、类型与错误窗口所属拒绝；协议增补 v7/旧版本、child Schema、聚合/frame 拒绝，未知版本负例同步 v8。
+
+首轮 resident 未进入窗口 SQL，因测试引用未纳入仓库的 `scripts/tpcds/queries/q12.sql` 停止（测试 fixture 包装缺口，不是 bootstrap 或引擎语义失败）。已从固定原始 SQL 逐字节补 fixture，验证 manifest 摘要，不修改原 SQL。修复后 resident 专项通过；最终代码/测试收敛后 focused 4/4（28.88 秒）及 `--case window-aggregate` 再次通过，含 13 条合成 SQL、原始 Q12、6 条明确拒绝，并保留既有 Q19/Q96 与类型前置用例。原始 Q12 非空 fixture 两行比值 80/20，所有来源字段类型沿原 manifest；同时覆盖多个窗口所属、嵌套 SUM/AVG 后再窗口、命名窗口、分支排序/LIMIT、全 NULL、COUNT 类型和无排序显式完整 ROWS。未降低浮点比较规则。
+
+原始 Q12/Q20/Q98 的开发执行全部 ordered_equal，最终原始 99 条在默认 20 秒条件下 **47/99 精确一致**，较 `a10710a` 新增 Q12/Q20/Q98，无回退，最初 18 条全部保留；48 条接受，51 条明确拒绝，唯一执行失败为 Q88 statement_timeout，mismatch 0。未跑重型 CTest/完整 resident 生命周期、独立 frontend/metadata，未做新窗口 SIGKILL 恢复；roundtrip 不冒充恢复故障验证。按键分布窗口、窗口排序/排名/滑动边界、FILTER/DISTINCT/AVG/STDDEV 窗口和相关 AQE、GROUPING/零输入、表达式/关联子查询仍未实现。共享计算和物化 CTE 继续暂缓。
+
+
+**最终证据：** manifest、全部 99 条 SQL 摘要、24 个 source_mapping 和 runner 与前批一致；新 Q12 测试 fixture 同样通过原 manifest 摘要校验。359 项相关运行/测试/构建输入验收后复核无变动，包含新增 fixture。模块边界（213 文件）、Python 语法、本地链接、差异与 Ninja 头依赖预检通过，无 bootstrap 故障；验证限 macOS ARM64 单机双 Worker，不证明 Linux 新路径、混合版本、物理多机或性能。初次 fixture 缺失和修复均保留，不计为引擎语义失败。
+
+剩余首次门禁：business shape 19、物化/不安全 CTE 14、内部执行参数 9、未开放窗口函数 6、有序/非完整 frame 1、query scope 1、GROUPING 1。首次失败会遮住更深缺口，不能把该统计当完整算子列表；整分区 AVG 等窗口聚合与排名/有序 frame 是不同后续切片。共享计算继续暂缓，零输入及子查询契约维持明确拒绝。
+
+唯一汇总 [summary.json](../../runs/window-aggregate-validation/summary.json)，默认完整 [99 条报告](../../runs/window-aggregate-tpcds-final/report.json)，[冻结输入](../../runs/window-aggregate-validation/validated-inputs.json)。最终聚焦 `focused-final.log`、resident `resident-final.log`、开发 fixture 失败 `resident.log`、预检及构建日志均在 `runs/window-aggregate-validation/`。同一最终制品将原始 Q88 上限单独延长至 180 秒，60.20 秒 bag_equal；累计 48 条已验证正确，默认条件仍为 47/99。见 [Q88 延长报告](../../runs/window-aggregate-q88-extended/report.json)。本批未跑重型全回归和新窗口故障恢复，不声明全仓库通过；标准设计与协议记录目标/实现，测试记录只证明上述范围。

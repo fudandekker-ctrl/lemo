@@ -110,6 +110,23 @@ void expression(const Expression &e, const std::vector<const Schema *> &inputs, 
     default: require(false, "unknown expression");
     }
 }
+void aggregate_result(const ColumnField &field,const LocalAggregate &a,const std::vector<const Schema *> &inputs,uint32_t version) {
+    require(bool(a.argument) == (a.kind != LocalAggregateKind::CountStar), "aggregate argument arity");
+    require(a.kind!=LocalAggregateKind::Average || version>=4,"AVG requires v4");
+    require((!a.distinct && a.kind!=LocalAggregateKind::StddevSamp) || version>=3,"aggregate requires v3");
+    require(!a.distinct || a.kind==LocalAggregateKind::Count,"DISTINCT is supported only for COUNT(expression)");
+    if (a.argument) expression(*a.argument, inputs,0,version);
+    if (a.kind == LocalAggregateKind::Count || a.kind == LocalAggregateKind::CountStar)
+        require(field.type == DataType{} && !field.nullable, "COUNT result schema");
+    else if (a.kind == LocalAggregateKind::StddevSamp || a.kind == LocalAggregateKind::Average)
+        require(numeric((*a.argument)->type) && field.type==DataType{TypeKind::Double} && field.nullable,"STDDEV_SAMP result schema");
+    else if (a.kind == LocalAggregateKind::Sum)
+        require(field.type == sum_type((*a.argument)->type) && field.nullable, "SUM result schema");
+    else {
+        require(a.kind == LocalAggregateKind::Min || a.kind == LocalAggregateKind::Max, "unknown aggregate");
+        require(field.type == (*a.argument)->type && field.nullable, "MIN/MAX result schema");
+    }
+}
 void output_expression(const ColumnField &field, const Expression &e) {
     require(field.type == e->type && (field.nullable || !e->nullable), "output expression schema mismatch");
 }
@@ -119,6 +136,7 @@ void validate_local_expression(const Expression &e, const std::vector<const Sche
 }
 OperatorContract operator_contract(LocalNodeKind kind) {
     switch(kind) {
+    case LocalNodeKind::WindowAggregate:return {"window_aggregate",1,1,OperatorScope::Global};
     case LocalNodeKind::Input:return {"input",0,0,OperatorScope::Source};
     case LocalNodeKind::Intersect:case LocalNodeKind::IntersectAll:case LocalNodeKind::Except:case LocalNodeKind::ExceptAll:return {"set_operation",2,2,OperatorScope::Global};
     case LocalNodeKind::Filter:return {"filter",1,1,OperatorScope::Partition};
@@ -149,7 +167,7 @@ std::optional<std::pair<Expression,Expression>> equi_join_keys(const Expression 
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 6, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 7, "unsupported version");
     require(!plan.inputs.empty() && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -208,7 +226,7 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
                     };retained(e);
                 }
             }
-            if (node.kind != LocalNodeKind::Aggregate) require(node.aggregates.empty(), "aggregates on non-aggregate node");
+            if (node.kind != LocalNodeKind::Aggregate && node.kind!=LocalNodeKind::WindowAggregate) require(node.aggregates.empty(), "aggregates on non-aggregate node");
             switch (node.kind) {
             case LocalNodeKind::Sort: case LocalNodeKind::Limit:
                 require(!node.predicate && node.expressions.empty() && node.schema==*inputs[0],"sort/limit schema contract");
@@ -232,27 +250,23 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
                 require(inputs.size() >= 2 && !node.predicate && node.expressions.empty(), "union contract");
                 for (const auto *schema : inputs) require(*schema == node.schema, "union schema");
                 break;
+            case LocalNodeKind::WindowAggregate:
+                require(plan.version>=7 && !node.predicate && !node.aggregates.empty() &&
+                    node.schema.size()==inputs[0]->size()+node.aggregates.size(),"whole-partition window contract");
+                require(std::equal(inputs[0]->begin(),inputs[0]->end(),node.schema.begin()),"window must retain child fields");
+                for(size_t i=0;i<node.aggregates.size();++i){
+                    const auto &a=node.aggregates[i];
+                    require(!a.distinct && (a.kind==LocalAggregateKind::Sum || a.kind==LocalAggregateKind::Count || a.kind==LocalAggregateKind::CountStar || a.kind==LocalAggregateKind::Min || a.kind==LocalAggregateKind::Max),"unsupported window aggregate");
+                    aggregate_result(node.schema[inputs[0]->size()+i],a,inputs,plan.version);
+                }
+                break;
             case LocalNodeKind::Aggregate:
                 require(inputs.size() == 1 && !node.predicate && (!node.aggregates.empty() || !node.expressions.empty()) &&
                     node.schema.size() == node.expressions.size() + node.aggregates.size(), "aggregate contract");
                 for (size_t i = 0; i < node.expressions.size(); ++i) output_expression(node.schema[i], node.expressions[i]);
                 for (size_t i = 0; i < node.aggregates.size(); ++i) {
                     const auto &a = node.aggregates[i]; const auto &field = node.schema[node.expressions.size() + i];
-                    require(bool(a.argument) == (a.kind != LocalAggregateKind::CountStar), "aggregate argument arity");
-                    require(a.kind!=LocalAggregateKind::Average || plan.version>=4,"AVG requires v4");
-                    require((!a.distinct && a.kind!=LocalAggregateKind::StddevSamp) || plan.version>=3,"aggregate requires v3");
-                    require(!a.distinct || a.kind==LocalAggregateKind::Count,"DISTINCT is supported only for COUNT(expression)");
-                    if (a.argument) expression(*a.argument, inputs,0,plan.version);
-                    if (a.kind == LocalAggregateKind::Count || a.kind == LocalAggregateKind::CountStar)
-                        require(field.type == DataType{} && !field.nullable, "COUNT result schema");
-                    else if (a.kind == LocalAggregateKind::StddevSamp || a.kind == LocalAggregateKind::Average)
-                        require(numeric((*a.argument)->type) && field.type==DataType{TypeKind::Double} && field.nullable,"STDDEV_SAMP result schema");
-                    else if (a.kind == LocalAggregateKind::Sum)
-                        require(field.type == sum_type((*a.argument)->type) && field.nullable, "SUM result schema");
-                    else {
-                        require(a.kind == LocalAggregateKind::Min || a.kind == LocalAggregateKind::Max, "unknown aggregate");
-                        require(field.type == (*a.argument)->type && field.nullable, "MIN/MAX result schema");
-                    }
+                    aggregate_result(field,a,inputs,plan.version);
                 }
                 break;
             default: require(false, "unknown node kind");

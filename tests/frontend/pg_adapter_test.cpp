@@ -45,6 +45,18 @@ int main(){
         Handle aggregate(cspark_pg_adapt(&q,&error),cspark_pg_plan_free);check(bool(aggregate),error.message);
         auto aggregated=decode_bound_plan(cspark_pg_plan_wire(aggregate.get()));check(aggregated.format_version==2 && aggregated.nodes.back().aggregates.size()==2,"aggregate deduplication");
         check(cspark_pg_field(aggregate.get(),1,&field) && field.type==1 && field.precision==38 && field.scale==0,"SUM adopted schema");
+        {
+            uint32_t child[]={1};CsparkPgExpr win{CSPARK_PG_WINDOW,1,1,0,1,"sum",sum_args};
+            CsparkPgOutput targets[]={{"id",&id},{"total",&win},{"same_total",&win}};
+            CsparkPgOperator ops[2]{};ops[0].id=1;ops[0].kind=CSPARK_PG_OP_INPUT;ops[0].source=1;
+            ops[1].id=2;ops[1].kind=CSPARK_PG_OP_WINDOW_AGGREGATE;ops[1].children=1;ops[1].child_ids=child;
+            ops[1].outputs=3;ops[1].target=targets;ops[1].window_ref=1;
+            CsparkPgGraph graph{1,2,2,bindings,aliases,ops};Handle owned(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(bool(owned),error.message);
+            const auto window=decode_bound_plan(cspark_pg_plan_wire(owned.get()));const auto &g=window.graph->operators;
+            check(g.version==7 && g.nodes[g.nodes.size()-2].kind==LocalNodeKind::WindowAggregate && g.nodes[g.nodes.size()-2].aggregates.size()==1,"window output association/deduplication");
+            check(g.nodes.back().schema[1].type==DataType{TypeKind::Decimal,38,0},"window SUM result type");
+            ops[1].window_ref=2;Handle bad(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(!bad,"window from a different scope accepted");
+        }
         // Two references to one source stay distinct relations, with no physical paths.
         const CsparkPgExpr *join_args[]={&id,&right};CsparkPgExpr join{CSPARK_PG_COMPARE,2,0,0,2,"=",join_args};
         CsparkPgOutput joined_outputs[]={{"left_id",&id},{"right_id",&right}};

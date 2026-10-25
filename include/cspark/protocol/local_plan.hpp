@@ -7,7 +7,7 @@
 namespace cspark {
 // A fragment is independent of files, Attempts and placement. Column references
 // use the child ordinal as relation_id and the child's stable field ID.
-enum class LocalNodeKind { Input, Filter, Project, Aggregate, InnerJoin, UnionAll, Sort, Limit, NestedLoopJoin, LeftJoin, RightJoin, FullJoin, LeftAntiJoin, RightAntiJoin, Intersect, IntersectAll, Except, ExceptAll };
+enum class LocalNodeKind { Input, Filter, Project, Aggregate, InnerJoin, UnionAll, Sort, Limit, NestedLoopJoin, LeftJoin, RightJoin, FullJoin, LeftAntiJoin, RightAntiJoin, Intersect, IntersectAll, Except, ExceptAll, WindowAggregate };
 enum class OperatorScope { Source, Partition, Keyed, Global };
 struct OperatorContract {
     const char *name;
@@ -39,7 +39,9 @@ struct LocalPlanNode {
     Schema schema;
     std::optional<Expression> predicate;
     // Project/Join: output expressions; Aggregate: grouping expressions followed
-    // by aggregates, in schema order. Filter/UnionAll preserve the input schema.
+    // by aggregates, in schema order. WindowAggregate: expressions are partition
+    // keys, and aggregates append to the complete child Schema (whole frame).
+    // Filter/UnionAll preserve the input schema.
     std::vector<Expression> expressions;
     std::vector<LocalAggregate> aggregates;
     std::vector<LocalSortKey> sort_keys;

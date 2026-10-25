@@ -109,3 +109,7 @@ LocalPlan v5 接 LEFT/RIGHT/FULL 和 PG 生成的左右 Anti；Query 的 IN/NOT 
 ## INTERSECT / EXCEPT 增量
 
 后续 LocalPlan v6 已接通 INTERSECT/EXCEPT 的 DISTINCT 与 ALL，覆盖来源绑定及已有算子范围的分支。类型协商沿用 UNION 共同类型；PG SetOperationStmt 的比较元数据对 ALL 也刷新。PG 17.4 SetOp 的标记 Append 和可选实现 Sort 在 C adapter 内解析，按 0/1 还原语义左右；比较域不带 junk flag，父节点所需原位置以类型化 NULL 占位。C++ 分支投影统一类型/可空性、位置身份；master 决定完整域，Worker 使用原生集合运算。旧章节的拒绝表是当时范围；当前契约见[标准设计](README.md#set-operations-slice)和[验证记录](../work-items/architecture-evolution.md#set-operations-slice)。
+
+## 整分区窗口增量
+
+LocalPlan v7 WindowAggregate 接无排序整分区 SUM/COUNT/MIN/MAX。PG WindowFunc 在私有 ABI 中携带 winref，由所属 WindowAgg 收集结果并映射为公共追加列；聚合参数先按子节点字段定型，公共计划不携带 PG 窗口身份。分析期/计划期同时拒绝排名、有序/移动 frame、EXCLUDE/FILTER 及未开放窗口聚合。默认无排序 RANGE 是整分区，ROWS 到 CURRENT ROW 不是。窗口输出保留完整 child Schema，最终 Project/Describe/Portal 使用统一类型与 NULL 规则；PG 实现排序不能当作窗口结果顺序。见[标准设计](README.md#whole-partition-window)与[验收](../work-items/architecture-evolution.md#whole-partition-window)。

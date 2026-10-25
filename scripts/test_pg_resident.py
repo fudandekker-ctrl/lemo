@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['outer-joins','set-operations'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['outer-joins','set-operations','window-aggregate'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -81,6 +81,10 @@ def main():
         db.execute("INSERT INTO web_sales(ws_sold_date_sk,ws_item_sk,ws_sold_time_sk,ws_ext_sales_price) VALUES (1002,1002,102,10.25),(1002,1002,102,10.25),(1002,1002,102,NULL)")
         db.execute("INSERT INTO catalog_sales(cs_sold_date_sk,cs_item_sk,cs_sold_time_sk,cs_ext_sales_price) VALUES (1002,1002,102,20.50)")
         db.execute("INSERT INTO store_sales(ss_sold_date_sk,ss_item_sk,ss_sold_time_sk,ss_ext_sales_price) VALUES (1002,1002,102,1.25)")
+        # Nonempty original Q12 rows retain every pinned source column type.
+        db.execute("INSERT INTO date_dim(d_date_sk,d_date) VALUES (1003,DATE '1999-03-01')")
+        db.execute("INSERT INTO item(i_item_sk,i_item_id,i_item_desc,i_category,i_class,i_current_price) VALUES (1003,'win1','one','Books','class',12.34),(1004,'win2','two','Books','class',23.45)")
+        db.execute("INSERT INTO web_sales(ws_sold_date_sk,ws_item_sk,ws_ext_sales_price) VALUES (1003,1003,10.00),(1003,1003,10.00),(1003,1004,5.00),(1003,1004,NULL)")
         floating_file=root/'floating.parquet'
         db.execute('CREATE TABLE floating AS SELECT v AS value FROM (VALUES (1.5::DOUBLE),(-2.5::DOUBLE),(NULL::DOUBLE)) t(v)')
         db.execute('COPY floating TO '+literal(floating_file)+' (FORMAT PARQUET)')
@@ -146,6 +150,43 @@ def main():
         (root/'q19.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q19)+')')[0][0])
         (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+        window_queries=[
+            'SELECT id,price,sum(price) OVER () AS total,count(price) OVER () AS nonnull,count(*) OVER () AS rows FROM business.money ORDER BY id',
+            'SELECT id,label,day,sum(amount) OVER (PARTITION BY label) AS total,count(*) OVER (PARTITION BY label) AS rows,min(day) OVER (PARTITION BY label) AS first_day,max(label) OVER (PARTITION BY label) AS last_label FROM business.items ORDER BY id',
+            'SELECT id,sum(amount) OVER (PARTITION BY label,active) AS total FROM business.items ORDER BY id',
+            "SELECT id,sum(amount) OVER (PARTITION BY COALESCE(label,'missing')) AS total FROM business.items ORDER BY id",
+            'SELECT id,sum(price) OVER () AS total FROM business.money WHERE id<0 ORDER BY id',
+            'SELECT id,sum(price) OVER () AS total,count(price) OVER () AS nonnull FROM business.money WHERE id=3 ORDER BY id',
+            'SELECT id,sum(price) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS total FROM business.money ORDER BY id',
+            'SELECT id,sum(price) OVER w AS total,count(*) OVER w AS rows FROM business.money WINDOW w AS (PARTITION BY id) ORDER BY id',
+            'SELECT id,sum(price) OVER () AS total,sum(price) OVER (PARTITION BY id) AS subtotal FROM business.money ORDER BY id',
+            'SELECT id,total FROM (SELECT id,sum(price) OVER () AS total FROM business.money ORDER BY id DESC LIMIT 2) s WHERE total>0 ORDER BY id',
+            'SELECT id,sum(price) OVER () AS total,sum(price) OVER ()+1 AS more FROM business.money ORDER BY id',
+            'SELECT id,sum(total) OVER () AS total FROM (SELECT id,sum(price) AS total FROM business.money GROUP BY id) s ORDER BY id',
+            'SELECT id,sum(mean) OVER () AS total FROM (SELECT id,avg(price) AS mean FROM business.money GROUP BY id) s ORDER BY id',
+        ]
+        q12_path=ROOT/'scripts/tpcds/queries/q12.sql';assert hashlib.sha256(q12_path.read_bytes()).hexdigest()==pin['query_sha256']['q12.sql']
+        window_queries.append(q12_path.read_text())
+        for sql in window_queries:
+            oracle=sql.replace('business.money','money').replace('business.items',"read_parquet("+literal(typed)+")")
+            expected=db.execute(oracle).fetchall();actual=query(sql)
+            assert len(actual)==len(expected),(sql,actual,expected)
+            for observed,wanted in zip(actual,expected):
+                assert len(observed)==len(wanted),(sql,actual,expected)
+                for got,value in zip(observed,wanted):
+                    assert (got is None if value is None else float(got)==value if isinstance(value,float) else got==(format(value,'f') if isinstance(value,Decimal) else str(value))),(sql,actual,expected)
+        assert len(actual)==2 and [float(row[-1]) for row in actual]==[80.0,20.0]
+        for sql in [
+            'SELECT sum(price) OVER (ORDER BY id) FROM business.money',
+            'SELECT sum(price) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM business.money',
+            'SELECT sum(price) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW) FROM business.money',
+            'SELECT rank() OVER (ORDER BY id) FROM business.money',
+            'SELECT avg(price) OVER () FROM business.money',
+            'SELECT sum(price) FILTER (WHERE id=1) OVER () FROM business.money',
+        ]:failed(sql,'0A000')
+        if args.case=='window-aggregate':
+            print('PASS focused resident whole-partition windows: SUM/COUNT/MIN/MAX, NULL/empty/duplicates, nested scopes, frames and original nonempty Q12',root);return
+
         set_queries=[]
         for operation in ['INTERSECT','INTERSECT ALL','EXCEPT','EXCEPT ALL']:
             for left,right in [

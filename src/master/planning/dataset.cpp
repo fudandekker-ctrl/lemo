@@ -97,7 +97,7 @@ std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan
     // boundaries only when equality of its grouping key implies the same hash
     // bucket. Reject pre-aggregation projections/re-keying and global aggregates.
     for (const auto &node : fragment.nodes) {
-        if (node.kind == LocalNodeKind::InnerJoin || node.kind == LocalNodeKind::UnionAll || node.kind==LocalNodeKind::Intersect || node.kind==LocalNodeKind::IntersectAll || node.kind==LocalNodeKind::Except || node.kind==LocalNodeKind::ExceptAll || node.kind == LocalNodeKind::NestedLoopJoin || node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::LeftAntiJoin || node.kind==LocalNodeKind::RightAntiJoin) return {};
+        if (node.kind == LocalNodeKind::InnerJoin || node.kind == LocalNodeKind::UnionAll || node.kind==LocalNodeKind::Intersect || node.kind==LocalNodeKind::IntersectAll || node.kind==LocalNodeKind::Except || node.kind==LocalNodeKind::ExceptAll || node.kind==LocalNodeKind::WindowAggregate || node.kind == LocalNodeKind::NestedLoopJoin || node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::LeftAntiJoin || node.kind==LocalNodeKind::RightAntiJoin) return {};
         if (node.kind != LocalNodeKind::Aggregate) continue;
         if (!shuffled || node.expressions.size() != 1 || node.expressions[0]->kind != ExpressionKind::Column ||
             node.expressions[0]->column_id != exchange->key_field) return {};
@@ -194,7 +194,7 @@ std::optional<JoinReadProof> join_read_proof(const ExecutionPlan &plan, uint32_t
         stage->local_plan->inputs.size() != 2 || stage->local_plan->outputs.size() != 1) return {};
     const LocalPlanNode *join = nullptr;
     for (const auto &node : stage->local_plan->nodes) {
-        if (node.kind == LocalNodeKind::UnionAll || node.kind==LocalNodeKind::Intersect || node.kind==LocalNodeKind::IntersectAll || node.kind==LocalNodeKind::Except || node.kind==LocalNodeKind::ExceptAll || node.kind == LocalNodeKind::NestedLoopJoin || node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::LeftAntiJoin || node.kind==LocalNodeKind::RightAntiJoin) return {};
+        if (node.kind == LocalNodeKind::UnionAll || node.kind==LocalNodeKind::Intersect || node.kind==LocalNodeKind::IntersectAll || node.kind==LocalNodeKind::Except || node.kind==LocalNodeKind::ExceptAll || node.kind==LocalNodeKind::WindowAggregate || node.kind == LocalNodeKind::NestedLoopJoin || node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::LeftAntiJoin || node.kind==LocalNodeKind::RightAntiJoin) return {};
         if (node.kind == LocalNodeKind::InnerJoin) { if (join) return {}; join = &node; }
     }
     if (!join || !join->predicate || (*join->predicate)->kind != ExpressionKind::Compare || (*join->predicate)->name != "=") return {};

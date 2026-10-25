@@ -148,3 +148,16 @@ inline cspark::BoundPlan relational_set_fixture(cspark::LocalNodeKind kind) {
     LocalPlanNode set;set.id=3;set.kind=kind;set.children={1,2};set.schema=schema;
     g.operators.nodes={left,right,set};g.operators.outputs={{0,3,true}};validate_bound_plan(plan);return plan;
 }
+
+inline cspark::BoundPlan relational_window_fixture(unsigned partition) {
+    using namespace cspark;
+    auto plan=relational_set_fixture(LocalNodeKind::Intersect);auto &g=*plan.graph;
+    g.sources.resize(1);g.operators.version=7;g.operators.inputs.resize(1);g.operators.nodes.erase(g.operators.nodes.begin()+1);
+    const auto source=g.operators.nodes[0].schema;auto &n=g.operators.nodes.back();n.kind=LocalNodeKind::WindowAggregate;n.children={1};
+    const auto col=[&](size_t i){const auto &f=source[i];return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,f.type,f.nullable,0,f.id,{},f.name,0,{}});};
+    if(partition==1)n.expressions={col(0)};
+    if(partition==2)n.expressions={col(0),col(2)};
+    n.schema.insert(n.schema.end(),{{4,"total",{TypeKind::Decimal,38,2},true},{5,"nonnull",{},false},{6,"rows",{},false},{7,"earliest",{TypeKind::Date},true},{8,"last_key",{TypeKind::Varchar},true}});
+    n.aggregates={{LocalAggregateKind::Sum,col(1),false},{LocalAggregateKind::Count,col(1),false},{LocalAggregateKind::CountStar,{},false},{LocalAggregateKind::Min,col(2),false},{LocalAggregateKind::Max,col(0),false}};
+    validate_bound_plan(plan);return plan;
+}

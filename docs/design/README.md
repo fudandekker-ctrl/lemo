@@ -380,6 +380,17 @@ Q72 的 DATE±INTEGER 天数采用 [Spark DateAdd/DateSub](https://github.com/ap
 
 PG 17.4 的 SetOp 为带来源标记的 Append，可选择 Hash/Sort 并交换 INTERSECT 分支；adapter 校验两侧标记、恢复语义左右和输出位置，移除集合比较域中的标记，保留父节点所需的隐藏槽占位。分析期比较元数据随公共类型更新，分支 LIMIT 内部先执行，再统一类型；外层排序/LIMIT 重新建立，SetOp 本身不承诺顺序。零输入、物化 CTE 和共享计算仍暂缓。能力与验证见[本批交付](../work-items/architecture-evolution.md#set-operations-slice)。
 
+<a id="whole-partition-window"></a>
+### 整分区聚合窗口
+
+按固定 Spark v4.0.1 [WindowExecBase](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExecBase.scala) 与 [WindowEvaluatorFactoryBase](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowEvaluatorFactoryBase.scala)，窗口保留子节点行并追加结果；完整 frame 的聚合值按逻辑分区重复输出，而不是收缩为 GROUP BY 行。无分区键需要 AllTuples，有键需要同分区聚集，局部排序和 frame 算法由任务内后端承担。
+
+当前 LocalPlan v7 追加单输入 WindowAggregate，expressions 仅为分区键，aggregates 为 SUM/COUNT/COUNT(*)/MIN/MAX，Schema 前缀严格等于完整 child Schema，其后依次追加结果字段。公共节点明确表示无 ORDER BY、整分区 frame；不借空 sort_keys 表示任意 frame。NULL 分区键归为同组，重复输入逐行保留；空输入不产生窗口行，COUNT 结果非空 BIGINT，其余按现有聚合类型/NULL 规则。原字段身份沿关系绑定与 RDD 来源证明保留，分区表达式不能被当作输出投影，新增值也不能继承任意源字段分布。
+
+PG adapter 校验分析期和计划期 frame，接受无排序的默认 RANGE 以及显式整分区 frame；ROWS 到 CURRENT ROW 不等价于整分区，明确拒绝。PG WindowAgg 的 winref 仅在私有 ABI 中完成所属窗口和结果映射；重复使用同一结果不重复添加窗口状态，后续 Project 使用追加字段。嵌套窗口与原聚合输出的类型由 converter 统一推导，PG 内建函数签名随参数 OID 变化重解；Describe/Portal 保持共同结果 Schema。
+
+master 初版对有键和无键都 Gather 到单任务，RDD/保存计划校验完整读取与单一结果域，尚未实现按键分布窗口或对应 AQE。Worker 以固定 DuckDB v1.4.3 的 LogicalWindow/BoundWindowExpression、UNBOUNDED PRECEDING–UNBOUNDED FOLLOWING 创建原生窗口，复用普通聚合绑定与公共结果校验；不生成业务 SQL，不复制 Spark 本地 frame 执行器。窗口自身不继承 PG 实现排序，最终及内层 ORDER BY/LIMIT 按原属性链建立。排名、ORDER BY frame、滑动边界、EXCLUDE、窗口 FILTER/DISTINCT/AVG/STDDEV 仍未开放，共享计算和物化 CTE 继续暂缓。实际验证见[本批记录](../work-items/architecture-evolution.md#whole-partition-window)。
+
 ## 4. compute-master
 
 master 接收自有计划和查询上下文，不重新解析 SQL 或另建一套初始全局优化器。内部保持四个模块：

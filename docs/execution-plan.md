@@ -216,3 +216,7 @@ LocalPlan v5 的 LEFT/左 Anti 初版保留左分区，右侧完整 Broadcast；
 ## 集合运算完整输入域
 
 LocalPlan v6 的 INTERSECT/EXCEPT（含 ALL）先双 Gather 到一个 Task；两侧必须各读完整生产者集合，结果只发布一次。持久计划与 RDD 校验拒绝不完整 Narrow/Shuffle 输入或多个全局计算任务；现有 coalesce/Hash Join AQE 缺少相应证明，保守拒绝这些新节点。沿用原 Snapshot、Attempt、端口与结果发布/恢复机制，未新增状态格式或共享计算。保存计划 roundtrip 和真实 Worker 结果证据见[本批记录](work-items/architecture-evolution.md#set-operations-slice)。
+
+## 整分区窗口完整域
+
+LocalPlan v7 WindowAggregate 先 Gather 全部输入到单 Task，任务内按分区键计算完整 frame 并逐行追加结果。RDD/保存计划拒绝局部分桶、Narrow 替代完整读取或多任务全局计算。原字段前缀身份保留，分区表达式不是输出投影；结果列无原输入身份别名。现有 Hash Join/分组合并 AQE 缺少窗口证明，保守拒绝新形状。沿用原端口、发布与恢复格式；本批 roundtrip 不替代专用故障重放验收。

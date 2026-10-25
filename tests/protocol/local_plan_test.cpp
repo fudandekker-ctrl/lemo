@@ -53,7 +53,7 @@ int main() {
         bool rejected = false;
         try { decode_local_plan(encoded + "trailing"); } catch (const std::exception &) { rejected = true; }
         require(rejected, "trailing wire data accepted");
-        auto version = encoded; version.replace(version.find(" 1"), 2, " 7"); rejected = false;
+        auto version = encoded; version.replace(version.find(" 1"), 2, " 8"); rejected = false;
         try { decode_local_plan(version); } catch (const std::exception &) { rejected = true; }
         require(rejected, "future wire version accepted");
         {
@@ -110,6 +110,19 @@ int main() {
             set.version=5;bool bad=false;try{validate_local_plan(set);}catch(const std::exception &){bad=true;}require(bad,"old version accepted set operation");
             set.version=6;set.nodes.back().children={1};bad=false;try{validate_local_plan(set);}catch(const std::exception &){bad=true;}require(bad,"set arity accepted");
             set.nodes.back().children={1,2};set.nodes.back().schema[0].nullable=false;bad=false;try{validate_local_plan(set);}catch(const std::exception &){bad=true;}require(bad,"set schema mismatch accepted");
+        }
+        {
+            LocalPlan window;window.version=7;Schema schema{{1,"k",{TypeKind::Varchar},true},{2,"v",{},true}};window.inputs={{0,schema}};
+            LocalPlanNode input;input.id=1;input.schema=schema;
+            LocalPlanNode n;n.id=2;n.kind=LocalNodeKind::WindowAggregate;n.children={1};n.schema=schema;n.schema.push_back({3,"total",{TypeKind::Decimal,38,0},true});
+            n.expressions={column(0,schema[0])};n.aggregates={{LocalAggregateKind::Sum,column(0,schema[1]),false}};
+            window.nodes={input,n};window.outputs={{0,2,true}};const auto wire=encode_local_plan(window);
+            require(encode_local_plan(decode_local_plan(wire))==wire,"window wire roundtrip");
+            auto bad=[&](LocalPlan p){bool rejected=false;try{validate_local_plan(p);}catch(const std::exception &){rejected=true;}require(rejected,"invalid whole-partition window accepted");};
+            auto old=window;old.version=6;bad(old);auto changed=window;changed.nodes.back().schema[0].nullable=false;bad(changed);
+            changed=window;changed.nodes.back().aggregates[0].distinct=true;bad(changed);
+            changed=window;changed.nodes.back().sort_keys={{column(0,schema[1]),false,false}};bad(changed);
+            changed=window;changed.nodes.back().aggregates[0].kind=LocalAggregateKind::Average;bad(changed);
         }
         auto ordered=plan;ordered.version=2;
         LocalPlanNode sort;sort.id=60;sort.kind=LocalNodeKind::Sort;sort.children={40};sort.schema=aggregate.schema;

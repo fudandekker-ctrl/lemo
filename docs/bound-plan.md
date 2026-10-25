@@ -131,3 +131,7 @@ Catalog 模式：编译时额外传 `--snapshot trusted-binding.json`，其中�
 ## 后续 LocalPlan v6 能力
 
 外层 BoundPlan v4 不变；v6 追加 Intersect、IntersectAll、Except、ExceptAll。两个子节点须先对齐到完全相同的 Schema，输出保留该 Schema，无谓词、聚合或输出表达式。普通 DISTINCT/UNION 路径仍复用已有算子。全列 NULL-equal、重复次数及完整输入域由[标准设计](design/README.md#set-operations-slice)明确；不引入第二套计划或共享 producer。
+
+## 后续 LocalPlan v7 能力
+
+BoundPlan v4 外层不变，v7 增加 WindowAggregate：一个 child，expressions 为分区键，aggregates 为整分区 SUM/COUNT/COUNT(*)/MIN/MAX；输出 Schema 严格保留 child 前缀，再追加结果。既有版本/节点含义不变，旧版本拒绝新节点。私有 PG winref 不能进入公共字段身份。范围与未开放 frame 见[标准设计](design/README.md#whole-partition-window)。
