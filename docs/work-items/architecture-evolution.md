@@ -576,3 +576,12 @@ resident 新 `--case rank-window` 开发通过，含 13 条合成 SQL、原始 Q
 真实resident `runs/pg-resident-2kl2vzpe/boolean-aggregate-acceptance.json`：单机双Worker、3分区、12条查询，覆盖真假/NULL、全NULL、空输入、分组、DISTINCT、FILTER（含空域）、ROLLUP、Join/HAVING、完整/累计/移动窗口、同spec混合ROW_NUMBER及空帧。Describe三项均OID16；错误INTEGER参数42883、窗口FILTER仍0A000拒绝；错误参数被FILTER排除时正常，未排除的ABS溢出在交付任何行前失败。原始非空Q19/Q96随setup通过，原始99条未复跑，历史78/99及延长Q88累计79不更新。
 
 不宣称一般自定义聚合/UDF、多参数distinct、窗口FILTER/DISTINCT、物理多机或混合版本已实现。标准设计和矩阵已更新，布尔聚合是完整功能切片。
+
+<a id="sql-udf-admission"></a>
+### SQL UDF 准入与求值边界核对（2026-10-26，仅证据/设计）
+
+固定Spark SQLFunctionExpression/EliminateSQLFunctionNode保留函数包装至分析与ACL结束，再执行展开的child；PG17.4 clauses.c:inline_function另检查语言/函数形状、安全调用者、proconfig、ACL、严格NULL参数覆盖、volatility及重复参数成本。当前cspark在standard_planner前validate_scope/owned_expr，用户FuncExpr尚未inline即拒绝；本地路径独立local_guard也拒绝。简单删除门禁不能证明安全内联；提前展开还需保留依赖，验证函数替换/撤权与缓存计划重用。
+
+新增可重放resident `--case sql-udf-contract`；实际 `runs/pg-resident-tey2jqrs/sql-udf-contract.json` 通过。注册IMMUTABLE STRICT加法、IMMUTABLE非strict COALESCE及VOLATILE nextval函数，6条业务/本地调用（含类型化NULL）均0A000且无结果行；pg_sequences确认volatile函数没有消耗序列。原始非空Q19/Q96随setup通过。这个结果证明当前准入缺口及无副作用，不证明函数语义已实现，不更新TPC-DS数字。
+
+不放宽门禁、不增加新执行链或wire。下一实现验收须包含安全函数正例、输出typmod/Describe、严格与非严格NULL、参数使用/重复求值、嵌套与递归、命名空间/ACL、CREATE OR REPLACE/撤权后的缓存失效、错误零交付与持久计划身份；原生C++及Python实现另沿已记录Spark契约推进。仅测试/设计增量，复用前一布尔聚合切片7/7运行时证据，没有重复引擎回归。

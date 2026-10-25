@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -191,6 +191,30 @@ def main():
         (root/'q19.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q19)+')')[0][0])
         (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+        if args.case=='sql-udf-contract':
+            query('CREATE SEQUENCE public.udf_calls')
+            definitions=[
+                "CREATE FUNCTION public.udf_strict(integer) RETURNS integer LANGUAGE SQL IMMUTABLE STRICT AS 'SELECT $1+1'",
+                "CREATE FUNCTION public.udf_null(integer) RETURNS integer LANGUAGE SQL IMMUTABLE AS 'SELECT COALESCE($1,7)'",
+                "CREATE FUNCTION public.udf_volatile(bigint) RETURNS bigint LANGUAGE SQL VOLATILE AS $$SELECT nextval('public.udf_calls')+$1$$",
+            ]
+            for sql in definitions:query(sql)
+            rejected=[
+                'SELECT public.udf_strict(id) FROM business.items',
+                'SELECT public.udf_strict(NULL::INTEGER) FROM business.items',
+                'SELECT public.udf_null(id) FROM business.items',
+                'SELECT public.udf_null(NULL::INTEGER) FROM business.items',
+                'SELECT public.udf_volatile(amount) FROM business.items',
+                'SELECT public.udf_strict(1)',
+            ]
+            for sql in rejected:
+                rows,errors,_,_=client.query(sql)
+                assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
+            # Pre-planner rejection must not execute the volatile function.
+            assert query("SELECT last_value FROM pg_catalog.pg_sequences WHERE schemaname='public' AND sequencename='udf_calls'")==[[None]]
+            (root/'sql-udf-contract.json').write_text(json.dumps({'definitions':definitions,'rejected':rejected,'volatile_sequence_untouched':True,'status':'pre-inline admission gap; no general UDF implementation'},indent=2)+'\n')
+            print('PASS SQL UDF pre-inline rejection evidence; no rows and no volatile side effect',flush=True)
+            return
         if args.case=='boolean-aggregate':
             boolean_queries=[
                 'SELECT BOOL_AND(active),BOOL_OR(active),EVERY(active),COUNT(active) FROM business.items',

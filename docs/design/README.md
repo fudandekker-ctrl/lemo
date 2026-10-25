@@ -1158,7 +1158,7 @@ Shuffle 文件读取应同时限制节点总并发和来源端点并发，并原
 <a id="udf-contract-next"></a>
 ### UDF 对照与最小迁移契约（设计，尚未实现）
 
-2026-10-26 用户确认按固定Spark机制对照迁移，无需再选择UDF类别；以下顺序为实现切片安排，注册、NULL/确定性、实现身份和Worker验证逐项对齐。现阶段仍是设计，不能把此确认写成运行能力。
+2026-10-26 用户确认按固定Spark机制对照迁移，无需再选择UDF类别；以下顺序为实现切片安排，注册、NULL/确定性、实现身份和Worker验证逐项对齐。注册/展开方案仍是设计；当前拒绝门禁已有真实专项，不把用户确认或反例通过写成UDF运行能力。
 
 固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的依据：
 
@@ -1170,7 +1170,7 @@ Shuffle 文件读取应同时限制节点总并发和来源端点并发，并原
 
 原生 C++ UDF 对照 Spark 原生语言 UDF 的表达式与注册机制迁移，不能直接序列化函数指针。最小可评审接口应包含稳定函数名/实现版本摘要、精确参数与结果类型、逐参数 NULL 接收策略、结果 nullable、deterministic/stateful、错误及取消行为。计划只携带解析后的身份与类型；Worker 执行前核对注册表和实现摘要，未知/不匹配拒绝；恢复重放也必须固定同一实现。每 Task 的有状态实例不得跨 Task 共享。第一批可研究静态链接注册表，动态库分发、环境管理、隔离和 Python 执行分别核对 Spark 源码后再定，不偷偷添加旁路调度或更换执行内核。
 
-验收至少覆盖命名空间/权限、同名重载/替换、参数数量/类型、NULL 与 nullable 违约、确定性与求值次数、嵌套调用、错误发生在发布前、未知 Worker 实现及持久计划重放。当前仅完成源码对照和设计；SQL UDF 安全内联的实际行为、原生注册器、分发/隔离/Python 均未验证或实现。
+验收至少覆盖命名空间/权限、同名重载/替换、参数数量/类型、NULL 与 nullable 违约、确定性与求值次数、嵌套调用、错误发生在发布前、未知 Worker 实现及持久计划重放。当前仅完成源码对照和设计；SQL UDF在PG inline前拒绝的实际门禁已专项复现，见[记录](../work-items/architecture-evolution.md#sql-udf-admission)；安全内联开放、原生注册器、分发/隔离/Python仍未实现。
 
 ### DISTINCT 聚合增量 v17
 
@@ -1233,3 +1233,5 @@ Float与整数的公共数值类型为Float，与Double或Decimal为Double；Flo
 固定Spark [boolAggregates.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/aggregate/boolAggregates.scala) 的BoolAnd/BoolOr是RuntimeReplaceableAggregate，分别替换为Min/Max。PG保持函数OID、BOOLEAN参数和结果至优化后；adapter仅将pg_catalog BOOL_AND/EVERY、BOOL_OR的自有描述映射成Min、Max。未知namespace和错误类型仍拒绝，不重写PG Aggref的OID。BOOL_AND/EVERY忽略NULL取最小布尔值，BOOL_OR取最大；全NULL/空输入均NULL，空组域不消失。
 
 LocalAggregate Min/Max原已支持BOOLEAN，沿现有wire、Partial/Merge、完整组DISTINCT、typed CASE FILTER、GroupingSets和窗口，不新增类型/节点/版本。窗口FILTER/DISTINCT继续按既有边界拒绝；EVERY仅是PG入口别名，不宣称新增Spark函数名。版本不变是因为执行契约已有完整表达能力，不代表通用用户聚合函数开放。专项验证见最新切片记录。
+
+UDF实现前核对（2026-10-26）：cspark_pg_plan_business先validate_scope/owned_expr再调用standard_planner，因此安全SQL用户函数也在PG inline前被拒绝；本地兼容路径另有local_guard门禁。PG17.4 clauses.c:inline_function会检查SQL语言、security invoker、无proconfig/集合返回/递归、ACL、单个无来源SELECT、声明volatility、严格NULL参数覆盖和参数重复求值代价。不能简单将用户FuncExpr放进普通cast分支，也不能用eval_const_expressions先执行用户函数来“验证”。若提前展开，还必须证明CachedPlanSource及持久计划在CREATE OR REPLACE/权限变更后不会继续使用失效实现。下一实现需保留PG函数依赖/权限至分析结束，先交付可复现的替换/撤权与重复求值测试，再开放表达式UDF；这属于现有PG编译职责，不需要新执行器。

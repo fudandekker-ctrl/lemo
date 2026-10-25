@@ -120,3 +120,5 @@ LocalPlan v21 SMALLINT纵向类型已完成，受影响范围11/11（72.13秒）
 LocalPlan v22 REAL/FLOAT32纵向类型完成：受影响11/11（75.65秒），真实resident 10条组合与7组binary参数通过，见[记录](../work-items/architecture-evolution.md#float32-v22)。PG OID700、Parquet FLOAT与有限binary32保真；NaN payload不保证，Iceberg写入未开放。原始99历史数字未更新。
 
 布尔聚合BOOL_AND/EVERY、BOOL_OR沿Spark降低为MIN/MAX：受影响7/7（55.17秒），真实resident 12条组合与错误门禁通过，见[记录](../work-items/architecture-evolution.md#boolean-aggregates)。复用既有LocalPlan、Partial/Merge和窗口，不新增协议版本；窗口FILTER/DISTINCT仍拒绝。
+
+SQL UDF准入缺口已实际复现：安全IMMUTABLE函数也在PG inline前拒绝；6条门禁反例均零结果，volatile序列未消耗，见[记录](../work-items/architecture-evolution.md#sql-udf-admission)。这是源码/反例证据，未开放UDF；下一实现须同时保留权限、缓存失效与参数求值契约。
