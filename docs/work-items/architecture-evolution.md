@@ -493,3 +493,12 @@ resident 新 `--case rank-window` 开发通过，含 13 条合成 SQL、原始 Q
 基线 `5b7c77e` 后续：单参数 SUM/AVG/MIN/MAX DISTINCT，允许多个 DISTINCT 域与普通聚合混合，沿已有完整组 Hash/Gather；未实现 Spark Expand 双层分布改写。AVG 保留已有数值类型/DECIMAL分支；所有 distinct 禁止 scalar partial/merge。STDDEV_SAMP DISTINCT 因原类型去重与 DOUBLE 转换顺序尚无契约而拒绝；多参数 COUNT、FILTER/ORDER BY、窗口 DISTINCT 待补。
 
 本批聚焦6/6，46.98秒；新增真实网络完整组 SUM/AVG DISTINCT 和执行计划 roundtrip、v16拒绝及无参 DISTINCT 拒绝。resident 单机双Worker、3分区专项 `runs/pg-resident-7haqt3ib/aggregate-distinct-acceptance.json` 通过非空、NULL/空输入、多DISTINCT域、普通COUNT/SUM、DECIMAL、Join/HAVING/ROLLUP与错误类型/统计DISTINCT拒绝，附带原始非空Q19/Q96通过。未跑重型全仓/原始99条、物理多机或混合版本；不更新历史78/99、Q88延长累计79的验收结论。
+
+<a id="aggregate-filter-case"></a>
+### 聚合 FILTER 兼容降低
+
+基线 `0e97d87` 后续：现有单参数 SUM/COUNT/MIN/MAX/AVG/STDDEV_SAMP 及 COUNT(*) 开放 FILTER，与 v17 支持的 DISTINCT 组合。adapter 导出条件，C++ 转为类型化 CASE 参数，COUNT(*) 使用可空常量1；分组域不变，状态身份包含过滤条件。已有 NULL 忽略语义、partial/merge 与 DISTINCT 完整组规划复用，无新公共协议或调度系统。窗口 FILTER、非确定性函数、多参数/ORDER BY 聚合继续拒绝；不宣称迁移了 Spark AggregateExpression.filter/Expand 的物理实现。
+
+本批聚焦5/5，41.73秒（pg_adapter、typed_execution、bound_plan、frontend、local_plan）；Worker执行代码未改，前一制品 worker_local_plan 证据复用。最终 resident 专项 `runs/pg-resident-i_3an5w6/aggregate-filter-acceptance.json` 单机双Worker/3分区通过：不同过滤条件同参数不串状态、false/UNKNOWN、空组保留、空全局输入、COUNT(*)、DISTINCT、多域、DECIMAL、STDDEV非空/单行NULL、HAVING/ROLLUP，及 ABS整数溢出参数/负长度substring被过滤时不计算、选中时报错。还覆盖前序 DISTINCT 组合与原始非空Q19/Q96。
+
+首轮 `runs/pg-resident-px6zh2rc` 的参考SQL在 DuckDB 解析负整数CAST时先发生越界，未到对应引擎断言；将此边界改为显式PG整数括号表达式与已知总和253，并通过后续专项。没有为此改变引擎语义或原始TPC-DS比较规则。未运行重型全仓、原始99条、真实多机、窗口FILTER及非确定性UDF。

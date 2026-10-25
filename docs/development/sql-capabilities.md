@@ -18,9 +18,9 @@
 | 正则、填充、分割、连接数组、格式化 | expressions/regexpExpressions.scala、stringExpressions.scala | 尚未开放 | 先核对 PG/Spark/DuckDB Unicode、正则语法及 NULL 差异 |
 | 数学/日期提取、时间戳运算 | expressions/mathExpressions.scala、datetimeExpressions.scala | 白名单外拒绝；DATE 按天运算已有 | 分域补齐、溢出/时区/非有限值测试 |
 | SUM/COUNT/MIN/MAX/AVG/STDDEV_SAMP | expressions/aggregate/ | 已接 partial/merge 或完整组；精度和空组有既定契约 | typed_execution、resident；继续多表达式组合 |
-| COUNT DISTINCT 单表达式 | expressions/aggregate/Count.scala、optimizer/RewriteDistinctAggregates.scala | 完整组原生 distinct | v17 已接 SUM/AVG/MIN/MAX DISTINCT 与多个单参数 distinct 域；[本批聚焦及resident通过](../work-items/architecture-evolution.md#distinct-aggregates-v17)；多列 COUNT、FILTER、统计 distinct 域待补 |
+| COUNT DISTINCT 单表达式 | expressions/aggregate/Count.scala、optimizer/RewriteDistinctAggregates.scala | 完整组原生 distinct | v17 已接 SUM/AVG/MIN/MAX DISTINCT 与多个单参数 distinct 域；[本批聚焦及resident通过](../work-items/architecture-evolution.md#distinct-aggregates-v17)；多列 COUNT、统计 distinct 域待补；聚合 FILTER 已通过[本批验收](../work-items/architecture-evolution.md#aggregate-filter-case) |
 | GROUP BY/ROLLUP/CUBE/GROUPING SETS/GROUPING | analysis/Analyzer.scala (ResolveGroupingAnalytics)、expressions/grouping.scala | v12 显式分组集，完整输入 Gather | 分组空输入、重复集、真实 NULL 与合成 NULL 已有专项；后续分布优化需证明 |
-| GROUP 聚合 FILTER、布尔/统计聚合 | expressions/aggregate/ | 尚未贯通一般 FILTER/其他聚合 | 独立契约、协议、partial 合法性及空/NULL 反例 |
+| GROUP 聚合 FILTER、布尔/统计聚合 | expressions/aggregate/ | 现有聚合 FILTER 通过 typed CASE 降低，聚焦及resident专项通过；其他聚合未开放 | FILTER保留组域和错误分支验证通过；布尔/其他统计聚合仍待独立契约 |
 | DISTINCT、UNION、INTERSECT/EXCEPT ALL/DISTINCT | optimizer/ReplaceOperators.scala | 已有关系节点及完整输入执行 | resident set-operations；多列 NULL/重复和表达式组合继续扩展 |
 | 全局 Sort、Limit/Offset | plans/physical/partitioning.scala；Spark SQL execution/SortExec.scala | Gather 单任务，方向/NULL 明确 | typed_execution、resident；分布 TopN、局部/全局顺序满足尚待补 |
 | Inner/Outer/Anti/Semi/Mark、非等值 Nested Loop | expressions/predicates.scala；Spark SQL execution/joins/ | 有界已实现，Mark 保留三值逻辑，Nested Loop 右广播 | typed_execution 与 resident 各专项；一般多键分布选择、代价规则仍待演进 |
@@ -34,7 +34,7 @@
 ## 批次顺序与闭环要求
 
 1. 文本函数 v16：schema/版本/错误及真实 resident 组合验证已完成，见[交付记录](../work-items/architecture-evolution.md#text-functions-v16)。
-2. 聚合增量：v17 单参数 SUM/AVG/MIN/MAX DISTINCT 已通过聚焦6/6与resident组合专项；FILTER 与 distinct 多参数分别核对 Spark 改写，不以 DuckDB 能算替代 master 契约。
+2. 聚合增量：v17 单参数 SUM/AVG/MIN/MAX DISTINCT 已通过聚焦6/6与resident组合专项；现有聚合 FILTER 也已闭环；distinct 多参数与统计去重域继续核对 Spark 改写，不以 DuckDB 能算替代 master 契约。
 3. 窗口组合及偏移帧：先明确排序、peer、边界、NULL、空帧与完整输入要求，再推进。
 4. 逐类型补齐与常用数学/日期函数：每个类型覆盖全链路；不批量放行未知函数。
 5. 分布 Sort/TopN、多键 Join 与属性满足：必须有分区/排序正确性证明，保持 Dataset/RDD/AQE 职责。

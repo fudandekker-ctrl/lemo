@@ -1175,3 +1175,9 @@ Shuffle 文件读取应同时限制节点总并发和来源端点并发，并原
 v17 沿已有 Aggregate/GroupingSets 的 distinct 标志开放单参数 SUM/AVG/MIN/MAX DISTINCT，保持 COUNT DISTINCT v3 兼容。Spark 固定源码 [RewriteDistinctAggregates.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/RewriteDistinctAggregates.scala) 将多个 DISTINCT 域隔离再聚合；cspark 当前使用既有完整组 Hash/Gather 输入并在 Worker 独立维护原生 DISTINCT 域，尚未移植该 Expand 分布优化。所有 distinct 聚合仍禁止 scalar partial/merge，不能相加分区 ndv/sum 代替全组去重。AVG 非 DECIMAL 沿既有 SUM/COUNT 展开并对两状态应用同一 DISTINCT，DECIMAL 用原生 Average；类型与空组语义不变。
 
 STDDEV_SAMP DISTINCT 暂不开放：既有 Worker 在统计前转 DOUBLE，对超出精确浮点表示的整数/DECIMAL 可能先丢失 DISTINCT 身份。应先在原类型上形成独立去重域再统计，不能仅放开标志。多参数 COUNT、聚合 FILTER/ORDER BY 和 DISTINCT 窗口不由 v17 自动开放。
+
+### 聚合 FILTER 的兼容转换
+
+FILTER 是聚合局部条件，不能变成输入关系 WHERE，否则会删除结果分组并影响同节点的其他聚合。固定 Spark 的 RewriteDistinctAggregates 保留不同聚合域及其条件；cspark 本批针对现有忽略 NULL 的单参数聚合，将 `F(x) FILTER (WHERE p)` 转为 `F(CASE WHEN p THEN x ELSE typed NULL END)`，`COUNT(*)` 转为 `COUNT(CASE WHEN p THEN 1 ELSE NULL END)`。这是 adapter 到既有 C++ 表达式的兼容降低，不宣称已移植 Spark 原生 AggregateExpression.filter 或 Expand 改写。Worker 执行原生 CASE，false/UNKNOWN 分支不计算 x；普通聚合的 partial/merge、DISTINCT 完整组与现有类型规则保持不变。过滤条件必须进入状态身份，不能把参数相同而 FILTER 不同的聚合合并。
+
+无新增公共节点、wire 字段或协议版本；已有协议能完整表达降低后的 CASE。BOOL 条件、类型化 NULL、空输入/空组、不同 FILTER/DISTINCT 域、HAVING/GroupingSets 与被过滤掉的错误参数必须验证。一般窗口 FILTER、ORDER BY 聚合、多参数及非确定性 UDF 尚未因此开放。

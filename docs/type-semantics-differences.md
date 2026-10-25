@@ -133,3 +133,7 @@ LEFT/RIGHT 的负数参数沿 PG/DuckDB 去掉另一端相应字符，和 Spark 
 ## v17 DISTINCT 聚合
 
 SUM/AVG/MIN/MAX DISTINCT 接单个现有类型表达式，NULL 不作为非空值累计；全 NULL/空输入的全局 SUM/AVG/MIN/MAX 为 NULL，COUNT DISTINCT 为 0。分组输入没有行时不凭空生成组；GroupingSets 使用其既有空集规则。不同 DISTINCT 参数域彼此独立，普通 SUM/COUNT 仍保留重复。类型沿既有聚合规则，AVG 输出 DOUBLE；浮点累加顺序不保证跨实现逐位相同。STDDEV_SAMP DISTINCT、COUNT 多参数、FILTER/ORDER BY 及 DISTINCT 窗口仍未开放。
+
+## 聚合 FILTER 增量
+
+现有单参数 SUM/COUNT/MIN/MAX/AVG/STDDEV_SAMP 与 COUNT(*) 支持 FILTER；DISTINCT 沿 v17 的函数范围。条件为 false 或 NULL 的行不贡献值，也不计算该聚合的参数；但该行仍属于原分组。过滤后空组 COUNT 为0、其他聚合为NULL。不同聚合条件互不影响，COUNT(*) 不依赖任意来源列的 NULL。窗口 FILTER、ORDER BY 聚合及 STDDEV_SAMP DISTINCT 仍拒绝。用 typed CASE 降低，所有可接受表达式仍属于既有确定性白名单。

@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -183,7 +183,7 @@ def main():
         (root/'q19.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q19)+')')[0][0])
         (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
-        if args.case=='aggregate-distinct':
+        if args.case in ('aggregate-distinct','aggregate-filter'):
             distinct_queries=[
                 'SELECT SUM(DISTINCT LENGTH(label)) AS s,AVG(DISTINCT LENGTH(label)) AS a,MIN(DISTINCT label) AS lo,MAX(DISTINCT label) AS hi,COUNT(DISTINCT label) AS c,COUNT(*) AS n,SUM(LENGTH(label)) AS total FROM business.items',
                 'SELECT active,SUM(DISTINCT id) AS s,AVG(DISTINCT id) AS a,COUNT(DISTINCT label) AS l,COUNT(DISTINCT LENGTH(label)) AS n FROM business.items GROUP BY active ORDER BY active NULLS LAST',
@@ -198,6 +198,20 @@ def main():
                 'SELECT a.active,SUM(DISTINCT b.id) AS s,AVG(DISTINCT LENGTH(b.label)) AS a,COUNT(*) AS n FROM business.items a JOIN business.items b ON a.label=b.label GROUP BY a.active HAVING SUM(DISTINCT b.id)>0 ORDER BY a.active NULLS LAST',
                 'SELECT active,SUM(DISTINCT LENGTH(label)) AS s,COUNT(DISTINCT label) AS n,GROUPING(active) AS g FROM business.items GROUP BY ROLLUP(active) ORDER BY g,active NULLS LAST',
             ])
+            if args.case=='aggregate-filter':
+                distinct_queries.extend([
+                    'SELECT COUNT(*) FILTER(WHERE active) AS t,COUNT(*) FILTER(WHERE NOT active) AS f,COUNT(*) FILTER(WHERE active IS NULL) AS z,SUM(id) FILTER(WHERE id<10) AS a,SUM(id) FILTER(WHERE id>10) AS b,SUM(id) AS total FROM business.items',
+                    'SELECT active,COUNT(*) FILTER(WHERE id<0) AS n,SUM(id) FILTER(WHERE id<0) AS s,AVG(id) FILTER(WHERE NULL) AS a FROM business.items GROUP BY active ORDER BY active NULLS LAST',
+                    'SELECT COUNT(label) FILTER(WHERE active) AS n,COUNT(DISTINCT label) FILTER(WHERE NOT active) AS d,SUM(DISTINCT LENGTH(label)) FILTER(WHERE active) AS s,AVG(DISTINCT LENGTH(label)) FILTER(WHERE NOT active) AS a FROM business.items',
+                    'SELECT SUM(price) FILTER(WHERE id=1) AS s,AVG(DISTINCT price) FILTER(WHERE id>1) AS a,MIN(price) FILTER(WHERE id>1) AS lo,MAX(price) FILTER(WHERE id<0) AS hi FROM business.money',
+                    'SELECT active,COUNT(*) FILTER(WHERE active) AS n,SUM(id) FILTER(WHERE active) AS s,GROUPING(active) AS g FROM business.items GROUP BY ROLLUP(active) HAVING COUNT(*) FILTER(WHERE active)>=0 ORDER BY g,active NULLS LAST',
+                    'SELECT COUNT(*) FILTER(WHERE active) AS n,SUM(id) FILTER(WHERE active) AS s FROM business.items WHERE id<0',
+                    'SELECT STDDEV_SAMP(id) FILTER(WHERE id<3) AS s,STDDEV_SAMP(id) FILTER(WHERE id=1) AS single FROM business.items',
+                ])
+                assert query('SELECT SUM(ABS(CASE WHEN id=0 THEN (-2147483648)::INTEGER ELSE id END)) FILTER(WHERE id>0) AS s FROM business.items')==[['253']]
+                assert query('SELECT COUNT(SUBSTRING(label,1,-id)) FILTER(WHERE id<0) AS n FROM business.items')==[['0']]
+                rows,errors,_,_=client.query('SELECT COUNT(SUBSTRING(label,1,-id)) FILTER(WHERE id>0) AS n FROM business.items')
+                assert errors and 'negative substring length' in errors[0]['M'],(rows,errors)
             for sql in distinct_queries:
                 expected=db.execute(sql.replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money')).fetchall()
                 actual=query(sql);assert len(actual)==len(expected),(sql,actual,expected)
@@ -208,8 +222,8 @@ def main():
                         elif isinstance(reference,(int,float,Decimal)):assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
                         else:assert value==str(reference),(sql,value,reference)
             failed('SELECT STDDEV_SAMP(DISTINCT id) FROM business.items','0A000')
-            (root/'aggregate-distinct-acceptance.json').write_text(json.dumps({'queries':distinct_queries,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'null_empty_duplicates':True},indent=2)+'\n')
-            print('PASS complete-group DISTINCT SUM/AVG/MIN/MAX and mixed domains, Join/HAVING/ROLLUP',flush=True)
+            (root/(args.case+'-acceptance.json')).write_text(json.dumps({'queries':distinct_queries,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'null_empty_duplicates':True},indent=2)+'\n')
+            print('PASS '+args.case+' complete groups, mixed domains, NULL/empty/error guards, Join/HAVING/ROLLUP',flush=True)
             return
         if args.case=='text-functions':
             db.execute("CREATE MACRO cspark_c_upper(value) AS translate(value,'abcdefghijklmnopqrstuvwxyz','ABCDEFGHIJKLMNOPQRSTUVWXYZ')")

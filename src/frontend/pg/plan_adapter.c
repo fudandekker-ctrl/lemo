@@ -252,13 +252,14 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         Aggref *a=(Aggref *)node;char *name=get_func_name(a->aggfnoid);List *args=NIL;ListCell *cell;
         if(get_func_namespace(a->aggfnoid)!=PG_CATALOG_NAMESPACE || !name ||
             (strcmp(name,"stddev_samp") && strcmp(name,"avg") && strcmp(name,"sum") && strcmp(name,"count") && strcmp(name,"min") && strcmp(name,"max")) ||
-            (a->aggdistinct && (list_length(a->aggdistinct)!=1 || !strcmp(name,"stddev_samp"))) || a->aggorder || a->aggfilter || a->aggsplit!=AGGSPLIT_SIMPLE)cspark_pg_unsupported("unsupported aggregate");
+            (a->aggdistinct && (list_length(a->aggdistinct)!=1 || !strcmp(name,"stddev_samp"))) || a->aggorder || a->aggsplit!=AGGSPLIT_SIMPLE)cspark_pg_unsupported("unsupported aggregate");
         foreach(cell,a->args)args=lappend(args,((TargetEntry *)lfirst(cell))->expr);
         if(a->aggstar){if(strcmp(name,"count") || args)cspark_pg_unsupported("invalid star aggregate");name="count_star";}
         else {Oid t;if(list_length(args)!=1)cspark_pg_unsupported("aggregate requires one expression");t=exprType(linitial(args));
             if((!strcmp(name,"sum") || !strcmp(name,"avg") || !strcmp(name,"stddev_samp")) && t!=INT4OID && t!=INT8OID && t!=NUMERICOID && t!=FLOAT8OID)cspark_pg_unsupported("SUM requires integer or DECIMAL input");
             if((!strcmp(name,"min") || !strcmp(name,"max")) && t!=INT4OID && t!=INT8OID && t!=NUMERICOID && t!=FLOAT8OID && t!=DATEOID && t!=TEXTOID)cspark_pg_unsupported("unsupported MIN/MAX type");}
         if(a->aggdistinct)name=psprintf("%s_distinct",name);
+        if(a->aggfilter){name=psprintf("%s_filtered",name);args=lappend(args,a->aggfilter);}
         out->kind=CSPARK_PG_AGGREGATE;out->value=name;children(out,args,owner,context,depth);
     }else if(IsA(node,CaseExpr)){
         CaseExpr *c=(CaseExpr *)node;List *args=NIL;ListCell *cell;Node *saved=context->case_argument;
