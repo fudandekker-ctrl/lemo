@@ -112,3 +112,34 @@ master 的 `relational_optimizer.cpp` 在物理决策前复制既有 BoundPlan�
 原始 [99 条报告](../../runs/q19-reassociation-final/report.json)：**27/99 精确一致，27 条编译接受且全部执行通过，72 条编译拒绝，0 条结果不一致**，oracle 99/99、来源 24/24。相对前序 26/99 仅新增 Q19，原通过集合全部保留；最初 18/99 基线的 18 条也全部保留。原始 SQL SHA、来源类型、SF=0.01 数据文件与 manifest 摘要保持。Q19 的原数据结果为空；最终真实 PG 非空证据 [q19-acceptance.json](../../runs/pg-resident-57vvry3l/q19-acceptance.json) 使用原 SQL/来源类型、双 Worker/3 分区，返回 `42,brand,43,maker,49.36`，并有独立 9 行 Hash/广播重复/NULL/Unicode/DECIMAL 行袋用例支撑，不能把原数据的空结果单独当作正确性证明。
 
 唯一 Q19 汇总 [q19-summary.json](../../runs/architecture-evolution-validation/q19-summary.json)，最终输入摘要 [q19-validated-inputs.json](../../runs/architecture-evolution-validation/q19-validated-inputs.json)，主日志 [q19-main-final.log](../../runs/architecture-evolution-validation/q19-main-final.log)，故障与场景详细输出 [q19-main-final-details.log](../../runs/architecture-evolution-validation/q19-main-final-details.log)。本次按完整功能边界本地提交、不推送。未改变核心公共契约、PG core、Worker 语义或调度体系；未实现通用 Join 枚举/成本模型、动态 SUBSTRING 的移动证明或共享计算。验证仍限 macOS ARM64、单机 loopback，不能外推物理多机或性能优势。
+
+<a id="join-project-links"></a>
+## Join→Project：逻辑来源关联和输出字段映射（基线 e16e308）
+
+### 目标、实现与范围
+
+按标准设计中 Spark v4.0.1 的输出身份、logicalLink 和逻辑/物理桥接机制推进首个切片，继续 PG 规划→adapter 翻译→cspark 独立优化/规划。新增 master 编译证据，不是第二套计划、调度器或运行物化权威；不改核心公共契约，共享计算继续暂缓。
+
+- `RelationalBinding` 保留优化后关系输出 Schema、关系字段→Dataset 字段映射和直接列输出的来源坐标。Project 别名、重排和裁剪不靠名称或数字 ID 相等推断来源；计算表达式不冒充恒等字段。
+- `StagePlanner` 复用 collect/leaf/build_stage，在实际构造处捕获 RDD 根→片段节点；覆盖融合、输入读取、Narrow 分区副本/UnionAll 和 Task 专属片段，并移除未进入最终计划的临时 Stage 关联。
+- `compile_bound_graph` 沿现有 Dataset→RDD→ExecutionPlan，以 `RDD.dataset_id` 组合逻辑/物理链接；核对 Schema、类型/NULL、端口、字段身份和 Join/Project 直接子输入引用。正常 v4 `lower_bound_plan` 经过该校验，新旧路径计划编码一致。
+- 无逻辑绑定的聚合状态等中间 Dataset 不标最终逻辑节点；每项链接只代表 Task 局部边界，不证明整个关系已完成/可复用。诊断调用可保留 master 编译结果，普通接口校验后释放附带信息；ExecutionPlan/journal 不保存它，AQE 尚不消费它。
+
+### 开发验证与环境
+
+扩展既有 `bound_plan`/`typed_execution`，覆盖 Hash/右广播、融合、重排/别名/裁剪、计算表达式非恒等、DECIMAL(18,2)/NULL、不同编号域、Stage 输出及聚合中间状态。负例含同类型字段交换、真实 Join 表达式串到另一侧（通用 validate_plan 接受而新增来源校验拒绝）、非法 RDD 和缺失输出关联。真实 Worker 检查重复/NULL/残余谓词的精确行袋，以及不均匀 probe 分区的 Task 专属片段。
+
+实际开发失败：首次测试编译漏传 encode_plan 的既有 query_id 参数，修正测试调用；首次聚焦的任务覆盖断言失败，因为纯来源会在一个端口合并文件，没有产生不同片段形状，改用 probe Filter + 五个分片形成不均匀 Narrow 映射，保留原行袋。补齐了读取边界与 UnionAll 组合边界校验，未更改执行语义、等待预算或测试注册。系统 python 缺少 duckdb 的帮助预检失败，改用仓库已有 `.deps/iceberg-tools/bin/python`，未安装/修改依赖。
+
+最终开发聚焦：bound_plan/typed_execution **2/2（9.84 秒）**；pg_bound_plan/pg_relational/pg_aggregation **3/3（39.68 秒）**。构建、模块边界（213 个源码/头文件）及差异检查通过。日志统一在 `runs/relational-links-validation/`，最终回归前冻结 357 个源码/测试/构建及制品摘要。
+
+### 最终验收（2026-10-25）
+
+正常 v4 lowering 和共享 StagePlanner 均有改动，按 docs/testing.md 选择最终制品主完整 CTest 一次，包含真实 PG/Worker、网络故障、AQE 恢复及存储消费者；独立 metadata 按系统集成要求补验。原始 99 条复用 SF=0.01 数据、固定 SQL SHA/来源类型，对比前序 27/99 和最初 18/99。独立 frontend adapter 的源码与构建输入未改，不重新 provision，不将旧证据记作本轮新测试。Linux、物理多机、性能容量和通用 AQE 不在本次验收范围。
+
+
+最终主完整 CTest **68/68（764.30 秒）**，含全部拆分网络/恢复及存储场景；其中 typed_execution 8.73 秒、bound_plan 2.91 秒、pg_resident 76.44 秒。独立 metadata **2/2（1.06 秒）**。唯一[汇总](../../runs/relational-links-validation/summary.json)、[主日志](../../runs/relational-links-validation/main-final.log)、[详细场景日志](../../runs/relational-links-validation/main-final-details.log)与[冻结输入](../../runs/relational-links-validation/validated-inputs.json)保留。最终回归和原始 99 条后 357 个输入/制品摘要复核一致；文档收尾不重复引擎回归。
+
+完整[原始 99 条](../../runs/relational-links-tpcds-final/report.json)：**27/99 精确一致**（25 条 ordered_equal、2 条 bag_equal），27 条编译接受且执行成功，72 条编译拒绝，0 条结果不一致；oracle 99/99、来源映射 24/24。前序 Q19 27/99 集合完全保持，新增 0、回退 0；最初 scalar-functions 的 18 条也全部保留。SQL SHA、来源映射、数据 manifest 与 runner 摘要均与 Q19 制品一致。普通 PG 非空 Q19 断言由本轮 pg_resident 再验，原始 SF=0.01 Q19 空结果不单独充当语义证明。
+
+未改公共 BoundPlan/Task/ExecutionPlan 编码、PG/Worker、恢复日志或有效 Attempt 权威；新增编译关联不等于已完成 AQE 逻辑结果替换，也不是通用表达式血缘。验证限 macOS ARM64 单机 loopback，不外推物理多机/性能。按完整功能边界本地提交，不推送；共享计算、物化 CTE、独立逻辑 AST、属性满足/Exchange 消除和通用 AQE 留在后续范围。

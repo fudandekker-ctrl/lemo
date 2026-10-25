@@ -16,6 +16,8 @@
 
 ## 2. 当前任务与下一步
 
+Join→Project 来源关联切片（基线 `e16e308`，已完成并通过最终验收）：新增 master 编译期 RelationalCompilation，将关系输出/直接输入身份经 Dataset、RDD 来源关联到实际 Stage/Task 片段节点及端口；正常 v4 lower_bound_plan 执行该校验后仍返回原 ExecutionPlan。未改变公共协议/恢复、PG/Worker 或调度契约，未新增共享计算/AQE 规则。最终主完整回归 68/68（764.30 秒）、metadata 2/2（1.06 秒），原始 99 条维持 27/99 精确一致、72 条编译拒绝，前序通过集合及最初 18 条全部保留；357 个冻结输入摘要不变。聚焦测试和边界证据见[唯一实施记录](../work-items/architecture-evolution.md#join-project-links)。下一步仍是属性满足证明与受控物化关联，分别定范围；本切片不意味着通用血缘或运行时逻辑替换已完成。
+
 Spark 源码对照（`f63d1c2` 后续，仅文档）：已按固定 v4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 读取并核对 11 个文件，明确 ExprId/输出重写、logicalLink、EnsureRequirements、QueryStageExec/LogicalQueryStage 与 AQE 再规划链路，见[标准设计](../design/README.md#spark-planning-source-review)。将前序“贯通字段映射”收窄为转换边界的输出身份、物理来源关联和真实物化切点，不先建设全 Task 通用血缘；PG/adapter 职责不变。实现方案待实施，未运行 Spark/cspark 引擎、未新增 TPC-DS 证据，共享计算继续暂缓。
 
 本次职责边界核对（`68644a4`，仅文档）：确认 PG 自行初始规划 → adapter 翻译 → cspark 独立执行前优化/分布规划 → 执行中 AQE → DuckDB 任务内优化。PlannedStmt 入口符合架构，不把 Query 直接导出作为既定目标。当前缺口与首选最小切片见[标准设计](../design/README.md#planning-boundary-next)：保留已有计划存储，在 master 编译期补 Join/Project 的关系输出到 RDD/Stage/片段字段映射；不改运行时代码，方案待实施。当前 build_bound_dataset 只取规划结果的 .graph，已有 bindings 尚未沿正常链路传递。本轮只做文档/源码核对，未新增引擎或 TPC-DS 验证；共享计算继续暂缓。

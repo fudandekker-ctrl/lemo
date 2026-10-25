@@ -183,7 +183,7 @@ PG analyze hook → Query 作用域转换/定型 → PG 初始 PlannedStmt
 | 定义到运行绑定 | [typed_execution.cpp](../../src/plan/typed_execution.cpp) 的 plan_task_spec 选择 Task 覆盖或 Stage 模板；[coordinator.cpp](../../src/master/query/coordinator.cpp) 组织 DAG/调度，并通过 OutputTracker 为生产者引用绑定当前有效输出。Attempt、位置、预留和重试仍属于运行管理，不写回关系定义 |
 | Worker 到 DuckDB | [worker.cpp](../../src/worker/worker.cpp) 的 WorkerNode::execute → [task_execution.cpp](../../src/worker/task_execution.cpp) → [fragment_execution.cpp](../../src/worker/fragment_execution.cpp) → [local_plan.cpp](../../src/worker/local_plan.cpp)；本地构造 DuckDB 逻辑对象后由 [native_plan.cpp](../../src/executor/native_plan.cpp) 的 DuckDBExecutor::query 调用 PendingQuery 执行，输出仍受本任务 Schema、布局与发布契约约束 |
 
-基线梳理发现的关系访问、规则和物理决策/构造混合已通过轻量视图及 master 边界收敛。仍有以下差距：关系图与 Task 片段复用同一 LocalPlan 容器及校验；DatasetOperator 已包含选中的分布要求与 LocalPlan，因而当前 DatasetGraph 不能整体称为纯逻辑计划；关系节点到 Dataset 的编译期映射已显式返回，但到 RDD/Stage 的一般映射仍不完整，后续 Stage 又会融合、克隆和重编号，不存在已验证的端到端通用属性/来源映射。现有 OperatorContract 只声明元数和粗粒度计算域，single 布尔值也不是完整的输出分区/排序属性系统。
+基线梳理发现的关系访问、规则和物理决策/构造混合已通过轻量视图及 master 边界收敛。仍有以下差距：关系图与 Task 片段复用同一 LocalPlan 容器及校验；DatasetOperator 已包含选中的分布要求与 LocalPlan，因而当前 DatasetGraph 不能整体称为纯逻辑计划；关系节点到 Dataset 的编译期映射已显式返回；Join→Project 后续切片沿 RDD 来源和真实片段边界增加编译期关联及字段校验，但仍不是通用属性/来源映射，更不代表已支持运行中逻辑物化叶子的替换。现有 OperatorContract 只声明元数和粗粒度计算域，single 布尔值也不是完整的输出分区/排序属性系统。
 
 <a id="plan-layering-contract"></a>
 #### 3.2.2 三层职责与交接契约
@@ -219,17 +219,17 @@ PG analyze hook → Query 作用域转换/定型 → PG 初始 PlannedStmt
 master 当前在物理选择前执行有界关系规则批次：恒等投影删除、相邻安全投影合并、安全投影上的过滤下推及安全投影列裁剪。另对单消费者的两层 InnerJoin 增加局部重关联：内层缺少等值键、外层存在连接到第三输入的等值条件时，只在两个新 Join 均有合法等值键且受影响表达式可安全移动时替换。中间只穿过直接字段投影，保留完整残余谓词、字段来源及原外层输出 Schema；其余输入子树内部不重排。每次改写校验自有关系图，固定来源和结果 Schema；规则不得跨越 LIMIT 或改变可能失败表达式的求值边界。共享生产者、保守类型不一致及缺少证明的节点保持原图。规则记录与仍成立的恒等别名用于规划诊断，不是运行时物化身份。具体源码、参考与验证见长目标进展；当前不含通用逻辑优化器、多表排列搜索或成本模型。固定前缀 SUBSTRING 的安全证明局限于重关联规则，不取消公共函数或 Worker 的验收标记；动态/负长度、可失败表达式、共享生产者及全局边界保持原图。
 
 <a id="planning-boundary-next"></a>
-#### 当前缺口与下一步最小方案（2026-10-25，只读核对，待实施）
+#### 当前缺口与最小演进方案（2026-10-25）
 
 | 缺口及源码证据 | 影响 | 最小兼容方向 |
 |---|---|---|
 | BoundOperatorGraph::operators 存储 LocalPlan；BoundGraphView 暴露 LocalPlanNode；bound_graph.cpp 复用 validate_local_plan | 关系来源与任务端口的语义依赖调用位置区分，新算子容易被局部校验约束 | 保留共享表达式/Schema/存储及 v4 wire，先明确关系与任务两个入口的校验不变量；有实际新增语义冲突再决定是否拆容器 |
-| RelationalPlanningResult 已返回 bindings/rewrites，但 build_bound_dataset 的 v4 分支只返回 .graph；RDD/Stage 不接收这些映射 | 当前执行可用，但无法通用追踪关系输出经过融合/展开后的物理对应；限制后续属性证明与物化结果关联 | 首选切片：在 master 编译期沿现有降低链保留来源映射，先覆盖已有 Join 与投影，不进入运行协议或改变 Attempt 权威 |
+| 原先 build_bound_dataset 的 v4 分支只返回 .graph；新切片让正常 lower_bound_plan 经 compile_bound_graph 保留并校验 bindings 与实际片段边界 | 编译期边界已接通，原 build_bound_dataset/build_bound_rdds 兼容接口仍仅返回原产物；跨运行时修订/恢复的对应仍缺失 | 保留 master 编译证据返回接口，普通执行完成校验后只返回既有 ExecutionPlan；后续 AQE 关联须单独定范围 |
 | RelationalProperties 只有 Unknown/Single/单键 Hash 与有限 ordering；Join Auto 保守 Hash，其他环节有独立属性表示 | 无通用属性满足、排序传播或 Exchange 消除证明，容易重复交换；当前保守行为不等于错误 | 映射稳定后再选一种已有输入要求补满足证明；证明不足继续原交换，不同时引入成本模型/多键策略搜索 |
 | AQE 有受限合并/广播/倾斜及恢复证明，缺少一般关系输出到已物化子图的对应 | 不能据此宣称任意剩余图再优化 | 延续现有 OutputTracker 与决策恢复；一般关联依赖前述映射，后续单独定范围；共享计算与物化 CTE 继续暂缓 |
 
 **首选切片的交付边界（经下节 Spark 源码对照收窄）：** 先沿用已有存储，为 master 编译期补齐“物理计算来源于哪个关系节点”的关联和边界输出字段映射。通过已有 Join→Project 的 Hash/右广播案例，验证 Dataset/RDD 及实际 Stage 输出切点的对应；不建设覆盖全部 Task 内部表达式的通用血缘系统。复用现有 RDD.dataset_id 和 StagePlanner 的物化切点，不以数字 ID 相等代替语义证明。暂不改变公共 build_bound_dataset 返回契约、BoundPlan/Task wire、持久恢复格式或有效 Attempt 权威；具体内部承载位置实施前核对。完整/部分逻辑子树、片段融合、任务专属片段必须能明确区分；无法证明时标记不支持后续替换。若必须改变核心契约，先记录具体断点、影响和最小替代方案再讨论。
-本节为方案，不是已实现能力。现有 27/99 和完整回归属于 Q19 制品，不能作为该映射切片验收。本次仅更新标准设计和当前状态，核对源码与文档差异，不运行引擎回归。
+本节保存方案边界；Join→Project 后续切片已接入编译期实现，验证状态见后述实施说明及进展记录。原有 27/99 和完整回归属于 Q19 制品，不能自动作为该映射切片验收。
 
 #### 3.2.4 实施验收与本次验证状态
 
@@ -267,13 +267,18 @@ Spark 的 AQE QueryStageExec 是 SQL 物理子图包装，不等于 scheduler.St
 
 **对前节方案的修正：** 优先迁移的是稳定输出身份、改写映射和 logicalLink 式物理来源关联，不是先建设一张覆盖全部 RDD/Stage/Task 的通用字段血缘表。后者不是这组 Spark 源码中支撑 AQE 的主要桥接方式。现有映射缺口成立，但应把关联放在真实转换/输出边界，复用已保留的 dataset_id、物化根和现有运行权威。
 
-**建议实施顺序（均待实施，不因本节自动授权代码改造）：**
+**迁移顺序（首批实现状态见下文，其余待实施）：**
 
 1. 在现有 BoundGraphView/规则及物理构造入口核对输出身份不变量，明确关系来源与 Task 端口的不同校验；保留现有表达式/Schema。
 2. 以已有 Join→Project 做完整纵向切片，保留关系节点到物理产物的来源关联、输出字段映射及真实物化切点。先覆盖 Hash/右广播、别名/裁剪/重排、等类型不同来源、NULL 和片段融合；对任务专属 LocalPlan 不作模板一致假设。仅 master 编译期附带信息，不新增公共 wire 或恢复身份；不增加新 SQL 算子、成本模型或第二套计划/调度。
 3. 再分别选择一种属性满足证明和一种完整物化结果关联补齐；聚合 partial/final 必须单独证明状态与结果的区别。AQE 通用逻辑重规划涉及持久关系身份/恢复契约时先提交证据和方案讨论，共享计算继续暂缓。
 
 验收应同时检查结构关联和实际结果；原始 TPC-DS SQL/来源类型保持，现有 27/99 仅作为旧制品回归基线。源码对照不能替代未来实现后的聚焦测试、范围回归和原始 99 条验收。
+
+**Join→Project 首批实现（基线 e16e308）：** [relational_planning.hpp](../../include/cspark/master/relational_planning.hpp) 的 RelationalBinding 记录输出 Schema、字段坐标及直接列输出的输入身份；计算表达式只有结果字段映射，不伪称输入恒等别名。compile_bound_graph 沿用 plan_bound_graph→plan_rdds，读取 RDD.dataset_id；[compute_graph.cpp](../../src/master/planning/compute_graph.cpp) 的同一个 StagePlanner 在 collect/leaf 时记录 RDD→实际局部节点边界，过滤未进入最终计划的临时 Stage，并分别保留每个 Task 的坐标。模板复用与任务覆盖使用真实片段，Narrow 合并可以有多个副本及 UnionAll 边界。
+
+[relational.cpp](../../src/master/planning/relational.cpp) 组合这些关联并核对 Schema、端口、字段身份以及 Join/Project 的直接子输入引用；同类型相反来源不能仅靠 Schema 相同通过。未对应逻辑绑定的聚合状态等物理中间结果不标逻辑节点。每项关联只代表某个 Task 内的局部值或输入，不能推断整个逻辑关系已物化。正常 lower_bound_plan 的 v4 分支先编译/校验再返回原 ExecutionPlan；需要编译诊断的 master 调用者可保留 RelationalCompilation，普通入口在返回后不持久保留该附带信息。因此本切片没有接入运行时 AQE 重规划、generation/Attempt 绑定或跨恢复逻辑身份，也没有改变公共 wire、PG/Worker、计划编码和调度权威。逻辑/物理仍复用 LocalPlan 存储，后续独立类型演进继续按实际需求处理。当前实现与最终验证统一见[本轮记录](../work-items/architecture-evolution.md#join-project-links)。
+
 
 [sp-logical]: https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/LogicalPlan.scala
 [sp-physical]: https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkPlan.scala

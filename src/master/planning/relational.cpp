@@ -1,7 +1,11 @@
 #include "cspark/master/relational_planning.hpp"
 #include "bound_aggregation.hpp"
 #include "graph_builder.hpp"
+#include "fragment_boundaries.hpp"
 #include <sstream>
+#include <algorithm>
+#include <set>
+#include <tuple>
 
 namespace cspark {
 namespace {
@@ -31,6 +35,33 @@ LocalPlan fragment(const BoundGraphView &view, const LocalPlanNode &node) {
     validate_local_plan(result);
     return result;
 }
+// Stage templates are indexed once even when many tasks share the fragment.
+class FragmentLookup {
+public:
+    explicit FragmentLookup(const ExecutionPlan &plan) {
+        for (const auto &stage : plan.stages) for (const auto &task : stage.tasks) {
+            require(bool(task.local_plan) || bool(stage.local_plan), "relational link requires a typed fragment");
+            const auto *fragment = task.local_plan ? &*task.local_plan : &*stage.local_plan;
+            tasks_.emplace(std::make_pair(stage.id, task.id), fragment);
+            if (!nodes_.count(fragment)) for (const auto &node : fragment->nodes)
+                nodes_[fragment].emplace(node.id, &node);
+        }
+    }
+    const LocalPlan &fragment(const RelationalFragmentLink &link) const {
+        const auto found = tasks_.find({link.stage, link.task});
+        require(found != tasks_.end(), "link refers to missing Stage/Task");
+        return *found->second;
+    }
+    const LocalPlanNode &node(const RelationalFragmentLink &link) const {
+        const auto &nodes = nodes_.at(&fragment(link));
+        const auto found = nodes.find(link.node);
+        require(found != nodes.end(), "link refers to missing fragment node");
+        return *found->second;
+    }
+private:
+    std::map<std::pair<uint32_t,uint32_t>, const LocalPlan *> tasks_;
+    std::map<const LocalPlan *, std::map<uint32_t, const LocalPlanNode *>> nodes_;
+};
 void source_matches(const BoundRelation &relation, const TableDefinition &actual) {
     require(actual.schema == relation.definition.schema, "stale graph source Schema");
     const auto &expected = relation.definition.snapshot;
@@ -134,7 +165,15 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
             dataset = builder.apply(fragment(view, node), std::move(deps)).front();
         }
         require(builder.dataset(dataset).schema == node.schema, "physical lowering changed relational output Schema");
-        RelationalBinding binding; binding.node = id; binding.dataset = dataset;
+        RelationalBinding binding; binding.node = id; binding.dataset = dataset; binding.schema = node.schema;
+        if (node.kind == LocalNodeKind::Project || node.kind == LocalNodeKind::InnerJoin) {
+            for (size_t i = 0; i < node.expressions.size(); ++i) {
+                const auto &e = node.expressions[i];
+                if (e->kind == ExpressionKind::Column)
+                    binding.input_fields.emplace(node.schema[i].id,
+                        RelationalField{node.children.at(e->relation_id), e->column_id});
+            }
+        }
         for (const auto &f : node.schema) binding.fields.emplace(f.id, f.id);
         properties.emplace(id, decision.output); datasets.emplace(id, dataset);
         if (reasons.tellp() < 16000) reasons << "n" << id << ": " << decision.reason << "; ";
@@ -142,5 +181,129 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
     }
     result.graph = builder.finish(datasets.at(view.result())); result.graph.strategy_reason = reasons.str();
     return result;
+}
+
+RelationalCompilation compile_bound_graph(const BoundPlan &plan, const TableCatalog &sources,
+    uint32_t partitions, JoinStrategy strategy, ScanPlanningOptions scan, RelationalOptimizerOptions optimizer) {
+    auto relational = plan_bound_graph(plan, sources, partitions, strategy, optimizer);
+    const auto rdds = plan_rdds(relational.graph, partitions, scan);
+    auto physical = planning_detail::compile_rdd_boundaries(rdds);
+    RelationalCompilation result;
+    result.plan = std::move(physical.plan);
+    result.bindings = std::move(relational.bindings);
+    result.rewrites = std::move(relational.rewrites);
+    result.identity_aliases = std::move(relational.identity_aliases);
+    std::map<uint32_t, const RDD *> rdd_by_id;
+    std::map<uint32_t, const RelationalBinding *> by_dataset;
+    for (const auto &rdd : rdds.rdds) {
+        rdd_by_id.emplace(rdd.id, &rdd);
+        result.rdd_datasets.emplace(rdd.id, rdd.dataset_id);
+    }
+    const FragmentLookup fragments(result.plan);
+    for (const auto &binding : result.bindings) by_dataset.emplace(binding.dataset, &binding);
+    for (const auto &boundary : physical.boundaries) {
+        const auto &rdd = *rdd_by_id.at(boundary.rdd);
+        RelationalFragmentLink link;
+        link.rdd = rdd.id; link.dataset = rdd.dataset_id;
+        link.stage = boundary.stage; link.task = boundary.task; link.node = boundary.node;
+        const auto found = by_dataset.find(rdd.dataset_id);
+        if (found != by_dataset.end()) {
+            const auto &binding = *found->second;
+            require(binding.schema == rdd.schema, "logical link changed RDD output Schema");
+            link.logical_node = binding.node; link.fields = binding.fields;
+        }
+        const auto &fragment = fragments.fragment(link);
+        const auto &node = fragments.node(link);
+        require(node.schema == rdd.schema, "logical link changed fragment Schema");
+        if (node.kind == LocalNodeKind::Input) link.input_port = node.input_port;
+        for (const auto &output : fragment.outputs) if (output.node == link.node) link.output_ports.push_back(output.id);
+        result.links.push_back(std::move(link));
+    }
+    validate_relational_compilation(result);
+    return result;
+}
+
+void validate_relational_compilation(const RelationalCompilation &compilation) {
+    validate_plan(compilation.plan);
+    const FragmentLookup fragments(compilation.plan);
+    std::map<uint32_t, const RelationalBinding *> bindings, by_dataset;
+    for (const auto &binding : compilation.bindings) {
+        require(bindings.emplace(binding.node, &binding).second &&
+            by_dataset.emplace(binding.dataset, &binding).second, "duplicate relational binding");
+        require(binding.fields.size() == binding.schema.size(), "incomplete relational output mapping");
+        for (const auto &field : binding.schema)
+            require(binding.fields.count(field.id), "missing relational field mapping");
+    }
+    for (const auto &binding : compilation.bindings) for (const auto &input : binding.input_fields) {
+        require(binding.fields.count(input.first), "direct output is not a relational field");
+        const auto child = bindings.find(input.second.node);
+        require(child != bindings.end() && child->second->fields.count(input.second.field), "invalid direct input identity");
+    }
+    using Coordinate = std::tuple<uint32_t,uint32_t,uint32_t>;
+    std::map<Coordinate, std::vector<const RelationalFragmentLink *>> at_node;
+    for (const auto &link : compilation.links) at_node[{link.stage,link.task,link.node}].push_back(&link);
+    std::set<std::tuple<uint32_t,uint32_t,uint32_t>> outputs;
+    std::map<const LocalPlanNode *, std::map<uint32_t,size_t>> field_positions;
+    for (const auto &link : compilation.links) {
+        const auto &fragment = fragments.fragment(link);
+        const auto &node = fragments.node(link);
+        const auto rdd = compilation.rdd_datasets.find(link.rdd);
+        require(rdd != compilation.rdd_datasets.end() && rdd->second == link.dataset, "link changes RDD origin");
+        require(link.input_port == (node.kind == LocalNodeKind::Input ? std::optional<uint32_t>(node.input_port) : std::nullopt),
+            "link input port differs from fragment");
+        std::vector<uint32_t> ports;
+        for (const auto &output : fragment.outputs) if (output.node == link.node) ports.push_back(output.id);
+        require(ports == link.output_ports, "link output ports differ from fragment");
+        for (auto port : ports) outputs.emplace(link.stage,link.task,port);
+        if (!link.logical_node) {
+            require(link.fields.empty() && !by_dataset.count(link.dataset), "intermediate output claims or loses logical fields");
+            continue;
+        }
+        const auto found = bindings.find(*link.logical_node);
+        require(found != bindings.end(), "link refers to missing logical node");
+        const auto &binding = *found->second;
+        require(binding.dataset == link.dataset && binding.fields == link.fields, "link changes output field identity");
+        require(binding.schema == node.schema, "link changes output Schema");
+        // Reads retain boundary identity; their computation is in the producer.
+        if (node.kind == LocalNodeKind::Input) continue;
+        if (node.kind == LocalNodeKind::UnionAll && !binding.input_fields.empty()) {
+            // Narrow grouping may concatenate several partition-local copies of
+            // the same relational output, rather than execute the operator here.
+            for (auto child_node : node.children) {
+                const auto child = at_node.find({link.stage,link.task,child_node});
+                require(child != at_node.end() && std::any_of(child->second.begin(),child->second.end(),
+                    [&](const auto *c) { return c->logical_node == link.logical_node && c->fields == link.fields; }),
+                    "combined boundary changes logical output identity");
+            }
+            continue;
+        }
+        // A fused Join and Project can have same-typed columns from opposite
+        // sides. Verify actual expression coordinates, not Schema equality alone.
+        if (!binding.input_fields.empty() && !field_positions.count(&node)) {
+            auto &positions = field_positions[&node];
+            for (size_t i = 0; i < node.schema.size(); ++i) positions.emplace(node.schema[i].id,i);
+        }
+        for (const auto &input : binding.input_fields) {
+            require(node.kind == LocalNodeKind::Project || node.kind == LocalNodeKind::InnerJoin,
+                "direct identity attached to non-projecting boundary");
+            const auto &positions = field_positions.at(&node);
+            const auto field = positions.find(link.fields.at(input.first));
+            require(field != positions.end(), "direct field missing from fragment");
+            const auto &expression = node.expressions.at(field->second);
+            require(expression->kind == ExpressionKind::Column && expression->relation_id < node.children.size(),
+                "direct field became a computed expression");
+            const auto child = at_node.find({link.stage,link.task,node.children[expression->relation_id]});
+            require(child != at_node.end(), "direct field has no child boundary");
+            const auto expected = bindings.at(input.second.node)->fields.at(input.second.field);
+            require(expression->column_id == expected && std::any_of(child->second.begin(),child->second.end(),
+                [&](const auto *c) { return c->logical_node == input.second.node && c->fields.count(input.second.field) &&
+                    c->fields.at(input.second.field) == expression->column_id; }), "direct field changed logical input identity");
+        }
+    }
+    for (const auto &stage : compilation.plan.stages) for (const auto &task : stage.tasks) {
+        const auto &fragment = task.local_plan ? *task.local_plan : *stage.local_plan;
+        for (const auto &output : fragment.outputs)
+            require(outputs.count({stage.id,task.id,output.id}), "missing Stage output boundary");
+    }
 }
 } // namespace cspark

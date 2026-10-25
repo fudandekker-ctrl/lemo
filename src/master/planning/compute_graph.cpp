@@ -1,4 +1,5 @@
 #include "cspark/master/planning.hpp"
+#include "fragment_boundaries.hpp"
 #include <algorithm>
 #include <functional>
 #include <regex>
@@ -23,10 +24,11 @@ struct Fragment {
     LocalPlan plan;
     PlanTask task;
     uint32_t next_node=0;
+    std::set<std::pair<uint32_t,uint32_t>> boundaries;
 };
 class StagePlanner {
 public:
-    explicit StagePlanner(const RDDGraph &graph):graph_(graph) {
+    explicit StagePlanner(const RDDGraph &graph, std::vector<planning_detail::FragmentBoundary> *boundaries=nullptr):graph_(graph),boundaries_(boundaries) {
         for(const auto &dataset:graph.rdds)datasets_.emplace(dataset.id,&dataset);
         for(const auto &op:graph.operators)for(const auto &output:op.outputs)producers_.emplace(output.rdd_id,&op);
         for(const auto &exchange:graph.exchanges)exchanges_.emplace(exchange.id,&exchange);
@@ -45,10 +47,13 @@ public:
         };
         visit(result.stage);
         for(const auto &entry:stages_)if(needed.count(entry.first))plan.stages.push_back(entry.second);
+        if(boundaries_) boundaries_->erase(std::remove_if(boundaries_->begin(),boundaries_->end(),
+            [&](const auto &b){return !needed.count(b.stage);}),boundaries_->end());
         validate_plan(plan); return plan;
     }
 private:
     const RDDGraph &graph_;
+    std::vector<planning_detail::FragmentBoundary> *boundaries_;
     std::map<uint32_t,const RDD *> datasets_;
     std::map<uint32_t,const RDDOperator *> producers_;
     std::map<uint32_t,const RDDExchange *> exchanges_;
@@ -75,7 +80,9 @@ private:
         }
         fragment.task.input_ports.push_back(std::move(read));
         LocalPlanNode node; node.id=fragment.next_node++; node.input_port=port; node.schema=datasets_.at(dataset)->schema;
-        fragment.plan.nodes.push_back(node); return node.id;
+        fragment.plan.nodes.push_back(node);
+        if(boundaries_)fragment.boundaries.emplace(dataset,node.id);
+        return node.id;
     }
     Produced materialize(uint32_t dataset) {
         auto found=materialized_.find(dataset);if(found!=materialized_.end())return found->second;
@@ -112,6 +119,8 @@ private:
             const auto encoded=encode_local_plan(fragment.plan);
             if(!stage.local_plan) {stage.local_plan=fragment.plan;canonical=encoded;}
             else if(canonical!=encoded)fragment.task.local_plan=fragment.plan;
+            if(boundaries_)for(const auto &b:fragment.boundaries)
+                boundaries_->push_back({b.first,stage_id,partition,b.second});
             stage.tasks.push_back(std::move(fragment.task));
         }
         std::map<uint32_t,std::set<uint32_t>> aliases;
@@ -123,6 +132,12 @@ private:
         return {stage_id,0};
     }
     uint32_t collect(uint32_t dataset,const std::vector<uint32_t> &partitions,const RDDOperator *root_op,
+        Fragment &fragment,std::map<std::string,uint32_t> &port_ids,const std::string &path) {
+        const auto node=collect_node(dataset,partitions,root_op,fragment,port_ids,path);
+        if(boundaries_)fragment.boundaries.emplace(dataset,node);
+        return node;
+    }
+    uint32_t collect_node(uint32_t dataset,const std::vector<uint32_t> &partitions,const RDDOperator *root_op,
         Fragment &fragment,std::map<std::string,uint32_t> &port_ids,const std::string &path) {
         const auto &definition=*datasets_.at(dataset);
         if(partitions.empty())return leaf(fragment,port_ids,path+"/empty/"+std::to_string(dataset),dataset,PartitionReadKind::Source,0,{});
@@ -191,5 +206,12 @@ private:
 }
 ExecutionPlan compile_rdd_graph(const RDDGraph &graph) {
     validate_rdd_graph(graph);auto plan=StagePlanner(graph).compile();plan.strategy_reason=graph.strategy_reason;return plan;
+}
+planning_detail::FragmentCompilation planning_detail::compile_rdd_boundaries(const RDDGraph &graph) {
+    validate_rdd_graph(graph);
+    FragmentCompilation result;
+    result.plan=StagePlanner(graph,&result.boundaries).compile();
+    result.plan.strategy_reason=graph.strategy_reason;
+    return result;
 }
 } // namespace cspark

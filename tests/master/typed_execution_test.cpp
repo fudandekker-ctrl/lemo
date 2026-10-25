@@ -197,8 +197,10 @@ int main() {
             for(bool no_rows:{false,true})for(auto strategy:{JoinStrategy::Shuffle,JoinStrategy::BroadcastRight}) {
                 const auto build=no_rows?empty:right;
                 TableCatalog tables{{"left",TableDefinition({left},schema)},{"right",TableDefinition({build},schema)}};
-                const auto chosen=plan_bound_graph(relation,tables,3,strategy);
-                const auto physical=compile_rdd_graph(plan_rdds(chosen.graph,3));size_t hashes=0,broadcasts=0;
+                const auto chosen=compile_bound_graph(relation,tables,3,strategy);
+                const auto &physical=chosen.plan;size_t hashes=0,broadcasts=0;
+                require(chosen.bindings[3].input_fields.at(81)==(RelationalField{3,72}) &&
+                    chosen.bindings[3].input_fields.at(82)==(RelationalField{3,71}),"Join/Project logical output identity changed");
                 for(const auto &stage:physical.stages)for(const auto &e:stage.exchanges){hashes+=e.kind==ExchangeKind::Hash;broadcasts+=e.kind==ExchangeKind::Broadcast;}
                 require(hashes==(strategy==JoinStrategy::Shuffle?2u:0u) && broadcasts==(strategy==JoinStrategy::BroadcastRight?1u:0u),"v4 selected distribution not present in actual Exchanges");
                 const auto expected="SELECT l.v,r.v,l.k FROM read_parquet("+sql_string(left.string())+") l JOIN read_parquet("+sql_string(build.string())+") r ON l.k=r.k AND l.tag=r.tag AND l.v>r.v";
@@ -210,6 +212,27 @@ int main() {
                 const auto result_stage=std::find_if(physical.stages.begin(),physical.stages.end(),[&](const auto &s){return s.id==physical.result_stage;});
                 require(result_stage!=physical.stages.end() && stage_output_schema(*result_stage,physical.result_port)==relation.graph->operators.nodes.back().schema,"v4 final output Schema changed");
             }
+            // Uneven probe partitions produce task-specific fused fragments.
+            std::vector<fs::path> shards;
+            for(unsigned i=0;i<5;++i) {
+                const auto path=root/("link-probe-"+std::to_string(i)+".parquet");
+                db.query("COPY (SELECT k,v,tag FROM (SELECT *,row_number() OVER () n FROM read_parquet("+
+                    sql_string(left.string())+")) WHERE n="+std::to_string(i+1)+") TO "+sql_string(path.string())+" (FORMAT PARQUET)");
+                shards.push_back(path);
+            }
+            TableCatalog split_tables{{"left",TableDefinition(shards,schema)},{"right",TableDefinition({right},schema)}};
+            ScanPlanningOptions split_scan;split_scan.max_partition_bytes=1;split_scan.open_cost_bytes=0;
+            const auto split=compile_bound_graph(relational_partition_join_fixture(),split_tables,3,JoinStrategy::BroadcastRight,split_scan);
+            require(std::any_of(split.plan.stages.begin(),split.plan.stages.end(),[](const auto &stage){
+                return std::any_of(stage.tasks.begin(),stage.tasks.end(),[](const auto &task){return bool(task.local_plan);});
+            }),"uneven probe did not exercise task-specific fragments");
+            NetworkCoordinator split_coordinator(root/"v4-link-task-overrides",{server.endpoint()});
+            const auto split_result=split_coordinator.execute(split.plan);
+            const auto expected="SELECT l.v,r.v,l.k FROM read_parquet("+sql_string(left.string())+") l JOIN read_parquet("+
+                sql_string(right.string())+") r ON l.k=r.k AND l.tag=r.tag AND l.v>r.v";
+            const auto actual="SELECT * FROM read_parquet("+sql_string(split_result.string())+")";
+            require(db.query("("+actual+" EXCEPT ALL "+expected+") UNION ALL ("+expected+" EXCEPT ALL "+actual+")").rows==0,
+                "task-specific provenance changed duplicate/NULL Join results");
             require(encode_bound_plan(relation)==unchanged,"physical alternatives mutated the v4 relation");
         }
 

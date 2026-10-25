@@ -50,6 +50,113 @@ void relational_boundaries() {
     check(select_relational_implementation(sorted,6,{d.output},JoinStrategy::Auto).inputs[0].distribution==DataDistribution::Preserve);
     check(select_relational_implementation(sorted,6,{{}},JoinStrategy::Auto).inputs[0].distribution==DataDistribution::Gather);
 }
+void relational_provenance() {
+    const auto relation = relational_join_fixture();
+    const auto unchanged = encode_bound_plan(relation);
+    const auto schema = relation.graph->sources.front().definition.schema;
+    TableCatalog tables{{"left",TableDefinition({"/tmp/link-l0","/tmp/link-l1","/tmp/link-l2","/tmp/link-l3","/tmp/link-l4"},schema)},
+                        {"right",TableDefinition({"/tmp/link-r"},schema)}};
+    for (auto strategy : {JoinStrategy::Shuffle,JoinStrategy::BroadcastRight}) {
+        const auto compiled = compile_bound_graph(relation,tables,3,strategy);
+        check(compiled.bindings.size()==4 && !compiled.links.empty());
+        check(compiled.bindings[2].input_fields.at(71)==(RelationalField{2,18}));
+        check(compiled.bindings[2].input_fields.at(72)==(RelationalField{1,18}));
+        check(compiled.bindings[3].input_fields.at(81)==(RelationalField{3,72}));
+        check(compiled.bindings[3].input_fields.at(82)==(RelationalField{3,71}));
+        bool fused=false,source_cut=false,project_output=false;
+        for(const auto &link:compiled.links) {
+            check(link.logical_node.has_value());
+            if(link.logical_node==3) {
+                check(link.output_ports.empty()); // Join is fused below Project.
+                fused=true;
+            }
+            if(link.logical_node==4 && !link.output_ports.empty()) {
+                check(link.fields.at(81)==81 && link.fields.at(82)==82);
+                project_output=true;
+            }
+            if(link.input_port)source_cut=true;
+        }
+        check(fused && source_cut && project_output);
+        const auto legacy=compile_rdd_graph(build_bound_rdds(relation,tables,3,strategy));
+        check(encode_plan(compiled.plan,"provenance")==encode_plan(legacy,"provenance"));
+        check(encode_plan(lower_bound_plan(relation,tables,3,strategy),"provenance")==encode_plan(compiled.plan,"provenance"));
+        auto bad=compiled;
+        const auto output=std::find_if(bad.links.begin(),bad.links.end(),[](const auto &link){return link.logical_node==4;});
+        std::swap(output->fields.at(81),output->fields.at(82)); // Same types, distinct identities.
+        rejects([&]{validate_relational_compilation(bad);});
+        bad=compiled;bad.links.front().rdd=UINT32_MAX;
+        rejects([&]{validate_relational_compilation(bad);});
+        bad=compiled;bad.links.clear();
+        rejects([&]{validate_relational_compilation(bad);});
+        bad=compiled;
+        // Change a real fused Join's output to the wrong same-typed input.
+        bool changed=false;
+        for(auto &stage:bad.plan.stages) {
+            auto corrupt=[&](LocalPlan &fragment) {
+                for(auto &node:fragment.nodes)if(node.kind==LocalNodeKind::InnerJoin) {
+                    auto expression=*node.expressions[0];expression.relation_id=0;
+                    node.expressions[0]=std::make_shared<const BoundExpression>(expression);changed=true;
+                }
+            };
+            corrupt(*stage.local_plan);
+            for(auto &task:stage.tasks)if(task.local_plan)corrupt(*task.local_plan);
+        }
+        check(changed);validate_plan(bad.plan); // Generic Schema checks cannot catch provenance.
+        rejects([&]{validate_relational_compilation(bad);});
+    }
+    check(encode_bound_plan(relation)==unchanged);
+    const auto uneven=compile_bound_graph(relational_partition_join_fixture(),tables,3,JoinStrategy::BroadcastRight);
+    check(std::any_of(uneven.plan.stages.begin(),uneven.plan.stages.end(),[](const auto &stage){
+        return std::any_of(stage.tasks.begin(),stage.tasks.end(),[](const auto &task){return bool(task.local_plan);});
+    }));
+    // Optimized aliases/cropping bind to the optimized graph, not stale IDs.
+    auto projected=relation;auto &graph=projected.graph->operators;
+    auto outer=graph.nodes.back();outer.id=5;outer.children={4};outer.schema={{91,"only_build",{},true}};
+    outer.expressions={std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{},true,0,82,{},"build",0,{}})};
+    graph.nodes.push_back(outer);graph.outputs={{0,5,true}};
+    const auto cropped=compile_bound_graph(projected,tables,3,JoinStrategy::Shuffle);
+    check(!cropped.rewrites.empty());validate_relational_compilation(cropped);
+    check(cropped.bindings.back().input_fields.at(91)==(RelationalField{3,71}));
+    auto computed=relation;auto &projection=computed.graph->operators.nodes.back();
+    projection.expressions[1]=arithmetic_expression(ExpressionKind::Add,projection.expressions[1],integer_expression(1));
+    const auto expression_output=compile_bound_graph(computed,tables,3,JoinStrategy::Shuffle);
+    check(expression_output.bindings.back().fields.count(82) && !expression_output.bindings.back().input_fields.count(82));
+    // Mapping preserves full DECIMAL types and nullability without re-inference.
+    auto decimal=relation;
+    const DataType decimal_type{TypeKind::Decimal,18,2};
+    for(auto &source:decimal.graph->sources)source.definition.schema[1].type=decimal_type;
+    for(auto &input:decimal.graph->operators.inputs)input.schema[1].type=decimal_type;
+    std::function<Expression(const Expression &)> decimal_expression=[&](const Expression &e)->Expression {
+        auto copy=*e;
+        if(copy.kind==ExpressionKind::Column && (copy.column_id==18 || copy.column_id==71 || copy.column_id==72))copy.type=decimal_type;
+        copy.children.clear();for(const auto &child:e->children)copy.children.push_back(decimal_expression(child));
+        return std::make_shared<const BoundExpression>(copy);
+    };
+    for(auto &node:decimal.graph->operators.nodes) {
+        for(auto &field:node.schema)if(field.id==18 || field.id==71 || field.id==72 || field.id==81 || field.id==82)field.type=decimal_type;
+        for(auto &e:node.expressions)e=decimal_expression(e);
+        if(node.predicate)node.predicate=decimal_expression(*node.predicate);
+    }
+    auto decimal_tables=tables;for(auto &table:decimal_tables)table.second.schema[1].type=decimal_type;
+    const auto typed=compile_bound_graph(decimal,decimal_tables,3,JoinStrategy::Shuffle);
+    check(typed.bindings.back().schema[0].type==decimal_type && typed.bindings.back().schema[0].nullable);
+
+    // Partial aggregate state must not be labelled as the final logical result.
+    auto aggregated=relation;auto &a=aggregated.graph->operators;
+    LocalPlanNode count;count.id=5;count.kind=LocalNodeKind::Aggregate;count.children={4};
+    count.schema={{91,"n",{},false}};count.aggregates={{LocalAggregateKind::CountStar,{}}};
+    a.nodes.push_back(count);a.outputs={{0,5,true}};
+    const auto partial=compile_bound_graph(aggregated,tables,3,JoinStrategy::Shuffle);
+    check(std::any_of(partial.links.begin(),partial.links.end(),[](const auto &link){
+        return !link.logical_node && !link.output_ports.empty() && link.fields.empty();
+    }));
+    // Renumbered graph coordinates have no numerical correspondence to Dataset IDs.
+    auto renumbered=relation;
+    for(auto &node:renumbered.graph->operators.nodes){node.id+=100;for(auto &child:node.children)child+=100;}
+    renumbered.graph->operators.outputs[0].node+=100;
+    const auto renumbered_plan=compile_bound_graph(renumbered,tables,3,JoinStrategy::Shuffle);
+    check(renumbered_plan.bindings.back().node==104 && renumbered_plan.bindings.back().dataset!=104);
+}
 void relational_rules() {
     auto plan=relational_project_fixture();auto &g=plan.graph->operators;
     auto col=[](const ColumnField &f){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,f.type,f.nullable,0,f.id,{},f.name,0,{}});};
@@ -272,6 +379,7 @@ void scan_grouping() {
 int main() {
     try {
         relational_boundaries();
+        relational_provenance();
         relational_rules();
         join_reassociation();
         scan_grouping();

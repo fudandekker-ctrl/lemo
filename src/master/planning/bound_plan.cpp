@@ -53,6 +53,10 @@ RDDGraph build_bound_rdds(const BoundPlan &p,const TableCatalog &sources,uint32_
     return plan_rdds(build_bound_dataset(p,sources,partitions,strategy,scan),partitions,scan);
 }
 ExecutionPlan lower_bound_plan(const BoundPlan &p,const TableCatalog &sources,uint32_t partitions,JoinStrategy strategy,ScanPlanningOptions scan) {
+    if(p.graph) {
+        validate_bound_plan(p);
+        return compile_bound_graph(p,sources,partitions,strategy,scan).plan;
+    }
     return compile_rdd_graph(build_bound_rdds(p,sources,partitions,strategy,scan));
 }
 } // namespace cspark

@@ -25,10 +25,19 @@ struct RelationalDecision {
 };
 RelationalDecision select_relational_implementation(const BoundGraphView &graph, uint32_t node,
     const std::vector<RelationalProperties> &inputs, JoinStrategy strategy);
+struct RelationalField {
+    uint32_t node = 0, field = 0;
+    bool operator==(const RelationalField &other) const {
+        return node == other.node && field == other.field;
+    }
+};
 struct RelationalBinding {
     uint32_t node = 0, dataset = 0;
     std::map<uint32_t, uint32_t> fields;
     RelationalDecision decision;
+    Schema schema;
+    // Only direct column outputs. Computed expressions are not identity aliases.
+    std::map<uint32_t, RelationalField> input_fields;
 };
 struct RelationalPlanningResult {
     DatasetGraph graph;
@@ -36,6 +45,30 @@ struct RelationalPlanningResult {
     std::vector<RelationalRewrite> rewrites;
     std::map<uint32_t, uint32_t> identity_aliases;
 };
+// A relation may occur at several fused/partition-local boundaries. A missing
+// logical_node denotes an intermediate physical result, not a logical result.
+// Each link describes a partition-local value/read, never whole-relation coverage.
+struct RelationalFragmentLink {
+    uint32_t dataset = 0, rdd = 0, stage = 0, task = 0, node = 0;
+    std::optional<uint32_t> logical_node;
+    std::map<uint32_t, uint32_t> fields;
+    std::optional<uint32_t> input_port;
+    std::vector<uint32_t> output_ports;
+};
+struct RelationalCompilation {
+    ExecutionPlan plan;
+    std::vector<RelationalBinding> bindings;
+    std::vector<RelationalFragmentLink> links;
+    std::map<uint32_t, uint32_t> rdd_datasets;
+    std::vector<RelationalRewrite> rewrites;
+    std::map<uint32_t, uint32_t> identity_aliases;
+};
+// Master compilation evidence, analogous to physical logicalLink plus boundary
+// attribute binding. No wire/recovery/Attempt contract or AQE reuse permission.
+RelationalCompilation compile_bound_graph(const BoundPlan &plan, const TableCatalog &sources,
+    uint32_t partitions, JoinStrategy strategy, ScanPlanningOptions scan = {},
+    RelationalOptimizerOptions optimizer = {});
+void validate_relational_compilation(const RelationalCompilation &compilation);
 // Owns only this compilation's provenance. No Task/Attempt/location enters it.
 RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCatalog &sources,
     uint32_t partitions, JoinStrategy strategy, RelationalOptimizerOptions optimizer = {});
