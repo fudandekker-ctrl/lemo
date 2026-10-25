@@ -824,3 +824,50 @@ typed_execution将原0/1键Count网络矩阵扩成0—3键，共16组（data/emp
 双Worker20条真实SQL通过，包含分组/ROLLUP、独立DISTINCT/FILTER、HAVING、Join/UNION重复、完整/累计ROWS/RANGE/移动窗口、同spec排名混合；20份BoundPlan保存后重新读取/explain均未错误选择scalar partial/merge。独立正负线性±1、实际PG零方差NULL、空组/单对/全NULL、准备参数NULL/零方差、OID701、除零FILTER保护/错误零交付、NaN/正负Infinity原生错误、函数fresh/cached撤权42501及恢复通过。产物runs/pg-resident-l_pjr9jr/correlation-acceptance.json，原始Q96/Q19基础查询随setup通过；专项浮点容差rel1e-9/abs1e-12，原始TPC-DS标准未变。
 
 最终范围初跑296.57秒：12/13通过；新增空窗口参照SQL将WHERE放在WINDOW之后，Worker测试因参照解析失败。已修正测试子句顺序，运行时代码未改，其余已启动范围继续。重新构建后的Worker直接测试通过；随后只对失败项运行CTest补验1/1通过（1.70秒），全部13项受影响范围闭环。该次初跑仍如实记为12/13，不写成一次全绿。其他通过项为pg_resident_catalog、pg_resident、dataset、pg_gateway、pg_adapter、typed_execution、bound_plan、frontend、native_plan、task_protocol、local_plan、scheduler_retry；typed_execution58.76秒，原90秒预算不变。摘要runs/correlation-validation/summary.json。v33协方差17条真实查询在最终运行时再次通过，产物runs/pg-resident-yic1yjp5/covariance-acceptance.json。模块边界213文件、Python编译及差异检查通过。完整原始99与重型全仓回归未跑；历史原始99统计不更新，shared/物化CTE、统计多字段merge、回归族、一般UDF注册及物理多机仍待补。
+
+
+<a id="sql-capabilities-final"></a>
+## SQL 能力扩展整批收尾审计（2026-10-26，运行时3117538）
+
+目标保留：从fdc9b32持续补原始TPC-DS及已确认的SQL能力增量，架构仍为PG→adapter→C++关系规划/分布式执行/AQE→DuckDB。以下区分本批实现/专项证据、最终制品原始验收与剩余目标；不把阶段收尾、同名函数或小数据正确当成99/99或完整Spark迁移。
+
+### 既定能力批次与证据对应
+
+| 已确认批次 | 当前实现与源码 | 验证与未覆盖边界 |
+|---|---|---|
+| 原始SQL关系语义 | v12分组集/GROUPING、v13标量基数、v14受限等值关联/Semi、v15 Mark三值逻辑；`src/frontend/pg/plan_adapter.c`、`pg_operator_graph.cpp`、`src/protocol/local_plan.cpp`、Worker原生节点 | 对应本文件tpcds-continuation记录及真实非空/NULL/重复/多行错误专项；本次原始99重验。一般Apply、非等值/多层关联与共享CTE未完成 |
+| 文本/数学/日期/条件表达式 | v16文本12函数、v20数值、v25 DATE提取及别名、v26 NULL安全比较/布尔测试、v27填充、v28 NULLIF、v29行内极值、v30 CONCAT_WS；`src/common/expression.cpp`注册契约→PG converter→Worker原生绑定 | 各具名resident专项及对应Worker/协议/版本/参数/权限/错误记录；保持PG有检查类型和已记录差异。正则、通用转文本、其他数学/日期函数不是已完成范围 |
+| 类型纵向链路 | v21 SMALLINT、v22 REAL，与已有INTEGER/BIGINT/DECIMAL/DOUBLE/BOOLEAN/DATE/VARCHAR贯通；`src/common/schema.cpp`、PG OID/typmod、LocalPlan/结果与Parquet/native | 各切片来源/结果/空与极值/精度/错误专项；原始24表映射本次全接受。TIMESTAMP/INTERVAL/BINARY/TINYINT、嵌套类型仍未开放 |
+| 聚合与计数/去重域 | v17单参数DISTINCT、typed CASE FILTER、布尔MIN/MAX降低、v23统计、v31多参数COUNT、v33协方差、v34 CORR；`LocalAggregate`、codec/validator及Worker绑定 | 各域NULL/空组/重复/FILTER保护、分组集/窗口/Join组合及权限专项；v34最终协议/Worker和20条双Worker、v33最终17条复验。统计多字段merge、Expand分布去重及回归族仍待补 |
+| GROUP/DISTINCT分布执行 | `src/master/planning/relational.cpp`、`bound_aggregation.cpp`保留完整分组键；普通多参数Count降低NULL CASE；纯分组分区预去重后完整键merge | typed_execution实际16组Count、12组去重次数断言，保存计划/重复文件/NULL/空输入；原始Q3/Q18/Q42/Q52及Q38/Q87子集，最终99不重复quick。首键Hash，complete-only与GroupingSets不误作scalar merge |
+| 窗口组合与ROWS边界 | v18同spec聚合/排名、v19显式ROWS、v32多参数COUNT、v33/v34双参数统计；master完整域Gather、Worker同一native Window后保留字段身份 | 5000行跨chunk、空/尾部空帧、完整/累计ROWS/RANGE/移动ROWS及同spec排名；网络多参数窗口实际6组次数断言。RANGE值偏移/GROUPS/EXCLUDE、窗口DISTINCT/FILTER未开放 |
+| Sort/Join | v24有限直接Sort→Limit的LocalTopK；NULL安全同型直接列及安全计算/扩宽CAST键经既有Project接Hash/Broadcast；`relational.cpp`、关系优化器、Dataset/RDD | 阈值/offset/NULL/ties/错误、Auto/Shuffle/Broadcast、空/重复/残余、身份与保存计划专项；最终typed_execution58.76秒，原90秒预算保持。一般分布排序、穿越Project的TopK、复合分布键/成本规则仍待补 |
+| UDF最小契约分析 | 标准设计udf-contract-next对照固定Spark FunctionRegistry/SQLFunctionExpression/EliminateSQLFunctionNode/ScalaUDF；PG仍拥有解析/注册/权限，Worker需要固定实现身份/类型/NULL/确定性/状态与错误契约 | `runs/pg-resident-tey2jqrs/sql-udf-contract.json`确证6项前门禁和volatile序列未消耗；这证明准入缺口，不是UDF运行实现。SQL安全inline/缓存替换依赖、原生注册与分发/隔离/Python仍未完成 |
+
+本批有限增量已各自按完整功能边界本地提交，后续能力清单仍在能力矩阵中保留，未将其改写成全部完成。46份切片JSON证据实际存在并可解析；清单与摘要见[证据盘点](../../runs/sql-capabilities-validation-3117538/slice-evidence-inventory.json)。存在/可解析只证明证据可追溯；各功能通过与限制仍以对应实际专项断言及上述历史记录为准，不声称在最终制品逐项重跑所有历史专项。
+
+### 最终原始99条（本最终制品只跑一次）
+
+运行时`3117538`，macOS ARM64、单机双Worker、SF0.01、默认20秒。构建无需更新；二进制/PG模块摘要与上批最终受影响范围验收一致。最新范围13项证据复用3117538切片：初跑12/13，新增参照SQL子句错误修正后只补失败Worker 1/1；该初跑不追改为一次全绿。未运行重型全仓CTest。
+
+| 项目 | 本次结果 |
+|---|---|
+| 原始查询 | 99条全部逐字节校验并尝试编译，79接受、20拒绝 |
+| 默认20秒正确 | 78/99：70条ordered_equal、8条bag_equal |
+| 对fdc9b32起点52/99 | 新增26，回退0；原52条全部保留 |
+| 对dc410a4/722f4f9前序完整78/99 | 新增0、回退0 |
+| 结果错误 | mismatch 0，除Q88超时外执行错误0，oracle失败0 |
+| 默认超时 | Q88，SQLSTATE57014，21.00秒包含取消/收尾 |
+| Q88单独180秒上限 | 60.77秒bag_equal；累计79正确，默认统计仍为78 |
+| 来源/比较标准 | 24表原类型映射全接受，manifest及runner与前序完整验收完全相同；DOUBLE仍精确数值比较，无容差 |
+| 冻结复核 | 源码/测试、制品、依赖记录、原SQL/来源数据等455项摘要复核未变；收尾仅文档 |
+
+新增原始正确项仍为Q5/Q6/Q9/Q10/Q16/Q18/Q22/Q32/Q33/Q35/Q41/Q44/Q45/Q54/Q56/Q58/Q60/Q67/Q69/Q70/Q77/Q80/Q83/Q86/Q92/Q94。扩展类型/函数与组合能力的专项通过，不能冒充在原始99里新增通过数量。Q88两次记录均含相应编译/oracle/执行开销，不据时间差宣称性能提升或TPC-DS性能成绩，小规模部分结果仍为空。
+
+[完整原始报告](../../runs/sql-capabilities-final-3117538/report.json)、[Q88延长报告](../../runs/sql-capabilities-q88-3117538/report.json)、[最终摘要](../../runs/sql-capabilities-validation-3117538/summary.json)、[冻结输入](../../runs/sql-capabilities-validation-3117538/validated-inputs.json)。
+
+### 剩余目标与当前受阻边界
+
+99/99目标未完成。当前20条拒绝为Q1/Q2/Q4/Q11/Q14/Q23/Q24/Q27/Q30/Q31/Q36/Q39/Q47/Q57/Q59/Q64/Q74/Q75/Q81/Q95，均实际停在`CTE requires nonvolatile SELECT and safe inlining (single reference or NOT MATERIALIZED)`。原始重复CTE静态引用盘点随相同SQL摘要复用，当前首门禁逐条刷新，见[阻塞清单](../../runs/sql-capabilities-validation-3117538/deferred-cte-cases.json)。`inline_safe_ctes`函数与dc410a4逐字一致。首门禁遮蔽的后续算子/表达式仍未验证，不能声称只要放开就全部正确。
+
+共享计算及物化CTE是用户明确暂缓项，本批没有用复制原SQL/更改NOT MATERIALIZED/改来源类型或转JVM绕过。已确认独立增量和最终原始验收已收尾，继续推进这20条需要先讨论该边界；不能将本阶段收尾标成全部目标完成。通用UDF运行、新类型、一般分布优化、Linux新路径/混合版本/物理多机等保留为明确未完成或未验证能力。

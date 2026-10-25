@@ -1,5 +1,7 @@
 # 实现与验证索引
 
+最新SQL整批审计：[能力扩展与最终原始99条](architecture-evolution.md#sql-capabilities-final)，运行时3117538默认78/99，Q88延长累计79，无结果错误或前序回退；20条重复CTE受暂缓边界限制，99/99未完成。类型/函数/聚合/窗口/Sort/Join/Count独立增量及UDF设计证据、明确未完成项均在该节区分。
+
 最新连续工作：[原始 TPC-DS 99 条能力补齐](architecture-evolution.md#tpcds-continuation)，起点 `fdc9b32`，已接分组集、标量/受限关联、Semi/Mark 与 DECIMAL 比较；最终验收及共享/物化 CTE 阻塞项以该节和[当前状态](../development/README.md)为准。
 
 进行中：[C++ 规划、优化与主路径 AQE 长目标](architecture-evolution.md)，阶段一聚焦和原始 99 条通过集合保持，完整阶段集成验收待完成。

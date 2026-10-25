@@ -1,6 +1,6 @@
 # SQL 能力矩阵与后续批次
 
-本表是开发与证据索引，架构以[标准设计](../design/README.md)为准。基线为 `722f4f9`：原始 TPC-DS 默认 78/99，Q88 延长后累计 79；20 条重复 CTE 引用仍被门禁拦截。历史结果不自动成为后续制品的验收结果。
+本表是开发与证据索引，架构以[标准设计](../design/README.md)为准。最新整批验收运行时 `3117538`：原始 TPC-DS 默认20秒78/99，Q88单独延长后累计79；结果错误0、前序完整基线回退0，20条重复CTE首门禁仍受用户暂缓边界限制，99/99未达成。详见[整批审计](../work-items/architecture-evolution.md#sql-capabilities-final)。历史切片专项与最终原始验收分列，不等于全部Spark能力完成。
 
 ## 契约与源码坐标
 
@@ -24,7 +24,7 @@
 | 正则、分割、连接数组、格式化 | expressions/regexpExpressions.scala、stringExpressions.scala | 尚未开放 | 先核对 PG/Spark/DuckDB Unicode、正则语法及 NULL 差异 |
 | 数学/日期提取、时间戳运算 | expressions/mathExpressions.scala、datetimeExpressions.scala | 白名单外拒绝；DATE按天运算及v25九字段EXTRACT、DATE_PART(text,date)别名已接 | v20 FLOOR/CEIL/CEILING/TRUNC/SIGN/MOD与%[聚焦与resident通过](../work-items/architecture-evolution.md#numeric-functions-v20)；v25 DATE提取[聚焦与resident通过](../work-items/architecture-evolution.md#date-extract-v25)；其他数学/日期分域补齐，保留溢出/时区/非有限值反例 |
 | SUM/COUNT/MIN/MAX/AVG/STDDEV_SAMP/VAR_SAMP/VAR_POP/STDDEV_POP | expressions/aggregate/ | 已接 partial/merge 或完整组；精度和空组有既定契约 | typed_execution、resident；继续多表达式组合 |
-| COUNT普通/去重单参及多参数 | expressions/aggregate/Count.scala、optimizer/RewriteDistinctAggregates.scala | 完整组原生 distinct | v17 已接 SUM/AVG/MIN/MAX DISTINCT 与多个单参数 distinct 域；[本批聚焦及resident通过](../work-items/architecture-evolution.md#distinct-aggregates-v17)；v23四种统计单参数DISTINCT已闭环；v31多参数COUNT沿完整组已实现，v32已接窗口普通多参数，普通多参数已沿零/单键partial-merge，DISTINCT保持完整组；见[参数向量](../design/README.md#multi-count-v31)及[窗口契约](../design/README.md#window-multi-count-v32)；聚合 FILTER 已通过[本批验收](../work-items/architecture-evolution.md#aggregate-filter-case) |
+| COUNT普通/去重单参及多参数 | expressions/aggregate/Count.scala、optimizer/RewriteDistinctAggregates.scala | 完整组原生 distinct | v17 已接 SUM/AVG/MIN/MAX DISTINCT 与多个单参数 distinct 域；[本批聚焦及resident通过](../work-items/architecture-evolution.md#distinct-aggregates-v17)；v23四种统计单参数DISTINCT已闭环；v31多参数COUNT沿完整组已实现，v32已接窗口普通多参数，普通多参数已沿多键partial-merge，DISTINCT保持完整组；见[参数向量](../design/README.md#multi-count-v31)及[窗口契约](../design/README.md#window-multi-count-v32)；聚合 FILTER 已通过[本批验收](../work-items/architecture-evolution.md#aggregate-filter-case) |
 | COVAR_SAMP/COVAR_POP | expressions/aggregate/Covariance.scala | v33两个DOUBLE参数、成对NULL排除、nullable DOUBLE；普通/去重/FILTER完整组及已有窗口 | [契约](../design/README.md#covariance-v33)；独立公式、跨chunk、参数/权限/空组验证；多字段统计merge、回归族待补；CORR见下一项 |
 | CORR | expressions/aggregate/Corr.scala | v34两个DOUBLE参数、成对NULL排除、nullable DOUBLE，完整组及既有窗口；单对/零方差按PG返回NULL | [契约](../design/README.md#correlation-v34)；独立±1、零方差/空/NULL、跨chunk/权限/错误；多字段merge与回归族待补 |
 | 多键GROUP BY普通partial/merge | sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/AggUtils.scala | 保留全部键前缀与G个键偏移，首键Hash后按完整键合并；支持既有标量状态，complete-only保持 | [契约](../design/README.md#multi-group-partial-merge)；双Worker20条与原始Q3/Q18/Q42/Q52严格子集通过，最终范围见记录 |

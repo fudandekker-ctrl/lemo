@@ -1452,3 +1452,9 @@ v34复用v31 arguments段，无新字段，Correlation=12；必须恰好两个DO
 固定DuckDB1.4.3 [CorrOperation](https://github.com/duckdb/duckdb/blob/v1.4.3/extension/core_functions/include/core_functions/aggregate/algebraic/corr.hpp)将单对/零方差结果写为NaN。PG前端既定CORR契约返回NULL，故Worker在原生聚合/窗口之后仅对Correlation结果列将native NaN规范为typed NULL；其他列与排名不变，同spec所有窗口先统一执行再做结果投影，不改变窗口行次序。零有效对本身NULL，单有效对和零方差为NULL；正负线性数据相关系数分别为1/-1。实际PG VALUES系统兼容查询独立确认零方差NULL，业务查询仍全部走C++/Worker。
 
 非有限多行输入原生方差状态报错，沿原发布前错误通道零交付；没有迁移Spark legacy单值NaN开关、ANSI零除配置及所有浮点更新/合并顺序，也不承诺位级一致。该差异明确列入类型语义，不能按同名声称完整Spark一致。窗口DISTINCT/FILTER仍拒绝；共享计算、原生UDF注册及物理多机未随此开放。验证见[交付记录](../work-items/architecture-evolution.md#correlation-v34)。
+
+
+<a id="sql-capabilities-current-validation"></a>
+### SQL能力当前实现与最终验证边界
+
+LocalPlan当前最高v34，BoundPlan仍v4，Portal核心ABI2；类型、函数、聚合、窗口及分布优化的实现与固定源码对应见[能力矩阵](../development/sql-capabilities.md)。2026-10-26运行时3117538整批验收为默认78/99、Q88延长累计79，无结果错误或前序回退；共享/物化CTE首门禁20条仍暂缓，99/99目标未完成。设计中的通用UDF注册/安全inline、其他类型、统计多字段merge及一般分布优化不因本批收尾变成已实现。实际制品、范围证据复用、完整原始报告及剩余边界见[唯一整批记录](../work-items/architecture-evolution.md#sql-capabilities-final)。

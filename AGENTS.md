@@ -107,3 +107,5 @@ Do not commit credentials or generated query data. Keep DuckDB version and check
 当前统计增量：LocalPlan v33支持COVAR_SAMP/COVAR_POP两个DOUBLE参数、成对NULL排除、完整组普通/DISTINCT/FILTER及现有完整/累计/移动ROWS窗口。结果nullable DOUBLE，零对NULL、一对sample NULL/population0；协方差不接单标量partial/merge，窗口DISTINCT/FILTER仍拒绝。Portal ABI2及frontend兼容revision2不变，统计多字段状态合并、回归族和共享计算未开放；CORR见下文v34增量。
 
 当前相关系数增量：LocalPlan v34支持CORR两个DOUBLE参数，成对NULL排除，nullable DOUBLE，普通/DISTINCT/FILTER/GroupingSets及既有窗口；单对与零方差按PG契约NULL，Worker只规范Correlation原生NaN结果列。同spec窗口先统一计算再投影，其他统计/排名不变。统计多字段partial/merge、回归族及共享计算未开放，差异和验证见标准设计/最新记录。
+
+当前SQL整批验收：运行时3117538默认20秒原始78/99，Q88单独延长后累计79；前序回退0、mismatch0、非超时错误0。20条重复CTE首门禁仍受共享/物化CTE暂缓边界限制，99/99未完成。完整原始99对该最终制品只跑一次，收尾仅文档不重复引擎回归；当前实现/专项与后续未完成能力见docs/work-items/architecture-evolution.md#sql-capabilities-final及能力矩阵。
