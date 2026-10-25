@@ -33,7 +33,7 @@
 | Inner/Outer/Anti/Semi/Mark、非等值 Nested Loop | expressions/predicates.scala；Spark SQL execution/joins/ | 有界已实现，Mark 保留三值逻辑，Nested Loop 右广播 | typed_execution 与 resident 各专项；一般多键分布选择、代价规则仍待演进 |
 | 排名及聚合窗口 | expressions/windowExpressions.scala | v7–11 完整分区与无偏移累计，v18 同spec排名与聚合共用native Window | resident window/rank/cumulative；v18 同 spec 排名+聚合[聚焦7/7与resident通过](../work-items/architecture-evolution.md#mixed-window-v18)；v19 ROWS移动帧[聚焦7/7与合并resident通过](../work-items/architecture-evolution.md#rows-frame-v19)；RANGE偏移/GROUPS/EXCLUDE待补 |
 | 标量、关联聚合、EXISTS/IN/NOT IN | optimizer/subquery.scala (PullupCorrelatedPredicates) | v13–15 有界转换；标量多行报错 | resident sql-continuation；一般 Apply/跨子节点表达式尚未开放 |
-| 重复结果列名 | expressions/NamedExpression.scala (ExprId) | 内部字段ID可区分，但公共Schema仍要求名称唯一；无别名并列COUNT会拒绝 | count-arity-contract已复现；需贯通内部名称/公开结果标签，不以自动改名冒充PG结果兼容 |
+| 重复结果列名 | expressions/namedExpressions.scala (ExprId) | PG展示标签已与内部唯一名分开；同名输出按字段ID执行，Portal保留原标签 | [专项与契约](../design/README.md#duplicate-result-labels)；独立BoundPlan仅保留内部名称，多参数COUNT仍未开放 |
 | SQL 表达式 UDF | analysis/FunctionResolution.scala、analysis/SQLFunctionExpression.scala | 未开放一般注册契约；不能把 PG 任意 FuncExpr 直送 DuckDB | 已形成[源码对照和最小契约设计](../design/README.md#udf-contract-next)，[PG inline前门禁已复现](../work-items/architecture-evolution.md#sql-udf-admission)，运行时尚未实现 |
 | 原生 UDF | expressions/ScalaUDF.scala、analysis/FunctionRegistry.scala | 未开放 loader；目标是迁移相应契约到 C++ | 注册名/版本、入出类型、NULL、确定性、有错误执行及 Worker 分发待明确 |
 | Python UDF | expressions/PythonUDF.scala；Spark SQL execution/python/ | 未实现 | 进程、数据交换、环境与生命周期影响须先核对设计职责 |

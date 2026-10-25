@@ -740,3 +740,12 @@ C++网络专项增加6种Auto/Shuffle/Broadcast×非空/空右输入，重复来
 在d44b060上核对固定Spark Count.scala及现有PG→adapter→LocalAggregate调用链：多参数签名在PG绑定拒绝，单ROW包装不能绕过标量类型门禁。增加resident `--case count-arity-contract`，实际检查普通/去重双参数42883、普通/去重ROW参数0A000，均零行；显式别名单参数COUNT/COUNT DISTINCT仍正确；无别名并列COUNT另暴露重复输出名拒绝，已独立记录，未静默改名。六行含重复及各位置NULL的独立域对照，tuple DISTINCT为5，按所有参数非NULL计数为3、去重为2，证明不可将ROW直接替换成Spark多参数Count。
 
 设计已写入标准设计multi-argument-count-contract：需要兼容签名、参数向量及wire、完整组去重域和NULL/FILTER隔离端到端实现。本批不开放门禁、不改协议或运行时，不将反例验收计作COUNT新能力；原始99不复跑。专项通过，产物runs/pg-resident-4u2pya0m/count-arity-contract.json；Python编译及差异检查通过。运行时未变，不重复引擎回归。首次开发运行在无别名并列COUNT处失败，属于真实兼容缺口，不是环境故障；最终测试保留此反例。
+
+<a id="duplicate-result-labels"></a>
+### PG重复结果标签（2026-10-26）
+
+目标：修复1fc8005复现的无别名并列COUNT拒绝，允许常量默认名、显式同名输出和算子组合，保持PG标签、字段身份和内部文件唯一名边界。
+
+实现：GraphAdapter仅在最终投影对重复内部名称去重，避让已有生成前缀；Portal按PG原始非resjunk目标列表恢复展示标签，宽度守卫，类型仍沿转换Schema。无新协议/公共类型，源Schema校验及gateway内部结果描述相等检查保持。具体契约见标准设计duplicate-result-labels；独立BoundPlan不携带原SQL显示名。
+
+测试：adapter覆盖同名/生成名碰撞、字段ID和codec重放；resident新duplicate-labels覆盖10条SQL的简单查询、Statement/Portal Describe和扩展协议执行，含默认count/?column?、异型/Unicode、空结果、Join、子查询、UNION、窗口、Sort/Limit；另测游标、可失败表达式零交付和两种歧义引用42702。首次扩展协议测试在隐式事务Sync后尝试执行已清理Portal而报34000，已将需要跨Sync的测试置于显式只读事务；这是测试生命周期错误，非引擎失败。最终受影响CTest 7/7通过（234.36秒）：pg_resident_catalog、pg_resident、pg_gateway、pg_adapter、bound_plan、frontend、task_protocol；完整resident 190.55秒。专项产物runs/pg-resident-jym83pjq/duplicate-labels-acceptance.json（10条/三种Describe一致、游标/错误/歧义检查）；count-arity-contract复验产物runs/pg-resident-wvkijnmw/count-arity-contract.json，反例仍保持拒绝，重复单参数COUNT已通过。模块边界213文件、Python编译、差异检查通过。未跑原始99或重型全仓回归；未证明一般C++显示标签协议/物理多机/Spark完全兼容。

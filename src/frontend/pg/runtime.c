@@ -41,7 +41,7 @@ static void portal_cleanup(Portal portal) {
 }
 static void start(Portal portal,ParamListInfo params,int flags) {
     ResidentState *state=palloc0(sizeof(*state));void *volatile owned=NULL;CsparkPgError error;
-    PlannedStmt *plan=linitial_node(PlannedStmt,portal->stmts);uint32_t i,count;
+    PlannedStmt *plan=linitial_node(PlannedStmt,portal->stmts);uint32_t i,count;List *labels=NIL;ListCell *cell;
     (void)flags;
     if(portal->cursorOptions&(CURSOR_OPT_SCROLL|CURSOR_OPT_HOLD))cspark_pg_unsupported("SCROLL/WITH HOLD are unsupported by the Portal engine");
     if(contains_custom(plan->planTree)){++custom_plans;cspark_pg_unsupported("CustomScan cannot enter the business Portal engine");}
@@ -53,11 +53,18 @@ static void start(Portal portal,ParamListInfo params,int flags) {
     if(state->writing){portal->tupDesc=NULL;++started;return;}
     owned=cspark_pg_decode_plan(state->wire,&error);if(!owned)cspark_pg_abi_error(&error);
     PG_TRY();{
-        count=cspark_pg_field_count(owned);portal->tupDesc=CreateTemplateTupleDesc(count);
+        count=cspark_pg_field_count(owned);
+        /* Result labels are positional PG metadata, independent of unique
+         * storage names. The original target list also drives cached Describe. */
+        foreach(cell,plan->planTree->targetlist){TargetEntry *entry=lfirst_node(TargetEntry,cell);
+            if(!entry->resjunk)labels=lappend(labels,entry->resname?entry->resname:"?column?");
+        }
+        if(list_length(labels)!=(int)count)cspark_pg_unsupported("Portal result label width differs from converted Schema");
+        portal->tupDesc=CreateTemplateTupleDesc(count);
         state->input=palloc0(sizeof(Oid)*count);state->parameter=palloc0(sizeof(Oid)*count);
         for(i=0;i<count;++i){CsparkPgField field;
             if(!cspark_pg_field(owned,i,&field))cspark_pg_unsupported("missing Portal result field");
-            TupleDescInitEntry(portal->tupDesc,i+1,field.name,cspark_pg_output_type(field.type),field.type==1?(int32)(((field.precision<<16)|field.scale)+VARHDRSZ):-1,0);
+            TupleDescInitEntry(portal->tupDesc,i+1,(const char *)list_nth(labels,i),cspark_pg_output_type(field.type),field.type==1?(int32)(((field.precision<<16)|field.scale)+VARHDRSZ):-1,0);
             getTypeInputInfo(cspark_pg_output_type(field.type),&state->input[i],&state->parameter[i]);
         }
         state->slot=MakeSingleTupleTableSlot(portal->tupDesc,&TTSOpsVirtual);

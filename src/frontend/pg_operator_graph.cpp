@@ -125,6 +125,17 @@ class GraphAdapter {
         LocalPlanNode n;n.kind=LocalNodeKind::Filter;n.children={child.node};n.schema=child.schema;n.predicate=expression(predicate,{child},0,aggregate_result);
         return append(std::move(n),child.fields);
     }
+    // PG owns display labels; storage fields must remain unambiguous. Keep
+    // ordinary names and reserve every original name before generating one.
+    void unique_output_names(Schema &schema) {
+        std::set<std::string> reserved,seen;
+        for(const auto &field:schema)reserved.insert(field.name);
+        for(auto &field:schema)if(!seen.insert(field.name).second){
+            auto name="__result_f"+std::to_string(field.id);
+            while(reserved.count(name))name+="_";
+            reserved.insert(name);field.name=std::move(name);
+        }
+    }
     View project(const CsparkPgOperator &op,const std::vector<View> &children,LocalNodeKind kind=LocalNodeKind::Project,bool aggregate_result=false) {
         if(!op.outputs && kind==LocalNodeKind::Project && children.size()==1 && !op.final_output)return children[0];
         LocalPlanNode n;n.kind=kind;for(const auto &v:children)n.children.push_back(v.node);
@@ -145,6 +156,7 @@ class GraphAdapter {
         for(uint32_t i=0;i<op.outputs;++i){auto e=expression(op.target[i].expression,children,0,aggregate_result);const auto id=i+1;
             auto name=op.final_output?text(op.target[i].name):"__n"+std::to_string(next_)+"_f"+std::to_string(id);
             n.schema.push_back({id,name,e->type,e->nullable});n.expressions.push_back(e);fields.emplace(signature(op.target[i].expression),id);}
+        if(op.final_output)unique_output_names(n.schema);
         return append(std::move(n),std::move(fields));
     }
     View outer_join(const CsparkPgOperator &op,std::vector<View> children,LocalNodeKind kind) {
@@ -185,6 +197,7 @@ class GraphAdapter {
             auto name=op.final_output?text(op.target[i].name):"__n"+std::to_string(next_)+"_f"+std::to_string(id);
             project.schema.push_back({id,name,value->type,value->nullable});project.expressions.push_back(value);fields.emplace(signature(op.target[i].expression),id);
         }
+        if(op.final_output)unique_output_names(project.schema);
         return append(std::move(project),std::move(fields));
     }
     View set_operation(const CsparkPgOperator &op,const std::vector<View> &children,LocalNodeKind kind=LocalNodeKind::UnionAll) {

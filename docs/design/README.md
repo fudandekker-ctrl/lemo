@@ -1360,3 +1360,12 @@ adapter仅白名单文本concat_ws，UNKNOWN文字/NULL沿已有concat安全转T
 下一完整实现应使用新版本聚合参数向量，保留既有单参数wire解码，严格限制多参数能力为Count且验证至少一个参数、每参数自有类型/字段引用/排序规则。PG兼容签名需要明确多参数与单ROW的区分，并沿原始函数ACL元数据保留权限；不能注册实际可在PG Executor运行的旁路业务聚合。普通多参数Count可在全部参数非NULL时累计并沿现有partial/merge求和；DISTINCT须按整个参数向量维护完整组域，禁止相加分区ndv。不同DISTINCT域及FILTER保持各自独立，不能在所有聚合共享的输入上直接滤掉NULL行。GROUPING SETS的空组/合成NULL、全局空输入仍必须输出规定结果。
 
 验收须覆盖各位置NULL、全NULL、重复元组、异型参数与NULL排序、分区重复、空输入/空组、FILTER、HAVING、ROLLUP、同时存在单参数和多个不同去重域、参数求值错误零交付、协议旧版/畸形向量，以及缓存Describe和函数撤权。窗口多参数Count与一般STRUCT类型不随此设计开放。当前专项仅证明前端门禁及元组NULL语义差异，尚未增加运行能力。
+
+<a id="duplicate-result-labels"></a>
+### PG结果标签与内部字段名称（当前实现，无新wire版本）
+
+固定Spark [namedExpressions.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/namedExpressions.scala)分别保存name与exprId，引用身份不依赖展示名称。cspark继续用已有字段ID表达计算引用；内部Schema、文件字段和结果传输描述仍要求名称唯一。PG结果标签是按位置保存的SQL元数据，允许重复，不应因内部存储要求拒绝合法SELECT。
+
+GraphAdapter在final_output投影上保留首次出现的名称，对后续同名字段分配`__result_f<ID>`私有名称；先保留全部原名，再避让生成名碰撞。类型、nullable、字段ID、表达式和顺序不变，普通唯一名不改变。覆盖普通投影及外连接结果投影，后续Sort/Limit沿同一内部Schema。Portal从原PlannedStmt.planTree的非resjunk目标列表按位置建立结果标签，并检查与转换后Schema等宽；类型/OID/typmod仍从转换后Schema读取。PG原分析目标列表继续提供缓存Statement Describe的标签。原始名称不被写回内部文件Schema，也不用于重新绑定字段。
+
+BoundPlan/LocalPlan及网络结果描述仍携带唯一内部名称，codec和旧计划无需升级；PG的Query/PlannedStmt保存客户端标签，故缓存/游标的PG计划复制与序列化保留展示元数据。仅持有独立BoundPlan的C++调用者看到的是内部字段名称，不承诺从该wire单独恢复原SQL同名标签；通用引擎展示标签协议如需增加须单独版本化。该边界不放宽来源表重复名，也不改变PG对歧义列引用/ORDER BY的解析规则。它不是一般STRUCT或多参数COUNT支持。

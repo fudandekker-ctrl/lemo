@@ -103,6 +103,14 @@ int main(){
             auto wire=std::string(cspark_pg_plan_wire(owned.get()));auto decoded=decode_bound_plan(wire);
             check(decoded.graph && decoded.graph->sources[0].definition.schema==schema,"graph source Schema changed");
             check(encode_bound_plan(decoded)==wire,"operator graph wire roundtrip");
+            CsparkPgOutput duplicate_outputs[]={{"same",output[0].expression},{"same",output[1].expression},{"__result_f2",output[0].expression}};
+            ops[3].outputs=3;ops[3].target=duplicate_outputs;
+            Handle duplicate(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(bool(duplicate),error.message);
+            auto duplicate_wire=std::string(cspark_pg_plan_wire(duplicate.get()));auto duplicate_plan=decode_bound_plan(duplicate_wire);
+            const auto &unique=duplicate_plan.graph->operators.nodes.back().schema;
+            check(unique.size()==3 && unique[0].name=="same" && unique[1].name=="__result_f2_" && unique[2].name=="__result_f2","duplicate display labels collided with physical names");
+            check(unique[0].id==1 && unique[1].id==2 && unique[2].id==3 && encode_bound_plan(duplicate_plan)==duplicate_wire,"duplicate labels changed field identity/wire replay");
+            ops[3].outputs=2;ops[3].target=output;
             decoded.graph->sources[0].definition.files.push_back("/tmp/forbidden");
             bool physical=false;try{validate_bound_plan(decoded);}catch(const std::invalid_argument &){physical=true;}
             check(physical,"operator graph accepted a physical source");

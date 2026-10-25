@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -732,6 +732,58 @@ def main():
             (root/'statistical-aggregates-acceptance.json').write_text(json.dumps({'queries':statistics_queries,'describe_oids':types,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'floating_comparison':{'rel_tol':1e-9,'abs_tol':1e-12},'nonfinite_policy':'native DuckDB error for multirow nonfinite input; not full Spark parity'},indent=2)+'\n')
             print('PASS statistical complete-group and window aggregates, aliases/DISTINCT/FILTER, NULL/single/empty and native error boundaries',flush=True)
             return
+        if args.case=='duplicate-labels':
+            def label_fields(data):
+                count=struct.unpack_from('!H',data)[0];offset=2;fields=[]
+                for _ in range(count):
+                    end=data.index(b'\0',offset);name=data[offset:end].decode();offset=end+1
+                    fields.append((name,struct.unpack_from('!I',data,offset+6)[0],struct.unpack_from('!i',data,offset+12)[0]));offset+=18
+                return fields
+            cases=[
+                ('SELECT COUNT(id),COUNT(DISTINCT id) FROM business.items',['count','count']),
+                ('SELECT 1,2 FROM business.items WHERE id<2 ORDER BY id',['?column?','?column?']),
+                ('SELECT id AS x,amount AS x FROM business.items ORDER BY id LIMIT 5',['x','x']),
+                ('SELECT id AS x,amount AS x,label AS "__result_f2" FROM business.items ORDER BY id LIMIT 5',['x','x','__result_f2']),
+                ('SELECT id AS "重复",label AS "重复" FROM business.items WHERE id<3 ORDER BY id',['重复','重复']),
+                ('SELECT id AS x,id AS x FROM business.items WHERE id<0',['x','x']),
+                ('SELECT l.id,r.id FROM business.items l LEFT JOIN business.items r ON l.id=r.id WHERE l.id<3 ORDER BY l.id',['id','id']),
+                ('SELECT s.a AS x,s.b AS x FROM (SELECT id AS a,amount AS b FROM business.items) s ORDER BY s.a LIMIT 4',['x','x']),
+                ('SELECT id AS x,amount AS x FROM business.items WHERE id<2 UNION ALL SELECT id,amount FROM business.items WHERE id<2',['x','x']),
+                ('SELECT id AS n,ROW_NUMBER() OVER(ORDER BY id) AS n FROM business.items WHERE id<4 ORDER BY id',['n','n']),
+            ]
+            evidence=[]
+            query('BEGIN READ ONLY')
+            for index,(sql,names) in enumerate(cases):
+                oracle=sql.replace('business.items',"read_parquet("+literal(typed)+")")
+                expected=[[None if v is None else str(v) for v in row] for row in db.execute(oracle).fetchall()]
+                rows,errors,desc,_=client.query(sql);fields=label_fields(desc)
+                assert not errors and Counter(map(tuple,rows))==Counter(map(tuple,expected)),(sql,rows,expected,errors)
+                assert [f[0] for f in fields]==names,(sql,fields,names)
+                statement=('labels'+str(index)).encode();portal=('labels_portal'+str(index)).encode()
+                client.socket.sendall(packet(b'P',statement+b'\0'+sql.encode()+b'\0'+struct.pack('!H',0))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
+                _,errors,desc,_=client.read_until(b'Z');assert not errors,(sql,errors);statement_fields=label_fields(desc)
+                client.socket.sendall(packet(b'B',portal+b'\0'+statement+b'\0'+struct.pack('!HHH',0,0,0))+packet(b'D',b'P'+portal+b'\0')+packet(b'S'))
+                _,errors,desc,_=client.read_until(b'Z');assert not errors,(sql,errors);portal_fields=label_fields(desc)
+                assert statement_fields==portal_fields==fields,(sql,statement_fields,portal_fields,fields)
+                client.socket.sendall(packet(b'E',portal+b'\0'+struct.pack('!I',0))+packet(b'S'))
+                rows,errors,_,_=client.read_until(b'Z');assert not errors and Counter(map(tuple,rows))==Counter(map(tuple,expected)),(sql,rows,errors)
+                client.socket.sendall(packet(b'C',b'P'+portal+b'\0')+packet(b'C',b'S'+statement+b'\0')+packet(b'S'));client.read_until(b'Z')
+                evidence.append({'sql':sql,'fields':fields,'rows':len(rows)})
+            query('COMMIT')
+            query('BEGIN READ ONLY');query('DECLARE label_cursor CURSOR FOR SELECT id AS x,amount AS x FROM business.items ORDER BY id')
+            rows,errors,desc,_=client.query('FETCH 2 FROM label_cursor');assert not errors and [f[0] for f in label_fields(desc)]==['x','x'],(rows,errors,desc)
+            query('CLOSE label_cursor');query('COMMIT')
+            rows,errors,_,_=client.query('SELECT id AS x,MOD(1,id-id) AS x FROM business.items')
+            assert not rows and errors,(rows,errors)
+            for sql in [
+                'SELECT s.x FROM (SELECT id AS x,amount AS x FROM business.items) s',
+                'SELECT id AS x,amount AS x FROM business.items ORDER BY x',
+            ]:
+                rows,errors,_,_=client.query(sql)
+                assert not rows and errors and errors[0]['C']=='42702',(sql,rows,errors)
+            (root/'duplicate-labels-acceptance.json').write_text(json.dumps({'queries':evidence,'statement_portal_describe_equal':True,'cursor':True,'fallible_zero_delivery':True,'storage_names_unique':True},ensure_ascii=False,indent=2)+'\n')
+            print('PASS duplicate labels, internal identities, cached/Portal Describe, cursor and error delivery',flush=True)
+            return
         if args.case=='count-arity-contract':
             rejected=[]
             for sql,state in [
@@ -752,9 +804,9 @@ def main():
             assert db.execute('SELECT COUNT(*) FILTER (WHERE a IS NOT NULL AND b IS NOT NULL) FROM '+domain).fetchone()[0]==3
             duplicate_sql='SELECT COUNT(id),COUNT(DISTINCT id) FROM business.items'
             rows,errors,_,_=client.query(duplicate_sql)
-            assert not rows and errors and errors[0]['C']=='0A000' and 'duplicate column ID or name' in errors[0]['M'],(rows,errors)
+            assert not errors and rows,(rows,errors)
             assert query('SELECT COUNT(id) AS n,COUNT(DISTINCT id) AS ndv FROM business.items')==[[str(v) for v in db.execute('SELECT COUNT(id),COUNT(DISTINCT id) FROM read_parquet('+literal(typed)+')').fetchone()]]
-            (root/'count-arity-contract.json').write_text(json.dumps({'rejected':rejected,'tuple_distinct':row_count,'all_arguments_nonnull_distinct':spark_count,'all_arguments_nonnull_count':3,'duplicate_output_name_gap':duplicate_sql,'status':'multi-argument frontend and aggregate-vector gap; no runtime admission'},indent=2)+'\n')
+            (root/'count-arity-contract.json').write_text(json.dumps({'rejected':rejected,'tuple_distinct':row_count,'all_arguments_nonnull_distinct':spark_count,'all_arguments_nonnull_count':3,'duplicate_output_name_supported':duplicate_sql,'status':'multi-argument frontend and aggregate-vector gap; no runtime admission'},indent=2)+'\n')
             print('PASS multi-argument COUNT admission and tuple NULL semantic boundary',flush=True)
             return
         if args.case=='sql-udf-contract':

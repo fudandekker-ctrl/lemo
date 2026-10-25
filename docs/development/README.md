@@ -150,3 +150,5 @@ NULL安全Join直接列键已沿既有Hash/Broadcast接入：Auto/Shuffle保留N
 安全计算Join键已沿现有Project→Hash/Broadcast接入，包括既有安全表达式和扩宽CAST；整个Join谓词须通过可失败求值门禁。验证见[记录](../work-items/architecture-evolution.md#computed-join-keys)。PG已提供的输入计算属性保持原边界，窄化CAST/可失败残余不被本规则提前；无新wire、调度或共享计算能力。
 
 多参数COUNT下一契约已核对：PG缺少签名且本地聚合只承载单参数；ROW包装的NULL去重语义不能等同Spark多参数。resident门禁/独立域反例通过，另复现无别名并列COUNT因重复结果名被拒绝。详见[记录](../work-items/architecture-evolution.md#count-arity-contract)，均为待实现缺口，不计新增SQL能力。
+
+PG重复结果标签已沿原PlannedStmt恢复，内部存储仍保持唯一名和字段ID；覆盖默认COUNT/常量标签与算子组合，详见[当前交付](../work-items/architecture-evolution.md#duplicate-result-labels)。前文无别名并列COUNT拒绝为1fc8005复现时状态，独立BoundPlan不新增显示标签元数据。

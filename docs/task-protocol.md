@@ -301,3 +301,5 @@ concat_ws固定ScalarContract支持1–10000个VARCHAR参数，第一参数为�
 NULL安全Join键优化不增加wire版本：v26规范not(distinct_from(两侧同型直接列))可由master沿现有Hash/Broadcast规划；保持完整谓词和Hash键字段ID，不把nullable键过滤成非NULL。Worker原生NOT DISTINCT条件，外连接分布策略/既有Exchange枚举不变。
 
 安全计算Join键使用既有Project发布私有同型键字段，再沿现有Hash/Broadcast端口分布；完整原谓词的非键条件及公开输出Schema保留，无新wire字段/版本。私有字段不暴露为用户结果列，SavedPlan保存实际Project/稳定字段ID；可失败表达式不由此规则提前。
+
+PG展示标签与内部字段名：重复SELECT标签不进入LocalPlan/结果流Schema；最终投影使用唯一内部名，Portal按原PG目标列表恢复客户端标签。已有字段ID、结果流描述比对与codec不变，独立BoundPlan仅保留内部名称。见标准设计duplicate-result-labels。

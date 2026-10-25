@@ -91,3 +91,5 @@ Do not commit credentials or generated query data. Keep DuckDB version and check
 当前分隔连接增量：LocalPlan v30支持文本CONCAT_WS，nullable仅由分隔符决定；NULL内容跳过、空串保留。新managed frontend bootstrap注册pg_catalog.concat_ws(text)精确重载（builtin_compatibility_revision=1），需新frontend目录，核心ABI2不变；数组和通用转文本未开放。
 
 当前计算键增量：InnerJoin安全计算/扩宽CAST键可经现有私有Project接Hash/Broadcast，整个谓词必须通过已有可失败求值门禁；原字段身份/公开Schema保持。PG已有输入Project边界不撤回，可失败键/残余不提前；无新协议版本或共享计算。
+
+当前结果标签增量：PG允许重复结果标签，GraphAdapter最终投影保持内部名称唯一，Portal从PG原目标列表按位置恢复标签；字段ID/类型不变、无新wire版本。仅BoundPlan不能恢复原SQL同名标签；来源Schema仍要求名称唯一。
