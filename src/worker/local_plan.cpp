@@ -327,7 +327,7 @@ private:
                 window->expressions.push_back(std::move(value));
             }
             window->children.push_back(std::move(children[0].root));root=std::move(window);
-        } else if(node.kind==LocalNodeKind::Aggregate) {
+        } else if(node.kind==LocalNodeKind::Aggregate || node.kind==LocalNodeKind::GroupingSets) {
             d::vector<d::unique_ptr<d::Expression>> aggregates;
             d::vector<d::unique_ptr<d::Expression>> groups;
             for (const auto &e : node.expressions) groups.push_back(expression(e, children));
@@ -335,6 +335,11 @@ private:
                 aggregates.push_back(bound_aggregate(aggregate,children));
             }
             auto aggregate = d::make_uniq<d::LogicalAggregate>(binder_->GenerateTableIndex(), binder_->GenerateTableIndex(), std::move(aggregates));
+            if(node.kind==LocalNodeKind::GroupingSets){
+                aggregate->groupings_index=binder_->GenerateTableIndex();
+                for(const auto &keys:node.grouping_sets){d::GroupingSet set;for(auto key:keys)set.insert(key);aggregate->grouping_sets.push_back(std::move(set));}
+                for(const auto &keys:node.grouping_functions){d::unsafe_vector<d::idx_t> args;for(auto key:keys)args.push_back(key);aggregate->grouping_functions.push_back(std::move(args));}
+            }
             aggregate->groups = std::move(groups); aggregate->children.push_back(std::move(children[0].root)); root = std::move(aggregate);
         } else throw std::invalid_argument("unsupported native operator");
         root->ResolveOperatorTypes();
@@ -405,7 +410,7 @@ void execute_local_output(LocalPlan plan,std::vector<LocalInputBinding> inputs,u
     for(auto id:order) {
         auto node=std::find_if(working.nodes.begin(),working.nodes.end(),[&](const auto &n){return n.id==id;});
         if(node==working.nodes.end() || id==root)continue;
-        bool checked=node->kind==LocalNodeKind::Aggregate;
+        bool checked=node->kind==LocalNodeKind::Aggregate || node->kind==LocalNodeKind::GroupingSets;
         if(node->predicate)checked|=expression_requires_acceptance(*node->predicate);
         for(const auto &expression:node->expressions)checked|=expression_requires_acceptance(expression);
         if(!checked)continue;

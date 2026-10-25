@@ -452,3 +452,10 @@ resident 新 `--case rank-window` 开发通过，含 13 条合成 SQL、原始 Q
 最终制品冻结 362 项，模块边界（213 文件）、Python 语法、差异预检通过。最终完整原始 99 条默认 20 秒 **52/99 精确一致**（较 `9290597` 的 51/99 仅新增 Q51，2.16 秒 ordered_equal），无回退，最初 18 条全部保留；53 条接受、46 条明确拒绝，唯一执行失败仍为 Q88 statement_timeout，mismatch 0。manifest、全部 99 条 SQL 摘要、24 个来源映射和 runner 与前批完全一致，362 项输入验收后复核不变。唯一[汇总](../../runs/operator-batch-validation/summary.json)、[原始报告](../../runs/operator-batch-tpcds-final/report.json)、[剩余逐条门禁](../../runs/operator-batch-validation/remaining-gates.json)、[冻结输入](../../runs/operator-batch-validation/validated-inputs.json)。当前门禁为 shape 19、CTE 14、内部参数 9、scope 3（Q44/Q54/Q67）、GROUPING 1（Q86）；frame 首门禁消失，不意味着所有 frame 或子查询已接入。DENSE_RANK/ROW_NUMBER 这批没有额外解锁原始 case，属于已知排名功能补齐，不能将它们虚计为新增通过条数。
 
 同一最终制品将原始 Q88 单独延长至 180 秒，61.01 秒 bag_equal，累计 53 条正确；默认条件仍为 52/99。见[Q88 延长报告](../../runs/operator-batch-q88-extended/report.json)。验证限 macOS ARM64 单机双 Worker，不证明物理多机、Linux 新路径、混合版本、生产规模或性能优势。没有重型全仓回归/完整 resident 生命周期/新排名故障注入证据；保存 roundtrip 不替代 SIGKILL。共享计算/物化 CTE 继续暂缓。
+
+
+## 原始 99 条连续补齐（起点 fdc9b32）
+
+用户授权完整 SQL 缺口连续补齐，公共计划/协议/算子兼容扩展可直接实施；重型全仓回归暂缓，整批最终制品只跑一次完整原始 99 条，当前仍在开发。不推送，SQL/来源类型/比较标准不变，共享计算/物化 CTE 暂缓。
+
+第一项为 v12 显式 GroupingSets，完整域 Gather 后原生聚合，GROUPING 的真实 NULL/小计位与重复集合保持。PG chain 键和 GroupingFunc.cols 都按 child slot 映射，后者初版错误通过非空用例发现并修复。未采用 SQL 文本重写或共享 CTE。原始 Q22/Q67/Q77/Q80 开发通过（runs/grouping-tpcds-dev/report.json），Q86 修正后 ordered_equal（runs/grouping-q86-dev/report.json）。新增协议坏版本/越界/重复键/NULL 元数据负例，真实 Worker 空与非空三文件输入、重复集合、持久计划 roundtrip 和篡改 Gather 拒绝；最终聚焦 4/4（37.65 秒，runs/grouping-focused-final.log）。resident 9 项非空/空总计、重复集、位序、HAVING、AVG、DISTINCT、窗口、重复输入通过（runs/grouping-resident-final-v2.log）；早期 fixture 重名与浮点文本格式比较已修正为独立别名/精确数值比较，不涉及原始 SQL/runner 比较规则。仍无整批最终 99 条或重型全仓回归结论。

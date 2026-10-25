@@ -84,6 +84,10 @@ RelationalDecision select_relational_implementation(const BoundGraphView &view, 
     if (node.kind == LocalNodeKind::Input) {
         decision.implementation = RelationalImplementation::Source;
         decision.reason = "fixed relational source; splitting deferred to RDD planning";
+    } else if(node.kind==LocalNodeKind::GroupingSets){
+        decision.implementation=RelationalImplementation::CompleteAggregate;
+        decision.inputs={{DataDistribution::Gather,0}};decision.output.partitioning=OutputPartitioning::Single;
+        decision.reason="explicit complete grouping sets, subtotal identity and empty total";
     } else if(is_window_node(node.kind)){
         decision.implementation=RelationalImplementation::GatherWindowAggregate;
         decision.inputs={{DataDistribution::Gather,0}};decision.output.partitioning=OutputPartitioning::Single;

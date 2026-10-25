@@ -249,7 +249,13 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         else if(list_length(w->args)!=1)cspark_pg_unsupported("window aggregate requires one argument");
         out->kind=CSPARK_PG_WINDOW;out->relation=w->winref;out->value=name;children(out,w->args,owner,context,depth);
     }
-    else if(IsA(node,GroupingFunc))cspark_pg_unsupported("GROUPING expression unsupported");
+    else if(IsA(node,GroupingFunc)){
+        GroupingFunc *g=(GroupingFunc *)node;StringInfoData keys;ListCell *cell;
+        out->kind=CSPARK_PG_GROUPING;initStringInfo(&keys);
+        foreach(cell,g->cols)appendStringInfo(&keys,"%d ",lfirst_int(cell));
+        out->value=keys.data;
+        if(!owner)children(out,g->args,owner,context,depth);
+    }
     else cspark_pg_unsupported(psprintf("unsupported expression node tag=%d",(int)nodeTag(node)));
     /* PG can fold a typed inner projection to Const. Keep its declared
      * precision at that boundary, not just at the final RowDescription. */
@@ -640,7 +646,7 @@ static uint32 aggregate_window_frame(int options,bool ordered,Node *start,Node *
 static void validate_scope(QueryScope *scope,PlanContext *context) {
     Query *q=scope->query;ListCell *cell;QueryScope *saved=context->scope;
     if(q->commandType!=CMD_SELECT || q->hasSubLinks || q->hasModifyingCTE || q->cteList ||
-       q->groupingSets || q->hasDistinctOn || q->rowMarks || q->resultRelation)
+       q->hasDistinctOn || q->rowMarks || q->resultRelation)
         cspark_pg_unsupported("unsupported business query scope");
     ExecCheckPermissions(q->rtable,q->rteperminfos,true);context->scope=scope;
     foreach(cell,q->windowClause){WindowClause *window=lfirst(cell);
@@ -662,7 +668,7 @@ PlannedStmt *cspark_pg_plan_business(Query *q,const char *text,int options,Param
         return old_planner?old_planner(q,text,options,params):standard_planner(q,text,options,params);
     }
     if(q->commandType==CMD_INSERT)return plan_insert(q,text,options,params,old_planner);
-    if(q->commandType!=CMD_SELECT || q->hasSubLinks || q->hasModifyingCTE || q->cteList || q->groupingSets ||
+    if(q->commandType!=CMD_SELECT || q->hasSubLinks || q->hasModifyingCTE || q->cteList ||
         q->hasDistinctOn ||
         q->rowMarks || q->resultRelation || list_length(q->rtable)>256)cspark_pg_unsupported("unsupported business query shape");
     if(XactIsoLevel!=XACT_READ_COMMITTED)cspark_pg_unsupported("business reads currently use statement-scoped fixed contexts at READ COMMITTED only");
@@ -918,11 +924,26 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
         for(uint32 i=0;i<op.groups;++i)groups[i]=child_slot(outerPlan(plan),window->partColIdx[i]);
     }else if(IsA(plan,Agg)) {
         Agg *agg=(Agg *)plan;const CsparkPgExpr **groups;Plan *child=outerPlan(plan);uint32 i;
-        if(agg->aggsplit!=AGGSPLIT_SIMPLE || agg->numCols>10000 || agg->groupingSets || agg->chain)cspark_pg_unsupported("unsupported aggregate operator");
-        op.kind=CSPARK_PG_OP_AGGREGATE;op.groups=agg->numCols;groups=palloc0(sizeof(*groups)*op.groups);op.group=groups;
-        for(i=0;i<op.groups;++i){TargetEntry *key;if(agg->grpColIdx[i]<1 || agg->grpColIdx[i]>list_length(child->targetlist))cspark_pg_unsupported("invalid grouping slot");
-            CsparkPgExpr *group=palloc0(sizeof(*group));key=list_nth(child->targetlist,agg->grpColIdx[i]-1);
-            group->kind=CSPARK_PG_CHILD_COLUMN;group->type=owned_type(exprType((Node *)key->expr));group->slot=agg->grpColIdx[i];groups[i]=group;}
+        List *all=list_concat(list_make1(agg),list_copy(agg->chain));ListCell *part,*setcell;
+        int slots[10000];CsparkPgGroupingSet *sets=palloc0(sizeof(*sets)*10000);
+        if(agg->aggsplit!=AGGSPLIT_SIMPLE || agg->numCols>10000)cspark_pg_unsupported("unsupported aggregate operator");
+        op.kind=CSPARK_PG_OP_AGGREGATE;groups=palloc0(sizeof(*groups)*10000);op.group=groups;
+        foreach(part,all){Agg *a=lfirst(part);uint32 map[10000];
+            if(!IsA(a,Agg) || a->aggsplit!=AGGSPLIT_SIMPLE || a->numCols>10000)cspark_pg_unsupported("invalid aggregate chain");
+            for(i=0;i<(uint32)a->numCols;++i){uint32 k;int slot=a->grpColIdx[i];
+                if(slot<1 || slot>list_length(child->targetlist))cspark_pg_unsupported("invalid grouping slot");
+                for(k=0;k<op.groups;++k)if(slots[k]==slot)break;
+                if(k==op.groups){if(op.groups==10000)cspark_pg_unsupported("grouping key limit");slots[k]=slot;groups[k]=child_slot(child,slot);++op.groups;}
+                map[i]=k;
+            }
+            foreach(setcell,a->groupingSets){List *set=lfirst(setcell);ListCell *key;uint32 j=0;uint32 *indices;
+                if(op.grouping_sets==10000)cspark_pg_unsupported("grouping set limit");
+                sets[op.grouping_sets].count=list_length(set);indices=palloc0(sizeof(uint32)*list_length(set));
+                foreach(key,set){int index=lfirst_int(key);if(index<0 || index>=a->numCols)cspark_pg_unsupported("invalid grouping set index");indices[j++]=map[index];}
+                sets[op.grouping_sets++].keys=indices;
+            }
+        }
+        op.sets=sets;
     }else if(IsA(plan,Unique)) {
         Unique *unique=(Unique *)plan;const CsparkPgExpr **groups;
         if(unique->numCols<1 || unique->numCols>10000 || op.children!=1 || plan->qual)cspark_pg_unsupported("unsupported distinct operator");

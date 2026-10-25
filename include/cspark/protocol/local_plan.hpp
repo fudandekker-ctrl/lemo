@@ -7,7 +7,7 @@
 namespace cspark {
 // A fragment is independent of files, Attempts and placement. Column references
 // use the child ordinal as relation_id and the child's stable field ID.
-enum class LocalNodeKind { Input, Filter, Project, Aggregate, InnerJoin, UnionAll, Sort, Limit, NestedLoopJoin, LeftJoin, RightJoin, FullJoin, LeftAntiJoin, RightAntiJoin, Intersect, IntersectAll, Except, ExceptAll, WindowAggregate, WindowRank, WindowRows, WindowRange, WindowDenseRank, WindowRowNumber };
+enum class LocalNodeKind { Input, Filter, Project, Aggregate, InnerJoin, UnionAll, Sort, Limit, NestedLoopJoin, LeftJoin, RightJoin, FullJoin, LeftAntiJoin, RightAntiJoin, Intersect, IntersectAll, Except, ExceptAll, WindowAggregate, WindowRank, WindowRows, WindowRange, WindowDenseRank, WindowRowNumber, GroupingSets };
 inline bool is_ranking_node(LocalNodeKind kind) {
     return kind==LocalNodeKind::WindowRank || kind==LocalNodeKind::WindowDenseRank || kind==LocalNodeKind::WindowRowNumber;
 }
@@ -54,6 +54,8 @@ struct LocalPlanNode {
     // Filter/UnionAll preserve the input schema.
     std::vector<Expression> expressions;
     std::vector<LocalAggregate> aggregates;
+    // v12: explicit grouping-key indices; repeated sets retain bag multiplicity.
+    std::vector<std::vector<uint32_t>> grouping_sets, grouping_functions;
     std::vector<LocalSortKey> sort_keys;
     std::optional<uint64_t> limit;
     uint64_t offset = 0;

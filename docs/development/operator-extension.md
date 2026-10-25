@@ -76,3 +76,7 @@ v9 WindowRank 单独表达分区与排名顺序，复用现有窗口的完整域
 本批累积窗口更新：LocalPlan v10 追加 WindowRows/WindowRange（UNBOUNDED PRECEDING 到 CURRENT ROW），支持已有 SUM/COUNT/MIN/MAX/AVG 与 STDDEV_SAMP；完整分区聚合可携带排序，偏移/GROUPS/EXCLUDE 仍拒绝。保留类型、NULL、字段身份，沿既有 Gather/原生 DuckDB 窗口执行；详见[标准设计](../design/README.md#cumulative-window)。
 
 排名补齐：LocalPlan v11 追加 DENSE_RANK/ROW_NUMBER 原生节点，独立非空 BIGINT 字段；同一窗口的多个排名结果依次保留字段，完成后过滤。混合排名/聚合的同一 spec、NTILE/PERCENT_RANK、偏移/GROUPS/EXCLUDE 仍拒绝；排序 ties 的 ROW_NUMBER 不承诺稳定编号。分组集与标量子查询的公共契约方案为待讨论，尚未实现。
+
+## v12 分组集
+
+GroupingSets 为单输入 Global 节点，显式集合索引/重复集合/空集合及 GROUPING 参数顺序通过 codec 传递；输出分组字段必须可空，GROUPING 内部 BIGINT 非空。完整 Gather 和持久计划完整域校验复用现有 Global 契约。PG Agg.chain 的键按 child slot 对齐，GroupingFunc.cols 也是 child slot。Worker 原生 LogicalAggregate 负责身份与空集语义；不对小计按首键 Hash，不套普通 partial/merge 或旧 AQE。

@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -165,6 +165,26 @@ def main():
         (root/'q19.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q19)+')')[0][0])
         (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+        if args.case=='grouping-sets':
+            grouping_queries=[
+                'SELECT price,count(*),sum(id),grouping(price) FROM business.money GROUP BY ROLLUP(price)',
+                'SELECT price,count(*),grouping(price) FROM business.money WHERE id<0 GROUP BY ROLLUP(price)',
+                'SELECT price,count(*),grouping(price) FROM business.money GROUP BY GROUPING SETS ((price),(price),(),())',
+                'SELECT id,price,count(*),grouping(id,price) AS gid,grouping(price,id) AS reverse_gid FROM business.money GROUP BY CUBE(id,price)',
+                'SELECT id,price,sum(id),grouping(id,price) FROM business.money GROUP BY ROLLUP(id,price) HAVING grouping(id,price)>0 OR sum(id)>1',
+                'SELECT price,avg(id) AS mean_id,avg(price) AS mean_price,count(DISTINCT id) FROM business.money GROUP BY ROLLUP(price)',
+                'SELECT price,grouping(price),rank() OVER (ORDER BY sum(id)) FROM business.money GROUP BY ROLLUP(price)',
+                'SELECT count(*) FROM business.money WHERE id<0 GROUP BY GROUPING SETS ((),())',
+                'SELECT price,count(*) FROM (SELECT price FROM business.money UNION ALL SELECT price FROM business.money) s GROUP BY ROLLUP(price)',
+            ]
+            for sql in grouping_queries:
+                expected=db.execute(sql.replace('business.money','money')).fetchall();actual=query(sql)
+                numeric=[str(d[1])!='VARCHAR' and str(d[1])!='DATE' for d in db.description]
+                expected=[tuple(None if v is None else Decimal(str(v)) if numeric[i] else str(v) for i,v in enumerate(row)) for row in expected]
+                observed=[tuple(None if v is None else Decimal(v) if numeric[i] else v for i,v in enumerate(row)) for row in actual]
+                assert Counter(observed)==Counter(expected),(sql,actual,expected)
+            print('PASS grouping sets: NULL vs subtotal, duplicates, empty totals, bit order, HAVING, AVG, window, multiple workers',root);return
+
         rank_queries=[
             'SELECT id,label,rank() OVER (ORDER BY label NULLS FIRST) AS r FROM business.items ORDER BY id',
             'SELECT id,rank() OVER (PARTITION BY active ORDER BY label DESC NULLS LAST,id DESC) AS r FROM business.items ORDER BY id',

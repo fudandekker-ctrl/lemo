@@ -42,6 +42,23 @@ int main() {
         rejects([](auto &p) { p.inputs.push_back({99, p.inputs[0].schema}); });
         rejects([](auto &p) { p.nodes[0].schema[0].type = {}; });
         rejects([](auto &p) { p.nodes[2].schema[0].nullable = false; });
+        {
+            LocalPlan sets;sets.version=12;sets.inputs={{3,schema}};sets.nodes={left};
+            LocalPlanNode grouped;grouped.id=11;grouped.kind=LocalNodeKind::GroupingSets;grouped.children={10};
+            grouped.expressions={column(0,schema[0])};grouped.grouping_sets={{0},{},{0},{}};grouped.grouping_functions={{0}};
+            grouped.aggregates={{LocalAggregateKind::CountStar,{}}};grouped.schema={{1,"key",{},true},{2,"count",{},false},{3,"gid",{},false}};
+            sets.nodes.push_back(grouped);sets.outputs={{0,11,true}};
+            auto wire=encode_local_plan(sets);require(encode_local_plan(decode_local_plan(wire))==wire,"grouping set duplicates/empty codec");
+            for(unsigned bad=0;bad<6;++bad){auto invalid=sets;
+                if(bad==0)invalid.version=11;
+                if(bad==1)invalid.nodes.back().grouping_sets={{1}};
+                if(bad==2)invalid.nodes.back().grouping_sets={{0,0}};
+                if(bad==3)invalid.nodes.back().grouping_functions={{1}};
+                if(bad==4)invalid.nodes.back().schema[0].nullable=false;
+                if(bad==5)invalid.nodes.back().kind=LocalNodeKind::Aggregate;
+                bool rejected=false;try{validate_local_plan(invalid);}catch(const std::exception &){rejected=true;}require(rejected,"invalid grouping contract admitted");
+            }
+        }
         auto fused=plan;
         LocalPlanNode filter;filter.id=50;filter.kind=LocalNodeKind::Filter;
         filter.children={40};filter.schema=aggregate.schema;
@@ -53,7 +70,7 @@ int main() {
         bool rejected = false;
         try { decode_local_plan(encoded + "trailing"); } catch (const std::exception &) { rejected = true; }
         require(rejected, "trailing wire data accepted");
-        auto version = encoded; version.replace(version.find(" 1"), 2, " 12"); rejected = false;
+        auto version = encoded; version.replace(version.find(" 1"), 2, " 13"); rejected = false;
         try { decode_local_plan(version); } catch (const std::exception &) { rejected = true; }
         require(rejected, "future wire version accepted");
         {

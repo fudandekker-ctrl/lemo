@@ -145,6 +145,7 @@ OperatorContract operator_contract(LocalNodeKind kind) {
     case LocalNodeKind::Intersect:case LocalNodeKind::IntersectAll:case LocalNodeKind::Except:case LocalNodeKind::ExceptAll:return {"set_operation",2,2,OperatorScope::Global};
     case LocalNodeKind::Filter:return {"filter",1,1,OperatorScope::Partition};
     case LocalNodeKind::Project:return {"project",1,1,OperatorScope::Partition};
+    case LocalNodeKind::GroupingSets:return {"grouping_sets",1,1,OperatorScope::Global};
     case LocalNodeKind::Aggregate:return {"aggregate",1,1,OperatorScope::Keyed};
     case LocalNodeKind::LeftAntiJoin:return {"left_anti_join",2,2,OperatorScope::Keyed};
     case LocalNodeKind::RightAntiJoin:return {"right_anti_join",2,2,OperatorScope::Global};
@@ -171,7 +172,7 @@ std::optional<std::pair<Expression,Expression>> equi_join_keys(const Expression 
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 11, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 12, "unsupported version");
     require(!plan.inputs.empty() && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -180,6 +181,7 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
     }
     std::map<uint32_t, const LocalPlanNode *> nodes;
     for (const auto &node : plan.nodes) {
+        require(node.kind==LocalNodeKind::GroupingSets || (node.grouping_sets.empty() && node.grouping_functions.empty()),"grouping metadata on other operator");
         validate_schema(node.schema); require(nodes.emplace(node.id, &node).second, "duplicate node");
     }
     std::map<uint32_t, unsigned> state;
@@ -230,7 +232,7 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
                     };retained(e);
                 }
             }
-            if (node.kind != LocalNodeKind::Aggregate && (is_ranking_node(node.kind) || !is_window_node(node.kind))) require(node.aggregates.empty(), "aggregates on non-aggregate node");
+            if (node.kind != LocalNodeKind::Aggregate && node.kind != LocalNodeKind::GroupingSets && (is_ranking_node(node.kind) || !is_window_node(node.kind))) require(node.aggregates.empty(), "aggregates on non-aggregate node");
             switch (node.kind) {
             case LocalNodeKind::Sort: case LocalNodeKind::Limit:
                 require(!node.predicate && node.expressions.empty() && node.schema==*inputs[0],"sort/limit schema contract");
@@ -277,9 +279,20 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
                     aggregate_result(node.schema[inputs[0]->size()+i],a,inputs,plan.version);
                 }
                 break;
+            case LocalNodeKind::GroupingSets:
+                require(plan.version>=12 && !node.grouping_sets.empty(),"grouping sets require v12 and explicit sets");
+                for(const auto &set:node.grouping_sets){std::set<uint32_t> seen;for(auto key:set)require(key<node.expressions.size() && seen.insert(key).second,"invalid grouping set key");}
+                for(size_t i=0;i<node.grouping_functions.size();++i){
+                    const auto &keys=node.grouping_functions[i];require(!keys.empty() && keys.size()<32,"GROUPING argument count");
+                    for(auto key:keys)require(key<node.expressions.size(),"GROUPING key outside domain");
+                    const auto &field=node.schema.at(node.expressions.size()+node.aggregates.size()+i);
+                    require(field.type==DataType{} && !field.nullable,"GROUPING output contract");
+                }
+                for(size_t i=0;i<node.expressions.size();++i)require(node.schema[i].nullable,"grouping set keys must allow subtotal NULL");
+                [[fallthrough]];
             case LocalNodeKind::Aggregate:
-                require(inputs.size() == 1 && !node.predicate && (!node.aggregates.empty() || !node.expressions.empty()) &&
-                    node.schema.size() == node.expressions.size() + node.aggregates.size(), "aggregate contract");
+                require(inputs.size() == 1 && !node.predicate && (!node.aggregates.empty() || !node.expressions.empty() || node.kind==LocalNodeKind::GroupingSets) &&
+                    node.schema.size() == node.expressions.size() + node.aggregates.size() + node.grouping_functions.size(), "aggregate contract");
                 for (size_t i = 0; i < node.expressions.size(); ++i) output_expression(node.schema[i], node.expressions[i]);
                 for (size_t i = 0; i < node.aggregates.size(); ++i) {
                     const auto &a = node.aggregates[i]; const auto &field = node.schema[node.expressions.size() + i];

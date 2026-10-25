@@ -32,7 +32,7 @@ void validate_skew_reads(const ExecutionPlan &plan, const PlanStage &stage) {
             stage.local_plan->inputs.size() == 2, "invalid skew Join scope");
     const LocalPlanNode *join = nullptr;
     for (const auto &node : stage.local_plan->nodes) {
-        require(node.kind != LocalNodeKind::Aggregate && node.kind != LocalNodeKind::UnionAll && node.kind!=LocalNodeKind::Intersect && node.kind!=LocalNodeKind::IntersectAll && node.kind!=LocalNodeKind::Except && node.kind!=LocalNodeKind::ExceptAll && !is_window_node(node.kind), "skew Join requires separate aggregation proof");
+        require(node.kind != LocalNodeKind::Aggregate && node.kind != LocalNodeKind::GroupingSets && node.kind != LocalNodeKind::UnionAll && node.kind!=LocalNodeKind::Intersect && node.kind!=LocalNodeKind::IntersectAll && node.kind!=LocalNodeKind::Except && node.kind!=LocalNodeKind::ExceptAll && !is_window_node(node.kind), "skew Join requires separate aggregation proof");
         if (node.kind == LocalNodeKind::InnerJoin) { require(!join, "multiple skew Joins"); join = &node; }
     }
     require(join && join->predicate && (*join->predicate)->kind == ExpressionKind::Compare &&

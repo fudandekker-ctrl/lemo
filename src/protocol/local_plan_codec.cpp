@@ -75,6 +75,9 @@ std::string encode_local_plan(const LocalPlan &plan) {
             out << '\n';
             if (a.argument) expression(out, *a.argument);
         }
+        if(plan.version>=12){
+            for(const auto *lists:{&node.grouping_sets,&node.grouping_functions}){out<<"grouping "<<lists->size()<<'\n';for(const auto &keys:*lists){out<<keys.size();for(auto key:keys)out<<' '<<key;out<<'\n';}}
+        }
         if(plan.version>=2) {
             out<<"sort "<<node.sort_keys.size()<<'\n';
             for(const auto &key:node.sort_keys){out<<key.descending<<' '<<key.nulls_first<<'\n';expression(out,key.expression);}
@@ -87,14 +90,14 @@ std::string encode_local_plan(const LocalPlan &plan) {
 }
 LocalPlan decode_local_plan(const std::string &text) {
     require(!text.empty() && text.size() <= 8 * 1024 * 1024 && text.find('\0') == std::string::npos, "payload limit/NUL");
-    Reader r(text); r.tag("CSPARK_LOCAL_PLAN"); LocalPlan plan; plan.version = r.number(11);
-    require(plan.version >= 1 && plan.version <= 11, "unsupported version");
+    Reader r(text); r.tag("CSPARK_LOCAL_PLAN"); LocalPlan plan; plan.version = r.number(12);
+    require(plan.version >= 1 && plan.version <= 12, "unsupported version");
     r.tag("inputs"); auto n = r.count();
     for (uint32_t i = 0; i < n; ++i) { r.tag("input"); auto id = r.number(); plan.inputs.push_back({id, r.schema()}); }
     r.tag("nodes"); n = r.count();
     for (uint32_t i = 0; i < n; ++i) {
         r.tag("node"); LocalPlanNode node;
-        node.id = r.number(); node.kind = static_cast<LocalNodeKind>(r.number(unsigned(plan.version>=11?LocalNodeKind::WindowRowNumber:plan.version>=10?LocalNodeKind::WindowRange:plan.version>=9?LocalNodeKind::WindowRank:plan.version>=7?LocalNodeKind::WindowAggregate:plan.version>=6?LocalNodeKind::ExceptAll:plan.version>=5?LocalNodeKind::RightAntiJoin:plan.version>=4?LocalNodeKind::NestedLoopJoin:LocalNodeKind::Limit)));
+        node.id = r.number(); node.kind = static_cast<LocalNodeKind>(r.number(unsigned(plan.version>=12?LocalNodeKind::GroupingSets:plan.version>=11?LocalNodeKind::WindowRowNumber:plan.version>=10?LocalNodeKind::WindowRange:plan.version>=9?LocalNodeKind::WindowRank:plan.version>=7?LocalNodeKind::WindowAggregate:plan.version>=6?LocalNodeKind::ExceptAll:plan.version>=5?LocalNodeKind::RightAntiJoin:plan.version>=4?LocalNodeKind::NestedLoopJoin:LocalNodeKind::Limit)));
         node.input_port = r.number(); auto children = r.count();
         for (uint32_t j = 0; j < children; ++j) node.children.push_back(r.number());
         node.schema = r.schema(); r.tag("predicate"); if (r.number(1)) node.predicate = r.expression();
@@ -106,6 +109,9 @@ LocalPlan decode_local_plan(const std::string &text) {
             const bool argument=r.number(1);if(plan.version>=3)a.distinct=r.number(1);
             if (argument) a.argument = r.expression();
             node.aggregates.push_back(std::move(a));
+        }
+        if(plan.version>=12){
+            for(auto *lists:{&node.grouping_sets,&node.grouping_functions}){r.tag("grouping");auto count=r.count();for(uint32_t k=0;k<count;++k){std::vector<uint32_t> keys;auto n=r.count();for(uint32_t j=0;j<n;++j)keys.push_back(r.number());lists->push_back(std::move(keys));}}
         }
         if(plan.version>=2) {
             r.tag("sort");auto keys=r.count();

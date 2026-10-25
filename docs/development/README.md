@@ -1,3 +1,4 @@
+<!-- 当前连续任务起点 fdc9b32；整批最终 99 条尚未运行。 -->
 # 开发进展
 
 更新日期：2026-10-25。本轮基线 `3a8de87`，作用域/派生关系切片已完成并通过最终验收。前序运行时代码收尾提交为 `2cbc192`（多进程验收 `7ef2d89`、原始 TPC-DS 基线工具 `7a67884`）。前序 main `3582e13` 及历史切片的原始失败、修复和验证保留在交付记录。当前架构以[标准设计](../design/README.md)为准，不从旧任务卡自动恢复工作。
@@ -6,7 +7,9 @@
 
 最终原始 99 条默认 20 秒 **52/99 精确一致**（前批 51/99，仅新增 Q51，无回退），53 条接受、46 条明确拒绝；Q88 为唯一超时，mismatch 0；同制品 Q88 单独延长至 180 秒正确，累计 53 条。最终聚焦 4/4（44.51 秒），新增累计 12、DENSE_RANK 18、ROW_NUMBER 12 个真实 Worker 场景通过，resident 同次覆盖新增排名/累计/统计组合和原始非空 Q49/Q51/Q12/Q63。重型全回归继续暂缓，不声称全仓通过。见[唯一交付记录](../work-items/architecture-evolution.md#window-batch)。
 
-后续门禁主要为分组集/ROLLUP/GROUPING、标量/关联子查询和内部执行参数；具体代码证据、公共语义影响及最小方案已进入[标准设计](../design/README.md#remaining-relational-contracts)，这些部分待讨论，未作为普通函数白名单直接放行。固定来源类型全部映射成功，首门禁暂未暴露新类型/UDF需求，不能据此断言深层表达式均支持。共享计算/物化 CTE 继续暂缓；偏移/GROUPS/EXCLUDE、排名与聚合同 spec、通用 UDF loader 未实现。
+后续门禁主要为分组集/ROLLUP/GROUPING、标量/关联子查询和内部执行参数；具体代码证据、公共语义影响及最小方案已进入[标准设计](../design/README.md#remaining-relational-contracts)，这些部分已获当前连续补齐任务授权，按独立语义边界推进。固定来源类型全部映射成功，首门禁暂未暴露新类型/UDF需求，不能据此断言深层表达式均支持。共享计算/物化 CTE 继续暂缓；偏移/GROUPS/EXCLUDE、排名与聚合同 spec、通用 UDF loader 未实现。
+
+2026-10-25 连续补齐第一项：LocalPlan v12 显式分组集/ROLLUP/CUBE/GROUPING 已接通 PG adapter→C++ master 完整 Gather→DuckDB 原生聚合，独立开发原始 Q22/Q67/Q77/Q80/Q86 全部正确。非空 resident 9 项覆盖 NULL/重复集/空总计/位序/HAVING/AVG/窗口，聚焦 local_plan/bound_plan/pg_adapter/typed_execution 4/4（37.65 秒），含新增 Worker 非空/空与持久图/不完整 Gather 拒绝。当前不是完整 99 条结果；后续继续子查询。共享计算/物化 CTE 不开放。
 
 ## 1. 当前状态
 

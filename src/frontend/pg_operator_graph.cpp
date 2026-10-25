@@ -6,6 +6,7 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 
 namespace cspark {
@@ -49,11 +50,12 @@ class GraphAdapter {
             const auto &view=children[e->relation];const auto &f=view.schema[e->slot-1];
             /* Child Schema is authoritative after converter semantic typing. */return column(view,f.id,e->relation);
         }
+        if(e->kind==CSPARK_PG_GROUPING && inferring_)return cast_expression(integer_expression(0),{TypeKind::Integer});
         const bool literal=e->kind==CSPARK_PG_INTEGER || e->kind==CSPARK_PG_DECIMAL || e->kind==CSPARK_PG_DOUBLE ||
             e->kind==CSPARK_PG_TEXT || e->kind==CSPARK_PG_BOOLEAN || e->kind==CSPARK_PG_DATE || e->kind==CSPARK_PG_NULL;
         // A literal is not a child attribute. Reusing a constant-valued RHS
         // slot here would turn SELECT 1 into NULL after an unmatched outer row.
-        if(!literal)for(uint32_t i=0;i<children.size();++i){auto found=children[i].fields.find(key);if(found!=children[i].fields.end())return column(children[i],found->second,i);}
+        if(!literal)for(uint32_t i=0;i<children.size();++i){auto found=children[i].fields.find(key);if(found!=children[i].fields.end())return e->kind==CSPARK_PG_GROUPING?cast_expression(column(children[i],found->second,i),{TypeKind::Integer}):column(children[i],found->second,i);}
         const auto type=scalar(e->type);
         if((e->kind==CSPARK_PG_AGGREGATE || e->kind==CSPARK_PG_WINDOW) && inferring_){
             auto name=text(e->value);if(name=="count" || name=="count_star" || name=="count_distinct" || name=="rank" || name=="dense_rank" || name=="row_number")return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{},false,0,1,{},"__type_only",0,{}});
@@ -255,6 +257,12 @@ class GraphAdapter {
         LocalPlanNode n;n.kind=LocalNodeKind::Aggregate;n.children={child.node};std::map<std::string,uint32_t> fields;
         require(op.groups<=10000 && (!op.groups || op.group),"group dimensions");
         for(uint32_t i=0;i<op.groups;++i){auto e=expression(op.group[i],{child});auto id=i+1;n.expressions.push_back(e);n.schema.push_back({id,"__group"+std::to_string(id),e->type,e->nullable});fields.emplace(signature(op.group[i]),id);}
+        if(op.grouping_sets){
+            require(op.sets && op.grouping_sets<=10000,"grouping sets ABI");graph().version=std::max<uint32_t>(graph().version,12);n.kind=LocalNodeKind::GroupingSets;
+            for(uint32_t i=0;i<op.grouping_sets;++i){const auto &set=op.sets[i];require(set.count<=op.groups && (!set.count || set.keys),"grouping set dimensions");
+                std::vector<uint32_t> keys;for(uint32_t j=0;j<set.count;++j){require(set.keys[j]<op.groups,"grouping set key");keys.push_back(set.keys[j]);}n.grouping_sets.push_back(std::move(keys));}
+            for(auto &field:n.schema)field.nullable=true;
+        }
         // PG may remove constant/functionally determined grouping columns while
         // retaining their child slots in the output. Keep those values as keys:
         // expanding a proven group this way preserves its complete row domain.
@@ -266,8 +274,8 @@ class GraphAdapter {
             }return;}
             for(uint32_t i=0;i<e->children;++i)retain_group(e->args[i]);
         };
-        for(uint32_t i=0;i<op.outputs;++i)retain_group(op.target[i].expression);
-        if(op.predicate)retain_group(op.predicate);
+        if(!op.grouping_sets){for(uint32_t i=0;i<op.outputs;++i)retain_group(op.target[i].expression);
+        if(op.predicate)retain_group(op.predicate);}
         std::map<std::string,uint32_t> states;
         auto state=[&](LocalAggregateKind kind,const CsparkPgExpr *source,std::optional<Expression> argument,bool distinct=false){
             const auto key=std::to_string(unsigned(kind))+(distinct?":distinct:":":")+(source?signature(source):"star");
@@ -280,9 +288,11 @@ class GraphAdapter {
             if(distinct || kind==LocalAggregateKind::StddevSamp)graph().version=std::max<uint32_t>(graph().version,3);
             n.aggregates.push_back({kind,argument,distinct});states.emplace(key,id);return id;
         };
+        std::vector<const CsparkPgExpr *> grouping;
         std::map<std::string,std::pair<uint32_t,uint32_t>> averages;
         std::function<void(const CsparkPgExpr *)> collect=[&](const CsparkPgExpr *e){
             const auto key=signature(e);
+            if(e->kind==CSPARK_PG_GROUPING){grouping.push_back(e);return;}
             if(e->kind==CSPARK_PG_AGGREGATE){
                 if(fields.count(key))return;
                 require(e->relation==op.window_ref,"window scope mismatch");
@@ -310,6 +320,11 @@ class GraphAdapter {
         };
         for(uint32_t i=0;i<op.outputs;++i)collect(op.target[i].expression);
         if(op.predicate)collect(op.predicate);
+        for(const auto *e:grouping){const auto key=signature(e);if(fields.count(key))continue;
+            require(op.grouping_sets && e->value,"GROUPING outside grouping sets");std::istringstream in(e->value);std::vector<uint32_t> keys;uint32_t index;
+            while(in>>index){uint32_t key=0;for(;key<op.groups;++key)if(op.group[key]->slot==index)break;require(key<op.groups,"GROUPING index");keys.push_back(key);}require(!keys.empty(),"GROUPING arguments missing");
+            n.grouping_functions.push_back(std::move(keys));auto id=uint32_t(n.schema.size()+1);n.schema.push_back({id,"__grouping"+std::to_string(id),{},false});fields.emplace(key,id);
+        }
         auto result=append(std::move(n),std::move(fields));
         if(!averages.empty()){
             LocalPlanNode derived;derived.kind=LocalNodeKind::Project;derived.children={result.node};derived.schema=result.schema;
