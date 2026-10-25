@@ -233,6 +233,24 @@ int main() {
             const auto actual="SELECT * FROM read_parquet("+sql_string(split_result.string())+")";
             require(db.query("("+actual+" EXCEPT ALL "+expected+") UNION ALL ("+expected+" EXCEPT ALL "+actual+")").rows==0,
                 "task-specific provenance changed duplicate/NULL Join results");
+            auto united=relation;auto &ug=united.graph->operators;ug.nodes.resize(2);
+            LocalPlanNode union_node;union_node.id=3;union_node.kind=LocalNodeKind::UnionAll;union_node.children={1,2};union_node.schema=schema;
+            ug.nodes.push_back(union_node);ug.outputs={{0,3,true}};
+            const auto union_plan=compile_bound_graph(united,split_tables,3,JoinStrategy::Auto,split_scan);
+            const auto union_rdds=build_bound_rdds(united,split_tables,3,JoinStrategy::Auto,split_scan);
+            const auto &union_op=union_rdds.operators.back();
+            for(const auto &dep:union_op.inputs) {
+                require(dep.kind==DependencyKind::Narrow && !dep.exchange,"UNION ALL introduced an Exchange");
+                const auto parent=std::find_if(union_rdds.rdds.begin(),union_rdds.rdds.end(),[&](const auto &r){return r.id==dep.rdd_id;});
+                std::vector<uint32_t> covered;for(const auto &mapping:dep.partition_map)covered.insert(covered.end(),mapping.parents.begin(),mapping.parents.end());
+                std::sort(covered.begin(),covered.end());require(covered==parent->partitions,"UNION ALL duplicated or omitted an input partition");
+            }
+            NetworkCoordinator union_coordinator(root/"v4-union-uneven",{server.endpoint()});
+            const auto union_result=union_coordinator.execute(union_plan.plan);
+            const auto union_actual="SELECT * FROM read_parquet("+sql_string(union_result.string())+")";
+            const auto union_expected="SELECT * FROM read_parquet("+sql_string(left.string())+") UNION ALL SELECT * FROM read_parquet("+sql_string(right.string())+")";
+            require(db.query("("+union_actual+" EXCEPT ALL ("+union_expected+")) UNION ALL (("+union_expected+") EXCEPT ALL "+union_actual+")").rows==0,
+                "UNION ALL uneven domains changed duplicate/NULL row bag");
             require(encode_bound_plan(relation)==unchanged,"physical alternatives mutated the v4 relation");
         }
 

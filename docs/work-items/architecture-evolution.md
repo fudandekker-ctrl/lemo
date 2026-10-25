@@ -190,3 +190,39 @@ master 的 `relational_optimizer.cpp` 在物理决策前复制既有 BoundPlan�
 若下一步授权补 SQL 能力，建议先讨论 **UNION ALL 的 PG→自有关系图纵向切片**，以 Q66/Q71/Q76 为候选：三条在当前 scope 门禁拒绝，语法盘点未发现本表其他已标记缺口；现有 LocalPlan UnionAll 可复用，但分支类型/NULL/重复行、字段身份、排序/LIMIT、PG Append 转换及恢复仍需明确验证，不能直接承诺新增三条。Q99 LOWER 可作为独立小功能候选，需 Unicode/类型/NULL 语义证明，不替代架构主线。Window、集合去重、GROUPING SETS、外连接、无谓词组合或子计划若涉及核心契约，先按既定政策提出证据与方案。共享计算/物化 CTE 继续暂缓。
 
 本次没有修改原 SQL、来源类型、运行时代码或测试 runner。报告仍限 macOS ARM64、单机双 Worker、SF=0.01 的兼容性样本；空结果不能单独证明完整语义，也不是性能基准。
+
+
+<a id="union-all-slice"></a>
+## UNION ALL：PG→C++ 关系图纵向切片（基线 d4939f0）
+
+### 目标与实现
+
+按用户授权补齐已有 UnionAll 的前端接入，不增加 JVM/SQL 生成回退、共享 CTE 或新调度/物化权威。对照 Spark v4.0.1 固定 commit 的 [UnionExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala#L686)：分支按位置合并、可空性 OR、保留重复行，执行仍沿现有 RDD/Stage。cspark 通过已有 Narrow 分区映射承接固定分区数和不同分支域，而非复制 JVM RDD 执行器。
+
+- PG 分析阶段逐层定型，SetOperationStmt 的 OID/typmod 与公共结果一致；不把分支转换移到其 LIMIT 之前。PG 继续 standard_planner，adapter 翻译 Append/MergeAppend，合并排序作为属性在语义消费处恢复。cached Describe/Portal 输出仍来自同一公共 Schema。
+- C++ GraphAdapter 通过分支 Project 统一字段 ID/类型/NULL，使用已有 UnionAll 及 nullable 可保守扩宽的 Project 契约。新增窄 C ABI 类型协商辅助函数，不改已有节点枚举或公共 wire。精确共同 DECIMAL 超过 38 拒绝，不缩 scale。PG 剪掉分支后只导出实际来源，完整权限检查仍保留。
+- master 只对根为 UnionAll、全部输入 Preserve 的算子采用完整且不重复的 Narrow 映射，允许各父分区域不同；手工 Hash/Broadcast 等既有路径维持原逻辑。Sort/LIMIT 或 Gather 消费者被多任务 Union 消费时，复用现有 materialize/Stage 单任务边界，不放宽公共校验；沿用有效 Attempt、输出、恢复和资源权威。
+- UNION DISTINCT、INTERSECT、EXCEPT、混合业务与无来源常量分支、其他原先不支持的子查询/窗口等继续拒绝。未增加 Values、去重、共享计算、通用优化或 AQE 扩展。普通无业务来源 PG 查询仍属原本本地范围。
+
+### 开发过程与聚焦验证
+
+首次原始 Q66/Q71/Q76 聚焦均编译接受、执行成功并 ordered_equal，报告 `runs/union-all-development/report.json`；不改变 SQL SHA、数据或来源类型。新增 q71.sql 与 pin 完全一致；真实 PG 双 Worker/3 分区 fixture 使用原始完整来源类型，跨三个销售分支包含重复/NULL，得到 `51,union_brand,8,15,42.25`，同时保留 Q19 49.36 与 Q96 2 的原断言。
+
+新增/扩展 pg_adapter、typed_execution、pg_resident：位置/别名、整数/DECIMAL/DOUBLE、precision 超限拒绝、NULL/重复/空分支、派生表/安全 CTE、参数重复执行、内外排序/LIMIT、非等分区域及输出覆盖。typed_execution 核对每个父分区只被消费一次，并以真实 Worker 双向 EXCEPT ALL 比较行袋。非法宽度/类型及去重集合操作继续拒绝。
+
+真实开发失败保留：第一次 resident 因分支 Sort/LIMIT 融合到多任务阶段触发原 global 单任务校验；补物理切点而未改校验。第二次 SUM 分支触发原 Gather 单消费者校验，同样保留单任务边界。adapter 新测试最初复用了前面故意设置为非法 slot 的对象，复位测试状态后通过。第三次是 DOUBLE 文本 `2`/`2.0` 的 oracle 比较差异，沿既有定向测试浮点比较处理，原始 99 条 runner 的精确比较未改。这些不是 bootstrap 故障。开发日志 `runs/union-all-validation/development-{first,second,third}.log`。
+
+最近聚焦 pg_resident/pg_adapter/typed_execution **3/3（96.08 秒）**，其中 resident 87.78 秒；隐藏排序字段的补充 resident 用例也已通过 1/1（87.79 秒）；最终验收待记录。模块边界/编译和文档预检先完成，再冻结制品进入一次完整回归；不重复已被完整集合覆盖的 quick。
+
+### 最终验收与结果（2026-10-25）
+
+前端公共 C ABI/定型与 RDD/Stage 构造都有改动，按 docs/testing.md 对最终制品运行主完整 CTest 一次，覆盖真实 PG、Worker、已有 Union/DAG 与有序恢复、存储和网络失败矩阵；独立 metadata 2 项及独立 frontend-only adapter 另验。原始 99 条完整运行一次，对照前序 27/99 与最初 18/99；非空 Q71 单独补证，不能凭小数据空结果宣称正确。现有恢复矩阵不代表本切片所有分支 LIMIT 组合都单独注入过崩溃。范围仍限 macOS ARM64、单机 loopback；不作物理多机或性能结论。
+
+
+最终主完整 CTest **68/68（749.20 秒）**，其中 resident 90.58 秒、typed_execution 8.87 秒、typed_recovery 6.32 秒；独立 metadata **2/2（0.82 秒）**，重新构建的 frontend-only **1/1（0.44 秒）**。编译/模块边界（213 个源码/头文件）、68/2/1 注册集合、Python 语法、文档目标与差异检查通过。360 个源码/测试/构建/制品摘要在最终回归和原始 99 条结束后复核完全一致；文档收尾不重复引擎回归。
+
+完整[原始 99 条报告](../../runs/union-all-tpcds-final/report.json)：**30/99 精确一致**（28 条 ordered_equal、2 条 bag_equal），30 条编译接受且执行成功，69 条编译拒绝，0 条结果不一致；oracle 99/99、来源 24/24。相对前序 27/99 仅新增 **Q66/Q71/Q76**，无回退，最初 18 条全部保留。SQL SHA、来源映射、数据 manifest 和基线 runner 摘要与前次完全相同。
+
+最终真实 PG [Q71 非空证据](../../runs/pg-resident-rw8mzebx/q71-acceptance.json)再次得到 `51,union_brand,8,15,42.25`，含重复销售与 NULL，双 Worker/3 分区及原始完整来源类型。原 Q19/Q96 和既有权限/取消/恢复断言同时通过。额外核对 pinned DuckDB 1.4.3 的 [PreserveInsertionOrder](https://github.com/duckdb/duckdb/blob/v1.4.3/src/execution/physical_plan/plan_insert.cpp#L32) 与 PhysicalOrder::SourceOrder：显式排序为 FIXED_ORDER，优先于 preserve_insertion_order 配置，不因原生 Union 的行袋 collector 适配而取消显式排序；本轮未修改 DuckDB 或本地执行器。
+
+唯一[汇总](../../runs/union-all-validation/summary.json)、[主日志](../../runs/union-all-validation/main-final.log)、[详细场景日志](../../runs/union-all-validation/main-final-details.log)、[冻结摘要](../../runs/union-all-validation/validated-inputs.json)保留。按完整功能边界本地提交，不推送。共享计算/物化 CTE、其他集合运算、无来源常量业务分支、独立逻辑 AST、属性满足/Exchange 消除及通用 AQE 仍不在本次实现范围；范围和恢复组合限制保持前节说明。

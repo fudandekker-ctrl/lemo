@@ -1,6 +1,6 @@
 # PG、cspark 与 DuckDB 的类型和数值语义差异
 
-日期：2026-10-24。本文集中记录已观察到的差异、采用方向和待讨论事项；不宣称条目已修复。总体服务职责仍以 [标准设计](design/README.md) 为准，本文不建立另一套执行架构。
+日期：2026-10-25。本文集中记录已观察到的差异、采用方向和待讨论事项；不宣称条目已修复。总体服务职责仍以 [标准设计](design/README.md) 为准，本文不建立另一套执行架构。
 
 用户已确认：本轮补算术、CASE、必要 CAST 和 AVG 时采用 DuckDB 1.4.3 的计算结果类型规则，保持原始 SQL 和来源类型，不为通过 TPC-DS 改写输入。类型差异单独保留，后续独立讨论。涉及框架问题须先讨论。
 
@@ -60,3 +60,12 @@ AVG 应基于完整的 SUM 与非 NULL COUNT 状态合并，再执行最终除�
 - LIKE 的 PG 默认转义符是反斜线；DuckDB 的默认 LIKE 不采用相同隐式规则。cspark 显式绑定 like_escape / not_like_escape，默认注入反斜线，ESCAPE 参数保持原意；仅支持已有 C collation 文本。
 - CONCAT 忽略 NULL，全部为 NULL 时返回空串，结果非 NULL。目前只开放文本实参与未定类型文本字面量；不扩展 PG concat(any) 的任意类型文本格式化，不开放一般文本 CAST。
 - IN/NOT IN 保留 NULL 三值逻辑及列表重复值。固定列表通过公共标量表达式表达，不增加数组来源类型；动态数组参数、多维数组及子查询 IN 继续拒绝。
+
+
+## 6. UNION ALL 的分支类型与字段语义
+
+- 按位置合并，采用第一个分支的 SQL 输出名称；内部重新声明统一字段身份，不凭显示名称对齐。不同分支的重复行、NULL 均保留，不执行去重。
+- 相同类型保持；已有数值类型按公共共同类型协商，显式分支投影完成数值 CAST。DECIMAL 取最大小数位及最大整数位，精确共同精度超过 38 拒绝，不靠减小 scale 或隐式转 DOUBLE 绕过。INTEGER/BIGINT、DECIMAL、DOUBLE 的既有采用规则不变。
+- Union 输出 nullable 为各分支 OR。利用已有 Project 输出可保守扩宽 nullable 的契约使分支 Schema 一致，不增加假的数据值或条件。
+- 分支内排序/LIMIT 保持求值边界，外层排序/LIMIT 另行处理；Union 自身只有行袋语义，不承诺分支拼接或文件读取顺序。
+- 仅 UNION ALL；UNION DISTINCT、INTERSECT、EXCEPT、混合业务与无来源常量分支仍拒绝。全局类型/基数/分布要求未满足时明确报错，不退回 PG Executor。实现及验证见[本轮记录](work-items/architecture-evolution.md#union-all-slice)。

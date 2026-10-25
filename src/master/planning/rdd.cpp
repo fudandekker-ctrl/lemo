@@ -96,8 +96,14 @@ RDDGraph plan_rdds(const DatasetGraph &data,uint32_t partitions,ScanPlanningOpti
         for(const auto &input:op.inputs)plan(input.dataset_id);
         RDDOperator physical;physical.id=op.id;physical.local_plan=op.computation;
         std::vector<uint32_t> children;
+        const auto output_root=std::find_if(physical.local_plan.nodes.begin(),physical.local_plan.nodes.end(),
+            [&](const auto &node){return node.id==physical.local_plan.outputs.front().node;});
+        const bool union_all=physical.local_plan.outputs.size()==1 && output_root->kind==LocalNodeKind::UnionAll &&
+            std::all_of(op.inputs.begin(),op.inputs.end(),[](const auto &input){return input.distribution==DataDistribution::Preserve;});
+        if(union_all)children=domain(partitions);
         const bool broadcast=std::any_of(op.inputs.begin(),op.inputs.end(),[](const auto &in){return in.distribution==DataDistribution::Broadcast;});
         for(const auto &input:op.inputs) {
+            if(union_all)continue;
             const auto &parent=graph.rdds.at(rdds.at(input.dataset_id));
             std::vector<uint32_t> expected;
             if(input.distribution==DataDistribution::Preserve)
@@ -109,14 +115,15 @@ RDDGraph plan_rdds(const DatasetGraph &data,uint32_t partitions,ScanPlanningOpti
             }
         }
         if(children.empty())children=domain(partitions);
+        size_t union_partition=0;
         for(const auto &input:op.inputs) {
             const auto &parent=graph.rdds.at(rdds.at(input.dataset_id));
             RDDDependency dependency;dependency.rdd_id=parent.id;dependency.port=input.port;
             if(input.distribution==DataDistribution::Preserve) {
                 dependency.kind=DependencyKind::Narrow;
-                if(parent.partitions!=children) {
+                if(union_all || parent.partitions!=children) {
                     for(auto child:children)dependency.partition_map.push_back({child,{}});
-                    for(size_t i=0;i<parent.partitions.size();++i)dependency.partition_map[i%children.size()].parents.push_back(parent.partitions[i]);
+                    for(size_t i=0;i<parent.partitions.size();++i)dependency.partition_map[(union_all?union_partition++:i)%children.size()].parents.push_back(parent.partitions[i]);
                 }
             } else {
                 RDDExchange exchange;exchange.id=graph.exchanges.size()+1;exchange.rdd_id=parent.id;

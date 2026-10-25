@@ -57,7 +57,7 @@ def main():
         pin=json.loads((ROOT/'scripts/tpcds/query-manifest.json').read_text())
         q96_path=ROOT/'scripts/tpcds/queries/q96.sql'
         assert hashlib.sha256(q96_path.read_bytes()).hexdigest()==pin['query_sha256']['q96.sql']
-        extra_tables=['store_sales','household_demographics','time_dim','store','date_dim','item','customer','customer_address']
+        extra_tables=['store_sales','household_demographics','time_dim','store','date_dim','item','customer','customer_address','web_sales','catalog_sales']
         for name in extra_tables:
             fields=pin['schemas'][name]
             db.execute('CREATE TABLE '+name+'('+','.join('"'+f['name']+'" '+f['type'] for f in fields)+')')
@@ -73,6 +73,13 @@ def main():
         db.execute("INSERT INTO customer(c_customer_sk,c_current_addr_sk) VALUES (3000,2000),(3001,2001),(3002,2002)")
         db.execute("INSERT INTO customer_address(ca_address_sk,ca_zip) VALUES (2000,'11111a'),(2000,'11111b'),(2001,'99999same'),(2002,NULL)")
         db.execute("INSERT INTO store_sales(ss_sold_date_sk,ss_item_sk,ss_customer_sk,ss_store_sk,ss_ext_sales_price) VALUES (1000,1001,3000,300,12.34),(1000,1001,3000,300,12.34),(1000,1001,3001,300,2.00),(1000,1001,3002,300,3.00)")
+        # Original Q71 types/SQL, with duplicate and NULL sales across channels.
+        db.execute("INSERT INTO date_dim(d_date_sk,d_moy,d_year) VALUES (1002,11,1999)")
+        db.execute("INSERT INTO time_dim(t_time_sk,t_hour,t_minute,t_meal_time) VALUES (102,8,15,'breakfast')")
+        db.execute("INSERT INTO item(i_item_sk,i_manager_id,i_brand_id,i_brand) VALUES (1002,1,51,'union_brand')")
+        db.execute("INSERT INTO web_sales(ws_sold_date_sk,ws_item_sk,ws_sold_time_sk,ws_ext_sales_price) VALUES (1002,1002,102,10.25),(1002,1002,102,10.25),(1002,1002,102,NULL)")
+        db.execute("INSERT INTO catalog_sales(cs_sold_date_sk,cs_item_sk,cs_sold_time_sk,cs_ext_sales_price) VALUES (1002,1002,102,20.50)")
+        db.execute("INSERT INTO store_sales(ss_sold_date_sk,ss_item_sk,ss_sold_time_sk,ss_ext_sales_price) VALUES (1002,1002,102,1.25)")
         floating_file=root/'floating.parquet'
         db.execute('CREATE TABLE floating AS SELECT v AS value FROM (VALUES (1.5::DOUBLE),(-2.5::DOUBLE),(NULL::DOUBLE)) t(v)')
         db.execute('COPY floating TO '+literal(floating_file)+' (FORMAT PARQUET)')
@@ -210,6 +217,42 @@ def main():
             if not equal:
                 (root/'operator-mismatch.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
             assert equal,(sql,actual,expected)
+        union_queries=[
+            'SELECT user_id AS x FROM orders WHERE user_id<3 UNION ALL SELECT user_id AS other FROM orders WHERE user_id<3 ORDER BY x',
+            '(SELECT user_id AS x FROM orders ORDER BY user_id DESC LIMIT 2) UNION ALL (SELECT user_id FROM orders ORDER BY user_id LIMIT 3) ORDER BY x DESC LIMIT 4 OFFSET 1',
+            '(SELECT user_id AS x FROM orders ORDER BY amount DESC NULLS LAST,user_id LIMIT 2) UNION ALL (SELECT user_id FROM orders WHERE user_id<2) ORDER BY x',
+            'SELECT s.x FROM (SELECT amount AS x FROM orders WHERE user_id<4 UNION ALL SELECT amount FROM orders WHERE user_id<4) s ORDER BY s.x NULLS FIRST',
+            'SELECT CAST(id AS INTEGER) AS x FROM business.money UNION ALL SELECT id FROM business.money ORDER BY x',
+            'SELECT CAST(price AS DECIMAL(12,3)) AS x FROM business.money UNION ALL SELECT CAST(price AS DECIMAL(18,4)) FROM business.money ORDER BY x NULLS FIRST',
+            'SELECT SUM(user_id) AS x FROM orders WHERE user_id<3 UNION ALL SELECT SUM(amount) FROM orders WHERE user_id<3 ORDER BY x',
+            'SELECT AVG(amount) AS x FROM orders WHERE user_id<3 UNION ALL SELECT AVG(amount) FROM orders WHERE user_id<4 ORDER BY x',
+            'SELECT user_id AS x FROM orders WHERE user_id<0 UNION ALL SELECT user_id FROM orders WHERE user_id<2 ORDER BY x',
+            'SELECT CAST(NULL AS BIGINT) AS x FROM orders WHERE user_id<2 UNION ALL SELECT user_id FROM orders WHERE user_id<2 ORDER BY x NULLS FIRST',
+            'SELECT label,active,day FROM business.items WHERE id<2 UNION ALL SELECT label,active,day FROM business.items WHERE id<2 ORDER BY label NULLS FIRST,active NULLS FIRST,day',
+
+            'WITH s AS (SELECT user_id AS x FROM orders WHERE user_id<2 UNION ALL SELECT user_id FROM orders WHERE user_id<2) SELECT x,COUNT(*) AS n FROM s GROUP BY x ORDER BY x',
+        ]
+        for sql in union_queries:
+            oracle=db.execute(sql.replace('business.money','money').replace('business.items',"read_parquet("+literal(typed)+")"))
+            floating=[str(d[1])=='DOUBLE' for d in oracle.description]
+            expected=[[None if v is None else ('t' if v else 'f') if isinstance(v,bool) else format(v,'f') if isinstance(v,Decimal) else str(v) for v in row] for row in oracle.fetchall()]
+            actual=query(sql)
+            assert len(actual)==len(expected) and all(all(equal_cell(a,b,f) for a,b,f in zip(row,want,floating)) for row,want in zip(actual,expected)),(sql,actual,expected)
+        query('PREPARE union_bound(bigint) AS SELECT user_id AS x FROM orders WHERE user_id<$1 UNION ALL SELECT user_id FROM orders WHERE user_id<$1 ORDER BY x LIMIT 5')
+        assert query('EXECUTE union_bound(2)')==[['0'],['0'],['1'],['1']]
+        assert query('EXECUTE union_bound(1)')==[['0'],['0']]
+        query('DEALLOCATE union_bound')
+        for sql in ['SELECT user_id FROM orders UNION SELECT user_id FROM orders',
+                    'SELECT user_id FROM orders INTERSECT SELECT user_id FROM orders',
+                    'SELECT user_id FROM orders EXCEPT SELECT user_id FROM orders',
+                    'SELECT fraction AS x FROM business.money UNION ALL SELECT id FROM business.money',
+                    'SELECT user_id FROM orders UNION ALL SELECT 1']:
+            _,errors,_,_=client.query(sql);assert errors and errors[0]['C']=='0A000',(sql,errors)
+        q71_path=ROOT/'scripts/tpcds/queries/q71.sql';assert hashlib.sha256(q71_path.read_bytes()).hexdigest()==pin['query_sha256']['q71.sql']
+        q71=q71_path.read_text();expected_q71=[[str(v) for v in row] for row in db.execute(q71).fetchall()]
+        assert expected_q71==[['51','union_brand','8','15','42.25']],expected_q71
+        assert query(q71)==expected_q71
+        (root/'q71-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q71.sql'],'rows':expected_q71,'source_types':'original pinned schemas','workers':2,'partitions':3,'union_queries':union_queries},indent=2)+'\n')
         for sql in [
             'WITH s AS MATERIALIZED (SELECT user_id FROM orders) SELECT * FROM s',
             'WITH s AS (SELECT user_id FROM orders) SELECT a.user_id FROM s a JOIN s b ON a.user_id=b.user_id',

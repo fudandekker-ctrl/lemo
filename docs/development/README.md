@@ -6,7 +6,7 @@
 
 | 目标 | 当前已接入代码 | 仍需保留的边界 |
 |---|---|---|
-| SQL/转换 | BoundPlan v4、多来源内等值 Join、全局 Sort/Limit、DOUBLE/CASE/CAST/AVG 及标量白名单；普通 FROM 子查询、安全非递归 CTE；原始 TPC-DS 当前 27/99 | 物化 CTE、关联/表达式子查询、窗口、外连接等仍拒绝，逻辑/物理分层和通用规则尚待演进；见[最新交付](../work-items/architecture-evolution.md#q19-reassociation) |
+| SQL/转换 | BoundPlan v4、多来源内等值 Join、全局 Sort/Limit、DOUBLE/CASE/CAST/AVG 及标量白名单；普通 FROM 子查询、安全非递归 CTE；原始 TPC-DS 当前 30/99 | 物化 CTE、关联/表达式子查询、窗口、外连接等仍拒绝，逻辑/物理分层和通用规则尚待演进；见[最新交付](../work-items/architecture-evolution.md#q19-reassociation) |
 | 调度与生命周期 | 全局 FIFO、异步任务传输/结果准备、取消/发布围栏、未知预留保留、旧 Attempt 隔离；入口见 task_scheduler/task_set_manager、DAG 与 Coordinator | 继续核对组合改写与恢复后的状态交接；无公平池、推测执行或 Master HA |
 | 扫描 | 固定大小/打开开销分组、行组范围、正常 PG/BoundPlan 配置传递；入口见 planning/graph_builder.hpp、worker/local_plan.cpp | 本地文件 RPC 首次仍传完整文件，同 Worker 范围任务可查询内复用；范围是合法行组读取，不是网络范围传输；未知统计及不可拆行组回退 |
 | Shuffle | 完整输入暂存准入、任务四路预取、Worker 全局四路/来源端点两路限额、取消、FetchFailed、删除失败保留额度、发送/元数据读取寿命 | 单输入逐行片段已接就绪文件消费；聚合/Join/缓存/范围输入仍等待预取；保持整块读取，暂存额度仍整任务预留 |
@@ -15,6 +15,8 @@
 | 结果交付 | 普通 PG 远端分区结果、Worker 有界保留、发布前 DAG 修复、按需分区暂存、有界游标/异步 Pending、类型化错误、消费租约、关闭/析构清理 | 每次仍下载一个完整分区，须满足暂存预算；发布后消费失败不重算；无 Worker 重启租约重建或持久游标偏移恢复 |
 
 ## 2. 当前任务与下一步
+
+UNION ALL 纵向切片（基线 `d4939f0`，已完成并通过最终验收）：接通 PG Append/MergeAppend→已有 UnionAll；共享分支定型、位置/字段身份、NULL、重复行及分支/外层排序/LIMIT，已有 Narrow 映射覆盖不同父分区数，全局算子/Gather 保持单任务边界。最终主完整回归 68/68（749.20 秒）、metadata 2/2（0.82 秒）、frontend-only 1/1（0.44 秒）；完整原始 99 条 30/99 精确一致，新增 Q66/Q71/Q76、无回退，69 条编译拒绝，原 SQL/类型不变；真实 PG 原始 Q71 非空 fixture 总额 42.25。未改 PG core、公共计划/任务协议、恢复格式或 AQE，其他集合运算/纯常量业务分支拒绝，共享计算继续暂缓。唯一实施与失败/验证记录见[本轮交付](../work-items/architecture-evolution.md#union-all-slice)。
 
 TPC-DS 缺口复测（基线 `ea8a7c6`，仅测试/盘点）：完整原始 99 条维持 27/99 精确一致、72 条编译拒绝，无新增/回退，oracle 99/99、原 SQL/来源映射不变。首次错误按类别为 shape/scope 25、CTE 14、Window 10、内部子计划参数 9、Outer Join 4、无谓词组合 3、聚合 2、GROUPING 1、函数 3、collation 1；首次失败会遮住其他缺口。源码、逐条语法盘点及建议候选见[唯一记录](../work-items/architecture-evolution.md#tpcds-gap-review)。未修改运行时代码/runner，未重复 CTest；共享计算继续暂缓，新增 SQL 能力待另定切片。
 

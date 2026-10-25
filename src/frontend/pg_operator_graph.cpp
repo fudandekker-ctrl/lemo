@@ -5,6 +5,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <set>
 #include <stdexcept>
 
 namespace cspark {
@@ -13,6 +14,14 @@ namespace {
 void require(bool ok,const char *message){if(!ok)throw std::invalid_argument(message);}
 std::string text(const char *s){require(s && std::strlen(s)<=16384,"invalid operator text");return s;}
 DataType scalar(uint32_t t){require(t<=unsigned(TypeKind::Last),"operator expression type");return t==1?DataType{TypeKind::Decimal,38,0}:DataType{static_cast<TypeKind>(t)};}
+DataType union_type(DataType a,DataType b) {
+    const auto result=common_numeric_type(a,b);
+    if(result.kind==TypeKind::Decimal) {
+        auto digits=[](DataType t){return t.kind==TypeKind::Decimal?t.precision-t.scale:t.kind==TypeKind::Integer?10u:19u;};
+        require(std::max(digits(a),digits(b))+result.scale<=38,"UNION ALL exact common DECIMAL exceeds precision 38");
+    }
+    return result;
+}
 struct View {uint32_t node;Schema schema;std::map<std::string,uint32_t> fields;};
 class GraphAdapter {
     const CsparkPgGraph &input_;
@@ -120,6 +129,30 @@ class GraphAdapter {
             n.schema.push_back({id,name,e->type,e->nullable});n.expressions.push_back(e);fields.emplace(signature(op.target[i].expression),id);}
         return append(std::move(n),std::move(fields));
     }
+    View union_all(const CsparkPgOperator &op,const std::vector<View> &children) {
+        require(children.size()>=1 && op.outputs && op.outputs<=10000 && op.target && !op.predicate,"UNION ALL dimensions");
+        Schema schema;
+        for(uint32_t i=0;i<op.outputs;++i) {
+            require(children[0].schema.size()==op.outputs,"UNION ALL width");
+            auto type=children[0].schema[i].type;bool nullable=false;
+            for(const auto &child:children) {
+                require(child.schema.size()==op.outputs,"UNION ALL branch width");
+                type=union_type(type,child.schema[i].type);nullable|=child.schema[i].nullable;
+            }
+            schema.push_back({i+1,"__union"+std::to_string(next_)+"_f"+std::to_string(i+1),type,nullable});
+        }
+        LocalPlanNode united;united.kind=LocalNodeKind::UnionAll;united.schema=schema;
+        std::vector<View> aligned;
+        for(const auto &child:children) {
+            LocalPlanNode projection;projection.kind=LocalNodeKind::Project;projection.children={child.node};projection.schema=schema;
+            for(uint32_t i=0;i<op.outputs;++i)projection.expressions.push_back(cast_expression(column(child,child.schema[i].id,0),schema[i].type));
+            aligned.push_back(append(std::move(projection),{}));united.children.push_back(aligned.back().node);
+        }
+        auto result=children.size()==1?aligned[0]:append(std::move(united),{});
+        // Append's output is positional, independent of any branch's aliases.
+        for(uint32_t i=0;i<op.outputs;++i)result.fields.emplace(signature(op.target[i].expression),schema[i].id);
+        return result;
+    }
     View aggregate(const CsparkPgOperator &op,const View &child) {
         LocalPlanNode n;n.kind=LocalNodeKind::Aggregate;n.children={child.node};std::map<std::string,uint32_t> fields;
         require(op.groups<=10000 && (!op.groups || op.group),"group dimensions");
@@ -212,6 +245,7 @@ public:
             else if(kind==LocalNodeKind::Aggregate){require(children.size()==1,"aggregate children");result=aggregate(op,children[0]);}
             else if(kind==LocalNodeKind::Project) {require(children.size()==1,"project children");result=project(op,{filter(children[0],op.predicate)});}
             else if(kind==LocalNodeKind::InnerJoin){require(children.size()==2,"Join children");result=project(op,children,kind);}
+            else if(kind==LocalNodeKind::UnionAll)result=union_all(op,children);
             else if(kind==LocalNodeKind::Sort || kind==LocalNodeKind::Limit){
                 require(children.size()==1,"sort/limit children");LocalPlanNode n;n.kind=kind;n.children={children[0].node};n.schema=children[0].schema;
                 if(kind==LocalNodeKind::Sort){require(op.orders && op.orders<=10000 && op.order,"sort dimensions");for(uint32_t j=0;j<op.orders;++j)n.sort_keys.push_back({expression(op.order[j].expression,children),bool(op.order[j].descending),bool(op.order[j].nulls_first)});}
@@ -220,7 +254,14 @@ public:
             }else throw std::invalid_argument("unsupported PG operator kind");
             views_.emplace(op.id,std::move(result));
         }
-        require(views_.count(input_.result),"operator graph result");graph().outputs={{0,views_.at(input_.result).node,true}};validate_bound_plan(plan_);return plan_;
+        require(views_.count(input_.result),"operator graph result");graph().outputs={{0,views_.at(input_.result).node,true}};
+        // PG may prune an empty UNION branch while retaining its permission
+        // entries. Only actual scan inputs belong to the owned computation.
+        std::set<uint32_t> used;for(const auto &node:graph().nodes)if(node.kind==LocalNodeKind::Input)used.insert(node.input_port);
+        auto &sources=plan_.graph->sources;
+        sources.erase(std::remove_if(sources.begin(),sources.end(),[&](const auto &s){return !used.count(s.id);}),sources.end());
+        graph().inputs.erase(std::remove_if(graph().inputs.begin(),graph().inputs.end(),[&](const auto &i){return !used.count(i.id);}),graph().inputs.end());
+        validate_bound_plan(plan_);return plan_;
     }
 };
 }
@@ -230,6 +271,17 @@ extern "C" void *cspark_pg_adapt_graph(const CsparkPgGraph *graph,CsparkPgError 
     catch(const std::bad_alloc &){if(error){std::memcpy(error->sqlstate,"53200",6);std::strcpy(error->message,"operator graph allocation failed");}return nullptr;}
     catch(const std::exception &e){if(error){std::memcpy(error->sqlstate,"0A000",6);std::strncpy(error->message,e.what(),4096);error->message[4096]=0;}return nullptr;}
     catch(...){if(error){std::memcpy(error->sqlstate,"XX000",6);std::strcpy(error->message,"unknown operator graph failure");}return nullptr;}
+}
+
+extern "C" int cspark_pg_union_type(const CsparkPgField *left,const CsparkPgField *right,CsparkPgField *result,CsparkPgError *error) {
+    try {
+        if(!left || !right || !result)throw std::invalid_argument("missing UNION ALL type");
+        auto type=[](const CsparkPgField &f) {auto t=cspark::scalar(f.type);if(f.type==1)t={cspark::TypeKind::Decimal,f.precision,f.scale};cspark::type_sql(t);return t;};
+        const auto common=cspark::union_type(type(*left),type(*right));
+        result->type=unsigned(common.kind);result->precision=common.precision;result->scale=common.scale;
+        result->nullable=left->nullable || right->nullable;return 1;
+    }catch(const std::exception &e){if(error){std::memcpy(error->sqlstate,"0A000",6);std::strncpy(error->message,e.what(),4096);error->message[4096]=0;}return 0;}
+    catch(...){if(error){std::memcpy(error->sqlstate,"XX000",6);std::strcpy(error->message,"UNION ALL typing failed");}return 0;}
 }
 
 extern "C" int cspark_pg_infer_expression(const CsparkPgGraph *graph,const CsparkPgExpr *expr,CsparkPgField *field,CsparkPgError *error){

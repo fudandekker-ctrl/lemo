@@ -3,6 +3,7 @@
 #include <parser/parse_coerce.h>
 #include <parser/parse_oper.h>
 #include <parser/parse_func.h>
+#include <catalog/pg_collation_d.h>
 #include <utils/array.h>
 #include <optimizer/optimizer.h>
 #include <rewrite/rewriteManip.h>
@@ -80,6 +81,13 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
     if(IsA(node,Var)){
         Var *v=(Var *)node;
         if(v->varlevelsup || v->varattno<=0)cspark_pg_unsupported("outer/system column reference");
+        if(context->scope && context->scope->query->setOperations) {
+            /* Set-operation outputs are positions of the common result, not
+             * expressions to re-evaluate using the leftmost branch's inputs. */
+            out=palloc0(sizeof(*out));out->kind=CSPARK_PG_NULL;out->type=owned_type(v->vartype);
+            if(v->vartype==NUMERICOID && v->vartypmod>=VARHDRSZ){int32 tm=v->vartypmod-VARHDRSZ;out->precision=(tm>>16)&65535;out->scale=tm&2047;}
+            return out;
+        }
         if(context->scope && v->varno>0 && v->varno<257 && context->scope->children[v->varno]) {
             QueryScope *saved=context->scope,*child=saved->children[v->varno];
             TargetEntry *target=get_tle_by_resno(child->query->targetList,v->varattno);
@@ -455,13 +463,42 @@ static Node *normalize_numeric(Node *node,void *opaque) {
     }
     return result;
 }
+/* Reconcile PG's set-operation metadata after children have been typed by the
+ * shared converter. Coercions remain above each branch (not below its LIMIT). */
+static List *union_targets(Node *node,Query *query,int depth) {
+    SetOperationStmt *set;List *left,*right,*outputs=NIL;ListCell *lc,*rc;
+    if(depth>=64)cspark_pg_unsupported("UNION ALL nesting limit");
+    if(IsA(node,RangeTblRef)) {
+        RangeTblEntry *r=rt_fetch(((RangeTblRef *)node)->rtindex,query->rtable);ListCell *cell;
+        if(r->rtekind!=RTE_SUBQUERY)cspark_pg_unsupported("UNION ALL branch source");
+        foreach(cell,r->subquery->targetList){TargetEntry *target=lfirst(cell);if(!target->resjunk)outputs=lappend(outputs,target);}
+        return outputs;
+    }
+    if(!IsA(node,SetOperationStmt))cspark_pg_unsupported("invalid set operation");set=(SetOperationStmt *)node;
+    if(set->op!=SETOP_UNION || !set->all || set->groupClauses)cspark_pg_unsupported("only UNION ALL set operations are supported");
+    left=union_targets(set->larg,query,depth+1);right=union_targets(set->rarg,query,depth+1);
+    if(!left || list_length(left)!=list_length(right))cspark_pg_unsupported("UNION ALL branch width");
+    set->colTypes=NIL;set->colTypmods=NIL;set->colCollations=NIL;
+    forboth(lc,left,rc,right) {
+        TargetEntry *l=lfirst(lc),*r=lfirst(rc);CsparkPgField a={0},b={0},common={0};CsparkPgError error;Oid oid,collation=InvalidOid;int32 tm=-1;
+        a.type=owned_type(exprType((Node *)l->expr));b.type=owned_type(exprType((Node *)r->expr));
+        if(a.type==1){int32 mod=exprTypmod((Node *)l->expr)-VARHDRSZ;if(mod<0)cspark_pg_unsupported("UNION ALL branch lacks fixed NUMERIC type");a.precision=(mod>>16)&65535;a.scale=mod&2047;}
+        if(b.type==1){int32 mod=exprTypmod((Node *)r->expr)-VARHDRSZ;if(mod<0)cspark_pg_unsupported("UNION ALL branch lacks fixed NUMERIC type");b.precision=(mod>>16)&65535;b.scale=mod&2047;}
+        if(!cspark_pg_union_type(&a,&b,&common,&error))cspark_pg_abi_error(&error);
+        oid=cspark_pg_output_type(common.type);if(common.type==1)tm=((common.precision<<16)|common.scale)+VARHDRSZ;
+        if(common.type==3)collation=C_COLLATION_OID;
+        set->colTypes=lappend_oid(set->colTypes,oid);set->colTypmods=lappend_int(set->colTypmods,tm);set->colCollations=lappend_oid(set->colCollations,collation);
+        outputs=lappend(outputs,makeTargetEntry((Expr *)makeNullConst(oid,tm,collation),list_length(outputs)+1,l->resname,false));
+    }
+    return outputs;
+}
 void cspark_pg_convert_query(ParseState *pstate,Query *query) {
     Query *converted;PlanContext context;CsparkPgGraph graph;CsparkPgOperator placeholder;ListCell *cell;NormalizeContext normalization={pstate,query,NULL};
     if(query->commandType==CMD_INSERT){
         foreach(cell,query->rtable){RangeTblEntry *entry=lfirst(cell);if(entry->rtekind==RTE_SUBQUERY)cspark_pg_convert_query(pstate,entry->subquery);}
         return;
     }
-    if(query->commandType!=CMD_SELECT || query->hasSubLinks || query->setOperations)return;
+    if(query->commandType!=CMD_SELECT || query->hasSubLinks)return;
     inline_safe_ctes(query);
     foreach(cell,query->rtable){RangeTblEntry *r=lfirst(cell);
         if(r->rtekind==RTE_SUBQUERY){
@@ -470,7 +507,17 @@ void cspark_pg_convert_query(ParseState *pstate,Query *query) {
         }
     }
     ExecCheckPermissions(query->rtable,query->rteperminfos,true);
-    converted=query_tree_mutator(query,normalize_numeric,&normalization,QTW_IGNORE_RT_SUBQUERIES);*query=*converted;
+    if(query->setOperations) {
+        List *outputs=union_targets(query->setOperations,query,0);int i=0;
+        foreach(cell,query->targetList){TargetEntry *target=lfirst(cell),*typed;
+            if(target->resjunk)continue;
+            if(!IsA(target->expr,Var) || i>=list_length(outputs))cspark_pg_unsupported("UNION ALL output identity");typed=list_nth(outputs,i++);
+            ((Var *)target->expr)->vartype=exprType((Node *)typed->expr);
+            ((Var *)target->expr)->vartypmod=exprTypmod((Node *)typed->expr);
+            ((Var *)target->expr)->varcollid=exprCollation((Node *)typed->expr);
+        }
+        if(i!=list_length(outputs))cspark_pg_unsupported("UNION ALL result width");
+    } else {converted=query_tree_mutator(query,normalize_numeric,&normalization,QTW_IGNORE_RT_SUBQUERIES);*query=*converted;}
     memset(&context,0,sizeof(context));context.validating=true;query_bindings(query,&context);
     memset(&graph,0,sizeof(graph));memset(&placeholder,0,sizeof(placeholder));graph.sources=context.sources;graph.bindings=context.bindings;graph.aliases=context.aliases;graph.nodes=1;graph.operators=&placeholder;
     foreach(cell,query->targetList){TargetEntry *target=lfirst(cell);CsparkPgField field;CsparkPgError error;Oid oid;int32 typmod=-1;Node *mapped;
@@ -508,7 +555,7 @@ static void validate_from(Node *node,PlanContext *context) {
 /* Validate every scope before PG folding can hide an unsupported call. */
 static void validate_scope(QueryScope *scope,PlanContext *context) {
     Query *q=scope->query;ListCell *cell;QueryScope *saved=context->scope;
-    if(q->commandType!=CMD_SELECT || q->hasSubLinks || q->hasModifyingCTE || q->cteList || q->setOperations ||
+    if(q->commandType!=CMD_SELECT || q->hasSubLinks || q->hasModifyingCTE || q->cteList ||
        q->groupingSets || q->distinctClause || q->windowClause || q->rowMarks || q->resultRelation)
         cspark_pg_unsupported("unsupported business query scope");
     ExecCheckPermissions(q->rtable,q->rteperminfos,true);context->scope=scope;
@@ -528,7 +575,7 @@ PlannedStmt *cspark_pg_plan_business(Query *q,const char *text,int options,Param
         return old_planner?old_planner(q,text,options,params):standard_planner(q,text,options,params);
     }
     if(q->commandType==CMD_INSERT)return plan_insert(q,text,options,params,old_planner);
-    if(q->commandType!=CMD_SELECT || q->hasSubLinks || q->hasModifyingCTE || q->cteList || q->setOperations || q->groupingSets ||
+    if(q->commandType!=CMD_SELECT || q->hasSubLinks || q->hasModifyingCTE || q->cteList || q->groupingSets ||
         q->distinctClause || q->windowClause ||
         q->rowMarks || q->resultRelation || list_length(q->rtable)>256)cspark_pg_unsupported("unsupported business query shape");
     if(XactIsoLevel!=XACT_READ_COMMITTED)cspark_pg_unsupported("business reads currently use statement-scoped fixed contexts at READ COMMITTED only");
@@ -656,6 +703,30 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
     if(!plan || depth>=128)cspark_pg_unsupported("missing/deep PG operator");memset(&op,0,sizeof(op));
     children=palloc0(sizeof(uint32)*2);op.child_ids=children;
     if(plan->initPlan)cspark_pg_unsupported("InitPlan requires separate execution semantics");
+    if(IsA(plan,Append) || IsA(plan,MergeAppend)) {
+        List *plans=IsA(plan,Append)?((Append *)plan)->appendplans:((MergeAppend *)plan)->mergeplans;
+        ListCell *cell;uint32 i=0;
+        if(!plans || list_length(plans)>128 || plan->qual)cspark_pg_unsupported("UNION ALL Append dimensions");
+        children=palloc(sizeof(uint32)*list_length(plans));op.child_ids=children;
+        foreach(cell,plans)children[op.children++]=graph_plan(lfirst(cell),build,depth+1).id;
+        op.kind=CSPARK_PG_OP_UNION_ALL;
+        foreach(cell,plan->targetlist)if(!((TargetEntry *)lfirst(cell))->resjunk)++op.outputs;
+        op.target=palloc0(sizeof(CsparkPgOutput)*op.outputs);
+        foreach(cell,plan->targetlist){TargetEntry *target=lfirst(cell);CsparkPgExpr *slot;if(target->resjunk)continue;
+            slot=palloc0(sizeof(*slot));slot->kind=CSPARK_PG_CHILD_COLUMN;slot->slot=i+1;slot->type=owned_type(exprType((Node *)target->expr));
+            ((CsparkPgOutput *)op.target)[i].expression=slot;((CsparkPgOutput *)op.target)[i++].name=target->resname?target->resname:"?column?";
+        }
+        {SubgraphResult result={graph_append(build,&op),0,NULL};
+            if(IsA(plan,MergeAppend)) {
+                MergeAppend *merge=(MergeAppend *)plan;result.orders=merge->numCols;result.order=palloc0(sizeof(CsparkPgOrder)*result.orders);
+                for(uint32 j=0;j<result.orders;++j){char *name=get_opname(merge->sortOperators[j]);
+                    if(!name || (strcmp(name,"<") && strcmp(name,">")))cspark_pg_unsupported("UNION ALL merge ordering operator");
+                    result.order[j].expression=child_slot(plan,merge->sortColIdx[j]);result.order[j].descending=!strcmp(name,">");result.order[j].nulls_first=merge->nullsFirst[j];
+                }
+            }
+            return result;
+        }
+    }
     if(IsA(plan,SubqueryScan))left=graph_plan(((SubqueryScan *)plan)->subplan,build,depth+1);
     else if(outerPlan(plan))left=graph_plan(outerPlan(plan),build,depth+1);
     if(left.id)children[op.children++]=left.id;

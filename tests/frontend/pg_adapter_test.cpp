@@ -73,6 +73,29 @@ int main(){
             Handle invalid_graph(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(!invalid_graph,"operator graph accepted a missing child");
         }
         {
+            right.slot=1;
+            CsparkPgExpr other_amount{CSPARK_PG_COLUMN,0,2,2,0,nullptr,nullptr};
+            CsparkPgOutput reversed[]={{"a",&other_amount},{"b",&right}};
+            CsparkPgExpr slot1{CSPARK_PG_CHILD_COLUMN,0,0,1,0,nullptr,nullptr},slot2=slot1;slot2.slot=2;
+            CsparkPgOutput positions[]={{"x",&slot1},{"y",&slot2}};
+            uint32_t branches[]={1,2};CsparkPgOperator ops[3]{};
+            ops[0].id=1;ops[0].kind=CSPARK_PG_OP_INPUT;ops[0].source=1;ops[0].outputs=2;ops[0].target=output;
+            ops[1].id=2;ops[1].kind=CSPARK_PG_OP_INPUT;ops[1].source=2;ops[1].outputs=2;ops[1].target=reversed;
+            ops[2].id=3;ops[2].kind=CSPARK_PG_OP_UNION_ALL;ops[2].children=2;ops[2].child_ids=branches;ops[2].outputs=2;ops[2].target=positions;
+            CsparkPgGraph graph{2,3,3,bindings,aliases,ops};
+            Handle owned(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(bool(owned),error.message);
+            const auto decoded=decode_bound_plan(cspark_pg_plan_wire(owned.get()));const auto &united=decoded.graph->operators.nodes.back();
+            check(united.kind==LocalNodeKind::UnionAll && united.schema[0].type==DataType{} && united.schema[0].nullable && united.schema[1].nullable,"UNION ALL common type/NULL mapping");
+            check(united.children.size()==2 && united.schema[0].id==1 && united.schema[1].id==2,"UNION ALL output positions");
+            ops[1].outputs=1;
+            Handle invalid(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(!invalid,"UNION ALL unequal widths accepted");
+            CsparkPgField a{},b{},common{};a.type=b.type=1;a.precision=10;a.scale=2;b.precision=12;b.scale=4;
+            check(cspark_pg_union_type(&a,&b,&common,&error) && common.precision==12 && common.scale==4,"UNION ALL decimal common type");
+            a.precision=38;a.scale=38;b.type=0;
+            check(!cspark_pg_union_type(&a,&b,&common,&error),"UNION ALL silently narrowed DECIMAL integer digits");
+            a.type=2;b.type=3;check(!cspark_pg_union_type(&a,&b,&common,&error),"UNION ALL incompatible types accepted");
+        }
+        {
             Schema decimals{{7,"price",{TypeKind::Decimal,18,2},true},
                             {11,"fraction",{TypeKind::Decimal,38,38},true}};
             auto wire=encode_bound_plan(source_binding("money",TableDefinition({},decimals)));
