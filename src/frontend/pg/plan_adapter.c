@@ -234,11 +234,11 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         }else cspark_pg_unsupported("dynamic array IN unsupported");
         if(list_length(args)==1){out->kind=CSPARK_PG_BOOLEAN;out->value=negated?"t":"f";}
         else{out->kind=CSPARK_PG_SCALAR;out->value=negated?"not_in":"in";children(out,args,owner,context,depth);}
-    }else if(IsA(node,DistinctExpr)){
+    }else if(IsA(node,DistinctExpr) || IsA(node,NullIfExpr)){
         DistinctExpr *d=(DistinctExpr *)node;char *name=get_opname(d->opno);
         if(!name || strcmp(name,"=") || list_length(d->args)!=2 || get_func_namespace(d->opfuncid)!=PG_CATALOG_NAMESPACE || !func_strict(d->opfuncid))
-            cspark_pg_unsupported("unsupported NULL-safe equality operator");
-        out->kind=CSPARK_PG_SCALAR;out->value="distinct_from";children(out,d->args,owner,context,depth);
+            cspark_pg_unsupported("unsupported conditional equality operator");
+        out->kind=CSPARK_PG_SCALAR;out->value=IsA(node,NullIfExpr)?"null_if":"distinct_from";children(out,d->args,owner,context,depth);
     }else if(IsA(node,OpExpr)){
         OpExpr *o=(OpExpr *)node;char *name=get_opname(o->opno);
         if(name && (!strcmp(name,"~~") || !strcmp(name,"!~~")) && get_func_namespace(o->opfuncid)==PG_CATALOG_NAMESPACE && func_strict(o->opfuncid)){
@@ -571,7 +571,7 @@ static Node *normalize_numeric(Node *node,void *opaque) {
         }
         c->defresult=(Expr *)normalize_numeric((Node *)c->defresult,opaque);context->case_argument=saved;result=(Node *)c;
     }else result=expression_tree_mutator(node,normalize_numeric,opaque);
-    if(IsA(result,OpExpr) || IsA(result,DistinctExpr)){
+    if(IsA(result,OpExpr) || IsA(result,DistinctExpr) || IsA(result,NullIfExpr)){
         OpExpr *op=(OpExpr *)result;char *name=get_opname(op->opno);List *args=op->args;
         if(get_func_namespace(op->opfuncid)!=PG_CATALOG_NAMESPACE)return result;
         if(name && !strcmp(name,"/") && list_length(args)==2){
@@ -583,6 +583,7 @@ static Node *normalize_numeric(Node *node,void *opaque) {
         if(name && (list_length(args)==1 || list_length(args)==2)){
             Node *mapped=(Node *)make_op(pstate,list_make1(makeString(name)),list_length(args)==2?linitial(args):NULL,list_length(args)==2?lsecond(args):linitial(args),NULL,op->location);
             if(IsA(result,DistinctExpr))NodeSetTag(mapped,T_DistinctExpr);
+            if(IsA(result,NullIfExpr)){NodeSetTag(mapped,T_NullIfExpr);((OpExpr *)mapped)->opresulttype=exprType(linitial(args));((OpExpr *)mapped)->opcollid=exprCollation(linitial(args));((OpExpr *)mapped)->inputcollid=op->inputcollid;}
             return mapped;
         }
     }else if(IsA(result,Aggref)){

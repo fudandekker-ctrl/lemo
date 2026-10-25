@@ -1297,3 +1297,13 @@ PG BooleanTest的六种形式IS [NOT] TRUE/FALSE/UNKNOWN已沿现有表达式转
 adapter仅白名单pg_catalog lpad/rpad文本重载，2/3参数进入现有Scalar；共享推导检查VARCHAR/整数/VARCHAR，长度显式有检查转INTEGER，结果VARCHAR且NULL性为参数OR。新TextPad契约最低v27，原字段布局不变；版本提升、codec、Task/SavedPlan继续现有链路。Worker构造原生BoundCase：先严格NULL，空填充走非负长度的原生left，否则原生lpad/rpad。沿已采用PG UTF8最坏分配界4*len+VARHDRSZ<=MaxAllocSize，非空填充目标>268435454在申请前明确报错；空填充按实际原串截断，不因目标INT_MAX分配巨量数据。这不是Spark实际字节数组分配上界的完全兼容；不测试巨量成功分配。
 
 函数可失败，requires_acceptance=true，防Filter/Limit/TopK消去要求求值的错误。PG ABI2保留原2/3参数函数权限，不因SQL空格别名内联丢失身份。不开放BINARY填充、一般UDF或新计算调度；本地CASE不代表共享Dataset/CTE能力开放。
+
+
+<a id="null-if-v28"></a>
+### NULLIF（LocalPlan v28，当前实现）
+
+固定Spark4.0.1 NullIf为RuntimeReplaceable：默认With(left)复用左值，也有inline配置分支；本实现不据此开放通用With/共享关系计算。保留到执行的PG17.4 EEOP_NULLIF先求值两个参数，仅当都非NULL且正常等号为true时返回NULL，否则返回第一值。返回自有转换后第一个参数类型，nullable=true；比较沿既有comparison_expression公共数值域，保留第一结果类型，不能把混合宽度比较的类型直接当结果类型。PG NullIfExpr重新绑定时保留标签、第一参数结果类型和排序规则；原始等号权限由ABI2保留。
+
+白名单ScalarContract null_if最低v28，2参数，检查已有可比较类型；原字段与Task/SavedPlan不变。Worker直接构造固定内置BoundFunctionExpression，2个原生子表达式各一份，函数处理已求值向量，比较转换复用固定DuckDB DefaultCast/Equals，等号为true时置结果NULL；其余从原始第一向量复制。结果有效位独立，不能修改输入/兄弟投影。SPECIAL_HANDLING避免右NULL被一般严格函数规则错误传播，CAN_THROW及requires_acceptance保留比较转换/子表达式错误。内置实现未注册到用户SQL Catalog，没有用户代码、动态loader、函数指针或PG OID进入协议；这不是通用UDF框架。
+
+保留已采用PG前端契约：保留到执行的节点两参数均求值、第一自有类型返回；PG clauses.c对任一字面NULL参数直接折叠为第一参数，因此字面NULL首参可能消去行相关右参，该原生规划行为不改。不承诺Spark任意NULL分支的求值时机、所有公共类型规则或通用With能力。排序规则继续只准C；嵌套/行值类型、自定义等号、一般UDF和共享Dataset/CTE未开放。

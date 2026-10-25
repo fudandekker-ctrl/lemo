@@ -138,3 +138,5 @@ LocalPlan v26 NULL安全比较接入：IS DISTINCT FROM / IS NOT DISTINCT FROM�
 布尔六种IS [NOT] TRUE/FALSE/UNKNOWN已沿Spark的NULL安全比较/NULL检查转换，结果BOOLEAN NOT NULL；协议仍v26，原始函数权限保持，验收见[记录](../work-items/architecture-evolution.md#boolean-tests)。
 
 LocalPlan v27文本LPAD/RPAD已接：2/3参数、Unicode码点、NULL/负长度/空填充及过大分配门禁；验收见[记录](../work-items/architecture-evolution.md#text-padding-v27)。BINARY填充及其余正则/分割函数仍待补，原始99历史结果不变。
+
+LocalPlan v28 NULLIF已接固定内置向量实现：保留第一自有结果类型、nullable=true和原始比较权限，不复制左表达式；验收见[记录](../work-items/architecture-evolution.md#null-if-v28)。不是通用With、UDF注册或共享关系计算的完成证据。

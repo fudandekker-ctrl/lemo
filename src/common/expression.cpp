@@ -155,6 +155,7 @@ std::string expression_sql(const Expression &e) {
             auto source=expression_sql(e->children[0]),length=expression_sql(e->children[1]),fill=e->children.size()==3?expression_sql(e->children[2]):"' '";
             return "CASE WHEN "+source+" IS NULL OR "+length+" IS NULL OR "+fill+" IS NULL THEN CAST(NULL AS VARCHAR) WHEN "+fill+"='' THEN left("+source+",greatest("+length+",0)) WHEN "+length+">268435454 THEN CAST(error('requested padding length too large') AS VARCHAR) ELSE "+e->name+"("+source+","+length+","+fill+") END";
         }
+        if(e->name=="null_if")return "NULLIF("+expression_sql(e->children[0])+","+expression_sql(e->children[1])+")";
         if(e->name=="distinct_from")return "("+expression_sql(e->children[0])+" IS DISTINCT FROM "+expression_sql(e->children[1])+")";
         if(e->name=="not")return "(NOT "+expression_sql(e->children.at(0))+")";
         if(e->name=="in" || e->name=="not_in"){
@@ -270,6 +271,7 @@ Expression case_expression(std::vector<Expression> children) {
 namespace cspark {
 ScalarContract scalar_contract(const std::string &name) {
     static const ScalarContract contracts[]{
+        {"null_if","nullif",2,2,ScalarFamily::NullIf,true,28},
         {"lpad","lpad",2,3,ScalarFamily::TextPad,true,27}, {"rpad","rpad",2,3,ScalarFamily::TextPad,true,27},
         {"distinct_from","",2,2,ScalarFamily::NullSafeEquality,false,26},
         {"date_extract","date_part",2,2,ScalarFamily::DateExtract,true,25},
@@ -300,7 +302,9 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
     require(args.size()>=contract.min_args && args.size()<=contract.max_args,"scalar function arity");
     bool nullable=false;for(const auto &arg:args){require(bool(arg),"missing scalar argument");nullable|=arg->nullable;}
     DataType result{TypeKind::Boolean};
-    if(contract.family==ScalarFamily::NullSafeEquality){
+    if(contract.family==ScalarFamily::NullIf){
+        comparison_expression("=",args[0],args[1]);result=args[0]->type;nullable=true;
+    }else if(contract.family==ScalarFamily::NullSafeEquality){
         args=comparison_expression("=",args[0],args[1])->children;nullable=false;
     }else if(contract.family==ScalarFamily::DateExtract){
         auto part=args[0];while(part->kind==ExpressionKind::Cast && part->type==DataType{TypeKind::Varchar} && part->children[0]->type==part->type)part=part->children[0];

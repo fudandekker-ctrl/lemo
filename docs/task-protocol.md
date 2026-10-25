@@ -282,3 +282,8 @@ LocalNodeKind追加28=LocalTopK，Partition作用域，v23及以前拒绝；沿�
 ### LocalPlan v27 文本填充
 
 lpad/rpad ScalarContract支持2/3参数：VARCHAR、INTEGER长度、可选VARCHAR填充，结果VARCHAR，NULL性为原参数OR。整数长度先显式检查转INTEGER；缺省填充为一个空格，wire仍保存2参数形式。v26及以前拒绝，包括嵌套标量；Scalar字段与Task/SavedPlan封装不变。Worker原生CASE适配空填充与过大长度错误，requires_acceptance=true。
+
+
+### LocalPlan v28 NULLIF
+
+新增固定ScalarContract null_if，2个可比较自有参数，结果第一参数类型且nullable=true，比较公共域沿既有精确数值规则。wire保留原始两参数类型，Worker按固定推导绑定向量内置比较，返回第一值；无代码指针/动态注册/新字段。v27及以前拒绝，包括嵌套表达式；Task/SavedPlan沿既有codec。requires_acceptance=true覆盖参数和公共比较域的检查转换错误。

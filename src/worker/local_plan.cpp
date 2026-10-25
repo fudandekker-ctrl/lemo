@@ -27,6 +27,8 @@
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp>
 #include <duckdb/function/function_binder.hpp>
+#include <duckdb/planner/expression/bound_function_expression.hpp>
+#include <duckdb/common/vector_operations/vector_operations.hpp>
 #include <algorithm>
 #include <map>
 #include <stdexcept>
@@ -122,6 +124,29 @@ private:
             result->else_expr=std::move(args.back());return std::move(result);}
         if(e->kind==K::Scalar){
             auto contract=scalar_contract(e->name);
+            if(contract.family==ScalarFamily::NullIf){
+                auto compared=comparison_expression("=",e->children[0],e->children[1]);
+                const auto common=type(compared->children[0]->type);
+                d::ScalarFunction function("cspark_null_if",{args[0]->return_type,args[1]->return_type},type(e->type),
+                    [common](d::DataChunk &input,d::ExpressionState &,d::Vector &result){
+                        const auto count=input.size();d::Vector left(common),right(common),equal(d::LogicalType::BOOLEAN);
+                        d::VectorOperations::DefaultCast(input.data[0],left,count);
+                        d::VectorOperations::DefaultCast(input.data[1],right,count);
+                        d::VectorOperations::Equals(left,right,equal,count);
+                        // Copy the first value before changing validity: result NULLs
+                        // must never mutate a referenced child or sibling output.
+                        result.SetVectorType(d::VectorType::FLAT_VECTOR);
+                        d::VectorOperations::Copy(input.data[0],result,count,0,0);
+                        d::UnifiedVectorFormat compared;equal.ToUnifiedFormat(count,compared);
+                        const auto values=d::UnifiedVectorFormat::GetData<bool>(compared);
+                        auto &validity=d::FlatVector::Validity(result);validity.EnsureWritable();
+                        for(d::idx_t i=0;i<count;++i){auto index=compared.sel->get_index(i);
+                            if(compared.validity.RowIsValid(index) && values[index])validity.SetInvalid(i);}
+                    });
+                function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;
+                function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                return d::make_uniq<d::BoundFunctionExpression>(type(e->type),std::move(function),std::move(args),nullptr);
+            }
             if(contract.family==ScalarFamily::NullSafeEquality)return d::make_uniq<d::BoundComparisonExpression>(d::ExpressionType::COMPARE_DISTINCT_FROM,std::move(args[0]),std::move(args[1]));
             if(e->name=="not" || e->name=="in" || e->name=="not_in"){
                 auto operation=e->name=="not"?d::ExpressionType::OPERATOR_NOT:e->name=="in"?d::ExpressionType::COMPARE_IN:d::ExpressionType::COMPARE_NOT_IN;

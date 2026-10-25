@@ -50,6 +50,15 @@ int main() {
                 bad=false;try{scalar_expression(name,{text,text});}catch(const std::exception &){bad=true;}require(bad,"padding accepted text length");
             }
         }
+        {
+            auto value=scalar_expression("null_if",{cast_expression(column(0,schema[0]),{TypeKind::Integer}),column(1,schema[0])});
+            require(value->type==DataType{TypeKind::Integer} && value->nullable,"NULLIF first result type/nullable");
+            auto typed=plan;typed.version=28;typed.nodes.erase(typed.nodes.begin());typed.outputs={{5,30,true}};
+            typed.nodes[1].schema={{91,"value",{TypeKind::Integer},true}};typed.nodes[1].expressions={value};
+            auto wire=encode_local_plan(typed);require(encode_local_plan(decode_local_plan(wire))==wire,"NULLIF mixed comparison wire");
+            typed.version=27;bool bad=false;try{validate_local_plan(typed);}catch(const std::exception &){bad=true;}require(bad,"NULLIF accepted by old version");
+            bad=false;try{scalar_expression("null_if",{integer_expression(1)});}catch(const std::exception &){bad=true;}require(bad,"NULLIF wrong arity admitted");
+        }
         auto rejects = [&](const std::function<void(LocalPlan &)> &change) {
             auto invalid = plan; change(invalid); bool rejected = false;
             try { validate_local_plan(invalid); } catch (const std::invalid_argument &) { rejected = true; }

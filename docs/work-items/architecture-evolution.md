@@ -675,3 +675,15 @@ Worker绑定原生BoundComparisonExpression/COMPARE_DISTINCT_FROM；两个参数
 共享ScalarContract TextPad要求v27，检查VARCHAR/整数/可选VARCHAR，长度显式转INTEGER；adapter只允许pg_catalog内置lpad/rpad文本函数，2/3参数的原始权限仍由ABI2检查。Worker使用BoundCase/native left/lpad/rpad，先严格NULL、空填充截断，再按PG UTF8 4*len+4<=0x3fffffff检查非空填充目标，超268435454明确失败。该界为保留PG现有函数机制，区别于Spark实际字节数组限制；BINARY填充、一般UDF和共享计算未开放。requires_acceptance防下游Limit/TopK吞错误；原Scalar/Task/SavedPlan字段不变，旧v26拒绝新表达式。
 
 首轮真实resident9条组合、Unicode码点/combining字符、NULL/重复、默认/空填充、INT_MIN负长度、INT_MAX空填充无需巨量分配、五组准备参数及四个函数签名普通/缓存撤权通过。随后增加超大非空填充分配门禁与Describe检查；最终受影响8/8（58.01秒）通过：worker_local_plan、pg_adapter、typed_execution、bound_plan、frontend、native_plan、task_protocol、local_plan。最终单机双Worker/3分区resident通过，证据 `runs/pg-resident-k66sfbl7/text-padding-acceptance.json`，含两列OID25、过大非空填充即使LIMIT1仍错误零交付。Worker增加20列长度/左右/空填充交叉验证；codec新增往返、旧版本拒绝与长度类型错误。构建、Python语法、213文件模块边界与差异预检通过。未跑重型全仓或原始99，历史默认78/99、Q88延长累计79不更新；原始SQL/来源类型/比较规则不变。
+
+
+<a id="null-if-v28"></a>
+### NULLIF LocalPlan v28（2026-10-26）
+
+基线50cec49。固定Spark4.0.1 [NullIf](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/nullExpressions.scala)默认With(left)复用，也有inline配置；不以本切片宣称通用With已迁移。PG17.4 EEOP_NULLIF的保留执行节点先求值两参数、相等返回NULL，否则第一值；clauses.c T_NullIfExpr对任一字面NULL参数可先折叠为第一参数，实测NULLIF(NULL,mod(1,id-id))返回NULL，保留该原生优化规则。错误门禁另用行相关CASE可空首参，不能以无效的常量NULL用例宣称执行期错误。
+
+adapter白名单内置等号的NullIfExpr映射null_if Scalar；normalize重新绑定后恢复NullIf标签、第一参数类型/结果排序规则及比较排序规则。首轮因重新使用布尔等号元数据导致文本结果InvalidOid被C排序规则门禁拒绝，已修正元数据，不绕过门禁。共享推导检查可比较类型，返回第一自有参数类型、nullable=true；混合比较公共域沿已有精确规则，不把比较域当返回类型。Scalar最低v28，旧v27拒绝，协议字段/Task/SavedPlan不变，ABI2保留原始比较函数权限。
+
+Worker直接绑定固定本地BoundFunctionExpression，两个原生参数各一份；固定DuckDB DefaultCast/Equals在已求值向量比较，复制第一原向量后独立调整结果有效位，避免污染输入/兄弟输出。SPECIAL_HANDLING保留右NULL时左值，CAN_THROW与requires_acceptance覆盖比较域及子表达式错误。无用户注册、动态loader、代码/PG OID/函数指针协议字段，未引入通用UDF或共享Dataset/CTE。
+
+开发期Worker/codec专项已通过，含5000行跨chunk、混合整数宽度、常量向量和兄弟有效位；真实resident覆盖14条组合与类型，首次数值断言误按DOUBLE文本1/1.0比较，改为同值十进制比较，未改原始TPC-DS标准。最终受影响8/8（61.32秒）通过：worker_local_plan、pg_adapter、typed_execution、bound_plan、frontend、native_plan、task_protocol、local_plan。最终单机双Worker/3分区resident通过，证据 `runs/pg-resident-iz3dkrqg/null-if-acceptance.json`，含14条组合、7列Describe OID23/25/16/1082/701/21/700、NULL参数、行相关可空首参错误/左参错误零交付和原始比较函数普通/缓存撤权。构建、Python语法、213文件模块边界/差异预检通过；不跑重型全仓或原始99，历史默认78/99与延长Q88累计79不更新。

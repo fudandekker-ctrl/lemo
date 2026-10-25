@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -255,6 +255,53 @@ def main():
                 query('DROP VIEW public.acl_snapshot')
             (root/(args.case+'-acceptance.json')).write_text(json.dumps({'checks':evidence,'implementation_only_checks':proxy_checks,'query_serialization_checked':args.case=='builtin-permissions','workers':[worker_endpoint,peer_endpoint],'partitions':3,'probe_only':args.case.endswith('probe')},indent=2)+'\n')
             print(('RECORDED ' if args.case.endswith('probe') else 'PASS ')+args.case+' original/cached function execution privilege checks',flush=True)
+            return
+        if args.case=='null-if':
+            nullif_queries=[
+                "SELECT id,NULLIF(id,amount) AS v,NULLIF(label,'你好') AS t,label AS original,NULLIF(active,FALSE) AS b FROM business.items ORDER BY id",
+                'SELECT id,NULLIF(id,id) AS same,NULLIF(id,NULL) AS keep,NULLIF(NULL::INTEGER,id) AS missing FROM business.items ORDER BY id',
+                'SELECT id,NULLIF(id/2,id) AS v FROM business.items WHERE id<7 ORDER BY id',
+                'SELECT id,NULLIF(price,id) AS v,price AS original FROM business.money ORDER BY id',
+                'SELECT id,NULLIF(wide,id) AS w,NULLIF(fraction,fraction) AS f FROM business.money ORDER BY id',
+                'SELECT id,NULLIF(value,1::BIGINT) AS v FROM business.small_numbers ORDER BY id',
+                'SELECT id,NULLIF(value,1.5::DOUBLE PRECISION) AS v FROM business.real_numbers WHERE id<7 ORDER BY id',
+                'SELECT id,NULLIF(day,day) AS v,day AS original FROM business.date_values ORDER BY id',
+                "SELECT NULLIF(active,FALSE) AS k,COUNT(*),COUNT(DISTINCT NULLIF(label,'你好')) AS d,SUM(NULLIF(id,2)) AS s FROM business.items GROUP BY NULLIF(active,FALSE) ORDER BY k NULLS FIRST",
+                "SELECT NULLIF(label,'你好') AS k,COUNT(*),GROUPING(NULLIF(label,'你好')) AS g FROM business.items GROUP BY ROLLUP(NULLIF(label,'你好')) ORDER BY g,k NULLS FIRST",
+                'SELECT DISTINCT NULLIF(id,2) AS v FROM business.items ORDER BY v NULLS FIRST LIMIT 8 OFFSET 1',
+                'SELECT a.id AS a,b.id AS b FROM business.items a JOIN business.items b ON NULLIF(a.id,2)=b.id WHERE a.id<6 ORDER BY a.id,b.id',
+                "SELECT id,COUNT(NULLIF(label,'你好')) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS n FROM business.items ORDER BY id",
+                "SELECT id FROM business.items WHERE NULLIF(active,FALSE) IS TRUE ORDER BY NULLIF(label,'你好') NULLS FIRST,id DESC LIMIT 8",
+            ]
+            for sql in nullif_queries:
+                oracle=sql.replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money').replace('business.date_values','date_values').replace('business.small_numbers','small_numbers').replace('business.real_numbers','real_numbers')
+                expected=db.execute(oracle).fetchall();actual=query(sql);assert len(actual)==len(expected),(sql,actual,expected)
+                for observed,wanted in zip(actual,expected):
+                    for value,reference in zip(observed,wanted):
+                        if reference is None:assert value is None,(sql,value,reference)
+                        elif isinstance(reference,bool):assert value==('t' if reference else 'f'),(sql,value,reference)
+                        elif isinstance(reference,(int,float,Decimal)):assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
+                        else:assert value==str(reference),(sql,value,reference)
+            rows,errors,desc,_=client.query('SELECT NULLIF(id,amount) AS i,NULLIF(label,label) AS t,NULLIF(active,active) AS b,NULLIF(day,day) AS d,NULLIF(id/2,id) AS f,NULLIF(CAST(id AS SMALLINT),amount) AS s,NULLIF(CAST(id AS REAL),amount) AS r FROM business.items LIMIT 1')
+            assert not errors and desc,(errors,desc);offset=2;types=[]
+            for _ in range(struct.unpack_from('!H',desc)[0]):
+                offset=desc.index(b'\0',offset)+1;types.append(struct.unpack_from('!I',desc,offset+6)[0]);offset+=18
+            assert types==[23,25,16,1082,701,21,700],types
+            query('PREPARE nullif_argument(integer) AS SELECT NULLIF(id,$1) AS v FROM business.items WHERE id<4 ORDER BY id')
+            assert query('EXECUTE nullif_argument(2)')==[['0'],['1'],[None],['3']]
+            assert query('EXECUTE nullif_argument(NULL)')==[['0'],['1'],['2'],['3']];query('DEALLOCATE nullif_argument')
+            assert query('SELECT NULLIF(NULL::INTEGER,mod(1,id-id)) AS v FROM business.items LIMIT 1')==[[None]]
+            for sql in ['SELECT NULLIF(CASE WHEN id>=0 THEN NULL::INTEGER ELSE id END,mod(1,id-id)) AS v FROM business.items LIMIT 1','SELECT NULLIF(mod(1,id-id),id) AS v FROM business.items']:
+                rows,errors,_,_=client.query(sql);assert not rows and errors and 'division by zero' in errors[0]['M'],(sql,rows,errors)
+            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
+            query('SET ROLE cspark_reader');query('PREPARE nullif_acl AS SELECT NULLIF(id,2) FROM business.items WHERE id=1');query('RESET ROLE')
+            query('REVOKE EXECUTE ON FUNCTION pg_catalog.int4eq(integer,integer) FROM PUBLIC');query('SET ROLE cspark_reader')
+            for denied in ['SELECT NULLIF(id,2) FROM business.items','EXECUTE nullif_acl']:
+                rows,errors,_,_=client.query(denied);assert not rows and errors and errors[0]['C']=='42501',(denied,rows,errors)
+            query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.int4eq(integer,integer) TO PUBLIC');query('SET ROLE cspark_reader')
+            assert query('EXECUTE nullif_acl')==[['1']];query('DEALLOCATE nullif_acl');query('RESET ROLE')
+            (root/'null-if-acceptance.json').write_text(json.dumps({'queries':nullif_queries,'describe_oids':types,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'parameters_checked':True,'both_operands_error_checked':True,'function_acl_checked':True},ensure_ascii=False,indent=2)+'\n')
+            print('PASS NULLIF, mixed types, NULL/duplicates, combinations, parameters and function ACL',flush=True)
             return
         if args.case=='text-padding':
             for name in ['lpad','rpad']:
