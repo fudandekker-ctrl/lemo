@@ -89,6 +89,7 @@ int main() {
             multi.nodes.push_back(count);multi.outputs={{0,11,true}};
             auto wire=encode_local_plan(multi);require(encode_local_plan(decode_local_plan(wire))==wire,"multi-count vector wire roundtrip");
             require(!supports_partial_merge(count.aggregates[0]),"multi-count admits scalar partial merge");
+            auto ordinary=count.aggregates[0];ordinary.distinct=false;require(supports_partial_merge(ordinary),"ordinary multi-count missing scalar merge capability");
             for(int bad=0;bad<7;++bad){auto invalid=multi;auto &a=invalid.nodes.back().aggregates[0];
                 if(bad==0)invalid.version=30;
                 if(bad==1)a.kind=LocalAggregateKind::Sum;

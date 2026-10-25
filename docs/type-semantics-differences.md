@@ -197,3 +197,5 @@ PG重复结果标签：Portal与Statement Describe保留原SQL标签，允许重
 多参数COUNT v31：任意参数NULL不计数，DISTINCT只对全部非NULL的完整参数元组去重，结果BIGINT NOT NULL，空输入零；与PG单ROW参数语义不同，后者仍拒绝。输入类型不统一成文本或同一数值类型，任务内native row保留每参数自有类型。FLOAT NaN/文本C排序等仍沿既有域。多参数FILTER在PG规划前降低typed CASE，以防DISTINCT提前Project参数。仅fresh兼容revision2 frontend新增多参数签名，单参数/星号仍原签名；PG Executor拒绝该兼容聚合。
 
 窗口多参数COUNT v32复用v31全参数非NULL计数；保留窗口输入行，空帧零、空输入无行。窗口DISTINCT/FILTER仍拒绝，与固定Spark CheckAnalysis/Analyzer的拒绝方向一致；分组聚合的多参数DISTINCT/FILTER不受此窗口限制。v31旧窗口向量门禁不变。
+
+普通多参数COUNT的零/单键partial/merge复用全参数非NULL CASE谓词、既有计数状态SUM与空输入零归一化；只物化整CASE以保留NULL前参数短路和FILTER保护。DISTINCT保持完整组，窗口仍原Gather路径，参数数据类型和公开BIGINT结果不变。多键partial/Expand去重未因此开放。

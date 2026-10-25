@@ -61,6 +61,16 @@ void relational_boundaries() {
             check(op.computation.version>=31 && a.arguments.size()==2);retained=true;
         }
         check(retained);
+        auto ordinary=optimized.plan;ordinary.graph->operators.nodes.back().aggregates[0].distinct=false;
+        const auto partial=plan_bound_graph(ordinary,sources,3,JoinStrategy::Auto);
+        check(partial.bindings.back().decision.implementation==RelationalImplementation::PartialMergeAggregate);
+        bool case_argument=false,merge=false;
+        for(const auto &op:partial.graph.operators)for(const auto &n:op.computation.nodes)for(const auto &a:n.aggregates){
+            check(a.arguments.empty());
+            case_argument|=a.kind==LocalAggregateKind::Count && a.argument && (*a.argument)->kind==ExpressionKind::Case;
+            merge|=a.kind==LocalAggregateKind::Sum;
+        }
+        check(case_argument && merge && partial.graph.datasets.back().schema==aggregate.schema);
     }
     for(bool null_safe:{false,true}) {
         const auto computed=relational_computed_join_fixture(null_safe);const auto original=encode_bound_plan(computed);

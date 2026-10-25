@@ -770,4 +770,13 @@ C++网络专项增加6种Auto/Shuffle/Broadcast×非空/空右输入，重复来
 
 测试修正：复查发现7348cc2新增协议夹具的Schema只有1列却使用schema[1]，属测试越界；本批改为有效列引用并以at(0)明确边界，重新验证旧v31向量及新v32窗口反例。该错误不影响独立Worker5000行或真实resident专项，但原协议测试绿灯不足以排除此问题，已记录纠正。
 
-开发聚焦：协议通过；Worker5000行、6种场景（完整/累计ROWS/RANGE、移动、尾部空帧、空输入）通过；真实resident33条SQL组合及NULL准备参数、撤权缓存、未过滤错误零交付、窗口DISTINCT/FILTER拒绝通过，产物runs/pg-resident-webk79yg/window-multi-count-acceptance.json。typed_execution追加4组完整域/空输入/重复文件及保存计划验证。最终受影响CTest 13/13通过（299.64秒）：local_plan、worker_local_plan、dataset、pg_adapter、pg_gateway、typed_execution、bound_plan、frontend、native_plan、task_protocol、scheduler_retry、pg_resident、pg_resident_catalog；完整resident195.43秒、typed_execution53.70秒（原90秒预算保持）。模块边界213文件、Python编译、差异检查通过，摘要runs/window-multi-count-validation/summary.json固定制品及验证边界；原始99和重型全仓回归未跑，分布窗口优化、向量partial/merge及共享CTE仍待后续。
+开发聚焦：协议通过；Worker5000行、6种场景（完整/累计ROWS/RANGE、移动、尾部空帧、空输入）通过；真实resident33条SQL组合及NULL准备参数、撤权缓存、未过滤错误零交付、窗口DISTINCT/FILTER拒绝通过，产物runs/pg-resident-webk79yg/window-multi-count-acceptance.json。typed_execution当时意图追加4组完整域/空输入/重复文件及保存计划验证（后续复查发现该分支未触发，不能作为已执行证据；见multi-count-partial-merge纠正）。最终受影响CTest 13/13通过（299.64秒）：local_plan、worker_local_plan、dataset、pg_adapter、pg_gateway、typed_execution、bound_plan、frontend、native_plan、task_protocol、scheduler_retry、pg_resident、pg_resident_catalog；完整resident195.43秒、typed_execution53.70秒（原90秒预算保持）。模块边界213文件、Python编译、差异检查通过，摘要runs/window-multi-count-validation/summary.json固定制品及验证边界；原始99和重型全仓回归未跑，分布窗口优化、向量partial/merge及共享CTE仍待后续。
+
+<a id="multi-count-partial-merge"></a>
+### 普通多参数COUNT partial/merge（2026-10-26）
+
+实现：supports_partial_merge只对非DISTINCT Count向量放行；master在旧AggregateSpec前降低整行NULL谓词CASE，沿原分区Count→Hash/Gather→SUM/零归一化。可失败参数只通过原acceptance路径物化整个CASE，保留NULL短路/FILTER，而非逐参数提前计算。DISTINCT/混合complete-only节点仍完整组，无协议版本、公共类型或调度改动。
+
+证据纠正：复核4f0e5cc窗口网络测试时发现mode==3分支已添加，但循环仍mode<3，未实际进入。因此此前“新增4组网络已验证”的声明撤回；本批改为mode<4，按原3种partition×空/非空实际覆盖6组，并以执行计数断言防止再次漏跑。前批33条真实resident及5000行6种Worker场景独立执行，不受此测试漏跑影响。本批以实际受影响验收结果补足窗口网络/保存计划证据，不把旧绿灯当作已触发新分支的证明。
+
+开发聚焦：真实双Worker10条原SQL与物理explain通过，含8项partial和2项DISTINCT完整组；NULL/空组、FILTER保护、HAVING前窄化CAST/除零零交付、参数NULL/恢复通过。产物runs/pg-resident-7_1tp5g7/count-partial-acceptance.json；bound_plan/local_plan 2/2通过（3.53秒），验证公开计划不变、CASE参数与SUM状态及Distinct拒绝。typed_execution另加8组group/global×data/empty×ordinary/distinct及保存计划/重复文件，执行次数断言为8；窗口修正断言为6。最终受影响CTest 10/10通过（64.53秒）：worker_local_plan、dataset、pg_adapter、typed_execution、bound_plan、frontend、native_plan、task_protocol、local_plan、scheduler_retry；typed_execution48.33秒，原90秒预算保持，8组新计数及6组修正窗口场景执行断言均通过。模块边界213文件、Python编译、差异检查通过；摘要runs/count-partial-validation/summary.json。无新协议版本；本批PG编译/Portal实现未变，复用4f0e5cc前端完整验收，新增master向量分支由双Worker专项及受影响执行范围验收。原始99与重型全仓回归未跑。

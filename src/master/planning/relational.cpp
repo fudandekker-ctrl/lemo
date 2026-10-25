@@ -211,8 +211,19 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
         } else if (decision.implementation == RelationalImplementation::PartialMergeAggregate) {
             AggregateQuery query; const auto groups = node.expressions.size();
             if (groups) query.group = AggregateGroup{node.schema[0], node.expressions[0]};
-            for (size_t i = 0; i < node.aggregates.size(); ++i)
-                query.aggregates.push_back({node.aggregates[i].kind, node.schema[groups + i], node.aggregates[i].argument});
+            for (size_t i = 0; i < node.aggregates.size(); ++i) {
+                const auto &aggregate=node.aggregates[i];auto argument=aggregate.argument;
+                if(!aggregate.arguments.empty()){
+                    // Count only needs the row's all-non-NULL predicate, not
+                    // a materialized tuple. Keep its short-circuit order and
+                    // let existing acceptance handling materialize the whole
+                    // CASE when necessary, never its individual arguments.
+                    std::vector<Expression> nulls;
+                    for(const auto &value:aggregate.arguments)nulls.push_back(null_test_expression(value,false));
+                    argument=case_expression({boolean_expression(ExpressionKind::Or,nulls),null_expression({}),cast_expression(integer_expression(1),{})});
+                }
+                query.aggregates.push_back({aggregate.kind, node.schema[groups + i], argument});
+            }
             query.output_schema = node.schema; for (const auto &f : node.schema) query.outputs.push_back(column(f));
             dataset = append_aggregation(builder, datasets.at(node.children[0]), query, partitions);
         } else {

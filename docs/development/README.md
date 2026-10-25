@@ -156,3 +156,5 @@ PG重复结果标签已沿原PlannedStmt恢复，内部存储仍保持唯一名�
 LocalPlan v31多参数COUNT普通/去重已贯通PG兼容签名、参数向量、完整组Hash/Gather和Worker任务内元组NULL守卫；fresh frontend兼容revision2，ABI2不变，旧目录不自动注册。29条resident组合及权限/参数/错误专项通过，最终范围见[交付记录](../work-items/architecture-evolution.md#multi-count-v31)。前文多参数COUNT拒绝/待设计为历史状态；窗口、向量partial/merge及Expand分布去重仍待补。
 
 LocalPlan v32窗口多参数COUNT已沿原Gather/native Window贯通完整、累计ROWS/RANGE、移动ROWS及同spec混合排名；复用revision2签名/ABI2。专项33条真实查询与5000行Worker场景通过，最终验收见[记录](../work-items/architecture-evolution.md#window-multi-count-v32)。前文窗口多参数拒绝为v31时状态；窗口DISTINCT/FILTER按固定Spark仍拒绝，向量partial/merge未因此开放。
+
+普通多参数COUNT已接既有零/单分组键partial/merge，以整行NULL谓词CASE计数，再沿原SUM/COALESCE零归一化；DISTINCT及complete-only混合保持完整组。真实10条原SQL及物理选择专项通过，最终验收见[记录](../work-items/architecture-evolution.md#multi-count-partial-merge)。同时纠正上批窗口网络mode分支未触发，实际6组由本批执行次数断言验证，旧“4组”声明不再作为证据。

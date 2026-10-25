@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -731,6 +731,40 @@ def main():
                 rows,errors,_,_=client.query('SELECT '+function+'('+fallible+') FROM business.items');assert errors and not rows,(rows,errors)
             (root/'statistical-aggregates-acceptance.json').write_text(json.dumps({'queries':statistics_queries,'describe_oids':types,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'floating_comparison':{'rel_tol':1e-9,'abs_tol':1e-12},'nonfinite_policy':'native DuckDB error for multirow nonfinite input; not full Spark parity'},indent=2)+'\n')
             print('PASS statistical complete-group and window aggregates, aliases/DISTINCT/FILTER, NULL/single/empty and native error boundaries',flush=True)
+            return
+        if args.case=='count-partial':
+            queries=[
+                ('SELECT COUNT(id,amount),COUNT(*),SUM(id) FROM business.items','SELECT COUNT(CASE WHEN id IS NOT NULL AND amount IS NOT NULL THEN 1 END),COUNT(*),SUM(id) FROM business.items',True),
+                ('SELECT active,COUNT(id,label),COUNT(*),SUM(id) FROM business.items GROUP BY active ORDER BY active NULLS FIRST','SELECT active,COUNT(CASE WHEN id IS NOT NULL AND label IS NOT NULL THEN 1 END),COUNT(*),SUM(id) FROM business.items GROUP BY active ORDER BY active NULLS FIRST',True),
+                ('SELECT COALESCE(active,FALSE),COUNT(id,label) FROM business.items GROUP BY COALESCE(active,FALSE) ORDER BY 1','SELECT COALESCE(active,FALSE),COUNT(CASE WHEN id IS NOT NULL AND label IS NOT NULL THEN 1 END) FROM business.items GROUP BY COALESCE(active,FALSE) ORDER BY 1',True),
+                ('SELECT COUNT(id,amount),COUNT(*) FROM business.items WHERE id<0','SELECT COUNT(CASE WHEN id IS NOT NULL AND amount IS NOT NULL THEN 1 END),COUNT(*) FROM business.items WHERE id<0',True),
+                ('SELECT active,COUNT(id,label) FROM business.items WHERE id<0 GROUP BY active ORDER BY active NULLS FIRST','SELECT active,COUNT(CASE WHEN id IS NOT NULL AND label IS NOT NULL THEN 1 END) FROM business.items WHERE id<0 GROUP BY active ORDER BY active NULLS FIRST',True),
+                ('SELECT active,COUNT(id,label) FROM business.items GROUP BY active HAVING COUNT(id,label)>1 ORDER BY active NULLS FIRST','SELECT active,COUNT(CASE WHEN id IS NOT NULL AND label IS NOT NULL THEN 1 END) FROM business.items GROUP BY active HAVING COUNT(CASE WHEN id IS NOT NULL AND label IS NOT NULL THEN 1 END)>1 ORDER BY active NULLS FIRST',True),
+                ('SELECT active,COUNT(id,MOD(1,id-id)) FILTER(WHERE id<0),COUNT(*) FROM business.items GROUP BY active ORDER BY active NULLS FIRST','SELECT active,0::BIGINT,COUNT(*) FROM business.items GROUP BY active ORDER BY active NULLS FIRST',True),
+                ('SELECT COUNT(NULL::INTEGER,MOD(1,id-id)) FROM business.items','SELECT 0::BIGINT FROM business.items LIMIT 1',True),
+                ('SELECT COUNT(id,amount),COUNT(DISTINCT id,amount) FROM business.items','SELECT COUNT(CASE WHEN id IS NOT NULL AND amount IS NOT NULL THEN 1 END),COUNT(DISTINCT CASE WHEN id IS NOT NULL AND amount IS NOT NULL THEN (id,amount) END) FROM business.items',False),
+                ('SELECT active,COUNT(DISTINCT id,label) FROM business.items GROUP BY active ORDER BY active NULLS FIRST','SELECT active,COUNT(DISTINCT CASE WHEN id IS NOT NULL AND label IS NOT NULL THEN (id,label) END) FROM business.items GROUP BY active ORDER BY active NULLS FIRST',False),
+            ]
+            evidence=[]
+            for sql,oracle,partial in queries:
+                expected=[[None if v is None else 't' if v is True else 'f' if v is False else str(v) for v in row] for row in db.execute(oracle.replace('business.items',"read_parquet("+literal(typed)+")")).fetchall()]
+                rows=query(sql);assert rows==expected,(sql,rows,expected)
+                path=root/('count-partial-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                described=run([binary,'explain','--bound-plan',path,'--table','items='+str(typed),'--partitions','3'])
+                assert ('partial/merge' in described)==partial,(sql,partial,described)
+                physical=root/('count-partial-'+str(len(evidence))+'.txt');physical.write_text(described)
+                evidence.append({'sql':sql,'rows':rows,'partial_merge':partial,'physical_plan':str(physical)})
+            for sql in [
+                'SELECT COUNT(CAST(id+40000 AS SMALLINT),label) FROM business.items',
+                'SELECT COUNT(CAST(id+40000 AS SMALLINT),label) FROM business.items HAVING COUNT(*)=0',
+                'SELECT COUNT(id,MOD(1,id-id)) FROM business.items HAVING COUNT(*)=0',
+            ]:
+                rows,errors,_,_=client.query(sql);assert not rows and errors,(sql,rows,errors)
+            query('PREPARE partial_count(integer) AS SELECT COUNT(id,$1) FROM business.items')
+            assert query('EXECUTE partial_count(NULL)')==[['0']]
+            assert query('EXECUTE partial_count(1)')==query('SELECT COUNT(id) FROM business.items');query('DEALLOCATE partial_count')
+            (root/'count-partial-acceptance.json').write_text(json.dumps({'queries':evidence,'fallible_having_zero_delivery':True,'prepared_null':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
+            print('PASS ordinary multi-count partial/merge, complete DISTINCT domains, NULL/empty/FILTER and errors',flush=True)
             return
         if args.case=='window-multi-count':
             evidence=[]

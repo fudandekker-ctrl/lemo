@@ -306,7 +306,7 @@ PG展示标签与内部字段名：重复SELECT标签不进入LocalPlan/结果�
 
 ### LocalPlan v31 多参数COUNT
 
-旧aggregate kind/argument/distinct段不变；v31在每个旧argument表达式（如有）之后编码`arguments <count>`，随后count个现有typed表达式。旧版无该段。向量非空仅允许Count、2—10000项、无旧argument，结果非NULL BIGINT；每参数校验类型/引用/最低版本。其他聚合、窗口、畸形/越界向量拒绝。CountStar及单参数仍使用旧optional字段。多参数聚合不支持旧scalar partial/merge，完整组分发及保存计划保留v31。中间native row不是公共STRUCT，所有公开字段类型保持原样。
+旧aggregate kind/argument/distinct段不变；v31在每个旧argument表达式（如有）之后编码`arguments <count>`，随后count个现有typed表达式。旧版无该段。向量非空仅允许Count、2—10000项、无旧argument，结果非NULL BIGINT；每参数校验类型/引用/最低版本。其他聚合、窗口、畸形/越界向量拒绝。CountStar及单参数仍使用旧optional字段。v31初次交付的多参数聚合完整组分发及保存计划保留v31；后续普通Count由master先降低为标量CASE再复用旧partial/merge，DISTINCT参数向量仍保持完整组，无wire变化。中间native row不是公共STRUCT，所有公开字段类型保持原样。
 
 ### LocalPlan v32 窗口多参数COUNT
 

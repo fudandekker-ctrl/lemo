@@ -375,7 +375,8 @@ bool is_statistical_aggregate(LocalAggregateKind kind) {
     return kind==LocalAggregateKind::StddevSamp || kind==LocalAggregateKind::VarianceSamp || kind==LocalAggregateKind::VariancePop || kind==LocalAggregateKind::StddevPop;
 }
 bool supports_partial_merge(const LocalAggregate &aggregate) {
-    if(aggregate.distinct || !aggregate.arguments.empty())return false;
+    if(aggregate.distinct)return false;
+    if(!aggregate.arguments.empty())return aggregate.kind==LocalAggregateKind::Count;
     switch(aggregate.kind){
     case LocalAggregateKind::Sum:case LocalAggregateKind::Count:case LocalAggregateKind::CountStar:
     case LocalAggregateKind::Min:case LocalAggregateKind::Max:return true;

@@ -1375,7 +1375,7 @@ BoundPlan/LocalPlan及网络结果描述仍携带唯一内部名称，codec和�
 
 前文multi-argument-count-contract的前端/参数向量缺口已在本切片贯通；固定Spark Count.scala的任意参数NULL不计数、完整元组DISTINCT和非NULL BIGINT零结果规则保持。仍未迁移RewriteDistinctAggregates的Expand/多阶段去重优化，沿现有完整组Hash/Gather维护每个独立聚合域，不相加分区ndv。
 
-LocalAggregate追加arguments向量，与旧optional argument互斥；非空仅准Count、长度2—10000、LocalPlan≥31，逐参数验证自有类型/引用。2—10000是C++ wire边界，PG入口仍受固定PG的FUNC_MAX_ARGS等前端限制。v31每个aggregate的旧argument段之后追加arguments计数及表达式；v1—v30不读写新段。未知版本/越界/单元素向量/双重参数载荷/其他聚合或窗口携带向量均拒绝。BoundPlan仍v4，Dataset/RDD及持久计划沿嵌套LocalPlan保留v31；优化器裁剪必须保留所有参数引用。多参数普通/去重计数均走完整组执行，supports_partial_merge拒绝向量，避免在旧单值AggregateSpec转换中丢参数；后续普通多参数partial/merge须单独验证。
+LocalAggregate追加arguments向量，与旧optional argument互斥；非空仅准Count、长度2—10000、LocalPlan≥31，逐参数验证自有类型/引用。2—10000是C++ wire边界，PG入口仍受固定PG的FUNC_MAX_ARGS等前端限制。v31每个aggregate的旧argument段之后追加arguments计数及表达式；v1—v30不读写新段。未知版本/越界/单元素向量/双重参数载荷/其他聚合或窗口携带向量均拒绝。BoundPlan仍v4，Dataset/RDD及持久计划沿嵌套LocalPlan保留v31；优化器裁剪必须保留所有参数引用。v31初次交付时普通/去重均完整组，避免在旧单值AggregateSpec转换中丢参数；后续普通Count已在master降低为标量CASE后复用partial/merge，见multi-count-partial-merge，DISTINCT仍保持完整组。
 
 固定DuckDB1.4.3源码src/function/scalar/struct/struct_pack.cpp的RowFun/StructPackBind<false>保留每参数类型并构造任务内元组；Catalog绑定沿已有RunFunctionInTransaction。Worker以原生row函数绑定仅任务内的异型元组，任意参数NULL时将整个元组置NULL，再绑定原生count/COUNT DISTINCT。该私有中间值不进入公共Schema或新STRUCT来源类型；非空tuple和单个ROW参数不混淆。各聚合有独立NULL/去重域，不能先全局过滤输入而误伤COUNT(*)或其他SUM/域。空组输出、全NULL、重复和已有来源精度规则保持。
 
@@ -1395,3 +1395,14 @@ v32编码与v31一致，无新字段/枚举；语义门禁独立提升：窗口�
 已有完整分区、累计ROWS/RANGE、显式移动ROWS及同spec排名/聚合组合沿原契约演进；本次未开放RANGE值偏移、GROUPS/EXCLUDE或一般分布窗口/AQE。固定Spark [CheckAnalysis.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/CheckAnalysis.scala)拒绝窗口DISTINCT，[Analyzer.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/Analyzer.scala)的ExtractWindowExpressions拒绝窗口FILTER；cspark继续拒绝，不将二者当作本版本Spark已有待迁移能力。普通聚合FILTER/DISTINCT规则不变。
 
 验证包含协议v31拒绝/畸形向量，Worker5000行跨chunk的完整/累计/移动及尾部空帧，双Worker真实PG的异型/NULL、多个窗口、混合排名、Join/UNION重复、外部参数及函数撤权；原窗口Gather域与持久计划重放也列入受影响验收。不能由这些样例推断全部Spark窗口语义或物理多机已完成。
+
+<a id="multi-count-partial-merge"></a>
+### 普通多参数COUNT的partial/merge（当前实现，无新wire版本）
+
+固定Spark Count.scala只按参数是否全部非NULL更新计数，buffer从零累加并在merge求和。cspark在既有Aggregate分布选择中，将非DISTINCT多参数Count纳入scalar partial/merge；既有零/单个分组键限制不变，多分组键、GroupingSets及含其他complete-only聚合的节点仍保持完整组。DISTINCT参数向量继续拒绝scalar merge，不能相加分区ndv。前文v31初次交付的普通Count完整组限制由此增量替代；窗口仍沿原Gather/native Window。
+
+C++ master在构造旧AggregateSpec前，把普通Count向量降低为`COUNT(CASE WHEN arg1 IS NULL OR arg2 IS NULL ... THEN NULL::BIGINT ELSE 1::BIGINT END)`。该表达式只需计数有效行，参数类型不转换成文本/公共元组；按原顺序保留NULL短路。可失败表达式通过已有acceptance Project物化整个CASE，不能各自提前物化参数而破坏NULL/FILTER的保护。Partial为既有非NULL BIGINT计数状态，Hash/Gather后使用既有SUM、空输入COALESCE零和有检查BIGINT归一化；组域、其他聚合、字段ID和HAVING位置不变。
+
+复用已有CASE/NULL检查/Count/Sum/Project、Dataset/RDD与task协议，没有新kind/字段或版本。公共BoundPlan仍保留原v31参数向量，窗口最低v32规则不变；新造片段按实际表达式/类型保留最低版本，原始输入计划不被原地改写。错误/溢出规则继承既有Count partial/merge，不宣称所有Spark配置的异常与溢出行为完全相同。
+
+验收同时检查物理partial/complete选择及结果，覆盖非空/空输入、NULL组、重复文件、参数NULL、FILTER、HAVING、窄化CAST/除零零交付、NULL前参数短路和保存计划。按函数名相似或总结果正确不能证明使用了partial；相应决策、CASE参数和SUM状态须在计划中可见。
