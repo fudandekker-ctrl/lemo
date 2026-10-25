@@ -115,3 +115,5 @@ ABS 只接数值，保留类型、精度/scale 和 NULL；整数最小值绝对�
 ## RANK
 
 RANK 按完整排序元组判断 peers，重复行仍逐行保留，相等元组同名次且后续跳号（例如 1/1/3），不是 DENSE_RANK。分区键 NULL 归同组，排序键 NULL 的 peer/方向由每键 NULLS FIRST/LAST 决定；无排序键时都是 1，空输入无结果行。输出沿 PG 为非空 BIGINT，与 Spark 常见 Integer 排名类型存在差异。仅 RANK，DENSE_RANK/ROW_NUMBER、排名偏移/EXCLUDE 和同 spec 混合聚合等仍拒绝；不由排名推断任意聚合 frame 已支持。
+
+本批累积窗口更新：LocalPlan v10 追加 WindowRows/WindowRange（UNBOUNDED PRECEDING 到 CURRENT ROW），支持已有 SUM/COUNT/MIN/MAX/AVG 与 STDDEV_SAMP；完整分区聚合可携带排序，偏移/GROUPS/EXCLUDE 仍拒绝。保留类型、NULL、字段身份，沿既有 Gather/原生 DuckDB 窗口执行；详见[标准设计](design/README.md#cumulative-window)。

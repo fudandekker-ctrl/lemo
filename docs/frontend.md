@@ -33,3 +33,5 @@ C++ `bind_sql` 在 `src/frontend/sql.cpp` 通过 libpq 和 `CSPARK_FRONTEND_DSN`
 LocalPlan v8 已接无排序整分区 AVG 和数值 ABS，保留来源类型，AVG 输出可空 DOUBLE；排名/有序窗口等仍拒绝。见[本批设计](design/README.md#window-average)。
 
 LocalPlan v9 已接 RANK 分区/排序/peer 跳号语义，先 Gather 单任务，输出非空 BIGINT；其他排名函数与有序聚合 frame 不由此开放。见[本批设计](design/README.md#rank-window)。
+
+本批累积窗口更新：LocalPlan v10 追加 WindowRows/WindowRange（UNBOUNDED PRECEDING 到 CURRENT ROW），支持已有 SUM/COUNT/MIN/MAX/AVG 与 STDDEV_SAMP；完整分区聚合可携带排序，偏移/GROUPS/EXCLUDE 仍拒绝。保留类型、NULL、字段身份，沿既有 Gather/原生 DuckDB 窗口执行；详见[标准设计](design/README.md#cumulative-window)。

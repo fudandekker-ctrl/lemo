@@ -312,14 +312,17 @@ private:
             for(const auto &key:node.sort_keys)rank->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
                 key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
             window->expressions.push_back(std::move(rank));window->children.push_back(std::move(children[0].root));root=std::move(window);
-        } else if(node.kind==LocalNodeKind::WindowAggregate) {
+        } else if(is_window_node(node.kind)) {
             auto window=d::make_uniq<d::LogicalWindow>(binder_->GenerateTableIndex());
             for(const auto &aggregate:node.aggregates){
                 auto bound=bound_aggregate(aggregate,children);
                 auto value=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_AGGREGATE,bound->return_type,
                     d::make_uniq<d::AggregateFunction>(bound->function),std::move(bound->bind_info));
-                value->children=std::move(bound->children);value->start=d::WindowBoundary::UNBOUNDED_PRECEDING;value->end=d::WindowBoundary::UNBOUNDED_FOLLOWING;
+                value->children=std::move(bound->children);value->start=d::WindowBoundary::UNBOUNDED_PRECEDING;value->end=node.kind==LocalNodeKind::WindowRows?d::WindowBoundary::CURRENT_ROW_ROWS:
+                    node.kind==LocalNodeKind::WindowRange?d::WindowBoundary::CURRENT_ROW_RANGE:d::WindowBoundary::UNBOUNDED_FOLLOWING;
                 for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
+                for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
+                    key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
                 window->expressions.push_back(std::move(value));
             }
             window->children.push_back(std::move(children[0].root));root=std::move(window);

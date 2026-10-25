@@ -431,3 +431,16 @@ resident 新 `--case rank-window` 开发通过，含 13 条合成 SQL、原始 Q
 同一最终制品单独将 Q88 上限延长至 180 秒，60.04 秒 bag_equal；累计 52 条已验证正确，默认条件仍为 51/99。见[Q88 延长报告](../../runs/rank-window-q88-extended/report.json)。
 
 **剩余缺口：** 首个拒绝门禁为 business shape 19、CTE 安全内联 14、内部执行参数 9、business scope 3（Q44/Q54/Q67）、有序窗口 frame 1（Q51）、GROUPING 1（Q86）。Q44/Q67 越过排名门禁后仍拒绝 scope；Q44 含表达式子查询，Q67 含 ROLLUP，尚不能计为支持。首个门禁不能证明已枚举所有后续缺口。建议下一最小切片先检查 Q51 的累积聚合窗口及明确 frame，再独立处理分组集/子查询；不把排名支持扩称为通用窗口。未跑重型全回归、完整 resident 生命周期、独立 frontend/metadata、新排名 SIGKILL 恢复；roundtrip 不冒充故障恢复。共享计算/物化 CTE、按键分布窗口与相应 AQE 未扩展。
+
+<a id="window-batch"></a>
+## 连续补齐：累积窗口与统计函数
+
+2026-10-25，基线 `9290597`。用户授权连续盘点并实现已知算子/类型/函数缺口；不修改原始 TPC-DS SQL/来源类型，重型全回归、共享计算/物化 CTE 继续暂缓，本地提交不推送。按完整功能边界分批，最终对同一制品跑一次原始 99 条，不承诺一次覆盖所有尚被前置门禁遮住的语义。
+
+首批已实现 LocalPlan v10 无偏移累计 ROWS/RANGE、完整 frame 排序及窗口 STDDEV_SAMP；PG 按真实 frame 转换，不混淆 peer 与行位置，排序属性从 PG child 槽位恢复；C++ 分布规划/持久图校验复用完整 Gather 与前缀字段来源，Worker 原生窗口执行。机制及未来契约边界见[标准设计](../design/README.md#cumulative-window)。
+
+开发聚焦 4/4（31.22 秒），新增 12 个真实 Worker 场景（3 分区方式 × ROWS/RANGE × 非空/空），覆盖重复文件、多来源分区、NULL peer、方向/复合键、SUM/COUNT/MIN/MAX/AVG/STDDEV、持久化 roundtrip、拒绝不完整 Gather。resident 累积窗口入口连同既有排名/整分区窗口通过，新增 11 条合成 SQL 和非空原始 Q51，验证两条输出的 web 累计 15/85、FULL JOIN 缺失侧和 MAX 累计填充。初次误选旧 `.deps/pg-portal` 被 Portal patch provenance 拒绝；改用 CMake 当前 `.deps/pg-internal` 后成功，属于验证环境预检错误而非查询失败。日志 `runs/window-batch-focused.log`、`runs/window-batch-resident-v2.log`；未跑重型全回归或新窗口故障恢复。
+
+继续盘点：前批 47 个拒绝的首门禁为 shape 19、CTE 14、内部参数 9、scope 3、frame 1、GROUPING 1，尚无新的普通函数/类型首错误；不能由此断言无深层缺口。Q51 已打通 frame，Q44/54 为表达式子查询，Q22/67/77/80/86 等含分组集；物化 CTE 14 项继续暂缓。后续结果与最终原始验收在本节追加。
+
+原始 Q51 开发 case 接受且 ordered_equal，报告 [Q51](../../runs/window-batch-q51/report.json)；该原始 fixture 按 manifest 原字节引入，来源类型不变。整批原始验收仍待后续实现收尾。

@@ -7,7 +7,11 @@
 namespace cspark {
 // A fragment is independent of files, Attempts and placement. Column references
 // use the child ordinal as relation_id and the child's stable field ID.
-enum class LocalNodeKind { Input, Filter, Project, Aggregate, InnerJoin, UnionAll, Sort, Limit, NestedLoopJoin, LeftJoin, RightJoin, FullJoin, LeftAntiJoin, RightAntiJoin, Intersect, IntersectAll, Except, ExceptAll, WindowAggregate, WindowRank };
+enum class LocalNodeKind { Input, Filter, Project, Aggregate, InnerJoin, UnionAll, Sort, Limit, NestedLoopJoin, LeftJoin, RightJoin, FullJoin, LeftAntiJoin, RightAntiJoin, Intersect, IntersectAll, Except, ExceptAll, WindowAggregate, WindowRank, WindowRows, WindowRange };
+inline bool is_window_node(LocalNodeKind kind) {
+    return kind==LocalNodeKind::WindowAggregate || kind==LocalNodeKind::WindowRank ||
+        kind==LocalNodeKind::WindowRows || kind==LocalNodeKind::WindowRange;
+}
 enum class OperatorScope { Source, Partition, Keyed, Global };
 struct OperatorContract {
     const char *name;
@@ -42,6 +46,8 @@ struct LocalPlanNode {
     // by aggregates, in schema order. WindowAggregate: expressions are partition
     // keys, and aggregates append to the complete child Schema (whole frame).
     // WindowRank: expressions partition, sort_keys order; append one BIGINT rank.
+    // v10 WindowRows/WindowRange aggregate from UNBOUNDED PRECEDING to CURRENT
+    // ROW (row position / complete peer group). No offsets or exclusions.
     // Filter/UnionAll preserve the input schema.
     std::vector<Expression> expressions;
     std::vector<LocalAggregate> aggregates;

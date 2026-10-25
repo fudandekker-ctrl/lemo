@@ -171,3 +171,13 @@ inline cspark::BoundPlan relational_rank_fixture(unsigned partition,unsigned ord
     if(order==2)n.sort_keys={{col(1),true,true},{col(2),false,false}};
     n.schema.push_back({9,"rank",{},false});validate_bound_plan(plan);return plan;
 }
+
+inline cspark::BoundPlan relational_cumulative_fixture(unsigned partition,bool rows) {
+    using namespace cspark;auto plan=relational_window_fixture(partition,true);auto &g=plan.graph->operators;
+    g.version=10;auto &n=g.nodes.back();n.kind=rows?LocalNodeKind::WindowRows:LocalNodeKind::WindowRange;
+    const auto col=[&](size_t i){const auto &f=n.schema[i];return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,f.type,f.nullable,0,f.id,{},f.name,0,{}});};
+    n.sort_keys={{col(1),true,true}};
+    if(rows){n.sort_keys.push_back({col(0),false,true});n.sort_keys.push_back({col(2),false,false});}
+    n.schema.push_back({10,"stddev",{TypeKind::Double},true});n.aggregates.push_back({LocalAggregateKind::StddevSamp,col(1),false});
+    validate_bound_plan(plan);return plan;
+}

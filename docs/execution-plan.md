@@ -224,3 +224,5 @@ LocalPlan v7 WindowAggregate 先 Gather 全部输入到单 Task，任务内按�
 ## RANK 完整 peer 域
 
 v9 WindowRank 共用现有窗口的单 Task/完整 Gather 校验，避免局部分区排名冒充全局或完整逻辑分区排名。保留 child 字段来源，追加结果无输入字段别名；既有 Hash Join/coalesce AQE 保守拒绝新形状。所有排名先在完整输入域计算，再过滤，不能将一个排名的短路条件用于删除另一个排名的输入。未新增恢复状态；持久 roundtrip 不替代独立崩溃重放证明。
+
+本批累积窗口更新：LocalPlan v10 追加 WindowRows/WindowRange（UNBOUNDED PRECEDING 到 CURRENT ROW），支持已有 SUM/COUNT/MIN/MAX/AVG 与 STDDEV_SAMP；完整分区聚合可携带排序，偏移/GROUPS/EXCLUDE 仍拒绝。保留类型、NULL、字段身份，沿既有 Gather/原生 DuckDB 窗口执行；详见[标准设计](design/README.md#cumulative-window)。

@@ -58,6 +58,12 @@ int main(){
             win.value="avg";Handle mean(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(bool(mean),error.message);
             const auto average=decode_bound_plan(cspark_pg_plan_wire(mean.get()));
             check(average.graph->operators.version==8 && average.graph->operators.nodes.back().schema[1].type==DataType{TypeKind::Double} && average.graph->operators.nodes.back().schema[1].nullable,"window AVG type/NULL contract");
+            CsparkPgOrder order{&id,1,1};ops[1].order=&order;ops[1].orders=1;ops[1].kind=CSPARK_PG_OP_WINDOW_ROWS;
+            Handle running(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(bool(running),error.message);
+            auto cumulative=decode_bound_plan(cspark_pg_plan_wire(running.get()));check(cumulative.graph->operators.version==10 && cumulative.graph->operators.nodes[cumulative.graph->operators.nodes.size()-2].kind==LocalNodeKind::WindowRows,"cumulative frame lost");
+            win.value="stddev_samp";ops[1].kind=CSPARK_PG_OP_WINDOW_RANGE;
+            Handle deviation(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(bool(deviation),error.message);
+            auto stats=decode_bound_plan(cspark_pg_plan_wire(deviation.get()));check(stats.graph->operators.nodes.back().schema[1].type==DataType{TypeKind::Double},"window stddev type");
             ops[1].window_ref=2;Handle bad(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(!bad,"window from a different scope accepted");
         }
         {

@@ -143,3 +143,5 @@ BoundPlan v4 外层不变，v7 增加 WindowAggregate：一个 child，expressio
 ## 后续 LocalPlan v9 能力
 
 BoundPlan v4 外层不变，v9 追加 WindowRank：分区 expressions、排名 sort_keys、child Schema 前缀和一个非空 BIGINT 结果；无聚合/谓词/limit，RANK 过滤用独立 Filter。v1–v8 拒绝新 kind，编码字段布局不变。排序键确定 peers，结果不承诺最终顺序，见[标准设计](design/README.md#rank-window)。
+
+本批累积窗口更新：LocalPlan v10 追加 WindowRows/WindowRange（UNBOUNDED PRECEDING 到 CURRENT ROW），支持已有 SUM/COUNT/MIN/MAX/AVG 与 STDDEV_SAMP；完整分区聚合可携带排序，偏移/GROUPS/EXCLUDE 仍拒绝。保留类型、NULL、字段身份，沿既有 Gather/原生 DuckDB 窗口执行；详见[标准设计](design/README.md#cumulative-window)。

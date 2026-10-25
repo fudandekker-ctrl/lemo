@@ -1123,3 +1123,12 @@ Shuffle 文件读取应同时限制节点总并发和来源端点并发，并原
 - [历史资料](../history/README.md)：过往路线、能力盘点与验收，只用于追溯，不规定当前目标或实施顺序。
 
 成熟设计参考入口：[PostgreSQL 协议](https://www.postgresql.org/docs/17/protocol.html)、[Doris CatalogMgr](https://github.com/apache/doris/blob/branch-3.0/fe/fe-core/src/main/java/org/apache/doris/datasource/CatalogMgr.java)、[Spark DAGScheduler](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala)、[DuckDB 实例与连接接口](https://github.com/duckdb/duckdb/blob/v1.4.3/src/include/duckdb.h)、[Iceberg TableOperations](https://github.com/apache/iceberg/blob/main/core/src/main/java/org/apache/iceberg/TableOperations.java)。这些是参考机制入口，不是新增或变更依赖版本的指令。
+
+<a id="cumulative-window"></a>
+### 累积窗口与函数补齐边界
+
+实现：LocalPlan v10 在既有窗口字段布局追加 WindowRows/WindowRange，均表示 UNBOUNDED PRECEDING 到 CURRENT ROW，前者按行位置，后者按完整排序元组的 peer 边界；WindowAggregate 仍表示完整分区，可携带排序要求。偏移、GROUPS、EXCLUDE 不得近似成上述 frame。分区/排序键使用类型化表达式、方向和 NULL 顺序，保留 child 字段身份、类型和 NULL 性，再追加聚合结果；COUNT 非空，其余可空，STDDEV_SAMP 沿已有 DOUBLE 结果契约。master 共用现有完整输入 Gather 证明，Worker 绑定 DuckDB 原生窗口，未新增并行计划、调度体系或窗口 AQE。
+
+机制依据为固定 Spark v4.0.1 [WindowExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExec.scala) 的完整分区与 growing frame，以及 [WindowEvaluatorFactoryBase](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowEvaluatorFactoryBase.scala) 的 RowBoundOrdering/RangeBoundOrdering；这里只迁移无偏移累积边界。ROWS 排序存在 ties 时，SQL 未定义同值行内部次序，不能伪造稳定行身份或据此承诺跨引擎逐行完全一致。
+
+目标：继续按实际 case 检查函数、类型与关系算子。通用 UDF 注册/分发并非普通内置函数白名单扩展；GROUPING/分组集需要分清真实 NULL、汇总产生 NULL 与 grouping mask，标量子查询需维护零行 NULL、单行值和多行报错，不能用普通 Join 近似。上述公共语义在实现前记录证据和最小方案；共享计算/物化 CTE 仍暂缓。验证范围见唯一交付记录，不将小型原始 case 结果视为完整 Spark 能力。

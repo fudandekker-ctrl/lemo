@@ -224,3 +224,5 @@ LocalPlan v7 沿用 v6 字段布局，追加 WindowAggregate；仅接无排序�
 LocalPlan v8 沿用 v7 布局和节点 kind；仅扩大 WindowAggregate 的合法 aggregates，允许 Average（原数值参数、可空 DOUBLE），并在既有 Scalar 表示中允许 abs（保留数值类型与 NULL）。v1–v7 拒绝窗口 AVG 与 ABS；普通 Aggregate 中原 Average 不改变。新建 partial/merge 片段也必须保留嵌套 ABS 的版本。BoundPlan/Task/Remote/ExecutionPlan 外层版本、输入域、输出发布与恢复格式不变，不承诺混合版本部署。
 
 LocalPlan v9 追加 WindowRank，沿原字段布局：一个 child，expressions 为分区键，sort_keys 含排名表达式、方向及 NULL 顺序；输出前缀等于 child Schema，末尾一个非空 BIGINT。无聚合/谓词/limit；空排序键表示所有输入同名次。仅 Sort 与 WindowRank 可带 sort_keys，旧版本拒绝新 kind。Global 作用域先 Gather 单任务，RDD/保存计划重验完整输入与身份。PG runCondition 不进入服务间协议，而转公共 Filter；外层 Task/Remote/ExecutionPlan 及发布/恢复状态格式不变，不承诺混合部署。
+
+本批累积窗口更新：LocalPlan v10 追加 WindowRows/WindowRange（UNBOUNDED PRECEDING 到 CURRENT ROW），支持已有 SUM/COUNT/MIN/MAX/AVG 与 STDDEV_SAMP；完整分区聚合可携带排序，偏移/GROUPS/EXCLUDE 仍拒绝。保留类型、NULL、字段身份，沿既有 Gather/原生 DuckDB 窗口执行；详见[标准设计](design/README.md#cumulative-window)。

@@ -303,6 +303,25 @@ int main() {
             }
         }
         {
+            const auto left=root/"set-left.parquet",empty=root/"set-empty.parquet";
+            for(unsigned partition=0;partition<3;++partition)for(bool rows:{false,true})for(bool no_rows:{false,true}){
+                auto bound=relational_cumulative_fixture(partition,rows);const auto schema=bound.graph->sources[0].definition.schema;
+                const auto file=no_rows?empty:left;ScanPlanningOptions scan;scan.max_partition_bytes=1;
+                auto compiled=compile_bound_graph(bound,{{"left",TableDefinition({file,file,file},schema)}},3,JoinStrategy::Auto,scan);
+                require(compiled.bindings.back().input_fields.size()==3,"cumulative window field origins");
+                auto wire=encode_plan(compiled.plan,"cumulative");require(encode_plan(decode_plan(wire,"cumulative"),"cumulative")==wire,"cumulative persistence");
+                auto malformed=compiled.plan;bool changed=false,rejected=false;
+                for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && port.kind==PartitionReadKind::Gather){port.kind=PartitionReadKind::Narrow;changed=true;}
+                try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}require(changed && rejected,"cumulative accepted partial window");
+                NetworkCoordinator coordinator(root/("cumulative-"+std::to_string(partition)+"-"+std::to_string(rows)+"-"+std::to_string(no_rows)),{server.endpoint()});
+                const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+                const std::string partitions=partition==0?"":partition==1?"PARTITION BY k ":"PARTITION BY k,d ";
+                const auto over=" OVER ("+partitions+"ORDER BY v DESC NULLS FIRST"+(rows?",k ASC NULLS FIRST,d ASC NULLS LAST ROWS":" RANGE")+" BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)";
+                const auto expected="SELECT *,sum(v)"+over+",count(v)"+over+",count(*)"+over+",min(d)"+over+",max(k)"+over+",avg(v)"+over+",stddev_samp(v)"+over+" FROM read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+","+sql_string(file.string())+"])";
+                require(db.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"cumulative ROWS/RANGE NULL/duplicate/empty mismatch");
+            }
+        }
+        {
             const auto left=root/"outer-left.parquet",right=root/"outer-right.parquet",empty=root/"outer-empty.parquet";
             db.query("COPY (SELECT k::BIGINT k,v::BIGINT v FROM (VALUES (1,10),(1,10),(2,7),(NULL,8),(3,90)) t(k,v)) TO "+sql_string(left.string())+" (FORMAT PARQUET)");
             db.query("COPY (SELECT k::BIGINT k,v::BIGINT v FROM (VALUES (1,5),(1,20),(4,6),(NULL,100)) t(k,v)) TO "+sql_string(right.string())+" (FORMAT PARQUET)");

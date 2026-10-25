@@ -53,7 +53,7 @@ int main() {
         bool rejected = false;
         try { decode_local_plan(encoded + "trailing"); } catch (const std::exception &) { rejected = true; }
         require(rejected, "trailing wire data accepted");
-        auto version = encoded; version.replace(version.find(" 1"), 2, " 10"); rejected = false;
+        auto version = encoded; version.replace(version.find(" 1"), 2, " 11"); rejected = false;
         try { decode_local_plan(version); } catch (const std::exception &) { rejected = true; }
         require(rejected, "future wire version accepted");
         {
@@ -119,6 +119,12 @@ int main() {
             window.nodes={input,n};window.outputs={{0,2,true}};const auto wire=encode_local_plan(window);
             require(encode_local_plan(decode_local_plan(wire))==wire,"window wire roundtrip");
             auto bad=[&](LocalPlan p){bool rejected=false;try{validate_local_plan(p);}catch(const std::exception &){rejected=true;}require(rejected,"invalid whole-partition window accepted");};
+            auto cumulative=window;cumulative.version=10;cumulative.nodes.back().kind=LocalNodeKind::WindowRows;
+            cumulative.nodes.back().sort_keys={{column(0,schema[1]),true,true}};
+            auto cumulative_wire=encode_local_plan(cumulative);require(encode_local_plan(decode_local_plan(cumulative_wire))==cumulative_wire,"ROWS wire");
+            cumulative.nodes.back().kind=LocalNodeKind::WindowRange;
+            cumulative_wire=encode_local_plan(cumulative);require(encode_local_plan(decode_local_plan(cumulative_wire))==cumulative_wire,"RANGE wire");
+            auto v9=cumulative;v9.version=9;bad(v9);v9=cumulative;v9.nodes.back().schema[0].nullable=false;bad(v9);
             auto old=window;old.version=6;bad(old);auto changed=window;changed.nodes.back().schema[0].nullable=false;bad(changed);
             changed=window;changed.nodes.back().aggregates[0].distinct=true;bad(changed);
             changed=window;changed.nodes.back().sort_keys={{column(0,schema[1]),false,false}};bad(changed);

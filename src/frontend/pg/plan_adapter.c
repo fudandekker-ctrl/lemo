@@ -244,7 +244,7 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
             out->kind=CSPARK_PG_WINDOW;out->relation=w->winref;out->value=name;return out;
         }
         if(!w->winagg || w->aggfilter || w->runCondition || get_func_namespace(w->winfnoid)!=PG_CATALOG_NAMESPACE || !name ||
-            (strcmp(name,"avg") && strcmp(name,"sum") && strcmp(name,"count") && strcmp(name,"min") && strcmp(name,"max")))cspark_pg_unsupported("unsupported whole-partition window function");
+            (strcmp(name,"stddev_samp") && strcmp(name,"avg") && strcmp(name,"sum") && strcmp(name,"count") && strcmp(name,"min") && strcmp(name,"max")))cspark_pg_unsupported("unsupported whole-partition window function");
         if(w->winstar){if(strcmp(name,"count") || w->args)cspark_pg_unsupported("invalid star window aggregate");name="count_star";}
         else if(list_length(w->args)!=1)cspark_pg_unsupported("window aggregate requires one argument");
         out->kind=CSPARK_PG_WINDOW;out->relation=w->winref;out->value=name;children(out,w->args,owner,context,depth);
@@ -627,12 +627,16 @@ static void rank_frame(int options,Node *start,Node *end) {
     if(start || end || (options&FRAMEOPTION_EXCLUSION) || !(options&FRAMEOPTION_START_UNBOUNDED_PRECEDING) ||
        !(options&(FRAMEOPTION_END_CURRENT_ROW|FRAMEOPTION_END_UNBOUNDED_FOLLOWING)))cspark_pg_unsupported("unsupported rank frame");
 }
-static void whole_partition_frame(int options,bool ordered,Node *start,Node *end) {
-    if(ordered || start || end || (options&FRAMEOPTION_EXCLUSION) || !(options&FRAMEOPTION_START_UNBOUNDED_PRECEDING) ||
-       !((options&FRAMEOPTION_END_UNBOUNDED_FOLLOWING) || ((options&FRAMEOPTION_RANGE) && (options&FRAMEOPTION_END_CURRENT_ROW))))
-        cspark_pg_unsupported("window requires unordered whole-partition frame");
+static uint32 aggregate_window_frame(int options,bool ordered,Node *start,Node *end) {
+    if(start || end || (options&FRAMEOPTION_EXCLUSION) || !(options&FRAMEOPTION_START_UNBOUNDED_PRECEDING))
+        cspark_pg_unsupported("unsupported aggregate window frame");
+    if(options&FRAMEOPTION_END_UNBOUNDED_FOLLOWING)return CSPARK_PG_OP_WINDOW_AGGREGATE;
+    if(options&FRAMEOPTION_END_CURRENT_ROW){
+        if(options&FRAMEOPTION_ROWS)return CSPARK_PG_OP_WINDOW_ROWS;
+        if(options&FRAMEOPTION_RANGE)return ordered?CSPARK_PG_OP_WINDOW_RANGE:CSPARK_PG_OP_WINDOW_AGGREGATE;
+    }
+    cspark_pg_unsupported("unsupported aggregate window frame");return 0;
 }
-/* Validate every scope before PG folding can hide an unsupported call. */
 static void validate_scope(QueryScope *scope,PlanContext *context) {
     Query *q=scope->query;ListCell *cell;QueryScope *saved=context->scope;
     if(q->commandType!=CMD_SELECT || q->hasSubLinks || q->hasModifyingCTE || q->cteList ||
@@ -641,7 +645,7 @@ static void validate_scope(QueryScope *scope,PlanContext *context) {
     ExecCheckPermissions(q->rtable,q->rteperminfos,true);context->scope=scope;
     foreach(cell,q->windowClause){WindowClause *window=lfirst(cell);
         if(rank_window(q->targetList,window->winref))rank_frame(window->frameOptions,window->startOffset,window->endOffset);
-        else whole_partition_frame(window->frameOptions,window->orderClause!=NIL,window->startOffset,window->endOffset);}
+        else aggregate_window_frame(window->frameOptions,window->orderClause!=NIL,window->startOffset,window->endOffset);}
     foreach(cell,q->rtable){RangeTblEntry *r=lfirst(cell);
         if(r->rtekind==RTE_JOIN && !supported_join(r->jointype))cspark_pg_unsupported("outer Join unsupported");
     }
@@ -887,10 +891,9 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
         WindowAgg *window=(WindowAgg *)plan;const CsparkPgExpr **groups;
         const bool rank=rank_window(plan->targetlist,window->winref);
         if(rank)rank_frame(window->frameOptions,window->startOffset,window->endOffset);
-        else whole_partition_frame(window->frameOptions,window->ordNumCols!=0,window->startOffset,window->endOffset);
         if(op.children!=1 || (!rank && (plan->qual || window->runCondition)) || window->partNumCols>10000 || window->ordNumCols>10000)cspark_pg_unsupported("unsupported window operator conditions");
-        op.kind=rank?CSPARK_PG_OP_WINDOW_RANK:CSPARK_PG_OP_WINDOW_AGGREGATE;op.window_ref=window->winref;op.groups=window->partNumCols;
-        if(rank){
+        op.kind=rank?CSPARK_PG_OP_WINDOW_RANK:aggregate_window_frame(window->frameOptions,window->ordNumCols!=0,window->startOffset,window->endOffset);op.window_ref=window->winref;op.groups=window->partNumCols;
+        {
             CsparkPgOrder *keys=palloc0(sizeof(*keys)*window->ordNumCols);op.orders=window->ordNumCols;op.order=keys;
             for(uint32 i=0;i<op.orders;++i){bool found=false;
                 for(uint32 j=0;j<left.orders;++j){const CsparkPgExpr *e=left.order[j].expression;
@@ -899,11 +902,13 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
                     }
                 }
                 if(!found){TargetEntry *key=get_tle_by_resno(outerPlan(plan)->targetlist,window->ordColIdx[i]);
-                    if(!key || !IsA(key->expr,Const))cspark_pg_unsupported("rank lacks PG ordering property");
+                    if(!key || !IsA(key->expr,Const))cspark_pg_unsupported("window lacks PG ordering property");
                 }
                 keys[i].expression=child_slot(outerPlan(plan),window->ordColIdx[i]);
             }
 
+        }
+        if(rank){
             /* Lower WindowAgg run conditions are execution optimizations.
              * PG preserves them in topWindow qual. Compute all ranks first. */
             op.post_predicate=op.predicate;op.predicate=NULL;
@@ -959,7 +964,7 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
         uint32 id=graph_append(build,&op);SubgraphResult result={id,0,NULL};
         if(IsA(plan,Sort) || IsA(plan,IncrementalSort)){result.orders=op.orders;result.order=(CsparkPgOrder *)op.order;}
         else if(IsA(plan,Limit)){result.orders=left.orders;result.order=left.order;}
-        else if(!IsA(plan,HashJoin) && !IsA(plan,Unique) && (!IsA(plan,WindowAgg) || op.kind==CSPARK_PG_OP_WINDOW_RANK) && (!IsA(plan,Agg) || ((Agg *)plan)->aggstrategy==AGG_SORTED))result=output_order(plan,left,id);
+        else if(!IsA(plan,HashJoin) && !IsA(plan,Unique) && (!IsA(plan,Agg) || ((Agg *)plan)->aggstrategy==AGG_SORTED))result=output_order(plan,left,id);
         return result;
     }
 }

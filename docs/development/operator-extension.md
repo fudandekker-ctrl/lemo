@@ -72,3 +72,5 @@ WindowAggregate 是单输入、保留全部 child 字段并追加聚合结果的
 ## RANK 实例
 
 v9 WindowRank 单独表达分区与排名顺序，复用现有窗口的完整域与字段前缀机制。PG WindowAgg 的 ordOperators 是等值，方向只能从排序属性恢复；不要猜 ASC。PG runCondition 的移除/延迟必须核对 planner 顶层条件并验证多个排名的 AND/OR 过滤，不能在第一个窗口删行。新增 `--case rank-window` 供开发，最终受影响窗口范围使用已有 `--case window-aggregate`，同时覆盖排名与旧聚合窗口。原始 Q49 fixture 保持 SQL 摘要与来源类型，非空三通道用例补 peer 跳号证明。
+
+本批累积窗口更新：LocalPlan v10 追加 WindowRows/WindowRange（UNBOUNDED PRECEDING 到 CURRENT ROW），支持已有 SUM/COUNT/MIN/MAX/AVG 与 STDDEV_SAMP；完整分区聚合可携带排序，偏移/GROUPS/EXCLUDE 仍拒绝。保留类型、NULL、字段身份，沿既有 Gather/原生 DuckDB 窗口执行；详见[标准设计](../design/README.md#cumulative-window)。

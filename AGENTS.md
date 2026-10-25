@@ -53,3 +53,5 @@ Use imperative commit subjects such as `Add file shuffle aggregation`; the initi
 ## Security & Configuration
 
 Do not commit credentials or generated query data. Keep DuckDB version and checksum changes explicit. Quote SQL paths with `sql_string()` and invoke worker processes without a shell.
+
+当前窗口增量：LocalPlan v10 已支持无偏移 UNBOUNDED PRECEDING→CURRENT ROW 的 ROWS/RANGE 累计聚合与窗口 STDDEV_SAMP；完整分区聚合可带排序。类型/NULL/字段身份不变，仍 Gather 后原生执行。偏移、GROUPS/EXCLUDE、共享计算仍未开放。

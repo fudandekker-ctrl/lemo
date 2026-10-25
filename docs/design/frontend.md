@@ -121,3 +121,5 @@ LocalPlan v8 接窗口 Average，仍由原 WindowAgg/winref 路径关联输出�
 ## RANK 增量
 
 LocalPlan v9 WindowRank 将 PG rank() 的私有 winref 关联到公共追加 BIGINT 字段，分区与完整排序键单独表达；不复用 WindowAggregate 的聚合/frame 含义。PG WindowAgg 只有排序等值算子，方向/NULL 顺序从 child 排序属性按槽位恢复，缺少证明则拒绝。计划 runConditionOrig 和 top qual 转排名后过滤，下层执行短路不删输入；PG planner 的顶层条件保留负责完成剩余语义。普通聚合窗口与所有旧版本含义不变，见[标准设计](README.md#rank-window)与[验证](../work-items/architecture-evolution.md#rank-window)。
+
+本批累积窗口更新：LocalPlan v10 追加 WindowRows/WindowRange（UNBOUNDED PRECEDING 到 CURRENT ROW），支持已有 SUM/COUNT/MIN/MAX/AVG 与 STDDEV_SAMP；完整分区聚合可携带排序，偏移/GROUPS/EXCLUDE 仍拒绝。保留类型、NULL、字段身份，沿既有 Gather/原生 DuckDB 窗口执行；详见[标准设计](README.md#cumulative-window)。
