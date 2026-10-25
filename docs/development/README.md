@@ -11,6 +11,8 @@
 
 2026-10-25 连续补齐第一项：LocalPlan v12 显式分组集/ROLLUP/CUBE/GROUPING 已接通 PG adapter→C++ master 完整 Gather→DuckDB 原生聚合，独立开发原始 Q22/Q67/Q77/Q80/Q86 全部正确。非空 resident 9 项覆盖 NULL/重复集/空总计/位序/HAVING/AVG/窗口，聚焦 local_plan/bound_plan/pg_adapter/typed_execution 4/4（37.65 秒），含新增 Worker 非空/空与持久图/不完整 Gather 拒绝。当前不是完整 99 条结果；后续继续子查询。共享计算/物化 CTE 不开放。
 
+第二项：v13 非关联单列标量子查询已接通，原始 Q9/Q44/Q54 开发正确；resident 11 条正例及 3 条多行错误（含外层空关系）通过，聚焦 4/4（40.09 秒）。零行 NULL/单行 NULL/多行报错，HAVING、嵌套与 LIMIT 均走同一 C++ 执行链。关联/EXISTS/IN 与未识别内部参数继续明确拒绝，整批最终 99 条待收尾。
+
 ## 1. 当前状态
 
 | 目标 | 当前已接入代码 | 仍需保留的边界 |

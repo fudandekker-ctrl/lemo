@@ -266,6 +266,25 @@ int main() {
             }
         }
         {
+            Schema schema{{1,"value",{},true}};
+            for(unsigned count=0;count<4;++count){
+                auto file=root/("scalar-source-"+std::to_string(count)+".parquet");
+                db.query("COPY (SELECT CASE WHEN i=0 THEN NULL ELSE i END::BIGINT AS value FROM range("+std::to_string(count)+") t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+                BoundPlan bound;bound.format_version=4;bound.graph=BoundOperatorGraph{};auto &g=*bound.graph;
+                g.sources={{1,"scalar","s",TableDefinition({},schema)}};g.operators.version=13;g.operators.inputs={{1,schema}};
+                LocalPlanNode input;input.id=1;input.input_port=1;input.schema=schema;
+                LocalPlanNode scalar;scalar.id=2;scalar.kind=LocalNodeKind::ScalarSubquery;scalar.children={1};scalar.schema=schema;
+                g.operators.nodes={input,scalar};g.operators.outputs={{0,2,true}};
+                auto compiled=compile_bound_graph(bound,{{"scalar",TableDefinition({file},schema)}},3,JoinStrategy::Auto);
+                auto wire=encode_plan(compiled.plan,"scalar");require(encode_plan(decode_plan(wire,"scalar"),"scalar")==wire,"scalar persistence");
+                NetworkCoordinator coordinator(root/("scalar-run-"+std::to_string(count)),{server.endpoint()});
+                bool rejected=false;try{const auto output=coordinator.execute(compiled.plan);require(count<2,"scalar accepted many rows");
+                    require(db.query("SELECT * FROM read_parquet("+sql_string(output.string())+") WHERE value IS NULL").rows==1,"scalar empty/NULL did not yield one NULL");
+                }catch(const std::exception &error){rejected=std::string(error.what()).find("more than one row")!=std::string::npos;if(!rejected)throw;}
+                require(rejected==(count>1),"scalar cardinality mismatch");
+            }
+        }
+        {
             for(bool empty:{false,true}){
                 auto bound=relational_window_fixture(2);auto &graph=bound.graph->operators;graph.version=12;auto &n=graph.nodes.back();
                 n.kind=LocalNodeKind::GroupingSets;n.aggregates.resize(3);n.schema.resize(2);

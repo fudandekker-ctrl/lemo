@@ -59,6 +59,14 @@ int main() {
                 bool rejected=false;try{validate_local_plan(invalid);}catch(const std::exception &){rejected=true;}require(rejected,"invalid grouping contract admitted");
             }
         }
+        {
+            LocalPlan scalar;scalar.version=13;scalar.inputs={{3,schema}};scalar.nodes={left};
+            LocalPlanNode single;single.id=11;single.kind=LocalNodeKind::ScalarSubquery;single.children={10};single.schema={{1,"value",{},true}};
+            scalar.nodes.push_back(single);scalar.outputs={{0,11,true}};
+            auto wire=encode_local_plan(scalar);require(encode_local_plan(decode_local_plan(wire))==wire,"scalar subquery codec");
+            for(unsigned bad=0;bad<3;++bad){auto invalid=scalar;if(bad==0)invalid.version=12;if(bad==1)invalid.nodes.back().schema[0].nullable=false;if(bad==2)invalid.nodes.back().expressions={column(0,schema[0])};
+                bool rejected=false;try{validate_local_plan(invalid);}catch(const std::exception &){rejected=true;}require(rejected,"bad scalar contract accepted");}
+        }
         auto fused=plan;
         LocalPlanNode filter;filter.id=50;filter.kind=LocalNodeKind::Filter;
         filter.children={40};filter.schema=aggregate.schema;
@@ -70,7 +78,7 @@ int main() {
         bool rejected = false;
         try { decode_local_plan(encoded + "trailing"); } catch (const std::exception &) { rejected = true; }
         require(rejected, "trailing wire data accepted");
-        auto version = encoded; version.replace(version.find(" 1"), 2, " 13"); rejected = false;
+        auto version = encoded; version.replace(version.find(" 1"), 2, " 14"); rejected = false;
         try { decode_local_plan(version); } catch (const std::exception &) { rejected = true; }
         require(rejected, "future wire version accepted");
         {

@@ -145,6 +145,7 @@ OperatorContract operator_contract(LocalNodeKind kind) {
     case LocalNodeKind::Intersect:case LocalNodeKind::IntersectAll:case LocalNodeKind::Except:case LocalNodeKind::ExceptAll:return {"set_operation",2,2,OperatorScope::Global};
     case LocalNodeKind::Filter:return {"filter",1,1,OperatorScope::Partition};
     case LocalNodeKind::Project:return {"project",1,1,OperatorScope::Partition};
+    case LocalNodeKind::ScalarSubquery:return {"scalar_subquery",1,1,OperatorScope::Global};
     case LocalNodeKind::GroupingSets:return {"grouping_sets",1,1,OperatorScope::Global};
     case LocalNodeKind::Aggregate:return {"aggregate",1,1,OperatorScope::Keyed};
     case LocalNodeKind::LeftAntiJoin:return {"left_anti_join",2,2,OperatorScope::Keyed};
@@ -172,7 +173,7 @@ std::optional<std::pair<Expression,Expression>> equi_join_keys(const Expression 
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 12, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 13, "unsupported version");
     require(!plan.inputs.empty() && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -278,6 +279,10 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
                     require(!a.distinct && ((plan.version>=10 && a.kind==LocalAggregateKind::StddevSamp) || a.kind==LocalAggregateKind::Average || a.kind==LocalAggregateKind::Sum || a.kind==LocalAggregateKind::Count || a.kind==LocalAggregateKind::CountStar || a.kind==LocalAggregateKind::Min || a.kind==LocalAggregateKind::Max),"unsupported window aggregate");
                     aggregate_result(node.schema[inputs[0]->size()+i],a,inputs,plan.version);
                 }
+                break;
+            case LocalNodeKind::ScalarSubquery:
+                require(plan.version>=13 && inputs.size()==1 && inputs[0]->size()==1 && node.schema.size()==1 &&
+                    node.schema[0].type==inputs[0]->front().type && node.schema[0].nullable && !node.predicate && node.expressions.empty(),"scalar subquery contract");
                 break;
             case LocalNodeKind::GroupingSets:
                 require(plan.version>=12 && !node.grouping_sets.empty(),"grouping sets require v12 and explicit sets");

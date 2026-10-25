@@ -27,7 +27,8 @@ struct View {uint32_t node;Schema schema;std::map<std::string,uint32_t> fields;}
 class GraphAdapter {
     const CsparkPgGraph &input_;
     BoundPlan plan_;
-    std::map<uint32_t,View> views_;
+    std::map<uint32_t,View> views_,params_;
+    std::set<uint32_t> used_params_;
     uint32_t next_=1,entries_=0;
     bool inferring_=false;
     LocalPlan &graph(){return plan_.graph->operators;}
@@ -253,6 +254,32 @@ class GraphAdapter {
         if(op.post_predicate)result=filter(result,op.post_predicate);
         return project(op,{result});
     }
+    View attach_params(View child,const CsparkPgOperator &op) {
+        std::map<uint32_t,const CsparkPgExpr *> needed;
+        std::function<void(const CsparkPgExpr *)> collect=[&](const CsparkPgExpr *e){if(!e)return;
+            if(e->kind==CSPARK_PG_EXEC_PARAM){needed.emplace(e->slot,e);return;}
+            for(uint32_t i=0;i<e->children;++i)collect(e->args[i]);};
+        for(uint32_t i=0;i<op.outputs;++i)collect(op.target[i].expression);collect(op.predicate);collect(op.post_predicate);
+        for(uint32_t i=0;i<op.groups;++i)collect(op.group[i]);for(uint32_t i=0;i<op.orders;++i)collect(op.order[i].expression);
+        for(const auto &[id,e]:needed){const auto key=signature(e);if(child.fields.count(key))continue;
+            require(params_.count(id),"internal parameter has no owned scalar producer");auto value=params_.at(id);
+            if(!used_params_.insert(id).second){
+                // Separate consumers get independent pure subplans. No general
+                // shared computation/cache or materialized CTE is introduced.
+                std::map<uint32_t,uint32_t> copied;
+                std::function<uint32_t(uint32_t)> clone=[&](uint32_t root){if(copied.count(root))return copied.at(root);
+                    auto found=std::find_if(graph().nodes.begin(),graph().nodes.end(),[&](const auto &n){return n.id==root;});require(found!=graph().nodes.end(),"scalar clone root");auto node=*found;
+                    for(auto &input:node.children)input=clone(input);auto copy=append(std::move(node),{});copied.emplace(root,copy.node);return copy.node;};
+                value.node=clone(value.node);
+            }
+            LocalPlanNode join;join.kind=LocalNodeKind::NestedLoopJoin;join.children={child.node,value.node};join.schema=child.schema;
+            for(const auto &field:child.schema)join.expressions.push_back(column(child,field.id,0));
+            uint32_t next=0;for(const auto &field:child.schema)next=std::max(next,field.id);++next;
+            auto field=value.schema[0];field.id=next;field.name="__scalar"+std::to_string(next_);join.schema.push_back(field);join.expressions.push_back(column(value,value.schema[0].id,1));
+            auto fields=child.fields;fields.emplace(key,next);child=append(std::move(join),std::move(fields));
+        }
+        return child;
+    }
     View aggregate(const CsparkPgOperator &op,const View &child) {
         LocalPlanNode n;n.kind=LocalNodeKind::Aggregate;n.children={child.node};std::map<std::string,uint32_t> fields;
         require(op.groups<=10000 && (!op.groups || op.group),"group dimensions");
@@ -336,7 +363,7 @@ class GraphAdapter {
             }
             result=append(std::move(derived),std::move(mapped));
         }
-        result=filter(std::move(result),op.predicate,true);return project(op,{result},LocalNodeKind::Project,true);
+        result=attach_params(std::move(result),op);result=filter(std::move(result),op.predicate,true);return project(op,{result},LocalNodeKind::Project,true);
     }
 public:
     explicit GraphAdapter(const CsparkPgGraph &input):input_(input){
@@ -353,15 +380,20 @@ public:
         return expression(e,sources)->type;
     }
     BoundPlan build() {
-        for(uint32_t i=0;i<input_.nodes;++i){const auto &op=input_.operators[i];require(!views_.count(op.id) && op.kind<=CSPARK_PG_OP_WINDOW_RANGE && op.children<=128 && (!op.children || op.child_ids),"operator identity/arity");
-            auto kind=op.kind==CSPARK_PG_OP_WINDOW_ROWS?LocalNodeKind::WindowRows:op.kind==CSPARK_PG_OP_WINDOW_RANGE?LocalNodeKind::WindowRange:op.kind==CSPARK_PG_OP_WINDOW_RANK?LocalNodeKind::WindowRank:op.kind==CSPARK_PG_OP_WINDOW_AGGREGATE?LocalNodeKind::WindowAggregate:op.kind==CSPARK_PG_OP_INTERSECT?LocalNodeKind::Intersect:op.kind==CSPARK_PG_OP_INTERSECT_ALL?LocalNodeKind::IntersectAll:op.kind==CSPARK_PG_OP_EXCEPT?LocalNodeKind::Except:op.kind==CSPARK_PG_OP_EXCEPT_ALL?LocalNodeKind::ExceptAll:op.kind==CSPARK_PG_OP_ANTI_JOIN?LocalNodeKind::LeftAntiJoin:op.kind==CSPARK_PG_OP_RIGHT_ANTI_JOIN?LocalNodeKind::RightAntiJoin:op.kind==CSPARK_PG_OP_LEFT_JOIN?LocalNodeKind::LeftJoin:op.kind==CSPARK_PG_OP_RIGHT_JOIN?LocalNodeKind::RightJoin:op.kind==CSPARK_PG_OP_FULL_JOIN?LocalNodeKind::FullJoin:static_cast<LocalNodeKind>(op.kind);std::vector<View> children;for(uint32_t j=0;j<op.children;++j){require(views_.count(op.child_ids[j]),"operator topology");children.push_back(views_.at(op.child_ids[j]));}
+        for(uint32_t i=0;i<input_.nodes;++i){const auto &op=input_.operators[i];require(!views_.count(op.id) && op.kind<=CSPARK_PG_OP_SCALAR_SUBQUERY && op.children<=128 && (!op.children || op.child_ids),"operator identity/arity");
+            auto kind=op.kind==CSPARK_PG_OP_SCALAR_SUBQUERY?LocalNodeKind::ScalarSubquery:op.kind==CSPARK_PG_OP_WINDOW_ROWS?LocalNodeKind::WindowRows:op.kind==CSPARK_PG_OP_WINDOW_RANGE?LocalNodeKind::WindowRange:op.kind==CSPARK_PG_OP_WINDOW_RANK?LocalNodeKind::WindowRank:op.kind==CSPARK_PG_OP_WINDOW_AGGREGATE?LocalNodeKind::WindowAggregate:op.kind==CSPARK_PG_OP_INTERSECT?LocalNodeKind::Intersect:op.kind==CSPARK_PG_OP_INTERSECT_ALL?LocalNodeKind::IntersectAll:op.kind==CSPARK_PG_OP_EXCEPT?LocalNodeKind::Except:op.kind==CSPARK_PG_OP_EXCEPT_ALL?LocalNodeKind::ExceptAll:op.kind==CSPARK_PG_OP_ANTI_JOIN?LocalNodeKind::LeftAntiJoin:op.kind==CSPARK_PG_OP_RIGHT_ANTI_JOIN?LocalNodeKind::RightAntiJoin:op.kind==CSPARK_PG_OP_LEFT_JOIN?LocalNodeKind::LeftJoin:op.kind==CSPARK_PG_OP_RIGHT_JOIN?LocalNodeKind::RightJoin:op.kind==CSPARK_PG_OP_FULL_JOIN?LocalNodeKind::FullJoin:static_cast<LocalNodeKind>(op.kind);std::vector<View> children;for(uint32_t j=0;j<op.children;++j){require(views_.count(op.child_ids[j]),"operator topology");children.push_back(views_.at(op.child_ids[j]));}
             require(!op.post_predicate || kind==LocalNodeKind::WindowRank || kind==LocalNodeKind::LeftJoin || kind==LocalNodeKind::RightJoin || kind==LocalNodeKind::FullJoin || kind==LocalNodeKind::LeftAntiJoin || kind==LocalNodeKind::RightAntiJoin,"post-Join predicate on non-outer operator");
+            if(kind!=LocalNodeKind::ScalarSubquery && !children.empty())children[0]=attach_params(std::move(children[0]),op);
             View result;
-            if(kind==LocalNodeKind::Input){
+            if(kind==LocalNodeKind::ScalarSubquery){
+                require(children.size()==1 && children[0].schema.size()==1 && !params_.count(op.exec_param),"scalar producer dimensions/identity");
+                graph().version=std::max<uint32_t>(graph().version,13);LocalPlanNode n;n.kind=kind;n.children={children[0].node};n.schema=children[0].schema;n.schema[0].nullable=true;
+                result=append(std::move(n),{});params_.emplace(op.exec_param,result);
+            }else if(kind==LocalNodeKind::Input){
                 require(op.source>=1 && op.source<=input_.sources && children.empty(),"source operator");const auto &s=plan_.graph->sources[op.source-1].definition.schema;
                 LocalPlanNode n;n.input_port=op.source;n.schema=s;std::map<std::string,uint32_t> fields;
                 for(uint32_t k=0;k<s.size();++k){CsparkPgExpr e{CSPARK_PG_COLUMN,unsigned(s[k].type.kind),op.source,k+1,0,nullptr,nullptr,0,0};fields.emplace(signature(&e),s[k].id);}
-                auto source=filter(append(std::move(n),std::move(fields)),op.predicate);result=op.outputs?project(op,{source}):source;
+                auto source=filter(attach_params(append(std::move(n),std::move(fields)),op),op.predicate);result=op.outputs?project(op,{source}):source;
             }else if(kind==LocalNodeKind::Filter){require(children.size()==1 && op.predicate,"filter children/predicate");result=filter(children[0],op.predicate);}
             else if(is_window_node(kind)){require(children.size()==1,"window children");result=window(op,children[0],kind);}
             else if(kind==LocalNodeKind::Aggregate){require(children.size()==1,"aggregate children");result=aggregate(op,children[0]);}

@@ -54,6 +54,8 @@ static bool nullable_join_child(Plan *owner,Index side) {
     type=((Join *)owner)->jointype;
     return type==JOIN_FULL || ((type==JOIN_LEFT || type==JOIN_ANTI) && side==(Index)INNER_VAR) || ((type==JOIN_RIGHT || type==JOIN_RIGHT_ANTI) && side==(Index)OUTER_VAR);
 }
+static void query_bindings(Query *query,PlanContext *context);
+static void validate_scope(QueryScope *scope,PlanContext *context);
 static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int depth);
 static void children(CsparkPgExpr *out,List *args,Plan *owner,PlanContext *context,int depth) {
     ListCell *cell;int i=0;out->children=list_length(args);out->args=palloc0(sizeof(CsparkPgExpr *)*out->children);
@@ -62,8 +64,18 @@ static void children(CsparkPgExpr *out,List *args,Plan *owner,PlanContext *conte
 static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int depth) {
     CsparkPgExpr *out;bool integral_numeric_parameter=false;
     if(!node || depth>=64 || ++context->entries>100000)cspark_pg_unsupported("expression limits");
+    if(IsA(node,SubLink)){
+        SubLink *link=(SubLink *)node;Query *q=(Query *)link->subselect;TargetEntry *target;
+        if(link->subLinkType!=EXPR_SUBLINK || !IsA(q,Query))cspark_pg_unsupported("only single-column scalar sublinks admitted");
+        {PlanContext nested;memset(&nested,0,sizeof(nested));nested.validating=true;query_bindings(q,&nested);validate_scope(nested.scope,&nested);}
+        target=NULL;{ListCell *cell;foreach(cell,q->targetList){TargetEntry *entry=lfirst(cell);if(!entry->resjunk){if(target)cspark_pg_unsupported("scalar sublink must return one column");target=entry;}}}
+        if(!target)cspark_pg_unsupported("scalar sublink has no output");
+        if(owner)cspark_pg_unsupported("unplanned scalar sublink");
+        return owned_expr((Node *)makeNullConst(exprType((Node *)target->expr),exprTypmod((Node *)target->expr),exprCollation((Node *)target->expr)),NULL,context,depth+1);
+    }
     if(IsA(node,Param)){
         Param *param=(Param *)node;ParamExternData fetched,*value;int16 length;bool byval;
+        if(param->paramkind==PARAM_EXEC && owner){out=palloc0(sizeof(*out));out->kind=CSPARK_PG_EXEC_PARAM;out->type=owned_type(param->paramtype);out->slot=param->paramid;return out;}
         if(param->paramkind!=PARAM_EXTERN)cspark_pg_unsupported("internal execution parameters are unsupported");
         if(param->paramid<=0)cspark_pg_unsupported("invalid external parameter number");
         (void)owned_type(param->paramtype);
@@ -442,7 +454,7 @@ typedef struct NormalizeContext {ParseState *pstate;Query *query;Node *case_argu
 static Node *normalize_numeric(Node *node,void *opaque) {
     NormalizeContext *context=opaque;ParseState *pstate=context->pstate;Node *result;ListCell *cell;
     if(!node)return NULL;
-    if(IsA(node,Query))return (Node *)query_tree_mutator((Query *)node,normalize_numeric,opaque,0);
+    if(IsA(node,Query))return node; /* Each nested query is converted with its own binding scope. */
     if(IsA(node,Var))return refresh_derived_var(node,context->query);
     if(IsA(node,CaseTestExpr) && context->case_argument){
         CaseTestExpr *test=copyObject((CaseTestExpr *)node);
@@ -553,13 +565,25 @@ static List *union_targets(Node *node,Query *query,int depth) {
     }
     return outputs;
 }
+static bool convert_sublinks(Node *node,void *opaque){
+    ParseState *pstate=opaque;
+    if(!node)return false;
+    if(IsA(node,SubLink)){
+        SubLink *link=(SubLink *)node;
+        if(link->subLinkType!=EXPR_SUBLINK || !IsA(link->subselect,Query))cspark_pg_unsupported("only scalar expression subqueries admitted");
+        if(contain_volatile_functions(link->subselect))cspark_pg_unsupported("volatile scalar subquery unsupported");
+        cspark_pg_convert_query(pstate,(Query *)link->subselect);return false;
+    }
+    return expression_tree_walker(node,convert_sublinks,opaque);
+}
 void cspark_pg_convert_query(ParseState *pstate,Query *query) {
     Query *converted;PlanContext context;CsparkPgGraph graph;CsparkPgOperator placeholder;ListCell *cell;NormalizeContext normalization={pstate,query,NULL};
     if(query->commandType==CMD_INSERT){
         foreach(cell,query->rtable){RangeTblEntry *entry=lfirst(cell);if(entry->rtekind==RTE_SUBQUERY)cspark_pg_convert_query(pstate,entry->subquery);}
         return;
     }
-    if(query->commandType!=CMD_SELECT || query->hasSubLinks)return;
+    if(query->commandType!=CMD_SELECT)return;
+    query_tree_walker(query,convert_sublinks,pstate,QTW_IGNORE_RT_SUBQUERIES);
     inline_safe_ctes(query);
     foreach(cell,query->rtable){RangeTblEntry *r=lfirst(cell);
         if(r->rtekind==RTE_SUBQUERY){
@@ -645,7 +669,7 @@ static uint32 aggregate_window_frame(int options,bool ordered,Node *start,Node *
 }
 static void validate_scope(QueryScope *scope,PlanContext *context) {
     Query *q=scope->query;ListCell *cell;QueryScope *saved=context->scope;
-    if(q->commandType!=CMD_SELECT || q->hasSubLinks || q->hasModifyingCTE || q->cteList ||
+    if(q->commandType!=CMD_SELECT || q->hasModifyingCTE || q->cteList ||
        q->hasDistinctOn || q->rowMarks || q->resultRelation)
         cspark_pg_unsupported("unsupported business query scope");
     ExecCheckPermissions(q->rtable,q->rteperminfos,true);context->scope=scope;
@@ -668,7 +692,7 @@ PlannedStmt *cspark_pg_plan_business(Query *q,const char *text,int options,Param
         return old_planner?old_planner(q,text,options,params):standard_planner(q,text,options,params);
     }
     if(q->commandType==CMD_INSERT)return plan_insert(q,text,options,params,old_planner);
-    if(q->commandType!=CMD_SELECT || q->hasSubLinks || q->hasModifyingCTE || q->cteList ||
+    if(q->commandType!=CMD_SELECT || q->hasModifyingCTE || q->cteList ||
         q->hasDistinctOn ||
         q->rowMarks || q->resultRelation || list_length(q->rtable)>256)cspark_pg_unsupported("unsupported business query shape");
     if(XactIsoLevel!=XACT_READ_COMMITTED)cspark_pg_unsupported("business reads currently use statement-scoped fixed contexts at READ COMMITTED only");
@@ -706,6 +730,7 @@ typedef struct GraphBuild {
     CsparkPgField *result_schema;
     CsparkPgOperator ordering;
     bool order_applied;
+    PlannedStmt *planned;
 } GraphBuild;
 static void graph_targets(CsparkPgOperator *op,Plan *plan,PlanContext *context,bool visible) {
     ListCell *cell;CsparkPgOutput *targets;uint32 i=0;
@@ -846,7 +871,17 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
     CsparkPgOperator op;uint32 *children;PlanContext *context=build->context;SubgraphResult left={0,0,NULL};
     if(!plan || depth>=128)cspark_pg_unsupported("missing/deep PG operator");memset(&op,0,sizeof(op));
     children=palloc0(sizeof(uint32)*2);op.child_ids=children;
-    if(plan->initPlan)cspark_pg_unsupported("InitPlan requires separate execution semantics");
+    {ListCell *cell;foreach(cell,plan->initPlan){SubPlan *sub=lfirst(cell);CsparkPgOperator scalar;uint32 *input;
+        if(sub->subLinkType!=EXPR_SUBLINK || sub->parParam || sub->args || list_length(sub->setParam)!=1 || sub->plan_id<1 || sub->plan_id>list_length(build->planned->subplans))cspark_pg_unsupported("unsupported InitPlan parameter contract");
+        memset(&scalar,0,sizeof(scalar));scalar.kind=CSPARK_PG_OP_SCALAR_SUBQUERY;scalar.exec_param=linitial_int(sub->setParam);
+        {Plan *subplan=list_nth(build->planned->subplans,sub->plan_id-1);CsparkPgOperator visible;CsparkPgOutput *target;ListCell *cell;
+            memset(&visible,0,sizeof(visible));visible.kind=CSPARK_PG_OP_PROJECT;visible.children=1;input=palloc(sizeof(uint32));input[0]=graph_plan(subplan,build,depth+1).id;visible.child_ids=input;
+            target=palloc0(sizeof(*target));visible.target=target;
+            foreach(cell,subplan->targetlist){TargetEntry *entry=lfirst(cell);if(!entry->resjunk){if(visible.outputs)cspark_pg_unsupported("scalar plan output width");visible.outputs=1;target->name="scalar";target->expression=child_slot(subplan,entry->resno);}}
+            input=palloc(sizeof(uint32));input[0]=graph_append(build,&visible);scalar.children=1;scalar.child_ids=input;
+        }
+        graph_append(build,&scalar);
+    }}
     if(IsA(plan,Result) && !outerPlan(plan))cspark_pg_unsupported("source-less Result requires owned literal/empty relation");
     if(IsA(plan,SetOp))return graph_setop((SetOp *)plan,build,depth);
     if(IsA(plan,Append) || IsA(plan,MergeAppend)) {
@@ -1000,8 +1035,7 @@ char *cspark_pg_adapt_plan(PlannedStmt *planned,ParamListInfo params) {
         List *relations=planned->commandType==CMD_INSERT?list_truncate(list_copy(planned->rtable),list_length(planned->rtable)-1):planned->rtable;
         get_bindings(relations,bindings,&context);
     }
-    if(planned->subplans)cspark_pg_unsupported("planned subqueries unsupported");
-    memset(&build,0,sizeof(build));build.context=&context;build.nodes=palloc0(sizeof(CsparkPgOperator)*10000);
+    memset(&build,0,sizeof(build));build.context=&context;build.planned=planned;build.nodes=palloc0(sizeof(CsparkPgOperator)*10000);
     graph_order_requirement(&build,strVal(list_nth(planned->externalBindings,list_length(planned->externalBindings)-(planned->commandType==CMD_INSERT?2:1))),planned->planTree);
     memset(&output,0,sizeof(output));output.kind=CSPARK_PG_OP_PROJECT;output.children=1;child=palloc(sizeof(uint32));child[0]=graph_order(&build,graph_plan(planned->planTree,&build,0).id);output.child_ids=child;output.final_output=1;
     graph_targets(&output,planned->planTree,&context,true);

@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -165,6 +165,33 @@ def main():
         (root/'q19.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q19)+')')[0][0])
         (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+        if args.case=='scalar-subquery':
+            scalar_queries=[
+                'SELECT id,(SELECT price FROM business.money WHERE id=1) AS value FROM business.money ORDER BY id',
+                'SELECT id,(SELECT price FROM business.money WHERE id=3) AS value FROM business.money ORDER BY id',
+                'SELECT id,(SELECT price FROM business.money WHERE id<0) AS value FROM business.money ORDER BY id',
+                'SELECT id FROM business.money WHERE price>(SELECT avg(price) FROM business.money) ORDER BY id',
+                'SELECT count(*) AS n FROM business.money HAVING count(*)>(SELECT count(*) FROM business.money WHERE id<0)',
+                'SELECT sum(id)+(SELECT count(*) FROM business.money) AS value FROM business.money',
+                'SELECT sum(id)+(SELECT count(*) FROM business.money) AS value FROM business.money WHERE id<0',
+                'SELECT id FROM business.money WHERE id BETWEEN (SELECT min(id) FROM business.money) AND (SELECT max(id) FROM business.money) ORDER BY id',
+                'SELECT id,(SELECT avg(price) FROM business.money) AS value FROM business.money ORDER BY id',
+                'SELECT id FROM business.money WHERE id=(SELECT id FROM business.money ORDER BY id DESC LIMIT 1) ORDER BY id',
+                'SELECT id FROM business.money WHERE id=(SELECT max(id) FROM business.money WHERE price>(SELECT avg(price) FROM business.money)) ORDER BY id',
+            ]
+            for sql in scalar_queries:
+                expected=db.execute(sql.replace('business.money','money')).fetchall();numeric=[str(d[1]) not in ('VARCHAR','DATE') for d in db.description];actual=query(sql)
+                expected=[tuple(None if v is None else Decimal(str(v)) if numeric[i] else str(v) for i,v in enumerate(row)) for row in expected]
+                observed=[tuple(None if v is None else Decimal(v) if numeric[i] else v for i,v in enumerate(row)) for row in actual]
+                assert observed==expected,(sql,actual,expected)
+            for sql in [
+                'SELECT id,(SELECT price FROM business.money) AS value FROM business.money',
+                'SELECT id FROM business.money WHERE id<(SELECT id FROM business.money)',
+                'SELECT id,(SELECT price FROM business.money) AS value FROM business.money WHERE id<0',
+            ]:
+                rows,errors,_,_=client.query(sql);assert not rows and errors and 'more than one row' in errors[0]['M'],(sql,rows,errors)
+            print('PASS scalar subqueries: zero/NULL/one/many, COUNT empty, HAVING, nesting, LIMIT, two workers',root);return
+
         if args.case=='grouping-sets':
             grouping_queries=[
                 'SELECT price,count(*),sum(id),grouping(price) FROM business.money GROUP BY ROLLUP(price)',

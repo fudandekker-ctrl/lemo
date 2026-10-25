@@ -327,6 +327,31 @@ private:
                 window->expressions.push_back(std::move(value));
             }
             window->children.push_back(std::move(children[0].root));root=std::move(window);
+        } else if(node.kind==LocalNodeKind::ScalarSubquery) {
+            // COUNT includes NULL rows. FIRST preserves a single NULL, and an
+            // empty global aggregate produces one typed NULL. Never LIMIT 1.
+            d::vector<d::unique_ptr<d::Expression>> states;
+            states.push_back(bound_aggregate({LocalAggregateKind::CountStar,{}},children));
+            d::unique_ptr<d::Expression> first;
+            connection_.context->RunFunctionInTransaction([&]{
+                auto &entry=d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(*connection_.context,"system","main","first");
+                d::vector<d::LogicalType> types{type(children[0].schema[0].type)};
+                auto function=entry.functions.GetFunctionByArguments(*connection_.context,types);
+                d::vector<d::unique_ptr<d::Expression>> args;args.push_back(d::make_uniq<d::BoundColumnRefExpression>(types[0],children[0].root->GetColumnBindings()[0]));
+                first=d::FunctionBinder(*connection_.context).BindAggregateFunction(function,std::move(args),nullptr,d::AggregateType::NON_DISTINCT);
+            });
+            states.push_back(std::move(first));auto index=binder_->GenerateTableIndex();
+            auto aggregate=d::make_uniq<d::LogicalAggregate>(binder_->GenerateTableIndex(),index,std::move(states));aggregate->children.push_back(std::move(children[0].root));
+            auto result=d::make_uniq<d::BoundCaseExpression>(type(node.schema[0].type));
+            auto count=d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,d::ColumnBinding(index,0));
+            auto more=d::make_uniq<d::BoundComparisonExpression>(d::ExpressionType::COMPARE_GREATERTHAN,std::move(count),d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1)));
+            d::unique_ptr<d::Expression> failure;
+            connection_.context->RunFunctionInTransaction([&]{d::vector<d::unique_ptr<d::Expression>> args;args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("scalar subquery returned more than one row")));d::ErrorData error;
+                failure=d::FunctionBinder(*connection_.context).BindScalarFunction("main","error",std::move(args),error,true);
+                require(bool(failure),"scalar cardinality error binding");failure=d::BoundCastExpression::AddCastToType(*connection_.context,std::move(failure),type(node.schema[0].type));});
+            result->case_checks.push_back({std::move(more),std::move(failure)});result->else_expr=d::make_uniq<d::BoundColumnRefExpression>(type(node.schema[0].type),d::ColumnBinding(index,1));
+            d::vector<d::unique_ptr<d::Expression>> output;output.push_back(std::move(result));
+            auto projection=d::make_uniq<d::LogicalProjection>(binder_->GenerateTableIndex(),std::move(output));projection->children.push_back(std::move(aggregate));root=std::move(projection);
         } else if(node.kind==LocalNodeKind::Aggregate || node.kind==LocalNodeKind::GroupingSets) {
             d::vector<d::unique_ptr<d::Expression>> aggregates;
             d::vector<d::unique_ptr<d::Expression>> groups;
@@ -410,7 +435,7 @@ void execute_local_output(LocalPlan plan,std::vector<LocalInputBinding> inputs,u
     for(auto id:order) {
         auto node=std::find_if(working.nodes.begin(),working.nodes.end(),[&](const auto &n){return n.id==id;});
         if(node==working.nodes.end() || id==root)continue;
-        bool checked=node->kind==LocalNodeKind::Aggregate || node->kind==LocalNodeKind::GroupingSets;
+        bool checked=node->kind==LocalNodeKind::ScalarSubquery || node->kind==LocalNodeKind::Aggregate || node->kind==LocalNodeKind::GroupingSets;
         if(node->predicate)checked|=expression_requires_acceptance(*node->predicate);
         for(const auto &expression:node->expressions)checked|=expression_requires_acceptance(expression);
         if(!checked)continue;

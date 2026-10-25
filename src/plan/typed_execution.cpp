@@ -32,7 +32,7 @@ void validate_skew_reads(const ExecutionPlan &plan, const PlanStage &stage) {
             stage.local_plan->inputs.size() == 2, "invalid skew Join scope");
     const LocalPlanNode *join = nullptr;
     for (const auto &node : stage.local_plan->nodes) {
-        require(node.kind != LocalNodeKind::Aggregate && node.kind != LocalNodeKind::GroupingSets && node.kind != LocalNodeKind::UnionAll && node.kind!=LocalNodeKind::Intersect && node.kind!=LocalNodeKind::IntersectAll && node.kind!=LocalNodeKind::Except && node.kind!=LocalNodeKind::ExceptAll && !is_window_node(node.kind), "skew Join requires separate aggregation proof");
+        require(node.kind != LocalNodeKind::Aggregate && node.kind != LocalNodeKind::ScalarSubquery && node.kind != LocalNodeKind::GroupingSets && node.kind != LocalNodeKind::UnionAll && node.kind!=LocalNodeKind::Intersect && node.kind!=LocalNodeKind::IntersectAll && node.kind!=LocalNodeKind::Except && node.kind!=LocalNodeKind::ExceptAll && !is_window_node(node.kind), "skew Join requires separate aggregation proof");
         if (node.kind == LocalNodeKind::InnerJoin) { require(!join, "multiple skew Joins"); join = &node; }
     }
     require(join && join->predicate && (*join->predicate)->kind == ExpressionKind::Compare &&
@@ -204,7 +204,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 require(std::all_of(right.begin(),right.end(),[&](auto port){return kind(port)==PartitionReadKind::Broadcast;}),"nested loop task requires right Broadcast");
                 require(std::any_of(left.begin(),left.end(),[&](auto port){return kind(port)!=PartitionReadKind::Broadcast;}),"nested loop task requires streamed coverage");
             }
-            for(const auto &node:computation.nodes)if(node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::RightAntiJoin || node.kind==LocalNodeKind::Intersect || node.kind==LocalNodeKind::IntersectAll || node.kind==LocalNodeKind::Except || node.kind==LocalNodeKind::ExceptAll || is_window_node(node.kind))
+            for(const auto &node:computation.nodes)if(node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::RightAntiJoin || node.kind==LocalNodeKind::Intersect || node.kind==LocalNodeKind::IntersectAll || node.kind==LocalNodeKind::Except || node.kind==LocalNodeKind::ExceptAll || is_window_node(node.kind) || node.kind==LocalNodeKind::GroupingSets || node.kind==LocalNodeKind::ScalarSubquery)
                 for(auto port:local_input_ports(computation,node.id)){
                     auto input=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==port;});
                     require(input!=task.input_ports.end() && input->kind==PartitionReadKind::Gather,"global matching task requires Gather inputs");
