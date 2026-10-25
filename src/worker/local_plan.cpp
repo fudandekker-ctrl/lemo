@@ -134,6 +134,22 @@ private:
             };
             if((contract.family==ScalarFamily::NumericIntegral || e->name=="trunc") && args.size()==1 &&
                 (e->type.kind==TypeKind::SmallInt || e->type.kind==TypeKind::Integer || e->type.kind==TypeKind::BigInt))return std::move(args[0]);
+            if(contract.family==ScalarFamily::TextPad){
+                if(args.size()==2)args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value(" ")));
+                auto result=d::make_uniq<d::BoundCaseExpression>(d::LogicalType::VARCHAR);
+                std::vector<Expression> nulls;for(const auto &child:e->children)nulls.push_back(null_test_expression(child,false));
+                result->case_checks.push_back({expression_internal(boolean_expression(ExpressionKind::Or,nulls),children),d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::VARCHAR))});
+                auto empty=d::make_uniq<d::BoundComparisonExpression>(d::ExpressionType::COMPARE_EQUAL,args[2]->Copy(),d::make_uniq<d::BoundConstantExpression>(d::Value("")));
+                auto length=case_expression({comparison_expression(">=",e->children[1],integer_expression(0)),e->children[1],integer_expression(0)});
+                d::vector<d::unique_ptr<d::Expression>> truncated;truncated.push_back(args[0]->Copy());
+                truncated.push_back(d::BoundCastExpression::AddCastToType(*connection_.context,expression_internal(length,children),d::LogicalType::BIGINT));
+                result->case_checks.push_back({std::move(empty),bind("left",std::move(truncated))});
+                // PG UTF8 padding reserves 4*length+VARHDRSZ under MaxAllocSize.
+                // Empty fill uses the actual truncated source length instead.
+                d::vector<d::unique_ptr<d::Expression>> failure;failure.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("requested padding length too large")));
+                result->case_checks.push_back({expression_internal(comparison_expression(">",e->children[1],integer_expression(268435454)),children),d::BoundCastExpression::AddCastToType(*connection_.context,bind("error",std::move(failure)),d::LogicalType::VARCHAR)});
+                result->else_expr=bind(contract.native_name,std::move(args));return std::move(result);
+            }
             if(contract.family==ScalarFamily::DateExtract){
                 auto result=d::make_uniq<d::BoundCaseExpression>(type(e->type));
                 std::vector<Expression> nulls;for(const auto &child:e->children)nulls.push_back(null_test_expression(child,false));

@@ -665,3 +665,13 @@ Worker绑定原生BoundComparisonExpression/COMPARE_DISTINCT_FROM；两个参数
 基线a82f488。固定Spark commit29434ea766b0fc3c3bf6eaadb43a8f931133649e [AstBuilder.visitPredicated](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/parser/AstBuilder.scala)的TRUE/FALSE测试降低为EqualNullSafe与NOT；PG17.4 execExprInterp.c EEOP_BOOLTEST核对相同NULL规则。adapter将IS [NOT] TRUE/FALSE表达为v26 distinct_from及NOT，IS [NOT] UNKNOWN为已有NULL检查，BOOLEAN输入/结果NOT NULL不变。操作数仅出现一次，未增加协议字段、调度或UDF框架。ABI2原始权限元数据保留，生成比较不额外要求booleq权限，显式等号仍检查。
 
 首轮真实单机双Worker/3分区15条组合、NULL/true/false三种准备参数、六种可失败参数及权限专项通过。追加Describe六列OID16及非BOOLEAN输入42804后，最终真实resident通过，证据 `runs/pg-resident-porohz7e/boolean-tests-acceptance.json`。受影响前端4/4（40.40秒）通过：pg_internal、pg_bound_plan、pg_adapter、frontend。组合覆盖重复/NULL来源、六种Filter、GROUP/ROLLUP/COUNT DISTINCT、Join、窗口、TopK、嵌套及空布尔聚合。六种MOD零除均需明确division by zero且零行，避免只用任意错误或无效DOUBLE除零断言。构建、Python语法、213文件模块边界与差异预检通过。重型全仓及原始TPC-DS99未跑，历史默认78/99、延长Q88累计79不更新；共享计算/物化CTE继续暂缓。
+
+
+<a id="text-padding-v27"></a>
+### 文本LPAD/RPAD LocalPlan v27（2026-10-26）
+
+基线35f996b。固定Spark4.0.1 StringLPad/StringRPad与[UTF8String.lpad/rpad](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/common/unsafe/src/main/java/org/apache/spark/unsafe/types/UTF8String.java)、PG17.4 oracle_compat.c：默认空格，Unicode码点截断/重复填充、严格NULL、非正长度为空、空填充仅截断。固定DuckDB1.4.3 [pad.cpp](https://github.com/duckdb/duckdb/blob/v1.4.3/extension/core_functions/scalar/string/pad.cpp)在空填充需补足时抛Insufficient padding；实际已复现，不能直接透传。
+
+共享ScalarContract TextPad要求v27，检查VARCHAR/整数/可选VARCHAR，长度显式转INTEGER；adapter只允许pg_catalog内置lpad/rpad文本函数，2/3参数的原始权限仍由ABI2检查。Worker使用BoundCase/native left/lpad/rpad，先严格NULL、空填充截断，再按PG UTF8 4*len+4<=0x3fffffff检查非空填充目标，超268435454明确失败。该界为保留PG现有函数机制，区别于Spark实际字节数组限制；BINARY填充、一般UDF和共享计算未开放。requires_acceptance防下游Limit/TopK吞错误；原Scalar/Task/SavedPlan字段不变，旧v26拒绝新表达式。
+
+首轮真实resident9条组合、Unicode码点/combining字符、NULL/重复、默认/空填充、INT_MIN负长度、INT_MAX空填充无需巨量分配、五组准备参数及四个函数签名普通/缓存撤权通过。随后增加超大非空填充分配门禁与Describe检查；最终受影响8/8（58.01秒）通过：worker_local_plan、pg_adapter、typed_execution、bound_plan、frontend、native_plan、task_protocol、local_plan。最终单机双Worker/3分区resident通过，证据 `runs/pg-resident-k66sfbl7/text-padding-acceptance.json`，含两列OID25、过大非空填充即使LIMIT1仍错误零交付。Worker增加20列长度/左右/空填充交叉验证；codec新增往返、旧版本拒绝与长度类型错误。构建、Python语法、213文件模块边界与差异预检通过。未跑重型全仓或原始99，历史默认78/99、Q88延长累计79不更新；原始SQL/来源类型/比较规则不变。

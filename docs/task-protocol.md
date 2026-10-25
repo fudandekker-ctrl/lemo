@@ -277,3 +277,8 @@ LocalNodeKind追加28=LocalTopK，Partition作用域，v23及以前拒绝；沿�
 ### LocalPlan v26 NULL安全比较
 
 新增白名单ScalarContract distinct_from，2参数，沿既有比较公共类型规则显式转换；结果BOOLEAN、nullable=false。v25及以前拒绝该标量，包括嵌套表达式。沿原Scalar wire字段，不更改节点枚举和Task/SavedPlan封装。Worker绑定原生COMPARE_DISTINCT_FROM；NOT组合表达IS NOT DISTINCT FROM。校验拒绝错误arity/type/nullability，普通Compare的NULL传播不变。
+
+
+### LocalPlan v27 文本填充
+
+lpad/rpad ScalarContract支持2/3参数：VARCHAR、INTEGER长度、可选VARCHAR填充，结果VARCHAR，NULL性为原参数OR。整数长度先显式检查转INTEGER；缺省填充为一个空格，wire仍保存2参数形式。v26及以前拒绝，包括嵌套标量；Scalar字段与Task/SavedPlan封装不变。Worker原生CASE适配空填充与过大长度错误，requires_acceptance=true。

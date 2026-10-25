@@ -81,3 +81,5 @@ Do not commit credentials or generated query data. Keep DuckDB version and check
 当前比较增量：LocalPlan v26支持IS DISTINCT FROM / IS NOT DISTINCT FROM，BOOLEAN NOT NULL；沿原Scalar及DuckDB原生比较，原始等号函数权限保持。NULL安全Join暂沿右广播NestedLoop，不宣称NULL安全HashJoin键优化。
 
 当前布尔测试增量：IS [NOT] TRUE/FALSE/UNKNOWN已支持，均BOOLEAN NOT NULL；TRUE/FALSE沿v26 NULL安全比较，UNKNOWN沿原NULL检查，保持BOOLEAN输入与原始函数权限。
+
+当前文本填充增量：LocalPlan v27支持文本LPAD/RPAD的2/3参数，Unicode码点计长、严格NULL、空填充与非正长度语义；非空填充按PG UTF8分配上界报错。BINARY填充、一般UDF及共享计算未开放。

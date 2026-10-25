@@ -1287,3 +1287,13 @@ ScalarContract最低v26；不新增表达式字段或关系节点，adapter/片�
 PG BooleanTest的六种形式IS [NOT] TRUE/FALSE/UNKNOWN已沿现有表达式转换，结果BOOLEAN NOT NULL。固定Spark4.0.1 AstBuilder.visitPredicated将TRUE/FALSE测试表达为EqualNullSafe(e,Literal(bool))及其NOT；本实现用v26 distinct_from加NOT表示相同真值表。UNKNOWN/NOT UNKNOWN分别为既有IS NULL/IS NOT NULL，同时保留BOOLEAN输入要求；不是任意类型的新NULL测试语法。子操作数只保留一次，不用COALESCE或重复CASE改变求值。PG17.4 EEOP_BOOLTEST的NULL→false/true规则一致。
 
 没有新LocalPlan字段/节点或独立优化器；TRUE/FALSE组合按既有ScalarContract提升至v26，UNKNOWN路径沿原NULL检查版本。ABI2只捕获原始用户调用，转换用的比较不添加booleq权限要求；显式用户等号仍检查。子表达式可失败求值沿原有接受边界传播，不新增UDF/共享计算语义。
+
+
+<a id="text-padding-v27"></a>
+### 文本填充（LocalPlan v27，当前实现）
+
+固定Spark4.0.1 StringLPad/StringRPad与UTF8String.lpad/rpad使用VARCHAR、INTEGER长度和可选填充串，缺省空格；NULL严格传播，按Unicode码点计数/截断，非正长度为空串，空填充串仅截断原串。PG17.4 oracle_compat.c相同正常域；DuckDB1.4.3 pad.cpp空填充且需补足时抛错，故不能直接透传。
+
+adapter仅白名单pg_catalog lpad/rpad文本重载，2/3参数进入现有Scalar；共享推导检查VARCHAR/整数/VARCHAR，长度显式有检查转INTEGER，结果VARCHAR且NULL性为参数OR。新TextPad契约最低v27，原字段布局不变；版本提升、codec、Task/SavedPlan继续现有链路。Worker构造原生BoundCase：先严格NULL，空填充走非负长度的原生left，否则原生lpad/rpad。沿已采用PG UTF8最坏分配界4*len+VARHDRSZ<=MaxAllocSize，非空填充目标>268435454在申请前明确报错；空填充按实际原串截断，不因目标INT_MAX分配巨量数据。这不是Spark实际字节数组分配上界的完全兼容；不测试巨量成功分配。
+
+函数可失败，requires_acceptance=true，防Filter/Limit/TopK消去要求求值的错误。PG ABI2保留原2/3参数函数权限，不因SQL空格别名内联丢失身份。不开放BINARY填充、一般UDF或新计算调度；本地CASE不代表共享Dataset/CTE能力开放。

@@ -181,3 +181,5 @@ PG EXTRACT 的九个整数DATE字段转自有date_extract，返回INTEGER/OID23�
 LocalPlan v26 NULL安全比较沿Spark EqualNullSafe/PG DISTINCT的NULL真值表；IS DISTINCT FROM是其取反，均返回非NULL BOOLEAN。非NULL比较沿既有数值公共域、文本/日期/浮点规则，不单独扩大类型或改变NaN语义。SQL行值/用户等号未开放；NULL安全Join当前右广播NestedLoop，不混同普通等值Join的NULL排除。
 
 布尔IS [NOT] TRUE/FALSE/UNKNOWN均返回非NULL BOOLEAN；输入NULL时依次为false/true/false/true/true/false。沿Spark AstBuilder转换及PG输入BOOLEAN要求，不把UNKNOWN当任意类型IS NULL别名；原生布尔等号仅用于实现，不增加用户函数授权要求。
+
+LocalPlan v27 LPAD/RPAD只支持文本，按Unicode码点而非字节或grapheme计长，缺省空格；任一参数NULL返回NULL，非正长度为空，空填充仅截断原串，适配DuckDB空填充补足时报错的差异。长度为有检查INTEGER。非空填充目标>268435454沿PG UTF8最坏分配界失败，区别于Spark实际结果字节数上界；未验证巨量成功分配或二进制重载。

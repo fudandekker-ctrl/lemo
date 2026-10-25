@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -255,6 +255,53 @@ def main():
                 query('DROP VIEW public.acl_snapshot')
             (root/(args.case+'-acceptance.json')).write_text(json.dumps({'checks':evidence,'implementation_only_checks':proxy_checks,'query_serialization_checked':args.case=='builtin-permissions','workers':[worker_endpoint,peer_endpoint],'partitions':3,'probe_only':args.case.endswith('probe')},indent=2)+'\n')
             print(('RECORDED ' if args.case.endswith('probe') else 'PASS ')+args.case+' original/cached function execution privilege checks',flush=True)
+            return
+        if args.case=='text-padding':
+            for name in ['lpad','rpad']:
+                db.execute("CREATE MACRO cspark_"+name+"(s,n,p) AS CASE WHEN s IS NULL OR n IS NULL OR p IS NULL THEN NULL WHEN p='' THEN left(s,greatest(n,0)) ELSE "+name+"(s,n,p) END")
+            source="(SELECT id,CASE id WHEN 1 THEN ' Aaé你好 ' WHEN 2 THEN ' x ' WHEN 3 THEN '' WHEN 4 THEN '😀é' ELSE label END AS s FROM business.items) t"
+            padding_queries=[
+                "SELECT id,LPAD(s,8,'é😀') AS l,RPAD(s,8,'é😀') AS r,LPAD(s,1,'x') AS t,RPAD(s,0,'x') AS z FROM "+source+" ORDER BY id",
+                "SELECT id,LPAD(s,8,'') AS l,RPAD(s,1,'') AS r,LPAD(s,-2,'') AS n,RPAD(s,-2,'x') AS p,LPAD(s,8) AS d FROM "+source+" ORDER BY id",
+                "SELECT id,LPAD(s,-2147483648,'x') AS n,RPAD(s,2147483647,'') AS huge,LPAD(s,NULL,'x') AS nl,RPAD(s,-1,NULL) AS np FROM "+source+" ORDER BY id",
+                "SELECT LPAD(label,4,'x') AS k,COUNT(*),COUNT(DISTINCT RPAD(label,3,'')) AS d FROM business.items GROUP BY LPAD(label,4,'x') ORDER BY k NULLS FIRST",
+                "SELECT RPAD(label,4,'é') AS k,COUNT(*),GROUPING(RPAD(label,4,'é')) AS g FROM business.items GROUP BY ROLLUP(RPAD(label,4,'é')) ORDER BY g,k NULLS FIRST",
+                "SELECT DISTINCT LPAD(label,6,'x') AS v FROM business.items ORDER BY v NULLS FIRST LIMIT 4",
+                "SELECT a.id AS a,b.id AS b FROM business.items a JOIN business.items b ON LPAD(a.label,4,'x')=RPAD(b.label,4,'x') WHERE a.id<6 AND b.id<6 ORDER BY a.id,b.id",
+                "SELECT id,COUNT(LPAD(label,4,'x')) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS n FROM business.items ORDER BY id",
+                "SELECT id FROM business.items ORDER BY LPAD(label,6,'x') NULLS FIRST,id DESC LIMIT 8 OFFSET 2",
+            ]
+            for sql in padding_queries:
+                oracle=sql.replace('LPAD(s,8)',"LPAD(s,8,' ')").replace('LPAD(','cspark_lpad(').replace('RPAD(','cspark_rpad(').replace('business.items',"read_parquet("+literal(typed)+")")
+                expected=[[None if v is None else str(v) for v in row] for row in db.execute(oracle).fetchall()]
+                actual=query(sql);assert actual==expected,(sql,actual,expected)
+            query('PREPARE padding_argument(integer,text) AS SELECT LPAD(label,$1,$2) AS l,RPAD(label,$1,$2) AS r FROM business.items WHERE id=1')
+            for args_sql,expected in [("5,'éx'",[['éxé你好','你好éxé']]),("-2,'x'",[['','']]),("5,''",[['你好','你好']]),("NULL,'x'",[[None,None]]),("-1,NULL",[[None,None]])]:
+                assert query('EXECUTE padding_argument('+args_sql+')')==expected,(args_sql,expected)
+            rows,errors,_,_=client.query("EXECUTE padding_argument(2147483648,'x')")
+            assert not rows and errors and errors[0]['C']=='22003',(rows,errors);query('DEALLOCATE padding_argument')
+            for name in ['LPAD','RPAD']:
+                rows,errors,_,_=client.query('SELECT '+name+"(label,mod(1,id-id),'x') AS v FROM business.items")
+                assert not rows and errors and 'division by zero' in errors[0]['M'],(rows,errors)
+            rows,errors,desc,_=client.query("SELECT LPAD(label,4) AS l,RPAD(label,4,'x') AS r FROM business.items LIMIT 1")
+            assert not errors and desc,(errors,desc);offset=2;types=[]
+            for _ in range(struct.unpack_from('!H',desc)[0]):
+                offset=desc.index(b'\0',offset)+1;types.append(struct.unpack_from('!I',desc,offset+6)[0]);offset+=18
+            assert types==[25,25],types
+            for name in ['lpad','rpad']:
+                rows,errors,_,_=client.query('SELECT '+name+"(label,268435455,'x') FROM business.items LIMIT 1")
+                assert not rows and errors and 'padding length too large' in errors[0]['M'],(rows,errors)
+            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
+            for name in ['lpad','rpad']:
+                for signature,sql in [('text,integer',name+'(label,4)'),('text,integer,text',name+"(label,4,'x')")]:
+                    query('SET ROLE cspark_reader');query('PREPARE padding_acl AS SELECT '+sql+' FROM business.items WHERE id=1');baseline=query('EXECUTE padding_acl');query('RESET ROLE')
+                    query('REVOKE EXECUTE ON FUNCTION pg_catalog.'+name+'('+signature+') FROM PUBLIC');query('SET ROLE cspark_reader')
+                    for denied in ['SELECT '+sql+' FROM business.items','EXECUTE padding_acl']:
+                        rows,errors,_,_=client.query(denied);assert not rows and errors and errors[0]['C']=='42501',(denied,rows,errors)
+                    query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.'+name+'('+signature+') TO PUBLIC');query('SET ROLE cspark_reader')
+                    assert query('EXECUTE padding_acl')==baseline;query('DEALLOCATE padding_acl');query('RESET ROLE')
+            (root/'text-padding-acceptance.json').write_text(json.dumps({'queries':padding_queries,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'parameters_checked':True,'describe_oids':types,'oversize_rejected':True,'error_zero_delivery':True,'four_function_acl_signatures_checked':True},ensure_ascii=False,indent=2)+'\n')
+            print('PASS text padding, Unicode/NULL/empty fill, combinations, parameters and function ACL',flush=True)
             return
         if args.case=='boolean-tests':
             forms=['IS TRUE','IS NOT TRUE','IS FALSE','IS NOT FALSE','IS UNKNOWN','IS NOT UNKNOWN']

@@ -434,6 +434,18 @@ int main() {
             oracle+=" FROM read_parquet("+sql_string(source.string())+")";
             auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
             require(executor.query("SELECT * FROM (("+actual+") EXCEPT ALL ("+oracle+")) UNION ALL SELECT * FROM (("+oracle+") EXCEPT ALL ("+actual+"))").rows==0,"text function values, NULL or duplicate bags differ");
+            text_plan.version=27;project.expressions.clear();project.schema.clear();expected.clear();
+            for(const auto &name:{"lpad","rpad"})for(int n:{-10,0,1,4,12})for(const auto &fill:{"","é😀"}){
+                auto value=scalar_expression(name,{text,integer_expression(n),literal(fill)});
+                project.expressions.push_back(value);project.schema.push_back({uint32_t(project.schema.size()+1),"pad"+std::to_string(project.schema.size()),value->type,value->nullable});
+                expected.push_back(std::string(fill).empty()?"left(s,"+std::to_string(std::max(0,n))+")":std::string(name)+"(s,"+std::to_string(n)+",'é😀')");
+            }
+            text_plan.nodes={input,project};text_plan=decode_local_plan(encode_local_plan(text_plan));
+            const auto padded=directory/"padding-output.parquet";ParquetOutputWriter padding_writer(executor,project.schema,{padded});
+            execute_local_output(text_plan,{{1,{source.string()},false}},0,executor,directory,[&](duckdb_data_chunk chunk){padding_writer.append(chunk);return true;});padding_writer.finish();
+            oracle="SELECT ";for(size_t i=0;i<expected.size();++i){if(i)oracle+=",";oracle+=expected[i];}oracle+=" FROM read_parquet("+sql_string(source.string())+")";
+            actual="SELECT * FROM read_parquet("+sql_string(padded.string())+")";
+            require(executor.query("("+actual+" EXCEPT ALL ("+oracle+")) UNION ALL (("+oracle+") EXCEPT ALL "+actual+")").rows==0,"padding Unicode/empty fill/negative lengths mismatch");
             for(const auto &name:{"length","upper","reverse","btrim"}){rejected=false;try{scalar_expression(name,{integer_expression(1)});}catch(const std::exception &){rejected=true;}require(rejected,"text function accepted numeric argument");}
         }
 

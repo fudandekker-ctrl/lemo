@@ -38,6 +38,18 @@ int main() {
             auto malformed=std::make_shared<BoundExpression>(*value);malformed->nullable=true;typed.version=26;typed.nodes[2].predicate=malformed;
             bad=false;try{validate_local_plan(typed);}catch(const std::exception &){bad=true;}require(bad,"nullable NULL-safe equality admitted");
         }
+        {
+            auto text=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},"你好",0,{}});
+            for(const auto &name:{"lpad","rpad"}){
+                auto value=scalar_expression(name,{text,integer_expression(8)});
+                require(value->type==DataType{TypeKind::Varchar} && !value->nullable && value->children[1]->type==DataType{TypeKind::Integer},"padding type contract");
+                auto typed=plan;typed.version=27;typed.nodes.erase(typed.nodes.begin());typed.outputs={{5,30,true}};
+                typed.nodes[1].schema={{91,"padded",{TypeKind::Varchar},false}};typed.nodes[1].expressions={value};
+                auto wire=encode_local_plan(typed);require(encode_local_plan(decode_local_plan(wire))==wire,"padding roundtrip");
+                typed.version=26;bool bad=false;try{validate_local_plan(typed);}catch(const std::exception &){bad=true;}require(bad,"padding accepted by v26");
+                bad=false;try{scalar_expression(name,{text,text});}catch(const std::exception &){bad=true;}require(bad,"padding accepted text length");
+            }
+        }
         auto rejects = [&](const std::function<void(LocalPlan &)> &change) {
             auto invalid = plan; change(invalid); bool rejected = false;
             try { validate_local_plan(invalid); } catch (const std::invalid_argument &) { rejected = true; }
