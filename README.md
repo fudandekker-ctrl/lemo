@@ -105,3 +105,5 @@ PG 使用原生密码文件/认证与表权限，默认 SCRAM；不在每次查�
 当前集合运算增量：INTERSECT/EXCEPT 的 DISTINCT/ALL 使用 LocalPlan v6，先双 Gather，Worker 以原生节点计算；原始 SQL/来源类型不变，见[实现与验收](docs/work-items/architecture-evolution.md#set-operations-slice)。
 
 当前无排序整分区 SUM/COUNT/MIN/MAX 窗口已接通（LocalPlan v7，先 Gather 单任务），保留明细行与类型/NULL；排名、移动/有序 frame 等仍拒绝。见[设计与范围](docs/design/README.md#whole-partition-window)。
+
+LocalPlan v8 已接无排序整分区 AVG 和数值 ABS，保留来源类型，AVG 输出可空 DOUBLE；排名/有序窗口等仍拒绝。见[本批设计](docs/design/README.md#window-average)。

@@ -85,6 +85,10 @@ def main():
         db.execute("INSERT INTO date_dim(d_date_sk,d_date) VALUES (1003,DATE '1999-03-01')")
         db.execute("INSERT INTO item(i_item_sk,i_item_id,i_item_desc,i_category,i_class,i_current_price) VALUES (1003,'win1','one','Books','class',12.34),(1004,'win2','two','Books','class',23.45)")
         db.execute("INSERT INTO web_sales(ws_sold_date_sk,ws_item_sk,ws_ext_sales_price) VALUES (1003,1003,10.00),(1003,1003,10.00),(1003,1004,5.00),(1003,1004,NULL)")
+        # Nonempty original Q63: monthly 10/20/90/NULL -> AVG 40, NULL ignored.
+        db.execute("INSERT INTO date_dim(d_date_sk,d_month_seq,d_moy,d_qoy,d_year) VALUES (1005,1200,1,1,1999),(1006,1201,2,2,1999),(1007,1202,3,3,1999),(1008,1203,4,4,1999)")
+        db.execute("INSERT INTO item(i_item_sk,i_manager_id,i_manufact_id,i_category,i_class,i_brand) VALUES (1005,9,77,'Books','personal','scholaramalgamalg #14')")
+        db.execute("INSERT INTO store_sales(ss_sold_date_sk,ss_item_sk,ss_store_sk,ss_sales_price) VALUES (1005,1005,300,10.00),(1006,1005,300,20.00),(1007,1005,300,90.00),(1008,1005,300,NULL)")
         floating_file=root/'floating.parquet'
         db.execute('CREATE TABLE floating AS SELECT v AS value FROM (VALUES (1.5::DOUBLE),(-2.5::DOUBLE),(NULL::DOUBLE)) t(v)')
         db.execute('COPY floating TO '+literal(floating_file)+' (FORMAT PARQUET)')
@@ -165,10 +169,30 @@ def main():
             'SELECT id,sum(total) OVER () AS total FROM (SELECT id,sum(price) AS total FROM business.money GROUP BY id) s ORDER BY id',
             'SELECT id,sum(mean) OVER () AS total FROM (SELECT id,avg(price) AS mean FROM business.money GROUP BY id) s ORDER BY id',
         ]
+        window_queries.extend([
+            'SELECT id,avg(price) OVER () AS mean FROM business.money ORDER BY id',
+            'SELECT id,avg(id) OVER (PARTITION BY label) AS mean,avg(amount) OVER (PARTITION BY label,active) AS other_mean FROM business.items ORDER BY id',
+            'SELECT value,avg(value) OVER () AS mean FROM business.floating ORDER BY value NULLS FIRST',
+            'SELECT id,avg(wide) OVER () AS wide_mean,avg(fraction) OVER () AS fraction_mean FROM business.money ORDER BY id',
+            'SELECT id,avg(price) OVER () AS mean FROM business.money WHERE id=3 ORDER BY id',
+            'SELECT id,avg(price) OVER () AS mean FROM business.money WHERE id<0 ORDER BY id',
+            'SELECT id,avg(price) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS mean FROM business.money ORDER BY id',
+            'SELECT id,avg(price) OVER w AS mean,avg(price) OVER w+1 AS other FROM business.money WINDOW w AS (PARTITION BY id) ORDER BY id',
+            'SELECT id,avg(total) OVER () AS mean FROM (SELECT id,sum(price) AS total FROM business.money GROUP BY id) s ORDER BY id',
+            'SELECT id,avg(mean) OVER () AS mean FROM (SELECT id,avg(price) AS mean FROM business.money GROUP BY id) s ORDER BY id',
+            'SELECT id,mean FROM (SELECT id,avg(price) OVER () AS mean FROM business.money ORDER BY id DESC LIMIT 2) s WHERE mean>0 ORDER BY id',
+            'SELECT sum(abs(price)) AS total,avg(abs(price)) AS mean FROM business.money',
+            'SELECT abs(id-2) AS magnitude,sum(price) AS total FROM business.money GROUP BY abs(id-2) ORDER BY magnitude',
+            'SELECT id,abs(price) AS magnitude,abs(wide) AS wide_magnitude,abs(fraction) AS fraction_magnitude FROM business.money ORDER BY id',
+            'SELECT id,abs(id-5) AS magnitude,abs(amount-50) AS other FROM business.items ORDER BY id',
+            'SELECT value,abs(value) AS magnitude FROM business.floating ORDER BY value NULLS FIRST',
+        ])
+        q63_path=ROOT/'scripts/tpcds/queries/q63.sql';assert hashlib.sha256(q63_path.read_bytes()).hexdigest()==pin['query_sha256']['q63.sql']
+        window_queries.append(q63_path.read_text())
         q12_path=ROOT/'scripts/tpcds/queries/q12.sql';assert hashlib.sha256(q12_path.read_bytes()).hexdigest()==pin['query_sha256']['q12.sql']
         window_queries.append(q12_path.read_text())
         for sql in window_queries:
-            oracle=sql.replace('business.money','money').replace('business.items',"read_parquet("+literal(typed)+")")
+            oracle=sql.replace('business.money','money').replace('business.items',"read_parquet("+literal(typed)+")").replace('business.floating','floating')
             expected=db.execute(oracle).fetchall();actual=query(sql)
             assert len(actual)==len(expected),(sql,actual,expected)
             for observed,wanted in zip(actual,expected):
@@ -181,11 +205,15 @@ def main():
             'SELECT sum(price) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM business.money',
             'SELECT sum(price) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW) FROM business.money',
             'SELECT rank() OVER (ORDER BY id) FROM business.money',
-            'SELECT avg(price) OVER () FROM business.money',
+            'SELECT stddev_samp(price) OVER () FROM business.money',
             'SELECT sum(price) FILTER (WHERE id=1) OVER () FROM business.money',
         ]:failed(sql,'0A000')
+        q63_rows=query(q63_path.read_text());assert len(q63_rows)==3 and [float(row[-1]) for row in q63_rows]==[40.0,40.0,40.0],q63_rows
+        for sql in ['SELECT abs(CAST(-2147483647-id AS INTEGER)) FROM business.items WHERE id=1',
+                    "SELECT abs(CAST('-9223372036854775808' AS BIGINT)+id-1) FROM business.money WHERE id=1"]:
+            rows,errors,_,_=client.query(sql);assert not rows and errors and ('abs' in errors[0]['M'].lower() or 'out of range' in errors[0]['M'].lower()),(sql,rows,errors)
         if args.case=='window-aggregate':
-            print('PASS focused resident whole-partition windows: SUM/COUNT/MIN/MAX, NULL/empty/duplicates, nested scopes, frames and original nonempty Q12',root);return
+            print('PASS focused resident whole-partition windows: SUM/COUNT/MIN/MAX/AVG and ABS, NULL/empty/duplicates, types/overflow, nested scopes, frames, original nonempty Q12/Q63',root);return
 
         set_queries=[]
         for operation in ['INTERSECT','INTERSECT ALL','EXCEPT','EXCEPT ALL']:

@@ -55,6 +55,9 @@ int main(){
             const auto window=decode_bound_plan(cspark_pg_plan_wire(owned.get()));const auto &g=window.graph->operators;
             check(g.version==7 && g.nodes[g.nodes.size()-2].kind==LocalNodeKind::WindowAggregate && g.nodes[g.nodes.size()-2].aggregates.size()==1,"window output association/deduplication");
             check(g.nodes.back().schema[1].type==DataType{TypeKind::Decimal,38,0},"window SUM result type");
+            win.value="avg";Handle mean(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(bool(mean),error.message);
+            const auto average=decode_bound_plan(cspark_pg_plan_wire(mean.get()));
+            check(average.graph->operators.version==8 && average.graph->operators.nodes.back().schema[1].type==DataType{TypeKind::Double} && average.graph->operators.nodes.back().schema[1].nullable,"window AVG type/NULL contract");
             ops[1].window_ref=2;Handle bad(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(!bad,"window from a different scope accepted");
         }
         // Two references to one source stay distinct relations, with no physical paths.

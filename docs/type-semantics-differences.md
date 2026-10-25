@@ -105,3 +105,9 @@ SQL 常量 `ON NULL` 可被 PG 折成无来源 Result，当前明确拒绝，不
 ## 整分区聚合窗口
 
 当前仅无窗口 ORDER BY 的完整 frame：SUM/COUNT/COUNT(*)/MIN/MAX。结果逐输入行追加，NULL 分区键归同组；全 NULL 组的 SUM/MIN/MAX 为 NULL，COUNT(expr)=0、COUNT(*) 为组行数，空输入仍零行。SUM 沿原数值类型规则，不把 DECIMAL 来源改为 DOUBLE；COUNT 为非空 BIGINT，MIN/MAX 保留参数类型。默认无排序 RANGE 包含整组 peers；ROWS UNBOUNDED PRECEDING 到 CURRENT ROW 是逐行 frame，当前拒绝。显式完整 ROWS 可接入；EXCLUDE、FILTER、DISTINCT、AVG/STDDEV 窗口、排名/滑动窗口仍拒绝。当前双层聚合后的窗口与比值采用既有 DOUBLE 除法，不承诺全面 PG/Spark 数值一致。
+
+## 整分区 AVG / ABS 后续增量
+
+v8 窗口 AVG 支持 INTEGER/BIGINT/DOUBLE/DECIMAL，忽略 NULL，完整组内重复值按次数累计，全 NULL 组返回 NULL；空输入没有窗口行。统一输出可空 DOUBLE，与 Spark DECIMAL AVG 的返回 DECIMAL 规则不同。DECIMAL 直接交给原生 Average，避免先转 DOUBLE 或按最终均值合并。无排序/完整 frame 限制不变，STDDEV/FILTER/DISTINCT 窗口仍拒绝。
+
+ABS 只接数值，保留类型、精度/scale 和 NULL；整数最小值绝对值溢出报错，不采用 Spark 某些非 ANSI 回绕。DOUBLE/DECIMAL 极值和跨平台数值全面兼容尚未验证；本批原始 case 的严格浮点比较不放宽。

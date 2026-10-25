@@ -76,7 +76,7 @@ class GraphAdapter {
             auto digits=uint32_t(value.size()-(value[0]=='-'));return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DecimalLiteral,{TypeKind::Decimal,digits,0},false,0,0,{},value,0,{}});}
         if(e->kind==CSPARK_PG_DOUBLE)return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DoubleLiteral,{TypeKind::Double},false,0,0,{},text(e->value),0,{}});
         std::vector<Expression> args;for(uint32_t i=0;i<e->children;++i)args.push_back(expression(e->args[i],children,depth+1,aggregate_result));
-        if(e->kind==CSPARK_PG_SCALAR){if(text(e->value)=="round_even"){require(args.size()==1,"round-even arity");return round_even_expression(args[0]);}return scalar_expression(text(e->value),std::move(args));}
+        if(e->kind==CSPARK_PG_SCALAR){if(text(e->value)=="abs")graph().version=8;if(text(e->value)=="round_even"){require(args.size()==1,"round-even arity");return round_even_expression(args[0]);}return scalar_expression(text(e->value),std::move(args));}
         if(e->kind==CSPARK_PG_NUMERIC_WIDEN){require(args.size()==1,"numeric widen arity");return args[0];}
         if(e->kind==CSPARK_PG_CAST){require(args.size()==1,"cast arity");auto target=type;
             if(target.kind==TypeKind::Decimal){
@@ -204,7 +204,7 @@ class GraphAdapter {
     }
     View window(const CsparkPgOperator &op,const View &child) {
         require(!op.predicate && !op.orders && op.outputs && op.target && op.groups<=10000 && (!op.groups || op.group),"window dimensions");
-        graph().version=7;LocalPlanNode n;n.kind=LocalNodeKind::WindowAggregate;n.children={child.node};n.schema=child.schema;
+        graph().version=std::max<uint32_t>(graph().version,7);LocalPlanNode n;n.kind=LocalNodeKind::WindowAggregate;n.children={child.node};n.schema=child.schema;
         for(uint32_t i=0;i<op.groups;++i)n.expressions.push_back(expression(op.group[i],{child}));
         auto fields=child.fields;uint32_t next_field=0;for(const auto &f:n.schema)next_field=std::max(next_field,f.id);
         std::function<void(const CsparkPgExpr *)> collect=[&](const CsparkPgExpr *e){
@@ -212,12 +212,13 @@ class GraphAdapter {
                 if(fields.count(key))return;
                 require(e->relation==op.window_ref,"window scope mismatch");
                 const auto name=text(e->value);const bool star=name=="count_star",count=star || name=="count";
-                require(count || name=="sum" || name=="min" || name=="max","unsupported whole-partition window function");
+                require(count || name=="avg" || name=="sum" || name=="min" || name=="max","unsupported whole-partition window function");
+                if(name=="avg")graph().version=8;
                 require(e->children==(star?0u:1u),"window aggregate arity");
                 std::optional<Expression> argument;if(!star)argument=expression(e->args[0],{child});
-                const auto type=count?DataType{}:name=="sum"?sum_type((*argument)->type):(*argument)->type;
+                const auto type=count?DataType{}:name=="avg"?DataType{TypeKind::Double}:name=="sum"?sum_type((*argument)->type):(*argument)->type;
                 const auto id=++next_field;n.schema.push_back({id,"__window"+std::to_string(id),type,!count});
-                n.aggregates.push_back({star?LocalAggregateKind::CountStar:count?LocalAggregateKind::Count:name=="sum"?LocalAggregateKind::Sum:name=="min"?LocalAggregateKind::Min:LocalAggregateKind::Max,argument,false});
+                n.aggregates.push_back({star?LocalAggregateKind::CountStar:count?LocalAggregateKind::Count:name=="avg"?LocalAggregateKind::Average:name=="sum"?LocalAggregateKind::Sum:name=="min"?LocalAggregateKind::Min:LocalAggregateKind::Max,argument,false});
                 fields.emplace(key,id);return;
             }
             for(uint32_t i=0;i<e->children;++i)collect(e->args[i]);

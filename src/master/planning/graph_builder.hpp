@@ -62,6 +62,17 @@ public:
         for(const auto &a:node.aggregates)if(a.distinct || a.kind==LocalAggregateKind::StddevSamp)plan.version=3;
         if(node.kind==LocalNodeKind::NestedLoopJoin || std::any_of(node.aggregates.begin(),node.aggregates.end(),[](const auto &a){return a.kind==LocalAggregateKind::Average;}))plan.version=4;
         if(node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::LeftAntiJoin || node.kind==LocalNodeKind::RightAntiJoin)plan.version=5;
+        // Partial/merge lowering constructs fresh fragments rather than copying
+        // the frontend graph version. Retain the version of nested ABS calls.
+        std::function<void(const Expression &)> promote=[&](const Expression &e){
+            if(!e)return;
+            if(e->kind==ExpressionKind::Scalar && e->name=="abs")plan.version=std::max<uint32_t>(plan.version,8);
+            for(const auto &child:e->children)promote(child);
+        };
+        for(const auto &e:node.expressions)promote(e);
+        for(const auto &key:node.sort_keys)promote(key.expression);
+        if(node.predicate)promote(*node.predicate);
+        for(const auto &a:node.aggregates)if(a.argument)promote(*a.argument);
         LocalPlanNode input;input.id=0;input.schema=schema;
         node.id=1;node.children={0};node.input_port=0;
         plan.nodes={input,node};plan.outputs={{0,1,true}};

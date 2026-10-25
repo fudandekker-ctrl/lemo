@@ -249,7 +249,7 @@ Expression case_expression(std::vector<Expression> children) {
 namespace cspark {
 ScalarContract scalar_contract(const std::string &name) {
     static const ScalarContract contracts[]{
-        {"lower","translate",1,1,ScalarFamily::TextCase,false}, {"round","round",1,2,ScalarFamily::Round,true},
+        {"abs","abs",1,1,ScalarFamily::Absolute,true}, {"lower","translate",1,1,ScalarFamily::TextCase,false}, {"round","round",1,2,ScalarFamily::Round,true},
         {"not","",1,1,ScalarFamily::BooleanNot,false}, {"in","",2,10000,ScalarFamily::Membership,false}, {"not_in","",2,10000,ScalarFamily::Membership,false},
         {"substring","substring",2,3,ScalarFamily::Substring,true}, {"concat","concat",1,10000,ScalarFamily::TextConcat,false},
         {"like","like_escape",2,3,ScalarFamily::TextPredicate,true}, {"not_like","not_like_escape",2,3,ScalarFamily::TextPredicate,true}};
@@ -265,6 +265,8 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
     else if(contract.family==ScalarFamily::Membership){
         auto common=args[0]->type;for(size_t i=1;i<args.size();++i)common=common_numeric_type(common,args[i]->type);
         for(auto &arg:args)arg=cast_expression(arg,common);
+    }else if(contract.family==ScalarFamily::Absolute){
+        require(numeric(args[0]->type),"ABS requires numeric input");result=args[0]->type;
     }else if(contract.family==ScalarFamily::Round){
         require(numeric(args[0]->type),"ROUND requires numeric input");result=args[0]->type;
         if(args.size()==2){require(args[1]->type.kind==TypeKind::Integer || args[1]->type.kind==TypeKind::BigInt,"ROUND scale requires integer");args[1]=cast_expression(args[1],{TypeKind::Integer});}

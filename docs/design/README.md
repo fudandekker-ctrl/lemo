@@ -389,7 +389,16 @@ PG 17.4 的 SetOp 为带来源标记的 Append，可选择 Hash/Sort 并交换 I
 
 PG adapter 校验分析期和计划期 frame，接受无排序的默认 RANGE 以及显式整分区 frame；ROWS 到 CURRENT ROW 不等价于整分区，明确拒绝。PG WindowAgg 的 winref 仅在私有 ABI 中完成所属窗口和结果映射；重复使用同一结果不重复添加窗口状态，后续 Project 使用追加字段。嵌套窗口与原聚合输出的类型由 converter 统一推导，PG 内建函数签名随参数 OID 变化重解；Describe/Portal 保持共同结果 Schema。
 
-master 初版对有键和无键都 Gather 到单任务，RDD/保存计划校验完整读取与单一结果域，尚未实现按键分布窗口或对应 AQE。Worker 以固定 DuckDB v1.4.3 的 LogicalWindow/BoundWindowExpression、UNBOUNDED PRECEDING–UNBOUNDED FOLLOWING 创建原生窗口，复用普通聚合绑定与公共结果校验；不生成业务 SQL，不复制 Spark 本地 frame 执行器。窗口自身不继承 PG 实现排序，最终及内层 ORDER BY/LIMIT 按原属性链建立。排名、ORDER BY frame、滑动边界、EXCLUDE、窗口 FILTER/DISTINCT/AVG/STDDEV 仍未开放，共享计算和物化 CTE 继续暂缓。实际验证见[本批记录](../work-items/architecture-evolution.md#whole-partition-window)。
+master 初版对有键和无键都 Gather 到单任务，RDD/保存计划校验完整读取与单一结果域，尚未实现按键分布窗口或对应 AQE。Worker 以固定 DuckDB v1.4.3 的 LogicalWindow/BoundWindowExpression、UNBOUNDED PRECEDING–UNBOUNDED FOLLOWING 创建原生窗口，复用普通聚合绑定与公共结果校验；不生成业务 SQL，不复制 Spark 本地 frame 执行器。窗口自身不继承 PG 实现排序，最终及内层 ORDER BY/LIMIT 按原属性链建立。排名、ORDER BY frame、滑动边界、EXCLUDE、窗口 FILTER/DISTINCT/STDDEV 仍未开放，AVG 由下述 v8 增量接通，共享计算和物化 CTE 继续暂缓。实际验证见[本批记录](../work-items/architecture-evolution.md#whole-partition-window)。
+
+<a id="window-average"></a>
+### 整分区窗口 AVG 与数值 ABS
+
+LocalPlan v8 在现有 WindowAggregate 中接纳 Average，不新增窗口或调度体系，v7 仍拒绝窗口 AVG。沿固定 Spark [Average](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/aggregate/Average.scala) 的非 NULL 计数、可空均值和整分区窗口机制；本项目保持既有可空 DOUBLE 输出，DECIMAL 返回规则与 Spark 不同，不能据此宣称完整数值兼容。输入保留 INTEGER/BIGINT/DOUBLE/DECIMAL 原类型，Worker 复用固定 DuckDB [avg.cpp](https://github.com/duckdb/duckdb/blob/v1.4.3/extension/core_functions/aggregate/algebraic/avg.cpp) 的原生绑定/状态，不把最终 AVG 标量再做分区合并。master 仍 Gather 完整逻辑分区，窗口空输入零行，全 NULL 组均值 NULL。
+
+原始 Q53/Q63/Q89 的下一门禁为数值 ABS，按 Spark [Abs](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/arithmetic.scala) 的保留数值类型及 NULL 传播接入统一标量白名单（v8）。整数最小值溢出按固定原生后端报错，不采用 Spark 非 ANSI 的某些回绕行为；不开放 interval 或通用函数。ABS 标记为可能报错，避免有界规则删除或移动计算而掩盖溢出；partial/merge 新建片段保留其版本要求。
+
+AVG 改变派生字段 OID 后，PG ABS 的重载签名随新参数类型重新绑定，adapter/Describe/Portal 与 C++ 共享类型一致。类型规则、完整分区、NULL/重复/空、原始 SQL 和实际失败/验证见[本批记录](../work-items/architecture-evolution.md#window-average)。排名/有序窗口、GROUPING、子查询及共享计算仍属独立后续能力。
 
 ## 4. compute-master
 

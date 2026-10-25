@@ -388,3 +388,25 @@ master 对有键/无键均先 Gather 单任务，RDD/保存计划拒绝不完整
 剩余首次门禁：business shape 19、物化/不安全 CTE 14、内部执行参数 9、未开放窗口函数 6、有序/非完整 frame 1、query scope 1、GROUPING 1。首次失败会遮住更深缺口，不能把该统计当完整算子列表；整分区 AVG 等窗口聚合与排名/有序 frame 是不同后续切片。共享计算继续暂缓，零输入及子查询契约维持明确拒绝。
 
 唯一汇总 [summary.json](../../runs/window-aggregate-validation/summary.json)，默认完整 [99 条报告](../../runs/window-aggregate-tpcds-final/report.json)，[冻结输入](../../runs/window-aggregate-validation/validated-inputs.json)。最终聚焦 `focused-final.log`、resident `resident-final.log`、开发 fixture 失败 `resident.log`、预检及构建日志均在 `runs/window-aggregate-validation/`。同一最终制品将原始 Q88 上限单独延长至 180 秒，60.20 秒 bag_equal；累计 48 条已验证正确，默认条件仍为 47/99。见 [Q88 延长报告](../../runs/window-aggregate-q88-extended/report.json)。本批未跑重型全回归和新窗口故障恢复，不声明全仓库通过；标准设计与协议记录目标/实现，测试记录只证明上述范围。
+
+<a id="window-average"></a>
+## 整分区窗口 AVG 与相关 ABS 切片
+
+2026-10-25，基线 `191cc1b`，默认 20 秒原始 TPC-DS 47/99，Q88 延长后累计 48 条正确。用户明确补整分区 AVG、核对剩余门禁；SQL/来源类型不变，重型全回归与共享计算暂缓，本地提交、不推送。
+
+**固定机制与实现：** Spark v4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [Average](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/aggregate/Average.scala) 以非 NULL 计数求均值，零计数为 NULL；完整 frame 分区机制沿前批 Window。cspark 保持已采用的可空 DOUBLE 输出，不改源 INTEGER/BIGINT/DOUBLE/DECIMAL，明确不等同 Spark DECIMAL AVG 返回类型。Worker 已有固定 DuckDB v1.4.3 [avg.cpp](https://github.com/duckdb/duckdb/blob/v1.4.3/extension/core_functions/aggregate/algebraic/avg.cpp) 原生 Average 绑定，本批只接 converter、类型与协议校验；不拆分最终均值再合并。LocalPlan v8 沿 v7 布局和 WindowAggregate，旧 v7 窗口继续拒绝 Average；普通 Aggregate 中历史 Average 含义不变。Gather、完整分区、字段/NULL/空/重复和发布恢复格式不变，未扩 AQE 或共享计算。
+
+**真实下一门禁：** AVG 初版接通后，原始 Q53/Q63/Q89 均从窗口门禁推进到 `function or explicit cast unsupported: abs source=701 target=1700 args=1 form=0`。按固定 Spark [Abs](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/arithmetic.scala) 的数值类型/NULL 与溢出边界补统一 Scalar(abs)，版本为 v8；整数最小值按原生后端报错，不承诺 Spark 非 ANSI 回绕。公共 scalar_contract 标记可能报错，既有规则不能删除/移动它掩盖错误。AVG 改变派生 OID 后，PG ABS 重新选择参数/结果匹配的重载，避免 NUMERIC 函数接 DOUBLE。复核还发现 partial/merge 会新建片段而非复制前端版本，因此遍历节点表达式保留嵌套 ABS 的版本要求；补 SUM(ABS)/按 ABS 分组验证，不让支持只限于窗口后过滤。
+
+**开发与最终聚焦：** AVG 初版 focused 3/3（29.68 秒），ABS 后 3/3（21.80 秒）；原始 Q53/Q63/Q89 随后全部 ordered_equal。最终代码 focused 4/4（27.94 秒），含 local_plan/bound_plan/pg_adapter/typed_execution；原有六种窗口场景扩为有/无 AVG，共 12 种真实 Worker 组合（新增 6），验证 DECIMAL、NULL/空/重复、多分区、字段关联、持久 roundtrip 与篡改 Gather 拒绝。协议增补 v8/旧版、AVG 类型/NULL/distinct、ABS 版本/非数值拒绝；未知版本负例同步 v9。PG ABI 验证 AVG 可空 DOUBLE 及重复结果去重。
+
+常驻 PG `--case window-aggregate` 最终通过：29 条合成 SQL 加原始 Q12/Q63，覆盖整数/DOUBLE/DECIMAL(38) 的 AVG 与 ABS、多个分区键、全 NULL/空、命名/嵌套窗口、AVG-after-SUM/AVG、分支 LIMIT、SUM(ABS)/按 ABS 分组；保留 6 条窗口拒绝和 2 条整数 ABS 溢出无结果验证，并保留既有 Q19/Q96 与类型前置用例。新增 Q63 fixture 与 manifest 摘要逐字节一致，非空合成行源类型沿原定义，10/20/90/NULL 的三个输出均值为 40，证明 NULL 不进入计数。开发失败日志为真实能力门禁，未出现 bootstrap 故障。
+
+**最终默认条件验收：** 完整原始 99 条默认 20 秒 **50/99 精确一致**，较 `191cc1b` 新增 Q53/Q63/Q89，无回退，最初 18 条全部保留；51 条接受，48 条明确拒绝，唯一执行失败为 Q88 statement_timeout，mismatch 0。manifest、全部 SQL 摘要、24 个 source_mapping 和 runner 与前批一致；新增 Q63 fixture 通过原 manifest 摘要校验。360 项运行/测试/构建输入验收后复核无变化。未运行重型全回归/完整 resident 生命周期、独立 frontend/metadata、新窗口故障重放或物理多机；roundtrip 不冒充 SIGKILL 恢复。本批仍不支持排名/有序/移动 frame、窗口 STDDEV/FILTER/DISTINCT、GROUPING、零输入与关联/表达式子查询，物化 CTE/共享计算继续暂缓。
+
+
+**剩余门禁与下一最小候选：** business shape 19、物化/不安全 CTE 14、内部执行参数 9、未开放窗口函数 3（Q44/Q49/Q67）、有序 frame 1（Q51）、query scope 1（Q54）、GROUPING 1（Q86）；首次门禁会遮住后续缺口。源码 SQL 显示 Q49 为 RANK ORDER BY，Q44 排名之外还有 HAVING 标量子查询，Q67 排名之外有 ROLLUP，不能宣称单补 RANK 即三条跑通。Q51 明确使用 ROWS UNBOUNDED PRECEDING–CURRENT ROW 的多层 SUM/MAX，不能按整分区计算。
+
+下一可独立候选为 RANK 的分区/排序/peer 比较、输出 BIGINT 和重复排名规则，继续先 Gather/原生任务内实现；需显式表达有序窗口，不放宽本批 WindowAggregate 的完整无序 frame。随后分别处理累计 frame、ROLLUP/GROUPING 与子计划参数，按原始 case 验证；共享计算与物化 CTE 不因错误计数较多而提前开放。本节是缺口及候选方案，不是这些能力的已实现声明。
+
+最终聚焦/系统范围为上述模块及 resident 专项，日志 `focused-final.log`、`resident-final.log` 和首次 ABS 门禁 `tpcds-development.log` 均在 `runs/window-average-validation/`。唯一汇总 [summary.json](../../runs/window-average-validation/summary.json)，默认完整 [99 条报告](../../runs/window-average-tpcds-final/report.json)，[冻结输入](../../runs/window-average-validation/validated-inputs.json)。模块边界（213 文件）、Python 语法、文档链接、差异和 Ninja 头依赖预检通过；无 bootstrap 失败，验证限 macOS ARM64 单机双 Worker，不证明生产多机、Linux 新路径、混合版本或性能。同一最终制品将原始 Q88 上限单独延长至 180 秒，59.89 秒 bag_equal；累计 51 条已验证正确，默认条件仍为 50/99。见 [Q88 延长报告](../../runs/window-average-q88-extended/report.json)。

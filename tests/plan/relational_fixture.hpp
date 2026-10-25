@@ -149,7 +149,7 @@ inline cspark::BoundPlan relational_set_fixture(cspark::LocalNodeKind kind) {
     g.operators.nodes={left,right,set};g.operators.outputs={{0,3,true}};validate_bound_plan(plan);return plan;
 }
 
-inline cspark::BoundPlan relational_window_fixture(unsigned partition) {
+inline cspark::BoundPlan relational_window_fixture(unsigned partition,bool average=false) {
     using namespace cspark;
     auto plan=relational_set_fixture(LocalNodeKind::Intersect);auto &g=*plan.graph;
     g.sources.resize(1);g.operators.version=7;g.operators.inputs.resize(1);g.operators.nodes.erase(g.operators.nodes.begin()+1);
@@ -159,5 +159,6 @@ inline cspark::BoundPlan relational_window_fixture(unsigned partition) {
     if(partition==2)n.expressions={col(0),col(2)};
     n.schema.insert(n.schema.end(),{{4,"total",{TypeKind::Decimal,38,2},true},{5,"nonnull",{},false},{6,"rows",{},false},{7,"earliest",{TypeKind::Date},true},{8,"last_key",{TypeKind::Varchar},true}});
     n.aggregates={{LocalAggregateKind::Sum,col(1),false},{LocalAggregateKind::Count,col(1),false},{LocalAggregateKind::CountStar,{},false},{LocalAggregateKind::Min,col(2),false},{LocalAggregateKind::Max,col(0),false}};
+    if(average){g.operators.version=8;n.schema.push_back({9,"mean",{TypeKind::Double},true});n.aggregates.push_back({LocalAggregateKind::Average,col(1),false});}
     validate_bound_plan(plan);return plan;
 }

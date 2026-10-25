@@ -53,7 +53,7 @@ int main() {
         bool rejected = false;
         try { decode_local_plan(encoded + "trailing"); } catch (const std::exception &) { rejected = true; }
         require(rejected, "trailing wire data accepted");
-        auto version = encoded; version.replace(version.find(" 1"), 2, " 8"); rejected = false;
+        auto version = encoded; version.replace(version.find(" 1"), 2, " 9"); rejected = false;
         try { decode_local_plan(version); } catch (const std::exception &) { rejected = true; }
         require(rejected, "future wire version accepted");
         {
@@ -123,6 +123,19 @@ int main() {
             changed=window;changed.nodes.back().aggregates[0].distinct=true;bad(changed);
             changed=window;changed.nodes.back().sort_keys={{column(0,schema[1]),false,false}};bad(changed);
             changed=window;changed.nodes.back().aggregates[0].kind=LocalAggregateKind::Average;bad(changed);
+            changed.version=8;changed.nodes.back().schema.back().type={TypeKind::Double};
+            const auto avg_wire=encode_local_plan(changed);require(encode_local_plan(decode_local_plan(avg_wire))==avg_wire,"window AVG wire");
+            auto wrong=changed;wrong.nodes.back().schema.back().nullable=false;bad(wrong);
+            wrong=changed;wrong.nodes.back().aggregates[0].distinct=true;bad(wrong);
+        }
+        {
+            LocalPlan absolute;absolute.version=8;Schema schema{{1,"value",{TypeKind::Decimal,18,2},true}};absolute.inputs={{0,schema}};
+            LocalPlanNode input;input.id=1;input.schema=schema;
+            LocalPlanNode projection;projection.id=2;projection.kind=LocalNodeKind::Project;projection.children={1};projection.schema=schema;
+            projection.expressions={scalar_expression("abs",{column(0,schema[0])})};absolute.nodes={input,projection};absolute.outputs={{0,2,true}};
+            const auto wire=encode_local_plan(absolute);require(encode_local_plan(decode_local_plan(wire))==wire,"ABS wire");
+            absolute.version=7;bool rejected=false;try{validate_local_plan(absolute);}catch(const std::exception &){rejected=true;}require(rejected,"old version accepted ABS");
+            rejected=false;try{scalar_expression("abs",{null_expression({TypeKind::Varchar})});}catch(const std::exception &){rejected=true;}require(rejected,"ABS accepted text");
         }
         auto ordered=plan;ordered.version=2;
         LocalPlanNode sort;sort.id=60;sort.kind=LocalNodeKind::Sort;sort.children={40};sort.schema=aggregate.schema;

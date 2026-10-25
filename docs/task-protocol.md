@@ -10,7 +10,7 @@ Coordinator 写任务描述，Worker 读取描述并执行；成功后提交数�
 
 M02 新增 `CSPARK_TASK 2` 与 `operation local_plan`；旧 SQL 任务仍按 v1 读写。v2 不携带计算 SQL、旧左右输入边界或全局分区规则，而携带：
 
-- `local_plan`：经 `std::quoted` 封装的 `CSPARK_LOCAL_PLAN 1/2/3/4/5/6/7`，v2 增加 Sort 的表达式/方向/NULL 顺序及 Limit 的可选 count/offset，v1 字节布局保留；包含带 Schema 的输入端口、类型化算子树和多个声明输出根。字段绑定使用子输入序号及稳定字段 ID。
+- `local_plan`：经 `std::quoted` 封装的 `CSPARK_LOCAL_PLAN 1/2/3/4/5/6/7/8`，v2 增加 Sort 的表达式/方向/NULL 顺序及 Limit 的可选 count/offset，v1 字节布局保留；包含带 Schema 的输入端口、类型化算子树和多个声明输出根。字段绑定使用子输入序号及稳定字段 ID。
 - `input_ports`：每个端口对应平面传输输入列表的精确索引；索引必须完整覆盖且不重叠。不同输入索引可以显式引用同一固定来源以保留袋语义，不按路径去重；索引本身不能重复分配。空端口只有一个 `empty` 标记。
 - `output_ports`：端口 ID、Single/Hash 布局、独立桶数、Single 输出分区以及 Hash 键的稳定字段 ID。每个布局独立，不能以 Worker 槽位或旧 `partition_count` 代替。
 - `inputs` 与 `output_directory`：沿用固定文件/对象、大小及独占输出目录规则。计算图与端口契约不携带生产 Attempt 的选择状态。
@@ -220,3 +220,5 @@ Coordinator 正常选中及恢复均只保存 Worker 位置与摘要，中间输
 LocalPlan v6 沿用 v5 字段布局，在既有 kind 末尾追加 Intersect/IntersectAll/Except/ExceptAll；v1–v5 拒绝这些节点，旧布局含义不变。元数必须为 2，两侧与输出 Schema 完全相等；无谓词/投影/聚合，Global 作用域。完整双 Gather 和单任务要求在 RDD/保存计划重验，不能以局部分桶或每分区去重代替全局集合。外层 BoundPlan/Task/Remote/ExecutionPlan 版本不变；不承诺旧 Worker 接受 v6 或混合滚动升级。见[本批验证](work-items/architecture-evolution.md#set-operations-slice)。
 
 LocalPlan v7 沿用 v6 字段布局，追加 WindowAggregate；仅接无排序整分区 frame（不编码任意 frame）。单输入，expressions 为分区键，aggregates 为 SUM/COUNT/COUNT(*)/MIN/MAX，输出前缀与 child Schema 完全相等。窗口不可带谓词、sort/limit 或 distinct，未知/其他聚合拒绝；v1–v6 拒绝新 kind。Global 作用域先 Gather 单任务，RDD/持久执行计划重验完整域，外层 Task/BoundPlan/Remote/ExecutionPlan 版本与 Attempt 发布权威不变。不承诺混合版本部署，见[交付证据](work-items/architecture-evolution.md#whole-partition-window)。
+
+LocalPlan v8 沿用 v7 布局和节点 kind；仅扩大 WindowAggregate 的合法 aggregates，允许 Average（原数值参数、可空 DOUBLE），并在既有 Scalar 表示中允许 abs（保留数值类型与 NULL）。v1–v7 拒绝窗口 AVG 与 ABS；普通 Aggregate 中原 Average 不改变。新建 partial/merge 片段也必须保留嵌套 ABS 的版本。BoundPlan/Task/Remote/ExecutionPlan 外层版本、输入域、输出发布与恢复格式不变，不承诺混合版本部署。

@@ -135,3 +135,7 @@ Catalog 模式：编译时额外传 `--snapshot trusted-binding.json`，其中�
 ## 后续 LocalPlan v7 能力
 
 BoundPlan v4 外层不变，v7 增加 WindowAggregate：一个 child，expressions 为分区键，aggregates 为整分区 SUM/COUNT/COUNT(*)/MIN/MAX；输出 Schema 严格保留 child 前缀，再追加结果。既有版本/节点含义不变，旧版本拒绝新节点。私有 PG winref 不能进入公共字段身份。范围与未开放 frame 见[标准设计](design/README.md#whole-partition-window)。
+
+## 后续 LocalPlan v8 能力
+
+外层 BoundPlan v4 不变，v8 沿用 v7 布局，在 WindowAggregate 的 aggregates 中接纳既有 Average kind（数值参数、可空 DOUBLE），另接数值 Scalar(abs)。旧 v7 仍拒绝这两种新增语义，普通聚合原 Average 的版本与含义不变。参数类型/字段身份、完整输入域和外层 LIMIT 边界沿原契约，见[标准设计](design/README.md#window-average)。

@@ -113,3 +113,7 @@ LocalPlan v5 接 LEFT/RIGHT/FULL 和 PG 生成的左右 Anti；Query 的 IN/NOT 
 ## 整分区窗口增量
 
 LocalPlan v7 WindowAggregate 接无排序整分区 SUM/COUNT/MIN/MAX。PG WindowFunc 在私有 ABI 中携带 winref，由所属 WindowAgg 收集结果并映射为公共追加列；聚合参数先按子节点字段定型，公共计划不携带 PG 窗口身份。分析期/计划期同时拒绝排名、有序/移动 frame、EXCLUDE/FILTER 及未开放窗口聚合。默认无排序 RANGE 是整分区，ROWS 到 CURRENT ROW 不是。窗口输出保留完整 child Schema，最终 Project/Describe/Portal 使用统一类型与 NULL 规则；PG 实现排序不能当作窗口结果顺序。见[标准设计](README.md#whole-partition-window)与[验收](../work-items/architecture-evolution.md#whole-partition-window)。
+
+## 整分区窗口 AVG / ABS 增量
+
+LocalPlan v8 接窗口 Average，仍由原 WindowAgg/winref 路径关联输出，可空 DOUBLE 与 Describe/Portal 一致，源数值参数类型保留。v7 窗口集合含义不变并继续拒绝 AVG。数值 ABS 进入公共白名单，保留参数类型/NULL；派生 AVG 已改为 DOUBLE 时，PG ABS 重载按新 OID 重解，不能持有 NUMERIC 函数及 DOUBLE 参数的混合描述。master 先 Gather，Worker 复用已有原生 Average/标量绑定。见[标准设计](README.md#window-average)与[实际验证](../work-items/architecture-evolution.md#window-average)。

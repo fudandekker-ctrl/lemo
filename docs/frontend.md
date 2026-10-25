@@ -29,3 +29,5 @@ C++ `bind_sql` 在 `src/frontend/sql.cpp` 通过 libpq 和 `CSPARK_FRONTEND_DSN`
 当前 INTERSECT/EXCEPT DISTINCT/ALL 的 PG SetOp 适配、类型/NULL 与完整 Gather 边界见[标准设计](design/README.md#set-operations-slice)；LEFT/RIGHT/FULL 和左右 Anti 见[外连接交付](work-items/architecture-evolution.md#outer-join-slice)。
 
 当前无排序整分区 SUM/COUNT/MIN/MAX 窗口已接通（LocalPlan v7，先 Gather 单任务），保留明细行与类型/NULL；排名、移动/有序 frame 等仍拒绝。见[设计与范围](design/README.md#whole-partition-window)。
+
+LocalPlan v8 已接无排序整分区 AVG 和数值 ABS，保留来源类型，AVG 输出可空 DOUBLE；排名/有序窗口等仍拒绝。见[本批设计](design/README.md#window-average)。

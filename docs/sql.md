@@ -35,3 +35,5 @@ DECIMAL 映射使用精确 NUMERIC(p,s)，精度或小数位改变时拒绝旧�
 LOWER 按 C locale 仅转换 ASCII A—Z，非 ASCII 保持，保留 NULL。ROUND 支持数值单参数和带整数 scale 的形式；DECIMAL scale 必须非 NULL 固定整数，动态 DECIMAL scale 拒绝。INTEGER/DOUBLE 允许执行期 scale；PG 原生单参 FLOAT8 ROUND 保持 ties-to-even，NUMERIC 签名保持 ties-away；来源和 SQL 保持原样，PG 自身不支持的函数签名仍在绑定时报错。Statement/Portal 描述、原始 99 条结果和限制见[持续补齐记录](work-items/architecture-evolution.md#operator-completion)，类型差异见[独立说明](type-semantics-differences.md)。
 
 当前无排序整分区 SUM/COUNT/MIN/MAX 窗口已接通（LocalPlan v7，先 Gather 单任务），保留明细行与类型/NULL；排名、移动/有序 frame 等仍拒绝。见[设计与范围](design/README.md#whole-partition-window)。
+
+LocalPlan v8 已接无排序整分区 AVG 和数值 ABS，保留来源类型，AVG 输出可空 DOUBLE；排名/有序窗口等仍拒绝。见[本批设计](design/README.md#window-average)。

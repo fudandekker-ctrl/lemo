@@ -64,3 +64,7 @@ LocalPlan v6 追加四种 INTERSECT/EXCEPT 语义，保留公共节点而由 Wor
 ## 整分区窗口实例
 
 WindowAggregate 是单输入、保留全部 child 字段并追加聚合结果的节点，不能把分区键表达式当作输出表达式。当前以 v7 沿用原字段布局，窗口 frame 固定为无序完整分区；新语义不复用普通 Aggregate 的收缩输出契约。公共聚合结果校验、Worker 函数绑定分别提取为真正有两个调用者的辅助函数。PG winref 仅在 adapter 完成关联，master 先 Gather，RDD/保存计划检查完整读取，新增形状不直接套旧 AQE。新增测试入口 `test_pg_resident.py --case window-aggregate`；原始 Q12 fixture 保持 manifest 摘要和来源类型，用非空合成行证明结果，不能只靠空结果验收。
+
+## v8 窗口 AVG 与 ABS
+
+复用 WindowAggregate + 既有 Average 原生绑定，不新增本地算子。旧 v7 窗口必须继续拒绝 Average；converter 在 AVG/ABS 出现时提升图版本，旧算子不能降级新图。ABS 沿统一 scalar_contract，数值/NULL 推导和可能报错属性共享；PG 派生字段改型后同步重解 ABS 重载。partial/merge 的新片段遍历嵌套表达式保留 ABS 的 v8 要求。测试覆盖窗口 AVG 数值类型/全 NULL/空/重复及 AVG-after-SUM、ABS 的类型/整数溢出、SUM(ABS)/按 ABS 分组与原始 Q63 非空 fixture。

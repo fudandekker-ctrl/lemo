@@ -196,7 +196,7 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         FuncExpr *f=(FuncExpr *)node;
         char *name=get_func_name(f->funcid);
         if(name && get_func_namespace(f->funcid)==PG_CATALOG_NAMESPACE && f->funcformat==COERCE_EXPLICIT_CALL &&
-            (!strcmp(name,"substring") || !strcmp(name,"concat") || !strcmp(name,"lower") || !strcmp(name,"round"))){
+            (!strcmp(name,"abs") || !strcmp(name,"substring") || !strcmp(name,"concat") || !strcmp(name,"lower") || !strcmp(name,"round"))){
             if(!strcmp(name,"lower") && !lc_ctype_is_c(f->inputcollid))cspark_pg_unsupported("LOWER requires C character classification");
             if(f->funcvariadic)cspark_pg_unsupported("variadic array function unsupported");
             List *args=NIL;ListCell *cell;
@@ -241,7 +241,7 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
     }else if(IsA(node,WindowFunc)){
         WindowFunc *w=(WindowFunc *)node;char *name=get_func_name(w->winfnoid);
         if(!w->winagg || w->aggfilter || w->runCondition || get_func_namespace(w->winfnoid)!=PG_CATALOG_NAMESPACE || !name ||
-            (strcmp(name,"sum") && strcmp(name,"count") && strcmp(name,"min") && strcmp(name,"max")))cspark_pg_unsupported("unsupported whole-partition window function");
+            (strcmp(name,"avg") && strcmp(name,"sum") && strcmp(name,"count") && strcmp(name,"min") && strcmp(name,"max")))cspark_pg_unsupported("unsupported whole-partition window function");
         if(w->winstar){if(strcmp(name,"count") || w->args)cspark_pg_unsupported("invalid star window aggregate");name="count_star";}
         else if(list_length(w->args)!=1)cspark_pg_unsupported("window aggregate requires one argument");
         out->kind=CSPARK_PG_WINDOW;out->relation=w->winref;out->value=name;children(out,w->args,owner,context,depth);
@@ -475,6 +475,11 @@ static Node *normalize_numeric(Node *node,void *opaque) {
         }
     }else if(IsA(result,FuncExpr)){
         FuncExpr *f=(FuncExpr *)result,*old=(FuncExpr *)node;
+        if(f->funcformat==COERCE_EXPLICIT_CALL && get_func_namespace(f->funcid)==PG_CATALOG_NAMESPACE &&
+           !strcmp(get_func_name(f->funcid),"abs") && list_length(f->args)==1 && exprType(linitial(f->args))!=exprType(linitial(old->args))){
+            Oid type=exprType(linitial(f->args));f->funcid=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("abs")),1,&type,false);
+            f->funcresulttype=get_func_rettype(f->funcid);
+        }
         /* ROUND(NUMERIC, INTEGER) has no PG DOUBLE overload. Keep its PG
          * signature valid when adopted division/AVG typing yields DOUBLE;
          * the existing NUMERIC_WIDEN descriptor removes this frontend-only

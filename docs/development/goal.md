@@ -2,7 +2,7 @@
 
 更新日期：2026-10-25。第一阶段作用域/派生关系转换已于 `9a027ec` 完成并通过最终验收；长目标已获授权，正实施架构、有界逻辑优化、物理规划及普通主路径 AQE。状态入口为[开发进展](README.md)，唯一目标架构为[标准设计](../design/README.md)。
 
-当前按用户授权继续补齐剩余 case 算子，普通能力及必要协议扩展参考固定源码，真实架构冲突先记录证据与最小方案。最新切片接通无排序整分区 SUM/COUNT/MIN/MAX 窗口，默认 20 秒完整原始 99 条 47/99 精确一致，新增 Q12/Q20/Q98、无回退，Q88 唯一超时；以[当前进展](README.md)和[唯一记录](../work-items/architecture-evolution.md#whole-partition-window)为准。主要跑原始 cases，重型全回归、共享计算/物化 CTE 继续暂缓；本地提交、不推送。下述阶段候选和计数保留历史。
+当前按用户授权接通整分区窗口 AVG，再核对剩余 case；本批同时补原始 SQL 需要的数值 ABS。默认 20 秒完整原始 99 条 50/99 精确一致，新增 Q53/Q63/Q89、无回退，Q88 唯一超时；以[当前进展](README.md)和[唯一记录](../work-items/architecture-evolution.md#window-average)为准。SQL/来源类型不变，主要跑 cases；重型全回归、共享计算/物化 CTE 继续暂缓，本地提交、不推送。下述阶段候选/计数保留历史。
 
 PG 负责 SQL 接入、绑定与前端编译；converter 转自有 C++ 关系语义；C++ master 拥有后端优化、分布式物理规划及 AQE；现有 Dataset/RDD/Stage/Task/Shuffle、调度与恢复持续完善；C++ Worker 直接交 DuckDB 做局部优化和执行。迁移 Spark 对应能力不是引入 JVM Spark/Catalyst 或 JNI，不替换现有 C++ 执行主体。
 

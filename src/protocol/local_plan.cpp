@@ -14,7 +14,7 @@ void require(bool ok, const char *message) {
 bool numeric(DataType type) {
     return type.kind == TypeKind::Double || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
 }
-void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=5) {
+void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=8) {
     require(e && depth < 64, "missing/deep expression");
     type_sql(e->type);
     require(e->qualifier.empty(), "SQL qualifier in local expression");
@@ -38,6 +38,7 @@ void expression(const Expression &e, const std::vector<const Schema *> &inputs, 
         char *end=nullptr;std::strtod(e->name.c_str(),&end);require(end==e->name.c_str()+e->name.size(),"double literal syntax");break;
     }
     case ExpressionKind::Scalar: {
+        require(e->name!="abs" || version>=8,"ABS requires v8");
         auto inferred=scalar_expression(e->name,e->children);
         require(inferred->type==e->type && inferred->nullable==e->nullable,"scalar result contract");
         for(size_t i=0;i<e->children.size();++i)require(inferred->children[i]->type==e->children[i]->type,"scalar requires explicit argument types");
@@ -167,7 +168,7 @@ std::optional<std::pair<Expression,Expression>> equi_join_keys(const Expression 
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 7, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 8, "unsupported version");
     require(!plan.inputs.empty() && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -256,7 +257,8 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
                 require(std::equal(inputs[0]->begin(),inputs[0]->end(),node.schema.begin()),"window must retain child fields");
                 for(size_t i=0;i<node.aggregates.size();++i){
                     const auto &a=node.aggregates[i];
-                    require(!a.distinct && (a.kind==LocalAggregateKind::Sum || a.kind==LocalAggregateKind::Count || a.kind==LocalAggregateKind::CountStar || a.kind==LocalAggregateKind::Min || a.kind==LocalAggregateKind::Max),"unsupported window aggregate");
+                    require(a.kind!=LocalAggregateKind::Average || plan.version>=8,"window AVG requires v8");
+                    require(!a.distinct && (a.kind==LocalAggregateKind::Average || a.kind==LocalAggregateKind::Sum || a.kind==LocalAggregateKind::Count || a.kind==LocalAggregateKind::CountStar || a.kind==LocalAggregateKind::Min || a.kind==LocalAggregateKind::Max),"unsupported window aggregate");
                     aggregate_result(node.schema[inputs[0]->size()+i],a,inputs,plan.version);
                 }
                 break;
