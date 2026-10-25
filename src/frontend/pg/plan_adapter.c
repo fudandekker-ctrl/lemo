@@ -328,10 +328,10 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         if(boolean_aggregate)name=!strcmp(name,"bool_or")?"max":"min";
         if(get_func_namespace(a->aggfnoid)!=PG_CATALOG_NAMESPACE || !name ||
             (strcmp(name,"stddev_samp") && strcmp(name,"var_samp") && strcmp(name,"var_pop") && strcmp(name,"stddev_pop") && strcmp(name,"avg") && strcmp(name,"sum") && strcmp(name,"count") && strcmp(name,"min") && strcmp(name,"max")) ||
-            (a->aggdistinct && list_length(a->aggdistinct)!=1) || a->aggorder || a->aggsplit!=AGGSPLIT_SIMPLE)cspark_pg_unsupported("unsupported aggregate");
+            (a->aggdistinct && strcmp(name,"count") && list_length(a->aggdistinct)!=1) || a->aggorder || a->aggsplit!=AGGSPLIT_SIMPLE)cspark_pg_unsupported("unsupported aggregate");
         foreach(cell,a->args)args=lappend(args,((TargetEntry *)lfirst(cell))->expr);
         if(a->aggstar){if(strcmp(name,"count") || args)cspark_pg_unsupported("invalid star aggregate");name="count_star";}
-        else {Oid t;if(list_length(args)!=1)cspark_pg_unsupported("aggregate requires one expression");t=exprType(linitial(args));
+        else {Oid t;if(list_length(args)<1 || list_length(args)>10000 || (strcmp(name,"count") && list_length(args)!=1))cspark_pg_unsupported("aggregate requires supported expression arity");t=exprType(linitial(args));
             if((!strcmp(name,"sum") || !strcmp(name,"avg") || !strcmp(name,"stddev_samp") || !strcmp(name,"var_samp") || !strcmp(name,"var_pop") || !strcmp(name,"stddev_pop")) && t!=INT2OID && t!=INT4OID && t!=INT8OID && t!=NUMERICOID && t!=FLOAT4OID && t!=FLOAT8OID)cspark_pg_unsupported("SUM requires integer or DECIMAL input");
             if(boolean_aggregate && t!=BOOLOID)cspark_pg_unsupported("boolean aggregate requires BOOLEAN input");
             if((!strcmp(name,"min") || !strcmp(name,"max")) && !(boolean_aggregate && t==BOOLOID) && t!=INT2OID && t!=INT4OID && t!=INT8OID && t!=NUMERICOID && t!=FLOAT4OID && t!=FLOAT8OID && t!=DATEOID && t!=TEXTOID)cspark_pg_unsupported("unsupported MIN/MAX type");}
@@ -594,6 +594,20 @@ static Node *normalize_numeric(Node *node,void *opaque) {
     }else if(IsA(result,Aggref)){
         Aggref *a=(Aggref *)result,*old=(Aggref *)node;List *args=NIL;bool changed=false;ListCell *before;
         forboth(cell,a->args,before,old->args){TargetEntry *entry=lfirst(cell),*original=lfirst(before);args=lappend(args,entry->expr);changed|=exprType((Node *)entry->expr)!=exprType((Node *)original->expr);}
+        /* DISTINCT planning may project arguments below the aggregate. Put
+         * the FILTER guard inside each multi-count argument before that move.
+         * The owned whitelist has no volatile/side-effecting predicates. */
+        if(a->aggfilter && list_length(a->args)>=2 && get_func_namespace(a->aggfnoid)==PG_CATALOG_NAMESPACE && !strcmp(get_func_name(a->aggfnoid),"count")){
+            args=NIL;
+            foreach(cell,a->args){TargetEntry *entry=lfirst_node(TargetEntry,cell);Node *value=(Node *)entry->expr;
+                CaseExpr *guard=makeNode(CaseExpr);CaseWhen *when=makeNode(CaseWhen);
+                guard->casetype=exprType(value);guard->casecollid=exprCollation(value);guard->location=-1;
+                when->expr=copyObject(a->aggfilter);when->result=entry->expr;when->location=-1;
+                guard->args=list_make1(when);guard->defresult=(Expr *)makeNullConst(exprType(value),exprTypmod(value),exprCollation(value));
+                entry->expr=(Expr *)guard;args=lappend(args,guard);
+            }
+            a->aggfilter=NULL;
+        }
         if(changed && !a->aggorder && !a->aggfilter && !a->aggstar){
             List *name=list_make2(makeString("pg_catalog"),makeString(get_func_name(a->aggfnoid)));
             FuncCall *call=makeFuncCall(name,NIL,COERCE_EXPLICIT_CALL,a->location);call->agg_distinct=old->aggdistinct!=NIL;

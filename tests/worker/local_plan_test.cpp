@@ -427,6 +427,20 @@ int main() {
             require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"extremum NULL/constant/mixed widths/multiple chunks mismatch");
         }
         {
+            const auto source=directory/"multi-count.parquet",output=directory/"multi-count-output.parquet";
+            executor.query("COPY (SELECT i%3::BIGINT AS g,CASE WHEN i%7=0 THEN NULL ELSE i%5 END::BIGINT AS a,CASE WHEN i%11=0 THEN NULL ELSE 'v'||CAST(i%4 AS VARCHAR) END AS b FROM range(5000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+            const Schema schema{{1,"g",{},false},{2,"a",{},true},{3,"b",{TypeKind::Varchar},true}};
+            LocalPlan plan;plan.version=31;plan.inputs={{1,schema}};LocalPlanNode input;input.id=1;input.input_port=1;input.schema=schema;
+            LocalPlanNode grouped;grouped.id=2;grouped.kind=LocalNodeKind::Aggregate;grouped.children={1};grouped.expressions={column(0,schema[0])};
+            grouped.schema={{1,"g",{},false},{2,"n",{},false},{3,"ndv",{},false},{4,"star",{},false},{5,"single",{},false}};
+            grouped.aggregates={{LocalAggregateKind::Count,{},false,{column(0,schema[1]),column(0,schema[2])}},{LocalAggregateKind::Count,{},true,{column(0,schema[1]),column(0,schema[2])}},{LocalAggregateKind::CountStar,{}},{LocalAggregateKind::Count,column(0,schema[1])}};
+            plan.nodes={input,grouped};plan.outputs={{0,2,true}};plan=decode_local_plan(encode_local_plan(plan));
+            ParquetOutputWriter writer(executor,grouped.schema,{output});execute_local_output(plan,{{1,{source.string()},false}},0,executor,directory,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+            const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+            const auto expected="SELECT g,COUNT(*) FILTER(WHERE a IS NOT NULL AND b IS NOT NULL),COUNT(DISTINCT (a,b)) FILTER(WHERE a IS NOT NULL AND b IS NOT NULL),COUNT(*),COUNT(a) FROM read_parquet("+sql_string(source.string())+") GROUP BY g";
+            require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"multi-count NULL/duplicate/multiple chunks/independent domains mismatch");
+        }
+        {
             const auto source=directory/"concat-ws.parquet",output=directory/"concat-ws-output.parquet";
             executor.query("COPY (SELECT CASE WHEN i%5=0 THEN NULL ELSE '💠' END::VARCHAR AS sep,CASE WHEN i%3=0 THEN NULL ELSE '你好' END::VARCHAR AS a,CASE WHEN i%7=0 THEN NULL ELSE '' END::VARCHAR AS b FROM range(5000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
             const Schema schema{{1,"sep",{TypeKind::Varchar},true},{2,"a",{TypeKind::Varchar},true},{3,"b",{TypeKind::Varchar},true}};

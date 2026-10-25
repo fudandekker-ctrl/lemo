@@ -303,3 +303,7 @@ NULL安全Join键优化不增加wire版本：v26规范not(distinct_from(两侧�
 安全计算Join键使用既有Project发布私有同型键字段，再沿现有Hash/Broadcast端口分布；完整原谓词的非键条件及公开输出Schema保留，无新wire字段/版本。私有字段不暴露为用户结果列，SavedPlan保存实际Project/稳定字段ID；可失败表达式不由此规则提前。
 
 PG展示标签与内部字段名：重复SELECT标签不进入LocalPlan/结果流Schema；最终投影使用唯一内部名，Portal按原PG目标列表恢复客户端标签。已有字段ID、结果流描述比对与codec不变，独立BoundPlan仅保留内部名称。见标准设计duplicate-result-labels。
+
+### LocalPlan v31 多参数COUNT
+
+旧aggregate kind/argument/distinct段不变；v31在每个旧argument表达式（如有）之后编码`arguments <count>`，随后count个现有typed表达式。旧版无该段。向量非空仅允许Count、2—10000项、无旧argument，结果非NULL BIGINT；每参数校验类型/引用/最低版本。其他聚合、窗口、畸形/越界向量拒绝。CountStar及单参数仍使用旧optional字段。多参数聚合不支持旧scalar partial/merge，完整组分发及保存计划保留v31。中间native row不是公共STRUCT，所有公开字段类型保持原样。

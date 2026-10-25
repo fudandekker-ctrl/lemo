@@ -43,6 +43,25 @@ void relational_boundaries() {
         check(!equi_join_keys(scalar_expression("not",{scalar_expression("distinct_from",args)})));
         check(encode_bound_plan(safe)==original);
     }
+    {
+        auto multi=plan;auto &operators=multi.graph->operators;operators.version=31;
+        const auto &project=operators.nodes.back();
+        const auto col=[](const ColumnField &f){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,f.type,f.nullable,0,f.id,{},f.name,0,{}});};
+        LocalPlanNode count;count.id=5;count.kind=LocalNodeKind::Aggregate;count.children={4};count.schema={{91,"n",{},false}};
+        count.aggregates={{LocalAggregateKind::Count,{},true,{col(project.schema[0]),col(project.schema[2])}}};operators.nodes.push_back(count);operators.outputs={{0,5,true}};
+        const auto original=encode_bound_plan(multi);check(encode_bound_plan(decode_bound_plan(original))==original);
+        const auto optimized=optimize_bound_graph(multi);check(encode_bound_plan(multi)==original);
+        BoundGraphView optimized_view(optimized.plan);const auto &aggregate=optimized_view.node(5);
+        check(aggregate.aggregates[0].arguments.size()==2);
+        for(const auto &arg:aggregate.aggregates[0].arguments)check(optimized_view.resolve(5,*arg).id==arg->column_id);
+        const auto physical=plan_bound_graph(optimized.plan,sources,3,JoinStrategy::Auto);
+        check(physical.bindings.back().decision.implementation==RelationalImplementation::CompleteAggregate);
+        check(physical.bindings.back().decision.inputs[0].distribution==DataDistribution::Gather);
+        bool retained=false;for(const auto &op:physical.graph.operators)for(const auto &node:op.computation.nodes)for(const auto &a:node.aggregates)if(!a.arguments.empty()){
+            check(op.computation.version>=31 && a.arguments.size()==2);retained=true;
+        }
+        check(retained);
+    }
     for(bool null_safe:{false,true}) {
         const auto computed=relational_computed_join_fixture(null_safe);const auto original=encode_bound_plan(computed);
         const auto prepared=optimize_bound_graph(computed);

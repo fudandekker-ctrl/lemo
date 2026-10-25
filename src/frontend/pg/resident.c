@@ -3,6 +3,7 @@
 #include "internal.h"
 PG_MODULE_MAGIC;
 PG_FUNCTION_INFO_V1(cspark_source_ddl);
+PG_FUNCTION_INFO_V1(cspark_count_transition);
 PG_FUNCTION_INFO_V1(cspark_compile);
 PG_FUNCTION_INFO_V1(cspark_fdw_handler);
 PG_FUNCTION_INFO_V1(cspark_fdw_validator);
@@ -153,4 +154,12 @@ void _PG_init(void){
     DefineCustomIntVariable("cspark.batch_bytes","Result batch encoded byte limit",NULL,&cspark_batch_bytes,262144,256,1048576,PGC_USERSET,0,NULL,NULL,NULL);
     cspark_pg_register_runtime();
     old_analyze=post_parse_analyze_hook;post_parse_analyze_hook=analyze;old_planner=planner_hook;planner_hook=plan_business;old_utility=ProcessUtility_hook;ProcessUtility_hook=utility;
+}
+
+/* Signature-only compatibility aggregate. Business data must never enter PG's
+ * aggregate executor; the adapter owns its typed argument vector instead. */
+Datum cspark_count_transition(PG_FUNCTION_ARGS) {
+    (void)fcinfo;
+    cspark_pg_unsupported("multi-argument COUNT requires the cspark business execution path");
+    PG_RETURN_NULL();
 }

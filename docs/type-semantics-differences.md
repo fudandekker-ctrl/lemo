@@ -193,3 +193,5 @@ LocalPlan v30 CONCAT_WS文本域沿Spark：分隔符NULL才NULL、其余NULL跳�
 计算Join键投影只移动既有安全门禁允许的整个谓词中的单侧表达式，原字段/最终结果Schema不变。可失败CAST/算术/残余不提前；PG已有输入Project中的窄化CAST保留原边界，其直接属性仍可走Hash。该边界保留当前错误语义，不宣称Spark所有计算键与异常顺序完全兼容；外连接键移动未扩展。
 
 PG重复结果标签：Portal与Statement Describe保留原SQL标签，允许重名；计算/文件Schema仍用唯一内部名称和字段ID。内部名称去重不改变PG歧义引用检查。独立BoundPlan无显示标签载荷，消费该wire只能看到内部名，不能据此声称所有C++结果界面已保留同名显示。见标准设计duplicate-result-labels。
+
+多参数COUNT v31：任意参数NULL不计数，DISTINCT只对全部非NULL的完整参数元组去重，结果BIGINT NOT NULL，空输入零；与PG单ROW参数语义不同，后者仍拒绝。输入类型不统一成文本或同一数值类型，任务内native row保留每参数自有类型。FLOAT NaN/文本C排序等仍沿既有域。多参数FILTER在PG规划前降低typed CASE，以防DISTINCT提前Project参数。仅fresh兼容revision2 frontend新增多参数签名，单参数/星号仍原签名；PG Executor拒绝该兼容聚合。

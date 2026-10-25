@@ -367,7 +367,16 @@ class GraphAdapter {
                 auto name=text(e->value);LocalAggregate a;
                 const bool filtered=name.size()>9 && name.substr(name.size()-9)=="_filtered";if(filtered)name.resize(name.size()-9);
                 a.distinct=name.size()>9 && name.substr(name.size()-9)=="_distinct";if(a.distinct)name.resize(name.size()-9);
-                const auto arguments=e->children-(filtered?1u:0u);require(e->children>=(filtered?1u:0u) && arguments==(name=="count_star"?0u:1u),"aggregate arity");
+                require(e->children>=(filtered?1u:0u),"aggregate FILTER arity");
+                const auto arguments=e->children-(filtered?1u:0u);
+                if(name=="count" && arguments>=2){
+                    require(arguments<=10000,"COUNT argument limit");a.kind=LocalAggregateKind::Count;
+                    std::optional<Expression> predicate;if(filtered){predicate=expression(e->args[e->children-1],{child});require((*predicate)->type==DataType{TypeKind::Boolean},"aggregate FILTER requires BOOLEAN");}
+                    for(uint32_t i=0;i<arguments;++i){auto value=expression(e->args[i],{child});if(predicate)value=case_expression({*predicate,value,null_expression(value->type)});a.arguments.push_back(value);}
+                    graph().version=std::max<uint32_t>(graph().version,31);
+                    auto id=uint32_t(n.schema.size()+1);n.schema.push_back({id,"__state"+std::to_string(id),{},false});n.aggregates.push_back(std::move(a));fields.emplace(key,id);return;
+                }
+                require(arguments==(name=="count_star"?0u:1u),"aggregate arity");
                 if(arguments)a.argument=expression(e->args[0],{child});
                 if(filtered){
                     auto predicate=expression(e->args[e->children-1],{child});require(predicate->type==DataType{TypeKind::Boolean},"aggregate FILTER requires BOOLEAN");

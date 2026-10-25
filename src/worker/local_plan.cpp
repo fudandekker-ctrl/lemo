@@ -278,6 +278,22 @@ private:
                     type(sum_type((*aggregate.argument)->type)));
             args.push_back(std::move(argument));
         }
+        if(!aggregate.arguments.empty()){
+            d::vector<d::unique_ptr<d::Expression>> values;
+            auto any_null=d::make_uniq<d::BoundConjunctionExpression>(d::ExpressionType::CONJUNCTION_OR);
+            for(const auto &arg:aggregate.arguments){
+                auto value=expression(arg,children);
+                auto test=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL,d::LogicalType::BOOLEAN);
+                test->children.push_back(value->Copy());any_null->children.push_back(std::move(test));values.push_back(std::move(value));
+            }
+            d::ErrorData error;
+            d::unique_ptr<d::Expression> tuple;
+            connection_.context->RunFunctionInTransaction([&]{tuple=d::FunctionBinder(*connection_.context).BindScalarFunction("main","row",std::move(values),error,true);});
+            require(bool(tuple),"multi-argument COUNT tuple binding failed");
+            auto checked=d::make_uniq<d::BoundCaseExpression>(tuple->return_type);
+            checked->case_checks.push_back({std::move(any_null),d::make_uniq<d::BoundConstantExpression>(d::Value(tuple->return_type))});
+            checked->else_expr=std::move(tuple);args.push_back(std::move(checked));
+        }
         d::vector<d::LogicalType> types;
         for (const auto &arg : args) types.push_back(arg->return_type);
         connection_.context->RunFunctionInTransaction([&] {

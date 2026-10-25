@@ -1369,3 +1369,18 @@ adapter仅白名单文本concat_ws，UNKNOWN文字/NULL沿已有concat安全转T
 GraphAdapter在final_output投影上保留首次出现的名称，对后续同名字段分配`__result_f<ID>`私有名称；先保留全部原名，再避让生成名碰撞。类型、nullable、字段ID、表达式和顺序不变，普通唯一名不改变。覆盖普通投影及外连接结果投影，后续Sort/Limit沿同一内部Schema。Portal从原PlannedStmt.planTree的非resjunk目标列表按位置建立结果标签，并检查与转换后Schema等宽；类型/OID/typmod仍从转换后Schema读取。PG原分析目标列表继续提供缓存Statement Describe的标签。原始名称不被写回内部文件Schema，也不用于重新绑定字段。
 
 BoundPlan/LocalPlan及网络结果描述仍携带唯一内部名称，codec和旧计划无需升级；PG的Query/PlannedStmt保存客户端标签，故缓存/游标的PG计划复制与序列化保留展示元数据。仅持有独立BoundPlan的C++调用者看到的是内部字段名称，不承诺从该wire单独恢复原SQL同名标签；通用引擎展示标签协议如需增加须单独版本化。该边界不放宽来源表重复名，也不改变PG对歧义列引用/ORDER BY的解析规则。它不是一般STRUCT或多参数COUNT支持。
+
+<a id="multi-count-v31"></a>
+### 多参数COUNT v31（当前实现，完整组执行）
+
+前文multi-argument-count-contract的前端/参数向量缺口已在本切片贯通；固定Spark Count.scala的任意参数NULL不计数、完整元组DISTINCT和非NULL BIGINT零结果规则保持。仍未迁移RewriteDistinctAggregates的Expand/多阶段去重优化，沿现有完整组Hash/Gather维护每个独立聚合域，不相加分区ndv。
+
+LocalAggregate追加arguments向量，与旧optional argument互斥；非空仅准Count、长度2—10000、LocalPlan≥31，逐参数验证自有类型/引用。2—10000是C++ wire边界，PG入口仍受固定PG的FUNC_MAX_ARGS等前端限制。v31每个aggregate的旧argument段之后追加arguments计数及表达式；v1—v30不读写新段。未知版本/越界/单元素向量/双重参数载荷/其他聚合或窗口携带向量均拒绝。BoundPlan仍v4，Dataset/RDD及持久计划沿嵌套LocalPlan保留v31；优化器裁剪必须保留所有参数引用。多参数普通/去重计数均走完整组执行，supports_partial_merge拒绝向量，避免在旧单值AggregateSpec转换中丢参数；后续普通多参数partial/merge须单独验证。
+
+固定DuckDB1.4.3源码src/function/scalar/struct/struct_pack.cpp的RowFun/StructPackBind<false>保留每参数类型并构造任务内元组；Catalog绑定沿已有RunFunctionInTransaction。Worker以原生row函数绑定仅任务内的异型元组，任意参数NULL时将整个元组置NULL，再绑定原生count/COUNT DISTINCT。该私有中间值不进入公共Schema或新STRUCT来源类型；非空tuple和单个ROW参数不混淆。各聚合有独立NULL/去重域，不能先全局过滤输入而误伤COUNT(*)或其他SUM/域。空组输出、全NULL、重复和已有来源精度规则保持。
+
+新managed frontend的builtin_compatibility_revision=2在bootstrap注册pg_catalog.count("any",VARIADIC "any")，两个及以上实参才使用该重载；原count("any")与count()星号签名保留。仅用于PG绑定/编译，transition函数cspark_count_transition若被PG Executor调用即拒绝，业务数据仍由C++/DuckDB执行；不是SQL UDF或旁路聚合器。核心PG17.4 Portal ABI2/补丁未变，需新frontend目录；旧目录不自动升级。原聚合EXECUTE权限在ABI2原始OID元数据保留，撤权须同时拦截普通及已准备调用。
+
+PG DISTINCT规划可能先投影参数，故在normalize_numeric的多参数Count分支将FILTER提前降低为逐参数typed CASE并移除外层FILTER，防止被排除的有错误参数在PG生成的输入Project中提前求值。谓词及参数仍受现有无volatile/副作用白名单约束；没有下推成全输入过滤，组域和其他聚合保持。C++ adapter也保留直接描述符FILTER的CASE降低。原始函数ACL在转换前捕获不丢失。
+
+验证覆盖协议拒绝/旧版、Worker跨chunk异型NULL/重复、完整组分布规划与引用裁剪、真实双Worker的普通/去重及多域组合、准备参数、OID20、撤权缓存、PG Executor拒绝及错误零交付。窗口多参数Count、general STRUCT/ARRAY、普通参数向量partial/merge、Expand分布去重和物理多机仍未据此开放或验证。

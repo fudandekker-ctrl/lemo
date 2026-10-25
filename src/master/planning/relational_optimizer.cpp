@@ -137,7 +137,7 @@ bool prune_project(RelationalOptimization &result) {
             }
             if (parent.predicate) references(*parent.predicate, side, needed);
             for (const auto &e : parent.expressions) references(e, side, needed);
-            for (const auto &a : parent.aggregates) if (a.argument) references(*a.argument, side, needed);
+            for (const auto &a : parent.aggregates) {if (a.argument) references(*a.argument, side, needed);for(const auto &arg:a.arguments)references(arg,side,needed);}
         }
         if (!supported) continue;
         // Unused fallible expressions remain, including their evaluation on

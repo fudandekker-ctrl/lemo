@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -679,7 +679,7 @@ def main():
             for limit,offset in [(4,3),(0,2),(5,100)]:
                 assert query('EXECUTE top_params('+str(limit)+','+str(offset)+')')==[[str(v[0])] for v in db.execute('SELECT id FROM read_parquet('+literal(typed)+') ORDER BY id DESC LIMIT '+str(limit)+' OFFSET '+str(offset)).fetchall()]
             query('DEALLOCATE top_params')
-            (root/'top-k-acceptance.json').write_text(json.dumps({'queries':top_queries,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'prepared_bindings':3,'error_zero_delivery':True},indent=2)+'\n')
+            (root/'top-k-acceptance.json').write_text(json.dumps({'queries':top_queries,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'prepared_bindings':3,'error_zero_delivery':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS TopK SQL ordering/offset, NULL/duplicates/empty, aggregate/Join/Union and prepared/error combinations',flush=True)
             return
         if args.case=='statistical-aggregates':
@@ -731,6 +731,65 @@ def main():
                 rows,errors,_,_=client.query('SELECT '+function+'('+fallible+') FROM business.items');assert errors and not rows,(rows,errors)
             (root/'statistical-aggregates-acceptance.json').write_text(json.dumps({'queries':statistics_queries,'describe_oids':types,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'floating_comparison':{'rel_tol':1e-9,'abs_tol':1e-12},'nonfinite_policy':'native DuckDB error for multirow nonfinite input; not full Spark parity'},indent=2)+'\n')
             print('PASS statistical complete-group and window aggregates, aliases/DISTINCT/FILTER, NULL/single/empty and native error boundaries',flush=True)
+            return
+        if args.case=='multi-count':
+            evidence=[]
+            def check_count(arguments,distinct=False,group='',where='',predicate=''):
+                marker='DISTINCT ' if distinct else ''
+                aggregate='COUNT('+marker+','.join(arguments)+')'
+                native='COUNT('+marker+'CASE WHEN '+' AND '.join('('+a+') IS NOT NULL' for a in arguments)+' THEN ('+','.join(arguments)+') ELSE NULL END)'
+                if predicate:
+                    aggregate+=' FILTER(WHERE '+predicate+')';native+=' FILTER(WHERE '+predicate+')'
+                prefix=(group+',' if group else '')
+                suffix=(' WHERE '+where if where else '')+(' GROUP BY '+group+' ORDER BY '+group+' NULLS FIRST' if group else '')
+                sql='SELECT '+prefix+aggregate+' AS n,COUNT(*) AS total FROM business.items'+suffix
+                oracle=('SELECT '+prefix+native+' AS n,COUNT(*) AS total FROM read_parquet('+literal(typed)+')'+suffix)
+                expected=[[None if v is None else 't' if v is True else 'f' if v is False else str(v) for v in row] for row in db.execute(oracle).fetchall()]
+                if 'MOD(' in sql:(root/'multi-count-filter.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                rows,errors,desc,_=client.query(sql);assert not errors and rows==expected,(sql,rows,expected,errors)
+                evidence.append({'sql':sql,'rows':rows})
+            for arguments in [['id','amount'],['amount','id'],['id','label','active'],['CAST(id AS SMALLINT)','CAST(amount AS REAL)','day'],['COALESCE(active,FALSE)','label'],['NULL::INTEGER','amount'],['id','NULL::TEXT'],['NULL::INTEGER','NULL::TEXT']]:
+                for distinct in [False,True]:check_count(arguments,distinct)
+            for distinct in [False,True]:
+                check_count(['amount','label'],distinct,group='active')
+                check_count(['id','amount'],distinct,where='id<0')
+                check_count(['id','amount'],distinct,predicate='active')
+                check_count(['MOD(1,id-id)','amount'],distinct,predicate='id<0')
+            for sql in ['SELECT COUNT(id,MOD(1,id-id)) FROM business.items','SELECT COUNT(DISTINCT id,MOD(1,id-id)) FROM business.items']:
+                rows,errors,_,_=client.query(sql);assert not rows and errors,(sql,rows,errors)
+            combinations=[
+                ('SELECT active,COUNT(id,amount),COUNT(DISTINCT id,amount),COUNT(*) FROM business.items GROUP BY ROLLUP(active) ORDER BY GROUPING(active),active NULLS FIRST','SELECT active,COUNT(CASE WHEN id IS NOT NULL AND amount IS NOT NULL THEN (id,amount) END),COUNT(DISTINCT CASE WHEN id IS NOT NULL AND amount IS NOT NULL THEN (id,amount) END),COUNT(*) FROM business.items GROUP BY ROLLUP(active) ORDER BY GROUPING(active),active NULLS FIRST'),
+                ('SELECT COUNT(DISTINCT id,label),COUNT(DISTINCT label,active),COUNT(DISTINCT id),COUNT(*) FROM business.items','SELECT COUNT(DISTINCT CASE WHEN id IS NOT NULL AND label IS NOT NULL THEN (id,label) END),COUNT(DISTINCT CASE WHEN label IS NOT NULL AND active IS NOT NULL THEN (label,active) END),COUNT(DISTINCT id),COUNT(*) FROM business.items'),
+                ('SELECT COUNT(id,amount),COUNT(DISTINCT id,amount) FROM (SELECT id,amount FROM business.items UNION ALL SELECT id,amount FROM business.items) s','SELECT COUNT(CASE WHEN id IS NOT NULL AND amount IS NOT NULL THEN (id,amount) END),COUNT(DISTINCT CASE WHEN id IS NOT NULL AND amount IS NOT NULL THEN (id,amount) END) FROM (SELECT id,amount FROM business.items UNION ALL SELECT id,amount FROM business.items) s'),
+                ('SELECT active,COUNT(DISTINCT id,label) FROM business.items GROUP BY active HAVING COUNT(DISTINCT id,label)>0 ORDER BY active NULLS FIRST','SELECT active,COUNT(DISTINCT CASE WHEN id IS NOT NULL AND label IS NOT NULL THEN (id,label) END) FROM business.items GROUP BY active HAVING COUNT(DISTINCT CASE WHEN id IS NOT NULL AND label IS NOT NULL THEN (id,label) END)>0 ORDER BY active NULLS FIRST'),
+                ('SELECT COUNT(l.id,r.label),COUNT(DISTINCT l.id,r.label) FROM business.items l LEFT JOIN business.items r ON l.id=r.id AND r.id<3','SELECT COUNT(CASE WHEN l.id IS NOT NULL AND r.label IS NOT NULL THEN (l.id,r.label) END),COUNT(DISTINCT CASE WHEN l.id IS NOT NULL AND r.label IS NOT NULL THEN (l.id,r.label) END) FROM business.items l LEFT JOIN business.items r ON l.id=r.id AND r.id<3'),
+            ]
+            for sql,oracle in combinations:
+                expected=[[None if v is None else 't' if v is True else 'f' if v is False else str(v) for v in row] for row in db.execute(oracle.replace('business.items',"read_parquet("+literal(typed)+")")).fetchall()]
+                rows=query(sql);assert rows==expected,(sql,rows,expected);evidence.append({'sql':sql,'rows':rows})
+            query('PREPARE multi_count(integer) AS SELECT COUNT(id,$1),COUNT(DISTINCT id,$1) FROM business.items')
+            assert query('EXECUTE multi_count(NULL)')==[['0','0']]
+            expected=query('SELECT COUNT(id),COUNT(DISTINCT id) FROM business.items')
+            assert query('EXECUTE multi_count(1)')==expected;query('DEALLOCATE multi_count')
+            rows,errors,desc,_=client.query('SELECT COUNT(id,amount),COUNT(DISTINCT id,amount) FROM business.items')
+            assert not errors;offset=2;oids=[]
+            for _ in range(struct.unpack_from('!H',desc)[0]):
+                offset=desc.index(b'\0',offset)+1;oids.append(struct.unpack_from('!I',desc,offset+6)[0]);offset+=18
+            assert oids==[20,20],oids
+            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
+            query('SET ROLE cspark_reader');baseline=query('SELECT COUNT(id,amount),COUNT(DISTINCT id,amount) FROM business.items')
+            query('PREPARE count_acl AS SELECT COUNT(id,amount),COUNT(DISTINCT id,amount) FROM business.items');query('RESET ROLE')
+            signature='pg_catalog.count("any","any")'
+            query('REVOKE EXECUTE ON FUNCTION '+signature+' FROM PUBLIC');query('SET ROLE cspark_reader')
+            for sql in ['EXECUTE count_acl','SELECT COUNT(id,amount) FROM business.items']:
+                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='42501',(sql,rows,errors)
+            assert query('SELECT COUNT(id) FROM business.items');query('RESET ROLE')
+            query('GRANT EXECUTE ON FUNCTION '+signature+' TO PUBLIC');query('SET ROLE cspark_reader');assert query('EXECUTE count_acl')==baseline
+            query('RESET ROLE');query('DEALLOCATE count_acl')
+            for sql in ['SELECT COUNT(oid,proname) FROM pg_catalog.pg_proc','SELECT COUNT(id,amount) OVER() FROM business.items']:
+                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
+            (root/'multi-count-acceptance.json').write_text(json.dumps({'queries':evidence,'prepared_null':True,'error_zero_delivery':True},indent=2)+'\n')
+            print('PASS multi-argument COUNT ordinary/DISTINCT, typed NULL domains, FILTER and prepared parameters',flush=True)
             return
         if args.case=='duplicate-labels':
             def label_fields(data):
@@ -787,8 +846,6 @@ def main():
         if args.case=='count-arity-contract':
             rejected=[]
             for sql,state in [
-                ('SELECT COUNT(id,amount) FROM business.items','42883'),
-                ('SELECT COUNT(DISTINCT id,amount) FROM business.items','42883'),
                 ('SELECT COUNT(ROW(id,amount)) FROM business.items','0A000'),
                 ('SELECT COUNT(DISTINCT ROW(id,amount)) FROM business.items','0A000'),
             ]:
@@ -806,7 +863,7 @@ def main():
             rows,errors,_,_=client.query(duplicate_sql)
             assert not errors and rows,(rows,errors)
             assert query('SELECT COUNT(id) AS n,COUNT(DISTINCT id) AS ndv FROM business.items')==[[str(v) for v in db.execute('SELECT COUNT(id),COUNT(DISTINCT id) FROM read_parquet('+literal(typed)+')').fetchone()]]
-            (root/'count-arity-contract.json').write_text(json.dumps({'rejected':rejected,'tuple_distinct':row_count,'all_arguments_nonnull_distinct':spark_count,'all_arguments_nonnull_count':3,'duplicate_output_name_supported':duplicate_sql,'status':'multi-argument frontend and aggregate-vector gap; no runtime admission'},indent=2)+'\n')
+            (root/'count-arity-contract.json').write_text(json.dumps({'rejected':rejected,'tuple_distinct':row_count,'all_arguments_nonnull_distinct':spark_count,'all_arguments_nonnull_count':3,'duplicate_output_name_supported':duplicate_sql,'status':'single ROW remains rejected; multi-argument COUNT covered by multi-count acceptance'},indent=2)+'\n')
             print('PASS multi-argument COUNT admission and tuple NULL semantic boundary',flush=True)
             return
         if args.case=='sql-udf-contract':

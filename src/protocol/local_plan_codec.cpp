@@ -74,6 +74,7 @@ std::string encode_local_plan(const LocalPlan &plan) {
             if(plan.version>=3)out << ' ' << a.distinct;
             out << '\n';
             if (a.argument) expression(out, *a.argument);
+            if(plan.version>=31){out<<"arguments "<<a.arguments.size()<<'\n';for(const auto &arg:a.arguments)expression(out,arg);}
         }
         if(plan.version>=12){
             for(const auto *lists:{&node.grouping_sets,&node.grouping_functions}){out<<"grouping "<<lists->size()<<'\n';for(const auto &keys:*lists){out<<keys.size();for(auto key:keys)out<<' '<<key;out<<'\n';}}
@@ -92,8 +93,8 @@ std::string encode_local_plan(const LocalPlan &plan) {
 }
 LocalPlan decode_local_plan(const std::string &text) {
     require(!text.empty() && text.size() <= 8 * 1024 * 1024 && text.find('\0') == std::string::npos, "payload limit/NUL");
-    Reader r(text); r.tag("CSPARK_LOCAL_PLAN"); LocalPlan plan; plan.version = r.number(30);
-    require(plan.version >= 1 && plan.version <= 30, "unsupported version");
+    Reader r(text); r.tag("CSPARK_LOCAL_PLAN"); LocalPlan plan; plan.version = r.number(31);
+    require(plan.version >= 1 && plan.version <= 31, "unsupported version");
     r.tag("inputs"); auto n = r.count();
     for (uint32_t i = 0; i < n; ++i) { r.tag("input"); auto id = r.number(); plan.inputs.push_back({id, r.schema()}); }
     r.tag("nodes"); n = r.count();
@@ -110,6 +111,7 @@ LocalPlan decode_local_plan(const std::string &text) {
             r.tag("aggregate"); LocalAggregate a; a.kind = static_cast<LocalAggregateKind>(r.number(unsigned(plan.version>=23?LocalAggregateKind::StddevPop:plan.version>=4?LocalAggregateKind::Average:plan.version>=3?LocalAggregateKind::StddevSamp:LocalAggregateKind::Max)));
             const bool argument=r.number(1);if(plan.version>=3)a.distinct=r.number(1);
             if (argument) a.argument = r.expression();
+            if(plan.version>=31){r.tag("arguments");auto count=r.count();for(uint32_t k=0;k<count;++k)a.arguments.push_back(r.expression());}
             node.aggregates.push_back(std::move(a));
         }
         if(plan.version>=12){

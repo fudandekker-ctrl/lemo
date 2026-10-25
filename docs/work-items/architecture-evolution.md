@@ -749,3 +749,14 @@ C++网络专项增加6种Auto/Shuffle/Broadcast×非空/空右输入，重复来
 实现：GraphAdapter仅在最终投影对重复内部名称去重，避让已有生成前缀；Portal按PG原始非resjunk目标列表恢复展示标签，宽度守卫，类型仍沿转换Schema。无新协议/公共类型，源Schema校验及gateway内部结果描述相等检查保持。具体契约见标准设计duplicate-result-labels；独立BoundPlan不携带原SQL显示名。
 
 测试：adapter覆盖同名/生成名碰撞、字段ID和codec重放；resident新duplicate-labels覆盖10条SQL的简单查询、Statement/Portal Describe和扩展协议执行，含默认count/?column?、异型/Unicode、空结果、Join、子查询、UNION、窗口、Sort/Limit；另测游标、可失败表达式零交付和两种歧义引用42702。首次扩展协议测试在隐式事务Sync后尝试执行已清理Portal而报34000，已将需要跨Sync的测试置于显式只读事务；这是测试生命周期错误，非引擎失败。最终受影响CTest 7/7通过（234.36秒）：pg_resident_catalog、pg_resident、pg_gateway、pg_adapter、bound_plan、frontend、task_protocol；完整resident 190.55秒。专项产物runs/pg-resident-jym83pjq/duplicate-labels-acceptance.json（10条/三种Describe一致、游标/错误/歧义检查）；count-arity-contract复验产物runs/pg-resident-wvkijnmw/count-arity-contract.json，反例仍保持拒绝，重复单参数COUNT已通过。模块边界213文件、Python编译、差异检查通过。未跑原始99或重型全仓回归；未证明一般C++显示标签协议/物理多机/Spark完全兼容。
+
+<a id="multi-count-v31"></a>
+### 多参数COUNT v31（2026-10-26）
+
+目标：实现普通/去重多参数Count，补齐1fc8005记录的签名及参数向量缺口，保持原PG/C++/DuckDB职责与单ROW语义。
+
+实现：LocalAggregate尾部参数向量和v31编解码/校验；GraphAdapter多参数状态及FILTER降低；优化器保留每参数引用，master禁止旧scalar partial/merge并沿完整组Hash/Gather；Worker原生row配合任意参数NULL→整tuple NULL，再COUNT/DISTINCT。元组只在任务内使用，不新增公共类型或调度器。fresh managed frontend兼容revision2新增count("any",VARIADIC "any")及拒绝PG Executor的transition入口，原count单参数/星号签名不动，核心ABI2未变。
+
+开发发现并修正：最初固定参数数过多导致双参数仍42883；codec Reader版本上限遗漏导致31解码失败；native row绑定需使用既有RunFunctionInTransaction；过大向量codec反例需捕获网络解析异常。真实DISTINCT+FILTER会让PG提前Project可失败参数，已在PG规范化阶段将多参数FILTER降低为typed CASE，保留组域/其他聚合。ACL首次测试使用未在master授权的角色，被frontend角色门禁拒绝；改用现有已授权cspark_reader，未放宽授权规则。这些分别为实现/测试错误，非依赖bootstrap故障；不隐藏失败或修改原始SQL比较标准。
+
+聚焦开发：local_plan/worker_local_plan 2/2通过（2.21秒）；Worker用5000行、多chunk、异型/NULL/重复及独立COUNT(*)/单参域。真实resident 29条SQL组合、外参NULL、OID20、原始聚合EXECUTE撤权及缓存、PG Executor/窗口拒绝均通过，产物runs/pg-resident-envq6h1c/multi-count-acceptance.json。标准设计、协议、能力矩阵和当前状态已同步；最终受影响CTest 13/13通过（289.71秒）：local_plan、worker_local_plan、dataset、pg_adapter、pg_gateway、typed_execution、bound_plan、frontend、native_plan、task_protocol、scheduler_retry、pg_resident、pg_resident_catalog；完整resident188.75秒、typed_execution51.44秒。单ROW门禁复验通过，产物runs/pg-resident-c_msqpjf/count-arity-contract.json；模块边界213文件、Python编译及差异检查通过。最终摘要runs/multi-count-validation/summary.json固定制品摘要并区分专项/范围结果。原始99/重型全仓回归未跑，向量partial/merge、窗口、Expand优化、一般STRUCT/共享CTE仍未开放。

@@ -82,6 +82,27 @@ int main() {
             typed.version=29;bool bad=false;try{validate_local_plan(typed);}catch(const std::exception &){bad=true;}require(bad,"CONCAT_WS accepted by old protocol");
             bad=false;try{scalar_expression("concat_ws",{text,integer_expression(1)});}catch(const std::exception &){bad=true;}require(bad,"CONCAT_WS generic numeric conversion admitted");
         }
+        {
+            LocalPlan multi;multi.version=31;multi.inputs={{3,schema}};multi.nodes={left};
+            LocalPlanNode count;count.id=11;count.kind=LocalNodeKind::Aggregate;count.children={10};
+            count.schema={{1,"n",{},false}};count.aggregates={{LocalAggregateKind::Count,{},true,{column(0,schema[0]),column(0,schema[1])}}};
+            multi.nodes.push_back(count);multi.outputs={{0,11,true}};
+            auto wire=encode_local_plan(multi);require(encode_local_plan(decode_local_plan(wire))==wire,"multi-count vector wire roundtrip");
+            require(!supports_partial_merge(count.aggregates[0]),"multi-count admits scalar partial merge");
+            for(int bad=0;bad<7;++bad){auto invalid=multi;auto &a=invalid.nodes.back().aggregates[0];
+                if(bad==0)invalid.version=30;
+                if(bad==1)a.kind=LocalAggregateKind::Sum;
+                if(bad==2)a.argument=column(0,schema[0]);
+                if(bad==3)a.arguments.resize(1);
+                if(bad==4)a.arguments[1]=column(1,schema[1]);
+                if(bad==5)a.arguments[1]={};
+                if(bad==6)invalid.nodes.back().schema[0].nullable=true;
+                bool rejected=false;try{validate_local_plan(invalid);}catch(const std::invalid_argument &){rejected=true;}
+                require(rejected,"malformed multi-count accepted");
+            }
+            auto malformed=wire;auto at=malformed.find("arguments 2");require(at!=std::string::npos,"missing multi-count wire vector");malformed.replace(at,11,"arguments 10001");
+            bool rejected=false;try{decode_local_plan(malformed);}catch(const std::exception &){rejected=true;}require(rejected,"oversized count vector decoded");
+        }
         auto rejects = [&](const std::function<void(LocalPlan &)> &change) {
             auto invalid = plan; change(invalid); bool rejected = false;
             try { validate_local_plan(invalid); } catch (const std::invalid_argument &) { rejected = true; }

@@ -36,6 +36,7 @@ struct LocalAggregate {
     LocalAggregateKind kind = LocalAggregateKind::Sum;
     std::optional<Expression> argument;
     bool distinct = false; // v3 COUNT(expression); v17 extends to other argument aggregates.
+    std::vector<Expression> arguments = {}; // v31 multi-argument Count; exclusive with argument.
 };
 bool supports_partial_merge(const LocalAggregate &aggregate);
 enum class LocalWindowBoundary { UnboundedPreceding, Preceding, CurrentRow, Following, UnboundedFollowing };
