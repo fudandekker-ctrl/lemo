@@ -240,7 +240,7 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
     }else if(IsA(node,RelabelType)){return owned_expr((Node *)((RelabelType *)node)->arg,owner,context,depth+1);
     }else if(IsA(node,WindowFunc)){
         WindowFunc *w=(WindowFunc *)node;char *name=get_func_name(w->winfnoid);
-        if(!w->winagg && name && !strcmp(name,"rank") && get_func_namespace(w->winfnoid)==PG_CATALOG_NAMESPACE && !w->args && !w->aggfilter){
+        if(!w->winagg && name && (!strcmp(name,"rank") || !strcmp(name,"dense_rank") || !strcmp(name,"row_number")) && get_func_namespace(w->winfnoid)==PG_CATALOG_NAMESPACE && !w->args && !w->aggfilter){
             out->kind=CSPARK_PG_WINDOW;out->relation=w->winref;out->value=name;return out;
         }
         if(!w->winagg || w->aggfilter || w->runCondition || get_func_namespace(w->winfnoid)!=PG_CATALOG_NAMESPACE || !name ||
@@ -614,7 +614,7 @@ static bool window_shape(Node *node,void *opaque) {
     if(IsA(node,WindowFunc)){
         WindowFunc *w=(WindowFunc *)node;
         if(w->winref==shape->ref){char *name=get_func_name(w->winfnoid);
-            if(!w->winagg && name && !strcmp(name,"rank"))shape->rank=true;else shape->other=true;}
+            if(!w->winagg && name && (!strcmp(name,"rank") || !strcmp(name,"dense_rank") || !strcmp(name,"row_number")))shape->rank=true;else shape->other=true;}
         return false;
     }
     return expression_tree_walker(node,window_shape,opaque);

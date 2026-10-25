@@ -23,7 +23,7 @@ PG 编译与绑定 → adapter → C++ 关系逻辑计划
 
 ## 当前实现范围
 
-- 常驻 PG 17.4 frontend（可重放 Portal core 补丁，默认 `.deps/pg-portal`）在编译后通过 Portal 引擎接管业务执行，绕过 PG Executor 和 CustomScan；复用原生连接、SCRAM/会话、分析/改写及初始规划，向 master 提交自有计划，通过 PG 原生协议返回有界结果和错误/取消。默认 `bind_sql` 通过 libpq 使用 `CSPARK_FRONTEND_DSN`；显式 BoundPlan 跳过编译。支持多来源（含重复来源自连接）的内等值 Join、多个等值条件与残余过滤、直接列投影、多字段分组、SUM/COUNT/MIN/MAX/AVG 与 HAVING，以及全局 ORDER BY、LIMIT/OFFSET。DECIMAL(p,s) 来源精度和小数位保持；整数/DECIMAL 的 SUM 为 DECIMAL(38,s)，DOUBLE 的 SUM 保持 DOUBLE，MIN/MAX 保持输入类型，COUNT 为 BIGINT。新增 DOUBLE、四则算术、CASE、COALESCE、数值 CAST，以及 IN/NOT IN、NOT、文本 SUBSTRING/CONCAT/LOWER、LIKE/NOT LIKE 及 ROUND；AVG 与除法返回 DOUBLE。支持已有算子范围内的普通 FROM 子查询及安全内联非递归 CTE（默认单引用，显式 NOT MATERIALIZED 可多引用，均须非易变 SELECT）；支持来源绑定及已有算子范围内的 UNION ALL，保留分支类型/NULL、重复行和各层排序/LIMIT；普通 SELECT DISTINCT 与 UNION DISTINCT 复用完整分组去重，INTERSECT/EXCEPT 的 DISTINCT/ALL 已接通（LocalPlan v6，双 Gather 完整域）；DISTINCT ON 与无来源常量业务分支仍拒绝。显式/默认多引用物化、关联及表达式子查询、其他排名函数/有序聚合/滑动窗口、一般函数/非数值 CAST 仍拒绝。受限内部表 INSERT SELECT 见下述入口说明。见[SQL 说明](docs/sql.md)与[前端说明](docs/frontend.md)。
+- 常驻 PG 17.4 frontend（可重放 Portal core 补丁，默认 `.deps/pg-portal`）在编译后通过 Portal 引擎接管业务执行，绕过 PG Executor 和 CustomScan；复用原生连接、SCRAM/会话、分析/改写及初始规划，向 master 提交自有计划，通过 PG 原生协议返回有界结果和错误/取消。默认 `bind_sql` 通过 libpq 使用 `CSPARK_FRONTEND_DSN`；显式 BoundPlan 跳过编译。支持多来源（含重复来源自连接）的内等值 Join、多个等值条件与残余过滤、直接列投影、多字段分组、SUM/COUNT/MIN/MAX/AVG 与 HAVING，以及全局 ORDER BY、LIMIT/OFFSET。DECIMAL(p,s) 来源精度和小数位保持；整数/DECIMAL 的 SUM 为 DECIMAL(38,s)，DOUBLE 的 SUM 保持 DOUBLE，MIN/MAX 保持输入类型，COUNT 为 BIGINT。新增 DOUBLE、四则算术、CASE、COALESCE、数值 CAST，以及 IN/NOT IN、NOT、文本 SUBSTRING/CONCAT/LOWER、LIKE/NOT LIKE 及 ROUND；AVG 与除法返回 DOUBLE。支持已有算子范围内的普通 FROM 子查询及安全内联非递归 CTE（默认单引用，显式 NOT MATERIALIZED 可多引用，均须非易变 SELECT）；支持来源绑定及已有算子范围内的 UNION ALL，保留分支类型/NULL、重复行和各层排序/LIMIT；普通 SELECT DISTINCT 与 UNION DISTINCT 复用完整分组去重，INTERSECT/EXCEPT 的 DISTINCT/ALL 已接通（LocalPlan v6，双 Gather 完整域）；DISTINCT ON 与无来源常量业务分支仍拒绝。显式/默认多引用物化、关联及表达式子查询、未开放的排名函数/偏移滑动窗口、一般函数/非数值 CAST 仍拒绝。受限内部表 INSERT SELECT 见下述入口说明。见[SQL 说明](docs/sql.md)与[前端说明](docs/frontend.md)。
 - 常驻 Coordinator 默认接受自有计划，沿用 Worker 注册、共享调度和 Query 生命周期；固定 Catalog 来源、有界分批、幂等提交/取批、取消围栏及消费租约已经接通。部署与边界见[常驻 PG frontend](docs/resident-frontend.md)，协议见[frontend–master](docs/frontend-master-protocol.md)。
 - 常驻 Worker 默认共享一个 DuckDB 实例，也支持每槽位独立实例的固定配额；任务使用独立连接，资源参数可在线更新，模式切换 drain 后原地重建。实例预算、可选 spill 上限、取消及清理边界见[Worker 说明](docs/worker.md)、[E02](docs/work-items/E02-result.md) 和 [E03](docs/work-items/E03-result.md)。
 - 计算定义已分为 Dataset 表式数据图与 RDD 分区计算图，经单一链路规划 Stage/Task；支持多输入多输出、窄依赖与独立 Exchange，Worker 原生 DuckDB 执行及同图恢复。当前框架改动与验证见[本轮交付](docs/work-items/dataset-rdd-framework.md)；[M02](docs/work-items/M02-result.md)是历史证据。
@@ -104,10 +104,12 @@ PG 使用原生密码文件/认证与表权限，默认 SCRAM；不在每次查�
 
 当前集合运算增量：INTERSECT/EXCEPT 的 DISTINCT/ALL 使用 LocalPlan v6，先双 Gather，Worker 以原生节点计算；原始 SQL/来源类型不变，见[实现与验收](docs/work-items/architecture-evolution.md#set-operations-slice)。
 
-当前无排序整分区 SUM/COUNT/MIN/MAX 窗口已接通（LocalPlan v7，先 Gather 单任务），保留明细行与类型/NULL；排名、移动/有序 frame 等仍拒绝。见[设计与范围](docs/design/README.md#whole-partition-window)。
+当前无排序整分区 SUM/COUNT/MIN/MAX 窗口已接通（LocalPlan v7，先 Gather 单任务），保留明细行与类型/NULL；偏移/GROUPS/EXCLUDE 仍拒绝；v10 的累计 frame 与 v11 排名增量见下文。见[设计与范围](docs/design/README.md#whole-partition-window)。
 
-LocalPlan v8 已接无排序整分区 AVG 和数值 ABS，保留来源类型，AVG 输出可空 DOUBLE；排名/有序窗口等仍拒绝。见[本批设计](docs/design/README.md#window-average)。
+LocalPlan v8 已接无排序整分区 AVG 和数值 ABS，保留来源类型，AVG 输出可空 DOUBLE；v10/v11 的累计窗口与排名范围见下文。见[本批设计](docs/design/README.md#window-average)。
 
 LocalPlan v9 已接 RANK 分区/排序/peer 跳号语义，先 Gather 单任务，输出非空 BIGINT；其他排名函数与有序聚合 frame 不由此开放。见[本批设计](docs/design/README.md#rank-window)。
 
 当前窗口增量：LocalPlan v10 已支持无偏移 UNBOUNDED PRECEDING→CURRENT ROW 的 ROWS/RANGE 累计聚合与窗口 STDDEV_SAMP；完整分区聚合可带排序。类型/NULL/字段身份不变，仍 Gather 后原生执行。偏移、GROUPS/EXCLUDE、共享计算仍未开放。
+
+当前排名增量：LocalPlan v11 已接 DENSE_RANK/ROW_NUMBER 与同 spec 多排名结果；仍不支持排名与聚合混合同一 spec、其他排名函数。剩余分组集和标量子查询的证据/最小契约方案见 docs/design/README.md 的 remaining-relational-contracts；共享计算继续暂缓。

@@ -53,7 +53,7 @@ int main() {
         bool rejected = false;
         try { decode_local_plan(encoded + "trailing"); } catch (const std::exception &) { rejected = true; }
         require(rejected, "trailing wire data accepted");
-        auto version = encoded; version.replace(version.find(" 1"), 2, " 11"); rejected = false;
+        auto version = encoded; version.replace(version.find(" 1"), 2, " 12"); rejected = false;
         try { decode_local_plan(version); } catch (const std::exception &) { rejected = true; }
         require(rejected, "future wire version accepted");
         {
@@ -152,6 +152,11 @@ int main() {
             auto old=rank;old.version=8;bad(old);old=rank;old.nodes.back().schema.back().nullable=true;bad(old);
             old=rank;old.nodes.back().aggregates={{LocalAggregateKind::CountStar,{},false}};bad(old);
             old=rank;old.nodes.back().schema[0].nullable=false;bad(old);
+            for(auto kind:{LocalNodeKind::WindowDenseRank,LocalNodeKind::WindowRowNumber}){
+                auto family=rank;family.version=11;family.nodes.back().kind=kind;
+                const auto encoded=encode_local_plan(family);require(encode_local_plan(decode_local_plan(encoded))==encoded,"rank family wire");
+                family.version=10;bad(family);
+            }
         }
         auto ordered=plan;ordered.version=2;
         LocalPlanNode sort;sort.id=60;sort.kind=LocalNodeKind::Sort;sort.children={40};sort.schema=aggregate.schema;

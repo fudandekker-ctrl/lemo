@@ -304,9 +304,10 @@ private:
             root=d::make_uniq<d::LogicalLimit>(node.limit?d::BoundLimitNode::ConstantValue(*node.limit):d::BoundLimitNode(),
                                              d::BoundLimitNode::ConstantValue(node.offset));
             root->children.push_back(std::move(children[0].root));
-        } else if(node.kind==LocalNodeKind::WindowRank) {
+        } else if(is_ranking_node(node.kind)) {
             auto window=d::make_uniq<d::LogicalWindow>(binder_->GenerateTableIndex());
-            auto rank=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_RANK,d::LogicalType::BIGINT,nullptr,nullptr);
+            auto rank=d::make_uniq<d::BoundWindowExpression>(node.kind==LocalNodeKind::WindowDenseRank?d::ExpressionType::WINDOW_RANK_DENSE:
+                node.kind==LocalNodeKind::WindowRowNumber?d::ExpressionType::WINDOW_ROW_NUMBER:d::ExpressionType::WINDOW_RANK,d::LogicalType::BIGINT,nullptr,nullptr);
             rank->start=d::WindowBoundary::UNBOUNDED_PRECEDING;rank->end=d::WindowBoundary::CURRENT_ROW_ROWS;
             for(const auto &key:node.expressions)rank->partitions.push_back(expression(key,children));
             for(const auto &key:node.sort_keys)rank->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,

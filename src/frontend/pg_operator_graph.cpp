@@ -56,7 +56,7 @@ class GraphAdapter {
         if(!literal)for(uint32_t i=0;i<children.size();++i){auto found=children[i].fields.find(key);if(found!=children[i].fields.end())return column(children[i],found->second,i);}
         const auto type=scalar(e->type);
         if((e->kind==CSPARK_PG_AGGREGATE || e->kind==CSPARK_PG_WINDOW) && inferring_){
-            auto name=text(e->value);if(name=="count" || name=="count_star" || name=="count_distinct" || name=="rank")return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{},false,0,1,{},"__type_only",0,{}});
+            auto name=text(e->value);if(name=="count" || name=="count_star" || name=="count_distinct" || name=="rank" || name=="dense_rank" || name=="row_number")return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{},false,0,1,{},"__type_only",0,{}});
             require(e->children==1,"aggregate argument arity");auto arg=expression(e->args[0],children,depth+1);
             auto inferred=(name=="avg" || name=="stddev_samp")?DataType{TypeKind::Double}:name=="sum"?sum_type(arg->type):arg->type;
             return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,inferred,true,0,1,{},"__type_only",0,{}});
@@ -207,24 +207,26 @@ class GraphAdapter {
         require(!op.predicate && (!op.orders || op.order) && op.outputs && op.target && op.groups<=10000 && (!op.groups || op.group),"window dimensions");
         graph().version=std::max<uint32_t>(graph().version,7);LocalPlanNode n;n.kind=kind;n.children={child.node};n.schema=child.schema;
         for(uint32_t i=0;i<op.groups;++i)n.expressions.push_back(expression(op.group[i],{child}));
-        if(kind==LocalNodeKind::WindowRows || kind==LocalNodeKind::WindowRange || (!rank && op.orders))graph().version=10;
+        if(kind==LocalNodeKind::WindowRows || kind==LocalNodeKind::WindowRange || (!rank && op.orders))graph().version=std::max<uint32_t>(graph().version,10);
         if(rank)graph().version=std::max<uint32_t>(graph().version,9);
         for(uint32_t i=0;i<op.orders;++i)n.sort_keys.push_back({expression(op.order[i].expression,{child}),bool(op.order[i].descending),bool(op.order[i].nulls_first)});
-        auto fields=child.fields;uint32_t next_field=0;for(const auto &f:n.schema)next_field=std::max(next_field,f.id);
+        auto fields=child.fields;std::vector<std::pair<std::string,LocalNodeKind>> rankings;
+        uint32_t next_field=0;for(const auto &f:n.schema)next_field=std::max(next_field,f.id);
         std::function<void(const CsparkPgExpr *)> collect=[&](const CsparkPgExpr *e){
             const auto key=signature(e);if(e->kind==CSPARK_PG_WINDOW){
                 if(fields.count(key))return;
                 require(e->relation==op.window_ref,"window scope mismatch");
                 const auto name=text(e->value);
                 if(rank){
-                    require(name=="rank" && !e->children,"unsupported ranking function");
-                    const auto id=n.schema.size()==child.schema.size()?++next_field:next_field;
-                    if(n.schema.size()==child.schema.size())n.schema.push_back({id,"__rank"+std::to_string(id),{},false});
+                    require((name=="rank" || name=="dense_rank" || name=="row_number") && !e->children,"unsupported ranking function");
+                    const auto id=++next_field;n.schema.push_back({id,"__rank"+std::to_string(id),{},false});
+                    rankings.emplace_back(key,name=="dense_rank"?LocalNodeKind::WindowDenseRank:name=="row_number"?LocalNodeKind::WindowRowNumber:LocalNodeKind::WindowRank);
+                    if(name!="rank")graph().version=std::max<uint32_t>(graph().version,11);
                     fields.emplace(key,id);return;
                 }
                 const bool star=name=="count_star",count=star || name=="count";
                 require(count || name=="stddev_samp" || name=="avg" || name=="sum" || name=="min" || name=="max","unsupported whole-partition window function");
-                if(name=="stddev_samp")graph().version=10;
+                if(name=="stddev_samp")graph().version=std::max<uint32_t>(graph().version,10);
                 if(name=="avg")graph().version=std::max<uint32_t>(graph().version,8);
                 require(e->children==(star?0u:1u),"window aggregate arity");
                 std::optional<Expression> argument;if(!star)argument=expression(e->args[0],{child});
@@ -236,8 +238,16 @@ class GraphAdapter {
             for(uint32_t i=0;i<e->children;++i)collect(e->args[i]);
         };
         for(uint32_t i=0;i<op.outputs;++i)collect(op.target[i].expression);
-        require(rank?n.schema.size()==child.schema.size()+1:!n.aggregates.empty(),"window has no owned expressions");
-        auto result=append(std::move(n),std::move(fields));
+        require(rank?!rankings.empty():!n.aggregates.empty(),"window has no owned expressions");
+        View result;
+        if(rank){
+            result=child;auto mapped=child.fields;
+            for(size_t i=0;i<rankings.size();++i){
+                LocalPlanNode ranking;ranking.kind=rankings[i].second;ranking.children={result.node};ranking.schema=result.schema;
+                ranking.schema.push_back(n.schema[child.schema.size()+i]);ranking.expressions=n.expressions;ranking.sort_keys=n.sort_keys;
+                mapped.emplace(rankings[i].first,ranking.schema.back().id);result=append(std::move(ranking),mapped);
+            }
+        }else result=append(std::move(n),std::move(fields));
         if(op.post_predicate)result=filter(result,op.post_predicate);
         return project(op,{result});
     }

@@ -2,7 +2,7 @@
 
 更新日期：2026-10-25。第一阶段作用域/派生关系转换已于 `9a027ec` 完成并通过最终验收；长目标已获授权，正实施架构、有界逻辑优化、物理规划及普通主路径 AQE。状态入口为[开发进展](README.md)，唯一目标架构为[标准设计](../design/README.md)。
 
-当前按用户授权补 Q49 所需 RANK，再看剩余 case 门禁。最终原始 99 条默认 20 秒 51/99 精确一致，仅新增 Q49，无回退；Q88 仍为唯一超时；以[当前进展](README.md)和[唯一记录](../work-items/architecture-evolution.md#rank-window)为准。SQL/来源类型不变，主要跑 cases；重型全回归、共享计算/物化 CTE 暂缓，本地提交、不推送。下述阶段候选/计数保留历史。
+当前按用户授权连续补齐已知能力：累计 ROWS/RANGE、窗口 STDDEV_SAMP、DENSE_RANK/ROW_NUMBER 与多排名已完成，最终原始 99 条默认 20 秒 52/99 精确一致，仅新增 Q51，无回退；Q88 为唯一超时。以[当前进展](README.md)和[唯一记录](../work-items/architecture-evolution.md#window-batch)为准。SQL/来源类型不变，主要跑 cases；重型全回归、共享计算/物化 CTE 暂缓，本地提交、不推送。下述阶段候选/计数保留历史。
 
 PG 负责 SQL 接入、绑定与前端编译；converter 转自有 C++ 关系语义；C++ master 拥有后端优化、分布式物理规划及 AQE；现有 Dataset/RDD/Stage/Task/Shuffle、调度与恢复持续完善；C++ Worker 直接交 DuckDB 做局部优化和执行。迁移 Spark 对应能力不是引入 JVM Spark/Catalyst 或 JNI，不替换现有 C++ 执行主体。
 
@@ -19,3 +19,5 @@ PG 负责 SQL 接入、绑定与前端编译；converter 转自有 C++ 关系语
 本轮已接通普通 FROM 子查询及安全非递归 CTE，最终完整原始 SQL 验收 26/99（原有 18 条全部保留）。主完整回归一次 68/68（743.09 秒）、元信息 2/2、独立 frontend adapter 1/1。最终验证与尚未支持的物化/关联边界见[交付记录](../work-items/relational-scopes.md)。
 
 长目标基线 `35efbac`：先完成关系访问、物理决策及片段构造边界，再接安全的有界逻辑规则和普通 PG 主路径受限 AQE。原始 TPC-DS 99 条作为阶段回归，SQL/来源类型不变；共享计算继续暂缓。按完整功能本地提交、不推送，当前未取得新阶段验收。
+
+当前连续补齐：已提交累计窗口 `0047540`，排名族第二批实现并通过聚焦与 resident 专项，整批原始 99 条默认条件 52/99 已验收。分组集、标量子查询/内部参数的证据与最小契约方案见[标准设计](../design/README.md#remaining-relational-contracts)，此部分待讨论而非已实现；共享计算/物化 CTE 继续暂缓。

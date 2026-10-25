@@ -181,6 +181,17 @@ def main():
             'SELECT id,r FROM (SELECT id,rank() OVER (ORDER BY id DESC) AS r FROM business.money ORDER BY id DESC LIMIT 2) s ORDER BY id',
         ]
         q49_path=ROOT/'scripts/tpcds/queries/q49.sql';assert hashlib.sha256(q49_path.read_bytes()).hexdigest()==pin['query_sha256']['q49.sql']
+        rank_queries.extend([
+            'SELECT id,rank() OVER w AS r,dense_rank() OVER w AS dense,row_number() OVER w AS row FROM business.money WINDOW w AS (ORDER BY id) ORDER BY id',
+            'SELECT id,dense_rank() OVER (PARTITION BY active ORDER BY label DESC NULLS LAST) AS dense FROM business.items ORDER BY id',
+            'SELECT id,row_number() OVER (PARTITION BY active ORDER BY label NULLS FIRST,id DESC) AS row FROM business.items ORDER BY id',
+            'SELECT id,dense_rank() OVER () AS dense FROM business.money ORDER BY id',
+            'SELECT id,dense FROM (SELECT id,dense_rank() OVER (ORDER BY price) AS dense FROM business.money) s WHERE dense<=2 ORDER BY id',
+            'SELECT id,row FROM (SELECT id,row_number() OVER (ORDER BY id DESC) AS row FROM business.money) s WHERE row<=2 ORDER BY id',
+            'SELECT id,dense,row FROM (SELECT id,dense_rank() OVER (ORDER BY price) AS dense,row_number() OVER (ORDER BY id DESC) AS row FROM business.money) s WHERE dense<=2 OR row<=2 ORDER BY id',
+            'SELECT id,row_number() OVER (ORDER BY id) AS row FROM business.money WHERE id<0 ORDER BY id',
+            'SELECT id,sum(row) OVER (ORDER BY id) AS total,stddev_samp(row) OVER () AS deviation FROM (SELECT id,row_number() OVER (ORDER BY id) AS row FROM business.money) s ORDER BY id',
+        ])
         rank_queries.append(q49_path.read_text())
         for sql in rank_queries:
             oracle=sql.replace('business.money','money').replace('business.items',"read_parquet("+literal(typed)+")")
@@ -191,8 +202,8 @@ def main():
                 for got,value in zip(observed,wanted):
                     assert (got is None if value is None else float(got)==value if isinstance(value,float) else got==(format(value,'f') if isinstance(value,Decimal) else str(value))),(sql,actual,expected)
         assert len(actual)==9 and {int(row[3]) for row in actual}=={1,3} and {int(row[4]) for row in actual}=={1,3},actual
-        for sql in ['SELECT dense_rank() OVER (ORDER BY id) FROM business.money',
-                    'SELECT row_number() OVER (ORDER BY id) FROM business.money',
+        for sql in ['SELECT ntile(2) OVER (ORDER BY id) FROM business.money',
+                    'SELECT percent_rank() OVER (ORDER BY id) FROM business.money',
                     'SELECT rank() OVER w,sum(price) OVER w FROM business.money WINDOW w AS (ORDER BY id)']:
             failed(sql,'0A000')
         if args.case=='rank-window':
@@ -264,7 +275,7 @@ def main():
             'SELECT sum(price) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM business.money',
             'SELECT sum(price) OVER (ORDER BY id GROUPS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM business.money',
             'SELECT sum(price) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW) FROM business.money',
-            'SELECT dense_rank() OVER (ORDER BY id) FROM business.money',
+            'SELECT ntile(2) OVER (ORDER BY id) FROM business.money',
             'SELECT sum(price) FILTER (WHERE id=1) OVER () FROM business.money',
         ]:failed(sql,'0A000')
         q63_rows=query(q63_path.read_text());assert len(q63_rows)==3 and [float(row[-1]) for row in q63_rows]==[40.0,40.0,40.0],q63_rows

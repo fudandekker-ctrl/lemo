@@ -409,7 +409,7 @@ LocalPlan v9 追加单输入 WindowRank，expressions 为分区键、sort_keys �
 
 PG 17.4 WindowAgg 的 ordOperators 是 peer 等值算子，不携带排序方向；adapter 从已翻译的 PG Sort/IncrementalSort 排序属性恢复方向和 NULL 顺序，并按 child 槽位匹配，常量键可直接证明全部 peer，缺少属性则拒绝。该属性描述 PG 要求，不能冒充 C++ 物化已排序。rank-only WindowAgg 继续转递可映射的输入属性，供后继窗口/Limit 重建要求，不约束 DuckDB 的具体物理实现。
 
-PG 的 runCondition 是提前终止优化，不是另一个窗口算法。adapter 保留完整行域计算所有排名，把 topWindow 的原条件及顶层 qual 转为排名后的 Filter；下层 runCondition 不提前删行，PG planner 保存到顶层 qual 的相应条件在所有窗口完成后过滤。这样两个不同排序排名的 AND/OR 条件不会改写彼此的输入基数。普通聚合窗口仍保持无排序整分区契约，不能因 RANK 而开放滑动 frame；DENSE_RANK/ROW_NUMBER、混合 rank/聚合同一 spec、排名偏移/EXCLUDE 等仍拒绝。见[实际交付](../work-items/architecture-evolution.md#rank-window)。共享计算继续暂缓。
+PG 的 runCondition 是提前终止优化，不是另一个窗口算法。adapter 保留完整行域计算所有排名，把 topWindow 的原条件及顶层 qual 转为排名后的 Filter；下层 runCondition 不提前删行，PG planner 保存到顶层 qual 的相应条件在所有窗口完成后过滤。这样两个不同排序排名的 AND/OR 条件不会改写彼此的输入基数。v9 阶段普通聚合窗口保持整分区契约；当前 v10 另外明确表达无偏移累计 frame，v11 接 DENSE_RANK/ROW_NUMBER，见后续章节。混合 rank/聚合同一 spec、排名偏移/EXCLUDE 等仍拒绝。见[实际交付](../work-items/architecture-evolution.md#rank-window)。共享计算继续暂缓。
 
 ## 4. compute-master
 
@@ -1132,3 +1132,17 @@ Shuffle 文件读取应同时限制节点总并发和来源端点并发，并原
 机制依据为固定 Spark v4.0.1 [WindowExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExec.scala) 的完整分区与 growing frame，以及 [WindowEvaluatorFactoryBase](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowEvaluatorFactoryBase.scala) 的 RowBoundOrdering/RangeBoundOrdering；这里只迁移无偏移累积边界。ROWS 排序存在 ties 时，SQL 未定义同值行内部次序，不能伪造稳定行身份或据此承诺跨引擎逐行完全一致。
 
 目标：继续按实际 case 检查函数、类型与关系算子。通用 UDF 注册/分发并非普通内置函数白名单扩展；GROUPING/分组集需要分清真实 NULL、汇总产生 NULL 与 grouping mask，标量子查询需维护零行 NULL、单行值和多行报错，不能用普通 Join 近似。上述公共语义在实现前记录证据和最小方案；共享计算/物化 CTE 仍暂缓。验证范围见唯一交付记录，不将小型原始 case 结果视为完整 Spark 能力。
+
+<a id="ranking-family"></a>
+### 多排名结果的独立身份
+
+实现：LocalPlan v11 追加 WindowDenseRank/WindowRowNumber；与 WindowRank 一样完整保留 child Schema，再追加一个非空 BIGINT。adapter 用 PG 绑定的函数身份区分 RANK（peers 同值、留间隙）、DENSE_RANK（同值不留间隙）和 ROW_NUMBER（逐行编号）。同一 PG WindowAgg 的不同排名函数转换为依次保留输入字段的窗口节点，各有独立字段 ID；重复引用同一表达式复用其结果字段。所有结果完成后再应用 PG 顶层条件，不提前缩小其他排名的输入域。Worker 绑定固定 DuckDB 原生 WINDOW_RANK_DENSE/WINDOW_ROW_NUMBER，master 仍共用已有 Gather；未实现共同窗口计算/排序缓存。ROW_NUMBER 无完整顺序时不承诺同值行编号稳定。参考固定 Spark 的 [DenseRank/RowNumber](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/windowExpressions.scala)。
+
+<a id="remaining-relational-contracts"></a>
+### 剩余公共语义：证据与最小方案（待讨论，未实现）
+
+1. **分组集 / ROLLUP / GROUPING。** 当前 `src/frontend/pg/plan_adapter.c::validate_scope` 拒绝 groupingSets，`graph_plan` 拒绝 Agg.groupingSets/chain；`src/protocol/local_plan.cpp` 的 Aggregate 只有一套分组表达式，没有分组集身份。Q22/Q67/Q77/Q80/Q86 的原始 SQL 涉及该组语义。普通 NULL 键与汇总行 NULL 不能混为同组，也不能用列是否 NULL 实现 GROUPING。Spark [Analyzer.constructExpand/constructAggregate](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/Analyzer.scala) 保留原聚合输入，创建可空分组别名与非空 gid，再聚合。最小兼容方案是现有关系图中增加类型化 Expand 投影集合（或等价明确 grouping-set 描述），使用新的分组字段 ID 和 gid；GROUPING 绑定 gid 的位，合并键必须包含 gid。继续使用现有 Aggregate/分布规划，不另建优化器。公共影响包括 LocalPlan 编解码/持久图/Worker 原生算子及分组字段 NULL 性；验收须覆盖真实 NULL 与小计并存、重复分组集、空输入总计、多列位顺序、HAVING 与窗口。这组需要明确新增契约后实施，不用 UNION 复制业务 SQL 冒充。
+
+2. **标量/关联子查询与内部参数。** 当前 `cspark_pg_convert_query` 对 hasSubLinks 返回，`validate_scope` 拒绝该标志；`owned_expr` 只接 PARAM_EXTERN，`graph_plan` 拒绝 initPlan，最终导出拒绝 PlannedStmt.subplans；NestLoop.nestParams 也拒绝。Q44 HAVING 与 Q54 BETWEEN 的标量子查询要求零行 NULL、一行值、多行错误；九个 PARAM_EXEC 首门禁不能未经逐个计划核对就视作同一种功能。Spark [ScalarSubquery.updateResult](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/subquery.scala) 明确检查这些基数。最小方案先限非关联、单列，给每个独立子计划分配自有输出身份，以完整 Gather 后 AssertSingleRow（空输入补一个有类型的 NULL；多行抛基数错误）再与消费关系交接，保持查询固定上下文与取消/错误传播；不放行一般 PARAM_EXEC，不在 PG Executor 中求业务值，不用 min/max/limit 1 吞多行错误。关联标记、EXISTS/IN/NOT IN 的三值逻辑与去关联另列边界。此语义会扩充关系算子/子计划结果关联，应先讨论；共享 producer 与物化 CTE 仍暂缓。
+
+3. **类型与函数。** 固定 TPC-DS 来源列只含 BIGINT/VARCHAR/INTEGER/DATE 和 DECIMAL(5,2)/(7,2)/(15,2)，现有 source mapping 全部接受；原始来源类型不能为绕过门禁变成 DOUBLE/TEXT。现有 SUM/COUNT/MIN/MAX/AVG/STDDEV_SAMP、ROUND/ABS/COALESCE/CASE、文本拼接/截取等应先跨组合验证。首门禁没有普通函数/类型错误并不证明被遮住的表达式已支持。PG_CATALOG 绑定函数经明确白名单翻译为自有语义，通用 UDF 的注册、版本、任务分发与失败隔离是另一契约；当前原始 99 条没有用户自定义函数需求，不以实现任意 UDF loader 为该组验收条件。

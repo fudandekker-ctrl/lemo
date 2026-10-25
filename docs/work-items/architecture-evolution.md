@@ -444,3 +444,11 @@ resident 新 `--case rank-window` 开发通过，含 13 条合成 SQL、原始 Q
 继续盘点：前批 47 个拒绝的首门禁为 shape 19、CTE 14、内部参数 9、scope 3、frame 1、GROUPING 1，尚无新的普通函数/类型首错误；不能由此断言无深层缺口。Q51 已打通 frame，Q44/54 为表达式子查询，Q22/67/77/80/86 等含分组集；物化 CTE 14 项继续暂缓。后续结果与最终原始验收在本节追加。
 
 原始 Q51 开发 case 接受且 ordered_equal，报告 [Q51](../../runs/window-batch-q51/report.json)；该原始 fixture 按 manifest 原字节引入，来源类型不变。整批原始验收仍待后续实现收尾。
+
+第二批：v11 追加 DENSE_RANK/ROW_NUMBER，同一 PG 窗口的多种排名分别生成自有结果字段，重复引用共享同一字段，顶层过滤仍在全部排名后。不同排名类型用独立原生节点，未实现共享计算；图版本升级使用 max，防止后续 AVG/STDDEV/累计节点将 v11 降为 v8/v10。机制与剩余分组集/标量子查询的具体证据、影响、最小方案已进入[标准设计](../design/README.md#remaining-relational-contracts)，未静默改变这些核心语义。
+
+最终聚焦 4/4（44.51 秒），新增 DENSE_RANK 18、ROW_NUMBER 12 个真实 Worker 场景（加前批 RANK 18 与累计 12），同值/NULL/方向/空输入/持久化/不完整 Gather 拒绝均通过；ROW_NUMBER 使用覆盖全部输入字段的顺序做精确 bag oracle，不把未指定 ties 顺序当作错误。最终 resident 同一次验证含上述累计/整分区/排名全前置，新增 9 条多排名/同 spec/推送过滤/嵌套统计组合通过，原始非空 Q49/Q51/Q12/Q63 保留。日志 `runs/rank-family-focused.log`、`runs/rank-family-resident.log`。不重复被覆盖的较短 rank-window 入口，不跑重型全回归。
+
+最终制品冻结 362 项，模块边界（213 文件）、Python 语法、差异预检通过。最终完整原始 99 条默认 20 秒 **52/99 精确一致**（较 `9290597` 的 51/99 仅新增 Q51，2.16 秒 ordered_equal），无回退，最初 18 条全部保留；53 条接受、46 条明确拒绝，唯一执行失败仍为 Q88 statement_timeout，mismatch 0。manifest、全部 99 条 SQL 摘要、24 个来源映射和 runner 与前批完全一致，362 项输入验收后复核不变。唯一[汇总](../../runs/operator-batch-validation/summary.json)、[原始报告](../../runs/operator-batch-tpcds-final/report.json)、[剩余逐条门禁](../../runs/operator-batch-validation/remaining-gates.json)、[冻结输入](../../runs/operator-batch-validation/validated-inputs.json)。当前门禁为 shape 19、CTE 14、内部参数 9、scope 3（Q44/Q54/Q67）、GROUPING 1（Q86）；frame 首门禁消失，不意味着所有 frame 或子查询已接入。DENSE_RANK/ROW_NUMBER 这批没有额外解锁原始 case，属于已知排名功能补齐，不能将它们虚计为新增通过条数。
+
+同一最终制品将原始 Q88 单独延长至 180 秒，61.01 秒 bag_equal，累计 53 条正确；默认条件仍为 52/99。见[Q88 延长报告](../../runs/operator-batch-q88-extended/report.json)。验证限 macOS ARM64 单机双 Worker，不证明物理多机、Linux 新路径、混合版本、生产规模或性能优势。没有重型全仓回归/完整 resident 生命周期/新排名故障注入证据；保存 roundtrip 不替代 SIGKILL。共享计算/物化 CTE 继续暂缓。

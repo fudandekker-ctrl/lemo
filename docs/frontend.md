@@ -16,7 +16,7 @@ psql / libpq → 常驻 PG 17.4
 
 C++ `bind_sql` 在 `src/frontend/sql.cpp` 通过 libpq 和 `CSPARK_FRONTEND_DSN` 调用常驻 compile-only 函数，再核对调用方的固定 Schema/snapshot。`compile_sql` 仍是 CLI 组合入口，调用 frontend 和 master lowering；frontend 不链接 master/Worker/Catalog 实现或 DuckDB。
 
-支持多来源（含重复来源自连接）的内等值 Join、多个等值条件与残余过滤、直接列投影、多字段分组、SUM/COUNT/MIN/MAX/AVG 与 HAVING，以及全局 ORDER BY、LIMIT/OFFSET。DECIMAL(p,s) 来源精度和小数位保持；整数/DECIMAL 的 SUM 为 DECIMAL(38,s)，DOUBLE 的 SUM 保持 DOUBLE，MIN/MAX 保持输入类型，COUNT 为 BIGINT。正常 PG 输出 BoundPlan v4（来源契约与类型化算子图），旧 v1/v2/v3 继续读取。外部参数支持既有表达式及 LIMIT/OFFSET；新增 DOUBLE、四则算术、CASE、COALESCE 和数值 CAST；普通 FROM 子查询及安全内联非递归 CTE 已接通（默认单引用，显式 NOT MATERIALIZED 可多引用，均须非易变 SELECT），内层排序/LIMIT 与外层类型重绑定保留。支持来源绑定及已有算子范围内的 UNION ALL，保留分支类型/NULL、重复行和各层排序/LIMIT；普通 SELECT DISTINCT 与 UNION DISTINCT 复用完整分组去重，INTERSECT/EXCEPT 的 DISTINCT/ALL 已接通（LocalPlan v6，双 Gather 完整域）；DISTINCT ON 与无来源常量业务分支仍拒绝。内部执行参数、物化 CTE、关联/表达式子查询、其他排名函数/有序聚合/滑动窗口、一般函数/非数值转换等仍拒绝。PG OID/slot 只在前端内部存在，公共列引用使用直接子节点序号和稳定字段 ID。文本限定 C collation，Date 常量采用 ISO；无完整 PG/JDBC 兼容承诺。
+支持多来源（含重复来源自连接）的内等值 Join、多个等值条件与残余过滤、直接列投影、多字段分组、SUM/COUNT/MIN/MAX/AVG 与 HAVING，以及全局 ORDER BY、LIMIT/OFFSET。DECIMAL(p,s) 来源精度和小数位保持；整数/DECIMAL 的 SUM 为 DECIMAL(38,s)，DOUBLE 的 SUM 保持 DOUBLE，MIN/MAX 保持输入类型，COUNT 为 BIGINT。正常 PG 输出 BoundPlan v4（来源契约与类型化算子图），旧 v1/v2/v3 继续读取。外部参数支持既有表达式及 LIMIT/OFFSET；新增 DOUBLE、四则算术、CASE、COALESCE 和数值 CAST；普通 FROM 子查询及安全内联非递归 CTE 已接通（默认单引用，显式 NOT MATERIALIZED 可多引用，均须非易变 SELECT），内层排序/LIMIT 与外层类型重绑定保留。支持来源绑定及已有算子范围内的 UNION ALL，保留分支类型/NULL、重复行和各层排序/LIMIT；普通 SELECT DISTINCT 与 UNION DISTINCT 复用完整分组去重，INTERSECT/EXCEPT 的 DISTINCT/ALL 已接通（LocalPlan v6，双 Gather 完整域）；DISTINCT ON 与无来源常量业务分支仍拒绝。内部执行参数、物化 CTE、关联/表达式子查询、未开放的排名函数/偏移滑动窗口、一般函数/非数值转换等仍拒绝。PG OID/slot 只在前端内部存在，公共列引用使用直接子节点序号和稳定字段 ID。文本限定 C collation，Date 常量采用 ISO；无完整 PG/JDBC 兼容承诺。
 
 历史私有 PG/Python 实现在 `src/frontend/private_sql.cpp` 及 `tools/pg_frontend/`，C++ 默认入口仅显式 `CSPARK_PRIVATE_PG_DEBUG=1` 可回到该实现，手工 Python 工具仅保留历史 fixture；相应 CTest 用作历史语义/执行兼容 fixture。默认路径没有私有启动回退。`experiments/pg_frontend` 仍只保留历史说明。当前实施证据见[P05](work-items/P05-resident-frontend.md)，不从 U03 等历史交付推断当前服务完成度。
 
@@ -28,10 +28,12 @@ C++ `bind_sql` 在 `src/frontend/sql.cpp` 通过 libpq 和 `CSPARK_FRONTEND_DSN`
 
 当前 INTERSECT/EXCEPT DISTINCT/ALL 的 PG SetOp 适配、类型/NULL 与完整 Gather 边界见[标准设计](design/README.md#set-operations-slice)；LEFT/RIGHT/FULL 和左右 Anti 见[外连接交付](work-items/architecture-evolution.md#outer-join-slice)。
 
-当前无排序整分区 SUM/COUNT/MIN/MAX 窗口已接通（LocalPlan v7，先 Gather 单任务），保留明细行与类型/NULL；排名、移动/有序 frame 等仍拒绝。见[设计与范围](design/README.md#whole-partition-window)。
+当前无排序整分区 SUM/COUNT/MIN/MAX 窗口已接通（LocalPlan v7，先 Gather 单任务），保留明细行与类型/NULL；偏移/GROUPS/EXCLUDE 仍拒绝；v10 的累计 frame 与 v11 排名增量见下文。见[设计与范围](design/README.md#whole-partition-window)。
 
-LocalPlan v8 已接无排序整分区 AVG 和数值 ABS，保留来源类型，AVG 输出可空 DOUBLE；排名/有序窗口等仍拒绝。见[本批设计](design/README.md#window-average)。
+LocalPlan v8 已接无排序整分区 AVG 和数值 ABS，保留来源类型，AVG 输出可空 DOUBLE；v10/v11 的累计窗口与排名范围见下文。见[本批设计](design/README.md#window-average)。
 
 LocalPlan v9 已接 RANK 分区/排序/peer 跳号语义，先 Gather 单任务，输出非空 BIGINT；其他排名函数与有序聚合 frame 不由此开放。见[本批设计](design/README.md#rank-window)。
 
 本批累积窗口更新：LocalPlan v10 追加 WindowRows/WindowRange（UNBOUNDED PRECEDING 到 CURRENT ROW），支持已有 SUM/COUNT/MIN/MAX/AVG 与 STDDEV_SAMP；完整分区聚合可携带排序，偏移/GROUPS/EXCLUDE 仍拒绝。保留类型、NULL、字段身份，沿既有 Gather/原生 DuckDB 窗口执行；详见[标准设计](design/README.md#cumulative-window)。
+
+排名补齐：LocalPlan v11 追加 DENSE_RANK/ROW_NUMBER 原生节点，独立非空 BIGINT 字段；同一窗口的多个排名结果依次保留字段，完成后过滤。混合排名/聚合的同一 spec、NTILE/PERCENT_RANK、偏移/GROUPS/EXCLUDE 仍拒绝；排序 ties 的 ROW_NUMBER 不承诺稳定编号。分组集与标量子查询的公共契约方案为待讨论，尚未实现。

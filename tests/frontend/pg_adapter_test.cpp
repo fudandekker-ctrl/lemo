@@ -78,7 +78,9 @@ int main(){
             const auto decoded=decode_bound_plan(cspark_pg_plan_wire(owned.get()));const auto &g=decoded.graph->operators;
             check(g.version==9 && g.nodes[g.nodes.size()-2].kind==LocalNodeKind::Filter && g.nodes[g.nodes.size()-3].kind==LocalNodeKind::WindowRank,"rank lost post-window filtering");
             check(g.nodes.back().schema[1].type==DataType{} && !g.nodes.back().schema[1].nullable,"rank result type/NULL");
-            rank.value="dense_rank";Handle bad(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(!bad,"rank accepted another ranking function");
+            rank.value="dense_rank";Handle dense(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(bool(dense),error.message);
+            const auto family=decode_bound_plan(cspark_pg_plan_wire(dense.get()));check(family.graph->operators.version==11 && family.graph->operators.nodes[family.graph->operators.nodes.size()-3].kind==LocalNodeKind::WindowDenseRank,"dense rank dispatch");
+            rank.value="ntile";Handle bad(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(!bad,"rank accepted another ranking function");
         }
         // Two references to one source stay distinct relations, with no physical paths.
         const CsparkPgExpr *join_args[]={&id,&right};CsparkPgExpr join{CSPARK_PG_COMPARE,2,0,0,2,"=",join_args};

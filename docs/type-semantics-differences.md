@@ -104,7 +104,7 @@ SQL 常量 `ON NULL` 可被 PG 折成无来源 Result，当前明确拒绝，不
 
 ## 整分区聚合窗口
 
-当前仅无窗口 ORDER BY 的完整 frame：SUM/COUNT/COUNT(*)/MIN/MAX。结果逐输入行追加，NULL 分区键归同组；全 NULL 组的 SUM/MIN/MAX 为 NULL，COUNT(expr)=0、COUNT(*) 为组行数，空输入仍零行。SUM 沿原数值类型规则，不把 DECIMAL 来源改为 DOUBLE；COUNT 为非空 BIGINT，MIN/MAX 保留参数类型。默认无排序 RANGE 包含整组 peers；ROWS UNBOUNDED PRECEDING 到 CURRENT ROW 是逐行 frame，当前拒绝。显式完整 ROWS 可接入；EXCLUDE、FILTER、DISTINCT、AVG/STDDEV 窗口、排名/滑动窗口仍拒绝。当前双层聚合后的窗口与比值采用既有 DOUBLE 除法，不承诺全面 PG/Spark 数值一致。
+v7 初版为无窗口 ORDER BY 的完整 frame：SUM/COUNT/COUNT(*)/MIN/MAX；v8/v10 已追加 AVG/STDDEV 与明确累计 frame，见下文。结果逐输入行追加，NULL 分区键归同组；全 NULL 组的 SUM/MIN/MAX 为 NULL，COUNT(expr)=0、COUNT(*) 为组行数，空输入仍零行。SUM 沿原数值类型规则，不把 DECIMAL 来源改为 DOUBLE；COUNT 为非空 BIGINT，MIN/MAX 保留参数类型。默认无排序 RANGE 包含整组 peers；ROWS UNBOUNDED PRECEDING 到 CURRENT ROW 是逐行 frame，v10 单独表达，不能当作完整分区。显式完整 ROWS 可接入；EXCLUDE、FILTER、DISTINCT、偏移滑动窗口仍拒绝。当前双层聚合后的窗口与比值采用既有 DOUBLE 除法，不承诺全面 PG/Spark 数值一致。
 
 ## 整分区 AVG / ABS 后续增量
 
@@ -114,6 +114,8 @@ ABS 只接数值，保留类型、精度/scale 和 NULL；整数最小值绝对�
 
 ## RANK
 
-RANK 按完整排序元组判断 peers，重复行仍逐行保留，相等元组同名次且后续跳号（例如 1/1/3），不是 DENSE_RANK。分区键 NULL 归同组，排序键 NULL 的 peer/方向由每键 NULLS FIRST/LAST 决定；无排序键时都是 1，空输入无结果行。输出沿 PG 为非空 BIGINT，与 Spark 常见 Integer 排名类型存在差异。仅 RANK，DENSE_RANK/ROW_NUMBER、排名偏移/EXCLUDE 和同 spec 混合聚合等仍拒绝；不由排名推断任意聚合 frame 已支持。
+RANK 按完整排序元组判断 peers，重复行仍逐行保留，相等元组同名次且后续跳号（例如 1/1/3），不是 DENSE_RANK。分区键 NULL 归同组，排序键 NULL 的 peer/方向由每键 NULLS FIRST/LAST 决定；无排序键时都是 1，空输入无结果行。输出沿 PG 为非空 BIGINT，与 Spark 常见 Integer 排名类型存在差异。v11 追加 DENSE_RANK/ROW_NUMBER；排名偏移/EXCLUDE 和同 spec 混合聚合等仍拒绝；不由排名推断任意聚合 frame 已支持。
 
 本批累积窗口更新：LocalPlan v10 追加 WindowRows/WindowRange（UNBOUNDED PRECEDING 到 CURRENT ROW），支持已有 SUM/COUNT/MIN/MAX/AVG 与 STDDEV_SAMP；完整分区聚合可携带排序，偏移/GROUPS/EXCLUDE 仍拒绝。保留类型、NULL、字段身份，沿既有 Gather/原生 DuckDB 窗口执行；详见[标准设计](design/README.md#cumulative-window)。
+
+排名补齐：LocalPlan v11 追加 DENSE_RANK/ROW_NUMBER 原生节点，独立非空 BIGINT 字段；同一窗口的多个排名结果依次保留字段，完成后过滤。混合排名/聚合的同一 spec、NTILE/PERCENT_RANK、偏移/GROUPS/EXCLUDE 仍拒绝；排序 ties 的 ROW_NUMBER 不承诺稳定编号。分组集与标量子查询的公共契约方案为待讨论，尚未实现。
