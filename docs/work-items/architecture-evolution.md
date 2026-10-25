@@ -657,3 +657,11 @@ PG Query增加原始OID List和捕获标记，各原始嵌套Query在归一化�
 Worker绑定原生BoundComparisonExpression/COMPARE_DISTINCT_FROM；两个参数各出现一次，没有CASE重复求值。ScalarContract要求v26，字段布局不变，旧版本/错误nullable拒绝；master嵌套版本提升沿现有路径。NULL安全Join没有被普通等值Join错误接管，当前走右广播NestedLoop；不是Spark NULL安全HashJoin键优化的完成证据。
 
 最终受影响8/8（62.82秒）通过：worker_local_plan、pg_adapter、typed_execution、bound_plan、frontend、native_plan、task_protocol、local_plan。Worker原生12行真值表含重复、协议roundtrip/v25拒绝/错误nullable门禁通过；真实单机双Worker/3分区专项 `runs/pg-resident-rsxiz4cw/null-safe-equality-acceptance.json` 12条组合、NULL参数、INTEGER溢出与MOD零除零交付、原始等号普通/缓存撤权均通过。首轮12条组合及参数通过后，原本用于错误验证的DOUBLE除零未报错；独立确认当前采用DOUBLE返回Infinity，该断言无效，改为明确的INTEGER溢出与MOD零除，不改执行语义。模块边界213文件、Python语法及差异预检通过。未跑重型全仓或原始99，原SQL/来源类型/比较标准、共享计算边界不变。
+
+
+<a id="boolean-tests"></a>
+### 布尔真值测试（2026-10-26）
+
+基线a82f488。固定Spark commit29434ea766b0fc3c3bf6eaadb43a8f931133649e [AstBuilder.visitPredicated](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/parser/AstBuilder.scala)的TRUE/FALSE测试降低为EqualNullSafe与NOT；PG17.4 execExprInterp.c EEOP_BOOLTEST核对相同NULL规则。adapter将IS [NOT] TRUE/FALSE表达为v26 distinct_from及NOT，IS [NOT] UNKNOWN为已有NULL检查，BOOLEAN输入/结果NOT NULL不变。操作数仅出现一次，未增加协议字段、调度或UDF框架。ABI2原始权限元数据保留，生成比较不额外要求booleq权限，显式等号仍检查。
+
+首轮真实单机双Worker/3分区15条组合、NULL/true/false三种准备参数、六种可失败参数及权限专项通过。追加Describe六列OID16及非BOOLEAN输入42804后，最终真实resident通过，证据 `runs/pg-resident-porohz7e/boolean-tests-acceptance.json`。受影响前端4/4（40.40秒）通过：pg_internal、pg_bound_plan、pg_adapter、frontend。组合覆盖重复/NULL来源、六种Filter、GROUP/ROLLUP/COUNT DISTINCT、Join、窗口、TopK、嵌套及空布尔聚合。六种MOD零除均需明确division by zero且零行，避免只用任意错误或无效DOUBLE除零断言。构建、Python语法、213文件模块边界与差异预检通过。重型全仓及原始TPC-DS99未跑，历史默认78/99、延长Q88累计79不更新；共享计算/物化CTE继续暂缓。

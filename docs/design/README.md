@@ -1279,3 +1279,11 @@ ScalarContract最低LocalPlan v25，字段布局不变；既有adapter/master嵌
 固定Spark4.0.1 `expressions/predicates.scala` 的EqualNullSafe对两NULL返回true、单NULL返回false，否则使用正常相等比较，nullable=false；PG17.4 `execExprInterp.c` EEOP_DISTINCT使用相同NULL表后取反。PG语法IS DISTINCT FROM描述为自有distinct_from标量，IS NOT DISTINCT FROM沿NOT；只接受pg_catalog严格内置等号，保留ABI2原始等号函数权限。数值公共域沿既有comparison_expression的精确DECIMAL/浮点规则，其他类型必须相同，未开放结构体或自定义等号。
 
 ScalarContract最低v26；不新增表达式字段或关系节点，adapter/片段构造按现有嵌套标量提升版本，codec拒绝旧版本载入新表达式。结果BOOLEAN NOT NULL。Worker绑定DuckDB原生BoundComparisonExpression/COMPARE_DISTINCT_FROM，左右操作数各出现一次，避免CASE降低改变求值；子表达式错误仍沿原有requires_acceptance传播。SQL renderer仅兼容显示路径。普通等值Join识别不把此表达式误当排除NULL的等号；当前该Join组合走既有右广播NestedLoop边界，不宣称已迁移Spark NULL安全HashJoin键改写或分布式代价规则。
+
+
+<a id="boolean-tests"></a>
+### 布尔真值测试（当前实现）
+
+PG BooleanTest的六种形式IS [NOT] TRUE/FALSE/UNKNOWN已沿现有表达式转换，结果BOOLEAN NOT NULL。固定Spark4.0.1 AstBuilder.visitPredicated将TRUE/FALSE测试表达为EqualNullSafe(e,Literal(bool))及其NOT；本实现用v26 distinct_from加NOT表示相同真值表。UNKNOWN/NOT UNKNOWN分别为既有IS NULL/IS NOT NULL，同时保留BOOLEAN输入要求；不是任意类型的新NULL测试语法。子操作数只保留一次，不用COALESCE或重复CASE改变求值。PG17.4 EEOP_BOOLTEST的NULL→false/true规则一致。
+
+没有新LocalPlan字段/节点或独立优化器；TRUE/FALSE组合按既有ScalarContract提升至v26，UNKNOWN路径沿原NULL检查版本。ABI2只捕获原始用户调用，转换用的比较不添加booleq权限要求；显式用户等号仍检查。子表达式可失败求值沿原有接受边界传播，不新增UDF/共享计算语义。

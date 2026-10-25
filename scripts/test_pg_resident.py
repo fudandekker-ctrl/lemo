@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -255,6 +255,47 @@ def main():
                 query('DROP VIEW public.acl_snapshot')
             (root/(args.case+'-acceptance.json')).write_text(json.dumps({'checks':evidence,'implementation_only_checks':proxy_checks,'query_serialization_checked':args.case=='builtin-permissions','workers':[worker_endpoint,peer_endpoint],'partitions':3,'probe_only':args.case.endswith('probe')},indent=2)+'\n')
             print(('RECORDED ' if args.case.endswith('probe') else 'PASS ')+args.case+' original/cached function execution privilege checks',flush=True)
+            return
+        if args.case=='boolean-tests':
+            forms=['IS TRUE','IS NOT TRUE','IS FALSE','IS NOT FALSE','IS UNKNOWN','IS NOT UNKNOWN']
+            truth_sql='SELECT id,'+','.join('active '+form+' AS b'+str(i) for i,form in enumerate(forms))+' FROM business.items ORDER BY id'
+            truth_queries=[truth_sql,
+                'SELECT active IS TRUE AS k,COUNT(*) AS n,COUNT(DISTINCT active IS UNKNOWN) AS d FROM business.items GROUP BY active IS TRUE ORDER BY k',
+                'SELECT active IS NOT FALSE AS k,COUNT(*),GROUPING(active IS NOT FALSE) AS g FROM business.items GROUP BY ROLLUP(active IS NOT FALSE) ORDER BY g,k',
+                'SELECT DISTINCT active IS NOT TRUE AS n FROM business.items ORDER BY n DESC LIMIT 1',
+                'SELECT a.id AS a,b.id AS b FROM business.items a JOIN business.items b ON a.active IS TRUE AND b.active IS FALSE WHERE a.id<6 AND b.id<6 ORDER BY a.id,b.id',
+                'SELECT id,COUNT(active IS TRUE) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS n FROM business.items ORDER BY id',
+                'SELECT id FROM business.items ORDER BY active IS NOT TRUE,id DESC LIMIT 8 OFFSET 2',
+                'SELECT BOOL_AND(active) IS UNKNOWN AS n,BOOL_OR(active) IS TRUE AS t FROM business.items WHERE id=0',
+                'SELECT id,(active IS TRUE) IS FALSE AS nested,CASE WHEN active IS UNKNOWN THEN 1 ELSE 0 END AS n FROM business.items ORDER BY id',
+            ]+['SELECT id FROM business.items WHERE active '+form+' ORDER BY id' for form in forms]
+            for sql in truth_queries:
+                expected=[[None if v is None else ('t' if v else 'f') if isinstance(v,bool) else str(v) for v in row] for row in db.execute(sql.replace('business.items',"read_parquet("+literal(typed)+")")).fetchall()]
+                actual=query(sql);assert actual==expected,(sql,actual,expected)
+            query('PREPARE truth_argument(boolean) AS SELECT '+','.join('$1 '+form+' AS b'+str(i) for i,form in enumerate(forms))+' FROM business.items WHERE id=1')
+            for value,expected in [('NULL',['f','t','f','t','t','f']),('TRUE',['t','f','f','t','f','t']),('FALSE',['f','t','t','f','f','t'])]:
+                assert query('EXECUTE truth_argument('+value+')')==[expected],value
+            query('DEALLOCATE truth_argument')
+            rows,errors,desc,_=client.query(truth_sql+' LIMIT 1')
+            assert not errors and desc,(errors,desc);offset=2;types=[]
+            for _ in range(struct.unpack_from('!H',desc)[0]):
+                offset=desc.index(b'\0',offset)+1;types.append(struct.unpack_from('!I',desc,offset+6)[0]);offset+=18
+            assert types==[23]+[16]*6,types
+            rows,errors,_,_=client.query('SELECT id IS TRUE FROM business.items')
+            assert not rows and errors and errors[0]['C']=='42804',(rows,errors)
+            for form in forms:
+                rows,errors,_,_=client.query('SELECT (mod(1,id-id)=0) '+form+' AS result FROM business.items')
+                assert errors and not rows and 'division by zero' in errors[0]['M'],(form,rows,errors)
+            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
+            query('SET ROLE cspark_reader');query('PREPARE truth_acl AS SELECT active IS TRUE AS t FROM business.items WHERE id=1');query('RESET ROLE')
+            query('REVOKE EXECUTE ON FUNCTION pg_catalog.booleq(boolean,boolean) FROM PUBLIC');query('SET ROLE cspark_reader')
+            assert query('EXECUTE truth_acl')==[['f']]
+            assert query('SELECT active IS FALSE AS f FROM business.items WHERE id=1')==[['t']]
+            rows,errors,_,_=client.query('SELECT active=TRUE FROM business.items')
+            assert not rows and errors and errors[0]['C']=='42501',(rows,errors)
+            query('DEALLOCATE truth_acl');query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.booleq(boolean,boolean) TO PUBLIC')
+            (root/'boolean-tests-acceptance.json').write_text(json.dumps({'queries':truth_queries,'forms':forms,'describe_oids':types,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'parameter_truth_table_checked':True,'error_zero_delivery':True,'implementation_function_acl_checked':True},indent=2)+'\n')
+            print('PASS BOOLEAN tests, complete truth table, NULL/duplicates, combinations, parameters and ACL',flush=True)
             return
         if args.case=='null-safe-equality':
             equality_queries=[

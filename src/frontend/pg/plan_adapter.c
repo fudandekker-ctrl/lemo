@@ -261,6 +261,22 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         if(b->boolop==NOT_EXPR){out->kind=CSPARK_PG_SCALAR;out->value="not";children(out,b->args,owner,context,depth);return out;}
         if(b->boolop!=AND_EXPR && b->boolop!=OR_EXPR)cspark_pg_unsupported("NOT expression unsupported");
         out->kind=b->boolop==AND_EXPR?CSPARK_PG_AND:CSPARK_PG_OR;children(out,b->args,owner,context,depth);
+    }else if(IsA(node,BooleanTest)){
+        BooleanTest *test=(BooleanTest *)node;
+        if(exprType((Node *)test->arg)!=BOOLOID)cspark_pg_unsupported("boolean test requires BOOLEAN input");
+        if(test->booltesttype==IS_UNKNOWN || test->booltesttype==IS_NOT_UNKNOWN){
+            out->kind=test->booltesttype==IS_UNKNOWN?CSPARK_PG_IS_NULL:CSPARK_PG_IS_NOT_NULL;
+            children(out,list_make1(test->arg),owner,context,depth);
+        }else{
+            bool positive=test->booltesttype==IS_TRUE || test->booltesttype==IS_FALSE;
+            bool value=test->booltesttype==IS_TRUE || test->booltesttype==IS_NOT_TRUE;
+            if(test->booltesttype!=IS_TRUE && test->booltesttype!=IS_NOT_TRUE && test->booltesttype!=IS_FALSE && test->booltesttype!=IS_NOT_FALSE)
+                cspark_pg_unsupported("unsupported boolean test");
+            out->kind=CSPARK_PG_SCALAR;out->value="distinct_from";
+            children(out,list_make2(test->arg,makeBoolConst(value,false)),owner,context,depth);
+            if(positive){CsparkPgExpr *comparison=palloc(sizeof(*comparison));*comparison=*out;
+                out->value="not";out->children=1;out->args=palloc(sizeof(*out->args));out->args[0]=comparison;}
+        }
     }else if(IsA(node,NullTest)){
         NullTest *n=(NullTest *)node;if(n->argisrow)cspark_pg_unsupported("row NULL test");out->kind=n->nulltesttype==IS_NULL?CSPARK_PG_IS_NULL:CSPARK_PG_IS_NOT_NULL;children(out,list_make1(n->arg),owner,context,depth);
     }else if(IsA(node,FuncExpr)){

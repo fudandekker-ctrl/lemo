@@ -134,3 +134,5 @@ PG Portal ABI 2原始函数EXECUTE权限已闭环：普通/已准备28次撤权�
 DATE_PART(text,date)已映射到现有v25九字段提取并保持DOUBLE/OID701；仅精确pg_catalog内置重载，沿ABI2保留原函数权限，未开放一般SQL UDF或TIMESTAMP。验证见[记录](../work-items/architecture-evolution.md#date-part-alias)。前文DATE_PART拒绝为v25初次交付时状态。
 
 LocalPlan v26 NULL安全比较接入：IS DISTINCT FROM / IS NOT DISTINCT FROM返回BOOLEAN NOT NULL，复用现有Scalar/原生比较与ABI2函数权限；验收见[记录](../work-items/architecture-evolution.md#null-safe-equality-v26)。NULL安全Join沿右广播NestedLoop，尚未新增HashJoin键改写。
+
+布尔六种IS [NOT] TRUE/FALSE/UNKNOWN已沿Spark的NULL安全比较/NULL检查转换，结果BOOLEAN NOT NULL；协议仍v26，原始函数权限保持，验收见[记录](../work-items/architecture-evolution.md#boolean-tests)。
