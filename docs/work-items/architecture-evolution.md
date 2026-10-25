@@ -609,3 +609,16 @@ GlobalTopK编译绑定只声明融合后Limit结果，记录fused_sort/local_top
 最终真实resident `runs/pg-resident-vtgm5yo0/top-k-acceptance.json`：单机双Worker、3分区、12条查询，排序NULL/重复/空输入、聚合、DISTINCT、Hash Join、UNION ALL、内部Limit子查询、DECIMAL、OFFSET-only；同一PREPARE三组参数（正常/0/超行数），上游投影及排序键ABS溢出均零行交付。原始非空Q19/Q96随setup通过。初始新测试夹具的DuckDB别名缺AS与重复输出名已修正；未修改原始TPC-DS。typed_execution迭代预跑66.40秒，扩展后的测试超时由60改90；移除两个重复排序场景后最终45.97秒，结果判据未放宽。构建、213文件模块边界、Python语法与差异检查通过。
 
 证据不证明实测网络字节/吞吐提升、固定并列代表、一般全局排序属性满足、穿越Project的Top-K、已排序输入快路径、内存上限/溢写、物理多机、混合版本或新故障恢复。最终仍Gather；这是有限候选裁剪，不是完整分布式排序。未跑重型全仓/原始99条，历史78/99与延长Q88累计79不更新。
+
+<a id="date-extract-v25"></a>
+### DATE 九字段 EXTRACT v25（2026-10-26）
+
+基线 `3bb09d2` 后续：PG直接DATE重载EXTRACT（含COERCE_SQL_SYNTAX及限定函数调用）转自有date_extract，接year/month/day/quarter/doy/dow/isodow/week/isoyear。字段固定文字（大小写不敏感）或字面NULL，结果INTEGER/Describe OID23；动态行/Param字段、epoch、非DATE及PG DATE_PART SQL→TIMESTAMP别名仍拒绝。ScalarContract最低v25，现有Scalar布局、master递归版本提升、Task/SavedPlan沿用，没有新增计划/调度链。
+
+按固定Spark GetDateField对照整数类型和ISO周字段，同时保留PG具体边界：DOW周日0、ISODOW周一1；year/isoyear原生结果≤0减1以保持无公元0年。严格NULL优先；非有限DATE原生CASE明确报错，requires_acceptance保留发布前求值，不让后续Top-K隐藏错误。来源类型与原始TPC-DS标准不变。EXTRACT展开自有描述前检查PG函数ACL，普通与已准备语句均验证撤权/恢复。
+
+最终受影响 **8/8（60.29秒）**：worker_local_plan、pg_adapter、typed_execution、bound_plan、frontend、native_plan、task_protocol、local_plan。新增协议字段白名单/错误类型与动态字段、旧版本拒绝及往返，Worker九字段闰年/ISO边界/NULL/重复/BC原生结果；随后仅增加直接Worker NULL字段/NULL日期两项覆盖（防仅依赖PG折叠），受影响worker_local_plan复测 **1/1（1.79秒）**，运行时制品未变，其余证据复用。构建、213文件模块边界、Python语法与差异检查通过。
+
+最终真实resident `runs/pg-resident-v2j1wdkf/date-extract-acceptance.json`：单机双Worker、3分区、11条组合，年份1/9999、1900非闰年与2000/2024闰年、ISO跨年、NULL/重复，聚合Partial/Merge与count distinct完整组、ROLLUP、Join、DISTINCT/TopK、DATE按天运算、混合移动窗口、UNION ALL。九字段Describe全OID23；固定NULL字段、DATE参数正常/NULL、空输入；epoch、动态/Param字段和DATE_PART路径明确拒绝。源infinity/-infinity完整输出及LIMIT1均零行报错，排除非有限值后正常，NULL字段优先。源BC1/BC2的年/ISO年按已知值核对，无来源改型。cspark_reader下撤销extract EXECUTE后普通及PREPARE EXECUTE均42501且无行，恢复后同一预编译语句重新通过，PG日志保留证据。原始非空Q19/Q96随setup通过。
+
+仍不声称Spark所有日期语义/完整历史历法/全范围误差已迁移；PG NUMERIC→INTEGER、星期及BC年接口差异已记录。时间戳/interval/时区、其他字段、通用日期CAST及一般UDF未因此开放，其他标量函数的权限覆盖未由本专项证明。未跑重型全仓/原始99条、物理多机、混合版本或新故障恢复；历史78/99与延长Q88累计79不更新，共享计算/物化CTE继续暂缓。

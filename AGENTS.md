@@ -71,3 +71,5 @@ Do not commit credentials or generated query data. Keep DuckDB version and check
 当前统计增量：LocalPlan v23新增VAR_SAMP/VAR_POP/STDDEV_POP，接VARIANCE/STDDEV别名及四种统计单参数DISTINCT；结果nullable DOUBLE，仍完整组Hash/Gather或窗口原生执行，拒绝scalar统计Partial/Merge。NULL/单值/空组、FILTER/ROLLUP/Join/混合移动窗口与错误交付已专项验证；NaN/legacy等Spark差异见类型语义文档。窗口FILTER/DISTINCT及多参数统计仍拒绝。
 
 当前排序增量：LocalPlan v24新增Partition LocalTopK，master对单消费者直接Sort→有限Limit先按limit+offset取候选，再Gather做原全局Sort/Limit；原Global作用域不变。阈值/加法溢出/无限LIMIT/已证明Single等回退；输出身份、NULL/重复/Offset、预编译与错误交付已专项验证。AQE行袋coalesce对候选片段暂拒绝；跨Project、一般分布排序及共享计算未因此开放。
+
+当前日期增量：LocalPlan v25接DATE固定九字段EXTRACT（year/month/day/quarter/doy/dow/isodow/week/isoyear），结果INTEGER、严格NULL；ISO周、PG无0年与DOW编号保留，非有限日期报错且发布前验收，函数EXECUTE撤权/预编译专项通过。动态/Param字段、epoch、DATE_PART→TIMESTAMP、时间戳/interval仍拒绝，范围/差异与验证见标准设计和能力矩阵。

@@ -133,6 +133,26 @@ private:
             };
             if((contract.family==ScalarFamily::NumericIntegral || e->name=="trunc") && args.size()==1 &&
                 (e->type.kind==TypeKind::SmallInt || e->type.kind==TypeKind::Integer || e->type.kind==TypeKind::BigInt))return std::move(args[0]);
+            if(contract.family==ScalarFamily::DateExtract){
+                auto result=d::make_uniq<d::BoundCaseExpression>(type(e->type));
+                std::vector<Expression> nulls;for(const auto &child:e->children)nulls.push_back(null_test_expression(child,false));
+                result->case_checks.push_back({expression_internal(boolean_expression(K::Or,nulls),children),d::make_uniq<d::BoundConstantExpression>(d::Value(type(e->type)))});
+                d::vector<d::unique_ptr<d::Expression>> finite_args;finite_args.push_back(args[1]->Copy());
+                auto nonfinite=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_NOT,d::LogicalType::BOOLEAN);
+                nonfinite->children.push_back(bind("isfinite",std::move(finite_args)));
+                d::vector<d::unique_ptr<d::Expression>> message;message.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("date extraction requires finite DATE")));
+                result->case_checks.push_back({std::move(nonfinite),d::BoundCastExpression::AddCastToType(*connection_.context,bind("error",std::move(message)),type(e->type))});
+                auto value=bind(contract.native_name,std::move(args));
+                auto field=e->children[0];while(field->kind==K::Cast)field=field->children[0];
+                auto key=field->name;for(auto &c:key)if(c>='A' && c<='Z')c=char(c-'A'+'a');
+                if(key=="year" || key=="isoyear"){
+                    auto adjusted=d::make_uniq<d::BoundCaseExpression>(d::LogicalType::BIGINT);
+                    d::vector<d::unique_ptr<d::Expression>> subtract;subtract.push_back(value->Copy());subtract.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1)));
+                    adjusted->case_checks.push_back({d::make_uniq<d::BoundComparisonExpression>(d::ExpressionType::COMPARE_LESSTHANOREQUALTO,value->Copy(),d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(0))),bind("-",std::move(subtract))});
+                    adjusted->else_expr=std::move(value);value=std::move(adjusted);
+                }
+                result->else_expr=d::BoundCastExpression::AddCastToType(*connection_.context,std::move(value),type(e->type));return std::move(result);
+            }
             if(e->name=="mod"){
                 auto result=d::make_uniq<d::BoundCaseExpression>(type(e->type));
                 std::vector<Expression> nulls;for(const auto &child:e->children)nulls.push_back(null_test_expression(child,false));

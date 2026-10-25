@@ -126,3 +126,5 @@ SQL UDF准入缺口已实际复现：安全IMMUTABLE函数也在PG inline前拒�
 LocalPlan v23统计扩展已完成：VAR_SAMP/VAR_POP/STDDEV_POP与VARIANCE/STDDEV别名、四种单参数统计DISTINCT；受影响7/7（56.87秒），真实resident16条组合及NULL/非有限错误边界通过，见[记录](../work-items/architecture-evolution.md#statistical-aggregates-v23)。仍用完整组/窗口原生DOUBLE，不开放标量统计Partial/Merge；NaN/legacy等Spark差异已记录，原始99条未复跑。
 
 LocalPlan v24分区候选Top-K已完成：直接有限Sort→Limit在Gather前按limit+offset裁剪，最终仍一Task全局Sort/Limit；受影响10/10（59.57秒），真实resident12条组合与3组预编译绑定通过，见[记录](../work-items/architecture-evolution.md#local-top-k-v24)。LocalTopK是Partition节点，旧Global含义不变；AQE行袋coalesce暂拒绝候选片段。一般分布排序/跨Project与共享计算仍未开放，原始99历史数字不更新。
+
+LocalPlan v25 DATE九字段EXTRACT已完成：固定字段/字面NULL、INTEGER Describe、ISO周/无0年/DOW语义、非有限错误与函数ACL保留；受影响8/8（60.29秒），追加Worker NULL专项1/1（1.79秒），真实resident11条组合通过，见[记录](../work-items/architecture-evolution.md#date-extract-v25)。动态字段、DATE_PART→TIMESTAMP、epoch/时间戳/interval仍拒绝；原始99历史数字不更新。

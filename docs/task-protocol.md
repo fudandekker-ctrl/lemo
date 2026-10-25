@@ -268,3 +268,7 @@ LocalAggregateKind追加7=VarianceSamp、8=VariancePop、9=StddevPop；字段布
 ### LocalPlan v24 LocalTopK
 
 LocalNodeKind追加28=LocalTopK，Partition作用域，v23及以前拒绝；沿既有sort_keys、limit字段，无新布局。恰一输入，schema保持，非空排序键及已验证表达式，固定K为0..INT64_MAX，offset必须0，不准额外predicate/expressions/aggregates。Sort/Limit原Global含义不变。Worker绑定原生LogicalOrder+LogicalLimit，Task和SavedPlan保留v24；候选不携带PG函数或SQL文本。混合版本部署仍未协商。
+
+### LocalPlan v25 DATE 字段
+
+新增ScalarContract date_extract（native date_part），两参数：固定VARCHAR文字或字面NULL、DATE；支持year/month/day/quarter/doy/dow/isodow/week/isoyear，结果nullable INTEGER，NULL性由参数传播。v24及以前拒绝，包括嵌套标量。保持原Scalar字段布局；非有限DATE为可失败求值，requires_acceptance=true。master新片段保留v25，Task/SavedPlan沿既有codec，无新函数OID或SQL文本进入协议。

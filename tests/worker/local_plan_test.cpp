@@ -356,6 +356,29 @@ int main() {
     try {
         fs::create_directories(directory);
         DuckDBExecutor executor((directory / "spill").string());
+        {
+            const auto source=directory/"date-parts.parquet",output=directory/"date-parts-output.parquet";
+            executor.query("COPY (SELECT d::DATE AS day FROM (VALUES ('2000-02-29'),('2015-12-31'),('2016-01-01'),('2019-12-30'),(NULL),('2000-02-29'),('0001-01-01 (BC)'),('-0001-12-31')) t(d)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+            const Schema schema{{1,"day",{TypeKind::Date},true}};LocalPlan plan;plan.version=25;plan.inputs={{1,schema}};
+            LocalPlanNode input;input.id=1;input.input_port=1;input.schema=schema;LocalPlanNode project;project.id=2;project.kind=LocalNodeKind::Project;project.children={1};
+            std::string expected="SELECT ";
+            for(const auto &name:{"year","month","day","quarter","doy","dow","isodow","week","isoyear"}){
+                auto part=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},name,0,{}});
+                auto value=scalar_expression("date_extract",{part,column(0,schema[0])});project.expressions.push_back(value);project.schema.push_back({uint32_t(project.schema.size()+1),name,value->type,value->nullable});
+                if(expected!="SELECT ")expected+=",";auto value_sql="date_part('"+std::string(name)+"',day)";
+                if(std::string(name)=="year" || std::string(name)=="isoyear")value_sql="CASE WHEN "+value_sql+"<=0 THEN "+value_sql+"-1 ELSE "+value_sql+" END";
+                expected+="CAST("+value_sql+" AS INTEGER)";
+            }
+            auto year=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},"year",0,{}});
+            for(const auto &value:{scalar_expression("date_extract",{null_expression({TypeKind::Varchar}),column(0,schema[0])}),scalar_expression("date_extract",{year,null_expression({TypeKind::Date})})}){
+                project.expressions.push_back(value);project.schema.push_back({uint32_t(project.schema.size()+1),"null"+std::to_string(project.schema.size()),value->type,value->nullable});expected+=",CAST(NULL AS INTEGER)";
+            }
+            expected+=" FROM read_parquet("+sql_string(source.string())+")";
+            plan.nodes={input,project};plan.outputs={{0,2,true}};plan=decode_local_plan(encode_local_plan(plan));
+            ParquetOutputWriter writer(executor,project.schema,{output});execute_local_output(plan,{{1,{source.string()},false}},0,executor,directory,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+            const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+            require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"native DATE field/ISO week/NULL/duplicate mismatch");
+        }
         writer_contract(executor, directory);
         reader_contract(directory);
         {

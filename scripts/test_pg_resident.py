@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -129,10 +129,14 @@ def main():
         real_values=[-2.5,1.5,1.5,0.0,-0.0,16777216.0,None,struct.unpack('!f',bytes.fromhex('00000001'))[0],0.1,struct.unpack('!f',bytes.fromhex('7f7fffff'))[0],float('nan'),float('inf'),float('-inf')]
         db.executemany('INSERT INTO real_numbers VALUES (?,?)',list(enumerate(real_values)))
         db.execute('COPY real_numbers TO '+literal(real_file)+' (FORMAT PARQUET)')
+        dates_file=root/'date_values.parquet';date_inf_file=root/'date_infinite.parquet'
+        db.execute("CREATE TABLE date_values AS SELECT id::INTEGER AS id,d::DATE AS day FROM (VALUES (0,'0001-01-01'),(1,'1582-10-15'),(2,'1900-02-28'),(3,'1900-03-01'),(4,'2000-02-29'),(5,'2015-12-31'),(6,'2016-01-01'),(7,'2016-01-04'),(8,'2019-12-30'),(9,'2020-12-31'),(10,'2021-01-01'),(11,'2024-02-29'),(12,'9999-12-31'),(13,NULL),(14,'2024-02-29')) t(id,d)")
+        db.execute('COPY date_values TO '+literal(dates_file)+' (FORMAT PARQUET)')
+        db.execute("COPY (SELECT id::INTEGER id,d::DATE AS day FROM (VALUES (0,'2024-01-01'),(1,'infinity'),(2,'-infinity'),(3,NULL),(4,'0001-01-01 (BC)'),(5,'-0001-12-31')) t(id,d)) TO "+literal(date_inf_file)+" (FORMAT PARQUET)")
         money_overflow=root/'money-overflow.parquet'
         db.execute('COPY (SELECT * FROM money WHERE id=1 UNION ALL SELECT * FROM money WHERE id=1) TO '+literal(money_overflow)+' (FORMAT PARQUET)')
         master_args=[binary,'coordinator-serve','127.0.0.1:0',root/'master','--table','orders='+str(file),'--table','items='+str(typed),'--table','money='+str(money),'--table','money_overflow='+str(money_overflow),'--frontend-role',getpass.getuser(),'--frontend-role','cspark_reader','--consumer-lease-ms','2500']
-        master_args.extend(['--table','floating='+str(floating_file),'--table','small_numbers='+str(small_file),'--table','real_numbers='+str(real_file)])
+        master_args.extend(['--table','floating='+str(floating_file),'--table','small_numbers='+str(small_file),'--table','real_numbers='+str(real_file),'--table','date_values='+str(dates_file),'--table','date_infinite='+str(date_inf_file)])
         for name in extra_tables:
             path=root/(name+'.parquet');db.execute('COPY '+name+' TO '+literal(path)+' (FORMAT PARQUET)')
             master_args.extend(['--table',name+'='+str(path)])
@@ -151,7 +155,7 @@ def main():
         run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','orders','--source','orders'])
         run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','items','--source','items'])
         run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','money','--source','money'])
-        for name in extra_tables+['money_overflow','floating','small_numbers','real_numbers']:
+        for name in extra_tables+['money_overflow','floating','small_numbers','real_numbers','date_values','date_infinite']:
             run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation',name,'--source',name])
         def failed(sql,state):
             rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']==state,(sql,errors,rows)
@@ -191,6 +195,58 @@ def main():
         (root/'q19.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q19)+')')[0][0])
         (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+        if args.case=='date-extract':
+            parts=['year','month','day','quarter','doy','dow','isodow','week','isoyear']
+            dates_queries=['SELECT id,'+','.join('EXTRACT('+part+' FROM day) AS '+part for part in parts)+' FROM business.date_values ORDER BY id',
+                'SELECT EXTRACT(year FROM day) AS y,COUNT(*) AS n,SUM(EXTRACT(month FROM day)) AS s,COUNT(DISTINCT EXTRACT(week FROM day)) AS d FROM business.date_values GROUP BY EXTRACT(year FROM day) ORDER BY y NULLS LAST',
+                'SELECT EXTRACT(year FROM day) AS y,SUM(EXTRACT(month FROM day)) AS s,COUNT(*) AS n FROM business.date_values GROUP BY EXTRACT(year FROM day) ORDER BY y NULLS LAST',
+                'SELECT EXTRACT(year FROM day) AS y,COUNT(*),GROUPING(EXTRACT(year FROM day)) AS g FROM business.date_values GROUP BY ROLLUP(EXTRACT(year FROM day)) ORDER BY g,y NULLS LAST',
+                'SELECT DISTINCT EXTRACT(dow FROM day) AS d FROM business.date_values ORDER BY d NULLS FIRST LIMIT 5 OFFSET 1',
+                'SELECT a.id AS a,b.id AS b FROM business.date_values a JOIN business.date_values b ON EXTRACT(week FROM a.day)=EXTRACT(week FROM b.day) AND EXTRACT(isoyear FROM a.day)=EXTRACT(isoyear FROM b.day) ORDER BY a.id,b.id',
+                'SELECT id,EXTRACT(year FROM day+1) AS y,EXTRACT(doy FROM day-1) AS d FROM business.date_values WHERE id>0 AND id<12 ORDER BY id',
+                'SELECT id,SUM(EXTRACT(month FROM day)) OVER w AS s,MIN(EXTRACT(week FROM day)) OVER w AS m,ROW_NUMBER() OVER w AS r FROM business.date_values WINDOW w AS (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) ORDER BY id',
+                "SELECT id,EXTRACT(YEAR FROM DATE '2000-02-29') AS literal,EXTRACT(WEEK FROM day) AS w FROM business.date_values ORDER BY id",
+                'SELECT id,EXTRACT(year FROM day) AS y FROM business.date_values WHERE id<0 ORDER BY id',
+                'SELECT EXTRACT(year FROM day) AS v FROM business.date_values UNION ALL SELECT id FROM business.items ORDER BY v NULLS FIRST LIMIT 10',
+            ]
+            for sql in dates_queries:
+                oracle=sql.replace('business.date_values','date_values').replace('business.items',"read_parquet("+literal(typed)+")")
+                expected=[[None if v is None else str(v) for v in row] for row in db.execute(oracle).fetchall()];actual=query(sql)
+                assert actual==expected,(sql,actual,expected)
+            assert query('SELECT pg_catalog.extract(NULL::TEXT,day) AS v FROM business.date_values ORDER BY id')==[[None]]*15
+            rows,errors,desc,_=client.query('SELECT '+','.join('EXTRACT('+part+' FROM day) AS '+part for part in parts)+' FROM business.date_values LIMIT 1')
+            assert not errors and desc,(errors,desc);offset=2;types=[]
+            for _ in range(struct.unpack_from('!H',desc)[0]):
+                offset=desc.index(b'\0',offset)+1;types.append(struct.unpack_from('!I',desc,offset+6)[0]);offset+=18
+            assert types==[23]*len(parts),types
+            failed('SELECT EXTRACT(epoch FROM day) FROM business.date_values','0A000')
+            failed("SELECT pg_catalog.extract(CASE WHEN id=1 THEN 'year' ELSE 'month' END,day) FROM business.date_values",'0A000')
+            failed("PREPARE dynamic_part(text) AS SELECT pg_catalog.extract($1,day) FROM business.date_values",'0A000')
+            failed("SELECT date_part('year',day) FROM business.date_values",'0A000')
+            query('PREPARE date_argument(date) AS SELECT EXTRACT(year FROM $1) AS y FROM business.items WHERE id=1')
+            assert query("EXECUTE date_argument(DATE '2000-02-29')")==[['2000']]
+            assert query('EXECUTE date_argument(NULL)')==[[None]];query('DEALLOCATE date_argument')
+            rows,errors,_,_=client.query('SELECT id,EXTRACT(year FROM day) AS y FROM business.date_infinite ORDER BY id')
+            assert errors and not rows and 'finite DATE' in errors[0]['M'],(rows,errors)
+            rows,errors,_,_=client.query('SELECT id,EXTRACT(year FROM day) AS y FROM business.date_infinite ORDER BY id LIMIT 1')
+            assert errors and not rows and 'finite DATE' in errors[0]['M'],(rows,errors)
+            assert query('SELECT id,EXTRACT(year FROM day) AS y FROM business.date_infinite WHERE id IN (0,3) ORDER BY id')==[['0','2024'],['3',None]]
+            assert query('SELECT pg_catalog.extract(NULL::TEXT,day) AS y FROM business.date_infinite ORDER BY id')==[[None]]*6
+            assert query('SELECT id,EXTRACT(year FROM day) AS y,EXTRACT(isoyear FROM day) AS w FROM business.date_infinite WHERE id>=4 ORDER BY id')==[['4','-1','-2'],['5','-2','-2']]
+            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.date_values TO cspark_reader')
+            query('SET ROLE cspark_reader')
+            query('PREPARE date_acl AS SELECT EXTRACT(year FROM day) AS y FROM business.date_values WHERE id=4')
+            assert query('EXECUTE date_acl')==[['2000']];query('RESET ROLE')
+            query('REVOKE EXECUTE ON FUNCTION pg_catalog.extract(text,date) FROM PUBLIC')
+            query('SET ROLE cspark_reader')
+            for denied in ['SELECT EXTRACT(year FROM day) FROM business.date_values','EXECUTE date_acl']:
+                rows,errors,_,_=client.query(denied);assert not rows and errors and errors[0]['C']=='42501',(denied,rows,errors)
+            query('RESET ROLE')
+            query('GRANT EXECUTE ON FUNCTION pg_catalog.extract(text,date) TO PUBLIC');query('SET ROLE cspark_reader')
+            assert query('EXECUTE date_acl')==[['2000']];query('DEALLOCATE date_acl');query('RESET ROLE')
+            (root/'date-extract-acceptance.json').write_text(json.dumps({'queries':dates_queries,'fields':parts,'describe_oids':types,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'infinite_zero_delivery':True,'dynamic_field_rejected':True},indent=2)+'\n')
+            print('PASS DATE extraction, leap/ISO week boundaries, NULL/duplicates, combinations and finite/error/type guards',flush=True)
+            return
         if args.case=='top-k':
             top_queries=[
                 'SELECT id,label,active FROM business.items ORDER BY id DESC LIMIT 4 OFFSET 3',

@@ -171,3 +171,9 @@ MOD(SMALLINT_MIN,-1)仍应0，与固定DuckDB原始异常不同；SIGN/FLOOR/CEI
 VAR_SAMP/VAR_POP/STDDEV_POP与STDDEV_SAMP均将数值输入原生CAST DOUBLE，结果DOUBLE；VARIANCE/STDDEV为样本别名。PG整数/NUMERIC对应函数返回NUMERIC，而本引擎沿既有STDDEV_SAMP/Spark DOUBLE契约。空输入/全NULL为NULL，单个非NULL样本统计NULL、总体统计0；忽略NULL和重复袋语义不变，DISTINCT按完整组单参数域处理。大整数/DECIMAL转换DOUBLE会丢精度，不把PG精确NUMERIC统计作为已实现能力。
 
 沿固定DuckDB统计规则：多行NaN/Infinity或最终统计非有限通常报out of range，样本单行返回NULL、总体单行返回0（即使单值非有限）；不同于Spark CentralMomentAgg的NaN传播，不支持Spark legacy单行NaN开关。窗口/顺序可引入浮点误差；本批专项独立参照使用rel_tol=1e-9、abs_tol=1e-12，原始TPC-DS标准未改变。FILTER排除的错误参数不求值，未排除错误须在交付前失败。尚未承诺全部极值/消减误差界或跨线程浮点逐位一致。
+
+## v25 DATE 字段提取
+
+PG EXTRACT 的九个整数DATE字段转自有date_extract，返回INTEGER/OID23，而PG原函数返回NUMERIC；对照Spark GetDateField整数类型，Describe在规划前已固定。week/isoyear为ISO，dow周日0、isodow周一1；Spark dayofweek周日1是不同接口。year/isoyear保留PG无公元0年语义，原生天文年≤0减1，不能按同名函数声称完整Spark年编号一致。
+
+字段及日期任一NULL返回NULL；非有限DATE明确失败，源类型与原始SQL比较标准不变。DuckDB原生date_part对infinity可NULL，本引擎不静默采用。字段仅固定字面及NULL，动态字段/epoch/亚秒/时间戳/interval未开放，DATE_PART(text,date)的PG SQL→TIMESTAMP内联也未开放。普通用户函数与通用日期CAST门禁不变。

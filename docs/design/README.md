@@ -1253,3 +1253,11 @@ LocalNodeKind末尾追加LocalTopK=28，LocalPlan v24：任务输入上同一sor
 正确性：若一行被某分区前K剔除，该分区至少K行排序不劣于它，故该行不是获得某个合法全局前K所必需。对同序key采用同一方向/NULL规则，局部候选袋合并后再次全局排序、再OFFSET丢弃与LIMIT；不在每分区使用OFFSET，不做去重，不任意缩小K。键未定义全序时，SQL不保证并列行具体选中哪一条；不能承诺与旧计划同一并列代表。错误参数仍沿Worker发布前验收，不能让裁剪隐藏上游已要求求值的错误。
 
 无限Limit、K加法溢出、阈值外、非直接模式/Sort多消费者或已证明Single输入回退原Gather/Sort/Limit。暂不穿越Project/Filter/Join/Distinct推进Top-K，不跳过最终Sort，不迁移Spark的ordered-input快路径或内存堆实现；native LogicalOrder+LogicalLimit交DuckDB优化。原AQE行袋coalesce对含LocalTopK片段明确拒绝，未擅自合并候选域；其他AQE/恢复规则不变。共享计算/物化CTE仍暂缓，片段新节点不是开放CTE的依据。
+
+### DATE 字段提取 v25
+
+固定Spark [datetimeExpressions.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/datetimeExpressions.scala) 的GetDateField/Year/Month/DayOfMonth/Quarter/WeekOfYear/YearOfWeek使用DATE与INTEGER字段；PG17.4 date.c:extract_date有独立DATE重载。本批由PG pg_catalog.extract(text,date)（含EXTRACT的COERCE_SQL_SYNTAX）映射为自有date_extract标量，字段只准固定文本/字面NULL，支持year/month/day/quarter/doy/dow/isodow/week/isoyear，大小写不敏感。其他字段、动态/Param字段及非DATE输入拒绝。字段NULL与DATE NULL严格传播，结果INTEGER在Describe前固定；原PG NUMERIC结果的类型差异有记录。
+
+week/isoyear为ISO周及周所属年；dow周日0、isodow周一1，不能与Spark dayofweek周日1混同。年及ISO年保持PG无0年规则，原生结果≤0时减1，源DATE不改型。Worker原生date_part后检查转换INTEGER，严格NULL分支优先；非有限DATE报错，不接受DuckDB自动NULL代替PG YEAR Infinity。标量requires_acceptance=true，防后续Filter/Limit/TopK吞掉已要求求值的错误。原生函数来源为固定DuckDB [date_part.cpp](https://github.com/duckdb/duckdb/blob/v1.4.3/extension/core_functions/scalar/date/date_part.cpp)。
+
+ScalarContract最低LocalPlan v25，字段布局不变；既有adapter/master嵌套scalar版本提升、编解码/持久化沿用。PG拥有函数EXECUTE权限检查，EXTRACT在展开自有描述前检查原函数ACL，含cached Portal再次适配；不开放用户函数。PG date_part(text,date)是SQL别名并会先转TIMESTAMP，本批未展开该路径；时间戳/时区/interval、epoch/亚秒提取、通用函数/动态字段另定完整契约。

@@ -90,7 +90,7 @@ int main() {
         bool rejected = false;
         try { decode_local_plan(encoded + "trailing"); } catch (const std::exception &) { rejected = true; }
         require(rejected, "trailing wire data accepted");
-        auto version = encoded; version.replace(version.find(" 1"), 2, " 25"); rejected = false;
+        auto version = encoded; version.replace(version.find(" 1"), 2, " 26"); rejected = false;
         try { decode_local_plan(version); } catch (const std::exception &) { rejected = true; }
         require(rejected, "future wire version accepted");
         {
@@ -148,6 +148,21 @@ int main() {
                 bool bad=false;try{validate_local_plan(wrong);}catch(const std::exception &){bad=true;}require(bad,"malformed local TopK admitted");
             }
             top.nodes.back().limit=0;validate_local_plan(top);
+        }
+        {
+            auto literal=[](const std::string &text){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},text,0,{}});};
+            auto date=date_expression("2024-02-29");
+            for(const auto &part:{"year","month","day","quarter","doy","dow","isodow","week","isoyear","YEAR"}){
+                auto e=scalar_expression("date_extract",{literal(part),date});require(e->type==DataType{TypeKind::Integer} && !e->nullable && expression_requires_acceptance(e),"date extraction type/acceptance");
+                auto typed=plan;typed.version=25;typed.nodes[2].expressions={e};typed.nodes[2].schema={{91,"part",{TypeKind::Integer},false}};typed.nodes.erase(typed.nodes.begin());typed.outputs={{5,30,true}};
+                auto wire=encode_local_plan(typed);require(encode_local_plan(decode_local_plan(wire))==wire,"date extraction wire");
+                typed.version=24;bool bad=false;try{validate_local_plan(typed);}catch(const std::exception &){bad=true;}require(bad,"date extraction accepted by old version");
+            }
+            for(unsigned invalid=0;invalid<4;++invalid){bool bad=false;try{
+                auto field=invalid==0?literal("epoch"):invalid==1?integer_expression(1):invalid==2?column(0,ColumnField{17,"part",{TypeKind::Varchar},false}):literal("year");
+                scalar_expression("date_extract",{field,invalid==3?integer_expression(1):date});
+            }catch(const std::exception &){bad=true;}require(bad,"bad DATE extraction admitted");}
+            require(scalar_expression("date_extract",{null_expression({TypeKind::Varchar}),date})->nullable,"NULL date field not nullable");
         }
         {
             auto nested=plan;nested.version=4;auto &join=nested.nodes[2];join.kind=LocalNodeKind::NestedLoopJoin;join.predicate.reset();
