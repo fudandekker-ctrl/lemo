@@ -240,3 +240,7 @@ v16 增加 UPPER、LENGTH/CHAR_LENGTH、OCTET_LENGTH、BTRIM/LTRIM/RTRIM、REPLA
 ### LocalPlan v17 DISTINCT 聚合
 
 无新增 wire 字段；v3 起已有 distinct 位，v17 允许在 SUM/AVG/MIN/MAX 上使用。COUNT DISTINCT 仍可用 v3；其他 DISTINCT 旧版本拒绝。CountStar/STDDEV_SAMP DISTINCT 拒绝；窗口 DISTINCT 继续拒绝。master 生成完整组新片段时必须保留 v17；supports_partial_merge 对任意 distinct 返回 false。新功能的持久计划编码/解码保留版本，不宣称混合节点版本兼容。
+
+### LocalPlan v18 混合窗口
+
+每节点在 v12 grouping 两组列表之后、sort/limit 之前编码 `rankings <count> <LocalNodeKind...>`；v1—v17 不读写此段。非空列表只准入 WindowAggregate/WindowRows/WindowRange，仍须有至少一个聚合，所有项只能是 WindowRank/WindowDenseRank/WindowRowNumber。schema 依次为完整 child 前缀、aggregates 结果、rankings 的非空 BIGINT 结果。错误版本、宽度、类型、NULL性、节点或枚举必须在分发前拒绝；旧枚举编号不变。相同排序/分区传给一个 native LogicalWindow；持久计划保留 v18，不宣称混合版本升级或真实崩溃恢复已验证。

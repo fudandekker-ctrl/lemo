@@ -1181,3 +1181,13 @@ STDDEV_SAMP DISTINCT 暂不开放：既有 Worker 在统计前转 DOUBLE，对�
 FILTER 是聚合局部条件，不能变成输入关系 WHERE，否则会删除结果分组并影响同节点的其他聚合。固定 Spark 的 RewriteDistinctAggregates 保留不同聚合域及其条件；cspark 本批针对现有忽略 NULL 的单参数聚合，将 `F(x) FILTER (WHERE p)` 转为 `F(CASE WHEN p THEN x ELSE typed NULL END)`，`COUNT(*)` 转为 `COUNT(CASE WHEN p THEN 1 ELSE NULL END)`。这是 adapter 到既有 C++ 表达式的兼容降低，不宣称已移植 Spark 原生 AggregateExpression.filter 或 Expand 改写。Worker 执行原生 CASE，false/UNKNOWN 分支不计算 x；普通聚合的 partial/merge、DISTINCT 完整组与现有类型规则保持不变。过滤条件必须进入状态身份，不能把参数相同而 FILTER 不同的聚合合并。
 
 无新增公共节点、wire 字段或协议版本；已有协议能完整表达降低后的 CASE。BOOL 条件、类型化 NULL、空输入/空组、不同 FILTER/DISTINCT 域、HAVING/GroupingSets 与被过滤掉的错误参数必须验证。一般窗口 FILTER、ORDER BY 聚合、多参数及非确定性 UDF 尚未因此开放。
+
+### 同一 spec 的排名与聚合窗口（LocalPlan v18）
+
+固定 Spark 的 [WindowExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExec.scala) 在同一 partition/order 下计算多种窗口表达式/帧。仅将排名与聚合串成两个窗口并不能保证 ROWS 并列行中的 ROW_NUMBER 与累计值对应同一顺序。v18 在已有 WindowAggregate/WindowRows/WindowRange 节点上追加有界 window_rankings 列表，公开 schema 为原输入前缀、聚合结果、排名结果；adapter 的字段身份映射负责恢复 SQL 输出位置，不把 target 遍历顺序误作 native 输出顺序。
+
+Worker 把该节点全部表达式绑定进一个原生 LogicalWindow，排名使用其自身排名边界，聚合沿节点原 frame。固定 [DuckDB v1.4.3 plan_window.cpp](https://github.com/duckdb/duckdb/blob/v1.4.3/src/execution/physical_plan/plan_window.cpp) 按相同分区和排序前缀组织 native 窗口，BoundWindowExpression 的键兼容判断不依赖聚合帧。master 继续使用既有 GatherWindowAggregate 和完整输入校验，没有新调度或共享物化体系。
+
+准入仅包括 RANK/DENSE_RANK/ROW_NUMBER 与已有聚合，共用同一个 PG winref，以及已有完整分区或无偏移累计 ROWS/RANGE。排名输出沿现有 PG BIGINT 非空；无序/并列 ROW_NUMBER 不承诺按来源行固定编号，但同一 spec 的 ROWS 聚合与排名须观察相同次序。窗口 FILTER/DISTINCT、偏移/GROUPS/EXCLUDE 和其他排名函数仍不由此开放。旧版本片段拒绝额外排名列表，已有纯排名路径及 v1—v17 布局保持兼容。
+
+v18 转换补充：PG 可因等值过滤省略物理 Sort，而 WindowAgg 仍保留排序槽。adapter 只在输入槽沿明确 OUTER_VAR 映射可达、且原计划的普通 PG 等值条件把该键固定为常量（算子/类型及 collation 可核对）时接受缺失的排序属性；所有幸存行同键，方向/NULL顺序不改变 peers。没有推断任意等价类或默认非恒定排序。普通未证明的缺失属性仍拒绝。混合窗口的 rank runCondition 沿纯排名既有原则，在完整计算后应用上层条件；不把 PG 早停误作完整分区输入限制。

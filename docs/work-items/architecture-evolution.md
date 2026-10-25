@@ -502,3 +502,16 @@ resident 新 `--case rank-window` 开发通过，含 13 条合成 SQL、原始 Q
 本批聚焦5/5，41.73秒（pg_adapter、typed_execution、bound_plan、frontend、local_plan）；Worker执行代码未改，前一制品 worker_local_plan 证据复用。最终 resident 专项 `runs/pg-resident-i_3an5w6/aggregate-filter-acceptance.json` 单机双Worker/3分区通过：不同过滤条件同参数不串状态、false/UNKNOWN、空组保留、空全局输入、COUNT(*)、DISTINCT、多域、DECIMAL、STDDEV非空/单行NULL、HAVING/ROLLUP，及 ABS整数溢出参数/负长度substring被过滤时不计算、选中时报错。还覆盖前序 DISTINCT 组合与原始非空Q19/Q96。
 
 首轮 `runs/pg-resident-px6zh2rc` 的参考SQL在 DuckDB 解析负整数CAST时先发生越界，未到对应引擎断言；将此边界改为显式PG整数括号表达式与已知总和253，并通过后续专项。没有为此改变引擎语义或原始TPC-DS比较规则。未运行重型全仓、原始99条、真实多机、窗口FILTER及非确定性UDF。
+
+<a id="mixed-window-v18"></a>
+### 同 spec 混合窗口 v18
+
+基线 `7b567bd` 后续：现有 WindowAggregate/Rows/Range 增加 window_rankings 列表，允许 RANK/DENSE_RANK/ROW_NUMBER 与已有聚合共用同 spec。C++ 保存字段身份与类型，native 输出聚合在前、排名在后，最终 Project 恢复 SQL 次序；Worker 以一个 LogicalWindow 执行，避免两次窗口对并列行给出不一致 ROWS 次序。master 复用 GatherWindowAggregate 与完整输入约束，无新节点类、调度或共享物化。LocalPlan v18 有独立编解码和旧版本/错误字段/错误节点拒绝。
+
+本批真实专项发现并修复两类转换缺口：PG 等值常量条件消除 Sort 后，adapter 只允许通过实际槽映射和等值条件证明固定键，不臆测非恒定排序；混合窗口携带排名 runCondition 时，转换为完整窗口计算后的条件，包含隐藏字段收集。未读取原 Query 作为执行契约，也未扩大到任意 PG 等价类或外部参数固定性证明。
+
+最终聚焦 **7/7，57.53秒**（worker_local_plan、pg_adapter、typed_execution、bound_plan、frontend、task_protocol、local_plan）；typed_execution 增加多文件/重复/NULL/空输入的完整窗口混合 RANK/DENSE_RANK、持久计划 roundtrip 及篡改 Gather→Narrow 拒绝。协议覆盖 v17 拒绝、错误排名枚举、NULL性/类型/宽度和非窗口节点携带排名。
+
+最终 resident `runs/pg-resident-ezhts4jg/mixed-window-acceptance.json`：单机双 Worker、3 分区，10 条混合查询含完整分区、累计 ROWS/RANGE、NULL/空输入、交错输出字段、无序窗口、排名后置 OR/AND/单条件过滤、LIMIT 和恒定排序键 ASC/DESC；另对并列 ROWS 逐行验证 ROW_NUMBER=累计COUNT，SUM及RANK/DENSE_RANK与该次序对应。已有纯排名完整专项及原始非空 Q49 通过，setup 的原始非空 Q19/Q96 也通过。首轮排序门禁失败及后续后置条件门禁失败均为转换实现缺口，已修复并对最终制品复测；不是环境故障。
+
+未跑重型全仓或原始99条，不更新历史78/99与Q88延长累计79。窗口偏移/GROUPS/EXCLUDE、FILTER/DISTINCT、其他排名、分布窗口优化、物理多机/混合版本/崩溃重放仍未验证或开放。

@@ -217,17 +217,18 @@ class GraphAdapter {
         if(kind==LocalNodeKind::WindowRows || kind==LocalNodeKind::WindowRange || (!rank && op.orders))graph().version=std::max<uint32_t>(graph().version,10);
         if(rank)graph().version=std::max<uint32_t>(graph().version,9);
         for(uint32_t i=0;i<op.orders;++i)n.sort_keys.push_back({expression(op.order[i].expression,{child}),bool(op.order[i].descending),bool(op.order[i].nulls_first)});
-        auto fields=child.fields;std::vector<std::pair<std::string,LocalNodeKind>> rankings;
+        struct Ranking {std::string key;LocalNodeKind kind;ColumnField field;};
+        auto fields=child.fields;std::vector<Ranking> rankings;
         uint32_t next_field=0;for(const auto &f:n.schema)next_field=std::max(next_field,f.id);
         std::function<void(const CsparkPgExpr *)> collect=[&](const CsparkPgExpr *e){
             const auto key=signature(e);if(e->kind==CSPARK_PG_WINDOW){
                 if(fields.count(key))return;
                 require(e->relation==op.window_ref,"window scope mismatch");
                 const auto name=text(e->value);
-                if(rank){
-                    require((name=="rank" || name=="dense_rank" || name=="row_number") && !e->children,"unsupported ranking function");
-                    const auto id=++next_field;n.schema.push_back({id,"__rank"+std::to_string(id),{},false});
-                    rankings.emplace_back(key,name=="dense_rank"?LocalNodeKind::WindowDenseRank:name=="row_number"?LocalNodeKind::WindowRowNumber:LocalNodeKind::WindowRank);
+                if(name=="rank" || name=="dense_rank" || name=="row_number"){
+                    require(!e->children,"unsupported ranking function");
+                    const auto id=++next_field;
+                    rankings.push_back({key,name=="dense_rank"?LocalNodeKind::WindowDenseRank:name=="row_number"?LocalNodeKind::WindowRowNumber:LocalNodeKind::WindowRank,{id,"__rank"+std::to_string(id),{},false}});
                     if(name!="rank")graph().version=std::max<uint32_t>(graph().version,11);
                     fields.emplace(key,id);return;
                 }
@@ -245,16 +246,21 @@ class GraphAdapter {
             for(uint32_t i=0;i<e->children;++i)collect(e->args[i]);
         };
         for(uint32_t i=0;i<op.outputs;++i)collect(op.target[i].expression);
+        if(op.post_predicate)collect(op.post_predicate);
         require(rank?!rankings.empty():!n.aggregates.empty(),"window has no owned expressions");
         View result;
         if(rank){
             result=child;auto mapped=child.fields;
             for(size_t i=0;i<rankings.size();++i){
-                LocalPlanNode ranking;ranking.kind=rankings[i].second;ranking.children={result.node};ranking.schema=result.schema;
-                ranking.schema.push_back(n.schema[child.schema.size()+i]);ranking.expressions=n.expressions;ranking.sort_keys=n.sort_keys;
-                mapped.emplace(rankings[i].first,ranking.schema.back().id);result=append(std::move(ranking),mapped);
+                LocalPlanNode ranking;ranking.kind=rankings[i].kind;ranking.children={result.node};ranking.schema=result.schema;
+                ranking.schema.push_back(rankings[i].field);ranking.expressions=n.expressions;ranking.sort_keys=n.sort_keys;
+                mapped.emplace(rankings[i].key,ranking.schema.back().id);result=append(std::move(ranking),mapped);
             }
-        }else result=append(std::move(n),std::move(fields));
+        }else {
+            if(!rankings.empty())graph().version=std::max<uint32_t>(graph().version,18);
+            for(const auto &ranking:rankings){n.window_rankings.push_back(ranking.kind);n.schema.push_back(ranking.field);}
+            result=append(std::move(n),std::move(fields));
+        }
         if(op.post_predicate)result=filter(result,op.post_predicate);
         return project(op,{result});
     }
@@ -410,7 +416,7 @@ public:
                 const auto right=views_.at(op.child_ids[0]);require(right.schema.size()==1,"IN subquery output width");marks_.emplace(op.exec_param,std::make_pair(right,op.predicate));views_.emplace(op.id,right);continue;
             }
             auto kind=op.kind==CSPARK_PG_OP_SEMI_JOIN?LocalNodeKind::LeftSemiJoin:op.kind==CSPARK_PG_OP_SCALAR_SUBQUERY?LocalNodeKind::ScalarSubquery:op.kind==CSPARK_PG_OP_WINDOW_ROWS?LocalNodeKind::WindowRows:op.kind==CSPARK_PG_OP_WINDOW_RANGE?LocalNodeKind::WindowRange:op.kind==CSPARK_PG_OP_WINDOW_RANK?LocalNodeKind::WindowRank:op.kind==CSPARK_PG_OP_WINDOW_AGGREGATE?LocalNodeKind::WindowAggregate:op.kind==CSPARK_PG_OP_INTERSECT?LocalNodeKind::Intersect:op.kind==CSPARK_PG_OP_INTERSECT_ALL?LocalNodeKind::IntersectAll:op.kind==CSPARK_PG_OP_EXCEPT?LocalNodeKind::Except:op.kind==CSPARK_PG_OP_EXCEPT_ALL?LocalNodeKind::ExceptAll:op.kind==CSPARK_PG_OP_ANTI_JOIN?LocalNodeKind::LeftAntiJoin:op.kind==CSPARK_PG_OP_RIGHT_ANTI_JOIN?LocalNodeKind::RightAntiJoin:op.kind==CSPARK_PG_OP_LEFT_JOIN?LocalNodeKind::LeftJoin:op.kind==CSPARK_PG_OP_RIGHT_JOIN?LocalNodeKind::RightJoin:op.kind==CSPARK_PG_OP_FULL_JOIN?LocalNodeKind::FullJoin:static_cast<LocalNodeKind>(op.kind);std::vector<View> children;for(uint32_t j=0;j<op.children;++j){require(views_.count(op.child_ids[j]),"operator topology");children.push_back(views_.at(op.child_ids[j]));}
-            require(!op.post_predicate || kind==LocalNodeKind::WindowRank || kind==LocalNodeKind::LeftSemiJoin || kind==LocalNodeKind::LeftJoin || kind==LocalNodeKind::RightJoin || kind==LocalNodeKind::FullJoin || kind==LocalNodeKind::LeftAntiJoin || kind==LocalNodeKind::RightAntiJoin,"post-Join predicate on non-outer operator");
+            require(!op.post_predicate || is_window_node(kind) || kind==LocalNodeKind::LeftSemiJoin || kind==LocalNodeKind::LeftJoin || kind==LocalNodeKind::RightJoin || kind==LocalNodeKind::FullJoin || kind==LocalNodeKind::LeftAntiJoin || kind==LocalNodeKind::RightAntiJoin,"post predicate on unsupported operator");
             if(kind!=LocalNodeKind::ScalarSubquery)for(uint32_t side=0;side<children.size();++side)children[side]=attach_params(std::move(children[side]),op,side);
             View result;
             if(kind==LocalNodeKind::ScalarSubquery){

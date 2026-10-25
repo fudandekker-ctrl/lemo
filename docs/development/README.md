@@ -1,6 +1,6 @@
 # 开发进展
 
-更新日期：2026-10-25。当前批次从 `fdc9b32` 推进至运行时代码 `dc410a4`，按五个完整功能边界本地提交，未推送。架构仍为 PG → adapter → C++ 关系优化/分布式规划与执行/AQE → Worker/DuckDB；未更换职责、调度或 SQL/来源类型。标准设计是目标与契约，以下为当前实现和实际验证。
+更新日期：2026-10-25。原始 TPC-DS 续批从 `fdc9b32` 推进至验收运行时代码 `dc410a4`，按五个完整功能边界本地提交，未推送；后续文本、聚合及混合窗口增量见本页末。架构仍为 PG → adapter → C++ 关系优化/分布式规划与执行/AQE → Worker/DuckDB；未更换职责、调度或 SQL/来源类型。标准设计是目标与契约，以下为当前实现和实际验证。
 
 **最终原始验收：默认20秒，78/99精确一致（起点52/99，新增26、回退0），79条接受、20条边界拒绝，mismatch 0；唯一超时Q88。** 同制品Q88单独延长至180秒后68.53秒bag_equal，累计79条正确；默认条件仍为78/99。完整99条只运行一次；没有重型全仓CTest结论。[原始报告](../../runs/tpcds-continuation-final/report.json)、[汇总](../../runs/tpcds-continuation-validation/summary.json)、[Q88延长报告](../../runs/tpcds-continuation-q88-extended/report.json)、[本轮交付](../work-items/architecture-evolution.md#tpcds-continuation)。
 
@@ -16,7 +16,7 @@
 
 **继续暂缓的20条：Q1、Q2、Q4、Q11、Q14、Q23、Q24、Q27、Q30、Q31、Q36、Q39、Q47、Q57、Q59、Q64、Q74、Q75、Q81、Q95。** 每条实际停在CTE安全内联门禁，原始AST均可见重复引用；未修改SQL、加NOT MATERIALIZED或复制CTE绕过。详细[阻塞清单](../../runs/tpcds-continuation-validation/deferred-cte-cases.json)。首门禁仍可能遮住更深缺口，不能宣称99/99或这些case的后续能力已验证。
 
-仍有限制：不是通用Catalyst/子查询去关联实现；标量基数错误沿既有远端通道暂为XX000而非21000；共享计算/物化CTE、窗口偏移/GROUPS/EXCLUDE及同spec混合排名/聚合、通用UDF loader未开放。历史切片的较低通过数和“未实现”描述仅属于当时制品。
+仍有限制：不是通用Catalyst/子查询去关联实现；标量基数错误沿既有远端通道暂为XX000而非21000；共享计算/物化CTE、窗口偏移/GROUPS/EXCLUDE、通用UDF loader未开放。历史切片的较低通过数和“未实现”描述仅属于当时制品。
 
 ## 1. 当前状态
 
@@ -108,3 +108,5 @@ Spark 源码对照（`f63d1c2` 后续，仅文档）：已按固定 v4.0.1 commi
 LocalPlan v17 单参数 SUM/AVG/MIN/MAX DISTINCT 已完成，聚焦6/6（46.98秒）、真实resident多域/Join/HAVING/ROLLUP专项通过，见[本批记录](../work-items/architecture-evolution.md#distinct-aggregates-v17)。FILTER、多参数COUNT及统计DISTINCT继续列在能力矩阵，不计作已实现。
 
 聚合 FILTER 已沿 typed CASE 参数闭环，保持原分组与错误分支短路；聚焦5/5（41.73秒），真实resident含NULL、空组、DISTINCT、STDDEV、错误参数保护和HAVING/ROLLUP通过，见[记录](../work-items/architecture-evolution.md#aggregate-filter-case)。窗口FILTER/多参数COUNT/统计DISTINCT仍待补；前文“FILTER待补”仅为v17切片历史状态。
+
+LocalPlan v18 同spec混合排名与聚合窗口已完成，最终聚焦7/7（57.53秒）、真实resident含并列ROWS顺序一致性和排名后置条件专项通过，见[交付记录](../work-items/architecture-evolution.md#mixed-window-v18)。沿原Gather/native Window，偏移帧、窗口FILTER/DISTINCT及一般排序满足仍待补。

@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -373,6 +373,46 @@ def main():
         if args.case=='sql-continuation':
             print('PASS complete focused SQL continuation: grouping, scalar, correlation, IN and DECIMAL; original nonempty Q32/Q45/Q58/Q92',root);return
 
+        if args.case=='mixed-window':
+            mixed_queries=[
+                'SELECT id,rank() OVER w AS r,sum(price) OVER w AS s,dense_rank() OVER w AS d,count(*) OVER w AS n,row_number() OVER w AS rn FROM business.money WINDOW w AS (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) ORDER BY id',
+                'SELECT id,sum(id) OVER w AS s,rank() OVER w AS r,count(*) OVER w AS n,dense_rank() OVER w AS d FROM business.items WINDOW w AS (PARTITION BY active ORDER BY label NULLS FIRST) ORDER BY id',
+                'SELECT id,row_number() OVER w AS rn,sum(id) OVER w AS s,count(*) OVER w AS n,rank() OVER w AS r FROM business.items WINDOW w AS (PARTITION BY label ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) ORDER BY id',
+                'SELECT id,rank() OVER w AS r,avg(price) OVER w AS a,sum(price) OVER w AS s FROM business.money WINDOW w AS () ORDER BY id',
+                'SELECT id,sum(price) OVER w AS s,rank() OVER w AS r FROM business.money WHERE id=3 WINDOW w AS (ORDER BY id) ORDER BY id',
+                'SELECT id,sum(price) OVER w AS s,rank() OVER w AS r FROM business.money WHERE id<0 WINDOW w AS (ORDER BY id) ORDER BY id',
+                'SELECT id,r,s FROM (SELECT id,rank() OVER w AS r,sum(id) OVER w AS s FROM business.items WINDOW w AS (PARTITION BY active ORDER BY label NULLS FIRST)) t WHERE r<=2 OR s>100 ORDER BY id LIMIT 12',
+                'SELECT id,r,s FROM (SELECT id,rank() OVER w AS r,sum(id) OVER w AS s FROM business.items WINDOW w AS (PARTITION BY active ORDER BY label NULLS FIRST)) t WHERE r<=2 ORDER BY id',
+                'SELECT id,r,s FROM (SELECT id,row_number() OVER w AS r,sum(id) OVER w AS s FROM business.items WINDOW w AS (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)) t WHERE r<=4 AND s>=1 ORDER BY id',
+                'SELECT id,rank() OVER w AS r,sum(price) OVER w AS s FROM business.money WHERE id=3 WINDOW w AS (ORDER BY id DESC NULLS FIRST) ORDER BY id',
+            ]
+            for sql in mixed_queries:
+                expected=db.execute(sql.replace('business.money','money').replace('business.items',"read_parquet("+literal(typed)+")")).fetchall();actual=query(sql)
+                assert len(actual)==len(expected),(sql,actual,expected)
+                for observed,wanted in zip(actual,expected):
+                    for value,reference in zip(observed,wanted):
+                        if reference is None:assert value is None,(sql,value,reference)
+                        elif isinstance(reference,(int,float,Decimal)):assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
+                        else:assert value==str(reference),(sql,value,reference)
+            # Ties may choose any row order, but every function in the same
+            # ROWS spec must observe that one order. Check against returned rn.
+            tied="SELECT id,active,label,row_number() OVER w AS rn,count(*) OVER w AS n,sum(id) OVER w AS s,rank() OVER w AS r,dense_rank() OVER w AS d FROM business.items WINDOW w AS (PARTITION BY active ORDER BY label NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"
+            groups={}
+            for row in query(tied):groups.setdefault(row[1],[]).append(row)
+            assert sum(map(len,groups.values()))==23
+            for rows in groups.values():
+                total=0;previous=object();dense=0;rank=0
+                for index,row in enumerate(sorted(rows,key=lambda row:int(row[3])),1):
+                    total+=int(row[0])
+                    if row[2]!=previous:dense+=1;rank=index;previous=row[2]
+                    assert [int(value) for value in row[3:]]==[index,index,total,rank,dense],row
+            for sql in [
+                'SELECT rank() OVER w,sum(id) OVER w FROM business.items WINDOW w AS (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)',
+                'SELECT rank() OVER w,sum(id) FILTER(WHERE active) OVER w FROM business.items WINDOW w AS (ORDER BY id)',
+            ]:failed(sql,'0A000')
+            (root/'mixed-window-acceptance.json').write_text(json.dumps({'queries':mixed_queries,'tie_invariant_query':tied,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
+            print('PASS mixed windows including shared ROWS tie order, NULL/empty, pushed filters and LIMIT',flush=True)
+
         rank_queries=[
             'SELECT id,label,rank() OVER (ORDER BY label NULLS FIRST) AS r FROM business.items ORDER BY id',
             'SELECT id,rank() OVER (PARTITION BY active ORDER BY label DESC NULLS LAST,id DESC) AS r FROM business.items ORDER BY id',
@@ -411,10 +451,9 @@ def main():
                     assert (got is None if value is None else float(got)==value if isinstance(value,float) else got==(format(value,'f') if isinstance(value,Decimal) else str(value))),(sql,actual,expected)
         assert len(actual)==9 and {int(row[3]) for row in actual}=={1,3} and {int(row[4]) for row in actual}=={1,3},actual
         for sql in ['SELECT ntile(2) OVER (ORDER BY id) FROM business.money',
-                    'SELECT percent_rank() OVER (ORDER BY id) FROM business.money',
-                    'SELECT rank() OVER w,sum(price) OVER w FROM business.money WINDOW w AS (ORDER BY id)']:
+                    'SELECT percent_rank() OVER (ORDER BY id) FROM business.money']:
             failed(sql,'0A000')
-        if args.case=='rank-window':
+        if args.case in ('rank-window','mixed-window'):
             print('PASS focused resident rank: peer gaps, NULL/directions, multiple windows, pushed filters/OR/AND, nesting/LIMIT, original nonempty Q49',root);return
 
         window_queries=[

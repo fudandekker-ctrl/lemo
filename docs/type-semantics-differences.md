@@ -137,3 +137,7 @@ SUM/AVG/MIN/MAX DISTINCT 接单个现有类型表达式，NULL 不作为非空�
 ## 聚合 FILTER 增量
 
 现有单参数 SUM/COUNT/MIN/MAX/AVG/STDDEV_SAMP 与 COUNT(*) 支持 FILTER；DISTINCT 沿 v17 的函数范围。条件为 false 或 NULL 的行不贡献值，也不计算该聚合的参数；但该行仍属于原分组。过滤后空组 COUNT 为0、其他聚合为NULL。不同聚合条件互不影响，COUNT(*) 不依赖任意来源列的 NULL。窗口 FILTER、ORDER BY 聚合及 STDDEV_SAMP DISTINCT 仍拒绝。用 typed CASE 降低，所有可接受表达式仍属于既有确定性白名单。
+
+## v18 混合窗口
+
+同一 spec 的已有排名与聚合可混合；RANK/DENSE_RANK 仍按排序元组判断 peers，ROW_NUMBER 为非空 BIGINT。同一个 ROWS spec 的 ROW_NUMBER、COUNT(*) 累计与 SUM 等须观察同一并列行次序；该次序本身不保证按来源行固定。RANGE 会包括整个 peer 组，完整分区聚合仍逐行输出同一分区结果。NULL 分区、NULL排序、空输入、全NULL值沿各既有算子语义。v11 对混合spec拒绝的记录仅为历史限制；偏移/GROUPS/EXCLUDE、窗口FILTER/DISTINCT及其他排名仍拒绝。

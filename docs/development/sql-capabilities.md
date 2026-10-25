@@ -24,7 +24,7 @@
 | DISTINCT、UNION、INTERSECT/EXCEPT ALL/DISTINCT | optimizer/ReplaceOperators.scala | 已有关系节点及完整输入执行 | resident set-operations；多列 NULL/重复和表达式组合继续扩展 |
 | 全局 Sort、Limit/Offset | plans/physical/partitioning.scala；Spark SQL execution/SortExec.scala | Gather 单任务，方向/NULL 明确 | typed_execution、resident；分布 TopN、局部/全局顺序满足尚待补 |
 | Inner/Outer/Anti/Semi/Mark、非等值 Nested Loop | expressions/predicates.scala；Spark SQL execution/joins/ | 有界已实现，Mark 保留三值逻辑，Nested Loop 右广播 | typed_execution 与 resident 各专项；一般多键分布选择、代价规则仍待演进 |
-| 排名及聚合窗口 | expressions/windowExpressions.scala | v7–11 完整分区与无偏移累计，排名同 spec 多输出 | resident window/rank/cumulative；同 spec 排名+聚合、偏移/GROUPS/EXCLUDE 待补 |
+| 排名及聚合窗口 | expressions/windowExpressions.scala | v7–11 完整分区与无偏移累计，v18 同spec排名与聚合共用native Window | resident window/rank/cumulative；v18 同 spec 排名+聚合[聚焦7/7与resident通过](../work-items/architecture-evolution.md#mixed-window-v18)；偏移/GROUPS/EXCLUDE 待补 |
 | 标量、关联聚合、EXISTS/IN/NOT IN | optimizer/subquery.scala (PullupCorrelatedPredicates) | v13–15 有界转换；标量多行报错 | resident sql-continuation；一般 Apply/跨子节点表达式尚未开放 |
 | SQL 表达式 UDF | analysis/FunctionResolution.scala、analysis/SQLFunctionExpression.scala | 未开放一般注册契约；不能把 PG 任意 FuncExpr 直送 DuckDB | 已形成[源码对照和最小契约设计](../design/README.md#udf-contract-next)，运行时尚未实现 |
 | 原生 UDF | expressions/ScalaUDF.scala、analysis/FunctionRegistry.scala | 未开放 loader；目标是迁移相应契约到 C++ | 注册名/版本、入出类型、NULL、确定性、有错误执行及 Worker 分发待明确 |
@@ -35,7 +35,7 @@
 
 1. 文本函数 v16：schema/版本/错误及真实 resident 组合验证已完成，见[交付记录](../work-items/architecture-evolution.md#text-functions-v16)。
 2. 聚合增量：v17 单参数 SUM/AVG/MIN/MAX DISTINCT 已通过聚焦6/6与resident组合专项；现有聚合 FILTER 也已闭环；distinct 多参数与统计去重域继续核对 Spark 改写，不以 DuckDB 能算替代 master 契约。
-3. 窗口组合及偏移帧：先明确排序、peer、边界、NULL、空帧与完整输入要求，再推进。
+3. 窗口组合及偏移帧：v18 同spec混合排名与聚合已闭环；先明确排序、peer、边界、NULL、空帧与完整输入要求，再推进。
 4. 逐类型补齐与常用数学/日期函数：每个类型覆盖全链路；不批量放行未知函数。
 5. 分布 Sort/TopN、多键 Join 与属性满足：必须有分区/排序正确性证明，保持 Dataset/RDD/AQE 职责。
 6. UDF：先交付固定源码与 cspark 最小契约设计，再沿已有表达式及执行通路实现；如需改变架构职责、语义或调度，先讨论。

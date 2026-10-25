@@ -59,6 +59,8 @@ struct LocalPlanNode {
     std::vector<LocalSortKey> sort_keys;
     std::optional<uint64_t> limit;
     uint64_t offset = 0;
+    // v18: ranking outputs follow aggregate outputs in one native window.
+    std::vector<LocalNodeKind> window_rankings;
 };
 struct LocalOutputPort {
     uint32_t id = 0;

@@ -326,8 +326,9 @@ int main() {
         }
         {
             const auto left=root/"set-left.parquet",empty=root/"set-empty.parquet";
-            for(unsigned partition=0;partition<3;++partition)for(bool no_rows:{false,true})for(bool average:{false,true}){
-                auto bound=relational_window_fixture(partition,average);const auto schema=bound.graph->sources.front().definition.schema;
+            for(unsigned partition=0;partition<3;++partition)for(bool no_rows:{false,true})for(unsigned mode=0;mode<3;++mode){
+                const bool average=mode>0;auto bound=relational_window_fixture(partition,average);const auto schema=bound.graph->sources.front().definition.schema;
+                if(mode==2){auto &graph=bound.graph->operators;graph.version=18;auto &node=graph.nodes.back();node.window_rankings={LocalNodeKind::WindowRank,LocalNodeKind::WindowDenseRank};node.schema.push_back({10,"rank",{},false});node.schema.push_back({11,"dense",{},false});}
                 const auto file=no_rows?empty:left;ScanPlanningOptions scan;scan.max_partition_bytes=1;
                 auto compiled=compile_bound_graph(bound,{{"left",TableDefinition({file,file,file},schema)}},3,JoinStrategy::Auto,scan);
                 require(compiled.bindings.back().decision.implementation==RelationalImplementation::GatherWindowAggregate && compiled.bindings.back().input_fields.size()==3,"window distribution/direct field mapping");
@@ -335,10 +336,10 @@ int main() {
                 auto malformed=compiled.plan;bool changed=false,rejected=false;
                 for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && port.kind==PartitionReadKind::Gather){port.kind=PartitionReadKind::Narrow;changed=true;}
                 try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}require(changed && rejected,"window accepted incomplete partitions");
-                NetworkCoordinator coordinator(root/("window-"+std::to_string(partition)+"-"+std::to_string(no_rows)+"-"+std::to_string(average)),{server.endpoint()});
+                NetworkCoordinator coordinator(root/("window-"+std::to_string(partition)+"-"+std::to_string(no_rows)+"-"+std::to_string(mode)),{server.endpoint()});
                 const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
                 const std::string over=partition==0?"()":partition==1?"(PARTITION BY k)":"(PARTITION BY k,d)";
-                const auto expected="SELECT *,sum(v) OVER "+over+",count(v) OVER "+over+",count(*) OVER "+over+",min(d) OVER "+over+",max(k) OVER "+over+(average?",avg(v) OVER "+over:"")+" FROM read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+","+sql_string(file.string())+"])";
+                const auto expected="SELECT *,sum(v) OVER "+over+",count(v) OVER "+over+",count(*) OVER "+over+",min(d) OVER "+over+",max(k) OVER "+over+(average?",avg(v) OVER "+over:"")+(mode==2?",rank() OVER "+over+",dense_rank() OVER "+over:"")+" FROM read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+","+sql_string(file.string())+"])";
                 require(db.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"window whole partition/NULL/duplicate/empty bag mismatch");
             }
         }

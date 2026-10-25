@@ -746,7 +746,7 @@ static bool window_shape(Node *node,void *opaque) {
 }
 static bool rank_window(List *targets,Index ref) {
     WindowShape shape={ref,false,false};window_shape((Node *)targets,&shape);
-    if(shape.rank && shape.other)cspark_pg_unsupported("mixed rank and aggregate window unsupported");return shape.rank;
+    return shape.rank && !shape.other;
 }
 static void rank_frame(int options,Node *start,Node *end) {
     if(start || end || (options&FRAMEOPTION_EXCLUSION) || !(options&FRAMEOPTION_START_UNBOUNDED_PRECEDING) ||
@@ -869,6 +869,34 @@ static void graph_order_requirement(GraphBuild *build,const char *metadata,Plan 
         if((field->type==1 && (!field->precision || field->precision>38 || field->scale>field->precision)) || (field->type!=1 && (field->precision || field->scale)))cspark_pg_unsupported("cached result type");
     }
     if(*cursor)cspark_pg_unsupported("trailing ordering metadata");
+}
+/* A removed physical Sort is harmless when every surviving key is one
+ * constant. Follow represented outer slots only; do not infer from Join or
+ * an unrepresented planner equivalence class. */
+static bool fixed_window_key(Plan *plan,Node *key,Oid equality,Oid collation,int depth) {
+    ListCell *cell;
+    if(!key || !plan || depth>=64)return false;
+    if(IsA(key,Const))return true;
+    if(!IsA(key,Var))return false;
+    {Var *var=(Var *)key;
+        if(var->varno==OUTER_VAR && outerPlan(plan)){
+            TargetEntry *target=get_tle_by_resno(outerPlan(plan)->targetlist,var->varattno);
+            return target && fixed_window_key(outerPlan(plan),(Node *)target->expr,equality,collation,depth+1);
+        }
+    }
+    foreach(cell,plan->qual){Node *qual=lfirst(cell);
+        if(IsA(qual,OpExpr)){OpExpr *op=(OpExpr *)qual;char *name=get_opname(op->opno);Node *other=NULL;
+            if(list_length(op->args)!=2 || !name || strcmp(name,"=") || op->inputcollid!=collation ||
+               get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE)continue;
+            if(equal(key,linitial(op->args)))other=lsecond(op->args);
+            else if(equal(key,lsecond(op->args)))other=linitial(op->args);
+            if(other && IsA(other,Const)){
+                Oid type=exprType(key),literal=exprType(other);
+                if(op->opno==equality || ((type==INT4OID || type==INT8OID) && (literal==INT4OID || literal==INT8OID)))return true;
+            }
+        }
+    }
+    return false;
 }
 static uint64 graph_bound(Node *node,PlanContext *context,bool *present) {
     CsparkPgExpr *e;int64 value;
@@ -1026,9 +1054,10 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
         }
     }else if(IsA(plan,WindowAgg)) {
         WindowAgg *window=(WindowAgg *)plan;const CsparkPgExpr **groups;
-        const bool rank=rank_window(plan->targetlist,window->winref);
+        const bool rank=rank_window(plan->targetlist,window->winref);WindowShape shape={window->winref,false,false};
+        window_shape((Node *)plan->targetlist,&shape);
         if(rank)rank_frame(window->frameOptions,window->startOffset,window->endOffset);
-        if(op.children!=1 || (!rank && (plan->qual || window->runCondition)) || window->partNumCols>10000 || window->ordNumCols>10000)cspark_pg_unsupported("unsupported window operator conditions");
+        if(op.children!=1 || (!shape.rank && (plan->qual || window->runCondition)) || window->partNumCols>10000 || window->ordNumCols>10000)cspark_pg_unsupported("unsupported window operator conditions");
         op.kind=rank?CSPARK_PG_OP_WINDOW_RANK:aggregate_window_frame(window->frameOptions,window->ordNumCols!=0,window->startOffset,window->endOffset);op.window_ref=window->winref;op.groups=window->partNumCols;
         {
             CsparkPgOrder *keys=palloc0(sizeof(*keys)*window->ordNumCols);op.orders=window->ordNumCols;op.order=keys;
@@ -1039,13 +1068,14 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
                     }
                 }
                 if(!found){TargetEntry *key=get_tle_by_resno(outerPlan(plan)->targetlist,window->ordColIdx[i]);
-                    if(!key || !IsA(key->expr,Const))cspark_pg_unsupported("window lacks PG ordering property");
+                    if(!key || !fixed_window_key(outerPlan(plan),(Node *)key->expr,window->ordOperators[i],window->ordCollations[i],0))
+                        cspark_pg_unsupported("window lacks PG ordering property");
                 }
                 keys[i].expression=child_slot(outerPlan(plan),window->ordColIdx[i]);
             }
 
         }
-        if(rank){
+        if(shape.rank){
             /* Lower WindowAgg run conditions are execution optimizations.
              * PG preserves them in topWindow qual. Compute all ranks first. */
             op.post_predicate=op.predicate;op.predicate=NULL;

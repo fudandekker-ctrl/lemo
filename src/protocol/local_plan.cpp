@@ -14,7 +14,7 @@ void require(bool ok, const char *message) {
 bool numeric(DataType type) {
     return type.kind == TypeKind::Double || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
 }
-void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=17) {
+void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=18) {
     require(e && depth < 64, "missing/deep expression");
     type_sql(e->type);
     require(e->qualifier.empty(), "SQL qualifier in local expression");
@@ -175,7 +175,7 @@ std::optional<std::pair<Expression,Expression>> equi_join_keys(const Expression 
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 17, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 18, "unsupported version");
     require(!plan.inputs.empty() && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -198,6 +198,7 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
         std::vector<const Schema *> inputs;
         for (auto child : node.children) { visit(child, depth + 1); inputs.push_back(&nodes.at(child)->schema); }
         const auto contract=operator_contract(node.kind);
+        require(node.window_rankings.empty() || (plan.version>=18 && is_window_node(node.kind) && !is_ranking_node(node.kind)),"mixed rankings require v18 aggregate window");
         const bool set_operation=node.kind==LocalNodeKind::Intersect || node.kind==LocalNodeKind::IntersectAll || node.kind==LocalNodeKind::Except || node.kind==LocalNodeKind::ExceptAll;
         require(!set_operation || plan.version>=6,"set operation requires v6");
         const bool outer=node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin;
@@ -274,13 +275,18 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
             case LocalNodeKind::WindowAggregate:
                 for(const auto &key:node.sort_keys)expression(key.expression,inputs,0,plan.version);
                 require(plan.version>=7 && !node.predicate && !node.aggregates.empty() &&
-                    node.schema.size()==inputs[0]->size()+node.aggregates.size(),"whole-partition window contract");
+                    node.schema.size()==inputs[0]->size()+node.aggregates.size()+node.window_rankings.size(),"whole-partition window contract");
                 require(std::equal(inputs[0]->begin(),inputs[0]->end(),node.schema.begin()),"window must retain child fields");
                 for(size_t i=0;i<node.aggregates.size();++i){
                     const auto &a=node.aggregates[i];
                     require(a.kind!=LocalAggregateKind::Average || plan.version>=8,"window AVG requires v8");
                     require(!a.distinct && ((plan.version>=10 && a.kind==LocalAggregateKind::StddevSamp) || a.kind==LocalAggregateKind::Average || a.kind==LocalAggregateKind::Sum || a.kind==LocalAggregateKind::Count || a.kind==LocalAggregateKind::CountStar || a.kind==LocalAggregateKind::Min || a.kind==LocalAggregateKind::Max),"unsupported window aggregate");
                     aggregate_result(node.schema[inputs[0]->size()+i],a,inputs,plan.version);
+                }
+                for(size_t i=0;i<node.window_rankings.size();++i){
+                    require(is_ranking_node(node.window_rankings[i]),"invalid mixed ranking kind");
+                    const auto &field=node.schema[inputs[0]->size()+node.aggregates.size()+i];
+                    require(field.type==DataType{} && !field.nullable,"mixed ranking output schema");
                 }
                 break;
             case LocalNodeKind::LeftMarkJoin:

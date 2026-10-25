@@ -90,7 +90,7 @@ int main() {
         bool rejected = false;
         try { decode_local_plan(encoded + "trailing"); } catch (const std::exception &) { rejected = true; }
         require(rejected, "trailing wire data accepted");
-        auto version = encoded; version.replace(version.find(" 1"), 2, " 18"); rejected = false;
+        auto version = encoded; version.replace(version.find(" 1"), 2, " 19"); rejected = false;
         try { decode_local_plan(version); } catch (const std::exception &) { rejected = true; }
         require(rejected, "future wire version accepted");
         {
@@ -267,6 +267,25 @@ int main() {
             distinct.version=16;bool rejected=false;try{validate_local_plan(distinct);}catch(const std::exception &){rejected=true;}require(rejected,"v16 accepted extended DISTINCT");
             distinct.version=17;distinct.nodes.back().aggregates[0]={LocalAggregateKind::CountStar,{},true};rejected=false;
             try{validate_local_plan(distinct);}catch(const std::exception &){rejected=true;}require(rejected,"DISTINCT star accepted");
+        }
+        {
+            Schema source{{1,"v",{TypeKind::Integer},true}};LocalPlan mixed;mixed.version=18;mixed.inputs={{0,source}};
+            LocalPlanNode input;input.id=1;input.schema=source;
+            LocalPlanNode window;window.id=2;window.kind=LocalNodeKind::WindowRows;window.children={1};window.schema=source;
+            window.schema.push_back({2,"count",{},false});window.aggregates={{LocalAggregateKind::CountStar,{}}};
+            window.sort_keys={{column(0,source[0]),false,true}};
+            window.window_rankings={LocalNodeKind::WindowRank,LocalNodeKind::WindowDenseRank,LocalNodeKind::WindowRowNumber};
+            for(uint32_t i=0;i<3;++i)window.schema.push_back({i+3,"rank"+std::to_string(i),{},false});
+            mixed.nodes={input,window};mixed.outputs={{0,2,true}};
+            auto wire=encode_local_plan(mixed);require(encode_local_plan(decode_local_plan(wire))==wire,"mixed window wire roundtrip");
+            auto bad=[&](LocalPlan invalid){bool rejected=false;try{validate_local_plan(invalid);}catch(const std::exception &){rejected=true;}require(rejected,"malformed mixed window accepted");};
+            auto invalid=mixed;invalid.version=17;bad(invalid);
+            invalid=mixed;invalid.nodes.back().window_rankings[0]=LocalNodeKind::Aggregate;bad(invalid);
+            invalid=mixed;invalid.nodes.back().schema.back().nullable=true;bad(invalid);
+            invalid=mixed;invalid.nodes.back().schema.back().type={TypeKind::Integer};bad(invalid);
+            invalid=mixed;invalid.nodes.front().window_rankings={LocalNodeKind::WindowRank};bad(invalid);
+            invalid=mixed;invalid.nodes.back().aggregates.clear();bad(invalid);
+            invalid=mixed;invalid.nodes.back().schema.pop_back();bad(invalid);
         }
         std::cout << "PASS typed multi-input/output graph, schema, fields, cycles, arity, versioned wire\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }

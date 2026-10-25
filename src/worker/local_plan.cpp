@@ -334,6 +334,15 @@ private:
                     key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
                 window->expressions.push_back(std::move(value));
             }
+            for(auto kind:node.window_rankings){
+                auto value=d::make_uniq<d::BoundWindowExpression>(kind==LocalNodeKind::WindowDenseRank?d::ExpressionType::WINDOW_RANK_DENSE:
+                    kind==LocalNodeKind::WindowRowNumber?d::ExpressionType::WINDOW_ROW_NUMBER:d::ExpressionType::WINDOW_RANK,d::LogicalType::BIGINT,nullptr,nullptr);
+                value->start=d::WindowBoundary::UNBOUNDED_PRECEDING;value->end=d::WindowBoundary::CURRENT_ROW_ROWS;
+                for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
+                for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
+                    key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
+                window->expressions.push_back(std::move(value));
+            }
             window->children.push_back(std::move(children[0].root));root=std::move(window);
         } else if(node.kind==LocalNodeKind::ScalarSubquery) {
             // COUNT includes NULL rows. FIRST preserves a single NULL, and an
