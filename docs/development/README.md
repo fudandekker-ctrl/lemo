@@ -1,6 +1,6 @@
 # 开发进展
 
-更新日期：2026-10-25。原始 TPC-DS 续批从 `fdc9b32` 推进至验收运行时代码 `dc410a4`，按五个完整功能边界本地提交，未推送；后续文本、聚合及混合窗口增量见本页末。架构仍为 PG → adapter → C++ 关系优化/分布式规划与执行/AQE → Worker/DuckDB；未更换职责、调度或 SQL/来源类型。标准设计是目标与契约，以下为当前实现和实际验证。
+更新日期：2026-10-25。原始 TPC-DS 续批从 `fdc9b32` 推进至验收运行时代码 `dc410a4`，按五个完整功能边界本地提交，未推送；后续能力增量见本页末。架构仍为 PG → adapter → C++ 关系优化/分布式规划与执行/AQE → Worker/DuckDB；未更换职责、调度或 SQL/来源类型。标准设计是目标与契约，以下为当前实现和实际验证。
 
 **最终原始验收：默认20秒，78/99精确一致（起点52/99，新增26、回退0），79条接受、20条边界拒绝，mismatch 0；唯一超时Q88。** 同制品Q88单独延长至180秒后68.53秒bag_equal，累计79条正确；默认条件仍为78/99。完整99条只运行一次；没有重型全仓CTest结论。[原始报告](../../runs/tpcds-continuation-final/report.json)、[汇总](../../runs/tpcds-continuation-validation/summary.json)、[Q88延长报告](../../runs/tpcds-continuation-q88-extended/report.json)、[本轮交付](../work-items/architecture-evolution.md#tpcds-continuation)。
 
@@ -114,3 +114,5 @@ LocalPlan v18 同spec混合排名与聚合窗口已完成，最终聚焦7/7（57
 LocalPlan v19 ROWS显式移动帧已完成，最终聚焦7/7（46.21秒）与窗口合并resident专项通过，含BIGINT极值、预编译参数和空帧；见[记录](../work-items/architecture-evolution.md#rows-frame-v19)。RANGE值偏移、纯排名偏移、GROUPS/EXCLUDE、窗口FILTER/DISTINCT仍拒绝。私有COUNT只用于任务内FOLLOWING溢出归一，不开放共享计算。
 
 LocalPlan v20 常用数值标量已完成：FLOOR、CEIL/CEILING、TRUNC、SIGN、MOD及%，聚焦7/7（55.61秒），最后PG动态scale门禁的frontend复测1/1（5.91秒），最终resident组合/Describe/错误零交付通过；见[记录](../work-items/architecture-evolution.md#numeric-functions-v20)。动态DECIMAL TRUNC scale及其他数学/新类型仍在矩阵中。
+
+LocalPlan v21 SMALLINT纵向类型已完成，受影响范围11/11（72.13秒），最终resident含OID21/二进制参数与结果、溢出零交付、GROUP/ROLLUP/Join/窗口/集合通过，见[记录](../work-items/architecture-evolution.md#smallint-v21)。Parquet保持16位来源；Iceberg无对应类型而拒绝，其他新类型未自动开放。

@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -121,10 +121,13 @@ def main():
         floating_file=root/'floating.parquet'
         db.execute('CREATE TABLE floating AS SELECT v AS value FROM (VALUES (1.5::DOUBLE),(-2.5::DOUBLE),(NULL::DOUBLE)) t(v)')
         db.execute('COPY floating TO '+literal(floating_file)+' (FORMAT PARQUET)')
+        small_file=root/'small_numbers.parquet'
+        db.execute('CREATE TABLE small_numbers AS SELECT id::INTEGER AS id,v::SMALLINT AS value FROM (VALUES (0,-32768),(1,32767),(2,1),(3,1),(4,0),(5,-1),(6,NULL),(7,2),(8,32767)) t(id,v)')
+        db.execute('COPY small_numbers TO '+literal(small_file)+' (FORMAT PARQUET)')
         money_overflow=root/'money-overflow.parquet'
         db.execute('COPY (SELECT * FROM money WHERE id=1 UNION ALL SELECT * FROM money WHERE id=1) TO '+literal(money_overflow)+' (FORMAT PARQUET)')
         master_args=[binary,'coordinator-serve','127.0.0.1:0',root/'master','--table','orders='+str(file),'--table','items='+str(typed),'--table','money='+str(money),'--table','money_overflow='+str(money_overflow),'--frontend-role',getpass.getuser(),'--frontend-role','cspark_reader','--consumer-lease-ms','2500']
-        master_args.extend(['--table','floating='+str(floating_file)])
+        master_args.extend(['--table','floating='+str(floating_file),'--table','small_numbers='+str(small_file)])
         for name in extra_tables:
             path=root/(name+'.parquet');db.execute('COPY '+name+' TO '+literal(path)+' (FORMAT PARQUET)')
             master_args.extend(['--table',name+'='+str(path)])
@@ -143,7 +146,7 @@ def main():
         run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','orders','--source','orders'])
         run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','items','--source','items'])
         run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','money','--source','money'])
-        for name in extra_tables+['money_overflow','floating']:
+        for name in extra_tables+['money_overflow','floating','small_numbers']:
             run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation',name,'--source',name])
         def failed(sql,state):
             rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']==state,(sql,errors,rows)
@@ -373,6 +376,68 @@ def main():
         if args.case=='sql-continuation':
             print('PASS complete focused SQL continuation: grouping, scalar, correlation, IN and DECIMAL; original nonempty Q32/Q45/Q58/Q92',root);return
 
+        if args.case=='smallint':
+            small_queries=[
+                'SELECT id,value,CAST(value AS INTEGER) AS i,CAST(value AS BIGINT) AS b,CAST(value AS NUMERIC) AS d FROM business.small_numbers ORDER BY id',
+                'SELECT MIN(value) AS lo,MAX(value) AS hi,SUM(value) AS s,AVG(value) AS a,COUNT(DISTINCT value) AS n FROM business.small_numbers',
+                'SELECT value,COUNT(*) AS n,SUM(value) AS s FROM business.small_numbers GROUP BY value ORDER BY value NULLS FIRST',
+                'SELECT DISTINCT value FROM business.small_numbers ORDER BY value NULLS LAST LIMIT 7',
+                'SELECT value FROM business.small_numbers UNION ALL SELECT CAST(id AS INTEGER) AS value FROM business.items ORDER BY value NULLS FIRST',
+                'SELECT value FROM business.small_numbers INTERSECT SELECT value FROM business.small_numbers',
+                'SELECT a.id AS a,b.id AS b FROM business.small_numbers a JOIN business.items b ON a.value=b.id ORDER BY a.id,b.id',
+                'SELECT id,COALESCE(value,CAST(0 AS SMALLINT)) AS c,CASE WHEN id<4 THEN value ELSE CAST(0 AS SMALLINT) END AS k FROM business.small_numbers ORDER BY id',
+                'SELECT id,MOD(value,CAST(-1 AS SMALLINT)) AS m,SIGN(value) AS s FROM business.small_numbers ORDER BY id',
+                'SELECT id,MIN(value) OVER w AS lo,MAX(value) OVER w AS hi,COUNT(value) OVER w AS n,ROW_NUMBER() OVER w AS rn FROM business.small_numbers WINDOW w AS (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) ORDER BY id',
+                'SELECT id,value+CAST(1 AS SMALLINT) AS added FROM business.small_numbers WHERE id<>1 AND id<>8 ORDER BY id',
+                'SELECT id,value+1 AS wide_added FROM business.small_numbers ORDER BY id',
+                'SELECT id,MIN(value) OVER w AS lo,RANK() OVER w AS r FROM business.small_numbers WHERE value=1 WINDOW w AS (ORDER BY value) ORDER BY id',
+                'SELECT value,COUNT(*) AS n,GROUPING(value) AS g FROM business.small_numbers GROUP BY ROLLUP(value) ORDER BY g,value NULLS FIRST',
+            ]
+            for sql in small_queries:
+                oracle=sql.replace('business.small_numbers','small_numbers').replace('business.items',"read_parquet("+literal(typed)+")")
+                if 'AS wide_added' in sql:oracle=oracle.replace('value+1','value+CAST(1 AS INTEGER)')
+                oracle=oracle.replace('MOD(value,CAST(-1 AS SMALLINT))','CASE WHEN value IS NULL THEN NULL ELSE CAST(0 AS SMALLINT) END')
+                expected=db.execute(oracle).fetchall();actual=query(sql)
+                assert len(actual)==len(expected),(sql,actual,expected)
+                # INTERSECT order is unspecified; compare its exact bag.
+                normal=lambda rows:[tuple(None if v is None else Decimal(str(v)) for v in row) for row in rows]
+                if 'INTERSECT' in sql:assert Counter(normal(actual))==Counter(normal(expected)),(sql,actual,expected)
+                else:assert normal(actual)==normal(expected),(sql,actual,expected)
+            assert query('SELECT SUM(ABS(value)) FILTER(WHERE value<>-32768) AS total FROM business.small_numbers')==[['65539']]
+            for sql in ['SELECT CAST(id+32768 AS SMALLINT) FROM business.items','SELECT ABS(value) FROM business.small_numbers','SELECT value+CAST(1 AS SMALLINT) FROM business.small_numbers']:
+                rows,errors,_,_=client.query(sql);assert not rows and errors,(sql,rows,errors)
+            rows,errors,desc,_=client.query('SELECT value AS s,MIN(value) OVER () AS lo,MAX(value) OVER () AS hi FROM business.small_numbers LIMIT 1');assert not errors,errors
+            offset=2;types=[]
+            for _ in range(struct.unpack_from('!H',desc)[0]):
+                offset=desc.index(b'\0',offset)+1;types.append(struct.unpack_from('!I',desc,offset+6)[0]);offset+=18
+            assert types==[21,21,21],types
+            query('ALTER FOREIGN TABLE business.small_numbers ALTER COLUMN value TYPE INTEGER')
+            failed('SELECT value FROM business.small_numbers','0A000')
+            query('ALTER FOREIGN TABLE business.small_numbers ALTER COLUMN value TYPE SMALLINT')
+            # Both parameter input and result output use native PG int2 binary.
+            sql=b'SELECT CAST($1 AS SMALLINT) AS value FROM business.small_numbers WHERE id=0'
+            client.socket.sendall(packet(b'P',b'small_binary\0'+sql+b'\0'+struct.pack('!HI',1,21))+packet(b'S'));_,errors,_,_=client.read_until(b'Z');assert not errors,errors
+            for index,value in enumerate([-32768,32767,None]):
+                portal=('small_binary_'+str(index)).encode();raw=None if value is None else struct.pack('!h',value)
+                bind=portal+b'\0small_binary\0'+struct.pack('!HHH',1,1,1)+struct.pack('!i',-1 if raw is None else 2)+(raw or b'')+struct.pack('!HH',1,1)
+                client.socket.sendall(packet(b'B',bind)+packet(b'D',b'P'+portal+b'\0')+packet(b'E',portal+b'\0'+struct.pack('!I',0))+packet(b'S'))
+                observed=[];description=None
+                while True:
+                    kind=client.receive(1);data=client.receive(struct.unpack('!I',client.receive(4))[0]-4)
+                    assert kind!=b'E',data
+                    if kind==b'T':description=data
+                    if kind==b'D':
+                        assert struct.unpack_from('!H',data)[0]==1;length=struct.unpack_from('!i',data,2)[0]
+                        assert length in (-1,2),data;observed.append(None if length<0 else struct.unpack_from('!h',data,6)[0])
+                    if kind==b'Z':break
+                assert observed==[value] and description is not None,(observed,description)
+                at=description.index(b'\0',2)+1;assert struct.unpack_from('!I',description,at+6)[0]==21 and struct.unpack_from('!H',description,at+16)[0]==1,description
+            bind=b'small_overflow\0small_binary\0'+struct.pack('!HH',0,1)+struct.pack('!i',5)+b'32768'+struct.pack('!H',0)
+            client.socket.sendall(packet(b'B',bind)+packet(b'E',b'small_overflow\0'+struct.pack('!I',0))+packet(b'S'))
+            rows,errors,_,_=client.read_until(b'Z');assert not rows and errors and errors[0]['C']=='22003',(rows,errors)
+            (root/'smallint-acceptance.json').write_text(json.dumps({'queries':small_queries,'binary_values':[-32768,32767,None],'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
+            print('PASS SMALLINT exact source, type promotion, aggregates/joins/windows, overflow and binary PG Portal parameters/results',flush=True)
+            return
         if args.case=='numeric-functions':
             math_queries=[
                 'SELECT id,floor(price) AS f,ceil(price) AS c,ceiling(price) AS ce,trunc(price) AS t,trunc(price,1) AS p,trunc(price,-1) AS n,sign(price) AS s,mod(price,0.5) AS m FROM business.money ORDER BY id',

@@ -1211,3 +1211,11 @@ v18 转换补充：PG 可因等值过滤省略物理 Sort，而 WindowAgg 仍保
 TRUNC的DECIMAL第二参数须为固定INT32常量或字面NULL，以保持公共固定schema；固定表达式若未折叠不假装是常量。动态DECIMAL scale、DOUBLE双参数TRUNC、DOUBLE MOD和NUMERIC特殊值未由此开放。DECIMAL MOD沿现有公共数值公共类型，保留最大scale且宽度≤38；对无法表示的共同计算类型有检查转换而报错，不丢小数。不是任意精度PG NUMERIC或完整Spark数学兼容，SQRT/LOG/EXP/POWER、三角及日期函数继续按能力矩阵分批补齐。
 
 DECIMAL TRUNC scale 的字面NULL与参数占位必须区分：分析期owned_expr把外部Param表示为类型化NULL，不能据此接受动态scale。PG导出前仅接受可核对为Const的整数/NULL scale，列、Param及未折叠表达式拒绝，以免缓存Describe按NULL占位保留源scale，而绑定后又按实际参数改变scale。该限制有行参数和PREPARE反例；后续动态scale实现必须先给出固定返回schema与精确执行契约。
+
+### SMALLINT 类型纵向扩展 v21
+
+固定 Spark [ShortType](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/api/src/main/scala/org/apache/spark/sql/types/ShortType.scala) 是2字节有符号整数；固定 DuckDB v1.4.3 types.cpp 对应SMALLINT/INT16，PG17.4对应INT2OID。公共TypeKind在末尾追加SmallInt=7，既有编号不变；type_sql、Parquet发现/输出、数值推导、PG描述与结果映射、执行计划/Task/ResultDescriptor编解码统一接入。正常LocalPlan含SMALLINT的输入、输出或任意嵌套表达式必须v21，adapter、master新片段和Stage来源叶均提升版本；旧版本片段拒绝，不把新值伪装成INTEGER。已有非LocalPlan描述沿添加类型值的布局，旧读端会拒绝未知值，不宣称混合版本部署可用。
+
+范围[-32768,32767]。同宽算术沿已有有检查整数规则，越界报错；SmallInt与Integer/BigInt分别提升为Integer/BigInt，转DECIMAL所需整数位为5，精确widen不引入可失败转换。缩窄、ABS最小值与窄算术必须保留发布前错误检查。MIN/MAX、分组键、DISTINCT、CASE/COALESCE、集合、Join、窗口与已开放数值/文本函数沿现有规则接入；SUM仍沿cspark既有整数聚合DECIMAL(38,0)，AVG仍DOUBLE，不据此宣称完整Spark ShortType所有运算与返回类型已迁移。
+
+PG Portal用OID21描述，参数与返回值仍由PG原生int2输入/输出函数处理，含2字节binary和NULL。来源Parquet保留16位逻辑类型，不能仅因INTEGER文件值碰巧落在范围内就改其来源声明。Iceberg规范无16位整数，本批显式拒绝SMALLINT Iceberg写入，不静默扩成int；已有Iceberg int映射仍为INTEGER。FLOAT/TIMESTAMP/INTERVAL/嵌套类型、混合版本与超出已验证组合的行为另行推进。

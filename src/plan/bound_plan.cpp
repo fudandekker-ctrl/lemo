@@ -18,7 +18,7 @@ const ColumnField &field(const Schema &schema, uint32_t id) {
     const auto it = std::find_if(schema.begin(), schema.end(), [&](const auto &f) { return f.id == id; });
     require(it != schema.end(), "unknown field ID"); return *it;
 }
-bool integral(const DataType &t) { return t == DataType{} || t == DataType{TypeKind::Integer}; }
+bool integral(const DataType &t) { return t == DataType{} || t == DataType{TypeKind::SmallInt} || t == DataType{TypeKind::Integer}; }
 bool sum_input(const DataType &t) {
     return integral(t) || (t.kind == TypeKind::Decimal && t.scale == 0);
 }
@@ -41,6 +41,7 @@ Expression bind(const PlanExpression &e, const Schema &schema, unsigned depth = 
             int64_t number = 0;
             auto parsed = std::from_chars(e.value.data(), e.value.data() + e.value.size(), number);
             require(parsed.ec == std::errc{} && parsed.ptr == e.value.data() + e.value.size(), "invalid integer literal");
+            require(e.type.kind != TypeKind::SmallInt || (number >= INT16_MIN && number <= INT16_MAX), "SMALLINT overflow");
             require(e.type.kind != TypeKind::Integer || (number >= INT32_MIN && number <= INT32_MAX), "INTEGER overflow");
             result = std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Integer, e.type, false, 0, 0, {}, {}, number, {}});
             break;

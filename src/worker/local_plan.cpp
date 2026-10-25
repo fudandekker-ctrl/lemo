@@ -41,6 +41,7 @@ d::LogicalType type(DataType t) {
     switch (t.kind) {
     case TypeKind::BigInt: return d::LogicalType::BIGINT;
     case TypeKind::Double: return d::LogicalType::DOUBLE;
+    case TypeKind::SmallInt: return d::LogicalType::SMALLINT;
     case TypeKind::Integer: return d::LogicalType::INTEGER;
     case TypeKind::Boolean: return d::LogicalType::BOOLEAN;
     case TypeKind::Varchar: return d::LogicalType::VARCHAR;
@@ -130,7 +131,7 @@ private:
                 require(bool(value),"registered scalar function binding failed");return value;
             };
             if((contract.family==ScalarFamily::NumericIntegral || e->name=="trunc") && args.size()==1 &&
-                (e->type.kind==TypeKind::Integer || e->type.kind==TypeKind::BigInt))return std::move(args[0]);
+                (e->type.kind==TypeKind::SmallInt || e->type.kind==TypeKind::Integer || e->type.kind==TypeKind::BigInt))return std::move(args[0]);
             if(e->name=="mod"){
                 auto result=d::make_uniq<d::BoundCaseExpression>(type(e->type));
                 std::vector<Expression> nulls;for(const auto &child:e->children)nulls.push_back(null_test_expression(child,false));
@@ -138,7 +139,7 @@ private:
                 d::vector<d::unique_ptr<d::Expression>> message;message.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("division by zero")));
                 auto failure=bind("error",std::move(message));
                 result->case_checks.push_back({expression_internal(comparison_expression("=",e->children[1],integer_expression(0)),children),d::BoundCastExpression::AddCastToType(*connection_.context,std::move(failure),type(e->type))});
-                if(e->type.kind==TypeKind::Integer || e->type.kind==TypeKind::BigInt)
+                if(e->type.kind==TypeKind::SmallInt || e->type.kind==TypeKind::Integer || e->type.kind==TypeKind::BigInt)
                     result->case_checks.push_back({expression_internal(comparison_expression("=",e->children[1],integer_expression(-1)),children),d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(0).DefaultCastAs(type(e->type)))});
                 result->else_expr=d::BoundCastExpression::AddCastToType(*connection_.context,bind(contract.native_name,std::move(args)),type(e->type));return std::move(result);
             }

@@ -9,7 +9,7 @@
 #include <rewrite/rewriteManip.h>
 
 static uint32_t owned_type(Oid type) {
-    switch(type){case INT8OID:return 0;case NUMERICOID:return 1;case BOOLOID:return 2;case TEXTOID:return 3;case DATEOID:return 4;case INT4OID:return 5;case FLOAT8OID:return 6;default:cspark_pg_unsupported("unsupported PG type");}return 0;
+    switch(type){case INT8OID:return 0;case NUMERICOID:return 1;case BOOLOID:return 2;case TEXTOID:return 3;case DATEOID:return 4;case INT2OID:return 7;case INT4OID:return 5;case FLOAT8OID:return 6;default:cspark_pg_unsupported("unsupported PG type");}return 0;
 }
 static bool check_parameter(Node *node,void *context) {
     (void)context;
@@ -34,7 +34,7 @@ void cspark_pg_check_parameters(Query *query) {
     (void)query_tree_walker(query,check_parameter,NULL,0);
 }
 Oid cspark_pg_output_type(uint32_t type) {
-    switch(type){case 0:return INT8OID;case 1:return NUMERICOID;case 2:return BOOLOID;case 3:return TEXTOID;case 4:return DATEOID;case 5:return INT4OID;case 6:return FLOAT8OID;default:cspark_pg_unsupported("invalid owned output type");}return InvalidOid;
+    switch(type){case 0:return INT8OID;case 1:return NUMERICOID;case 2:return BOOLOID;case 3:return TEXTOID;case 4:return DATEOID;case 7:return INT2OID;case 5:return INT4OID;case 6:return FLOAT8OID;default:cspark_pg_unsupported("invalid owned output type");}return InvalidOid;
 }
 typedef struct QueryScope {
     Query *query;
@@ -168,7 +168,7 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
             if(c->consttype==NUMERICOID && c->consttypmod>=VARHDRSZ){out->precision=((c->consttypmod-VARHDRSZ)>>16)&65535;out->scale=(c->consttypmod-VARHDRSZ)&2047;}
         }
         else {Oid output;bool var;getTypeOutputInfo(c->consttype,&output,&var);out->value=OidOutputFunctionCall(output,c->constvalue);
-            if(c->consttype==INT4OID || c->consttype==INT8OID)out->kind=CSPARK_PG_INTEGER;
+            if(c->consttype==INT2OID || c->consttype==INT4OID || c->consttype==INT8OID)out->kind=CSPARK_PG_INTEGER;
             else if(c->consttype==DATEOID){
                 DateADT date=DatumGetDateADT(c->constvalue);int year,month,day;
                 if(DATE_NOT_FINITE(date))cspark_pg_unsupported("infinite DATE literal unsupported");
@@ -253,8 +253,8 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         if(!f->args)cspark_pg_unsupported("function call without cast argument unsupported");
         Oid source=exprType(linitial(f->args));int32 typmod=exprTypmod(node);
         if(f->funcformat==COERCE_EXPLICIT_CALL || get_func_namespace(f->funcid)!=PG_CATALOG_NAMESPACE ||
-            (source!=INT4OID && source!=INT8OID && source!=NUMERICOID && source!=FLOAT8OID) ||
-            (f->funcresulttype!=INT4OID && f->funcresulttype!=INT8OID && f->funcresulttype!=NUMERICOID && f->funcresulttype!=FLOAT8OID) ||
+            (source!=INT2OID && source!=INT4OID && source!=INT8OID && source!=NUMERICOID && source!=FLOAT8OID) ||
+            (f->funcresulttype!=INT2OID && f->funcresulttype!=INT4OID && f->funcresulttype!=INT8OID && f->funcresulttype!=NUMERICOID && f->funcresulttype!=FLOAT8OID) ||
             (list_length(f->args)!=1 && !(f->funcresulttype==NUMERICOID && list_length(f->args)==2)))cspark_pg_unsupported(psprintf("function or explicit cast unsupported: %s source=%u target=%u args=%d form=%d",get_func_name(f->funcid),source,f->funcresulttype,list_length(f->args),f->funcformat));
         out->kind=(f->funcformat==COERCE_IMPLICIT_CAST && f->funcresulttype==NUMERICOID && typmod<0)?CSPARK_PG_NUMERIC_WIDEN:CSPARK_PG_CAST;
         if(f->funcresulttype==NUMERICOID && typmod>=VARHDRSZ){out->precision=((typmod-VARHDRSZ)>>16)&65535;out->scale=(typmod-VARHDRSZ)&2047;}
@@ -267,8 +267,8 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         foreach(cell,a->args)args=lappend(args,((TargetEntry *)lfirst(cell))->expr);
         if(a->aggstar){if(strcmp(name,"count") || args)cspark_pg_unsupported("invalid star aggregate");name="count_star";}
         else {Oid t;if(list_length(args)!=1)cspark_pg_unsupported("aggregate requires one expression");t=exprType(linitial(args));
-            if((!strcmp(name,"sum") || !strcmp(name,"avg") || !strcmp(name,"stddev_samp")) && t!=INT4OID && t!=INT8OID && t!=NUMERICOID && t!=FLOAT8OID)cspark_pg_unsupported("SUM requires integer or DECIMAL input");
-            if((!strcmp(name,"min") || !strcmp(name,"max")) && t!=INT4OID && t!=INT8OID && t!=NUMERICOID && t!=FLOAT8OID && t!=DATEOID && t!=TEXTOID)cspark_pg_unsupported("unsupported MIN/MAX type");}
+            if((!strcmp(name,"sum") || !strcmp(name,"avg") || !strcmp(name,"stddev_samp")) && t!=INT2OID && t!=INT4OID && t!=INT8OID && t!=NUMERICOID && t!=FLOAT8OID)cspark_pg_unsupported("SUM requires integer or DECIMAL input");
+            if((!strcmp(name,"min") || !strcmp(name,"max")) && t!=INT2OID && t!=INT4OID && t!=INT8OID && t!=NUMERICOID && t!=FLOAT8OID && t!=DATEOID && t!=TEXTOID)cspark_pg_unsupported("unsupported MIN/MAX type");}
         if(a->aggdistinct)name=psprintf("%s_distinct",name);
         if(a->aggfilter){name=psprintf("%s_filtered",name);args=lappend(args,a->aggfilter);}
         out->kind=CSPARK_PG_AGGREGATE;out->value=name;children(out,args,owner,context,depth);
@@ -503,7 +503,7 @@ static Node *normalize_numeric(Node *node,void *opaque) {
         if(get_func_namespace(op->opfuncid)!=PG_CATALOG_NAMESPACE)return result;
         if(name && !strcmp(name,"/") && list_length(args)==2){
             List *converted=NIL;foreach(cell,args){Node *arg=lfirst(cell);Oid t=exprType(arg);
-                if(t!=INT4OID && t!=INT8OID && t!=NUMERICOID && t!=FLOAT8OID)return result;
+                if(t!=INT2OID && t!=INT4OID && t!=INT8OID && t!=NUMERICOID && t!=FLOAT8OID)return result;
                 converted=lappend(converted,coerce_to_target_type(pstate,arg,t,FLOAT8OID,-1,COERCION_IMPLICIT,COERCE_IMPLICIT_CAST,-1));}
             args=converted;
         }
@@ -910,7 +910,7 @@ static bool fixed_window_key(Plan *plan,Node *key,Oid equality,Oid collation,int
             else if(equal(key,lsecond(op->args)))other=linitial(op->args);
             if(other && IsA(other,Const)){
                 Oid type=exprType(key),literal=exprType(other);
-                if(op->opno==equality || ((type==INT4OID || type==INT8OID) && (literal==INT4OID || literal==INT8OID)))return true;
+                if(op->opno==equality || ((type==INT2OID || type==INT4OID || type==INT8OID) && (literal==INT2OID || literal==INT4OID || literal==INT8OID)))return true;
             }
         }
     }

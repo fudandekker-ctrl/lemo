@@ -163,8 +163,9 @@ std::optional<int64_t> exact_integer(const Expression &e, unsigned depth = 0) {
     if (!e || depth >= 64) return {};
     if (e->kind == ExpressionKind::Integer) return e->integer;
     if (e->kind != ExpressionKind::Cast || e->children.size() != 1 ||
-        (e->type.kind != TypeKind::Integer && e->type.kind != TypeKind::BigInt)) return {};
+        (e->type.kind != TypeKind::SmallInt && e->type.kind != TypeKind::Integer && e->type.kind != TypeKind::BigInt)) return {};
     auto value = exact_integer(e->children[0], depth + 1);
+    if (value && e->type.kind == TypeKind::SmallInt && (*value < INT16_MIN || *value > INT16_MAX)) return {};
     if (value && e->type.kind == TypeKind::Integer && (*value < INT32_MIN || *value > INT32_MAX)) return {};
     return value;
 }

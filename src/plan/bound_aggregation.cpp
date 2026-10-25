@@ -6,7 +6,7 @@ namespace {
 void require(bool ok, const std::string &message) {
     if (!ok) throw std::invalid_argument("bound aggregation: " + message);
 }
-bool integer(const DataType &t) { return t == DataType{} || t == DataType{TypeKind::Integer}; }
+bool integer(const DataType &t) { return t == DataType{} || t == DataType{TypeKind::SmallInt} || t == DataType{TypeKind::Integer}; }
 bool basic(const DataType &t) {
     return integer(t) || t == DataType{TypeKind::Varchar} || t == DataType{TypeKind::Date} || t == DataType{TypeKind::Boolean};
 }

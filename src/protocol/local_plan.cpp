@@ -12,10 +12,11 @@ void require(bool ok, const char *message) {
     if (!ok) throw std::invalid_argument(std::string("local plan: ") + message);
 }
 bool numeric(DataType type) {
-    return type.kind == TypeKind::Double || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
+    return type.kind == TypeKind::SmallInt || type.kind == TypeKind::Double || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
 }
-void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=20) {
+void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=21) {
     require(e && depth < 64, "missing/deep expression");
+    require(e->type.kind!=TypeKind::SmallInt || version>=21,"SMALLINT expression requires v21");
     type_sql(e->type);
     require(e->qualifier.empty(), "SQL qualifier in local expression");
     for (const auto &child : e->children) expression(child, inputs, depth + 1,version);
@@ -51,8 +52,9 @@ void expression(const Expression &e, const std::vector<const Schema *> &inputs, 
         require(e->nullable==nullable,"CASE nullability");break;
     }
     case ExpressionKind::Integer:
-        arity(0); require((e->type.kind == TypeKind::Integer || e->type.kind == TypeKind::BigInt) && !e->nullable,
+        arity(0); require((e->type.kind == TypeKind::SmallInt || e->type.kind == TypeKind::Integer || e->type.kind == TypeKind::BigInt) && !e->nullable,
             "invalid integer literal");
+        require(e->type.kind != TypeKind::SmallInt || (e->integer >= INT16_MIN && e->integer <= INT16_MAX), "smallint overflow");
         require(e->type.kind != TypeKind::Integer || (e->integer >= INT32_MIN && e->integer <= INT32_MAX), "integer overflow");
         break;
     case ExpressionKind::Null: arity(0); require(e->nullable, "non-null NULL literal"); break;
@@ -175,16 +177,18 @@ std::optional<std::pair<Expression,Expression>> equi_join_keys(const Expression 
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 20, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 21, "unsupported version");
     require(!plan.inputs.empty() && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
     for (const auto &port : plan.inputs) {
+        for(const auto &field:port.schema)require(field.type.kind!=TypeKind::SmallInt || plan.version>=21,"SMALLINT input requires v21");
         validate_schema(port.schema); require(ports.emplace(port.id, &port.schema).second, "duplicate input port");
     }
     std::map<uint32_t, const LocalPlanNode *> nodes;
     for (const auto &node : plan.nodes) {
         require(node.kind==LocalNodeKind::GroupingSets || (node.grouping_sets.empty() && node.grouping_functions.empty()),"grouping metadata on other operator");
+        for(const auto &field:node.schema)require(field.type.kind!=TypeKind::SmallInt || plan.version>=21,"SMALLINT output requires v21");
         validate_schema(node.schema); require(nodes.emplace(node.id, &node).second, "duplicate node");
     }
     std::map<uint32_t, unsigned> state;

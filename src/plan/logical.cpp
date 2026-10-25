@@ -84,7 +84,7 @@ void validate_logical_plan(const LogicalPlan &plan) {
                 require((projection.aggregate == AggregateFunction::Min || projection.aggregate == AggregateFunction::Max) && projection.expression,
                     "unknown aggregate or missing argument");
                 type = projection.expression->type;
-                require(type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Date || type.kind == TypeKind::Varchar,
+                require(type.kind == TypeKind::SmallInt || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Date || type.kind == TypeKind::Varchar,
                     "MIN/MAX input type");
             }
         }

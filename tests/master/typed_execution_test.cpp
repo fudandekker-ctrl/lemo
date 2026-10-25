@@ -188,6 +188,26 @@ int main() {
         }
         WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker"); server.start();
         {
+            Schema schema{{1,"value",{TypeKind::SmallInt},true}};const auto file=root/"small-source.parquet";
+            db.query("COPY (SELECT v::SMALLINT AS value FROM (VALUES (-32768),(32767),(NULL),(1),(1)) t(v)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+            for(bool grouped:{false,true}){
+                BoundPlan bound;bound.format_version=4;bound.graph=BoundOperatorGraph{};auto &g=*bound.graph;
+                g.sources={{1,"small","s",TableDefinition({},schema)}};g.operators.version=21;g.operators.inputs={{1,schema}};
+                LocalPlanNode input;input.id=1;input.input_port=1;input.schema=schema;
+                auto value=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{TypeKind::SmallInt},true,0,1,{},"value",0,{}});
+                LocalPlanNode aggregate;aggregate.id=2;aggregate.kind=LocalNodeKind::Aggregate;aggregate.children={1};
+                if(grouped){aggregate.expressions={value};aggregate.schema.push_back({9,"key",{TypeKind::SmallInt},true});}
+                aggregate.schema.push_back({10,"rows",{},false});aggregate.schema.push_back({11,"total",{TypeKind::Decimal,38,0},true});
+                aggregate.aggregates={{LocalAggregateKind::CountStar,{}},{LocalAggregateKind::Sum,value}};g.operators.nodes={input,aggregate};g.operators.outputs={{0,2,true}};
+                auto compiled=compile_bound_graph(bound,{{"small",TableDefinition({file,file},schema)}},3,JoinStrategy::Auto);
+                auto wire=encode_plan(compiled.plan,"smallint");require(encode_plan(decode_plan(wire,"smallint"),"smallint")==wire,"SMALLINT persistence");
+                NetworkCoordinator coordinator(root/(grouped?"small-grouped":"small-global"),{server.endpoint()});auto output=coordinator.execute(compiled.plan);
+                const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+                const auto expected="SELECT "+std::string(grouped?"value,":"")+"count(*),sum(value)::DECIMAL(38,0) FROM read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+"])"+(grouped?" GROUP BY value":"");
+                require(db.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"SMALLINT shuffle/group/global/NULL/duplicate mismatch");
+            }
+        }
+        {
             for(unsigned mode=0;mode<7;++mode){
                 const bool grouped=mode!=0;
                 auto query=relational_complete_aggregate_fixture({{1,"k",{},true},{2,"v",{},true}},grouped);

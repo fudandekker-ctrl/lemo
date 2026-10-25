@@ -18,7 +18,7 @@ DataType scalar(uint32_t t){require(t<=unsigned(TypeKind::Last),"operator expres
 DataType union_type(DataType a,DataType b) {
     const auto result=common_numeric_type(a,b);
     if(result.kind==TypeKind::Decimal) {
-        auto digits=[](DataType t){return t.kind==TypeKind::Decimal?t.precision-t.scale:t.kind==TypeKind::Integer?10u:19u;};
+        auto digits=[](DataType t){return t.kind==TypeKind::Decimal?t.precision-t.scale:t.kind==TypeKind::SmallInt?5u:t.kind==TypeKind::Integer?10u:19u;};
         require(std::max(digits(a),digits(b))+result.scale<=38,"UNION ALL exact common DECIMAL exceeds precision 38");
     }
     return result;
@@ -61,7 +61,7 @@ class GraphAdapter {
         // A literal is not a child attribute. Reusing a constant-valued RHS
         // slot here would turn SELECT 1 into NULL after an unmatched outer row.
         if(!literal)for(uint32_t i=0;i<children.size();++i){auto found=children[i].fields.find(key);if(found!=children[i].fields.end())return e->kind==CSPARK_PG_GROUPING?cast_expression(column(children[i],found->second,i),{TypeKind::Integer}):column(children[i],found->second,i);}
-        const auto type=scalar(e->type);
+        const auto type=scalar(e->type);if(type.kind==TypeKind::SmallInt)graph().version=std::max<uint32_t>(graph().version,21);
         if((e->kind==CSPARK_PG_AGGREGATE || e->kind==CSPARK_PG_WINDOW) && inferring_){
             auto name=text(e->value);const bool filtered=name.size()>9 && name.substr(name.size()-9)=="_filtered";if(filtered)name.resize(name.size()-9);if(name.size()>9 && name.substr(name.size()-9)=="_distinct")name.resize(name.size()-9);if(name=="count" || name=="count_star" || name=="count_distinct" || name=="rank" || name=="dense_rank" || name=="row_number")return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{},false,0,1,{},"__type_only",0,{}});
             require(e->children==(filtered?2u:1u),"aggregate argument arity");auto arg=expression(e->args[0],children,depth+1);
@@ -89,6 +89,7 @@ class GraphAdapter {
             if(target.kind==TypeKind::Decimal){
                 if(e->precision)target={TypeKind::Decimal,e->precision,e->scale};
                 else if(args[0]->type.kind==TypeKind::Decimal)return args[0];
+                else if(args[0]->type.kind==TypeKind::SmallInt)target={TypeKind::Decimal,5,0};
                 else if(args[0]->type.kind==TypeKind::Integer)target={TypeKind::Decimal,10,0};
                 else if(args[0]->type.kind==TypeKind::BigInt)target={TypeKind::Decimal,19,0};
                 else throw std::invalid_argument("unconstrained NUMERIC cast from floating point unsupported");
@@ -110,6 +111,7 @@ class GraphAdapter {
         throw std::invalid_argument("unsupported operator expression");
     }
     View append(LocalPlanNode node,std::map<std::string,uint32_t> fields) {
+        for(const auto &field:node.schema)if(field.type.kind==TypeKind::SmallInt)graph().version=std::max<uint32_t>(graph().version,21);
         try {validate_schema(node.schema);} catch(const std::exception &e) {
             std::string details=operator_contract(node.kind).name;
             for(const auto &f:node.schema)details+=" "+std::to_string(f.id)+":"+f.name;

@@ -21,6 +21,7 @@ DataType parse_type(const std::string &text) {
     if (text == "BIGINT") return {};
     if (text == "DATE") return {TypeKind::Date};
     if (text == "DOUBLE") return {TypeKind::Double};
+    if (text == "SMALLINT") return {TypeKind::SmallInt};
     if (text == "INTEGER") return {TypeKind::Integer};
     if (text == "VARCHAR") return {TypeKind::Varchar};
     if (text == "BOOLEAN") return {TypeKind::Boolean};

@@ -153,3 +153,9 @@ ROWS 按行位置裁到分区，与RANGE peer组不同；空帧COUNT为0，SUM/A
 FLOOR/CEIL/CEILING/TRUNC/SIGN保留PG已选择的DOUBLE或DECIMAL重载；直接C++整数表达式的无scale整值变换保持整数值/类型，避免大整数先转DOUBLE。DECIMAL FLOOR/CEIL/SIGN为(p,0)，TRUNC为(p,min(s,max(scale,0)))，单参数scale=0、字面NULL scale返回NULL并保留源scale。DECIMAL宽度沿输入p，与Spark Ceil/Floor收缩为p-s+1及非DECIMAL输出Long的规则不同。SIGN DOUBLE的NaN返回0，±Infinity返回±1，沿PG dsign；固定DECIMAL仍不接NaN/Infinity。
 
 MOD/%仅接整数/DECIMAL，NULL严格传播；分母0报错而不是DuckDB NULL，整数%-1含最小值为0。远端错误仍沿现有XX000消息通道，未宣称与PG22012完全一致；常量折叠错误由PG本身处理。DECIMAL计算类型保留最大scale、宽度封顶38，有检查CAST可因极端共同类型而溢出，不能宣称任意精度NUMERIC一致。原始TPC-DS严格比较标准不变。动态DECIMAL TRUNC scale、DOUBLE双参数TRUNC、DOUBLE MOD和其他数学函数未开放。
+
+## v21 SMALLINT
+
+来源SMALLINT保持有符号16位范围，PG OID21，Parquet逻辑16位。与INTEGER/BIGINT混合分别提升至32/64位，SmallInt转无约束NUMERIC采用固定DECIMAL(5,0)；同SmallInt算术和ABS最小值按有检查溢出报错，不回绕。SUM沿既有DECIMAL(38,0)，AVG沿DOUBLE，与Spark SUM Short通常Long及PG SUM(int2)为int8的返回类型不同。整数间精确扩大转换不丢值，缩窄超界必须报错并防部分交付；这不证明所有浮点小数CAST舍入都与PG/Spark一致。
+
+MOD(SMALLINT_MIN,-1)仍应0，与固定DuckDB原始异常不同；SIGN/FLOOR/CEIL/TRUNC等复用已开放白名单，PG自身选择的DOUBLE/NUMERIC重载继续尊重。Iceberg没有对应16位来源，不作为Iceberg int的别名；其他新类型不自动开放。

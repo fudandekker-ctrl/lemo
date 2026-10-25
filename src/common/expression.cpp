@@ -23,11 +23,11 @@ Expression null_expression(DataType type) {
 }
 namespace {
 bool numeric(DataType t) {
-    return t.kind == TypeKind::Double || t.kind == TypeKind::Decimal || t.kind == TypeKind::BigInt || t.kind == TypeKind::Integer;
+    return t.kind == TypeKind::SmallInt || t.kind == TypeKind::Double || t.kind == TypeKind::Decimal || t.kind == TypeKind::BigInt || t.kind == TypeKind::Integer;
 }
 DataType decimal_type(DataType t) {
     require(numeric(t), "numeric operand required");
-    return t.kind == TypeKind::Decimal ? t : DataType{TypeKind::Decimal, t.kind == TypeKind::Integer ? 10u : 19u, 0};
+    return t.kind == TypeKind::Decimal ? t : DataType{TypeKind::Decimal, t.kind == TypeKind::SmallInt ? 5u : t.kind == TypeKind::Integer ? 10u : 19u, 0};
 }
 Expression cast(Expression e, DataType t) {
     if (e->type == t) return e;
@@ -189,10 +189,10 @@ bool expression_requires_acceptance(const Expression &expression,unsigned depth)
     if(e.kind==ExpressionKind::Add || e.kind==ExpressionKind::Subtract || e.kind==ExpressionKind::Multiply || e.kind==ExpressionKind::Divide)return true;
     if(e.kind==ExpressionKind::Cast && e.children.size()==1 && e.children[0]) {
         const auto source=e.children[0]->type,target=e.type;
-        bool widening=source==target || (source.kind==TypeKind::Integer && target.kind==TypeKind::BigInt);
+        bool widening=source==target || (source.kind==TypeKind::SmallInt && (target.kind==TypeKind::Integer || target.kind==TypeKind::BigInt)) || (source.kind==TypeKind::Integer && target.kind==TypeKind::BigInt);
         if(target.kind==TypeKind::Decimal) {
             const auto integer_digits=target.precision-target.scale;
-            widening|=(source.kind==TypeKind::Integer && integer_digits>=10) || (source.kind==TypeKind::BigInt && integer_digits>=19) ||
+            widening|=(source.kind==TypeKind::SmallInt && integer_digits>=5) || (source.kind==TypeKind::Integer && integer_digits>=10) || (source.kind==TypeKind::BigInt && integer_digits>=19) ||
                 (source.kind==TypeKind::Decimal && integer_digits>=source.precision-source.scale && target.scale>=source.scale);
         }
         if(!widening)return true;
@@ -207,7 +207,7 @@ DataType common_numeric_type(DataType a,DataType b) {
     if(a==b)return a;
     require(numeric(a) && numeric(b),"no common numeric type");
     if(a.kind==TypeKind::Double || b.kind==TypeKind::Double)return {TypeKind::Double};
-    if(a.kind!=TypeKind::Decimal && b.kind!=TypeKind::Decimal)return {};
+    if(a.kind!=TypeKind::Decimal && b.kind!=TypeKind::Decimal)return (a.kind==TypeKind::BigInt || b.kind==TypeKind::BigInt)?DataType{}:DataType{TypeKind::Integer};
     a=decimal_type(a);b=decimal_type(b);const auto scale=std::max(a.scale,b.scale);
     return {TypeKind::Decimal,std::min(38u,std::max(a.precision-a.scale,b.precision-b.scale)+scale),scale};
 }
@@ -294,7 +294,7 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
     }else if(contract.family==ScalarFamily::Round || contract.family==ScalarFamily::Truncate){
         require(numeric(args[0]->type),"ROUND/TRUNC requires numeric input");result=args[0]->type;
         require(contract.family!=ScalarFamily::Truncate || args.size()==1 || result.kind!=TypeKind::Double,"two-argument TRUNC requires integer or DECIMAL");
-        if(args.size()==2){require(args[1]->type.kind==TypeKind::Integer || args[1]->type.kind==TypeKind::BigInt,"ROUND scale requires integer");args[1]=cast_expression(args[1],{TypeKind::Integer});}
+        if(args.size()==2){require(args[1]->type.kind==TypeKind::SmallInt || args[1]->type.kind==TypeKind::Integer || args[1]->type.kind==TypeKind::BigInt,"ROUND scale requires integer");args[1]=cast_expression(args[1],{TypeKind::Integer});}
         if(result.kind==TypeKind::Decimal){
             int64_t scale=0;
             if(args.size()==2){auto precision=args[1];while(precision->kind==ExpressionKind::Cast)precision=precision->children[0];
@@ -304,7 +304,7 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
         }
     }else if(contract.family==ScalarFamily::Substring || contract.family==ScalarFamily::TextSlice){
         result={TypeKind::Varchar};require(args[0]->type==result,"SUBSTRING requires text");
-        for(size_t i=1;i<args.size();++i){require(args[i]->type.kind==TypeKind::Integer || args[i]->type.kind==TypeKind::BigInt,"SUBSTRING index requires integer");args[i]=cast_expression(args[i],{TypeKind::BigInt});}
+        for(size_t i=1;i<args.size();++i){require(args[i]->type.kind==TypeKind::SmallInt || args[i]->type.kind==TypeKind::Integer || args[i]->type.kind==TypeKind::BigInt,"SUBSTRING index requires integer");args[i]=cast_expression(args[i],{TypeKind::BigInt});}
     }else{
         for(const auto &arg:args)require(arg->type==DataType{TypeKind::Varchar},"string scalar requires text arguments");
         if(contract.family==ScalarFamily::TextCase || contract.family==ScalarFamily::TextTransform)result={TypeKind::Varchar};

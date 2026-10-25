@@ -67,6 +67,7 @@ public:
         // the frontend graph version. Retain the minimum version of every nested registered scalar.
         std::function<void(const Expression &)> promote=[&](const Expression &e){
             if(!e)return;
+            if(e->type.kind==TypeKind::SmallInt)plan.version=std::max<uint32_t>(plan.version,21);
             if(e->kind==ExpressionKind::Scalar)plan.version=std::max<uint32_t>(plan.version,scalar_contract(e->name).min_version);
             for(const auto &child:e->children)promote(child);
         };
@@ -74,6 +75,7 @@ public:
         for(const auto &key:node.sort_keys)promote(key.expression);
         if(node.predicate)promote(*node.predicate);
         for(const auto &a:node.aggregates)if(a.argument)promote(*a.argument);
+        for(const Schema *fields:{&schema,static_cast<const Schema *>(&node.schema)})for(const auto &field:*fields)if(field.type.kind==TypeKind::SmallInt)plan.version=std::max<uint32_t>(plan.version,21);
         LocalPlanNode input;input.id=0;input.schema=schema;
         node.id=1;node.children={0};node.input_port=0;
         plan.nodes={input,node};plan.outputs={{0,1,true}};

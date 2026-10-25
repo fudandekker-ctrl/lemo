@@ -10,8 +10,8 @@
 
 | 能力 | Spark 源码入口 | 当前实现/边界 | 验证入口及下一步 |
 |---|---|---|---|
-| INTEGER/BIGINT/DECIMAL/DOUBLE/BOOLEAN/DATE/VARCHAR | expressions/cast.scala、arithmetic.scala | 公共 DataType、typed expression、PG OID/typmod 与 Parquet；DECIMAL ≤38 | typed_execution、pg_resident；继续补类型组合与精度错误 |
-| TINYINT/SMALLINT/FLOAT/TIMESTAMP/INTERVAL/BINARY | expressions/cast.scala | 尚未作为本批公共类型开放 | 每种贯通来源、schema、wire、native、结果描述、NULL/范围；不只加 enum |
+| SMALLINT/INTEGER/BIGINT/DECIMAL/DOUBLE/BOOLEAN/DATE/VARCHAR | expressions/cast.scala、arithmetic.scala | 公共 DataType、typed expression、PG OID/typmod 与 Parquet；v21 SMALLINT[11/11与resident通过](../work-items/architecture-evolution.md#smallint-v21)，DECIMAL ≤38 | typed_execution、pg_resident；继续补类型组合与精度错误 |
+| TINYINT/FLOAT/TIMESTAMP/INTERVAL/BINARY | expressions/cast.scala | 尚未作为本批公共类型开放 | 每种贯通来源、schema、wire、native、结果描述、NULL/范围；不只加 enum |
 | ARRAY/MAP/STRUCT | expressions/collectionOperations.scala | 未开放 | 需嵌套 schema、编解码、结果协议契约，另定完整批次 |
 | 四则、CAST、CASE/COALESCE、ABS/ROUND | expressions/arithmetic.scala、conditionalExpressions.scala | 已有白名单与有检查转换；浮点 ROUND 保留 PG ties-even | local_plan、typed_execution、resident 数值专项 |
 | 大小写、长度、裁剪、替换、查找、反转、左右截取 | expressions/stringExpressions.scala | 本批 LocalPlan v16；12 个新增函数已通过本批聚焦/真实 resident 验证 | worker_local_plan、resident text-functions；组合 GROUP/DISTINCT/COUNT/SUM/SORT/JOIN |
@@ -36,7 +36,7 @@
 1. 文本函数 v16：schema/版本/错误及真实 resident 组合验证已完成，见[交付记录](../work-items/architecture-evolution.md#text-functions-v16)。
 2. 聚合增量：v17 单参数 SUM/AVG/MIN/MAX DISTINCT 已通过聚焦6/6与resident组合专项；现有聚合 FILTER 也已闭环；distinct 多参数与统计去重域继续核对 Spark 改写，不以 DuckDB 能算替代 master 契约。
 3. 窗口组合及偏移帧：v18 同spec混合排名与聚合已闭环；v19 ROWS显式边界已闭环；先明确排序、peer、边界、NULL、空帧与完整输入要求，再推进。
-4. 逐类型补齐与常用数学/日期函数：v20六个数值函数与%已闭环；每个类型覆盖全链路；不批量放行未知函数。
+4. 逐类型补齐与常用数学/日期函数：v20六个数值函数与%已闭环；SMALLINT v21读取/规划/执行/返回链路已闭环；每个类型覆盖全链路；不批量放行未知函数。
 5. 分布 Sort/TopN、多键 Join 与属性满足：必须有分区/排序正确性证明，保持 Dataset/RDD/AQE 职责。
 6. UDF：先交付固定源码与 cspark 最小契约设计，再沿已有表达式及执行通路实现；如需改变架构职责、语义或调度，先讨论。
 

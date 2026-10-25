@@ -51,6 +51,7 @@ struct ParquetOutputWriter::Impl {
             switch (field.type.kind) {
             case TypeKind::BigInt: types.push_back(d::LogicalType::BIGINT); break;
             case TypeKind::Double: types.push_back(d::LogicalType::DOUBLE); break;
+            case TypeKind::SmallInt: types.push_back(d::LogicalType::SMALLINT); break;
             case TypeKind::Integer: types.push_back(d::LogicalType::INTEGER); break;
             case TypeKind::Boolean: types.push_back(d::LogicalType::BOOLEAN); break;
             case TypeKind::Varchar: types.push_back(d::LogicalType::VARCHAR); break;

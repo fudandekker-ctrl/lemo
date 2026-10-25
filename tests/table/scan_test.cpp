@@ -111,6 +111,10 @@ int main(int argc, char **argv) {
             check(parquet_row_groups(metadata_executor, "missing.parquet", 0, 0).empty(), "zero budget accessed footer");
             rejects([&] { parquet_row_groups(metadata_executor, file.string(), 5000, 10001); }, "budget");
             rejects([&] { parquet_row_groups(metadata_executor, file.string(), 4999, 1); }, "differ from fixed row count");
+            const auto small=root/"smallint.parquet";
+            metadata_executor.query("COPY (SELECT v::SMALLINT AS value FROM (VALUES (-32768),(32767),(NULL),(1),(1)) t(v)) TO "+sql_string(small.string())+" (FORMAT PARQUET)");
+            const auto small_source=discover_parquet_table({small});
+            check(small_source.schema.size()==1 && small_source.schema[0].type==DataType{TypeKind::SmallInt} && small_source.statistics->rows==5,"SMALLINT source widened or lost rows");
             const auto discovered = discover_parquet_table({file});
             check(discovered.statistics->data_bytes < 128ULL*1024*1024 &&
                 discovered.file_row_groups.at(file.string()).size() == groups.size(), "small file lost row-group metadata");

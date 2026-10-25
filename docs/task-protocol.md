@@ -252,3 +252,7 @@ v19 每节点在 rankings 后、sort/limit 前追加 `rows_frame <present> [<sta
 ### LocalPlan v20 数值标量
 
 新增FLOOR/CEIL/CEILING/TRUNC/SIGN/MOD标量白名单，`%`在adapter转为MOD；已有Scalar字段布局不变，v19及以前拒绝这些ScalarContract，master新片段保留最低版本20。NULL性由参数传播；结果类型由共享推导校验。TRUNC DECIMAL固定scale、MOD整数/DECIMAL计算参数的显式CAST与结果schema均须一致；错误类型/参数数量/隐式计算参数拒绝。已有v19 ROWS与v18排名布局继续保留。
+
+### LocalPlan v21 SMALLINT
+
+TypeKind末尾追加7=SmallInt，precision/scale必须0；既有0..6编号不变。LocalPlan v21开始允许其input/schema/嵌套expression及INTEGER字面kind的int16范围值；v20及以前拒绝。master在Partial/Merge新片段、Stage输入与adapter类型化表达式上保留版本。SavedPlan类型名smallint和通用Task/ResultDescriptor类型值7均接入，但没有新增混合版本协商；旧实现未知枚举应拒绝。行结果仍为既有通用文本帧，PG Portal可原生转为int2 binary。

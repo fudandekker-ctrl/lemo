@@ -90,7 +90,7 @@ int main() {
         bool rejected = false;
         try { decode_local_plan(encoded + "trailing"); } catch (const std::exception &) { rejected = true; }
         require(rejected, "trailing wire data accepted");
-        auto version = encoded; version.replace(version.find(" 1"), 2, " 21"); rejected = false;
+        auto version = encoded; version.replace(version.find(" 1"), 2, " 22"); rejected = false;
         try { decode_local_plan(version); } catch (const std::exception &) { rejected = true; }
         require(rejected, "future wire version accepted");
         {
@@ -308,6 +308,22 @@ int main() {
             require(scalar_expression("trunc",{decimal,integer_expression(1)})->type==DataType{TypeKind::Decimal,18,1},"TRUNC fixed scale");
             require(scalar_expression("trunc",{decimal,null_expression({TypeKind::Integer})})->nullable,"TRUNC NULL scale not nullable");
             bool rejected=false;try{scalar_expression("mod",{cast_expression(integer_expression(1),{TypeKind::Double}),integer_expression(1)});}catch(const std::exception &){rejected=true;}require(rejected,"MOD accepted DOUBLE");
+        }
+        {
+            Schema schema{{1,"small",{TypeKind::SmallInt},true}};LocalPlan small;small.version=21;small.inputs={{0,schema}};
+            LocalPlanNode input;input.id=1;input.schema=schema;small.nodes={input};small.outputs={{0,1,true}};
+            auto wire=encode_local_plan(small);require(encode_local_plan(decode_local_plan(wire))==wire,"SMALLINT wire roundtrip");
+            small.version=20;bool rejected=false;try{validate_local_plan(small);}catch(const std::exception &){rejected=true;}require(rejected,"old version accepted SMALLINT schema");
+            small.version=21;LocalPlanNode project;project.id=2;project.kind=LocalNodeKind::Project;project.children={1};project.schema=schema;
+            auto literal=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Integer,{TypeKind::SmallInt},false,0,0,{}, {},INT16_MIN,{}});project.expressions={literal};small.nodes.push_back(project);small.outputs={{0,2,true}};validate_local_plan(small);
+            auto invalid=*literal;invalid.integer=INT16_MAX+1;small.nodes.back().expressions={std::make_shared<const BoundExpression>(invalid)};
+            rejected=false;try{validate_local_plan(small);}catch(const std::exception &){rejected=true;}require(rejected,"out of range SMALLINT literal accepted");
+            auto hidden=small;hidden.version=20;hidden.inputs[0].schema[0].type={TypeKind::BigInt};hidden.nodes[0].schema=hidden.inputs[0].schema;hidden.nodes.back().schema[0].type={TypeKind::Double};hidden.nodes.back().expressions={cast_expression(literal,{TypeKind::Double})};
+            rejected=false;try{validate_local_plan(hidden);}catch(const std::exception &){rejected=true;}require(rejected,"old version accepted nested SMALLINT expression");
+            auto cast=cast_expression(column(0,schema[0]),{TypeKind::Integer});require(!expression_requires_acceptance(cast),"SMALLINT widening considered fallible");
+            require(expression_requires_acceptance(cast_expression(integer_expression(32768),{TypeKind::SmallInt})),"SMALLINT narrowing not checked");
+            require(common_numeric_type({TypeKind::SmallInt},{TypeKind::Integer})==DataType{TypeKind::Integer},"SMALLINT/INTEGER common type");
+            require(common_numeric_type({TypeKind::SmallInt},{TypeKind::BigInt})==DataType{},"SMALLINT/BIGINT common type");
         }
         std::cout << "PASS typed multi-input/output graph, schema, fields, cycles, arity, versioned wire\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }

@@ -61,3 +61,5 @@ Do not commit credentials or generated query data. Keep DuckDB version and check
 当前连续补齐增量（起点 fdc9b32）：LocalPlan v12 显式 GroupingSets/ROLLUP/CUBE/GROUPING，v13 非关联标量基数节点，v14 受限等值关联全局聚合/EXISTS转换及LeftSemiJoin，v15 非关联单列等号IN/NOT IN的LeftMarkJoin（三值逻辑）已接入。共享计算/物化CTE继续暂缓；一般关联Apply、跨消费子节点IN表达式及其他未覆盖子计划仍拒绝。比较DECIMAL共同宽度按固定DuckDB封顶38、保留scale与有检查CAST，真实值溢出仍报错。当前实现/最终验收以docs/development/README.md和本轮architecture-evolution记录为准，不把历史拒绝清单当作新能力门禁。
 
 当前数学增量：LocalPlan v20 已接 FLOOR、CEIL/CEILING、TRUNC、SIGN、MOD及%，有DECIMAL固定scale、NULL/除零/最小整数保护与协议门禁。动态DECIMAL TRUNC scale（含Param占位）、DOUBLE双参数TRUNC/DOUBLE MOD及其他数学函数仍拒绝；能力和验收以 docs/development/sql-capabilities.md 为准。
+
+当前类型增量：LocalPlan v21 已贯通 SMALLINT（TypeKind追加7、PG OID21、Parquet16位、数值提升/检查缩窄、计划持久化与结果），真实Portal二进制参数/返回及算子组合已专项验证；Iceberg无对应16位类型，未静默扩成int。其他新类型及内部表事务写入等未验证能力仍以能力矩阵为准。

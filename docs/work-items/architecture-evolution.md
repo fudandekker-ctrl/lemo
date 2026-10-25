@@ -541,3 +541,16 @@ resident 新 `--case rank-window` 开发通过，含 13 条合成 SQL、原始 Q
 核对预编译发现的新边界：分析期Param被owned_expr替为类型化NULL，不能把它当成固定NULL scale，否则Describe与执行精度可能分歧。已在PG导出前区分Const，动态行scale与PREPARE参数scale均明确0A000拒绝，字面NULL仍通过。动态DECIMAL scale、DOUBLE双参数TRUNC/DOUBLE MOD、其他数学及新类型继续待补。
 
 未跑重型全仓/原始99条、物理多机或混合版本。不更新原始默认78/99、Q88延长累计79的历史验收数字；相关类型差异、固定源码与后续清单见标准设计和能力矩阵。
+
+<a id="smallint-v21"></a>
+### SMALLINT 纵向类型切片 v21
+
+基线 `e41ca4f` 后续：追加TypeKind SmallInt=7，保留0..6编号；贯通PG INT2OID、Parquet来源发现/输出/Hash分桶、精确数值扩大/有检查缩窄、BoundPlan/执行计划/Task/ResultDescriptor编解码和Portal返回。正常LocalPlan任何位置使用SMALLINT都需v21，包含嵌套表达式；adapter、master Partial/Merge新片段与Stage叶保留版本。既有数值/聚合规则不变：同宽算术检查溢出，混合INTEGER/BIGINT提升，SUM为DECIMAL(38,0)、AVG为DOUBLE；Iceberg无16位类型，显式拒绝而不冒充int。
+
+最终受影响范围 **11/11（72.13秒）**：worker_local_plan、iceberg_scan、catalog、result_batch、result_stream、pg_adapter、typed_execution、bound_plan、frontend、task_protocol、local_plan。新增Parquet16位发现、6000行含NULL的多批输出/Hash分桶、SMALLINT全局/分组Partial/Merge网络执行、重复文件/NULL袋与完整持久计划往返。协议覆盖v20拒绝、嵌套SMALLINT版本、字面范围、精确扩大及缩窄验收标记；没有重型全仓回归。
+
+最终真实resident `runs/pg-resident-_ntagehu/smallint-acceptance.json`，单机双Worker、3分区，14条查询：来源极值/NULL/重复、显式CAST/NUMERIC精度、MIN/MAX/SUM/AVG/count distinct、GROUP/ROLLUP、DISTINCT/集合、异宽Join、CASE/COALESCE、MOD/SIGN、移动混合窗口、固定排序键与同宽/异宽算术。Describe的来源/MIN/MAX均OID21；原生PG int2二进制输入与返回校验-32768/32767/NULL，文本参数32768在PG端22003拒绝；缩窄、ABS最小值、同宽加法越界均报错且交付0行。外表错误改成INTEGER后拒绝映射，恢复SMALLINT后重新通过。原始非空Q19/Q96继续通过。
+
+测试参照保留既定语义：固定DuckDB的SMALLINT_MIN%-1异常以明确NULL/0规则替代；同宽加法越界属于正确的检查错误，不改引擎去产生扩大结果；异宽字面INTEGER参照显式类型，避免DuckDB literal自适应窄化与PG int4常量混淆。未修改原始TPC-DS SQL、来源类型或比较标准，未重跑原始99条，历史78/99与延长Q88累计79不更新。
+
+证据不覆盖物理多机、混合版本、恶意损坏Parquet、新崩溃恢复、所有浮点小数转换或SMALLINT内部表事务写入；Iceberg/Hudi等格式的类型映射未因此泛化。FLOAT/日期时间/嵌套类型、数学/算子与UDF后续仍按能力矩阵推进。
