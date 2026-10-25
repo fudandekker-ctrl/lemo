@@ -1243,3 +1243,13 @@ UDF实现前核对（2026-10-26）：cspark_pg_plan_business先validate_scope/ow
 LocalAggregateKind末尾追加VarianceSamp=7、VariancePop=8、StddevPop=9，原0..6不变；新增种类及四种统计聚合的DISTINCT需LocalPlan v23，旧版拒绝，codec、adapter、master新片段保留最低版本。PG VARIANCE/STDDEV分别规范化为VAR_SAMP/STDDEV_SAMP，保留PG函数OID到规划阶段。参数仅已开放数值，结果统一nullable DOUBLE并在Describe前确定；PG整数/NUMERIC统计原本返回NUMERIC的差异明确保留。
 
 支持完整组统计、单参数DISTINCT及typed CASE FILTER、分组集、已有完整/累计/ROWS移动窗口和同spec排名组合。窗口FILTER/DISTINCT、一般多参数统计及自定义聚合仍拒绝。Spark的NaN传播/legacy统计开关与固定DuckDB非有限多行状态报错不同，沿既有原生统计语义记录于类型差异；不以同名函数声称完整Spark一致。专项参照仅使用已记录浮点误差，不修改原始TPC-DS比较规则。
+
+### 分区候选 Top-K 与最终全局排序 v24
+
+固定Spark [SparkStrategies.planTakeOrdered](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkStrategies.scala)、[TakeOrderedAndProjectExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala) 在有限Sort+Limit/Offset上先分区取候选再全局取前缀。本批master匹配单消费者的直接Sort→有限Limit，K=limit+offset经INT64无溢出检查；K小于top_k_threshold才启用，默认2147483632对应固定Spark ByteArrayUtils.MAX_ROUNDED_ARRAY_LENGTH。现有RelationalOptimizerOptions末尾增加阈值，0禁用；enabled=false同时禁用。没有PG SQL/GUC新参数，也没有改变调度体系。
+
+LocalNodeKind末尾追加LocalTopK=28，LocalPlan v24：任务输入上同一sort_keys排序后最多K行，无offset；原Sort/Limit依然Global。master先以Preserve依赖建立候选Dataset，再Gather至一Task，执行原Sort与Limit/Offset。最终输出Single且建立原排序；分区候选不宣称全局顺序，也不声称Hash分区属性在丢行后可做通用复用。原BoundPlan不变；GlobalTopK绑定指向融合后Limit的真实结果，记录fused_sort和local_top_k，省略被融合Sort的完整结果绑定，物理候选链接无logical_node，不能冒充完整逻辑Sort行袋。
+
+正确性：若一行被某分区前K剔除，该分区至少K行排序不劣于它，故该行不是获得某个合法全局前K所必需。对同序key采用同一方向/NULL规则，局部候选袋合并后再次全局排序、再OFFSET丢弃与LIMIT；不在每分区使用OFFSET，不做去重，不任意缩小K。键未定义全序时，SQL不保证并列行具体选中哪一条；不能承诺与旧计划同一并列代表。错误参数仍沿Worker发布前验收，不能让裁剪隐藏上游已要求求值的错误。
+
+无限Limit、K加法溢出、阈值外、非直接模式/Sort多消费者或已证明Single输入回退原Gather/Sort/Limit。暂不穿越Project/Filter/Join/Distinct推进Top-K，不跳过最终Sort，不迁移Spark的ordered-input快路径或内存堆实现；native LogicalOrder+LogicalLimit交DuckDB优化。原AQE行袋coalesce对含LocalTopK片段明确拒绝，未擅自合并候选域；其他AQE/恢复规则不变。共享计算/物化CTE仍暂缓，片段新节点不是开放CTE的依据。

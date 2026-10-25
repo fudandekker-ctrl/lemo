@@ -14,7 +14,7 @@ void require(bool ok, const char *message) {
 bool numeric(DataType type) {
     return type.kind == TypeKind::Float || type.kind == TypeKind::SmallInt || type.kind == TypeKind::Double || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
 }
-void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=23) {
+void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=24) {
     require(e && depth < 64, "missing/deep expression");
     require(e->type.kind!=TypeKind::SmallInt || version>=21,"SMALLINT expression requires v21");
     require(e->type.kind!=TypeKind::Float || version>=22,"FLOAT expression requires v22");
@@ -162,6 +162,7 @@ OperatorContract operator_contract(LocalNodeKind kind) {
     case LocalNodeKind::NestedLoopJoin:return {"nested_loop_join",2,2,OperatorScope::Keyed};
     case LocalNodeKind::InnerJoin:return {"inner_join",2,2,OperatorScope::Keyed};
     case LocalNodeKind::UnionAll:return {"union_all",2,10000,OperatorScope::Partition};
+    case LocalNodeKind::LocalTopK:return {"local_top_k",1,1,OperatorScope::Partition};
     case LocalNodeKind::Sort:return {"sort",1,1,OperatorScope::Global};
     case LocalNodeKind::Limit:return {"limit",1,1,OperatorScope::Global};
     }
@@ -179,7 +180,7 @@ std::optional<std::pair<Expression,Expression>> equi_join_keys(const Expression 
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 23, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 24, "unsupported version");
     require(!plan.inputs.empty() && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -222,8 +223,8 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
         require((!outer && !anti) || plan.version>=5,"outer Join requires v5");
         require(node.kind!=LocalNodeKind::NestedLoopJoin || plan.version>=4,"nested loop Join requires v4");
         require(inputs.size()>=contract.min_children && inputs.size()<=contract.max_children,"operator child arity");
-        require(node.kind==LocalNodeKind::Sort || is_ranking_node(node.kind) || (plan.version>=10 && is_window_node(node.kind)) || node.sort_keys.empty(),"sort keys on other operator");
-        require(node.kind==LocalNodeKind::Limit || (!node.limit && !node.offset),"limit on other operator");
+        require(node.kind==LocalNodeKind::Sort || node.kind==LocalNodeKind::LocalTopK || is_ranking_node(node.kind) || (plan.version>=10 && is_window_node(node.kind)) || node.sort_keys.empty(),"sort keys on other operator");
+        require(node.kind==LocalNodeKind::Limit || node.kind==LocalNodeKind::LocalTopK || (!node.limit && !node.offset),"limit on other operator");
         require((node.kind!=LocalNodeKind::Sort && node.kind!=LocalNodeKind::Limit) || plan.version>=2,"operator requires v2");
         if (node.kind == LocalNodeKind::Input) {
             require(inputs.empty() && ports.count(node.input_port) && node.schema == *ports.at(node.input_port), "input port schema");
@@ -254,9 +255,12 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
             }
             if (node.kind != LocalNodeKind::Aggregate && node.kind != LocalNodeKind::GroupingSets && (is_ranking_node(node.kind) || !is_window_node(node.kind))) require(node.aggregates.empty(), "aggregates on non-aggregate node");
             switch (node.kind) {
-            case LocalNodeKind::Sort: case LocalNodeKind::Limit:
+            case LocalNodeKind::LocalTopK: case LocalNodeKind::Sort: case LocalNodeKind::Limit:
                 require(!node.predicate && node.expressions.empty() && node.schema==*inputs[0],"sort/limit schema contract");
-                if(node.kind==LocalNodeKind::Sort) {
+                if(node.kind==LocalNodeKind::LocalTopK){
+                    require(plan.version>=24 && node.limit && *node.limit<=uint64_t(INT64_MAX) && !node.offset,"local TopK requires v24 and fixed nonnegative K without offset");
+                }
+                if(node.kind==LocalNodeKind::Sort || node.kind==LocalNodeKind::LocalTopK) {
                     require(!node.sort_keys.empty(),"empty sort keys");
                     for(const auto &key:node.sort_keys)expression(key.expression,inputs,0,plan.version);
                 } else require(node.offset<=uint64_t(INT64_MAX) && (!node.limit || *node.limit<=uint64_t(INT64_MAX)),"limit range");

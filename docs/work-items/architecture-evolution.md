@@ -596,3 +596,16 @@ resident 新 `--case rank-window` 开发通过，含 13 条合成 SQL、原始 Q
 最终真实resident `runs/pg-resident-7r1d0cyv/statistical-aggregates-acceptance.json`：单机双Worker、3分区、16条组合覆盖全NULL/空组/单值、INTEGER/BIGINT/SMALLINT/REAL/DECIMAL、多个distinct域、FILTER/空过滤域、ROLLUP、Join/HAVING、完整/累计RANGE/移动ROWS窗口与同spec排名、空帧。Describe五项OID701；非数值参数42883、窗口DISTINCT/FILTER仍0A000。四函数分别验证多行NaN/Infinity报错且无行交付，单非有限值样本NULL/总体0；被FILTER排除的ABS溢出不求值，未排除时交付前报错。专项浮点参照rel_tol=1e-9、abs_tol=1e-12，原始TPC-DS规则未改。原始非空Q19/Q96随setup通过。
 
 固定Spark CentralMomentAgg对NaN的传播、legacy单行开关及多字段合并未迁移；沿既有固定DuckDB原生统计语义，不能声称完整Spark一致。未验证全部浮点极值/消减误差界、物理多机、混合版本或新恢复场景。旧resident脚本对应准入断言已更新，但没有运行完整resident生命周期脚本、重型全仓或原始99条；历史默认78/99、延长Q88累计79不更新。共享计算/物化CTE仍暂缓。
+
+<a id="local-top-k-v24"></a>
+### 分区候选 Top-K 与全局 Sort/Limit v24（2026-10-26）
+
+基线 `77a9966` 后续：master按固定Spark TakeOrdered策略匹配直接单消费者Sort→有限Limit，安全计算K=limit+offset。RelationalOptimizerOptions增加top_k_threshold（默认2147483632，0关闭）；已证明Single、无限LIMIT、加法溢出或达到阈值回退。LocalPlan v24新增Partition LocalTopK=28，复用sort_keys/limit字段且禁止offset；原Sort/Limit继续Global。Preserve候选Dataset→Gather→最终Sort+Limit/Offset沿既有RDD/Stage/Task，Worker原生LogicalOrder/LogicalLimit交DuckDB优化，无新调度/缓存/SQL执行通路。
+
+GlobalTopK编译绑定只声明融合后Limit结果，记录fused_sort/local_top_k，物理候选没有logical_node，不声称完整Sort行袋；被融合Sort及其完整结果identity alias不再提供物理绑定。原BoundPlan/字段/来源不变。候选含LocalTopK的片段不满足旧AQE行袋coalesce契约而明确拒绝；其他AQE规则不变，共享计算/物化CTE未开放。
+
+最终受影响 **10/10（59.57秒）**：worker_local_plan、stage_statistics、dataset、pg_adapter、typed_execution、bound_plan、frontend、native_plan、task_protocol、local_plan。网络6组开/关对照（12次执行），600行多来源/重复文件、Unicode/NULL、多排序方向、OFFSET超总行数、LIMIT0、上限超过输入、全空文件；按row_number位置比较完整行序列，保留最终一Task全局Sort，检查候选K与v24、计划持久化、cached BoundPlan不变。规划反例验证LIMIT ALL、加法溢出、等阈值、已证明Single回退。协议覆盖旧版拒绝、无/超界K、offset、无排序键、错误schema/表达式；AQE候选拒绝新增专项。Sort多消费者保护有引用计数实现，本批未增加共享计算运行时案例。
+
+最终真实resident `runs/pg-resident-vtgm5yo0/top-k-acceptance.json`：单机双Worker、3分区、12条查询，排序NULL/重复/空输入、聚合、DISTINCT、Hash Join、UNION ALL、内部Limit子查询、DECIMAL、OFFSET-only；同一PREPARE三组参数（正常/0/超行数），上游投影及排序键ABS溢出均零行交付。原始非空Q19/Q96随setup通过。初始新测试夹具的DuckDB别名缺AS与重复输出名已修正；未修改原始TPC-DS。typed_execution迭代预跑66.40秒，扩展后的测试超时由60改90；移除两个重复排序场景后最终45.97秒，结果判据未放宽。构建、213文件模块边界、Python语法与差异检查通过。
+
+证据不证明实测网络字节/吞吐提升、固定并列代表、一般全局排序属性满足、穿越Project的Top-K、已排序输入快路径、内存上限/溢写、物理多机、混合版本或新故障恢复。最终仍Gather；这是有限候选裁剪，不是完整分布式排序。未跑重型全仓/原始99条，历史78/99与延长Q88累计79不更新。

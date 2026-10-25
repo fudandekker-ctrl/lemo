@@ -194,7 +194,7 @@ void validate_rdd_graph(const RDDGraph &graph) {
     origins=[&](const RDDOperator &op,uint32_t node_id,uint32_t field)->std::vector<Origin> {
         const auto node=std::find_if(op.local_plan.nodes.begin(),op.local_plan.nodes.end(),[&](const auto &n){return n.id==node_id;});
         if(node->kind==LocalNodeKind::Input)return {{node->input_port,field}};
-        if(node->kind==LocalNodeKind::Filter || node->kind==LocalNodeKind::Sort || node->kind==LocalNodeKind::Limit)return origins(op,node->children[0],field);
+        if(node->kind==LocalNodeKind::Filter || node->kind==LocalNodeKind::Sort || node->kind==LocalNodeKind::Limit || node->kind==LocalNodeKind::LocalTopK)return origins(op,node->children[0],field);
         if(is_window_node(node->kind)){
             const auto child=std::find_if(op.local_plan.nodes.begin(),op.local_plan.nodes.end(),[&](const auto &n){return n.id==node->children[0];});
             if(std::any_of(child->schema.begin(),child->schema.end(),[&](const auto &f){return f.id==field;}))return origins(op,child->id,field);

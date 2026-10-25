@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -191,6 +191,35 @@ def main():
         (root/'q19.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q19)+')')[0][0])
         (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+        if args.case=='top-k':
+            top_queries=[
+                'SELECT id,label,active FROM business.items ORDER BY id DESC LIMIT 4 OFFSET 3',
+                'SELECT id,label,active FROM business.items ORDER BY label DESC NULLS FIRST,id LIMIT 9 OFFSET 2',
+                'SELECT active,COUNT(*) AS n FROM business.items GROUP BY active ORDER BY n DESC,active NULLS LAST LIMIT 2 OFFSET 1',
+                'SELECT DISTINCT label FROM business.items ORDER BY label NULLS FIRST LIMIT 1 OFFSET 1',
+                'SELECT a.id AS a,b.id AS b FROM business.items a JOIN business.items b ON a.id=b.id ORDER BY a.id DESC,b.id LIMIT 5 OFFSET 2',
+                'SELECT id FROM business.items UNION ALL SELECT id FROM business.items ORDER BY id LIMIT 6 OFFSET 3',
+                'SELECT id FROM (SELECT id FROM business.items ORDER BY id DESC LIMIT 8 OFFSET 2) s WHERE id<19 ORDER BY id LIMIT 3',
+                'SELECT id FROM business.items ORDER BY id LIMIT 0',
+                'SELECT id FROM business.items ORDER BY id OFFSET 20',
+                'SELECT id FROM business.items WHERE id<0 ORDER BY id LIMIT 5 OFFSET 2',
+                'SELECT id FROM business.items ORDER BY id LIMIT 5 OFFSET 200',
+                'SELECT id,price FROM business.money ORDER BY price DESC NULLS FIRST,id LIMIT 2 OFFSET 1',
+            ]
+            for sql in top_queries:
+                oracle=sql.replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money')
+                expected=[[None if v is None else ('t' if v else 'f') if isinstance(v,bool) else str(v) for v in row] for row in db.execute(oracle).fetchall()]
+                actual=query(sql);assert actual==expected,(sql,actual,expected)
+            for sql in ['SELECT id,ABS(CASE WHEN id=22 THEN (-2147483648)::INTEGER ELSE id END) AS v FROM business.items ORDER BY id LIMIT 1',
+                        'SELECT id FROM business.items ORDER BY ABS(CASE WHEN id=22 THEN (-2147483648)::INTEGER ELSE id END) LIMIT 1']:
+                rows,errors,_,_=client.query(sql);assert errors and not rows,(sql,rows,errors)
+            query('PREPARE top_params(bigint,bigint) AS SELECT id FROM business.items ORDER BY id DESC LIMIT $1 OFFSET $2')
+            for limit,offset in [(4,3),(0,2),(5,100)]:
+                assert query('EXECUTE top_params('+str(limit)+','+str(offset)+')')==[[str(v[0])] for v in db.execute('SELECT id FROM read_parquet('+literal(typed)+') ORDER BY id DESC LIMIT '+str(limit)+' OFFSET '+str(offset)).fetchall()]
+            query('DEALLOCATE top_params')
+            (root/'top-k-acceptance.json').write_text(json.dumps({'queries':top_queries,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'prepared_bindings':3,'error_zero_delivery':True},indent=2)+'\n')
+            print('PASS TopK SQL ordering/offset, NULL/duplicates/empty, aggregate/Join/Union and prepared/error combinations',flush=True)
+            return
         if args.case=='statistical-aggregates':
             statistics_queries=[
                 'SELECT VAR_SAMP(id),VAR_POP(id),STDDEV_POP(id),STDDEV_SAMP(id),VARIANCE(id),STDDEV(id) FROM business.items',

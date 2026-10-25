@@ -22,7 +22,7 @@
 | GROUP BY/ROLLUP/CUBE/GROUPING SETS/GROUPING | analysis/Analyzer.scala (ResolveGroupingAnalytics)、expressions/grouping.scala | v12 显式分组集，完整输入 Gather | 分组空输入、重复集、真实 NULL 与合成 NULL 已有专项；后续分布优化需证明 |
 | GROUP 聚合 FILTER、布尔/统计聚合 | expressions/aggregate/ | 现有聚合 FILTER 通过 typed CASE 降低，聚焦及resident专项通过；BOOL_AND/EVERY、BOOL_OR按Spark降低为MIN/MAX，[聚焦及resident通过](../work-items/architecture-evolution.md#boolean-aggregates) | FILTER保留组域和错误分支验证通过；v23统计扩展[聚焦7/7与resident通过](../work-items/architecture-evolution.md#statistical-aggregates-v23)；多参数统计仍待独立契约 |
 | DISTINCT、UNION、INTERSECT/EXCEPT ALL/DISTINCT | optimizer/ReplaceOperators.scala | 已有关系节点及完整输入执行 | resident set-operations；多列 NULL/重复和表达式组合继续扩展 |
-| 全局 Sort、Limit/Offset | plans/physical/partitioning.scala；Spark SQL execution/SortExec.scala | Gather 单任务，方向/NULL 明确 | typed_execution、resident；分布 TopN、局部/全局顺序满足尚待补 |
+| 全局 Sort、Limit/Offset | plans/physical/partitioning.scala；Spark SQL execution/SortExec.scala | v24直接有限Sort→Limit增加LocalTopK候选；最终Gather单任务排序，方向/NULL明确 | [聚焦10/10与resident通过](../work-items/architecture-evolution.md#local-top-k-v24)；一般顺序满足、Project跨越与分布全排序待补 |
 | Inner/Outer/Anti/Semi/Mark、非等值 Nested Loop | expressions/predicates.scala；Spark SQL execution/joins/ | 有界已实现，Mark 保留三值逻辑，Nested Loop 右广播 | typed_execution 与 resident 各专项；一般多键分布选择、代价规则仍待演进 |
 | 排名及聚合窗口 | expressions/windowExpressions.scala | v7–11 完整分区与无偏移累计，v18 同spec排名与聚合共用native Window | resident window/rank/cumulative；v18 同 spec 排名+聚合[聚焦7/7与resident通过](../work-items/architecture-evolution.md#mixed-window-v18)；v19 ROWS移动帧[聚焦7/7与合并resident通过](../work-items/architecture-evolution.md#rows-frame-v19)；RANGE偏移/GROUPS/EXCLUDE待补 |
 | 标量、关联聚合、EXISTS/IN/NOT IN | optimizer/subquery.scala (PullupCorrelatedPredicates) | v13–15 有界转换；标量多行报错 | resident sql-continuation；一般 Apply/跨子节点表达式尚未开放 |
@@ -37,7 +37,7 @@
 2. 聚合增量：v17 单参数 SUM/AVG/MIN/MAX DISTINCT 已通过聚焦6/6与resident组合专项；现有聚合 FILTER 也已闭环；v23四种统计去重域已闭环；distinct 多参数继续核对 Spark 改写，不以 DuckDB 能算替代 master 契约。
 3. 窗口组合及偏移帧：v18 同spec混合排名与聚合已闭环；v19 ROWS显式边界已闭环；先明确排序、peer、边界、NULL、空帧与完整输入要求，再推进。
 4. 逐类型补齐与常用数学/日期函数：v20六个数值函数与%已闭环；SMALLINT v21读取/规划/执行/返回链路已闭环；每个类型覆盖全链路；不批量放行未知函数。
-5. 分布 Sort/TopN、多键 Join 与属性满足：必须有分区/排序正确性证明，保持 Dataset/RDD/AQE 职责。
+5. 有限直接Sort→Limit的v24候选裁剪已闭环；一般分布Sort/TopN、多键Join与属性满足继续证明，保持Dataset/RDD/AQE职责。
 6. UDF：先交付固定源码与 cspark 最小契约设计，再沿已有表达式及执行通路实现；如需改变架构职责、语义或调度，先讨论。
 
 矩阵是持续清单，尚未确认实现的项目不计作完成。每批记录目标、实际实现、聚焦正反测试、未验证平台和剩余缺口；仅本地提交、不推送。重型全仓回归不在开发循环运行，原始 99 条批末验收遵守只对最终制品运行一次的规则，不宣称全部 Spark 兼容。

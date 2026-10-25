@@ -315,7 +315,7 @@ private:
             } else root = std::move(children[0].root);
             auto project = d::make_uniq<d::LogicalProjection>(binder_->GenerateTableIndex(), std::move(projections));
             project->children.push_back(std::move(root)); root = std::move(project);
-        } else if(node.kind==LocalNodeKind::Sort) {
+        } else if(node.kind==LocalNodeKind::Sort || node.kind==LocalNodeKind::LocalTopK) {
             d::vector<d::BoundOrderByNode> orders;
             for(const auto &key:node.sort_keys)
                 orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
@@ -323,6 +323,10 @@ private:
                     expression(key.expression,children));
             root=d::make_uniq<d::LogicalOrder>(std::move(orders));
             root->children.push_back(std::move(children[0].root));
+            if(node.kind==LocalNodeKind::LocalTopK){
+                auto limited=d::make_uniq<d::LogicalLimit>(d::BoundLimitNode::ConstantValue(*node.limit),d::BoundLimitNode::ConstantValue(0));
+                limited->children.push_back(std::move(root));root=std::move(limited);
+            }
         } else if(node.kind==LocalNodeKind::Limit) {
             root=d::make_uniq<d::LogicalLimit>(node.limit?d::BoundLimitNode::ConstantValue(*node.limit):d::BoundLimitNode(),
                                              d::BoundLimitNode::ConstantValue(node.offset));

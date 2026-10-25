@@ -90,7 +90,7 @@ int main() {
         bool rejected = false;
         try { decode_local_plan(encoded + "trailing"); } catch (const std::exception &) { rejected = true; }
         require(rejected, "trailing wire data accepted");
-        auto version = encoded; version.replace(version.find(" 1"), 2, " 24"); rejected = false;
+        auto version = encoded; version.replace(version.find(" 1"), 2, " 25"); rejected = false;
         try { decode_local_plan(version); } catch (const std::exception &) { rejected = true; }
         require(rejected, "future wire version accepted");
         {
@@ -130,6 +130,24 @@ int main() {
                     window.nodes.back().aggregates.front().distinct=true;bool bad=false;try{validate_local_plan(window);}catch(const std::exception &){bad=true;}require(bad,"statistical window DISTINCT admitted");
                 }
             }
+        }
+        {
+            LocalPlan top;top.version=24;top.inputs={{3,schema}};top.nodes={left};
+            LocalPlanNode candidate;candidate.id=11;candidate.kind=LocalNodeKind::LocalTopK;candidate.children={10};candidate.schema=schema;candidate.sort_keys={{column(0,schema[0]),true,true}};candidate.limit=3;
+            top.nodes.push_back(candidate);top.outputs={{0,11,true}};
+            require(operator_contract(candidate.kind).scope==OperatorScope::Partition,"TopK marked global");
+            require(encode_local_plan(decode_local_plan(encode_local_plan(top)))==encode_local_plan(top),"local TopK codec");
+            for(unsigned invalid=0;invalid<7;++invalid){auto wrong=top;
+                if(invalid==0)wrong.version=23;
+                if(invalid==1)wrong.nodes.back().limit.reset();
+                if(invalid==2)wrong.nodes.back().limit=uint64_t(INT64_MAX)+1;
+                if(invalid==3)wrong.nodes.back().offset=1;
+                if(invalid==4)wrong.nodes.back().sort_keys.clear();
+                if(invalid==5)wrong.nodes.back().schema[0].nullable=false;
+                if(invalid==6)wrong.nodes.back().expressions={column(0,schema[0])};
+                bool bad=false;try{validate_local_plan(wrong);}catch(const std::exception &){bad=true;}require(bad,"malformed local TopK admitted");
+            }
+            top.nodes.back().limit=0;validate_local_plan(top);
         }
         {
             auto nested=plan;nested.version=4;auto &join=nested.nodes[2];join.kind=LocalNodeKind::NestedLoopJoin;join.predicate.reset();

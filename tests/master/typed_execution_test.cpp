@@ -214,6 +214,54 @@ int main() {
             }
         }
         {
+            Schema schema{{1,"id",{},false},{2,"key",{TypeKind::Integer},true},{3,"label",{TypeKind::Varchar},true}};
+            const auto first=root/"topk-a.parquet",second=root/"topk-b.parquet",empty=root/"topk-empty.parquet";
+            for(unsigned part=0;part<2;++part)db.query("COPY (SELECT i::BIGINT id,CASE WHEN i%7=0 THEN NULL ELSE (i%4)::INTEGER END AS key,CASE WHEN i%5=0 THEN NULL WHEN i%2=0 THEN '你好' ELSE 'abc' END::VARCHAR AS label FROM range("+std::to_string(part*200)+","+std::to_string((part+1)*200)+") t(i)) TO "+sql_string((part?second:first).string())+" (FORMAT PARQUET)");
+            db.query("COPY (SELECT * FROM read_parquet("+sql_string(first.string())+") WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
+            for(unsigned mode=0;mode<6;++mode){
+                BoundPlan bound;bound.format_version=4;bound.graph=BoundOperatorGraph{};auto &g=*bound.graph;g.sources={{1,"top","t",TableDefinition({},schema)}};g.operators.version=2;g.operators.inputs={{1,schema}};
+                LocalPlanNode source;source.id=1;source.input_port=1;source.schema=schema;
+                LocalPlanNode sort;sort.id=2;sort.kind=LocalNodeKind::Sort;sort.children={1};sort.schema=schema;
+                sort.sort_keys={{column(0,schema[1]),bool(mode%2),bool(mode%3)},{column(0,schema[2]),true,false},{column(0,schema[0]),false,false}};
+                LocalPlanNode limit;limit.id=3;limit.kind=LocalNodeKind::Limit;limit.children={2};limit.schema=schema;limit.limit=mode==3?0:mode==4?1000:7;limit.offset=mode==2?800:mode==1?3:0;
+                g.operators.nodes={source,sort,limit};g.operators.outputs={{0,3,true}};const auto original=encode_bound_plan(bound);
+                const std::vector<fs::path> files=mode==5?std::vector<fs::path>{empty,empty}:std::vector<fs::path>{first,second,first,empty};TableCatalog catalog{{"top",TableDefinition(files,schema)}};
+                std::string paths="[";for(const auto &file:files){if(paths.size()>1)paths+=",";paths+=sql_string(file.string());}paths+="]";
+                const auto ordered="SELECT * FROM read_parquet("+paths+") ORDER BY key "+std::string(mode%2?"DESC":"ASC")+(mode%3?" NULLS FIRST":" NULLS LAST")+",label DESC NULLS LAST,id ASC NULLS LAST LIMIT "+std::to_string(*limit.limit)+" OFFSET "+std::to_string(limit.offset);
+                for(bool optimized:{false,true}){
+                    RelationalOptimizerOptions options;options.top_k_threshold=optimized?2147483632ULL:0;
+                    const auto planned=compile_bound_graph(bound,catalog,3,JoinStrategy::Auto,{},options);
+                    require(planned.bindings.back().decision.implementation==(optimized?RelationalImplementation::GlobalTopK:RelationalImplementation::GlobalLimit),"TopK physical selection");
+                    unsigned local_nodes=0,global_nodes=0;
+                    for(const auto &stage:planned.plan.stages)if(stage.local_plan)for(const auto &node:stage.local_plan->nodes){
+                        if(node.kind==LocalNodeKind::LocalTopK){++local_nodes;require(node.limit==std::optional<uint64_t>(*limit.limit+limit.offset) && !node.offset && stage.local_plan->version>=24,"wrong candidate bound/version");}
+                        if(node.kind==LocalNodeKind::Sort){++global_nodes;require(stage.tasks.size()==1,"global sort lost one Task");}
+                    }
+                    require(bool(local_nodes)==optimized && global_nodes==1,"TopK omitted final sort or claimed global candidate order");
+                    if(optimized)require(std::none_of(planned.bindings.begin(),planned.bindings.end(),[](const auto &binding){return binding.node==2;}),"candidate bag claimed complete logical Sort binding");
+                    const auto wire=encode_plan(planned.plan,"topk");require(encode_plan(decode_plan(wire,"topk"),"topk")==wire,"TopK saved plan");
+                    NetworkCoordinator coordinator(root/("topk-"+std::to_string(mode)+(optimized?"-on":"-off")),{server.endpoint()});const auto result=coordinator.execute(planned.plan);
+                    const auto actual="SELECT row_number() OVER() pos,* FROM read_parquet("+sql_string(result.string())+")";
+                    const auto expected="SELECT row_number() OVER() pos,* FROM ("+ordered+") expected";
+                    require(db.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"TopK changed row order, duplicates, NULL or offset");
+                }
+                require(encode_bound_plan(bound)==original,"TopK mutated cached BoundPlan");
+                if(mode==0){
+                    auto single=bound;auto &ops=single.graph->operators;LocalPlanNode count;count.id=4;count.kind=LocalNodeKind::Aggregate;count.children={1};count.schema={{10,"rows",{},false}};count.aggregates={{LocalAggregateKind::CountStar,{}}};
+                    auto ordered=ops.nodes[1];ordered.children={4};ordered.schema=count.schema;ordered.sort_keys={{column(0,count.schema[0]),false,false}};
+                    auto limited=ops.nodes[2];limited.schema=count.schema;ops.nodes={ops.nodes[0],count,ordered,limited};
+                    auto planned=plan_bound_graph(single,catalog,3,JoinStrategy::Auto);require(planned.bindings.back().decision.implementation==RelationalImplementation::GlobalLimit,"TopK added redundant candidates to proven Single input");
+                }
+                for(unsigned fallback=0;fallback<3;++fallback){auto plain=bound;auto &l=plain.graph->operators.nodes.back();RelationalOptimizerOptions options;
+                    if(fallback==0)l.limit.reset();
+                    if(fallback==1){l.limit=INT64_MAX;l.offset=INT64_MAX;}
+                    if(fallback==2)options.top_k_threshold=*l.limit+l.offset;
+                    auto planned=plan_bound_graph(plain,catalog,3,JoinStrategy::Auto,options);
+                    require(planned.bindings.back().decision.implementation==RelationalImplementation::GlobalLimit,"TopK fallback boundary ignored");
+                }
+            }
+        }
+        {
             for(unsigned mode=0;mode<15;++mode){
                 const bool grouped=mode<7?mode!=0:mode%2==0;
                 auto query=relational_complete_aggregate_fixture({{1,"k",{},true},{2,"v",{},true}},grouped);

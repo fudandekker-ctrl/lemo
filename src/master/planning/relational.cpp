@@ -170,16 +170,44 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
     RelationalPlanningResult result; std::map<uint32_t, uint32_t> datasets;
     std::map<uint32_t, RelationalProperties> properties; std::ostringstream reasons;
     result.rewrites = std::move(optimized.changes); result.identity_aliases = std::move(optimized.aliases);
+    // Fuse only an exclusively consumed immediate Sort+finite Limit. A Sort
+    // that also feeds another consumer must still publish its complete bag.
+    std::map<uint32_t,uint32_t> uses,top_k_sorts;
+    std::map<uint32_t,uint64_t> top_k_limits;
+    for(auto id:view.order())for(auto child:view.node(id).children)++uses[child];
+    if(optimizer.enabled && optimizer.top_k_threshold)for(auto id:view.order()){
+        const auto &limit=view.node(id);
+        if(limit.kind!=LocalNodeKind::Limit || !limit.limit || *limit.limit>uint64_t(INT64_MAX)-limit.offset)continue;
+        const auto &sort=view.node(limit.children[0]);const auto k=*limit.limit+limit.offset;
+        if(sort.kind==LocalNodeKind::Sort && uses[sort.id]==1 && k<optimizer.top_k_threshold){top_k_sorts.emplace(sort.id,id);top_k_limits.emplace(id,k);}
+    }
+    std::set<uint32_t> fused_sorts;
     reasons << "relational rewrites=" << result.rewrites.size() << "; bounded=" << optimized.limit_reached << "; ";
     for (auto id : view.order()) {
         const auto &node = view.node(id); std::vector<RelationalProperties> children;
-        for (auto child : node.children) children.push_back(properties.at(child));
-        auto decision = select_relational_implementation(view, id, children, strategy);
+        if(top_k_sorts.count(id) && !single(properties.at(node.children[0]))){fused_sorts.insert(id);continue;}
+        const bool top_k=node.kind==LocalNodeKind::Limit && fused_sorts.count(node.children[0]);
+        for (auto child : node.children) children.push_back(properties.at(top_k?view.node(child).children[0]:child));
+        RelationalDecision decision;
+        if(top_k){
+            decision.implementation=RelationalImplementation::GlobalTopK;decision.inputs={{DataDistribution::Gather,0}};
+            decision.output.partitioning=OutputPartitioning::Single;decision.output.ordering=view.node(node.children[0]).sort_keys;
+            decision.fused_sort=node.children[0];decision.local_top_k=top_k_limits.at(id);
+            decision.reason="local TopK="+std::to_string(*decision.local_top_k)+" candidates; Gather then global Sort/Limit; fused sort="+std::to_string(*decision.fused_sort);
+        }else decision = select_relational_implementation(view, id, children, strategy);
         uint32_t dataset;
         if (decision.implementation == RelationalImplementation::Source) {
             const auto &relation = view.source(node.input_port); const auto actual = sources.find(relation.table);
             require(actual != sources.end(), "unresolved graph source"); source_matches(relation, actual->second);
             dataset = builder.source(actual->second, node.schema);
+        } else if(top_k){
+            const auto &sort=view.node(*decision.fused_sort);
+            auto local=fragment(view,sort);local.version=std::max<uint32_t>(local.version,24);
+            local.nodes.back().kind=LocalNodeKind::LocalTopK;local.nodes.back().limit=*decision.local_top_k;
+            const auto candidates=builder.apply(std::move(local),{{datasets.at(sort.children[0]),0,DataDistribution::Preserve,0}}).front();
+            auto final=fragment(view,sort);final.version=std::max<uint32_t>(final.version,24);
+            auto limit=node;limit.id=2;limit.children={1};final.nodes.push_back(std::move(limit));final.outputs={{0,2,true}};
+            dataset=builder.apply(std::move(final),{{candidates,0,DataDistribution::Gather,0}}).front();
         } else if (decision.implementation == RelationalImplementation::PartialMergeAggregate) {
             AggregateQuery query; const auto groups = node.expressions.size();
             if (groups) query.group = AggregateGroup{node.schema[0], node.expressions[0]};
@@ -213,6 +241,10 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
         properties.emplace(id, decision.output); datasets.emplace(id, dataset);
         if (reasons.tellp() < 16000) reasons << "n" << id << ": " << decision.reason << "; ";
         binding.decision = std::move(decision); result.bindings.push_back(std::move(binding));
+    }
+    // An omitted complete Sort cannot remain an identity-alias boundary.
+    for(auto alias=result.identity_aliases.begin();alias!=result.identity_aliases.end();){
+        if(fused_sorts.count(alias->second))alias=result.identity_aliases.erase(alias);else ++alias;
     }
     result.graph = builder.finish(datasets.at(view.result())); result.graph.strategy_reason = reasons.str();
     return result;

@@ -98,6 +98,7 @@ std::optional<CoalescedResultPlan> coalesce_stage_partitions(const ExecutionPlan
     // bucket. Reject pre-aggregation projections/re-keying and global aggregates.
     for (const auto &node : fragment.nodes) {
         if (node.kind == LocalNodeKind::LeftMarkJoin || node.kind == LocalNodeKind::LeftSemiJoin || node.kind == LocalNodeKind::InnerJoin || node.kind == LocalNodeKind::ScalarSubquery || node.kind == LocalNodeKind::GroupingSets || node.kind == LocalNodeKind::UnionAll || node.kind==LocalNodeKind::Intersect || node.kind==LocalNodeKind::IntersectAll || node.kind==LocalNodeKind::Except || node.kind==LocalNodeKind::ExceptAll || is_window_node(node.kind) || node.kind == LocalNodeKind::NestedLoopJoin || node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::LeftSemiJoin || node.kind==LocalNodeKind::LeftAntiJoin || node.kind==LocalNodeKind::RightAntiJoin) return {};
+        if(node.kind==LocalNodeKind::LocalTopK)return {};
         if (node.kind != LocalNodeKind::Aggregate) continue;
         if (!shuffled || node.expressions.size() != 1 || node.expressions[0]->kind != ExpressionKind::Column ||
             node.expressions[0]->column_id != exchange->key_field) return {};

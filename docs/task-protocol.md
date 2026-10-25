@@ -264,3 +264,7 @@ TypeKind追加8=Float（precision/scale为0），v22允许其输入/输出/嵌�
 ### LocalPlan v23 统计聚合
 
 LocalAggregateKind追加7=VarianceSamp、8=VariancePop、9=StddevPop；字段布局不变，v22及以前拒绝新kind。StddevSamp=5及原有非DISTINCT版本边界不变，四种统计的单参数DISTINCT从v23准入。所有统计要求数值参数、nullable DOUBLE输出；不能scalar Partial/Merge。窗口允许新增kind但仍拒绝DISTINCT，其他窗口边界沿原版本。持久LocalPlan/Task、master新片段及PG adapter保留v23；不新增混合版本协商。
+
+### LocalPlan v24 LocalTopK
+
+LocalNodeKind追加28=LocalTopK，Partition作用域，v23及以前拒绝；沿既有sort_keys、limit字段，无新布局。恰一输入，schema保持，非空排序键及已验证表达式，固定K为0..INT64_MAX，offset必须0，不准额外predicate/expressions/aggregates。Sort/Limit原Global含义不变。Worker绑定原生LogicalOrder+LogicalLimit，Task和SavedPlan保留v24；候选不携带PG函数或SQL文本。混合版本部署仍未协商。

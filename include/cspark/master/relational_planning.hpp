@@ -5,7 +5,7 @@
 
 namespace cspark {
 enum class RelationalImplementation { Source, Partition, HashJoin, BroadcastRightJoin,
-    PartialMergeAggregate, CompleteAggregate, GlobalSort, GlobalLimit, BroadcastNestedLoopJoin, BroadcastLeftJoin, GatherOuterJoin, GatherSetOperation, GatherWindowAggregate };
+    PartialMergeAggregate, CompleteAggregate, GlobalSort, GlobalLimit, BroadcastNestedLoopJoin, BroadcastLeftJoin, GatherOuterJoin, GatherSetOperation, GatherWindowAggregate, GlobalTopK };
 enum class OutputPartitioning { Unknown, Single, Hash };
 struct RelationalProperties {
     OutputPartitioning partitioning = OutputPartitioning::Unknown;
@@ -22,6 +22,8 @@ struct RelationalDecision {
     std::vector<RelationalInputRequirement> inputs;
     RelationalProperties output;
     std::string reason;
+    std::optional<uint32_t> fused_sort;
+    std::optional<uint64_t> local_top_k;
 };
 RelationalDecision select_relational_implementation(const BoundGraphView &graph, uint32_t node,
     const std::vector<RelationalProperties> &inputs, JoinStrategy strategy);

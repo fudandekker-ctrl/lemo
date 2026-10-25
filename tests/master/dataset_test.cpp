@@ -194,6 +194,16 @@ void adaptive_coalescing() {
     const auto decision = coalesce_result_partitions(plan, materialized, 25);
     check(decision && decision->producer_generation == 1 && decision->selected == materialized.statistics.selected &&
         decision->task_groups.size() == 2 && decision->task_groups[0].size() == 2 && decision->task_groups[1].size() == 2);
+    // A task-local candidate set is not a bag-preserving coalescing contract.
+    auto top_k_plan=plan;
+    auto &candidate_stage=*std::find_if(top_k_plan.stages.begin(),top_k_plan.stages.end(),[&](const auto &s){return s.id==plan.result_stage;});
+    auto &candidate_fragment=*candidate_stage.local_plan;candidate_fragment.version=24;
+    LocalPlanNode candidate;candidate.kind=LocalNodeKind::LocalTopK;candidate.id=0;
+    for(const auto &n:candidate_fragment.nodes)candidate.id=std::max(candidate.id,n.id+1);
+    candidate.children={candidate_fragment.outputs.front().node};candidate.schema=stage_output_schema(candidate_stage,plan.result_port);candidate.limit=2;
+    const auto &key=candidate.schema.front();candidate.sort_keys={{std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,key.type,key.nullable,0,key.id,{},key.name,0,{}}),false,false}};
+    candidate_fragment.outputs.front().node=candidate.id;candidate_fragment.nodes.push_back(candidate);
+    validate_plan(top_k_plan);check(!coalesce_result_partitions(top_k_plan,materialized,25));
     // An unchanged producer's override is independent of the merged consumer
     // domain. A consumer override still requires a separate fragment proof.
     auto producer_override = plan;

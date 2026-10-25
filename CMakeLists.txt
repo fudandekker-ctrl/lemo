@@ -339,7 +339,7 @@ if(BUILD_TESTING)
   target_link_libraries(typed_execution_test PRIVATE cspark_master cspark_worker)
   target_compile_options(typed_execution_test PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME typed_execution COMMAND typed_execution_test)
-  set_tests_properties(typed_execution PROPERTIES TIMEOUT 60)
+  set_tests_properties(typed_execution PROPERTIES TIMEOUT 90)
 
   add_executable(bound_plan_test tests/plan/bound_plan_test.cpp)
   target_link_libraries(bound_plan_test PRIVATE cspark_master cspark_entry cspark_table cspark_worker)

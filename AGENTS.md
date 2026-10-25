@@ -69,3 +69,5 @@ Do not commit credentials or generated query data. Keep DuckDB version and check
 当前布尔聚合增量：BOOL_AND/EVERY、BOOL_OR按固定Spark替换为既有Min/Max，BOOLEAN来源/结果和NULL语义保留；Partial/Merge、DISTINCT/FILTER/ROLLUP、混合移动窗口已专项验证，无新wire版本。窗口FILTER/DISTINCT仍拒绝。
 
 当前统计增量：LocalPlan v23新增VAR_SAMP/VAR_POP/STDDEV_POP，接VARIANCE/STDDEV别名及四种统计单参数DISTINCT；结果nullable DOUBLE，仍完整组Hash/Gather或窗口原生执行，拒绝scalar统计Partial/Merge。NULL/单值/空组、FILTER/ROLLUP/Join/混合移动窗口与错误交付已专项验证；NaN/legacy等Spark差异见类型语义文档。窗口FILTER/DISTINCT及多参数统计仍拒绝。
+
+当前排序增量：LocalPlan v24新增Partition LocalTopK，master对单消费者直接Sort→有限Limit先按limit+offset取候选，再Gather做原全局Sort/Limit；原Global作用域不变。阈值/加法溢出/无限LIMIT/已证明Single等回退；输出身份、NULL/重复/Offset、预编译与错误交付已专项验证。AQE行袋coalesce对候选片段暂拒绝；跨Project、一般分布排序及共享计算未因此开放。
