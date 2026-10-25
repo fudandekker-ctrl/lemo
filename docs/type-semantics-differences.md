@@ -201,3 +201,5 @@ PG重复结果标签：Portal与Statement Describe保留原SQL标签，允许重
 普通多参数COUNT的零/单键partial/merge复用全参数非NULL CASE谓词、既有计数状态SUM与空输入零归一化；只物化整CASE以保留NULL前参数短路和FILTER保护。DISTINCT保持完整组，窗口仍原Gather路径，参数数据类型和公开BIGINT结果不变。多键partial/Expand去重未因此开放。
 
 多键普通分组partial/merge保留每键自有类型及NULL，按全部键再次分组，不能把仅首键Hash误认为只按首键聚合；零/单键布局、Count空输入归一化保持。浮点分布归约沿已有语义，相关原始TPC-DS仍用原严格比较，不放宽数值容差。DISTINCT/原生AVG/统计或GroupingSets仍完整组。
+
+纯分组/整行DISTINCT预去重只移除相同完整键元组的重复，NULL同组，空输入零行、常量有输入一行；两层无聚合状态。REAL比较与去重保持binary32类型，客户端短文本表示不能作为不同值；本批专项精确解析typed值，无容差修改。聚合DISTINCT及集合操作本体保持原路径。

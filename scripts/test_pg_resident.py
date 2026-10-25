@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -731,6 +731,51 @@ def main():
                 rows,errors,_,_=client.query('SELECT '+function+'('+fallible+') FROM business.items');assert errors and not rows,(rows,errors)
             (root/'statistical-aggregates-acceptance.json').write_text(json.dumps({'queries':statistics_queries,'describe_oids':types,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'floating_comparison':{'rel_tol':1e-9,'abs_tol':1e-12},'nonfinite_policy':'native DuckDB error for multirow nonfinite input; not full Spark parity'},indent=2)+'\n')
             print('PASS statistical complete-group and window aggregates, aliases/DISTINCT/FILTER, NULL/single/empty and native error boundaries',flush=True)
+            return
+        if args.case=='local-distinct':
+            queries=[
+                'SELECT DISTINCT active,label FROM business.items ORDER BY active NULLS FIRST,label NULLS FIRST',
+                'SELECT DISTINCT label,active FROM business.items ORDER BY label NULLS FIRST,active NULLS FIRST',
+                'SELECT active,label FROM business.items GROUP BY active,label ORDER BY active NULLS FIRST,label NULLS FIRST',
+                'SELECT DISTINCT COALESCE(active,FALSE) AS a,LEFT(label,1) AS b FROM business.items ORDER BY a,b NULLS FIRST',
+                'SELECT DISTINCT CAST(id%3 AS SMALLINT) AS a,CAST(id%2 AS REAL) AS b,day FROM business.items ORDER BY a,b,day NULLS FIRST',
+                'SELECT DISTINCT CAST(id*0.1 AS REAL) AS f,active FROM business.items ORDER BY f,active NULLS FIRST',
+                'SELECT DISTINCT NULL::TEXT AS x,1 AS y FROM business.items',
+                'SELECT DISTINCT NULL::TEXT AS x,1 AS y FROM business.items WHERE id<0',
+                'SELECT DISTINCT active,label FROM business.items WHERE id<0 ORDER BY active NULLS FIRST,label NULLS FIRST',
+                'SELECT DISTINCT id AS x,id AS x FROM business.items ORDER BY 1 LIMIT 4',
+                'SELECT DISTINCT active,label FROM business.items ORDER BY active NULLS FIRST,label NULLS FIRST LIMIT 4 OFFSET 1',
+                'SELECT DISTINCT active,label FROM (SELECT active,label FROM business.items UNION ALL SELECT active,label FROM business.items) s ORDER BY active NULLS FIRST,label NULLS FIRST',
+                'SELECT DISTINCT l.active,r.label FROM business.items l LEFT JOIN business.items r ON l.id=r.id AND r.id<3 ORDER BY l.active NULLS FIRST,r.label NULLS FIRST',
+            ]
+            evidence=[]
+            for sql in queries:
+                expected=db.execute(sql.replace('business.items',"read_parquet("+literal(typed)+")")).fetchall()
+                rows,errors,description,_=client.query(sql);assert not errors and len(rows)==len(expected),(sql,rows,expected,errors)
+                offset=2;oids=[]
+                for _ in range(struct.unpack_from('!H',description)[0]):
+                    offset=description.index(b'\0',offset)+1;oids.append(struct.unpack_from('!I',description,offset+6)[0]);offset+=18
+                for observed,wanted in zip(rows,expected):
+                    assert len(observed)==len(wanted),(sql,observed,wanted)
+                    for index,(value,reference) in enumerate(zip(observed,wanted)):
+                        if reference is None:assert value is None,(sql,value,reference)
+                        elif isinstance(reference,bool):assert value==('t' if reference else 'f'),(sql,value,reference)
+                        elif isinstance(reference,float) and oids[index]==700:
+                            parsed=struct.unpack('!f',struct.pack('!f',float(value)))[0]
+                            assert parsed==reference or (math.isnan(parsed) and math.isnan(reference)),(sql,value,reference)
+                        elif isinstance(reference,(int,float,Decimal)):assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
+                        else:assert value==str(reference),(sql,value,reference)
+                path=root/('local-distinct-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                physical=run([binary,'explain','--bound-plan',path,'--table','items='+str(typed),'--partitions','3'])
+                if not sql.startswith('SELECT DISTINCT NULL::TEXT'):assert 'partial/merge' in physical,(sql,physical)
+                output=root/('local-distinct-'+str(len(evidence))+'.txt');output.write_text(physical);evidence.append({'sql':sql,'rows':len(rows),'partial_merge':'partial/merge' in physical,'physical_plan':str(output)})
+            query('PREPARE distinct_parameter(integer) AS SELECT DISTINCT $1 AS x,active FROM business.items ORDER BY x NULLS FIRST,active NULLS FIRST')
+            assert query('EXECUTE distinct_parameter(NULL)')==query('SELECT DISTINCT NULL::INTEGER AS x,active FROM business.items ORDER BY x NULLS FIRST,active NULLS FIRST')
+            assert query('EXECUTE distinct_parameter(1)')==query('SELECT DISTINCT 1 AS x,active FROM business.items ORDER BY x,active NULLS FIRST');query('DEALLOCATE distinct_parameter')
+            for sql in ['SELECT DISTINCT CAST(id+40000 AS SMALLINT),active FROM business.items','SELECT DISTINCT active,MOD(1,id-id) FROM business.items']:
+                rows,errors,_,_=client.query(sql);assert not rows and errors,(sql,rows,errors)
+            (root/'local-distinct-acceptance.json').write_text(json.dumps({'queries':evidence,'prepared_parameters':True,'numeric_comparison':'exact typed values; REAL parsed through binary32','error_zero_delivery':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
+            print('PASS partition-local DISTINCT/group-only dedup, full-key merge, NULL/duplicates/empty and combinations',flush=True)
             return
         if args.case=='multi-group-partial':
             cases=[

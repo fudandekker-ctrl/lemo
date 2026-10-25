@@ -160,3 +160,5 @@ LocalPlan v32窗口多参数COUNT已沿原Gather/native Window贯通完整、累
 普通多参数COUNT已接既有零/单分组键partial/merge，以整行NULL谓词CASE计数，再沿原SUM/COALESCE零归一化；DISTINCT及complete-only混合保持完整组。真实10条原SQL及物理选择专项通过，最终验收见[记录](../work-items/architecture-evolution.md#multi-count-partial-merge)。同时纠正上批窗口网络mode分支未触发，实际6组由本批执行次数断言验证，旧“4组”声明不再作为证据。
 
 多分组键普通Aggregate已沿既有partial/merge扩展全部键前缀与状态偏移，首键Hash、桶内按完整键合并；零/单键布局保持，complete-only及GroupingSets不变。真实20条与原始Q3/Q18/Q42/Q52严格子集通过，详见[记录](../work-items/architecture-evolution.md#multi-group-partial-merge)。前文多键partial待补为历史状态；完整99未复跑。
+
+纯GROUP BY/整行SELECT DISTINCT已沿现有Aggregate接分区预去重与完整键merge，无新wire版本；NULL/空/常量及组合保持。13条真实SQL、原始Q38/Q87严格子集通过，最终范围见[记录](../work-items/architecture-evolution.md#partition-local-distinct)。常量被PG转为等价Limit时沿原路径，聚合DISTINCT、Expand、子集Deduplicate和共享CTE未因此开放。

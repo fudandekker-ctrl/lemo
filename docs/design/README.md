@@ -1414,6 +1414,15 @@ C++ master在构造旧AggregateSpec前，把普通Count向量降低为`COUNT(CAS
 
 Partial Schema先放全部键（私有ID1…G），再放标量聚合状态；merge按全部键分组，状态偏移为G，最终恢复原字段ID/名称/类型/nullable。分发仍用既有首个中间键Hash，同一完整键必然同桶，桶内原生聚合区分其他键/NULL；这是现有分发契约的正确性承接，不声称已复制Spark复合Hash、分布均衡或代价优化。没有将元组变成公共STRUCT，也不将多键压成文本。全局仍Gather，空输入/计数零归一化、参数acceptance和HAVING顺序沿原路径。
 
-只对现有supports_partial_merge批准的普通标量状态开放，包括SUM/COUNT/MIN/MAX、降低后的布尔聚合、非DECIMAL AVG展开状态及普通多参数Count的NULL CASE。DISTINCT、原生Average/统计及任意complete-only混合仍完整组；GroupingSets/ROLLUP/CUBE不因此开放partial。仅分组去重但无聚合的节点仍走原完整路径。若保留整个child并追加验收表达式会超过既有10000列私有Schema上限，选择完整组而不构造非法投影。
+只对现有supports_partial_merge批准的普通标量状态开放，包括SUM/COUNT/MIN/MAX、降低后的布尔聚合、非DECIMAL AVG展开状态及普通多参数Count的NULL CASE。DISTINCT、原生Average/统计及任意complete-only混合仍完整组；GroupingSets/ROLLUP/CUBE不因此开放partial。本多键切片初次交付时纯分组仍完整执行；后续已接分区预去重，见partition-local-distinct。若保留整个child并追加验收表达式会超过既有10000列私有Schema上限，选择完整组而不构造非法投影。
 
 验证须看见所有键同时存在于partial和merge及其类型/引用，而不只看reason文字；同时覆盖不同键顺序、计算键、NULL/重复/空输入、浮点/DECIMAL与混合聚合、保存计划、错误零交付及预算fallback。浮点归约沿既有partial语义，不承诺无序分布聚合逐bit等同任意顺序的单任务累加；原始TPC-DS比较标准保持不变。新计划组合及平台验证范围见当前验收，未证明物理多机或Spark全部聚合迁移完成。
+
+<a id="partition-local-distinct"></a>
+### 纯分组/DISTINCT分区预去重（当前实现，无新wire版本）
+
+固定Spark4.0.1 [Optimizer.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/Optimizer.scala)的ReplaceDistinctWithAggregate将整行Distinct替换为按全部输出属性分组的Aggregate。cspark既有PG Unique/纯GROUP BY已转换为有键、无聚合状态的普通Aggregate；现在把此形状接入现有partial/merge：分区内先按全部键去重，首个私有键Hash后再按全部键合并。两层均无虚构计数/SUM状态，沿既有groups向量、字段身份恢复和Dataset/RDD路径；没有新节点、类型或协议版本。
+
+NULL按分组相等规则去重，保留完整键元组；仅同首键的不同元组不能合并。空输入必须零行，常量/全NULL键在有输入时恰一行，不能按全局无键聚合制造空输入结果。排序/Limit/Offset沿原全局职责，预去重不能把后置Top-K变成局部结果。PG若已将纯常量DISTINCT转成等价Limit/投影，则沿原计划执行，不声称该查询产生了partial阶段；C++直接有常量键的Aggregate仍使用两层去重。
+
+本增量仅为整行SELECT DISTINCT及无聚合状态GROUP BY；聚合COUNT/SUM DISTINCT仍依既有完整组契约，不套用无状态路径。多阶段Expand、任意子集Deduplicate的非键值选择、集合运算改写与共享CTE不随此改动开放。首键Hash沿原契约，不声称复合Hash均衡或新AQE能力。测试必须同时验证两层Aggregate无状态且有全部键，以及非空/空、重复、NULL、计算/常量、REAL表示、字段身份、保存计划和排序/Limit组合。

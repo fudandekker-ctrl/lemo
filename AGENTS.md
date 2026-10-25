@@ -101,3 +101,5 @@ Do not commit credentials or generated query data. Keep DuckDB version and check
 当前普通多参数COUNT分布增量：非DISTINCT向量在既有零/单键Aggregate中可降低为全参数NULL谓词CASE，沿Count partial→SUM merge/零归一化；可失败参数只物化整CASE。DISTINCT/complete-only混合、多键及GroupingSets保持完整组；窗口仍原Gather。无新wire版本，验证见最新记录。
 
 当前多键分组增量：普通Aggregate的私有聚合规格已改为groups向量，partial/merge保留全部键与状态偏移，沿原首键Hash。支持既有标量可合并状态；DISTINCT/原生AVG/统计及GroupingSets不变，超验收投影宽度预算回退Complete。无新wire版本；最新原始case子集及范围验收见记录。
+
+当前预去重增量：纯分组/整行DISTINCT的有键无状态Aggregate已接分区内按全部键去重，再沿原首键Hash及完整键merge；空输入零行，常量/NULL不制造额外行。无新wire版本，聚合DISTINCT、GroupingSets、任意子集Deduplicate及共享计算不随此开放，验收见最新记录。

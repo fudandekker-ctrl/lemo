@@ -791,3 +791,14 @@ C++网络专项增加6种Auto/Shuffle/Broadcast×非空/空右输入，重复来
 相关原始TPC-DS仅Q3/Q18/Q42/Q52，固定runs/tpcds-sf001、原始SQL/来源类型/默认20秒及原严格无数值容差比较，4/4均ordered_equal；Q3空输出，Q18 45行，Q42/Q52各1行。报告runs/multi-group-tpcds-focused-b6174ae/report.json。不更新完整99条历史统计，不把相关子集当作整批回归。
 
 typed_execution将原0/1键Count网络矩阵扩成0—3键，共16组（data/empty×ordinary/distinct），混合SUM/MIN/MAX并验证重复文件、保存计划及执行次数；此前修正的6组窗口网络断言保持。最终受影响CTest 10/10通过（77.09秒）：worker_local_plan、dataset、pg_adapter、typed_execution、bound_plan、frontend、native_plan、task_protocol、local_plan、scheduler_retry；typed_execution57.50秒，原90秒预算保持，16组聚合及6组窗口次数断言均通过。模块边界213文件、Python编译、差异检查通过，摘要runs/multi-group-partial-validation/summary.json固定制品及子集/范围证据。原始99与重型全仓回归未跑，shared/物化CTE、统计/去重多阶段状态及复合Hash分布仍未开放。
+
+<a id="partition-local-distinct"></a>
+### 分区预去重与完整键merge（2026-10-26）
+
+实现：普通Aggregate有非空键但无聚合状态时也可沿原partial/merge；复用多键groups前缀、首键Hash及按完整键合并，不增加任何状态/协议/公共类型。纯分组和PG Unique转换出的DISTINCT覆盖，统计/聚合DISTINCT、GroupingSets及集合操作契约不变。常量DISTINCT被PG转换成Limit时保持等价路径。
+
+开发错误分开记录：网络测试误用RelationalCompilation.graph导致构建失败；随后一次bound_plan绿灯来自旧制品，不计为本批新证据。修正后完整构建成功，再运行新bound_plan通过（3.13秒）。REAL文本0与0.0首次直接文本比较失败，改为按类型精确数值比较，并新增非整数REAL：依据PG OID700按binary32解析后精确比较，不使用数值容差、不改原始TPC-DS比较器。
+
+双Worker最终13条SQL专项通过，包含11项实际partial计划、2项PG常量等价Limit，覆盖GROUP BY/DISTINCT、键顺序、计算/SMALLINT/REAL/DATE/BOOL、NULL/空/常量、重复名、UNION/Join及Sort/Limit/Offset，准备参数及错误零交付通过。产物runs/pg-resident-e00bcfdy/local-distinct-acceptance.json。C++网络追加12组（6种键形状×data/empty），覆盖1/2/3键、NULL常量、计算文本与非整数REAL，三份重复输入文件、保存计划和两层无状态Aggregate检查；次数断言为12。
+
+相关原始TPC-DS仅Q38/Q87，固定runs/tpcds-sf001、默认20秒、原SQL/类型/严格无数值容差比较，2/2均bag_equal。报告runs/local-distinct-tpcds-focused-4c82805/report.json，不更新完整99条历史统计。最终受影响CTest 10/10通过（68.59秒）：worker_local_plan、dataset、pg_adapter、typed_execution、bound_plan、frontend、native_plan、task_protocol、local_plan、scheduler_retry；typed_execution49.90秒，原90秒预算保持，12组新增网络去重次数断言及原16组聚合/6组窗口保持通过。模块边界213文件、Python编译、差异检查通过；摘要runs/local-distinct-validation/summary.json。原始99与重型全仓回归未跑。

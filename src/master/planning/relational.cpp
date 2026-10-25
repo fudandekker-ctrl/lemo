@@ -127,7 +127,7 @@ RelationalDecision select_relational_implementation(const BoundGraphView &view, 
             decision.reason = strategy == JoinStrategy::Auto ? "Auto conservative Hash; no cost claim" : "explicit Hash shuffle";
         }
     } else if (node.kind == LocalNodeKind::Aggregate) {
-        bool partial = !node.aggregates.empty() &&
+        bool partial = (!node.aggregates.empty() || !node.expressions.empty()) &&
             std::all_of(node.aggregates.begin(),node.aggregates.end(),supports_partial_merge);
         size_t checked_arguments=0;
         for(const auto &aggregate:node.aggregates){

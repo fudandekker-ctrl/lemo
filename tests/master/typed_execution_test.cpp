@@ -406,6 +406,31 @@ int main() {
         }
         {
             const auto left=root/"set-left.parquet",empty=root/"set-empty.parquet";
+            unsigned distinct_cases=0;
+            for(unsigned mode=0;mode<6;++mode)for(bool no_rows:{false,true}){
+                auto bound=relational_window_fixture(0);auto &graph=bound.graph->operators;graph.version=16;const auto schema=bound.graph->sources.front().definition.schema;
+                auto &node=graph.nodes.back();node.kind=LocalNodeKind::Aggregate;node.schema.clear();node.aggregates.clear();node.expressions.clear();
+                std::string keys;
+                if(mode<3){const size_t indices[]={0,2,1};for(unsigned i=0;i<=mode;++i){node.expressions.push_back(column(0,schema[indices[i]]));if(i)keys+=",";keys+=schema[indices[i]].name;}}
+                if(mode==3){node.expressions={null_expression({TypeKind::Varchar}),integer_expression(1)};keys="NULL::VARCHAR,1::INTEGER";}
+                if(mode==4){node.expressions={scalar_expression("lower",{column(0,schema[0])}),column(0,schema[2])};keys="lower(k),d";}
+                if(mode==5){graph.version=22;node.expressions={cast_expression(arithmetic_expression(ExpressionKind::Add,column(0,schema[1]),decimal_expression("0.10")),{TypeKind::Float}),column(0,schema[0])};keys="CAST(v+0.10 AS REAL),k";}
+                for(const auto &e:node.expressions){auto i=uint32_t(node.schema.size());node.schema.push_back({100+i,"key"+std::to_string(i),e->type,e->nullable});}
+                const auto file=no_rows?empty:left;ScanPlanningOptions scan;scan.max_partition_bytes=1;
+                auto compiled=compile_bound_graph(bound,{{"left",TableDefinition({file,file,file},schema)}},3,JoinStrategy::Auto,scan);
+                require(compiled.bindings.back().decision.implementation==RelationalImplementation::PartialMergeAggregate,"group-only dedup did not select partial");
+                unsigned aggregates=0;for(const auto &stage:compiled.plan.stages)if(stage.local_plan)for(const auto &n:stage.local_plan->nodes)if(n.kind==LocalNodeKind::Aggregate){require(n.aggregates.empty(),"dedup invented aggregate states");++aggregates;}
+                require(aggregates==2,"dedup missing partial/final operators");
+                const auto saved=encode_plan(compiled.plan,"distinct-local");require(encode_plan(decode_plan(saved,"distinct-local"),"distinct-local")==saved,"distinct saved plan");
+                NetworkCoordinator coordinator(root/("distinct-local-"+std::to_string(mode)+"-"+std::to_string(no_rows)),{server.endpoint()});
+                const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+                const auto expected="SELECT DISTINCT "+keys+" FROM read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+","+sql_string(file.string())+"])";
+                require(db.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"local distinct NULL/empty/constant/computed/duplicate mismatch");++distinct_cases;
+            }
+            require(distinct_cases==12,"local distinct network coverage not executed");
+        }
+        {
+            const auto left=root/"set-left.parquet",empty=root/"set-empty.parquet";
             unsigned partial_count_cases=0;
             for(unsigned grouped=0;grouped<4;++grouped)for(bool no_rows:{false,true})for(bool distinct:{false,true}){
                 auto bound=relational_window_fixture(0);auto &graph=bound.graph->operators;graph.version=31;const auto schema=bound.graph->sources.front().definition.schema;

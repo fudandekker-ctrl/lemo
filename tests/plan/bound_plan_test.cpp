@@ -79,6 +79,12 @@ void relational_boundaries() {
         check(grouped.bindings.back().decision.implementation==RelationalImplementation::PartialMergeAggregate);
         size_t grouped_stages=0;for(const auto &op:grouped.graph.operators)for(const auto &n:op.computation.nodes)if(n.kind==LocalNodeKind::Aggregate){check(n.expressions.size()==2);++grouped_stages;}
         check(grouped_stages==2 && grouped.graph.datasets.back().schema==multi_aggregate.schema);
+        auto dedup=multikey;auto &dedup_node=dedup.graph->operators.nodes.back();dedup_node.aggregates.clear();dedup_node.schema.resize(dedup_node.expressions.size());
+        const auto dedup_wire=encode_bound_plan(dedup);const auto unique=plan_bound_graph(dedup,sources,3,JoinStrategy::Auto);
+        check(unique.bindings.back().decision.implementation==RelationalImplementation::PartialMergeAggregate && encode_bound_plan(dedup)==dedup_wire);
+        size_t unique_stages=0;for(const auto &op:unique.graph.operators)for(const auto &n:op.computation.nodes)if(n.kind==LocalNodeKind::Aggregate){check(n.aggregates.empty() && n.expressions.size()==2);++unique_stages;}
+        check(unique_stages==2 && unique.graph.datasets.back().schema==dedup_node.schema);
+
         auto wide=ordinary;auto &projection=wide.graph->operators.nodes[3];projection.schema.clear();projection.expressions.clear();
         const auto &source_field=wide.graph->operators.nodes[2].schema[0];
         for(uint32_t i=0;i<10000;++i){projection.schema.push_back({i+10000,"w"+std::to_string(i),source_field.type,source_field.nullable});projection.expressions.push_back(col(source_field));}
