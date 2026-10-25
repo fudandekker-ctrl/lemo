@@ -26,6 +26,23 @@ void relational_boundaries() {
     TableCatalog sources;for(const auto &r:plan.graph->sources)sources.emplace(r.table,TableDefinition({"/tmp/"+r.table},r.definition.schema));
     const auto hash=plan_bound_graph(plan,sources,3,JoinStrategy::Auto);
     const auto broadcast=plan_bound_graph(plan,sources,3,JoinStrategy::BroadcastRight);
+    {
+        auto safe=relational_null_safe_join_fixture();const auto original=encode_bound_plan(safe);
+        const auto hash_safe=plan_bound_graph(safe,sources,3,JoinStrategy::Auto);
+        const auto broadcast_safe=plan_bound_graph(safe,sources,3,JoinStrategy::BroadcastRight);
+        check(hash_safe.bindings[2].decision.implementation==RelationalImplementation::HashJoin);
+        check(hash_safe.bindings[2].decision.inputs[0].key_field==17 && hash_safe.bindings[2].decision.inputs[1].key_field==17);
+        check(broadcast_safe.bindings[2].decision.implementation==RelationalImplementation::BroadcastRightJoin);
+        auto expression=(*safe.graph->operators.nodes[2].predicate)->children[0];
+        check(equi_join_keys(expression).has_value());
+        auto args=expression->children[0]->children;std::swap(args[0],args[1]);
+        auto reversed=scalar_expression("not",{scalar_expression("distinct_from",args)});check(equi_join_keys(reversed)->first->relation_id==0);
+        check(!equi_join_keys(expression->children[0]));
+        check(!equi_join_keys(boolean_expression(ExpressionKind::Or,{expression,reversed})));
+        args[0]=cast_expression(args[0],{TypeKind::Integer});
+        check(!equi_join_keys(scalar_expression("not",{scalar_expression("distinct_from",args)})));
+        check(encode_bound_plan(safe)==original);
+    }
     check(encode_bound_plan(plan)==before && hash.bindings.size()==4 && broadcast.bindings.size()==4);
     check(hash.bindings[2].decision.implementation==RelationalImplementation::HashJoin);
     check(hash.bindings[2].decision.inputs[0].key_field==17 && hash.bindings[2].decision.inputs[1].key_field==17);

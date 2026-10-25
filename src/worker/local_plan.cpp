@@ -149,6 +149,10 @@ private:
                 return d::make_uniq<d::BoundFunctionExpression>(type(e->type),std::move(function),std::move(args),nullptr);
             }
             if(contract.family==ScalarFamily::NullSafeEquality)return d::make_uniq<d::BoundComparisonExpression>(d::ExpressionType::COMPARE_DISTINCT_FROM,std::move(args[0]),std::move(args[1]));
+            if(e->name=="not" && e->children[0]->kind==ExpressionKind::Scalar && e->children[0]->name=="distinct_from"){
+                auto &comparison=args[0]->Cast<d::BoundComparisonExpression>();
+                return d::make_uniq<d::BoundComparisonExpression>(d::ExpressionType::COMPARE_NOT_DISTINCT_FROM,std::move(comparison.left),std::move(comparison.right));
+            }
             if(e->name=="not" || e->name=="in" || e->name=="not_in"){
                 auto operation=e->name=="not"?d::ExpressionType::OPERATOR_NOT:e->name=="in"?d::ExpressionType::COMPARE_IN:d::ExpressionType::COMPARE_NOT_IN;
                 auto result=d::make_uniq<d::BoundOperatorExpression>(operation,d::LogicalType::BOOLEAN);

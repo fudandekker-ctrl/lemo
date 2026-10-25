@@ -28,6 +28,15 @@ inline cspark::BoundPlan relational_join_fixture() {
     validate_bound_plan(plan);return plan;
 }
 
+inline cspark::BoundPlan relational_null_safe_join_fixture() {
+    using namespace cspark;
+    auto plan=relational_join_fixture();plan.graph->operators.version=26;
+    auto &join=plan.graph->operators.nodes[2];auto parts=(*join.predicate)->children;
+    for(size_t i=0;i<2;++i)parts[i]=scalar_expression("not",{scalar_expression("distinct_from",parts[i]->children)});
+    join.predicate=boolean_expression(ExpressionKind::And,parts);
+    validate_bound_plan(plan);return plan;
+}
+
 // A real per-partition computation below the probe prevents source-file
 // grouping from hiding unequal Narrow partition mappings in Stage fragments.
 inline cspark::BoundPlan relational_partition_join_fixture() {

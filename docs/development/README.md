@@ -144,3 +144,5 @@ LocalPlan v28 NULLIF已接固定内置向量实现：保留第一自有结果类
 LocalPlan v29行内GREATEST/LEAST已接：忽略NULL、全NULL返回NULL、显式共同类型和错误门禁，保留PG单参数形式；验收见[记录](../work-items/architecture-evolution.md#extrema-v29)。复用原生函数绑定，不新增聚合策略或UDF能力。
 
 LocalPlan v30 CONCAT_WS文本连接已接：仅分隔符决定NULL性、跳过NULL内容并保留空串，单参数形式由新managed PG精确重载及任务内typed NULL适配；验收见[记录](../work-items/architecture-evolution.md#concat-ws-v30)。新frontend部署记录builtin_compatibility_revision=1，旧目录保留且不自动升级；数组、通用转文本/UDF仍拒绝。
+
+NULL安全Join直接列键已沿既有Hash/Broadcast接入：Auto/Shuffle保留NULL分桶，Worker原生NOT DISTINCT条件，原v26谓词wire不变；验收见[记录](../work-items/architecture-evolution.md#null-safe-hash-join)。前文v26右广播边界为初次交付历史；CAST/计算键、复合分布键及专用NULL偏斜AQE仍待补。

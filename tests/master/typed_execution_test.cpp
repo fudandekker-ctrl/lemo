@@ -494,6 +494,29 @@ int main() {
             }
         }
         {
+            const auto relation=relational_null_safe_join_fixture();const auto unchanged=encode_bound_plan(relation);
+            const auto left=root/"null-safe-left.parquet",right=root/"null-safe-right.parquet",empty=root/"null-safe-empty.parquet";
+            db.query("COPY (SELECT k::BIGINT k,v::BIGINT v,g::BIGINT tag FROM (VALUES (NULL,10,NULL),(NULL,30,NULL),(0,20,NULL),(0,20,NULL),(1,40,0),(NULL,0,NULL),(NULL,30,0)) t(k,v,g)) TO "+sql_string(left.string())+" (FORMAT PARQUET)");
+            db.query("COPY (SELECT k::BIGINT k,v::BIGINT v,g::BIGINT tag FROM (VALUES (NULL,5,NULL),(NULL,15,NULL),(0,10,NULL),(NULL,5,NULL),(1,10,0),(NULL,5,0)) t(k,v,g)) TO "+sql_string(right.string())+" (FORMAT PARQUET)");
+            db.query("COPY (SELECT * FROM read_parquet("+sql_string(right.string())+") WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
+            const auto schema=relation.graph->sources.front().definition.schema;
+            for(bool no_rows:{false,true})for(auto strategy:{JoinStrategy::Auto,JoinStrategy::Shuffle,JoinStrategy::BroadcastRight}){
+                const auto build=no_rows?empty:right;TableCatalog tables{{"left",TableDefinition({left,left},schema)},{"right",TableDefinition({build,build},schema)}};
+                ScanPlanningOptions scan;scan.max_partition_bytes=1;
+                const auto compiled=compile_bound_graph(relation,tables,3,strategy,scan);
+                require(compiled.bindings[2].decision.implementation==(strategy==JoinStrategy::BroadcastRight?RelationalImplementation::BroadcastRightJoin:RelationalImplementation::HashJoin),"NULL-safe key did not select requested implementation");
+                size_t hashes=0,broadcasts=0;for(const auto &stage:compiled.plan.stages)for(const auto &exchange:stage.exchanges){hashes+=exchange.kind==ExchangeKind::Hash;broadcasts+=exchange.kind==ExchangeKind::Broadcast;}
+                require(hashes==(strategy==JoinStrategy::BroadcastRight?0u:2u) && broadcasts==(strategy==JoinStrategy::BroadcastRight?1u:0u),"NULL-safe decision not reflected in actual Exchanges");
+                const auto wire=encode_plan(compiled.plan,"null-safe");require(encode_plan(decode_plan(wire,"null-safe"),"null-safe")==wire,"NULL-safe saved plan roundtrip");
+                NetworkCoordinator coordinator(root/("null-safe-"+std::to_string(no_rows)+"-"+std::to_string(unsigned(strategy))),{server.endpoint()});
+                const auto result=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+                const auto expected="SELECT l.v,r.v,l.k FROM read_parquet(["+sql_string(left.string())+","+sql_string(left.string())+"]) l JOIN read_parquet(["+sql_string(build.string())+","+sql_string(build.string())+"]) r ON l.k IS NOT DISTINCT FROM r.k AND l.tag IS NOT DISTINCT FROM r.tag AND l.v>r.v";
+                require(no_rows || db.query(expected).rows>8,"NULL-safe fixture must exercise duplicate NULL matches");
+                require(db.query("("+actual+" EXCEPT ALL "+expected+") UNION ALL ("+expected+" EXCEPT ALL "+actual+")").rows==0,"NULL-safe hash/broadcast lost NULL pairs, multiplicity, zero distinction or residuals");
+                require(encode_bound_plan(relation)==unchanged,"NULL-safe planning mutated logical identity");
+            }
+        }
+        {
             const auto relation=relational_join_fixture();const auto unchanged=encode_bound_plan(relation);
             const auto left=root/"rel-left.parquet",right=root/"rel-right.parquet",empty=root/"rel-empty.parquet";
             db.query("COPY (SELECT k::BIGINT k,v::BIGINT v,g::BIGINT tag FROM (VALUES (1,10,1),(1,20,2),(1,10,1),(2,NULL,1),(NULL,30,1)) t(k,v,g)) TO "+sql_string(left.string())+" (FORMAT PARQUET)");

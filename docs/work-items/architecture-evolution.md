@@ -709,3 +709,15 @@ adapter MinMaxExpr转greatest/least Scalar；division改变参数类型后重选
 adapter白名单concat_ws并把UNKNOWN文字/NULL沿已有concat机制转TEXT，VARIADIC数组和数值内容继续门禁。Scalar契约最低v30，1–10000参数；原字段/Task/SavedPlan不变。Worker原生FunctionBinder，只有分隔符时补任务内typed NULL内容满足DuckDB最少2参数，公开wire仍1参数。requires_acceptance=true保留参数错误，即使NULL分隔符也不能吞掉要求求值的负SUBSTRING错误。
 
 最终单机双Worker/3分区专项 `runs/pg-resident-jqusdyvi/concat-ws-acceptance.json` 通过10条组合、2列OID25、5组准备参数、NULL/非NULL分隔符下错误零交付、原多参数与新增单参数重载普通/缓存共4次撤权42501及授权恢复；撤单参数不误伤原多参数签名。纯PG单参数调用返回空串/NULL，部署revision记录正确。组合含Unicode/combining、空串/重复、GROUP/ROLLUP/COUNT DISTINCT/SUM/Join/窗口/TopK及LPAD/NULLIF组合；数值、VARIADIC数组反例仍0A000零行。Worker增加5000行跨chunk动态分隔符、NULL内容/空串/常量/单参数交叉验证，codec验证分隔符NULL性、往返与旧v29拒绝。最终受影响11/11（109.53秒）通过：worker_local_plan、console_resident、pg_resident_catalog、pg_internal、pg_adapter、typed_execution、bound_plan、frontend、native_plan、task_protocol、local_plan。增加的三项前端/console验收覆盖bootstrap注册影响；原Portal生命周期/核心ABI路径未改，不重复ABI2已验证的完整resident生命周期。构建、Python语法、213文件模块边界及差异预检通过；无重型全仓或原始99复跑，历史默认78/99、Q88延长累计79不更新，来源类型/比较标准/共享CTE边界不变。
+
+
+<a id="null-safe-hash-join"></a>
+### NULL安全Join键（2026-10-26，无新wire版本）
+
+基线0273c19。固定Spark4.0.1 [ExtractEquiJoinKeys](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/planning/patterns.scala)将EqualNullSafe提取为coalesce默认值+isnull两组等值键，避免NULL/默认值混同。cspark既有ParquetOutputWriter对所有行调用固定DuckDB1.4.3 VectorOperations::Hash且不排除NULL，Worker原生LogicalComparisonJoin支持COMPARE_NOT_DISTINCT_FROM；故保留同型原始可空Hash键及完整原始谓词，利用任务内原生NULL安全条件，不引入新哨兵列/RDD/调度或并行优化器。不宣称Spark全部计算键/多列分布键提取算法迁移。
+
+equi_join_keys仅扩展规范not(distinct_from(不同侧同型直接列))，反向键正规为child0/1；AND可取一对键而保留全部残余，IS DISTINCT FROM/OR/CAST/同侧字段均不误取。既有master Auto/Shuffle选两侧Hash，显式BroadcastRight保持广播；Worker直接把NOT+DISTINCT绑定原生NOT DISTINCT比较，供DuckDB本地Join提取，最终本地物理算法仍由DuckDB决定。沿v26谓词/现有InnerJoin/Hash wire，没有新版本。外连接/Semi/Anti分布、计算键投影、复合分布键和专用NULL偏斜AQE仍未扩展。
+
+最终真实单机双Worker/3分区 `runs/pg-resident-qt3wyqj2/null-safe-equality-acceptance.json`：23条组合与12组PG编译BoundPlan→C++实际Exchange检查通过；同型直接列覆盖INTEGER/SMALLINT/REAL/DOUBLE/DECIMAL两域/BOOLEAN/DATE/VARCHAR，REAL含NaN/Infinity/正负零/次正规数。Auto/Shuffle确有2个Hash Exchange，显式Broadcast与IS DISTINCT FROM fallback保持1个Broadcast；NULL/重复、反向键、多条件普通相等、残余/OR/外连接、窗口/TopK、参数、错误零交付和原始函数权限保持。实际计划文件附在专项JSON，未只用决策类名证明分布选择。
+
+C++网络专项增加6种Auto/Shuffle/Broadcast×非空/空右输入，重复来源、NULL键/NULL第二条件、真实0键及非等值残余、来源字段身份和SavedPlan往返；BoundPlan负例覆盖反向键、IS DISTINCT FROM、OR与CAST。最终受影响10/10（70.21秒）通过：worker_local_plan、dataset、pg_adapter、typed_execution、bound_plan、frontend、native_plan、task_protocol、local_plan、scheduler_retry。新增6种网络执行在typed_execution内全部通过，未提高90秒预算；原生NOT绑定也影响布尔真值测试，追加最终resident boolean-tests通过，证据 `runs/pg-resident-l2fcuq8e/boolean-tests-acceptance.json`（15条组合、三种参数真值表、六种错误零交付及权限）。其余已覆盖检查未重复。模块边界213文件、构建/Python语法/差异预检通过；无吞吐或物理多机结论，没有重型全仓或原始TPC-DS99复跑，历史默认78/99与延长Q88累计79不更新，原SQL/来源类型/比较标准/共享CTE边界不变。

@@ -178,7 +178,7 @@ PG EXTRACT 的九个整数DATE字段转自有date_extract，返回INTEGER/OID23�
 
 字段及日期任一NULL返回NULL；非有限DATE明确失败，源类型与原始SQL比较标准不变。DuckDB原生date_part对infinity可NULL，本引擎不静默采用。字段仅固定字面及NULL，动态字段/epoch/亚秒/时间戳/interval未开放，DATE_PART(text,date)仅对pg_catalog精确重载映射到同一九字段提取，再返回DOUBLE/OID701；原始权限由Portal ABI2保留，避免经过TIMESTAMP。它仍沿用此处PG日期字段约定，不承诺Spark所有date_part字段。普通用户函数与通用日期CAST门禁不变。
 
-LocalPlan v26 NULL安全比较沿Spark EqualNullSafe/PG DISTINCT的NULL真值表；IS DISTINCT FROM是其取反，均返回非NULL BOOLEAN。非NULL比较沿既有数值公共域、文本/日期/浮点规则，不单独扩大类型或改变NaN语义。SQL行值/用户等号未开放；NULL安全Join当前右广播NestedLoop，不混同普通等值Join的NULL排除。
+LocalPlan v26 NULL安全比较沿Spark EqualNullSafe/PG DISTINCT的NULL真值表；IS DISTINCT FROM是其取反，均返回非NULL BOOLEAN。非NULL比较沿既有数值公共域、文本/日期/浮点规则，不单独扩大类型或改变NaN语义。SQL行值/用户等号未开放；NULL安全Join同型直接列键现可沿既有Hash/Broadcast，Hash保留NULL，任务内NOT DISTINCT比较；不混同普通等值Join的NULL排除。CAST/计算键仍原fallback边界。
 
 布尔IS [NOT] TRUE/FALSE/UNKNOWN均返回非NULL BOOLEAN；输入NULL时依次为false/true/false/true/true/false。沿Spark AstBuilder转换及PG输入BOOLEAN要求，不把UNKNOWN当任意类型IS NULL别名；原生布尔等号仅用于实现，不增加用户函数授权要求。
 

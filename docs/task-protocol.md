@@ -297,3 +297,5 @@ greatest/least固定ScalarContract支持1–10000参数（保留PG单参数形�
 ### LocalPlan v30 CONCAT_WS
 
 concat_ws固定ScalarContract支持1–10000个VARCHAR参数，第一参数为分隔符，结果VARCHAR、nullable仅取第一参数。NULL内容跳过，空串保留；只有分隔符时Worker补typed NULL内容，wire不加参数。v29及以前拒绝，包括嵌套标量。Scalar/Task/SavedPlan封装不变，requires_acceptance=true；无数组/任意类型转文本/代码加载契约。managed PG部署另注册精确单参数兼容重载，非新的核心ABI。
+
+NULL安全Join键优化不增加wire版本：v26规范not(distinct_from(两侧同型直接列))可由master沿现有Hash/Broadcast规划；保持完整谓词和Hash键字段ID，不把nullable键过滤成非NULL。Worker原生NOT DISTINCT条件，外连接分布策略/既有Exchange枚举不变。

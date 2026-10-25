@@ -170,10 +170,16 @@ OperatorContract operator_contract(LocalNodeKind kind) {
 }
 std::optional<std::pair<Expression,Expression>> equi_join_keys(const Expression &e) {
     if(!e)return {};
-    if(e->kind==ExpressionKind::Compare && e->name=="=" && e->children.size()==2 &&
-       e->children[0]->kind==ExpressionKind::Column && e->children[1]->kind==ExpressionKind::Column &&
-       e->children[0]->relation_id!=e->children[1]->relation_id) {
-        auto left=e->children[0],right=e->children[1];if(left->relation_id==1)std::swap(left,right);
+    auto comparison=e;
+    const bool null_safe=e->kind==ExpressionKind::Scalar && e->name=="not" && e->children.size()==1 &&
+        e->children[0]->kind==ExpressionKind::Scalar && e->children[0]->name=="distinct_from";
+    if(null_safe)comparison=e->children[0];
+    // Hash exchange retains NULL and hashes equal typed NULLs identically.
+    // Keep the full predicate: local matching still distinguishes NULL from 0.
+    if(((comparison->kind==ExpressionKind::Compare && comparison->name=="=") || null_safe) && comparison->children.size()==2 &&
+       comparison->children[0]->kind==ExpressionKind::Column && comparison->children[1]->kind==ExpressionKind::Column &&
+       comparison->children[0]->relation_id!=comparison->children[1]->relation_id) {
+        auto left=comparison->children[0],right=comparison->children[1];if(left->relation_id==1)std::swap(left,right);
         if(left->relation_id==0 && right->relation_id==1 && left->type==right->type)return std::make_pair(left,right);
     }
     if(e->kind==ExpressionKind::And)for(const auto &child:e->children)if(auto keys=equi_join_keys(child))return keys;

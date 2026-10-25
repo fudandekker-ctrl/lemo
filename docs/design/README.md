@@ -1278,7 +1278,7 @@ ScalarContract最低LocalPlan v25，字段布局不变；既有adapter/master嵌
 
 固定Spark4.0.1 `expressions/predicates.scala` 的EqualNullSafe对两NULL返回true、单NULL返回false，否则使用正常相等比较，nullable=false；PG17.4 `execExprInterp.c` EEOP_DISTINCT使用相同NULL表后取反。PG语法IS DISTINCT FROM描述为自有distinct_from标量，IS NOT DISTINCT FROM沿NOT；只接受pg_catalog严格内置等号，保留ABI2原始等号函数权限。数值公共域沿既有comparison_expression的精确DECIMAL/浮点规则，其他类型必须相同，未开放结构体或自定义等号。
 
-ScalarContract最低v26；不新增表达式字段或关系节点，adapter/片段构造按现有嵌套标量提升版本，codec拒绝旧版本载入新表达式。结果BOOLEAN NOT NULL。Worker绑定DuckDB原生BoundComparisonExpression/COMPARE_DISTINCT_FROM，左右操作数各出现一次，避免CASE降低改变求值；子表达式错误仍沿原有requires_acceptance传播。SQL renderer仅兼容显示路径。普通等值Join识别不把此表达式误当排除NULL的等号；当前该Join组合走既有右广播NestedLoop边界，不宣称已迁移Spark NULL安全HashJoin键改写或分布式代价规则。
+ScalarContract最低v26；不新增表达式字段或关系节点，adapter/片段构造按现有嵌套标量提升版本，codec拒绝旧版本载入新表达式。结果BOOLEAN NOT NULL。Worker绑定DuckDB原生BoundComparisonExpression/COMPARE_DISTINCT_FROM，左右操作数各出现一次，避免CASE降低改变求值；子表达式错误仍沿原有requires_acceptance传播。SQL renderer仅兼容显示路径。普通等值Join识别不把此表达式误当排除NULL的等号；v26初次交付时该Join组合走右广播NestedLoop；现同型直接列键已沿既有Hash/Broadcast接入，见下述NULL安全Join键增量；计算/CAST键与一般分布式代价规则仍待补。
 
 
 <a id="boolean-tests"></a>
@@ -1327,3 +1327,13 @@ adapter仅白名单pg_catalog lpad/rpad文本重载，2/3参数进入现有Scala
 PG原生签名concat_ws(text,any...)要求至少一个内容参数，实际concat_ws(text)绑定42883；新managed frontend在原bootstrap事务增加精确pg_catalog.concat_ws(text)重载，LANGUAGE internal复用固定PG text_concat_ws入口，非STRICT/STABLE/PARALLEL SAFE，未覆盖原多参数签名。PG继续拥有解析绑定/权限/原始函数身份；该重载不是一般SQL UDF内联。frontend.json记录builtin_compatibility_revision=1；需新建frontend目录，保留旧部署，不改PG核心ABI2/补丁/依赖版本，旧部署不会自动注册新签名。
 
 adapter仅白名单文本concat_ws，UNKNOWN文字/NULL沿已有concat安全转TEXT，不允许任意类型转文本，显式VARIADIC数组继续拒绝。共享TextConcatWs契约1–10000个VARCHAR参数，返回VARCHAR、nullable=第一参数nullable，最低LocalPlan v30；Scalar/Task/SavedPlan字段沿用。Worker用已有FunctionBinder/native concat_ws，只有分隔符时追加任务内typed NULL内容参数以满足DuckDB最少2参数。requires_acceptance=true保留分配/参数错误，包括NULL分隔符也不能掩盖已要求求值的错误参数。不开放ARRAY拼接或UDF loader/共享关系计算。
+
+
+<a id="null-safe-hash-join"></a>
+### NULL安全Join等值键（当前实现，无新wire版本）
+
+固定Spark4.0.1 planning/patterns.scala ExtractEquiJoinKeys把EqualNullSafe视作等值Join键，使用coalesce默认值加isnull两组普通键防止NULL与默认值混同。cspark现有Hash Exchange使用固定DuckDB1.4.3 VectorOperations::Hash，对所有行（含NULL）分桶；Worker已有原生COMPARE_NOT_DISTINCT_FROM Join条件。因此迁移“NULL安全等值可走Hash/Broadcast”的契约，利用原生可空键而不新增哨兵列：NULL在两侧同型键落入同一桶，完整原始谓词保留，原生比较区分NULL/0/空串。固定DuckDB [hash.cpp](https://github.com/duckdb/duckdb/blob/v1.4.3/src/common/types/hash.cpp)对浮点正负零归一、NaN归一后哈希，避免值相等却被分到不同桶；对应REAL正负零/NaN匹配已专项验证。此处不是声称Spark的两列键编码算法或完整计算键提取已经迁移。
+
+现有equi_join_keys只扩展规范not(distinct_from(leftColumn,rightColumn))，仅两侧同类型、不同输入、直接列；反向次序统一为child0/1。AND中可取一对已证明键，完整其他相等/残余谓词保持；IS DISTINCT FROM、OR、同侧字段及CAST/计算键不提取。master既有Auto/Shuffle据此选HashJoin及两侧Hash Exchange，显式BroadcastRight仍原策略。Worker将规范NOT+DISTINCT直接绑定COMPARE_NOT_DISTINCT_FROM，交给DuckDB LogicalComparisonJoin提取原生条件；DuckDB仍自主选择任务内物理算法，不强制其小表必须Hash。
+
+沿v26比较表达式和现有InnerJoin/Hash协议，无新增LocalPlan版本、字段、RDD或调度器；SavedPlan直接保存原谓词。外连接/Semi/Anti的master分布策略仍既有边界。Hash字段身份、NULL/重复行及多条件语义不变；计算键投影、复合分布键、NULL偏斜专用AQE和物理多机尚未验证。

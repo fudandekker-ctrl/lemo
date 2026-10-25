@@ -504,11 +504,40 @@ def main():
                 'SELECT id,day IS NOT DISTINCT FROM day AS d FROM business.date_values ORDER BY id',
                 'SELECT id,price IS DISTINCT FROM NULL AS d,price IS NOT DISTINCT FROM price AS same FROM business.money ORDER BY id',
                 'SELECT id,id/2 IS DISTINCT FROM id AS d FROM business.items WHERE id<7 ORDER BY id',
+                'SELECT a.id AS a,b.id AS b FROM business.items a JOIN business.items b ON b.active IS NOT DISTINCT FROM a.active AND a.label=b.label WHERE a.id<6 AND b.id<6 ORDER BY a.id,b.id',
+                'SELECT a.id AS a,b.id AS b FROM business.items a JOIN business.items b ON a.active IS DISTINCT FROM b.active WHERE a.id<4 AND b.id<4 ORDER BY a.id,b.id',
+                'SELECT a.id AS a,b.id AS b FROM business.items a JOIN business.items b ON a.active IS NOT DISTINCT FROM b.active OR a.id=b.id WHERE a.id<4 AND b.id<4 ORDER BY a.id,b.id',
             ]
+            typed_keys=[('items','id',typed),('items','label',typed),('small_numbers','value',small_file),('real_numbers','value',real_file),('floating','value',floating_file),('date_values','day',dates_file),('money','price',money),('money','fraction',money)]
+            def typed_join(table,field):
+                identity='value' if table=='floating' else 'id'
+                return 'SELECT a.'+identity+' AS a,b.'+identity+' AS b FROM business.'+table+' a JOIN business.'+table+' b ON a.'+field+' IS NOT DISTINCT FROM b.'+field+' ORDER BY a.'+identity+' NULLS FIRST,b.'+identity+' NULLS FIRST'
+            equality_queries.extend(typed_join(table,field) for table,field,_ in typed_keys)
             for sql in equality_queries:
-                oracle=sql.replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money').replace('business.date_values','date_values')
+                oracle=sql.replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money').replace('business.date_values','date_values').replace('business.small_numbers','small_numbers').replace('business.real_numbers','real_numbers').replace('business.floating','floating')
                 expected=[[None if v is None else ('t' if v else 'f') if isinstance(v,bool) else str(v) for v in row] for row in db.execute(oracle).fetchall()]
                 actual=query(sql);assert actual==expected,(sql,actual,expected)
+            physical_checks=[]
+            for comparison in ['IS NOT DISTINCT FROM','IS DISTINCT FROM']:
+                sql='SELECT a.id AS a,b.id AS b FROM business.items a JOIN business.items b ON a.active '+comparison+' b.active WHERE a.id<6 AND b.id<6 ORDER BY a.id,b.id'
+                bound=root/('null-safe-'+str(len(physical_checks))+'.bound');bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                for strategy in ['auto','shuffle','broadcast-right'] if comparison=='IS NOT DISTINCT FROM' else ['auto']:
+                    described=run([binary,'explain','--bound-plan',bound,'--table','items='+str(typed),'--partitions','3','--join-strategy',strategy])
+                    exchanges=[shlex.split(line) for line in described.splitlines() if line.startswith('exchange ')]
+                    hashes=sum(row[row.index('kind')+1]=='0' for row in exchanges);broadcasts=sum(row[row.index('kind')+1]=='1' for row in exchanges)
+                    expected_hash=comparison=='IS NOT DISTINCT FROM' and strategy!='broadcast-right'
+                    assert hashes==(2 if expected_hash else 0) and broadcasts==(0 if expected_hash else 1),(comparison,strategy,described)
+                    path=root/('null-safe-physical-'+str(len(physical_checks))+'.txt');path.write_text(described)
+                    physical_checks.append({'comparison':comparison,'strategy':strategy,'hash_exchanges':hashes,'broadcast_exchanges':broadcasts,'plan':str(path)})
+            for table,field,file in typed_keys:
+                sql=typed_join(table,field)
+                bound=root/('null-safe-'+str(len(physical_checks))+'.bound');bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                described=run([binary,'explain','--bound-plan',bound,'--table',table+'='+str(file),'--partitions','3','--join-strategy','auto'])
+                exchanges=[shlex.split(line) for line in described.splitlines() if line.startswith('exchange ')]
+                hashes=sum(row[row.index('kind')+1]=='0' for row in exchanges);broadcasts=sum(row[row.index('kind')+1]=='1' for row in exchanges)
+                assert hashes==2 and broadcasts==0,(table,field,described)
+                path=root/('null-safe-physical-'+str(len(physical_checks))+'.txt');path.write_text(described)
+                physical_checks.append({'source':table,'field':field,'strategy':'auto','hash_exchanges':hashes,'broadcast_exchanges':broadcasts,'plan':str(path)})
             query('PREPARE null_safe(integer) AS SELECT id,id IS NOT DISTINCT FROM $1 AS same FROM business.items WHERE id<4 ORDER BY id')
             for value in ['NULL','2']:
                 actual=query('EXECUTE null_safe('+value+')')
@@ -524,7 +553,7 @@ def main():
                 rows,errors,_,_=client.query(denied);assert not rows and errors and errors[0]['C']=='42501',(denied,rows,errors)
             query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.int4eq(integer,integer) TO PUBLIC');query('SET ROLE cspark_reader')
             assert query('EXECUTE distinct_acl')==[['t']];query('DEALLOCATE distinct_acl');query('RESET ROLE')
-            (root/'null-safe-equality-acceptance.json').write_text(json.dumps({'queries':equality_queries,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'null_parameter_checked':True,'error_zero_delivery':True,'function_acl_checked':True},indent=2)+'\n')
+            (root/'null-safe-equality-acceptance.json').write_text(json.dumps({'queries':equality_queries,'physical_checks':physical_checks,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'null_parameter_checked':True,'error_zero_delivery':True,'function_acl_checked':True},indent=2)+'\n')
             print('PASS NULL-safe equality, NULL/duplicates, combinations, parameters and function ACL',flush=True)
             return
         if args.case=='date-extract':
