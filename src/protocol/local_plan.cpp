@@ -14,7 +14,7 @@ void require(bool ok, const char *message) {
 bool numeric(DataType type) {
     return type.kind == TypeKind::Double || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
 }
-void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=18) {
+void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=19) {
     require(e && depth < 64, "missing/deep expression");
     type_sql(e->type);
     require(e->qualifier.empty(), "SQL qualifier in local expression");
@@ -175,7 +175,7 @@ std::optional<std::pair<Expression,Expression>> equi_join_keys(const Expression 
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 18, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 19, "unsupported version");
     require(!plan.inputs.empty() && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -199,6 +199,13 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
         for (auto child : node.children) { visit(child, depth + 1); inputs.push_back(&nodes.at(child)->schema); }
         const auto contract=operator_contract(node.kind);
         require(node.window_rankings.empty() || (plan.version>=18 && is_window_node(node.kind) && !is_ranking_node(node.kind)),"mixed rankings require v18 aggregate window");
+        if(node.rows_frame){
+            const auto &f=*node.rows_frame;using B=LocalWindowBoundary;
+            require(plan.version>=19 && node.kind==LocalNodeKind::WindowRows,"explicit ROWS frame requires v19 WindowRows");
+            require(unsigned(f.start)<=unsigned(B::Following) && unsigned(f.end)>=unsigned(B::Preceding) && unsigned(f.end)<=unsigned(B::UnboundedFollowing) && f.start<=f.end,"invalid ROWS boundaries");
+            require(f.start_offset<=INT64_MAX && f.end_offset<=INT64_MAX,"ROWS offset range");
+            require((f.start==B::Preceding || f.start==B::Following || !f.start_offset) && (f.end==B::Preceding || f.end==B::Following || !f.end_offset),"unused ROWS offset");
+        }
         const bool set_operation=node.kind==LocalNodeKind::Intersect || node.kind==LocalNodeKind::IntersectAll || node.kind==LocalNodeKind::Except || node.kind==LocalNodeKind::ExceptAll;
         require(!set_operation || plan.version>=6,"set operation requires v6");
         const bool outer=node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin;

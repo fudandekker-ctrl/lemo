@@ -38,6 +38,11 @@ struct LocalAggregate {
     bool distinct = false; // v3 COUNT(expression); v17 extends to other argument aggregates.
 };
 bool supports_partial_merge(const LocalAggregate &aggregate);
+enum class LocalWindowBoundary { UnboundedPreceding, Preceding, CurrentRow, Following, UnboundedFollowing };
+struct LocalRowsFrame {
+    LocalWindowBoundary start=LocalWindowBoundary::UnboundedPreceding, end=LocalWindowBoundary::CurrentRow;
+    uint64_t start_offset=0, end_offset=0;
+};
 struct LocalPlanNode {
     uint32_t id = 0;
     LocalNodeKind kind = LocalNodeKind::Input;
@@ -61,6 +66,7 @@ struct LocalPlanNode {
     uint64_t offset = 0;
     // v18: ranking outputs follow aggregate outputs in one native window.
     std::vector<LocalNodeKind> window_rankings;
+    std::optional<LocalRowsFrame> rows_frame; // v19 explicit ROWS boundaries.
 };
 struct LocalOutputPort {
     uint32_t id = 0;

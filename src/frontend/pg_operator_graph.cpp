@@ -213,6 +213,10 @@ class GraphAdapter {
         const bool rank=kind==LocalNodeKind::WindowRank;
         require(!op.predicate && (!op.orders || op.order) && op.outputs && op.target && op.groups<=10000 && (!op.groups || op.group),"window dimensions");
         graph().version=std::max<uint32_t>(graph().version,7);LocalPlanNode n;n.kind=kind;n.children={child.node};n.schema=child.schema;
+        if(op.has_rows_frame){
+            require(kind==LocalNodeKind::WindowRows,"ROWS frame on non-ROWS descriptor");graph().version=std::max<uint32_t>(graph().version,19);
+            n.rows_frame=LocalRowsFrame{static_cast<LocalWindowBoundary>(op.frame_start),static_cast<LocalWindowBoundary>(op.frame_end),op.frame_start_offset,op.frame_end_offset};
+        }
         for(uint32_t i=0;i<op.groups;++i)n.expressions.push_back(expression(op.group[i],{child}));
         if(kind==LocalNodeKind::WindowRows || kind==LocalNodeKind::WindowRange || (!rank && op.orders))graph().version=std::max<uint32_t>(graph().version,10);
         if(rank)graph().version=std::max<uint32_t>(graph().version,9);
@@ -416,6 +420,7 @@ public:
                 const auto right=views_.at(op.child_ids[0]);require(right.schema.size()==1,"IN subquery output width");marks_.emplace(op.exec_param,std::make_pair(right,op.predicate));views_.emplace(op.id,right);continue;
             }
             auto kind=op.kind==CSPARK_PG_OP_SEMI_JOIN?LocalNodeKind::LeftSemiJoin:op.kind==CSPARK_PG_OP_SCALAR_SUBQUERY?LocalNodeKind::ScalarSubquery:op.kind==CSPARK_PG_OP_WINDOW_ROWS?LocalNodeKind::WindowRows:op.kind==CSPARK_PG_OP_WINDOW_RANGE?LocalNodeKind::WindowRange:op.kind==CSPARK_PG_OP_WINDOW_RANK?LocalNodeKind::WindowRank:op.kind==CSPARK_PG_OP_WINDOW_AGGREGATE?LocalNodeKind::WindowAggregate:op.kind==CSPARK_PG_OP_INTERSECT?LocalNodeKind::Intersect:op.kind==CSPARK_PG_OP_INTERSECT_ALL?LocalNodeKind::IntersectAll:op.kind==CSPARK_PG_OP_EXCEPT?LocalNodeKind::Except:op.kind==CSPARK_PG_OP_EXCEPT_ALL?LocalNodeKind::ExceptAll:op.kind==CSPARK_PG_OP_ANTI_JOIN?LocalNodeKind::LeftAntiJoin:op.kind==CSPARK_PG_OP_RIGHT_ANTI_JOIN?LocalNodeKind::RightAntiJoin:op.kind==CSPARK_PG_OP_LEFT_JOIN?LocalNodeKind::LeftJoin:op.kind==CSPARK_PG_OP_RIGHT_JOIN?LocalNodeKind::RightJoin:op.kind==CSPARK_PG_OP_FULL_JOIN?LocalNodeKind::FullJoin:static_cast<LocalNodeKind>(op.kind);std::vector<View> children;for(uint32_t j=0;j<op.children;++j){require(views_.count(op.child_ids[j]),"operator topology");children.push_back(views_.at(op.child_ids[j]));}
+            require(!op.has_rows_frame || kind==LocalNodeKind::WindowRows,"ROWS frame on non-window operator");
             require(!op.post_predicate || is_window_node(kind) || kind==LocalNodeKind::LeftSemiJoin || kind==LocalNodeKind::LeftJoin || kind==LocalNodeKind::RightJoin || kind==LocalNodeKind::FullJoin || kind==LocalNodeKind::LeftAntiJoin || kind==LocalNodeKind::RightAntiJoin,"post predicate on unsupported operator");
             if(kind!=LocalNodeKind::ScalarSubquery)for(uint32_t side=0;side<children.size();++side)children[side]=attach_params(std::move(children[side]),op,side);
             View result;

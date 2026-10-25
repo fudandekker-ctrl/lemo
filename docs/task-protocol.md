@@ -244,3 +244,7 @@ v16 增加 UPPER、LENGTH/CHAR_LENGTH、OCTET_LENGTH、BTRIM/LTRIM/RTRIM、REPLA
 ### LocalPlan v18 混合窗口
 
 每节点在 v12 grouping 两组列表之后、sort/limit 之前编码 `rankings <count> <LocalNodeKind...>`；v1—v17 不读写此段。非空列表只准入 WindowAggregate/WindowRows/WindowRange，仍须有至少一个聚合，所有项只能是 WindowRank/WindowDenseRank/WindowRowNumber。schema 依次为完整 child 前缀、aggregates 结果、rankings 的非空 BIGINT 结果。错误版本、宽度、类型、NULL性、节点或枚举必须在分发前拒绝；旧枚举编号不变。相同排序/分区传给一个 native LogicalWindow；持久计划保留 v18，不宣称混合版本升级或真实崩溃恢复已验证。
+
+### LocalPlan v19 ROWS 边界
+
+v19 每节点在 rankings 后、sort/limit 前追加 `rows_frame <present> [<start> <end> <start_offset> <end_offset>]`。边界枚举0..4依次为 UnboundedPreceding/Preceding/CurrentRow/Following/UnboundedFollowing；偏移为0..INT64_MAX。未使用偏移必须0，start不可UnboundedFollowing、end不可UnboundedPreceding，跨边界类别逆序拒绝，同类偏移可形成空帧。只有 WindowRows 可携带，旧版本拒绝。未携带的旧 WindowRows 仍为无偏移累计帧。已有节点枚举/schema/Task封装不变，持久片段保留v19。

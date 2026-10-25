@@ -1191,3 +1191,13 @@ Worker 把该节点全部表达式绑定进一个原生 LogicalWindow，排名�
 准入仅包括 RANK/DENSE_RANK/ROW_NUMBER 与已有聚合，共用同一个 PG winref，以及已有完整分区或无偏移累计 ROWS/RANGE。排名输出沿现有 PG BIGINT 非空；无序/并列 ROW_NUMBER 不承诺按来源行固定编号，但同一 spec 的 ROWS 聚合与排名须观察相同次序。窗口 FILTER/DISTINCT、偏移/GROUPS/EXCLUDE 和其他排名函数仍不由此开放。旧版本片段拒绝额外排名列表，已有纯排名路径及 v1—v17 布局保持兼容。
 
 v18 转换补充：PG 可因等值过滤省略物理 Sort，而 WindowAgg 仍保留排序槽。adapter 只在输入槽沿明确 OUTER_VAR 映射可达、且原计划的普通 PG 等值条件把该键固定为常量（算子/类型及 collation 可核对）时接受缺失的排序属性；所有幸存行同键，方向/NULL顺序不改变 peers。没有推断任意等价类或默认非恒定排序。普通未证明的缺失属性仍拒绝。混合窗口的 rank runCondition 沿纯排名既有原则，在完整计算后应用上层条件；不把 PG 早停误作完整分区输入限制。
+
+### ROWS 显式边界 v19
+
+沿已有 WindowRows 增加可选 rows_frame：边界为 UNBOUNDED PRECEDING、带非负偏移 PRECEDING、CURRENT ROW、带非负偏移 FOLLOWING、UNBOUNDED FOLLOWING，值为固定 BIGINT。PG 仍负责语法、类型与作用域；adapter 在绑定后解析常量或外部整数参数为 owned 边界，负数/NULL 在派发前报错。C++ 保留帧语义与字段身份，master 沿 GatherWindowAggregate 保证完整输入，Worker 将边界与偏移绑定为原生 BoundWindowExpression，仍与 v18 排名共用主窗口。无第二套计划或调度。
+
+依据固定 Spark windowExpressions.scala 的 RowFrame/SpecifiedWindowFrame 与 DuckDB v1.4.3 的 WindowBoundariesState：ROWS 是行位置，不是 peer 范围；边界随当前行移动且裁到分区，帧可为空。PG 同类边界逆向偏移（如1 PRECEDING到2 PRECEDING）允许空帧，本批保留该语义；不套用 Spark 更严格的常量边界排序拒绝规则。偏移范围沿 PG BIGINT，而非 Spark ROWS 的 Integer 范围；差异明确记录，不改来源类型或原SQL。
+
+固定 DuckDB [window_boundaries_state.cpp](https://github.com/duckdb/duckdb/blob/v1.4.3/src/function/window/window_boundaries_state.cpp) 的 FOLLOWING start 在 signed addition 溢出时回到 partition_begin，不能把极大正偏移直接绑定后宣称结果正确。对于正 FOLLOWING start，Worker 先用任务内原生全输入 COUNT 得到 N，偏移归一为 min(offset,N)；超出 N 的偏移仍在所有分区之外，且限制 N≤INT64_MAX/2 后，所有索引加法均在有符号范围。若实际输入超过该检查范围明确报错。私有 COUNT 不进入 public schema/协议，不成为共享 Dataset、缓存或物化 CTE。主窗口继续统一排序及计算所有公开结果，最后投影剔除私有列。极值用语义已知的空帧结果验收，不把同版 DuckDB 的错误结果当 oracle。
+
+无偏移旧窗口保持原编码；v19 新边界仅准入 WindowRows。RANGE 值偏移、GROUPS/EXCLUDE、窗口 FILTER/DISTINCT、动态逐行边界及纯排名的偏移帧仍未开放。固定表达式只有经 PG 规划折叠为整数才进入本契约，不执行未知 UDF 或在 Worker 重发 SQL。

@@ -61,6 +61,9 @@ typedef struct CsparkPgOperator {
     uint32_t grouping_sets;
     const CsparkPgGroupingSet *sets;
     uint32_t window_ref; /* Private PG scope identity, never a public field ID. */
+    int has_rows_frame;
+    uint32_t frame_start,frame_end;
+    uint64_t frame_start_offset,frame_end_offset;
 } CsparkPgOperator;
 typedef struct CsparkPgGraph {
     uint32_t sources,nodes,result;

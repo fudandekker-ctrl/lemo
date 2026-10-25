@@ -16,13 +16,13 @@
 
 **继续暂缓的20条：Q1、Q2、Q4、Q11、Q14、Q23、Q24、Q27、Q30、Q31、Q36、Q39、Q47、Q57、Q59、Q64、Q74、Q75、Q81、Q95。** 每条实际停在CTE安全内联门禁，原始AST均可见重复引用；未修改SQL、加NOT MATERIALIZED或复制CTE绕过。详细[阻塞清单](../../runs/tpcds-continuation-validation/deferred-cte-cases.json)。首门禁仍可能遮住更深缺口，不能宣称99/99或这些case的后续能力已验证。
 
-仍有限制：不是通用Catalyst/子查询去关联实现；标量基数错误沿既有远端通道暂为XX000而非21000；共享计算/物化CTE、窗口偏移/GROUPS/EXCLUDE、通用UDF loader未开放。历史切片的较低通过数和“未实现”描述仅属于当时制品。
+仍有限制：不是通用Catalyst/子查询去关联实现；标量基数错误沿既有远端通道暂为XX000而非21000；共享计算/物化CTE、RANGE值偏移/GROUPS/EXCLUDE与纯排名偏移、通用UDF loader未开放。历史切片的较低通过数和“未实现”描述仅属于当时制品。
 
 ## 1. 当前状态
 
 | 目标 | 当前已接入代码 | 仍需保留的边界 |
 |---|---|---|
-| SQL/转换 | BoundPlan v4、多来源内等值 Join、全局 Sort/Limit、DOUBLE/CASE/CAST/AVG 及标量白名单；普通 FROM 子查询、安全非递归 CTE；LEFT/RIGHT/FULL、左右 Anti、DATE 按天运算；INTERSECT/EXCEPT DISTINCT/ALL；整分区/无偏移累计 ROWS/RANGE 聚合窗口含 AVG/STDDEV_SAMP、数值 ABS、RANK/DENSE_RANK/ROW_NUMBER；原始 TPC-DS 默认条件 78/99 | 共享/物化 CTE、超出有界契约的一般关联/子查询、未开放排名/偏移滑动窗口、零输入关系等仍拒绝，逻辑/物理分层和通用规则尚待演进；见[最新交付](../work-items/architecture-evolution.md#tpcds-continuation) |
+| SQL/转换 | BoundPlan v4、多来源内等值 Join、全局 Sort/Limit、DOUBLE/CASE/CAST/AVG 及标量白名单；普通 FROM 子查询、安全非递归 CTE；LEFT/RIGHT/FULL、左右 Anti、DATE 按天运算；INTERSECT/EXCEPT DISTINCT/ALL；整分区/无偏移累计 RANGE与移动ROWS聚合窗口含 AVG/STDDEV_SAMP、数值 ABS、RANK/DENSE_RANK/ROW_NUMBER；原始 TPC-DS 默认条件 78/99 | 共享/物化 CTE、超出有界契约的一般关联/子查询、未开放排名/RANGE值偏移等窗口、零输入关系等仍拒绝，逻辑/物理分层和通用规则尚待演进；见[最新交付](../work-items/architecture-evolution.md#tpcds-continuation) |
 | 调度与生命周期 | 全局 FIFO、异步任务传输/结果准备、取消/发布围栏、未知预留保留、旧 Attempt 隔离；入口见 task_scheduler/task_set_manager、DAG 与 Coordinator | 继续核对组合改写与恢复后的状态交接；无公平池、推测执行或 Master HA |
 | 扫描 | 固定大小/打开开销分组、行组范围、正常 PG/BoundPlan 配置传递；入口见 planning/graph_builder.hpp、worker/local_plan.cpp | 本地文件 RPC 首次仍传完整文件，同 Worker 范围任务可查询内复用；范围是合法行组读取，不是网络范围传输；未知统计及不可拆行组回退 |
 | Shuffle | 完整输入暂存准入、任务四路预取、Worker 全局四路/来源端点两路限额、取消、FetchFailed、删除失败保留额度、发送/元数据读取寿命 | 单输入逐行片段已接就绪文件消费；聚合/Join/缓存/范围输入仍等待预取；保持整块读取，暂存额度仍整任务预留 |
@@ -110,3 +110,5 @@ LocalPlan v17 单参数 SUM/AVG/MIN/MAX DISTINCT 已完成，聚焦6/6（46.98�
 聚合 FILTER 已沿 typed CASE 参数闭环，保持原分组与错误分支短路；聚焦5/5（41.73秒），真实resident含NULL、空组、DISTINCT、STDDEV、错误参数保护和HAVING/ROLLUP通过，见[记录](../work-items/architecture-evolution.md#aggregate-filter-case)。窗口FILTER/多参数COUNT/统计DISTINCT仍待补；前文“FILTER待补”仅为v17切片历史状态。
 
 LocalPlan v18 同spec混合排名与聚合窗口已完成，最终聚焦7/7（57.53秒）、真实resident含并列ROWS顺序一致性和排名后置条件专项通过，见[交付记录](../work-items/architecture-evolution.md#mixed-window-v18)。沿原Gather/native Window，偏移帧、窗口FILTER/DISTINCT及一般排序满足仍待补。
+
+LocalPlan v19 ROWS显式移动帧已完成，最终聚焦7/7（46.21秒）与窗口合并resident专项通过，含BIGINT极值、预编译参数和空帧；见[记录](../work-items/architecture-evolution.md#rows-frame-v19)。RANGE值偏移、纯排名偏移、GROUPS/EXCLUDE、窗口FILTER/DISTINCT仍拒绝。私有COUNT只用于任务内FOLLOWING溢出归一，不开放共享计算。

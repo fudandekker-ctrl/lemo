@@ -141,3 +141,9 @@ SUM/AVG/MIN/MAX DISTINCT 接单个现有类型表达式，NULL 不作为非空�
 ## v18 混合窗口
 
 同一 spec 的已有排名与聚合可混合；RANK/DENSE_RANK 仍按排序元组判断 peers，ROW_NUMBER 为非空 BIGINT。同一个 ROWS spec 的 ROW_NUMBER、COUNT(*) 累计与 SUM 等须观察同一并列行次序；该次序本身不保证按来源行固定。RANGE 会包括整个 peer 组，完整分区聚合仍逐行输出同一分区结果。NULL 分区、NULL排序、空输入、全NULL值沿各既有算子语义。v11 对混合spec拒绝的记录仅为历史限制；偏移/GROUPS/EXCLUDE、窗口FILTER/DISTINCT及其他排名仍拒绝。
+
+## v19 ROWS 移动帧
+
+ROWS 按行位置裁到分区，与RANGE peer组不同；空帧COUNT为0，SUM/AVG/MIN/MAX/STDDEV_SAMP为NULL。当前行/0偏移、前后偏移及无界端点可组合，排名与聚合混用时排名不受聚合帧裁剪。非负BIGINT常量与外部整数参数受支持，NULL为22004、负数为22013；协议另拒绝越界/不用的偏移与非法端点。本批保留PG允许的同类逆向空帧和BIGINT偏移，与Spark Integer ROWS及更严格常量帧检查有差异。
+
+正FOLLOWING start 使用任务内行数归一，修复固定DuckDB极大偏移溢出回分区开头的差异；该分支输入行数超过INT64_MAX/2时明确失败，不返回未经证明结果。极大PRECEDING与FOLLOWING成功不表示已实际验证极大数据量。动态逐行偏移、RANGE值偏移、GROUPS/EXCLUDE、窗口FILTER/DISTINCT及纯排名的偏移帧仍不在本批范围。

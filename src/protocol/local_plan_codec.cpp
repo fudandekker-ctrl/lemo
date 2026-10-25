@@ -79,6 +79,7 @@ std::string encode_local_plan(const LocalPlan &plan) {
             for(const auto *lists:{&node.grouping_sets,&node.grouping_functions}){out<<"grouping "<<lists->size()<<'\n';for(const auto &keys:*lists){out<<keys.size();for(auto key:keys)out<<' '<<key;out<<'\n';}}
         }
         if(plan.version>=18){out<<"rankings "<<node.window_rankings.size();for(auto kind:node.window_rankings)out<<' '<<unsigned(kind);out<<'\n';}
+        if(plan.version>=19){out<<"rows_frame "<<bool(node.rows_frame);if(node.rows_frame){const auto &f=*node.rows_frame;out<<' '<<unsigned(f.start)<<' '<<unsigned(f.end)<<' '<<f.start_offset<<' '<<f.end_offset;}out<<'\n';}
         if(plan.version>=2) {
             out<<"sort "<<node.sort_keys.size()<<'\n';
             for(const auto &key:node.sort_keys){out<<key.descending<<' '<<key.nulls_first<<'\n';expression(out,key.expression);}
@@ -91,8 +92,8 @@ std::string encode_local_plan(const LocalPlan &plan) {
 }
 LocalPlan decode_local_plan(const std::string &text) {
     require(!text.empty() && text.size() <= 8 * 1024 * 1024 && text.find('\0') == std::string::npos, "payload limit/NUL");
-    Reader r(text); r.tag("CSPARK_LOCAL_PLAN"); LocalPlan plan; plan.version = r.number(18);
-    require(plan.version >= 1 && plan.version <= 18, "unsupported version");
+    Reader r(text); r.tag("CSPARK_LOCAL_PLAN"); LocalPlan plan; plan.version = r.number(19);
+    require(plan.version >= 1 && plan.version <= 19, "unsupported version");
     r.tag("inputs"); auto n = r.count();
     for (uint32_t i = 0; i < n; ++i) { r.tag("input"); auto id = r.number(); plan.inputs.push_back({id, r.schema()}); }
     r.tag("nodes"); n = r.count();
@@ -115,6 +116,7 @@ LocalPlan decode_local_plan(const std::string &text) {
             for(auto *lists:{&node.grouping_sets,&node.grouping_functions}){r.tag("grouping");auto count=r.count();for(uint32_t k=0;k<count;++k){std::vector<uint32_t> keys;auto n=r.count();for(uint32_t j=0;j<n;++j)keys.push_back(r.number());lists->push_back(std::move(keys));}}
         }
         if(plan.version>=18){r.tag("rankings");auto count=r.count();for(uint32_t k=0;k<count;++k)node.window_rankings.push_back(static_cast<LocalNodeKind>(r.number(unsigned(LocalNodeKind::LeftMarkJoin))));}
+        if(plan.version>=19){r.tag("rows_frame");if(r.number(1)){LocalRowsFrame f;f.start=static_cast<LocalWindowBoundary>(r.number(4));f.end=static_cast<LocalWindowBoundary>(r.number(4));f.start_offset=wire_text::integer(r.token(),INT64_MAX);f.end_offset=wire_text::integer(r.token(),INT64_MAX);node.rows_frame=f;}}
         if(plan.version>=2) {
             r.tag("sort");auto keys=r.count();
             for(uint32_t k=0;k<keys;++k){bool desc=r.number(1),nulls=r.number(1);node.sort_keys.push_back({r.expression(),desc,nulls});}

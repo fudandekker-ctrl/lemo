@@ -515,3 +515,16 @@ resident 新 `--case rank-window` 开发通过，含 13 条合成 SQL、原始 Q
 最终 resident `runs/pg-resident-ezhts4jg/mixed-window-acceptance.json`：单机双 Worker、3 分区，10 条混合查询含完整分区、累计 ROWS/RANGE、NULL/空输入、交错输出字段、无序窗口、排名后置 OR/AND/单条件过滤、LIMIT 和恒定排序键 ASC/DESC；另对并列 ROWS 逐行验证 ROW_NUMBER=累计COUNT，SUM及RANK/DENSE_RANK与该次序对应。已有纯排名完整专项及原始非空 Q49 通过，setup 的原始非空 Q19/Q96 也通过。首轮排序门禁失败及后续后置条件门禁失败均为转换实现缺口，已修复并对最终制品复测；不是环境故障。
 
 未跑重型全仓或原始99条，不更新历史78/99与Q88延长累计79。窗口偏移/GROUPS/EXCLUDE、FILTER/DISTINCT、其他排名、分布窗口优化、物理多机/混合版本/崩溃重放仍未验证或开放。
+
+<a id="rows-frame-v19"></a>
+### ROWS 移动帧 v19
+
+基线 `7933af8` 后续：WindowRows 增加显式边界/非负BIGINT偏移，支持前后移动、无界/当前行组合和空帧；已有聚合及v18混合排名共用主窗口。PG在绑定后解析固定整数常量/外部参数，NULL报22004、负数报22013；C++协议拒绝错误版本/节点/端点/不用的偏移。master仍Gather完整输入，native字段身份与公开类型不变。纯排名偏移帧、RANGE值偏移、GROUPS/EXCLUDE与窗口FILTER/DISTINCT继续拒绝。
+
+固定DuckDB v1.4.3正FOLLOWING start的溢出分支回partition_begin。为保留BIGINT范围且不返回错误帧，Worker对正FOLLOWING start增加任务内原生COUNT，将偏移裁为min(offset,完整输入N)，并检查N≤INT64_MAX/2以证明所有加法安全；超过检查范围明确失败。主窗口后投影剔除私有COUNT，没有新的Dataset/缓存/共享物化。极大FOLLOWING用已知空帧结果验证，未使用同版DuckDB错误结果作为oracle，也未改TPC-DS比较规则。
+
+最终聚焦 **7/7，46.21秒**：worker_local_plan、pg_adapter、typed_execution、bound_plan、frontend、task_protocol、local_plan。新增移动/空帧跨文件重复NULL/空输入网络执行、计划roundtrip和Gather→Narrow篡改拒绝；协议覆盖v18拒绝、错误节点/端点/范围及不用的偏移。
+
+最终合并resident专项 `runs/pg-resident-b8eerdrw/rows-frame-acceptance.json`，单机双Worker、3分区：14条移动帧组合，非空/NULL/空输入、DECIMAL/日期/文本值、多个spec/后置过滤/LIMIT、排名混合；INT64_MAX PRECEDING与FOLLOWING空帧、0/逆向同类空帧；同一预编译语句3组合法绑定、负数/NULL两组错误绑定。合并复测既有纯排名/累计ROWS与RANGE/完整分区/统计窗口，以及原始非空Q12/Q49/Q63与原始Q51；setup原始非空Q19/Q96也通过。未做超大行数压力、物理多机、混合版本及新崩溃恢复验证。
+
+未运行重型全仓或原始99条，不更新前序默认78/99、延长Q88累计79的原始验收数字。类型、数学/日期函数、RANGE值偏移、一般多参数DISTINCT及UDF等后续缺口仍见能力矩阵。

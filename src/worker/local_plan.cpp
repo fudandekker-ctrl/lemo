@@ -322,6 +322,32 @@ private:
                 key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
             window->expressions.push_back(std::move(rank));window->children.push_back(std::move(children[0].root));root=std::move(window);
         } else if(is_window_node(node.kind)) {
+            std::optional<d::ColumnBinding> frame_count;
+            if(node.rows_frame && node.rows_frame->start==LocalWindowBoundary::Following && node.rows_frame->start_offset){
+                // v1.4.3 clamps an overflowing FOLLOWING start to the partition
+                // beginning. Cap the offset to the actual complete input count;
+                // this still lies past every partition, without signed overflow.
+                auto count=bound_aggregate({LocalAggregateKind::CountStar,{}},children);
+                auto value=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_AGGREGATE,count->return_type,
+                    d::make_uniq<d::AggregateFunction>(count->function),std::move(count->bind_info));
+                value->start=d::WindowBoundary::UNBOUNDED_PRECEDING;value->end=d::WindowBoundary::UNBOUNDED_FOLLOWING;
+                auto counted=d::make_uniq<d::LogicalWindow>(binder_->GenerateTableIndex());frame_count=d::ColumnBinding(counted->window_index,0);
+                counted->expressions.push_back(std::move(value));counted->children.push_back(std::move(children[0].root));counted->ResolveOperatorTypes();children[0].root=std::move(counted);
+            }
+            auto frame_offset=[&](uint64_t offset)->d::unique_ptr<d::Expression>{
+                auto literal=[&](int64_t n){return d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(n));};
+                if(!frame_count)return literal(offset);
+                auto count=[&](){return d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,*frame_count);};
+                auto bounded=d::make_uniq<d::BoundCaseExpression>(d::LogicalType::BIGINT);
+                bounded->case_checks.push_back({d::make_uniq<d::BoundComparisonExpression>(d::ExpressionType::COMPARE_LESSTHAN,count(),literal(offset)),count()});
+                bounded->else_expr=literal(offset);
+                d::unique_ptr<d::Expression> error;
+                connection_.context->RunFunctionInTransaction([&]{d::vector<d::unique_ptr<d::Expression>> args;args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("ROWS input exceeds checked native index range")));d::ErrorData details;
+                    error=d::FunctionBinder(*connection_.context).BindScalarFunction("main","error",std::move(args),details,true);require(bool(error),"ROWS range error binding");});
+                auto checked=d::make_uniq<d::BoundCaseExpression>(d::LogicalType::BIGINT);
+                checked->case_checks.push_back({d::make_uniq<d::BoundComparisonExpression>(d::ExpressionType::COMPARE_GREATERTHAN,count(),literal(INT64_MAX/2)),d::BoundCastExpression::AddCastToType(*connection_.context,std::move(error),d::LogicalType::BIGINT)});
+                checked->else_expr=std::move(bounded);return std::move(checked);
+            };
             auto window=d::make_uniq<d::LogicalWindow>(binder_->GenerateTableIndex());
             for(const auto &aggregate:node.aggregates){
                 auto bound=bound_aggregate(aggregate,children);
@@ -329,6 +355,18 @@ private:
                     d::make_uniq<d::AggregateFunction>(bound->function),std::move(bound->bind_info));
                 value->children=std::move(bound->children);value->start=d::WindowBoundary::UNBOUNDED_PRECEDING;value->end=node.kind==LocalNodeKind::WindowRows?d::WindowBoundary::CURRENT_ROW_ROWS:
                     node.kind==LocalNodeKind::WindowRange?d::WindowBoundary::CURRENT_ROW_RANGE:d::WindowBoundary::UNBOUNDED_FOLLOWING;
+                if(node.rows_frame){
+                    auto boundary=[](LocalWindowBoundary b){switch(b){
+                    case LocalWindowBoundary::UnboundedPreceding:return d::WindowBoundary::UNBOUNDED_PRECEDING;
+                    case LocalWindowBoundary::Preceding:return d::WindowBoundary::EXPR_PRECEDING_ROWS;
+                    case LocalWindowBoundary::CurrentRow:return d::WindowBoundary::CURRENT_ROW_ROWS;
+                    case LocalWindowBoundary::Following:return d::WindowBoundary::EXPR_FOLLOWING_ROWS;
+                    case LocalWindowBoundary::UnboundedFollowing:return d::WindowBoundary::UNBOUNDED_FOLLOWING;
+                    }throw std::invalid_argument("unknown ROWS boundary");};
+                    const auto &frame=*node.rows_frame;value->start=boundary(frame.start);value->end=boundary(frame.end);
+                    if(frame.start==LocalWindowBoundary::Preceding || frame.start==LocalWindowBoundary::Following)value->start_expr=frame_offset(frame.start_offset);
+                    if(frame.end==LocalWindowBoundary::Preceding || frame.end==LocalWindowBoundary::Following)value->end_expr=frame_offset(frame.end_offset);
+                }
                 for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
                 for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
                     key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
@@ -343,7 +381,14 @@ private:
                     key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
                 window->expressions.push_back(std::move(value));
             }
-            window->children.push_back(std::move(children[0].root));root=std::move(window);
+            if(frame_count){
+                // Strip the task-private count before exposing the declared schema.
+                d::vector<d::unique_ptr<d::Expression>> output;
+                auto bindings=children[0].root->GetColumnBindings();
+                for(size_t i=0;i<children[0].schema.size();++i)output.push_back(d::make_uniq<d::BoundColumnRefExpression>(type(children[0].schema[i].type),bindings[i]));
+                for(size_t i=children[0].schema.size();i<node.schema.size();++i)output.push_back(d::make_uniq<d::BoundColumnRefExpression>(type(node.schema[i].type),d::ColumnBinding(window->window_index,i-children[0].schema.size())));
+                window->children.push_back(std::move(children[0].root));auto projection=d::make_uniq<d::LogicalProjection>(binder_->GenerateTableIndex(),std::move(output));projection->children.push_back(std::move(window));root=std::move(projection);
+            }else{window->children.push_back(std::move(children[0].root));root=std::move(window);}
         } else if(node.kind==LocalNodeKind::ScalarSubquery) {
             // COUNT includes NULL rows. FIRST preserves a single NULL, and an
             // empty global aggregate produces one typed NULL. Never LIMIT 1.

@@ -90,7 +90,7 @@ int main() {
         bool rejected = false;
         try { decode_local_plan(encoded + "trailing"); } catch (const std::exception &) { rejected = true; }
         require(rejected, "trailing wire data accepted");
-        auto version = encoded; version.replace(version.find(" 1"), 2, " 19"); rejected = false;
+        auto version = encoded; version.replace(version.find(" 1"), 2, " 20"); rejected = false;
         try { decode_local_plan(version); } catch (const std::exception &) { rejected = true; }
         require(rejected, "future wire version accepted");
         {
@@ -286,6 +286,17 @@ int main() {
             invalid=mixed;invalid.nodes.front().window_rankings={LocalNodeKind::WindowRank};bad(invalid);
             invalid=mixed;invalid.nodes.back().aggregates.clear();bad(invalid);
             invalid=mixed;invalid.nodes.back().schema.pop_back();bad(invalid);
+            auto rows=mixed;rows.version=19;rows.nodes.back().rows_frame=LocalRowsFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Following,2,1};
+            auto rows_wire=encode_local_plan(rows);require(encode_local_plan(decode_local_plan(rows_wire))==rows_wire,"ROWS frame wire roundtrip");
+            invalid=rows;invalid.version=18;bad(invalid);
+            invalid=rows;invalid.nodes.back().kind=LocalNodeKind::WindowRange;bad(invalid);
+            invalid=rows;invalid.nodes.back().rows_frame->start=LocalWindowBoundary::UnboundedFollowing;bad(invalid);
+            invalid=rows;invalid.nodes.back().rows_frame->end=LocalWindowBoundary::UnboundedPreceding;bad(invalid);
+            invalid=rows;invalid.nodes.back().rows_frame->start_offset=UINT64_MAX;bad(invalid);
+            invalid=rows;invalid.nodes.back().rows_frame->start=LocalWindowBoundary::CurrentRow;bad(invalid);
+            rows.nodes.back().rows_frame=LocalRowsFrame{LocalWindowBoundary::Following,LocalWindowBoundary::Following,2,1};validate_local_plan(rows);
+            rows.nodes.back().rows_frame=LocalRowsFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::CurrentRow,INT64_MAX,0};validate_local_plan(rows);
+
         }
         std::cout << "PASS typed multi-input/output graph, schema, fields, cycles, arity, versioned wire\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
