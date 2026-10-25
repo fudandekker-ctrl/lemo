@@ -15,14 +15,20 @@ static bool check_parameter(Node *node,void *context) {
     (void)context;
     if(!node)return false;
     if(IsA(node,Query))return query_tree_walker((Query *)node,check_parameter,NULL,0);
+    if(IsA(node,SubLink)){
+        SubLink *link=(SubLink *)node;
+        if(link->testexpr)check_parameter(link->testexpr,(void *)1);
+        check_parameter(link->subselect,NULL);return false;
+    }
     if(IsA(node,Param)){
         Param *param=(Param *)node;
+        if(param->paramkind==PARAM_SUBLINK && context){if(param->paramid<=0)cspark_pg_unsupported("invalid sublink parameter");(void)owned_type(param->paramtype);return false;}
         if(param->paramkind!=PARAM_EXTERN)cspark_pg_unsupported("internal execution parameters are unsupported");
         if(param->paramid<=0)cspark_pg_unsupported("invalid external parameter number");
         (void)owned_type(param->paramtype);
         return false;
     }
-    return expression_tree_walker(node,check_parameter,NULL);
+    return expression_tree_walker(node,check_parameter,context);
 }
 void cspark_pg_check_parameters(Query *query) {
     (void)query_tree_walker(query,check_parameter,NULL,0);
@@ -46,7 +52,7 @@ typedef struct PlanContext {
     const char *bindings[128],*aliases[128];
 } PlanContext;
 static bool supported_join(JoinType type) {
-    return type==JOIN_INNER || type==JOIN_LEFT || type==JOIN_RIGHT || type==JOIN_FULL || type==JOIN_ANTI || type==JOIN_RIGHT_ANTI;
+    return type==JOIN_SEMI || type==JOIN_INNER || type==JOIN_LEFT || type==JOIN_RIGHT || type==JOIN_FULL || type==JOIN_ANTI || type==JOIN_RIGHT_ANTI;
 }
 static bool nullable_join_child(Plan *owner,Index side) {
     JoinType type;
@@ -66,8 +72,9 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
     if(!node || depth>=64 || ++context->entries>100000)cspark_pg_unsupported("expression limits");
     if(IsA(node,SubLink)){
         SubLink *link=(SubLink *)node;Query *q=(Query *)link->subselect;TargetEntry *target;
-        if(link->subLinkType!=EXPR_SUBLINK || !IsA(q,Query))cspark_pg_unsupported("only single-column scalar sublinks admitted");
+        if((link->subLinkType!=EXPR_SUBLINK && link->subLinkType!=EXISTS_SUBLINK && link->subLinkType!=ANY_SUBLINK) || !IsA(q,Query))cspark_pg_unsupported("only single-column scalar sublinks admitted");
         {PlanContext nested;memset(&nested,0,sizeof(nested));nested.validating=true;query_bindings(q,&nested);validate_scope(nested.scope,&nested);}
+        if(link->subLinkType==EXISTS_SUBLINK || link->subLinkType==ANY_SUBLINK)return owned_expr((Node *)makeNullConst(BOOLOID,-1,InvalidOid),NULL,context,depth+1);
         target=NULL;{ListCell *cell;foreach(cell,q->targetList){TargetEntry *entry=lfirst(cell);if(!entry->resjunk){if(target)cspark_pg_unsupported("scalar sublink must return one column");target=entry;}}}
         if(!target)cspark_pg_unsupported("scalar sublink has no output");
         if(owner)cspark_pg_unsupported("unplanned scalar sublink");
@@ -101,6 +108,7 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
     }
     if(IsA(node,Var)){
         Var *v=(Var *)node;
+        if(v->varlevelsup && context->validating)return owned_expr((Node *)makeNullConst(v->vartype,v->vartypmod,v->varcollid),NULL,context,depth+1);
         if(v->varlevelsup || v->varattno<=0)cspark_pg_unsupported("outer/system column reference");
         if(context->scope && context->scope->query->setOperations) {
             /* Set-operation outputs are positions of the common result, not
@@ -382,7 +390,7 @@ static Node *refresh_derived_var(Node *node,void *opaque) {
     if(!node)return NULL;
     if(IsA(node,Var)){
         Var *v=copyObject((Var *)node);RangeTblEntry *r;
-        if(v->varlevelsup)cspark_pg_unsupported("correlated query reference unsupported");
+        if(v->varlevelsup)return (Node *)v;
         if(v->varno>0 && v->varno<=list_length(query->rtable)){
             r=rt_fetch(v->varno,query->rtable);
             if(r->rtekind==RTE_SUBQUERY){TargetEntry *target=get_tle_by_resno(r->subquery->targetList,v->varattno);
@@ -565,12 +573,88 @@ static List *union_targets(Node *node,Query *query,int depth) {
     }
     return outputs;
 }
+/* Semantic decorrelation only: equality-correlated scalar global aggregates
+ * become grouped relations and a left join, with an explicit empty-input arm.
+ * No Join order, distribution or runtime strategy is selected here. */
+static Node *empty_aggregate_value(Node *node,void *unused) {
+    (void)unused;if(!node)return NULL;
+    if(IsA(node,Aggref)){
+        Aggref *agg=(Aggref *)node;char *name=get_func_name(agg->aggfnoid);
+        if(name && !strcmp(name,"count"))return (Node *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(0),false,true);
+        return (Node *)makeNullConst(agg->aggtype,-1,agg->aggcollid);
+    }
+    return expression_tree_mutator(node,empty_aggregate_value,NULL);
+}
+static Node *append_semantic_join(Query *query,Node *left,Node *right,JoinType type,Node *quals) {
+    RangeTblEntry *rte=makeNode(RangeTblEntry);JoinExpr *join=makeNode(JoinExpr);
+    rte->rtekind=RTE_JOIN;rte->jointype=type;rte->inFromCl=true;rte->eref=makeAlias("__semantic_join",NIL);
+    query->rtable=lappend(query->rtable,rte);join->jointype=type;join->larg=left;join->rarg=right;join->quals=quals;join->rtindex=list_length(query->rtable);return (Node *)join;
+}
+static Node *decorrelate_scalar(Node *node,void *opaque) {
+    Query *outer=opaque,*sub;SubLink *link;List *locals=NIL,*outers=NIL,*remaining=NIL,*clauses;ListCell *cell,*other;TargetEntry *value=NULL;
+    bool exists;int result_slot,present_slot;Index relation;RangeTblEntry *rte;RangeTblRef *ref;Node *left,*quals=NULL;List *names=NIL;
+    if(!node)return NULL;
+    if(IsA(node,Query))return node;
+    if(!IsA(node,SubLink))return expression_tree_mutator(node,decorrelate_scalar,opaque);
+    link=(SubLink *)node;if(!IsA(link->subselect,Query))return node;sub=(Query *)link->subselect;exists=link->subLinkType==EXISTS_SUBLINK;
+    if((!exists && link->subLinkType!=EXPR_SUBLINK) || !contain_vars_of_level((Node *)sub,1))return node;
+    if(!outer->jointree->fromlist || sub->setOperations || sub->groupClause || sub->groupingSets || sub->havingQual || sub->windowClause || sub->limitCount || sub->limitOffset || sub->distinctClause || sub->cteList || sub->hasSubLinks || sub->hasTargetSRFs || contain_volatile_functions((Node *)sub))return node;
+    if((!exists && !sub->hasAggs) || (exists && sub->hasAggs))return node;
+    sub=copyObject(sub);clauses=make_ands_implicit(canonicalize_qual((Expr *)sub->jointree->quals,false));
+    foreach(cell,clauses){Node *clause=lfirst(cell);
+        if(contain_vars_of_level(clause,1)){
+            OpExpr *op;Var *a,*b;
+            if(!IsA(clause,OpExpr))return node;op=(OpExpr *)clause;
+            if(list_length(op->args)!=2 || strcmp(get_opname(op->opno),"=") || !IsA(linitial(op->args),Var) || !IsA(lsecond(op->args),Var))return node;
+            a=linitial(op->args);b=lsecond(op->args);if(a->varlevelsup==1 && b->varlevelsup==0){Var *swap=a;a=b;b=swap;}
+            if(a->varlevelsup!=0 || b->varlevelsup!=1)return node;
+            locals=lappend(locals,copyObject(a));b=copyObject(b);b->varlevelsup=0;outers=lappend(outers,b);
+        }else remaining=lappend(remaining,clause);
+    }
+    if(!locals)return node;sub->jointree->quals=(Node *)make_ands_explicit(remaining);
+    if(contain_vars_of_level((Node *)sub,1))return node;
+    if(!exists){foreach(cell,sub->targetList){TargetEntry *entry=lfirst(cell);if(!entry->resjunk){if(value)return node;value=entry;}}
+        if(!value)return node;sub->targetList=list_make1(value);value->resno=1;value->resjunk=false;value->resname=pstrdup("__scalar_value");
+    }else sub->targetList=NIL;
+    sub->sortClause=NIL;sub->groupClause=NIL;
+    foreach(cell,locals){Node *key=lfirst(cell);int slot=list_length(sub->targetList)+1;TargetEntry *entry=makeTargetEntry((Expr *)key,slot,psprintf("__correlation_%d",slot),false);SortGroupClause *group=makeNode(SortGroupClause);Oid lt,eq,gt;
+        entry->ressortgroupref=slot;get_sort_group_operators(exprType(key),true,true,false,&lt,&eq,&gt,&group->hashable);group->tleSortGroupRef=slot;group->eqop=eq;group->sortop=lt;
+        sub->targetList=lappend(sub->targetList,entry);sub->groupClause=lappend(sub->groupClause,group);
+    }
+    present_slot=list_length(sub->targetList)+1;sub->targetList=lappend(sub->targetList,makeTargetEntry((Expr *)makeBoolConst(true,false),present_slot,pstrdup("__present"),false));
+    rte=makeNode(RangeTblEntry);rte->rtekind=RTE_SUBQUERY;rte->subquery=sub;rte->inFromCl=true;
+    foreach(cell,sub->targetList)names=lappend(names,makeString(pstrdup(((TargetEntry *)lfirst(cell))->resname)));
+    rte->eref=makeAlias(psprintf("__correlated_%d",list_length(outer->rtable)+1),names);outer->rtable=lappend(outer->rtable,rte);relation=list_length(outer->rtable);
+    result_slot=exists?present_slot:1;
+    {int slot=exists?1:2;forboth(cell,locals,other,outers){Node *key=lfirst(cell);Var *right=makeVar(relation,slot++,exprType(key),exprTypmod(key),exprCollation(key),0);
+        Oid eq;get_sort_group_operators(exprType(key),false,true,false,NULL,&eq,NULL,NULL);
+        {Expr *condition=make_opclause(eq,BOOLOID,false,(Expr *)lfirst(other),(Expr *)right,InvalidOid,exprCollation(key));((OpExpr *)condition)->opfuncid=get_opcode(eq);
+        quals=(Node *)makeBoolExpr(AND_EXPR,list_make2(quals?quals:(Node *)makeBoolConst(true,false),condition),-1);}
+    }}
+    ref=makeNode(RangeTblRef);ref->rtindex=relation;left=linitial(outer->jointree->fromlist);
+    for_each_from(cell,outer->jointree->fromlist,1)left=append_semantic_join(outer,left,lfirst(cell),JOIN_INNER,NULL);
+    left=append_semantic_join(outer,left,(Node *)ref,JOIN_LEFT,quals);outer->jointree->fromlist=list_make1(left);
+    if(exists){NullTest *present=makeNode(NullTest);present->arg=(Expr *)makeVar(relation,result_slot,BOOLOID,-1,InvalidOid,0);((Var *)present->arg)->varnullingrels=bms_make_singleton(((JoinExpr *)left)->rtindex);present->nulltesttype=IS_NOT_NULL;return (Node *)present;}
+    {CaseExpr *result=makeNode(CaseExpr);CaseWhen *when=makeNode(CaseWhen);NullTest *missing=makeNode(NullTest);
+        result->casetype=exprType((Node *)value->expr);result->casecollid=exprCollation((Node *)value->expr);
+        missing->arg=(Expr *)makeVar(relation,present_slot,BOOLOID,-1,InvalidOid,0);((Var *)missing->arg)->varnullingrels=bms_make_singleton(((JoinExpr *)left)->rtindex);missing->nulltesttype=IS_NULL;
+        when->expr=(Expr *)missing;when->result=(Expr *)empty_aggregate_value((Node *)value->expr,NULL);result->args=list_make1(when);
+        result->defresult=(Expr *)makeVar(relation,1,result->casetype,exprTypmod((Node *)value->expr),result->casecollid,0);((Var *)result->defresult)->varnullingrels=bms_make_singleton(((JoinExpr *)left)->rtindex);return (Node *)result;
+    }
+}
+static void decorrelate_query(Query *query) {
+    ListCell *cell;
+    foreach(cell,query->targetList){TargetEntry *target=lfirst(cell);target->expr=(Expr *)decorrelate_scalar((Node *)target->expr,query);}
+    query->havingQual=decorrelate_scalar(query->havingQual,query);
+    query->jointree->quals=decorrelate_scalar(query->jointree->quals,query);
+}
+
 static bool convert_sublinks(Node *node,void *opaque){
     ParseState *pstate=opaque;
     if(!node)return false;
     if(IsA(node,SubLink)){
         SubLink *link=(SubLink *)node;
-        if(link->subLinkType!=EXPR_SUBLINK || !IsA(link->subselect,Query))cspark_pg_unsupported("only scalar expression subqueries admitted");
+        if((link->subLinkType!=EXPR_SUBLINK && link->subLinkType!=EXISTS_SUBLINK && link->subLinkType!=ANY_SUBLINK) || !IsA(link->subselect,Query))cspark_pg_unsupported("only scalar expression subqueries admitted");
         if(contain_volatile_functions(link->subselect))cspark_pg_unsupported("volatile scalar subquery unsupported");
         cspark_pg_convert_query(pstate,(Query *)link->subselect);return false;
     }
@@ -583,8 +667,9 @@ void cspark_pg_convert_query(ParseState *pstate,Query *query) {
         return;
     }
     if(query->commandType!=CMD_SELECT)return;
-    query_tree_walker(query,convert_sublinks,pstate,QTW_IGNORE_RT_SUBQUERIES);
     inline_safe_ctes(query);
+    decorrelate_query(query);
+    query_tree_walker(query,convert_sublinks,pstate,QTW_IGNORE_RT_SUBQUERIES);
     foreach(cell,query->rtable){RangeTblEntry *r=lfirst(cell);
         if(r->rtekind==RTE_SUBQUERY){
             if(r->lateral || r->security_barrier)cspark_pg_unsupported("lateral/security barrier subquery unsupported");
@@ -926,7 +1011,7 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
         if(join->jointype==JOIN_INNER){op.predicate=combine(condition,(CsparkPgExpr *)op.predicate);op.kind=CSPARK_PG_OP_INNER_JOIN;}
         else {
             op.post_predicate=op.predicate;op.predicate=condition;
-            op.kind=join->jointype==JOIN_ANTI?CSPARK_PG_OP_ANTI_JOIN:join->jointype==JOIN_RIGHT_ANTI?CSPARK_PG_OP_RIGHT_ANTI_JOIN:join->jointype==JOIN_LEFT?CSPARK_PG_OP_LEFT_JOIN:join->jointype==JOIN_RIGHT?CSPARK_PG_OP_RIGHT_JOIN:CSPARK_PG_OP_FULL_JOIN;
+            op.kind=join->jointype==JOIN_SEMI?CSPARK_PG_OP_SEMI_JOIN:join->jointype==JOIN_ANTI?CSPARK_PG_OP_ANTI_JOIN:join->jointype==JOIN_RIGHT_ANTI?CSPARK_PG_OP_RIGHT_ANTI_JOIN:join->jointype==JOIN_LEFT?CSPARK_PG_OP_LEFT_JOIN:join->jointype==JOIN_RIGHT?CSPARK_PG_OP_RIGHT_JOIN:CSPARK_PG_OP_FULL_JOIN;
         }
     }else if(IsA(plan,WindowAgg)) {
         WindowAgg *window=(WindowAgg *)plan;const CsparkPgExpr **groups;

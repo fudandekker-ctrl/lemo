@@ -148,6 +148,7 @@ OperatorContract operator_contract(LocalNodeKind kind) {
     case LocalNodeKind::ScalarSubquery:return {"scalar_subquery",1,1,OperatorScope::Global};
     case LocalNodeKind::GroupingSets:return {"grouping_sets",1,1,OperatorScope::Global};
     case LocalNodeKind::Aggregate:return {"aggregate",1,1,OperatorScope::Keyed};
+    case LocalNodeKind::LeftSemiJoin:return {"left_semi_join",2,2,OperatorScope::Keyed};
     case LocalNodeKind::LeftAntiJoin:return {"left_anti_join",2,2,OperatorScope::Keyed};
     case LocalNodeKind::RightAntiJoin:return {"right_anti_join",2,2,OperatorScope::Global};
     case LocalNodeKind::LeftJoin:return {"left_join",2,2,OperatorScope::Keyed};
@@ -173,7 +174,7 @@ std::optional<std::pair<Expression,Expression>> equi_join_keys(const Expression 
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 13, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 14, "unsupported version");
     require(!plan.inputs.empty() && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -199,7 +200,8 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
         const bool set_operation=node.kind==LocalNodeKind::Intersect || node.kind==LocalNodeKind::IntersectAll || node.kind==LocalNodeKind::Except || node.kind==LocalNodeKind::ExceptAll;
         require(!set_operation || plan.version>=6,"set operation requires v6");
         const bool outer=node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin;
-        const bool anti=node.kind==LocalNodeKind::LeftAntiJoin || node.kind==LocalNodeKind::RightAntiJoin;
+        const bool anti=node.kind==LocalNodeKind::LeftSemiJoin || node.kind==LocalNodeKind::LeftAntiJoin || node.kind==LocalNodeKind::RightAntiJoin;
+        require(node.kind!=LocalNodeKind::LeftSemiJoin || plan.version>=14,"semi Join requires v14");
         require((!outer && !anti) || plan.version>=5,"outer Join requires v5");
         require(node.kind!=LocalNodeKind::NestedLoopJoin || plan.version>=4,"nested loop Join requires v4");
         require(inputs.size()>=contract.min_children && inputs.size()<=contract.max_children,"operator child arity");
@@ -228,7 +230,7 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
                 expression(e, output_inputs,0,plan.version);
                 if(anti){
                     std::function<void(const Expression &)> retained=[&](const Expression &value){
-                        if(value->kind==ExpressionKind::Column)require(value->relation_id==(node.kind==LocalNodeKind::LeftAntiJoin?0u:1u),"anti Join output references non-preserved side");
+                        if(value->kind==ExpressionKind::Column)require(value->relation_id==(node.kind==LocalNodeKind::RightAntiJoin?1u:0u),"anti Join output references non-preserved side");
                         for(const auto &child:value->children)retained(child);
                     };retained(e);
                 }
@@ -246,7 +248,7 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
                 require(inputs.size() == 1 && node.predicate && node.schema == *inputs[0] && node.expressions.empty(), "filter contract"); break;
             case LocalNodeKind::Project: case LocalNodeKind::InnerJoin: case LocalNodeKind::NestedLoopJoin:
             case LocalNodeKind::LeftJoin: case LocalNodeKind::RightJoin: case LocalNodeKind::FullJoin:
-            case LocalNodeKind::LeftAntiJoin: case LocalNodeKind::RightAntiJoin:
+            case LocalNodeKind::LeftSemiJoin: case LocalNodeKind::LeftAntiJoin: case LocalNodeKind::RightAntiJoin:
                 require(inputs.size() == (node.kind == LocalNodeKind::Project ? 1 : 2) &&
                     (outer || anti || node.kind==LocalNodeKind::NestedLoopJoin || bool(node.predicate) == (node.kind == LocalNodeKind::InnerJoin)) &&
                     node.schema.size() == node.expressions.size(), "project/join contract");

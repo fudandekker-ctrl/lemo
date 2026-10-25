@@ -275,14 +275,14 @@ private:
             for (size_t i = 1; i < children.size(); ++i)
                 root = d::make_uniq<d::LogicalSetOperation>(binder_->GenerateTableIndex(), node.schema.size(),
                     std::move(root), std::move(children[i].root), d::LogicalOperatorType::LOGICAL_UNION, true);
-        } else if (node.kind == LocalNodeKind::Project || node.kind == LocalNodeKind::InnerJoin || node.kind == LocalNodeKind::NestedLoopJoin || node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::LeftAntiJoin || node.kind==LocalNodeKind::RightAntiJoin) {
+        } else if (node.kind == LocalNodeKind::Project || node.kind == LocalNodeKind::InnerJoin || node.kind == LocalNodeKind::NestedLoopJoin || node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::LeftSemiJoin || node.kind==LocalNodeKind::LeftAntiJoin || node.kind==LocalNodeKind::RightAntiJoin) {
             d::vector<d::unique_ptr<d::Expression>> projections;
             for (const auto &e : node.expressions) projections.push_back(expression(e, children));
             if(node.kind==LocalNodeKind::NestedLoopJoin && !node.predicate){
                 root=d::LogicalCrossProduct::Create(std::move(children[0].root),std::move(children[1].root));
-            } else if (node.kind == LocalNodeKind::InnerJoin || node.kind == LocalNodeKind::NestedLoopJoin || node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::LeftAntiJoin || node.kind==LocalNodeKind::RightAntiJoin) {
+            } else if (node.kind == LocalNodeKind::InnerJoin || node.kind == LocalNodeKind::NestedLoopJoin || node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::LeftSemiJoin || node.kind==LocalNodeKind::LeftAntiJoin || node.kind==LocalNodeKind::RightAntiJoin) {
                 d::unique_ptr<d::Expression> predicate=node.predicate?expression(*node.predicate, children):d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(true));
-                const auto join_type=node.kind==LocalNodeKind::LeftAntiJoin?d::JoinType::ANTI:node.kind==LocalNodeKind::RightAntiJoin?d::JoinType::ANTI:node.kind==LocalNodeKind::LeftJoin?d::JoinType::LEFT:node.kind==LocalNodeKind::RightJoin?d::JoinType::RIGHT:node.kind==LocalNodeKind::FullJoin?d::JoinType::OUTER:d::JoinType::INNER;
+                const auto join_type=node.kind==LocalNodeKind::LeftSemiJoin?d::JoinType::SEMI:node.kind==LocalNodeKind::LeftAntiJoin?d::JoinType::ANTI:node.kind==LocalNodeKind::RightAntiJoin?d::JoinType::ANTI:node.kind==LocalNodeKind::LeftJoin?d::JoinType::LEFT:node.kind==LocalNodeKind::RightJoin?d::JoinType::RIGHT:node.kind==LocalNodeKind::FullJoin?d::JoinType::OUTER:d::JoinType::INNER;
                 // v1.4.3 cannot execute RIGHT_ANTI in its piecewise merge
                 // path. Normalize only the native tree; bound table identities
                 // and public output coordinates remain unchanged.

@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -100,6 +100,12 @@ def main():
         # store-only day exercises FULL JOIN NULL extension and running MAX fill.
         db.execute("UPDATE date_dim SET d_date=DATE '1999-01-01'+CAST(d_date_sk-1005 AS INTEGER) WHERE d_date_sk BETWEEN 1005 AND 1008")
         db.execute("INSERT INTO web_sales(ws_sold_date_sk,ws_item_sk,ws_sales_price) VALUES (1005,1005,15.00),(1006,1005,70.00),(1006,NULL,999.00)")
+
+        # Nonempty original Q32/Q92: 10/20/90/NULL -> mean 40, threshold 52.
+        db.execute("INSERT INTO date_dim(d_date_sk,d_date) VALUES (1020,DATE '2000-02-01')")
+        db.execute("INSERT INTO item(i_item_sk,i_manufact_id) VALUES (1020,977),(1021,350)")
+        db.execute("INSERT INTO catalog_sales(cs_item_sk,cs_sold_date_sk,cs_ext_discount_amt) VALUES (1020,1020,10.00),(1020,1020,20.00),(1020,1020,90.00),(1020,1020,NULL)")
+        db.execute("INSERT INTO web_sales(ws_item_sk,ws_sold_date_sk,ws_ext_discount_amt) VALUES (1021,1020,10.00),(1021,1020,20.00),(1021,1020,90.00),(1021,1020,NULL)")
         floating_file=root/'floating.parquet'
         db.execute('CREATE TABLE floating AS SELECT v AS value FROM (VALUES (1.5::DOUBLE),(-2.5::DOUBLE),(NULL::DOUBLE)) t(v)')
         db.execute('COPY floating TO '+literal(floating_file)+' (FORMAT PARQUET)')
@@ -165,6 +171,34 @@ def main():
         (root/'q19.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q19)+')')[0][0])
         (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+        if args.case=='correlated-subquery':
+            correlated_queries=[
+                'SELECT a.id,(SELECT avg(b.price) FROM business.money b WHERE b.id=a.id) AS value FROM business.money a ORDER BY a.id',
+                'SELECT a.id,(SELECT count(*) FROM business.money b WHERE b.id=a.id AND b.id<0) AS value FROM business.money a ORDER BY a.id',
+                'SELECT a.id,(SELECT count(*)+1 FROM business.money b WHERE b.price=a.price) AS value FROM business.money a ORDER BY a.id',
+                'SELECT a.id,(SELECT coalesce(sum(b.price),0) FROM business.money b WHERE b.price=a.price) AS value FROM business.money a ORDER BY a.id',
+                'SELECT a.id FROM business.money a WHERE a.price>(SELECT avg(b.price) FROM business.money b WHERE b.id=a.id) ORDER BY a.id',
+                'SELECT a.id FROM business.money a WHERE EXISTS (SELECT b.id FROM business.money b WHERE b.price=a.price) ORDER BY a.id',
+                'SELECT a.id FROM business.money a WHERE NOT EXISTS (SELECT b.id FROM business.money b WHERE b.price=a.price) ORDER BY a.id',
+                'SELECT a.id FROM business.money a WHERE EXISTS (SELECT b.id FROM business.money b WHERE b.price=a.price) OR EXISTS (SELECT b.id FROM business.money b WHERE b.id=a.id) ORDER BY a.id',
+                'SELECT a.id FROM business.money a WHERE EXISTS (SELECT b.id FROM business.money b WHERE b.id>a.id) ORDER BY a.id',
+                'SELECT a.id FROM business.money a WHERE a.id IN (SELECT b.id FROM business.money b WHERE b.price IS NOT NULL) ORDER BY a.id',
+                'SELECT a.id FROM business.money a WHERE a.price IN (SELECT b.price FROM business.money b) ORDER BY a.id',
+                'SELECT a.id,(SELECT count(*) FROM business.money b WHERE b.price=a.price AND b.id=a.id) AS n FROM business.money a ORDER BY a.id',
+                'SELECT a.id,(SELECT avg(b.price) FROM business.money b WHERE b.id=a.id) AS value FROM (SELECT * FROM business.money UNION ALL SELECT * FROM business.money) a ORDER BY a.id',
+            ]
+            for sql in correlated_queries:
+                expected=db.execute(sql.replace('business.money','money')).fetchall();numeric=[str(d[1]) not in ('VARCHAR','DATE') for d in db.description];actual=query(sql)
+                expected=[tuple(None if v is None else Decimal(str(v)) if numeric[i] else str(v) for i,v in enumerate(row)) for row in expected]
+                observed=[tuple(None if v is None else Decimal(v) if numeric[i] else v for i,v in enumerate(row)) for row in actual]
+                assert observed==expected,(sql,actual,expected)
+            for number in (32,92):
+                path=ROOT/('scripts/tpcds/queries/q'+str(number)+'.sql')
+                assert hashlib.sha256(path.read_bytes()).hexdigest()==pin['query_sha256'][path.name]
+                sql=path.read_text();expected=db.execute(sql).fetchall();actual=query(sql)
+                assert expected==[(Decimal('90.00'),)] and [[Decimal(v) for v in row] for row in actual]==[list(row) for row in expected],(number,actual,expected)
+            print('PASS correlated scalar/EXISTS: NULL, empty count/defaults, composite keys, OR/NOT, duplicate outer rows',root);return
+
         if args.case=='scalar-subquery':
             scalar_queries=[
                 'SELECT id,(SELECT price FROM business.money WHERE id=1) AS value FROM business.money ORDER BY id',

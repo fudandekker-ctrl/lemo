@@ -367,12 +367,12 @@ int main() {
             db.query("COPY (SELECT k::BIGINT k,v::BIGINT v FROM (VALUES (1,10),(1,10),(2,7),(NULL,8),(3,90)) t(k,v)) TO "+sql_string(left.string())+" (FORMAT PARQUET)");
             db.query("COPY (SELECT k::BIGINT k,v::BIGINT v FROM (VALUES (1,5),(1,20),(4,6),(NULL,100)) t(k,v)) TO "+sql_string(right.string())+" (FORMAT PARQUET)");
             db.query("COPY (SELECT * FROM read_parquet("+sql_string(left.string())+") WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
-            for(auto kind:{LocalNodeKind::LeftJoin,LocalNodeKind::RightJoin,LocalNodeKind::FullJoin,LocalNodeKind::LeftAntiJoin,LocalNodeKind::RightAntiJoin})for(unsigned condition=0;condition<5;++condition)for(unsigned empty_side=0;empty_side<3;++empty_side){
+            for(auto kind:{LocalNodeKind::LeftSemiJoin,LocalNodeKind::LeftJoin,LocalNodeKind::RightJoin,LocalNodeKind::FullJoin,LocalNodeKind::LeftAntiJoin,LocalNodeKind::RightAntiJoin})for(unsigned condition=0;condition<5;++condition)for(unsigned empty_side=0;empty_side<3;++empty_side){
                 auto bound=relational_outer_fixture(kind,condition);const auto schema=bound.graph->sources.front().definition.schema;
                 const auto l=empty_side==1?empty:left,r=empty_side==2?empty:right;
                 ScanPlanningOptions scan;scan.max_partition_bytes=1;
                 auto compiled=compile_bound_graph(bound,{{"left",TableDefinition({l,l},schema)},{"right",TableDefinition({r,r},schema)}},3,JoinStrategy::Auto,scan);
-                require(compiled.bindings.back().decision.implementation==((kind==LocalNodeKind::LeftJoin || kind==LocalNodeKind::LeftAntiJoin)?RelationalImplementation::BroadcastLeftJoin:RelationalImplementation::GatherOuterJoin),"outer Join distribution");
+                require(compiled.bindings.back().decision.implementation==((kind==LocalNodeKind::LeftSemiJoin || kind==LocalNodeKind::LeftJoin || kind==LocalNodeKind::LeftAntiJoin)?RelationalImplementation::BroadcastLeftJoin:RelationalImplementation::GatherOuterJoin),"outer Join distribution");
                 auto wire=encode_plan(compiled.plan,"outer");require(encode_plan(decode_plan(wire,"outer"),"outer")==wire,"outer saved plan");
                 auto malformed=compiled.plan;bool changed=false;
                 for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)
@@ -384,7 +384,7 @@ int main() {
                 const std::string operation=kind==LocalNodeKind::LeftJoin?" LEFT JOIN ":kind==LocalNodeKind::RightJoin?" RIGHT JOIN ":" FULL JOIN ";
                 const std::string predicate=condition==0?"a.k=b.k":condition==1?"a.k=b.k AND a.v>b.v":condition==2?"a.v>b.v":condition==3?"true":"NULL::BOOLEAN";
                 const auto a="read_parquet(["+sql_string(l.string())+","+sql_string(l.string())+"]) a",b="read_parquet(["+sql_string(r.string())+","+sql_string(r.string())+"]) b";
-                const auto expected=kind==LocalNodeKind::LeftAntiJoin?"SELECT a.k,a.v FROM "+a+" ANTI JOIN "+b+" ON "+predicate:
+                const auto expected=kind==LocalNodeKind::LeftSemiJoin?"SELECT a.k,a.v FROM "+a+" SEMI JOIN "+b+" ON "+predicate:kind==LocalNodeKind::LeftAntiJoin?"SELECT a.k,a.v FROM "+a+" ANTI JOIN "+b+" ON "+predicate:
                     kind==LocalNodeKind::RightAntiJoin?"SELECT b.k,b.v FROM "+b+" ANTI JOIN "+a+" ON "+predicate:
                     "SELECT a.k,a.v,b.k,b.v FROM "+a+operation+b+" ON "+predicate;
                 require(db.query("("+actual+" EXCEPT ALL "+expected+") UNION ALL ("+expected+" EXCEPT ALL "+actual+")").rows==0,"outer NULL/unmatched/duplicate pair bag mismatch");

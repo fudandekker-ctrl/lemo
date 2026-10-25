@@ -32,7 +32,7 @@ void validate_skew_reads(const ExecutionPlan &plan, const PlanStage &stage) {
             stage.local_plan->inputs.size() == 2, "invalid skew Join scope");
     const LocalPlanNode *join = nullptr;
     for (const auto &node : stage.local_plan->nodes) {
-        require(node.kind != LocalNodeKind::Aggregate && node.kind != LocalNodeKind::ScalarSubquery && node.kind != LocalNodeKind::GroupingSets && node.kind != LocalNodeKind::UnionAll && node.kind!=LocalNodeKind::Intersect && node.kind!=LocalNodeKind::IntersectAll && node.kind!=LocalNodeKind::Except && node.kind!=LocalNodeKind::ExceptAll && !is_window_node(node.kind), "skew Join requires separate aggregation proof");
+        require(node.kind != LocalNodeKind::LeftSemiJoin && node.kind != LocalNodeKind::Aggregate && node.kind != LocalNodeKind::ScalarSubquery && node.kind != LocalNodeKind::GroupingSets && node.kind != LocalNodeKind::UnionAll && node.kind!=LocalNodeKind::Intersect && node.kind!=LocalNodeKind::IntersectAll && node.kind!=LocalNodeKind::Except && node.kind!=LocalNodeKind::ExceptAll && !is_window_node(node.kind), "skew Join requires separate aggregation proof");
         if (node.kind == LocalNodeKind::InnerJoin) { require(!join, "multiple skew Joins"); join = &node; }
     }
     require(join && join->predicate && (*join->predicate)->kind == ExpressionKind::Compare &&
@@ -195,7 +195,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
             require(task.legacy.empty() && tasks.emplace(std::make_pair(stage.id,task.id), &task).second, "legacy task fields/duplicate task");
             validate_task_spec(plan_task_spec(plan,stage,task,{"validate",stage.id,task.id,0},"/validate"));
             const auto &computation=task.local_plan?*task.local_plan:*stage.local_plan;
-            for(const auto &node:computation.nodes)if(node.kind==LocalNodeKind::NestedLoopJoin || node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::LeftAntiJoin){
+            for(const auto &node:computation.nodes)if(node.kind==LocalNodeKind::NestedLoopJoin || node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::LeftSemiJoin || node.kind==LocalNodeKind::LeftAntiJoin){
                 auto kind=[&](uint32_t port){
                     auto input=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==port;});
                     require(input!=task.input_ports.end(),"nested loop task input");return input->kind;
