@@ -20,7 +20,7 @@
 | SUM/COUNT/MIN/MAX/AVG/STDDEV_SAMP | expressions/aggregate/ | 已接 partial/merge 或完整组；精度和空组有既定契约 | typed_execution、resident；继续多表达式组合 |
 | COUNT DISTINCT 单表达式 | expressions/aggregate/Count.scala、optimizer/RewriteDistinctAggregates.scala | 完整组原生 distinct | v17 已接 SUM/AVG/MIN/MAX DISTINCT 与多个单参数 distinct 域；[本批聚焦及resident通过](../work-items/architecture-evolution.md#distinct-aggregates-v17)；多列 COUNT、统计 distinct 域待补；聚合 FILTER 已通过[本批验收](../work-items/architecture-evolution.md#aggregate-filter-case) |
 | GROUP BY/ROLLUP/CUBE/GROUPING SETS/GROUPING | analysis/Analyzer.scala (ResolveGroupingAnalytics)、expressions/grouping.scala | v12 显式分组集，完整输入 Gather | 分组空输入、重复集、真实 NULL 与合成 NULL 已有专项；后续分布优化需证明 |
-| GROUP 聚合 FILTER、布尔/统计聚合 | expressions/aggregate/ | 现有聚合 FILTER 通过 typed CASE 降低，聚焦及resident专项通过；其他聚合未开放 | FILTER保留组域和错误分支验证通过；布尔/其他统计聚合仍待独立契约 |
+| GROUP 聚合 FILTER、布尔/统计聚合 | expressions/aggregate/ | 现有聚合 FILTER 通过 typed CASE 降低，聚焦及resident专项通过；BOOL_AND/EVERY、BOOL_OR按Spark降低为MIN/MAX，[聚焦及resident通过](../work-items/architecture-evolution.md#boolean-aggregates) | FILTER保留组域和错误分支验证通过；其他统计聚合仍待独立契约 |
 | DISTINCT、UNION、INTERSECT/EXCEPT ALL/DISTINCT | optimizer/ReplaceOperators.scala | 已有关系节点及完整输入执行 | resident set-operations；多列 NULL/重复和表达式组合继续扩展 |
 | 全局 Sort、Limit/Offset | plans/physical/partitioning.scala；Spark SQL execution/SortExec.scala | Gather 单任务，方向/NULL 明确 | typed_execution、resident；分布 TopN、局部/全局顺序满足尚待补 |
 | Inner/Outer/Anti/Semi/Mark、非等值 Nested Loop | expressions/predicates.scala；Spark SQL execution/joins/ | 有界已实现，Mark 保留三值逻辑，Nested Loop 右广播 | typed_execution 与 resident 各专项；一般多键分布选择、代价规则仍待演进 |

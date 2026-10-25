@@ -118,3 +118,5 @@ LocalPlan v20 常用数值标量已完成：FLOOR、CEIL/CEILING、TRUNC、SIGN�
 LocalPlan v21 SMALLINT纵向类型已完成，受影响范围11/11（72.13秒），最终resident含OID21/二进制参数与结果、溢出零交付、GROUP/ROLLUP/Join/窗口/集合通过，见[记录](../work-items/architecture-evolution.md#smallint-v21)。Parquet保持16位来源；Iceberg无对应类型而拒绝，其他新类型未自动开放。
 
 LocalPlan v22 REAL/FLOAT32纵向类型完成：受影响11/11（75.65秒），真实resident 10条组合与7组binary参数通过，见[记录](../work-items/architecture-evolution.md#float32-v22)。PG OID700、Parquet FLOAT与有限binary32保真；NaN payload不保证，Iceberg写入未开放。原始99历史数字未更新。
+
+布尔聚合BOOL_AND/EVERY、BOOL_OR沿Spark降低为MIN/MAX：受影响7/7（55.17秒），真实resident 12条组合与错误门禁通过，见[记录](../work-items/architecture-evolution.md#boolean-aggregates)。复用既有LocalPlan、Partial/Merge和窗口，不新增协议版本；窗口FILTER/DISTINCT仍拒绝。

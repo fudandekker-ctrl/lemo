@@ -565,3 +565,14 @@ resident 新 `--case rank-window` 开发通过，含 13 条合成 SQL、原始 Q
 真实resident `runs/pg-resident-b7qezw3j/float32-acceptance.json`：单机双Worker、3分区，10条查询包含来源/精确扩大、MIN/MAX/SUM/AVG/count distinct、分组/DISTINCT、异宽Join、CASE/COALESCE、算术、移动混合窗口、数值函数及UNION ALL。7组真实PG binary参数与4/8字节返回覆盖0.1、负零、最小次正规数、最大有限值、NaN、Infinity、NULL；有限值按binary32位比较，NaN按语义比较。Describe核对OID700/701，过大文本参数PG22003、原生缩窄溢出零行交付，错误DOUBLE来源声明拒绝并恢复。
 
 尚未证明全Spark浮点转换/重载一致、NaN payload、物理多机、混合版本、新崩溃恢复及Float内部事务写入。原生浮点溢出Infinity与PG差异已记录。没有重型全仓或原始99条复跑；原始默认78/99、Q88延长累计79仍仅为历史制品证据。共享计算/物化CTE继续暂缓；UDF按用户确认的固定Spark机制推进，目前注册/执行契约仍未实现。
+
+<a id="boolean-aggregates"></a>
+### BOOL_AND / BOOL_OR / EVERY（2026-10-26）
+
+基线 `9a1d955` 后续：对照固定Spark boolAggregates.scala，把BOOL_AND/EVERY降低为Min，BOOL_OR降低为Max；PG Aggref/WindowFunc函数身份保持到优化后，仅adapter自有描述替换。BOOLEAN参数/结果、namespace校验不放宽；既有LocalPlan可表达，未新增wire或版本。沿现有Partial/Merge、Gather DISTINCT/GroupingSets、typed CASE FILTER和窗口，不增加调度/优化体系。
+
+最终受影响 **7/7（55.17秒）**：worker_local_plan、pg_adapter、typed_execution、bound_plan、frontend、task_protocol、local_plan。网络用重复来源文件、NULL和布尔组键验证全局/分组Min与Max，持久计划往返，显式要求至少两级Aggregate以确认Partial/Merge。构建、213文件模块边界、Python语法和差异检查通过。
+
+真实resident `runs/pg-resident-2kl2vzpe/boolean-aggregate-acceptance.json`：单机双Worker、3分区、12条查询，覆盖真假/NULL、全NULL、空输入、分组、DISTINCT、FILTER（含空域）、ROLLUP、Join/HAVING、完整/累计/移动窗口、同spec混合ROW_NUMBER及空帧。Describe三项均OID16；错误INTEGER参数42883、窗口FILTER仍0A000拒绝；错误参数被FILTER排除时正常，未排除的ABS溢出在交付任何行前失败。原始非空Q19/Q96随setup通过，原始99条未复跑，历史78/99及延长Q88累计79不更新。
+
+不宣称一般自定义聚合/UDF、多参数distinct、窗口FILTER/DISTINCT、物理多机或混合版本已实现。标准设计和矩阵已更新，布尔聚合是完整功能切片。

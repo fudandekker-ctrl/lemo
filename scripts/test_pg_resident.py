@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -191,6 +191,43 @@ def main():
         (root/'q19.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q19)+')')[0][0])
         (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+        if args.case=='boolean-aggregate':
+            boolean_queries=[
+                'SELECT BOOL_AND(active),BOOL_OR(active),EVERY(active),COUNT(active) FROM business.items',
+                'SELECT BOOL_AND(active),BOOL_OR(active),EVERY(active) FROM business.items WHERE active IS NULL',
+                'SELECT BOOL_AND(active),BOOL_OR(active),EVERY(active) FROM business.items WHERE id<0',
+                'SELECT active,BOOL_AND(active),BOOL_OR(active),COUNT(*) FROM business.items GROUP BY active ORDER BY active NULLS LAST',
+                'SELECT BOOL_AND(DISTINCT active),BOOL_OR(DISTINCT active),EVERY(DISTINCT active) FROM business.items',
+                'SELECT BOOL_AND(active) FILTER(WHERE id>0),BOOL_OR(active) FILTER(WHERE id<0),EVERY(active) FILTER(WHERE id=7) FROM business.items',
+                'SELECT active,BOOL_AND(active),BOOL_OR(active),GROUPING(active) FROM business.items GROUP BY ROLLUP(active) ORDER BY GROUPING(active),active NULLS LAST',
+                'SELECT a.active,BOOL_AND(b.active),BOOL_OR(b.active),COUNT(*) FROM business.items a JOIN business.items b ON a.label=b.label GROUP BY a.active HAVING BOOL_OR(b.active) ORDER BY a.active NULLS LAST',
+                'SELECT id,BOOL_AND(active) OVER(),BOOL_OR(active) OVER(PARTITION BY label) FROM business.items ORDER BY id',
+                'SELECT id,BOOL_AND(active) OVER w,BOOL_OR(active) OVER w,ROW_NUMBER() OVER w FROM business.items WINDOW w AS (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) ORDER BY id',
+                'SELECT id,EVERY(active) OVER(ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 1 FOLLOWING),BOOL_OR(active) OVER(ORDER BY id RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM business.items ORDER BY id',
+                'SELECT id,BOOL_AND(active) OVER(ORDER BY id ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING) FROM business.items WHERE active IS NULL ORDER BY id',
+            ]
+            def boolean_value(value):
+                return None if value is None else ('t' if value else 'f') if isinstance(value,bool) else str(value)
+            for sql in boolean_queries:
+                expected=[[boolean_value(v) for v in row] for row in db.execute(sql.replace('EVERY(', 'BOOL_AND(').replace('business.items',"read_parquet("+literal(typed)+")")).fetchall()]
+                actual=query(sql);assert actual==expected,(sql,actual,expected)
+            rows,errors,desc,_=client.query('SELECT BOOL_AND(active),BOOL_OR(active),EVERY(active) FROM business.items')
+            assert not errors and desc,(errors,desc)
+            offset=2;types=[]
+            for _ in range(struct.unpack_from('!H',desc)[0]):
+                offset=desc.index(b'\0',offset)+1;types.append(struct.unpack_from('!I',desc,offset+6)[0]);offset+=18
+            assert types==[16,16,16],types
+            failed('SELECT BOOL_AND(id) FROM business.items','42883')
+            failed('SELECT BOOL_OR(active) FILTER(WHERE id>0) OVER() FROM business.items','0A000')
+            # Existing FILTER lowering must suppress a fallible argument on
+            # excluded rows and still report errors before any row delivery.
+            assert query('SELECT BOOL_AND(CAST(id AS SMALLINT)>0) FILTER(WHERE id>0) FROM business.items')==[['t']]
+            assert query('SELECT BOOL_OR(ABS(CASE WHEN id=22 THEN (-2147483648)::INTEGER ELSE id END)>0) FILTER(WHERE id<22) FROM business.items')==[['t']]
+            rows,errors,_,_=client.query('SELECT BOOL_OR(ABS(CASE WHEN id=22 THEN (-2147483648)::INTEGER ELSE id END)>0) FROM business.items')
+            assert errors and not rows,(rows,errors)
+            (root/'boolean-aggregate-acceptance.json').write_text(json.dumps({'queries':boolean_queries,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'describe_oids':types},indent=2)+'\n')
+            print('PASS boolean Min/Max lowering, NULL/empty/DISTINCT/FILTER/ROLLUP/Join and mixed moving windows',flush=True)
+            return
         if args.case in ('aggregate-distinct','aggregate-filter'):
             distinct_queries=[
                 'SELECT SUM(DISTINCT LENGTH(label)) AS s,AVG(DISTINCT LENGTH(label)) AS a,MIN(DISTINCT label) AS lo,MAX(DISTINCT label) AS hi,COUNT(DISTINCT label) AS c,COUNT(*) AS n,SUM(LENGTH(label)) AS total FROM business.items',

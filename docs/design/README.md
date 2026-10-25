@@ -1227,3 +1227,9 @@ PG Portal用OID21描述，参数与返回值仍由PG原生int2输入/输出函�
 固定 Spark [FloatType](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/api/src/main/scala/org/apache/spark/sql/types/FloatType.scala) 为4字节IEEE浮点；公共TypeKind末尾追加Float=8，DuckDB FLOAT、PG FLOAT4OID700、Parquet FLOAT保持来源宽度。LocalPlan输入、输出和任意嵌套表达式使用Float均需v22；adapter、master新片段及Stage来源叶提升版本，既有编号与帧布局不变。SavedPlan、Task、ResultDescriptor及原生输出接通，不宣称混合版本协商。
 
 Float与整数的公共数值类型为Float，与Double或Decimal为Double；Float到Double精确扩大，反向转换保留发布前错误检查。PG已有显式重载/转换仍保留，除法沿既有DOUBLE规则；SUM/AVG为DOUBLE，MIN/MAX保持Float。分组、Join、DISTINCT、集合、窗口沿现有节点执行。有限值包括负零和次正规数需保持binary32；NaN只保证语义，不承诺payload。原生浮点溢出为Infinity、CAST溢出错误等差异见类型文档。Iceberg写入本批明确拒绝Float，未泛化格式映射。验证记录见[切片验收](../work-items/architecture-evolution.md#float32-v22)。
+
+### 布尔聚合的 Spark 替换契约
+
+固定Spark [boolAggregates.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/aggregate/boolAggregates.scala) 的BoolAnd/BoolOr是RuntimeReplaceableAggregate，分别替换为Min/Max。PG保持函数OID、BOOLEAN参数和结果至优化后；adapter仅将pg_catalog BOOL_AND/EVERY、BOOL_OR的自有描述映射成Min、Max。未知namespace和错误类型仍拒绝，不重写PG Aggref的OID。BOOL_AND/EVERY忽略NULL取最小布尔值，BOOL_OR取最大；全NULL/空输入均NULL，空组域不消失。
+
+LocalAggregate Min/Max原已支持BOOLEAN，沿现有wire、Partial/Merge、完整组DISTINCT、typed CASE FILTER、GroupingSets和窗口，不新增类型/节点/版本。窗口FILTER/DISTINCT继续按既有边界拒绝；EVERY仅是PG入口别名，不宣称新增Spark函数名。版本不变是因为执行契约已有完整表达能力，不代表通用用户聚合函数开放。专项验证见最新切片记录。

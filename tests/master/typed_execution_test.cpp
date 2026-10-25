@@ -187,9 +187,9 @@ int main() {
             require(failed,"malformed typed table sink accepted");
         }
         WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker"); server.start();
-        for(auto kind:{TypeKind::SmallInt,TypeKind::Float}){
+        for(auto kind:{TypeKind::SmallInt,TypeKind::Float,TypeKind::Boolean}){
             const DataType number{kind};const auto label=type_sql(number);Schema schema{{1,"value",number,true}};const auto file=root/(label+"-source.parquet");
-            db.query("COPY (SELECT v::"+label+" AS value FROM "+(kind==TypeKind::Float?"(VALUES (-2.5),(1.5),(NULL),(1.5),(0))":"(VALUES (-32768),(32767),(NULL),(1),(1))")+" t(v)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+            db.query("COPY (SELECT v::"+label+" AS value FROM "+(kind==TypeKind::Boolean?"(VALUES (true),(false),(NULL),(true),(false))":kind==TypeKind::Float?"(VALUES (-2.5),(1.5),(NULL),(1.5),(0))":"(VALUES (-32768),(32767),(NULL),(1),(1))")+" t(v)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
             for(bool grouped:{false,true}){
                 BoundPlan bound;bound.format_version=4;bound.graph=BoundOperatorGraph{};auto &g=*bound.graph;
                 g.sources={{1,"small","s",TableDefinition({},schema)}};g.operators.version=kind==TypeKind::Float?22:21;g.operators.inputs={{1,schema}};
@@ -197,13 +197,19 @@ int main() {
                 auto value=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,number,true,0,1,{},"value",0,{}});
                 LocalPlanNode aggregate;aggregate.id=2;aggregate.kind=LocalNodeKind::Aggregate;aggregate.children={1};
                 if(grouped){aggregate.expressions={value};aggregate.schema.push_back({9,"key",number,true});}
-                aggregate.schema.push_back({10,"rows",{},false});aggregate.schema.push_back({11,"total",sum_type(number),true});
-                aggregate.aggregates={{LocalAggregateKind::CountStar,{}},{LocalAggregateKind::Sum,value}};g.operators.nodes={input,aggregate};g.operators.outputs={{0,2,true}};
+                aggregate.schema.push_back({10,"rows",{},false});aggregate.schema.push_back({11,"total",kind==TypeKind::Boolean?number:sum_type(number),true});
+                aggregate.aggregates={{LocalAggregateKind::CountStar,{}},{kind==TypeKind::Boolean?LocalAggregateKind::Min:LocalAggregateKind::Sum,value}};
+                if(kind==TypeKind::Boolean){aggregate.schema.push_back({12,"any",number,true});aggregate.aggregates.push_back({LocalAggregateKind::Max,value});}
+                g.operators.nodes={input,aggregate};g.operators.outputs={{0,2,true}};
                 auto compiled=compile_bound_graph(bound,{{"small",TableDefinition({file,file},schema)}},3,JoinStrategy::Auto);
+                if(kind==TypeKind::Boolean){unsigned aggregate_nodes=0;
+                    for(const auto &stage:compiled.plan.stages)if(stage.local_plan)for(const auto &node:stage.local_plan->nodes)if(node.kind==LocalNodeKind::Aggregate)++aggregate_nodes;
+                    require(aggregate_nodes>=2,"boolean aggregate did not retain Partial/Merge stages");
+                }
                 auto wire=encode_plan(compiled.plan,"smallint");require(encode_plan(decode_plan(wire,"smallint"),"smallint")==wire,"SMALLINT persistence");
                 NetworkCoordinator coordinator(root/(label+(grouped?"-grouped":"-global")),{server.endpoint()});auto output=coordinator.execute(compiled.plan);
                 const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
-                const auto expected="SELECT "+std::string(grouped?"value,":"")+"count(*),sum(value) FROM read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+"])"+(grouped?" GROUP BY value":"");
+                const auto expected="SELECT "+std::string(grouped?"value,":"")+"count(*),"+std::string(kind==TypeKind::Boolean?"min":"sum")+"(value)"+std::string(kind==TypeKind::Boolean?",max(value)":"")+" FROM read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+"])"+(grouped?" GROUP BY value":"");
                 require(db.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"SMALLINT shuffle/group/global/NULL/duplicate mismatch");
             }
         }
