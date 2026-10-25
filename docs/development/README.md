@@ -1,27 +1,28 @@
-<!-- 当前连续任务起点 fdc9b32；整批最终 99 条尚未运行。 -->
 # 开发进展
 
-更新日期：2026-10-25。本轮基线 `3a8de87`，作用域/派生关系切片已完成并通过最终验收。前序运行时代码收尾提交为 `2cbc192`（多进程验收 `7ef2d89`、原始 TPC-DS 基线工具 `7a67884`）。前序 main `3582e13` 及历史切片的原始失败、修复和验证保留在交付记录。当前架构以[标准设计](../design/README.md)为准，不从旧任务卡自动恢复工作。
+更新日期：2026-10-25。当前批次从 `fdc9b32` 推进至运行时代码 `dc410a4`，按五个完整功能边界本地提交，未推送。架构仍为 PG → adapter → C++ 关系优化/分布式规划与执行/AQE → Worker/DuckDB；未更换职责、调度或 SQL/来源类型。标准设计是目标与契约，以下为当前实现和实际验证。
 
-当前连续补齐已实现两批（基线 `9290597`）：首批 `0047540` 接通 Q51 所需累计 ROWS/RANGE、完整 frame 排序、窗口 STDDEV_SAMP（LocalPlan v10）；第二批追加 DENSE_RANK/ROW_NUMBER 和同 spec 多排名结果（LocalPlan v11）。保留类型/NULL/原字段身份，完整 Gather 后 Worker 原生窗口执行，顶层过滤在全部排名后；SQL/来源类型不变，不扩共享计算/AQE。
+**最终原始验收：默认20秒，78/99精确一致（起点52/99，新增26、回退0），79条接受、20条边界拒绝，mismatch 0；唯一超时Q88。** 同制品Q88单独延长至180秒后68.53秒bag_equal，累计79条正确；默认条件仍为78/99。完整99条只运行一次；没有重型全仓CTest结论。[原始报告](../../runs/tpcds-continuation-final/report.json)、[汇总](../../runs/tpcds-continuation-validation/summary.json)、[Q88延长报告](../../runs/tpcds-continuation-q88-extended/report.json)、[本轮交付](../work-items/architecture-evolution.md#tpcds-continuation)。
 
-最终原始 99 条默认 20 秒 **52/99 精确一致**（前批 51/99，仅新增 Q51，无回退），53 条接受、46 条明确拒绝；Q88 为唯一超时，mismatch 0；同制品 Q88 单独延长至 180 秒正确，累计 53 条。最终聚焦 4/4（44.51 秒），新增累计 12、DENSE_RANK 18、ROW_NUMBER 12 个真实 Worker 场景通过，resident 同次覆盖新增排名/累计/统计组合和原始非空 Q49/Q51/Q12/Q63。重型全回归继续暂缓，不声称全仓通过。见[唯一交付记录](../work-items/architecture-evolution.md#window-batch)。
+| 已实现 | 当前机制与边界 |
+|---|---|
+| v12 分组集/ROLLUP/CUBE/GROUPING | 显式集合身份与位顺序，先完整Gather再原生聚合，保留真实NULL/小计、重复集和空总计；没有分布式Expand/partial优化 |
+| v13 非关联标量 | 单列完整域，零行NULL、一行值、多行报错；InitPlan作用域映射，不执行PG业务算子 |
+| v14 受限关联及Semi | 等值关联全局聚合/EXISTS等价展开，LEFT JOIN存在标记与空聚合默认值；PG合法拉起的Semi接入现有右Broadcast |
+| v15 IN/NOT IN Mark | 非关联单列等号ANY，保留true/false/UNKNOWN与左袋；跨消费子节点表达式、一般关联Apply仍拒绝 |
+| DECIMAL比较 | 按固定DuckDB保留最大scale/宽度封顶38，有检查CAST，极值仍可能报错；来源与原始严格比较标准不变 |
 
-后续门禁主要为分组集/ROLLUP/GROUPING、标量/关联子查询和内部执行参数；具体代码证据、公共语义影响及最小方案已进入[标准设计](../design/README.md#remaining-relational-contracts)，这些部分已获当前连续补齐任务授权，按独立语义边界推进。固定来源类型全部映射成功，首门禁暂未暴露新类型/UDF需求，不能据此断言深层表达式均支持。共享计算/物化 CTE 继续暂缓；偏移/GROUPS/EXCLUDE、排名与聚合同 spec、通用 UDF loader 未实现。
+最终制品聚焦 **6/6（49.67秒）**；一次合并resident专项验证分组集、标量、关联、Mark与DECIMAL，含非空原始Q32/Q45/Q58/Q92、NULL、重复行、空输入、基数错误及溢出；持久计划roundtrip和篡改Gather/Broadcast拒绝通过。365项冻结输入、原始99条SQL摘要、24个来源映射、数据manifest及runner复核不变。证据限macOS ARM64单机双Worker，未跑重型全仓/完整resident生命周期、新节点SIGKILL或物理多机；roundtrip不替代故障恢复。
 
-2026-10-25 连续补齐第一项：LocalPlan v12 显式分组集/ROLLUP/CUBE/GROUPING 已接通 PG adapter→C++ master 完整 Gather→DuckDB 原生聚合，独立开发原始 Q22/Q67/Q77/Q80/Q86 全部正确。非空 resident 9 项覆盖 NULL/重复集/空总计/位序/HAVING/AVG/窗口，聚焦 local_plan/bound_plan/pg_adapter/typed_execution 4/4（37.65 秒），含新增 Worker 非空/空与持久图/不完整 Gather 拒绝。当前不是完整 99 条结果；后续继续子查询。共享计算/物化 CTE 不开放。
+**继续暂缓的20条：Q1、Q2、Q4、Q11、Q14、Q23、Q24、Q27、Q30、Q31、Q36、Q39、Q47、Q57、Q59、Q64、Q74、Q75、Q81、Q95。** 每条实际停在CTE安全内联门禁，原始AST均可见重复引用；未修改SQL、加NOT MATERIALIZED或复制CTE绕过。详细[阻塞清单](../../runs/tpcds-continuation-validation/deferred-cte-cases.json)。首门禁仍可能遮住更深缺口，不能宣称99/99或这些case的后续能力已验证。
 
-第二项：v13 非关联单列标量子查询已接通，原始 Q9/Q44/Q54 开发正确；resident 11 条正例及 3 条多行错误（含外层空关系）通过，聚焦 4/4（40.09 秒）。零行 NULL/单行 NULL/多行报错，HAVING、嵌套与 LIMIT 均走同一 C++ 执行链。关联/EXISTS/IN 与未识别内部参数继续明确拒绝，整批最终 99 条待收尾。
-
-第三项：v14 等值关联全局聚合/EXISTS 等价转换与 Semi Join 已接通。此前 46 个拒绝项的开发复测有 24 条正确、22 条拒绝，其中 20 条为多引用/物化 CTE 边界，Q45 为 OR 内 ANY SubPlan、Q58 为 DECIMAL 比较共同精度；这是开发子集，不是整批最终 99 条。非空原始 Q32/Q92 保持 manifest SQL/来源类型，均返回 90.00；另覆盖 COUNT 空输入默认值、NULL、OR/NOT EXISTS、重复外层行。
-
-第四项：v15 非关联单列 IN/NOT IN 的 Mark Join 已接通，原始 Q45 开发 ordered_equal；非空原始 fixture 两行 10.00/20.00，UNKNOWN 行明确剔除。resident 9 条合成正例+原始 Q45 通过，聚焦 4/4（40.29 秒），新增4种空/非空袋的真实 Worker MARK 场景，完整 Broadcast 篡改拒绝。仅剩已发现的独立 Q58 DECIMAL 比较缺口；共享/物化 CTE 20项继续拒绝，最终99条待收尾。
+仍有限制：不是通用Catalyst/子查询去关联实现；标量基数错误沿既有远端通道暂为XX000而非21000；共享计算/物化CTE、窗口偏移/GROUPS/EXCLUDE及同spec混合排名/聚合、通用UDF loader未开放。历史切片的较低通过数和“未实现”描述仅属于当时制品。
 
 ## 1. 当前状态
 
 | 目标 | 当前已接入代码 | 仍需保留的边界 |
 |---|---|---|
-| SQL/转换 | BoundPlan v4、多来源内等值 Join、全局 Sort/Limit、DOUBLE/CASE/CAST/AVG 及标量白名单；普通 FROM 子查询、安全非递归 CTE；LEFT/RIGHT/FULL、左右 Anti、DATE 按天运算；INTERSECT/EXCEPT DISTINCT/ALL；整分区/无偏移累计 ROWS/RANGE 聚合窗口含 AVG/STDDEV_SAMP、数值 ABS、RANK/DENSE_RANK/ROW_NUMBER；原始 TPC-DS 默认条件 52/99 | 物化 CTE、关联/表达式子查询、未开放排名/偏移滑动窗口、零输入关系等仍拒绝，逻辑/物理分层和通用规则尚待演进；见[最新交付](../work-items/architecture-evolution.md#window-batch) |
+| SQL/转换 | BoundPlan v4、多来源内等值 Join、全局 Sort/Limit、DOUBLE/CASE/CAST/AVG 及标量白名单；普通 FROM 子查询、安全非递归 CTE；LEFT/RIGHT/FULL、左右 Anti、DATE 按天运算；INTERSECT/EXCEPT DISTINCT/ALL；整分区/无偏移累计 ROWS/RANGE 聚合窗口含 AVG/STDDEV_SAMP、数值 ABS、RANK/DENSE_RANK/ROW_NUMBER；原始 TPC-DS 默认条件 78/99 | 共享/物化 CTE、超出有界契约的一般关联/子查询、未开放排名/偏移滑动窗口、零输入关系等仍拒绝，逻辑/物理分层和通用规则尚待演进；见[最新交付](../work-items/architecture-evolution.md#tpcds-continuation) |
 | 调度与生命周期 | 全局 FIFO、异步任务传输/结果准备、取消/发布围栏、未知预留保留、旧 Attempt 隔离；入口见 task_scheduler/task_set_manager、DAG 与 Coordinator | 继续核对组合改写与恢复后的状态交接；无公平池、推测执行或 Master HA |
 | 扫描 | 固定大小/打开开销分组、行组范围、正常 PG/BoundPlan 配置传递；入口见 planning/graph_builder.hpp、worker/local_plan.cpp | 本地文件 RPC 首次仍传完整文件，同 Worker 范围任务可查询内复用；范围是合法行组读取，不是网络范围传输；未知统计及不可拆行组回退 |
 | Shuffle | 完整输入暂存准入、任务四路预取、Worker 全局四路/来源端点两路限额、取消、FetchFailed、删除失败保留额度、发送/元数据读取寿命 | 单输入逐行片段已接就绪文件消费；聚合/Join/缓存/范围输入仍等待预取；保持整块读取，暂存额度仍整任务预留 |
@@ -29,7 +30,7 @@
 | Join | 旧入口统计 Auto、v4 保守 Hash、合法运行时右广播、带摘要的 Worker 查询内文件缓存及容量/释放；入口见 planning/logical.cpp、worker/shuffle_io.cpp | 复用 Parquet 文件，不共享 hash table；缓存阈值不证明解码内存；无通用跨查询持久缓存 |
 | 结果交付 | 普通 PG 远端分区结果、Worker 有界保留、发布前 DAG 修复、按需分区暂存、有界游标/异步 Pending、类型化错误、消费租约、关闭/析构清理 | 每次仍下载一个完整分区，须满足暂存预算；发布后消费失败不重算；无 Worker 重启租约重建或持久游标偏移恢复 |
 
-## 2. 当前任务与下一步
+## 2. 历史切片与后续线索
 
 UNION ALL 纵向切片（基线 `d4939f0`，已完成并通过最终验收）：接通 PG Append/MergeAppend→已有 UnionAll；共享分支定型、位置/字段身份、NULL、重复行及分支/外层排序/LIMIT，已有 Narrow 映射覆盖不同父分区数，全局算子/Gather 保持单任务边界。最终主完整回归 68/68（749.20 秒）、metadata 2/2（0.82 秒）、frontend-only 1/1（0.44 秒）；完整原始 99 条 30/99 精确一致，新增 Q66/Q71/Q76、无回退，69 条编译拒绝，原 SQL/类型不变；真实 PG 原始 Q71 非空 fixture 总额 42.25。未改 PG core、公共计划/任务协议、恢复格式或 AQE，其他集合运算/纯常量业务分支拒绝，共享计算继续暂缓。唯一实施与失败/验证记录见[本轮交付](../work-items/architecture-evolution.md#union-all-slice)。
 

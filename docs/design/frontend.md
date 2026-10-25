@@ -124,4 +124,8 @@ LocalPlan v9 WindowRank 将 PG rank() 的私有 winref 关联到公共追加 BIG
 
 本批累积窗口更新：LocalPlan v10 追加 WindowRows/WindowRange（UNBOUNDED PRECEDING 到 CURRENT ROW），支持已有 SUM/COUNT/MIN/MAX/AVG 与 STDDEV_SAMP；完整分区聚合可携带排序，偏移/GROUPS/EXCLUDE 仍拒绝。保留类型、NULL、字段身份，沿既有 Gather/原生 DuckDB 窗口执行；详见[标准设计](README.md#cumulative-window)。
 
-排名补齐：LocalPlan v11 追加 DENSE_RANK/ROW_NUMBER 原生节点，独立非空 BIGINT 字段；同一窗口的多个排名结果依次保留字段，完成后过滤。混合排名/聚合的同一 spec、NTILE/PERCENT_RANK、偏移/GROUPS/EXCLUDE 仍拒绝；排序 ties 的 ROW_NUMBER 不承诺稳定编号。分组集与标量子查询的公共契约方案为待讨论，尚未实现。
+排名补齐：LocalPlan v11 追加 DENSE_RANK/ROW_NUMBER 原生节点，独立非空 BIGINT 字段；同一窗口的多个排名结果依次保留字段，完成后过滤。混合排名/聚合的同一 spec、NTILE/PERCENT_RANK、偏移/GROUPS/EXCLUDE 仍拒绝；排序 ties 的 ROW_NUMBER 不承诺稳定编号。分组集与子查询的后续 v12—v15 实现见标准设计 remaining-relational-contracts；本段仅记录 v11 历史切片。
+
+## 本轮分组集与子查询交接
+
+LocalPlan v12 显式分组集与 GROUPING；v13 单列非关联标量基数节点；v14 有界等值关联全局聚合/EXISTS 等价转换与 Semi Join；v15 非关联单列等号 IN/NOT IN Mark Join。converter 在 PG 缓存描述前逐层定型、权限/白名单检查；Query 辅助等价展开保留空聚合默认值与外连接存在标记，不选择 Join 顺序/分布/成本。PG PlannedStmt/Plan 仍是初始规划交接，纯 C 描述/adapter 输出自有关系语义，master 独立规划 Dataset/RDD/Exchange/Stage/Task，Worker 原生执行。InitPlan.setParam 与 SubPlan.paramIds 只在对应作用域转成自有结果/右列，不能当作任意 PARAM_EXEC 准入。共享/物化 CTE、多层/一般相关 Apply、跨两个消费子节点的 IN 操作数仍未支持；完整契约与验收见标准设计和当前开发状态。

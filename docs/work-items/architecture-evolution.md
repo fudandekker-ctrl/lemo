@@ -454,6 +454,7 @@ resident 新 `--case rank-window` 开发通过，含 13 条合成 SQL、原始 Q
 同一最终制品将原始 Q88 单独延长至 180 秒，61.01 秒 bag_equal，累计 53 条正确；默认条件仍为 52/99。见[Q88 延长报告](../../runs/operator-batch-q88-extended/report.json)。验证限 macOS ARM64 单机双 Worker，不证明物理多机、Linux 新路径、混合版本、生产规模或性能优势。没有重型全仓回归/完整 resident 生命周期/新排名故障注入证据；保存 roundtrip 不替代 SIGKILL。共享计算/物化 CTE 继续暂缓。
 
 
+<a id="tpcds-continuation"></a>
 ## 原始 99 条连续补齐（起点 fdc9b32）
 
 用户授权完整 SQL 缺口连续补齐，公共计划/协议/算子兼容扩展可直接实施；重型全仓回归暂缓，整批最终制品只跑一次完整原始 99 条，当前仍在开发。不推送，SQL/来源类型/比较标准不变，共享计算/物化 CTE 暂缓。
@@ -469,3 +470,12 @@ resident 新 `--case rank-window` 开发通过，含 13 条合成 SQL、原始 Q
 第四项 v15 LeftMarkJoin：单列等号非关联 ANY SubPlan→MARK，保留三值逻辑与左袋，右完整 Broadcast，NOT IN 为标记后的 NOT。协议/保存计划验收含旧版、字段前缀、可空 BOOLEAN、非等号拒绝；真实 Worker 4 种左右空输入/重复文件/NULL 场景、roundtrip 与篡改 Broadcast 拒绝，聚焦4/4（40.29秒，runs/mark-focused-v2.log）。resident 9 项+非空原始 Q45 通过（runs/mark-resident-final-v2.log），原始 Q45 开发 ordered_equal（runs/mark-q45-v2/report.json）。开发修复了 PG SubPlan.paramIds 与 PARAM_EXEC 的局部映射、二输入消费者选择、关系字段前缀校验，以及子计划 root 错误消费最外层 ORDER BY 的问题；原始 SQL/类型未改。Q45 fixture 两行10.00/20.00，第三行因 NULL 导致 UNKNOWN 被正确过滤。子查询 root LIMIT 专项在修复前产生可复现错误并保留于 runs/mark-resident-v3.log，修复后通过；不能只靠 Q45 小数据空结果证明三值逻辑。仍不支持一般跨子节点 IN 操作数/关联 ANY SubPlan，不扩共享计算。
 
 第五项为 DECIMAL 比较共同精度修正：Q58 的38,2与38,3计算出非法39,3；按固定 DuckDB TryBindComparison 采用38,3及有检查CAST，保留来源/聚合类型，不改DOUBLE或原始比较标准。原始Q58开发 ordered_equal（runs/decimal-q58-development/report.json），非空Q58原SQLfixture金额/比例均100，5条比较/NULL专项和极值溢出明确报错通过（runs/decimal-comparison-resident.log）。统一最终制品聚焦6/6（49.67秒，runs/tpcds-continuation-focused-final.log），一次合并resident `--case sql-continuation`覆盖分组集/标量/关联/IN/DECIMAL与非空原始Q32/Q45/Q58/Q92全部通过（runs/tpcds-continuation-resident-final.log）。重型全仓回归未跑，下面进入唯一完整原始99条收尾。
+
+
+**本轮最终默认条件验收（运行时 dc410a4）：** 唯一一次完整原始99条，默认20秒，78/99精确一致；较起点fdc9b32的52/99新增26、回退0，原52条全保留。新增Q5/Q6/Q9/Q10/Q16/Q18/Q22/Q32/Q33/Q35/Q41/Q44/Q45/Q54/Q56/Q58/Q60/Q67/Q69/Q70/Q77/Q80/Q83/Q86/Q92/Q94。79条接受、20条编译拒绝，执行错误除Q88超时外为0，mismatch为0；Q88 SQLSTATE57014，21.01秒记录包含控制端收尾。原始SQL全部摘要、24个来源映射、数据manifest及比较runner与前批完全一致。冻结365项，完整99条后复核无变更。[报告](../../runs/tpcds-continuation-final/report.json)、[冻结输入](../../runs/tpcds-continuation-validation/validated-inputs.json)。
+
+阻塞共享/物化CTE的20条为Q1/Q2/Q4/Q11/Q14/Q23/Q24/Q27/Q30/Q31/Q36/Q39/Q47/Q57/Q59/Q64/Q74/Q75/Q81/Q95，原始AST均有重复CTE引用，未绕过安全内联门禁。逐条静态重复引用与实际首门禁保留在[阻塞清单](../../runs/tpcds-continuation-validation/deferred-cte-cases.json)。静态盘点只支持门禁分类，不证明后续算子已可执行；边界未开放，不能声称99/99。Q88同制品延长复核单列，不重跑完整99条。
+
+同一最终制品Q88单独延长至180秒后，**68.53秒 bag_equal**，累计79条正确，默认条件仍为78/99。未改SQL/来源类型/比较标准，不用延长结果伪装默认通过。最终汇总[summary.json](../../runs/tpcds-continuation-validation/summary.json)、[延长报告](../../runs/tpcds-continuation-q88-extended/report.json)。365项冻结输入在完整99条及Q88延长后复核无变化，最终只有验收文档收尾；全部运行时代码按五个功能边界本地提交，未推送。
+
+环境/失败分类：最初系统Python缺duckdb，切换仓库固定环境后完成验证，属于环境选择错误；开发中的GROUPING槽位、OpExpr元数据、Mark参数/字段关联及子计划LIMIT排序错误都保留原失败日志并修正，最终聚焦/合并resident通过。没有bootstrap失败或未修复的非边界执行错误。验证范围为macOS ARM64单机双Worker，未跑重型全仓CTest/完整resident生命周期、新节点SIGKILL、Linux新路径、混合版本或物理多机；不是完整Spark等价或性能成绩。标量多行错误仍通过现有远端XX000文本通道，专有SQLSTATE21000尚未接入。
