@@ -68,6 +68,7 @@ private:
         const auto port=found->second;
         require(std::none_of(fragment.plan.inputs.begin(),fragment.plan.inputs.end(),[&](const auto &p){return p.id==port;}),"duplicate fragment leaf path");
         for(const auto &field:datasets_.at(dataset)->schema)if(field.type.kind==TypeKind::SmallInt)fragment.plan.version=std::max<uint32_t>(fragment.plan.version,21);
+        for(const auto &field:datasets_.at(dataset)->schema)if(field.type.kind==TypeKind::Float)fragment.plan.version=std::max<uint32_t>(fragment.plan.version,22);
         fragment.plan.inputs.push_back({port,datasets_.at(dataset)->schema});
         PlanInputPort read{port,{},kind,exchange};
         if(kind!=PartitionReadKind::Source) {

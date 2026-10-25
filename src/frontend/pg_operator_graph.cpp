@@ -61,7 +61,7 @@ class GraphAdapter {
         // A literal is not a child attribute. Reusing a constant-valued RHS
         // slot here would turn SELECT 1 into NULL after an unmatched outer row.
         if(!literal)for(uint32_t i=0;i<children.size();++i){auto found=children[i].fields.find(key);if(found!=children[i].fields.end())return e->kind==CSPARK_PG_GROUPING?cast_expression(column(children[i],found->second,i),{TypeKind::Integer}):column(children[i],found->second,i);}
-        const auto type=scalar(e->type);if(type.kind==TypeKind::SmallInt)graph().version=std::max<uint32_t>(graph().version,21);
+        const auto type=scalar(e->type);if(type.kind==TypeKind::SmallInt)graph().version=std::max<uint32_t>(graph().version,21);if(type.kind==TypeKind::Float)graph().version=std::max<uint32_t>(graph().version,22);
         if((e->kind==CSPARK_PG_AGGREGATE || e->kind==CSPARK_PG_WINDOW) && inferring_){
             auto name=text(e->value);const bool filtered=name.size()>9 && name.substr(name.size()-9)=="_filtered";if(filtered)name.resize(name.size()-9);if(name.size()>9 && name.substr(name.size()-9)=="_distinct")name.resize(name.size()-9);if(name=="count" || name=="count_star" || name=="count_distinct" || name=="rank" || name=="dense_rank" || name=="row_number")return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{},false,0,1,{},"__type_only",0,{}});
             require(e->children==(filtered?2u:1u),"aggregate argument arity");auto arg=expression(e->args[0],children,depth+1);
@@ -81,7 +81,7 @@ class GraphAdapter {
         if(e->kind==CSPARK_PG_DATE)return date_expression(text(e->value));
         if(e->kind==CSPARK_PG_DECIMAL){auto value=text(e->value);if(value.find('.')!=value.npos)return decimal_expression(value);
             auto digits=uint32_t(value.size()-(value[0]=='-'));return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DecimalLiteral,{TypeKind::Decimal,digits,0},false,0,0,{},value,0,{}});}
-        if(e->kind==CSPARK_PG_DOUBLE)return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DoubleLiteral,{TypeKind::Double},false,0,0,{},text(e->value),0,{}});
+        if(e->kind==CSPARK_PG_DOUBLE)return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DoubleLiteral,type,false,0,0,{},text(e->value),0,{}});
         std::vector<Expression> args;for(uint32_t i=0;i<e->children;++i)args.push_back(expression(e->args[i],children,depth+1,aggregate_result));
         if(e->kind==CSPARK_PG_SCALAR){if(text(e->value)=="round_even"){require(args.size()==1,"round-even arity");return round_even_expression(args[0]);}graph().version=std::max<uint32_t>(graph().version,scalar_contract(text(e->value)).min_version);return scalar_expression(text(e->value),std::move(args));}
         if(e->kind==CSPARK_PG_NUMERIC_WIDEN){require(args.size()==1,"numeric widen arity");return args[0];}
@@ -112,6 +112,7 @@ class GraphAdapter {
     }
     View append(LocalPlanNode node,std::map<std::string,uint32_t> fields) {
         for(const auto &field:node.schema)if(field.type.kind==TypeKind::SmallInt)graph().version=std::max<uint32_t>(graph().version,21);
+        for(const auto &field:node.schema)if(field.type.kind==TypeKind::Float)graph().version=std::max<uint32_t>(graph().version,22);
         try {validate_schema(node.schema);} catch(const std::exception &e) {
             std::string details=operator_contract(node.kind).name;
             for(const auto &f:node.schema)details+=" "+std::to_string(f.id)+":"+f.name;

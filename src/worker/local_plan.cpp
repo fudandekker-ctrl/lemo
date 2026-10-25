@@ -40,6 +40,7 @@ void require(bool ok, const char *message) {
 d::LogicalType type(DataType t) {
     switch (t.kind) {
     case TypeKind::BigInt: return d::LogicalType::BIGINT;
+    case TypeKind::Float: return d::LogicalType::FLOAT;
     case TypeKind::Double: return d::LogicalType::DOUBLE;
     case TypeKind::SmallInt: return d::LogicalType::SMALLINT;
     case TypeKind::Integer: return d::LogicalType::INTEGER;

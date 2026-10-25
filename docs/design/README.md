@@ -1158,6 +1158,8 @@ Shuffle 文件读取应同时限制节点总并发和来源端点并发，并原
 <a id="udf-contract-next"></a>
 ### UDF 对照与最小迁移契约（设计，尚未实现）
 
+2026-10-26 用户确认按固定Spark机制对照迁移，无需再选择UDF类别；以下顺序为实现切片安排，注册、NULL/确定性、实现身份和Worker验证逐项对齐。现阶段仍是设计，不能把此确认写成运行能力。
+
 固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的依据：
 
 - [FunctionRegistry.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/FunctionRegistry.scala)：函数名到表达式 builder 的注册/解析，参数数量及类型分析在执行前完成。
@@ -1219,3 +1221,9 @@ DECIMAL TRUNC scale 的字面NULL与参数占位必须区分：分析期owned_ex
 范围[-32768,32767]。同宽算术沿已有有检查整数规则，越界报错；SmallInt与Integer/BigInt分别提升为Integer/BigInt，转DECIMAL所需整数位为5，精确widen不引入可失败转换。缩窄、ABS最小值与窄算术必须保留发布前错误检查。MIN/MAX、分组键、DISTINCT、CASE/COALESCE、集合、Join、窗口与已开放数值/文本函数沿现有规则接入；SUM仍沿cspark既有整数聚合DECIMAL(38,0)，AVG仍DOUBLE，不据此宣称完整Spark ShortType所有运算与返回类型已迁移。
 
 PG Portal用OID21描述，参数与返回值仍由PG原生int2输入/输出函数处理，含2字节binary和NULL。来源Parquet保留16位逻辑类型，不能仅因INTEGER文件值碰巧落在范围内就改其来源声明。Iceberg规范无16位整数，本批显式拒绝SMALLINT Iceberg写入，不静默扩成int；已有Iceberg int映射仍为INTEGER。FLOAT/TIMESTAMP/INTERVAL/嵌套类型、混合版本与超出已验证组合的行为另行推进。
+
+### REAL/FLOAT32 类型纵向扩展 v22
+
+固定 Spark [FloatType](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/api/src/main/scala/org/apache/spark/sql/types/FloatType.scala) 为4字节IEEE浮点；公共TypeKind末尾追加Float=8，DuckDB FLOAT、PG FLOAT4OID700、Parquet FLOAT保持来源宽度。LocalPlan输入、输出和任意嵌套表达式使用Float均需v22；adapter、master新片段及Stage来源叶提升版本，既有编号与帧布局不变。SavedPlan、Task、ResultDescriptor及原生输出接通，不宣称混合版本协商。
+
+Float与整数的公共数值类型为Float，与Double或Decimal为Double；Float到Double精确扩大，反向转换保留发布前错误检查。PG已有显式重载/转换仍保留，除法沿既有DOUBLE规则；SUM/AVG为DOUBLE，MIN/MAX保持Float。分组、Join、DISTINCT、集合、窗口沿现有节点执行。有限值包括负零和次正规数需保持binary32；NaN只保证语义，不承诺payload。原生浮点溢出为Infinity、CAST溢出错误等差异见类型文档。Iceberg写入本批明确拒绝Float，未泛化格式映射。验证记录见[切片验收](../work-items/architecture-evolution.md#float32-v22)。

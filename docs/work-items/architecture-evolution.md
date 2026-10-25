@@ -554,3 +554,14 @@ resident 新 `--case rank-window` 开发通过，含 13 条合成 SQL、原始 Q
 测试参照保留既定语义：固定DuckDB的SMALLINT_MIN%-1异常以明确NULL/0规则替代；同宽加法越界属于正确的检查错误，不改引擎去产生扩大结果；异宽字面INTEGER参照显式类型，避免DuckDB literal自适应窄化与PG int4常量混淆。未修改原始TPC-DS SQL、来源类型或比较标准，未重跑原始99条，历史78/99与延长Q88累计79不更新。
 
 证据不覆盖物理多机、混合版本、恶意损坏Parquet、新崩溃恢复、所有浮点小数转换或SMALLINT内部表事务写入；Iceberg/Hudi等格式的类型映射未因此泛化。FLOAT/日期时间/嵌套类型、数学/算子与UDF后续仍按能力矩阵推进。
+
+<a id="float32-v22"></a>
+### REAL/FLOAT32 纵向类型切片 v22（2026-10-26）
+
+基线 `7f39928` 后续：TypeKind追加Float=8，贯通PG OID700、Parquet FLOAT、数值类型推导/常量、原生计划/输出、SavedPlan、Task与结果。LocalPlan任何位置出现Float需v22；adapter、master新片段和Stage叶保持版本。Float转Double精确扩大；SUM/AVG为Double，MIN/MAX保持Float。既有架构和原始SQL/来源/比较规则不变，Iceberg Float写入明确拒绝。
+
+最终受影响范围 **11/11（75.65秒）**：worker_local_plan、iceberg_scan、catalog、result_batch、result_stream、pg_adapter、typed_execution、bound_plan、frontend、task_protocol、local_plan。覆盖6000行多批Parquet输出/Hash分桶、来源发现、全局/分组Partial/Merge网络执行及重复文件/NULL，计划持久化、v21拒绝与嵌套版本检查。模块边界213文件通过，构建及差异检查通过。
+
+真实resident `runs/pg-resident-b7qezw3j/float32-acceptance.json`：单机双Worker、3分区，10条查询包含来源/精确扩大、MIN/MAX/SUM/AVG/count distinct、分组/DISTINCT、异宽Join、CASE/COALESCE、算术、移动混合窗口、数值函数及UNION ALL。7组真实PG binary参数与4/8字节返回覆盖0.1、负零、最小次正规数、最大有限值、NaN、Infinity、NULL；有限值按binary32位比较，NaN按语义比较。Describe核对OID700/701，过大文本参数PG22003、原生缩窄溢出零行交付，错误DOUBLE来源声明拒绝并恢复。
+
+尚未证明全Spark浮点转换/重载一致、NaN payload、物理多机、混合版本、新崩溃恢复及Float内部事务写入。原生浮点溢出Infinity与PG差异已记录。没有重型全仓或原始99条复跑；原始默认78/99、Q88延长累计79仍仅为历史制品证据。共享计算/物化CTE继续暂缓；UDF按用户确认的固定Spark机制推进，目前注册/执行契约仍未实现。

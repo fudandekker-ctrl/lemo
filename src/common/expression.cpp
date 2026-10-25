@@ -23,7 +23,7 @@ Expression null_expression(DataType type) {
 }
 namespace {
 bool numeric(DataType t) {
-    return t.kind == TypeKind::SmallInt || t.kind == TypeKind::Double || t.kind == TypeKind::Decimal || t.kind == TypeKind::BigInt || t.kind == TypeKind::Integer;
+    return t.kind == TypeKind::Float || t.kind == TypeKind::SmallInt || t.kind == TypeKind::Double || t.kind == TypeKind::Decimal || t.kind == TypeKind::BigInt || t.kind == TypeKind::Integer;
 }
 DataType decimal_type(DataType t) {
     require(numeric(t), "numeric operand required");
@@ -36,7 +36,7 @@ Expression cast(Expression e, DataType t) {
 }
 DataType sum_type(const DataType &argument) {
     require(numeric(argument), "SUM requires numeric input");
-    if(argument.kind==TypeKind::Double)return argument;
+    if(argument.kind==TypeKind::Float || argument.kind==TypeKind::Double)return {TypeKind::Double};
     return {TypeKind::Decimal, 38, argument.kind == TypeKind::Decimal ? argument.scale : 0};
 }
 Expression decimal_expression(const std::string &value) {
@@ -63,6 +63,7 @@ Expression date_expression(const std::string &value) {
 }
 Expression multiply_expression(Expression left, Expression right) {
     require(left && right && numeric(left->type) && numeric(right->type), "multiplication requires numeric operands");
+    if(left->type.kind==TypeKind::Float || right->type.kind==TypeKind::Float)return arithmetic_expression(ExpressionKind::Multiply,left,right);
     const auto a = decimal_type(left->type), b = decimal_type(right->type);
     require(a.scale + b.scale <= 38, "multiplication scale exceeds 38");
     DataType type{TypeKind::Decimal, std::min(38u, a.precision + b.precision), a.scale + b.scale};
@@ -74,6 +75,7 @@ Expression multiply_expression(Expression left, Expression right) {
 }
 Expression add_expression(Expression left, Expression right, bool subtract) {
     require(left && right && numeric(left->type) && numeric(right->type), "addition/subtraction requires numeric operands");
+    if(left->type.kind==TypeKind::Float || right->type.kind==TypeKind::Float)return arithmetic_expression(subtract?ExpressionKind::Subtract:ExpressionKind::Add,left,right);
     const auto a = decimal_type(left->type), b = decimal_type(right->type);
     const auto scale = std::max(a.scale, b.scale);
     // Never discard fractional digits to fit a wider integer part. The cast
@@ -86,7 +88,7 @@ Expression comparison_expression(const std::string &op, Expression left, Express
     require(left && right, "missing comparison operand");
     require(op == "=" || op == "<>" || op == "<" || op == ">" || op == "<=" || op == ">=", "unsupported comparison");
     if (left->type != right->type && numeric(left->type) && numeric(right->type)) {
-        if(left->type.kind==TypeKind::Double || right->type.kind==TypeKind::Double) {left=cast(left,{TypeKind::Double});right=cast(right,{TypeKind::Double});}
+        if(left->type.kind==TypeKind::Float || right->type.kind==TypeKind::Float || left->type.kind==TypeKind::Double || right->type.kind==TypeKind::Double) {auto common=common_numeric_type(left->type,right->type);left=cast(left,common);right=cast(right,common);}
         else {
         const auto a = decimal_type(left->type), b = decimal_type(right->type);
         const auto scale = std::max(a.scale, b.scale);
@@ -120,7 +122,7 @@ std::string expression_sql(const Expression &e) {
     switch (e->kind) {
     case ExpressionKind::Column: return sql_identifier(e->qualifier) + "." + sql_identifier(e->name);
     case ExpressionKind::Integer: return std::to_string(e->integer);
-    case ExpressionKind::DoubleLiteral: return "CAST('" + e->name + "' AS DOUBLE)";
+    case ExpressionKind::DoubleLiteral: return "CAST('" + e->name + "' AS " + type_sql(e->type) + ")";
     case ExpressionKind::DecimalLiteral: return "CAST(" + e->name + " AS " + type_sql(e->type) + ")";
     case ExpressionKind::BooleanLiteral: return e->integer ? "TRUE" : "FALSE";
     case ExpressionKind::TextLiteral: {
@@ -189,7 +191,7 @@ bool expression_requires_acceptance(const Expression &expression,unsigned depth)
     if(e.kind==ExpressionKind::Add || e.kind==ExpressionKind::Subtract || e.kind==ExpressionKind::Multiply || e.kind==ExpressionKind::Divide)return true;
     if(e.kind==ExpressionKind::Cast && e.children.size()==1 && e.children[0]) {
         const auto source=e.children[0]->type,target=e.type;
-        bool widening=source==target || (source.kind==TypeKind::SmallInt && (target.kind==TypeKind::Integer || target.kind==TypeKind::BigInt)) || (source.kind==TypeKind::Integer && target.kind==TypeKind::BigInt);
+        bool widening=source==target || (source.kind==TypeKind::Float && target.kind==TypeKind::Double) || (source.kind==TypeKind::SmallInt && (target.kind==TypeKind::Integer || target.kind==TypeKind::BigInt)) || (source.kind==TypeKind::Integer && target.kind==TypeKind::BigInt);
         if(target.kind==TypeKind::Decimal) {
             const auto integer_digits=target.precision-target.scale;
             widening|=(source.kind==TypeKind::SmallInt && integer_digits>=5) || (source.kind==TypeKind::Integer && integer_digits>=10) || (source.kind==TypeKind::BigInt && integer_digits>=19) ||
@@ -207,6 +209,7 @@ DataType common_numeric_type(DataType a,DataType b) {
     if(a==b)return a;
     require(numeric(a) && numeric(b),"no common numeric type");
     if(a.kind==TypeKind::Double || b.kind==TypeKind::Double)return {TypeKind::Double};
+    if(a.kind==TypeKind::Float || b.kind==TypeKind::Float)return (a.kind==TypeKind::Decimal || b.kind==TypeKind::Decimal)?DataType{TypeKind::Double}:DataType{TypeKind::Float};
     if(a.kind!=TypeKind::Decimal && b.kind!=TypeKind::Decimal)return (a.kind==TypeKind::BigInt || b.kind==TypeKind::BigInt)?DataType{}:DataType{TypeKind::Integer};
     a=decimal_type(a);b=decimal_type(b);const auto scale=std::max(a.scale,b.scale);
     return {TypeKind::Decimal,std::min(38u,std::max(a.precision-a.scale,b.precision-b.scale)+scale),scale};
@@ -225,6 +228,8 @@ Expression arithmetic_expression(ExpressionKind kind,Expression left,Expression 
     auto a=left->type,b=right->type;DataType result;
     if(kind==ExpressionKind::Divide || a.kind==TypeKind::Double || b.kind==TypeKind::Double){
         result={TypeKind::Double};left=cast(left,result);right=cast(right,result);
+    }else if(a.kind==TypeKind::Float || b.kind==TypeKind::Float){
+        result=common_numeric_type(a,b);left=cast(left,result);right=cast(right,result);
     }else if(a.kind!=TypeKind::Decimal && b.kind!=TypeKind::Decimal){
         result=common_numeric_type(a,b);left=cast(left,result);right=cast(right,result);
     }else{
@@ -289,11 +294,11 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
         require(numeric(args[0]->type),"numeric scalar requires numeric input");result=args[0]->type;
         if(result.kind==TypeKind::Decimal)result.scale=0;
     }else if(contract.family==ScalarFamily::Modulo){
-        for(const auto &arg:args)require(numeric(arg->type) && arg->type.kind!=TypeKind::Double,"MOD requires integer or DECIMAL");
+        for(const auto &arg:args)require(numeric(arg->type) && arg->type.kind!=TypeKind::Float && arg->type.kind!=TypeKind::Double,"MOD requires integer or DECIMAL");
         result=common_numeric_type(args[0]->type,args[1]->type);for(auto &arg:args)arg=cast_expression(arg,result);
     }else if(contract.family==ScalarFamily::Round || contract.family==ScalarFamily::Truncate){
         require(numeric(args[0]->type),"ROUND/TRUNC requires numeric input");result=args[0]->type;
-        require(contract.family!=ScalarFamily::Truncate || args.size()==1 || result.kind!=TypeKind::Double,"two-argument TRUNC requires integer or DECIMAL");
+        require(contract.family!=ScalarFamily::Truncate || args.size()==1 || (result.kind!=TypeKind::Float && result.kind!=TypeKind::Double),"two-argument TRUNC requires integer or DECIMAL");
         if(args.size()==2){require(args[1]->type.kind==TypeKind::SmallInt || args[1]->type.kind==TypeKind::Integer || args[1]->type.kind==TypeKind::BigInt,"ROUND scale requires integer");args[1]=cast_expression(args[1],{TypeKind::Integer});}
         if(result.kind==TypeKind::Decimal){
             int64_t scale=0;

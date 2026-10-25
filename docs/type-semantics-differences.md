@@ -159,3 +159,9 @@ MOD/%仅接整数/DECIMAL，NULL严格传播；分母0报错而不是DuckDB NULL
 来源SMALLINT保持有符号16位范围，PG OID21，Parquet逻辑16位。与INTEGER/BIGINT混合分别提升至32/64位，SmallInt转无约束NUMERIC采用固定DECIMAL(5,0)；同SmallInt算术和ABS最小值按有检查溢出报错，不回绕。SUM沿既有DECIMAL(38,0)，AVG沿DOUBLE，与Spark SUM Short通常Long及PG SUM(int2)为int8的返回类型不同。整数间精确扩大转换不丢值，缩窄超界必须报错并防部分交付；这不证明所有浮点小数CAST舍入都与PG/Spark一致。
 
 MOD(SMALLINT_MIN,-1)仍应0，与固定DuckDB原始异常不同；SIGN/FLOOR/CEIL/TRUNC等复用已开放白名单，PG自身选择的DOUBLE/NUMERIC重载继续尊重。Iceberg没有对应16位来源，不作为Iceberg int的别名；其他新类型不自动开放。
+
+## v22 REAL/FLOAT32
+
+来源保持IEEE binary32、PG OID700，FLOAT转DOUBLE精确扩大。公共Float与整数提升Float，与Decimal/Double提升Double；PG已绑定转换优先保留。除法沿既有DOUBLE，SUM/AVG为DOUBLE（PG SUM(real)返回real），MIN/MAX保持Float。既定原生DuckDB算术下Float溢出得到Infinity，与PG float4溢出错误不同；缩窄CAST越界仍报错。未据此声称所有CAST舍入与Spark/PG一致。
+
+负零、最小次正规数、最大有限数和普通小数通过来源及二进制参数/结果验证；NaN按isnan验证，不承诺payload。分组/DISTINCT的零代表值没有符号选择保证，测试明确规范化零后比较；不修改TPC-DS比较标准。PG函数可能选择Double/NUMERIC重载，ROUND保留既有ties-even；本批未开放Float MOD及双参数TRUNC。Iceberg Float写入明确拒绝，其他格式及内部事务写入另验。

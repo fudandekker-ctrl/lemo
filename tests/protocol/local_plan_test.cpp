@@ -90,7 +90,7 @@ int main() {
         bool rejected = false;
         try { decode_local_plan(encoded + "trailing"); } catch (const std::exception &) { rejected = true; }
         require(rejected, "trailing wire data accepted");
-        auto version = encoded; version.replace(version.find(" 1"), 2, " 22"); rejected = false;
+        auto version = encoded; version.replace(version.find(" 1"), 2, " 23"); rejected = false;
         try { decode_local_plan(version); } catch (const std::exception &) { rejected = true; }
         require(rejected, "future wire version accepted");
         {
@@ -324,6 +324,22 @@ int main() {
             require(expression_requires_acceptance(cast_expression(integer_expression(32768),{TypeKind::SmallInt})),"SMALLINT narrowing not checked");
             require(common_numeric_type({TypeKind::SmallInt},{TypeKind::Integer})==DataType{TypeKind::Integer},"SMALLINT/INTEGER common type");
             require(common_numeric_type({TypeKind::SmallInt},{TypeKind::BigInt})==DataType{},"SMALLINT/BIGINT common type");
+        }
+        {
+            Schema schema{{1,"real",{TypeKind::Float},true}};LocalPlan plan;plan.version=22;plan.inputs={{0,schema}};
+            LocalPlanNode input;input.id=1;input.schema=schema;plan.nodes={input};plan.outputs={{0,1,true}};
+            auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"FLOAT wire roundtrip");
+            plan.version=21;bool rejected=false;try{validate_local_plan(plan);}catch(const std::exception &){rejected=true;}require(rejected,"old version accepted FLOAT schema");
+            auto value=column(0,schema[0]);require(sum_type(value->type)==DataType{TypeKind::Double},"FLOAT SUM must accumulate in DOUBLE");
+            require(common_numeric_type(value->type,{TypeKind::Integer})==value->type && common_numeric_type(value->type,{TypeKind::Decimal,18,2})==DataType{TypeKind::Double},"FLOAT numeric promotion");
+            require(arithmetic_expression(ExpressionKind::Add,value,value)->type==value->type,"FLOAT arithmetic widened unexpectedly");
+            require(!expression_requires_acceptance(cast_expression(value,{TypeKind::Double})),"FLOAT exact widening considered fallible");
+            require(expression_requires_acceptance(cast_expression(integer_expression(1),value->type)),"FLOAT narrowing not checked");
+            auto literal=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DoubleLiteral,{TypeKind::Float},false,0,0,{},"0.1",0,{}});
+            validate_local_expression(literal,{});auto doubled=cast_expression(literal,{TypeKind::Double});
+            plan.inputs[0].schema[0].type={TypeKind::Double};plan.nodes[0].schema=plan.inputs[0].schema;
+            LocalPlanNode project;project.id=2;project.kind=LocalNodeKind::Project;project.children={1};project.schema=plan.inputs[0].schema;project.expressions={doubled};plan.nodes.push_back(project);plan.outputs={{0,2,true}};
+            rejected=false;try{validate_local_plan(plan);}catch(const std::exception &){rejected=true;}require(rejected,"old version accepted nested FLOAT");
         }
         std::cout << "PASS typed multi-input/output graph, schema, fields, cycles, arity, versioned wire\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }

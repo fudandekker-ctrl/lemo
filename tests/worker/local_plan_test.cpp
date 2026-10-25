@@ -34,12 +34,12 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
     using namespace cspark;
     const Schema schema{{1,"k",{},true}, {2,"s",{TypeKind::Varchar},true},
         {3,"d",{TypeKind::Date},true}, {4,"n",{TypeKind::Decimal,38,2},true},
-        {5,"b",{TypeKind::Boolean},true}, {6,"i",{TypeKind::Integer},true},{7,"small",{TypeKind::SmallInt},true}};
+        {5,"b",{TypeKind::Boolean},true}, {6,"i",{TypeKind::Integer},true},{7,"small",{TypeKind::SmallInt},true},{8,"f",{TypeKind::Float},true}};
     const std::string source = "SELECT CASE WHEN i%11=0 THEN NULL ELSE i-3000 END::BIGINT k, "
         "CASE WHEN i%13=0 THEN NULL ELSE repeat('wide-value-',20)||i END s, "
         "(DATE '2024-02-29'+(i%31)::INTEGER) d, "
         "CASE WHEN i%17=0 THEN NULL ELSE (i-3000)::DECIMAL(38,2) END n, "
-        "(i%2=0) b, i::INTEGER i, CASE WHEN i%19=0 THEN NULL ELSE i-3000 END::SMALLINT small FROM range(6000) t(i)";
+        "(i%2=0) b, i::INTEGER i, CASE WHEN i%19=0 THEN NULL ELSE i-3000 END::SMALLINT small, CASE WHEN i%23=0 THEN NULL ELSE (i-3000)/8 END::FLOAT f FROM range(6000) t(i)";
     for (size_t layout=0;layout<=schema.size();++layout) {
         const size_t count=layout==0?1:7;
         const size_t key=layout==0?0:layout-1;

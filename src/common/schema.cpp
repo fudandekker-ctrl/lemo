@@ -21,6 +21,7 @@ std::string type_sql(const DataType &type) {
     case TypeKind::Integer: return "INTEGER";
     case TypeKind::SmallInt: return "SMALLINT";
     case TypeKind::Double: return "DOUBLE";
+    case TypeKind::Float: return "FLOAT";
     case TypeKind::Boolean: return "BOOLEAN";
     case TypeKind::Varchar: return "VARCHAR";
     default: throw std::invalid_argument("unsupported type");

@@ -63,3 +63,5 @@ Do not commit credentials or generated query data. Keep DuckDB version and check
 当前数学增量：LocalPlan v20 已接 FLOOR、CEIL/CEILING、TRUNC、SIGN、MOD及%，有DECIMAL固定scale、NULL/除零/最小整数保护与协议门禁。动态DECIMAL TRUNC scale（含Param占位）、DOUBLE双参数TRUNC/DOUBLE MOD及其他数学函数仍拒绝；能力和验收以 docs/development/sql-capabilities.md 为准。
 
 当前类型增量：LocalPlan v21 已贯通 SMALLINT（TypeKind追加7、PG OID21、Parquet16位、数值提升/检查缩窄、计划持久化与结果），真实Portal二进制参数/返回及算子组合已专项验证；Iceberg无对应16位类型，未静默扩成int。其他新类型及内部表事务写入等未验证能力仍以能力矩阵为准。
+
+当前浮点增量：LocalPlan v22贯通REAL/FLOAT32（TypeKind8、PG OID700、Parquet/native/计划/结果）；Float到Double精确扩大，SUM/AVG沿DOUBLE，NaN不保证payload，Iceberg Float写入暂拒绝。验证与差异以标准设计、能力矩阵和最新切片记录为准。

@@ -115,6 +115,9 @@ int main(int argc, char **argv) {
             metadata_executor.query("COPY (SELECT v::SMALLINT AS value FROM (VALUES (-32768),(32767),(NULL),(1),(1)) t(v)) TO "+sql_string(small.string())+" (FORMAT PARQUET)");
             const auto small_source=discover_parquet_table({small});
             check(small_source.schema.size()==1 && small_source.schema[0].type==DataType{TypeKind::SmallInt} && small_source.statistics->rows==5,"SMALLINT source widened or lost rows");
+            const auto real=root/"float.parquet";
+            metadata_executor.query("COPY (SELECT v::FLOAT AS value FROM (VALUES (-2.5),(1.5),(NULL)) t(v)) TO "+sql_string(real.string())+" (FORMAT PARQUET)");
+            const auto real_source=discover_parquet_table({real});check(real_source.schema[0].type==DataType{TypeKind::Float} && real_source.statistics->rows==3,"FLOAT source widened to DOUBLE");
             const auto discovered = discover_parquet_table({file});
             check(discovered.statistics->data_bytes < 128ULL*1024*1024 &&
                 discovered.file_row_groups.at(file.string()).size() == groups.size(), "small file lost row-group metadata");

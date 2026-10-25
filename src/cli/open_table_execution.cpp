@@ -147,6 +147,7 @@ bool run_open_table_cli(int argc, char **argv) {
         auto source = discover_parquet_table({input});
         LocalPlan identity; identity.inputs = {{0,source.schema}};
         for(const auto &field:source.schema)if(field.type.kind==TypeKind::SmallInt)identity.version=21;
+        for(const auto &field:source.schema)if(field.type.kind==TypeKind::Float)identity.version=22;
         LocalPlanNode scan; scan.schema = source.schema; identity.nodes = {scan}; identity.outputs = {{0,0,true}};
         DatasetGraph data; data.result_dataset = 3;
         data.datasets = {{1,source.schema,source},{2,source.schema,{}},{3,source.schema,{}}};

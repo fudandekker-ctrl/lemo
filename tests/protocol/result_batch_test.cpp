@@ -20,7 +20,7 @@ int main() {
         check(decode_result_batch(encode_result_batch(empty,limits),limits).rows.empty());
         ResultDescriptor descriptor{"result-test",{{1,"n",{},true}},{3,256}};
         check(decode_result_descriptor(encode_result_descriptor(descriptor)).schema==descriptor.schema);
-        descriptor.schema.push_back({2,"small",{TypeKind::SmallInt},true});
+        descriptor.schema.push_back({2,"small",{TypeKind::SmallInt},true});descriptor.schema.push_back({3,"real",{TypeKind::Float},true});
         check(decode_result_descriptor(encode_result_descriptor(descriptor)).schema==descriptor.schema);
         const ResultFetchError capacity("54000",std::string(4096,'"'));
         const auto error_wire=encode_result_error(capacity);

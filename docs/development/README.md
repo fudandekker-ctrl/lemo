@@ -116,3 +116,5 @@ LocalPlan v19 ROWS显式移动帧已完成，最终聚焦7/7（46.21秒）与窗
 LocalPlan v20 常用数值标量已完成：FLOOR、CEIL/CEILING、TRUNC、SIGN、MOD及%，聚焦7/7（55.61秒），最后PG动态scale门禁的frontend复测1/1（5.91秒），最终resident组合/Describe/错误零交付通过；见[记录](../work-items/architecture-evolution.md#numeric-functions-v20)。动态DECIMAL TRUNC scale及其他数学/新类型仍在矩阵中。
 
 LocalPlan v21 SMALLINT纵向类型已完成，受影响范围11/11（72.13秒），最终resident含OID21/二进制参数与结果、溢出零交付、GROUP/ROLLUP/Join/窗口/集合通过，见[记录](../work-items/architecture-evolution.md#smallint-v21)。Parquet保持16位来源；Iceberg无对应类型而拒绝，其他新类型未自动开放。
+
+LocalPlan v22 REAL/FLOAT32纵向类型完成：受影响11/11（75.65秒），真实resident 10条组合与7组binary参数通过，见[记录](../work-items/architecture-evolution.md#float32-v22)。PG OID700、Parquet FLOAT与有限binary32保真；NaN payload不保证，Iceberg写入未开放。原始99历史数字未更新。

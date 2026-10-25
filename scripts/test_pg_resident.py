@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -124,10 +124,15 @@ def main():
         small_file=root/'small_numbers.parquet'
         db.execute('CREATE TABLE small_numbers AS SELECT id::INTEGER AS id,v::SMALLINT AS value FROM (VALUES (0,-32768),(1,32767),(2,1),(3,1),(4,0),(5,-1),(6,NULL),(7,2),(8,32767)) t(id,v)')
         db.execute('COPY small_numbers TO '+literal(small_file)+' (FORMAT PARQUET)')
+        real_file=root/'real_numbers.parquet'
+        db.execute('CREATE TABLE real_numbers(id INTEGER,value FLOAT)')
+        real_values=[-2.5,1.5,1.5,0.0,-0.0,16777216.0,None,struct.unpack('!f',bytes.fromhex('00000001'))[0],0.1,struct.unpack('!f',bytes.fromhex('7f7fffff'))[0],float('nan'),float('inf'),float('-inf')]
+        db.executemany('INSERT INTO real_numbers VALUES (?,?)',list(enumerate(real_values)))
+        db.execute('COPY real_numbers TO '+literal(real_file)+' (FORMAT PARQUET)')
         money_overflow=root/'money-overflow.parquet'
         db.execute('COPY (SELECT * FROM money WHERE id=1 UNION ALL SELECT * FROM money WHERE id=1) TO '+literal(money_overflow)+' (FORMAT PARQUET)')
         master_args=[binary,'coordinator-serve','127.0.0.1:0',root/'master','--table','orders='+str(file),'--table','items='+str(typed),'--table','money='+str(money),'--table','money_overflow='+str(money_overflow),'--frontend-role',getpass.getuser(),'--frontend-role','cspark_reader','--consumer-lease-ms','2500']
-        master_args.extend(['--table','floating='+str(floating_file),'--table','small_numbers='+str(small_file)])
+        master_args.extend(['--table','floating='+str(floating_file),'--table','small_numbers='+str(small_file),'--table','real_numbers='+str(real_file)])
         for name in extra_tables:
             path=root/(name+'.parquet');db.execute('COPY '+name+' TO '+literal(path)+' (FORMAT PARQUET)')
             master_args.extend(['--table',name+'='+str(path)])
@@ -146,7 +151,7 @@ def main():
         run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','orders','--source','orders'])
         run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','items','--source','items'])
         run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','money','--source','money'])
-        for name in extra_tables+['money_overflow','floating','small_numbers']:
+        for name in extra_tables+['money_overflow','floating','small_numbers','real_numbers']:
             run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation',name,'--source',name])
         def failed(sql,state):
             rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']==state,(sql,errors,rows)
@@ -376,6 +381,69 @@ def main():
         if args.case=='sql-continuation':
             print('PASS complete focused SQL continuation: grouping, scalar, correlation, IN and DECIMAL; original nonempty Q32/Q45/Q58/Q92',root);return
 
+        if args.case=='float32':
+            real_queries=[
+                'SELECT id,value,CAST(value AS DOUBLE PRECISION) AS widened FROM business.real_numbers ORDER BY id',
+                'SELECT MIN(value) AS lo,MAX(value) AS hi,SUM(value) AS s,AVG(value) AS a,COUNT(DISTINCT value) AS n FROM business.real_numbers WHERE id<9',
+                'SELECT CASE WHEN value=0 THEN CAST(0 AS REAL) ELSE value END AS k,COUNT(*) AS n FROM business.real_numbers GROUP BY CASE WHEN value=0 THEN CAST(0 AS REAL) ELSE value END ORDER BY k NULLS LAST',
+                'SELECT DISTINCT CASE WHEN value=0 THEN CAST(0 AS REAL) ELSE value END AS k FROM business.real_numbers ORDER BY k NULLS LAST',
+                'SELECT a.id AS a,b.value AS b FROM business.real_numbers a JOIN business.floating b ON a.value=b.value ORDER BY a.id',
+                'SELECT id,COALESCE(value,CAST(0 AS REAL)) AS c,CASE WHEN id<9 THEN value ELSE CAST(0 AS REAL) END AS k FROM business.real_numbers ORDER BY id',
+                'SELECT id,value+CAST(1 AS REAL) AS plus,value*CAST(2 AS REAL) AS twice FROM business.real_numbers WHERE id<9 ORDER BY id',
+                'SELECT id,MIN(value) OVER w AS lo,MAX(value) OVER w AS hi,SUM(value) OVER w AS s,ROW_NUMBER() OVER w AS rn FROM business.real_numbers WHERE id<6 WINDOW w AS (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) ORDER BY id',
+                'SELECT id,FLOOR(value) AS f,CEIL(value) AS c,TRUNC(value) AS t,SIGN(value) AS s,ROUND(value) AS r FROM business.real_numbers WHERE id<9 ORDER BY id',
+                'SELECT value FROM business.real_numbers WHERE id IN (0,1,2,6) UNION ALL SELECT CAST(value AS REAL) FROM business.floating ORDER BY value NULLS FIRST',
+            ]
+            for sql in real_queries:
+                oracle=sql.replace('business.real_numbers','real_numbers').replace('business.floating','floating').replace('ROUND(value)','round_even(CAST(value AS DOUBLE),0)')
+                cursor=db.execute(oracle);types=[str(column[1]) for column in cursor.description];expected=cursor.fetchall();actual=query(sql)
+                assert len(actual)==len(expected),(sql,actual,expected)
+                for observed,wanted in zip(actual,expected):
+                    for value,reference,typ in zip(observed,wanted,types):
+                        if reference is None:assert value is None,(sql,value,reference)
+                        elif isinstance(reference,float):
+                            parsed=float(value)
+                            if math.isnan(reference):assert math.isnan(parsed),(sql,value,reference)
+                            elif typ=='FLOAT':assert struct.pack('!f',parsed)==struct.pack('!f',reference),(sql,value,reference)
+                            else:assert parsed==reference,(sql,value,reference)
+                        else:assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
+            for sql in ['SELECT CAST(CASE WHEN id=0 THEN CAST(1e100 AS DOUBLE PRECISION) ELSE CAST(id AS DOUBLE PRECISION) END AS REAL) FROM business.real_numbers']:
+                rows,errors,_,_=client.query(sql);assert not rows and errors,(rows,errors)
+            rows,errors,desc,_=client.query('SELECT value AS v,MIN(value) OVER () AS lo,MAX(value) OVER () AS hi,SUM(value) OVER () AS s,AVG(value) OVER () AS a FROM business.real_numbers WHERE id<6 LIMIT 1');assert not errors,errors
+            offset=2;types=[]
+            for _ in range(struct.unpack_from('!H',desc)[0]):
+                offset=desc.index(b'\0',offset)+1;types.append(struct.unpack_from('!I',desc,offset+6)[0]);offset+=18
+            assert types==[700,700,700,701,701],types
+            query('ALTER FOREIGN TABLE business.real_numbers ALTER COLUMN value TYPE DOUBLE PRECISION');failed('SELECT value FROM business.real_numbers','0A000');query('ALTER FOREIGN TABLE business.real_numbers ALTER COLUMN value TYPE REAL')
+            sql=b'SELECT CAST($1 AS REAL) AS value,CAST($1 AS DOUBLE PRECISION) AS widened FROM business.real_numbers WHERE id=0'
+            client.socket.sendall(packet(b'P',b'real_binary\0'+sql+b'\0'+struct.pack('!HI',1,700))+packet(b'S'));_,errors,_,_=client.read_until(b'Z');assert not errors,errors
+            binary_values=[0.1,-0.0,struct.unpack('!f',bytes.fromhex('00000001'))[0],struct.unpack('!f',bytes.fromhex('7f7fffff'))[0],float('nan'),float('inf'),None]
+            for index,value in enumerate(binary_values):
+                portal=('real_binary_'+str(index)).encode();raw=None if value is None else struct.pack('!f',value)
+                bind=portal+b'\0real_binary\0'+struct.pack('!HHH',1,1,1)+struct.pack('!i',-1 if raw is None else 4)+(raw or b'')+struct.pack('!HH',1,1)
+                client.socket.sendall(packet(b'B',bind)+packet(b'D',b'P'+portal+b'\0')+packet(b'E',portal+b'\0'+struct.pack('!I',0))+packet(b'S'))
+                observed=[];description=None
+                while True:
+                    kind=client.receive(1);data=client.receive(struct.unpack('!I',client.receive(4))[0]-4);assert kind!=b'E',data
+                    if kind==b'T':description=data
+                    if kind==b'D':
+                        assert struct.unpack_from('!H',data)[0]==2;at=2;fields=[]
+                        for width,fmt in [(4,'!f'),(8,'!d')]:
+                            length=struct.unpack_from('!i',data,at)[0];at+=4;assert length in (-1,width),data
+                            fields.append(None if length<0 else data[at:at+length]);at+=max(length,0)
+                        observed.append(fields)
+                    if kind==b'Z':break
+                assert len(observed)==1 and description is not None,(observed,description)
+                if raw is None:assert observed==[[None,None]],observed
+                else:
+                    rounded=struct.unpack('!f',raw)[0]
+                    if math.isnan(rounded):assert math.isnan(struct.unpack('!f',observed[0][0])[0]) and math.isnan(struct.unpack('!d',observed[0][1])[0]),observed
+                    else:assert observed[0]==[raw,struct.pack('!d',rounded)],observed
+            bind=b'real_overflow\0real_binary\0'+struct.pack('!HH',0,1)+struct.pack('!i',5)+b'1e100'+struct.pack('!H',0)
+            client.socket.sendall(packet(b'B',bind)+packet(b'E',b'real_overflow\0'+struct.pack('!I',0))+packet(b'S'));rows,errors,_,_=client.read_until(b'Z');assert not rows and errors and errors[0]['C']=='22003',(rows,errors)
+            (root/'float32-acceptance.json').write_text(json.dumps({'queries':real_queries,'binary_cases':len(binary_values),'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
+            print('PASS FLOAT32 exact source/binary transport and widening, typed aggregates/joins/windows, NULL/nonfinite/subnormal and overflow',flush=True)
+            return
         if args.case=='smallint':
             small_queries=[
                 'SELECT id,value,CAST(value AS INTEGER) AS i,CAST(value AS BIGINT) AS b,CAST(value AS NUMERIC) AS d FROM business.small_numbers ORDER BY id',

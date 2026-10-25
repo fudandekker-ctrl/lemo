@@ -256,3 +256,7 @@ v19 每节点在 rankings 后、sort/limit 前追加 `rows_frame <present> [<sta
 ### LocalPlan v21 SMALLINT
 
 TypeKind末尾追加7=SmallInt，precision/scale必须0；既有0..6编号不变。LocalPlan v21开始允许其input/schema/嵌套expression及INTEGER字面kind的int16范围值；v20及以前拒绝。master在Partial/Merge新片段、Stage输入与adapter类型化表达式上保留版本。SavedPlan类型名smallint和通用Task/ResultDescriptor类型值7均接入，但没有新增混合版本协商；旧实现未知枚举应拒绝。行结果仍为既有通用文本帧，PG Portal可原生转为int2 binary。
+
+### LocalPlan v22 REAL/FLOAT32
+
+TypeKind追加8=Float（precision/scale为0），v22允许其输入/输出/嵌套表达式；旧版本拒绝。DoubleLiteral沿既有字段携带Float或Double结果类型，禁止把Float常量重建为Double。已有v19/v18节点布局保持；master片段、Stage叶、adapter均保留最低版本。SavedPlan名float，通用类型帧值8；旧端未知值拒绝，无混合部署保证。结果文本帧沿既有契约，Portal用PG float4函数转为4字节binary。
