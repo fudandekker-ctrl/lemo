@@ -69,3 +69,11 @@ AVG 应基于完整的 SUM 与非 NULL COUNT 状态合并，再执行最终除�
 - Union 输出 nullable 为各分支 OR。利用已有 Project 输出可保守扩宽 nullable 的契约使分支 Schema 一致，不增加假的数据值或条件。
 - 分支内排序/LIMIT 保持求值边界，外层排序/LIMIT 另行处理；Union 自身只有行袋语义，不承诺分支拼接或文件读取顺序。
 - 仅 UNION ALL；UNION DISTINCT、INTERSECT、EXCEPT、混合业务与无来源常量分支仍拒绝。全局类型/基数/分布要求未满足时明确报错，不退回 PG Executor。实现及验证见[本轮记录](work-items/architecture-evolution.md#union-all-slice)。
+
+## 7. LOWER / ROUND 与关系去重（2026-10-25 增量）
+
+LOWER 明确采用 PG C locale 的 ASCII 转换：仅 A—Z 变为 a—z，非 ASCII 字符（例如 É）保持，NULL 保持 NULL。Worker 用 DuckDB 原生 translate 表达该规则，PG 常量折叠与列值计算一致；不采用 DuckDB 默认 Unicode lower 的 É→é，也不声称完整 Unicode/Spark locale 兼容。PG 输入必须通过 C character classification 检查。
+
+ROUND 保持 PG 已绑定签名的舍入方式：原生单参 FLOAT8 使用 ties-to-even（如 2.5→2、-2.5→-2），adapter 通过现有 CASE/算术/ROUND 组合表达；NUMERIC 签名使用 ties-away。数值类型沿已采用的有界规则：整数/DOUBLE 保持类型；DECIMAL(p,s) 单参得到 DECIMAL(p,0)，双参固定整数 k 得到 DECIMAL(p,min(s,max(k,0)))，负 scale 在数值上向小数点左边舍入。DECIMAL 的 scale 目前仅接纳整数 literal（可带整数 CAST 包装），任意常量表达式、动态及 NULL scale 在公共定型时拒绝，不通过 DOUBLE 降精度绕过。整数/DOUBLE scale 可在执行时绑定，NULL scale 得 NULL；PG 先绑定合法 SQL，原生 PG 不支持的 round(double,integer) 调用仍报 PG 绑定错误。Describe 与 Portal 复用上述结果类型。
+
+DISTINCT 的 NULL 去重及字段身份复用现有 Aggregate；UNION DISTINCT 先按 UNION ALL 的共同类型对齐，再去重。均保持原始来源类型。DISTINCT ON 与 INTERSECT/EXCEPT 尚不支持。具体测试及当前验证状态以[交付记录](work-items/architecture-evolution.md#operator-completion)为准。

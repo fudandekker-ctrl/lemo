@@ -46,7 +46,7 @@ def main():
             time.sleep(.02)
         raise RuntimeError('startup deadline '+str(path))
     try:
-        file=root/'source.parquet';db=duckdb.connect();db.execute("COPY (SELECT i::BIGINT user_id, CASE WHEN i%7=0 THEN NULL ELSE i END::BIGINT amount FROM range(1000) t(i)) TO "+literal(file)+" (FORMAT PARQUET)")
+        file=root/'source.parquet';db=duckdb.connect();db.execute("CREATE MACRO cspark_c_lower(value) AS translate(value,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')");db.execute("COPY (SELECT i::BIGINT user_id, CASE WHEN i%7=0 THEN NULL ELSE i END::BIGINT amount FROM range(1000) t(i)) TO "+literal(file)+" (FORMAT PARQUET)")
         typed=root/'typed.parquet';db.execute("COPY (SELECT i::INTEGER AS id, (i*10)::BIGINT AS amount,CASE WHEN i%5=0 THEN NULL ELSE '你好' END::VARCHAR AS label,CASE WHEN i%7=0 THEN NULL ELSE i%2=0 END::BOOLEAN AS active, DATE '2026-10-23' AS day FROM range(23) t(i)) TO "+literal(typed)+" (FORMAT PARQUET)")
         money=root/'money.parquet'
         db.execute('CREATE TABLE money(id BIGINT,price DECIMAL(18,2),wide DECIMAL(38,0),fraction DECIMAL(38,38))')
@@ -202,7 +202,7 @@ def main():
             'SELECT active,label,COUNT(*) AS n FROM business.items GROUP BY active,label ORDER BY active NULLS FIRST,label NULLS LAST',
             'SELECT a.user_id FROM orders a JOIN orders b ON a.user_id=b.user_id AND a.amount=b.amount JOIN orders c ON b.user_id=c.user_id WHERE a.user_id<10 ORDER BY a.user_id']
         for sql in operator_queries:
-            oracle=db.execute(sql.replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money').replace('business.floating','floating'))
+            oracle=db.execute(sql.replace('ROUND(value)','round_even(value,0)').replace('LOWER(','cspark_c_lower(').replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money').replace('business.floating','floating'))
             floating=[str(d[1])=='DOUBLE' for d in oracle.description]
             expected=[[None if v is None else ('t' if v else 'f') if isinstance(v,bool) else str(v) for v in row] for row in oracle.fetchall()]
             actual=query(sql)
@@ -238,11 +238,54 @@ def main():
             expected=[[None if v is None else ('t' if v else 'f') if isinstance(v,bool) else format(v,'f') if isinstance(v,Decimal) else str(v) for v in row] for row in oracle.fetchall()]
             actual=query(sql)
             assert len(actual)==len(expected) and all(all(equal_cell(a,b,f) for a,b,f in zip(row,want,floating)) for row,want in zip(actual,expected)),(sql,actual,expected)
+        for sql in [
+            "SELECT id,LOWER(CONCAT('AbCÉ',label)) AS x FROM business.items WHERE id<3 ORDER BY id",
+            "SELECT id,LOWER('AbCÉ') AS constant,LOWER(CONCAT('AbCÉ',SUBSTRING(label,1,0))) AS value FROM business.items WHERE id=1",
+            "SELECT id,LOWER(label) AS x FROM business.items WHERE id<3 ORDER BY id",
+            "SELECT id,ROUND(price) AS x,ROUND(price,1) AS y,ROUND(price,-1) AS z FROM business.money ORDER BY id",
+            "SELECT value,ROUND(value) AS x FROM business.floating ORDER BY value NULLS FIRST",
+            "SELECT user_id,ROUND(user_id) AS x,ROUND(user_id,-1) AS y FROM orders WHERE user_id<12 ORDER BY user_id",
+        ]:
+            oracle=db.execute(sql.replace('ROUND(value)','round_even(value,0)').replace('LOWER(','cspark_c_lower(').replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money').replace('business.floating','floating'))
+            floating=[str(d[1])=='DOUBLE' for d in oracle.description]
+            expected=[[None if v is None else format(v,'f') if isinstance(v,Decimal) else str(v) for v in row] for row in oracle.fetchall()]
+            actual=query(sql)
+            assert len(actual)==len(expected) and all(all(equal_cell(a,b,f) for a,b,f in zip(row,want,floating)) for row,want in zip(actual,expected)),(sql,actual,expected)
+        for sql in [
+            "SELECT DISTINCT label FROM business.items ORDER BY label NULLS FIRST",
+            "SELECT DISTINCT active,label FROM business.items ORDER BY active NULLS FIRST,label NULLS FIRST",
+            "SELECT DISTINCT price FROM business.money WHERE id<0 ORDER BY price",
+            "SELECT DISTINCT x FROM (SELECT user_id AS x FROM orders WHERE user_id<3 UNION ALL SELECT user_id FROM orders WHERE user_id<3) s ORDER BY x DESC LIMIT 2 OFFSET 1",
+            "SELECT DISTINCT COUNT(*) AS n FROM orders GROUP BY user_id ORDER BY n",
+            "SELECT DISTINCT COUNT(*) AS n FROM orders GROUP BY user_id",
+            "SELECT user_id AS x FROM orders WHERE user_id<3 UNION SELECT user_id FROM orders WHERE user_id<3 ORDER BY x DESC LIMIT 2",
+            "SELECT label FROM business.items UNION SELECT label FROM business.items ORDER BY label NULLS FIRST",
+            "SELECT price AS x FROM business.money UNION SELECT amount AS x FROM orders WHERE user_id<3 ORDER BY x NULLS FIRST",
+            "SELECT id AS x FROM business.items WHERE id<3 UNION SELECT user_id FROM orders WHERE user_id<3 ORDER BY x",
+            "SELECT a.id FROM business.items a JOIN business.items b ON a.id=b.id WHERE (a.label='你好' AND a.label=b.label) OR (a.label='other' AND a.label=b.label) ORDER BY a.id",
+            "SELECT DISTINCT ROUND(price/3,1) AS n FROM business.money ORDER BY n NULLS FIRST",
+        ]:
+            oracle=db.execute(sql.replace('ROUND(value)','round_even(value,0)').replace('LOWER(','cspark_c_lower(').replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money'))
+            floating=[str(d[1])=='DOUBLE' for d in oracle.description]
+            expected=[[None if v is None else ('t' if v else 'f') if isinstance(v,bool) else format(v,'f') if isinstance(v,Decimal) else str(v) for v in row] for row in oracle.fetchall()]
+            actual=query(sql)
+            assert len(actual)==len(expected) and all(all(equal_cell(a,b,f) for a,b,f in zip(row,want,floating)) for row,want in zip(actual,expected)),(sql,actual,expected)
+        _,errors,_,_=client.query('SELECT ROUND(price,CAST(id AS INTEGER)) FROM business.money')
+        assert errors and errors[0]['C']=='0A000',errors
+        _,errors,_,_=client.query('SELECT DISTINCT ON (user_id) user_id,amount FROM orders ORDER BY user_id,amount')
+        assert errors and errors[0]['C']=='0A000',errors
+        assert query('SELECT ROUND(CAST(2.5 AS DOUBLE PRECISION)) AS constant,ROUND(value) AS value FROM business.floating ORDER BY value NULLS FIRST')==[['2',None],['2','-2'],['2','2']]
+        query('PREPARE scalar_round(integer) AS SELECT id,ROUND(price/1,$1) AS x FROM business.money ORDER BY id')
+        actual=query('EXECUTE scalar_round(0)')
+        expected=[['1','12'],['2','0'],['3',None]]
+        assert len(actual)==3 and all(a[0]==b[0] and equal_cell(a[1],b[1],True) for a,b in zip(actual,expected)),actual
+        assert query('EXECUTE scalar_round(NULL)')==[['1',None],['2',None],['3',None]]
+        query('DEALLOCATE scalar_round')
         query('PREPARE union_bound(bigint) AS SELECT user_id AS x FROM orders WHERE user_id<$1 UNION ALL SELECT user_id FROM orders WHERE user_id<$1 ORDER BY x LIMIT 5')
         assert query('EXECUTE union_bound(2)')==[['0'],['0'],['1'],['1']]
         assert query('EXECUTE union_bound(1)')==[['0'],['0']]
         query('DEALLOCATE union_bound')
-        for sql in ['SELECT user_id FROM orders UNION SELECT user_id FROM orders',
+        for sql in [
                     'SELECT user_id FROM orders INTERSECT SELECT user_id FROM orders',
                     'SELECT user_id FROM orders EXCEPT SELECT user_id FROM orders',
                     'SELECT fraction AS x FROM business.money UNION ALL SELECT id FROM business.money',
@@ -403,6 +446,11 @@ def main():
                 fields.append((name,struct.unpack_from('!I',data,offset+6)[0],struct.unpack_from('!i',data,offset+12)[0]));offset+=18
             return fields
         schemas=[
+            ('SELECT ROUND(price) AS whole,ROUND(price,1) AS tenth FROM business.money',[1700,1700]),
+            ('SELECT ROUND(price/3,1) AS value FROM business.money',[701]),
+            ('SELECT LOWER(label) AS value FROM business.items',[25]),
+            ('SELECT DISTINCT ROUND(price/3,1) AS value FROM business.money',[701]),
+            ('SELECT id AS value FROM business.items UNION SELECT user_id FROM business.orders',[20]),
             ('SELECT s.mean FROM (SELECT AVG(price) AS mean FROM business.money) s',[701]),
             ('WITH s AS (SELECT amount/3 AS x FROM business.orders) SELECT SUM(x) AS total FROM s',[701]),
             ('SELECT s.product FROM (SELECT price*1.5 AS product FROM business.money) s',[1700]),
@@ -424,6 +472,8 @@ def main():
             client.socket.sendall(packet(b'B',portal+b'\0'+statement+b'\0'+struct.pack('!HHH',0,0,0))+packet(b'D',b'P'+portal+b'\0')+packet(b'S'))
             _,errors,desc,_=client.read_until(b'Z');assert not errors,(sql,errors);portal_fields=description_fields(desc)
             assert statement_fields==portal_fields and [f[1] for f in portal_fields]==oids,(sql,statement_fields,portal_fields)
+            if sql=='SELECT ROUND(price) AS whole,ROUND(price,1) AS tenth FROM business.money':
+                assert portal_fields==[('whole',1700,(18<<16)+4),('tenth',1700,((18<<16)|1)+4)],portal_fields
             if sql=='SELECT s.product FROM (SELECT price*1.5 AS product FROM business.money) s':
                 assert portal_fields==[('product',1700,((18<<16)|3)+4)],portal_fields
             assert engine_stats()['portal_runs']==initial['portal_runs'];empty_registry()

@@ -116,6 +116,12 @@ private:
             };
             if((e->name=="like" || e->name=="not_like") && args.size()==2)
                 args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("\\")));
+            if(e->name=="lower"){
+                // The admitted PG C locale folds only ASCII. Keep constants
+                // folded by PG and row-dependent native expressions identical.
+                args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("ABCDEFGHIJKLMNOPQRSTUVWXYZ")));
+                args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("abcdefghijklmnopqrstuvwxyz")));
+            }
             if(e->name=="substring"){
                 // SQL/PG start<=0 truncates the requested interval; DuckDB's
                 // negative start counts from the end. Normalize before binding.
@@ -146,7 +152,9 @@ private:
                 }
                 return strict(bind(contract.native_name,std::move(args)));
             }
-            return bind(contract.native_name,std::move(args));
+            auto value=bind(contract.native_name,std::move(args));
+            if(e->name=="round")return d::BoundCastExpression::AddCastToType(*connection_.context,std::move(value),type(e->type));
+            return value;
         }
         if (e->kind == K::Cast) return d::BoundCastExpression::AddCastToType(*connection_.context, std::move(args[0]), type(e->type));
         d::ErrorData error;

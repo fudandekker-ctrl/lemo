@@ -72,7 +72,7 @@ class GraphAdapter {
             auto digits=uint32_t(value.size()-(value[0]=='-'));return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DecimalLiteral,{TypeKind::Decimal,digits,0},false,0,0,{},value,0,{}});}
         if(e->kind==CSPARK_PG_DOUBLE)return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DoubleLiteral,{TypeKind::Double},false,0,0,{},text(e->value),0,{}});
         std::vector<Expression> args;for(uint32_t i=0;i<e->children;++i)args.push_back(expression(e->args[i],children,depth+1,aggregate_result));
-        if(e->kind==CSPARK_PG_SCALAR)return scalar_expression(text(e->value),std::move(args));
+        if(e->kind==CSPARK_PG_SCALAR){if(text(e->value)=="round_even"){require(args.size()==1,"round-even arity");return round_even_expression(args[0]);}return scalar_expression(text(e->value),std::move(args));}
         if(e->kind==CSPARK_PG_NUMERIC_WIDEN){require(args.size()==1,"numeric widen arity");return args[0];}
         if(e->kind==CSPARK_PG_CAST){require(args.size()==1,"cast arity");auto target=type;
             if(target.kind==TypeKind::Decimal){

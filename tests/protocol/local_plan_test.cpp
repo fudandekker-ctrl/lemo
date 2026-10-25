@@ -84,6 +84,14 @@ int main() {
         }
         {
             auto text=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},"你好",0,{}});
+            auto bankers=round_even_expression(std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DoubleLiteral,{TypeKind::Double},false,0,0,{},"2.5",0,{}}));validate_local_expression(bankers,{});
+            require(bankers->type==DataType{TypeKind::Double} && !bankers->nullable,"round-even result type");
+            auto lowered=scalar_expression("lower",{text});validate_local_expression(lowered,{});
+            require(lowered->type==text->type && lowered->nullable==text->nullable,"LOWER type and nullability");
+            auto rounded=scalar_expression("round",{decimal_expression("12.34"),integer_expression(1)});validate_local_expression(rounded,{});
+            require(rounded->type.kind==TypeKind::Decimal && rounded->type.scale==1,"ROUND decimal scale");
+            bool invalid=false;try{scalar_expression("round",{text});}catch(const std::exception &){invalid=true;}require(invalid,"ROUND text accepted");
+            invalid=false;try{scalar_expression("round",{decimal_expression("12.34"),null_expression({TypeKind::Integer})});}catch(const std::exception &){invalid=true;}require(invalid,"DECIMAL ROUND NULL scale accepted");
             auto membership=scalar_expression("not_in",{integer_expression(1),integer_expression(2),null_expression()});
             auto negated=scalar_expression("not",{membership});validate_local_expression(negated,{});
             auto joined=scalar_expression("concat",{text,null_expression({TypeKind::Varchar})});

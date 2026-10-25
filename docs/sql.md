@@ -28,4 +28,8 @@ DECIMAL 映射使用精确 NUMERIC(p,s)，精度或小数位改变时拒绝旧�
 
 ## UNION ALL
 
-正常 PG 路径支持来源绑定及已有算子范围内的 UNION ALL，可用于 FROM 派生表和安全内联 CTE。分支按列位置统一公共类型/可空性，重复行不去重；分支与外层 ORDER BY/LIMIT 独立保留，Union 自身不承诺顺序。精确共同 DECIMAL 超过 38、UNION DISTINCT、INTERSECT、EXCEPT、混合业务与无来源常量分支仍拒绝。内部采用已有 UnionAll/Narrow/Stage，不引入 SQL 回退或共享计算；证据见[交付记录](work-items/architecture-evolution.md#union-all-slice)。
+正常 PG 路径支持来源绑定及已有算子范围内的 UNION ALL，可用于 FROM 派生表和安全内联 CTE。分支按列位置统一公共类型/可空性，重复行不去重；分支与外层 ORDER BY/LIMIT 独立保留，Union 自身不承诺顺序。普通 SELECT DISTINCT 与 UNION DISTINCT 使用完整分组去重，NULL 属同组；精确共同 DECIMAL 超过 38、INTERSECT、EXCEPT、DISTINCT ON、混合业务与无来源常量分支仍拒绝。内部采用已有 UnionAll/Narrow/Stage，不引入 SQL 回退或共享计算；证据见[交付记录](work-items/architecture-evolution.md#union-all-slice)。
+
+## LOWER / ROUND 与去重增量
+
+LOWER 按 C locale 仅转换 ASCII A—Z，非 ASCII 保持，保留 NULL。ROUND 支持数值单参数和带整数 scale 的形式；DECIMAL scale 必须非 NULL 固定整数，动态 DECIMAL scale 拒绝。INTEGER/DOUBLE 允许执行期 scale；PG 原生单参 FLOAT8 ROUND 保持 ties-to-even，NUMERIC 签名保持 ties-away；来源和 SQL 保持原样，PG 自身不支持的函数签名仍在绑定时报错。Statement/Portal 描述、原始 99 条结果和限制见[持续补齐记录](work-items/architecture-evolution.md#operator-completion)，类型差异见[独立说明](type-semantics-differences.md)。

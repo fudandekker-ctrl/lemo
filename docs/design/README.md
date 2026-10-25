@@ -121,7 +121,7 @@ converter 在 PG 缓存 Describe 前统一推导支持表达式的类型，再�
 
 DECIMAL 来源映射为精确 NUMERIC(p,s)，固定读取 Schema 与 PG typmod 的精度/小数位必须一致；列适配使用固定 Schema 的完整类型，不能仅从 NUMERIC OID 推断。当前支持原样投影、排序与 SUM/MIN/MAX；SUM 使用 DECIMAL(38,s)，整数输入 s=0；MIN/MAX 保持输入类型。算术不由来源接入推断为已支持。
 
-**UNION ALL 的当前接入：** 仍由 PG 完成初始规划，adapter 将 Append/MergeAppend 翻译为已有 UnionAll 关系节点，不将 PG 合并算法带入 C++。按位置统一各分支的公共类型、可空性及字段身份，Describe 和执行共用同一 converter 定型；DECIMAL 的精确共同精度超过 38 时明确拒绝。每个分支先完成自己的排序/LIMIT，Union 不声明输入/输出顺序，外层排序/LIMIT 独立保留。master 用已有 Narrow 分区映射完整且不重复地覆盖各分支；全局算子或 Gather 消费者不能融合到多任务阶段时，沿现有 materialize/Stage 路径先完成其单任务结果，不放松公共校验。所有运行输出仍由 OutputTracker/既有恢复管理。当前只接通已有来源/算子范围内的 UNION ALL；UNION DISTINCT、INTERSECT、EXCEPT、混合业务来源的纯常量分支等仍明确拒绝，不实现 Values、新集合去重、共享 CTE 或新调度权威。源码与验收见[本轮记录](../work-items/architecture-evolution.md#union-all-slice)。
+**UNION ALL 的当前接入：** 仍由 PG 完成初始规划，adapter 将 Append/MergeAppend 翻译为已有 UnionAll 关系节点，不将 PG 合并算法带入 C++。按位置统一各分支的公共类型、可空性及字段身份，Describe 和执行共用同一 converter 定型；DECIMAL 的精确共同精度超过 38 时明确拒绝。每个分支先完成自己的排序/LIMIT，Union 不声明输入/输出顺序，外层排序/LIMIT 独立保留。master 用已有 Narrow 分区映射完整且不重复地覆盖各分支；全局算子或 Gather 消费者不能融合到多任务阶段时，沿现有 materialize/Stage 路径先完成其单任务结果，不放松公共校验。所有运行输出仍由 OutputTracker/既有恢复管理。当前接通已有来源/算子范围内的 UNION ALL；后续 SELECT DISTINCT/UNION DISTINCT 复用分组聚合，详见本节末尾持续补齐。INTERSECT、EXCEPT、混合业务来源的纯常量分支等仍明确拒绝，不实现 Values、共享 CTE 或新调度权威。源码与验收见[本轮记录](../work-items/architecture-evolution.md#union-all-slice)。
 
 上述约束归入本标准设计；开发映射与实际证据见 [P05 实施记录](../work-items/P05-resident-frontend.md)，不另设平行架构。
 
@@ -338,6 +338,14 @@ Spark 的 AQE QueryStageExec 是 SQL 物理子图包装，不等于 scheduler.St
 [sp-basic-operators]: https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala
 [sp-hash-join]: https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/HashJoin.scala
 [sp-shuffled-hash]: https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/ShuffledHashJoinExec.scala
+
+### 已知 SQL 能力的分批补齐与公共语义门槛
+
+2026-10-25 已授权把原始 TPC-DS 暴露的已知能力作为持续补齐目标；“全部”表示能力清单，不表示跳过契约讨论或承诺当前 99/99。PG 继续自行规划，adapter 转自有关系语义，master 决定分布与 AQE，DuckDB 计算 Task。共享计算/物化 CTE 仍暂缓。每批以能力—固定源码—C++ 契约—测试对应收口，不为每种 PG 物理节点创建同名运行时算子。
+
+普通 SELECT DISTINCT 可按 Spark `ReplaceDistinctWithAggregate` 的机制表达为输出字段上的分组，UNION DISTINCT 为位置/类型对齐的 UnionAll 加分组。去重必须在完整等价类内进行，NULL 属同组，不能让 PG 携带的非语义 resjunk 扩大去重键；不能继承 PG Unique 的输入排序作为输出承诺。复用现有 Hash/Gather、Aggregate、字段映射及输出发布契约，不新增 scheduler 或另一套计划。当前代码及验证见[持续补齐记录](../work-items/architecture-evolution.md#operator-completion)。
+
+下一批若需要新的公共聚合模式、Join NULL 扩展、子查询基数约束或窗口 frame，先给出最小公共语义与版本/恢复影响，再实施。STDDEV_SAMP 不能直接套现有 SUM 式 partial/final；COUNT DISTINCT 不能将分区局部去重计数相加；外连接不能仅将 InnerJoin 更名。具体源码证据与最小方案统一在上述记录，当前未引入这些契约。兼容的普通函数及现有算子组合继续独立完成。
 
 ## 4. compute-master
 

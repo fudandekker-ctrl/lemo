@@ -226,3 +226,55 @@ master 的 `relational_optimizer.cpp` 在物理决策前复制既有 BoundPlan�
 最终真实 PG [Q71 非空证据](../../runs/pg-resident-rw8mzebx/q71-acceptance.json)再次得到 `51,union_brand,8,15,42.25`，含重复销售与 NULL，双 Worker/3 分区及原始完整来源类型。原 Q19/Q96 和既有权限/取消/恢复断言同时通过。额外核对 pinned DuckDB 1.4.3 的 [PreserveInsertionOrder](https://github.com/duckdb/duckdb/blob/v1.4.3/src/execution/physical_plan/plan_insert.cpp#L32) 与 PhysicalOrder::SourceOrder：显式排序为 FIXED_ORDER，优先于 preserve_insertion_order 配置，不因原生 Union 的行袋 collector 适配而取消显式排序；本轮未修改 DuckDB 或本地执行器。
 
 唯一[汇总](../../runs/union-all-validation/summary.json)、[主日志](../../runs/union-all-validation/main-final.log)、[详细场景日志](../../runs/union-all-validation/main-final-details.log)、[冻结摘要](../../runs/union-all-validation/validated-inputs.json)保留。按完整功能边界本地提交，不推送。共享计算/物化 CTE、其他集合运算、无来源常量业务分支、独立逻辑 AST、属性满足/Exchange 消除及通用 AQE 仍不在本次实现范围；范围和恢复组合限制保持前节说明。
+
+
+<a id="operator-completion"></a>
+## 已知能力持续补齐：表达式与去重首批（基线 12a4fc4）
+
+2026-10-25 用户授权持续补齐此前 TPC-DS 盘点的已知能力；沿现有 PG/adapter/C++ master/DuckDB 主体，不改原始 SQL、来源类型。共享计算/物化 CTE 继续暂缓；核心公共契约变更先列证据和方案。该目标不保证暂缓项存在时 99/99，当前交付仅第一批；未实现项不因建了清单而算完成。
+
+### 固定源码、实现与语义
+
+- [Spark v4.0.1 ReplaceDistinctWithAggregate](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/Optimizer.scala)：Distinct 转输出字段上的 Aggregate。cspark 复用已有 Aggregate/UnionAll、完整分组 Hash/Gather 和字段身份；不引入新 wire 节点或调度路径。PG 仍 standard_planner，adapter 解释 Unique/聚合和 Append，不把 PG 的排序去重算法锁给 Worker。
+- [DuckDB 1.4.3 ROUND](https://github.com/duckdb/duckdb/blob/v1.4.3/extension/core_functions/scalar/math/numeric.cpp) 的 BindDecimalRoundPrecision、RoundFun 提供定型/计算依据；DECIMAL scale 必须非 NULL 固定整数，结果宽度保留、scale 截到输入 scale；DOUBLE/整数可执行期绑定 scale。公共 ScalarContract 同时约束分析、协议与原生绑定；ROUND 标记为需完整求值验收的表达式，不在失败后发布部分结果。
+- [Spark RoundBase/Round](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/mathExpressions.scala) 也分开输入类型、scale 与实际舍入；本次采用此前确认的 DuckDB 数值类型方向，不声称完全复制 Spark DECIMAL widening 或 PG NUMERIC。
+- LOWER 采用 PG 17.4 `src/backend/utils/adt/formatting.c::str_tolower` 的 C 分支（asc_tolower）；Worker 以 DuckDB 原生 translate 映射 ASCII A—Z，NULL 传播，非 ASCII 保持。源码复核发现默认 DuckDB Unicode lower 与 PG C 常量折叠会产生不一致，因此收敛为 C 规则，另补常量/列值一致用例。普通函数不新增 wire 枚举。
+- SELECT DISTINCT/UNION DISTINCT 保留重复消除、NULL 同组、位置共同类型与各层 LIMIT/Sort。PG 的 distinctClause/SetOperationStmt 比较操作符随 converter 类型刷新。Unique 的非键 resjunk 仅保留带类型 NULL 的位置占位，不成为额外去重键；不宣称这些废弃字段有可见值，不透传 Unique 排序属性。DISTINCT ON 仍拒绝。
+- Q85 复现为 PG RelabelType(TEXTOID,resultcollid=0) 包装 Var(TEXTOID,varcollid=100/C-default)，不是 SQL 显式 COLLATE。只穿透这种结果无 collation、输入仍受 C 校验的同类型包装；没有全局忽略 collation 或改来源 DDL。诊断原文在 `runs/operator-completion-validation/collation-diagnostic.log`。
+
+### 开发失败与验证选择
+
+真实开发失败保留于 `runs/operator-completion-validation/`：首轮测试自身调用了 PG 不支持的 round(double,integer)，保留 PG 原绑定规则并改为原本合法的 NUMERIC 表达式；首次 Unique 转换把 PG 隐藏旧分组键保留进 DISTINCT，`SELECT DISTINCT COUNT(*) ... GROUP BY user_id` 返回 1000 个 1 而非一个，已修复并以有/无 ORDER 两种组合检查。其余两次为 DOUBLE 文本 `0`/`0.0` 比较，沿用定向测试既有浮点规则；原始 99 条 runner 未修改。不是环境/bootstrap 失败。
+
+前一版聚焦 pg_resident/pg_adapter/local_plan **3/3，98.62 秒**，其中真实 resident 98.53 秒；含 NULL/Unicode、整数/DECIMAL/DOUBLE、动态 DOUBLE scale、重复行、空输入、Union 后去重、聚合后去重、LIMIT/排序、共同类型和旧权限/恢复矩阵。之后补 ROUND/LOWER/去重的 Statement/Portal OID、DECIMAL typmod 一致断言及非法 DECIMAL scale 单元场景，由最终验收覆盖。首次原始 Q54/Q78 的新门禁分别为表达式子查询、外连接；Q99 已 ordered_equal；这不是完整 99 条结果。
+
+本次公共表达式规则及 PG 转换影响多入口，最终运行一次主完整 CTest，包含既有 typed/recovery/网络矩阵；独立 frontend-only 重新构建/验收，系统集成按规则另验 metadata；完整原始 99 条一次，与前序 30/99、最初 18/99 对照。代码/文档/环境预检后冻结制品；结果待补。
+
+### 后续公共契约问题：证据、影响及最小兼容方案（待讨论，未实施）
+
+| 能力 | 当前证据与影响 | 最小方案 |
+|---|---|---|
+| STDDEV_SAMP | LocalAggregateKind 只有 Sum/Count/CountStar/Min/Max；现有 append_aggregation 把所有非 Count 状态按原函数再次聚合。样本标准差不能这样合并，也不能为绕过接口改成不稳定的 SUM(x²)-SUM(x)² | 对照 [Spark CentralMomentAgg](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/aggregate/CentralMomentAgg.scala) 的 n/avg/m2。先增加显式完整聚合能力与 DOUBLE/NULL 契约，按组 Hash 或全局 Gather 后由 DuckDB 计算；不自动 partial/final。公共聚合枚举/codec/验证需协同版本化，之后再独立引入可合并状态 |
+| COUNT DISTINCT | LocalAggregate 无 distinct 模式；局部 COUNT DISTINCT 后 SUM 会跨分区重复计算，多个不同 distinct 参数与普通聚合还共享组域 | 增加显式 distinct 聚合参数及 codec 版本，初版同样 complete 模式；单组/多组/全局、NULL/空、多个 distinct 与普通聚合组合验证；不先做跨 Stage 多阶段 distinct 优化 |
+| 外连接、INTERSECT/EXCEPT、IN/EXISTS | 公共只有 InnerJoin，要求跨输入等值键；普通 `=` 对 NULL 的语义不足以表示集合中的 NULL 相等，外连接还涉及未匹配行与可空性扩宽 | 保留 InnerJoin 兼容，先讨论 Join 类型（outer/semi/anti）、NULL 安全等值与输出字段契约；明确 preserved side、广播合法性、Hash 共置及残余谓词执行位置。范围内第一步可做 left outer；集合去重复用现有聚合，不伪装为普通 inner join |
+| 无谓词的全局结果组合 | 当前 equi_join_keys/物理选择拒绝无键 Join；Q61/Q88/Q90 属此类，不是补条件就能解决 | 显式有界全局 scalar relation 组合或受控 Cartesian 契约，规定空关系和行数；复用现有 Gather/Stage，不新增 scheduler。不为绕过校验临时注入假键 |
+| 标量/关联子查询 | Query hasSubLinks、Plan initPlan、PARAM_EXEC 明确拒绝；0 行 NULL、>1 行错误、相关绑定和三值逻辑未表达 | 先讨论非相关 scalar 的基数/空值契约，以及 semi/anti/mark 的 NULL 行为，再扩相关参数。多引用物化和共享 producer 仍暂缓，不能借子查询顺手开放 |
+| GROUPING SETS、窗口 | 当前只含单分组集合；无 Window partition/order/frame 与 GROUPING mask 语义，相关门禁保留 | 讨论有界 Expand/grouping-id 和 Window 参数/计算域/codec；先只支持 99 条实际使用的函数与 frame。不能把任务内排序当全局窗口。继续沿既有分布规划/Stage/LocalPlan |
+
+这些是自有公共语义及兼容版本问题，不是改用 JVM 的理由。上述最小方案均保留现有 Attempt/generation、输出与恢复权威；本批未改公共 LocalPlan 编码、PG core、Task/RPC 或恢复格式。未测试混合版本；验证仍限定 macOS ARM64 单机多进程，不代表物理多机/性能/完整 Spark 兼容。
+
+公共契约定位：`include/cspark/protocol/local_plan.hpp` 的 LocalAggregate/LocalNodeKind，`src/protocol/local_plan_codec.cpp` 的 v1/v2 及聚合枚举上界，`src/master/planning/relational.cpp::select_relational_implementation` 的 partial 选择与 InnerJoin 等值键要求，`src/master/planning/bound_aggregation.cpp::append_aggregation` 的状态合并。Spark 固定源码的 ReplaceIntersectWithSemiJoin/ReplaceExceptWithAntiJoin 使用 EqualNullSafe，与当前普通 Compare/InnerJoin 的契约不同；不是 adapter 少识别一个 PG 标签。
+
+收尾验证修正：第一轮主完整回归 67/68（704.78 秒），唯一失败是新拒绝测试把 scale 写成 BIGINT，PG 先报函数绑定错误；改成 INTEGER 后 resident 复验又发现新 Describe 用例未限定 orders 的 schema，在前面切换 search_path 后报 42P01。这两项均为测试错误，未修改业务 SQL/来源。随后源码复核确认 LOWER 必须统一 PG C 常量折叠与 Worker 计算，已将 Worker 收敛为 ASCII translate 并补常量/列一致用例；这属于运行制品变化，重新聚焦、冻结最终制品后再完整验收，不把此前 67 项当作新制品完整通过。前序日志和初始 360 项摘要均保留，后续结果另列。
+
+再次语义复核：PG `float.c::dround` 使用 rint（ties-to-even），不同于 NUMERIC ROUND 及 DuckDB 默认 std::round 的 ties-away。C 描述按实际 PG 签名区分，C++ common 的 round_even_expression 用已有 CASE、算术、比较和普通 ROUND 组合，shared GraphAdapter 在推导/实际适配共用，不新增公共表达式 kind/名称或 wire。新增 2.5 常量与 -2.5/1.5 列值组合证明边界。中间 `main-final-v2.log` 已中止（当时无测试失败），其 resident 子进程也明确中断并清理，不作为最终完整证据；修正后重建并聚焦，再冻结最后制品验收。
+
+### 最终制品验证与原始 99 条结果
+
+最终版本聚焦 3/3（107.58 秒；resident 106.81 秒）后冻结 360 项输入。主完整 CTest **68/68（754.89 秒）**，其中 resident 103.02 秒；独立 frontend-only 最终 **1/1（0.35 秒）**。metadata 沿用本批相同未变独立制品的 **2/2（0.87 秒）**；该服务及其来源未再修改/重建，不重复运行。主详细日志 `runs/operator-completion-validation/main-final-v3-details.log`，冻结清单 `validated-inputs-v3.json`；前序失败/中止日志保留，不冒充通过或环境故障。完整原始 99 条结果见下段。
+
+完整[原始 99 条报告](../../runs/operator-completion-tpcds-final/report.json)：**32/99 精确一致**（30 ordered_equal、2 bag_equal），32 条编译接受并执行成功，67 条编译拒绝，0 条结果不一致；oracle 99/99，来源 24/24。相对前序 30/99 仅新增 **Q85/Q99**，无回退，最初 18 条全部保留。SQL SHA、来源映射、数据 manifest 和原始 baseline runner 摘要完全不变。Q99 返回 6 行；Q85 在 SF=0.01 为空，不能仅据此证明非空复杂 Join 正确性。原始查询尚未因 DISTINCT/UNION DISTINCT 单独新增通过，它们由上述非空组合断言验证；Q54 仍被表达式子查询遮住，Q78 现在首先拒绝外连接。
+
+最终真实 PG [17 组 Statement/Portal 描述证据](../../runs/pg-resident-uum2inoa/converter-schema.json)覆盖 ROUND 的 DECIMAL typmod 与 DOUBLE、LOWER、DISTINCT/UNION DISTINCT 类型；同次 resident 的非空断言验证 C LOWER（含非 ASCII 保持）、DOUBLE ties-to-even、NUMERIC ROUND 的值与结果 scale、NULL、动态 DOUBLE scale、去重/排序/LIMIT、聚合后去重。原始 Q19/Q71/Q96 的非空 fixture 与既有权限/取消/恢复仍通过。未为本批每个新组合单独注入崩溃；已有恢复矩阵通过，不外推为所有组合或物理多机证明。
+
+[汇总](../../runs/operator-completion-validation/summary.json)、[最终主日志](../../runs/operator-completion-validation/main-final-v3.log)、[冻结 360 项清单](../../runs/operator-completion-validation/validated-inputs-v3.json)、[当前缺口](../../runs/operator-completion-tpcds-final/gap-analysis.json)保留。最终制品摘要在完整回归及 99 条之后复核一致，181 个文档目标预检及模块边界通过；仅文档收尾不再跑引擎。首批实现已完成并验收，持续补齐目标未完成；下一批完整组聚合方案已按既定核心契约政策提交讨论，未提前实现。按本批完整转换功能边界本地提交，不推送。

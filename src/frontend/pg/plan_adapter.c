@@ -113,6 +113,11 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         }
     }
     if(IsA(node,CaseTestExpr)){if(!context->case_argument)cspark_pg_unsupported("CASE test without argument");return owned_expr(context->case_argument,owner,context,depth+1);}
+    /* PG strips an unused result collation in a binary-compatible relabel
+     * (e.g. text equality). Validate its actual input instead of interpreting
+     * InvalidOid as a request for a different collation. */
+    if(IsA(node,RelabelType) && exprType(node)==TEXTOID && !OidIsValid(exprCollation(node)) && exprType((Node *)((RelabelType *)node)->arg)==TEXTOID)
+        return owned_expr((Node *)((RelabelType *)node)->arg,owner,context,depth+1);
     out=palloc0(sizeof(*out));out->type=owned_type(exprType(node));
     if(exprType(node)==TEXTOID && !lc_collate_is_c(exprCollation(node)))cspark_pg_unsupported("text requires C collation");
     if(IsA(node,Var)){
@@ -182,7 +187,8 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         FuncExpr *f=(FuncExpr *)node;
         char *name=get_func_name(f->funcid);
         if(name && get_func_namespace(f->funcid)==PG_CATALOG_NAMESPACE && f->funcformat==COERCE_EXPLICIT_CALL &&
-            (!strcmp(name,"substring") || !strcmp(name,"concat"))){
+            (!strcmp(name,"substring") || !strcmp(name,"concat") || !strcmp(name,"lower") || !strcmp(name,"round"))){
+            if(!strcmp(name,"lower") && !lc_ctype_is_c(f->inputcollid))cspark_pg_unsupported("LOWER requires C character classification");
             if(f->funcvariadic)cspark_pg_unsupported("variadic array function unsupported");
             List *args=NIL;ListCell *cell;
             foreach(cell,f->args){Node *arg=lfirst(cell);
@@ -193,7 +199,7 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
                 }
                 args=lappend(args,arg);
             }
-            out->kind=CSPARK_PG_SCALAR;out->value=name;children(out,args,owner,context,depth);return out;
+            out->kind=CSPARK_PG_SCALAR;out->value=(!strcmp(name,"round") && f->funcresulttype==FLOAT8OID && list_length(args)==1)?"round_even":name;children(out,args,owner,context,depth);return out;
         }
         if(!f->args)cspark_pg_unsupported("function call without cast argument unsupported");
         Oid source=exprType(linitial(f->args));int32 typmod=exprTypmod(node);
@@ -445,6 +451,19 @@ static Node *normalize_numeric(Node *node,void *opaque) {
         }
     }else if(IsA(result,FuncExpr)){
         FuncExpr *f=(FuncExpr *)result,*old=(FuncExpr *)node;
+        /* ROUND(NUMERIC, INTEGER) has no PG DOUBLE overload. Keep its PG
+         * signature valid when adopted division/AVG typing yields DOUBLE;
+         * the existing NUMERIC_WIDEN descriptor removes this frontend-only
+         * coercion when the owned converter infers the actual result. */
+        if(f->funcformat==COERCE_EXPLICIT_CALL && get_func_namespace(f->funcid)==PG_CATALOG_NAMESPACE && !strcmp(get_func_name(f->funcid),"round")){
+            ListCell *before;
+            forboth(cell,f->args,before,old->args){Node *arg=lfirst(cell),*original=lfirst(before);
+                if(exprType(arg)!=exprType(original)){
+                    Node *mapped=coerce_to_target_type(pstate,arg,exprType(arg),exprType(original),exprTypmod(original),COERCION_EXPLICIT,COERCE_IMPLICIT_CAST,-1);
+                    if(!mapped)cspark_pg_unsupported("cannot preserve ROUND frontend signature");lfirst(cell)=mapped;
+                }
+            }
+        }
         /* Re-resolve a real cast when semantic conversion changes its input;
          * never keep the old cast function with an incompatible argument. */
         if(f->funcformat!=COERCE_EXPLICIT_CALL && f->args && exprType(linitial(f->args))!=exprType(linitial(old->args))){
@@ -475,9 +494,10 @@ static List *union_targets(Node *node,Query *query,int depth) {
         return outputs;
     }
     if(!IsA(node,SetOperationStmt))cspark_pg_unsupported("invalid set operation");set=(SetOperationStmt *)node;
-    if(set->op!=SETOP_UNION || !set->all || set->groupClauses)cspark_pg_unsupported("only UNION ALL set operations are supported");
+    if(set->op!=SETOP_UNION || (set->all && set->groupClauses))cspark_pg_unsupported("only UNION set operations are supported");
     left=union_targets(set->larg,query,depth+1);right=union_targets(set->rarg,query,depth+1);
     if(!left || list_length(left)!=list_length(right))cspark_pg_unsupported("UNION ALL branch width");
+    if(!set->all && list_length(set->groupClauses)!=list_length(left))cspark_pg_unsupported("UNION distinct key width");
     set->colTypes=NIL;set->colTypmods=NIL;set->colCollations=NIL;
     forboth(lc,left,rc,right) {
         TargetEntry *l=lfirst(lc),*r=lfirst(rc);CsparkPgField a={0},b={0},common={0};CsparkPgError error;Oid oid,collation=InvalidOid;int32 tm=-1;
@@ -487,6 +507,9 @@ static List *union_targets(Node *node,Query *query,int depth) {
         if(!cspark_pg_union_type(&a,&b,&common,&error))cspark_pg_abi_error(&error);
         oid=cspark_pg_output_type(common.type);if(common.type==1)tm=((common.precision<<16)|common.scale)+VARHDRSZ;
         if(common.type==3)collation=C_COLLATION_OID;
+        if(!set->all){SortGroupClause *key=list_nth(set->groupClauses,list_length(outputs));Oid lt,eq;
+            get_sort_group_operators(oid,true,true,false,&lt,&eq,NULL,&key->hashable);key->eqop=eq;key->sortop=lt;
+        }
         set->colTypes=lappend_oid(set->colTypes,oid);set->colTypmods=lappend_int(set->colTypmods,tm);set->colCollations=lappend_oid(set->colCollations,collation);
         outputs=lappend(outputs,makeTargetEntry((Expr *)makeNullConst(oid,tm,collation),list_length(outputs)+1,l->resname,false));
     }
@@ -529,7 +552,7 @@ void cspark_pg_convert_query(ParseState *pstate,Query *query) {
         if(!mapped)cspark_pg_unsupported("converter cannot map public result type to PG");target->expr=(Expr *)mapped;
     }
     /* Sort/group metadata must follow a changed result OID as well. */
-    {List *clauses=list_concat(list_copy(query->sortClause),list_copy(query->groupClause));ListCell *key_cell;
+    {List *clauses=list_concat(list_concat(list_copy(query->sortClause),list_copy(query->groupClause)),list_copy(query->distinctClause));ListCell *key_cell;
         foreach(key_cell,clauses){SortGroupClause *key=lfirst(key_cell);TargetEntry *target=NULL;bool descending=false;Oid lt,eq,gt;
             foreach(cell,query->targetList){TargetEntry *entry=lfirst(cell);if(entry->ressortgroupref==key->tleSortGroupRef){target=entry;break;}}
             if(!target)cspark_pg_unsupported("missing converted sort/group target");
@@ -556,7 +579,7 @@ static void validate_from(Node *node,PlanContext *context) {
 static void validate_scope(QueryScope *scope,PlanContext *context) {
     Query *q=scope->query;ListCell *cell;QueryScope *saved=context->scope;
     if(q->commandType!=CMD_SELECT || q->hasSubLinks || q->hasModifyingCTE || q->cteList ||
-       q->groupingSets || q->distinctClause || q->windowClause || q->rowMarks || q->resultRelation)
+       q->groupingSets || q->hasDistinctOn || q->windowClause || q->rowMarks || q->resultRelation)
         cspark_pg_unsupported("unsupported business query scope");
     ExecCheckPermissions(q->rtable,q->rteperminfos,true);context->scope=scope;
     foreach(cell,q->rtable){RangeTblEntry *r=lfirst(cell);
@@ -576,7 +599,7 @@ PlannedStmt *cspark_pg_plan_business(Query *q,const char *text,int options,Param
     }
     if(q->commandType==CMD_INSERT)return plan_insert(q,text,options,params,old_planner);
     if(q->commandType!=CMD_SELECT || q->hasSubLinks || q->hasModifyingCTE || q->cteList || q->groupingSets ||
-        q->distinctClause || q->windowClause ||
+        q->hasDistinctOn || q->windowClause ||
         q->rowMarks || q->resultRelation || list_length(q->rtable)>256)cspark_pg_unsupported("unsupported business query shape");
     if(XactIsoLevel!=XACT_READ_COMMITTED)cspark_pg_unsupported("business reads currently use statement-scoped fixed contexts at READ COMMITTED only");
     if(IsTransactionBlock() && !XactReadOnly)ereport(ERROR,(errcode(ERRCODE_READ_ONLY_SQL_TRANSACTION),errmsg("cspark business queries require autocommit or BEGIN READ ONLY; PG local transactions do not enlist business data")));
@@ -749,6 +772,24 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
         for(i=0;i<op.groups;++i){TargetEntry *key;if(agg->grpColIdx[i]<1 || agg->grpColIdx[i]>list_length(child->targetlist))cspark_pg_unsupported("invalid grouping slot");
             CsparkPgExpr *group=palloc0(sizeof(*group));key=list_nth(child->targetlist,agg->grpColIdx[i]-1);
             group->kind=CSPARK_PG_CHILD_COLUMN;group->type=owned_type(exprType((Node *)key->expr));group->slot=agg->grpColIdx[i];groups[i]=group;}
+    }else if(IsA(plan,Unique)) {
+        Unique *unique=(Unique *)plan;const CsparkPgExpr **groups;
+        if(unique->numCols<1 || unique->numCols>10000 || op.children!=1 || plan->qual)cspark_pg_unsupported("unsupported distinct operator");
+        op.kind=CSPARK_PG_OP_AGGREGATE;op.groups=unique->numCols;groups=palloc0(sizeof(*groups)*op.groups);op.group=groups;
+        for(uint32 i=0;i<op.groups;++i)groups[i]=child_slot(outerPlan(plan),unique->uniqColIdx[i]);
+        /* PG carries discarded GROUP BY keys as resjunk through Unique.
+         * They are not DISTINCT keys and have no defined value after dedup.
+         * Preserve their positional slots as typed NULLs, never enlarge the
+         * grouping domain via the generic aggregate's FD-column retention. */
+        {ListCell *cell;uint32 position=0;
+            foreach(cell,plan->targetlist){TargetEntry *target=lfirst(cell);bool key=false;
+                for(uint32 j=0;j<op.groups;++j)if(target->resno==unique->uniqColIdx[j])key=true;
+                if(target->resjunk && !key)((CsparkPgOutput *)op.target)[position].expression=owned_expr((Node *)makeNullConst(exprType((Node *)target->expr),exprTypmod((Node *)target->expr),exprCollation((Node *)target->expr)),NULL,context,0);
+                ++position;
+            }
+        }
+        /* Unique's PG input order is an implementation detail. The owned
+         * grouping operation makes no output-order promise. */
     }else if(IsA(plan,Sort)) {
         Sort *sort=(Sort *)plan;CsparkPgOrder *keys=palloc0(sizeof(*keys)*sort->numCols);
         /* Record the property rather than retaining PG implementation sorts.
@@ -772,7 +813,7 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
         uint32 id=graph_append(build,&op);SubgraphResult result={id,0,NULL};
         if(IsA(plan,Sort)){result.orders=op.orders;result.order=(CsparkPgOrder *)op.order;}
         else if(IsA(plan,Limit)){result.orders=left.orders;result.order=left.order;}
-        else if(!IsA(plan,HashJoin) && (!IsA(plan,Agg) || ((Agg *)plan)->aggstrategy==AGG_SORTED))result=output_order(plan,left,id);
+        else if(!IsA(plan,HashJoin) && !IsA(plan,Unique) && (!IsA(plan,Agg) || ((Agg *)plan)->aggstrategy==AGG_SORTED))result=output_order(plan,left,id);
         return result;
     }
 }

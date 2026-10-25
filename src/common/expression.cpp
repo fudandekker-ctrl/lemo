@@ -144,6 +144,7 @@ std::string expression_sql(const Expression &e) {
             for(size_t i=1;i<e->children.size();++i){if(i>1)result+=",";result+=expression_sql(e->children[i]);}return result+"))";
         }
         if(e->name=="like" || e->name=="not_like")return "("+expression_sql(e->children.at(0))+(e->name=="like"?" LIKE ":" NOT LIKE ")+expression_sql(e->children.at(1))+" ESCAPE "+(e->children.size()==3?expression_sql(e->children[2]):"'\\'")+")";
+        if(e->name=="lower")return "translate("+expression_sql(e->children[0])+",'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')";
         if(e->name=="substring"){
             auto value=expression_sql(e->children[0]),start=expression_sql(e->children[1]);
             auto position="CASE WHEN "+start+">=1 THEN "+start+" ELSE 1 END";
@@ -152,7 +153,7 @@ std::string expression_sql(const Expression &e) {
             return "CASE WHEN "+value+" IS NULL OR "+start+" IS NULL OR "+length+" IS NULL THEN NULL WHEN "+length+"<0 THEN error('negative substring length not allowed') ELSE substring("+value+","+position+",greatest(CASE WHEN "+start+">=1 THEN "+length+" ELSE "+length+"+"+start+"-1 END,0)) END";
         }
         std::string result=e->name+"(";
-        for(size_t i=0;i<e->children.size();++i){if(i)result+=",";result+=expression_sql(e->children[i]);}return result+")";
+        for(size_t i=0;i<e->children.size();++i){if(i)result+=",";result+=expression_sql(e->children[i]);}return e->name=="round" ? "CAST("+result+") AS "+type_sql(e->type)+")" : result+")";
     }
     case ExpressionKind::Coalesce: {
         std::string result = "COALESCE(";
@@ -241,6 +242,7 @@ Expression case_expression(std::vector<Expression> children) {
 namespace cspark {
 ScalarContract scalar_contract(const std::string &name) {
     static const ScalarContract contracts[]{
+        {"lower","translate",1,1,ScalarFamily::TextCase,false}, {"round","round",1,2,ScalarFamily::Round,true},
         {"not","",1,1,ScalarFamily::BooleanNot,false}, {"in","",2,10000,ScalarFamily::Membership,false}, {"not_in","",2,10000,ScalarFamily::Membership,false},
         {"substring","substring",2,3,ScalarFamily::Substring,true}, {"concat","concat",1,10000,ScalarFamily::TextConcat,false},
         {"like","like_escape",2,3,ScalarFamily::TextPredicate,true}, {"not_like","not_like_escape",2,3,ScalarFamily::TextPredicate,true}};
@@ -256,13 +258,36 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
     else if(contract.family==ScalarFamily::Membership){
         auto common=args[0]->type;for(size_t i=1;i<args.size();++i)common=common_numeric_type(common,args[i]->type);
         for(auto &arg:args)arg=cast_expression(arg,common);
+    }else if(contract.family==ScalarFamily::Round){
+        require(numeric(args[0]->type),"ROUND requires numeric input");result=args[0]->type;
+        if(args.size()==2){require(args[1]->type.kind==TypeKind::Integer || args[1]->type.kind==TypeKind::BigInt,"ROUND scale requires integer");args[1]=cast_expression(args[1],{TypeKind::Integer});}
+        if(result.kind==TypeKind::Decimal){
+            int64_t scale=0;
+            if(args.size()==2){auto precision=args[1];while(precision->kind==ExpressionKind::Cast)precision=precision->children[0];
+                require(precision->kind==ExpressionKind::Integer,"DECIMAL ROUND scale must be a non-NULL integer literal");scale=precision->integer;
+                require(scale>=INT32_MIN && scale<=INT32_MAX,"ROUND scale out of INTEGER range");}
+            result.scale=static_cast<uint32_t>(std::min<int64_t>(result.scale,std::max<int64_t>(0,scale)));
+        }
     }else if(contract.family==ScalarFamily::Substring){
         result={TypeKind::Varchar};require(args[0]->type==result,"SUBSTRING requires text");
         for(size_t i=1;i<args.size();++i){require(args[i]->type.kind==TypeKind::Integer || args[i]->type.kind==TypeKind::BigInt,"SUBSTRING index requires integer");args[i]=cast_expression(args[i],{TypeKind::BigInt});}
     }else{
         for(const auto &arg:args)require(arg->type==DataType{TypeKind::Varchar},"string scalar requires text arguments");
+        if(contract.family==ScalarFamily::TextCase)result={TypeKind::Varchar};
         if(contract.family==ScalarFamily::TextConcat){result={TypeKind::Varchar};nullable=false;}
     }
     return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Scalar,result,nullable,0,0,{},name,0,std::move(args)});
+}
+// Express ties-to-even using existing typed operations. PG FLOAT8 round
+// uses rint, unlike NUMERIC round and DuckDB's default round (ties away).
+Expression round_even_expression(Expression argument) {
+    require(argument && argument->type==DataType{TypeKind::Double},"round-even requires DOUBLE");
+    auto rounded=scalar_expression("round",{argument});
+    auto half=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DoubleLiteral,{TypeKind::Double},false,0,0,{},"0.5",0,{}});
+    auto difference=arithmetic_expression(ExpressionKind::Subtract,argument,rounded);
+    auto reverse=arithmetic_expression(ExpressionKind::Subtract,rounded,argument);
+    auto tie=boolean_expression(ExpressionKind::Or,{comparison_expression("=",difference,half),comparison_expression("=",reverse,half)});
+    auto even=arithmetic_expression(ExpressionKind::Multiply,scalar_expression("round",{arithmetic_expression(ExpressionKind::Divide,argument,integer_expression(2))}),integer_expression(2));
+    return case_expression({tie,even,rounded});
 }
 } // namespace cspark
