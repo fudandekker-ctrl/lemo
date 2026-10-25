@@ -151,6 +151,7 @@ std::string expression_sql(const Expression &e) {
             if(key=="year" || key=="isoyear")value="CASE WHEN "+value+"<=0 THEN "+value+"-1 ELSE "+value+" END";
             return "CASE WHEN "+field+" IS NULL OR "+date+" IS NULL THEN CAST(NULL AS INTEGER) WHEN NOT isfinite("+date+") THEN CAST(error('date extraction requires finite DATE') AS INTEGER) ELSE CAST("+value+" AS INTEGER) END";
         }
+        if(e->name=="distinct_from")return "("+expression_sql(e->children[0])+" IS DISTINCT FROM "+expression_sql(e->children[1])+")";
         if(e->name=="not")return "(NOT "+expression_sql(e->children.at(0))+")";
         if(e->name=="in" || e->name=="not_in"){
             std::string result="("+expression_sql(e->children.at(0))+(e->name=="in"?" IN (":" NOT IN (");
@@ -265,6 +266,7 @@ Expression case_expression(std::vector<Expression> children) {
 namespace cspark {
 ScalarContract scalar_contract(const std::string &name) {
     static const ScalarContract contracts[]{
+        {"distinct_from","",2,2,ScalarFamily::NullSafeEquality,false,26},
         {"date_extract","date_part",2,2,ScalarFamily::DateExtract,true,25},
         {"abs","abs",1,1,ScalarFamily::Absolute,true,8}, {"lower","translate",1,1,ScalarFamily::TextCase,false}, {"round","round",1,2,ScalarFamily::Round,true},
         {"floor","floor",1,1,ScalarFamily::NumericIntegral,false,20}, {"ceil","ceil",1,1,ScalarFamily::NumericIntegral,false,20},
@@ -293,7 +295,9 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
     require(args.size()>=contract.min_args && args.size()<=contract.max_args,"scalar function arity");
     bool nullable=false;for(const auto &arg:args){require(bool(arg),"missing scalar argument");nullable|=arg->nullable;}
     DataType result{TypeKind::Boolean};
-    if(contract.family==ScalarFamily::DateExtract){
+    if(contract.family==ScalarFamily::NullSafeEquality){
+        args=comparison_expression("=",args[0],args[1])->children;nullable=false;
+    }else if(contract.family==ScalarFamily::DateExtract){
         auto part=args[0];while(part->kind==ExpressionKind::Cast && part->type==DataType{TypeKind::Varchar} && part->children[0]->type==part->type)part=part->children[0];
         require(args[0]->type==DataType{TypeKind::Varchar} && (part->kind==ExpressionKind::TextLiteral || part->kind==ExpressionKind::Null),"date extraction field requires fixed text literal or NULL");
         require(args[1]->type==DataType{TypeKind::Date},"date extraction requires DATE");

@@ -1,6 +1,6 @@
 # PG、cspark 与 DuckDB 的类型和数值语义差异
 
-日期：2026-10-25。本文集中记录已观察到的差异、采用方向和待讨论事项；不宣称条目已修复。总体服务职责仍以 [标准设计](design/README.md) 为准，本文不建立另一套执行架构。
+日期：2026-10-26。本文集中记录已观察到的差异、采用方向和待讨论事项；不宣称条目已修复。总体服务职责仍以 [标准设计](design/README.md) 为准，本文不建立另一套执行架构。
 
 用户已确认：本轮补算术、CASE、必要 CAST 和 AVG 时采用 DuckDB 1.4.3 的计算结果类型规则，保持原始 SQL 和来源类型，不为通过 TPC-DS 改写输入。类型差异单独保留，后续独立讨论。涉及框架问题须先讨论。
 
@@ -177,3 +177,5 @@ VAR_SAMP/VAR_POP/STDDEV_POP与STDDEV_SAMP均将数值输入原生CAST DOUBLE，�
 PG EXTRACT 的九个整数DATE字段转自有date_extract，返回INTEGER/OID23，而PG原函数返回NUMERIC；对照Spark GetDateField整数类型，Describe在规划前已固定。week/isoyear为ISO，dow周日0、isodow周一1；Spark dayofweek周日1是不同接口。year/isoyear保留PG无公元0年语义，原生天文年≤0减1，不能按同名函数声称完整Spark年编号一致。
 
 字段及日期任一NULL返回NULL；非有限DATE明确失败，源类型与原始SQL比较标准不变。DuckDB原生date_part对infinity可NULL，本引擎不静默采用。字段仅固定字面及NULL，动态字段/epoch/亚秒/时间戳/interval未开放，DATE_PART(text,date)仅对pg_catalog精确重载映射到同一九字段提取，再返回DOUBLE/OID701；原始权限由Portal ABI2保留，避免经过TIMESTAMP。它仍沿用此处PG日期字段约定，不承诺Spark所有date_part字段。普通用户函数与通用日期CAST门禁不变。
+
+LocalPlan v26 NULL安全比较沿Spark EqualNullSafe/PG DISTINCT的NULL真值表；IS DISTINCT FROM是其取反，均返回非NULL BOOLEAN。非NULL比较沿既有数值公共域、文本/日期/浮点规则，不单独扩大类型或改变NaN语义。SQL行值/用户等号未开放；NULL安全Join当前右广播NestedLoop，不混同普通等值Join的NULL排除。

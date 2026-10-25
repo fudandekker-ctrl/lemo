@@ -647,3 +647,13 @@ PG Query增加原始OID List和捕获标记，各原始嵌套Query在归一化�
 受影响Ctest 6/6（8.32秒）：pg_adapter、bound_plan、frontend、native_plan、task_protocol、local_plan；213文件模块边界与差异检查通过。首轮DATE提取专项通过；扩充别名Describe/BC/参数/权限后，曾因测试中两个未命名date_part输出撞名触发现有重复输出名门禁，测试显式命名后重验；重复输出名支持仍为独立缺口，未在本切片改动字段身份体系。
 
 最终单机双Worker/3分区resident通过，证据 `runs/pg-resident-1twv6b5x/date-extract-acceptance.json`：原11条EXTRACT组合、DATE_PART九字段非空/NULL/重复日期、DOUBLE Describe、BC/ISO年、DATE预编译NULL参数、非有限零交付；普通及已准备撤权均42501/零行，授权恢复，EXTRACT撤权不误伤别名。原始99条未运行，历史默认78/99、延长Q88累计79不更新。动态字段、epoch、TIMESTAMP/interval、一般SQL UDF、共享计算继续未开放。
+
+
+<a id="null-safe-equality-v26"></a>
+### NULL安全比较 LocalPlan v26（2026-10-26）
+
+基线699f213。固定Spark commit29434ea766b0fc3c3bf6eaadb43a8f931133649e [EqualNullSafe](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/predicates.scala)及PG17.4 execExprInterp.c EEOP_DISTINCT：两NULL相同，单NULL不同，其他使用普通相等；结果不为NULL。PG DistinctExpr精确内置等号映射distinct_from标量，NOT沿已有表达式；normalize重新绑定子类型变化后仍保留DistinctExpr标签。ABI2捕获原始比较函数权限。共享比较推导沿现有DECIMAL精度/浮点公共域，不以DOUBLE代替精确数。
+
+Worker绑定原生BoundComparisonExpression/COMPARE_DISTINCT_FROM；两个参数各出现一次，没有CASE重复求值。ScalarContract要求v26，字段布局不变，旧版本/错误nullable拒绝；master嵌套版本提升沿现有路径。NULL安全Join没有被普通等值Join错误接管，当前走右广播NestedLoop；不是Spark NULL安全HashJoin键优化的完成证据。
+
+最终受影响8/8（62.82秒）通过：worker_local_plan、pg_adapter、typed_execution、bound_plan、frontend、native_plan、task_protocol、local_plan。Worker原生12行真值表含重复、协议roundtrip/v25拒绝/错误nullable门禁通过；真实单机双Worker/3分区专项 `runs/pg-resident-rsxiz4cw/null-safe-equality-acceptance.json` 12条组合、NULL参数、INTEGER溢出与MOD零除零交付、原始等号普通/缓存撤权均通过。首轮12条组合及参数通过后，原本用于错误验证的DOUBLE除零未报错；独立确认当前采用DOUBLE返回Infinity，该断言无效，改为明确的INTEGER溢出与MOD零除，不改执行语义。模块边界213文件、Python语法及差异预检通过。未跑重型全仓或原始99，原SQL/来源类型/比较标准、共享计算边界不变。

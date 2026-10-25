@@ -29,6 +29,15 @@ int main() {
         require(validate_local_plan(plan) == std::vector<uint32_t>({10,20,30,40}), "topological order");
         auto encoded = encode_local_plan(plan);
         require(encode_local_plan(decode_local_plan(encoded)) == encoded, "multi-input/output codec roundtrip");
+        {
+            auto value=scalar_expression("distinct_from",{column(0,schema[0]),column(1,schema[0])});
+            require(value->type==DataType{TypeKind::Boolean} && !value->nullable,"NULL-safe equality must be non-nullable");
+            auto typed=plan;typed.version=26;typed.nodes[2].predicate=value;
+            auto wire=encode_local_plan(typed);require(encode_local_plan(decode_local_plan(wire))==wire,"NULL-safe equality wire");
+            typed.version=25;bool bad=false;try{validate_local_plan(typed);}catch(const std::exception &){bad=true;}require(bad,"old plan accepted NULL-safe equality");
+            auto malformed=std::make_shared<BoundExpression>(*value);malformed->nullable=true;typed.version=26;typed.nodes[2].predicate=malformed;
+            bad=false;try{validate_local_plan(typed);}catch(const std::exception &){bad=true;}require(bad,"nullable NULL-safe equality admitted");
+        }
         auto rejects = [&](const std::function<void(LocalPlan &)> &change) {
             auto invalid = plan; change(invalid); bool rejected = false;
             try { validate_local_plan(invalid); } catch (const std::invalid_argument &) { rejected = true; }

@@ -77,3 +77,5 @@ Do not commit credentials or generated query data. Keep DuckDB version and check
 当前前端权限增量：PG Portal ABI 2在Query/PlannedStmt保留转换前函数OID，各层原始Query先捕获、每Portal启动重检EXECUTE，涵盖普通/已准备、嵌套、INSERT SELECT及DECLARE CURSOR。该元数据不进入C++计划，LocalPlan仍v25。当前独立依赖`.deps/pg-function-acl`，旧ABI1安装/部署保留，升级需新目录；console/bootstrap/module均按ABI2校验。函数/游标与前端13项范围验证见最新记录，不宣称审计插件或混合ABI兼容。
 
 当前日期别名增量：pg_catalog.date_part(text,date)按九个固定字段映射到现有v25 DATE提取后返回DOUBLE/OID701；ABI2保留原函数EXECUTE权限。未开放TIMESTAMP、动态字段或一般SQL UDF内联。
+
+当前比较增量：LocalPlan v26支持IS DISTINCT FROM / IS NOT DISTINCT FROM，BOOLEAN NOT NULL；沿原Scalar及DuckDB原生比较，原始等号函数权限保持。NULL安全Join暂沿右广播NestedLoop，不宣称NULL安全HashJoin键优化。

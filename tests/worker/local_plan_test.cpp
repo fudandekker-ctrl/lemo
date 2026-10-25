@@ -379,6 +379,21 @@ int main() {
             const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
             require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"native DATE field/ISO week/NULL/duplicate mismatch");
         }
+        {
+            const auto source=directory/"null-safe.parquet",output=directory/"null-safe-output.parquet";
+            executor.query("COPY (SELECT a.v::INTEGER AS a,b.v::INTEGER AS b FROM (VALUES (NULL),(1),(2),(1)) a(v) CROSS JOIN (VALUES (NULL),(1),(2)) b(v)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+            const Schema schema{{1,"a",{TypeKind::Integer},true},{2,"b",{TypeKind::Integer},true}};
+            LocalPlan plan;plan.version=26;plan.inputs={{1,schema}};
+            LocalPlanNode input;input.id=1;input.input_port=1;input.schema=schema;
+            LocalPlanNode project;project.id=2;project.kind=LocalNodeKind::Project;project.children={1};
+            auto distinct=scalar_expression("distinct_from",{column(0,schema[0]),column(0,schema[1])});
+            project.expressions={distinct,scalar_expression("not",{distinct})};project.schema={{1,"different",{TypeKind::Boolean},false},{2,"same",{TypeKind::Boolean},false}};
+            plan.nodes={input,project};plan.outputs={{0,2,true}};plan=decode_local_plan(encode_local_plan(plan));
+            ParquetOutputWriter writer(executor,project.schema,{output});execute_local_output(plan,{{1,{source.string()},false}},0,executor,directory,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+            auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+            auto expected="SELECT a IS DISTINCT FROM b,a IS NOT DISTINCT FROM b FROM read_parquet("+sql_string(source.string())+")";
+            require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"NULL-safe truth table/duplicates mismatch");
+        }
         writer_contract(executor, directory);
         reader_contract(directory);
         {

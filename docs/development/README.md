@@ -1,6 +1,6 @@
 # 开发进展
 
-更新日期：2026-10-25。原始 TPC-DS 续批从 `fdc9b32` 推进至验收运行时代码 `dc410a4`，按五个完整功能边界本地提交，未推送；后续能力增量见本页末。架构仍为 PG → adapter → C++ 关系优化/分布式规划与执行/AQE → Worker/DuckDB；未更换职责、调度或 SQL/来源类型。标准设计是目标与契约，以下为当前实现和实际验证。
+更新日期：2026-10-26。原始 TPC-DS 续批从 `fdc9b32` 推进至验收运行时代码 `dc410a4`，按五个完整功能边界本地提交，未推送；后续能力增量见本页末。架构仍为 PG → adapter → C++ 关系优化/分布式规划与执行/AQE → Worker/DuckDB；未更换职责、调度或 SQL/来源类型。标准设计是目标与契约，以下为当前实现和实际验证。
 
 **最终原始验收：默认20秒，78/99精确一致（起点52/99，新增26、回退0），79条接受、20条边界拒绝，mismatch 0；唯一超时Q88。** 同制品Q88单独延长至180秒后68.53秒bag_equal，累计79条正确；默认条件仍为78/99。完整99条只运行一次；没有重型全仓CTest结论。[原始报告](../../runs/tpcds-continuation-final/report.json)、[汇总](../../runs/tpcds-continuation-validation/summary.json)、[Q88延长报告](../../runs/tpcds-continuation-q88-extended/report.json)、[本轮交付](../work-items/architecture-evolution.md#tpcds-continuation)。
 
@@ -132,3 +132,5 @@ LocalPlan v25 DATE九字段EXTRACT已完成：固定字段/字面NULL、INTEGER 
 PG Portal ABI 2原始函数EXECUTE权限已闭环：普通/已准备28次撤权零行42501、4组实现函数不误伤、嵌套/CTE/Query序列化/游标通过；受影响前端13/13累计验证，最终完整resident193.65秒，见[记录](../work-items/architecture-evolution.md#function-acl-portal-v2)。PG/模块/部署/console需ABI2匹配，新依赖为`.deps/pg-function-acl`，旧ABI1安装保留；LocalPlan仍v25，原始99未跑。
 
 DATE_PART(text,date)已映射到现有v25九字段提取并保持DOUBLE/OID701；仅精确pg_catalog内置重载，沿ABI2保留原函数权限，未开放一般SQL UDF或TIMESTAMP。验证见[记录](../work-items/architecture-evolution.md#date-part-alias)。前文DATE_PART拒绝为v25初次交付时状态。
+
+LocalPlan v26 NULL安全比较接入：IS DISTINCT FROM / IS NOT DISTINCT FROM返回BOOLEAN NOT NULL，复用现有Scalar/原生比较与ABI2函数权限；验收见[记录](../work-items/architecture-evolution.md#null-safe-equality-v26)。NULL安全Join沿右广播NestedLoop，尚未新增HashJoin键改写。

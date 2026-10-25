@@ -272,3 +272,8 @@ LocalNodeKind追加28=LocalTopK，Partition作用域，v23及以前拒绝；沿�
 ### LocalPlan v25 DATE 字段
 
 新增ScalarContract date_extract（native date_part），两参数：固定VARCHAR文字或字面NULL、DATE；支持year/month/day/quarter/doy/dow/isodow/week/isoyear，结果nullable INTEGER，NULL性由参数传播。v24及以前拒绝，包括嵌套标量。保持原Scalar字段布局；非有限DATE为可失败求值，requires_acceptance=true。master新片段保留v25，Task/SavedPlan沿既有codec，无新函数OID或SQL文本进入协议。
+
+
+### LocalPlan v26 NULL安全比较
+
+新增白名单ScalarContract distinct_from，2参数，沿既有比较公共类型规则显式转换；结果BOOLEAN、nullable=false。v25及以前拒绝该标量，包括嵌套表达式。沿原Scalar wire字段，不更改节点枚举和Task/SavedPlan封装。Worker绑定原生COMPARE_DISTINCT_FROM；NOT组合表达IS NOT DISTINCT FROM。校验拒绝错误arity/type/nullability，普通Compare的NULL传播不变。

@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -255,6 +255,43 @@ def main():
                 query('DROP VIEW public.acl_snapshot')
             (root/(args.case+'-acceptance.json')).write_text(json.dumps({'checks':evidence,'implementation_only_checks':proxy_checks,'query_serialization_checked':args.case=='builtin-permissions','workers':[worker_endpoint,peer_endpoint],'partitions':3,'probe_only':args.case.endswith('probe')},indent=2)+'\n')
             print(('RECORDED ' if args.case.endswith('probe') else 'PASS ')+args.case+' original/cached function execution privilege checks',flush=True)
+            return
+        if args.case=='null-safe-equality':
+            equality_queries=[
+                "SELECT id,label IS DISTINCT FROM label AS d,label IS NOT DISTINCT FROM NULL AS n,label IS DISTINCT FROM 'x' AS x FROM business.items ORDER BY id",
+                'SELECT id FROM business.items WHERE active IS NOT DISTINCT FROM NULL ORDER BY id',
+                'SELECT active IS DISTINCT FROM NULL AS k,COUNT(*) AS n,COUNT(DISTINCT label IS DISTINCT FROM NULL) AS d FROM business.items GROUP BY active IS DISTINCT FROM NULL ORDER BY k',
+                'SELECT active IS NOT DISTINCT FROM NULL AS k,COUNT(*) AS n,GROUPING(active IS NOT DISTINCT FROM NULL) AS g FROM business.items GROUP BY ROLLUP(active IS NOT DISTINCT FROM NULL) ORDER BY g,k',
+                'SELECT DISTINCT label IS NOT DISTINCT FROM NULL AS n FROM business.items ORDER BY n DESC LIMIT 1',
+                'SELECT a.id AS a,b.id AS b FROM business.items a JOIN business.items b ON a.active IS NOT DISTINCT FROM b.active WHERE a.id<6 AND b.id<6 ORDER BY a.id,b.id',
+                'SELECT a.id AS a,b.id AS b FROM business.items a LEFT JOIN business.items b ON a.label IS NOT DISTINCT FROM b.label AND b.id<3 WHERE a.id<6 ORDER BY a.id,b.id NULLS FIRST',
+                'SELECT id,COUNT(label IS DISTINCT FROM NULL) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS n FROM business.items ORDER BY id',
+                'SELECT id FROM business.items ORDER BY label IS DISTINCT FROM NULL,id DESC LIMIT 8 OFFSET 2',
+                'SELECT id,day IS NOT DISTINCT FROM day AS d FROM business.date_values ORDER BY id',
+                'SELECT id,price IS DISTINCT FROM NULL AS d,price IS NOT DISTINCT FROM price AS same FROM business.money ORDER BY id',
+                'SELECT id,id/2 IS DISTINCT FROM id AS d FROM business.items WHERE id<7 ORDER BY id',
+            ]
+            for sql in equality_queries:
+                oracle=sql.replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money').replace('business.date_values','date_values')
+                expected=[[None if v is None else ('t' if v else 'f') if isinstance(v,bool) else str(v) for v in row] for row in db.execute(oracle).fetchall()]
+                actual=query(sql);assert actual==expected,(sql,actual,expected)
+            query('PREPARE null_safe(integer) AS SELECT id,id IS NOT DISTINCT FROM $1 AS same FROM business.items WHERE id<4 ORDER BY id')
+            for value in ['NULL','2']:
+                actual=query('EXECUTE null_safe('+value+')')
+                assert actual==[[str(i),'t' if str(i)==value else 'f'] for i in range(4)],(value,actual)
+            query('DEALLOCATE null_safe')
+            for failure in ['id+2147483647','mod(1,id-id)']:
+                rows,errors,_,_=client.query('SELECT id FROM business.items WHERE NULL::INTEGER IS DISTINCT FROM '+failure)
+                assert errors and not rows,(failure,rows,errors)
+            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
+            query('SET ROLE cspark_reader');query('PREPARE distinct_acl AS SELECT id IS DISTINCT FROM 2 AS d FROM business.items WHERE id=1');query('RESET ROLE')
+            query('REVOKE EXECUTE ON FUNCTION pg_catalog.int4eq(integer,integer) FROM PUBLIC');query('SET ROLE cspark_reader')
+            for denied in ['SELECT id IS DISTINCT FROM 2 FROM business.items','EXECUTE distinct_acl']:
+                rows,errors,_,_=client.query(denied);assert not rows and errors and errors[0]['C']=='42501',(denied,rows,errors)
+            query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.int4eq(integer,integer) TO PUBLIC');query('SET ROLE cspark_reader')
+            assert query('EXECUTE distinct_acl')==[['t']];query('DEALLOCATE distinct_acl');query('RESET ROLE')
+            (root/'null-safe-equality-acceptance.json').write_text(json.dumps({'queries':equality_queries,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'null_parameter_checked':True,'error_zero_delivery':True,'function_acl_checked':True},indent=2)+'\n')
+            print('PASS NULL-safe equality, NULL/duplicates, combinations, parameters and function ACL',flush=True)
             return
         if args.case=='date-extract':
             parts=['year','month','day','quarter','doy','dow','isodow','week','isoyear']

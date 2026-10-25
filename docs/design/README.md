@@ -1,6 +1,6 @@
 # cspark 架构与模块边界
 
-更新日期：2026-10-25。本文是项目唯一的总体架构设计，取代此前总体设计和路线建议。服务职责、模块边界及成熟设计参考以本文为准。
+更新日期：2026-10-26。本文是项目唯一的总体架构设计，取代此前总体设计和路线建议。服务职责、模块边界及成熟设计参考以本文为准。
 
 本文定义目标设计，不代表相关能力已经实现。当前使用方式和协议见[文档索引](../README.md)，实现与验证见[交付索引](../work-items/README.md)。本文不直接授权源码改造，不冻结类名、协议字段、具体排期或测试命令；演进依赖只说明先决契约，实施者按用户授权范围分析具体切片。
 
@@ -1271,3 +1271,11 @@ ScalarContract最低LocalPlan v25，字段布局不变；既有adapter/master嵌
 原始身份必须跨数值重绑定保留：id/2在自有语义下采用DOUBLE，但原调用int4div的撤权仍有效；AVG/BOOL_AND等降低同理。不能只检查优化后或C++实现所使用的函数。Query/PlannedStmt自动生成copy/read/out/equal包含元数据，jumble忽略该字段，Portal ABI升2；扩展/部署校验ABI与补丁摘要。旧PG安装/部署保留，升级须用新依赖与新frontend目录，不原地覆盖。没有新执行器/调度链或LocalPlan版本变化。
 
 这是业务前端的编译前准入和每Portal重检：原声明权限保留，即便后来被常量折叠或死分支消去也不放开，沿现有优化前表达式准入边界；不宣称逐条复刻PG Executor对已消去表达式的检查时机。只检查查询声明入口，不冒充已迁移PG内部transition/final函数执行或object-access审计插件机制。一般UDF/动态库/CTE物化仍未开放。
+
+
+<a id="null-safe-equality-v26"></a>
+### NULL安全比较（LocalPlan v26，当前实现）
+
+固定Spark4.0.1 `expressions/predicates.scala` 的EqualNullSafe对两NULL返回true、单NULL返回false，否则使用正常相等比较，nullable=false；PG17.4 `execExprInterp.c` EEOP_DISTINCT使用相同NULL表后取反。PG语法IS DISTINCT FROM描述为自有distinct_from标量，IS NOT DISTINCT FROM沿NOT；只接受pg_catalog严格内置等号，保留ABI2原始等号函数权限。数值公共域沿既有comparison_expression的精确DECIMAL/浮点规则，其他类型必须相同，未开放结构体或自定义等号。
+
+ScalarContract最低v26；不新增表达式字段或关系节点，adapter/片段构造按现有嵌套标量提升版本，codec拒绝旧版本载入新表达式。结果BOOLEAN NOT NULL。Worker绑定DuckDB原生BoundComparisonExpression/COMPARE_DISTINCT_FROM，左右操作数各出现一次，避免CASE降低改变求值；子表达式错误仍沿原有requires_acceptance传播。SQL renderer仅兼容显示路径。普通等值Join识别不把此表达式误当排除NULL的等号；当前该Join组合走既有右广播NestedLoop边界，不宣称已迁移Spark NULL安全HashJoin键改写或分布式代价规则。
