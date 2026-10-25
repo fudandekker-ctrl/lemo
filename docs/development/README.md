@@ -1,12 +1,12 @@
 # 开发进展
 
-更新日期：2026-10-24。本轮基线 `3a8de87`，作用域/派生关系切片已完成并通过最终验收。前序运行时代码收尾提交为 `2cbc192`（多进程验收 `7ef2d89`、原始 TPC-DS 基线工具 `7a67884`）。前序 main `3582e13` 及历史切片的原始失败、修复和验证保留在交付记录。当前架构以[标准设计](../design/README.md)为准，不从旧任务卡自动恢复工作。
+更新日期：2026-10-25。本轮基线 `3a8de87`，作用域/派生关系切片已完成并通过最终验收。前序运行时代码收尾提交为 `2cbc192`（多进程验收 `7ef2d89`、原始 TPC-DS 基线工具 `7a67884`）。前序 main `3582e13` 及历史切片的原始失败、修复和验证保留在交付记录。当前架构以[标准设计](../design/README.md)为准，不从旧任务卡自动恢复工作。
 
 ## 1. 当前状态
 
 | 目标 | 当前已接入代码 | 仍需保留的边界 |
 |---|---|---|
-| SQL/转换 | BoundPlan v4、多来源内等值 Join、全局 Sort/Limit、DOUBLE/CASE/CAST/AVG 及标量白名单；普通 FROM 子查询、安全非递归 CTE；原始 TPC-DS 最终 26/99 | 物化 CTE、关联/表达式子查询、窗口、外连接等仍拒绝，逻辑/物理分层和通用规则尚待演进；见[最新交付](../work-items/relational-scopes.md) |
+| SQL/转换 | BoundPlan v4、多来源内等值 Join、全局 Sort/Limit、DOUBLE/CASE/CAST/AVG 及标量白名单；普通 FROM 子查询、安全非递归 CTE；原始 TPC-DS 当前 27/99 | 物化 CTE、关联/表达式子查询、窗口、外连接等仍拒绝，逻辑/物理分层和通用规则尚待演进；见[最新交付](../work-items/architecture-evolution.md#q19-reassociation) |
 | 调度与生命周期 | 全局 FIFO、异步任务传输/结果准备、取消/发布围栏、未知预留保留、旧 Attempt 隔离；入口见 task_scheduler/task_set_manager、DAG 与 Coordinator | 继续核对组合改写与恢复后的状态交接；无公平池、推测执行或 Master HA |
 | 扫描 | 固定大小/打开开销分组、行组范围、正常 PG/BoundPlan 配置传递；入口见 planning/graph_builder.hpp、worker/local_plan.cpp | 本地文件 RPC 首次仍传完整文件，同 Worker 范围任务可查询内复用；范围是合法行组读取，不是网络范围传输；未知统计及不可拆行组回退 |
 | Shuffle | 完整输入暂存准入、任务四路预取、Worker 全局四路/来源端点两路限额、取消、FetchFailed、删除失败保留额度、发送/元数据读取寿命 | 单输入逐行片段已接就绪文件消费；聚合/Join/缓存/范围输入仍等待预取；保持整块读取，暂存额度仍整任务预留 |
@@ -15,6 +15,8 @@
 | 结果交付 | 普通 PG 远端分区结果、Worker 有界保留、发布前 DAG 修复、按需分区暂存、有界游标/异步 Pending、类型化错误、消费租约、关闭/析构清理 | 每次仍下载一个完整分区，须满足暂存预算；发布后消费失败不重算；无 Worker 重启租约重建或持久游标偏移恢复 |
 
 ## 2. 当前任务与下一步
+
+本次职责边界核对（`68644a4`，仅文档）：确认 PG 自行初始规划 → adapter 翻译 → cspark 独立执行前优化/分布规划 → 执行中 AQE → DuckDB 任务内优化。PlannedStmt 入口符合架构，不把 Query 直接导出作为既定目标。当前缺口与首选最小切片见[标准设计](../design/README.md#planning-boundary-next)：保留已有计划存储，在 master 编译期补 Join/Project 的关系输出到 RDD/Stage/片段字段映射；不改运行时代码，方案待实施。当前 build_bound_dataset 只取规划结果的 .graph，已有 bindings 尚未沿正常链路传递。本轮只做文档/源码核对，未新增引擎或 TPC-DS 验证；共享计算继续暂缓。
 
 当前 Q19 切片（基线 `eb3a074`）已验收：两层 InnerJoin 的有限重关联保留既有等值分布契约、来源类型和残余谓词；非空 Hash/广播及真实 PG fixture 通过。最终完整主 CTest 68/68（733.41 秒），独立 metadata 2/2、frontend adapter 1/1；原始 99 条 27/99 精确一致，仅新增 Q19，无回退。原数据 Q19 为空，非空 fixture 聚合 49.36 单独补证。原始 Q19 SQL 作为摘要固定的测试 fixture，未修改正文；详情见[进展记录](../work-items/architecture-evolution.md#q19-reassociation)。共享计算仍暂缓。
 
