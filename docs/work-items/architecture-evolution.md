@@ -324,3 +324,25 @@ SQL 的 99 个摘要、24 个来源类型/文件摘要、manifest、source_mappi
 唯一汇总 [summary.json](../../runs/nested-loop-validation/summary.json)，默认条件完整 [99 条报告](../../runs/nested-loop-tpcds-final/report.json)，[Q88 延长验证](../../runs/nested-loop-q88-extended/report.json)，[最终输入摘要](../../runs/nested-loop-validation/validated-inputs.json)。聚焦日志 `runs/nested-loop-validation/focused-final.log`，首次断言失败 `focused.log`，AVG 差异 `tpcds-development.log` / `runs/nested-loop-tpcds-development/q28-{actual,oracle}.json`，60 秒 Q88 和规则尝试日志亦保留；本轮无 bootstrap 失败。模块边界、Python 语法、文档链接与差异检查通过；Ninja 无零依赖对象。
 
 **剩余限制和下一候选：** 右侧广播仍受现有输入暂存预算约束，没有按统计择边/分区对 Cartesian 分布实现。DECIMAL AVG 先使用完整组，无可合并的跨 Stage Average 状态；不扩通用优化器或 AQE。Q88 的默认超时暴露多分支控制流程成本，Worker 低计算时间不能当作性能优势；尚未完成针对该控制流程的独立定位/优化，不再推断为算子语义错误。外连接、集合 INTERSECT/EXCEPT、窗口/GROUPING、标量/关联子查询等首次门禁仍存在，下一可独立算子候选为保留侧/NULL 扩宽明确的左外连接；共享计算继续暂缓。遵用户范围未跑重型全回归，也未补跑整组 resident/独立 frontend/metadata；不声明 68/68、物理多机/Linux 新路径、混合版本或性能验收。按完整功能边界本地提交、不推送。
+
+
+<a id="outer-join-slice"></a>
+## 外连接、PG Anti 与 DATE 按天运算切片
+
+2026-10-25，基线 `042ba38`。用户授权按 Spark 机制补左外连接并继续补其他算子；原始 SQL/来源类型不变，主要跑原始 TPC-DS，重型全回归及共享计算暂缓，本地提交、不推送。
+
+**固定源码与实际实现：** Spark v4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [HashJoin](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/HashJoin.scala)、[BroadcastNestedLoopJoinExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/BroadcastNestedLoopJoinExec.scala) 和 [ShuffledHashJoinExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/ShuffledHashJoinExec.scala) 明确保留侧 NULL 扩宽、匹配失败和未匹配行唯一输出。LocalPlan v5 追加 LEFT/RIGHT/FULL 和左右 Anti；LEFT/左 Anti 用 Preserve+完整右 Broadcast，RIGHT/FULL/右 Anti 用双 Gather 单任务。Worker 复用固定 DuckDB 原生 Join，不新增计划/调度/共享物化体系。没有实现分区 Hash 外连接或相应 AQE；已有 InnerJoin 重关联和 AQE 对新形状保守保持原图。
+
+**转换边界：** 私有 PG 描述增加 post_predicate，C++ 将 ON、补 NULL 后的 WHERE 和目标 Project 分开。匹配表达式仍用原 Schema，输出只扩宽对应侧；可空侧 Const 子槽不再在目标处错误重算。来源绑定/字段身份不变，补 NULL 侧不再继承源键 Hash 属性证明。IncrementalSort 按 PG 17.4 `plannodes.h::IncrementalSort` 导出完整排序属性，复用公共 Sort，不引入 PG 执行主体。PG 换向产生的 RIGHT 和 RIGHT_ANTI 也明确接入。
+
+**沿原始 case 继续的能力：** Q40/Q93/Q97 首次聚焦全部精确一致；Q72 下一门禁为 DATE+INTEGER，Q78 下一门禁为 PG 从 LEFT ... IS NULL 生成的 Anti。继续参照 Spark [DateAdd/DateSub](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/datetimeExpressions.scala) 补 DATE±INTEGER 天数（v5 同步推导/校验，NULL 传播，源类型不变），以及普通左右 Anti。原始 Q72/Q78 随后分别 4.84/3.79 秒 ordered_equal；不由此开放子查询或 NULL-aware NOT IN。
+
+**实际失败与修复：** 初版 4/4 聚焦通过（18.77 秒），常驻 PG 小范围暴露 IncrementalSort 未识别，已补属性翻译；后续失败为合成 SQL 重名 id，给该测试补别名，原始 SQL 未改。再发现常量 ON NULL 被 PG 折成无来源 Result，当前明确拒绝并纳入负例，接受用例用来源相关的 UNKNOWN 谓词覆盖 NULL 匹配。Anti 扩展的 typed_execution 暴露 DuckDB v1.4.3 非等值 RIGHT_ANTI 的 `Unimplemented type for piecewise merge loop join`；只在 Worker 原生树交换子节点并使用左 ANTI，公共谓词表绑定/输出坐标不变，修复后 typed_execution 1/1（29.60 秒）通过。最终复核另发现独立字面量可能错误复用可空侧同值字段，已阻止字面量按子字段签名复用，并补独立 SELECT 1 的未匹配行验证。其余最终接口 3/3（3.16 秒）通过；常驻 PG `--case outer-joins` 通过，包含 17 条外连接/Anti/日期组合及既有 Q19/Q96 和类型前置验证，不运行整组生命周期测试。
+
+**覆盖与未覆盖：** 现有 typed_execution 增补 5 种连接 × 5 类谓词 × 3 种空侧场景，共 75 个真实 Worker 行袋组合，强制来源多分区和重复文件，检查保留侧、NULL 键、重复匹配、残余 ON、UNKNOWN、无谓词、左右空、保存计划 roundtrip 和篡改读取种类拒绝。协议补 v5/旧版本拒绝与日期 wire，PG ABI 补 WHERE 分离/NOT NULL 扩宽，resident 补两侧常量、非等值、Anti 和内层 LIMIT。未跑完整 CTest、整组 resident、独立 frontend/metadata，也不宣称生产多机/性能/混合版本兼容。
+
+**需单独演进的真实输入契约：** `graph_plan` 遇无子节点 Result 明确拒绝，例为 `money a LEFT JOIN money b ON NULL` 的 PG 折叠形状。`validate_local_plan` 要求非空输入，`protocol/task.cpp` 要求非空 Task inputs，RDD 无依赖时目前默认多分区。最小后续方案是显式 Literal/Empty 关系、受版本保护的零输入片段/Task、单一初始分区域、类型/NULL/基数及恢复验证；不能假借业务扫描或假键满足旧契约。此问题已记录，当前继续独立算子，不在本批改变零输入不变量。interval、timestamp、DATE-DATE、窗口/集合差交/表达式子查询等未实施，共享计算继续暂缓。
+
+**最终默认条件验收：** 修正独立字面量复用后，重新冻结并重跑原始全部 99 条，默认 20 秒 **41/99 精确一致**；较 `042ba38` 新增 Q40/Q72/Q78/Q93/Q97，无回退，最初 18 条全部保留。42 条接受，57 条明确拒绝，唯一执行失败为 Q88 statement_timeout，mismatch 0。首次门禁余下 business shape 19、CTE 14、窗口 10、内部执行参数 9、集合运算 3、query scope 1、GROUPING 1；统计不是完整缺口清单。前次修正前的 99 条保留为中间证据，不代替最终制品验收。
+
+manifest、99 条 SQL 摘要、24 个 source_mapping 和 runner 与前批完全一致；358 项运行/测试/构建输入冻结后复核无变动。模块边界（213 文件）、Python 语法、文档链接和差异检查通过。无 bootstrap 失败；遵用户范围未运行重型全回归，验证为 macOS ARM64 单机双 Worker。唯一汇总 [summary.json](../../runs/outer-joins-validation/summary.json)，最终 [99 条报告](../../runs/outer-joins-tpcds-final-v2/report.json)，[冻结输入](../../runs/outer-joins-validation/validated-inputs.json)。接口日志 `focused-interfaces-v2.log`、常驻 PG `resident-outer-final.log`、真实 Worker 修复后日志及开发失败均保留在 `runs/outer-joins-validation/`。同一最终制品单独将原始 Q88 上限设为 180 秒，60.58 秒 bag_equal；累计 42 条已验证正确，但默认条件仍记录 41/99。报告见 [Q88 延长验证](../../runs/outer-joins-q88-extended/report.json)。右侧广播暂存压力、RIGHT/FULL 单任务成本、零输入关系及外连接 AQE 仍未解决；共享计算继续暂缓。

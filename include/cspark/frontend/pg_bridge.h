@@ -44,7 +44,7 @@ typedef struct CsparkPgQuery {
  * adapter; the public graph uses stable field identities and child ports. */
 typedef struct CsparkPgOrder {const CsparkPgExpr *expression;int descending,nulls_first;} CsparkPgOrder;
 typedef enum CsparkPgOperatorKind {CSPARK_PG_OP_INPUT,CSPARK_PG_OP_FILTER,CSPARK_PG_OP_PROJECT,
-    CSPARK_PG_OP_AGGREGATE,CSPARK_PG_OP_INNER_JOIN,CSPARK_PG_OP_UNION_ALL,CSPARK_PG_OP_SORT,CSPARK_PG_OP_LIMIT} CsparkPgOperatorKind;
+    CSPARK_PG_OP_AGGREGATE,CSPARK_PG_OP_INNER_JOIN,CSPARK_PG_OP_UNION_ALL,CSPARK_PG_OP_SORT,CSPARK_PG_OP_LIMIT,CSPARK_PG_OP_LEFT_JOIN,CSPARK_PG_OP_RIGHT_JOIN,CSPARK_PG_OP_FULL_JOIN,CSPARK_PG_OP_ANTI_JOIN,CSPARK_PG_OP_RIGHT_ANTI_JOIN} CsparkPgOperatorKind;
 typedef struct CsparkPgOperator {
     uint32_t id,kind,source,children,outputs,groups,orders;
     const uint32_t *child_ids;
@@ -55,6 +55,7 @@ typedef struct CsparkPgOperator {
     int has_limit;
     uint64_t limit,offset;
     int final_output;
+    const CsparkPgExpr *post_predicate; /* Outer Join WHERE/plan qual, after NULL extension. */
 } CsparkPgOperator;
 typedef struct CsparkPgGraph {
     uint32_t sources,nodes,result;

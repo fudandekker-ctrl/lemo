@@ -111,3 +111,28 @@ inline cspark::BoundPlan relational_nested_loop_fixture(bool condition=false) {
     if(condition)join.predicate=comparison_expression(">",join.expressions[1],join.expressions[0]);
     validate_bound_plan(plan);return plan;
 }
+
+inline cspark::BoundPlan relational_outer_fixture(cspark::LocalNodeKind kind,unsigned condition) {
+    using namespace cspark;
+    Schema source{{1,"k",{},true},{2,"v",{},false}};
+    BoundPlan plan;plan.format_version=4;plan.graph=BoundOperatorGraph{};auto &g=*plan.graph;
+    g.sources={{1,"left","a",TableDefinition({},source)},{2,"right","b",TableDefinition({},source)}};
+    g.operators.version=5;g.operators.inputs={{1,source},{2,source}};
+    LocalPlanNode left;left.id=1;left.input_port=1;left.schema=source;
+    auto right=left;right.id=2;right.input_port=2;
+    const auto col=[](unsigned side,const ColumnField &f){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,f.type,f.nullable,side,f.id,{},f.name,0,{}});};
+    LocalPlanNode join;join.id=3;join.kind=kind;join.children={1,2};
+    auto equal=comparison_expression("=",col(0,source[0]),col(1,source[0]));
+    auto greater=comparison_expression(">",col(0,source[1]),col(1,source[1]));
+    if(condition==0)join.predicate=equal;
+    if(condition==1)join.predicate=boolean_expression(ExpressionKind::And,{equal,greater});
+    if(condition==2)join.predicate=greater;
+    if(condition==4)join.predicate=null_expression({TypeKind::Boolean});
+    const bool anti=kind==LocalNodeKind::LeftAntiJoin || kind==LocalNodeKind::RightAntiJoin;
+    for(unsigned side=0;side<2;++side)for(auto field:source){
+        if(anti && side!=(kind==LocalNodeKind::LeftAntiJoin?0u:1u))continue;
+        if(!anti && (kind==LocalNodeKind::FullJoin || (kind==LocalNodeKind::LeftJoin?side==1:side==0)))field.nullable=true;
+        join.expressions.push_back(col(side,field));field.id=join.schema.size()+1;field.name=std::string(side?"r":"l")+field.name;join.schema.push_back(field);
+    }
+    g.operators.nodes={left,right,join};g.operators.outputs={{0,3,true}};validate_bound_plan(plan);return plan;
+}

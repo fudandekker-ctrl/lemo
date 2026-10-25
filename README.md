@@ -99,3 +99,5 @@ PG 使用原生密码文件/认证与表权限，默认 SCRAM；不在每次查�
 当前补齐的 LOWER/ROUND、SELECT DISTINCT/UNION DISTINCT 及精确范围见[持续补齐记录](docs/work-items/architecture-evolution.md#operator-completion)；后续[完整组聚合](docs/work-items/architecture-evolution.md#complete-aggregates)接通 STDDEV_SAMP 和单参数 COUNT DISTINCT，采用完整组 Hash/Gather；不表示其余集合运算、外连接或窗口已支持。
 
 无谓词 FROM 关系组合和非等值内连接的右广播 Nested Loop、原生 DECIMAL AVG 见[后续切片](docs/work-items/architecture-evolution.md#nested-loop-slice)。共享计算/物化 CTE、外连接、窗口和相关子查询仍未因此开放；当前阶段主要用原始 TPC-DS 验证，重型全回归按用户要求暂缓。
+
+后续已接 LEFT/RIGHT/FULL、PG 生成的 Anti、DATE±INTEGER 天数及 IncrementalSort 属性翻译，具体分布策略和验证见[外连接切片](docs/work-items/architecture-evolution.md#outer-join-slice)。这不表示无来源 Result、窗口、集合差交及子查询已全面支持，共享计算继续暂缓。

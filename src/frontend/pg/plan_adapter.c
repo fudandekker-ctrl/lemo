@@ -45,6 +45,15 @@ typedef struct PlanContext {
     Node *case_argument;
     const char *bindings[128],*aliases[128];
 } PlanContext;
+static bool supported_join(JoinType type) {
+    return type==JOIN_INNER || type==JOIN_LEFT || type==JOIN_RIGHT || type==JOIN_FULL || type==JOIN_ANTI || type==JOIN_RIGHT_ANTI;
+}
+static bool nullable_join_child(Plan *owner,Index side) {
+    JoinType type;
+    if(!owner || (!IsA(owner,HashJoin) && !IsA(owner,MergeJoin) && !IsA(owner,NestLoop)))return false;
+    type=((Join *)owner)->jointype;
+    return type==JOIN_FULL || ((type==JOIN_LEFT || type==JOIN_ANTI) && side==(Index)INNER_VAR) || ((type==JOIN_RIGHT || type==JOIN_RIGHT_ANTI) && side==(Index)OUTER_VAR);
+}
 static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int depth);
 static void children(CsparkPgExpr *out,List *args,Plan *owner,PlanContext *context,int depth) {
     ListCell *cell;int i=0;out->children=list_length(args);out->args=palloc0(sizeof(CsparkPgExpr *)*out->children);
@@ -105,7 +114,7 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
             Plan *child=owner?(v->varno==OUTER_VAR?outerPlan(owner):innerPlan(owner)):NULL;TargetEntry *target;
             if(!child || v->varattno>list_length(child->targetlist))cspark_pg_unsupported("invalid planned child slot");
             target=list_nth(child->targetlist,v->varattno-1);if(exprType((Node *)target->expr)!=v->vartype)cspark_pg_unsupported("planned slot type mismatch");
-            if(context->child_refs && !IsA(target->expr,Const)) {
+            if(context->child_refs && (!IsA(target->expr,Const) || nullable_join_child(owner,v->varno))) {
                 out=palloc0(sizeof(*out));out->kind=CSPARK_PG_CHILD_COLUMN;out->type=owned_type(v->vartype);
                 out->relation=v->varno==OUTER_VAR?0:1;out->slot=v->varattno;return out;
             }
@@ -264,7 +273,7 @@ static void get_bindings(List *rtable,List *seeds,PlanContext *context) {
     foreach(cell,rtable){RangeTblEntry *r=lfirst(cell);++index;
         if(index>=257)cspark_pg_unsupported("too many range table entries");
         if(r->rtekind==RTE_SUBQUERY)continue;
-        if(r->rtekind==RTE_JOIN){if(r->jointype!=JOIN_INNER)cspark_pg_unsupported("outer Join unsupported");continue;}
+        if(r->rtekind==RTE_JOIN){if(!supported_join(r->jointype))cspark_pg_unsupported("outer Join unsupported");continue;}
         if(r->rtekind!=RTE_RELATION || !cspark_pg_mapped(r->relid) || count>=128)cspark_pg_unsupported("business queries require only registered foreign sources");
         context->relation_ids[index]=count+1;context->aliases[count]=pstrdup(r->eref->aliasname);names[count]=cspark_pg_mapped_source(r->relid);relids[count++]=r->relid;
     }
@@ -571,7 +580,7 @@ static void validate_from(Node *node,PlanContext *context) {
         foreach(cell,from->fromlist)validate_from(lfirst(cell),context);
     }else if(IsA(node,JoinExpr)){
         JoinExpr *join=(JoinExpr *)node;
-        if(join->jointype!=JOIN_INNER || join->usingClause || join->isNatural)cspark_pg_unsupported("requires explicit inner Join");
+        if(!supported_join(join->jointype) || join->usingClause || join->isNatural)cspark_pg_unsupported("requires explicit inner Join");
         if(join->quals)owned_expr(join->quals,NULL,context,0);
         validate_from(join->larg,context);validate_from(join->rarg,context);
     }else if(!IsA(node,RangeTblRef))cspark_pg_unsupported("unsupported FROM node");
@@ -584,7 +593,7 @@ static void validate_scope(QueryScope *scope,PlanContext *context) {
         cspark_pg_unsupported("unsupported business query scope");
     ExecCheckPermissions(q->rtable,q->rteperminfos,true);context->scope=scope;
     foreach(cell,q->rtable){RangeTblEntry *r=lfirst(cell);
-        if(r->rtekind==RTE_JOIN && r->jointype!=JOIN_INNER)cspark_pg_unsupported("outer Join unsupported");
+        if(r->rtekind==RTE_JOIN && !supported_join(r->jointype))cspark_pg_unsupported("outer Join unsupported");
     }
     foreach(cell,q->targetList)owned_expr((Node *)((TargetEntry *)lfirst(cell))->expr,NULL,context,0);
     validate_from((Node *)q->jointree,context);
@@ -708,6 +717,8 @@ static uint32 restore_order(GraphBuild *build,SubgraphResult child) {
 }
 static SubgraphResult output_order(Plan *plan,SubgraphResult child,uint32 id) {
     SubgraphResult result={id,0,NULL};ListCell *cell;
+    if((IsA(plan,HashJoin) || IsA(plan,MergeJoin) || IsA(plan,NestLoop)) &&
+       (((Join *)plan)->jointype==JOIN_RIGHT || ((Join *)plan)->jointype==JOIN_FULL || ((Join *)plan)->jointype==JOIN_RIGHT_ANTI))return result;
     if(!child.orders)return result;result.order=palloc0(sizeof(CsparkPgOrder)*child.orders);
     for(uint32 i=0;i<child.orders;++i){TargetEntry *matched=NULL;
         foreach(cell,plan->targetlist){TargetEntry *t=lfirst(cell);
@@ -727,6 +738,7 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
     if(!plan || depth>=128)cspark_pg_unsupported("missing/deep PG operator");memset(&op,0,sizeof(op));
     children=palloc0(sizeof(uint32)*2);op.child_ids=children;
     if(plan->initPlan)cspark_pg_unsupported("InitPlan requires separate execution semantics");
+    if(IsA(plan,Result) && !outerPlan(plan))cspark_pg_unsupported("source-less Result requires owned literal/empty relation");
     if(IsA(plan,Append) || IsA(plan,MergeAppend)) {
         List *plans=IsA(plan,Append)?((Append *)plan)->appendplans:((MergeAppend *)plan)->mergeplans;
         ListCell *cell;uint32 i=0;
@@ -762,10 +774,15 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
         op.kind=CSPARK_PG_OP_INPUT;op.source=context->relation_ids[scan->scan.scanrelid];
     }else if(IsA(plan,HashJoin) || IsA(plan,MergeJoin) || IsA(plan,NestLoop)) {
         Join *join=(Join *)plan;CsparkPgExpr *condition=NULL;
-        if(join->jointype!=JOIN_INNER || (IsA(plan,NestLoop) && ((NestLoop *)plan)->nestParams))cspark_pg_unsupported("only unparameterized inner Join operators are supported");
+        if(!supported_join(join->jointype) || (IsA(plan,NestLoop) && ((NestLoop *)plan)->nestParams))cspark_pg_unsupported("only unparameterized inner/outer Join operators are supported");
         if(IsA(plan,HashJoin))condition=predicate(((HashJoin *)plan)->hashclauses,plan,context);
         if(IsA(plan,MergeJoin))condition=predicate(((MergeJoin *)plan)->mergeclauses,plan,context);
-        condition=combine(condition,predicate(join->joinqual,plan,context));op.predicate=combine(condition,(CsparkPgExpr *)op.predicate);op.kind=CSPARK_PG_OP_INNER_JOIN;
+        condition=combine(condition,predicate(join->joinqual,plan,context));
+        if(join->jointype==JOIN_INNER){op.predicate=combine(condition,(CsparkPgExpr *)op.predicate);op.kind=CSPARK_PG_OP_INNER_JOIN;}
+        else {
+            op.post_predicate=op.predicate;op.predicate=condition;
+            op.kind=join->jointype==JOIN_ANTI?CSPARK_PG_OP_ANTI_JOIN:join->jointype==JOIN_RIGHT_ANTI?CSPARK_PG_OP_RIGHT_ANTI_JOIN:join->jointype==JOIN_LEFT?CSPARK_PG_OP_LEFT_JOIN:join->jointype==JOIN_RIGHT?CSPARK_PG_OP_RIGHT_JOIN:CSPARK_PG_OP_FULL_JOIN;
+        }
     }else if(IsA(plan,Agg)) {
         Agg *agg=(Agg *)plan;const CsparkPgExpr **groups;Plan *child=outerPlan(plan);uint32 i;
         if(agg->aggsplit!=AGGSPLIT_SIMPLE || agg->numCols>10000 || agg->groupingSets || agg->chain)cspark_pg_unsupported("unsupported aggregate operator");
@@ -791,8 +808,8 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
         }
         /* Unique's PG input order is an implementation detail. The owned
          * grouping operation makes no output-order promise. */
-    }else if(IsA(plan,Sort)) {
-        Sort *sort=(Sort *)plan;CsparkPgOrder *keys=palloc0(sizeof(*keys)*sort->numCols);
+    }else if(IsA(plan,Sort) || IsA(plan,IncrementalSort)) {
+        Sort *sort=IsA(plan,IncrementalSort)?&((IncrementalSort *)plan)->sort:(Sort *)plan;CsparkPgOrder *keys=palloc0(sizeof(*keys)*sort->numCols);
         /* Record the property rather than retaining PG implementation sorts.
          * Only semantic consumers (query boundaries/LIMIT) demand a real Sort. */
         op.kind=CSPARK_PG_OP_PROJECT;op.orders=sort->numCols;op.order=keys;
@@ -809,10 +826,10 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
         op.kind=CSPARK_PG_OP_PROJECT;
         if(IsA(plan,SubqueryScan))children[0]=restore_order(build,left);
         if(IsA(plan,Result) && ((Result *)plan)->resconstantqual)op.predicate=combine((CsparkPgExpr *)op.predicate,predicate((List *)((Result *)plan)->resconstantqual,plan,context));
-    }else cspark_pg_unsupported("unsupported initial PG operator");
+    }else cspark_pg_unsupported(psprintf("unsupported initial PG operator tag %d",(int)nodeTag(plan)));
     {
         uint32 id=graph_append(build,&op);SubgraphResult result={id,0,NULL};
-        if(IsA(plan,Sort)){result.orders=op.orders;result.order=(CsparkPgOrder *)op.order;}
+        if(IsA(plan,Sort) || IsA(plan,IncrementalSort)){result.orders=op.orders;result.order=(CsparkPgOrder *)op.order;}
         else if(IsA(plan,Limit)){result.orders=left.orders;result.order=left.order;}
         else if(!IsA(plan,HashJoin) && !IsA(plan,Unique) && (!IsA(plan,Agg) || ((Agg *)plan)->aggstrategy==AGG_SORTED))result=output_order(plan,left,id);
         return result;

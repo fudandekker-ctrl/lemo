@@ -50,3 +50,9 @@ Sort/Limit 的 Global 作用域在 Dataset/RDD 和保存的 ExecutionPlan（包�
 ## 无键连接与 AVG 的后续实例
 
 LocalPlan v4 新 NestedLoopJoin/原生 Average 沿用 v3 编码布局；普通新增 kind 必须同步校验器、codec 上界、版本传播、master 选择、物理来源映射与 Worker 绑定。无键连接新增分布证明，但不放宽 InnerJoin 的等值键分布校验；在 RDD 与持久 Task 两端验证右 Broadcast，不能只相信 planner 的 reason。AQE 对新形状保守保持原图。DECIMAL AVG 作为完整组状态接入，不套同名标量 merge；原始 Q28 严格比较用于发现浮点换算顺序差异。本批不扩通用优化器，详细验证见[唯一记录](../work-items/architecture-evolution.md#nested-loop-slice)。
+
+## 外连接、Anti 和日期实例
+
+外连接扩展必须分开 ON 与 post-Join Filter，再推导 NULL 扩宽后的输出；不能把常量子槽当作可在匹配缺失后重算的值。除 enum/codec/master/Worker，还要更新源字段 Hash 属性证明、编译期来源关联及持久读取域校验。左侧保留与全外保留的分布要求不同；右广播不可直接用于全外未匹配右行。当前通过 LocalPlan v5 完成这些边界，未扩外连接 AQE 或分区 Hash 策略。
+
+PG 的 LEFT ... IS NULL 可能已变成 ANTI/RIGHT_ANTI；按其行语义翻译，不要求 PG 保留 SQL 外形。固定 DuckDB RIGHT_ANTI 非等值算法缺口在原生子树内换向，不改变公共坐标。DATE±INTEGER 的公共类型推导、版本校验与实际计算必须同步，避免只在 Describe 猜类型。新增 `test_pg_resident.py --case outer-joins` 只执行相关集成及其既有前置用例，默认入口仍保留全部原断言；这不是 full CTest。证据与未覆盖项见[本批记录](../work-items/architecture-evolution.md#outer-join-slice)。

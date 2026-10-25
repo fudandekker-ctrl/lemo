@@ -205,6 +205,9 @@ void validate_rdd_graph(const RDDGraph &graph) {
         if(index>=node->expressions.size())return {};
         const auto &e=node->expressions[index];
         if(e->kind!=ExpressionKind::Column)return {};
+        // NULL synthesis changes the value domain of the non-preserved side.
+        if(node->kind==LocalNodeKind::FullJoin || (node->kind==LocalNodeKind::LeftJoin && e->relation_id==1) ||
+           (node->kind==LocalNodeKind::RightJoin && e->relation_id==0))return {};
         return origins(op,node->children[e->relation_id],e->column_id);
     };
     std::map<std::pair<uint32_t,uint32_t>,std::optional<Layout>> layouts;
@@ -280,7 +283,7 @@ void validate_rdd_graph(const RDDGraph &graph) {
             require(ll && rr && *ll==*rr,"Join key distribution/layout/partition mapping mismatch");
         }
     }
-    for(const auto &op:graph.operators)for(const auto &node:op.local_plan.nodes)if(node.kind==LocalNodeKind::NestedLoopJoin){
+    for(const auto &op:graph.operators)for(const auto &node:op.local_plan.nodes)if(node.kind==LocalNodeKind::NestedLoopJoin || node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::LeftAntiJoin){
         auto kind=[&](uint32_t port){
             auto input=std::find_if(op.inputs.begin(),op.inputs.end(),[&](const auto &d){return d.port==port;});
             require(input!=op.inputs.end(),"nested loop input port");return input->kind;
@@ -289,6 +292,12 @@ void validate_rdd_graph(const RDDGraph &graph) {
         require(std::all_of(right.begin(),right.end(),[&](auto port){return kind(port)==DependencyKind::Broadcast;}),"nested loop requires complete right Broadcast");
         require(std::any_of(left.begin(),left.end(),[&](auto port){return kind(port)!=DependencyKind::Broadcast;}),"nested loop requires streamed coverage");
     }
+    for(const auto &op:graph.operators)for(const auto &node:op.local_plan.nodes)
+        if(node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::RightAntiJoin)
+            for(auto port:local_input_ports(op.local_plan,node.id)){
+                auto input=std::find_if(op.inputs.begin(),op.inputs.end(),[&](const auto &d){return d.port==port;});
+                require(input!=op.inputs.end() && input->kind==DependencyKind::Gather,"outer Join requires complete Gather inputs");
+            }
     // Validate all definitions, including unreachable ones, before pruning pure
     // unused branches during Stage construction.
 }

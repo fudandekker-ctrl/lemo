@@ -76,6 +76,19 @@ int main(){
             right.slot=1;uint32_t branches[]={1,2};CsparkPgOperator ops[3]{};
             ops[0].id=1;ops[0].kind=CSPARK_PG_OP_INPUT;ops[0].source=1;
             ops[1].id=2;ops[1].kind=CSPARK_PG_OP_INPUT;ops[1].source=2;
+            ops[2].id=3;ops[2].kind=CSPARK_PG_OP_LEFT_JOIN;ops[2].children=2;ops[2].child_ids=branches;
+            ops[2].predicate=&join;ops[2].outputs=2;ops[2].target=joined_outputs;
+            const CsparkPgExpr *args[]={&right};CsparkPgExpr post{CSPARK_PG_IS_NULL,2,0,0,1,nullptr,args};ops[2].post_predicate=&post;
+            CsparkPgGraph graph{2,3,3,bindings,aliases,ops};
+            Handle owned(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(bool(owned),error.message);
+            const auto decoded=decode_bound_plan(cspark_pg_plan_wire(owned.get()));
+            const auto &g=decoded.graph->operators;check(g.version==5 && g.nodes[g.nodes.size()-2].kind==LocalNodeKind::Filter,"outer WHERE lost post-Join boundary");
+            check(!g.nodes.back().schema[0].nullable && g.nodes.back().schema[1].nullable,"outer NULL extension lost preserved-side metadata");
+        }
+        {
+            right.slot=1;uint32_t branches[]={1,2};CsparkPgOperator ops[3]{};
+            ops[0].id=1;ops[0].kind=CSPARK_PG_OP_INPUT;ops[0].source=1;
+            ops[1].id=2;ops[1].kind=CSPARK_PG_OP_INPUT;ops[1].source=2;
             ops[2].id=3;ops[2].kind=CSPARK_PG_OP_INNER_JOIN;ops[2].children=2;ops[2].child_ids=branches;
             ops[2].outputs=2;ops[2].target=joined_outputs;
             CsparkPgGraph graph{2,3,3,bindings,aliases,ops};

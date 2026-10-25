@@ -89,3 +89,11 @@ COUNT DISTINCT 忽略 NULL，空输入返回 BIGINT 0，按原参数类型去重
 DECIMAL AVG 已改用 DuckDB v1.4.3 原生聚合，保留原 DECIMAL 参数。其整数累计值以 `sum_unscaled / (count * scale)` 最终换算，与先把 DECIMAL SUM 转 DOUBLE 再除 COUNT 可能相差一个浮点末位。Q28 暴露此差异；修复不放宽原始 case 的 typed_double_exact 比较。public AVG 类型仍是可空 DOUBLE，与 Spark Decimal AVG 的 DECIMAL(p+4,s+4) 规则不同；非 DECIMAL AVG 沿用既有 SUM/COUNT 展开。
 
 NestedLoopJoin 无谓词时对两侧完整行袋取乘积；NULL 值照常参与，空关系使结果为空。带谓词时只有 TRUE 行对保留，FALSE/UNKNOWN 排除，不添加外连接的 NULL 补齐。显示名称不能替代左右来源身份；嵌套排序/LIMIT 先于连接的语义保持。外连接、semi/anti/mark 和子查询基数约束不由这一步自动开放。
+
+## 外连接、Anti 与 DATE 按天运算
+
+LEFT/RIGHT/FULL 的 ON 不接受 UNKNOWN 作为匹配；确认无匹配后补相应侧 NULL，再应用 WHERE。重复匹配按行袋保留；右侧原为 NOT NULL 的字段和常量子槽，在 LEFT 输出中也必须允许 NULL。Anti 返回无匹配的保留侧行，保留其重复，不输出任意匹配右行，也不等同 NULL-aware NOT IN。PG 已规划的 Anti 可接入，但表达式/关联子查询仍拒绝。
+
+DATE+INTEGER、INTEGER+DATE 与 DATE-INTEGER 表示按天移动，任一参数 NULL 则 NULL，输出 DATE；现有 Add/Subtract 在 v5 中接纳这些类型。按原生后端报告计算越界；尚未承诺所有历史历法/极端日期与 Spark 完全相同。不支持 DATE-DATE、interval、timestamp 或通用日期函数。原始来源类型不变，不通过源 DATE 转字符串/整数规避转换。
+
+SQL 常量 `ON NULL` 可被 PG 折成无来源 Result，当前明确拒绝，不能据底层带输入的 OuterJoin 已支持 NULL 谓词推导该 PG 形状已接通。后续需显式字面量/空关系表示及零输入 Task 语义，不能借用任意业务来源作为假依赖。见[证据](work-items/architecture-evolution.md#outer-join-slice)。

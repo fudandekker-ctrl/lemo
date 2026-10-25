@@ -2,7 +2,7 @@
 
 更新日期：2026-10-25。第一阶段作用域/派生关系转换已于 `9a027ec` 完成并通过最终验收；长目标已获授权，正实施架构、有界逻辑优化、物理规划及普通主路径 AQE。状态入口为[开发进展](README.md)，唯一目标架构为[标准设计](../design/README.md)。
 
-当前按用户授权继续补齐已知 SQL 算子，普通能力及必要协议扩展直接参考固定源码，真实架构冲突才先讨论。最新切片接通无谓词/非等值内连接的右广播 Nested Loop，以及原生 DECIMAL AVG；默认 20 秒完整原始 TPC-DS 36/99，Q88 单独延长验证后累计 37 条结果正确，无原有通过项回退。以[当前进展](README.md)和[唯一验证记录](../work-items/architecture-evolution.md#nested-loop-slice)为准。按用户要求主要跑原始 cases，重型全回归暂缓；共享计算/物化 CTE 仍暂缓，本地提交、不推送。下述阶段候选与计数保留历史，不替代当前状态。
+当前按用户授权继续补齐已知 SQL 算子，普通能力及必要协议扩展直接参考固定源码，真实架构冲突先记录证据与最小方案。最新切片接通 LEFT/RIGHT/FULL、左右 Anti、DATE 按天运算；默认 20 秒完整原始 TPC-DS 41/99 精确一致，新增 5 条、无回退，Q88 唯一超时，结果以[当前进展](README.md)和[唯一验证记录](../work-items/architecture-evolution.md#outer-join-slice)为准。按用户要求主要跑原始 cases，重型全回归暂缓；共享计算/物化 CTE 仍暂缓，本地提交、不推送。下述阶段候选与计数保留历史，不替代当前状态。
 
 PG 负责 SQL 接入、绑定与前端编译；converter 转自有 C++ 关系语义；C++ master 拥有后端优化、分布式物理规划及 AQE；现有 Dataset/RDD/Stage/Task/Shuffle、调度与恢复持续完善；C++ Worker 直接交 DuckDB 做局部优化和执行。迁移 Spark 对应能力不是引入 JVM Spark/Catalyst 或 JNI，不替换现有 C++ 执行主体。
 

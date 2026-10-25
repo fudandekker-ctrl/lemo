@@ -123,3 +123,7 @@ Catalog 模式：编译时额外传 `--snapshot trusted-binding.json`，其中�
 ## 后续 LocalPlan v4 能力
 
 外层 BoundPlan v4 沿用，内嵌 LocalPlan v4 追加无键 NestedLoopJoin 与原生 Average。缺省连接谓词明确表示全部行对，非等值内连接保留原谓词并由 master 独立选择右 Broadcast 后备实现；不放宽旧 equi Join 的分布校验。DECIMAL AVG 保持源参数类型、完整组计算及可空 DOUBLE 输出。具体职责和兼容界限以[标准设计](design/README.md)及[实际交付](work-items/architecture-evolution.md#nested-loop-slice)为准；本文较早的 v1/v2/v3 能力表是历史范围。
+
+## 后续 LocalPlan v5 能力
+
+外层 BoundPlan v4 沿用，v5 内嵌片段追加外连接与左右 Anti，以及 DATE±INTEGER 天数。匹配与输出 Schema 分别校验，输出只在 NULL 扩宽侧改变可空性；固定来源不变，发布/Attempt 不进入前端计划。详见[标准设计](design/README.md)和[实际验收](work-items/architecture-evolution.md#outer-join-slice)。无来源 Result、表达式/关联子查询和物化共享结果不在本切片。

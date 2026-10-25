@@ -2,17 +2,17 @@
 
 更新日期：2026-10-25。本轮基线 `3a8de87`，作用域/派生关系切片已完成并通过最终验收。前序运行时代码收尾提交为 `2cbc192`（多进程验收 `7ef2d89`、原始 TPC-DS 基线工具 `7a67884`）。前序 main `3582e13` 及历史切片的原始失败、修复和验证保留在交付记录。当前架构以[标准设计](../design/README.md)为准，不从旧任务卡自动恢复工作。
 
-当前持续目标进行中，最新无键连接切片（基线 `e073b09`）已完成：按固定 Spark Nested Loop 机制补无谓词关系组合及非等值内连接后备实现，复用右 Broadcast/现有 RDD/Stage/Task，补齐 v4 输出与读取证明；DECIMAL AVG 接原生完整组聚合，消除 Q28 浮点换算顺序差异。原始 SQL、来源类型/数据和严格比较规则不变。
+当前持续目标进行中，最新外连接切片（基线 `042ba38`）接通 LEFT/RIGHT/FULL、PG 生成的左右 Anti，以及 DATE±INTEGER 天数。LEFT/左 Anti 使用完整右 Broadcast，RIGHT/FULL/右 Anti 使用双 Gather 单任务；ON、补 NULL 后 WHERE 和目标 Project 明确分离。沿用现有 BoundPlan/Dataset/RDD/Stage/Task，不扩共享计算或外连接 AQE。原始 SQL、来源类型/数据和严格比较规则不变。
 
-默认 20 秒上限的完整原始 99 条 **36/99 精确一致**，较 33/99 新增 Q28/Q61/Q90，无回退，最初 18 条全部保留；62 条明确拒绝，Q88 唯一执行超时，mismatch 0。同一最终制品单独延长 Q88 至 180 秒后，59.14 秒精确一致；累计 37 条 case 结果正确，默认条件下仍记录 36/99，控制流程耗时问题保留。聚焦 4/4（14.20 秒），358 项摘要复核一致；按用户要求不跑重型全回归，不声称 68/68。标准设计、原始失败、源码与验证统一见[本批记录](../work-items/architecture-evolution.md#nested-loop-slice)。
+默认 20 秒完整原始 99 条 **41/99 精确一致**，较 36/99 新增 Q40/Q72/Q78/Q93/Q97，无回退，最初 18 条全部保留；57 条明确拒绝，Q88 唯一超时，mismatch 0。同一制品将 Q88 上限延长至 180 秒后，60.58 秒精确通过，累计 42 条正确，默认分数仍为 41/99。聚焦 typed_execution 通过，覆盖 75 个真实 Worker 外连接/Anti 组合；接口 3/3（3.16 秒）及常驻 PG 外连接专用范围通过。按用户要求不跑重型全回归，不声称 68/68。标准设计、实际失败、源码与验证统一见[本批记录](../work-items/architecture-evolution.md#outer-join-slice)。
 
-普通算子及必要协议扩展按固定开源机制直接推进，真实架构冲突才先讨论。共享计算/物化 CTE、通用优化器/AQE 扩展仍暂缓；后续独立算子候选为左外连接，Q88 控制流程成本另行定位。前序聚合、构建旧对象问题与中止的全回归见[历史聚合记录](../work-items/architecture-evolution.md#complete-aggregates)。
+普通算子及必要协议扩展按固定开源机制直接推进，真实架构冲突先记录证据与最小方案。共享计算/物化 CTE、通用优化器/AQE 扩展仍暂缓；零输入 Literal/Empty 关系需要独立演进 Task/片段输入契约，当前明确拒绝。Q88 控制流程成本另行定位。前序记录保留历史验证条件。
 
 ## 1. 当前状态
 
 | 目标 | 当前已接入代码 | 仍需保留的边界 |
 |---|---|---|
-| SQL/转换 | BoundPlan v4、多来源内等值 Join、全局 Sort/Limit、DOUBLE/CASE/CAST/AVG 及标量白名单；普通 FROM 子查询、安全非递归 CTE；原始 TPC-DS 默认条件 36/99，Q88 延长验证后累计 37 条正确 | 物化 CTE、关联/表达式子查询、窗口、外连接等仍拒绝，逻辑/物理分层和通用规则尚待演进；见[最新交付](../work-items/architecture-evolution.md#q19-reassociation) |
+| SQL/转换 | BoundPlan v4、多来源内等值 Join、全局 Sort/Limit、DOUBLE/CASE/CAST/AVG 及标量白名单；普通 FROM 子查询、安全非递归 CTE；LEFT/RIGHT/FULL、左右 Anti、DATE 按天运算；原始 TPC-DS 默认条件 41/99 | 物化 CTE、关联/表达式子查询、窗口、零输入关系等仍拒绝，逻辑/物理分层和通用规则尚待演进；见[最新交付](../work-items/architecture-evolution.md#outer-join-slice) |
 | 调度与生命周期 | 全局 FIFO、异步任务传输/结果准备、取消/发布围栏、未知预留保留、旧 Attempt 隔离；入口见 task_scheduler/task_set_manager、DAG 与 Coordinator | 继续核对组合改写与恢复后的状态交接；无公平池、推测执行或 Master HA |
 | 扫描 | 固定大小/打开开销分组、行组范围、正常 PG/BoundPlan 配置传递；入口见 planning/graph_builder.hpp、worker/local_plan.cpp | 本地文件 RPC 首次仍传完整文件，同 Worker 范围任务可查询内复用；范围是合法行组读取，不是网络范围传输；未知统计及不可拆行组回退 |
 | Shuffle | 完整输入暂存准入、任务四路预取、Worker 全局四路/来源端点两路限额、取消、FetchFailed、删除失败保留额度、发送/元数据读取寿命 | 单输入逐行片段已接就绪文件消费；聚合/Join/缓存/范围输入仍等待预取；保持整块读取，暂存额度仍整任务预留 |

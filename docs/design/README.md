@@ -361,6 +361,16 @@ master 保留左侧计算域，右侧使用现有完整 Broadcast/Exchange；RDD
 
 v4 同时追加 Average 聚合：当前 adapter 将 DECIMAL AVG 直接绑定原生聚合，在完整组内计算并保留现有可空 DOUBLE 输出，修复 SUM/COUNT 展开与 DuckDB AVG 最终浮点换算顺序不同造成的末位差异。其他数值 AVG 保留现有展开；未来状态合并不能把最终平均值相加。此输出类型与 Spark Decimal AVG 不完全相同，仍属已记录的 cspark 类型边界。旧 v1–v3 的含义和编码保留，无新调度/结果权威，共享计算继续暂缓。源码、失败和实际验收见[本批记录](../work-items/architecture-evolution.md#nested-loop-slice)。
 
+### 外连接、Anti 与按天日期运算
+
+按固定 Spark [HashJoin](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/HashJoin.scala)、[BroadcastNestedLoopJoinExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/BroadcastNestedLoopJoinExec.scala) 和 [ShuffledHashJoinExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/ShuffledHashJoinExec.scala) 的保留侧与未匹配行机制，外连接必须在完整匹配域确认无匹配后才补 NULL。LEFT 只扩宽右侧输出可空性，RIGHT 扩宽左侧，FULL 扩宽两侧；ON 使用原输入值判断，WHERE 在补 NULL 后过滤，不能合并成一个匹配谓词。Anti 只输出保留侧的无匹配行，普通 NULL 键不相等，不将普通 Anti 当作 NULL-aware NOT IN。
+
+当前 LocalPlan v5 追加 LeftJoin/RightJoin/FullJoin/LeftAntiJoin/RightAntiJoin，沿用已有图和编码字段。adapter 将 PG 匹配条件、连接后过滤及投影分开，保留可空侧的常量子槽，不把未匹配行的常量列错误折成非 NULL。master 初版对 LEFT/左 Anti 保留左域、完整右 Broadcast；RIGHT/FULL/右 Anti 双侧 Gather、单任务完成匹配。它遵循完整域与未匹配行唯一归属要求，但尚未迁移 Spark 的分区 Hash 外连接/择边及相关 AQE。Worker 用 DuckDB 原生连接，局部 RIGHT_ANTI 交换原生子树归一化为左 Anti，以避开固定后端不支持的非等值局部路径，公共字段/匹配条件不换身份。
+
+来源关联不等于值域/分布不变。补 NULL 一侧不能继续继承原输入键的 Hash 布局证明；RDD、持久 ExecutionPlan 和 Task 继续复核 Broadcast/Gather 完整覆盖与保留侧归属。新形状在缺少证明时不参与现有 InnerJoin 重关联、Hash AQE 或任务合并。PG IncrementalSort 仅导出排序属性，仍由现有全局 Sort/Limit 实现语义；不引入 PG 执行算子。
+
+Q72 的 DATE±INTEGER 天数采用 [Spark DateAdd/DateSub](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/datetimeExpressions.scala) 的类型与 NULL 传播边界，复用现有 Add/Subtract 表示，v5 明确接纳，DuckDB 任务内计算；不扩 timestamp、interval 或 DATE-DATE。无来源 PG Result 仍拒绝：原 LocalPlan/Task 输入非空契约及 RDD 无父分区域须由未来字面量/空关系切片明确扩展，不借假来源绕过。实现、原始 SQL 和实际验证见[本批记录](../work-items/architecture-evolution.md#outer-join-slice)。
+
 ## 4. compute-master
 
 master 接收自有计划和查询上下文，不重新解析 SQL 或另建一套初始全局优化器。内部保持四个模块：

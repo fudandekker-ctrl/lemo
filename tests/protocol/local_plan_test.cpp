@@ -53,7 +53,7 @@ int main() {
         bool rejected = false;
         try { decode_local_plan(encoded + "trailing"); } catch (const std::exception &) { rejected = true; }
         require(rejected, "trailing wire data accepted");
-        auto version = encoded; version.replace(version.find(" 1"), 2, " 5"); rejected = false;
+        auto version = encoded; version.replace(version.find(" 1"), 2, " 6"); rejected = false;
         try { decode_local_plan(version); } catch (const std::exception &) { rejected = true; }
         require(rejected, "future wire version accepted");
         {
@@ -85,6 +85,21 @@ int main() {
             a.aggregates[0].kind=LocalAggregateKind::Average;a.schema[0].type={TypeKind::Double};
             const auto wire=encode_local_plan(average);require(encode_local_plan(decode_local_plan(wire))==wire,"AVG wire roundtrip");
             average.version=3;bool bad=false;try{validate_local_plan(average);}catch(const std::exception &){bad=true;}require(bad,"old version accepted native AVG");
+        }
+        {
+            auto outer=plan;outer.version=5;auto &join=outer.nodes[2];join.kind=LocalNodeKind::LeftJoin;
+            const auto wire=encode_local_plan(outer);require(encode_local_plan(decode_local_plan(wire))==wire,"outer Join wire roundtrip");
+            outer.version=4;bool bad=false;try{validate_local_plan(outer);}catch(const std::exception &){bad=true;}require(bad,"old version accepted outer Join");
+            outer.version=5;join.schema[0].nullable=false;bad=false;try{validate_local_plan(outer);}catch(const std::exception &){bad=true;}require(bad,"outer output dropped nullable expression");
+        }
+        {
+            LocalPlan date;date.version=5;const Schema source{{1,"day",{TypeKind::Date},true}};date.inputs={{0,source}};
+            LocalPlanNode input;input.id=1;input.schema=source;
+            LocalPlanNode project;project.id=2;project.kind=LocalNodeKind::Project;project.children={1};project.schema={{2,"after",{TypeKind::Date},true}};
+            project.expressions={arithmetic_expression(ExpressionKind::Add,column(0,source[0]),cast_expression(integer_expression(5),{TypeKind::Integer}))};
+            date.nodes={input,project};date.outputs={{0,2,true}};const auto wire=encode_local_plan(date);
+            require(encode_local_plan(decode_local_plan(wire))==wire,"DATE arithmetic wire");
+            date.version=4;bool bad=false;try{validate_local_plan(date);}catch(const std::exception &){bad=true;}require(bad,"old version accepted DATE arithmetic");
         }
         auto ordered=plan;ordered.version=2;
         LocalPlanNode sort;sort.id=60;sort.kind=LocalNodeKind::Sort;sort.children={40};sort.schema=aggregate.schema;

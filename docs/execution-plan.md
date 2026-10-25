@@ -206,3 +206,9 @@ ScanPlanningOptions 由 master 规划层拥有：max_partition_bytes 默认 128 
 `RelationalImplementation::BroadcastNestedLoopJoin` 在无等值键时选择左 Preserve/右 Broadcast。无谓词关系在 adapter 已明确为 NestedLoopJoin；带谓词 InnerJoin 保留原有有界重关联机会，后备实现只改任务片段 kind 并提升 LocalPlan v4。逻辑字段到 Dataset/RDD/Stage/片段的关联继续验证两侧坐标，原有 equi Join 校验不被放宽。
 
 RDD 与保存计划同时检查右端口读取种类，复用完整 Broadcast 读取证明；左侧必须存在非广播归属。现有 AQE 合并/Hash Join 改写未证明此形状时拒绝改写，保留原计划；不将无键连接冒充 Hash Join。Worker 复用现有 Task、Attempt、原生绑定和发布流程。实际 TPC-DS、空/重复/NULL 及 malformed 读取验证见[记录](work-items/architecture-evolution.md#nested-loop-slice)。
+
+## 外连接与 Anti 的完整匹配域
+
+LocalPlan v5 的 LEFT/左 Anti 初版保留左分区，右侧完整 Broadcast；RIGHT/FULL/右 Anti 初版 Gather 双侧到单任务。RDD 和保存 ExecutionPlan 拒绝把这些输入替换成不完整 Narrow/分桶读取；FULL 等全局作用域也拒绝多任务。左右未匹配行的输出归属由该域确定，Worker 负责域内原生匹配和 NULL 补齐；没有新 scheduler、状态机或共享结果 producer。
+
+连接字段来源链接仍保留，但 NULL 扩宽侧的列不能从源键继承 Hash 分布证明。现有 InnerJoin/AQE 规则在无外连接证明时保持原图。PG RIGHT_ANTI 在 Worker 原生树中换向为 ANTI，原公共条件的表绑定与输出身份不变。实际范围、75 个真实 Worker 行袋组合、PG ON/WHERE 和常量槽以及原始 TPC-DS 见[唯一记录](work-items/architecture-evolution.md#outer-join-slice)。

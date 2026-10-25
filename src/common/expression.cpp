@@ -210,6 +210,13 @@ DataType common_numeric_type(DataType a,DataType b) {
 }
 Expression cast_expression(Expression e,DataType t) {require(bool(e),"missing cast argument");type_sql(t);return cast(e,t);}
 Expression arithmetic_expression(ExpressionKind kind,Expression left,Expression right) {
+    require(left && right,"missing arithmetic operand");
+    if(left->type.kind==TypeKind::Date || right->type.kind==TypeKind::Date){
+        require(kind==ExpressionKind::Add || kind==ExpressionKind::Subtract,"unsupported DATE arithmetic");
+        if(kind==ExpressionKind::Add && right->type.kind==TypeKind::Date)std::swap(left,right);
+        require(left->type==DataType{TypeKind::Date} && right->type==DataType{TypeKind::Integer},"DATE arithmetic requires DATE and INTEGER days");
+        return std::make_shared<const BoundExpression>(BoundExpression{kind,{TypeKind::Date},left->nullable||right->nullable,0,0,{}, {},0,{left,right}});
+    }
     require(left && right && numeric(left->type) && numeric(right->type),"numeric arguments required");
     require(kind==ExpressionKind::Add || kind==ExpressionKind::Subtract || kind==ExpressionKind::Multiply || kind==ExpressionKind::Divide,"unknown arithmetic");
     auto a=left->type,b=right->type;DataType result;

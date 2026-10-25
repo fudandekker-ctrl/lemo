@@ -10,7 +10,7 @@ Coordinator 写任务描述，Worker 读取描述并执行；成功后提交数�
 
 M02 新增 `CSPARK_TASK 2` 与 `operation local_plan`；旧 SQL 任务仍按 v1 读写。v2 不携带计算 SQL、旧左右输入边界或全局分区规则，而携带：
 
-- `local_plan`：经 `std::quoted` 封装的 `CSPARK_LOCAL_PLAN 1/2/3/4`，v2 增加 Sort 的表达式/方向/NULL 顺序及 Limit 的可选 count/offset，v1 字节布局保留；包含带 Schema 的输入端口、类型化算子树和多个声明输出根。字段绑定使用子输入序号及稳定字段 ID。
+- `local_plan`：经 `std::quoted` 封装的 `CSPARK_LOCAL_PLAN 1/2/3/4/5`，v2 增加 Sort 的表达式/方向/NULL 顺序及 Limit 的可选 count/offset，v1 字节布局保留；包含带 Schema 的输入端口、类型化算子树和多个声明输出根。字段绑定使用子输入序号及稳定字段 ID。
 - `input_ports`：每个端口对应平面传输输入列表的精确索引；索引必须完整覆盖且不重叠。不同输入索引可以显式引用同一固定来源以保留袋语义，不按路径去重；索引本身不能重复分配。空端口只有一个 `empty` 标记。
 - `output_ports`：端口 ID、Single/Hash 布局、独立桶数、Single 输出分区以及 Hash 键的稳定字段 ID。每个布局独立，不能以 Worker 槽位或旧 `partition_count` 代替。
 - `inputs` 与 `output_directory`：沿用固定文件/对象、大小及独占输出目录规则。计算图与端口契约不携带生产 Attempt 的选择状态。
@@ -30,6 +30,8 @@ Worker 的 `fragment_execution.cpp` 仅接收局部计划、绑定输入和端�
 LocalPlan v3 在每条 `aggregate KIND HAS_ARGUMENT` 后增加 `DISTINCT`（0/1），新 kind StddevSamp 追加到既有枚举末尾；v1/v2 不带该位且拒绝新 kind/模式。v3 包含既有 v2 Sort/Limit 字段。当前仅 Count(expression) 允许 distinct；StddevSamp 要求数值参数及可空 DOUBLE 输出。协议仍表达任务内完整聚合，partial/complete 分布选择由 master 承担。BoundPlan、Task、RemoteTask 和 ExecutionPlan 外层不另起版本，嵌套片段按自己的版本解码；需匹配的新 frontend/master/worker，旧读端拒绝 v3，未验证混合版本。恢复原样承接持久片段，不将新聚合按同名标量重新合并。见[本批记录](work-items/architecture-evolution.md#complete-aggregates)。
 
 LocalPlan v4 沿用 v3 字段布局，新增 NestedLoopJoin node kind（两个输入、可选布尔 predicate、显式输出 expressions）和 Average aggregate kind（单数值参数、可空 DOUBLE 输出）。只有 v4 接纳这些 kind，v1–v3 原字节布局及语义保留。外层 Task/RemoteTask/BoundPlan/ExecutionPlan 不因嵌套版本另起格式；旧读端拒绝新 v4。持久图校验新 Join 右侧所有来源端口为完整 Broadcast，左侧具有非广播消费域；原有 Broadcast 完整块、分区覆盖与唯一消费证明仍生效。未验证混合版本滚动部署。见[本批记录](work-items/architecture-evolution.md#nested-loop-slice)。
+
+LocalPlan v5 沿用 v4 字段布局，追加 LeftJoin、RightJoin、FullJoin、LeftAntiJoin、RightAntiJoin；v1–v4 拒绝新 kind 和 DATE±INTEGER 运算。匹配谓词使用原输入 Schema，外连接投影表达式使用按保留侧扩宽后的 Schema；Anti 表达式只可引用保留侧。LEFT/左 Anti 需完整右 Broadcast 和非广播左归属；RIGHT/FULL/右 Anti 需完整双 Gather、一个 Task，持久图也重验。外层 Task/RemoteTask/ExecutionPlan/BoundPlan 不另起版本，发布/有效 Attempt 权威不变；需配套 frontend/master/worker，未验证混合部署。私有 PG 描述的 post_predicate 不进入服务间协议，而转为独立 Filter。见[本批记录](work-items/architecture-evolution.md#outer-join-slice)。
 
 ## 表输出任务 v4 与结果 v3
 

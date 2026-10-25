@@ -49,7 +49,11 @@ class GraphAdapter {
             const auto &view=children[e->relation];const auto &f=view.schema[e->slot-1];
             /* Child Schema is authoritative after converter semantic typing. */return column(view,f.id,e->relation);
         }
-        for(uint32_t i=0;i<children.size();++i){auto found=children[i].fields.find(key);if(found!=children[i].fields.end())return column(children[i],found->second,i);}
+        const bool literal=e->kind==CSPARK_PG_INTEGER || e->kind==CSPARK_PG_DECIMAL || e->kind==CSPARK_PG_DOUBLE ||
+            e->kind==CSPARK_PG_TEXT || e->kind==CSPARK_PG_BOOLEAN || e->kind==CSPARK_PG_DATE || e->kind==CSPARK_PG_NULL;
+        // A literal is not a child attribute. Reusing a constant-valued RHS
+        // slot here would turn SELECT 1 into NULL after an unmatched outer row.
+        if(!literal)for(uint32_t i=0;i<children.size();++i){auto found=children[i].fields.find(key);if(found!=children[i].fields.end())return column(children[i],found->second,i);}
         const auto type=scalar(e->type);
         if(e->kind==CSPARK_PG_AGGREGATE && inferring_){
             auto name=text(e->value);if(name=="count" || name=="count_star" || name=="count_distinct")return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{},false,0,1,{},"__type_only",0,{}});
@@ -86,7 +90,8 @@ class GraphAdapter {
         }
         if(e->kind==CSPARK_PG_ARITHMETIC){auto op=text(e->value);require(op=="+" || op=="-" || op=="*" || op=="/","unknown arithmetic operator");require(args.size()==1 || args.size()==2,"arithmetic arity");
             if(args.size()==1){if(op=="+")return args[0];require(op=="-","unary operator");args.insert(args.begin(),cast_expression(integer_expression(0),args[0]->type));}
-            return arithmetic_expression(op=="+"?ExpressionKind::Add:op=="-"?ExpressionKind::Subtract:op=="*"?ExpressionKind::Multiply:ExpressionKind::Divide,args[0],args[1]);}
+            auto value=arithmetic_expression(op=="+"?ExpressionKind::Add:op=="-"?ExpressionKind::Subtract:op=="*"?ExpressionKind::Multiply:ExpressionKind::Divide,args[0],args[1]);
+            if(value->type.kind==TypeKind::Date)graph().version=5;return value;}
         if(e->kind==CSPARK_PG_CASE)return case_expression(std::move(args));
         if(e->kind==CSPARK_PG_COALESCE){require(args.size()>=2,"COALESCE arity");auto t=args[0]->type;bool nullable=true,known=false;
             for(const auto &arg:args){if(arg->kind!=ExpressionKind::Null){t=known?common_numeric_type(t,arg->type):arg->type;known=true;}nullable&=arg->nullable;}
@@ -115,7 +120,7 @@ class GraphAdapter {
         LocalPlanNode n;n.kind=kind;for(const auto &v:children)n.children.push_back(v.node);
         if(kind==LocalNodeKind::InnerJoin){
             if(op.predicate)n.predicate=expression(op.predicate,children);
-            else {n.kind=LocalNodeKind::NestedLoopJoin;graph().version=4;}
+            else {n.kind=LocalNodeKind::NestedLoopJoin;graph().version=std::max<uint32_t>(graph().version,4);}
         }
         std::map<std::string,uint32_t> fields;
         if(!op.outputs && kind==LocalNodeKind::InnerJoin) {
@@ -131,6 +136,46 @@ class GraphAdapter {
             auto name=op.final_output?text(op.target[i].name):"__n"+std::to_string(next_)+"_f"+std::to_string(id);
             n.schema.push_back({id,name,e->type,e->nullable});n.expressions.push_back(e);fields.emplace(signature(op.target[i].expression),id);}
         return append(std::move(n),std::move(fields));
+    }
+    View outer_join(const CsparkPgOperator &op,std::vector<View> children,LocalNodeKind kind) {
+        require(children.size()==2,"outer Join children");graph().version=5;
+        const bool anti=kind==LocalNodeKind::LeftAntiJoin || kind==LocalNodeKind::RightAntiJoin;
+        const uint32_t keep=kind==LocalNodeKind::RightAntiJoin?1:0;
+        LocalPlanNode joined;joined.kind=kind;joined.children={children[0].node,children[1].node};
+        if(op.predicate)joined.predicate=expression(op.predicate,children);
+        for(uint32_t side=0;side<2;++side)if(kind==LocalNodeKind::FullJoin || ((kind==LocalNodeKind::LeftJoin || kind==LocalNodeKind::LeftAntiJoin)?side==1:side==0))
+            for(auto &field:children[side].schema)field.nullable=true;
+        std::map<std::pair<uint32_t,uint32_t>,uint32_t> positions;
+        std::map<std::string,uint32_t> fields;
+        for(uint32_t side=0;side<2;++side)for(const auto &field:children[side].schema){
+            if(anti && side!=keep)continue;
+            auto output=field;output.id=joined.schema.size()+1;output.name="__outer"+std::to_string(next_)+"_"+std::to_string(output.id);
+            joined.schema.push_back(output);joined.expressions.push_back(column(children[side],field.id,side));
+            positions.emplace(std::make_pair(side,field.id),output.id);
+            for(const auto &entry:children[side].fields)if(entry.second==field.id)fields.emplace(entry.first,output.id);
+        }
+        auto result=append(std::move(joined),std::move(fields));
+        std::function<Expression(const Expression &)> remap=[&](const Expression &e)->Expression {
+            if(e->kind==ExpressionKind::Column){
+                if(anti && e->relation_id!=keep)return null_expression(e->type);
+                return column(result,positions.at({e->relation_id,e->column_id}),0);
+            }
+            auto copy=*e;copy.children.clear();for(const auto &child:e->children)copy.children.push_back(remap(child));
+            return std::make_shared<const BoundExpression>(std::move(copy));
+        };
+        if(op.post_predicate){
+            LocalPlanNode filter;filter.kind=LocalNodeKind::Filter;filter.children={result.node};filter.schema=result.schema;
+            filter.predicate=remap(expression(op.post_predicate,children));result=append(std::move(filter),result.fields);
+        }
+        if(!op.outputs)return result;
+        require(op.outputs<=10000 && op.target,"outer Join output dimensions");
+        LocalPlanNode project;project.kind=LocalNodeKind::Project;project.children={result.node};fields.clear();
+        for(uint32_t i=0;i<op.outputs;++i){
+            auto value=remap(expression(op.target[i].expression,children));const auto id=i+1;
+            auto name=op.final_output?text(op.target[i].name):"__n"+std::to_string(next_)+"_f"+std::to_string(id);
+            project.schema.push_back({id,name,value->type,value->nullable});project.expressions.push_back(value);fields.emplace(signature(op.target[i].expression),id);
+        }
+        return append(std::move(project),std::move(fields));
     }
     View union_all(const CsparkPgOperator &op,const std::vector<View> &children) {
         require(children.size()>=1 && op.outputs && op.outputs<=10000 && op.target && !op.predicate,"UNION ALL dimensions");
@@ -181,7 +226,7 @@ class GraphAdapter {
             require(count || bool(argument),"aggregate argument missing");
             auto type=count?DataType{}:(kind==LocalAggregateKind::StddevSamp || kind==LocalAggregateKind::Average)?DataType{TypeKind::Double}:kind==LocalAggregateKind::Sum?sum_type((*argument)->type):(*argument)->type;
             auto id=uint32_t(n.schema.size()+1);n.schema.push_back({id,"__state"+std::to_string(id),type,!count});
-            if(kind==LocalAggregateKind::Average)graph().version=4;
+            if(kind==LocalAggregateKind::Average)graph().version=std::max<uint32_t>(graph().version,4);
             if(distinct || kind==LocalAggregateKind::StddevSamp)graph().version=std::max<uint32_t>(graph().version,3);
             n.aggregates.push_back({kind,argument,distinct});states.emplace(key,id);return id;
         };
@@ -242,8 +287,9 @@ public:
         return expression(e,sources)->type;
     }
     BoundPlan build() {
-        for(uint32_t i=0;i<input_.nodes;++i){const auto &op=input_.operators[i];require(!views_.count(op.id) && op.kind<=unsigned(LocalNodeKind::Limit) && op.children<=128 && (!op.children || op.child_ids),"operator identity/arity");
-            auto kind=static_cast<LocalNodeKind>(op.kind);std::vector<View> children;for(uint32_t j=0;j<op.children;++j){require(views_.count(op.child_ids[j]),"operator topology");children.push_back(views_.at(op.child_ids[j]));}
+        for(uint32_t i=0;i<input_.nodes;++i){const auto &op=input_.operators[i];require(!views_.count(op.id) && op.kind<=CSPARK_PG_OP_RIGHT_ANTI_JOIN && op.children<=128 && (!op.children || op.child_ids),"operator identity/arity");
+            auto kind=op.kind==CSPARK_PG_OP_ANTI_JOIN?LocalNodeKind::LeftAntiJoin:op.kind==CSPARK_PG_OP_RIGHT_ANTI_JOIN?LocalNodeKind::RightAntiJoin:op.kind==CSPARK_PG_OP_LEFT_JOIN?LocalNodeKind::LeftJoin:op.kind==CSPARK_PG_OP_RIGHT_JOIN?LocalNodeKind::RightJoin:op.kind==CSPARK_PG_OP_FULL_JOIN?LocalNodeKind::FullJoin:static_cast<LocalNodeKind>(op.kind);std::vector<View> children;for(uint32_t j=0;j<op.children;++j){require(views_.count(op.child_ids[j]),"operator topology");children.push_back(views_.at(op.child_ids[j]));}
+            require(!op.post_predicate || kind==LocalNodeKind::LeftJoin || kind==LocalNodeKind::RightJoin || kind==LocalNodeKind::FullJoin || kind==LocalNodeKind::LeftAntiJoin || kind==LocalNodeKind::RightAntiJoin,"post-Join predicate on non-outer operator");
             View result;
             if(kind==LocalNodeKind::Input){
                 require(op.source>=1 && op.source<=input_.sources && children.empty(),"source operator");const auto &s=plan_.graph->sources[op.source-1].definition.schema;
@@ -254,6 +300,7 @@ public:
             else if(kind==LocalNodeKind::Aggregate){require(children.size()==1,"aggregate children");result=aggregate(op,children[0]);}
             else if(kind==LocalNodeKind::Project) {require(children.size()==1,"project children");result=project(op,{filter(children[0],op.predicate)});}
             else if(kind==LocalNodeKind::InnerJoin){require(children.size()==2,"Join children");result=project(op,children,kind);}
+            else if(kind==LocalNodeKind::LeftJoin || kind==LocalNodeKind::RightJoin || kind==LocalNodeKind::FullJoin || kind==LocalNodeKind::LeftAntiJoin || kind==LocalNodeKind::RightAntiJoin)result=outer_join(op,children,kind);
             else if(kind==LocalNodeKind::UnionAll)result=union_all(op,children);
             else if(kind==LocalNodeKind::Sort || kind==LocalNodeKind::Limit){
                 require(children.size()==1,"sort/limit children");LocalPlanNode n;n.kind=kind;n.children={children[0].node};n.schema=children[0].schema;

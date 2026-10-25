@@ -99,3 +99,9 @@ SELECT DISTINCT 与 UNION DISTINCT 转现有分组聚合；SetOperationStmt、di
 ### 无谓词连接与 DECIMAL AVG 的补齐
 
 C 层继续导出 PG 原有 InnerJoin/NestLoop 描述，不用 PG 算法名决定分布。缺省谓词由 C++ adapter 转为 LocalPlan v4 NestedLoopJoin，原始非等值谓词仍保留以供 master 有界重关联或 Nested Loop 后备实现；不注入伪造等值键。各层字段身份、类型/NULL 和排序/LIMIT 不变。DECIMAL AVG 使用显式 Average 状态，完整组内由 DuckDB 原生 AVG 计算；public Describe 继续为 DOUBLE，避免前端私自改成 PG NUMERIC 或 Spark DECIMAL。v4 提升须保持单调，后续遇到 DISTINCT/STDDEV 不得降回 v3。见[本批实现与验证](../work-items/architecture-evolution.md#nested-loop-slice)。
+
+### 外连接与 PG Anti 描述
+
+LocalPlan v5 接 LEFT/RIGHT/FULL 和 PG 生成的左右 Anti；Query 的 IN/NOT IN/EXISTS、关联子查询及物化 CTE 并未因此开放。私有 CsparkPgOperator 新 post_predicate 只用于连接后过滤，ON 与其分开。C++ 先输出带 NULL 扩宽的原始连接行，再建立 Filter 和显式 Project；右侧（FULL 为两侧）常量子槽也保留引用，不能在匹配不存在时重新计算成常量。Anti 只承接保留侧，PG 仍引用的另一侧空值按类型显式映射 NULL。
+
+来源 Schema 保持不变，只有对应输出作用域扩宽；字段来源链接保留左右坐标，不据此推断补 NULL 一侧的旧 Hash 属性仍成立。PG RIGHT 换向与 FULL 由当前单任务完整域实现，不能用右广播重复发布未匹配右行。IncrementalSort 与普通 Sort 一样提供排序属性，不迁移其 PG 运行时实现。DATE±INTEGER 天数在同一 converter 推导，v5 与 Describe/Portal 共用 DATE 输出和 NULL 规则。无来源 Result 单独拒绝并记录后续方案。见[实现与验证](../work-items/architecture-evolution.md#outer-join-slice)。
