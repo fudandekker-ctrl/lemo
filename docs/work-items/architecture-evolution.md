@@ -637,3 +637,13 @@ PG Query增加原始OID List和捕获标记，各原始嵌套Query在归一化�
 受影响前端范围 **13/13累计通过**，不是一次单跑全绿：pg_resident_catalog、pg_internal、pg_bound_plan、pg_relational、pg_aggregation、catalog_frontend、pg_gateway、pg_adapter、pg_custom_scan、frontend、pg_private_session首次11项通过；console_resident最初因仍只认ABI1在预检退出，修正为ABI2后 **8.82秒通过**。长pg_resident首次触及120秒预算，检查日志确认持续推进并清理超时遗留PG；预算调300秒不删步骤。后续暴露旧INTERSECT/EXCEPT/ROW_NUMBER拒绝断言，已改为实际行袋/排名范围验证；再发现DECLARE包装未捕获元数据的真实回退，已修复分析入口并先加游标专项。最终完整pg_resident **193.65秒通过**，证据 `runs/pg-resident-fbahrxyg`，含普通/Extended参数、认证与表权限、游标、取消/超时、真实Worker替换、主路径AQE/恢复。execution-path.json记录420个Portal starts、业务executor_entries=0、custom_scan_plans=0。其余已通过范围的运行路径未因最后DECLARE分支修复改变，复用对应证据，未重复全范围。构建、Python语法、213文件模块边界与差异检查通过。
 
 这是优化前准入与每Portal重检，声明调用即便后续被消去仍保留授权要求；不宣称PG Executor对死分支/折叠常量的检查时机完全相同，也不新增运行中Portal中途撤权取消语义。一般UDF替换/缓存依赖契约仍未实现，物理多机、强制混合ABI、其他审计插件未验证。没有重型全仓或原始TPC-DS99复跑，历史默认78/99与Q88延长累计79不更新，原始SQL/来源类型/比较规则不变。
+
+
+<a id="date-part-alias"></a>
+### DATE_PART DATE 别名归一化（2026-10-26）
+
+基线091f3a0。PG17.4 `src/backend/catalog/system_functions.sql` 的 date_part(text,date) 为STRICT/IMMUTABLE SQL包装，先转TIMESTAMP。adapter仅识别pg_catalog精确TEXT/DATE重载，归一为原EXTRACT加FLOAT8转换；ABI2已在此前捕获原始函数身份，每Portal仍检查date_part权限，生成的extract不成为额外权限要求。沿现有v25 ScalarContract/native DATE提取，不新增协议/调度/UDF框架。DOUBLE/OID701保留；九字段、严格NULL、无0年与ISO年、非有限报错沿用现有DATE边界，不据此宣称Spark日期全域兼容。
+
+受影响Ctest 6/6（8.32秒）：pg_adapter、bound_plan、frontend、native_plan、task_protocol、local_plan；213文件模块边界与差异检查通过。首轮DATE提取专项通过；扩充别名Describe/BC/参数/权限后，曾因测试中两个未命名date_part输出撞名触发现有重复输出名门禁，测试显式命名后重验；重复输出名支持仍为独立缺口，未在本切片改动字段身份体系。
+
+最终单机双Worker/3分区resident通过，证据 `runs/pg-resident-1twv6b5x/date-extract-acceptance.json`：原11条EXTRACT组合、DATE_PART九字段非空/NULL/重复日期、DOUBLE Describe、BC/ISO年、DATE预编译NULL参数、非有限零交付；普通及已准备撤权均42501/零行，授权恢复，EXTRACT撤权不误伤别名。原始99条未运行，历史默认78/99、延长Q88累计79不更新。动态字段、epoch、TIMESTAMP/interval、一般SQL UDF、共享计算继续未开放。

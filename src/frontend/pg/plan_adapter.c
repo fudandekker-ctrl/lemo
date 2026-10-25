@@ -577,6 +577,18 @@ static Node *normalize_numeric(Node *node,void *opaque) {
         }
     }else if(IsA(result,FuncExpr)){
         FuncExpr *f=(FuncExpr *)result,*old=(FuncExpr *)node;
+        /* Canonicalize only PG's built-in DATE overload. Original function
+         * identity was captured before this rewrite for Portal ACL checks. */
+        if(f->funcformat==COERCE_EXPLICIT_CALL && get_func_namespace(f->funcid)==PG_CATALOG_NAMESPACE &&
+           !strcmp(get_func_name(f->funcid),"date_part") && list_length(f->args)==2 &&
+           exprType(linitial(f->args))==TEXTOID && exprType(lsecond(f->args))==DATEOID){
+            List *name=list_make2(makeString("pg_catalog"),makeString("extract"));
+            FuncCall *call=makeFuncCall(name,NIL,COERCE_EXPLICIT_CALL,f->location);
+            Node *extract=ParseFuncOrColumn(pstate,name,f->args,NULL,call,false,f->location);
+            Node *mapped=coerce_to_target_type(pstate,extract,exprType(extract),FLOAT8OID,-1,COERCION_EXPLICIT,COERCE_EXPLICIT_CAST,-1);
+            if(!mapped)cspark_pg_unsupported("cannot preserve DATE_PART result type");
+            return mapped;
+        }
         if(f->funcformat==COERCE_EXPLICIT_CALL && get_func_namespace(f->funcid)==PG_CATALOG_NAMESPACE &&
            !strcmp(get_func_name(f->funcid),"abs") && list_length(f->args)==1 && exprType(linitial(f->args))!=exprType(linitial(old->args))){
             Oid type=exprType(linitial(f->args));f->funcid=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("abs")),1,&type,false);

@@ -130,3 +130,5 @@ LocalPlan v24分区候选Top-K已完成：直接有限Sort→Limit在Gather前�
 LocalPlan v25 DATE九字段EXTRACT已完成：固定字段/字面NULL、INTEGER Describe、ISO周/无0年/DOW语义、非有限错误与函数ACL保留；受影响8/8（60.29秒），追加Worker NULL专项1/1（1.79秒），真实resident11条组合通过，见[记录](../work-items/architecture-evolution.md#date-extract-v25)。动态字段、DATE_PART→TIMESTAMP、epoch/时间戳/interval仍拒绝；原始99历史数字不更新。
 
 PG Portal ABI 2原始函数EXECUTE权限已闭环：普通/已准备28次撤权零行42501、4组实现函数不误伤、嵌套/CTE/Query序列化/游标通过；受影响前端13/13累计验证，最终完整resident193.65秒，见[记录](../work-items/architecture-evolution.md#function-acl-portal-v2)。PG/模块/部署/console需ABI2匹配，新依赖为`.deps/pg-function-acl`，旧ABI1安装保留；LocalPlan仍v25，原始99未跑。
+
+DATE_PART(text,date)已映射到现有v25九字段提取并保持DOUBLE/OID701；仅精确pg_catalog内置重载，沿ABI2保留原函数权限，未开放一般SQL UDF或TIMESTAMP。验证见[记录](../work-items/architecture-evolution.md#date-part-alias)。前文DATE_PART拒绝为v25初次交付时状态。

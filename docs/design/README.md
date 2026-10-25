@@ -1260,7 +1260,7 @@ LocalNodeKind末尾追加LocalTopK=28，LocalPlan v24：任务输入上同一sor
 
 week/isoyear为ISO周及周所属年；dow周日0、isodow周一1，不能与Spark dayofweek周日1混同。年及ISO年保持PG无0年规则，原生结果≤0时减1，源DATE不改型。Worker原生date_part后检查转换INTEGER，严格NULL分支优先；非有限DATE报错，不接受DuckDB自动NULL代替PG YEAR Infinity。标量requires_acceptance=true，防后续Filter/Limit/TopK吞掉已要求求值的错误。原生函数来源为固定DuckDB [date_part.cpp](https://github.com/duckdb/duckdb/blob/v1.4.3/extension/core_functions/scalar/date/date_part.cpp)。
 
-ScalarContract最低LocalPlan v25，字段布局不变；既有adapter/master嵌套scalar版本提升、编解码/持久化沿用。PG拥有函数EXECUTE权限检查，EXTRACT在展开自有描述前检查原函数ACL，含cached Portal再次适配；不开放用户函数。PG date_part(text,date)是SQL别名并会先转TIMESTAMP，本批未展开该路径；时间戳/时区/interval、epoch/亚秒提取、通用函数/动态字段另定完整契约。
+ScalarContract最低LocalPlan v25，字段布局不变；既有adapter/master嵌套scalar版本提升、编解码/持久化沿用。PG拥有函数EXECUTE权限检查，EXTRACT在展开自有描述前检查原函数ACL，含cached Portal再次适配；不开放用户函数。PG date_part(text,date)原为SQL→TIMESTAMP别名；ABI2保留原函数身份后，adapter仅对pg_catalog的该精确DATE重载转成EXTRACT加DOUBLE转换，复用九个固定字段与NULL/非有限/无0年边界。原始DATE_PART权限在转换前及每次Portal适配检查；生成的EXTRACT不额外要求用户权限。保持DOUBLE/OID701，不开放一般SQL UDF内联；时间戳/时区/interval、epoch/亚秒提取、通用函数/动态字段另定完整契约。
 
 ### 原始函数身份与 Portal EXECUTE 权限（PG Portal ABI 2）
 

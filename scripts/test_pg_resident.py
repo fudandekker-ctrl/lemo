@@ -283,7 +283,14 @@ def main():
             failed('SELECT EXTRACT(epoch FROM day) FROM business.date_values','0A000')
             failed("SELECT pg_catalog.extract(CASE WHEN id=1 THEN 'year' ELSE 'month' END,day) FROM business.date_values",'0A000')
             failed("PREPARE dynamic_part(text) AS SELECT pg_catalog.extract($1,day) FROM business.date_values",'0A000')
-            failed("SELECT date_part('year',day) FROM business.date_values",'0A000')
+            assert query("SELECT date_part('year',day) FROM business.date_values ORDER BY id")==query('SELECT EXTRACT(year FROM day)::DOUBLE PRECISION FROM business.date_values ORDER BY id')
+            for part in parts:
+                actual=query("SELECT date_part('"+part+"',day) FROM business.date_values ORDER BY id")
+                expected=[[None if row[0] is None else str(float(row[0]))] for row in db.execute("SELECT date_part('"+part+"',day) FROM date_values ORDER BY id").fetchall()]
+                assert [[None if v is None else float(v) for v in row] for row in actual]==[[None if v is None else float(v) for v in row] for row in expected],(part,actual,expected)
+            assert query("SELECT date_part(NULL::TEXT,day) FROM business.date_values")==[[None]]*15
+            failed("SELECT date_part('epoch',day) FROM business.date_values",'0A000')
+            failed("PREPARE dynamic_alias(text) AS SELECT date_part($1,day) FROM business.date_values",'0A000')
             query('PREPARE date_argument(date) AS SELECT EXTRACT(year FROM $1) AS y FROM business.items WHERE id=1')
             assert query("EXECUTE date_argument(DATE '2000-02-29')")==[['2000']]
             assert query('EXECUTE date_argument(NULL)')==[[None]];query('DEALLOCATE date_argument')
@@ -294,18 +301,34 @@ def main():
             assert query('SELECT id,EXTRACT(year FROM day) AS y FROM business.date_infinite WHERE id IN (0,3) ORDER BY id')==[['0','2024'],['3',None]]
             assert query('SELECT pg_catalog.extract(NULL::TEXT,day) AS y FROM business.date_infinite ORDER BY id')==[[None]]*6
             assert query('SELECT id,EXTRACT(year FROM day) AS y,EXTRACT(isoyear FROM day) AS w FROM business.date_infinite WHERE id>=4 ORDER BY id')==[['4','-1','-2'],['5','-2','-2']]
+            rows,errors,desc,_=client.query("SELECT date_part('year',day) AS y FROM business.date_values LIMIT 1")
+            assert not errors and desc and struct.unpack_from('!I',desc,desc.index(b'\0',2)+7)[0]==701,(errors,desc)
+            assert query("SELECT id,date_part('year',day) AS y,date_part('isoyear',day) AS w FROM business.date_infinite WHERE id>=4 ORDER BY id")==[['4','-1','-2'],['5','-2','-2']]
+            rows,errors,_,_=client.query("SELECT date_part('year',day) FROM business.date_infinite LIMIT 1")
+            assert errors and not rows and 'finite DATE' in errors[0]['M'],(rows,errors)
+            query("PREPARE alias_argument(date) AS SELECT date_part('year',$1) FROM business.items WHERE id=1")
+            assert query("EXECUTE alias_argument(DATE '2000-02-29')")==[['2000']]
+            assert query('EXECUTE alias_argument(NULL)')==[[None]];query('DEALLOCATE alias_argument')
             query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.date_values TO cspark_reader')
             query('SET ROLE cspark_reader')
             query('PREPARE date_acl AS SELECT EXTRACT(year FROM day) AS y FROM business.date_values WHERE id=4')
+            query("PREPARE alias_acl AS SELECT date_part('year',day) FROM business.date_values WHERE id=4")
             assert query('EXECUTE date_acl')==[['2000']];query('RESET ROLE')
             query('REVOKE EXECUTE ON FUNCTION pg_catalog.extract(text,date) FROM PUBLIC')
             query('SET ROLE cspark_reader')
+            assert query('EXECUTE alias_acl')==[['2000']]
             for denied in ['SELECT EXTRACT(year FROM day) FROM business.date_values','EXECUTE date_acl']:
                 rows,errors,_,_=client.query(denied);assert not rows and errors and errors[0]['C']=='42501',(denied,rows,errors)
             query('RESET ROLE')
             query('GRANT EXECUTE ON FUNCTION pg_catalog.extract(text,date) TO PUBLIC');query('SET ROLE cspark_reader')
-            assert query('EXECUTE date_acl')==[['2000']];query('DEALLOCATE date_acl');query('RESET ROLE')
-            (root/'date-extract-acceptance.json').write_text(json.dumps({'queries':dates_queries,'fields':parts,'describe_oids':types,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'infinite_zero_delivery':True,'dynamic_field_rejected':True},indent=2)+'\n')
+            assert query('EXECUTE date_acl')==[['2000']];query('RESET ROLE')
+            query('REVOKE EXECUTE ON FUNCTION pg_catalog.date_part(text,date) FROM PUBLIC');query('SET ROLE cspark_reader')
+            for denied in ["SELECT date_part('year',day) FROM business.date_values",'EXECUTE alias_acl']:
+                rows,errors,_,_=client.query(denied);assert not rows and errors and errors[0]['C']=='42501',(denied,rows,errors)
+            assert query('EXECUTE date_acl')==[['2000']];query('RESET ROLE')
+            query('GRANT EXECUTE ON FUNCTION pg_catalog.date_part(text,date) TO PUBLIC');query('SET ROLE cspark_reader')
+            assert query('EXECUTE alias_acl')==[['2000']];query('DEALLOCATE alias_acl');query('DEALLOCATE date_acl');query('RESET ROLE')
+            (root/'date-extract-acceptance.json').write_text(json.dumps({'queries':dates_queries,'fields':parts,'describe_oids':types,'date_part_oid':701,'date_part_acl_checked':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'infinite_zero_delivery':True,'dynamic_field_rejected':True},indent=2)+'\n')
             print('PASS DATE extraction, leap/ISO week boundaries, NULL/duplicates, combinations and finite/error/type guards',flush=True)
             return
         if args.case=='top-k':
