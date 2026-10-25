@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -731,6 +731,71 @@ def main():
                 rows,errors,_,_=client.query('SELECT '+function+'('+fallible+') FROM business.items');assert errors and not rows,(rows,errors)
             (root/'statistical-aggregates-acceptance.json').write_text(json.dumps({'queries':statistics_queries,'describe_oids':types,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'floating_comparison':{'rel_tol':1e-9,'abs_tol':1e-12},'nonfinite_policy':'native DuckDB error for multirow nonfinite input; not full Spark parity'},indent=2)+'\n')
             print('PASS statistical complete-group and window aggregates, aliases/DISTINCT/FILTER, NULL/single/empty and native error boundaries',flush=True)
+            return
+        if args.case=='covariance':
+            source='(SELECT id,active,CASE WHEN id%3=0 THEN NULL ELSE CAST(id AS DOUBLE PRECISION) END AS x,CASE WHEN id%5=0 THEN NULL ELSE CAST(amount AS DOUBLE PRECISION) END AS y FROM business.items) s'
+            covariance_queries=[
+                'SELECT COVAR_SAMP(id,amount),COVAR_POP(id,amount),COUNT(id,amount) FROM business.items',
+                'SELECT COVAR_SAMP(x,y),COVAR_POP(x,y),COUNT(x,y),COUNT(*) FROM '+source,
+                'SELECT active,COVAR_SAMP(x,y),COVAR_POP(x,y),COUNT(*) FROM '+source+' GROUP BY active ORDER BY active NULLS FIRST',
+                'SELECT active,COVAR_SAMP(DISTINCT x,y),COVAR_POP(DISTINCT x,y),SUM(x) FROM '+source+' GROUP BY active ORDER BY active NULLS FIRST',
+                'SELECT active,COVAR_SAMP(x,y) FILTER(WHERE id<9),COVAR_POP(x,y) FILTER(WHERE id<9),COUNT(*) FROM '+source+' GROUP BY ROLLUP(active) ORDER BY GROUPING(active),active NULLS FIRST',
+                'SELECT COVAR_SAMP(id,amount),COVAR_POP(id,amount) FROM business.items WHERE id<0',
+                'SELECT COVAR_SAMP(id,amount),COVAR_POP(id,amount) FROM business.items WHERE id=1',
+                'SELECT COVAR_SAMP(NULL::DOUBLE PRECISION,id),COVAR_POP(id,NULL::DOUBLE PRECISION) FROM business.items',
+                'SELECT COVAR_SAMP(CAST(id AS SMALLINT),CAST(amount AS REAL)),COVAR_POP(CAST(id AS NUMERIC(18,2)),amount) FROM business.items',
+                'SELECT active,COVAR_SAMP(id,amount) FROM business.items GROUP BY active HAVING COVAR_SAMP(id,amount)>0 ORDER BY active NULLS FIRST',
+            ]
+            for spec in ['','PARTITION BY active','PARTITION BY active ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW','PARTITION BY active ORDER BY id%3 RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW','PARTITION BY active ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING','PARTITION BY active ORDER BY id ROWS BETWEEN 2 FOLLOWING AND 3 FOLLOWING']:
+                covariance_queries.append('SELECT id,COVAR_SAMP(x,y) OVER('+spec+'),COVAR_POP(x,y) OVER('+spec+'),COUNT(*) OVER('+spec+') FROM '+source+' ORDER BY id')
+            covariance_queries.append('SELECT id,COVAR_SAMP(x,y) OVER w,COVAR_POP(x,y) OVER w,ROW_NUMBER() OVER w FROM '+source+' WINDOW w AS (PARTITION BY active ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) ORDER BY id')
+            evidence=[]
+            for sql in covariance_queries:
+                native=sql.replace('COUNT(id,amount)','COUNT(CASE WHEN id IS NOT NULL AND amount IS NOT NULL THEN 1 END)').replace('COUNT(x,y)','COUNT(CASE WHEN x IS NOT NULL AND y IS NOT NULL THEN 1 END)').replace('business.items',"read_parquet("+literal(typed)+")")
+                expected=db.execute(native).fetchall();rows=query(sql);assert len(rows)==len(expected),(sql,rows,expected)
+                for observed,wanted in zip(rows,expected):
+                    assert len(observed)==len(wanted),(sql,observed,wanted)
+                    for value,reference in zip(observed,wanted):
+                        if reference is None:assert value is None,(sql,value,reference)
+                        elif isinstance(reference,bool):assert value==('t' if reference else 'f'),(sql,value,reference)
+                        elif isinstance(reference,float):assert math.isnan(float(value)) if math.isnan(reference) else math.isclose(float(value),reference,rel_tol=1e-9,abs_tol=1e-12),(sql,value,reference)
+                        else:assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
+                path=root/('covariance-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                physical=run([binary,'explain','--bound-plan',path,'--table','items='+str(typed),'--partitions','3'])
+                assert 'partial/merge' not in physical,(sql,physical)
+                output=root/('covariance-'+str(len(evidence))+'.txt');output.write_text(physical)
+                evidence.append({'sql':sql,'rows':len(rows),'complete_input':True,'physical_plan':str(output)})
+            assert query('SELECT COVAR_SAMP(id,amount),COVAR_POP(id,amount) FROM business.items WHERE id=1')==[[None,'0']]
+            for function in ['COVAR_SAMP','COVAR_POP']:
+                sql='SELECT '+function+'(DISTINCT MOD(1,id-id),amount) FILTER(WHERE id<0) FROM business.items'
+                assert query(sql)==[[None]]
+                rows,errors,_,_=client.query('SELECT '+function+'(MOD(1,id-id),amount) FROM business.items');assert not rows and errors and 'division by zero' in errors[0]['M'],(rows,errors)
+            query('PREPARE covariance_parameter(double precision) AS SELECT COVAR_SAMP(id,$1),COVAR_POP(id,$1) FROM business.items')
+            assert query('EXECUTE covariance_parameter(NULL)')==[[None,None]];assert query('EXECUTE covariance_parameter(1)')==[['0','0']];query('DEALLOCATE covariance_parameter')
+            rows,errors,description,_=client.query('SELECT COVAR_SAMP(id,amount),COVAR_POP(id,amount) FROM business.items');assert not errors;offset=2;oids=[]
+            for _ in range(struct.unpack_from('!H',description)[0]):offset=description.index(b'\0',offset)+1;oids.append(struct.unpack_from('!I',description,offset+6)[0]);offset+=18
+            assert oids==[701,701],oids
+            for sql in ['SELECT COVAR_SAMP(id) FROM business.items','SELECT COVAR_POP(id,amount,id) FROM business.items']:
+                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='42883',(sql,rows,errors)
+            for sql in ['SELECT COVAR_SAMP(DISTINCT id,amount) OVER() FROM business.items','SELECT COVAR_POP(id,amount) FILTER(WHERE active) OVER() FROM business.items']:
+                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
+            # Independent finite formula: x=1,2,3 and y=2*x gives sample=2, population=4/3.
+            finite=query('SELECT COVAR_SAMP(id,2*id),COVAR_POP(id,2*id) FROM business.items WHERE id BETWEEN 1 AND 3')
+            assert len(finite)==1 and math.isclose(float(finite[0][0]),2) and math.isclose(float(finite[0][1]),4/3),finite
+            for token in ['NaN','Infinity','-Infinity']:
+                nonfinite=query("SELECT COVAR_SAMP(id,CAST('"+token+"' AS DOUBLE PRECISION)),COVAR_POP(id,CAST('"+token+"' AS DOUBLE PRECISION)) FROM business.items")
+                assert len(nonfinite)==1 and all(math.isnan(float(v)) for v in nonfinite[0]),(token,nonfinite)
+            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
+            for function in ['covar_samp','covar_pop']:
+                sql='SELECT '+function+'(id,amount) FROM business.items'
+                query('SET ROLE cspark_reader');baseline=query(sql);query('PREPARE covariance_acl AS '+sql);query('RESET ROLE')
+                query('REVOKE EXECUTE ON FUNCTION pg_catalog.'+function+'(double precision,double precision) FROM PUBLIC');query('SET ROLE cspark_reader')
+                for request in [sql,'EXECUTE covariance_acl']:
+                    rows,errors,_,_=client.query(request);assert not rows and errors and errors[0]['C']=='42501',(request,rows,errors)
+                query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.'+function+'(double precision,double precision) TO PUBLIC');query('SET ROLE cspark_reader')
+                assert query('EXECUTE covariance_acl')==baseline;query('DEALLOCATE covariance_acl');query('RESET ROLE')
+            (root/'covariance-acceptance.json').write_text(json.dumps({'queries':evidence,'independent_formula':True,'function_acl_cached':True,'nonfinite_policy':'NaN for nonfinite multirow inputs; legacy Spark switch not migrated','single_pair':[None,0],'prepared_null':True,'describe_oids':oids,'distinct_filter_error_guard':True,'error_zero_delivery':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'floating_comparison':{'rel_tol':1e-9,'abs_tol':1e-12}},indent=2)+'\n')
+            print('PASS sample/population covariance, pairwise NULL, DISTINCT/FILTER and native window combinations',flush=True)
             return
         if args.case=='local-distinct':
             queries=[

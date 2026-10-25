@@ -27,7 +27,7 @@ struct LocalSortKey {
     Expression expression;
     bool descending = false, nulls_first = false;
 };
-enum class LocalAggregateKind { Sum, Count, CountStar, Min, Max, StddevSamp, Average, VarianceSamp, VariancePop, StddevPop };
+enum class LocalAggregateKind { Sum, Count, CountStar, Min, Max, StddevSamp, Average, VarianceSamp, VariancePop, StddevPop, CovarianceSamp, CovariancePop };
 struct LocalInputPort {
     uint32_t id = 0;
     Schema schema;
@@ -36,7 +36,7 @@ struct LocalAggregate {
     LocalAggregateKind kind = LocalAggregateKind::Sum;
     std::optional<Expression> argument;
     bool distinct = false; // v3 COUNT(expression); v17 extends to other argument aggregates.
-    std::vector<Expression> arguments = {}; // v31 multi-argument Count; exclusive with argument.
+    std::vector<Expression> arguments = {}; // v31 Count, v33 covariance pairs; exclusive with argument.
 };
 bool supports_partial_merge(const LocalAggregate &aggregate);
 enum class LocalWindowBoundary { UnboundedPreceding, Preceding, CurrentRow, Following, UnboundedFollowing };
@@ -81,6 +81,7 @@ struct LocalPlan {
     std::vector<LocalOutputPort> outputs;
 };
 bool is_statistical_aggregate(LocalAggregateKind kind);
+bool is_covariance_aggregate(LocalAggregateKind kind);
 // All nodes and input ports must contribute to a declared output. Validation
 // returns topological node IDs and rejects malformed graphs before dispatch.
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan);

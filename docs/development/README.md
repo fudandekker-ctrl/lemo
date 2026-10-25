@@ -162,3 +162,5 @@ LocalPlan v32窗口多参数COUNT已沿原Gather/native Window贯通完整、累
 多分组键普通Aggregate已沿既有partial/merge扩展全部键前缀与状态偏移，首键Hash、桶内按完整键合并；零/单键布局保持，complete-only及GroupingSets不变。真实20条与原始Q3/Q18/Q42/Q52严格子集通过，详见[记录](../work-items/architecture-evolution.md#multi-group-partial-merge)。前文多键partial待补为历史状态；完整99未复跑。
 
 纯GROUP BY/整行SELECT DISTINCT已沿现有Aggregate接分区预去重与完整键merge，无新wire版本；NULL/空/常量及组合保持。13条真实SQL、原始Q38/Q87严格子集通过，最终范围见[记录](../work-items/architecture-evolution.md#partition-local-distinct)。常量被PG转为等价Limit时沿原路径，聚合DISTINCT、Expand、子集Deduplicate和共享CTE未因此开放。
+
+LocalPlan v33已接COVAR_SAMP/COVAR_POP双参数协方差：typed DOUBLE参数、成对NULL排除、完整组普通/去重/FILTER及现有窗口，零对NULL、一对sample NULL/population0。保持完整组/窗口Gather，未把统计值误作可相加状态；Portal ABI2及兼容revision2不变。验证与剩余边界见[记录](../work-items/architecture-evolution.md#covariance-v33)。原始99历史统计未更新。

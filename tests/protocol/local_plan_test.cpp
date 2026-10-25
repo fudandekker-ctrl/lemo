@@ -123,6 +123,29 @@ int main() {
                 }
             }
         }
+        {
+            for(auto kind:{LocalAggregateKind::CovarianceSamp,LocalAggregateKind::CovariancePop}){
+                LocalPlan covariance;covariance.version=33;covariance.inputs={{3,schema}};covariance.nodes={left};
+                LocalPlanNode node;node.id=11;node.kind=LocalNodeKind::Aggregate;node.children={10};node.schema={{1,"covariance",{TypeKind::Double},true}};
+                node.aggregates={{kind,{},false,{cast_expression(column(0,schema.at(0)),{TypeKind::Double}),null_expression({TypeKind::Double})}}};covariance.nodes.push_back(node);covariance.outputs={{0,11,true}};
+                for(bool distinct:{false,true}){auto typed=covariance;typed.nodes.back().aggregates[0].distinct=distinct;auto wire=encode_local_plan(typed);require(encode_local_plan(decode_local_plan(wire))==wire,"covariance codec roundtrip");}
+                require(is_covariance_aggregate(kind) && !supports_partial_merge(node.aggregates[0]),"covariance scalar merge admitted");
+                auto window=covariance;window.nodes.back().kind=LocalNodeKind::WindowAggregate;window.nodes.back().schema=schema;window.nodes.back().schema.push_back({18,"covariance",{TypeKind::Double},true});
+                require(encode_local_plan(decode_local_plan(encode_local_plan(window)))==encode_local_plan(window),"covariance window roundtrip");
+                for(int bad=0;bad<8;++bad){auto invalid=covariance;auto &a=invalid.nodes.back().aggregates[0];
+                    if(bad==0)invalid.version=32;
+                    if(bad==1)a.arguments.resize(1);
+                    if(bad==2)a.arguments.push_back(a.arguments[0]);
+                    if(bad==3)a.argument=a.arguments[0];
+                    if(bad==4)a.arguments[0]=column(0,schema.at(0));
+                    if(bad==5)invalid.nodes.back().schema[0].nullable=false;
+                    if(bad==6)invalid.nodes.back().schema[0].type={};
+                    if(bad==7)a.arguments[1]={};
+                    bool rejected=false;try{validate_local_plan(invalid);}catch(const std::exception &){rejected=true;}require(rejected,"malformed covariance admitted");
+                }
+                window.nodes.back().aggregates[0].distinct=true;bool rejected=false;try{validate_local_plan(window);}catch(const std::exception &){rejected=true;}require(rejected,"window covariance distinct admitted");
+            }
+        }
         auto rejects = [&](const std::function<void(LocalPlan &)> &change) {
             auto invalid = plan; change(invalid); bool rejected = false;
             try { validate_local_plan(invalid); } catch (const std::invalid_argument &) { rejected = true; }

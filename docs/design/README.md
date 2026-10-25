@@ -1426,3 +1426,17 @@ Partial Schema先放全部键（私有ID1…G），再放标量聚合状态；me
 NULL按分组相等规则去重，保留完整键元组；仅同首键的不同元组不能合并。空输入必须零行，常量/全NULL键在有输入时恰一行，不能按全局无键聚合制造空输入结果。排序/Limit/Offset沿原全局职责，预去重不能把后置Top-K变成局部结果。PG若已将纯常量DISTINCT转成等价Limit/投影，则沿原计划执行，不声称该查询产生了partial阶段；C++直接有常量键的Aggregate仍使用两层去重。
 
 本增量仅为整行SELECT DISTINCT及无聚合状态GROUP BY；聚合COUNT/SUM DISTINCT仍依既有完整组契约，不套用无状态路径。多阶段Expand、任意子集Deduplicate的非键值选择、集合运算改写与共享CTE不随此改动开放。首键Hash沿原契约，不声称复合Hash均衡或新AQE能力。测试必须同时验证两层Aggregate无状态且有全部键，以及非空/空、重复、NULL、计算/常量、REAL表示、字段身份、保存计划和排序/Limit组合。
+
+
+<a id="covariance-v33"></a>
+### 双参数协方差 v33（当前实现）
+
+固定Spark4.0.1 [Covariance.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/aggregate/Covariance.scala)对两个DOUBLE输入维护计数、两个均值和协同偏差；仅两参数均非NULL的行进入状态。当前迁移其默认结果契约：COVAR_SAMP/COVAR_POP返回nullable DOUBLE，零有效对均NULL，一对有限值时sample为NULL、population为0。PG沿原内置float8,float8签名解析绑定，adapter显式转换到自有DOUBLE参数；来源类型不变。通用UDF注册、CORR及回归族不随之开放。
+
+LocalPlan v33追加CovarianceSamp/Pop枚举，复用v31 arguments段且必须恰好两个DOUBLE参数，与旧argument互斥；结果必须DOUBLE nullable。v1—v32编码含义保持，旧版本/错误类型、数量和NULL性提前拒绝。BoundPlan仍v4，master片段最低版本提升为33，SavedPlan沿嵌套LocalPlan保留。Worker沿固定DuckDB1.4.3 [covar.cpp](https://github.com/duckdb/duckdb/blob/v1.4.3/extension/core_functions/aggregate/algebraic/covar.cpp)绑定两个原生参数，不构造Count专用row包装。
+
+普通、DISTINCT双参数域、typed CASE FILTER、HAVING及GroupingSets复用已有Aggregate；有一列NULL的对不进入统计，其他聚合/空组域保持。FILTER在PG DISTINCT可能预投影前降低到每参数CASE，保留被排除错误参数的保护与原函数ACL。每个DISTINCT域独立，不能先全局去NULL。WindowAggregate/累计ROWS/RANGE及已有移动ROWS沿原Gather/native Window接入，可与同spec排名组合；窗口DISTINCT/FILTER仍按固定Spark门禁拒绝。
+
+协方差不批准scalar partial/merge：多字段统计状态未进入现有单标量AggregateSpec，完整组Hash/Gather和窗口Gather继续承担完整域。不能相加分区协方差。此处没有新调度器、公共STRUCT或PG Executor业务路径；无需新bootstrap签名，frontend兼容revision2、Portal ABI2不变。
+
+非有限输入实测原生多行NaN传播；没有迁移Spark legacy统计开关、所有浮点状态合并顺序或位级一致性。专项用独立有限公式及记录的浮点容差验证，原始TPC-DS比较标准不变。当前实现与验证入口见[交付记录](../work-items/architecture-evolution.md#covariance-v33)；统计分布状态、CORR/回归族和物理多机仍待补。

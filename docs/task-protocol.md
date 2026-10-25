@@ -311,3 +311,7 @@ PG展示标签与内部字段名：重复SELECT标签不进入LocalPlan/结果�
 ### LocalPlan v32 窗口多参数COUNT
 
 沿用v31 `arguments`段，无新wire字段或枚举。WindowAggregate/WindowRows/WindowRange的Count参数向量须v32且符合v31 Count的类型/数量/引用规则；仍禁止窗口DISTINCT，结果BIGINT NOT NULL，child完整前缀保持。v31不因此放宽旧窗口门禁。GraphAdapter和master新造片段均保留最低32；窗口完整域/Gather证明、排序/帧规则沿原版本。v1—v31读取语义不变，混合版本滚动部署未验证。
+
+### LocalPlan v33 双参数协方差
+
+追加aggregate kind CovarianceSamp=10、CovariancePop=11；沿用v31 arguments段，必须恰好两个DOUBLE表达式，无旧optional argument，结果DOUBLE nullable。普通Aggregate/GroupingSets可DISTINCT，窗口禁止DISTINCT；v32及以前拒绝新kind，v1—v32布局不变。master新造片段传播最低33，任务/BoundPlan外层版本不变，保存计划保留嵌套版本。协方差不支持既有单标量partial/merge，沿完整组或窗口Gather执行；混合版本滚动部署未验证。

@@ -203,3 +203,7 @@ PG重复结果标签：Portal与Statement Describe保留原SQL标签，允许重
 多键普通分组partial/merge保留每键自有类型及NULL，按全部键再次分组，不能把仅首键Hash误认为只按首键聚合；零/单键布局、Count空输入归一化保持。浮点分布归约沿已有语义，相关原始TPC-DS仍用原严格比较，不放宽数值容差。DISTINCT/原生AVG/统计或GroupingSets仍完整组。
 
 纯分组/整行DISTINCT预去重只移除相同完整键元组的重复，NULL同组，空输入零行、常量有输入一行；两层无聚合状态。REAL比较与去重保持binary32类型，客户端短文本表示不能作为不同值；本批专项精确解析typed值，无容差修改。聚合DISTINCT及集合操作本体保持原路径。
+
+### v33协方差
+
+COVAR_SAMP/COVAR_POP显式两个DOUBLE参数，nullable DOUBLE返回，仅统计均非NULL的参数对；零对NULL，一对有限值sample NULL/population0，符合固定Spark默认契约。执行用DuckDB1.4.3原生状态，专项NaN/正负Infinity多行输入均NaN；Spark legacy单行统计NaN开关与所有浮点更新/merge顺序尚未迁移，不承诺位级一致。专项比较rel_tol=1e-9、abs_tol=1e-12不适用于原始TPC-DS比较器。协方差完整组/窗口执行，统计多字段分布merge、CORR及回归函数未开放。

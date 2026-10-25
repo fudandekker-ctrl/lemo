@@ -802,3 +802,13 @@ typed_execution将原0/1键Count网络矩阵扩成0—3键，共16组（data/emp
 双Worker最终13条SQL专项通过，包含11项实际partial计划、2项PG常量等价Limit，覆盖GROUP BY/DISTINCT、键顺序、计算/SMALLINT/REAL/DATE/BOOL、NULL/空/常量、重复名、UNION/Join及Sort/Limit/Offset，准备参数及错误零交付通过。产物runs/pg-resident-e00bcfdy/local-distinct-acceptance.json。C++网络追加12组（6种键形状×data/empty），覆盖1/2/3键、NULL常量、计算文本与非整数REAL，三份重复输入文件、保存计划和两层无状态Aggregate检查；次数断言为12。
 
 相关原始TPC-DS仅Q38/Q87，固定runs/tpcds-sf001、默认20秒、原SQL/类型/严格无数值容差比较，2/2均bag_equal。报告runs/local-distinct-tpcds-focused-4c82805/report.json，不更新完整99条历史统计。最终受影响CTest 10/10通过（68.59秒）：worker_local_plan、dataset、pg_adapter、typed_execution、bound_plan、frontend、native_plan、task_protocol、local_plan、scheduler_retry；typed_execution49.90秒，原90秒预算保持，12组新增网络去重次数断言及原16组聚合/6组窗口保持通过。模块边界213文件、Python编译、差异检查通过；摘要runs/local-distinct-validation/summary.json。原始99与重型全仓回归未跑。
+
+
+<a id="covariance-v33"></a>
+### 双参数协方差（2026-10-26）
+
+实现：沿固定Spark Covariance.scala的默认类型/成对NULL/空组契约，PG保留原内置签名及ACL，GraphAdapter输出两个自有DOUBLE参数与nullable DOUBLE结果。LocalPlan v33追加CovarianceSamp/Pop枚举，复用v31向量编解码；Worker原生双参数聚合/窗口绑定，master最低版本传播。普通/去重/FILTER/HAVING/ROLLUP和完整/累计/移动ROWS窗口沿已有通路，协方差拒绝单标量partial/merge，不新增调度/公共类型/bootstrap。窗口DISTINCT/FILTER仍拒绝，CORR及回归族未开放。
+
+聚焦开发：协议正反测试通过（0.50秒），验证两个新kind普通/去重/窗口roundtrip、v32/错误数量/类型/结果NULL性/双重参数拒绝、partial能力拒绝。Worker5000行5种模式通过（2.15秒），包含普通/去重、第二参数全NULL、移动帧及空输入；有限组使用独立两遍均值/偏差公式，移动帧对照原生参照并核对5000行。双Worker17条真实查询已通过，覆盖类型转换、成对NULL、完整/累计ROWS/RANGE/移动窗口、同spec排名、ROLLUP、HAVING及空组；另验证独立x=1,2,3、y=2x公式sample=2/population=4/3，一对sample NULL/population0、NULL准备参数、OID701、DISTINCT FILTER除零保护及错误零交付、原函数fresh/cached撤权42501与恢复、NaN/正负Infinity多行结果NaN。专项浮点容差rel1e-9/abs1e-12独立记录，未改变原始TPC-DS比较器。
+
+最终双Worker专项产物runs/pg-resident-tj5wtoqv/covariance-acceptance.json，17份保存BoundPlan重新读取/explain均保留LocalPlan v33且无错误scalar partial/merge选择。最终受影响CTest 13/13通过（302.76秒）：worker_local_plan、pg_resident_catalog、pg_resident、dataset、pg_gateway、pg_adapter、typed_execution、bound_plan、frontend、native_plan、task_protocol、local_plan、scheduler_retry；typed_execution58.47秒，原90秒预算保持。模块边界213文件、Python编译及差异检查通过，摘要runs/covariance-validation/summary.json。完整原始99与重型全仓回归未运行；resident保留原始Q96/Q19基础查询通过，历史78/99默认、Q88延长后累计79及20条重复CTE第一门禁统计不自动成为本制品验证。物理多机、统计多字段merge和Spark legacy统计开关仍未验证/迁移。

@@ -265,7 +265,7 @@ private:
     }
     d::unique_ptr<d::BoundAggregateExpression> bound_aggregate(const LocalAggregate &aggregate,const std::vector<Tree> &children) {
         d::unique_ptr<d::BoundAggregateExpression> result;
-        const char *name = aggregate.kind == LocalAggregateKind::VarianceSamp ? "var_samp" : aggregate.kind == LocalAggregateKind::VariancePop ? "var_pop" : aggregate.kind == LocalAggregateKind::StddevPop ? "stddev_pop" : aggregate.kind == LocalAggregateKind::Average ? "avg" : aggregate.kind == LocalAggregateKind::StddevSamp ? "stddev_samp" : aggregate.kind == LocalAggregateKind::Sum ? "sum" :
+        const char *name = aggregate.kind==LocalAggregateKind::CovarianceSamp?"covar_samp":aggregate.kind==LocalAggregateKind::CovariancePop?"covar_pop":aggregate.kind == LocalAggregateKind::VarianceSamp ? "var_samp" : aggregate.kind == LocalAggregateKind::VariancePop ? "var_pop" : aggregate.kind == LocalAggregateKind::StddevPop ? "stddev_pop" : aggregate.kind == LocalAggregateKind::Average ? "avg" : aggregate.kind == LocalAggregateKind::StddevSamp ? "stddev_samp" : aggregate.kind == LocalAggregateKind::Sum ? "sum" :
             aggregate.kind == LocalAggregateKind::Min ? "min" : aggregate.kind == LocalAggregateKind::Max ? "max" :
             aggregate.kind == LocalAggregateKind::CountStar ? "count_star" : "count";
         d::vector<d::unique_ptr<d::Expression>> args;
@@ -278,7 +278,9 @@ private:
                     type(sum_type((*aggregate.argument)->type)));
             args.push_back(std::move(argument));
         }
-        if(!aggregate.arguments.empty()){
+        if(is_covariance_aggregate(aggregate.kind)){
+            for(const auto &argument:aggregate.arguments)args.push_back(expression(argument,children));
+        }else if(!aggregate.arguments.empty()){
             d::vector<d::unique_ptr<d::Expression>> values;
             auto any_null=d::make_uniq<d::BoundConjunctionExpression>(d::ExpressionType::CONJUNCTION_OR);
             for(const auto &arg:aggregate.arguments){
