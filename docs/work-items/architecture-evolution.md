@@ -733,3 +733,10 @@ C++网络专项增加6种Auto/Shuffle/Broadcast×非空/空右输入，重复来
 保守保持错误边界：可失败CAST/算术/残余不由此规则提前。真实PG会把部分普通窄化CAST放在已有输入Project并形成直接键，该原边界仍可Hash；不能按SQL字面断言其一定fallback。NULL安全窄化CAST若仍在Join谓词则不移动；C++反例也验证不触发新规则。LEFT/LOWER/COALESCE及已证明扩宽CAST正例，不代表所有Spark键规则、异常顺序、外连接计算键、复合分布键或共享计算已迁移。
 
 最终单机双Worker/3分区 `runs/pg-resident-gyvghu2r/computed-join-acceptance.json`：9条查询与16组PG编译实际Exchange检查通过，含Auto两侧Hash、显式Broadcast、普通/NULL安全计算键、Unicode/NULL/重复/残余、扩宽与原投影窄化、未移动窄化/OR及可失败残余错误零交付。C++网络专项新增普通/NULL安全×空/非空右侧×Auto/Broadcast共8组，重复来源与非等值残余、隐藏键不泄漏公开Schema、SavedPlan往返；BoundPlan验证幂等、关闭优化器、身份别名和可失败拒绝。最终受影响10/10（71.00秒）通过：worker_local_plan、dataset、pg_adapter、typed_execution、bound_plan、frontend、native_plan、task_protocol、local_plan、scheduler_retry；8组新增网络执行均通过，未调整90秒预算。构建/Python语法、213文件模块边界/差异预检通过；无重型全仓或原始99复跑，历史默认78/99、延长Q88累计79不更新，源类型/比较标准/共享CTE边界不变。
+
+<a id="count-arity-contract"></a>
+### 多参数COUNT契约核对（2026-10-26，设计/反例，非功能交付）
+
+在d44b060上核对固定Spark Count.scala及现有PG→adapter→LocalAggregate调用链：多参数签名在PG绑定拒绝，单ROW包装不能绕过标量类型门禁。增加resident `--case count-arity-contract`，实际检查普通/去重双参数42883、普通/去重ROW参数0A000，均零行；显式别名单参数COUNT/COUNT DISTINCT仍正确；无别名并列COUNT另暴露重复输出名拒绝，已独立记录，未静默改名。六行含重复及各位置NULL的独立域对照，tuple DISTINCT为5，按所有参数非NULL计数为3、去重为2，证明不可将ROW直接替换成Spark多参数Count。
+
+设计已写入标准设计multi-argument-count-contract：需要兼容签名、参数向量及wire、完整组去重域和NULL/FILTER隔离端到端实现。本批不开放门禁、不改协议或运行时，不将反例验收计作COUNT新能力；原始99不复跑。专项通过，产物runs/pg-resident-4u2pya0m/count-arity-contract.json；Python编译及差异检查通过。运行时未变，不重复引擎回归。首次开发运行在无别名并列COUNT处失败，属于真实兼容缺口，不是环境故障；最终测试保留此反例。

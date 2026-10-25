@@ -78,7 +78,7 @@ Do not commit credentials or generated query data. Keep DuckDB version and check
 
 当前日期别名增量：pg_catalog.date_part(text,date)按九个固定字段映射到现有v25 DATE提取后返回DOUBLE/OID701；ABI2保留原函数EXECUTE权限。未开放TIMESTAMP、动态字段或一般SQL UDF内联。
 
-当前比较增量：LocalPlan v26支持IS DISTINCT FROM / IS NOT DISTINCT FROM，BOOLEAN NOT NULL；沿原Scalar及DuckDB原生比较，原始等号函数权限保持。NULL安全Join同型直接列键已沿既有Hash/Broadcast，完整谓词及NULL匹配保持；CAST/计算键、复合分布键仍待补。
+当前比较增量：LocalPlan v26支持IS DISTINCT FROM / IS NOT DISTINCT FROM，BOOLEAN NOT NULL；沿原Scalar及DuckDB原生比较，原始等号函数权限保持。NULL安全Join同型直接列键已沿既有Hash/Broadcast，完整谓词及NULL匹配保持；安全计算/扩宽CAST键已有下文增量；可失败键移动及复合分布键仍待补。
 
 当前布尔测试增量：IS [NOT] TRUE/FALSE/UNKNOWN已支持，均BOOLEAN NOT NULL；TRUE/FALSE沿v26 NULL安全比较，UNKNOWN沿原NULL检查，保持BOOLEAN输入与原始函数权限。
 

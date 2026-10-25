@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -731,6 +731,31 @@ def main():
                 rows,errors,_,_=client.query('SELECT '+function+'('+fallible+') FROM business.items');assert errors and not rows,(rows,errors)
             (root/'statistical-aggregates-acceptance.json').write_text(json.dumps({'queries':statistics_queries,'describe_oids':types,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'floating_comparison':{'rel_tol':1e-9,'abs_tol':1e-12},'nonfinite_policy':'native DuckDB error for multirow nonfinite input; not full Spark parity'},indent=2)+'\n')
             print('PASS statistical complete-group and window aggregates, aliases/DISTINCT/FILTER, NULL/single/empty and native error boundaries',flush=True)
+            return
+        if args.case=='count-arity-contract':
+            rejected=[]
+            for sql,state in [
+                ('SELECT COUNT(id,amount) FROM business.items','42883'),
+                ('SELECT COUNT(DISTINCT id,amount) FROM business.items','42883'),
+                ('SELECT COUNT(ROW(id,amount)) FROM business.items','0A000'),
+                ('SELECT COUNT(DISTINCT ROW(id,amount)) FROM business.items','0A000'),
+            ]:
+                rows,errors,_,_=client.query(sql)
+                assert not rows and errors and errors[0]['C']==state,(sql,rows,errors)
+                rejected.append({'sql':sql,'sqlstate':state})
+            # A row value containing NULLs is still a non-NULL tuple. It is
+            # not Spark's multiple count arguments (any NULL excludes a row).
+            domain='(VALUES (1,2),(1,2),(1,NULL),(NULL,2),(NULL,NULL),(2,3)) AS t(a,b)'
+            row_count=db.execute('SELECT COUNT(DISTINCT (a,b)) FROM '+domain).fetchone()[0]
+            spark_count=db.execute('SELECT COUNT(DISTINCT (a,b)) FILTER (WHERE a IS NOT NULL AND b IS NOT NULL) FROM '+domain).fetchone()[0]
+            assert (row_count,spark_count)==(5,2),(row_count,spark_count)
+            assert db.execute('SELECT COUNT(*) FILTER (WHERE a IS NOT NULL AND b IS NOT NULL) FROM '+domain).fetchone()[0]==3
+            duplicate_sql='SELECT COUNT(id),COUNT(DISTINCT id) FROM business.items'
+            rows,errors,_,_=client.query(duplicate_sql)
+            assert not rows and errors and errors[0]['C']=='0A000' and 'duplicate column ID or name' in errors[0]['M'],(rows,errors)
+            assert query('SELECT COUNT(id) AS n,COUNT(DISTINCT id) AS ndv FROM business.items')==[[str(v) for v in db.execute('SELECT COUNT(id),COUNT(DISTINCT id) FROM read_parquet('+literal(typed)+')').fetchone()]]
+            (root/'count-arity-contract.json').write_text(json.dumps({'rejected':rejected,'tuple_distinct':row_count,'all_arguments_nonnull_distinct':spark_count,'all_arguments_nonnull_count':3,'duplicate_output_name_gap':duplicate_sql,'status':'multi-argument frontend and aggregate-vector gap; no runtime admission'},indent=2)+'\n')
+            print('PASS multi-argument COUNT admission and tuple NULL semantic boundary',flush=True)
             return
         if args.case=='sql-udf-contract':
             query('CREATE SEQUENCE public.udf_calls')

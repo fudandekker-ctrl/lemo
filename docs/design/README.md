@@ -1349,3 +1349,14 @@ adapter仅白名单文本concat_ws，UNKNOWN文字/NULL沿已有concat安全转T
 私有节点ID保留原图及本批已分配ID，避免复用已退休身份别名；原字段ID/类型/NULL/来源保持，私有键用未占用字段ID/名称，最终公开Schema不变。生成Project参加原有裁剪/合并规则并遵守max_passes/max_changes及图宽度/表达式预算；预算不足保留既有fallback，不隐藏失败。双侧计算只为必要分布键，其他完整残余条件保留。optimizer关闭时不做此转换，输入计划不被原地修改，稳定批次再次优化不继续增加键。
 
 复用既有Project/比较及Scalar最低版本，wire无新增字段/版本。只扩展InnerJoin的有证明安全计算键；外连接、可失败键移动、复合分布键、专用计算键AQE和一般UDF/共享CTE仍未开放。不承诺与Spark所有异常求值时机/键规则完全相同，也没有性能或物理多机结论。
+
+<a id="multi-argument-count-contract"></a>
+### 多参数COUNT：前端与去重域契约（设计，尚未开放）
+
+固定Spark4.0.1 [Count.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/aggregate/Count.scala)的children是表达式序列；任意参数为NULL时不计数，空输入返回非NULL BIGINT零。DISTINCT对满足该条件的完整参数元组去重。不能把PG的单个ROW参数解释成多个参数：包含NULL字段的非NULL行值仍是一个值，其去重域不同。
+
+当前缺口有四层，而非放宽一次arity检查：PG17.4未注册多参数count签名，解析绑定先报42883；plan_adapter.c只准单参数聚合/单个distinct排序项；pg_operator_graph.cpp只接单个aggregate argument；LocalAggregate只有optional<Expression>，Worker与codec/validation也遵守此契约。现有COUNT(DISTINCT ROW(...))在表达式转换拒绝，不应暗改其SQL语义。原始TPC-DS SQL与类型继续不变。
+
+下一完整实现应使用新版本聚合参数向量，保留既有单参数wire解码，严格限制多参数能力为Count且验证至少一个参数、每参数自有类型/字段引用/排序规则。PG兼容签名需要明确多参数与单ROW的区分，并沿原始函数ACL元数据保留权限；不能注册实际可在PG Executor运行的旁路业务聚合。普通多参数Count可在全部参数非NULL时累计并沿现有partial/merge求和；DISTINCT须按整个参数向量维护完整组域，禁止相加分区ndv。不同DISTINCT域及FILTER保持各自独立，不能在所有聚合共享的输入上直接滤掉NULL行。GROUPING SETS的空组/合成NULL、全局空输入仍必须输出规定结果。
+
+验收须覆盖各位置NULL、全NULL、重复元组、异型参数与NULL排序、分区重复、空输入/空组、FILTER、HAVING、ROLLUP、同时存在单参数和多个不同去重域、参数求值错误零交付、协议旧版/畸形向量，以及缓存Describe和函数撤权。窗口多参数Count与一般STRUCT类型不随此设计开放。当前专项仅证明前端门禁及元组NULL语义差异，尚未增加运行能力。
