@@ -111,3 +111,7 @@ SQL 常量 `ON NULL` 可被 PG 折成无来源 Result，当前明确拒绝，不
 v8 窗口 AVG 支持 INTEGER/BIGINT/DOUBLE/DECIMAL，忽略 NULL，完整组内重复值按次数累计，全 NULL 组返回 NULL；空输入没有窗口行。统一输出可空 DOUBLE，与 Spark DECIMAL AVG 的返回 DECIMAL 规则不同。DECIMAL 直接交给原生 Average，避免先转 DOUBLE 或按最终均值合并。无排序/完整 frame 限制不变，STDDEV/FILTER/DISTINCT 窗口仍拒绝。
 
 ABS 只接数值，保留类型、精度/scale 和 NULL；整数最小值绝对值溢出报错，不采用 Spark 某些非 ANSI 回绕。DOUBLE/DECIMAL 极值和跨平台数值全面兼容尚未验证；本批原始 case 的严格浮点比较不放宽。
+
+## RANK
+
+RANK 按完整排序元组判断 peers，重复行仍逐行保留，相等元组同名次且后续跳号（例如 1/1/3），不是 DENSE_RANK。分区键 NULL 归同组，排序键 NULL 的 peer/方向由每键 NULLS FIRST/LAST 决定；无排序键时都是 1，空输入无结果行。输出沿 PG 为非空 BIGINT，与 Spark 常见 Integer 排名类型存在差异。仅 RANK，DENSE_RANK/ROW_NUMBER、排名偏移/EXCLUDE 和同 spec 混合聚合等仍拒绝；不由排名推断任意聚合 frame 已支持。

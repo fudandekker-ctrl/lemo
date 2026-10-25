@@ -284,6 +284,25 @@ int main() {
             }
         }
         {
+            const auto left=root/"set-left.parquet",empty=root/"set-empty.parquet";
+            for(unsigned partition=0;partition<3;++partition)for(unsigned order=0;order<3;++order)for(bool no_rows:{false,true}){
+                auto bound=relational_rank_fixture(partition,order);const auto schema=bound.graph->sources[0].definition.schema;
+                const auto file=no_rows?empty:left;ScanPlanningOptions scan;scan.max_partition_bytes=1;
+                auto compiled=compile_bound_graph(bound,{{"left",TableDefinition({file,file,file},schema)}},3,JoinStrategy::Auto,scan);
+                require(compiled.bindings.back().input_fields.size()==3,"rank lost retained fields");
+                auto wire=encode_plan(compiled.plan,"rank");require(encode_plan(decode_plan(wire,"rank"),"rank")==wire,"rank persistence");
+                auto malformed=compiled.plan;bool changed=false,rejected=false;
+                for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && port.kind==PartitionReadKind::Gather){port.kind=PartitionReadKind::Narrow;changed=true;}
+                try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}require(changed && rejected,"rank accepted incomplete peer domain");
+                NetworkCoordinator coordinator(root/("rank-"+std::to_string(partition)+"-"+std::to_string(order)+"-"+std::to_string(no_rows)),{server.endpoint()});
+                const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+                const std::string partitions=partition==0?"":partition==1?"PARTITION BY k ":"PARTITION BY k,d ";
+                const std::string orders=order==0?"":order==1?"ORDER BY v ASC NULLS LAST":"ORDER BY v DESC NULLS FIRST,d ASC NULLS LAST";
+                const auto expected="SELECT *,rank() OVER ("+partitions+orders+") FROM read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+","+sql_string(file.string())+"])";
+                require(db.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"rank peer gaps/NULL/order/empty bag mismatch");
+            }
+        }
+        {
             const auto left=root/"outer-left.parquet",right=root/"outer-right.parquet",empty=root/"outer-empty.parquet";
             db.query("COPY (SELECT k::BIGINT k,v::BIGINT v FROM (VALUES (1,10),(1,10),(2,7),(NULL,8),(3,90)) t(k,v)) TO "+sql_string(left.string())+" (FORMAT PARQUET)");
             db.query("COPY (SELECT k::BIGINT k,v::BIGINT v FROM (VALUES (1,5),(1,20),(4,6),(NULL,100)) t(k,v)) TO "+sql_string(right.string())+" (FORMAT PARQUET)");

@@ -139,3 +139,7 @@ BoundPlan v4 外层不变，v7 增加 WindowAggregate：一个 child，expressio
 ## 后续 LocalPlan v8 能力
 
 外层 BoundPlan v4 不变，v8 沿用 v7 布局，在 WindowAggregate 的 aggregates 中接纳既有 Average kind（数值参数、可空 DOUBLE），另接数值 Scalar(abs)。旧 v7 仍拒绝这两种新增语义，普通聚合原 Average 的版本与含义不变。参数类型/字段身份、完整输入域和外层 LIMIT 边界沿原契约，见[标准设计](design/README.md#window-average)。
+
+## 后续 LocalPlan v9 能力
+
+BoundPlan v4 外层不变，v9 追加 WindowRank：分区 expressions、排名 sort_keys、child Schema 前缀和一个非空 BIGINT 结果；无聚合/谓词/limit，RANK 过滤用独立 Filter。v1–v8 拒绝新 kind，编码字段布局不变。排序键确定 peers，结果不承诺最终顺序，见[标准设计](design/README.md#rank-window)。

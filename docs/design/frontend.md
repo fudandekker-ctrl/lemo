@@ -117,3 +117,7 @@ LocalPlan v7 WindowAggregate 接无排序整分区 SUM/COUNT/MIN/MAX。PG Window
 ## 整分区窗口 AVG / ABS 增量
 
 LocalPlan v8 接窗口 Average，仍由原 WindowAgg/winref 路径关联输出，可空 DOUBLE 与 Describe/Portal 一致，源数值参数类型保留。v7 窗口集合含义不变并继续拒绝 AVG。数值 ABS 进入公共白名单，保留参数类型/NULL；派生 AVG 已改为 DOUBLE 时，PG ABS 重载按新 OID 重解，不能持有 NUMERIC 函数及 DOUBLE 参数的混合描述。master 先 Gather，Worker 复用已有原生 Average/标量绑定。见[标准设计](README.md#window-average)与[实际验证](../work-items/architecture-evolution.md#window-average)。
+
+## RANK 增量
+
+LocalPlan v9 WindowRank 将 PG rank() 的私有 winref 关联到公共追加 BIGINT 字段，分区与完整排序键单独表达；不复用 WindowAggregate 的聚合/frame 含义。PG WindowAgg 只有排序等值算子，方向/NULL 顺序从 child 排序属性按槽位恢复，缺少证明则拒绝。计划 runConditionOrig 和 top qual 转排名后过滤，下层执行短路不删输入；PG planner 的顶层条件保留负责完成剩余语义。普通聚合窗口与所有旧版本含义不变，见[标准设计](README.md#rank-window)与[验证](../work-items/architecture-evolution.md#rank-window)。

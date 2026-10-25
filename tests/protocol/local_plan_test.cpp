@@ -53,7 +53,7 @@ int main() {
         bool rejected = false;
         try { decode_local_plan(encoded + "trailing"); } catch (const std::exception &) { rejected = true; }
         require(rejected, "trailing wire data accepted");
-        auto version = encoded; version.replace(version.find(" 1"), 2, " 9"); rejected = false;
+        auto version = encoded; version.replace(version.find(" 1"), 2, " 10"); rejected = false;
         try { decode_local_plan(version); } catch (const std::exception &) { rejected = true; }
         require(rejected, "future wire version accepted");
         {
@@ -136,6 +136,16 @@ int main() {
             const auto wire=encode_local_plan(absolute);require(encode_local_plan(decode_local_plan(wire))==wire,"ABS wire");
             absolute.version=7;bool rejected=false;try{validate_local_plan(absolute);}catch(const std::exception &){rejected=true;}require(rejected,"old version accepted ABS");
             rejected=false;try{scalar_expression("abs",{null_expression({TypeKind::Varchar})});}catch(const std::exception &){rejected=true;}require(rejected,"ABS accepted text");
+        }
+        {
+            LocalPlan rank;rank.version=9;Schema schema{{1,"v",{},true}};rank.inputs={{0,schema}};
+            LocalPlanNode input;input.id=1;input.schema=schema;
+            LocalPlanNode n;n.id=2;n.kind=LocalNodeKind::WindowRank;n.children={1};n.schema=schema;n.schema.push_back({2,"rank",{},false});n.sort_keys={{column(0,schema[0]),true,true}};
+            rank.nodes={input,n};rank.outputs={{0,2,true}};const auto wire=encode_local_plan(rank);require(encode_local_plan(decode_local_plan(wire))==wire,"rank wire");
+            auto bad=[&](LocalPlan p){bool rejected=false;try{validate_local_plan(p);}catch(const std::exception &){rejected=true;}require(rejected,"invalid rank accepted");};
+            auto old=rank;old.version=8;bad(old);old=rank;old.nodes.back().schema.back().nullable=true;bad(old);
+            old=rank;old.nodes.back().aggregates={{LocalAggregateKind::CountStar,{},false}};bad(old);
+            old=rank;old.nodes.back().schema[0].nullable=false;bad(old);
         }
         auto ordered=plan;ordered.version=2;
         LocalPlanNode sort;sort.id=60;sort.kind=LocalNodeKind::Sort;sort.children={40};sort.schema=aggregate.schema;

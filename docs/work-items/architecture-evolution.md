@@ -410,3 +410,24 @@ master 对有键/无键均先 Gather 单任务，RDD/保存计划拒绝不完整
 下一可独立候选为 RANK 的分区/排序/peer 比较、输出 BIGINT 和重复排名规则，继续先 Gather/原生任务内实现；需显式表达有序窗口，不放宽本批 WindowAggregate 的完整无序 frame。随后分别处理累计 frame、ROLLUP/GROUPING 与子计划参数，按原始 case 验证；共享计算与物化 CTE 不因错误计数较多而提前开放。本节是缺口及候选方案，不是这些能力的已实现声明。
 
 最终聚焦/系统范围为上述模块及 resident 专项，日志 `focused-final.log`、`resident-final.log` 和首次 ABS 门禁 `tpcds-development.log` 均在 `runs/window-average-validation/`。唯一汇总 [summary.json](../../runs/window-average-validation/summary.json)，默认完整 [99 条报告](../../runs/window-average-tpcds-final/report.json)，[冻结输入](../../runs/window-average-validation/validated-inputs.json)。模块边界（213 文件）、Python 语法、文档链接、差异和 Ninja 头依赖预检通过；无 bootstrap 失败，验证限 macOS ARM64 单机双 Worker，不证明生产多机、Linux 新路径、混合版本或性能。同一最终制品将原始 Q88 上限单独延长至 180 秒，59.89 秒 bag_equal；累计 51 条已验证正确，默认条件仍为 50/99。见 [Q88 延长报告](../../runs/window-average-q88-extended/report.json)。
+
+<a id="rank-window"></a>
+## Q49 的 RANK 排名窗口切片
+
+2026-10-25，基线 `0dfce8c`，原始 TPC-DS 默认 20 秒 50/99，Q88 延长后累计 51 条正确。用户授权补 Q49 排名并看后续缺口，SQL/来源类型不变，主要跑 cases，重型全回归与共享计算暂缓；本地提交、不推送。
+
+**机制与实现：** 固定 Spark v4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [Rank/RankLike](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/windowExpressions.scala) 根据 peer 排序元组与首行位置产生带间隙名次；[WindowExecBase](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExecBase.scala) 要求完整逻辑分区。LocalPlan v9 追加 WindowRank，沿原字段布局表达分区键、排序表达式/方向/NULL 顺序，保留 child Schema 前缀，追加一个非空 BIGINT（沿 PG 类型，区别于 Spark 常用 Integer）。无排序键全为 1，重复输入保留，peers 同名次、下一名次跳号。master/持久图共用现有窗口 Gather/单 Task 与字段来源证明，Worker 使用固定 DuckDB 原生 LogicalWindow/WINDOW_RANK；不引入另一个计划/调度/共享 producer，不扩 AQE。
+
+**PG 属性与过滤交接：** 17.4 的 WindowAgg.ordOperators 仅为 peer 等值，实际方向/NULL 顺序从 child Sort/IncrementalSort 属性按槽位恢复；常量键可证明所有行同 peer，缺少其余属性则明确拒绝。rank-only 节点转递可映射的 PG 要求供下一排名/Limit 恢复，不宣称 C++ 结果已物理有序。最初构建误用了不存在的 ordNullsFirst 字段，按固定 plannodes.h/createplan.c 核对后修正为真实排序属性，不把编译失败归为 bootstrap 或引擎结果失败。
+
+PG planner.c::create_one_window_path 将下层 WindowFunc.runCondition 转存顶层 qual，setrefs.c 保留 runConditionOrig。adapter 计算完整排名域后，将 topWindow 原条件与 top qual 转为公共 Filter；下层执行短路不提前删行。单一排名过滤、两个相反排序排名的 AND/OR 验证其交接，不能将第一个排名的过滤当作第二个排名的输入过滤。普通聚合窗口的无序整分区约束不放宽，混合 rank/聚合同一 spec、DENSE_RANK/ROW_NUMBER、偏移/EXCLUDE 等仍拒绝。
+
+**验证：** 初次聚焦 4/4（28.55 秒）；最终包含新增 PG ABI 后 4/4（33.09 秒），覆盖 protocol/bound_plan/pg_adapter/typed_execution。新增 3 种分区 × 3 种排序 × 非空/空共 18 个真实 Worker 场景，强制重复文件及多来源分区，验证 NULL/全 NULL peer、DECIMAL/text/DATE、ASC/DESC/多键/NULL 顺序、间隙名次、空输入零行、保存计划 roundtrip、字段身份及篡改 Gather 拒绝。协议补 v9/旧版、输出类型/NULL、禁止聚合等负例，未知版本负例同步 v10；PG ABI 补重复结果映射和排名后 Filter。
+
+resident 新 `--case rank-window` 开发通过，含 13 条合成 SQL、原始 Q49 及 3 条拒绝：多排名、单个/AND/OR 的推送条件、嵌套、常量/空排序键、分支排序/LIMIT。原始 Q49 fixture 逐字节保持 manifest 摘要与全部来源类型，用三通道非空行验证 9 条结果，两组不同 peer 排序均产生 1/1/3。最终 `--case window-aggregate` 同时通过上述排名前置和既有 SUM/AVG/ABS 窗口专用范围（含非空 Q12/Q63），复用一次实际运行，不补跑被覆盖的短入口。原始 Q49 开发验收 3.80 秒 ordered_equal。
+
+**最终原始验收：** 默认 20 秒完整 99 条 **51/99 精确一致**，较前批 50/99 仅新增 Q49（4.08 秒 ordered_equal），无回退，最初 18 条全部保留。52 条接受、47 条明确拒绝，唯一执行失败为 Q88 statement_timeout，mismatch 0。manifest、全部 99 条 SQL 摘要、24 个 source_mapping 和 runner 与前批完全一致；361 项冻结输入验收后复核无变化。见[最终报告](../../runs/rank-window-tpcds-final/report.json)、[冻结输入](../../runs/rank-window-validation/validated-inputs.json)及[汇总](../../runs/rank-window-validation/summary.json)。
+
+同一最终制品单独将 Q88 上限延长至 180 秒，60.04 秒 bag_equal；累计 52 条已验证正确，默认条件仍为 51/99。见[Q88 延长报告](../../runs/rank-window-q88-extended/report.json)。
+
+**剩余缺口：** 首个拒绝门禁为 business shape 19、CTE 安全内联 14、内部执行参数 9、business scope 3（Q44/Q54/Q67）、有序窗口 frame 1（Q51）、GROUPING 1（Q86）。Q44/Q67 越过排名门禁后仍拒绝 scope；Q44 含表达式子查询，Q67 含 ROLLUP，尚不能计为支持。首个门禁不能证明已枚举所有后续缺口。建议下一最小切片先检查 Q51 的累积聚合窗口及明确 frame，再独立处理分组集/子查询；不把排名支持扩称为通用窗口。未跑重型全回归、完整 resident 生命周期、独立 frontend/metadata、新排名 SIGKILL 恢复；roundtrip 不冒充故障恢复。共享计算/物化 CTE、按键分布窗口与相应 AQE 未扩展。

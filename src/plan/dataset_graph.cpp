@@ -195,7 +195,7 @@ void validate_rdd_graph(const RDDGraph &graph) {
         const auto node=std::find_if(op.local_plan.nodes.begin(),op.local_plan.nodes.end(),[&](const auto &n){return n.id==node_id;});
         if(node->kind==LocalNodeKind::Input)return {{node->input_port,field}};
         if(node->kind==LocalNodeKind::Filter || node->kind==LocalNodeKind::Sort || node->kind==LocalNodeKind::Limit)return origins(op,node->children[0],field);
-        if(node->kind==LocalNodeKind::WindowAggregate){
+        if((node->kind==LocalNodeKind::WindowAggregate || node->kind==LocalNodeKind::WindowRank)){
             const auto child=std::find_if(op.local_plan.nodes.begin(),op.local_plan.nodes.end(),[&](const auto &n){return n.id==node->children[0];});
             if(std::any_of(child->schema.begin(),child->schema.end(),[&](const auto &f){return f.id==field;}))return origins(op,child->id,field);
             return {};
@@ -298,7 +298,7 @@ void validate_rdd_graph(const RDDGraph &graph) {
         require(std::any_of(left.begin(),left.end(),[&](auto port){return kind(port)!=DependencyKind::Broadcast;}),"nested loop requires streamed coverage");
     }
     for(const auto &op:graph.operators)for(const auto &node:op.local_plan.nodes)
-        if(node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::RightAntiJoin || node.kind==LocalNodeKind::Intersect || node.kind==LocalNodeKind::IntersectAll || node.kind==LocalNodeKind::Except || node.kind==LocalNodeKind::ExceptAll || node.kind==LocalNodeKind::WindowAggregate)
+        if(node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::RightAntiJoin || node.kind==LocalNodeKind::Intersect || node.kind==LocalNodeKind::IntersectAll || node.kind==LocalNodeKind::Except || node.kind==LocalNodeKind::ExceptAll || (node.kind==LocalNodeKind::WindowAggregate || node.kind==LocalNodeKind::WindowRank))
             for(auto port:local_input_ports(op.local_plan,node.id)){
                 auto input=std::find_if(op.inputs.begin(),op.inputs.end(),[&](const auto &d){return d.port==port;});
                 require(input!=op.inputs.end() && input->kind==DependencyKind::Gather,"global matching operator requires complete Gather inputs");

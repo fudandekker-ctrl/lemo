@@ -68,3 +68,7 @@ WindowAggregate 是单输入、保留全部 child 字段并追加聚合结果的
 ## v8 窗口 AVG 与 ABS
 
 复用 WindowAggregate + 既有 Average 原生绑定，不新增本地算子。旧 v7 窗口必须继续拒绝 Average；converter 在 AVG/ABS 出现时提升图版本，旧算子不能降级新图。ABS 沿统一 scalar_contract，数值/NULL 推导和可能报错属性共享；PG 派生字段改型后同步重解 ABS 重载。partial/merge 的新片段遍历嵌套表达式保留 ABS 的 v8 要求。测试覆盖窗口 AVG 数值类型/全 NULL/空/重复及 AVG-after-SUM、ABS 的类型/整数溢出、SUM(ABS)/按 ABS 分组与原始 Q63 非空 fixture。
+
+## RANK 实例
+
+v9 WindowRank 单独表达分区与排名顺序，复用现有窗口的完整域与字段前缀机制。PG WindowAgg 的 ordOperators 是等值，方向只能从排序属性恢复；不要猜 ASC。PG runCondition 的移除/延迟必须核对 planner 顶层条件并验证多个排名的 AND/OR 过滤，不能在第一个窗口删行。新增 `--case rank-window` 供开发，最终受影响窗口范围使用已有 `--case window-aggregate`，同时覆盖排名与旧聚合窗口。原始 Q49 fixture 保持 SQL 摘要与来源类型，非空三通道用例补 peer 跳号证明。

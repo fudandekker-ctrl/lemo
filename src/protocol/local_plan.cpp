@@ -137,6 +137,7 @@ void validate_local_expression(const Expression &e, const std::vector<const Sche
 }
 OperatorContract operator_contract(LocalNodeKind kind) {
     switch(kind) {
+    case LocalNodeKind::WindowRank:return {"window_rank",1,1,OperatorScope::Global};
     case LocalNodeKind::WindowAggregate:return {"window_aggregate",1,1,OperatorScope::Global};
     case LocalNodeKind::Input:return {"input",0,0,OperatorScope::Source};
     case LocalNodeKind::Intersect:case LocalNodeKind::IntersectAll:case LocalNodeKind::Except:case LocalNodeKind::ExceptAll:return {"set_operation",2,2,OperatorScope::Global};
@@ -168,7 +169,7 @@ std::optional<std::pair<Expression,Expression>> equi_join_keys(const Expression 
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 8, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 9, "unsupported version");
     require(!plan.inputs.empty() && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -197,7 +198,7 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
         require((!outer && !anti) || plan.version>=5,"outer Join requires v5");
         require(node.kind!=LocalNodeKind::NestedLoopJoin || plan.version>=4,"nested loop Join requires v4");
         require(inputs.size()>=contract.min_children && inputs.size()<=contract.max_children,"operator child arity");
-        require(node.kind==LocalNodeKind::Sort || node.sort_keys.empty(),"sort keys on other operator");
+        require(node.kind==LocalNodeKind::Sort || node.kind==LocalNodeKind::WindowRank || node.sort_keys.empty(),"sort keys on other operator");
         require(node.kind==LocalNodeKind::Limit || (!node.limit && !node.offset),"limit on other operator");
         require((node.kind!=LocalNodeKind::Sort && node.kind!=LocalNodeKind::Limit) || plan.version>=2,"operator requires v2");
         if (node.kind == LocalNodeKind::Input) {
@@ -250,6 +251,11 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
             case LocalNodeKind::UnionAll:
                 require(inputs.size() >= 2 && !node.predicate && node.expressions.empty(), "union contract");
                 for (const auto *schema : inputs) require(*schema == node.schema, "union schema");
+                break;
+            case LocalNodeKind::WindowRank:
+                require(plan.version>=9 && !node.predicate && node.schema.size()==inputs[0]->size()+1,"rank window contract");
+                require(std::equal(inputs[0]->begin(),inputs[0]->end(),node.schema.begin()) && node.schema.back().type==DataType{} && !node.schema.back().nullable,"rank output schema");
+                for(const auto &key:node.sort_keys)expression(key.expression,inputs,0,plan.version);
                 break;
             case LocalNodeKind::WindowAggregate:
                 require(plan.version>=7 && !node.predicate && !node.aggregates.empty() &&

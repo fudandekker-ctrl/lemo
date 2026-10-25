@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['outer-joins','set-operations','window-aggregate'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['outer-joins','set-operations','window-aggregate','rank-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -58,7 +58,7 @@ def main():
         pin=json.loads((ROOT/'scripts/tpcds/query-manifest.json').read_text())
         q96_path=ROOT/'scripts/tpcds/queries/q96.sql'
         assert hashlib.sha256(q96_path.read_bytes()).hexdigest()==pin['query_sha256']['q96.sql']
-        extra_tables=['store_sales','household_demographics','time_dim','store','date_dim','item','customer','customer_address','web_sales','catalog_sales']
+        extra_tables=['store_sales','household_demographics','time_dim','store','date_dim','item','customer','customer_address','web_sales','catalog_sales','web_returns','catalog_returns','store_returns']
         for name in extra_tables:
             fields=pin['schemas'][name]
             db.execute('CREATE TABLE '+name+'('+','.join('"'+f['name']+'" '+f['type'] for f in fields)+')')
@@ -89,6 +89,13 @@ def main():
         db.execute("INSERT INTO date_dim(d_date_sk,d_month_seq,d_moy,d_qoy,d_year) VALUES (1005,1200,1,1,1999),(1006,1201,2,2,1999),(1007,1202,3,3,1999),(1008,1203,4,4,1999)")
         db.execute("INSERT INTO item(i_item_sk,i_manager_id,i_manufact_id,i_category,i_class,i_brand) VALUES (1005,9,77,'Books','personal','scholaramalgamalg #14')")
         db.execute("INSERT INTO store_sales(ss_sold_date_sk,ss_item_sk,ss_store_sk,ss_sales_price) VALUES (1005,1005,300,10.00),(1006,1005,300,20.00),(1007,1005,300,90.00),(1008,1005,300,NULL)")
+        # Original Q49 types and SQL: opposite peer groups in two rankings.
+        db.execute("INSERT INTO date_dim(d_date_sk,d_year,d_moy) VALUES (1010,2001,12)")
+        for prefix,returns,rprefix,ordercol,amountcol in [('ws','web_returns','wr','order_number','return_amt'),('cs','catalog_returns','cr','order_number','return_amount'),('ss','store_returns','sr','ticket_number','return_amt')]:
+            sales={'ws':'web_sales','cs':'catalog_sales','ss':'store_sales'}[prefix]
+            for i,quantity,amount in [(1,10,20000),(2,10,30000),(3,30,20000)]:
+                db.execute('INSERT INTO '+sales+'('+prefix+'_item_sk,'+prefix+'_'+ordercol+','+prefix+'_sold_date_sk,'+prefix+'_quantity,'+prefix+'_net_paid,'+prefix+'_net_profit) VALUES (?,?,?,?,?,?)',[5000+i,6000+i,1010,100,50000,2])
+                db.execute('INSERT INTO '+returns+'('+rprefix+'_item_sk,'+rprefix+'_'+ordercol+','+rprefix+'_return_quantity,'+rprefix+'_'+amountcol+') VALUES (?,?,?,?)',[5000+i,6000+i,quantity,amount])
         floating_file=root/'floating.parquet'
         db.execute('CREATE TABLE floating AS SELECT v AS value FROM (VALUES (1.5::DOUBLE),(-2.5::DOUBLE),(NULL::DOUBLE)) t(v)')
         db.execute('COPY floating TO '+literal(floating_file)+' (FORMAT PARQUET)')
@@ -154,6 +161,39 @@ def main():
         (root/'q19.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q19)+')')[0][0])
         (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+        rank_queries=[
+            'SELECT id,label,rank() OVER (ORDER BY label NULLS FIRST) AS r FROM business.items ORDER BY id',
+            'SELECT id,rank() OVER (PARTITION BY active ORDER BY label DESC NULLS LAST,id DESC) AS r FROM business.items ORDER BY id',
+            'SELECT id,rank() OVER (PARTITION BY label,active ORDER BY day DESC NULLS FIRST) AS r FROM business.items ORDER BY id',
+            'SELECT id,rank() OVER () AS r FROM business.money ORDER BY id',
+            'SELECT id,rank() OVER (ORDER BY 1) AS r FROM business.money ORDER BY id',
+            'SELECT id,rank() OVER (ORDER BY price NULLS FIRST) AS r,rank() OVER (ORDER BY id DESC) AS other FROM business.money ORDER BY id',
+            'SELECT id,r FROM (SELECT id,rank() OVER (ORDER BY price NULLS FIRST) AS r FROM business.money) s WHERE r<=2 ORDER BY id',
+            'SELECT id,r FROM (SELECT id,rank() OVER (PARTITION BY label ORDER BY id DESC) AS r FROM business.items) s WHERE r<=2 ORDER BY id',
+            'SELECT id,r,other FROM (SELECT id,rank() OVER (ORDER BY price NULLS FIRST) AS r,rank() OVER (ORDER BY id DESC) AS other FROM business.money) s WHERE r<=2 AND other<=2 ORDER BY id',
+            'SELECT id,r,other FROM (SELECT id,rank() OVER (ORDER BY price NULLS FIRST) AS r,rank() OVER (ORDER BY id DESC) AS other FROM business.money) s WHERE r<=2 OR other<=2 ORDER BY id',
+            'SELECT id,rank() OVER (ORDER BY oldrank DESC) AS r FROM (SELECT id,rank() OVER (ORDER BY price) AS oldrank FROM business.money) s ORDER BY id',
+            'SELECT id,rank() OVER (ORDER BY id) AS r FROM business.money WHERE id<0 ORDER BY id',
+            'SELECT id,r FROM (SELECT id,rank() OVER (ORDER BY id DESC) AS r FROM business.money ORDER BY id DESC LIMIT 2) s ORDER BY id',
+        ]
+        q49_path=ROOT/'scripts/tpcds/queries/q49.sql';assert hashlib.sha256(q49_path.read_bytes()).hexdigest()==pin['query_sha256']['q49.sql']
+        rank_queries.append(q49_path.read_text())
+        for sql in rank_queries:
+            oracle=sql.replace('business.money','money').replace('business.items',"read_parquet("+literal(typed)+")")
+            expected=db.execute(oracle).fetchall();actual=query(sql)
+            assert len(actual)==len(expected),(sql,actual,expected)
+            for observed,wanted in zip(actual,expected):
+                assert len(observed)==len(wanted),(sql,actual,expected)
+                for got,value in zip(observed,wanted):
+                    assert (got is None if value is None else float(got)==value if isinstance(value,float) else got==(format(value,'f') if isinstance(value,Decimal) else str(value))),(sql,actual,expected)
+        assert len(actual)==9 and {int(row[3]) for row in actual}=={1,3} and {int(row[4]) for row in actual}=={1,3},actual
+        for sql in ['SELECT dense_rank() OVER (ORDER BY id) FROM business.money',
+                    'SELECT row_number() OVER (ORDER BY id) FROM business.money',
+                    'SELECT rank() OVER w,sum(price) OVER w FROM business.money WINDOW w AS (ORDER BY id)']:
+            failed(sql,'0A000')
+        if args.case=='rank-window':
+            print('PASS focused resident rank: peer gaps, NULL/directions, multiple windows, pushed filters/OR/AND, nesting/LIMIT, original nonempty Q49',root);return
+
         window_queries=[
             'SELECT id,price,sum(price) OVER () AS total,count(price) OVER () AS nonnull,count(*) OVER () AS rows FROM business.money ORDER BY id',
             'SELECT id,label,day,sum(amount) OVER (PARTITION BY label) AS total,count(*) OVER (PARTITION BY label) AS rows,min(day) OVER (PARTITION BY label) AS first_day,max(label) OVER (PARTITION BY label) AS last_label FROM business.items ORDER BY id',
@@ -204,7 +244,7 @@ def main():
             'SELECT sum(price) OVER (ORDER BY id) FROM business.money',
             'SELECT sum(price) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM business.money',
             'SELECT sum(price) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW) FROM business.money',
-            'SELECT rank() OVER (ORDER BY id) FROM business.money',
+            'SELECT dense_rank() OVER (ORDER BY id) FROM business.money',
             'SELECT stddev_samp(price) OVER () FROM business.money',
             'SELECT sum(price) FILTER (WHERE id=1) OVER () FROM business.money',
         ]:failed(sql,'0A000')

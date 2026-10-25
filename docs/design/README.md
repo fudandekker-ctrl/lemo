@@ -389,7 +389,7 @@ PG 17.4 的 SetOp 为带来源标记的 Append，可选择 Hash/Sort 并交换 I
 
 PG adapter 校验分析期和计划期 frame，接受无排序的默认 RANGE 以及显式整分区 frame；ROWS 到 CURRENT ROW 不等价于整分区，明确拒绝。PG WindowAgg 的 winref 仅在私有 ABI 中完成所属窗口和结果映射；重复使用同一结果不重复添加窗口状态，后续 Project 使用追加字段。嵌套窗口与原聚合输出的类型由 converter 统一推导，PG 内建函数签名随参数 OID 变化重解；Describe/Portal 保持共同结果 Schema。
 
-master 初版对有键和无键都 Gather 到单任务，RDD/保存计划校验完整读取与单一结果域，尚未实现按键分布窗口或对应 AQE。Worker 以固定 DuckDB v1.4.3 的 LogicalWindow/BoundWindowExpression、UNBOUNDED PRECEDING–UNBOUNDED FOLLOWING 创建原生窗口，复用普通聚合绑定与公共结果校验；不生成业务 SQL，不复制 Spark 本地 frame 执行器。窗口自身不继承 PG 实现排序，最终及内层 ORDER BY/LIMIT 按原属性链建立。排名、ORDER BY frame、滑动边界、EXCLUDE、窗口 FILTER/DISTINCT/STDDEV 仍未开放，AVG 由下述 v8 增量接通，共享计算和物化 CTE 继续暂缓。实际验证见[本批记录](../work-items/architecture-evolution.md#whole-partition-window)。
+master 初版对有键和无键都 Gather 到单任务，RDD/保存计划校验完整读取与单一结果域，尚未实现按键分布窗口或对应 AQE。Worker 以固定 DuckDB v1.4.3 的 LogicalWindow/BoundWindowExpression、UNBOUNDED PRECEDING–UNBOUNDED FOLLOWING 创建原生窗口，复用普通聚合绑定与公共结果校验；不生成业务 SQL，不复制 Spark 本地 frame 执行器。窗口自身不继承 PG 实现排序，最终及内层 ORDER BY/LIMIT 按原属性链建立。其他排名函数、聚合 ORDER BY frame、滑动边界、EXCLUDE、窗口 FILTER/DISTINCT/STDDEV 仍未开放，AVG 由下述 v8 增量接通，共享计算和物化 CTE 继续暂缓。实际验证见[本批记录](../work-items/architecture-evolution.md#whole-partition-window)。
 
 <a id="window-average"></a>
 ### 整分区窗口 AVG 与数值 ABS
@@ -399,6 +399,17 @@ LocalPlan v8 在现有 WindowAggregate 中接纳 Average，不新增窗口或调
 原始 Q53/Q63/Q89 的下一门禁为数值 ABS，按 Spark [Abs](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/arithmetic.scala) 的保留数值类型及 NULL 传播接入统一标量白名单（v8）。整数最小值溢出按固定原生后端报错，不采用 Spark 非 ANSI 的某些回绕行为；不开放 interval 或通用函数。ABS 标记为可能报错，避免有界规则删除或移动计算而掩盖溢出；partial/merge 新建片段保留其版本要求。
 
 AVG 改变派生字段 OID 后，PG ABS 的重载签名随新参数类型重新绑定，adapter/Describe/Portal 与 C++ 共享类型一致。类型规则、完整分区、NULL/重复/空、原始 SQL 和实际失败/验证见[本批记录](../work-items/architecture-evolution.md#window-average)。排名/有序窗口、GROUPING、子查询及共享计算仍属独立后续能力。
+
+<a id="rank-window"></a>
+### RANK 排名窗口
+
+按固定 Spark v4.0.1 [Rank/RankLike](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/windowExpressions.scala) 的 peer 判定与首行位置，以及 [WindowExecBase](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExecBase.scala) 的完整分区/追加结果机制，RANK 相同排序元组同名次，下一名次按已消费行数跳跃；NULL、方向及每键 NULLS FIRST/LAST 必须属于公共排序语义。无排序键时所有行均为 peer，排名 1。当前采用 PG 的非空 BIGINT 描述，不能因此声称完全相同于 Spark 的排名结果类型。
+
+LocalPlan v9 追加单输入 WindowRank，expressions 为分区键、sort_keys 为完整排名顺序，Schema 严格保留 child 前缀再追加一个非空 BIGINT；没有普通聚合、匹配谓词或任意 frame。重复引用同一 RANK 使用同一追加字段，不复制窗口状态。初版与整分区窗口共用 Gather/单任务要求，RDD/保存计划复核完整读取；Worker 绑定 DuckDB 原生 LogicalWindow/WINDOW_RANK，局部排序与 peer 算法交给固定后端。输入字段身份继续贯通，排名本身不代表最终 SQL 输出有序；外层 ORDER BY/LIMIT 按既有语义实现。
+
+PG 17.4 WindowAgg 的 ordOperators 是 peer 等值算子，不携带排序方向；adapter 从已翻译的 PG Sort/IncrementalSort 排序属性恢复方向和 NULL 顺序，并按 child 槽位匹配，常量键可直接证明全部 peer，缺少属性则拒绝。该属性描述 PG 要求，不能冒充 C++ 物化已排序。rank-only WindowAgg 继续转递可映射的输入属性，供后继窗口/Limit 重建要求，不约束 DuckDB 的具体物理实现。
+
+PG 的 runCondition 是提前终止优化，不是另一个窗口算法。adapter 保留完整行域计算所有排名，把 topWindow 的原条件及顶层 qual 转为排名后的 Filter；下层 runCondition 不提前删行，PG planner 保存到顶层 qual 的相应条件在所有窗口完成后过滤。这样两个不同排序排名的 AND/OR 条件不会改写彼此的输入基数。普通聚合窗口仍保持无排序整分区契约，不能因 RANK 而开放滑动 frame；DENSE_RANK/ROW_NUMBER、混合 rank/聚合同一 spec、排名偏移/EXCLUDE 等仍拒绝。见[实际交付](../work-items/architecture-evolution.md#rank-window)。共享计算继续暂缓。
 
 ## 4. compute-master
 

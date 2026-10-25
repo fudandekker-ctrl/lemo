@@ -2,17 +2,17 @@
 
 更新日期：2026-10-25。本轮基线 `3a8de87`，作用域/派生关系切片已完成并通过最终验收。前序运行时代码收尾提交为 `2cbc192`（多进程验收 `7ef2d89`、原始 TPC-DS 基线工具 `7a67884`）。前序 main `3582e13` 及历史切片的原始失败、修复和验证保留在交付记录。当前架构以[标准设计](../design/README.md)为准，不从旧任务卡自动恢复工作。
 
-当前持续目标进行中，最新切片（基线 `191cc1b`）接通整分区窗口 AVG 及原始 case 的相关数值 ABS（LocalPlan v8）。AVG 保留原参数类型、输出可空 DOUBLE；ABS 保留数值类型/NULL，整数最小值报错。沿原 WindowAggregate/Gather/Worker 原生绑定，不扩 AQE 或共享计算，SQL/来源类型不变。
+当前持续目标进行中，最新切片（基线 `0dfce8c`）接通 Q49 的 RANK（LocalPlan v9）：按完整分区与排序元组判定 peers、相同名次和间隙，保留原行/字段并追加非空 BIGINT。master 先 Gather，Worker 原生排名；PG 短路条件转排名后过滤，两个不同排序排名不提前互相删输入。SQL/来源类型不变，不扩共享计算/AQE。
 
-默认 20 秒完整原始 99 条 **50/99 精确一致**，较 47/99 新增 Q53/Q63/Q89，无回退，最初 18 条全部保留；48 条明确拒绝，Q88 唯一超时，mismatch 0。同一制品 Q88 延长至 180 秒后 59.89 秒精确通过，累计 51 条正确，默认分数仍为 50/99。最终聚焦 4/4（27.94 秒），六个新增真实 Worker AVG 组合及常驻 PG 专项通过，原始 Q63 非空 fixture 验证均值 40。主要跑原始 cases，重型全回归暂缓，不声称 68/68。固定源码、实际门禁、验证与限制见[本批记录](../work-items/architecture-evolution.md#window-average)。
+最终原始 99 条默认 20 秒 **51/99 精确一致**（前批 50/99，仅新增 Q49，无回退），52 条接受、47 条明确拒绝；Q88 仍为唯一超时，mismatch 0；同制品将 Q88 单独延长至 180 秒后正确，累计 52 条。最终聚焦 4/4（33.09 秒），18 个新增真实 Worker 排名场景及 resident 排名/既有聚合窗口组合通过；原始 Q49 非空三通道验证 1/1/3 的两组排名。按用户要求不跑重型全回归，不声称 68/68。机制、实际失败与验证见[本批记录](../work-items/architecture-evolution.md#rank-window)。
 
-剩余排名/有序窗口、子查询等按实际 case 继续切片，物化 CTE/共享计算暂缓；零输入 Literal/Empty 需要独立输入契约。Q88 控制流程成本另行定位，历史记录保留其原验证条件。
+后续核对 Q44/Q67 越过排名后的子查询/ROLLUP 门禁，以及 Q51 有序累计 frame；其他排名函数和混合有序聚合仍拒绝。共享计算/物化 CTE 继续暂缓，零输入契约及 Q88 控制流程成本保持独立问题，历史记录保留原条件。
 
 ## 1. 当前状态
 
 | 目标 | 当前已接入代码 | 仍需保留的边界 |
 |---|---|---|
-| SQL/转换 | BoundPlan v4、多来源内等值 Join、全局 Sort/Limit、DOUBLE/CASE/CAST/AVG 及标量白名单；普通 FROM 子查询、安全非递归 CTE；LEFT/RIGHT/FULL、左右 Anti、DATE 按天运算；INTERSECT/EXCEPT DISTINCT/ALL；整分区聚合窗口含 AVG、数值 ABS；原始 TPC-DS 默认条件 50/99 | 物化 CTE、关联/表达式子查询、排名/有序/滑动窗口、零输入关系等仍拒绝，逻辑/物理分层和通用规则尚待演进；见[最新交付](../work-items/architecture-evolution.md#window-average) |
+| SQL/转换 | BoundPlan v4、多来源内等值 Join、全局 Sort/Limit、DOUBLE/CASE/CAST/AVG 及标量白名单；普通 FROM 子查询、安全非递归 CTE；LEFT/RIGHT/FULL、左右 Anti、DATE 按天运算；INTERSECT/EXCEPT DISTINCT/ALL；整分区聚合窗口含 AVG、数值 ABS、RANK 排名窗口；原始 TPC-DS 默认条件 51/99 | 物化 CTE、关联/表达式子查询、其他排名/有序聚合/滑动窗口、零输入关系等仍拒绝，逻辑/物理分层和通用规则尚待演进；见[最新交付](../work-items/architecture-evolution.md#rank-window) |
 | 调度与生命周期 | 全局 FIFO、异步任务传输/结果准备、取消/发布围栏、未知预留保留、旧 Attempt 隔离；入口见 task_scheduler/task_set_manager、DAG 与 Coordinator | 继续核对组合改写与恢复后的状态交接；无公平池、推测执行或 Master HA |
 | 扫描 | 固定大小/打开开销分组、行组范围、正常 PG/BoundPlan 配置传递；入口见 planning/graph_builder.hpp、worker/local_plan.cpp | 本地文件 RPC 首次仍传完整文件，同 Worker 范围任务可查询内复用；范围是合法行组读取，不是网络范围传输；未知统计及不可拆行组回退 |
 | Shuffle | 完整输入暂存准入、任务四路预取、Worker 全局四路/来源端点两路限额、取消、FetchFailed、删除失败保留额度、发送/元数据读取寿命 | 单输入逐行片段已接就绪文件消费；聚合/Join/缓存/范围输入仍等待预取；保持整块读取，暂存额度仍整任务预留 |

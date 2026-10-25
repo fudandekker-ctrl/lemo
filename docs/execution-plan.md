@@ -220,3 +220,7 @@ LocalPlan v6 的 INTERSECT/EXCEPT（含 ALL）先双 Gather 到一个 Task；两
 ## 整分区窗口完整域
 
 LocalPlan v7 WindowAggregate 先 Gather 全部输入到单 Task，任务内按分区键计算完整 frame 并逐行追加结果。RDD/保存计划拒绝局部分桶、Narrow 替代完整读取或多任务全局计算。原字段前缀身份保留，分区表达式不是输出投影；结果列无原输入身份别名。现有 Hash Join/分组合并 AQE 缺少窗口证明，保守拒绝新形状。沿用原端口、发布与恢复格式；本批 roundtrip 不替代专用故障重放验收。
+
+## RANK 完整 peer 域
+
+v9 WindowRank 共用现有窗口的单 Task/完整 Gather 校验，避免局部分区排名冒充全局或完整逻辑分区排名。保留 child 字段来源，追加结果无输入字段别名；既有 Hash Join/coalesce AQE 保守拒绝新形状。所有排名先在完整输入域计算，再过滤，不能将一个排名的短路条件用于删除另一个排名的输入。未新增恢复状态；持久 roundtrip 不替代独立崩溃重放证明。

@@ -304,6 +304,14 @@ private:
             root=d::make_uniq<d::LogicalLimit>(node.limit?d::BoundLimitNode::ConstantValue(*node.limit):d::BoundLimitNode(),
                                              d::BoundLimitNode::ConstantValue(node.offset));
             root->children.push_back(std::move(children[0].root));
+        } else if(node.kind==LocalNodeKind::WindowRank) {
+            auto window=d::make_uniq<d::LogicalWindow>(binder_->GenerateTableIndex());
+            auto rank=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_RANK,d::LogicalType::BIGINT,nullptr,nullptr);
+            rank->start=d::WindowBoundary::UNBOUNDED_PRECEDING;rank->end=d::WindowBoundary::CURRENT_ROW_ROWS;
+            for(const auto &key:node.expressions)rank->partitions.push_back(expression(key,children));
+            for(const auto &key:node.sort_keys)rank->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
+                key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
+            window->expressions.push_back(std::move(rank));window->children.push_back(std::move(children[0].root));root=std::move(window);
         } else if(node.kind==LocalNodeKind::WindowAggregate) {
             auto window=d::make_uniq<d::LogicalWindow>(binder_->GenerateTableIndex());
             for(const auto &aggregate:node.aggregates){

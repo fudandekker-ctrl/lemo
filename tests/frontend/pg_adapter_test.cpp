@@ -60,6 +60,20 @@ int main(){
             check(average.graph->operators.version==8 && average.graph->operators.nodes.back().schema[1].type==DataType{TypeKind::Double} && average.graph->operators.nodes.back().schema[1].nullable,"window AVG type/NULL contract");
             ops[1].window_ref=2;Handle bad(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(!bad,"window from a different scope accepted");
         }
+        {
+            uint32_t child[]={1};CsparkPgExpr rank{CSPARK_PG_WINDOW,0,1,0,0,"rank",nullptr};
+            CsparkPgOutput targets[]={{"id",&id},{"rank",&rank},{"same_rank",&rank}};
+            const CsparkPgExpr *args[]={&rank,&literal};CsparkPgExpr condition{CSPARK_PG_COMPARE,2,0,0,2,"<=",args};
+            CsparkPgOrder order{&amount,1,1};CsparkPgOperator ops[2]{};
+            ops[0].id=1;ops[0].kind=CSPARK_PG_OP_INPUT;ops[0].source=1;
+            ops[1].id=2;ops[1].kind=CSPARK_PG_OP_WINDOW_RANK;ops[1].children=1;ops[1].child_ids=child;
+            ops[1].outputs=3;ops[1].target=targets;ops[1].window_ref=1;ops[1].orders=1;ops[1].order=&order;ops[1].post_predicate=&condition;
+            CsparkPgGraph graph{1,2,2,bindings,aliases,ops};Handle owned(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(bool(owned),error.message);
+            const auto decoded=decode_bound_plan(cspark_pg_plan_wire(owned.get()));const auto &g=decoded.graph->operators;
+            check(g.version==9 && g.nodes[g.nodes.size()-2].kind==LocalNodeKind::Filter && g.nodes[g.nodes.size()-3].kind==LocalNodeKind::WindowRank,"rank lost post-window filtering");
+            check(g.nodes.back().schema[1].type==DataType{} && !g.nodes.back().schema[1].nullable,"rank result type/NULL");
+            rank.value="dense_rank";Handle bad(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(!bad,"rank accepted another ranking function");
+        }
         // Two references to one source stay distinct relations, with no physical paths.
         const CsparkPgExpr *join_args[]={&id,&right};CsparkPgExpr join{CSPARK_PG_COMPARE,2,0,0,2,"=",join_args};
         CsparkPgOutput joined_outputs[]={{"left_id",&id},{"right_id",&right}};
