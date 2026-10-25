@@ -140,3 +140,5 @@ LocalPlan v26 NULL安全比较接入：IS DISTINCT FROM / IS NOT DISTINCT FROM�
 LocalPlan v27文本LPAD/RPAD已接：2/3参数、Unicode码点、NULL/负长度/空填充及过大分配门禁；验收见[记录](../work-items/architecture-evolution.md#text-padding-v27)。BINARY填充及其余正则/分割函数仍待补，原始99历史结果不变。
 
 LocalPlan v28 NULLIF已接固定内置向量实现：保留第一自有结果类型、nullable=true和原始比较权限，不复制左表达式；验收见[记录](../work-items/architecture-evolution.md#null-if-v28)。不是通用With、UDF注册或共享关系计算的完成证据。
+
+LocalPlan v29行内GREATEST/LEAST已接：忽略NULL、全NULL返回NULL、显式共同类型和错误门禁，保留PG单参数形式；验收见[记录](../work-items/architecture-evolution.md#extrema-v29)。复用原生函数绑定，不新增聚合策略或UDF能力。

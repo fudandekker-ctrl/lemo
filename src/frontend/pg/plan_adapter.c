@@ -343,6 +343,11 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         if(c->arg)context->case_argument=(Node *)c->arg;
         foreach(cell,c->args){CaseWhen *when=lfirst(cell);args=lappend(args,when->expr);args=lappend(args,when->result);}
         args=lappend(args,c->defresult);out->kind=CSPARK_PG_CASE;children(out,args,owner,context,depth);context->case_argument=saved;
+    }else if(IsA(node,MinMaxExpr)){
+        MinMaxExpr *m=(MinMaxExpr *)node;
+        if(m->op!=IS_GREATEST && m->op!=IS_LEAST)cspark_pg_unsupported("unsupported extremum expression");
+        if(m->minmaxtype==TEXTOID && !lc_collate_is_c(m->inputcollid))cspark_pg_unsupported("extremum text requires C collation");
+        out->kind=CSPARK_PG_SCALAR;out->value=m->op==IS_GREATEST?"greatest":"least";children(out,m->args,owner,context,depth);
     }else if(IsA(node,CoalesceExpr)){out->kind=CSPARK_PG_COALESCE;children(out,((CoalesceExpr *)node)->args,owner,context,depth);
     }else if(IsA(node,RelabelType)){return owned_expr((Node *)((RelabelType *)node)->arg,owner,context,depth+1);
     }else if(IsA(node,WindowFunc)){
@@ -645,6 +650,10 @@ static Node *normalize_numeric(Node *node,void *opaque) {
         c->casetype=select_common_type(pstate,values,"CASE",NULL);
         foreach(cell,c->args){CaseWhen *w=lfirst(cell);w->result=(Expr *)coerce_to_common_type(pstate,(Node *)w->result,c->casetype,"CASE");}
         c->defresult=(Expr *)coerce_to_common_type(pstate,(Node *)c->defresult,c->casetype,"CASE");
+    }else if(IsA(result,MinMaxExpr)){
+        MinMaxExpr *m=(MinMaxExpr *)result;const char *name=m->op==IS_GREATEST?"GREATEST":"LEAST";
+        m->minmaxtype=select_common_type(pstate,m->args,name,NULL);
+        foreach(cell,m->args)lfirst(cell)=coerce_to_common_type(pstate,lfirst(cell),m->minmaxtype,name);
     }else if(IsA(result,CoalesceExpr)){
         CoalesceExpr *c=(CoalesceExpr *)result;c->coalescetype=select_common_type(pstate,c->args,"COALESCE",NULL);
         foreach(cell,c->args)lfirst(cell)=coerce_to_common_type(pstate,lfirst(cell),c->coalescetype,"COALESCE");

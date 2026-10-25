@@ -271,6 +271,7 @@ Expression case_expression(std::vector<Expression> children) {
 namespace cspark {
 ScalarContract scalar_contract(const std::string &name) {
     static const ScalarContract contracts[]{
+        {"greatest","greatest",1,10000,ScalarFamily::Extremum,true,29}, {"least","least",1,10000,ScalarFamily::Extremum,true,29},
         {"null_if","nullif",2,2,ScalarFamily::NullIf,true,28},
         {"lpad","lpad",2,3,ScalarFamily::TextPad,true,27}, {"rpad","rpad",2,3,ScalarFamily::TextPad,true,27},
         {"distinct_from","",2,2,ScalarFamily::NullSafeEquality,false,26},
@@ -302,7 +303,10 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
     require(args.size()>=contract.min_args && args.size()<=contract.max_args,"scalar function arity");
     bool nullable=false;for(const auto &arg:args){require(bool(arg),"missing scalar argument");nullable|=arg->nullable;}
     DataType result{TypeKind::Boolean};
-    if(contract.family==ScalarFamily::NullIf){
+    if(contract.family==ScalarFamily::Extremum){
+        result=args[0]->type;nullable=true;for(const auto &arg:args){result=common_numeric_type(result,arg->type);nullable&=arg->nullable;}
+        for(auto &arg:args)arg=cast_expression(arg,result);
+    }else if(contract.family==ScalarFamily::NullIf){
         comparison_expression("=",args[0],args[1]);result=args[0]->type;nullable=true;
     }else if(contract.family==ScalarFamily::NullSafeEquality){
         args=comparison_expression("=",args[0],args[1])->children;nullable=false;

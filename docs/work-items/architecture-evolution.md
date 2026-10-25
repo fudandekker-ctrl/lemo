@@ -687,3 +687,13 @@ adapter白名单内置等号的NullIfExpr映射null_if Scalar；normalize重新�
 Worker直接绑定固定本地BoundFunctionExpression，两个原生参数各一份；固定DuckDB DefaultCast/Equals在已求值向量比较，复制第一原向量后独立调整结果有效位，避免污染输入/兄弟输出。SPECIAL_HANDLING保留右NULL时左值，CAN_THROW与requires_acceptance覆盖比较域及子表达式错误。无用户注册、动态loader、代码/PG OID/函数指针协议字段，未引入通用UDF或共享Dataset/CTE。
 
 开发期Worker/codec专项已通过，含5000行跨chunk、混合整数宽度、常量向量和兄弟有效位；真实resident覆盖14条组合与类型，首次数值断言误按DOUBLE文本1/1.0比较，改为同值十进制比较，未改原始TPC-DS标准。最终受影响8/8（61.32秒）通过：worker_local_plan、pg_adapter、typed_execution、bound_plan、frontend、native_plan、task_protocol、local_plan。最终单机双Worker/3分区resident通过，证据 `runs/pg-resident-iz3dkrqg/null-if-acceptance.json`，含14条组合、7列Describe OID23/25/16/1082/701/21/700、NULL参数、行相关可空首参错误/左参错误零交付和原始比较函数普通/缓存撤权。构建、Python语法、213文件模块边界/差异预检通过；不跑重型全仓或原始99，历史默认78/99与延长Q88累计79不更新。
+
+
+<a id="extrema-v29"></a>
+### 行内GREATEST/LEAST LocalPlan v29（2026-10-26）
+
+基线4f444f3。固定Spark4.0.1 [Greatest/Least](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/arithmetic.scala)、PG17.4 transformMinMaxExpr/EEOP_MINMAX、固定DuckDB1.4.3 [least.cpp](https://github.com/duckdb/duckdb/blob/v1.4.3/extension/core_functions/scalar/generic/least.cpp)：忽略NULL、全NULL返回NULL，结果nullable为参数AND。保留PG单参数语法，与Spark最少2参数不同。
+
+adapter MinMaxExpr转greatest/least Scalar；division改变参数类型后重选PG共同类型/显式转换，C排序规则门禁不变。共享Extremum沿已有数值共同域，非数值要求同型；各参数显式转结果类型，保持DECIMAL<=38检查，不退DOUBLE。Scalar要求v29，wire字段/Task/SavedPlan沿用；Worker复用原有FunctionBinder/native函数，没有新调度或UDF层。requires_acceptance=true保留参数/转换失败；不是关系聚合MIN/MAX或分布式策略。
+
+真实单机双Worker/3分区 `runs/pg-resident-fqm8ossn/extrema-acceptance.json` 已通过13条组合、7列Describe OID20/25/16/1082/701/21/700、两个参数绑定、两种MOD错误及两种精确DECIMAL超域在LIMIT1前零交付；GREATEST不误要求int4gt实现权限，显式用户>仍42501。组合含所有当前标量类型、全NULL/部分NULL/单参数、NaN/Infinity/次正规REAL扩大为DOUBLE、GROUP/ROLLUP/COUNT DISTINCT/SUM/Join/窗口/TopK。此专项浮点文本比较rel_tol=1e-12、abs_tol=0，NaN单独判断；原始TPC-DS比较标准不变。Worker增加5000行跨chunk/混合宽度/常量向量与全NULL验证；codec验证AND-nullability、往返及旧v28拒绝。最终受影响8/8（65.44秒）通过：worker_local_plan、pg_adapter、typed_execution、bound_plan、frontend、native_plan、task_protocol、local_plan。构建、Python语法、213文件模块边界及差异预检通过；未跑重型全仓或原始99，历史默认78/99与延长Q88累计79不更新，共享计算/物化CTE继续暂缓。

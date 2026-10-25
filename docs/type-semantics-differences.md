@@ -185,3 +185,5 @@ LocalPlan v26 NULL安全比较沿Spark EqualNullSafe/PG DISTINCT的NULL真值表
 LocalPlan v27 LPAD/RPAD只支持文本，按Unicode码点而非字节或grapheme计长，缺省空格；任一参数NULL返回NULL，非正长度为空，空填充仅截断原串，适配DuckDB空填充补足时报错的差异。长度为有检查INTEGER。非空填充目标>268435454沿PG UTF8最坏分配界失败，区别于Spark实际结果字节数上界；未验证巨量成功分配或二进制重载。
 
 LocalPlan v28 NULLIF返回自有转换后的第一参数类型，结果可NULL；比较沿既有公共数值域，不反向扩大结果类型。保留到执行的节点左右参数均先求值，右NULL保留左值；PG clauses.c常量NULL参数可先将整个表达式折叠为第一参数，含字面NULL首参消去右侧行相关表达式。执行节点沿PG EEOP_NULLIF，区别于Spark可能按NULL条件短路的表达式改写，不宣称通用With已迁移。原始等号权限、C排序规则保持。内部向量函数不作为一般用户UDF开放。
+
+LocalPlan v29 GREATEST/LEAST忽略NULL，只有全NULL才NULL；结果nullable为参数AND，与Spark/PG一致。公共类型沿既有numeric widening/DECIMAL<=38和同型文本/布尔/日期规则；精确域超宽报错，不退DOUBLE。PG单参数形式保留，区别于Spark最少2参数。C排序规则、既有浮点NaN排序保持，不保证负零/NaN payload代表值；不是关系聚合MIN/MAX。

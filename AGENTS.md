@@ -85,3 +85,5 @@ Do not commit credentials or generated query data. Keep DuckDB version and check
 当前文本填充增量：LocalPlan v27支持文本LPAD/RPAD的2/3参数，Unicode码点计长、严格NULL、空填充与非正长度语义；非空填充按PG UTF8分配上界报错。BINARY填充、一般UDF及共享计算未开放。
 
 当前NULLIF增量：LocalPlan v28固定内置两参数表达式，返回第一自有类型且nullable=true；Worker对已求值向量使用固定比较，独立结果有效位、原始等号权限及C排序规则保持。未开放通用With、UDF注册或共享计算。
+
+当前行内极值增量：LocalPlan v29支持GREATEST/LEAST，忽略NULL、全NULL返回NULL，nullable为参数AND；公共类型显式转换，C排序规则和精确域错误保持。保留PG单参数形式，不是聚合MIN/MAX或UDF扩展。

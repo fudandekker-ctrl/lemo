@@ -287,3 +287,8 @@ lpad/rpad ScalarContract支持2/3参数：VARCHAR、INTEGER长度、可选VARCHA
 ### LocalPlan v28 NULLIF
 
 新增固定ScalarContract null_if，2个可比较自有参数，结果第一参数类型且nullable=true，比较公共域沿既有精确数值规则。wire保留原始两参数类型，Worker按固定推导绑定向量内置比较，返回第一值；无代码指针/动态注册/新字段。v27及以前拒绝，包括嵌套表达式；Task/SavedPlan沿既有codec。requires_acceptance=true覆盖参数和公共比较域的检查转换错误。
+
+
+### LocalPlan v29 GREATEST/LEAST
+
+greatest/least固定ScalarContract支持1–10000参数（保留PG单参数形式）；显式转换到既有共同类型，结果nullable为所有参数nullable的AND。v28及以前拒绝，包括嵌套标量；原Scalar字段、Task/SavedPlan封装不变。requires_acceptance=true保留参数/有检查公共域转换错误。Worker沿既有原生FunctionBinder执行，不新增聚合或关系节点。

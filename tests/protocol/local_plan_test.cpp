@@ -59,6 +59,18 @@ int main() {
             typed.version=27;bool bad=false;try{validate_local_plan(typed);}catch(const std::exception &){bad=true;}require(bad,"NULLIF accepted by old version");
             bad=false;try{scalar_expression("null_if",{integer_expression(1)});}catch(const std::exception &){bad=true;}require(bad,"NULLIF wrong arity admitted");
         }
+        {
+            for(const auto &name:{"greatest","least"}){
+                auto value=scalar_expression(name,{column(0,schema[0]),integer_expression(3)});
+                require(value->type==DataType{} && !value->nullable,"extremum ignores NULL with nonnull argument");
+                require(scalar_expression(name,{null_expression({}),column(0,schema[0])})->nullable,"all nullable extremum must be nullable");
+                auto typed=plan;typed.version=29;typed.nodes.erase(typed.nodes.begin());typed.outputs={{5,30,true}};
+                typed.nodes[1].schema={{91,"extreme",{},false}};typed.nodes[1].expressions={value};
+                auto wire=encode_local_plan(typed);require(encode_local_plan(decode_local_plan(wire))==wire,"extremum wire");
+                typed.version=28;bool bad=false;try{validate_local_plan(typed);}catch(const std::exception &){bad=true;}require(bad,"extremum accepted by old protocol");
+                bad=false;try{scalar_expression(name,{});}catch(const std::exception &){bad=true;}require(bad,"empty extremum admitted");
+            }
+        }
         auto rejects = [&](const std::function<void(LocalPlan &)> &change) {
             auto invalid = plan; change(invalid); bool rejected = false;
             try { validate_local_plan(invalid); } catch (const std::invalid_argument &) { rejected = true; }

@@ -1307,3 +1307,13 @@ adapter仅白名单pg_catalog lpad/rpad文本重载，2/3参数进入现有Scala
 白名单ScalarContract null_if最低v28，2参数，检查已有可比较类型；原字段与Task/SavedPlan不变。Worker直接构造固定内置BoundFunctionExpression，2个原生子表达式各一份，函数处理已求值向量，比较转换复用固定DuckDB DefaultCast/Equals，等号为true时置结果NULL；其余从原始第一向量复制。结果有效位独立，不能修改输入/兄弟投影。SPECIAL_HANDLING避免右NULL被一般严格函数规则错误传播，CAN_THROW及requires_acceptance保留比较转换/子表达式错误。内置实现未注册到用户SQL Catalog，没有用户代码、动态loader、函数指针或PG OID进入协议；这不是通用UDF框架。
 
 保留已采用PG前端契约：保留到执行的节点两参数均求值、第一自有类型返回；PG clauses.c对任一字面NULL参数直接折叠为第一参数，因此字面NULL首参可能消去行相关右参，该原生规划行为不改。不承诺Spark任意NULL分支的求值时机、所有公共类型规则或通用With能力。排序规则继续只准C；嵌套/行值类型、自定义等号、一般UDF和共享Dataset/CTE未开放。
+
+
+<a id="extrema-v29"></a>
+### 行内GREATEST/LEAST（LocalPlan v29，当前实现）
+
+固定Spark4.0.1 arithmetic.scala Greatest/Least均忽略NULL，仅全NULL返回NULL，nullable为所有参数nullable的AND；PG MinMaxExpr和DuckDB1.4.3 least.cpp同正常域。adapter将MinMaxExpr接到固定greatest/least Scalar；不是聚合MIN/MAX关系节点。normalize在division等改变参数类型后重新选择PG共同类型并显式转换，文本仍只准C排序规则，保留MinMax输入与结果排序规则。
+
+共享Extremum推导沿已有common_numeric_type，非数值仅同类型；每个参数显式转换到结果公共域，nullable为AND。LocalPlan最低v29、原Scalar字段不变，master/Task/SavedPlan版本提升沿现有路径。Worker复用已有FunctionBinder/native greatest/least，不新增函数加载器或执行器。requires_acceptance=true保留参数和有检查公共类型转换错误，避免Limit/TopK吞错；既有DECIMAL<=38，超域明确失败，不能静默退DOUBLE。
+
+保留PG允许单参数的语法，区别于Spark最少2参数；单参数返回自身。不开放嵌套类型或任意字符串转换；浮点NaN沿既有原生排序，负零/NaN payload代表值不承诺。PG MinMax语法不是用户函数调用，不因实现比较额外要求int4gt权限；显式用户比较及参数中的用户调用仍走ABI2原始权限检查。不是新分布式MIN/MAX策略或共享计算能力。

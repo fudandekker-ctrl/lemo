@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -255,6 +255,54 @@ def main():
                 query('DROP VIEW public.acl_snapshot')
             (root/(args.case+'-acceptance.json')).write_text(json.dumps({'checks':evidence,'implementation_only_checks':proxy_checks,'query_serialization_checked':args.case=='builtin-permissions','workers':[worker_endpoint,peer_endpoint],'partitions':3,'probe_only':args.case.endswith('probe')},indent=2)+'\n')
             print(('RECORDED ' if args.case.endswith('probe') else 'PASS ')+args.case+' original/cached function execution privilege checks',flush=True)
+            return
+        if args.case=='extrema':
+            extrema_queries=[
+                "SELECT id,GREATEST(id,amount,NULL) AS g,LEAST(id,amount,NULL) AS l,GREATEST(label,'z') AS t,LEAST(active,FALSE) AS b FROM business.items ORDER BY id",
+                'SELECT id,GREATEST(NULL::INTEGER,NULL::INTEGER) AS g,LEAST(id) AS l,GREATEST(NULL::INTEGER,id) AS n FROM business.items ORDER BY id',
+                'SELECT id,GREATEST(id/2,id) AS g,LEAST(id,id/2) AS l FROM business.items WHERE id<7 ORDER BY id',
+                'SELECT id,GREATEST(price,id) AS g,LEAST(price,id) AS l,LEAST(wide,CAST(id AS DECIMAL(38,0))) AS w FROM business.money ORDER BY id',
+                "SELECT id,GREATEST(day,DATE '2000-01-01') AS g,LEAST(day,DATE '2000-01-01') AS l FROM business.date_values ORDER BY id",
+                'SELECT id,GREATEST(value,CAST(1 AS SMALLINT)) AS g,LEAST(value,CAST(1 AS SMALLINT)) AS l FROM business.small_numbers ORDER BY id',
+                'SELECT id,CAST(GREATEST(value,CAST(0 AS REAL)) AS DOUBLE PRECISION) AS g,CAST(LEAST(value,CAST(1 AS REAL)) AS DOUBLE PRECISION) AS l FROM business.real_numbers ORDER BY id',
+                "SELECT GREATEST(active,FALSE) AS k,COUNT(*),COUNT(DISTINCT LEAST(label,'z')) AS d,SUM(GREATEST(id,2)) AS s FROM business.items GROUP BY GREATEST(active,FALSE) ORDER BY k",
+                "SELECT LEAST(label,'z') AS k,COUNT(*),GROUPING(LEAST(label,'z')) AS g FROM business.items GROUP BY ROLLUP(LEAST(label,'z')) ORDER BY g,k NULLS FIRST",
+                'SELECT DISTINCT GREATEST(id,2) AS v FROM business.items ORDER BY v LIMIT 8 OFFSET 1',
+                'SELECT a.id AS a,b.id AS b FROM business.items a JOIN business.items b ON LEAST(a.id,2)=b.id WHERE a.id<6 ORDER BY a.id,b.id',
+                'SELECT id,SUM(GREATEST(id,2)) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS n FROM business.items ORDER BY id',
+                "SELECT id FROM business.items ORDER BY GREATEST(label,'z'),id DESC LIMIT 8",
+            ]
+            for sql in extrema_queries:
+                oracle=sql.replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money').replace('business.date_values','date_values').replace('business.small_numbers','small_numbers').replace('business.real_numbers','real_numbers')
+                expected=db.execute(oracle).fetchall();actual=query(sql);assert len(actual)==len(expected),(sql,actual,expected)
+                for observed,wanted in zip(actual,expected):
+                    for value,reference in zip(observed,wanted):
+                        if reference is None:assert value is None,(sql,value,reference)
+                        elif isinstance(reference,bool):assert value==('t' if reference else 'f'),(sql,value,reference)
+                        elif isinstance(reference,float):assert math.isnan(float(value)) if math.isnan(reference) else math.isclose(float(value),reference,rel_tol=1e-12,abs_tol=0),(sql,value,reference)
+                        elif isinstance(reference,(int,Decimal)):assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
+                        else:assert value==str(reference),(sql,value,reference)
+            rows,errors,desc,_=client.query("SELECT GREATEST(id,amount) AS i,LEAST(label,'z') AS t,GREATEST(active,FALSE) AS b,LEAST(day,day) AS d,GREATEST(id/2,id) AS f,LEAST(CAST(id AS SMALLINT),CAST(1 AS SMALLINT)) AS s,LEAST(CAST(id AS REAL),CAST(1 AS REAL)) AS r FROM business.items LIMIT 1")
+            assert not errors and desc,(errors,desc);offset=2;types=[]
+            for _ in range(struct.unpack_from('!H',desc)[0]):
+                offset=desc.index(b'\0',offset)+1;types.append(struct.unpack_from('!I',desc,offset+6)[0]);offset+=18
+            assert types==[20,25,16,1082,701,21,700],types
+            query('PREPARE extrema_argument(integer) AS SELECT id,GREATEST(NULLIF(id,2),$1) AS g,LEAST(NULLIF(id,2),$1) AS l FROM business.items WHERE id<4 ORDER BY id')
+            assert query('EXECUTE extrema_argument(NULL)')==[['0','0','0'],['1','1','1'],['2',None,None],['3','3','3']]
+            assert query('EXECUTE extrema_argument(2)')==[['0','2','0'],['1','2','1'],['2','2','2'],['3','3','2']];query('DEALLOCATE extrema_argument')
+            for name in ['GREATEST','LEAST']:
+                rows,errors,_,_=client.query('SELECT '+name+'(NULL::INTEGER,mod(1,id-id)) AS v FROM business.items LIMIT 1')
+                assert not rows and errors and 'division by zero' in errors[0]['M'],(rows,errors)
+                rows,errors,_,_=client.query('SELECT '+name+'(wide,fraction) FROM business.money LIMIT 1')
+                assert not rows and errors and 'range' in errors[0]['M'].lower(),(rows,errors)
+            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
+            query('SET ROLE cspark_reader');query('PREPARE extrema_acl AS SELECT GREATEST(id,2) FROM business.items WHERE id=1');query('RESET ROLE')
+            query('REVOKE EXECUTE ON FUNCTION pg_catalog.int4gt(integer,integer) FROM PUBLIC');query('SET ROLE cspark_reader')
+            assert query('EXECUTE extrema_acl')==[['2']]
+            rows,errors,_,_=client.query('SELECT id>2 FROM business.items');assert not rows and errors and errors[0]['C']=='42501',(rows,errors)
+            query('DEALLOCATE extrema_acl');query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.int4gt(integer,integer) TO PUBLIC')
+            (root/'extrema-acceptance.json').write_text(json.dumps({'queries':extrema_queries,'describe_oids':types,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'parameters_checked':True,'error_zero_delivery':True,'implementation_function_acl_checked':True,'float_rel_tol':1e-12},ensure_ascii=False,indent=2)+'\n')
+            print('PASS GREATEST/LEAST, NULL/mixed types, combinations, parameters, errors and ACL',flush=True)
             return
         if args.case=='null-if':
             nullif_queries=[
