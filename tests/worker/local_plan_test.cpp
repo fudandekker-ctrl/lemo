@@ -470,29 +470,33 @@ int main() {
             const auto source=directory/"covariance.parquet";
             executor.query("COPY (SELECT i::BIGINT AS id,CASE WHEN i%7=0 THEN NULL ELSE i%17 END::DOUBLE AS a,CASE WHEN i%11=0 THEN NULL ELSE 2*(i%17) END::DOUBLE AS b FROM range(5000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
             const Schema schema{{1,"id",{},false},{2,"a",{TypeKind::Double},true},{3,"b",{TypeKind::Double},true}};
-            for(int mode=0;mode<5;++mode){
-                LocalPlan plan;plan.version=33;plan.inputs={{1,schema}};
+            for(int mode=0;mode<6;++mode){
+                LocalPlan plan;plan.version=34;plan.inputs={{1,schema}};
                 LocalPlanNode input;input.id=1;input.input_port=1;input.schema=schema;
-                LocalPlanNode aggregate;aggregate.id=2;aggregate.children={1};aggregate.kind=mode==3?LocalNodeKind::WindowRows:LocalNodeKind::Aggregate;
-                if(mode==3){aggregate.schema=schema;aggregate.sort_keys={{column(0,schema[0]),false,false}};aggregate.rows_frame=LocalRowsFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Following,1,1};}
+                LocalPlanNode aggregate;aggregate.id=2;aggregate.children={1};aggregate.kind=(mode==3 || mode==5)?LocalNodeKind::WindowRows:LocalNodeKind::Aggregate;
+                if(mode==3 || mode==5){aggregate.schema=schema;aggregate.sort_keys={{column(0,schema[0]),false,false}};aggregate.rows_frame=LocalRowsFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Following,1,1};}
                 for(auto kind:{LocalAggregateKind::CovarianceSamp,LocalAggregateKind::CovariancePop}){
                     aggregate.aggregates.push_back({kind,{},mode==1,{column(0,schema[1]),mode==2?null_expression({TypeKind::Double}):column(0,schema[2])}});
                     aggregate.schema.push_back({uint32_t(aggregate.schema.size()+1),kind==LocalAggregateKind::CovarianceSamp?"samp":"pop",{TypeKind::Double},true});
                 }
+                aggregate.aggregates.push_back({LocalAggregateKind::Correlation,{},mode==1,{column(0,schema[1]),mode==2?null_expression({TypeKind::Double}):column(0,schema[2])}});
+                aggregate.schema.push_back({uint32_t(aggregate.schema.size()+1),"corr",{TypeKind::Double},true});
+                aggregate.aggregates.push_back({LocalAggregateKind::Correlation,{},false,{column(0,schema[1]),cast_expression(integer_expression(1),{TypeKind::Double})}});
+                aggregate.schema.push_back({uint32_t(aggregate.schema.size()+1),"zero_corr",{TypeKind::Double},true});
                 plan.nodes={input,aggregate};plan.outputs={{0,2,true}};plan=decode_local_plan(encode_local_plan(plan));
                 const auto output=directory/("covariance-"+std::to_string(mode)+".parquet");
-                ParquetOutputWriter writer(executor,aggregate.schema,{output});execute_local_output(plan,{{1,mode==4?std::vector<std::string>{}:std::vector<std::string>{source.string()},mode==4}},0,executor,directory,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+                ParquetOutputWriter writer(executor,aggregate.schema,{output});execute_local_output(plan,{{1,mode>=4?std::vector<std::string>{}:std::vector<std::string>{source.string()},mode>=4}},0,executor,directory,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
                 const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
                 // y=2*x: independent two-pass formula, never a covariance oracle.
                 std::string valid="SELECT "+std::string(mode==1?"DISTINCT ":"")+"a,b FROM read_parquet("+sql_string(source.string())+") WHERE a IS NOT NULL AND b IS NOT NULL";
                 if(mode==2 || mode==4)valid+=" AND FALSE";
-                const auto formula="WITH v AS ("+valid+"), m AS (SELECT AVG(a) AS mean FROM v) SELECT SUM((a-mean)*(a-mean))*2/NULLIF(COUNT(*)-1,0) AS samp,SUM((a-mean)*(a-mean))*2/NULLIF(COUNT(*),0) AS pop FROM v,m";
-                if(mode!=3){
-                    require(executor.query("SELECT 1 FROM ("+actual+") a, ("+formula+") e WHERE (a.samp IS NULL)<>(e.samp IS NULL) OR (a.pop IS NULL)<>(e.pop IS NULL) OR ABS(a.samp-e.samp)>1e-9 OR ABS(a.pop-e.pop)>1e-9").rows==0,"covariance independent formula/NULL/empty/distinct/chunk mismatch");
+                const auto formula="WITH v AS ("+valid+"), m AS (SELECT AVG(a) AS mean FROM v) SELECT SUM((a-mean)*(a-mean))*2/NULLIF(COUNT(*)-1,0) AS samp,SUM((a-mean)*(a-mean))*2/NULLIF(COUNT(*),0) AS pop,CASE WHEN COUNT(*)>1 AND SUM((a-mean)*(a-mean))>0 THEN 1::DOUBLE ELSE NULL END AS corr,NULL::DOUBLE AS zero_corr FROM v,m";
+                if(mode!=3 && mode!=5){
+                    require(executor.query("SELECT 1 FROM ("+actual+") a, ("+formula+") e WHERE (a.samp IS NULL)<>(e.samp IS NULL) OR (a.pop IS NULL)<>(e.pop IS NULL) OR ABS(a.samp-e.samp)>1e-9 OR ABS(a.pop-e.pop)>1e-9 OR (a.corr IS NULL)<>(e.corr IS NULL) OR ABS(a.corr-e.corr)>1e-9 OR a.zero_corr IS NOT NULL").rows==0,"covariance independent formula/NULL/empty/distinct/chunk mismatch");
                     require(executor.query(actual).rows==1,"empty covariance must retain one global row");
                 }else{
-                    const auto expected="SELECT *,COVAR_SAMP(a,b) OVER w AS samp,COVAR_POP(a,b) OVER w AS pop FROM read_parquet("+sql_string(source.string())+") WINDOW w AS (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)";
-                    require(executor.query("SELECT 1 FROM ("+actual+") a JOIN ("+expected+") e USING(id) WHERE (a.samp IS NULL)<>(e.samp IS NULL) OR (a.pop IS NULL)<>(e.pop IS NULL) OR ABS(a.samp-e.samp)>1e-9 OR ABS(a.pop-e.pop)>1e-9").rows==0 && executor.query(actual).rows==5000,"covariance moving frame/chunk/NULL mismatch");
+                    const auto expected="SELECT *,COVAR_SAMP(a,b) OVER w AS samp,COVAR_POP(a,b) OVER w AS pop,NULLIF(CORR(a,b) OVER w,'NaN'::DOUBLE) AS corr,NULL::DOUBLE AS zero_corr FROM read_parquet("+sql_string(source.string())+")"+(mode==5?" WHERE FALSE":"")+" WINDOW w AS (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)";
+                    require(executor.query("SELECT 1 FROM ("+actual+") a JOIN ("+expected+") e USING(id) WHERE (a.samp IS NULL)<>(e.samp IS NULL) OR (a.pop IS NULL)<>(e.pop IS NULL) OR ABS(a.samp-e.samp)>1e-9 OR ABS(a.pop-e.pop)>1e-9 OR (a.corr IS NULL)<>(e.corr IS NULL) OR ABS(a.corr-e.corr)>1e-9 OR a.zero_corr IS NOT NULL").rows==0 && executor.query(actual).rows==(mode==5?0:5000),"covariance moving frame/chunk/NULL mismatch");
                 }
             }
         }

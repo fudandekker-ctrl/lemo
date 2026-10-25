@@ -42,8 +42,8 @@ static void check_function_permissions(List *functions) {
         if(permission!=ACLCHECK_OK)aclcheck_error(permission,OBJECT_FUNCTION,name);
     }
 }
-static bool covariance_name(const char *name) {
-    return name && (!strcmp(name,"covar_samp") || !strcmp(name,"covar_pop"));
+static bool pair_statistical_name(const char *name) {
+    return name && (!strcmp(name,"covar_samp") || !strcmp(name,"covar_pop") || !strcmp(name,"corr"));
 }
 static uint32_t owned_type(Oid type) {
     switch(type){case INT8OID:return 0;case NUMERICOID:return 1;case BOOLOID:return 2;case TEXTOID:return 3;case DATEOID:return 4;case INT2OID:return 7;case INT4OID:return 5;case FLOAT4OID:return 8;case FLOAT8OID:return 6;default:cspark_pg_unsupported("unsupported PG type");}return 0;
@@ -330,11 +330,11 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         const bool boolean_aggregate=name && (!strcmp(name,"bool_and") || !strcmp(name,"every") || !strcmp(name,"bool_or"));
         if(boolean_aggregate)name=!strcmp(name,"bool_or")?"max":"min";
         if(get_func_namespace(a->aggfnoid)!=PG_CATALOG_NAMESPACE || !name ||
-            (!covariance_name(name) && strcmp(name,"stddev_samp") && strcmp(name,"var_samp") && strcmp(name,"var_pop") && strcmp(name,"stddev_pop") && strcmp(name,"avg") && strcmp(name,"sum") && strcmp(name,"count") && strcmp(name,"min") && strcmp(name,"max")) ||
-            (a->aggdistinct && strcmp(name,"count") && !covariance_name(name) && list_length(a->aggdistinct)!=1) || a->aggorder || a->aggsplit!=AGGSPLIT_SIMPLE)cspark_pg_unsupported("unsupported aggregate");
+            (!pair_statistical_name(name) && strcmp(name,"stddev_samp") && strcmp(name,"var_samp") && strcmp(name,"var_pop") && strcmp(name,"stddev_pop") && strcmp(name,"avg") && strcmp(name,"sum") && strcmp(name,"count") && strcmp(name,"min") && strcmp(name,"max")) ||
+            (a->aggdistinct && strcmp(name,"count") && !pair_statistical_name(name) && list_length(a->aggdistinct)!=1) || a->aggorder || a->aggsplit!=AGGSPLIT_SIMPLE)cspark_pg_unsupported("unsupported aggregate");
         foreach(cell,a->args)args=lappend(args,((TargetEntry *)lfirst(cell))->expr);
         if(a->aggstar){if(strcmp(name,"count") || args)cspark_pg_unsupported("invalid star aggregate");name="count_star";}
-        else {Oid t;if(list_length(args)<1 || list_length(args)>10000 || (covariance_name(name)?list_length(args)!=2:(strcmp(name,"count") && list_length(args)!=1)))cspark_pg_unsupported("aggregate requires supported expression arity");t=exprType(linitial(args));
+        else {Oid t;if(list_length(args)<1 || list_length(args)>10000 || (pair_statistical_name(name)?list_length(args)!=2:(strcmp(name,"count") && list_length(args)!=1)))cspark_pg_unsupported("aggregate requires supported expression arity");t=exprType(linitial(args));
             if((!strcmp(name,"sum") || !strcmp(name,"avg") || !strcmp(name,"stddev_samp") || !strcmp(name,"var_samp") || !strcmp(name,"var_pop") || !strcmp(name,"stddev_pop")) && t!=INT2OID && t!=INT4OID && t!=INT8OID && t!=NUMERICOID && t!=FLOAT4OID && t!=FLOAT8OID)cspark_pg_unsupported("SUM requires integer or DECIMAL input");
             if(boolean_aggregate && t!=BOOLOID)cspark_pg_unsupported("boolean aggregate requires BOOLEAN input");
             if((!strcmp(name,"min") || !strcmp(name,"max")) && !(boolean_aggregate && t==BOOLOID) && t!=INT2OID && t!=INT4OID && t!=INT8OID && t!=NUMERICOID && t!=FLOAT4OID && t!=FLOAT8OID && t!=DATEOID && t!=TEXTOID)cspark_pg_unsupported("unsupported MIN/MAX type");}
@@ -365,9 +365,9 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
             out->kind=CSPARK_PG_WINDOW;out->relation=w->winref;out->value=name;return out;
         }
         if(!w->winagg || w->aggfilter || w->runCondition || get_func_namespace(w->winfnoid)!=PG_CATALOG_NAMESPACE || !name ||
-            (!covariance_name(name) && strcmp(name,"stddev_samp") && strcmp(name,"var_samp") && strcmp(name,"var_pop") && strcmp(name,"stddev_pop") && strcmp(name,"avg") && strcmp(name,"sum") && strcmp(name,"count") && strcmp(name,"min") && strcmp(name,"max")))cspark_pg_unsupported("unsupported whole-partition window function");
+            (!pair_statistical_name(name) && strcmp(name,"stddev_samp") && strcmp(name,"var_samp") && strcmp(name,"var_pop") && strcmp(name,"stddev_pop") && strcmp(name,"avg") && strcmp(name,"sum") && strcmp(name,"count") && strcmp(name,"min") && strcmp(name,"max")))cspark_pg_unsupported("unsupported whole-partition window function");
         if(w->winstar){if(strcmp(name,"count") || w->args)cspark_pg_unsupported("invalid star window aggregate");name="count_star";}
-        else if(list_length(w->args)<1 || list_length(w->args)>10000 || (covariance_name(name)?list_length(w->args)!=2:(strcmp(name,"count") && list_length(w->args)!=1)))cspark_pg_unsupported("window aggregate requires supported argument arity");
+        else if(list_length(w->args)<1 || list_length(w->args)>10000 || (pair_statistical_name(name)?list_length(w->args)!=2:(strcmp(name,"count") && list_length(w->args)!=1)))cspark_pg_unsupported("window aggregate requires supported argument arity");
         out->kind=CSPARK_PG_WINDOW;out->relation=w->winref;out->value=name;children(out,w->args,owner,context,depth);
     }
     else if(IsA(node,GroupingFunc)){
@@ -598,9 +598,9 @@ static Node *normalize_numeric(Node *node,void *opaque) {
         Aggref *a=(Aggref *)result,*old=(Aggref *)node;List *args=NIL;bool changed=false;ListCell *before;
         forboth(cell,a->args,before,old->args){TargetEntry *entry=lfirst(cell),*original=lfirst(before);args=lappend(args,entry->expr);changed|=exprType((Node *)entry->expr)!=exprType((Node *)original->expr);}
         /* DISTINCT planning may project arguments below the aggregate. Put
-         * the FILTER guard inside each multi-count/covariance argument before that move.
+         * the FILTER guard inside each multi-count/pair-statistical argument before that move.
          * The owned whitelist has no volatile/side-effecting predicates. */
-        if(a->aggfilter && list_length(a->args)>=2 && get_func_namespace(a->aggfnoid)==PG_CATALOG_NAMESPACE && (!strcmp(get_func_name(a->aggfnoid),"count") || covariance_name(get_func_name(a->aggfnoid)))){
+        if(a->aggfilter && list_length(a->args)>=2 && get_func_namespace(a->aggfnoid)==PG_CATALOG_NAMESPACE && (!strcmp(get_func_name(a->aggfnoid),"count") || pair_statistical_name(get_func_name(a->aggfnoid)))){
             args=NIL;
             foreach(cell,a->args){TargetEntry *entry=lfirst_node(TargetEntry,cell);Node *value=(Node *)entry->expr;
                 CaseExpr *guard=makeNode(CaseExpr);CaseWhen *when=makeNode(CaseWhen);

@@ -64,9 +64,9 @@ class GraphAdapter {
         const auto type=scalar(e->type);if(type.kind==TypeKind::SmallInt)graph().version=std::max<uint32_t>(graph().version,21);if(type.kind==TypeKind::Float)graph().version=std::max<uint32_t>(graph().version,22);
         if((e->kind==CSPARK_PG_AGGREGATE || e->kind==CSPARK_PG_WINDOW) && inferring_){
             auto name=text(e->value);const bool filtered=name.size()>9 && name.substr(name.size()-9)=="_filtered";if(filtered)name.resize(name.size()-9);if(name.size()>9 && name.substr(name.size()-9)=="_distinct")name.resize(name.size()-9);if(name=="count" || name=="count_star" || name=="count_distinct" || name=="rank" || name=="dense_rank" || name=="row_number")return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{},false,0,1,{},"__type_only",0,{}});
-            require(e->children==((name=="covar_samp" || name=="covar_pop")?2u:1u)+(filtered?1u:0u),"aggregate argument arity");auto arg=expression(e->args[0],children,depth+1);
-            if(name=="covar_samp" || name=="covar_pop"){(void)cast_expression(arg,{TypeKind::Double});(void)cast_expression(expression(e->args[1],children,depth+1),{TypeKind::Double});}
-            auto inferred=(name=="covar_samp" || name=="covar_pop" || name=="avg" || name=="stddev_samp" || name=="var_samp" || name=="var_pop" || name=="stddev_pop")?DataType{TypeKind::Double}:name=="sum"?sum_type(arg->type):arg->type;
+            require(e->children==((name=="covar_samp" || name=="covar_pop" || name=="corr")?2u:1u)+(filtered?1u:0u),"aggregate argument arity");auto arg=expression(e->args[0],children,depth+1);
+            if(name=="covar_samp" || name=="covar_pop" || name=="corr"){(void)cast_expression(arg,{TypeKind::Double});(void)cast_expression(expression(e->args[1],children,depth+1),{TypeKind::Double});}
+            auto inferred=(name=="covar_samp" || name=="covar_pop" || name=="corr" || name=="avg" || name=="stddev_samp" || name=="var_samp" || name=="var_pop" || name=="stddev_pop")?DataType{TypeKind::Double}:name=="sum"?sum_type(arg->type):arg->type;
             return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,inferred,true,0,1,{},"__type_only",0,{}});
         }
         if(e->kind==CSPARK_PG_COLUMN || e->kind==CSPARK_PG_AGGREGATE || e->kind==CSPARK_PG_WINDOW || e->kind==CSPARK_PG_CHILD_COLUMN)throw std::invalid_argument("expression is not produced by an operator child: "+key);
@@ -253,18 +253,18 @@ class GraphAdapter {
                     if(name!="rank")graph().version=std::max<uint32_t>(graph().version,11);
                     fields.emplace(key,id);return;
                 }
-                const bool star=name=="count_star",count=star || name=="count",covariance=name=="covar_samp" || name=="covar_pop";
-                require(covariance || count || name=="var_samp" || name=="var_pop" || name=="stddev_pop" || name=="stddev_samp" || name=="avg" || name=="sum" || name=="min" || name=="max","unsupported whole-partition window function");
+                const bool star=name=="count_star",count=star || name=="count",pair_statistical=name=="covar_samp" || name=="covar_pop" || name=="corr";
+                require(pair_statistical || count || name=="var_samp" || name=="var_pop" || name=="stddev_pop" || name=="stddev_samp" || name=="avg" || name=="sum" || name=="min" || name=="max","unsupported whole-partition window function");
                 if(name=="var_samp" || name=="var_pop" || name=="stddev_pop")graph().version=std::max<uint32_t>(graph().version,23);
                 if(name=="stddev_samp")graph().version=std::max<uint32_t>(graph().version,10);
                 if(name=="avg")graph().version=std::max<uint32_t>(graph().version,8);
-                require(e->children<=10000 && (covariance?e->children==2:count?(star?e->children==0:e->children>=1):e->children==1),"window aggregate arity");
+                require(e->children<=10000 && (pair_statistical?e->children==2:count?(star?e->children==0:e->children>=1):e->children==1),"window aggregate arity");
                 std::optional<Expression> argument;std::vector<Expression> arguments;
                 if(!star && e->children==1)argument=expression(e->args[0],{child});
-                if(e->children>=2){for(uint32_t i=0;i<e->children;++i){auto value=expression(e->args[i],{child});arguments.push_back(covariance?cast_expression(value,{TypeKind::Double}):value);}graph().version=std::max<uint32_t>(graph().version,covariance?33:32);}
-                const auto type=count?DataType{}:(name=="covar_samp" || name=="covar_pop" || name=="avg" || name=="stddev_samp" || name=="var_samp" || name=="var_pop" || name=="stddev_pop")?DataType{TypeKind::Double}:name=="sum"?sum_type((*argument)->type):(*argument)->type;
+                if(e->children>=2){for(uint32_t i=0;i<e->children;++i){auto value=expression(e->args[i],{child});arguments.push_back(pair_statistical?cast_expression(value,{TypeKind::Double}):value);}graph().version=std::max<uint32_t>(graph().version,pair_statistical?(name=="corr"?34:33):32);}
+                const auto type=count?DataType{}:(name=="covar_samp" || name=="covar_pop" || name=="corr" || name=="avg" || name=="stddev_samp" || name=="var_samp" || name=="var_pop" || name=="stddev_pop")?DataType{TypeKind::Double}:name=="sum"?sum_type((*argument)->type):(*argument)->type;
                 const auto id=++next_field;n.schema.push_back({id,"__window"+std::to_string(id),type,!count});
-                n.aggregates.push_back({covariance?(name=="covar_samp"?LocalAggregateKind::CovarianceSamp:LocalAggregateKind::CovariancePop):star?LocalAggregateKind::CountStar:count?LocalAggregateKind::Count:name=="var_samp"?LocalAggregateKind::VarianceSamp:name=="var_pop"?LocalAggregateKind::VariancePop:name=="stddev_pop"?LocalAggregateKind::StddevPop:name=="stddev_samp"?LocalAggregateKind::StddevSamp:name=="avg"?LocalAggregateKind::Average:name=="sum"?LocalAggregateKind::Sum:name=="min"?LocalAggregateKind::Min:LocalAggregateKind::Max,argument,false,std::move(arguments)});
+                n.aggregates.push_back({pair_statistical?(name=="corr"?LocalAggregateKind::Correlation:name=="covar_samp"?LocalAggregateKind::CovarianceSamp:LocalAggregateKind::CovariancePop):star?LocalAggregateKind::CountStar:count?LocalAggregateKind::Count:name=="var_samp"?LocalAggregateKind::VarianceSamp:name=="var_pop"?LocalAggregateKind::VariancePop:name=="stddev_pop"?LocalAggregateKind::StddevPop:name=="stddev_samp"?LocalAggregateKind::StddevSamp:name=="avg"?LocalAggregateKind::Average:name=="sum"?LocalAggregateKind::Sum:name=="min"?LocalAggregateKind::Min:LocalAggregateKind::Max,argument,false,std::move(arguments)});
                 fields.emplace(key,id);return;
             }
             for(uint32_t i=0;i<e->children;++i)collect(e->args[i]);
@@ -372,13 +372,13 @@ class GraphAdapter {
                 a.distinct=name.size()>9 && name.substr(name.size()-9)=="_distinct";if(a.distinct)name.resize(name.size()-9);
                 require(e->children>=(filtered?1u:0u),"aggregate FILTER arity");
                 const auto arguments=e->children-(filtered?1u:0u);
-                const bool covariance=name=="covar_samp" || name=="covar_pop";
-                if(covariance || (name=="count" && arguments>=2)){
-                    require(covariance?arguments==2:arguments<=10000,"multi-argument aggregate arity");a.kind=covariance?(name=="covar_samp"?LocalAggregateKind::CovarianceSamp:LocalAggregateKind::CovariancePop):LocalAggregateKind::Count;
+                const bool pair_statistical=name=="covar_samp" || name=="covar_pop" || name=="corr";
+                if(pair_statistical || (name=="count" && arguments>=2)){
+                    require(pair_statistical?arguments==2:arguments<=10000,"multi-argument aggregate arity");a.kind=pair_statistical?(name=="corr"?LocalAggregateKind::Correlation:name=="covar_samp"?LocalAggregateKind::CovarianceSamp:LocalAggregateKind::CovariancePop):LocalAggregateKind::Count;
                     std::optional<Expression> predicate;if(filtered){predicate=expression(e->args[e->children-1],{child});require((*predicate)->type==DataType{TypeKind::Boolean},"aggregate FILTER requires BOOLEAN");}
-                    for(uint32_t i=0;i<arguments;++i){auto value=expression(e->args[i],{child});if(covariance)value=cast_expression(value,{TypeKind::Double});if(predicate)value=case_expression({*predicate,value,null_expression(value->type)});a.arguments.push_back(value);}
-                    graph().version=std::max<uint32_t>(graph().version,covariance?33:31);
-                    auto id=uint32_t(n.schema.size()+1);n.schema.push_back({id,"__state"+std::to_string(id),covariance?DataType{TypeKind::Double}:DataType{},covariance});n.aggregates.push_back(std::move(a));fields.emplace(key,id);return;
+                    for(uint32_t i=0;i<arguments;++i){auto value=expression(e->args[i],{child});if(pair_statistical)value=cast_expression(value,{TypeKind::Double});if(predicate)value=case_expression({*predicate,value,null_expression(value->type)});a.arguments.push_back(value);}
+                    graph().version=std::max<uint32_t>(graph().version,pair_statistical?(name=="corr"?34:33):31);
+                    auto id=uint32_t(n.schema.size()+1);n.schema.push_back({id,"__state"+std::to_string(id),pair_statistical?DataType{TypeKind::Double}:DataType{},pair_statistical});n.aggregates.push_back(std::move(a));fields.emplace(key,id);return;
                 }
                 require(arguments==(name=="count_star"?0u:1u),"aggregate arity");
                 if(arguments)a.argument=expression(e->args[0],{child});

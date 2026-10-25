@@ -14,7 +14,7 @@ void require(bool ok, const char *message) {
 bool numeric(DataType type) {
     return type.kind == TypeKind::Float || type.kind == TypeKind::SmallInt || type.kind == TypeKind::Double || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
 }
-void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=33) {
+void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=34) {
     require(e && depth < 64, "missing/deep expression");
     require(e->type.kind!=TypeKind::SmallInt || version>=21,"SMALLINT expression requires v21");
     require(e->type.kind!=TypeKind::Float || version>=22,"FLOAT expression requires v22");
@@ -115,9 +115,10 @@ void expression(const Expression &e, const std::vector<const Schema *> &inputs, 
     }
 }
 void aggregate_result(const ColumnField &field,const LocalAggregate &a,const std::vector<const Schema *> &inputs,uint32_t version) {
-    const bool covariance=is_covariance_aggregate(a.kind);
-    require(!covariance || (version>=33 && !a.argument && a.arguments.size()==2),"covariance arity/version");
-    require(a.arguments.empty() || (!a.argument && ((version>=31 && a.kind==LocalAggregateKind::Count && a.arguments.size()>=2 && a.arguments.size()<=10000) || covariance)),"multi-argument aggregate contract/version");
+    const bool pair_statistical=is_pair_statistical_aggregate(a.kind);
+    require(a.kind!=LocalAggregateKind::Correlation || version>=34,"CORR requires v34");
+    require(!pair_statistical || (version>=33 && !a.argument && a.arguments.size()==2),"pair_statistical arity/version");
+    require(a.arguments.empty() || (!a.argument && ((version>=31 && a.kind==LocalAggregateKind::Count && a.arguments.size()>=2 && a.arguments.size()<=10000) || pair_statistical)),"multi-argument aggregate contract/version");
     require(bool(a.argument) == (a.kind != LocalAggregateKind::CountStar && a.arguments.empty()), "aggregate argument arity");
     require(a.kind!=LocalAggregateKind::Average || version>=4,"AVG requires v4");
     require(!is_statistical_aggregate(a.kind) || a.kind==LocalAggregateKind::StddevSamp || version>=23,"statistical aggregate requires v23");
@@ -127,9 +128,9 @@ void aggregate_result(const ColumnField &field,const LocalAggregate &a,const std
     for(const auto &argument:a.arguments)expression(argument,inputs,0,version);
     if (a.kind == LocalAggregateKind::Count || a.kind == LocalAggregateKind::CountStar)
         require(field.type == DataType{} && !field.nullable, "COUNT result schema");
-    else if(covariance){
-        require(field.type==DataType{TypeKind::Double} && field.nullable,"covariance result schema");
-        for(const auto &argument:a.arguments)require(argument->type==DataType{TypeKind::Double},"covariance requires DOUBLE arguments");
+    else if(pair_statistical){
+        require(field.type==DataType{TypeKind::Double} && field.nullable,"pair_statistical result schema");
+        for(const auto &argument:a.arguments)require(argument->type==DataType{TypeKind::Double},"pair_statistical requires DOUBLE arguments");
     }
     else if (is_statistical_aggregate(a.kind) || a.kind == LocalAggregateKind::Average)
         require(numeric((*a.argument)->type) && field.type==DataType{TypeKind::Double} && field.nullable,"statistical/AVG result schema");
@@ -194,7 +195,7 @@ std::optional<std::pair<Expression,Expression>> equi_join_keys(const Expression 
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 33, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 34, "unsupported version");
     require(!plan.inputs.empty() && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -313,7 +314,7 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
                 for(size_t i=0;i<node.aggregates.size();++i){
                     const auto &a=node.aggregates[i];
                     require(a.kind!=LocalAggregateKind::Average || plan.version>=8,"window AVG requires v8");
-                    require((a.arguments.empty() || plan.version>=32) && !a.distinct && ((plan.version>=33 && is_covariance_aggregate(a.kind)) || (plan.version>=23 && is_statistical_aggregate(a.kind)) || (plan.version>=10 && a.kind==LocalAggregateKind::StddevSamp) || a.kind==LocalAggregateKind::Average || a.kind==LocalAggregateKind::Sum || a.kind==LocalAggregateKind::Count || a.kind==LocalAggregateKind::CountStar || a.kind==LocalAggregateKind::Min || a.kind==LocalAggregateKind::Max),"unsupported window aggregate");
+                    require((a.arguments.empty() || plan.version>=32) && !a.distinct && ((plan.version>=33 && is_pair_statistical_aggregate(a.kind)) || (plan.version>=23 && is_statistical_aggregate(a.kind)) || (plan.version>=10 && a.kind==LocalAggregateKind::StddevSamp) || a.kind==LocalAggregateKind::Average || a.kind==LocalAggregateKind::Sum || a.kind==LocalAggregateKind::Count || a.kind==LocalAggregateKind::CountStar || a.kind==LocalAggregateKind::Min || a.kind==LocalAggregateKind::Max),"unsupported window aggregate");
                     aggregate_result(node.schema[inputs[0]->size()+i],a,inputs,plan.version);
                 }
                 for(size_t i=0;i<node.window_rankings.size();++i){
@@ -380,8 +381,8 @@ std::vector<uint32_t> local_input_ports(const LocalPlan &plan, uint32_t root) {
 bool is_statistical_aggregate(LocalAggregateKind kind) {
     return kind==LocalAggregateKind::StddevSamp || kind==LocalAggregateKind::VarianceSamp || kind==LocalAggregateKind::VariancePop || kind==LocalAggregateKind::StddevPop;
 }
-bool is_covariance_aggregate(LocalAggregateKind kind) {
-    return kind==LocalAggregateKind::CovarianceSamp || kind==LocalAggregateKind::CovariancePop;
+bool is_pair_statistical_aggregate(LocalAggregateKind kind) {
+    return kind==LocalAggregateKind::CovarianceSamp || kind==LocalAggregateKind::CovariancePop || kind==LocalAggregateKind::Correlation;
 }
 bool supports_partial_merge(const LocalAggregate &aggregate) {
     if(aggregate.distinct)return false;
@@ -391,7 +392,7 @@ bool supports_partial_merge(const LocalAggregate &aggregate) {
     case LocalAggregateKind::Min:case LocalAggregateKind::Max:return true;
     case LocalAggregateKind::StddevSamp:case LocalAggregateKind::Average:
     case LocalAggregateKind::VarianceSamp:case LocalAggregateKind::VariancePop:case LocalAggregateKind::StddevPop:
-    case LocalAggregateKind::CovarianceSamp:case LocalAggregateKind::CovariancePop:return false;
+    case LocalAggregateKind::CovarianceSamp:case LocalAggregateKind::CovariancePop:case LocalAggregateKind::Correlation:return false;
     }
     throw std::invalid_argument("unknown aggregate capability");
 }

@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -731,6 +731,65 @@ def main():
                 rows,errors,_,_=client.query('SELECT '+function+'('+fallible+') FROM business.items');assert errors and not rows,(rows,errors)
             (root/'statistical-aggregates-acceptance.json').write_text(json.dumps({'queries':statistics_queries,'describe_oids':types,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'floating_comparison':{'rel_tol':1e-9,'abs_tol':1e-12},'nonfinite_policy':'native DuckDB error for multirow nonfinite input; not full Spark parity'},indent=2)+'\n')
             print('PASS statistical complete-group and window aggregates, aliases/DISTINCT/FILTER, NULL/single/empty and native error boundaries',flush=True)
+            return
+        if args.case=='correlation':
+            source='(SELECT id,active,CASE WHEN id%3=0 THEN NULL ELSE CAST(id%5 AS DOUBLE PRECISION) END AS x,CASE WHEN id%7=0 THEN NULL ELSE CAST(amount%73 AS DOUBLE PRECISION) END AS y FROM business.items) s'
+            queries=[
+                'SELECT CORR(id,amount),CORR(id,-amount),COVAR_POP(id,amount),COUNT(*) FROM business.items',
+                'SELECT CORR(x,y),CORR(y,x),COUNT(x,y),COUNT(*) FROM '+source,
+                'SELECT active,CORR(x,y),COUNT(*) FROM '+source+' GROUP BY active ORDER BY active NULLS FIRST',
+                'SELECT active,CORR(DISTINCT x,y),CORR(DISTINCT x,x),SUM(x) FROM '+source+' GROUP BY active ORDER BY active NULLS FIRST',
+                'SELECT active,CORR(x,y) FILTER(WHERE id<9),CORR(x,1),COUNT(*) FROM '+source+' GROUP BY ROLLUP(active) ORDER BY GROUPING(active),active NULLS FIRST',
+                'SELECT CORR(id,amount) FROM business.items WHERE id<0',
+                'SELECT CORR(id,amount) FROM business.items WHERE id=1',
+                'SELECT CORR(NULL::DOUBLE PRECISION,id),CORR(id,NULL::DOUBLE PRECISION) FROM business.items',
+                'SELECT CORR(id,1),CORR(1,amount),CORR(1,1) FROM business.items',
+                'SELECT CORR(CAST(id AS SMALLINT),CAST(amount AS REAL)),CORR(CAST(id AS NUMERIC(18,2)),amount) FROM business.items',
+                'SELECT active,CORR(x,y) FROM '+source+' GROUP BY active HAVING CORR(x,y)>0 ORDER BY active NULLS FIRST',
+                'SELECT CORR(DISTINCT x,y),CORR(x,y) FROM (SELECT x,y FROM '+source+' UNION ALL SELECT x,y FROM '+source+') d',
+                'SELECT CORR(a.id,b.amount),COUNT(*) FROM business.items a JOIN business.items b ON a.id%3=b.id%3',
+            ]
+            for spec in ['','PARTITION BY active','PARTITION BY active ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW','PARTITION BY active ORDER BY id%3 RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW','PARTITION BY active ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING','PARTITION BY active ORDER BY id ROWS BETWEEN 2 FOLLOWING AND 3 FOLLOWING']:
+                queries.append('SELECT id,CORR(x,y) OVER('+spec+'),CORR(x,1) OVER('+spec+'),COUNT(*) OVER('+spec+') FROM '+source+' ORDER BY id')
+            queries.append('SELECT id,CORR(x,y) OVER w,COVAR_POP(x,y) OVER w,ROW_NUMBER() OVER w FROM '+source+' WINDOW w AS (PARTITION BY active ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) ORDER BY id')
+            evidence=[]
+            for sql in queries:
+                native=sql.replace('COUNT(x,y)','COUNT(CASE WHEN x IS NOT NULL AND y IS NOT NULL THEN 1 END)').replace('business.items',"read_parquet("+literal(typed)+")")
+                expected=db.execute(native).fetchall();rows=query(sql);assert len(rows)==len(expected),(sql,rows,expected)
+                for observed,wanted in zip(rows,expected):
+                    assert len(observed)==len(wanted),(sql,observed,wanted)
+                    for value,reference in zip(observed,wanted):
+                        if reference is None or isinstance(reference,float) and math.isnan(reference):assert value is None,(sql,value,reference)
+                        elif isinstance(reference,bool):assert value==('t' if reference else 'f'),(sql,value,reference)
+                        elif isinstance(reference,float):assert value is not None and math.isclose(float(value),reference,rel_tol=1e-9,abs_tol=1e-12),(sql,value,reference)
+                        else:assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
+                path=root/('correlation-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                physical=run([binary,'explain','--bound-plan',path,'--table','items='+str(typed),'--partitions','3']);assert 'partial/merge' not in physical,(sql,physical)
+                output=root/('correlation-'+str(len(evidence))+'.txt');output.write_text(physical);evidence.append({'sql':sql,'rows':len(rows),'complete_input':True,'physical_plan':str(output)})
+            # Independent positive/negative affine data and PG zero-variance contract.
+            finite=query('SELECT CORR(id,2*id),CORR(id,-2*id) FROM business.items WHERE id BETWEEN 1 AND 3')
+            assert len(finite)==1 and math.isclose(float(finite[0][0]),1) and math.isclose(float(finite[0][1]),-1),finite
+            assert query('SELECT CORR(id,amount) FROM business.items WHERE id=1')==[[None]]
+            assert query('SELECT CORR(id,1),CORR(1,id) FROM business.items')==[[None,None]]
+            assert query('SELECT CORR(x,y) FROM (VALUES (1::DOUBLE PRECISION,1::DOUBLE PRECISION),(2,1)) t(x,y)')==[[None]]
+            assert query('SELECT CORR(DISTINCT MOD(1,id-id),amount) FILTER(WHERE id<0) FROM business.items')==[[None]]
+            rows,errors,_,_=client.query('SELECT CORR(MOD(1,id-id),amount) FROM business.items');assert not rows and errors and 'division by zero' in errors[0]['M'],(rows,errors)
+            for token in ['NaN','Infinity','-Infinity']:
+                rows,errors,_,_=client.query("SELECT CORR(id,CAST('"+token+"' AS DOUBLE PRECISION)) FROM business.items");assert not rows and errors and 'out of range' in errors[0]['M'],(token,rows,errors)
+            query('PREPARE correlation_parameter(double precision) AS SELECT CORR(id,$1) FROM business.items')
+            assert query('EXECUTE correlation_parameter(NULL)')==[[None]];assert query('EXECUTE correlation_parameter(1)')==[[None]];query('DEALLOCATE correlation_parameter')
+            rows,errors,description,_=client.query('SELECT CORR(id,amount) FROM business.items');assert not errors;offset=description.index(b'\0',2)+1;oid=struct.unpack_from('!I',description,offset+6)[0];assert oid==701,oid
+            for sql,state in [('SELECT CORR(id) FROM business.items','42883'),('SELECT CORR(id,amount,id) FROM business.items','42883'),('SELECT CORR(DISTINCT id,amount) OVER() FROM business.items','0A000'),('SELECT CORR(id,amount) FILTER(WHERE active) OVER() FROM business.items','0A000')]:
+                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']==state,(sql,rows,errors)
+            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
+            sql='SELECT CORR(id,amount) FROM business.items';query('SET ROLE cspark_reader');baseline=query(sql);query('PREPARE correlation_acl AS '+sql);query('RESET ROLE')
+            query('REVOKE EXECUTE ON FUNCTION pg_catalog.corr(double precision,double precision) FROM PUBLIC');query('SET ROLE cspark_reader')
+            for request in [sql,'EXECUTE correlation_acl']:
+                rows,errors,_,_=client.query(request);assert not rows and errors and errors[0]['C']=='42501',(request,rows,errors)
+            query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.corr(double precision,double precision) TO PUBLIC');query('SET ROLE cspark_reader')
+            assert query('EXECUTE correlation_acl')==baseline;query('DEALLOCATE correlation_acl');query('RESET ROLE')
+            (root/'correlation-acceptance.json').write_text(json.dumps({'queries':evidence,'independent_affine':True,'single_pair':None,'zero_variance':None,'prepared_null':True,'describe_oid':oid,'distinct_filter_error_guard':True,'error_zero_delivery':True,'function_acl_cached':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'floating_comparison':{'rel_tol':1e-9,'abs_tol':1e-12},'nonfinite_policy':'native error for nonfinite multirow state; Spark ANSI and legacy config not migrated'},indent=2)+'\n')
+            print('PASS pairwise CORR, NULL/zero variance, DISTINCT/FILTER, windows and cached ACL',flush=True)
             return
         if args.case=='covariance':
             source='(SELECT id,active,CASE WHEN id%3=0 THEN NULL ELSE CAST(id AS DOUBLE PRECISION) END AS x,CASE WHEN id%5=0 THEN NULL ELSE CAST(amount AS DOUBLE PRECISION) END AS y FROM business.items) s'

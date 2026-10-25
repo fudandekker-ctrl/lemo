@@ -812,3 +812,15 @@ typed_execution将原0/1键Count网络矩阵扩成0—3键，共16组（data/emp
 聚焦开发：协议正反测试通过（0.50秒），验证两个新kind普通/去重/窗口roundtrip、v32/错误数量/类型/结果NULL性/双重参数拒绝、partial能力拒绝。Worker5000行5种模式通过（2.15秒），包含普通/去重、第二参数全NULL、移动帧及空输入；有限组使用独立两遍均值/偏差公式，移动帧对照原生参照并核对5000行。双Worker17条真实查询已通过，覆盖类型转换、成对NULL、完整/累计ROWS/RANGE/移动窗口、同spec排名、ROLLUP、HAVING及空组；另验证独立x=1,2,3、y=2x公式sample=2/population=4/3，一对sample NULL/population0、NULL准备参数、OID701、DISTINCT FILTER除零保护及错误零交付、原函数fresh/cached撤权42501与恢复、NaN/正负Infinity多行结果NaN。专项浮点容差rel1e-9/abs1e-12独立记录，未改变原始TPC-DS比较器。
 
 最终双Worker专项产物runs/pg-resident-tj5wtoqv/covariance-acceptance.json，17份保存BoundPlan重新读取/explain均保留LocalPlan v33且无错误scalar partial/merge选择。最终受影响CTest 13/13通过（302.76秒）：worker_local_plan、pg_resident_catalog、pg_resident、dataset、pg_gateway、pg_adapter、typed_execution、bound_plan、frontend、native_plan、task_protocol、local_plan、scheduler_retry；typed_execution58.47秒，原90秒预算保持。模块边界213文件、Python编译及差异检查通过，摘要runs/covariance-validation/summary.json。完整原始99与重型全仓回归未运行；resident保留原始Q96/Q19基础查询通过，历史78/99默认、Q88延长后累计79及20条重复CTE第一门禁统计不自动成为本制品验证。物理多机、统计多字段merge和Spark legacy统计开关仍未验证/迁移。
+
+
+<a id="correlation-v34"></a>
+### 双参数相关系数 CORR（2026-10-26）
+
+实现：固定Spark Corr.scala的双DOUBLE、成对NULL和独立多字段状态契约沿v33通路接入；v34追加Correlation=12，旧版拒绝新kind、v31向量布局不变，master片段传播最低34，仍完整组/窗口Gather，不误作标量partial/merge。Worker原生CORR计算后仅对其结果列规范NaN→typed NULL，以保留PG单对/零方差契约；同spec窗口和排名先统一计算再投影，不改变行序/兄弟结果。原生非有限多行状态错误与Spark ANSI/legacy配置差异明确记录；没有新bootstrap、Portal ABI、公共类型、调度或UDF loader。
+
+开发聚焦：协议/Worker 2/2通过（2.33秒）。协议新增v34普通/去重/窗口roundtrip、v33/错误参数数量/DOUBLE类型/结果NULL性/双重参数拒绝，标量merge拒绝；随后补强旧版wire伪造头解码拒绝。Worker在既有5000行协方差矩阵混合CORR、常量零方差与兄弟协方差；普通/去重、全NULL、移动窗口和空输入验证独立有限公式与±1，随后增加空窗口，最终范围验收覆盖全部6种模式。
+
+双Worker20条真实SQL通过，包含分组/ROLLUP、独立DISTINCT/FILTER、HAVING、Join/UNION重复、完整/累计ROWS/RANGE/移动窗口、同spec排名混合；20份BoundPlan保存后重新读取/explain均未错误选择scalar partial/merge。独立正负线性±1、实际PG零方差NULL、空组/单对/全NULL、准备参数NULL/零方差、OID701、除零FILTER保护/错误零交付、NaN/正负Infinity原生错误、函数fresh/cached撤权42501及恢复通过。产物runs/pg-resident-l_pjr9jr/correlation-acceptance.json，原始Q96/Q19基础查询随setup通过；专项浮点容差rel1e-9/abs1e-12，原始TPC-DS标准未变。
+
+最终范围初跑296.57秒：12/13通过；新增空窗口参照SQL将WHERE放在WINDOW之后，Worker测试因参照解析失败。已修正测试子句顺序，运行时代码未改，其余已启动范围继续。重新构建后的Worker直接测试通过；随后只对失败项运行CTest补验1/1通过（1.70秒），全部13项受影响范围闭环。该次初跑仍如实记为12/13，不写成一次全绿。其他通过项为pg_resident_catalog、pg_resident、dataset、pg_gateway、pg_adapter、typed_execution、bound_plan、frontend、native_plan、task_protocol、local_plan、scheduler_retry；typed_execution58.76秒，原90秒预算不变。摘要runs/correlation-validation/summary.json。v33协方差17条真实查询在最终运行时再次通过，产物runs/pg-resident-yic1yjp5/covariance-acceptance.json。模块边界213文件、Python编译及差异检查通过。完整原始99与重型全仓回归未跑；历史原始99统计不更新，shared/物化CTE、统计多字段merge、回归族、一般UDF注册及物理多机仍待补。

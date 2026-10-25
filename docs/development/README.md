@@ -164,3 +164,5 @@ LocalPlan v32窗口多参数COUNT已沿原Gather/native Window贯通完整、累
 纯GROUP BY/整行SELECT DISTINCT已沿现有Aggregate接分区预去重与完整键merge，无新wire版本；NULL/空/常量及组合保持。13条真实SQL、原始Q38/Q87严格子集通过，最终范围见[记录](../work-items/architecture-evolution.md#partition-local-distinct)。常量被PG转为等价Limit时沿原路径，聚合DISTINCT、Expand、子集Deduplicate和共享CTE未因此开放。
 
 LocalPlan v33已接COVAR_SAMP/COVAR_POP双参数协方差：typed DOUBLE参数、成对NULL排除、完整组普通/去重/FILTER及现有窗口，零对NULL、一对sample NULL/population0。保持完整组/窗口Gather，未把统计值误作可相加状态；Portal ABI2及兼容revision2不变。验证与剩余边界见[记录](../work-items/architecture-evolution.md#covariance-v33)。原始99历史统计未更新。
+
+LocalPlan v34已接CORR双参数相关系数，沿完整组及既有窗口执行，支持独立DISTINCT/FILTER/ROLLUP域；成对NULL排除、nullable DOUBLE、单对/零方差按PG规范NULL。同spec窗口计算之后只规范CORR结果列，统计不接标量partial/merge。20条真实双Worker查询、独立±1公式/PG零方差及协议/跨chunk验证见[记录](../work-items/architecture-evolution.md#correlation-v34)。通用UDF、回归族、共享CTE和物理多机未开放，原始99历史结果不更新。

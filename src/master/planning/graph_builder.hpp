@@ -78,7 +78,7 @@ public:
         for(const auto &a:node.aggregates){if(a.argument)promote(*a.argument);for(const auto &arg:a.arguments)promote(arg);
             if(!a.arguments.empty())plan.version=std::max<uint32_t>(plan.version,is_window_node(node.kind)?32:31);
         }
-        for(const auto &a:node.aggregates)if(is_covariance_aggregate(a.kind))plan.version=std::max<uint32_t>(plan.version,33);
+        for(const auto &a:node.aggregates)if(is_pair_statistical_aggregate(a.kind))plan.version=std::max<uint32_t>(plan.version,a.kind==LocalAggregateKind::Correlation?34:33);
         for(const auto &a:node.aggregates)if(is_statistical_aggregate(a.kind) && (a.kind!=LocalAggregateKind::StddevSamp || a.distinct))plan.version=std::max<uint32_t>(plan.version,23);
         for(const Schema *fields:{&schema,static_cast<const Schema *>(&node.schema)})for(const auto &field:*fields)if(field.type.kind==TypeKind::SmallInt)plan.version=std::max<uint32_t>(plan.version,21);
         for(const Schema *fields:{&schema,static_cast<const Schema *>(&node.schema)})for(const auto &field:*fields)if(field.type.kind==TypeKind::Float)plan.version=std::max<uint32_t>(plan.version,22);

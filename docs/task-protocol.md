@@ -315,3 +315,7 @@ PG展示标签与内部字段名：重复SELECT标签不进入LocalPlan/结果�
 ### LocalPlan v33 双参数协方差
 
 追加aggregate kind CovarianceSamp=10、CovariancePop=11；沿用v31 arguments段，必须恰好两个DOUBLE表达式，无旧optional argument，结果DOUBLE nullable。普通Aggregate/GroupingSets可DISTINCT，窗口禁止DISTINCT；v32及以前拒绝新kind，v1—v32布局不变。master新造片段传播最低33，任务/BoundPlan外层版本不变，保存计划保留嵌套版本。协方差不支持既有单标量partial/merge，沿完整组或窗口Gather执行；混合版本滚动部署未验证。
+
+### LocalPlan v34 CORR
+
+追加aggregate kind Correlation=12，复用v31 arguments段且恰好两个DOUBLE表达式，旧argument为空，结果nullable DOUBLE。普通Aggregate/GroupingSets可DISTINCT，窗口禁止DISTINCT，v33及以前拒绝新kind。v1—v33字节含义不变；master片段保留最低34，外层BoundPlan/task版本不变。Worker原生CORR结果NaN按PG前端契约规范为typed NULL，其他列不变；不准scalar partial/merge，混合版本滚动部署未验证。

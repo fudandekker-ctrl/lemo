@@ -1440,3 +1440,15 @@ LocalPlan v33追加CovarianceSamp/Pop枚举，复用v31 arguments段且必须恰
 协方差不批准scalar partial/merge：多字段统计状态未进入现有单标量AggregateSpec，完整组Hash/Gather和窗口Gather继续承担完整域。不能相加分区协方差。此处没有新调度器、公共STRUCT或PG Executor业务路径；无需新bootstrap签名，frontend兼容revision2、Portal ABI2不变。
 
 非有限输入实测原生多行NaN传播；没有迁移Spark legacy统计开关、所有浮点状态合并顺序或位级一致性。专项用独立有限公式及记录的浮点容差验证，原始TPC-DS比较标准不变。当前实现与验证入口见[交付记录](../work-items/architecture-evolution.md#covariance-v33)；统计分布状态、CORR/回归族和物理多机仍待补。
+
+
+<a id="correlation-v34"></a>
+### 双参数相关系数 CORR v34（当前实现）
+
+固定Spark4.0.1 [Corr.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/aggregate/Corr.scala)使用两个DOUBLE参数、nullable DOUBLE结果和成对NULL排除，独立维护计数、两个均值、协同偏差及两个平方偏差；相关系数不是可以直接相加的分区标量。cspark沿v33双参数通路新增Correlation kind，普通/DISTINCT/FILTER/HAVING/GroupingSets以及已有完整、累计ROWS/RANGE、移动ROWS窗口均在完整域执行；不开放统计多字段partial/merge或回归族。
+
+v34复用v31 arguments段，无新字段，Correlation=12；必须恰好两个DOUBLE表达式，无旧argument，结果DOUBLE nullable。旧kind编号不变，v33及以前拒绝新kind；master新造片段提升最低34。PG复用原corr(float8,float8)签名和原始OID/ACL，无bootstrap/Portal ABI变更；FILTER仍在PG可能预投影参数前降低到typed CASE，避免错误参数越过过滤保护。来源类型、结果字段ID与显示标签保持。
+
+固定DuckDB1.4.3 [CorrOperation](https://github.com/duckdb/duckdb/blob/v1.4.3/extension/core_functions/include/core_functions/aggregate/algebraic/corr.hpp)将单对/零方差结果写为NaN。PG前端既定CORR契约返回NULL，故Worker在原生聚合/窗口之后仅对Correlation结果列将native NaN规范为typed NULL；其他列与排名不变，同spec所有窗口先统一执行再做结果投影，不改变窗口行次序。零有效对本身NULL，单有效对和零方差为NULL；正负线性数据相关系数分别为1/-1。实际PG VALUES系统兼容查询独立确认零方差NULL，业务查询仍全部走C++/Worker。
+
+非有限多行输入原生方差状态报错，沿原发布前错误通道零交付；没有迁移Spark legacy单值NaN开关、ANSI零除配置及所有浮点更新/合并顺序，也不承诺位级一致。该差异明确列入类型语义，不能按同名声称完整Spark一致。窗口DISTINCT/FILTER仍拒绝；共享计算、原生UDF注册及物理多机未随此开放。验证见[交付记录](../work-items/architecture-evolution.md#correlation-v34)。

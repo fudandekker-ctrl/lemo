@@ -207,3 +207,7 @@ PG重复结果标签：Portal与Statement Describe保留原SQL标签，允许重
 ### v33协方差
 
 COVAR_SAMP/COVAR_POP显式两个DOUBLE参数，nullable DOUBLE返回，仅统计均非NULL的参数对；零对NULL，一对有限值sample NULL/population0，符合固定Spark默认契约。执行用DuckDB1.4.3原生状态，专项NaN/正负Infinity多行输入均NaN；Spark legacy单行统计NaN开关与所有浮点更新/merge顺序尚未迁移，不承诺位级一致。专项比较rel_tol=1e-9、abs_tol=1e-12不适用于原始TPC-DS比较器。协方差完整组/窗口执行，统计多字段分布merge、CORR及回归函数未开放。
+
+### v34 CORR
+
+两个DOUBLE参数及nullable DOUBLE结果，任一参数NULL排除该对。PG契约零对、单对和零方差返回NULL；固定DuckDB1.4.3对单对/零方差返回NaN，Worker对Correlation结果列单独规范NaN→typed NULL，保留兄弟聚合/排名的有效位与行序。NaN/正负Infinity多行输入触发原生统计状态范围错误，零交付；Spark legacy单值NaN及ANSI零除配置未迁移。有限正负线性数据独立验证±1；专项rel_tol=1e-9/abs_tol=1e-12不改变原始TPC-DS比较。多字段统计partial/merge、回归族仍待补。

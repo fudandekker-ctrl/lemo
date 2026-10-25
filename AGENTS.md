@@ -104,4 +104,6 @@ Do not commit credentials or generated query data. Keep DuckDB version and check
 
 当前预去重增量：纯分组/整行DISTINCT的有键无状态Aggregate已接分区内按全部键去重，再沿原首键Hash及完整键merge；空输入零行，常量/NULL不制造额外行。无新wire版本，聚合DISTINCT、GroupingSets、任意子集Deduplicate及共享计算不随此开放，验收见最新记录。
 
-当前统计增量：LocalPlan v33支持COVAR_SAMP/COVAR_POP两个DOUBLE参数、成对NULL排除、完整组普通/DISTINCT/FILTER及现有完整/累计/移动ROWS窗口。结果nullable DOUBLE，零对NULL、一对sample NULL/population0；协方差不接单标量partial/merge，窗口DISTINCT/FILTER仍拒绝。Portal ABI2及frontend兼容revision2不变，统计多字段状态合并、CORR/回归族和共享计算未开放。
+当前统计增量：LocalPlan v33支持COVAR_SAMP/COVAR_POP两个DOUBLE参数、成对NULL排除、完整组普通/DISTINCT/FILTER及现有完整/累计/移动ROWS窗口。结果nullable DOUBLE，零对NULL、一对sample NULL/population0；协方差不接单标量partial/merge，窗口DISTINCT/FILTER仍拒绝。Portal ABI2及frontend兼容revision2不变，统计多字段状态合并、回归族和共享计算未开放；CORR见下文v34增量。
+
+当前相关系数增量：LocalPlan v34支持CORR两个DOUBLE参数，成对NULL排除，nullable DOUBLE，普通/DISTINCT/FILTER/GroupingSets及既有窗口；单对与零方差按PG契约NULL，Worker只规范Correlation原生NaN结果列。同spec窗口先统一计算再投影，其他统计/排名不变。统计多字段partial/merge、回归族及共享计算未开放，差异和验证见标准设计/最新记录。

@@ -1,3 +1,4 @@
+#include <limits>
 #include "cspark/worker/local_plan.hpp"
 #include "cspark/executor/output_writer.hpp"
 #include <set>
@@ -265,7 +266,7 @@ private:
     }
     d::unique_ptr<d::BoundAggregateExpression> bound_aggregate(const LocalAggregate &aggregate,const std::vector<Tree> &children) {
         d::unique_ptr<d::BoundAggregateExpression> result;
-        const char *name = aggregate.kind==LocalAggregateKind::CovarianceSamp?"covar_samp":aggregate.kind==LocalAggregateKind::CovariancePop?"covar_pop":aggregate.kind == LocalAggregateKind::VarianceSamp ? "var_samp" : aggregate.kind == LocalAggregateKind::VariancePop ? "var_pop" : aggregate.kind == LocalAggregateKind::StddevPop ? "stddev_pop" : aggregate.kind == LocalAggregateKind::Average ? "avg" : aggregate.kind == LocalAggregateKind::StddevSamp ? "stddev_samp" : aggregate.kind == LocalAggregateKind::Sum ? "sum" :
+        const char *name = aggregate.kind==LocalAggregateKind::Correlation?"corr":aggregate.kind==LocalAggregateKind::CovarianceSamp?"covar_samp":aggregate.kind==LocalAggregateKind::CovariancePop?"covar_pop":aggregate.kind == LocalAggregateKind::VarianceSamp ? "var_samp" : aggregate.kind == LocalAggregateKind::VariancePop ? "var_pop" : aggregate.kind == LocalAggregateKind::StddevPop ? "stddev_pop" : aggregate.kind == LocalAggregateKind::Average ? "avg" : aggregate.kind == LocalAggregateKind::StddevSamp ? "stddev_samp" : aggregate.kind == LocalAggregateKind::Sum ? "sum" :
             aggregate.kind == LocalAggregateKind::Min ? "min" : aggregate.kind == LocalAggregateKind::Max ? "max" :
             aggregate.kind == LocalAggregateKind::CountStar ? "count_star" : "count";
         d::vector<d::unique_ptr<d::Expression>> args;
@@ -278,7 +279,7 @@ private:
                     type(sum_type((*aggregate.argument)->type)));
             args.push_back(std::move(argument));
         }
-        if(is_covariance_aggregate(aggregate.kind)){
+        if(is_pair_statistical_aggregate(aggregate.kind)){
             for(const auto &argument:aggregate.arguments)args.push_back(expression(argument,children));
         }else if(!aggregate.arguments.empty()){
             d::vector<d::unique_ptr<d::Expression>> values;
@@ -534,6 +535,26 @@ private:
             aggregate->groups = std::move(groups); aggregate->children.push_back(std::move(children[0].root)); root = std::move(aggregate);
         } else throw std::invalid_argument("unsupported native operator");
         root->ResolveOperatorTypes();
+        if(std::any_of(node.aggregates.begin(),node.aggregates.end(),[](const auto &a){return a.kind==LocalAggregateKind::Correlation;})){
+            // PG CORR returns NULL for a singleton or a zero-variance domain.
+            // v1.4.3 native CORR returns NaN; normalize only its result column,
+            // after all same-spec windows have observed the same row order.
+            const auto first=is_window_node(node.kind)?children[0].schema.size():node.expressions.size();
+            const auto bindings=root->GetColumnBindings();
+            d::vector<d::unique_ptr<d::Expression>> values;
+            for(size_t i=0;i<node.schema.size();++i){
+                d::unique_ptr<d::Expression> value=d::make_uniq<d::BoundColumnRefExpression>(type(node.schema[i].type),bindings.at(i));
+                if(i>=first && i<first+node.aggregates.size() && node.aggregates[i-first].kind==LocalAggregateKind::Correlation){
+                    auto result=d::make_uniq<d::BoundCaseExpression>(d::LogicalType::DOUBLE);
+                    auto nan=d::make_uniq<d::BoundComparisonExpression>(d::ExpressionType::COMPARE_EQUAL,value->Copy(),d::make_uniq<d::BoundConstantExpression>(d::Value::DOUBLE(std::numeric_limits<double>::quiet_NaN())));
+                    result->case_checks.push_back({std::move(nan),d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::DOUBLE))});
+                    result->else_expr=std::move(value);value=std::move(result);
+                }
+                values.push_back(std::move(value));
+            }
+            auto project=d::make_uniq<d::LogicalProjection>(binder_->GenerateTableIndex(),std::move(values));
+            project->children.push_back(std::move(root));root=std::move(project);root->ResolveOperatorTypes();
+        }
         require(root->types.size() == node.schema.size(), "native root width mismatch");
         for (size_t i = 0; i < node.schema.size(); ++i) require(root->types[i] == type(node.schema[i].type), "native root type mismatch");
         return {std::move(root), node.schema};
