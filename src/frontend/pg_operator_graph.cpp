@@ -257,11 +257,13 @@ class GraphAdapter {
                 if(name=="var_samp" || name=="var_pop" || name=="stddev_pop")graph().version=std::max<uint32_t>(graph().version,23);
                 if(name=="stddev_samp")graph().version=std::max<uint32_t>(graph().version,10);
                 if(name=="avg")graph().version=std::max<uint32_t>(graph().version,8);
-                require(e->children==(star?0u:1u),"window aggregate arity");
-                std::optional<Expression> argument;if(!star)argument=expression(e->args[0],{child});
+                require(e->children<=10000 && (count?(star?e->children==0:e->children>=1):e->children==1),"window aggregate arity");
+                std::optional<Expression> argument;std::vector<Expression> arguments;
+                if(!star && e->children==1)argument=expression(e->args[0],{child});
+                if(e->children>=2){for(uint32_t i=0;i<e->children;++i)arguments.push_back(expression(e->args[i],{child}));graph().version=std::max<uint32_t>(graph().version,32);}
                 const auto type=count?DataType{}:(name=="avg" || name=="stddev_samp" || name=="var_samp" || name=="var_pop" || name=="stddev_pop")?DataType{TypeKind::Double}:name=="sum"?sum_type((*argument)->type):(*argument)->type;
                 const auto id=++next_field;n.schema.push_back({id,"__window"+std::to_string(id),type,!count});
-                n.aggregates.push_back({star?LocalAggregateKind::CountStar:count?LocalAggregateKind::Count:name=="var_samp"?LocalAggregateKind::VarianceSamp:name=="var_pop"?LocalAggregateKind::VariancePop:name=="stddev_pop"?LocalAggregateKind::StddevPop:name=="stddev_samp"?LocalAggregateKind::StddevSamp:name=="avg"?LocalAggregateKind::Average:name=="sum"?LocalAggregateKind::Sum:name=="min"?LocalAggregateKind::Min:LocalAggregateKind::Max,argument,false});
+                n.aggregates.push_back({star?LocalAggregateKind::CountStar:count?LocalAggregateKind::Count:name=="var_samp"?LocalAggregateKind::VarianceSamp:name=="var_pop"?LocalAggregateKind::VariancePop:name=="stddev_pop"?LocalAggregateKind::StddevPop:name=="stddev_samp"?LocalAggregateKind::StddevSamp:name=="avg"?LocalAggregateKind::Average:name=="sum"?LocalAggregateKind::Sum:name=="min"?LocalAggregateKind::Min:LocalAggregateKind::Max,argument,false,std::move(arguments)});
                 fields.emplace(key,id);return;
             }
             for(uint32_t i=0;i<e->children;++i)collect(e->args[i]);

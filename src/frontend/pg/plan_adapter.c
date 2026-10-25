@@ -364,7 +364,7 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         if(!w->winagg || w->aggfilter || w->runCondition || get_func_namespace(w->winfnoid)!=PG_CATALOG_NAMESPACE || !name ||
             (strcmp(name,"stddev_samp") && strcmp(name,"var_samp") && strcmp(name,"var_pop") && strcmp(name,"stddev_pop") && strcmp(name,"avg") && strcmp(name,"sum") && strcmp(name,"count") && strcmp(name,"min") && strcmp(name,"max")))cspark_pg_unsupported("unsupported whole-partition window function");
         if(w->winstar){if(strcmp(name,"count") || w->args)cspark_pg_unsupported("invalid star window aggregate");name="count_star";}
-        else if(list_length(w->args)!=1)cspark_pg_unsupported("window aggregate requires one argument");
+        else if(list_length(w->args)<1 || list_length(w->args)>10000 || (strcmp(name,"count") && list_length(w->args)!=1))cspark_pg_unsupported("window aggregate requires supported argument arity");
         out->kind=CSPARK_PG_WINDOW;out->relation=w->winref;out->value=name;children(out,w->args,owner,context,depth);
     }
     else if(IsA(node,GroupingFunc)){

@@ -409,6 +409,10 @@ int main() {
             for(unsigned partition=0;partition<3;++partition)for(bool no_rows:{false,true})for(unsigned mode=0;mode<3;++mode){
                 const bool average=mode>0;auto bound=relational_window_fixture(partition,average);const auto schema=bound.graph->sources.front().definition.schema;
                 if(mode==2){auto &graph=bound.graph->operators;graph.version=18;auto &node=graph.nodes.back();node.window_rankings={LocalNodeKind::WindowRank,LocalNodeKind::WindowDenseRank};node.schema.push_back({10,"rank",{},false});node.schema.push_back({11,"dense",{},false});}
+                if(mode==3){auto &graph=bound.graph->operators;graph.version=32;auto &node=graph.nodes.back();
+                    const auto col=[&](size_t i){const auto &f=schema.at(i);return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,f.type,f.nullable,0,f.id,{},f.name,0,{}});};
+                    node.aggregates.push_back({LocalAggregateKind::Count,{},false,{col(0),col(2)}});node.schema.push_back({10,"tuple_count",{},false});
+                }
                 const auto file=no_rows?empty:left;ScanPlanningOptions scan;scan.max_partition_bytes=1;
                 auto compiled=compile_bound_graph(bound,{{"left",TableDefinition({file,file,file},schema)}},3,JoinStrategy::Auto,scan);
                 require(compiled.bindings.back().decision.implementation==RelationalImplementation::GatherWindowAggregate && compiled.bindings.back().input_fields.size()==3,"window distribution/direct field mapping");
@@ -419,7 +423,7 @@ int main() {
                 NetworkCoordinator coordinator(root/("window-"+std::to_string(partition)+"-"+std::to_string(no_rows)+"-"+std::to_string(mode)),{server.endpoint()});
                 const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
                 const std::string over=partition==0?"()":partition==1?"(PARTITION BY k)":"(PARTITION BY k,d)";
-                const auto expected="SELECT *,sum(v) OVER "+over+",count(v) OVER "+over+",count(*) OVER "+over+",min(d) OVER "+over+",max(k) OVER "+over+(average?",avg(v) OVER "+over:"")+(mode==2?",rank() OVER "+over+",dense_rank() OVER "+over:"")+" FROM read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+","+sql_string(file.string())+"])";
+                const auto expected="SELECT *,sum(v) OVER "+over+",count(v) OVER "+over+",count(*) OVER "+over+",min(d) OVER "+over+",max(k) OVER "+over+(average?",avg(v) OVER "+over:"")+(mode==2?",rank() OVER "+over+",dense_rank() OVER "+over:"")+(mode==3?",count(CASE WHEN k IS NOT NULL AND d IS NOT NULL THEN (k,d) END) OVER "+over:"")+" FROM read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+","+sql_string(file.string())+"])";
                 require(db.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"window whole partition/NULL/duplicate/empty bag mismatch");
             }
         }

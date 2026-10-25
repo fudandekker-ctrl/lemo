@@ -95,3 +95,5 @@ Do not commit credentials or generated query data. Keep DuckDB version and check
 当前结果标签增量：PG允许重复结果标签，GraphAdapter最终投影保持内部名称唯一，Portal从PG原目标列表按位置恢复标签；字段ID/类型不变、无新wire版本。仅BoundPlan不能恢复原SQL同名标签；来源Schema仍要求名称唯一。
 
 当前多参数计数增量：LocalPlan v31为Count增加2—10000 typed参数向量，普通/去重完整组Hash/Gather执行，任意参数NULL排除；不新增公共STRUCT。fresh frontend兼容revision2新增多参数count签名并拒绝PG Executor，ABI2不变。FILTER在PG规划前降低typed CASE。窗口多参数、向量partial/merge及Expand去重仍未开放，详见标准设计/最新验收。
+
+当前窗口多参数计数增量：LocalPlan v32已接Count参数向量到原WindowAggregate/WindowRows/WindowRange和混合排名，编码沿v31，窗口向量最低32；复用revision2签名/ABI2。窗口DISTINCT/FILTER按固定Spark仍拒绝，RANGE值偏移/GROUPS/EXCLUDE、向量partial/merge和共享计算未开放。

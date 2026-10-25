@@ -760,3 +760,14 @@ C++网络专项增加6种Auto/Shuffle/Broadcast×非空/空右输入，重复来
 开发发现并修正：最初固定参数数过多导致双参数仍42883；codec Reader版本上限遗漏导致31解码失败；native row绑定需使用既有RunFunctionInTransaction；过大向量codec反例需捕获网络解析异常。真实DISTINCT+FILTER会让PG提前Project可失败参数，已在PG规范化阶段将多参数FILTER降低为typed CASE，保留组域/其他聚合。ACL首次测试使用未在master授权的角色，被frontend角色门禁拒绝；改用现有已授权cspark_reader，未放宽授权规则。这些分别为实现/测试错误，非依赖bootstrap故障；不隐藏失败或修改原始SQL比较标准。
 
 聚焦开发：local_plan/worker_local_plan 2/2通过（2.21秒）；Worker用5000行、多chunk、异型/NULL/重复及独立COUNT(*)/单参域。真实resident 29条SQL组合、外参NULL、OID20、原始聚合EXECUTE撤权及缓存、PG Executor/窗口拒绝均通过，产物runs/pg-resident-envq6h1c/multi-count-acceptance.json。标准设计、协议、能力矩阵和当前状态已同步；最终受影响CTest 13/13通过（289.71秒）：local_plan、worker_local_plan、dataset、pg_adapter、pg_gateway、typed_execution、bound_plan、frontend、native_plan、task_protocol、scheduler_retry、pg_resident、pg_resident_catalog；完整resident188.75秒、typed_execution51.44秒。单ROW门禁复验通过，产物runs/pg-resident-c_msqpjf/count-arity-contract.json；模块边界213文件、Python编译及差异检查通过。最终摘要runs/multi-count-validation/summary.json固定制品摘要并区分专项/范围结果。原始99/重型全仓回归未跑，向量partial/merge、窗口、Expand优化、一般STRUCT/共享CTE仍未开放。
+
+<a id="window-multi-count-v32"></a>
+### 窗口多参数COUNT v32（2026-10-26）
+
+目标：将v31参数向量接入既有窗口，保留完整输入域和旧版窗口门禁，不引入新的分布/调度语义。
+
+实现：PG WindowFunc对Count接受多参数；GraphAdapter建立窗口Count向量并提升v32；LocalPlan/codec支持v32沿用v31布局，窗口向量最低32；master新造片段保留窗口最低版本。Worker复用v31 bound_aggregate与原LogicalWindow，生产Worker执行代码无需改动。已有full/cumulative/moving frame与mixed ranking契约保持，函数注册revision2和核心ABI2不变。固定Spark CheckAnalysis/Analyzer分别拒绝窗口DISTINCT/FILTER，继续维持相同拒绝方向。
+
+测试修正：复查发现7348cc2新增协议夹具的Schema只有1列却使用schema[1]，属测试越界；本批改为有效列引用并以at(0)明确边界，重新验证旧v31向量及新v32窗口反例。该错误不影响独立Worker5000行或真实resident专项，但原协议测试绿灯不足以排除此问题，已记录纠正。
+
+开发聚焦：协议通过；Worker5000行、6种场景（完整/累计ROWS/RANGE、移动、尾部空帧、空输入）通过；真实resident33条SQL组合及NULL准备参数、撤权缓存、未过滤错误零交付、窗口DISTINCT/FILTER拒绝通过，产物runs/pg-resident-webk79yg/window-multi-count-acceptance.json。typed_execution追加4组完整域/空输入/重复文件及保存计划验证。最终受影响CTest 13/13通过（299.64秒）：local_plan、worker_local_plan、dataset、pg_adapter、pg_gateway、typed_execution、bound_plan、frontend、native_plan、task_protocol、scheduler_retry、pg_resident、pg_resident_catalog；完整resident195.43秒、typed_execution53.70秒（原90秒预算保持）。模块边界213文件、Python编译、差异检查通过，摘要runs/window-multi-count-validation/summary.json固定制品及验证边界；原始99和重型全仓回归未跑，分布窗口优化、向量partial/merge及共享CTE仍待后续。

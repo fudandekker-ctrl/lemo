@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -732,6 +732,52 @@ def main():
             (root/'statistical-aggregates-acceptance.json').write_text(json.dumps({'queries':statistics_queries,'describe_oids':types,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'floating_comparison':{'rel_tol':1e-9,'abs_tol':1e-12},'nonfinite_policy':'native DuckDB error for multirow nonfinite input; not full Spark parity'},indent=2)+'\n')
             print('PASS statistical complete-group and window aggregates, aliases/DISTINCT/FILTER, NULL/single/empty and native error boundaries',flush=True)
             return
+        if args.case=='window-multi-count':
+            evidence=[]
+            specs=[
+                '',
+                'PARTITION BY active',
+                'PARTITION BY active ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW',
+                'PARTITION BY active ORDER BY amount RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW',
+                'PARTITION BY active ORDER BY id DESC ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING',
+                'PARTITION BY active ORDER BY id ROWS BETWEEN 2 FOLLOWING AND 3 FOLLOWING',
+                'PARTITION BY active ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING',
+            ]
+            for arguments in [['id','label'],['id','label','active'],['CAST(id AS SMALLINT)','CAST(amount AS REAL)','day'],['NULL::INTEGER','label']]:
+                for spec in specs:
+                    sql='SELECT id,COUNT('+','.join(arguments)+') OVER('+spec+') AS n,COUNT(*) OVER('+spec+') AS total FROM business.items ORDER BY id'
+                    native='COUNT(CASE WHEN '+' AND '.join('('+a+') IS NOT NULL' for a in arguments)+' THEN ('+','.join(arguments)+') END)'
+                    oracle=sql.replace('COUNT('+','.join(arguments)+')',native).replace('business.items',"read_parquet("+literal(typed)+")")
+                    expected=[[None if v is None else str(v) for v in row] for row in db.execute(oracle).fetchall()]
+                    rows=query(sql);assert rows==expected,(sql,rows,expected);evidence.append({'sql':sql,'rows':len(rows)})
+            combinations=[
+                ('SELECT id,COUNT(id,label) OVER w AS n,SUM(amount) OVER w AS total,RANK() OVER w AS r FROM business.items WINDOW w AS (PARTITION BY active ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) ORDER BY id','SELECT id,COUNT(CASE WHEN id IS NOT NULL AND label IS NOT NULL THEN (id,label) END) OVER w AS n,SUM(amount) OVER w AS total,RANK() OVER w AS r FROM business.items WINDOW w AS (PARTITION BY active ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) ORDER BY id'),
+                ('SELECT id,COUNT(id,label) OVER(PARTITION BY active),COUNT(id,day) OVER(ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM business.items ORDER BY id','SELECT id,COUNT(CASE WHEN id IS NOT NULL AND label IS NOT NULL THEN (id,label) END) OVER(PARTITION BY active),COUNT(CASE WHEN id IS NOT NULL AND day IS NOT NULL THEN (id,day) END) OVER(ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM business.items ORDER BY id'),
+                ('SELECT id,COUNT(id,label) OVER() FROM business.items WHERE id<0','SELECT id,COUNT(CASE WHEN id IS NOT NULL AND label IS NOT NULL THEN (id,label) END) OVER() FROM business.items WHERE id<0'),
+                ('SELECT l.id,COUNT(l.id,r.label) OVER(PARTITION BY l.active) FROM business.items l LEFT JOIN business.items r ON l.id=r.id AND r.id<3 ORDER BY l.id','SELECT l.id,COUNT(CASE WHEN l.id IS NOT NULL AND r.label IS NOT NULL THEN (l.id,r.label) END) OVER(PARTITION BY l.active) FROM business.items l LEFT JOIN business.items r ON l.id=r.id AND r.id<3 ORDER BY l.id'),
+                ('SELECT id,COUNT(id,label) OVER() FROM (SELECT id,label FROM business.items UNION ALL SELECT id,label FROM business.items) s ORDER BY id','SELECT id,COUNT(CASE WHEN id IS NOT NULL AND label IS NOT NULL THEN (id,label) END) OVER() FROM (SELECT id,label FROM business.items UNION ALL SELECT id,label FROM business.items) s ORDER BY id'),
+            ]
+            for sql,oracle in combinations:
+                expected=[[None if v is None else str(v) for v in row] for row in db.execute(oracle.replace('business.items',"read_parquet("+literal(typed)+")")).fetchall()]
+                rows=query(sql);assert rows==expected,(sql,rows,expected);evidence.append({'sql':sql,'rows':len(rows)})
+            query('PREPARE window_count(integer) AS SELECT id,COUNT(id,$1) OVER(PARTITION BY active ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM business.items ORDER BY id')
+            null_rows=query('EXECUTE window_count(NULL)');assert all(row[1]=='0' for row in null_rows),null_rows
+            assert query('EXECUTE window_count(1)')==query('SELECT id,COUNT(id) OVER(PARTITION BY active ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM business.items ORDER BY id');query('DEALLOCATE window_count')
+            for sql in ['SELECT COUNT(DISTINCT id,label) OVER() FROM business.items','SELECT COUNT(id,label) FILTER(WHERE active) OVER() FROM business.items']:
+                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
+            rows,errors,_,_=client.query('SELECT COUNT(id,MOD(1,id-id)) OVER() FROM business.items')
+            assert not rows and errors,(rows,errors)
+            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
+            query('SET ROLE cspark_reader');baseline=query('SELECT COUNT(id,label) OVER() FROM business.items')
+            query('PREPARE window_count_acl AS SELECT COUNT(id,label) OVER() FROM business.items');query('RESET ROLE')
+            signature='pg_catalog.count("any","any")';query('REVOKE EXECUTE ON FUNCTION '+signature+' FROM PUBLIC');query('SET ROLE cspark_reader')
+            for sql in ['EXECUTE window_count_acl','SELECT COUNT(id,label) OVER() FROM business.items']:
+                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='42501',(sql,rows,errors)
+            query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION '+signature+' TO PUBLIC');query('SET ROLE cspark_reader');assert query('EXECUTE window_count_acl')==baseline
+            query('RESET ROLE');query('DEALLOCATE window_count_acl')
+            (root/'window-multi-count-acceptance.json').write_text(json.dumps({'queries':evidence,'prepared_null':True,'acl_revoke_cached':True,'error_zero_delivery':True,'window_distinct_filter_rejected':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
+            print('PASS window multi-argument COUNT across full/cumulative/moving/empty frames, combinations and ACL',flush=True)
+            return
         if args.case=='multi-count':
             evidence=[]
             def check_count(arguments,distinct=False,group='',where='',predicate=''):
@@ -786,7 +832,7 @@ def main():
             assert query('SELECT COUNT(id) FROM business.items');query('RESET ROLE')
             query('GRANT EXECUTE ON FUNCTION '+signature+' TO PUBLIC');query('SET ROLE cspark_reader');assert query('EXECUTE count_acl')==baseline
             query('RESET ROLE');query('DEALLOCATE count_acl')
-            for sql in ['SELECT COUNT(oid,proname) FROM pg_catalog.pg_proc','SELECT COUNT(id,amount) OVER() FROM business.items']:
+            for sql in ['SELECT COUNT(oid,proname) FROM pg_catalog.pg_proc']:
                 rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
             (root/'multi-count-acceptance.json').write_text(json.dumps({'queries':evidence,'prepared_null':True,'error_zero_delivery':True},indent=2)+'\n')
             print('PASS multi-argument COUNT ordinary/DISTINCT, typed NULL domains, FILTER and prepared parameters',flush=True)

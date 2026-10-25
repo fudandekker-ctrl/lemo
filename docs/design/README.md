@@ -1384,3 +1384,14 @@ LocalAggregate追加arguments向量，与旧optional argument互斥；非空仅�
 PG DISTINCT规划可能先投影参数，故在normalize_numeric的多参数Count分支将FILTER提前降低为逐参数typed CASE并移除外层FILTER，防止被排除的有错误参数在PG生成的输入Project中提前求值。谓词及参数仍受现有无volatile/副作用白名单约束；没有下推成全输入过滤，组域和其他聚合保持。C++ adapter也保留直接描述符FILTER的CASE降低。原始函数ACL在转换前捕获不丢失。
 
 验证覆盖协议拒绝/旧版、Worker跨chunk异型NULL/重复、完整组分布规划与引用裁剪、真实双Worker的普通/去重及多域组合、准备参数、OID20、撤权缓存、PG Executor拒绝及错误零交付。窗口多参数Count、general STRUCT/ARRAY、普通参数向量partial/merge、Expand分布去重和物理多机仍未据此开放或验证。
+
+<a id="window-multi-count-v32"></a>
+### 窗口多参数COUNT v32（当前实现）
+
+固定Spark4.0.1 Count.scala的参数序列/NULL规则同样用于窗口聚合；Analyzer.ExtractWindowExpressions提取各参数、按窗口spec建Window，再交给窗口聚合执行。cspark v32沿现有WindowAggregate/WindowRows/WindowRange开放Count参数向量，复用v31任务内tuple NULL守卫及既有native LogicalWindow，不新增公共类型、分发器或窗口执行器。仍Gather完整逻辑分区，保留输入每一行，空帧/全NULL参数计数零，空输入无结果行，结果BIGINT NOT NULL。
+
+v32编码与v31一致，无新字段/枚举；语义门禁独立提升：窗口携带参数向量必须v32，v31仍只准分组聚合向量。Count以外的多参数聚合、单元素/双参数载荷、DISTINCT或不正确结果类型/NULL性继续拒绝；master新造片段传播窗口向量最低版本32。PG复用fresh frontend兼容revision2的原count多参数签名，核心ABI2不变，不需要再次注册新函数。参数来源类型/nullable/字段ID及公开结果标签不变。
+
+已有完整分区、累计ROWS/RANGE、显式移动ROWS及同spec排名/聚合组合沿原契约演进；本次未开放RANGE值偏移、GROUPS/EXCLUDE或一般分布窗口/AQE。固定Spark [CheckAnalysis.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/CheckAnalysis.scala)拒绝窗口DISTINCT，[Analyzer.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/Analyzer.scala)的ExtractWindowExpressions拒绝窗口FILTER；cspark继续拒绝，不将二者当作本版本Spark已有待迁移能力。普通聚合FILTER/DISTINCT规则不变。
+
+验证包含协议v31拒绝/畸形向量，Worker5000行跨chunk的完整/累计/移动及尾部空帧，双Worker真实PG的异型/NULL、多个窗口、混合排名、Join/UNION重复、外部参数及函数撤权；原窗口Gather域与持久计划重放也列入受影响验收。不能由这些样例推断全部Spark窗口语义或物理多机已完成。

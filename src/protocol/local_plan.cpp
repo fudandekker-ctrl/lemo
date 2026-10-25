@@ -14,7 +14,7 @@ void require(bool ok, const char *message) {
 bool numeric(DataType type) {
     return type.kind == TypeKind::Float || type.kind == TypeKind::SmallInt || type.kind == TypeKind::Double || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
 }
-void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=31) {
+void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=32) {
     require(e && depth < 64, "missing/deep expression");
     require(e->type.kind!=TypeKind::SmallInt || version>=21,"SMALLINT expression requires v21");
     require(e->type.kind!=TypeKind::Float || version>=22,"FLOAT expression requires v22");
@@ -188,7 +188,7 @@ std::optional<std::pair<Expression,Expression>> equi_join_keys(const Expression 
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 31, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 32, "unsupported version");
     require(!plan.inputs.empty() && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -307,7 +307,7 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
                 for(size_t i=0;i<node.aggregates.size();++i){
                     const auto &a=node.aggregates[i];
                     require(a.kind!=LocalAggregateKind::Average || plan.version>=8,"window AVG requires v8");
-                    require(a.arguments.empty() && !a.distinct && ((plan.version>=23 && is_statistical_aggregate(a.kind)) || (plan.version>=10 && a.kind==LocalAggregateKind::StddevSamp) || a.kind==LocalAggregateKind::Average || a.kind==LocalAggregateKind::Sum || a.kind==LocalAggregateKind::Count || a.kind==LocalAggregateKind::CountStar || a.kind==LocalAggregateKind::Min || a.kind==LocalAggregateKind::Max),"unsupported window aggregate");
+                    require((a.arguments.empty() || plan.version>=32) && !a.distinct && ((plan.version>=23 && is_statistical_aggregate(a.kind)) || (plan.version>=10 && a.kind==LocalAggregateKind::StddevSamp) || a.kind==LocalAggregateKind::Average || a.kind==LocalAggregateKind::Sum || a.kind==LocalAggregateKind::Count || a.kind==LocalAggregateKind::CountStar || a.kind==LocalAggregateKind::Min || a.kind==LocalAggregateKind::Max),"unsupported window aggregate");
                     aggregate_result(node.schema[inputs[0]->size()+i],a,inputs,plan.version);
                 }
                 for(size_t i=0;i<node.window_rankings.size();++i){

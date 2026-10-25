@@ -441,6 +441,32 @@ int main() {
             require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"multi-count NULL/duplicate/multiple chunks/independent domains mismatch");
         }
         {
+            const auto source=directory/"window-multi-count.parquet";
+            executor.query("COPY (SELECT i::BIGINT AS id,i%3::BIGINT AS g,CASE WHEN i%7=0 THEN NULL ELSE i%5 END::SMALLINT AS a,CASE WHEN i%11=0 THEN NULL ELSE 'v'||CAST(i%4 AS VARCHAR) END AS b FROM range(5000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+            const Schema schema{{1,"id",{},false},{2,"g",{},false},{3,"a",{TypeKind::SmallInt},true},{4,"b",{TypeKind::Varchar},true}};
+            for(int mode=0;mode<6;++mode){
+                LocalPlan plan;plan.version=32;plan.inputs={{1,schema}};LocalPlanNode input;input.id=1;input.input_port=1;input.schema=schema;
+                LocalPlanNode window;window.id=2;window.kind=mode==1 || mode==3 || mode==4?LocalNodeKind::WindowRows:mode==2?LocalNodeKind::WindowRange:LocalNodeKind::WindowAggregate;window.children={1};window.schema=schema;window.expressions={column(0,schema[1])};
+                if(mode==1 || mode==3 || mode==4)window.sort_keys={{column(0,schema[0]),false,false}};
+                if(mode==2)window.sort_keys={{column(0,schema[2]),false,true}};
+                if(mode==3)window.rows_frame=LocalRowsFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Following,1,1};
+                if(mode==4)window.rows_frame=LocalRowsFrame{LocalWindowBoundary::Following,LocalWindowBoundary::Following,2,3};
+                window.aggregates={{LocalAggregateKind::Count,{},false,{column(0,schema[2]),column(0,schema[3])}},{LocalAggregateKind::Count,{},false,{column(0,schema[2]),null_expression({TypeKind::Varchar})}},{LocalAggregateKind::CountStar,{}},{LocalAggregateKind::Count,column(0,schema[2])}};
+                for(const auto &name:{"n","zero","star","single"})window.schema.push_back({uint32_t(window.schema.size()+1),name,{},false});
+                plan.nodes={input,window};plan.outputs={{0,2,true}};plan=decode_local_plan(encode_local_plan(plan));
+                const auto output=directory/("window-multi-count-"+std::to_string(mode)+".parquet");
+                ParquetOutputWriter writer(executor,window.schema,{output});execute_local_output(plan,{{1,mode==5?std::vector<std::string>{}:std::vector<std::string>{source.string()},mode==5}},0,executor,directory,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+                std::string spec="PARTITION BY g";
+                if(mode==1)spec+=" ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW";
+                if(mode==2)spec+=" ORDER BY a NULLS FIRST RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW";
+                if(mode==3)spec+=" ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING";
+                if(mode==4)spec+=" ORDER BY id ROWS BETWEEN 2 FOLLOWING AND 3 FOLLOWING";
+                const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+                const auto expected="SELECT *,COUNT(CASE WHEN a IS NOT NULL AND b IS NOT NULL THEN (a,b) END) OVER("+spec+"),0::BIGINT,COUNT(*) OVER("+spec+"),COUNT(a) OVER("+spec+") FROM read_parquet("+sql_string(source.string())+")"+(mode==5?" WHERE FALSE":"");
+                require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"window multi-count frame/NULL/duplicate/chunk/empty mismatch");
+            }
+        }
+        {
             const auto source=directory/"concat-ws.parquet",output=directory/"concat-ws-output.parquet";
             executor.query("COPY (SELECT CASE WHEN i%5=0 THEN NULL ELSE '💠' END::VARCHAR AS sep,CASE WHEN i%3=0 THEN NULL ELSE '你好' END::VARCHAR AS a,CASE WHEN i%7=0 THEN NULL ELSE '' END::VARCHAR AS b FROM range(5000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
             const Schema schema{{1,"sep",{TypeKind::Varchar},true},{2,"a",{TypeKind::Varchar},true},{3,"b",{TypeKind::Varchar},true}};
