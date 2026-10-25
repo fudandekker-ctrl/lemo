@@ -228,3 +228,7 @@ LocalPlan v9 追加 WindowRank，沿原字段布局：一个 child，expressions
 本批累积窗口更新：LocalPlan v10 追加 WindowRows/WindowRange（UNBOUNDED PRECEDING 到 CURRENT ROW），支持已有 SUM/COUNT/MIN/MAX/AVG 与 STDDEV_SAMP；完整分区聚合可携带排序，偏移/GROUPS/EXCLUDE 仍拒绝。保留类型、NULL、字段身份，沿既有 Gather/原生 DuckDB 窗口执行；详见[标准设计](design/README.md#cumulative-window)。
 
 排名补齐：LocalPlan v11 追加 DENSE_RANK/ROW_NUMBER 原生节点，独立非空 BIGINT 字段；同一窗口的多个排名结果依次保留字段，完成后过滤。混合排名/聚合的同一 spec、NTILE/PERCENT_RANK、偏移/GROUPS/EXCLUDE 仍拒绝；排序 ties 的 ROW_NUMBER 不承诺稳定编号。分组集与标量子查询的公共契约方案为待讨论，尚未实现。
+
+### 本轮 LocalPlan v12—v15
+
+v12 GroupingSets 显式编码 grouping_sets 与 grouping_functions（集合和参数索引列表），旧版本布局不变；v12及以后每节点追加两组有界 grouping 列表，非分组节点必须为空。v13 ScalarSubquery 单输入完整 Gather，返回单个可空值并检查基数；v14 LeftSemiJoin 保留左行域，右完整 Broadcast；v15 LeftMarkJoin 保留左 Schema 前缀并追加可空 BOOLEAN，单列等号比较和右完整 Broadcast。新节点只在各自及后续版本准入，不改变旧枚举值。持久 Stage/Task 内片段保留自身 LocalPlan 版本；未验证混合版本滚动升级。

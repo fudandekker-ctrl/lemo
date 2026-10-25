@@ -288,7 +288,7 @@ void validate_rdd_graph(const RDDGraph &graph) {
             require(ll && rr && *ll==*rr,"Join key distribution/layout/partition mapping mismatch");
         }
     }
-    for(const auto &op:graph.operators)for(const auto &node:op.local_plan.nodes)if(node.kind==LocalNodeKind::NestedLoopJoin || node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::LeftSemiJoin || node.kind==LocalNodeKind::LeftAntiJoin){
+    for(const auto &op:graph.operators)for(const auto &node:op.local_plan.nodes)if(node.kind==LocalNodeKind::NestedLoopJoin || node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::LeftMarkJoin || node.kind==LocalNodeKind::LeftSemiJoin || node.kind==LocalNodeKind::LeftAntiJoin){
         auto kind=[&](uint32_t port){
             auto input=std::find_if(op.inputs.begin(),op.inputs.end(),[&](const auto &d){return d.port==port;});
             require(input!=op.inputs.end(),"nested loop input port");return input->kind;

@@ -266,6 +266,22 @@ int main() {
             }
         }
         {
+            for(unsigned empty=0;empty<4;++empty){
+                auto bound=relational_set_fixture(LocalNodeKind::Intersect);auto &g=bound.graph->operators;g.version=15;const auto schema=g.inputs[0].schema;
+                LocalPlanNode project;project.id=4;project.kind=LocalNodeKind::Project;project.children={2};project.schema={schema[1]};project.expressions={column(0,schema[1])};
+                auto &mark=g.nodes.back();mark.kind=LocalNodeKind::LeftMarkJoin;mark.children={1,4};mark.schema=schema;mark.schema.push_back({4,"matched",{TypeKind::Boolean},true});mark.predicate=comparison_expression("=",column(0,schema[1]),column(1,project.schema[0]));
+                g.nodes.insert(g.nodes.end()-1,project);validate_bound_plan(bound);
+                const auto l=root/((empty&1)?"set-empty.parquet":"set-left.parquet"),r=root/((empty&2)?"set-empty.parquet":"set-right.parquet");ScanPlanningOptions scan;scan.max_partition_bytes=1;
+                auto compiled=compile_bound_graph(bound,{{"left",TableDefinition({l,l},schema)},{"right",TableDefinition({r,r},schema)}},3,JoinStrategy::Auto,scan);
+                auto wire=encode_plan(compiled.plan,"mark");require(encode_plan(decode_plan(wire,"mark"),"mark")==wire,"mark persistence");
+                auto malformed=compiled.plan;bool changed=false,rejected=false;for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && port.kind==PartitionReadKind::Broadcast){port.kind=PartitionReadKind::Narrow;changed=true;}
+                try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}require(changed && rejected,"mark accepted incomplete RHS");
+                NetworkCoordinator coordinator(root/("mark-"+std::to_string(empty)),{server.endpoint()});const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+                const auto expected="SELECT a.*,a.v IN (SELECT v FROM read_parquet(["+sql_string(r.string())+","+sql_string(r.string())+"])) FROM read_parquet(["+sql_string(l.string())+","+sql_string(l.string())+"]) a";
+                require(db.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"mark true/false/NULL/empty/duplicate mismatch");
+            }
+        }
+        {
             Schema schema{{1,"value",{},true}};
             for(unsigned count=0;count<4;++count){
                 auto file=root/("scalar-source-"+std::to_string(count)+".parquet");

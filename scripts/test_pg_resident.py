@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -106,6 +106,12 @@ def main():
         db.execute("INSERT INTO item(i_item_sk,i_manufact_id) VALUES (1020,977),(1021,350)")
         db.execute("INSERT INTO catalog_sales(cs_item_sk,cs_sold_date_sk,cs_ext_discount_amt) VALUES (1020,1020,10.00),(1020,1020,20.00),(1020,1020,90.00),(1020,1020,NULL)")
         db.execute("INSERT INTO web_sales(ws_item_sk,ws_sold_date_sk,ws_ext_discount_amt) VALUES (1021,1020,10.00),(1021,1020,20.00),(1021,1020,90.00),(1021,1020,NULL)")
+        # Original Q45: one IN match, one OR match, and an UNKNOWN rejected row.
+        db.execute("INSERT INTO date_dim(d_date_sk,d_qoy,d_year) VALUES (1030,2,2001)")
+        db.execute("INSERT INTO item(i_item_sk,i_item_id) VALUES (2,'mark-in'),(3,NULL),(1030,'mark-out')")
+        db.execute("INSERT INTO customer_address(ca_address_sk,ca_zip,ca_city) VALUES (1030,'00000','alpha'),(1031,'85669','beta')")
+        db.execute("INSERT INTO customer(c_customer_sk,c_current_addr_sk) VALUES (1030,1030),(1031,1031)")
+        db.execute("INSERT INTO web_sales(ws_item_sk,ws_bill_customer_sk,ws_sold_date_sk,ws_sales_price) VALUES (2,1030,1030,10.00),(1030,1031,1030,20.00),(1030,1030,1030,30.00)")
         floating_file=root/'floating.parquet'
         db.execute('CREATE TABLE floating AS SELECT v AS value FROM (VALUES (1.5::DOUBLE),(-2.5::DOUBLE),(NULL::DOUBLE)) t(v)')
         db.execute('COPY floating TO '+literal(floating_file)+' (FORMAT PARQUET)')
@@ -171,6 +177,28 @@ def main():
         (root/'q19.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q19)+')')[0][0])
         (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+        if args.case=='mark-subquery':
+            mark_queries=[
+                'SELECT a.id,a.price IN (SELECT b.price FROM business.money b) AS matched FROM business.money a ORDER BY a.id',
+                'SELECT a.id,a.price NOT IN (SELECT b.price FROM business.money b) AS matched FROM business.money a ORDER BY a.id',
+                'SELECT a.id,a.price IN (SELECT b.price FROM business.money b WHERE b.id<0) AS matched FROM business.money a ORDER BY a.id',
+                'SELECT a.id,a.price NOT IN (SELECT b.price FROM business.money b WHERE b.id<0) AS matched FROM business.money a ORDER BY a.id',
+                'SELECT a.id,a.id IN (SELECT b.id FROM business.money b UNION ALL SELECT b.id FROM business.money b) AS matched FROM business.money a ORDER BY a.id',
+                'SELECT a.id FROM business.money a WHERE a.id=3 OR a.id IN (SELECT b.id FROM business.money b WHERE b.id=1) ORDER BY a.id',
+                'SELECT a.id FROM business.money a WHERE a.price NOT IN (SELECT b.price FROM business.money b) ORDER BY a.id',
+                'SELECT a.id,a.price IN (SELECT b.price FROM business.money b WHERE b.id=1) AS matched FROM business.money a ORDER BY a.id',
+                'SELECT a.id,a.price IN (SELECT b.price FROM business.money b ORDER BY b.id LIMIT 1) AS matched FROM business.money a ORDER BY a.id',
+            ]
+            for sql in mark_queries:
+                expected=db.execute(sql.replace('business.money','money')).fetchall();actual=query(sql)
+                expected=[[None if v is None else ('t' if v else 'f') if isinstance(v,bool) else format(v,'f') if isinstance(v,Decimal) else str(v) for v in row] for row in expected]
+                assert actual==expected,(sql,actual,expected)
+            path=ROOT/'scripts/tpcds/queries/q45.sql';assert hashlib.sha256(path.read_bytes()).hexdigest()==pin['query_sha256'][path.name]
+            expected=db.execute(path.read_text()).fetchall();actual=query(path.read_text())
+            wanted=[[str(v) if not isinstance(v,Decimal) else format(v,'f') for v in row] for row in expected]
+            assert actual==wanted and len(actual)==2 and [Decimal(row[-1]) for row in actual]==[Decimal('10'),Decimal('20')],(actual,wanted)
+            print('PASS IN/NOT IN mark: true/false/unknown, empty RHS, NULL LHS/RHS, duplicates, OR, LIMIT',root);return
+
         if args.case=='correlated-subquery':
             correlated_queries=[
                 'SELECT a.id,(SELECT avg(b.price) FROM business.money b WHERE b.id=a.id) AS value FROM business.money a ORDER BY a.id',

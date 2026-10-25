@@ -73,6 +73,12 @@ int main() {
             for(unsigned bad=0;bad<2;++bad){auto invalid=semi;if(bad==0)invalid.version=13;else invalid.nodes[1].expressions[0]=column(1,schema[0]);
                 bool rejected=false;try{validate_local_plan(invalid);}catch(const std::exception &){rejected=true;}require(rejected,"malformed semi output/version accepted");}
         }
+        {
+            auto mark=plan;mark.version=15;mark.outputs={{0,30,true}};mark.nodes.erase(mark.nodes.begin());auto &n=mark.nodes[1];n.kind=LocalNodeKind::LeftMarkJoin;n.expressions.clear();n.schema=schema;n.schema.push_back({18,"matched",{TypeKind::Boolean},true});
+            auto wire=encode_local_plan(mark);require(encode_local_plan(decode_local_plan(wire))==wire,"mark Join codec");
+            for(unsigned bad=0;bad<4;++bad){auto invalid=mark;auto &node=invalid.nodes[1];if(bad==0)invalid.version=14;if(bad==1)node.schema.back().nullable=false;if(bad==2)node.schema.front().id=999;if(bad==3)node.predicate=comparison_expression(">",column(0,schema[0]),column(1,schema[0]));
+                bool rejected=false;try{validate_local_plan(invalid);}catch(const std::exception &){rejected=true;}require(rejected,"bad mark contract admitted");}
+        }
         auto fused=plan;
         LocalPlanNode filter;filter.id=50;filter.kind=LocalNodeKind::Filter;
         filter.children={40};filter.schema=aggregate.schema;
@@ -84,7 +90,7 @@ int main() {
         bool rejected = false;
         try { decode_local_plan(encoded + "trailing"); } catch (const std::exception &) { rejected = true; }
         require(rejected, "trailing wire data accepted");
-        auto version = encoded; version.replace(version.find(" 1"), 2, " 15"); rejected = false;
+        auto version = encoded; version.replace(version.find(" 1"), 2, " 16"); rejected = false;
         try { decode_local_plan(version); } catch (const std::exception &) { rejected = true; }
         require(rejected, "future wire version accepted");
         {

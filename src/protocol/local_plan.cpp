@@ -148,6 +148,7 @@ OperatorContract operator_contract(LocalNodeKind kind) {
     case LocalNodeKind::ScalarSubquery:return {"scalar_subquery",1,1,OperatorScope::Global};
     case LocalNodeKind::GroupingSets:return {"grouping_sets",1,1,OperatorScope::Global};
     case LocalNodeKind::Aggregate:return {"aggregate",1,1,OperatorScope::Keyed};
+    case LocalNodeKind::LeftMarkJoin:return {"left_mark_join",2,2,OperatorScope::Keyed};
     case LocalNodeKind::LeftSemiJoin:return {"left_semi_join",2,2,OperatorScope::Keyed};
     case LocalNodeKind::LeftAntiJoin:return {"left_anti_join",2,2,OperatorScope::Keyed};
     case LocalNodeKind::RightAntiJoin:return {"right_anti_join",2,2,OperatorScope::Global};
@@ -174,7 +175,7 @@ std::optional<std::pair<Expression,Expression>> equi_join_keys(const Expression 
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 14, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 15, "unsupported version");
     require(!plan.inputs.empty() && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -281,6 +282,11 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
                     require(!a.distinct && ((plan.version>=10 && a.kind==LocalAggregateKind::StddevSamp) || a.kind==LocalAggregateKind::Average || a.kind==LocalAggregateKind::Sum || a.kind==LocalAggregateKind::Count || a.kind==LocalAggregateKind::CountStar || a.kind==LocalAggregateKind::Min || a.kind==LocalAggregateKind::Max),"unsupported window aggregate");
                     aggregate_result(node.schema[inputs[0]->size()+i],a,inputs,plan.version);
                 }
+                break;
+            case LocalNodeKind::LeftMarkJoin:
+                require(plan.version>=15 && inputs.size()==2 && inputs[1]->size()==1 && node.schema.size()==inputs[0]->size()+1 && node.expressions.empty() && node.predicate && (*node.predicate)->kind==ExpressionKind::Compare && (*node.predicate)->name=="=","mark Join contract");
+                for(size_t i=0;i<inputs[0]->size();++i)require(node.schema[i]==(*inputs[0])[i],"mark Join left prefix");
+                require(node.schema.back().type==DataType{TypeKind::Boolean} && node.schema.back().nullable,"mark Join nullable BOOLEAN");
                 break;
             case LocalNodeKind::ScalarSubquery:
                 require(plan.version>=13 && inputs.size()==1 && inputs[0]->size()==1 && node.schema.size()==1 &&

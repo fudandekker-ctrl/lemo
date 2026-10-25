@@ -97,7 +97,7 @@ RelationalDecision select_relational_implementation(const BoundGraphView &view, 
         decision.inputs={{DataDistribution::Gather,0},{DataDistribution::Gather,0}};
         decision.output.partitioning=OutputPartitioning::Single;
         decision.reason="complete row multiplicities and NULL-equal set domain";
-    } else if(node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::LeftSemiJoin || node.kind==LocalNodeKind::LeftAntiJoin){
+    } else if(node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::LeftMarkJoin || node.kind==LocalNodeKind::LeftSemiJoin || node.kind==LocalNodeKind::LeftAntiJoin){
         decision.implementation=RelationalImplementation::BroadcastLeftJoin;
         decision.inputs[1].distribution=DataDistribution::Broadcast;
         if(single(inputs[0]))decision.output.partitioning=OutputPartitioning::Single;
@@ -199,7 +199,7 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
         }
         require(builder.dataset(dataset).schema == node.schema, "physical lowering changed relational output Schema");
         RelationalBinding binding; binding.node = id; binding.dataset = dataset; binding.schema = node.schema;
-        if (node.kind == LocalNodeKind::Project || node.kind == LocalNodeKind::InnerJoin || node.kind == LocalNodeKind::NestedLoopJoin || node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::LeftSemiJoin || node.kind==LocalNodeKind::LeftAntiJoin || node.kind==LocalNodeKind::RightAntiJoin) {
+        if (node.kind == LocalNodeKind::Project || node.kind == LocalNodeKind::InnerJoin || node.kind == LocalNodeKind::NestedLoopJoin || node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::LeftMarkJoin || node.kind==LocalNodeKind::LeftSemiJoin || node.kind==LocalNodeKind::LeftAntiJoin || node.kind==LocalNodeKind::RightAntiJoin) {
             for (size_t i = 0; i < node.expressions.size(); ++i) {
                 const auto &e = node.expressions[i];
                 if (e->kind == ExpressionKind::Column)
@@ -207,7 +207,7 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
                         RelationalField{node.children.at(e->relation_id), e->column_id});
             }
         }
-        if(is_window_node(node.kind))
+        if(is_window_node(node.kind) || node.kind==LocalNodeKind::LeftMarkJoin)
             for(const auto &field:view.node(node.children[0]).schema)binding.input_fields.emplace(field.id,RelationalField{node.children[0],field.id});
         for (const auto &f : node.schema) binding.fields.emplace(f.id, f.id);
         properties.emplace(id, decision.output); datasets.emplace(id, dataset);
@@ -319,12 +319,12 @@ void validate_relational_compilation(const RelationalCompilation &compilation) {
             for (size_t i = 0; i < node.schema.size(); ++i) positions.emplace(node.schema[i].id,i);
         }
         for (const auto &input : binding.input_fields) {
-            require(node.kind == LocalNodeKind::Project || node.kind == LocalNodeKind::InnerJoin || node.kind == LocalNodeKind::NestedLoopJoin || node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::LeftSemiJoin || node.kind==LocalNodeKind::LeftAntiJoin || node.kind==LocalNodeKind::RightAntiJoin || is_window_node(node.kind),
+            require(node.kind == LocalNodeKind::Project || node.kind == LocalNodeKind::InnerJoin || node.kind == LocalNodeKind::NestedLoopJoin || node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::LeftMarkJoin || node.kind==LocalNodeKind::LeftSemiJoin || node.kind==LocalNodeKind::LeftAntiJoin || node.kind==LocalNodeKind::RightAntiJoin || is_window_node(node.kind),
                 "direct identity attached to non-projecting boundary");
             const auto &positions = field_positions.at(&node);
             const auto field = positions.find(link.fields.at(input.first));
             require(field != positions.end(), "direct field missing from fragment");
-            const auto expression = is_window_node(node.kind)?typed_lowering::column(node.schema.at(field->second)):node.expressions.at(field->second);
+            const auto expression = (is_window_node(node.kind) || node.kind==LocalNodeKind::LeftMarkJoin)?typed_lowering::column(node.schema.at(field->second)):node.expressions.at(field->second);
             require(expression->kind == ExpressionKind::Column && expression->relation_id < node.children.size(),
                 "direct field became a computed expression");
             const auto child = at_node.find({link.stage,link.task,node.children[expression->relation_id]});

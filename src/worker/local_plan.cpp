@@ -261,6 +261,12 @@ private:
                     auto query = relation->GetQueryNode(); auto bound = scan_binder->Bind(*query); root = std::move(bound.plan);
                 });
             }
+        } else if(node.kind==LocalNodeKind::LeftMarkJoin){
+            auto predicate=expression(*node.predicate,children);
+            root=d::LogicalComparisonJoin::CreateJoin(*connection_.context,d::JoinType::MARK,d::JoinRefType::REGULAR,
+                std::move(children[0].root),std::move(children[1].root),std::move(predicate));
+            require(root->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN,"mark Join must have comparison keys");
+            root->Cast<d::LogicalComparisonJoin>().mark_index=binder_->GenerateTableIndex();
         } else if (node.kind == LocalNodeKind::Filter) {
             root = d::make_uniq<d::LogicalFilter>(expression(*node.predicate, children));
             root->children.push_back(std::move(children[0].root));

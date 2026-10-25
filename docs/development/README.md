@@ -15,6 +15,8 @@
 
 第三项：v14 等值关联全局聚合/EXISTS 等价转换与 Semi Join 已接通。此前 46 个拒绝项的开发复测有 24 条正确、22 条拒绝，其中 20 条为多引用/物化 CTE 边界，Q45 为 OR 内 ANY SubPlan、Q58 为 DECIMAL 比较共同精度；这是开发子集，不是整批最终 99 条。非空原始 Q32/Q92 保持 manifest SQL/来源类型，均返回 90.00；另覆盖 COUNT 空输入默认值、NULL、OR/NOT EXISTS、重复外层行。
 
+第四项：v15 非关联单列 IN/NOT IN 的 Mark Join 已接通，原始 Q45 开发 ordered_equal；非空原始 fixture 两行 10.00/20.00，UNKNOWN 行明确剔除。resident 9 条合成正例+原始 Q45 通过，聚焦 4/4（40.29 秒），新增4种空/非空袋的真实 Worker MARK 场景，完整 Broadcast 篡改拒绝。仅剩已发现的独立 Q58 DECIMAL 比较缺口；共享/物化 CTE 20项继续拒绝，最终99条待收尾。
+
 ## 1. 当前状态
 
 | 目标 | 当前已接入代码 | 仍需保留的边界 |
