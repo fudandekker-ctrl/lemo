@@ -11,6 +11,7 @@
 #include "typed_graph_fixture.hpp"
 #include "cspark/executor/executor.hpp"
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <functional>
 #include <iostream>
@@ -210,6 +211,37 @@ int main() {
                 require(result_stage!=physical.stages.end() && stage_output_schema(*result_stage,physical.result_port)==relation.graph->operators.nodes.back().schema,"v4 final output Schema changed");
             }
             require(encode_bound_plan(relation)==unchanged,"physical alternatives mutated the v4 relation");
+        }
+
+        {
+            const auto relation=relational_reassociation_fixture();const auto original=encode_bound_plan(relation);
+            const auto a=root/"reassoc-a.parquet",b=root/"reassoc-b.parquet",r=root/"reassoc-r.parquet";
+            db.query("COPY (SELECT k::BIGINT k,z::VARCHAR zip FROM (VALUES (1,'11111a'),(1,'11111b'),(2,'22222'),(NULL,'44444'),(3,NULL),(4,'短'),(5,'éééééx'),(6,'66666')) t(k,z)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
+            db.query("COPY (SELECT k::BIGINT k,z::VARCHAR zip FROM (VALUES (10,'99999a'),(10,'99999b'),(20,'22222other'),(NULL,'77777'),(30,'33333'),(40,'长'),(50,'éééééy'),(60,NULL)) t(k,z)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
+            db.query("COPY (SELECT ak::BIGINT ak,bk::BIGINT bk,CAST(v AS DECIMAL(18,2)) AS value FROM (VALUES (1,10,12.34),(1,10,12.34),(2,20,1.01),(3,30,3.03),(4,40,4.04),(5,50,5.05),(6,60,6.06),(NULL,10,7.07),(1,NULL,8.08)) t(ak,bk,v)) TO "+sql_string(r.string())+" (FORMAT PARQUET)");
+            const std::array<fs::path,3> files{{a,b,r}};std::array<fs::path,3> empty;
+            for(size_t i=0;i<3;++i){empty[i]=root/("reassoc-empty-"+std::to_string(i)+".parquet");db.query("COPY (SELECT * FROM read_parquet("+sql_string(files[i].string())+") WHERE false) TO "+sql_string(empty[i].string())+" (FORMAT PARQUET)");}
+            for(unsigned scenario=0;scenario<4;++scenario)for(auto strategy:{JoinStrategy::Shuffle,JoinStrategy::BroadcastRight}) {
+                auto inputs=files;if(scenario)inputs[scenario-1]=empty[scenario-1];TableCatalog tables;
+                for(size_t i=0;i<3;++i)tables.emplace(relation.graph->sources[i].table,TableDefinition({inputs[i]},relation.graph->sources[i].definition.schema));
+                if(!scenario) {
+                    bool rejected=false;
+                    try{plan_bound_graph(relation,tables,3,strategy,{false,16,256});}
+                    catch(const std::exception &e){rejected=std::string(e.what()).find("cross-input equi key")!=std::string::npos;}
+                    require(rejected,"unoptimized non-equi fixture bypassed the public distribution contract");
+                }
+                const auto chosen=plan_bound_graph(relation,tables,3,strategy);
+                require(std::any_of(chosen.rewrites.begin(),chosen.rewrites.end(),[](const auto &c){return c.rule=="reassociate_inner_join";}),"non-equi boundary was not repaired by the bounded rule");
+                const auto physical=compile_rdd_graph(plan_rdds(chosen.graph,3));
+                const auto expected="SELECT r.value,a.k,b.k FROM read_parquet("+sql_string(inputs[0].string())+") a JOIN read_parquet("+sql_string(inputs[1].string())+") b ON SUBSTRING(a.zip,1,5)<>SUBSTRING(b.zip,1,5) JOIN read_parquet("+sql_string(inputs[2].string())+") r ON a.k=r.ak AND b.k=r.bk";
+                require(db.query(expected).rows==(scenario?0u:9u),"reassociation fixture lost nonempty bag/NULL/prefix coverage");
+                NetworkCoordinator query(root/("reassoc-"+std::to_string(scenario)+(strategy==JoinStrategy::Shuffle?"-hash":"-broadcast")),{server.endpoint()});
+                const auto result=query.execute(physical);const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+                require(db.query("WITH expected AS MATERIALIZED ("+expected+"),actual AS MATERIALIZED ("+actual+") SELECT * FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences").rows==0,"reassociation changed decimal values, provenance or duplicate/NULL semantics");
+                const auto sink=std::find_if(physical.stages.begin(),physical.stages.end(),[&](const auto &stage){return stage.id==physical.result_stage;});
+                require(stage_output_schema(*sink,physical.result_port)==relation.graph->operators.nodes.back().schema,"reassociation changed final Schema");
+            }
+            require(encode_bound_plan(relation)==original,"reassociation mutated the caller's plan");
         }
 
         {

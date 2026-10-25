@@ -16,9 +16,11 @@
 
 ## 2. 当前任务与下一步
 
-本轮完成：第一阶段 PG → C++ 关系转换基础。已实现作用域/位置绑定、由内而外定型、普通 FROM 子查询、安全 CTE 内联及各层排序/LIMIT；沿用 BoundPlan v4 与现有执行主体。真实 PG 双 Worker 验证通过；最终主完整回归一次 68/68（743.09 秒）、独立 metadata 2/2、frontend adapter 1/1，336 个冻结输入摘要复核不变。原始 99 条 26 条精确一致，新增 Q21/Q34/Q46/Q62/Q65/Q68/Q73/Q79，原有 18 条全部保留；72 条编译拒绝，Q19 仍在分布规划阶段失败。完整交付与唯一验证报告见[作用域和派生关系](../work-items/relational-scopes.md)。
+当前 Q19 切片（基线 `eb3a074`）已验收：两层 InnerJoin 的有限重关联保留既有等值分布契约、来源类型和残余谓词；非空 Hash/广播及真实 PG fixture 通过。最终完整主 CTest 68/68（733.41 秒），独立 metadata 2/2、frontend adapter 1/1；原始 99 条 27/99 精确一致，仅新增 Q19，无回退。原数据 Q19 为空，非空 fixture 聚合 49.36 单独补证。原始 Q19 SQL 作为摘要固定的测试 fixture，未修改正文；详情见[进展记录](../work-items/architecture-evolution.md#q19-reassociation)。共享计算仍暂缓。
 
-长目标本次切片已验收（基线 `35efbac`，运行制品 `8173ed8`）：关系图访问、物理决策/片段构造边界及首批四条有界逻辑规则已实现；普通 PG AQE 合并与右广播保留完整统计/计划证据。最终完整主回归 68/68（765.10 秒）、metadata 2/2、frontend adapter 1/1；原始 99 条保持 26/99，无新增或回退。普通 PG/AQE 在发布后、消费提交前 SIGKILL master 的固定 Worker 重放已补证（pg_resident 1/1，85.96 秒），不等同 Portal/成员注册 HA；Q19 公共分布契约的证据与最小方案已记录。详见[唯一进展记录](../work-items/architecture-evolution.md)。共享计算继续暂缓，核心契约问题记录证据后继续独立部分；不推送。
+前序完成：第一阶段 PG → C++ 关系转换基础。已实现作用域/位置绑定、由内而外定型、普通 FROM 子查询、安全 CTE 内联及各层排序/LIMIT；沿用 BoundPlan v4 与现有执行主体。真实 PG 双 Worker 验证通过；最终主完整回归一次 68/68（743.09 秒）、独立 metadata 2/2、frontend adapter 1/1，336 个冻结输入摘要复核不变。原始 99 条 26 条精确一致，新增 Q21/Q34/Q46/Q62/Q65/Q68/Q73/Q79，原有 18 条全部保留；72 条编译拒绝，Q19 仍在分布规划阶段失败。完整交付与唯一验证报告见[作用域和派生关系](../work-items/relational-scopes.md)。
+
+前序长目标切片已验收（基线 `35efbac`，运行制品 `8173ed8`）：关系图访问、物理决策/片段构造边界及首批四条有界逻辑规则已实现；普通 PG AQE 合并与右广播保留完整统计/计划证据。最终完整主回归 68/68（765.10 秒）、metadata 2/2、frontend adapter 1/1；原始 99 条保持 26/99，无新增或回退。普通 PG/AQE 在发布后、消费提交前 SIGKILL master 的固定 Worker 重放已补证（pg_resident 1/1，85.96 秒），不等同 Portal/成员注册 HA；Q19 公共分布契约的证据与最小方案已记录。详见[唯一进展记录](../work-items/architecture-evolution.md)。共享计算继续暂缓，核心契约问题记录证据后继续独立部分；不推送。
 
 已确认目标：将 Spark 对应的 SQL 计划/优化、分布式规划、RDD/Stage/Task/Shuffle、调度恢复及 AQE 能力持续迁移到现有 C++ cspark，DuckDB 负责节点内计算。没有采用 JVM Spark/Catalyst、Driver/Executor 或 JNI 路线。架构不是每轮功能开发的重新选型题；实际正确性/职责冲突须以源码、复现和影响说明提出，架构变更先讨论。普通兼容功能补齐在授权范围内直接完成。
 

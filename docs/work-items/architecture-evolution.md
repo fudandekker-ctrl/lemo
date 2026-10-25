@@ -14,10 +14,10 @@ Auto 保持保守 Hash；显式右广播保留左侧覆盖与右侧完整输入�
 
 ## 本次实现状态（完整验收后更新）
 
-- 有界逻辑规则：已实现首批四条规则，详见阶段二；不代表通用优化器完成。
+- 有界逻辑规则：首批四条及后续 Q19 两层 InnerJoin 局部重关联已实现；不代表通用优化器或多表排列搜索。
 - 物理规划深化：关系/决策/片段边界已接入，后续根据具体需要增加属性证明与聚合规划验证，不顺手改变交换布局。
 - 主路径 AQE：普通 PG 合并与右广播已取得查询身份、双侧统计绑定和有效计划证据；任务覆盖限制仅按已证明的改写域放行，固定 Worker 的运行中崩溃/重放已补证，managed 注册/会话 HA 不在当前证明内。
-- 完整验收：最终主 CTest 68/68、metadata 2/2、frontend adapter 1/1；原始 99 条 26 条精确一致，详细结果见末尾。阶段探测不替代最终证据。
+- 最新 Q19 制品验收：主 CTest 68/68、metadata 2/2、frontend adapter 1/1；原始 99 条 27 条精确一致，仅新增 Q19，无回退；非空原始 Q19 fixture 补证。前序制品与本次证据分开记录。
 
 ## 阶段二：有界关系规则（2026-10-25）
 
@@ -43,11 +43,11 @@ master 的 `relational_optimizer.cpp` 在物理决策前复制既有 BoundPlan�
 
 恢复组合探测的实际失败：`aqe-replay-main-path.log`（33.50 秒）尝试恢复暂停 Portal 已成功终结的任务副本，被既有 `query is terminal; reconcile publication instead of resuming tasks` 拒绝。这不是环境故障，亦不据此删除终态记录或放宽恢复围栏。测试改为明确验证终态拒绝及原计划不变。它不能证明运行中 Coordinator 崩溃后的普通 PG/AQE 组合恢复；需要在 AQE 发布后、结果终结前控制故障的专用场景，该阶段先记录验证缺口，既有网络恢复及组件候选重放纳入完整回归；末尾后续切片补上运行中时点。
 
-## 需另行讨论的核心契约边界：Q19
+## Q19 讨论时的契约边界（后续采用兼容重关联方案）
 
 原始 Q19 包含六来源等值连接及地址/门店邮编的 SUBSTRING 不等式；当前前端编译接受，但实际图在 `relational.cpp::select_relational_implementation` 找不到跨子输入等类型列等值键而拒绝。`protocol/local_plan.cpp::equi_join_keys` 只接受直接列等值（可在 AND 中搜索）；`plan/dataset_graph.cpp` 的公共分布正确性校验同样对每个 InnerJoin 强制要求这种键，再验证两侧 Hash 布局或合法广播。因此不能只删除 lowering 的拒绝、强行 Gather 两侧来声称修复。
 
-最小兼容优先方案：保存原始 PG 导出图，确认不等式所在子树和字段映射后，在自有关系层对纯 InnerJoin 的已证明安全区域做有限重关联，将可用的等值连接先建立，完整不等式仍作为原语义谓词执行；必须证明字段身份、重复/NULL、表达式失败边界和结果 Schema，不做无证明的通用重排。若该方案仍不足，备选才是显式单分区非等值 Join 的公共分布证明：两侧完整覆盖且同一唯一任务、保持谓词及输出契约，并补公共校验、原生执行及恢复矩阵。后者涉及改变已有分布契约，需先讨论，不能作为本轮顺带改动。当前只记录方案，未实施，未声称 Q19 已修复。
+最小兼容优先方案：保存原始 PG 导出图，确认不等式所在子树和字段映射后，在自有关系层对纯 InnerJoin 的已证明安全区域做有限重关联，将可用的等值连接先建立，完整不等式仍作为原语义谓词执行；必须证明字段身份、重复/NULL、表达式失败边界和结果 Schema，不做无证明的通用重排。若该方案仍不足，备选才是显式单分区非等值 Join 的公共分布证明：两侧完整覆盖且同一唯一任务、保持谓词及输出契约，并补公共校验、原生执行及恢复矩阵。后者涉及改变已有分布契约，需先讨论，不能作为本轮顺带改动。该讨论阶段只记录方案；后续用户授权的兼容重关联实现及验收见末尾，非等值分布契约未改变。
 
 最终 99 条期间额外保存了同一原始 Q19 的 compile-only 公共图（未改 runner、SQL 或类型）：`runs/architecture-evolution-validation/q19-original.bound`，SHA256 `bb17f55af137661355b71347b76d48590e258dfeb2f4adce982760991d5c3f29`。图中节点 6 是来源 5 customer_address（节点 1→2）与来源 6 store（节点 3→4→5）的 InnerJoin，谓词只有两个 SUBSTRING 的 `<>`；节点 31 才把该子结果通过两个等值条件连接到其余来源。这确认了当前图确实继承了 PG 的非等值中间连接顺序，不是 SUBSTRING 不识别或漏掉整个查询的等值谓词。前述有限重关联方案仍需专门实现与验证，未据此改动既有公共契约。
 
@@ -89,3 +89,26 @@ master 的 `relational_optimizer.cpp` 在物理决策前复制既有 BoundPlan�
 | 标准设计/当前状态、按功能本地提交、不推送 | 标准设计/开发入口与本记录，三个运行功能提交及后续测试边界提交 | 已保存源码、验证、实际失败和限制；最终工作区检查另行确认 |
 
 本轮完成的是用户授权的已有算子范围内架构、有界规则、物理规划和受限主路径 AQE 闭环，长期 C++ Spark 能力迁移仍有后续工作；这些未来范围不被称为本轮已经实现。
+
+<a id="q19-reassociation"></a>
+## Q19 后续切片：两层 InnerJoin 有界重关联
+
+基线 `eb3a074`。用户先讨论后授权实现兼容优先方案；不改变核心契约、SQL 或来源类型，暂缓共享计算。原始图中节点 6 的地址/门店不等式连接与节点 31 的两条等值条件，匹配 `(A ⋈θ B) ⋈(p∧q) R`；规则改为 `(A ⋈p R) ⋈(θ∧q) B`。R 子树内部不改，聚合/排序/LIMIT 保持原位置。此处未删除协议及公共分布图的等值键校验，也未实现非等值分布算子。
+
+`master/planning/relational_optimizer.cpp` 新规则在现有有界批次内调用，只穿过直接字段投影；要求单消费者、参与子树只含输入/安全投影/过滤/已有等值 InnerJoin。按三侧边界的“输出节点＋字段 ID”解析旧引用，临时携带第二个 Join 和原外层输出仍需的字段，最后恢复原外层 Schema/类型/NULL/字段身份。只有两个新 Join 都有直接等类型列等值键，且候选通过公共图校验后才整体替换；无证明、预算或身份空间不足时保留原图。每次成功移除一个缺少等值键的 Join，不为已合法 Join 生成反向候选，因而不搜索多表排列、不依赖成本估计、不按 SQL 编号特判。
+
+安全证明局限于规则内部。一般函数仍沿公共 requires_acceptance 判断；SUBSTRING 仅允许 typed VARCHAR 列的固定正向前缀（起点 1、非负常量长度且不超过 INT32_MAX），参数常量中的整数 cast 必须逐层精确可表示。固定值避开 cspark 负长度错误分支及 DuckDB 1.4.3 的 offset/length 范围检查，正起点下区间修正没有整数溢出；合法 VARCHAR 的长度由原生字符串表示约束。此依据核对 pinned `src/function/scalar/string/substring.cpp` 和 Worker 适配；不改变全局函数声明、不省掉 Worker 中间验收。动态/负长度、危险整数转换、算术、LIKE 等未证明可失败表达式不移动。对资源耗尽不作“重排前后同样内存峰值”的承诺。
+
+开发证据：bound_plan 新增规则触发、原图不变、收敛、开关、镜像两侧引用、常量整数转换、错误边界、缺少第二等值键、共享与 LIMIT 拒绝；首轮 1/1（0.49 秒），补充 1/1（0.43 秒）。真实 typed_execution 对相同三表图在 Hash 与右广播执行，重复匹配产生 9 行，包含 Unicode 同/异前缀、NULL 键/邮编、DECIMAL 值与三侧分别为空；双向 EXCEPT ALL 和精确 Schema 核对通过，未优化图仍按原分布契约拒绝。该聚焦 typed_execution/bound_plan 2/2（8.57 秒）。
+
+真实 PG 双 Worker 的原始 Q19 非空 fixture 沿用 pin 中八张表的完整来源类型，销售记录不带 Q96 时间引用以保持其原断言；重复地址×重复销售聚合为 `49.36`，相同前缀与 NULL 邮编排除。`pg_resident` 1/1（80.26 秒），证据 `runs/pg-resident-b4kx9tkj/q19-acceptance.json`。新增 `scripts/tpcds/queries/q19.sql` 与既有 pin/数据集的原文 SHA256 完全一致，不重写业务 SQL。原 SF=0.01 Q19 聚焦在 `runs/q19-reassociation-development/report.json` 已执行且 ordered_equal；该结果为空，非空语义依靠上述 fixture 补证。
+
+最终验证选择：规则可影响所有 v4 规划及 Stage/恢复组合，本轮不只以 bound_plan/typed_execution 或空结果验收。完成源码、文档、模块与依赖预检后，按 docs/testing.md 对最终制品运行一次完整主 CTest、独立 metadata、独立 frontend adapter，再运行完整原始 99 条；不会重复已被最终集合覆盖的 quick。最终结果见下节。日志使用 `runs/architecture-evolution-validation/q19-*`，前序完整证据不冒充本次新制品结果。
+
+### Q19 最终交付结果（2026-10-25）
+
+修正宽度守卫后的最终完整主回归 **68/68（733.41 秒）**，其中 resident 84.41 秒、typed_execution 8.23 秒、bound_plan 3.09 秒；含所有存储、真实 PG、网络综合及拆分故障恢复场景。独立 metadata **2/2（0.69 秒）**、frontend adapter **1/1（0.09 秒）**。此前因守卫补充中断的回归和宽来源 fixture 超时按前节保留，不记成成功，也不误记为 bootstrap 失败。最终 345 项源码/测试/构建输入与主制品摘要从重新冻结至完整回归和原始 99 条结束均未变化。模块边界 212 个文件、68 项注册/标签、Python 语法、文档本地目标及差异检查通过；文档收尾不再触发引擎回归。
+
+原始 [99 条报告](../../runs/q19-reassociation-final/report.json)：**27/99 精确一致，27 条编译接受且全部执行通过，72 条编译拒绝，0 条结果不一致**，oracle 99/99、来源 24/24。相对前序 26/99 仅新增 Q19，原通过集合全部保留；最初 18/99 基线的 18 条也全部保留。原始 SQL SHA、来源类型、SF=0.01 数据文件与 manifest 摘要保持。Q19 的原数据结果为空；最终真实 PG 非空证据 [q19-acceptance.json](../../runs/pg-resident-57vvry3l/q19-acceptance.json) 使用原 SQL/来源类型、双 Worker/3 分区，返回 `42,brand,43,maker,49.36`，并有独立 9 行 Hash/广播重复/NULL/Unicode/DECIMAL 行袋用例支撑，不能把原数据的空结果单独当作正确性证明。
+
+唯一 Q19 汇总 [q19-summary.json](../../runs/architecture-evolution-validation/q19-summary.json)，最终输入摘要 [q19-validated-inputs.json](../../runs/architecture-evolution-validation/q19-validated-inputs.json)，主日志 [q19-main-final.log](../../runs/architecture-evolution-validation/q19-main-final.log)，故障与场景详细输出 [q19-main-final-details.log](../../runs/architecture-evolution-validation/q19-main-final-details.log)。本次按完整功能边界本地提交、不推送。未改变核心公共契约、PG core、Worker 语义或调度体系；未实现通用 Join 枚举/成本模型、动态 SUBSTRING 的移动证明或共享计算。验证仍限 macOS ARM64、单机 loopback，不能外推物理多机或性能优势。

@@ -44,3 +44,32 @@ inline cspark::BoundPlan relational_project_fixture() {
     g.operators.nodes.push_back(project);g.operators.outputs={{0,3,true}};
     validate_bound_plan(plan);return plan;
 }
+
+inline cspark::BoundPlan relational_reassociation_fixture() {
+    using namespace cspark;
+    const auto col=[](uint32_t side,const ColumnField &f) {
+        return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,f.type,f.nullable,side,f.id,{},f.name,0,{}});
+    };
+    Schema dimension{{1,"k",{},true},{2,"zip",{TypeKind::Varchar},true}};
+    Schema facts{{1,"ak",{},true},{2,"bk",{},true},{3,"value",{TypeKind::Decimal,18,2},true}};
+    BoundPlan plan;plan.format_version=4;plan.graph=BoundOperatorGraph{};auto &b=*plan.graph;auto &g=b.operators;
+    b.sources={{1,"addresses","a",TableDefinition({},dimension)},{2,"stores","s",TableDefinition({},dimension)},
+               {3,"facts","r",TableDefinition({},facts)}};
+    g.inputs={{1,dimension},{2,dimension},{3,facts}};
+    for(uint32_t i=1;i<=3;++i){LocalPlanNode n;n.id=i;n.input_port=i;n.schema=i==3?facts:dimension;g.nodes.push_back(n);}
+    LocalPlanNode theta;theta.id=4;theta.kind=LocalNodeKind::InnerJoin;theta.children={1,2};
+    theta.schema={{11,"address_key",{},true},{12,"store_key",{},true}};
+    theta.expressions={col(0,dimension[0]),col(1,dimension[0])};
+    auto prefix=[&](uint32_t side) {return scalar_expression("substring",{col(side,dimension[1]),integer_expression(1),integer_expression(5)});};
+    theta.predicate=comparison_expression("<>",prefix(0),prefix(1));g.nodes.push_back(theta);
+    LocalPlanNode bridge;bridge.id=5;bridge.kind=LocalNodeKind::Project;bridge.children={4};
+    bridge.schema={{20,"store",{},true},{21,"address",{},true}};
+    bridge.expressions={col(0,theta.schema[1]),col(0,theta.schema[0])};g.nodes.push_back(bridge);
+    LocalPlanNode outer;outer.id=6;outer.kind=LocalNodeKind::InnerJoin;outer.children={5,3};
+    outer.schema={{31,"value",{TypeKind::Decimal,18,2},true},{32,"address",{},true},{33,"store",{},true}};
+    outer.expressions={col(1,facts[2]),col(0,bridge.schema[1]),col(0,bridge.schema[0])};
+    outer.predicate=boolean_expression(ExpressionKind::And,{
+        comparison_expression("=",col(0,bridge.schema[1]),col(1,facts[0])),
+        comparison_expression("=",col(0,bridge.schema[0]),col(1,facts[1]))});
+    g.nodes.push_back(outer);g.outputs={{0,6,true}};validate_bound_plan(plan);return plan;
+}

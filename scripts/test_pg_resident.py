@@ -57,7 +57,7 @@ def main():
         pin=json.loads((ROOT/'scripts/tpcds/query-manifest.json').read_text())
         q96_path=ROOT/'scripts/tpcds/queries/q96.sql'
         assert hashlib.sha256(q96_path.read_bytes()).hexdigest()==pin['query_sha256']['q96.sql']
-        extra_tables=['store_sales','household_demographics','time_dim','store']
+        extra_tables=['store_sales','household_demographics','time_dim','store','date_dim','item','customer','customer_address']
         for name in extra_tables:
             fields=pin['schemas'][name]
             db.execute('CREATE TABLE '+name+'('+','.join('"'+f['name']+'" '+f['type'] for f in fields)+')')
@@ -65,6 +65,14 @@ def main():
         db.execute("INSERT INTO household_demographics(hd_demo_sk,hd_dep_count) VALUES (200,7),(201,6)")
         db.execute("INSERT INTO store(s_store_sk,s_store_name) VALUES (300,'ese'),(301,'other')")
         db.execute("INSERT INTO store_sales(ss_sold_time_sk,ss_hdemo_sk,ss_store_sk) VALUES (100,200,300),(100,200,300),(101,200,300),(100,201,300),(100,200,301),(NULL,200,300)")
+        # Additional original-schema rows exercise Q19 without changing the
+        # pinned Q96 matches (new sales have no sold-time reference).
+        db.execute("UPDATE store SET s_zip='99999'")
+        db.execute("INSERT INTO date_dim(d_date_sk,d_moy,d_year) VALUES (1000,11,1998)")
+        db.execute("INSERT INTO item(i_item_sk,i_manager_id,i_brand_id,i_brand,i_manufact_id,i_manufact) VALUES (1001,8,42,'brand',43,'maker')")
+        db.execute("INSERT INTO customer(c_customer_sk,c_current_addr_sk) VALUES (3000,2000),(3001,2001),(3002,2002)")
+        db.execute("INSERT INTO customer_address(ca_address_sk,ca_zip) VALUES (2000,'11111a'),(2000,'11111b'),(2001,'99999same'),(2002,NULL)")
+        db.execute("INSERT INTO store_sales(ss_sold_date_sk,ss_item_sk,ss_customer_sk,ss_store_sk,ss_ext_sales_price) VALUES (1000,1001,3000,300,12.34),(1000,1001,3000,300,12.34),(1000,1001,3001,300,2.00),(1000,1001,3002,300,3.00)")
         floating_file=root/'floating.parquet'
         db.execute('CREATE TABLE floating AS SELECT v AS value FROM (VALUES (1.5::DOUBLE),(-2.5::DOUBLE),(NULL::DOUBLE)) t(v)')
         db.execute('COPY floating TO '+literal(floating_file)+' (FORMAT PARQUET)')
@@ -121,6 +129,14 @@ def main():
         expected_q96=[[str(v) for v in row] for row in db.execute(q96).fetchall()]
         assert expected_q96==[['2']] and query(q96)==expected_q96
         (root/'q96.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q96)+')')[0][0])
+        q19_path=ROOT/'scripts/tpcds/queries/q19.sql'
+        assert hashlib.sha256(q19_path.read_bytes()).hexdigest()==pin['query_sha256']['q19.sql']
+        q19=q19_path.read_text()
+        expected_q19=[[None if v is None else str(v) for v in row] for row in db.execute(q19).fetchall()]
+        assert expected_q19==[['42','brand','43','maker','49.36']],expected_q19
+        assert query(q19)==expected_q19
+        (root/'q19.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q19)+')')[0][0])
+        (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
         operator_queries=[
             'SELECT s.id,s.x*1.5 AS product FROM (SELECT user_id AS id,CAST(1.2*2.4 AS NUMERIC(10,3)) AS x FROM orders WHERE user_id<3 ORDER BY user_id LIMIT 2) s ORDER BY s.id',

@@ -89,6 +89,82 @@ void relational_rules() {
     LocalPlanNode united;united.id=5;united.kind=LocalNodeKind::UnionAll;united.children={3,4};united.schema=filter.schema;
     h.nodes.push_back(united);h.outputs={{0,5,true}};check(optimize_bound_graph(shared).changes.empty());
 }
+void join_reassociation() {
+    auto plan=relational_reassociation_fixture();const auto original=encode_bound_plan(plan);
+    const auto rewritten=[](const RelationalOptimization &r) {
+        return std::any_of(r.changes.begin(),r.changes.end(),[](const auto &c){return c.rule=="reassociate_inner_join";});
+    };
+    const auto optimized=optimize_bound_graph(plan);check(rewritten(optimized));
+    check(encode_bound_plan(plan)==original && !rewritten(optimize_bound_graph(optimized.plan)));
+    BoundGraphView view(optimized.plan);check(view.node(view.result()).schema==plan.graph->operators.nodes.back().schema);
+    for(const auto &n:optimized.plan.graph->operators.nodes)if(n.kind==LocalNodeKind::InnerJoin)check(equi_join_keys(*n.predicate).has_value());
+    check(!rewritten(optimize_bound_graph(plan,{false,16,256})));
+    auto mirrored=plan;auto &mirror=mirrored.graph->operators.nodes.back();std::swap(mirror.children[0],mirror.children[1]);
+    std::function<Expression(const Expression &)> flip=[&](const Expression &e)->Expression {
+        auto copy=*e;if(copy.kind==ExpressionKind::Column)copy.relation_id=1-copy.relation_id;
+        copy.children.clear();for(const auto &child:e->children)copy.children.push_back(flip(child));
+        return std::make_shared<const BoundExpression>(copy);
+    };
+    mirror.predicate=flip(*mirror.predicate);for(auto &e:mirror.expressions)e=flip(e);
+    validate_bound_plan(mirrored);check(rewritten(optimize_bound_graph(mirrored)));
+    auto narrowed=plan;auto pred=**narrowed.graph->operators.nodes[3].predicate;auto prefix=*pred.children[0];
+    prefix.children[1]=cast_expression(cast_expression(integer_expression(1),{TypeKind::Integer}),{});
+    prefix.children[2]=cast_expression(cast_expression(integer_expression(5),{TypeKind::Integer}),{});
+    pred.children[0]=std::make_shared<const BoundExpression>(prefix);
+    narrowed.graph->operators.nodes[3].predicate=std::make_shared<const BoundExpression>(pred);
+    validate_bound_plan(narrowed);check(rewritten(optimize_bound_graph(narrowed)));
+
+    // Dynamic/negative/out-of-range lengths and computed projections retain the
+    // original unsupported boundary. Positive prefix proof stays rule-local.
+    for(int fault=0;fault<5;++fault) {
+        auto bad=plan;auto &g=bad.graph->operators;auto predicate=**g.nodes[3].predicate;
+        auto prefix=*predicate.children[0];
+        if(fault==0)prefix.children[2]=integer_expression(-1);
+        if(fault==1)prefix.children[2]=integer_expression(INT64_MAX);
+        if(fault==2)prefix.children[2]=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{},true,0,1,{},"k",0,{}});
+        if(fault==3)prefix.children[1]=integer_expression(0);
+        if(fault<4){predicate.children[0]=std::make_shared<const BoundExpression>(prefix);g.nodes[3].predicate=std::make_shared<const BoundExpression>(predicate);}
+        else g.nodes[4].expressions[0]=arithmetic_expression(ExpressionKind::Add,g.nodes[4].expressions[0],integer_expression(1));
+        validate_bound_plan(bad);check(!rewritten(optimize_bound_graph(bad)));
+    }
+    check(expression_requires_acceptance(*plan.graph->operators.nodes[3].predicate));
+    // Alias projections and the public output stay within the width limit.
+    // Carrying all A outputs plus R would exceed it; try the opposite rotation
+    // or conservatively retain the original, never throw on an internal Schema.
+    auto wide=plan;auto &w=wide.graph->operators;
+    const auto column=[](uint32_t side,const ColumnField &f){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,f.type,f.nullable,side,f.id,{},f.name,0,{}});};
+    LocalPlanNode a_projection;a_projection.id=7;a_projection.kind=LocalNodeKind::Project;a_projection.children={1};a_projection.schema=w.nodes[0].schema;
+    LocalPlanNode r_projection;r_projection.id=8;r_projection.kind=LocalNodeKind::Project;r_projection.children={3};r_projection.schema=w.nodes[2].schema;
+    for(const auto &f:a_projection.schema)a_projection.expressions.push_back(column(0,f));
+    for(const auto &f:r_projection.schema)r_projection.expressions.push_back(column(0,f));
+    for(uint32_t i=0;i<5000;++i) {
+        ColumnField extra{100+i,"extra_"+std::to_string(i),{},true};
+        a_projection.schema.push_back(extra);a_projection.expressions.push_back(column(0,w.nodes[0].schema[0]));
+        w.nodes[3].schema.push_back(extra);w.nodes[3].expressions.push_back(column(0,extra));
+        w.nodes[4].schema.push_back(extra);w.nodes[4].expressions.push_back(column(0,extra));
+        if(i<4999){r_projection.schema.push_back(extra);r_projection.expressions.push_back(column(0,w.nodes[2].schema[0]));}
+    }
+    w.nodes[3].children[0]=7;w.nodes[5].children[1]=8;
+    w.nodes[5].schema.clear();w.nodes[5].expressions.clear();
+    for(uint32_t i=0;i<5000;++i)for(uint32_t side:{0u,1u}) {
+        const auto &f=side?r_projection.schema[i==4999?2:i+3]:w.nodes[4].schema[i+2];auto out=f;
+        out.id=w.nodes[5].schema.size()+1;out.name="out_"+std::to_string(out.id);w.nodes[5].schema.push_back(out);
+        w.nodes[5].expressions.push_back(column(side,f));
+    }
+    w.nodes.push_back(a_projection);w.nodes.push_back(r_projection);
+    const auto width_result=optimize_bound_graph(wide);const auto &wide_graph=width_result.plan.graph->operators;
+    const auto wide_root=std::find_if(wide_graph.nodes.begin(),wide_graph.nodes.end(),[&](const auto &n){return n.id==wide_graph.outputs[0].node;});
+    check(wide_root!=wide_graph.nodes.end() && wide_root->schema==w.nodes[5].schema);
+    for(const auto &n:width_result.plan.graph->operators.nodes)check(n.schema.size()<=10000);
+    auto missing=plan;missing.graph->operators.nodes.back().predicate=(*missing.graph->operators.nodes.back().predicate)->children[0];
+    check(!rewritten(optimize_bound_graph(missing)));
+    auto limited=plan;auto &l=limited.graph->operators;l.version=2;
+    auto limit=l.nodes[4];limit.id=7;limit.kind=LocalNodeKind::Limit;limit.children={5};limit.expressions.clear();limit.limit=1;
+    l.nodes.push_back(limit);l.nodes[5].children[0]=7;check(!rewritten(optimize_bound_graph(limited)));
+    auto shared=plan;auto &h=shared.graph->operators;auto second=h.nodes.back();second.id=7;h.nodes.push_back(second);
+    LocalPlanNode unite;unite.id=8;unite.kind=LocalNodeKind::UnionAll;unite.children={6,7};unite.schema=second.schema;
+    h.nodes.push_back(unite);h.outputs={{0,8,true}};check(!rewritten(optimize_bound_graph(shared)));
+}
 void scan_grouping() {
     namespace fs = std::filesystem;
     const auto root = fs::temp_directory_path() / ("cspark-scan-groups-" + std::to_string(getpid()));
@@ -197,6 +273,7 @@ int main() {
     try {
         relational_boundaries();
         relational_rules();
+        join_reassociation();
         scan_grouping();
         BoundPlan p; p.source_name = "orders";
         p.source_schema = {{11,"id",{},true},{29,"amount",{},true}};
