@@ -155,3 +155,38 @@ master 的 `relational_optimizer.cpp` 在物理决策前复制既有 BoundPlan�
 已记录关键影响：去掉 Exchange 会改变 Stage 切点，可能让多个 Join 融合，现有单 Join AQE 规则会保守拒绝。不能为追求交换数量或测试通过扩展 AQE；若必须保留旧 AQE 机会则保留交换。特定三表两层 Join 的四份→三份 Hash Exchange 只是待验证结构目标，非已执行结果。方案、源码对应和未来正反例/恢复验收统一见[标准设计 3.2.6](../design/README.md#distribution-ordering-slice)。
 
 本轮只更新三份设计/状态文档，不改运行时代码、协议、构建和测试；357 个前序验证输入摘要复核一致。未运行引擎、Spark 或原始 99 条，未获得新性能/多机/AQE 证据；共享计算继续暂缓。源码与文档链接/差异核对作为本次验证，不重复前序引擎回归。
+
+
+<a id="tpcds-gap-review"></a>
+## 原始 TPC-DS 99 条：当前功能缺口复测（基线 ea8a7c6）
+
+本次仅做测试和源码/SQL 盘点，不实现新能力。重新运行原始 99 条，使用既有 SF=0.01 数据、原 SQL SHA 和来源类型。[新报告](../../runs/tpcds-gap-review-final/report.json)：**27/99 精确一致**（25 条 ordered_equal、2 条 bag_equal），72 条编译拒绝，oracle 99/99、来源映射 24/24；与 Join→Project 制品通过集合完全一致，新增 0、回退 0，已接受查询均执行成功且结果一致。数据 manifest、原 SQL SHA 及来源映射与前次相同。未重复运行未改制品的 CTest；前序 68/68 仍只属于前序验收。
+
+### 首次失败与真实功能缺口
+
+下表按首次错误互斥分组，总数 72，不代表补完这一项就能通过对应全部 SQL。
+
+| 首次错误类别 | 数量 | 查询与判断 |
+|---|---|---|
+| business query shape / scope | 25 | shape 19 条中，Q1/6/9/10/16/24/30/32/35/41/69/81/92/94 共 14 条含表达式子查询；Q5/18/22/77/80 共 5 条含 grouping sets。scope 6 条 Q8/38/66/71/76/87 都含集合运算。不是普通 FROM 派生表整体未支持 |
+| CTE 安全内联门禁 | 14 | Q2/4/11/23/27/31/36/39/47/57/59/64/74/75；按当前安全内联边界拒绝，不能改原 SQL 为 NOT MATERIALIZED 伪造通过，物化/共享计算仍暂缓 |
+| Window | 10 | Q12/20/44/49/51/53/63/67/89/98；窗口分区、排序和 frame 语义尚未接通，不能当普通聚合处理 |
+| PG 内部执行参数 | 9 | Q14/33/45/56/58/60/70/83/95；SQL 语法均含 ANY 类表达式子查询，不能仅放开 PARAM_EXEC 检查；这不是外部 Bind/PREPARE 参数不支持 |
+| Outer Join | 4 | Q40/72/93/97；匹配之外的补 NULL/保留行语义未接通，不能替成 InnerJoin |
+| 缺少 Join 谓词 | 3 | Q61/88/90；原 SQL 将多个无 GROUP BY 聚合派生结果并列组合，需要无连接谓词的结果组合。与缺等值键但仍有谓词的 Q19 不同，不能复用 Q19 重排保证解决 |
+| 聚合 | 2 | Q17 需要 STDDEV_SAMP，Q28 需要 COUNT(DISTINCT …)；不仅是普通 SUM/COUNT 名称登记问题 |
+| GROUPING | 1 | Q86；还含 grouping sets 与窗口，补 GROUPING 表达式不能直接承诺整条通过 |
+| 普通函数/转换 | 3 | Q54 ROUND 单参、Q78 ROUND 双参、Q99 LOWER。Q54 还有表达式子查询、SELECT DISTINCT、UNION ALL；Q78 还有 LEFT JOIN，不能宣称补 ROUND 就新增两条 |
+| 文本 collation | 1 | Q85 在表达式的 C collation 门禁拒绝；原 SQL 没有显式 COLLATE。需先定位 PG 表达式定型/传播的实际 collation，不能从错误直接推断来源类型需修改 |
+
+源码对应：`frontend/pg/plan_adapter.c` 的 cspark_pg_plan_business/validate_scope 聚合多个 shape 标志，owned_expr 拒绝 WindowFunc/GroupingFunc/未知聚合及非 C text；PARAM_EXEC 与外部 PARAM_EXTERN 区分。`frontend/pg_operator_graph.cpp` 要求 InnerJoin 有谓词；现有 LocalPlan 已有 UnionAll，但 PG 集合运算与 Append/SetOp 导出尚未接通。拒绝点不是唯一缺口，也不构成切换既定架构的依据。
+
+### 遮蔽检查与建议顺序
+
+[逐条语法盘点](../../runs/tpcds-gap-review-final/gap-analysis.json)使用 pinned DuckDB json_serialize_sql，统计完整原 SQL 中的集合运算、窗口、分组集、DISTINCT、子查询及部分函数；各项重叠，不能相加当失败条数。它是独立语法事实，不是把首次门禁去掉后又运行了一遍 cspark，也不能仅据此证明相关性或子计划基数。逗号 FROM 的 AST CROSS 也不自动代表无法等值连接，故未将其全部误归 Cartesian Join。
+
+从首次报错和语法层交叉看：当前主要欠缺表达式/关联子计划、SQL 集合运算、窗口/分组语义、外连接/无谓词组合，以及共享 CTE 边界。分布属性满足与 Exchange 消除属于已有可执行计划的架构/优化主线，预计不会直接消除这些前端编译门禁；两类验收不能混为一谈。
+
+若下一步授权补 SQL 能力，建议先讨论 **UNION ALL 的 PG→自有关系图纵向切片**，以 Q66/Q71/Q76 为候选：三条在当前 scope 门禁拒绝，语法盘点未发现本表其他已标记缺口；现有 LocalPlan UnionAll 可复用，但分支类型/NULL/重复行、字段身份、排序/LIMIT、PG Append 转换及恢复仍需明确验证，不能直接承诺新增三条。Q99 LOWER 可作为独立小功能候选，需 Unicode/类型/NULL 语义证明，不替代架构主线。Window、集合去重、GROUPING SETS、外连接、无谓词组合或子计划若涉及核心契约，先按既定政策提出证据与方案。共享计算/物化 CTE 继续暂缓。
+
+本次没有修改原 SQL、来源类型、运行时代码或测试 runner。报告仍限 macOS ARM64、单机双 Worker、SF=0.01 的兼容性样本；空结果不能单独证明完整语义，也不是性能基准。
