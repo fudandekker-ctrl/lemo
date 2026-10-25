@@ -19,7 +19,7 @@ DECIMAL 映射使用精确 NUMERIC(p,s)，精度或小数位改变时拒绝旧�
 ./build/cspark sql runs/join-query --table orders=runs/input/a.parquet --table users=runs/input/users.parquet --worker 127.0.0.1:9001 --join-strategy shuffle --sql 'SELECT o.user_id, SUM(o.amount) AS total, COUNT(*) AS n FROM orders o JOIN users u ON o.user_id=u.user_id GROUP BY o.user_id'
 ```
 
-正常 PG 输出 BoundPlan v4 类型化算子图；显式 v1/v2/v3 计划保持兼容。`--join-strategy shuffle|broadcast-right|auto` 可选择 Join 分布；v4 的 auto 当前保守采用 Hash。全局 ORDER BY 支持多字段、升降序与 NULLS FIRST/LAST；LIMIT/OFFSET 支持非负整数及外部参数，LIMIT NULL 表示无限制。当前 Gather 到一个最终任务完成排序/截断，无分布式范围排序或 TopN 优化。AVG 与 `/` 返回 DOUBLE；CASE 的分支统一为公共结果类型，数值 CAST 支持 INTEGER/BIGINT/DOUBLE/DECIMAL(p,s)。PG SQL 的浮点类型拼写为 `double precision`。标量白名单支持固定列表 IN/NOT IN、NOT、文本 SUBSTRING（二/三参数）与 CONCAT、LIKE/NOT LIKE（含 ESCAPE）；动态数组及任意类型转文本不开放。支持普通 FROM 子查询和安全内联非递归 CTE：默认单引用或显式 NOT MATERIALIZED 的非易变 SELECT；逐层保留字段位置、类型/NULL 及排序/LIMIT。MATERIALIZED、默认多引用 CTE、关联/表达式子查询、窗口、外连接、一般函数、非数值 CAST、DISTINCT 仍拒绝。详细边界见[作用域交付](work-items/relational-scopes.md)。PG 解析/常量折叠与节点内计算仍有语义差异，见[独立记录](type-semantics-differences.md)。
+正常 PG 输出 BoundPlan v4 类型化算子图；显式 v1/v2/v3 计划保持兼容。`--join-strategy shuffle|broadcast-right|auto` 可选择 Join 分布；v4 的 auto 当前保守采用 Hash。全局 ORDER BY 支持多字段、升降序与 NULLS FIRST/LAST；LIMIT/OFFSET 支持非负整数及外部参数，LIMIT NULL 表示无限制。当前 Gather 到一个最终任务完成排序/截断，无分布式范围排序或 TopN 优化。AVG 与 `/` 返回 DOUBLE；CASE 的分支统一为公共结果类型，数值 CAST 支持 INTEGER/BIGINT/DOUBLE/DECIMAL(p,s)。PG SQL 的浮点类型拼写为 `double precision`。标量白名单支持固定列表 IN/NOT IN、NOT、文本 SUBSTRING（二/三参数）与 CONCAT、LIKE/NOT LIKE（含 ESCAPE）；动态数组及任意类型转文本不开放。支持普通 FROM 子查询和安全内联非递归 CTE：默认单引用或显式 NOT MATERIALIZED 的非易变 SELECT；逐层保留字段位置、类型/NULL 及排序/LIMIT。MATERIALIZED、默认多引用 CTE、关联/表达式子查询、窗口、一般函数、非数值 CAST 仍拒绝；普通 DISTINCT、外连接和集合运算见下文当前范围。详细边界见[作用域交付](work-items/relational-scopes.md)。PG 解析/常量折叠与节点内计算仍有语义差异，见[独立记录](type-semantics-differences.md)。
 
 常驻 PG 另支持注册内部 Parquet 表的受限自动提交 `INSERT INTO … SELECT`：按目标顺序提供全部列且类型精确匹配，仅 writable autocommit、READ COMMITTED；VALUES、RETURNING、UPDATE/DELETE、显式或多语句写事务仍拒绝。上述 `cspark sql` SELECT 示例不代表通用写入入口，独立 Iceberg 服务也未开放 PG 直接 INSERT。部署、权限及提交回执见[内部表读写](internal-tables.md#常驻-pg-的内部表读写)。
 
@@ -28,7 +28,7 @@ DECIMAL 映射使用精确 NUMERIC(p,s)，精度或小数位改变时拒绝旧�
 
 ## UNION ALL
 
-正常 PG 路径支持来源绑定及已有算子范围内的 UNION ALL，可用于 FROM 派生表和安全内联 CTE。分支按列位置统一公共类型/可空性，重复行不去重；分支与外层 ORDER BY/LIMIT 独立保留，Union 自身不承诺顺序。普通 SELECT DISTINCT 与 UNION DISTINCT 使用完整分组去重，NULL 属同组；精确共同 DECIMAL 超过 38、INTERSECT、EXCEPT、DISTINCT ON、混合业务与无来源常量分支仍拒绝。内部采用已有 UnionAll/Narrow/Stage，不引入 SQL 回退或共享计算；证据见[交付记录](work-items/architecture-evolution.md#union-all-slice)。
+正常 PG 路径支持来源绑定及已有算子范围内的 UNION ALL，可用于 FROM 派生表和安全内联 CTE。分支按列位置统一公共类型/可空性，重复行不去重；分支与外层 ORDER BY/LIMIT 独立保留，Union 自身不承诺顺序。普通 SELECT DISTINCT 与 UNION DISTINCT 使用完整分组去重，NULL 属同组；INTERSECT/EXCEPT 的 DISTINCT/ALL 已接通，按完整双 Gather 行域保留 NULL 与重复次数。精确共同 DECIMAL 超过 38、DISTINCT ON、混合业务与无来源常量分支仍拒绝。内部采用已有 UnionAll/Narrow/Stage，不引入 SQL 回退或共享计算；证据见[交付记录](work-items/architecture-evolution.md#union-all-slice)。
 
 ## LOWER / ROUND 与去重增量
 

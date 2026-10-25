@@ -136,3 +136,15 @@ inline cspark::BoundPlan relational_outer_fixture(cspark::LocalNodeKind kind,uns
     }
     g.operators.nodes={left,right,join};g.operators.outputs={{0,3,true}};validate_bound_plan(plan);return plan;
 }
+
+inline cspark::BoundPlan relational_set_fixture(cspark::LocalNodeKind kind) {
+    using namespace cspark;
+    Schema schema{{1,"k",{TypeKind::Varchar},true},{2,"v",{TypeKind::Decimal,20,2},true},{3,"d",{TypeKind::Date},true}};
+    BoundPlan plan;plan.format_version=4;plan.graph=BoundOperatorGraph{};auto &g=*plan.graph;
+    g.sources={{1,"left","a",TableDefinition({},schema)},{2,"right","b",TableDefinition({},schema)}};
+    g.operators.version=6;g.operators.inputs={{1,schema},{2,schema}};
+    LocalPlanNode left;left.id=1;left.input_port=1;left.schema=schema;
+    auto right=left;right.id=2;right.input_port=2;
+    LocalPlanNode set;set.id=3;set.kind=kind;set.children={1,2};set.schema=schema;
+    g.operators.nodes={left,right,set};g.operators.outputs={{0,3,true}};validate_bound_plan(plan);return plan;
+}

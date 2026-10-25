@@ -105,3 +105,7 @@ C 层继续导出 PG 原有 InnerJoin/NestLoop 描述，不用 PG 算法名决�
 LocalPlan v5 接 LEFT/RIGHT/FULL 和 PG 生成的左右 Anti；Query 的 IN/NOT IN/EXISTS、关联子查询及物化 CTE 并未因此开放。私有 CsparkPgOperator 新 post_predicate 只用于连接后过滤，ON 与其分开。C++ 先输出带 NULL 扩宽的原始连接行，再建立 Filter 和显式 Project；右侧（FULL 为两侧）常量子槽也保留引用，不能在匹配不存在时重新计算成常量。Anti 只承接保留侧，PG 仍引用的另一侧空值按类型显式映射 NULL。
 
 来源 Schema 保持不变，只有对应输出作用域扩宽；字段来源链接保留左右坐标，不据此推断补 NULL 一侧的旧 Hash 属性仍成立。PG RIGHT 换向与 FULL 由当前单任务完整域实现，不能用右广播重复发布未匹配右行。IncrementalSort 与普通 Sort 一样提供排序属性，不迁移其 PG 运行时实现。DATE±INTEGER 天数在同一 converter 推导，v5 与 Describe/Portal 共用 DATE 输出和 NULL 规则。无来源 Result 单独拒绝并记录后续方案。见[实现与验证](../work-items/architecture-evolution.md#outer-join-slice)。
+
+## INTERSECT / EXCEPT 增量
+
+后续 LocalPlan v6 已接通 INTERSECT/EXCEPT 的 DISTINCT 与 ALL，覆盖来源绑定及已有算子范围的分支。类型协商沿用 UNION 共同类型；PG SetOperationStmt 的比较元数据对 ALL 也刷新。PG 17.4 SetOp 的标记 Append 和可选实现 Sort 在 C adapter 内解析，按 0/1 还原语义左右；比较域不带 junk flag，父节点所需原位置以类型化 NULL 占位。C++ 分支投影统一类型/可空性、位置身份；master 决定完整域，Worker 使用原生集合运算。旧章节的拒绝表是当时范围；当前契约见[标准设计](README.md#set-operations-slice)和[验证记录](../work-items/architecture-evolution.md#set-operations-slice)。

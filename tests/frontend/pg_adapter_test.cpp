@@ -111,6 +111,12 @@ int main(){
             const auto decoded=decode_bound_plan(cspark_pg_plan_wire(owned.get()));const auto &united=decoded.graph->operators.nodes.back();
             check(united.kind==LocalNodeKind::UnionAll && united.schema[0].type==DataType{} && united.schema[0].nullable && united.schema[1].nullable,"UNION ALL common type/NULL mapping");
             check(united.children.size()==2 && united.schema[0].id==1 && united.schema[1].id==2,"UNION ALL output positions");
+            for(auto kind:{CSPARK_PG_OP_INTERSECT,CSPARK_PG_OP_INTERSECT_ALL,CSPARK_PG_OP_EXCEPT,CSPARK_PG_OP_EXCEPT_ALL}) {
+                ops[2].kind=kind;Handle set(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(bool(set),error.message);
+                const auto result=decode_bound_plan(cspark_pg_plan_wire(set.get()));
+                check(result.graph->operators.version==6 && result.graph->operators.nodes.back().schema==united.schema,"set common type/identity/NULL mapping");
+            }
+            ops[2].kind=CSPARK_PG_OP_UNION_ALL;
             ops[1].outputs=1;
             Handle invalid(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(!invalid,"UNION ALL unequal widths accepted");
             CsparkPgField a{},b{},common{};a.type=b.type=1;a.precision=10;a.scale=2;b.precision=12;b.scale=4;

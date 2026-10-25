@@ -53,7 +53,7 @@ int main() {
         bool rejected = false;
         try { decode_local_plan(encoded + "trailing"); } catch (const std::exception &) { rejected = true; }
         require(rejected, "trailing wire data accepted");
-        auto version = encoded; version.replace(version.find(" 1"), 2, " 6"); rejected = false;
+        auto version = encoded; version.replace(version.find(" 1"), 2, " 7"); rejected = false;
         try { decode_local_plan(version); } catch (const std::exception &) { rejected = true; }
         require(rejected, "future wire version accepted");
         {
@@ -100,6 +100,16 @@ int main() {
             date.nodes={input,project};date.outputs={{0,2,true}};const auto wire=encode_local_plan(date);
             require(encode_local_plan(decode_local_plan(wire))==wire,"DATE arithmetic wire");
             date.version=4;bool bad=false;try{validate_local_plan(date);}catch(const std::exception &){bad=true;}require(bad,"old version accepted DATE arithmetic");
+        }
+        for(auto kind:{LocalNodeKind::Intersect,LocalNodeKind::IntersectAll,LocalNodeKind::Except,LocalNodeKind::ExceptAll}) {
+            LocalPlan set;set.version=6;Schema schema{{1,"key",{TypeKind::Varchar},true}};set.inputs={{0,schema},{1,schema}};
+            LocalPlanNode l;l.id=1;l.schema=schema;auto r=l;r.id=2;r.input_port=1;
+            LocalPlanNode operation;operation.id=3;operation.kind=kind;operation.children={1,2};operation.schema=schema;
+            set.nodes={l,r,operation};set.outputs={{0,3,true}};
+            const auto wire=encode_local_plan(set);require(encode_local_plan(decode_local_plan(wire))==wire,"set operation wire");
+            set.version=5;bool bad=false;try{validate_local_plan(set);}catch(const std::exception &){bad=true;}require(bad,"old version accepted set operation");
+            set.version=6;set.nodes.back().children={1};bad=false;try{validate_local_plan(set);}catch(const std::exception &){bad=true;}require(bad,"set arity accepted");
+            set.nodes.back().children={1,2};set.nodes.back().schema[0].nullable=false;bad=false;try{validate_local_plan(set);}catch(const std::exception &){bad=true;}require(bad,"set schema mismatch accepted");
         }
         auto ordered=plan;ordered.version=2;
         LocalPlanNode sort;sort.id=60;sort.kind=LocalNodeKind::Sort;sort.children={40};sort.schema=aggregate.schema;

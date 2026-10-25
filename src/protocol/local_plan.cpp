@@ -120,6 +120,7 @@ void validate_local_expression(const Expression &e, const std::vector<const Sche
 OperatorContract operator_contract(LocalNodeKind kind) {
     switch(kind) {
     case LocalNodeKind::Input:return {"input",0,0,OperatorScope::Source};
+    case LocalNodeKind::Intersect:case LocalNodeKind::IntersectAll:case LocalNodeKind::Except:case LocalNodeKind::ExceptAll:return {"set_operation",2,2,OperatorScope::Global};
     case LocalNodeKind::Filter:return {"filter",1,1,OperatorScope::Partition};
     case LocalNodeKind::Project:return {"project",1,1,OperatorScope::Partition};
     case LocalNodeKind::Aggregate:return {"aggregate",1,1,OperatorScope::Keyed};
@@ -148,7 +149,7 @@ std::optional<std::pair<Expression,Expression>> equi_join_keys(const Expression 
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 5, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 6, "unsupported version");
     require(!plan.inputs.empty() && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -170,6 +171,8 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
         std::vector<const Schema *> inputs;
         for (auto child : node.children) { visit(child, depth + 1); inputs.push_back(&nodes.at(child)->schema); }
         const auto contract=operator_contract(node.kind);
+        const bool set_operation=node.kind==LocalNodeKind::Intersect || node.kind==LocalNodeKind::IntersectAll || node.kind==LocalNodeKind::Except || node.kind==LocalNodeKind::ExceptAll;
+        require(!set_operation || plan.version>=6,"set operation requires v6");
         const bool outer=node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin;
         const bool anti=node.kind==LocalNodeKind::LeftAntiJoin || node.kind==LocalNodeKind::RightAntiJoin;
         require((!outer && !anti) || plan.version>=5,"outer Join requires v5");
@@ -224,6 +227,7 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
                     node.schema.size() == node.expressions.size(), "project/join contract");
                 for (size_t i = 0; i < node.schema.size(); ++i) output_expression(node.schema[i], node.expressions[i]);
                 break;
+            case LocalNodeKind::Intersect:case LocalNodeKind::IntersectAll:case LocalNodeKind::Except:case LocalNodeKind::ExceptAll:
             case LocalNodeKind::UnionAll:
                 require(inputs.size() >= 2 && !node.predicate && node.expressions.empty(), "union contract");
                 for (const auto *schema : inputs) require(*schema == node.schema, "union schema");

@@ -504,10 +504,10 @@ static List *union_targets(Node *node,Query *query,int depth) {
         return outputs;
     }
     if(!IsA(node,SetOperationStmt))cspark_pg_unsupported("invalid set operation");set=(SetOperationStmt *)node;
-    if(set->op!=SETOP_UNION || (set->all && set->groupClauses))cspark_pg_unsupported("only UNION set operations are supported");
+    if((set->op!=SETOP_UNION && set->op!=SETOP_INTERSECT && set->op!=SETOP_EXCEPT) || (set->op==SETOP_UNION && set->all && set->groupClauses))cspark_pg_unsupported("unsupported set operation");
     left=union_targets(set->larg,query,depth+1);right=union_targets(set->rarg,query,depth+1);
     if(!left || list_length(left)!=list_length(right))cspark_pg_unsupported("UNION ALL branch width");
-    if(!set->all && list_length(set->groupClauses)!=list_length(left))cspark_pg_unsupported("UNION distinct key width");
+    if((!set->all || set->op!=SETOP_UNION) && list_length(set->groupClauses)!=list_length(left))cspark_pg_unsupported("UNION distinct key width");
     set->colTypes=NIL;set->colTypmods=NIL;set->colCollations=NIL;
     forboth(lc,left,rc,right) {
         TargetEntry *l=lfirst(lc),*r=lfirst(rc);CsparkPgField a={0},b={0},common={0};CsparkPgError error;Oid oid,collation=InvalidOid;int32 tm=-1;
@@ -517,7 +517,7 @@ static List *union_targets(Node *node,Query *query,int depth) {
         if(!cspark_pg_union_type(&a,&b,&common,&error))cspark_pg_abi_error(&error);
         oid=cspark_pg_output_type(common.type);if(common.type==1)tm=((common.precision<<16)|common.scale)+VARHDRSZ;
         if(common.type==3)collation=C_COLLATION_OID;
-        if(!set->all){SortGroupClause *key=list_nth(set->groupClauses,list_length(outputs));Oid lt,eq;
+        if(!set->all || set->op!=SETOP_UNION){SortGroupClause *key=list_nth(set->groupClauses,list_length(outputs));Oid lt,eq;
             get_sort_group_operators(oid,true,true,false,&lt,&eq,NULL,&key->hashable);key->eqop=eq;key->sortop=lt;
         }
         set->colTypes=lappend_oid(set->colTypes,oid);set->colTypmods=lappend_int(set->colTypmods,tm);set->colCollations=lappend_oid(set->colCollations,collation);
@@ -733,12 +733,62 @@ static SubgraphResult output_order(Plan *plan,SubgraphResult child,uint32 id) {
     }
     return result;
 }
+static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth);
+/* PG 17 SetOp consumes a flagged Append, possibly under an implementation
+ * Sort. Recover semantic left/right here; the public set domain excludes the flag. */
+static int setop_flag(Plan *plan,int slot,int depth) {
+    TargetEntry *target;Node *value;
+    if(!plan || depth>=128)cspark_pg_unsupported("missing/deep set-operation flag");
+    target=get_tle_by_resno(plan->targetlist,slot);
+    if(!target)cspark_pg_unsupported("missing set-operation flag slot");value=(Node *)target->expr;
+    if(IsA(value,Const)) {
+        Const *c=(Const *)value;
+        if(c->consttype==INT4OID && !c->constisnull){int flag=DatumGetInt32(c->constvalue);if(flag==0 || flag==1)return flag;}
+    }else if(IsA(value,Var)) {
+        Var *v=(Var *)value;
+        if(v->varno==(int)OUTER_VAR)return setop_flag(outerPlan(plan),v->varattno,depth+1);
+        if(v->varno==(int)INNER_VAR)return setop_flag(innerPlan(plan),v->varattno,depth+1);
+    }
+    cspark_pg_unsupported("nonconstant set-operation source flag");return -1;
+}
+static SubgraphResult graph_setop(SetOp *set,GraphBuild *build,int depth) {
+    Plan *plan=&set->plan,*input=outerPlan(plan);ListCell *cell;uint32 *branches=palloc0(sizeof(uint32)*2);
+    CsparkPgOperator op={0},output={0};CsparkPgOutput *targets;bool seen[2]={false,false};
+    if(plan->qual || innerPlan(plan) || set->numCols<1 || set->flagColIdx!=set->numCols+1 || list_length(plan->targetlist)!=set->numCols+1)
+        cspark_pg_unsupported("unsupported set-operation slots");
+    while(input && (IsA(input,Sort) || IsA(input,IncrementalSort)) && !input->qual)input=outerPlan(input);
+    if(!input || !IsA(input,Append) || list_length(((Append *)input)->appendplans)!=2 || input->qual)
+        cspark_pg_unsupported("set operation requires two flagged branches");
+    for(int i=0;i<set->numCols;++i)if(set->dupColIdx[i]!=i+1)cspark_pg_unsupported("set-operation key mapping");
+    foreach(cell,((Append *)input)->appendplans) {
+        Plan *branch=lfirst(cell);int flag=setop_flag(branch,set->flagColIdx,0);CsparkPgOperator project={0};uint32 *child=palloc(sizeof(uint32));
+        if(seen[flag])cspark_pg_unsupported("duplicate set-operation source flag");seen[flag]=true;
+        child[0]=graph_plan(branch,build,depth+1).id;project.kind=CSPARK_PG_OP_PROJECT;project.children=1;project.child_ids=child;
+        project.outputs=set->numCols;targets=palloc0(sizeof(*targets)*project.outputs);project.target=targets;
+        for(uint32 i=0;i<project.outputs;++i){targets[i].name="set_field";targets[i].expression=child_slot(branch,i+1);}
+        branches[flag]=graph_append(build,&project);
+    }
+    op.kind=set->cmd==SETOPCMD_INTERSECT?CSPARK_PG_OP_INTERSECT:set->cmd==SETOPCMD_INTERSECT_ALL?CSPARK_PG_OP_INTERSECT_ALL:
+        set->cmd==SETOPCMD_EXCEPT?CSPARK_PG_OP_EXCEPT:set->cmd==SETOPCMD_EXCEPT_ALL?CSPARK_PG_OP_EXCEPT_ALL:UINT32_MAX;
+    if(op.kind==UINT32_MAX)cspark_pg_unsupported("unknown set-operation command");
+    op.children=2;op.child_ids=branches;op.outputs=set->numCols;targets=palloc0(sizeof(*targets)*op.outputs);op.target=targets;
+    for(uint32 i=0;i<op.outputs;++i){targets[i].name="set_field";targets[i].expression=child_slot(plan,i+1);}
+    /* Preserve PG's positional shape for parents, replacing the private junk
+     * flag with a typed NULL. SetOp itself does not promise input ordering. */
+    output.kind=CSPARK_PG_OP_PROJECT;output.children=1;output.child_ids=palloc(sizeof(uint32));((uint32 *)output.child_ids)[0]=graph_append(build,&op);
+    output.outputs=set->numCols+1;targets=palloc0(sizeof(*targets)*output.outputs);output.target=targets;
+    for(uint32 i=0;i<output.outputs;++i){targets[i].name="set_field";
+        targets[i].expression=i<(uint32)set->numCols?child_slot(plan,i+1):owned_expr((Node *)makeNullConst(INT4OID,-1,InvalidOid),NULL,build->context,0);}
+    {SubgraphResult result={graph_append(build,&output),0,NULL};return result;}
+}
+
 static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
     CsparkPgOperator op;uint32 *children;PlanContext *context=build->context;SubgraphResult left={0,0,NULL};
     if(!plan || depth>=128)cspark_pg_unsupported("missing/deep PG operator");memset(&op,0,sizeof(op));
     children=palloc0(sizeof(uint32)*2);op.child_ids=children;
     if(plan->initPlan)cspark_pg_unsupported("InitPlan requires separate execution semantics");
     if(IsA(plan,Result) && !outerPlan(plan))cspark_pg_unsupported("source-less Result requires owned literal/empty relation");
+    if(IsA(plan,SetOp))return graph_setop((SetOp *)plan,build,depth);
     if(IsA(plan,Append) || IsA(plan,MergeAppend)) {
         List *plans=IsA(plan,Append)?((Append *)plan)->appendplans:((MergeAppend *)plan)->mergeplans;
         ListCell *cell;uint32 i=0;

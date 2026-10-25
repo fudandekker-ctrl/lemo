@@ -97,3 +97,7 @@ LEFT/RIGHT/FULL 的 ON 不接受 UNKNOWN 作为匹配；确认无匹配后补相
 DATE+INTEGER、INTEGER+DATE 与 DATE-INTEGER 表示按天移动，任一参数 NULL 则 NULL，输出 DATE；现有 Add/Subtract 在 v5 中接纳这些类型。按原生后端报告计算越界；尚未承诺所有历史历法/极端日期与 Spark 完全相同。不支持 DATE-DATE、interval、timestamp 或通用日期函数。原始来源类型不变，不通过源 DATE 转字符串/整数规避转换。
 
 SQL 常量 `ON NULL` 可被 PG 折成无来源 Result，当前明确拒绝，不能据底层带输入的 OuterJoin 已支持 NULL 谓词推导该 PG 形状已接通。后续需显式字面量/空关系表示及零输入 Task 语义，不能借用任意业务来源作为假依赖。见[证据](work-items/architecture-evolution.md#outer-join-slice)。
+
+## INTERSECT / EXCEPT
+
+集合比较与普通 SQL 等值 Join 不同：NULL 与 NULL 在同一列上相等，所有列共同确定一行，按位置对齐公共类型。DISTINCT 每种行最多一次；INTERSECT ALL 保留 min(左次数,右次数)，EXCEPT ALL 保留 max(左次数-右次数,0)，不能按文件路径去重输入。共同 DECIMAL 超过精度 38 仍拒绝，源类型不改。输出 nullable 采用两侧 OR 的保守描述；集合自身没有顺序，分支和外层 LIMIT 各自保留。当前双 Gather 单任务保证正确性，未实现分区集合策略/相关 AQE，浮点极值/NaN 全面兼容未验证。

@@ -243,6 +243,29 @@ int main() {
             }
         }
         {
+            const auto left=root/"set-left.parquet",right=root/"set-right.parquet",empty=root/"set-empty.parquet";
+            db.query("COPY (SELECT k::VARCHAR AS k,v::DECIMAL(20,2) AS v,d::DATE AS d FROM (VALUES ('a',1.25,'2000-01-01'),('a',1.25,'2000-01-01'),('b',2.50,NULL),(NULL,3.75,NULL),(NULL,3.75,NULL),(NULL,NULL,NULL),('z',999999999999999999.99,NULL)) t(k,v,d)) TO "+sql_string(left.string())+" (FORMAT PARQUET)");
+            db.query("COPY (SELECT k::VARCHAR AS k,v::DECIMAL(20,2) AS v,d::DATE AS d FROM (VALUES ('a',1.25,'2000-01-01'),(NULL,3.75,NULL),(NULL,NULL,NULL),('c',9.50,'2001-01-01')) t(k,v,d)) TO "+sql_string(right.string())+" (FORMAT PARQUET)");
+            db.query("COPY (SELECT * FROM read_parquet("+sql_string(left.string())+") WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
+            for(auto kind:{LocalNodeKind::Intersect,LocalNodeKind::IntersectAll,LocalNodeKind::Except,LocalNodeKind::ExceptAll})for(unsigned empty_side=0;empty_side<4;++empty_side){
+                auto bound=relational_set_fixture(kind);const auto schema=bound.graph->sources.front().definition.schema;
+                const auto l=(empty_side&1)?empty:left,r=(empty_side&2)?empty:right;
+                ScanPlanningOptions scan;scan.max_partition_bytes=1;
+                auto compiled=compile_bound_graph(bound,{{"left",TableDefinition({l,l,l},schema)},{"right",TableDefinition({r,r},schema)}},3,JoinStrategy::Auto,scan);
+                require(compiled.bindings.back().decision.implementation==RelationalImplementation::GatherSetOperation,"set operation must gather both complete bags");
+                const auto wire=encode_plan(compiled.plan,"sets");require(encode_plan(decode_plan(wire,"sets"),"sets")==wire,"set saved plan roundtrip");
+                auto malformed=compiled.plan;bool changed=false,rejected=false;
+                for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)
+                    if(!changed && port.kind==PartitionReadKind::Gather){port.kind=PartitionReadKind::Narrow;changed=true;}
+                try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}require(changed && rejected,"set operation accepted incomplete input bag");
+                NetworkCoordinator coordinator(root/("set-"+std::to_string(unsigned(kind))+"-"+std::to_string(empty_side)),{server.endpoint()});
+                const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+                const std::string operation=kind==LocalNodeKind::Intersect?" INTERSECT ":kind==LocalNodeKind::IntersectAll?" INTERSECT ALL ":kind==LocalNodeKind::Except?" EXCEPT ":" EXCEPT ALL ";
+                const auto expected="SELECT * FROM read_parquet(["+sql_string(l.string())+","+sql_string(l.string())+","+sql_string(l.string())+"])"+operation+"SELECT * FROM read_parquet(["+sql_string(r.string())+","+sql_string(r.string())+"])";
+                require(db.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"set NULL/duplicate/empty bag mismatch");
+            }
+        }
+        {
             const auto left=root/"outer-left.parquet",right=root/"outer-right.parquet",empty=root/"outer-empty.parquet";
             db.query("COPY (SELECT k::BIGINT k,v::BIGINT v FROM (VALUES (1,10),(1,10),(2,7),(NULL,8),(3,90)) t(k,v)) TO "+sql_string(left.string())+" (FORMAT PARQUET)");
             db.query("COPY (SELECT k::BIGINT k,v::BIGINT v FROM (VALUES (1,5),(1,20),(4,6),(NULL,100)) t(k,v)) TO "+sql_string(right.string())+" (FORMAT PARQUET)");

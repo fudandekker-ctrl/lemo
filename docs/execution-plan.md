@@ -212,3 +212,7 @@ RDD 与保存计划同时检查右端口读取种类，复用完整 Broadcast �
 LocalPlan v5 的 LEFT/左 Anti 初版保留左分区，右侧完整 Broadcast；RIGHT/FULL/右 Anti 初版 Gather 双侧到单任务。RDD 和保存 ExecutionPlan 拒绝把这些输入替换成不完整 Narrow/分桶读取；FULL 等全局作用域也拒绝多任务。左右未匹配行的输出归属由该域确定，Worker 负责域内原生匹配和 NULL 补齐；没有新 scheduler、状态机或共享结果 producer。
 
 连接字段来源链接仍保留，但 NULL 扩宽侧的列不能从源键继承 Hash 分布证明。现有 InnerJoin/AQE 规则在无外连接证明时保持原图。PG RIGHT_ANTI 在 Worker 原生树中换向为 ANTI，原公共条件的表绑定与输出身份不变。实际范围、75 个真实 Worker 行袋组合、PG ON/WHERE 和常量槽以及原始 TPC-DS 见[唯一记录](work-items/architecture-evolution.md#outer-join-slice)。
+
+## 集合运算完整输入域
+
+LocalPlan v6 的 INTERSECT/EXCEPT（含 ALL）先双 Gather 到一个 Task；两侧必须各读完整生产者集合，结果只发布一次。持久计划与 RDD 校验拒绝不完整 Narrow/Shuffle 输入或多个全局计算任务；现有 coalesce/Hash Join AQE 缺少相应证明，保守拒绝这些新节点。沿用原 Snapshot、Attempt、端口与结果发布/恢复机制，未新增状态格式或共享计算。保存计划 roundtrip 和真实 Worker 结果证据见[本批记录](work-items/architecture-evolution.md#set-operations-slice)。

@@ -346,3 +346,21 @@ SQL 的 99 个摘要、24 个来源类型/文件摘要、manifest、source_mappi
 **最终默认条件验收：** 修正独立字面量复用后，重新冻结并重跑原始全部 99 条，默认 20 秒 **41/99 精确一致**；较 `042ba38` 新增 Q40/Q72/Q78/Q93/Q97，无回退，最初 18 条全部保留。42 条接受，57 条明确拒绝，唯一执行失败为 Q88 statement_timeout，mismatch 0。首次门禁余下 business shape 19、CTE 14、窗口 10、内部执行参数 9、集合运算 3、query scope 1、GROUPING 1；统计不是完整缺口清单。前次修正前的 99 条保留为中间证据，不代替最终制品验收。
 
 manifest、99 条 SQL 摘要、24 个 source_mapping 和 runner 与前批完全一致；358 项运行/测试/构建输入冻结后复核无变动。模块边界（213 文件）、Python 语法、文档链接和差异检查通过。无 bootstrap 失败；遵用户范围未运行重型全回归，验证为 macOS ARM64 单机双 Worker。唯一汇总 [summary.json](../../runs/outer-joins-validation/summary.json)，最终 [99 条报告](../../runs/outer-joins-tpcds-final-v2/report.json)，[冻结输入](../../runs/outer-joins-validation/validated-inputs.json)。接口日志 `focused-interfaces-v2.log`、常驻 PG `resident-outer-final.log`、真实 Worker 修复后日志及开发失败均保留在 `runs/outer-joins-validation/`。同一最终制品单独将原始 Q88 上限设为 180 秒，60.58 秒 bag_equal；累计 42 条已验证正确，但默认条件仍记录 41/99。报告见 [Q88 延长验证](../../runs/outer-joins-q88-extended/report.json)。右侧广播暂存压力、RIGHT/FULL 单任务成本、零输入关系及外连接 AQE 仍未解决；共享计算继续暂缓。
+
+<a id="set-operations-slice"></a>
+## INTERSECT / EXCEPT 完整行袋切片
+
+2026-10-25，基线 `32c35ad`，默认 20 秒原始 TPC-DS 41/99；原始 Q88 延长后累计 42 条正确。用户授权继续按 Spark 补剩余算子，以原始 case 验证，SQL/来源类型不变，重型全回归和共享计算暂缓；本地提交、不推送。
+
+**选择与机制：** 当前剩余首次门禁中的 Q8/Q38/Q87 为集合交/差，独立于物化 CTE、窗口和子查询。核对固定 Spark v4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [Optimizer.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/Optimizer.scala)：DISTINCT 按全列 NULL-safe Semi/Anti 加去重，ALL 的 min/差次数不能复用 DISTINCT。C++ 关系计划保留四种集合语义，master 先双 Gather 单任务，局部计算委托固定 DuckDB v1.4.3 [plan_set_operation.cpp](https://github.com/duckdb/duckdb/blob/v1.4.3/src/execution/physical_plan/plan_set_operation.cpp)。该后端 DISTINCT 使用 NULL-safe Semi/Anti 加去重，ALL 用任务内行号配对；不在 cspark 复制 Spark 本地 ReplicateRows，也不据此开放 SQL 窗口。
+
+**实现：** LocalPlan v6 追加 Intersect/IntersectAll/Except/ExceptAll，保留旧枚举与字段布局；旧版本拒绝新语义，外层 BoundPlan/Task/ExecutionPlan 不变。PG 17.4 `prepunion.c::generate_nonunion_paths`/`createplan.c::make_setop` 的 SetOp 使用 flagged Append，并可能按估计交换 INTERSECT 分支。adapter 验证并按标记恢复语义左右，集合比较只含公共列；父层需要的隐藏槽保留类型化 NULL 占位。类型协商/比较 OID 与 typmod 同步，分支 LIMIT 先于对齐投影，SetOp 不继承实现排序。C++ 共享既有分支类型/Schema 对齐辅助函数，源类型和权限检查不变。RDD/持久 ExecutionPlan 重验完整双 Gather/单任务，不允许换成部分 Narrow/Shuffle；现有 AQE 对新集合形状保守拒绝，沿用原发布/恢复体系。
+
+**开发发现与验证：** 初次构建失败为测试误写 `TypeKind::Text`（当前枚举为 Varchar），已修正；首轮 focused 3/4，typed_execution 因合成 SQL 使用保留字 key 作未引用别名失败，修正测试列名后 1/1（21.53 秒）通过，不归为环境或集合语义错误。最后代码整理后 focused 4/4（27.41 秒），覆盖原有用例及新增四种集合 × 四种空侧组合，共 16 个真实 Worker 场景：不等父分区/重复源文件、text/DECIMAL/DATE、NULL/整行 NULL、重复次数、左右空/双空、保存计划 roundtrip 和篡改 Gather 拒绝。协议补 v6/旧版本、元数/Schema 拒绝；PG ABI 补四种 kind 和共同类型映射。常驻 PG 新 `--case set-operations` 首轮通过，34 条集合组合分别在 enable_hashagg on/off 下执行，包含 NULL/重复/空、DECIMAL(38)、混合整数类型、嵌套集合及内外排序/LIMIT，保留既有 Q19/Q96 与类型前置用例。开关覆盖不作为逐节点算法追踪证明。
+
+原始未修改 Q8/Q38/Q87 开发验收分别 2.34/4.55/4.52 秒，ordered_equal/bag_equal/bag_equal。最终制品 resident 专项再次通过（`runs/set-operations-validation/resident-final.log`）；完整原始 99 条在默认 20 秒条件下 **44/99 精确一致**，较 `32c35ad` 新增 Q8/Q38/Q87，无回退，最初 18 条全部保留。45 条接受，54 条明确拒绝，唯一执行失败为 Q88 statement_timeout，mismatch 0。首次门禁余下 business shape 19、CTE 14、窗口 10、内部执行参数 9、query scope 1、GROUPING 1；不是完整后续缺口清单。未跑重型 CTest、完整 resident 生命周期、独立 frontend/metadata 或新集合 SIGKILL 恢复场景；roundtrip 不能冒充故障恢复验证。暂未实现分区 Hash 集合、集合 AQE/成本择策、零输入关系、物化 CTE、窗口/GROUPING 或表达式/关联子查询；共享计算继续暂缓。
+
+
+**收尾证据：** 最终复核将未知协议版本负例从已合法的 v6 改为 v7，单独 local_plan 1/1（1.32 秒）通过；运行时制品保持原摘要。冻结 358 项输入仅更新这两项测试源/测试二进制摘要，之前清单保留对照；99 条验收使用的 cspark/PG module 与最终摘要一致。manifest、全部 SQL 摘要、24 个 source_mapping 和 runner 与上批完全相同，来源类型/文件与严格比较未改。模块边界（213 文件）、Python 语法、文档链接和差异检查通过，Ninja 未发现零依赖对象；无 bootstrap 故障。验证限 macOS ARM64、单机双 Worker，不证明性能、Linux 新路径、混合版本或物理多机。
+
+唯一汇总 [summary.json](../../runs/set-operations-validation/summary.json)，默认完整 [99 条报告](../../runs/set-operations-tpcds-final/report.json)，[最终输入摘要](../../runs/set-operations-validation/validated-inputs.json)。聚焦 `focused-final.log`、负例更新 `protocol-test-final.log`、resident `resident-final.log`、开发真实失败 `focused.log` 与构建日志均在 `runs/set-operations-validation/`。同一最终制品仅将原始 Q88 上限延长至 180 秒，60.02 秒 bag_equal；累计 45 条已验证正确，默认条件分数仍为 44/99。见 [Q88 延长报告](../../runs/set-operations-q88-extended/report.json)。当前集合算子先保证完整域，尚无分布式 Hash 集合或相关 AQE；剩余子查询、窗口/GROUPING 等独立能力按后续切片推进，共享计算继续暂缓。

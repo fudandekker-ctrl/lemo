@@ -10,7 +10,7 @@ Coordinator 写任务描述，Worker 读取描述并执行；成功后提交数�
 
 M02 新增 `CSPARK_TASK 2` 与 `operation local_plan`；旧 SQL 任务仍按 v1 读写。v2 不携带计算 SQL、旧左右输入边界或全局分区规则，而携带：
 
-- `local_plan`：经 `std::quoted` 封装的 `CSPARK_LOCAL_PLAN 1/2/3/4/5`，v2 增加 Sort 的表达式/方向/NULL 顺序及 Limit 的可选 count/offset，v1 字节布局保留；包含带 Schema 的输入端口、类型化算子树和多个声明输出根。字段绑定使用子输入序号及稳定字段 ID。
+- `local_plan`：经 `std::quoted` 封装的 `CSPARK_LOCAL_PLAN 1/2/3/4/5/6`，v2 增加 Sort 的表达式/方向/NULL 顺序及 Limit 的可选 count/offset，v1 字节布局保留；包含带 Schema 的输入端口、类型化算子树和多个声明输出根。字段绑定使用子输入序号及稳定字段 ID。
 - `input_ports`：每个端口对应平面传输输入列表的精确索引；索引必须完整覆盖且不重叠。不同输入索引可以显式引用同一固定来源以保留袋语义，不按路径去重；索引本身不能重复分配。空端口只有一个 `empty` 标记。
 - `output_ports`：端口 ID、Single/Hash 布局、独立桶数、Single 输出分区以及 Hash 键的稳定字段 ID。每个布局独立，不能以 Worker 槽位或旧 `partition_count` 代替。
 - `inputs` 与 `output_directory`：沿用固定文件/对象、大小及独占输出目录规则。计算图与端口契约不携带生产 Attempt 的选择状态。
@@ -216,3 +216,5 @@ Coordinator 正常选中及恢复均只保存 Worker 位置与摘要，中间输
 命令 14 当前输出 CSPARK_WORKER_TIMINGS 5，字段及顺序保持 v4。逐行片段可在文件取得期间执行：分类 source/exchange/unknown_fetch_ns 仍累计各输入的实际取得耗时，包含额度等待与校验；input_fetch_ns 计未被消费计算隐藏的等待，task_execute_ns 扣除该等待，外层 input/execute/publication 继续满足总时间不重叠约束。分类总量上限改为饱和的 `4 * (input_fetch_ns + task_execute_ns)`。客户端继续按 v1–v3 串行关系、v4 四倍 fetch 关系读取旧响应；不重新解释历史记录。版本升级需客户端与 Worker 同步交付。下载与执行重叠不等于文件内流式读取，不能从分类耗时相加推导网络时间或加速比。
 
 标量扩展由 ExpressionKind::Scalar 的白名单 name 和类型化 children 表达，沿用现有表达式 wire 字段，旧枚举编号不变；不认识该 kind 的旧读取端明确拒绝。契约集中记录参数数量、语义类别、原生绑定及验收要求。SUBSTRING 和 LIKE 的参数可能引发执行错误，复用既有计算验收边界，完成检查后才允许发布输出，不新增 Stage/Attempt 状态。
+
+LocalPlan v6 沿用 v5 字段布局，在既有 kind 末尾追加 Intersect/IntersectAll/Except/ExceptAll；v1–v5 拒绝这些节点，旧布局含义不变。元数必须为 2，两侧与输出 Schema 完全相等；无谓词/投影/聚合，Global 作用域。完整双 Gather 和单任务要求在 RDD/保存计划重验，不能以局部分桶或每分区去重代替全局集合。外层 BoundPlan/Task/Remote/ExecutionPlan 版本不变；不承诺旧 Worker 接受 v6 或混合滚动升级。见[本批验证](work-items/architecture-evolution.md#set-operations-slice)。

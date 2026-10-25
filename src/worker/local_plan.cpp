@@ -238,6 +238,12 @@ private:
         } else if (node.kind == LocalNodeKind::Filter) {
             root = d::make_uniq<d::LogicalFilter>(expression(*node.predicate, children));
             root->children.push_back(std::move(children[0].root));
+        } else if(node.kind==LocalNodeKind::Intersect || node.kind==LocalNodeKind::IntersectAll || node.kind==LocalNodeKind::Except || node.kind==LocalNodeKind::ExceptAll) {
+            const bool intersect=node.kind==LocalNodeKind::Intersect || node.kind==LocalNodeKind::IntersectAll;
+            const bool all=node.kind==LocalNodeKind::IntersectAll || node.kind==LocalNodeKind::ExceptAll;
+            root=d::make_uniq<d::LogicalSetOperation>(binder_->GenerateTableIndex(),node.schema.size(),
+                std::move(children[0].root),std::move(children[1].root),
+                intersect?d::LogicalOperatorType::LOGICAL_INTERSECT:d::LogicalOperatorType::LOGICAL_EXCEPT,all);
         } else if (node.kind == LocalNodeKind::UnionAll) {
             root = std::move(children[0].root);
             for (size_t i = 1; i < children.size(); ++i)

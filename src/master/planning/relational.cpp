@@ -84,6 +84,11 @@ RelationalDecision select_relational_implementation(const BoundGraphView &view, 
     if (node.kind == LocalNodeKind::Input) {
         decision.implementation = RelationalImplementation::Source;
         decision.reason = "fixed relational source; splitting deferred to RDD planning";
+    } else if(node.kind==LocalNodeKind::Intersect || node.kind==LocalNodeKind::IntersectAll || node.kind==LocalNodeKind::Except || node.kind==LocalNodeKind::ExceptAll){
+        decision.implementation=RelationalImplementation::GatherSetOperation;
+        decision.inputs={{DataDistribution::Gather,0},{DataDistribution::Gather,0}};
+        decision.output.partitioning=OutputPartitioning::Single;
+        decision.reason="complete row multiplicities and NULL-equal set domain";
     } else if(node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::LeftAntiJoin){
         decision.implementation=RelationalImplementation::BroadcastLeftJoin;
         decision.inputs[1].distribution=DataDistribution::Broadcast;
@@ -180,7 +185,7 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
                 deps.push_back({datasets.at(node.children[i]), i, decision.inputs[i].distribution, decision.inputs[i].key_field});
             auto computation=fragment(view,node);
             if(decision.implementation==RelationalImplementation::BroadcastNestedLoopJoin){
-                computation.version=4;computation.nodes.back().kind=LocalNodeKind::NestedLoopJoin;
+                computation.version=std::max<uint32_t>(computation.version,4);computation.nodes.back().kind=LocalNodeKind::NestedLoopJoin;
             }
             dataset = builder.apply(std::move(computation), std::move(deps)).front();
         }

@@ -371,6 +371,15 @@ v4 同时追加 Average 聚合：当前 adapter 将 DECIMAL AVG 直接绑定原�
 
 Q72 的 DATE±INTEGER 天数采用 [Spark DateAdd/DateSub](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/datetimeExpressions.scala) 的类型与 NULL 传播边界，复用现有 Add/Subtract 表示，v5 明确接纳，DuckDB 任务内计算；不扩 timestamp、interval 或 DATE-DATE。无来源 PG Result 仍拒绝：原 LocalPlan/Task 输入非空契约及 RDD 无父分区域须由未来字面量/空关系切片明确扩展，不借假来源绕过。实现、原始 SQL 和实际验证见[本批记录](../work-items/architecture-evolution.md#outer-join-slice)。
 
+<a id="set-operations-slice"></a>
+### INTERSECT / EXCEPT 的关系与完整域
+
+固定 Spark v4.0.1 [Optimizer.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/Optimizer.scala) 的 ReplaceIntersectWithSemiJoin / ReplaceExceptWithAntiJoin 对 DISTINCT 使用全列 NULL-safe 比较与去重；RewriteIntersectAll / RewriteExceptAll 明确计算行袋的 min(left,right) / max(left-right,0)，不能复用 DISTINCT 改写。cspark 关系层保留 Intersect/IntersectAll/Except/ExceptAll 四种自有语义，字段按位置和共同类型对齐，NULL 在集合比较中相等；不把 PG 的标记列或 Hash/Sort 算法当作公共契约。
+
+当前 LocalPlan v6 追加这四个二输入节点，旧版本/枚举含义不变。master 先双 Gather、单任务完成完整行域，RDD 与持久 ExecutionPlan 同时拒绝不完整 Narrow/Shuffle 输入或多任务全局计算；暂不推导 Hash 满足或扩展 AQE。Worker 使用固定 DuckDB v1.4.3 [plan_set_operation.cpp](https://github.com/duckdb/duckdb/blob/v1.4.3/src/execution/physical_plan/plan_set_operation.cpp) 的原生集合节点：DISTINCT 为 NULL-safe Semi/Anti 加去重，ALL 的重复配对由任务内原生后端处理。没有在 C++ 重建 Spark 的本地 ReplicateRows，也没有因此开放 SQL 窗口或表达式子查询。
+
+PG 17.4 的 SetOp 为带来源标记的 Append，可选择 Hash/Sort 并交换 INTERSECT 分支；adapter 校验两侧标记、恢复语义左右和输出位置，移除集合比较域中的标记，保留父节点所需的隐藏槽占位。分析期比较元数据随公共类型更新，分支 LIMIT 内部先执行，再统一类型；外层排序/LIMIT 重新建立，SetOp 本身不承诺顺序。零输入、物化 CTE 和共享计算仍暂缓。能力与验证见[本批交付](../work-items/architecture-evolution.md#set-operations-slice)。
+
 ## 4. compute-master
 
 master 接收自有计划和查询上下文，不重新解析 SQL 或另建一套初始全局优化器。内部保持四个模块：

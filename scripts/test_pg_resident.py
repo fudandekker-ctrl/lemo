@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['outer-joins'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['outer-joins','set-operations'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -146,6 +146,35 @@ def main():
         (root/'q19.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q19)+')')[0][0])
         (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+        set_queries=[]
+        for operation in ['INTERSECT','INTERSECT ALL','EXCEPT','EXCEPT ALL']:
+            for left,right in [
+                ('SELECT label,day FROM business.items WHERE id<10','SELECT label,day FROM business.items WHERE id<4'),
+                ('SELECT price FROM business.money','SELECT price FROM business.money WHERE id<>2'),
+                ('SELECT price FROM business.money WHERE id<0','SELECT price FROM business.money'),
+                ('SELECT price FROM business.money','SELECT price FROM business.money WHERE id<0'),
+                ('SELECT price FROM business.money WHERE id<0','SELECT price FROM business.money WHERE id<0'),
+                ('SELECT wide,fraction FROM business.money','SELECT wide,fraction FROM business.money WHERE id<>2'),
+                ('SELECT id FROM business.items WHERE id<4','SELECT id FROM business.money WHERE id<3'),
+                ('SELECT price FROM business.money ORDER BY id DESC LIMIT 2','SELECT price FROM business.money ORDER BY id LIMIT 2'),
+            ]:
+                set_queries.append('SELECT * FROM (('+left+') '+operation+' ('+right+')) s ORDER BY 1 NULLS FIRST,2 NULLS FIRST' if 'label,day' in left or 'wide,fraction' in left else 'SELECT * FROM (('+left+') '+operation+' ('+right+')) s ORDER BY 1 NULLS FIRST LIMIT 10 OFFSET 0')
+        set_queries.extend([
+            'SELECT * FROM ((SELECT label FROM business.items INTERSECT SELECT label FROM business.items WHERE id<4) EXCEPT SELECT label FROM business.items WHERE id<1) s ORDER BY 1 NULLS FIRST',
+            'SELECT * FROM ((SELECT price FROM business.money EXCEPT SELECT price FROM business.money WHERE id<2) UNION ALL SELECT price FROM business.money WHERE id=1) s ORDER BY 1 NULLS FIRST',
+        ])
+        # PG may choose a hash or sorted SetOp and reorder INTERSECT children.
+        # Both translate to the same owned relation with semantic left/right.
+        for hashagg in ['on','off']:
+            query('SET enable_hashagg='+hashagg)
+            for sql in set_queries:
+                oracle=sql.replace('business.money','money').replace('business.items',"read_parquet("+literal(typed)+")")
+                expected=[[None if v is None else format(v,'f') if isinstance(v,Decimal) else str(v) for v in row] for row in db.execute(oracle).fetchall()]
+                actual=query(sql);assert actual==expected,(hashagg,sql,actual,expected)
+        query('SET enable_hashagg=on')
+        if args.case=='set-operations':
+            print('PASS focused resident sets: DISTINCT/ALL, NULL/duplicates/empty, DECIMAL/types, nested sets and LIMIT, hash/sort PG shapes',root);return
+
         outer_queries=[
             'SELECT a.id AS a,b.id AS b,b.price FROM business.money a LEFT JOIN business.money b ON a.id=b.id AND b.price>0 ORDER BY a.id,b.id NULLS FIRST',
             'SELECT a.id AS a,b.id AS b FROM business.money a LEFT JOIN business.money b ON a.id=b.id AND b.id<2 WHERE b.id IS NULL OR a.id=1 ORDER BY a.id,b.id NULLS FIRST',

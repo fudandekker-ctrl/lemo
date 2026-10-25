@@ -56,3 +56,7 @@ LocalPlan v4 新 NestedLoopJoin/原生 Average 沿用 v3 编码布局；普通�
 外连接扩展必须分开 ON 与 post-Join Filter，再推导 NULL 扩宽后的输出；不能把常量子槽当作可在匹配缺失后重算的值。除 enum/codec/master/Worker，还要更新源字段 Hash 属性证明、编译期来源关联及持久读取域校验。左侧保留与全外保留的分布要求不同；右广播不可直接用于全外未匹配右行。当前通过 LocalPlan v5 完成这些边界，未扩外连接 AQE 或分区 Hash 策略。
 
 PG 的 LEFT ... IS NULL 可能已变成 ANTI/RIGHT_ANTI；按其行语义翻译，不要求 PG 保留 SQL 外形。固定 DuckDB RIGHT_ANTI 非等值算法缺口在原生子树内换向，不改变公共坐标。DATE±INTEGER 的公共类型推导、版本校验与实际计算必须同步，避免只在 Describe 猜类型。新增 `test_pg_resident.py --case outer-joins` 只执行相关集成及其既有前置用例，默认入口仍保留全部原断言；这不是 full CTest。证据与未覆盖项见[本批记录](../work-items/architecture-evolution.md#outer-join-slice)。
+
+## 集合运算实例
+
+LocalPlan v6 追加四种 INTERSECT/EXCEPT 语义，保留公共节点而由 Worker 原生后端实现局部算法。PG 17.4 flagged Append 仅属于初始物理描述，adapter 必须恢复语义左右、移除比较域中的 flag，不能把其排序/标记当作 cspark 集合定义。完整域先双 Gather；RDD/ExecutionPlan 对不完整读取明确拒绝。现有测试扩展版本/Schema、真实多分区 NULL/重复/双空、DECIMAL/DATE/text、持久计划 roundtrip，以及 `test_pg_resident.py --case set-operations`（原始权限/类型前置用例仍保留）。详见[实际交付](../work-items/architecture-evolution.md#set-operations-slice)。
