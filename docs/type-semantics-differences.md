@@ -47,7 +47,7 @@ AVG 应基于完整的 SUM 与非 NULL COUNT 状态合并，再执行最终除�
 - PG 仍决定可解析语法、函数名及初始绑定。例如 SQL 浮点类型使用 `double precision`，不增加 DuckDB 的 `DOUBLE` 语法别名。来源类型及原始 TPC-DS 文件保持原样。
 - PG 优化器仍可能先计算常量表达式；采用 DuckDB 的计算结果类型不等于所有错误、常量折叠或舍入行为已经完全等同。常量除零、浮点常量转整数等需要后续独立检查，不以 Worker 非恒定表达式测试推断覆盖。
 - unconstrained NUMERIC 外部参数沿用固定整值契约，新增投影同样拒绝非整值，不默默按缓存 DECIMAL(38,0) 舍入；具有固定小数位的来源和 SQL NUMERIC 字面量不受该参数限制。PG 无约束 NUMERIC 不等于有界 DECIMAL。
-- 数值公共类型的共同精度超过 38 时仍可能拒绝（例如 DECIMAL(38,0) 与非整值字面量比较）；高精度乘法小数位超过 38 也拒绝。固定精度溢出继续报错，不截断小数位取巧。
+- 比较采用固定 DuckDB 的最大精度38、最大小数位共同类型，并保留有检查的 CAST；共同类型装不下的实际值在执行时报错，不改 DOUBLE、不截断 scale。UNION 等要求精确共同表示的入口仍在共同精度超过38时拒绝；高精度乘法小数位超过38也拒绝。
 - AVG 展开存在浮点累加顺序和数值范围差异，不能推断任意数据逐位等同 DuckDB 原生 AVG。最终基线精确比较 DOUBLE 数值；例如 PG `20` 与 DuckDB `20.0` 只按真实 DOUBLE 值比较，不使用数值容差，原始文本保留。定向多进程浮点测试使用明确的 1e-12 相对/绝对阈值，其他类型精确比较。
 - 新 DOUBLE 支持 Parquet 来源、内部类型/wire、Worker、结果及 PG 映射；没有由此开放所有外部格式写入。历史 Iceberg SQL 写桥仍明确拒绝 DOUBLE，不能用 enum 存在推断该桥已支持。
 - 旧 BoundPlan/直接算术助手保留历史类型语义；新 SQL 的公共表达式规则与新类型需要匹配版本的所有角色，未验证混合版本升级。
@@ -119,3 +119,7 @@ RANK 按完整排序元组判断 peers，重复行仍逐行保留，相等元组
 本批累积窗口更新：LocalPlan v10 追加 WindowRows/WindowRange（UNBOUNDED PRECEDING 到 CURRENT ROW），支持已有 SUM/COUNT/MIN/MAX/AVG 与 STDDEV_SAMP；完整分区聚合可携带排序，偏移/GROUPS/EXCLUDE 仍拒绝。保留类型、NULL、字段身份，沿既有 Gather/原生 DuckDB 窗口执行；详见[标准设计](design/README.md#cumulative-window)。
 
 排名补齐：LocalPlan v11 追加 DENSE_RANK/ROW_NUMBER 原生节点，独立非空 BIGINT 字段；同一窗口的多个排名结果依次保留字段，完成后过滤。混合排名/聚合的同一 spec、NTILE/PERCENT_RANK、偏移/GROUPS/EXCLUDE 仍拒绝；排序 ties 的 ROW_NUMBER 不承诺稳定编号。分组集与标量子查询的公共契约方案为待讨论，尚未实现。
+
+## TPC-DS Q58 的 DECIMAL 比较边界
+
+旧 comparison_expression 为 DECIMAL(38,2) 与 DECIMAL(38,3) 计算了非法 DECIMAL(39,3)，导致 Q58 编译拒绝。现与固定 DuckDB v1.4.3 bind_comparison_expression.cpp::TryBindComparison 一致：精度封顶38、scale取最大，显式 CAST 到共同类型后比较。来源列与 SUM 的精度/scale不变；超出共同整数位容量的实际极值仍报错，不能由这一修复宣称任意38位混合scale比较均无溢出。NULL继续传播，浮点比较标准不改。原始Q58开发正确，非空同类型fixture一行金额/比例均100；NULL、精确阈值及溢出专项通过。

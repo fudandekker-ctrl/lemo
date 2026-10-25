@@ -57,3 +57,5 @@ Do not commit credentials or generated query data. Keep DuckDB version and check
 当前窗口增量：LocalPlan v10 已支持无偏移 UNBOUNDED PRECEDING→CURRENT ROW 的 ROWS/RANGE 累计聚合与窗口 STDDEV_SAMP；完整分区聚合可带排序。类型/NULL/字段身份不变，仍 Gather 后原生执行。偏移、GROUPS/EXCLUDE、共享计算仍未开放。
 
 当前排名增量：LocalPlan v11 已接 DENSE_RANK/ROW_NUMBER 与同 spec 多排名结果；仍不支持排名与聚合混合同一 spec、其他排名函数。剩余分组集和标量子查询的证据/最小契约方案见 docs/design/README.md 的 remaining-relational-contracts；共享计算继续暂缓。
+
+当前连续补齐增量（起点 fdc9b32）：LocalPlan v12 显式 GroupingSets/ROLLUP/CUBE/GROUPING，v13 非关联标量基数节点，v14 受限等值关联全局聚合/EXISTS转换及LeftSemiJoin，v15 非关联单列等号IN/NOT IN的LeftMarkJoin（三值逻辑）已接入。共享计算/物化CTE继续暂缓；一般关联Apply、跨消费子节点IN表达式及其他未覆盖子计划仍拒绝。比较DECIMAL共同宽度按固定DuckDB封顶38、保留scale与有检查CAST，真实值溢出仍报错。当前实现/最终验收以docs/development/README.md和本轮architecture-evolution记录为准，不把历史拒绝清单当作新能力门禁。

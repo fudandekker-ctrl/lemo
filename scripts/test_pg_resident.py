@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -112,6 +112,12 @@ def main():
         db.execute("INSERT INTO customer_address(ca_address_sk,ca_zip,ca_city) VALUES (1030,'00000','alpha'),(1031,'85669','beta')")
         db.execute("INSERT INTO customer(c_customer_sk,c_current_addr_sk) VALUES (1030,1030),(1031,1031)")
         db.execute("INSERT INTO web_sales(ws_item_sk,ws_bill_customer_sk,ws_sold_date_sk,ws_sales_price) VALUES (2,1030,1030,10.00),(1030,1031,1030,20.00),(1030,1030,1030,30.00)")
+        # Original Q58: exact source decimals, one common week and nonempty item.
+        db.execute("INSERT INTO date_dim(d_date_sk,d_date,d_week_seq) VALUES (1040,DATE '2000-01-03',100)")
+        db.execute("INSERT INTO item(i_item_sk,i_item_id) VALUES (1040,'comparison')")
+        db.execute("INSERT INTO store_sales(ss_item_sk,ss_sold_date_sk,ss_ext_sales_price) VALUES (1040,1040,100.00)")
+        db.execute("INSERT INTO catalog_sales(cs_item_sk,cs_sold_date_sk,cs_ext_sales_price) VALUES (1040,1040,100.00)")
+        db.execute("INSERT INTO web_sales(ws_item_sk,ws_sold_date_sk,ws_ext_sales_price) VALUES (1040,1040,100.00)")
         floating_file=root/'floating.parquet'
         db.execute('CREATE TABLE floating AS SELECT v AS value FROM (VALUES (1.5::DOUBLE),(-2.5::DOUBLE),(NULL::DOUBLE)) t(v)')
         db.execute('COPY floating TO '+literal(floating_file)+' (FORMAT PARQUET)')
@@ -177,7 +183,27 @@ def main():
         (root/'q19.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q19)+')')[0][0])
         (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
-        if args.case=='mark-subquery':
+        if args.case in ('sql-continuation','decimal-comparison'):
+            decimal_queries=[
+                'SELECT id,CAST(price AS DECIMAL(38,2))>0.9*CAST(price AS DECIMAL(38,2)) AS compared FROM business.money ORDER BY id',
+                'SELECT id,CAST(price AS DECIMAL(38,2))=CAST(price AS DECIMAL(38,3)) AS compared FROM business.money ORDER BY id',
+                'SELECT id,CAST(price AS DECIMAL(38,2))<CAST(12.341 AS DECIMAL(38,3)) AS compared FROM business.money ORDER BY id',
+                'SELECT sum(price) BETWEEN 0.9*sum(price) AND 1.1*sum(price) AS compared FROM business.money',
+                'SELECT sum(price) BETWEEN 0.9*sum(price) AND 1.1*sum(price) AS compared FROM business.money WHERE id<0',
+            ]
+            for sql in decimal_queries:
+                expected=db.execute(sql.replace('business.money','money')).fetchall();actual=query(sql)
+                wanted=[[None if v is None else ('t' if v else 'f') if isinstance(v,bool) else str(v) for v in row] for row in expected]
+                assert actual==wanted,(sql,actual,wanted)
+            rows,errors,_,_=client.query('SELECT wide>CAST(price AS DECIMAL(38,2)) AS compared FROM business.money WHERE id=1')
+            assert not rows and errors and ('out of range' in errors[0]['M'].lower() or 'could not cast' in errors[0]['M'].lower()),(rows,errors)
+            path=ROOT/'scripts/tpcds/queries/q58.sql';assert hashlib.sha256(path.read_bytes()).hexdigest()==pin['query_sha256'][path.name]
+            expected=db.execute(path.read_text()).fetchall();actual=query(path.read_text())
+            assert len(expected)==1 and len(actual)==1 and actual[0][0]=='comparison' and all(Decimal(v)==100 for v in actual[0][1:]),(actual,expected)
+            print('PASS DECIMAL comparison: common width/scale, exact thresholds, NULL, checked overflow, original nonempty Q58',root)
+            if args.case!='sql-continuation':return
+
+        if args.case in ('sql-continuation','mark-subquery'):
             mark_queries=[
                 'SELECT a.id,a.price IN (SELECT b.price FROM business.money b) AS matched FROM business.money a ORDER BY a.id',
                 'SELECT a.id,a.price NOT IN (SELECT b.price FROM business.money b) AS matched FROM business.money a ORDER BY a.id',
@@ -197,9 +223,10 @@ def main():
             expected=db.execute(path.read_text()).fetchall();actual=query(path.read_text())
             wanted=[[str(v) if not isinstance(v,Decimal) else format(v,'f') for v in row] for row in expected]
             assert actual==wanted and len(actual)==2 and [Decimal(row[-1]) for row in actual]==[Decimal('10'),Decimal('20')],(actual,wanted)
-            print('PASS IN/NOT IN mark: true/false/unknown, empty RHS, NULL LHS/RHS, duplicates, OR, LIMIT',root);return
+            print('PASS IN/NOT IN mark: true/false/unknown, empty RHS, NULL LHS/RHS, duplicates, OR, LIMIT',root)
+            if args.case!='sql-continuation':return
 
-        if args.case=='correlated-subquery':
+        if args.case in ('sql-continuation','correlated-subquery'):
             correlated_queries=[
                 'SELECT a.id,(SELECT avg(b.price) FROM business.money b WHERE b.id=a.id) AS value FROM business.money a ORDER BY a.id',
                 'SELECT a.id,(SELECT count(*) FROM business.money b WHERE b.id=a.id AND b.id<0) AS value FROM business.money a ORDER BY a.id',
@@ -225,9 +252,10 @@ def main():
                 assert hashlib.sha256(path.read_bytes()).hexdigest()==pin['query_sha256'][path.name]
                 sql=path.read_text();expected=db.execute(sql).fetchall();actual=query(sql)
                 assert expected==[(Decimal('90.00'),)] and [[Decimal(v) for v in row] for row in actual]==[list(row) for row in expected],(number,actual,expected)
-            print('PASS correlated scalar/EXISTS: NULL, empty count/defaults, composite keys, OR/NOT, duplicate outer rows',root);return
+            print('PASS correlated scalar/EXISTS: NULL, empty count/defaults, composite keys, OR/NOT, duplicate outer rows',root)
+            if args.case!='sql-continuation':return
 
-        if args.case=='scalar-subquery':
+        if args.case in ('sql-continuation','scalar-subquery'):
             scalar_queries=[
                 'SELECT id,(SELECT price FROM business.money WHERE id=1) AS value FROM business.money ORDER BY id',
                 'SELECT id,(SELECT price FROM business.money WHERE id=3) AS value FROM business.money ORDER BY id',
@@ -252,9 +280,10 @@ def main():
                 'SELECT id,(SELECT price FROM business.money) AS value FROM business.money WHERE id<0',
             ]:
                 rows,errors,_,_=client.query(sql);assert not rows and errors and 'more than one row' in errors[0]['M'],(sql,rows,errors)
-            print('PASS scalar subqueries: zero/NULL/one/many, COUNT empty, HAVING, nesting, LIMIT, two workers',root);return
+            print('PASS scalar subqueries: zero/NULL/one/many, COUNT empty, HAVING, nesting, LIMIT, two workers',root)
+            if args.case!='sql-continuation':return
 
-        if args.case=='grouping-sets':
+        if args.case in ('sql-continuation','grouping-sets'):
             grouping_queries=[
                 'SELECT price,count(*),sum(id),grouping(price) FROM business.money GROUP BY ROLLUP(price)',
                 'SELECT price,count(*),grouping(price) FROM business.money WHERE id<0 GROUP BY ROLLUP(price)',
@@ -272,7 +301,11 @@ def main():
                 expected=[tuple(None if v is None else Decimal(str(v)) if numeric[i] else str(v) for i,v in enumerate(row)) for row in expected]
                 observed=[tuple(None if v is None else Decimal(v) if numeric[i] else v for i,v in enumerate(row)) for row in actual]
                 assert Counter(observed)==Counter(expected),(sql,actual,expected)
-            print('PASS grouping sets: NULL vs subtotal, duplicates, empty totals, bit order, HAVING, AVG, window, multiple workers',root);return
+            print('PASS grouping sets: NULL vs subtotal, duplicates, empty totals, bit order, HAVING, AVG, window, multiple workers',root)
+            if args.case!='sql-continuation':return
+
+        if args.case=='sql-continuation':
+            print('PASS complete focused SQL continuation: grouping, scalar, correlation, IN and DECIMAL; original nonempty Q32/Q45/Q58/Q92',root);return
 
         rank_queries=[
             'SELECT id,label,rank() OVER (ORDER BY label NULLS FIRST) AS r FROM business.items ORDER BY id',
@@ -656,7 +689,6 @@ def main():
             'WITH RECURSIVE s AS (SELECT user_id FROM orders UNION ALL SELECT user_id FROM s) SELECT * FROM s',
             'SELECT * FROM orders a JOIN LATERAL (SELECT user_id FROM orders b WHERE b.user_id=a.user_id LIMIT 1) s ON true',
             'SELECT * FROM (SELECT row_number() OVER () AS n FROM orders) s',
-            'SELECT * FROM (SELECT user_id FROM orders WHERE user_id IN (SELECT user_id FROM orders)) s',
             'SELECT * FROM (SELECT user_id FROM orders WHERE false AND random()>0) s',
         ]:
             _,errors,_,_=client.query(sql)

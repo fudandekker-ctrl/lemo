@@ -90,7 +90,10 @@ Expression comparison_expression(const std::string &op, Expression left, Express
         else {
         const auto a = decimal_type(left->type), b = decimal_type(right->type);
         const auto scale = std::max(a.scale, b.scale);
-        DataType common{TypeKind::Decimal, std::max(a.precision-a.scale, b.precision-b.scale) + scale, scale};
+        // Match pinned DuckDB comparison binding: retain the greatest scale,
+        // cap the common width at 38 and keep checked casts (never DOUBLE).
+        // Values outside that common domain still fail explicitly at runtime.
+        DataType common{TypeKind::Decimal, std::min(38u, std::max(a.precision-a.scale, b.precision-b.scale) + scale), scale};
         type_sql(common); left = cast(left, common); right = cast(right, common);
         }
     }

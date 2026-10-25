@@ -42,6 +42,14 @@ int main() {
         check(left->nullable && left->type == DataType{}, "column type/nullability lost");
         auto comparison = comparison_expression(">=", left, integer_expression(10));
         check(comparison->nullable && comparison->type == DataType{TypeKind::Boolean}, "comparison typing failed");
+        {
+            auto a=cast_expression(decimal_expression("12.34"),{TypeKind::Decimal,38,2});
+            auto b=cast_expression(decimal_expression("12.341"),{TypeKind::Decimal,38,3});
+            auto c=comparison_expression("<",a,b);
+            check(c->children[0]->type==DataType{TypeKind::Decimal,38,3} && c->children[1]->type==c->children[0]->type,"comparison exceeded native maximum DECIMAL width");
+            auto nullable=comparison_expression("=",null_expression({TypeKind::Decimal,38,2}),b);
+            check(nullable->nullable && nullable->type==DataType{TypeKind::Boolean},"wide comparison NULL contract");
+        }
         auto test = null_test_expression(left, true);
         check(!test->nullable, "IS NOT NULL can never return NULL");
         rejects([&] { comparison_expression("=", left, bind_column(1, "src", schema, "text")); });
