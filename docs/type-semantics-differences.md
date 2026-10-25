@@ -147,3 +147,9 @@ SUM/AVG/MIN/MAX DISTINCT 接单个现有类型表达式，NULL 不作为非空�
 ROWS 按行位置裁到分区，与RANGE peer组不同；空帧COUNT为0，SUM/AVG/MIN/MAX/STDDEV_SAMP为NULL。当前行/0偏移、前后偏移及无界端点可组合，排名与聚合混用时排名不受聚合帧裁剪。非负BIGINT常量与外部整数参数受支持，NULL为22004、负数为22013；协议另拒绝越界/不用的偏移与非法端点。本批保留PG允许的同类逆向空帧和BIGINT偏移，与Spark Integer ROWS及更严格常量帧检查有差异。
 
 正FOLLOWING start 使用任务内行数归一，修复固定DuckDB极大偏移溢出回分区开头的差异；该分支输入行数超过INT64_MAX/2时明确失败，不返回未经证明结果。极大PRECEDING与FOLLOWING成功不表示已实际验证极大数据量。动态逐行偏移、RANGE值偏移、GROUPS/EXCLUDE、窗口FILTER/DISTINCT及纯排名的偏移帧仍不在本批范围。
+
+## v20 数值标量
+
+FLOOR/CEIL/CEILING/TRUNC/SIGN保留PG已选择的DOUBLE或DECIMAL重载；直接C++整数表达式的无scale整值变换保持整数值/类型，避免大整数先转DOUBLE。DECIMAL FLOOR/CEIL/SIGN为(p,0)，TRUNC为(p,min(s,max(scale,0)))，单参数scale=0、字面NULL scale返回NULL并保留源scale。DECIMAL宽度沿输入p，与Spark Ceil/Floor收缩为p-s+1及非DECIMAL输出Long的规则不同。SIGN DOUBLE的NaN返回0，±Infinity返回±1，沿PG dsign；固定DECIMAL仍不接NaN/Infinity。
+
+MOD/%仅接整数/DECIMAL，NULL严格传播；分母0报错而不是DuckDB NULL，整数%-1含最小值为0。远端错误仍沿现有XX000消息通道，未宣称与PG22012完全一致；常量折叠错误由PG本身处理。DECIMAL计算类型保留最大scale、宽度封顶38，有检查CAST可因极端共同类型而溢出，不能宣称任意精度NUMERIC一致。原始TPC-DS严格比较标准不变。动态DECIMAL TRUNC scale、DOUBLE双参数TRUNC、DOUBLE MOD和其他数学函数未开放。

@@ -1201,3 +1201,13 @@ v18 转换补充：PG 可因等值过滤省略物理 Sort，而 WindowAgg 仍保
 固定 DuckDB [window_boundaries_state.cpp](https://github.com/duckdb/duckdb/blob/v1.4.3/src/function/window/window_boundaries_state.cpp) 的 FOLLOWING start 在 signed addition 溢出时回到 partition_begin，不能把极大正偏移直接绑定后宣称结果正确。对于正 FOLLOWING start，Worker 先用任务内原生全输入 COUNT 得到 N，偏移归一为 min(offset,N)；超出 N 的偏移仍在所有分区之外，且限制 N≤INT64_MAX/2 后，所有索引加法均在有符号范围。若实际输入超过该检查范围明确报错。私有 COUNT 不进入 public schema/协议，不成为共享 Dataset、缓存或物化 CTE。主窗口继续统一排序及计算所有公开结果，最后投影剔除私有列。极值用语义已知的空帧结果验收，不把同版 DuckDB 的错误结果当 oracle。
 
 无偏移旧窗口保持原编码；v19 新边界仅准入 WindowRows。RANGE 值偏移、GROUPS/EXCLUDE、窗口 FILTER/DISTINCT、动态逐行边界及纯排名的偏移帧仍未开放。固定表达式只有经 PG 规划折叠为整数才进入本契约，不执行未知 UDF 或在 Worker 重发 SQL。
+
+### 数值标量 v20
+
+固定 Spark [mathExpressions.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/mathExpressions.scala) 提供 Ceil/Floor/Signum 及数值类型分析参照；本批沿现有 ScalarContract 增加 FLOOR、CEIL/CEILING、TRUNC、SIGN、MOD 与 `%` 入口。PG 继续解析重载和权限，adapter 保留 owned 数值语义，master 在新片段递归提升到v20，Worker绑定固定DuckDB原生表达式。FLOOR/CEIL/TRUNC直接接整数时保持身份，不经DuckDB默认整数→DOUBLE floor/ceil而损失大整数；PG若已选择DOUBLE重载则保留该显式转换。DECIMAL返回精度保持输入p，FLOOR/CEIL/SIGN scale=0，TRUNC scale按固定整数截断，公开结果OID/typmod在Describe前确定。
+
+固定PG17.4 int8mod/numeric_mod 与 [DuckDB v1.4.3 numeric.cpp](https://github.com/duckdb/duckdb/blob/v1.4.3/extension/core_functions/scalar/math/numeric.cpp)、numeric_binary_operators.hpp/operator/arithmetic.cpp 的核对要求显式适配：MOD严格NULL传播，分母0抛错，整数分母-1返回0（含最小整数）；其余为带被除数符号的余数。不能照搬DuckDB的除零NULL或最小整数%-1异常。Worker使用带类型的原生CASE保护错误/特殊分支；MOD属于需要发布前验收的表达式，聚合FILTER等外层CASE必须仍可阻止未选中参数求值。
+
+TRUNC的DECIMAL第二参数须为固定INT32常量或字面NULL，以保持公共固定schema；固定表达式若未折叠不假装是常量。动态DECIMAL scale、DOUBLE双参数TRUNC、DOUBLE MOD和NUMERIC特殊值未由此开放。DECIMAL MOD沿现有公共数值公共类型，保留最大scale且宽度≤38；对无法表示的共同计算类型有检查转换而报错，不丢小数。不是任意精度PG NUMERIC或完整Spark数学兼容，SQRT/LOG/EXP/POWER、三角及日期函数继续按能力矩阵分批补齐。
+
+DECIMAL TRUNC scale 的字面NULL与参数占位必须区分：分析期owned_expr把外部Param表示为类型化NULL，不能据此接受动态scale。PG导出前仅接受可核对为Const的整数/NULL scale，列、Param及未折叠表达式拒绝，以免缓存Describe按NULL占位保留源scale，而绑定后又按实际参数改变scale。该限制有行参数和PREPARE反例；后续动态scale实现必须先给出固定返回schema与精确执行契约。

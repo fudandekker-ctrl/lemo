@@ -248,3 +248,7 @@ v16 增加 UPPER、LENGTH/CHAR_LENGTH、OCTET_LENGTH、BTRIM/LTRIM/RTRIM、REPLA
 ### LocalPlan v19 ROWS 边界
 
 v19 每节点在 rankings 后、sort/limit 前追加 `rows_frame <present> [<start> <end> <start_offset> <end_offset>]`。边界枚举0..4依次为 UnboundedPreceding/Preceding/CurrentRow/Following/UnboundedFollowing；偏移为0..INT64_MAX。未使用偏移必须0，start不可UnboundedFollowing、end不可UnboundedPreceding，跨边界类别逆序拒绝，同类偏移可形成空帧。只有 WindowRows 可携带，旧版本拒绝。未携带的旧 WindowRows 仍为无偏移累计帧。已有节点枚举/schema/Task封装不变，持久片段保留v19。
+
+### LocalPlan v20 数值标量
+
+新增FLOOR/CEIL/CEILING/TRUNC/SIGN/MOD标量白名单，`%`在adapter转为MOD；已有Scalar字段布局不变，v19及以前拒绝这些ScalarContract，master新片段保留最低版本20。NULL性由参数传播；结果类型由共享推导校验。TRUNC DECIMAL固定scale、MOD整数/DECIMAL计算参数的显式CAST与结果schema均须一致；错误类型/参数数量/隐式计算参数拒绝。已有v19 ROWS与v18排名布局继续保留。

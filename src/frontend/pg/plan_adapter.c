@@ -211,6 +211,9 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
             }
             out->kind=CSPARK_PG_SCALAR;out->value=!strcmp(name,"~~")?"like":"not_like";children(out,args,owner,context,depth);return out;
         }
+        if(name && !strcmp(name,"%") && get_func_namespace(o->opfuncid)==PG_CATALOG_NAMESPACE && func_strict(o->opfuncid)){
+            out->kind=CSPARK_PG_SCALAR;out->value="mod";children(out,o->args,owner,context,depth);return out;
+        }
         if(get_func_namespace(o->opfuncid)!=PG_CATALOG_NAMESPACE || !func_strict(o->opfuncid) || !name ||
             (strcmp(name,"=") && strcmp(name,"<>") && strcmp(name,"<") && strcmp(name,">") && strcmp(name,"<=") && strcmp(name,">=") && strcmp(name,"+") && strcmp(name,"-") && strcmp(name,"*") && strcmp(name,"/")))cspark_pg_unsupported("unsupported comparison operator");
         out->kind=(!strcmp(name,"+") || !strcmp(name,"-") || !strcmp(name,"*") || !strcmp(name,"/"))?CSPARK_PG_ARITHMETIC:CSPARK_PG_COMPARE;out->value=name;children(out,o->args,owner,context,depth);
@@ -225,8 +228,16 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         FuncExpr *f=(FuncExpr *)node;
         char *name=get_func_name(f->funcid);
         if(name && get_func_namespace(f->funcid)==PG_CATALOG_NAMESPACE && f->funcformat==COERCE_EXPLICIT_CALL &&
-            (!strcmp(name,"abs") || !strcmp(name,"substring") || !strcmp(name,"concat") || !strcmp(name,"lower") || !strcmp(name,"round") || !strcmp(name,"upper") || !strcmp(name,"length") || !strcmp(name,"char_length") || !strcmp(name,"octet_length") || !strcmp(name,"btrim") || !strcmp(name,"ltrim") || !strcmp(name,"rtrim") || !strcmp(name,"replace") || !strcmp(name,"strpos") || !strcmp(name,"reverse") || !strcmp(name,"left") || !strcmp(name,"right"))){
+            (!strcmp(name,"abs") || !strcmp(name,"substring") || !strcmp(name,"concat") || !strcmp(name,"lower") || !strcmp(name,"round") || !strcmp(name,"upper") || !strcmp(name,"length") || !strcmp(name,"char_length") || !strcmp(name,"octet_length") || !strcmp(name,"btrim") || !strcmp(name,"ltrim") || !strcmp(name,"rtrim") || !strcmp(name,"replace") || !strcmp(name,"strpos") || !strcmp(name,"reverse") || !strcmp(name,"left") || !strcmp(name,"right") || !strcmp(name,"floor") || !strcmp(name,"ceil") || !strcmp(name,"ceiling") || !strcmp(name,"trunc") || !strcmp(name,"sign") || !strcmp(name,"mod"))){
             if((!strcmp(name,"lower") || !strcmp(name,"upper")) && !lc_ctype_is_c(f->inputcollid))cspark_pg_unsupported("LOWER requires C character classification");
+            if(!strcmp(name,"trunc") && f->funcresulttype==NUMERICOID && list_length(f->args)==2){
+                Node *scale=lsecond(f->args);
+                while(IsA(scale,RelabelType) || (IsA(scale,FuncExpr) && ((FuncExpr *)scale)->funcformat!=COERCE_EXPLICIT_CALL && list_length(((FuncExpr *)scale)->args)==1))
+                    scale=IsA(scale,RelabelType)?(Node *)((RelabelType *)scale)->arg:linitial(((FuncExpr *)scale)->args);
+                /* A validating Param is represented as NULL by owned_expr;
+                 * never mistake that placeholder for a fixed NULL scale. */
+                if(!IsA(scale,Const))cspark_pg_unsupported("DECIMAL TRUNC scale requires a fixed integer literal or NULL");
+            }
             if(f->funcvariadic)cspark_pg_unsupported("variadic array function unsupported");
             List *args=NIL;ListCell *cell;
             foreach(cell,f->args){Node *arg=lfirst(cell);

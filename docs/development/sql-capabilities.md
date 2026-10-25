@@ -16,7 +16,7 @@
 | 四则、CAST、CASE/COALESCE、ABS/ROUND | expressions/arithmetic.scala、conditionalExpressions.scala | 已有白名单与有检查转换；浮点 ROUND 保留 PG ties-even | local_plan、typed_execution、resident 数值专项 |
 | 大小写、长度、裁剪、替换、查找、反转、左右截取 | expressions/stringExpressions.scala | 本批 LocalPlan v16；12 个新增函数已通过本批聚焦/真实 resident 验证 | worker_local_plan、resident text-functions；组合 GROUP/DISTINCT/COUNT/SUM/SORT/JOIN |
 | 正则、填充、分割、连接数组、格式化 | expressions/regexpExpressions.scala、stringExpressions.scala | 尚未开放 | 先核对 PG/Spark/DuckDB Unicode、正则语法及 NULL 差异 |
-| 数学/日期提取、时间戳运算 | expressions/mathExpressions.scala、datetimeExpressions.scala | 白名单外拒绝；DATE 按天运算已有 | 分域补齐、溢出/时区/非有限值测试 |
+| 数学/日期提取、时间戳运算 | expressions/mathExpressions.scala、datetimeExpressions.scala | 白名单外拒绝；DATE 按天运算已有 | v20 FLOOR/CEIL/CEILING/TRUNC/SIGN/MOD与%[聚焦与resident通过](../work-items/architecture-evolution.md#numeric-functions-v20)；其他数学/日期分域补齐，保留溢出/时区/非有限值反例 |
 | SUM/COUNT/MIN/MAX/AVG/STDDEV_SAMP | expressions/aggregate/ | 已接 partial/merge 或完整组；精度和空组有既定契约 | typed_execution、resident；继续多表达式组合 |
 | COUNT DISTINCT 单表达式 | expressions/aggregate/Count.scala、optimizer/RewriteDistinctAggregates.scala | 完整组原生 distinct | v17 已接 SUM/AVG/MIN/MAX DISTINCT 与多个单参数 distinct 域；[本批聚焦及resident通过](../work-items/architecture-evolution.md#distinct-aggregates-v17)；多列 COUNT、统计 distinct 域待补；聚合 FILTER 已通过[本批验收](../work-items/architecture-evolution.md#aggregate-filter-case) |
 | GROUP BY/ROLLUP/CUBE/GROUPING SETS/GROUPING | analysis/Analyzer.scala (ResolveGroupingAnalytics)、expressions/grouping.scala | v12 显式分组集，完整输入 Gather | 分组空输入、重复集、真实 NULL 与合成 NULL 已有专项；后续分布优化需证明 |
@@ -36,7 +36,7 @@
 1. 文本函数 v16：schema/版本/错误及真实 resident 组合验证已完成，见[交付记录](../work-items/architecture-evolution.md#text-functions-v16)。
 2. 聚合增量：v17 单参数 SUM/AVG/MIN/MAX DISTINCT 已通过聚焦6/6与resident组合专项；现有聚合 FILTER 也已闭环；distinct 多参数与统计去重域继续核对 Spark 改写，不以 DuckDB 能算替代 master 契约。
 3. 窗口组合及偏移帧：v18 同spec混合排名与聚合已闭环；v19 ROWS显式边界已闭环；先明确排序、peer、边界、NULL、空帧与完整输入要求，再推进。
-4. 逐类型补齐与常用数学/日期函数：每个类型覆盖全链路；不批量放行未知函数。
+4. 逐类型补齐与常用数学/日期函数：v20六个数值函数与%已闭环；每个类型覆盖全链路；不批量放行未知函数。
 5. 分布 Sort/TopN、多键 Join 与属性满足：必须有分区/排序正确性证明，保持 Dataset/RDD/AQE 职责。
 6. UDF：先交付固定源码与 cspark 最小契约设计，再沿已有表达式及执行通路实现；如需改变架构职责、语义或调度，先讨论。
 

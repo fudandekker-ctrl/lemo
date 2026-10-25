@@ -399,6 +399,27 @@ int main() {
             for(const auto &name:{"length","upper","reverse","btrim"}){rejected=false;try{scalar_expression(name,{integer_expression(1)});}catch(const std::exception &){rejected=true;}require(rejected,"text function accepted numeric argument");}
         }
 
+        {
+            const auto source=directory/"math-functions.parquet",output=directory/"math-results.parquet";
+            executor.query("COPY (SELECT i::BIGINT i,d::DECIMAL(38,2) d,f::DOUBLE f FROM (VALUES (9223372036854775807,12.34,1.5::DOUBLE),(-9223372036854775808,-12.34,-2.5),(9007199254740993,0.01,'NaN'),(0,NULL,'Infinity'),(NULL,NULL,NULL),(9223372036854775807,12.34,1.5)) t(i,d,f)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+            Schema schema{{1,"i",{},true},{2,"d",{TypeKind::Decimal,38,2},true},{3,"f",{TypeKind::Double},true}};
+            LocalPlan plan;plan.version=20;plan.inputs={{0,schema}};LocalPlanNode input;input.id=1;input.schema=schema;
+            LocalPlanNode project;project.id=2;project.kind=LocalNodeKind::Project;project.children={1};std::vector<std::string> expected;
+            auto add=[&](const std::string &name,std::vector<Expression> args,const std::string &oracle){auto value=scalar_expression(name,std::move(args));project.expressions.push_back(value);project.schema.push_back({static_cast<uint32_t>(project.schema.size()+1),"v"+std::to_string(project.schema.size()),value->type,value->nullable});expected.push_back(oracle);};
+            auto i=column(0,schema[0]),d=column(0,schema[1]),f=column(0,schema[2]);
+            for(auto name:{"floor","ceil","ceiling","trunc"}){add(name,{i},"i");add(name,{d},std::string(name)+"(d)");add(name,{f},std::string(name)+"(f)");}
+            add("sign",{i},"CAST(sign(i) AS BIGINT)");add("sign",{d},"CAST(sign(d) AS DECIMAL(38,0))");add("sign",{f},"CAST(sign(f) AS DOUBLE)");
+            add("trunc",{d,integer_expression(-1)},"trunc(d,-1)");add("trunc",{d,integer_expression(1)},"trunc(d,1)");
+            add("trunc",{d,null_expression({TypeKind::Integer})},"CAST(NULL AS DECIMAL(38,2))");
+            add("mod",{i,integer_expression(-1)},"CASE WHEN i IS NULL THEN NULL ELSE 0::BIGINT END");add("mod",{i,integer_expression(3)},"i%3");
+            add("mod",{d,cast_expression(integer_expression(2),{TypeKind::Decimal,38,2})},"d%2::DECIMAL(38,2)");
+            plan.nodes={input,project};plan.outputs={{0,2,true}};plan=decode_local_plan(encode_local_plan(plan));
+            auto old=plan;old.version=19;bool rejected=false;try{validate_local_plan(old);}catch(const std::exception &){rejected=true;}require(rejected,"math scalars accepted by old version");
+            ParquetOutputWriter writer(executor,project.schema,{output});executor.query(bind_local_output(plan,{{0,{source.string()},false}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+            std::string oracle="SELECT ";for(size_t j=0;j<expected.size();++j){if(j)oracle+=",";oracle+=expected[j];}oracle+=" FROM read_parquet("+sql_string(source.string())+")";
+            const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+            require(executor.query("SELECT * FROM (("+actual+") EXCEPT ALL ("+oracle+")) UNION ALL SELECT * FROM (("+oracle+") EXCEPT ALL ("+actual+"))").rows==0,"math exact integers/DECIMAL/nonfinite/NULL/duplicate mismatch");
+        }
         const std::vector<std::pair<std::string,bool>> timing_replies{
             {"CSPARK_WORKER_TIMINGS 5 1 10 2 8 0 30 0 0 1 0 0 0 0",true},
             {"CSPARK_WORKER_TIMINGS 4 1 10 2 8 0 30 0 0 1 0 0 0 0",false},

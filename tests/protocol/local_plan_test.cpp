@@ -90,7 +90,7 @@ int main() {
         bool rejected = false;
         try { decode_local_plan(encoded + "trailing"); } catch (const std::exception &) { rejected = true; }
         require(rejected, "trailing wire data accepted");
-        auto version = encoded; version.replace(version.find(" 1"), 2, " 20"); rejected = false;
+        auto version = encoded; version.replace(version.find(" 1"), 2, " 21"); rejected = false;
         try { decode_local_plan(version); } catch (const std::exception &) { rejected = true; }
         require(rejected, "future wire version accepted");
         {
@@ -297,6 +297,17 @@ int main() {
             rows.nodes.back().rows_frame=LocalRowsFrame{LocalWindowBoundary::Following,LocalWindowBoundary::Following,2,1};validate_local_plan(rows);
             rows.nodes.back().rows_frame=LocalRowsFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::CurrentRow,INT64_MAX,0};validate_local_plan(rows);
 
+        }
+        {
+            auto decimal=cast_expression(integer_expression(12),{TypeKind::Decimal,18,2});
+            for(auto name:{"floor","ceil","ceiling","trunc","sign"}){
+                auto value=scalar_expression(name,{decimal});require(value->type==DataType{TypeKind::Decimal,18,0},"numeric scalar DECIMAL result");validate_local_expression(value,{});
+                bool rejected=false;try{scalar_expression(name,{null_expression({TypeKind::Varchar})});}catch(const std::exception &){rejected=true;}require(rejected,"numeric scalar accepted text");
+            }
+            auto value=scalar_expression("mod",{integer_expression(INT64_MIN),integer_expression(-1)});require(expression_requires_acceptance(value),"MOD did not require acceptance");
+            require(scalar_expression("trunc",{decimal,integer_expression(1)})->type==DataType{TypeKind::Decimal,18,1},"TRUNC fixed scale");
+            require(scalar_expression("trunc",{decimal,null_expression({TypeKind::Integer})})->nullable,"TRUNC NULL scale not nullable");
+            bool rejected=false;try{scalar_expression("mod",{cast_expression(integer_expression(1),{TypeKind::Double}),integer_expression(1)});}catch(const std::exception &){rejected=true;}require(rejected,"MOD accepted DOUBLE");
         }
         std::cout << "PASS typed multi-input/output graph, schema, fields, cycles, arity, versioned wire\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }

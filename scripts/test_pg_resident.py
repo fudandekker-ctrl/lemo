@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -373,6 +373,52 @@ def main():
         if args.case=='sql-continuation':
             print('PASS complete focused SQL continuation: grouping, scalar, correlation, IN and DECIMAL; original nonempty Q32/Q45/Q58/Q92',root);return
 
+        if args.case=='numeric-functions':
+            math_queries=[
+                'SELECT id,floor(price) AS f,ceil(price) AS c,ceiling(price) AS ce,trunc(price) AS t,trunc(price,1) AS p,trunc(price,-1) AS n,sign(price) AS s,mod(price,0.5) AS m FROM business.money ORDER BY id',
+                'SELECT id,floor(wide) AS f,ceil(wide) AS c,trunc(wide,-1) AS t,sign(wide) AS s,mod(wide,CAST(2 AS DECIMAL(38,0))) AS m FROM business.money ORDER BY id',
+                'SELECT id,sign(fraction) AS s,floor(fraction) AS f,ceil(fraction) AS c,trunc(fraction,37) AS t FROM business.money ORDER BY id',
+                'SELECT value,floor(value) AS f,ceil(value) AS c,trunc(value) AS t,sign(value) AS s FROM business.floating ORDER BY value NULLS FIRST',
+                'SELECT id,mod(id,3) AS m,id%3 AS op,mod(amount,CAST(-3 AS BIGINT)) AS b FROM business.items ORDER BY id',
+                'SELECT mod(id,3) AS k,count(*) AS n,count(DISTINCT floor(id/2)) AS d,sum(ceil(id/2)) AS s FROM business.items GROUP BY mod(id,3) ORDER BY k',
+                'SELECT a.id AS a,b.id AS b FROM business.items a JOIN business.items b ON mod(a.id,3)=mod(b.id,3) ORDER BY a.id,b.id LIMIT 10',
+                'SELECT id,trunc(price,NULL::INTEGER) AS n,trunc(price,(-2147483648)::INTEGER) AS tiny,trunc(price,2147483647) AS huge FROM business.money ORDER BY id',
+                'SELECT sum(mod(id,0)) FILTER(WHERE id<0) AS s FROM business.items',
+                'SELECT id,mod(CASE WHEN id=0 THEN NULL ELSE id END,0) AS n FROM business.items WHERE id=0',
+                'SELECT id,sum(floor(price)) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS s FROM business.money ORDER BY id',
+            ]
+            for sql in math_queries:
+                expected=db.execute(sql.replace('business.money','money').replace('business.items',"read_parquet("+literal(typed)+")").replace('business.floating','floating')).fetchall();actual=query(sql)
+                assert len(actual)==len(expected),(sql,actual,expected)
+                for observed,wanted in zip(actual,expected):
+                    for value,reference in zip(observed,wanted):
+                        if reference is None:assert value is None,(sql,value,reference)
+                        elif isinstance(reference,(int,float,Decimal)):assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
+                        else:assert value==str(reference),(sql,value,reference)
+            minimum='SELECT MOD(CASE WHEN id=0 THEN (-9223372036854775808)::BIGINT ELSE CAST(id AS BIGINT) END,-1) AS m FROM business.items'
+            assert query(minimum)==[['0'] for _ in range(23)]
+            zero_errors=[]
+            for offending in (0,22):
+                rows,errors,_,_=client.query('SELECT mod(id,CASE WHEN id='+str(offending)+' THEN 0 ELSE 1 END) AS m FROM business.items')
+                assert not rows and errors and 'division by zero' in errors[0]['M'],(rows,errors)
+                zero_errors.append({'offending_id':offending,'rows':len(rows),'sqlstate':errors[0]['C']})
+            rows,errors,desc,_=client.query('SELECT floor(price) AS f,trunc(price,1) AS t,sign(price) AS s FROM business.money LIMIT 1')
+            assert not errors,errors
+            offset=2;fields=[]
+            for _ in range(struct.unpack_from('!H',desc)[0]):
+                offset=desc.index(b'\0',offset)+1;fields.append((struct.unpack_from('!I',desc,offset+6)[0],struct.unpack_from('!i',desc,offset+12)[0]));offset+=18
+            assert fields==[(1700,(18<<16)+4),(1700,(18<<16)+1+4),(1700,(18<<16)+4)],fields
+            rows,errors,desc,_=client.query('SELECT mod(id,3) AS i,mod(amount,3::BIGINT) AS b FROM business.items LIMIT 1')
+            assert not errors,errors
+            offset=2;types=[]
+            for _ in range(struct.unpack_from('!H',desc)[0]):
+                offset=desc.index(b'\0',offset)+1;types.append(struct.unpack_from('!I',desc,offset+6)[0]);offset+=18
+            assert types==[23,20],types
+            failed('SELECT TRUNC(price,CAST(id AS INTEGER)) FROM business.money','0A000')
+            failed('PREPARE variable_decimal_trunc(integer) AS SELECT TRUNC(price,$1) FROM business.money','0A000')
+            (root/'numeric-functions-acceptance.json').write_text(json.dumps({'queries':math_queries,'min_integer_query':minimum,'zero_errors':zero_errors,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
+            print('PASS numeric functions, DECIMAL extremes/Describe, NULL/errors, GROUP/DISTINCT/SUM/Join/window combinations',flush=True)
+            return
         if args.case=='rows-frame':
             frames=['1 PRECEDING AND CURRENT ROW','2 PRECEDING AND 1 FOLLOWING','CURRENT ROW AND UNBOUNDED FOLLOWING','UNBOUNDED PRECEDING AND 2 FOLLOWING','2 FOLLOWING AND 4 FOLLOWING','1 PRECEDING AND 2 PRECEDING','2 FOLLOWING AND 1 FOLLOWING','0 PRECEDING AND 0 FOLLOWING','9223372036854775807 PRECEDING AND CURRENT ROW']
             row_queries=[]

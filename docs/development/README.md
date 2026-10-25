@@ -112,3 +112,5 @@ LocalPlan v17 单参数 SUM/AVG/MIN/MAX DISTINCT 已完成，聚焦6/6（46.98�
 LocalPlan v18 同spec混合排名与聚合窗口已完成，最终聚焦7/7（57.53秒）、真实resident含并列ROWS顺序一致性和排名后置条件专项通过，见[交付记录](../work-items/architecture-evolution.md#mixed-window-v18)。沿原Gather/native Window，偏移帧、窗口FILTER/DISTINCT及一般排序满足仍待补。
 
 LocalPlan v19 ROWS显式移动帧已完成，最终聚焦7/7（46.21秒）与窗口合并resident专项通过，含BIGINT极值、预编译参数和空帧；见[记录](../work-items/architecture-evolution.md#rows-frame-v19)。RANGE值偏移、纯排名偏移、GROUPS/EXCLUDE、窗口FILTER/DISTINCT仍拒绝。私有COUNT只用于任务内FOLLOWING溢出归一，不开放共享计算。
+
+LocalPlan v20 常用数值标量已完成：FLOOR、CEIL/CEILING、TRUNC、SIGN、MOD及%，聚焦7/7（55.61秒），最后PG动态scale门禁的frontend复测1/1（5.91秒），最终resident组合/Describe/错误零交付通过；见[记录](../work-items/architecture-evolution.md#numeric-functions-v20)。动态DECIMAL TRUNC scale及其他数学/新类型仍在矩阵中。

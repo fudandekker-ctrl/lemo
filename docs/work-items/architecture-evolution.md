@@ -528,3 +528,16 @@ resident 新 `--case rank-window` 开发通过，含 13 条合成 SQL、原始 Q
 最终合并resident专项 `runs/pg-resident-b8eerdrw/rows-frame-acceptance.json`，单机双Worker、3分区：14条移动帧组合，非空/NULL/空输入、DECIMAL/日期/文本值、多个spec/后置过滤/LIMIT、排名混合；INT64_MAX PRECEDING与FOLLOWING空帧、0/逆向同类空帧；同一预编译语句3组合法绑定、负数/NULL两组错误绑定。合并复测既有纯排名/累计ROWS与RANGE/完整分区/统计窗口，以及原始非空Q12/Q49/Q63与原始Q51；setup原始非空Q19/Q96也通过。未做超大行数压力、物理多机、混合版本及新崩溃恢复验证。
 
 未运行重型全仓或原始99条，不更新前序默认78/99、延长Q88累计79的原始验收数字。类型、数学/日期函数、RANGE值偏移、一般多参数DISTINCT及UDF等后续缺口仍见能力矩阵。
+
+<a id="numeric-functions-v20"></a>
+### 常用数值标量 v20
+
+基线 `31c6030` 后续：FLOOR、CEIL/CEILING、TRUNC、SIGN、MOD六个函数入口与`%`，沿ScalarContract推导、版本门禁、master片段提升和Worker原生绑定。DECIMAL结果固定precision/scale并在Describe前生效；直接C++整数整值变换不经DOUBLE，避免MAX/MIN或2^53以上值丢精度。MOD严格NULL、除零报错、整数最小值%-1=0；外层聚合FILTER仍能短路不应计算的错误参数。没有改来源类型、SQL标准比较、调度或共享计算。
+
+聚焦 **7/7（55.61秒）**：worker_local_plan、pg_adapter、typed_execution、bound_plan、frontend、task_protocol、local_plan。新增Worker精确大整数/DECIMAL、NaN/Infinity、NULL/重复袋、旧版拒绝与往返；协议错误类型、固定scale及MOD发布前验收标记检查。最后仅PG模块增加DECIMAL TRUNC动态scale门禁后，受影响frontend复测 **1/1（5.91秒）**；其余6项未变制品证据复用。
+
+最终真实resident `runs/pg-resident-jt9pgp40/numeric-functions-acceptance.json`：单机双Worker、3分区，11条组合含DECIMAL(38)极值/微小值、INT32极端scale/字面NULL、DOUBLE、正负余数、GROUP/count distinct/SUM/Join/移动窗口及FILTER短路；Describe核对DECIMAL typmod与MOD INTEGER/BIGINT OID。另验证最小BIGINT%-1全0，首/尾数据分别除零，均XX000报错且交付行数0；原始非空Q19/Q96通过。远端错误SQLSTATE仍不是PG22012，未声称完全一致。
+
+核对预编译发现的新边界：分析期Param被owned_expr替为类型化NULL，不能把它当成固定NULL scale，否则Describe与执行精度可能分歧。已在PG导出前区分Const，动态行scale与PREPARE参数scale均明确0A000拒绝，字面NULL仍通过。动态DECIMAL scale、DOUBLE双参数TRUNC/DOUBLE MOD、其他数学及新类型继续待补。
+
+未跑重型全仓/原始99条、物理多机或混合版本。不更新原始默认78/99、Q88延长累计79的历史验收数字；相关类型差异、固定源码与后续清单见标准设计和能力矩阵。

@@ -253,6 +253,9 @@ namespace cspark {
 ScalarContract scalar_contract(const std::string &name) {
     static const ScalarContract contracts[]{
         {"abs","abs",1,1,ScalarFamily::Absolute,true,8}, {"lower","translate",1,1,ScalarFamily::TextCase,false}, {"round","round",1,2,ScalarFamily::Round,true},
+        {"floor","floor",1,1,ScalarFamily::NumericIntegral,false,20}, {"ceil","ceil",1,1,ScalarFamily::NumericIntegral,false,20},
+        {"ceiling","ceil",1,1,ScalarFamily::NumericIntegral,false,20}, {"trunc","trunc",1,2,ScalarFamily::Truncate,true,20},
+        {"sign","sign",1,1,ScalarFamily::NumericSign,false,20}, {"mod","%",2,2,ScalarFamily::Modulo,true,20},
         {"upper","translate",1,1,ScalarFamily::TextCase,false,16},
         {"length","length",1,1,ScalarFamily::TextMeasure,true,16},
         {"char_length","length",1,1,ScalarFamily::TextMeasure,true,16},
@@ -282,13 +285,20 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
         for(auto &arg:args)arg=cast_expression(arg,common);
     }else if(contract.family==ScalarFamily::Absolute){
         require(numeric(args[0]->type),"ABS requires numeric input");result=args[0]->type;
-    }else if(contract.family==ScalarFamily::Round){
-        require(numeric(args[0]->type),"ROUND requires numeric input");result=args[0]->type;
+    }else if(contract.family==ScalarFamily::NumericIntegral || contract.family==ScalarFamily::NumericSign){
+        require(numeric(args[0]->type),"numeric scalar requires numeric input");result=args[0]->type;
+        if(result.kind==TypeKind::Decimal)result.scale=0;
+    }else if(contract.family==ScalarFamily::Modulo){
+        for(const auto &arg:args)require(numeric(arg->type) && arg->type.kind!=TypeKind::Double,"MOD requires integer or DECIMAL");
+        result=common_numeric_type(args[0]->type,args[1]->type);for(auto &arg:args)arg=cast_expression(arg,result);
+    }else if(contract.family==ScalarFamily::Round || contract.family==ScalarFamily::Truncate){
+        require(numeric(args[0]->type),"ROUND/TRUNC requires numeric input");result=args[0]->type;
+        require(contract.family!=ScalarFamily::Truncate || args.size()==1 || result.kind!=TypeKind::Double,"two-argument TRUNC requires integer or DECIMAL");
         if(args.size()==2){require(args[1]->type.kind==TypeKind::Integer || args[1]->type.kind==TypeKind::BigInt,"ROUND scale requires integer");args[1]=cast_expression(args[1],{TypeKind::Integer});}
         if(result.kind==TypeKind::Decimal){
             int64_t scale=0;
             if(args.size()==2){auto precision=args[1];while(precision->kind==ExpressionKind::Cast)precision=precision->children[0];
-                require(precision->kind==ExpressionKind::Integer,"DECIMAL ROUND scale must be a non-NULL integer literal");scale=precision->integer;
+                require(precision->kind==ExpressionKind::Integer || (contract.family==ScalarFamily::Truncate && precision->kind==ExpressionKind::Null),"DECIMAL ROUND/TRUNC scale must be a fixed integer literal");scale=precision->kind==ExpressionKind::Null?result.scale:precision->integer;
                 require(scale>=INT32_MIN && scale<=INT32_MAX,"ROUND scale out of INTEGER range");}
             result.scale=static_cast<uint32_t>(std::min<int64_t>(result.scale,std::max<int64_t>(0,scale)));
         }
