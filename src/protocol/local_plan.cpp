@@ -121,6 +121,7 @@ OperatorContract operator_contract(LocalNodeKind kind) {
     case LocalNodeKind::Filter:return {"filter",1,1,OperatorScope::Partition};
     case LocalNodeKind::Project:return {"project",1,1,OperatorScope::Partition};
     case LocalNodeKind::Aggregate:return {"aggregate",1,1,OperatorScope::Keyed};
+    case LocalNodeKind::NestedLoopJoin:return {"nested_loop_join",2,2,OperatorScope::Keyed};
     case LocalNodeKind::InnerJoin:return {"inner_join",2,2,OperatorScope::Keyed};
     case LocalNodeKind::UnionAll:return {"union_all",2,10000,OperatorScope::Partition};
     case LocalNodeKind::Sort:return {"sort",1,1,OperatorScope::Global};
@@ -140,7 +141,7 @@ std::optional<std::pair<Expression,Expression>> equi_join_keys(const Expression 
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 3, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 4, "unsupported version");
     require(!plan.inputs.empty() && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -162,6 +163,7 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
         std::vector<const Schema *> inputs;
         for (auto child : node.children) { visit(child, depth + 1); inputs.push_back(&nodes.at(child)->schema); }
         const auto contract=operator_contract(node.kind);
+        require(node.kind!=LocalNodeKind::NestedLoopJoin || plan.version>=4,"nested loop Join requires v4");
         require(inputs.size()>=contract.min_children && inputs.size()<=contract.max_children,"operator child arity");
         require(node.kind==LocalNodeKind::Sort || node.sort_keys.empty(),"sort keys on other operator");
         require(node.kind==LocalNodeKind::Limit || (!node.limit && !node.offset),"limit on other operator");
@@ -188,9 +190,9 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
                 break;
             case LocalNodeKind::Filter:
                 require(inputs.size() == 1 && node.predicate && node.schema == *inputs[0] && node.expressions.empty(), "filter contract"); break;
-            case LocalNodeKind::Project: case LocalNodeKind::InnerJoin:
+            case LocalNodeKind::Project: case LocalNodeKind::InnerJoin: case LocalNodeKind::NestedLoopJoin:
                 require(inputs.size() == (node.kind == LocalNodeKind::Project ? 1 : 2) &&
-                    bool(node.predicate) == (node.kind == LocalNodeKind::InnerJoin) &&
+                    (node.kind==LocalNodeKind::NestedLoopJoin || bool(node.predicate) == (node.kind == LocalNodeKind::InnerJoin)) &&
                     node.schema.size() == node.expressions.size(), "project/join contract");
                 for (size_t i = 0; i < node.schema.size(); ++i) output_expression(node.schema[i], node.expressions[i]);
                 break;
@@ -205,12 +207,13 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
                 for (size_t i = 0; i < node.aggregates.size(); ++i) {
                     const auto &a = node.aggregates[i]; const auto &field = node.schema[node.expressions.size() + i];
                     require(bool(a.argument) == (a.kind != LocalAggregateKind::CountStar), "aggregate argument arity");
+                    require(a.kind!=LocalAggregateKind::Average || plan.version>=4,"AVG requires v4");
                     require((!a.distinct && a.kind!=LocalAggregateKind::StddevSamp) || plan.version>=3,"aggregate requires v3");
                     require(!a.distinct || a.kind==LocalAggregateKind::Count,"DISTINCT is supported only for COUNT(expression)");
                     if (a.argument) expression(*a.argument, inputs);
                     if (a.kind == LocalAggregateKind::Count || a.kind == LocalAggregateKind::CountStar)
                         require(field.type == DataType{} && !field.nullable, "COUNT result schema");
-                    else if (a.kind == LocalAggregateKind::StddevSamp)
+                    else if (a.kind == LocalAggregateKind::StddevSamp || a.kind == LocalAggregateKind::Average)
                         require(numeric((*a.argument)->type) && field.type==DataType{TypeKind::Double} && field.nullable,"STDDEV_SAMP result schema");
                     else if (a.kind == LocalAggregateKind::Sum)
                         require(field.type == sum_type((*a.argument)->type) && field.nullable, "SUM result schema");
@@ -233,12 +236,25 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
     require(required_output && order.size() == nodes.size() && used_ports.size() == ports.size(), "unused node/port or no required output");
     return order;
 }
+std::vector<uint32_t> local_input_ports(const LocalPlan &plan, uint32_t root) {
+    std::map<uint32_t,const LocalPlanNode *> nodes;
+    for(const auto &node:plan.nodes)nodes.emplace(node.id,&node);
+    std::set<uint32_t> seen,ports;
+    std::function<void(uint32_t)> visit=[&](uint32_t id){
+        if(!seen.insert(id).second)return;
+        require(nodes.count(id),"missing input traversal node");
+        const auto &node=*nodes.at(id);
+        if(node.kind==LocalNodeKind::Input)ports.insert(node.input_port);
+        else for(auto child:node.children)visit(child);
+    };
+    visit(root);return {ports.begin(),ports.end()};
+}
 bool supports_partial_merge(const LocalAggregate &aggregate) {
     if(aggregate.distinct)return false;
     switch(aggregate.kind){
     case LocalAggregateKind::Sum:case LocalAggregateKind::Count:case LocalAggregateKind::CountStar:
     case LocalAggregateKind::Min:case LocalAggregateKind::Max:return true;
-    case LocalAggregateKind::StddevSamp:return false;
+    case LocalAggregateKind::StddevSamp:case LocalAggregateKind::Average:return false;
     }
     throw std::invalid_argument("unknown aggregate capability");
 }

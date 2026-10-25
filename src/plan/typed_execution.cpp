@@ -194,6 +194,16 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
         for (const auto &task : stage.tasks) {
             require(task.legacy.empty() && tasks.emplace(std::make_pair(stage.id,task.id), &task).second, "legacy task fields/duplicate task");
             validate_task_spec(plan_task_spec(plan,stage,task,{"validate",stage.id,task.id,0},"/validate"));
+            const auto &computation=task.local_plan?*task.local_plan:*stage.local_plan;
+            for(const auto &node:computation.nodes)if(node.kind==LocalNodeKind::NestedLoopJoin){
+                auto kind=[&](uint32_t port){
+                    auto input=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==port;});
+                    require(input!=task.input_ports.end(),"nested loop task input");return input->kind;
+                };
+                const auto left=local_input_ports(computation,node.children[0]),right=local_input_ports(computation,node.children[1]);
+                require(std::all_of(right.begin(),right.end(),[&](auto port){return kind(port)==PartitionReadKind::Broadcast;}),"nested loop task requires right Broadcast");
+                require(std::any_of(left.begin(),left.end(),[&](auto port){return kind(port)!=PartitionReadKind::Broadcast;}),"nested loop task requires streamed coverage");
+            }
             if(task.local_plan) {
                 const auto &fragment=*task.local_plan;
                 for(const auto &node:fragment.nodes)if(operator_contract(node.kind).scope==OperatorScope::Global)

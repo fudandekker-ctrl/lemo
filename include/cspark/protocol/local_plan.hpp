@@ -7,7 +7,7 @@
 namespace cspark {
 // A fragment is independent of files, Attempts and placement. Column references
 // use the child ordinal as relation_id and the child's stable field ID.
-enum class LocalNodeKind { Input, Filter, Project, Aggregate, InnerJoin, UnionAll, Sort, Limit };
+enum class LocalNodeKind { Input, Filter, Project, Aggregate, InnerJoin, UnionAll, Sort, Limit, NestedLoopJoin };
 enum class OperatorScope { Source, Partition, Keyed, Global };
 struct OperatorContract {
     const char *name;
@@ -20,7 +20,7 @@ struct LocalSortKey {
     Expression expression;
     bool descending = false, nulls_first = false;
 };
-enum class LocalAggregateKind { Sum, Count, CountStar, Min, Max, StddevSamp };
+enum class LocalAggregateKind { Sum, Count, CountStar, Min, Max, StddevSamp, Average };
 struct LocalInputPort {
     uint32_t id = 0;
     Schema schema;
@@ -63,6 +63,7 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan);
 // Validate one expression against child Schema ordinals, also used before
 // lowering public relational bindings to local operators.
 void validate_local_expression(const Expression &expression, const std::vector<const Schema *> &inputs);
+std::vector<uint32_t> local_input_ports(const LocalPlan &plan, uint32_t node);
 std::string encode_local_plan(const LocalPlan &plan);
 LocalPlan decode_local_plan(const std::string &text);
 } // namespace cspark

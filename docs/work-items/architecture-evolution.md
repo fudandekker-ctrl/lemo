@@ -302,3 +302,25 @@ master 的 `relational_optimizer.cpp` 在物理决策前复制既有 BoundPlan�
 拒绝的首次门禁为：business query shape 19、CTE 14、窗口 10、内部执行参数 9、外连接 5、无 Join 谓词 4、其余集合运算 3、query scope 1、GROUPING 1。首次门禁仍会遮住更深缺口，不将该统计当完整算子清单。Q28 的 COUNT DISTINCT 已支持，但尚不能执行其全局结果的无谓词组合；下一最小候选为按开源机制补该组合的基数、空关系和完整域语义，继续复用现有规划/Stage，不注入假 Join 键。共享计算不推进。
 
 唯一汇总 [summary.json](../../runs/complete-aggregates-validation/summary.json)，原始 99 条 [report.json](../../runs/complete-aggregates-tpcds-final/report.json)，最终输入摘要 [validated-inputs.json](../../runs/complete-aggregates-validation/validated-inputs.json)。完整回归初次失败日志 `main-final.log` / `main-final-details.log`、重建后三入口复验 `stale-artifact-focused.log`、用户中止的第二轮 `main-final-clean.log` / `main-final-clean-partial-details.log` 均在 `runs/complete-aggregates-validation/`。独立 frontend/metadata 最终日志亦在该目录，未补跑被用户取消的重型范围。模块边界检查通过；文档链接与差异检查通过。验证仍限 macOS ARM64、单机双 Worker，不证明物理多机或性能。按完整功能边界本地提交、不推送。
+
+
+<a id="nested-loop-slice"></a>
+## 无键内连接与原生 DECIMAL AVG 切片
+
+2026-10-25，基线 `e073b09`，原始 TPC-DS 33/99。用户授权继续补 Q28 及其他已知算子；共享计算/物化 CTE 暂缓，主要验证原始 TPC-DS，不跑重型全回归，完成后本地提交、不推送。
+
+**机制与实现：** 固定 Spark v4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [JoinSelection](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkStrategies.scala) / [BroadcastNestedLoopJoinExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/BroadcastNestedLoopJoinExec.scala) 对无键 InnerLike 使用完整 build 与 streamed.mapPartitions 行袋乘积，可选谓词过滤。C++ LocalPlan v4 追加 NestedLoopJoin，adapter 接无谓词 PG NestLoop，master 对仍无等值键的 InnerJoin 选择右 Broadcast 后备实现，沿用 BoundPlan/Dataset/RDD/Stage/Task；Worker 使用固定 DuckDB 原生 CrossProduct/内连接与出口映射。不扩旧 equi 契约、不注入假键。RDD 与持久 ExecutionPlan 新增右 Broadcast/左 streamed 归属检查，完整 build 覆盖与分区唯一消费复用原校验。新形状不擅自套既有 AQE Hash Join/合并规则。
+
+**Q28 实际差异与修复：** 首次已接受并执行，但三个 DECIMAL AVG 列与 oracle 相差浮点末位，例如 75.26891139240507 / 75.26891139240506；COUNT/COUNT DISTINCT 相同。固定 DuckDB [avg.cpp](https://github.com/duckdb/duckdb/blob/v1.4.3/extension/core_functions/aggregate/algebraic/avg.cpp) 使用未缩放整数和 `count*scale` 最终换算，原展开先转 DECIMAL SUM 再除 count，换算顺序不同。v4 追加 Average，当前用于 DECIMAL AVG，整个节点 Complete、输入原类型、输出仍可空 DOUBLE。非 DECIMAL AVG 保留已有展开。Spark [Average](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/aggregate/Average.scala) 的 sum/count 与类型化求值机制提供语义参照；本实现并不声称返回 Spark DECIMAL 类型。修复后原始 Q28 bag_equal，未改比较容差、SQL 或来源类型。
+
+**聚焦验证及实际失败：** 首次 3 项中 local_plan、bound_plan 通过，typed_execution 唯一失败是旧用例断言“非等值图必须拒绝”；更新为检查显式 Nested Loop 后备决策，原有 Q19 重关联断言保留，再验通过。最终候选 focused 4/4（14.20 秒），含 typed_execution、bound_plan、local_plan、pg_adapter。新增协议版本拒绝/roundtrip，真实 Worker 3 分区重复/NULL/左右空、非等值谓词、多键完整 AVG、持久计划 roundtrip，以及篡改 Broadcast/缺失 build 读取拒绝。新增 resident 组合用例留给后续常规回归，本轮不执行整组 pg_resident；原始 TPC-DS 验证真实 PG 正常链路。
+
+**Q88 证据与未解决项：** 20 秒及独立 60 秒上限均可完成转换，但执行超时。最初怀疑新无谓词形状未参与重关联，尝试扩大既有有界规则；后续保存计划显示新 NestedLoop 节点仅为 7 个标量结果组合，Worker 计算时间很低，控制流程耗时占主要部分，且该规则尝试未改变保存计划。已撤回这项无助于当前证据的扩展，最终不修改 relational_optimizer。故障不是环境 bootstrap，也不能把“能转换”记作通过。后续单独延长 case 上限以区分结果正确性和默认超时限制，结果另记；不以共享计算绕过。
+
+**最终原始 SQL 验收：** 使用未修改 runner 的默认 20 秒上限完成全部 99 条：36/99 精确一致，较 `e073b09` 的 33/99 新增 Q28/Q61/Q90、无回退，最初 18 条全部保留；37 条编译接受，62 条明确拒绝，唯一执行失败为 Q88 statement_timeout，结果 mismatch 0。相同最终制品再单独执行原始 Q88（上限 180 秒），59.14 秒 bag_equal、8 个 COUNT 字段与 oracle 文本完全一致。累计 37 条原始 case 已验证正确、新增 Q28/Q61/Q88/Q90，但不同超时条件的结果分别记录，不把它冒充默认 20 秒 37/99。
+
+SQL 的 99 个摘要、24 个来源类型/文件摘要、manifest、source_mapping 与 runner 均未改，和上一批一致；358 个相关运行/测试/构建输入（不包含本轮未使用的独立 frontend-only 旧制品）在最终验收后复核无变化。没有改变原始数据、SQL 或浮点容差，没有以共享结果 producer 替代重复分支计算。
+
+唯一汇总 [summary.json](../../runs/nested-loop-validation/summary.json)，默认条件完整 [99 条报告](../../runs/nested-loop-tpcds-final/report.json)，[Q88 延长验证](../../runs/nested-loop-q88-extended/report.json)，[最终输入摘要](../../runs/nested-loop-validation/validated-inputs.json)。聚焦日志 `runs/nested-loop-validation/focused-final.log`，首次断言失败 `focused.log`，AVG 差异 `tpcds-development.log` / `runs/nested-loop-tpcds-development/q28-{actual,oracle}.json`，60 秒 Q88 和规则尝试日志亦保留；本轮无 bootstrap 失败。模块边界、Python 语法、文档链接与差异检查通过；Ninja 无零依赖对象。
+
+**剩余限制和下一候选：** 右侧广播仍受现有输入暂存预算约束，没有按统计择边/分区对 Cartesian 分布实现。DECIMAL AVG 先使用完整组，无可合并的跨 Stage Average 状态；不扩通用优化器或 AQE。Q88 的默认超时暴露多分支控制流程成本，Worker 低计算时间不能当作性能优势；尚未完成针对该控制流程的独立定位/优化，不再推断为算子语义错误。外连接、集合 INTERSECT/EXCEPT、窗口/GROUPING、标量/关联子查询等首次门禁仍存在，下一可独立算子候选为保留侧/NULL 扩宽明确的左外连接；共享计算继续暂缓。遵用户范围未跑重型全回归，也未补跑整组 resident/独立 frontend/metadata；不声明 68/68、物理多机/Linux 新路径、混合版本或性能验收。按完整功能边界本地提交、不推送。

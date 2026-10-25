@@ -83,3 +83,9 @@ DISTINCT 的 NULL 去重及字段身份复用现有 Aggregate；UNION DISTINCT �
 STDDEV_SAMP 采用 DuckDB v1.4.3 的 DOUBLE 输入/输出和 Welford 状态，忽略 NULL，非 NULL 计数少于 2 返回 NULL。非有限最终标准差报 out-of-range；这与 Spark 对部分 NaN 输入返回 NaN 的策略不同，不能据此声称全部 Spark 数值行为一致。当前不提供跨 Task 中心矩状态合并，必须先将完整组送入同一 Task。原始 TPC-DS 仍严格比较，不放宽浮点判定。
 
 COUNT DISTINCT 忽略 NULL，空输入返回 BIGINT 0，按原参数类型去重（包括高精度 DECIMAL），不先转 DOUBLE。多个不同去重参数与普通 COUNT/AVG 使用独立状态但相同完整组域。仅单参数 COUNT DISTINCT；行值去重、SUM DISTINCT、STDDEV DISTINCT、聚合 FILTER/ORDER BY 不在当前范围。完整组方案是正确性实现，不代表已经完成 Spark 的多阶段 distinct 性能机制。见[对应验证](work-items/architecture-evolution.md#complete-aggregates)。
+
+## DECIMAL AVG 原生计算与无谓词内连接
+
+DECIMAL AVG 已改用 DuckDB v1.4.3 原生聚合，保留原 DECIMAL 参数。其整数累计值以 `sum_unscaled / (count * scale)` 最终换算，与先把 DECIMAL SUM 转 DOUBLE 再除 COUNT 可能相差一个浮点末位。Q28 暴露此差异；修复不放宽原始 case 的 typed_double_exact 比较。public AVG 类型仍是可空 DOUBLE，与 Spark Decimal AVG 的 DECIMAL(p+4,s+4) 规则不同；非 DECIMAL AVG 沿用既有 SUM/COUNT 展开。
+
+NestedLoopJoin 无谓词时对两侧完整行袋取乘积；NULL 值照常参与，空关系使结果为空。带谓词时只有 TRUE 行对保留，FALSE/UNKNOWN 排除，不添加外连接的 NULL 补齐。显示名称不能替代左右来源身份；嵌套排序/LIMIT 先于连接的语义保持。外连接、semi/anti/mark 和子查询基数约束不由这一步自动开放。

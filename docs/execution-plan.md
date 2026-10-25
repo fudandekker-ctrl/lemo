@@ -200,3 +200,9 @@ ScanPlanningOptions 由 master 规划层拥有：max_partition_bytes 默认 128 
 运行时保留物化清单的历史证明副本（最多 100000 清单、编码字节 64 MiB），不扫描仍可能写入的 tasks 目录来补齐证明，也不以副本解析实际输入。副本只供已提交前缀和新决策核对，真正的读取/失效/选择仍归 Tracker；恢复必须来自磁盘回执。回执索引按完整 Attempt 身份查找，拒绝重复身份。资源上限不等同精确进程内存或磁盘硬配额。
 
 恢复只重放已提交版本，不新选 AQE；表写入模式仍跳过 AQE。此实现参考固定 [Spark AdaptiveSparkPlanExec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala) 在阶段完成后使用有效物化统计继续优化剩余计划的职责，不承诺 Spark 成本模型、逻辑重优化或全部规则兼容。
+
+## 右广播 Nested Loop
+
+`RelationalImplementation::BroadcastNestedLoopJoin` 在无等值键时选择左 Preserve/右 Broadcast。无谓词关系在 adapter 已明确为 NestedLoopJoin；带谓词 InnerJoin 保留原有有界重关联机会，后备实现只改任务片段 kind 并提升 LocalPlan v4。逻辑字段到 Dataset/RDD/Stage/片段的关联继续验证两侧坐标，原有 equi Join 校验不被放宽。
+
+RDD 与保存计划同时检查右端口读取种类，复用完整 Broadcast 读取证明；左侧必须存在非广播归属。现有 AQE 合并/Hash Join 改写未证明此形状时拒绝改写，保留原计划；不将无键连接冒充 Hash Join。Worker 复用现有 Task、Attempt、原生绑定和发布流程。实际 TPC-DS、空/重复/NULL 及 malformed 读取验证见[记录](work-items/architecture-evolution.md#nested-loop-slice)。

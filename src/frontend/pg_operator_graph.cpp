@@ -113,7 +113,10 @@ class GraphAdapter {
     View project(const CsparkPgOperator &op,const std::vector<View> &children,LocalNodeKind kind=LocalNodeKind::Project,bool aggregate_result=false) {
         if(!op.outputs && kind==LocalNodeKind::Project && children.size()==1 && !op.final_output)return children[0];
         LocalPlanNode n;n.kind=kind;for(const auto &v:children)n.children.push_back(v.node);
-        if(kind==LocalNodeKind::InnerJoin){require(op.predicate,"missing Join predicate");n.predicate=expression(op.predicate,children);}
+        if(kind==LocalNodeKind::InnerJoin){
+            if(op.predicate)n.predicate=expression(op.predicate,children);
+            else {n.kind=LocalNodeKind::NestedLoopJoin;graph().version=4;}
+        }
         std::map<std::string,uint32_t> fields;
         if(!op.outputs && kind==LocalNodeKind::InnerJoin) {
             for(uint32_t side=0;side<children.size();++side)for(const auto &f:children[side].schema){
@@ -176,9 +179,10 @@ class GraphAdapter {
             auto found=states.find(key);if(found!=states.end())return found->second;
             const bool count=kind==LocalAggregateKind::Count || kind==LocalAggregateKind::CountStar;
             require(count || bool(argument),"aggregate argument missing");
-            auto type=count?DataType{}:kind==LocalAggregateKind::StddevSamp?DataType{TypeKind::Double}:kind==LocalAggregateKind::Sum?sum_type((*argument)->type):(*argument)->type;
+            auto type=count?DataType{}:(kind==LocalAggregateKind::StddevSamp || kind==LocalAggregateKind::Average)?DataType{TypeKind::Double}:kind==LocalAggregateKind::Sum?sum_type((*argument)->type):(*argument)->type;
             auto id=uint32_t(n.schema.size()+1);n.schema.push_back({id,"__state"+std::to_string(id),type,!count});
-            if(distinct || kind==LocalAggregateKind::StddevSamp)graph().version=3;
+            if(kind==LocalAggregateKind::Average)graph().version=4;
+            if(distinct || kind==LocalAggregateKind::StddevSamp)graph().version=std::max<uint32_t>(graph().version,3);
             n.aggregates.push_back({kind,argument,distinct});states.emplace(key,id);return id;
         };
         std::map<std::string,std::pair<uint32_t,uint32_t>> averages;
@@ -190,6 +194,9 @@ class GraphAdapter {
                 if(e->children)a.argument=expression(e->args[0],{child});
                 if(name=="avg"){
                     require(bool(a.argument),"AVG argument missing");auto argument=*a.argument;
+                    if(argument->type.kind==TypeKind::Decimal){
+                        fields.emplace(key,state(LocalAggregateKind::Average,e->args[0],argument));return;
+                    }
                     auto sum_id=state(LocalAggregateKind::Sum,e->args[0],argument);
                     auto count_id=state(LocalAggregateKind::Count,e->args[0],argument);
                     averages.emplace(key,std::make_pair(sum_id,count_id));fields.emplace(key,sum_id);return;

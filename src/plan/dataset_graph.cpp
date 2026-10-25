@@ -280,6 +280,15 @@ void validate_rdd_graph(const RDDGraph &graph) {
             require(ll && rr && *ll==*rr,"Join key distribution/layout/partition mapping mismatch");
         }
     }
+    for(const auto &op:graph.operators)for(const auto &node:op.local_plan.nodes)if(node.kind==LocalNodeKind::NestedLoopJoin){
+        auto kind=[&](uint32_t port){
+            auto input=std::find_if(op.inputs.begin(),op.inputs.end(),[&](const auto &d){return d.port==port;});
+            require(input!=op.inputs.end(),"nested loop input port");return input->kind;
+        };
+        const auto left=local_input_ports(op.local_plan,node.children[0]),right=local_input_ports(op.local_plan,node.children[1]);
+        require(std::all_of(right.begin(),right.end(),[&](auto port){return kind(port)==DependencyKind::Broadcast;}),"nested loop requires complete right Broadcast");
+        require(std::any_of(left.begin(),left.end(),[&](auto port){return kind(port)!=DependencyKind::Broadcast;}),"nested loop requires streamed coverage");
+    }
     // Validate all definitions, including unreachable ones, before pruning pure
     // unused branches during Stage construction.
 }

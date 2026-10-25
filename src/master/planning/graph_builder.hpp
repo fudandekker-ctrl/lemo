@@ -60,6 +60,7 @@ public:
         LocalPlan plan;plan.inputs={{0,schema}};
         if(node.kind==LocalNodeKind::Sort || node.kind==LocalNodeKind::Limit)plan.version=2;
         for(const auto &a:node.aggregates)if(a.distinct || a.kind==LocalAggregateKind::StddevSamp)plan.version=3;
+        if(node.kind==LocalNodeKind::NestedLoopJoin || std::any_of(node.aggregates.begin(),node.aggregates.end(),[](const auto &a){return a.kind==LocalAggregateKind::Average;}))plan.version=4;
         LocalPlanNode input;input.id=0;input.schema=schema;
         node.id=1;node.children={0};node.input_port=0;
         plan.nodes={input,node};plan.outputs={{0,1,true}};

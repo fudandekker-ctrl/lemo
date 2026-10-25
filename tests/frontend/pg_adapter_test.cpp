@@ -73,6 +73,17 @@ int main(){
             Handle invalid_graph(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(!invalid_graph,"operator graph accepted a missing child");
         }
         {
+            right.slot=1;uint32_t branches[]={1,2};CsparkPgOperator ops[3]{};
+            ops[0].id=1;ops[0].kind=CSPARK_PG_OP_INPUT;ops[0].source=1;
+            ops[1].id=2;ops[1].kind=CSPARK_PG_OP_INPUT;ops[1].source=2;
+            ops[2].id=3;ops[2].kind=CSPARK_PG_OP_INNER_JOIN;ops[2].children=2;ops[2].child_ids=branches;
+            ops[2].outputs=2;ops[2].target=joined_outputs;
+            CsparkPgGraph graph{2,3,3,bindings,aliases,ops};
+            Handle owned(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(bool(owned),error.message);
+            const auto decoded=decode_bound_plan(cspark_pg_plan_wire(owned.get()));
+            check(decoded.graph->operators.version==4 && decoded.graph->operators.nodes.back().kind==LocalNodeKind::NestedLoopJoin,"conditionless Join semantics lost");
+        }
+        {
             right.slot=1;
             CsparkPgExpr other_amount{CSPARK_PG_COLUMN,0,2,2,0,nullptr,nullptr};
             CsparkPgOutput reversed[]={{"a",&other_amount},{"b",&right}};

@@ -188,7 +188,7 @@ int main() {
         }
         WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker"); server.start();
         {
-            for(unsigned mode=0;mode<4;++mode){
+            for(unsigned mode=0;mode<5;++mode){
                 const bool grouped=mode!=0;
                 auto query=relational_complete_aggregate_fixture({{1,"k",{},true},{2,"v",{},true}},grouped);
                 if(mode>=2){
@@ -196,6 +196,7 @@ int main() {
                     aggregate.expressions.push_back(mode==2?aggregate.expressions.front():integer_expression(7));
                     aggregate.schema.insert(aggregate.schema.begin()+1,{102,"extra",{},mode==2});
                 }
+                if(mode==4){query.graph->operators.version=4;query.graph->operators.nodes.back().aggregates[1].kind=LocalAggregateKind::Average;}
                 TableCatalog sources{{"source",TableDefinition({a,b,a},query.graph->sources[0].definition.schema)}};
                 const auto planned=compile_bound_graph(query,sources,3,JoinStrategy::Auto);
                 const auto &binding=planned.bindings.back();
@@ -206,8 +207,39 @@ int main() {
                 NetworkCoordinator coordinator(root/("complete-"+std::to_string(mode)),{server.endpoint()});
                 auto result=coordinator.execute(planned.plan);
                 const auto actual="SELECT "+std::string(grouped?(mode>=2?"key,extra,":"key,"):"")+"ndv,round(sd,10) sd,n,total FROM read_parquet("+sql_string(result.string())+")";
-                const auto expected="SELECT "+std::string(grouped?(mode==2?"k,k,":mode==3?"k,7::BIGINT,":"k,"):"")+"count(DISTINCT v) ndv,round(stddev_samp(v),10) sd,count(v) n,sum(v)::DECIMAL(38,0) total FROM read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])"+(grouped?" GROUP BY k":"");
+                const auto expected="SELECT "+std::string(grouped?(mode==2?"k,k,":mode>=3?"k,7::BIGINT,":"k,"):"")+"count(DISTINCT v) ndv,round("+(mode==4?"avg":"stddev_samp")+"(v),10) sd,count(v) n,sum(v)::DECIMAL(38,0) total FROM read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])"+(grouped?" GROUP BY k":"");
                 require(db.query("("+actual+" EXCEPT ALL "+expected+") UNION ALL ("+expected+" EXCEPT ALL "+actual+")").rows==0,"complete aggregate duplicate/NULL domain mismatch");
+            }
+        }
+        {
+            const auto left=root/"nested-left.parquet",right=root/"nested-right.parquet",empty=root/"nested-empty.parquet";
+            db.query("COPY (SELECT k::BIGINT k,v::BIGINT v,g::BIGINT tag FROM (VALUES (1,10,1),(1,10,1),(NULL,NULL,2)) t(k,v,g)) TO "+sql_string(left.string())+" (FORMAT PARQUET)");
+            db.query("COPY (SELECT k::BIGINT k,v::BIGINT v,g::BIGINT tag FROM (VALUES (2,5,1),(3,20,2),(NULL,NULL,2)) t(k,v,g)) TO "+sql_string(right.string())+" (FORMAT PARQUET)");
+            db.query("COPY (SELECT * FROM read_parquet("+sql_string(left.string())+") WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
+            for(bool condition:{false,true})for(unsigned empty_side=0;empty_side<3;++empty_side){
+                auto bound=relational_nested_loop_fixture(condition);const auto schema=bound.graph->sources.front().definition.schema;
+                const auto l=empty_side==1?empty:left,r=empty_side==2?empty:right;
+                ScanPlanningOptions scan;scan.max_partition_bytes=1;
+                auto compiled=compile_bound_graph(bound,{{"left",TableDefinition({l,l},schema)},{"right",TableDefinition({r,r},schema)}},3,JoinStrategy::Auto,scan);
+                require(compiled.bindings[2].decision.implementation==RelationalImplementation::BroadcastNestedLoopJoin,"nested loop decision");
+                auto wire=encode_plan(compiled.plan,"nested");require(encode_plan(decode_plan(wire,"nested"),"nested")==wire,"nested saved plan");
+                for(unsigned fault=0;fault<2;++fault){
+                    auto malformed=compiled.plan;bool changed=false;
+                    for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)
+                        if(port.kind==PartitionReadKind::Broadcast && !changed){
+                            if(fault==0)port.kind=PartitionReadKind::Narrow;
+                            else {task.inputs.erase(task.inputs.begin()+port.inputs.back());port.inputs.pop_back();}
+                            changed=true;
+                        }
+                    require(changed,"nested test lacks Broadcast");bool rejected=false;
+                    try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}
+                    require(rejected,"malformed nested pair coverage accepted");
+                }
+                NetworkCoordinator coordinator(root/("nested-"+std::to_string(condition)+"-"+std::to_string(empty_side)),{server.endpoint()});
+                const auto output=coordinator.execute(compiled.plan);
+                const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+                const auto expected="SELECT a.v probe,b.v build,a.k k FROM read_parquet(["+sql_string(l.string())+","+sql_string(l.string())+"]) a CROSS JOIN read_parquet(["+sql_string(r.string())+","+sql_string(r.string())+"]) b"+(condition?" WHERE a.v>b.v":"");
+                require(db.query("("+actual+" EXCEPT ALL "+expected+") UNION ALL ("+expected+" EXCEPT ALL "+actual+")").rows==0,"nested duplicate/NULL/empty pair coverage");
             }
         }
         {
@@ -289,10 +321,8 @@ int main() {
                 auto inputs=files;if(scenario)inputs[scenario-1]=empty[scenario-1];TableCatalog tables;
                 for(size_t i=0;i<3;++i)tables.emplace(relation.graph->sources[i].table,TableDefinition({inputs[i]},relation.graph->sources[i].definition.schema));
                 if(!scenario) {
-                    bool rejected=false;
-                    try{plan_bound_graph(relation,tables,3,strategy,{false,16,256});}
-                    catch(const std::exception &e){rejected=std::string(e.what()).find("cross-input equi key")!=std::string::npos;}
-                    require(rejected,"unoptimized non-equi fixture bypassed the public distribution contract");
+                    const auto unoptimized=plan_bound_graph(relation,tables,3,strategy,{false,16,256});
+                    require(std::any_of(unoptimized.bindings.begin(),unoptimized.bindings.end(),[](const auto &b){return b.decision.implementation==RelationalImplementation::BroadcastNestedLoopJoin;}),"non-equi fallback lost explicit nested loop decision");
                 }
                 const auto chosen=plan_bound_graph(relation,tables,3,strategy);
                 require(std::any_of(chosen.rewrites.begin(),chosen.rewrites.end(),[](const auto &c){return c.rule=="reassociate_inner_join";}),"non-equi boundary was not repaired by the bounded rule");

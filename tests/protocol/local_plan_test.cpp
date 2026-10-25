@@ -53,7 +53,7 @@ int main() {
         bool rejected = false;
         try { decode_local_plan(encoded + "trailing"); } catch (const std::exception &) { rejected = true; }
         require(rejected, "trailing wire data accepted");
-        auto version = encoded; version.replace(version.find(" 1"), 2, " 4"); rejected = false;
+        auto version = encoded; version.replace(version.find(" 1"), 2, " 5"); rejected = false;
         try { decode_local_plan(version); } catch (const std::exception &) { rejected = true; }
         require(rejected, "future wire version accepted");
         {
@@ -72,6 +72,19 @@ int main() {
             complete.version=3;a.schema.back().nullable=false;bad=false;try{validate_local_plan(complete);}catch(const std::exception &){bad=true;}require(bad,"nonnullable stddev accepted");
             a.schema.back().nullable=true;a.aggregates[0].distinct=true;
             complete.version=3;a.aggregates[0].kind=LocalAggregateKind::Sum;bad=false;try{validate_local_plan(complete);}catch(const std::exception &){bad=true;}require(bad,"unsupported distinct mode accepted");
+        }
+        {
+            auto nested=plan;nested.version=4;auto &join=nested.nodes[2];join.kind=LocalNodeKind::NestedLoopJoin;join.predicate.reset();
+            const auto wire=encode_local_plan(nested);
+            require(encode_local_plan(decode_local_plan(wire))==wire,"nested loop wire roundtrip");
+            nested.version=3;bool bad=false;try{validate_local_plan(nested);}catch(const std::exception &){bad=true;}require(bad,"old version accepted nested loop");
+            require(local_input_ports(plan,30)==std::vector<uint32_t>({3,7}),"nested input origins");
+        }
+        {
+            auto average=plan;average.version=4;auto &a=average.nodes.front();
+            a.aggregates[0].kind=LocalAggregateKind::Average;a.schema[0].type={TypeKind::Double};
+            const auto wire=encode_local_plan(average);require(encode_local_plan(decode_local_plan(wire))==wire,"AVG wire roundtrip");
+            average.version=3;bool bad=false;try{validate_local_plan(average);}catch(const std::exception &){bad=true;}require(bad,"old version accepted native AVG");
         }
         auto ordered=plan;ordered.version=2;
         LocalPlanNode sort;sort.id=60;sort.kind=LocalNodeKind::Sort;sort.children={40};sort.schema=aggregate.schema;

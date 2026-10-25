@@ -102,3 +102,12 @@ inline cspark::BoundPlan relational_complete_aggregate_fixture(cspark::Schema so
     agg.schema.push_back({203,"n",{},false});agg.schema.push_back({204,"total",sum_type(source[1].type),true});
     g.operators.nodes={input,agg};g.operators.outputs={{0,2,true}};validate_bound_plan(plan);return plan;
 }
+
+inline cspark::BoundPlan relational_nested_loop_fixture(bool condition=false) {
+    using namespace cspark;
+    auto plan=relational_join_fixture();auto &graph=plan.graph->operators;
+    graph.version=4;auto &join=graph.nodes[2];join.kind=LocalNodeKind::NestedLoopJoin;
+    join.predicate.reset();
+    if(condition)join.predicate=comparison_expression(">",join.expressions[1],join.expressions[0]);
+    validate_bound_plan(plan);return plan;
+}

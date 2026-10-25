@@ -84,9 +84,14 @@ RelationalDecision select_relational_implementation(const BoundGraphView &view, 
     if (node.kind == LocalNodeKind::Input) {
         decision.implementation = RelationalImplementation::Source;
         decision.reason = "fixed relational source; splitting deferred to RDD planning";
+    } else if (node.kind == LocalNodeKind::NestedLoopJoin ||
+               (node.kind == LocalNodeKind::InnerJoin && !equi_join_keys(*node.predicate))) {
+        decision.implementation=RelationalImplementation::BroadcastNestedLoopJoin;
+        decision.inputs[1].distribution=DataDistribution::Broadcast;
+        if(single(inputs[0]))decision.output.partitioning=OutputPartitioning::Single;
+        decision.reason="right identity broadcast; streamed bag coverage; nested loop inner pairs";
     } else if (node.kind == LocalNodeKind::InnerJoin) {
         const auto keys = equi_join_keys(*node.predicate);
-        require(bool(keys), "Join requires a cross-input equi key");
         (void)view.resolve(id, *keys->first); (void)view.resolve(id, *keys->second);
         if (strategy == JoinStrategy::BroadcastRight) {
             decision.implementation = RelationalImplementation::BroadcastRightJoin;
@@ -163,11 +168,15 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
             std::vector<DatasetInput> deps;
             for (uint32_t i = 0; i < node.children.size(); ++i)
                 deps.push_back({datasets.at(node.children[i]), i, decision.inputs[i].distribution, decision.inputs[i].key_field});
-            dataset = builder.apply(fragment(view, node), std::move(deps)).front();
+            auto computation=fragment(view,node);
+            if(decision.implementation==RelationalImplementation::BroadcastNestedLoopJoin){
+                computation.version=4;computation.nodes.back().kind=LocalNodeKind::NestedLoopJoin;
+            }
+            dataset = builder.apply(std::move(computation), std::move(deps)).front();
         }
         require(builder.dataset(dataset).schema == node.schema, "physical lowering changed relational output Schema");
         RelationalBinding binding; binding.node = id; binding.dataset = dataset; binding.schema = node.schema;
-        if (node.kind == LocalNodeKind::Project || node.kind == LocalNodeKind::InnerJoin) {
+        if (node.kind == LocalNodeKind::Project || node.kind == LocalNodeKind::InnerJoin || node.kind == LocalNodeKind::NestedLoopJoin) {
             for (size_t i = 0; i < node.expressions.size(); ++i) {
                 const auto &e = node.expressions[i];
                 if (e->kind == ExpressionKind::Column)
@@ -285,7 +294,7 @@ void validate_relational_compilation(const RelationalCompilation &compilation) {
             for (size_t i = 0; i < node.schema.size(); ++i) positions.emplace(node.schema[i].id,i);
         }
         for (const auto &input : binding.input_fields) {
-            require(node.kind == LocalNodeKind::Project || node.kind == LocalNodeKind::InnerJoin,
+            require(node.kind == LocalNodeKind::Project || node.kind == LocalNodeKind::InnerJoin || node.kind == LocalNodeKind::NestedLoopJoin,
                 "direct identity attached to non-projecting boundary");
             const auto &positions = field_positions.at(&node);
             const auto field = positions.find(link.fields.at(input.first));

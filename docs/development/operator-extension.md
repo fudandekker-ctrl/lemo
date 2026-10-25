@@ -46,3 +46,7 @@ Sort/Limit 的 Global 作用域在 Dataset/RDD 和保存的 ExecutionPlan（包�
 新增普通聚合同时完善公共枚举/参数、LocalPlan v3 codec/验证、PG 数值重解、C++ 状态身份、master 合并能力和 Worker 原生绑定。`supports_partial_merge` 当前只批准已实现标量合并的普通聚合；任何新聚合在同一节点内触发 Complete，先保证完整组，再考虑后续中心矩或 distinct 多阶段状态。`graph_builder` 和 StagePlanner 传播内嵌片段版本，不能漏掉非 PG 构造入口。Worker 出口明确投影公共列以承接 DuckDB 内部聚合裁剪。
 
 现有 local_plan、typed_execution、typed_recovery 和 pg_resident 增补 wire、完整组、重复/NULL/空/单行、高精度去重、混合 AVG、Describe、失败重放/重算/预算；原始 TPC-DS 不改写。源码参照与实际最终验收见[完整组聚合](../work-items/architecture-evolution.md#complete-aggregates)。
+
+## 无键连接与 AVG 的后续实例
+
+LocalPlan v4 新 NestedLoopJoin/原生 Average 沿用 v3 编码布局；普通新增 kind 必须同步校验器、codec 上界、版本传播、master 选择、物理来源映射与 Worker 绑定。无键连接新增分布证明，但不放宽 InnerJoin 的等值键分布校验；在 RDD 与持久 Task 两端验证右 Broadcast，不能只相信 planner 的 reason。AQE 对新形状保守保持原图。DECIMAL AVG 作为完整组状态接入，不套同名标量 merge；原始 Q28 严格比较用于发现浮点换算顺序差异。本批不扩通用优化器，详细验证见[唯一记录](../work-items/architecture-evolution.md#nested-loop-slice)。

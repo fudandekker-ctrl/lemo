@@ -97,3 +97,5 @@ PG 使用原生密码文件/认证与表权限，默认 SCRAM；不在每次查�
 常驻 PG 支持 Extended Query 和 SQL PREPARE/EXECUTE 外部参数；类型、表达式位置及拒绝边界见[外部参数说明](docs/resident-frontend.md#外部参数)。各 Portal 独立绑定，业务执行继续绕过 PG Executor/CustomScan。
 
 当前补齐的 LOWER/ROUND、SELECT DISTINCT/UNION DISTINCT 及精确范围见[持续补齐记录](docs/work-items/architecture-evolution.md#operator-completion)；后续[完整组聚合](docs/work-items/architecture-evolution.md#complete-aggregates)接通 STDDEV_SAMP 和单参数 COUNT DISTINCT，采用完整组 Hash/Gather；不表示其余集合运算、外连接或窗口已支持。
+
+无谓词 FROM 关系组合和非等值内连接的右广播 Nested Loop、原生 DECIMAL AVG 见[后续切片](docs/work-items/architecture-evolution.md#nested-loop-slice)。共享计算/物化 CTE、外连接、窗口和相关子查询仍未因此开放；当前阶段主要用原始 TPC-DS 验证，重型全回归按用户要求暂缓。

@@ -351,6 +351,16 @@ Spark 的 AQE QueryStageExec 是 SQL 物理子图包装，不等于 scheduler.St
 
 目标中的多阶段中心矩状态合并与分阶段 distinct 去重尚未迁移；当前 Complete 可能增加网络与单任务负担。没有新增通用优化器、AQE 规则或物化共享计算；恢复仍使用原计划/有效 Attempt。具体源代码、差异、验证与剩余限制见[完整组聚合切片](../work-items/architecture-evolution.md#complete-aggregates)。外连接、子查询、窗口等继续按固定开源机制分批实现，只有证实架构冲突才提交证据和最小替代方案。
 
+### 无谓词与非等值内连接
+
+参照 Spark v4.0.1 [JoinSelection](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkStrategies.scala) 和 [BroadcastNestedLoopJoinExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/BroadcastNestedLoopJoinExec.scala)，InnerLike 的无等值键连接要求完整 build 输入与不重不漏的 streamed 行袋；没有条件时保留全部行对，NULL 不自动排除。外连接的未匹配行及可空性扩宽是另一项语义，不能从本能力推导。
+
+当前 LocalPlan v4 追加 NestedLoopJoin，两个输入、可选布尔谓词及显式输出字段映射。PG 无谓词 NestLoop 经 adapter 转此自有语义；已有非等值 InnerJoin 先经过原有安全重关联规则，仍无等值键时由 master 选择右 Broadcast Nested Loop，并只在物理片段改用新 kind。等值 Join 的原 Hash/右广播契约不变；本批不扩重关联规则、通用成本模型、BuildLeft 或分区对 CartesianProduct 实现。
+
+master 保留左侧计算域，右侧使用现有完整 Broadcast/Exchange；RDD 和持久 ExecutionPlan 均校验右输入完整广播与左侧存在非广播的行归属，沿用父分区覆盖与唯一消费校验。Worker 创建 DuckDB 原生 CrossProduct 或带谓词的内连接及出口投影。重复行按乘法保留，任一输入为空得空关系；全局聚合的空输入结果仍为一行，COUNT=0/AVG=NULL，不等同空关系。各层排序/LIMIT 按原位置执行，不从 Nested Loop 推断全局排序。
+
+v4 同时追加 Average 聚合：当前 adapter 将 DECIMAL AVG 直接绑定原生聚合，在完整组内计算并保留现有可空 DOUBLE 输出，修复 SUM/COUNT 展开与 DuckDB AVG 最终浮点换算顺序不同造成的末位差异。其他数值 AVG 保留现有展开；未来状态合并不能把最终平均值相加。此输出类型与 Spark Decimal AVG 不完全相同，仍属已记录的 cspark 类型边界。旧 v1–v3 的含义和编码保留，无新调度/结果权威，共享计算继续暂缓。源码、失败和实际验收见[本批记录](../work-items/architecture-evolution.md#nested-loop-slice)。
+
 ## 4. compute-master
 
 master 接收自有计划和查询上下文，不重新解析 SQL 或另建一套初始全局优化器。内部保持四个模块：

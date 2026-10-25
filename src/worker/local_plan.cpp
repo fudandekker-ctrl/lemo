@@ -9,6 +9,7 @@
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
+#include <duckdb/planner/operator/logical_cross_product.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
 #include <duckdb/planner/operator/logical_set_operation.hpp>
 #include <duckdb/planner/operator/logical_order.hpp>
@@ -242,10 +243,12 @@ private:
             for (size_t i = 1; i < children.size(); ++i)
                 root = d::make_uniq<d::LogicalSetOperation>(binder_->GenerateTableIndex(), node.schema.size(),
                     std::move(root), std::move(children[i].root), d::LogicalOperatorType::LOGICAL_UNION, true);
-        } else if (node.kind == LocalNodeKind::Project || node.kind == LocalNodeKind::InnerJoin) {
+        } else if (node.kind == LocalNodeKind::Project || node.kind == LocalNodeKind::InnerJoin || node.kind == LocalNodeKind::NestedLoopJoin) {
             d::vector<d::unique_ptr<d::Expression>> projections;
             for (const auto &e : node.expressions) projections.push_back(expression(e, children));
-            if (node.kind == LocalNodeKind::InnerJoin) {
+            if(node.kind==LocalNodeKind::NestedLoopJoin && !node.predicate){
+                root=d::LogicalCrossProduct::Create(std::move(children[0].root),std::move(children[1].root));
+            } else if (node.kind == LocalNodeKind::InnerJoin || node.kind == LocalNodeKind::NestedLoopJoin) {
                 auto predicate = expression(*node.predicate, children);
                 root = d::LogicalComparisonJoin::CreateJoin(*connection_.context, d::JoinType::INNER, d::JoinRefType::REGULAR,
                     std::move(children[0].root), std::move(children[1].root), std::move(predicate));
@@ -269,7 +272,7 @@ private:
             d::vector<d::unique_ptr<d::Expression>> groups;
             for (const auto &e : node.expressions) groups.push_back(expression(e, children));
             for (const auto &aggregate : node.aggregates) {
-                const char *name = aggregate.kind == LocalAggregateKind::StddevSamp ? "stddev_samp" : aggregate.kind == LocalAggregateKind::Sum ? "sum" :
+                const char *name = aggregate.kind == LocalAggregateKind::Average ? "avg" : aggregate.kind == LocalAggregateKind::StddevSamp ? "stddev_samp" : aggregate.kind == LocalAggregateKind::Sum ? "sum" :
                     aggregate.kind == LocalAggregateKind::Min ? "min" : aggregate.kind == LocalAggregateKind::Max ? "max" :
                     aggregate.kind == LocalAggregateKind::CountStar ? "count_star" : "count";
                 d::vector<d::unique_ptr<d::Expression>> args;

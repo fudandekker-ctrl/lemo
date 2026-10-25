@@ -119,3 +119,7 @@ Catalog 模式：编译时额外传 `--snapshot trusted-binding.json`，其中�
 ## P07 参数常量
 
 外部参数在 frontend Portal 内替换为已绑定常量，公共计划及后端不含参数槽位。v1/v2 的表达式追加 `boolean`（值 `t`/`f`）与 `text`（引号编码字符串，单值最多 16384 字节），NULL 保留类型。v3 关系表达式及局部计划在原枚举末尾追加 BooleanLiteral、TextLiteral，既有序号不变；布尔 integer 字段仅 0/1，文本使用 name 字段。Worker 直接创建 DuckDB BoundConstantExpression。类型和 SQL 形状不增加；旧接收端遇到未知表达式明确拒绝，部署需同步更新 frontend/master/worker。
+
+## 后续 LocalPlan v4 能力
+
+外层 BoundPlan v4 沿用，内嵌 LocalPlan v4 追加无键 NestedLoopJoin 与原生 Average。缺省连接谓词明确表示全部行对，非等值内连接保留原谓词并由 master 独立选择右 Broadcast 后备实现；不放宽旧 equi Join 的分布校验。DECIMAL AVG 保持源参数类型、完整组计算及可空 DOUBLE 输出。具体职责和兼容界限以[标准设计](design/README.md)及[实际交付](work-items/architecture-evolution.md#nested-loop-slice)为准；本文较早的 v1/v2/v3 能力表是历史范围。

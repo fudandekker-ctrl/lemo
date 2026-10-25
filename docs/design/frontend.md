@@ -95,3 +95,7 @@ Portal 持有独立引擎状态而非 QueryDesc/EState。结果通过公共类�
 当前增量沿现有 scalar 白名单登记 LOWER、ROUND；公共类型/NULL 推导同时用于 Describe、协议校验和原生绑定。DECIMAL ROUND 按 pinned DuckDB 固定整数 scale 推导结果，动态或 NULL scale 明确拒绝；DOUBLE/整数支持运行 scale。原生单参 FLOAT8 ROUND 通过已有表达式组合保留 PG rint 的 ties-to-even，避免常量/列值不一致；NUMERIC 签名仍按 ties-away。PG 原本绑定合法的 NUMERIC ROUND 在 division/AVG 转 DOUBLE 后，保留合法 PG 函数签名的隐式 NUMERIC 包装，自有 converter 沿已有 NUMERIC_WIDEN 语义去除包装。未注册 PG 新函数或重写业务 SQL。LOWER 采用 PG C locale 的 ASCII 规则，用 DuckDB 原生 translate 计算，以保持 PG 常量折叠与列值行为一致；非 ASCII 保持，不承诺 Unicode 大小写转换，见[差异记录](../type-semantics-differences.md)。
 
 SELECT DISTINCT 与 UNION DISTINCT 转现有分组聚合；SetOperationStmt、distinctClause 的比较元数据跟随公共类型刷新。Unique 的隐藏非键字段占位为带类型 NULL，避免成为附加分组键；这些字段不属于可见去重结果。PG 去除结果 collation 的文本 Relabel 只在输入仍可证明为 C 时穿透，其他表达式仍按原门禁校验。实现、失败与最终验证见[唯一记录](../work-items/architecture-evolution.md#operator-completion)；DISTINCT ON、INTERSECT/EXCEPT、窗口、外连接等仍未开放；COUNT DISTINCT 已由后续[完整组聚合切片](../work-items/architecture-evolution.md#complete-aggregates)接通。
+
+### 无谓词连接与 DECIMAL AVG 的补齐
+
+C 层继续导出 PG 原有 InnerJoin/NestLoop 描述，不用 PG 算法名决定分布。缺省谓词由 C++ adapter 转为 LocalPlan v4 NestedLoopJoin，原始非等值谓词仍保留以供 master 有界重关联或 Nested Loop 后备实现；不注入伪造等值键。各层字段身份、类型/NULL 和排序/LIMIT 不变。DECIMAL AVG 使用显式 Average 状态，完整组内由 DuckDB 原生 AVG 计算；public Describe 继续为 DOUBLE，避免前端私自改成 PG NUMERIC 或 Spark DECIMAL。v4 提升须保持单调，后续遇到 DISTINCT/STDDEV 不得降回 v3。见[本批实现与验证](../work-items/architecture-evolution.md#nested-loop-slice)。
