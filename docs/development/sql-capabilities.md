@@ -19,6 +19,7 @@
 | NULLIF | expressions/nullExpressions.scala (NullIf) | v28固定内置2参数，第一自有类型返回、nullable=true；比较沿已有数值域 | worker_local_plan、local_plan、resident null-if；混合宽度/NULL、兄弟输出有效位、组合、参数/权限；非通用With/UDF |
 | 四则、CAST、CASE/COALESCE、ABS/ROUND | expressions/arithmetic.scala、conditionalExpressions.scala | 已有白名单与有检查转换；浮点 ROUND 保留 PG ties-even | local_plan、typed_execution、resident 数值专项 |
 | 大小写、长度、裁剪、替换、查找、反转、左右截取 | expressions/stringExpressions.scala | 本批 LocalPlan v16；12 个新增函数已通过本批聚焦/真实 resident 验证 | worker_local_plan、resident text-functions；组合 GROUP/DISTINCT/COUNT/SUM/SORT/JOIN |
+| 带分隔符文本连接CONCAT_WS | expressions/stringExpressions.scala (ConcatWs) | v30文本参数、NULL分隔符/跳过NULL内容、空串与仅分隔符；managed PG精确单参数重载 | worker_local_plan、local_plan、resident concat-ws；GROUP/Join/窗口/TopK、NULL分隔符错误与两个签名ACL；数组和通用转文本仍拒绝 |
 | 文本填充LPAD/RPAD | expressions/stringExpressions.scala、UTF8String.java | v27文本2/3参数，Unicode码点/NULL/空填充/负长度与有界分配；BINARY未开放 | worker_local_plan、resident text-padding；GROUP/COUNT DISTINCT/Join/Window/TopK与权限 |
 | 正则、分割、连接数组、格式化 | expressions/regexpExpressions.scala、stringExpressions.scala | 尚未开放 | 先核对 PG/Spark/DuckDB Unicode、正则语法及 NULL 差异 |
 | 数学/日期提取、时间戳运算 | expressions/mathExpressions.scala、datetimeExpressions.scala | 白名单外拒绝；DATE按天运算及v25九字段EXTRACT、DATE_PART(text,date)别名已接 | v20 FLOOR/CEIL/CEILING/TRUNC/SIGN/MOD与%[聚焦与resident通过](../work-items/architecture-evolution.md#numeric-functions-v20)；v25 DATE提取[聚焦与resident通过](../work-items/architecture-evolution.md#date-extract-v25)；其他数学/日期分域补齐，保留溢出/时区/非有限值反例 |

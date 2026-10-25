@@ -124,6 +124,7 @@ private:
             result->else_expr=std::move(args.back());return std::move(result);}
         if(e->kind==K::Scalar){
             auto contract=scalar_contract(e->name);
+            if(contract.family==ScalarFamily::TextConcatWs && args.size()==1)args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::VARCHAR)));
             if(contract.family==ScalarFamily::NullIf){
                 auto compared=comparison_expression("=",e->children[0],e->children[1]);
                 const auto common=type(compared->children[0]->type);

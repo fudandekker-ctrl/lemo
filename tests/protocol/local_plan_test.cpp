@@ -71,6 +71,17 @@ int main() {
                 bad=false;try{scalar_expression(name,{});}catch(const std::exception &){bad=true;}require(bad,"empty extremum admitted");
             }
         }
+        {
+            auto text=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},"|",0,{}});
+            auto value=scalar_expression("concat_ws",{text,null_expression({TypeKind::Varchar})});
+            require(value->type==DataType{TypeKind::Varchar} && !value->nullable,"CONCAT_WS nullable must follow separator only");
+            require(scalar_expression("concat_ws",{null_expression({TypeKind::Varchar}),text})->nullable,"NULL separator must be nullable");
+            auto typed=plan;typed.version=30;typed.nodes.erase(typed.nodes.begin());typed.outputs={{5,30,true}};
+            typed.nodes[1].schema={{91,"joined",{TypeKind::Varchar},false}};typed.nodes[1].expressions={value};
+            auto wire=encode_local_plan(typed);require(encode_local_plan(decode_local_plan(wire))==wire,"CONCAT_WS wire");
+            typed.version=29;bool bad=false;try{validate_local_plan(typed);}catch(const std::exception &){bad=true;}require(bad,"CONCAT_WS accepted by old protocol");
+            bad=false;try{scalar_expression("concat_ws",{text,integer_expression(1)});}catch(const std::exception &){bad=true;}require(bad,"CONCAT_WS generic numeric conversion admitted");
+        }
         auto rejects = [&](const std::function<void(LocalPlan &)> &change) {
             auto invalid = plan; change(invalid); bool rejected = false;
             try { validate_local_plan(invalid); } catch (const std::invalid_argument &) { rejected = true; }

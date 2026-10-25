@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -255,6 +255,57 @@ def main():
                 query('DROP VIEW public.acl_snapshot')
             (root/(args.case+'-acceptance.json')).write_text(json.dumps({'checks':evidence,'implementation_only_checks':proxy_checks,'query_serialization_checked':args.case=='builtin-permissions','workers':[worker_endpoint,peer_endpoint],'partitions':3,'probe_only':args.case.endswith('probe')},indent=2)+'\n')
             print(('RECORDED ' if args.case.endswith('probe') else 'PASS ')+args.case+' original/cached function execution privilege checks',flush=True)
+            return
+        if args.case=='concat-ws':
+            source="(SELECT id,CASE id WHEN 1 THEN ' Aaé你好 ' WHEN 2 THEN ' x ' WHEN 3 THEN '' WHEN 4 THEN '😀é' ELSE label END AS s FROM business.items) t"
+            concat_queries=[
+                "SELECT id,CONCAT_WS('💠é',s,'',NULL,'x') AS v,CONCAT_WS('',s,NULL,'z') AS empty FROM "+source+" ORDER BY id",
+                "SELECT id,CONCAT_WS(CASE WHEN active THEN '|' ELSE NULL END,label,'x',NULL) AS dynamic FROM business.items ORDER BY id",
+                "SELECT id,CONCAT_WS(label) AS only_sep,CONCAT_WS('|') AS literal_sep,CONCAT_WS('|',NULL::TEXT,NULL::TEXT) AS all_null FROM business.items ORDER BY id",
+                "SELECT CONCAT_WS('|',label,'') AS k,COUNT(*),COUNT(DISTINCT CONCAT_WS('',label,NULL)) AS d,SUM(LENGTH(CONCAT_WS('|',label,'x'))) AS s FROM business.items GROUP BY CONCAT_WS('|',label,'') ORDER BY k",
+                "SELECT CONCAT_WS('|',label,'x') AS k,COUNT(*),GROUPING(CONCAT_WS('|',label,'x')) AS g FROM business.items GROUP BY ROLLUP(CONCAT_WS('|',label,'x')) ORDER BY g,k NULLS FIRST",
+                "SELECT DISTINCT CONCAT_WS('💠',label,'') AS v FROM business.items ORDER BY v LIMIT 4",
+                "SELECT a.id AS a,b.id AS b FROM business.items a JOIN business.items b ON CONCAT_WS('|',a.label,'x')=CONCAT_WS('|',b.label,'x') WHERE a.id<6 AND b.id<6 ORDER BY a.id,b.id",
+                "SELECT id,COUNT(CONCAT_WS('|',label,NULL)) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS n FROM business.items ORDER BY id",
+                "SELECT id FROM business.items ORDER BY CONCAT_WS('|',label,'x'),id DESC LIMIT 8 OFFSET 2",
+                "SELECT id,CONCAT_WS('|',LPAD(label,4,''),NULLIF(label,'你好'),RPAD(label,4,'x')) AS v FROM business.items ORDER BY id",
+            ]
+            for sql in concat_queries:
+                oracle=sql.replace('CONCAT_WS(label)',"CONCAT_WS(label,NULL::VARCHAR)").replace("CONCAT_WS('|')","CONCAT_WS('|',NULL::VARCHAR)").replace("LPAD(label,4,'')","LEFT(label,4)").replace('business.items',"read_parquet("+literal(typed)+")")
+                expected=[[None if v is None else str(v) for v in row] for row in db.execute(oracle).fetchall()]
+                actual=query(sql);assert actual==expected,(sql,actual,expected)
+            rows,errors,desc,_=client.query("SELECT CONCAT_WS('|',label,NULL) AS a,CONCAT_WS(label,'x') AS b FROM business.items LIMIT 1")
+            assert not errors and desc,(errors,desc);offset=2;types=[]
+            for _ in range(struct.unpack_from('!H',desc)[0]):
+                offset=desc.index(b'\0',offset)+1;types.append(struct.unpack_from('!I',desc,offset+6)[0]);offset+=18
+            assert types==[25,25],types
+            query('PREPARE concatws_argument(text,text) AS SELECT CONCAT_WS($1,label,$2) FROM business.items WHERE id=1')
+            for args_sql,expected in [("':','x'",[['你好:x']]),("NULL,'x'",[[None]]),("':',NULL",[['你好']]),("'',''",[['你好']]),("':',''",[['你好:']])]:
+                assert query('EXECUTE concatws_argument('+args_sql+')')==expected,(args_sql,expected)
+            query('DEALLOCATE concatws_argument')
+            for separator in ["'|'","NULL::TEXT"]:
+                rows,errors,_,_=client.query('SELECT CONCAT_WS('+separator+",label,SUBSTRING(label,1,-1)) AS v FROM business.items LIMIT 1")
+                assert not rows and errors and 'negative substring' in errors[0]['M'],(separator,rows,errors)
+            failed("SELECT CONCAT_WS('|',id) FROM business.items",'0A000')
+            failed("SELECT CONCAT_WS('|',VARIADIC ARRAY[label,'x']) FROM business.items",'0A000')
+            assert query("SELECT pg_catalog.concat_ws('|') AS empty,pg_catalog.concat_ws(NULL::TEXT) AS missing")==[['',None]]
+            assert json.loads((frontend/'frontend.json').read_text())['builtin_compatibility_revision']==1
+            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
+            query('SET ROLE cspark_reader');query("PREPARE concatws_acl AS SELECT CONCAT_WS('|',label,'x') FROM business.items WHERE id=1");query('RESET ROLE')
+            query('REVOKE EXECUTE ON FUNCTION pg_catalog.concat_ws(text,"any") FROM PUBLIC');query('SET ROLE cspark_reader')
+            for denied in ["SELECT CONCAT_WS('|',label,'x') FROM business.items",'EXECUTE concatws_acl']:
+                rows,errors,_,_=client.query(denied);assert not rows and errors and errors[0]['C']=='42501',(denied,rows,errors)
+            query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.concat_ws(text,"any") TO PUBLIC');query('SET ROLE cspark_reader')
+            assert query('EXECUTE concatws_acl')==[['你好|x']];query('DEALLOCATE concatws_acl');query('RESET ROLE')
+            query('SET ROLE cspark_reader');query('PREPARE separator_acl AS SELECT CONCAT_WS(label) FROM business.items WHERE id=1');query('RESET ROLE')
+            query('REVOKE EXECUTE ON FUNCTION pg_catalog.concat_ws(text) FROM PUBLIC');query('SET ROLE cspark_reader')
+            for denied in ['SELECT CONCAT_WS(label) FROM business.items','EXECUTE separator_acl']:
+                rows,errors,_,_=client.query(denied);assert not rows and errors and errors[0]['C']=='42501',(denied,rows,errors)
+            assert query("SELECT CONCAT_WS('|',label,'x') FROM business.items WHERE id=1")==[['你好|x']]
+            query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.concat_ws(text) TO PUBLIC');query('SET ROLE cspark_reader')
+            assert query('EXECUTE separator_acl')==[['']];query('DEALLOCATE separator_acl');query('RESET ROLE')
+            (root/'concat-ws-acceptance.json').write_text(json.dumps({'queries':concat_queries,'describe_oids':types,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'parameters_checked':True,'null_separator_error_checked':True,'function_acl_checked':True,'separator_only_overload_acl_checked':True,'builtin_compatibility_revision':1,'arrays_and_numeric_rejected':True},ensure_ascii=False,indent=2)+'\n')
+            print('PASS CONCAT_WS, Unicode/NULL/empty, combinations, parameters, errors and function ACL',flush=True)
             return
         if args.case=='extrema':
             extrema_queries=[

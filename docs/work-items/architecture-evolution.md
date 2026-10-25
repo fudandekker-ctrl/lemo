@@ -697,3 +697,15 @@ Worker直接绑定固定本地BoundFunctionExpression，两个原生参数各一
 adapter MinMaxExpr转greatest/least Scalar；division改变参数类型后重选PG共同类型/显式转换，C排序规则门禁不变。共享Extremum沿已有数值共同域，非数值要求同型；各参数显式转结果类型，保持DECIMAL<=38检查，不退DOUBLE。Scalar要求v29，wire字段/Task/SavedPlan沿用；Worker复用原有FunctionBinder/native函数，没有新调度或UDF层。requires_acceptance=true保留参数/转换失败；不是关系聚合MIN/MAX或分布式策略。
 
 真实单机双Worker/3分区 `runs/pg-resident-fqm8ossn/extrema-acceptance.json` 已通过13条组合、7列Describe OID20/25/16/1082/701/21/700、两个参数绑定、两种MOD错误及两种精确DECIMAL超域在LIMIT1前零交付；GREATEST不误要求int4gt实现权限，显式用户>仍42501。组合含所有当前标量类型、全NULL/部分NULL/单参数、NaN/Infinity/次正规REAL扩大为DOUBLE、GROUP/ROLLUP/COUNT DISTINCT/SUM/Join/窗口/TopK。此专项浮点文本比较rel_tol=1e-12、abs_tol=0，NaN单独判断；原始TPC-DS比较标准不变。Worker增加5000行跨chunk/混合宽度/常量向量与全NULL验证；codec验证AND-nullability、往返及旧v28拒绝。最终受影响8/8（65.44秒）通过：worker_local_plan、pg_adapter、typed_execution、bound_plan、frontend、native_plan、task_protocol、local_plan。构建、Python语法、213文件模块边界及差异预检通过；未跑重型全仓或原始99，历史默认78/99与延长Q88累计79不更新，共享计算/物化CTE继续暂缓。
+
+
+<a id="concat-ws-v30"></a>
+### CONCAT_WS文本域 LocalPlan v30（2026-10-26）
+
+基线3e515e7。固定Spark4.0.1 [ConcatWs](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/stringExpressions.scala)、PG17.4 varlena.c text_concat_ws/concat_internal、固定DuckDB1.4.3 [concat_ws.cpp](https://github.com/duckdb/duckdb/blob/v1.4.3/src/function/scalar/string/concat_ws.cpp)：分隔符NULL才NULL，内容NULL跳过，空串保留并参与分隔。shared nullable仅取第一参数，所有参数仍要求VARCHAR，不增加一般any→text转换。
+
+实际首轮PG拒绝concat_ws(text)绑定42883；为覆盖Spark仅分隔符形式，在现有managed frontend bootstrap事务中增加精确pg_catalog.concat_ws(text)，LANGUAGE internal STABLE PARALLEL SAFE复用固定text_concat_ws，不替换原多参数函数。内部concat_internal对PG_NARGS=1、argidx=1的空循环返回空串，NULL分隔符入口先返回NULL，已用本地PG调用验证。新frontend.json记录builtin_compatibility_revision=1；旧部署目录保留，不自动修改/重注册，需初始化新frontend。核心ABI2、PG补丁/依赖不变。一般SQL UDF/动态loader没有开放。
+
+adapter白名单concat_ws并把UNKNOWN文字/NULL沿已有concat机制转TEXT，VARIADIC数组和数值内容继续门禁。Scalar契约最低v30，1–10000参数；原字段/Task/SavedPlan不变。Worker原生FunctionBinder，只有分隔符时补任务内typed NULL内容满足DuckDB最少2参数，公开wire仍1参数。requires_acceptance=true保留参数错误，即使NULL分隔符也不能吞掉要求求值的负SUBSTRING错误。
+
+最终单机双Worker/3分区专项 `runs/pg-resident-jqusdyvi/concat-ws-acceptance.json` 通过10条组合、2列OID25、5组准备参数、NULL/非NULL分隔符下错误零交付、原多参数与新增单参数重载普通/缓存共4次撤权42501及授权恢复；撤单参数不误伤原多参数签名。纯PG单参数调用返回空串/NULL，部署revision记录正确。组合含Unicode/combining、空串/重复、GROUP/ROLLUP/COUNT DISTINCT/SUM/Join/窗口/TopK及LPAD/NULLIF组合；数值、VARIADIC数组反例仍0A000零行。Worker增加5000行跨chunk动态分隔符、NULL内容/空串/常量/单参数交叉验证，codec验证分隔符NULL性、往返与旧v29拒绝。最终受影响11/11（109.53秒）通过：worker_local_plan、console_resident、pg_resident_catalog、pg_internal、pg_adapter、typed_execution、bound_plan、frontend、native_plan、task_protocol、local_plan。增加的三项前端/console验收覆盖bootstrap注册影响；原Portal生命周期/核心ABI路径未改，不重复ABI2已验证的完整resident生命周期。构建、Python语法、213文件模块边界及差异预检通过；无重型全仓或原始99复跑，历史默认78/99、Q88延长累计79不更新，来源类型/比较标准/共享CTE边界不变。

@@ -283,7 +283,7 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         FuncExpr *f=(FuncExpr *)node;
         char *name=get_func_name(f->funcid);
         if(name && get_func_namespace(f->funcid)==PG_CATALOG_NAMESPACE && (f->funcformat==COERCE_EXPLICIT_CALL || (!strcmp(name,"extract") && f->funcformat==COERCE_SQL_SYNTAX)) &&
-            (!strcmp(name,"lpad") || !strcmp(name,"rpad") || !strcmp(name,"extract") || !strcmp(name,"abs") || !strcmp(name,"substring") || !strcmp(name,"concat") || !strcmp(name,"lower") || !strcmp(name,"round") || !strcmp(name,"upper") || !strcmp(name,"length") || !strcmp(name,"char_length") || !strcmp(name,"octet_length") || !strcmp(name,"btrim") || !strcmp(name,"ltrim") || !strcmp(name,"rtrim") || !strcmp(name,"replace") || !strcmp(name,"strpos") || !strcmp(name,"reverse") || !strcmp(name,"left") || !strcmp(name,"right") || !strcmp(name,"floor") || !strcmp(name,"ceil") || !strcmp(name,"ceiling") || !strcmp(name,"trunc") || !strcmp(name,"sign") || !strcmp(name,"mod"))){
+            (!strcmp(name,"lpad") || !strcmp(name,"rpad") || !strcmp(name,"extract") || !strcmp(name,"abs") || !strcmp(name,"substring") || !strcmp(name,"concat") || !strcmp(name,"concat_ws") || !strcmp(name,"lower") || !strcmp(name,"round") || !strcmp(name,"upper") || !strcmp(name,"length") || !strcmp(name,"char_length") || !strcmp(name,"octet_length") || !strcmp(name,"btrim") || !strcmp(name,"ltrim") || !strcmp(name,"rtrim") || !strcmp(name,"replace") || !strcmp(name,"strpos") || !strcmp(name,"reverse") || !strcmp(name,"left") || !strcmp(name,"right") || !strcmp(name,"floor") || !strcmp(name,"ceil") || !strcmp(name,"ceiling") || !strcmp(name,"trunc") || !strcmp(name,"sign") || !strcmp(name,"mod"))){
             if(!strcmp(name,"extract")){
                 if(list_length(f->args)!=2 || exprType(lsecond(f->args))!=DATEOID || !IsA(linitial(f->args),Const))cspark_pg_unsupported("DATE extraction requires fixed field literal and DATE input");
                 name="date_extract";
@@ -300,8 +300,8 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
             if(f->funcvariadic)cspark_pg_unsupported("variadic array function unsupported");
             List *args=NIL;ListCell *cell;
             foreach(cell,f->args){Node *arg=lfirst(cell);
-                /* concat(any) leaves string literals UNKNOWN in PG's tree. */
-                if(!strcmp(name,"concat") && exprType(arg)==UNKNOWNOID){
+                /* Variadic any text concatenation leaves literals UNKNOWN. */
+                if((!strcmp(name,"concat") || !strcmp(name,"concat_ws")) && exprType(arg)==UNKNOWNOID){
                     arg=coerce_to_target_type(NULL,arg,UNKNOWNOID,TEXTOID,-1,COERCION_IMPLICIT,COERCE_IMPLICIT_CAST,-1);
                     if(!arg)cspark_pg_unsupported("CONCAT literal conversion failed");
                 }

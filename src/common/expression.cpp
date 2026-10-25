@@ -155,6 +155,7 @@ std::string expression_sql(const Expression &e) {
             auto source=expression_sql(e->children[0]),length=expression_sql(e->children[1]),fill=e->children.size()==3?expression_sql(e->children[2]):"' '";
             return "CASE WHEN "+source+" IS NULL OR "+length+" IS NULL OR "+fill+" IS NULL THEN CAST(NULL AS VARCHAR) WHEN "+fill+"='' THEN left("+source+",greatest("+length+",0)) WHEN "+length+">268435454 THEN CAST(error('requested padding length too large') AS VARCHAR) ELSE "+e->name+"("+source+","+length+","+fill+") END";
         }
+        if(e->name=="concat_ws" && e->children.size()==1)return "concat_ws("+expression_sql(e->children[0])+",CAST(NULL AS VARCHAR))";
         if(e->name=="null_if")return "NULLIF("+expression_sql(e->children[0])+","+expression_sql(e->children[1])+")";
         if(e->name=="distinct_from")return "("+expression_sql(e->children[0])+" IS DISTINCT FROM "+expression_sql(e->children[1])+")";
         if(e->name=="not")return "(NOT "+expression_sql(e->children.at(0))+")";
@@ -271,6 +272,7 @@ Expression case_expression(std::vector<Expression> children) {
 namespace cspark {
 ScalarContract scalar_contract(const std::string &name) {
     static const ScalarContract contracts[]{
+        {"concat_ws","concat_ws",1,10000,ScalarFamily::TextConcatWs,true,30},
         {"greatest","greatest",1,10000,ScalarFamily::Extremum,true,29}, {"least","least",1,10000,ScalarFamily::Extremum,true,29},
         {"null_if","nullif",2,2,ScalarFamily::NullIf,true,28},
         {"lpad","lpad",2,3,ScalarFamily::TextPad,true,27}, {"rpad","rpad",2,3,ScalarFamily::TextPad,true,27},
@@ -353,6 +355,7 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
         if(contract.family==ScalarFamily::TextCase || contract.family==ScalarFamily::TextTransform)result={TypeKind::Varchar};
         if(contract.family==ScalarFamily::TextMeasure || contract.family==ScalarFamily::TextPosition)result={TypeKind::Integer};
         if(contract.family==ScalarFamily::TextConcat){result={TypeKind::Varchar};nullable=false;}
+        if(contract.family==ScalarFamily::TextConcatWs){result={TypeKind::Varchar};nullable=args[0]->nullable;}
     }
     return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Scalar,result,nullable,0,0,{},name,0,std::move(args)});
 }

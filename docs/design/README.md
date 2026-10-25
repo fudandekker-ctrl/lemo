@@ -1317,3 +1317,13 @@ adapter仅白名单pg_catalog lpad/rpad文本重载，2/3参数进入现有Scala
 共享Extremum推导沿已有common_numeric_type，非数值仅同类型；每个参数显式转换到结果公共域，nullable为AND。LocalPlan最低v29、原Scalar字段不变，master/Task/SavedPlan版本提升沿现有路径。Worker复用已有FunctionBinder/native greatest/least，不新增函数加载器或执行器。requires_acceptance=true保留参数和有检查公共类型转换错误，避免Limit/TopK吞错；既有DECIMAL<=38，超域明确失败，不能静默退DOUBLE。
 
 保留PG允许单参数的语法，区别于Spark最少2参数；单参数返回自身。不开放嵌套类型或任意字符串转换；浮点NaN沿既有原生排序，负零/NaN payload代表值不承诺。PG MinMax语法不是用户函数调用，不因实现比较额外要求int4gt权限；显式用户比较及参数中的用户调用仍走ABI2原始权限检查。不是新分布式MIN/MAX策略或共享计算能力。
+
+
+<a id="concat-ws-v30"></a>
+### 带分隔符文本连接（LocalPlan v30，当前实现）
+
+固定Spark4.0.1 ConcatWs：分隔符NULL返回NULL，其余NULL参数跳过，空串保留、参与分隔；nullable仅由分隔符决定，只有分隔符时返回空串（NULL分隔符仍NULL）。PG17.4 varlena.c text_concat_ws和DuckDB1.4.3 concat_ws.cpp的正常文本域一致，均可复用已有机制。
+
+PG原生签名concat_ws(text,any...)要求至少一个内容参数，实际concat_ws(text)绑定42883；新managed frontend在原bootstrap事务增加精确pg_catalog.concat_ws(text)重载，LANGUAGE internal复用固定PG text_concat_ws入口，非STRICT/STABLE/PARALLEL SAFE，未覆盖原多参数签名。PG继续拥有解析绑定/权限/原始函数身份；该重载不是一般SQL UDF内联。frontend.json记录builtin_compatibility_revision=1；需新建frontend目录，保留旧部署，不改PG核心ABI2/补丁/依赖版本，旧部署不会自动注册新签名。
+
+adapter仅白名单文本concat_ws，UNKNOWN文字/NULL沿已有concat安全转TEXT，不允许任意类型转文本，显式VARIADIC数组继续拒绝。共享TextConcatWs契约1–10000个VARCHAR参数，返回VARCHAR、nullable=第一参数nullable，最低LocalPlan v30；Scalar/Task/SavedPlan字段沿用。Worker用已有FunctionBinder/native concat_ws，只有分隔符时追加任务内typed NULL内容参数以满足DuckDB最少2参数。requires_acceptance=true保留分配/参数错误，包括NULL分隔符也不能掩盖已要求求值的错误参数。不开放ARRAY拼接或UDF loader/共享关系计算。

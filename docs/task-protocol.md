@@ -292,3 +292,8 @@ lpad/rpad ScalarContract支持2/3参数：VARCHAR、INTEGER长度、可选VARCHA
 ### LocalPlan v29 GREATEST/LEAST
 
 greatest/least固定ScalarContract支持1–10000参数（保留PG单参数形式）；显式转换到既有共同类型，结果nullable为所有参数nullable的AND。v28及以前拒绝，包括嵌套标量；原Scalar字段、Task/SavedPlan封装不变。requires_acceptance=true保留参数/有检查公共域转换错误。Worker沿既有原生FunctionBinder执行，不新增聚合或关系节点。
+
+
+### LocalPlan v30 CONCAT_WS
+
+concat_ws固定ScalarContract支持1–10000个VARCHAR参数，第一参数为分隔符，结果VARCHAR、nullable仅取第一参数。NULL内容跳过，空串保留；只有分隔符时Worker补typed NULL内容，wire不加参数。v29及以前拒绝，包括嵌套标量。Scalar/Task/SavedPlan封装不变，requires_acceptance=true；无数组/任意类型转文本/代码加载契约。managed PG部署另注册精确单参数兼容重载，非新的核心ABI。
