@@ -358,6 +358,47 @@ int main() {
         DuckDBExecutor executor((directory / "spill").string());
         writer_contract(executor, directory);
         reader_contract(directory);
+        {
+            const auto source=directory/"text-functions.parquet", output=directory/"text-results.parquet";
+            executor.query("COPY (SELECT s::VARCHAR s FROM (VALUES (' Aaé你好 '),(''),(NULL),('xxabxx'),(' Aaé你好 '),(' x '),('😀é')) t(s)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+            Schema text_schema{{1,"s",{TypeKind::Varchar},true}};
+            LocalPlan text_plan;text_plan.version=16;text_plan.inputs={{1,text_schema}};
+            LocalPlanNode input;input.id=1;input.input_port=1;input.schema=text_schema;
+            LocalPlanNode project;project.id=2;project.kind=LocalNodeKind::Project;project.children={1};
+            auto text=column(0,text_schema[0]);
+            auto literal=[](const std::string &value){return std::make_shared<const BoundExpression>(BoundExpression{
+                ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},value,0,{}});};
+            std::vector<std::string> expected;
+            auto add=[&](const std::string &name,std::vector<Expression> args,const std::string &oracle){
+                auto e=scalar_expression(name,std::move(args));project.expressions.push_back(e);
+                project.schema.push_back({static_cast<uint32_t>(project.schema.size()+1),"v"+std::to_string(project.schema.size()),e->type,e->nullable});expected.push_back(oracle);};
+            add("upper",{text},"translate(s,'abcdefghijklmnopqrstuvwxyz','ABCDEFGHIJKLMNOPQRSTUVWXYZ')");
+            add("length",{text},"CAST(length(s) AS INTEGER)");
+            add("char_length",{text},"CAST(length(s) AS INTEGER)");
+            add("octet_length",{text},"CAST(strlen(s) AS INTEGER)");
+            for(const auto &name:{"btrim","ltrim","rtrim"}){
+                const std::string native=std::string(name)=="btrim"?"trim":name;
+                add(name,{text},native+"(s,' ')");add(name,{text,literal("xé")},native+"(s,'xé')");
+            }
+            add("replace",{text,literal("a"),literal("你好")},"replace(s,'a','你好')");
+            add("replace",{text,literal(""),literal("x")},"replace(s,'','x')");
+            add("strpos",{text,literal("好")},"CAST(strpos(s,'好') AS INTEGER)");
+            add("reverse",{text},"reverse(s)");
+            for(const auto &name:{"left","right"})for(int n:{-10,-1,0,2,20})add(name,{text,integer_expression(n)},std::string(name)+"(s,"+std::to_string(n)+")");
+            text_plan.nodes={input,project};text_plan.outputs={{0,2,true}};
+            text_plan=decode_local_plan(encode_local_plan(text_plan));
+            auto obsolete=text_plan;obsolete.version=15;bool rejected=false;
+            try{validate_local_plan(obsolete);}catch(const std::exception &){rejected=true;}
+            require(rejected,"text functions accepted by old protocol");
+            ParquetOutputWriter writer(executor,project.schema,{output});
+            executor.query(bind_local_output(text_plan,{{1,{source.string()},false}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+            std::string oracle="SELECT ";for(size_t i=0;i<expected.size();++i){if(i)oracle+=",";oracle+=expected[i];}
+            oracle+=" FROM read_parquet("+sql_string(source.string())+")";
+            auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+            require(executor.query("SELECT * FROM (("+actual+") EXCEPT ALL ("+oracle+")) UNION ALL SELECT * FROM (("+oracle+") EXCEPT ALL ("+actual+"))").rows==0,"text function values, NULL or duplicate bags differ");
+            for(const auto &name:{"length","upper","reverse","btrim"}){rejected=false;try{scalar_expression(name,{integer_expression(1)});}catch(const std::exception &){rejected=true;}require(rejected,"text function accepted numeric argument");}
+        }
+
         const std::vector<std::pair<std::string,bool>> timing_replies{
             {"CSPARK_WORKER_TIMINGS 5 1 10 2 8 0 30 0 0 1 0 0 0 0",true},
             {"CSPARK_WORKER_TIMINGS 4 1 10 2 8 0 30 0 0 1 0 0 0 0",false},

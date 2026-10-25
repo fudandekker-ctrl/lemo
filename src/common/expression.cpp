@@ -252,7 +252,19 @@ Expression case_expression(std::vector<Expression> children) {
 namespace cspark {
 ScalarContract scalar_contract(const std::string &name) {
     static const ScalarContract contracts[]{
-        {"abs","abs",1,1,ScalarFamily::Absolute,true}, {"lower","translate",1,1,ScalarFamily::TextCase,false}, {"round","round",1,2,ScalarFamily::Round,true},
+        {"abs","abs",1,1,ScalarFamily::Absolute,true,8}, {"lower","translate",1,1,ScalarFamily::TextCase,false}, {"round","round",1,2,ScalarFamily::Round,true},
+        {"upper","translate",1,1,ScalarFamily::TextCase,false,16},
+        {"length","length",1,1,ScalarFamily::TextMeasure,true,16},
+        {"char_length","length",1,1,ScalarFamily::TextMeasure,true,16},
+        {"octet_length","strlen",1,1,ScalarFamily::TextMeasure,true,16},
+        {"btrim","trim",1,2,ScalarFamily::TextTransform,false,16},
+        {"ltrim","ltrim",1,2,ScalarFamily::TextTransform,false,16},
+        {"rtrim","rtrim",1,2,ScalarFamily::TextTransform,false,16},
+        {"replace","replace",3,3,ScalarFamily::TextTransform,false,16},
+        {"strpos","strpos",2,2,ScalarFamily::TextPosition,true,16},
+        {"reverse","reverse",1,1,ScalarFamily::TextTransform,false,16},
+        {"left","left",2,2,ScalarFamily::TextSlice,false,16},
+        {"right","right",2,2,ScalarFamily::TextSlice,false,16},
         {"not","",1,1,ScalarFamily::BooleanNot,false}, {"in","",2,10000,ScalarFamily::Membership,false}, {"not_in","",2,10000,ScalarFamily::Membership,false},
         {"substring","substring",2,3,ScalarFamily::Substring,true}, {"concat","concat",1,10000,ScalarFamily::TextConcat,false},
         {"like","like_escape",2,3,ScalarFamily::TextPredicate,true}, {"not_like","not_like_escape",2,3,ScalarFamily::TextPredicate,true}};
@@ -280,12 +292,13 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
                 require(scale>=INT32_MIN && scale<=INT32_MAX,"ROUND scale out of INTEGER range");}
             result.scale=static_cast<uint32_t>(std::min<int64_t>(result.scale,std::max<int64_t>(0,scale)));
         }
-    }else if(contract.family==ScalarFamily::Substring){
+    }else if(contract.family==ScalarFamily::Substring || contract.family==ScalarFamily::TextSlice){
         result={TypeKind::Varchar};require(args[0]->type==result,"SUBSTRING requires text");
         for(size_t i=1;i<args.size();++i){require(args[i]->type.kind==TypeKind::Integer || args[i]->type.kind==TypeKind::BigInt,"SUBSTRING index requires integer");args[i]=cast_expression(args[i],{TypeKind::BigInt});}
     }else{
         for(const auto &arg:args)require(arg->type==DataType{TypeKind::Varchar},"string scalar requires text arguments");
-        if(contract.family==ScalarFamily::TextCase)result={TypeKind::Varchar};
+        if(contract.family==ScalarFamily::TextCase || contract.family==ScalarFamily::TextTransform)result={TypeKind::Varchar};
+        if(contract.family==ScalarFamily::TextMeasure || contract.family==ScalarFamily::TextPosition)result={TypeKind::Integer};
         if(contract.family==ScalarFamily::TextConcat){result={TypeKind::Varchar};nullable=false;}
     }
     return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Scalar,result,nullable,0,0,{},name,0,std::move(args)});

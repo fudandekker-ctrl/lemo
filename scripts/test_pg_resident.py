@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -183,6 +183,30 @@ def main():
         (root/'q19.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q19)+')')[0][0])
         (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+        if args.case=='text-functions':
+            db.execute("CREATE MACRO cspark_c_upper(value) AS translate(value,'abcdefghijklmnopqrstuvwxyz','ABCDEFGHIJKLMNOPQRSTUVWXYZ')")
+            source="(SELECT id,CASE id WHEN 1 THEN ' Aaé你好 ' WHEN 2 THEN ' x ' WHEN 3 THEN '' WHEN 4 THEN '😀é' WHEN 6 THEN 'xxabxx' ELSE label END AS s FROM business.items) t"
+            text_queries=[
+                "SELECT id,UPPER(s) AS u,LENGTH(s) AS n,CHAR_LENGTH(s) AS c,OCTET_LENGTH(s) AS b,REVERSE(s) AS r FROM "+source+" ORDER BY id",
+                "SELECT id,BTRIM(s) AS b,LTRIM(s) AS l,RTRIM(s) AS r,BTRIM(s,'xé') AS c,REPLACE(s,'a','你好') AS p,STRPOS(s,'好') AS n FROM "+source+" ORDER BY id",
+                "SELECT id,LEFT(s,-1) AS l,RIGHT(s,-1) AS r,LEFT(s,0) AS z,RIGHT(s,20) AS w FROM "+source+" ORDER BY id",
+                "SELECT UPPER(label) AS k,COUNT(*) AS n,COUNT(DISTINCT LENGTH(label)) AS d,SUM(LENGTH(label)) AS s FROM business.items GROUP BY UPPER(label) ORDER BY k NULLS LAST",
+                "SELECT DISTINCT REVERSE(label) AS k FROM business.items ORDER BY k NULLS LAST LIMIT 5",
+                "SELECT a.id AS a,b.id AS b FROM business.items a JOIN business.items b ON UPPER(a.label)=UPPER(b.label) WHERE STRPOS(a.label,'好')>0 ORDER BY a.id,b.id LIMIT 12",
+            ]
+            for sql in text_queries:
+                oracle_sql=sql.replace('UPPER(','cspark_c_upper(').replace('BTRIM(s)',"trim(s,' ')").replace('LTRIM(s)',"ltrim(s,' ')").replace('RTRIM(s)',"rtrim(s,' ')").replace('BTRIM(', 'trim(').replace('OCTET_LENGTH(', 'strlen(').replace('business.items',"read_parquet("+literal(typed)+")")
+                expected=[[None if value is None else str(value) for value in row] for row in db.execute(oracle_sql).fetchall()]
+                assert query(sql)==expected,(sql,query(sql),expected)
+            rows,errors,desc,_=client.query("SELECT LENGTH(label) AS n,STRPOS(label,'好') AS p FROM business.items LIMIT 1")
+            assert not errors,(errors,desc)
+            offset=2;types=[]
+            for _ in range(struct.unpack_from('!H',desc)[0]):
+                offset=desc.index(b'\0',offset)+1;types.append(struct.unpack_from('!I',desc,offset+6)[0]);offset+=18
+            assert types==[23,23],types
+            (root/'text-functions-acceptance.json').write_text(json.dumps({'queries':text_queries,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'null_unicode_duplicate_bags':True},ensure_ascii=False,indent=2)+'\n')
+            print('PASS text functions, GROUP/count distinct/SUM, Sort/Limit and Join combinations',flush=True)
+            return
         if args.case in ('sql-continuation','decimal-comparison'):
             decimal_queries=[
                 'SELECT id,CAST(price AS DECIMAL(38,2))>0.9*CAST(price AS DECIMAL(38,2)) AS compared FROM business.money ORDER BY id',

@@ -1,0 +1,43 @@
+# SQL 能力矩阵与后续批次
+
+本表是开发与证据索引，架构以[标准设计](../design/README.md)为准。基线为 `722f4f9`：原始 TPC-DS 默认 78/99，Q88 延长后累计 79；20 条重复 CTE 引用仍被门禁拦截。历史结果不自动成为后续制品的验收结果。
+
+## 契约与源码坐标
+
+固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`；DuckDB v1.4.3；PG 17.4。Spark 对照入口均在其 `sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/` 下。功能相似不表示 Spark 语义已完整迁移；PG 已采用的类型和错误规则继续保留，差异写入类型语义文档。
+
+统一调用链：`src/frontend/pg/plan_adapter.c` → `pg_operator_graph.cpp` → BoundPlan/operator graph → master `planning/relational.cpp`、`graph_builder.hpp`、Dataset/RDD → LocalPlan codec/validation → Worker `local_plan.cpp` 原生绑定。新增可执行表达式须同时考虑版本提升、持久计划、发布前错误检查和部分/最终聚合片段。
+
+| 能力 | Spark 源码入口 | 当前实现/边界 | 验证入口及下一步 |
+|---|---|---|---|
+| INTEGER/BIGINT/DECIMAL/DOUBLE/BOOLEAN/DATE/VARCHAR | expressions/cast.scala、arithmetic.scala | 公共 DataType、typed expression、PG OID/typmod 与 Parquet；DECIMAL ≤38 | typed_execution、pg_resident；继续补类型组合与精度错误 |
+| TINYINT/SMALLINT/FLOAT/TIMESTAMP/INTERVAL/BINARY | expressions/cast.scala | 尚未作为本批公共类型开放 | 每种贯通来源、schema、wire、native、结果描述、NULL/范围；不只加 enum |
+| ARRAY/MAP/STRUCT | expressions/collectionOperations.scala | 未开放 | 需嵌套 schema、编解码、结果协议契约，另定完整批次 |
+| 四则、CAST、CASE/COALESCE、ABS/ROUND | expressions/arithmetic.scala、conditionalExpressions.scala | 已有白名单与有检查转换；浮点 ROUND 保留 PG ties-even | local_plan、typed_execution、resident 数值专项 |
+| 大小写、长度、裁剪、替换、查找、反转、左右截取 | expressions/stringExpressions.scala | 本批 LocalPlan v16；12 个新增函数已通过本批聚焦/真实 resident 验证 | worker_local_plan、resident text-functions；组合 GROUP/DISTINCT/COUNT/SUM/SORT/JOIN |
+| 正则、填充、分割、连接数组、格式化 | expressions/regexpExpressions.scala、stringExpressions.scala | 尚未开放 | 先核对 PG/Spark/DuckDB Unicode、正则语法及 NULL 差异 |
+| 数学/日期提取、时间戳运算 | expressions/mathExpressions.scala、datetimeExpressions.scala | 白名单外拒绝；DATE 按天运算已有 | 分域补齐、溢出/时区/非有限值测试 |
+| SUM/COUNT/MIN/MAX/AVG/STDDEV_SAMP | expressions/aggregate/ | 已接 partial/merge 或完整组；精度和空组有既定契约 | typed_execution、resident；继续多表达式组合 |
+| COUNT DISTINCT 单表达式 | expressions/aggregate/Count.scala、optimizer/RewriteDistinctAggregates.scala | 完整组原生 distinct | 多列 COUNT DISTINCT、SUM/AVG DISTINCT、多个 distinct 域与 FILTER 待补 |
+| GROUP BY/ROLLUP/CUBE/GROUPING SETS/GROUPING | analysis/Analyzer.scala (ResolveGroupingAnalytics)、expressions/grouping.scala | v12 显式分组集，完整输入 Gather | 分组空输入、重复集、真实 NULL 与合成 NULL 已有专项；后续分布优化需证明 |
+| GROUP 聚合 FILTER、布尔/统计聚合 | expressions/aggregate/ | 尚未贯通一般 FILTER/其他聚合 | 独立契约、协议、partial 合法性及空/NULL 反例 |
+| DISTINCT、UNION、INTERSECT/EXCEPT ALL/DISTINCT | optimizer/ReplaceOperators.scala | 已有关系节点及完整输入执行 | resident set-operations；多列 NULL/重复和表达式组合继续扩展 |
+| 全局 Sort、Limit/Offset | plans/physical/partitioning.scala；Spark SQL execution/SortExec.scala | Gather 单任务，方向/NULL 明确 | typed_execution、resident；分布 TopN、局部/全局顺序满足尚待补 |
+| Inner/Outer/Anti/Semi/Mark、非等值 Nested Loop | expressions/predicates.scala；Spark SQL execution/joins/ | 有界已实现，Mark 保留三值逻辑，Nested Loop 右广播 | typed_execution 与 resident 各专项；一般多键分布选择、代价规则仍待演进 |
+| 排名及聚合窗口 | expressions/windowExpressions.scala | v7–11 完整分区与无偏移累计，排名同 spec 多输出 | resident window/rank/cumulative；同 spec 排名+聚合、偏移/GROUPS/EXCLUDE 待补 |
+| 标量、关联聚合、EXISTS/IN/NOT IN | optimizer/subquery.scala (PullupCorrelatedPredicates) | v13–15 有界转换；标量多行报错 | resident sql-continuation；一般 Apply/跨子节点表达式尚未开放 |
+| SQL 表达式 UDF | analysis/FunctionResolution.scala、analysis/SQLFunctionExpression.scala | 未开放一般注册契约；不能把 PG 任意 FuncExpr 直送 DuckDB | 已形成[源码对照和最小契约设计](../design/README.md#udf-contract-next)，运行时尚未实现 |
+| 原生 UDF | expressions/ScalaUDF.scala、analysis/FunctionRegistry.scala | 未开放 loader；目标是迁移相应契约到 C++ | 注册名/版本、入出类型、NULL、确定性、有错误执行及 Worker 分发待明确 |
+| Python UDF | expressions/PythonUDF.scala；Spark SQL execution/python/ | 未实现 | 进程、数据交换、环境与生命周期影响须先核对设计职责 |
+| 共享计算/物化 CTE | optimizer/InlineCTE.scala；Spark SQL execution/ReuseExchangeAndSubquery.scala | 明确暂缓 | 不复制原 SQL 或放开重复引用绕过；20 条只证明第一道门禁 |
+
+## 批次顺序与闭环要求
+
+1. 文本函数 v16：schema/版本/错误及真实 resident 组合验证已完成，见[交付记录](../work-items/architecture-evolution.md#text-functions-v16)。
+2. 聚合增量：FILTER 与 distinct 多参数/多域分别核对 Spark 改写，不以 DuckDB 能算替代 master 契约。
+3. 窗口组合及偏移帧：先明确排序、peer、边界、NULL、空帧与完整输入要求，再推进。
+4. 逐类型补齐与常用数学/日期函数：每个类型覆盖全链路；不批量放行未知函数。
+5. 分布 Sort/TopN、多键 Join 与属性满足：必须有分区/排序正确性证明，保持 Dataset/RDD/AQE 职责。
+6. UDF：先交付固定源码与 cspark 最小契约设计，再沿已有表达式及执行通路实现；如需改变架构职责、语义或调度，先讨论。
+
+矩阵是持续清单，尚未确认实现的项目不计作完成。每批记录目标、实际实现、聚焦正反测试、未验证平台和剩余缺口；仅本地提交、不推送。重型全仓回归不在开发循环运行，原始 99 条批末验收遵守只对最终制品运行一次的规则，不宣称全部 Spark 兼容。

@@ -1150,3 +1150,22 @@ Shuffle 文件读取应同时限制节点总并发和来源端点并发，并原
 **非关联 IN/NOT IN（v15）：** 未被 PG 拉起为 Semi 的单列等号 ANY SubPlan 转为 LeftMarkJoin，公共输出保留左侧前缀并追加可空 BOOLEAN；右侧完整 Broadcast，原生 MARK 保留 true/false/UNKNOWN。NOT 在标记结果上求值，不能用普通 Anti 替代含 NULL 的 NOT IN。空右侧使 IN=false/NOT IN=true，包括左值 NULL；重复右值不放大左袋。SubPlan.paramIds 仅在对应 testexpr 范围映射为右列，普通内部参数仍不能任意准入。当前 IN 操作数限来自一个消费子节点，跨两侧组合表达式及关联 ANY SubPlan 明确拒绝；不引入一般 Apply 或共享计算。子计划 root 与最外层 root 区分，子查询 LIMIT 不得消费外层排序要求。
 
 3. **类型与函数。** Q58 暴露 DECIMAL(38,2)/(38,3) 比较共同精度39的问题；现按固定 DuckDB comparison binder 保留最大scale并将宽度封顶38，显式有检查CAST，不转DOUBLE、不改来源类型，真实极值装不下仍报错。普通UNION要求精确共同表示的拒绝边界不变。 固定 TPC-DS 来源列只含 BIGINT/VARCHAR/INTEGER/DATE 和 DECIMAL(5,2)/(7,2)/(15,2)，现有 source mapping 全部接受；原始来源类型不能为绕过门禁变成 DOUBLE/TEXT。现有 SUM/COUNT/MIN/MAX/AVG/STDDEV_SAMP、ROUND/ABS/COALESCE/CASE、文本拼接/截取等应先跨组合验证。首门禁没有普通函数/类型错误并不证明被遮住的表达式已支持。PG_CATALOG 绑定函数经明确白名单翻译为自有语义，通用 UDF 的注册、版本、任务分发与失败隔离是另一契约；当前原始 99 条没有用户自定义函数需求，不以实现任意 UDF loader 为该组验收条件。
+
+### 后续 SQL 能力扩展索引
+
+[SQL 能力矩阵](../development/sql-capabilities.md)记录固定 Spark 源码、当前链路、实现与验证边界及后续批次，不引入第二套计划或优化器。文本函数增量采用 LocalPlan v16 的注册契约最低版本：adapter 和 master 片段生成均提升版本，Worker 仅绑定显式白名单。PG INTEGER 长度结果、C locale ASCII 大小写、TRIM 默认普通空格及严格 NULL 传播保持前端语义；仍通过原生表达式执行，不再生成业务 SQL。新批次验证结果以当前状态为准。
+
+<a id="udf-contract-next"></a>
+### UDF 对照与最小迁移契约（设计，尚未实现）
+
+固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的依据：
+
+- [FunctionRegistry.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/FunctionRegistry.scala)：函数名到表达式 builder 的注册/解析，参数数量及类型分析在执行前完成。
+- [SQLFunctionExpression.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/SQLFunctionExpression.scala)、[EliminateSQLFunctionNode.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/EliminateSQLFunctionNode.scala)：SQL 函数是分析期包装和展开，不是执行期再提交 SQL；包装保留到分析/ACL 完成，之后执行其 child 表达式。确定性同时取决于声明与子表达式。
+- [ScalaUDF.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/ScalaUDF.scala)：返回类型、nullable、输入编码/primitive NULL 行为、deterministic 和 stateful 是不同契约；不能把所有 UDF 当成同一种 strict/pure 标量。
+
+对应 cspark 的第一条独立路径为 SQL 表达式函数：PG 继续拥有命名空间、函数注册、解析、类型和权限检查；核对 PG 已完成的安全 inline 后，adapter 仅接收现有白名单表达式树，C++ 仍独立规划与执行。不得因为函数语言为 SQL 就允许任意残留 FuncExpr、非确定性体、表访问/子查询或递归依赖；这些须由后续具体契约覆盖。需检查 PG 展开是否保留参数求值次数、严格 NULL 条件、输出 typmod 和权限，不以单个算术函数可运行宣称一般 SQL UDF 完成。若 PG 拒绝安全内联，优先明确报告拒绝原因；不得将函数正文重新生成 SQL 交给 Worker。
+
+原生 C++ UDF 对照 Spark 原生语言 UDF 的表达式与注册机制迁移，不能直接序列化函数指针。最小可评审接口应包含稳定函数名/实现版本摘要、精确参数与结果类型、逐参数 NULL 接收策略、结果 nullable、deterministic/stateful、错误及取消行为。计划只携带解析后的身份与类型；Worker 执行前核对注册表和实现摘要，未知/不匹配拒绝；恢复重放也必须固定同一实现。每 Task 的有状态实例不得跨 Task 共享。第一批可研究静态链接注册表，动态库分发、环境管理、隔离和 Python 执行分别核对 Spark 源码后再定，不偷偷添加旁路调度或更换执行内核。
+
+验收至少覆盖命名空间/权限、同名重载/替换、参数数量/类型、NULL 与 nullable 违约、确定性与求值次数、嵌套调用、错误发生在发布前、未知 Worker 实现及持久计划重放。当前仅完成源码对照和设计；SQL UDF 安全内联的实际行为、原生注册器、分发/隔离/Python 均未验证或实现。

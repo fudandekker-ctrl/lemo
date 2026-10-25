@@ -131,12 +131,14 @@ private:
             };
             if((e->name=="like" || e->name=="not_like") && args.size()==2)
                 args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("\\")));
-            if(e->name=="lower"){
+            if(e->name=="lower" || e->name=="upper"){
                 // The admitted PG C locale folds only ASCII. Keep constants
                 // folded by PG and row-dependent native expressions identical.
-                args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("ABCDEFGHIJKLMNOPQRSTUVWXYZ")));
-                args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("abcdefghijklmnopqrstuvwxyz")));
+                args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value(e->name=="lower"?"ABCDEFGHIJKLMNOPQRSTUVWXYZ":"abcdefghijklmnopqrstuvwxyz")));
+                args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value(e->name=="lower"?"abcdefghijklmnopqrstuvwxyz":"ABCDEFGHIJKLMNOPQRSTUVWXYZ")));
             }
+            if((e->name=="btrim" || e->name=="ltrim" || e->name=="rtrim") && args.size()==1)
+                args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value(" ")));
             if(e->name=="substring"){
                 // SQL/PG start<=0 truncates the requested interval; DuckDB's
                 // negative start counts from the end. Normalize before binding.
@@ -168,7 +170,7 @@ private:
                 return strict(bind(contract.native_name,std::move(args)));
             }
             auto value=bind(contract.native_name,std::move(args));
-            if(e->name=="round")return d::BoundCastExpression::AddCastToType(*connection_.context,std::move(value),type(e->type));
+            if(e->name=="round" || value->return_type!=type(e->type))return d::BoundCastExpression::AddCastToType(*connection_.context,std::move(value),type(e->type));
             return value;
         }
         if (e->kind == K::Cast) return d::BoundCastExpression::AddCastToType(*connection_.context, std::move(args[0]), type(e->type));

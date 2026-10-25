@@ -63,10 +63,10 @@ public:
         if(node.kind==LocalNodeKind::NestedLoopJoin || std::any_of(node.aggregates.begin(),node.aggregates.end(),[](const auto &a){return a.kind==LocalAggregateKind::Average;}))plan.version=4;
         if(node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::LeftAntiJoin || node.kind==LocalNodeKind::RightAntiJoin)plan.version=5;
         // Partial/merge lowering constructs fresh fragments rather than copying
-        // the frontend graph version. Retain the version of nested ABS calls.
+        // the frontend graph version. Retain the minimum version of every nested registered scalar.
         std::function<void(const Expression &)> promote=[&](const Expression &e){
             if(!e)return;
-            if(e->kind==ExpressionKind::Scalar && e->name=="abs")plan.version=std::max<uint32_t>(plan.version,8);
+            if(e->kind==ExpressionKind::Scalar)plan.version=std::max<uint32_t>(plan.version,scalar_contract(e->name).min_version);
             for(const auto &child:e->children)promote(child);
         };
         for(const auto &e:node.expressions)promote(e);

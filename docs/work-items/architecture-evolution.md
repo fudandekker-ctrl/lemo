@@ -479,3 +479,10 @@ resident 新 `--case rank-window` 开发通过，含 13 条合成 SQL、原始 Q
 同一最终制品Q88单独延长至180秒后，**68.53秒 bag_equal**，累计79条正确，默认条件仍为78/99。未改SQL/来源类型/比较标准，不用延长结果伪装默认通过。最终汇总[summary.json](../../runs/tpcds-continuation-validation/summary.json)、[延长报告](../../runs/tpcds-continuation-q88-extended/report.json)。365项冻结输入在完整99条及Q88延长后复核无变化，最终只有验收文档收尾；全部运行时代码按五个功能边界本地提交，未推送。
 
 环境/失败分类：最初系统Python缺duckdb，切换仓库固定环境后完成验证，属于环境选择错误；开发中的GROUPING槽位、OpExpr元数据、Mark参数/字段关联及子计划LIMIT排序错误都保留原失败日志并修正，最终聚焦/合并resident通过。没有bootstrap失败或未修复的非边界执行错误。验证范围为macOS ARM64单机双Worker，未跑重型全仓CTest/完整resident生命周期、新节点SIGKILL、Linux新路径、混合版本或物理多机；不是完整Spark等价或性能成绩。标量多行错误仍通过现有远端XX000文本通道，专有SQLSTATE21000尚未接入。
+
+<a id="text-functions-v16"></a>
+### SQL 能力矩阵与文本函数 v16
+
+基线 `722f4f9` 后续：新增 UPPER、LENGTH/CHAR_LENGTH、OCTET_LENGTH、BTRIM/LTRIM/RTRIM、REPLACE、STRPOS、REVERSE、LEFT/RIGHT；ScalarContract 最低协议版本贯穿 adapter、master 片段生成和 Worker 校验。沿现有 BoundPlan/Dataset/RDD/LocalPlan，不改变调度或共享计算边界。新增[能力矩阵](../development/sql-capabilities.md)，其待办不表示已迁移完成。
+
+本批聚焦 6/6，40.59 秒（worker_local_plan、pg_adapter、typed_execution、bound_plan、frontend、local_plan）；Worker 原生测试覆盖 Unicode、组合音标、空串、NULL、重复、空搜索、显式 trim 集合和负数截取、wire roundtrip/v15拒绝及错误类型。真实 resident 专项 `runs/pg-resident-3_0am3ws/text-functions-acceptance.json` 通过：PG 编译→master→单机双 Worker、3 分区，覆盖 GROUP BY、COUNT DISTINCT、SUM、DISTINCT、Sort/Limit 和 Join；长度/位置结果 OID 23。附带原始非空 Q19/Q96 校验通过。未跑重型全仓及原始99条，历史78/99与Q88延长累计79只属于前序验收；物理多机、混合版本和超大字符串溢出压力未验证。

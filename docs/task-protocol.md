@@ -232,3 +232,7 @@ LocalPlan v9 追加 WindowRank，沿原字段布局：一个 child，expressions
 ### 本轮 LocalPlan v12—v15
 
 v12 GroupingSets 显式编码 grouping_sets 与 grouping_functions（集合和参数索引列表），旧版本布局不变；v12及以后每节点追加两组有界 grouping 列表，非分组节点必须为空。v13 ScalarSubquery 单输入完整 Gather，返回单个可空值并检查基数；v14 LeftSemiJoin 保留左行域，右完整 Broadcast；v15 LeftMarkJoin 保留左 Schema 前缀并追加可空 BOOLEAN，单列等号比较和右完整 Broadcast。新节点只在各自及后续版本准入，不改变旧枚举值。持久 Stage/Task 内片段保留自身 LocalPlan 版本；未验证混合版本滚动升级。
+
+### LocalPlan v16 文本标量
+
+v16 增加 UPPER、LENGTH/CHAR_LENGTH、OCTET_LENGTH、BTRIM/LTRIM/RTRIM、REPLACE、STRPOS、REVERSE、LEFT/RIGHT 白名单，无新增节点或 wire 字段。ScalarContract 声明最低版本；前端和 master 新建片段递归提升版本，旧于 v16 的片段拒绝这些表达式，ABS 仍要求 v8。长度和位置为可空 INTEGER、有检查的原生结果转换；所有本批函数严格传播 NULL。来源和公开 schema 不变，持久计划保留版本，未验证混合版本部署。

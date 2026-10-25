@@ -123,3 +123,9 @@ RANK 按完整排序元组判断 peers，重复行仍逐行保留，相等元组
 ## TPC-DS Q58 的 DECIMAL 比较边界
 
 旧 comparison_expression 为 DECIMAL(38,2) 与 DECIMAL(38,3) 计算了非法 DECIMAL(39,3)，导致 Q58 编译拒绝。现与固定 DuckDB v1.4.3 bind_comparison_expression.cpp::TryBindComparison 一致：精度封顶38、scale取最大，显式 CAST 到共同类型后比较。来源列与 SUM 的精度/scale不变；超出共同整数位容量的实际极值仍报错，不能由这一修复宣称任意38位混合scale比较均无溢出。NULL继续传播，浮点比较标准不改。原始Q58开发正确，非空同类型fixture一行金额/比例均100；NULL、精确阈值及溢出专项通过。
+
+## v16 文本函数
+
+UPPER 与既有 LOWER 在 PG C locale 下只转换 ASCII，不能直接用 DuckDB Unicode upper/lower 替代；非 C locale 仍拒绝。LENGTH/CHAR_LENGTH 数 Unicode 字符，OCTET_LENGTH 数 UTF-8 字节，STRPOS 返回从 1 开始的字符位置、未找到为 0；公开结果沿 PG 为 INTEGER，DuckDB BIGINT 结果须检查转换。REVERSE 以字符而非字形簇处理，组合音标不作重排修复。默认 BTRIM/LTRIM/RTRIM 只删除普通空格，显式字符集合按字符删除，不采用 DuckDB 默认 Unicode ZS 集合。
+
+LEFT/RIGHT 的负数参数沿 PG/DuckDB 去掉另一端相应字符，和 Spark 非正参数为空串的行为不同；这不是通用 Spark 字符串语义一致性声明。REPLACE 空搜索串不插入文本。仅接 VARCHAR 与整数截取参数，不开放 bytea、定长字符隐式泛化或任意类型转文本。NULL/空字符串/Unicode/重复行与算子组合有本批专项；超长字符串 INTEGER 范围错误的实际大内存压力未验证。

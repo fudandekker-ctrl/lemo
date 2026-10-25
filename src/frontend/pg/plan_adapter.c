@@ -225,8 +225,8 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         FuncExpr *f=(FuncExpr *)node;
         char *name=get_func_name(f->funcid);
         if(name && get_func_namespace(f->funcid)==PG_CATALOG_NAMESPACE && f->funcformat==COERCE_EXPLICIT_CALL &&
-            (!strcmp(name,"abs") || !strcmp(name,"substring") || !strcmp(name,"concat") || !strcmp(name,"lower") || !strcmp(name,"round"))){
-            if(!strcmp(name,"lower") && !lc_ctype_is_c(f->inputcollid))cspark_pg_unsupported("LOWER requires C character classification");
+            (!strcmp(name,"abs") || !strcmp(name,"substring") || !strcmp(name,"concat") || !strcmp(name,"lower") || !strcmp(name,"round") || !strcmp(name,"upper") || !strcmp(name,"length") || !strcmp(name,"char_length") || !strcmp(name,"octet_length") || !strcmp(name,"btrim") || !strcmp(name,"ltrim") || !strcmp(name,"rtrim") || !strcmp(name,"replace") || !strcmp(name,"strpos") || !strcmp(name,"reverse") || !strcmp(name,"left") || !strcmp(name,"right"))){
+            if((!strcmp(name,"lower") || !strcmp(name,"upper")) && !lc_ctype_is_c(f->inputcollid))cspark_pg_unsupported("LOWER requires C character classification");
             if(f->funcvariadic)cspark_pg_unsupported("variadic array function unsupported");
             List *args=NIL;ListCell *cell;
             foreach(cell,f->args){Node *arg=lfirst(cell);
