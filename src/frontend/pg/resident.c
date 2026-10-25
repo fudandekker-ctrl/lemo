@@ -39,7 +39,12 @@ bool cspark_pg_business(Query *q) {
 /* Converter fixes result types before PG freezes cached Describe metadata.
  * Real PG coercion nodes preserve function signatures during PG optimization. */
 static void analyze(ParseState *pstate,Query *q,JumbleState *jstate) {
-    if(old_analyze)old_analyze(pstate,q,jstate);if(!cspark_pg_business(q)){
+    if(old_analyze)old_analyze(pstate,q,jstate);
+    /* PG has already analyzed DECLARE's SELECT with this ParseState, but
+     * invokes post_parse_analyze only for its utility wrapper. */
+    if(q->commandType==CMD_UTILITY && IsA(q->utilityStmt,DeclareCursorStmt) && IsA(((DeclareCursorStmt *)q->utilityStmt)->query,Query))
+        q=(Query *)((DeclareCursorStmt *)q->utilityStmt)->query;
+    if(!cspark_pg_business(q)){
         if(q->commandType!=CMD_UTILITY)cspark_pg_local_guard((Node *)q,NULL);return;
     }
     cspark_pg_check_parameters(q);cspark_pg_convert_query(pstate,q);

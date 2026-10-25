@@ -33,7 +33,7 @@ class Console:
     def __init__(self,opts):
         self.opts=opts
         self.config=json.loads((opts.frontend_dir/'frontend.json').read_text())
-        if self.config.get('version')!=1 or self.config.get('portal_abi')!=1:
+        if self.config.get('version')!=1 or self.config.get('portal_abi')!=2:
             raise ValueError('Expected a resident Portal frontend deployment')
         self.master=opts.master or self.config['master']
         if self.master!=self.config['master']:

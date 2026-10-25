@@ -622,3 +622,18 @@ GlobalTopK编译绑定只声明融合后Limit结果，记录fused_sort/local_top
 最终真实resident `runs/pg-resident-v2j1wdkf/date-extract-acceptance.json`：单机双Worker、3分区、11条组合，年份1/9999、1900非闰年与2000/2024闰年、ISO跨年、NULL/重复，聚合Partial/Merge与count distinct完整组、ROLLUP、Join、DISTINCT/TopK、DATE按天运算、混合移动窗口、UNION ALL。九字段Describe全OID23；固定NULL字段、DATE参数正常/NULL、空输入；epoch、动态/Param字段和DATE_PART路径明确拒绝。源infinity/-infinity完整输出及LIMIT1均零行报错，排除非有限值后正常，NULL字段优先。源BC1/BC2的年/ISO年按已知值核对，无来源改型。cspark_reader下撤销extract EXECUTE后普通及PREPARE EXECUTE均42501且无行，恢复后同一预编译语句重新通过，PG日志保留证据。原始非空Q19/Q96随setup通过。
 
 仍不声称Spark所有日期语义/完整历史历法/全范围误差已迁移；PG NUMERIC→INTEGER、星期及BC年接口差异已记录。时间戳/interval/时区、其他字段、通用日期CAST及一般UDF未因此开放，其他标量函数的权限覆盖未由本专项证明。未跑重型全仓/原始99条、物理多机、混合版本或新故障恢复；历史78/99与延长Q88累计79不更新，共享计算/物化CTE继续暂缓。
+
+<a id="function-acl-portal-v2"></a>
+### 原始函数 EXECUTE 权限与 PG Portal ABI 2（2026-10-26）
+
+基线 `a057b75` 后续的实际缺口：旧制品 `runs/pg-resident-qefy8ld8/builtin-permission-probe-acceptance.json` 中，14个函数签名只有EXTRACT会在撤权后拒绝；另外13个签名的普通/已准备查询仍返回行。覆盖标量LOWER/ABS、SUM/AVG/BOOL_AND/VAR_POP/COUNT、ROW_NUMBER、整数加法/除法/IN底层比较、CAST和LIKE。不能只检查转换后的PG树：整数除法已采用DOUBLE，AVG等也会降低为不同自有表达式。
+
+PG Query增加原始OID List和捕获标记，各原始嵌套Query在归一化前分别捕获，再合并入外层；PlannedStmt携带列表，每次Portal适配用GetUserId/ACL_EXECUTE重新检查。INSERT SELECT合并外围身份，DECLARE CURSOR内部已分析SELECT进入同一converter；缺少捕获标记拒绝，不从已优化树补造。元数据仅在PG私有结构，不进入C++计划/协议，LocalPlan仍v25。Query/PlannedStmt自动copy/read/out/equal生成支持，jumble忽略权限字段；Portal ABI 2、bootstrap/deploy/console检查同步。只迁移声明入口的函数执行权限，不宣称PG内部transition/final或object-access审计插件语义完整。
+
+固定PG17.4原包SHA c4605b73fea11963406699f949b966e5d173a7ee0ccaef8938dec0ca8a995fe7，最终补丁SHA 1eca0378c508a13611f01ceacf69cc58546b20eb37b13d470592655d6fe767a7。从干净固定原包重放并独立构建 `.deps/pg-function-acl`，CMake及libpq均切到该目录；旧 `.deps/pg-internal` ABI1保留。旧依赖init在创建部署目录前拒绝，新模块用ABI2头文件编译；未验证强制跨ABI装载旧模块/旧数据目录，混合部署不支持。旧运行目录不覆盖，需新frontend目录。
+
+最终专项 `runs/pg-resident-9mel7_xv/builtin-permissions-acceptance.json`：单机双Worker、3分区，14签名普通/已准备28次撤权检查全42501、零行，授权恢复后同一预编译语句通过；4组实现函数撤权不误伤原查询/嵌套已准备查询，而显式请求对应函数仍拒绝。嵌套FROM、单引用CTE与标量子查询保留LOWER授权；游标整数除法正常FETCH 0/0.5，撤权LOWER后DECLARE拒绝。创建并deparse视图，实际验证非空OID List的Query序列化/反序列化；UDF和共享计算没有开放。原始非空Q19/Q96随setup通过。
+
+受影响前端范围 **13/13累计通过**，不是一次单跑全绿：pg_resident_catalog、pg_internal、pg_bound_plan、pg_relational、pg_aggregation、catalog_frontend、pg_gateway、pg_adapter、pg_custom_scan、frontend、pg_private_session首次11项通过；console_resident最初因仍只认ABI1在预检退出，修正为ABI2后 **8.82秒通过**。长pg_resident首次触及120秒预算，检查日志确认持续推进并清理超时遗留PG；预算调300秒不删步骤。后续暴露旧INTERSECT/EXCEPT/ROW_NUMBER拒绝断言，已改为实际行袋/排名范围验证；再发现DECLARE包装未捕获元数据的真实回退，已修复分析入口并先加游标专项。最终完整pg_resident **193.65秒通过**，证据 `runs/pg-resident-fbahrxyg`，含普通/Extended参数、认证与表权限、游标、取消/超时、真实Worker替换、主路径AQE/恢复。execution-path.json记录420个Portal starts、业务executor_entries=0、custom_scan_plans=0。其余已通过范围的运行路径未因最后DECLARE分支修复改变，复用对应证据，未重复全范围。构建、Python语法、213文件模块边界与差异检查通过。
+
+这是优化前准入与每Portal重检，声明调用即便后续被消去仍保留授权要求；不宣称PG Executor对死分支/折叠常量的检查时机完全相同，也不新增运行中Portal中途撤权取消语义。一般UDF替换/缓存依赖契约仍未实现，物理多机、强制混合ABI、其他审计插件未验证。没有重型全仓或原始TPC-DS99复跑，历史默认78/99与Q88延长累计79不更新，原始SQL/来源类型/比较规则不变。

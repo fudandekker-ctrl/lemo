@@ -30,7 +30,7 @@
 #include <tcop/portal_engine.h>
 #include <tcop/pquery.h>
 #include <utils/portal.h>
-#if PG_PORTAL_ENGINE_ABI != 1
+#if PG_PORTAL_ENGINE_ABI != 2
 #error "cspark requires the patched PostgreSQL Portal engine ABI"
 #endif
 #include <tcop/tcopprot.h>

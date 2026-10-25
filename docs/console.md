@@ -12,7 +12,7 @@ python3 tools/console/server.py \
   --catalog 127.0.0.1:19092 --port 18765
 ```
 
-`--frontend-dir` 指向 `scripts/pg_frontend.py init` 已生成的部署目录，包含 Portal ABI 1 的 `frontend.json`。Web 通过其中的 PG 地址、用户和安装路径加载原生 libpq，不启动 PG，不调用私有编译工具。认证沿用 libpq 的 `.pgpass` / `PGPASSFILE` 等环境设置，凭据不传给浏览器。Web 默认为本地回环 HTTP 服务，保留 Host/Origin 与静态内容限制，不是多用户权限系统。
+`--frontend-dir` 指向 `scripts/pg_frontend.py init` 已生成的部署目录，包含 Portal ABI 2 的 `frontend.json`。Web 通过其中的 PG 地址、用户和安装路径加载原生 libpq，不启动 PG，不调用私有编译工具。认证沿用 libpq 的 `.pgpass` / `PGPASSFILE` 等环境设置，凭据不传给浏览器。Web 默认为本地回环 HTTP 服务，保留 Host/Origin 与静态内容限制，不是多用户权限系统。
 
 master 地址默认读取 frontend 部署信息；可显式指定 `--master`，但必须与 frontend 的配置一致。Worker 从该 master 的成员清单发现，不需要在 Web 再注册一份。Web 不生成演示表、不安装依赖、不开启 `CSPARK_PRIVATE_PG_DEBUG`，也不接受旧 `--demo` / `--local-workers` / `--binary` 参数。
 

@@ -113,3 +113,5 @@ LocalPlan v9 已接 RANK 分区/排序/peer 跳号语义，先 Gather 单任务�
 当前窗口增量：LocalPlan v10 已支持无偏移 UNBOUNDED PRECEDING→CURRENT ROW 的 ROWS/RANGE 累计聚合与窗口 STDDEV_SAMP；完整分区聚合可带排序。类型/NULL/字段身份不变，仍 Gather 后原生执行。偏移、GROUPS/EXCLUDE、共享计算仍未开放。
 
 当前排名增量：LocalPlan v11 已接 DENSE_RANK/ROW_NUMBER 与同 spec 多排名结果；仍不支持排名与聚合混合同一 spec、其他排名函数。后续 v12—v15 已接分组集、标量/受限关联子查询、Semi/Mark Join；精确契约见标准设计 remaining-relational-contracts，共享计算/物化 CTE 继续暂缓。
+
+PG Portal ABI 2 增加原始函数EXECUTE权限元数据。已有ABI 1依赖与frontend目录需保留；升级时使用新目录，例如`python3 scripts/bootstrap_pg.py --deps .deps/pg-function-acl`，并配置`cmake -S . -B build -DCSPARK_PG_FRONTEND_DEPS="$PWD/.deps/pg-function-acl" -UCSPARK_PQ_LIBRARY`后重建模块、初始化新的frontend部署。不要把新模块覆盖到旧PG部署。干净安装仍可使用默认依赖目录。

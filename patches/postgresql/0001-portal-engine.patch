@@ -1,6 +1,6 @@
 --- a/src/include/nodes/plannodes.h
 +++ b/src/include/nodes/plannodes.h
-@@ -97,6 +97,10 @@
+@@ -97,6 +97,12 @@
  	/* statement location in source string (copied from Query) */
  	ParseLoc	stmt_location;	/* start location, or -1 if unknown */
  	ParseLoc	stmt_len;		/* length in bytes; 0 means "rest of string" */
@@ -8,6 +8,8 @@
 +	bool		externalExecution;
 +	/* Compile-time source descriptions, never live execution handles. */
 +	List	   *externalBindings;
++	/* Rechecked by the external engine for each Portal, including cached plans. */
++	List	   *externalFunctionChecks;
  } PlannedStmt;
  
  /* macro for fetching the Plan associated with a SubPlan node */
@@ -38,7 +40,7 @@
 +#define PORTAL_ENGINE_H
 +#include "utils/portal.h"
 +#include "commands/explain.h"
-+#define PG_PORTAL_ENGINE_ABI 1
++#define PG_PORTAL_ENGINE_ABI 2
 +
 +typedef struct PortalEngineMethods
 +{
@@ -316,3 +318,9 @@
  		case PORTAL_ONE_SELECT:
  		case PORTAL_ONE_MOD_WITH:
  			query = linitial_node(Query, stmt_list);
+--- a/src/include/nodes/parsenodes.h
++++ b/src/include/nodes/parsenodes.h
+@@ -240,0 +241,3 @@
++	/* Original function ACL identities, owned by the external frontend. */
++	List	   *externalFunctionChecks pg_node_attr(query_jumble_ignore);
++	bool		externalFunctionChecksSet pg_node_attr(query_jumble_ignore);

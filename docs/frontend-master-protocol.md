@@ -109,3 +109,7 @@ write_result 只对已确认成功的写入返回 `CSPARK_WRITE_RESULT 1 "operat
 master 在有效终端输出选择后，在查询锁下从 execution 进入 publication，随后在锁外调用事务发布。此前取消可阻止发布，此后 Cancel 返回 terminal（表示取消太迟），消费租约及正常停机等待发布结果，不把已提交状态改为 cancelled。发布结束后继续既有消费/释放流程；持久事务回执不随 Query 目录删除。调用方中断不得重新生成身份盲目追加；PG 保留最近写入操作 ID 供查询，backend/服务死亡按持久日志人工确认，不承诺 master HA。
 
 coordinator 新增 `--internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT`，内部读取使用 C++17 CatalogClient 和 InternalTableFormat；旧 `--catalog-table`/`--metadata` 仍走既有 Iceberg 路径。新增能力需要配套前后端/PG patch，不宣称旧服务可接受新写协议或任意外部 Catalog 可写。
+
+## PG 私有函数权限元数据（Portal ABI 2）
+
+Query/PlannedStmt保存转换前原始函数OID列表，PG负责分析期/规划期和每次Portal适配的EXECUTE权限检查。数值重绑定、聚合降低和缓存重用不能丢原始身份；未知身份/权限不足在远端会话启动前失败。该列表不进入本协议的BoundPlan字段，不授予Master处理PG权限的职责，LocalPlan v25/既有wire不因此变版。旧ABI安装/部署须保留并新目录升级，模块与PG补丁摘要/ABI必须一致。

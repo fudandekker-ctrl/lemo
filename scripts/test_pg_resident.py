@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -195,6 +195,67 @@ def main():
         (root/'q19.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q19)+')')[0][0])
         (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+        if args.case in ('builtin-permissions','builtin-permission-probe'):
+            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
+            checks=[('lower(text)','LOWER(label)'),('abs(integer)','ABS(id)'),('sum(integer)','SUM(id)'),('avg(integer)','AVG(id)'),
+                    ('bool_and(boolean)','BOOL_AND(active)'),('var_pop(integer)','VAR_POP(id)'),('count()','COUNT(*)'),
+                    ('row_number()','ROW_NUMBER() OVER(ORDER BY id)'),('int4pl(integer,integer)','id+1'),('int4div(integer,integer)','id/2'),
+                    ('int4eq(integer,integer)','id IN (1,2)'),('int8(integer)','CAST(id AS BIGINT)'),('textlike(text,text)',"label LIKE '你%'"),
+                    ('extract(text,date)','EXTRACT(year FROM day)')]
+            evidence=[]
+            for index,(signature,expression) in enumerate(checks):
+                sql='SELECT '+expression+' AS v FROM business.items';name='acl_'+str(index)
+                query('SET ROLE cspark_reader');baseline=query(sql);query('PREPARE '+name+' AS '+sql)
+                assert Counter(map(tuple,query('EXECUTE '+name)))==Counter(map(tuple,baseline));query('RESET ROLE')
+                query('REVOKE EXECUTE ON FUNCTION pg_catalog.'+signature+' FROM PUBLIC');query('SET ROLE cspark_reader')
+                observed=[]
+                for request in (sql,'EXECUTE '+name):
+                    rows,errors,_,_=client.query(request);observed.append({'cached':request.startswith('EXECUTE'),'rows':len(rows),'state':errors[0]['C'] if errors else None})
+                    if args.case=='builtin-permissions':assert not rows and errors and errors[0]['C']=='42501',(signature,request,rows,errors)
+                query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.'+signature+' TO PUBLIC');query('SET ROLE cspark_reader')
+                assert Counter(map(tuple,query('EXECUTE '+name)))==Counter(map(tuple,baseline));query('DEALLOCATE '+name);query('RESET ROLE')
+                evidence.append({'function':signature,'denied':observed,'restored':True})
+            proxy_checks=[]
+            if args.case=='builtin-permissions':
+                for index,(signature,expression) in enumerate([
+                    ('float8div(double precision,double precision)','id/2'),('float8(numeric)','AVG(id)'),
+                    ('int4(numeric)','EXTRACT(year FROM day)'),('count()','AVG(id)')]):
+                    sql='SELECT v FROM (SELECT '+expression+' AS v FROM business.items) nested';name='proxy_'+str(index)
+                    query('SET ROLE cspark_reader');baseline=query(sql);query('PREPARE '+name+' AS '+sql);query('RESET ROLE')
+                    query('REVOKE EXECUTE ON FUNCTION pg_catalog.'+signature+' FROM PUBLIC');query('SET ROLE cspark_reader')
+                    assert Counter(map(tuple,query(sql)))==Counter(map(tuple,baseline))
+                    assert Counter(map(tuple,query('EXECUTE '+name)))==Counter(map(tuple,baseline))
+                    explicit=['CAST(id AS DOUBLE PRECISION)/2.0','CAST(AVG(id) AS DOUBLE PRECISION)','CAST(EXTRACT(year FROM day) AS INTEGER)','COUNT(*)'][index]
+                    rows,errors,_,_=client.query('SELECT '+explicit+' AS v FROM business.items')
+                    assert not rows and errors and errors[0]['C']=='42501',(signature,explicit,rows,errors)
+                    query('RESET ROLE')
+                    query('GRANT EXECUTE ON FUNCTION pg_catalog.'+signature+' TO PUBLIC');query('SET ROLE cspark_reader');query('DEALLOCATE '+name);query('RESET ROLE')
+                    proxy_checks.append({'implementation_only_function':signature,'nested_query':sql,'allowed':True})
+                nested=["SELECT v FROM (SELECT LOWER(label) AS v FROM business.items) s",
+                        "WITH s AS (SELECT LOWER(label) AS v FROM business.items) SELECT v FROM s",
+                        "SELECT (SELECT LOWER(b.label) FROM business.items b WHERE b.id=1) AS v FROM business.items a WHERE a.id=1"]
+                query('REVOKE EXECUTE ON FUNCTION pg_catalog.lower(text) FROM PUBLIC');query('SET ROLE cspark_reader')
+                for sql in nested:
+                    rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='42501',(sql,rows,errors)
+                query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.lower(text) TO PUBLIC')
+                query('SET ROLE cspark_reader')
+                query('BEGIN READ ONLY; DECLARE acl_cursor NO SCROLL CURSOR FOR SELECT id/2 AS v FROM business.items ORDER BY id')
+                assert query('FETCH FORWARD 2 FROM acl_cursor')==[['0'],['0.5']]
+                query('CLOSE acl_cursor; COMMIT');query('RESET ROLE')
+                query('REVOKE EXECUTE ON FUNCTION pg_catalog.lower(text) FROM PUBLIC');query('SET ROLE cspark_reader')
+                query('BEGIN READ ONLY')
+                rows,errors,_,_=client.query('DECLARE denied_cursor NO SCROLL CURSOR FOR SELECT LOWER(label) AS v FROM business.items')
+                assert not rows and errors and errors[0]['C']=='42501',(rows,errors)
+                query('ROLLBACK');query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.lower(text) TO PUBLIC')
+                # Force PG nodeToString/stringToNode on a Query that carries
+                # a nonempty OidList, beyond in-memory prepared-plan copying.
+                query('CREATE VIEW public.acl_snapshot AS SELECT LOWER(label) AS v FROM business.items')
+                view=query("SELECT pg_catalog.pg_get_viewdef('public.acl_snapshot'::regclass,true)")
+                assert view and 'lower' in view[0][0].lower() and 'label' in view[0][0].lower(),view
+                query('DROP VIEW public.acl_snapshot')
+            (root/(args.case+'-acceptance.json')).write_text(json.dumps({'checks':evidence,'implementation_only_checks':proxy_checks,'query_serialization_checked':args.case=='builtin-permissions','workers':[worker_endpoint,peer_endpoint],'partitions':3,'probe_only':args.case.endswith('probe')},indent=2)+'\n')
+            print(('RECORDED ' if args.case.endswith('probe') else 'PASS ')+args.case+' original/cached function execution privilege checks',flush=True)
+            return
         if args.case=='date-extract':
             parts=['year','month','day','quarter','doy','dow','isodow','week','isoyear']
             dates_queries=['SELECT id,'+','.join('EXTRACT('+part+' FROM day) AS '+part for part in parts)+' FROM business.date_values ORDER BY id',
@@ -1198,9 +1259,11 @@ def main():
         assert query('EXECUTE union_bound(2)')==[['0'],['0'],['1'],['1']]
         assert query('EXECUTE union_bound(1)')==[['0'],['0']]
         query('DEALLOCATE union_bound')
+        for sql in ['SELECT user_id FROM orders INTERSECT SELECT user_id FROM orders','SELECT user_id FROM orders EXCEPT SELECT user_id FROM orders']:
+            expected=[[str(v) for v in row] for row in db.execute(sql).fetchall()]
+            assert Counter(map(tuple,query(sql)))==Counter(map(tuple,expected)),sql
+        assert Counter(map(tuple,query('SELECT * FROM (SELECT row_number() OVER () AS n FROM orders) s')))==Counter((str(i),) for i in range(1,1001))
         for sql in [
-                    'SELECT user_id FROM orders INTERSECT SELECT user_id FROM orders',
-                    'SELECT user_id FROM orders EXCEPT SELECT user_id FROM orders',
                     'SELECT fraction AS x FROM business.money UNION ALL SELECT id FROM business.money',
                     'SELECT user_id FROM orders UNION ALL SELECT 1']:
             _,errors,_,_=client.query(sql);assert errors and errors[0]['C']=='0A000',(sql,errors)
@@ -1214,7 +1277,6 @@ def main():
             'WITH s AS (SELECT user_id FROM orders) SELECT a.user_id FROM s a JOIN s b ON a.user_id=b.user_id',
             'WITH RECURSIVE s AS (SELECT user_id FROM orders UNION ALL SELECT user_id FROM s) SELECT * FROM s',
             'SELECT * FROM orders a JOIN LATERAL (SELECT user_id FROM orders b WHERE b.user_id=a.user_id LIMIT 1) s ON true',
-            'SELECT * FROM (SELECT row_number() OVER () AS n FROM orders) s',
             'SELECT * FROM (SELECT user_id FROM orders WHERE false AND random()>0) s',
         ]:
             _,errors,_,_=client.query(sql)

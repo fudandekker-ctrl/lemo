@@ -1261,3 +1261,13 @@ LocalNodeKind末尾追加LocalTopK=28，LocalPlan v24：任务输入上同一sor
 week/isoyear为ISO周及周所属年；dow周日0、isodow周一1，不能与Spark dayofweek周日1混同。年及ISO年保持PG无0年规则，原生结果≤0时减1，源DATE不改型。Worker原生date_part后检查转换INTEGER，严格NULL分支优先；非有限DATE报错，不接受DuckDB自动NULL代替PG YEAR Infinity。标量requires_acceptance=true，防后续Filter/Limit/TopK吞掉已要求求值的错误。原生函数来源为固定DuckDB [date_part.cpp](https://github.com/duckdb/duckdb/blob/v1.4.3/extension/core_functions/scalar/date/date_part.cpp)。
 
 ScalarContract最低LocalPlan v25，字段布局不变；既有adapter/master嵌套scalar版本提升、编解码/持久化沿用。PG拥有函数EXECUTE权限检查，EXTRACT在展开自有描述前检查原函数ACL，含cached Portal再次适配；不开放用户函数。PG date_part(text,date)是SQL别名并会先转TIMESTAMP，本批未展开该路径；时间戳/时区/interval、epoch/亚秒提取、通用函数/动态字段另定完整契约。
+
+### 原始函数身份与 Portal EXECUTE 权限（PG Portal ABI 2）
+
+业务查询绕过PG Executor，因此不能依赖ExecInitFunc/nodeAgg/nodeWindowAgg的函数ACL检查。PG17.4固定源码executor/execExpr.c以当前GetUserId对ProcedureRelationId做ACL_EXECUTE检查；前端必须保留这个授权职责。变更前专项复现：LOWER/ABS、SUM/AVG/COUNT/BOOL_AND/VAR_POP、ROW_NUMBER、整数加法/除法/IN比较、CAST、LIKE撤权后，普通与已准备查询仍可返回结果；EXTRACT已有单独检查。这不是SQL能力已完整的证据。
+
+在PG Query内追加externalFunctionChecks（OidList）及捕获标记，转换/CTE内联/数值归一化前收集原始FuncExpr、Aggref、WindowFunc及显式运算符/标量数组运算符底层函数OID，包含嵌套Query；已捕获子查询仅合并原列表，不把生成的实现函数当成用户调用。Query转换前及business规划时检查，PlannedStmt携带原列表，Portal适配启动时再次按当前用户检查；INSERT SELECT合并外围声明。DECLARE CURSOR的已分析SELECT在utility包装内也进入同一分析路径；不从优化后的树补造原始身份。缺少原始捕获标记拒绝。权限身份只在PG内部存在，不进入C++ BoundPlan/LocalPlan或Master/Worker。
+
+原始身份必须跨数值重绑定保留：id/2在自有语义下采用DOUBLE，但原调用int4div的撤权仍有效；AVG/BOOL_AND等降低同理。不能只检查优化后或C++实现所使用的函数。Query/PlannedStmt自动生成copy/read/out/equal包含元数据，jumble忽略该字段，Portal ABI升2；扩展/部署校验ABI与补丁摘要。旧PG安装/部署保留，升级须用新依赖与新frontend目录，不原地覆盖。没有新执行器/调度链或LocalPlan版本变化。
+
+这是业务前端的编译前准入和每Portal重检：原声明权限保留，即便后来被常量折叠或死分支消去也不放开，沿现有优化前表达式准入边界；不宣称逐条复刻PG Executor对已消去表达式的检查时机。只检查查询声明入口，不冒充已迁移PG内部transition/final函数执行或object-access审计插件机制。一般UDF/动态库/CTE物化仍未开放。

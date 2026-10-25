@@ -59,7 +59,7 @@ def prepare(deps):
     if actual != 'PostgreSQL '+VERSION:
         raise RuntimeError('unexpected PG version: '+actual)
     manifest.write_text(json.dumps({'postgres_version':VERSION,'archive_sha256':SHA256,
-                                    'patch_sha256':patch_sha,'portal_abi':1},indent=2)+'\n')
+                                    'patch_sha256':patch_sha,'portal_abi':2},indent=2)+'\n')
     return install
 
 if __name__ == '__main__':

@@ -10,6 +10,38 @@
 #include <optimizer/optimizer.h>
 #include <rewrite/rewriteManip.h>
 
+/* Preserve original call identities before numeric/aggregate normalization.
+ * These PG-only OIDs never cross the owned-plan ABI. */
+static bool function_checks(Node *node,void *opaque) {
+    List **checks=opaque;Oid function=InvalidOid;ListCell *cell;
+    if(!node)return false;check_stack_depth();
+    if(IsA(node,Query)){
+        Query *query=(Query *)node;
+        if(!query->externalFunctionChecksSet){
+            List *original=NIL;query_tree_walker(query,function_checks,&original,0);
+            if(list_length(original)>10000)cspark_pg_unsupported("function permission identity limit");
+            query->externalFunctionChecks=original;query->externalFunctionChecksSet=true;
+        }
+        foreach(cell,query->externalFunctionChecks)*checks=list_append_unique_oid(*checks,lfirst_oid(cell));
+        return false;
+    }
+    if(IsA(node,FuncExpr))function=((FuncExpr *)node)->funcid;
+    else if(IsA(node,Aggref))function=((Aggref *)node)->aggfnoid;
+    else if(IsA(node,WindowFunc))function=((WindowFunc *)node)->winfnoid;
+    else if(IsA(node,OpExpr) || IsA(node,DistinctExpr) || IsA(node,NullIfExpr))function=get_opcode(((OpExpr *)node)->opno);
+    else if(IsA(node,ScalarArrayOpExpr))function=get_opcode(((ScalarArrayOpExpr *)node)->opno);
+    if(OidIsValid(function))*checks=list_append_unique_oid(*checks,function);
+    if(list_length(*checks)>10000)cspark_pg_unsupported("function permission identity limit");
+    return expression_tree_walker(node,function_checks,opaque);
+}
+static void check_function_permissions(List *functions) {
+    ListCell *cell;
+    foreach(cell,functions){Oid function=lfirst_oid(cell);const char *name=get_func_name(function);AclResult permission;
+        if(!name)cspark_pg_unsupported("original function identity no longer exists");
+        permission=object_aclcheck(ProcedureRelationId,function,GetUserId(),ACL_EXECUTE);
+        if(permission!=ACLCHECK_OK)aclcheck_error(permission,OBJECT_FUNCTION,name);
+    }
+}
 static uint32_t owned_type(Oid type) {
     switch(type){case INT8OID:return 0;case NUMERICOID:return 1;case BOOLOID:return 2;case TEXTOID:return 3;case DATEOID:return 4;case INT2OID:return 7;case INT4OID:return 5;case FLOAT4OID:return 8;case FLOAT8OID:return 6;default:cspark_pg_unsupported("unsupported PG type");}return 0;
 }
@@ -232,8 +264,6 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         if(name && get_func_namespace(f->funcid)==PG_CATALOG_NAMESPACE && (f->funcformat==COERCE_EXPLICIT_CALL || (!strcmp(name,"extract") && f->funcformat==COERCE_SQL_SYNTAX)) &&
             (!strcmp(name,"extract") || !strcmp(name,"abs") || !strcmp(name,"substring") || !strcmp(name,"concat") || !strcmp(name,"lower") || !strcmp(name,"round") || !strcmp(name,"upper") || !strcmp(name,"length") || !strcmp(name,"char_length") || !strcmp(name,"octet_length") || !strcmp(name,"btrim") || !strcmp(name,"ltrim") || !strcmp(name,"rtrim") || !strcmp(name,"replace") || !strcmp(name,"strpos") || !strcmp(name,"reverse") || !strcmp(name,"left") || !strcmp(name,"right") || !strcmp(name,"floor") || !strcmp(name,"ceil") || !strcmp(name,"ceiling") || !strcmp(name,"trunc") || !strcmp(name,"sign") || !strcmp(name,"mod"))){
             if(!strcmp(name,"extract")){
-                AclResult permission=object_aclcheck(ProcedureRelationId,f->funcid,GetUserId(),ACL_EXECUTE);
-                if(permission!=ACLCHECK_OK)aclcheck_error(permission,OBJECT_FUNCTION,name);
                 if(list_length(f->args)!=2 || exprType(lsecond(f->args))!=DATEOID || !IsA(linitial(f->args),Const))cspark_pg_unsupported("DATE extraction requires fixed field literal and DATE input");
                 name="date_extract";
             }
@@ -498,6 +528,7 @@ static PlannedStmt *plan_insert(Query *q,const char *text,int options,ParamListI
     planned->rtable=lappend(planned->rtable,target_copy);planned->permInfos=lappend(planned->permInfos,permission);
     planned->relationOids=list_append_unique_oid(planned->relationOids,target->relid);
     planned->externalBindings=lappend(planned->externalBindings,makeString(binding));
+    planned->externalFunctionChecks=list_concat_unique_oid(planned->externalFunctionChecks,list_copy(q->externalFunctionChecks));
     return planned;
 }
 typedef struct NormalizeContext {ParseState *pstate;Query *query;Node *case_argument;} NormalizeContext;
@@ -704,6 +735,8 @@ static bool convert_sublinks(Node *node,void *opaque){
 }
 void cspark_pg_convert_query(ParseState *pstate,Query *query) {
     Query *converted;PlanContext context;CsparkPgGraph graph;CsparkPgOperator placeholder;ListCell *cell;NormalizeContext normalization={pstate,query,NULL};
+    if(!query->externalFunctionChecksSet){List *functions=NIL;function_checks((Node *)query,&functions);if(list_length(functions)>10000)cspark_pg_unsupported("function permission identity limit");query->externalFunctionChecks=functions;query->externalFunctionChecksSet=true;}
+    check_function_permissions(query->externalFunctionChecks);
     if(query->commandType==CMD_INSERT){
         foreach(cell,query->rtable){RangeTblEntry *entry=lfirst(cell);if(entry->rtekind==RTE_SUBQUERY)cspark_pg_convert_query(pstate,entry->subquery);}
         return;
@@ -825,6 +858,8 @@ PlannedStmt *cspark_pg_plan_business(Query *q,const char *text,int options,Param
         cspark_pg_local_guard((Node *)q,NULL);
         return old_planner?old_planner(q,text,options,params):standard_planner(q,text,options,params);
     }
+    if(!q->externalFunctionChecksSet)cspark_pg_unsupported("business query lacks original function permission metadata");
+    check_function_permissions(q->externalFunctionChecks);
     if(q->commandType==CMD_INSERT)return plan_insert(q,text,options,params,old_planner);
     if(q->commandType!=CMD_SELECT || q->hasModifyingCTE || q->cteList ||
         q->hasDistinctOn ||
@@ -852,6 +887,7 @@ PlannedStmt *cspark_pg_plan_business(Query *q,const char *text,int options,Param
     planned=old_planner?old_planner(q,text,options,NULL):standard_planner(q,text,options,NULL);
     memset(&context,0,sizeof(context));get_bindings(planned->rtable,NIL,&context);
     planned->externalExecution=true;
+    planned->externalFunctionChecks=list_copy(q->externalFunctionChecks);
     planned->externalBindings=NIL;
     for(int i=0;i<context.sources;++i)planned->externalBindings=lappend(planned->externalBindings,makeString(pstrdup(context.bindings[i])));
     planned->externalBindings=lappend(planned->externalBindings,makeString(ordering.data));
@@ -1227,6 +1263,7 @@ char *cspark_pg_adapt_plan(PlannedStmt *planned,ParamListInfo params) {
     PlanContext context;GraphBuild build;CsparkPgGraph graph;CsparkPgOperator output;
     void *volatile owned=NULL;CsparkPgError error;char *wire=NULL;uint32 *child;
     if(!planned->externalExecution || !planned->externalBindings)cspark_pg_unsupported("plan lacks Portal ownership");
+    check_function_permissions(planned->externalFunctionChecks);
     ExecCheckPermissions(planned->rtable,planned->permInfos,true);memset(&context,0,sizeof(context));context.params=params;context.child_refs=true;
     {
         int trailing=planned->commandType==CMD_INSERT?2:1;
