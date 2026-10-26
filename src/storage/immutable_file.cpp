@@ -1,7 +1,7 @@
 #include "cspark/storage/immutable_file.hpp"
 #include <array>
 #include <chrono>
-#include <memory>
+#include <optional>
 #include <algorithm>
 #include <cerrno>
 #include <fcntl.h>
@@ -43,11 +43,11 @@ static LocalFileReceipt publish(const std::filesystem::path &source,
         !destination.has_filename() || destination.string().find('\0') != std::string::npos ||
         source.string().find('\0') != std::string::npos)
         throw std::invalid_argument("immutable destination requires normalized absolute file path");
-    std::unique_ptr<Descriptor> input;
+    std::optional<Descriptor> input;
     uint64_t expected_bytes;
     if (payload) expected_bytes = payload->size();
     else {
-        input = std::make_unique<Descriptor>(::open(source.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+        input.emplace(::open(source.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
         struct stat initial {};
         if (::fstat(input->get(), &initial) < 0) fail("stat immutable source");
         if (!S_ISREG(initial.st_mode) || initial.st_size < 0)
