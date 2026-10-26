@@ -23,3 +23,13 @@ Worker 既有 writer fixture 补 DOUBLE，覆盖全部19种公共类型；新增
 构建、模块边界、Python语法与diff通过；预览后执行 `pg_fractional_ranking/pg_adapter/local_plan` 3/3（31.32秒），其中resident29条查询含NULL/重复peer/ASC/DESC/多键/分区、无关帧、空/单行、混合SUM/LAG、子查询过滤与TopK。Worker新增6000行跨chunk同spec聚合/分数排名及wire roundtrip，整项1/1（6.93秒）。`test_typed_recovery.py --case fractional`三种保存DAG恢复通过：选中输出、Worker重启后lineage重算、原预算；生产cspark resume与双向EXCEPT ALL比较。不重复无关系统回归，最终总任务验收另按影响选择。
 
 证据：`runs/sql-foundations/batch-b-focused.log`、`batch-b-worker.log`、`batch-b-recovery.log`，对应 `runs/pg-resident-*/fractional-ranking-acceptance.json` 与 `runs/typed-recovery-_k9ywkyg/`。该批没有证明NTILE、FIRST/LAST/NTH或新帧完成。
+
+## F1：单列比较 ANY / ALL v47
+
+保留PG PlannedStmt/SubPlan交接，新增六种不相关单列ANY比较，ALL用受控比较的否定Mark再NOT；恒UNKNOWN测试恢复为typed NULL比较，空右侧的ANY=false/ALL=true单独保持。master继续Gather完整右域。LocalPlan v47沿原布局仅放行非等值Mark比较；旧版本仍拒绝。常量NULL左值实测暴露通用DuckDB Join构造把单侧谓词转为任意条件Join；Worker对已证明左右参数分别属于各自输入的比较直接建立LogicalComparisonJoin MARK，保留原校验，未静默放行任意条件Join。
+
+固定PG17.4 `executor/nodeSubplan.c` 的ANY OR/ALL AND、空集与UNKNOWN定义，以及DuckDB1.4.3 `planner/binder/tableref/plan_joinref.cpp` 的CreateJoin条件提取为源码依据。不新增Apply/规划器或PG Executor业务执行。一般关联、多列比较和超出已有表达式的形状仍待系统补齐。
+
+首轮相关3/3通过，其中61条SQL；补充NULL常量和类型矩阵后，resident在常量NULL ANY真实失败，protocol/adapter仍2/2通过。修复Worker原生构造后最终resident 1/1通过（86.87秒）：115条SQL，含六比较/ANY/ALL、NULL/全NULL/空/重复、文本/日期/DECIMAL/REAL、MATERIALIZED CTE与TopK。新增Worker36种比较/列或常量或NULL左值/非空及空右域，整项1/1（6.25秒）；协议新增五种非等值roundtrip及旧版本拒绝。三种v47保存图恢复在最终native制品通过：选中输出、重启重算、原预算。恢复测试oracle最初缺AS导致Parser错误，已修正并保留失败日志，不计产品执行失败。
+
+证据：`runs/sql-foundations/batch-f-focused.log`、`batch-f-final.log`（真实NULL失败）、`batch-f-native-final.log`（115条通过）、`batch-f-worker-final.log`、`batch-f-native-recovery.log`，SQL明细 `runs/pg-resident-6gqhlccc/quantified-subquery-acceptance.json`，恢复 `runs/typed-recovery-de5kx5k0/`。构建/语法/模块边界/diff通过。新fractional与quantified场景各有独立CTest注册，默认resident不再次执行这两组以避免全量重复；没有删去其专用注册或原有断言。未运行全仓回归，不把本批当作整个子查询目标完成。

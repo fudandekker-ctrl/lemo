@@ -14,7 +14,7 @@ void require(bool ok, const char *message) {
 bool numeric(DataType type) {
     return type.kind == TypeKind::Float || type.kind == TypeKind::SmallInt || type.kind == TypeKind::Double || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
 }
-void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=46) {
+void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=47) {
     require(e && depth < 64, "missing/deep expression");
     require(e->type.kind!=TypeKind::SmallInt || version>=21,"SMALLINT expression requires v21");
     require(e->type.kind!=TypeKind::Float || version>=22,"FLOAT expression requires v22");
@@ -244,7 +244,7 @@ std::vector<Expression> matching_partition_keys(const LocalPlanNode &node,
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 46, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 47, "unsupported version");
     require((plan.version>=35 || !plan.inputs.empty()) && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -410,8 +410,9 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
                 }
                 break;
             case LocalNodeKind::LeftMarkJoin:
-                require(plan.version>=15 && inputs.size()==2 && inputs[1]->size()==1 && node.schema.size()==inputs[0]->size()+1 && node.expressions.empty() && node.predicate && (*node.predicate)->kind==ExpressionKind::Compare && (*node.predicate)->name=="=","mark Join contract");
+                require(plan.version>=15 && inputs.size()==2 && inputs[1]->size()==1 && node.schema.size()==inputs[0]->size()+1 && node.expressions.empty() && node.predicate && (*node.predicate)->kind==ExpressionKind::Compare,"mark Join contract");
                 for(size_t i=0;i<inputs[0]->size();++i)require(node.schema[i]==(*inputs[0])[i],"mark Join left prefix");
+                require((*node.predicate)->name=="=" || plan.version>=47,"ordered/unequal mark comparisons require v47");
                 require(node.schema.back().type==DataType{TypeKind::Boolean} && node.schema.back().nullable,"mark Join nullable BOOLEAN");
                 break;
             case LocalNodeKind::ScalarSubquery:

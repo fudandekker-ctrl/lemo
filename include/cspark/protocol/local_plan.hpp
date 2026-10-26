@@ -89,6 +89,7 @@ struct LocalOutputPort {
     bool required = true;
 };
 struct LocalPlan {
+    // v47 admits ordered/unequal single-comparison Mark joins.
     // v46 adds PERCENT_RANK/CUME_DIST ranking kinds; byte layout remains v45.
     // v45 adds LAG/LEAD window_offsets; v1-v44 retain their original byte layouts.
     // v44 adds TINYINT/unsigned integers, checked text CASTs and exact widening.

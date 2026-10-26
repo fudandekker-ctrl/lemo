@@ -383,7 +383,12 @@ class GraphAdapter {
             if(marked){
                 graph().version=std::max<uint32_t>(graph().version,15);LocalPlanNode join;join.kind=LocalNodeKind::LeftMarkJoin;join.children={child.node,value.node};join.schema=child.schema;
                 uint32_t next=0;for(const auto &field:child.schema)next=std::max(next,field.id);++next;
-                join.schema.push_back({next,"__mark"+std::to_string(next_),{TypeKind::Boolean},true});mark_predicate_=true;mark_ordinal_=ordinal;join.predicate=expression(marks_.at(id).second,{child,value});mark_predicate_=false;
+                join.schema.push_back({next,"__mark"+std::to_string(next_),{TypeKind::Boolean},true});mark_predicate_=true;mark_ordinal_=ordinal;if(marks_.at(id).second->kind==CSPARK_PG_NULL){
+                    // A folded UNKNOWN predicate is false on empty RHS, UNKNOWN otherwise.
+                    const auto right=column(value,value.schema[0].id,1);
+                    join.predicate=comparison_expression("=",null_expression(right->type),right);
+                }else join.predicate=expression(marks_.at(id).second,{child,value});mark_predicate_=false;
+                if((*join.predicate)->name!="=")graph().version=std::max<uint32_t>(graph().version,47);
                 auto fields=child.fields;fields.emplace(key,next);child=append(std::move(join),std::move(fields));continue;
             }
             LocalPlanNode join;join.kind=LocalNodeKind::NestedLoopJoin;join.children={child.node,value.node};join.schema=child.schema;

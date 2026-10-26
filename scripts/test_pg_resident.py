@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -614,7 +614,35 @@ def main():
             (root/'uuid-acceptance.json').write_text(json.dumps({'queries':evidence,'binary_parameters':values,'oid':2950,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS UUID source/literals/NULL/comparison/group/Join/sort, native binary parameters/results and Describe',flush=True)
             return
-        if args.case in (None,'fractional-ranking'):
+        if args.case=='quantified-subquery':
+            evidence=[]
+            for quantifier in ['ANY','ALL']:
+                for operator in ['=','<>','<','<=','>','>=']:
+                    for condition in ['id<6','false','id=0','id<3','id=1']:
+                        sql='SELECT id,amount '+operator+' '+quantifier+' (SELECT amount FROM business.items WHERE '+condition+') AS result FROM business.items ORDER BY id'
+                        oracle=sql.replace('business.items','read_parquet('+literal(typed)+')')
+                        wanted=[[str(r[0]),None if r[1] is None else 't' if r[1] else 'f'] for r in db.execute(oracle).fetchall()]
+                        actual=query(sql)
+                        assert actual==wanted,(sql,actual,wanted)
+                        evidence.append(sql)
+            for quantifier in ['ANY','ALL']:
+                for condition in ['false','id<3','id=0']:
+                    sql='SELECT id,NULL::bigint = '+quantifier+' (SELECT amount FROM business.items WHERE '+condition+') AS result FROM business.items ORDER BY id'
+                    wanted=[[str(r[0]),None if r[1] is None else 't' if r[1] else 'f'] for r in db.execute(sql.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()]
+                    assert query(sql)==wanted,sql;evidence.append(sql)
+            for table,path,value in [('items',typed,'label'),('items',typed,'day'),('money',money,'price'),('real_numbers',real_file,'value')]:
+                for quantifier in ['ANY','ALL']:
+                    for operator in ['=','<>','<','<=','>','>=']:
+                        sql='SELECT id,'+value+' '+operator+' '+quantifier+' (SELECT '+value+' FROM business.'+table+' WHERE id<3) AS result FROM business.'+table+' ORDER BY id'
+                        wanted=[[str(r[0]),None if r[1] is None else 't' if r[1] else 'f'] for r in db.execute(sql.replace('business.'+table,'read_parquet('+literal(path)+')')).fetchall()]
+                        assert query(sql)==wanted,sql;evidence.append(sql)
+            sql='WITH x AS MATERIALIZED (SELECT amount FROM business.items WHERE id<5) SELECT id FROM business.items WHERE amount>=ALL(SELECT amount FROM x WHERE amount IS NOT NULL) ORDER BY id LIMIT 3'
+            wanted=[[str(r[0])] for r in db.execute(sql.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()]
+            assert query(sql)==wanted,sql;evidence.append(sql)
+            (root/'quantified-subquery-acceptance.json').write_text(json.dumps({'queries':evidence,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
+            print('PASS comparison ANY/ALL '+str(len(evidence))+' NULL/empty/duplicate/CTE queries',flush=True)
+            if args.case=='quantified-subquery':return
+        if args.case=='fractional-ranking':
             evidence=[]
             for partition in ['', 'PARTITION BY active ']:
                 for order in ['amount','amount DESC NULLS FIRST','label NULLS LAST','day,id DESC']:

@@ -381,6 +381,26 @@ int main() {
         fs::create_directories(directory);
         DuckDBExecutor executor((directory / "spill").string());
         {
+            const Schema schema{{1,"v",{},true}};
+            const auto source=directory/"mark-input.parquet",empty=directory/"mark-empty.parquet";
+            executor.query("COPY (SELECT v::BIGINT v FROM (VALUES (1),(1),(2),(NULL)) t(v)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+            executor.query("COPY (SELECT NULL::BIGINT v WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
+            for(bool no_rows:{false,true})for(unsigned lhs=0;lhs<3;++lhs)for(const auto *op:{"=","<>","<","<=",">",">="}){
+                LocalPlan plan;plan.version=47;plan.inputs={{0,schema},{1,schema}};
+                LocalPlanNode left;left.id=1;left.schema=schema;
+                LocalPlanNode right=left;right.id=2;right.input_port=1;
+                LocalPlanNode mark;mark.id=3;mark.kind=LocalNodeKind::LeftMarkJoin;mark.children={1,2};mark.schema=schema;
+                mark.schema.push_back({2,"matched",{TypeKind::Boolean},true});
+                mark.predicate=comparison_expression(op,lhs==0?column(0,schema[0]):lhs==1?integer_expression(1):null_expression({}),column(1,schema[0]));
+                plan.nodes={left,right,mark};plan.outputs={{0,3,true}};
+                const auto output=directory/"mark-result.parquet";
+                {ParquetOutputWriter writer(executor,mark.schema,{output});executor.query(bind_local_output(plan,{{0,{source}},{1,{no_rows?empty:source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+                const auto wanted="SELECT v,"+std::string(lhs==0?"v":lhs==1?"1":"NULL::BIGINT")+op+"ANY(SELECT v FROM read_parquet("+sql_string((no_rows?empty:source).string())+")) AS matched FROM read_parquet("+sql_string(source.string())+")";
+                const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+                require(executor.query("("+actual+" EXCEPT ALL ("+wanted+")) UNION ALL (("+wanted+") EXCEPT ALL "+actual+")").rows==0,"quantified comparison/NULL/empty mismatch");
+            }
+        }
+        {
             const Schema schema{{1,"id",{},false},{2,"peer",{TypeKind::Integer},true}};
             const auto source=directory/"fraction-input.parquet";
             executor.query("COPY (SELECT i::BIGINT id,CASE WHEN i%17=0 THEN NULL ELSE (i%31)::INTEGER END peer FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");

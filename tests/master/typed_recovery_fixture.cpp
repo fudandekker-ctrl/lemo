@@ -96,6 +96,20 @@ int main(int argc, char **argv) {
             graph.operators.nodes={input,root};graph.operators.outputs={{0,2,true}};
             plan=compile_bound_graph(bound,{{"source",TableDefinition({argv[2]},schema)}},3,JoinStrategy::Auto).plan;
         }
+        if(argc==6 && std::string(argv[5])=="quantified"){
+            using namespace cspark;
+            BoundPlan bound;bound.format_version=4;bound.graph=BoundOperatorGraph{};auto &graph=*bound.graph;
+            const auto schema=raw_schema();graph.sources={{1,"source","l",TableDefinition({},schema)},{2,"source","r",TableDefinition({},schema)}};
+            graph.operators.version=47;graph.operators.inputs={{1,schema},{2,schema}};
+            LocalPlanNode left;left.id=1;left.input_port=1;left.schema=schema;
+            LocalPlanNode right=left;right.id=2;right.input_port=2;
+            const auto col=[](uint32_t side,const ColumnField &f){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,f.type,f.nullable,side,f.id,{},f.name,0,{}});};
+            LocalPlanNode project;project.id=3;project.kind=LocalNodeKind::Project;project.children={2};project.schema={schema[1]};project.expressions={col(0,schema[1])};
+            LocalPlanNode mark;mark.id=4;mark.kind=LocalNodeKind::LeftMarkJoin;mark.children={1,3};mark.schema=schema;mark.schema.push_back({3,"matched",{TypeKind::Boolean},true});
+            mark.predicate=comparison_expression("<",col(0,schema[1]),col(1,schema[1]));
+            graph.operators.nodes={left,right,project,mark};graph.operators.outputs={{0,4,true}};
+            plan=compile_bound_graph(bound,{{"source",TableDefinition({argv[2]},schema)}},3,JoinStrategy::Auto).plan;
+        }
         if (table) cspark::plan_table_output(plan,cspark::total_schema());
         const auto consumer = plan.result_stage;
         cspark::SchedulingHooks hooks;

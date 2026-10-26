@@ -18,7 +18,7 @@ ROOT=Path(__file__).resolve().parents[1]
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('binary',type=Path);p.add_argument('fixture',type=Path)
-    p.add_argument('--case',choices=('all','shared','shuffle','fractional'),default='all')
+    p.add_argument('--case',choices=('all','shared','shuffle','fractional','quantified'),default='all')
     p.add_argument('--aqe',choices=('on','off'),default='on')
     args=p.parse_args();binary=args.binary.resolve();fixture=args.fixture.resolve()
     root=Path(tempfile.mkdtemp(prefix='typed-recovery-',dir=ROOT/'runs'))
@@ -28,18 +28,19 @@ def main():
     try:
         worker=Worker(binary,root/'worker','512000000','2').ready();workers.append(worker)
         modes=('selected','restart-retained','restart-lineage','budget','table-selected','table-restart-lineage','table-budget',
-                     'diamond-selected','diamond-restart-lineage','diamond-budget','ordered-selected','ordered-restart-lineage','ordered-budget','complete-selected','complete-restart-lineage','complete-budget','shared-selected','shared-restart-lineage','shared-budget','range-selected','range-restart-lineage','range-budget','window-selected','window-restart-lineage','window-budget','offset-selected','offset-restart-lineage','offset-budget','fractional-selected','fractional-restart-lineage','fractional-budget')
+                     'diamond-selected','diamond-restart-lineage','diamond-budget','ordered-selected','ordered-restart-lineage','ordered-budget','complete-selected','complete-restart-lineage','complete-budget','shared-selected','shared-restart-lineage','shared-budget','range-selected','range-restart-lineage','range-budget','window-selected','window-restart-lineage','window-budget','offset-selected','offset-restart-lineage','offset-budget','fractional-selected','fractional-restart-lineage','fractional-budget','quantified-selected','quantified-restart-lineage','quantified-budget')
         for mode in modes:
             if args.case=='shared' and not mode.startswith('shared-'):continue
             if args.case=='fractional' and not mode.startswith('fractional-'):continue
-            shuffle=mode.startswith(('range-','window-','offset-','fractional-'))
+            if args.case=='quantified' and not mode.startswith('quantified-'):continue
+            shuffle=mode.startswith(('range-','window-','offset-','fractional-','quantified-'))
             if args.case=='shuffle' and not shuffle:continue
-            range_sort=mode.startswith('range-');window=mode.startswith('window-');offset=mode.startswith('offset-');fractional=mode.startswith('fractional-')
+            range_sort=mode.startswith('range-');window=mode.startswith('window-');offset=mode.startswith('offset-');fractional=mode.startswith('fractional-');quantified=mode.startswith('quantified-')
             shared=mode.startswith('shared-');table=mode.startswith('table-');diamond=mode.startswith('diamond-');ordered=mode.startswith('ordered-');complete=mode.startswith('complete-')
             base_mode=mode.split('-',1)[1] if table or diamond or ordered or complete or shared or shuffle else mode
             job=root/mode
             with (root/(mode+'-coordinator.log')).open('w') as log:
-                child=subprocess.Popen([str(fixture),str(job),str(source),worker.endpoint,'1' if base_mode=='budget' else '3']+(['table'] if table else ['diamond'] if diamond else ['ordered'] if ordered else ['complete'] if complete else ['shared'] if shared else ['range'] if range_sort else ['window'] if window else ['offset'] if offset else ['fractional'] if fractional else []),stdout=log,stderr=log,env={**os.environ,'CSPARK_TEST_AQE_OFF':'1' if args.aqe=='off' else '0'})
+                child=subprocess.Popen([str(fixture),str(job),str(source),worker.endpoint,'1' if base_mode=='budget' else '3']+(['table'] if table else ['diamond'] if diamond else ['ordered'] if ordered else ['complete'] if complete else ['shared'] if shared else ['range'] if range_sort else ['window'] if window else ['offset'] if offset else ['fractional'] if fractional else ['quantified'] if quantified else []),stdout=log,stderr=log,env={**os.environ,'CSPARK_TEST_AQE_OFF':'1' if args.aqe=='off' else '0'})
                 ready=job/'test-consumer-ready';deadline=time.monotonic()+15
                 while not ready.exists() or not ready.read_text().strip():
                     if child.poll() is not None or time.monotonic()>deadline:raise RuntimeError('coordinator did not reach gate '+mode)
@@ -116,6 +117,7 @@ def main():
             if window:expected="SELECT *,SUM(amount) OVER(PARTITION BY user_id)::DECIMAL(38,0) total FROM read_parquet('"+str(source)+"')"
             if offset:expected="SELECT *,SUM(amount) OVER(PARTITION BY user_id)::DECIMAL(38,0) total,LAG(amount) OVER(PARTITION BY user_id ORDER BY amount NULLS FIRST) previous FROM read_parquet('"+str(source)+"')"
             if fractional:expected="SELECT *,SUM(amount) OVER(PARTITION BY user_id)::DECIMAL(38,0) total,PERCENT_RANK() OVER(PARTITION BY user_id ORDER BY amount NULLS FIRST) p,CUME_DIST() OVER(PARTITION BY user_id ORDER BY amount NULLS FIRST) c FROM read_parquet('"+str(source)+"')"
+            if quantified:expected="SELECT *,amount<ANY(SELECT amount FROM read_parquet('"+str(source)+"')) AS matched FROM read_parquet('"+str(source)+"')"
             difference=('WITH actual AS MATERIALIZED ('+actual+'), expected AS MATERIALIZED ('+expected+') '
                         '(SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL '
                         '(SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)')

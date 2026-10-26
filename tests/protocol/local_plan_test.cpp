@@ -370,6 +370,13 @@ int main() {
         {
             auto mark=plan;mark.version=15;mark.outputs={{0,30,true}};mark.nodes.erase(mark.nodes.begin());auto &n=mark.nodes[1];n.kind=LocalNodeKind::LeftMarkJoin;n.expressions.clear();n.schema=schema;n.schema.push_back({18,"matched",{TypeKind::Boolean},true});
             auto wire=encode_local_plan(mark);require(encode_local_plan(decode_local_plan(wire))==wire,"mark Join codec");
+            for(const auto *op:{"<>","<","<=",">",">="}){
+                auto ordered=mark;ordered.version=47;ordered.nodes[1].predicate=comparison_expression(op,column(0,schema[0]),column(1,schema[0]));
+                const auto encoded=encode_local_plan(ordered);require(encode_local_plan(decode_local_plan(encoded))==encoded,"ordered mark roundtrip");
+                ordered.version=46;bool rejected=false;try{validate_local_plan(ordered);}catch(const std::exception &){rejected=true;}
+                require(rejected,"old version admitted ordered mark");
+            }
+
             for(unsigned bad=0;bad<4;++bad){auto invalid=mark;auto &node=invalid.nodes[1];if(bad==0)invalid.version=14;if(bad==1)node.schema.back().nullable=false;if(bad==2)node.schema.front().id=999;if(bad==3)node.predicate=comparison_expression(">",column(0,schema[0]),column(1,schema[0]));
                 bool rejected=false;try{validate_local_plan(invalid);}catch(const std::exception &){rejected=true;}require(rejected,"bad mark contract admitted");}
         }

@@ -441,7 +441,23 @@ private:
             }
         } else if(node.kind==LocalNodeKind::LeftMarkJoin){
             auto predicate=expression(*node.predicate,children);
-            root=d::LogicalComparisonJoin::CreateJoin(*connection_.context,d::JoinType::MARK,d::JoinRefType::REGULAR,
+            const auto &comparison=**node.predicate;
+            auto single_side=[](const Expression &arg,uint32_t side){
+                std::function<bool(const Expression &)> check=[&](const Expression &e){
+                    if(e->kind==ExpressionKind::Column && e->relation_id!=side)return false;
+                    return std::all_of(e->children.begin(),e->children.end(),check);
+                };return check(arg);
+            };
+            if(single_side(comparison.children[0],0) && single_side(comparison.children[1],1)){
+                // Keep a constant UNKNOWN comparison as a Mark condition. The generic
+                // Join builder pushes single-sided conditions into an arbitrary join.
+                auto &bound=predicate->Cast<d::BoundComparisonExpression>();
+                auto join=d::make_uniq<d::LogicalComparisonJoin>(d::JoinType::MARK);
+                d::JoinCondition condition;condition.comparison=bound.GetExpressionType();
+                condition.left=std::move(bound.left);condition.right=std::move(bound.right);
+                join->conditions.push_back(std::move(condition));
+                join->children.push_back(std::move(children[0].root));join->children.push_back(std::move(children[1].root));root=std::move(join);
+            }else root=d::LogicalComparisonJoin::CreateJoin(*connection_.context,d::JoinType::MARK,d::JoinRefType::REGULAR,
                 std::move(children[0].root),std::move(children[1].root),std::move(predicate));
             require(root->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN,"mark Join must have comparison keys");
             root->Cast<d::LogicalComparisonJoin>().mark_index=binder_->GenerateTableIndex();

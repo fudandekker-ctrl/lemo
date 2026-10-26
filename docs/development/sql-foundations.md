@@ -21,7 +21,7 @@
 | C | RANGE 偏移/GROUPS/EXCLUDE | 待实现：公共帧契约、排序方向/边界/类型、空帧、排名/取值/聚合组合 |
 | D | LAG/LEAD 按需求值 | 待实现：不得预计算无需求的错误参数；动态 offset/默认值与跨 chunk/分区边界 |
 | E | VALUES/常量关系 | 待实现：零来源 master/Task 契约、独立/子查询/JOIN/CTE/集合输入、类型统一与错误 |
-| F | 子查询/CTE | 待系统测试：标量/EXISTS/IN/ANY/ALL、关联、多层、非递归共享和内联；修复具体复现 |
+| F | 子查询/CTE | 已补v47不相关单列比较ANY/ALL；其余待系统测试：标量/EXISTS/IN/ANY/ALL、关联、多层、非递归共享和内联；修复具体复现 |
 | G | 关系组合与类型贯通 | 待系统测试：JOIN/聚合/HAVING/DISTINCT/集合/Sort/Limit；19种既有类型、NULL/精度/日期条件表达式 |
 | H | 递归 CTE/SRF/UDF | 待固定源码评估；可闭环则实施，架构冲突需给出现有调用链、证据和最小方案 |
 

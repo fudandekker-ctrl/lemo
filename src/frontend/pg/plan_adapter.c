@@ -134,17 +134,19 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
     if(!node || depth>=64 || ++context->entries>100000)cspark_pg_unsupported("expression limits");
     if(IsA(node,SubPlan)){
         SubPlan *sub=(SubPlan *)node;
-        if(empty_null_any(sub,context)){out=palloc0(sizeof(*out));out->kind=CSPARK_PG_BOOLEAN;out->type=2;out->value="f";return out;}
-        out=palloc0(sizeof(*out));out->kind=CSPARK_PG_EXEC_PARAM;out->type=2;out->slot=register_mark_subplan(sub,owner,context,depth);return out;
+        if(empty_null_any(sub,context)){out=palloc0(sizeof(*out));out->kind=CSPARK_PG_BOOLEAN;out->type=2;out->value=sub->subLinkType==ALL_SUBLINK?"t":"f";return out;}
+        out=palloc0(sizeof(*out));out->kind=CSPARK_PG_EXEC_PARAM;out->type=2;out->slot=register_mark_subplan(sub,owner,context,depth);
+        if(sub->subLinkType==ALL_SUBLINK){CsparkPgExpr *negated=palloc0(sizeof(*negated));const CsparkPgExpr **args=palloc(sizeof(*args));args[0]=out;negated->kind=CSPARK_PG_SCALAR;negated->type=2;negated->value="not";negated->children=1;negated->args=args;return negated;}
+        return out;
     }
     if(IsA(node,SubLink)){
         SubLink *link=(SubLink *)node;Query *q=(Query *)link->subselect;TargetEntry *target;
-        if((link->subLinkType!=EXPR_SUBLINK && link->subLinkType!=EXISTS_SUBLINK && link->subLinkType!=ANY_SUBLINK) || !IsA(q,Query))cspark_pg_unsupported("only single-column scalar sublinks admitted");
+        if((link->subLinkType!=EXPR_SUBLINK && link->subLinkType!=EXISTS_SUBLINK && link->subLinkType!=ANY_SUBLINK && link->subLinkType!=ALL_SUBLINK) || !IsA(q,Query))cspark_pg_unsupported("only single-column scalar sublinks admitted");
         {PlanContext nested;List *relations=NIL,*seen=NIL;memset(&nested,0,sizeof(nested));nested.validating=true;
             scope_bindings(query_scope(q,context->scope,0),&nested);validate_scope(nested.scope,&nested);
             if(context->scope)scope_relations(context->scope,&relations,&seen);
         }
-        if(link->subLinkType==EXISTS_SUBLINK || link->subLinkType==ANY_SUBLINK)return owned_expr((Node *)makeNullConst(BOOLOID,-1,InvalidOid),NULL,context,depth+1);
+        if(link->subLinkType==EXISTS_SUBLINK || link->subLinkType==ANY_SUBLINK || link->subLinkType==ALL_SUBLINK)return owned_expr((Node *)makeNullConst(BOOLOID,-1,InvalidOid),NULL,context,depth+1);
         target=NULL;{ListCell *cell;foreach(cell,q->targetList){TargetEntry *entry=lfirst(cell);if(!entry->resjunk){if(target)cspark_pg_unsupported("scalar sublink must return one column");target=entry;}}}
         if(!target)cspark_pg_unsupported("scalar sublink has no output");
         if(owner)cspark_pg_unsupported("unplanned scalar sublink");
@@ -952,7 +954,7 @@ static bool convert_sublinks(Node *node,void *opaque){
     if(!node)return false;
     if(IsA(node,SubLink)){
         SubLink *link=(SubLink *)node;
-        if((link->subLinkType!=EXPR_SUBLINK && link->subLinkType!=EXISTS_SUBLINK && link->subLinkType!=ANY_SUBLINK) || !IsA(link->subselect,Query))cspark_pg_unsupported("only scalar expression subqueries admitted");
+        if((link->subLinkType!=EXPR_SUBLINK && link->subLinkType!=EXISTS_SUBLINK && link->subLinkType!=ANY_SUBLINK && link->subLinkType!=ALL_SUBLINK) || !IsA(link->subselect,Query))cspark_pg_unsupported("only scalar expression subqueries admitted");
         if(contain_volatile_functions(link->subselect))cspark_pg_unsupported("volatile scalar subquery unsupported");
         convert_scope(conversion->pstate,query_scope((Query *)link->subselect,conversion->scope,0));return false;
     }
@@ -1153,7 +1155,7 @@ static bool empty_null_any(SubPlan *sub,PlanContext *context) {
     Plan *rhs;
     /* PG folds NULL = RHS into a NULL testexpr and may wrap the empty
      * subplan in Material. That wrapper adds no evaluation or rows. */
-    if(!context->build || sub->subLinkType!=ANY_SUBLINK || sub->parParam || sub->args ||
+    if(!context->build || (sub->subLinkType!=ANY_SUBLINK && sub->subLinkType!=ALL_SUBLINK) || sub->parParam || sub->args ||
        sub->plan_id<=0 || sub->plan_id>list_length(context->build->planned->subplans) ||
        !sub->testexpr || !IsA(sub->testexpr,Const) || ((Const *)sub->testexpr)->consttype!=BOOLOID ||
        !((Const *)sub->testexpr)->constisnull)return false;
@@ -1577,14 +1579,20 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
 }
 static uint32 register_mark_subplan(SubPlan *sub,Plan *owner,PlanContext *context,int depth){
     GraphBuild *build=context->build;Plan *plan;CsparkPgOperator visible,mark;CsparkPgOutput *target;ListCell *cell;uint32 *input;
-    if(!build || !owner || depth>=64 || sub->subLinkType!=ANY_SUBLINK || sub->parParam || sub->args || sub->plan_id<1 || sub->plan_id>list_length(build->planned->subplans) || sub->plan_id>=10000 || !sub->testexpr || !IsA(sub->testexpr,OpExpr) || strcmp(get_opname(((OpExpr *)sub->testexpr)->opno),"="))cspark_pg_unsupported("unsupported predicate SubPlan contract");
+    if(!build || !owner || depth>=64 || (sub->subLinkType!=ANY_SUBLINK && sub->subLinkType!=ALL_SUBLINK) || sub->parParam || sub->args || sub->plan_id<1 || sub->plan_id>list_length(build->planned->subplans) || sub->plan_id>=10000 || !sub->testexpr || (!IsA(sub->testexpr,OpExpr) && !(IsA(sub->testexpr,Const) && ((Const *)sub->testexpr)->consttype==BOOLOID && ((Const *)sub->testexpr)->constisnull)))cspark_pg_unsupported("unsupported predicate SubPlan contract");
     if(build->marks[sub->plan_id])return 100000u+sub->plan_id;
     build->marks[sub->plan_id]=true;plan=list_nth(build->planned->subplans,sub->plan_id-1);
     memset(&visible,0,sizeof(visible));visible.kind=CSPARK_PG_OP_PROJECT;visible.children=1;input=palloc(sizeof(uint32));input[0]=graph_plan(plan,build,1).id;visible.child_ids=input;
     target=palloc0(sizeof(*target));visible.target=target;
     foreach(cell,plan->targetlist){TargetEntry *entry=lfirst(cell);if(!entry->resjunk){if(visible.outputs)cspark_pg_unsupported("IN plan output width");visible.outputs=1;target->name="in_value";target->expression=child_slot(plan,entry->resno);}}
     memset(&mark,0,sizeof(mark));mark.kind=CSPARK_PG_OP_MARK_SUBQUERY;mark.exec_param=100000u+sub->plan_id;mark.children=1;input=palloc(sizeof(uint32));input[0]=graph_append(build,&visible);mark.child_ids=input;
-    {List *saved=context->mark_params;if(list_length(sub->paramIds)!=1)cspark_pg_unsupported("IN parameter arity");context->mark_params=sub->paramIds;mark.predicate=owned_expr(sub->testexpr,owner,context,depth+1);context->mark_params=saved;}
+    {List *saved=context->mark_params;if(list_length(sub->paramIds)!=1)cspark_pg_unsupported("IN parameter arity");context->mark_params=sub->paramIds;
+        if(sub->subLinkType==ALL_SUBLINK && IsA(sub->testexpr,OpExpr)){
+            OpExpr *inverse=copyObject((OpExpr *)sub->testexpr);inverse->opno=get_negator(inverse->opno);
+            if(!OidIsValid(inverse->opno))cspark_pg_unsupported("ALL requires a supported comparison negator");
+            inverse->opfuncid=get_opcode(inverse->opno);mark.predicate=owned_expr((Node *)inverse,owner,context,depth+1);
+        }else mark.predicate=owned_expr(sub->testexpr,owner,context,depth+1);
+        context->mark_params=saved;}
     graph_append(build,&mark);return mark.exec_param;
 }
 void *cspark_pg_adapt_owned_plan(PlannedStmt *planned,ParamListInfo params) {

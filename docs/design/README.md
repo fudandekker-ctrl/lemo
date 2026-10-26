@@ -1529,7 +1529,14 @@ v34复用v31 arguments段，无新字段，Correlation=12；必须恰好两个DO
 <a id="sql-capabilities-current-validation"></a>
 ### SQL能力当前实现与最终验证边界
 
-当前公共计划支持BoundPlan v4/v5、LocalPlan最高v46及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
+当前公共计划支持BoundPlan v4/v5、LocalPlan最高v47及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
+
+<a id="quantified-comparisons-v47"></a>
+### 单列比较 ANY / ALL（LocalPlan v47）
+
+不相关单列ANY支持=、<>、<、<=、>、>=，ALL按NOT ANY(比较的否定)降低为既有nullable BOOLEAN Mark结果后取NOT。空右侧ANY为false、ALL为true，包括NULL左值；非空全UNKNOWN结果为NULL，true/false的存在性与NOT保持SQL三值逻辑。右侧重复不增加左侧结果次数；master继续保证Mark消费完整右侧域，不以匹配键Hash丢失其他NULL/空集信息。
+
+PG的ALL SubPlan保留原身份与参数，adapter仅对受控内置比较复制否定算子描述，不更改PG缓存计划；折叠的UNKNOWN表达式恢复为typed NULL比较。Worker对已证明左右参数分别属于各自输入的单一比较直接构造原生LogicalComparisonJoin MARK，避免通用Join构造把单侧UNKNOWN下推为任意条件Join；其他已有形状仍沿原绑定/校验。v47仅扩展既有Mark比较准入，旧布局保持，旧版本仍拒绝非等值比较。一般关联Apply、多列量化比较及超出已有表达式能力的形状不由此开放。验证见[持续交付](../work-items/sql-foundations.md)。
 
 <a id="fractional-ranking-v46"></a>
 ### PERCENT_RANK / CUME_DIST（LocalPlan v46）
