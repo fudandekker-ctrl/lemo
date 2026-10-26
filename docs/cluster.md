@@ -136,3 +136,10 @@ Master 执行 API 新增 execute_remote_partitioned：身份投影查询保留�
 Worker output_metadata 的摘要读取现在在成功且未关闭的条目上取得元数据读持有计数，锁外逐文件分块计算；query close 会撤销新读并使既有读在取消检查处退出，reap 仍先撤销下载地址，但在摘要或传输未排空前不删除任务目录。最后一个元数据读者退出后对已关闭查询再 reap，取消执行的目录删除也遵守计数。此计数不增加计算槽占用，不改变摘要 wire 或选中输出权威，文件系统调用本身不保证可中断。代码未编译、未运行验证。
 
 结果 hold 的原输出摘要阶段现与 output_metadata 共用同一元数据读持有：在锁内核对成功 manifest 并登记，锁外计算，直到锁内重验及建立独立链接完成后释放。close_query 在这段时间保留原任务目录，Worker 停机时不新接 hold，也不接受停机后的校验完成。已存在独立保留的幂等续租无需重新持有已清理的原任务；保留容量和 Task/Attempt 权威不变。当前代码未编译、未运行验证。
+
+
+## 显式延长正确性验证期限
+
+`coordinator-serve`接受`--task-timeout-ms`及`--admission-timeout-ms`，均为1..3600000毫秒，分别传入既有NetworkOptions任务/容量等待期限；省略时保留60000毫秒默认值。不修改RPC期限、max_attempts、调度顺序或消费租约，期限仍写入原执行上下文以供恢复。该入口用于用户授权的长查询正确性验证，不能将延长时限结果计作默认时限通过。
+
+原始TPC-DS runner可显式传`--timeout 1800 --coordinator-timeout-ms 1800000`，同时对齐语句期限与两个Coordinator期限，并在报告中分别记录。省略新参数时不改变历史默认环境；SQL、来源类型、oracle和精确比较器不变。最新范围与实测结果见[开发状态](development/README.md)。

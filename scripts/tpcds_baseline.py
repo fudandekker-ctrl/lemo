@@ -143,10 +143,12 @@ def main():
     parser.add_argument('--deps', type=Path, default=ROOT / '.deps/pg-internal')
     parser.add_argument('--module', type=Path, default=ROOT / 'build/cspark_pg.so')
     parser.add_argument('--timeout', type=int, default=20)
+    parser.add_argument('--coordinator-timeout-ms', type=int, help='explicit task/admission timeout override; defaults remain unchanged')
     parser.add_argument('--query', type=int, action='append', choices=range(1,100), help='focused development subset; default all 99')
     args = parser.parse_args()
     assert duckdb.__version__ == '1.4.3', 'pinned DuckDB required'
     assert args.scale > 0 and args.timeout > 0
+    assert args.coordinator_timeout_ms is None or 0 < args.coordinator_timeout_ms <= 3600000
     assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG') != '1'
     dataset, output = args.dataset.resolve(), args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -174,6 +176,8 @@ def main():
                   'First rejection masks deeper unsupported features.',
                   'Explicit foreign DDL preserves generated types even when source_ddl rejects a mapping.',
                   'Ordered results use exact sequence equality; mismatches involving unspecified ties need separate diagnosis.']}
+    report['statement_timeout_seconds'] = args.timeout
+    report['coordinator_timeout_ms'] = args.coordinator_timeout_ms
     children, logs, client, started = [], [], None, False
     frontend = output / 'frontend'
     sockets = Path(tempfile.mkdtemp(prefix='cspark-tpcds-'))
@@ -212,6 +216,8 @@ def main():
     try:
         command = [binary, 'coordinator-serve', '127.0.0.1:0', output / 'master',
                    '--frontend-role', getpass.getuser(), '--scan-max-bytes', '1']
+        if args.coordinator_timeout_ms is not None:
+            command += ['--task-timeout-ms', str(args.coordinator_timeout_ms), '--admission-timeout-ms', str(args.coordinator_timeout_ms)]
         for table in manifest['tables']:
             command += ['--table', table['name'] + '=' + str(dataset / table['file'])]
         endpoint = start(command, 'coordinator')
