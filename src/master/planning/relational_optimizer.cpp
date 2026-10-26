@@ -18,12 +18,16 @@ LocalPlanNode &node(LocalPlan &graph, uint32_t id) {
     if (found == graph.nodes.end()) throw std::invalid_argument("optimizer missing node");
     return *found;
 }
-Consumers consumers(const LocalPlan &graph) {
+Consumers consumers(const BoundPlan &plan) {
+    const auto &graph=plan.graph->operators;
     Consumers result;
     for (const auto &n : graph.nodes) for (uint32_t side = 0; side < n.children.size(); ++side)
         result[n.children[side]].push_back({n.id, side});
     // A result is an additional consumer; never mutate its public Schema.
     for (const auto &o : graph.outputs) result[o.node].push_back({o.node, UINT32_MAX});
+    // Two output-like uses also fence a singly referenced materialization.
+    // Rules may simplify its interior, but cannot retire or narrow the root.
+    for(auto id:plan.graph->shared_roots) {result[id].push_back({id,UINT32_MAX});result[id].push_back({id,UINT32_MAX});}
     return result;
 }
 bool safe_project(const LocalPlanNode &n) {
@@ -61,7 +65,7 @@ void erase_node(LocalPlan &graph, uint32_t id) {
 bool remove_identity(RelationalOptimization &result) {
     auto &g = result.plan.graph->operators;
     for (const auto &n : g.nodes) {
-        if (n.kind != LocalNodeKind::Project) continue;
+        if (n.kind != LocalNodeKind::Project || std::find(result.plan.graph->shared_roots.begin(),result.plan.graph->shared_roots.end(),n.id)!=result.plan.graph->shared_roots.end()) continue;
         const auto &child = node(g, n.children[0]);
         if (n.schema != child.schema) continue;
         bool identity = true;
@@ -81,7 +85,7 @@ bool remove_identity(RelationalOptimization &result) {
     return false;
 }
 bool collapse_project(RelationalOptimization &result) {
-    auto &g = result.plan.graph->operators; const auto uses = consumers(g);
+    auto &g = result.plan.graph->operators; const auto uses = consumers(result.plan);
     for (auto &parent : g.nodes) {
         if (parent.kind != LocalNodeKind::Project) continue;
         const auto &child = node(g, parent.children[0]);
@@ -101,7 +105,7 @@ bool collapse_project(RelationalOptimization &result) {
     return false;
 }
 bool push_filter(RelationalOptimization &result) {
-    auto &g = result.plan.graph->operators; const auto uses = consumers(g);
+    auto &g = result.plan.graph->operators; const auto uses = consumers(result.plan);
     for (auto &filter : g.nodes) {
         if (filter.kind != LocalNodeKind::Filter || expression_requires_acceptance(*filter.predicate)) continue;
         auto &project = node(g, filter.children[0]);
@@ -125,7 +129,7 @@ void references(const Expression &e, uint32_t side, std::set<uint32_t> &fields) 
     for (const auto &child : e->children) references(child, side, fields);
 }
 bool prune_project(RelationalOptimization &result) {
-    auto &g = result.plan.graph->operators; const auto uses = consumers(g);
+    auto &g = result.plan.graph->operators; const auto uses = consumers(result.plan);
     for (auto &project : g.nodes) {
         if (project.kind != LocalNodeKind::Project || project.schema.size() < 2) continue;
         const auto &parents = uses.at(project.id); std::set<uint32_t> needed; bool supported = true;
@@ -220,7 +224,7 @@ void columns(const Expression &e, std::set<std::pair<uint32_t, uint32_t>> &resul
     for (const auto &child : e->children) columns(child, result);
 }
 bool reassociate_join(RelationalOptimization &result) {
-    auto &g = result.plan.graph->operators; const auto uses = consumers(g);
+    auto &g = result.plan.graph->operators; const auto uses = consumers(result.plan);
     for (const auto &outer : g.nodes) {
         if (outer.kind != LocalNodeKind::InnerJoin || uses.at(outer.id).size() != 1) continue;
         for (uint32_t nested = 0; nested < 2; ++nested) {

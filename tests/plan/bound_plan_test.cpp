@@ -15,6 +15,37 @@ void checked(bool b,int line) { if (!b) throw std::runtime_error("bound plan ass
 #define check(...) checked((__VA_ARGS__),__LINE__)
 void rejects(const std::function<void()> &f) { try { f(); } catch (const std::exception &) { return; } throw std::runtime_error("bad bound plan accepted"); }
 void relational_boundaries() {
+    {
+        auto shared=relational_project_fixture();shared.format_version=5;shared.graph->shared_roots={2};
+        const auto wire=encode_bound_plan(shared);check(wire.find("CSPARK_BOUND_PLAN 5\n")==0);
+        check(encode_bound_plan(decode_bound_plan(wire))==wire);
+        const auto optimized=optimize_bound_graph(shared);BoundGraphView view(optimized.plan);
+        check(view.node(2).schema==shared.graph->operators.nodes[1].schema);
+        check(view.node(3).children==std::vector<uint32_t>{2});
+        auto invalid=shared;invalid.format_version=4;rejects([&]{encode_bound_plan(invalid);});
+        invalid=shared;invalid.graph->shared_roots={2,2};rejects([&]{encode_bound_plan(invalid);});
+        invalid=shared;invalid.graph->shared_roots={999};rejects([&]{encode_bound_plan(invalid);});
+        for(auto bad:{std::string("shared_roots 10001"),std::string("shared_roots 1 4294967296")}) {
+            auto broken=wire;auto start=broken.find("shared_roots");auto end=broken.find('\n',start);
+            broken.replace(start,end-start,bad);rejects([&]{decode_bound_plan(broken);});
+        }
+        auto identity=shared;identity.graph->operators.nodes[1].schema=identity.graph->operators.nodes[0].schema;
+        for(size_t i=0;i<identity.graph->operators.nodes[2].expressions.size();++i) {
+            auto e=*identity.graph->operators.nodes[2].expressions[i];
+            e.column_id=i?17:18;e.name=i?"k":"v";identity.graph->operators.nodes[2].expressions[i]=std::make_shared<const BoundExpression>(e);
+        }
+        const auto kept=optimize_bound_graph(identity);BoundGraphView kept_view(kept.plan);check(kept_view.node(2).kind==LocalNodeKind::Project);
+        auto sorted=shared;auto &g=sorted.graph->operators;g.version=2;sorted.graph->shared_roots={4};
+        LocalPlanNode sort;sort.id=4;sort.kind=LocalNodeKind::Sort;sort.children={3};sort.schema=g.nodes.back().schema;
+        const auto &field=sort.schema[0];auto key=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,field.type,field.nullable,0,field.id,{},field.name,0,{}});
+        sort.sort_keys={{key,false,false}};
+        auto limit=sort;limit.id=5;limit.kind=LocalNodeKind::Limit;limit.children={4};limit.sort_keys.clear();limit.limit=1;
+        g.nodes.push_back(sort);g.nodes.push_back(limit);g.outputs={{0,5,true}};
+        TableCatalog tables{{"left",TableDefinition({"/tmp/shared-sort"},sorted.graph->sources[0].definition.schema)}};
+        const auto sorted_plan=plan_bound_graph(sorted,tables,3,JoinStrategy::Auto);
+        check(std::any_of(sorted_plan.bindings.begin(),sorted_plan.bindings.end(),[](const auto &b){return b.node==4;}));
+        check(std::none_of(sorted_plan.bindings.begin(),sorted_plan.bindings.end(),[](const auto &b){return b.decision.implementation==RelationalImplementation::GlobalTopK;}));
+    }
     const auto plan=relational_join_fixture();const auto before=encode_bound_plan(plan);
     BoundGraphView view(plan);check(view.order()==std::vector<uint32_t>({1,2,3,4}));
     check(view.resolve(3,*view.node(3).expressions[0]).id==18);
@@ -62,6 +93,15 @@ void relational_boundaries() {
         }
         check(retained);
         auto ordinary=optimized.plan;ordinary.graph->operators.nodes.back().aggregates[0].distinct=false;
+        {
+            auto shared=ordinary;shared.format_version=5;shared.graph->shared_roots={5};
+            const auto complete=plan_bound_graph(shared,sources,3,JoinStrategy::Auto);
+            const auto root=std::find_if(complete.bindings.begin(),complete.bindings.end(),[](const auto &b){return b.node==5;});
+            check(root!=complete.bindings.end() && root->dataset==complete.graph.result_dataset);
+            check(std::count_if(complete.graph.datasets.begin(),complete.graph.datasets.end(),[](const auto &d){return d.shared_materialization;})==1);
+            check(complete.graph.datasets.back().shared_materialization && complete.graph.datasets.back().schema==aggregate.schema);
+            check(root->decision.implementation==RelationalImplementation::PartialMergeAggregate);
+        }
         const auto partial=plan_bound_graph(ordinary,sources,3,JoinStrategy::Auto);
         check(partial.bindings.back().decision.implementation==RelationalImplementation::PartialMergeAggregate);
         bool case_argument=false,merge=false;

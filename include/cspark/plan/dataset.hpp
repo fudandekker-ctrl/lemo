@@ -15,6 +15,7 @@ struct Dataset {
     uint32_t id = 0;
     Schema schema;
     std::optional<TableDefinition> source;
+    bool shared_materialization = false;
 };
 struct DatasetOperator {
     uint32_t id = 0;

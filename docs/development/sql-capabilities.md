@@ -40,7 +40,7 @@
 | SQL 表达式 UDF | analysis/FunctionResolution.scala、analysis/SQLFunctionExpression.scala | 未开放一般注册契约；不能把 PG 任意 FuncExpr 直送 DuckDB | 已形成[源码对照和最小契约设计](../design/README.md#udf-contract-next)，[PG inline前门禁已复现](../work-items/architecture-evolution.md#sql-udf-admission)，运行时尚未实现 |
 | 原生 UDF | expressions/ScalaUDF.scala、analysis/FunctionRegistry.scala | 未开放 loader；目标是迁移相应契约到 C++ | 注册名/版本、入出类型、NULL、确定性、有错误执行及 Worker 分发待明确 |
 | Python UDF | expressions/PythonUDF.scala；Spark SQL execution/python/ | 未实现 | 进程、数据交换、环境与生命周期影响须先核对设计职责 |
-| 共享计算/物化 CTE | optimizer/InlineCTE.scala、ReplaceCTERefWithRepartition.scala；Spark SQL execution/ReuseExchangeAndSubquery.scala | 用户已解除暂缓，授权两步实现；第一步确定性多引用内联已实现并有专项证据，第二步共享物化未实现 | [授权方案](../design/README.md#cte-two-step-authorized)；[第一步证据](../work-items/architecture-evolution.md#cte-inline-authorized)：原始20开发13正确/4超时/3空关系门禁，不把内联冒称共享物化 |
+| 共享计算/物化 CTE | optimizer/InlineCTE.scala、ReplaceCTERefWithRepartition.scala；Spark SQL execution/ReuseExchangeAndSubquery.scala | 用户已解除暂缓，授权两步实现；第一步确定性多引用内联已实现并有专项证据，第二步已接v5共享根到Dataset/RDD/Stage及恢复，PG CTE SQL入口未贯通 | [授权方案](../design/README.md#cte-two-step-authorized)；[第一步证据](../work-items/architecture-evolution.md#cte-inline-authorized)：原始20开发13正确/4超时/3空关系门禁，不把内联冒称共享物化 |
 
 ## 批次顺序与闭环要求
 

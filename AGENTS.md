@@ -111,3 +111,5 @@ Do not commit credentials or generated query data. Keep DuckDB version and check
 当前SQL整批验收：运行时3117538默认20秒原始78/99，Q88单独延长后累计79；前序回退0、mismatch0、非超时错误0。20条重复CTE首门禁仍受共享/物化CTE暂缓边界限制，99/99未完成。完整原始99对该最终制品只跑一次，收尾仅文档不重复引擎回归；当前实现/专项与后续未完成能力见docs/work-items/architecture-evolution.md#sql-capabilities-final及能力矩阵。
 
 授权更新（2026-10-26，优先于前文历史暂缓描述）：用户已明确解除共享计算/物化CTE暂缓，授权按两步方案实现。第一步对齐固定Spark确定性多引用CTE安全内联，第二步查询内共享生产者/物化边界/引用字段映射及调度、AQE、恢复验证。不得把第一步内联冒称共享物化已完成。非递归、无副作用白名单仍保持，原始SQL/来源类型/比较标准不变；沿既有BoundPlan、Dataset/RDD、LocalPlan和输出权威演进。
+
+当前共享根增量：BoundPlan v5在原LocalPlan图追加shared_roots，保留完整关系根与身份；Dataset/RDD将其降低为中立物化Stage，消费者不同布局读取同一生产者。Task/ExecutionPlan格式不变，PG仍发v4，MATERIALIZED SQL入口尚未开放。共享根运行时不等于CTE SQL端到端支持；后续继续接QueryScope/RTE_CTE/CteScan、参数/类型/权限与原始SQL验收，沿已授权第二步推进。

@@ -725,6 +725,70 @@ int main() {
             }
         }
         {
+            // A complete shared root must survive alias Projects, two layouts,
+            // duplicate source files, NULLs, empty output, persistence and repair.
+            const Schema schema{{17,"k",{},true},{18,"v",{},true}};
+            const auto empty=root/"shared-empty.parquet";
+            db.query("COPY (SELECT * FROM read_parquet("+sql_string(a.string())+") WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
+            for(unsigned mode=0;mode<6;++mode) {
+                const bool loss=mode==1 || mode==3, broadcast=mode>=2 && mode<4, is_empty=mode==4, null_safe=mode==5;
+                BoundPlan bound;bound.format_version=5;bound.graph=BoundOperatorGraph{};auto &g=*bound.graph;
+                g.sources={{1,"shared","s",TableDefinition({},schema)}};g.shared_roots={2};g.operators.inputs={{1,schema}};
+                LocalPlanNode input;input.id=1;input.input_port=1;input.schema=schema;
+                LocalPlanNode shared;shared.id=2;shared.kind=LocalNodeKind::Project;shared.children={1};shared.schema=schema;
+                for(const auto &f:schema)shared.expressions.push_back(column(0,f));
+                auto ref=shared;ref.id=3;ref.children={2};ref.schema={{117,"rk",{},true},{118,"rv",{},true}};
+                LocalPlanNode join;join.id=4;join.kind=LocalNodeKind::InnerJoin;join.children={2,3};
+                join.predicate=null_safe?scalar_expression("not",{scalar_expression("distinct_from",{column(0,schema[0]),column(1,ref.schema[0])})}):comparison_expression("=",column(0,schema[0]),column(1,ref.schema[0]));
+                if(null_safe)g.operators.version=26;
+                join.schema={{201,"lv",{},true},{202,"rv",{},true}};join.expressions={column(0,schema[1]),column(1,ref.schema[1])};
+                g.operators.nodes={input,shared,ref,join};g.operators.outputs={{0,4,true}};
+                const auto bound_wire=encode_bound_plan(bound);const auto restored=decode_bound_plan(bound_wire);
+                ScanPlanningOptions scan;scan.max_partition_bytes=1;
+                const std::vector<fs::path> files=is_empty?std::vector<fs::path>{empty,empty}:std::vector<fs::path>{a,b,a};
+                const TableCatalog sources{{"shared",TableDefinition(files,schema)}};
+                const auto compiled=compile_bound_graph(restored,sources,3,broadcast?JoinStrategy::BroadcastRight:JoinStrategy::Shuffle,scan);
+                const auto &physical=compiled.plan;const PlanStage *producer=nullptr;unsigned source_stages=0;
+                for(const auto &stage:physical.stages) {
+                    bool source=false;for(const auto &task:stage.tasks)for(const auto &in:task.inputs)source|=!in.file.empty();
+                    if(source){++source_stages;producer=&stage;}
+                }
+                require(source_stages==1 && producer && producer->exchanges.empty(),"shared root recomputed by consumer layouts");
+                require(producer->tasks.size()==files.size(),"shared source partitions changed");
+                const auto wire=encode_plan(physical,"shared-root");require(encode_plan(decode_plan(wire,"shared-root"),"shared-root")==wire,"shared execution DAG did not roundtrip");
+                bool removed=false;SchedulingHooks hooks;
+                hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &id) {
+                    if(loss && id.stage_id!=producer->id && !removed) {
+                        const auto key=remote_task_key({id.query_id,producer->id,0,0});
+                        require(fs::remove(root/"worker"/("session-"+server.incarnation())/"tasks"/key/"output"/output_file_name(TaskOperation::LocalPlan,0,0)),"cannot remove shared root output");removed=true;
+                    }
+                    return true;
+                };
+                const auto job=root/("shared-root-"+std::to_string(mode));std::string query;
+                {
+                    NetworkCoordinator coordinator(job,{server.endpoint()},{},hooks);query=coordinator.query_id();
+                    const auto output=coordinator.execute(physical);std::string paths="[";
+                    for(const auto &file:files){if(paths.size()>1)paths+=",";paths+=sql_string(file.string());}paths+="]";
+                    const auto expected="WITH c AS MATERIALIZED (SELECT * FROM read_parquet("+paths+")) SELECT l.v lv,r.v rv FROM c l JOIN c r ON l.k "+std::string(null_safe?"IS NOT DISTINCT FROM":"=")+" r.k";
+                    const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+                    require(db.query("WITH expected AS ("+expected+"), actual AS ("+actual+") (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)").rows==0,"shared root self join bag/NULL/empty mismatch");
+                    size_t original=0,repaired=0;for(const auto &attempt:coordinator.attempts())if(attempt.identity.stage_id==producer->id) {
+                        if(attempt.identity.attempt_id==0)++original;
+                        else {require(attempt.identity.task_id==0 && attempt.identity.attempt_id==1,"shared root repaired unaffected partition");++repaired;}
+                    }
+                    require(original==files.size() && repaired==(loss?1u:0u) && removed==loss,"shared root duplicated or loss repair count changed");
+                }
+                const auto checkpoint=load_coordinator_checkpoint(job,query);
+                require(encode_plan(load_plan(job/"execution.plan",query),"shared-root")==wire && check_query_publication(job,checkpoint).artifact.has_value(),"shared root saved lineage/publication mismatch");
+                const auto effective=std::find_if(checkpoint.plan.stages.begin(),checkpoint.plan.stages.end(),[&](const auto &stage){return stage.id==producer->id;});
+                require(effective!=checkpoint.plan.stages.end() && effective->tasks.size()==producer->tasks.size() && effective->exchanges.empty() &&
+                    encode_local_plan(*effective->local_plan)==encode_local_plan(*producer->local_plan),"AQE rewrote shared producer layout");
+                for(size_t i=0;i<producer->tasks.size();++i)require(effective->tasks[i].inputs.size()==producer->tasks[i].inputs.size() &&
+                    effective->tasks[i].inputs[0].file==producer->tasks[i].inputs[0].file,"AQE remapped shared source partition");
+                require(encode_bound_plan(bound)==bound_wire,"lowering changed cached shared relation");
+            }
+        }
+        {
             const auto data=diamond_fixture(a,b);
             const auto local_rows=db.query(bind_local_output(data.operators.back().computation,{{0,{a.string(),b.string()},false},{1,{a.string(),b.string()},false}},0)).rows;
             require(local_rows==14,

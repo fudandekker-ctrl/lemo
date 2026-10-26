@@ -17,9 +17,14 @@ int main(int argc, char **argv) {
         const std::filesystem::path job = argv[1];
         auto plan = cspark::aggregate_plan({argv[2]}, 3);
         const bool table = argc == 6 && std::string(argv[5]) == "table";
-        if(argc == 6 && std::string(argv[5]) == "diamond") {
+        if(argc == 6 && (std::string(argv[5]) == "diamond" || std::string(argv[5]) == "shared")) {
             cspark::ScanPlanningOptions scan;scan.max_partition_bytes=1;
-            plan=cspark::compile_rdd_graph(cspark::plan_rdds(diamond_fixture(argv[2],argv[2],cspark::raw_schema()),3,scan));
+            auto data=diamond_fixture(argv[2],argv[2],cspark::raw_schema());
+            if(std::string(argv[5])=="shared") {
+                data.datasets[1].shared_materialization=true;
+                data.operators[2].inputs[0].key_field=cspark::raw_schema()[1].id;
+            }
+            plan=cspark::compile_rdd_graph(cspark::plan_rdds(data,3,scan));
         }
         if(argc==6 && std::string(argv[5])=="ordered") {
             cspark::LogicalPlan logical;logical.relations={{1,"source","s",cspark::TableDefinition({argv[2]},cspark::raw_schema())}};

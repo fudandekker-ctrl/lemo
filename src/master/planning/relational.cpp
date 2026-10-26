@@ -185,6 +185,7 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
     std::map<uint32_t,uint32_t> uses,top_k_sorts;
     std::map<uint32_t,uint64_t> top_k_limits;
     for(auto id:view.order())for(auto child:view.node(id).children)++uses[child];
+    for(auto id:optimized.plan.graph->shared_roots)uses[id]+=2;
     if(optimizer.enabled && optimizer.top_k_threshold)for(auto id:view.order()){
         const auto &limit=view.node(id);
         if(limit.kind!=LocalNodeKind::Limit || !limit.limit || *limit.limit>uint64_t(INT64_MAX)-limit.offset)continue;
@@ -268,6 +269,11 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
         if(fused_sorts.count(alias->second))alias=result.identity_aliases.erase(alias);else ++alias;
     }
     result.graph = builder.finish(datasets.at(view.result())); result.graph.strategy_reason = reasons.str();
+    for(auto root:optimized.plan.graph->shared_roots) {
+        auto id=datasets.at(root);
+        auto found=std::find_if(result.graph.datasets.begin(),result.graph.datasets.end(),[&](const auto &d){return d.id==id;});
+        found->shared_materialization=true;
+    }
     return result;
 }
 

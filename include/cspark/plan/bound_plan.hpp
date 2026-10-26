@@ -37,6 +37,9 @@ struct BoundPlanNode {
 struct BoundOperatorGraph {
     std::vector<BoundRelation> sources;
     LocalPlan operators; // Typed operators; Input ports name fixed logical sources.
+    // v5: query-local complete relation roots. Node identity is producer identity;
+    // references remain ordinary Projects with independent output field IDs.
+    std::vector<uint32_t> shared_roots = {};
 };
 struct BoundPlan {
     uint32_t format_version = 1;

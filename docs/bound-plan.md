@@ -147,3 +147,12 @@ BoundPlan v4 外层不变，v9 追加 WindowRank：分区 expressions、排名 s
 本批累积窗口更新：LocalPlan v10 追加 WindowRows/WindowRange（UNBOUNDED PRECEDING 到 CURRENT ROW），支持已有 SUM/COUNT/MIN/MAX/AVG 与 STDDEV_SAMP；完整分区聚合可携带排序，偏移/GROUPS/EXCLUDE 仍拒绝。保留类型、NULL、字段身份，沿既有 Gather/原生 DuckDB 窗口执行；详见[标准设计](design/README.md#cumulative-window)。
 
 排名补齐：LocalPlan v11 追加 DENSE_RANK/ROW_NUMBER 原生节点，独立非空 BIGINT 字段；同一窗口的多个排名结果依次保留字段，完成后过滤。混合排名/聚合的同一 spec、NTILE/PERCENT_RANK、偏移/GROUPS/EXCLUDE 仍拒绝；排序 ties 的 ROW_NUMBER 不承诺稳定编号。分组集与标量子查询的公共契约方案为待讨论，尚未实现。
+
+
+## BoundPlan v5：查询内共享完整关系根
+
+外层格式v5沿用v4来源与LocalPlan图，在最后一个relation之后、operators之前增加`shared_roots COUNT NODE_ID...`。ID即该公共图内稳定生产者身份，必须存在且唯一，最多10000个；v4携带该元数据拒绝，v4原编码不变。元数据不携带PG CteScan编号、参数槽位、文件、Task Attempt或跨查询缓存身份。每个引用仍用普通Project重映射自己的字段，不能把输出显示名当作字段身份。
+
+master将共享根绑定到完整关系结果的Dataset/RDD，StagePlanner先产生中立Single布局输出，再让消费者的Hash/Broadcast/Gather/Narrow依赖读取它。共享根本身如有Partial/Merge聚合，边界位于最终完整Dataset之后。共享根的身份Project与完整Schema不可被优化器删除、穿透或按单个引用裁剪；共享Sort不能被某个消费者的TopK融合吞掉。多输出Operator的共享生产者在中立物化中保留完整输出；不同布局的Exchange只发布自身需要的端口，不能借额外端口重新融合生产者。
+
+保存执行DAG与Task读写协议无需新增CTE节点或版本：拓扑、端口、选中Attempt和既有AQE决策链就是恢复契约。已有有界优化可继续优化消费者，不能因有效计划与原计划字节不同就判为错误；需要分别检查原图不变、有效决策可重放、共享生产者分区和布局未被非法重写。当前PG前端尚未生成v5，这一增量只完成公共共享根到执行/恢复的链路；MATERIALIZED CTE SQL入口仍待作用域、类型和CteScan转换贯通，不能将v5支持表述为完整CTE能力。

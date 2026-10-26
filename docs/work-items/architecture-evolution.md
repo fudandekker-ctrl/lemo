@@ -885,3 +885,15 @@ typed_execution将原0/1键Count网络矩阵扩成0—3键，共16组（data/emp
 相关原始20条仅开发子集，默认20秒、原SQL/类型/比较器不变。首轮runs/cte-inline-original20-d766f4e/report.json：13条ordered_equal，Q14/Q23/Q31/Q64执行超时，Q4/Q11/Q74首次暴露文本比较collation错误。定位为normalize_numeric重建运算符调用make_op后未重新分配collation；PG在CTE展开后折叠常量比较时触发。补标准assign_expr_collations调用及两个文本分支反例，专项全部通过。只复验3条原始受影响case，runs/cte-inline-collation-d766f4e/report.json：collation错误消失，三条继续暴露source-less Result/owned empty relation缺口，尚未正确通过。没有绕过该门禁或伪造来源表来构造空关系；第二步保留共享/物化边界后继续核对原计划形状，必要时补自有空关系。
 
 因此本步仅证明20条已越过旧CTE首门禁；目前开发集合仍为13条正确、4条超时、3条空关系门禁，不计作新增完整99验收。第二步共享根/字段映射/生命周期、AQE和恢复仍未实现；不能宣称99/99。完整原始99与重型全仓回归未运行，留在两步最终制品收尾。模块边界213文件、Python编译及差异检查通过；受影响前端8项最终验收全部通过（280.01秒）：pg_resident_catalog、pg_internal、pg_resident、pg_bound_plan、pg_relational、pg_gateway、pg_adapter、frontend。没有运行全仓CTest；C++协议和Worker代码未变，沿用既有范围证据。
+
+
+<a id="cte-shared-root-runtime"></a>
+## CTE第二步：公共共享根到执行DAG（2026-10-26）
+
+实现BoundPlan v5共享根元数据及v4兼容编解码、存在/重复/版本/数量校验，节点ID即单查询生产者身份；独立引用仍是普通Project字段映射。master优化器保留完整根Schema与身份，禁止按某个引用穿透/裁剪及共享Sort单分支TopK吞并；共享标记位于关系降低后的最终完整Dataset，普通聚合partial/merge不误作可共享中间状态。RDD透传边界，StagePlanner在不同消费者Hash/Broadcast/Gather/Narrow之前先物化完整根。多输出Operator共用中立生产者，Exchange只取自身输出端口，避免额外端口重新融合共享根。任务、执行计划、Worker和调度协议无新版本/CTE算子，沿现有DAG/OutputTracker/AQE与检查点。
+
+开发初跑bound_plan/typed_execution因新增测试两处断言错误失败：字段改ID后未同步名称触发stale column；恢复断言将合法AQE Broadcast消费者决策误判为原计划改变。修正后2/2通过（56.63秒），检查原始execution.plan不变、有效AQE重放及共享生产者布局，而非禁用AQE。其后补多输出共享围栏、NULL安全匹配与完整聚合/共享Sort检查，最终范围待验收。新增共享恢复专项3情形通过：Coordinator SIGKILL复用原输出、Worker重启并删除旧输出后lineage重算、保存预算耗尽拒绝；不同Hash键分支共用双分区多输出根，产物runs/typed-recovery-rfrr62b7。该开发运行发生在JSON摘要增加前，最终范围将重新输出完整可解析记录。
+
+范围限定：PG前端当前仍生成v4并拒绝MATERIALIZED，本步尚未实现QueryScope/RTE_CTE类型刷新与作用域、CteScan到共享根的单次转换、原始SQL/参数/权限贯通。单机真实Worker测试与已发布检查点核对不冒称物理多机或全部AQE组合；最终原始99留在两步最终制品，本步不更新原始通过数。模块边界213文件及Python编译/差异检查通过。最终选择共享公共计划和规划、Typed执行/恢复、既有检查点/调度重试、DAG恢复与resume重算/预算10项；未修改PG转换/Worker执行/Task编解码，复用前序前端与Worker证据，不跑重型全仓回归。
+
+最终范围10/10通过，86.45秒；typed_execution为六组共享根自连接（Hash/Broadcast、两种布局丢块修复、空输入、NULL安全匹配），原90秒预算未改；BoundPlan专项还检查v5 roundtrip/畸形根/旧版本拒绝、完整聚合边界及共享Sort不被TopK吞并。typed_recovery完整19种情形全部通过，其中新增shared-selected/shared-restart-lineage/shared-budget；实际报告/Users/dekker/code/ai/cspark/runs/typed-recovery-c91h43w2/recovery-acceptance.json，共享生产者两个分区在复用时无Attempt1、重启修复时各一次Attempt1、预算耗尽无越权Attempt。其余通过项为dataset、plan_service、coordinator_checkpoint、scheduler_retry、network_dag_recovery、network_resume_recompute、network_resume_budget。最终摘要runs/shared-root-validation/summary.json含制品/源码/测试/报告摘要；本轮未跑完整原始99或全仓CTest。此功能边界本地提交后，继续PG CTE转换，不将第二步整体标为完成。

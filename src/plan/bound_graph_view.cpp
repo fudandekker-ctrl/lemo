@@ -6,7 +6,7 @@ namespace cspark {
 namespace {
 const BoundOperatorGraph &checked(const BoundPlan &plan) {
     validate_bound_plan(plan);
-    if (!plan.graph) throw std::invalid_argument("relational view requires BoundPlan v4");
+    if (!plan.graph) throw std::invalid_argument("relational view requires BoundPlan operator graph");
     return *plan.graph;
 }
 }

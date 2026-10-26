@@ -22,6 +22,7 @@ struct RDD {
     std::vector<uint32_t> partitions;
     std::vector<SourcePartition> source_partitions;
     uint32_t dataset_id = 0;
+    bool shared_materialization = false;
 };
 struct RDDOutput { uint32_t port = 0, rdd_id = 0; };
 struct RDDOperator {

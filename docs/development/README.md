@@ -174,3 +174,6 @@ LocalPlan v34已接CORR双参数相关系数，沿完整组及既有窗口执行
 最新授权：用户已解除共享计算/物化CTE暂缓，按[两步方案](../design/README.md#cte-two-step-authorized)开始实现。第一步默认确定性多引用CTE安全内联开发中；第二步真实查询内共享物化仍待接入，不能把内联计作共享执行。前述3117538原始99结果仅为历史制品；新原始20条开发子集和最终验收另记。
 
 第一步确定性多引用CTE已实现并通过14条真实组合专项，原始20开发子集越过旧CTE首门禁：13正确、4超时、3进一步暴露source-less Result/空关系门禁。展开后文本比较collation重建缺口已按PG标准分配修复，原始3条错误从collation推进到空关系门禁。完整验收见[第一步记录](../work-items/architecture-evolution.md#cte-inline-authorized)；不是共享物化完成或新完整99结果。第二步继续，无需逐项确认。
+
+
+2026-10-26共享物化第二步运行时增量：BoundPlan v5共享根元数据→关系优化身份/完整字段围栏→最终Dataset/RDD→中立物化Stage，再组织各消费者布局。PG仍生成v4，MATERIALIZED入口尚未开放，不能将运行时测试记作20条原始SQL通过。标准契约见[共享根运行时](../design/README.md#cte-shared-root-runtime)，当前证据与剩余工作见[交付记录](../work-items/architecture-evolution.md#cte-shared-root-runtime)。继续推进PG作用域/引用映射后才运行最终原始99。

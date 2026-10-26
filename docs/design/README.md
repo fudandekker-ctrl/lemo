@@ -1470,3 +1470,11 @@ LocalPlan当前最高v34，BoundPlan仍v4，Portal核心ABI2；类型、函数�
 第二步目标：仅单查询确定性SELECT，保留一个共享根与各引用独立输出映射；沿BoundPlan版本化共享根元数据、master Dataset/RDD及StagePlanner强制物化边界形成一个生产者。共享根必须是完整关系结果而非聚合中间状态；消费者不同Hash/Broadcast/Gather要求在共享根之后组织，不能再次融合/复制生产者。Worker继续执行普通LocalPlan和现有中间结果，不新增CTE执行内核、全局缓存或临时业务表。
 
 调度继续复用DAGScheduler/TaskScheduler；有效输出唯一权威为OutputTracker。第一版按查询生命周期保留共享输出并验证租约，AQE对跨共享分支重映射无证明时回退，不能单方面改变共享生产者布局。恢复沿保存执行DAG、TaskIdentity/Attempt、文件摘要与Worker incarnation核对；generation只是当前tracker失效围栏，不单独授权跨恢复复用。多消费者不同输入布局、同Task多引用、自连接、NULL/重复/空结果、丢块/Worker丢失/Coordinator恢复和旧Attempt晚到都须真实验证，不能以现有菱形图测试代替CTE贯通证明。第二步尚未实现，本次不由方案文字开放MATERIALIZED。
+
+
+<a id="cte-shared-root-runtime"></a>
+#### 第二步当前实现：共享根到执行DAG
+
+BoundPlan v5在既有图上追加shared_roots，图节点ID同时充当查询内生产者身份；v4无元数据时保持原编码。master在关系优化中保留共享根身份与完整字段集合，在最终关系Dataset（含聚合完整结果）标记共享物化，RDD携带此边界。StagePlanner在任何消费者布局之前通过现有materialized_缓存创建中立生产者；显式区分“正在构建该根的中立结果”与“正在为该根构建Exchange”，避免同一root_op指针使不同Hash/Broadcast消费者重新融合生产者。多输出共享Operator的中立结果一起登记；消费者Exchange仅输出自身所需端口，避免额外端口绕过边界。
+
+共享输出仍由现有OutputTracker选中Attempt管理，普通Task文件依赖进入原执行DAG，无新调度器、Worker算子、Task/ExecutionPlan版本或跨查询缓存。优化器的共享根消费者围栏阻止Project删除/合并/分支裁剪穿透，TopK不吞掉共享Sort；已有AQE可合法改变消费者，现有分支重映射无证明时仍回退。当前只实现此运行时链路，PG QueryScope/RTE_CTE的转换、独立引用字段映射与原始SQL贯通尚未完成；MATERIALIZED仍在前端拒绝。执行DAG测试不能替代最终SQL、一般AQE与恢复组合、Linux或物理多机证明。

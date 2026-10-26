@@ -86,6 +86,13 @@ private:
         if(boundaries_)fragment.boundaries.emplace(dataset,node.id);
         return node.id;
     }
+    bool shared(uint32_t dataset) const {
+        if(datasets_.at(dataset)->shared_materialization)return true;
+        const auto producer=producers_.find(dataset);
+        if(producer==producers_.end())return false;
+        return std::any_of(producer->second->outputs.begin(),producer->second->outputs.end(),
+            [&](const auto &output){return datasets_.at(output.rdd_id)->shared_materialization;});
+    }
     Produced materialize(uint32_t dataset) {
         auto found=materialized_.find(dataset);if(found!=materialized_.end())return found->second;
         return build_stage(dataset,nullptr,true);
@@ -102,7 +109,7 @@ private:
         std::vector<Root> roots{{dataset,0,exchange}};
         auto producer=producers_.find(dataset);
         const RDDOperator *root_op=producer==producers_.end()?nullptr:producer->second;
-        if(root_op)for(const auto &output:root_op->outputs)if(output.rdd_id!=dataset)
+        if(root_op && !(exchange && shared(dataset)))for(const auto &output:root_op->outputs)if(output.rdd_id!=dataset)
             roots.push_back({output.rdd_id,static_cast<uint32_t>(roots.size()),nullptr});
         if(register_materialization)for(const auto &root:roots)materialized_.emplace(root.dataset,Produced{stage_id,root.port});
         if(exchange)stage.exchanges.push_back({exchange->id,0,exchange->kind,exchange->buckets,exchange->key_field});
@@ -112,7 +119,8 @@ private:
         for(auto partition:datasets_.at(dataset)->partitions) {
             Fragment fragment;fragment.task.id=partition;
             for(const auto &root:roots) {
-                auto node=collect(root.dataset,{partition},root_op,fragment,port_ids,"root/"+std::to_string(root.port));
+                auto node=collect(root.dataset,{partition},root_op,fragment,port_ids,"root/"+std::to_string(root.port),
+                    register_materialization?std::optional<uint32_t>(root.dataset):std::nullopt);
                 fragment.plan.outputs.push_back({root.port,node,true});
                 if(root.exchange && root.exchange->kind==ExchangeKind::Hash)
                     fragment.task.output_ports.push_back({root.port,OutputLayout::Hash,root.exchange->buckets,0,root.exchange->key_field});
@@ -134,15 +142,23 @@ private:
         return {stage_id,0};
     }
     uint32_t collect(uint32_t dataset,const std::vector<uint32_t> &partitions,const RDDOperator *root_op,
-        Fragment &fragment,std::map<std::string,uint32_t> &port_ids,const std::string &path) {
-        const auto node=collect_node(dataset,partitions,root_op,fragment,port_ids,path);
+        Fragment &fragment,std::map<std::string,uint32_t> &port_ids,const std::string &path,std::optional<uint32_t> materialization_root) {
+        const auto node=collect_node(dataset,partitions,root_op,fragment,port_ids,path,materialization_root);
         if(boundaries_)fragment.boundaries.emplace(dataset,node);
         return node;
     }
     uint32_t collect_node(uint32_t dataset,const std::vector<uint32_t> &partitions,const RDDOperator *root_op,
-        Fragment &fragment,std::map<std::string,uint32_t> &port_ids,const std::string &path) {
+        Fragment &fragment,std::map<std::string,uint32_t> &port_ids,const std::string &path,std::optional<uint32_t> materialization_root) {
         const auto &definition=*datasets_.at(dataset);
         if(partitions.empty())return leaf(fragment,port_ids,path+"/empty/"+std::to_string(dataset),dataset,PartitionReadKind::Source,0,{});
+        // A shared complete relation is independent of consumer layout. Even
+        // an Exchange rooted at this exact operator must read its neutral output
+        // rather than recomputing it. Only its own materialization may fuse it.
+        if(shared(dataset) && materialization_root!=dataset) {
+            const auto produced=materialize(dataset);std::vector<PlanInput> inputs;
+            for(auto partition:partitions)inputs.push_back({{},ProducerPartition{produced.stage,partition,0,produced.port}});
+            return leaf(fragment,port_ids,path+"/shared/"+std::to_string(dataset),dataset,PartitionReadKind::Narrow,0,inputs);
+        }
         auto generator=producers_.find(dataset);
         if(generator==producers_.end()) {
             std::vector<PlanInput> inputs;
@@ -171,7 +187,7 @@ private:
         if(partitions.size()>1) {
             LocalPlanNode united;united.kind=LocalNodeKind::UnionAll;united.schema=definition.schema;
             for(auto partition:partitions)
-                united.children.push_back(collect(dataset,{partition},root_op,fragment,port_ids,path+"/partition/"+std::to_string(united.children.size())));
+                united.children.push_back(collect(dataset,{partition},root_op,fragment,port_ids,path+"/partition/"+std::to_string(united.children.size()),materialization_root));
             united.id=fragment.next_node++;fragment.plan.nodes.push_back(united);return united.id;
         }
         const auto &op=*generator->second;
@@ -196,7 +212,7 @@ private:
                 for(auto partition:partitions)for(auto p:rdd_parents(*dependency,partition,domain))selected.insert(p);
                 uint32_t result;
                 if(dependency->kind==DependencyKind::Narrow)
-                    result=collect(parent.id,{selected.begin(),selected.end()},root_op,fragment,port_ids,child_path);
+                    result=collect(parent.id,{selected.begin(),selected.end()},root_op,fragment,port_ids,child_path,materialization_root);
                 else {
                     auto produced=shuffle(dependency->exchange);std::vector<PlanInput> inputs;
                     if(dependency->kind==DependencyKind::HashExchange) {
