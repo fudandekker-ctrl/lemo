@@ -994,14 +994,21 @@ static void convert_scope(ParseState *pstate,QueryScope *scope) {
     } else {converted=query_tree_mutator(query,normalize_numeric,&normalization,QTW_IGNORE_RT_SUBQUERIES|QTW_IGNORE_CTE_SUBQUERIES);*query=*converted;}
     memset(&context,0,sizeof(context));context.validating=true;scope_bindings(scope,&context);
     memset(&graph,0,sizeof(graph));memset(&placeholder,0,sizeof(placeholder));graph.sources=context.sources;graph.bindings=context.bindings;graph.aliases=context.aliases;graph.nodes=1;graph.operators=&placeholder;
-    foreach(cell,query->targetList){TargetEntry *target=lfirst(cell);CsparkPgField field;CsparkPgError error;Oid oid;int32 typmod=-1;Node *mapped;
-        if(target->resjunk)continue;
-        if(!cspark_pg_infer_expression(&graph,owned_expr((Node *)target->expr,NULL,&context,0),&field,&error))cspark_pg_abi_error(&error);
+    {uint32 count=0,index=0;const CsparkPgExpr **expressions;CsparkPgField *fields;CsparkPgError error;
+    foreach(cell,query->targetList)if(!((TargetEntry *)lfirst(cell))->resjunk)++count;
+    if(count>10000)cspark_pg_unsupported("result expression limit");
+    expressions=palloc0(sizeof(*expressions)*count);fields=palloc0(sizeof(*fields)*count);
+    foreach(cell,query->targetList){TargetEntry *target=lfirst(cell);if(!target->resjunk)expressions[index++]=owned_expr((Node *)target->expr,NULL,&context,0);}
+    if(count && !cspark_pg_infer_expressions(&graph,count,expressions,fields,&error))cspark_pg_abi_error(&error);
+    index=0;
+    foreach(cell,query->targetList){TargetEntry *target=lfirst(cell);CsparkPgField field;Oid oid;int32 typmod=-1;Node *mapped;
+        if(target->resjunk)continue;field=fields[index++];
         oid=cspark_pg_output_type(field.type);if(field.type==1)typmod=((field.precision<<16)|field.scale)+VARHDRSZ;
         if(exprType((Node *)target->expr)==oid && exprTypmod((Node *)target->expr)==typmod)continue;
         mapped=coerce_to_target_type(pstate,(Node *)target->expr,exprType((Node *)target->expr),oid,typmod,COERCION_EXPLICIT,COERCE_EXPLICIT_CAST,-1);
         if(!mapped)cspark_pg_unsupported("converter cannot map public result type to PG");target->expr=(Expr *)mapped;
     }
+    pfree(expressions);pfree(fields);}
     /* Sort/group metadata must follow a changed result OID as well. */
     {List *clauses=list_concat(list_concat(list_copy(query->sortClause),list_copy(query->groupClause)),list_copy(query->distinctClause));ListCell *key_cell;
         foreach(key_cell,clauses){SortGroupClause *key=lfirst(key_cell);TargetEntry *target=NULL;bool descending=false;Oid lt,eq,gt;

@@ -43,3 +43,15 @@ control assertions cover notification after future readiness for success and
 exception. Trial Q14 8.596626s (Stage 4.977222s), Q88 3.404068s (Stage 2.446756s),
 exact results and telemetry coverage pass. These single samples are diagnostic,
 not the final interleaved median comparison; target not established.
+
+## Frontend batch inference
+
+Converter result targets now share a single call-owned decoded source set.
+Every expression uses an independent copy of that source-only adapter, retaining
+its original expression/depth/version scratch state and limits. All output type
+fields are published only after the batch succeeds. No cross-query/Portal cache,
+permissions change or unchecked binding entry point is introduced. Standalone
+inference remains unchanged. pg_adapter passes including batch-vs-independent
+DECIMAL type equality and failed-batch no-partial-output checks. Diagnostic trial
+Q14 query_convert 1.129404s vs preceding trial 1.182892s; Q88 .254046s vs .292457s.
+The SQL samples remain too variable for stable attribution.

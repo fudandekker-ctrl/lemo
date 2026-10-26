@@ -73,6 +73,8 @@ typedef struct CsparkPgGraph {
 /* Shared converter result type for UNION ALL branches; no PG objects. */
 int cspark_pg_union_type(const CsparkPgField *left,const CsparkPgField *right,
                          CsparkPgField *result,CsparkPgError *error);
+/* One call owns validated source metadata; expression state remains independent. */
+int cspark_pg_infer_expressions(const CsparkPgGraph *graph,uint32_t count,const CsparkPgExpr *const *expressions,CsparkPgField *fields,CsparkPgError *error);
 int cspark_pg_infer_expression(const CsparkPgGraph *graph,const CsparkPgExpr *expression,CsparkPgField *field,CsparkPgError *error);
 void *cspark_pg_adapt_graph(const CsparkPgGraph *graph,CsparkPgError *error);
 void *cspark_pg_decode_plan(const char *wire, CsparkPgError *error);
