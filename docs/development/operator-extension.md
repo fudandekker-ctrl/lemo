@@ -4,11 +4,11 @@
 
 ## 当前实现与长线演进
 
-本文描述现有 BoundPlan v4/LocalPlan 的扩展位置，不把这种复用永久固定为逻辑/物理计划的最终分层。C++ Spark 的计划/规则/属性、converter 基础及 AQE 演进以[标准设计](../design/README.md#plan-evolution)为准；不切换到 JVM Catalyst/Spark，不增加并行调度链。新增表达式沿现有公共规则，新增关系/分布/求值语义在已授权范围内参照固定源码实现并版本化验证；真实架构冲突才先讨论。
+本文描述现有 BoundPlan v4/v5与LocalPlan 的扩展位置，不把这种复用永久固定为逻辑/物理计划的最终分层。C++ Spark 的计划/规则/属性、converter 基础及 AQE 演进以[标准设计](../design/README.md#plan-evolution)为准；不切换到 JVM Catalyst/Spark，不增加并行调度链。新增表达式沿现有公共规则，新增关系/分布/求值语义在已授权范围内参照固定源码实现并版本化验证；真实架构冲突才先讨论。
 
 ## 当前调用链
 
-PG Plan → `frontend/pg/plan_adapter.c` 的纯 C 算子描述 → `frontend/pg_operator_graph.cpp` 的 BoundPlan v4 → `master/planning/bound_plan.cpp` 的 Dataset → 既有 RDD/Exchange/Stage/Task → `worker/local_plan.cpp` 的 DuckDB 原生逻辑节点。
+PG Plan → `frontend/pg/plan_adapter.c` 的纯 C 算子描述 → `frontend/pg_operator_graph.cpp` 的 BoundPlan v4/v5 → `master/planning/bound_plan.cpp` 的 Dataset → 既有 RDD/Exchange/Stage/Task → `worker/local_plan.cpp` 的 DuckDB 原生逻辑节点。
 
 公共图只包含逻辑来源名称、Schema、固定 snapshot 和类型化节点。PG OID、OUTER/INNER slot、源文件路径、Attempt 和 Worker 位置不进入前端公共图。PG slot 在 adapter 内转换为直接子节点序号和稳定字段 ID；每层投影重新声明输出 Schema，避免跨层表达式签名或列名猜测。聚合输出中的非聚合 child slot 若被 PG 从分组键中消去，则保留为附加键，以表达 PG 已证明的常量/函数依赖值，不依赖任选一行的隐含行为。
 
@@ -25,13 +25,13 @@ PG Plan → `frontend/pg/plan_adapter.c` 的纯 C 算子描述 → `frontend/pg_
 
 普通新单输入算子无需改 QueryService、调度器、RPC 服务、Attempt 选择、输出发布或恢复状态机。新全局算子继承作用域校验；新的键分布语义仍必须明确实现和验证，不能用一个注册项声称任意算子自动支持。新增表达式则还需扩展公共表达式类型规则及 Worker 绑定，不能仅增加 PG 识别分支。
 
-## Sort / Limit 的本轮实例
+## Sort / Limit 扩展契约
 
 Sort 的参数是带类型表达式、升降序和 NULLS FIRST/LAST；Limit 是可选 count 及 offset。LocalPlan v2 增加这些参数，v1 编码保留；正常 PG 使用 BoundPlan v4 包含该图，旧 BoundPlan v1/v2/v3 继续读取。新版本必须使用匹配的 frontend/master/worker；未验证混合版本滚动升级。
 
 Sort/Limit 的 Global 作用域在 Dataset/RDD 和保存的 ExecutionPlan（包括 task-specific 片段）校验，防止把每分区各取 N 行误认为全局 LIMIT。排序语义来自 SQL 的 sort-group 引用，保存到现有可复制的 PlannedStmt.externalBindings；PG 的物理 Sort 被当作投影，因为 MergeJoin/GroupAggregate 的隐含输入顺序不能约束 DuckDB 选择的算法。最终显式排序在 Limit 前执行，并保留隐藏排序字段，最终投影再删除 resjunk。
 
-多来源 Join 复用二输入 InnerJoin 的组合，Hash 使用第一个跨输入等值键；全部等值及残余谓词由原生 Join 执行。多键分组按首个分组字段 Hash，保持完整分组后执行；零/单键聚合复用既有 partial/merge。当前未实现组合键 Hash 优化、多键 partial/merge、范围分布排序或局部 TopN；全局排序/截断集中在一个任务，可能成为大数据瓶颈。
+多来源 Join 复用二输入 InnerJoin 的组合，Hash 使用第一个跨输入等值键；全部等值及残余谓词由原生 Join 执行。多键分组按首个分组字段 Hash，保持完整分组后执行；普通多键聚合对已有可合并标量状态使用partial/merge，DISTINCT及complete-only状态保持完整组。v24对直接有限Sort→Limit先做分区LocalTopK候选，再Gather执行原全局排序/截断；组合键Hash优化、范围分布排序和一般TopN改写仍未实现。
 
 表达式和类型的扩展入口：`common/expression.cpp` 集中推导及构造，`protocol/local_plan.cpp` 校验，`worker/local_plan.cpp` 原生绑定；未知表达式/算术操作明确拒绝。`TypeKind::Last` / `ExpressionKind::Last` 集中提供 wire 枚举上界，新增类型不需逐个修改读者硬编码数值。PG 窄 ABI 同时提供推导和计划转换入口，分析阶段和执行阶段复用同一规则；不能新增一套仅供 Describe 的类型公式。AVG 复用 SUM/COUNT 状态及普通 Project/CASE，不新增调度状态。旧直接计划的扩宽算术助手保持兼容，新 SQL 使用集中采用的 DuckDB 推导规则；差异见[独立记录](../type-semantics-differences.md)。
 
@@ -43,7 +43,7 @@ Sort/Limit 的 Global 作用域在 Dataset/RDD 和保存的 ExecutionPlan（包�
 
 ## STDDEV_SAMP / COUNT DISTINCT 实例
 
-新增普通聚合同时完善公共枚举/参数、LocalPlan v3 codec/验证、PG 数值重解、C++ 状态身份、master 合并能力和 Worker 原生绑定。`supports_partial_merge` 当前只批准已实现标量合并的普通聚合；任何新聚合在同一节点内触发 Complete，先保证完整组，再考虑后续中心矩或 distinct 多阶段状态。`graph_builder` 和 StagePlanner 传播内嵌片段版本，不能漏掉非 PG 构造入口。Worker 出口明确投影公共列以承接 DuckDB 内部聚合裁剪。
+新增普通聚合同时完善公共枚举/参数、LocalPlan v3 codec/验证、PG 数值重解、C++ 状态身份、master 合并能力和 Worker 原生绑定。`supports_partial_merge` 当前只批准已实现标量合并的普通聚合；未实现可合并状态的新聚合在同一节点内触发Complete，先保证完整组，再考虑后续中心矩或 distinct 多阶段状态。`graph_builder` 和 StagePlanner 传播内嵌片段版本，不能漏掉非 PG 构造入口。Worker 出口明确投影公共列以承接 DuckDB 内部聚合裁剪。
 
 现有 local_plan、typed_execution、typed_recovery 和 pg_resident 增补 wire、完整组、重复/NULL/空/单行、高精度去重、混合 AVG、Describe、失败重放/重算/预算；原始 TPC-DS 不改写。源码参照与实际最终验收见[完整组聚合](../work-items/architecture-evolution.md#complete-aggregates)。
 
@@ -63,7 +63,7 @@ LocalPlan v6 追加四种 INTERSECT/EXCEPT 语义，保留公共节点而由 Wor
 
 ## 整分区窗口实例
 
-WindowAggregate 是单输入、保留全部 child 字段并追加聚合结果的节点，不能把分区键表达式当作输出表达式。当前以 v7 沿用原字段布局，窗口 frame 固定为无序完整分区；新语义不复用普通 Aggregate 的收缩输出契约。公共聚合结果校验、Worker 函数绑定分别提取为真正有两个调用者的辅助函数。PG winref 仅在 adapter 完成关联，master 先 Gather，RDD/保存计划检查完整读取，新增形状不直接套旧 AQE。新增测试入口 `test_pg_resident.py --case window-aggregate`；原始 Q12 fixture 保持 manifest 摘要和来源类型，用非空合成行证明结果，不能只靠空结果验收。
+WindowAggregate 是单输入、保留全部 child 字段并追加聚合结果的节点，不能把分区键表达式当作输出表达式。WindowAggregate表示完整分区，累计与移动帧由对应窗口节点表达；新语义不复用普通 Aggregate 的收缩输出契约。公共聚合结果校验、Worker 函数绑定分别提取为真正有两个调用者的辅助函数。PG winref 仅在 adapter 完成关联，master 先 Gather，RDD/保存计划检查完整读取，新增形状不直接套旧 AQE。新增测试入口 `test_pg_resident.py --case window-aggregate`；原始 Q12 fixture 保持 manifest 摘要和来源类型，用非空合成行证明结果，不能只靠空结果验收。
 
 ## v8 窗口 AVG 与 ABS
 
@@ -73,9 +73,9 @@ WindowAggregate 是单输入、保留全部 child 字段并追加聚合结果的
 
 v9 WindowRank 单独表达分区与排名顺序，复用现有窗口的完整域与字段前缀机制。PG WindowAgg 的 ordOperators 是等值，方向只能从排序属性恢复；不要猜 ASC。PG runCondition 的移除/延迟必须核对 planner 顶层条件并验证多个排名的 AND/OR 过滤，不能在第一个窗口删行。新增 `--case rank-window` 供开发，最终受影响窗口范围使用已有 `--case window-aggregate`，同时覆盖排名与旧聚合窗口。原始 Q49 fixture 保持 SQL 摘要与来源类型，非空三通道用例补 peer 跳号证明。
 
-本批累积窗口更新：LocalPlan v10 追加 WindowRows/WindowRange（UNBOUNDED PRECEDING 到 CURRENT ROW），支持已有 SUM/COUNT/MIN/MAX/AVG 与 STDDEV_SAMP；完整分区聚合可携带排序，偏移/GROUPS/EXCLUDE 仍拒绝。保留类型、NULL、字段身份，沿既有 Gather/原生 DuckDB 窗口执行；详见[标准设计](../design/README.md#cumulative-window)。
+本批累积窗口更新：LocalPlan v10 追加 WindowRows/WindowRange（UNBOUNDED PRECEDING 到 CURRENT ROW），支持已有 SUM/COUNT/MIN/MAX/AVG 与 STDDEV_SAMP；完整分区聚合可携带排序，显式移动ROWS已有v19契约，RANGE值偏移/GROUPS/EXCLUDE仍拒绝。保留类型、NULL、字段身份，沿既有 Gather/原生 DuckDB 窗口执行；详见[标准设计](../design/README.md#cumulative-window)。
 
-排名补齐：LocalPlan v11 追加 DENSE_RANK/ROW_NUMBER 原生节点，独立非空 BIGINT 字段；同一窗口的多个排名结果依次保留字段，完成后过滤。混合排名/聚合的同一 spec、NTILE/PERCENT_RANK、偏移/GROUPS/EXCLUDE 仍拒绝；排序 ties 的 ROW_NUMBER 不承诺稳定编号。分组集及标量/受限关联子查询已在后续 v12—v15 接入，见标准设计 remaining-relational-contracts；共享计算/物化 CTE 仍未开放。
+排名补齐：LocalPlan v11 追加 DENSE_RANK/ROW_NUMBER 原生节点，独立非空 BIGINT 字段；同一窗口的多个排名结果依次保留字段，完成后过滤。同spec排名与聚合由v18统一native Window承接，聚合移动ROWS由v19承接；NTILE/PERCENT_RANK、纯排名偏移、RANGE值偏移/GROUPS/EXCLUDE仍拒绝；排序 ties 的 ROW_NUMBER 不承诺稳定编号。分组集及标量/受限关联子查询已在后续 v12—v15 接入，见标准设计 remaining-relational-contracts；显式MATERIALIZED共享根使用BoundPlan v5；扩展须保留生产者身份与完整输出边界。
 
 ## v12 分组集
 

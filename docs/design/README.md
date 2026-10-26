@@ -341,7 +341,7 @@ Spark 的 AQE QueryStageExec 是 SQL 物理子图包装，不等于 scheduler.St
 
 ### 已知 SQL 能力的分批补齐与公共语义门槛
 
-2026-10-25 已授权把原始 TPC-DS 暴露的已知能力作为持续补齐目标；“全部”表示能力清单，不表示跳过语义/版本验证或承诺当前 99/99。PG 继续自行规划，adapter 转自有关系语义，master 决定分布与 AQE，DuckDB 计算 Task。当时暂缓的共享计算/物化 CTE 已于2026-10-26解除暂缓，并完成确定性多引用内联与显式MATERIALIZED共享根的对应范围，见[两步契约](#cte-two-step-authorized)及[SQL贯通证据](../work-items/architecture-evolution.md#cte-materialized-sql)；一般自动公共子计划复用仍未完成。每批以能力—固定源码—C++ 契约—测试对应收口，不为每种 PG 物理节点创建同名运行时算子。
+2026-10-25 已授权把原始 TPC-DS 暴露的已知能力作为持续补齐目标；“全部”表示能力清单，不表示跳过语义/版本验证或承诺当前 99/99。PG 继续自行规划，adapter 转自有关系语义，master 决定分布与 AQE，DuckDB 计算 Task。共享CTE采用确定性多引用内联与显式MATERIALIZED共享根两种路径，见[两步契约](#cte-two-step-authorized)及[SQL贯通证据](../work-items/architecture-evolution.md#cte-materialized-sql)；一般自动公共子计划复用仍未完成。每批以能力—固定源码—C++ 契约—测试对应收口，不为每种 PG 物理节点创建同名运行时算子。
 
 普通 SELECT DISTINCT 可按 Spark `ReplaceDistinctWithAggregate` 的机制表达为输出字段上的分组，UNION DISTINCT 为位置/类型对齐的 UnionAll 加分组。去重必须在完整等价类内进行，NULL 属同组，不能让 PG 携带的非语义 resjunk 扩大去重键；不能继承 PG Unique 的输入排序作为输出承诺。复用现有 Hash/Gather、Aggregate、字段映射及输出发布契约，不新增 scheduler 或另一套计划。当前代码及验证见[持续补齐记录](../work-items/architecture-evolution.md#operator-completion)。
 
@@ -409,7 +409,7 @@ LocalPlan v9 追加单输入 WindowRank，expressions 为分区键、sort_keys �
 
 PG 17.4 WindowAgg 的 ordOperators 是 peer 等值算子，不携带排序方向；adapter 从已翻译的 PG Sort/IncrementalSort 排序属性恢复方向和 NULL 顺序，并按 child 槽位匹配，常量键可直接证明全部 peer，缺少属性则拒绝。该属性描述 PG 要求，不能冒充 C++ 物化已排序。rank-only WindowAgg 继续转递可映射的输入属性，供后继窗口/Limit 重建要求，不约束 DuckDB 的具体物理实现。
 
-PG 的 runCondition 是提前终止优化，不是另一个窗口算法。adapter 保留完整行域计算所有排名，把 topWindow 的原条件及顶层 qual 转为排名后的 Filter；下层 runCondition 不提前删行，PG planner 保存到顶层 qual 的相应条件在所有窗口完成后过滤。这样两个不同排序排名的 AND/OR 条件不会改写彼此的输入基数。v9 阶段普通聚合窗口保持整分区契约；当前 v10 另外明确表达无偏移累计 frame，v11 接 DENSE_RANK/ROW_NUMBER，见后续章节。混合 rank/聚合同一 spec、排名偏移/EXCLUDE 等仍拒绝。见[实际交付](../work-items/architecture-evolution.md#rank-window)。共享计算继续暂缓。
+PG 的 runCondition 是提前终止优化，不是另一个窗口算法。adapter 保留完整行域计算所有排名，把 topWindow 的原条件及顶层 qual 转为排名后的 Filter；下层 runCondition 不提前删行，PG planner 保存到顶层 qual 的相应条件在所有窗口完成后过滤。这样两个不同排序排名的 AND/OR 条件不会改写彼此的输入基数。v9 阶段普通聚合窗口保持整分区契约；当前 v10 另外明确表达无偏移累计 frame，v11 接 DENSE_RANK/ROW_NUMBER，见后续章节。同spec排名与聚合由v18统一计算；纯排名偏移及EXCLUDE仍拒绝。见[实际交付](../work-items/architecture-evolution.md#rank-window)。
 
 ## 4. compute-master
 
@@ -1115,9 +1115,10 @@ Shuffle 文件读取应同时限制节点总并发和来源端点并发，并原
 
 ## 13. 文档维护与交接
 
-本文只维护架构与边界，不维护源码映射、逐卡实施计划或实时能力矩阵。实施者先读本文及仓库 AGENTS.md，再核对实际代码与本次授权范围，自行制定实施切片。调整角色职责、状态归属或跨模块语义时更新本文，不追加并列总体设计或互相覆盖的补充段落。
+本文维护架构、语义不变量与跨层交接契约，不维护逐卡实施计划或实时能力矩阵。版本化章节定义该版本引入的契约，不代表当前能力上限；当前支持范围统一见[能力矩阵](../development/sql-capabilities.md)。实施者先读本文及仓库 AGENTS.md，再核对实际代码与本次授权范围，自行制定实施切片。调整角色职责、状态归属或跨模块语义时更新本文，不追加并列总体设计或互相覆盖的补充段落。
 
 - [使用与协议索引](../README.md)：当前入口、接口、依赖和限制；现有协议不是目标架构的上限。
+- [研发路线图](../development/roadmap.md)：阶段、依赖与验收条件，不自动授权实施。
 - [开发进展](../development/README.md)：当前工作、下一步、待办与阻塞；任务开始和结束时更新，不将设计目标直接视为开发排期。
 - [实现与验证索引](../work-items/README.md)：对应制品的历史交付与证据，不作为新任务授权。
 - [历史资料](../history/README.md)：过往路线、能力盘点与验收，只用于追溯，不规定当前目标或实施顺序。
@@ -1131,21 +1132,21 @@ Shuffle 文件读取应同时限制节点总并发和来源端点并发，并原
 
 机制依据为固定 Spark v4.0.1 [WindowExec](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExec.scala) 的完整分区与 growing frame，以及 [WindowEvaluatorFactoryBase](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowEvaluatorFactoryBase.scala) 的 RowBoundOrdering/RangeBoundOrdering；这里只迁移无偏移累积边界。ROWS 排序存在 ties 时，SQL 未定义同值行内部次序，不能伪造稳定行身份或据此承诺跨引擎逐行完全一致。
 
-目标：继续按实际 case 检查函数、类型与关系算子。通用 UDF 注册/分发并非普通内置函数白名单扩展；GROUPING/分组集需要分清真实 NULL、汇总产生 NULL 与 grouping mask，标量子查询需维护零行 NULL、单行值和多行报错，不能用普通 Join 近似。上述公共语义在实现前记录证据和最小方案；共享计算/物化 CTE 仍暂缓。验证范围见唯一交付记录，不将小型原始 case 结果视为完整 Spark 能力。
+目标：继续按实际 case 检查函数、类型与关系算子。通用 UDF 注册/分发并非普通内置函数白名单扩展；GROUPING/分组集需要分清真实 NULL、汇总产生 NULL 与 grouping mask，标量子查询需维护零行 NULL、单行值和多行报错，不能用普通 Join 近似。上述公共语义须保持明确的输入域和求值契约；共享根与消费者的物化边界见[CTE契约](#cte-two-step-authorized)。验证范围见唯一交付记录，不将小型原始 case 结果视为完整 Spark 能力。
 
 <a id="ranking-family"></a>
 ### 多排名结果的独立身份
 
-实现：LocalPlan v11 追加 WindowDenseRank/WindowRowNumber；与 WindowRank 一样完整保留 child Schema，再追加一个非空 BIGINT。adapter 用 PG 绑定的函数身份区分 RANK（peers 同值、留间隙）、DENSE_RANK（同值不留间隙）和 ROW_NUMBER（逐行编号）。同一 PG WindowAgg 的不同排名函数转换为依次保留输入字段的窗口节点，各有独立字段 ID；重复引用同一表达式复用其结果字段。所有结果完成后再应用 PG 顶层条件，不提前缩小其他排名的输入域。Worker 绑定固定 DuckDB 原生 WINDOW_RANK_DENSE/WINDOW_ROW_NUMBER，master 仍共用已有 Gather；未实现共同窗口计算/排序缓存。ROW_NUMBER 无完整顺序时不承诺同值行编号稳定。参考固定 Spark 的 [DenseRank/RowNumber](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/windowExpressions.scala)。
+实现：LocalPlan v11 追加 WindowDenseRank/WindowRowNumber；与 WindowRank 一样完整保留 child Schema，再追加一个非空 BIGINT。adapter 用 PG 绑定的函数身份区分 RANK（peers 同值、留间隙）、DENSE_RANK（同值不留间隙）和 ROW_NUMBER（逐行编号）。同一 PG WindowAgg 的不同排名函数转换为依次保留输入字段的窗口节点，各有独立字段 ID；重复引用同一表达式复用其结果字段。所有结果完成后再应用 PG 顶层条件，不提前缩小其他排名的输入域。Worker绑定固定DuckDB原生WINDOW_RANK_DENSE/WINDOW_ROW_NUMBER，master共用已有Gather；同spec排名与聚合统一计算见混合窗口契约，不承诺通用排序缓存。ROW_NUMBER 无完整顺序时不承诺同值行编号稳定。参考固定 Spark 的 [DenseRank/RowNumber](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/windowExpressions.scala)。
 
 <a id="remaining-relational-contracts"></a>
 ### 剩余公共语义：证据、实现与后续契约
 
-1. **分组集 / ROLLUP / GROUPING（已实现第一版）。** LocalPlan v12 增加 Global `GroupingSets`，显式保存分组键索引集合（包括重复与空集）及 GROUPING 参数顺序；输出依次为可空分组键、聚合值、非空 BIGINT grouping 位，PG 接口转换为 INTEGER。PG `Agg.groupingSets/chain` 的不同键顺序按真实 child slot 统一；`GroupingFunc.cols` 同样是 child slot，不能直接视作分组序号。master 沿现有 Dataset/RDD 完整 Gather，Worker 创建 DuckDB 原生 LogicalAggregate 的 grouping_sets/grouping_functions；不创建共享 producer，不复制业务 SQL，不改变调度/AQE。分组集身份由明确集合与后端原生分组域保留，真实 NULL 与汇总 NULL 由 GROUPING 区分。参照固定 Spark constructExpand/constructAggregate 的语义契约，当前采用等价显式集合，尚未实现分布式 Expand/partial 合并优化。验证含重复集、空输入总计、多列位顺序、HAVING/窗口/AVG；原始 Q22/Q67/Q77/Q80/Q86 开发 case 均正确，整批最终 99 条仍待执行。
+1. **分组集 / ROLLUP / GROUPING（已实现第一版）。** LocalPlan v12 增加 Global `GroupingSets`，显式保存分组键索引集合（包括重复与空集）及 GROUPING 参数顺序；输出依次为可空分组键、聚合值、非空 BIGINT grouping 位，PG 接口转换为 INTEGER。PG `Agg.groupingSets/chain` 的不同键顺序按真实 child slot 统一；`GroupingFunc.cols` 同样是 child slot，不能直接视作分组序号。master 沿现有 Dataset/RDD 完整 Gather，Worker 创建 DuckDB 原生 LogicalAggregate 的 grouping_sets/grouping_functions；不创建共享 producer，不复制业务 SQL，不改变调度/AQE。分组集身份由明确集合与后端原生分组域保留，真实 NULL 与汇总 NULL 由 GROUPING 区分。参照固定 Spark constructExpand/constructAggregate 的语义契约，当前采用等价显式集合，尚未实现分布式 Expand/partial 合并优化。验证含重复集、空输入总计、多列位顺序、HAVING/窗口/AVG；原始Q22/Q67/Q77/Q80/Q86等验证证据见对应交付记录。
 
-2. **标量/关联子查询与内部参数（非关联已实现，关联待补齐）。** LocalPlan v13 单输入 Global ScalarSubquery 接收完整单列关系，零行输出有类型 NULL，一行输出该值（包括 NULL），多行明确报错。Worker 使用原生 COUNT(*)/FIRST 和不可绕过的基数检查，不用 LIMIT/MIN/MAX 吞多行错误；现有执行错误通道保留错误文本，暂仍为 XX000 而非专有 21000。PG Query 子链接逐层定型/权限与白名单验证，初始计划仍由 PG 生成；adapter 将 EXPR InitPlan 与 PARAM_EXEC 关联到自有结果，非标量/有 parParam 的 InitPlan 不放行。resjunk 分组/排序字段在标量边界删除，只保留单列。每个消费位置分别绑定纯子计划，不引入任意共享计算/物化 CTE；已保留同一查询固定来源/取消路径。参照固定 Spark ScalarSubquery.updateResult 的基数契约。开发原始 Q9/Q44/Q54 正确，关联标记、EXISTS/IN/NOT IN 三值逻辑与一般内部参数仍需独立补齐；首次错误不代表所有深层表达式已支持。
+2. **标量/关联子查询与内部参数（非关联已实现，关联待补齐）。** LocalPlan v13 单输入 Global ScalarSubquery 接收完整单列关系，零行输出有类型 NULL，一行输出该值（包括 NULL），多行明确报错。Worker 使用原生 COUNT(*)/FIRST 和不可绕过的基数检查，不用 LIMIT/MIN/MAX 吞多行错误；现有执行错误通道保留错误文本，暂仍为 XX000 而非专有 21000。PG Query 子链接逐层定型/权限与白名单验证，初始计划仍由 PG 生成；adapter 将 EXPR InitPlan 与 PARAM_EXEC 关联到自有结果，非标量/有 parParam 的 InitPlan 不放行。resjunk 分组/排序字段在标量边界删除，只保留单列。每个消费位置分别绑定纯子计划，共享CTE单独沿共享根契约处理；已保留同一查询固定来源/取消路径。参照固定 Spark ScalarSubquery.updateResult 的基数契约。关联标记及EXISTS/IN/NOT IN分别沿下述v14/v15契约转换，一般内部参数仍不放行；首次错误不代表所有深层表达式已支持。
 
-**本轮关联补齐（v14）：** 对单层、等值关联、无原有分组/HAVING/窗口/截断的全局聚合，converter 做有界等价去关联：提取关联键为分组键，生成 LEFT JOIN，并追加恒 TRUE 存在字段；缺组时用空输入聚合表达式替换（COUNT=0，COUNT+1=1，其他聚合 NULL，保留 COALESCE 等默认值），不以结果是否 NULL 判断是否缺组。重复外层行保留；NULL 键按原严格等号不匹配。等值关联 EXISTS 可转完整键去重关系与 LEFT JOIN 标记，支持 OR/NOT；其余可被 PG 合法拉起的 EXISTS/IN 保留初始计划，并将 Semi Join 转成 v14 LeftSemiJoin，右完整 Broadcast、左行域只输出一次。PARAM_SUBLINK 仅在对应 SubLink.testexpr 中准入；不能据此放行任意 PARAM_EXEC。规则位于 frontend 语义转换，不选择 Join 顺序、分布或成本策略；master 仍独立优化/规划。参照固定 Spark [RewriteCorrelatedScalarSubquery](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/subquery.scala) 的 LEFT JOIN 与存在标记/空聚合契约，非一般去关联等价物。多层/非等值标量、标量分组多行、一般 SubPlan/NOT IN 三值逻辑尚未开放。
+**本轮关联补齐（v14）：** 对单层、等值关联、无原有分组/HAVING/窗口/截断的全局聚合，converter 做有界等价去关联：提取关联键为分组键，生成 LEFT JOIN，并追加恒 TRUE 存在字段；缺组时用空输入聚合表达式替换（COUNT=0，COUNT+1=1，其他聚合 NULL，保留 COALESCE 等默认值），不以结果是否 NULL 判断是否缺组。重复外层行保留；NULL 键按原严格等号不匹配。等值关联 EXISTS 可转完整键去重关系与 LEFT JOIN 标记，支持 OR/NOT；其余可被 PG 合法拉起的 EXISTS/IN 保留初始计划，并将 Semi Join 转成 v14 LeftSemiJoin，右完整 Broadcast、左行域只输出一次。PARAM_SUBLINK 仅在对应 SubLink.testexpr 中准入；不能据此放行任意 PARAM_EXEC。规则位于 frontend 语义转换，不选择 Join 顺序、分布或成本策略；master 仍独立优化/规划。参照固定 Spark [RewriteCorrelatedScalarSubquery](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/subquery.scala) 的 LEFT JOIN 与存在标记/空聚合契约，非一般去关联等价物。多层/非等值标量、标量分组多行、一般SubPlan仍拒绝，非关联IN/NOT IN沿下述v15契约。
 
 **非关联 IN/NOT IN（v15）：** 未被 PG 拉起为 Semi 的单列等号 ANY SubPlan 转为 LeftMarkJoin，公共输出保留左侧前缀并追加可空 BOOLEAN；右侧完整 Broadcast，原生 MARK 保留 true/false/UNKNOWN。NOT 在标记结果上求值，不能用普通 Anti 替代含 NULL 的 NOT IN。空右侧使 IN=false/NOT IN=true，包括左值 NULL；重复右值不放大左袋。SubPlan.paramIds 仅在对应 testexpr 范围映射为右列，普通内部参数仍不能任意准入。当前 IN 操作数限来自一个消费子节点，跨两侧组合表达式及关联 ANY SubPlan 明确拒绝；不引入一般 Apply 或共享计算。子计划 root 与最外层 root 区分，子查询 LIMIT 不得消费外层排序要求。
 
@@ -1457,19 +1458,19 @@ v34复用v31 arguments段，无新字段，Correlation=12；必须恰好两个DO
 <a id="sql-capabilities-current-validation"></a>
 ### SQL能力当前实现与最终验证边界
 
-该次3117538收尾的LocalPlan最高v34、BoundPlan为v4、Portal核心ABI2；类型、函数、聚合、窗口及分布优化的实现与固定源码对应见[能力矩阵](../development/sql-capabilities.md)。2026-10-26运行时3117538整批验收为默认78/99、Q88延长累计79，无结果错误或前序回退；共享/物化CTE首门禁20条仍暂缓，99/99目标未完成。设计中的通用UDF注册/安全inline、其他类型、统计多字段merge及一般分布优化不因本批收尾变成已实现。实际制品、范围证据复用、完整原始报告及剩余边界见[唯一整批记录](../work-items/architecture-evolution.md#sql-capabilities-final)。
+当前公共计划支持BoundPlan v4/v5、LocalPlan最高v37及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
 
 
 <a id="cte-two-step-authorized"></a>
-### CTE安全内联与查询内共享物化（2026-10-26已授权）
+### CTE安全内联与查询内共享物化
 
-用户已解除前文共享计算/物化CTE暂缓限制，授权两步实施；历史拒绝记录与原始78/99验收保留，不被追改为新能力证据。固定Spark4.0.1 InlineCTE.shouldInline允许确定性非递归CTE多次引用内联，ReplaceCTERefWithRepartition及ReuseExchangeAndSubquery为未内联CTE和物理复用提供独立机制。此前20条仅证明cspark当前保守策略首门禁，不等于都必须物化。
+固定Spark4.0.1 InlineCTE.shouldInline允许确定性非递归CTE多次引用内联，ReplaceCTERefWithRepartition及ReuseExchangeAndSubquery为未内联CTE和物理复用提供独立机制。cspark分别保留安全内联与显式共享根，不将所有多引用强制物化，也不承诺一般自动公共子计划复用。
 
-第一步（34e8081时）：默认多引用CTE在PG绑定后要求不可变表达式（contain_mutable_functions为假），在既有作用域调整与复制中展开；单次引用及显式NOT MATERIALIZED沿原非volatile规则。仍拒绝递归、修改/锁行、volatile及显式MATERIALIZED，后者留给第二步真实共享实现。不可变门禁比Spark所有可证明查询内确定表达式更保守，例如一般STABLE不自动视作纯函数。展开后仍逐表达式走已有owned白名单、字段身份、类型推导和原始函数ACL；不运行任意UDF。无需新wire或调度机制，不承诺多引用只计算一次。
+安全内联：默认多引用CTE在PG绑定后要求不可变表达式（contain_mutable_functions为假），在作用域调整与复制中展开；单次引用及显式NOT MATERIALIZED沿非volatile规则。递归、修改/锁行与volatile拒绝；一般STABLE不自动视为查询内纯函数。展开后逐表达式走owned白名单、字段身份、类型推导和原始函数ACL，不运行任意UDF，不承诺多引用只计算一次。
 
-第二步目标：仅单查询确定性SELECT，保留一个共享根与各引用独立输出映射；沿BoundPlan版本化共享根元数据、master Dataset/RDD及StagePlanner强制物化边界形成一个生产者。共享根必须是完整关系结果而非聚合中间状态；消费者不同Hash/Broadcast/Gather要求在共享根之后组织，不能再次融合/复制生产者。Worker继续执行普通LocalPlan和现有中间结果，不新增CTE执行内核、全局缓存或临时业务表。
+共享物化：显式MATERIALIZED仅接受不可变、无副作用的非递归SELECT，保留一个共享根与各引用独立输出映射。沿BoundPlan共享根元数据、Dataset/RDD及StagePlanner物化边界形成一个生产者。共享根是完整关系结果而非聚合中间状态；消费者不同Hash/Broadcast/Gather要求在共享根之后组织，不能再次融合或复制生产者。Worker执行普通LocalPlan和现有中间结果，不新增CTE执行内核、全局缓存或临时业务表。
 
-调度继续复用DAGScheduler/TaskScheduler；有效输出唯一权威为OutputTracker。第一版按查询生命周期保留共享输出并验证租约，AQE对跨共享分支重映射无证明时回退，不能单方面改变共享生产者布局。恢复沿保存执行DAG、TaskIdentity/Attempt、文件摘要与Worker incarnation核对；generation只是当前tracker失效围栏，不单独授权跨恢复复用。多消费者不同输入布局、同Task多引用、自连接、NULL/重复/空结果、丢块/Worker丢失/Coordinator恢复和旧Attempt晚到都须真实验证，不能以现有菱形图测试代替CTE贯通证明。该段最初为目标；后续运行时与PG SQL贯通分别见下文，不能由方案文字推定验收完成。
+调度继续复用DAGScheduler/TaskScheduler；有效输出唯一权威为OutputTracker。第一版按查询生命周期保留共享输出并验证租约，AQE对跨共享分支重映射无证明时回退，不能单方面改变共享生产者布局。恢复沿保存执行DAG、TaskIdentity/Attempt、文件摘要与Worker incarnation核对；generation只是当前tracker失效围栏，不单独授权跨恢复复用。多消费者不同输入布局、同Task多引用、自连接、NULL/重复/空结果、丢块/Worker丢失/Coordinator恢复和旧Attempt晚到都须真实验证，不能以现有菱形图测试代替CTE贯通证明。实现交接见下文，实际验证以对应交付记录为准。
 
 
 <a id="cte-shared-root-runtime"></a>
@@ -1477,7 +1478,7 @@ v34复用v31 arguments段，无新字段，Correlation=12；必须恰好两个DO
 
 BoundPlan v5在既有图上追加shared_roots，图节点ID同时充当查询内生产者身份；v4无元数据时保持原编码。master在关系优化中保留共享根身份与完整字段集合，在最终关系Dataset（含聚合完整结果）标记共享物化，RDD携带此边界。StagePlanner在任何消费者布局之前通过现有materialized_缓存创建中立生产者；显式区分“正在构建该根的中立结果”与“正在为该根构建Exchange”，避免同一root_op指针使不同Hash/Broadcast消费者重新融合生产者。多输出共享Operator的中立结果一起登记；消费者Exchange仅输出自身所需端口，避免额外端口绕过边界。
 
-共享输出仍由现有OutputTracker选中Attempt管理，普通Task文件依赖进入原执行DAG，无新调度器、Worker算子、Task/ExecutionPlan版本或跨查询缓存。优化器的共享根消费者围栏阻止Project删除/合并/分支裁剪穿透，TopK不吞掉共享Sort；已有AQE可合法改变消费者，现有分支重映射无证明时仍回退。截至46d36fa只实现此运行时链路，PG QueryScope/RTE_CTE与SQL入口当时尚未贯通；后续增量见下一节。执行DAG测试不能替代最终SQL、一般AQE与恢复组合、Linux或物理多机证明。
+共享输出仍由现有OutputTracker选中Attempt管理，普通Task文件依赖进入原执行DAG，无新调度器、Worker算子、Task/ExecutionPlan版本或跨查询缓存。优化器的共享根消费者围栏阻止Project删除/合并/分支裁剪穿透，TopK不吞掉共享Sort；已有AQE可合法改变消费者，现有分支重映射无证明时仍回退。PG作用域与SQL入口见下一节。执行DAG测试不能替代最终SQL、一般AQE与恢复组合、Linux或物理多机证明。
 
 
 <a id="cte-materialized-sql"></a>
@@ -1489,7 +1490,7 @@ QueryScope新增词法父作用域与CTE定义集合，按ctelevelsup和名称�
 
 固定PG17.4源码`optimizer/plan/subselect.c:SS_process_ctes`的CTE_SUBLINK使用特殊setParam作生产者间通信，不能当普通标量结果。converter跳过该特殊InitPlan值路径，只用CteScan.ctePlanId索引自有PlannedStmt子计划并有循环/范围围栏；一个生产者仅转换一次。每个CteScan按生产者可见输出位置生成自己的Project/谓词，C++适配器将SHARED_ROOT私有标记变为BoundPlan v5共享根元数据，不把PG指针/OID/slot/cteParam送入公共图。PG Sort/Hash/Material选择仍不决定分布式实现；master沿既有根标记和Dataset/RDD选择中立物化与分支布局，Worker不感知CTE。无需修改PG Portal ABI2核心补丁或Task/ExecutionPlan版本，模块/master仍需匹配v5能力。
 
-显式物化根保留完整表达式求值域，外层空过滤不能隐藏根内错误；未使用定义不进入执行图，不执行它。非空/NULL/重复/空输出、层级与同名遮蔽、DECIMAL与AVG类型、窗口/ROLLUP、标量基数、参数及权限必须由真实SQL验证。保存PG产生的公共计划可重放同一共享生产者；Coordinator崩溃后只依赖保存执行DAG，不重新调用PG或恢复PG内部参数。当前未支持PG常量折叠生成的无来源Result/一般literal关系，原始20条仍有3个此门禁和4个默认上限超时；不能因MATERIALIZED贯通而声称这些原SQL已正确或99/99。
+显式物化根保留完整表达式求值域，外层空过滤不能隐藏根内错误；未使用定义不进入执行图，不执行它。非空/NULL/重复/空输出、层级与同名遮蔽、DECIMAL与AVG类型、窗口/ROLLUP、标量基数、参数及权限必须由真实SQL验证。保存PG产生的公共计划可重放同一共享生产者；Coordinator崩溃后只依赖保存执行DAG，不重新调用PG或恢复PG内部参数。恒假无来源Result由v35 Empty契约承接，非空literal关系仍拒绝；SQL正确性与默认期限通过分别记入验收记录。
 
 
 <a id="empty-relation-v35"></a>
@@ -1506,7 +1507,7 @@ PG的WHERE false/NULL等可能成为无来源Result，且全空UNION的targetlis
 Worker直接构造固定DuckDB1.4.3的LogicalEmptyResult(return_types,column_bindings)，不生成SQL、不扫描借来的表或制造一行NULL。完整聚合在空关系上保留COUNT=0/SUM=NULL的一行，普通分组无组，ROLLUP的空分组仍沿GroupingSets契约产生总计。保存的零输入执行DAG、选中Attempt、输出摘要和原重试预算沿现有恢复链路；无外部来源的检查点无需PG重编译。原始Q4/Q11/Q74的门禁与超时变化、NULL/重复/连接/集合/精度及恢复证据以[实际验收](../work-items/architecture-evolution.md#empty-relation-v35)为准。
 
 
-2026-10-26范围补充：共享计算/物化CTE暂缓已由用户解除，上述两步实现及v35空关系为当前能力；此前暂缓表述仅保留历史语境。用户另明确将超时/性能优化留给独立任务，当前继续SQL语义与算子能力。空分支传播实验尚未纳入本实现，不改变上文v35第一版边界；不因原始case超时修改SQL、来源类型、比较标准、调度预算或既定角色职责。当前范围和证据索引见[开发状态](../development/README.md)。
+空关系传播优化与有类型Empty叶是不同能力；前者不由v35自动开放。不能因原始case超时修改SQL、来源类型、比较标准或既定角色职责。当前范围和证据索引见[开发状态](../development/README.md)。
 
 
 <a id="text-repeat-v36"></a>
@@ -1535,4 +1536,4 @@ LocalPlan v37在聚合枚举末尾追加RegressionAvgX/RegressionAvgY（13/14）
 DISTINCT按PG已解析的整对值去重，不能把REGR_AVGX(DISTINCT y,x)盲目写成AVG(DISTINCT x)：不同y、相同x仍为不同输入对。这里保留PG双参数去重域及既有DuckDB原生契约，不宣称与Spark ReplaceExpressions之后的单表达式DISTINCT域完全相同。FILTER在PG规划投影前分别CASE保护两边，不提前求值被过滤的可失败输入；窗口DISTINCT/FILTER继续拒绝。原始函数权限、查询内来源、共享CTE、取消/恢复沿原机制；PG core ABI2和ExecutionPlan/Task外壳不变。实际实现/证据见[交付记录](../work-items/architecture-evolution.md#regression-means-v37)。
 
 
-2026-10-26本轮收尾边界：用户最后明确原始99条都已有正确证据则立即结束，额外测试/完整回归可以不再运行，性能以后另开专项。当前按7份报告逐条摘要核对为原始99/99分批累计正确，跨5个binary版本；不声称最终制品一次完整99或默认20秒全部通过。已在运行的v37影响范围12/12通过。实现边界按本标准及能力矩阵保留，未开放条目不是本轮无限增加功能的授权；后续须按新专项处理。唯一累计索引见[当前状态](../development/README.md)。
+当前开发范围、验收结论与后续专项统一维护在[开发状态](../development/README.md)，本设计不产生额外功能或回归任务授权。

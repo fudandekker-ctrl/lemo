@@ -106,4 +106,4 @@ PG 使用原生密码文件/认证与表权限，默认 SCRAM；不在每次查�
 
 PG Portal ABI 2 增加原始函数EXECUTE权限元数据。已有ABI 1依赖与frontend目录需保留；升级时使用新目录，例如`python3 scripts/bootstrap_pg.py --deps .deps/pg-function-acl`，并配置`cmake -S . -B build -DCSPARK_PG_FRONTEND_DEPS="$PWD/.deps/pg-function-acl" -UCSPARK_PQ_LIBRARY`后重建模块、初始化新的frontend部署。不要把新模块覆盖到旧PG部署。干净安装仍可使用默认依赖目录。
 
-CONCAT_WS 单参数兼容签名由当前 `pg_frontend.py init/start` 的新部署 bootstrap 注册，`frontend.json` 标记 `builtin_compatibility_revision=1`；复用固定 PG 内部函数，保留 PG 权限管理。升级已有部署时初始化新的 frontend 目录，不覆盖旧目录或 PG 安装；无需为此改动 Portal ABI 2/PG 核心补丁。数组和任意类型转文本不在本批支持范围。
+CONCAT_WS 单参数兼容签名由当前 `pg_frontend.py init/start` 的新部署 bootstrap 注册，当前 `frontend.json` 标记 `builtin_compatibility_revision=2`，同时包含多参数COUNT兼容签名；复用固定 PG 内部函数，保留 PG 权限管理。升级已有部署时初始化新的 frontend 目录，不覆盖旧目录或 PG 安装；无需为此改动 Portal ABI 2/PG 核心补丁。数组和任意类型转文本不在本批支持范围。

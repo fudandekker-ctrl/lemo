@@ -324,3 +324,11 @@ PG展示标签与内部字段名：重复SELECT标签不进入LocalPlan/结果�
 ### LocalPlan v35 有类型空关系
 
 追加kind Empty=29，零子节点且只含Schema，其他计算元数据必须为空；结果为零行，绝非一行NULL。v35允许无输入端口的片段；v34及以前拒绝新kind与零端口。类型化Task仅在嵌套v35且片段.inputs为空时可inputs=0/read_ports=0，所有输出端口及Schema仍正常校验；legacy无输入保持拒绝。Task v2及保存ExecutionPlan v3布局已有计数段可表示0，不新增字段；旧接收端须拒绝LocalPlan35，不降级为伪来源。Global空叶仅一个逻辑分区/Task，消费端读取其普通输出，仍适用Attempt/摘要/incarnation/预算与发布协议。详见[标准设计](design/README.md#empty-relation-v35)。
+
+### LocalPlan v36 文本REPEAT
+
+固定Scalar `repeat`接受VARCHAR及有检查转换的INTEGER，结果VARCHAR且严格NULL传播，最低版本36；旧v35拒绝。沿原Scalar参数/结果编码，无新增节点或Task外壳字段。Worker在原生执行前检查PG字节分配上限，负次数产生空串；可能失败的表达式保留发布前验收。详见[契约](design/README.md#text-repeat-v36)。
+
+### LocalPlan v37 成对回归均值
+
+追加aggregate kind RegressionAvgX=13、RegressionAvgY=14，沿v31 `arguments`段传两个DOUBLE表达式，旧optional argument为空，结果nullable DOUBLE。普通Aggregate/GroupingSets可DISTINCT，按完整参数对去重；窗口禁止DISTINCT，沿已有完整/累计/移动帧。v36及以前拒绝新kind，master新片段和保存计划保留最低37；普通组完整输入执行，不接单标量partial/merge。Task/BoundPlan外壳不变，混合版本滚动部署未验证。详见[契约](design/README.md#regression-means-v37)。
