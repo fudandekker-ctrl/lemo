@@ -1457,7 +1457,7 @@ v34复用v31 arguments段，无新字段，Correlation=12；必须恰好两个DO
 <a id="sql-capabilities-current-validation"></a>
 ### SQL能力当前实现与最终验证边界
 
-LocalPlan当前最高v34，BoundPlan仍v4，Portal核心ABI2；类型、函数、聚合、窗口及分布优化的实现与固定源码对应见[能力矩阵](../development/sql-capabilities.md)。2026-10-26运行时3117538整批验收为默认78/99、Q88延长累计79，无结果错误或前序回退；共享/物化CTE首门禁20条仍暂缓，99/99目标未完成。设计中的通用UDF注册/安全inline、其他类型、统计多字段merge及一般分布优化不因本批收尾变成已实现。实际制品、范围证据复用、完整原始报告及剩余边界见[唯一整批记录](../work-items/architecture-evolution.md#sql-capabilities-final)。
+该次3117538收尾的LocalPlan最高v34、BoundPlan为v4、Portal核心ABI2；类型、函数、聚合、窗口及分布优化的实现与固定源码对应见[能力矩阵](../development/sql-capabilities.md)。2026-10-26运行时3117538整批验收为默认78/99、Q88延长累计79，无结果错误或前序回退；共享/物化CTE首门禁20条仍暂缓，99/99目标未完成。设计中的通用UDF注册/安全inline、其他类型、统计多字段merge及一般分布优化不因本批收尾变成已实现。实际制品、范围证据复用、完整原始报告及剩余边界见[唯一整批记录](../work-items/architecture-evolution.md#sql-capabilities-final)。
 
 
 <a id="cte-two-step-authorized"></a>
@@ -1507,3 +1507,11 @@ Worker直接构造固定DuckDB1.4.3的LogicalEmptyResult(return_types,column_bin
 
 
 2026-10-26范围补充：共享计算/物化CTE暂缓已由用户解除，上述两步实现及v35空关系为当前能力；此前暂缓表述仅保留历史语境。用户另明确将超时/性能优化留给独立任务，当前继续SQL语义与算子能力。空分支传播实验尚未纳入本实现，不改变上文v35第一版边界；不因原始case超时修改SQL、来源类型、比较标准、调度预算或既定角色职责。当前范围和证据索引见[开发状态](../development/README.md)。
+
+
+<a id="text-repeat-v36"></a>
+### 文本重复 REPEAT（LocalPlan v36）
+
+固定Spark4.0.1 [StringRepeat/UTF8String.repeat](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/common/unsafe/src/main/java/org/apache/spark/unsafe/types/UTF8String.java)按UTF8字节重复，非正次数返回空串；NULL严格传播。PG17.4 `src/backend/utils/adt/oracle_compat.c::repeat`要求text/INTEGER，负数归零，实际字节数加VARHDRSZ须满足MaxAllocSize。固定DuckDB1.4.3 [RepeatFunction](https://github.com/duckdb/duckdb/blob/v1.4.3/extension/core_functions/scalar/string/repeat.cpp)已有VARCHAR/BIGINT原生实现；cspark只开放文本签名。
+
+共享ScalarContract新增TextRepeat（最低v36、requires_acceptance=true），公共结果VARCHAR，nullable为两个输入NULL性的或；次数显式有检查转INTEGER。PG精确pg_catalog内置repeat经原转换链进入公共表达式，保留原函数EXECUTE权限、Portal ABI2和既有参数/Describe链路。Worker先严格NULL，再以BIGINT字节长度乘次数检查结果不大于1073741819，超限在分配前报错，最后绑定DuckDB原生repeat；非正次数和空文本不分配大结果。此上限保留PG的MaxAllocSize而非宣称与Spark最大数组长度一致。输入错误仍沿既有任务验收边界，不被LIMIT/TopK吞掉。未增加关系节点、Task/ExecutionPlan字段、调度或AQE分支；v35拒绝新表达式，v36复用原Scalar编解码。ARRAY/BINARY重复和一般UDF未开放。实现与真实验证见[交付记录](../work-items/architecture-evolution.md#text-repeat-v36)。

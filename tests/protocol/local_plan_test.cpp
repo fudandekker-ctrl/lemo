@@ -65,6 +65,19 @@ int main() {
             }
         }
         {
+            auto text=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},"你好",0,{}});
+            auto value=scalar_expression("repeat",{text,integer_expression(3)});
+            require(value->type==DataType{TypeKind::Varchar} && !value->nullable && value->children[1]->type==DataType{TypeKind::Integer},"repeat type contract");
+            require(scalar_expression("repeat",{text,null_expression({TypeKind::Integer})})->nullable,"repeat NULL count contract");
+            auto typed=plan;typed.version=36;typed.nodes.erase(typed.nodes.begin());typed.outputs={{5,30,true}};
+            typed.nodes[1].schema={{91,"repeated",{TypeKind::Varchar},false}};typed.nodes[1].expressions={value};
+            const auto wire=encode_local_plan(typed);require(encode_local_plan(decode_local_plan(wire))==wire,"repeat v36 roundtrip");
+            typed.version=35;bool bad=false;try{validate_local_plan(typed);}catch(const std::exception &){bad=true;}require(bad,"repeat accepted by v35");
+            for(const auto &args:std::vector<std::vector<Expression>>{{text},{text,text},{integer_expression(1),integer_expression(2)}}){
+                bad=false;try{scalar_expression("repeat",args);}catch(const std::exception &){bad=true;}require(bad,"invalid repeat arguments accepted");
+            }
+        }
+        {
             auto value=scalar_expression("null_if",{cast_expression(column(0,schema[0]),{TypeKind::Integer}),column(1,schema[0])});
             require(value->type==DataType{TypeKind::Integer} && value->nullable,"NULLIF first result type/nullable");
             auto typed=plan;typed.version=28;typed.nodes.erase(typed.nodes.begin());typed.outputs={{5,30,true}};

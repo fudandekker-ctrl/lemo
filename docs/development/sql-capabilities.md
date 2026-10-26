@@ -1,6 +1,6 @@
 # SQL 能力矩阵与后续批次
 
-本表是开发与证据索引，架构以[标准设计](../design/README.md)为准。当前范围以算子、类型、内置函数和SQL语义补齐为主；用户已将超时/性能优化移至独立任务。共享CTE两步与v35空关系已闭环，历史20条CTE首门禁均已越过；部分原始case仍超时，不能计作默认通过或完整99验收。最近一次完整整批验收运行时 `3117538`：原始 TPC-DS 默认20秒78/99，Q88单独延长后累计79；结果错误0、前序完整基线回退0，20条重复CTE首门禁仍受用户暂缓边界限制，99/99未达成。详见[整批审计](../work-items/architecture-evolution.md#sql-capabilities-final)。历史切片专项与最终原始验收分列，不等于全部Spark能力完成。
+本表是开发与证据索引，架构以[标准设计](../design/README.md)为准。当前范围以算子、类型、内置函数和SQL语义补齐为主；用户已将超时/性能优化移至独立任务。共享CTE两步与v35空关系已闭环，历史20条CTE首门禁均已越过；部分原始case仍超时，不能计作默认通过或完整99验收。最近一次完整整批验收运行时 `3117538`：原始 TPC-DS 默认20秒78/99，Q88单独延长后累计79；结果错误0、前序完整基线回退0，该次20条重复CTE首门禁受当时暂缓边界限制，99/99未达成。详见[整批审计](../work-items/architecture-evolution.md#sql-capabilities-final)。历史切片专项与最终原始验收分列，不等于全部Spark能力完成。
 
 ## 契约与源码坐标
 
@@ -20,6 +20,7 @@
 | 四则、CAST、CASE/COALESCE、ABS/ROUND | expressions/arithmetic.scala、conditionalExpressions.scala | 已有白名单与有检查转换；浮点 ROUND 保留 PG ties-even | local_plan、typed_execution、resident 数值专项 |
 | 大小写、长度、裁剪、替换、查找、反转、左右截取 | expressions/stringExpressions.scala | 本批 LocalPlan v16；12 个新增函数已通过本批聚焦/真实 resident 验证 | worker_local_plan、resident text-functions；组合 GROUP/DISTINCT/COUNT/SUM/SORT/JOIN |
 | 带分隔符文本连接CONCAT_WS | expressions/stringExpressions.scala (ConcatWs) | v30文本参数、NULL分隔符/跳过NULL内容、空串与仅分隔符；managed PG精确单参数重载 | worker_local_plan、local_plan、resident concat-ws；GROUP/Join/窗口/TopK、NULL分隔符错误与两个签名ACL；数组和通用转文本仍拒绝 |
+| 文本重复REPEAT | expressions/stringExpressions.scala (StringRepeat)、UTF8String.java | v36文本/INTEGER、严格NULL、负次数空串、PG字节上限检查，原生执行 | [契约](../design/README.md#text-repeat-v36)；local_plan/worker_local_plan、resident text-repeat：5000行跨chunk、Unicode/重复/NULL、动态参数/ACL及聚合窗口/共享CTE组合；ARRAY/BINARY未开放 |
 | 文本填充LPAD/RPAD | expressions/stringExpressions.scala、UTF8String.java | v27文本2/3参数，Unicode码点/NULL/空填充/负长度与有界分配；BINARY未开放 | worker_local_plan、resident text-padding；GROUP/COUNT DISTINCT/Join/Window/TopK与权限 |
 | 正则、分割、连接数组、格式化 | expressions/regexpExpressions.scala、stringExpressions.scala | 尚未开放 | 先核对 PG/Spark/DuckDB Unicode、正则语法及 NULL 差异 |
 | 数学/日期提取、时间戳运算 | expressions/mathExpressions.scala、datetimeExpressions.scala | 白名单外拒绝；DATE按天运算及v25九字段EXTRACT、DATE_PART(text,date)别名已接 | v20 FLOOR/CEIL/CEILING/TRUNC/SIGN/MOD与%[聚焦与resident通过](../work-items/architecture-evolution.md#numeric-functions-v20)；v25 DATE提取[聚焦与resident通过](../work-items/architecture-evolution.md#date-extract-v25)；其他数学/日期分域补齐，保留溢出/时区/非有限值反例 |

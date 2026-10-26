@@ -196,7 +196,7 @@ std::optional<std::pair<Expression,Expression>> equi_join_keys(const Expression 
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 35, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 36, "unsupported version");
     require((plan.version>=35 || !plan.inputs.empty()) && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;

@@ -151,6 +151,10 @@ std::string expression_sql(const Expression &e) {
             if(key=="year" || key=="isoyear")value="CASE WHEN "+value+"<=0 THEN "+value+"-1 ELSE "+value+" END";
             return "CASE WHEN "+field+" IS NULL OR "+date+" IS NULL THEN CAST(NULL AS INTEGER) WHEN NOT isfinite("+date+") THEN CAST(error('date extraction requires finite DATE') AS INTEGER) ELSE CAST("+value+" AS INTEGER) END";
         }
+        if(scalar_contract(e->name).family==ScalarFamily::TextRepeat){
+            auto source=expression_sql(e->children[0]),count=expression_sql(e->children[1]);
+            return "CASE WHEN "+source+" IS NULL OR "+count+" IS NULL THEN CAST(NULL AS VARCHAR) WHEN CAST(strlen("+source+") AS BIGINT)*CAST("+count+" AS BIGINT)>1073741819 THEN CAST(error('requested repeat result too large') AS VARCHAR) ELSE repeat("+source+","+count+") END";
+        }
         if(scalar_contract(e->name).family==ScalarFamily::TextPad){
             auto source=expression_sql(e->children[0]),length=expression_sql(e->children[1]),fill=e->children.size()==3?expression_sql(e->children[2]):"' '";
             return "CASE WHEN "+source+" IS NULL OR "+length+" IS NULL OR "+fill+" IS NULL THEN CAST(NULL AS VARCHAR) WHEN "+fill+"='' THEN left("+source+",greatest("+length+",0)) WHEN "+length+">268435454 THEN CAST(error('requested padding length too large') AS VARCHAR) ELSE "+e->name+"("+source+","+length+","+fill+") END";
@@ -272,6 +276,7 @@ Expression case_expression(std::vector<Expression> children) {
 namespace cspark {
 ScalarContract scalar_contract(const std::string &name) {
     static const ScalarContract contracts[]{
+        {"repeat","repeat",2,2,ScalarFamily::TextRepeat,true,36},
         {"concat_ws","concat_ws",1,10000,ScalarFamily::TextConcatWs,true,30},
         {"greatest","greatest",1,10000,ScalarFamily::Extremum,true,29}, {"least","least",1,10000,ScalarFamily::Extremum,true,29},
         {"null_if","nullif",2,2,ScalarFamily::NullIf,true,28},
@@ -343,6 +348,10 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
                 require(scale>=INT32_MIN && scale<=INT32_MAX,"ROUND scale out of INTEGER range");}
             result.scale=static_cast<uint32_t>(std::min<int64_t>(result.scale,std::max<int64_t>(0,scale)));
         }
+    }else if(contract.family==ScalarFamily::TextRepeat){
+        result={TypeKind::Varchar};require(args[0]->type==result,"REPEAT requires text");
+        require(args[1]->type.kind==TypeKind::SmallInt || args[1]->type.kind==TypeKind::Integer || args[1]->type.kind==TypeKind::BigInt,"REPEAT count requires integer");
+        args[1]=cast_expression(args[1],{TypeKind::Integer});
     }else if(contract.family==ScalarFamily::TextPad){
         result={TypeKind::Varchar};require(args[0]->type==result && (args.size()==2 || args[2]->type==result),"padding requires text source and fill");
         require(args[1]->type.kind==TypeKind::SmallInt || args[1]->type.kind==TypeKind::Integer || args[1]->type.kind==TypeKind::BigInt,"padding length requires integer");

@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -423,6 +423,46 @@ def main():
             assert query('EXECUTE nullif_acl')==[['1']];query('DEALLOCATE nullif_acl');query('RESET ROLE')
             (root/'null-if-acceptance.json').write_text(json.dumps({'queries':nullif_queries,'describe_oids':types,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'parameters_checked':True,'both_operands_error_checked':True,'function_acl_checked':True},ensure_ascii=False,indent=2)+'\n')
             print('PASS NULLIF, mixed types, NULL/duplicates, combinations, parameters and function ACL',flush=True)
+            return
+        if args.case=='text-repeat':
+            source="(SELECT id,CASE id WHEN 1 THEN '你好' WHEN 2 THEN '😀é' WHEN 3 THEN '' ELSE label END AS s FROM business.items) t"
+            repeat_queries=[
+                "SELECT id,REPEAT(s,3) AS r,REPEAT(s,0) AS z,REPEAT(s,-2147483648) AS n FROM "+source+" ORDER BY id",
+                "SELECT id,REPEAT(s,CAST(mod(id,5)-2 AS INTEGER)) AS r,REPEAT(s,NULL) AS n FROM "+source+" ORDER BY id",
+                "SELECT REPEAT(label,2) AS k,COUNT(*),COUNT(DISTINCT REPEAT(label,3)) FROM business.items GROUP BY REPEAT(label,2) ORDER BY k NULLS FIRST",
+                "SELECT REPEAT(label,2) AS k,COUNT(*),GROUPING(REPEAT(label,2)) FROM business.items GROUP BY ROLLUP(REPEAT(label,2)) ORDER BY 3,k NULLS FIRST",
+                "SELECT DISTINCT REPEAT(label,2) AS r FROM business.items ORDER BY r NULLS FIRST LIMIT 4",
+                "SELECT a.id,b.id FROM business.items a JOIN business.items b ON REPEAT(a.label,2)=REPEAT(b.label,2) WHERE a.id<6 AND b.id<6 ORDER BY a.id,b.id",
+                "SELECT id,COUNT(REPEAT(label,2)) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS n FROM business.items ORDER BY id",
+                "SELECT id FROM business.items ORDER BY REPEAT(label,2) NULLS FIRST,id DESC LIMIT 8 OFFSET 2",
+                "SELECT REPEAT(label,2) AS r FROM business.items WHERE false UNION ALL SELECT REPEAT(label,0) FROM business.items ORDER BY r NULLS FIRST",
+                "WITH x AS MATERIALIZED (SELECT id,REPEAT(label,2) AS r FROM business.items) SELECT a.id,a.r,b.r FROM x a JOIN x b ON a.id=b.id WHERE a.id<5 ORDER BY a.id",
+            ]
+            for sql in repeat_queries:
+                oracle=sql.replace('business.items',"read_parquet("+literal(typed)+")")
+                expected=[[None if v is None else str(v) for v in row] for row in db.execute(oracle).fetchall()]
+                actual=query(sql);assert actual==expected,(sql,actual,expected)
+            query('PREPARE repeat_argument(integer,text) AS SELECT REPEAT($2,$1) AS r FROM business.items WHERE id=1')
+            for args_sql,expected in [("3,'你好'",[['你好你好你好']]),("-2,'x'",[['']]),("2147483647,''",[['']]),("2147483647,NULL",[[None]]),("NULL,'x'",[[None]])]:
+                assert query('EXECUTE repeat_argument('+args_sql+')')==expected,(args_sql,expected)
+            for args_sql,message in [("2147483647,'你好'",'repeat result too large'),("2147483648,'x'",'out of range')]:
+                rows,errors,_,_=client.query('EXECUTE repeat_argument('+args_sql+')');assert not rows and errors and message in errors[0]['M'],(rows,errors)
+            query('DEALLOCATE repeat_argument')
+            rows,errors,_,_=client.query('SELECT REPEAT(label,mod(1,id-id)) FROM business.items')
+            assert not rows and errors and 'division by zero' in errors[0]['M'],(rows,errors)
+            rows,errors,desc,_=client.query('SELECT REPEAT(label,2) AS r FROM business.items LIMIT 1');assert not errors and desc,(errors,desc)
+            offset=desc.index(b'\0',2)+1;assert struct.unpack_from('!I',desc,offset+6)[0]==25
+            for sql in ["SELECT REPEAT(label,1.5) FROM business.items","SELECT REPEAT(id,2) FROM business.items","SELECT REPEAT(label) FROM business.items"]:
+                rows,errors,_,_=client.query(sql);assert not rows and errors,(sql,rows,errors)
+            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
+            query('SET ROLE cspark_reader');query('PREPARE repeat_acl AS SELECT REPEAT(label,2) FROM business.items WHERE id=1');baseline=query('EXECUTE repeat_acl');query('RESET ROLE')
+            query('REVOKE EXECUTE ON FUNCTION pg_catalog.repeat(text,integer) FROM PUBLIC');query('SET ROLE cspark_reader')
+            for denied in ['SELECT REPEAT(label,2) FROM business.items','EXECUTE repeat_acl']:
+                rows,errors,_,_=client.query(denied);assert not rows and errors and errors[0]['C']=='42501',(denied,rows,errors)
+            query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.repeat(text,integer) TO PUBLIC');query('SET ROLE cspark_reader')
+            assert query('EXECUTE repeat_acl')==baseline;query('DEALLOCATE repeat_acl');query('RESET ROLE')
+            (root/'text-repeat-acceptance.json').write_text(json.dumps({'queries':repeat_queries,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'parameters_checked':True,'describe_oid':25,'oversize_rejected':True,'error_zero_delivery':True,'function_acl_checked':True},ensure_ascii=False,indent=2)+'\n')
+            print('PASS repeat Unicode/NULL/negative counts, combinations, parameters and function ACL',flush=True)
             return
         if args.case=='text-padding':
             for name in ['lpad','rpad']:

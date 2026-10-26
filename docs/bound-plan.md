@@ -164,3 +164,8 @@ PG converter现保留显式MATERIALIZED且不可变的非递归SELECT；查询�
 ## LocalPlan v35 空关系与零来源公共图
 
 BoundPlan v4/v5图仅在内嵌v35时可relations=0/inputs=0；片段校验仍要求合法可达的Empty叶及非空输出Schema，不是允许任意无来源计算。PG恒假Result可引用已裁剪的子查询属性，转换只保留其类型签名；普通非空literal/VALUES业务分支仍不开放。存储/调度/错误和权限边界见[标准设计](design/README.md#empty-relation-v35)，原始SourceSchema与比较标准不改变。
+
+
+## LocalPlan v36 文本REPEAT
+
+新增注册Scalar `repeat`，最低v36；两个参数为VARCHAR和有检查转换的INTEGER，结果VARCHAR、NULL严格传播。沿既有Scalar参数/结果字段编码，无新增节点或外壳字段；adapter和master生成片段均根据注册契约提升版本，旧v35拒绝。Worker原生绑定及分配前字节上限见[标准设计](design/README.md#text-repeat-v36)。

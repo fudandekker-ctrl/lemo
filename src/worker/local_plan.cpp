@@ -166,6 +166,18 @@ private:
             };
             if((contract.family==ScalarFamily::NumericIntegral || e->name=="trunc") && args.size()==1 &&
                 (e->type.kind==TypeKind::SmallInt || e->type.kind==TypeKind::Integer || e->type.kind==TypeKind::BigInt))return std::move(args[0]);
+            if(contract.family==ScalarFamily::TextRepeat){
+                auto result=d::make_uniq<d::BoundCaseExpression>(d::LogicalType::VARCHAR);
+                std::vector<Expression> nulls;for(const auto &child:e->children)nulls.push_back(null_test_expression(child,false));
+                result->case_checks.push_back({expression_internal(boolean_expression(ExpressionKind::Or,nulls),children),d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::VARCHAR))});
+                // Preserve PG's MaxAllocSize minus the varlena header. Both
+                // factors are bounded by INT32, so the BIGINT product is safe.
+                auto bytes=cast_expression(scalar_expression("octet_length",{e->children[0]}),{TypeKind::BigInt});
+                auto size=arithmetic_expression(ExpressionKind::Multiply,bytes,cast_expression(e->children[1],{TypeKind::BigInt}));
+                d::vector<d::unique_ptr<d::Expression>> failure;failure.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("requested repeat result too large")));
+                result->case_checks.push_back({expression_internal(comparison_expression(">",size,integer_expression(1073741819)),children),d::BoundCastExpression::AddCastToType(*connection_.context,bind("error",std::move(failure)),d::LogicalType::VARCHAR)});
+                result->else_expr=bind(contract.native_name,std::move(args));return std::move(result);
+            }
             if(contract.family==ScalarFamily::TextPad){
                 if(args.size()==2)args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value(" ")));
                 auto result=d::make_uniq<d::BoundCaseExpression>(d::LogicalType::VARCHAR);

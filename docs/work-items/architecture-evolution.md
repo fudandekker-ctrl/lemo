@@ -933,3 +933,16 @@ typed_execution将原0/1键Count网络矩阵扩成0—3键，共16组（data/emp
 最终19项初跑18/19（239.10秒），唯一失败pg_resident的旧LEFT JOIN ON NULL负例要求0A000；新空关系链路实际正确返回三行左值与右NULL。仅将该测试改为无序袋语义正例，运行时代码未改，已通过其余18项证据保留；只补验失败pg_resident，不追写初跑为一次全绿。
 
 失败项pg_resident补验1/1通过（182.16秒，测试182.10秒）；其余18项含typed_execution48.56秒、typed_recovery、协议/Worker、Dataset、规划、网关和DAG恢复/重算/预算已通过，因此完整影响范围19项闭环，初跑不改写为一次全绿。最终运行时Q4单独180秒复验（56.01秒）ordered_equal，runs/empty-relation-final-q04-extended/report.json；同制品默认20秒Q11/Q74正确、Q4超时。binary/module摘要与两份最终原始报告逐字相同，运行时代码在最终范围之后未改。24条空关系与三种零输入恢复、同一助手的24条共享CTE调用、原始默认/延长、失败/复验和制品/源码/测试摘要见runs/empty-relation-validation/summary.json。文档链接、Python编译、模块边界和差异检查通过；未跑完整99/全仓回归，不宣称99/99。按本地完整功能边界提交，不推送；下一步继续空分支传播/共享与剩余超时优化。
+
+
+<a id="text-repeat-v36"></a>
+## REPEAT文本函数 LocalPlan v36（2026-10-26）
+
+基线4840afb。按当前用户范围推进SQL能力，超时优化实验保持stash，不并入本批。固定Spark4.0.1 UTF8String.repeat、PG17.4 oracle_compat.c::repeat及DuckDB1.4.3 RepeatFunction核对后，新增共享TextRepeat契约及v36版本门禁；PG→公共表达式→原Dataset/RDD片段→Worker原生repeat。字节数×次数用BIGINT，在PG的1073741819字节上限前报错；次数检查INTEGER，NULL先返回NULL，负数或空文本产生空串，requires_acceptance保留错误交付边界。无协议外壳、调度、恢复框架或来源类型变化。
+
+开发协议/Worker 2/2通过（2.44秒）。新Worker5000行跨chunk覆盖Unicode组合字符、NULL、空文本、负/动态次数及重复袋，oversize/count越界直接失败；codec覆盖v36往返、v35拒绝、NULL性和参数类型/个数错误。真实双Worker/3分区专项 `runs/pg-resident-2b2_c5ay/text-repeat-acceptance.json` 10条SQL涵盖分组/ROLLUP、COUNT DISTINCT、DISTINCT、Join、移动窗口、Sort/Limit、Empty UNION及MATERIALIZED共享；另有5组准备参数（含Unicode字面期望、INT_MIN/INT_MAX空串/NULL）、两种超界、可失败次数、OID25、非法重载，以及fresh/cached EXECUTE撤权42501和恢复。未为近1GiB合法结果实际分配内存。
+
+最终影响范围选8项：worker_local_plan、pg_adapter、typed_execution、bound_plan、frontend、native_plan、task_protocol、local_plan。范围覆盖共享Scalar类型/版本、任务原生绑定、PG转换与分布片段生成；SQL端真实参数/ACL/组合以上述专用resident覆盖。未改变来源文件格式/生命周期或恢复协议外壳，复用既有恢复证据；不跑无关重型存储/全仓矩阵。先完成文档、构建、模块与差异预检，再对最终制品一次运行该完整范围；结果待追加。没有完整原始99新结论，不将功能正确性与默认时限混写。
+
+
+最终影响范围8/8通过（66.08秒），`runs/text-repeat-final-scope.log`；预检模块边界213文件、Python语法、差异及新增本地文档链接均通过。运行时/模块在真实resident专项与最终8项之间未变化。制品、源码和专项摘要 `runs/text-repeat-validation/summary.json`，未跑完整原始99/重型全仓或物理多机。按完整REPEAT功能边界本地提交，不推送，后续继续SQL能力，不处理性能实验。

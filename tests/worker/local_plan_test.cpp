@@ -531,6 +531,26 @@ int main() {
             const auto expected="SELECT concat_ws(sep,a,b,'x'),concat_ws('|',a,b,''),CASE WHEN sep IS NULL THEN NULL ELSE '' END,'' FROM read_parquet("+sql_string(source.string())+")";
             require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"CONCAT_WS separator/NULL/empty/UTF8/multiple chunks mismatch");
         }
+        {
+            const auto source=directory/"repeat-input.parquet",output=directory/"repeat-output.parquet";
+            executor.query("COPY (SELECT CASE WHEN i%7=0 THEN NULL WHEN i%5=0 THEN '' ELSE '😀é你好' END::VARCHAR s,CASE WHEN i%11=0 THEN NULL ELSE i%6-2 END::BIGINT n FROM range(5000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+            const Schema schema{{1,"s",{TypeKind::Varchar},true},{2,"n",{},true}};
+            LocalPlan plan;plan.version=36;plan.inputs={{1,schema}};LocalPlanNode input;input.id=1;input.input_port=1;input.schema=schema;
+            LocalPlanNode project;project.id=2;project.kind=LocalNodeKind::Project;project.children={1};
+            auto literal=[](std::string s){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},std::move(s),0,{}});};
+            project.expressions={scalar_expression("repeat",{column(0,schema[0]),column(0,schema[1])}),scalar_expression("repeat",{literal(""),integer_expression(2147483647)}),scalar_expression("repeat",{column(0,schema[0]),integer_expression(-2147483648LL)})};
+            for(const auto &e:project.expressions)project.schema.push_back({uint32_t(project.schema.size()+1),"f"+std::to_string(project.schema.size()),e->type,e->nullable});
+            plan.nodes={input,project};plan.outputs={{0,2,true}};plan=decode_local_plan(encode_local_plan(plan));
+            ParquetOutputWriter writer(executor,project.schema,{output});execute_local_output(plan,{{1,{source.string()},false}},0,executor,directory,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+            const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+            const auto expected="SELECT repeat(s,n),'',CASE WHEN s IS NULL THEN NULL ELSE '' END FROM read_parquet("+sql_string(source.string())+")";
+            require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"repeat dynamic count/NULL/Unicode/duplicate/chunk mismatch");
+            for(const auto count:{int64_t(2147483647),int64_t(2147483648LL)}){
+                auto bad=plan;auto e=scalar_expression("repeat",{literal("你好"),integer_expression(count)});bad.nodes.back().expressions={e};bad.nodes.back().schema={{1,"v",e->type,e->nullable}};
+                bool failed=false;try{execute_local_output(bad,{{1,{source.string()},false}},0,executor,directory,[](duckdb_data_chunk){return true;});}catch(const std::exception &){failed=true;}
+                require(failed,"repeat oversized result/count did not fail");
+            }
+        }
         writer_contract(executor, directory);
         reader_contract(directory);
         {

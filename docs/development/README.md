@@ -186,3 +186,6 @@ LocalPlan v35空关系已接PG恒假Result→公共零来源图→单分区Datas
 
 
 2026-10-26用户进一步收窄本任务：继续算子、类型、内置函数及SQL语义能力，超时和性能优化另开任务；不以降低耗时扩大优化器或调度变更。已写出的空分支传播实验及保存计划剖析未合入运行时，保存在Git stash `deferred performance work: empty propagation and saved-plan profiling`，补丁副本 `runs/q04-profile-baseline-8670cdc/deferred-empty-propagation.patch`。实验bound_plan/typed_execution 2/2通过（54.17秒）；实验原始Q4仍默认20秒超时、Q11/Q74严格一致，报告 `runs/empty-propagation-original3/report.json`，这不是恢复后运行时的新验收。恢复运行时源码至8670cdc并重新构建；保留既有共享/物化CTE与有类型空关系功能。后续功能正确性、未验证语义与默认时限分列，完整99仍未复跑。
+
+
+LocalPlan v36文本REPEAT已贯通：text/INTEGER、UTF8字节重复、NULL严格传播、非正次数空串及PG实际字节上限分配前拒绝。5000行Worker与10条双Worker真实SQL、参数/Describe/权限及共享CTE/聚合/窗口组合专项通过；最终范围与限制见[交付记录](../work-items/architecture-evolution.md#text-repeat-v36)。无调度/AQE或性能优化变更，原始SQL/来源类型/精确比较标准未改，完整99未复跑。

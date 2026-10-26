@@ -221,3 +221,8 @@ COVAR_SAMP/COVAR_POP显式两个DOUBLE参数，nullable DOUBLE返回，仅统计
 ## 有类型的空关系（v35）
 
 PG恒假无来源Result已转换为Schema保留的零行叶；来源关系被裁剪时不伪造物理扫描。COUNT/SUM全局空初值与GROUP BY无组、ROLLUP总计分别保留。仅证明为空的Result属性不求值，保留OID/typmod；一般非空Result/VALUES仍未实现。NULL IN空集为false、NULL NOT IN空集为true，包括PG将比较折叠成NULL并加Material的形状。原函数/表权限准入保留，空结果不是撤权绕过。完整界限见[标准设计](design/README.md#empty-relation-v35)。
+
+
+## 文本REPEAT的大小边界（v36）
+
+PG17.4 text/INTEGER、固定Spark4.0.1 UTF8String.repeat及DuckDB1.4.3文本repeat均按字节重复，非正次数为空串、NULL严格传播。cspark保留PG的有检查INTEGER次数和实际结果字节数≤1073741819（MaxAllocSize减4字节varlena头），超过时明确失败，不截断或返回NULL。Spark的数组分配上限和DuckDB的独立字符串上限并不相同；未验证近1GiB的实际分配，只验证超界在分配前拒绝。空文本配INT_MAX次数与NULL配大次数已验证不产生大结果。ARRAY/BINARY及BIGINT SQL重载未开放。
