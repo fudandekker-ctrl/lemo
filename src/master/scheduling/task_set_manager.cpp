@@ -231,7 +231,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     std::chrono::milliseconds(options_.admission_timeout_ms),"cluster capacity wait deadline exceeded");
                 continue;
             }
-            state.node = selected; state.prepared = false; state.checkpoint.reset(); state.reservation.reset(); ++attempt;
+            state.node = selected; state.prepared = false; state.checkpoint.reset(); state.reservation.reset(); state.next_status = {}; ++attempt;
             request.registration = nodes_[selected].registration;
             if (!scheduler.transport_pool_) {
                 auto prepare_timer = control->measure(ControlTimings::TaskPrepare);
@@ -341,20 +341,25 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             }
             if (scheduling_.valid && !scheduling_.valid(nodes_[state.node].descriptor()))
                 throw NetworkError("cluster membership expired or replaced");
+            const auto request_status = [&] {
+                const auto now = std::chrono::steady_clock::now();
+                if (now < state.next_status) return;
+                auto fetch = backend_->fetch_status(state.node, request.spec.identity);
+                auto terminal = std::make_shared<bool>(false);
+                auto wake = scheduler.wake_scheduler_;
+                auto work = scheduler.transport_pool_->submit([fetch, control, terminal] {
+                    auto status_timer = control->measure(ControlTimings::ResultStatus);
+                    auto result = fetch();
+                    *terminal = result.state != "running" && result.state != "queued";
+                    return result;
+                }, [terminal, wake] { if (*terminal && wake) wake(); });
+                if (work) { state.reading = std::move(*work); state.next_status = now + std::chrono::milliseconds(5); }
+            };
             RemoteStatus status;
             if (state.candidate) status = {"succeeded", 0, {}, state.candidate, {}};
             else if (scheduler.transport_pool_) {
                 if (!state.reading.valid()) {
-                    auto fetch = backend_->fetch_status(state.node, request.spec.identity);
-                    auto terminal = std::make_shared<bool>(false);
-                    auto wake = scheduler.wake_scheduler_;
-                    auto work = scheduler.transport_pool_->submit([fetch, control, terminal] {
-                        auto status_timer = control->measure(ControlTimings::ResultStatus);
-                        auto result = fetch();
-                        *terminal = result.state != "running" && result.state != "queued";
-                        return result;
-                    }, [terminal, wake] { if (*terminal && wake) wake(); });
-                    if (work) state.reading = std::move(*work);
+                    request_status();
                     continue;
                 }
                 status = state.reading.get();
@@ -446,6 +451,10 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                 if (scheduling_.release) scheduling_.release(nodes_[state.node].descriptor(), request.spec.identity);
                 --occupied[state.node]; state.active = false; state.submitted = false;
                 fail(TaskFailureKind::Cancelled, "remote task cancelled", i);
+            } else if (status.state == "queued" || status.state == "running") {
+                // Consume and renew in one control turn. The per-Attempt 5ms
+                // launch bound prevents notification-driven busy polling.
+                if (scheduler.transport_pool_) request_status();
             } else if (status.state == "lost") {
                 lose(i, status.detail);
             } else check(status.state == "queued" || status.state == "running", "unknown remote task state");

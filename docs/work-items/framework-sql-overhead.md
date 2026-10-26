@@ -119,3 +119,20 @@ and worker0-stall.sample.txt; excluded that failed query from valid performance
 samples. No cause is established. A fresh full five-query diagnostic rerun passed.
 Added errno to connection failure diagnostics without retry/timeout changes so a
 recurrence is distinguishable; no claim that this fixes the connection failure.
+
+## Renew running status without an extra control turn
+
+First complete interleaved series (final-1/2/3, runtime df3b74d) established exact
+results and complete telemetry for 30/30 requests. SQL median reductions were
+Q14 38.93%, Q64 47.11%, Q88 25.23%; Q88 **未达到** 30% target. Baseline Q14 range
+11.07-17.68s shows substantial host variability; Worker time must be reported.
+These samples are retained, not relabeled as the final revised artifact.
+
+Inspection of Q88 found a second polling turn: after consuming a running status,
+the scheduler discarded the completed future and waited for another control tick
+before launching its replacement. Managed control now renews that request in the
+same turn when due. A per-Attempt next_status timestamp retains a minimum 5ms
+between launches, including turns triggered by unrelated completion notifications.
+No extra timeout budget, long-poll RPC, Worker change or scheduling authority is
+introduced. Standalone driver ordering is unchanged. master_control passes,
+including cancellation, blocked callbacks and stale-round result rejection.

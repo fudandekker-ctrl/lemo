@@ -22,7 +22,7 @@ public:
         uint32_t tries = 0, failures = 0;
         size_t node = 0, history_index = 0;
         bool active = false, submitted = false, cancel_sent = false, prepared = false;
-        std::chrono::steady_clock::time_point next_submit, deadline;
+        std::chrono::steady_clock::time_point next_submit, next_status, deadline;
         std::chrono::steady_clock::time_point waiting_since = std::chrono::steady_clock::now();
         std::optional<ResultManifest> selected;
         std::optional<TaskIdentity> queued;
