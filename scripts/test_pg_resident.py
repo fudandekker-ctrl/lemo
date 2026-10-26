@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -2848,7 +2848,7 @@ def main():
             (root/'count-arity-contract.json').write_text(json.dumps({'rejected':rejected,'tuple_distinct':row_count,'all_arguments_nonnull_distinct':spark_count,'all_arguments_nonnull_count':3,'duplicate_output_name_supported':duplicate_sql,'status':'single ROW remains rejected; multi-argument COUNT covered by multi-count acceptance'},indent=2)+'\n')
             print('PASS multi-argument COUNT admission and tuple NULL semantic boundary',flush=True)
             return
-        if args.case=='sql-udf-contract':
+        if args.case in ('sql-udf-contract','extension-assessment'):
             query('CREATE SEQUENCE public.udf_calls')
             definitions=[
                 "CREATE FUNCTION public.udf_strict(integer) RETURNS integer LANGUAGE SQL IMMUTABLE STRICT AS 'SELECT $1+1'",
@@ -2870,6 +2870,38 @@ def main():
             # Pre-planner rejection must not execute the volatile function.
             assert query("SELECT last_value FROM pg_catalog.pg_sequences WHERE schemaname='public' AND sequencename='udf_calls'")==[[None]]
             (root/'sql-udf-contract.json').write_text(json.dumps({'definitions':definitions,'rejected':rejected,'volatile_sequence_untouched':True,'status':'pre-inline admission gap; no general UDF implementation'},indent=2)+'\n')
+            if args.case=='extension-assessment':
+                probes=[
+                    ('recursive_union_all',"WITH RECURSIVE t(v) AS (SELECT id FROM business.items WHERE id=0 UNION ALL SELECT v+1 FROM t WHERE v<3) SELECT v FROM t"),
+                    ('recursive_union_distinct',"WITH RECURSIVE t(v) AS (SELECT id FROM business.items WHERE id=0 UNION SELECT v FROM t) SELECT v FROM t"),
+                    ('recursive_unused',"WITH RECURSIVE t(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM t WHERE v<3) SELECT id FROM business.items WHERE id=0"),
+                    ('from_series',"SELECT a.id,s.v FROM business.items a CROSS JOIN generate_series(1,3) s(v) WHERE a.id=0"),
+                    ('lateral_series',"SELECT a.id,s.v FROM business.items a CROSS JOIN LATERAL generate_series(1,a.id) s(v) WHERE a.id<4"),
+                    ('target_series',"SELECT id,generate_series(1,3) FROM business.items WHERE id=0"),
+                    ('series_ordinality',"SELECT a.id,s.v,s.n FROM business.items a CROSS JOIN generate_series(1,3) WITH ORDINALITY s(v,n) WHERE a.id=0"),
+                    ('rows_from_zip',"SELECT a.id,s.x,s.y FROM business.items a CROSS JOIN ROWS FROM(generate_series(1,2),generate_series(1,3)) s(x,y) WHERE a.id=0"),
+                    ('unnest',"SELECT a.id,u.v FROM business.items a CROSS JOIN unnest(ARRAY[1,NULL,2]) u(v) WHERE a.id=0"),
+                ]
+                extension_evidence=[]
+                for name,sql in probes:
+                    rows,errors,_,_=client.query(sql)
+                    assert not rows and errors and errors[0]['C']=='0A000',(name,sql,rows,errors)
+                    extension_evidence.append({'case':name,'sql':sql,'sqlstate':errors[0]['C'],'reason':errors[0]['M'],'no_rows':True})
+                assert query("SELECT last_value FROM pg_catalog.pg_sequences WHERE schemaname='public' AND sequencename='udf_calls'")==[[None]]
+                native_probes=[]
+                for sql,wanted in [
+                    ("SELECT * FROM generate_series(3,1,-1)",[(3,),(2,),(1,)]),
+                    ("SELECT generate_series(1,3,0)",[([],)]),
+                    ("SELECT * FROM generate_series(NULL::BIGINT,3)",[]),
+                    ("WITH RECURSIVE t(v) AS (VALUES (0) UNION SELECT v FROM t) SELECT * FROM t",[(0,)]),
+                ]:
+                    actual=db.execute(sql).fetchall();assert actual==wanted,(sql,actual,wanted)
+                    native_probes.append({'sql':sql,'rows':actual,'scope':'native DuckDB oracle only; no cspark support claim'})
+                try:db.execute('SELECT * FROM generate_series(1,3,0)').fetchall()
+                except duckdb.Error as error:native_probes.append({'sql':'SELECT * FROM generate_series(1,3,0)','error':str(error).splitlines()[0]})
+                else:raise AssertionError('native table generator accepted zero step')
+                (root/'extension-assessment.json').write_text(json.dumps({'extension_rejections':extension_evidence,'native_probes':native_probes,'udf_rejections':rejected,'volatile_sequence_untouched':True,'workers':[worker_endpoint,peer_endpoint],'status':'evidence of current admission gaps; not execution support'},indent=2)+'\n')
+                print('PASS recursive CTE/SRF/UDF admission assessment: 15 rejected shapes, zero delivered rows, no volatile side effect',flush=True)
             print('PASS SQL UDF pre-inline rejection evidence; no rows and no volatile side effect',flush=True)
             return
         if args.case=='boolean-aggregate':

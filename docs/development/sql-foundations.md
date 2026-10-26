@@ -33,6 +33,6 @@
 | E | VALUES/常量关系 | v52自有叶和PG ValuesScan/常量Result、独立路由已接；已验独立/派生/JOIN/CTE/集合/窗口、NULL/精度/参数和保存图恢复。多行单元格内部子查询参数及LATERAL仍与F继续补齐 |
 | F | 子查询/CTE | 已补v47不相关单列比较ANY/ALL与EXISTS InitPlan；条件可失败子图需求域、VALUES参数及其余形状继续系统测试：标量/EXISTS/IN/ANY/ALL、关联、多层、非递归共享和内联；修复具体复现 |
 | G | 关系组合与类型贯通 | G1已补显式整数CAST及根查询分组域恢复，G2补无时区DATE↔TIMESTAMP转换与共同类型；嵌套分组CAST仍需scope内保存。继续系统测试：JOIN/聚合/HAVING/DISTINCT/集合/Sort/Limit；19种既有类型、NULL/精度/日期条件表达式 |
-| H | 递归 CTE/SRF/UDF | 待固定源码评估；可闭环则实施，架构冲突需给出现有调用链、证据和最小方案 |
+| H | 递归 CTE/SRF/UDF | H1已核对PG17.4/DuckDB1.4.3及15种真实拒绝形状，见[证据与最小路径](../work-items/sql-foundations.md#extension-assessment)。整数SRF、受控PG安全SQL表达式展开可继续兼容实施；递归工作表表示/求值域与原生UDF实现版本权威需先明确契约，不能仅放宽门禁 |
 
 每批在完成转换、公共计划与校验、Worker、相关组合/错误测试和文档后独立提交，不推送；局部阻塞不终止其余批次。最终报告逐项区分实现、实际验证和剩余边界，不把阶段性提交当作目标完成。开发中仅执行聚焦测试；最终代码与环境就绪后按实际影响选一次完整验收集合。

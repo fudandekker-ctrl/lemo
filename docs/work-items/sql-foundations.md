@@ -123,3 +123,21 @@ PG ValuesScan接v52叶，完整列定型后更新RTE和Var，保留Describe的�
 本worktree完整构建通过；聚焦worker_local_plan/pg_literal_values/pg_adapter/local_plan 4/4（50.73秒），Worker新增6000行跨chunk双向EXCEPT ALL，覆盖DATE→TIMESTAMP、微秒时间戳→DATE、负纪元、NULL与重复；来源日期500000年转换明确失败。protocol覆盖v53双向Cast保存读取及v52拒绝。初轮发现COALESCE真实缺口后修复，日志保留，不计作环境失败。
 
 新增恢复及边界用例后的最终pg_literal_values 1/1（47.86秒）：39条结果与字段检查，另验证BC及正负无穷；实际PG生成共享v5/v53图，停止PG后通过已有输出复用、Worker重启lineage重算、预算耗尽拒绝3种情形，保存DAG字节不变。首次BC用例被PG折叠成不准入DATE常量，改用显式物化CTE验证运行时Cast；没有放宽字面量校验。实际制品为`runs/pg-resident-8ai66dj2/temporal-casts.bound`及`literal-values-acceptance.json`；日志`runs/sql-foundations/batch-g2-temporal-{build,tests,recovery,recovery-final}.log`。模块边界218文件、Python语法、增量文档本地链接与diff检查通过。未跑全仓回归；本批不解决NTILE、偏移RANGE、VALUES内部子查询参数或条件子查询需求域，总目标继续。
+
+<a id="extension-assessment"></a>
+## H1：递归CTE、集合返回函数与UDF现状和最小接入路径
+
+本批只评估和补可重复证据，不新增执行能力，不将当前拒绝门禁视为最终目标。当前调用链为`cspark_pg_convert_query → prepare_query → query_scope/convert_scope → validate_scope → PG standard_planner → graph_plan → GraphAdapter → master → Worker native logical operators`。前置转换先于PG标准规划，所以不能据PG或DuckDB内核支持某语法推断cspark已接通。
+
+| 能力 | 已核对源码与具体缺口 | 最小兼容路径与待定点 |
+|---|---|---|
+| 递归CTE | PG17.4 `nodeRecursiveunion.c::ExecRecursiveUnion`维护working/intermediate表，UNION用跨轮seen-set去重；`nodeWorktablescan.c`读wtParam工作表。当前`prepare_query`直接拒绝hasRecursive，`cte_scope`拒绝self_reference，公共BoundPlan/LocalPlan只有有向无环依赖，没有有作用域的工作表引用。DuckDB1.4.3已有`LogicalRecursiveCTE`/`LogicalCTERef`，含union_all，不是缺少任务内内核 | 优先评审封闭的自有RecursiveRelation：锚点、递归体、精确Schema、作用域工作表引用、UNION/ALL与停止条件；master收集完整输入并选择Single，Worker绑定原生递归节点，外部Stage DAG仍无环。需要明确迭代/取消/资源上限和恢复边界、需求LIMIT能否早停、SEARCH/CYCLE生成字段；不得改成PG Executor或擅自新增跨Stage循环调度。这是尚未批准的表示/求值契约，不能仅删hasRecursive门禁 |
+| SRF/FROM表函数 | `query_scope`仅接relation/join/subquery/cte/values，RTE_FUNCTION被拒；target SRF也不能进入现有标量owned_expr。PG17.4 `nodeFunctionscan.c`/`nodeProjectSet.c`分别处理FROM与投影SRF，ROWS FROM有zip和短输入NULL补齐，WITH ORDINALITY是BIGINT，不能作普通CrossJoin。DuckDB `src/function/table/range.cpp`、`unnest.cpp`已有原生核 | 可独立继续整数generate_series的自有有类型关系节点及PG FunctionScan转换，沿既有Single/普通来源调度；明确起止包含、正负步长、NULL零行、零步长错误、溢出终止、输出INTEGER/BIGINT、ordinality。相关LATERAL与target多SRF的zip/NULL补齐另需相应关系语义，不能只转换单个函数后宣称全部SRF。数组UNNEST还依赖尚未开放的公共嵌套类型。无需另造规划系统或WorkerSQL路径 |
+| SQL表达式UDF | 既有专项6形状在PG inline前拒绝，`convert_scope`的定型调用owned_expr无法接用户FuncExpr。PG17.4 `clauses.c::inline_function`是static，检查SQL语言、非SECURITY DEFINER、非set/record、无proconfig、递归/EXECUTE、函数体形状、声明与正文易变性、STRICT及参数使用次数；`simplify_function`先尝试evaluate_function，再inline。直接对任意用户调用运行eval_const_expressions并非安全inline-only API | 沿已批准[UDF设计](../design/README.md#udf-contract-next)继续安全SQL表达式展开：在PG拥有的绑定/展开阶段接入受控inline-only入口（若需PG core改动，使用新的独立部署），保留原函数及展开体权限/依赖，再按既有自有类型规则转换；拒绝残留FuncExpr、递归/表访问/非确定性体及PG拒绝内联的调用，不执行正文SQL。先实现纯表达式路径和缓存替换/撤权、STRICT/非STRICT、NULL、重复/未用参数的可失败求值次数测试。此为已有架构内的后续实施项，不能以本次评估代替实现 |
+| 原生/其他语言UDF | 公共ScalarContract是固定内置语义，没有稳定实现摘要、Worker注册/能力协商及重放版本权威；现有DuckDB向量函数接口不自动解决定义分发 | 静态C++注册可作为最小后续方案，但定义/实现版本权威、PG名称与ACL、Worker匹配失败和持久重放必须先明确，沿现有UDF设计讨论；不序列化函数指针或自动引入Python/JVM/动态库系统 |
+
+真实resident新增注册`pg_extension_assessment`：3种递归形状（含未使用定义），6种SRF形状（FROM、LATERAL、target、ordinality、ROWS FROM zip、UNNEST），以及原6种SQL UDF门禁。所有拒绝要求SQLSTATE 0A000且零交付行，易变序列未触发。原生DuckDB额外探针仅证明内核候选：负步长包含端点、NULL表生成器零行、递归UNION全局去重；表generate_series零步长报错，而标量generate_series零步长返回空列表，证实不能盲用标量列表加UNNEST替代PG合同。这些原生SQL只是测试oracle，未进入业务执行路径。
+
+本批没有将递归、SRF或UDF标为完成；可兼容闭环的SRF/安全SQL表达式UDF仍列后续实施，真正新增的递归工作表/原生UDF版本权威契约留待具体讨论。其余NTILE、RANGE和子查询工作不因本评估停下。
+
+H1验证制品：`runs/pg-resident-wl1owsgb/extension-assessment.json`及`sql-udf-contract.json`，最终专项1/1（13.13秒），日志`runs/sql-foundations/batch-h-assessment-final.log`。首次15形状门禁专项1/1（12.44秒）后增加原生差异探针，按变化后的测试重新运行；没有代码运行能力变更或全仓回归。独立build重配置、Python语法、测试注册/标签、文档新增链接及diff检查通过。
