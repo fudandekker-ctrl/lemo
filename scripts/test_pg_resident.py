@@ -3550,6 +3550,21 @@ def main():
             # Independent row-domain oracle: a post-group correlation sees the
             # group's key, including synthetic NULL for a missing rollup key.
             oracle_overrides={}
+            for empty,condition,keep in [(False,'>0',True),(True,'>0',False),(True,'=0',True),(False,'=0',False),(True,'>CAST(NULL AS BIGINT)',False)]:
+                where='b.id=a.id'+(' AND b.id<0' if empty else '')
+                global_sql='SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE '+where+' HAVING COUNT(*)'+condition+') AS n,EXISTS(SELECT COUNT(*) FROM business.items b WHERE '+where+' HAVING COUNT(*)'+condition+') AS e FROM business.items a ORDER BY a.id'
+                oracle_overrides[global_sql]=([(row[0],(0 if empty else 1) if keep else None,keep) for row in source_rows],['INTEGER','BIGINT','BOOLEAN'])
+            for condition,keep in [('true',True),('false',False)]:
+                no_agg='SELECT a.id,(SELECT CAST(1 AS BIGINT) FROM business.items b WHERE b.id=a.id AND b.id<0 HAVING '+condition+') AS n,EXISTS(SELECT CAST(1 AS BIGINT) FROM business.items b WHERE b.id=a.id AND b.id<0 HAVING '+condition+') AS e FROM business.items a ORDER BY a.id'
+                oracle_overrides[no_agg]=([(row[0],1 if keep else None,keep) for row in source_rows],['INTEGER','BIGINT','BOOLEAN'])
+            global_null="SELECT a.id,(SELECT COALESCE(MIN(b.label),'empty') FROM business.items b WHERE b.active=a.active AND (b.id=5 OR b.id=15) HAVING COUNT(*)=0) AS n,EXISTS(SELECT MIN(b.label) FROM business.items b WHERE b.active=a.active AND (b.id=5 OR b.id=15) HAVING COUNT(*)=0) AS e FROM business.items a ORDER BY a.id"
+            oracle_overrides[global_null]=([(row[0],None if row[2] is False else 'empty',row[2] is not False) for row in source_rows],['INTEGER','VARCHAR','BOOLEAN'])
+            global_zero='SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active AND (b.id=5 OR b.id=15) HAVING COUNT(b.label)=0) AS n FROM business.items a ORDER BY a.id'
+            oracle_overrides[global_zero]=([(row[0],2 if row[2] is False else 0) for row in source_rows],['INTEGER','BIGINT'])
+            global_exists='SELECT a.id,EXISTS(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active),EXISTS(SELECT MIN(b.label) FROM business.items b WHERE b.active=a.active AND b.id<0) FROM business.items a ORDER BY a.id'
+            oracle_overrides[global_exists]=([(row[0],True,True) for row in source_rows],['INTEGER','BOOLEAN','BOOLEAN'])
+            global_post='SELECT a.active,(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active HAVING COUNT(*)>0) AS n,EXISTS(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active HAVING COUNT(*)=0) AS e,GROUPING(a.active) AS group_mask FROM business.items a GROUP BY ROLLUP(a.active) ORDER BY group_mask,a.active NULLS LAST'
+            oracle_overrides[global_post]=([(key,len(active_groups[key]) if key is not None else None,key is None,0) for key in active_keys]+[(None,None,True,1)],['BOOLEAN','BIGINT','BOOLEAN','INTEGER'])
             post_sql='SELECT a.active,(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active) AS global_n,(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active GROUP BY b.active) AS grouped_n,EXISTS(SELECT MIN(b.label) FROM business.items b WHERE b.active=a.active GROUP BY b.active) AS e,COUNT(*) AS outer_n,GROUPING(a.active) AS group_mask FROM business.items a GROUP BY ROLLUP(a.active) ORDER BY group_mask,a.active NULLS LAST'
             post_expected=[(key,len(active_groups[key]) if key is not None else 0,len(active_groups[key]) if key is not None else None,key is not None,len(active_groups[key]),0) for key in active_keys]+[(None,0,None,False,len(source_rows),1)]
             oracle_overrides[post_sql]=(post_expected,['BOOLEAN','BIGINT','BIGINT','BOOLEAN','BIGINT','INTEGER'])
@@ -3591,7 +3606,7 @@ def main():
                 oids=[];offset=2
                 for _ in range(struct.unpack_from('!H',description)[0]):
                     offset=description.index(b'\0',offset)+1;_,_,oid,_,_,_=struct.unpack_from('!IhIhiH',description,offset);offset+=18;oids.append(oid)
-                if 'GROUP BY' in sql:
+                if 'GROUP BY' in sql or sql in oracle_overrides:
                     mapping={'INTEGER':23,'BIGINT':20,'BOOLEAN':16,'VARCHAR':25,'DATE':1082,'DOUBLE':701,'HUGEINT':1700}
                     assert oids==[1700 if kind.startswith('DECIMAL') else mapping[kind] for kind in types],(sql,oids,types)
                 evidence.append({'sql':sql,'rows':len(rows),'oids':oids})
@@ -3607,6 +3622,10 @@ def main():
             query('PREPARE grouped_correlation_parameter(integer) AS SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND b.id<$1 GROUP BY b.id HAVING COUNT(*)>0) AS n FROM business.items a ORDER BY a.id')
             for limit in [0,3,30]:assert query('EXECUTE grouped_correlation_parameter('+str(limit)+')')==[[str(i),'1' if i<limit else None] for i in range(23)]
             query('DEALLOCATE grouped_correlation_parameter')
+            query('PREPARE global_having_parameter(bigint) AS SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND b.id<0 HAVING COUNT(*)>=$1) AS n FROM business.items a ORDER BY a.id')
+            for limit in ['0','1','NULL']:assert query('EXECUTE global_having_parameter('+limit+')')==[[str(i),'0' if limit=='0' else None] for i in range(23)]
+            query('DEALLOCATE global_having_parameter')
+
             for number in (32,92):
                 path=ROOT/('scripts/tpcds/queries/q'+str(number)+'.sql')
                 assert hashlib.sha256(path.read_bytes()).hexdigest()==pin['query_sha256'][path.name]
@@ -3614,13 +3633,13 @@ def main():
                 assert expected==[(Decimal('90.00'),)] and [[Decimal(v) for v in row] for row in actual]==[list(row) for row in expected],(number,actual,expected)
             print('PASS correlated scalar/EXISTS: NULL, empty count/defaults, composite keys, OR/NOT, duplicate outer rows',root)
             if args.case!='sql-continuation':
-                shared_sql='WITH x AS MATERIALIZED (SELECT CAST(o.v AS INTEGER) AS id,(SELECT COUNT(*) FROM business.items b WHERE b.id=o.v GROUP BY b.id) AS n FROM (VALUES (0),(2),(30),(NULL)) o(v)) SELECT a.id,a.n,b.n FROM x a JOIN x b ON a.id IS NOT DISTINCT FROM b.id ORDER BY 1 NULLS LAST'
-                assert query(shared_sql)==[['0','1','1'],['2','1','1'],['30',None,None],[None,None,None]]
+                shared_sql='WITH x AS MATERIALIZED (SELECT CAST(o.v AS INTEGER) AS id,(SELECT COUNT(*) FROM business.items b WHERE b.id=o.v HAVING COUNT(*)=0) AS n FROM (VALUES (0),(2),(30),(NULL)) o(v)) SELECT a.id,a.n,b.n FROM x a JOIN x b ON a.id IS NOT DISTINCT FROM b.id ORDER BY 1 NULLS LAST'
+                assert query(shared_sql)==[['0',None,None],['2',None,None],['30','0','0'],[None,'0','0']]
                 shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0];assert 'CSPARK_BOUND_PLAN 5' in shared,shared
                 shared_bound=root/'grouped-correlation.bound';shared_bound.write_text(shared)
                 run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
                 from test_bound_recovery import check_bound_recovery
-                recovery=check_bound_recovery(binary,root,shared_bound,typed,db,[(0,1,1),(2,1,1),(30,None,None),(None,None,None)],prefix='grouped-correlation-pg-recovery',kind='bound')
+                recovery=check_bound_recovery(binary,root,shared_bound,typed,db,[(0,None,None),(2,None,None),(30,0,0),(None,0,0)],prefix='grouped-correlation-pg-recovery',kind='bound')
                 (root/'correlated-subquery-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'prepared_limits':[0,3,30],'recovery':recovery,'workers':[worker_endpoint,peer_endpoint],'grouped_empty':'scalar NULL, EXISTS false; actual COUNT zero remains a row'},indent=2)+'\n')
                 return
 

@@ -281,3 +281,16 @@ JOIN namespace的输出Var继续由已有`normalize_numeric`调用PG `flatten_jo
 最终制品聚焦`pg_correlated_subquery/pg_exists_subquery/pg_adapter`3/3（130.61秒），见`runs/sql-foundations/batch-f5-final-focused.log`。相关专项42条结果查询，新增分组形状逐列OID检查、5条明确待办边界、三组准备参数、原始Q32/Q92哈希/结果保持；行级有键分组共享图三种停PG恢复通过，制品`runs/pg-resident-1css3z_p/correlated-subquery-acceptance.json`。组后MIN/BOOL_OR与GROUPING守卫用九个独立Python oracle形状验证；不把行级恢复图的证据外推成全部组后组合故障矩阵。现有EXISTS专项和core adapter同制品通过。
 
 新CTest注册和六个模块/层级标签、生产resident debug隔离检查通过；构建无警告、Python语法、218文件模块边界、文档变更链接及diff检查通过。未改变已有测试时限、故障强度或数据规模。仅macOS单机多进程；最终全任务回归仍待整个目标制品收口，非一般Apply、派生相关键或可失败分组体的完成声明。
+
+
+## F6：相关全局HAVING与空输入存在性
+
+原decorrelator拒绝无显式GROUP BY的HAVING和全局聚合EXISTS。本批复用既有严格等值键关系和存在字段，但将全局HAVING转成右聚合的独立BOOLEAN投影，保留实际键行。实际输入存在时按该字段选取value/NULL；无输入时分别替换HAVING和值中的聚合（COUNT 0、MIN/MAX NULL），只有空输入HAVING为TRUE才输出标量值。不能先丢弃HAVING不通过的行，再误认它是空输入聚合。EXISTS用BooleanTest IS TRUE，NULL条件不会输出NULL布尔值；纯全局聚合无HAVING即使没有匹配输入也有一行。
+
+固定PG17.4 `planner.c::is_degenerate_grouping/create_degenerate_grouping_paths`明确：没有Aggref及GROUP BY、仅变量自由HAVING的查询，按HAVING生成零或一行，不需要FROM实际行。因此SELECT常量加HAVING true/false也进入同一补偿规则。外层ROLLUP省略相关键时，复用F5值域守卫但使用真正空输入HAVING结果；严格NULL不匹配不等于全局EXISTS false。保留纯RHS安全检查及原函数身份，新增相关等号仍要求PG内置，未开放SUM/可失败体/额外HAVING外层变量，也没有公共wire、Worker、PG core或新规划器。
+
+扩展独立Python oracle覆盖实际输入/无输入、HAVING >0/=0/NULL、无聚合常量HAVING、COALESCE默认值、COUNT(label)=0但COUNT(*)非零、全局聚合EXISTS、外层ROLLUP空键；新准备参数0/1/NULL检查缓存重绑定。保存恢复图改为HAVING COUNT(*)=0：实际匹配被拒绝为NULL，缺输入保留COUNT=0，自连接后停PG验证三种恢复，不能把两条路径混淆。
+
+最终制品`pg_correlated_subquery/pg_exists_subquery/pg_adapter`3/3（153.16秒），日志`runs/sql-foundations/batch-f6-final-focused.log`；相关专项53条结果查询、5条明确待办、两组各三次准备参数、原始Q32/Q92哈希及结果、全局HAVING共享图三种停PG恢复，制品`runs/pg-resident-fehm3d5r/correlated-subquery-acceptance.json`。首轮全局聚合专项1/1（96.25秒）后增加degenerate HAVING、参数和恢复再验最终产品。最后仅扩大测试OID断言到全部独立oracle形状，并用当前oracle代码对同一制品记录的20组实际OID向量复验，见`batch-f6-oracle-oids.log`；产品和查询未变，不重复执行引擎。
+
+构建无警告、Python语法、218文件模块边界、文档变更链接及diff检查通过。未修改既有时限/故障/数据规模，无全仓回归或物理多机证明，完整目标仍继续。

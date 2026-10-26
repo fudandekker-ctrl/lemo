@@ -1222,6 +1222,9 @@ CASE/COALESCE条件位置引用可失败EXISTS子图仍明确拒绝：现有参�
 
 **本轮关联补齐（v14）：** 对单层、等值关联、无原有分组/HAVING/窗口/截断的全局聚合，converter 做有界等价去关联：提取关联键为分组键，生成 LEFT JOIN，并追加恒 TRUE 存在字段；缺组时用空输入聚合表达式替换（COUNT=0，COUNT+1=1，其他聚合 NULL，保留 COALESCE 等默认值），不以结果是否 NULL 判断是否缺组。重复外层行保留；NULL 键按原严格等号不匹配。等值关联 EXISTS 可转完整键去重关系与 LEFT JOIN 标记，支持 OR/NOT；其余可被 PG 合法拉起的 EXISTS/IN 保留初始计划，并将 Semi Join 转成 v14 LeftSemiJoin，右完整 Broadcast、左行域只输出一次。PARAM_SUBLINK 仅在对应 SubLink.testexpr 中准入；不能据此放行任意 PARAM_EXEC。规则位于 frontend 语义转换，不选择 Join 顺序、分布或成本策略；master 仍独立优化/规划。参照固定 Spark [RewriteCorrelatedScalarSubquery](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/subquery.scala) 的 LEFT JOIN 与存在标记/空聚合契约，非一般去关联等价物。多层/非等值标量、标量分组多行、一般SubPlan仍拒绝，非关联IN/NOT IN沿下述v15契约。
 
+<a id="correlated-global-having"></a>
+**相关全局聚合HAVING：** 等值相关且纯RHS时，保留右侧每个实际键的聚合行，将HAVING投影为单独BOOLEAN字段，不能先过滤掉它再把“被HAVING拒绝”和“无匹配输入”混为一类。匹配时检查该字段；无输入时用空聚合替换（COUNT=0、MIN/MAX=NULL等）分别计算HAVING和结果，只有HAVING为TRUE才保留标量行，否则标量为NULL。EXISTS明确使用IS TRUE，HAVING NULL为false；没有HAVING的纯全局聚合即使没有输入也存在一行。没有Aggref、仅变量自由HAVING时仍是隐式全局分组，遵循PG17.4 planner.c的degenerate grouping零/一行语义。外层分组/ROLLUP继续沿下述值域守卫，以真正空输入HAVING结果处理省略键。仍限既有纯RHS与等值相关，未开放可失败聚合、额外HAVING相关变量或一般SubPlan。
+
 <a id="correlated-grouped-rows"></a>
 **有键约束的相关GROUP BY/HAVING：** RHS每个分组键必须是严格相关等号固定的本地真实关系字段；右侧保留全部相关键分组，因此对每个外层键元组至多一行。复用上述分组关系/LEFT JOIN/恒TRUE存在字段，不引入一般Apply或选择物理Join策略。原显式分组可能因空输入或HAVING没有行：标量返回有类型NULL、EXISTS为false，不能套用全局COUNT空输入的0/COALESCE默认值。真实分组的COUNT=0或MIN=NULL仍由存在字段识别为一行；NULL关联键保持严格等号不匹配，重复外层行保留。 外层SELECT/HAVING也有分组时，仅在全部关联外层键为真实关系字段且属于外层分组键的证明下，使用已有MIN/BOOL_OR保存组内恒定的相关结果；外层ROLLUP省略关联键时，用GROUPING位守卫返回对应空输入/缺组结果，不能对该汇总组随意选择一个原始行的关联值。WHERE与聚合参数中的子查询保持分组前逐行域。派生外层键尚未具备相同定型证明时继续拒绝。语义生成的内部LEFT JOIN不形成用户命名空间，其右侧临时字段不能隐藏原FROM列名。
 

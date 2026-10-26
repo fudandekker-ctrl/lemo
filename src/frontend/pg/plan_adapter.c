@@ -1303,6 +1303,14 @@ static bool grouped_correlation_keys(Query *query,List *locals) {
     }
     return !unsafe_grouped_rhs((Node *)query,NULL);
 }
+static Node *correlated_condition(Node *test,Node *yes,Node *no) {
+    CaseExpr *result=makeNode(CaseExpr);CaseWhen *when=makeNode(CaseWhen);
+    result->casetype=exprType(yes);result->casecollid=exprCollation(yes);result->location=-1;
+    when->expr=(Expr *)test;when->result=(Expr *)yes;result->args=list_make1(when);result->defresult=(Expr *)no;return (Node *)result;
+}
+static Node *having_is_true(Node *value) {
+    BooleanTest *test=makeNode(BooleanTest);test->arg=(Expr *)value;test->booltesttype=IS_TRUE;test->location=-1;return (Node *)test;
+}
 typedef struct DecorrelateContext {Query *outer;bool after_group;} DecorrelateContext;
 static bool fixed_outer_group_keys(Query *outer,List *keys,List **refs) {
     ListCell *cell,*group,*target;
@@ -1334,22 +1342,22 @@ static Node *group_constant_result(Query *outer,Node *value,Node *missing,List *
 }
 static Node *decorrelate_scalar(Node *node,void *opaque) {
     DecorrelateContext *conversion=opaque;Query *outer=conversion->outer,*sub;SubLink *link;List *locals=NIL,*outers=NIL,*remaining=NIL,*clauses;ListCell *cell,*other;TargetEntry *value=NULL;
-    bool exists,grouped;Oid group_function=InvalidOid;List *group_refs=NIL;int result_slot,present_slot;Index relation;RangeTblEntry *rte;RangeTblRef *ref;Node *left,*quals=NULL;List *names=NIL;
+    bool exists,grouped,global_exists,global_aggregate;Node *having=NULL,*empty_having=NULL;int having_slot=0;Oid group_function=InvalidOid;List *group_refs=NIL;int result_slot,present_slot;Index relation;RangeTblEntry *rte;RangeTblRef *ref;Node *left,*quals=NULL;List *names=NIL;
     if(!node)return NULL;
     if(IsA(node,Query))return node;
     if(IsA(node,Aggref)){DecorrelateContext input=*conversion;input.after_group=false;return expression_tree_mutator(node,decorrelate_scalar,&input);}
     if(!IsA(node,SubLink))return expression_tree_mutator(node,decorrelate_scalar,opaque);
-    link=(SubLink *)node;if(!IsA(link->subselect,Query))return node;sub=(Query *)link->subselect;exists=link->subLinkType==EXISTS_SUBLINK;grouped=sub->groupClause!=NIL;
+    link=(SubLink *)node;if(!IsA(link->subselect,Query))return node;sub=(Query *)link->subselect;exists=link->subLinkType==EXISTS_SUBLINK;grouped=sub->groupClause!=NIL;global_aggregate=!grouped && (sub->hasAggs || sub->havingQual);global_exists=exists && global_aggregate;
     if((!exists && link->subLinkType!=EXPR_SUBLINK) || !contain_vars_of_level((Node *)sub,1))return node;
-    if(!outer->jointree->fromlist || sub->setOperations || sub->groupingSets || (sub->havingQual && !grouped) || sub->windowClause || sub->limitCount || sub->limitOffset || sub->distinctClause || sub->cteList || sub->hasSubLinks || sub->hasTargetSRFs || contain_volatile_functions((Node *)sub))return node;
-    if((!exists && !sub->hasAggs && !grouped) || (exists && sub->hasAggs && !grouped))return node;
+    if(!outer->jointree->fromlist || sub->setOperations || sub->groupingSets || sub->windowClause || sub->limitCount || sub->limitOffset || sub->distinctClause || sub->cteList || sub->hasSubLinks || sub->hasTargetSRFs || contain_volatile_functions((Node *)sub))return node;
+    if(!exists && !sub->hasAggs && !grouped && !sub->havingQual)return node;
     sub=copyObject(sub);clauses=make_ands_implicit(canonicalize_qual((Expr *)sub->jointree->quals,false));
     foreach(cell,clauses){Node *clause=lfirst(cell);
         if(contain_vars_of_level(clause,1)){
             OpExpr *op;Var *a,*b;
             if(!IsA(clause,OpExpr))return node;op=(OpExpr *)clause;
             if(list_length(op->args)!=2 || strcmp(get_opname(op->opno),"=") || !IsA(linitial(op->args),Var) || !IsA(lsecond(op->args),Var))return node;
-            if(grouped && get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE)return node;
+            if((grouped || global_exists || sub->havingQual) && get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE)return node;
             a=linitial(op->args);b=lsecond(op->args);if(a->varlevelsup==1 && b->varlevelsup==0){Var *swap=a;a=b;b=swap;}
             if(a->varlevelsup!=0 || b->varlevelsup!=1)return node;
             locals=lappend(locals,copyObject(a));b=copyObject(b);b->varlevelsup=0;outers=lappend(outers,b);
@@ -1358,6 +1366,11 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     if(!locals)return node;sub->jointree->quals=(Node *)make_ands_explicit(remaining);
     if(contain_vars_of_level((Node *)sub,1))return node;
     if(grouped && !grouped_correlation_keys(sub,locals))return node;
+    if(!grouped && (sub->havingQual || global_exists)){
+        if(unsafe_grouped_rhs((Node *)sub,NULL))return node;
+        having=sub->havingQual;empty_having=having?empty_aggregate_value(copyObject(having),NULL):(Node *)makeBoolConst(true,false);
+        sub->havingQual=NULL;
+    }
     if(conversion->after_group && (!fixed_outer_group_keys(outer,outers,&group_refs) || unsafe_grouped_rhs((Node *)sub,NULL)))return node;
     if(!exists){foreach(cell,sub->targetList){TargetEntry *entry=lfirst(cell);if(!entry->resjunk){if(value)return node;value=entry;}}
         if(!value)return node;sub->targetList=list_make1(value);value->resno=1;value->resjunk=false;value->resname=pstrdup("__scalar_value");
@@ -1372,6 +1385,7 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
         sub->targetList=lappend(sub->targetList,entry);sub->groupClause=lappend(sub->groupClause,group);
     }
     present_slot=list_length(sub->targetList)+1;sub->targetList=lappend(sub->targetList,makeTargetEntry((Expr *)makeBoolConst(true,false),present_slot,pstrdup("__present"),false));
+    if(having){having_slot=list_length(sub->targetList)+1;sub->targetList=lappend(sub->targetList,makeTargetEntry((Expr *)having,having_slot,pstrdup("__having"),false));}
     rte=makeNode(RangeTblEntry);rte->rtekind=RTE_SUBQUERY;rte->subquery=sub;rte->inFromCl=true;
     foreach(cell,sub->targetList)names=lappend(names,makeString(pstrdup(((TargetEntry *)lfirst(cell))->resname)));
     rte->eref=makeAlias(psprintf("__correlated_%d",list_length(outer->rtable)+1),names);outer->rtable=lappend(outer->rtable,rte);relation=list_length(outer->rtable);
@@ -1384,12 +1398,25 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     ref=makeNode(RangeTblRef);ref->rtindex=relation;left=linitial(outer->jointree->fromlist);
     for_each_from(cell,outer->jointree->fromlist,1)left=append_semantic_join(outer,left,lfirst(cell),JOIN_INNER,NULL);
     left=append_semantic_join(outer,left,(Node *)ref,JOIN_LEFT,quals);outer->jointree->fromlist=list_make1(left);
-    if(exists){NullTest *present=makeNode(NullTest);present->arg=(Expr *)makeVar(relation,result_slot,BOOLOID,-1,InvalidOid,0);((Var *)present->arg)->varnullingrels=bms_make_singleton(((JoinExpr *)left)->rtindex);present->nulltesttype=IS_NOT_NULL;return conversion->after_group?group_constant_result(outer,(Node *)present,(Node *)makeBoolConst(false,false),outers,group_refs,group_function):(Node *)present;}
+    if(exists){NullTest *present=makeNode(NullTest);present->arg=(Expr *)makeVar(relation,result_slot,BOOLOID,-1,InvalidOid,0);((Var *)present->arg)->varnullingrels=bms_make_singleton(((JoinExpr *)left)->rtindex);present->nulltesttype=IS_NOT_NULL;
+        Node *result=(Node *)present,*missing=(Node *)makeBoolConst(false,false);
+        if(global_exists){missing=having_is_true(empty_having);Node *matched=(Node *)makeBoolConst(true,false);
+            if(having){Var *condition=makeVar(relation,having_slot,BOOLOID,-1,InvalidOid,0);condition->varnullingrels=bms_make_singleton(((JoinExpr *)left)->rtindex);matched=having_is_true((Node *)condition);}
+            result=correlated_condition((Node *)present,matched,missing);
+        }
+        return conversion->after_group?group_constant_result(outer,result,missing,outers,group_refs,group_function):result;
+    }
     {CaseExpr *result=makeNode(CaseExpr);CaseWhen *when=makeNode(CaseWhen);NullTest *missing=makeNode(NullTest);
         result->casetype=exprType((Node *)value->expr);result->casecollid=exprCollation((Node *)value->expr);
         missing->arg=(Expr *)makeVar(relation,present_slot,BOOLOID,-1,InvalidOid,0);((Var *)missing->arg)->varnullingrels=bms_make_singleton(((JoinExpr *)left)->rtindex);missing->nulltesttype=IS_NULL;
         when->expr=(Expr *)missing;when->result=grouped?(Expr *)makeNullConst(result->casetype,exprTypmod((Node *)value->expr),result->casecollid):(Expr *)empty_aggregate_value((Node *)value->expr,NULL);result->args=list_make1(when);
-        result->defresult=(Expr *)makeVar(relation,1,result->casetype,exprTypmod((Node *)value->expr),result->casecollid,0);((Var *)result->defresult)->varnullingrels=bms_make_singleton(((JoinExpr *)left)->rtindex);return conversion->after_group?group_constant_result(outer,(Node *)result,(Node *)copyObject(when->result),outers,group_refs,group_function):(Node *)result;
+        result->defresult=(Expr *)makeVar(relation,1,result->casetype,exprTypmod((Node *)value->expr),result->casecollid,0);((Var *)result->defresult)->varnullingrels=bms_make_singleton(((JoinExpr *)left)->rtindex);
+        if(having){Var *condition=makeVar(relation,having_slot,BOOLOID,-1,InvalidOid,0);condition->varnullingrels=bms_make_singleton(((JoinExpr *)left)->rtindex);
+            Node *null= (Node *)makeNullConst(result->casetype,exprTypmod((Node *)value->expr),result->casecollid);
+            when->result=(Expr *)correlated_condition(copyObject(empty_having),(Node *)when->result,copyObject(null));
+            result->defresult=(Expr *)correlated_condition((Node *)condition,(Node *)result->defresult,copyObject(null));
+        }
+        return conversion->after_group?group_constant_result(outer,(Node *)result,(Node *)copyObject(when->result),outers,group_refs,group_function):(Node *)result;
     }
 }
 static void decorrelate_query(Query *query) {
