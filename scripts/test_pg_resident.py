@@ -3509,6 +3509,7 @@ def main():
 
         if args.case in ('sql-continuation','correlated-subquery'):
             correlated_queries=[
+                'SELECT a.id,(SELECT count(*) FROM business.money b WHERE b.id=a.id GROUP BY b.id) AS value FROM business.money a ORDER BY a.id',
                 'SELECT a.id,(SELECT avg(b.price) FROM business.money b WHERE b.id=a.id) AS value FROM business.money a ORDER BY a.id',
                 'SELECT a.id,(SELECT count(*) FROM business.money b WHERE b.id=a.id AND b.id<0) AS value FROM business.money a ORDER BY a.id',
                 'SELECT a.id,(SELECT count(*)+1 FROM business.money b WHERE b.price=a.price) AS value FROM business.money a ORDER BY a.id',
@@ -3523,18 +3524,105 @@ def main():
                 'SELECT a.id,(SELECT count(*) FROM business.money b WHERE b.price=a.price AND b.id=a.id) AS n FROM business.money a ORDER BY a.id',
                 'SELECT a.id,(SELECT avg(b.price) FROM business.money b WHERE b.id=a.id) AS value FROM (SELECT * FROM business.money UNION ALL SELECT * FROM business.money) a ORDER BY a.id',
             ]
+            correlated_queries.extend([
+                'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id GROUP BY b.id) AS n FROM business.items a ORDER BY a.id',
+                'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND b.id<0 GROUP BY b.id) AS n FROM business.items a ORDER BY a.id',
+                'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active GROUP BY b.active) AS n FROM business.items a ORDER BY a.id',
+                'SELECT a.id,(SELECT COUNT(b.label) FROM business.items b WHERE b.active=a.active AND (b.id=5 OR b.id=15) GROUP BY b.active) AS n FROM business.items a ORDER BY a.id',
+                'SELECT a.id,(SELECT COUNT(DISTINCT b.label) FROM business.items b WHERE b.active=a.active GROUP BY b.active) AS n FROM business.items a ORDER BY a.id',
+                'SELECT a.id,(SELECT MIN(b.label) FROM business.items b WHERE b.active=a.active AND (b.id=5 OR b.id=15) GROUP BY b.active) AS n FROM business.items a ORDER BY a.id',
+                "SELECT a.id,(SELECT COALESCE(MIN(b.label),'empty') FROM business.items b WHERE b.active=a.active AND (b.id=5 OR b.id=15) GROUP BY b.active) AS n FROM business.items a ORDER BY a.id",
+                'SELECT a.id,(SELECT MAX(b.id) FROM business.items b WHERE b.active=a.active GROUP BY b.active) AS n FROM business.items a ORDER BY a.id',
+                'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id GROUP BY b.id HAVING b.id>=3) AS n FROM business.items a ORDER BY a.id',
+                'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id GROUP BY b.id HAVING COUNT(*)>1) AS n FROM business.items a ORDER BY a.id',
+                'SELECT a.id,(SELECT COUNT(b.label) FROM business.items b WHERE b.active=a.active AND (b.id=5 OR b.id=15) GROUP BY b.active HAVING COUNT(b.label)=0) AS n FROM business.items a ORDER BY a.id',
+                'SELECT a.id,(SELECT COUNT(b.label) FROM business.items b WHERE b.active=a.active AND (b.id=5 OR b.id=15) GROUP BY b.active HAVING COUNT(b.label)>0) AS n FROM business.items a ORDER BY a.id',
+                'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active AND b.label=a.label GROUP BY b.active) AS n FROM business.items a ORDER BY a.id',
+                'SELECT a.id,(SELECT b.id FROM business.items b WHERE b.id=a.id AND b.id<3 GROUP BY b.id) AS n FROM business.items a ORDER BY a.id',
+                'SELECT a.id,(SELECT CAST(1 AS BIGINT) FROM business.items b WHERE b.id=a.id AND b.id<3 GROUP BY b.id) AS n FROM business.items a ORDER BY a.id',
+                'SELECT a.id,EXISTS(SELECT MIN(b.label) FROM business.items b WHERE b.active=a.active AND (b.id=5 OR b.id=15) GROUP BY b.active),NOT EXISTS(SELECT COUNT(b.label) FROM business.items b WHERE b.active=a.active AND (b.id=5 OR b.id=15) GROUP BY b.active HAVING COUNT(b.label)>0) FROM business.items a ORDER BY a.id',
+                'SELECT a.id FROM business.items a WHERE EXISTS(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id GROUP BY b.id HAVING b.id>10) OR a.id<3 ORDER BY a.id',
+                'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id GROUP BY b.id) AS n FROM (SELECT id FROM business.items UNION ALL SELECT id FROM business.items) a ORDER BY a.id,n',
+                'SELECT SUM((SELECT COUNT(*) FROM business.items b WHERE b.id=a.id GROUP BY b.id)) FROM business.items a',
+            ])
+            source_rows=db.execute('SELECT id,label,active FROM read_parquet('+literal(typed)+') ORDER BY id').fetchall()
+            active_keys=[False,True,None];active_groups={key:[row for row in source_rows if row[2] is key] for key in active_keys}
+            # Independent row-domain oracle: a post-group correlation sees the
+            # group's key, including synthetic NULL for a missing rollup key.
+            oracle_overrides={}
+            post_sql='SELECT a.active,(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active) AS global_n,(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active GROUP BY b.active) AS grouped_n,EXISTS(SELECT MIN(b.label) FROM business.items b WHERE b.active=a.active GROUP BY b.active) AS e,COUNT(*) AS outer_n,GROUPING(a.active) AS group_mask FROM business.items a GROUP BY ROLLUP(a.active) ORDER BY group_mask,a.active NULLS LAST'
+            post_expected=[(key,len(active_groups[key]) if key is not None else 0,len(active_groups[key]) if key is not None else None,key is not None,len(active_groups[key]),0) for key in active_keys]+[(None,0,None,False,len(source_rows),1)]
+            oracle_overrides[post_sql]=(post_expected,['BOOLEAN','BIGINT','BIGINT','BOOLEAN','BIGINT','INTEGER'])
+            post_empty=post_sql.replace('GROUP BY ROLLUP(a.active)','WHERE a.id<0 GROUP BY ROLLUP(a.active)')
+            oracle_overrides[post_empty]=([(None,0,None,False,0,1)],['BOOLEAN','BIGINT','BIGINT','BOOLEAN','BIGINT','INTEGER'])
+            post_bool='SELECT a.active,(SELECT b.active FROM business.items b WHERE b.active=a.active GROUP BY b.active) AS value,GROUPING(a.active) AS group_mask FROM business.items a GROUP BY ROLLUP(a.active) ORDER BY group_mask,a.active NULLS LAST'
+            oracle_overrides[post_bool]=([(key,key,0) for key in active_keys]+[(None,None,1)],['BOOLEAN','BOOLEAN','INTEGER'])
+
+            post_zero='SELECT a.active,EXISTS(SELECT COUNT(b.label) FROM business.items b WHERE b.active=a.active AND (b.id=5 OR b.id=15) GROUP BY b.active) AS e,COUNT(*) AS n,GROUPING(a.active) AS group_mask FROM business.items a GROUP BY ROLLUP(a.active) ORDER BY group_mask,a.active NULLS LAST'
+            oracle_overrides[post_zero]=([(key,key is False,len(active_groups[key]),0) for key in active_keys]+[(None,False,len(source_rows),1)],['BOOLEAN','BOOLEAN','BIGINT','INTEGER'])
+            post_null="SELECT a.active,(SELECT COALESCE(MIN(b.label),'empty') FROM business.items b WHERE b.active=a.active AND (b.id=5 OR b.id=15) GROUP BY b.active) AS n FROM business.items a GROUP BY a.active ORDER BY a.active NULLS LAST"
+            oracle_overrides[post_null]=([(key,'empty' if key is False else None) for key in active_keys],['BOOLEAN','VARCHAR'])
+            post_having='SELECT a.active,COUNT(*) AS n FROM business.items a GROUP BY a.active HAVING EXISTS(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active GROUP BY b.active) ORDER BY a.active'
+            oracle_overrides[post_having]=([(key,len(active_groups[key])) for key in active_keys if key is not None],['BOOLEAN','BIGINT'])
+            input_sum='SELECT a.active,SUM((SELECT COUNT(*) FROM business.items b WHERE b.id=a.id GROUP BY b.id)) AS n FROM business.items a GROUP BY a.active ORDER BY a.active NULLS LAST'
+            oracle_overrides[input_sum]=([(key,len(active_groups[key])) for key in active_keys],['BOOLEAN','HUGEINT'])
+            input_where='SELECT a.active,COUNT(*) AS n,GROUPING(a.active) AS group_mask FROM business.items a WHERE (SELECT COUNT(b.label) FROM business.items b WHERE b.active=a.active AND (b.id=5 OR b.id=15) GROUP BY b.active)=0 GROUP BY ROLLUP(a.active) ORDER BY group_mask,a.active NULLS LAST'
+            oracle_overrides[input_where]=([(False,len(active_groups[False]),0),(None,len(active_groups[False]),1)],['BOOLEAN','BIGINT','INTEGER'])
+            post_two='SELECT a.active,a.label,(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active AND b.label=a.label GROUP BY b.active) AS n,COUNT(*) AS outer_n,GROUPING(a.active,a.label) AS group_mask FROM business.items a GROUP BY ROLLUP(a.active,a.label) ORDER BY group_mask,a.active NULLS LAST,a.label NULLS LAST'
+            full_groups=Counter((row[2],row[1]) for row in source_rows)
+            two_expected=[(active,label,n if active is not None and label is not None else None,n,0) for (active,label),n in full_groups.items()]+[(key,None,None,len(active_groups[key]),1) for key in active_keys]+[(None,None,None,len(source_rows),3)]
+            two_expected.sort(key=lambda row:(row[4],row[0] is None,row[0] or False,row[1] is None,row[1] or ''))
+            oracle_overrides[post_two]=(two_expected,['BOOLEAN','VARCHAR','BIGINT','BIGINT','INTEGER'])
+            correlated_queries.extend(oracle_overrides)
+            evidence=[]
             for sql in correlated_queries:
-                expected=db.execute(sql.replace('business.money','money')).fetchall();numeric=[str(d[1]) not in ('VARCHAR','DATE') for d in db.description];actual=query(sql)
-                expected=[tuple(None if v is None else Decimal(str(v)) if numeric[i] else str(v) for i,v in enumerate(row)) for row in expected]
-                observed=[tuple(None if v is None else Decimal(v) if numeric[i] else v for i,v in enumerate(row)) for row in actual]
-                assert observed==expected,(sql,actual,expected)
+                if sql in oracle_overrides:expected,types=oracle_overrides[sql]
+                else:
+                    expected=db.execute(sql.replace('business.money','money').replace('business.items','read_parquet('+literal(typed)+')')).fetchall();types=[str(d[1]) for d in db.description]
+                rows,errors,description,_=client.query(sql);assert not errors,(sql,errors)
+                def normalize(value,kind,wire=False):
+                    if value is None:return None
+                    if kind=='BOOLEAN':return value=='t' if wire else bool(value)
+                    if kind in ('VARCHAR','DATE'):return str(value)
+                    return Decimal(value) if wire else Decimal(str(value))
+                wanted=[tuple(normalize(value,types[i]) for i,value in enumerate(row)) for row in expected]
+                observed=[tuple(normalize(value,types[i],True) for i,value in enumerate(row)) for row in rows]
+                assert observed==wanted,(sql,rows,wanted)
+                oids=[];offset=2
+                for _ in range(struct.unpack_from('!H',description)[0]):
+                    offset=description.index(b'\0',offset)+1;_,_,oid,_,_,_=struct.unpack_from('!IhIhiH',description,offset);offset+=18;oids.append(oid)
+                if 'GROUP BY' in sql:
+                    mapping={'INTEGER':23,'BIGINT':20,'BOOLEAN':16,'VARCHAR':25,'DATE':1082,'DOUBLE':701,'HUGEINT':1700}
+                    assert oids==[1700 if kind.startswith('DECIMAL') else mapping[kind] for kind in types],(sql,oids,types)
+                evidence.append({'sql':sql,'rows':len(rows),'oids':oids})
+            pending=[]
+            for sql in [
+                'SELECT * FROM (SELECT CAST(v AS INTEGER) AS c,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.v GROUP BY b.id) AS n FROM (SELECT id/2 AS v FROM business.items) a GROUP BY v) q ORDER BY c,n',
+                'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active GROUP BY b.active,b.label) FROM business.items a',
+                'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id GROUP BY ROLLUP(b.id)) FROM business.items a',
+                'SELECT a.id,(SELECT SUM(b.id) FROM business.items b WHERE b.id=a.id GROUP BY b.id) FROM business.items a',
+                'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND MOD(b.id,0)=1 GROUP BY b.id) FROM business.items a',
+            ]:
+                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors);pending.append({'sql':sql,'reason':errors[0]['M']})
+            query('PREPARE grouped_correlation_parameter(integer) AS SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND b.id<$1 GROUP BY b.id HAVING COUNT(*)>0) AS n FROM business.items a ORDER BY a.id')
+            for limit in [0,3,30]:assert query('EXECUTE grouped_correlation_parameter('+str(limit)+')')==[[str(i),'1' if i<limit else None] for i in range(23)]
+            query('DEALLOCATE grouped_correlation_parameter')
             for number in (32,92):
                 path=ROOT/('scripts/tpcds/queries/q'+str(number)+'.sql')
                 assert hashlib.sha256(path.read_bytes()).hexdigest()==pin['query_sha256'][path.name]
                 sql=path.read_text();expected=db.execute(sql).fetchall();actual=query(sql)
                 assert expected==[(Decimal('90.00'),)] and [[Decimal(v) for v in row] for row in actual]==[list(row) for row in expected],(number,actual,expected)
             print('PASS correlated scalar/EXISTS: NULL, empty count/defaults, composite keys, OR/NOT, duplicate outer rows',root)
-            if args.case!='sql-continuation':return
+            if args.case!='sql-continuation':
+                shared_sql='WITH x AS MATERIALIZED (SELECT CAST(o.v AS INTEGER) AS id,(SELECT COUNT(*) FROM business.items b WHERE b.id=o.v GROUP BY b.id) AS n FROM (VALUES (0),(2),(30),(NULL)) o(v)) SELECT a.id,a.n,b.n FROM x a JOIN x b ON a.id IS NOT DISTINCT FROM b.id ORDER BY 1 NULLS LAST'
+                assert query(shared_sql)==[['0','1','1'],['2','1','1'],['30',None,None],[None,None,None]]
+                shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0];assert 'CSPARK_BOUND_PLAN 5' in shared,shared
+                shared_bound=root/'grouped-correlation.bound';shared_bound.write_text(shared)
+                run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
+                from test_bound_recovery import check_bound_recovery
+                recovery=check_bound_recovery(binary,root,shared_bound,typed,db,[(0,1,1),(2,1,1),(30,None,None),(None,None,None)],prefix='grouped-correlation-pg-recovery',kind='bound')
+                (root/'correlated-subquery-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'prepared_limits':[0,3,30],'recovery':recovery,'workers':[worker_endpoint,peer_endpoint],'grouped_empty':'scalar NULL, EXISTS false; actual COUNT zero remains a row'},indent=2)+'\n')
+                return
 
         if args.case in ('sql-continuation','scalar-subquery'):
             scalar_queries=[

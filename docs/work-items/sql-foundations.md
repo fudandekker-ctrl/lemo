@@ -261,3 +261,23 @@ JOIN namespace的输出Var继续由已有`normalize_numeric`调用PG `flatten_jo
 首轮CAST/JOIN新增形状1/1（88.37秒）后补USING共同类型重定型、非法分组及保存JOIN图恢复。最终`pg_cast_boundary/pg_adapter`2/2（91.36秒），日志`runs/sql-foundations/batch-g6-final-focused.log`；CAST专项67条结果/OID检查和嵌套FULL JOIN共享图三种停PG恢复，制品`runs/pg-resident-lc6dw7mf/cast-boundary-acceptance.json`。独立resident `--case join-using`通过49条SQL、标签/类型、NULL/重复/嵌套/参数、列权限和缓存撤权检查，见`runs/sql-foundations/batch-g6-join-using.log`及`runs/pg-resident-x5436uqw/`；`--case grouping-sets`亦通过NULL/小计、重复集、空总计、位序、HAVING、AVG、窗口、多Worker，见`batch-g6-grouping-sets.log`与`runs/pg-resident-lmvphj9g/`。
 
 构建无警告、Python语法、218文件模块边界、文档新增链接与diff检查通过；无测试注册、超时、故障强度或数据规模缩减。公共协议/执行器未改，不重复其core或全仓回归。仍仅macOS单机多进程验证；目标继续推进外层相关及分组子查询、其他子查询需求域、窗口帧、SRF/UDF等原范围。
+
+
+## F5：等值键固定的相关GROUP BY/HAVING
+
+原样`SELECT a.id,(SELECT COUNT(*) FROM business.money b WHERE b.id=a.id GROUP BY b.id) ...`在`decorrelate_scalar`被groupClause门禁挡住，最终报unsupported predicate SubPlan contract；原始拒绝见`runs/sql-foundations/batch-f5-grouped-before.log`。固定PG17.4 `nodeSubplan.c::ExecScanSubPlan`区分标量子查询零行NULL与全局聚合产生一行：不能只删除门禁后给空分组套用全局COUNT=0。
+
+本批在既有有界语义去关联中验证每个原分组键是严格相关等号固定的本地真实关系字段，按全部相关键形成右关系，保留HAVING。匹配外层键时至多一个分组；缺组标量直接返回有类型NULL，EXISTS用原恒TRUE存在字段，不用COUNT/MIN值判定存在。实际COUNT(label)=0、MIN(label)=NULL仍是一行，外层重复及严格NULL不匹配保持；无聚合、仅键/常量的GROUP BY同样可形成有界关系。现有全局COUNT/COUNT+1/COALESCE空输入默认值保持。
+
+新形状仅接受纯RHS的Count/Min/Max及安全比较、布尔、CASE/COALESCE等，整数扩宽受控；DISTINCT排序引用是元数据，实际参数仍递归检查。分组键/关联本地键来自真实关系RTE，内置等号保留；计算或非关联固定分组、ROLLUP/CUBE、派生右源、SUM/可失败函数等仍0A000，不能以提前计算无关分组的错误扩大支持。普通owned计划验证保持，无公共wire、Worker、PG core或Join策略选择变更。
+
+扩展既有correlated-subquery专项并注册`pg_correlated_subquery`，保留全部旧查询及原始TPC-DS Q32/Q92内容哈希。新增GROUP BY/HAVING的空/NULL/COUNT零值、MIN NULL与内外默认值区别、COUNT DISTINCT、组合关联键、组键子集、EXISTS/NOT、OR、外层重复、三组准备参数及输出OID检查。保存外层VALUES/右真实来源的共享图，停PG验证选中复用、Worker重启lineage重算和原预算，缺组输出必须持续NULL。初次COUNT DISTINCT安全检查未识别无表达式的SortGroupClause引用，已补元数据分类，未放宽任何可失败参数。
+
+
+组合审计额外复现：外层派生键分组时，直接把组后相关值放进内部JOIN会报42703而非实现其分组后语义（`runs/sql-foundations/batch-f5-outer-group-probe.log`）。本批补显式求值域上下文：SELECT/HAVING的分组后值，只有外层物理字段为完整关联键且属于分组键时才可证明组内恒定；使用已有MIN/BOOL_OR保留该常量，ROLLUP省略任一关联键时以GROUPING守卫恢复真正空输入/缺组值。MIN不是挑选不同关联值的近似；不能证明恒定的派生键保持0A000。WHERE和Aggref参数中的相关值仍逐输入行计算，避免错置为分组后聚合。
+
+同时补语义内部JOIN的namespace：内部LEFT保留原左FROM名字，隐藏新增右临时字段；用于拼接原逗号FROM的内部INNER保留两侧原名字，不套用普通SQL JOIN合并列的隐藏规则。加入独立Python分组域oracle覆盖外层普通分组/HAVING、WHERE、聚合参数、ROLLUP真实NULL与省略键、COUNT全局0/分组NULL、标量BOOL NULL与EXISTS false、双关联键和空总计；不以DuckDB相同重写实现作为此组后语义oracle。初步组后专项1/1（80.92秒）通过后，再加空输入和BOOL三值边界用于最终制品复验。
+
+最终制品聚焦`pg_correlated_subquery/pg_exists_subquery/pg_adapter`3/3（130.61秒），见`runs/sql-foundations/batch-f5-final-focused.log`。相关专项42条结果查询，新增分组形状逐列OID检查、5条明确待办边界、三组准备参数、原始Q32/Q92哈希/结果保持；行级有键分组共享图三种停PG恢复通过，制品`runs/pg-resident-1css3z_p/correlated-subquery-acceptance.json`。组后MIN/BOOL_OR与GROUPING守卫用九个独立Python oracle形状验证；不把行级恢复图的证据外推成全部组后组合故障矩阵。现有EXISTS专项和core adapter同制品通过。
+
+新CTest注册和六个模块/层级标签、生产resident debug隔离检查通过；构建无警告、Python语法、218文件模块边界、文档变更链接及diff检查通过。未改变已有测试时限、故障强度或数据规模。仅macOS单机多进程；最终全任务回归仍待整个目标制品收口，非一般Apply、派生相关键或可失败分组体的完成声明。

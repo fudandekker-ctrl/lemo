@@ -104,3 +104,6 @@ SQL单元格标量需求域：`pg_deferred_scalar`覆盖VALUES中的空/单/多�
 
 
 显式整数CAST的分组定型修改选择`pg_cast_boundary`与`pg_adapter`；改变JOIN局部namespace时另运行resident `--case join-using`；改变分组绑定/隐藏目标时，另运行resident `--case grouping-sets`覆盖既有多键NULL、重复集、空总计、HAVING/窗口，并选择受影响的`pg_values_subqueries`。CAST专项同时检查PG初始合并后的不同类型域、GROUPING位序、缺席键NULL、别名/ordinal、准备参数、普通GROUPING零值及停PG保存图恢复；不能以单域分组集绿灯证明初始合并的多域正确。
+
+
+`pg_correlated_subquery`注册既有相关标量/EXISTS专项与有键约束GROUP BY/HAVING扩展，含原始Q32/Q92不变哈希检查、空组与COUNT零值、NULL键、外层重复、结果类型、准备参数及三种停PG恢复。修改相关语义重写时同时选择`pg_adapter`及受影响的`pg_exists_subquery`；未证明多行或可失败体需检查明确拒绝，不能只验证匹配行。该入口是integration，不能据此宣称一般Apply或所有相关子查询完整。

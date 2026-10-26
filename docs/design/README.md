@@ -1222,6 +1222,12 @@ CASE/COALESCE条件位置引用可失败EXISTS子图仍明确拒绝：现有参�
 
 **本轮关联补齐（v14）：** 对单层、等值关联、无原有分组/HAVING/窗口/截断的全局聚合，converter 做有界等价去关联：提取关联键为分组键，生成 LEFT JOIN，并追加恒 TRUE 存在字段；缺组时用空输入聚合表达式替换（COUNT=0，COUNT+1=1，其他聚合 NULL，保留 COALESCE 等默认值），不以结果是否 NULL 判断是否缺组。重复外层行保留；NULL 键按原严格等号不匹配。等值关联 EXISTS 可转完整键去重关系与 LEFT JOIN 标记，支持 OR/NOT；其余可被 PG 合法拉起的 EXISTS/IN 保留初始计划，并将 Semi Join 转成 v14 LeftSemiJoin，右完整 Broadcast、左行域只输出一次。PARAM_SUBLINK 仅在对应 SubLink.testexpr 中准入；不能据此放行任意 PARAM_EXEC。规则位于 frontend 语义转换，不选择 Join 顺序、分布或成本策略；master 仍独立优化/规划。参照固定 Spark [RewriteCorrelatedScalarSubquery](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/subquery.scala) 的 LEFT JOIN 与存在标记/空聚合契约，非一般去关联等价物。多层/非等值标量、标量分组多行、一般SubPlan仍拒绝，非关联IN/NOT IN沿下述v15契约。
 
+<a id="correlated-grouped-rows"></a>
+**有键约束的相关GROUP BY/HAVING：** RHS每个分组键必须是严格相关等号固定的本地真实关系字段；右侧保留全部相关键分组，因此对每个外层键元组至多一行。复用上述分组关系/LEFT JOIN/恒TRUE存在字段，不引入一般Apply或选择物理Join策略。原显式分组可能因空输入或HAVING没有行：标量返回有类型NULL、EXISTS为false，不能套用全局COUNT空输入的0/COALESCE默认值。真实分组的COUNT=0或MIN=NULL仍由存在字段识别为一行；NULL关联键保持严格等号不匹配，重复外层行保留。 外层SELECT/HAVING也有分组时，仅在全部关联外层键为真实关系字段且属于外层分组键的证明下，使用已有MIN/BOOL_OR保存组内恒定的相关结果；外层ROLLUP省略关联键时，用GROUPING位守卫返回对应空输入/缺组结果，不能对该汇总组随意选择一个原始行的关联值。WHERE与聚合参数中的子查询保持分组前逐行域。派生外层键尚未具备相同定型证明时继续拒绝。语义生成的内部LEFT JOIN不形成用户命名空间，其右侧临时字段不能隐藏原FROM列名。
+
+新形状仅接现有可证明无可失败标量的纯RHS：Count/Min/Max、受控比较/布尔/条件/COALESCE及安全整数扩宽等；所有普通owned类型/函数/关系检查仍执行。提前对无关分组计算SUM、缩窄转换或算术错误可能改变标量需求域，当前不因此开放。派生右源、计算分组键、未被相关键固定的分组、多集合和一般相关/多层形状仍显式拒绝，继续按缺口清单补齐。实际SQL、类型与保存恢复见[交付证据](../work-items/sql-foundations.md)。
+
+
 **非关联 IN/NOT IN（v15）：** 未被 PG 拉起为 Semi 的单列等号 ANY SubPlan 转为 LeftMarkJoin，公共输出保留左侧前缀并追加可空 BOOLEAN；右侧完整 Broadcast，原生 MARK 保留 true/false/UNKNOWN。NOT 在标记结果上求值，不能用普通 Anti 替代含 NULL 的 NOT IN。空右侧使 IN=false/NOT IN=true，包括左值 NULL；重复右值不放大左袋。SubPlan.paramIds 仅在对应 testexpr 范围映射为右列，普通内部参数仍不能任意准入。当前 IN 操作数限来自一个消费子节点，跨两侧组合表达式及关联 ANY SubPlan 明确拒绝；不引入一般 Apply 或共享计算。子计划 root 与最外层 root 区分，子查询 LIMIT 不得消费外层排序要求。
 
 3. **类型与函数。** Q58 暴露 DECIMAL(38,2)/(38,3) 比较共同精度39的问题；现按固定 DuckDB comparison binder 保留最大scale并将宽度封顶38，显式有检查CAST，不转DOUBLE、不改来源类型，真实极值装不下仍报错。普通UNION要求精确共同表示的拒绝边界不变。 固定 TPC-DS 来源列只含 BIGINT/VARCHAR/INTEGER/DATE 和 DECIMAL(5,2)/(7,2)/(15,2)，现有 source mapping 全部接受；原始来源类型不能为绕过门禁变成 DOUBLE/TEXT。现有 SUM/COUNT/MIN/MAX/AVG/STDDEV_SAMP、ROUND/ABS/COALESCE/CASE、文本拼接/截取等应先跨组合验证。首门禁没有普通函数/类型错误并不证明被遮住的表达式已支持。PG_CATALOG 绑定函数经明确白名单翻译为自有语义，通用 UDF 的注册、版本、任务分发与失败隔离是另一契约；当前原始 99 条没有用户自定义函数需求，不以实现任意 UDF loader 为该组验收条件。
