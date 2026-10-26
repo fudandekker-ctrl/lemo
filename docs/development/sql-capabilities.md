@@ -2,7 +2,7 @@
 
 当前已启动新的 SQL 基础能力补齐任务，基线 main `2197639`，范围与状态见[持续缺口清单](sql-foundations.md)。下述 TPC-DS 收尾是前一任务的历史证据，不限制本任务继续实现。
 
-当前Hash/Range分布策略见[分布补齐](../work-items/shuffle-distribution.md)，LocalPlan最高v56、Task v5、ExecutionPlan v12；验收按制品区分。
+当前Hash/Range分布策略见[分布补齐](../work-items/shuffle-distribution.md)，LocalPlan最高v57、Task v5、ExecutionPlan v12；验收按制品区分。
 
 本轮已按用户要求结束：**原始TPC-DS 99/99分批累计正确**，证据来自7份报告、5个binary版本，不是最终制品一次完整回归，也不代表默认20秒99/99。累计核对保留原始SQL摘要、同一数据manifest及精确比较标准，见[逐条审计](../../runs/sql-capabilities-cumulative-closeout/correctness-audit.json)。用户最新指示覆盖此前收尾必须再跑完整99的约定：确认全部正确后立即结束，不再加功能、性能优化或额外完整回归。最后功能为v37回归均值；最终影响范围12/12通过（156.67秒）。剩余性能、通用UDF/新类型等矩阵开放项留给后续专项，不作为本轮继续扩展的理由。
 
@@ -67,7 +67,8 @@
 | Python UDF | expressions/PythonUDF.scala；Spark SQL execution/python/ | 未实现 | 进程、数据交换、环境与生命周期影响须先核对设计职责 |
 | 共享计算/物化 CTE | optimizer/InlineCTE.scala、ReplaceCTERefWithRepartition.scala；Spark SQL execution/ReuseExchangeAndSubquery.scala | 用户已解除暂缓，授权两步实现；第一步确定性多引用内联已实现并有专项证据，第二步已贯通显式MATERIALIZED不可变SELECT→v5共享根→Dataset/RDD/Stage与恢复；默认多引用仍安全内联，通用自动子计划复用未完成 | [授权方案](../design/README.md#cte-two-step-authorized)；[SQL贯通证据](../work-items/architecture-evolution.md#cte-materialized-sql)：24条SQL及停PG后的三种保存DAG恢复，该切片原始20条当时13正确/4超时/3空关系门禁；后续v35及v37收尾已补齐其累计正确证据，见[收尾记录](../work-items/architecture-evolution.md#regression-means-v37) |
 | 无时区DATE↔TIMESTAMP（v53） | PG17.4 date.c；DuckDB1.4.3原生CAST | 日期补零时刻、时间戳取日期，NULL/微秒与范围检查；VALUES/CASE/COALESCE/集合公共类型贯通；时区转换仍未开放 | [契约](../design/README.md#temporal-casts-v53)及[本轮证据](../work-items/sql-foundations.md) |
-| VALUES/常量关系（v52） | LocalRelation.scala；DuckDB LogicalExpressionGet | 零输入多行表达式袋、完整列定型、Single分区；独立VALUES/派生/JOIN/CTE/集合/窗口、混合来源常量Result及停PG恢复；单元格内部子查询参数、LATERAL仍缺失 | [契约](../design/README.md#literal-relation-v52)与[证据](../work-items/sql-foundations.md)；按实际表达式/类型范围，不代表所有SQL组合已完成 |
+| VALUES输入/子查询单元格（v57） | 既有Scalar/Exists/Mark关系；原生CrossProduct/Projection | 零或一个完整输入，M×N行模板展开；安全MAX/MIN/COUNT、EXISTS、IN/ALL、空集/NULL、类型与缓存权限；可失败生产者/单元格仍门禁 | [契约](../design/README.md#input-values-v57)与[本轮证据](../work-items/sql-foundations.md)，LATERAL和完整需求域继续实施 |
+| VALUES/常量关系（v52） | LocalRelation.scala；DuckDB LogicalExpressionGet | 零输入多行表达式袋、完整列定型、Single分区；独立VALUES/派生/JOIN/CTE/集合/窗口、混合来源常量Result及停PG恢复；v57已接安全单元格子查询参数；可失败生产者/单元格及LATERAL仍缺失 | [契约](../design/README.md#literal-relation-v52)与[证据](../work-items/sql-foundations.md)；按实际表达式/类型范围，不代表所有SQL组合已完成 |
 | 空关系/零来源图（v35） | plans/logical/LocalRelation.scala、optimizer/PropagateEmptyRelation.scala；PG Result恒假qual；DuckDB LogicalEmptyResult | 有类型零行叶、v35零端口/Task零输入、单分区与原DAG恢复；全局聚合初值保持；literal/VALUES见v52，完整空传播优化未实现 | [契约](../design/README.md#empty-relation-v35)；[验收](../work-items/architecture-evolution.md#empty-relation-v35)，Q4/Q11/Q74门禁已推进，默认与延长结果分开 |
 
 ## 批次顺序与闭环要求

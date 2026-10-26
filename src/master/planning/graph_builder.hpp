@@ -58,6 +58,7 @@ public:
     uint32_t unary(uint32_t parent,LocalPlanNode node,std::optional<DatasetInput> dependency={}) {
         const auto schema=dataset(parent).schema;
         LocalPlan plan;plan.inputs={{0,schema}};
+        if(node.kind==LocalNodeKind::Values)plan.version=57;
         if(node.kind==LocalNodeKind::Sort || node.kind==LocalNodeKind::Limit)plan.version=2;
         for(const auto &a:node.aggregates)if(a.distinct || a.kind==LocalAggregateKind::StddevSamp)plan.version=3;
         if(node.kind==LocalNodeKind::NestedLoopJoin || std::any_of(node.aggregates.begin(),node.aggregates.end(),[](const auto &a){return a.kind==LocalAggregateKind::Average;}))plan.version=4;

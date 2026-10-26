@@ -79,6 +79,19 @@ int main() {
             plan.version=56;plan.inputs[0].schema[0].type={TypeKind::Decimal,38,2};plan.nodes[0].schema=plan.inputs[0].schema;plan.nodes[1].schema[0]=plan.inputs[0].schema[0];plan.nodes[1].sort_keys[0].expression=column(0,plan.inputs[0].schema[0]);
             rejected=false;try{encode_local_plan(plan);}catch(const std::exception &){rejected=true;}require(rejected,"exact RANGE admitted floating offset");
         }
+        {
+            Schema schema{{1,"v",{},true}};LocalPlan plan;plan.version=57;plan.inputs={{0,schema}};
+            LocalPlanNode input;input.schema=schema;
+            LocalPlanNode values;values.id=1;values.kind=LocalNodeKind::Values;values.children={0};values.schema={{2,"cell",{},true}};values.expressions={column(0,schema[0]),integer_expression(7)};
+            plan.nodes={input,values};plan.outputs={{0,1,true}};const auto wire=encode_local_plan(plan);
+            require(encode_local_plan(decode_local_plan(wire))==wire,"input VALUES roundtrip");
+            for(unsigned fault=0;fault<4;++fault){auto bad=plan;
+                if(fault==0)bad.version=56;else if(fault==1)bad.nodes[1].children.push_back(0);
+                else if(fault==2)bad.nodes[1].expressions[0]=column(1,schema[0]);
+                else bad.nodes[1].schema[0].nullable=false;
+                bool rejected=false;try{encode_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"invalid input VALUES admitted");
+            }
+        }
         for(auto kind:{LocalValueWindowKind::First,LocalValueWindowKind::Last,LocalValueWindowKind::Nth}){
             LocalPlan plan;plan.version=49;Schema schema{{1,"v",{},true},{2,"n",{TypeKind::Integer},true}};plan.inputs={{0,schema}};
             LocalPlanNode input;input.id=1;input.schema=schema;

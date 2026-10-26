@@ -173,3 +173,15 @@ Worker新增6000行、前缀2个NULL、完整总数6000、后续MOD错误被忽�
 最终pg_floating_range/pg_range_offsets/pg_adapter 3/3（66.20秒）：浮点53条结果查询，独立按PG in_range逐候选比较，REAL先作float32取整；覆盖升降序、PRECEDING/FOLLOWING同侧/跨侧、4种EXCLUDE、NULL/NaN/±Infinity、有限溢出、参数0/小数、NaN/负/NULL错误与空输入、NULL键不比较NaN偏移、取值函数和相等边界回归。整数/DECIMAL原专项31条及v55共享恢复回查通过；浮点实际共享v5/v56计划停PG后同样通过已有输出、Worker重启lineage和预算耗尽3种恢复，保存DAG不变。
 
 最终浮点制品`runs/pg-resident-t_f2pe4b/floating-range-acceptance.json`、`floating-range.bound`、`shared-floating-range.bound`；整数回查`runs/pg-resident-2gv36_x8/range-offsets-acceptance.json`。日志`runs/sql-foundations/batch-c3-floating-range-{build,tests,worker,accepted}.log`。构建、218文件模块边界、Python语法、增量文档本地链接和diff检查通过；未做全仓回归。日期时间INTERVAL偏移、一般消费者求值域及子查询/扩展实施继续，目标尚未完成。
+
+## E3：VALUES安全子查询单元格与完整输入行展开 v57
+
+PG ValuesScan的单元格PARAM_EXEC保留owner Plan，C++类型从实际Scalar/Exists/Mark生产者推导，未使用列及NUMERIC精度也保留；复用已有参数连接与标量/Mark关系。前端仅接可证明至多一行、无标量多行失败和已有表达式错误的生产者及安全单元格，覆盖MIN/MAX/COUNT、EXISTS、IN/ALL等；SUM等未证明的状态、多行标量及MOD等可失败单元格仍0A000，后续补完整需求域。这是普通能力批次，未把剩余门禁当作架构阻塞或整个VALUES目标完成。
+
+最初按行序号展开公开CASE，小查询25条通过，但2500行触发既有PG plan-handle 512KiB限制（`batch-e3-values-parameters-accepted.log`）；没有放宽限制。改用v57 Values的0或1个完整输入，公开行优先矩阵直接引用参数字段，保留原10000单元格预算，master沿完整Gather/Single，零输入v52保持。输入M行、模板N行产生M×N行，空输入零行；旧版本拒绝新arity。Worker最终绑定为原生CrossProduct（输入×私有模板索引）及类型化平衡CASE投影，私有展开不进入保存计划；因为固定DuckDB foldable ExpressionGet会丢掉child基数，直接附child会错误处理全常量模板。新增常量12000行/空输入检查实证该问题（`batch-e3-values-parameters-worker-final.log`），修正后通过，不靠假来源或SQL执行。
+
+最终SQL专项30条，含原始MAX复现、COUNT/MIN/MAX、空/NULL、内部LIMIT1、EXISTS/IN/ALL、CASE/COALESCE、嵌套标量、JOIN/CTE/集合/聚合/窗口、外层过滤/LIMIT、未使用列及参数绑定；验证OID与typmod（NUMERIC(18,2)为1179654）、2500行跨chunk结果、缓存SELECT撤权42501。2500行保存bound为98143字节，低于未变的512KiB；真实一来源共享v5/v57 bound停止PG后，通过已有输出、Worker重启lineage和预算耗尽3种恢复，原DAG不变。制品`runs/pg-resident-0hx_oap8/values-subqueries-acceptance.json`、`large-values-subqueries.bound`、`shared-values-subqueries.bound`；这些为最终Native投影后的交付制品，对应`batch-e3-values-parameters-delivery.log`。
+
+protocol验证v57有输入保存读取及v56/双输入/非法引用/nullable拒绝。Worker6000行展开12000行，混合列/常量与全常量模板、NULL/重复/空输入比袋；master请求7分区、3个文件输入（含重复文件）的完整Gather、列引用与全常量、空/非空四种组合，公共bound/执行计划保存读取、真实Worker结果双向EXCEPT ALL通过。最终worker_local_plan/pg_values_subqueries/typed_execution 3/3（132.30秒：8.03/38.19/86.03秒），随后补足master全常量组合的typed_execution 1/1（85.30秒）。legacy pg_literal_values与pg_adapter的51.23/0.33秒证据复用自`batch-e3-values-parameters-final.log`，其零输入执行路径未再变更；local_plan 0.55秒复用自core批次。没有重复全仓回归。
+
+Worker旧网络夹具曾在成功状态后把合法close_query=draining当失败（core日志），现按既有接口在原截止时间内轮询直至closed；不是放宽结果/关闭断言，也不是bootstrap失败。日志统一为`runs/sql-foundations/batch-e3-values-parameters-{build,tests,accepted,v57,core,final,delivery,master-final}.log`。最终构建、218文件模块边界、Python语法、增量文档本地链接和diff检查通过，未推送。

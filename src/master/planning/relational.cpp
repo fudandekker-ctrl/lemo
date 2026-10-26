@@ -149,6 +149,7 @@ RelationalDecision select_relational_implementation(const BoundGraphView &view, 
     } else if(node.kind==LocalNodeKind::Empty || node.kind==LocalNodeKind::Values) {
         decision.implementation=RelationalImplementation::Partition;decision.output.partitioning=OutputPartitioning::Single;
         decision.reason="typed literal relation; no source dependency and one logical partition";
+        if(!inputs.empty()){if(!single(inputs[0]))decision.inputs[0].distribution=DataDistribution::Gather;decision.reason="typed VALUES row expressions over the complete input domain";}
     } else if(node.kind==LocalNodeKind::ScalarSubquery){
         decision.implementation=RelationalImplementation::CompleteAggregate;
         decision.inputs={{DataDistribution::Gather,0}};decision.output.partitioning=OutputPartitioning::Single;

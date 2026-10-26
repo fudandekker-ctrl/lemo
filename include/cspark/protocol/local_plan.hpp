@@ -104,6 +104,7 @@ struct LocalOutputPort {
     bool required = true;
 };
 struct LocalPlan {
+    // v57 permits one complete input for VALUES row expressions.
     // v56 adds FLOAT/DOUBLE RANGE offsets with the v55 layout.
     // v55 adds typed exact numeric RANGE frame boundaries.
     // v54 adds partition-initialized, demand-evaluated NTILE in window_values.

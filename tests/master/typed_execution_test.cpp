@@ -238,6 +238,26 @@ int main() {
             require(db.query("WITH actual AS MATERIALIZED ("+actual+"),expected AS MATERIALIZED ("+expected+") (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"VALUES master composition/NULL/duplicate mismatch");
         }
 
+        for(bool empty_input:{false,true})for(bool constants:{false,true}){
+            const Schema schema{{1,"k",{},true},{2,"v",{},true}};const auto empty=root/"input-values-empty.parquet";
+            if(empty_input && !fs::exists(empty))db.query("COPY (SELECT * FROM read_parquet("+sql_string(a.string())+") WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
+            BoundPlan bound;bound.format_version=4;bound.graph=BoundOperatorGraph{};auto &g=*bound.graph;g.sources={{1,"values_source","s",TableDefinition({},schema)}};g.operators.version=57;g.operators.inputs={{1,schema}};
+            LocalPlanNode input;input.id=1;input.input_port=1;input.schema=schema;
+            LocalPlanNode values;values.id=2;values.kind=LocalNodeKind::Values;values.children={1};values.schema={{31,"cell",{},true}};values.expressions={column(0,schema[1]),integer_expression(7)};
+            if(constants)values.expressions={integer_expression(7),integer_expression(8)};
+            g.operators.nodes={input,values};g.operators.outputs={{0,2,true}};
+            const auto restored=decode_bound_plan(encode_bound_plan(bound));const std::vector<fs::path> files=empty_input?std::vector<fs::path>{empty}:std::vector<fs::path>{a,b,a};
+            ScanPlanningOptions scan;scan.max_partition_bytes=1;const auto compiled=compile_bound_graph(restored,{{"values_source",TableDefinition(files,schema)}},7,JoinStrategy::Auto,scan);
+            bool found=false;for(const auto &stage:compiled.plan.stages)if(stage.local_plan)for(const auto &node:stage.local_plan->nodes)if(node.kind==LocalNodeKind::Values && !node.children.empty()){
+                found=true;require(stage.tasks.size()==1 && stage.local_plan->version>=57,"input VALUES missing complete input/version");}
+            require(found,"input VALUES absent from physical plan");auto persisted=decode_plan(encode_plan(compiled.plan,"input-values"),"input-values");
+            NetworkCoordinator coordinator(root/(std::string("input-values-")+(empty_input?"empty-":"")+(constants?"constant-job":"column-job")),{server.endpoint()});const auto result=coordinator.execute(persisted);
+            std::string source="SELECT v FROM read_parquet("+sql_string(files[0].string())+")";for(size_t i=1;i<files.size();++i)source+=" UNION ALL SELECT v FROM read_parquet("+sql_string(files[i].string())+")";
+            const auto expected="WITH source AS MATERIALIZED ("+source+") "+(constants?"SELECT 7::BIGINT FROM source UNION ALL SELECT 8::BIGINT FROM source":"SELECT v FROM source UNION ALL SELECT 7::BIGINT FROM source");
+            const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+            require(db.query("WITH actual AS MATERIALIZED ("+actual+"),expected AS MATERIALIZED ("+expected+") (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"input VALUES master Gather/bag/empty mismatch");
+        }
+
         for(auto key_type:{TypeKind::Uuid,TypeKind::Blob,TypeKind::Timestamp,TypeKind::Time,TypeKind::TimestampTz,TypeKind::TinyInt,TypeKind::UTinyInt,TypeKind::USmallInt,TypeKind::UInteger,TypeKind::UBigInt}){
             const auto label=type_sql({key_type});
             const auto ua=root/(label+"-a.parquet"),ub=root/(label+"-b.parquet"),ur=root/(label+"-r.parquet");

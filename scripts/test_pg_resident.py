@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -615,6 +615,88 @@ def main():
             (root/'uuid-acceptance.json').write_text(json.dumps({'queries':evidence,'binary_parameters':values,'oid':2950,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS UUID source/literals/NULL/comparison/group/Join/sort, native binary parameters/results and Describe',flush=True)
             return
+        if args.case=='values-subqueries':
+            evidence=[]
+            def check(sql,expected=None,expected_oids=None):
+                rows,errors,desc,_=client.query(sql);assert not errors,(sql,errors)
+                if expected is None:
+                    result=db.execute(sql.replace('business.items','read_parquet('+literal(typed)+')'));description=result.description;expected=result.fetchall()
+                    mapping={'INTEGER':23,'BIGINT':20,'BOOLEAN':16,'DATE':1082,'VARCHAR':25}
+                    expected_oids=[1700 if str(field[1]).startswith('DECIMAL') else mapping[str(field[1])] for field in description]
+                offset=2;oids=[];typmods=[]
+                for _ in range(struct.unpack('!H',desc[:2])[0]):
+                    offset=desc.index(b'\0',offset)+1
+                    _,_,oid,_,typmod,_=struct.unpack('!IhIhiH',desc[offset:offset+18]);offset+=18;oids.append(oid);typmods.append(typmod)
+                assert expected_oids is not None and oids==expected_oids,(sql,oids,expected_oids)
+                wanted=[[None if v is None else 't' if v is True else 'f' if v is False else str(v) for v in row] for row in expected]
+                assert len(rows)==len(wanted),(sql,rows,wanted)
+                for actual,reference in zip(rows,wanted):
+                    for value,want in zip(actual,reference):
+                        if value==want:continue
+                        assert value is not None and want is not None,(sql,actual,reference)
+                        assert Decimal(value)==Decimal(want),(sql,actual,reference)
+                evidence.append({'sql':sql,'rows':len(rows),'oids':oids,'typmods':typmods})
+            requests=[
+                'VALUES ((SELECT MAX(id) FROM business.items)),(NULL) ORDER BY 1 NULLS LAST',
+                'VALUES ((SELECT MAX(id) FROM business.items)),((SELECT MIN(id) FROM business.items)),(NULL),(22) ORDER BY 1 NULLS LAST',
+                'VALUES ((SELECT MAX(id) FROM business.items WHERE id<0)),((SELECT COUNT(*) FROM business.items WHERE id<0)),(NULL) ORDER BY 1 NULLS LAST',
+                'VALUES ((SELECT id FROM business.items ORDER BY id DESC LIMIT 1)),(NULL) ORDER BY 1 NULLS LAST',
+                'VALUES ((SELECT id FROM business.items WHERE id<0 LIMIT 1)),(NULL) ORDER BY 1 NULLS LAST',
+                'VALUES ((SELECT 7)),(NULL) ORDER BY 1 NULLS LAST',
+                'SELECT v FROM (VALUES ((SELECT MAX(id) FROM business.items)),(NULL),(22)) t(v) WHERE v IS NOT NULL ORDER BY v',
+                'SELECT a.id,v.k FROM business.items a JOIN (VALUES ((SELECT MAX(id) FROM business.items)),((SELECT MIN(id) FROM business.items)),(NULL)) v(k) ON a.id=v.k ORDER BY a.id',
+                'WITH x AS (VALUES ((SELECT MAX(id) FROM business.items)),(NULL),(22)) SELECT * FROM x ORDER BY 1 NULLS LAST',
+                'SELECT v,COUNT(*) FROM (VALUES ((SELECT MAX(id) FROM business.items)),(NULL),(22)) t(v) GROUP BY v HAVING COUNT(*)>0 ORDER BY v NULLS LAST',
+                '(VALUES ((SELECT MAX(id) FROM business.items)),(NULL)) UNION (VALUES (22),(NULL)) ORDER BY 1 NULLS LAST',
+                'VALUES ((SELECT MAX(id)::NUMERIC(18,2) FROM business.items)),(NULL::NUMERIC(18,2)) ORDER BY 1 NULLS LAST',
+                'VALUES ((SELECT MAX(day) FROM business.items)),(NULL::DATE) ORDER BY 1 NULLS LAST',
+                'VALUES ((SELECT MAX(label) FROM business.items)),(NULL::TEXT) ORDER BY 1 NULLS LAST',
+                'VALUES (EXISTS(SELECT 1 FROM business.items)),(EXISTS(SELECT 1 FROM business.items WHERE id<0)),(NULL) ORDER BY 1 NULLS LAST',
+                'VALUES (1 IN(SELECT id FROM business.items)),(NULL) ORDER BY 1 NULLS LAST',
+                'VALUES (1>ALL(SELECT id FROM business.items)),(NULL) ORDER BY 1 NULLS LAST',
+                'VALUES (COALESCE((SELECT MAX(id) FROM business.items WHERE id<0),7)),(NULL) ORDER BY 1 NULLS LAST',
+                'VALUES ((SELECT (SELECT MAX(id) FROM business.items))),(NULL) ORDER BY 1 NULLS LAST',
+                'SELECT v,ROW_NUMBER() OVER(ORDER BY v NULLS LAST) FROM (VALUES ((SELECT MAX(id) FROM business.items)),(NULL),(22)) t(v) ORDER BY 1 NULLS LAST,2',
+            ]
+            requests.extend([
+                'SELECT b FROM (VALUES ((SELECT MAX(label) FROM business.items),1),(NULL,2)) t(a,b) ORDER BY b',
+                'SELECT b FROM (VALUES ((SELECT MAX(id)::NUMERIC(18,2) FROM business.items),1),(NULL::NUMERIC(18,2),2)) t(a,b) ORDER BY b',
+            ])
+            for sql in requests:check(sql)
+            check('VALUES ((SELECT MAX(id) FROM business.items)),(NULL) LIMIT 1',[(22,)],expected_oids=[23])
+            check('VALUES (CASE WHEN (SELECT COUNT(*) FROM business.items)>0 THEN (SELECT MAX(id) FROM business.items) ELSE 7 END),(NULL) LIMIT 1',[(22,)],expected_oids=[23])
+            query('PREPARE values_subquery_parameter(integer) AS VALUES ((SELECT MAX(id) FROM business.items WHERE id<$1)),(NULL) ORDER BY 1 NULLS LAST')
+            for value in [0,3,23]:check('EXECUTE values_subquery_parameter('+str(value)+')',[(value-1 if value else None,),(None,)],expected_oids=[23])
+            query('DEALLOCATE values_subquery_parameter')
+            pending=[]
+            for sql in [
+                'VALUES ((SELECT id FROM business.items)),(NULL)',
+                'VALUES ((SELECT SUM(amount) FROM business.items)),(NULL)',
+                'VALUES (MOD((SELECT MAX(id) FROM business.items),0)),(NULL)',
+            ]:
+                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
+                pending.append({'sql':sql,'reason':errors[0]['M']})
+            large='VALUES ((SELECT MAX(id) FROM business.items)),'+','.join('('+('NULL' if i%11==0 else str(i%17))+')' for i in range(2499))+' ORDER BY 1 NULLS LAST'
+            check(large)
+            large_wire=query('SELECT pg_catalog.cspark_compile('+literal(large)+')')[0][0]
+            assert len(large_wire.encode())<=512*1024 and 'CSPARK_LOCAL_PLAN 57' in large_wire,len(large_wire)
+            (root/'large-values-subqueries.bound').write_text(large_wire)
+            query('CREATE ROLE cspark_reader');query('GRANT USAGE ON SCHEMA business TO cspark_reader');query('GRANT SELECT ON business.items TO cspark_reader')
+            query('SET ROLE cspark_reader');query('PREPARE reader_values AS VALUES ((SELECT MAX(id) FROM business.items)),(NULL) ORDER BY 1 NULLS LAST');check('EXECUTE reader_values',[(22,),(None,)],expected_oids=[23]);query('RESET ROLE')
+            query('REVOKE SELECT ON business.items FROM cspark_reader');query('SET ROLE cspark_reader')
+            rows,errors,_,_=client.query('EXECUTE reader_values');assert not rows and errors and errors[0]['C']=='42501',(rows,errors)
+            query('RESET ROLE');query('DEALLOCATE reader_values')
+            shared_sql='WITH x(v) AS MATERIALIZED (VALUES ((SELECT MAX(id) FROM business.items)),(NULL),(22)) SELECT a.v,b.v FROM x a JOIN x b ON a.v=b.v ORDER BY 1,2'
+            check(shared_sql)
+            shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
+            assert 'CSPARK_BOUND_PLAN 5' in shared and 'CSPARK_LOCAL_PLAN 57' in shared,shared
+            shared_bound=root/'shared-values-subqueries.bound';shared_bound.write_text(shared)
+            run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
+            from test_bound_recovery import check_bound_recovery
+            recovery=check_bound_recovery(binary,root,shared_bound,typed,db,[(22,22)]*4,prefix='values-subqueries-pg-recovery',kind='bound')
+            (root/'values-subqueries-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'recovery':recovery,'cached_relation_acl_revocation':True,'large_bound_bytes':len(large_wire.encode()),'workers':[worker_endpoint,peer_endpoint],'semantics':'existing scalar/mark producers plus complete-input VALUES; unsafe producer/cardinality/cell evaluation remains explicit gate'},indent=2)+'\n')
+            print('PASS parameterized VALUES '+str(len(evidence))+' SQL queries',flush=True)
+            return
         if args.case=='floating-range':
             import math
             evidence=[]
@@ -980,7 +1062,7 @@ def main():
             for request,code in [('VALUES (1,2),(1)','42601'),("VALUES ('invalid'::integer)",'22P02'),('VALUES (-32768::smallint)','22003'),("VALUES (1),(DATE '2000-01-01')",'42804')]:
                 rows,errors,_,_=client.query(request);assert errors and errors[0]['C']==code,(request,rows,errors)
             limitations=[]
-            for request in ['SELECT x.v FROM business.items a CROSS JOIN LATERAL (VALUES (a.id)) x(v)','VALUES ((SELECT MAX(id) FROM business.items)),(NULL)']:
+            for request in ['SELECT x.v FROM business.items a CROSS JOIN LATERAL (VALUES (a.id)) x(v)']:
                 rows,errors,_,_=client.query(request);assert errors and errors[0]['C']=='0A000',(request,rows,errors)
                 limitations.append({'sql':request,'reason':errors[0]['M']})
             query('CREATE ROLE cspark_reader');query('SET ROLE cspark_reader');assert query('VALUES (7),(NULL) ORDER BY 1 NULLS LAST')==[['7'],[None]];query('RESET ROLE')

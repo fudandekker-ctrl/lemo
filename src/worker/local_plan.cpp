@@ -570,8 +570,29 @@ private:
                 for(size_t column=0;column<node.schema.size();++column)row.push_back(expression(node.expressions[at+column],children));
                 rows.push_back(std::move(row));
             }
-            auto values=d::make_uniq<d::LogicalExpressionGet>(binder_->GenerateTableIndex(),std::move(types),std::move(rows));
-            values->children.push_back(d::make_uniq<d::LogicalDummyScan>(binder_->GenerateTableIndex()));root=std::move(values);
+            if(children.empty()){
+                auto values=d::make_uniq<d::LogicalExpressionGet>(binder_->GenerateTableIndex(),std::move(types),std::move(rows));
+                values->children.push_back(d::make_uniq<d::LogicalDummyScan>(binder_->GenerateTableIndex()));root=std::move(values);
+            }else {
+                // A foldable ExpressionGet ignores its child cardinality in
+                // DuckDB 1.4.3. Keep the input dependency as a real product;
+                // CASE is task-private and does not inflate the saved wire.
+                const auto index=binder_->GenerateTableIndex();d::vector<d::vector<d::unique_ptr<d::Expression>>> indices;
+                for(size_t row=0;row<rows.size();++row){d::vector<d::unique_ptr<d::Expression>> value;value.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(row)));indices.push_back(std::move(value));}
+                auto templates=d::make_uniq<d::LogicalExpressionGet>(index,d::vector<d::LogicalType>{d::LogicalType::BIGINT},std::move(indices));
+                templates->children.push_back(d::make_uniq<d::LogicalDummyScan>(binder_->GenerateTableIndex()));
+                auto product=d::LogicalCrossProduct::Create(std::move(children[0].root),std::move(templates));
+                d::vector<d::unique_ptr<d::Expression>> output;
+                for(size_t column=0;column<types.size();++column){
+                    std::function<d::unique_ptr<d::Expression>(size_t,size_t)> select=[&](size_t begin,size_t end)->d::unique_ptr<d::Expression>{
+                        if(end-begin==1)return std::move(rows[begin][column]);const auto middle=begin+(end-begin)/2;
+                        auto condition=d::make_uniq<d::BoundComparisonExpression>(d::ExpressionType::COMPARE_LESSTHAN,
+                            d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,d::ColumnBinding(index,0)),d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(middle)));
+                        auto value=d::make_uniq<d::BoundCaseExpression>(types[column]);value->case_checks.push_back({std::move(condition),select(begin,middle)});value->else_expr=select(middle,end);return std::move(value);
+                    };output.push_back(select(0,rows.size()));
+                }
+                root=d::make_uniq<d::LogicalProjection>(binder_->GenerateTableIndex(),std::move(output));root->children.push_back(std::move(product));
+            }
         } else if(node.kind==LocalNodeKind::Empty) {
             d::vector<d::LogicalType> types;d::vector<d::ColumnBinding> bindings;
             const auto table=binder_->GenerateTableIndex();

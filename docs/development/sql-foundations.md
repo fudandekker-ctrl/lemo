@@ -18,7 +18,7 @@
 - NTILE已接v54：固定PG `windowfuncs.c::window_ntile`在分区首次非NULL桶数处初始化，初始化后忽略后续桶数；前缀NULL行返回NULL但分区总行数仍完整。Worker按原始分区行和当前行位置按需计算，未直接套DuckDB逐行桶数语义；更多消费者组合仍须审计。
 - LAG/LEAD可失败参数由v50、FIRST/LAST/NTH由v51补按需求值；NTH非正索引当前经既有远端错误返回，不宣称PG 22016映射已实现。这些是继续实现/评估的实际缺口，不作为总目标完成理由。
 
-- F2已接不相关EXISTS InitPlan；CASE/COALESCE条件位置的可失败子图暴露参数提前连接问题，现明确拒绝，后续补按需求值域。`VALUES ((SELECT MAX(id) FROM business.items)),(NULL)`的单元格PARAM_EXEC尚未绑定到零输入叶；LATERAL沿原门禁；DATE↔TIMESTAMP共同类型与转换已由G2补齐。这些为F/G具体复现，不缩小总目标，也不以PG本地执行代替。
+- F2已接不相关EXISTS InitPlan；CASE/COALESCE条件位置的可失败子图暴露参数提前连接问题，现明确拒绝，后续补按需求值域。v57已绑定`VALUES ((SELECT MAX(id) FROM business.items)),(NULL)`等安全单元格PARAM_EXEC，允许有类型单输入行展开；可失败生产者/单元格仍需延迟需求域；LATERAL沿原门禁；DATE↔TIMESTAMP共同类型与转换已由G2补齐。这些为F/G具体复现，不缩小总目标，也不以PG本地执行代替。
 
 - G1恢复PG初次绑定消去的显式SMALLINT/INTEGER/BIGINT CAST，覆盖除法、派生列、CASE和聚合输出，保留自有数值转换规则。根查询GROUP BY恢复原始分组表达式；分组域与SELECT/HAVING不一致时报42803。嵌套查询发生重定型且有歧义CAST分组、以及需重建的GROUPING SETS/含子查询分组仍明确拒绝，后续补scope内原始分组保存；不能以错误分组扩大支持。原始窗口失败SQL保持不变并纳入专项。
 
@@ -30,8 +30,8 @@
 | B | PERCENT_RANK/CUME_DIST/NTILE 与 FIRST/LAST/NTH | PERCENT_RANK/CUME_DIST已接v46，FIRST/LAST/NTH沿v49描述、v51按需求值接入；NTILE已接v54 INTEGER nullable、分区/peer/NULL/空/错误参数、混合窗口、SQL Describe及保存恢复；Filter/分区窗口后有限LIMIT的动态参数仍门禁，需继续消费者求值域 |
 | C | RANGE 偏移/GROUPS/EXCLUDE | v48已补GROUPS/EXCLUDE；v55已接整数/DECIMAL偏移、一般非偏移边界、排序方向/空帧/EXCLUDE与排名/取值/聚合组合；v56已补FLOAT/DOUBLE的NaN/无穷与相等边界peers；日期时间INTERVAL偏移继续实施，完整消费者求值域继续审计 |
 | D | LAG/LEAD及帧取值参数按需求值 | v50已补LAG/LEAD、v51补帧取值；覆盖未访问错误、当前行动态索引、NULL/空帧与跨chunk，后续组合审计仍继续 |
-| E | VALUES/常量关系 | v52自有叶和PG ValuesScan/常量Result、独立路由已接；已验独立/派生/JOIN/CTE/集合/窗口、NULL/精度/参数和保存图恢复。多行单元格内部子查询参数及LATERAL仍与F继续补齐 |
-| F | 子查询/CTE | 已补v47不相关单列比较ANY/ALL与EXISTS InitPlan；条件可失败子图需求域、VALUES参数及其余形状继续系统测试：标量/EXISTS/IN/ANY/ALL、关联、多层、非递归共享和内联；修复具体复现 |
+| E | VALUES/常量关系 | v52自有叶和PG ValuesScan/常量Result、独立路由已接；已验独立/派生/JOIN/CTE/集合/窗口、NULL/精度/参数和保存图恢复。v57已接可证明安全的多行单元格子查询参数，含标量/EXISTS/IN/ALL及保存恢复；可失败生产者/单元格和LATERAL仍与F继续补齐 |
+| F | 子查询/CTE | 已补v47不相关单列比较ANY/ALL与EXISTS InitPlan；条件可失败子图需求域、VALUES未证明安全的参数及其余形状继续系统测试：标量/EXISTS/IN/ANY/ALL、关联、多层、非递归共享和内联；修复具体复现 |
 | G | 关系组合与类型贯通 | G1已补显式整数CAST及根查询分组域恢复，G2补无时区DATE↔TIMESTAMP转换与共同类型；嵌套分组CAST仍需scope内保存。继续系统测试：JOIN/聚合/HAVING/DISTINCT/集合/Sort/Limit；19种既有类型、NULL/精度/日期条件表达式 |
 | H | 递归 CTE/SRF/UDF | H1已核对PG17.4/DuckDB1.4.3及15种真实拒绝形状，见[证据与最小路径](../work-items/sql-foundations.md#extension-assessment)。整数SRF、受控PG安全SQL表达式展开可继续兼容实施；递归工作表表示/求值域与原生UDF实现版本权威需先明确契约，不能仅放宽门禁 |
 

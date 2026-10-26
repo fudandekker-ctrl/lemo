@@ -110,6 +110,10 @@ class GraphAdapter {
         if(type.kind==TypeKind::UInteger)graph().version=std::max<uint32_t>(graph().version,44);
         if(type.kind==TypeKind::UBigInt)graph().version=std::max<uint32_t>(graph().version,44);
         if(type.kind==TypeKind::TimestampTz)graph().version=std::max<uint32_t>(graph().version,43);
+        if(e->kind==CSPARK_PG_EXEC_PARAM && inferring_){
+            if(params_.count(e->slot)){const auto &value=params_.at(e->slot);return column(value,value.schema[0].id,0);}
+            require(marks_.count(e->slot),"VALUES parameter lacks producer type");return null_expression({TypeKind::Boolean});
+        }
         if((e->kind==CSPARK_PG_AGGREGATE || e->kind==CSPARK_PG_WINDOW) && inferring_){
             if(e->kind==CSPARK_PG_WINDOW && (text(e->value)=="lag" || text(e->value)=="lead")){
                 const auto w=offset_window(e,children,depth);
@@ -409,6 +413,37 @@ class GraphAdapter {
         for(auto child:node.children)if(fallible_subgraph(child,seen))return true;
         return false;
     }
+    bool at_most_one(uint32_t root,unsigned depth=0) {
+        if(depth>=64)return false;
+        const auto found=std::find_if(graph().nodes.begin(),graph().nodes.end(),[&](const auto &n){return n.id==root;});
+        require(found!=graph().nodes.end(),"parameter cardinality node");const auto &n=*found;
+        if(n.kind==LocalNodeKind::Empty || n.kind==LocalNodeKind::ScalarSubquery)return true;
+        if(n.kind==LocalNodeKind::Values)return n.expressions.size()==n.schema.size() && (n.children.empty() || (n.children.size()==1 && at_most_one(n.children[0],depth+1)));
+        if(n.kind==LocalNodeKind::Aggregate && n.expressions.empty())return true;
+        if(n.kind==LocalNodeKind::Limit && n.limit && *n.limit<=1)return true;
+        if(n.kind==LocalNodeKind::NestedLoopJoin && n.children.size()==2)return at_most_one(n.children[0],depth+1) && at_most_one(n.children[1],depth+1);
+        if(n.kind==LocalNodeKind::LeftMarkJoin && n.children.size()==2)return at_most_one(n.children[0],depth+1);
+        if((n.kind==LocalNodeKind::Project || n.kind==LocalNodeKind::Filter || n.kind==LocalNodeKind::Sort || n.kind==LocalNodeKind::Limit) && n.children.size()==1)return at_most_one(n.children[0],depth+1);
+        return false;
+    }
+    bool demand_safe_relation(uint32_t root,std::set<uint32_t> &seen) {
+        if(!seen.insert(root).second)return true;
+        const auto found=std::find_if(graph().nodes.begin(),graph().nodes.end(),[&](const auto &n){return n.id==root;});require(found!=graph().nodes.end(),"parameter safety node");const auto &n=*found;
+        switch(n.kind){
+        case LocalNodeKind::Input:case LocalNodeKind::Empty:case LocalNodeKind::Values:case LocalNodeKind::Project:case LocalNodeKind::Filter:case LocalNodeKind::Sort:case LocalNodeKind::Limit:case LocalNodeKind::NestedLoopJoin:case LocalNodeKind::LeftMarkJoin:break;
+        case LocalNodeKind::ScalarSubquery:if(n.children.size()!=1 || !at_most_one(n.children[0]))return false;break;
+        case LocalNodeKind::Aggregate:
+            for(const auto &aggregate:n.aggregates)if(aggregate.kind!=LocalAggregateKind::CountStar && aggregate.kind!=LocalAggregateKind::Count && aggregate.kind!=LocalAggregateKind::Min && aggregate.kind!=LocalAggregateKind::Max)return false;
+            break;
+        default:return false;
+        }
+        if(n.predicate && expression_requires_acceptance(*n.predicate))return false;
+        for(const auto &e:n.expressions)if(expression_requires_acceptance(e))return false;
+        for(const auto &key:n.sort_keys)if(expression_requires_acceptance(key.expression))return false;
+        for(const auto &a:n.aggregates){if(a.argument && expression_requires_acceptance(*a.argument))return false;for(const auto &e:a.arguments)if(expression_requires_acceptance(e))return false;}
+        for(auto child:n.children)if(!demand_safe_relation(child,seen))return false;
+        return true;
+    }
     View attach_params(View child,const CsparkPgOperator &op,uint32_t ordinal=0) {
         std::map<uint32_t,const CsparkPgExpr *> needed;
         std::function<void(const CsparkPgExpr *,bool)> demand=[&](const CsparkPgExpr *e,bool conditional){
@@ -592,12 +627,29 @@ public:
                 graph().version=std::max<uint32_t>(graph().version,52);LocalPlanNode node;node.kind=LocalNodeKind::Values;
                 for(uint32_t column=0;column<op.outputs;++column){const auto prior=inferring_;std::optional<DataType> type;
                     if(op.target[column].expression)type=infer(op.target[column].expression);
-                    else for(uint32_t row=0;row<op.value_rows;++row){const auto *cell=op.values[row*op.outputs+column];
+                    if(type && type->kind==TypeKind::Decimal && !type->precision)type.reset();
+                    if(!type)for(uint32_t row=0;row<op.value_rows;++row){const auto *cell=op.values[row*op.outputs+column];
                         require(cell,"missing VALUES cell");if(cell->kind==CSPARK_PG_NULL && cell->type==1 && !cell->precision)continue;
                         auto current=infer(cell);type=type?common_numeric_type(*type,current):current;
                     }
                     if(!type)type=infer(op.values[column]);inferring_=prior;
                     node.schema.push_back({column+1,"__n"+std::to_string(next_)+"_f"+std::to_string(column+1),*type,true});}
+                bool parameterized=false;
+                std::function<void(const CsparkPgExpr *)> has_parameter=[&](const CsparkPgExpr *e){require(e,"missing VALUES cell");parameterized|=e->kind==CSPARK_PG_EXEC_PARAM;for(uint32_t i=0;i<e->children;++i)has_parameter(e->args[i]);};
+                for(uint32_t cell=0;cell<op.value_rows*op.outputs;++cell)has_parameter(op.values[cell]);
+                if(parameterized){
+                    LocalPlanNode seed;seed.kind=LocalNodeKind::Values;seed.schema={{1,"__values_one",{},false}};seed.expressions={integer_expression(1)};
+                    auto input=append(std::move(seed),{});
+                    std::vector<CsparkPgOutput> targets(op.value_rows*op.outputs);
+                    for(uint32_t cell=0;cell<targets.size();++cell)targets[cell].expression=op.values[cell];
+                    CsparkPgOperator parameters{};parameters.outputs=uint32_t(targets.size());parameters.target=targets.data();input=attach_params(std::move(input),parameters);
+                    require(at_most_one(input.node),"VALUES parameter input must have at most one row");
+                    std::set<uint32_t> seen;require(demand_safe_relation(input.node,seen),"VALUES cell subquery requires demand-safe producer or deferred parameter execution");
+                    node.children={input.node};
+                    for(uint32_t cell=0;cell<op.value_rows*op.outputs;++cell){auto value=cast_expression(expression(op.values[cell],{input}),node.schema[cell%op.outputs].type);
+                        require(!expression_requires_acceptance(value),"VALUES cell expression requires deferred parameter execution");node.expressions.push_back(std::move(value));}
+                    graph().version=std::max<uint32_t>(graph().version,57);views_.emplace(op.id,append(std::move(node),{}));continue;
+                }
                 for(uint32_t cell=0;cell<op.value_rows*op.outputs;++cell)node.expressions.push_back(cast_expression(expression(op.values[cell],{}),node.schema[cell%op.outputs].type));
                 views_.emplace(op.id,append(std::move(node),{}));continue;
             }

@@ -1682,7 +1682,7 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
         if(!width || (uint64)width*literal.value_rows>10000)cspark_pg_unsupported("VALUES expression budget");
         literal.target=palloc0(sizeof(CsparkPgOutput)*width);literal.values=palloc0(sizeof(CsparkPgExpr *)*width*literal.value_rows);
         foreach(row_cell,scan->values_lists){List *row=lfirst(row_cell);if((uint32)list_length(row)!=width)cspark_pg_unsupported("VALUES row width");
-            foreach(value_cell,row){Node *value=lfirst(value_cell);literal.values[index]=owned_expr(value,NULL,context,0);
+            foreach(value_cell,row){Node *value=lfirst(value_cell);literal.values[index]=owned_expr(value,plan,context,0);
                 if(index<width){ValuesField field={scan->scan.scanrelid,index+1,NULL};
                     values_field((Node *)plan->targetlist,&field);if(!field.found)values_field((Node *)plan->qual,&field);
                     ((CsparkPgOutput *)literal.target)[index].name="value";

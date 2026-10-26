@@ -4,7 +4,7 @@ Trace分段与框架开销优化截至`c6212e2`合入main，来源五条SQL精�
 
 四项算子扩展截至`26efecb`合入，LAG/LEAD与main类型版本冲突已整合为v45；本次按用户要求不跑测试，构建/静态检查及未验证组合见[集成记录](../work-items/operator-extension-main-integration.md)。
 
-SQL基础能力持续任务：v45与19种既有类型已补联合验证；v46接PERCENT_RANK/CUME_DIST，v47补单列比较ANY/ALL，v48接GROUPS/EXCLUDE，v49接FIRST/LAST/NTH，v50/v51补窗口参数按需求值，v52接VALUES，F2补不相关EXISTS InitPlan，v53补无时区DATE↔TIMESTAMP转换与共同类型，v54接NTILE按分区初始化参数与结果，v55接整数/DECIMAL RANGE偏移与一般非偏移边界，v56补FLOAT/DOUBLE及NaN/无穷和相等边界peers。具体当前边界及待办见[清单](sql-foundations.md)，实际验证见[证据](../work-items/sql-foundations.md)。任务继续推进窗口、子查询及关系组合，不将阶段性提交作为终点。
+SQL基础能力持续任务：v45与19种既有类型已补联合验证；v46接PERCENT_RANK/CUME_DIST，v47补单列比较ANY/ALL，v48接GROUPS/EXCLUDE，v49接FIRST/LAST/NTH，v50/v51补窗口参数按需求值，v52接VALUES，F2补不相关EXISTS InitPlan，v53补无时区DATE↔TIMESTAMP转换与共同类型，v54接NTILE按分区初始化参数与结果，v55接整数/DECIMAL RANGE偏移与一般非偏移边界，v56补FLOAT/DOUBLE及NaN/无穷和相等边界peers，v57接VALUES完整输入与安全子查询单元格。具体当前边界及待办见[清单](sql-foundations.md)，实际验证见[证据](../work-items/sql-foundations.md)。任务继续推进窗口、子查询及关系组合，不将阶段性提交作为终点。
 
 Hash/Range分布补齐截至`3642a57`按用户指令合入main；主检查62/68通过、6项期限/RPC失败未复验，metadata 2/2通过，不宣称全量通过；来源切片及证据见[交付记录](../work-items/shuffle-distribution.md)，本次组合验证见[集成记录](../work-items/shuffle-main-integration.md)。
 

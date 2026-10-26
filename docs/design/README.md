@@ -1552,7 +1552,7 @@ v34复用v31 arguments段，无新字段，Correlation=12；必须恰好两个DO
 <a id="sql-capabilities-current-validation"></a>
 ### SQL能力当前实现与最终验证边界
 
-当前公共计划支持BoundPlan v4/v5、LocalPlan最高v56及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
+当前公共计划支持BoundPlan v4/v5、LocalPlan最高v57及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
 
 <a id="quantified-comparisons-v47"></a>
 ### 单列比较 ANY / ALL（LocalPlan v47）
@@ -1614,11 +1614,11 @@ QueryScope新增词法父作用域与CTE定义集合，按ctelevelsup和名称�
 <a id="literal-relation-v52"></a>
 ### 有类型常量关系（LocalPlan v52）
 
-Values（枚举末尾追加33）是零输入、有非空Schema的关系叶；expressions按行优先排列，列宽取Schema宽度，表达式数须为非零整行且不超过10000。每个表达式只可使用已有无输入表达式契约，类型与对应列精确相同，nullable不能超过公开列声明；它不引用来源字段。零行仍使用Empty，两者不能互相替代。v52沿既有字节布局，由kind区分行优先含义；v1–51拒绝新kind，不把多行表达式解释为投影。
+v52的Values（枚举末尾追加33）是零输入、有非空Schema的关系叶；v57的完整输入扩展见[后续契约](#input-values-v57)。expressions按行优先排列，列宽取Schema宽度，表达式数须为非零整行且不超过10000。每个表达式只可使用已有无输入表达式契约，类型与对应列精确相同，nullable不能超过公开列声明；它不引用来源字段。零行仍使用Empty，两者不能互相替代。v52沿既有字节布局，由kind区分行优先含义；v1–51拒绝新kind，不把多行表达式解释为投影。
 
 master沿既有零输入Dataset/RDD/Stage路径安排一个完整逻辑分区；当另一个算子消费该全局叶时保留既有发布边界，不向多个消费者分区克隆常量袋。Worker直接构造固定DuckDB1.4.3的LogicalExpressionGet(types, rows)，以LogicalDummyScan提供原生表达式计算上下文；没有扫描假来源、业务SQL生成或新的调度权威。公开输出、Attempt/OutputTracker与原DAG恢复保持已有契约。
 
-PG已接ValuesScan与非空Result：VALUES先按完整列和共享converter求公共类型/精度，再更新Vars与Describe；无约束NUMERIC NULL不作为精度约束。ValuesScan在PG清理RTE类型列表后使用保留Var的类型签名，未使用列从完整行集推导，不能按首行定型。非空Result使用单行Values种子，再执行原qual/one-time qual和结果投影，false/NULL不计算被挡住的输出。纯VALUES关系查询进入C++ Portal路径；系统表加VALUES的元数据查询保留本地兼容路由，既有受控函数、权限和会话边界保持。独立、派生、JOIN、非递归CTE、集合及窗口已有SQL与停PG恢复证据；多行VALUES单元格的内部子查询参数、LATERAL和未开放日期转换仍是明确缺口，见[持续补齐](../development/sql-foundations.md)与[交付记录](../work-items/sql-foundations.md)。
+PG已接ValuesScan与非空Result：VALUES先按完整列和共享converter求公共类型/精度，再更新Vars与Describe；无约束NUMERIC NULL不作为精度约束。ValuesScan在PG清理RTE类型列表后使用保留Var的类型签名，未使用列从完整行集推导，不能按首行定型。非空Result使用单行Values种子，再执行原qual/one-time qual和结果投影，false/NULL不计算被挡住的输出。纯VALUES关系查询进入C++ Portal路径；系统表加VALUES的元数据查询保留本地兼容路由，既有受控函数、权限和会话边界保持。独立、派生、JOIN、非递归CTE、集合及窗口已有SQL与停PG恢复证据；安全的内部子查询单元格已沿[v57](#input-values-v57)接入；可失败生产者/单元格、LATERAL及未开放日期转换仍是明确缺口，见[持续补齐](../development/sql-foundations.md)与[交付记录](../work-items/sql-foundations.md)。
 
 <a id="empty-relation-v35"></a>
 ### 有类型的空关系（LocalPlan v35）
@@ -1781,3 +1781,12 @@ v56复用v55 LocalRangeFrame字节布局，新增浮点排序键/偏移准入；
 固定PG17.4 `float.c::in_range_float8_float8/in_range_float4_float8`在非NULL键比较时拒绝负/NaN偏移，NaN键按高于普通数值排序且彼此为peer；有限加减溢出允许产生有符号无穷。base与offset同时无穷且相消时，PG对所有非NaN候选返回true，因此lower边界取负无穷、upper边界取正无穷；NaN候选仍按其排序位置判断。Worker私有类型化回调实现这些规则，不使用会提前拒绝溢出的普通算术函数。零输入或NULL键不发生in_range比较；NULL偏移按既有帧入口失败。
 
 固定DuckDB1.4.3的offset FOLLOWING起点/PRECEDING终点二分范围会以当前行截断相等peers；当零偏移、浮点舍入、NaN或无穷使计算边界等于当前键时，这会漏行。当前Worker把该边界标记为原生peer起止，获得完整peer组；修正同时覆盖v55精确键零偏移，EXCLUDE仍在原帧上应用。不匹配消费者求值域的其他边界仍按本任务继续审计。独立PG pairwise oracle、跨chunk及保存恢复证据见[交付记录](../work-items/sql-foundations.md)。
+
+<a id="input-values-v57"></a>
+### VALUES参数输入与行展开（LocalPlan v57）
+
+v57复用v52行优先expressions布局，将Values输入数从0扩到0或1；旧版本继续只允许零输入。无输入仍是自有常量关系；有输入时，对每个输入行执行全部行模板，输入M行、模板N行输出M×N行，空输入输出零行。表达式只可引用直接输入的稳定字段，按输出列校验类型/nullable和完整行预算。master沿既有完整输入/Gather与Single输出，不推断保留输入Hash键；没有新增规划器、调度、Source或结果权威。
+
+Worker对零输入继续绑定原生LogicalExpressionGet；有输入时以原生输入与私有模板索引作CrossProduct，再用类型化平衡CASE选择单元格，保留输入行数和重复次数。固定DuckDB1.4.3的foldable ExpressionGet会忽略其child基数，因而不能把常量模板直接挂在输入后。模板索引和CASE只在任务内生成，公开计划保持紧凑；PG plan-handle 512KiB、BoundPlan 4MiB、LocalPlan 8MiB及10000单元格等校验不变，未通过放宽预算接入。
+
+PG ValuesScan中的PARAM_EXEC保留所属Plan，adapter复用既有ScalarSubquery/EXISTS/Mark生产者，以真实单行Values种子连接参数，再由有输入Values直接引用。前端证明输入至多一行、标量检查不会因多行失败，并只接现有受控表达式/Count/Min/Max等可证明不会抛SQL表达式错误的子图；单元格的转换和表达式也需安全。原始函数/关系权限及Portal启动重检保持，字段类型从实际生产者推导，未使用列也不能靠不完整NUMERIC typmod猜测。允许的查询可组合外层过滤、LIMIT、JOIN、CTE、集合与窗口；多行标量基数、可能溢出的聚合、可失败单元格及未证明的子图仍明确0A000，待实现完整延迟需求域，不能视为所有VALUES子查询完成。PG LATERAL准入不因此开放。实际SQL/类型/权限、跨chunk和保存恢复证据见[交付记录](../work-items/sql-foundations.md)。

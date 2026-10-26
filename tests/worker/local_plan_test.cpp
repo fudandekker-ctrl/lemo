@@ -461,6 +461,22 @@ int main() {
             require(rejected,"out-of-range DATE converted to TIMESTAMP");
         }
         {
+            const Schema fields{{1,"v",{},true}};const auto source=directory/"input-values.parquet",empty=directory/"input-values-empty.parquet",output=directory/"input-values-output.parquet";
+            executor.query("COPY (SELECT CASE WHEN i%13=0 THEN NULL ELSE i%17 END::BIGINT v FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+            executor.query("COPY (SELECT NULL::BIGINT v WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
+            LocalPlan plan;plan.version=57;plan.inputs={{0,fields}};LocalPlanNode input;input.schema=fields;
+            LocalPlanNode values;values.id=1;values.kind=LocalNodeKind::Values;values.children={0};values.schema={{2,"cell",{},true}};values.expressions={column(0,fields[0]),integer_expression(7)};
+            plan.nodes={input,values};plan.outputs={{0,1,true}};plan=decode_local_plan(encode_local_plan(plan));
+            {ParquetOutputWriter writer(executor,values.schema,{output});executor.query(bind_local_output(plan,{{0,{source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+            const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+            const auto scan="read_parquet("+sql_string(source.string())+")";const auto expected="SELECT v FROM "+scan+" UNION ALL SELECT 7::BIGINT FROM "+scan;
+            require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"input VALUES row expansion/NULL/duplicate/chunk mismatch");
+            require(executor.query(bind_local_output(plan,{{0,{empty}}},0)).rows==0,"empty input VALUES emitted literal rows");
+            auto constants=plan;constants.nodes[1].expressions={integer_expression(7),integer_expression(8)};
+            require(executor.query(bind_local_output(constants,{{0,{source}}},0)).rows==12000,"constant VALUES ignored input cardinality");
+            require(executor.query(bind_local_output(constants,{{0,{empty}}},0)).rows==0,"constant VALUES ignored empty input");
+        }
+        {
             LocalPlan plan;plan.version=52;LocalPlanNode values;values.id=1;values.kind=LocalNodeKind::Values;
             values.schema={{1,"k",{},true},{2,"v",{TypeKind::Decimal,38,2},true}};
             for(int64_t i=0;i<4500;++i){
@@ -1281,7 +1297,10 @@ int main() {
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 }
                 client.timings(); // v5 classified overlap and disjoint totals.
-                require(client.close_query(server.incarnation(),"pipeline-network"),"pipeline query did not close");
+                while(!client.close_query(server.incarnation(),"pipeline-network")){
+                    require(std::chrono::steady_clock::now()<deadline,"pipeline query did not drain");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
             }
             RemoteTask remote; remote.spec = task; remote.spec.identity.query_id = "typed-network";
             remote.spec.output_directory = "/network/output";
