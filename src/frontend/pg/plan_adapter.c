@@ -1008,10 +1008,6 @@ static bool rank_window(List *targets,Index ref) {
     WindowShape shape={ref,false,false};window_shape((Node *)targets,&shape);
     return shape.rank && !shape.other;
 }
-static void rank_frame(int options,Node *start,Node *end) {
-    if(start || end || (options&FRAMEOPTION_EXCLUSION) || !(options&FRAMEOPTION_START_UNBOUNDED_PRECEDING) ||
-       !(options&(FRAMEOPTION_END_CURRENT_ROW|FRAMEOPTION_END_UNBOUNDED_FOLLOWING)))cspark_pg_unsupported("unsupported rank frame");
-}
 static uint32 aggregate_window_frame(int options,bool ordered,Node *start,Node *end) {
     if(options&FRAMEOPTION_EXCLUSION || options&FRAMEOPTION_GROUPS)cspark_pg_unsupported("unsupported aggregate window frame");
     if(options&FRAMEOPTION_ROWS){
@@ -1035,8 +1031,12 @@ static void validate_scope(QueryScope *scope,PlanContext *context) {
         cspark_pg_unsupported("unsupported business query scope");
     ExecCheckPermissions(q->rtable,q->rteperminfos,true);context->scope=scope;
     foreach(cell,q->windowClause){WindowClause *window=lfirst(cell);
-        if(rank_window(q->targetList,window->winref))rank_frame(window->frameOptions,window->startOffset,window->endOffset);
-        else aggregate_window_frame(window->frameOptions,window->orderClause!=NIL,window->startOffset,window->endOffset);
+        /* PG's rank/dense_rank/row_number support functions prove these
+         * results independent of the frame. Keep offset admission and PG
+         * preprocessing (including errors), but require supported frames
+         * whenever this spec also contains a frame-sensitive aggregate. */
+        if(!rank_window(q->targetList,window->winref))
+            aggregate_window_frame(window->frameOptions,window->orderClause!=NIL,window->startOffset,window->endOffset);
         if(window->startOffset)owned_expr(window->startOffset,NULL,context,0);
         if(window->endOffset)owned_expr(window->endOffset,NULL,context,0);
     }
@@ -1391,7 +1391,6 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
         WindowAgg *window=(WindowAgg *)plan;const CsparkPgExpr **groups;
         const bool rank=rank_window(plan->targetlist,window->winref);WindowShape shape={window->winref,false,false};
         window_shape((Node *)plan->targetlist,&shape);
-        if(rank)rank_frame(window->frameOptions,window->startOffset,window->endOffset);
         if(op.children!=1 || (!shape.rank && (plan->qual || window->runCondition)) || window->partNumCols>10000 || window->ordNumCols>10000)cspark_pg_unsupported("unsupported window operator conditions");
         op.kind=rank?CSPARK_PG_OP_WINDOW_RANK:aggregate_window_frame(window->frameOptions,window->ordNumCols!=0,window->startOffset,window->endOffset);op.window_ref=window->winref;op.groups=window->partNumCols;
         if(op.kind==CSPARK_PG_OP_WINDOW_ROWS && (!(window->frameOptions&FRAMEOPTION_START_UNBOUNDED_PRECEDING) || !(window->frameOptions&FRAMEOPTION_END_CURRENT_ROW))){

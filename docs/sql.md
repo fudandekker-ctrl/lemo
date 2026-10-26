@@ -28,6 +28,8 @@ DECIMAL 映射使用精确 NUMERIC(p,s)，精度或小数位改变时拒绝旧�
 运行时需要常驻固定 PG 17.4 服务及其 Foreign Table 映射；配置 `CSPARK_FRONTEND_DSN` 为原生 libpq DSN，并让上述 SQL 中的表名/Schema 与已部署映射一致。重复 `--table` 的来源名称和固定 Schema/snapshot 必须与服务返回绑定匹配。Python 只用于一次 bootstrap/部署与历史 fixture；逐查询私有 PG 仅 `CSPARK_PRIVATE_PG_DEBUG=1` 明确启用。源码边界见[前端说明](frontend.md)。
 
 
+纯 RANK/DENSE_RANK/ROW_NUMBER 窗口允许已有类型和表达式范围内的 ROWS/RANGE/GROUPS/EXCLUDE 帧，排名仍按分区和排序计算。混合聚合继续检查聚合帧支持范围；不由此开放聚合偏移 RANGE/GROUPS/EXCLUDE 或新窗口函数。见[排名帧记录](work-items/ranking-and-distinct.md)。
+
 ## UNION ALL
 
 正常 PG 路径支持来源绑定及已有算子范围内的 UNION ALL，可用于 FROM 派生表和安全内联 CTE。分支按列位置统一公共类型/可空性，重复行不去重；分支与外层 ORDER BY/LIMIT 独立保留，Union 自身不承诺顺序。普通 SELECT DISTINCT 与 UNION DISTINCT 使用完整分组去重，NULL 属同组；INTERSECT/EXCEPT 的 DISTINCT/ALL 已接通，按完整双 Gather 行域保留 NULL 与重复次数。精确共同 DECIMAL 超过 38、DISTINCT ON、混合业务与无来源常量分支仍拒绝。内部采用已有 UnionAll/Narrow/Stage，不引入 SQL 回退或共享计算；证据见[交付记录](work-items/architecture-evolution.md#union-all-slice)。

@@ -1,5 +1,7 @@
 # 实现与验证索引
 
+当前基础能力切片：[排名帧与选首行转换](ranking-and-distinct.md)。
+
 当前分支交付：[JOIN USING/NATURAL 基础转换](join-using-natural.md)，复用已有 Join，覆盖合并列、外连接、派生类型与权限；验证以该记录为准。
 
 前序 Shuffle 交付：[算子 Hash/Range Shuffle 补齐](shuffle-distribution.md)，包含完整等价域、范围有序交付、原生 Anti 重复行修正及恢复验证；对应回归以该记录为准。
