@@ -177,3 +177,6 @@ LocalPlan v34已接CORR双参数相关系数，沿完整组及既有窗口执行
 
 
 2026-10-26共享物化第二步运行时增量：BoundPlan v5共享根元数据→关系优化身份/完整字段围栏→最终Dataset/RDD→中立物化Stage，再组织各消费者布局。PG仍生成v4，MATERIALIZED入口尚未开放，不能将运行时测试记作20条原始SQL通过。标准契约见[共享根运行时](../design/README.md#cte-shared-root-runtime)，当前证据与剩余工作见[交付记录](../work-items/architecture-evolution.md#cte-shared-root-runtime)。继续推进PG作用域/引用映射后才运行最终原始99。
+
+
+2026-10-26共享CTE SQL贯通：PG显式MATERIALIZED不可变非递归SELECT现生成v5共享根；QueryScope词法CTE绑定、RTE/Var类型刷新、CteScan单生产者转换和独立引用Project已接通，Portal ABI2和Task/ExecutionPlan不变。24条双Worker真实SQL、参数/Describe/权限/错误、保存计划单生产者与PG停止后的三种恢复专项通过；默认安全内联14条及关系能力连续专项通过。原始受阻20条复验13正确/4超时/3空关系门禁，未变SQL/来源/比较器、未跑完整99；继续补这7条及自动复用能力，完整范围记录见[SQL贯通验收](../work-items/architecture-evolution.md#cte-materialized-sql)。

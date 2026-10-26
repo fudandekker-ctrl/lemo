@@ -155,4 +155,7 @@ BoundPlan v4 外层不变，v9 追加 WindowRank：分区 expressions、排名 s
 
 master将共享根绑定到完整关系结果的Dataset/RDD，StagePlanner先产生中立Single布局输出，再让消费者的Hash/Broadcast/Gather/Narrow依赖读取它。共享根本身如有Partial/Merge聚合，边界位于最终完整Dataset之后。共享根的身份Project与完整Schema不可被优化器删除、穿透或按单个引用裁剪；共享Sort不能被某个消费者的TopK融合吞掉。多输出Operator的共享生产者在中立物化中保留完整输出；不同布局的Exchange只发布自身需要的端口，不能借额外端口重新融合生产者。
 
-保存执行DAG与Task读写协议无需新增CTE节点或版本：拓扑、端口、选中Attempt和既有AQE决策链就是恢复契约。已有有界优化可继续优化消费者，不能因有效计划与原计划字节不同就判为错误；需要分别检查原图不变、有效决策可重放、共享生产者分区和布局未被非法重写。当前PG前端尚未生成v5，这一增量只完成公共共享根到执行/恢复的链路；MATERIALIZED CTE SQL入口仍待作用域、类型和CteScan转换贯通，不能将v5支持表述为完整CTE能力。
+保存执行DAG与Task读写协议无需新增CTE节点或版本：拓扑、端口、选中Attempt和既有AQE决策链就是恢复契约。已有有界优化可继续优化消费者，不能因有效计划与原计划字节不同就判为错误；需要分别检查原图不变、有效决策可重放、共享生产者分区和布局未被非法重写。46d36fa时PG前端尚未生成v5，该提交只完成公共共享根到执行/恢复的链路；后续PG贯通见下一段，仍不能将v5支持表述为完整CTE/Spark能力。
+
+
+PG converter现保留显式MATERIALIZED且不可变的非递归SELECT；查询局部作用域按ctelevelsup/名称找到定义，再按输出位置刷新Var和CTE/RTE签名。C++异常安全ABI追加仅适配用的SHARED_ROOT标记：一个已转换的PG子计划ID只生成一个根标记，adapter将其改成v5 shared_roots，引用扫描转换为独立Project；标记不是LocalPlan或Worker节点。默认确定性多引用/NOT MATERIALIZED继续内联并生成v4。CTE_SUBLINK的特殊内部参数只表示PG生产者身份，不作为标量值/参数绕过传递；相关SQL、类型、权限与恢复证据见[贯通记录](work-items/architecture-evolution.md#cte-materialized-sql)。

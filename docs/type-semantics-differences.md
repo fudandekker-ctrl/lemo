@@ -211,3 +211,8 @@ COVAR_SAMP/COVAR_POP显式两个DOUBLE参数，nullable DOUBLE返回，仅统计
 ### v34 CORR
 
 两个DOUBLE参数及nullable DOUBLE结果，任一参数NULL排除该对。PG契约零对、单对和零方差返回NULL；固定DuckDB1.4.3对单对/零方差返回NaN，Worker对Correlation结果列单独规范NaN→typed NULL，保留兄弟聚合/排名的有效位与行序。NaN/正负Infinity多行输入触发原生统计状态范围错误，零交付；Spark legacy单值NaN及ANSI零除配置未迁移。有限正负线性数据独立验证±1；专项rel_tol=1e-9/abs_tol=1e-12不改变原始TPC-DS比较。多字段统计partial/merge、回归族仍待补。
+
+
+## 查询内共享CTE的确定性与求值边界
+
+默认多引用只在不可变表达式下安全内联；显式MATERIALIZED只接不可变、无副作用、非递归SELECT。PG的一般STABLE/volatile物化语义、Spark的所有查询内确定性表达式以及通用UDF并未因此开放。物化根发布完整关系，外层过滤不能消去根内必须求值的错误；未引用定义不进入执行图。CTE输出在PG归一化后刷新OID/typmod/collation，缓存Describe不继续暴露归一化前AVG/除法的NUMERIC类型。实际边界证据见[共享CTE SQL记录](work-items/architecture-evolution.md#cte-materialized-sql)；源Schema/精确比较标准不变，无来源Result/literal关系仍是独立缺口。

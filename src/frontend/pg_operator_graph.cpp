@@ -448,7 +448,13 @@ public:
         return expression(e,sources)->type;
     }
     BoundPlan build() {
-        for(uint32_t i=0;i<input_.nodes;++i){const auto &op=input_.operators[i];require(!views_.count(op.id) && op.kind<=CSPARK_PG_OP_MARK_SUBQUERY && op.children<=128 && (!op.children || op.child_ids),"operator identity/arity");
+        for(uint32_t i=0;i<input_.nodes;++i){const auto &op=input_.operators[i];require(!views_.count(op.id) && op.kind<=CSPARK_PG_OP_SHARED_ROOT && op.children<=128 && (!op.children || op.child_ids),"operator identity/arity");
+            if(op.kind==CSPARK_PG_OP_SHARED_ROOT){
+                require(op.children==1 && views_.count(op.child_ids[0]) && !op.outputs && !op.predicate && !op.post_predicate && !op.source && !op.groups && !op.orders && !op.exec_param && !op.final_output && !op.has_limit,"shared root descriptor");
+                const auto child=views_.at(op.child_ids[0]);auto &roots=plan_.graph->shared_roots;
+                require(std::find(roots.begin(),roots.end(),child.node)==roots.end(),"duplicate shared producer marker");
+                roots.push_back(child.node);plan_.format_version=5;views_.emplace(op.id,child);continue;
+            }
             if(op.kind==CSPARK_PG_OP_MARK_SUBQUERY){
                 require(op.children==1 && views_.count(op.child_ids[0]) && op.predicate && !marks_.count(op.exec_param),"mark subquery descriptor");
                 const auto right=views_.at(op.child_ids[0]);require(right.schema.size()==1,"IN subquery output width");marks_.emplace(op.exec_param,std::make_pair(right,op.predicate));views_.emplace(op.id,right);continue;

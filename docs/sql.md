@@ -19,7 +19,7 @@ DECIMAL 映射使用精确 NUMERIC(p,s)，精度或小数位改变时拒绝旧�
 ./build/cspark sql runs/join-query --table orders=runs/input/a.parquet --table users=runs/input/users.parquet --worker 127.0.0.1:9001 --join-strategy shuffle --sql 'SELECT o.user_id, SUM(o.amount) AS total, COUNT(*) AS n FROM orders o JOIN users u ON o.user_id=u.user_id GROUP BY o.user_id'
 ```
 
-正常 PG 输出 BoundPlan v4 类型化算子图；显式 v1/v2/v3 计划保持兼容。`--join-strategy shuffle|broadcast-right|auto` 可选择 Join 分布；v4 的 auto 当前保守采用 Hash。全局 ORDER BY 支持多字段、升降序与 NULLS FIRST/LAST；LIMIT/OFFSET 支持非负整数及外部参数，LIMIT NULL 表示无限制。当前 Gather 到一个最终任务完成排序/截断，无分布式范围排序或 TopN 优化。AVG 与 `/` 返回 DOUBLE；CASE 的分支统一为公共结果类型，数值 CAST 支持 INTEGER/BIGINT/DOUBLE/DECIMAL(p,s)。PG SQL 的浮点类型拼写为 `double precision`。标量白名单支持固定列表 IN/NOT IN、NOT、文本 SUBSTRING（二/三参数）与 CONCAT、LIKE/NOT LIKE（含 ESCAPE）；动态数组及任意类型转文本不开放。支持普通 FROM 子查询和安全内联非递归 CTE：默认单引用或显式 NOT MATERIALIZED 的非易变 SELECT；逐层保留字段位置、类型/NULL 及排序/LIMIT。MATERIALIZED、默认多引用 CTE、关联/表达式子查询、未开放的排名函数/偏移滑动窗口、一般函数、非数值 CAST 仍拒绝；普通 DISTINCT、外连接和集合运算见下文当前范围。详细边界见[作用域交付](work-items/relational-scopes.md)。PG 解析/常量折叠与节点内计算仍有语义差异，见[独立记录](type-semantics-differences.md)。
+正常 PG 输出 BoundPlan v4 类型化算子图；显式共享根使用 v5；显式 v1/v2/v3 计划保持兼容。`--join-strategy shuffle|broadcast-right|auto` 可选择 Join 分布；v4 的 auto 当前保守采用 Hash。全局 ORDER BY 支持多字段、升降序与 NULLS FIRST/LAST；LIMIT/OFFSET 支持非负整数及外部参数，LIMIT NULL 表示无限制。当前 Gather 到一个最终任务完成排序/截断，无分布式范围排序或 TopN 优化。AVG 与 `/` 返回 DOUBLE；CASE 的分支统一为公共结果类型，数值 CAST 支持 INTEGER/BIGINT/DOUBLE/DECIMAL(p,s)。PG SQL 的浮点类型拼写为 `double precision`。标量白名单支持固定列表 IN/NOT IN、NOT、文本 SUBSTRING（二/三参数）与 CONCAT、LIKE/NOT LIKE（含 ESCAPE）；动态数组及任意类型转文本不开放。支持普通 FROM 子查询和安全内联非递归 CTE：默认不可变多引用或显式 NOT MATERIALIZED 的非易变 SELECT；逐层保留字段位置、类型/NULL 及排序/LIMIT。显式 MATERIALIZED 的不可变非递归 SELECT 已接查询内共享根；一般自动公共子计划复用、超出当前契约的关联/表达式子查询、未开放的排名函数/偏移滑动窗口、一般函数、非数值 CAST 仍拒绝；普通 DISTINCT、外连接和集合运算见下文当前范围。详细边界见[作用域交付](work-items/relational-scopes.md)。PG 解析/常量折叠与节点内计算仍有语义差异，见[独立记录](type-semantics-differences.md)。
 
 常驻 PG 另支持注册内部 Parquet 表的受限自动提交 `INSERT INTO … SELECT`：按目标顺序提供全部列且类型精确匹配，仅 writable autocommit、READ COMMITTED；VALUES、RETURNING、UPDATE/DELETE、显式或多语句写事务仍拒绝。上述 `cspark sql` SELECT 示例不代表通用写入入口，独立 Iceberg 服务也未开放 PG 直接 INSERT。部署、权限及提交回执见[内部表读写](internal-tables.md#常驻-pg-的内部表读写)。
 
@@ -43,3 +43,6 @@ LocalPlan v9 已接 RANK 分区/排序/peer 跳号语义，先 Gather 单任务�
 本批累积窗口更新：LocalPlan v10 追加 WindowRows/WindowRange（UNBOUNDED PRECEDING 到 CURRENT ROW），支持已有 SUM/COUNT/MIN/MAX/AVG 与 STDDEV_SAMP；完整分区聚合可携带排序，偏移/GROUPS/EXCLUDE 仍拒绝。保留类型、NULL、字段身份，沿既有 Gather/原生 DuckDB 窗口执行；详见[标准设计](design/README.md#cumulative-window)。
 
 排名补齐：LocalPlan v11 追加 DENSE_RANK/ROW_NUMBER 原生节点，独立非空 BIGINT 字段；同一窗口的多个排名结果依次保留字段，完成后过滤。混合排名/聚合的同一 spec、NTILE/PERCENT_RANK、偏移/GROUPS/EXCLUDE 仍拒绝；排序 ties 的 ROW_NUMBER 不承诺稳定编号。分组集与标量子查询的公共契约方案为待讨论，尚未实现。
+
+
+共享CTE的当前契约与验证见[标准设计](design/README.md#cte-materialized-sql)。MATERIALIZED是PG前端的显式保留控制，不表示Spark采用相同SQL语法；C++ master保留全局规划/调度/AQE职责。共享根保留完整求值域，未引用定义不执行；一般STABLE/volatile/递归/修改仍拒绝，不能通过该语法运行任意UDF。默认CTE继续安全内联；原始99仍有空关系计划和超时缺口，不通过改写原SQL放宽验收。

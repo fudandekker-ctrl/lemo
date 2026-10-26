@@ -91,6 +91,20 @@ int main(){
         right.slot=3;Handle invalid(cspark_pg_adapt(&q,&error),cspark_pg_plan_free);check(!invalid && !strcmp(error.sqlstate,"0A000"),"exception escaped ABI");
         Handle malformed(cspark_pg_binding("malformed",&error),cspark_pg_plan_free);check(!malformed,"malformed binding accepted");
         {
+            uint32_t child1=1,child2=2;
+            CsparkPgOperator ops[3]{};ops[0].id=1;ops[0].kind=CSPARK_PG_OP_INPUT;ops[0].source=1;
+            ops[1].id=2;ops[1].kind=CSPARK_PG_OP_SHARED_ROOT;ops[1].children=1;ops[1].child_ids=&child1;
+            ops[2].id=3;ops[2].kind=CSPARK_PG_OP_PROJECT;ops[2].children=1;ops[2].child_ids=&child2;ops[2].outputs=2;ops[2].target=output;ops[2].final_output=1;
+            CsparkPgGraph graph{1,3,3,bindings,aliases,ops};
+            Handle shared(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(bool(shared),error.message);
+            auto wire=std::string(cspark_pg_plan_wire(shared.get()));auto bound=decode_bound_plan(wire);
+            check(bound.format_version==5 && bound.graph->shared_roots.size()==1 && encode_bound_plan(bound)==wire,"shared marker did not become v5 metadata");
+            for(unsigned fault=0;fault<3;++fault){auto saved=ops[1];
+                if(fault==0)ops[1].children=0;else if(fault==1)ops[1].outputs=1;else ops[1].exec_param=1;
+                Handle bad(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(!bad && !strcmp(error.sqlstate,"0A000"),"invalid shared marker escaped ABI validation");ops[1]=saved;
+            }
+        }
+        {
             uint32_t child1=1,child2=2,child3=3;
             CsparkPgOperator ops[4]{};
             ops[0].id=1;ops[0].kind=CSPARK_PG_OP_INPUT;ops[0].source=1;ops[0].outputs=2;ops[0].target=output;

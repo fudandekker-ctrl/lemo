@@ -897,3 +897,19 @@ typed_execution将原0/1键Count网络矩阵扩成0—3键，共16组（data/emp
 范围限定：PG前端当前仍生成v4并拒绝MATERIALIZED，本步尚未实现QueryScope/RTE_CTE类型刷新与作用域、CteScan到共享根的单次转换、原始SQL/参数/权限贯通。单机真实Worker测试与已发布检查点核对不冒称物理多机或全部AQE组合；最终原始99留在两步最终制品，本步不更新原始通过数。模块边界213文件及Python编译/差异检查通过。最终选择共享公共计划和规划、Typed执行/恢复、既有检查点/调度重试、DAG恢复与resume重算/预算10项；未修改PG转换/Worker执行/Task编解码，复用前序前端与Worker证据，不跑重型全仓回归。
 
 最终范围10/10通过，86.45秒；typed_execution为六组共享根自连接（Hash/Broadcast、两种布局丢块修复、空输入、NULL安全匹配），原90秒预算未改；BoundPlan专项还检查v5 roundtrip/畸形根/旧版本拒绝、完整聚合边界及共享Sort不被TopK吞并。typed_recovery完整19种情形全部通过，其中新增shared-selected/shared-restart-lineage/shared-budget；实际报告/Users/dekker/code/ai/cspark/runs/typed-recovery-c91h43w2/recovery-acceptance.json，共享生产者两个分区在复用时无Attempt1、重启修复时各一次Attempt1、预算耗尽无越权Attempt。其余通过项为dataset、plan_service、coordinator_checkpoint、scheduler_retry、network_dag_recovery、network_resume_recompute、network_resume_budget。最终摘要runs/shared-root-validation/summary.json含制品/源码/测试/报告摘要；本轮未跑完整原始99或全仓CTest。此功能边界本地提交后，继续PG CTE转换，不将第二步整体标为完成。
+
+
+<a id="cte-materialized-sql"></a>
+## CTE第二步SQL贯通：显式MATERIALIZED（2026-10-26）
+
+基线46d36fa的共享根运行时不变，本步补PG词法CTE作用域、按位置的CTE/RTE/Var类型刷新、CteScan.ctePlanId到唯一共享生产者及引用Project。仅显式MATERIALIZED不可变非递归SELECT走v5；默认确定性多引用/NOT MATERIALIZED仍安全内联为v4。CTE特殊InitPlan/cteParam不当标量传播，无一般Apply/UDF/volatile/STABLE开放。C++适配器SHARED_ROOT只变为公共元数据，Worker与Task/ExecutionPlan不新增CTE算子/版本。源码对应固定PG17.4 subselect.c的CTE_SUBLINK/setParam与createplan.c CteScan；Spark InlineCTE/保留根后复用的职责边界同标准设计，不冒称通用自动公共子计划canonicalization已迁移。
+
+开发专项22条双Worker/3分区真实SQL正确，含同名遮蔽/外层CTE层级、CTE链、多来源与标量引用、列别名、UNION重复、自连接/NULL安全键、空聚合/空输出、ROLLUP/GROUPING、累计/排名窗口、Sort/Limit、CASE、DECIMAL(含38位源)、AVG/除法类型、文字/日期。每条v5保存后Explain；单CTE与嵌套CTE保存DAG实际重放都只有1次来源Stage分区执行，严格袋比较一致。参数NULL/3/1/NULL切换、OID701/1700 Describe、函数和表权限fresh/cached撤销42501与恢复通过。五项递归/volatile/序列/一般STABLE/关联LATERAL拒绝且序列未消耗；除零和标量多行零交付。外层空过滤不能隐藏显式物化根内错误；未使用CTE不执行。最终专项runs/pg-resident-o0kcyos8/cte-shared-acceptance.json；PG已停止后Coordinator SIGKILL三种恢复均通过：复用原输出、Worker删输出/重启后源分区仅一次Attempt1、原预算耗尽拒绝且无越权Attempt。保存原执行DAG字节不变，恢复无需PG。
+
+测试夹具迭代两处中断单独记录：首次保存计划重放误将已注册Worker当独立CLI Worker，缺少调度预留凭证而提交失败；改用独立测试Worker，没有放宽生产调度授权。多来源Explain最初只绑定money、遗漏items，补齐后通过。15条初步SQL与22条扩展结果比较均未发现引擎结果错误。此前第一步内联14条与当前4项拒绝边界复验通过（MATERIALIZED已从拒绝移到正例），runs/pg-resident-mlmkq2j_/cte-inline-acceptance.json；关系连续专项DECIMAL、IN/NOT IN、关联/非关联标量、GroupingSets及非空原始Q32/Q45/Q58/Q92通过，runs/pg-resident-jqteby4a与runs/cte-shared-relational-development.log。ABI专项新共享标记正反检查通过。
+
+原受阻20条开发复验runs/cte-shared-original20-46d36fa/report.json：13 ordered_equal（Q1/2/24/27/30/36/39/47/57/59/75/81/95），Q14/23/31/64默认20秒超时，Q4/11/74 source-less Result/空关系门禁；对第一步开发集合无回退，无结果mismatch。所有原SQL/来源类型/比较器不变，默认CTE不改写为MATERIALIZED绕过验收。完整原始99和重型全仓CTest未跑，留在最终制品。后续仍需补无来源关系、这4条超时及适用的自动共享/分布执行缺口，不能将本步标成99/99或整个能力目标完成。
+
+最终影响范围选择：pg_resident_catalog、pg_internal、pg_resident、pg_bound_plan、pg_relational、pg_gateway、pg_adapter、frontend、bound_plan、typed_recovery共10项；PG converter重排影响全部前端链路和标量/CTE上下文，增加typed_recovery覆盖共享测试夹具新bound入口，既有master/Worker运行时未改，复用46d36fa共享运行时范围证据。代码/文档/环境预检后进入该一次范围验收，结果待写；不将它称为全仓回归。模块边界213文件、Python编译及差异检查通过。
+
+最终范围10/10通过（268.95秒），完整pg_resident174.58秒；typed_recovery既有19种情形全部通过（/Users/dekker/code/ai/cspark/runs/typed-recovery-m37oi0bg/recovery-acceptance.json）。最终共享CTE专项扩至24条，增加物化根与默认/NOT MATERIALIZED内联混用两个作用域组合，runs/pg-resident-mob2agdu/cte-shared-acceptance.json再次包含全部参数/权限/错误及停PG三种恢复。该两条专用入口测试在范围验收期间新增，仅影响cte-shared分支，普通resident路径与运行时代码未变；最终专用入口已完整复验，无需重复普通resident。与原始20开发报告的最终binary/module摘要逐字匹配；摘要runs/cte-shared-sql-validation/summary.json记录制品/源码/测试/报告对应关系。文档本地链接、模块边界、Python编译与差异检查通过。本地按完整SQL贯通边界提交，不推送；目标继续，下一步处理3个原始空关系门禁和4条超时，不标完成。

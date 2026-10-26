@@ -12,10 +12,23 @@
 // A coordinator-side test gate stops after durable producer selection and
 // before consumer reservation. No production Worker or execution hook is added.
 int main(int argc, char **argv) {
-    if (argc != 5 && argc != 6) return 2;
+    if (argc != 5 && argc != 6 && argc != 7) return 2;
     try {
         const std::filesystem::path job = argv[1];
         auto plan = cspark::aggregate_plan({argv[2]}, 3);
+        std::optional<uint32_t> shared_source_stage;
+        if(argc==7) {
+            if(std::string(argv[5])!="bound")throw std::runtime_error("unknown bound recovery fixture");
+            const auto bound=cspark::read_bound_plan(argv[6]);
+            if(bound.format_version!=5 || !bound.graph || bound.graph->sources.size()!=1 || bound.graph->shared_roots.empty())throw std::runtime_error("bound recovery requires one-source shared graph");
+            const auto &source=bound.graph->sources.front();
+            plan=cspark::compile_bound_graph(bound,{{source.table,cspark::TableDefinition({argv[2]},source.definition.schema)}},3,cspark::JoinStrategy::Shuffle).plan;
+            for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)if(!input.file.empty()) {
+                if(shared_source_stage && *shared_source_stage!=stage.id)throw std::runtime_error("shared source executed in multiple stages");
+                shared_source_stage=stage.id;
+            }
+            if(!shared_source_stage)throw std::runtime_error("missing shared source stage");
+        }
         const bool table = argc == 6 && std::string(argv[5]) == "table";
         if(argc == 6 && (std::string(argv[5]) == "diamond" || std::string(argv[5]) == "shared")) {
             cspark::ScanPlanningOptions scan;scan.max_partition_bytes=1;
@@ -53,8 +66,9 @@ int main(int argc, char **argv) {
         if (table) cspark::plan_table_output(plan,cspark::total_schema());
         const auto consumer = plan.result_stage;
         cspark::SchedulingHooks hooks;
-        hooks.reserve = [job,consumer](const cspark::SchedulingWorker &, const cspark::TaskIdentity &id) {
+        hooks.reserve = [job,consumer,shared_source_stage](const cspark::SchedulingWorker &, const cspark::TaskIdentity &id) {
             if (id.stage_id == consumer) {
+                if(shared_source_stage){std::ofstream producer(job/"test-shared-producer");producer<<*shared_source_stage<<'\n';}
                 { std::ofstream ready(job / "test-consumer-ready"); ready << id.query_id << '\n'; }
                 const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
                 while (!std::filesystem::exists(job / "test-release")) {
