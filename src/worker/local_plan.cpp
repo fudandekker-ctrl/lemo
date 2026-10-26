@@ -55,6 +55,8 @@ d::LogicalType type(DataType t) {
     case TypeKind::Uuid: return d::LogicalType::UUID;
     case TypeKind::Blob: return d::LogicalType::BLOB;
     case TypeKind::Timestamp: return d::LogicalType::TIMESTAMP;
+    case TypeKind::Time: return d::LogicalType::TIME;
+    case TypeKind::TimestampTz: return d::LogicalType::TIMESTAMP_TZ;
     case TypeKind::Decimal: return d::LogicalType::DECIMAL(t.precision, t.scale);
     }
     throw std::invalid_argument("unknown local type");
@@ -153,6 +155,8 @@ private:
                                     auto l=ordinal(a),h=ordinal(b);if(h>l)fraction=(ordinal(v)-l)/(h-l);
                                 }else{
                                     auto number=[](const d::Value &v)->long double{
+                                        if(v.type()==d::LogicalType::TIME)return v.GetValue<d::dtime_t>().micros;
+                                        if(v.type()==d::LogicalType::TIMESTAMP_TZ)return d::TimestampTZValue::Get(v).value;
                                         if(v.type()==d::LogicalType::TIMESTAMP)return v.GetValue<d::timestamp_t>().value;
                                         if(v.type()==d::LogicalType::DATE)return v.GetValue<d::date_t>().days;
                                         return v.DefaultCastAs(d::LogicalType::DOUBLE).GetValue<double>();

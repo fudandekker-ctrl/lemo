@@ -16,9 +16,10 @@
 |---|---|---|---|
 | SMALLINT/INTEGER/BIGINT/DECIMAL/REAL/DOUBLE/BOOLEAN/DATE/VARCHAR | expressions/cast.scala、arithmetic.scala | 公共 DataType、typed expression、PG OID/typmod 与 Parquet；v21 SMALLINT[11/11与resident通过](../work-items/architecture-evolution.md#smallint-v21)，v22 REAL见[专项记录](../work-items/architecture-evolution.md#float32-v22)，DECIMAL ≤38 | typed_execution、pg_resident；继续补类型组合与精度错误 |
 | UUID | 固定DuckDB原生UUID；Spark机制仍用于分布式执行 | LocalPlan v40、公共Uuid/PG OID2950、Parquet/native和已有键算子接入；一般文本CAST/生成函数/外部格式未开放 | [独立验收](../work-items/uuid-type.md)，验证结果与范围以记录为准 |
-| TIMESTAMP / PG timestamp | 固定DuckDB微秒、无时区语义 | 公共Timestamp/LocalPlan v42、Parquet/native、PG OID1114；既有键操作、MIN/MAX及协议参数/结果；其他精度、时区、时间函数族及外部格式未开放 | [本轮聚焦记录](../work-items/timestamp-type.md) |
+| TIME / TIMESTAMPTZ | 固定DuckDB微秒TIME、UTC时间点 | 公共Time/TimestampTz、LocalPlan v43、PG OID1083/1184与native/Parquet；既有键操作和MIN/MAX；不保留原始偏移量/命名时区 | [批量聚焦记录](../work-items/temporal-types.md) |
+| TIMESTAMP / PG timestamp | 固定DuckDB微秒、无时区语义 | 公共Timestamp/LocalPlan v42、Parquet/native、PG OID1114；既有键操作、MIN/MAX及协议参数/结果；其他精度、时间函数族及外部格式未开放；带时区独立见上行 | [本轮聚焦记录](../work-items/timestamp-type.md) |
 | BLOB / PG bytea | 固定DuckDB原生BLOB；分布式机制保持现有Spark方向 | 公共Blob/LocalPlan v41、Parquet/native、PG OID17参数/结果与既有键操作；一般CAST/二进制函数/外部格式未开放 | [聚焦验收7/7](../work-items/blob-type.md)，不作为全仓通过 |
-| TINYINT/TIMESTAMP/INTERVAL | expressions/cast.scala | 尚未作为本批公共类型开放 | 每种贯通来源、schema、wire、native、结果描述、NULL/范围；不只加 enum |
+| TINYINT/INTERVAL/TIMETZ/其他时间精度 | expressions/cast.scala | 尚未作为本批公共类型开放 | 每种贯通来源、schema、wire、native、结果描述、NULL/范围；不只加 enum |
 | ARRAY/MAP/STRUCT | expressions/collectionOperations.scala | 未开放 | 需嵌套 schema、编解码、结果协议契约，另定完整批次 |
 | 布尔真值测试 | parser/AstBuilder.scala (visitPredicated) | IS [NOT] TRUE/FALSE/UNKNOWN，复用v26 NULL安全比较及NULL检查 | resident boolean-tests；完整真值表、六种错误参数、准备参数、Describe及权限 |
 | NULL安全比较 | expressions/predicates.scala (EqualNullSafe) | v26 IS DISTINCT FROM / IS NOT DISTINCT FROM，BOOLEAN NOT NULL、原生比较 | local_plan、worker_local_plan、resident null-safe-equality；NULL/重复、参数、函数ACL及组合；同型直接列NULL安全键已接既有Hash/Broadcast；已有安全计算/扩宽CAST键通过私有Project接入；复合分发键已接，仍保留可失败键移动门禁 |

@@ -72,6 +72,8 @@ public:
             if(e->type.kind==TypeKind::Uuid)plan.version=std::max<uint32_t>(plan.version,40);
             if(e->type.kind==TypeKind::Blob)plan.version=std::max<uint32_t>(plan.version,41);
             if(e->type.kind==TypeKind::Timestamp)plan.version=std::max<uint32_t>(plan.version,42);
+            if(e->type.kind==TypeKind::Time)plan.version=std::max<uint32_t>(plan.version,43);
+            if(e->type.kind==TypeKind::TimestampTz)plan.version=std::max<uint32_t>(plan.version,43);
             if(e->kind==ExpressionKind::Scalar)plan.version=std::max<uint32_t>(plan.version,scalar_contract(e->name).min_version);
             for(const auto &child:e->children)promote(child);
         };
@@ -88,6 +90,8 @@ public:
         for(const Schema *fields:{&schema,static_cast<const Schema *>(&node.schema)})for(const auto &field:*fields)if(field.type.kind==TypeKind::Uuid)plan.version=std::max<uint32_t>(plan.version,40);
         for(const Schema *fields:{&schema,static_cast<const Schema *>(&node.schema)})for(const auto &field:*fields)if(field.type.kind==TypeKind::Blob)plan.version=std::max<uint32_t>(plan.version,41);
         for(const Schema *fields:{&schema,static_cast<const Schema *>(&node.schema)})for(const auto &field:*fields)if(field.type.kind==TypeKind::Timestamp)plan.version=std::max<uint32_t>(plan.version,42);
+        for(const Schema *fields:{&schema,static_cast<const Schema *>(&node.schema)})for(const auto &field:*fields)if(field.type.kind==TypeKind::Time)plan.version=std::max<uint32_t>(plan.version,43);
+        for(const Schema *fields:{&schema,static_cast<const Schema *>(&node.schema)})for(const auto &field:*fields)if(field.type.kind==TypeKind::TimestampTz)plan.version=std::max<uint32_t>(plan.version,43);
         LocalPlanNode input;input.id=0;input.schema=schema;
         node.id=1;node.children={0};node.input_port=0;
         plan.nodes={input,node};plan.outputs={{0,1,true}};

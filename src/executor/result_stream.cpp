@@ -1,6 +1,7 @@
 #include "cspark/executor/result_stream.hpp"
 #include <duckdb.hpp>
 #include <duckdb/common/types/value.hpp>
+#include <duckdb/common/types/timestamp.hpp>
 
 namespace cspark {
 struct ParquetResultStream::Impl {
@@ -72,9 +73,13 @@ std::optional<ResultRow> ParquetResultStream::next() {
                 text="\\x";text.reserve(2+bytes.size()*2);
                 for(unsigned char byte:bytes){text+=hex[byte>>4];text+=hex[byte&15];}
             }else {
-                text=value.ToString();
+                if(impl_->schema[column].type.kind==TypeKind::TimestampTz){
+                    const auto utc=duckdb::timestamp_t(duckdb::TimestampTZValue::Get(value).value);
+                    text=duckdb::Timestamp::ToString(utc);
+                    if(duckdb::Timestamp::IsFinite(utc))text+="+00";
+                }else text=value.ToString();
                 // DuckDB places (BC) after the date; PG accepts BC after the complete timestamp.
-                if(impl_->schema[column].type.kind==TypeKind::Timestamp){
+                if(impl_->schema[column].type.kind==TypeKind::Timestamp || impl_->schema[column].type.kind==TypeKind::TimestampTz){
                     auto bc=text.find(" (BC)");
                     if(bc!=std::string::npos){text.erase(bc,5);text+=" BC";}
                 }

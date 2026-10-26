@@ -187,18 +187,18 @@ int main() {
             require(failed,"malformed typed table sink accepted");
         }
         WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker"); server.start();
-        for(auto key_type:{TypeKind::Uuid,TypeKind::Blob,TypeKind::Timestamp}){
+        for(auto key_type:{TypeKind::Uuid,TypeKind::Blob,TypeKind::Timestamp,TypeKind::Time,TypeKind::TimestampTz}){
             const auto label=type_sql({key_type});
             const auto ua=root/(label+"-a.parquet"),ub=root/(label+"-b.parquet"),ur=root/(label+"-r.parquet");
             for(const auto &pair:std::vector<std::pair<fs::path,fs::path>>{{a,ua},{b,ub},{r,ur}})
-                db.query(std::string("COPY (SELECT CASE WHEN k IS NULL THEN NULL ELSE ")+(key_type==TypeKind::Timestamp?"make_timestamp(k)":key_type==TypeKind::Uuid?"md5(k::VARCHAR)::UUID":"from_hex(lpad(hex(k),8,'0'))")+" END k,v FROM read_parquet("+sql_string(pair.first.string())+")) TO "+sql_string(pair.second.string())+" (FORMAT PARQUET)");
+                db.query(std::string("COPY (SELECT CASE WHEN k IS NULL THEN NULL ELSE ")+(key_type==TypeKind::Time?"(TIME '00:00:00' + k * INTERVAL '1 microsecond')":key_type==TypeKind::TimestampTz?"to_timestamp(k/8.0)":key_type==TypeKind::Timestamp?"make_timestamp(k)":key_type==TypeKind::Uuid?"md5(k::VARCHAR)::UUID":"from_hex(lpad(hex(k),8,'0'))")+" END k,v FROM read_parquet("+sql_string(pair.first.string())+")) TO "+sql_string(pair.second.string())+" (FORMAT PARQUET)");
             auto uuid_plan=fixture({ua,ub},ur);
             std::function<Expression(const Expression &)> rewrite=[&](const Expression &e)->Expression{
                 auto value=*e;if(value.kind==ExpressionKind::Column && (value.column_id==17 || value.column_id==101))value.type={key_type};
                 value.children.clear();for(const auto &child:e->children)value.children.push_back(rewrite(child));
                 return std::make_shared<const BoundExpression>(std::move(value));
             };
-            for(auto &stage:uuid_plan.stages){auto &local=*stage.local_plan;local.version=key_type==TypeKind::Timestamp?42:key_type==TypeKind::Uuid?40:41;
+            for(auto &stage:uuid_plan.stages){auto &local=*stage.local_plan;local.version=(key_type==TypeKind::Time || key_type==TypeKind::TimestampTz)?43:key_type==TypeKind::Timestamp?42:key_type==TypeKind::Uuid?40:41;
                 for(auto &port:local.inputs)for(auto &field:port.schema)if(field.name=="k")field.type={key_type};
                 for(auto &node:local.nodes){
                     for(auto &field:node.schema)if(field.name=="k")field.type={key_type};

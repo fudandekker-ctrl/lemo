@@ -30,6 +30,14 @@ int main() {
             {{1,"value",{TypeKind::Timestamp},true}}};
         check(store.commit(timestamp).schema==timestamp.schema && CatalogStore(path).load("timestamp_values").schema==timestamp.schema,
             "TIMESTAMP Catalog persistence lost type");
+        CatalogCommit time{"time-create", "time-table", "time_values", 0, "s3://warehouse/time/1.json",
+            {{1,"value",{TypeKind::Time},true}}};
+        check(store.commit(time).schema==time.schema && CatalogStore(path).load("time_values").schema==time.schema,
+            "TIME Catalog persistence lost type");
+        CatalogCommit timestamptz{"timestamptz-create", "timestamptz-table", "timestamptz_values", 0, "s3://warehouse/timestamptz/1.json",
+            {{1,"value",{TypeKind::TimestampTz},true}}};
+        check(store.commit(timestamptz).schema==timestamptz.schema && CatalogStore(path).load("timestamptz_values").schema==timestamptz.schema,
+            "TIMESTAMPTZ Catalog persistence lost type");
         CatalogCommit first{"create-1", "table-stable-id", "orders'quoted", 0, "s3://warehouse/table/metadata/1.json",
             {{31, "key", {}, false}, {44, "price", {TypeKind::Decimal, 18, 2}, true}}};
         CatalogCommit hdfs{"hdfs-create", "hdfs-table", "hdfs_orders", 0,

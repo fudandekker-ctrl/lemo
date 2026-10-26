@@ -4,7 +4,7 @@
 #include <vector>
 
 namespace cspark {
-enum class TypeKind { BigInt, Decimal, Boolean, Varchar, Date, Integer, Double, SmallInt, Float, Uuid, Blob, Timestamp, Last = Timestamp };
+enum class TypeKind { BigInt, Decimal, Boolean, Varchar, Date, Integer, Double, SmallInt, Float, Uuid, Blob, Timestamp, Time, TimestampTz, Last = TimestampTz };
 struct DataType {
     TypeKind kind = TypeKind::BigInt;
     uint32_t precision = 0;

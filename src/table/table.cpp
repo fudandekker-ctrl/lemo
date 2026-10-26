@@ -23,6 +23,8 @@ DataType parse_type(const std::string &text) {
     if (text == "UUID") return {TypeKind::Uuid};
     if (text == "BLOB") return {TypeKind::Blob};
     if (text == "TIMESTAMP") return {TypeKind::Timestamp};
+    if (text == "TIME") return {TypeKind::Time};
+    if (text == "TIMESTAMP WITH TIME ZONE") return {TypeKind::TimestampTz};
     if (text == "FLOAT" || text == "REAL") return {TypeKind::Float};
     if (text == "DOUBLE") return {TypeKind::Double};
     if (text == "SMALLINT") return {TypeKind::SmallInt};

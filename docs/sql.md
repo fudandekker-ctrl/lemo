@@ -53,4 +53,6 @@ LocalPlan v9 已接 RANK 分区/排序/peer 跳号语义，先 Gather 单任务�
 
 LocalPlan v35支持PG恒假Result的类型化空关系与无来源图，COUNT全局空初值、普通分组/ROLLUP、集合/外连接/标量及权限界限见[空关系契约](design/README.md#empty-relation-v35)；非空literal/VALUES业务分支仍拒绝。
 
-TIMESTAMP来源映射PG timestamp without time zone（OID1114），固定微秒；保留NULL、BC与正负infinity。支持既有同型比较、分组/Join键、排序和MIN/MAX；不自动接收TIMESTAMP_S/MS/NS或TIMESTAMPTZ。前端映射只接受缺省精度或timestamp(6)，其他精度需后续独立契约，见[TIMESTAMP范围](work-items/timestamp-type.md)。
+TIMESTAMP来源映射PG timestamp without time zone（OID1114），固定微秒；保留NULL、BC与正负infinity。支持既有同型比较、分组/Join键、排序和MIN/MAX；不自动接收TIMESTAMP_S/MS/NS；TIMESTAMPTZ是独立类型。前端映射只接受缺省精度或timestamp(6)，其他精度需后续独立契约，见[TIMESTAMP范围](work-items/timestamp-type.md)。
+
+TIME（OID1083）固定微秒，区分00:00:00和24:00:00；TIMESTAMPTZ（OID1184）保留UTC时间点，由PG会话TimeZone决定客户端显示，不保留输入的原始偏移量或命名时区。支持原生键操作和MIN/MAX，外表精度只接受缺省或6；TIMETZ、INTERVAL及时间函数族未开放，见[TIME/TIMESTAMPTZ范围](work-items/temporal-types.md)。

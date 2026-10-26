@@ -150,6 +150,8 @@ bool run_open_table_cli(int argc, char **argv) {
         for(const auto &field:source.schema)if(field.type.kind==TypeKind::Float)identity.version=22;
         for(const auto &field:source.schema)if(field.type.kind==TypeKind::Blob)throw std::invalid_argument("Hudi dispatch of BLOB is not supported yet");
         for(const auto &field:source.schema)if(field.type.kind==TypeKind::Timestamp)throw std::invalid_argument("Hudi dispatch of TIMESTAMP is not supported yet");
+        for(const auto &field:source.schema)if(field.type.kind==TypeKind::Time)throw std::invalid_argument("Hudi dispatch of TIME is not supported yet");
+        for(const auto &field:source.schema)if(field.type.kind==TypeKind::TimestampTz)throw std::invalid_argument("Hudi dispatch of TIMESTAMP WITH TIME ZONE is not supported yet");
         for(const auto &field:source.schema)if(field.type.kind==TypeKind::Uuid)throw std::invalid_argument("Hudi dispatch of UUID is not supported yet");
         LocalPlanNode scan; scan.schema = source.schema; identity.nodes = {scan}; identity.outputs = {{0,0,true}};
         DatasetGraph data; data.result_dataset = 3;

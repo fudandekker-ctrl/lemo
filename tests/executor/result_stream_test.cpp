@@ -46,6 +46,18 @@ int main() {
         check((*uuid_reader.next())[0]=="ffffffff-ffff-ffff-ffff-ffffffffffff");
         check(!(*uuid_reader.next())[0] && !uuid_reader.next());
         rejects([&]{ParquetResultStream wrong_uuid(instance,uuid_file.string(),{{1,"value",{TypeKind::Varchar},true}});});
+        const auto time_file=root/"time.parquet";
+        db.query("COPY (SELECT v::TIME AS value FROM (VALUES ('00:00:00'),('00:00:00.000001'),('24:00:00'),(NULL)) t(v)) TO "+sql_string(time_file.string())+" (FORMAT PARQUET)");
+        ParquetResultStream time_reader(instance,time_file.string(),{{1,"value",{TypeKind::Time},true}});
+        check((*time_reader.next())[0]=="00:00:00");check((*time_reader.next())[0]=="00:00:00.000001");
+        check((*time_reader.next())[0]=="24:00:00");check(!(*time_reader.next())[0] && !time_reader.next());
+        const auto timezone_file=root/"timezone.parquet";
+        db.query("COPY (SELECT v::TIMESTAMPTZ AS value FROM (VALUES ('2000-01-01 01:00:00.000001+01'),('0001-01-01 (BC) 00:00:00.000001+00'),('infinity'),('-infinity'),(NULL)) t(v)) TO "+sql_string(timezone_file.string())+" (FORMAT PARQUET)");
+        ParquetResultStream timezone_reader(instance,timezone_file.string(),{{1,"value",{TypeKind::TimestampTz},true}});
+        check((*timezone_reader.next())[0]=="2000-01-01 00:00:00.000001+00");
+        check((*timezone_reader.next())[0]=="0001-01-01 00:00:00.000001+00 BC");
+        check((*timezone_reader.next())[0]=="infinity");check((*timezone_reader.next())[0]=="-infinity");
+        check(!(*timezone_reader.next())[0] && !timezone_reader.next());
         const auto timestamp_file=root/"timestamp.parquet";
         db.query("COPY (SELECT v::TIMESTAMP AS value FROM (VALUES ('1969-12-31 23:59:59.999999'),('0001-01-01 (BC) 00:00:00.000001'),('infinity'),('-infinity'),(NULL)) t(v)) TO "+sql_string(timestamp_file.string())+" (FORMAT PARQUET)");
         ParquetResultStream timestamp_reader(instance,timestamp_file.string(),{{1,"value",{TypeKind::Timestamp},true}});

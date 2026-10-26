@@ -21,6 +21,8 @@ std::string type_sql(const DataType &type) {
     case TypeKind::Uuid: return "UUID";
     case TypeKind::Blob: return "BLOB";
     case TypeKind::Timestamp: return "TIMESTAMP";
+    case TypeKind::Time: return "TIME";
+    case TypeKind::TimestampTz: return "TIMESTAMP WITH TIME ZONE";
     case TypeKind::Integer: return "INTEGER";
     case TypeKind::SmallInt: return "SMALLINT";
     case TypeKind::Double: return "DOUBLE";
