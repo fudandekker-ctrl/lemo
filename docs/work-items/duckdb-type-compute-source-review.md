@@ -18,6 +18,95 @@
 
 嵌套类型依赖子向量：父NULL、子NULL与空LIST是不同状态。cspark未来递归类型描述要映射这些结构，同时保留自己的稳定字段身份、类型参数和可空性契约；不能直接复制DuckDB的内部枚举或序列化对象作为服务协议。
 
+### 固定版本类型全集与映射
+
+以下按v1.4.3源码枚举逐项列出：**50个LogicalTypeId、21个PhysicalType**，包含绑定期占位、内部状态及INVALID；这是源码全集，不是50种对用户开放的SQL列类型，也不代表cspark支持全部类型。依据为[types.hpp](https://github.com/duckdb/duckdb/blob/v1.4.3/src/include/duckdb/common/types.hpp#L61)与[GetInternalType](https://github.com/duckdb/duckdb/blob/v1.4.3/src/common/types.cpp#L57)。数值ID只供核对固定源码，不可直接作为cspark公共协议编码。
+
+| LogicalTypeId | 固定源码ID | PhysicalType | 含义/边界 |
+|---|---|---|---|
+| `INVALID` | 0 | INVALID | 无效标记 |
+| `SQLNULL` | 1 | INT32 | NULL字面量绑定类型；并非非NULL整数，NULL仍由有效位表示 |
+| `UNKNOWN` | 2 | INVALID | 未解析参数类型 |
+| `ANY` | 3 | INVALID | 泛型函数签名占位 |
+| `USER` | 4 | UNKNOWN | 待解析的用户命名类型，绑定后解析为实际类型 |
+| `TEMPLATE` | 5 | INVALID | 函数绑定期模板占位 |
+| `BOOLEAN` | 10 | BOOL | 布尔值 |
+| `TINYINT` | 11 | INT8 | 有符号整数 |
+| `SMALLINT` | 12 | INT16 | 有符号整数 |
+| `INTEGER` | 13 | INT32 | 有符号整数 |
+| `BIGINT` | 14 | INT64 | 有符号整数 |
+| `DATE` | 15 | INT32 | 日期 |
+| `TIME` | 16 | INT64 | 日内时间；TIME_NS为纳秒精度 |
+| `TIMESTAMP_SEC` | 17 | INT64 | 时间戳，精度依次为秒/毫秒/微秒/纳秒 |
+| `TIMESTAMP_MS` | 18 | INT64 | 时间戳，精度依次为秒/毫秒/微秒/纳秒 |
+| `TIMESTAMP` | 19 | INT64 | 时间戳，精度依次为秒/毫秒/微秒/纳秒 |
+| `TIMESTAMP_NS` | 20 | INT64 | 时间戳，精度依次为秒/毫秒/微秒/纳秒 |
+| `DECIMAL` | 21 | INT16 / INT32 / INT64 / INT128 | 精度1–4 / 5–9 / 10–18 / 19–38；需width/scale |
+| `FLOAT` | 22 | FLOAT | 单精度浮点 |
+| `DOUBLE` | 23 | DOUBLE | 双精度浮点 |
+| `CHAR` | 24 | VARCHAR | 兼容/内部枚举项，不据此承诺独立定长补空格语义 |
+| `VARCHAR` | 25 | VARCHAR | 文本 |
+| `BLOB` | 26 | VARCHAR | 二进制值，底层VARCHAR不意味着文本语义 |
+| `INTERVAL` | 27 | INTERVAL | 时间间隔 |
+| `UTINYINT` | 28 | UINT8 | 无符号整数 |
+| `USMALLINT` | 29 | UINT16 | 无符号整数 |
+| `UINTEGER` | 30 | UINT32 | 无符号整数 |
+| `UBIGINT` | 31 | UINT64 | 无符号整数 |
+| `TIMESTAMP_TZ` | 32 | INT64 | 带时区语义的时间戳/时间；INT64本身不描述全部会话语义 |
+| `TIME_TZ` | 34 | INT64 | 带时区语义的时间戳/时间；INT64本身不描述全部会话语义 |
+| `TIME_NS` | 35 | INT64 | 日内时间；TIME_NS为纳秒精度 |
+| `BIT` | 36 | VARCHAR | 位串，区别于物理BIT有效位 |
+| `STRING_LITERAL` | 37 | INVALID | 绑定期字面量类型 |
+| `INTEGER_LITERAL` | 38 | INVALID | 绑定期字面量类型 |
+| `BIGNUM` | 39 | VARCHAR | 变长大整数 |
+| `UHUGEINT` | 49 | UINT128 | 无符号整数 |
+| `HUGEINT` | 50 | INT128 | 有符号整数 |
+| `POINTER` | 51 | UINT32 / UINT64 | 内部指针，取决于指针宽度；不作为公共业务字段 |
+| `VALIDITY` | 53 | BIT | 内部有效位 |
+| `UUID` | 54 | INT128 | UUID |
+| `STRUCT` | 100 | STRUCT | 有序字段/联合值/变体，具体结构由类型参数与实现决定 |
+| `LIST` | 101 | LIST | 变长列表/键值映射，携带子类型 |
+| `MAP` | 102 | LIST | 变长列表/键值映射，携带子类型 |
+| `TABLE` | 103 | INVALID | 内部表/函数绑定描述 |
+| `ENUM` | 104 | UINT8 / UINT16 / UINT32 | 由枚举字典大小选择；缺少type info时INVALID |
+| `AGGREGATE_STATE` | 105 | VARCHAR | 内部聚合状态逻辑类型；不是通用跨Task状态ABI |
+| `LAMBDA` | 106 | INVALID | 内部表/函数绑定描述 |
+| `UNION` | 107 | STRUCT | 有序字段/联合值/变体，具体结构由类型参数与实现决定 |
+| `ARRAY` | 108 | ARRAY | 定长数组，携带元素类型和长度 |
+| `VARIANT` | 109 | STRUCT | 有序字段/联合值/变体，具体结构由类型参数与实现决定 |
+
+其中DECIMAL和ENUM需要完整类型参数才能得到有效物理表示；缺少参数不是一种可执行业务类型。MAP使用LIST类表示，UNION/VARIANT使用STRUCT类表示，不说明它们在逻辑操作上相互等价。
+
+| PhysicalType | 固定源码ID | 用途 |
+|---|---|---|
+| `BOOL` | 1 | 布尔底层表示 |
+| `UINT8` | 2 | 整数底层表示 |
+| `INT8` | 3 | 整数底层表示 |
+| `UINT16` | 4 | 整数底层表示 |
+| `INT16` | 5 | 整数底层表示 |
+| `UINT32` | 6 | 整数底层表示 |
+| `INT32` | 7 | 整数底层表示 |
+| `UINT64` | 8 | 整数底层表示 |
+| `INT64` | 9 | 整数底层表示 |
+| `FLOAT` | 11 | 单精度浮点 |
+| `DOUBLE` | 12 | 双精度浮点 |
+| `INTERVAL` | 21 | 间隔表示 |
+| `LIST` | 23 | 变长列表类表示 |
+| `STRUCT` | 24 | 结构体类表示 |
+| `ARRAY` | 29 | 定长数组类表示 |
+| `VARCHAR` | 200 | 变长字符串/字节表示，可承载多种逻辑语义 |
+| `UINT128` | 203 | 整数底层表示 |
+| `INT128` | 204 | 整数底层表示 |
+| `UNKNOWN` | 205 | 未解析用户类型的物理标记 |
+| `BIT` | 206 | 位打包表示，用于有效位等内部用途 |
+| `INVALID` | 255 | 无可用物理表示 |
+
+JSON不在LogicalTypeId中，它是带JSON alias的VARCHAR；`LogicalType::HASH`也不是单独LogicalTypeId，而是UBIGINT的常量别名。源码中被注释掉的PhysicalType候选（如STRING、BINARY、DECIMAL）不计入上述21项。不能从注释名称推断当前存在该物理枚举。
+
+物理类型影响执行向量表示和计算分派，也参与存储转换，但不等于Parquet等文件编码，更不等于Hash Join等物理算子。DATE与INTEGER同为INT32仍有不同运算语义；DECIMAL(18,2)可用整数1234表示12.34，scale来自逻辑类型。master主要维护逻辑键域与分布契约，Worker/DuckDB管理对应底层表示。
+
+新增类型先区分接入已有原生类型、基于已有表示的语义类型、新底层表示三类。第一类通常不需重写计算，但仍须贯通Catalog、PG参数/Describe/返回、公共计划、格式读写和恢复；按投影、比较、排序、分组/Shuffle等能力分阶段准入，不支持的用途在提交前拒绝。
+
 ### 类型扩展存在三种不同情况
 
 | 情况 | DuckDB源码机制 | 对cspark的意义 |
@@ -52,6 +141,24 @@
 [函数属性定义](https://github.com/duckdb/duckdb/blob/v1.4.3/src/include/duckdb/function/function.hpp#L40)区分DEFAULT_NULL_HANDLING/SPECIAL_HANDLING及CONSISTENT/VOLATILE/CONSISTENT_WITHIN_QUERY；BaseScalarFunction另记录errors和collation处理。[ScalarFunction](https://github.com/duckdb/duckdb/blob/v1.4.3/src/include/duckdb/function/scalar_function.hpp#L125)包含执行、bind、local state、统计、序列化等回调。[BoundFunctionExpression](https://github.com/duckdb/duckdb/blob/v1.4.3/src/planner/expression/bound_function_expression.cpp#L21)据此判断易变性、可折叠性、可抛错与NULL传播；这些属性影响优化，不只是说明文字。
 
 FunctionBinder的Catalog重载入口还会对默认NULL处理的SQLNULL/可折叠NULL参数提前返回NULL常量。直接调用一个具体ScalarFunction绑定路径与走Catalog重载入口并非完全相同。SPECIAL_HANDLING表示需要特殊NULL处理，不能简单推断其结果一定非NULL；cspark的nullable与错误求值要求仍要显式核对。
+
+### UDF批量入口、逐值实现与向量实现
+
+这里的“标量函数”表示每个输入行产生一个结果值，并不意味着执行器逐行交付数据。DuckDB原生标量执行回调`scalar_function_t(DataChunk &, ExpressionState &, Vector &)`接收批次；“向量接口”“内部批量算法”和“SIMD”是三个不同层次。
+
+| 写法 | 实际路径 | 批量/向量化边界 |
+|---|---|---|
+| 内置函数 | 表达式执行器调用对应原生实现 | 通常处理向量，内部可能循环、常量优化或专用实现，不保证每一步SIMD |
+| 逐值C++ UDF | UDFWrapper包装普通函数指针，批量回调中经Unary/Binary/TernaryExecutor调用逐值函数 | 外部仍是批量执行，函数主体仍逐值；不因数据多就自动改成批量算法 |
+| 向量C++ UDF | 自定义scalar_function_t直接处理输入chunk和输出vector | 函数自己负责批量算法，并按注册契约处理NULL、常量/flat/dictionary及selection；必要时才展开，不无条件复制所有输入 |
+| 安全展开SQL UDF | 编译期展开成已有表达式 | 使用展开后表达式的实现，无独立的逐值函数回调；依赖、权限、求值次数仍需保留 |
+| UDAF | initialize/update/combine/finalize等状态接口 | 批量更新与状态合并有独立规则，不能简单套用标量向量接口；跨Task状态另有公共编码 |
+
+源码依据：[UDFWrapper::CreateScalarFunction](https://github.com/duckdb/duckdb/blob/v1.4.3/src/include/duckdb/function/udf_function.hpp#L21)及其[UnaryUDFExecutor/CreateUnaryFunction](https://github.com/duckdb/duckdb/blob/v1.4.3/src/include/duckdb/function/udf_function.hpp#L138)。此便利包装器只支持其已实现的参数数量/类型，本版本按参数数目分派到一/二/三参；并非所有签名都能直接套用模板。高级向量回调有自己的签名注册途径，不因此受限于同一逐值模板。
+
+注册方式和具体实现决定内部处理路径，不是按数据量设置一个“逐行/向量执行器”自动切换阈值。CASE/过滤可能只选择部分行，常量向量可能只需计算一次，批次也可能很小；这些是同一批量执行模型里的具体路径，不能承诺逐值函数对每个物理输入位置恰好调用一次，也不能把任意函数自动改写为SIMD。NULL策略、确定性及错误属性会影响哪些值真正被求值。
+
+cspark目前通用UDF注册尚未实现。“已有批量执行链路”和“已支持用户注册UDF”须分开。设计上可同时提供简单逐值接口和高级向量接口，统一精确签名、NULL、错误、实现摘要与恢复契约。首批适合已有类型、确定性、无外部副作用的原生标量；基础注册/PG接入建好后增加同类函数才会更容易。SQL UDF须先解决安全展开，UDAF须另补稳定状态与merge，动态库/其他语言后置；本次不开放任何入口。
 
 ## 4. 算子如何定义、优化与执行
 
