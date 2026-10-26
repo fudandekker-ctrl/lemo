@@ -1529,7 +1529,14 @@ v34复用v31 arguments段，无新字段，Correlation=12；必须恰好两个DO
 <a id="sql-capabilities-current-validation"></a>
 ### SQL能力当前实现与最终验证边界
 
-当前公共计划支持BoundPlan v4/v5、LocalPlan最高v45及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
+当前公共计划支持BoundPlan v4/v5、LocalPlan最高v46及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
+
+<a id="fractional-ranking-v46"></a>
+### PERCENT_RANK / CUME_DIST（LocalPlan v46）
+
+沿现有排名节点增加两个kind，返回非空DOUBLE；PERCENT_RANK为(rank−1)/(分区行数−1)，单行分区为0；CUME_DIST为当前peer末行位置/分区行数。无排序时全分区同peer，分别为0和1。排序方向、NULL顺序、多键及完整分区域沿原契约；与聚合/LAG同spec时复用同一原生Window。排名结果与frame无关，不借此放开聚合帧。
+
+PG17.4 windowfuncs.c与固定DuckDB1.4.3 window_rank_function.cpp的分区/peer定义一致。Worker直接绑定WINDOW_PERCENT_RANK/WINDOW_CUME_DIST，master仍负责Hash/Gather完整分区。v46复用v45字节布局，旧kind数值及v1–45含义保留；独立及混合排名均校验最低版本和DOUBLE非空Schema，master新建片段不得降级。无新的调度、结果或状态权威。实际验证见[交付证据](../work-items/sql-foundations.md)。
 
 <a id="lag-lead-v40"></a>
 <a id="lag-lead-v45"></a>

@@ -12,6 +12,20 @@ cspark::Expression column(uint32_t input, const cspark::ColumnField &field) {
 int main() {
     using namespace cspark;
     try {
+        for(auto kind:{LocalNodeKind::WindowPercentRank,LocalNodeKind::WindowCumeDist}) {
+            LocalPlan plan;plan.version=46;Schema schema{{1,"v",{},true}};plan.inputs={{0,schema}};
+            LocalPlanNode input;input.id=1;input.schema=schema;
+            LocalPlanNode window;window.id=2;window.kind=kind;window.children={1};window.schema=schema;
+            window.schema.push_back({2,"fraction",{TypeKind::Double},false});
+            window.sort_keys={{column(0,schema[0]),false,true}};
+            plan.nodes={input,window};plan.outputs={{0,2,true}};
+            const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"fractional ranking roundtrip");
+            for(unsigned fault=0;fault<3;++fault){auto bad=plan;
+                if(fault==0)bad.version=45;else if(fault==1)bad.nodes[1].schema.back().type={};else bad.nodes[1].schema.back().nullable=true;
+                bool rejected=false;try{validate_local_plan(bad);}catch(const std::exception &){rejected=true;}
+                require(rejected,"invalid fractional ranking admitted");
+            }
+        }
         {
             const Schema schema{{1,"v",{},true},{2,"step",{TypeKind::Integer},true}};
             LocalPlan plan;plan.version=45;plan.inputs={{0,schema}};

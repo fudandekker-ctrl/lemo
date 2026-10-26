@@ -106,6 +106,7 @@ class GraphAdapter {
                 const auto w=offset_window(e,children,depth);
                 return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,w.value->type,true,0,1,{},"__type_only",0,{}});
             }
+            if(e->kind==CSPARK_PG_WINDOW && (text(e->value)=="percent_rank" || text(e->value)=="cume_dist"))return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{TypeKind::Double},false,0,1,{},"__type_only",0,{}});
             auto name=text(e->value);const bool filtered=name.size()>9 && name.substr(name.size()-9)=="_filtered";if(filtered)name.resize(name.size()-9);if(name.size()>9 && name.substr(name.size()-9)=="_distinct")name.resize(name.size()-9);if(name=="count" || name=="count_star" || name=="count_distinct" || name=="rank" || name=="dense_rank" || name=="row_number")return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{},false,0,1,{},"__type_only",0,{}});
             require(e->children==((pair_statistical_name(name))?2u:1u)+(filtered?1u:0u),"aggregate argument arity");auto arg=expression(e->args[0],children,depth+1);
             if(pair_statistical_name(name)){(void)cast_expression(arg,{TypeKind::Double});(void)cast_expression(expression(e->args[1],children,depth+1),{TypeKind::Double});}
@@ -313,10 +314,12 @@ class GraphAdapter {
                     offset_fields.push_back({id,"__offset"+std::to_string(id),w.value->type,true});
                     n.window_offsets.push_back(std::move(w));fields[key]=id;return;
                 }
-                if(name=="rank" || name=="dense_rank" || name=="row_number"){
+                if(name=="rank" || name=="dense_rank" || name=="row_number" || name=="percent_rank" || name=="cume_dist"){
                     require(!e->children,"unsupported ranking function");
                     const auto id=++next_field;
-                    rankings.push_back({key,name=="dense_rank"?LocalNodeKind::WindowDenseRank:name=="row_number"?LocalNodeKind::WindowRowNumber:LocalNodeKind::WindowRank,{id,"__rank"+std::to_string(id),{},false}});
+                    const auto kind=name=="percent_rank"?LocalNodeKind::WindowPercentRank:name=="cume_dist"?LocalNodeKind::WindowCumeDist:name=="dense_rank"?LocalNodeKind::WindowDenseRank:name=="row_number"?LocalNodeKind::WindowRowNumber:LocalNodeKind::WindowRank;
+                    rankings.push_back({key,kind,{id,"__rank"+std::to_string(id),ranking_type(kind),false}});
+                    if(ranking_type(kind).kind==TypeKind::Double)graph().version=std::max<uint32_t>(graph().version,46);
                     if(name!="rank")graph().version=std::max<uint32_t>(graph().version,11);
                     fields.emplace(key,id);return;
                 }

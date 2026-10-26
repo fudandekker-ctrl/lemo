@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -614,6 +614,37 @@ def main():
             (root/'uuid-acceptance.json').write_text(json.dumps({'queries':evidence,'binary_parameters':values,'oid':2950,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS UUID source/literals/NULL/comparison/group/Join/sort, native binary parameters/results and Describe',flush=True)
             return
+        if args.case in (None,'fractional-ranking'):
+            evidence=[]
+            for partition in ['', 'PARTITION BY active ']:
+                for order in ['amount','amount DESC NULLS FIRST','label NULLS LAST','day,id DESC']:
+                    spec=partition+'ORDER BY '+order
+                    for frame in ['', ' ROWS BETWEEN 1 PRECEDING AND CURRENT ROW', ' GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE TIES']:
+                        sql='SELECT id,PERCENT_RANK() OVER w AS p,CUME_DIST() OVER w AS c FROM business.items WINDOW w AS ('+spec+frame+') ORDER BY id'
+                        wanted=db.execute(sql.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()
+                        actual=query(sql)
+                        assert [[int(r[0]),float(r[1]),float(r[2])] for r in actual]==[list(r) for r in wanted],(sql,actual,wanted)
+                        evidence.append(sql)
+            for condition in ['id=1','false','id<3']:
+                sql='SELECT id,PERCENT_RANK() OVER(ORDER BY id),CUME_DIST() OVER(ORDER BY id) FROM business.items WHERE '+condition+' ORDER BY id'
+                wanted=db.execute(sql.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()
+                assert [[int(r[0]),float(r[1]),float(r[2])] for r in query(sql)]==[list(r) for r in wanted],sql
+                evidence.append(sql)
+            mixed='SELECT id,PERCENT_RANK() OVER w,CUME_DIST() OVER w,SUM(amount) OVER w,LAG(id) OVER w FROM business.items WINDOW w AS (PARTITION BY active ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) ORDER BY id'
+            wanted=db.execute(mixed.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()
+            actual=query(mixed)
+            assert [[int(r[0]),float(r[1]),float(r[2]),None if r[3] is None else Decimal(r[3]),None if r[4] is None else int(r[4])] for r in actual]==[list(r) for r in wanted],(actual,wanted)
+            evidence.append(mixed)
+            nested='SELECT id,p,c FROM (SELECT id,PERCENT_RANK() OVER(ORDER BY amount) p,CUME_DIST() OVER(ORDER BY amount) c FROM business.items) t WHERE p>=0.5 ORDER BY c,id LIMIT 7 OFFSET 1'
+            wanted=db.execute(nested.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()
+            assert [[int(r[0]),float(r[1]),float(r[2])] for r in query(nested)]==[list(r) for r in wanted],nested
+            evidence.append(nested)
+            saved=query('SELECT pg_catalog.cspark_compile('+literal(mixed)+')')[0][0]
+            assert 'CSPARK_LOCAL_PLAN 46' in saved,saved
+            (root/'fractional-ranking.bound').write_text(saved)
+            (root/'fractional-ranking-acceptance.json').write_text(json.dumps({'queries':evidence,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
+            print('PASS PERCENT_RANK/CUME_DIST '+str(len(evidence))+' queries, peer/NULL/frame/empty/singleton/mixed/nested',flush=True)
+            if args.case=='fractional-ranking':return
         if args.case=='lag-lead':
             evidence=[];schemas=[]
             sources={'items':typed,'money':money,'small_numbers':small_file,'real_numbers':real_file,'floating':floating_file}

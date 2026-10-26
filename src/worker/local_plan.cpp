@@ -541,7 +541,9 @@ private:
         } else if(is_ranking_node(node.kind)) {
             auto window=d::make_uniq<d::LogicalWindow>(binder_->GenerateTableIndex());
             auto rank=d::make_uniq<d::BoundWindowExpression>(node.kind==LocalNodeKind::WindowDenseRank?d::ExpressionType::WINDOW_RANK_DENSE:
-                node.kind==LocalNodeKind::WindowRowNumber?d::ExpressionType::WINDOW_ROW_NUMBER:d::ExpressionType::WINDOW_RANK,d::LogicalType::BIGINT,nullptr,nullptr);
+                node.kind==LocalNodeKind::WindowRowNumber?d::ExpressionType::WINDOW_ROW_NUMBER:
+                node.kind==LocalNodeKind::WindowPercentRank?d::ExpressionType::WINDOW_PERCENT_RANK:
+                node.kind==LocalNodeKind::WindowCumeDist?d::ExpressionType::WINDOW_CUME_DIST:d::ExpressionType::WINDOW_RANK,type(ranking_type(node.kind)),nullptr,nullptr);
             rank->start=d::WindowBoundary::UNBOUNDED_PRECEDING;rank->end=d::WindowBoundary::CURRENT_ROW_ROWS;
             for(const auto &key:node.expressions)rank->partitions.push_back(expression(key,children));
             for(const auto &key:node.sort_keys)rank->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
@@ -600,7 +602,9 @@ private:
             }
             for(auto kind:node.window_rankings){
                 auto value=d::make_uniq<d::BoundWindowExpression>(kind==LocalNodeKind::WindowDenseRank?d::ExpressionType::WINDOW_RANK_DENSE:
-                    kind==LocalNodeKind::WindowRowNumber?d::ExpressionType::WINDOW_ROW_NUMBER:d::ExpressionType::WINDOW_RANK,d::LogicalType::BIGINT,nullptr,nullptr);
+                    kind==LocalNodeKind::WindowRowNumber?d::ExpressionType::WINDOW_ROW_NUMBER:
+                    kind==LocalNodeKind::WindowPercentRank?d::ExpressionType::WINDOW_PERCENT_RANK:
+                    kind==LocalNodeKind::WindowCumeDist?d::ExpressionType::WINDOW_CUME_DIST:d::ExpressionType::WINDOW_RANK,type(ranking_type(kind)),nullptr,nullptr);
                 value->start=d::WindowBoundary::UNBOUNDED_PRECEDING;value->end=d::WindowBoundary::CURRENT_ROW_ROWS;
                 for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
                 for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,

@@ -438,7 +438,7 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
             if(list_length(w->args)!=1 || exprType(linitial(w->args))!=BOOLOID)cspark_pg_unsupported("boolean window aggregate requires BOOLEAN input");
             name=!strcmp(name,"bool_or")?"max":"min";
         }
-        if(!w->winagg && name && (!strcmp(name,"rank") || !strcmp(name,"dense_rank") || !strcmp(name,"row_number")) && get_func_namespace(w->winfnoid)==PG_CATALOG_NAMESPACE && !w->args && !w->aggfilter){
+        if(!w->winagg && name && (!strcmp(name,"rank") || !strcmp(name,"dense_rank") || !strcmp(name,"row_number") || !strcmp(name,"percent_rank") || !strcmp(name,"cume_dist")) && get_func_namespace(w->winfnoid)==PG_CATALOG_NAMESPACE && !w->args && !w->aggfilter){
             out->kind=CSPARK_PG_WINDOW;out->relation=w->winref;out->value=name;return out;
         }
         if(!w->winagg && name && (!strcmp(name,"lag") || !strcmp(name,"lead")) && get_func_namespace(w->winfnoid)==PG_CATALOG_NAMESPACE && !w->aggfilter && !w->runCondition && list_length(w->args)>=1 && list_length(w->args)<=3){
@@ -1042,7 +1042,7 @@ static bool window_shape(Node *node,void *opaque) {
     if(IsA(node,WindowFunc)){
         WindowFunc *w=(WindowFunc *)node;
         if(w->winref==shape->ref){char *name=get_func_name(w->winfnoid);
-            if(!w->winagg && name && (!strcmp(name,"rank") || !strcmp(name,"dense_rank") || !strcmp(name,"row_number")))shape->rank=true;
+            if(!w->winagg && name && (!strcmp(name,"rank") || !strcmp(name,"dense_rank") || !strcmp(name,"row_number") || !strcmp(name,"percent_rank") || !strcmp(name,"cume_dist")))shape->rank=true;
             else {shape->other=true;if(w->winagg || !name || (strcmp(name,"lag") && strcmp(name,"lead")))shape->sensitive=true;}}
         return false;
     }

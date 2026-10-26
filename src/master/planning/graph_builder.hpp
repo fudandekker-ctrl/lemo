@@ -82,6 +82,8 @@ public:
             if(e->kind==ExpressionKind::Scalar)plan.version=std::max<uint32_t>(plan.version,scalar_contract(e->name).min_version);
             for(const auto &child:e->children)promote(child);
         };
+        if(ranking_type(node.kind).kind==TypeKind::Double)plan.version=std::max<uint32_t>(plan.version,46);
+        for(auto kind:node.window_rankings)if(ranking_type(kind).kind==TypeKind::Double)plan.version=std::max<uint32_t>(plan.version,46);
         if(!node.window_offsets.empty())plan.version=std::max<uint32_t>(plan.version,45);
         for(const auto &w:node.window_offsets){promote(w.value);promote(w.offset);promote(w.default_value);}
         for(const auto &e:node.expressions)promote(e);

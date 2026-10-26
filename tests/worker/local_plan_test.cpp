@@ -381,6 +381,27 @@ int main() {
         fs::create_directories(directory);
         DuckDBExecutor executor((directory / "spill").string());
         {
+            const Schema schema{{1,"id",{},false},{2,"peer",{TypeKind::Integer},true}};
+            const auto source=directory/"fraction-input.parquet";
+            executor.query("COPY (SELECT i::BIGINT id,CASE WHEN i%17=0 THEN NULL ELSE (i%31)::INTEGER END peer FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+            LocalPlan plan;plan.version=46;plan.inputs={{0,schema}};
+            LocalPlanNode input;input.id=1;input.schema=schema;
+            LocalPlanNode window;window.id=2;window.kind=LocalNodeKind::WindowRows;window.children={1};window.schema=schema;
+            window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({3,"n",{},false});
+            window.sort_keys={{column(0,schema[1]),true,true}};
+            window.window_rankings={LocalNodeKind::WindowPercentRank,LocalNodeKind::WindowCumeDist};
+            window.schema.push_back({4,"p",{TypeKind::Double},false});window.schema.push_back({5,"c",{TypeKind::Double},false});
+            plan.nodes={input,window};plan.outputs={{0,2,true}};
+            plan=decode_local_plan(encode_local_plan(plan));
+            const auto output=directory/"fraction-output.parquet";
+            {ParquetOutputWriter writer(executor,window.schema,{output});executor.query(bind_local_output(plan,{{0,{source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+            const auto expected="SELECT *,COUNT(*) OVER(ORDER BY peer DESC NULLS FIRST ROWS UNBOUNDED PRECEDING) n,PERCENT_RANK() OVER(ORDER BY peer DESC NULLS FIRST) p,CUME_DIST() OVER(ORDER BY peer DESC NULLS FIRST) c FROM read_parquet("+sql_string(source.string())+")";
+            // Count's peer-row order is unspecified; compare the peer-invariant rankings by id.
+            const auto actual="SELECT id,peer,p,c FROM read_parquet("+sql_string(output.string())+")";
+            const auto wanted="SELECT id,peer,p,c FROM ("+expected+")";
+            require(executor.query("("+actual+" EXCEPT ALL ("+wanted+")) UNION ALL (("+wanted+") EXCEPT ALL "+actual+")").rows==0,"fractional peer rankings/chunk mismatch");
+        }
+        {
             const Schema schema{{1,"id",{},false},{2,"v",{TypeKind::Varchar},true},{3,"step",{TypeKind::Integer},true}};
             const auto source=directory/"lag-input.parquet";
             executor.query("COPY (SELECT i::BIGINT id,CASE WHEN i%7=0 THEN NULL ELSE 'text-'||i END v,CASE WHEN i=1 THEN 2 WHEN i%5=0 THEN NULL ELSE (i%5-2)::INTEGER END step FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");

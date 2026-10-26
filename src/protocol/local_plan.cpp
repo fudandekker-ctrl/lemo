@@ -14,7 +14,7 @@ void require(bool ok, const char *message) {
 bool numeric(DataType type) {
     return type.kind == TypeKind::Float || type.kind == TypeKind::SmallInt || type.kind == TypeKind::Double || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
 }
-void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=45) {
+void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=46) {
     require(e && depth < 64, "missing/deep expression");
     require(e->type.kind!=TypeKind::SmallInt || version>=21,"SMALLINT expression requires v21");
     require(e->type.kind!=TypeKind::Float || version>=22,"FLOAT expression requires v22");
@@ -168,6 +168,7 @@ void validate_local_expression(const Expression &e, const std::vector<const Sche
 OperatorContract operator_contract(LocalNodeKind kind) {
     switch(kind) {
     case LocalNodeKind::WindowRows:case LocalNodeKind::WindowRange:return {"cumulative_window",1,1,OperatorScope::Keyed};
+    case LocalNodeKind::WindowPercentRank:case LocalNodeKind::WindowCumeDist:
     case LocalNodeKind::WindowDenseRank:case LocalNodeKind::WindowRowNumber:return {"ranking_window",1,1,OperatorScope::Keyed};
     case LocalNodeKind::WindowRank:return {"window_rank",1,1,OperatorScope::Keyed};
     case LocalNodeKind::WindowAggregate:return {"window_aggregate",1,1,OperatorScope::Keyed};
@@ -243,7 +244,7 @@ std::vector<Expression> matching_partition_keys(const LocalPlanNode &node,
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 45, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 46, "unsupported version");
     require((plan.version>=35 || !plan.inputs.empty()) && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -291,6 +292,7 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
         for (auto child : node.children) { visit(child, depth + 1); inputs.push_back(&nodes.at(child)->schema); }
         require(node.kind!=LocalNodeKind::PartitionSort || plan.version>=39,"partition sort requires v39");
         const auto contract=operator_contract(node.kind);
+        require(ranking_type(node.kind).kind!=TypeKind::Double || plan.version>=46,"fractional rankings require v46");
         require(node.window_rankings.empty() || (plan.version>=18 && is_window_node(node.kind) && !is_ranking_node(node.kind)),"mixed rankings require v18 aggregate window");
         require(node.window_offsets.empty() || (plan.version>=45 && is_window_node(node.kind) && !is_ranking_node(node.kind)),"offset windows require v45 aggregate window");
         if(node.rows_frame){
@@ -367,12 +369,13 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
                 require(inputs.size() >= 2 && !node.predicate && node.expressions.empty(), "union contract");
                 for (const auto *schema : inputs) require(*schema == node.schema, "union schema");
                 break;
+            case LocalNodeKind::WindowPercentRank:case LocalNodeKind::WindowCumeDist:
             case LocalNodeKind::WindowDenseRank:case LocalNodeKind::WindowRowNumber:
                 require(plan.version>=11,"ranking family requires v11");
                 [[fallthrough]];
             case LocalNodeKind::WindowRank:
                 require(plan.version>=9 && !node.predicate && node.schema.size()==inputs[0]->size()+1,"rank window contract");
-                require(std::equal(inputs[0]->begin(),inputs[0]->end(),node.schema.begin()) && node.schema.back().type==DataType{} && !node.schema.back().nullable,"rank output schema");
+                require(std::equal(inputs[0]->begin(),inputs[0]->end(),node.schema.begin()) && node.schema.back().type==ranking_type(node.kind) && !node.schema.back().nullable,"rank output schema");
                 for(const auto &key:node.sort_keys)expression(key.expression,inputs,0,plan.version);
                 break;
             case LocalNodeKind::WindowRows:case LocalNodeKind::WindowRange:
@@ -392,7 +395,8 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
                 for(size_t i=0;i<node.window_rankings.size();++i){
                     require(is_ranking_node(node.window_rankings[i]),"invalid mixed ranking kind");
                     const auto &field=node.schema[inputs[0]->size()+node.aggregates.size()+i];
-                    require(field.type==DataType{} && !field.nullable,"mixed ranking output schema");
+                    require(ranking_type(node.window_rankings[i]).kind!=TypeKind::Double || plan.version>=46,"mixed fractional rankings require v46");
+                    require(field.type==ranking_type(node.window_rankings[i]) && !field.nullable,"mixed ranking output schema");
                 }
                 for(size_t i=0;i<node.window_offsets.size();++i){
                     const auto &w=node.window_offsets[i];

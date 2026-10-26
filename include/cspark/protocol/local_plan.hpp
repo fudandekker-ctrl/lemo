@@ -7,13 +7,17 @@
 namespace cspark {
 // A fragment is independent of files, Attempts and placement. Column references
 // use the child ordinal as relation_id and the child's stable field ID.
-enum class LocalNodeKind { Input, Filter, Project, Aggregate, InnerJoin, UnionAll, Sort, Limit, NestedLoopJoin, LeftJoin, RightJoin, FullJoin, LeftAntiJoin, RightAntiJoin, Intersect, IntersectAll, Except, ExceptAll, WindowAggregate, WindowRank, WindowRows, WindowRange, WindowDenseRank, WindowRowNumber, GroupingSets, ScalarSubquery, LeftSemiJoin, LeftMarkJoin, LocalTopK, Empty, PartitionSort };
+enum class LocalNodeKind { Input, Filter, Project, Aggregate, InnerJoin, UnionAll, Sort, Limit, NestedLoopJoin, LeftJoin, RightJoin, FullJoin, LeftAntiJoin, RightAntiJoin, Intersect, IntersectAll, Except, ExceptAll, WindowAggregate, WindowRank, WindowRows, WindowRange, WindowDenseRank, WindowRowNumber, GroupingSets, ScalarSubquery, LeftSemiJoin, LeftMarkJoin, LocalTopK, Empty, PartitionSort, WindowPercentRank, WindowCumeDist };
 inline bool is_ranking_node(LocalNodeKind kind) {
-    return kind==LocalNodeKind::WindowRank || kind==LocalNodeKind::WindowDenseRank || kind==LocalNodeKind::WindowRowNumber;
+    return kind==LocalNodeKind::WindowRank || kind==LocalNodeKind::WindowDenseRank || kind==LocalNodeKind::WindowRowNumber ||
+        kind==LocalNodeKind::WindowPercentRank || kind==LocalNodeKind::WindowCumeDist;
 }
 inline bool is_window_node(LocalNodeKind kind) {
     return kind==LocalNodeKind::WindowAggregate || is_ranking_node(kind) ||
         kind==LocalNodeKind::WindowRows || kind==LocalNodeKind::WindowRange;
+}
+inline DataType ranking_type(LocalNodeKind kind) {
+    return {kind==LocalNodeKind::WindowPercentRank || kind==LocalNodeKind::WindowCumeDist?TypeKind::Double:TypeKind::BigInt};
 }
 enum class OperatorScope { Source, Partition, Keyed, Global };
 struct OperatorContract {
@@ -85,6 +89,7 @@ struct LocalOutputPort {
     bool required = true;
 };
 struct LocalPlan {
+    // v46 adds PERCENT_RANK/CUME_DIST ranking kinds; byte layout remains v45.
     // v45 adds LAG/LEAD window_offsets; v1-v44 retain their original byte layouts.
     // v44 adds TINYINT/unsigned integers, checked text CASTs and exact widening.
     // v43 adds microsecond TIME/TIMESTAMPTZ schemas, expressions and checked text CASTs.
