@@ -91,6 +91,11 @@ int main() {
             {Timing::ResultCommit,3,9},{Timing::ResultLifecycle,9,10}},0,10);
         check(nested.coverage_ns[4]==10 && nested.coverage_ns[0]==0 &&
             nested.elapsed_ns[Timing::ResultApply]==10 && nested.elapsed_ns[Timing::ResultCommit]==6);
+        const auto attempts=Timing::summarize({{Timing::TaskPrepare,0,10},{Timing::TaskReserve,0,3},
+            {Timing::TaskWorkerCheck,3,4},{Timing::TaskPrepareCallback,4,5},{Timing::TaskRequestSave,5,10},
+            {Timing::ResultSelect,8,15},{Timing::ResultCheckpoint,8,14},{Timing::ResultPublish,14,15}},0,15);
+        check(attempts.coverage_ns[2]==8 && attempts.coverage_ns[6]==2 && attempts.coverage_ns[4]==5 &&
+            attempts.elapsed_ns[Timing::TaskRequestSave]==5 && attempts.elapsed_ns[Timing::ResultCheckpoint]==6);
         auto scan = legacy::scan_plan({"a"}, 2);
         ResultManifest scan_output{{"q",0,0,0},scan.stages[0].operation,{{0,"scan0",0,32},{1,"scan1",0,32}}};
         check(summarize_stage(scan,"q",digest,0,{scan_output}).partitions.at(0).rows == 0);

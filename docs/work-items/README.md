@@ -1,6 +1,8 @@
 # 实现与验证索引
 
-当前性能切片：[旧版绑定逐列复用入口 Schema 检查](framework-legacy-binding.md)，拆分 PG/adapter 四个阶段，仅五条对照与两项聚焦测试。
+当前性能切片：[任务准备与结果选择分解、RemoteTask 去除重复编码](framework-attempt-overhead.md)，五条 SQL、五项聚焦测试与固定 Q14 任务计划编解码回放。
+
+前序性能切片：[旧版绑定逐列复用入口 Schema 检查](framework-legacy-binding.md)，拆分 PG/adapter 四个阶段，仅五条对照与两项聚焦测试。
 
 前序性能切片：[来源描述检查去除临时旧版计划](framework-source-validation.md)，复用同制品五条基线，仅运行五条优化后对照和直接相关小测试。
 

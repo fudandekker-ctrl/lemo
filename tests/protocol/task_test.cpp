@@ -8,6 +8,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <iomanip>
 #include <sstream>
 #include <unistd.h>
 
@@ -47,6 +48,61 @@ int64_t scalar(cspark::DuckDBExecutor &executor, const std::string &sql) {
     return value;
 }
 
+void remote_envelope_tests(const cspark::TaskSpec &spec) {
+    cspark::RemoteTask task;task.spec=spec;
+    task.files={{{"127.0.0.1",1234},"source",spec.inputs[0].bytes,{},{},cspark::InputOrigin::Unknown}};
+    // Construct wire independently, so decoder rejection cannot be hidden by
+    // the public encoder rejecting the fixture before decoding is reached.
+    const auto wire=[&](const cspark::RemoteTask &value,unsigned version) {
+        std::ostringstream out;
+        out << "CSPARK_REMOTE " << version << '\n' << std::quoted(cspark::encode_task_spec(value.spec)) << '\n' << value.files.size() << '\n';
+        for(const auto &file:value.files) {
+            if(version!=1)out << "file ";
+            if(version>=4)out << (file.origin==cspark::InputOrigin::ExchangeOutput?"exchange ":file.origin==cspark::InputOrigin::CoordinatorSource?"source ":"unknown ");
+            out << std::quoted(file.owner.str()) << ' ' << std::quoted(file.key) << ' ' << file.bytes << ' '
+                << std::quoted(file.fallback.port?file.fallback.str():"") << ' ' << std::quoted(file.fallback_key) << '\n';
+        }
+        if(version>=4)out << "has_publication " << bool(value.publication) << '\n';
+        if(value.publication)out << "publication " << std::quoted(value.publication->catalog.str()) << ' '
+            << std::quoted(value.publication->request_id) << ' ' << std::quoted(value.publication->uri) << '\n';
+        if(version>=5)out << "registration " << std::quoted(value.registration) << '\n';
+        if(version==6)out << "native_write " << std::quoted(value.native_write) << '\n';
+        if(version==7){out << "broadcast_inputs " << value.broadcast_inputs.size() << '\n';
+            for(const auto &entry:value.broadcast_inputs)out << entry.first << ' ' << std::quoted(entry.second) << '\n';}
+        return out.str();
+    };
+    for(unsigned version:{1u,2u,4u,5u}) {
+        auto valid=task;
+        if(version>=4)valid.files[0].origin=cspark::InputOrigin::CoordinatorSource;
+        if(version==5)valid.registration="lease";
+        const auto expected=cspark::encode_remote_task(valid);
+        require(cspark::encode_remote_task(cspark::decode_remote_task(wire(valid,version)))==expected,"remote envelope version normalization");
+        if(version!=2)require(wire(valid,version)==expected,"remote encoder wire changed");
+        for(int which=0;which<4;++which){
+            auto bad=valid;
+            if(which==0)bad.files[0].key="../source";
+            if(which==1)++bad.files[0].bytes;
+            if(which==2)bad.files[0].fallback_key="fallback";
+            if(which==3)bad.files.clear();
+            rejects([&]{cspark::encode_remote_task(bad);},"invalid remote envelope at encode");
+            rejects([&]{cspark::decode_remote_task(wire(bad,version));},"invalid remote envelope at decode");
+        }
+        rejects([&]{cspark::decode_remote_task(wire(valid,version)+"trailing");},"trailing remote data");
+    }
+    auto bad=task;bad.registration="../lease";
+    rejects([&]{cspark::decode_remote_task(wire(bad,5));},"invalid decoded registration");
+    bad=task;bad.native_write="native-context";
+    rejects([&]{cspark::decode_remote_task(wire(bad,6));},"decoded native context on compute task");
+    bad=task;bad.publication=cspark::RemoteTableWrite{{"127.0.0.1",1235},"request","s3://bucket/output"};
+    rejects([&]{cspark::decode_remote_task(wire(bad,3));},"decoded publication on compute task");
+    bad=task;bad.broadcast_inputs={{0,std::string(64,'a')}};
+    rejects([&]{cspark::decode_remote_task(wire(bad,7));},"decoded broadcast on legacy task");
+    auto broken=cspark::encode_remote_task(task);
+    const auto token=broken.find("partition_count 2");require(token!=std::string::npos,"missing inner spec fixture");
+    broken.replace(token,17,"partition_count 0");
+    rejects([&]{cspark::decode_remote_task(broken);},"invalid nested TaskSpec");
+}
+
 void protocol_tests(const fs::path &root) {
     {
         cspark::LocalPlan empty;empty.version=35;cspark::LocalPlanNode node;node.id=1;node.kind=cspark::LocalNodeKind::Empty;node.schema={{1,"value",{},true}};
@@ -66,6 +122,7 @@ void protocol_tests(const fs::path &root) {
     spec.inputs = {{input, fs::file_size(input)}};
     spec.legacy.local_sql = "SELECT user_id, CAST(SUM(amount) AS DECIMAL(38,0)) AS partial_sum\nFROM input GROUP BY user_id";
     spec.output_directory = root / "output";
+    remote_envelope_tests(spec);
     const auto task_file = root / "sample.task";
     cspark::write_task_spec(task_file, spec);
     const auto decoded = cspark::read_task_spec(task_file);

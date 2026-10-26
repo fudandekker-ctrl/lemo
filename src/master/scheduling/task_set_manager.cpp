@@ -235,9 +235,12 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             request.registration = nodes_[selected].registration;
             if (!scheduler.transport_pool_) {
                 auto prepare_timer = control->measure(ControlTimings::TaskPrepare);
-                reserve_attempt(task_directory_, request.spec.identity, nodes_[selected].endpoint, nodes_[selected].incarnation);
-                if (callbacks_.validate_worker) callbacks_.validate_worker(request,nodes_[selected].descriptor());
-                if (callbacks_.prepare_attempt) callbacks_.prepare_attempt(request);
+                { auto timer = control->measure(ControlTimings::TaskReserve);
+                    reserve_attempt(task_directory_, request.spec.identity, nodes_[selected].endpoint, nodes_[selected].incarnation); }
+                { auto timer = control->measure(ControlTimings::TaskWorkerCheck);
+                    if (callbacks_.validate_worker) callbacks_.validate_worker(request,nodes_[selected].descriptor()); }
+                { auto timer = control->measure(ControlTimings::TaskPrepareCallback);
+                    if (callbacks_.prepare_attempt) callbacks_.prepare_attempt(request); }
             }
             ++state.tries;
             state.history_index = history_.size();
@@ -245,6 +248,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             record(state.history_index, "pending");
             if (!scheduler.transport_pool_) {
                 auto prepare_timer = control->measure(ControlTimings::TaskPrepare);
+                auto timer = control->measure(ControlTimings::TaskRequestSave);
                 save_attempt_request(task_directory_, request);
             }
             state.active = true; ++occupied[selected];
@@ -262,10 +266,14 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             auto directory = task_directory_;
             auto work = scheduler.transport_pool_->submit([request, worker, directory, prepare, validate, control]() mutable {
                 auto prepare_timer = control->measure(ControlTimings::TaskPrepare);
-                reserve_attempt(directory, request.spec.identity, worker.endpoint, worker.incarnation);
-                if (validate) validate(request,worker);
-                if (prepare) prepare(request);
-                save_attempt_request(directory, request);
+                { auto timer = control->measure(ControlTimings::TaskReserve);
+                    reserve_attempt(directory, request.spec.identity, worker.endpoint, worker.incarnation); }
+                { auto timer = control->measure(ControlTimings::TaskWorkerCheck);
+                    if (validate) validate(request,worker); }
+                { auto timer = control->measure(ControlTimings::TaskPrepareCallback);
+                    if (prepare) prepare(request); }
+                { auto timer = control->measure(ControlTimings::TaskRequestSave);
+                    save_attempt_request(directory, request); }
                 return request;
             });
             if (work) state.preparing = std::move(*work);
@@ -374,9 +382,10 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     const auto &prepared = *state.prepared_result;
                     check(bool(prepared.selected), "missing result selection callback");
                     const auto publish = [&] {
-                        save_attempt_selection(task_directory_, *status.result,
-                            prepared.publication_sha256, prepared.output_sha256);
-                        prepared.selected();
+                        { auto timer = control->measure(ControlTimings::ResultCheckpoint);
+                            save_attempt_selection(task_directory_, *status.result,
+                                prepared.publication_sha256, prepared.output_sha256); }
+                        { auto timer = control->measure(ControlTimings::ResultPublish); prepared.selected(); }
                         state.selected = *status.result;
                     };
                     const auto select = [&] {

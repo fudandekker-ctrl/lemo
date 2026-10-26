@@ -538,6 +538,16 @@ an identity Scan/Project plan solely to validate that metadata. The
 [five-query source-validation comparison](work-items/framework-source-validation.md)
 records the reused identical-binary baseline, profiling limits and phase results.
 
+Control timing JSON further decomposes `task_prepare` into `task_reserve`,
+`task_worker_check`, `task_prepare_callback` and `task_request_save`, and
+`result_select` into `result_checkpoint` and `result_publish`. These are nested
+intervals: do not add them to their parent totals. Reservation/request/selection
+measurements include checkpoint I/O and validation, not fsync time alone.
+The preparation and completion coverage groups remain unchanged; overlapping
+subphases do not double-count the window. See the
+[attempt processing comparison](work-items/framework-attempt-overhead.md), including
+its isolated codec replay and end-to-end measurement limits.
+
 With the diagnostic sink enabled, successful SELECT frontend paths also emit
 `CSPARK_FRONTEND_PHASE phase=NAME ns=N`: `query_convert` covers permission setup,
 query conversion and type inference; `preplan_prepare` covers admitted-source and
