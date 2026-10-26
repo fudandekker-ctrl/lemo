@@ -1532,3 +1532,11 @@ gate once on the proposed plan, then enforce the same exact task-change contract
 No raw plan supplied by a caller can mint validation evidence. Persistence,
 selected-output authority and the non-atomic installation/error contract above
 are unchanged; this is neither HA nor an atomic activation redesign.
+
+AQE decision-record observability extends the same optional query-local telemetry
+through preparation and AdaptivePlanWriter, without changing any state or durable
+operation. Record spans bind to proposed next activation ordinal; a successful
+span is not authority that a revision was committed or activated. Recovery always
+uses durable checkpoints and receipt validation. Parent/child phase boundaries,
+resource bounds and export limitations are defined in
+[benchmarking](../benchmarking.md#aqe-decision-record-timing).

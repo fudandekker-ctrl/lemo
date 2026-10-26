@@ -381,13 +381,18 @@ void adaptive_coalescing() {
     ++mutable_expression->integer;
     rejects([&] {alias_writer.append(aliased,map_view,*chain);});
     check(!fs::exists(alias_directory/"result-coalescing.plan"));
+    AqeTelemetry record_observed(true);
+    record_observed.context(chain->consumer_stage,1);
     auto wrong = *chain; wrong.producer_generation++;
-    rejects([&] {writer.append(plan,map_view,wrong);});
+    rejects([&] {writer.append(plan,map_view,wrong,nullptr,&record_observed);});
+    check(record_observed.metrics()[AqeTelemetry::RecordAppend].errors == 1);
+    check(record_observed.metrics()[AqeTelemetry::RecordCandidate].errors == 1);
+    check(record_observed.metrics()[AqeTelemetry::RecordPlanEncode].calls == 0);
     check(!fs::exists(incremental_directory/"result-coalescing.plan"));
     auto unrelated = *chain; unrelated.plan.strategy_reason += "changed";
     rejects([&] {writer.append(plan,map_view,unrelated);});
     check(!fs::exists(incremental_directory/"result-coalescing.plan"));
-    check(writer.append(plan,map_view,*chain));
+    check(writer.append(plan,map_view,*chain,nullptr,&record_observed));
     rejects([&] {writer.append(plan,map_view,*chain);});
     const auto validated = writer.validated_plan();
     MaterializationState fast(plan,"adaptive",original_bytes);
@@ -417,7 +422,13 @@ void adaptive_coalescing() {
     rejects([&] {undeclared.replace_unstarted_tasks(malformed,chain->revised_stages);});
     auto oversized=chain->plan;oversized.strategy_reason=std::string(8*1024*1024,'x');
     rejects([&] {undeclared.replace_unstarted_tasks(oversized,chain->revised_stages);});
-    check(writer.append(chain->plan,next_view,*next));
+    record_observed.context(next->consumer_stage,2);
+    check(writer.append(chain->plan,next_view,*next,nullptr,&record_observed));
+    check(record_observed.metrics()[AqeTelemetry::RecordPlanEncode].calls == 2);
+    check(record_observed.metrics()[AqeTelemetry::RecordSnapshotDecode].calls == 2);
+    check(record_observed.metrics()[AqeTelemetry::RecordPreviousDigest].calls == 1);
+    check(record_observed.metrics()[AqeTelemetry::RecordPublish].calls == 2);
+    check(record_observed.metrics()[AqeTelemetry::RecordInstall].calls == 2);
     // The reused canonical encoding must preserve the existing persisted chain
     // byte for byte, including both the initial record and later revisions.
     for (const auto &record : {"result-coalescing.plan", "adaptive-revisions/1.plan"})

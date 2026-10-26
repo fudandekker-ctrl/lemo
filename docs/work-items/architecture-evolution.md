@@ -1105,3 +1105,66 @@ No test/bootstrap failures. Module ownership 216 files passed; diff checks and
 frozen hashes unchanged. Durable record bytes/replay/missing-receipt validation
 remain covered by dataset/checkpoint/recovery tests. Non-atomic activation and
 failure-cleanup limitations remain unchanged, not solved by this optimization.
+
+<a id="aqe-record-observability"></a>
+## AQE decision-record trace decomposition (2026-10-26)
+
+User authorized measurement before choosing the next optimization. Baseline
+1370a33, same managed worktree codex/framework-overhead. Added 17 fixed phases
+under the existing optional bounded telemetry, preserving the 13 activation
+phase names. Coordinator record root covers selected-manifest proofs, optional
+writer initialization and append; append spans current-state check, deterministic
+candidate recomputation/metadata check, original plan encode+roundtrip validation,
+candidate/secondary equality, original/previous file digests, payload/revision
+encoding, independent snapshot decode, payload digest, write/path preparation,
+durable publication and committed-state install. Revision encoding includes the
+existing previous effective-plan byte hash; write includes first revision-dir
+sync; publication includes temporary cleanup and is not pure fsync time.
+Root/append inclusive time is never added to children. Existing operation order,
+condition checks, return values, budgets, codec, publication and recovery replay
+are unchanged; no optimization or persistence removal is implemented.
+
+Record context precedes append, with proposed next activation ordinal; failed or
+budget-skipped attempts may have no activation or reuse ordinal later. Root
+span ID distinguishes attempts, and no telemetry success flag authorizes recovery.
+Same max10000 trace storage, metrics continue after cap, no SQL/data/path labels,
+no online endpoint/OTLP/HA claim. See benchmarking section for exact boundaries.
+
+Focused dataset 1/1 passed (1.40s): new failure-path assertions verify candidate
+rejection increments candidate/append errors and does not reach encoding; two
+successful revisions verify encode/decode/publication/install counts and previous
+record digest only on the later revision. Existing exact record byte comparison,
+replay, missing receipts, immutable expression snapshot and rejection tests remain.
+
+Final-source original Q88, same SQL SHA/manifest/source types/PG module and exact
+comparator as 1370a33: bag_equal, request 9.421134s, Stage window 7.199028s.
+24 record roots followed by 24 activation roots; 718 spans, no errors/drops.
+Trace parent containment, root record-before-activation pairing, full exclusive
+partition, histogram count/+Inf/sum agreement and control-window coverage pass.
+Record 2.586035s/35.92% of Stage. Non-overlapping child distribution:
+plan encode+roundtrip validation 1.116883s/43.19%; candidate recomputation/check
+0.662113s/25.60%; independent snapshot decode 0.532069s/20.57%; write/path prep
+0.015700s/0.61%; durable publication/temporary cleanup 0.060187s/2.33%; all other
+exclusive work ~0.199083s/7.70%. Optional writer init (first call builds, remaining
+calls only check) totals 0.068924s; previous/base file digests 0.024494/0.025145s;
+payload/revision encoding 0.022972/0.025455s, with revision encoding including
+previous effective-plan memory hash. Parent append 2.516009s/97.29% overlaps
+children and is not additive. Disk write/publication is not the main measured
+cost. Original encode_plan already invokes decode_plan and discards its decoded
+value; returning/transferring that independent validated state to the writer is
+therefore the next concrete optimization candidate (~0.532s measured duplicate
+decode), subject to preserving full codec limits and mutable-alias isolation.
+No such optimization is included here, and the 9.421s single-run fluctuation is
+not claimed as a speedup from instrumentation.
+
+Raw report/observation and retained trace/metrics pointers are in
+runs/aqe-record-observe/distribution.json. Debug/macOS ARM64/SF0.01/single host/two
+one-slot Workers; no stable benchmark, full99 or physical-cluster claim.
+
+Final affected regression with telemetry enabled: 7/7 passed, 80.91s
+(coordinator_checkpoint, dataset, typed_recovery, typed_execution,
+scheduler_retry, network_lifecycle, network_dag_recovery), including 19 recovery
+cases in runs/typed-recovery-c4olf2z1/recovery-acceptance.json. No test/bootstrap
+failures; boundaries 216 files passed, diff check and frozen runtime/test/binary/
+module hashes unchanged after Q88 and regression. Only documentation closeout
+follows; no repeat engine regression is required for that closeout.

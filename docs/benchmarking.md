@@ -444,3 +444,30 @@ comparison, but only the older implementation serializes plans in that phase.
 comparison with the writer's independently decoded codec-validated committed
 revision, or the original codec gate for callers without that evidence. Compare
 both phases and total activation time to avoid mistaking moved work for savings.
+
+### AQE decision-record timing
+
+The same optional telemetry now includes `record` (Coordinator proof preparation,
+writer setup and append) plus `record_append` and its child phases. It retains
+activation metric names and adds 17 fixed names, making 30 bounded phase labels.
+`record_candidate` includes candidate recomputation and its initial metadata
+checks; `record_plan_encode` is the existing full encode + decode/validation,
+`record_candidate_check` compares candidate fields and secondary binding;
+`record_snapshot_decode` is the additional independent-state decode.
+`record_base_digest` and `record_previous_digest` hash persisted files;
+`record_payload_digest` hashes the complete new record. `record_payload_encode`
+constructs/quotes the payload, and `record_revision_encode` wraps later revisions
+and hashes the previous effective plan bytes. These encoding/hashing phases are
+memory work, not disk publication. `record_write` includes path checks, revision
+directory creation/sync when first required, and buffered temporary-file write/
+close. `record_publish` includes the existing durable immutable publication and
+temporary cleanup; it is not pure fsync latency. `record_install` swaps committed
+writer state; `record_writer_init` times the optional constructor (later calls
+only test presence). Never add parent `record`/`record_append` to their children.
+
+Record context uses the proposed next activation ordinal before durable append.
+A rejected/budget-skipped record can therefore have no matching activation and
+can reuse that ordinal on a later attempt. Root span IDs distinguish attempts;
+an error=false record is not proof of durable publication or activation: inspect
+publish/install spans and authoritative checkpoints. Ordering, budgets, checks,
+serialization, durable publication and full replay are unchanged.

@@ -128,10 +128,11 @@ constexpr uint64_t adaptive_file_limit = 32ULL*1024*1024;
 constexpr uint64_t adaptive_total_limit = 64ULL*1024*1024;
 std::string adaptive_text(const std::filesystem::path &directory, const ExecutionPlan &original,
     const Materialization &source, const CoalescedResultPlan &decision, const Materialization *secondary,
-    std::string *plan_wire = nullptr) {
+    std::string *plan_wire = nullptr, AqeTelemetry *telemetry = nullptr) {
     require(bool(decision.secondary_source) == bool(secondary), "adaptive source count mismatch");
     require(unsigned(decision.broadcast_right)+unsigned(decision.skew_left)+unsigned(decision.skew_pair)+unsigned(decision.skew_consumers) <= 1, "ambiguous adaptive transformation");
     require(!(decision.broadcast_right || decision.skew_left || decision.skew_pair || decision.skew_consumers) || secondary, "Join decision requires both sources");
+    AqeTelemetry::Scope candidate_timer(telemetry, AqeTelemetry::RecordCandidate);
     const auto candidate = decision.skew_consumers ? split_skew_join_with_consumers(original, decision.consumer_stage, source, *secondary, decision.target_bytes) :
         decision.skew_pair ? split_paired_skew_join_partitions(original, decision.consumer_stage, source, *secondary, decision.target_bytes) :
         decision.skew_left ? split_skew_join_partitions(original, decision.consumer_stage, source, *secondary, decision.target_bytes) :
@@ -142,13 +143,21 @@ std::string adaptive_text(const std::filesystem::path &directory, const Executio
         candidate->producer_stage == decision.producer_stage && candidate->original_plan_sha256 == decision.original_plan_sha256 &&
         candidate->broadcast_right == decision.broadcast_right && candidate->skew_left == decision.skew_left && candidate->skew_pair == decision.skew_pair && candidate->skew_consumers == decision.skew_consumers && candidate->revised_stages == decision.revised_stages && candidate->task_groups == decision.task_groups &&
         candidate->selected == decision.selected && candidate->query_id == decision.query_id, "adaptive decision differs from materialization");
+    candidate_timer.stop();
+    AqeTelemetry::Scope encode_timer(telemetry, AqeTelemetry::RecordPlanEncode);
     auto encoded_plan = encode_plan(decision.plan, decision.query_id);
+    encode_timer.stop();
+    AqeTelemetry::Scope candidate_check(telemetry, AqeTelemetry::RecordCandidateCheck);
     require(same_adaptive_plan(candidate->plan, decision.plan), "adaptive decision differs from materialization");
     if (secondary) require(candidate->secondary_source && candidate->secondary_source->stage == decision.secondary_source->stage &&
         candidate->secondary_source->generation == decision.secondary_source->generation &&
         candidate->secondary_source->selected == decision.secondary_source->selected, "adaptive secondary source mismatch");
+    candidate_check.stop();
+    AqeTelemetry::Scope base_digest(telemetry, AqeTelemetry::RecordBaseDigest);
     require(fingerprint_local_file(directory / "execution.plan").sha256 == decision.original_plan_sha256,
         "adaptive original plan digest mismatch");
+    base_digest.stop();
+    AqeTelemetry::Scope payload_encode(telemetry, AqeTelemetry::RecordPayloadEncode);
     std::ostringstream out;
     out << "CSPARK_RESULT_COALESCING " << (decision.skew_consumers ? 7 : (decision.skew_pair ? 6 : (decision.skew_left ? 5 : (decision.broadcast_right ? 4 : (secondary ? 3 : 2))))) << '\n' << std::quoted(decision.query_id) << ' '
         << std::quoted(decision.original_plan_sha256) << ' ';
@@ -350,17 +359,23 @@ AdaptivePlanWriter::AdaptivePlanWriter(std::filesystem::path directory,
 }
 
 bool AdaptivePlanWriter::append(const ExecutionPlan &current, const Materialization &source,
-    const CoalescedResultPlan &decision, const Materialization *secondary) {
+    const CoalescedResultPlan &decision, const Materialization *secondary, AqeTelemetry *telemetry) {
+    AqeTelemetry::Scope append_timer(telemetry, AqeTelemetry::RecordAppend);
     if (records_ >= 64) return false;
+    AqeTelemetry::Scope current_check(telemetry, AqeTelemetry::RecordCurrentCheck);
     require(decision.query_id == query_ && same_adaptive_plan(current, current_state_),
         "adaptive current plan differs from committed state");
+    current_check.stop();
     std::string next_plan;
-    const auto payload = adaptive_text(directory_, current, source, decision, secondary, &next_plan);
+    const auto payload = adaptive_text(directory_, current, source, decision, secondary, &next_plan, telemetry);
     std::string text = payload;
     if (records_) {
         const auto previous = records_ == 1 ? directory_/"result-coalescing.plan" :
             directory_/"adaptive-revisions"/(std::to_string(records_-1)+".plan");
+        AqeTelemetry::Scope previous_digest(telemetry, AqeTelemetry::RecordPreviousDigest);
         require(fingerprint_local_file(previous).sha256 == previous_sha256_, "adaptive previous record changed");
+        previous_digest.stop();
+        AqeTelemetry::Scope revision_encode(telemetry, AqeTelemetry::RecordRevisionEncode);
         std::ostringstream out;
         out << "CSPARK_ADAPTIVE_REVISION 1\n" << std::quoted(query_) << ' '
             << std::quoted(decision.original_plan_sha256) << ' ' << std::quoted(previous_sha256_) << ' '
@@ -368,10 +383,15 @@ bool AdaptivePlanWriter::append(const ExecutionPlan &current, const Materializat
         text = out.str();
     }
     if (text.size() > adaptive_file_limit || text.size() > adaptive_total_limit-bytes_) return false;
+    AqeTelemetry::Scope snapshot_decode(telemetry, AqeTelemetry::RecordSnapshotDecode);
     auto next_state = decode_plan(next_plan, query_);
+    snapshot_decode.stop();
     // Prepare the next in-memory authority before publishing. It changes only
     // after the immutable record is durable, before the caller activates tasks.
+    AqeTelemetry::Scope payload_digest(telemetry, AqeTelemetry::RecordPayloadDigest);
     auto next_sha256 = fingerprint_bytes(text).sha256;
+    payload_digest.stop();
+    AqeTelemetry::Scope record_write(telemetry, AqeTelemetry::RecordWrite);
     auto path = directory_/"result-coalescing.plan";
     if (records_) {
         const auto root = directory_/"adaptive-revisions";
@@ -381,7 +401,11 @@ bool AdaptivePlanWriter::append(const ExecutionPlan &current, const Materializat
     const auto temporary = std::filesystem::path(path.string()+".tmp");
     require(!std::filesystem::exists(path) && !std::filesystem::exists(temporary), "adaptive record already exists");
     { std::ofstream file(temporary, std::ios::binary); file << text; file.close(); require(bool(file), "adaptive record write failed"); }
+    record_write.stop();
+    AqeTelemetry::Scope record_publish(telemetry, AqeTelemetry::RecordPublish);
     publish_local_file(temporary, path); std::filesystem::remove(temporary);
+    record_publish.stop();
+    AqeTelemetry::Scope record_install(telemetry, AqeTelemetry::RecordInstall);
     current_plan_.swap(next_plan); previous_sha256_.swap(next_sha256);
     std::swap(current_state_, next_state);
     bytes_ += text.size(); ++records_;

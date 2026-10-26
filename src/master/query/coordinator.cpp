@@ -562,6 +562,9 @@ struct NetworkCoordinator::Impl {
             decision_timer.stop();
             if (!decision) return;
             auto record_timer = task_scheduler->control_timings()->measure(ControlTimings::AqeRecord);
+            aqe_telemetry.context(id, activated_revision + 1);
+            AqeTelemetry::Scope record_trace(&aqe_telemetry, AqeTelemetry::Record);
+            AqeTelemetry::Scope proof_timer(&aqe_telemetry, AqeTelemetry::RecordProofs);
             check_cancelled();
             // The scheduler state lock fences selection/invalidation throughout
             // preparation. Publish the revision before any revised task exists.
@@ -583,8 +586,12 @@ struct NetworkCoordinator::Impl {
                     }
                 }
             }
+            proof_timer.stop();
+            AqeTelemetry::Scope writer_init(&aqe_telemetry, AqeTelemetry::RecordWriterInit);
             if (!adaptive_writer) adaptive_writer.emplace(job, plan, query);
-            if (!adaptive_writer->append(plan, *materialized, *decision, secondary)) return;
+            writer_init.stop();
+            if (!adaptive_writer->append(plan, *materialized, *decision, secondary, &aqe_telemetry)) return;
+            record_trace.stop();
             record_timer.stop();
             auto activate_timer = task_scheduler->control_timings()->measure(ControlTimings::AqeActivate);
             aqe_telemetry.context(id, ++activated_revision);

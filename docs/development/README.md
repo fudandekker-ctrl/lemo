@@ -203,3 +203,10 @@ activation encodings, while standalone callers retain a codec gate. Original
 Q88 bag_equal; activation 2.712 -> 0.389s, Stage share 27.1% -> 4.95%, request
 12.45 -> 10.12s (single-run diagnostic). Final affected 7/7 with 19 recovery cases;
 no HA, atomic-install or full99 claim. See [record](../work-items/architecture-evolution.md#aqe-activation-native-comparison).
+
+AQE record observation (2026-10-26): original Q88 bag_equal; record 2.586s,
+encode+roundtrip 43.2%, candidate recomputation 25.6%, independent snapshot decode
+20.6%, write/publication combined 2.9%. Added trace/metrics only; no optimization
+or recovery behavior change. Final affected 7/7 including 19 recovery cases.
+Next candidate is reuse of the codec-decoded independent state, retaining all
+wire checks and alias isolation. See [record](../work-items/architecture-evolution.md#aqe-record-observability).

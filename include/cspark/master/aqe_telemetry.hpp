@@ -15,11 +15,19 @@ class AqeTelemetry {
 public:
     enum Phase { Activation, ShuffleBuild, PendingCheck, TrackerUpdate, MaterializationValidate,
         ExpectedBuild, ContractEncodeCompare, MaterializationInstall, TrackerInstall,
-        ShuffleInstall, OutputPlanInstall, LifecycleUpdate, CoordinatorInstall, Count };
+        ShuffleInstall, OutputPlanInstall, LifecycleUpdate, CoordinatorInstall,
+        Record, RecordProofs, RecordWriterInit, RecordAppend, RecordCurrentCheck, RecordCandidate,
+        RecordPlanEncode, RecordCandidateCheck, RecordBaseDigest, RecordPayloadEncode,
+        RecordPreviousDigest, RecordRevisionEncode, RecordSnapshotDecode, RecordPayloadDigest,
+        RecordWrite, RecordPublish, RecordInstall, Count };
     static const char *name(Phase p) noexcept {
         static const char *names[] = {"activation", "shuffle_build", "pending_check", "tracker_update",
             "materialization_validate", "expected_build", "contract_compare", "materialization_install",
-            "tracker_install", "shuffle_install", "output_plan_install", "lifecycle_update", "coordinator_install"};
+            "tracker_install", "shuffle_install", "output_plan_install", "lifecycle_update", "coordinator_install",
+            "record", "record_proofs", "record_writer_init", "record_append", "record_current_check", "record_candidate",
+            "record_plan_encode", "record_candidate_check", "record_base_digest", "record_payload_encode",
+            "record_previous_digest", "record_revision_encode", "record_snapshot_decode", "record_payload_digest",
+            "record_write", "record_publish", "record_install"};
         return names[p];
     }
     struct Metric { uint64_t calls = 0, errors = 0, ns = 0; std::array<uint64_t, 7> buckets{}; };

@@ -29,7 +29,8 @@ public:
     AdaptivePlanWriter &operator=(const AdaptivePlanWriter &) = delete;
     ValidatedAdaptivePlan validated_plan() const { return {current_state_, query_}; }
     bool append(const ExecutionPlan &current, const Materialization &source,
-        const CoalescedResultPlan &decision, const Materialization *secondary = nullptr);
+        const CoalescedResultPlan &decision, const Materialization *secondary = nullptr,
+        AqeTelemetry *telemetry = nullptr);
 private:
     std::filesystem::path directory_;
     std::string query_, current_plan_, previous_sha256_;
