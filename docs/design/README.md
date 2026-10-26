@@ -341,15 +341,15 @@ Spark 的 AQE QueryStageExec 是 SQL 物理子图包装，不等于 scheduler.St
 
 ### 已知 SQL 能力的分批补齐与公共语义门槛
 
-2026-10-25 已授权把原始 TPC-DS 暴露的已知能力作为持续补齐目标；“全部”表示能力清单，不表示跳过语义/版本验证或承诺当前 99/99。PG 继续自行规划，adapter 转自有关系语义，master 决定分布与 AQE，DuckDB 计算 Task。共享计算/物化 CTE 仍暂缓。每批以能力—固定源码—C++ 契约—测试对应收口，不为每种 PG 物理节点创建同名运行时算子。
+2026-10-25 已授权把原始 TPC-DS 暴露的已知能力作为持续补齐目标；“全部”表示能力清单，不表示跳过语义/版本验证或承诺当前 99/99。PG 继续自行规划，adapter 转自有关系语义，master 决定分布与 AQE，DuckDB 计算 Task。当时暂缓的共享计算/物化 CTE 已于2026-10-26解除暂缓，并完成确定性多引用内联与显式MATERIALIZED共享根的对应范围，见[两步契约](#cte-two-step-authorized)及[SQL贯通证据](../work-items/architecture-evolution.md#cte-materialized-sql)；一般自动公共子计划复用仍未完成。每批以能力—固定源码—C++ 契约—测试对应收口，不为每种 PG 物理节点创建同名运行时算子。
 
 普通 SELECT DISTINCT 可按 Spark `ReplaceDistinctWithAggregate` 的机制表达为输出字段上的分组，UNION DISTINCT 为位置/类型对齐的 UnionAll 加分组。去重必须在完整等价类内进行，NULL 属同组，不能让 PG 携带的非语义 resjunk 扩大去重键；不能继承 PG Unique 的输入排序作为输出承诺。复用现有 Hash/Gather、Aggregate、字段映射及输出发布契约，不新增 scheduler 或另一套计划。当前代码及验证见[持续补齐记录](../work-items/architecture-evolution.md#operator-completion)。
 
 聚合分布首先保证完整计算域，再选择状态分解。参照 Spark v4.0.1 [AggUtils](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/AggUtils.scala) 的 Complete/Partial/Final 区别与 [CentralMomentAgg](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/aggregate/CentralMomentAgg.scala) 的中心矩合并，STDDEV_SAMP 不能对分区标准差再次求标准差，COUNT DISTINCT 不能把局部去重计数相加。普通聚合模式及相应版本化属于已授权能力补齐，不因涉及公共类型而停工。
 
-当前实现：LocalPlan v3 增加 StddevSamp 和 COUNT(expression) 的 distinct 标志；v1/v2 旧含义与编码保留。master 仅对当前具有正确标量合并状态的聚合使用 partial/merge；含任一新聚合的整个节点使用 Complete，普通 SUM/COUNT 与 AVG 展开状态也在同一完整域内计算。直接分组字段按首键 Hash，复杂分组或全局聚合 Gather；多键可用首键共置保证完整组，不假定分区局部去重已全局唯一。Worker 使用 DuckDB v1.4.3 原生聚合绑定，STDDEV_SAMP 输入转 DOUBLE、返回可空 DOUBLE，COUNT DISTINCT 保留参数原类型、返回非空 BIGINT。任务出口显式投影保持字段身份、顺序和宽度，允许 DuckDB 优化内部聚合而不改变公共 Schema。
+历史切片（LocalPlan v3，后续能力以[当前矩阵](../development/sql-capabilities.md)为准）：增加 StddevSamp 和 COUNT(expression) 的 distinct 标志；v1/v2 旧含义与编码保留。master 仅对当前具有正确标量合并状态的聚合使用 partial/merge；含任一新聚合的整个节点使用 Complete，普通 SUM/COUNT 与 AVG 展开状态也在同一完整域内计算。直接分组字段按首键 Hash，复杂分组或全局聚合 Gather；多键可用首键共置保证完整组，不假定分区局部去重已全局唯一。Worker 使用 DuckDB v1.4.3 原生聚合绑定，STDDEV_SAMP 输入转 DOUBLE、返回可空 DOUBLE，COUNT DISTINCT 保留参数原类型、返回非空 BIGINT。任务出口显式投影保持字段身份、顺序和宽度，允许 DuckDB 优化内部聚合而不改变公共 Schema。
 
-目标中的多阶段中心矩状态合并与分阶段 distinct 去重尚未迁移；当前 Complete 可能增加网络与单任务负担。没有新增通用优化器、AQE 规则或物化共享计算；恢复仍使用原计划/有效 Attempt。具体源代码、差异、验证与剩余限制见[完整组聚合切片](../work-items/architecture-evolution.md#complete-aggregates)。外连接、子查询、窗口等继续按固定开源机制分批实现，只有证实架构冲突才提交证据和最小替代方案。
+目标中的多阶段中心矩状态合并与分阶段 distinct 去重尚未迁移；当前 Complete 可能增加网络与单任务负担。该v3切片没有新增通用优化器、AQE规则或物化共享计算；恢复仍使用原计划/有效Attempt。具体源代码、差异、验证与剩余限制见[完整组聚合切片](../work-items/architecture-evolution.md#complete-aggregates)。外连接、子查询、窗口等继续按固定开源机制分批实现，只有证实架构冲突才提交证据和最小替代方案。
 
 ### 无谓词与非等值内连接
 

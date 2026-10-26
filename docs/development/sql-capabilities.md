@@ -1,8 +1,8 @@
 # SQL 能力矩阵与后续批次
 
-本轮已按用户要求结束：**原始TPC-DS 99/99分批累计正确**，证据来自7份报告、5个binary版本，不是最终制品一次完整回归，也不代表默认20秒99/99。累计核对保留原始SQL摘要、同一数据manifest及精确比较标准，见[逐条审计](../../runs/sql-capabilities-cumulative-closeout/correctness-audit.json)。用户最新指示覆盖此前收尾必须再跑完整99的约定：确认全部正确后立即结束，不再加功能、性能优化或额外完整回归。最后功能为v37回归均值；已启动的最终影响范围12/12通过（156.67秒）。剩余性能、通用UDF/新类型等矩阵开放项留给后续专项，不作为本轮继续扩展的理由。
+本轮已按用户要求结束：**原始TPC-DS 99/99分批累计正确**，证据来自7份报告、5个binary版本，不是最终制品一次完整回归，也不代表默认20秒99/99。累计核对保留原始SQL摘要、同一数据manifest及精确比较标准，见[逐条审计](../../runs/sql-capabilities-cumulative-closeout/correctness-audit.json)。用户最新指示覆盖此前收尾必须再跑完整99的约定：确认全部正确后立即结束，不再加功能、性能优化或额外完整回归。最后功能为v37回归均值；最终影响范围12/12通过（156.67秒）。剩余性能、通用UDF/新类型等矩阵开放项留给后续专项，不作为本轮继续扩展的理由。
 
-本表是开发与证据索引，架构以[标准设计](../design/README.md)为准。当前范围以算子、类型、内置函数和SQL语义补齐为主；用户已将超时/性能优化移至独立任务。共享CTE两步与v35空关系已闭环，历史20条CTE首门禁均已越过；部分原始case仍超时，不能计作默认通过或完整99验收。最近一次完整整批验收运行时 `3117538`：原始 TPC-DS 默认20秒78/99，Q88单独延长后累计79；结果错误0、前序完整基线回退0，该次20条重复CTE首门禁受当时暂缓边界限制，99/99未达成。详见[整批审计](../work-items/architecture-evolution.md#sql-capabilities-final)。历史切片专项与最终原始验收分列，不等于全部Spark能力完成。
+本表是开发与证据索引，架构以[标准设计](../design/README.md)为准。当前范围以算子、类型、内置函数和SQL语义补齐为主；用户已将超时/性能优化移至独立任务。共享CTE两步与v35空关系已闭环，历史20条CTE首门禁均已越过；超时case经单独延长验证后已有累计正确证据，不能计作默认时限通过或最新制品完整99验收。最近一次完整整批验收运行时 `3117538`：原始 TPC-DS 默认20秒78/99，Q88单独延长后累计79；结果错误0、前序完整基线回退0，该次20条重复CTE首门禁受当时暂缓边界限制，99/99未达成。详见[整批审计](../work-items/architecture-evolution.md#sql-capabilities-final)。历史切片专项与最终原始验收分列，不等于全部Spark能力完成。
 
 ## 契约与源码坐标
 
@@ -45,7 +45,7 @@
 | SQL 表达式 UDF | analysis/FunctionResolution.scala、analysis/SQLFunctionExpression.scala | 未开放一般注册契约；不能把 PG 任意 FuncExpr 直送 DuckDB | 已形成[源码对照和最小契约设计](../design/README.md#udf-contract-next)，[PG inline前门禁已复现](../work-items/architecture-evolution.md#sql-udf-admission)，运行时尚未实现 |
 | 原生 UDF | expressions/ScalaUDF.scala、analysis/FunctionRegistry.scala | 未开放 loader；目标是迁移相应契约到 C++ | 注册名/版本、入出类型、NULL、确定性、有错误执行及 Worker 分发待明确 |
 | Python UDF | expressions/PythonUDF.scala；Spark SQL execution/python/ | 未实现 | 进程、数据交换、环境与生命周期影响须先核对设计职责 |
-| 共享计算/物化 CTE | optimizer/InlineCTE.scala、ReplaceCTERefWithRepartition.scala；Spark SQL execution/ReuseExchangeAndSubquery.scala | 用户已解除暂缓，授权两步实现；第一步确定性多引用内联已实现并有专项证据，第二步已贯通显式MATERIALIZED不可变SELECT→v5共享根→Dataset/RDD/Stage与恢复；默认多引用仍安全内联，通用自动子计划复用未完成 | [授权方案](../design/README.md#cte-two-step-authorized)；[SQL贯通证据](../work-items/architecture-evolution.md#cte-materialized-sql)：24条SQL及停PG后的三种保存DAG恢复，原始20仍13正确/4超时/3空关系门禁 |
+| 共享计算/物化 CTE | optimizer/InlineCTE.scala、ReplaceCTERefWithRepartition.scala；Spark SQL execution/ReuseExchangeAndSubquery.scala | 用户已解除暂缓，授权两步实现；第一步确定性多引用内联已实现并有专项证据，第二步已贯通显式MATERIALIZED不可变SELECT→v5共享根→Dataset/RDD/Stage与恢复；默认多引用仍安全内联，通用自动子计划复用未完成 | [授权方案](../design/README.md#cte-two-step-authorized)；[SQL贯通证据](../work-items/architecture-evolution.md#cte-materialized-sql)：24条SQL及停PG后的三种保存DAG恢复，该切片原始20条当时13正确/4超时/3空关系门禁；后续v35及v37收尾已补齐其累计正确证据，见[收尾记录](../work-items/architecture-evolution.md#regression-means-v37) |
 | 空关系/零来源图（v35） | plans/logical/LocalRelation.scala、optimizer/PropagateEmptyRelation.scala；PG Result恒假qual；DuckDB LogicalEmptyResult | 有类型零行叶、v35零端口/Task零输入、单分区与原DAG恢复；全局聚合初值保持；一般literal/VALUES与完整空传播优化未实现 | [契约](../design/README.md#empty-relation-v35)；[验收](../work-items/architecture-evolution.md#empty-relation-v35)，Q4/Q11/Q74门禁已推进，默认与延长结果分开 |
 
 ## 批次顺序与闭环要求
@@ -57,6 +57,6 @@
 5. 有限直接Sort→Limit的v24候选裁剪已闭环；一般分布Sort/TopN、多键Join与属性满足继续证明，保持Dataset/RDD/AQE职责。
 6. UDF：先交付固定源码与 cspark 最小契约设计，再沿已有表达式及执行通路实现；如需改变架构职责、语义或调度，先讨论。
 
-矩阵是持续清单，尚未确认实现的项目不计作完成。每批记录目标、实际实现、聚焦正反测试、未验证平台和剩余缺口；仅本地提交、不推送。重型全仓回归不在开发循环运行，原始 99 条批末验收遵守只对最终制品运行一次的规则，不宣称全部 Spark 兼容。
+矩阵是持续清单，尚未确认实现的项目不计作完成。每批记录目标、实际实现、聚焦正反测试、未验证平台和剩余缺口；仅本地提交、不推送。重型全仓回归不在开发循环运行，本轮按用户最新收尾指令复用累计正确证据，未追加最新制品完整99；后续批次另定验收范围，避免重复已覆盖检查，不宣称全部Spark兼容。
 
 PG函数权限：Portal ABI 2保留转换前OID并在每次Portal启动重检EXECUTE；不是新的SQL函数或LocalPlan版本，细节见标准设计，[前端范围及权限专项通过](../work-items/architecture-evolution.md#function-acl-portal-v2)。

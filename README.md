@@ -96,23 +96,13 @@ PG 使用原生密码文件/认证与表权限，默认 SCRAM；不在每次查�
 
 常驻 PG 支持 Extended Query 和 SQL PREPARE/EXECUTE 外部参数；类型、表达式位置及拒绝边界见[外部参数说明](docs/resident-frontend.md#外部参数)。各 Portal 独立绑定，业务执行继续绕过 PG Executor/CustomScan。
 
-当前补齐的 LOWER/ROUND、SELECT DISTINCT/UNION DISTINCT 及精确范围见[持续补齐记录](docs/work-items/architecture-evolution.md#operator-completion)；后续[完整组聚合](docs/work-items/architecture-evolution.md#complete-aggregates)接通 STDDEV_SAMP 和单参数 COUNT DISTINCT，采用完整组 Hash/Gather；不表示其余集合运算、外连接或窗口已支持。
+## 当前 SQL 能力与验收
 
-无谓词 FROM 关系组合和非等值内连接的右广播 Nested Loop、原生 DECIMAL AVG 见[后续切片](docs/work-items/architecture-evolution.md#nested-loop-slice)。共享计算/物化 CTE、外连接、窗口和相关子查询仍未因此开放；当前阶段主要用原始 TPC-DS 验证，重型全回归按用户要求暂缓。
+当前公共计划为 BoundPlan v4/v5，LocalPlan最高v37。已有多来源Join、集合运算、分组集、有界标量/关联子查询、白名单文本/数值/日期函数与统计聚合。窗口支持RANK/DENSE_RANK/ROW_NUMBER、同spec排名与聚合、完整分区/无偏移累计ROWS/RANGE及显式移动ROWS；仍Gather后原生执行。具体类型、参数与版本门禁见[能力矩阵](docs/development/sql-capabilities.md)。
 
-后续已接 LEFT/RIGHT/FULL、PG 生成的 Anti、DATE±INTEGER 天数及 IncrementalSort 属性翻译，具体分布策略和验证见[外连接切片](docs/work-items/architecture-evolution.md#outer-join-slice)。这不表示无来源 Result、窗口、集合差交及子查询已全面支持，共享计算继续暂缓。
+确定性多引用非递归CTE默认安全内联；显式MATERIALIZED不可变SELECT通过BoundPlan v5共享根贯通Dataset/RDD/Stage及保存DAG恢复。LocalPlan v35支持有Schema的零行Empty及合法零来源图。一般自动公共子计划复用、非空literal/VALUES、一般关联Apply、RANGE值偏移/GROUPS/EXCLUDE、窗口DISTINCT/FILTER和通用UDF仍未开放。
 
-当前集合运算增量：INTERSECT/EXCEPT 的 DISTINCT/ALL 使用 LocalPlan v6，先双 Gather，Worker 以原生节点计算；原始 SQL/来源类型不变，见[实现与验收](docs/work-items/architecture-evolution.md#set-operations-slice)。
-
-当前无排序整分区 SUM/COUNT/MIN/MAX 窗口已接通（LocalPlan v7，先 Gather 单任务），保留明细行与类型/NULL；偏移/GROUPS/EXCLUDE 仍拒绝；v10 的累计 frame 与 v11 排名增量见下文。见[设计与范围](docs/design/README.md#whole-partition-window)。
-
-LocalPlan v8 已接无排序整分区 AVG 和数值 ABS，保留来源类型，AVG 输出可空 DOUBLE；v10/v11 的累计窗口与排名范围见下文。见[本批设计](docs/design/README.md#window-average)。
-
-LocalPlan v9 已接 RANK 分区/排序/peer 跳号语义，先 Gather 单任务，输出非空 BIGINT；其他排名函数与有序聚合 frame 不由此开放。见[本批设计](docs/design/README.md#rank-window)。
-
-当前窗口增量：LocalPlan v10 已支持无偏移 UNBOUNDED PRECEDING→CURRENT ROW 的 ROWS/RANGE 累计聚合与窗口 STDDEV_SAMP；完整分区聚合可带排序。类型/NULL/字段身份不变，仍 Gather 后原生执行。偏移、GROUPS/EXCLUDE、共享计算仍未开放。
-
-当前排名增量：LocalPlan v11 已接 DENSE_RANK/ROW_NUMBER 与同 spec 多排名结果；仍不支持排名与聚合混合同一 spec、其他排名函数。后续 v12—v15 已接分组集、标量/受限关联子查询、Semi/Mark Join；精确契约见标准设计 remaining-relational-contracts，共享计算/物化 CTE 继续暂缓。
+原始TPC-DS **99/99分批累计正确**，来自7份报告、5个binary版本，原始SQL、数据manifest和精确比较标准保持；不是最新制品一次完整回归，也不是默认20秒99/99。最近一次完整整批运行时 `3117538` 默认20秒78/99，同制品Q88延长后累计79；最新v37功能影响范围12/12通过。详见[当前进展](docs/development/README.md)、[累计逐条审计](runs/sql-capabilities-cumulative-closeout/correctness-audit.json)和[历史交付记录](docs/work-items/architecture-evolution.md#regression-means-v37)。本轮已按用户要求结束，性能与后续能力另定专项。
 
 PG Portal ABI 2 增加原始函数EXECUTE权限元数据。已有ABI 1依赖与frontend目录需保留；升级时使用新目录，例如`python3 scripts/bootstrap_pg.py --deps .deps/pg-function-acl`，并配置`cmake -S . -B build -DCSPARK_PG_FRONTEND_DEPS="$PWD/.deps/pg-function-acl" -UCSPARK_PQ_LIBRARY`后重建模块、初始化新的frontend部署。不要把新模块覆盖到旧PG部署。干净安装仍可使用默认依赖目录。
 
