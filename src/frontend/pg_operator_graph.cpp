@@ -78,6 +78,11 @@ class GraphAdapter {
         if(type.kind==TypeKind::Blob)graph().version=std::max<uint32_t>(graph().version,41);
         if(type.kind==TypeKind::Timestamp)graph().version=std::max<uint32_t>(graph().version,42);
         if(type.kind==TypeKind::Time)graph().version=std::max<uint32_t>(graph().version,43);
+        if(type.kind==TypeKind::TinyInt)graph().version=std::max<uint32_t>(graph().version,44);
+        if(type.kind==TypeKind::UTinyInt)graph().version=std::max<uint32_t>(graph().version,44);
+        if(type.kind==TypeKind::USmallInt)graph().version=std::max<uint32_t>(graph().version,44);
+        if(type.kind==TypeKind::UInteger)graph().version=std::max<uint32_t>(graph().version,44);
+        if(type.kind==TypeKind::UBigInt)graph().version=std::max<uint32_t>(graph().version,44);
         if(type.kind==TypeKind::TimestampTz)graph().version=std::max<uint32_t>(graph().version,43);
         if((e->kind==CSPARK_PG_AGGREGATE || e->kind==CSPARK_PG_WINDOW) && inferring_){
             auto name=text(e->value);const bool filtered=name.size()>9 && name.substr(name.size()-9)=="_filtered";if(filtered)name.resize(name.size()-9);if(name.size()>9 && name.substr(name.size()-9)=="_distinct")name.resize(name.size()-9);if(name=="count" || name=="count_star" || name=="count_distinct" || name=="rank" || name=="dense_rank" || name=="row_number")return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{},false,0,1,{},"__type_only",0,{}});
@@ -139,6 +144,11 @@ class GraphAdapter {
         for(const auto &field:node.schema)if(field.type.kind==TypeKind::Blob)graph().version=std::max<uint32_t>(graph().version,41);
         for(const auto &field:node.schema)if(field.type.kind==TypeKind::Timestamp)graph().version=std::max<uint32_t>(graph().version,42);
         for(const auto &field:node.schema)if(field.type.kind==TypeKind::Time)graph().version=std::max<uint32_t>(graph().version,43);
+        for(const auto &field:node.schema)if(field.type.kind==TypeKind::TinyInt)graph().version=std::max<uint32_t>(graph().version,44);
+        for(const auto &field:node.schema)if(field.type.kind==TypeKind::UTinyInt)graph().version=std::max<uint32_t>(graph().version,44);
+        for(const auto &field:node.schema)if(field.type.kind==TypeKind::USmallInt)graph().version=std::max<uint32_t>(graph().version,44);
+        for(const auto &field:node.schema)if(field.type.kind==TypeKind::UInteger)graph().version=std::max<uint32_t>(graph().version,44);
+        for(const auto &field:node.schema)if(field.type.kind==TypeKind::UBigInt)graph().version=std::max<uint32_t>(graph().version,44);
         for(const auto &field:node.schema)if(field.type.kind==TypeKind::TimestampTz)graph().version=std::max<uint32_t>(graph().version,43);
         try {validate_schema(node.schema);} catch(const std::exception &e) {
             std::string details=operator_contract(node.kind).name;
@@ -469,6 +479,7 @@ public:
     DataType infer(const CsparkPgExpr *e){
         inferring_=true;std::vector<View> sources;
         for(const auto &source:plan_.graph->sources){View v{source.id,source.definition.schema,{}};
+            for(auto &field:v.schema)field.type=widened_integer_type(field.type);
             for(uint32_t i=0;i<v.schema.size();++i){CsparkPgExpr ref{};ref.kind=CSPARK_PG_COLUMN;ref.type=unsigned(v.schema[i].type.kind);ref.relation=source.id;ref.slot=i+1;v.fields.emplace(signature(&ref),v.schema[i].id);}
             sources.push_back(std::move(v));}
         return expression(e,sources)->type;
@@ -508,8 +519,15 @@ public:
             }else if(kind==LocalNodeKind::Input){
                 require(op.source>=1 && op.source<=input_.sources && children.empty(),"source operator");const auto &s=plan_.graph->sources[op.source-1].definition.schema;
                 LocalPlanNode n;n.input_port=op.source;n.schema=s;std::map<std::string,uint32_t> fields;
-                for(uint32_t k=0;k<s.size();++k){CsparkPgExpr e{CSPARK_PG_COLUMN,unsigned(s[k].type.kind),op.source,k+1,0,nullptr,nullptr,0,0};fields.emplace(signature(&e),s[k].id);}
-                auto source=filter(attach_params(append(std::move(n),std::move(fields)),op),op.predicate);result=op.outputs?project(op,{source}):source;
+                bool widen=false;
+                for(uint32_t k=0;k<s.size();++k){const auto visible=widened_integer_type(s[k].type);widen|=visible!=s[k].type;CsparkPgExpr e{CSPARK_PG_COLUMN,unsigned(visible.kind),op.source,k+1,0,nullptr,nullptr,0,0};fields.emplace(signature(&e),s[k].id);}
+                auto source=append(std::move(n),fields);
+                if(widen){
+                    LocalPlanNode projection;projection.kind=LocalNodeKind::Project;projection.children={source.node};projection.schema=s;
+                    for(auto &field:projection.schema){field.type=widened_integer_type(field.type);projection.expressions.push_back(cast_expression(column(source,field.id,0),field.type));}
+                    source=append(std::move(projection),std::move(fields));
+                }
+                source=filter(attach_params(std::move(source),op),op.predicate);result=op.outputs?project(op,{source}):source;
             }else if(kind==LocalNodeKind::Filter){require(children.size()==1 && op.predicate,"filter children/predicate");result=filter(children[0],op.predicate);}
             else if(is_window_node(kind)){require(children.size()==1,"window children");result=window(op,children[0],kind);}
             else if(kind==LocalNodeKind::Aggregate){require(children.size()==1,"aggregate children");result=aggregate(op,children[0]);}

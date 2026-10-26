@@ -129,7 +129,10 @@ int main() {
         executor.query("COPY (SELECT 1::DOUBLE AS id) TO " + sql_string(floating.string()) + " (FORMAT PARQUET)");
         const auto double_source = discover_parquet_table({floating});
         check(double_source.schema.size()==1 && double_source.schema[0].type==DataType{TypeKind::Double}, "DOUBLE source discovery lost type");
-        executor.query("COPY (SELECT TIMESTAMP '2026-10-24 00:00:00' AS id) TO " + sql_string(bad.string()) + " (FORMAT PARQUET)");
+        const auto timestamp=root/"timestamp.parquet";
+        executor.query("COPY (SELECT TIMESTAMP '2026-10-24 00:00:00' AS id) TO " + sql_string(timestamp.string()) + " (FORMAT PARQUET)");
+        check(discover_parquet_table({timestamp}).schema[0].type==DataType{TypeKind::Timestamp},"TIMESTAMP source discovery lost type");
+        executor.query("COPY (SELECT '2026-10-24 00:00:00.123456789'::TIMESTAMP_NS AS id) TO " + sql_string(bad.string()) + " (FORMAT PARQUET)");
         auto discovered = discover_parquet_table({data, empty, data});
         check(discovered.files.size() == 3 && discovered.schema.size() == 4 && discovered.schema[0].nullable &&
               discovered.schema[1].type == DataType{TypeKind::Varchar} &&

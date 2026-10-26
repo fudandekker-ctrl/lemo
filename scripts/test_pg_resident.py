@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -135,6 +135,15 @@ def main():
         db.execute("COPY (SELECT id::INTEGER id,d::DATE AS day FROM (VALUES (0,'2024-01-01'),(1,'infinity'),(2,'-infinity'),(3,NULL),(4,'0001-01-01 (BC)'),(5,'-0001-12-31')) t(id,d)) TO "+literal(date_inf_file)+" (FORMAT PARQUET)")
         money_overflow=root/'money-overflow.parquet'
         db.execute('COPY (SELECT * FROM money WHERE id=1 UNION ALL SELECT * FROM money WHERE id=1) TO '+literal(money_overflow)+' (FORMAT PARQUET)')
+        if args.case=='integer-types':
+            integer_files={}
+            integer_types={'tinyint':('smallint',21,-128,127),'utinyint':('smallint',21,0,255),'usmallint':('integer',23,0,65535),'uinteger':('bigint',20,0,4294967295),'ubigint':('numeric(20,0)',1700,0,18446744073709551615)}
+            for typ,(_,_,low,high) in integer_types.items():
+                name=typ+'_values';path=root/(name+'.parquet');integer_files[name]=path
+                db.execute('CREATE TABLE '+name+'(id INTEGER,value '+typ+')')
+                values=[str(low),str(high),str(high-1),str(high-2),'1','1',None,'0']
+                db.executemany('INSERT INTO '+name+' VALUES (?,?::'+typ+')',list(enumerate(values)))
+                db.execute('COPY '+name+' TO '+literal(path)+' (FORMAT PARQUET)')
         if args.case=='temporal':
             temporal_files={}
             temporal_values={
@@ -163,6 +172,8 @@ def main():
             db.execute('COPY blob_values TO '+literal(blob_file)+' (FORMAT PARQUET)')
         master_args=[binary,'coordinator-serve','127.0.0.1:0',root/'master','--table','orders='+str(file),'--table','items='+str(typed),'--table','money='+str(money),'--table','money_overflow='+str(money_overflow),'--frontend-role',getpass.getuser(),'--frontend-role','cspark_reader','--consumer-lease-ms','2500']
         master_args.extend(['--table','floating='+str(floating_file),'--table','small_numbers='+str(small_file),'--table','real_numbers='+str(real_file),'--table','date_values='+str(dates_file),'--table','date_infinite='+str(date_inf_file)])
+        if args.case=='integer-types':
+            for name,path in integer_files.items():master_args.extend(['--table',name+'='+str(path)])
         if args.case=='temporal':
             for name,path in temporal_files.items():master_args.extend(['--table',name+'='+str(path)])
         if args.case=='timestamp':master_args.extend(['--table','timestamp_values='+str(timestamp_file)])
@@ -189,6 +200,8 @@ def main():
         for name in extra_tables+['money_overflow','floating','small_numbers','real_numbers','date_values','date_infinite']:
             run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation',name,'--source',name])
         if args.case=='uuid':run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','uuid_values','--source','uuid_values'])
+        if args.case=='integer-types':
+            for name in integer_files:run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation',name,'--source',name])
         if args.case=='temporal':
             for name in temporal_files:run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation',name,'--source',name])
         if args.case=='timestamp':run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','timestamp_values','--source','timestamp_values'])
@@ -231,6 +244,79 @@ def main():
         (root/'q19.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q19)+')')[0][0])
         (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+        if args.case=='integer-types':
+            evidence=[];parameter_cases=0
+            def numeric_binary(value):
+                if value==0:return struct.pack('!hhhh',0,0,0,0)
+                text=str(value);text='0'*((-len(text))%4)+text
+                digits=[int(text[i:i+4]) for i in range(0,len(text),4)]
+                return struct.pack('!hhhh',len(digits),len(digits)-1,0,0)+b''.join(struct.pack('!h',d) for d in digits)
+            def decode_integer(raw,oid):
+                if oid!=1700:return int.from_bytes(raw,'big',signed=True)
+                count,weight,sign,scale=struct.unpack_from('!hhhh',raw)
+                assert sign==0 and scale==0,(sign,scale)
+                return sum(struct.unpack_from('!h',raw,8+2*i)[0]*10000**(weight-i) for i in range(count))
+            for typ,(pg_type,oid,low,high) in integer_types.items():
+                name=typ+'_values';relation='business.'+name
+                queries=[
+                    'SELECT id,value FROM '+relation+' ORDER BY value NULLS FIRST,id',
+                    'SELECT id,value FROM '+relation+' ORDER BY value DESC NULLS LAST,id',
+                    'SELECT value,COUNT(*) FROM '+relation+' GROUP BY value ORDER BY value NULLS FIRST',
+                    'SELECT a.id,b.id FROM '+relation+' a JOIN '+relation+' b ON a.value=b.value ORDER BY a.id,b.id',
+                    'SELECT MIN(value),MAX(value),SUM(value),COUNT(value),COUNT(DISTINCT value) FROM '+relation,
+                    'SELECT DISTINCT value FROM '+relation+' ORDER BY value NULLS LAST',
+                    'SELECT value FROM '+relation+' UNION SELECT value FROM '+relation+' ORDER BY value NULLS FIRST',
+                    'SELECT id,value,ROW_NUMBER() OVER (ORDER BY value NULLS FIRST,id) FROM '+relation+' ORDER BY id',
+                    'SELECT id,CASE WHEN id<3 THEN value ELSE NULL END,COALESCE(value,0) FROM '+relation+' ORDER BY id',
+                    'SELECT id FROM '+relation+' WHERE value='+str(high)+' ORDER BY id',
+                    'SELECT id,value FROM '+relation+' WHERE id<0',
+                ]
+                for index,sql in enumerate(queries):
+                    oracle=sql.replace(relation,name);width=len(db.execute(oracle).description)
+                    expected=[list(row) for row in db.execute('SELECT '+','.join('CAST(c'+str(i)+' AS VARCHAR)' for i in range(width))+' FROM ('+oracle+') q('+','.join('c'+str(i) for i in range(width))+')').fetchall()]
+                    actual=query(sql);assert actual==expected,(sql,actual,expected)
+                    record={'sql':sql,'rows':len(actual)}
+                    if index in (0,2,3):
+                        saved=root/(typ+'-plan-'+str(index)+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                        assert typ in saved.read_text().lower(),saved
+                        physical=run([binary,'explain','--bound-plan',saved,'--partitions','3','--join-strategy','shuffle','--table',name+'='+str(integer_files[name])])
+                        saved.with_suffix('.txt').write_text(physical);record['plan']=str(saved.with_suffix('.txt'))
+                        if index==0:assert 'Range Shuffle' in physical,physical
+                        if index==3:assert len([line for line in physical.splitlines() if line.startswith('exchange ') and ' kind 0 buckets 3 key_field 2' in line])==2,physical
+                    evidence.append(record)
+                statement=(typ+'_echo').encode();sql=('SELECT $1::'+pg_type+' AS value FROM '+relation+' WHERE id=0').encode()
+                client.socket.sendall(packet(b'P',statement+b'\0'+sql+b'\0'+struct.pack('!HI',1,oid))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
+                _,errors,desc,_=client.read_until(b'Z');assert not errors and desc is not None,errors
+                at=desc.index(b'\0',2)+1;assert struct.unpack_from('!I',desc,at+6)[0]==oid,desc
+                if oid==1700:assert struct.unpack_from('!i',desc,at+12)[0]==(20<<16)+4,desc
+                for index,value in enumerate([None,low,high]):
+                    for binary_input in (False,True):
+                        raw=None if value is None else str(value).encode() if not binary_input else numeric_binary(value) if oid==1700 else value.to_bytes({21:2,23:4,20:8}[oid],'big',signed=True)
+                        portal=(typ+'_'+str(index)+'_'+str(int(binary_input))).encode()
+                        bind=portal+b'\0'+statement+b'\0'+struct.pack('!HHH',1,int(binary_input),1)+struct.pack('!i',-1 if raw is None else len(raw))+(raw or b'')+struct.pack('!HH',1,1)
+                        client.socket.sendall(packet(b'B',bind)+packet(b'D',b'P'+portal+b'\0')+packet(b'E',portal+b'\0'+struct.pack('!I',0))+packet(b'S'))
+                        observed=[];errors=[];desc=None
+                        while True:
+                            kind=client.receive(1);data=client.receive(struct.unpack('!I',client.receive(4))[0]-4)
+                            if kind==b'E':errors.append(data)
+                            if kind==b'T':desc=data
+                            if kind==b'D':
+                                length=struct.unpack_from('!i',data,2)[0];observed.append(None if length<0 else decode_integer(data[6:6+length],oid))
+                            if kind==b'Z':break
+                        assert not errors and observed==[value],(typ,value,observed,errors)
+                        at=desc.index(b'\0',2)+1;assert struct.unpack_from('!I',desc,at+6)[0]==oid and struct.unpack_from('!H',desc,at+16)[0]==1,desc
+                        parameter_cases+=1
+                query('ALTER FOREIGN TABLE '+relation+' ALTER COLUMN value TYPE TEXT')
+                failed('SELECT value FROM '+relation,'0A000')
+                query('ALTER FOREIGN TABLE '+relation+' ALTER COLUMN value TYPE '+pg_type)
+                assert len(query('SELECT value FROM '+relation))==8
+            # The source stays unsigned; PG's visible NUMERIC domain is explicit and exact.
+            query('ALTER FOREIGN TABLE business.ubigint_values ALTER COLUMN value TYPE numeric(19,0)')
+            failed('SELECT value FROM business.ubigint_values','0A000')
+            query('ALTER FOREIGN TABLE business.ubigint_values ALTER COLUMN value TYPE numeric(20,0)')
+            assert query('SELECT MAX(value) FROM business.ubigint_values')==[['18446744073709551615']]
+            (root/'integer-types-acceptance.json').write_text(json.dumps({'queries':evidence,'parameter_cases':parameter_cases,'mapping':integer_types,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
+            print('integer types acceptance passed',flush=True);return
         if args.case=='temporal':
             query("SET DateStyle='ISO, YMD'; SET TimeZone='UTC'");db.execute("SET TimeZone='UTC'")
             evidence=[];parameter_count=0

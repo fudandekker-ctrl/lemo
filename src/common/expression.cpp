@@ -214,7 +214,7 @@ bool expression_requires_acceptance(const Expression &expression,unsigned depth)
     if(e.kind==ExpressionKind::Add || e.kind==ExpressionKind::Subtract || e.kind==ExpressionKind::Multiply || e.kind==ExpressionKind::Divide)return true;
     if(e.kind==ExpressionKind::Cast && e.children.size()==1 && e.children[0]) {
         const auto source=e.children[0]->type,target=e.type;
-        bool widening=source==target || (source.kind==TypeKind::Float && target.kind==TypeKind::Double) || (source.kind==TypeKind::SmallInt && (target.kind==TypeKind::Integer || target.kind==TypeKind::BigInt)) || (source.kind==TypeKind::Integer && target.kind==TypeKind::BigInt);
+        bool widening=source==target || (widened_integer_type(source)!=source && target==widened_integer_type(source)) || (source.kind==TypeKind::Float && target.kind==TypeKind::Double) || (source.kind==TypeKind::SmallInt && (target.kind==TypeKind::Integer || target.kind==TypeKind::BigInt)) || (source.kind==TypeKind::Integer && target.kind==TypeKind::BigInt);
         if(target.kind==TypeKind::Decimal) {
             const auto integer_digits=target.precision-target.scale;
             widening|=(source.kind==TypeKind::SmallInt && integer_digits>=5) || (source.kind==TypeKind::Integer && integer_digits>=10) || (source.kind==TypeKind::BigInt && integer_digits>=19) ||

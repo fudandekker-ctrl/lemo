@@ -19,7 +19,7 @@
 <a id="type-semantics-stages"></a>
 ## 类型、计算语义与扩展的渐进顺序
 
-目标契约见[标准设计](../design/README.md#type-computation-contract)，差异决策见[迁移评估](../type-semantics-differences.md#semantic-baseline-migration)。已有文档设计、固定版本源码梳理及UUID/BLOB/微秒TIMESTAMP/TIME/TIMESTAMPTZ纵向接入；既有数值/文本差异仍待逐项收敛。当前状态与验收以开发进展为准，各阶段完成不自动授权下一实现阶段。
+目标契约见[标准设计](../design/README.md#type-computation-contract)，差异决策见[迁移评估](../type-semantics-differences.md#semantic-baseline-migration)。已有文档设计、固定版本源码梳理及UUID/BLOB/微秒TIMESTAMP/TIME/TIMESTAMPTZ及窄/无符号整数纵向接入；既有数值/文本差异仍待逐项收敛。当前状态与验收以开发进展为准，各阶段完成不自动授权下一实现阶段。
 
 | 顺序 | 范围与依赖 | 验收条件 |
 |---|---|---|

@@ -97,7 +97,8 @@ Datum cspark_source_ddl(PG_FUNCTION_ARGS) {
         for(i=0;i<cspark_pg_field_count(binding);++i){CsparkPgField field;
             if(!cspark_pg_field(binding,i,&field) || strlen(field.name)>=NAMEDATALEN)cspark_pg_unsupported("unsupported PG source field mapping");
             appendStringInfo(&ddl,"%s%s ",i?", ":"",quote_identifier(field.name));
-            if(field.type==1)appendStringInfo(&ddl,"numeric(%u,%u)",field.precision,field.scale);
+            if(field.type==18)appendStringInfoString(&ddl,"numeric(20,0)");
+            else if(field.type==1)appendStringInfo(&ddl,"numeric(%u,%u)",field.precision,field.scale);
             else appendStringInfoString(&ddl,format_type_be(cspark_pg_output_type(field.type)));
             if(!field.nullable)appendStringInfoString(&ddl," NOT NULL");
         }

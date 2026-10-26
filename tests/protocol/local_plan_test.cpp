@@ -117,6 +117,18 @@ int main() {
             auto bad=plan;bad.nodes[1].schema[0].type.precision=1;rejected=false;
             try{validate_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"TIMESTAMPTZ precision accepted");
         }
+        for(auto kind:{TypeKind::TinyInt,TypeKind::UTinyInt,TypeKind::USmallInt,TypeKind::UInteger,TypeKind::UBigInt}){
+            Schema fields{{1,"value",{kind},true}};LocalPlan p;p.version=44;p.inputs={{0,fields}};
+            LocalPlanNode input;input.schema=fields;p.nodes={input};p.outputs={{0,0,true}};
+            const auto wire=encode_local_plan(p);require(encode_local_plan(decode_local_plan(wire))==wire,"integer batch schema persistence");
+            p.version=43;bool rejected=false;try{validate_local_plan(p);}catch(const std::exception &){rejected=true;}require(rejected,"old plan admitted integer batch");
+            p.version=44;auto value=column(0,fields[0]);LocalPlanNode project;project.id=1;project.kind=LocalNodeKind::Project;project.children={0};
+            auto wide=widened_integer_type({kind});project.expressions={cast_expression(value,wide)};project.schema={{2,"value",wide,true}};p.nodes.push_back(project);p.outputs={{0,1,true}};
+            require(encode_local_plan(decode_local_plan(encode_local_plan(p)))==encode_local_plan(p),"integer widening persistence");
+            require(!expression_requires_acceptance(project.expressions[0]),"exact integer widening marked fallible");
+            auto bad=p;bad.nodes[1].expressions={cast_expression(value,{TypeKind::Double})};bad.nodes[1].schema[0].type={TypeKind::Double};rejected=false;
+            try{validate_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"implicit approximate integer cast admitted");
+        }
         const Schema schema{{17, "k", {}, true}};
         LocalPlan plan;
         plan.inputs = {{3, schema}, {7, schema}};

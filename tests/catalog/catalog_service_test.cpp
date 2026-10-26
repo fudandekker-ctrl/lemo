@@ -47,6 +47,12 @@ int main(int argc, char **argv) {
         typed.schema = {{1,"day",{TypeKind::Date}},{2,"number",{TypeKind::Integer}}};
         check(client.commit(typed).schema == typed.schema && client.load(typed.name).schema == typed.schema,
               "DATE/INTEGER catalog transport lost schema");
+        for(auto kind:{TypeKind::TinyInt,TypeKind::UTinyInt,TypeKind::USmallInt,TypeKind::UInteger,TypeKind::UBigInt}){
+            auto integer=request;integer.name=type_sql({kind});integer.table_id+="-"+integer.name;integer.request_id+="-"+integer.name;
+            integer.metadata_uri+="."+integer.name;integer.schema={{1,"value",{kind},true}};
+            check(client.commit(integer).schema==integer.schema && client.load(integer.name).schema==integer.schema,"integer catalog transport lost schema");
+            client.backfill_references(integer.table_id,1,integer.metadata_uri,{integer.metadata_uri});
+        }
         client.backfill_references(typed.table_id, 1, typed.metadata_uri, {typed.metadata_uri});
 
         check(client.commit(request).revision == 1, "remote replay not idempotent");
@@ -138,6 +144,8 @@ int main(int argc, char **argv) {
         service.stop();
         service.start(argv[1], root / "restarted", root / "catalog.sqlite");
         CatalogClient restarted(service.endpoint);
+        for(auto kind:{TypeKind::TinyInt,TypeKind::UTinyInt,TypeKind::USmallInt,TypeKind::UInteger,TypeKind::UBigInt})
+            check(restarted.load(type_sql({kind})).schema==Schema{{1,"value",{kind},true}},"integer catalog restart lost schema");
         check(restarted.snapshot_reference_index(group_write.table_id, 1)->groups.size() == 1 &&
               restarted.reference_group_registered(group_write.table_id, group_object) &&
               restarted.commit(group_write).revision == 1, "restart lost hierarchical RPC commit");

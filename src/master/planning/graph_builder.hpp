@@ -73,6 +73,11 @@ public:
             if(e->type.kind==TypeKind::Blob)plan.version=std::max<uint32_t>(plan.version,41);
             if(e->type.kind==TypeKind::Timestamp)plan.version=std::max<uint32_t>(plan.version,42);
             if(e->type.kind==TypeKind::Time)plan.version=std::max<uint32_t>(plan.version,43);
+            if(e->type.kind==TypeKind::TinyInt)plan.version=std::max<uint32_t>(plan.version,44);
+            if(e->type.kind==TypeKind::UTinyInt)plan.version=std::max<uint32_t>(plan.version,44);
+            if(e->type.kind==TypeKind::USmallInt)plan.version=std::max<uint32_t>(plan.version,44);
+            if(e->type.kind==TypeKind::UInteger)plan.version=std::max<uint32_t>(plan.version,44);
+            if(e->type.kind==TypeKind::UBigInt)plan.version=std::max<uint32_t>(plan.version,44);
             if(e->type.kind==TypeKind::TimestampTz)plan.version=std::max<uint32_t>(plan.version,43);
             if(e->kind==ExpressionKind::Scalar)plan.version=std::max<uint32_t>(plan.version,scalar_contract(e->name).min_version);
             for(const auto &child:e->children)promote(child);
@@ -91,6 +96,11 @@ public:
         for(const Schema *fields:{&schema,static_cast<const Schema *>(&node.schema)})for(const auto &field:*fields)if(field.type.kind==TypeKind::Blob)plan.version=std::max<uint32_t>(plan.version,41);
         for(const Schema *fields:{&schema,static_cast<const Schema *>(&node.schema)})for(const auto &field:*fields)if(field.type.kind==TypeKind::Timestamp)plan.version=std::max<uint32_t>(plan.version,42);
         for(const Schema *fields:{&schema,static_cast<const Schema *>(&node.schema)})for(const auto &field:*fields)if(field.type.kind==TypeKind::Time)plan.version=std::max<uint32_t>(plan.version,43);
+        for(const Schema *fields:{&schema,static_cast<const Schema *>(&node.schema)})for(const auto &field:*fields)if(field.type.kind==TypeKind::TinyInt)plan.version=std::max<uint32_t>(plan.version,44);
+        for(const Schema *fields:{&schema,static_cast<const Schema *>(&node.schema)})for(const auto &field:*fields)if(field.type.kind==TypeKind::UTinyInt)plan.version=std::max<uint32_t>(plan.version,44);
+        for(const Schema *fields:{&schema,static_cast<const Schema *>(&node.schema)})for(const auto &field:*fields)if(field.type.kind==TypeKind::USmallInt)plan.version=std::max<uint32_t>(plan.version,44);
+        for(const Schema *fields:{&schema,static_cast<const Schema *>(&node.schema)})for(const auto &field:*fields)if(field.type.kind==TypeKind::UInteger)plan.version=std::max<uint32_t>(plan.version,44);
+        for(const Schema *fields:{&schema,static_cast<const Schema *>(&node.schema)})for(const auto &field:*fields)if(field.type.kind==TypeKind::UBigInt)plan.version=std::max<uint32_t>(plan.version,44);
         for(const Schema *fields:{&schema,static_cast<const Schema *>(&node.schema)})for(const auto &field:*fields)if(field.type.kind==TypeKind::TimestampTz)plan.version=std::max<uint32_t>(plan.version,43);
         LocalPlanNode input;input.id=0;input.schema=schema;
         node.id=1;node.children={0};node.input_port=0;

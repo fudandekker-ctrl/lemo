@@ -62,6 +62,11 @@ struct ParquetOutputWriter::Impl {
             case TypeKind::Blob: types.push_back(d::LogicalType::BLOB); break;
             case TypeKind::Timestamp: types.push_back(d::LogicalType::TIMESTAMP); break;
             case TypeKind::Time: types.push_back(d::LogicalType::TIME); break;
+            case TypeKind::TinyInt: types.push_back(d::LogicalType::TINYINT); break;
+            case TypeKind::UTinyInt: types.push_back(d::LogicalType::UTINYINT); break;
+            case TypeKind::USmallInt: types.push_back(d::LogicalType::USMALLINT); break;
+            case TypeKind::UInteger: types.push_back(d::LogicalType::UINTEGER); break;
+            case TypeKind::UBigInt: types.push_back(d::LogicalType::UBIGINT); break;
             case TypeKind::TimestampTz: types.push_back(d::LogicalType::TIMESTAMP_TZ); break;
             case TypeKind::Decimal: types.push_back(d::LogicalType::DECIMAL(field.type.precision, field.type.scale)); break;
             }

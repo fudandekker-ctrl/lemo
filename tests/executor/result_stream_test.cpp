@@ -46,6 +46,12 @@ int main() {
         check((*uuid_reader.next())[0]=="ffffffff-ffff-ffff-ffff-ffffffffffff");
         check(!(*uuid_reader.next())[0] && !uuid_reader.next());
         rejects([&]{ParquetResultStream wrong_uuid(instance,uuid_file.string(),{{1,"value",{TypeKind::Varchar},true}});});
+        for(const auto &entry:std::vector<std::pair<TypeKind,std::string>>{{TypeKind::TinyInt,"-128"},{TypeKind::UTinyInt,"255"},{TypeKind::USmallInt,"65535"},{TypeKind::UInteger,"4294967295"},{TypeKind::UBigInt,"18446744073709551615"}}){
+            const auto file=root/(type_sql({entry.first})+".parquet");
+            db.query("COPY (SELECT v::"+type_sql({entry.first})+" AS value FROM (VALUES ('"+entry.second+"'),(NULL)) t(v)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+            ParquetResultStream reader(instance,file.string(),{{1,"value",{entry.first},true}});
+            check((*reader.next())[0]==entry.second);check(!(*reader.next())[0] && !reader.next());
+        }
         const auto time_file=root/"time.parquet";
         db.query("COPY (SELECT v::TIME AS value FROM (VALUES ('00:00:00'),('00:00:00.000001'),('24:00:00'),(NULL)) t(v)) TO "+sql_string(time_file.string())+" (FORMAT PARQUET)");
         ParquetResultStream time_reader(instance,time_file.string(),{{1,"value",{TypeKind::Time},true}});

@@ -79,6 +79,7 @@ struct LocalOutputPort {
     bool required = true;
 };
 struct LocalPlan {
+    // v44 adds TINYINT/unsigned integers, checked text CASTs and exact widening.
     // v43 adds microsecond TIME/TIMESTAMPTZ schemas, expressions and checked text CASTs.
     // v42 adds microsecond TIMESTAMP schemas/expressions and checked text-to-TIMESTAMP CAST.
     // v41 adds BLOB schemas/expressions and checked text-to-BLOB CAST.

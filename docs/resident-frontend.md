@@ -52,6 +52,7 @@ C++ 默认入口的历史私有编译回退仅 `CSPARK_PRIVATE_PG_DEBUG=1` 可�
 | Simple Query | 受支持的扫描/投影、WHERE、多键分组、SUM/COUNT/MIN/MAX/AVG/HAVING、数值算术/CAST、CASE/COALESCE、多来源内等值 Join（含自 Join、多个等值条件）、全局 ORDER BY、LIMIT/OFFSET |
 | Extended Query | Parse/Bind/Describe/Execute、外部参数类型推断和文本/二进制绑定、限行挂起及继续、缓存计划；SQL PREPARE/EXECUTE 同样支持参数，各 Portal 绑定独立 |
 | 类型 | 来源 INTEGER/BIGINT/TEXT/BOOLEAN/DATE/DOUBLE，另支持 DECIMAL(p,s) 原样投影、NULL 判断、排序及聚合（精确 NUMERIC typmod 映射，含四则算术及数值 CAST）；NULL 保留，整数/DECIMAL 的 SUM 为 cspark DECIMAL(38,s)，整数输入 s=0，以 PG NUMERIC 暴露；DOUBLE SUM 保持 DOUBLE；不采用 PG SUM(int4) 的 int8 上限；Date 字面量转 ISO，不依赖 DateStyle；文本限 C collation |
+| TINYINT / 无符号整数 | 来源原生，扫描显式拓宽到PG有符号整数/NUMERIC(20,0)，保留完整值域，见[映射及运算边界](work-items/integer-types.md) |
 | TIME / TIMESTAMPTZ | 微秒TIME/OID1083；UTC时间点/OID1184，原生参数/结果、键操作、MIN/MAX；客户端按PG会话时区显示，见[完整边界](work-items/temporal-types.md) |
 | TIMESTAMP | 无时区微秒、OID1114；NULL/BC/infinity，文本/二进制参数和返回、既有键操作及MIN/MAX，见[完整边界](work-items/timestamp-type.md) |
 | BLOB / bytea | 原生bytea/OID17；Parquet任意字节、空与NULL、文本/二进制参数、原生协议返回和既有键操作；字面量/参数4096字节，见[完整边界](work-items/blob-type.md) |

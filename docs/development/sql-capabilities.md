@@ -16,10 +16,11 @@
 |---|---|---|---|
 | SMALLINT/INTEGER/BIGINT/DECIMAL/REAL/DOUBLE/BOOLEAN/DATE/VARCHAR | expressions/cast.scala、arithmetic.scala | 公共 DataType、typed expression、PG OID/typmod 与 Parquet；v21 SMALLINT[11/11与resident通过](../work-items/architecture-evolution.md#smallint-v21)，v22 REAL见[专项记录](../work-items/architecture-evolution.md#float32-v22)，DECIMAL ≤38 | typed_execution、pg_resident；继续补类型组合与精度错误 |
 | UUID | 固定DuckDB原生UUID；Spark机制仍用于分布式执行 | LocalPlan v40、公共Uuid/PG OID2950、Parquet/native和已有键算子接入；一般文本CAST/生成函数/外部格式未开放 | [独立验收](../work-items/uuid-type.md)，验证结果与范围以记录为准 |
+| TINYINT / UTINYINT / USMALLINT / UINTEGER / UBIGINT | 固定DuckDB原生整数值域 | LocalPlan v44、Catalog/Parquet/native；PG扫描明确拓宽为SMALLINT/SMALLINT/INTEGER/BIGINT/NUMERIC(20,0)，保留原来源类型；PG后续表达式按拓宽后的域计算 | [批量验收](../work-items/integer-types.md) |
 | TIME / TIMESTAMPTZ | 固定DuckDB微秒TIME、UTC时间点 | 公共Time/TimestampTz、LocalPlan v43、PG OID1083/1184与native/Parquet；既有键操作和MIN/MAX；不保留原始偏移量/命名时区 | [批量聚焦记录](../work-items/temporal-types.md) |
 | TIMESTAMP / PG timestamp | 固定DuckDB微秒、无时区语义 | 公共Timestamp/LocalPlan v42、Parquet/native、PG OID1114；既有键操作、MIN/MAX及协议参数/结果；其他精度、时间函数族及外部格式未开放；带时区独立见上行 | [本轮聚焦记录](../work-items/timestamp-type.md) |
 | BLOB / PG bytea | 固定DuckDB原生BLOB；分布式机制保持现有Spark方向 | 公共Blob/LocalPlan v41、Parquet/native、PG OID17参数/结果与既有键操作；一般CAST/二进制函数/外部格式未开放 | [聚焦验收7/7](../work-items/blob-type.md)，不作为全仓通过 |
-| TINYINT/INTERVAL/TIMETZ/其他时间精度 | expressions/cast.scala | 尚未作为本批公共类型开放 | 每种贯通来源、schema、wire、native、结果描述、NULL/范围；不只加 enum |
+| INTERVAL/TIMETZ/其他时间精度 | expressions/cast.scala | 尚未作为本批公共类型开放 | 每种贯通来源、schema、wire、native、结果描述、NULL/范围；不只加 enum |
 | ARRAY/MAP/STRUCT | expressions/collectionOperations.scala | 未开放 | 需嵌套 schema、编解码、结果协议契约，另定完整批次 |
 | 布尔真值测试 | parser/AstBuilder.scala (visitPredicated) | IS [NOT] TRUE/FALSE/UNKNOWN，复用v26 NULL安全比较及NULL检查 | resident boolean-tests；完整真值表、六种错误参数、准备参数、Describe及权限 |
 | NULL安全比较 | expressions/predicates.scala (EqualNullSafe) | v26 IS DISTINCT FROM / IS NOT DISTINCT FROM，BOOLEAN NOT NULL、原生比较 | local_plan、worker_local_plan、resident null-safe-equality；NULL/重复、参数、函数ACL及组合；同型直接列NULL安全键已接既有Hash/Broadcast；已有安全计算/扩宽CAST键通过私有Project接入；复合分发键已接，仍保留可失败键移动门禁 |
@@ -66,3 +67,25 @@
 矩阵是持续清单，尚未确认实现的项目不计作完成。每批记录目标、实际实现、聚焦正反测试、未验证平台和剩余缺口；仅本地提交、不推送。重型全仓回归不在开发循环运行，本轮按用户最新收尾指令复用累计正确证据，未追加最新制品完整99；后续批次另定验收范围，避免重复已覆盖检查，不宣称全部Spark兼容。
 
 PG函数权限：Portal ABI 2保留转换前OID并在每次Portal启动重检EXECUTE；不是新的SQL函数或LocalPlan版本，细节见标准设计，[前端范围及权限专项通过](../work-items/architecture-evolution.md#function-acl-portal-v2)。
+
+<a id="remaining-types"></a>
+## 剩余DuckDB类型与阻塞
+
+截至本批整数接入，公共类型19种；完整逻辑/物理枚举见[固定版本清单](../work-items/duckdb-type-compute-source-review.md)。当前Parquet路径的[实测](../../runs/integer-types-validation/remaining-types-probe.json)区分“值能读取”和“原生类型能跨输入/Shuffle/结果保持”；不是所有类型都能靠追加enum完成。
+
+| 剩余类型 | 当前阻塞与下一步 |
+|---|---|
+| HUGEINT / UHUGEINT | 默认Parquet Writer转成DOUBLE，最大值无法精确往返；还需覆盖39位值的PG/公共精确数值域，现有DECIMAL最高38位。先定无损存储及大整数契约 |
+| BIGNUM（旧称VARINT） | Parquet往返变VARCHAR，现有公共Decimal最多38位；需要独立大整数编码/元信息和协议约束 |
+| BIT | Parquet往返变VARCHAR，位串类型身份丢失；需存储表示及PG varbit/长度契约，不能当VARCHAR键语义 |
+| INTERVAL | Parquet把1微秒写成零；需无损月/日/微秒存储和PG映射后再开放 |
+| TIME_TZ / TIMETZ | 默认Parquet读取丢偏移量（12:00+05:30成为12:00+00）；需无损偏移量存储及比较/Hash合同 |
+| TIME_NS | Parquet变VARCHAR，PG TIME仅微秒；需纳秒类型及无损PG表示 |
+| TIMESTAMP_NS | Parquet可无损保留9位小数；PG timestamp仅6位，当前业务接口不能无损声明此类型。需独立PG表示/协议和精度运算合同，不能默认截断 |
+| TIMESTAMP_SEC / TIMESTAMP_MS | Parquet读取提升为已有TIMESTAMP，值可由现有微秒类型读取，但秒/毫秒类型身份不能跨当前Writer/Reader保持；若新增独立kind需存储类型元信息，不能宣称独立精度已实现 |
+| LIST / ARRAY / STRUCT / MAP | DataType仅kind/precision/scale，无递归元素、字段身份/顺序、数组长度和嵌套NULL；先扩公共Schema、全部持久协议及PG复合/数组表示 |
+| UNION / VARIANT | 在递归Schema外还需变体标签、缺失/NULL、值访问及比较/Hash能力界限；不能把STRUCT布局等同语义 |
+| ENUM | 需要字典、类型身份、排序及元信息版本；不能只传其整数物理码或退成文本 |
+| CHAR | DuckDB兼容/内部枚举；不作为独立定长补空格类型接入。现有VARCHAR不承诺PG bpchar语义 |
+
+SQLNULL/UNKNOWN/ANY/USER/TEMPLATE/STRING_LITERAL/INTEGER_LITERAL/TABLE/LAMBDA/POINTER/VALIDITY/AGGREGATE_STATE是绑定、内部或执行专用类型，不是待逐个开放的业务列；业务NULL继续由具体类型的nullable表达。JSON等扩展别名也不能仅凭底层VARCHAR就宣称对应语义/函数族已支持。列表中的阻塞需要新的表示或语义工作，不能通过改来源类型、降精度或仅追加枚举绕过。

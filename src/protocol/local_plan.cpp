@@ -14,7 +14,7 @@ void require(bool ok, const char *message) {
 bool numeric(DataType type) {
     return type.kind == TypeKind::Float || type.kind == TypeKind::SmallInt || type.kind == TypeKind::Double || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
 }
-void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=43) {
+void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=44) {
     require(e && depth < 64, "missing/deep expression");
     require(e->type.kind!=TypeKind::SmallInt || version>=21,"SMALLINT expression requires v21");
     require(e->type.kind!=TypeKind::Float || version>=22,"FLOAT expression requires v22");
@@ -22,6 +22,11 @@ void expression(const Expression &e, const std::vector<const Schema *> &inputs, 
     require(e->type.kind!=TypeKind::Blob || version>=41,"BLOB expression requires v41");
     require(e->type.kind!=TypeKind::Timestamp || version>=42,"TIMESTAMP expression requires v42");
     require(e->type.kind!=TypeKind::Time || version>=43,"TIME expression requires v43");
+    require(e->type.kind!=TypeKind::TinyInt || version>=44,"TINYINT expression requires v44");
+    require(e->type.kind!=TypeKind::UTinyInt || version>=44,"UTINYINT expression requires v44");
+    require(e->type.kind!=TypeKind::USmallInt || version>=44,"USMALLINT expression requires v44");
+    require(e->type.kind!=TypeKind::UInteger || version>=44,"UINTEGER expression requires v44");
+    require(e->type.kind!=TypeKind::UBigInt || version>=44,"UBIGINT expression requires v44");
     require(e->type.kind!=TypeKind::TimestampTz || version>=43,"TIMESTAMP WITH TIME ZONE expression requires v43");
     type_sql(e->type);
     require(e->qualifier.empty(), "SQL qualifier in local expression");
@@ -106,7 +111,9 @@ void expression(const Expression &e, const std::vector<const Schema *> &inputs, 
         require(e->nullable == nullable, "coalesce nullability"); break;
     }
     case ExpressionKind::Cast:
-        arity(1); require((e->type==e->children[0]->type || (numeric(e->type) && numeric(e->children[0]->type)) ||
+        arity(1); require((e->type==e->children[0]->type ||
+            (version>=44 && widened_integer_type(e->children[0]->type)!=e->children[0]->type && e->type==widened_integer_type(e->children[0]->type)) ||
+            (version>=44 && widened_integer_type(e->type)!=e->type && e->children[0]->type==DataType{TypeKind::Varchar}) || (numeric(e->type) && numeric(e->children[0]->type)) ||
             (version>=40 && e->type==DataType{TypeKind::Uuid} && e->children[0]->type==DataType{TypeKind::Varchar}) ||
             (version>=41 && e->type==DataType{TypeKind::Blob} && e->children[0]->type==DataType{TypeKind::Varchar}) ||
             (version>=42 && e->type==DataType{TypeKind::Timestamp} && e->children[0]->type==DataType{TypeKind::Varchar}) ||
@@ -236,7 +243,7 @@ std::vector<Expression> matching_partition_keys(const LocalPlanNode &node,
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 43, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 44, "unsupported version");
     require((plan.version>=35 || !plan.inputs.empty()) && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -247,6 +254,11 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
         for(const auto &field:port.schema)require(field.type.kind!=TypeKind::Blob || plan.version>=41,"BLOB input requires v41");
         for(const auto &field:port.schema)require(field.type.kind!=TypeKind::Timestamp || plan.version>=42,"TIMESTAMP input requires v42");
         for(const auto &field:port.schema)require(field.type.kind!=TypeKind::Time || plan.version>=43,"TIME input requires v43");
+        for(const auto &field:port.schema)require(field.type.kind!=TypeKind::TinyInt || plan.version>=44,"TINYINT input requires v44");
+        for(const auto &field:port.schema)require(field.type.kind!=TypeKind::UTinyInt || plan.version>=44,"UTINYINT input requires v44");
+        for(const auto &field:port.schema)require(field.type.kind!=TypeKind::USmallInt || plan.version>=44,"USMALLINT input requires v44");
+        for(const auto &field:port.schema)require(field.type.kind!=TypeKind::UInteger || plan.version>=44,"UINTEGER input requires v44");
+        for(const auto &field:port.schema)require(field.type.kind!=TypeKind::UBigInt || plan.version>=44,"UBIGINT input requires v44");
         for(const auto &field:port.schema)require(field.type.kind!=TypeKind::TimestampTz || plan.version>=43,"TIMESTAMP WITH TIME ZONE input requires v43");
         validate_schema(port.schema); require(ports.emplace(port.id, &port.schema).second, "duplicate input port");
     }
@@ -259,6 +271,11 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
         for(const auto &field:node.schema)require(field.type.kind!=TypeKind::Blob || plan.version>=41,"BLOB output requires v41");
         for(const auto &field:node.schema)require(field.type.kind!=TypeKind::Timestamp || plan.version>=42,"TIMESTAMP output requires v42");
         for(const auto &field:node.schema)require(field.type.kind!=TypeKind::Time || plan.version>=43,"TIME output requires v43");
+        for(const auto &field:node.schema)require(field.type.kind!=TypeKind::TinyInt || plan.version>=44,"TINYINT output requires v44");
+        for(const auto &field:node.schema)require(field.type.kind!=TypeKind::UTinyInt || plan.version>=44,"UTINYINT output requires v44");
+        for(const auto &field:node.schema)require(field.type.kind!=TypeKind::USmallInt || plan.version>=44,"USMALLINT output requires v44");
+        for(const auto &field:node.schema)require(field.type.kind!=TypeKind::UInteger || plan.version>=44,"UINTEGER output requires v44");
+        for(const auto &field:node.schema)require(field.type.kind!=TypeKind::UBigInt || plan.version>=44,"UBIGINT output requires v44");
         for(const auto &field:node.schema)require(field.type.kind!=TypeKind::TimestampTz || plan.version>=43,"TIMESTAMP WITH TIME ZONE output requires v43");
         validate_schema(node.schema); require(nodes.emplace(node.id, &node).second, "duplicate node");
     }

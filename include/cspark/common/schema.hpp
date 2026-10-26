@@ -4,7 +4,7 @@
 #include <vector>
 
 namespace cspark {
-enum class TypeKind { BigInt, Decimal, Boolean, Varchar, Date, Integer, Double, SmallInt, Float, Uuid, Blob, Timestamp, Time, TimestampTz, Last = TimestampTz };
+enum class TypeKind { BigInt, Decimal, Boolean, Varchar, Date, Integer, Double, SmallInt, Float, Uuid, Blob, Timestamp, Time, TimestampTz, TinyInt, UTinyInt, USmallInt, UInteger, UBigInt, Last = UBigInt };
 struct DataType {
     TypeKind kind = TypeKind::BigInt;
     uint32_t precision = 0;
@@ -13,6 +13,8 @@ struct DataType {
 bool operator==(const DataType &a, const DataType &b);
 bool operator!=(const DataType &a, const DataType &b);
 std::string type_sql(const DataType &type);
+// Exact signed/DECIMAL domain for compact and unsigned integers.
+DataType widened_integer_type(DataType type);
 struct ColumnField {
     uint32_t id;
     std::string name;

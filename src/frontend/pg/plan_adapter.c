@@ -73,7 +73,7 @@ void cspark_pg_check_parameters(Query *query) {
     (void)query_tree_walker(query,check_parameter,NULL,0);
 }
 Oid cspark_pg_output_type(uint32_t type) {
-    switch(type){case 0:return INT8OID;case 1:return NUMERICOID;case 2:return BOOLOID;case 3:return TEXTOID;case 4:return DATEOID;case 7:return INT2OID;case 5:return INT4OID;case 8:return FLOAT4OID;case 6:return FLOAT8OID;case 9:return UUIDOID;case 10:return BYTEAOID;case 11:return TIMESTAMPOID;case 12:return TIMEOID;case 13:return TIMESTAMPTZOID;default:cspark_pg_unsupported("invalid owned output type");}return InvalidOid;
+    switch(type){case 0:return INT8OID;case 1:return NUMERICOID;case 2:return BOOLOID;case 3:return TEXTOID;case 4:return DATEOID;case 7:return INT2OID;case 5:return INT4OID;case 8:return FLOAT4OID;case 6:return FLOAT8OID;case 9:return UUIDOID;case 10:return BYTEAOID;case 11:return TIMESTAMPOID;case 12:return TIMEOID;case 13:return TIMESTAMPTZOID;case 14:case 15:return INT2OID;case 16:return INT4OID;case 17:return INT8OID;case 18:return NUMERICOID;default:cspark_pg_unsupported("invalid owned output type");}return InvalidOid;
 }
 typedef struct QueryScope {
     Query *query;
@@ -477,6 +477,7 @@ static void verify_mapping(Oid relid,const char *wire) {
         for(i=0;i<cspark_pg_field_count(binding);++i){CsparkPgField field;Form_pg_attribute attr=TupleDescAttr(RelationGetDescr(relation),i);
             if(!cspark_pg_field(binding,i,&field) || attr->attisdropped || attr->atttypid!=cspark_pg_output_type(field.type) ||
                 ((field.type==11 || field.type==12 || field.type==13) && attr->atttypmod!=-1 && attr->atttypmod!=6) ||
+                (field.type==18 && attr->atttypmod!=(int32)((20<<16)+VARHDRSZ)) ||
                 (field.type==1 && attr->atttypmod!=(int32)(((field.precision<<16)|field.scale)+VARHDRSZ)) ||
                 strcmp(NameStr(attr->attname),field.name) || attr->attnotnull==field.nullable)cspark_pg_unsupported("foreign table mapping is stale or unsupported; refresh Schema before reprepare");
         }

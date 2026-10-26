@@ -38,6 +38,10 @@ int main() {
             {{1,"value",{TypeKind::TimestampTz},true}}};
         check(store.commit(timestamptz).schema==timestamptz.schema && CatalogStore(path).load("timestamptz_values").schema==timestamptz.schema,
             "TIMESTAMPTZ Catalog persistence lost type");
+        for(auto kind:{TypeKind::TinyInt,TypeKind::UTinyInt,TypeKind::USmallInt,TypeKind::UInteger,TypeKind::UBigInt}){
+            const auto name=type_sql({kind});CatalogCommit integer{"create-"+name,"table-"+name,name,0,"s3://warehouse/integer/1.json",{{1,"value",{kind},true}}};
+            check(store.commit(integer).schema==integer.schema && CatalogStore(path).load(name).schema==integer.schema,"integer Catalog persistence lost type");
+        }
         CatalogCommit first{"create-1", "table-stable-id", "orders'quoted", 0, "s3://warehouse/table/metadata/1.json",
             {{31, "key", {}, false}, {44, "price", {TypeKind::Decimal, 18, 2}, true}}};
         CatalogCommit hdfs{"hdfs-create", "hdfs-table", "hdfs_orders", 0,

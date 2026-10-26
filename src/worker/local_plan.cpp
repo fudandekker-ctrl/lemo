@@ -56,6 +56,11 @@ d::LogicalType type(DataType t) {
     case TypeKind::Blob: return d::LogicalType::BLOB;
     case TypeKind::Timestamp: return d::LogicalType::TIMESTAMP;
     case TypeKind::Time: return d::LogicalType::TIME;
+    case TypeKind::TinyInt: return d::LogicalType::TINYINT;
+    case TypeKind::UTinyInt: return d::LogicalType::UTINYINT;
+    case TypeKind::USmallInt: return d::LogicalType::USMALLINT;
+    case TypeKind::UInteger: return d::LogicalType::UINTEGER;
+    case TypeKind::UBigInt: return d::LogicalType::UBIGINT;
     case TypeKind::TimestampTz: return d::LogicalType::TIMESTAMP_TZ;
     case TypeKind::Decimal: return d::LogicalType::DECIMAL(t.precision, t.scale);
     }

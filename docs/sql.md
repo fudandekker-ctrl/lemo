@@ -56,3 +56,5 @@ LocalPlan v35支持PG恒假Result的类型化空关系与无来源图，COUNT全
 TIMESTAMP来源映射PG timestamp without time zone（OID1114），固定微秒；保留NULL、BC与正负infinity。支持既有同型比较、分组/Join键、排序和MIN/MAX；不自动接收TIMESTAMP_S/MS/NS；TIMESTAMPTZ是独立类型。前端映射只接受缺省精度或timestamp(6)，其他精度需后续独立契约，见[TIMESTAMP范围](work-items/timestamp-type.md)。
 
 TIME（OID1083）固定微秒，区分00:00:00和24:00:00；TIMESTAMPTZ（OID1184）保留UTC时间点，由PG会话TimeZone决定客户端显示，不保留输入的原始偏移量或命名时区。支持原生键操作和MIN/MAX，外表精度只接受缺省或6；TIMETZ、INTERVAL及时间函数族未开放，见[TIME/TIMESTAMPTZ范围](work-items/temporal-types.md)。
+
+TINYINT/UTINYINT/USMALLINT/UINTEGER/UBIGINT来源保留原生类型；PG外表分别声明SMALLINT/SMALLINT/INTEGER/BIGINT/NUMERIC(20,0)，扫描边界显式CAST后按PG可见的较宽域计算。UBIGINT最大值18446744073709551615精确保留；不把它转为BIGINT或DOUBLE。原生新整数算术函数族尚未开放，不承诺PG表达式具备原始窄/无符号域的溢出行为。[实现边界](work-items/integer-types.md)，[剩余类型](development/sql-capabilities.md#remaining-types)。

@@ -151,6 +151,11 @@ bool run_open_table_cli(int argc, char **argv) {
         for(const auto &field:source.schema)if(field.type.kind==TypeKind::Blob)throw std::invalid_argument("Hudi dispatch of BLOB is not supported yet");
         for(const auto &field:source.schema)if(field.type.kind==TypeKind::Timestamp)throw std::invalid_argument("Hudi dispatch of TIMESTAMP is not supported yet");
         for(const auto &field:source.schema)if(field.type.kind==TypeKind::Time)throw std::invalid_argument("Hudi dispatch of TIME is not supported yet");
+        for(const auto &field:source.schema)if(field.type.kind==TypeKind::TinyInt)throw std::invalid_argument("Hudi dispatch of TINYINT is not supported yet");
+        for(const auto &field:source.schema)if(field.type.kind==TypeKind::UTinyInt)throw std::invalid_argument("Hudi dispatch of UTINYINT is not supported yet");
+        for(const auto &field:source.schema)if(field.type.kind==TypeKind::USmallInt)throw std::invalid_argument("Hudi dispatch of USMALLINT is not supported yet");
+        for(const auto &field:source.schema)if(field.type.kind==TypeKind::UInteger)throw std::invalid_argument("Hudi dispatch of UINTEGER is not supported yet");
+        for(const auto &field:source.schema)if(field.type.kind==TypeKind::UBigInt)throw std::invalid_argument("Hudi dispatch of UBIGINT is not supported yet");
         for(const auto &field:source.schema)if(field.type.kind==TypeKind::TimestampTz)throw std::invalid_argument("Hudi dispatch of TIMESTAMP WITH TIME ZONE is not supported yet");
         for(const auto &field:source.schema)if(field.type.kind==TypeKind::Uuid)throw std::invalid_argument("Hudi dispatch of UUID is not supported yet");
         LocalPlanNode scan; scan.schema = source.schema; identity.nodes = {scan}; identity.outputs = {{0,0,true}};

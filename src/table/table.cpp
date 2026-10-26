@@ -24,6 +24,11 @@ DataType parse_type(const std::string &text) {
     if (text == "BLOB") return {TypeKind::Blob};
     if (text == "TIMESTAMP") return {TypeKind::Timestamp};
     if (text == "TIME") return {TypeKind::Time};
+    if (text == "TINYINT") return {TypeKind::TinyInt};
+    if (text == "UTINYINT") return {TypeKind::UTinyInt};
+    if (text == "USMALLINT") return {TypeKind::USmallInt};
+    if (text == "UINTEGER") return {TypeKind::UInteger};
+    if (text == "UBIGINT") return {TypeKind::UBigInt};
     if (text == "TIMESTAMP WITH TIME ZONE") return {TypeKind::TimestampTz};
     if (text == "FLOAT" || text == "REAL") return {TypeKind::Float};
     if (text == "DOUBLE") return {TypeKind::Double};

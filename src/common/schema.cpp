@@ -8,6 +8,15 @@ bool operator==(const DataType &a, const DataType &b) {
     return std::tie(a.kind, a.precision, a.scale) == std::tie(b.kind, b.precision, b.scale);
 }
 bool operator!=(const DataType &a, const DataType &b) { return !(a == b); }
+DataType widened_integer_type(DataType type) {
+    switch(type.kind) {
+    case TypeKind::TinyInt: case TypeKind::UTinyInt: return {TypeKind::SmallInt};
+    case TypeKind::USmallInt: return {TypeKind::Integer};
+    case TypeKind::UInteger: return {TypeKind::BigInt};
+    case TypeKind::UBigInt: return {TypeKind::Decimal,20,0};
+    default: return type;
+    }
+}
 std::string type_sql(const DataType &type) {
     if (type.kind == TypeKind::Decimal) {
         if (type.precision == 0 || type.precision > 38 || type.scale > type.precision)
@@ -23,6 +32,11 @@ std::string type_sql(const DataType &type) {
     case TypeKind::Timestamp: return "TIMESTAMP";
     case TypeKind::Time: return "TIME";
     case TypeKind::TimestampTz: return "TIMESTAMP WITH TIME ZONE";
+    case TypeKind::TinyInt: return "TINYINT";
+    case TypeKind::UTinyInt: return "UTINYINT";
+    case TypeKind::USmallInt: return "USMALLINT";
+    case TypeKind::UInteger: return "UINTEGER";
+    case TypeKind::UBigInt: return "UBIGINT";
     case TypeKind::Integer: return "INTEGER";
     case TypeKind::SmallInt: return "SMALLINT";
     case TypeKind::Double: return "DOUBLE";
