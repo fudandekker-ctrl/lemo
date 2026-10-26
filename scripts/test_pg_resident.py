@@ -699,7 +699,7 @@ def main():
             query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.lag(anyelement) FROM PUBLIC; SET ROLE cspark_reader')
             failed('EXECUTE lag_acl','42501');query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.lag(anyelement) TO PUBLIC; DEALLOCATE lag_acl; DROP OWNED BY cspark_reader; DROP ROLE cspark_reader')
             bound=query('SELECT pg_catalog.cspark_compile('+literal(peer_sql)+')')[0][0];(root/'lag-lead.bound').write_text(bound)
-            assert 'CSPARK_LOCAL_PLAN 40' in bound,bound
+            assert 'CSPARK_LOCAL_PLAN 45' in bound,bound
             (root/'lag-lead-acceptance.json').write_text(json.dumps({'checks':evidence,'same_spec_peer_order':True,'describe_checks':schemas,'fallible_argument_fences':True,'function_acl_cached_revoke':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},ensure_ascii=False,indent=2)+'\n')
             print('PASS resident LAG/LEAD: '+str(len(evidence))+' SQL comparisons, types, NULLs, dynamic offsets/defaults, shared peers, parameters, Describe and ACL',flush=True)
             return
