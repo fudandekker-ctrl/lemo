@@ -49,6 +49,21 @@ int main(){
                 Handle rejected(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(!rejected,"malformed VALUES descriptor admitted");
             }
         }
+        for(bool empty:{false,true}){
+            CsparkPgExpr value{CSPARK_PG_INTEGER,5,0,0,0,"1",nullptr},missing{CSPARK_PG_NULL,5,0,0,0,nullptr,nullptr};
+            const CsparkPgExpr *cells[]={&missing,&value,&value};CsparkPgOutput field{"value",&missing};
+            CsparkPgOperator ops[4]{};ops[0].id=1;ops[0].kind=CSPARK_PG_OP_VALUES;ops[0].outputs=1;ops[0].target=&field;ops[0].value_rows=3;ops[0].values=cells;
+            ops[1].id=2;ops[1].kind=CSPARK_PG_OP_EMPTY;
+            uint32_t producer[]={2},consumer[]={1};if(!empty){ops[1].kind=CSPARK_PG_OP_PROJECT;ops[1].children=1;ops[1].child_ids=consumer;}ops[2].id=3;ops[2].kind=CSPARK_PG_OP_EXISTS_SUBQUERY;ops[2].children=1;ops[2].child_ids=producer;ops[2].exec_param=17;
+            CsparkPgExpr parameter{CSPARK_PG_EXEC_PARAM,2,0,17,0,nullptr,nullptr};CsparkPgOutput result{"present",&parameter};
+            ops[3].id=4;ops[3].kind=CSPARK_PG_OP_PROJECT;ops[3].children=1;ops[3].child_ids=consumer;ops[3].outputs=1;ops[3].target=&result;
+            CsparkPgGraph graph{0,4,4,nullptr,nullptr,ops};Handle owned(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(bool(owned),error.message);
+            CsparkPgField description{};check(cspark_pg_field(owned.get(),0,&description) && description.type==2 && !description.nullable,"EXISTS result must be BOOLEAN NOT NULL");
+            const auto decoded=decode_bound_plan(cspark_pg_plan_wire(owned.get()));bool limited=false,counted=false;
+            for(const auto &node:decoded.graph->operators.nodes){limited|=node.kind==LocalNodeKind::Limit && node.limit==1;counted|=node.kind==LocalNodeKind::Aggregate;}
+            check(limited && counted,"EXISTS lost existing limit/count lowering");
+            ops[2].children=0;Handle rejected(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(!rejected,"invalid EXISTS producer accepted");
+        }
         const CsparkPgExpr *sum_args[]={&amount};CsparkPgExpr sum{CSPARK_PG_AGGREGATE,1,0,0,1,"sum",sum_args};
         CsparkPgExpr count{CSPARK_PG_AGGREGATE,0,0,0,0,"count_star",nullptr};
         CsparkPgExpr literal{CSPARK_PG_INTEGER,5,0,0,0,"2",nullptr};const CsparkPgExpr *compare_args[]={&count,&literal};

@@ -18,7 +18,7 @@
 - NTILE：固定PG `windowfuncs.c::window_ntile`在分区首次非NULL桶数处初始化，初始化后忽略后续桶数；前缀NULL行返回NULL但分区总行数仍完整。任意动态参数不能直接套DuckDB逐行桶数语义。
 - LAG/LEAD可失败参数由v50、FIRST/LAST/NTH由v51补按需求值；NTH非正索引当前经既有远端错误返回，不宣称PG 22016映射已实现。这些是继续实现/评估的实际缺口，不作为总目标完成理由。
 
-- E2实际SQL检查暴露后续缺口：不相关EXISTS InitPlan仍仅有EXPR准入；`VALUES ((SELECT MAX(id) FROM business.items)),(NULL)`的单元格PARAM_EXEC未绑定到零输入叶；LATERAL仍沿原门禁；DATE→TIMESTAMP共同类型所需的函数转换未开放。这些为F/G的具体复现，不缩小总目标，也不以PG本地执行代替。
+- F2已接不相关EXISTS InitPlan；CASE/COALESCE条件位置的可失败子图暴露参数提前连接问题，现明确拒绝，后续补按需求值域。`VALUES ((SELECT MAX(id) FROM business.items)),(NULL)`的单元格PARAM_EXEC尚未绑定到零输入叶；LATERAL沿原门禁；DATE→TIMESTAMP共同类型所需的转换未开放。这些为F/G具体复现，不缩小总目标，也不以PG本地执行代替。
 
 - G1恢复PG初次绑定消去的显式SMALLINT/INTEGER/BIGINT CAST，覆盖除法、派生列、CASE和聚合输出，保留自有数值转换规则。根查询GROUP BY恢复原始分组表达式；分组域与SELECT/HAVING不一致时报42803。嵌套查询发生重定型且有歧义CAST分组、以及需重建的GROUPING SETS/含子查询分组仍明确拒绝，后续补scope内原始分组保存；不能以错误分组扩大支持。原始窗口失败SQL保持不变并纳入专项。
 
@@ -31,7 +31,7 @@
 | C | RANGE 偏移/GROUPS/EXCLUDE | v48已补GROUPS/EXCLUDE；RANGE偏移及取值窗口组合待实现：公共帧契约、排序方向/边界/类型、空帧、排名/取值/聚合组合 |
 | D | LAG/LEAD及帧取值参数按需求值 | v50已补LAG/LEAD、v51补帧取值；覆盖未访问错误、当前行动态索引、NULL/空帧与跨chunk，后续组合审计仍继续 |
 | E | VALUES/常量关系 | v52自有叶和PG ValuesScan/常量Result、独立路由已接；已验独立/派生/JOIN/CTE/集合/窗口、NULL/精度/参数和保存图恢复。多行单元格内部子查询参数、LATERAL及日期混合转换仍与F/G继续补齐 |
-| F | 子查询/CTE | 已补v47不相关单列比较ANY/ALL；其余待系统测试：标量/EXISTS/IN/ANY/ALL、关联、多层、非递归共享和内联；修复具体复现 |
+| F | 子查询/CTE | 已补v47不相关单列比较ANY/ALL与EXISTS InitPlan；条件可失败子图需求域、VALUES参数及其余形状继续系统测试：标量/EXISTS/IN/ANY/ALL、关联、多层、非递归共享和内联；修复具体复现 |
 | G | 关系组合与类型贯通 | G1已补显式整数CAST及根查询分组域恢复；嵌套分组CAST仍需scope内保存。继续系统测试：JOIN/聚合/HAVING/DISTINCT/集合/Sort/Limit；19种既有类型、NULL/精度/日期条件表达式 |
 | H | 递归 CTE/SRF/UDF | 待固定源码评估；可闭环则实施，架构冲突需给出现有调用链、证据和最小方案 |
 

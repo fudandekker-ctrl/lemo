@@ -105,3 +105,13 @@ PG ValuesScan接v52叶，完整列定型后更新RTE和Var，保留Describe的�
 受影响`pg_resident_integer_types/pg_cast_boundary/pg_lazy_offset/pg_window_values/pg_gateway/pg_adapter`6/6（190.71秒），见`batch-e2-related.log`；最终新增角色夹具补齐后`pg_literal_values/pg_gateway`2/2（50.77秒），见`batch-e2-final-accepted.log`；最新构建的adapter也在`batch-e2-final.log`通过，未重复不变重型检查。构建、模块边界、Python语法、变更链接与diff检查通过；没有运行全仓回归。
 
 未完成项保留原SQL及0A000原因在pending_queries：不相关EXISTS InitPlan、多行VALUES单元格PARAM_EXEC、LATERAL、DATE→TIMESTAMP混合转换。标量MAX和IN的独立组合已经通过；不能用它们代替未接的EXISTS。F/G继续补这些实际缺口，另继续NTILE、RANGE偏移和扩展评估。本批不是总目标结束，也不宣称所有VALUES表达式或PG SQL兼容完成。
+
+## F2：不相关EXISTS InitPlan与无输出列的基数
+
+新增内部EXISTS描述，PG EXPR InitPlan仍走原标量基数节点；EXISTS按完整子关系→已有Limit(1)→COUNT(*)→BOOLEAN NOT NULL投影绑定PARAM_EXEC，输入可多列、可含NULL与重复，不以列值是否NULL或标量首值判断存在。不新增公开wire或执行系统，最高仍v52。PG删除所有目标时，零行Empty追加私有类型字段，全局/分组集聚合没有输出状态时用私有COUNT保存真实基数。原分组/HAVING、集合、窗口和LIMIT/OFFSET位置保持；逻辑cap不宣称跨Stage只读取一行。
+
+初轮发现夹具的纯NULL集合分支先被PG定型TEXT，以及CASE默认输出名导致ORDER BY歧义，分别修正参考输入类型和使用位置排序。真实语义探针`CASE WHEN id>=0 THEN true ELSE EXISTS(... WHERE MOD(b.id,0)=0)`暴露参数先连接、未选中分支仍报错，失败日志`batch-f2-exists-deferred-probe.log`保留。当前对CASE/COALESCE条件位置的可失败EXISTS子图明确0A000，覆盖谓词/投影/聚合/窗口及标量基数等潜在错误；不把提前运行后报错算作正确支持。完整需求域仍必须继续补齐，不将该保护作为最终目标完成。此保护不放松原函数权限或白名单。
+
+聚焦`pg_exists_subquery/pg_literal_values/pg_adapter`3/3（86.37秒），见`runs/sql-foundations/batch-f2-exists-accepted.log`。EXISTS专项37条结果查询及准备参数（46.19秒），覆盖空/NULL/多列/重复、丢弃的错误目标表达式、COUNT/MAX空输入、无状态全局分组、重复空分组集、HAVING、窗口、LIMIT/OFFSET、集合、无外层FROM、嵌套与默认/物化CTE。内部ABI检查BOOLEAN NOT NULL、已有limit/count表示、零目标Empty和非法元数；最初ABI夹具的未使用Empty被公共验证正确拒绝，改为真实别名节点后通过，没有绕过验证。VALUES专项原EXISTS组合转为正例，33条（39.74秒），其余原pending仍保留。
+
+实际PG生成的零来源共享CTE/EXISTS计划保存后停PG，选中复用、Worker重启lineage重算、原预算三种恢复均通过，DAG不变、一个来源任务。制品：`runs/pg-resident-1k91zx_x/exists-acceptance.json`、`exists.bound`与`exists-pg-recovery-*`；CASE复现在pending_queries。相关ANY/ALL专项1/1（104.05秒，`batch-f2-quantified.log`），原scalar-subquery专项通过（`batch-f2-scalar.log`），原多行错误契约不变。构建、Python语法、模块边界、本地链接与diff检查通过；未跑全仓，仍仅macOS单机多进程证据。

@@ -1628,8 +1628,13 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
     children=palloc0(sizeof(uint32)*2);op.child_ids=children;
     {ListCell *cell;foreach(cell,plan->initPlan){SubPlan *sub=lfirst(cell);CsparkPgOperator scalar;uint32 *input;
         if(sub->subLinkType==CTE_SUBLINK){if(sub->parParam || sub->args || sub->plan_id<1 || sub->plan_id>list_length(build->planned->subplans))cspark_pg_unsupported("parameterized CTE producer unsupported");continue;}
-        if(sub->subLinkType!=EXPR_SUBLINK || sub->parParam || sub->args || list_length(sub->setParam)!=1 || sub->plan_id<1 || sub->plan_id>list_length(build->planned->subplans))cspark_pg_unsupported("unsupported InitPlan parameter contract");
+        if((sub->subLinkType!=EXPR_SUBLINK && sub->subLinkType!=EXISTS_SUBLINK) || sub->parParam || sub->args || list_length(sub->setParam)!=1 || sub->plan_id<1 || sub->plan_id>list_length(build->planned->subplans))cspark_pg_unsupported("unsupported InitPlan parameter contract");
         memset(&scalar,0,sizeof(scalar));scalar.kind=CSPARK_PG_OP_SCALAR_SUBQUERY;scalar.exec_param=linitial_int(sub->setParam);
+        if(sub->subLinkType==EXISTS_SUBLINK){
+            scalar.kind=CSPARK_PG_OP_EXISTS_SUBQUERY;scalar.children=1;input=palloc(sizeof(uint32));
+            input[0]=graph_plan(list_nth(build->planned->subplans,sub->plan_id-1),build,depth+1).id;scalar.child_ids=input;
+            graph_append(build,&scalar);continue;
+        }
         {Plan *subplan=list_nth(build->planned->subplans,sub->plan_id-1);CsparkPgOperator visible;CsparkPgOutput *target;ListCell *cell;
             memset(&visible,0,sizeof(visible));visible.kind=CSPARK_PG_OP_PROJECT;visible.children=1;input=palloc(sizeof(uint32));input[0]=graph_plan(subplan,build,depth+1).id;visible.child_ids=input;
             target=palloc0(sizeof(*target));visible.target=target;

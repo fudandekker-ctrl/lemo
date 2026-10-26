@@ -63,6 +63,8 @@ FIRST_VALUE/LAST_VALUE/NTH_VALUE已沿LocalPlan v49接入当前整分区、ROWS�
 
 共享CTE的当前契约与验证见[标准设计](design/README.md#cte-materialized-sql)。MATERIALIZED是PG前端的显式保留控制，不表示Spark采用相同SQL语法；C++ master保留全局规划/调度/AQE职责。共享根保留完整求值域，未引用定义不执行；一般STABLE/volatile/递归/修改仍拒绝，不能通过该语法运行任意UDF。默认CTE继续安全内联；原始99仍有空关系计划和超时缺口，不通过改写原SQL放宽验收。
 
+不相关EXISTS/NOT EXISTS的InitPlan已转换为自有存在性关系，按行判断，NULL值不等于空集，结果BOOLEAN NOT NULL；多列输入、全局聚合与原LIMIT/OFFSET保持。条件CASE/COALESCE内的可失败EXISTS仍明确拒绝，需补参数需求域，见[契约](design/README.md#exists-initplan)与[持续清单](development/sql-foundations.md)。
+
 LocalPlan v35支持PG恒假Result的类型化空关系与无来源图，COUNT全局空初值、普通分组/ROLLUP、集合/外连接/标量及权限界限见[空关系契约](design/README.md#empty-relation-v35)；非空literal/VALUES沿[v52](design/README.md#literal-relation-v52)接入，保留完整列定型、NULL/重复与既有表达式门禁；内部子查询参数、LATERAL和未开放日期转换等限制见[缺口清单](development/sql-foundations.md)。
 
 TIMESTAMP来源映射PG timestamp without time zone（OID1114），固定微秒；保留NULL、BC与正负infinity。支持既有同型比较、分组/Join键、排序和MIN/MAX；不自动接收TIMESTAMP_S/MS/NS；TIMESTAMPTZ是独立类型。前端映射只接受缺省精度或timestamp(6)，其他精度需后续独立契约，见[TIMESTAMP范围](work-items/timestamp-type.md)。

@@ -41,7 +41,7 @@ class GraphAdapter {
     const CsparkPgGraph &input_;
     BoundPlan plan_;
     std::map<uint32_t,View> views_,params_;
-    std::set<uint32_t> used_params_;
+    std::set<uint32_t> used_params_,fallible_exists_;
     std::map<uint32_t,std::pair<View,const CsparkPgExpr *>> marks_;
     uint32_t next_=1,entries_=0;
     bool inferring_=false,mark_predicate_=false;
@@ -379,8 +379,37 @@ class GraphAdapter {
         if(op.post_predicate)result=filter(result,op.post_predicate);
         return project(op,{result});
     }
+    bool fallible_subgraph(uint32_t root,std::set<uint32_t> &seen){
+        if(!seen.insert(root).second)return false;
+        const auto found=std::find_if(graph().nodes.begin(),graph().nodes.end(),[&](const auto &n){return n.id==root;});require(found!=graph().nodes.end(),"EXISTS input root");
+        const auto &node=*found;
+        if(node.kind==LocalNodeKind::ScalarSubquery)return true;
+        if(node.predicate && expression_requires_acceptance(*node.predicate))return true;
+        for(const auto &value:node.expressions)if(expression_requires_acceptance(value))return true;
+        for(const auto &key:node.sort_keys)if(expression_requires_acceptance(key.expression))return true;
+        for(const auto &aggregate:node.aggregates){
+            if(aggregate.kind!=LocalAggregateKind::Count && aggregate.kind!=LocalAggregateKind::CountStar && aggregate.kind!=LocalAggregateKind::Min && aggregate.kind!=LocalAggregateKind::Max)return true;
+            if(aggregate.argument && expression_requires_acceptance(*aggregate.argument))return true;
+            for(const auto &arg:aggregate.arguments)if(expression_requires_acceptance(arg))return true;
+        }
+        for(const auto &w:node.window_offsets)for(const auto &arg:{w.value,w.offset,w.default_value})if(expression_requires_acceptance(arg))return true;
+        for(const auto &w:node.window_values){
+            if(expression_requires_acceptance(w.value))return true;
+            if(w.index && ((*w.index)->kind!=ExpressionKind::Integer || (*w.index)->integer<=0))return true;
+        }
+        for(auto child:node.children)if(fallible_subgraph(child,seen))return true;
+        return false;
+    }
     View attach_params(View child,const CsparkPgOperator &op,uint32_t ordinal=0) {
         std::map<uint32_t,const CsparkPgExpr *> needed;
+        std::function<void(const CsparkPgExpr *,bool)> demand=[&](const CsparkPgExpr *e,bool conditional){
+            if(!e)return;
+            if(e->kind==CSPARK_PG_EXEC_PARAM && conditional && fallible_exists_.count(e->slot))
+                throw std::invalid_argument("conditional fallible EXISTS requires demand-sensitive subquery execution");
+            for(uint32_t i=0;i<e->children;++i)demand(e->args[i],conditional || ((e->kind==CSPARK_PG_CASE || e->kind==CSPARK_PG_COALESCE) && i>0));
+        };
+        for(uint32_t i=0;i<op.outputs;++i)demand(op.target[i].expression,false);demand(op.predicate,false);demand(op.post_predicate,false);
+        for(uint32_t i=0;i<op.groups;++i)demand(op.group[i],false);for(uint32_t i=0;i<op.orders;++i)demand(op.order[i].expression,false);
         std::function<void(const CsparkPgExpr *)> collect=[&](const CsparkPgExpr *e){if(!e)return;
             if(e->kind==CSPARK_PG_EXEC_PARAM){needed.emplace(e->slot,e);return;}
             for(uint32_t i=0;i<e->children;++i)collect(e->args[i]);};
@@ -516,6 +545,9 @@ class GraphAdapter {
             while(in>>index){uint32_t key=0;for(;key<op.groups;++key)if(op.group[key]->slot==index)break;require(key<op.groups,"GROUPING index");keys.push_back(key);}require(!keys.empty(),"GROUPING arguments missing");
             n.grouping_functions.push_back(std::move(keys));auto id=uint32_t(n.schema.size()+1);n.schema.push_back({id,"__grouping"+std::to_string(id),{},false});fields.emplace(key,id);
         }
+        // EXISTS can retain a global aggregate after PG removes every output.
+        // Keep its one-row/empty-group cardinality using a private COUNT state.
+        if(n.schema.empty())state(LocalAggregateKind::CountStar,nullptr,std::nullopt);
         auto result=append(std::move(n),std::move(fields));
         if(!averages.empty()){
             LocalPlanNode derived;derived.kind=LocalNodeKind::Project;derived.children={result.node};derived.schema=result.schema;
@@ -545,7 +577,7 @@ public:
         return expression(e,sources)->type;
     }
     BoundPlan build() {
-        for(uint32_t i=0;i<input_.nodes;++i){const auto &op=input_.operators[i];require(!views_.count(op.id) && op.kind<=CSPARK_PG_OP_VALUES && op.children<=128 && (!op.children || op.child_ids),"operator identity/arity");
+        for(uint32_t i=0;i<input_.nodes;++i){const auto &op=input_.operators[i];require(!views_.count(op.id) && op.kind<=CSPARK_PG_OP_EXISTS_SUBQUERY && op.children<=128 && (!op.children || op.child_ids),"operator identity/arity");
             if(op.kind==CSPARK_PG_OP_VALUES){
                 require(!op.children && op.outputs && op.outputs<=10000 && op.target && op.value_rows && uint64_t(op.value_rows)*op.outputs<=10000 && op.values && !op.predicate && !op.post_predicate && !op.source && !op.groups && !op.orders,"VALUES descriptor");
                 graph().version=std::max<uint32_t>(graph().version,52);LocalPlanNode node;node.kind=LocalNodeKind::Values;
@@ -561,7 +593,7 @@ public:
                 views_.emplace(op.id,append(std::move(node),{}));continue;
             }
             if(op.kind==CSPARK_PG_OP_EMPTY){
-                require(!op.children && op.outputs && op.outputs<=10000 && op.target && !op.predicate && !op.post_predicate && !op.source && !op.groups && !op.orders,"empty relation descriptor");
+                require(!op.children && op.outputs<=10000 && (!op.outputs || op.target) && !op.predicate && !op.post_predicate && !op.source && !op.groups && !op.orders,"empty relation descriptor");
                 graph().version=std::max<uint32_t>(graph().version,35);LocalPlanNode node;node.kind=LocalNodeKind::Empty;
                 std::map<std::string,uint32_t> fields;
                 for(uint32_t j=0;j<op.outputs;++j) {
@@ -569,7 +601,19 @@ public:
                     const auto id=j+1;node.schema.push_back({id,"__n"+std::to_string(next_)+"_f"+std::to_string(id),type,true});
                     fields.emplace(signature(op.target[j].expression),id);
                 }
+                if(node.schema.empty())node.schema.push_back({1,"__empty_row",{},true});
                 views_.emplace(op.id,append(std::move(node),std::move(fields)));continue;
+            }
+            if(op.kind==CSPARK_PG_OP_EXISTS_SUBQUERY){
+                require(op.children==1 && views_.count(op.child_ids[0]) && !op.outputs && !op.predicate && !op.source && !op.groups && !op.orders && !params_.count(op.exec_param),"EXISTS producer descriptor");
+                graph().version=std::max<uint32_t>(graph().version,13);const auto child=views_.at(op.child_ids[0]);
+                std::set<uint32_t> checked;if(fallible_subgraph(child.node,checked))fallible_exists_.insert(op.exec_param);
+                LocalPlanNode cap;cap.kind=LocalNodeKind::Limit;cap.children={child.node};cap.schema=child.schema;cap.limit=1;
+                auto limited=append(std::move(cap),{});
+                LocalPlanNode count;count.kind=LocalNodeKind::Aggregate;count.children={limited.node};count.schema={{1,"__exists_count",{},false}};count.aggregates={{LocalAggregateKind::CountStar,{}}};
+                auto counted=append(std::move(count),{});LocalPlanNode result;result.kind=LocalNodeKind::Project;result.children={counted.node};
+                auto present=comparison_expression(">",column(counted,1,0),integer_expression(0));result.expressions={present};result.schema={{1,"__exists",{TypeKind::Boolean},false}};
+                auto value=append(std::move(result),{});params_.emplace(op.exec_param,value);views_.emplace(op.id,value);continue;
             }
             if(op.kind==CSPARK_PG_OP_SHARED_ROOT){
                 require(op.children==1 && views_.count(op.child_ids[0]) && !op.outputs && !op.predicate && !op.post_predicate && !op.source && !op.groups && !op.orders && !op.exec_param && !op.final_output && !op.has_limit,"shared root descriptor");

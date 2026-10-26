@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -615,6 +615,67 @@ def main():
             (root/'uuid-acceptance.json').write_text(json.dumps({'queries':evidence,'binary_parameters':values,'oid':2950,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS UUID source/literals/NULL/comparison/group/Join/sort, native binary parameters/results and Describe',flush=True)
             return
+        if args.case=='exists-subquery':
+            evidence=[]
+            cases=[
+                ('SELECT 1 FROM business.items',True),
+                ('SELECT NULL FROM business.items WHERE id=0',True),
+                ('SELECT id,label FROM business.items WHERE id=0',True),
+                ('SELECT 1 FROM business.items WHERE id<0',False),
+                ('SELECT MOD(id,0) FROM business.items',True),
+                ('SELECT CAST(100.0/(id-id) AS INTEGER) FROM business.items',True),
+                ('SELECT 1 WHERE false',False),('SELECT 1 WHERE true',True),('SELECT 1 WHERE NULL',False),
+                ('SELECT COUNT(*) FROM business.items WHERE false',True),
+                ('SELECT MAX(id) FROM business.items WHERE false',True),
+                ('SELECT COUNT(*) FROM business.items HAVING COUNT(*)<0',False),
+                ('SELECT 1 FROM business.items GROUP BY id HAVING id<0',False),
+                ('SELECT 1 FROM business.items GROUP BY ()',True),
+                ('SELECT 1 FROM business.items WHERE false GROUP BY ()',True),
+                ('SELECT 1 FROM business.items WHERE false GROUP BY GROUPING SETS((),())',True),
+                ('SELECT 1 FROM business.items LIMIT 0',False),
+                ('SELECT 1 FROM business.items LIMIT 1 OFFSET 23',False),
+                ('SELECT 1 FROM business.items LIMIT 1 OFFSET 22',True),
+                ('VALUES (NULL,NULL),(NULL,NULL)',True),
+                ('SELECT * FROM (VALUES (1),(2)) t(v) WHERE false',False),
+                ('(VALUES (1),(NULL)) INTERSECT (VALUES (NULL::INTEGER))',True),
+                ('(VALUES (1)) EXCEPT (VALUES (1))',False),
+                ('SELECT DISTINCT id FROM business.items WHERE false',False),
+                ('SELECT ROW_NUMBER() OVER(ORDER BY id) FROM business.items WHERE false',False),
+                ('SELECT SUM(amount) OVER() FROM business.items WHERE id=0',True),
+                ('SELECT 1 FROM business.items WHERE EXISTS(SELECT 1 FROM business.items WHERE id=2)',True),
+                ('SELECT 1 FROM business.items WHERE NOT EXISTS(SELECT 1 FROM business.items WHERE id=2)',False),
+            ]
+            for subquery,present in cases:
+                sql='SELECT EXISTS('+subquery+'),NOT EXISTS('+subquery+') FROM business.items WHERE id=0'
+                rows,errors,_,_=client.query(sql);assert not errors and rows==[['t' if present else 'f','f' if present else 't']],(sql,rows,errors)
+                evidence.append({'sql':sql,'expected':present})
+            deferred='SELECT CASE WHEN id>=0 THEN true ELSE EXISTS(SELECT 1 FROM business.items b WHERE MOD(b.id,0)=0) END FROM business.items ORDER BY id'
+            rows,errors,_,_=client.query(deferred);assert errors and errors[0]['C']=='0A000' and 'demand-sensitive' in errors[0]['M'],(deferred,rows,errors)
+            pending=[{'sql':deferred,'reason':errors[0]['M']}]
+            for sql,wanted in [
+                ('SELECT EXISTS(SELECT 1 FROM business.items WHERE id=0)',[['t']]),
+                ('SELECT NOT EXISTS(SELECT 1 FROM business.items WHERE id<0)',[['t']]),
+                ('SELECT EXISTS(SELECT NULL FROM business.items WHERE id<0)',[['f']]),
+                ('SELECT CASE WHEN id>=0 THEN true ELSE EXISTS(SELECT 1 FROM business.items b WHERE b.id<0) END FROM business.items ORDER BY id',[['t'] for _ in range(23)]),
+            ]:
+                assert query(sql)==wanted,(sql,wanted);evidence.append({'sql':sql})
+            for materialized in ['', 'MATERIALIZED ', 'NOT MATERIALIZED ']:
+                sql='WITH x AS '+materialized+'(VALUES (1),(2),(NULL)) SELECT id FROM business.items WHERE EXISTS(SELECT 1 FROM x WHERE column1=2) AND NOT EXISTS(SELECT 1 FROM x WHERE column1=3) ORDER BY id LIMIT 3'
+                assert query(sql)==[['0'],['1'],['2']],sql;evidence.append({'sql':sql})
+            sql='SELECT id,CASE WHEN EXISTS(SELECT 1 FROM business.items WHERE id<0) THEN -1 ELSE id END,EXISTS(SELECT 1 FROM business.items WHERE id=0) FROM business.items ORDER BY 1'
+            assert query(sql)==[[str(i),str(i),'t'] for i in range(23)];evidence.append({'sql':sql})
+            query('PREPARE exists_parameters(integer) AS SELECT EXISTS(SELECT 1 FROM business.items WHERE id<$1),NOT EXISTS(SELECT 1 FROM business.items WHERE id<$1) FROM business.items WHERE id=0')
+            for value,present in [('0',False),('1',True),('NULL',False)]:assert query('EXECUTE exists_parameters('+value+')')==[['t' if present else 'f','f' if present else 't']]
+            query('DEALLOCATE exists_parameters')
+            shared_sql='WITH x AS MATERIALIZED (VALUES (1),(1),(2),(NULL)) SELECT EXISTS(SELECT 1 FROM x WHERE column1=2),NOT EXISTS(SELECT 1 FROM x WHERE column1=3) FROM x WHERE column1=1'
+            assert query(shared_sql)==[['t','t'],['t','t']];evidence.append({'sql':shared_sql})
+            saved=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0];bound=root/'exists.bound';bound.write_text(saved)
+            run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
+            from test_bound_recovery import check_bound_recovery
+            recovery=check_bound_recovery(binary,root,bound,file,db,[(True,True)]*2,prefix='exists-pg-recovery',kind='empty')
+            (root/'exists-acceptance.json').write_text(json.dumps({'queries':evidence,'recovery':recovery,'pending_queries':pending,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
+            print('PASS EXISTS/NOT EXISTS '+str(len(evidence))+' queries, NULL/empty/duplicates, hidden targets, groups, limits, CTEs and nested scopes',flush=True)
+            return
         if args.case=='literal-values':
             import datetime
             query("SET DateStyle='ISO, YMD'; SET TimeZone='UTC'");db.execute("SET TimeZone='UTC'")
@@ -676,7 +737,7 @@ def main():
             values_check('(SELECT 4 WHERE false) UNION ALL (SELECT id FROM business.items WHERE id<2) ORDER BY 1')
             values_check('WITH x AS MATERIALIZED (SELECT 7 AS v) SELECT a.v,b.v FROM business.items i JOIN x a ON i.id=0 CROSS JOIN x b')
             pending='WITH x AS (VALUES (1),(2),(NULL)) SELECT (SELECT MAX(column1) FROM x),EXISTS(SELECT 1 FROM x),1 IN(SELECT column1 FROM x) FROM business.items WHERE id=0'
-            rows,errors,_,_=client.query(pending);assert errors and errors[0]['C']=='0A000' and 'InitPlan' in errors[0]['M'],(rows,errors)
+            values_check(pending,'SELECT 2,true,true')
             values_check('WITH x AS (VALUES (1),(2),(NULL)) SELECT (SELECT MAX(column1) FROM x),1 IN(SELECT column1 FROM x) FROM business.items WHERE id=0', 'SELECT 2,true')
             samples=[('smallint','-32768',21),('integer','2147483647',23),('bigint','-9223372036854775808',20),('numeric(38,2)','123456789012345678901234567890123456.78',1700),('text',"'你好'",25),('boolean','true',16),('date',"'2000-01-02'",1082),('timestamp',"'2000-01-02 03:04:05.123'",1114),('time',"'03:04:05.123'",1083),('timestamptz',"'2000-01-02 03:04:05.123+00'",1184),('real','1.25',700),('double precision','-1.5',701),('uuid',"'80000000-0000-0000-0000-000000000001'",2950)]
             typed_sql='VALUES ('+','.join('('+value+')::'+typ for typ,value,_ in samples)+'),('+','.join('NULL::'+typ for typ,_,_ in samples)+') ORDER BY 1 NULLS FIRST'
@@ -714,7 +775,7 @@ def main():
             run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
             from test_bound_recovery import check_bound_recovery
             recovery=check_bound_recovery(binary,root,shared_bound,file,db,[(1,1)]*4+[(2,2)],prefix='values-pg-recovery',kind='empty')
-            (root/'literal-values-acceptance.json').write_text(json.dumps({'queries':evidence,'recovery':recovery,'pending_queries':[{'sql':pending,'reason':'EXISTS InitPlan conversion'}]+limitations,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
+            (root/'literal-values-acceptance.json').write_text(json.dumps({'queries':evidence,'recovery':recovery,'pending_queries':limitations,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
             print('PASS VALUES '+str(len(evidence))+' SQL queries, standalone, derived, JOIN, CTE, sets, windows, NULLs and precision',flush=True)
             return
         if args.case=='cast-boundary':

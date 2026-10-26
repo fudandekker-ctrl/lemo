@@ -44,4 +44,4 @@ FIRST_VALUE/LAST_VALUE/NTH_VALUE已沿LocalPlan v49接入当前整分区、ROWS�
 
 ## 本轮分组集与子查询交接
 
-LocalPlan v12 显式分组集与 GROUPING；v13 单列非关联标量基数节点；v14 有界等值关联全局聚合/EXISTS 等价转换与 Semi Join；v15 非关联单列等号 IN/NOT IN Mark Join。converter 在 PG 缓存描述前逐层定型、权限/白名单检查；Query 辅助等价展开保留空聚合默认值与外连接存在标记，不选择 Join 顺序/分布/成本。PG PlannedStmt/Plan 仍是初始规划交接，纯 C 描述/adapter 输出自有关系语义，master 独立规划 Dataset/RDD/Exchange/Stage/Task，Worker 原生执行。InitPlan.setParam 与 SubPlan.paramIds 只在对应作用域转成自有结果/右列，不能当作任意 PARAM_EXEC 准入。共享/物化 CTE、多层/一般相关 Apply、跨两个消费子节点的 IN 操作数仍未支持；完整契约与验收见标准设计和当前开发状态。
+LocalPlan v12 显式分组集与 GROUPING；v13 单列非关联标量基数节点；v14 有界等值关联全局聚合/EXISTS 等价转换与 Semi Join；v15 非关联单列等号 IN/NOT IN Mark Join。converter 在 PG 缓存描述前逐层定型、权限/白名单检查；Query 辅助等价展开保留空聚合默认值与外连接存在标记，不选择 Join 顺序/分布/成本。PG PlannedStmt/Plan 仍是初始规划交接，纯 C 描述/adapter 输出自有关系语义，master 独立规划 Dataset/RDD/Exchange/Stage/Task，Worker 原生执行。InitPlan.setParam 与 SubPlan.paramIds 只在对应作用域转成自有结果/右列，不能当作任意 PARAM_EXEC 准入。显式MATERIALIZED共享CTE已沿v5接入；不相关EXISTS InitPlan已按存在性关系接入，条件可失败子图仍需需求域；一般相关Apply、跨两个消费子节点的IN操作数等仍待补。完整契约与验收见标准设计和当前开发状态。
