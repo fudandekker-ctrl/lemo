@@ -39,7 +39,7 @@ public:
             if (stopping_ || queue_.size() >= capacity_) return {};
             queue_.emplace_back([work, completed = std::move(completed)] {
                 (*work)(); // The future must become ready before notifying its consumer.
-                if (completed) completed();
+                try { if (completed) completed(); } catch (...) {} // A wake hint cannot change the reply.
             });
         }
         wake_.notify_one();

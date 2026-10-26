@@ -48,6 +48,7 @@ public:
         std::vector<RemoteAttempt> history);
     uint64_t submit_tasks(StageExecutionIdentity execution, std::vector<RemoteTask> requests);
     std::vector<TaskSetEvent> poll();
+    bool has_background_control() const { return managed_; }
     std::vector<SchedulingWorker> take_worker_losses();
     ~TaskSchedulerQuery();
     // Isolated compatibility entry point; FetchFailed requires DAGScheduler.

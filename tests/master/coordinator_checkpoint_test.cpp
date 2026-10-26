@@ -61,13 +61,21 @@ int main(int argc, char **argv) {
             QueryDirectoryLease owner(root, "q", true);
             save_plan(root / "execution.plan", plan, "q");
             reserve_attempt(root / "tasks", request.spec.identity, {"127.0.0.1", 1234}, "worker-v1");
-            save_attempt_request(root / "tasks", request);
+            auto saved_request = save_attempt_request(root / "tasks", request);
             ResultManifest selected{request.spec.identity, request.spec.operation,
                 {{0, fs::path("/objects") / (remote_task_key(request.spec.identity) + "-part-0"), 10, mirror_hash.bytes}}};
             auto wrong = selected; wrong.outputs[0].path = "/objects/foreign";
             rejects([&] { save_attempt_selection(root / "tasks", wrong); });
             rejects([&] { save_attempt_selection(root / "tasks", selected, std::string(64, 'a')); });
-            save_attempt_selection(root / "tasks", selected, {}, {mirror_hash.sha256});
+            rejects([&] { saved_request->select(wrong, {}, {mirror_hash.sha256}); });
+            auto wrong_attempt=selected; ++wrong_attempt.identity.attempt_id;
+            rejects([&] { saved_request->select(wrong_attempt, {}, {mirror_hash.sha256}); });
+            rejects([&] { saved_request->select(selected, {}, {}); });
+            // Caller mutation cannot alter the independently decoded persisted request.
+            auto original_identity=request.spec.identity;request.spec.identity.query_id="caller-mutated";
+            saved_request->select(selected, {}, {mirror_hash.sha256});
+            request.spec.identity=original_identity;
+            rejects([&] { saved_request->select(selected, {}, {mirror_hash.sha256}); });
             rejects([&] { save_attempt_selection(root / "tasks", selected, {}, {mirror_hash.sha256}); });
             auto reserved = request.spec.identity; reserved.attempt_id = 5;
             reserve_attempt(root / "tasks", reserved, {"127.0.0.1", 1234}, "worker-v1");

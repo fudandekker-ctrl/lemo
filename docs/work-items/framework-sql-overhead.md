@@ -55,3 +55,41 @@ inference remains unchanged. pg_adapter passes including batch-vs-independent
 DECIMAL type equality and failed-batch no-partial-output checks. Diagnostic trial
 Q14 query_convert 1.129404s vs preceding trial 1.182892s; Q88 .254046s vs .292457s.
 The SQL samples remain too variable for stable attribution.
+
+## Immutable checkpoint bytes and live request ownership
+
+Checkpoint publication writes its owned payload directly into the existing
+immutable publisher's private inode, eliminating the preliminary .tmp source
+write, reopen/copy and removal. The shared publisher still protects the inode,
+fsyncs it, links without replacement, removes its staging name and fsyncs the
+parent before returning. Payload/version/size/NUL checks and staging recovery
+rules remain. immutable_file covers binary/empty bytes, collision and sync
+observations; existing file-source and adoption tests still pass.
+
+After checking its reservation, save_attempt_request independently decodes the
+encoded request, publishes exactly those bytes, then returns private-construction
+SavedAttemptRequest evidence. The scheduler's exact Attempt owns this object
+through preparation and result selection. It cannot be constructed from an
+unchecked request or borrow a caller's mutable expression. Live selection checks
+the result against that independent request and retains hash/layout/path/identity,
+invalidated-marker and immutable selection publication checks. Standalone
+save_attempt_selection and all recovery replay continue to read/validate files.
+This relies on the pre-existing exclusively owned query namespace/lease; arbitrary
+external mutation of a live query's metadata is outside that ownership contract.
+No file format, publication order, durability requirement or output authority is
+changed. Request decode is moved before publication rather than dropped.
+
+Focused master_control/immutable_file/coordinator_checkpoint: 3/3 pass; request
+proof rejects wrong Attempt/path/hash, caller mutation cannot alter its definition,
+and duplicate publication fails. Raw historical failures remain in logs.
+
+## Completion progress refinement
+
+Terminal status futures also notify after readiness; running/queued replies keep
+the 5ms poll and do not notify into a busy loop. A managed acknowledged submit can
+request status in the same turn. Managed DAG polling already waits for progress,
+so its redundant 10ms post-poll sleep is removed; standalone drivers retain it.
+A first implementation also advanced standalone submit/status together; the
+master_control assertion "new tasks completed before dispatch" failed. Restricted
+the change to managed control, preserving standalone turn boundaries; recheck
+passes. Notification callback failures are best-effort hints, never failed tasks.

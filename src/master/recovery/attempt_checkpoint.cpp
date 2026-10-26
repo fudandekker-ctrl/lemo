@@ -31,14 +31,11 @@ std::string read_file(const std::filesystem::path &path, ControlTimings *timings
 void write_file(const std::filesystem::path &path, const std::string &text, ControlTimings *timings = nullptr) {
     std::optional<ControlTimings::Scope> timer; if (timings) timer.emplace(*timings, ControlTimings::CheckpointWrite);
     require(text.size() <= maximum_bytes && text.find('\0') == std::string::npos, "invalid payload");
-    const auto temporary = std::filesystem::path(path.string() + ".tmp");
-    require(!std::filesystem::exists(path) && !std::filesystem::exists(temporary), "checkpoint already exists");
-    { std::ofstream out(temporary, std::ios::binary); out << text; out.close(); require(bool(out), "write failed"); }
+    require(!std::filesystem::exists(path) && !std::filesystem::exists(path.string()+".tmp"), "checkpoint already exists");
     PublicationTimings publication;
-    publish_local_file(temporary, path, timings ? &publication : nullptr);
+    publish_local_bytes(text, path, timings ? &publication : nullptr);
     if (timings) { timings->observe(ControlTimings::CheckpointFileSync, publication.file_sync_ns);
         timings->observe(ControlTimings::CheckpointDirectorySync, publication.directory_sync_ns); }
-    std::filesystem::remove(temporary);
 }
 std::string quoted(std::istream &in) {
     in >> std::ws; require(in.peek() == '"', "expected quoted field");
@@ -126,12 +123,39 @@ void reserve_attempt(const std::filesystem::path &directory, const TaskIdentity 
     std::filesystem::create_directories(directory);
     write_file(directory / (task_name(identity) + ".reservation"), out.str(), timings);
 }
-void save_attempt_request(const std::filesystem::path &directory, const RemoteTask &request, ControlTimings *timings) {
+std::shared_ptr<const SavedAttemptRequest> save_attempt_request(const std::filesystem::path &directory, const RemoteTask &request, ControlTimings *timings) {
     const auto checkpoint = reservation(directory / (task_name(request.spec.identity) + ".reservation"), request.spec.identity.query_id, timings);
     require(checkpoint.identity == request.spec.identity, "request identity mismatch");
     std::string encoded;
     { std::optional<ControlTimings::Scope> timer; if (timings) timer.emplace(*timings, ControlTimings::CheckpointEncode); encoded = encode_remote_task(request); }
+    // Independent decode breaks all caller expression aliases. It is the exact
+    // request that recovery would read, not a caller-minted validation marker.
+    RemoteTask decoded;
+    { std::optional<ControlTimings::Scope> timer; if (timings) timer.emplace(*timings, ControlTimings::CheckpointDecode); decoded = decode_remote_task(encoded); }
+    auto saved = std::shared_ptr<const SavedAttemptRequest>(new SavedAttemptRequest(directory, std::move(decoded)));
     write_file(directory / (task_name(request.spec.identity) + ".remote"), encoded, timings);
+    return saved;
+}
+namespace {
+void publish_selection(const std::filesystem::path &directory, const RemoteTask &request,
+                       const ResultManifest &result, const std::string &digest,
+                       const std::vector<std::string> &hashes, ControlTimings *timings) {
+    const auto name = task_name(result.identity);
+    validate_selection(request, result, digest);
+    validate_hashes(result, digest, hashes);
+    require(!std::filesystem::exists(directory / (name + ".invalidated")), "attempt already invalidated");
+    std::ostringstream out;
+    out << "CSPARK_SELECTION 2\n" << std::quoted(encode_result_manifest(result)) << '\n' << std::quoted(digest)
+        << '\n' << hashes.size() << '\n';
+    for (const auto &hash : hashes) out << std::quoted(hash) << '\n';
+    write_file(directory / (name + ".selected"), out.str(), timings);
+}
+}
+void SavedAttemptRequest::select(const ResultManifest &result, const std::string &digest,
+                                const std::vector<std::string> &hashes, ControlTimings *timings) const {
+    // The scheduler owns this query namespace under its QueryDirectoryLease.
+    // Invalidations remain durable authority, checked even on the live path.
+    publish_selection(directory_, request_, result, digest, hashes, timings);
 }
 void save_attempt_selection(const std::filesystem::path &directory, const ResultManifest &result, const std::string &digest,
                             const std::vector<std::string> &hashes, ControlTimings *timings) {
@@ -141,14 +165,7 @@ void save_attempt_selection(const std::filesystem::path &directory, const Result
     const auto wire = read_file(directory / (name + ".remote"), timings);
     RemoteTask request;
     { std::optional<ControlTimings::Scope> timer; if (timings) timer.emplace(*timings, ControlTimings::CheckpointDecode); request = decode_remote_task(wire); }
-    validate_selection(request, result, digest);
-    validate_hashes(result, digest, hashes);
-    require(!std::filesystem::exists(directory / (name + ".invalidated")), "attempt already invalidated");
-    std::ostringstream out;
-    out << "CSPARK_SELECTION 2\n" << std::quoted(encode_result_manifest(result)) << '\n' << std::quoted(digest)
-        << '\n' << hashes.size() << '\n';
-    for (const auto &hash : hashes) out << std::quoted(hash) << '\n';
-    write_file(directory / (name + ".selected"), out.str(), timings);
+    publish_selection(directory, request, result, digest, hashes, timings);
 }
 void invalidate_attempt_selection(const std::filesystem::path &directory, const TaskIdentity &identity) {
     const auto name = task_name(identity);

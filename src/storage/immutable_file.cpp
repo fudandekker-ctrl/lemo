@@ -1,6 +1,8 @@
 #include "cspark/storage/immutable_file.hpp"
 #include <array>
 #include <chrono>
+#include <memory>
+#include <algorithm>
 #include <cerrno>
 #include <fcntl.h>
 #include <random>
@@ -35,17 +37,23 @@ void sync_file(int fd) {
     if (result < 0) fail("sync immutable file");
 }
 }
-LocalFileReceipt publish_local_file(const std::filesystem::path &source,
-                                   const std::filesystem::path &destination, PublicationTimings *timings) {
+static LocalFileReceipt publish(const std::filesystem::path &source,
+                               const std::filesystem::path &destination, const std::string_view *payload, PublicationTimings *timings) {
     if (!destination.is_absolute() || destination.lexically_normal() != destination ||
         !destination.has_filename() || destination.string().find('\0') != std::string::npos ||
         source.string().find('\0') != std::string::npos)
         throw std::invalid_argument("immutable destination requires normalized absolute file path");
-    Descriptor input(::open(source.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
-    struct stat initial {};
-    if (::fstat(input.get(), &initial) < 0) fail("stat immutable source");
-    if (!S_ISREG(initial.st_mode) || initial.st_size < 0)
-        throw std::invalid_argument("immutable source must be a regular file");
+    std::unique_ptr<Descriptor> input;
+    uint64_t expected_bytes;
+    if (payload) expected_bytes = payload->size();
+    else {
+        input = std::make_unique<Descriptor>(::open(source.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+        struct stat initial {};
+        if (::fstat(input->get(), &initial) < 0) fail("stat immutable source");
+        if (!S_ISREG(initial.st_mode) || initial.st_size < 0)
+            throw std::invalid_argument("immutable source must be a regular file");
+        expected_bytes = static_cast<uint64_t>(initial.st_size);
+    }
     Descriptor directory(::open(destination.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
     TemporaryName temporary{directory.get(), {}};
     std::random_device random;
@@ -61,11 +69,16 @@ LocalFileReceipt publish_local_file(const std::filesystem::path &source,
     uint64_t bytes = 0;
     while (true) {
         ssize_t count;
-        do { count = ::read(input.get(), buffer.data(), buffer.size()); } while (count < 0 && errno == EINTR);
+        if (payload) {
+            count = static_cast<ssize_t>(std::min<uint64_t>(buffer.size(), expected_bytes-bytes));
+            if (count) std::copy_n(payload->data()+bytes, count, buffer.data());
+        } else {
+            do { count = ::read(input->get(), buffer.data(), buffer.size()); } while (count < 0 && errno == EINTR);
+        }
         if (count < 0) fail("read immutable source");
         if (!count) break;
         bytes += static_cast<uint64_t>(count);
-        if (bytes > static_cast<uint64_t>(initial.st_size))
+        if (bytes > expected_bytes)
             throw std::runtime_error("immutable source changed during copy");
         ssize_t offset = 0;
         while (offset < count) {
@@ -76,7 +89,7 @@ LocalFileReceipt publish_local_file(const std::filesystem::path &source,
             offset += written;
         }
     }
-    if (bytes != static_cast<uint64_t>(initial.st_size))
+    if (bytes != expected_bytes)
         throw std::runtime_error("immutable source changed during copy");
     if (::fchmod(output.get(), 0444) < 0) fail("protect immutable staging file");
     const auto file_begin = std::chrono::steady_clock::now();
@@ -95,6 +108,14 @@ LocalFileReceipt publish_local_file(const std::filesystem::path &source,
     }
     if (timings) timings->directory_sync_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-directory_begin).count();
     return {destination, bytes};
+}
+LocalFileReceipt publish_local_file(const std::filesystem::path &source,
+                                   const std::filesystem::path &destination, PublicationTimings *timings) {
+    return publish(source, destination, nullptr, timings);
+}
+LocalFileReceipt publish_local_bytes(std::string_view bytes,
+                                    const std::filesystem::path &destination, PublicationTimings *timings) {
+    return publish({}, destination, &bytes, timings);
 }
 LocalFileReceipt adopt_local_file(const std::filesystem::path &source,
                                  const std::filesystem::path &destination) {

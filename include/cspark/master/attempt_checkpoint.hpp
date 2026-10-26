@@ -3,6 +3,7 @@
 
 namespace cspark {
 class ControlTimings;
+class SavedAttemptRequest;
 // Reservation alone consumes an attempt ID, including a crash before request preparation.
 struct AttemptCheckpoint {
     TaskIdentity identity;
@@ -19,7 +20,19 @@ bool is_attempt_checkpoint_staging(const std::filesystem::path &path);
 // Trusted, exclusively owned query directories. Both publications are immutable.
 void reserve_attempt(const std::filesystem::path &directory, const TaskIdentity &identity,
                      const Endpoint &worker, const std::string &incarnation, ControlTimings *timings = nullptr);
-void save_attempt_request(const std::filesystem::path &directory, const RemoteTask &request, ControlTimings *timings = nullptr);
+// Mints query-local evidence only after immutable request publication succeeds.
+std::shared_ptr<const SavedAttemptRequest> save_attempt_request(const std::filesystem::path &directory, const RemoteTask &request, ControlTimings *timings = nullptr);
+class SavedAttemptRequest {
+public:
+    void select(const ResultManifest &result, const std::string &publication_sha256,
+                const std::vector<std::string> &output_sha256, ControlTimings *timings = nullptr) const;
+private:
+    friend std::shared_ptr<const SavedAttemptRequest> save_attempt_request(const std::filesystem::path &, const RemoteTask &, ControlTimings *);
+    SavedAttemptRequest(std::filesystem::path directory, RemoteTask request)
+        : directory_(std::move(directory)), request_(std::move(request)) {}
+    const std::filesystem::path directory_;
+    const RemoteTask request_;
+};
 // Records a checked remote result, not a guarantee that its data is still available.
 void save_attempt_selection(const std::filesystem::path &directory, const ResultManifest &result,
                             const std::string &publication_sha256 = {},
