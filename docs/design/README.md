@@ -414,7 +414,7 @@ PG 的 runCondition 是提前终止优化，不是另一个窗口算法。adapte
 <a id="type-computation-contract"></a>
 ### 3.4 类型、计算语义、方言与扩展契约
 
-本节为目标设计。默认基准是固定 DuckDB v1.4.3 的类型及局部计算语义；公共契约是这些实现语义在 Catalog、表达式、计划、协议、规划及恢复之间的稳定表达，与执行实现是一体两面，不另创相冲突的计算规则。DuckDB 支持某项能力不等于 cspark 已经接通。既有行为与迁移差异统一见[类型语义差异](../type-semantics-differences.md#semantic-baseline-migration)，实施顺序见[路线图](../development/roadmap.md#type-semantics-stages)。
+本节为目标设计。默认基准是固定 DuckDB v1.4.3 的类型及局部计算语义；公共契约是这些实现语义在 Catalog、表达式、计划、协议、规划及恢复之间的稳定表达，与执行实现是一体两面，不另创相冲突的计算规则。DuckDB 支持某项能力不等于 cspark 已经接通。既有行为与迁移差异统一见[类型语义差异](../type-semantics-differences.md#semantic-baseline-migration)，实施顺序见[路线图](../development/roadmap.md#type-semantics-stages)。固定版本的类型/绑定、逻辑与物理算子及扩展接口事实见[DuckDB源码梳理](../work-items/duckdb-type-compute-source-review.md)；该记录不是新的总体设计或运行验收。
 
 PG 准确接入采用的语义，保留协议、会话、解析绑定、权限及初始规划职责；C++ master 继续按固定 Spark 对应机制迁移关系优化、分布式规划、Shuffle、聚合合并、调度、AQE 与恢复；Worker/DuckDB 执行固定 Task 输入域内的计算。选择 DuckDB 语义基准不移除 master，不将局部优化器扩成全局分布式规划器。Spark 源码对照用于迁移这些职责及正确性机制；涉及本地类型/计算结果差异时，以本节采用基准及显式兼容例外为准。
 
@@ -455,7 +455,7 @@ PG 准确接入采用的语义，保留协议、会话、解析绑定、权限�
 
 1. 固定DuckDB原生类型、表达式、函数和局部算子已有能力：补公共描述、PG接入、原生绑定及完整验收。
 2. 原生能力可等价组合：用类型化表达式/算子组合，证明NULL、错误、参数求值次数、精度及边界一致；函数API足够时实现原生函数扩展。
-3. 接口确实不足：先提交固定源码/复现、违反的契约和最小影响，才评估DuckDB源码扩展、维护补丁及升级成本；不是假定所有类型/优化器/算子都可通过插件实现。
+3. 除函数外，固定版本还提供table function、OptimizerExtension及LogicalExtensionOperator等入口；按能力选择并证明绑定、输出及pipeline契约，不把它们等同于跨版本稳定ABI。若接口确实不足，先提交固定源码/复现、违反的契约和最小影响，再评估DuckDB源码扩展、维护补丁及升级成本；不是假定所有类型/优化器/算子都可通过插件实现。
 
 局部算子扩展由Worker/DuckDB承担；分布式策略由master沿Dataset/RDD/Exchange实现；前端语法由PG解析/绑定/规范化承担。三者分别评审，不因一个本地函数可运行就新建调度体系，也不把新语法交给Worker重解析业务SQL。
 

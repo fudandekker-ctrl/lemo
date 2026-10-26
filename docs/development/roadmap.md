@@ -19,10 +19,11 @@
 <a id="type-semantics-stages"></a>
 ## 类型、计算语义与扩展的渐进顺序
 
-目标契约见[标准设计](../design/README.md#type-computation-contract)，差异决策见[迁移评估](../type-semantics-differences.md#semantic-baseline-migration)。当前授权只完成文档设计；下列实现阶段未开始，阶段完成不自动授权下一阶段。
+目标契约见[标准设计](../design/README.md#type-computation-contract)，差异决策见[迁移评估](../type-semantics-differences.md#semantic-baseline-migration)。当前只完成文档设计及固定版本源码梳理，未修改实现；各阶段完成不自动授权下一实现阶段。
 
 | 顺序 | 范围与依赖 | 验收条件 |
 |---|---|---|
+| 0：先理解原生机制 | 固定DuckDB类型/参数与向量表示、函数绑定/CAST、逻辑→物理→pipeline及扩展边界；已有[源码梳理](../work-items/duckdb-type-compute-source-review.md)，仅源码证据 | 原生入口和实际cspark接入对应；区分已有类型接入、命名类型/函数扩展与新物理表示，不能以接口存在替代运行验证 |
 | 1：审计现有接入 | 从现有9种类型与函数白名单出发，核对固定DuckDB源码、PG绑定/折叠、公共推导、Catalog/格式/协议及Worker；盘点重复规则 | 每项标明当前行为、采用基准、兼容例外/待决定、源码/复现和影响路径；不能仅列类型名；本阶段不顺带切换结果 |
 | 2：收敛类型和表达式 | 先决定阶段1暴露的兼容行为，沿公共构造/校验统一类型能力、共同类型、CAST、结果/状态和函数属性；PG在必要编译点准确接入 | 常量/列/参数、Simple/Extended、两种Describe及文本/二进制结果一致；NULL/空、精度边界、错误和版本拒绝；新规则不静默重解释旧计划 |
 | 3：分布式键和状态 | 依赖统一类型/表达式；审计Join/GroupBy/Distinct/Sort/Shuffle，固定键域、Hash和聚合状态 | 单Task与多分区、Hash/Broadcast/Gather/AQE、混合类型CAST、NaN/正负零/NULL、空输入及重试恢复；浮点按明确标准，记录与单机逐位一致的边界 |

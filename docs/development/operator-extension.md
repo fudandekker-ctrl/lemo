@@ -37,6 +37,10 @@ Sort/Limit 的 Global 作用域在 Dataset/RDD 和保存的 ExecutionPlan（包�
 
 验收证据及 TPC-DS 原始查询变化见[本轮记录](../work-items/operator-extension.md)。低成本扩展指依赖和状态复用，不代表插件热加载或任意 SQL 已兼容。
 
+## 原生能力选路前置
+
+扩展前先查[固定DuckDB类型与计算机制](../work-items/duckdb-type-compute-source-review.md)：已有LogicalType、函数bind/CAST、table function、OptimizerExtension及LogicalExtensionOperator各有适用范围。类型登记基于已有LogicalType，不能自动增加新PhysicalType；直接构造Bound表达式也不意味着会重新执行完整SQL binder。先确定该能力的原生入口，再沿本页接通公共契约与PG/master/Worker；接口不足才评估源码扩展。语义目标以[标准契约](../design/README.md#type-computation-contract)为准，本文历史增量不自动改变既有兼容行为。
+
 ## 登记普通标量函数
 
 普通函数走 ExpressionKind::Scalar，不为每个函数新增 wire 枚举。在 common 的 ScalarContract 表登记名称、参数个数、语义类别和原生绑定名；scalar_expression 负责公共推导，协议校验、PG converter 推导/实际适配复用它。PG C adapter 只识别受控 pg_catalog 形状、导出纯 C 参数；Worker 通过白名单绑定原生函数。需要语义适配的函数在 Worker 明确处理，例如 SQL SUBSTRING 区间与 LIKE 转义，不依赖同名函数天然等价。新语义类别必须补类型/NULL 契约，禁止任意函数名透传。函数扩展不应改调度、Shuffle 或恢复状态机。

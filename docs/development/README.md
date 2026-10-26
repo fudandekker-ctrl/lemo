@@ -18,7 +18,7 @@
 
 已确定：固定DuckDB 1.4.3作为类型和局部计算默认基准；公共契约稳定表达该实现语义，PG准确接入，C++ master保留Spark方向的分布式规划、Shuffle、状态合并、调度/AQE及恢复。设计见[标准契约](../design/README.md#type-computation-contract)和[前端接入](../design/frontend.md#semantic-admission)，当前差异见[迁移评估](../type-semantics-differences.md#semantic-baseline-migration)，顺序/验收见[路线图](roadmap.md#type-semantics-stages)。
 
-本次仅完成文档设计与源码核对（基线`2b6053b`），没有修改实现、依赖或协议，没有新的引擎验证。既有SUM/ROUND/文本/PG常量折叠等差异尚未迁移；通用类型能力描述、语义版本协商、原生UDF/UDAF仍未实现。后续先审计现有接入和重复规则，再收敛现有类型/表达式及分布式键语义，以一个真实新增能力验证全链路后推进注册/UDF和按需方言。实施前仍需决定兼容例外、首个新增能力、UDF定义权威及浮点可重复要求；本轮文档完成不授权代码实施。
+已完成文档设计及[固定DuckDB源码梳理](../work-items/duckdb-type-compute-source-review.md)（运行源码基线`2b6053b`）：校验1.4.3归档并核对类型表示、binder、算子/pipeline和扩展接口。已明确原生计划接入不等于完整复用原生binder，类型登记也不等于新增物理表示。没有修改实现、依赖或协议，没有新的引擎验证。既有SUM/ROUND/文本/PG常量折叠等差异尚未迁移；通用类型能力描述、语义版本协商、原生UDF/UDAF仍未实现。后续先审计现有接入和重复规则，再收敛现有类型/表达式及分布式键语义，以一个真实新增能力验证全链路后推进注册/UDF和按需方言。实施前仍需决定兼容例外、首个新增能力、UDF定义权威及浮点可重复要求；本轮文档完成不授权代码实施。
 
 ## 1. 当前状态
 
