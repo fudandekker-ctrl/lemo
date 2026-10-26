@@ -28,6 +28,8 @@ def summarize(directory):
                 row['issues'].append('portal_prepare_coverage')
         if 'portal_prepare_ns' in query:
             row['portal_prepare_ns'] = query['portal_prepare_ns']
+        if 'frontend_phases' in query:
+            row['frontend_phases'] = query['frontend_phases']
         counters = {}
         for endpoint, before in query.get('worker_before', {}).items():
             after = query['worker_after'][endpoint]

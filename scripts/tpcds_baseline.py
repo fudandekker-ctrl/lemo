@@ -289,6 +289,8 @@ def main():
                     row['worker_before'] = {ep: json.loads(run([binary, 'worker-stats', ep])) for ep in workers}
                     prepare_before = len(re.findall(r'CSPARK_PORTAL_PREPARE ns=([0-9]+)',
                                                    (frontend / 'postgres.log').read_text(errors='replace')))
+                    phases_before = len(re.findall(r'CSPARK_FRONTEND_PHASE phase=([a-z_]+) ns=([0-9]+)',
+                                                  (frontend / 'postgres.log').read_text(errors='replace')))
                 request_begin = time.monotonic()
                 actual, errors, description, _ = client.query(sql)
                 row['request_seconds'] = time.monotonic() - request_begin
@@ -299,6 +301,13 @@ def main():
                     row['portal_prepare_capture_count'] = len(prepares)
                     if len(prepares) == 1:
                         row['portal_prepare_ns'] = int(prepares[0])
+                    phases = re.findall(r'CSPARK_FRONTEND_PHASE phase=([a-z_]+) ns=([0-9]+)',
+                                        (frontend / 'postgres.log').read_text(errors='replace'))[phases_before:]
+                    row['frontend_phases'] = {}
+                    for name, elapsed in phases:
+                        item = row['frontend_phases'].setdefault(name, {'calls': 0, 'ns': 0})
+                        item['calls'] += 1
+                        item['ns'] += int(elapsed)
                     created = sorted(set(diagnostic_root.iterdir()) - known_diagnostics)
                     row['diagnostic_queries'] = [str(p.relative_to(output)) for p in created]
                     row['coordinator_timing_captured'] = bool(created) and all(

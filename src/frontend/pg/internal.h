@@ -50,6 +50,8 @@ extern int cspark_partition_count, cspark_batch_rows, cspark_batch_bytes;
 void cspark_pg_unsupported(const char *message) pg_attribute_noreturn();
 void cspark_pg_abi_error(const CsparkPgError *error) pg_attribute_noreturn();
 void cspark_pg_wait_interrupt(void);
+uint64 cspark_pg_phase_clock(void);
+void cspark_pg_phase_record(const char *phase,uint64 start);
 bool cspark_pg_mapped(Oid relid);
 const char *cspark_pg_mapped_source(Oid relid);
 bool cspark_pg_business(Query *query);

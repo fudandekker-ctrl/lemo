@@ -538,6 +538,19 @@ an identity Scan/Project plan solely to validate that metadata. The
 [five-query source-validation comparison](work-items/framework-source-validation.md)
 records the reused identical-binary baseline, profiling limits and phase results.
 
+With the diagnostic sink enabled, successful SELECT frontend paths also emit
+`CSPARK_FRONTEND_PHASE phase=NAME ns=N`: `query_convert` covers permission setup,
+query conversion and type inference; `preplan_prepare` covers admitted-source and
+output/order preparation before PG planning; `pg_planner` measures the planner
+hook/standard planner call; `postplan_bindings` covers source binding collection.
+The isolated runner captures new records after its compile precheck and retains
+per-phase call counts and summed nanoseconds in `frontend_phases`; the cycle JSON
+preserves these fields. These intervals belong to request latency, do not cover
+all PG work, and must not be added to enclosing timings. Failed/INSERT paths can
+have incomplete records. The markers carry no SQL or query data and are disabled
+without `CSPARK_AQE_TELEMETRY_DIR`. See the
+[legacy source-binding comparison](work-items/framework-legacy-binding.md).
+
 `CSPARK_PG_RPC_TIMEOUT_MS` optionally selects the frontend's per-RPC timeout
 (1..3600000ms, default unchanged at 500ms). The runner exposes the same explicit
 budget as `--frontend-rpc-timeout-ms`. Keep it identical across comparisons;
