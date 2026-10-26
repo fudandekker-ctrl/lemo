@@ -204,3 +204,17 @@ Worker既有可失败节点检查物化继续生效；未取消任何检查。�
 新增正常形状包含零LIMIT、零LIMIT加OFFSET、排序零LIMIT、升降序/NULL/偏移及派生列；多行标量位于排序尾部仍必须XX000，不被LIMIT 1掩盖。保存排序正数LIMIT共享图与含真实多行标量的零LIMIT共享图，分别停PG跑结果复用、Worker重启lineage重算及原预算恢复；后者预期空袋。Filter后有限LIMIT与可失败RHS继续显式门禁，不将这两个消费者修正扩张为一般需求域完成。
 
 最终聚焦`pg_deferred_scalar/pg_values_subqueries/pg_adapter/bound_plan`4/4（76.33秒），日志`runs/sql-foundations/batch-f4-final-focused.log`；实际新专项22个正常查询、6个多行基数错误、2个明确待办形状与两套各三种停PG恢复，制品`runs/pg-resident-_6uauwv4/deferred-scalar-acceptance.json`。首轮消费者专项1/1（33.97秒）通过后补保存恢复再运行最终集合；首次构建误用不存在的boolean literal helper，已改为公共恒假比较表达式。构建、Python语法、218文件模块边界、变更文档链接及diff检查通过。Worker/protocol表达式契约未变，复用F3 core证据，未重复引擎或全仓回归；仍仅macOS单机多进程。
+
+
+## G3：嵌套查询显式整数CAST分组域
+
+G1只在根查询恢复PG去重前的GROUP BY原始表达式；嵌套查询若`SELECT CAST(id/2 AS INTEGER) GROUP BY id/2`在自有DOUBLE除法下应保留23个分组，即使转换后的输出有重复。adapter现从该Query已绑定RTE调用PG17.4 `expandRTE`取得完整列，再按`parse_relation.c::buildNSItemFromLists`的字段合同建立局部ParseNamespaceItem。保持真实rte/属性索引、类型/typmod/collation、alias、删除列空位置、原参数绑定钩子及权限信息，仍由PG transformExpr绑定原分组表达式，自有normalize转换后复用原根查询分组域/SELECT/HAVING合法性检查。没有重新规划/执行业务SQL、PG core改动、公共版本或Worker变更。
+
+仅对实际重定型且带显式整数CAST歧义的嵌套分组构建局部namespace，普通JOIN分组不扩大门禁。含JOIN的USING/outer nulling字段与外层相关namespace未重建，仍明确0A000；需改变分组集/GroupingFunc引用的形状同样保留，不以删除校验获得支持。不能由本批宣称所有嵌套分组CAST或一般分组组合完成。
+
+新增派生表、MATERIALIZED定义、深层同名alias、读取MATERIALIZED CTE、整数CAST分组/HAVING和NULL/重复输入；无CAST嵌套JOIN仍允许。SELECT无法由真实分组域确定的嵌套反例由原0A000变为正确42803。保存带重复转换输出的共享分组图，停PG后检查复用、Worker重启lineage重算及原预算，结果按独立Python分组与自连接袋比较。原CAST/window/参数/Describe及GROUPING SETS门禁测试保留。
+
+
+首轮原CAST专项因脚本main内部重复`import math`遮蔽已有全局导入而中断；这是测试辅助代码错误，已移除局部重复导入并复验其原FLOAT RANGE消费者。随后`pg_floating_range/pg_cast_boundary/pg_adapter`3/3（76.51秒），日志`runs/sql-foundations/batch-g3-final-focused.log`。新增深层alias、NULL、CTE及三种停PG恢复均在本轮制品内。最后进一步补原ParseState参数钩子传递与三个嵌套GROUP BY准备参数；以最后专项结果为准。
+
+参数钩子最终制品`pg_cast_boundary/pg_adapter`2/2（43.40秒），见`runs/sql-foundations/batch-g3-parameters-final.log`；实际31条CAST结果/OID检查和三种停PG恢复，制品`runs/pg-resident-lbtrf5zg/cast-boundary-acceptance.json`。独立真实resident `--case grouping-sets`通过，涵盖NULL/合成NULL、重复集、空总计、位顺序、HAVING、AVG、窗口和多Worker，见`runs/sql-foundations/batch-g3-grouping-sets.log`及`runs/pg-resident-lo3ycees/`；该形状没有独立CTest具名注册，因此不将未匹配的`pg_grouping_sets`正则当作测试。最终构建、Python语法、218文件模块边界、文档变更链接及diff检查通过。未重复Worker协议core或全仓回归，公共表达式/执行器未变；仍仅macOS单机多进程证据。持续任务剩余JOIN/相关分组CAST、分组集引用及其他SQL缺口继续实施。

@@ -984,50 +984,82 @@ static bool raw_group_integer_cast(Node *node,void *opaque) {
     }
     return raw_expression_tree_walker(node,raw_group_integer_cast,opaque);
 }
-/* Until raw nested GROUP BY expressions have their own PG binding namespace,
- * reject ambiguous deduplicated integer casts rather than change the domain. */
-static void reject_unpreserved_group_casts(QueryScope *scope,List *targets,NormalizeContext *context) {
+/* Detect only casts whose grouping domain may have been deduplicated by PG. */
+static bool group_casts_need_preservation(QueryScope *scope,List *targets,NormalizeContext *context) {
     ListCell *cell,*group_cell,*target_cell;bool changed=false;
-    if((!scope->parent && !scope->query->groupingSets) || !scope->query->groupClause)return;
+    if(!scope->query->groupClause)return false;
     foreach(group_cell,scope->query->groupClause){SortGroupClause *group=lfirst(group_cell);
         foreach(target_cell,targets){TargetEntry *target=lfirst(target_cell);
             if(target->ressortgroupref==group->tleSortGroupRef &&
                !equal(group_comparison_expression((Node *)target->expr,NULL),group_comparison_expression(normalize_numeric((Node *)target->expr,context),NULL)))changed=true;
         }
     }
-    if(!changed)return;
+    if(!changed)return false;
     foreach(cell,context->explicit_casts){ExplicitCastMark *mark=lfirst(cell);
         if(mark->group_expression && raw_select_matches(mark->select,targets) &&
            raw_group_integer_cast(mark->group_expression,context))
-            cspark_pg_unsupported("explicit grouping casts require scope-local expression preservation");
+            return true;
         if(!mark->cast)continue;
         foreach(group_cell,scope->query->groupClause){SortGroupClause *group=lfirst(group_cell);
             foreach(target_cell,targets){TargetEntry *target=lfirst(target_cell);
                 if(target->ressortgroupref==group->tleSortGroupRef && explicit_cast_location((Node *)target->expr)==mark->location){
                     Oid type;int32 typmod;typenameTypeIdAndMod(context->pstate,mark->cast->typeName,&type,&typmod);
                     if(type==INT2OID || type==INT4OID || type==INT8OID)
-                        cspark_pg_unsupported("explicit grouping casts require scope-local expression preservation");
+                        return true;
                 }
             }
         }
     }
+    return false;
+}
+/* Recreate only the local name binding for raw GROUP BY expressions. PG has
+ * already bound/authorized the Query; no SQL is executed or relation replanned.
+ * Match PG17.4 parse_relation.c namespace columns, including dropped slots.
+ * JOIN nulling/USING namespaces and outer references need their own preservation. */
+static ParseState *group_scope_parse_state(QueryScope *scope,NormalizeContext *context) {
+    ParseState *state=make_parsestate(NULL);ListCell *cell;int index=0;
+    state->p_sourcetext=context->pstate->p_sourcetext;
+    state->p_paramref_hook=context->pstate->p_paramref_hook;state->p_coerce_param_hook=context->pstate->p_coerce_param_hook;state->p_ref_hook_state=context->pstate->p_ref_hook_state;
+    state->p_rtable=scope->query->rtable;state->p_rteperminfos=scope->query->rteperminfos;
+    for(int level=1;level<=64;++level)if(contain_vars_of_level((Node *)scope->query,level))cspark_pg_unsupported("correlated grouping casts require preserved outer namespace");
+    foreach(cell,state->p_rtable){RangeTblEntry *r=lfirst(cell);List *names=NIL,*vars=NIL;ListCell *value;ParseNamespaceItem *item;int column=0;++index;
+        if(r->rtekind==RTE_JOIN)cspark_pg_unsupported("nested grouping casts require preserved join namespace");
+        if(!r->inFromCl)continue;
+        expandRTE(r,index,0,-1,true,&names,&vars);
+        if(list_length(names)!=list_length(r->eref->colnames) || list_length(vars)!=list_length(names))cspark_pg_unsupported("grouping scope column dimensions");
+        item=palloc0(sizeof(*item));item->p_names=r->eref;item->p_rte=r;item->p_rtindex=index;
+        if(r->perminfoindex)item->p_perminfo=getRTEPermissionInfo(state->p_rteperminfos,r);
+        item->p_nscolumns=palloc0(sizeof(ParseNamespaceColumn)*list_length(vars));
+        foreach(value,vars){Node *node=lfirst(value);ParseNamespaceColumn *field=&item->p_nscolumns[column++];
+            if(!IsA(node,Var))continue;
+            Var *var=(Var *)node;field->p_varno=var->varno;field->p_varattno=var->varattno;
+            field->p_vartype=var->vartype;field->p_vartypmod=var->vartypmod;field->p_varcollid=var->varcollid;
+            field->p_varnosyn=var->varnosyn;field->p_varattnosyn=var->varattnosyn;
+        }
+        item->p_rel_visible=true;item->p_cols_visible=true;item->p_lateral_ok=true;state->p_namespace=lappend(state->p_namespace,item);
+    }
+    return state;
 }
 /* PG can deduplicate an identity CAST with an uncast SELECT expression. Restore
  * the actual GROUP BY domain after owned typing, retaining output casts/aliases. */
 static void reconcile_group_casts(QueryScope *scope,List *original_targets,NormalizeContext *context) {
     ListCell *source_cell,*group_cell,*target_cell;Query *query=scope->query;bool changed=false;
-    if(scope->parent || !query->groupClause)return;
+    if(!query->groupClause)return;
+    if(scope->parent && !group_casts_need_preservation(scope,original_targets,context))return;
+    NormalizeContext local=*context;ParseState *binding=NULL;
+
     foreach(source_cell,context->explicit_casts){ExplicitCastMark *mark=lfirst(source_cell);Node *bound,*converted;
         if(!mark->group_expression || IsA(mark->group_expression,GroupingSet) || !raw_select_matches(mark->select,original_targets))continue;
         {bool same_statement=false;foreach(target_cell,original_targets){TargetEntry *entry=lfirst(target_cell);int location=explicit_cast_location((Node *)entry->expr);
             if(location>=mark->stmt_location && (!mark->stmt_len || location<mark->stmt_location+mark->stmt_len)){same_statement=true;break;}}
             if(!same_statement)continue;
         }
+        if(scope->parent && !binding){binding=group_scope_parse_state(scope,context);local.pstate=binding;}
         if(IsA(mark->group_expression,ColumnRef)){ColumnRef *column=(ColumnRef *)mark->group_expression;
-            if(list_length(column->fields)==1 && IsA(linitial(column->fields),String) && !colNameToVar(context->pstate,strVal(linitial(column->fields)),true,column->location))continue;
+            if(list_length(column->fields)==1 && IsA(linitial(column->fields),String) && !colNameToVar(binding?binding:context->pstate,strVal(linitial(column->fields)),true,column->location))continue;
         }else if(IsA(mark->group_expression,A_Const))continue; /* GROUP BY ordinal. */
-        bound=transformExpr(context->pstate,copyObject(mark->group_expression),EXPR_KIND_GROUP_BY);
-        converted=normalize_numeric(bound,context);
+        bound=transformExpr(binding?binding:context->pstate,copyObject(mark->group_expression),EXPR_KIND_GROUP_BY);
+        converted=normalize_numeric(bound,&local);
         foreach(group_cell,query->groupClause){SortGroupClause *group=lfirst(group_cell);TargetEntry *before=NULL,*after=NULL;
             foreach(target_cell,original_targets){TargetEntry *entry=lfirst(target_cell);if(entry->ressortgroupref==group->tleSortGroupRef){before=entry;break;}}
             foreach(target_cell,query->targetList){TargetEntry *entry=lfirst(target_cell);if(entry->ressortgroupref==group->tleSortGroupRef){after=entry;break;}}
@@ -1248,7 +1280,7 @@ static void convert_scope(ParseState *pstate,QueryScope *scope,List *explicit_ca
             ((Var *)target->expr)->varcollid=exprCollation((Node *)typed->expr);
         }
         if(i!=list_length(outputs))cspark_pg_unsupported("UNION ALL result width");
-    } else {List *original_targets=query->targetList;reject_unpreserved_group_casts(scope,original_targets,&normalization);converted=query_tree_mutator(query,normalize_numeric,&normalization,QTW_IGNORE_RT_SUBQUERIES|QTW_IGNORE_CTE_SUBQUERIES);*query=*converted;reconcile_group_casts(scope,original_targets,&normalization);}
+    } else {List *original_targets=query->targetList;if(query->groupingSets && group_casts_need_preservation(scope,original_targets,&normalization))cspark_pg_unsupported("grouping-set casts require preserved group references");converted=query_tree_mutator(query,normalize_numeric,&normalization,QTW_IGNORE_RT_SUBQUERIES|QTW_IGNORE_CTE_SUBQUERIES);*query=*converted;reconcile_group_casts(scope,original_targets,&normalization);}
     memset(&context,0,sizeof(context));context.validating=true;scope_bindings(scope,&context);
     memset(&graph,0,sizeof(graph));memset(&placeholder,0,sizeof(placeholder));graph.sources=context.sources;graph.bindings=context.bindings;graph.aliases=context.aliases;graph.nodes=1;graph.operators=&placeholder;
     foreach(cell,query->targetList){TargetEntry *target=lfirst(cell);CsparkPgField field;CsparkPgError error;Oid oid;int32 typmod=-1;Node *mapped;

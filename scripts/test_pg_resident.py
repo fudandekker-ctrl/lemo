@@ -764,7 +764,6 @@ def main():
             print('PASS parameterized VALUES '+str(len(evidence))+' SQL queries',flush=True)
             return
         if args.case=='floating-range':
-            import math
             evidence=[]
             def check(sql,expected):
                 rows,errors,desc,_=client.query(sql);assert not errors,(sql,errors)
@@ -1197,26 +1196,50 @@ def main():
             cast_check('SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) FROM business.items GROUP BY id/2 ORDER BY id/2',[[round(i/2),1] for i in range(23)],[23,20])
             cast_check('WITH x AS MATERIALIZED (SELECT id,id/2 AS v FROM business.items) SELECT CAST(v AS INTEGER) AS c,COUNT(*) FROM x GROUP BY v ORDER BY v',[[round(i/2),1] for i in range(23)],[23,20])
             cast_check('SELECT * FROM (SELECT CAST(id AS INTEGER) AS v,COUNT(*) AS n FROM business.items GROUP BY id) t ORDER BY v',[[i,1] for i in range(23)],[23,20])
+            cast_check('SELECT * FROM (SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n FROM business.items GROUP BY id/2) t ORDER BY n,v',[[round(i/2),1] for i in range(23)],[23,20])
+            cast_check('WITH x AS MATERIALIZED (SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n FROM business.items GROUP BY id/2) SELECT v,n FROM x ORDER BY n,v',[[round(i/2),1] for i in range(23)],[23,20])
+            cast_check('SELECT * FROM (SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n FROM business.items GROUP BY CAST(id/2 AS INTEGER)) t ORDER BY v',[[i,grouped[i]] for i in sorted(grouped)],[23,20])
             ambiguous='SELECT id/2 AS v,COUNT(*) FROM business.items GROUP BY CAST(id/2 AS INTEGER) ORDER BY v'
             rows,errors,_,_=client.query(ambiguous);assert errors and errors[0]['C']=='42803',(ambiguous,rows,errors)
+            cast_check('SELECT * FROM (SELECT * FROM (SELECT CAST(b.id/2 AS INTEGER) AS v,COUNT(*) AS n FROM business.items b GROUP BY b.id/2) b) b ORDER BY n,v',[[round(i/2),1] for i in range(23)],[23,20])
+            cast_check('WITH source AS MATERIALIZED (SELECT id FROM business.items) SELECT * FROM (SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n FROM source GROUP BY id/2) t ORDER BY n,v',[[round(i/2),1] for i in range(23)],[23,20])
+            cast_check('SELECT * FROM (SELECT a.id/2 AS v,COUNT(*) AS n FROM business.items a JOIN business.items b ON a.id=b.id GROUP BY a.id/2) t ORDER BY v',[[i/2,1] for i in range(23)],[701,20])
+            cast_check('SELECT * FROM (SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n FROM business.items GROUP BY CAST(id/2 AS INTEGER) HAVING CAST(id/2 AS INTEGER)>=2) t ORDER BY v',[[i,grouped[i]] for i in sorted(grouped) if i>=2],[23,20])
+            ambiguous_nested='SELECT * FROM (SELECT id/2 AS v,COUNT(*) AS n FROM business.items GROUP BY CAST(id/2 AS INTEGER)) t'
+            rows,errors,_,_=client.query(ambiguous_nested);assert errors and errors[0]['C']=='42803',(ambiguous_nested,rows,errors)
             for nested in [
-                'SELECT * FROM (SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n FROM business.items GROUP BY id/2) t',
-                'SELECT * FROM (SELECT id/2 AS v,COUNT(*) AS n FROM business.items GROUP BY CAST(id/2 AS INTEGER)) t',
+                'SELECT * FROM (SELECT CAST(a.id/2 AS INTEGER) AS v,COUNT(*) FROM business.items a JOIN business.items b ON a.id=b.id GROUP BY a.id/2) t',
                 'SELECT id/2 AS v,COUNT(*) FROM business.items GROUP BY GROUPING SETS ((CAST(id/2 AS INTEGER)),())',
                 'SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) FROM business.items GROUP BY GROUPING SETS ((id/2),())',
             ]:
                 rows,errors,_,_=client.query(nested);assert errors and errors[0]['C']=='0A000',(nested,rows,errors)
             small=query('SELECT id,value FROM business.small_numbers ORDER BY id')
+            raw_groups=Counter(None if row[1] is None else int(row[1])/2 for row in small)
+            nullable_expected=sorted([[None if key is None else round(key),count] for key,count in raw_groups.items()],key=lambda row:(row[0] is None,row[0] or 0,row[1]))
+            cast_check('SELECT * FROM (SELECT CAST(value/2 AS INTEGER) AS v,COUNT(*) AS n FROM business.small_numbers GROUP BY value/2) t ORDER BY v NULLS LAST,n',nullable_expected,[23,20])
             cast_check('SELECT id,CAST(value/CAST(2 AS SMALLINT) AS SMALLINT) FROM business.small_numbers ORDER BY id',[[int(row[0]),None if row[1] is None else round(int(row[1])/2)] for row in small],[23,21])
             sql='SELECT id,CAST(id/$1 AS INTEGER) AS v FROM business.items ORDER BY id'
             query('PREPARE cast_parameters(integer) AS '+sql)
             for denominator in [2,3,4]:cast_check('EXECUTE cast_parameters('+str(denominator)+')',[[i,round(i/denominator)] for i in range(23)],[23,23])
             query('DEALLOCATE cast_parameters')
+            query('PREPARE nested_cast_parameters(integer) AS SELECT * FROM (SELECT CAST(id/$1 AS INTEGER) AS v,COUNT(*) AS n FROM business.items GROUP BY id/$1) t ORDER BY n,v')
+            for denominator in [2,3,4]:cast_check('EXECUTE nested_cast_parameters('+str(denominator)+')',[[round(i/denominator),1] for i in range(23)],[23,20])
+            query('DEALLOCATE nested_cast_parameters')
+
             request='SELECT CAST(id/2 AS INTEGER) AS v FROM business.items ORDER BY id'
             statement=b'cast_schema';client.socket.sendall(packet(b'P',statement+b'\0'+request.encode()+b'\0'+struct.pack('!H',0))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
             _,errors,desc,_=client.read_until(b'Z');assert not errors and cast_fields(desc)==[(23,-1)],(errors,desc)
             client.socket.sendall(packet(b'C',b'S'+statement+b'\0')+packet(b'S'));client.read_until(b'Z')
-            (root/'cast-boundary-acceptance.json').write_text(json.dumps({'checks':evidence,'describe_oid':23,'original_failing_sql_retained':original,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
+            shared_sql='WITH x(v,n) AS MATERIALIZED (SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n FROM business.items GROUP BY id/2) SELECT a.v,a.n,b.n FROM x a JOIN x b ON a.v=b.v ORDER BY 1,2,3'
+            shared_expected=sorted([(round(i/2),1,1) for i in range(23) for j in range(23) if round(i/2)==round(j/2)])
+            cast_check(shared_sql,shared_expected,[23,20,20])
+            shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
+            assert 'CSPARK_BOUND_PLAN 5' in shared,shared
+            shared_bound=root/'group-scope-cast.bound';shared_bound.write_text(shared)
+            run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
+            from test_bound_recovery import check_bound_recovery
+            recovery=check_bound_recovery(binary,root,shared_bound,typed,db,shared_expected,prefix='group-scope-cast-pg-recovery',kind='bound')
+            (root/'cast-boundary-acceptance.json').write_text(json.dumps({'checks':evidence,'recovery':recovery,'describe_oid':23,'original_failing_sql_retained':original,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
             print('PASS explicit division CAST restoration, nested operator locations, cases, grouping, window, CTE, parameters and Describe',flush=True)
             return
         if args.case=='lazy-offset':
