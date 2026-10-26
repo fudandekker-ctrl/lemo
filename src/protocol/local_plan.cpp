@@ -14,7 +14,7 @@ void require(bool ok, const char *message) {
 bool numeric(DataType type) {
     return type.kind == TypeKind::Float || type.kind == TypeKind::SmallInt || type.kind == TypeKind::Double || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
 }
-void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=44) {
+void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=45) {
     require(e && depth < 64, "missing/deep expression");
     require(e->type.kind!=TypeKind::SmallInt || version>=21,"SMALLINT expression requires v21");
     require(e->type.kind!=TypeKind::Float || version>=22,"FLOAT expression requires v22");
@@ -243,7 +243,7 @@ std::vector<Expression> matching_partition_keys(const LocalPlanNode &node,
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 44, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 45, "unsupported version");
     require((plan.version>=35 || !plan.inputs.empty()) && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -292,6 +292,7 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
         require(node.kind!=LocalNodeKind::PartitionSort || plan.version>=39,"partition sort requires v39");
         const auto contract=operator_contract(node.kind);
         require(node.window_rankings.empty() || (plan.version>=18 && is_window_node(node.kind) && !is_ranking_node(node.kind)),"mixed rankings require v18 aggregate window");
+        require(node.window_offsets.empty() || (plan.version>=45 && is_window_node(node.kind) && !is_ranking_node(node.kind)),"offset windows require v45 aggregate window");
         if(node.rows_frame){
             const auto &f=*node.rows_frame;using B=LocalWindowBoundary;
             require(plan.version>=19 && node.kind==LocalNodeKind::WindowRows,"explicit ROWS frame requires v19 WindowRows");
@@ -379,8 +380,8 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
                 [[fallthrough]];
             case LocalNodeKind::WindowAggregate:
                 for(const auto &key:node.sort_keys)expression(key.expression,inputs,0,plan.version);
-                require(plan.version>=7 && !node.predicate && !node.aggregates.empty() &&
-                    node.schema.size()==inputs[0]->size()+node.aggregates.size()+node.window_rankings.size(),"whole-partition window contract");
+                require(plan.version>=7 && !node.predicate && (!node.aggregates.empty() || !node.window_offsets.empty()) &&
+                    node.schema.size()==inputs[0]->size()+node.aggregates.size()+node.window_rankings.size()+node.window_offsets.size(),"whole-partition window contract");
                 require(std::equal(inputs[0]->begin(),inputs[0]->end(),node.schema.begin()),"window must retain child fields");
                 for(size_t i=0;i<node.aggregates.size();++i){
                     const auto &a=node.aggregates[i];
@@ -392,6 +393,16 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
                     require(is_ranking_node(node.window_rankings[i]),"invalid mixed ranking kind");
                     const auto &field=node.schema[inputs[0]->size()+node.aggregates.size()+i];
                     require(field.type==DataType{} && !field.nullable,"mixed ranking output schema");
+                }
+                for(size_t i=0;i<node.window_offsets.size();++i){
+                    const auto &w=node.window_offsets[i];
+                    for(const auto &arg:{w.value,w.offset,w.default_value}){
+                        expression(arg,inputs,0,plan.version);
+                        require(!expression_requires_acceptance(arg),"offset window fallible arguments need lazy evaluation");
+                    }
+                    require(w.offset->type==DataType{TypeKind::Integer} && w.value->type==w.default_value->type,"offset window argument types");
+                    const auto &field=node.schema[inputs[0]->size()+node.aggregates.size()+node.window_rankings.size()+i];
+                    require(field.type==w.value->type && field.nullable,"offset window output schema");
                 }
                 break;
             case LocalNodeKind::LeftMarkJoin:

@@ -70,7 +70,7 @@ int main(int argc, char **argv) {
             cspark::TableCatalog sources{{"source",cspark::TableDefinition({argv[2]},cspark::raw_schema())}};
             plan=cspark::compile_bound_graph(bound,sources,3,cspark::JoinStrategy::Auto).plan;
         }
-        if(argc==6 && (std::string(argv[5])=="range" || std::string(argv[5])=="window")){
+        if(argc==6 && (std::string(argv[5])=="range" || std::string(argv[5])=="window" || std::string(argv[5])=="offset")){
             using namespace cspark;
             BoundPlan bound;bound.format_version=4;bound.graph=BoundOperatorGraph{};auto &graph=*bound.graph;
             const auto schema=raw_schema();graph.sources={{1,"source","s",TableDefinition({},schema)}};graph.operators.inputs={{1,schema}};
@@ -82,6 +82,11 @@ int main(int argc, char **argv) {
             }else{
                 graph.operators.version=7;root.kind=LocalNodeKind::WindowAggregate;root.expressions={col(schema[0])};
                 root.aggregates={{LocalAggregateKind::Sum,col(schema[1])}};root.schema.push_back({3,"total",{TypeKind::Decimal,38,0},true});
+                if(std::string(argv[5])=="offset"){
+                    graph.operators.version=45;root.sort_keys={{col(schema[1]),false,true}};
+                    root.window_offsets={{false,col(schema[1]),std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Integer,{TypeKind::Integer},false,0,0,{}, {},1,{}}),null_expression({})}};
+                    root.schema.push_back({4,"previous",{},true});
+                }
             }
             graph.operators.nodes={input,root};graph.operators.outputs={{0,2,true}};
             plan=compile_bound_graph(bound,{{"source",TableDefinition({argv[2]},schema)}},3,JoinStrategy::Auto).plan;

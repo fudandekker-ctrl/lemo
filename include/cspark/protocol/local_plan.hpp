@@ -44,6 +44,10 @@ struct LocalRowsFrame {
     LocalWindowBoundary start=LocalWindowBoundary::UnboundedPreceding, end=LocalWindowBoundary::CurrentRow;
     uint64_t start_offset=0, end_offset=0;
 };
+struct LocalOffsetWindow {
+    bool lead = false;
+    Expression value, offset, default_value; // canonical value, INTEGER offset, same-type default
+};
 struct LocalPlanNode {
     uint32_t id = 0;
     LocalNodeKind kind = LocalNodeKind::Input;
@@ -68,6 +72,8 @@ struct LocalPlanNode {
     // v18: ranking outputs follow aggregate outputs in one native window.
     std::vector<LocalNodeKind> window_rankings;
     std::optional<LocalRowsFrame> rows_frame; // v19 explicit ROWS boundaries.
+    // v45: outputs follow aggregate and ranking outputs in the same native window.
+    std::vector<LocalOffsetWindow> window_offsets;
 };
 // An existing key whose equality is necessary for matching rows to meet.
 // Empty means complete-input semantics (including null-aware Mark joins).
@@ -79,6 +85,7 @@ struct LocalOutputPort {
     bool required = true;
 };
 struct LocalPlan {
+    // v45 adds LAG/LEAD window_offsets; v1-v44 retain their original byte layouts.
     // v44 adds TINYINT/unsigned integers, checked text CASTs and exact widening.
     // v43 adds microsecond TIME/TIMESTAMPTZ schemas, expressions and checked text CASTs.
     // v42 adds microsecond TIMESTAMP schemas/expressions and checked text-to-TIMESTAMP CAST.

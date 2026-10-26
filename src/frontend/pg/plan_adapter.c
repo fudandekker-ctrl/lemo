@@ -441,6 +441,9 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         if(!w->winagg && name && (!strcmp(name,"rank") || !strcmp(name,"dense_rank") || !strcmp(name,"row_number")) && get_func_namespace(w->winfnoid)==PG_CATALOG_NAMESPACE && !w->args && !w->aggfilter){
             out->kind=CSPARK_PG_WINDOW;out->relation=w->winref;out->value=name;return out;
         }
+        if(!w->winagg && name && (!strcmp(name,"lag") || !strcmp(name,"lead")) && get_func_namespace(w->winfnoid)==PG_CATALOG_NAMESPACE && !w->aggfilter && !w->runCondition && list_length(w->args)>=1 && list_length(w->args)<=3){
+            out->kind=CSPARK_PG_WINDOW;out->relation=w->winref;out->value=name;children(out,w->args,owner,context,depth);return out;
+        }
         if(!w->winagg || w->aggfilter || w->runCondition || get_func_namespace(w->winfnoid)!=PG_CATALOG_NAMESPACE || !name ||
             (!pair_statistical_name(name) && strcmp(name,"stddev_samp") && strcmp(name,"var_samp") && strcmp(name,"var_pop") && strcmp(name,"stddev_pop") && strcmp(name,"avg") && strcmp(name,"sum") && strcmp(name,"count") && strcmp(name,"min") && strcmp(name,"max")))cspark_pg_unsupported("unsupported whole-partition window function");
         if(w->winstar){if(strcmp(name,"count") || w->args)cspark_pg_unsupported("invalid star window aggregate");name="count_star";}
@@ -664,12 +667,32 @@ static PlannedStmt *plan_insert(Query *q,const char *text,int options,ParamListI
     planned->externalFunctionChecks=list_concat_unique_oid(planned->externalFunctionChecks,list_copy(q->externalFunctionChecks));
     return planned;
 }
-typedef struct NormalizeContext {ParseState *pstate;Query *query;Node *case_argument;QueryScope *scope;} NormalizeContext;
+typedef struct NormalizeContext {ParseState *pstate;Query *query;Node *case_argument;QueryScope *scope;bool join_coercions;} NormalizeContext;
 static Node *normalize_numeric(Node *node,void *opaque) {
     NormalizeContext *context=opaque;ParseState *pstate=context->pstate;Node *result;ListCell *cell;
     if(!node)return NULL;
     if(IsA(node,Query))return node; /* Each nested query is converted with its own binding scope. */
-    if(IsA(node,Var))return refresh_derived_var(node,context->scope);
+    if(IsA(node,Var)){
+        Var *var=(Var *)node;
+        if(!var->varlevelsup && var->varno>0 && var->varno<=list_length(context->query->rtable) &&
+           rt_fetch(var->varno,context->query->rtable)->rtekind==RTE_JOIN){
+            /* PG's analyzed join aliases already own USING/NATURAL output
+             * order, coercions and FULL JOIN COALESCE. Expand before owned
+             * typing, just as PG does before planning. The PG helper also
+             * preserves nullingrels across nested outer joins. */
+            bool saved=context->join_coercions;Node *expanded;
+            context->join_coercions=true;
+            expanded=normalize_numeric(flatten_join_alias_vars(NULL,context->query,node),opaque);
+            context->join_coercions=saved;return expanded;
+        }
+        return refresh_derived_var(node,context->scope);
+    }
+    if(IsA(node,JoinExpr) && ((JoinExpr *)node)->usingClause){
+        JoinExpr *join=copyObject((JoinExpr *)node);bool saved=context->join_coercions;
+        join->larg=normalize_numeric(join->larg,opaque);join->rarg=normalize_numeric(join->rarg,opaque);
+        context->join_coercions=true;join->quals=normalize_numeric(join->quals,opaque);
+        context->join_coercions=saved;return (Node *)join;
+    }
     if(IsA(node,CaseTestExpr) && context->case_argument){
         CaseTestExpr *test=copyObject((CaseTestExpr *)node);
         test->typeId=exprType(context->case_argument);test->typeMod=exprTypmod(context->case_argument);test->collation=exprCollation(context->case_argument);
@@ -683,6 +706,18 @@ static Node *normalize_numeric(Node *node,void *opaque) {
         }
         c->defresult=(Expr *)normalize_numeric((Node *)c->defresult,opaque);context->case_argument=saved;result=(Node *)c;
     }else result=expression_tree_mutator(node,normalize_numeric,opaque);
+    /* USING's implicit common-type coercions precede owned child typing.
+     * A derived division/AVG may now be DOUBLE: let the equality/COALESCE
+     * below choose the new common type instead of casting it back to integer.
+     * Explicit user CASTs and ordinary ON expressions retain their targets. */
+    if(context->join_coercions && IsA(result,RelabelType) &&
+       ((RelabelType *)result)->relabelformat==COERCE_IMPLICIT_CAST &&
+       exprType((Node *)((RelabelType *)result)->arg)!=exprType((Node *)((RelabelType *)node)->arg))
+        return (Node *)((RelabelType *)result)->arg;
+    if(context->join_coercions && IsA(result,FuncExpr) &&
+       ((FuncExpr *)result)->funcformat==COERCE_IMPLICIT_CAST && list_length(((FuncExpr *)result)->args)==1 &&
+       exprType(linitial(((FuncExpr *)result)->args))!=exprType(linitial(((FuncExpr *)node)->args)))
+        return linitial(((FuncExpr *)result)->args);
     if(IsA(result,OpExpr) || IsA(result,DistinctExpr) || IsA(result,NullIfExpr)){
         OpExpr *op=(OpExpr *)result;char *name=get_opname(op->opno);List *args=op->args;
         if(get_func_namespace(op->opfuncid)!=PG_CATALOG_NAMESPACE)return result;
@@ -726,6 +761,15 @@ static Node *normalize_numeric(Node *node,void *opaque) {
     }else if(IsA(result,WindowFunc)){
         WindowFunc *w=(WindowFunc *)result,*old=(WindowFunc *)node;ListCell *before;bool changed=false;Oid types[1];
         forboth(cell,w->args,before,old->args)changed|=exprType(lfirst(cell))!=exprType(lfirst(before));
+        if(changed && !w->winagg && get_func_namespace(w->winfnoid)==PG_CATALOG_NAMESPACE &&
+           (!strcmp(get_func_name(w->winfnoid),"lag") || !strcmp(get_func_name(w->winfnoid),"lead"))){
+            List *values=list_make1(linitial(w->args));Oid common;
+            if(list_length(w->args)==3)values=lappend(values,lthird(w->args));
+            common=select_common_type(pstate,values,"LAG/LEAD",NULL);
+            linitial(w->args)=coerce_to_common_type(pstate,linitial(w->args),common,"LAG/LEAD");
+            if(list_length(w->args)==3)lthird(w->args)=coerce_to_common_type(pstate,lthird(w->args),common,"LAG/LEAD");
+            w->wintype=common;
+        }
         if(changed && list_length(w->args)==1 && w->winagg && !w->aggfilter){
             types[0]=exprType(linitial(w->args));w->winfnoid=LookupFuncName(list_make2(makeString("pg_catalog"),makeString(get_func_name(old->winfnoid))),1,types,false);
             w->wintype=get_func_rettype(w->winfnoid);
@@ -916,7 +960,7 @@ static bool convert_sublinks(Node *node,void *opaque){
 }
 static void convert_scope(ParseState *pstate,QueryScope *scope) {
     Query *query=scope->query,*converted;PlanContext context;CsparkPgGraph graph;CsparkPgOperator placeholder;ListCell *cell;
-    NormalizeContext normalization={pstate,query,NULL,scope};ConvertSublinks sublinks={pstate,scope};
+    NormalizeContext normalization={pstate,query,NULL,scope,false};ConvertSublinks sublinks={pstate,scope};
     if(scope->converted)return;scope->converted=true;
     foreach(cell,scope->ctes)convert_scope(pstate,lfirst(cell));
     for(int index=1;index<=list_length(query->rtable);++index)if(scope->children[index]) {
@@ -985,30 +1029,27 @@ static void validate_from(Node *node,PlanContext *context) {
         foreach(cell,from->fromlist)validate_from(lfirst(cell),context);
     }else if(IsA(node,JoinExpr)){
         JoinExpr *join=(JoinExpr *)node;
-        if(!supported_join(join->jointype) || join->usingClause || join->isNatural)cspark_pg_unsupported("requires explicit inner Join");
+        if(!supported_join(join->jointype))cspark_pg_unsupported("unsupported Join kind");
         if(join->quals)owned_expr(join->quals,NULL,context,0);
         validate_from(join->larg,context);validate_from(join->rarg,context);
     }else if(!IsA(node,RangeTblRef))cspark_pg_unsupported("unsupported FROM node");
 }
-typedef struct WindowShape {Index ref;bool rank,other;} WindowShape;
+typedef struct WindowShape {Index ref;bool rank,other,sensitive;} WindowShape;
 static bool window_shape(Node *node,void *opaque) {
     WindowShape *shape=opaque;
     if(!node || IsA(node,Query))return false;
     if(IsA(node,WindowFunc)){
         WindowFunc *w=(WindowFunc *)node;
         if(w->winref==shape->ref){char *name=get_func_name(w->winfnoid);
-            if(!w->winagg && name && (!strcmp(name,"rank") || !strcmp(name,"dense_rank") || !strcmp(name,"row_number")))shape->rank=true;else shape->other=true;}
+            if(!w->winagg && name && (!strcmp(name,"rank") || !strcmp(name,"dense_rank") || !strcmp(name,"row_number")))shape->rank=true;
+            else {shape->other=true;if(w->winagg || !name || (strcmp(name,"lag") && strcmp(name,"lead")))shape->sensitive=true;}}
         return false;
     }
     return expression_tree_walker(node,window_shape,opaque);
 }
 static bool rank_window(List *targets,Index ref) {
-    WindowShape shape={ref,false,false};window_shape((Node *)targets,&shape);
+    WindowShape shape={ref,false,false,false};window_shape((Node *)targets,&shape);
     return shape.rank && !shape.other;
-}
-static void rank_frame(int options,Node *start,Node *end) {
-    if(start || end || (options&FRAMEOPTION_EXCLUSION) || !(options&FRAMEOPTION_START_UNBOUNDED_PRECEDING) ||
-       !(options&(FRAMEOPTION_END_CURRENT_ROW|FRAMEOPTION_END_UNBOUNDED_FOLLOWING)))cspark_pg_unsupported("unsupported rank frame");
 }
 static uint32 aggregate_window_frame(int options,bool ordered,Node *start,Node *end) {
     if(options&FRAMEOPTION_EXCLUSION || options&FRAMEOPTION_GROUPS)cspark_pg_unsupported("unsupported aggregate window frame");
@@ -1028,13 +1069,17 @@ static void validate_scope(QueryScope *scope,PlanContext *context) {
     Query *q=scope->query;ListCell *cell;QueryScope *saved=context->scope;
     check_stack_depth();if(scope->validated)return;scope->validated=true;
     foreach(cell,scope->ctes)validate_scope(lfirst(cell),context);
-    if(q->commandType!=CMD_SELECT || q->hasModifyingCTE ||
-       q->hasDistinctOn || q->rowMarks || q->resultRelation)
+    if(q->commandType!=CMD_SELECT || q->hasModifyingCTE || q->rowMarks || q->resultRelation)
         cspark_pg_unsupported("unsupported business query scope");
     ExecCheckPermissions(q->rtable,q->rteperminfos,true);context->scope=scope;
     foreach(cell,q->windowClause){WindowClause *window=lfirst(cell);
-        if(rank_window(q->targetList,window->winref))rank_frame(window->frameOptions,window->startOffset,window->endOffset);
-        else aggregate_window_frame(window->frameOptions,window->orderClause!=NIL,window->startOffset,window->endOffset);
+        /* PG's rank/dense_rank/row_number support functions prove these
+         * results independent of the frame. Keep offset admission and PG
+         * preprocessing (including errors), but require supported frames
+         * whenever this spec also contains a frame-sensitive aggregate. */
+        WindowShape shape={window->winref,false,false,false};window_shape((Node *)q->targetList,&shape);
+        if(shape.sensitive)
+            aggregate_window_frame(window->frameOptions,window->orderClause!=NIL,window->startOffset,window->endOffset);
         if(window->startOffset)owned_expr(window->startOffset,NULL,context,0);
         if(window->endOffset)owned_expr(window->endOffset,NULL,context,0);
     }
@@ -1057,7 +1102,6 @@ PlannedStmt *cspark_pg_plan_business(Query *q,const char *text,int options,Param
     check_function_permissions(q->externalFunctionChecks);
     if(q->commandType==CMD_INSERT)return plan_insert(q,text,options,params,old_planner);
     if(q->commandType!=CMD_SELECT || q->hasModifyingCTE ||
-        q->hasDistinctOn ||
         q->rowMarks || q->resultRelation || list_length(q->rtable)>256)cspark_pg_unsupported("unsupported business query shape");
     if(XactIsoLevel!=XACT_READ_COMMITTED)cspark_pg_unsupported("business reads currently use statement-scoped fixed contexts at READ COMMITTED only");
     if(IsTransactionBlock() && !XactReadOnly)ereport(ERROR,(errcode(ERRCODE_READ_ONLY_SQL_TRANSACTION),errmsg("cspark business queries require autocommit or BEGIN READ ONLY; PG local transactions do not enlist business data")));
@@ -1298,6 +1342,33 @@ static SubgraphResult graph_setop(SetOp *set,GraphBuild *build,int depth) {
     {SubgraphResult result={graph_append(build,&output),0,NULL};return result;}
 }
 
+/* PG Unique keeps the first complete row in each key domain. Grouping all
+ * outputs is equivalent only when every output is a key. Otherwise preserve
+ * the PG input ordering using existing ROW_NUMBER -> Filter -> Project. */
+static SubgraphResult graph_first_row(Unique *unique,GraphBuild *build,SubgraphResult child,CsparkPgOperator *output) {
+    Plan *input=outerPlan(&unique->plan);uint32 width=list_length(input->targetlist),position=0;
+    CsparkPgOperator window={0},filter={0};CsparkPgOutput *targets;const CsparkPgExpr **keys;
+    CsparkPgExpr *rank=palloc0(sizeof(*rank)),*condition=palloc0(sizeof(*condition)),*slot=palloc0(sizeof(*slot)),*one=palloc0(sizeof(*one));
+    const CsparkPgExpr **args=palloc(sizeof(*args)*2);uint32 *edge=palloc(sizeof(*edge));ListCell *cell;
+    if(width>=10000)cspark_pg_unsupported("first-row selection requires a private field within the Schema limit");
+    window.kind=CSPARK_PG_OP_WINDOW_RANK;window.children=1;edge[0]=child.id;window.child_ids=edge;
+    window.window_ref=UINT32_MAX-build->count;window.groups=unique->numCols;keys=palloc(sizeof(*keys)*window.groups);window.group=keys;
+    for(uint32 i=0;i<window.groups;++i)keys[i]=child_slot(input,unique->uniqColIdx[i]);
+    window.orders=child.orders;window.order=child.order;window.outputs=width+1;
+    targets=palloc0(sizeof(*targets)*window.outputs);window.target=targets;
+    foreach(cell,input->targetlist){TargetEntry *target=lfirst(cell);
+        targets[position].name="first_row_input";targets[position++].expression=child_slot(input,target->resno);
+    }
+    rank->kind=CSPARK_PG_WINDOW;rank->relation=window.window_ref;rank->value="row_number";
+    targets[width].name="first_row_rank";targets[width].expression=rank;
+    edge=palloc(sizeof(*edge));edge[0]=graph_append(build,&window);filter.kind=CSPARK_PG_OP_FILTER;filter.children=1;filter.child_ids=edge;
+    slot->kind=CSPARK_PG_CHILD_COLUMN;slot->slot=width+1;one->kind=CSPARK_PG_INTEGER;one->value="1";
+    condition->kind=CSPARK_PG_COMPARE;condition->type=2;condition->value="=";condition->children=2;condition->args=args;
+    args[0]=slot;args[1]=one;filter.predicate=condition;
+    edge=palloc(sizeof(*edge));edge[0]=graph_append(build,&filter);output->kind=CSPARK_PG_OP_PROJECT;output->children=1;output->child_ids=edge;
+    return output_order(&unique->plan,child,graph_append(build,output));
+}
+
 static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
     CsparkPgOperator op;uint32 *children;PlanContext *context=build->context;SubgraphResult left={0,0,NULL};
     if(!plan || depth>=128)cspark_pg_unsupported("missing/deep PG operator");memset(&op,0,sizeof(op));
@@ -1387,11 +1458,32 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
         }
     }else if(IsA(plan,WindowAgg)) {
         WindowAgg *window=(WindowAgg *)plan;const CsparkPgExpr **groups;
-        const bool rank=rank_window(plan->targetlist,window->winref);WindowShape shape={window->winref,false,false};
+        const bool rank=rank_window(plan->targetlist,window->winref);WindowShape shape={window->winref,false,false,false};
         window_shape((Node *)plan->targetlist,&shape);
-        if(rank)rank_frame(window->frameOptions,window->startOffset,window->endOffset);
+        if(!rank && !shape.sensitive){
+            /* Unlike ranking support functions, PG does not remove LAG/LEAD
+             * frame offsets. ExecWindowAgg still checks NULL and ROWS/GROUPS
+             * negative offsets even though these functions ignore the frame. */
+            Node *offsets[2]={window->startOffset,window->endOffset};
+            for(unsigned i=0;i<2;++i)if(offsets[i]){
+                if(window->frameOptions&(FRAMEOPTION_ROWS|FRAMEOPTION_GROUPS)){
+                    CsparkPgExpr *value=owned_expr(offsets[i],NULL,context,0);
+                    while(value->kind==CSPARK_PG_CAST && value->children==1 &&
+                          ((value->type==0 && (value->args[0]->type==0 || value->args[0]->type==5 || value->args[0]->type==7)) ||
+                           (value->type==5 && (value->args[0]->type==5 || value->args[0]->type==7))))value=(CsparkPgExpr *)value->args[0];
+                    if(value->kind!=CSPARK_PG_NULL && value->kind!=CSPARK_PG_INTEGER)
+                        cspark_pg_unsupported("LAG/LEAD frame offset requires safe integer literal or parameter");
+                    (void)rows_offset(offsets[i],context);
+                }
+                else {CsparkPgExpr *value=owned_expr(offsets[i],NULL,context,0);
+                    if(value->kind==CSPARK_PG_NULL)ereport(ERROR,(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),errmsg("window frame offset must not be null")));
+                    if(value->kind!=CSPARK_PG_INTEGER && value->kind!=CSPARK_PG_DOUBLE && value->kind!=CSPARK_PG_DECIMAL)
+                        cspark_pg_unsupported("LAG/LEAD RANGE frame offset requires literal or external parameter");
+                }
+            }
+        }
         if(op.children!=1 || (!shape.rank && (plan->qual || window->runCondition)) || window->partNumCols>10000 || window->ordNumCols>10000)cspark_pg_unsupported("unsupported window operator conditions");
-        op.kind=rank?CSPARK_PG_OP_WINDOW_RANK:aggregate_window_frame(window->frameOptions,window->ordNumCols!=0,window->startOffset,window->endOffset);op.window_ref=window->winref;op.groups=window->partNumCols;
+        op.kind=rank?CSPARK_PG_OP_WINDOW_RANK:shape.sensitive?aggregate_window_frame(window->frameOptions,window->ordNumCols!=0,window->startOffset,window->endOffset):CSPARK_PG_OP_WINDOW_AGGREGATE;op.window_ref=window->winref;op.groups=window->partNumCols;
         if(op.kind==CSPARK_PG_OP_WINDOW_ROWS && (!(window->frameOptions&FRAMEOPTION_START_UNBOUNDED_PRECEDING) || !(window->frameOptions&FRAMEOPTION_END_CURRENT_ROW))){
             op.has_rows_frame=1;op.frame_start=rows_boundary(window->frameOptions,true);op.frame_end=rows_boundary(window->frameOptions,false);
             if(window->startOffset)op.frame_start_offset=rows_offset(window->startOffset,context);
@@ -1446,21 +1538,11 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
     }else if(IsA(plan,Unique)) {
         Unique *unique=(Unique *)plan;const CsparkPgExpr **groups;
         if(unique->numCols<1 || unique->numCols>10000 || op.children!=1 || plan->qual)cspark_pg_unsupported("unsupported distinct operator");
+        if(unique->numCols<list_length(plan->targetlist))return graph_first_row(unique,build,left,&op);
         op.kind=CSPARK_PG_OP_AGGREGATE;op.groups=unique->numCols;groups=palloc0(sizeof(*groups)*op.groups);op.group=groups;
         for(uint32 i=0;i<op.groups;++i)groups[i]=child_slot(outerPlan(plan),unique->uniqColIdx[i]);
-        /* PG carries discarded GROUP BY keys as resjunk through Unique.
-         * They are not DISTINCT keys and have no defined value after dedup.
-         * Preserve their positional slots as typed NULLs, never enlarge the
-         * grouping domain via the generic aggregate's FD-column retention. */
-        {ListCell *cell;uint32 position=0;
-            foreach(cell,plan->targetlist){TargetEntry *target=lfirst(cell);bool key=false;
-                for(uint32 j=0;j<op.groups;++j)if(target->resno==unique->uniqColIdx[j])key=true;
-                if(target->resjunk && !key)((CsparkPgOutput *)op.target)[position].expression=owned_expr((Node *)makeNullConst(exprType((Node *)target->expr),exprTypmod((Node *)target->expr),exprCollation((Node *)target->expr)),NULL,context,0);
-                ++position;
-            }
-        }
-        /* Unique's PG input order is an implementation detail. The owned
-         * grouping operation makes no output-order promise. */
+        /* Every output is a key here. First-row selection with additional
+         * slots was handled above; ordinary grouping promises no order. */
     }else if(IsA(plan,Sort) || IsA(plan,IncrementalSort)) {
         Sort *sort=IsA(plan,IncrementalSort)?&((IncrementalSort *)plan)->sort:(Sort *)plan;CsparkPgOrder *keys=palloc0(sizeof(*keys)*sort->numCols);
         /* Record the property rather than retaining PG implementation sorts.

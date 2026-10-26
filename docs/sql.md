@@ -19,6 +19,8 @@ DECIMAL 映射使用精确 NUMERIC(p,s)，精度或小数位改变时拒绝旧�
 
 多来源 INNER JOIN 可组合，支持多个等值键和残余过滤、Join 后多键/全局聚合与 HAVING。不同表及同一表自连接都保留独立关系身份；列名重叠时使用限定名，客户端结果标签允许重复；内部Schema保持唯一名称，字段引用按稳定ID处理。
 
+已有公共类型范围内的 INNER/LEFT/RIGHT/FULL 支持 `JOIN … USING` 和 `NATURAL JOIN`。合并列按 PG 的 USING 列表/NATURAL 列序输出，随后是左、右非合并列；FULL 合并键保留 COALESCE，NULL 键互不匹配，重复行保留。支持限定输入列、Join/USING 别名和已有派生关系；无共同列 NATURAL 沿 PG 无键连接语义执行。见 [USING/NATURAL 记录](work-items/join-using-natural.md)。
+
 ```sh
 ./build/cspark sql runs/join-query --table orders=runs/input/a.parquet --table users=runs/input/users.parquet --worker 127.0.0.1:9001 --join-strategy shuffle --sql 'SELECT o.user_id, SUM(o.amount) AS total, COUNT(*) AS n FROM orders o JOIN users u ON o.user_id=u.user_id GROUP BY o.user_id'
 ```
@@ -30,9 +32,15 @@ DECIMAL 映射使用精确 NUMERIC(p,s)，精度或小数位改变时拒绝旧�
 运行时需要常驻固定 PG 17.4 服务及其 Foreign Table 映射；配置 `CSPARK_FRONTEND_DSN` 为原生 libpq DSN，并让上述 SQL 中的表名/Schema 与已部署映射一致。重复 `--table` 的来源名称和固定 Schema/snapshot 必须与服务返回绑定匹配。Python 只用于一次 bootstrap/部署与历史 fixture；逐查询私有 PG 仅 `CSPARK_PRIVATE_PG_DEBUG=1` 明确启用。源码边界见[前端说明](frontend.md)。
 
 
+纯 RANK/DENSE_RANK/ROW_NUMBER 窗口允许已有类型和表达式范围内的 ROWS/RANGE/GROUPS/EXCLUDE 帧，排名仍按分区和排序计算。混合聚合继续检查聚合帧支持范围；不由此开放聚合偏移 RANGE/GROUPS/EXCLUDE 或新窗口函数。见[排名帧记录](work-items/ranking-and-distinct.md)。
+
+`DISTINCT ON` 按键域和 ORDER BY 选取一条完整行，NULL 键归同一域；非键列不会被独立聚合。没有 ORDER BY 或有并列时选中行不保证稳定，PG 的 ORDER BY 前缀检查仍适用；临时排名字段不对外返回。见[选首行记录](work-items/ranking-and-distinct.md)。
+
+LAG/LEAD 支持已有类型的一至三个参数、INTEGER 正/零/负/NULL 偏移及当前行默认值。目标行存在且为 NULL 时仍返回 NULL；仅目标越界时使用默认值。支持安全逐行偏移，与同 spec 聚合/排名共享行顺序；可失败参数、IGNORE NULLS 和新类型未开放。详见[范围与验证](work-items/lag-lead.md)。
+
 ## UNION ALL
 
-正常 PG 路径支持来源绑定及已有算子范围内的 UNION ALL，可用于 FROM 派生表和安全内联 CTE。分支按列位置统一公共类型/可空性，重复行不去重；分支与外层 ORDER BY/LIMIT 独立保留，Union 自身不承诺顺序。普通 SELECT DISTINCT 与 UNION DISTINCT 使用完整分组去重，NULL 属同组；INTERSECT/EXCEPT 的 DISTINCT/ALL 已接通，按完整双 Gather 行域保留 NULL 与重复次数。精确共同 DECIMAL 超过 38、DISTINCT ON、混合业务与无来源常量分支仍拒绝。内部采用已有 UnionAll/Narrow/Stage，不引入 SQL 回退或共享计算；证据见[交付记录](work-items/architecture-evolution.md#union-all-slice)。
+正常 PG 路径支持来源绑定及已有算子范围内的 UNION ALL，可用于 FROM 派生表和安全内联 CTE。分支按列位置统一公共类型/可空性，重复行不去重；分支与外层 ORDER BY/LIMIT 独立保留，Union 自身不承诺顺序。普通 SELECT DISTINCT 与 UNION DISTINCT 使用完整分组去重，NULL 属同组；INTERSECT/EXCEPT 的 DISTINCT/ALL 已接通，按完整双 Gather 行域保留 NULL 与重复次数。精确共同 DECIMAL 超过 38、混合业务与无来源常量分支仍拒绝。内部采用已有 UnionAll/Narrow/Stage，不引入 SQL 回退或共享计算；证据见[交付记录](work-items/architecture-evolution.md#union-all-slice)。
 
 ## LOWER / ROUND 与去重增量
 

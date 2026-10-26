@@ -345,3 +345,7 @@ Task v5 用于 Range 输出：`OutputLayout` 追加 Range=2，`key_field` 指向
 v5 在 operation 后编码 `table_output 0/1`；存在表用途时再保存 `table_port`、`table_schema`。其余字段沿 v4，所有输入保存 range 标记。v1–v4 的字节布局及表用途含义不变；Result v2/v3 不变。ExecutionPlan v12 承载对应 Range Exchange 和有序结果约束，见[执行计划](execution-plan.md#range-shuffle-v12)。
 
 窗口、外连接、集合/分组集的持久域校验改为证明等价键与桶归属，或验证原完整 Gather/Broadcast；不是简单移除单 Task 检查。Mark 仍保留全局右空/NULL 域，统计聚合是否可合并仍由原契约决定。详见[标准设计](design/README.md#shuffle-distribution-completion)和[本轮记录](work-items/shuffle-distribution.md)。
+
+### LocalPlan v45 LAG/LEAD
+
+v45在每个节点的rows_frame段之后、sort段之前追加`offset_windows <count>`，逐项保存lead的0/1方向及value、INTEGER offset、同型default三个typed表达式。只允许非纯排名的窗口节点携带，结果依次位于聚合与排名输出之后，类型与value一致且可空；参数须通过既有安全求值门禁。旧v1–v44完全沿main原字节布局，不读写该段，也不得携带offset状态；UUID/BLOB/微秒时间/窄无符号整数最低v40–v44不变。来源operator-extension旧v40的offset_windows布局不是main v40，不做自动兼容或隐式重解释。外层BoundPlan/Task/ExecutionPlan/Remote版本不变；须部署匹配的frontend/master/Worker，混合部署未验证。详见[契约](design/README.md#lag-lead-v45)及[集成记录](work-items/operator-extension-main-integration.md)。

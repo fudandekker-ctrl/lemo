@@ -13,6 +13,13 @@
 [DuckDB 1.4.3类型、计算与扩展源码梳理](duckdb-type-compute-source-review.md)：固定归档校验、类型/binder/逻辑与物理算子及扩展边界、cspark实际接入对照；仅源码与文档证据，未修改实现或运行引擎。
 
 main前序交付：[算子 Hash/Range Shuffle 补齐](shuffle-distribution.md)，包含完整等价域、范围有序交付、原生 Anti 重复行修正及恢复验证；最终回归以该记录为准。
+当前窗口扩展：[LAG/LEAD 与 LocalPlan v45](lag-lead.md)。
+
+当前基础能力切片：[排名帧与选首行转换](ranking-and-distinct.md)。
+
+当前分支交付：[JOIN USING/NATURAL 基础转换](join-using-natural.md)，复用已有 Join，覆盖合并列、外连接、派生类型与权限；验证以该记录为准。
+
+前序 Shuffle 交付：[算子 Hash/Range Shuffle 补齐](shuffle-distribution.md)，包含完整等价域、范围有序交付、原生 Anti 重复行修正及恢复验证；对应回归以该记录为准。
 
 最新SQL整批审计：[能力扩展与最终原始99条](architecture-evolution.md#sql-capabilities-final)，运行时3117538默认78/99，Q88延长累计79，无结果错误或前序回退；20条重复CTE受暂缓边界限制，99/99未完成。类型/函数/聚合/窗口/Sort/Join/Count独立增量及UDF设计证据、明确未完成项均在该节区分。
 
@@ -148,3 +155,5 @@ M02 已完成并纳入上表；[原始任务卡](M02-master-worker-compute.md)�
 - [Hash/Range分布补齐main集成](shuffle-main-integration.md)：来源3642a57与main AQE优化/策略的组合验证及分支清理。
 
 - [19种公共类型main集成](type-main-integration.md)：ec95865快进、分支验收复用及类型设计收口，不新增类型。
+
+- [四项算子扩展main集成](operator-extension-main-integration.md)：26efecb、v45版本整合，按用户要求不执行测试。

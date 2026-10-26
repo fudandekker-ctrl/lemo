@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -170,6 +170,17 @@ def main():
             blob_values=[b'',b'\x00',bytes([0,1,92,128,255]),b'\x80',b'\xff',None,b'',b'abc',b'abc\x00',bytes(range(256))]
             db.executemany('INSERT INTO blob_values VALUES (?,?)',list(enumerate(blob_values)))
             db.execute('COPY blob_values TO '+literal(blob_file)+' (FORMAT PARQUET)')
+        using_files={}
+        if args.case in (None,'join-using','distinct-on'):
+            db.execute("CREATE TABLE using_left(k INTEGER,tag VARCHAR,l BIGINT)")
+            db.execute("INSERT INTO using_left VALUES (1,'a',10),(1,'a',10),(2,NULL,20),(NULL,'n',30),(4,'d',40),(6,'z',60)")
+            db.execute("CREATE TABLE using_right(k BIGINT,tag VARCHAR,r BIGINT)")
+            db.execute("INSERT INTO using_right VALUES (1,'a',100),(1,'a',101),(2,NULL,200),(NULL,'n',300),(3,'c',300),(6,'other',600)")
+            db.execute("CREATE TABLE using_third(k INTEGER,x BIGINT)")
+            db.execute("INSERT INTO using_third VALUES (1,7),(3,8),(5,9),(NULL,10)")
+            for name in ('using_left','using_right','using_third'):
+                using_files[name]=root/(name+'.parquet')
+                db.execute('COPY '+name+' TO '+literal(using_files[name])+' (FORMAT PARQUET)')
         master_args=[binary,'coordinator-serve','127.0.0.1:0',root/'master','--table','orders='+str(file),'--table','items='+str(typed),'--table','money='+str(money),'--table','money_overflow='+str(money_overflow),'--frontend-role',getpass.getuser(),'--frontend-role','cspark_reader','--consumer-lease-ms','2500']
         master_args.extend(['--table','floating='+str(floating_file),'--table','small_numbers='+str(small_file),'--table','real_numbers='+str(real_file),'--table','date_values='+str(dates_file),'--table','date_infinite='+str(date_inf_file)])
         if args.case=='integer-types':
@@ -182,6 +193,7 @@ def main():
         for name in extra_tables:
             path=root/(name+'.parquet');db.execute('COPY '+name+' TO '+literal(path)+' (FORMAT PARQUET)')
             master_args.extend(['--table',name+'='+str(path)])
+        for name,path in using_files.items():master_args.extend(['--table',name+'='+str(path)])
         endpoint=start(master_args,'coordinator')
         master_process=children[-1]
         worker_endpoint=start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'worker'],'worker');worker_process=children[-1]
@@ -197,7 +209,7 @@ def main():
         run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','orders','--source','orders'])
         run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','items','--source','items'])
         run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','money','--source','money'])
-        for name in extra_tables+['money_overflow','floating','small_numbers','real_numbers','date_values','date_infinite']:
+        for name in extra_tables+['money_overflow','floating','small_numbers','real_numbers','date_values','date_infinite']+list(using_files):
             run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation',name,'--source',name])
         if args.case=='uuid':run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','uuid_values','--source','uuid_values'])
         if args.case=='integer-types':
@@ -591,6 +603,329 @@ def main():
             (root/'uuid-acceptance.json').write_text(json.dumps({'queries':evidence,'binary_parameters':values,'oid':2950,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS UUID source/literals/NULL/comparison/group/Join/sort, native binary parameters/results and Describe',flush=True)
             return
+        if args.case=='lag-lead':
+            evidence=[];schemas=[]
+            sources={'items':typed,'money':money,'small_numbers':small_file,'real_numbers':real_file,'floating':floating_file}
+            def lag_fields(description):
+                offset=2;fields=[]
+                for _ in range(struct.unpack('!H',description[:2])[0]):
+                    end=description.index(b'\0',offset);name=description[offset:end].decode();offset=end+1
+                    _,_,oid,_,typmod,_=struct.unpack('!IhIhiH',description[offset:offset+18]);offset+=18
+                    fields.append((name,oid,typmod))
+                return fields
+            def lag_check(sql,oracle=None):
+                reference=oracle or sql
+                for name,path in sources.items():reference=reference.replace('business.'+name,'read_parquet('+literal(path)+')')
+                expected=db.execute(reference);columns=expected.description;wanted=expected.fetchall()
+                rows,errors,desc,_=client.query(sql);assert not errors,(sql,errors)
+                fields=lag_fields(desc);assert [f[0] for f in fields]==[f[0] for f in columns],(sql,fields,columns)
+                def normalize(values):
+                    result=[]
+                    for value,(_,kind,*_) in zip(values,columns):
+                        if value is None:result.append(None)
+                        elif str(kind)=='BOOLEAN':result.append('t' if value in (True,'t') else 'f')
+                        elif str(kind) in ('VARCHAR','DATE'):result.append(str(value))
+                        elif str(kind) in ('FLOAT','DOUBLE'):
+                            number=float(value)
+                            result.append('NaN' if math.isnan(number) else str(number) if math.isinf(number) else struct.pack('!f',number) if str(kind)=='FLOAT' else number)
+                        else:result.append(Decimal(str(value)))
+                    return result
+                assert [normalize(row) for row in rows]==[normalize(row) for row in wanted],(sql,rows,wanted)
+                evidence.append({'sql':sql,'fields':fields,'rows':len(rows)})
+                return rows,fields
+            types=[('items','id','id','-1'),('items','amount','id','-9'),('items','label','id',"'missing'"),
+                   ('items','active','id','false'),('items','day','id',"DATE '2000-01-01'"),
+                   ('money','price','id','CAST(-9 AS NUMERIC(18,2))'),('money','wide','id','CAST(0 AS NUMERIC(38,0))'),
+                   ('small_numbers','value','id','CAST(0 AS SMALLINT)'),('real_numbers','value','id','CAST(0 AS REAL)'),
+                   ('floating','value','value NULLS FIRST','CAST(0 AS DOUBLE PRECISION)')]
+            for table,value,order,fallback in types:
+                for name in ('LAG','LEAD'):
+                    for args in [value,value+',0',value+',2,'+fallback]:
+                        lag_check('SELECT '+value+' AS v,'+name+'('+args+') OVER(ORDER BY '+order+') AS shifted FROM business.'+table+' ORDER BY '+order)
+            dynamic='CASE id WHEN 0 THEN NULL WHEN 1 THEN 0 WHEN 2 THEN -1 ELSE 2 END'
+            for name in ('LAG','LEAD'):
+                for offset in ['-1','NULL','2147483647','(-2147483648)',dynamic]:
+                    lag_check('SELECT id,'+name+'(amount,'+offset+',amount) OVER(PARTITION BY active ORDER BY id) AS shifted FROM business.items ORDER BY id')
+            for frame in ['ROWS BETWEEN CURRENT ROW AND CURRENT ROW','RANGE BETWEEN 2 PRECEDING AND CURRENT ROW','GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE GROUP']:
+                lag_check('SELECT id,LAG(id) OVER w AS previous,LEAD(id) OVER w AS following FROM business.items WINDOW w AS (ORDER BY id '+frame+') ORDER BY id')
+            for frame,state in [('ROWS BETWEEN (-1) PRECEDING AND CURRENT ROW','22013'),('GROUPS BETWEEN NULL PRECEDING AND CURRENT ROW','22004'),('RANGE BETWEEN NULL PRECEDING AND CURRENT ROW','22004')]:
+                failed('SELECT LAG(id) OVER(ORDER BY id '+frame+') FROM business.items',state)
+            lag_check('SELECT id,LAG(amount) OVER w AS previous,SUM(amount) OVER w AS total,ROW_NUMBER() OVER w AS n FROM business.items WINDOW w AS (PARTITION BY active ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) ORDER BY id')
+            lag_check('SELECT id,LAG(label,1,NULL) OVER(ORDER BY id) AS previous FROM business.items WHERE false ORDER BY id')
+            lag_check('SELECT id,LAG(price,1,NULL) OVER(ORDER BY id) AS previous FROM business.money ORDER BY id')
+            lag_check('SELECT id,LEAD(previous) OVER(ORDER BY id) AS following FROM (SELECT id,LAG(amount) OVER(ORDER BY id) AS previous FROM business.items) s ORDER BY id')
+            lag_check('SELECT id,LAG(previous) OVER(ORDER BY id) AS previous FROM (SELECT id,LAG(amount) OVER(ORDER BY id) AS previous FROM business.items) s ORDER BY id')
+            lag_check('SELECT id,LEAD(following) OVER(ORDER BY id) AS following FROM (SELECT id,LEAD(amount) OVER(ORDER BY id) AS following FROM business.items) s ORDER BY id')
+            lag_check('SELECT id,previous FROM (SELECT id,LAG(amount) OVER(ORDER BY id) AS previous FROM business.items) s WHERE id>10 ORDER BY id DESC LIMIT 3')
+            lag_check('WITH a AS MATERIALIZED (SELECT active,AVG(id) AS v FROM business.items GROUP BY active) SELECT active,LAG(v,1,CAST(0 AS DOUBLE PRECISION)) OVER(ORDER BY active NULLS FIRST) AS previous FROM a ORDER BY active NULLS FIRST')
+            lag_check('WITH a AS MATERIALIZED (SELECT id,id/2 AS v FROM business.items) SELECT id,LEAD(v) OVER(ORDER BY id) AS following FROM a ORDER BY id')
+            # Same-spec ties must use one row order for rank and both offsets.
+            peer_sql='SELECT id,ROW_NUMBER() OVER w AS n,LAG(id) OVER w AS previous,LEAD(id) OVER w AS following FROM business.items WINDOW w AS (ORDER BY label NULLS FIRST) ORDER BY n'
+            peer_rows=query(peer_sql)
+            assert len(peer_rows)==23
+            for i,row in enumerate(peer_rows):assert row[1:]==[str(i+1),None if i==0 else peer_rows[i-1][0],None if i==22 else peer_rows[i+1][0]],(i,row,peer_rows)
+            unordered=query('SELECT id,ROW_NUMBER() OVER() AS n,LAG(id) OVER() AS previous,LEAD(id) OVER() AS following FROM business.items ORDER BY n')
+            assert len(unordered)==23
+            for i,row in enumerate(unordered):assert row[1:]==[str(i+1),None if i==0 else unordered[i-1][0],None if i==22 else unordered[i+1][0]],(i,row,unordered)
+            sql='SELECT id,LAG(amount,$1,$2) OVER(ORDER BY id) AS shifted FROM business.items ORDER BY id'
+            query('PREPARE lag_parameters(integer,bigint) AS '+sql)
+            for offset,fallback in [('1','-9'),('0','-9'),('-1','-9'),('NULL','-9'),('2','NULL')]:
+                lag_check('EXECUTE lag_parameters('+offset+','+fallback+')',sql.replace('$1',offset).replace('$2',fallback))
+            query('DEALLOCATE lag_parameters')
+            query('PREPARE lag_narrow_frame(bigint) AS SELECT LAG(id) OVER(ORDER BY id ROWS BETWEEN CAST($1 AS INTEGER) PRECEDING AND CURRENT ROW) FROM business.items')
+            failed('EXECUTE lag_narrow_frame(2147483648)','0A000')
+            failed('EXECUTE lag_narrow_frame(1)','0A000')
+            query('DEALLOCATE lag_narrow_frame')
+            for i,request in enumerate([
+                'SELECT LAG(id) OVER(ORDER BY id) AS previous FROM business.items',
+                'SELECT LEAD(label,1,\'missing\') OVER(ORDER BY id) AS following FROM business.items',
+                'SELECT LAG(price) OVER(ORDER BY id) AS previous FROM business.money',
+            ]):
+                _,fields=lag_check(request);statement=('lag_schema'+str(i)).encode();portal=('lag_portal'+str(i)).encode()
+                client.socket.sendall(packet(b'P',statement+b'\0'+request.encode()+b'\0'+struct.pack('!H',0))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
+                _,errors,desc,_=client.read_until(b'Z');assert not errors and lag_fields(desc)==fields,(request,errors)
+                client.socket.sendall(packet(b'B',portal+b'\0'+statement+b'\0'+struct.pack('!HHH',0,0,0))+packet(b'D',b'P'+portal+b'\0')+packet(b'S'))
+                _,errors,desc,_=client.read_until(b'Z');assert not errors and lag_fields(desc)==fields,(request,errors)
+                client.socket.sendall(packet(b'C',b'P'+portal+b'\0')+packet(b'C',b'S'+statement+b'\0')+packet(b'S'));client.read_until(b'Z');schemas.append(fields)
+            for request in [
+                'SELECT LAG(SUBSTRING(label,1,-id)) OVER(ORDER BY id) FROM business.items',
+                'SELECT LEAD(label,1,SUBSTRING(label,1,-id)) OVER(ORDER BY id) FROM business.items',
+                'SELECT LAG(id,MOD(id,0)) OVER(ORDER BY id) FROM business.items',
+                'SELECT LAG(id) OVER w,SUM(id) OVER w FROM business.items WINDOW w AS (ORDER BY id RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)',
+                'SELECT FIRST_VALUE(id) OVER(ORDER BY id) FROM business.items',
+            ]:failed(request,'0A000')
+            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader; SET ROLE cspark_reader')
+            query('PREPARE lag_acl AS SELECT LAG(id) OVER(ORDER BY id) FROM business.items')
+            query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.lag(anyelement) FROM PUBLIC; SET ROLE cspark_reader')
+            failed('EXECUTE lag_acl','42501');query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.lag(anyelement) TO PUBLIC; DEALLOCATE lag_acl; DROP OWNED BY cspark_reader; DROP ROLE cspark_reader')
+            bound=query('SELECT pg_catalog.cspark_compile('+literal(peer_sql)+')')[0][0];(root/'lag-lead.bound').write_text(bound)
+            assert 'CSPARK_LOCAL_PLAN 40' in bound,bound
+            (root/'lag-lead-acceptance.json').write_text(json.dumps({'checks':evidence,'same_spec_peer_order':True,'describe_checks':schemas,'fallible_argument_fences':True,'function_acl_cached_revoke':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},ensure_ascii=False,indent=2)+'\n')
+            print('PASS resident LAG/LEAD: '+str(len(evidence))+' SQL comparisons, types, NULLs, dynamic offsets/defaults, shared peers, parameters, Describe and ACL',flush=True)
+            return
+        if args.case in (None,'distinct-on'):
+            evidence=[]
+            queries=[
+                'SELECT DISTINCT ON(k) k,tag,r FROM business.using_right ORDER BY k NULLS LAST,r DESC',
+                'SELECT DISTINCT ON(k) k,r,-r AS negative FROM business.using_right ORDER BY k DESC NULLS FIRST,r DESC',
+                'SELECT DISTINCT ON(k) tag,r FROM business.using_right ORDER BY k NULLS FIRST,r DESC',
+                'SELECT DISTINCT ON(tag,k) k,tag,r FROM business.using_right ORDER BY k DESC NULLS LAST,tag NULLS FIRST,r DESC',
+                'SELECT DISTINCT ON(k) k FROM business.using_right ORDER BY k,r DESC',
+                'SELECT DISTINCT ON(k) k,r FROM business.using_right WHERE false ORDER BY k,r',
+                'SELECT DISTINCT ON(k) k,l FROM business.using_left ORDER BY k,l DESC',
+                'SELECT DISTINCT ON(active) active,id,amount FROM business.items ORDER BY active NULLS FIRST,id DESC LIMIT 2 OFFSET 1',
+                'SELECT id,n FROM (SELECT DISTINCT ON(active) active,id,ROW_NUMBER() OVER(PARTITION BY active ORDER BY id DESC) AS n FROM business.items ORDER BY active NULLS FIRST,id) s ORDER BY id DESC',
+                'SELECT DISTINCT ON(active) active,id,SUM(amount) AS total FROM business.items GROUP BY active,id ORDER BY active NULLS FIRST,id DESC',
+                'SELECT DISTINCT ON(LOWER(tag)) LOWER(tag) AS key,r FROM business.using_right ORDER BY LOWER(tag) NULLS LAST,r DESC',
+                'SELECT DISTINCT ON(k/2) k/2 AS key,r FROM business.using_right ORDER BY k/2 NULLS FIRST,r DESC',
+                'SELECT * FROM (SELECT DISTINCT ON(k) k,r FROM business.using_right ORDER BY k,r DESC LIMIT 3) s WHERE r>=100 ORDER BY k DESC',
+                'SELECT DISTINCT ON(k) k,r FROM (SELECT DISTINCT ON(k) k,r FROM business.using_right ORDER BY k,r DESC) s ORDER BY k,r DESC',
+                'WITH j AS MATERIALIZED (SELECT DISTINCT ON(k) k,r FROM business.using_right ORDER BY k,r DESC) SELECT a.k,a.r,b.r AS other FROM j a JOIN j b USING(k) ORDER BY a.k',
+                '(SELECT DISTINCT ON(k) k,r FROM business.using_right ORDER BY k,r DESC) UNION ALL (SELECT DISTINCT ON(k) k,r FROM business.using_right ORDER BY k,r) ORDER BY k NULLS LAST,r',
+                'SELECT DISTINCT ON(k) k,l,r FROM business.using_left a FULL JOIN business.using_right b USING(k) ORDER BY k NULLS LAST,l NULLS FIRST,r DESC NULLS LAST',
+                'SELECT DISTINCT ON(1+1) k,r FROM business.using_right ORDER BY 1+1,r DESC NULLS LAST',
+                'SELECT DISTINCT ON(k) k AS same,r AS same FROM business.using_right ORDER BY k,r DESC',
+                'SELECT DISTINCT ON(k) k,r FROM business.using_right WHERE k=1 ORDER BY k,r DESC',
+                'SELECT DISTINCT ON(CAST(k AS DECIMAL(12,2))) CAST(k AS DECIMAL(12,2)) AS key,r FROM business.using_right ORDER BY CAST(k AS DECIMAL(12,2)),r DESC',
+                'SELECT DISTINCT ON(k) k,UPPER(tag) AS label FROM business.using_right ORDER BY k,r DESC',
+                'SELECT DISTINCT k,tag FROM business.using_right ORDER BY k NULLS FIRST,tag NULLS FIRST',
+            ]
+            def distinct_fields(description):
+                offset=2;fields=[]
+                for _ in range(struct.unpack('!H',description[:2])[0]):
+                    end=description.index(b'\0',offset);name=description[offset:end].decode();offset=end+1
+                    _,_,oid,_,typmod,_=struct.unpack('!IhIhiH',description[offset:offset+18]);offset+=18
+                    fields.append((name,oid,typmod))
+                return fields
+            def distinct_check(sql,oracle=None):
+                reference=(oracle or sql).replace('business.','').replace('LOWER(','cspark_c_lower(')
+                db.execute('CREATE OR REPLACE VIEW items AS SELECT * FROM read_parquet('+literal(typed)+')')
+                expected=db.execute(reference);names=[column[0] for column in expected.description];kinds=[str(column[1]) for column in expected.description];wanted=expected.fetchall()
+                rows,errors,desc,_=client.query(sql);assert not errors,(sql,errors)
+                assert [name for name,_,_ in distinct_fields(desc)]==names,(sql,distinct_fields(desc),names)
+                def normalize(values):
+                    return tuple(None if value is None else ('t' if value in (True,'t') else 'f') if kind=='BOOLEAN' else str(value) if kind in ('VARCHAR','DATE') else Decimal(str(value)) for value,kind in zip(values,kinds))
+                assert [normalize(row) for row in rows]==[normalize(row) for row in wanted],(sql,rows,wanted)
+                evidence.append({'sql':sql,'rows':rows,'fields':distinct_fields(desc)})
+            for sql in queries:distinct_check(sql)
+            assert query('SELECT DISTINCT ON(k) k,r FROM business.using_right ORDER BY k NULLS LAST,r DESC')==[['1','101'],['2','200'],['3','300'],['6','600'],[None,'300']]
+            # Without ORDER BY or with ties the chosen row is unspecified, but
+            # each output must be an actual input row, once per NULL-safe key.
+            rows=query('SELECT DISTINCT ON(k) k,r FROM business.using_right')
+            assert len(rows)==5 and len({row[0] for row in rows})==5 and all(tuple(row) in {('1','100'),('1','101'),('2','200'),('3','300'),('6','600'),(None,'300')} for row in rows),rows
+            rows=query('SELECT DISTINCT ON(k) k,r FROM business.using_right ORDER BY k')
+            assert rows[0] in [['1','100'],['1','101']] and rows[1:]==[['2','200'],['3','300'],['6','600'],[None,'300']],rows
+            schemas=[]
+            for index,sql in enumerate([queries[2],queries[8],queries[18]]):
+                rows,errors,desc,_=client.query(sql);assert not errors,(sql,errors);fields=distinct_fields(desc)
+                statement=('distinct_schema'+str(index)).encode();portal=('distinct_portal'+str(index)).encode()
+                client.socket.sendall(packet(b'P',statement+b'\0'+sql.encode()+b'\0'+struct.pack('!H',0))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
+                _,errors,desc,_=client.read_until(b'Z');assert not errors,(sql,errors);assert distinct_fields(desc)==fields,(sql,fields,distinct_fields(desc))
+                client.socket.sendall(packet(b'B',portal+b'\0'+statement+b'\0'+struct.pack('!HHH',0,0,0))+packet(b'D',b'P'+portal+b'\0')+packet(b'E',portal+b'\0'+struct.pack('!I',0))+packet(b'S'))
+                actual,errors,desc,_=client.read_until(b'Z');assert not errors and actual==rows and distinct_fields(desc)==fields,(sql,actual,rows,errors)
+                client.socket.sendall(packet(b'C',b'P'+portal+b'\0')+packet(b'C',b'S'+statement+b'\0')+packet(b'S'));client.read_until(b'Z')
+                schemas.append({'sql':sql,'fields':fields})
+            query('PREPARE distinct_parameter(bigint) AS SELECT DISTINCT ON(k) k,r FROM business.using_right WHERE r>=$1 ORDER BY k,r DESC')
+            for value in ['101','300','NULL']:
+                distinct_check('EXECUTE distinct_parameter('+value+')','SELECT DISTINCT ON(k) k,r FROM using_right WHERE r>='+value+' ORDER BY k,r DESC')
+            query('DEALLOCATE distinct_parameter')
+            failed('SELECT DISTINCT ON(k) k,r FROM business.using_right ORDER BY r,k','42P10')
+            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT(k,r) ON business.using_right TO cspark_reader; SET ROLE cspark_reader')
+            distinct_check('SELECT DISTINCT ON(k) k,r FROM business.using_right ORDER BY k,r DESC')
+            failed('SELECT DISTINCT ON(k) k,r FROM business.using_right ORDER BY k,tag','42501')
+            query('PREPARE distinct_acl AS SELECT DISTINCT ON(k) k,r FROM business.using_right ORDER BY k,r DESC')
+            query('RESET ROLE; REVOKE SELECT(r) ON business.using_right FROM cspark_reader; SET ROLE cspark_reader')
+            failed('EXECUTE distinct_acl','42501')
+            query('DEALLOCATE distinct_acl; RESET ROLE; DROP OWNED BY cspark_reader; DROP ROLE cspark_reader')
+            for index in [0,2,13,15]:
+                (root/('distinct-on-'+str(index)+'.bound')).write_text(query('SELECT pg_catalog.cspark_compile('+literal(queries[index])+')')[0][0])
+            (root/'distinct-on-acceptance.json').write_text(json.dumps({'checks':evidence,'describe_checks':schemas,'column_acl_and_cached_revoke':True,'unordered_and_tied_row_membership_checked':True,'independent_winners_checked':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},ensure_ascii=False,indent=2)+'\n')
+            print('PASS resident DISTINCT ON: '+str(len(evidence))+' ordered SQL comparisons, NULLs/duplicates, hidden keys, whole-row winners and nesting',flush=True)
+            if args.case=='distinct-on':return
+        if args.case in (None,'rank-frames'):
+            evidence=[]
+            frames=[
+                'ROWS BETWEEN 2 PRECEDING AND 1 FOLLOWING',
+                'ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING',
+                'ROWS BETWEEN 3 FOLLOWING AND 1 FOLLOWING',
+                'RANGE BETWEEN 2 PRECEDING AND 1 FOLLOWING',
+                'GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING',
+                'ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE CURRENT ROW',
+                'GROUPS BETWEEN CURRENT ROW AND CURRENT ROW EXCLUDE GROUP',
+                'RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE TIES',
+                'ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE NO OTHERS',
+            ]
+            for frame in frames:
+                spec='PARTITION BY active ORDER BY id '+frame
+                sql='SELECT id,RANK() OVER w AS r,DENSE_RANK() OVER w AS d,ROW_NUMBER() OVER w AS n FROM business.items WINDOW w AS ('+spec+') ORDER BY id'
+                expected=[[str(value) for value in row] for row in db.execute('SELECT id,RANK() OVER w,DENSE_RANK() OVER w,ROW_NUMBER() OVER w FROM read_parquet('+literal(typed)+') WINDOW w AS (PARTITION BY active ORDER BY id) ORDER BY id').fetchall()]
+                assert query(sql)==expected,(sql,query(sql),expected)
+                evidence.append(sql)
+            for frame in [frames[0],frames[4],frames[5],frames[6],frames[7]]:
+                sql='SELECT id,RANK() OVER w,DENSE_RANK() OVER w FROM business.items WINDOW w AS (PARTITION BY active ORDER BY label NULLS FIRST '+frame+') ORDER BY id'
+                expected=[[str(value) for value in row] for row in db.execute('SELECT id,RANK() OVER w,DENSE_RANK() OVER w FROM read_parquet('+literal(typed)+') WINDOW w AS (PARTITION BY active ORDER BY label NULLS FIRST) ORDER BY id').fetchall()]
+                assert query(sql)==expected,(sql,query(sql),expected)
+                evidence.append(sql)
+            query('PREPARE rank_frame_parameters(bigint,bigint) AS SELECT id,ROW_NUMBER() OVER(ORDER BY id ROWS BETWEEN $1 PRECEDING AND $2 FOLLOWING) FROM business.items ORDER BY id')
+            for parameters in ['2,1','0,0','-1,1','NULL,NULL']:
+                assert query('EXECUTE rank_frame_parameters('+parameters+')')==[[str(i),str(i+1)] for i in range(23)],parameters
+            query('DEALLOCATE rank_frame_parameters')
+            # A frame-independent ranking never opens frame-sensitive aggregates.
+            for frame in [frames[3],frames[4],frames[5]]:
+                failed('SELECT RANK() OVER w,SUM(id) OVER w FROM business.items WINDOW w AS (ORDER BY id '+frame+')','0A000')
+            failed('SELECT NTILE(2) OVER(ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM business.items','0A000')
+            rows,errors,_,_=client.query('SELECT RANK() OVER(ORDER BY id ROWS BETWEEN (1/0) PRECEDING AND CURRENT ROW) FROM business.items')
+            assert not rows and errors and errors[0]['C']=='22012',(rows,errors)
+            (root/'rank-frames-acceptance.json').write_text(json.dumps({'queries':evidence,'parameter_values':['2,1','0,0','-1,1','NULL,NULL'],'mixed_aggregate_fences':True,'constant_error_preserved':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
+            print('PASS resident pure ranking frames: '+str(len(evidence))+' SQL comparisons, peers, parameters and mixed-aggregate/error fences',flush=True)
+            if args.case=='rank-frames':return
+        if args.case in (None,'join-using'):
+            using_queries=[];evidence=[]
+            def using_fields(description):
+                offset=2;fields=[]
+                for _ in range(struct.unpack('!H',description[:2])[0]):
+                    end=description.index(b'\0',offset);name=description[offset:end].decode();offset=end+1
+                    _,_,oid,_,typmod,_=struct.unpack('!IhIhiH',description[offset:offset+18]);offset+=18
+                    fields.append((name,oid,typmod))
+                return fields
+            def check_using(sql,oracle=None):
+                # PG orders merged columns by the USING list. DuckDB instead
+                # retains their left-input order, so select the PG order explicitly.
+                if oracle is None and sql.startswith('SELECT *') and sql.endswith('USING(tag,k)'):
+                    oracle=sql.replace('SELECT *','SELECT tag,k,l,r',1)
+                # PG admits a NATURAL join with no common names; DuckDB does not.
+                if oracle is None and 'NATURAL JOIN (SELECT k AS other,x' in sql:
+                    oracle=sql.replace('NATURAL JOIN','CROSS JOIN',1)
+                if oracle is None and 'NATURAL FULL JOIN (SELECT k AS other,x' in sql:
+                    oracle=sql.replace('NATURAL FULL JOIN','FULL JOIN',1)+' ON true'
+                if oracle is None and ' j ON t.k=j.k' in sql:
+                    oracle=sql.replace('(business.using_left a FULL JOIN business.using_right b USING(k)) j',
+                                       '(SELECT k,l,r FROM business.using_left a FULL JOIN business.using_right b USING(k)) j')
+                expected=db.execute((oracle or sql).replace('business.',''))
+                columns=[(column[0],str(column[1])) for column in expected.description]
+                wanted=expected.fetchall();rows,errors,description,_=client.query(sql)
+                assert not errors,(sql,errors)
+                fields=using_fields(description)
+                assert [name for name,_,_ in fields]==[name for name,_ in columns],(sql,fields,columns)
+                if sql.startswith('SELECT * FROM business.using_left a ') and sql.endswith(('USING(k)','USING(tag,k)','business.using_right b')):
+                    assert next(oid for name,oid,_ in fields if name=='k')==20,(sql,fields)
+                def normalized(values):
+                    return tuple(None if value is None else
+                                 ('t' if value in (True,'t') else 'f') if kind=='BOOLEAN' else
+                                 str(value) if kind in ('VARCHAR','DATE') else Decimal(str(value))
+                                 for value,(_,kind) in zip(values,columns))
+                assert Counter(map(normalized,rows))==Counter(map(normalized,wanted)),(sql,rows,wanted)
+                evidence.append({'sql':sql,'oracle':oracle,'fields':fields,'rows':len(rows)})
+            for join in ('INNER','LEFT','RIGHT','FULL'):
+                using_queries.extend([
+                    'SELECT * FROM business.using_left a '+join+' JOIN business.using_right b USING(k)',
+                    'SELECT * FROM business.using_left a '+join+' JOIN business.using_right b USING(tag,k)',
+                    'SELECT * FROM business.using_left a NATURAL '+join+' JOIN business.using_right b',
+                    'SELECT k,a.k AS left_key,b.k AS right_key,l,r FROM business.using_left a '+join+' JOIN business.using_right b USING(k)',
+                    'SELECT * FROM (business.using_left '+join+' JOIN business.using_right USING(k)) AS joined',
+                    'SELECT * FROM (SELECT * FROM business.using_left WHERE false) a '+join+' JOIN business.using_right b USING(k)',
+                    'SELECT * FROM business.using_left a '+join+' JOIN (SELECT * FROM business.using_right WHERE false) b USING(k)',
+                ])
+            using_queries.extend([
+                'SELECT * FROM business.using_left a JOIN business.using_left b USING(k,tag,l)',
+                'SELECT * FROM business.using_left a NATURAL FULL JOIN business.using_left b',
+                'SELECT * FROM business.using_left a NATURAL JOIN (SELECT k AS other,x FROM business.using_third) b',
+                'SELECT * FROM business.using_left a NATURAL FULL JOIN (SELECT k AS other,x FROM business.using_third WHERE false) b',
+                'SELECT * FROM business.using_left a FULL JOIN business.using_right b USING(k) FULL JOIN business.using_third c USING(k)',
+                'SELECT j.k,t.x,j.l,j.r FROM business.using_third t LEFT JOIN (business.using_left a FULL JOIN business.using_right b USING(k)) j ON t.k=j.k',
+                'SELECT * FROM (SELECT k/2 AS k,l FROM business.using_left) a FULL JOIN (SELECT k/2 AS k,r FROM business.using_right) b USING(k) FULL JOIN business.using_third c USING(k)',
+                'SELECT k,l,r FROM (SELECT k,l,r FROM business.using_left a FULL JOIN business.using_right b USING(k) ORDER BY k NULLS LAST,l,r LIMIT 5) s ORDER BY k NULLS LAST,l,r',
+                'SELECT k,COUNT(*) AS n,SUM(l) AS total FROM business.using_left a FULL JOIN business.using_right b USING(k) GROUP BY k HAVING COUNT(*)>1',
+                'WITH j AS MATERIALIZED (SELECT k,l,r FROM business.using_left a FULL JOIN business.using_right b USING(k)) SELECT a.k,a.l,b.r FROM j a JOIN j b USING(k)',
+                'SELECT k,ROW_NUMBER() OVER(PARTITION BY k ORDER BY l,r) AS n FROM business.using_left a FULL JOIN business.using_right b USING(k)',
+                'SELECT * FROM (SELECT CAST(k AS DECIMAL(12,2)) AS k,l FROM business.using_left) a FULL JOIN (SELECT CAST(k AS DECIMAL(15,3)) AS k,r FROM business.using_right) b USING(k)',
+                'SELECT * FROM (SELECT k/2 AS k,l FROM business.using_left) a FULL JOIN (SELECT k/2 AS k,r FROM business.using_right) b USING(k)',
+                'SELECT * FROM (SELECT k,AVG(l) AS v FROM business.using_left GROUP BY k) a FULL JOIN (SELECT k,AVG(r) AS v FROM business.using_right GROUP BY k) b USING(k)',
+                'SELECT * FROM (SELECT AVG(l) AS k FROM business.using_left GROUP BY k) a FULL JOIN (SELECT r/10 AS k FROM business.using_right) b USING(k)',
+                'SELECT * FROM (SELECT CAST(k/2 AS BIGINT) AS k,l FROM business.using_left) a FULL JOIN business.using_right b USING(k)',
+                'SELECT * FROM (SELECT k,l FROM business.using_left WHERE false) a FULL JOIN (SELECT k,r FROM business.using_right WHERE false) b USING(k)',
+            ])
+            for sql in using_queries:check_using(sql)
+            check_using('SELECT keys.k,l,r FROM business.using_left a FULL JOIN business.using_right b USING(k) AS keys',
+                        'SELECT k,l,r FROM using_left a FULL JOIN using_right b USING(k)')
+            # Describe must agree before execution, including merged key coercions.
+            schema_evidence=[]
+            for index,sql in enumerate([
+                'SELECT * FROM business.using_left a FULL JOIN business.using_right b USING(tag,k)',
+                'SELECT * FROM (SELECT k/2 AS k,l FROM business.using_left) a FULL JOIN business.using_right b USING(k)',
+                'SELECT * FROM (SELECT AVG(l) AS k FROM business.using_left GROUP BY k) a FULL JOIN business.using_right b USING(k)',
+            ]):
+                _,errors,desc,_=client.query(sql);assert not errors,(sql,errors);fields=using_fields(desc)
+                assert next(oid for name,oid,_ in fields if name=='k')==(20 if index==0 else 701),(sql,fields)
+                statement=('using_schema'+str(index)).encode();portal=('using_portal'+str(index)).encode()
+                client.socket.sendall(packet(b'P',statement+b'\0'+sql.encode()+b'\0'+struct.pack('!H',0))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
+                _,errors,desc,_=client.read_until(b'Z');assert not errors,(sql,errors);assert using_fields(desc)==fields,(sql,using_fields(desc),fields)
+                client.socket.sendall(packet(b'B',portal+b'\0'+statement+b'\0'+struct.pack('!HHH',0,0,0))+packet(b'D',b'P'+portal+b'\0')+packet(b'S'))
+                _,errors,desc,_=client.read_until(b'Z');assert not errors,(sql,errors);assert using_fields(desc)==fields,(sql,using_fields(desc),fields)
+                client.socket.sendall(packet(b'C',b'P'+portal+b'\0')+packet(b'C',b'S'+statement+b'\0')+packet(b'S'));client.read_until(b'Z')
+                schema_evidence.append({'sql':sql,'fields':fields})
+            # An independent bag checks unmatched keys, input NULLs and 2x2 duplicates.
+            assert Counter(map(tuple,query('SELECT k,l,r FROM business.using_left a FULL JOIN business.using_right b USING(k)')))==Counter([
+                ('1','10','100'),('1','10','100'),('1','10','101'),('1','10','101'),('2','20','200'),
+                (None,'30',None),(None,None,'300'),('3',None,'300'),('4','40',None),('6','60','600')])
+            failed('SELECT * FROM business.using_left a JOIN business.using_right b USING(missing)','42703')
+            failed('SELECT * FROM business.using_left a JOIN business.using_right b USING(k,k)','42701')
+            failed('SELECT * FROM (SELECT k,k FROM business.using_left) a JOIN business.using_right b USING(k)','42702')
+            query('PREPARE using_parameter(integer) AS SELECT k,l,r FROM business.using_left a FULL JOIN business.using_right b USING(k) WHERE k>=$1')
+            check_using('EXECUTE using_parameter(3)','SELECT k,l,r FROM using_left a FULL JOIN using_right b USING(k) WHERE k>=3')
+            check_using('EXECUTE using_parameter(NULL)','SELECT k,l,r FROM using_left a FULL JOIN using_right b USING(k) WHERE k>=NULL')
+            query('DEALLOCATE using_parameter')
+            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT(k) ON business.using_left,business.using_right TO cspark_reader')
+            query('SET ROLE cspark_reader')
+            check_using('SELECT k FROM business.using_left a FULL JOIN business.using_right b USING(k)')
+            failed('SELECT k,l FROM business.using_left a FULL JOIN business.using_right b USING(k)','42501')
+            query('PREPARE using_acl AS SELECT k FROM business.using_left a NATURAL JOIN (SELECT k FROM business.using_right) b')
+            query('RESET ROLE; REVOKE SELECT(k) ON business.using_right FROM cspark_reader; SET ROLE cspark_reader')
+            failed('EXECUTE using_acl','42501')
+            query('DEALLOCATE using_acl; RESET ROLE; DROP OWNED BY cspark_reader; DROP ROLE cspark_reader')
+            (root/'join-using-acceptance.json').write_text(json.dumps({'checks':evidence,'describe_checks':schema_evidence,'column_acl_and_cached_revoke':True,'independent_full_join_bag':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},ensure_ascii=False,indent=2)+'\n')
+            print('PASS resident JOIN USING/NATURAL: '+str(len(evidence))+' SQL comparisons, labels/types, NULLs, duplicates, aliases, nesting and parameters',flush=True)
+            if args.case=='join-using':return
         if args.case=='shuffle':
             queries=[
                 ('window','SELECT id,SUM(amount) OVER(PARTITION BY active) AS total FROM business.items ORDER BY id'),
@@ -2780,8 +3115,7 @@ def main():
             assert len(actual)==len(expected) and all(all(equal_cell(a,b,f) for a,b,f in zip(row,want,floating)) for row,want in zip(actual,expected)),(sql,actual,expected)
         _,errors,_,_=client.query('SELECT ROUND(price,CAST(id AS INTEGER)) FROM business.money')
         assert errors and errors[0]['C']=='0A000',errors
-        _,errors,_,_=client.query('SELECT DISTINCT ON (user_id) user_id,amount FROM orders ORDER BY user_id,amount')
-        assert errors and errors[0]['C']=='0A000',errors
+        assert query('SELECT DISTINCT ON (user_id) user_id,amount FROM orders ORDER BY user_id,amount LIMIT 3')==[['0',None],['1','1'],['2','2']]
         assert query('SELECT ROUND(CAST(2.5 AS DOUBLE PRECISION)) AS constant,ROUND(value) AS value FROM business.floating ORDER BY value NULLS FIRST')==[['2',None],['2','-2'],['2','2']]
         for sql in [
             'SELECT COUNT(DISTINCT amount) AS ndv,COUNT(amount) AS n,STDDEV_SAMP(amount) AS sd,SUM(amount) AS total,AVG(amount) AS mean FROM orders WHERE user_id<8',

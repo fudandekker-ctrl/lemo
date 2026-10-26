@@ -13,6 +13,35 @@ int main() {
     using namespace cspark;
     try {
         {
+            const Schema schema{{1,"v",{},true},{2,"step",{TypeKind::Integer},true}};
+            LocalPlan plan;plan.version=45;plan.inputs={{0,schema}};
+            LocalPlanNode input;input.id=1;input.schema=schema;
+            LocalPlanNode window;window.id=2;window.kind=LocalNodeKind::WindowAggregate;window.children={1};window.schema=schema;
+            window.schema.push_back({3,"previous",{},true});
+            window.window_offsets={{false,column(0,schema[0]),column(0,schema[1]),null_expression({})}};
+            plan.nodes={input,window};plan.outputs={{0,2,true}};
+            const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"v45 LAG roundtrip");
+            for(unsigned fault=0;fault<10;++fault){auto invalid=plan;auto &w=invalid.nodes[1];
+                if(fault==0)invalid.version=44;
+                else if(fault==1)w.window_offsets[0].offset=integer_expression(1);
+                else if(fault==2)w.window_offsets[0].default_value=null_expression({TypeKind::Date});
+                else if(fault==3)w.schema.back().nullable=false;
+                else if(fault==4)w.schema.back().type={TypeKind::Date};
+                else if(fault==5)w.window_offsets[0].value=arithmetic_expression(ExpressionKind::Add,column(0,schema[0]),integer_expression(1));
+                else if(fault==6)invalid.nodes[0].window_offsets=w.window_offsets;
+                else if(fault==7)w.schema.pop_back();
+                else if(fault==8)w.window_offsets[0].value.reset();
+                else {auto stale=std::make_shared<BoundExpression>(*w.window_offsets[0].value);stale->column_id=99;w.window_offsets[0].value=stale;}
+                bool bad=false;try{validate_local_plan(invalid);}catch(const std::exception &){bad=true;}require(bad,"malformed LAG contract admitted");
+            }
+            auto malformed=wire;const auto flag=malformed.find("offset_windows 1\n0\n");require(flag!=std::string::npos,"missing offset wire flag");
+            malformed.replace(flag,19,"offset_windows 1\n2\n");bool rejected=false;
+            try{decode_local_plan(malformed);}catch(const std::exception &){rejected=true;}require(rejected,"invalid LAG direction wire admitted");
+            auto legacy=plan;legacy.version=44;legacy.nodes[1].window_offsets.clear();legacy.nodes[1].window_rankings={LocalNodeKind::WindowRowNumber};legacy.nodes[1].aggregates={{LocalAggregateKind::CountStar,{}}};
+            legacy.nodes[1].schema=schema;legacy.nodes[1].schema.push_back({3,"count",{},false});legacy.nodes[1].schema.push_back({4,"rank",{},false});
+            const auto old_wire=encode_local_plan(legacy);require(old_wire.find("offset_windows")==std::string::npos && encode_local_plan(decode_local_plan(old_wire))==old_wire,"v44 layout changed");
+        }
+        {
             LocalPlan empty;empty.version=35;LocalPlanNode node;node.id=1;node.kind=LocalNodeKind::Empty;
             node.schema={{1,"exact",{TypeKind::Decimal,38,38},false},{2,"text",{TypeKind::Varchar},true}};
             empty.nodes={node};empty.outputs={{0,1,true}};

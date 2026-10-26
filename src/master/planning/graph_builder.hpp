@@ -82,6 +82,8 @@ public:
             if(e->kind==ExpressionKind::Scalar)plan.version=std::max<uint32_t>(plan.version,scalar_contract(e->name).min_version);
             for(const auto &child:e->children)promote(child);
         };
+        if(!node.window_offsets.empty())plan.version=std::max<uint32_t>(plan.version,45);
+        for(const auto &w:node.window_offsets){promote(w.value);promote(w.offset);promote(w.default_value);}
         for(const auto &e:node.expressions)promote(e);
         for(const auto &key:node.sort_keys)promote(key.expression);
         if(node.predicate)promote(*node.predicate);

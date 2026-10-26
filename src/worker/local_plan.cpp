@@ -607,6 +607,17 @@ private:
                     key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
                 window->expressions.push_back(std::move(value));
             }
+            for(const auto &w:node.window_offsets){
+                auto value=d::make_uniq<d::BoundWindowExpression>(w.lead?d::ExpressionType::WINDOW_LEAD:d::ExpressionType::WINDOW_LAG,type(w.value->type),nullptr,nullptr);
+                value->children.push_back(expression(w.value,children));
+                value->offset_expr=d::BoundCastExpression::AddCastToType(*connection_.context,expression(w.offset,children),d::LogicalType::BIGINT);
+                value->default_expr=expression(w.default_value,children);value->ignore_nulls=false;
+                value->start=d::WindowBoundary::UNBOUNDED_PRECEDING;value->end=d::WindowBoundary::UNBOUNDED_FOLLOWING;
+                for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
+                for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
+                    key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
+                window->expressions.push_back(std::move(value));
+            }
             if(frame_count){
                 // Strip the task-private count before exposing the declared schema.
                 d::vector<d::unique_ptr<d::Expression>> output;

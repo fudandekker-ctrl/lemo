@@ -60,6 +60,14 @@ Extended：Parse 保存 Query/CachedPlanSource；Bind 经 GetCachedPlan 取得�
 
 跨 ABI 只传自有值描述，跨服务不传 PG 指针/OID 内存结构。PG 已接受某种 SQL 不代表 C++ 能执行，转换后须校验公共计划能力；C++ 已有算子也不代表 PG 描述已接通。普通函数和数值类型推导继续共用公共契约，禁止建立仅供 Describe 的另一套公式。
 
+USING/NATURAL 沿 PG 已绑定的 Join 条件、列序和别名表达式转换，owned 定型前使用 PG 的 Join alias 展开保留 FULL COALESCE 与 nullingrels。派生输入类型变化后重解 Join 自动生成的隐式共同类型转换，用户显式 CAST 保留；正常 PG 规划后的列槽仍按既有规则转换，后端 Join 和协议不变。当前范围与证据见 [USING/NATURAL](../work-items/join-using-natural.md)。
+
+纯 RANK/DENSE_RANK/ROW_NUMBER spec 按固定 PG support 回调的帧无关契约转换，不套用聚合帧限制；offset 表达式准入、PG 原表达式预处理及混合聚合帧门禁保留，见[排名帧记录](../work-items/ranking-and-distinct.md)。
+
+LAG/LEAD 按一至三个参数转换为 LocalPlan v45 的同 spec offset 向量；派生类型变化后刷新 PG 多态窗口结果/共同类型，原 OID 权限仍在 Portal 重检。值、偏移、默认值需通过不失败求值门禁，以兼容 PG 按需求值与 DuckDB 提前参数计算；frame offset 的独立检查及混合聚合帧门禁保留。见[标准契约](README.md#lag-lead-v45)与[验证](../work-items/lag-lead.md)。
+
+PG Unique 的全部输出均为键时转换为完整分组去重；有非键输出时按输入排序属性降低为已有 ROW_NUMBER、Filter、Project，保留 DISTINCT ON 的完整首行及内外排序/LIMIT。临时字段受原宽度预算约束，输出剔除；不增加公共协议或后端算子，见[选首行记录](../work-items/ranking-and-distinct.md)。
+
 UNION ALL 在同一路径内接通：分析阶段从内向外统一各 SetOperationStmt 的公共 OID/NUMERIC typmod 与输出位置，PG 继续规划；C adapter 导出 Append/MergeAppend 的分支及位置输出，C++ adapter 将各分支投影到统一 Schema，再使用已有 UnionAll。PG MergeAppend 的排序只作为属性保留，在分支 LIMIT 等语义消费处恢复真实 Sort，不固定 DuckDB 的本地实现。分支类型协商复用公共数值共同类型，精确 DECIMAL 超出 38 拒绝；nullable 为各分支的 OR，采用已有投影可空性扩宽规则。PG 裁掉分支后，出站图只保留实际扫描来源，但原权限检查不省略。纯常量业务分支、INTERSECT/EXCEPT 及其他原先拒绝的子计划仍不开放；后续普通 DISTINCT/UNION DISTINCT 的接通见本页末尾增量，见[交付证据](../work-items/architecture-evolution.md#union-all-slice)。
 
 ### 3.2 自有计划到物理执行与 AQE
@@ -108,7 +116,7 @@ Portal 持有独立引擎状态而非 QueryDesc/EState。结果通过公共类�
 
 当前增量沿现有 scalar 白名单登记 LOWER、ROUND；公共类型/NULL 推导同时用于 Describe、协议校验和原生绑定。DECIMAL ROUND 按 pinned DuckDB 固定整数 scale 推导结果，动态或 NULL scale 明确拒绝；DOUBLE/整数支持运行 scale。原生单参 FLOAT8 ROUND 通过已有表达式组合保留 PG rint 的 ties-to-even，避免常量/列值不一致；NUMERIC 签名仍按 ties-away。PG 原本绑定合法的 NUMERIC ROUND 在 division/AVG 转 DOUBLE 后，保留合法 PG 函数签名的隐式 NUMERIC 包装，自有 converter 沿已有 NUMERIC_WIDEN 语义去除包装。未注册 PG 新函数或重写业务 SQL。LOWER 采用 PG C locale 的 ASCII 规则，用 DuckDB 原生 translate 计算，以保持 PG 常量折叠与列值行为一致；非 ASCII 保持，不承诺 Unicode 大小写转换，见[差异记录](../type-semantics-differences.md)。
 
-SELECT DISTINCT 与 UNION DISTINCT 转现有分组聚合；SetOperationStmt、distinctClause 的比较元数据跟随公共类型刷新。Unique 的隐藏非键字段占位为带类型 NULL，避免成为附加分组键；这些字段不属于可见去重结果。PG 去除结果 collation 的文本 Relabel 只在输入仍可证明为 C 时穿透，其他表达式仍按原门禁校验。实现、失败与最终验证见[唯一记录](../work-items/architecture-evolution.md#operator-completion)；DISTINCT ON、INTERSECT/EXCEPT、窗口、外连接等仍未开放；COUNT DISTINCT 已由后续[完整组聚合切片](../work-items/architecture-evolution.md#complete-aggregates)接通。
+SELECT DISTINCT 与 UNION DISTINCT 沿完整键分组去重；Unique 若包含非键输出，按[选首行契约](../work-items/ranking-and-distinct.md)保留完整行，不扩大去重域。SetOperationStmt、distinctClause 的比较元数据跟随公共类型刷新。PG 去除结果 collation 的文本 Relabel 只在输入仍可证明为 C 时穿透，其他表达式仍按原门禁校验。前序实现和验证见[历史记录](../work-items/architecture-evolution.md#operator-completion)，当前集合/窗口/Join 范围以[能力矩阵](../development/sql-capabilities.md)为准。
 
 ### 无谓词连接与 DECIMAL AVG 的补齐
 

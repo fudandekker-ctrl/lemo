@@ -6,6 +6,7 @@
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/master/stage_statistics.hpp"
 #include "cspark/master/materialization.hpp"
+#include "cspark/master/plan_comparison.hpp"
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/local_plan.hpp"
 #include "typed_graph_fixture.hpp"
@@ -122,6 +123,15 @@ int main() {
     const auto root=fs::temp_directory_path()/("cspark-typed-execution-"+std::to_string(getpid()));
     try {
         fs::create_directories(root);
+        {
+            LocalPlanNode node;node.window_offsets={{false,integer_expression(1),cast_expression(integer_expression(1),{TypeKind::Integer}),integer_expression(0)}};
+            using adaptive_comparison_detail::Comparison;
+            auto copy=node;require(Comparison::same(node,copy),"offset contract copy differs");
+            copy.window_offsets[0].lead=true;require(!Comparison::same(node,copy),"adaptive comparison ignores LAG/LEAD direction");
+            copy=node;copy.window_offsets[0].offset=cast_expression(integer_expression(2),{TypeKind::Integer});require(!Comparison::same(node,copy),"adaptive comparison ignores offset");
+            copy=node;copy.window_offsets[0].default_value=integer_expression(9);require(!Comparison::same(node,copy),"adaptive comparison ignores default");
+            copy=node;copy.window_offsets[0].value=integer_expression(2);require(!Comparison::same(node,copy),"adaptive comparison ignores value");
+        }
         DuckDBExecutor db((root/"fixture").string());
         const auto a=root/"a.parquet",b=root/"b.parquet",r=root/"r.parquet";
         db.query("COPY (SELECT k::BIGINT k,v::BIGINT v FROM (VALUES (1,10),(1,20),(NULL,30),(2,NULL)) t(k,v)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
