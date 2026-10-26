@@ -1,4 +1,5 @@
 #include "cspark/master/stage_statistics.hpp"
+#include "cspark/master/materialization.hpp"
 #include <algorithm>
 #include <iomanip>
 #include <limits>
@@ -51,6 +52,10 @@ StageStatistics summarize_validated_stage(const ExecutionPlan &plan, const std::
     return result;
 }
 } // namespace
+StageStatistics MaterializationState::summarize_selected(uint32_t dataset,
+    const std::vector<ResultManifest> &selected) const {
+    return summarize_validated_stage(plan_, query_, digest_, dataset, selected);
+}
 StageStatistics summarize_stage(const ExecutionPlan &plan, const std::string &query_id,
     const std::string &plan_sha256, uint32_t stage_id, const std::vector<ResultManifest> &selected) {
     validate_plan(plan);

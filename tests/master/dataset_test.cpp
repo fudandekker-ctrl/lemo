@@ -383,8 +383,10 @@ void adaptive_coalescing() {
     check(same_adaptive_plan(codec_snapshot,decode_plan(alias_wire,"adaptive")));
     check(same_adaptive_plan(codec_snapshot,aliased));
     AdaptivePlanWriter alias_writer(alias_directory,aliased,"adaptive");
+    MaterializationState alias_state(aliased,"adaptive",original_bytes);
     ++mutable_expression->integer;
     check(!same_adaptive_plan(codec_snapshot,aliased));
+    alias_state.replace_unstarted_tasks(chain->plan,chain->revised_stages);
     rejects([&] {alias_writer.append(aliased,map_view,*chain);});
     check(!fs::exists(alias_directory/"result-coalescing.plan"));
     AqeTelemetry record_observed(true);
@@ -405,6 +407,23 @@ void adaptive_coalescing() {
     AqeTelemetry fast_timing(true);
     fast.replace_unstarted_tasks(chain->plan,chain->revised_stages,&fast_timing,&validated);
     check(fast_timing.metrics()[AqeTelemetry::ContractEncodeCompare].calls == 1);
+    // Both installation paths must detach caller-retained mutable expressions.
+    for (bool use_evidence : {false,true}) {
+        auto incoming=decode_plan(encode_plan(chain->plan,"adaptive"),"adaptive");
+        std::shared_ptr<BoundExpression> retained;
+        for (auto &stage : incoming.stages) if (stage.local_plan) for (auto &node : stage.local_plan->nodes)
+            if (!retained && !node.expressions.empty()) {
+                retained=std::make_shared<BoundExpression>(*node.expressions.front());
+                node.expressions.front()=retained;
+            }
+        check(bool(retained));
+        MaterializationState installed(plan,"adaptive",original_bytes);
+        installed.replace_unstarted_tasks(incoming,chain->revised_stages,nullptr,use_evidence?&validated:nullptr);
+        retained->qualifier="caller-mutated";
+        // Unchanged committed revision remains admissible; a borrowed caller
+        // expression must not change the private contract comparison baseline.
+        installed.replace_unstarted_tasks(chain->plan,{},nullptr,&validated);
+    }
     const auto reject_activation = [&](auto mutate) {
         auto changed = decode_plan(encode_plan(chain->plan,"adaptive"),"adaptive");
         mutate(changed);

@@ -1,5 +1,6 @@
 #include "cspark/master/planning.hpp"
 #include "cspark/master/stage_statistics.hpp"
+#include "cspark/master/materialization.hpp"
 #include "cspark/master/control_timings.hpp"
 #include <functional>
 #include <iostream>
@@ -21,11 +22,17 @@ int main() {
             const auto single = summarize_stage(plan,"q",digest,0,outputs);
             const auto batch = summarize_stages(plan,"q",digest,{{0,outputs}});
             check(encode_stage_statistics(single)==encode_stage_statistics(batch.at(0)));
+            MaterializationState state(plan,"q",digest);
+            check(encode_stage_statistics(single)==encode_stage_statistics(state.commit(0,outputs).statistics));
+            check(state.commit(0,outputs).generation==1);
             return single;
         };
         auto reject_selection = [&](const auto &outputs) {
             rejects([&] { summarize_stage(plan,"q",digest,0,outputs); });
             rejects([&] { summarize_stages(plan,"q",digest,{{0,outputs}}); });
+            MaterializationState state(plan,"q",digest);
+            rejects([&] { state.commit(0,outputs); });
+            check(!state.ready(0));
         };
         const auto result = summarize(selected);
         check(result.partitions.at(0).rows == 0 && result.partitions.at(0).stored_bytes == 25);
@@ -66,6 +73,19 @@ int main() {
         auto invalid_plan=plan;invalid_plan.stages.back().id=invalid_plan.stages.front().id;
         rejects([&] { summarize_stages(invalid_plan,"q",digest,{{0,selected}}); });
         check(summarize_stages(plan,"q",digest,{}).empty());
+        rejects([&] { MaterializationState state(invalid_plan,"q",digest); });
+        auto invalid_wire_plan=plan;invalid_wire_plan.strategy_reason.push_back('\0');
+        rejects([&] { MaterializationState state(invalid_wire_plan,"q",digest); });
+        rejects([&] { MaterializationState state(plan,"",digest); });
+        auto caller_plan=plan;
+        MaterializationState fixed(caller_plan,"q",digest);
+        caller_plan.stages.clear();
+        check(encode_stage_statistics(fixed.commit(0,selected).statistics)==encode_stage_statistics(result));
+        fixed.invalidate(selected.front().identity);
+        rejects([&] { fixed.commit(0,selected); });
+        auto retry=selected;retry.front().identity.attempt_id++;
+        check(fixed.commit(0,retry).generation==2);
+
         using Timing=ControlTimings;
         const auto nested=Timing::summarize({{Timing::ResultApply,0,10},{Timing::ResultCollect,1,3},
             {Timing::ResultCommit,3,9},{Timing::ResultLifecycle,9,10}},0,10);

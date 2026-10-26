@@ -399,6 +399,14 @@ Older reports without it do not measure that boundary. The
 [five-query statistics optimization](work-items/framework-statistics-optimization.md)
 documents the retained checks and local comparison.
 
+Runtime `result_commit` no longer revalidates the complete query plan. Its
+MaterializationState owns a definition established at construction/revision;
+completion checks and aggregates only this Stage's selected output metadata.
+Admission cost remains inside the measured Stage window. Writer-backed AQE
+updates reuse the existing independent decoded revision; standalone updates
+retain the existing codec round trip. See the
+[five-query completion comparison](work-items/framework-materialization-commit.md).
+
 Concurrent cumulative times are not an additive wall-time partition. `coverage_ns`
 is an eight-element nonoverlapping partition of `window_ns`: index bits 1, 2 and 4
 mean AQE, preparation/dispatch and completion respectively. Index 0 is time outside
