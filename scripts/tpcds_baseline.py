@@ -13,6 +13,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import re
 import socket
 import subprocess
 import sys
@@ -286,11 +287,18 @@ def main():
                 known_diagnostics = set(diagnostic_root.iterdir()) if args.telemetry else set()
                 if args.telemetry:
                     row['worker_before'] = {ep: json.loads(run([binary, 'worker-stats', ep])) for ep in workers}
+                    prepare_before = len(re.findall(r'CSPARK_PORTAL_PREPARE ns=([0-9]+)',
+                                                   (frontend / 'postgres.log').read_text(errors='replace')))
                 request_begin = time.monotonic()
                 actual, errors, description, _ = client.query(sql)
                 row['request_seconds'] = time.monotonic() - request_begin
                 if args.telemetry:
                     row['worker_after'] = {ep: json.loads(run([binary, 'worker-stats', ep])) for ep in workers}
+                    prepares = re.findall(r'CSPARK_PORTAL_PREPARE ns=([0-9]+)',
+                                          (frontend / 'postgres.log').read_text(errors='replace'))[prepare_before:]
+                    row['portal_prepare_capture_count'] = len(prepares)
+                    if len(prepares) == 1:
+                        row['portal_prepare_ns'] = int(prepares[0])
                     created = sorted(set(diagnostic_root.iterdir()) - known_diagnostics)
                     row['diagnostic_queries'] = [str(p.relative_to(output)) for p in created]
                     row['coordinator_timing_captured'] = bool(created) and all(

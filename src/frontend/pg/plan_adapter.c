@@ -1470,7 +1470,7 @@ static uint32 register_mark_subplan(SubPlan *sub,Plan *owner,PlanContext *contex
     {List *saved=context->mark_params;if(list_length(sub->paramIds)!=1)cspark_pg_unsupported("IN parameter arity");context->mark_params=sub->paramIds;mark.predicate=owned_expr(sub->testexpr,owner,context,depth+1);context->mark_params=saved;}
     graph_append(build,&mark);return mark.exec_param;
 }
-char *cspark_pg_adapt_plan(PlannedStmt *planned,ParamListInfo params) {
+void *cspark_pg_adapt_owned_plan(PlannedStmt *planned,ParamListInfo params) {
     PlanContext context;GraphBuild build;CsparkPgGraph graph;CsparkPgOperator output;
     void *volatile owned=NULL;CsparkPgError error;char *wire=NULL;uint32 *child;
     if(!planned->externalExecution || !planned->externalBindings)cspark_pg_unsupported("plan lacks Portal ownership");
@@ -1493,8 +1493,14 @@ char *cspark_pg_adapt_plan(PlannedStmt *planned,ParamListInfo params) {
     memset(&graph,0,sizeof(graph));graph.result=graph_append(&build,&output);
     graph.sources=context.sources;graph.bindings=context.bindings;graph.aliases=context.aliases;graph.nodes=build.count;graph.operators=build.nodes;
     owned=cspark_pg_adapt_graph(&graph,&error);if(!owned)cspark_pg_abi_error(&error);
+    if(planned->commandType==CMD_INSERT){
+        PG_TRY();{wire=pstrdup(cspark_pg_plan_wire(owned));}PG_FINALLY();{cspark_pg_plan_free(owned);}PG_END_TRY();
+        owned=cspark_pg_insert_plan(wire,strVal(llast(planned->externalBindings)),&error);if(!owned)cspark_pg_abi_error(&error);
+    }
+    return owned;
+}
+char *cspark_pg_adapt_plan(PlannedStmt *planned,ParamListInfo params) {
+    void *volatile owned=cspark_pg_adapt_owned_plan(planned,params);char *wire=NULL;
     PG_TRY();{wire=pstrdup(cspark_pg_plan_wire(owned));}PG_FINALLY();{cspark_pg_plan_free(owned);}PG_END_TRY();
-    if(planned->commandType==CMD_INSERT){owned=cspark_pg_insert_plan(wire,strVal(llast(planned->externalBindings)),&error);if(!owned)cspark_pg_abi_error(&error);
-        PG_TRY();{wire=pstrdup(cspark_pg_plan_wire(owned));}PG_FINALLY();{cspark_pg_plan_free(owned);}PG_END_TRY();}
     return wire;
 }

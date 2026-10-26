@@ -22,6 +22,12 @@ def summarize(directory):
     for query in report['queries']:
         row = {'query': query['query'], 'comparison': query['comparison'],
                'request_seconds': query.get('request_seconds'), 'issues': []}
+        if 'portal_prepare_capture_count' in query:
+            row['portal_prepare_capture_count'] = query['portal_prepare_capture_count']
+            if row['portal_prepare_capture_count'] != 1:
+                row['issues'].append('portal_prepare_coverage')
+        if 'portal_prepare_ns' in query:
+            row['portal_prepare_ns'] = query['portal_prepare_ns']
         counters = {}
         for endpoint, before in query.get('worker_before', {}).items():
             after = query['worker_after'][endpoint]
@@ -92,12 +98,14 @@ def main():
     (directory / 'query-cycles.json').write_text(json.dumps(result, indent=2) + '\n')
     lines = ['# Query cycle timing', '',
              'Seconds. Worker execute is summed task work; active union includes fetch/wait and is not CPU or a DAG critical path.', '',
-             '| SQL | comparison | request | Master planning | Stage | statistics export | Worker execute sum | Worker attempt active union | request minus Gateway | issues |',
-             '|---|---|---:|---:|---:|---:|---:|---:|---:|---|']
+             '| SQL | comparison | request | Portal prepare | Master planning | Stage | statistics export | Worker execute sum | Worker attempt active union | request minus Gateway | issues |',
+             '|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|']
     def seconds(row, key, field):
         return f"{row[key][field] / 1e9:.6f}" if field in row.get(key, {}) else 'missing'
     for row in result['rows']:
+        portal = f"{row['portal_prepare_ns']/1e9:.6f}" if 'portal_prepare_ns' in row else 'missing'
         lines.append(f"| Q{row['query']:02} | {row['comparison']} | {row.get('request_seconds', 0):.6f} | "
+                     f"{portal} | "
                      f"{seconds(row, 'service', 'planning_ns')} | {seconds(row, 'coordinator', 'stages_ns')} | "
                      f"{seconds(row, 'coordinator', 'statistics_ns')} | "
                      f"{row['worker_delta'].get('task_execute_ns', 0)/1e9:.6f} | "

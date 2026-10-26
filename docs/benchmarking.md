@@ -523,6 +523,15 @@ or failed-query diagnostics do not establish complete coverage; request minus
 Gateway duration is not pure PG planning. Result data is not included in these
 timing files; existing event logs/BoundPlans have their ordinary diagnostic scope.
 
+With this explicit sink, successful business SELECT Portal starts also record
+`CSPARK_PORTAL_PREPARE ns=N` in the PG log. The single-client runner captures
+exactly one new record per SQL as `portal_prepare_ns`; its capture count makes
+missing/ambiguous records visible. It includes adaptation and result descriptor
+preparation, not PG's earlier analysis/planning. It is nested within request
+latency and the request-minus-Gateway view, not an additional additive phase.
+Older reports lack this measurement. See the
+[five-query Portal preparation comparison](work-items/framework-portal-prepare.md).
+
 `CSPARK_PG_RPC_TIMEOUT_MS` optionally selects the frontend's per-RPC timeout
 (1..3600000ms, default unchanged at 500ms). The runner exposes the same explicit
 budget as `--frontend-rpc-timeout-ms`. Keep it identical across comparisons;

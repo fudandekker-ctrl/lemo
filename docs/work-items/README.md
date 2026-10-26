@@ -1,6 +1,8 @@
 # 实现与验证索引
 
-当前性能切片：[Stage 完成职责与移除全计划重查](framework-materialization-commit.md)，只在计划建立/更新时建立私有定义，Stage 完成保留本阶段有效输出规则；仅五条 SQL 对照。
+当前性能切片：[Portal 准备复用 adapter 对象](framework-portal-prepare.md)，删除读取 Schema 的额外整图编解码；仅五条对照与直接相关小场景。
+
+前序性能切片：[Stage 完成职责与移除全计划重查](framework-materialization-commit.md)，只在计划建立/更新时建立私有定义，Stage 完成保留本阶段有效输出规则；仅五条 SQL 对照。
 
 前序性能切片：[五条 SQL trace 与统计收尾批量校验](framework-statistics-optimization.md)，仅五条对照与两项聚焦测试；区分统计导出局部收益与端到端波动。
 
