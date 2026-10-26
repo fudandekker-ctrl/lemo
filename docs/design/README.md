@@ -127,7 +127,7 @@ DECIMAL 来源映射为精确 NUMERIC(p,s)，固定读取 Schema 与 PG typmod �
 
 显式整数CAST不能因PG最初的整数类型推导而丢失。adapter借助PG自身raw parser保留CAST的操作符/列/函数token位置，在自有定型时恢复SMALLINT/INTEGER/BIGINT转换；不按共享左子表达式位置匹配，也不重新执行业务SQL。必要的隐式NUMERIC桥仅用于让PG保留显式身份转换，公共计划仍是已有有检查CAST。根查询的GROUP BY保留原始分组域，公共定型后重新检查SELECT/HAVING，不能因PG去重而把先CAST再分组改成先分组再CAST。嵌套重定型的歧义CAST分组、需重建的分组集/含子查询分组尚未贯通，明确拒绝并列入[缺口清单](../development/sql-foundations.md)。
 
-**UNION ALL 的当前接入：** 仍由 PG 完成初始规划，adapter 将 Append/MergeAppend 翻译为已有 UnionAll 关系节点，不将 PG 合并算法带入 C++。按位置统一各分支的公共类型、可空性及字段身份，Describe 和执行共用同一 converter 定型；DECIMAL 的精确共同精度超过 38 时明确拒绝。每个分支先完成自己的排序/LIMIT，Union 不声明输入/输出顺序，外层排序/LIMIT 独立保留。master 用已有 Narrow 分区映射完整且不重复地覆盖各分支；全局算子或 Gather 消费者不能融合到多任务阶段时，沿现有 materialize/Stage 路径先完成其单任务结果，不放松公共校验。所有运行输出仍由 OutputTracker/既有恢复管理。当前接通已有来源/算子范围内的 UNION ALL；后续 SELECT DISTINCT/UNION DISTINCT 复用分组聚合，详见本节末尾持续补齐。INTERSECT、EXCEPT、混合业务来源的纯常量分支等仍明确拒绝，不实现 Values、共享 CTE 或新调度权威。源码与验收见[本轮记录](../work-items/architecture-evolution.md#union-all-slice)。
+**UNION ALL 的当前接入：** 仍由 PG 完成初始规划，adapter 将 Append/MergeAppend 翻译为已有 UnionAll 关系节点，不将 PG 合并算法带入 C++。按位置统一各分支的公共类型、可空性及字段身份，Describe 和执行共用同一 converter 定型；DECIMAL 的精确共同精度超过 38 时明确拒绝。每个分支先完成自己的排序/LIMIT，Union 不声明输入/输出顺序，外层排序/LIMIT 独立保留。master 用已有 Narrow 分区映射完整且不重复地覆盖各分支；全局算子或 Gather 消费者不能融合到多任务阶段时，沿现有 materialize/Stage 路径先完成其单任务结果，不放松公共校验。所有运行输出仍由 OutputTracker/既有恢复管理。当前集合范围包含UNION ALL/DISTINCT、INTERSECT/EXCEPT DISTINCT/ALL，具体完整域见后续集合契约；v52扩展VALUES/纯常量与业务来源的混合输入，保留各层排序/LIMIT。显式共享CTE沿v5契约，不新增调度权威。源码与验收见[本轮记录](../work-items/architecture-evolution.md#union-all-slice)。
 
 上述约束归入本标准设计；开发映射与实际证据见 [P05 实施记录](../work-items/P05-resident-frontend.md)，不另设平行架构。
 
@@ -1603,7 +1603,7 @@ QueryScope新增词法父作用域与CTE定义集合，按ctelevelsup和名称�
 
 固定PG17.4源码`optimizer/plan/subselect.c:SS_process_ctes`的CTE_SUBLINK使用特殊setParam作生产者间通信，不能当普通标量结果。converter跳过该特殊InitPlan值路径，只用CteScan.ctePlanId索引自有PlannedStmt子计划并有循环/范围围栏；一个生产者仅转换一次。每个CteScan按生产者可见输出位置生成自己的Project/谓词，C++适配器将SHARED_ROOT私有标记变为BoundPlan v5共享根元数据，不把PG指针/OID/slot/cteParam送入公共图。PG Sort/Hash/Material选择仍不决定分布式实现；master沿既有根标记和Dataset/RDD选择中立物化与分支布局，Worker不感知CTE。无需修改PG Portal ABI2核心补丁或Task/ExecutionPlan版本，模块/master仍需匹配v5能力。
 
-显式物化根保留完整表达式求值域，外层空过滤不能隐藏根内错误；未使用定义不进入执行图，不执行它。非空/NULL/重复/空输出、层级与同名遮蔽、DECIMAL与AVG类型、窗口/ROLLUP、标量基数、参数及权限必须由真实SQL验证。保存PG产生的公共计划可重放同一共享生产者；Coordinator崩溃后只依赖保存执行DAG，不重新调用PG或恢复PG内部参数。恒假无来源Result由v35 Empty契约承接，非空literal关系仍拒绝；SQL正确性与默认期限通过分别记入验收记录。
+显式物化根保留完整表达式求值域，外层空过滤不能隐藏根内错误；未使用定义不进入执行图，不执行它。非空/NULL/重复/空输出、层级与同名遮蔽、DECIMAL与AVG类型、窗口/ROLLUP、标量基数、参数及权限必须由真实SQL验证。保存PG产生的公共计划可重放同一共享生产者；Coordinator崩溃后只依赖保存执行DAG，不重新调用PG或恢复PG内部参数。恒假无来源Result由v35 Empty契约承接，非空literal/VALUES沿[v52](#literal-relation-v52)；SQL正确性与默认期限通过分别记入验收记录。
 
 
 <a id="literal-relation-v52"></a>
@@ -1613,7 +1613,7 @@ Values（枚举末尾追加33）是零输入、有非空Schema的关系叶；exp
 
 master沿既有零输入Dataset/RDD/Stage路径安排一个完整逻辑分区；当另一个算子消费该全局叶时保留既有发布边界，不向多个消费者分区克隆常量袋。Worker直接构造固定DuckDB1.4.3的LogicalExpressionGet(types, rows)，以LogicalDummyScan提供原生表达式计算上下文；没有扫描假来源、业务SQL生成或新的调度权威。公开输出、Attempt/OutputTracker与原DAG恢复保持已有契约。
 
-当前完成自有计划、Worker、master的独立与JOIN/聚合/UnionAll组合及恢复；PG ValuesScan、非空Result转换与独立VALUES路由仍是下一步，不能把C++叶测试声明为SQL支持。当前范围和证据见[持续补齐](../development/sql-foundations.md)与[交付记录](../work-items/sql-foundations.md)。
+PG已接ValuesScan与非空Result：VALUES先按完整列和共享converter求公共类型/精度，再更新Vars与Describe；无约束NUMERIC NULL不作为精度约束。ValuesScan在PG清理RTE类型列表后使用保留Var的类型签名，未使用列从完整行集推导，不能按首行定型。非空Result使用单行Values种子，再执行原qual/one-time qual和结果投影，false/NULL不计算被挡住的输出。纯VALUES关系查询进入C++ Portal路径；系统表加VALUES的元数据查询保留本地兼容路由，既有受控函数、权限和会话边界保持。独立、派生、JOIN、非递归CTE、集合及窗口已有SQL与停PG恢复证据；多行VALUES单元格的内部子查询参数、LATERAL和未开放日期转换仍是明确缺口，见[持续补齐](../development/sql-foundations.md)与[交付记录](../work-items/sql-foundations.md)。
 
 <a id="empty-relation-v35"></a>
 ### 有类型的空关系（LocalPlan v35）
@@ -1624,7 +1624,7 @@ LocalPlan v35在枚举末尾追加Empty（29）：无子节点、输入端口、
 
 公共BoundPlan v4/v5图在内嵌v35时允许零来源，仍由同一LocalPlan校验器保证所有叶和端口合法、可达；旧局部版本拒绝零端口/新kind。类型化Task仅在v35且片段无输入端口时可无输入文件，legacy继续拒绝；Task/ExecutionPlan外壳格式不变，接收端通过嵌套LocalPlan版本拒绝不支持的制品。无来源Gateway跳过空read_context请求（该协议仍要求正来源数），正常Submit仍验证principal；PG原分析/规划/Portal表与函数权限准入保留，不能因空结果绕过撤权。
 
-PG的WHERE false/NULL等可能成为无来源Result，且全空UNION的targetlist可保留指向已裁剪RTE_SUBQUERY的Var。只有可证明resconstantqual含布尔false/NULL的无来源Result接Empty：这些Var只保留原OID/typmod类型签名，不求不存在的值；非空无来源Result继续拒绝。常量NULL比较的ANY若RHS是可证明空Result（可穿过不增加行或求值的Material包装），结果false、NOT IN结果true；不是一般非等号/关联SubPlan准入。其他输出仍走现有表达式白名单、类型/字段与转换规则。
+PG的WHERE false/NULL等可能成为无来源Result，且全空UNION的targetlist可保留指向已裁剪RTE_SUBQUERY的Var。只有可证明resconstantqual含布尔false/NULL的无来源Result接Empty：这些Var只保留原OID/typmod类型签名，不求不存在的值；非空无来源Result沿v52单行种子与受保护投影接入。常量NULL比较的ANY若RHS是可证明空Result（可穿过不增加行或求值的Material包装），结果false、NOT IN结果true；不是一般非等号/关联SubPlan准入。其他输出仍走现有表达式白名单、类型/字段与转换规则。
 
 Worker直接构造固定DuckDB1.4.3的LogicalEmptyResult(return_types,column_bindings)，不生成SQL、不扫描借来的表或制造一行NULL。完整聚合在空关系上保留COUNT=0/SUM=NULL的一行，普通分组无组，ROLLUP的空分组仍沿GroupingSets契约产生总计。保存的零输入执行DAG、选中Attempt、输出摘要和原重试预算沿现有恢复链路；无外部来源的检查点无需PG重编译。原始Q4/Q11/Q74的门禁与超时变化、NULL/重复/连接/集合/精度及恢复证据以[实际验收](../work-items/architecture-evolution.md#empty-relation-v35)为准。
 

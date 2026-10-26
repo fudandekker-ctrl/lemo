@@ -40,7 +40,7 @@ LAG/LEAD 支持已有类型的一至三个参数、INTEGER 正/零/负/NULL 偏�
 
 ## UNION ALL
 
-正常 PG 路径支持来源绑定及已有算子范围内的 UNION ALL，可用于 FROM 派生表和安全内联 CTE。分支按列位置统一公共类型/可空性，重复行不去重；分支与外层 ORDER BY/LIMIT 独立保留，Union 自身不承诺顺序。普通 SELECT DISTINCT 与 UNION DISTINCT 使用完整分组去重，NULL 属同组；INTERSECT/EXCEPT 的 DISTINCT/ALL 已接通，按完整双 Gather 行域保留 NULL 与重复次数。精确共同 DECIMAL 超过 38、混合业务与无来源常量分支仍拒绝。内部采用已有 UnionAll/Narrow/Stage，不引入 SQL 回退或共享计算；证据见[交付记录](work-items/architecture-evolution.md#union-all-slice)。
+正常 PG 路径支持来源绑定及已有算子范围内的 UNION ALL，可用于 FROM 派生表和安全内联 CTE。分支按列位置统一公共类型/可空性，重复行不去重；分支与外层 ORDER BY/LIMIT 独立保留，Union 自身不承诺顺序。普通 SELECT DISTINCT 与 UNION DISTINCT 使用完整分组去重，NULL 属同组；INTERSECT/EXCEPT 的 DISTINCT/ALL 已接通，按完整双 Gather 行域保留 NULL 与重复次数。精确共同DECIMAL超过38仍拒绝；v52已接VALUES/无来源常量与业务来源混合分支。内部采用已有 UnionAll/Narrow/Stage，不引入 SQL 回退或共享计算；证据见[交付记录](work-items/architecture-evolution.md#union-all-slice)。
 
 ## LOWER / ROUND 与去重增量
 
@@ -63,7 +63,7 @@ FIRST_VALUE/LAST_VALUE/NTH_VALUE已沿LocalPlan v49接入当前整分区、ROWS�
 
 共享CTE的当前契约与验证见[标准设计](design/README.md#cte-materialized-sql)。MATERIALIZED是PG前端的显式保留控制，不表示Spark采用相同SQL语法；C++ master保留全局规划/调度/AQE职责。共享根保留完整求值域，未引用定义不执行；一般STABLE/volatile/递归/修改仍拒绝，不能通过该语法运行任意UDF。默认CTE继续安全内联；原始99仍有空关系计划和超时缺口，不通过改写原SQL放宽验收。
 
-LocalPlan v35支持PG恒假Result的类型化空关系与无来源图，COUNT全局空初值、普通分组/ROLLUP、集合/外连接/标量及权限界限见[空关系契约](design/README.md#empty-relation-v35)；非空literal/VALUES业务分支仍拒绝。
+LocalPlan v35支持PG恒假Result的类型化空关系与无来源图，COUNT全局空初值、普通分组/ROLLUP、集合/外连接/标量及权限界限见[空关系契约](design/README.md#empty-relation-v35)；非空literal/VALUES沿[v52](design/README.md#literal-relation-v52)接入，保留完整列定型、NULL/重复与既有表达式门禁；内部子查询参数、LATERAL和未开放日期转换等限制见[缺口清单](development/sql-foundations.md)。
 
 TIMESTAMP来源映射PG timestamp without time zone（OID1114），固定微秒；保留NULL、BC与正负infinity。支持既有同型比较、分组/Join键、排序和MIN/MAX；不自动接收TIMESTAMP_S/MS/NS；TIMESTAMPTZ是独立类型。前端映射只接受缺省精度或timestamp(6)，其他精度需后续独立契约，见[TIMESTAMP范围](work-items/timestamp-type.md)。
 

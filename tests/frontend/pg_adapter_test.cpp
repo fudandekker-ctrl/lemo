@@ -36,6 +36,19 @@ int main(){
         check(confirmed.rows==7 && confirmed.revision==4,"write result count/version lost");
         bool rejected=false;try{decode_write_result(receipt+" trailing");}catch(const std::exception &){rejected=true;}
         check(rejected,"malformed write confirmation accepted");
+        {
+            CsparkPgExpr one{CSPARK_PG_INTEGER,5,0,0,0,"1",nullptr},missing{CSPARK_PG_NULL,5,0,0,0,nullptr,nullptr};
+            const CsparkPgExpr *cells[]={&one,&missing,&one};CsparkPgOutput field{"value",&missing};
+            CsparkPgOperator literal{};literal.id=7;literal.kind=CSPARK_PG_OP_VALUES;literal.outputs=1;literal.target=&field;literal.value_rows=3;literal.values=cells;
+            CsparkPgGraph graph{0,1,7,nullptr,nullptr,&literal};
+            Handle owned(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(bool(owned),error.message);
+            const auto decoded=decode_bound_plan(cspark_pg_plan_wire(owned.get()));
+            check(decoded.graph->sources.empty() && decoded.graph->operators.version==52 && decoded.graph->operators.nodes[0].kind==LocalNodeKind::Values && decoded.graph->operators.nodes[0].expressions.size()==3,"zero-source VALUES descriptor");
+            for(unsigned fault=0;fault<4;++fault){auto bad=literal;graph.operators=&bad;
+                if(fault==0)bad.value_rows=0;else if(fault==1)bad.values=nullptr;else if(fault==2)bad.outputs=0;else bad.source=1;
+                Handle rejected(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(!rejected,"malformed VALUES descriptor admitted");
+            }
+        }
         const CsparkPgExpr *sum_args[]={&amount};CsparkPgExpr sum{CSPARK_PG_AGGREGATE,1,0,0,1,"sum",sum_args};
         CsparkPgExpr count{CSPARK_PG_AGGREGATE,0,0,0,0,"count_star",nullptr};
         CsparkPgExpr literal{CSPARK_PG_INTEGER,5,0,0,0,"2",nullptr};const CsparkPgExpr *compare_args[]={&count,&literal};

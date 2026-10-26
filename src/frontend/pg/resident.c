@@ -42,10 +42,21 @@ const char *cspark_pg_mapped_source(Oid relid) {
     foreach(cell,table->options){DefElem *d=lfirst(cell);if(!strcmp(d->defname,"source")){if(name)cspark_pg_unsupported("duplicate source option");name=defGetString(d);}else cspark_pg_unsupported("unsupported foreign table option");}
     if(!name || !*name || strlen(name)>256)cspark_pg_unsupported("foreign table requires source option");return name;
 }
+typedef struct BusinessShape {bool mapped,values,relation;} BusinessShape;
+static bool business_shape(Node *node,void *opaque){
+    BusinessShape *shape=opaque;if(!node)return false;check_stack_depth();
+    if(IsA(node,Query)){Query *q=(Query *)node;ListCell *cell;
+        foreach(cell,q->rtable){RangeTblEntry *r=lfirst(cell);
+            if(r->rtekind==RTE_RELATION){shape->relation=true;if(cspark_pg_mapped(r->relid))shape->mapped=true;}
+            if(r->rtekind==RTE_VALUES)shape->values=true;
+        }
+        return query_tree_walker(q,business_shape,opaque,0);
+    }
+    return expression_tree_walker(node,business_shape,opaque);
+}
 bool cspark_pg_business(Query *q) {
-    ListCell *cell;
-    foreach(cell,q->rtable){RangeTblEntry *r=lfirst(cell);if(r->rtekind==RTE_RELATION && cspark_pg_mapped(r->relid))return true;if(r->rtekind==RTE_SUBQUERY && cspark_pg_business(r->subquery))return true;}
-    foreach(cell,q->cteList){CommonTableExpr *cte=lfirst(cell);if(IsA(cte->ctequery,Query) && cspark_pg_business((Query *)cte->ctequery))return true;}return false;
+    BusinessShape shape={false,false,false};business_shape((Node *)q,&shape);
+    return shape.mapped || (shape.values && !shape.relation);
 }
 /* Converter fixes result types before PG freezes cached Describe metadata.
  * Real PG coercion nodes preserve function signatures during PG optimization. */

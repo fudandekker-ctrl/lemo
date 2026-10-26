@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -614,6 +614,108 @@ def main():
             assert len(query('SELECT value FROM business.uuid_values'))==7
             (root/'uuid-acceptance.json').write_text(json.dumps({'queries':evidence,'binary_parameters':values,'oid':2950,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS UUID source/literals/NULL/comparison/group/Join/sort, native binary parameters/results and Describe',flush=True)
+            return
+        if args.case=='literal-values':
+            import datetime
+            query("SET DateStyle='ISO, YMD'; SET TimeZone='UTC'");db.execute("SET TimeZone='UTC'")
+            evidence=[]
+            def fields(description):
+                offset=2;result=[]
+                for _ in range(struct.unpack('!H',description[:2])[0]):
+                    offset=description.index(b'\0',offset)+1
+                    _,_,oid,_,typmod,_=struct.unpack('!IhIhiH',description[offset:offset+18]);offset+=18;result.append((oid,typmod))
+                return result
+            def values_check(sql,reference_sql=None):
+                rows,errors,desc,_=client.query(sql);assert not errors,(sql,errors)
+                metadata=fields(desc)
+                oracle=sql.replace('business.items','read_parquet('+literal(typed)+')')
+                if 'a.column1' in sql:oracle=oracle.replace('WITH x AS','WITH x(column1) AS')
+                if reference_sql:oracle=reference_sql
+                expected=[[None if v is None else 't' if v is True else 'f' if v is False else '\\x'+v.hex() if isinstance(v,bytes) else str(v) for v in row] for row in db.execute(oracle).fetchall()]
+                assert len(rows)==len(expected),(sql,rows,expected)
+                for observed,wanted in zip(rows,expected):
+                    assert len(observed)==len(wanted),(sql,observed,wanted)
+                    for (oid,_),value,reference in zip(metadata,observed,wanted):
+                        if value==reference:continue
+                        assert value is not None and reference is not None,(sql,observed,wanted)
+                        if oid in (1114,1184):assert datetime.datetime.fromisoformat(value)==datetime.datetime.fromisoformat(reference),(sql,observed,wanted)
+                        elif oid==1083:assert datetime.time.fromisoformat(value)==datetime.time.fromisoformat(reference),(sql,observed,wanted)
+                        else:
+                            try:assert Decimal(value)==Decimal(reference),(sql,observed,wanted)
+                            except Exception:raise AssertionError((sql,observed,wanted))
+                evidence.append({'sql':sql,'rows':len(rows),'fields':metadata})
+                return rows
+            requests=[
+                'VALUES (1),(2),(NULL),(2) ORDER BY 1 NULLS LAST',
+                "VALUES (NULL::NUMERIC(38,2)),(123456789012345678901234567890123456.78::NUMERIC(38,2)),(-1.25::NUMERIC(38,2)) ORDER BY 1 NULLS FIRST",
+                'VALUES (1/2),(3/2),(NULL) ORDER BY 1 NULLS LAST',
+                'VALUES (NULL),(1.25),(-3000.125) ORDER BY 1 NULLS LAST',
+                'VALUES (NULL::NUMERIC),(NULL::NUMERIC) ORDER BY 1',
+                'VALUES (1.2),(2) ORDER BY 1',
+                'SELECT v*2 FROM (VALUES (1/2),(3/2),(NULL)) t(v) ORDER BY 1 NULLS LAST',
+                'SELECT a.id,b.v FROM business.items a JOIN (VALUES (1,10),(1,20),(2,NULL),(NULL,30)) b(k,v) ON a.id=b.k ORDER BY a.id,b.v NULLS LAST',
+                'SELECT k,SUM(v),COUNT(*) FROM (VALUES (1,10),(1,20),(NULL,30),(2,NULL)) t(k,v) GROUP BY k HAVING COUNT(*)>0 ORDER BY k NULLS FIRST',
+                'WITH x AS (VALUES (1),(1),(2),(NULL)) SELECT DISTINCT * FROM x ORDER BY 1 NULLS LAST',
+                'WITH x AS MATERIALIZED (VALUES (1),(1),(2),(NULL)) SELECT a.column1,b.column1 FROM x a JOIN x b ON a.column1=b.column1 ORDER BY 1,2',
+                '(VALUES (1),(1),(NULL)) UNION ALL (SELECT id FROM business.items WHERE id<2) ORDER BY 1 NULLS LAST',
+                '(VALUES (1),(1),(NULL)) UNION (VALUES (2),(NULL)) ORDER BY 1 NULLS LAST',
+                '(VALUES (1),(1),(NULL)) INTERSECT ALL (VALUES (1),(NULL),(NULL)) ORDER BY 1 NULLS LAST',
+                '(VALUES (1),(1),(NULL)) EXCEPT ALL (VALUES (1),(NULL),(NULL)) ORDER BY 1 NULLS LAST',
+                'SELECT v,FIRST_VALUE(v) OVER(ORDER BY v NULLS FIRST),ROW_NUMBER() OVER(ORDER BY v NULLS FIRST) FROM (VALUES (1),(2),(NULL)) t(v) ORDER BY 3',
+                '(VALUES (3),(1),(2),(NULL)) ORDER BY 1 NULLS LAST LIMIT 2 OFFSET 1',
+                'SELECT * FROM (VALUES (1),(2)) t(v) WHERE false',
+                '(SELECT id FROM business.items WHERE id<2) UNION ALL (SELECT 4) ORDER BY 1',
+            ]
+            for sql in requests:values_check(sql)
+            for join in ['LEFT','RIGHT','FULL']:
+                values_check('SELECT a.id,b.v FROM business.items a '+join+' JOIN (VALUES (1,10),(1,20),(30,NULL),(NULL,30)) b(k,v) ON a.id=b.k ORDER BY a.id NULLS FIRST,b.v NULLS FIRST')
+            values_check('SELECT COUNT(*) FROM (VALUES (NULL),(1.25),(99999.111)) t(v)')
+            values_check('SELECT id FROM business.items JOIN (VALUES (2/2),(4/2),(NULL)) v(id) USING(id) ORDER BY id')
+            values_check('SELECT id,amount FROM business.items NATURAL LEFT JOIN (VALUES (2/2),(4/2),(4/2),(NULL)) v(id) ORDER BY id,amount')
+            values_check('SELECT a.v,b.v FROM (VALUES (1),(NULL)) a(v) CROSS JOIN (VALUES (2),(2),(NULL)) b(v) ORDER BY 1 NULLS FIRST,2 NULLS FIRST')
+            values_check('(SELECT 4 WHERE false) UNION ALL (SELECT id FROM business.items WHERE id<2) ORDER BY 1')
+            values_check('WITH x AS MATERIALIZED (SELECT 7 AS v) SELECT a.v,b.v FROM business.items i JOIN x a ON i.id=0 CROSS JOIN x b')
+            pending='WITH x AS (VALUES (1),(2),(NULL)) SELECT (SELECT MAX(column1) FROM x),EXISTS(SELECT 1 FROM x),1 IN(SELECT column1 FROM x) FROM business.items WHERE id=0'
+            rows,errors,_,_=client.query(pending);assert errors and errors[0]['C']=='0A000' and 'InitPlan' in errors[0]['M'],(rows,errors)
+            values_check('WITH x AS (VALUES (1),(2),(NULL)) SELECT (SELECT MAX(column1) FROM x),1 IN(SELECT column1 FROM x) FROM business.items WHERE id=0', 'SELECT 2,true')
+            samples=[('smallint','-32768',21),('integer','2147483647',23),('bigint','-9223372036854775808',20),('numeric(38,2)','123456789012345678901234567890123456.78',1700),('text',"'你好'",25),('boolean','true',16),('date',"'2000-01-02'",1082),('timestamp',"'2000-01-02 03:04:05.123'",1114),('time',"'03:04:05.123'",1083),('timestamptz',"'2000-01-02 03:04:05.123+00'",1184),('real','1.25',700),('double precision','-1.5',701),('uuid',"'80000000-0000-0000-0000-000000000001'",2950)]
+            typed_sql='VALUES ('+','.join('('+value+')::'+typ for typ,value,_ in samples)+'),('+','.join('NULL::'+typ for typ,_,_ in samples)+') ORDER BY 1 NULLS FIRST'
+            typed_oracle='SELECT '+','.join('CAST(c'+str(i)+' AS VARCHAR)' if oid==1184 else 'c'+str(i) for i,(_,_,oid) in enumerate(samples))+' FROM ('+typed_sql+') t('+','.join('c'+str(i) for i in range(len(samples)))+') ORDER BY c0 NULLS FIRST'
+            values_check(typed_sql,typed_oracle);assert [oid for oid,_ in evidence[-1]['fields']]==[oid for _,_,oid in samples],evidence[-1]
+            blob_sql="VALUES ('\\x00ff'::bytea),(NULL::bytea) ORDER BY 1 NULLS FIRST"
+            values_check(blob_sql,"VALUES (from_hex('00ff')),(NULL::BLOB) ORDER BY 1 NULLS FIRST");assert evidence[-1]['fields']==[(17,-1)],evidence[-1]
+            rows,errors,_,_=client.query("SELECT t.v FROM (VALUES (1),(2)) t(v) JOIN pg_catalog.pg_class c ON c.relname='items' AND c.relnamespace='business'::regnamespace ORDER BY t.v")
+            assert not errors and rows==[['1'],['2']],(rows,errors)
+            query('PREPARE value_parameters(integer) AS VALUES ($1/2),(NULL) ORDER BY 1 NULLS LAST')
+            for denominator in [1,3,7]:assert query('EXECUTE value_parameters('+str(denominator)+')')==[[str(denominator/2)],[None]]
+            query('DEALLOCATE value_parameters')
+            query('PREPARE constant_filter(integer,boolean) AS (SELECT id FROM business.items WHERE id<1) UNION ALL (SELECT MOD($1,0) WHERE $2) ORDER BY 1')
+            assert query('EXECUTE constant_filter(1,false)')==[['0']]
+            rows,errors,_,_=client.query('EXECUTE constant_filter(1,true)');assert errors and errors[0]['C']!='0A000',(rows,errors)
+            query('DEALLOCATE constant_filter')
+            large='VALUES '+','.join('('+str(i%17)+','+('NULL' if i%11==0 else str(i%13))+')' for i in range(2500))+' ORDER BY 1,2 NULLS FIRST'
+            values_check(large)
+            for request,code in [('VALUES (1,2),(1)','42601'),("VALUES ('invalid'::integer)",'22P02'),('VALUES (-32768::smallint)','22003'),("VALUES (1),(DATE '2000-01-01')",'42804')]:
+                rows,errors,_,_=client.query(request);assert errors and errors[0]['C']==code,(request,rows,errors)
+            limitations=[]
+            for request in ["VALUES (DATE '2000-01-01'),(TIMESTAMP '2000-01-02 03:04:05')",'SELECT x.v FROM business.items a CROSS JOIN LATERAL (VALUES (a.id)) x(v)','VALUES ((SELECT MAX(id) FROM business.items)),(NULL)']:
+                rows,errors,_,_=client.query(request);assert errors and errors[0]['C']=='0A000',(request,rows,errors)
+                limitations.append({'sql':request,'reason':errors[0]['M']})
+            query('CREATE ROLE cspark_reader');query('SET ROLE cspark_reader');assert query('VALUES (7),(NULL) ORDER BY 1 NULLS LAST')==[['7'],[None]];query('RESET ROLE')
+            saved_constant=query('SELECT pg_catalog.cspark_compile('+literal(requests[-1])+')')[0][0];assert 'CSPARK_LOCAL_PLAN 52' in saved_constant,saved_constant
+            (root/'constant-result.bound').write_text(saved_constant)
+
+            saved=query('SELECT pg_catalog.cspark_compile('+literal(requests[0])+')')[0][0];assert 'CSPARK_LOCAL_PLAN 52' in saved,saved
+            (root/'literal-values.bound').write_text(saved)
+            shared_sql=next(sql for sql in requests if sql.startswith('WITH x AS MATERIALIZED'))
+            shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
+            assert 'CSPARK_BOUND_PLAN 5' in shared and 'CSPARK_LOCAL_PLAN 52' in shared,shared
+            shared_bound=root/'shared-literal-values.bound';shared_bound.write_text(shared)
+            run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
+            from test_bound_recovery import check_bound_recovery
+            recovery=check_bound_recovery(binary,root,shared_bound,file,db,[(1,1)]*4+[(2,2)],prefix='values-pg-recovery',kind='empty')
+            (root/'literal-values-acceptance.json').write_text(json.dumps({'queries':evidence,'recovery':recovery,'pending_queries':[{'sql':pending,'reason':'EXISTS InitPlan conversion'}]+limitations,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
+            print('PASS VALUES '+str(len(evidence))+' SQL queries, standalone, derived, JOIN, CTE, sets, windows, NULLs and precision',flush=True)
             return
         if args.case=='cast-boundary':
             evidence=[]

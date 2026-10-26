@@ -531,7 +531,7 @@ class GraphAdapter {
     }
 public:
     explicit GraphAdapter(const CsparkPgGraph &input):input_(input){
-        require(input.sources && input.sources<=128 && input.nodes && input.nodes<=10000 && input.bindings && input.aliases && input.operators,"operator graph dimensions");
+        require(input.sources<=128 && input.nodes && input.nodes<=10000 && (!input.sources || (input.bindings && input.aliases)) && input.operators,"operator graph dimensions");
         plan_.format_version=4;plan_.graph=BoundOperatorGraph{};graph().version=2;
         for(uint32_t i=0;i<input.sources;++i){auto seed=decode_bound_plan(text_wire(input.bindings[i]));require(!bound_relations(seed) && !seed.source_name.empty(),"invalid graph source binding");TableDefinition t;t.schema=seed.source_schema;t.snapshot=seed.snapshot;plan_.graph->sources.push_back({i+1,seed.source_name,text(input.aliases[i]),t});graph().inputs.push_back({i+1,t.schema});}
     }
@@ -545,7 +545,21 @@ public:
         return expression(e,sources)->type;
     }
     BoundPlan build() {
-        for(uint32_t i=0;i<input_.nodes;++i){const auto &op=input_.operators[i];require(!views_.count(op.id) && op.kind<=CSPARK_PG_OP_EMPTY && op.children<=128 && (!op.children || op.child_ids),"operator identity/arity");
+        for(uint32_t i=0;i<input_.nodes;++i){const auto &op=input_.operators[i];require(!views_.count(op.id) && op.kind<=CSPARK_PG_OP_VALUES && op.children<=128 && (!op.children || op.child_ids),"operator identity/arity");
+            if(op.kind==CSPARK_PG_OP_VALUES){
+                require(!op.children && op.outputs && op.outputs<=10000 && op.target && op.value_rows && uint64_t(op.value_rows)*op.outputs<=10000 && op.values && !op.predicate && !op.post_predicate && !op.source && !op.groups && !op.orders,"VALUES descriptor");
+                graph().version=std::max<uint32_t>(graph().version,52);LocalPlanNode node;node.kind=LocalNodeKind::Values;
+                for(uint32_t column=0;column<op.outputs;++column){const auto prior=inferring_;std::optional<DataType> type;
+                    if(op.target[column].expression)type=infer(op.target[column].expression);
+                    else for(uint32_t row=0;row<op.value_rows;++row){const auto *cell=op.values[row*op.outputs+column];
+                        require(cell,"missing VALUES cell");if(cell->kind==CSPARK_PG_NULL && cell->type==1 && !cell->precision)continue;
+                        auto current=infer(cell);type=type?common_numeric_type(*type,current):current;
+                    }
+                    if(!type)type=infer(op.values[column]);inferring_=prior;
+                    node.schema.push_back({column+1,"__n"+std::to_string(next_)+"_f"+std::to_string(column+1),*type,true});}
+                for(uint32_t cell=0;cell<op.value_rows*op.outputs;++cell)node.expressions.push_back(cast_expression(expression(op.values[cell],{}),node.schema[cell%op.outputs].type));
+                views_.emplace(op.id,append(std::move(node),{}));continue;
+            }
             if(op.kind==CSPARK_PG_OP_EMPTY){
                 require(!op.children && op.outputs && op.outputs<=10000 && op.target && !op.predicate && !op.post_predicate && !op.source && !op.groups && !op.orders,"empty relation descriptor");
                 graph().version=std::max<uint32_t>(graph().version,35);LocalPlanNode node;node.kind=LocalNodeKind::Empty;

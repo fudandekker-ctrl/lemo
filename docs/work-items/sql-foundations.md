@@ -93,3 +93,15 @@ v51沿v49字节布局开放已有受控可失败value/index；v49–50继续拒�
 预览后聚焦`worker_local_plan/typed_execution/local_plan`3/3（83.94秒）。Worker4500行/9000表达式跨chunk验证DECIMAL(38,2)边界值、NULL与重复次数（整项7.12秒）；protocol验证v52 roundtrip及51、缺列、空行向量、错误类型/nullable、来源字段、谓词/端口拒绝。typed_execution整项76.27秒，新增无来源BoundPlan→master→真实Worker的叶、JOIN、聚合与UnionAll四种组合，7个请求分区下叶只执行一任务；公共BoundPlan与ExecutionPlan保存/读取，双向EXCEPT ALL比袋，防止literal被多任务克隆。既有其余typed/core覆盖同项通过，未跑全仓。
 
 `test_typed_recovery.py --case literal`三个保存图场景通过：选中结果复用、Worker重启lineage重算及原重试预算，literal图检查不含测试外部来源路径，恢复不得重新规划。证据：`runs/sql-foundations/batch-e1-focused.log`、`batch-e1-recovery.log`，恢复制品`runs/typed-recovery-rt37z4u5/`。仍仅macOS单机多进程；下一步继续PG转换、路由、公共类型及用户要求的VALUES SQL组合，不把本协议提交当作总目标结束。
+
+## E2：PG VALUES、非空Result与零来源路由
+
+PG ValuesScan接v52叶，完整列定型后更新RTE和Var，保留Describe的精度；无约束NUMERIC NULL不扩大共同精度。PG17.4 `setrefs.c`会清空最终RTE的coltypes/typmods，适配器从scan保留Var读取列签名，未使用列按完整行集推导。非空Result以单行种子→原qual/one-time qual→Project执行，参数false不触发被挡住的MOD错误。PG内部RTE_RESULT不当作外部来源。纯VALUES关系走C++ Portal；系统表加VALUES的元数据查询仍走既有本地兼容，受控表达式、函数权限、来源权限和会话边界保持。仅扩展同一模块内部C ABI描述，不改PG core/Portal ABI、公共wire v52或引入SQL执行回退。
+
+首轮首个独立VALUES暴露适配器读取已清空RTE列表的真实段错误（`batch-e2-values-first.log`），已用上述Var签名路径修复，原SQL保持不变纳入最终专项；仅停止该失败fixture的残留进程，保留其制品。后续混合常量Result暴露PG内部RTE_RESULT准入缺口并修复。DuckDB参考端CTE默认列名、负数CAST括号、TIMESTAMPTZ所需pytz，以及恢复夹具变量/普通角色未创建，分别属于oracle/夹具故障；保留中间日志，未算作引擎通过。参考TIMESTAMPTZ改为UTC文本并核对OID/时间值，没有安装共享依赖或修改业务SQL语义。
+
+最终`pg_literal_values`通过（35.18秒），32条结果/字段查询，另含准备参数、错误、角色和元数据路由检查：独立VALUES、派生、内/外/交叉JOIN、USING/NATURAL、GROUP/HAVING/DISTINCT、默认/显式MATERIALIZED CTE、集合ALL/去重、窗口、排序/LIMIT、混合来源常量分支、2500行输入，以及14种PG可表示类型/OID（含DECIMAL(38,2)、日期时间、UUID、bytea）与NULL/重复。PG产生的零来源共享VALUES v5/v52计划保存后停PG，选中复用、Worker重启lineage重算、原预算三种恢复均通过，DAG不变且一个来源任务。详单与保存图：`runs/pg-resident-44jqmk5w/literal-values-acceptance.json`、`literal-values.bound`、`shared-literal-values.bound`、`constant-result.bound`。
+
+受影响`pg_resident_integer_types/pg_cast_boundary/pg_lazy_offset/pg_window_values/pg_gateway/pg_adapter`6/6（190.71秒），见`batch-e2-related.log`；最终新增角色夹具补齐后`pg_literal_values/pg_gateway`2/2（50.77秒），见`batch-e2-final-accepted.log`；最新构建的adapter也在`batch-e2-final.log`通过，未重复不变重型检查。构建、模块边界、Python语法、变更链接与diff检查通过；没有运行全仓回归。
+
+未完成项保留原SQL及0A000原因在pending_queries：不相关EXISTS InitPlan、多行VALUES单元格PARAM_EXEC、LATERAL、DATE→TIMESTAMP混合转换。标量MAX和IN的独立组合已经通过；不能用它们代替未接的EXISTS。F/G继续补这些实际缺口，另继续NTILE、RANGE偏移和扩展评估。本批不是总目标结束，也不宣称所有VALUES表达式或PG SQL兼容完成。
