@@ -931,3 +931,21 @@ dataset专项新增两次增量追加后由原loader严格重放、错误generat
 
 
 最终范围一次17/17通过，304.60秒：pg_resident176.47秒、typed_execution50.61秒，typed_recovery原19种情形全部通过（runs/typed-recovery-hxl75mfy/recovery-acceptance.json），含共享输出复用/Worker丢块重启后lineage重算/原预算拒绝；network_cluster及所有分场景恢复、取消和表结果恢复均通过。无bootstrap失败或测试失败。模块边界213文件、差异检查通过；运行源码/测试和binary/module冻结摘要验收后未变。仅文档收尾，不重复引擎回归。交付汇总runs/framework-overhead/delivery-summary.json，最终日志final-regression.log、制品摘要final-inputs.json与开发聚焦日志均保留。同制品仅原始3条诊断，不声明全99验收或全仓CTest；未实现master HA。按完整修正边界本地提交、不推送。
+
+
+<a id="aqe-canonical-plan-reuse"></a>
+## AQE本次决策的规范计划编码复用（2026-10-26）
+
+基线6a71fc4，继续定位框架开销，HA仍后置。同一worktree分支内最小改动，仅execution_context.cpp内部helper及dataset兼容性断言，不改公共协议、编解码校验或任务调度状态机。
+
+诊断先尝试在线8秒采样；Q83正确，Q88在约0.687秒返回08006，observe中没有该Q88执行记录，采样窗口没有捕获其执行热点。该次干扰运行只保留诊断，不当性能基线或功能回退结论。随后无采样同SQL/SF0.01/Debug/双Worker单槽基线：Q96 0.935秒、Q83 7.380秒、Q88 16.370秒，全部严格一致。离线对保存的同一64-Stage计划执行100次encode_plan耗时6.152秒、100次validate_plan0.719秒；采样展示encode_plan→decode_plan与嵌套LocalPlan编解码/校验，是离线成本证据，不直接当整条查询CPU占比。
+
+源码确认adaptive_text对同一decision.plan在决策比对、记录正文各编码一次，AdaptivePlanWriter更新已提交内存状态时又编码一次。本次helper保留所有决策/物化检查，只生成一份经原encode_plan校验的规范编码，复用到三个位置；候选重算及候选编码比对不变。不新增通用缓存，不去除公共encoder内部decode校验，记录格式/摘要/预算/持久化与激活顺序、显式恢复完整重放均不变。dataset新增旧路径与增量路径的初始和后续修订文件SHA逐字节相同断言，开发聚焦1/1通过。
+
+最终选择与上批相同17项master/Worker/PG入口/恢复范围，理由是helper由AQE追加及兼容保存调用，必须验证原记录和恢复读取兼容；无类型/协议/PG转换/存储语义变更，不跑无关全仓范围。先完成代码/文档/环境预检，再对最终制品运行此范围一次。原始三条诊断与最终范围结果见下文。
+
+
+无采样同制品口径单轮对照：Q96请求0.935→0.914秒，Q83 7.380→6.407秒（约降低13.2%），Q88 16.370→14.228秒（约降低13.1%），分别ordered_equal/ordered_equal/bag_equal，无mismatch。SQL摘要、数据manifest与PG module摘要相同，正常请求计时不含独立oracle/compile但含SQL内部编译和返回；均Debug/macOS ARM64单机双Worker单槽，不作为稳定多轮或物理多机基准，不与历史混合计时直接比较。结果runs/framework-overhead-next/comparison.json；失败的采样尝试及无采样基线分别保留在baseline和baseline-clean。
+
+
+最终受影响范围一次17/17通过，288.16秒；pg_resident168.77秒、typed_execution46.96秒、typed_recovery原19情形全部通过（runs/typed-recovery-qei2b3ct/recovery-acceptance.json），所有六项network_resume与网络综合/DAG/生命周期、调度重试、消费取消均通过。无bootstrap失败或最终测试失败；早期在线采样的08006仅为单独诊断记录，未抹去。模块边界213文件、差异检查通过，运行源码/测试/binary/module冻结摘要验收后未变。交付汇总runs/framework-overhead-next/delivery-summary.json，范围注册final-registration.log与最终日志final-regression.log保留。未运行完整99或全仓CTest，不扩大性能结论；仅文档收尾不重复引擎回归。本地按本修正边界提交、不推送。

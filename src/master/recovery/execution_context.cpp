@@ -126,7 +126,8 @@ namespace {
 constexpr uint64_t adaptive_file_limit = 32ULL*1024*1024;
 constexpr uint64_t adaptive_total_limit = 64ULL*1024*1024;
 std::string adaptive_text(const std::filesystem::path &directory, const ExecutionPlan &original,
-    const Materialization &source, const CoalescedResultPlan &decision, const Materialization *secondary) {
+    const Materialization &source, const CoalescedResultPlan &decision, const Materialization *secondary,
+    std::string *plan_wire = nullptr) {
     require(bool(decision.secondary_source) == bool(secondary), "adaptive source count mismatch");
     require(unsigned(decision.broadcast_right)+unsigned(decision.skew_left)+unsigned(decision.skew_pair)+unsigned(decision.skew_consumers) <= 1, "ambiguous adaptive transformation");
     require(!(decision.broadcast_right || decision.skew_left || decision.skew_pair || decision.skew_consumers) || secondary, "Join decision requires both sources");
@@ -139,8 +140,9 @@ std::string adaptive_text(const std::filesystem::path &directory, const Executio
     require(candidate.has_value() && candidate->producer_generation == decision.producer_generation &&
         candidate->producer_stage == decision.producer_stage && candidate->original_plan_sha256 == decision.original_plan_sha256 &&
         candidate->broadcast_right == decision.broadcast_right && candidate->skew_left == decision.skew_left && candidate->skew_pair == decision.skew_pair && candidate->skew_consumers == decision.skew_consumers && candidate->revised_stages == decision.revised_stages && candidate->task_groups == decision.task_groups &&
-        candidate->selected == decision.selected && candidate->query_id == decision.query_id &&
-        encode_plan(candidate->plan, decision.query_id) == encode_plan(decision.plan, decision.query_id), "adaptive decision differs from materialization");
+        candidate->selected == decision.selected && candidate->query_id == decision.query_id, "adaptive decision differs from materialization");
+    auto encoded_plan = encode_plan(decision.plan, decision.query_id);
+    require(encode_plan(candidate->plan, decision.query_id) == encoded_plan, "adaptive decision differs from materialization");
     if (secondary) require(candidate->secondary_source && candidate->secondary_source->stage == decision.secondary_source->stage &&
         candidate->secondary_source->generation == decision.secondary_source->generation &&
         candidate->secondary_source->selected == decision.secondary_source->selected, "adaptive secondary source mismatch");
@@ -161,8 +163,9 @@ std::string adaptive_text(const std::filesystem::path &directory, const Executio
         out << binding.stage << ' ' << binding.generation << ' ' << binding.selected.size() << '\n';
         for (const auto &id : binding.selected) out << id.task_id << ' ' << id.attempt_id << '\n';
     }
-    out << std::quoted(encode_plan(decision.plan, decision.query_id)) << '\n';
+    out << std::quoted(encoded_plan) << '\n';
     const auto text = out.str(); require(text.size() <= 32 * 1024 * 1024, "adaptive record too large");
+    if (plan_wire) *plan_wire = std::move(encoded_plan);
     return text;
 }
 std::string read_adaptive_text(const std::filesystem::path &path) {
@@ -349,7 +352,8 @@ bool AdaptivePlanWriter::append(const ExecutionPlan &current, const Materializat
     if (records_ >= 64) return false;
     require(decision.query_id == query_ && encode_plan(current, query_) == current_plan_,
         "adaptive current plan differs from committed state");
-    const auto payload = adaptive_text(directory_, current, source, decision, secondary);
+    std::string next_plan;
+    const auto payload = adaptive_text(directory_, current, source, decision, secondary, &next_plan);
     std::string text = payload;
     if (records_) {
         const auto previous = records_ == 1 ? directory_/"result-coalescing.plan" :
@@ -364,7 +368,6 @@ bool AdaptivePlanWriter::append(const ExecutionPlan &current, const Materializat
     if (text.size() > adaptive_file_limit || text.size() > adaptive_total_limit-bytes_) return false;
     // Prepare the next in-memory authority before publishing. It changes only
     // after the immutable record is durable, before the caller activates tasks.
-    auto next_plan = encode_plan(decision.plan, query_);
     auto next_sha256 = fingerprint_bytes(text).sha256;
     auto path = directory_/"result-coalescing.plan";
     if (records_) {

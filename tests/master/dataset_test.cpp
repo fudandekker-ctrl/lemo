@@ -336,6 +336,11 @@ void adaptive_coalescing() {
     check(writer.append(plan,map_view,*chain));
     rejects([&] {writer.append(plan,map_view,*chain);});
     check(writer.append(chain->plan,next_view,*next));
+    // The reused canonical encoding must preserve the existing persisted chain
+    // byte for byte, including both the initial record and later revisions.
+    for (const auto &record : {"result-coalescing.plan", "adaptive-revisions/1.plan"})
+        check(fingerprint_local_file(incremental_directory/record).sha256 ==
+            fingerprint_local_file(chain_directory/record).sha256);
     const auto incremental = load_coalesced_result_plan(incremental_directory,plan,"adaptive",receipts);
     check(incremental && encode_plan(*incremental,"adaptive") == encode_plan(next->plan,"adaptive"));
     check(fingerprint_local_file(incremental_directory/"execution.plan").sha256 == original_bytes);
