@@ -32,6 +32,10 @@
 #include <duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp>
 #include <duckdb/function/function_binder.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
+#include <duckdb/planner/expression/bound_reference_expression.hpp>
+#include <duckdb/planner/expression_iterator.hpp>
+#include <duckdb/execution/expression_executor.hpp>
+#include <duckdb/execution/expression_executor_state.hpp>
 #include <duckdb/common/vector_operations/vector_operations.hpp>
 #include <algorithm>
 #include <map>
@@ -42,6 +46,96 @@ namespace {
 namespace d = duckdb;
 void require(bool ok, const char *message) {
     if (!ok) throw std::invalid_argument(std::string("worker local plan: ") + message);
+}
+// Task-private evaluator: the wire carries only the owned bucket expression.
+// Raw partition rows are collected without evaluating it. Inspect at most the
+// current row, and stop at the first non-NULL argument, as PG window_ntile does.
+struct NtileData : d::FunctionData {
+    d::unique_ptr<d::Expression> bucket;
+    d::vector<d::LogicalType> columns;
+    NtileData(d::unique_ptr<d::Expression> value,d::vector<d::LogicalType> types)
+        :bucket(std::move(value)),columns(std::move(types)) {}
+    d::unique_ptr<d::FunctionData> Copy() const override {return d::make_uniq<NtileData>(bucket->Copy(),columns);}
+    bool Equals(const d::FunctionData &other) const override {
+        const auto &value=other.Cast<NtileData>();return columns==value.columns && bucket->Equals(*value.bucket);
+    }
+};
+void ntile_partition(d::DataChunk &args,d::ExpressionState &state,d::Vector &result) {
+    const auto &data=state.expr.Cast<d::BoundFunctionExpression>().bind_info->Cast<NtileData>();
+    d::UnifiedVectorFormat lists;args.data[0].ToUnifiedFormat(args.size(),lists);
+    const auto entries=d::UnifiedVectorFormat::GetData<d::list_entry_t>(lists);
+    const auto &fields=d::StructVector::GetEntries(d::ListVector::GetEntry(args.data[0]));
+    d::DataChunk row,computed;row.Initialize(d::Allocator::DefaultAllocator(),data.columns);
+    computed.Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::INTEGER});
+    d::ExpressionExecutor evaluator(state.GetContext(),*data.bucket);
+    for(d::idx_t output=0;output<args.size();++output){
+        const auto entry=entries[lists.sel->get_index(output)];
+        const auto position=args.data[1].GetValue(output).GetValue<int64_t>();
+        require(position>0 && uint64_t(position)<=entry.length,"NTILE partition position");
+        result.SetValue(output,d::Value(d::LogicalType::INTEGER));
+        for(int64_t first=0;first<position;++first){
+            if((first&1023)==0 && state.GetContext().interrupted)throw d::InterruptException();
+            row.Reset();row.SetCardinality(1);
+            for(d::idx_t column=0;column<fields.size();++column)row.SetValue(column,0,fields[column]->GetValue(entry.offset+first));
+            computed.Reset();evaluator.Execute(row,computed);const auto value=computed.GetValue(0,0);
+            if(value.IsNull())continue;
+            const int64_t buckets=value.GetValue<int32_t>();
+            if(buckets<=0)throw d::InvalidInputException("argument of ntile must be greater than zero");
+            const auto total=int64_t(entry.length),ordinal=position-first;
+            const auto base=total/buckets,remainder=total%buckets;
+            int64_t bucket;
+            if(!base)bucket=ordinal;
+            else if(ordinal<=remainder*(base+1))bucket=(ordinal-1)/(base+1)+1;
+            else bucket=remainder+(ordinal-1-remainder*(base+1))/base+1;
+            result.SetValue(output,d::Value::INTEGER(int32_t(bucket)));break;
+        }
+    }
+}
+bool has_ntile(const d::Expression &expression) {
+    if(expression.expression_class==d::ExpressionClass::BOUND_FUNCTION && expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_ntile")return true;
+    bool found=false;d::ExpressionIterator::EnumerateChildren(expression,std::function<void(const d::Expression &)>([&](const d::Expression &child){found|=has_ntile(child);}));return found;
+}
+// Keep the complete partition below its window. For a finite consumer demand,
+// evaluate NTILE only on the selected prefix in a matching, partition-free
+// window order. An unrelated sort still requires all NTILE results.
+// This is task-private expression lowering; the owned relational DAG is intact.
+void limit_ntile_evaluation(d::unique_ptr<d::LogicalOperator> &root,uint64_t count) {
+    auto *cursor=&root;d::vector<d::BoundOrderByNode> orders;bool ordered=false;
+    while((*cursor)->children.size()==1){
+        if((*cursor)->type==d::LogicalOperatorType::LOGICAL_ORDER_BY){
+            auto &order=(*cursor)->Cast<d::LogicalOrder>();if(!order.projection_map.empty())return;
+            if(!ordered){for(const auto &key:order.orders)orders.push_back(key.Copy());ordered=true;}
+        }else if((*cursor)->type==d::LogicalOperatorType::LOGICAL_PROJECTION){
+            auto &projection=(*cursor)->Cast<d::LogicalProjection>();
+            std::function<void(d::unique_ptr<d::Expression> &)> inline_fields=[&](d::unique_ptr<d::Expression> &e){
+                if(e->expression_class==d::ExpressionClass::BOUND_COLUMN_REF){
+                    const auto binding=e->Cast<d::BoundColumnRefExpression>().binding;
+                    if(binding.table_index==projection.table_index){e=projection.expressions.at(binding.column_index)->Copy();return;}
+                }
+                d::ExpressionIterator::EnumerateChildren(*e,inline_fields);
+            };
+            for(auto &key:orders)inline_fields(key.expression);
+            bool ntile=false;for(const auto &e:projection.expressions)ntile|=has_ntile(*e);
+            if(ntile){
+                for(const auto &key:orders)if(has_ntile(*key.expression))return;
+                const auto &input=*projection.children[0];
+                if(input.type!=d::LogicalOperatorType::LOGICAL_WINDOW)return;
+                for(const auto &e:input.Cast<d::LogicalWindow>().expressions){
+                    const auto &window=e->Cast<d::BoundWindowExpression>();
+                    if(!window.partitions.empty())return;
+                    if(ordered){
+                        if(orders.size()!=window.orders.size())return;
+                        for(size_t i=0;i<orders.size();++i)if(orders[i].type!=window.orders[i].type || orders[i].null_order!=window.orders[i].null_order || !orders[i].expression->Equals(*window.orders[i].expression))return;
+                    }
+                }
+                auto child=std::move(projection.children[0]);
+                if(ordered){auto sorted=d::make_uniq<d::LogicalOrder>(std::move(orders));sorted->children.push_back(std::move(child));child=std::move(sorted);}
+                auto demand=d::make_uniq<d::LogicalLimit>(d::BoundLimitNode::ConstantValue(count),d::BoundLimitNode::ConstantValue(0));
+                demand->children.push_back(std::move(child));projection.children[0]=std::move(demand);return;
+            }
+        }else return;
+        cursor=&(*cursor)->children[0];
+    }
 }
 d::LogicalType type(DataType t) {
     switch (t.kind) {
@@ -574,6 +668,7 @@ private:
                 limited->children.push_back(std::move(root));root=std::move(limited);
             }
         } else if(node.kind==LocalNodeKind::Limit) {
+            if(node.limit && node.offset<=uint64_t(INT64_MAX)-*node.limit)limit_ntile_evaluation(children[0].root,node.offset+*node.limit);
             root=d::make_uniq<d::LogicalLimit>(node.limit?d::BoundLimitNode::ConstantValue(*node.limit):d::BoundLimitNode(),
                                              d::BoundLimitNode::ConstantValue(node.offset));
             root->children.push_back(std::move(children[0].root));
@@ -704,6 +799,59 @@ private:
                 public_results.push_back(append_window(std::move(value)));
             }
             for(const auto &w:node.window_values){
+                if(w.kind==LocalValueWindowKind::Ntile){
+                    lazy_arguments=true;
+                    std::map<uint32_t,Expression> referenced;
+                    std::function<void(const Expression &)> collect=[&](const Expression &e){
+                        if(e->kind==ExpressionKind::Column){referenced.emplace(e->column_id,e);return;}
+                        for(const auto &arg:e->children)collect(arg);
+                    };collect(w.value);
+                    d::vector<d::unique_ptr<d::Expression>> raw;
+                    d::vector<d::LogicalType> raw_types;
+                    std::map<std::pair<d::idx_t,d::idx_t>,d::idx_t> positions;
+                    for(const auto &[id,column]:referenced){
+                        auto value=expression(column,children);
+                        const auto binding=value->Cast<d::BoundColumnRefExpression>().binding;
+                        positions.emplace(std::make_pair(binding.table_index,binding.column_index),raw.size());
+                        raw_types.push_back(value->return_type);raw.push_back(std::move(value));
+                    }
+                    if(raw.empty()){raw_types.push_back(d::LogicalType::INTEGER);raw.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(1)));}
+                    auto bucket=expression(w.value,children);
+                    std::function<void(d::unique_ptr<d::Expression> &)> resolve=[&](d::unique_ptr<d::Expression> &e){
+                        if(e->expression_class==d::ExpressionClass::BOUND_COLUMN_REF){
+                            const auto binding=e->Cast<d::BoundColumnRefExpression>().binding;
+                            e=d::make_uniq<d::BoundReferenceExpression>(e->return_type,positions.at({binding.table_index,binding.column_index}));return;
+                        }
+                        d::ExpressionIterator::EnumerateChildren(*e,resolve);
+                    };resolve(bucket);
+                    d::unique_ptr<d::Expression> tuple;d::unique_ptr<d::BoundAggregateExpression> bound;
+                    connection_.context->RunFunctionInTransaction([&]{
+                        d::ErrorData error;tuple=d::FunctionBinder(*connection_.context).BindScalarFunction("main","row",std::move(raw),error,true);
+                        require(bool(tuple),"NTILE raw tuple binding");
+                        auto &entry=d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(*connection_.context,"system","main","list");
+                        auto function=entry.functions.GetFunctionByArguments(*connection_.context,{tuple->return_type});
+                        d::vector<d::unique_ptr<d::Expression>> values;values.push_back(std::move(tuple));
+                        auto aggregate=d::FunctionBinder(*connection_.context).BindAggregateFunction(function,std::move(values),nullptr,d::AggregateType::NON_DISTINCT);
+                        bound=d::unique_ptr_cast<d::Expression,d::BoundAggregateExpression>(std::move(aggregate));
+                    });
+                    auto partition=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_AGGREGATE,bound->return_type,
+                        d::make_uniq<d::AggregateFunction>(bound->function),std::move(bound->bind_info));
+                    partition->children=std::move(bound->children);
+                    auto numbered=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_ROW_NUMBER,d::LogicalType::BIGINT,nullptr,nullptr);
+                    for(auto *value:{partition.get(),numbered.get()}){
+                        value->start=d::WindowBoundary::UNBOUNDED_PRECEDING;value->end=d::WindowBoundary::UNBOUNDED_FOLLOWING;
+                        for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
+                        for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
+                            key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
+                    }
+                    auto rows=append_window(std::move(partition));auto ordinal=append_window(std::move(numbered));
+                    d::ScalarFunction function("cspark_ntile",{rows->return_type,d::LogicalType::BIGINT},d::LogicalType::INTEGER,ntile_partition);
+                    function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                    d::vector<d::unique_ptr<d::Expression>> arguments;arguments.push_back(std::move(rows));arguments.push_back(std::move(ordinal));
+                    public_results.push_back(d::make_uniq<d::BoundFunctionExpression>(d::LogicalType::INTEGER,function,std::move(arguments),
+                        d::make_uniq<NtileData>(std::move(bucket),std::move(raw_types))));
+                    continue;
+                }
                 auto select_value=[&](d::unique_ptr<d::Expression> argument){
                     auto value=d::make_uniq<d::BoundWindowExpression>(w.kind==LocalValueWindowKind::First?d::ExpressionType::WINDOW_FIRST_VALUE:
                         w.kind==LocalValueWindowKind::Last?d::ExpressionType::WINDOW_LAST_VALUE:d::ExpressionType::WINDOW_NTH_VALUE,argument->return_type,nullptr,nullptr);

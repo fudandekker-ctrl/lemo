@@ -1290,7 +1290,7 @@ v18 转换补充：PG 可因等值过滤省略物理 Sort，而 WindowAgg 仍保
 
 v49追加window_values向量（kind、value、可选index），输出位于聚合、排名、LAG/LEAD之后；类型推导、字段身份、计划校验、AQE精确比较、master新造片段版本及恢复同步。PG只导出受控内置函数描述，派生参数改型后更新多态结果；Worker复用聚合的同一帧配置并直接绑定原生FIRST/LAST/NTH，非SQL回退。当前整分区、移动ROWS、无偏移RANGE、GROUPS与EXCLUDE沿v19/v48，其他同spec函数保持自身帧语义。
 
-v51在相同描述/字节布局上允许已有受控表达式的可失败value/index，v49–50仍拒绝。Worker在同一Window按原帧、EXCLUDE、当前行NTH索引选择value引用的原始字段和独立存在标记，结果投影仅在存在目标行时计算value；目标NULL与无目标不混淆。NTH索引在当前行计算，即使帧为空也检查非正值，NULL索引不访问value；零输入不计算索引。私有选择字段在投影剔除，聚合/排名/LAG及原公开列序保持；完整分区与恢复契约不变。19种公共类型保持原契约，不开放volatile/UDF、RANGE值偏移、NTILE或IGNORE NULLS。SQL与恢复证据见[持续交付](../work-items/sql-foundations.md)。
+v51在相同描述/字节布局上允许已有受控表达式的可失败value/index，v49–50仍拒绝。Worker在同一Window按原帧、EXCLUDE、当前行NTH索引选择value引用的原始字段和独立存在标记，结果投影仅在存在目标行时计算value；目标NULL与无目标不混淆。NTH索引在当前行计算，即使帧为空也检查非正值，NULL索引不访问value；零输入不计算索引。私有选择字段在投影剔除，聚合/排名/LAG及原公开列序保持；完整分区与恢复契约不变。19种公共类型保持原契约，不开放volatile/UDF、RANGE值偏移或IGNORE NULLS；NTILE另沿[v54](#ntile-v54)。SQL与恢复证据见[持续交付](../work-items/sql-foundations.md)。
 
 <a id="groups-exclusion-v48"></a>
 ### GROUPS 与 EXCLUDE（LocalPlan v48）
@@ -1552,7 +1552,7 @@ v34复用v31 arguments段，无新字段，Correlation=12；必须恰好两个DO
 <a id="sql-capabilities-current-validation"></a>
 ### SQL能力当前实现与最终验证边界
 
-当前公共计划支持BoundPlan v4/v5、LocalPlan最高v53及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
+当前公共计划支持BoundPlan v4/v5、LocalPlan最高v54及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
 
 <a id="quantified-comparisons-v47"></a>
 ### 单列比较 ANY / ALL（LocalPlan v47）
@@ -1754,3 +1754,12 @@ LocalPlan v38 增加内部 PartitionHash Scalar，v39 增加 RangeBucket 与 Par
 DATE→TIMESTAMP补零时刻，TIMESTAMP→DATE取历法日期，保留微秒输入、NULL与原生有限范围检查；无时区转换不读取会话TimeZone。公共Cast复用既有节点和v49布局，v53门禁及master新建片段版本提升保持保存/恢复合同。Worker直接使用固定DuckDB1.4.3原生有类型CAST；不将日期或时间戳经浮点数中转。DATE/TIMESTAMP共同类型为TIMESTAMP，用于VALUES、条件表达式及集合分支；PG绑定与权限保留，前端仅增加固定pg_catalog timestamp(date)/date(timestamp)重载。
 
 值域仍按[类型合同](types.md)区分来源与PG字面量/参数：PG DATE有限ISO 1—9999入口不因此扩大，超出原生TIMESTAMP范围的来源日期明确报错。DATE/TIMESTAMPTZ、TIME及命名时区转换不在本切片；不能据此宣称完整PG时间函数兼容。测试与实际制品见[持续交付](../work-items/sql-foundations.md)。
+
+<a id="ntile-v54"></a>
+### NTILE（LocalPlan v54）
+
+固定PG17.4 `windowfuncs.c::window_ntile`的初始化域不能替换为DuckDB原生NTILE逐行桶数：分区当前行参数为NULL时输出NULL并保持未初始化，首次非NULL INTEGER桶数必须大于0，初始化后忽略后续行参数。分桶边界仍按完整分区行数计算，前缀NULL行不从总数扣除；前面的较大桶按余数优先，桶数大于行数时每个被分配的行占一桶。返回INTEGER nullable，零输入不检查参数，帧与EXCLUDE不改变NTILE结果；与敏感函数同spec时那些函数仍使用各自帧。
+
+v54在既有window_values描述追加Ntile=3，value是INTEGER桶表达式、无index，不增加wire字段，v53及更早明确拒绝。PG仅转换受控内置重载，数字归一后保持INTEGER参数；master保留原窗口完整域、输出字段身份及新版本。Worker用原生窗口收集参数引用的原始字段和同序ROW_NUMBER，私有类型化回调在当前行之前的原始行上按需计算，至首个非NULL为止；不计算后续参数，不把任务私有LIST/STRUCT暴露到公共Schema，也不把函数正文或业务SQL交给执行器。受控表达式仍不可带易变/UDF副作用，求值中合作检查取消；输出发布与Attempt保持原机制。
+
+有限LIMIT在同任务、仅Project/匹配的无分区Window排序链上可把请求行数（含OFFSET）限制放在私有桶结果投影之前，分区输入与总数仍完整；不将该截断穿过Filter、分区窗口、不匹配的Sort或物化边界。可失败/未证明安全的动态桶参数遇到Filter或分区窗口之后的有限LIMIT，adapter当前明确报0A000，待补完整消费者需求域；已知正整数字面量或NULL参数可沿普通路径执行。外部排序若需要完整结果，窗口参数错误仍在LIMIT前发生。一般条件子图及更多消费者求值域继续沿当前任务审计，不能把本切片当作所有关系组合的完成证明。实际参数、NULL/空集、peer、混合帧、跨chunk及持久恢复证据见[交付记录](../work-items/sql-foundations.md)。

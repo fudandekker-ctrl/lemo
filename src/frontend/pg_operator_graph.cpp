@@ -65,8 +65,9 @@ class GraphAdapter {
     LocalValueWindow value_window(const CsparkPgExpr *e,const std::vector<View> &children,unsigned depth=0) {
         const auto name=text(e->value);const bool nth=name=="nth_value";
         require(e->children==(nth?2u:1u),"frame value window arity");
-        LocalValueWindow w;w.kind=nth?LocalValueWindowKind::Nth:name=="first_value"?LocalValueWindowKind::First:LocalValueWindowKind::Last;
+        LocalValueWindow w;w.kind=name=="ntile"?LocalValueWindowKind::Ntile:nth?LocalValueWindowKind::Nth:name=="first_value"?LocalValueWindowKind::First:LocalValueWindowKind::Last;
         w.value=expression(e->args[0],children,depth+1);
+        if(name=="ntile"){require(w.value->type==DataType{TypeKind::Integer},"NTILE bucket requires INTEGER");graph().version=std::max<uint32_t>(graph().version,54);}
         if(nth){w.index=expression(e->args[1],children,depth+1);require((*w.index)->type==DataType{TypeKind::Integer},"NTH_VALUE index requires INTEGER");}
         if(expression_requires_acceptance(w.value) || (w.index && expression_requires_acceptance(*w.index)))graph().version=std::max<uint32_t>(graph().version,51);
         graph().version=std::max<uint32_t>(graph().version,49);return w;
@@ -114,7 +115,7 @@ class GraphAdapter {
                 const auto w=offset_window(e,children,depth);
                 return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,w.value->type,true,0,1,{},"__type_only",0,{}});
             }
-            if(e->kind==CSPARK_PG_WINDOW && (text(e->value)=="first_value" || text(e->value)=="last_value" || text(e->value)=="nth_value")){
+            if(e->kind==CSPARK_PG_WINDOW && (text(e->value)=="first_value" || text(e->value)=="last_value" || text(e->value)=="nth_value" || text(e->value)=="ntile")){
                 const auto w=value_window(e,children,depth);return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,w.value->type,true,0,1,{},"__type_only",0,{}});
             }
             if(e->kind==CSPARK_PG_WINDOW && (text(e->value)=="percent_rank" || text(e->value)=="cume_dist"))return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{TypeKind::Double},false,0,1,{},"__type_only",0,{}});
@@ -329,7 +330,7 @@ class GraphAdapter {
                     offset_fields.push_back({id,"__offset"+std::to_string(id),w.value->type,true});
                     n.window_offsets.push_back(std::move(w));fields[key]=id;return;
                 }
-                if(name=="first_value" || name=="last_value" || name=="nth_value"){
+                if(name=="first_value" || name=="last_value" || name=="nth_value" || name=="ntile"){
                     auto w=value_window(e,{child});const auto id=++next_field;
                     value_fields.push_back({id,"__value"+std::to_string(id),w.value->type,true});
                     n.window_values.push_back(std::move(w));fields[key]=id;return;
@@ -669,6 +670,26 @@ public:
         auto &sources=plan_.graph->sources;
         sources.erase(std::remove_if(sources.begin(),sources.end(),[&](const auto &s){return !used.count(s.id);}),sources.end());
         graph().inputs.erase(std::remove_if(graph().inputs.begin(),graph().inputs.end(),[&](const auto &i){return !used.count(i.id);}),graph().inputs.end());
+        // A filtered/partitioned finite consumer needs a wider demand mask than
+        // the task-private, partition-free prefix lowering can currently prove.
+        // Reject that unresolved shape instead of exposing eager parameter errors.
+        std::map<uint32_t,const LocalPlanNode *> nodes;for(const auto &node:graph().nodes)nodes.emplace(node.id,&node);
+        for(const auto &limit:graph().nodes)if(limit.kind==LocalNodeKind::Limit && limit.limit && *limit.limit){
+            auto current=nodes.at(limit.children[0]);bool filtered=false;
+            for(unsigned depth=0;depth<64;++depth){
+                if(is_window_node(current->kind)){
+                    bool fallible=false;
+                    for(const auto &w:current->window_values)if(w.kind==LocalValueWindowKind::Ntile){
+                        auto value=w.value;while(value->kind==ExpressionKind::Cast)value=value->children[0];
+                        const bool safe=value->kind==ExpressionKind::Null || (value->kind==ExpressionKind::Integer && value->integer>0 && value->integer<=INT32_MAX);
+                        fallible|=!safe;
+                    }
+                    require(!fallible || (!filtered && current->expressions.empty()),"filtered or partitioned NTILE LIMIT requires demand-sensitive window consumers");break;
+                }
+                if(current->children.size()!=1 || (current->kind!=LocalNodeKind::Project && current->kind!=LocalNodeKind::Sort && current->kind!=LocalNodeKind::Filter))break;
+                filtered|=current->kind==LocalNodeKind::Filter;current=nodes.at(current->children[0]);
+            }
+        }
         validate_bound_plan(plan_);return plan_;
     }
 };

@@ -141,3 +141,13 @@ PG ValuesScan接v52叶，完整列定型后更新RTE和Var，保留Describe的�
 本批没有将递归、SRF或UDF标为完成；可兼容闭环的SRF/安全SQL表达式UDF仍列后续实施，真正新增的递归工作表/原生UDF版本权威契约留待具体讨论。其余NTILE、RANGE和子查询工作不因本评估停下。
 
 H1验证制品：`runs/pg-resident-wl1owsgb/extension-assessment.json`及`sql-udf-contract.json`，最终专项1/1（13.13秒），日志`runs/sql-foundations/batch-h-assessment-final.log`。首次15形状门禁专项1/1（12.44秒）后增加原生差异探针，按变化后的测试重新运行；没有代码运行能力变更或全仓回归。独立build重配置、Python语法、测试注册/标签、文档新增链接及diff检查通过。
+
+## B3：NTILE分区初始化参数与原生任务执行 v54
+
+固定PG17.4 `windowfuncs.c::window_ntile`在首个非NULL当前行初始化桶数，前缀NULL保留在总行数中，后续参数完全忽略。v54向window_values追加Ntile=3、INTEGER桶表达式和nullable INTEGER输出，不加wire字段；版本门禁/codec、PG数字参数归一、adapter定型、master片段版本保持同步。帧与EXCLUDE不影响NTILE，其他同spec函数的敏感帧不被改动。Worker原生窗口携带参数引用的原始字段和同序ROW_NUMBER，私有类型化表达式回调只检查当前行及以前的前缀，至首个非NULL停止；后续错误参数不执行。LIST/STRUCT只在任务内承载原始列，公共19种类型及来源/结果权威不变，未加入Worker业务SQL或自定义函数注册系统。
+
+追加LIMIT首行NULL测试发现真实提前求值：私有投影先处理整chunk，后续行MOD错误在请求首行时触发，原复现保留`batch-b3-ntile-tests.log`和`batch-b3-ntile-limit-probe.log`。现对同任务Project/匹配无分区窗口排序链，完整分区计算之后、桶投影之前加上有限请求行数（含OFFSET）；不匹配Sort必须先取得完整窗口结果，不能隐藏错误。Filter或分区窗口后的动态/未证明安全NTILE有限消费者仍需完整需求域，adapter现明确0A000门禁，2条用例和原因写入制品；不能把这部分视为已完成。已知正整数字面量/NULL沿普通路径保留。此项与F条件子图需求域一起继续，不作为架构阻塞或目标终点。
+
+Worker新增6000行、前缀2个NULL、完整总数6000、后续MOD错误被忽略、空ROWS帧/EXCLUDE仍不改变NTILE，双向EXCEPT ALL检查整行和重复次数。protocol验证v54 roundtrip及旧版本、错误桶类型/index、nullable、输出类型、未知枚举拒绝。聚焦worker_local_plan/pg_ntile/local_plan 3/3（27.75秒）；之后仅追加消费者门禁和resident恢复/组合探针，最终pg_ntile/pg_adapter 2/2（30.06秒），未重复全仓回归。
+
+最终resident21条结果/INTEGER OID23检查，覆盖常量与动态参数、分区、peer、无ORDER BY、NULL/零输入、桶数超过行数、混合窗口、GROUPS/EXCLUDE、CTE/聚合、LIMIT/OFFSET和不匹配排序错误域；6种运行错误确保零交付行（远端错误沿现有XX000，非PG22014映射），另2种需求域门禁明确0A000。实际PG共享v5/v54计划停止PG后，已有输出、Worker重启lineage、预算耗尽3种恢复通过，原DAG字节不变。制品`runs/pg-resident-z1n7m9o1/ntile-acceptance.json`、`ntile.bound`、`shared-ntile.bound`。日志`runs/sql-foundations/batch-b3-ntile-{build,probe,tests,tests-final,recovery,accepted}.log`；最终build、218文件模块边界、Python语法、增量文档本地链接与diff检查通过。更多关系消费者需求域、偏移RANGE及其余子查询/扩展实施仍未完成。

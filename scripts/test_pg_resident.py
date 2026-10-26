@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -614,6 +614,79 @@ def main():
             assert len(query('SELECT value FROM business.uuid_values'))==7
             (root/'uuid-acceptance.json').write_text(json.dumps({'queries':evidence,'binary_parameters':values,'oid':2950,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS UUID source/literals/NULL/comparison/group/Join/sort, native binary parameters/results and Describe',flush=True)
+            return
+        if args.case=='ntile':
+            evidence=[]
+            def check(sql,expected=None,reference=None,ntile_slot=1):
+                rows,errors,desc,_=client.query(sql);assert not errors,(sql,errors)
+                if expected is None:
+                    oracle=(reference or sql).replace('business.items','read_parquet('+literal(typed)+')')
+                    expected=db.execute(oracle).fetchall()
+                offset=2;oids=[]
+                for _ in range(struct.unpack('!H',desc[:2])[0]):
+                    offset=desc.index(b'\0',offset)+1
+                    _,_,oid,_,_,_=struct.unpack('!IhIhiH',desc[offset:offset+18]);offset+=18;oids.append(oid)
+                assert oids[ntile_slot]==23,(sql,oids)
+                wanted=[[None if v is None else str(v) for v in row] for row in expected]
+                assert rows==wanted,(sql,rows,wanted)
+                evidence.append({'sql':sql,'rows':len(rows)})
+            check('SELECT id,NTILE(4) OVER(ORDER BY id) n FROM business.items ORDER BY id')
+            def pg_ntile(total,buckets,prefix=0):
+                base=total//buckets;remainder=total%buckets;answer=[None]*prefix
+                for ordinal in range(1,total-prefix+1):
+                    if base==0:bucket=ordinal
+                    elif ordinal<=remainder*(base+1):bucket=(ordinal-1)//(base+1)+1
+                    else:bucket=remainder+(ordinal-1-remainder*(base+1))//base+1
+                    answer.append(bucket)
+                return answer
+            check('SELECT id,NTILE(CASE WHEN id<2 THEN NULL WHEN id=2 THEN 4 ELSE MOD(id,0) END) OVER(ORDER BY id) n FROM business.items ORDER BY id',list(zip(range(23),pg_ntile(23,4,2))))
+            check('SELECT id,NTILE(CASE WHEN id=0 THEN 4 ELSE 0 END) OVER(ORDER BY id) n FROM business.items ORDER BY id',list(zip(range(23),pg_ntile(23,4))))
+            check('SELECT id,NTILE(NULL::INTEGER) OVER(ORDER BY id) n FROM business.items ORDER BY id',[(i,None) for i in range(23)])
+            check('SELECT id,NTILE(2147483647) OVER(ORDER BY id) n FROM business.items ORDER BY id',[(i,i+1) for i in range(23)])
+            check('SELECT id,NTILE(id%4+2) OVER(ORDER BY id) n FROM business.items ORDER BY id',list(zip(range(23),pg_ntile(23,2))))
+            check('SELECT id,NTILE(3) OVER(PARTITION BY active ORDER BY id DESC) n FROM business.items ORDER BY id')
+            check('SELECT label,n,COUNT(*) FROM (SELECT label,NTILE(4) OVER(ORDER BY label NULLS FIRST) n FROM business.items) x GROUP BY label,n ORDER BY label NULLS FIRST,n')
+            check('SELECT n,COUNT(*) FROM (SELECT NTILE(4) OVER() n FROM business.items) x GROUP BY n ORDER BY n',ntile_slot=0)
+            check('SELECT id,NTILE(4) OVER(ORDER BY label NULLS FIRST,id),RANK() OVER(ORDER BY label NULLS FIRST,id),SUM(id) OVER(ORDER BY label NULLS FIRST,id GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW) FROM business.items ORDER BY id')
+            check('SELECT id,NTILE(4) OVER(ORDER BY id ROWS BETWEEN 2 FOLLOWING AND 1 FOLLOWING EXCLUDE TIES),FIRST_VALUE(id) OVER(ORDER BY id),LAG(id) OVER(ORDER BY id) FROM business.items ORDER BY id')
+            check('WITH x AS MATERIALIZED (SELECT id,NTILE(4) OVER(ORDER BY id) n FROM business.items) SELECT n,COUNT(*),SUM(id) FROM x GROUP BY n HAVING COUNT(*)>0 ORDER BY n',ntile_slot=0)
+            check('SELECT id,NTILE(0) OVER(ORDER BY id) FROM business.items WHERE id<0',[])
+            limit_sql='SELECT id,NTILE(CASE WHEN id<2 THEN NULL ELSE MOD(id,0) END) OVER(ORDER BY id) FROM business.items LIMIT 1'
+            limit_bound=root/'ntile-limit.bound';limit_bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal(limit_sql)+')')[0][0])
+            (root/'ntile-limit.explain').write_text(run([binary,'explain','--bound-plan',limit_bound,'--partitions','3','--table','items='+str(typed)]))
+            check(limit_sql,[(0,None)])
+            check(limit_sql+' OFFSET 1',[(1,None)])
+            check(limit_sql.replace('LIMIT 1','LIMIT 0'),[])
+            for argument in ['0','-1','CASE WHEN id<2 THEN NULL ELSE 0 END','CASE WHEN id<2 THEN NULL ELSE MOD(id,0) END']:
+                sql='SELECT NTILE('+argument+') OVER(ORDER BY id) FROM business.items'
+                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']!='0A000',(sql,rows,errors)
+            for sql in [limit_sql.replace('LIMIT 1','ORDER BY id DESC LIMIT 1'),limit_sql+' OFFSET 2']:
+                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']!='0A000',(sql,rows,errors)
+            query('PREPARE ntile_parameter(integer) AS SELECT id,NTILE($1) OVER(ORDER BY id) FROM business.items ORDER BY id')
+            for count in [1,4,30]:check('EXECUTE ntile_parameter('+str(count)+')',list(zip(range(23),pg_ntile(23,count))))
+            check('EXECUTE ntile_parameter(NULL)',[(i,None) for i in range(23)])
+            query('DEALLOCATE ntile_parameter')
+            saved=query('SELECT pg_catalog.cspark_compile('+literal('SELECT id,NTILE(CASE WHEN id=0 THEN 4 ELSE MOD(id,0) END) OVER(ORDER BY id) FROM business.items ORDER BY id')+')')[0][0]
+            assert 'CSPARK_LOCAL_PLAN 54' in saved,saved
+            (root/'ntile.bound').write_text(saved)
+            pending=[]
+            for sql in [
+                'SELECT id,n FROM (SELECT id,NTILE(CASE WHEN id<2 THEN NULL ELSE MOD(id,0) END) OVER(ORDER BY id) n FROM business.items) x WHERE id=0 LIMIT 1',
+                'SELECT id,NTILE(CASE WHEN id<2 THEN NULL ELSE MOD(id,0) END) OVER(PARTITION BY active ORDER BY id) FROM business.items LIMIT 1',
+            ]:
+                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000' and 'demand-sensitive window consumers' in errors[0]['M'],(sql,rows,errors)
+                pending.append({'sql':sql,'reason':errors[0]['M']})
+            domain='(VALUES '+','.join('('+str(i)+')' for i in range(23))+') t(id)'
+            shared_sql='WITH x AS MATERIALIZED (SELECT id,NTILE(CASE WHEN id<2 THEN NULL WHEN id=2 THEN 4 ELSE MOD(id,0) END) OVER(ORDER BY id) n FROM '+domain+') SELECT a.id,a.n,b.n FROM x a JOIN x b ON a.id=b.id ORDER BY a.id'
+            expected=[(i,n,n) for i,n in enumerate(pg_ntile(23,4,2))];check(shared_sql,expected)
+            shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
+            assert 'CSPARK_BOUND_PLAN 5' in shared and 'CSPARK_LOCAL_PLAN 54' in shared,shared
+            shared_bound=root/'shared-ntile.bound';shared_bound.write_text(shared)
+            run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
+            from test_bound_recovery import check_bound_recovery
+            recovery=check_bound_recovery(binary,root,shared_bound,file,db,expected,prefix='ntile-pg-recovery',kind='empty')
+            (root/'ntile-acceptance.json').write_text(json.dumps({'queries':evidence,'recovery':recovery,'pending_consumer_shapes':pending,'error_cases':6,'oid':23,'workers':[worker_endpoint,peer_endpoint],'semantics':'first non-NULL partition argument; prefix NULLs remain in total count; later arguments not evaluated'},indent=2)+'\n')
+            print('PASS NTILE dynamic/NULL/error/frames/combination/parameters',flush=True)
             return
         if args.case=='exists-subquery':
             evidence=[]

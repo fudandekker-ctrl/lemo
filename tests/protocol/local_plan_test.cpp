@@ -28,6 +28,24 @@ int main() {
                 bool rejected=false;try{encode_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"invalid VALUES admitted");
             }
         }
+        {
+            Schema schema{{1,"bucket",{TypeKind::Integer},true}};
+            LocalPlan plan;plan.version=54;plan.inputs={{0,schema}};
+            LocalPlanNode input;input.schema=schema;
+            LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowAggregate;window.children={0};window.schema=schema;
+            window.window_values={{LocalValueWindowKind::Ntile,column(0,schema[0]),{}}};
+            window.schema.push_back({2,"ntile",{TypeKind::Integer},true});plan.nodes={input,window};plan.outputs={{0,1,true}};
+            const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"NTILE v54 roundtrip");
+            for(unsigned fault=0;fault<6;++fault){auto bad=plan;auto &w=bad.nodes[1];
+                if(fault==0)bad.version=53;
+                else if(fault==1)w.window_values[0].index=column(0,schema[0]);
+                else if(fault==2)w.window_values[0].value=integer_expression(4);
+                else if(fault==3)w.schema.back().nullable=false;
+                else if(fault==4)w.schema.back().type={TypeKind::BigInt};
+                else w.window_values[0].kind=static_cast<LocalValueWindowKind>(4);
+                bool rejected=false;try{encode_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"invalid NTILE contract admitted");
+            }
+        }
         for(auto kind:{LocalValueWindowKind::First,LocalValueWindowKind::Last,LocalValueWindowKind::Nth}){
             LocalPlan plan;plan.version=49;Schema schema{{1,"v",{},true},{2,"n",{TypeKind::Integer},true}};plan.inputs={{0,schema}};
             LocalPlanNode input;input.id=1;input.schema=schema;

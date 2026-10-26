@@ -465,7 +465,7 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         if(!w->winagg && name && (!strcmp(name,"rank") || !strcmp(name,"dense_rank") || !strcmp(name,"row_number") || !strcmp(name,"percent_rank") || !strcmp(name,"cume_dist")) && get_func_namespace(w->winfnoid)==PG_CATALOG_NAMESPACE && !w->args && !w->aggfilter){
             out->kind=CSPARK_PG_WINDOW;out->relation=w->winref;out->value=name;return out;
         }
-        if(!w->winagg && name && (!strcmp(name,"first_value") || !strcmp(name,"last_value") || !strcmp(name,"nth_value")) && get_func_namespace(w->winfnoid)==PG_CATALOG_NAMESPACE && !w->aggfilter && !w->runCondition && list_length(w->args)==(!strcmp(name,"nth_value")?2:1)){
+        if(!w->winagg && name && (!strcmp(name,"first_value") || !strcmp(name,"last_value") || !strcmp(name,"nth_value") || !strcmp(name,"ntile")) && get_func_namespace(w->winfnoid)==PG_CATALOG_NAMESPACE && !w->aggfilter && !w->runCondition && list_length(w->args)==(!strcmp(name,"nth_value")?2:1)){
             out->kind=CSPARK_PG_WINDOW;out->relation=w->winref;out->value=name;children(out,w->args,owner,context,depth);return out;
         }
         if(!w->winagg && name && (!strcmp(name,"lag") || !strcmp(name,"lead")) && get_func_namespace(w->winfnoid)==PG_CATALOG_NAMESPACE && !w->aggfilter && !w->runCondition && list_length(w->args)>=1 && list_length(w->args)<=3){
@@ -861,6 +861,12 @@ static Node *normalize_numeric(Node *node,void *opaque) {
     }else if(IsA(result,WindowFunc)){
         WindowFunc *w=(WindowFunc *)result,*old=(WindowFunc *)node;ListCell *before;bool changed=false;Oid types[1];
         forboth(cell,w->args,before,old->args)changed|=exprType(lfirst(cell))!=exprType(lfirst(before));
+        if(changed && !w->winagg && w->winfnoid==F_NTILE){
+            Node *argument=linitial(w->args);
+            argument=coerce_to_target_type(pstate,argument,exprType(argument),INT4OID,-1,COERCION_EXPLICIT,COERCE_EXPLICIT_CAST,-1);
+            if(!argument)cspark_pg_unsupported("NTILE bucket conversion to INTEGER");
+            w->args=list_make1(argument);
+        }
         if(changed && !w->winagg && get_func_namespace(w->winfnoid)==PG_CATALOG_NAMESPACE &&
            (!strcmp(get_func_name(w->winfnoid),"lag") || !strcmp(get_func_name(w->winfnoid),"lead"))){
             List *values=list_make1(linitial(w->args));Oid common;
@@ -1294,7 +1300,7 @@ static bool window_shape(Node *node,void *opaque) {
         WindowFunc *w=(WindowFunc *)node;
         if(w->winref==shape->ref){char *name=get_func_name(w->winfnoid);
             if(!w->winagg && name && (!strcmp(name,"rank") || !strcmp(name,"dense_rank") || !strcmp(name,"row_number") || !strcmp(name,"percent_rank") || !strcmp(name,"cume_dist")))shape->rank=true;
-            else {shape->other=true;if(w->winagg || !name || (strcmp(name,"lag") && strcmp(name,"lead")))shape->sensitive=true;}}
+            else {shape->other=true;if(w->winagg || !name || (strcmp(name,"lag") && strcmp(name,"lead") && strcmp(name,"ntile")))shape->sensitive=true;}}
         return false;
     }
     return expression_tree_walker(node,window_shape,opaque);

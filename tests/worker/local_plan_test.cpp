@@ -66,6 +66,25 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
     // The v45 merge must retain every main type through offset windows and wire.
     const auto window_source=directory/"typed-window-input.parquet";
     executor.query("COPY ("+source+") TO "+sql_string(window_source.string())+" (FORMAT PARQUET)");
+    {
+        LocalPlan plan;plan.version=54;plan.inputs={{0,schema}};
+        LocalPlanNode input;input.schema=schema;
+        auto number=[](int64_t value){return cast_expression(integer_expression(value),{TypeKind::Integer});};
+        auto id=column(0,schema[5]);
+        auto bucket=case_expression({comparison_expression("<",id,number(2)),null_expression({TypeKind::Integer}),
+            comparison_expression("=",id,number(2)),number(4),scalar_expression("mod",{id,number(0)})});
+        LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRows;window.children={0};window.schema=schema;
+        window.sort_keys={{id,false,false}};
+        window.rows_frame=LocalRowsFrame{LocalWindowBoundary::Following,LocalWindowBoundary::Following,2,1};
+        window.window_exclusion=LocalWindowExclusion::CurrentRow;
+        window.window_values={{LocalValueWindowKind::Ntile,bucket,{}}};window.schema.push_back({100,"ntile",{TypeKind::Integer},true});
+        plan.nodes={input,window};plan.outputs={{0,1,true}};plan=decode_local_plan(encode_local_plan(plan));
+        const auto output=directory/"ntile-lazy.parquet";
+        {ParquetOutputWriter writer(executor,window.schema,{output});executor.query(bind_local_output(plan,{{0,{window_source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+        const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+        const auto expected="SELECT *,CASE WHEN i<2 THEN NULL ELSE ((i-2)//1500+1)::INTEGER END ntile FROM read_parquet("+sql_string(window_source.string())+")";
+        require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"NTILE prefix/total/lazy argument/chunks/frame independence");
+    }
     for(const auto &field:schema){
         LocalPlan plan;plan.version=45;plan.inputs={{0,schema}};
         LocalPlanNode input;input.id=1;input.schema=schema;

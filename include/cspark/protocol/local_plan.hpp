@@ -54,10 +54,10 @@ struct LocalOffsetWindow {
     bool lead = false;
     Expression value, offset, default_value; // canonical value, INTEGER offset, same-type default
 };
-enum class LocalValueWindowKind { First, Last, Nth };
+enum class LocalValueWindowKind { First, Last, Nth, Ntile };
 struct LocalValueWindow {
     LocalValueWindowKind kind=LocalValueWindowKind::First;
-    Expression value;
+    Expression value; // selected value, or INTEGER bucket argument for Ntile.
     std::optional<Expression> index; // Nth only, current-row INTEGER.
 };
 struct LocalPlanNode {
@@ -99,6 +99,7 @@ struct LocalOutputPort {
     bool required = true;
 };
 struct LocalPlan {
+    // v54 adds partition-initialized, demand-evaluated NTILE in window_values.
     // v53 admits timezone-free DATE/TIMESTAMP casts with the v49 byte layout.
     // v52 adds zero-input Values: row-major expressions, width = schema size.
     // v51 admits lazy frame value/index arguments with the v49 byte layout.
