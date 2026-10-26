@@ -1,5 +1,7 @@
 # cspark
 
+当前新增分布策略见[Hash/Range Shuffle 补齐](docs/work-items/shuffle-distribution.md)：分区窗口、等值外/Semi/Anti、集合/分组集与组合分发键已接入；末端 Sort 可范围分发。下面历史切片的固定 Gather 描述不代表本轮最新策略。
+
 基于 PG、C++ 分布式执行层和 DuckDB 的 OLAP SQL 原型。
 
 内部表新增自有 Parquet 快照与事务入口，支持单表追加、全表覆盖、历史读取及原身份恢复，并接通常驻 PG SELECT/受限自动提交 INSERT SELECT，见[使用说明](docs/internal-tables.md)。外部 Iceberg/Hudi 和普通文件入口分别保留。

@@ -1,4 +1,4 @@
-# 任务与结果协议 v1 / v2 / v3 / v4
+# 任务与结果协议 v1 / v2 / v3 / v4 / v5
 
 > 本文描述现有接口、协议或对应交付范围；目标服务与模块职责以[架构与模块边界](design/README.md)为准，不据本文旧实现另定架构。
 
@@ -324,3 +324,15 @@ PG展示标签与内部字段名：重复SELECT标签不进入LocalPlan/结果�
 ### LocalPlan v35 有类型空关系
 
 追加kind Empty=29，零子节点且只含Schema，其他计算元数据必须为空；结果为零行，绝非一行NULL。v35允许无输入端口的片段；v34及以前拒绝新kind与零端口。类型化Task仅在嵌套v35且片段.inputs为空时可inputs=0/read_ports=0，所有输出端口及Schema仍正常校验；legacy无输入保持拒绝。Task v2及保存ExecutionPlan v3布局已有计数段可表示0，不新增字段；旧接收端须拒绝LocalPlan35，不降级为伪来源。Global空叶仅一个逻辑分区/Task，消费端读取其普通输出，仍适用Attempt/摘要/incarnation/预算与发布协议。详见[标准设计](design/README.md#empty-relation-v35)。
+
+## Hash/Range 分布补齐：LocalPlan v38/v39、Task v5
+
+当前布局与准入以本节为准，前文 v4 通告及固定 Gather 约束属于历史切片。新 Worker 通告 `task_protocol=5`，托管 master 要求 5，旧 Task 4 能力拒绝；Remote 仍为 7。新二进制保留 Task v1–v4 读取，不承诺混合版本滚动升级。
+
+LocalPlan v38 增加内部组合 PartitionHash Scalar（精确 DECIMAL(20,0)、非 NULL），v39 增加内部 RangeBucket Scalar（有界非 NULL BIGINT）及 PartitionSort。前端不开放这些函数名。字段身份、原始键/谓词、NULL 与类型不变；旧 LocalPlan 不能接纳新内部表达式/节点。
+
+Task v5 用于 Range 输出：`OutputLayout` 追加 Range=2，`key_field` 指向有界 BIGINT 桶号。Writer 按该值直接分发，不能再 hash；每个桶均发布一个合法 Schema 文件，空桶也必须存在。非法类型、NULL、负数、越界值均在成功清单之前拒绝。Range 与 Hash 共用原有完整布局/Attempt 验收。
+
+v5 在 operation 后编码 `table_output 0/1`；存在表用途时再保存 `table_port`、`table_schema`。其余字段沿 v4，所有输入保存 range 标记。v1–v4 的字节布局及表用途含义不变；Result v2/v3 不变。ExecutionPlan v12 承载对应 Range Exchange 和有序结果约束，见[执行计划](execution-plan.md#range-shuffle-v12)。
+
+窗口、外连接、集合/分组集的持久域校验改为证明等价键与桶归属，或验证原完整 Gather/Broadcast；不是简单移除单 Task 检查。Mark 仍保留全局右空/NULL 域，统计聚合是否可合并仍由原契约决定。详见[标准设计](design/README.md#shuffle-distribution-completion)和[本轮记录](work-items/shuffle-distribution.md)。

@@ -39,7 +39,7 @@ std::optional<TrackedOutputBlock> ShuffleBlockResolver::block(const ProducerPart
     manager_.require_active();
     if (const auto *layout = manager_.layout(ref.stage_id,ref.port)) {
         require(layout->producers.count(ref.task_id), "unknown producing task");
-        require(layout->kind == ExchangeKind::Hash ? ref.partition < layout->buckets : ref.partition == 0,
+        require(partitioned_exchange(layout->kind) ? ref.partition < layout->buckets : ref.partition == 0,
             "bucket outside Exchange layout");
     }
     return outputs_.block(ref,require_ready);
@@ -51,7 +51,7 @@ std::vector<TrackedOutputBlock> ShuffleBlockResolver::range(uint32_t id,
     for (auto producer : producers)
         require(layout.producers.count(producer) && maps.insert(producer).second, "unknown/duplicate producing task");
     for (auto bucket : buckets)
-        require((layout.kind == ExchangeKind::Hash ? bucket < layout.buckets : bucket == 0) &&
+        require((partitioned_exchange(layout.kind) ? bucket < layout.buckets : bucket == 0) &&
             reduces.insert(bucket).second, "invalid/duplicate bucket");
     if (layout.kind == ExchangeKind::Broadcast)
         require(maps == layout.producers && reduces == std::set<uint32_t>{0}, "broadcast requires complete input");

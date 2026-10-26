@@ -2,6 +2,8 @@
 
 更新日期：2026-10-26。本文是项目唯一的总体架构设计，取代此前总体设计和路线建议。服务职责、模块边界及成熟设计参考以本文为准。
 
+当前算子分布与持久契约以[Shuffle 补齐](#shuffle-distribution-completion)为准；前序切片的固定 Gather/广播记录属于对应历史制品。
+
 本文定义目标设计，不代表相关能力已经实现。当前使用方式和协议见[文档索引](../README.md)，实现与验证见[交付索引](../work-items/README.md)。本文不直接授权源码改造，不冻结类名、协议字段、具体排期或测试命令；演进依赖只说明先决契约，实施者按用户授权范围分析具体切片。
 
 ## 1. 目标与设计原则
@@ -1536,3 +1538,17 @@ DISTINCT按PG已解析的整对值去重，不能把REGR_AVGX(DISTINCT y,x)盲�
 
 
 2026-10-26本轮收尾边界：用户最后明确原始99条都已有正确证据则立即结束，额外测试/完整回归可以不再运行，性能以后另开专项。当前按7份报告逐条摘要核对为原始99/99分批累计正确，跨5个binary版本；不声称最终制品一次完整99或默认20秒全部通过。已在运行的v37影响范围12/12通过。实现边界按本标准及能力矩阵保留，未开放条目不是本轮无限增加功能的授权；后续须按新专项处理。唯一累计索引见[当前状态](../development/README.md)。
+
+
+<a id="shuffle-distribution-completion"></a>
+### 按完整等价域分发与末端范围排序（当前实现，LocalPlan v38/v39）
+
+master 为有分区键的已有窗口、具有等值键的内/外/Semi/Anti Join、集合运算及分组集合选择可证明的 Hash 域。私有 Project 准备计算键，组合键使用固定 DuckDB hash 的精确 DECIMAL(20,0) 值；原始分组/分区键和完整 Join 谓词始终保留，hash 冲突不能代替语义比较。安全计算 Join 键沿已有规则扩至外连接/Semi/Anti；整个谓词的可失败求值门禁不撤回。Mark 仍要求全局右侧空/NULL 域，非等值外连接仍需要完整匹配域，不无条件改为 Hash。
+
+窗口同一逻辑分区必须完整落在一个 Task，之后由 DuckDB 排序和计算原 frame；没有 PARTITION BY 时仍 Gather。集合运算按完整行等价类双侧 Hash 后计算重复次数。GroupingSets 对每个显式 set 分支：非空组按实际分组键 Hash，可合并空总计沿原 partial/merge，再袋 Union 保留重复集合与 GROUPING 位语义；未迁移 Expand。普通多键 partial/merge、完整组 DISTINCT/统计沿组合键分发；完整组和统计状态能否合并是另一项契约，不能因增加 Shuffle 就把状态按标量相加。超过固定私有列/图预算保留完整域回退。
+
+末端 Sort（可后接仅 Project/Filter）可选择 Range Exchange。源前缀经现有中立共享 Stage 固定一次，MIN/MAX partial/merge 提供全部生产者共用的 leading-key 界，内部 RangeBucket 将行单调映射到整数桶；NULL 进入相应端点，同一 leading key 不分裂。每桶按完整 SortOrder 原生排序，结果 Task 按范围编号交付；CLI 对已有有序文件保序拼接，PG 按有序分区消费。此插值实现没有 Spark RangePartitioner 的采样/分位点/倾斜能力，不证明负载均衡。有限 Sort→Limit 保留 LocalTopK；内部排序、共享排序、全局 Limit 或证明不足不因此获得一般范围/顺序满足能力。
+
+LocalPlan v38 增加内部 PartitionHash Scalar，v39 增加 RangeBucket 与 PartitionSort。Task v5 / ExecutionPlan v12 增加 Range 布局及有界直接桶号路由，旧版本原布局读取保留；BoundPlan v4/v5、Result v2/v3、Remote v7 与 Portal ABI2/兼容 revision2 不变。Worker 通告/准入统一 Task 5。Range 的键/方向/NULL、桶完整覆盖、Task 范围顺序与规范片段在持久图重验，未经证明的 AQE 合并/倾斜改写继续拒绝。没有第二套执行或恢复权威。
+
+固定 DuckDB 1.4.3 的等值加残余 Semi/Anti 误判重复行已有 SQL 与 Worker 独立反例；Anti 在 native 绑定用左外连接存在标记保留原袋，Semi 用 task-local 行身份及实际 Inner 匹配保留原袋，纯等值和原非等值分支保留。该实现修正不改变 Anti 的公共关系语义或 wire kind。完整源码对应、反例、验证与限制见[交付记录](../work-items/shuffle-distribution.md)。

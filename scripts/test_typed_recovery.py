@@ -17,7 +17,7 @@ ROOT=Path(__file__).resolve().parents[1]
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('binary',type=Path);p.add_argument('fixture',type=Path)
-    p.add_argument('--case',choices=('all','shared'),default='all')
+    p.add_argument('--case',choices=('all','shared','shuffle'),default='all')
     args=p.parse_args();binary=args.binary.resolve();fixture=args.fixture.resolve()
     root=Path(tempfile.mkdtemp(prefix='typed-recovery-',dir=ROOT/'runs'))
     db=duckdb.connect();source=root/'source.parquet'
@@ -26,14 +26,17 @@ def main():
     try:
         worker=Worker(binary,root/'worker','512000000','2').ready();workers.append(worker)
         modes=('selected','restart-retained','restart-lineage','budget','table-selected','table-restart-lineage','table-budget',
-                     'diamond-selected','diamond-restart-lineage','diamond-budget','ordered-selected','ordered-restart-lineage','ordered-budget','complete-selected','complete-restart-lineage','complete-budget','shared-selected','shared-restart-lineage','shared-budget')
+                     'diamond-selected','diamond-restart-lineage','diamond-budget','ordered-selected','ordered-restart-lineage','ordered-budget','complete-selected','complete-restart-lineage','complete-budget','shared-selected','shared-restart-lineage','shared-budget','range-selected','range-restart-lineage','range-budget','window-selected','window-restart-lineage','window-budget')
         for mode in modes:
             if args.case=='shared' and not mode.startswith('shared-'):continue
+            shuffle=mode.startswith(('range-','window-'))
+            if args.case=='shuffle' and not shuffle:continue
+            range_sort=mode.startswith('range-');window=mode.startswith('window-')
             shared=mode.startswith('shared-');table=mode.startswith('table-');diamond=mode.startswith('diamond-');ordered=mode.startswith('ordered-');complete=mode.startswith('complete-')
-            base_mode=mode.split('-',1)[1] if table or diamond or ordered or complete or shared else mode
+            base_mode=mode.split('-',1)[1] if table or diamond or ordered or complete or shared or shuffle else mode
             job=root/mode
             with (root/(mode+'-coordinator.log')).open('w') as log:
-                child=subprocess.Popen([str(fixture),str(job),str(source),worker.endpoint,'1' if base_mode=='budget' else '3']+(['table'] if table else ['diamond'] if diamond else ['ordered'] if ordered else ['complete'] if complete else ['shared'] if shared else []),stdout=log,stderr=log)
+                child=subprocess.Popen([str(fixture),str(job),str(source),worker.endpoint,'1' if base_mode=='budget' else '3']+(['table'] if table else ['diamond'] if diamond else ['ordered'] if ordered else ['complete'] if complete else ['shared'] if shared else ['range'] if range_sort else ['window'] if window else []),stdout=log,stderr=log)
                 ready=job/'test-consumer-ready';deadline=time.monotonic()+15
                 while not ready.exists() or not ready.read_text().strip():
                     if child.poll() is not None or time.monotonic()>deadline:raise RuntimeError('coordinator did not reach gate '+mode)
@@ -64,9 +67,15 @@ def main():
                     worker.call(9,quote(replay_query))
                 child.kill();child.wait(timeout=5);child=None
             saved=(job/'execution.plan').read_bytes()
-            if not saved.startswith(b'CSPARK_EXECUTION_PLAN 11\n' if table else b'CSPARK_EXECUTION_PLAN 3\n'):raise AssertionError('legacy execution format')
+            if not saved.startswith(b'CSPARK_EXECUTION_PLAN 12\n' if range_sort else b'CSPARK_EXECUTION_PLAN 11\n' if table else b'CSPARK_EXECUTION_PLAN 3\n'):raise AssertionError('legacy execution format')
             selections=list((job/'tasks').glob('*.selected'))
-            if len(selections)!=(12 if shared else 8 if diamond else 4 if ordered else 1) or (job/'mirror').exists():raise AssertionError('producer selection missing or Master mirror retained '+mode)
+            planned_producers=0;result_stage=None;stage=None
+            if shuffle:
+                for line in saved.decode().splitlines():
+                    if line.startswith('result '):result_stage=int(shlex.split(line)[1])
+                    elif line.startswith('stage '):stage=int(line.split()[1])
+                    elif line.startswith('task ') and stage!=result_stage:planned_producers+=1
+            if len(selections)!=(planned_producers if shuffle else 12 if shared else 8 if diamond else 4 if ordered else 1) or (job/'mirror').exists():raise AssertionError('producer selection missing or Master mirror retained '+mode)
             shared_selections=[file for file in selections if '\noutput 1 0 ' in file.read_text()]
             if (diamond or shared) and len(shared_selections)!=2:raise AssertionError('missing multi-output shared producer')
             if base_mode!='selected':
@@ -96,12 +105,17 @@ def main():
                 expected="SELECT * FROM "+scan+" WHERE user_id>=1 UNION ALL SELECT * FROM "+scan+" WHERE user_id<=2"
             if complete:expected="SELECT user_id,count(DISTINCT amount) ndv,stddev_samp(amount) sd,count(amount) n,sum(amount)::DECIMAL(38,0) total FROM read_parquet('"+str(source)+"') GROUP BY user_id"
             if ordered:expected+=' ORDER BY user_id DESC NULLS FIRST LIMIT 2'
+            if range_sort:expected="SELECT * FROM read_parquet('"+str(source)+"') ORDER BY user_id DESC NULLS FIRST,amount ASC NULLS LAST"
+            if window:expected="SELECT *,SUM(amount) OVER(PARTITION BY user_id)::DECIMAL(38,0) total FROM read_parquet('"+str(source)+"')"
             difference=('WITH actual AS MATERIALIZED ('+actual+'), expected AS MATERIALIZED ('+expected+') '
                         '(SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL '
                         '(SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)')
             if db.execute(difference).fetchall():raise AssertionError('resume bag mismatch '+mode)
-            if ordered and db.execute(actual).fetchall()!=db.execute(expected).fetchall():raise AssertionError('resumed Sort/Limit order changed '+mode)
-            if ordered:
+            if (ordered or range_sort) and db.execute(actual).fetchall()!=db.execute(expected).fetchall():raise AssertionError('resumed Sort/Limit order changed '+mode)
+            if shuffle:
+                replacements=list((job/'tasks').glob('*-attempt-1.reservation'))
+                if bool(replacements)!=(base_mode!='selected'):raise AssertionError('shuffle producer reuse/recompute mismatch '+mode)
+            elif ordered:
                 for selected in selections:
                     replacement=selected.with_name(selected.name.replace('-attempt-0.selected','-attempt-1.reservation'))
                     if replacement.exists()!=(base_mode!='selected'):raise AssertionError('ordered producer reuse/recompute mismatch '+mode)

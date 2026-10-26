@@ -26,15 +26,16 @@ struct ParquetOutputWriter::Impl {
     };
     std::vector<Bucket> buckets;
     bool finished = false;
+    bool direct_buckets = false;
 
     Impl(DuckDBExecutor &executor, Schema fields, std::vector<std::filesystem::path> paths,
-         std::optional<size_t> key, std::shared_ptr<DuckDBInstance> instance, bool field_ids)
+         std::optional<size_t> key, std::shared_ptr<DuckDBInstance> instance, bool field_ids, bool direct)
         : owner(executor), schema(std::move(fields)), files(std::move(paths)), hash_column(key),
           sink(std::move(instance)), connection(*reinterpret_cast<d::Connection *>(sink.connection_)),
-          thread(*connection.context), context(*connection.context, thread, nullptr), function("parquet") {
+          thread(*connection.context), context(*connection.context, thread, nullptr), function("parquet"), direct_buckets(direct) {
         validate_schema(schema);
         if (DuckDBExecutor::version() != "v1.4.3") throw std::runtime_error("output writer requires DuckDB v1.4.3");
-        if (files.empty() || (!key && files.size() != 1) || (key && *key >= schema.size()))
+        if (files.empty() || (direct && !key) || (!key && files.size() != 1) || (key && *key >= schema.size()))
             throw std::invalid_argument("invalid output writer layout");
         owner.check_stopped();
         sink.query("LOAD parquet");
@@ -98,12 +99,22 @@ struct ParquetOutputWriter::Impl {
         auto &chunk = *reinterpret_cast<d::DataChunk *>(handle);
         if (!chunk.size()) return;
         if (!hash_column) { write(0, chunk); return; }
-        d::Vector hashes(d::LogicalType::HASH);
-        d::VectorOperations::Hash(chunk.data[*hash_column], hashes, chunk.size());
-        hashes.Flatten(chunk.size());
-        const auto values = d::FlatVector::GetData<d::hash_t>(hashes);
         std::vector<std::vector<d::sel_t>> rows(buckets.size());
-        for (d::idx_t row = 0; row < chunk.size(); ++row) rows[values[row] % buckets.size()].push_back(row);
+        if(direct_buckets){
+            for(d::idx_t row=0;row<chunk.size();++row){
+                const auto value=chunk.GetValue(*hash_column,row);
+                if(value.IsNull() || value.type()!=d::LogicalType::BIGINT)throw std::invalid_argument("range bucket must be non-NULL BIGINT");
+                const auto bucket=value.GetValue<int64_t>();
+                if(bucket<0 || uint64_t(bucket)>=buckets.size())throw std::invalid_argument("range bucket outside layout");
+                rows[bucket].push_back(row);
+            }
+        }else{
+            d::Vector hashes(d::LogicalType::HASH);
+            d::VectorOperations::Hash(chunk.data[*hash_column], hashes, chunk.size());
+            hashes.Flatten(chunk.size());
+            const auto values = d::FlatVector::GetData<d::hash_t>(hashes);
+            for (d::idx_t row = 0; row < chunk.size(); ++row) rows[values[row] % buckets.size()].push_back(row);
+        }
         for (size_t index = 0; index < rows.size(); ++index) {
             owner.check_stopped();
             if (rows[index].empty()) continue;
@@ -133,8 +144,8 @@ struct ParquetOutputWriter::Impl {
     }
 };
 ParquetOutputWriter::ParquetOutputWriter(DuckDBExecutor &executor, Schema schema,
-    std::vector<std::filesystem::path> files, std::optional<size_t> hash_column, bool field_ids)
-    : impl_(std::make_unique<Impl>(executor, std::move(schema), std::move(files), hash_column, executor.instance_, field_ids)) {}
+    std::vector<std::filesystem::path> files, std::optional<size_t> hash_column, bool field_ids, bool direct_buckets)
+    : impl_(std::make_unique<Impl>(executor, std::move(schema), std::move(files), hash_column, executor.instance_, field_ids, direct_buckets)) {}
 ParquetOutputWriter::~ParquetOutputWriter() = default;
 void ParquetOutputWriter::append(duckdb_data_chunk chunk) { impl_->append(chunk); }
 std::vector<WrittenPartition> ParquetOutputWriter::finish() { return impl_->finish(); }

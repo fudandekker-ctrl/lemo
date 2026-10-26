@@ -708,7 +708,7 @@ struct NetworkCoordinator::Impl {
         const auto output = prepare_publication ? finish_remote_table(results, table_output_schema(result_stage)) :
             (table_mode ? finish_table(results, table_output_schema(result_stage)) :
                 (remote_result ? finish_remote_partitioned() :
-                    (partitioned_result ? finish_partitioned(results, plan.result_port) : finish(results, plan.result_sql, plan.result_port))));
+                    (partitioned_result ? finish_partitioned(results, plan.result_port) : finish(results, plan.result_sql, plan.result_port,result_stage.local_plan && std::any_of(result_stage.local_plan->nodes.begin(),result_stage.local_plan->nodes.end(),[](const auto &n){return n.kind==LocalNodeKind::PartitionSort;})))));
         finish_ns = elapsed(phase_start);
         // Publish diagnostics only after successful query publication, from the final
         // selection set (including lineage and final-fetch recomputations).
@@ -961,7 +961,7 @@ struct NetworkCoordinator::Impl {
         return job / "result-files.txt";
     }
 
-    fs::path finish(const std::vector<Selected> &reduced, const std::string &result_sql, uint32_t port) {
+    fs::path finish(const std::vector<Selected> &reduced, const std::string &result_sql, uint32_t port,bool ordered) {
         check_cancelled();
         std::vector<fs::path> files;
         for (const auto &result : reduced) for (const auto &file : result.local.outputs) {
@@ -981,6 +981,11 @@ struct NetworkCoordinator::Impl {
                 std::lock_guard<std::mutex> lock(terminal_mutex);
                 check_cancelled();
                 final_executor = executor;
+            }
+            if(ordered){
+                // Range Tasks are already ordered; concatenate their files in
+                // range order without parallel scan reordering or re-sorting.
+                executor->query("SET threads=1");executor->query("SET preserve_insertion_order=true");
             }
             std::string scan = "read_parquet([";
             bool first = true;

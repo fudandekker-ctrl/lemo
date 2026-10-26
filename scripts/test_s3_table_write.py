@@ -381,7 +381,11 @@ try:
             assert identity[3:] == ['s3', 's3://cspark-test/insert-sql']
             assert request[0] == 'orders' and int(request[1]) > 0
             assert request[2:] == ['insert-sql', '110', str(now + 9)]
-            assert shlex.split(context[3]) == [str(root / 'insert-write'), str(pathlib.Path(sys.argv[3]).resolve())]
+            # InsertContext preserves the normalized configured path, including
+            # a worktree dependency symlink, rather than canonicalizing its target.
+            directories=shlex.split(context[3])
+            assert directories == [str(root / 'insert-write'), os.path.abspath(sys.argv[3])], directories
+            assert pathlib.Path(directories[1]).samefile(sys.argv[3])
             saved_plan = (root / 'insert-job/execution.plan').read_text()
             assert identity[0] in saved_plan
             assert not (root / 'insert-job/insert.context.tmp').exists()

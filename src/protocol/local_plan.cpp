@@ -14,7 +14,7 @@ void require(bool ok, const char *message) {
 bool numeric(DataType type) {
     return type.kind == TypeKind::Float || type.kind == TypeKind::SmallInt || type.kind == TypeKind::Double || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
 }
-void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=34) {
+void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=39) {
     require(e && depth < 64, "missing/deep expression");
     require(e->type.kind!=TypeKind::SmallInt || version>=21,"SMALLINT expression requires v21");
     require(e->type.kind!=TypeKind::Float || version>=22,"FLOAT expression requires v22");
@@ -151,28 +151,29 @@ void validate_local_expression(const Expression &e, const std::vector<const Sche
 }
 OperatorContract operator_contract(LocalNodeKind kind) {
     switch(kind) {
-    case LocalNodeKind::WindowRows:case LocalNodeKind::WindowRange:return {"cumulative_window",1,1,OperatorScope::Global};
-    case LocalNodeKind::WindowDenseRank:case LocalNodeKind::WindowRowNumber:return {"ranking_window",1,1,OperatorScope::Global};
-    case LocalNodeKind::WindowRank:return {"window_rank",1,1,OperatorScope::Global};
-    case LocalNodeKind::WindowAggregate:return {"window_aggregate",1,1,OperatorScope::Global};
+    case LocalNodeKind::WindowRows:case LocalNodeKind::WindowRange:return {"cumulative_window",1,1,OperatorScope::Keyed};
+    case LocalNodeKind::WindowDenseRank:case LocalNodeKind::WindowRowNumber:return {"ranking_window",1,1,OperatorScope::Keyed};
+    case LocalNodeKind::WindowRank:return {"window_rank",1,1,OperatorScope::Keyed};
+    case LocalNodeKind::WindowAggregate:return {"window_aggregate",1,1,OperatorScope::Keyed};
     case LocalNodeKind::Empty:return {"empty_relation",0,0,OperatorScope::Global};
     case LocalNodeKind::Input:return {"input",0,0,OperatorScope::Source};
-    case LocalNodeKind::Intersect:case LocalNodeKind::IntersectAll:case LocalNodeKind::Except:case LocalNodeKind::ExceptAll:return {"set_operation",2,2,OperatorScope::Global};
+    case LocalNodeKind::Intersect:case LocalNodeKind::IntersectAll:case LocalNodeKind::Except:case LocalNodeKind::ExceptAll:return {"set_operation",2,2,OperatorScope::Keyed};
     case LocalNodeKind::Filter:return {"filter",1,1,OperatorScope::Partition};
     case LocalNodeKind::Project:return {"project",1,1,OperatorScope::Partition};
     case LocalNodeKind::ScalarSubquery:return {"scalar_subquery",1,1,OperatorScope::Global};
-    case LocalNodeKind::GroupingSets:return {"grouping_sets",1,1,OperatorScope::Global};
+    case LocalNodeKind::GroupingSets:return {"grouping_sets",1,1,OperatorScope::Keyed};
     case LocalNodeKind::Aggregate:return {"aggregate",1,1,OperatorScope::Keyed};
     case LocalNodeKind::LeftMarkJoin:return {"left_mark_join",2,2,OperatorScope::Keyed};
     case LocalNodeKind::LeftSemiJoin:return {"left_semi_join",2,2,OperatorScope::Keyed};
     case LocalNodeKind::LeftAntiJoin:return {"left_anti_join",2,2,OperatorScope::Keyed};
-    case LocalNodeKind::RightAntiJoin:return {"right_anti_join",2,2,OperatorScope::Global};
+    case LocalNodeKind::RightAntiJoin:return {"right_anti_join",2,2,OperatorScope::Keyed};
     case LocalNodeKind::LeftJoin:return {"left_join",2,2,OperatorScope::Keyed};
-    case LocalNodeKind::RightJoin:return {"right_join",2,2,OperatorScope::Global};
-    case LocalNodeKind::FullJoin:return {"full_join",2,2,OperatorScope::Global};
+    case LocalNodeKind::RightJoin:return {"right_join",2,2,OperatorScope::Keyed};
+    case LocalNodeKind::FullJoin:return {"full_join",2,2,OperatorScope::Keyed};
     case LocalNodeKind::NestedLoopJoin:return {"nested_loop_join",2,2,OperatorScope::Keyed};
     case LocalNodeKind::InnerJoin:return {"inner_join",2,2,OperatorScope::Keyed};
     case LocalNodeKind::UnionAll:return {"union_all",2,10000,OperatorScope::Partition};
+    case LocalNodeKind::PartitionSort:return {"partition_sort",1,1,OperatorScope::Partition};
     case LocalNodeKind::LocalTopK:return {"local_top_k",1,1,OperatorScope::Partition};
     case LocalNodeKind::Sort:return {"sort",1,1,OperatorScope::Global};
     case LocalNodeKind::Limit:return {"limit",1,1,OperatorScope::Global};
@@ -196,8 +197,37 @@ std::optional<std::pair<Expression,Expression>> equi_join_keys(const Expression 
     if(e->kind==ExpressionKind::And)for(const auto &child:e->children)if(auto keys=equi_join_keys(child))return keys;
     return {};
 }
+std::vector<Expression> matching_partition_keys(const LocalPlanNode &node,
+    const std::vector<const Schema *> &inputs) {
+    if (is_window_node(node.kind)) {
+        for (const auto &key : node.expressions)
+            if (key->kind == ExpressionKind::Column) return {key};
+    } else if (node.kind == LocalNodeKind::GroupingSets) {
+        for (size_t reverse=node.expressions.size();reverse>0;--reverse) {
+            const auto i=reverse-1;
+            if(std::all_of(node.grouping_sets.begin(),node.grouping_sets.end(),[&](const auto &set){
+                return std::find(set.begin(),set.end(),i)!=set.end();
+            }))return {node.expressions[i]};
+        }
+    } else if (node.kind == LocalNodeKind::Intersect || node.kind == LocalNodeKind::IntersectAll ||
+               node.kind == LocalNodeKind::Except || node.kind == LocalNodeKind::ExceptAll) {
+        std::vector<Expression> keys;
+        for (uint32_t side = 0; side < 2; ++side) {
+            const auto &f = inputs.at(side)->back();
+            keys.push_back(std::make_shared<const BoundExpression>(BoundExpression{
+                ExpressionKind::Column,f.type,f.nullable,side,f.id,{},f.name,0,{}}));
+        }
+        return keys;
+    } else if (node.kind == LocalNodeKind::LeftJoin || node.kind == LocalNodeKind::RightJoin ||
+               node.kind == LocalNodeKind::FullJoin || node.kind == LocalNodeKind::LeftSemiJoin ||
+               node.kind == LocalNodeKind::LeftAntiJoin || node.kind == LocalNodeKind::RightAntiJoin) {
+        if (node.predicate) if (auto keys = equi_join_keys(*node.predicate))
+            return {keys->first,keys->second};
+    }
+    return {};
+}
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 37, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 39, "unsupported version");
     require((plan.version>=35 || !plan.inputs.empty()) && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -223,6 +253,7 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
         state[id] = 1; const auto &node = *found->second;
         std::vector<const Schema *> inputs;
         for (auto child : node.children) { visit(child, depth + 1); inputs.push_back(&nodes.at(child)->schema); }
+        require(node.kind!=LocalNodeKind::PartitionSort || plan.version>=39,"partition sort requires v39");
         const auto contract=operator_contract(node.kind);
         require(node.window_rankings.empty() || (plan.version>=18 && is_window_node(node.kind) && !is_ranking_node(node.kind)),"mixed rankings require v18 aggregate window");
         if(node.rows_frame){
@@ -240,7 +271,7 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
         require((!outer && !anti) || plan.version>=5,"outer Join requires v5");
         require(node.kind!=LocalNodeKind::NestedLoopJoin || plan.version>=4,"nested loop Join requires v4");
         require(inputs.size()>=contract.min_children && inputs.size()<=contract.max_children,"operator child arity");
-        require(node.kind==LocalNodeKind::Sort || node.kind==LocalNodeKind::LocalTopK || is_ranking_node(node.kind) || (plan.version>=10 && is_window_node(node.kind)) || node.sort_keys.empty(),"sort keys on other operator");
+        require(node.kind==LocalNodeKind::Sort || node.kind==LocalNodeKind::PartitionSort || node.kind==LocalNodeKind::LocalTopK || is_ranking_node(node.kind) || (plan.version>=10 && is_window_node(node.kind)) || node.sort_keys.empty(),"sort keys on other operator");
         require(node.kind==LocalNodeKind::Limit || node.kind==LocalNodeKind::LocalTopK || (!node.limit && !node.offset),"limit on other operator");
         require((node.kind!=LocalNodeKind::Sort && node.kind!=LocalNodeKind::Limit) || plan.version>=2,"operator requires v2");
         if (node.kind == LocalNodeKind::Input) {
@@ -274,12 +305,12 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
             switch (node.kind) {
             case LocalNodeKind::Empty:
                 require(plan.version>=35 && !node.predicate && node.expressions.empty(),"empty relation requires v35 and only Schema");break;
-            case LocalNodeKind::LocalTopK: case LocalNodeKind::Sort: case LocalNodeKind::Limit:
+            case LocalNodeKind::LocalTopK: case LocalNodeKind::PartitionSort: case LocalNodeKind::Sort: case LocalNodeKind::Limit:
                 require(!node.predicate && node.expressions.empty() && node.schema==*inputs[0],"sort/limit schema contract");
                 if(node.kind==LocalNodeKind::LocalTopK){
                     require(plan.version>=24 && node.limit && *node.limit<=uint64_t(INT64_MAX) && !node.offset,"local TopK requires v24 and fixed nonnegative K without offset");
                 }
-                if(node.kind==LocalNodeKind::Sort || node.kind==LocalNodeKind::LocalTopK) {
+                if(node.kind==LocalNodeKind::Sort || node.kind==LocalNodeKind::PartitionSort || node.kind==LocalNodeKind::LocalTopK) {
                     require(!node.sort_keys.empty(),"empty sort keys");
                     for(const auto &key:node.sort_keys)expression(key.expression,inputs,0,plan.version);
                 } else require(node.offset<=uint64_t(INT64_MAX) && (!node.limit || *node.limit<=uint64_t(INT64_MAX)),"limit range");

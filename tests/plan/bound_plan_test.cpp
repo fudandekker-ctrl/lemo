@@ -62,7 +62,8 @@ void relational_boundaries() {
         const auto hash_safe=plan_bound_graph(safe,sources,3,JoinStrategy::Auto);
         const auto broadcast_safe=plan_bound_graph(safe,sources,3,JoinStrategy::BroadcastRight);
         check(hash_safe.bindings[2].decision.implementation==RelationalImplementation::HashJoin);
-        check(hash_safe.bindings[2].decision.inputs[0].key_field==17 && hash_safe.bindings[2].decision.inputs[1].key_field==17);
+        check(hash_safe.bindings[2].decision.inputs[0].key_field && hash_safe.bindings[2].decision.inputs[1].key_field);
+        bool composite=false;for(const auto &op:hash_safe.graph.operators)for(const auto &n:op.computation.nodes)for(const auto &e:n.expressions)composite|=e->kind==ExpressionKind::Scalar && e->name=="__cspark_partition_hash" && e->children.size()==2;check(composite);
         check(broadcast_safe.bindings[2].decision.implementation==RelationalImplementation::BroadcastRightJoin);
         auto expression=(*safe.graph->operators.nodes[2].predicate)->children[0];
         check(equi_join_keys(expression).has_value());
@@ -162,7 +163,7 @@ void relational_boundaries() {
     }
     check(encode_bound_plan(plan)==before && hash.bindings.size()==4 && broadcast.bindings.size()==4);
     check(hash.bindings[2].decision.implementation==RelationalImplementation::HashJoin);
-    check(hash.bindings[2].decision.inputs[0].key_field==17 && hash.bindings[2].decision.inputs[1].key_field==17);
+    check(hash.bindings[2].decision.inputs[0].key_field && hash.bindings[2].decision.inputs[1].key_field);
     check(broadcast.bindings[2].decision.implementation==RelationalImplementation::BroadcastRightJoin);
     check(broadcast.bindings[2].decision.inputs[0].distribution==DataDistribution::Preserve);
     check(broadcast.bindings[2].decision.inputs[1].distribution==DataDistribution::Broadcast);
@@ -199,7 +200,7 @@ void relational_provenance() {
         check(compiled.bindings[3].input_fields.at(82)==(RelationalField{3,71}));
         bool fused=false,source_cut=false,project_output=false;
         for(const auto &link:compiled.links) {
-            check(link.logical_node.has_value());
+            if(!link.logical_node){check(link.fields.empty());continue;}
             if(link.logical_node==3) {
                 check(link.output_ports.empty()); // Join is fused below Project.
                 fused=true;

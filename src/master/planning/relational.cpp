@@ -21,19 +21,80 @@ uint32_t projected_field(const LocalPlanNode &node, uint32_t input_field) {
     }
     return 0;
 }
-LocalPlan fragment(const BoundGraphView &view, const LocalPlanNode &node) {
-    LocalPlan result; result.version = view.graph().operators.version;
-    for (uint32_t i = 0; i < node.children.size(); ++i) {
-        const auto &schema = view.node(node.children[i]).schema;
-        result.inputs.push_back({i, schema});
-        LocalPlanNode leaf; leaf.id = i; leaf.input_port = i; leaf.schema = schema;
+LocalPlan physical_fragment(const LocalPlanNode &node,const std::vector<Schema> &schemas,uint32_t version) {
+    LocalPlan result; result.version=version;
+    for(uint32_t i=0;i<schemas.size();++i){
+        result.inputs.push_back({i,schemas[i]});LocalPlanNode leaf;leaf.id=i;leaf.input_port=i;leaf.schema=schemas[i];
         result.nodes.push_back(std::move(leaf));
     }
-    auto operation = node; operation.id = result.nodes.size(); operation.children.clear(); operation.input_port = 0;
-    for (uint32_t i = 0; i < node.children.size(); ++i) operation.children.push_back(i);
-    result.nodes.push_back(std::move(operation)); result.outputs = {{0, result.nodes.back().id, true}};
-    validate_local_plan(result);
-    return result;
+    auto operation=node;operation.id=result.nodes.size();operation.children.clear();operation.input_port=0;
+    for(uint32_t i=0;i<schemas.size();++i)operation.children.push_back(i);
+    result.nodes.push_back(operation);result.outputs={{0,operation.id,true}};
+    validate_local_plan(result);return result;
+}
+LocalPlan fragment(const BoundGraphView &view,const LocalPlanNode &node) {
+    std::vector<Schema> schemas;for(auto child:node.children)schemas.push_back(view.node(child).schema);
+    return physical_fragment(node,schemas,view.graph().operators.version);
+}
+// Evaluate a computed partition key once per row in the existing Project path.
+// Hidden fields are local physical values and never alter the public output.
+Expression prepare_key(GraphBuilder &builder,uint32_t &input,const Expression &expression,const Schema &reserved) {
+    if(expression->kind==ExpressionKind::Column)return expression;
+    LocalPlanNode project;project.kind=LocalNodeKind::Project;project.schema=builder.dataset(input).schema;
+    uint32_t id=1;for(const auto &field:project.schema)project.expressions.push_back(column(field));
+    while(std::any_of(project.schema.begin(),project.schema.end(),[&](const auto &f){return f.id==id;}) ||
+          std::any_of(reserved.begin(),reserved.end(),[&](const auto &f){return f.id==id;}))++id;
+    std::string name="__cspark_partition_key";
+    while(std::any_of(project.schema.begin(),project.schema.end(),[&](const auto &f){return f.name==name;}) || std::any_of(reserved.begin(),reserved.end(),[&](const auto &f){return f.name==name;}))name+='_';
+    ColumnField field{id,name,expression->type,expression->nullable};
+    project.schema.push_back(field);project.expressions.push_back(expression);
+    input=builder.unary(input,std::move(project));return column(field);
+}
+uint32_t partial_aggregate(GraphBuilder &builder,uint32_t parent,const LocalPlanNode &node,uint32_t partitions){
+    AggregateQuery query; const auto groups = node.expressions.size();
+    for(size_t i=0;i<groups;++i)query.groups.push_back({node.schema[i],node.expressions[i]});
+    for (size_t i = 0; i < node.aggregates.size(); ++i) {
+        const auto &aggregate=node.aggregates[i];auto argument=aggregate.argument;
+        if(!aggregate.arguments.empty()){
+            // Count only needs the row's all-non-NULL predicate, not
+            // a materialized tuple. Keep its short-circuit order and
+            // let existing acceptance handling materialize the whole
+            // CASE when necessary, never its individual arguments.
+            std::vector<Expression> nulls;
+            for(const auto &value:aggregate.arguments)nulls.push_back(null_test_expression(value,false));
+            argument=case_expression({boolean_expression(ExpressionKind::Or,nulls),null_expression({}),cast_expression(integer_expression(1),{})});
+        }
+        query.aggregates.push_back({aggregate.kind, node.schema[groups + i], argument});
+    }
+    query.output_schema = node.schema; for (const auto &f : node.schema) query.outputs.push_back(column(f));
+    return append_aggregation(builder,parent,query,partitions);
+}
+uint32_t range_sort(GraphBuilder &builder,uint32_t parent,const LocalPlanNode &requested,uint32_t partitions){
+    auto key=prepare_key(builder,parent,requested.sort_keys.front().expression,requested.schema);
+    const auto source=builder.dataset(parent).schema;
+    // The metadata pass and range producers consume the same evaluated bag.
+    auto shared=std::find_if(builder.graph.datasets.begin(),builder.graph.datasets.end(),[&](const auto &d){return d.id==parent;});
+    shared->shared_materialization=true;
+    auto name=[&](std::string value){while(std::any_of(source.begin(),source.end(),[&](const auto &f){return f.name==value;}))value+='_';return value;};
+    ColumnField low{1,name("__cspark_range_low"),key->type,true},high{2,name("__cspark_range_high"),key->type,true};
+    AggregateQuery query;query.aggregates={{LocalAggregateKind::Min,low,key},{LocalAggregateKind::Max,high,key}};
+    query.output_schema={low,high};query.outputs={column(low),column(high)};
+    auto bounds=append_aggregation(builder,parent,query,partitions);
+    LocalPlanNode routed;routed.kind=LocalNodeKind::NestedLoopJoin;routed.schema=source;
+    uint32_t id=1;while(std::any_of(source.begin(),source.end(),[&](const auto &f){return f.id==id;}) || std::any_of(requested.schema.begin(),requested.schema.end(),[&](const auto &f){return f.id==id;}))++id;
+    ColumnField bucket{id,name("__cspark_range_bucket"),{},false};
+    for(const auto &field:source)routed.expressions.push_back(column(field));
+    auto flag=[](bool value){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false,0,0,{},{},value?1:0,{}});};
+    routed.schema.push_back(bucket);routed.expressions.push_back(scalar_expression("__cspark_range_bucket",{
+        key,column(low,1),column(high,1),integer_expression(partitions),flag(requested.sort_keys.front().descending),flag(requested.sort_keys.front().nulls_first)}));
+    auto prepare=physical_fragment(routed,{source,builder.dataset(bounds).schema},39);
+    parent=builder.apply(std::move(prepare),{{parent,0,DataDistribution::Preserve,0},{bounds,1,DataDistribution::Broadcast,0}}).front();
+    auto sorted=requested;sorted.kind=LocalNodeKind::PartitionSort;sorted.schema=builder.dataset(parent).schema;sorted.sort_keys.front().expression=key;
+    auto local=physical_fragment(sorted,{sorted.schema},39);
+    parent=builder.apply(std::move(local),{{parent,0,DataDistribution::Range,bucket.id}}).front();
+    LocalPlanNode output;output.kind=LocalNodeKind::Project;output.schema=requested.schema;
+    for(const auto &field:requested.schema)output.expressions.push_back(column(field));
+    return builder.unary(parent,std::move(output));
 }
 // Stage templates are indexed once even when many tasks share the fragment.
 class FragmentLookup {
@@ -87,29 +148,41 @@ RelationalDecision select_relational_implementation(const BoundGraphView &view, 
     } else if(node.kind==LocalNodeKind::Empty) {
         decision.implementation=RelationalImplementation::Partition;decision.output.partitioning=OutputPartitioning::Single;
         decision.reason="typed empty relation; no source dependency and one logical partition";
-    } else if(node.kind==LocalNodeKind::ScalarSubquery || node.kind==LocalNodeKind::GroupingSets){
+    } else if(node.kind==LocalNodeKind::ScalarSubquery){
         decision.implementation=RelationalImplementation::CompleteAggregate;
         decision.inputs={{DataDistribution::Gather,0}};decision.output.partitioning=OutputPartitioning::Single;
         decision.reason="explicit complete grouping sets, subtotal identity and empty total";
-    } else if(is_window_node(node.kind)){
-        decision.implementation=RelationalImplementation::GatherWindowAggregate;
-        decision.inputs={{DataDistribution::Gather,0}};decision.output.partitioning=OutputPartitioning::Single;
-        decision.reason="whole logical partitions; retain each input row; task-local window";
-    } else if(node.kind==LocalNodeKind::Intersect || node.kind==LocalNodeKind::IntersectAll || node.kind==LocalNodeKind::Except || node.kind==LocalNodeKind::ExceptAll){
-        decision.implementation=RelationalImplementation::GatherSetOperation;
-        decision.inputs={{DataDistribution::Gather,0},{DataDistribution::Gather,0}};
-        decision.output.partitioning=OutputPartitioning::Single;
-        decision.reason="complete row multiplicities and NULL-equal set domain";
-    } else if(node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::LeftMarkJoin || node.kind==LocalNodeKind::LeftSemiJoin || node.kind==LocalNodeKind::LeftAntiJoin){
-        decision.implementation=RelationalImplementation::BroadcastLeftJoin;
-        decision.inputs[1].distribution=DataDistribution::Broadcast;
-        if(single(inputs[0]))decision.output.partitioning=OutputPartitioning::Single;
-        decision.reason="left preservation; complete right Broadcast; task-local outer matching";
-    } else if(node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::RightAntiJoin){
-        decision.implementation=RelationalImplementation::GatherOuterJoin;
-        decision.inputs={{DataDistribution::Gather,0},{DataDistribution::Gather,0}};
-        decision.output.partitioning=OutputPartitioning::Single;
-        decision.reason="complete outer matching domain; unmatched rows emitted once";
+    } else if(is_window_node(node.kind) || node.kind==LocalNodeKind::GroupingSets || node.kind==LocalNodeKind::Intersect ||
+              node.kind==LocalNodeKind::IntersectAll || node.kind==LocalNodeKind::Except ||
+              node.kind==LocalNodeKind::ExceptAll || node.kind==LocalNodeKind::LeftJoin ||
+              node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin ||
+              node.kind==LocalNodeKind::LeftSemiJoin || node.kind==LocalNodeKind::LeftAntiJoin ||
+              node.kind==LocalNodeKind::RightAntiJoin || node.kind==LocalNodeKind::LeftMarkJoin) {
+        std::vector<const Schema *> schemas;
+        for (auto child : node.children) schemas.push_back(&view.node(child).schema);
+        const auto keys=matching_partition_keys(node,schemas);
+        const bool left=node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::LeftSemiJoin ||
+            node.kind==LocalNodeKind::LeftAntiJoin || node.kind==LocalNodeKind::LeftMarkJoin;
+        const bool broadcast=left && (keys.empty() || strategy==JoinStrategy::BroadcastRight);
+        if (broadcast) {
+            decision.implementation=RelationalImplementation::BroadcastLeftJoin;
+            decision.inputs[1].distribution=DataDistribution::Broadcast;
+            if(single(inputs[0]))decision.output.partitioning=OutputPartitioning::Single;
+            decision.reason="complete right broadcast; preserves null-aware/non-equi matching";
+        } else if (!keys.empty()) {
+            decision.implementation=is_window_node(node.kind)?RelationalImplementation::HashWindow:
+                node.predicate?RelationalImplementation::HashOuterJoin:RelationalImplementation::HashSetOperation;
+            for(size_t side=0;side<keys.size();++side)
+                decision.inputs[side]={DataDistribution::Hash,keys[side]->column_id};
+            // Full outer NULL synthesis does not preserve an individual input key.
+            decision.reason="Hash shuffle co-locates complete matching domains";
+        } else {
+            decision.implementation=is_window_node(node.kind)?RelationalImplementation::GatherWindowAggregate:
+                RelationalImplementation::GatherOuterJoin;
+            for(auto &input:decision.inputs)input.distribution=DataDistribution::Gather;
+            decision.output.partitioning=OutputPartitioning::Single;
+            decision.reason="no proven partition key; complete Gather domain";
+        }
     } else if (node.kind == LocalNodeKind::NestedLoopJoin ||
                (node.kind == LocalNodeKind::InnerJoin && !equi_join_keys(*node.predicate))) {
         decision.implementation=RelationalImplementation::BroadcastNestedLoopJoin;
@@ -195,6 +268,15 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
         const auto &sort=view.node(limit.children[0]);const auto k=*limit.limit+limit.offset;
         if(sort.kind==LocalNodeKind::Sort && uses[sort.id]==1 && k<optimizer.top_k_threshold){top_k_sorts.emplace(sort.id,id);top_k_limits.emplace(id,k);}
     }
+    std::set<uint32_t> terminal_sorts;
+    auto terminal=view.result();
+    while(true){
+        const auto &candidate=view.node(terminal);
+        if(uses[terminal]>1)break;
+        if(candidate.kind==LocalNodeKind::Sort){terminal_sorts.insert(terminal);break;}
+        if((candidate.kind!=LocalNodeKind::Project && candidate.kind!=LocalNodeKind::Filter) || candidate.children.size()!=1)break;
+        terminal=candidate.children[0];
+    }
     std::set<uint32_t> fused_sorts;
     reasons << "relational rewrites=" << result.rewrites.size() << "; bounded=" << optimized.limit_reached << "; ";
     for (auto id : view.order()) {
@@ -214,6 +296,83 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
             const auto &relation = view.source(node.input_port); const auto actual = sources.find(relation.table);
             require(actual != sources.end(), "unresolved graph source"); source_matches(relation, actual->second);
             dataset = builder.source(actual->second, node.schema);
+        } else if(node.kind==LocalNodeKind::Sort && terminal_sorts.count(id) && optimizer.enabled && partitions>1 && !single(children[0]) && view.node(node.children[0]).schema.size()<9999){
+            dataset=range_sort(builder,datasets.at(node.children[0]),node,partitions);
+            decision.implementation=RelationalImplementation::RangeSort;decision.output={};
+            decision.reason="shared min/max bounds; Range Shuffle; partition sort; ordered range delivery";
+        } else if(node.kind==LocalNodeKind::GroupingSets && uint64_t(node.grouping_sets.size())*5+builder.graph.datasets.size()+2>10000){
+            dataset=builder.apply(fragment(view,node),{{datasets.at(node.children[0]),0,DataDistribution::Gather,0}}).front();
+            decision.output.partitioning=OutputPartitioning::Single;decision.inputs={{DataDistribution::Gather,0}};
+            decision.reason="complete grouping sets fallback at fixed graph width budget";
+        } else if(node.kind==LocalNodeKind::GroupingSets) {
+            // Each set has its own complete grouping domain; never hash on a
+            // key omitted by a subtotal. Keep repeated sets as repeated bags.
+            std::vector<uint32_t> branches;
+            for(const auto &set:node.grouping_sets){
+                auto operation=node;operation.grouping_sets={set};
+                auto parent=datasets.at(node.children[0]);
+                DatasetInput dep{parent,0,DataDistribution::Gather,0};
+                if(set.empty() && !node.aggregates.empty() && std::all_of(node.aggregates.begin(),node.aggregates.end(),supports_partial_merge)){
+                    size_t checked=0;for(const auto &aggregate:node.aggregates){
+                        bool acceptance=aggregate.argument && expression_requires_acceptance(*aggregate.argument);
+                        for(const auto &arg:aggregate.arguments)acceptance|=expression_requires_acceptance(arg);
+                        checked+=acceptance;
+                    }
+                    if(builder.dataset(parent).schema.size()+checked<=10000){
+                        LocalPlanNode aggregate;aggregate.kind=LocalNodeKind::Aggregate;aggregate.aggregates=node.aggregates;
+                        for(size_t i=0;i<node.aggregates.size();++i)aggregate.schema.push_back(node.schema[node.expressions.size()+i]);
+                        auto total=partial_aggregate(builder,parent,aggregate,partitions);
+                        LocalPlanNode project;project.kind=LocalNodeKind::Project;project.schema=node.schema;
+                        for(size_t i=0;i<node.expressions.size();++i)project.expressions.push_back(null_expression(node.schema[i].type));
+                        for(const auto &field:aggregate.schema)project.expressions.push_back(column(field));
+                        for(size_t i=0;i<node.grouping_functions.size();++i){
+                            const auto value=(uint64_t(1)<<node.grouping_functions[i].size())-1;
+                            project.expressions.push_back(cast_expression(integer_expression(value),node.schema[node.expressions.size()+node.aggregates.size()+i].type));
+                        }
+                        branches.push_back(builder.unary(total,std::move(project)));continue;
+                    }
+                }
+                if(!set.empty()){
+                    std::vector<Expression> keys;for(auto index:set)keys.push_back(operation.expressions.at(index));
+                    const bool composite=keys.size()>1 && builder.dataset(parent).schema.size()<10000 && node.schema.size()<10000;
+                    auto expression=composite?scalar_expression("__cspark_partition_hash",keys):keys.front();
+                    if(builder.dataset(parent).schema.size()>=10000 && expression->kind!=ExpressionKind::Column){
+                        auto direct=std::find_if(keys.begin(),keys.end(),[](const auto &e){return e->kind==ExpressionKind::Column;});
+                        expression=direct==keys.end()?Expression{}:*direct;
+                    }
+                    if(expression){
+                    auto key=prepare_key(builder,parent,expression,node.schema);
+                    if(composite){
+                        operation.grouping_sets[0].push_back(operation.expressions.size());
+                        auto field=builder.dataset(parent).schema.back();field.nullable=true;
+                        operation.schema.insert(operation.schema.begin()+operation.expressions.size(),field);
+                        operation.expressions.push_back(key);
+                    }else for(auto index:set)if(operation.expressions[index]==expression)operation.expressions[index]=key;
+                    dep={parent,0,DataDistribution::Hash,key->column_id};
+                    }
+                }
+                auto local=physical_fragment(operation,{builder.dataset(parent).schema},view.graph().operators.version);
+                auto branch=builder.apply(std::move(local),{dep}).front();
+                if(operation.schema!=node.schema){
+                    LocalPlanNode project;project.kind=LocalNodeKind::Project;project.schema=node.schema;
+                    for(const auto &field:node.schema)project.expressions.push_back(column(field));
+                    branch=builder.unary(branch,std::move(project));
+                }
+                branches.push_back(branch);
+            }
+            if(branches.size()==1)dataset=branches.front();
+            else {
+                LocalPlan united;united.version=view.graph().operators.version;
+                LocalPlanNode root;root.kind=LocalNodeKind::UnionAll;root.schema=node.schema;
+                std::vector<DatasetInput> deps;
+                for(uint32_t i=0;i<branches.size();++i){
+                    united.inputs.push_back({i,node.schema});LocalPlanNode leaf;leaf.id=i;leaf.input_port=i;leaf.schema=node.schema;
+                    united.nodes.push_back(leaf);root.children.push_back(i);deps.push_back({branches[i],i,DataDistribution::Preserve,0});
+                }
+                root.id=branches.size();united.nodes.push_back(root);united.outputs={{0,root.id,true}};
+                dataset=builder.apply(std::move(united),std::move(deps)).front();
+            }
+            decision.output={};decision.reason="independent grouping-set Shuffle domains; empty subtotal Gather; bag Union";
         } else if(top_k){
             const auto &sort=view.node(*decision.fused_sort);
             auto local=fragment(view,sort);local.version=std::max<uint32_t>(local.version,24);
@@ -223,32 +382,68 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
             auto limit=node;limit.id=2;limit.children={1};final.nodes.push_back(std::move(limit));final.outputs={{0,2,true}};
             dataset=builder.apply(std::move(final),{{candidates,0,DataDistribution::Gather,0}}).front();
         } else if (decision.implementation == RelationalImplementation::PartialMergeAggregate) {
-            AggregateQuery query; const auto groups = node.expressions.size();
-            for(size_t i=0;i<groups;++i)query.groups.push_back({node.schema[i],node.expressions[i]});
-            for (size_t i = 0; i < node.aggregates.size(); ++i) {
-                const auto &aggregate=node.aggregates[i];auto argument=aggregate.argument;
-                if(!aggregate.arguments.empty()){
-                    // Count only needs the row's all-non-NULL predicate, not
-                    // a materialized tuple. Keep its short-circuit order and
-                    // let existing acceptance handling materialize the whole
-                    // CASE when necessary, never its individual arguments.
-                    std::vector<Expression> nulls;
-                    for(const auto &value:aggregate.arguments)nulls.push_back(null_test_expression(value,false));
-                    argument=case_expression({boolean_expression(ExpressionKind::Or,nulls),null_expression({}),cast_expression(integer_expression(1),{})});
-                }
-                query.aggregates.push_back({aggregate.kind, node.schema[groups + i], argument});
-            }
-            query.output_schema = node.schema; for (const auto &f : node.schema) query.outputs.push_back(column(f));
-            dataset = append_aggregation(builder, datasets.at(node.children[0]), query, partitions);
+            dataset=partial_aggregate(builder,datasets.at(node.children[0]),node,partitions);
         } else {
-            std::vector<DatasetInput> deps;
-            for (uint32_t i = 0; i < node.children.size(); ++i)
-                deps.push_back({datasets.at(node.children[i]), i, decision.inputs[i].distribution, decision.inputs[i].key_field});
-            auto computation=fragment(view,node);
+            auto physical=node;
+            std::vector<uint32_t> parents;for(auto child:node.children)parents.push_back(datasets.at(child));
+            const auto width=parents.empty()?0:builder.dataset(parents[0]).schema.size();
+            if((is_window_node(node.kind) || node.kind==LocalNodeKind::Aggregate) && !node.expressions.empty() && width<10000 && node.schema.size()<10000){
+                auto key=node.expressions.size()>1?scalar_expression("__cspark_partition_hash",node.expressions):node.expressions[0];
+                key=prepare_key(builder,parents[0],key,node.schema);
+                decision.inputs[0]={DataDistribution::Hash,key->column_id};
+                decision.output={};
+                if(is_window_node(node.kind)){
+                    if(node.expressions.size()>1)physical.expressions.insert(physical.expressions.begin(),key);
+                    else physical.expressions[0]=key;
+                    decision.implementation=RelationalImplementation::HashWindow;
+                    const auto &input=builder.dataset(parents[0]).schema;
+                    physical.schema.insert(physical.schema.begin()+width,input.begin()+width,input.end());
+                }else if(node.expressions.size()>1){
+                    physical.expressions.insert(physical.expressions.begin(),key);
+                    physical.schema.insert(physical.schema.begin(),builder.dataset(parents[0]).schema.back());
+                }else physical.expressions[0]=key;
+                decision.reason="complete keyed domains after typed composite partition-key Project";
+            }
+            if(node.kind==LocalNodeKind::Intersect || node.kind==LocalNodeKind::IntersectAll ||
+               node.kind==LocalNodeKind::Except || node.kind==LocalNodeKind::ExceptAll){
+                if(width<10000)for(uint32_t side=0;side<2;++side){
+                    std::vector<Expression> keys;for(const auto &f:builder.dataset(parents[side]).schema)keys.push_back(column(f));
+                    auto key=prepare_key(builder,parents[side],scalar_expression("__cspark_partition_hash",std::move(keys)),node.schema);
+                    decision.inputs[side]={DataDistribution::Hash,key->column_id};
+                }
+                physical.schema=builder.dataset(parents[0]).schema;
+            }
+            if(node.predicate && decision.inputs.size()==2 && decision.inputs[0].distribution==DataDistribution::Hash && decision.inputs[1].distribution==DataDistribution::Hash){
+                std::vector<Expression> left,right;
+                std::function<void(const Expression &)> collect=[&](const Expression &e){
+                    if(e->kind==ExpressionKind::And){for(const auto &child:e->children)collect(child);}
+                    else if(auto keys=equi_join_keys(e)){
+                        for(size_t i=0;i<left.size();++i)if(left[i]->column_id==keys->first->column_id && right[i]->column_id==keys->second->column_id)return;
+                        left.push_back(local(keys->first));right.push_back(local(keys->second));
+                    }
+                };
+                collect(*node.predicate);
+                if(left.size()>1 && builder.dataset(parents[0]).schema.size()<10000 && builder.dataset(parents[1]).schema.size()<10000){
+                    auto l=prepare_key(builder,parents[0],scalar_expression("__cspark_partition_hash",left),node.schema);
+                    auto r=prepare_key(builder,parents[1],scalar_expression("__cspark_partition_hash",right),node.schema);
+                    auto remote=*r;remote.relation_id=1;r=std::make_shared<const BoundExpression>(remote);
+                    physical.predicate=boolean_expression(ExpressionKind::And,{comparison_expression("=",l,r),*node.predicate});
+                    decision.inputs={{DataDistribution::Hash,l->column_id},{DataDistribution::Hash,r->column_id}};
+                    decision.reason="composite equi-key Shuffle with complete original predicate";
+                }
+            }
+            std::vector<DatasetInput> deps;std::vector<Schema> schemas;
+            for(uint32_t i=0;i<parents.size();++i){deps.push_back({parents[i],i,decision.inputs[i].distribution,decision.inputs[i].key_field});schemas.push_back(builder.dataset(parents[i]).schema);}
+            auto computation=physical_fragment(physical,schemas,view.graph().operators.version);
             if(decision.implementation==RelationalImplementation::BroadcastNestedLoopJoin){
                 computation.version=std::max<uint32_t>(computation.version,4);computation.nodes.back().kind=LocalNodeKind::NestedLoopJoin;
             }
             dataset = builder.apply(std::move(computation), std::move(deps)).front();
+            if(physical.schema!=node.schema){
+                LocalPlanNode project;project.kind=LocalNodeKind::Project;project.schema=node.schema;
+                for(const auto &field:node.schema)project.expressions.push_back(column(field));
+                dataset=builder.unary(dataset,std::move(project));
+            }
         }
         require(builder.dataset(dataset).schema == node.schema, "physical lowering changed relational output Schema");
         RelationalBinding binding; binding.node = id; binding.dataset = dataset; binding.schema = node.schema;
@@ -339,6 +534,48 @@ void validate_relational_compilation(const RelationalCompilation &compilation) {
     using Coordinate = std::tuple<uint32_t,uint32_t,uint32_t>;
     std::map<Coordinate, std::vector<const RelationalFragmentLink *>> at_node;
     for (const auto &link : compilation.links) at_node[{link.stage,link.task,link.node}].push_back(&link);
+    // Private partition-key Projects may sit between a public relation and
+    // its consumer, including across a materialized Stage. Follow only proven
+    // identity columns; a different public relation remains a hard boundary.
+    std::function<bool(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,unsigned)> identity_reaches;
+    identity_reaches=[&](uint32_t stage_id,uint32_t task_id,uint32_t node_id,uint32_t field,
+                        uint32_t logical,uint32_t expected,unsigned depth){
+        if(depth>=256)return false;
+        const auto links=at_node.find({stage_id,task_id,node_id});
+        bool public_boundary=false;
+        if(links!=at_node.end())for(const auto *candidate:links->second)if(candidate->logical_node){
+            public_boundary=true;
+            if(*candidate->logical_node==logical && candidate->fields.count(expected) && candidate->fields.at(expected)==field)return true;
+        }
+        if(public_boundary)return false;
+        const auto stage=std::find_if(compilation.plan.stages.begin(),compilation.plan.stages.end(),[&](const auto &s){return s.id==stage_id;});
+        const auto task=std::find_if(stage->tasks.begin(),stage->tasks.end(),[&](const auto &t){return t.id==task_id;});
+        const auto &fragment=task->local_plan?*task->local_plan:*stage->local_plan;
+        const auto node=std::find_if(fragment.nodes.begin(),fragment.nodes.end(),[&](const auto &n){return n.id==node_id;});
+        if(node==fragment.nodes.end())return false;
+        if(node->kind==LocalNodeKind::Input){
+            const auto input=std::find_if(task->input_ports.begin(),task->input_ports.end(),[&](const auto &p){return p.port==node->input_port;});
+            if(input==task->input_ports.end() || input->inputs.empty())return false;
+            for(auto index:input->inputs){
+                const auto &ref=task->inputs.at(index).producer;if(!ref)return false;
+                const auto parent=std::find_if(compilation.plan.stages.begin(),compilation.plan.stages.end(),[&](const auto &s){return s.id==ref->stage_id;});
+                const auto producer=std::find_if(parent->tasks.begin(),parent->tasks.end(),[&](const auto &t){return t.id==ref->task_id;});
+                const auto &plan=producer->local_plan?*producer->local_plan:*parent->local_plan;
+                const auto output=std::find_if(plan.outputs.begin(),plan.outputs.end(),[&](const auto &o){return o.id==ref->port;});
+                if(output==plan.outputs.end() || !identity_reaches(parent->id,producer->id,output->node,field,logical,expected,depth+1))return false;
+            }
+            return true;
+        }
+        if(node->kind==LocalNodeKind::Project){
+            auto f=std::find_if(node->schema.begin(),node->schema.end(),[&](const auto &f){return f.id==field;});
+            if(f==node->schema.end())return false;
+            const auto &e=node->expressions.at(f-node->schema.begin());
+            return e->kind==ExpressionKind::Column && identity_reaches(stage_id,task_id,node->children.at(e->relation_id),e->column_id,logical,expected,depth+1);
+        }
+        if(is_window_node(node->kind) || node->kind==LocalNodeKind::Filter)
+            return identity_reaches(stage_id,task_id,node->children[0],field,logical,expected,depth+1);
+        return false;
+    };
     std::set<std::tuple<uint32_t,uint32_t,uint32_t>> outputs;
     std::map<const LocalPlanNode *, std::map<uint32_t,size_t>> field_positions;
     for (const auto &link : compilation.links) {
@@ -389,12 +626,10 @@ void validate_relational_compilation(const RelationalCompilation &compilation) {
             const auto expression = (is_window_node(node.kind) || node.kind==LocalNodeKind::LeftMarkJoin)?typed_lowering::column(node.schema.at(field->second)):node.expressions.at(field->second);
             require(expression->kind == ExpressionKind::Column && expression->relation_id < node.children.size(),
                 "direct field became a computed expression");
-            const auto child = at_node.find({link.stage,link.task,node.children[expression->relation_id]});
-            require(child != at_node.end(), "direct field has no child boundary");
             const auto expected = bindings.at(input.second.node)->fields.at(input.second.field);
-            require(expression->column_id == expected && std::any_of(child->second.begin(),child->second.end(),
-                [&](const auto *c) { return c->logical_node == input.second.node && c->fields.count(input.second.field) &&
-                    c->fields.at(input.second.field) == expression->column_id; }), "direct field changed logical input identity");
+            require(expression->column_id == expected && identity_reaches(link.stage,link.task,
+                node.children[expression->relation_id],expression->column_id,input.second.node,input.second.field,0),
+                "direct field changed logical input identity");
         }
     }
     for (const auto &stage : compilation.plan.stages) for (const auto &task : stage.tasks) {

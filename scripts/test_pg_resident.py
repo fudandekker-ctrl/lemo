@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -195,6 +195,72 @@ def main():
         (root/'q19.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q19)+')')[0][0])
         (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+        if args.case=='shuffle':
+            queries=[
+                ('window','SELECT id,SUM(amount) OVER(PARTITION BY active) AS total FROM business.items ORDER BY id'),
+                ('window','SELECT id,COUNT(*) OVER(PARTITION BY ABS(id%3),day ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS n FROM business.items ORDER BY id'),
+                ('window','SELECT id,SUM(amount) OVER w AS total,DENSE_RANK() OVER w AS r FROM business.items WINDOW w AS (PARTITION BY active ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) ORDER BY id'),
+                ('global-window','SELECT id,SUM(amount) OVER() AS total FROM business.items ORDER BY id'),
+                ('outer','SELECT a.id AS a_id,b.id AS b_id FROM business.items a FULL JOIN business.items b ON a.id=b.id AND a.active IS NOT DISTINCT FROM b.active ORDER BY a_id NULLS FIRST,b_id NULLS FIRST'),
+                ('outer','SELECT a.id AS a_id,b.id AS b_id FROM business.items a RIGHT JOIN business.items b ON a.id=b.id AND a.id>b.id ORDER BY a_id NULLS FIRST,b_id NULLS FIRST'),
+                ('computed-outer','SELECT a.id AS a_id,b.id AS b_id FROM business.items a LEFT JOIN business.items b ON LOWER(a.label)=LOWER(b.label) AND a.active IS NOT DISTINCT FROM b.active ORDER BY a_id NULLS FIRST,b_id NULLS FIRST'),
+                ('computed-outer','SELECT a.id AS a_id,b.id AS b_id FROM business.items a FULL JOIN business.items b ON LOWER(a.label)=LOWER(b.label) ORDER BY a_id NULLS FIRST,b_id NULLS FIRST'),
+                ('semi','SELECT a.id FROM business.items a WHERE EXISTS(SELECT 1 FROM business.items b WHERE b.id=a.id AND b.id<3) ORDER BY a.id'),
+                ('anti','SELECT a.id FROM business.items a WHERE NOT EXISTS(SELECT 1 FROM business.items b WHERE b.id=a.id AND b.id<3) ORDER BY a.id'),
+                ('residual-semi','SELECT a.id FROM business.items a WHERE EXISTS(SELECT 1 FROM business.items b WHERE b.active=a.active AND b.amount>a.amount) ORDER BY a.id'),
+                ('residual-anti','SELECT a.id FROM business.items a WHERE NOT EXISTS(SELECT 1 FROM business.items b WHERE b.active=a.active AND b.amount>a.amount) ORDER BY a.id'),
+                ('mark','SELECT id,id IN(SELECT id FROM business.items WHERE active),id NOT IN(SELECT id FROM business.items WHERE active) FROM business.items ORDER BY id'),
+                ('sets','SELECT active,label FROM business.items INTERSECT ALL SELECT active,label FROM business.items WHERE id<10 ORDER BY active NULLS FIRST,label NULLS LAST'),
+                ('sets','SELECT active,label FROM business.items EXCEPT ALL SELECT active,label FROM business.items WHERE id<10 ORDER BY active NULLS FIRST,label NULLS LAST'),
+                ('grouping','SELECT active,label,SUM(amount),COUNT(*),GROUPING(active,label) AS g FROM business.items GROUP BY GROUPING SETS((active,label),(active),(),(active,label),()) ORDER BY g,active NULLS FIRST,label NULLS FIRST'),
+                ('grouped-distinct','SELECT active,label,COUNT(DISTINCT id),SUM(amount) FROM business.items GROUP BY active,label ORDER BY active NULLS FIRST,label NULLS FIRST'),
+                ('grouped-statistics','SELECT active,label,VAR_POP(id),CORR(id,amount) FROM business.items GROUP BY active,label ORDER BY active NULLS FIRST,label NULLS FIRST'),
+                ('empty-window','SELECT id,SUM(amount) OVER(PARTITION BY active) FROM business.items WHERE id<0 ORDER BY id'),
+                ('empty-sort','SELECT id,label FROM business.items WHERE id<0 ORDER BY label,id'),
+                ('range','SELECT id FROM business.items ORDER BY amount DESC NULLS FIRST,id'),
+            ]
+            for table,field in [('real_numbers','value'),('date_values','day'),('small_numbers','value'),('money','price'),('items','label'),('items','active')]:
+                for descending in (False,True):
+                    queries.append(('range','SELECT id,'+field+' FROM business.'+table+' ORDER BY '+field+(' DESC NULLS FIRST' if descending else ' ASC NULLS LAST')+',id'))
+            mapping={'items':typed,'money':money,'small_numbers':small_file,'real_numbers':real_file,'date_values':dates_file}
+            evidence=[]
+            for label,sql in queries:
+                oracle=sql
+                for table,path in mapping.items():oracle=oracle.replace('business.'+table,'read_parquet('+literal(path)+')')
+                if label in ('residual-semi','residual-anti'):
+                    records=db.execute('SELECT id,amount,active FROM read_parquet('+literal(typed)+')').fetchall()
+                    def matches(a,b):return a[2] is not None and b[2] is not None and a[2]==b[2] and a[1] is not None and b[1] is not None and b[1]>a[1]
+                    expected=[(a[0],) for a in records if any(matches(a,b) for b in records)==(label=='residual-semi')]
+                    expected.sort()
+                else:expected=db.execute(oracle.replace('LOWER(','cspark_c_lower(')).fetchall()
+                actual=query(sql)
+                if label=='grouped-statistics':
+                    # PG CORR returns NULL for an empty pair domain or zero variance.
+                    expected=[row[:-1]+(None if isinstance(row[-1],float) and math.isnan(row[-1]) else row[-1],) for row in expected]
+                assert len(actual)==len(expected),(sql,actual,expected)
+                for row,wanted in zip(actual,expected):
+                    for value,reference in zip(row,wanted):
+                        if reference is None:assert value is None,(sql,value,reference)
+                        elif isinstance(reference,bool):assert value==('t' if reference else 'f'),(sql,value,reference)
+                        elif isinstance(reference,float):
+                            assert value is not None,(sql,row,wanted)
+                            observed=float(value)
+                            assert (math.isnan(observed) and math.isnan(reference)) or observed==reference or math.isclose(observed,reference,rel_tol=1e-6,abs_tol=1e-12),(sql,value,reference)
+                        elif isinstance(reference,(int,Decimal)):assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
+                        else:assert value==str(reference),(sql,value,reference)
+                saved=root/('shuffle-'+str(len(evidence))+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                command=[binary,'explain','--bound-plan',saved,'--partitions','3']
+                for table,path in mapping.items():command.extend(['--table',table+'='+str(path)])
+                physical=run(command);plan_file=saved.with_suffix('.txt');plan_file.write_text(physical)
+                if label=='window':assert 'complete keyed domains after typed composite partition-key Project' in physical,(sql,physical)
+                if label=='computed-outer':assert 'Hash shuffle co-locates complete matching domains' in physical or 'composite equi-key Shuffle' in physical,(sql,physical)
+                if label=='range':assert 'Range Shuffle' in physical,(sql,physical)
+                evidence.append({'kind':label,'sql':sql,'rows':len(actual),'physical_plan':str(plan_file),'oracle':'manual-row-existence' if label in ('residual-semi','residual-anti') else 'DuckDB/PG documented contract'})
+            rows,errors,_,_=client.query('SELECT id FROM business.items ORDER BY MOD(1,id-id)')
+            assert not rows and errors and 'zero' in errors[0]['M'].lower(),(rows,errors)
+            assert query('SELECT COUNT(*) FROM business.items')==[['23']]
+            (root/'shuffle-acceptance.json').write_text(json.dumps({'cases':evidence,'partitions':3,'workers':[worker_endpoint,peer_endpoint],'sort_key_error_before_results':True},indent=2)+'\n')
+            print('PASS typed Hash/Range Shuffle, keyed windows/outer/semi/anti/sets/grouping and ordered PG delivery',root);return
         if args.case in ('builtin-permissions','builtin-permission-probe'):
             query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
             checks=[('lower(text)','LOWER(label)'),('abs(integer)','ABS(id)'),('sum(integer)','SUM(id)'),('avg(integer)','AVG(id)'),

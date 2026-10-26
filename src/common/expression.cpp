@@ -143,6 +143,10 @@ std::string expression_sql(const Expression &e) {
     }
     case ExpressionKind::Scalar: {
         scalar_contract(e->name);
+        if(e->name=="__cspark_partition_hash"){
+            std::string args;for(const auto &arg:e->children){if(!args.empty())args+=",";args+=expression_sql(arg);}
+            return "CAST(hash("+args+") AS DECIMAL(20,0))";
+        }
         if(e->name=="date_extract"){
             const auto field=expression_sql(e->children[0]),date=expression_sql(e->children[1]);
             auto part=e->children[0];while(part->kind==ExpressionKind::Cast)part=part->children[0];
@@ -276,6 +280,8 @@ Expression case_expression(std::vector<Expression> children) {
 namespace cspark {
 ScalarContract scalar_contract(const std::string &name) {
     static const ScalarContract contracts[]{
+        {"__cspark_range_bucket","",6,6,ScalarFamily::RangeBucket,false,39},
+        {"__cspark_partition_hash","hash",1,10000,ScalarFamily::PartitionHash,false,38},
         {"repeat","repeat",2,2,ScalarFamily::TextRepeat,true,36},
         {"concat_ws","concat_ws",1,10000,ScalarFamily::TextConcatWs,true,30},
         {"greatest","greatest",1,10000,ScalarFamily::Extremum,true,29}, {"least","least",1,10000,ScalarFamily::Extremum,true,29},
@@ -310,7 +316,14 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
     require(args.size()>=contract.min_args && args.size()<=contract.max_args,"scalar function arity");
     bool nullable=false;for(const auto &arg:args){require(bool(arg),"missing scalar argument");nullable|=arg->nullable;}
     DataType result{TypeKind::Boolean};
-    if(contract.family==ScalarFamily::Extremum){
+    if(contract.family==ScalarFamily::RangeBucket){
+        require(args[0]->type==args[1]->type && args[0]->type==args[2]->type,"range bounds type mismatch");
+        require(args[3]->kind==ExpressionKind::Integer && args[3]->integer>0 && args[3]->integer<=10000,"range bucket count must be fixed");
+        require(args[4]->kind==ExpressionKind::BooleanLiteral && args[5]->kind==ExpressionKind::BooleanLiteral,"range sort flags must be fixed");
+        result={TypeKind::BigInt};nullable=false;
+    }else if(contract.family==ScalarFamily::PartitionHash){
+        result={TypeKind::Decimal,20,0};nullable=false;
+    }else if(contract.family==ScalarFamily::Extremum){
         result=args[0]->type;nullable=true;for(const auto &arg:args){result=common_numeric_type(result,arg->type);nullable&=arg->nullable;}
         for(auto &arg:args)arg=cast_expression(arg,result);
     }else if(contract.family==ScalarFamily::NullIf){
