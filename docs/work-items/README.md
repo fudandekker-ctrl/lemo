@@ -21,6 +21,22 @@ main前序交付：[算子 Hash/Range Shuffle 补齐](shuffle-distribution.md)�
 
 前序 Shuffle 交付：[算子 Hash/Range Shuffle 补齐](shuffle-distribution.md)，包含完整等价域、范围有序交付、原生 Anti 重复行修正及恢复验证；对应回归以该记录为准。
 
+当前性能切片：[任务准备与结果选择分解、RemoteTask 去除重复编码](framework-attempt-overhead.md)，五条 SQL、五项聚焦测试与固定 Q14 任务计划编解码回放。
+
+前序性能切片：[旧版绑定逐列复用入口 Schema 检查](framework-legacy-binding.md)，拆分 PG/adapter 四个阶段，仅五条对照与两项聚焦测试。
+
+前序性能切片：[来源描述检查去除临时旧版计划](framework-source-validation.md)，复用同制品五条基线，仅运行五条优化后对照和直接相关小测试。
+
+前序性能切片：[Portal 准备复用 adapter 对象](framework-portal-prepare.md)，删除读取 Schema 的额外整图编解码；仅五条对照与直接相关小场景。
+
+前序性能切片：[Stage 完成职责与移除全计划重查](framework-materialization-commit.md)，只在计划建立/更新时建立私有定义，Stage 完成保留本阶段有效输出规则；仅五条 SQL 对照。
+
+前序性能切片：[五条 SQL trace 与统计收尾批量校验](framework-statistics-optimization.md)，仅五条对照与两项聚焦测试；区分统计导出局部收益与端到端波动。
+
+前序性能切片：[查询全周期观测与 PG adapter 重复编码优化](framework-cycle-optimization.md)，保留逐任务 Worker 证据，并区分局部 handoff 与 SQL 端到端收益。
+
+最新性能诊断：[TPC-DS 99 SQL 的 AQE 开关与框架耗时](tpcds99-aqe-timing.md)，基线 `2b6053b`，两轮均 99/99 精确一致；逐条耗时、trace 分解及单次测量限制见记录。
+
 最新SQL整批审计：[能力扩展与最终原始99条](architecture-evolution.md#sql-capabilities-final)，运行时3117538默认78/99，Q88延长累计79，无结果错误或前序回退；20条重复CTE受暂缓边界限制，99/99未完成。类型/函数/聚合/窗口/Sort/Join/Count独立增量及UDF设计证据、明确未完成项均在该节区分。
 
 最新连续工作：[原始 TPC-DS 99 条能力补齐](architecture-evolution.md#tpcds-continuation)，起点 `fdc9b32`，已接分组集、标量/受限关联、Semi/Mark 与 DECIMAL 比较；最终验收及共享/物化 CTE 阻塞项以该节和[当前状态](../development/README.md)为准。
@@ -157,3 +173,5 @@ M02 已完成并纳入上表；[原始任务卡](M02-master-worker-compute.md)�
 - [19种公共类型main集成](type-main-integration.md)：ec95865快进、分支验收复用及类型设计收口，不新增类型。
 
 - [四项算子扩展main集成](operator-extension-main-integration.md)：26efecb、v45版本整合，按用户要求不执行测试。
+
+- [Trace分段与框架开销main集成](trace-timing-main-integration.md)：c6212e2、来源证据核对与保留，合并制品未执行测试。

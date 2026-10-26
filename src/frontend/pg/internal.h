@@ -50,6 +50,8 @@ extern int cspark_partition_count, cspark_batch_rows, cspark_batch_bytes;
 void cspark_pg_unsupported(const char *message) pg_attribute_noreturn();
 void cspark_pg_abi_error(const CsparkPgError *error) pg_attribute_noreturn();
 void cspark_pg_wait_interrupt(void);
+uint64 cspark_pg_phase_clock(void);
+void cspark_pg_phase_record(const char *phase,uint64 start);
 bool cspark_pg_mapped(Oid relid);
 const char *cspark_pg_mapped_source(Oid relid);
 bool cspark_pg_business(Query *query);
@@ -59,6 +61,8 @@ Oid cspark_pg_output_type(uint32_t type);
 void *cspark_pg_read_sources(const char **names, uint32_t count);
 PlannedStmt *cspark_pg_plan_business(Query *query, const char *text, int options, ParamListInfo params, planner_hook_type previous);
 char *cspark_pg_adapt_plan(PlannedStmt *plan, ParamListInfo params);
+/* Caller frees the C++ handle with cspark_pg_plan_free, including PG errors. */
+void *cspark_pg_adapt_owned_plan(PlannedStmt *plan, ParamListInfo params);
 void cspark_pg_register_runtime(void);
 void cspark_pg_convert_query(ParseState *pstate,Query *query);
 #endif

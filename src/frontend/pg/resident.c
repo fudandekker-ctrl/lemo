@@ -1,6 +1,16 @@
 /* PG 17.4 backend integration. PG memory/errors stay in the PG C layer;
  * C++ descriptors, transports and threads are behind the exception-safe ABI. */
 #include "internal.h"
+#include <time.h>
+uint64 cspark_pg_phase_clock(void) {
+    const char *sink=getenv("CSPARK_AQE_TELEMETRY_DIR");struct timespec stamp;
+    if(!sink || !*sink || clock_gettime(CLOCK_MONOTONIC,&stamp)!=0)return 0;
+    return (uint64)stamp.tv_sec*1000000000ULL+(uint64)stamp.tv_nsec;
+}
+void cspark_pg_phase_record(const char *phase,uint64 start) {
+    if(start){uint64 end=cspark_pg_phase_clock();if(end>=start)
+        fprintf(stderr,"CSPARK_FRONTEND_PHASE phase=%s ns=" UINT64_FORMAT "\n",phase,end-start);}
+}
 PG_MODULE_MAGIC;
 PG_FUNCTION_INFO_V1(cspark_source_ddl);
 PG_FUNCTION_INFO_V1(cspark_count_transition);

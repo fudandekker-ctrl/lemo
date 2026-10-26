@@ -1,5 +1,7 @@
 # 开发进展
 
+Trace分段与框架开销优化截至`c6212e2`合入main，来源五条SQL精确通过及相关5/5证据已核对并保留；本次仅构建/静态检查，按用户要求不跑测试，见[集成记录](../work-items/trace-timing-main-integration.md)。
+
 四项算子扩展截至`26efecb`合入，LAG/LEAD与main类型版本冲突已整合为v45；本次按用户要求不跑测试，构建/静态检查及未验证组合见[集成记录](../work-items/operator-extension-main-integration.md)。
 
 Hash/Range分布补齐截至`3642a57`按用户指令合入main；主检查62/68通过、6项期限/RPC失败未复验，metadata 2/2通过，不宣称全量通过；来源切片及证据见[交付记录](../work-items/shuffle-distribution.md)，本次组合验证见[集成记录](../work-items/shuffle-main-integration.md)。

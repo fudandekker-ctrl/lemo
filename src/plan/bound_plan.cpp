@@ -1,5 +1,6 @@
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/plan/bound_semantics.hpp"
+#include "source_binding_validation.hpp"
 #include <algorithm>
 #include <charconv>
 #include <fstream>
@@ -22,17 +23,21 @@ bool integral(const DataType &t) { return t == DataType{} || t == DataType{TypeK
 bool sum_input(const DataType &t) {
     return integral(t) || (t.kind == TypeKind::Decimal && t.scale == 0);
 }
-Expression bind(const PlanExpression &e, const Schema &schema, unsigned depth = 0) {
+Expression bind_expression(const PlanExpression &e, const Schema &schema, unsigned depth = 0, bool source_checked = false) {
     require(depth < 64, "expression too deep");
     type_sql(e.type);
     std::vector<Expression> args;
-    for (const auto &child : e.children) args.push_back(bind(child, schema, depth + 1));
+    for (const auto &child : e.children) args.push_back(bind_expression(child, schema, depth + 1, source_checked));
     const auto arity = [&](size_t n) { require(args.size() == n, "wrong expression arity"); };
     Expression result;
     if (e.kind == BoundExprKind::Column) {
         arity(0); require(e.value.empty(), "column carries literal/operator");
         const auto &f = field(schema, e.field_id);
-        result = bind_column(1, "s", schema, f.name);
+        // The owning legacy-plan entry already validated this entire const
+        // Schema. Resolve by stable ID without rescanning all names per column.
+        if(source_checked)result=std::make_shared<const BoundExpression>(BoundExpression{
+            ExpressionKind::Column,f.type,f.nullable,1,f.id,"s",f.name,0,{}});
+        else result = bind_column(1, "s", schema, f.name);
     } else {
         require(e.field_id == 0, "non-column carries field ID");
         switch (e.kind) {
@@ -128,7 +133,7 @@ struct Reader {
     }
 };
 }
-Expression bind_bound_expression(const PlanExpression &expression, const Schema &schema) { return bind(expression, schema); }
+Expression bind_bound_expression(const PlanExpression &expression, const Schema &schema) { return bind_expression(expression, schema); }
 BoundPlan source_binding(const std::string &name,const TableDefinition &table) {
     BoundPlan seed;seed.source_name=name;seed.source_schema=table.schema;seed.snapshot=table.snapshot;
     BoundPlanNode scan;scan.id=1;scan.kind=BoundNodeKind::Scan;
@@ -145,14 +150,7 @@ void validate_bound_plan(const BoundPlan &p) {
     if(p.format_version==3){validate_relational_bound_plan(p);return;}
     require(!p.relational,"relational query on legacy bound plan");
     require((p.format_version == 1 || p.format_version == 2) && p.semantic_version == 1, "unsupported format/semantic version");
-    require(!p.source_name.empty() && p.source_name.size() <= 16384 && p.source_name.find('\0') == std::string::npos, "invalid source name");
-    validate_schema(p.source_schema);
-    if (p.snapshot) {
-        require(!p.snapshot->table_id.empty() && p.snapshot->table_id.size() <= 16384 &&
-            p.snapshot->table_id.find('\0') == std::string::npos && !p.snapshot->metadata_uri.empty() &&
-            p.snapshot->metadata_uri.size() <= 16384 && p.snapshot->metadata_uri.find('\0') == std::string::npos &&
-            p.snapshot->catalog_revision > 0 && p.snapshot->snapshot_id >= 0, "invalid pinned snapshot");
-    }
+    bound_validation_detail::validate_source_descriptor(p.source_name,p.source_schema,p.snapshot);
     require(p.nodes.size() == 2 || p.nodes.size() == 3, "unsupported tree shape");
     if (p.format_version == 1) {
         std::function<void(const PlanExpression &, unsigned)> old_expression = [&](const auto &e, unsigned depth) {
@@ -173,7 +171,7 @@ void validate_bound_plan(const BoundPlan &p) {
         require(n.id == i + 1 && n.input == i, "invalid edge or node ID");
         if (i + 1 < p.nodes.size()) {
             require(n.kind == BoundNodeKind::Filter && n.predicate && n.outputs.empty(), "invalid filter");
-            require(bind(*n.predicate, p.source_schema)->type == DataType{TypeKind::Boolean}, "filter is not boolean");
+            require(bind_expression(*n.predicate, p.source_schema,0,true)->type == DataType{TypeKind::Boolean}, "filter is not boolean");
         } else if (p.format_version == 2) {
             require(n.kind == BoundNodeKind::AggregateSet && !n.predicate, "v2 requires aggregate root");
             validate_bound_aggregation(n, p.source_schema);
@@ -183,7 +181,7 @@ void validate_bound_plan(const BoundPlan &p) {
             require(n.kind != BoundNodeKind::Aggregate || n.outputs.size() == 1, "v1 supports one SUM only");
             Schema output;
             for (const auto &o : n.outputs) {
-                const auto e = bind(o.expression, p.source_schema);
+                const auto e = bind_expression(o.expression, p.source_schema,0,true);
                 require(o.expression.kind == BoundExprKind::Column, "v1 output/aggregate requires column");
                 const bool sum = n.kind == BoundNodeKind::Aggregate;
                 require(!sum || sum_input(e->type), "SUM input unsupported");

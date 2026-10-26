@@ -389,6 +389,24 @@ application (including output statistics). Async timers start when the pool clos
 executes, excluding queue residence. Scope exit records exceptions as well as success.
 The phase call count is a count of measured operations, not a task count.
 
+`result_collect`, `result_commit` and `result_lifecycle` refine the successful
+`result_apply` path. They are nested completion phases, so do not add them to
+their parent; the coverage masks continue to count their union once. Coordinator
+timing v2 also has optional `statistics_ns` for best-effort statistics export
+after query publication. It is inside `total_ns`, outside the Stage window, and
+includes construction/validation, encoding, write/rename and failure cleanup.
+Older reports without it do not measure that boundary. The
+[five-query statistics optimization](work-items/framework-statistics-optimization.md)
+documents the retained checks and local comparison.
+
+Runtime `result_commit` no longer revalidates the complete query plan. Its
+MaterializationState owns a definition established at construction/revision;
+completion checks and aggregates only this Stage's selected output metadata.
+Admission cost remains inside the measured Stage window. Writer-backed AQE
+updates reuse the existing independent decoded revision; standalone updates
+retain the existing codec round trip. See the
+[five-query completion comparison](work-items/framework-materialization-commit.md).
+
 Concurrent cumulative times are not an additive wall-time partition. `coverage_ns`
 is an eight-element nonoverlapping partition of `window_ns`: index bits 1, 2 and 4
 mean AQE, preparation/dispatch and completion respectively. Index 0 is time outside
@@ -481,6 +499,73 @@ cost and total record time before/after; zero duplicate-decode time does not mea
 validation was skipped. The first writer construction is unchanged.
 
 ### AQE enable/disable comparison
+
+`scripts/tpcds_baseline.py --aqe on|off --telemetry` can run the original
+99-query suite with request-only latency and retained AQE diagnostics. Use the
+same dataset, binary, module and timeout for both runs, with output directories
+named `aqe-on` and `aqe-off` under a new diagnostic root. Then run
+`python3 scripts/summarize_tpcds_aqe.py ROOT` to generate `comparison.json` and
+`comparison.csv`. The original `seconds` field still includes oracle/precheck/
+comparison work; compare `request_seconds` for SQL latency. Coordinator timings
+and existing task/event logs are retained best effort during result release;
+inspect capture coverage and trace drops/checks. Both policies retain telemetry overhead. One
+on-then-off pair is a diagnostic, not a stable performance benchmark.
+See the [99-query observation](work-items/tpcds99-aqe-timing.md) for one recorded run.
+
+The runner also saves each query's isolated Worker counters before/after the SQL
+request, plus compile-diagnostic `qNN-bound.plan` files. The explicit telemetry
+sink receives Gateway refresh/submit/query-wait/open/fetch/cleanup timings and
+successful read-query service planning/Coordinator-initialization timings. These
+are nested views, not an additive SQL partition. Run
+`python3 scripts/summarize_query_cycles.py RUN` for task coverage/counter checks,
+Worker work totals and single-host millisecond attempt-interval unions. Missing
+or failed-query diagnostics do not establish complete coverage; request minus
+Gateway duration is not pure PG planning. Result data is not included in these
+timing files; existing event logs/BoundPlans have their ordinary diagnostic scope.
+
+With this explicit sink, successful business SELECT Portal starts also record
+`CSPARK_PORTAL_PREPARE ns=N` in the PG log. The single-client runner captures
+exactly one new record per SQL as `portal_prepare_ns`; its capture count makes
+missing/ambiguous records visible. It includes adaptation and result descriptor
+preparation, not PG's earlier analysis/planning. It is nested within request
+latency and the request-minus-Gateway view, not an additional additive phase.
+Older reports lack this measurement. See the
+[five-query Portal preparation comparison](work-items/framework-portal-prepare.md).
+
+Graph-source validation checks source descriptors directly through the same
+name/Schema/snapshot contract used by legacy bindings; it does not manufacture
+an identity Scan/Project plan solely to validate that metadata. The
+[five-query source-validation comparison](work-items/framework-source-validation.md)
+records the reused identical-binary baseline, profiling limits and phase results.
+
+Control timing JSON further decomposes `task_prepare` into `task_reserve`,
+`task_worker_check`, `task_prepare_callback` and `task_request_save`, and
+`result_select` into `result_checkpoint` and `result_publish`. These are nested
+intervals: do not add them to their parent totals. Reservation/request/selection
+measurements include checkpoint I/O and validation, not fsync time alone.
+The preparation and completion coverage groups remain unchanged; overlapping
+subphases do not double-count the window. See the
+[attempt processing comparison](work-items/framework-attempt-overhead.md), including
+its isolated codec replay and end-to-end measurement limits.
+
+With the diagnostic sink enabled, successful SELECT frontend paths also emit
+`CSPARK_FRONTEND_PHASE phase=NAME ns=N`: `query_convert` covers permission setup,
+query conversion and type inference; `preplan_prepare` covers admitted-source and
+output/order preparation before PG planning; `pg_planner` measures the planner
+hook/standard planner call; `postplan_bindings` covers source binding collection.
+The isolated runner captures new records after its compile precheck and retains
+per-phase call counts and summed nanoseconds in `frontend_phases`; the cycle JSON
+preserves these fields. These intervals belong to request latency, do not cover
+all PG work, and must not be added to enclosing timings. Failed/INSERT paths can
+have incomplete records. The markers carry no SQL or query data and are disabled
+without `CSPARK_AQE_TELEMETRY_DIR`. See the
+[legacy source-binding comparison](work-items/framework-legacy-binding.md).
+
+`CSPARK_PG_RPC_TIMEOUT_MS` optionally selects the frontend's per-RPC timeout
+(1..3600000ms, default unchanged at 500ms). The runner exposes the same explicit
+budget as `--frontend-rpc-timeout-ms`. Keep it identical across comparisons;
+increasing the budget is not a performance improvement. See the
+[first framework optimization](work-items/framework-cycle-optimization.md).
 
 `coordinator-serve ... --aqe on|off` selects the policy for new queries on that
 service; omitted means on. This is a service-start option, not a SQL GUC or hot

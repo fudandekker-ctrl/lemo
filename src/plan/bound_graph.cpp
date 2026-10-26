@@ -1,4 +1,5 @@
 #include "cspark/plan/bound_plan.hpp"
+#include "source_binding_validation.hpp"
 #include "cspark/common/wire_text.hpp"
 #include <set>
 #include <algorithm>
@@ -44,7 +45,7 @@ void validate_graph_bound_plan(const BoundPlan &p) {
         const auto &s=r.definition;
         require(s.files.empty() && s.object_uris.empty() && !s.statistics && !s.empty_source &&
             s.file_statistics.empty() && s.file_row_groups.empty(),"physical source in public graph");
-        (void)source_binding(r.table,s);
+        bound_validation_detail::validate_source_descriptor(r.table,s.schema,s.snapshot);
         auto port=std::find_if(g.operators.inputs.begin(),g.operators.inputs.end(),[&](const auto &i){return i.id==r.id;});
         require(port!=g.operators.inputs.end() && port->schema==s.schema,"source port/schema mismatch");
     }

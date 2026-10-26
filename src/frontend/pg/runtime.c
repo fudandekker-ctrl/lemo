@@ -2,6 +2,13 @@
 #include <executor/tuptable.h>
 #include <commands/explain.h>
 #include <tcop/dest.h>
+#include <time.h>
+
+static uint64 portal_prepare_clock(void) {
+    const char *sink=getenv("CSPARK_AQE_TELEMETRY_DIR");struct timespec stamp;
+    if(!sink || !*sink || clock_gettime(CLOCK_MONOTONIC,&stamp)!=0)return 0;
+    return (uint64)stamp.tv_sec*1000000000ULL+(uint64)stamp.tv_nsec;
+}
 
 typedef struct ResidentState {
     Portal portal;
@@ -40,7 +47,8 @@ static void portal_cleanup(Portal portal) {
     if(state)close_state(state);
 }
 static void start(Portal portal,ParamListInfo params,int flags) {
-    ResidentState *state=palloc0(sizeof(*state));void *volatile owned=NULL;CsparkPgError error;
+    uint64 prepare_started=portal_prepare_clock();
+    ResidentState *state=palloc0(sizeof(*state));void *volatile owned=NULL;
     PlannedStmt *plan=linitial_node(PlannedStmt,portal->stmts);uint32_t i,count;List *labels=NIL;ListCell *cell;
     (void)flags;
     if(portal->cursorOptions&(CURSOR_OPT_SCROLL|CURSOR_OPT_HOLD))cspark_pg_unsupported("SCROLL/WITH HOLD are unsupported by the Portal engine");
@@ -49,10 +57,10 @@ static void start(Portal portal,ParamListInfo params,int flags) {
     state->cleanup.func=close_state;state->cleanup.arg=state;
     MemoryContextRegisterResetCallback(portal->portalContext,&state->cleanup);
     state->writing=plan->commandType==CMD_INSERT;
-    state->wire=cspark_pg_adapt_plan(plan,params);
-    if(state->writing){portal->tupDesc=NULL;++started;return;}
-    owned=cspark_pg_decode_plan(state->wire,&error);if(!owned)cspark_pg_abi_error(&error);
+    if(state->writing){state->wire=cspark_pg_adapt_plan(plan,params);portal->tupDesc=NULL;++started;return;}
+    owned=cspark_pg_adapt_owned_plan(plan,params);
     PG_TRY();{
+        state->wire=pstrdup(cspark_pg_plan_wire(owned));
         count=cspark_pg_field_count(owned);
         /* Result labels are positional PG metadata, independent of unique
          * storage names. The original target list also drives cached Describe. */
@@ -71,6 +79,8 @@ static void start(Portal portal,ParamListInfo params,int flags) {
         state->row_context=AllocSetContextCreate(portal->portalContext,"cspark Portal row",ALLOCSET_SMALL_SIZES);
     }PG_FINALLY();{cspark_pg_plan_free(owned);}PG_END_TRY();
     ++started;
+    if(prepare_started){uint64 ended=portal_prepare_clock();if(ended>=prepare_started)
+        fprintf(stderr,"CSPARK_PORTAL_PREPARE ns=" UINT64_FORMAT "\n",ended-prepare_started);}
 }
 static bool next(ResidentState *state) {
     TupleTableSlot *slot=state->slot;CsparkPgError error;int i;

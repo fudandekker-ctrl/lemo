@@ -29,6 +29,10 @@ public:
     void replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, AqeTelemetry *telemetry = nullptr,
         const ValidatedAdaptivePlan *validated = nullptr);
 private:
+    // Uses only this owner's fixed plan; never revalidates the whole query graph.
+    StageStatistics summarize_selected(uint32_t dataset, const std::vector<ResultManifest> &selected) const;
+    // Independent decoded state (or the writer's private decoded revision).
+    // No caller-owned mutable expression aliases enter this snapshot.
     ExecutionPlan plan_;
     std::string query_, digest_;
     std::map<uint32_t, uint64_t> generations_;

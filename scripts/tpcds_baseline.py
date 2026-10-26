@@ -13,6 +13,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import re
 import socket
 import subprocess
 import sys
@@ -143,11 +144,15 @@ def main():
     parser.add_argument('--deps', type=Path, default=ROOT / '.deps/pg-internal')
     parser.add_argument('--module', type=Path, default=ROOT / 'build/cspark_pg.so')
     parser.add_argument('--timeout', type=int, default=20)
+    parser.add_argument('--frontend-rpc-timeout-ms', type=int, default=500, help='explicit frontend RPC budget; default unchanged')
+    parser.add_argument('--aqe', choices=('on', 'off'), default='on')
+    parser.add_argument('--telemetry', action='store_true', help='retain query/task telemetry and per-query Worker counter snapshots')
     parser.add_argument('--coordinator-timeout-ms', type=int, help='explicit task/admission timeout override; defaults remain unchanged')
     parser.add_argument('--query', type=int, action='append', choices=range(1,100), help='focused development subset; default all 99')
     args = parser.parse_args()
     assert duckdb.__version__ == '1.4.3', 'pinned DuckDB required'
     assert args.scale > 0 and args.timeout > 0
+    assert 0 < args.frontend_rpc_timeout_ms <= 3600000
     assert args.coordinator_timeout_ms is None or 0 < args.coordinator_timeout_ms <= 3600000
     assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG') != '1'
     dataset, output = args.dataset.resolve(), args.output.resolve()
@@ -177,16 +182,24 @@ def main():
                   'Explicit foreign DDL preserves generated types even when source_ddl rejects a mapping.',
                   'Ordered results use exact sequence equality; mismatches involving unspecified ties need separate diagnosis.']}
     report['statement_timeout_seconds'] = args.timeout
+    report['frontend_rpc_timeout_ms'] = args.frontend_rpc_timeout_ms
+    report['aqe'] = args.aqe
+    report['telemetry'] = args.telemetry
     report['coordinator_timeout_ms'] = args.coordinator_timeout_ms
     children, logs, client, started = [], [], None, False
     frontend = output / 'frontend'
     sockets = Path(tempfile.mkdtemp(prefix='cspark-tpcds-'))
+    diagnostic_root = output / 'telemetry'
+    if args.telemetry:
+        diagnostic_root.mkdir()
 
     def save():
         (output / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
 
     def run(argv):
-        result = subprocess.run(list(map(str, argv)), capture_output=True, text=True, timeout=40)
+        result = subprocess.run(list(map(str, argv)), capture_output=True, text=True, timeout=40,
+                                env=dict(os.environ, CSPARK_AQE_TELEMETRY_DIR=str(diagnostic_root) if args.telemetry else '',
+                                         CSPARK_PG_RPC_TIMEOUT_MS=str(args.frontend_rpc_timeout_ms)))
         if result.returncode:
             raise RuntimeError(result.stdout + result.stderr)
         return result.stdout
@@ -195,7 +208,9 @@ def main():
         path = output / (label + '.log')
         log = path.open('w'); logs.append(log)
         process = subprocess.Popen(list(map(str, argv)), stdout=log, stderr=log,
-                                   env=dict(os.environ, CSPARK_WORKER_SLOTS='1'))
+                                   env=dict(os.environ, CSPARK_WORKER_SLOTS='1',
+                                            CSPARK_AQE_TELEMETRY='1' if args.telemetry else '0',
+                                            CSPARK_AQE_TELEMETRY_DIR=str(diagnostic_root) if args.telemetry else ''))
         children.append(process)
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
@@ -215,7 +230,7 @@ def main():
     save()
     try:
         command = [binary, 'coordinator-serve', '127.0.0.1:0', output / 'master',
-                   '--frontend-role', getpass.getuser(), '--scan-max-bytes', '1']
+                   '--frontend-role', getpass.getuser(), '--scan-max-bytes', '1', '--aqe', args.aqe]
         if args.coordinator_timeout_ms is not None:
             command += ['--task-timeout-ms', str(args.coordinator_timeout_ms), '--admission-timeout-ms', str(args.coordinator_timeout_ms)]
         for table in manifest['tables']:
@@ -263,11 +278,40 @@ def main():
                     row['oracle_error'] = reference.stderr
             except subprocess.TimeoutExpired:
                 row['oracle'] = 'timeout'
-            _, errors, _, _ = client.query('SELECT pg_catalog.cspark_compile(' + literal(sql) + ')')
+            compiled, errors, _, _ = client.query('SELECT pg_catalog.cspark_compile(' + literal(sql) + ')')
+            if args.telemetry and not errors:
+                (output / f'q{number:02}-bound.plan').write_text(compiled[0][0])
             row['compile'] = 'rejected' if errors else 'accepted'
             row['errors'] = errors
             if not errors:
+                known_diagnostics = set(diagnostic_root.iterdir()) if args.telemetry else set()
+                if args.telemetry:
+                    row['worker_before'] = {ep: json.loads(run([binary, 'worker-stats', ep])) for ep in workers}
+                    prepare_before = len(re.findall(r'CSPARK_PORTAL_PREPARE ns=([0-9]+)',
+                                                   (frontend / 'postgres.log').read_text(errors='replace')))
+                    phases_before = len(re.findall(r'CSPARK_FRONTEND_PHASE phase=([a-z_]+) ns=([0-9]+)',
+                                                  (frontend / 'postgres.log').read_text(errors='replace')))
+                request_begin = time.monotonic()
                 actual, errors, description, _ = client.query(sql)
+                row['request_seconds'] = time.monotonic() - request_begin
+                if args.telemetry:
+                    row['worker_after'] = {ep: json.loads(run([binary, 'worker-stats', ep])) for ep in workers}
+                    prepares = re.findall(r'CSPARK_PORTAL_PREPARE ns=([0-9]+)',
+                                          (frontend / 'postgres.log').read_text(errors='replace'))[prepare_before:]
+                    row['portal_prepare_capture_count'] = len(prepares)
+                    if len(prepares) == 1:
+                        row['portal_prepare_ns'] = int(prepares[0])
+                    phases = re.findall(r'CSPARK_FRONTEND_PHASE phase=([a-z_]+) ns=([0-9]+)',
+                                        (frontend / 'postgres.log').read_text(errors='replace'))[phases_before:]
+                    row['frontend_phases'] = {}
+                    for name, elapsed in phases:
+                        item = row['frontend_phases'].setdefault(name, {'calls': 0, 'ns': 0})
+                        item['calls'] += 1
+                        item['ns'] += int(elapsed)
+                    created = sorted(set(diagnostic_root.iterdir()) - known_diagnostics)
+                    row['diagnostic_queries'] = [str(p.relative_to(output)) for p in created]
+                    row['coordinator_timing_captured'] = bool(created) and all(
+                        (p / 'coordinator-timings.json').exists() for p in created)
                 row['execution'] = 'failed' if errors else 'succeeded'; row['errors'] = errors
                 if not errors:
                     try:

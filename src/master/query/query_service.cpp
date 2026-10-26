@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <thread>
 #include <chrono>
+#include <cstdlib>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
@@ -241,6 +242,18 @@ struct ClusterQueryService::Impl {
                 marker.close();require(bool(marker),"cannot mark released query");}
             // Diagnostics are advisory and cannot prevent payload cleanup.
             try {observed=observation(snapshot);} catch (...) {}
+            // Retain existing per-attempt evidence before ordinary release.
+            // This sink is diagnostic only and never participates in recovery.
+            if (const auto sink=std::getenv("CSPARK_AQE_TELEMETRY_DIR"); sink && *sink) {
+                try {
+                    const auto target=fs::path(sink)/snapshot.id;
+                    fs::create_directories(target);
+                    for (const auto *name : {"task-timings.log", "events.log", "coordinator-timings.json", "stage-statistics.txt", "execution.plan"}) {
+                        if (fs::exists(root/snapshot.id/name))
+                            fs::copy_file(root/snapshot.id/name,target/name,fs::copy_options::overwrite_existing);
+                    }
+                } catch (...) {} // A diagnostic failure cannot stop release.
+            }
             // Local cleanup does not claim remote disk reclamation. Unconfirmed
             // releases keep Worker quota until its independent lease expires.
             for(const auto &owner:result_owners(snapshot)) {
@@ -511,10 +524,16 @@ struct ClusterQueryService::Impl {
             q->state="running";q->phase="planning";q->started_ms=now_ms();
         }
         try {
+            const auto planning_started=std::chrono::steady_clock::now();
+            const auto elapsed_ns=[](auto start) {return std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now()-start).count();};
             std::optional<PreparedClusterWrite> writing;
             if(q->insert_target){writing=write_resolver({*q->bound_plan,q->insert_target},q->partitions,q->principal,q->id);require(bool(writing->publish),"missing write publication callback");}
             const auto plan=writing?writing->plan:q->bound_plan ? plan_resolver(*q->bound_plan,q->partitions,q->principal) : compiler(q->sql,q->partitions);
+            const auto planning_ns=elapsed_ns(planning_started);
+            const auto initialization_started=std::chrono::steady_clock::now();
             auto execution=std::make_shared<NetworkCoordinator>(root/q->id,std::vector<Endpoint>{},options,scheduling_queue.scheduling(q->ticket,registry.scheduling()),task_scheduler);
+            const auto initialization_ns=elapsed_ns(initialization_started);
             {
                 std::lock_guard<std::mutex> guard(mutex);
                 q->execution=execution;q->phase="execution";q->execution_plan=describe_plan(plan);
@@ -552,6 +571,15 @@ struct ClusterQueryService::Impl {
                 remote_files=execution->execute_remote_partitioned(plan);
                 result=root/q->id/"result-remote.txt";
             } else result=execution->execute(plan);
+            if (const auto sink=std::getenv("CSPARK_AQE_TELEMETRY_DIR"); sink && *sink) {
+                try {
+                    const auto target=fs::path(sink)/q->id;
+                    fs::create_directories(target);
+                    std::ofstream out(target/"query-service-timings.json");
+                    out << "{\"version\":1,\"planning_ns\":" << planning_ns
+                        << ",\"initialization_ns\":" << initialization_ns << "}\n";
+                } catch (...) {}
+            }
             std::lock_guard<std::mutex> guard(mutex);
             // execute() returned only after successful publication. Consumer
             // expiry/shutdown may discard the result, never cancel that fact.

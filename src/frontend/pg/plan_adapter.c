@@ -1014,12 +1014,13 @@ static void convert_scope(ParseState *pstate,QueryScope *scope) {
     }
 }
 void cspark_pg_convert_query(ParseState *pstate,Query *query) {
-    ListCell *cell;
+    ListCell *cell;uint64 phase_started=cspark_pg_phase_clock();
     if(!query->externalFunctionChecksSet){List *functions=NIL;function_checks((Node *)query,&functions);if(list_length(functions)>10000)cspark_pg_unsupported("function permission identity limit");query->externalFunctionChecks=functions;query->externalFunctionChecksSet=true;}
     check_function_permissions(query->externalFunctionChecks);
     if(query->commandType==CMD_INSERT){foreach(cell,query->rtable){RangeTblEntry *r=lfirst(cell);if(r->rtekind==RTE_SUBQUERY)cspark_pg_convert_query(pstate,r->subquery);}return;}
     if(query->commandType!=CMD_SELECT)return;
     prepare_query((Node *)query,NULL);convert_scope(pstate,query_scope(query,NULL,0));
+    cspark_pg_phase_record("query_convert",phase_started);
 }
 static void validate_from(Node *node,PlanContext *context) {
     ListCell *cell;
@@ -1093,7 +1094,7 @@ static void validate_scope(QueryScope *scope,PlanContext *context) {
     context->scope=saved;
 }
 PlannedStmt *cspark_pg_plan_business(Query *q,const char *text,int options,ParamListInfo params,planner_hook_type old_planner) {
-    PlanContext context;PlannedStmt *planned;ListCell *cell;StringInfoData ordering;
+    PlanContext context;PlannedStmt *planned;ListCell *cell;StringInfoData ordering;uint64 phase_started;
     if(!cspark_pg_business(q)){
         cspark_pg_local_guard((Node *)q,NULL);
         return old_planner?old_planner(q,text,options,params):standard_planner(q,text,options,params);
@@ -1103,6 +1104,7 @@ PlannedStmt *cspark_pg_plan_business(Query *q,const char *text,int options,Param
     if(q->commandType==CMD_INSERT)return plan_insert(q,text,options,params,old_planner);
     if(q->commandType!=CMD_SELECT || q->hasModifyingCTE ||
         q->rowMarks || q->resultRelation || list_length(q->rtable)>256)cspark_pg_unsupported("unsupported business query shape");
+    phase_started=cspark_pg_phase_clock();
     if(XactIsoLevel!=XACT_READ_COMMITTED)cspark_pg_unsupported("business reads currently use statement-scoped fixed contexts at READ COMMITTED only");
     if(IsTransactionBlock() && !XactReadOnly)ereport(ERROR,(errcode(ERRCODE_READ_ONLY_SQL_TRANSACTION),errmsg("cspark business queries require autocommit or BEGIN READ ONLY; PG local transactions do not enlist business data")));
     ExecCheckPermissions(q->rtable,q->rteperminfos,true);
@@ -1123,13 +1125,16 @@ PlannedStmt *cspark_pg_plan_business(Query *q,const char *text,int options,Param
     }
     /* Keep a value-independent PG plan even for custom-plan requests. PG must
      * not fold a NULL/false binding into Result or hide the admitted shape. */
+    cspark_pg_phase_record("preplan_prepare",phase_started);phase_started=cspark_pg_phase_clock();
     planned=old_planner?old_planner(q,text,options,NULL):standard_planner(q,text,options,NULL);
+    cspark_pg_phase_record("pg_planner",phase_started);phase_started=cspark_pg_phase_clock();
     memset(&context,0,sizeof(context));get_bindings(planned->rtable,NIL,&context);
     planned->externalExecution=true;
     planned->externalFunctionChecks=list_copy(q->externalFunctionChecks);
     planned->externalBindings=NIL;
     for(int i=0;i<context.sources;++i)planned->externalBindings=lappend(planned->externalBindings,makeString(pstrdup(context.bindings[i])));
     planned->externalBindings=lappend(planned->externalBindings,makeString(ordering.data));
+    cspark_pg_phase_record("postplan_bindings",phase_started);
     return planned;
 }
 typedef struct GraphBuild {
@@ -1582,7 +1587,7 @@ static uint32 register_mark_subplan(SubPlan *sub,Plan *owner,PlanContext *contex
     {List *saved=context->mark_params;if(list_length(sub->paramIds)!=1)cspark_pg_unsupported("IN parameter arity");context->mark_params=sub->paramIds;mark.predicate=owned_expr(sub->testexpr,owner,context,depth+1);context->mark_params=saved;}
     graph_append(build,&mark);return mark.exec_param;
 }
-char *cspark_pg_adapt_plan(PlannedStmt *planned,ParamListInfo params) {
+void *cspark_pg_adapt_owned_plan(PlannedStmt *planned,ParamListInfo params) {
     PlanContext context;GraphBuild build;CsparkPgGraph graph;CsparkPgOperator output;
     void *volatile owned=NULL;CsparkPgError error;char *wire=NULL;uint32 *child;
     if(!planned->externalExecution || !planned->externalBindings)cspark_pg_unsupported("plan lacks Portal ownership");
@@ -1605,8 +1610,14 @@ char *cspark_pg_adapt_plan(PlannedStmt *planned,ParamListInfo params) {
     memset(&graph,0,sizeof(graph));graph.result=graph_append(&build,&output);
     graph.sources=context.sources;graph.bindings=context.bindings;graph.aliases=context.aliases;graph.nodes=build.count;graph.operators=build.nodes;
     owned=cspark_pg_adapt_graph(&graph,&error);if(!owned)cspark_pg_abi_error(&error);
+    if(planned->commandType==CMD_INSERT){
+        PG_TRY();{wire=pstrdup(cspark_pg_plan_wire(owned));}PG_FINALLY();{cspark_pg_plan_free(owned);}PG_END_TRY();
+        owned=cspark_pg_insert_plan(wire,strVal(llast(planned->externalBindings)),&error);if(!owned)cspark_pg_abi_error(&error);
+    }
+    return owned;
+}
+char *cspark_pg_adapt_plan(PlannedStmt *planned,ParamListInfo params) {
+    void *volatile owned=cspark_pg_adapt_owned_plan(planned,params);char *wire=NULL;
     PG_TRY();{wire=pstrdup(cspark_pg_plan_wire(owned));}PG_FINALLY();{cspark_pg_plan_free(owned);}PG_END_TRY();
-    if(planned->commandType==CMD_INSERT){owned=cspark_pg_insert_plan(wire,strVal(llast(planned->externalBindings)),&error);if(!owned)cspark_pg_abi_error(&error);
-        PG_TRY();{wire=pstrdup(cspark_pg_plan_wire(owned));}PG_FINALLY();{cspark_pg_plan_free(owned);}PG_END_TRY();}
     return wire;
 }
