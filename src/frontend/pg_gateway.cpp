@@ -13,6 +13,10 @@
 #include <condition_variable>
 #include <cstring>
 #include <future>
+#include <filesystem>
+#include <fstream>
+#include <cstdlib>
+#include <charconv>
 #include <iomanip>
 #include <random>
 #include <sstream>
@@ -37,6 +41,14 @@ template<class F> void *guard(CsparkPgError *out,F action) noexcept {
     catch(const std::exception &e){error(out,"XX000",e.what());}catch(...){error(out,"XX000","unknown frontend exception");}return nullptr;
 }
 void require(bool ok,const char *message){if(!ok)throw GatewayError("0A000",message);}
+int rpc_timeout() {
+    const auto text=std::getenv("CSPARK_PG_RPC_TIMEOUT_MS");
+    if (!text || !*text) return 500;
+    int value=0;const auto parsed=std::from_chars(text,text+std::strlen(text),value);
+    require(parsed.ec==std::errc{} && *parsed.ptr=='\0' && value>=1 && value<=3600000,
+            "CSPARK_PG_RPC_TIMEOUT_MS must be 1..3600000");
+    return value;
+}
 std::string quote(const std::string &s){std::ostringstream out;out<<std::quoted(s);return out.str();}
 std::string token(){std::random_device random;std::ostringstream out;out<<"pg-"<<getpid()<<"-";for(int i=0;i<4;++i)out<<std::hex<<std::setw(8)<<std::setfill('0')<<random();return out.str();}
 // PG signal handlers belong to its backend thread. Network helpers inherit a
@@ -47,7 +59,8 @@ struct HelperSignalMask {
     ~HelperSignalMask(){pthread_sigmask(SIG_SETMASK,&previous,nullptr);}
 };
 std::future<std::string> launch_rpc(std::string endpoint,std::string request){
-    HelperSignalMask mask;return std::async(std::launch::async,[endpoint=std::move(endpoint),request=std::move(request)]{return RpcClient(Endpoint::parse(endpoint),500).service(request);});
+    const auto timeout=rpc_timeout();
+    HelperSignalMask mask;return std::async(std::launch::async,[endpoint=std::move(endpoint),request=std::move(request),timeout]{return RpcClient(Endpoint::parse(endpoint),timeout).service(request);});
 }
 struct RpcHandle {
     std::future<std::string> future;
@@ -68,8 +81,12 @@ struct Session {
     std::mutex mutex;std::condition_variable wake;std::atomic<bool> stopping{false};
     bool ready=false,want=true,opened=false;int failed=0;CsparkPgError failure{};
     std::thread thread;uint64_t sequence=0,affected=0;
+    uint64_t refresh_ns=0,submit_ns=0,query_wait_ns=0,open_ns=0,fetch_rpc_ns=0,fetch_calls=0,cleanup_ns=0;
+    static uint64_t elapsed(std::chrono::steady_clock::time_point start) {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-start).count();
+    }
     Session(std::string endpoint,std::string wire,std::string role,uint32_t count,ResultLimits bounds)
-        :client(Endpoint::parse(endpoint),500),statement(decode_statement(wire)),plan(statement.query),principal(std::move(role)),partitions(count),limits(bounds){
+        :client(Endpoint::parse(endpoint),rpc_timeout()),statement(decode_statement(wire)),plan(statement.query),principal(std::move(role)),partitions(count),limits(bounds){
         limits.validate();require(partitions && partitions<=10000 && !principal.empty() && principal.size()<=256,"invalid session options");
         if(!statement.insert_target)schema=statement_query_schema(plan);
         if(active_sessions.load()>=32)throw GatewayError("54000","too many active business Portals");
@@ -103,16 +120,22 @@ struct Session {
     }
     QueryStatus status(){auto s=decode_query_status(call("query_status "+quote(id)));require(s.id==id,"query status identity");if(s.state=="failed" || s.state=="cancelled")throw GatewayError(s.sqlstate,s.message.empty()?"remote query cancelled":s.message);return s;}
     void execute(){
+        auto phase=std::chrono::steady_clock::now();
         refresh();
+        refresh_ns=elapsed(phase);phase=std::chrono::steady_clock::now();
         require(call(std::string(statement.insert_target?"submit_write_plan 1 ":"submit_cursor_plan 1 ")+quote(id)+" "+std::to_string(partitions)+" "+quote(principal)+" "+quote(encode_statement(statement)))=="accepted","plan not accepted");
+        submit_ns=elapsed(phase);phase=std::chrono::steady_clock::now();
         for(;;){auto s=status();if(s.state=="succeeded")break;std::unique_lock<std::mutex> lock(mutex);wake.wait_for(lock,std::chrono::milliseconds(25),[this]{return bool(stopping);});}
+        query_wait_ns=elapsed(phase);
         if(statement.insert_target){
             auto result=decode_write_result(call("write_result 1 "+quote(id)));
             require(result.operation==id && result.table_id==statement.insert_target->snapshot->table_id &&
                     result.revision>statement.insert_target->snapshot->catalog_revision,"INSERT confirmation mismatch");
             std::lock_guard<std::mutex> lock(mutex);affected=result.rows;batch.end=true;ready=true;return;
         }
+        phase=std::chrono::steady_clock::now();
         auto d=decode_result_descriptor(call("open_result 1 "+quote(id)+" "+quote(cursor)+" "+std::to_string(limits.rows)+" "+std::to_string(limits.bytes)));
+        open_ns=elapsed(phase);
         require(d.schema==schema && d.limits.rows==limits.rows && d.limits.bytes==limits.bytes,"result descriptor mismatch");opened=true;
         auto heartbeat=std::chrono::steady_clock::now();
         while(!stopping){
@@ -121,7 +144,9 @@ struct Session {
                 if(stopping)break;fetch=want;want=false;
             }
             if(fetch){
+                phase=std::chrono::steady_clock::now();
                 const auto response=call("fetch_batch 2 "+quote(id)+" "+quote(cursor)+" "+std::to_string(sequence));
+                fetch_rpc_ns+=elapsed(phase);++fetch_calls;
                 if(decode_result_pending(response,sequence)) {
                     std::unique_lock<std::mutex> lock(mutex);want=true;
                     wake.wait_for(lock,std::chrono::milliseconds(25),[this]{return bool(stopping);});
@@ -142,12 +167,26 @@ struct Session {
         for(int i=0;i<3;++i)try{client.service(cluster_request("release "+quote(id)));break;}catch(...){}
     }
     void run() noexcept {
+        const auto started=std::chrono::steady_clock::now();
         CsparkPgError result{};
         if(guard(&result,[&]()->void *{
             try{execute();}catch(const NetworkError &e){if(statement.insert_target)throw GatewayError("08007",std::string("internal INSERT result unknown; operation=")+id+"; "+e.what());throw;}
             return this;
         })==nullptr){std::lock_guard<std::mutex> lock(mutex);failure=result;failed=-1;}
-        cleanup();
+        const auto cleanup_started=std::chrono::steady_clock::now();
+        cleanup();cleanup_ns=elapsed(cleanup_started);
+        if (const auto sink=std::getenv("CSPARK_AQE_TELEMETRY_DIR"); sink && *sink) {
+            try {
+                const auto directory=std::filesystem::path(sink)/id;
+                std::filesystem::create_directories(directory);
+                std::ofstream out(directory/"gateway-timings.json");
+                out << "{\"version\":1,\"session_ns\":" << elapsed(started)
+                    << ",\"refresh_ns\":" << refresh_ns << ",\"submit_ns\":" << submit_ns
+                    << ",\"query_wait_ns\":" << query_wait_ns << ",\"open_ns\":" << open_ns
+                    << ",\"fetch_rpc_ns\":" << fetch_rpc_ns << ",\"fetch_calls\":" << fetch_calls
+                    << ",\"cleanup_ns\":" << cleanup_ns << "}\n";
+            } catch (...) {}
+        }
     }
 };
 }

@@ -1,5 +1,6 @@
 #include "cspark/frontend/pg_bridge.h"
 #include "cspark/plan/bound_plan.hpp"
+#include "pg_plan_handle.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cstring>
@@ -524,7 +525,7 @@ public:
 }
 } // namespace cspark
 extern "C" void *cspark_pg_adapt_graph(const CsparkPgGraph *graph,CsparkPgError *error) {
-    try {if(!graph)throw std::invalid_argument("missing PG operator graph");auto plan=cspark::GraphAdapter(*graph).build();return cspark_pg_decode_plan(cspark::encode_bound_plan(plan).c_str(),error);}
+    try {if(!graph)throw std::invalid_argument("missing PG operator graph");auto plan=cspark::GraphAdapter(*graph).build();return cspark::retain_pg_graph_plan(plan);}
     catch(const std::bad_alloc &){if(error){std::memcpy(error->sqlstate,"53200",6);std::strcpy(error->message,"operator graph allocation failed");}return nullptr;}
     catch(const std::exception &e){if(error){std::memcpy(error->sqlstate,"0A000",6);std::strncpy(error->message,e.what(),4096);error->message[4096]=0;}return nullptr;}
     catch(...){if(error){std::memcpy(error->sqlstate,"XX000",6);std::strcpy(error->message,"unknown operator graph failure");}return nullptr;}

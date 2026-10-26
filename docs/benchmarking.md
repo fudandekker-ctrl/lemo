@@ -489,10 +489,27 @@ named `aqe-on` and `aqe-off` under a new diagnostic root. Then run
 `python3 scripts/summarize_tpcds_aqe.py ROOT` to generate `comparison.json` and
 `comparison.csv`. The original `seconds` field still includes oracle/precheck/
 comparison work; compare `request_seconds` for SQL latency. Coordinator timings
-are copied by a best-effort 2ms observer before result release; inspect capture
-coverage and trace drops/checks. Both policies retain telemetry overhead. One
+and existing task/event logs are retained best effort during result release;
+inspect capture coverage and trace drops/checks. Both policies retain telemetry overhead. One
 on-then-off pair is a diagnostic, not a stable performance benchmark.
 See the [99-query observation](work-items/tpcds99-aqe-timing.md) for one recorded run.
+
+The runner also saves each query's isolated Worker counters before/after the SQL
+request, plus compile-diagnostic `qNN-bound.plan` files. The explicit telemetry
+sink receives Gateway refresh/submit/query-wait/open/fetch/cleanup timings and
+successful read-query service planning/Coordinator-initialization timings. These
+are nested views, not an additive SQL partition. Run
+`python3 scripts/summarize_query_cycles.py RUN` for task coverage/counter checks,
+Worker work totals and single-host millisecond attempt-interval unions. Missing
+or failed-query diagnostics do not establish complete coverage; request minus
+Gateway duration is not pure PG planning. Result data is not included in these
+timing files; existing event logs/BoundPlans have their ordinary diagnostic scope.
+
+`CSPARK_PG_RPC_TIMEOUT_MS` optionally selects the frontend's per-RPC timeout
+(1..3600000ms, default unchanged at 500ms). The runner exposes the same explicit
+budget as `--frontend-rpc-timeout-ms`. Keep it identical across comparisons;
+increasing the budget is not a performance improvement. See the
+[first framework optimization](work-items/framework-cycle-optimization.md).
 
 `coordinator-serve ... --aqe on|off` selects the policy for new queries on that
 service; omitted means on. This is a service-start option, not a SQL GUC or hot

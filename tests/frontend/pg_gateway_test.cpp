@@ -8,6 +8,8 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <thread>
@@ -23,7 +25,9 @@ int wait(void *session,CsparkPgError &error){
 int main(){
     const auto root=fs::temp_directory_path()/("cspark-pg-gateway-"+std::to_string(getpid()));
     try {
-        fs::create_directories(root);DuckDBExecutor db((root/"fixture").string());const auto file=root/"source.parquet";
+        fs::create_directories(root);
+        setenv("CSPARK_AQE_TELEMETRY_DIR",(root/"telemetry").c_str(),1);
+        DuckDBExecutor db((root/"fixture").string());const auto file=root/"source.parquet";
         db.query("COPY (SELECT i::BIGINT AS user_id, CASE WHEN i%7=0 THEN NULL ELSE i END::BIGINT AS amount FROM range(1000) t(i)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");
         const auto plan=source_binding("orders",TableDefinition({file},raw_schema()));const auto wire=encode_bound_plan(plan);
         std::atomic<bool> changed{false};std::atomic<unsigned> resolved{0};
@@ -36,6 +40,10 @@ int main(){
             });
         WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"worker");worker.start();WorkerRegistration registration(master.endpoint(),worker,50);
         const auto endpoint=master.endpoint().str();CsparkPgError error{};
+        setenv("CSPARK_PG_RPC_TIMEOUT_MS","bad",1);
+        Session invalid_timeout(cspark_pg_session_start(endpoint.c_str(),wire.c_str(),"reader",2,3,256,&error),cspark_pg_session_free);
+        check(!invalid_timeout && !strcmp(error.sqlstate,"0A000"),"invalid RPC timeout accepted");
+        unsetenv("CSPARK_PG_RPC_TIMEOUT_MS");
         const char *sources[]={"orders"};
         std::unique_ptr<void,decltype(&cspark_pg_rpc_free)> rpc(cspark_pg_read_context_start(endpoint.c_str(),"reader",sources,1,&error),cspark_pg_rpc_free);
         const char *response=nullptr;int state;
@@ -51,11 +59,25 @@ int main(){
                 check(bytes>0 && cspark_pg_session_cell(session.get(),row,1,&value,&bytes)>=0,"missing result payload");++rows;}
             if(cspark_pg_session_end(session.get()))break;cspark_pg_session_next(session.get());}
         check(rows==1000 && resolved==1,"gateway result count/duplicate submission");session.reset();
+        unsigned retained=0;
+        for (const auto &entry:fs::directory_iterator(root/"telemetry")) {
+            if (!fs::exists(entry.path()/"task-timings.log")) continue;
+            check(fs::file_size(entry.path()/"task-timings.log")>0 &&
+                fs::file_size(entry.path()/"gateway-timings.json")>0 &&
+                fs::file_size(entry.path()/"query-service-timings.json")>0 &&
+                fs::file_size(entry.path()/"coordinator-timings.json")>0,
+                "release lost task/query/gateway diagnostics");
+            ++retained;
+        }
+        check(retained==1,"missing or duplicate retained execution");
         changed=true;Session stale(cspark_pg_session_start(endpoint.c_str(),wire.c_str(),"reader",2,3,256,&error),cspark_pg_session_free);check(bool(stale),error.message);
         check(wait(stale.get(),error)==-1 && !strcmp(error.sqlstate,"0A000") && resolved==1,"changed schema submitted stale plan");stale.reset();
         RpcClient client(master.endpoint(),1000);const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
         while(client.service(cluster_request("diagnostics")).find("CSPARK_QUERIES 1 0")==std::string::npos){check(std::chrono::steady_clock::now()<deadline,"session cleanup retained Query");std::this_thread::sleep_for(std::chrono::milliseconds(20));}
         {
+            // Export failure must not replace the original quota error.
+            {std::ofstream blocked(root/"blocked-sink");blocked << "file, not directory";}
+            setenv("CSPARK_AQE_TELEMETRY_DIR",(root/"blocked-sink").c_str(),1);
             ClusterQueryService limited({"127.0.0.1",0},"127.0.0.1",root/"limited-master",{}, {},5000,
                 [&](const BoundPlan &p,uint32_t partitions,const std::string &){
                     return lower_bound_plan(p,{{"orders",TableDefinition({file},raw_schema())}},partitions);
@@ -72,5 +94,5 @@ int main(){
         }
         std::cout<<"PASS async frontend C ABI to real master/Worker, bounded batches, idle-Portal heartbeat, source refresh/schema fence and cleanup\n";
     }catch(const std::exception &e){std::cerr<<e.what()<<" artifacts="<<root<<'\n';return 1;}
-    fs::remove_all(root);return 0;
+    unsetenv("CSPARK_AQE_TELEMETRY_DIR");fs::remove_all(root);return 0;
 }

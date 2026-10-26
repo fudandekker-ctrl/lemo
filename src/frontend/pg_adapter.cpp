@@ -1,5 +1,6 @@
 #include "cspark/frontend/pg_bridge.h"
 #include "cspark/plan/statement.hpp"
+#include "pg_plan_handle.hpp"
 #include <charconv>
 #include <cstring>
 #include <map>
@@ -145,6 +146,15 @@ PlanHandle *handle(BoundPlan plan){
     result->schema=statement_query_schema(plan);
     result->plan=std::move(plan);return result.release();
 }
+}
+void *retain_pg_graph_plan(const BoundPlan &plan) {
+    auto result=std::make_unique<PlanHandle>();
+    auto wire=encode_bound_plan(plan);
+    require(wire.size()<=512*1024 && wire.find('\0')==std::string::npos,"invalid binding wire size/NUL");
+    result->plan=decode_bound_plan(wire);
+    result->schema=statement_query_schema(result->plan);
+    result->wire=std::move(wire);
+    return result.release();
 }
 } // namespace cspark
 extern "C" {

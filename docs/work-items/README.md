@@ -1,5 +1,7 @@
 # 实现与验证索引
 
+当前性能切片：[查询全周期观测与 PG adapter 重复编码优化](framework-cycle-optimization.md)，保留逐任务 Worker 证据，并区分局部 handoff 与 SQL 端到端收益。
+
 最新性能诊断：[TPC-DS 99 SQL 的 AQE 开关与框架耗时](tpcds99-aqe-timing.md)，基线 `2b6053b`，两轮均 99/99 精确一致；逐条耗时、trace 分解及单次测量限制见记录。
 
 最新SQL整批审计：[能力扩展与最终原始99条](architecture-evolution.md#sql-capabilities-final)，运行时3117538默认78/99，Q88延长累计79，无结果错误或前序回退；20条重复CTE受暂缓边界限制，99/99未完成。类型/函数/聚合/窗口/Sort/Join/Count独立增量及UDF设计证据、明确未完成项均在该节区分。

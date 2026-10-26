@@ -117,9 +117,15 @@ int main(){
             auto wire=std::string(cspark_pg_plan_wire(owned.get()));auto decoded=decode_bound_plan(wire);
             check(decoded.graph && decoded.graph->sources[0].definition.schema==schema,"graph source Schema changed");
             check(encode_bound_plan(decoded)==wire,"operator graph wire roundtrip");
+            Handle replay(cspark_pg_decode_plan(wire.c_str(),&error),cspark_pg_plan_free);
+            check(bool(replay) && std::string(cspark_pg_plan_wire(replay.get()))==wire &&
+                cspark_pg_field_count(replay.get())==cspark_pg_field_count(owned.get()),
+                "retained graph differs from canonical decode ABI");
             CsparkPgOutput duplicate_outputs[]={{"same",output[0].expression},{"same",output[1].expression},{"__result_f2",output[0].expression}};
             ops[3].outputs=3;ops[3].target=duplicate_outputs;
             Handle duplicate(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(bool(duplicate),error.message);
+            check(std::string(cspark_pg_plan_wire(owned.get()))==wire,
+                "retained graph aliases mutated caller descriptors");
             auto duplicate_wire=std::string(cspark_pg_plan_wire(duplicate.get()));auto duplicate_plan=decode_bound_plan(duplicate_wire);
             const auto &unique=duplicate_plan.graph->operators.nodes.back().schema;
             check(unique.size()==3 && unique[0].name=="same" && unique[1].name=="__result_f2_" && unique[2].name=="__result_f2","duplicate display labels collided with physical names");

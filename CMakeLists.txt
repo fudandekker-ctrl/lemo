@@ -312,6 +312,8 @@ if(BUILD_TESTING)
   target_link_libraries(pg_adapter_test PRIVATE cspark_frontend_runtime)
   add_test(NAME pg_adapter COMMAND pg_adapter_test)
   set_tests_properties(pg_adapter PROPERTIES TIMEOUT 30)
+  add_executable(pg_plan_benchmark EXCLUDE_FROM_ALL tests/frontend/pg_plan_benchmark.cpp)
+  target_link_libraries(pg_plan_benchmark PRIVATE cspark_frontend_runtime)
 
   add_executable(consumption_test tests/master/consumption_test.cpp)
   target_link_libraries(consumption_test PRIVATE cspark_master cspark_worker)

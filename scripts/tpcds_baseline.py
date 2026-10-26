@@ -18,7 +18,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import threading
 
 import duckdb
 from test_pg_custom_scan import Client
@@ -144,13 +143,15 @@ def main():
     parser.add_argument('--deps', type=Path, default=ROOT / '.deps/pg-internal')
     parser.add_argument('--module', type=Path, default=ROOT / 'build/cspark_pg.so')
     parser.add_argument('--timeout', type=int, default=20)
+    parser.add_argument('--frontend-rpc-timeout-ms', type=int, default=500, help='explicit frontend RPC budget; default unchanged')
     parser.add_argument('--aqe', choices=('on', 'off'), default='on')
-    parser.add_argument('--telemetry', action='store_true', help='retain AQE telemetry and poll for transient Coordinator timings')
+    parser.add_argument('--telemetry', action='store_true', help='retain query/task telemetry and per-query Worker counter snapshots')
     parser.add_argument('--coordinator-timeout-ms', type=int, help='explicit task/admission timeout override; defaults remain unchanged')
     parser.add_argument('--query', type=int, action='append', choices=range(1,100), help='focused development subset; default all 99')
     args = parser.parse_args()
     assert duckdb.__version__ == '1.4.3', 'pinned DuckDB required'
     assert args.scale > 0 and args.timeout > 0
+    assert 0 < args.frontend_rpc_timeout_ms <= 3600000
     assert args.coordinator_timeout_ms is None or 0 < args.coordinator_timeout_ms <= 3600000
     assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG') != '1'
     dataset, output = args.dataset.resolve(), args.output.resolve()
@@ -180,6 +181,7 @@ def main():
                   'Explicit foreign DDL preserves generated types even when source_ddl rejects a mapping.',
                   'Ordered results use exact sequence equality; mismatches involving unspecified ties need separate diagnosis.']}
     report['statement_timeout_seconds'] = args.timeout
+    report['frontend_rpc_timeout_ms'] = args.frontend_rpc_timeout_ms
     report['aqe'] = args.aqe
     report['telemetry'] = args.telemetry
     report['coordinator_timeout_ms'] = args.coordinator_timeout_ms
@@ -187,32 +189,16 @@ def main():
     frontend = output / 'frontend'
     sockets = Path(tempfile.mkdtemp(prefix='cspark-tpcds-'))
     diagnostic_root = output / 'telemetry'
-    stop_collector = threading.Event()
-    def collect_timings():
-        # QueryService removes query directories on result release. This is a
-        # best-effort observer; explicitly report any missed timing files.
-        while not stop_collector.is_set():
-            for path in (output / 'master').glob('session-*/*/coordinator-timings.json'):
-                try:
-                    data = path.read_text()
-                    json.loads(data)
-                    target = diagnostic_root / path.parent.name
-                    target.mkdir(parents=True, exist_ok=True)
-                    (target / path.name).write_text(data)
-                except (OSError, ValueError):
-                    pass
-            stop_collector.wait(.002)
-    collector = None
     if args.telemetry:
         diagnostic_root.mkdir()
-        collector = threading.Thread(target=collect_timings, daemon=True)
-        collector.start()
 
     def save():
         (output / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
 
     def run(argv):
-        result = subprocess.run(list(map(str, argv)), capture_output=True, text=True, timeout=40)
+        result = subprocess.run(list(map(str, argv)), capture_output=True, text=True, timeout=40,
+                                env=dict(os.environ, CSPARK_AQE_TELEMETRY_DIR=str(diagnostic_root) if args.telemetry else '',
+                                         CSPARK_PG_RPC_TIMEOUT_MS=str(args.frontend_rpc_timeout_ms)))
         if result.returncode:
             raise RuntimeError(result.stdout + result.stderr)
         return result.stdout
@@ -223,7 +209,7 @@ def main():
         process = subprocess.Popen(list(map(str, argv)), stdout=log, stderr=log,
                                    env=dict(os.environ, CSPARK_WORKER_SLOTS='1',
                                             CSPARK_AQE_TELEMETRY='1' if args.telemetry else '0',
-                                            CSPARK_AQE_TELEMETRY_DIR=str(diagnostic_root)))
+                                            CSPARK_AQE_TELEMETRY_DIR=str(diagnostic_root) if args.telemetry else ''))
         children.append(process)
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
@@ -291,15 +277,20 @@ def main():
                     row['oracle_error'] = reference.stderr
             except subprocess.TimeoutExpired:
                 row['oracle'] = 'timeout'
-            _, errors, _, _ = client.query('SELECT pg_catalog.cspark_compile(' + literal(sql) + ')')
+            compiled, errors, _, _ = client.query('SELECT pg_catalog.cspark_compile(' + literal(sql) + ')')
+            if args.telemetry and not errors:
+                (output / f'q{number:02}-bound.plan').write_text(compiled[0][0])
             row['compile'] = 'rejected' if errors else 'accepted'
             row['errors'] = errors
             if not errors:
                 known_diagnostics = set(diagnostic_root.iterdir()) if args.telemetry else set()
+                if args.telemetry:
+                    row['worker_before'] = {ep: json.loads(run([binary, 'worker-stats', ep])) for ep in workers}
                 request_begin = time.monotonic()
                 actual, errors, description, _ = client.query(sql)
                 row['request_seconds'] = time.monotonic() - request_begin
                 if args.telemetry:
+                    row['worker_after'] = {ep: json.loads(run([binary, 'worker-stats', ep])) for ep in workers}
                     created = sorted(set(diagnostic_root.iterdir()) - known_diagnostics)
                     row['diagnostic_queries'] = [str(p.relative_to(output)) for p in created]
                     row['coordinator_timing_captured'] = bool(created) and all(
@@ -371,9 +362,6 @@ def main():
                     process.kill(); process.wait(timeout=5)
         for log in logs:
             log.close()
-        stop_collector.set()
-        if collector:
-            collector.join()
         sockets.rmdir()
         save()
     print('report=' + str(output / 'report.json'))
