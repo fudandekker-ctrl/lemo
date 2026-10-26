@@ -336,6 +336,30 @@ int main(int argc, char **argv) {
         fs::remove(root / "coordinator.lock");
         fs::create_symlink(root / "execution.plan", root / "coordinator.lock");
         rejects([&] { QueryDirectoryLease symlink(root, "q", false); });
+        {
+            const auto owned_root=root/"owned-typed";
+            Schema owned_schema{{1,"v",{},false}};
+            auto mutable_column=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Column,{},false,0,1,{},"v",0,{}});
+            LocalPlan local;local.inputs={{0,owned_schema}};
+            LocalPlanNode input;input.schema=owned_schema;
+            LocalPlanNode project;project.id=1;project.kind=LocalNodeKind::Project;project.children={0};project.schema=owned_schema;project.expressions={mutable_column};
+            local.nodes={input,project};local.outputs={{0,1,true}};
+            RemoteTask owned;owned.spec.identity={"owned",0,0,0};owned.spec.operation=TaskOperation::LocalPlan;
+            owned.spec.inputs={{{},0,"s3://bucket/data.parquet",false}};owned.spec.output_directory="/network/output";
+            owned.spec.local_plan=local;owned.spec.input_ports={{0,{0}}};owned.spec.output_ports={{0,OutputLayout::Single,1,0,0}};owned.files={{}};
+            auto reserved=reserve_attempt(owned_root,owned.spec.identity,{"127.0.0.1",1234},"worker-v1");
+            auto saved=reserved->save_request(owned);
+            mutable_column->column_id=999;
+            rejects([&] { encode_remote_task(owned); });
+            ResultManifest result{owned.spec.identity,owned.spec.operation,{{0,fs::path("/objects")/(remote_task_key(owned.spec.identity)+output_suffix(owned.spec.operation,0,0)),0,0}}};
+            saved->select(result,{}, {std::string(64,'a')});
+            const auto replay=load_attempt_checkpoints(owned_root,"owned");
+            check(replay.size()==1 && replay[0].selected && replay[0].request->spec.local_plan->nodes[1].expressions[0]->column_id==1,
+                  "caller expression mutation changed the durable request definition");
+            invalidate_attempt_selection(owned_root,owned.spec.identity);
+            fs::remove(owned_root/(task_name(owned.spec.identity)+".selected"));
+            rejects([&] { saved->select(result,{}, {std::string(64,'a')}); });
+        }
         fs::remove_all(root);
         std::cout << "PASS exclusive recovery ownership, SIGKILL release, plan binding and attempt high-water marks\n";
     } catch (const std::exception &error) {
