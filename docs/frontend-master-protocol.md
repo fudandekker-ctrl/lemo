@@ -121,3 +121,7 @@ SubmitPlan和ReadContext外壳不变，v5计划只在v4关系图之后追加共�
 
 
 零来源公共空关系：内嵌LocalPlan v35的有类型Empty图可没有来源绑定。Gateway不发送count=0的read_context（原请求/响应仍要求正来源数），直接提交已验证的类型化空图；Submit和master lower仍校验principal，PG原表/函数权限检查仍执行。INSERT的目标仍加入来源刷新集合，不因输入为空而省略目标绑定。
+
+## BLOB结果单元格
+
+公共Schema的Blob类型（10，LocalPlan最低v41）在结果单元格中使用`\x`加小写十六进制表示原始字节；空BLOB为`\x`，NULL使用缺失标记。传输层仍走既有单元格编码/协商字节限制，不把原始NUL当作字符串结束。该表示只用于结果传输，Worker计算、比较/Hash和Parquet仍为原生BLOB。PG映射bytea/OID17，文本/二进制结果由PG原生协议生成。类型和大小边界见[BLOB接入](work-items/blob-type.md)。

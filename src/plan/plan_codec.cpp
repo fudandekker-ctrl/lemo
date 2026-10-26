@@ -28,7 +28,7 @@ const std::vector<std::pair<DatasetInputKind, std::string>> dataset_inputs{
 const std::vector<std::pair<TypeKind, std::string>> types{
     {TypeKind::BigInt, "bigint"}, {TypeKind::Decimal, "decimal"},
     {TypeKind::Boolean, "boolean"}, {TypeKind::Varchar, "varchar"},
-    {TypeKind::Date, "date"}, {TypeKind::Integer, "integer"}, {TypeKind::Double, "double"}, {TypeKind::SmallInt, "smallint"}, {TypeKind::Float, "float"}, {TypeKind::Uuid, "uuid"}};
+    {TypeKind::Date, "date"}, {TypeKind::Integer, "integer"}, {TypeKind::Double, "double"}, {TypeKind::SmallInt, "smallint"}, {TypeKind::Float, "float"}, {TypeKind::Uuid, "uuid"}, {TypeKind::Blob, "blob"}};
 void require(bool condition, const char *message) {
     if (!condition) throw std::runtime_error(std::string("saved plan: ") + message);
 }

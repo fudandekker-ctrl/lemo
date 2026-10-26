@@ -47,7 +47,7 @@ static bool pair_statistical_name(const char *name) {
     return name && (!strcmp(name,"covar_samp") || !strcmp(name,"covar_pop") || !strcmp(name,"corr") || !strcmp(name,"regr_avgx") || !strcmp(name,"regr_avgy"));
 }
 static uint32_t owned_type(Oid type) {
-    switch(type){case INT8OID:return 0;case NUMERICOID:return 1;case BOOLOID:return 2;case TEXTOID:return 3;case DATEOID:return 4;case INT2OID:return 7;case INT4OID:return 5;case FLOAT4OID:return 8;case FLOAT8OID:return 6;case UUIDOID:return 9;default:cspark_pg_unsupported("unsupported PG type");}return 0;
+    switch(type){case INT8OID:return 0;case NUMERICOID:return 1;case BOOLOID:return 2;case TEXTOID:return 3;case DATEOID:return 4;case INT2OID:return 7;case INT4OID:return 5;case FLOAT4OID:return 8;case FLOAT8OID:return 6;case UUIDOID:return 9;case BYTEAOID:return 10;default:cspark_pg_unsupported("unsupported PG type");}return 0;
 }
 static bool check_parameter(Node *node,void *context) {
     (void)context;
@@ -72,7 +72,7 @@ void cspark_pg_check_parameters(Query *query) {
     (void)query_tree_walker(query,check_parameter,NULL,0);
 }
 Oid cspark_pg_output_type(uint32_t type) {
-    switch(type){case 0:return INT8OID;case 1:return NUMERICOID;case 2:return BOOLOID;case 3:return TEXTOID;case 4:return DATEOID;case 7:return INT2OID;case 5:return INT4OID;case 8:return FLOAT4OID;case 6:return FLOAT8OID;case 9:return UUIDOID;default:cspark_pg_unsupported("invalid owned output type");}return InvalidOid;
+    switch(type){case 0:return INT8OID;case 1:return NUMERICOID;case 2:return BOOLOID;case 3:return TEXTOID;case 4:return DATEOID;case 7:return INT2OID;case 5:return INT4OID;case 8:return FLOAT4OID;case 6:return FLOAT8OID;case 9:return UUIDOID;case 10:return BYTEAOID;default:cspark_pg_unsupported("invalid owned output type");}return InvalidOid;
 }
 typedef struct QueryScope {
     Query *query;
@@ -242,7 +242,8 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         if(c->constisnull){out->kind=CSPARK_PG_NULL;
             if(c->consttype==NUMERICOID && c->consttypmod>=VARHDRSZ){out->precision=((c->consttypmod-VARHDRSZ)>>16)&65535;out->scale=(c->consttypmod-VARHDRSZ)&2047;}
         }
-        else {Oid output;bool var;getTypeOutputInfo(c->consttype,&output,&var);out->value=OidOutputFunctionCall(output,c->constvalue);
+        else {Oid output;bool var;
+            if(c->consttype!=BYTEAOID){getTypeOutputInfo(c->consttype,&output,&var);out->value=OidOutputFunctionCall(output,c->constvalue);}
             if(c->consttype==INT2OID || c->consttype==INT4OID || c->consttype==INT8OID)out->kind=CSPARK_PG_INTEGER;
             else if(c->consttype==DATEOID){
                 DateADT date=DatumGetDateADT(c->constvalue);int year,month,day;
@@ -253,6 +254,16 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
             else if((c->consttype==FLOAT4OID || c->consttype==FLOAT8OID))out->kind=CSPARK_PG_DOUBLE;
             else if(c->consttype==NUMERICOID){out->kind=CSPARK_PG_DECIMAL;if(integral_numeric_parameter){char *dot=strchr((char *)out->value,'.');if(dot)*dot='\0';}}
             else if(c->consttype==BOOLOID)out->kind=CSPARK_PG_BOOLEAN;
+            else if(c->consttype==BYTEAOID){
+                bytea *value=DatumGetByteaPP(c->constvalue);Size size=VARSIZE_ANY_EXHDR(value),i;
+                const unsigned char *bytes=(const unsigned char *)VARDATA_ANY(value);static const char hex[]="0123456789abcdef";
+                char *encoded;
+                /* The existing literal wire permits 16 KiB; escape each byte independently for DuckDB. */
+                if(size>4096)cspark_pg_unsupported("BYTEA literal/parameter exceeds 4096-byte plan limit");
+                encoded=palloc(size*4+1);
+                for(i=0;i<size;++i){encoded[4*i]='\\';encoded[4*i+1]='x';encoded[4*i+2]=hex[bytes[i]>>4];encoded[4*i+3]=hex[bytes[i]&15];}
+                encoded[size*4]='\0';out->kind=CSPARK_PG_TEXT;out->value=encoded;
+            }
             else if(c->consttype==TEXTOID || c->consttype==UUIDOID)out->kind=CSPARK_PG_TEXT;
             else cspark_pg_unsupported("unsupported literal semantics");}
     }else if(IsA(node,ScalarArrayOpExpr)){

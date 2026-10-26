@@ -16,7 +16,7 @@ cspark_label_tests(core
   native_plan task_protocol local_plan)
 cspark_label_tests(integration
   internal_tables pg_internal worker_resources hdfs_transport metadata_loop console_resident file_tables
-  pg_resident_catalog pg_resident pg_resident_uuid cluster_service pg_bound_plan pg_relational
+  pg_resident_catalog pg_resident pg_resident_uuid pg_resident_blob cluster_service pg_bound_plan pg_relational
   pg_aggregation catalog_frontend s3_write iceberg_encoding typed_recovery
   pg_custom_scan pg_private_session frontend scheduler_retry bound_aggregation_network bound_plan_network
   aggregation network_lifecycle network_dag_recovery)
@@ -39,7 +39,7 @@ cspark_label_tests(worker
   network_resume_repeated network_resume_budget network_resume_table hudi_distributed)
 cspark_label_tests(frontend
   pg_internal pg_gateway pg_adapter pg_custom_scan pg_private_session frontend pg_bound_plan pg_relational
-  pg_aggregation pg_resident pg_resident_uuid pg_resident_catalog catalog_frontend metadata_loop
+  pg_aggregation pg_resident pg_resident_uuid pg_resident_blob pg_resident_catalog catalog_frontend metadata_loop
   console_resident bound_plan bound_aggregation_network bound_plan_network)
 cspark_label_tests(table
   internal_transaction internal_tables pg_internal external_catalog catalog_gc catalog_service catalog insert_context file_tables hudi_cow

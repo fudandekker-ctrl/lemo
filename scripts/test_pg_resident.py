@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -139,8 +139,15 @@ def main():
             uuid_file=root/'uuid_values.parquet'
             db.execute("CREATE TABLE uuid_values AS SELECT id::INTEGER AS id,v::UUID AS value FROM (VALUES (0,'00000000-0000-0000-0000-000000000000'),(1,'7fffffff-ffff-ffff-ffff-ffffffffffff'),(2,'80000000-0000-0000-0000-000000000000'),(3,'ffffffff-ffff-ffff-ffff-ffffffffffff'),(4,NULL),(5,'80000000-0000-0000-0000-000000000000'),(6,'00000000-0000-0000-0000-000000000001')) t(id,v)")
             db.execute('COPY uuid_values TO '+literal(uuid_file)+' (FORMAT PARQUET)')
+        if args.case=='blob':
+            blob_file=root/'blob_values.parquet'
+            db.execute('CREATE TABLE blob_values(id INTEGER,value BLOB)')
+            blob_values=[b'',b'\x00',bytes([0,1,92,128,255]),b'\x80',b'\xff',None,b'',b'abc',b'abc\x00',bytes(range(256))]
+            db.executemany('INSERT INTO blob_values VALUES (?,?)',list(enumerate(blob_values)))
+            db.execute('COPY blob_values TO '+literal(blob_file)+' (FORMAT PARQUET)')
         master_args=[binary,'coordinator-serve','127.0.0.1:0',root/'master','--table','orders='+str(file),'--table','items='+str(typed),'--table','money='+str(money),'--table','money_overflow='+str(money_overflow),'--frontend-role',getpass.getuser(),'--frontend-role','cspark_reader','--consumer-lease-ms','2500']
         master_args.extend(['--table','floating='+str(floating_file),'--table','small_numbers='+str(small_file),'--table','real_numbers='+str(real_file),'--table','date_values='+str(dates_file),'--table','date_infinite='+str(date_inf_file)])
+        if args.case=='blob':master_args.extend(['--table','blob_values='+str(blob_file)])
         if args.case=='uuid':master_args.extend(['--table','uuid_values='+str(uuid_file)])
         for name in extra_tables:
             path=root/(name+'.parquet');db.execute('COPY '+name+' TO '+literal(path)+' (FORMAT PARQUET)')
@@ -163,6 +170,7 @@ def main():
         for name in extra_tables+['money_overflow','floating','small_numbers','real_numbers','date_values','date_infinite']:
             run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation',name,'--source',name])
         if args.case=='uuid':run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','uuid_values','--source','uuid_values'])
+        if args.case=='blob':run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','blob_values','--source','blob_values'])
         def failed(sql,state):
             rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']==state,(sql,errors,rows)
         # Original precision/scale survives source binding, native execution and
@@ -201,6 +209,75 @@ def main():
         (root/'q19.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q19)+')')[0][0])
         (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+        if args.case=='blob':
+            query('SET bytea_output=hex')
+            queries=[
+                'SELECT id,value FROM business.blob_values ORDER BY value NULLS FIRST,id',
+                'SELECT id,value FROM business.blob_values ORDER BY value NULLS LAST,id',
+                'SELECT id,value FROM business.blob_values ORDER BY value DESC NULLS FIRST,id DESC',
+                'SELECT id,value FROM business.blob_values ORDER BY value DESC NULLS LAST,id DESC',
+                'SELECT value FROM business.blob_values WHERE id=5 ORDER BY value',
+                "SELECT id FROM business.blob_values WHERE value='\\x00015c80ff'::bytea ORDER BY id",
+                'SELECT value,COUNT(*) AS n FROM business.blob_values GROUP BY value ORDER BY value NULLS FIRST',
+                'SELECT COUNT(value),COUNT(DISTINCT value) FROM business.blob_values',
+                'SELECT DISTINCT value FROM business.blob_values ORDER BY value NULLS LAST',
+                'SELECT a.id,b.id FROM business.blob_values a JOIN business.blob_values b ON a.value=b.value ORDER BY a.id,b.id',
+                'SELECT a.id,b.id FROM business.blob_values a JOIN business.blob_values b ON a.value IS NOT DISTINCT FROM b.value ORDER BY a.id,b.id',
+                'SELECT a.id,b.id FROM business.blob_values a LEFT JOIN business.blob_values b ON a.value=b.value ORDER BY a.id,b.id NULLS FIRST',
+                "SELECT id,COALESCE(value,'\\x'::bytea) AS c,CASE WHEN id<3 THEN value ELSE NULL::bytea END AS v FROM business.blob_values ORDER BY id",
+                'SELECT value FROM business.blob_values UNION SELECT value FROM business.blob_values ORDER BY value NULLS FIRST',
+                'SELECT value FROM business.blob_values INTERSECT SELECT value FROM business.blob_values ORDER BY value NULLS FIRST',
+                'SELECT id,value,ROW_NUMBER() OVER (ORDER BY value NULLS FIRST,id) AS n FROM business.blob_values ORDER BY id',
+                'SELECT value FROM business.blob_values WHERE id<0',
+                'SELECT value,COUNT(*) FROM business.blob_values GROUP BY ROLLUP(value) ORDER BY value NULLS FIRST,COUNT(*)',
+            ]
+            evidence=[]
+            for sql in queries:
+                oracle=sql.replace('business.blob_values','blob_values').replace("'\\x00015c80ff'::bytea","from_hex('00015c80ff')").replace("'\\x'::bytea","from_hex('')")
+                expected=[[None if v is None else '\\x'+v.hex() if isinstance(v,bytes) else str(v) for v in row] for row in db.execute(oracle).fetchall()]
+                actual=query(sql);assert actual==expected,(sql,actual,expected)
+                record={'sql':sql,'rows':len(actual)}
+                if sql in (queries[0],queries[6],queries[9]):
+                    saved=root/('blob-plan-'+str(len(evidence))+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                    physical=run([binary,'explain','--bound-plan',saved,'--partitions','3','--join-strategy','shuffle','--table','blob_values='+str(blob_file)])
+                    plan_file=saved.with_suffix('.txt');plan_file.write_text(physical);record['physical_plan']=str(plan_file)
+                    if sql==queries[0]:assert 'Range Shuffle' in physical,physical
+                    if sql==queries[9]:assert len([line for line in physical.splitlines() if line.startswith('exchange ') and ' kind 0 buckets 3 key_field 2' in line])==2,physical
+                evidence.append(record)
+            query('SET bytea_output=escape')
+            statement=b'blob_echo'
+            sql=b'SELECT $1::bytea AS value FROM business.blob_values WHERE id=0'
+            client.socket.sendall(packet(b'P',statement+b'\0'+sql+b'\0'+struct.pack('!HI',1,17))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
+            _,errors,desc,_=client.read_until(b'Z');assert not errors and desc is not None,errors
+            at=desc.index(b'\0',2)+1;assert struct.unpack_from('!I',desc,at+6)[0]==17,desc
+            values=[None,b'',b'\x00',bytes([0,1,92,128,255]),bytes(range(256)),bytes(range(256))*16]
+            def echo(value,index,binary_input):
+                raw=value if binary_input or value is None else ('\\x'+value.hex()).encode()
+                portal=('blob_'+str(index)+'_'+str(int(binary_input))).encode()
+                bind=portal+b'\0'+statement+b'\0'+struct.pack('!HHH',1,int(binary_input),1)+struct.pack('!i',-1 if raw is None else len(raw))+(raw or b'')+struct.pack('!HH',1,1)
+                client.socket.sendall(packet(b'B',bind)+packet(b'D',b'P'+portal+b'\0')+packet(b'E',portal+b'\0'+struct.pack('!I',0))+packet(b'S'))
+                observed=[];errors=[];description=None
+                while True:
+                    kind=client.receive(1);data=client.receive(struct.unpack('!I',client.receive(4))[0]-4)
+                    if kind==b'E':errors.append(data)
+                    if kind==b'T':description=data
+                    if kind==b'D':
+                        assert struct.unpack_from('!H',data)[0]==1;length=struct.unpack_from('!i',data,2)[0]
+                        observed.append(None if length<0 else data[6:6+length])
+                    if kind==b'Z':break
+                return observed,errors,description
+            for index,value in enumerate(values):
+                for binary_input in (False,True):
+                    observed,errors,desc=echo(value,index,binary_input);assert not errors and observed==[value],(value,observed,errors)
+                    at=desc.index(b'\0',2)+1;assert struct.unpack_from('!I',desc,at+6)[0]==17 and struct.unpack_from('!H',desc,at+16)[0]==1,desc
+            observed,errors,_=echo(b'x'*4097,99,True);assert not observed and errors and b'4096' in errors[0],(observed,errors)
+            query('SET bytea_output=hex');assert query('SELECT COUNT(*) FROM business.blob_values WHERE value IS NULL')==[['1']]
+            failed('SELECT SUM(value) FROM business.blob_values','42883')
+            query('ALTER FOREIGN TABLE business.blob_values ALTER COLUMN value TYPE TEXT');failed('SELECT value FROM business.blob_values','0A000')
+            query('ALTER FOREIGN TABLE business.blob_values ALTER COLUMN value TYPE BYTEA');assert len(query('SELECT value FROM business.blob_values'))==len(blob_values)
+            (root/'blob-acceptance.json').write_text(json.dumps({'queries':evidence,'parameters':[None if v is None else v.hex() for v in values],'input_formats':['text','binary'],'output_format':'binary','bytea_output_escape':True,'oid':17,'constant_parameter_limit':4096,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
+            print('PASS BLOB/bytea empty vs NULL, arbitrary bytes, Hash/Range, text/binary parameters/results and bounds',flush=True)
+            return
         if args.case=='uuid':
             queries=[
                 'SELECT id,value FROM business.uuid_values ORDER BY value NULLS FIRST,id',

@@ -22,6 +22,10 @@ int main() {
             {{1,"value",{TypeKind::Uuid},true}}};
         check(store.commit(uuid).schema==uuid.schema && CatalogStore(path).load("uuid_values").schema==uuid.schema,
             "UUID Catalog persistence lost type");
+        CatalogCommit blob{"blob-create", "blob-table", "blob_values", 0, "s3://warehouse/blob/1.json",
+            {{1,"value",{TypeKind::Blob},true}}};
+        check(store.commit(blob).schema==blob.schema && CatalogStore(path).load("blob_values").schema==blob.schema,
+            "BLOB Catalog persistence lost type");
         CatalogCommit first{"create-1", "table-stable-id", "orders'quoted", 0, "s3://warehouse/table/metadata/1.json",
             {{31, "key", {}, false}, {44, "price", {TypeKind::Decimal, 18, 2}, true}}};
         CatalogCommit hdfs{"hdfs-create", "hdfs-table", "hdfs_orders", 0,

@@ -59,6 +59,7 @@ struct ParquetOutputWriter::Impl {
             case TypeKind::Varchar: types.push_back(d::LogicalType::VARCHAR); break;
             case TypeKind::Date: types.push_back(d::LogicalType::DATE); break;
             case TypeKind::Uuid: types.push_back(d::LogicalType::UUID); break;
+            case TypeKind::Blob: types.push_back(d::LogicalType::BLOB); break;
             case TypeKind::Decimal: types.push_back(d::LogicalType::DECIMAL(field.type.precision, field.type.scale)); break;
             }
         }

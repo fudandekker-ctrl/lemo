@@ -50,13 +50,13 @@ std::optional<ResultRow> ParquetResultStream::next() {
             impl_->end=true;return {};
         }
         // Inspect string lengths without constructing unbounded std::strings.
-        for(size_t column=0;column<impl_->schema.size();++column) if(impl_->schema[column].type.kind==TypeKind::Varchar) {
+        for(size_t column=0;column<impl_->schema.size();++column) if(impl_->schema[column].type.kind==TypeKind::Varchar || impl_->schema[column].type.kind==TypeKind::Blob) {
             duckdb::UnifiedVectorFormat format;
             impl_->chunk->data[column].ToUnifiedFormat(impl_->chunk->size(),format);
             const auto strings=duckdb::UnifiedVectorFormat::GetData<duckdb::string_t>(format);
             for(duckdb::idx_t row=0;row<impl_->chunk->size();++row) {
                 auto index=format.sel->get_index(row);
-                if(format.validity.RowIsValid(index) && strings[index].GetSize()>512*1024)
+                if(format.validity.RowIsValid(index) && strings[index].GetSize()>(impl_->schema[column].type.kind==TypeKind::Blob?(512*1024-2)/2:512*1024))
                     throw std::runtime_error("result cell exceeds transfer limit");
             }
         }
@@ -66,7 +66,13 @@ std::optional<ResultRow> ParquetResultStream::next() {
     for(size_t column=0;column<impl_->schema.size();++column) {
         auto value=impl_->chunk->GetValue(column,impl_->position);
         if(value.IsNull())row.push_back({});else {
-            auto text=value.ToString();row_bytes+=text.size();
+            std::string text;
+            if(impl_->schema[column].type.kind==TypeKind::Blob){
+                const auto &bytes=duckdb::StringValue::Get(value);static const char hex[]="0123456789abcdef";
+                text="\\x";text.reserve(2+bytes.size()*2);
+                for(unsigned char byte:bytes){text+=hex[byte>>4];text+=hex[byte&15];}
+            }else text=value.ToString();
+            row_bytes+=text.size();
             if(row_bytes>512*1024)throw std::runtime_error("result row exceeds transfer limit");
             row.push_back(std::move(text));
         }

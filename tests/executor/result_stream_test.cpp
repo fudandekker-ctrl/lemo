@@ -46,6 +46,14 @@ int main() {
         check((*uuid_reader.next())[0]=="ffffffff-ffff-ffff-ffff-ffffffffffff");
         check(!(*uuid_reader.next())[0] && !uuid_reader.next());
         rejects([&]{ParquetResultStream wrong_uuid(instance,uuid_file.string(),{{1,"value",{TypeKind::Varchar},true}});});
+        const auto blob_file=root/"blob.parquet";
+        db.query("COPY (SELECT from_hex(v) AS value FROM (VALUES (''),('00015c80ff'),(NULL)) t(v)) TO "+sql_string(blob_file.string())+" (FORMAT PARQUET)");
+        ParquetResultStream blob_reader(instance,blob_file.string(),{{1,"value",{TypeKind::Blob},true}});
+        check((*blob_reader.next())[0]=="\\x");check((*blob_reader.next())[0]=="\\x00015c80ff");
+        check(!(*blob_reader.next())[0] && !blob_reader.next());
+        const auto large_blob=root/"large-blob.parquet";
+        db.query("COPY (SELECT encode(repeat('x',262144)) AS value) TO "+sql_string(large_blob.string())+" (FORMAT PARQUET)");
+        ParquetResultStream blob_bound(instance,large_blob.string(),{{1,"value",{TypeKind::Blob},true}});rejects([&]{blob_bound.next();});
         const auto big=root/"big.parquet";db.query("COPY (SELECT repeat('x',600000)::VARCHAR AS label) TO "+sql_string(big.string())+" (FORMAT PARQUET)");
         ParquetResultStream huge(instance,big.string(),{{1,"label",{TypeKind::Varchar},true}});rejects([&]{huge.next();});
         std::cout<<"PASS one-chunk result stream, exact scalar types, NULL/Unicode/decimal, schema rejection, cancellation isolation and oversized cell bound\n";

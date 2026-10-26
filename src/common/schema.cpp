@@ -19,6 +19,7 @@ std::string type_sql(const DataType &type) {
     case TypeKind::BigInt: return "BIGINT";
     case TypeKind::Date: return "DATE";
     case TypeKind::Uuid: return "UUID";
+    case TypeKind::Blob: return "BLOB";
     case TypeKind::Integer: return "INTEGER";
     case TypeKind::SmallInt: return "SMALLINT";
     case TypeKind::Double: return "DOUBLE";

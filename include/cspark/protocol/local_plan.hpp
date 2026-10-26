@@ -79,6 +79,7 @@ struct LocalOutputPort {
     bool required = true;
 };
 struct LocalPlan {
+    // v41 adds BLOB schemas/expressions and checked text-to-BLOB CAST.
     // v40 adds UUID schemas/expressions and checked text-to-UUID CAST.
     uint32_t version = 1;
     std::vector<LocalInputPort> inputs;

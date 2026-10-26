@@ -70,6 +70,7 @@ private:
         for(const auto &field:datasets_.at(dataset)->schema)if(field.type.kind==TypeKind::SmallInt)fragment.plan.version=std::max<uint32_t>(fragment.plan.version,21);
         for(const auto &field:datasets_.at(dataset)->schema)if(field.type.kind==TypeKind::Float)fragment.plan.version=std::max<uint32_t>(fragment.plan.version,22);
         for(const auto &field:datasets_.at(dataset)->schema)if(field.type.kind==TypeKind::Uuid)fragment.plan.version=std::max<uint32_t>(fragment.plan.version,40);
+        for(const auto &field:datasets_.at(dataset)->schema)if(field.type.kind==TypeKind::Blob)fragment.plan.version=std::max<uint32_t>(fragment.plan.version,41);
         fragment.plan.inputs.push_back({port,datasets_.at(dataset)->schema});
         PlanInputPort read{port,{},kind,exchange};
         if(kind!=PartitionReadKind::Source) {

@@ -1,5 +1,7 @@
 # 实现与验证索引
 
+[BLOB/bytea类型接入](blob-type.md)：任意字节、空与NULL、原生键操作、参数/结果及持久计划；本次仅影响范围7/7，不是全仓验收。
+
 [UUID类型纵向接入](uuid-type.md)：公共类型、PG参数/结果、Parquet、分布式键及持久计划；实际验证与限制以记录为准。
 
 [DuckDB 1.4.3类型、计算与扩展源码梳理](duckdb-type-compute-source-review.md)：固定归档校验、类型/binder/逻辑与物理算子及扩展边界、cspark实际接入对照；仅源码与文档证据，未修改实现或运行引擎。
