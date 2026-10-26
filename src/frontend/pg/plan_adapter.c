@@ -1258,14 +1258,59 @@ static Node *append_semantic_join(Query *query,Node *left,Node *right,JoinType t
     rte->rtekind=RTE_JOIN;rte->jointype=type;rte->inFromCl=true;rte->eref=makeAlias("__semantic_join",NIL);
     query->rtable=lappend(query->rtable,rte);join->jointype=type;join->larg=left;join->rarg=right;join->quals=quals;join->rtindex=list_length(query->rtable);return (Node *)join;
 }
+/* Read-only lexical frames prove field lineage before owned typing. They
+ * generate no plan and follow the same ctelevelsup/name ownership as PG. */
+typedef struct CorrelationScope {Query *query;const struct CorrelationScope *parent;unsigned depth;} CorrelationScope;
+static bool correlation_cte(const CorrelationScope *scope,RangeTblEntry *r,CorrelationScope *body) {
+    ListCell *cell;if(r->self_reference)return false;
+    for(Index level=0;level<r->ctelevelsup;++level){scope=scope->parent;if(!scope)return false;}
+    foreach(cell,scope->query->cteList){CommonTableExpr *cte=lfirst(cell);
+        if(!strcmp(cte->ctename,r->ctename) && !cte->cterecursive && IsA(cte->ctequery,Query)){
+            *body=(CorrelationScope){(Query *)cte->ctequery,scope,scope->depth+1};return body->depth<64;
+        }
+    }
+    return false;
+}
+static bool stable_correlation_field(const CorrelationScope *scope,Var *key,unsigned depth) {
+    if(depth>=64 || key->varlevelsup || key->varno<=0 || key->varno>list_length(scope->query->rtable) || key->varattno<=0)return false;
+    RangeTblEntry *r=rt_fetch(key->varno,scope->query->rtable);CorrelationScope body;
+    if(r->rtekind==RTE_RELATION)return true;
+    if(r->rtekind==RTE_SUBQUERY && !r->lateral && !r->security_barrier)body=(CorrelationScope){r->subquery,scope,scope->depth+1};
+    else if(r->rtekind==RTE_CTE){if(!correlation_cte(scope,r,&body))return false;}
+    else return false;
+    if(body.depth>=64 || body.query->setOperations || body.query->limitCount || body.query->limitOffset || body.query->hasTargetSRFs)return false;
+    TargetEntry *target=get_tle_by_resno(body.query->targetList,key->varattno);
+    if(!target || target->resjunk || !IsA(target->expr,Var) || exprType((Node *)target->expr)!=key->vartype ||
+       exprTypmod((Node *)target->expr)!=key->vartypmod || exprCollation((Node *)target->expr)!=key->varcollid)return false;
+    return stable_correlation_field(&body,(Var *)target->expr,depth+1);
+}
+typedef struct CorrelationSafetyMemo {List *safe,*active;unsigned entries;} CorrelationSafetyMemo;
+typedef struct CorrelationSafety {const CorrelationScope *scope;CorrelationSafetyMemo *memo;} CorrelationSafety;
 /* A new grouped decorrelation must not pre-evaluate failing expressions in
  * unrelated key groups. Admit a pure RHS; existing global-aggregate behavior
  * remains separate. All ordinary owned-plan checks still run afterwards. */
-static bool unsafe_grouped_rhs(Node *node,void *unused) {
-    ListCell *cell;if(!node)return false;(void)unused;check_stack_depth();
+static bool unsafe_grouped_expression(Node *node,void *opaque) {
+    CorrelationSafety *safety=opaque;ListCell *cell;if(!node)return false;check_stack_depth();
+    if(++safety->memo->entries>100000)return true;
     if(IsA(node,Query)){Query *query=(Query *)node;
-        foreach(cell,query->rtable){RangeTblEntry *r=lfirst(cell);if(r->rtekind!=RTE_RELATION && r->rtekind!=RTE_JOIN)return true;}
-        return query_tree_walker(query,unsafe_grouped_rhs,NULL,0);
+        if(list_member_ptr(safety->memo->safe,query))return false;
+        if(list_member_ptr(safety->memo->active,query))return true;
+        CorrelationScope frame={query,safety->scope->query==query?safety->scope->parent:safety->scope,0};frame.depth=frame.parent?frame.parent->depth+1:0;
+        if(frame.depth>=64 || query->commandType!=CMD_SELECT || query->hasRecursive || query->hasModifyingCTE || query->rowMarks || query->setOperations || query->limitCount || query->limitOffset)return true;
+        CorrelationSafety local={&frame,safety->memo};safety->memo->active=lappend(safety->memo->active,query);bool unsafe=false;
+        foreach(cell,query->rtable){RangeTblEntry *r=lfirst(cell);
+            if(r->rtekind==RTE_RELATION || r->rtekind==RTE_JOIN)continue;
+            if(r->rtekind==RTE_SUBQUERY && !r->lateral && !r->security_barrier)continue;
+            if(r->rtekind==RTE_CTE){CorrelationScope body;
+                if(correlation_cte(&frame,r,&body)){CorrelationSafety cte={&body,safety->memo};if(!unsafe_grouped_expression((Node *)body.query,&cte))continue;}
+            }
+            unsafe=true;break;
+        }
+        if(!unsafe)unsafe=query_tree_walker(query,unsafe_grouped_expression,&local,0);
+        safety->memo->active=list_delete_ptr(safety->memo->active,query);if(!unsafe)safety->memo->safe=lappend(safety->memo->safe,query);return unsafe;
+    }
+    if(IsA(node,CommonTableExpr)){CommonTableExpr *cte=(CommonTableExpr *)node;
+        return cte->cterecursive || !IsA(cte->ctequery,Query) || unsafe_grouped_expression(cte->ctequery,safety);
     }
     if(IsA(node,Var) || IsA(node,Const) || IsA(node,CaseTestExpr) || IsA(node,SortGroupClause))return false;
     if(IsA(node,Param))return ((Param *)node)->paramkind!=PARAM_EXTERN;
@@ -1285,12 +1330,15 @@ static bool unsafe_grouped_rhs(Node *node,void *unused) {
     }else if(!IsA(node,List) && !IsA(node,TargetEntry) && !IsA(node,BoolExpr) && !IsA(node,BooleanTest) &&
              !IsA(node,NullTest) && !IsA(node,CoalesceExpr) && !IsA(node,CaseExpr) && !IsA(node,CaseWhen) &&
              !IsA(node,MinMaxExpr) && !IsA(node,FromExpr) && !IsA(node,JoinExpr) && !IsA(node,RangeTblRef))return true;
-    return expression_tree_walker(node,unsafe_grouped_rhs,NULL);
+    return expression_tree_walker(node,unsafe_grouped_expression,safety);
 }
-static bool grouped_correlation_keys(Query *query,List *locals) {
+static bool unsafe_grouped_rhs(Node *node,const CorrelationScope *scope) {
+    CorrelationSafetyMemo memo={NIL,NIL,0};CorrelationSafety safety={scope,&memo};return unsafe_grouped_expression(node,&safety);
+}
+static bool grouped_correlation_keys(Query *query,List *locals,const CorrelationScope *scope) {
     ListCell *cell,*target,*local;
     foreach(cell,locals){Var *key=lfirst(cell);
-        if(key->varno<=0 || key->varno>list_length(query->rtable) || rt_fetch(key->varno,query->rtable)->rtekind!=RTE_RELATION)return false;
+        if(!stable_correlation_field(scope,key,0))return false;
     }
     foreach(cell,query->groupClause){SortGroupClause *group=lfirst(cell);bool matched=false;
         foreach(target,query->targetList){TargetEntry *entry=lfirst(target);
@@ -1301,7 +1349,7 @@ static bool grouped_correlation_keys(Query *query,List *locals) {
         }
         if(!matched)return false;
     }
-    return !unsafe_grouped_rhs((Node *)query,NULL);
+    return !unsafe_grouped_rhs((Node *)query,scope);
 }
 static Node *correlated_condition(Node *test,Node *yes,Node *no) {
     CaseExpr *result=makeNode(CaseExpr);CaseWhen *when=makeNode(CaseWhen);
@@ -1311,11 +1359,11 @@ static Node *correlated_condition(Node *test,Node *yes,Node *no) {
 static Node *having_is_true(Node *value) {
     BooleanTest *test=makeNode(BooleanTest);test->arg=(Expr *)value;test->booltesttype=IS_TRUE;test->location=-1;return (Node *)test;
 }
-typedef struct DecorrelateContext {Query *outer;bool after_group;} DecorrelateContext;
-static bool fixed_outer_group_keys(Query *outer,List *keys,List **refs) {
+typedef struct DecorrelateContext {Query *outer;bool after_group;const CorrelationScope *scope;} DecorrelateContext;
+static bool fixed_outer_group_keys(Query *outer,List *keys,List **refs,const CorrelationScope *scope) {
     ListCell *cell,*group,*target;
     foreach(cell,keys){Var *key=lfirst(cell);Index matched=0;
-        if(key->varno<=0 || key->varno>list_length(outer->rtable) || rt_fetch(key->varno,outer->rtable)->rtekind!=RTE_RELATION)return false;
+        if(!stable_correlation_field(scope,key,0))return false;
         foreach(group,outer->groupClause)foreach(target,outer->targetList){TargetEntry *entry=lfirst(target);
             if(entry->ressortgroupref==((SortGroupClause *)lfirst(group))->tleSortGroupRef && equal(strip_implicit_coercions((Node *)entry->expr),key)){matched=entry->ressortgroupref;break;}
         }
@@ -1349,9 +1397,9 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     if(!IsA(node,SubLink))return expression_tree_mutator(node,decorrelate_scalar,opaque);
     link=(SubLink *)node;if(!IsA(link->subselect,Query))return node;sub=(Query *)link->subselect;exists=link->subLinkType==EXISTS_SUBLINK;grouped=sub->groupClause!=NIL;global_aggregate=!grouped && (sub->hasAggs || sub->havingQual);global_exists=exists && global_aggregate;
     if((!exists && link->subLinkType!=EXPR_SUBLINK) || !contain_vars_of_level((Node *)sub,1))return node;
-    if(!outer->jointree->fromlist || sub->setOperations || sub->groupingSets || sub->windowClause || sub->limitCount || sub->limitOffset || sub->distinctClause || sub->cteList || sub->hasSubLinks || sub->hasTargetSRFs || contain_volatile_functions((Node *)sub))return node;
+    if(!outer->jointree->fromlist || sub->setOperations || sub->groupingSets || sub->windowClause || sub->limitCount || sub->limitOffset || sub->distinctClause || sub->hasSubLinks || sub->hasTargetSRFs || contain_volatile_functions((Node *)sub))return node;
     if(!exists && !sub->hasAggs && !grouped && !sub->havingQual)return node;
-    sub=copyObject(sub);clauses=make_ands_implicit(canonicalize_qual((Expr *)sub->jointree->quals,false));
+    sub=copyObject(sub);CorrelationScope right={sub,conversion->scope,conversion->scope->depth+1};clauses=make_ands_implicit(canonicalize_qual((Expr *)sub->jointree->quals,false));
     foreach(cell,clauses){Node *clause=lfirst(cell);
         if(contain_vars_of_level(clause,1)){
             OpExpr *op;Var *a,*b;
@@ -1365,13 +1413,14 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     }
     if(!locals)return node;sub->jointree->quals=(Node *)make_ands_explicit(remaining);
     if(contain_vars_of_level((Node *)sub,1))return node;
-    if(grouped && !grouped_correlation_keys(sub,locals))return node;
+    if(grouped && !grouped_correlation_keys(sub,locals,&right))return node;
+    if(sub->cteList && unsafe_grouped_rhs((Node *)sub,&right))return node;
     if(!grouped && (sub->havingQual || global_exists)){
-        if(unsafe_grouped_rhs((Node *)sub,NULL))return node;
+        if(unsafe_grouped_rhs((Node *)sub,&right))return node;
         having=sub->havingQual;empty_having=having?empty_aggregate_value(copyObject(having),NULL):(Node *)makeBoolConst(true,false);
         sub->havingQual=NULL;
     }
-    if(conversion->after_group && (!fixed_outer_group_keys(outer,outers,&group_refs) || unsafe_grouped_rhs((Node *)sub,NULL)))return node;
+    if(conversion->after_group && (!fixed_outer_group_keys(outer,outers,&group_refs,conversion->scope) || unsafe_grouped_rhs((Node *)sub,&right)))return node;
     if(!exists){foreach(cell,sub->targetList){TargetEntry *entry=lfirst(cell);if(!entry->resjunk){if(value)return node;value=entry;}}
         if(!value)return node;sub->targetList=list_make1(value);value->resno=1;value->resjunk=false;value->resname=pstrdup("__scalar_value");
     }else sub->targetList=NIL;
@@ -1419,8 +1468,8 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
         return conversion->after_group?group_constant_result(outer,(Node *)result,(Node *)copyObject(when->result),outers,group_refs,group_function):(Node *)result;
     }
 }
-static void decorrelate_query(Query *query) {
-    ListCell *cell;DecorrelateContext context={query,query->groupClause!=NIL || query->groupingSets!=NIL};
+static void decorrelate_query(Query *query,const CorrelationScope *scope) {
+    ListCell *cell;DecorrelateContext context={query,query->groupClause!=NIL || query->groupingSets!=NIL,scope};
     foreach(cell,query->targetList){TargetEntry *target=lfirst(cell);target->expr=(Expr *)decorrelate_scalar((Node *)target->expr,&context);}
     context.after_group=true;query->havingQual=decorrelate_scalar(query->havingQual,&context);
     context.after_group=false;query->jointree->quals=decorrelate_scalar(query->jointree->quals,&context);
@@ -1463,8 +1512,9 @@ typedef struct ConvertSublinks {ParseState *pstate;QueryScope *scope;List *expli
 static bool prepare_query(Node *node,void *opaque) {
     if(!node)return false;check_stack_depth();
     if(IsA(node,Query)){Query *query=(Query *)node;
-        inline_safe_ctes(query);decorrelate_query(query);
-        query_tree_walker(query,prepare_query,opaque,0);return false;
+        CorrelationScope frame={query,opaque,opaque?((CorrelationScope *)opaque)->depth+1:0};
+        inline_safe_ctes(query);decorrelate_query(query,&frame);
+        query_tree_walker(query,prepare_query,&frame,0);return false;
     }
     return expression_tree_walker(node,prepare_query,opaque);
 }

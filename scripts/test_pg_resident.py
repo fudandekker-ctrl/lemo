@@ -3588,6 +3588,23 @@ def main():
             two_expected=[(active,label,n if active is not None and label is not None else None,n,0) for (active,label),n in full_groups.items()]+[(key,None,None,len(active_groups[key]),1) for key in active_keys]+[(None,None,None,len(source_rows),3)]
             two_expected.sort(key=lambda row:(row[4],row[0] is None,row[0] or False,row[1] is None,row[1] or ''))
             oracle_overrides[post_two]=(two_expected,['BOOLEAN','VARCHAR','BIGINT','BIGINT','INTEGER'])
+            # Bare field lineage through lexical CTE owners and derived aliases.
+            for source in [
+                '(SELECT id,active,label FROM business.items)',
+                '(SELECT k AS id,active,label FROM (SELECT id AS k,active,label FROM business.items) inner_source)',
+            ]:
+                correlated_queries.append('SELECT a.id,(SELECT COUNT(*) FROM '+source+' b WHERE b.id=a.id GROUP BY b.id HAVING COUNT(*)>0) AS n FROM business.items a ORDER BY a.id')
+            for materialization in ['', 'NOT MATERIALIZED ', 'MATERIALIZED ']:
+                prefix='WITH base AS '+materialization+'(SELECT id,active,label FROM business.items) '
+                sql=prefix+post_sql.replace('business.items','base')
+                oracle_overrides[sql]=(post_expected,['BOOLEAN','BIGINT','BIGINT','BOOLEAN','BIGINT','INTEGER'])
+                sql=prefix+global_post.replace('business.items','base')
+                oracle_overrides[sql]=oracle_overrides[global_post]
+            correlated_queries.extend([
+                'SELECT a.id,(WITH base AS MATERIALIZED (SELECT id,label FROM business.items) SELECT COUNT(*) FROM base b WHERE b.id=a.id GROUP BY b.id) AS n FROM business.items a ORDER BY a.id',
+                'WITH base AS MATERIALIZED (SELECT id FROM business.items WHERE id<3) SELECT a.id,(WITH base AS MATERIALIZED (SELECT id FROM business.items WHERE id>0) SELECT COUNT(*) FROM base b WHERE b.id=a.id GROUP BY b.id) AS n FROM base a ORDER BY a.id',
+                'SELECT a.active,(SELECT COUNT(*) FROM (SELECT active FROM business.items) b WHERE b.active=a.active GROUP BY b.active) AS n FROM (SELECT active FROM business.items) a GROUP BY a.active ORDER BY a.active NULLS LAST',
+            ])
             correlated_queries.extend(oracle_overrides)
             evidence=[]
             for sql in correlated_queries:
@@ -3616,6 +3633,8 @@ def main():
                 'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active GROUP BY b.active,b.label) FROM business.items a',
                 'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id GROUP BY ROLLUP(b.id)) FROM business.items a',
                 'SELECT a.id,(SELECT SUM(b.id) FROM business.items b WHERE b.id=a.id GROUP BY b.id) FROM business.items a',
+                'SELECT a.id,(SELECT COUNT(*) FROM (SELECT id FROM business.items LIMIT 3) b WHERE b.id=a.id GROUP BY b.id) FROM business.items a',
+                'SELECT a.id,(WITH base AS MATERIALIZED (SELECT id,MOD(id,0) AS bad FROM business.items) SELECT COUNT(*) FROM base b WHERE b.id=a.id GROUP BY b.id) FROM business.items a',
                 'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND MOD(b.id,0)=1 GROUP BY b.id) FROM business.items a',
             ]:
                 rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors);pending.append({'sql':sql,'reason':errors[0]['M']})
@@ -3633,13 +3652,14 @@ def main():
                 assert expected==[(Decimal('90.00'),)] and [[Decimal(v) for v in row] for row in actual]==[list(row) for row in expected],(number,actual,expected)
             print('PASS correlated scalar/EXISTS: NULL, empty count/defaults, composite keys, OR/NOT, duplicate outer rows',root)
             if args.case!='sql-continuation':
-                shared_sql='WITH x AS MATERIALIZED (SELECT CAST(o.v AS INTEGER) AS id,(SELECT COUNT(*) FROM business.items b WHERE b.id=o.v HAVING COUNT(*)=0) AS n FROM (VALUES (0),(2),(30),(NULL)) o(v)) SELECT a.id,a.n,b.n FROM x a JOIN x b ON a.id IS NOT DISTINCT FROM b.id ORDER BY 1 NULLS LAST'
-                assert query(shared_sql)==[['0',None,None],['2',None,None],['30','0','0'],[None,'0','0']]
+                shared_sql='WITH base AS MATERIALIZED (SELECT id,label,active FROM business.items), x AS MATERIALIZED ('+global_post.replace('business.items','base')+') SELECT a.active,a.n,a.e,a.group_mask,b.n FROM x a JOIN x b ON a.active IS NOT DISTINCT FROM b.active AND a.group_mask=b.group_mask ORDER BY a.group_mask,a.active NULLS LAST'
+                shared_expected=[(key,n,e,mask,n) for key,n,e,mask in oracle_overrides[global_post][0]]
+                assert query(shared_sql)==[[None if value is None else ('t' if value else 'f') if isinstance(value,bool) else str(value) for value in row] for row in shared_expected]
                 shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0];assert 'CSPARK_BOUND_PLAN 5' in shared,shared
                 shared_bound=root/'grouped-correlation.bound';shared_bound.write_text(shared)
                 run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
                 from test_bound_recovery import check_bound_recovery
-                recovery=check_bound_recovery(binary,root,shared_bound,typed,db,[(0,None,None),(2,None,None),(30,0,0),(None,0,0)],prefix='grouped-correlation-pg-recovery',kind='bound')
+                recovery=check_bound_recovery(binary,root,shared_bound,typed,db,shared_expected,prefix='grouped-correlation-pg-recovery',kind='bound')
                 (root/'correlated-subquery-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'prepared_limits':[0,3,30],'recovery':recovery,'workers':[worker_endpoint,peer_endpoint],'grouped_empty':'scalar NULL, EXISTS false; actual COUNT zero remains a row'},indent=2)+'\n')
                 return
 

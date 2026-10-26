@@ -294,3 +294,15 @@ JOIN namespace的输出Var继续由已有`normalize_numeric`调用PG `flatten_jo
 最终制品`pg_correlated_subquery/pg_exists_subquery/pg_adapter`3/3（153.16秒），日志`runs/sql-foundations/batch-f6-final-focused.log`；相关专项53条结果查询、5条明确待办、两组各三次准备参数、原始Q32/Q92哈希及结果、全局HAVING共享图三种停PG恢复，制品`runs/pg-resident-fehm3d5r/correlated-subquery-acceptance.json`。首轮全局聚合专项1/1（96.25秒）后增加degenerate HAVING、参数和恢复再验最终产品。最后仅扩大测试OID断言到全部独立oracle形状，并用当前oracle代码对同一制品记录的20组实际OID向量复验，见`batch-f6-oracle-oids.log`；产品和查询未变，不重复执行引擎。
 
 构建无警告、Python语法、218文件模块边界、文档变更链接及diff检查通过。未修改既有时限/故障/数据规模，无全仓回归或物理多机证明，完整目标仍继续。
+
+## F7：透传派生表及非递归CTE相关键
+
+F5/F6以RTE_RELATION作为本地分组键和组后外层键的准入条件，因而`SELECT id FROM items`等单纯转发字段的派生表、非递归CTE仍被拒绝。本批沿PG Query词法所属建立只读scope，按RTE_SUBQUERY目标列及RTE_CTE的ctelevelsup/名称寻找裸Var来源，逐层保持type/typmod/collation。不会把`id/2`或缩窄CAST当作原字段；集合、LIMIT/OFFSET、LATERAL、security barrier等不跨越。证明服务于既有有界等值去关联，不生成另一套关系或物理计划。
+
+纯RHS检查扩展到派生源、CTE引用及局部CTE定义，继续只接Count/Min/Max及既有安全表达式。按词法所属处理同名遮蔽，访问集合和栈深/节点数门限防止循环及无界重复；共享CTE继续由原QueryScope/共享根执行，不改MATERIALIZED策略、公共wire、Worker或PG core。只在相关能力证明处限制追踪深度，不对所有普通嵌套查询新增全局深度门禁。固定PG17.4 `nodeFuncs.c::query_tree_walker_impl`遍历cteList时先传CommonTableExpr节点，因此显式检查该定义并进入其Query；首轮真实SQL门禁复现后修正，未删除该用例。
+
+新增透传多层别名、派生右源、局部CTE、同名遮蔽、默认/NOT MATERIALIZED/MATERIALIZED内外键、外层GROUP BY/ROLLUP及全局HAVING；组后结果与类型用独立Python行域oracle核对，NULL原组与ROLLUP汇总组分开。保留计算字段、未固定分组、多分组集、SUM/可失败体门禁，并新增LIMIT输入与含未消费MOD错误列的MATERIALIZED CTE拒绝检查。保存图使用一个共享base、组后相关HAVING/EXISTS与ROLLUP，再将结果共享自连接；停PG后核对同一保存图恢复。
+
+最终聚焦`pg_correlated_subquery/pg_exists_subquery/pg_adapter`3/3（175.57秒），日志`runs/sql-foundations/batch-f7-final-focused.log`；64条结果查询、逐列类型/OID检查、7条明确待办拒绝、两组各三次准备参数及原始Q32/Q92哈希/结果保持。制品`runs/pg-resident-cnq7zc7h/correlated-subquery-acceptance.json`记录selected、restart-lineage和budget三种恢复：PG已停止、保存DAG不变，分别无修复、一次血缘修复和预算拒绝。共享base的实际NULL组与ROLLUP汇总组均按独立oracle精确比较。首轮定义节点准入修复后的专项1/1（122.24秒）仅为迭代，最终制品另含新增拒绝与新恢复图。
+
+构建无警告、Python语法、218文件模块边界、文档变更本地链接与diff检查通过。未扩大测试时限、降低故障或数据规模；无公共wire/Worker变更，未重复无关core和全仓回归。仍仅macOS单机多进程证据；计算相关键、条件子图需求域、日期时间RANGE与SRF/UDF等总目标继续推进，F7并非完成声明。
