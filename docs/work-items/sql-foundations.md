@@ -65,3 +65,13 @@ v48三种保存DAG恢复通过（复用选中输出、Worker重启lineage重算�
 同spec新增测试另暴露已存在的冗余显式CAST恢复缺口：原`CAST(id/2 AS INTEGER)`被PG先消除，除法重定型后返回DOUBLE。保留失败SQL和输出，已登记G批次紧接修复；D的peer行序改用独立ABS表达式验证，不把该CAST算作正确支持。总体目标未因此缩小。
 
 证据：`runs/sql-foundations/batch-d-focused.log`、`batch-d-supplement.log`（oracle失败保留）、`batch-d-resident-complete.log`（CAST缺口）、`batch-d-resident-accepted.log`、`batch-d-legacy.log`、`batch-d-recovery.log`；恢复制品`runs/typed-recovery-f_j9imsi/`，最终SQL清单在对应`runs/pg-resident-*/lazy-offset-acceptance.json`（54条）。构建、Python语法、模块边界、diff及链接检查通过。未跑全仓；FIRST/LAST/NTH参数lazy、NTILE、RANGE偏移、VALUES与其余组合仍继续。
+
+## G1：显式整数CAST与根查询分组域
+
+PG最初将整数除法和SUM等推导为整数，冗余显式CAST可能被消去；之后自有除法改为DOUBLE、SUM改为DECIMAL时，CAST不能随之丢失。使用固定PG17.4自身raw parser保存显式SMALLINT/INTEGER/BIGINT CAST的token身份，转换时恢复合法PG coercion节点；不按嵌套算术共享的最左位置匹配。派生列、CASE、函数与聚合输出同样覆盖。保持已有有检查CAST、溢出和ties-even，不改变公共协议v50，也不引入SQL执行路径。
+
+PG还可能把`SELECT CAST(id/2 AS INTEGER) GROUP BY id/2`的SELECT和分组键合并。根查询独立恢复原始GROUP BY域并保留公开输出转换，前例应有23个除法结果分组；若先CAST再分组则为12组。SELECT/HAVING无法由实际分组域确定时明确42803。嵌套重定型的歧义CAST分组及需恢复的GROUPING SETS/含子查询分组目前仍明确拒绝，未改变类型的嵌套整数原列CAST分组保持可用；这些仍在持续缺口清单，不能据本批宣称一般分组组合完成。
+
+原D批发现的窗口SQL保持原样，检查LAG/LEAD的整数参数、peer行序及ROWS SUM。resident专项19条结果/OID检查另含嵌套操作符、CASE、WHERE/HAVING、派生列、空SUM、SMALLINT/NULL、三个准备参数和Statement Describe；错误检查涵盖转换后无效分组及尚未保存原始域的嵌套/分组集。原始失败、CAST表达式门禁与分组去重暴露日志均保留，最终成功以`batch-g-cast-accepted.log`和对应`runs/pg-resident-*/cast-boundary-acceptance.json`为准。
+
+受影响窗口/adapter聚焦集合4/4（96.17秒），见`runs/sql-foundations/batch-g-final-focused.log`；最后仅收紧歧义保护及保持未重定型分组后，再跑CAST专项1/1（23.99秒）。原有resident numeric-functions专项通过（`batch-g-numeric.log`）；分组集专项通过，证据见`batch-g-grouping.log`。构建、Python语法、模块边界、变更文档链接和diff检查通过；没有全仓回归、性能或物理多机证明。后续继续帧取值lazy、NTILE、RANGE偏移、VALUES及其余组合。

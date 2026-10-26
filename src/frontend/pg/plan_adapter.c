@@ -5,6 +5,10 @@
 #include <parser/parse_oper.h>
 #include <parser/parse_func.h>
 #include <parser/parse_collate.h>
+#include <parser/parser.h>
+#include <parser/parse_type.h>
+#include <parser/parse_expr.h>
+#include <parser/parse_relation.h>
 #include <catalog/pg_collation_d.h>
 #include <utils/array.h>
 #include <utils/acl.h>
@@ -672,7 +676,75 @@ static PlannedStmt *plan_insert(Query *q,const char *text,int options,ParamListI
     planned->externalFunctionChecks=list_concat_unique_oid(planned->externalFunctionChecks,list_copy(q->externalFunctionChecks));
     return planned;
 }
-typedef struct NormalizeContext {ParseState *pstate;Query *query;Node *case_argument;QueryScope *scope;bool join_coercions;} NormalizeContext;
+typedef struct ExplicitCastMark {TypeCast *cast;NodeTag kind;int location;Node *group_expression;SelectStmt *select;int stmt_location,stmt_len;} ExplicitCastMark;
+typedef struct ExplicitCastContext {List *casts;uint32 entries,select_depth;int stmt_location,stmt_len;} ExplicitCastContext;
+static int explicit_cast_location(Node *node) {
+    if(IsA(node,OpExpr) || IsA(node,DistinctExpr) || IsA(node,NullIfExpr))return ((OpExpr *)node)->location;
+    if(IsA(node,FuncExpr))return ((FuncExpr *)node)->location;
+    if(IsA(node,Aggref))return ((Aggref *)node)->location;
+    if(IsA(node,WindowFunc))return ((WindowFunc *)node)->location;
+    if(IsA(node,Var))return ((Var *)node)->location;
+    if(IsA(node,CaseExpr))return ((CaseExpr *)node)->location;
+    if(IsA(node,CoalesceExpr))return ((CoalesceExpr *)node)->location;
+    if(IsA(node,MinMaxExpr))return ((MinMaxExpr *)node)->location;
+    return -1;
+}
+static bool explicit_integer_casts(Node *node,void *opaque) {
+    ExplicitCastContext *context=opaque;
+    if(!node)return false;check_stack_depth();
+    if(++context->entries>100000)cspark_pg_unsupported("explicit cast source limits");
+    if(IsA(node,SelectStmt)){
+        ListCell *cell;bool result;++context->select_depth;
+        foreach(cell,((SelectStmt *)node)->groupClause){
+            Node *group=lfirst(cell);
+            {ExplicitCastMark *mark=palloc0(sizeof(*mark));mark->kind=T_Invalid;mark->location=-1;mark->group_expression=group;mark->select=(SelectStmt *)node;mark->stmt_location=context->stmt_location;mark->stmt_len=context->stmt_len;context->casts=lappend(context->casts,mark);}
+        }
+        result=raw_expression_tree_walker(node,explicit_integer_casts,opaque);--context->select_depth;return result;
+    }
+    if(IsA(node,PrepareStmt))return explicit_integer_casts(((PrepareStmt *)node)->query,opaque);
+    if(IsA(node,DeclareCursorStmt))return explicit_integer_casts(((DeclareCursorStmt *)node)->query,opaque);
+    if(IsA(node,ExplainStmt))return explicit_integer_casts(((ExplainStmt *)node)->query,opaque);
+    if(IsA(node,TypeCast)){
+        TypeCast *cast=(TypeCast *)node;int location=-1;NodeTag kind=T_Invalid;
+        if(IsA(cast->arg,A_Expr) && ((A_Expr *)cast->arg)->kind==AEXPR_OP){location=((A_Expr *)cast->arg)->location;kind=T_OpExpr;}
+        else if(IsA(cast->arg,ColumnRef)){location=((ColumnRef *)cast->arg)->location;kind=T_Var;}
+        else if(IsA(cast->arg,FuncCall)){location=((FuncCall *)cast->arg)->location;kind=T_FuncExpr;}
+        else if(IsA(cast->arg,CaseExpr)){location=((CaseExpr *)cast->arg)->location;kind=T_CaseExpr;}
+        if(location>=0){ExplicitCastMark *mark=palloc0(sizeof(*mark));mark->cast=cast;mark->location=location;mark->kind=kind;context->casts=lappend(context->casts,mark);}
+    }
+    return raw_expression_tree_walker(node,explicit_integer_casts,opaque);
+}
+static List *query_explicit_integer_casts(ParseState *pstate) {
+    ExplicitCastContext context={NIL,0,0,0,0};ListCell *cell;
+    if(!pstate->p_sourcetext)return NIL;
+    foreach(cell,raw_parser(pstate->p_sourcetext,RAW_PARSE_DEFAULT)){
+        RawStmt *raw=lfirst(cell);Node *statement=raw->stmt;context.stmt_location=raw->stmt_location;context.stmt_len=raw->stmt_len;
+        if(IsA(statement,SelectStmt) || IsA(statement,InsertStmt) || IsA(statement,PrepareStmt) || IsA(statement,DeclareCursorStmt) || IsA(statement,ExplainStmt))explicit_integer_casts(statement,&context);
+    }
+    return context.casts;
+}
+typedef struct NormalizeContext {ParseState *pstate;Query *query;Node *case_argument;QueryScope *scope;bool join_coercions;List *explicit_casts;} NormalizeContext;
+static Node *restore_explicit_integer_cast(Node *mapped,Node *original,NormalizeContext *context) {
+    ListCell *cell;const int location=explicit_cast_location(original);Oid original_type;
+    if(location<0)return mapped;original_type=exprType(original);
+    if(original_type!=INT2OID && original_type!=INT4OID && original_type!=INT8OID)return mapped;
+    foreach(cell,context->explicit_casts){ExplicitCastMark *mark=lfirst(cell);TypeCast *cast=mark->cast;Oid target;int32 typmod;
+        if(!cast)continue;
+        const bool function=IsA(original,FuncExpr) || IsA(original,Aggref) || IsA(original,WindowFunc) || IsA(original,CoalesceExpr) || IsA(original,MinMaxExpr) || IsA(original,NullIfExpr);
+        if(mark->location!=location || (mark->kind!=nodeTag(original) && !(mark->kind==T_FuncExpr && function)))continue;
+        typenameTypeIdAndMod(context->pstate,cast->typeName,&target,&typmod);
+        if(target!=original_type || typmod!=-1)continue;
+        /* Match token locations, never exprLocation's shared leftmost child.
+         * An implicit NUMERIC bridge keeps an identity cast alive through PG
+         * planning when the owned aggregate type changes only in the adapter. */
+        Node *argument=mapped;
+        if(exprType(argument)==target)argument=coerce_to_target_type(context->pstate,argument,target,NUMERICOID,-1,COERCION_IMPLICIT,COERCE_IMPLICIT_CAST,cast->location);
+        if(!argument)cspark_pg_unsupported("cannot preserve explicit integer cast");
+        Node *result=coerce_to_target_type(context->pstate,argument,exprType(argument),target,typmod,COERCION_EXPLICIT,COERCE_EXPLICIT_CAST,cast->location);
+        if(!result)cspark_pg_unsupported("cannot restore explicit integer cast");return result;
+    }
+    return mapped;
+}
 static Node *normalize_numeric(Node *node,void *opaque) {
     NormalizeContext *context=opaque;ParseState *pstate=context->pstate;Node *result;ListCell *cell;
     if(!node)return NULL;
@@ -688,9 +760,9 @@ static Node *normalize_numeric(Node *node,void *opaque) {
             bool saved=context->join_coercions;Node *expanded;
             context->join_coercions=true;
             expanded=normalize_numeric(flatten_join_alias_vars(NULL,context->query,node),opaque);
-            context->join_coercions=saved;return expanded;
+            context->join_coercions=saved;return restore_explicit_integer_cast(expanded,node,context);
         }
-        return refresh_derived_var(node,context->scope);
+        return restore_explicit_integer_cast(refresh_derived_var(node,context->scope),node,context);
     }
     if(IsA(node,JoinExpr) && ((JoinExpr *)node)->usingClause){
         JoinExpr *join=copyObject((JoinExpr *)node);bool saved=context->join_coercions;
@@ -739,7 +811,7 @@ static Node *normalize_numeric(Node *node,void *opaque) {
             /* make_op leaves collation assignment to the parser caller. The
              * planner may fold text comparisons after CTE expansion. */
             assign_expr_collations(pstate,mapped);
-            return mapped;
+            return restore_explicit_integer_cast(mapped,node,context);
         }
     }else if(IsA(result,Aggref)){
         Aggref *a=(Aggref *)result,*old=(Aggref *)node;List *args=NIL;bool changed=false;ListCell *before;
@@ -761,7 +833,7 @@ static Node *normalize_numeric(Node *node,void *opaque) {
         if(changed && !a->aggorder && !a->aggfilter && !a->aggstar){
             List *name=list_make2(makeString("pg_catalog"),makeString(get_func_name(a->aggfnoid)));
             FuncCall *call=makeFuncCall(name,NIL,COERCE_EXPLICIT_CALL,a->location);call->agg_distinct=old->aggdistinct!=NIL;
-            return (Node *)ParseFuncOrColumn(pstate,name,args,NULL,call,false,a->location);
+            return restore_explicit_integer_cast((Node *)ParseFuncOrColumn(pstate,name,args,NULL,call,false,a->location),node,context);
         }
     }else if(IsA(result,WindowFunc)){
         WindowFunc *w=(WindowFunc *)result,*old=(WindowFunc *)node;ListCell *before;bool changed=false;Oid types[1];
@@ -833,7 +905,123 @@ static Node *normalize_numeric(Node *node,void *opaque) {
         CoalesceExpr *c=(CoalesceExpr *)result;c->coalescetype=select_common_type(pstate,c->args,"COALESCE",NULL);
         foreach(cell,c->args)lfirst(cell)=coerce_to_common_type(pstate,lfirst(cell),c->coalescetype,"COALESCE");
     }
+    return restore_explicit_integer_cast(result,node,context);
+}
+/* Compare canonical grouping domains without frontend-only identity bridges. */
+static Node *group_comparison_expression(Node *node,void *unused) {
+    Node *result;if(!node)return NULL;(void)unused;
+    result=expression_tree_mutator(node,group_comparison_expression,NULL);result=strip_implicit_coercions(result);
+    if(IsA(result,FuncExpr)){FuncExpr *cast=(FuncExpr *)result;
+        if(cast->funcformat==COERCE_EXPLICIT_CAST && list_length(cast->args)==1 &&
+           (cast->funcresulttype==INT2OID || cast->funcresulttype==INT4OID || cast->funcresulttype==INT8OID)){
+            Node *argument=strip_implicit_coercions(linitial(cast->args));
+            if(exprType(argument)==cast->funcresulttype)return argument;
+        }
+    }
     return result;
+}
+static bool ungrouped_converted_var(Node *node,void *opaque) {
+    List *groups=opaque;ListCell *cell;if(!node)return false;
+    foreach(cell,groups)if(equal(node,lfirst(cell)))return false;
+    if(IsA(node,Aggref))return false;
+    if(IsA(node,Var))return ((Var *)node)->varlevelsup==0;
+    if(IsA(node,Query))return false;
+    return expression_tree_walker(node,ungrouped_converted_var,opaque);
+}
+static int raw_expression_location(Node *node) {
+    if(!node)return -1;
+    while(IsA(node,TypeCast))node=((TypeCast *)node)->arg;
+    if(IsA(node,A_Expr))return ((A_Expr *)node)->location;
+    if(IsA(node,ColumnRef))return ((ColumnRef *)node)->location;
+    if(IsA(node,FuncCall))return ((FuncCall *)node)->location;
+    if(IsA(node,CaseExpr))return ((CaseExpr *)node)->location;
+    return -1;
+}
+static bool raw_select_matches(SelectStmt *select,List *targets) {
+    ListCell *raw_cell,*target_cell;
+    foreach(raw_cell,select->targetList){ResTarget *raw=lfirst(raw_cell);int location=raw_expression_location(raw->val);
+        if(location<0)continue;
+        foreach(target_cell,targets){TargetEntry *target=lfirst(target_cell);
+            if(explicit_cast_location((Node *)target->expr)==location)return true;
+        }
+    }
+    return false;
+}
+static bool raw_group_integer_cast(Node *node,void *opaque) {
+    NormalizeContext *context=opaque;if(!node)return false;
+    if(IsA(node,TypeCast)){Oid target;int32 typmod;
+        typenameTypeIdAndMod(context->pstate,((TypeCast *)node)->typeName,&target,&typmod);
+        if(target==INT2OID || target==INT4OID || target==INT8OID)return true;
+    }
+    return raw_expression_tree_walker(node,raw_group_integer_cast,opaque);
+}
+/* Until raw nested GROUP BY expressions have their own PG binding namespace,
+ * reject ambiguous deduplicated integer casts rather than change the domain. */
+static void reject_unpreserved_group_casts(QueryScope *scope,List *targets,NormalizeContext *context) {
+    ListCell *cell,*group_cell,*target_cell;bool changed=false;
+    if((!scope->parent && !scope->query->groupingSets) || !scope->query->groupClause)return;
+    foreach(group_cell,scope->query->groupClause){SortGroupClause *group=lfirst(group_cell);
+        foreach(target_cell,targets){TargetEntry *target=lfirst(target_cell);
+            if(target->ressortgroupref==group->tleSortGroupRef &&
+               !equal(group_comparison_expression((Node *)target->expr,NULL),group_comparison_expression(normalize_numeric((Node *)target->expr,context),NULL)))changed=true;
+        }
+    }
+    if(!changed)return;
+    foreach(cell,context->explicit_casts){ExplicitCastMark *mark=lfirst(cell);
+        if(mark->group_expression && raw_select_matches(mark->select,targets) &&
+           raw_group_integer_cast(mark->group_expression,context))
+            cspark_pg_unsupported("explicit grouping casts require scope-local expression preservation");
+        if(!mark->cast)continue;
+        foreach(group_cell,scope->query->groupClause){SortGroupClause *group=lfirst(group_cell);
+            foreach(target_cell,targets){TargetEntry *target=lfirst(target_cell);
+                if(target->ressortgroupref==group->tleSortGroupRef && explicit_cast_location((Node *)target->expr)==mark->location){
+                    Oid type;int32 typmod;typenameTypeIdAndMod(context->pstate,mark->cast->typeName,&type,&typmod);
+                    if(type==INT2OID || type==INT4OID || type==INT8OID)
+                        cspark_pg_unsupported("explicit grouping casts require scope-local expression preservation");
+                }
+            }
+        }
+    }
+}
+/* PG can deduplicate an identity CAST with an uncast SELECT expression. Restore
+ * the actual GROUP BY domain after owned typing, retaining output casts/aliases. */
+static void reconcile_group_casts(QueryScope *scope,List *original_targets,NormalizeContext *context) {
+    ListCell *source_cell,*group_cell,*target_cell;Query *query=scope->query;bool changed=false;
+    if(scope->parent || !query->groupClause)return;
+    foreach(source_cell,context->explicit_casts){ExplicitCastMark *mark=lfirst(source_cell);Node *bound,*converted;
+        if(!mark->group_expression || IsA(mark->group_expression,GroupingSet) || !raw_select_matches(mark->select,original_targets))continue;
+        {bool same_statement=false;foreach(target_cell,original_targets){TargetEntry *entry=lfirst(target_cell);int location=explicit_cast_location((Node *)entry->expr);
+            if(location>=mark->stmt_location && (!mark->stmt_len || location<mark->stmt_location+mark->stmt_len)){same_statement=true;break;}}
+            if(!same_statement)continue;
+        }
+        if(IsA(mark->group_expression,ColumnRef)){ColumnRef *column=(ColumnRef *)mark->group_expression;
+            if(list_length(column->fields)==1 && IsA(linitial(column->fields),String) && !colNameToVar(context->pstate,strVal(linitial(column->fields)),true,column->location))continue;
+        }else if(IsA(mark->group_expression,A_Const))continue; /* GROUP BY ordinal. */
+        bound=transformExpr(context->pstate,copyObject(mark->group_expression),EXPR_KIND_GROUP_BY);
+        converted=normalize_numeric(bound,context);
+        foreach(group_cell,query->groupClause){SortGroupClause *group=lfirst(group_cell);TargetEntry *before=NULL,*after=NULL;
+            foreach(target_cell,original_targets){TargetEntry *entry=lfirst(target_cell);if(entry->ressortgroupref==group->tleSortGroupRef){before=entry;break;}}
+            foreach(target_cell,query->targetList){TargetEntry *entry=lfirst(target_cell);if(entry->ressortgroupref==group->tleSortGroupRef){after=entry;break;}}
+            if(!before || !after || !equal(strip_implicit_coercions(bound),strip_implicit_coercions((Node *)before->expr)) ||
+               equal(group_comparison_expression(converted,NULL),group_comparison_expression((Node *)after->expr,NULL)))continue;
+            if(query->groupingSets || query->hasSubLinks)cspark_pg_unsupported("converted grouping domains with grouping sets/subqueries require explicit expression preservation");
+            if(list_length(query->targetList)>=10000)cspark_pg_unsupported("converted grouping output budget");
+            {Index ref=0;Oid lt,eq,gt;TargetEntry *key;
+                foreach(target_cell,query->targetList)ref=Max(ref,((TargetEntry *)lfirst(target_cell))->ressortgroupref);
+                key=makeTargetEntry((Expr *)copyObject(converted),list_length(query->targetList)+1,pstrdup("__cspark_group_cast"),true);key->ressortgroupref=ref+1;
+                query->targetList=lappend(query->targetList,key);group->tleSortGroupRef=key->ressortgroupref;
+                get_sort_group_operators(exprType(converted),true,true,false,&lt,&eq,&gt,&group->hashable);group->eqop=eq;if(OidIsValid(group->sortop))group->sortop=lt;
+                changed=true;
+            }
+        }
+    }
+    if(changed){List *groups=NIL;
+        foreach(group_cell,query->groupClause){SortGroupClause *group=lfirst(group_cell);foreach(target_cell,query->targetList){TargetEntry *entry=lfirst(target_cell);if(entry->ressortgroupref==group->tleSortGroupRef){groups=lappend(groups,group_comparison_expression((Node *)entry->expr,NULL));break;}}}
+        foreach(target_cell,query->targetList){TargetEntry *entry=lfirst(target_cell);if(ungrouped_converted_var(group_comparison_expression((Node *)entry->expr,NULL),groups))
+            ereport(ERROR,(errcode(ERRCODE_GROUPING_ERROR),errmsg("selected expression differs from explicit grouped cast after numeric typing")));}
+        if(ungrouped_converted_var(group_comparison_expression(query->havingQual,NULL),groups))
+            ereport(ERROR,(errcode(ERRCODE_GROUPING_ERROR),errmsg("HAVING expression differs from converted grouping domain")));
+    }
 }
 /* Reconcile PG's set-operation metadata after children have been typed by the
  * shared converter. Coercions remain above each branch (not below its LIMIT). */
@@ -944,8 +1132,8 @@ static void decorrelate_query(Query *query) {
     query->jointree->quals=decorrelate_scalar(query->jointree->quals,query);
 }
 
-static void convert_scope(ParseState *pstate,QueryScope *scope);
-typedef struct ConvertSublinks {ParseState *pstate;QueryScope *scope;} ConvertSublinks;
+static void convert_scope(ParseState *pstate,QueryScope *scope,List *explicit_casts);
+typedef struct ConvertSublinks {ParseState *pstate;QueryScope *scope;List *explicit_casts;} ConvertSublinks;
 static bool prepare_query(Node *node,void *opaque) {
     if(!node)return false;check_stack_depth();
     if(IsA(node,Query)){Query *query=(Query *)node;
@@ -961,19 +1149,19 @@ static bool convert_sublinks(Node *node,void *opaque){
         SubLink *link=(SubLink *)node;
         if((link->subLinkType!=EXPR_SUBLINK && link->subLinkType!=EXISTS_SUBLINK && link->subLinkType!=ANY_SUBLINK && link->subLinkType!=ALL_SUBLINK) || !IsA(link->subselect,Query))cspark_pg_unsupported("only scalar expression subqueries admitted");
         if(contain_volatile_functions(link->subselect))cspark_pg_unsupported("volatile scalar subquery unsupported");
-        convert_scope(conversion->pstate,query_scope((Query *)link->subselect,conversion->scope,0));return false;
+        convert_scope(conversion->pstate,query_scope((Query *)link->subselect,conversion->scope,0),conversion->explicit_casts);return false;
     }
     return expression_tree_walker(node,convert_sublinks,opaque);
 }
-static void convert_scope(ParseState *pstate,QueryScope *scope) {
+static void convert_scope(ParseState *pstate,QueryScope *scope,List *explicit_casts) {
     Query *query=scope->query,*converted;PlanContext context;CsparkPgGraph graph;CsparkPgOperator placeholder;ListCell *cell;
-    NormalizeContext normalization={pstate,query,NULL,scope,false};ConvertSublinks sublinks={pstate,scope};
+    NormalizeContext normalization={pstate,query,NULL,scope,false,explicit_casts};ConvertSublinks sublinks={pstate,scope,explicit_casts};
     if(scope->converted)return;scope->converted=true;
-    foreach(cell,scope->ctes)convert_scope(pstate,lfirst(cell));
+    foreach(cell,scope->ctes)convert_scope(pstate,lfirst(cell),explicit_casts);
     for(int index=1;index<=list_length(query->rtable);++index)if(scope->children[index]) {
         RangeTblEntry *r=rt_fetch(index,query->rtable);QueryScope *child=scope->children[index];
         if(r->rtekind==RTE_SUBQUERY && (r->lateral || r->security_barrier))cspark_pg_unsupported("lateral/security barrier subquery unsupported");
-        convert_scope(pstate,child);
+        convert_scope(pstate,child,explicit_casts);
         if(r->rtekind==RTE_CTE){r->coltypes=NIL;r->coltypmods=NIL;r->colcollations=NIL;
             foreach(cell,child->query->targetList){TargetEntry *target=lfirst(cell);if(target->resjunk)continue;
                 r->coltypes=lappend_oid(r->coltypes,exprType((Node *)target->expr));r->coltypmods=lappend_int(r->coltypmods,exprTypmod((Node *)target->expr));r->colcollations=lappend_oid(r->colcollations,exprCollation((Node *)target->expr));
@@ -998,7 +1186,7 @@ static void convert_scope(ParseState *pstate,QueryScope *scope) {
             ((Var *)target->expr)->varcollid=exprCollation((Node *)typed->expr);
         }
         if(i!=list_length(outputs))cspark_pg_unsupported("UNION ALL result width");
-    } else {converted=query_tree_mutator(query,normalize_numeric,&normalization,QTW_IGNORE_RT_SUBQUERIES|QTW_IGNORE_CTE_SUBQUERIES);*query=*converted;}
+    } else {List *original_targets=query->targetList;reject_unpreserved_group_casts(scope,original_targets,&normalization);converted=query_tree_mutator(query,normalize_numeric,&normalization,QTW_IGNORE_RT_SUBQUERIES|QTW_IGNORE_CTE_SUBQUERIES);*query=*converted;reconcile_group_casts(scope,original_targets,&normalization);}
     memset(&context,0,sizeof(context));context.validating=true;scope_bindings(scope,&context);
     memset(&graph,0,sizeof(graph));memset(&placeholder,0,sizeof(placeholder));graph.sources=context.sources;graph.bindings=context.bindings;graph.aliases=context.aliases;graph.nodes=1;graph.operators=&placeholder;
     foreach(cell,query->targetList){TargetEntry *target=lfirst(cell);CsparkPgField field;CsparkPgError error;Oid oid;int32 typmod=-1;Node *mapped;
@@ -1026,7 +1214,7 @@ void cspark_pg_convert_query(ParseState *pstate,Query *query) {
     check_function_permissions(query->externalFunctionChecks);
     if(query->commandType==CMD_INSERT){foreach(cell,query->rtable){RangeTblEntry *r=lfirst(cell);if(r->rtekind==RTE_SUBQUERY)cspark_pg_convert_query(pstate,r->subquery);}return;}
     if(query->commandType!=CMD_SELECT)return;
-    prepare_query((Node *)query,NULL);convert_scope(pstate,query_scope(query,NULL,0));
+    prepare_query((Node *)query,NULL);convert_scope(pstate,query_scope(query,NULL,0),query_explicit_integer_casts(pstate));
     cspark_pg_phase_record("query_convert",phase_started);
 }
 static void validate_from(Node *node,PlanContext *context) {

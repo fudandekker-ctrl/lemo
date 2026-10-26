@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -614,6 +614,69 @@ def main():
             assert len(query('SELECT value FROM business.uuid_values'))==7
             (root/'uuid-acceptance.json').write_text(json.dumps({'queries':evidence,'binary_parameters':values,'oid':2950,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS UUID source/literals/NULL/comparison/group/Join/sort, native binary parameters/results and Describe',flush=True)
+            return
+        if args.case=='cast-boundary':
+            evidence=[]
+            def cast_fields(description):
+                offset=2;fields=[]
+                for _ in range(struct.unpack('!H',description[:2])[0]):
+                    end=description.index(b'\0',offset);offset=end+1
+                    _,_,oid,_,typmod,_=struct.unpack('!IhIhiH',description[offset:offset+18]);offset+=18;fields.append((oid,typmod))
+                return fields
+            def cast_check(sql,expected,types,compare=True):
+                rows,errors,desc,_=client.query(sql);assert not errors,(sql,errors)
+                fields=cast_fields(desc);assert [f[0] for f in fields]==types,(sql,fields,types)
+                if compare:
+                    assert len(rows)==len(expected),(sql,rows,expected)
+                    for observed,wanted in zip(rows,expected):
+                        for value,reference,oid in zip(observed,wanted,types):
+                            if reference is None:assert value is None,(sql,observed,wanted)
+                            elif oid==701:assert value is not None and math.isclose(float(value),float(reference),rel_tol=1e-14,abs_tol=1e-14),(sql,observed,wanted)
+                            else:assert value is not None and int(value)==reference,(sql,observed,wanted)
+                evidence.append({'sql':sql,'fields':fields,'rows':len(rows)})
+                return rows,fields
+            cast_check('SELECT id,CAST(id/2 AS INTEGER) AS v,CAST(amount/2 AS BIGINT) AS b FROM business.items ORDER BY id',[[i,round(i/2),i*5] for i in range(23)],[23,23,20])
+            cast_check('SELECT id,(id/2)::INTEGER AS v,CAST((id/2)/3 AS INTEGER) AS outer_value,CAST(id/2 AS INTEGER)/3 AS inner_value FROM business.items ORDER BY id',[[i,round(i/2),round(i/6),round(i/2)/3] for i in range(23)],[23,23,23,701])
+            cast_check('SELECT id,CAST(CAST(id/2 AS INTEGER) AS BIGINT),CASE WHEN id<3 THEN CAST(id/2 AS INTEGER) ELSE CAST((id+1)/2 AS INTEGER) END FROM business.items ORDER BY id',[[i,round(i/2),round(i/2) if i<3 else round((i+1)/2)] for i in range(23)],[23,20,23])
+            cast_check('SELECT id FROM business.items WHERE CAST(id/2 AS INTEGER)=2 ORDER BY id',[[i] for i in range(23) if round(i/2)==2],[23])
+            grouped={}
+            for i in range(23):grouped[round(i/2)]=grouped.get(round(i/2),0)+1
+            cast_check('SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) FROM business.items GROUP BY CAST(id/2 AS INTEGER) HAVING CAST(id/2 AS INTEGER)>=2 ORDER BY v',[[i,grouped[i]] for i in sorted(grouped) if i>=2],[23,20])
+            original='SELECT id,ROW_NUMBER() OVER w AS n,LAG(CAST(id/2 AS INTEGER),1,CAST(100.0/(id+1) AS INTEGER)) OVER w,LEAD(CAST(id/2 AS INTEGER),1,CAST(100.0/(id+1) AS INTEGER)) OVER w,SUM(amount) OVER w FROM business.items WINDOW w AS (ORDER BY label NULLS FIRST ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) ORDER BY n'
+            rows,fields=cast_check(original,[],[23,20,23,23,1700],False)
+            for i,row in enumerate(rows):
+                current=int(row[0]);previous=round(int(rows[i-1][0])/2) if i else round(100/(current+1));following=round(int(rows[i+1][0])/2) if i+1<len(rows) else round(100/(current+1))
+                assert row[1:]==[str(i+1),str(previous),str(following),str(current*10+(int(rows[i-1][0])*10 if i else 0))],(original,i,rows)
+            cast_check('WITH x AS MATERIALIZED (SELECT id,CAST(id/2 AS INTEGER) AS v FROM business.items) SELECT id,v,CAST(v/2 AS INTEGER) FROM x ORDER BY id',[[i,round(i/2),round(round(i/2)/2)] for i in range(23)],[23,23,23])
+            cast_check('SELECT id,id/2 AS uncast,CAST(id/2 AS INTEGER) AS casted FROM business.items ORDER BY id',[[i,i/2,round(i/2)] for i in range(23)],[23,701,23])
+            cast_check('SELECT id,CAST(v AS INTEGER),CAST(CASE WHEN id<3 THEN v ELSE v+1 END AS INTEGER) FROM (SELECT id,id/2 AS v FROM business.items) t ORDER BY id',[[i,round(i/2),round(i/2) if i<3 else round(i/2+1)] for i in range(23)],[23,23,23])
+            cast_check('SELECT SUM(id),CAST(SUM(id) AS BIGINT) FROM business.items',[[253,253]],[1700,20])
+            cast_check('WITH x AS MATERIALIZED (SELECT id,id/2 AS v FROM business.items) SELECT id,CAST(FIRST_VALUE(v) OVER(ORDER BY id DESC) AS INTEGER) FROM x ORDER BY id',[[i,11] for i in range(23)],[23,23])
+            cast_check('SELECT CAST(SUM(id) AS BIGINT) FROM business.items WHERE false',[[None]],[20])
+            cast_check('SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) FROM business.items GROUP BY id/2 ORDER BY id/2',[[round(i/2),1] for i in range(23)],[23,20])
+            cast_check('WITH x AS MATERIALIZED (SELECT id,id/2 AS v FROM business.items) SELECT CAST(v AS INTEGER) AS c,COUNT(*) FROM x GROUP BY v ORDER BY v',[[round(i/2),1] for i in range(23)],[23,20])
+            cast_check('SELECT * FROM (SELECT CAST(id AS INTEGER) AS v,COUNT(*) AS n FROM business.items GROUP BY id) t ORDER BY v',[[i,1] for i in range(23)],[23,20])
+            ambiguous='SELECT id/2 AS v,COUNT(*) FROM business.items GROUP BY CAST(id/2 AS INTEGER) ORDER BY v'
+            rows,errors,_,_=client.query(ambiguous);assert errors and errors[0]['C']=='42803',(ambiguous,rows,errors)
+            for nested in [
+                'SELECT * FROM (SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n FROM business.items GROUP BY id/2) t',
+                'SELECT * FROM (SELECT id/2 AS v,COUNT(*) AS n FROM business.items GROUP BY CAST(id/2 AS INTEGER)) t',
+                'SELECT id/2 AS v,COUNT(*) FROM business.items GROUP BY GROUPING SETS ((CAST(id/2 AS INTEGER)),())',
+                'SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) FROM business.items GROUP BY GROUPING SETS ((id/2),())',
+            ]:
+                rows,errors,_,_=client.query(nested);assert errors and errors[0]['C']=='0A000',(nested,rows,errors)
+            small=query('SELECT id,value FROM business.small_numbers ORDER BY id')
+            cast_check('SELECT id,CAST(value/CAST(2 AS SMALLINT) AS SMALLINT) FROM business.small_numbers ORDER BY id',[[int(row[0]),None if row[1] is None else round(int(row[1])/2)] for row in small],[23,21])
+            sql='SELECT id,CAST(id/$1 AS INTEGER) AS v FROM business.items ORDER BY id'
+            query('PREPARE cast_parameters(integer) AS '+sql)
+            for denominator in [2,3,4]:cast_check('EXECUTE cast_parameters('+str(denominator)+')',[[i,round(i/denominator)] for i in range(23)],[23,23])
+            query('DEALLOCATE cast_parameters')
+            request='SELECT CAST(id/2 AS INTEGER) AS v FROM business.items ORDER BY id'
+            statement=b'cast_schema';client.socket.sendall(packet(b'P',statement+b'\0'+request.encode()+b'\0'+struct.pack('!H',0))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
+            _,errors,desc,_=client.read_until(b'Z');assert not errors and cast_fields(desc)==[(23,-1)],(errors,desc)
+            client.socket.sendall(packet(b'C',b'S'+statement+b'\0')+packet(b'S'));client.read_until(b'Z')
+            (root/'cast-boundary-acceptance.json').write_text(json.dumps({'checks':evidence,'describe_oid':23,'original_failing_sql_retained':original,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
+            print('PASS explicit division CAST restoration, nested operator locations, cases, grouping, window, CTE, parameters and Describe',flush=True)
             return
         if args.case=='lazy-offset':
             evidence=[]

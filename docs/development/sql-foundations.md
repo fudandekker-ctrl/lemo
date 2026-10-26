@@ -18,7 +18,7 @@
 - NTILE：固定PG `windowfuncs.c::window_ntile`在分区首次非NULL桶数处初始化，初始化后忽略后续桶数；前缀NULL行返回NULL但分区总行数仍完整。任意动态参数不能直接套DuckDB逐行桶数语义。
 - LAG/LEAD可失败参数由v50补按需求值；FIRST/LAST/NTH仍有可失败参数求值门禁，NTH非正索引当前经既有远端错误返回，不宣称PG 22016映射已实现。这些是继续实现/评估的实际缺口，不作为总目标完成理由。
 
-- 已复现的显式CAST缺口：`CAST(id/2 AS INTEGER)`在PG初次绑定时因原整数除法结果已是INTEGER而被消去，后续自有除法定为DOUBLE后未恢复CAST，窗口得到2.5而非整数。原始SQL和失败输出在`runs/sql-foundations/batch-d-resident-complete.log`，属于G批次待立即修复；未修改该SQL来宣称能力通过。
+- G1恢复PG初次绑定消去的显式SMALLINT/INTEGER/BIGINT CAST，覆盖除法、派生列、CASE和聚合输出，保留自有数值转换规则。根查询GROUP BY恢复原始分组表达式；分组域与SELECT/HAVING不一致时报42803。嵌套查询发生重定型且有歧义CAST分组、以及需重建的GROUPING SETS/含子查询分组仍明确拒绝，后续补scope内原始分组保存；不能以错误分组扩大支持。原始窗口失败SQL保持不变并纳入专项。
 
 ## 待办与验收边界
 
@@ -30,7 +30,7 @@
 | D | LAG/LEAD及帧取值参数按需求值 | v50已补LAG/LEAD；帧取值待实现：不得预计算无需求的错误参数；动态 offset/默认值与跨 chunk/分区边界 |
 | E | VALUES/常量关系 | 待实现：零来源 master/Task 契约、独立/子查询/JOIN/CTE/集合输入、类型统一与错误 |
 | F | 子查询/CTE | 已补v47不相关单列比较ANY/ALL；其余待系统测试：标量/EXISTS/IN/ANY/ALL、关联、多层、非递归共享和内联；修复具体复现 |
-| G | 关系组合与类型贯通 | 待系统测试：JOIN/聚合/HAVING/DISTINCT/集合/Sort/Limit；19种既有类型、NULL/精度/日期条件表达式 |
+| G | 关系组合与类型贯通 | G1已补显式整数CAST及根查询分组域恢复；嵌套分组CAST仍需scope内保存。继续系统测试：JOIN/聚合/HAVING/DISTINCT/集合/Sort/Limit；19种既有类型、NULL/精度/日期条件表达式 |
 | H | 递归 CTE/SRF/UDF | 待固定源码评估；可闭环则实施，架构冲突需给出现有调用链、证据和最小方案 |
 
 每批在完成转换、公共计划与校验、Worker、相关组合/错误测试和文档后独立提交，不推送；局部阻塞不终止其余批次。最终报告逐项区分实现、实际验证和剩余边界，不把阶段性提交当作目标完成。开发中仅执行聚焦测试；最终代码与环境就绪后按实际影响选一次完整验收集合。

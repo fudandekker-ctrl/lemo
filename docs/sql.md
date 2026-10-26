@@ -44,6 +44,8 @@ LAG/LEAD 支持已有类型的一至三个参数、INTEGER 正/零/负/NULL 偏�
 
 ## LOWER / ROUND 与去重增量
 
+显式SMALLINT/INTEGER/BIGINT CAST在除法、派生列、CASE和聚合输出重定型后仍保留，结果列及Describe使用显式目标类型。根查询GROUP BY分别保留“先CAST再分组”和“先分组再CAST”的域；不满足重定型后分组条件的SELECT/HAVING报错。嵌套重定型分组CAST等限制见[缺口清单](development/sql-foundations.md)，转换仍采用既有精度、溢出及ties-even规则。
+
 LOWER 按 C locale 仅转换 ASCII A—Z，非 ASCII 保持，保留 NULL。ROUND 支持数值单参数和带整数 scale 的形式；DECIMAL scale 必须非 NULL 固定整数，动态 DECIMAL scale 拒绝。INTEGER/DOUBLE 允许执行期 scale；PG 原生单参 FLOAT8 ROUND 保持 ties-to-even，NUMERIC 签名保持 ties-away；来源和 SQL 保持原样，PG 自身不支持的函数签名仍在绑定时报错。Statement/Portal 描述、原始 99 条结果和限制见[持续补齐记录](work-items/architecture-evolution.md#operator-completion)，类型差异见[独立说明](type-semantics-differences.md)。
 
 当前无排序整分区 SUM/COUNT/MIN/MAX 窗口已接通（LocalPlan v7，先 Gather 单任务），保留明细行与类型/NULL；移动ROWS与GROUPS/EXCLUDE已沿v19/v48接通，RANGE值偏移仍待补；v10 的累计 frame 与 v11 排名增量见下文。见[设计与范围](design/README.md#whole-partition-window)。

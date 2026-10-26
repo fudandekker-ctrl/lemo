@@ -125,6 +125,8 @@ converter 在 PG 缓存 Describe 前统一推导支持表达式的类型，再�
 
 DECIMAL 来源映射为精确 NUMERIC(p,s)，固定读取 Schema 与 PG typmod 的精度/小数位必须一致；列适配使用固定 Schema 的完整类型，不能仅从 NUMERIC OID 推断。当前支持原样投影、排序与 SUM/MIN/MAX；SUM 使用 DECIMAL(38,s)，整数输入 s=0；MIN/MAX 保持输入类型。算术不由来源接入推断为已支持。
 
+显式整数CAST不能因PG最初的整数类型推导而丢失。adapter借助PG自身raw parser保留CAST的操作符/列/函数token位置，在自有定型时恢复SMALLINT/INTEGER/BIGINT转换；不按共享左子表达式位置匹配，也不重新执行业务SQL。必要的隐式NUMERIC桥仅用于让PG保留显式身份转换，公共计划仍是已有有检查CAST。根查询的GROUP BY保留原始分组域，公共定型后重新检查SELECT/HAVING，不能因PG去重而把先CAST再分组改成先分组再CAST。嵌套重定型的歧义CAST分组、需重建的分组集/含子查询分组尚未贯通，明确拒绝并列入[缺口清单](../development/sql-foundations.md)。
+
 **UNION ALL 的当前接入：** 仍由 PG 完成初始规划，adapter 将 Append/MergeAppend 翻译为已有 UnionAll 关系节点，不将 PG 合并算法带入 C++。按位置统一各分支的公共类型、可空性及字段身份，Describe 和执行共用同一 converter 定型；DECIMAL 的精确共同精度超过 38 时明确拒绝。每个分支先完成自己的排序/LIMIT，Union 不声明输入/输出顺序，外层排序/LIMIT 独立保留。master 用已有 Narrow 分区映射完整且不重复地覆盖各分支；全局算子或 Gather 消费者不能融合到多任务阶段时，沿现有 materialize/Stage 路径先完成其单任务结果，不放松公共校验。所有运行输出仍由 OutputTracker/既有恢复管理。当前接通已有来源/算子范围内的 UNION ALL；后续 SELECT DISTINCT/UNION DISTINCT 复用分组聚合，详见本节末尾持续补齐。INTERSECT、EXCEPT、混合业务来源的纯常量分支等仍明确拒绝，不实现 Values、共享 CTE 或新调度权威。源码与验收见[本轮记录](../work-items/architecture-evolution.md#union-all-slice)。
 
 上述约束归入本标准设计；开发映射与实际证据见 [P05 实施记录](../work-items/P05-resident-frontend.md)，不另设平行架构。
