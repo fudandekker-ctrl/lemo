@@ -1552,7 +1552,7 @@ v34复用v31 arguments段，无新字段，Correlation=12；必须恰好两个DO
 <a id="sql-capabilities-current-validation"></a>
 ### SQL能力当前实现与最终验证边界
 
-当前公共计划支持BoundPlan v4/v5、LocalPlan最高v57及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
+当前公共计划支持BoundPlan v4/v5、LocalPlan最高v58及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
 
 <a id="quantified-comparisons-v47"></a>
 ### 单列比较 ANY / ALL（LocalPlan v47）
@@ -1789,4 +1789,13 @@ v57复用v52行优先expressions布局，将Values输入数从0扩到0或1；旧
 
 Worker对零输入继续绑定原生LogicalExpressionGet；有输入时以原生输入与私有模板索引作CrossProduct，再用类型化平衡CASE选择单元格，保留输入行数和重复次数。固定DuckDB1.4.3的foldable ExpressionGet会忽略其child基数，因而不能把常量模板直接挂在输入后。模板索引和CASE只在任务内生成，公开计划保持紧凑；PG plan-handle 512KiB、BoundPlan 4MiB、LocalPlan 8MiB及10000单元格等校验不变，未通过放宽预算接入。
 
-PG ValuesScan中的PARAM_EXEC保留所属Plan，adapter复用既有ScalarSubquery/EXISTS/Mark生产者，以真实单行Values种子连接参数，再由有输入Values直接引用。前端证明输入至多一行、标量检查不会因多行失败，并只接现有受控表达式/Count/Min/Max等可证明不会抛SQL表达式错误的子图；单元格的转换和表达式也需安全。原始函数/关系权限及Portal启动重检保持，字段类型从实际生产者推导，未使用列也不能靠不完整NUMERIC typmod猜测。允许的查询可组合外层过滤、LIMIT、JOIN、CTE、集合与窗口；多行标量基数、可能溢出的聚合、可失败单元格及未证明的子图仍明确0A000，待实现完整延迟需求域，不能视为所有VALUES子查询完成。PG LATERAL准入不因此开放。实际SQL/类型/权限、跨chunk和保存恢复证据见[交付记录](../work-items/sql-foundations.md)。
+PG ValuesScan中的PARAM_EXEC保留所属Plan，adapter复用既有ScalarSubquery/EXISTS/Mark生产者，以真实单行Values种子连接参数，再由有输入Values直接引用。前端证明输入至多一行、标量检查不会因多行失败，并只接现有受控表达式/Count/Min/Max等可证明不会抛SQL表达式错误的子图；单元格的转换和表达式也需安全。原始函数/关系权限及Portal启动重检保持，字段类型从实际生产者推导，未使用列也不能靠不完整NUMERIC typmod猜测。允许的查询可组合外层过滤、LIMIT、JOIN、CTE、集合与窗口；v58已沿下述契约接多行标量的按需基数检查；可能溢出的聚合、其他可失败单元格及未证明的子图仍明确0A000，待实现完整延迟需求域，不能视为所有VALUES子查询完成。PG LATERAL准入不因此开放。实际SQL/类型/权限、跨chunk和保存恢复证据见[交付记录](../work-items/sql-foundations.md)。
+
+<a id="deferred-scalar-v58"></a>
+### VALUES标量子查询的按需基数检查（LocalPlan v58）
+
+公共受控表达式`__cspark_scalar_value(value T, rows BIGINT NOT NULL)`返回nullable T：零行返回有类型NULL，一行保留值及NULL，多行抛标量基数错误，负行数拒绝；v57及以前拒绝该表达式。它是可失败表达式，继续接受既有检查物化边界，不能将错误节点当作安全表达式或取消中间检查。Worker绑定原生typed callback，CASE/COALESCE保留分支短路；当前远端错误仍映射XX000，不宣称PG 21000映射。
+
+仅在参数只被VALUES单元格消费、RHS不含可失败表达式且无法证明至多一行时，adapter用既有Limit 2与全局MIN/COUNT收集有类型值和0/1/2行数，再在实际单元格引用处放入上述表达式。两行时MIN值不对外使用，一行NULL不可丢；纯JOIN、DISTINCT、集合、分组及HAVING沿既有关系语义。可失败RHS及被其他节点共用的参数保持原门禁，不预执行潜在错误来伪装延迟求值。
+
+有限LIMIT仅允许独占Project链下的VALUES前缀，将模板数截到OFFSET+LIMIT，再沿完整校验和检查物化执行；OFFSET跳过的前缀仍求值，不通过共享根推动裁剪。LIMIT 0、经过Filter/Sort或其他未证明消费者的有限LIMIT明确0A000，等待完整需求域。MATERIALIZED共享根保持完整生产者求值契约，外层LIMIT不能隐藏其中的错误。计划描述、字段类型和收集关系整体进入现有保存恢复，不依赖PG存活。

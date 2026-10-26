@@ -104,6 +104,7 @@ struct LocalOutputPort {
     bool required = true;
 };
 struct LocalPlan {
+    // v58 adds demand-evaluated scalar subquery cardinality checks.
     // v57 permits one complete input for VALUES row expressions.
     // v56 adds FLOAT/DOUBLE RANGE offsets with the v55 layout.
     // v55 adds typed exact numeric RANGE frame boundaries.

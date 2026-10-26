@@ -41,7 +41,7 @@ class GraphAdapter {
     const CsparkPgGraph &input_;
     BoundPlan plan_;
     std::map<uint32_t,View> views_,params_;
-    std::set<uint32_t> used_params_,fallible_exists_;
+    std::set<uint32_t> used_params_,fallible_exists_,cell_only_params_,deferred_params_,deferred_values_;
     std::map<uint32_t,std::pair<View,const CsparkPgExpr *>> marks_;
     uint32_t next_=1,entries_=0;
     bool inferring_=false,mark_predicate_=false;
@@ -98,7 +98,11 @@ class GraphAdapter {
             e->kind==CSPARK_PG_TEXT || e->kind==CSPARK_PG_BOOLEAN || e->kind==CSPARK_PG_DATE || e->kind==CSPARK_PG_NULL;
         // A literal is not a child attribute. Reusing a constant-valued RHS
         // slot here would turn SELECT 1 into NULL after an unmatched outer row.
-        if(!literal)for(uint32_t i=0;i<children.size();++i){auto found=children[i].fields.find(key);if(found!=children[i].fields.end())return e->kind==CSPARK_PG_GROUPING?cast_expression(column(children[i],found->second,i),{TypeKind::Integer}):column(children[i],found->second,i);}
+        if(!literal)for(uint32_t i=0;i<children.size();++i){auto found=children[i].fields.find(key);if(found!=children[i].fields.end()){
+            auto value=column(children[i],found->second,i);const auto count=children[i].fields.find(key+"#scalar_count");
+            if(count!=children[i].fields.end()){graph().version=std::max<uint32_t>(graph().version,58);return scalar_expression("__cspark_scalar_value",{value,column(children[i],count->second,i)});}
+            return e->kind==CSPARK_PG_GROUPING?cast_expression(value,{TypeKind::Integer}):value;
+        }}
         const auto type=scalar(e->type);if(type.kind==TypeKind::SmallInt)graph().version=std::max<uint32_t>(graph().version,21);if(type.kind==TypeKind::Float)graph().version=std::max<uint32_t>(graph().version,22);
         if(type.kind==TypeKind::Uuid)graph().version=std::max<uint32_t>(graph().version,40);
         if(type.kind==TypeKind::Blob)graph().version=std::max<uint32_t>(graph().version,41);
@@ -413,6 +417,38 @@ class GraphAdapter {
         for(auto child:node.children)if(fallible_subgraph(child,seen))return true;
         return false;
     }
+    bool has_cardinality_check(const Expression &e) {
+        if(e->kind==ExpressionKind::Scalar && e->name=="__cspark_scalar_value")return true;
+        for(const auto &child:e->children)if(has_cardinality_check(child))return true;return false;
+    }
+    void limit_deferred_values() {
+        std::map<uint32_t,LocalPlanNode *> nodes;std::map<uint32_t,unsigned> consumers;
+        for(auto &node:graph().nodes){nodes.emplace(node.id,&node);for(auto child:node.children)++consumers[child];}
+        const std::set<uint32_t> shared(plan_.graph->shared_roots.begin(),plan_.graph->shared_roots.end());
+        for(const auto &output:graph().outputs)++consumers[output.node];for(auto id:shared)++consumers[id];
+        std::function<bool(uint32_t,std::set<uint32_t> &)> contains=[&](uint32_t id,std::set<uint32_t> &seen){
+            if(shared.count(id) || !seen.insert(id).second)return false;
+            if(deferred_values_.count(id))return true;for(auto child:nodes.at(id)->children)if(contains(child,seen))return true;return false;
+        };
+        for(const auto &limit:graph().nodes)if(limit.kind==LocalNodeKind::Limit && limit.limit){
+            auto id=limit.children[0];bool found=false;
+            while(!shared.count(id) && consumers[id]==1){auto &node=*nodes.at(id);
+                if(deferred_values_.count(id)){
+                    require(*limit.limit>0,"zero-limit deferred scalar VALUES requires empty propagation");
+                    const auto count=*limit.limit>UINT64_MAX-limit.offset?UINT64_MAX:*limit.limit+limit.offset;const auto rows=node.expressions.size()/node.schema.size();
+                    if(count<rows)node.expressions.resize(size_t(count)*node.schema.size());
+                    bool remaining=false;for(const auto &e:node.expressions)remaining|=has_cardinality_check(e);
+                    if(!remaining)deferred_values_.erase(id);found=true;break;
+                }
+                if(node.kind!=LocalNodeKind::Project || node.children.size()!=1)break;id=node.children[0];
+            }
+            if(!found){std::set<uint32_t> seen;require(!contains(limit.children[0],seen),"deferred scalar VALUES requires a complete or simple prefix consumer");}
+        }
+    }
+    Expression without_cardinality_check(const Expression &e) {
+        if(e->kind==ExpressionKind::Scalar && e->name=="__cspark_scalar_value")return null_expression(e->type);
+        auto value=*e;value.children.clear();for(const auto &child:e->children)value.children.push_back(without_cardinality_check(child));return std::make_shared<const BoundExpression>(std::move(value));
+    }
     bool at_most_one(uint32_t root,unsigned depth=0) {
         if(depth>=64)return false;
         const auto found=std::find_if(graph().nodes.begin(),graph().nodes.end(),[&](const auto &n){return n.id==root;});
@@ -430,9 +466,10 @@ class GraphAdapter {
         if(!seen.insert(root).second)return true;
         const auto found=std::find_if(graph().nodes.begin(),graph().nodes.end(),[&](const auto &n){return n.id==root;});require(found!=graph().nodes.end(),"parameter safety node");const auto &n=*found;
         switch(n.kind){
-        case LocalNodeKind::Input:case LocalNodeKind::Empty:case LocalNodeKind::Values:case LocalNodeKind::Project:case LocalNodeKind::Filter:case LocalNodeKind::Sort:case LocalNodeKind::Limit:case LocalNodeKind::NestedLoopJoin:case LocalNodeKind::LeftMarkJoin:break;
+        case LocalNodeKind::Input:case LocalNodeKind::Empty:case LocalNodeKind::Values:case LocalNodeKind::Project:case LocalNodeKind::Filter:case LocalNodeKind::Sort:case LocalNodeKind::Limit:case LocalNodeKind::NestedLoopJoin:case LocalNodeKind::LeftMarkJoin:case LocalNodeKind::InnerJoin:case LocalNodeKind::LeftJoin:case LocalNodeKind::RightJoin:case LocalNodeKind::FullJoin:
+        case LocalNodeKind::LeftSemiJoin:case LocalNodeKind::LeftAntiJoin:case LocalNodeKind::RightAntiJoin:case LocalNodeKind::UnionAll:case LocalNodeKind::Intersect:case LocalNodeKind::IntersectAll:case LocalNodeKind::Except:case LocalNodeKind::ExceptAll:break;
         case LocalNodeKind::ScalarSubquery:if(n.children.size()!=1 || !at_most_one(n.children[0]))return false;break;
-        case LocalNodeKind::Aggregate:
+        case LocalNodeKind::Aggregate:case LocalNodeKind::GroupingSets:
             for(const auto &aggregate:n.aggregates)if(aggregate.kind!=LocalAggregateKind::CountStar && aggregate.kind!=LocalAggregateKind::Count && aggregate.kind!=LocalAggregateKind::Min && aggregate.kind!=LocalAggregateKind::Max)return false;
             break;
         default:return false;
@@ -488,7 +525,12 @@ class GraphAdapter {
             for(const auto &field:child.schema)join.expressions.push_back(column(child,field.id,0));
             uint32_t next=0;for(const auto &field:child.schema)next=std::max(next,field.id);++next;
             auto field=value.schema[0];field.id=next;field.name="__scalar"+std::to_string(next_);join.schema.push_back(field);join.expressions.push_back(column(value,value.schema[0].id,1));
-            auto fields=child.fields;fields.emplace(key,next);child=append(std::move(join),std::move(fields));
+            auto fields=child.fields;fields.emplace(key,next);
+            if(deferred_params_.count(id)){
+                require(value.schema.size()==2,"deferred scalar pair schema");auto count=value.schema[1];count.id=++next;count.name="__scalar_count"+std::to_string(next_);
+                join.schema.push_back(count);join.expressions.push_back(column(value,value.schema[1].id,1));fields.emplace(key+"#scalar_count",next);
+            }
+            child=append(std::move(join),std::move(fields));
         }
         return child;
     }
@@ -621,6 +663,19 @@ public:
         return expression(e,sources)->type;
     }
     BoundPlan build() {
+        std::set<uint32_t> inside,outside;
+        std::function<void(const CsparkPgExpr *,std::set<uint32_t> &,unsigned)> refs=[&](const CsparkPgExpr *e,std::set<uint32_t> &ids,unsigned depth){
+            if(!e)return;require(depth<64 && e->children<=10000 && (!e->children || e->args),"parameter reference shape");
+            if(e->kind==CSPARK_PG_EXEC_PARAM)ids.insert(e->slot);for(uint32_t i=0;i<e->children;++i)refs(e->args[i],ids,depth+1);
+        };
+        for(uint32_t i=0;i<input_.nodes;++i){const auto &op=input_.operators[i];require(op.outputs<=10000 && (!op.outputs || op.target) && op.groups<=10000 && (!op.groups || op.group) && op.orders<=10000 && (!op.orders || op.order),"operator target dimensions");
+            for(uint32_t j=0;j<op.outputs;++j)refs(op.target[j].expression,outside,0);
+            refs(op.predicate,outside,0);refs(op.post_predicate,outside,0);
+            for(uint32_t j=0;j<op.groups;++j)refs(op.group[j],outside,0);for(uint32_t j=0;j<op.orders;++j)refs(op.order[j].expression,outside,0);
+            refs(op.range_start_offset,outside,0);refs(op.range_end_offset,outside,0);
+            if(op.kind==CSPARK_PG_OP_VALUES){require(uint64_t(op.value_rows)*op.outputs<=10000 && op.values,"VALUES parameter dimensions");for(uint32_t j=0;j<op.value_rows*op.outputs;++j)refs(op.values[j],inside,0);}
+        }
+        for(auto id:inside)if(!outside.count(id))cell_only_params_.insert(id);
         for(uint32_t i=0;i<input_.nodes;++i){const auto &op=input_.operators[i];require(!views_.count(op.id) && op.kind<=CSPARK_PG_OP_EXISTS_SUBQUERY && op.children<=128 && (!op.children || op.child_ids),"operator identity/arity");
             if(op.kind==CSPARK_PG_OP_VALUES){
                 require(!op.children && op.outputs && op.outputs<=10000 && op.target && op.value_rows && uint64_t(op.value_rows)*op.outputs<=10000 && op.values && !op.predicate && !op.post_predicate && !op.source && !op.groups && !op.orders,"VALUES descriptor");
@@ -647,8 +702,9 @@ public:
                     std::set<uint32_t> seen;require(demand_safe_relation(input.node,seen),"VALUES cell subquery requires demand-safe producer or deferred parameter execution");
                     node.children={input.node};
                     for(uint32_t cell=0;cell<op.value_rows*op.outputs;++cell){auto value=cast_expression(expression(op.values[cell],{input}),node.schema[cell%op.outputs].type);
-                        require(!expression_requires_acceptance(value),"VALUES cell expression requires deferred parameter execution");node.expressions.push_back(std::move(value));}
-                    graph().version=std::max<uint32_t>(graph().version,57);views_.emplace(op.id,append(std::move(node),{}));continue;
+                        require(!expression_requires_acceptance(without_cardinality_check(value)),"VALUES cell expression requires deferred parameter execution");node.expressions.push_back(std::move(value));}
+                    graph().version=std::max<uint32_t>(graph().version,57);bool checked=false;for(const auto &e:node.expressions)checked|=has_cardinality_check(e);
+                    auto value=append(std::move(node),{});if(checked)deferred_values_.insert(value.node);views_.emplace(op.id,std::move(value));continue;
                 }
                 for(uint32_t cell=0;cell<op.value_rows*op.outputs;++cell)node.expressions.push_back(cast_expression(expression(op.values[cell],{}),node.schema[cell%op.outputs].type));
                 views_.emplace(op.id,append(std::move(node),{}));continue;
@@ -693,8 +749,15 @@ public:
             View result;
             if(kind==LocalNodeKind::ScalarSubquery){
                 require(children.size()==1 && children[0].schema.size()==1 && !params_.count(op.exec_param),"scalar producer dimensions/identity");
-                graph().version=std::max<uint32_t>(graph().version,13);LocalPlanNode n;n.kind=kind;n.children={children[0].node};n.schema=children[0].schema;n.schema[0].nullable=true;
-                result=append(std::move(n),{});params_.emplace(op.exec_param,result);
+                graph().version=std::max<uint32_t>(graph().version,13);
+                std::set<uint32_t> checked;
+                if(cell_only_params_.count(op.exec_param) && !at_most_one(children[0].node) && demand_safe_relation(children[0].node,checked)){
+                    LocalPlanNode cap;cap.kind=LocalNodeKind::Limit;cap.children={children[0].node};cap.schema=children[0].schema;cap.limit=2;auto limited=append(std::move(cap),{});
+                    LocalPlanNode collect;collect.kind=LocalNodeKind::Aggregate;collect.children={limited.node};collect.schema={{1,"__scalar_value",children[0].schema[0].type,true},{2,"__scalar_rows",{},false}};
+                    collect.aggregates={{LocalAggregateKind::Min,column(limited,limited.schema[0].id,0)},{LocalAggregateKind::CountStar,{}}};
+                    result=append(std::move(collect),{});deferred_params_.insert(op.exec_param);
+                }else{LocalPlanNode n;n.kind=kind;n.children={children[0].node};n.schema=children[0].schema;n.schema[0].nullable=true;result=append(std::move(n),{});}
+                params_.emplace(op.exec_param,result);
             }else if(kind==LocalNodeKind::Input){
                 require(op.source>=1 && op.source<=input_.sources && children.empty(),"source operator");const auto &s=plan_.graph->sources[op.source-1].definition.schema;
                 LocalPlanNode n;n.input_port=op.source;n.schema=s;std::map<std::string,uint32_t> fields;
@@ -749,7 +812,7 @@ public:
                 filtered|=current->kind==LocalNodeKind::Filter;current=nodes.at(current->children[0]);
             }
         }
-        validate_bound_plan(plan_);return plan_;
+        validate_bound_plan(plan_);limit_deferred_values();validate_bound_plan(plan_);return plan_;
     }
 };
 }

@@ -317,6 +317,17 @@ private:
             result->else_expr=std::move(args.back());return std::move(result);}
         if(e->kind==K::Scalar){
             auto contract=scalar_contract(e->name);
+            if(contract.family==ScalarFamily::ScalarSubqueryValue){
+                d::ScalarFunction function("__cspark_scalar_value",{args[0]->return_type,d::LogicalType::BIGINT},type(e->type),
+                    [](d::DataChunk &input,d::ExpressionState &,d::Vector &result){for(d::idx_t row=0;row<input.size();++row){
+                        const auto count=input.GetValue(1,row).GetValue<int64_t>();
+                        if(count<0)throw d::InvalidInputException("invalid scalar subquery row count");
+                        if(count>1)throw d::InvalidInputException("scalar subquery returned more than one row");
+                        result.SetValue(row,count?input.GetValue(0,row):d::Value(result.GetType()));
+                    }});
+                function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                return d::make_uniq<d::BoundFunctionExpression>(type(e->type),function,std::move(args),nullptr);
+            }
             if(contract.family==ScalarFamily::RangeBucket){
                 const auto buckets=e->children[3]->integer;
                 const bool descending=e->children[4]->integer,nulls_first=e->children[5]->integer;

@@ -31,7 +31,7 @@
 | C | RANGE 偏移/GROUPS/EXCLUDE | v48已补GROUPS/EXCLUDE；v55已接整数/DECIMAL偏移、一般非偏移边界、排序方向/空帧/EXCLUDE与排名/取值/聚合组合；v56已补FLOAT/DOUBLE的NaN/无穷与相等边界peers；日期时间INTERVAL偏移继续实施，完整消费者求值域继续审计 |
 | D | LAG/LEAD及帧取值参数按需求值 | v50已补LAG/LEAD、v51补帧取值；覆盖未访问错误、当前行动态索引、NULL/空帧与跨chunk，后续组合审计仍继续 |
 | E | VALUES/常量关系 | v52自有叶和PG ValuesScan/常量Result、独立路由已接；已验独立/派生/JOIN/CTE/集合/窗口、NULL/精度/参数和保存图恢复。v57已接可证明安全的多行单元格子查询参数，含标量/EXISTS/IN/ALL及保存恢复；可失败生产者/单元格和LATERAL仍与F继续补齐 |
-| F | 子查询/CTE | 已补v47不相关单列比较ANY/ALL与EXISTS InitPlan；条件可失败子图需求域、VALUES未证明安全的参数及其余形状继续系统测试：标量/EXISTS/IN/ANY/ALL、关联、多层、非递归共享和内联；修复具体复现 |
+| F | 子查询/CTE | 已补v47不相关单列比较ANY/ALL与EXISTS InitPlan；条件可失败子图需求域、v58已接纯RHS标量单元格按需基数/CASE/COALESCE和简单LIMIT，其他未证明安全的参数及其余形状继续系统测试：标量/EXISTS/IN/ANY/ALL、关联、多层、非递归共享和内联；修复具体复现 |
 | G | 关系组合与类型贯通 | G1已补显式整数CAST及根查询分组域恢复，G2补无时区DATE↔TIMESTAMP转换与共同类型；嵌套分组CAST仍需scope内保存。继续系统测试：JOIN/聚合/HAVING/DISTINCT/集合/Sort/Limit；19种既有类型、NULL/精度/日期条件表达式 |
 | H | 递归 CTE/SRF/UDF | H1已核对PG17.4/DuckDB1.4.3及15种真实拒绝形状，见[证据与最小路径](../work-items/sql-foundations.md#extension-assessment)。整数SRF、受控PG安全SQL表达式展开可继续兼容实施；递归工作表表示/求值域与原生UDF实现版本权威需先明确契约，不能仅放宽门禁 |
 

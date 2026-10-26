@@ -98,3 +98,6 @@ network_cluster 经 `scripts/test_network_planner.py` 在一次测试内拥有�
 `pg_bound_plan`、`pg_relational` 等 Python 场景原本已在一个 Planner 上批量 export；`pg_aggregation`、`catalog_frontend` 的部分映射组仍单独拥有 Planner 并检查其关闭边界，本轮不改变这些边界。正常 resident PG 测试要求关闭 private debug，不能套用该 wrapper。Hudi/Java 原生互操作和其他未改入口本轮不展开、不重跑。
 
 只运行修改入口与现有 fixture 隔离检查；不能将这组测试通过视作同时进行的元信息合并验收。实际结果见[其他私有 PG 测试优化](work-items/private-pg-expansion.md)。
+
+
+SQL单元格标量需求域：`pg_deferred_scalar`覆盖VALUES中的空/单/多行、NULL、CASE/COALESCE、纯JOIN/分组/HAVING/DISTINCT/集合RHS、准备参数、简单OFFSET/LIMIT及MATERIALIZED完整域，并在停PG后验证v58保存图三种恢复。修改受控标量表示或callback时同时选择`local_plan`、`worker_local_plan`；修改参数连接/类型时选择`pg_adapter`、`pg_values_subqueries`。这是受影响聚焦集合，不是全仓或完整SQL兼容验收。

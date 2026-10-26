@@ -147,6 +147,10 @@ std::string expression_sql(const Expression &e) {
             std::string args;for(const auto &arg:e->children){if(!args.empty())args+=",";args+=expression_sql(arg);}
             return "CAST(hash("+args+") AS DECIMAL(20,0))";
         }
+        if(e->name=="__cspark_scalar_value"){
+            const auto value=expression_sql(e->children[0]),count=expression_sql(e->children[1]),type=type_sql(e->type);
+            return "CASE WHEN "+count+"<0 THEN CAST(error('invalid scalar subquery row count') AS "+type+") WHEN "+count+">1 THEN CAST(error('scalar subquery returned more than one row') AS "+type+") WHEN "+count+"=0 THEN CAST(NULL AS "+type+") ELSE "+value+" END";
+        }
         if(e->name=="date_extract"){
             const auto field=expression_sql(e->children[0]),date=expression_sql(e->children[1]);
             auto part=e->children[0];while(part->kind==ExpressionKind::Cast)part=part->children[0];
@@ -281,6 +285,7 @@ Expression case_expression(std::vector<Expression> children) {
 namespace cspark {
 ScalarContract scalar_contract(const std::string &name) {
     static const ScalarContract contracts[]{
+        {"__cspark_scalar_value","",2,2,ScalarFamily::ScalarSubqueryValue,true,58},
         {"__cspark_range_bucket","",6,6,ScalarFamily::RangeBucket,false,39},
         {"__cspark_partition_hash","hash",1,10000,ScalarFamily::PartitionHash,false,38},
         {"repeat","repeat",2,2,ScalarFamily::TextRepeat,true,36},
@@ -317,7 +322,9 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
     require(args.size()>=contract.min_args && args.size()<=contract.max_args,"scalar function arity");
     bool nullable=false;for(const auto &arg:args){require(bool(arg),"missing scalar argument");nullable|=arg->nullable;}
     DataType result{TypeKind::Boolean};
-    if(contract.family==ScalarFamily::RangeBucket){
+    if(contract.family==ScalarFamily::ScalarSubqueryValue){
+        require(args[1]->type==DataType{TypeKind::BigInt} && !args[1]->nullable,"scalar row count requires non-NULL BIGINT");result=args[0]->type;nullable=true;
+    }else if(contract.family==ScalarFamily::RangeBucket){
         require(args[0]->type==args[1]->type && args[0]->type==args[2]->type,"range bounds type mismatch");
         require(args[3]->kind==ExpressionKind::Integer && args[3]->integer>0 && args[3]->integer<=10000,"range bucket count must be fixed");
         require(args[4]->kind==ExpressionKind::BooleanLiteral && args[5]->kind==ExpressionKind::BooleanLiteral,"range sort flags must be fixed");

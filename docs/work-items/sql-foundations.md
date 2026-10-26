@@ -185,3 +185,13 @@ PG ValuesScan的单元格PARAM_EXEC保留owner Plan，C++类型从实际Scalar/E
 protocol验证v57有输入保存读取及v56/双输入/非法引用/nullable拒绝。Worker6000行展开12000行，混合列/常量与全常量模板、NULL/重复/空输入比袋；master请求7分区、3个文件输入（含重复文件）的完整Gather、列引用与全常量、空/非空四种组合，公共bound/执行计划保存读取、真实Worker结果双向EXCEPT ALL通过。最终worker_local_plan/pg_values_subqueries/typed_execution 3/3（132.30秒：8.03/38.19/86.03秒），随后补足master全常量组合的typed_execution 1/1（85.30秒）。legacy pg_literal_values与pg_adapter的51.23/0.33秒证据复用自`batch-e3-values-parameters-final.log`，其零输入执行路径未再变更；local_plan 0.55秒复用自core批次。没有重复全仓回归。
 
 Worker旧网络夹具曾在成功状态后把合法close_query=draining当失败（core日志），现按既有接口在原截止时间内轮询直至closed；不是放宽结果/关闭断言，也不是bootstrap失败。日志统一为`runs/sql-foundations/batch-e3-values-parameters-{build,tests,accepted,v57,core,final,delivery,master-final}.log`。最终构建、218文件模块边界、Python语法、增量文档本地链接和diff检查通过，未推送。
+
+## F3：VALUES标量子查询按需基数检查 v58
+
+固定PG17.4 `nodeSubplan.c::ExecScanSubPlan/ExecSetParamPlan`的标量子查询要求零行NULL、单行取值、多行错误；条件分支未消费该参数不能提前抛基数错误。本批为仅在VALUES单元格消费的纯RHS拆分“收集至多两行”和“消费时检查”：既有Limit 2→MIN/COUNT给出有类型值及0/1/2行数，公共受控`__cspark_scalar_value`在原生CASE/COALESCE选中的单元格检查。其他参数消费者和可失败RHS保持原边界，不引入业务SQL执行。v58沿现有scalar布局，v57拒绝新表达式。
+
+Worker既有可失败节点检查物化继续生效；未取消任何检查。简单有限LIMIT只在独占Project链下裁剪VALUES模板到OFFSET+LIMIT，跳过的OFFSET前缀仍求值，共享根不被裁剪。LIMIT 0、Filter/Sort或其他未证明的有限消费者仍0A000；SUM/可失败RHS、其他可失败单元格与LATERAL继续推进。多行错误沿当前远端通道为XX000，尚未映射PG 21000。
+
+新增resident专项覆盖空/单/多行及多行全NULL、CASE/COALESCE未访问错误、纯JOIN/分组/HAVING/DISTINCT/集合RHS、准备参数、前缀LIMIT/OFFSET与MATERIALIZED完整域；保存v58共享图后停PG，验证结果复用、Worker重启lineage重算及原预算三种恢复。Worker对19种公共类型各6000行检查单行值复制和零行有类型NULL，另验负行数、多行错误和未选CASE分支；协议检查v58 roundtrip、v57拒绝及非NULL BIGINT计数契约。测试不把DuckDB的预计算标量行为当作PG按需求值oracle。
+
+最终聚焦`worker_local_plan/pg_deferred_scalar/pg_values_subqueries/pg_adapter/local_plan`5/5（78.25秒），见`runs/sql-foundations/batch-f3-final-focused.log`；新增专项15个成功查询、5个真实基数错误、4个明确待办形状及三种停PG恢复，制品`runs/pg-resident-sy03rmo5/deferred-scalar-acceptance.json`。早期用MOD谓词验证多NULL错误触发现有可失败RHS门禁，改用等价纯OR谓词；排序有限消费者仍门禁，测试不将其误报为已支持。构建、Python语法、218文件模块边界、变更链接及diff检查通过。仅macOS单机多进程；未运行全仓回归，持续目标与其余缺口保持开放。

@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -615,6 +615,60 @@ def main():
             (root/'uuid-acceptance.json').write_text(json.dumps({'queries':evidence,'binary_parameters':values,'oid':2950,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS UUID source/literals/NULL/comparison/group/Join/sort, native binary parameters/results and Describe',flush=True)
             return
+        if args.case=='deferred-scalar':
+            evidence=[]
+            def check(sql,expected=None):
+                rows,errors,_,_=client.query(sql);assert not errors,(sql,errors)
+                if expected is None:expected=db.execute(sql.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()
+                wanted=[[None if v is None else 't' if v is True else 'f' if v is False else str(v) for v in row] for row in expected]
+                assert rows==wanted,(sql,rows,wanted);evidence.append({'sql':sql,'rows':len(rows)})
+            check('VALUES ((SELECT id FROM business.items WHERE id<0)),(NULL) ORDER BY 1 NULLS LAST')
+            check('VALUES ((SELECT id FROM business.items WHERE id=2)),(NULL) ORDER BY 1 NULLS LAST')
+            check('VALUES ((SELECT label FROM business.items WHERE id=0)),(NULL::TEXT) ORDER BY 1 NULLS LAST')
+            check('VALUES (CASE WHEN (SELECT COUNT(*) FROM business.items)>0 THEN 7 ELSE (SELECT id FROM business.items) END),(NULL) ORDER BY 1 NULLS LAST',[(7,),(None,)])
+            check('VALUES (COALESCE((SELECT id FROM business.items WHERE id=2),(SELECT id FROM business.items))),(NULL) ORDER BY 1 NULLS LAST',[(2,),(None,)])
+            check('VALUES (7),((SELECT id FROM business.items)) LIMIT 1',[(7,)])
+            check('VALUES (7),(8),((SELECT id FROM business.items)) LIMIT 1 OFFSET 1',[(8,)])
+            check('VALUES ((SELECT MAX(id) FROM business.items GROUP BY active HAVING active IS NULL)),(NULL) ORDER BY 1 NULLS LAST')
+            check('VALUES ((SELECT DISTINCT id FROM business.items WHERE id=2)),(NULL) ORDER BY 1 NULLS LAST')
+            check('VALUES ((SELECT a.id FROM business.items a JOIN business.items b ON a.id=b.id WHERE a.id=2)),(NULL) ORDER BY 1 NULLS LAST')
+            check('VALUES (CASE WHEN (SELECT COUNT(*) FROM business.items)>0 THEN 7 ELSE (SELECT a.id FROM business.items a JOIN business.items b ON a.id=b.id) END),(NULL) ORDER BY 1 NULLS LAST',[(7,),(None,)])
+            check('VALUES ((SELECT id FROM business.items WHERE id=2 UNION SELECT id FROM business.items WHERE id<0)),(NULL) ORDER BY 1 NULLS LAST')
+            query('PREPARE deferred_values_parameter(integer) AS VALUES ($1),((SELECT id FROM business.items)) LIMIT 1')
+            for value in [3,9]:check('EXECUTE deferred_values_parameter('+str(value)+')',[(value,)])
+            query('DEALLOCATE deferred_values_parameter')
+            failures=[]
+            for sql in [
+                'VALUES ((SELECT id FROM business.items)),(NULL)',
+                'VALUES ((SELECT label FROM business.items WHERE id=0 OR id=5)),(NULL::TEXT)',
+                'VALUES (COALESCE((SELECT id FROM business.items WHERE id<0),(SELECT id FROM business.items))),(NULL)',
+                'VALUES ((SELECT id FROM business.items)),(7) LIMIT 1 OFFSET 1',
+                'WITH x(v) AS MATERIALIZED (VALUES (7),((SELECT id FROM business.items))) SELECT v FROM x LIMIT 1',
+            ]:
+                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='XX000' and 'scalar subquery returned more than one row' in errors[0]['M'],(sql,rows,errors)
+                failures.append({'sql':sql,'sqlstate':errors[0]['C'],'reason':errors[0]['M']})
+            pending=[]
+            for sql in [
+                'VALUES (7),((SELECT id FROM business.items)) ORDER BY 1 LIMIT 1',
+                'VALUES (7),((SELECT id FROM business.items)) LIMIT 0',
+                'SELECT v FROM (VALUES (7),((SELECT id FROM business.items))) x(v) WHERE v=7 LIMIT 1',
+                'VALUES ((SELECT MOD(id,0) FROM business.items)),(NULL)',
+            ]:
+                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
+                pending.append({'sql':sql,'reason':errors[0]['M']})
+            saved=query('SELECT pg_catalog.cspark_compile('+literal('VALUES (7),((SELECT id FROM business.items)) LIMIT 1')+')')[0][0]
+            assert 'CSPARK_LOCAL_PLAN 58' in saved,saved;(root/'deferred-scalar.bound').write_text(saved)
+            shared_sql='WITH x(v) AS MATERIALIZED (VALUES ((SELECT id FROM business.items WHERE id=2)),(2),(NULL)) SELECT a.v,b.v FROM x a JOIN x b ON a.v=b.v ORDER BY 1,2'
+            check(shared_sql)
+            shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
+            assert 'CSPARK_BOUND_PLAN 5' in shared and 'CSPARK_LOCAL_PLAN 58' in shared,shared
+            shared_bound=root/'shared-deferred-scalar.bound';shared_bound.write_text(shared)
+            run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
+            from test_bound_recovery import check_bound_recovery
+            recovery=check_bound_recovery(binary,root,shared_bound,typed,db,[(2,2)]*4,prefix='deferred-scalar-pg-recovery',kind='bound')
+            (root/'deferred-scalar-acceptance.json').write_text(json.dumps({'queries':evidence,'failures':failures,'pending':pending,'recovery':recovery,'workers':[worker_endpoint,peer_endpoint],'semantics':'bounded pure RHS collector; cardinality checked only at demanded VALUES cell'},indent=2)+'\n')
+            print('PASS deferred scalar cardinality at VALUES demand',flush=True)
+            return
         if args.case=='values-subqueries':
             evidence=[]
             def check(sql,expected=None,expected_oids=None):
@@ -670,12 +724,13 @@ def main():
             query('DEALLOCATE values_subquery_parameter')
             pending=[]
             for sql in [
-                'VALUES ((SELECT id FROM business.items)),(NULL)',
                 'VALUES ((SELECT SUM(amount) FROM business.items)),(NULL)',
                 'VALUES (MOD((SELECT MAX(id) FROM business.items),0)),(NULL)',
             ]:
                 rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
                 pending.append({'sql':sql,'reason':errors[0]['M']})
+            rows,errors,_,_=client.query('VALUES ((SELECT id FROM business.items)),(NULL)')
+            assert not rows and errors and errors[0]['C']=='XX000' and 'scalar subquery returned more than one row' in errors[0]['M'],(rows,errors)
             large='VALUES ((SELECT MAX(id) FROM business.items)),'+','.join('('+('NULL' if i%11==0 else str(i%17))+')' for i in range(2499))+' ORDER BY 1 NULLS LAST'
             check(large)
             large_wire=query('SELECT pg_catalog.cspark_compile('+literal(large)+')')[0][0]

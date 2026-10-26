@@ -92,6 +92,14 @@ int main() {
                 bool rejected=false;try{encode_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"invalid input VALUES admitted");
             }
         }
+        {
+            auto value=scalar_expression("__cspark_scalar_value",{integer_expression(7),integer_expression(1)});
+            require(value->type==DataType{TypeKind::BigInt} && value->nullable && expression_requires_acceptance(value),"scalar result type/evaluation contract");
+            LocalPlan plan;plan.version=58;LocalPlanNode seed;seed.id=1;seed.kind=LocalNodeKind::Values;seed.schema={{1,"v",{},true}};seed.expressions={value};plan.nodes={seed};plan.outputs={{0,1,true}};
+            const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"deferred scalar roundtrip");
+            plan.version=57;bool rejected=false;try{encode_local_plan(plan);}catch(const std::exception &){rejected=true;}require(rejected,"old version admitted deferred scalar");
+            rejected=false;try{scalar_expression("__cspark_scalar_value",{integer_expression(7),null_expression()});}catch(const std::exception &){rejected=true;}require(rejected,"nullable scalar count admitted");
+        }
         for(auto kind:{LocalValueWindowKind::First,LocalValueWindowKind::Last,LocalValueWindowKind::Nth}){
             LocalPlan plan;plan.version=49;Schema schema{{1,"v",{},true},{2,"n",{TypeKind::Integer},true}};plan.inputs={{0,schema}};
             LocalPlanNode input;input.id=1;input.schema=schema;

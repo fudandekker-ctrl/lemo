@@ -104,6 +104,32 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"RANGE same-bound peer/NaN/infinity/rounding/chunk mismatch");
     }
     for(const auto &field:schema){
+        LocalPlan plan;plan.version=58;plan.inputs={{0,schema}};LocalPlanNode input;input.schema=schema;
+        LocalPlanNode project;project.id=1;project.kind=LocalNodeKind::Project;project.children={0};project.schema={{100,"value",field.type,true}};
+        project.expressions={scalar_expression("__cspark_scalar_value",{column(0,field),integer_expression(1)})};plan.nodes={input,project};plan.outputs={{0,1,true}};
+        const auto output=directory/("scalar-copy-"+field.name+".parquet");
+        {ParquetOutputWriter writer(executor,project.schema,{output});executor.query(bind_local_output(decode_local_plan(encode_local_plan(plan)),{{0,{window_source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+        const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+        const auto expected="SELECT "+sql_identifier(field.name)+" FROM read_parquet("+sql_string(window_source.string())+")";
+        require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"deferred scalar changed typed value/NULL/chunk");
+        plan.nodes[1].expressions={scalar_expression("__cspark_scalar_value",{column(0,field),integer_expression(0)})};
+        {ParquetOutputWriter writer(executor,project.schema,{output});executor.query(bind_local_output(plan,{{0,{window_source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+        require(executor.query("SELECT * FROM read_parquet("+sql_string(output.string())+") WHERE value IS NOT NULL").rows==0,"empty scalar emitted a value");
+        if(field.name==schema.front().name){
+            for(const auto count:{int64_t(-1),int64_t(2)}){
+                auto checked=scalar_expression("__cspark_scalar_value",{column(0,field),integer_expression(count)});
+                plan.nodes[1].expressions={checked};bool failed=false;
+                try{executor.query(bind_local_output(plan,{{0,{window_source}}},0));}catch(const std::exception &error){
+                    failed=std::string(error.what()).find(count<0?"invalid scalar subquery row count":"scalar subquery returned more than one row")!=std::string::npos;
+                }
+                require(failed,"deferred scalar accepted invalid cardinality");
+                plan.nodes[1].expressions={case_expression({comparison_expression("=",integer_expression(0),integer_expression(1)),checked,null_expression(field.type)})};
+                require(executor.query(bind_local_output(plan,{{0,{window_source}}},0)).rows==6000,"unselected scalar cardinality evaluated");
+            }
+        }
+
+    }
+    for(const auto &field:schema){
         const auto t=field.type.kind;
         if(t!=TypeKind::BigInt && t!=TypeKind::Integer && t!=TypeKind::SmallInt && t!=TypeKind::Decimal && widened_integer_type(field.type)==field.type)continue;
         LocalPlan plan;plan.version=55;plan.inputs={{0,schema}};
