@@ -984,3 +984,69 @@ Writer已提交状态从相同规范字节独立decode，避免保留非const别
 
 
 最终受影响范围8/8通过，65.00秒；typed_recovery原19种情形全部通过（runs/typed-recovery-_ptbbj20/recovery-acceptance.json），真实Worker/Coordinator恢复、DAG与取消/重试均保持。模块边界215文件、差异检查、SQL摘要/结果比较、计时coverage完整性及冻结输入一致性通过，无bootstrap失败。原始失败7/8与修正后最终8/8分列，不抹去失败、不称全仓回归；最终运行源码/binary/module摘要与optimized-final一致。仅文档收尾不重复引擎验证。本地按本定点修正提交、不推送。
+
+<a id="aqe-activation-observability"></a>
+## AQE activation contract and observability (2026-10-26)
+
+Scope: user authorized state/exception review, then activation trace/metrics and
+original Q88 measurement. No optimizer, codec comparison, validation, lock,
+checkpoint format or recovery policy changes. Worktree codex/framework-overhead.
+
+Source review: coordinator.cpp prepare appends durable revision before activation;
+DAGScheduler::submit_ready holds query state lock and only restores/begins/submits
+after prepare returns. StageOutputTracker builds a temporary ShuffleManager,
+checks pending selections, replaces OutputTracker/MaterializationState, then
+installs shuffle and its plan. MaterializationState validates graph, creates an
+expected copy with only declared task updates, compares two canonical encodings,
+and installs its plan. OutputTracker copies the plan; StageExecutionState checks
+round=0/waiting_dependencies, unchanged parents and task uniqueness, installs task
+sets and writes lifecycle events. Finally coordinator copies its plan. There is
+no multi-object rollback; intermediate exceptions can leave partial memory, and
+query error handling fences/abandons/aborts/detaches instead of submitting revised
+tasks. Error cleanup itself can throw on filesystem failures. Resume uses a new
+coordinator with original plan, durable revision replay and selected-output
+revalidation. This source audit does not certify all allocation/fsync failure
+points or HA. Contracts are recorded in the authoritative design.
+
+Implementation: optional query-local AqeTelemetry with 13 fixed phase metrics,
+parented bounded Chrome trace spans (stage, activation ordinal, exact ns,
+unwind error), second-based cumulative histogram buckets/count/sum, error count
+and trace-drop count. Explicit optional pointer propagated through existing
+activation owners; same operation order, checks and encoding retained. Default
+CSPARK_AQE_TELEMETRY disabled. Export exceptions are isolated on success and
+query-error paths; telemetry never authorizes scheduling/recovery. Distinct
+CSPARK_AQE_TELEMETRY_DIR permits explicit retention past QueryService release.
+No online scrape endpoint, OTLP, global trace IDs, lock-wait metrics, distributed
+propagation or automatic diagnostic-root retention is claimed.
+
+Validation development: scheduler_test initially failed compilation because its
+new ostringstream test lacked <sstream>; include fixed before tests. Focused
+scheduler_retry/dataset 2/2 passed (4.43s), covering nested parent/revision/stage,
+handled child errors, cap/drop while metrics continue, disabled collection and
+real materialization acceptance/rejection. Initial Q88 bag_equal, but its query
+release removed query-local telemetry, so it is not distribution evidence.
+Explicit sink added; final-source Q88 and affected regression follow below.
+
+Final-source Q88: original SQL/source types/manifest/PG module and exact comparator
+unchanged; bag_equal, request 12.445s, main Stage window 10.007s. 24 activation
+roots, 312 spans, zero drops/errors; trace parent containment and direct-child
+exclusive partition checked, metric counts/+Inf buckets/sums match trace exactly.
+Activation 2.711979s (27.10% of Stage); contract_encode_compare 2.321118s (85.59%
+of activation, 23.20% of Stage), shuffle_build 0.173586s (6.40%), separate
+materialization_validate 0.168964s (6.23%), all other exclusive time 0.048311s
+(1.78%). tracker_update 2.517580s is an inclusive parent and must not be added to
+its children. All plan copies together are about 0.033s; evidence supports
+addressing comparison-only serialization first, not a broad state-storage rewrite.
+No optimization is implemented or inferred from single-run request fluctuations.
+Debug/macOS ARM64/SF0.01/one host/two one-slot Workers; instrumented single-run
+diagnostic, not stable benchmark or multi-host production proof. Distribution and
+retained trace/metrics: runs/aqe-activation-observe/distribution.json and telemetry/.
+
+Final affected regression with telemetry enabled: 6/6 passed, 76.02s
+(dataset, scheduler_retry, typed_execution, typed_recovery, network_lifecycle,
+network_dag_recovery); typed recovery's 19 cases passed in
+runs/typed-recovery-l6vdmxf_/recovery-acceptance.json. Source/binary frozen hashes
+unchanged across Q88 and regression; module boundaries 216 files passed; no final
+test or bootstrap failures. No original99 or whole-repository regression claim.
+Existing source audit limitation remains: all activation allocation/log-I/O
+failure positions and unconditional error-cleanup completion are not certified.

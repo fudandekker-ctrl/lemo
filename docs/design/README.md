@@ -1490,3 +1490,32 @@ QueryScope新增词法父作用域与CTE定义集合，按ctelevelsup和名称�
 固定PG17.4源码`optimizer/plan/subselect.c:SS_process_ctes`的CTE_SUBLINK使用特殊setParam作生产者间通信，不能当普通标量结果。converter跳过该特殊InitPlan值路径，只用CteScan.ctePlanId索引自有PlannedStmt子计划并有循环/范围围栏；一个生产者仅转换一次。每个CteScan按生产者可见输出位置生成自己的Project/谓词，C++适配器将SHARED_ROOT私有标记变为BoundPlan v5共享根元数据，不把PG指针/OID/slot/cteParam送入公共图。PG Sort/Hash/Material选择仍不决定分布式实现；master沿既有根标记和Dataset/RDD选择中立物化与分支布局，Worker不感知CTE。无需修改PG Portal ABI2核心补丁或Task/ExecutionPlan版本，模块/master仍需匹配v5能力。
 
 显式物化根保留完整表达式求值域，外层空过滤不能隐藏根内错误；未使用定义不进入执行图，不执行它。非空/NULL/重复/空输出、层级与同名遮蔽、DECIMAL与AVG类型、窗口/ROLLUP、标量基数、参数及权限必须由真实SQL验证。保存PG产生的公共计划可重放同一共享生产者；Coordinator崩溃后只依赖保存执行DAG，不重新调用PG或恢复PG内部参数。当前未支持PG常量折叠生成的无来源Result/一般literal关系，原始20条仍有3个此门禁和4个默认上限超时；不能因MATERIALIZED贯通而声称这些原SQL已正确或99/99。
+
+### AQE activation state and exception contract (2026-10-26)
+
+Current activation is serialized under the query scheduler state lock in
+DAGScheduler::submit_ready. The coordinator first persists the adaptive revision,
+then updates StageOutputTracker (Shuffle registration, OutputTracker and
+MaterializationState), StageExecutionState, and finally its ExecutionPlan.
+Only after prepare returns can the DAG restore/begin/submit revised tasks.
+MaterializationState validates the full plan and permits only declared task
+changes, preserving selected Attempt/generation authority. StageExecutionState
+requires waiting_dependencies and round zero, unchanged parents and unique tasks.
+
+This is **not** an atomic multi-object installation or a rollback transaction.
+Allocations, contract checks, copies or lifecycle-log writes can throw after an
+earlier object was updated. The exception leaves prepare, preventing revised
+submission on that path; NetworkCoordinator::execute fences the query, abandons
+scheduling, aborts lifecycle and cleans up. Failure-handling filesystem errors
+can themselves throw; no proof of unconditional successful cleanup is claimed.
+The same partially changed coordinator must not be reused. A fresh resume uses
+the durable revision chain plus receipt validation, never partial memory or
+telemetry. Durable append can already exist when activation fails. Any future
+prepare/install refactor must retain these publication/selection/recovery
+contracts and explicitly test failures between each state owner; observations
+alone do not prove allocation-failure atomicity. Master HA remains out of scope.
+
+AQE activation observability is advisory and optional, specified in
+[benchmarking](../benchmarking.md#aqe-activation-trace-and-metrics). It instruments
+existing operations without changing operation ordering, validation, locks,
+plan encoding, persistence or optimizer decisions.

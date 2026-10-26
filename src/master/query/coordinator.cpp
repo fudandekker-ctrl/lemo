@@ -82,6 +82,8 @@ struct NetworkCoordinator::Impl {
     std::shared_ptr<DuckDBExecutor> final_executor;
     uint64_t setup_ns = 0, stages_ns = 0, final_fetch_ns = 0, finish_ns = 0;
     uint64_t control_begin_ns = 0, control_end_ns = 0;
+    AqeTelemetry aqe_telemetry;
+    uint64_t activated_revision = 0;
 
     static uint64_t elapsed(std::chrono::steady_clock::time_point start) {
         return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -102,7 +104,28 @@ struct NetworkCoordinator::Impl {
         return {true, ns(usage.ru_utime), ns(usage.ru_stime)};
     }
 
+    void save_aqe_telemetry() noexcept {
+        if (aqe_telemetry.enabled()) {
+            try {
+                auto directory = job;
+                // An explicit diagnostic sink survives QueryService result release.
+                // No data/checkpoint ownership is transferred to that directory.
+                const auto sink = std::getenv("CSPARK_AQE_TELEMETRY_DIR");
+                if (sink && *sink) {
+                    directory = fs::path(sink) / job.filename();
+                    fs::create_directories(directory);
+                }
+                std::ofstream trace(directory / "aqe-trace.json");
+                aqe_telemetry.write_trace(trace); trace.close();
+                std::ofstream metrics(directory / "aqe-metrics.prom");
+                aqe_telemetry.write_metrics(metrics); metrics.close();
+                if (!trace || !metrics) throw std::runtime_error("cannot export AQE telemetry");
+            } catch (...) { std::cerr << "AQE telemetry export unavailable\n"; }
+        }
+    }
+
     void save_timings(uint64_t cleanup_ns, uint64_t total_ns, ProcessCpu before, ProcessCpu after) noexcept {
+        save_aqe_telemetry();
         // Diagnostics must never change the outcome of an already published query.
         try {
             const bool available = before.available && after.available &&
@@ -564,8 +587,11 @@ struct NetworkCoordinator::Impl {
             if (!adaptive_writer->append(plan, *materialized, *decision, secondary)) return;
             record_timer.stop();
             auto activate_timer = task_scheduler->control_timings()->measure(ControlTimings::AqeActivate);
-            outputs->replace_unstarted_tasks(decision->plan, decision->revised_stages);
-            stage_executions->replace_unstarted_tasks(decision->plan, decision->revised_stages);
+            aqe_telemetry.context(id, ++activated_revision);
+            AqeTelemetry::Scope activation(&aqe_telemetry, AqeTelemetry::Activation);
+            outputs->replace_unstarted_tasks(decision->plan, decision->revised_stages, &aqe_telemetry);
+            stage_executions->replace_unstarted_tasks(decision->plan, decision->revised_stages, &aqe_telemetry);
+            AqeTelemetry::Scope install(&aqe_telemetry, AqeTelemetry::CoordinatorInstall);
             plan = decision->plan;
         };
         dag_callbacks.make_task = make_request;
@@ -1076,6 +1102,7 @@ fs::path NetworkCoordinator::execute(const ExecutionPlan &plan) {
         }
         std::error_code ignored;
         if (!impl_->preserve_publication_staging) fs::remove(impl_->job / "result.tmp.parquet", ignored);
+        impl_->save_aqe_telemetry();
         impl_->task_scheduler->abandon(impl_->cancelled.load());
         if (impl_->stage_executions) impl_->stage_executions->abort(impl_->cancelled.load());
         impl_->cleanup();

@@ -260,7 +260,9 @@ void adaptive_coalescing() {
     fs::permissions(directory/"result-coalescing.plan",fs::perms::owner_write,fs::perm_options::add);
     { std::ofstream file(directory / "result-coalescing.plan", std::ios::app); file << "trailing";check(bool(file)); }
     rejects([&] { load_coalesced_result_plan(directory, plan, "adaptive", receipts); });
-    runtime.replace_unstarted_tasks(decision->plan, decision->revised_stages);
+    AqeTelemetry activation_observed(true);
+    runtime.replace_unstarted_tasks(decision->plan, decision->revised_stages, &activation_observed);
+    check(activation_observed.metrics()[AqeTelemetry::ContractEncodeCompare].calls == 1);
     check(runtime.ready(parent->id) != nullptr);
     check(!coalesce_result_partitions(plan, materialized, 1));
     auto bad = materialized; bad.statistics.port_partitions.begin()->second.stored_bytes++;
@@ -299,7 +301,8 @@ void adaptive_coalescing() {
     }
     early.replace_unstarted_tasks(chain->plan, chain->revised_stages);
     check(early.ready(upstream_id) != nullptr);
-    rejects([&] { runtime.replace_unstarted_tasks(chain->plan, chain->revised_stages); });
+    rejects([&] { runtime.replace_unstarted_tasks(chain->plan, chain->revised_stages, &activation_observed); });
+    check(activation_observed.metrics()[AqeTelemetry::ExpectedBuild].errors == 1);
     const auto chain_directory = directory / "chain";
     fs::create_directories(chain_directory);
     save_plan(chain_directory / "execution.plan", plan, "adaptive");

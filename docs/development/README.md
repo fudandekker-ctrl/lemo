@@ -188,3 +188,11 @@ AQE编码去重（基线6a71fc4）：本次决策的规范计划编码复用于�
 控制面计时（基线b2acadb）：仅增加主Stage窗口的AQE/准备派发/完成确认及子段区间，显式扣除并发重叠、不改优化逻辑。Q83/Q88严格一致，AQE区间占Stage窗口60.0%/76.2%，内部record/activate为最大两项；6/6受影响范围通过。计量定义见[基准口径](../benchmarking.md)，结果见[本轮记录](../work-items/architecture-evolution.md#control-phase-timings)。
 
 AQE record定点修正（基线6f3f396）：内存逐字段执行契约比较替代两次纯判等完整编码，保留候选重算/最终编解码校验/独立已提交状态与原恢复记录。原始Q83/Q88最终制品严格一致，record段1.378→0.882秒、4.605→2.615秒，占Stage 28.2%→21.4%及39.2%→27.3%；最终8/8通过，单轮诊断不当稳定基准，范围验收见[本轮记录](../work-items/architecture-evolution.md#aqe-record-native-comparison)。
+
+AQE activation observability (2026-10-26): state/exception contract reviewed and
+optional bounded trace + histogram snapshots added without optimizer/codec or
+recovery-policy changes. Q88 exact bag_equal; 24 activations take 2.712s, of which
+comparison-only full plan encodings take 2.321s/85.6%. Affected regression 6/6,
+including 19 recovery cases; local diagnostic export is not distributed telemetry
+or atomic activation certification. See [record](../work-items/architecture-evolution.md#aqe-activation-observability)
+and [usage](../benchmarking.md#aqe-activation-trace-and-metrics).

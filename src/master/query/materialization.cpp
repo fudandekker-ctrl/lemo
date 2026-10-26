@@ -4,8 +4,11 @@
 #include <stdexcept>
 
 namespace cspark {
-void MaterializationState::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages) {
+void MaterializationState::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, AqeTelemetry *telemetry) {
+    AqeTelemetry::Scope validation(telemetry, AqeTelemetry::MaterializationValidate);
     validate_plan(plan);
+    validation.stop();
+    AqeTelemetry::Scope expected_timer(telemetry, AqeTelemetry::ExpectedBuild);
     auto expected = plan_;
     std::set<uint32_t> unique;
     for (auto id : stages) {
@@ -17,7 +20,11 @@ void MaterializationState::replace_unstarted_tasks(const ExecutionPlan &plan, co
         if (updated == plan.stages.end() || previous == expected.stages.end()) throw std::runtime_error("adaptive stage missing");
         previous->tasks = updated->tasks;
     }
+    expected_timer.stop();
+    AqeTelemetry::Scope contract(telemetry, AqeTelemetry::ContractEncodeCompare);
     if (encode_plan(expected, query_) != encode_plan(plan, query_)) throw std::runtime_error("adaptive plan changes undeclared fields");
+    contract.stop();
+    AqeTelemetry::Scope install(telemetry, AqeTelemetry::MaterializationInstall);
     plan_ = plan;
 }
 MaterializationState::MaterializationState(const ExecutionPlan &plan, std::string query, std::string digest)

@@ -1,4 +1,5 @@
 #pragma once
+#include "cspark/master/aqe_telemetry.hpp"
 #include "cspark/master/shuffle_manager.hpp"
 #include "cspark/master/scheduling.hpp"
 #include <fstream>
@@ -21,7 +22,7 @@ public:
     const SelectedStageOutput *find(uint32_t stage, uint32_t task) const;
     std::vector<SelectedStageOutput> completed(uint32_t stage) const;
     const Materialization *materialization(uint32_t stage) const { return tracker_.materialization(stage); }
-    void replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages);
+    void replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, AqeTelemetry *telemetry = nullptr);
     std::vector<TaskIdentity> on_worker(const SchedulingWorker &worker) const;
     void retire() { shuffle_.retire(); }
     void release() { shuffle_.release(); }

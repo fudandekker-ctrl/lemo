@@ -401,3 +401,38 @@ A query retains at most 100000 intervals; `dropped_spans` makes truncation visib
 Missing diagnostics or a nonzero drop count cannot establish complete coverage.
 Reporting happens after scheduler work drains, inside existing best-effort timing
 publication. No Task/ExecutionPlan wire or saved recovery format changes.
+
+### AQE activation trace and metrics
+
+Set `CSPARK_AQE_TELEMETRY=1` in the master process environment before creating a
+query. Default is disabled. Each query directory receives `aqe-trace.json`
+(Chrome/Perfetto complete events, microsecond display timestamps plus exact
+nanosecond args) and `aqe-metrics.prom` (Prometheus text histograms in seconds,
+call/error counters and dropped-span count). The query directory supplies query
+identity; stage and activation revision are trace arguments only, never metric
+labels. Revision numbers count activation entries after durable append, not
+successful installations; an error root indicates installation did not complete.
+All spans use one query-local monotonic clock; this is not a distributed clock
+or cross-process tracing protocol. Parent IDs express nesting, so inclusive
+phase sums must not be added. Subtract direct-child interval unions for exclusive
+time. A failed child can be handled while its parent succeeds.
+
+The 13 fixed phase names bound metric cardinality. Trace storage is capped at
+10,000 spans per query; metrics continue counting after the cap or allocation
+failure, with explicit dropped count. Disabled collection stores no spans.
+Collection is serialized by the existing query scheduler state lock; exporters
+run after activation unwinds, on both success and query error. No SQL text,
+result data or file paths are recorded in trace arguments. Export is best effort
+and does not authorize execution/recovery or affect query outcomes. Files are
+local, end-of-query snapshots; this slice does not provide an HTTP scrape
+endpoint, OTLP transport, sampling policy, lock-wait measurement or PG/Worker
+trace propagation. Abrupt process death can lose unexported telemetry; recovery
+continues to use authoritative checkpoints exclusively.
+
+For resident PG, QueryService result release deletes its query directory. Set
+`CSPARK_AQE_TELEMETRY_DIR` to an explicit local diagnostic root to export under
+`ROOT/QUERY_ID/` before release; configure retention/permissions for that root
+outside the query service. Unset means the ordinary query directory and its
+ordinary lifetime. The exporter creates no recovery claims. A missing/unwritable
+sink logs an export failure and leaves the query outcome unchanged. The explicit
+sink is opt-in and has no automatic disk-retention service in this slice.
