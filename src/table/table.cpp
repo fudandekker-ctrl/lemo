@@ -20,6 +20,7 @@ std::string text_at(duckdb_vector vector, idx_t row) {
 DataType parse_type(const std::string &text) {
     if (text == "BIGINT") return {};
     if (text == "DATE") return {TypeKind::Date};
+    if (text == "UUID") return {TypeKind::Uuid};
     if (text == "FLOAT" || text == "REAL") return {TypeKind::Float};
     if (text == "DOUBLE") return {TypeKind::Double};
     if (text == "SMALLINT") return {TypeKind::SmallInt};

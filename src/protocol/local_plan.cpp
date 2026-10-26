@@ -14,10 +14,11 @@ void require(bool ok, const char *message) {
 bool numeric(DataType type) {
     return type.kind == TypeKind::Float || type.kind == TypeKind::SmallInt || type.kind == TypeKind::Double || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
 }
-void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=39) {
+void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=40) {
     require(e && depth < 64, "missing/deep expression");
     require(e->type.kind!=TypeKind::SmallInt || version>=21,"SMALLINT expression requires v21");
     require(e->type.kind!=TypeKind::Float || version>=22,"FLOAT expression requires v22");
+    require(e->type.kind!=TypeKind::Uuid || version>=40,"UUID expression requires v40");
     type_sql(e->type);
     require(e->qualifier.empty(), "SQL qualifier in local expression");
     for (const auto &child : e->children) expression(child, inputs, depth + 1,version);
@@ -101,7 +102,8 @@ void expression(const Expression &e, const std::vector<const Schema *> &inputs, 
         require(e->nullable == nullable, "coalesce nullability"); break;
     }
     case ExpressionKind::Cast:
-        arity(1); require((e->type==e->children[0]->type || (numeric(e->type) && numeric(e->children[0]->type))) && e->nullable == e->children[0]->nullable,
+        arity(1); require((e->type==e->children[0]->type || (numeric(e->type) && numeric(e->children[0]->type)) ||
+            (version>=40 && e->type==DataType{TypeKind::Uuid} && e->children[0]->type==DataType{TypeKind::Varchar})) && e->nullable == e->children[0]->nullable,
             "unsupported cast"); break;
     case ExpressionKind::Divide: case ExpressionKind::Add: case ExpressionKind::Subtract: case ExpressionKind::Multiply: {
         arity(2);const bool calendar=e->children[0]->type.kind==TypeKind::Date || e->children[1]->type.kind==TypeKind::Date;
@@ -227,13 +229,14 @@ std::vector<Expression> matching_partition_keys(const LocalPlanNode &node,
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 39, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 40, "unsupported version");
     require((plan.version>=35 || !plan.inputs.empty()) && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
     for (const auto &port : plan.inputs) {
         for(const auto &field:port.schema)require(field.type.kind!=TypeKind::SmallInt || plan.version>=21,"SMALLINT input requires v21");
         for(const auto &field:port.schema)require(field.type.kind!=TypeKind::Float || plan.version>=22,"FLOAT input requires v22");
+        for(const auto &field:port.schema)require(field.type.kind!=TypeKind::Uuid || plan.version>=40,"UUID input requires v40");
         validate_schema(port.schema); require(ports.emplace(port.id, &port.schema).second, "duplicate input port");
     }
     std::map<uint32_t, const LocalPlanNode *> nodes;
@@ -241,6 +244,7 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
         require(node.kind==LocalNodeKind::GroupingSets || (node.grouping_sets.empty() && node.grouping_functions.empty()),"grouping metadata on other operator");
         for(const auto &field:node.schema)require(field.type.kind!=TypeKind::SmallInt || plan.version>=21,"SMALLINT output requires v21");
         for(const auto &field:node.schema)require(field.type.kind!=TypeKind::Float || plan.version>=22,"FLOAT output requires v22");
+        for(const auto &field:node.schema)require(field.type.kind!=TypeKind::Uuid || plan.version>=40,"UUID output requires v40");
         validate_schema(node.schema); require(nodes.emplace(node.id, &node).second, "duplicate node");
     }
     std::map<uint32_t, unsigned> state;

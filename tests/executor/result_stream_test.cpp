@@ -39,6 +39,13 @@ int main() {
         check(cancelled_before_open);
         ParquetResultStream isolated(instance,file.string(),schema,ResultStreamStart::Deferred);
         check(bool(isolated.next()));
+        const auto uuid_file=root/"uuid.parquet";
+        db.query("COPY (SELECT v::UUID AS value FROM (VALUES ('00000000-0000-0000-0000-000000000000'),('ffffffff-ffff-ffff-ffff-ffffffffffff'),(NULL)) t(v)) TO "+sql_string(uuid_file.string())+" (FORMAT PARQUET)");
+        ParquetResultStream uuid_reader(instance,uuid_file.string(),{{1,"value",{TypeKind::Uuid},true}});
+        check((*uuid_reader.next())[0]=="00000000-0000-0000-0000-000000000000");
+        check((*uuid_reader.next())[0]=="ffffffff-ffff-ffff-ffff-ffffffffffff");
+        check(!(*uuid_reader.next())[0] && !uuid_reader.next());
+        rejects([&]{ParquetResultStream wrong_uuid(instance,uuid_file.string(),{{1,"value",{TypeKind::Varchar},true}});});
         const auto big=root/"big.parquet";db.query("COPY (SELECT repeat('x',600000)::VARCHAR AS label) TO "+sql_string(big.string())+" (FORMAT PARQUET)");
         ParquetResultStream huge(instance,big.string(),{{1,"label",{TypeKind::Varchar},true}});rejects([&]{huge.next();});
         std::cout<<"PASS one-chunk result stream, exact scalar types, NULL/Unicode/decimal, schema rejection, cancellation isolation and oversized cell bound\n";

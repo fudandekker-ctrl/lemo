@@ -1,8 +1,10 @@
 # 实现与验证索引
 
+[UUID类型纵向接入](uuid-type.md)：公共类型、PG参数/结果、Parquet、分布式键及持久计划；实际验证与限制以记录为准。
+
 [DuckDB 1.4.3类型、计算与扩展源码梳理](duckdb-type-compute-source-review.md)：固定归档校验、类型/binder/逻辑与物理算子及扩展边界、cspark实际接入对照；仅源码与文档证据，未修改实现或运行引擎。
 
-当前分支交付：[算子 Hash/Range Shuffle 补齐](shuffle-distribution.md)，包含完整等价域、范围有序交付、原生 Anti 重复行修正及恢复验证；最终回归以该记录为准。
+main前序交付：[算子 Hash/Range Shuffle 补齐](shuffle-distribution.md)，包含完整等价域、范围有序交付、原生 Anti 重复行修正及恢复验证；最终回归以该记录为准。
 
 最新SQL整批审计：[能力扩展与最终原始99条](architecture-evolution.md#sql-capabilities-final)，运行时3117538默认78/99，Q88延长累计79，无结果错误或前序回退；20条重复CTE受暂缓边界限制，99/99未完成。类型/函数/聚合/窗口/Sort/Join/Count独立增量及UDF设计证据、明确未完成项均在该节区分。
 

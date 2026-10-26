@@ -16,17 +16,21 @@ Hash/Range分布补齐截至`3642a57`按用户指令合入main；主检查62/68�
 
 当前SQL范围及后续缺口统一查[能力矩阵](sql-capabilities.md)。共享CTE两步与v35空关系已完成对应范围验收；一般自动公共子计划复用、一般关联Apply、RANGE值偏移/GROUPS/EXCLUDE、通用UDF和未开放类型仍是独立后续项。
 
+## UUID 首个类型接入
+
+从main `0a0ec5c`同步后推进UUID纵向切片：公共Uuid、LocalPlan v40、Parquet/native、PG原生uuid参数/结果及既有分布式键链路。实现与验证范围见[独立记录](../work-items/uuid-type.md)；最终主完整回归69/69（954.80秒）、现有独立metadata 2/2（1.43秒）通过；真实UUID专项19条查询及4组二进制参数/结果，边界与证据以上述记录为准。不宣称全部类型或格式已支持。
+
 ## 类型与计算语义设计状态
 
 已确定：固定DuckDB 1.4.3作为类型和局部计算默认基准；公共契约稳定表达该实现语义，PG准确接入，C++ master保留Spark方向的分布式规划、Shuffle、状态合并、调度/AQE及恢复。设计见[标准契约](../design/README.md#type-computation-contract)和[前端接入](../design/frontend.md#semantic-admission)，当前差异见[迁移评估](../type-semantics-differences.md#semantic-baseline-migration)，顺序/验收见[路线图](roadmap.md#type-semantics-stages)。
 
-已完成文档设计及[固定DuckDB源码梳理](../work-items/duckdb-type-compute-source-review.md)（运行源码基线`2b6053b`）：校验1.4.3归档并核对类型表示、binder、算子/pipeline和扩展接口。已明确原生计划接入不等于完整复用原生binder，类型登记也不等于新增物理表示。没有修改实现、依赖或协议，没有新的引擎验证。既有SUM/ROUND/文本/PG常量折叠等差异尚未迁移；通用类型能力描述、语义版本协商、原生UDF/UDAF仍未实现。后续先审计现有接入和重复规则，再收敛现有类型/表达式及分布式键语义，以一个真实新增能力验证全链路后推进注册/UDF和按需方言。实施前仍需决定兼容例外、首个新增能力、UDF定义权威及浮点可重复要求；本轮文档完成不授权代码实施。
+已完成文档设计及[固定DuckDB源码梳理](../work-items/duckdb-type-compute-source-review.md)（运行源码基线`2b6053b`）：校验1.4.3归档并核对类型表示、binder、算子/pipeline和扩展接口。已明确原生计划接入不等于完整复用原生binder，类型登记也不等于新增物理表示。该设计/源码阅读阶段没有修改实现、依赖或协议；后续UUID实施另见上节。既有SUM/ROUND/文本/PG常量折叠等差异尚未迁移；通用类型能力描述、语义版本协商、原生UDF/UDAF仍未实现。后续先审计现有接入和重复规则，再收敛现有类型/表达式及分布式键语义，以一个真实新增能力验证全链路后推进注册/UDF和按需方言。实施前仍需决定兼容例外、首个新增能力、UDF定义权威及浮点可重复要求；本轮文档完成不授权代码实施。
 
 ## 1. 当前状态
 
 | 目标 | 当前已接入代码 | 仍需保留的边界 |
 |---|---|---|
-| SQL/转换 | BoundPlan v4/v5、LocalPlan最高v39；已有Join/集合/分组集及有界子查询；确定性多引用CTE安全内联，显式MATERIALIZED不可变SELECT查询内共享；v35有类型Empty；同spec混合排名/聚合、移动ROWS及多参数COUNT、成对统计和回归均值；按键窗口/外连接/集合/分组集与末端Range排序；原始TPC-DS分批累计99/99正确 | 默认时限与最新制品整批无退化未证明；一般自动子计划复用、非空literal/VALUES、一般Apply、RANGE值偏移/GROUPS/EXCLUDE、窗口DISTINCT/FILTER、通用UDF等未开放；具体契约和验证见[能力矩阵](sql-capabilities.md) |
+| SQL/转换 | BoundPlan v4/v5、LocalPlan最高v40；已有Join/集合/分组集及有界子查询；确定性多引用CTE安全内联，显式MATERIALIZED不可变SELECT查询内共享；v35有类型Empty；同spec混合排名/聚合、移动ROWS及多参数COUNT、成对统计和回归均值；按键窗口/外连接/集合/分组集与末端Range排序；原始TPC-DS分批累计99/99正确 | 默认时限与最新制品整批无退化未证明；一般自动子计划复用、非空literal/VALUES、一般Apply、RANGE值偏移/GROUPS/EXCLUDE、窗口DISTINCT/FILTER、通用UDF等未开放；具体契约和验证见[能力矩阵](sql-capabilities.md) |
 | 调度与生命周期 | 全局 FIFO、异步任务传输/结果准备、取消/发布围栏、未知预留保留、旧 Attempt 隔离；入口见 task_scheduler/task_set_manager、DAG 与 Coordinator | 继续核对组合改写与恢复后的状态交接；无公平池、推测执行或 Master HA |
 | 扫描 | 固定大小/打开开销分组、行组范围、正常 PG/BoundPlan 配置传递；入口见 planning/graph_builder.hpp、worker/local_plan.cpp | 本地文件 RPC 首次仍传完整文件，同 Worker 范围任务可查询内复用；范围是合法行组读取，不是网络范围传输；未知统计及不可拆行组回退 |
 | Shuffle | 完整输入暂存准入、任务四路预取、Worker 全局四路/来源端点两路限额、取消、FetchFailed、删除失败保留额度、发送/元数据读取寿命 | 单输入逐行片段已接就绪文件消费；聚合/Join/缓存/范围输入仍等待预取；保持整块读取，暂存额度仍整任务预留 |

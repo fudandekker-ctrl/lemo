@@ -11,6 +11,8 @@ SQL 经完整 PG 17.4 分析、改写和规划，转换为 cspark 自有 BoundPl
 
 支持 SMALLINT/INTEGER/BIGINT/REAL/DOUBLE/TEXT/BOOLEAN/DATE/DECIMAL(p,s) 来源，直接列投影、基础比较、AND/OR、NULL 判断，多字段分组、多 SUM/COUNT/MIN/MAX/AVG 与 HAVING。整数/DECIMAL 的 SUM 采用 DECIMAL(38,s)（整数输入 s=0），DOUBLE 的 SUM 保持 DOUBLE，COUNT 为 BIGINT；空输入、NULL 和溢出规则见[聚合说明](pg-aggregation.md)。结果保存到新查询目录的 `result.parquet`；未指定全局 ORDER BY 不承诺顺序。
 
+UUID来源已接Parquet及PG原生uuid（OID2950），支持投影、类型化NULL/字面量/参数、同型比较、COUNT/分组/去重、Join键与排序；参数和结果均可使用PG原生二进制格式。一般文本列CAST、UUID生成函数、PG UUID MIN/MAX重载及外部格式读写未开放，完整范围见[UUID接入](work-items/uuid-type.md)。
+
 DECIMAL 映射使用精确 NUMERIC(p,s)，精度或小数位改变时拒绝旧映射；原样投影、排序及 SUM/MIN/MAX 保持精度规则，四则算术、CASE/COALESCE 及数值 CAST 已接入。原始 SQL 与类型不改写，见[算子扩展记录](work-items/operator-extension.md)。
 
 多来源 INNER JOIN 可组合，支持多个等值键和残余过滤、Join 后多键/全局聚合与 HAVING。不同表及同一表自连接都保留独立关系身份；列名重叠时使用限定名，客户端结果标签允许重复；内部Schema保持唯一名称，字段引用按稳定ID处理。

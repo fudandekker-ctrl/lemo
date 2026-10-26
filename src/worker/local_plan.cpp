@@ -52,6 +52,7 @@ d::LogicalType type(DataType t) {
     case TypeKind::Boolean: return d::LogicalType::BOOLEAN;
     case TypeKind::Varchar: return d::LogicalType::VARCHAR;
     case TypeKind::Date: return d::LogicalType::DATE;
+    case TypeKind::Uuid: return d::LogicalType::UUID;
     case TypeKind::Decimal: return d::LogicalType::DECIMAL(t.precision, t.scale);
     }
     throw std::invalid_argument("unknown local type");
@@ -141,8 +142,10 @@ private:
                             if(value.IsNull()){output[row]=nulls_first?0:buckets-1;continue;}
                             long double fraction=0;
                             if(!low.IsNull() && !high.IsNull()){
-                                if(value.type()==d::LogicalType::VARCHAR){
-                                    const auto a=low.GetValue<std::string>(),b=high.GetValue<std::string>(),v=value.GetValue<std::string>();
+                                if(value.type()==d::LogicalType::VARCHAR || value.type()==d::LogicalType::UUID){
+                                    // Pinned UUID canonical text has the same order as native UUID comparison.
+                                    auto text=[](const d::Value &v){return v.type()==d::LogicalType::UUID?v.ToString():v.GetValue<std::string>();};
+                                    const auto a=text(low),b=text(high),v=text(value);
                                     size_t prefix=0;while(prefix<a.size() && prefix<b.size() && a[prefix]==b[prefix])++prefix;
                                     auto ordinal=[&](const std::string &text){long double n=0;for(size_t i=0;i<8;++i)n=n*257+(prefix+i<text.size()?static_cast<unsigned char>(text[prefix+i])+1:0);return n;};
                                     auto l=ordinal(a),h=ordinal(b);if(h>l)fraction=(ordinal(v)-l)/(h-l);

@@ -69,7 +69,8 @@ uint32_t partial_aggregate(GraphBuilder &builder,uint32_t parent,const LocalPlan
     query.output_schema = node.schema; for (const auto &f : node.schema) query.outputs.push_back(column(f));
     return append_aggregation(builder,parent,query,partitions);
 }
-uint32_t range_sort(GraphBuilder &builder,uint32_t parent,const LocalPlanNode &requested,uint32_t partitions){
+uint32_t range_sort(GraphBuilder &builder,uint32_t parent,const LocalPlanNode &requested,uint32_t partitions,uint32_t version){
+    version=std::max<uint32_t>(version,39);
     auto key=prepare_key(builder,parent,requested.sort_keys.front().expression,requested.schema);
     const auto source=builder.dataset(parent).schema;
     // The metadata pass and range producers consume the same evaluated bag.
@@ -87,10 +88,10 @@ uint32_t range_sort(GraphBuilder &builder,uint32_t parent,const LocalPlanNode &r
     auto flag=[](bool value){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false,0,0,{},{},value?1:0,{}});};
     routed.schema.push_back(bucket);routed.expressions.push_back(scalar_expression("__cspark_range_bucket",{
         key,column(low,1),column(high,1),integer_expression(partitions),flag(requested.sort_keys.front().descending),flag(requested.sort_keys.front().nulls_first)}));
-    auto prepare=physical_fragment(routed,{source,builder.dataset(bounds).schema},39);
+    auto prepare=physical_fragment(routed,{source,builder.dataset(bounds).schema},version);
     parent=builder.apply(std::move(prepare),{{parent,0,DataDistribution::Preserve,0},{bounds,1,DataDistribution::Broadcast,0}}).front();
     auto sorted=requested;sorted.kind=LocalNodeKind::PartitionSort;sorted.schema=builder.dataset(parent).schema;sorted.sort_keys.front().expression=key;
-    auto local=physical_fragment(sorted,{sorted.schema},39);
+    auto local=physical_fragment(sorted,{sorted.schema},version);
     parent=builder.apply(std::move(local),{{parent,0,DataDistribution::Range,bucket.id}}).front();
     LocalPlanNode output;output.kind=LocalNodeKind::Project;output.schema=requested.schema;
     for(const auto &field:requested.schema)output.expressions.push_back(column(field));
@@ -297,7 +298,7 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
             require(actual != sources.end(), "unresolved graph source"); source_matches(relation, actual->second);
             dataset = builder.source(actual->second, node.schema);
         } else if(node.kind==LocalNodeKind::Sort && terminal_sorts.count(id) && optimizer.enabled && partitions>1 && !single(children[0]) && view.node(node.children[0]).schema.size()<9999){
-            dataset=range_sort(builder,datasets.at(node.children[0]),node,partitions);
+            dataset=range_sort(builder,datasets.at(node.children[0]),node,partitions,view.graph().operators.version);
             decision.implementation=RelationalImplementation::RangeSort;decision.output={};
             decision.reason="shared min/max bounds; Range Shuffle; partition sort; ordered range delivery";
         } else if(node.kind==LocalNodeKind::GroupingSets && uint64_t(node.grouping_sets.size())*5+builder.graph.datasets.size()+2>10000){

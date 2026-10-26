@@ -69,6 +69,7 @@ public:
             if(!e)return;
             if(e->type.kind==TypeKind::SmallInt)plan.version=std::max<uint32_t>(plan.version,21);
             if(e->type.kind==TypeKind::Float)plan.version=std::max<uint32_t>(plan.version,22);
+            if(e->type.kind==TypeKind::Uuid)plan.version=std::max<uint32_t>(plan.version,40);
             if(e->kind==ExpressionKind::Scalar)plan.version=std::max<uint32_t>(plan.version,scalar_contract(e->name).min_version);
             for(const auto &child:e->children)promote(child);
         };
@@ -82,6 +83,7 @@ public:
         for(const auto &a:node.aggregates)if(is_statistical_aggregate(a.kind) && (a.kind!=LocalAggregateKind::StddevSamp || a.distinct))plan.version=std::max<uint32_t>(plan.version,23);
         for(const Schema *fields:{&schema,static_cast<const Schema *>(&node.schema)})for(const auto &field:*fields)if(field.type.kind==TypeKind::SmallInt)plan.version=std::max<uint32_t>(plan.version,21);
         for(const Schema *fields:{&schema,static_cast<const Schema *>(&node.schema)})for(const auto &field:*fields)if(field.type.kind==TypeKind::Float)plan.version=std::max<uint32_t>(plan.version,22);
+        for(const Schema *fields:{&schema,static_cast<const Schema *>(&node.schema)})for(const auto &field:*fields)if(field.type.kind==TypeKind::Uuid)plan.version=std::max<uint32_t>(plan.version,40);
         LocalPlanNode input;input.id=0;input.schema=schema;
         node.id=1;node.children={0};node.input_port=0;
         plan.nodes={input,node};plan.outputs={{0,1,true}};

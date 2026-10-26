@@ -187,6 +187,41 @@ int main() {
             require(failed,"malformed typed table sink accepted");
         }
         WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker"); server.start();
+        {
+            const auto ua=root/"uuid-a.parquet",ub=root/"uuid-b.parquet",ur=root/"uuid-r.parquet";
+            for(const auto &pair:std::vector<std::pair<fs::path,fs::path>>{{a,ua},{b,ub},{r,ur}})
+                db.query("COPY (SELECT CASE WHEN k IS NULL THEN NULL ELSE md5(k::VARCHAR)::UUID END k,v FROM read_parquet("+sql_string(pair.first.string())+")) TO "+sql_string(pair.second.string())+" (FORMAT PARQUET)");
+            auto uuid_plan=fixture({ua,ub},ur);
+            std::function<Expression(const Expression &)> rewrite=[&](const Expression &e)->Expression{
+                auto value=*e;if(value.kind==ExpressionKind::Column && (value.column_id==17 || value.column_id==101))value.type={TypeKind::Uuid};
+                value.children.clear();for(const auto &child:e->children)value.children.push_back(rewrite(child));
+                return std::make_shared<const BoundExpression>(std::move(value));
+            };
+            for(auto &stage:uuid_plan.stages){auto &local=*stage.local_plan;local.version=40;
+                for(auto &port:local.inputs)for(auto &field:port.schema)if(field.name=="k")field.type={TypeKind::Uuid};
+                for(auto &node:local.nodes){
+                    for(auto &field:node.schema)if(field.name=="k")field.type={TypeKind::Uuid};
+                    for(auto &e:node.expressions)e=rewrite(e);if(node.predicate)node.predicate=rewrite(*node.predicate);
+                    for(auto &aggregate:node.aggregates)if(aggregate.argument)aggregate.argument=rewrite(*aggregate.argument);
+                }
+            }
+            const auto wire=encode_plan(uuid_plan,"uuid");auto restored=decode_plan(wire,"uuid");
+            require(encode_plan(restored,"uuid")==wire,"UUID saved execution plan changed");
+            const auto job=root/"uuid-persisted";std::string query;
+            {NetworkCoordinator coordinator(job,{server.endpoint()});query=coordinator.query_id();equivalent(db,coordinator.execute(restored),ua,ub,ur);}
+            {
+                const auto checkpoint=load_coordinator_checkpoint(job,query);
+                size_t uuid_fields=0;
+                for(const auto &stage:checkpoint.plan.stages)for(const auto &node:stage.local_plan->nodes)
+                    for(const auto &field:node.schema)if(field.name=="k"){
+                        require(field.type==DataType{TypeKind::Uuid},"UUID checkpoint lost schema");++uuid_fields;
+                    }
+                require(uuid_fields>0,"UUID checkpoint has no key fields");
+                const auto publication=resume_query_publication(job,checkpoint);
+                require(publication.artifact.has_value(),"UUID publication cannot be reconciled");
+                equivalent(db,publication.artifact->path,ua,ub,ur);
+            }
+        }
         for(auto kind:{TypeKind::SmallInt,TypeKind::Float,TypeKind::Boolean}){
             const DataType number{kind};const auto label=type_sql(number);Schema schema{{1,"value",number,true}};const auto file=root/(label+"-source.parquet");
             db.query("COPY (SELECT v::"+label+" AS value FROM "+(kind==TypeKind::Boolean?"(VALUES (true),(false),(NULL),(true),(false))":kind==TypeKind::Float?"(VALUES (-2.5),(1.5),(NULL),(1.5),(0))":"(VALUES (-32768),(32767),(NULL),(1),(1))")+" t(v)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");

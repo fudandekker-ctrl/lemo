@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -135,8 +135,13 @@ def main():
         db.execute("COPY (SELECT id::INTEGER id,d::DATE AS day FROM (VALUES (0,'2024-01-01'),(1,'infinity'),(2,'-infinity'),(3,NULL),(4,'0001-01-01 (BC)'),(5,'-0001-12-31')) t(id,d)) TO "+literal(date_inf_file)+" (FORMAT PARQUET)")
         money_overflow=root/'money-overflow.parquet'
         db.execute('COPY (SELECT * FROM money WHERE id=1 UNION ALL SELECT * FROM money WHERE id=1) TO '+literal(money_overflow)+' (FORMAT PARQUET)')
+        if args.case=='uuid':
+            uuid_file=root/'uuid_values.parquet'
+            db.execute("CREATE TABLE uuid_values AS SELECT id::INTEGER AS id,v::UUID AS value FROM (VALUES (0,'00000000-0000-0000-0000-000000000000'),(1,'7fffffff-ffff-ffff-ffff-ffffffffffff'),(2,'80000000-0000-0000-0000-000000000000'),(3,'ffffffff-ffff-ffff-ffff-ffffffffffff'),(4,NULL),(5,'80000000-0000-0000-0000-000000000000'),(6,'00000000-0000-0000-0000-000000000001')) t(id,v)")
+            db.execute('COPY uuid_values TO '+literal(uuid_file)+' (FORMAT PARQUET)')
         master_args=[binary,'coordinator-serve','127.0.0.1:0',root/'master','--table','orders='+str(file),'--table','items='+str(typed),'--table','money='+str(money),'--table','money_overflow='+str(money_overflow),'--frontend-role',getpass.getuser(),'--frontend-role','cspark_reader','--consumer-lease-ms','2500']
         master_args.extend(['--table','floating='+str(floating_file),'--table','small_numbers='+str(small_file),'--table','real_numbers='+str(real_file),'--table','date_values='+str(dates_file),'--table','date_infinite='+str(date_inf_file)])
+        if args.case=='uuid':master_args.extend(['--table','uuid_values='+str(uuid_file)])
         for name in extra_tables:
             path=root/(name+'.parquet');db.execute('COPY '+name+' TO '+literal(path)+' (FORMAT PARQUET)')
             master_args.extend(['--table',name+'='+str(path)])
@@ -157,6 +162,7 @@ def main():
         run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','money','--source','money'])
         for name in extra_tables+['money_overflow','floating','small_numbers','real_numbers','date_values','date_infinite']:
             run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation',name,'--source',name])
+        if args.case=='uuid':run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','uuid_values','--source','uuid_values'])
         def failed(sql,state):
             rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']==state,(sql,errors,rows)
         # Original precision/scale survives source binding, native execution and
@@ -195,6 +201,71 @@ def main():
         (root/'q19.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q19)+')')[0][0])
         (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+        if args.case=='uuid':
+            queries=[
+                'SELECT id,value FROM business.uuid_values ORDER BY value NULLS FIRST,id',
+                'SELECT id,value FROM business.uuid_values ORDER BY value NULLS LAST,id',
+                'SELECT id,value FROM business.uuid_values ORDER BY value DESC NULLS FIRST,id DESC',
+                'SELECT id,value FROM business.uuid_values ORDER BY value DESC NULLS LAST,id DESC',
+                'SELECT value FROM business.uuid_values WHERE id=4 ORDER BY value',
+                "SELECT id FROM business.uuid_values WHERE value='80000000-0000-0000-0000-000000000000'::uuid ORDER BY id",
+                "SELECT id FROM business.uuid_values WHERE value>'7fffffff-ffff-ffff-ffff-ffffffffffff'::uuid ORDER BY id",
+                'SELECT value,COUNT(*) AS n FROM business.uuid_values GROUP BY value ORDER BY value NULLS FIRST',
+                'SELECT COUNT(value),COUNT(DISTINCT value) FROM business.uuid_values',
+                'SELECT DISTINCT value FROM business.uuid_values ORDER BY value NULLS LAST',
+                'SELECT a.id,b.id FROM business.uuid_values a JOIN business.uuid_values b ON a.value=b.value ORDER BY a.id,b.id',
+                'SELECT a.id,b.id FROM business.uuid_values a JOIN business.uuid_values b ON a.value IS NOT DISTINCT FROM b.value ORDER BY a.id,b.id',
+                'SELECT a.id,b.id FROM business.uuid_values a LEFT JOIN business.uuid_values b ON a.value=b.value ORDER BY a.id,b.id NULLS FIRST',
+                "SELECT id,COALESCE(value,'00000000-0000-0000-0000-000000000000'::uuid) AS c,CASE WHEN id<3 THEN value ELSE NULL::uuid END AS v FROM business.uuid_values ORDER BY id",
+                'SELECT value FROM business.uuid_values UNION SELECT value FROM business.uuid_values ORDER BY value NULLS FIRST',
+                'SELECT value FROM business.uuid_values INTERSECT SELECT value FROM business.uuid_values ORDER BY value NULLS FIRST',
+                'SELECT id,value,ROW_NUMBER() OVER (ORDER BY value NULLS FIRST,id) AS n FROM business.uuid_values ORDER BY id',
+                'SELECT value FROM business.uuid_values WHERE id<0',
+                'SELECT value,COUNT(*) FROM business.uuid_values GROUP BY ROLLUP(value) ORDER BY value NULLS FIRST,COUNT(*)',
+            ]
+            evidence=[]
+            for sql in queries:
+                expected=[[None if v is None else str(v) for v in row] for row in db.execute(sql.replace('business.uuid_values','uuid_values')).fetchall()]
+                actual=query(sql);assert actual==expected,(sql,actual,expected)
+                record={'sql':sql,'rows':len(actual)}
+                if sql in (queries[0],queries[7],queries[10]):
+                    saved=root/('uuid-plan-'+str(len(evidence))+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                    physical=run([binary,'explain','--bound-plan',saved,'--partitions','3','--join-strategy','shuffle','--table','uuid_values='+str(uuid_file)])
+                    plan_file=saved.with_suffix('.txt');plan_file.write_text(physical);record['physical_plan']=str(plan_file)
+                    if sql==queries[0]:assert 'Range Shuffle' in physical,physical
+                    if sql==queries[10]:assert len([line for line in physical.splitlines() if line.startswith('exchange ') and ' kind 0 buckets 3 key_field 2' in line])==2,physical
+                evidence.append(record)
+            rows,errors,desc,_=client.query('SELECT value FROM business.uuid_values ORDER BY id LIMIT 1');assert not errors,errors
+            at=desc.index(b'\0',2)+1;assert struct.unpack_from('!I',desc,at+6)[0]==2950,desc
+            # Statement and Portal Describe, native PG UUID binary parameters/results.
+            sql=b'SELECT $1::uuid AS value FROM business.uuid_values WHERE id=0'
+            client.socket.sendall(packet(b'P',b'uuid_binary\0'+sql+b'\0'+struct.pack('!HI',1,2950))+packet(b'D',b'Suuid_binary\0')+packet(b'S'))
+            _,errors,desc,_=client.read_until(b'Z');assert not errors and desc is not None,errors
+            at=desc.index(b'\0',2)+1;assert struct.unpack_from('!I',desc,at+6)[0]==2950,desc
+            values=['00000000-0000-0000-0000-000000000000','80000000-0000-0000-0000-000000000000','ffffffff-ffff-ffff-ffff-ffffffffffff',None]
+            for i,value in enumerate(values):
+                raw=None if value is None else bytes.fromhex(value.replace('-',''));portal=('uuid_'+str(i)).encode()
+                bind=portal+b'\0uuid_binary\0'+struct.pack('!HHH',1,1,1)+struct.pack('!i',-1 if raw is None else 16)+(raw or b'')+struct.pack('!HH',1,1)
+                client.socket.sendall(packet(b'B',bind)+packet(b'D',b'P'+portal+b'\0')+packet(b'E',portal+b'\0'+struct.pack('!I',0))+packet(b'S'))
+                observed=[];description=None
+                while True:
+                    kind=client.receive(1);data=client.receive(struct.unpack('!I',client.receive(4))[0]-4)
+                    assert kind!=b'E',data
+                    if kind==b'T':description=data
+                    if kind==b'D':
+                        assert struct.unpack_from('!H',data)[0]==1;length=struct.unpack_from('!i',data,2)[0]
+                        assert length in (-1,16),data;observed.append(None if length<0 else data[6:])
+                    if kind==b'Z':break
+                assert observed==[raw] and description is not None,(observed,description)
+                at=description.index(b'\0',2)+1;assert struct.unpack_from('!I',description,at+6)[0]==2950 and struct.unpack_from('!H',description,at+16)[0]==1,description
+            failed("SELECT 'invalid'::uuid FROM business.uuid_values",'22P02')
+            failed('SELECT SUM(value) FROM business.uuid_values','42883')
+            query('ALTER FOREIGN TABLE business.uuid_values ALTER COLUMN value TYPE TEXT');failed('SELECT value FROM business.uuid_values','0A000')
+            query('ALTER FOREIGN TABLE business.uuid_values ALTER COLUMN value TYPE UUID')
+            assert len(query('SELECT value FROM business.uuid_values'))==7
+            (root/'uuid-acceptance.json').write_text(json.dumps({'queries':evidence,'binary_parameters':values,'oid':2950,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
+            print('PASS UUID source/literals/NULL/comparison/group/Join/sort, native binary parameters/results and Describe',flush=True)
+            return
         if args.case=='shuffle':
             queries=[
                 ('window','SELECT id,SUM(amount) OVER(PARTITION BY active) AS total FROM business.items ORDER BY id'),

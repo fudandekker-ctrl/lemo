@@ -18,6 +18,10 @@ int main() {
         fs::create_directories(root);
         const auto path = root / "catalog.sqlite";
         CatalogStore store(path);
+        CatalogCommit uuid{"uuid-create", "uuid-table", "uuid_values", 0, "s3://warehouse/uuid/1.json",
+            {{1,"value",{TypeKind::Uuid},true}}};
+        check(store.commit(uuid).schema==uuid.schema && CatalogStore(path).load("uuid_values").schema==uuid.schema,
+            "UUID Catalog persistence lost type");
         CatalogCommit first{"create-1", "table-stable-id", "orders'quoted", 0, "s3://warehouse/table/metadata/1.json",
             {{31, "key", {}, false}, {44, "price", {TypeKind::Decimal, 18, 2}, true}}};
         CatalogCommit hdfs{"hdfs-create", "hdfs-table", "hdfs_orders", 0,

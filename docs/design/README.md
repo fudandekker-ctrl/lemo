@@ -428,7 +428,7 @@ PG 准确接入采用的语义，保留协议、会话、解析绑定、权限�
 
 | 契约 | 目标要求 | 当前实现边界 |
 |---|---|---|
-| 基础/参数化类型 | 值域、精度/scale、时间精度/时区含义、文本比较上下文等与所采用原生能力对应；未知参数拒绝 | DataType 目前只有9种 kind及 precision/scale；nullable在字段/表达式上，尚无时间/嵌套类型描述 |
+| 基础/参数化类型 | 值域、精度/scale、时间精度/时区含义、文本比较上下文等与所采用原生能力对应；未知参数拒绝 | DataType 目前有10种 kind及 precision/scale（含UUID，见[接入记录](../work-items/uuid-type.md)）；nullable在字段/表达式上，尚无时间/嵌套类型描述 |
 | 嵌套类型 | 按实际需求引入递归子类型、STRUCT字段身份/顺序、LIST元素、MAP键值、固定数组长度及各层NULL约束；区分父NULL、子NULL及空集合 | 不因 DuckDB 已有 LIST/STRUCT/MAP/ARRAY 就开放公共类型；具体首种嵌套类型和编码待实施切片确定 |
 | 操作能力 | 分别声明读/写、参数/结果、CAST、比较、排序、Hash、分组、聚合及格式接入能力；可分阶段支持 | 当前能力主要散落在白名单和switch，尚无完整统一能力描述 |
 | 存储与元信息 | Catalog保存公共Schema及稳定字段身份；格式适配保存原生权威并明确精确映射、可检查转换或拒绝；不降精度伪装接通 | SQLite Catalog保存kind、precision、scale、nullable；Iceberg公共读取适配目前仅long/int/boolean/string/date，其他入口须分别审计 |
@@ -467,10 +467,10 @@ PG 准确接入采用的语义，保留协议、会话、解析绑定、权限�
 
 #### 尚需决定的事项
 
-以下不阻塞本设计定稿，但在对应实施前需要决定；本轮不改运行结果：
+以下不阻塞本设计定稿，但在对应实施前需要决定；UUID接入不自动改变既有类型的运行结果：
 
 - 既有PG/历史cspark行为迁移清单中，每项选择保留兼容例外还是切换默认基准；是否需要过渡版本及客户端迁移通知，不预建多套方言运行模式。
-- 首个真实新增能力由业务需求选定；TIMESTAMP/时区、嵌套类型和collation各有独立范围，不批量开放DuckDB全部类型。
+- 首个新增类型为UUID，实际接入及限制见[记录](../work-items/uuid-type.md)；后续类型按需求选定，TIMESTAMP/时区、嵌套类型和collation各有独立范围，不批量开放DuckDB全部类型。
 - 首批原生UDF是否仅部署级静态注册；持久定义放置、DDL暴露及跨frontend同步方式在UDF阶段确定。PG继续负责解析/权限，不能形成PG与Catalog双写而无权威/失效协议。
 - 分布式浮点是否要求逐位可重复；若要求，先评估固定顺序或专用累加算法代价，再决定，不默认宣称与单机DuckDB逐位等同。
 
@@ -1525,7 +1525,7 @@ v34复用v31 arguments段，无新字段，Correlation=12；必须恰好两个DO
 <a id="sql-capabilities-current-validation"></a>
 ### SQL能力当前实现与最终验证边界
 
-当前公共计划支持BoundPlan v4/v5、LocalPlan最高v37及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
+当前公共计划支持BoundPlan v4/v5、LocalPlan最高v40及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
 
 
 <a id="cte-two-step-authorized"></a>

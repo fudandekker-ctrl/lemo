@@ -37,6 +37,22 @@ int main() {
             auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"partition hash persistence");
             plan.version=37;bool rejected=false;try{validate_local_plan(plan);}catch(const std::exception &){rejected=true;}require(rejected,"old worker plan admitted partition hash");
         }
+        {
+            Schema fields{{1,"id",{TypeKind::Uuid},true}};
+            LocalPlan plan;plan.version=40;plan.inputs={{0,fields}};
+            LocalPlanNode input;input.schema=fields;plan.nodes={input};plan.outputs={{0,0,true}};
+            const auto wire=encode_local_plan(plan);
+            require(encode_local_plan(decode_local_plan(wire))==wire,"UUID schema persistence");
+            plan.version=39;bool rejected=false;try{validate_local_plan(plan);}catch(const std::exception &){rejected=true;}
+            require(rejected,"UUID admitted by pre-v40 plan");
+            plan.version=40;LocalPlanNode project;project.id=1;project.kind=LocalNodeKind::Project;project.children={0};
+            auto text=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},"ffffffff-ffff-ffff-ffff-ffffffffffff",0,{}});
+            auto value=cast_expression(text,{TypeKind::Uuid});project.schema={{2,"literal",{TypeKind::Uuid},false}};project.expressions={value};
+            plan.nodes.push_back(project);plan.outputs={{0,1,true}};
+            require(encode_local_plan(decode_local_plan(encode_local_plan(plan)))==encode_local_plan(plan),"UUID literal CAST persistence");
+            auto bad=plan;bad.nodes[1].schema[0].type.precision=1;rejected=false;
+            try{validate_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"UUID precision accepted");
+        }
         const Schema schema{{17, "k", {}, true}};
         LocalPlan plan;
         plan.inputs = {{3, schema}, {7, schema}};
