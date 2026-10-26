@@ -93,14 +93,14 @@ std::string encode_local_plan(const LocalPlan &plan) {
 }
 LocalPlan decode_local_plan(const std::string &text) {
     require(!text.empty() && text.size() <= 8 * 1024 * 1024 && text.find('\0') == std::string::npos, "payload limit/NUL");
-    Reader r(text); r.tag("CSPARK_LOCAL_PLAN"); LocalPlan plan; plan.version = r.number(37);
-    require(plan.version >= 1 && plan.version <= 37, "unsupported version");
+    Reader r(text); r.tag("CSPARK_LOCAL_PLAN"); LocalPlan plan; plan.version = r.number(39);
+    require(plan.version >= 1 && plan.version <= 39, "unsupported version");
     r.tag("inputs"); auto n = r.count();
     for (uint32_t i = 0; i < n; ++i) { r.tag("input"); auto id = r.number(); plan.inputs.push_back({id, r.schema()}); }
     r.tag("nodes"); n = r.count();
     for (uint32_t i = 0; i < n; ++i) {
         r.tag("node"); LocalPlanNode node;
-        node.id = r.number(); node.kind = static_cast<LocalNodeKind>(r.number(unsigned(plan.version>=35?LocalNodeKind::Empty:plan.version>=24?LocalNodeKind::LocalTopK:plan.version>=15?LocalNodeKind::LeftMarkJoin:plan.version>=14?LocalNodeKind::LeftSemiJoin:plan.version>=13?LocalNodeKind::ScalarSubquery:plan.version>=12?LocalNodeKind::GroupingSets:plan.version>=11?LocalNodeKind::WindowRowNumber:plan.version>=10?LocalNodeKind::WindowRange:plan.version>=9?LocalNodeKind::WindowRank:plan.version>=7?LocalNodeKind::WindowAggregate:plan.version>=6?LocalNodeKind::ExceptAll:plan.version>=5?LocalNodeKind::RightAntiJoin:plan.version>=4?LocalNodeKind::NestedLoopJoin:LocalNodeKind::Limit)));
+        node.id = r.number(); node.kind = static_cast<LocalNodeKind>(r.number(unsigned(plan.version>=39?LocalNodeKind::PartitionSort:plan.version>=35?LocalNodeKind::Empty:plan.version>=24?LocalNodeKind::LocalTopK:plan.version>=15?LocalNodeKind::LeftMarkJoin:plan.version>=14?LocalNodeKind::LeftSemiJoin:plan.version>=13?LocalNodeKind::ScalarSubquery:plan.version>=12?LocalNodeKind::GroupingSets:plan.version>=11?LocalNodeKind::WindowRowNumber:plan.version>=10?LocalNodeKind::WindowRange:plan.version>=9?LocalNodeKind::WindowRank:plan.version>=7?LocalNodeKind::WindowAggregate:plan.version>=6?LocalNodeKind::ExceptAll:plan.version>=5?LocalNodeKind::RightAntiJoin:plan.version>=4?LocalNodeKind::NestedLoopJoin:LocalNodeKind::Limit)));
         node.input_port = r.number(); auto children = r.count();
         for (uint32_t j = 0; j < children; ++j) node.children.push_back(r.number());
         node.schema = r.schema(); r.tag("predicate"); if (r.number(1)) node.predicate = r.expression();

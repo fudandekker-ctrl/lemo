@@ -1,5 +1,7 @@
 # 前端分层与当前边界
 
+当前新增分布策略见[Hash/Range Shuffle 补齐](work-items/shuffle-distribution.md)：分区窗口、等值外/Semi/Anti、集合/分组集与组合分发键已接入；末端 Sort 可范围分发。有分区键的窗口按键Hash，无分区键仍Gather；实际分布由master选择。
+
 生产入口依赖可重放 PG core Portal 补丁，旧 CustomScan 路径不作为默认回退。正常入口为[常驻 PG frontend](resident-frontend.md)：固定 PG 17.4，复用原生认证/会话、解析/绑定/改写/初始规划，业务 Foreign Table 只映射受控来源，在 Portal 分派处经 adapter 将业务计划交 master。PG backend/Portal/DestReceiver 返回最终行、错误和取消，业务查询绕过 PG Executor；不执行本地业务扫描，不加载 DuckDB。
 
 ```text

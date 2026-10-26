@@ -26,6 +26,17 @@ int main() {
             auto old=wire;old.replace(0,std::string("CSPARK_LOCAL_PLAN 35").size(),"CSPARK_LOCAL_PLAN 34");
             bool rejected=false;try{decode_local_plan(old);}catch(const std::exception &){rejected=true;}require(rejected,"v34 decoded empty relation");
         }
+        {
+            Schema fields{{1,"k",{},true},{2,"v",{TypeKind::Varchar},true}};
+            auto hash=scalar_expression("__cspark_partition_hash",{column(0,fields[0]),column(0,fields[1])});
+            require(hash->type==DataType{TypeKind::Decimal,20,0} && !hash->nullable,"partition hash exact unsigned domain/NULL contract");
+            LocalPlan plan;plan.version=38;plan.inputs={{0,fields}};
+            LocalPlanNode input;input.schema=fields;
+            LocalPlanNode project;project.id=1;project.kind=LocalNodeKind::Project;project.children={0};
+            project.schema={{3,"key",hash->type,false}};project.expressions={hash};plan.nodes={input,project};plan.outputs={{0,1,true}};
+            auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"partition hash persistence");
+            plan.version=37;bool rejected=false;try{validate_local_plan(plan);}catch(const std::exception &){rejected=true;}require(rejected,"old worker plan admitted partition hash");
+        }
         const Schema schema{{17, "k", {}, true}};
         LocalPlan plan;
         plan.inputs = {{3, schema}, {7, schema}};

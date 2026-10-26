@@ -108,7 +108,7 @@ RDDGraph plan_rdds(const DatasetGraph &data,uint32_t partitions,ScanPlanningOpti
             std::vector<uint32_t> expected;
             if(input.distribution==DataDistribution::Preserve)
                 expected=broadcast?domain(std::min<uint32_t>(partitions,parent.partitions.size())):parent.partitions;
-            else if(input.distribution==DataDistribution::Hash)expected=domain(partitions);
+            else if((input.distribution==DataDistribution::Hash || input.distribution==DataDistribution::Range))expected=domain(partitions);
             else if(input.distribution==DataDistribution::Gather)expected={0};
             if(!expected.empty()) {
                 require(children.empty() || children==expected,"incompatible input partition domains");children=std::move(expected);
@@ -127,10 +127,10 @@ RDDGraph plan_rdds(const DatasetGraph &data,uint32_t partitions,ScanPlanningOpti
                 }
             } else {
                 RDDExchange exchange;exchange.id=graph.exchanges.size()+1;exchange.rdd_id=parent.id;
-                exchange.kind=input.distribution==DataDistribution::Hash?ExchangeKind::Hash:
+                exchange.kind=input.distribution==DataDistribution::Range?ExchangeKind::Range:input.distribution==DataDistribution::Hash?ExchangeKind::Hash:
                     input.distribution==DataDistribution::Broadcast?ExchangeKind::Broadcast:ExchangeKind::Gather;
-                exchange.buckets=exchange.kind==ExchangeKind::Hash?partitions:1;exchange.key_field=input.key_field;
-                dependency.kind=input.distribution==DataDistribution::Hash?DependencyKind::HashExchange:
+                exchange.buckets=partitioned_exchange(exchange.kind)?partitions:1;exchange.key_field=input.key_field;
+                dependency.kind=input.distribution==DataDistribution::Range?DependencyKind::RangeExchange:input.distribution==DataDistribution::Hash?DependencyKind::HashExchange:
                     input.distribution==DataDistribution::Broadcast?DependencyKind::Broadcast:DependencyKind::Gather;
                 // A fixed RDD and identical layout describe the same exchange
                 // work even when independent branches request it. Keep the

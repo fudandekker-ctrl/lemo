@@ -102,8 +102,8 @@ try:
             global process
             if process is not None:
                 process.kill(); process.wait(); process.stderr.close(); process = None
-        def run(args, success=True):
-            result = subprocess.run(args, env=env, capture_output=True, text=True, timeout=30)
+        def run(args, success=True, cwd=None):
+            result = subprocess.run(args, env=env, cwd=cwd, capture_output=True, text=True, timeout=30)
             assert (result.returncode == 0) == success, (args[1], result.stdout, result.stderr)
             return result
         source = root / 'source.parquet'
@@ -362,8 +362,12 @@ try:
                         break
                     time.sleep(.01)
                 endpoints.append((work / 'endpoint').read_text().split()[0])
-            insert_args = [sys.argv[1], 'write-fixture', str(root / 'insert-job'), '--catalog', address,
-                '--catalog-table', 'orders', '--storage', 's3', '--extensions', sys.argv[3],
+            # Exercise a relative dependency alias from a different launch directory.
+            # Neither the checkout location nor a symlink spelling is an identity.
+            extension_alias = root / 'extensions-link'
+            extension_alias.symlink_to(pathlib.Path(sys.argv[3]).absolute(), target_is_directory=True)
+            insert_args = [str(pathlib.Path(sys.argv[1]).absolute()), 'write-fixture', str(root / 'insert-job'), '--catalog', address,
+                '--catalog-table', 'orders', '--storage', 's3', '--extensions', 'extensions-link',
                 '--request-id', 'insert-sql', '--snapshot-id', '110', '--timestamp-ms', str(now + 9),
                 '--write-directory', str(root / 'insert-write'), '--s3-prefix', 's3://cspark-test/insert-sql',
                 '--fixture', 'copy']
@@ -371,7 +375,7 @@ try:
                 insert_args += ['--worker', endpoint]
             with CommitFaultProxy(address, False) as proxy:
                 insert_args[4] = proxy.endpoint
-                failed_write = run(insert_args, False)
+                failed_write = run(insert_args, False, cwd=root)
                 assert proxy.dropped, failed_write.stderr
             context = (root / 'insert-job/insert.context').read_text().splitlines()
             assert context[0] == 'CSPARK_INSERT_CONTEXT 1'
@@ -381,8 +385,14 @@ try:
             assert identity[3:] == ['s3', 's3://cspark-test/insert-sql']
             assert request[0] == 'orders' and int(request[1]) > 0
             assert request[2:] == ['insert-sql', '110', str(now + 9)]
-            # Recovery preserves the supplied absolute normalized spelling, including symlinks.
-            assert shlex.split(context[3]) == [str(root / 'insert-write'), os.path.abspath(sys.argv[3])]
+            # Absolute normalized paths must name the intended directories; cwd
+            # aliases such as macOS /var versus /private/var need not spell alike.
+            directories = shlex.split(context[3])
+            assert len(directories) == 2, directories
+            for saved, expected in zip(directories, [root / 'insert-write', extension_alias]):
+                assert pathlib.Path(saved).is_absolute() and os.path.normpath(saved) == saved, directories
+                assert pathlib.Path(saved).samefile(expected), directories
+            assert pathlib.Path(directories[1]).samefile(sys.argv[3])
             saved_plan = (root / 'insert-job/execution.plan').read_text()
             assert identity[0] in saved_plan
             assert not (root / 'insert-job/insert.context.tmp').exists()

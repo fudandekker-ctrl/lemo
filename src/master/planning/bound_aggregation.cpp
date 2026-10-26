@@ -88,6 +88,16 @@ uint32_t append_aggregation(GraphBuilder &builder,uint32_t input,const Aggregate
             partial.schema.push_back({static_cast<uint32_t>(i+std::max<size_t>(1,query.groups.size())+1),"__state"+std::to_string(i),aggregate.field.type,!count(aggregate)});
         }
         input=builder.unary(input,partial);const auto intermediate=builder.dataset(input).schema;
+        uint32_t shuffle_key=query.groups.empty()?0u:intermediate[0].id;
+        if(query.groups.size()>1 && intermediate.size()<10000){
+            LocalPlanNode keyed;keyed.kind=LocalNodeKind::Project;keyed.schema=intermediate;
+            std::vector<Expression> keys;uint32_t id=1;
+            for(const auto &f:intermediate){keyed.expressions.push_back(column(f));id=std::max(id,f.id+1);}
+            for(size_t i=0;i<query.groups.size();++i)keys.push_back(column(intermediate[i]));
+            auto hash=scalar_expression("__cspark_partition_hash",std::move(keys));
+            keyed.schema.push_back({id,"__cspark_partition_hash",hash->type,false});keyed.expressions.push_back(hash);
+            input=builder.unary(input,std::move(keyed));shuffle_key=id;
+        }
         LocalPlanNode merged;merged.kind=LocalNodeKind::Aggregate;
         const size_t offset=query.groups.size();
         for(size_t i=0;i<query.groups.size();++i){merged.expressions.push_back(column(intermediate[i]));merged.schema.push_back(query.groups[i].field);}
@@ -99,7 +109,7 @@ uint32_t append_aggregation(GraphBuilder &builder,uint32_t input,const Aggregate
             merged.aggregates.push_back({count(aggregate)?LocalAggregateKind::Sum:aggregate.function,column(intermediate[offset+i])});
             has_count|=count(aggregate);
         }
-        input=builder.unary(input,merged,DatasetInput{input,0,query.groups.empty()?DataDistribution::Gather:DataDistribution::Hash,query.groups.empty()?0u:1u});
+        input=builder.unary(input,merged,DatasetInput{input,0,query.groups.empty()?DataDistribution::Gather:DataDistribution::Hash,shuffle_key});
         if(has_count) {
             LocalPlanNode normalized;normalized.kind=LocalNodeKind::Project;normalized.schema=result;
             for(size_t i=0;i<result.size();++i) {

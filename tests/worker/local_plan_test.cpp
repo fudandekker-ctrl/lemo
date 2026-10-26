@@ -556,6 +556,75 @@ int main() {
             require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"CONCAT_WS separator/NULL/empty/UTF8/multiple chunks mismatch");
         }
         {
+            const auto source=directory/"partition-hash-input.parquet",output=directory/"partition-hash-output.parquet";
+            executor.query("COPY (SELECT CASE WHEN i%7=0 THEN NULL ELSE i%3 END::BIGINT k, CASE WHEN i%11=0 THEN NULL ELSE '你'||(i%97)::VARCHAR END s, CASE WHEN i%13=0 THEN 'NaN'::DOUBLE WHEN i%5=0 THEN '-0'::DOUBLE ELSE (i%37)::DOUBLE END d FROM range(5000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+            Schema schema{{1,"k",{},true},{2,"s",{TypeKind::Varchar},true},{3,"d",{TypeKind::Double},true}};
+            LocalPlan plan;plan.version=38;plan.inputs={{0,schema}};LocalPlanNode input;input.schema=schema;
+            LocalPlanNode project;project.id=1;project.kind=LocalNodeKind::Project;project.children={0};project.schema=schema;
+            for(const auto &f:schema)project.expressions.push_back(column(0,f));
+            auto hash=scalar_expression("__cspark_partition_hash",project.expressions);
+            project.schema.push_back({4,"h",hash->type,false});project.expressions.push_back(hash);plan.nodes={input,project};plan.outputs={{0,1,true}};
+            const auto saved=decode_local_plan(encode_local_plan(plan));
+            ParquetOutputWriter writer(executor,project.schema,{output});execute_local_output(saved,{{0,{source.string()},false}},0,executor,directory,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+            const auto expected="SELECT *,CAST(hash(k,s,d) AS DECIMAL(20,0)) h FROM read_parquet("+sql_string(source.string())+")";
+            const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+            require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"composite partition hash NULL/NaN/UTF8/chunk mismatch");
+        }
+        {
+            const auto source=directory/"range-key-input.parquet",output=directory/"range-key-output.parquet";
+            executor.query("COPY (SELECT CASE WHEN i%7=0 THEN NULL WHEN i%11=0 THEN 'NaN'::DOUBLE WHEN i%13=0 THEN 'Infinity'::DOUBLE WHEN i%17=0 THEN '-Infinity'::DOUBLE ELSE ((i%97)-48)::DOUBLE END d FROM range(5000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+            const Schema schema{{1,"d",{TypeKind::Double},true}};LocalPlan plan;plan.version=39;plan.inputs={{0,schema}};
+            LocalPlanNode input;input.schema=schema;LocalPlanNode project;project.id=1;project.kind=LocalNodeKind::Project;project.children={0};project.schema=schema;project.expressions={column(0,schema[0])};
+            auto number=[](const std::string &value){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DoubleLiteral,{TypeKind::Double},false,0,0,{},value,0,{}});};
+            auto flag=[](bool value){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false,0,0,{},{},value?1:0,{}});};
+            for(unsigned mode=0;mode<4;++mode){auto key=scalar_expression("__cspark_range_bucket",{column(0,schema[0]),number("-Infinity"),number("NaN"),integer_expression(mode<2?2:3),flag(mode%2),flag(mode%2)});
+                project.schema.push_back({mode+2,"b"+std::to_string(mode),{},false});project.expressions.push_back(key);}
+            plan.nodes={input,project};plan.outputs={{0,1,true}};
+            auto saved=decode_local_plan(encode_local_plan(plan));ParquetOutputWriter writer(executor,project.schema,{output});
+            execute_local_output(saved,{{0,{source.string()},false}},0,executor,directory,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+            const auto scan="read_parquet("+sql_string(output.string())+")";
+            for(unsigned mode=0;mode<4;++mode){const auto name="b"+std::to_string(mode);const auto order=mode%2?"d DESC NULLS FIRST":"d ASC NULLS LAST";
+                require(executor.query("SELECT * FROM (SELECT "+name+" b,lag("+name+") OVER(ORDER BY "+order+") p FROM "+scan+") WHERE p>b").rows==0,"Range buckets are not monotone across NULL/NaN/infinity");
+            }
+            require(executor.query("SELECT DISTINCT b0 FROM "+scan+" WHERE d IS NOT NULL").rows==2,"two Range buckets collapsed non-NULL inputs");
+            std::vector<std::filesystem::path> files{directory/"range-direct-0.parquet",directory/"range-direct-1.parquet"};
+            ParquetOutputWriter direct(executor,project.schema,files,1,false,true);
+            executor.query("SELECT * FROM "+scan,[&](duckdb_data_chunk chunk){direct.append(chunk);return true;});const auto written=direct.finish();
+            require(written.size()==2 && written[0].rows+written[1].rows==5000,"Range writer lost rows");
+            for(unsigned bucket=0;bucket<2;++bucket){const auto actual="SELECT * FROM read_parquet("+sql_string(files[bucket].string())+")";const auto expected="SELECT * FROM "+scan+" WHERE b0="+std::to_string(bucket);
+                require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"Range writer rehashed or duplicated a bucket");}
+            for(const auto value:{"-1::BIGINT","2::BIGINT","NULL::BIGINT"}){
+                bool rejected=false;try{ParquetOutputWriter bad(executor,{{1,"b",{},true}},{directory/"range-bad-0.parquet",directory/"range-bad-1.parquet"},0,false,true);
+                    executor.query(std::string("SELECT ")+value+" b",[&](duckdb_data_chunk chunk){bad.append(chunk);return true;});bad.finish();
+                }catch(const std::exception &){rejected=true;}require(rejected,"invalid Range bucket accepted");
+            }
+        }
+        {
+            const auto build=directory/"anti-build.parquet";
+            executor.query("COPY (SELECT k::BIGINT k,v::BIGINT v FROM (VALUES (1,10),(1,10),(2,7),(NULL,8),(3,90)) t(k,v)) TO "+sql_string(build.string())+" (FORMAT PARQUET)");
+            for(unsigned copies:{1u,800u}){
+            const auto probe=directory/("semi-anti-probe-"+std::to_string(copies)+".parquet");
+            executor.query("COPY (SELECT k::BIGINT k,v::BIGINT v FROM (VALUES (1,5),(1,20),(4,6),(NULL,100)) t(k,v),range("+std::to_string(copies)+")) TO "+sql_string(probe.string())+" (FORMAT PARQUET)");
+            const Schema schema{{1,"k",{},true},{2,"v",{},true}};
+            for(unsigned mode=0;mode<3;++mode){
+                const bool right=mode==1,semi=mode==2;
+                LocalPlan plan;plan.version=semi?14:5;plan.inputs={{0,schema},{1,schema}};
+                LocalPlanNode a;a.schema=schema;auto b=a;b.id=1;b.input_port=1;
+                const unsigned keep=right?1:0,other=right?0:1;
+                LocalPlanNode anti;anti.id=2;anti.kind=semi?LocalNodeKind::LeftSemiJoin:right?LocalNodeKind::RightAntiJoin:LocalNodeKind::LeftAntiJoin;anti.children={0,1};anti.schema=schema;
+                anti.expressions={column(keep,schema[0]),column(keep,schema[1])};
+                anti.predicate=boolean_expression(ExpressionKind::And,{comparison_expression("=",column(0,schema[0]),column(1,schema[0])),comparison_expression(">",column(other,schema[1]),column(keep,schema[1]))});
+                plan.nodes={a,b,anti};plan.outputs={{0,2,true}};
+                const auto left=right?build:probe,r=right?probe:build,output=directory/(std::string(semi?"semi-residual-":right?"anti-right-":"anti-left-")+std::to_string(copies)+".parquet");
+                ParquetOutputWriter writer(executor,schema,{output});execute_local_output(plan,{{0,{left.string(),left.string()},false},{1,{r.string(),r.string()},false}},0,executor,directory,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+                const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+                std::string expected=semi?"SELECT * FROM (VALUES (1::BIGINT,5::BIGINT),(1,5)) t(k,v)":"SELECT * FROM (VALUES (1::BIGINT,20::BIGINT),(1,20),(4,6),(4,6),(NULL,100),(NULL,100)) t(k,v)";
+                expected="SELECT bag.* FROM ("+expected+") bag,range("+std::to_string(copies)+")";
+                require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"Semi/Anti residual changed duplicate row matching");
+            }
+            }
+        }
+        {
             const auto source=directory/"repeat-input.parquet",output=directory/"repeat-output.parquet";
             executor.query("COPY (SELECT CASE WHEN i%7=0 THEN NULL WHEN i%5=0 THEN '' ELSE '😀é你好' END::VARCHAR s,CASE WHEN i%11=0 THEN NULL ELSE i%6-2 END::BIGINT n FROM range(5000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
             const Schema schema{{1,"s",{TypeKind::Varchar},true},{2,"n",{},true}};
@@ -932,7 +1001,7 @@ int main() {
             }
             require(fs::is_empty(directory/"network-worker"/("session-"+server.incarnation())/"broadcast"),
                 "closed range query retained its cached source");
-            require(client.inventory(server.incarnation()).task_protocol == 4, "range task capability not advertised");
+            require(client.inventory(server.incarnation()).task_protocol == 5, "range task capability not advertised");
             require(client.inventory(server.incarnation()).result_lease_protocol==1,"result lease capability not advertised");
             {
                 LocalPlan plan; plan.inputs = {{0,schema}};

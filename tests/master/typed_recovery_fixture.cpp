@@ -70,6 +70,22 @@ int main(int argc, char **argv) {
             cspark::TableCatalog sources{{"source",cspark::TableDefinition({argv[2]},cspark::raw_schema())}};
             plan=cspark::compile_bound_graph(bound,sources,3,cspark::JoinStrategy::Auto).plan;
         }
+        if(argc==6 && (std::string(argv[5])=="range" || std::string(argv[5])=="window")){
+            using namespace cspark;
+            BoundPlan bound;bound.format_version=4;bound.graph=BoundOperatorGraph{};auto &graph=*bound.graph;
+            const auto schema=raw_schema();graph.sources={{1,"source","s",TableDefinition({},schema)}};graph.operators.inputs={{1,schema}};
+            LocalPlanNode input;input.id=1;input.input_port=1;input.schema=schema;
+            const auto col=[](const ColumnField &f){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,f.type,f.nullable,0,f.id,{},f.name,0,{}});};
+            LocalPlanNode root;root.id=2;root.children={1};root.schema=schema;
+            if(std::string(argv[5])=="range"){
+                graph.operators.version=2;root.kind=LocalNodeKind::Sort;root.sort_keys={{col(schema[0]),true,true},{col(schema[1]),false,false}};
+            }else{
+                graph.operators.version=7;root.kind=LocalNodeKind::WindowAggregate;root.expressions={col(schema[0])};
+                root.aggregates={{LocalAggregateKind::Sum,col(schema[1])}};root.schema.push_back({3,"total",{TypeKind::Decimal,38,0},true});
+            }
+            graph.operators.nodes={input,root};graph.operators.outputs={{0,2,true}};
+            plan=compile_bound_graph(bound,{{"source",TableDefinition({argv[2]},schema)}},3,JoinStrategy::Auto).plan;
+        }
         if (table) cspark::plan_table_output(plan,cspark::total_schema());
         const auto consumer = plan.result_stage;
         cspark::SchedulingHooks hooks;

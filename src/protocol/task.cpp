@@ -127,9 +127,10 @@ void check_spec(const TaskSpec &spec) {
             auto output = std::find_if(spec.local_plan->outputs.begin(), spec.local_plan->outputs.end(), [&](const auto &p) { return p.id == port.port; });
             require(output != spec.local_plan->outputs.end(), "unknown output port");
             require(port.buckets > 0 && port.buckets <= max_entries && port.partition < port.buckets, "invalid output layout");
-            if (port.layout == OutputLayout::Hash) {
+            require(port.layout!=OutputLayout::Range || spec.local_plan->version>=39,"range output requires LocalPlan v39");
+            if (partitioned_output(port.layout)) {
                 const auto node = std::find_if(spec.local_plan->nodes.begin(), spec.local_plan->nodes.end(), [&](const auto &n) { return n.id == output->node; });
-                require(port.partition == 0 && std::any_of(node->schema.begin(), node->schema.end(), [&](const auto &f) { return f.id == port.key_field; }), "invalid hash output key");
+                require(port.partition == 0 && std::any_of(node->schema.begin(), node->schema.end(), [&](const auto &f) { return f.id == port.key_field && (port.layout!=OutputLayout::Range || (f.type==DataType{} && !f.nullable)); }), "invalid hash output key");
                 total += port.buckets;
             } else { require(port.layout == OutputLayout::Single && !port.key_field, "invalid single output layout"); ++total; }
         }
@@ -281,11 +282,13 @@ std::string encode_task_spec(const TaskSpec &spec) {
     std::ostringstream out;
     {
         if (spec.operation == TaskOperation::LocalPlan) {
-            const bool ranged = spec.table_output.has_value() || std::any_of(spec.inputs.begin(), spec.inputs.end(), [](const auto &i) { return i.range.has_value(); });
-            out << "CSPARK_TASK " << (spec.table_output ? 4 : (ranged ? 3 : 2)) << '\n'; identity(out, spec.identity);
+            const bool range_shuffle=std::any_of(spec.output_ports.begin(),spec.output_ports.end(),[](const auto &p){return p.layout==OutputLayout::Range;});
+            const bool ranged = range_shuffle || spec.table_output.has_value() || std::any_of(spec.inputs.begin(), spec.inputs.end(), [](const auto &i) { return i.range.has_value(); });
+            out << "CSPARK_TASK " << (range_shuffle?5:(spec.table_output ? 4 : (ranged ? 3 : 2))) << '\n'; identity(out, spec.identity);
             out << "operation local_plan\n";
+            if(range_shuffle)out << "table_output " << bool(spec.table_output) << '\n';
             if (spec.table_output) {
-                out << "table_output " << spec.table_output->port << '\n';
+                out << (range_shuffle?"table_port ":"table_output ") << spec.table_output->port << '\n';
                 schema(out,"table_schema",spec.table_output->schema);
             }
             out << "output_directory " << std::quoted(spec.output_directory.string())
@@ -337,14 +340,16 @@ std::string encode_task_spec(const TaskSpec &spec) {
 TaskSpec decode_task_spec(const std::string &text) {
     require(!text.empty() && text.size() <= 16 * 1024 * 1024 && text.find('\0') == std::string::npos, "task payload limit/NUL");
     std::istringstream in(text);
-    field(in, "CSPARK_TASK"); const auto version = number(in, 4); require(version >= 1, "unsupported task version");
+    field(in, "CSPARK_TASK"); const auto version = number(in, 5); require(version >= 1, "unsupported task version");
     TaskSpec spec;
     spec.identity = identity(in);
     spec.operation = operation(in);
     require((version >= 2) == (spec.operation == TaskOperation::LocalPlan), "task version/operation mismatch");
     if (version >= 2) {
-        if (version >= 4) {
-            field(in,"table_output"); TableOutput table; table.port = number(in,UINT32_MAX);
+        bool table_intent=version==4;
+        if(version>=5){field(in,"table_output");table_intent=number(in,1);}
+        if (table_intent) {
+            field(in,version>=5?"table_port":"table_output"); TableOutput table; table.port = number(in,UINT32_MAX);
             table.schema = schema(in,"table_schema"); spec.table_output = std::move(table);
         }
         field(in, "output_directory"); spec.output_directory = quoted(in);
@@ -360,7 +365,7 @@ TaskSpec decode_task_spec(const std::string &text) {
         field(in, "output_ports"); count = number(in, max_entries);
         for (uint64_t i = 0; i < count; ++i) {
             field(in, "port"); TaskOutputPort port; port.port = number(in, UINT32_MAX);
-            port.layout = static_cast<OutputLayout>(number(in, 1)); port.buckets = number(in, max_entries);
+            port.layout = static_cast<OutputLayout>(number(in, version>=5?2:1)); port.buckets = number(in, max_entries);
             port.partition = number(in, UINT32_MAX); port.key_field = number(in, UINT32_MAX);
             spec.output_ports.push_back(port);
         }
@@ -530,8 +535,8 @@ void validate_result_layout(const TaskSpec &spec, const ResultManifest &result) 
     std::set<std::pair<uint32_t, uint32_t>> expected;
     if (spec.operation == TaskOperation::LocalPlan) {
         for (const auto &port : spec.output_ports) {
-            const auto count = port.layout == OutputLayout::Hash ? port.buckets : 1;
-            for (uint32_t i = 0; i < count; ++i) expected.insert({port.port, port.layout == OutputLayout::Hash ? i : port.partition});
+            const auto count = partitioned_output(port.layout) ? port.buckets : 1;
+            for (uint32_t i = 0; i < count; ++i) expected.insert({port.port, partitioned_output(port.layout) ? i : port.partition});
         }
     } else {
         const auto count = partitions_output(spec.operation) ? spec.legacy.partition_count : 1;

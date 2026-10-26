@@ -5,7 +5,7 @@
 
 namespace cspark {
 enum class RelationalImplementation { Source, Partition, HashJoin, BroadcastRightJoin,
-    PartialMergeAggregate, CompleteAggregate, GlobalSort, GlobalLimit, BroadcastNestedLoopJoin, BroadcastLeftJoin, GatherOuterJoin, GatherSetOperation, GatherWindowAggregate, GlobalTopK };
+    PartialMergeAggregate, CompleteAggregate, GlobalSort, GlobalLimit, BroadcastNestedLoopJoin, BroadcastLeftJoin, GatherOuterJoin, GatherSetOperation, GatherWindowAggregate, GlobalTopK, HashWindow, HashSetOperation, HashOuterJoin, RangeSort };
 enum class OutputPartitioning { Unknown, Single, Hash };
 struct RelationalProperties {
     OutputPartitioning partitioning = OutputPartitioning::Unknown;
