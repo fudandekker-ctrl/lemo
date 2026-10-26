@@ -357,6 +357,21 @@ int main() {
         fs::create_directories(directory);
         DuckDBExecutor executor((directory / "spill").string());
         {
+            const Schema schema{{1,"k",{TypeKind::Integer},false},{2,"v",{TypeKind::Decimal,38,2},true},{3,"text",{TypeKind::Varchar},true}};
+            LocalPlan plan;plan.version=35;LocalPlanNode empty;empty.id=1;empty.kind=LocalNodeKind::Empty;empty.schema=schema;
+            plan.nodes={empty};plan.outputs={{0,1,true}};const auto file=directory/"empty-native.parquet";
+            {ParquetOutputWriter writer(executor,schema,{file});executor.query(bind_local_output(plan,{},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+            require(executor.query("SELECT * FROM read_parquet("+sql_string(file.string())+")").rows==0,"native empty emitted a phantom NULL row");
+            LocalPlanNode aggregate;aggregate.id=2;aggregate.kind=LocalNodeKind::Aggregate;aggregate.children={1};
+            aggregate.schema={{10,"n",{},false},{11,"total",{TypeKind::Decimal,38,2},true}};
+            aggregate.aggregates={{LocalAggregateKind::CountStar,{}},{LocalAggregateKind::Sum,column(0,schema[1])}};
+            plan.nodes.push_back(aggregate);plan.outputs={{0,2,true}};
+            const auto output=directory/"empty-native-aggregate.parquet";
+            {ParquetOutputWriter writer(executor,aggregate.schema,{output});executor.query(bind_local_output(plan,{},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+            require(executor.query("SELECT * FROM read_parquet("+sql_string(output.string())+") WHERE n=0 AND total IS NULL").rows==1,"empty global aggregate lost initial row");
+        }
+
+        {
             const auto source=directory/"date-parts.parquet",output=directory/"date-parts-output.parquet";
             executor.query("COPY (SELECT d::DATE AS day FROM (VALUES ('2000-02-29'),('2015-12-31'),('2016-01-01'),('2019-12-30'),(NULL),('2000-02-29'),('0001-01-01 (BC)'),('-0001-12-31')) t(d)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
             const Schema schema{{1,"day",{TypeKind::Date},true}};LocalPlan plan;plan.version=25;plan.inputs={{1,schema}};

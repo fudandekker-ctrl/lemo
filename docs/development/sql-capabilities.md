@@ -41,6 +41,7 @@
 | 原生 UDF | expressions/ScalaUDF.scala、analysis/FunctionRegistry.scala | 未开放 loader；目标是迁移相应契约到 C++ | 注册名/版本、入出类型、NULL、确定性、有错误执行及 Worker 分发待明确 |
 | Python UDF | expressions/PythonUDF.scala；Spark SQL execution/python/ | 未实现 | 进程、数据交换、环境与生命周期影响须先核对设计职责 |
 | 共享计算/物化 CTE | optimizer/InlineCTE.scala、ReplaceCTERefWithRepartition.scala；Spark SQL execution/ReuseExchangeAndSubquery.scala | 用户已解除暂缓，授权两步实现；第一步确定性多引用内联已实现并有专项证据，第二步已贯通显式MATERIALIZED不可变SELECT→v5共享根→Dataset/RDD/Stage与恢复；默认多引用仍安全内联，通用自动子计划复用未完成 | [授权方案](../design/README.md#cte-two-step-authorized)；[SQL贯通证据](../work-items/architecture-evolution.md#cte-materialized-sql)：24条SQL及停PG后的三种保存DAG恢复，原始20仍13正确/4超时/3空关系门禁 |
+| 空关系/零来源图（v35） | plans/logical/LocalRelation.scala、optimizer/PropagateEmptyRelation.scala；PG Result恒假qual；DuckDB LogicalEmptyResult | 有类型零行叶、v35零端口/Task零输入、单分区与原DAG恢复；全局聚合初值保持；一般literal/VALUES与完整空传播优化未实现 | [契约](../design/README.md#empty-relation-v35)；[验收](../work-items/architecture-evolution.md#empty-relation-v35)，Q4/Q11/Q74门禁已推进，默认与延长结果分开 |
 
 ## 批次顺序与闭环要求
 

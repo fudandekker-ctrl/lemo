@@ -160,6 +160,14 @@ private:
             return leaf(fragment,port_ids,path+"/shared/"+std::to_string(dataset),dataset,PartitionReadKind::Narrow,0,inputs);
         }
         auto generator=producers_.find(dataset);
+        // A source-less leaf has its own single partition. Publish it before
+        // another operator consumes it, so joins retain real typed read ports
+        // and cannot clone a global leaf into every consumer partition.
+        if(generator!=producers_.end() && generator->second!=root_op && generator->second->inputs.empty()) {
+            const auto produced=materialize(dataset);std::vector<PlanInput> inputs;
+            for(auto partition:partitions)inputs.push_back({{},ProducerPartition{produced.stage,partition,0,produced.port}});
+            return leaf(fragment,port_ids,path+"/source-less/"+std::to_string(dataset),dataset,PartitionReadKind::Narrow,0,inputs);
+        }
         if(generator==producers_.end()) {
             std::vector<PlanInput> inputs;
             for(auto id:partitions) {

@@ -48,6 +48,17 @@ int64_t scalar(cspark::DuckDBExecutor &executor, const std::string &sql) {
 }
 
 void protocol_tests(const fs::path &root) {
+    {
+        cspark::LocalPlan empty;empty.version=35;cspark::LocalPlanNode node;node.id=1;node.kind=cspark::LocalNodeKind::Empty;node.schema={{1,"value",{},true}};
+        empty.nodes={node};empty.outputs={{0,1,true}};cspark::TaskSpec spec;spec.identity={"empty",0,0,0};spec.operation=TaskOperation::LocalPlan;
+        spec.output_directory=root/"empty-output";spec.local_plan=empty;spec.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};
+        const auto wire=cspark::encode_task_spec(spec);require(cspark::encode_task_spec(cspark::decode_task_spec(wire))==wire,"zero-input typed task roundtrip");
+        cspark::RemoteTask remote;remote.spec=spec;const auto encoded=cspark::encode_remote_task(remote);
+        require(cspark::encode_remote_task(cspark::decode_remote_task(encoded))==encoded,"zero-input remote task roundtrip");
+        auto bad=spec;bad.local_plan->version=34;rejects([&]{cspark::validate_task_spec(bad);},"old zero-input fragment");
+        bad=spec;bad.operation=TaskOperation::ScanProject;bad.local_plan.reset();rejects([&]{cspark::validate_task_spec(bad);},"zero-input legacy task");
+    }
+
     const auto input = root / "input 'quotes' \\ file.parquet";
     save(input, "input");
     cspark::TaskSpec spec;

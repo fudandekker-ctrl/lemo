@@ -159,3 +159,8 @@ master将共享根绑定到完整关系结果的Dataset/RDD，StagePlanner先产
 
 
 PG converter现保留显式MATERIALIZED且不可变的非递归SELECT；查询局部作用域按ctelevelsup/名称找到定义，再按输出位置刷新Var和CTE/RTE签名。C++异常安全ABI追加仅适配用的SHARED_ROOT标记：一个已转换的PG子计划ID只生成一个根标记，adapter将其改成v5 shared_roots，引用扫描转换为独立Project；标记不是LocalPlan或Worker节点。默认确定性多引用/NOT MATERIALIZED继续内联并生成v4。CTE_SUBLINK的特殊内部参数只表示PG生产者身份，不作为标量值/参数绕过传递；相关SQL、类型、权限与恢复证据见[贯通记录](work-items/architecture-evolution.md#cte-materialized-sql)。
+
+
+## LocalPlan v35 空关系与零来源公共图
+
+BoundPlan v4/v5图仅在内嵌v35时可relations=0/inputs=0；片段校验仍要求合法可达的Empty叶及非空输出Schema，不是允许任意无来源计算。PG恒假Result可引用已裁剪的子查询属性，转换只保留其类型签名；普通非空literal/VALUES业务分支仍不开放。存储/调度/错误和权限边界见[标准设计](design/README.md#empty-relation-v35)，原始SourceSchema与比较标准不改变。

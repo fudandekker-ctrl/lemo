@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -732,6 +732,56 @@ def main():
             (root/'statistical-aggregates-acceptance.json').write_text(json.dumps({'queries':statistics_queries,'describe_oids':types,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'floating_comparison':{'rel_tol':1e-9,'abs_tol':1e-12},'nonfinite_policy':'native DuckDB error for multirow nonfinite input; not full Spark parity'},indent=2)+'\n')
             print('PASS statistical complete-group and window aggregates, aliases/DISTINCT/FILTER, NULL/single/empty and native error boundaries',flush=True)
             return
+        if args.case=='empty-relation':
+            queries=[
+                'SELECT id,amount FROM business.items WHERE false',
+                'SELECT id,price,wide,fraction FROM business.money WHERE false',
+                'SELECT COUNT(*) AS n,SUM(amount) AS total,MIN(id),MAX(id),AVG(amount) FROM business.items WHERE false',
+                'SELECT active,COUNT(*) FROM business.items WHERE false GROUP BY active',
+                'SELECT active,COUNT(*),SUM(amount),GROUPING(active) FROM business.items WHERE false GROUP BY ROLLUP(active)',
+                'SELECT id,amount FROM business.items WHERE NULL::BOOLEAN',
+                'SELECT DISTINCT id FROM business.items WHERE false ORDER BY id LIMIT 3',
+                'SELECT id FROM business.items WHERE id<3 UNION ALL SELECT id FROM business.items WHERE false',
+                'SELECT id FROM business.items WHERE false UNION ALL SELECT id FROM business.items WHERE id<3 ORDER BY id',
+                'SELECT id FROM business.items WHERE false UNION ALL SELECT id FROM business.items WHERE false',
+                'SELECT price,wide,fraction FROM business.money WHERE false UNION ALL SELECT price,wide,fraction FROM business.money WHERE id=1',
+                'SELECT price,wide,fraction FROM business.money WHERE id=1 UNION ALL SELECT price,wide,fraction FROM business.money WHERE false',
+                'SELECT id FROM business.items WHERE id<3 INTERSECT SELECT id FROM business.items WHERE false',
+                'SELECT id FROM business.items WHERE id<3 EXCEPT ALL SELECT id FROM business.items WHERE false ORDER BY id',
+                'SELECT a.id,b.amount FROM business.items a LEFT JOIN (SELECT id,amount FROM business.items WHERE false) b ON a.id=b.id WHERE a.id<3 ORDER BY a.id',
+                'SELECT a.id,b.amount FROM (SELECT id,amount FROM business.items WHERE false) a RIGHT JOIN business.items b ON a.id=b.id WHERE b.id<3 ORDER BY b.id',
+                'SELECT a.id,b.id FROM (SELECT id FROM business.items WHERE false) a FULL JOIN (SELECT id FROM business.items WHERE id<3) b ON a.id=b.id ORDER BY b.id',
+                'SELECT a.id,b.id FROM business.items a CROSS JOIN (SELECT id FROM business.items WHERE false) b WHERE a.id<3',
+                'SELECT id,(SELECT MAX(amount) FROM business.items WHERE false) AS missing FROM business.items WHERE id<3 ORDER BY id',
+                'SELECT id,(SELECT id FROM business.items WHERE false) AS missing FROM business.items WHERE id<3 ORDER BY id',
+                'SELECT id,id IN (SELECT id FROM business.items WHERE false) AS found,NULL::INTEGER NOT IN (SELECT id FROM business.items WHERE false) AS missing FROM business.items WHERE id<3 ORDER BY id',
+                'WITH s AS MATERIALIZED (SELECT id,amount FROM business.items WHERE false) SELECT a.id,b.amount FROM s a JOIN s b ON a.id=b.id',
+                'WITH s AS MATERIALIZED (SELECT COUNT(*) AS n,SUM(amount) AS total FROM business.items WHERE false) SELECT a.n,b.total FROM s a CROSS JOIN s b',
+                "WITH s AS (SELECT id,amount,'s'::TEXT AS tag FROM business.items UNION ALL SELECT id,amount,'w'::TEXT FROM business.items) SELECT a.id,b.amount FROM s a JOIN s b ON a.id=b.id WHERE a.tag='s' AND b.tag='w' ORDER BY a.id",
+            ]
+            evidence=[]
+            for sql in queries:
+                oracle=sql.replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money');expected=db.execute(oracle).fetchall();numeric=[str(c[1]) not in ('BOOLEAN','VARCHAR','DATE') for c in db.description];rows=query(sql)
+                normalized=lambda result:[tuple(None if x is None else ('t' if x else 'f') if isinstance(x,bool) else Decimal(str(x)) if isinstance(x,(int,float,Decimal)) else str(x) for x in row) for row in result]
+                actual=[tuple(None if x is None else Decimal(x) if numeric[i] else x for i,x in enumerate(row)) for row in rows]
+                assert Counter(actual)==Counter(normalized(expected)),(sql,rows,expected)
+                path=root/('empty-relation-'+str(len(evidence))+'.bound');wire=query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0];path.write_text(wire)
+                if len(evidence)<2:assert 'CSPARK_LOCAL_PLAN 35' in wire and 'relations 0' in wire,(sql,wire)
+                run([binary,'explain','--bound-plan',path,'--table','items='+str(typed),'--table','money='+str(money),'--partitions','3'])
+                evidence.append({'sql':sql,'rows':len(rows),'saved_plan_explain':True})
+            query('PREPARE empty_parameter(integer) AS SELECT id,amount FROM business.items WHERE false AND id<$1')
+            for value in ('NULL','3','1'):assert query('EXECUTE empty_parameter('+value+')')==[]
+            query('DEALLOCATE empty_parameter')
+            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
+            sql='SELECT id FROM business.items WHERE false';query('SET ROLE cspark_reader');assert query(sql)==[];query('PREPARE empty_acl AS '+sql);query('RESET ROLE');query('REVOKE SELECT ON business.items FROM cspark_reader');query('SET ROLE cspark_reader')
+            for request in (sql,'EXECUTE empty_acl'):
+                rows,errors,_,_=client.query(request);assert not rows and errors and errors[0]['C']=='42501',(request,rows,errors)
+            query('RESET ROLE');query('GRANT SELECT ON business.items TO cspark_reader');query('SET ROLE cspark_reader');assert query('EXECUTE empty_acl')==[];query('RESET ROLE');query('DEALLOCATE empty_acl')
+            run([sys.executable,ROOT/'scripts/pg_frontend.py','stop',frontend]);started=False
+            from test_bound_recovery import check_bound_recovery
+            recovery=check_bound_recovery(binary,root,root/'empty-relation-0.bound',typed,db,[],prefix='empty-recovery',kind='empty')
+            (root/'empty-relation-acceptance.json').write_text(json.dumps({'queries':evidence,'pg_stopped_recovery':recovery,'parameters_checked':True,'table_acl_cached':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
+            print('PASS typed empty relation, no source, global/grouped aggregates, joins/sets/CTE, parameters and permissions',root,flush=True);return
         if args.case=='cte-shared':
             queries=[
                 'WITH s AS MATERIALIZED (SELECT id,amount FROM business.items WHERE id<5) SELECT a.id,b.amount FROM s a JOIN s b ON a.id=b.id ORDER BY a.id',
@@ -826,39 +876,8 @@ def main():
             # fixture only gates the existing coordinator; Worker code is unchanged.
             run([sys.executable,ROOT/'scripts/pg_frontend.py','stop',frontend]);started=False
             expected_recovery=db.execute(queries[0].replace('business.items',"read_parquet("+literal(typed)+")")).fetchall()
-            recovery=[];recovery_root=root/'worker-shared-recovery';recovery_worker=Worker(binary,recovery_root,'512000000','2').ready();gated=None
-            try:
-                for mode in ('selected','restart-lineage','budget'):
-                    job=root/('cte-shared-recovery-'+mode)
-                    with (root/('cte-shared-recovery-'+mode+'.log')).open('w') as log:
-                        gated=subprocess.Popen(list(map(str,[binary.parent/'typed_recovery_fixture',job,typed,recovery_worker.endpoint,'1' if mode=='budget' else '3','bound',root/'cte-shared-0.bound'])),stdout=log,stderr=log)
-                        ready=job/'test-consumer-ready';deadline=time.monotonic()+15
-                        while not ready.exists() or not ready.read_text().strip():
-                            if gated.poll() is not None or time.monotonic()>deadline:raise AssertionError('shared SQL coordinator did not reach recovery gate '+mode)
-                            time.sleep(.01)
-                        query_id=ready.read_text().strip();producer=int((job/'test-shared-producer').read_text())
-                        gated.kill();gated.wait(timeout=5);gated=None
-                    saved=(job/'execution.plan').read_bytes()
-                    originals=list((job/'tasks').glob('stage-'+str(producer)+'-task-*-attempt-0.selected'));assert len(originals)==1,(mode,originals)
-                    if mode!='selected':
-                        files=list((recovery_worker.root/('session-'+recovery_worker.session)/'tasks').rglob('*.parquet'));assert files
-                        for path in files:path.unlink()
-                        old_session=recovery_worker.session;recovery_worker.stop();recovery_worker=Worker(binary,recovery_root,'512000000','2',existing=True).ready();assert old_session!=recovery_worker.session
-                    resumed=subprocess.run([str(binary),'resume-query',str(job),query_id,recovery_worker.endpoint],text=True,capture_output=True,timeout=30)
-                    (root/('cte-shared-recovery-'+mode+'-resume.log')).write_text(resumed.stdout+resumed.stderr)
-                    assert (job/'execution.plan').read_bytes()==saved,'shared SQL recovery replanned original DAG'
-                    repairs=list((job/'tasks').glob('stage-'+str(producer)+'-task-*-attempt-1.reservation'))
-                    if mode=='budget':
-                        assert resumed.returncode and 'attempt limit reached during lineage recovery' in resumed.stderr and not (job/'result.parquet').exists(),(mode,resumed.stderr)
-                        assert not list((job/'tasks').glob('*attempt-1.reservation')),'budget allocated unauthorized attempt'
-                    else:
-                        assert not resumed.returncode,(mode,resumed.stderr)
-                        actual=db.execute('SELECT * FROM read_parquet('+literal(job/'result.parquet')+')').fetchall();assert Counter(actual)==Counter(expected_recovery),(mode,actual,expected_recovery)
-                        assert len(repairs)==(0 if mode=='selected' else 1),(mode,repairs)
-                    recovery.append({'mode':mode,'pg_stopped':True,'saved_dag_unchanged':True,'source_partitions':len(originals),'repairs':len(repairs),'budget_rejected':mode=='budget'})
-            finally:
-                if gated and gated.poll() is None:gated.kill();gated.wait(timeout=5)
-                recovery_worker.stop()
+            from test_bound_recovery import check_bound_recovery
+            recovery=check_bound_recovery(binary,root,root/'cte-shared-0.bound',typed,db,expected_recovery)
             (root/'cte-shared-acceptance.json').write_text(json.dumps({'queries':evidence,'rejected':rejected,'pg_plan_recovery':recovery,'materialization_error_boundary':True,'unused_cte_not_executed':True,'prepared_null':True,'describe_oids':types,'function_acl_cached':True,'relation_acl_cached':True,'error_zero_delivery':True,'scalar_cardinality_error':True,'volatile_sequence_untouched':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'comparison':'exact typed values; no tolerance'},indent=2)+'\n')
             print('PASS materialized CTE shared SQL, scope/alias/NULL/duplicates/type refresh/aggregate/window',flush=True)
             return
@@ -2020,7 +2039,7 @@ def main():
         for sql in outer_queries:
             expected=[[None if v is None else format(v,'f') if isinstance(v,Decimal) else str(v) for v in row] for row in db.execute(sql.replace('business.money','money').replace('business.items',"read_parquet("+literal(typed)+")")).fetchall()]
             actual=query(sql);assert actual==expected,(sql,actual,expected)
-        failed('SELECT a.id AS a,b.id AS b FROM business.money a LEFT JOIN business.money b ON NULL','0A000')
+        assert Counter(map(tuple,query('SELECT a.id AS a,b.id AS b FROM business.money a LEFT JOIN business.money b ON NULL')))==Counter([('1',None),('2',None),('3',None)])
         if args.case=='outer-joins':
             print('PASS focused resident outer joins: ON/WHERE, constant slots, NULL/empty, preserved sides, nested LIMIT',root);return
 

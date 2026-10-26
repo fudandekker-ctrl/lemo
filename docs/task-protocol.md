@@ -319,3 +319,8 @@ PG展示标签与内部字段名：重复SELECT标签不进入LocalPlan/结果�
 ### LocalPlan v34 CORR
 
 追加aggregate kind Correlation=12，复用v31 arguments段且恰好两个DOUBLE表达式，旧argument为空，结果nullable DOUBLE。普通Aggregate/GroupingSets可DISTINCT，窗口禁止DISTINCT，v33及以前拒绝新kind。v1—v33字节含义不变；master片段保留最低34，外层BoundPlan/task版本不变。Worker原生CORR结果NaN按PG前端契约规范为typed NULL，其他列不变；不准scalar partial/merge，混合版本滚动部署未验证。
+
+
+### LocalPlan v35 有类型空关系
+
+追加kind Empty=29，零子节点且只含Schema，其他计算元数据必须为空；结果为零行，绝非一行NULL。v35允许无输入端口的片段；v34及以前拒绝新kind与零端口。类型化Task仅在嵌套v35且片段.inputs为空时可inputs=0/read_ports=0，所有输出端口及Schema仍正常校验；legacy无输入保持拒绝。Task v2及保存ExecutionPlan v3布局已有计数段可表示0，不新增字段；旧接收端须拒绝LocalPlan35，不降级为伪来源。Global空叶仅一个逻辑分区/Task，消费端读取其普通输出，仍适用Attempt/摘要/incarnation/预算与发布协议。详见[标准设计](design/README.md#empty-relation-v35)。

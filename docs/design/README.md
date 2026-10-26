@@ -1490,3 +1490,17 @@ QueryScope新增词法父作用域与CTE定义集合，按ctelevelsup和名称�
 固定PG17.4源码`optimizer/plan/subselect.c:SS_process_ctes`的CTE_SUBLINK使用特殊setParam作生产者间通信，不能当普通标量结果。converter跳过该特殊InitPlan值路径，只用CteScan.ctePlanId索引自有PlannedStmt子计划并有循环/范围围栏；一个生产者仅转换一次。每个CteScan按生产者可见输出位置生成自己的Project/谓词，C++适配器将SHARED_ROOT私有标记变为BoundPlan v5共享根元数据，不把PG指针/OID/slot/cteParam送入公共图。PG Sort/Hash/Material选择仍不决定分布式实现；master沿既有根标记和Dataset/RDD选择中立物化与分支布局，Worker不感知CTE。无需修改PG Portal ABI2核心补丁或Task/ExecutionPlan版本，模块/master仍需匹配v5能力。
 
 显式物化根保留完整表达式求值域，外层空过滤不能隐藏根内错误；未使用定义不进入执行图，不执行它。非空/NULL/重复/空输出、层级与同名遮蔽、DECIMAL与AVG类型、窗口/ROLLUP、标量基数、参数及权限必须由真实SQL验证。保存PG产生的公共计划可重放同一共享生产者；Coordinator崩溃后只依赖保存执行DAG，不重新调用PG或恢复PG内部参数。当前未支持PG常量折叠生成的无来源Result/一般literal关系，原始20条仍有3个此门禁和4个默认上限超时；不能因MATERIALIZED贯通而声称这些原SQL已正确或99/99。
+
+
+<a id="empty-relation-v35"></a>
+### 有类型的空关系（LocalPlan v35）
+
+固定Spark4.0.1 [LocalRelation](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/LocalRelation.scala)保留已解析的输出属性和空data；[PropagateEmptyRelation](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/PropagateEmptyRelation.scala)明确区分空输入分组聚合与全局聚合。cspark本步迁移的是有Schema、恒零行、无来源依赖的关系契约，不声称已迁移全部空关系传播规则、消除所有空任务或支持一般常量/VALUES关系。
+
+LocalPlan v35在枚举末尾追加Empty（29）：无子节点、输入端口、谓词、输出表达式或聚合状态，仅携带非空Schema，结果恒零行。叶节点按一个完整逻辑分区规划；关系降低沿既有DatasetOperator/RDDOperator，不构造假来源TableDefinition。StagePlanner在另一个算子消费该零输入叶时先发布其结果，使Join保留真实类型化读端口及完整输入域，不能把Global叶克隆到多个消费者分区。第一版可产生一个空Task/中间文件，不把这当作已实现Spark的零任务优化；后续可独立做有证明的空分支消除。
+
+公共BoundPlan v4/v5图在内嵌v35时允许零来源，仍由同一LocalPlan校验器保证所有叶和端口合法、可达；旧局部版本拒绝零端口/新kind。类型化Task仅在v35且片段无输入端口时可无输入文件，legacy继续拒绝；Task/ExecutionPlan外壳格式不变，接收端通过嵌套LocalPlan版本拒绝不支持的制品。无来源Gateway跳过空read_context请求（该协议仍要求正来源数），正常Submit仍验证principal；PG原分析/规划/Portal表与函数权限准入保留，不能因空结果绕过撤权。
+
+PG的WHERE false/NULL等可能成为无来源Result，且全空UNION的targetlist可保留指向已裁剪RTE_SUBQUERY的Var。只有可证明resconstantqual含布尔false/NULL的无来源Result接Empty：这些Var只保留原OID/typmod类型签名，不求不存在的值；非空无来源Result继续拒绝。常量NULL比较的ANY若RHS是可证明空Result（可穿过不增加行或求值的Material包装），结果false、NOT IN结果true；不是一般非等号/关联SubPlan准入。其他输出仍走现有表达式白名单、类型/字段与转换规则。
+
+Worker直接构造固定DuckDB1.4.3的LogicalEmptyResult(return_types,column_bindings)，不生成SQL、不扫描借来的表或制造一行NULL。完整聚合在空关系上保留COUNT=0/SUM=NULL的一行，普通分组无组，ROLLUP的空分组仍沿GroupingSets契约产生总计。保存的零输入执行DAG、选中Attempt、输出摘要和原重试预算沿现有恢复链路；无外部来源的检查点无需PG重编译。原始Q4/Q11/Q74的门禁与超时变化、NULL/重复/连接/集合/精度及恢复证据以[实际验收](../work-items/architecture-evolution.md#empty-relation-v35)为准。

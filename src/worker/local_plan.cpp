@@ -7,6 +7,7 @@
 #include <duckdb/planner/binder.hpp>
 #include <duckdb/planner/bound_statement.hpp>
 #include <duckdb/planner/operator/logical_filter.hpp>
+#include <duckdb/planner/operator/logical_empty_result.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/planner/operator/logical_window.hpp>
@@ -312,7 +313,12 @@ private:
         std::vector<Tree> children;
         for (auto child : node.children) children.push_back(build(child));
         d::unique_ptr<d::LogicalOperator> root;
-        if (node.kind == LocalNodeKind::Input) {
+        if(node.kind==LocalNodeKind::Empty) {
+            d::vector<d::LogicalType> types;d::vector<d::ColumnBinding> bindings;
+            const auto table=binder_->GenerateTableIndex();
+            for(const auto &field:node.schema){types.push_back(type(field.type));bindings.emplace_back(table,bindings.size());}
+            root=d::make_uniq<d::LogicalEmptyResult>(std::move(types),std::move(bindings));
+        } else if (node.kind == LocalNodeKind::Input) {
             auto binding = std::find_if(inputs_.begin(), inputs_.end(), [&](const auto &i) { return i.port == node.input_port; });
             if (binding->empty) {
                 auto filter = d::make_uniq<d::LogicalFilter>(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(false)));

@@ -12,6 +12,20 @@ cspark::Expression column(uint32_t input, const cspark::ColumnField &field) {
 int main() {
     using namespace cspark;
     try {
+        {
+            LocalPlan empty;empty.version=35;LocalPlanNode node;node.id=1;node.kind=LocalNodeKind::Empty;
+            node.schema={{1,"exact",{TypeKind::Decimal,38,38},false},{2,"text",{TypeKind::Varchar},true}};
+            empty.nodes={node};empty.outputs={{0,1,true}};
+            const auto wire=encode_local_plan(empty);require(encode_local_plan(decode_local_plan(wire))==wire,"typed empty roundtrip");
+            for(unsigned fault=0;fault<5;++fault){auto bad=empty;
+                if(fault==0)bad.version=34;else if(fault==1)bad.nodes[0].expressions={null_expression({})};
+                else if(fault==2)bad.nodes[0].predicate=comparison_expression("=",integer_expression(1),integer_expression(0));
+                else if(fault==3)bad.nodes[0].input_port=1;else bad.nodes[0].children={1};
+                bool rejected=false;try{validate_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"invalid empty relation accepted");
+            }
+            auto old=wire;old.replace(0,std::string("CSPARK_LOCAL_PLAN 35").size(),"CSPARK_LOCAL_PLAN 34");
+            bool rejected=false;try{decode_local_plan(old);}catch(const std::exception &){rejected=true;}require(rejected,"v34 decoded empty relation");
+        }
         const Schema schema{{17, "k", {}, true}};
         LocalPlan plan;
         plan.inputs = {{3, schema}, {7, schema}};

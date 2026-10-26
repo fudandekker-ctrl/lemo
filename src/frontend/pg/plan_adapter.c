@@ -105,6 +105,16 @@ static bool nullable_join_child(Plan *owner,Index side) {
     type=((Join *)owner)->jointype;
     return type==JOIN_FULL || ((type==JOIN_LEFT || type==JOIN_ANTI) && side==(Index)INNER_VAR) || ((type==JOIN_RIGHT || type==JOIN_RIGHT_ANTI) && side==(Index)OUTER_VAR);
 }
+static bool empty_result(Plan *plan) {
+    ListCell *cell;
+    if(!plan || !IsA(plan,Result) || outerPlan(plan))return false;
+    foreach(cell,(List *)((Result *)plan)->resconstantqual){Node *term=lfirst(cell);
+        if(IsA(term,Const)){Const *value=(Const *)term;
+            if(value->consttype==BOOLOID && (value->constisnull || !DatumGetBool(value->constvalue)))return true;
+        }
+    }
+    return false;
+}
 static uint32 register_mark_subplan(SubPlan *sub,Plan *owner,PlanContext *context,int depth);
 static void query_bindings(Query *query,PlanContext *context);
 static QueryScope *query_scope(Query *query,QueryScope *parent,int depth);
@@ -112,6 +122,7 @@ static void scope_bindings(QueryScope *scope,PlanContext *context);
 static void scope_relations(QueryScope *scope,List **relations,List **seen);
 static void validate_scope(QueryScope *scope,PlanContext *context);
 static Plan *cte_subplan(Plan *owner,PlanContext *context);
+static bool empty_null_any(SubPlan *sub,PlanContext *context);
 static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int depth);
 static void children(CsparkPgExpr *out,List *args,Plan *owner,PlanContext *context,int depth) {
     ListCell *cell;int i=0;out->children=list_length(args);out->args=palloc0(sizeof(CsparkPgExpr *)*out->children);
@@ -121,7 +132,9 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
     CsparkPgExpr *out;bool integral_numeric_parameter=false;
     if(!node || depth>=64 || ++context->entries>100000)cspark_pg_unsupported("expression limits");
     if(IsA(node,SubPlan)){
-        SubPlan *sub=(SubPlan *)node;out=palloc0(sizeof(*out));out->kind=CSPARK_PG_EXEC_PARAM;out->type=2;out->slot=register_mark_subplan(sub,owner,context,depth);return out;
+        SubPlan *sub=(SubPlan *)node;
+        if(empty_null_any(sub,context)){out=palloc0(sizeof(*out));out->kind=CSPARK_PG_BOOLEAN;out->type=2;out->value="f";return out;}
+        out=palloc0(sizeof(*out));out->kind=CSPARK_PG_EXEC_PARAM;out->type=2;out->slot=register_mark_subplan(sub,owner,context,depth);return out;
     }
     if(IsA(node,SubLink)){
         SubLink *link=(SubLink *)node;Query *q=(Query *)link->subselect;TargetEntry *target;
@@ -166,6 +179,13 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
     }
     if(IsA(node,Var)){
         Var *v=(Var *)node;
+        if(empty_result(owner)) {
+            /* A dummy Result may retain Vars naming pruned RTE_SUBQUERYs.
+             * Their values are never evaluated; retain only the PG signature. */
+            out=palloc0(sizeof(*out));out->kind=CSPARK_PG_NULL;out->type=owned_type(v->vartype);
+            if(v->vartype==NUMERICOID && v->vartypmod>=VARHDRSZ){int32 tm=v->vartypmod-VARHDRSZ;out->precision=(tm>>16)&65535;out->scale=tm&2047;}
+            return out;
+        }
         if(v->varlevelsup && context->validating)return owned_expr((Node *)makeNullConst(v->vartype,v->vartypmod,v->varcollid),NULL,context,depth+1);
         if(v->varlevelsup || v->varattno<=0)cspark_pg_unsupported("outer/system column reference");
         if(context->scope && context->scope->query->setOperations) {
@@ -1039,6 +1059,19 @@ typedef struct GraphBuild {
     uint32 *ctes;
     bool *cte_building;
 } GraphBuild;
+static bool empty_null_any(SubPlan *sub,PlanContext *context) {
+    Plan *rhs;
+    /* PG folds NULL = RHS into a NULL testexpr and may wrap the empty
+     * subplan in Material. That wrapper adds no evaluation or rows. */
+    if(!context->build || sub->subLinkType!=ANY_SUBLINK || sub->parParam || sub->args ||
+       sub->plan_id<=0 || sub->plan_id>list_length(context->build->planned->subplans) ||
+       !sub->testexpr || !IsA(sub->testexpr,Const) || ((Const *)sub->testexpr)->consttype!=BOOLOID ||
+       !((Const *)sub->testexpr)->constisnull)return false;
+    rhs=list_nth(context->build->planned->subplans,sub->plan_id-1);
+    for(int depth=0;rhs && IsA(rhs,Material) && depth<128;++depth)rhs=outerPlan(rhs);
+    return empty_result(rhs);
+}
+
 static Plan *cte_subplan(Plan *owner,PlanContext *context) {
     CteScan *scan=(CteScan *)owner;
     if(!context->build || scan->ctePlanId<1 || scan->ctePlanId>list_length(context->build->planned->subplans) || scan->ctePlanId>10000)cspark_pg_unsupported("invalid CTE producer identity");
@@ -1261,7 +1294,11 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
         op.predicate=predicate(plan->qual,plan,context);graph_targets(&op,plan,context,false);
         {SubgraphResult result={graph_append(build,&op),0,NULL};return result;}
     }
-    if(IsA(plan,Result) && !outerPlan(plan))cspark_pg_unsupported("source-less Result requires owned literal/empty relation");
+    if(IsA(plan,Result) && !outerPlan(plan)) {
+        if(!empty_result(plan))cspark_pg_unsupported("nonempty source-less Result requires owned literal relation");
+        op.kind=CSPARK_PG_OP_EMPTY;graph_targets(&op,plan,context,false);
+        {SubgraphResult result={graph_append(build,&op),0,NULL};return result;}
+    }
     if(IsA(plan,SetOp))return graph_setop((SetOp *)plan,build,depth);
     if(IsA(plan,Append) || IsA(plan,MergeAppend)) {
         List *plans=IsA(plan,Append)?((Append *)plan)->appendplans:((MergeAppend *)plan)->mergeplans;

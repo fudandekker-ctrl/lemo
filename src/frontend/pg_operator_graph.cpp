@@ -448,7 +448,18 @@ public:
         return expression(e,sources)->type;
     }
     BoundPlan build() {
-        for(uint32_t i=0;i<input_.nodes;++i){const auto &op=input_.operators[i];require(!views_.count(op.id) && op.kind<=CSPARK_PG_OP_SHARED_ROOT && op.children<=128 && (!op.children || op.child_ids),"operator identity/arity");
+        for(uint32_t i=0;i<input_.nodes;++i){const auto &op=input_.operators[i];require(!views_.count(op.id) && op.kind<=CSPARK_PG_OP_EMPTY && op.children<=128 && (!op.children || op.child_ids),"operator identity/arity");
+            if(op.kind==CSPARK_PG_OP_EMPTY){
+                require(!op.children && op.outputs && op.outputs<=10000 && op.target && !op.predicate && !op.post_predicate && !op.source && !op.groups && !op.orders,"empty relation descriptor");
+                graph().version=std::max<uint32_t>(graph().version,35);LocalPlanNode node;node.kind=LocalNodeKind::Empty;
+                std::map<std::string,uint32_t> fields;
+                for(uint32_t j=0;j<op.outputs;++j) {
+                    const auto prior=inferring_;const auto type=infer(op.target[j].expression);inferring_=prior;
+                    const auto id=j+1;node.schema.push_back({id,"__n"+std::to_string(next_)+"_f"+std::to_string(id),type,true});
+                    fields.emplace(signature(op.target[j].expression),id);
+                }
+                views_.emplace(op.id,append(std::move(node),std::move(fields)));continue;
+            }
             if(op.kind==CSPARK_PG_OP_SHARED_ROOT){
                 require(op.children==1 && views_.count(op.child_ids[0]) && !op.outputs && !op.predicate && !op.post_predicate && !op.source && !op.groups && !op.orders && !op.exec_param && !op.final_output && !op.has_limit,"shared root descriptor");
                 const auto child=views_.at(op.child_ids[0]);auto &roots=plan_.graph->shared_roots;

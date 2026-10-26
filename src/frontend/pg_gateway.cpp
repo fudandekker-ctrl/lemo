@@ -87,6 +87,10 @@ struct Session {
         if(const auto *relations=bound_relations(plan)){for(const auto &r:*relations)if(std::find(names.begin(),names.end(),r.table)==names.end())names.push_back(r.table);}
         else names.push_back(plan.source_name);
         if(statement.insert_target && std::find(names.begin(),names.end(),statement.insert_target->source_name)==names.end())names.push_back(statement.insert_target->source_name);
+        if(names.empty()) {
+            require(plan.graph && plan.graph->operators.version>=35 && plan.graph->operators.inputs.empty(),"source-less plan requires owned empty relation");
+            return; // Submission still checks the principal; there is no source to refresh.
+        }
         std::string request="read_context 1 "+quote(principal)+" "+std::to_string(names.size());for(const auto &name:names)request+=' '+quote(name);
         auto bindings=decode_read_context(call(request));require(bindings.size()==names.size(),"read context count mismatch");std::map<std::string,BoundPlan> fixed;
         for(size_t i=0;i<names.size();++i){auto seed=decode_bound_plan(bindings[i]);require(seed.source_name==names[i] && !seed.relational,"read context source mismatch");fixed.emplace(names[i],std::move(seed));}

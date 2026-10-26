@@ -216,3 +216,8 @@ COVAR_SAMP/COVAR_POP显式两个DOUBLE参数，nullable DOUBLE返回，仅统计
 ## 查询内共享CTE的确定性与求值边界
 
 默认多引用只在不可变表达式下安全内联；显式MATERIALIZED只接不可变、无副作用、非递归SELECT。PG的一般STABLE/volatile物化语义、Spark的所有查询内确定性表达式以及通用UDF并未因此开放。物化根发布完整关系，外层过滤不能消去根内必须求值的错误；未引用定义不进入执行图。CTE输出在PG归一化后刷新OID/typmod/collation，缓存Describe不继续暴露归一化前AVG/除法的NUMERIC类型。实际边界证据见[共享CTE SQL记录](work-items/architecture-evolution.md#cte-materialized-sql)；源Schema/精确比较标准不变，无来源Result/literal关系仍是独立缺口。
+
+
+## 有类型的空关系（v35）
+
+PG恒假无来源Result已转换为Schema保留的零行叶；来源关系被裁剪时不伪造物理扫描。COUNT/SUM全局空初值与GROUP BY无组、ROLLUP总计分别保留。仅证明为空的Result属性不求值，保留OID/typmod；一般非空Result/VALUES仍未实现。NULL IN空集为false、NULL NOT IN空集为true，包括PG将比较折叠成NULL并加Material的形状。原函数/表权限准入保留，空结果不是撤权绕过。完整界限见[标准设计](design/README.md#empty-relation-v35)。

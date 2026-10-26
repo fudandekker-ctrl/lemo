@@ -113,3 +113,5 @@ Do not commit credentials or generated query data. Keep DuckDB version and check
 授权更新（2026-10-26，优先于前文历史暂缓描述）：用户已明确解除共享计算/物化CTE暂缓，授权按两步方案实现。第一步对齐固定Spark确定性多引用CTE安全内联，第二步查询内共享生产者/物化边界/引用字段映射及调度、AQE、恢复验证。不得把第一步内联冒称共享物化已完成。非递归、无副作用白名单仍保持，原始SQL/来源类型/比较标准不变；沿既有BoundPlan、Dataset/RDD、LocalPlan和输出权威演进。
 
 当前共享根增量：BoundPlan v5在原LocalPlan图追加shared_roots，保留完整关系根与身份；Dataset/RDD将其降低为中立物化Stage，消费者不同布局读取同一生产者。Task/ExecutionPlan格式不变。PG现对显式MATERIALIZED、不可变且无副作用的非递归SELECT输出v5共享根；默认确定性多引用和NOT MATERIALIZED继续安全内联为v4。QueryScope/RTE_CTE/CteScan与参数/类型/权限已贯通并有PG停止后的保存DAG恢复证据；不开放volatile/一般STABLE/UDF或通用自动公共子计划复用，原始SQL空关系门禁及超时仍须继续补齐，不能声称99/99。
+
+当前空关系增量：LocalPlan v35追加带Schema的Empty叶节点，允许经验证的零输入类型化Task；旧版本/legacy零输入仍拒绝。PG只将可证明恒假的无来源Result转换为空关系，不开放非空literal/VALUES；保留原始类型/权限准入与Describe。BoundPlan图在内嵌v35时可无来源，Gateway无来源时不请求空read_context，Submit仍校验principal。Dataset/RDD固定一个空关系分区，消费时沿原Stage端口物化；Worker原生LogicalEmptyResult，不借用任意来源表/文件。Q4/Q11/Q74已越过旧门禁，原始结果和默认/延长上限证据分别报告，不冒称99/99。

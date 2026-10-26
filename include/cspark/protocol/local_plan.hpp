@@ -7,7 +7,7 @@
 namespace cspark {
 // A fragment is independent of files, Attempts and placement. Column references
 // use the child ordinal as relation_id and the child's stable field ID.
-enum class LocalNodeKind { Input, Filter, Project, Aggregate, InnerJoin, UnionAll, Sort, Limit, NestedLoopJoin, LeftJoin, RightJoin, FullJoin, LeftAntiJoin, RightAntiJoin, Intersect, IntersectAll, Except, ExceptAll, WindowAggregate, WindowRank, WindowRows, WindowRange, WindowDenseRank, WindowRowNumber, GroupingSets, ScalarSubquery, LeftSemiJoin, LeftMarkJoin, LocalTopK };
+enum class LocalNodeKind { Input, Filter, Project, Aggregate, InnerJoin, UnionAll, Sort, Limit, NestedLoopJoin, LeftJoin, RightJoin, FullJoin, LeftAntiJoin, RightAntiJoin, Intersect, IntersectAll, Except, ExceptAll, WindowAggregate, WindowRank, WindowRows, WindowRange, WindowDenseRank, WindowRowNumber, GroupingSets, ScalarSubquery, LeftSemiJoin, LeftMarkJoin, LocalTopK, Empty };
 inline bool is_ranking_node(LocalNodeKind kind) {
     return kind==LocalNodeKind::WindowRank || kind==LocalNodeKind::WindowDenseRank || kind==LocalNodeKind::WindowRowNumber;
 }

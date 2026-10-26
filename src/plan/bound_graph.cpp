@@ -28,7 +28,7 @@ void validate_graph_bound_plan(const BoundPlan &p) {
     require((p.format_version==4 || p.format_version==5) && p.semantic_version==1 && p.graph && !p.relational && p.source_name.empty() &&
         p.source_schema.empty() && !p.snapshot && p.nodes.empty(),"version/legacy fields");
     const auto &g=*p.graph;validate_local_plan(g.operators);
-    require(!g.sources.empty() && g.sources.size()<=128 && g.sources.size()==g.operators.inputs.size() &&
+    require((!g.sources.empty() || g.operators.version>=35) && g.sources.size()<=128 && g.sources.size()==g.operators.inputs.size() &&
         g.operators.outputs.size()==1,"source/output count");
     require(p.format_version==5 || g.shared_roots.empty(),"shared roots require v5");
     require(g.shared_roots.size()<=10000,"shared root count");

@@ -18,14 +18,20 @@ int main(int argc, char **argv) {
         auto plan = cspark::aggregate_plan({argv[2]}, 3);
         std::optional<uint32_t> shared_source_stage;
         if(argc==7) {
-            if(std::string(argv[5])!="bound")throw std::runtime_error("unknown bound recovery fixture");
-            const auto bound=cspark::read_bound_plan(argv[6]);
-            if(bound.format_version!=5 || !bound.graph || bound.graph->sources.size()!=1 || bound.graph->shared_roots.empty())throw std::runtime_error("bound recovery requires one-source shared graph");
-            const auto &source=bound.graph->sources.front();
-            plan=cspark::compile_bound_graph(bound,{{source.table,cspark::TableDefinition({argv[2]},source.definition.schema)}},3,cspark::JoinStrategy::Shuffle).plan;
-            for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)if(!input.file.empty()) {
-                if(shared_source_stage && *shared_source_stage!=stage.id)throw std::runtime_error("shared source executed in multiple stages");
-                shared_source_stage=stage.id;
+            const bool empty=std::string(argv[5])=="empty";
+            if(!empty && std::string(argv[5])!="bound")throw std::runtime_error("unknown bound recovery fixture");
+            const auto bound=cspark::read_bound_plan(argv[6]);cspark::TableCatalog sources;
+            if(!bound.graph)throw std::runtime_error("bound recovery requires operator graph");
+            if(empty) {
+                if(bound.graph->operators.version<35 || !bound.graph->sources.empty())throw std::runtime_error("empty recovery requires source-less v35 graph");
+            } else {
+                if(bound.format_version!=5 || bound.graph->sources.size()!=1 || bound.graph->shared_roots.empty())throw std::runtime_error("bound recovery requires one-source shared graph");
+                const auto &source=bound.graph->sources.front();sources.emplace(source.table,cspark::TableDefinition({argv[2]},source.definition.schema));
+            }
+            plan=cspark::compile_bound_graph(bound,sources,3,cspark::JoinStrategy::Shuffle).plan;
+            for(const auto &stage:plan.stages)for(const auto &task:stage.tasks) {
+                bool leaf=empty?task.inputs.empty():std::any_of(task.inputs.begin(),task.inputs.end(),[](const auto &input){return !input.file.empty();});
+                if(leaf){if(shared_source_stage && *shared_source_stage!=stage.id)throw std::runtime_error("producer executed in multiple stages");shared_source_stage=stage.id;}
             }
             if(!shared_source_stage)throw std::runtime_error("missing shared source stage");
         }

@@ -114,7 +114,7 @@ RDDGraph plan_rdds(const DatasetGraph &data,uint32_t partitions,ScanPlanningOpti
                 require(children.empty() || children==expected,"incompatible input partition domains");children=std::move(expected);
             }
         }
-        if(children.empty())children=domain(partitions);
+        if(children.empty())children=op.inputs.empty()?std::vector<uint32_t>{0}:domain(partitions);
         size_t union_partition=0;
         for(const auto &input:op.inputs) {
             const auto &parent=graph.rdds.at(rdds.at(input.dataset_id));

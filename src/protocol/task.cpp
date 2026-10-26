@@ -96,7 +96,7 @@ void check_spec(const TaskSpec &spec) {
     operation_name(spec.operation);
     require(!spec.table_output || spec.operation == TaskOperation::LocalPlan, "table intent requires a fragment");
     check_path(spec.output_directory);
-    require(!spec.inputs.empty() && spec.inputs.size() <= max_entries, "invalid input count");
+    require((!spec.inputs.empty() || (spec.operation==TaskOperation::LocalPlan && spec.local_plan && spec.local_plan->version>=35 && spec.local_plan->inputs.empty())) && spec.inputs.size() <= max_entries, "invalid input count");
     for (const auto &input : spec.inputs) if (input.range)
         require(spec.operation == TaskOperation::LocalPlan && !input.empty && input.range->begin < input.range->end &&
             input.range->end <= uint64_t(INT64_MAX), "invalid Parquet read range");

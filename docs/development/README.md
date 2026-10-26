@@ -180,3 +180,6 @@ LocalPlan v34已接CORR双参数相关系数，沿完整组及既有窗口执行
 
 
 2026-10-26共享CTE SQL贯通：PG显式MATERIALIZED不可变非递归SELECT现生成v5共享根；QueryScope词法CTE绑定、RTE/Var类型刷新、CteScan单生产者转换和独立引用Project已接通，Portal ABI2和Task/ExecutionPlan不变。24条双Worker真实SQL、参数/Describe/权限/错误、保存计划单生产者与PG停止后的三种恢复专项通过；默认安全内联14条及关系能力连续专项通过。原始受阻20条复验13正确/4超时/3空关系门禁，未变SQL/来源/比较器、未跑完整99；继续补这7条及自动复用能力，完整范围记录见[SQL贯通验收](../work-items/architecture-evolution.md#cte-materialized-sql)。
+
+
+LocalPlan v35空关系已接PG恒假Result→公共零来源图→单分区Dataset/RDD→零输入Task→DuckDB原生LogicalEmptyResult；没有伪造来源表/文件，也不开放一般literal/VALUES。开发专项空聚合/分组/ROLLUP、UNION/集合/外连接/标量/CTE、NULL、DECIMAL及权限和PG停止后三种零输入恢复已推进；原始Q74默认20秒正确，Q4/Q11已接受但首次默认20秒超时，延长上限后均严格正确。默认统计与延长验证分开，最终制品相关3条和受影响范围验收见[记录](../work-items/architecture-evolution.md#empty-relation-v35)；完整99仍待整批最终制品，仅阶段记录不宣称全部完成。

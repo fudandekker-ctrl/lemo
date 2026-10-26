@@ -154,6 +154,7 @@ OperatorContract operator_contract(LocalNodeKind kind) {
     case LocalNodeKind::WindowDenseRank:case LocalNodeKind::WindowRowNumber:return {"ranking_window",1,1,OperatorScope::Global};
     case LocalNodeKind::WindowRank:return {"window_rank",1,1,OperatorScope::Global};
     case LocalNodeKind::WindowAggregate:return {"window_aggregate",1,1,OperatorScope::Global};
+    case LocalNodeKind::Empty:return {"empty_relation",0,0,OperatorScope::Global};
     case LocalNodeKind::Input:return {"input",0,0,OperatorScope::Source};
     case LocalNodeKind::Intersect:case LocalNodeKind::IntersectAll:case LocalNodeKind::Except:case LocalNodeKind::ExceptAll:return {"set_operation",2,2,OperatorScope::Global};
     case LocalNodeKind::Filter:return {"filter",1,1,OperatorScope::Partition};
@@ -195,8 +196,8 @@ std::optional<std::pair<Expression,Expression>> equi_join_keys(const Expression 
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 34, "unsupported version");
-    require(!plan.inputs.empty() && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
+    require(plan.version >= 1 && plan.version <= 35, "unsupported version");
+    require((plan.version>=35 || !plan.inputs.empty()) && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
     for (const auto &port : plan.inputs) {
@@ -270,6 +271,8 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
             }
             if (node.kind != LocalNodeKind::Aggregate && node.kind != LocalNodeKind::GroupingSets && (is_ranking_node(node.kind) || !is_window_node(node.kind))) require(node.aggregates.empty(), "aggregates on non-aggregate node");
             switch (node.kind) {
+            case LocalNodeKind::Empty:
+                require(plan.version>=35 && !node.predicate && node.expressions.empty(),"empty relation requires v35 and only Schema");break;
             case LocalNodeKind::LocalTopK: case LocalNodeKind::Sort: case LocalNodeKind::Limit:
                 require(!node.predicate && node.expressions.empty() && node.schema==*inputs[0],"sort/limit schema contract");
                 if(node.kind==LocalNodeKind::LocalTopK){

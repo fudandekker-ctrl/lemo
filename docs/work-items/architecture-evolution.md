@@ -913,3 +913,23 @@ typed_execution将原0/1键Count网络矩阵扩成0—3键，共16组（data/emp
 最终影响范围选择：pg_resident_catalog、pg_internal、pg_resident、pg_bound_plan、pg_relational、pg_gateway、pg_adapter、frontend、bound_plan、typed_recovery共10项；PG converter重排影响全部前端链路和标量/CTE上下文，增加typed_recovery覆盖共享测试夹具新bound入口，既有master/Worker运行时未改，复用46d36fa共享运行时范围证据。代码/文档/环境预检后进入该一次范围验收，结果待写；不将它称为全仓回归。模块边界213文件、Python编译及差异检查通过。
 
 最终范围10/10通过（268.95秒），完整pg_resident174.58秒；typed_recovery既有19种情形全部通过（/Users/dekker/code/ai/cspark/runs/typed-recovery-m37oi0bg/recovery-acceptance.json）。最终共享CTE专项扩至24条，增加物化根与默认/NOT MATERIALIZED内联混用两个作用域组合，runs/pg-resident-mob2agdu/cte-shared-acceptance.json再次包含全部参数/权限/错误及停PG三种恢复。该两条专用入口测试在范围验收期间新增，仅影响cte-shared分支，普通resident路径与运行时代码未变；最终专用入口已完整复验，无需重复普通resident。与原始20开发报告的最终binary/module摘要逐字匹配；摘要runs/cte-shared-sql-validation/summary.json记录制品/源码/测试/报告对应关系。文档本地链接、模块边界、Python编译与差异检查通过。本地按完整SQL贯通边界提交，不推送；目标继续，下一步处理3个原始空关系门禁和4条超时，不标完成。
+
+
+<a id="empty-relation-v35"></a>
+## LocalPlan v35：有类型空关系（2026-10-26）
+
+基线f5925c3。固定Spark LocalRelation/PropagateEmptyRelation空Schema属性契约与DuckDB1.4.3 LogicalEmptyResult对应。PG恒假无来源Result→adapter Empty元数据→LocalPlan35 Empty=29；BoundPlan v4/v5内嵌35时可无来源，旧版本/legacy零输入拒绝。Global叶固定一个RDD分区，消费时沿原Stage发布读端口；Task/ExecutionPlan外壳沿既有计数0表示，无新调度器。Worker原生零行节点，未借任意表/文件构造假空输入。Gateway仅对合法零来源图跳过read_context；Submit角色校验、PG原始类型/函数/表权限与缓存撤权保持。
+
+开发真实Empty专项覆盖全空/单空UNION、DECIMAL38位/scale38、NULL、COUNT/SUM/AVG与GROUP/ROLLUP、DISTINCT、集合与左右/全外连接、CrossJoin、标量/IN/NOT IN、MATERIALIZED、参数NULL及表权限fresh/cached撤权。全空UNION初跑暴露PG保留已裁剪RTE_SUBQUERY Var，修正为仅恒假Result保留类型签名；NULL常量ANY初跑被原SubPlan形状门禁拒绝，计划日志证实NULL testexpr外包Material，限定穿过此包装且证明空RHS后取false。非空无来源Result、一般VALUES/关联/非等号SubPlan仍未开放。一次新Worker测试编译误用不存在的copy_parquet测试API，已改既有ParquetOutputWriter；运行时未受该编译错误影响。协议/任务/Worker开发3/3通过（3.10秒），native零行与空全局COUNT0/SUM NULL、版本/非法元数据/零输入legacy拒绝有直接断言。
+
+停PG后对实际PG生成的零来源计划进行Coordinator SIGKILL：原输出复用、Worker删输出/重启后唯一零输入分区一次Attempt1、原预算耗尽拒绝且无越权Attempt均通过。与既有共享CTE恢复抽成一个测试助手，两类调用分别验证；未修改生产故障注入或放宽重试/消费租约。共享CTE并行专项出现一次query consumption lease expired，原因尚未确认；保持原2500ms租约及所有数据/断言后串行专项通过（runs/pg-resident-sikun1zp/cte-shared-acceptance.json），该失败不抹去、不写成已确定环境根因。
+
+原始3条首次开发runs/empty-relation-original3-f5925c3/report.json：Q4/Q11编译接受但20秒超时，Q74 ordered_equal。单独180秒验证runs/empty-relation-original2-extended-f5925c3/report.json：Q4 54.90秒、Q11 16.61秒均ordered_equal；不据两次时间差宣称性能提升，默认结果不追改。原始SQL、来源类型/manifest、精确比较器未改。最终运行时相关3条复验与受影响范围结果待追加；本步不跑完整原始99或重型全仓回归，目标继续，后续空分支传播/适用共享和分布执行优化处理剩余超时。
+
+最终范围选择19项：local_plan、task_protocol、worker_local_plan、bound_plan、dataset、typed_execution、typed_recovery、scheduler_retry、pg_resident、pg_resident_catalog、pg_internal、pg_bound_plan、pg_relational、pg_gateway、pg_adapter、frontend、network_dag_recovery、network_resume_recompute、network_resume_budget。新局部算子/零输入影响公开编解码、原生执行、全局分区与恢复，覆盖该完整影响链；Catalog写入/PG Portal基础链路随resident_catalog验证，未修改其他存储格式/事务模块，不跑无关重型存储系统矩阵。代码/文档/环境完成后一次范围验收，预检模块213文件、Python编译与差异通过；结果待写。
+
+最终原始3条开发复验（与当前binary/module对应）runs/empty-relation-final-original3/report.json：Q11、Q74在20秒上限ordered_equal，Q4仍57014超时；首次Q11超时不抹去，也不据两次时长声称性能提升。空关系24条最终专项runs/pg-resident-mmaki2ec/empty-relation-acceptance.json，含三种source_less=true停PG恢复；共享CTE同一恢复助手的24条串行调用专项runs/pg-resident-sikun1zp/cte-shared-acceptance.json通过。辅助函数所有两类调用已分别覆盖，未改数据/预算以迁就并行租约错误。最终19项范围开始，完整原始99仍未运行。
+
+最终19项初跑18/19（239.10秒），唯一失败pg_resident的旧LEFT JOIN ON NULL负例要求0A000；新空关系链路实际正确返回三行左值与右NULL。仅将该测试改为无序袋语义正例，运行时代码未改，已通过其余18项证据保留；只补验失败pg_resident，不追写初跑为一次全绿。
+
+失败项pg_resident补验1/1通过（182.16秒，测试182.10秒）；其余18项含typed_execution48.56秒、typed_recovery、协议/Worker、Dataset、规划、网关和DAG恢复/重算/预算已通过，因此完整影响范围19项闭环，初跑不改写为一次全绿。最终运行时Q4单独180秒复验（56.01秒）ordered_equal，runs/empty-relation-final-q04-extended/report.json；同制品默认20秒Q11/Q74正确、Q4超时。binary/module摘要与两份最终原始报告逐字相同，运行时代码在最终范围之后未改。24条空关系与三种零输入恢复、同一助手的24条共享CTE调用、原始默认/延长、失败/复验和制品/源码/测试摘要见runs/empty-relation-validation/summary.json。文档链接、Python编译、模块边界和差异检查通过；未跑完整99/全仓回归，不宣称99/99。按本地完整功能边界提交，不推送；下一步继续空分支传播/共享与剩余超时优化。
