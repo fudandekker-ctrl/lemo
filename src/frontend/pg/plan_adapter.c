@@ -1026,8 +1026,7 @@ static void validate_scope(QueryScope *scope,PlanContext *context) {
     Query *q=scope->query;ListCell *cell;QueryScope *saved=context->scope;
     check_stack_depth();if(scope->validated)return;scope->validated=true;
     foreach(cell,scope->ctes)validate_scope(lfirst(cell),context);
-    if(q->commandType!=CMD_SELECT || q->hasModifyingCTE ||
-       q->hasDistinctOn || q->rowMarks || q->resultRelation)
+    if(q->commandType!=CMD_SELECT || q->hasModifyingCTE || q->rowMarks || q->resultRelation)
         cspark_pg_unsupported("unsupported business query scope");
     ExecCheckPermissions(q->rtable,q->rteperminfos,true);context->scope=scope;
     foreach(cell,q->windowClause){WindowClause *window=lfirst(cell);
@@ -1059,7 +1058,6 @@ PlannedStmt *cspark_pg_plan_business(Query *q,const char *text,int options,Param
     check_function_permissions(q->externalFunctionChecks);
     if(q->commandType==CMD_INSERT)return plan_insert(q,text,options,params,old_planner);
     if(q->commandType!=CMD_SELECT || q->hasModifyingCTE ||
-        q->hasDistinctOn ||
         q->rowMarks || q->resultRelation || list_length(q->rtable)>256)cspark_pg_unsupported("unsupported business query shape");
     if(XactIsoLevel!=XACT_READ_COMMITTED)cspark_pg_unsupported("business reads currently use statement-scoped fixed contexts at READ COMMITTED only");
     if(IsTransactionBlock() && !XactReadOnly)ereport(ERROR,(errcode(ERRCODE_READ_ONLY_SQL_TRANSACTION),errmsg("cspark business queries require autocommit or BEGIN READ ONLY; PG local transactions do not enlist business data")));
@@ -1300,6 +1298,33 @@ static SubgraphResult graph_setop(SetOp *set,GraphBuild *build,int depth) {
     {SubgraphResult result={graph_append(build,&output),0,NULL};return result;}
 }
 
+/* PG Unique keeps the first complete row in each key domain. Grouping all
+ * outputs is equivalent only when every output is a key. Otherwise preserve
+ * the PG input ordering using existing ROW_NUMBER -> Filter -> Project. */
+static SubgraphResult graph_first_row(Unique *unique,GraphBuild *build,SubgraphResult child,CsparkPgOperator *output) {
+    Plan *input=outerPlan(&unique->plan);uint32 width=list_length(input->targetlist),position=0;
+    CsparkPgOperator window={0},filter={0};CsparkPgOutput *targets;const CsparkPgExpr **keys;
+    CsparkPgExpr *rank=palloc0(sizeof(*rank)),*condition=palloc0(sizeof(*condition)),*slot=palloc0(sizeof(*slot)),*one=palloc0(sizeof(*one));
+    const CsparkPgExpr **args=palloc(sizeof(*args)*2);uint32 *edge=palloc(sizeof(*edge));ListCell *cell;
+    if(width>=10000)cspark_pg_unsupported("first-row selection requires a private field within the Schema limit");
+    window.kind=CSPARK_PG_OP_WINDOW_RANK;window.children=1;edge[0]=child.id;window.child_ids=edge;
+    window.window_ref=UINT32_MAX-build->count;window.groups=unique->numCols;keys=palloc(sizeof(*keys)*window.groups);window.group=keys;
+    for(uint32 i=0;i<window.groups;++i)keys[i]=child_slot(input,unique->uniqColIdx[i]);
+    window.orders=child.orders;window.order=child.order;window.outputs=width+1;
+    targets=palloc0(sizeof(*targets)*window.outputs);window.target=targets;
+    foreach(cell,input->targetlist){TargetEntry *target=lfirst(cell);
+        targets[position].name="first_row_input";targets[position++].expression=child_slot(input,target->resno);
+    }
+    rank->kind=CSPARK_PG_WINDOW;rank->relation=window.window_ref;rank->value="row_number";
+    targets[width].name="first_row_rank";targets[width].expression=rank;
+    edge=palloc(sizeof(*edge));edge[0]=graph_append(build,&window);filter.kind=CSPARK_PG_OP_FILTER;filter.children=1;filter.child_ids=edge;
+    slot->kind=CSPARK_PG_CHILD_COLUMN;slot->slot=width+1;one->kind=CSPARK_PG_INTEGER;one->value="1";
+    condition->kind=CSPARK_PG_COMPARE;condition->type=2;condition->value="=";condition->children=2;condition->args=args;
+    args[0]=slot;args[1]=one;filter.predicate=condition;
+    edge=palloc(sizeof(*edge));edge[0]=graph_append(build,&filter);output->kind=CSPARK_PG_OP_PROJECT;output->children=1;output->child_ids=edge;
+    return output_order(&unique->plan,child,graph_append(build,output));
+}
+
 static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
     CsparkPgOperator op;uint32 *children;PlanContext *context=build->context;SubgraphResult left={0,0,NULL};
     if(!plan || depth>=128)cspark_pg_unsupported("missing/deep PG operator");memset(&op,0,sizeof(op));
@@ -1447,21 +1472,11 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
     }else if(IsA(plan,Unique)) {
         Unique *unique=(Unique *)plan;const CsparkPgExpr **groups;
         if(unique->numCols<1 || unique->numCols>10000 || op.children!=1 || plan->qual)cspark_pg_unsupported("unsupported distinct operator");
+        if(unique->numCols<list_length(plan->targetlist))return graph_first_row(unique,build,left,&op);
         op.kind=CSPARK_PG_OP_AGGREGATE;op.groups=unique->numCols;groups=palloc0(sizeof(*groups)*op.groups);op.group=groups;
         for(uint32 i=0;i<op.groups;++i)groups[i]=child_slot(outerPlan(plan),unique->uniqColIdx[i]);
-        /* PG carries discarded GROUP BY keys as resjunk through Unique.
-         * They are not DISTINCT keys and have no defined value after dedup.
-         * Preserve their positional slots as typed NULLs, never enlarge the
-         * grouping domain via the generic aggregate's FD-column retention. */
-        {ListCell *cell;uint32 position=0;
-            foreach(cell,plan->targetlist){TargetEntry *target=lfirst(cell);bool key=false;
-                for(uint32 j=0;j<op.groups;++j)if(target->resno==unique->uniqColIdx[j])key=true;
-                if(target->resjunk && !key)((CsparkPgOutput *)op.target)[position].expression=owned_expr((Node *)makeNullConst(exprType((Node *)target->expr),exprTypmod((Node *)target->expr),exprCollation((Node *)target->expr)),NULL,context,0);
-                ++position;
-            }
-        }
-        /* Unique's PG input order is an implementation detail. The owned
-         * grouping operation makes no output-order promise. */
+        /* Every output is a key here. First-row selection with additional
+         * slots was handled above; ordinary grouping promises no order. */
     }else if(IsA(plan,Sort) || IsA(plan,IncrementalSort)) {
         Sort *sort=IsA(plan,IncrementalSort)?&((IncrementalSort *)plan)->sort:(Sort *)plan;CsparkPgOrder *keys=palloc0(sizeof(*keys)*sort->numCols);
         /* Record the property rather than retaining PG implementation sorts.

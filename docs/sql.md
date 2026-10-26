@@ -30,9 +30,11 @@ DECIMAL 映射使用精确 NUMERIC(p,s)，精度或小数位改变时拒绝旧�
 
 纯 RANK/DENSE_RANK/ROW_NUMBER 窗口允许已有类型和表达式范围内的 ROWS/RANGE/GROUPS/EXCLUDE 帧，排名仍按分区和排序计算。混合聚合继续检查聚合帧支持范围；不由此开放聚合偏移 RANGE/GROUPS/EXCLUDE 或新窗口函数。见[排名帧记录](work-items/ranking-and-distinct.md)。
 
+`DISTINCT ON` 按键域和 ORDER BY 选取一条完整行，NULL 键归同一域；非键列不会被独立聚合。没有 ORDER BY 或有并列时选中行不保证稳定，PG 的 ORDER BY 前缀检查仍适用；临时排名字段不对外返回。见[选首行记录](work-items/ranking-and-distinct.md)。
+
 ## UNION ALL
 
-正常 PG 路径支持来源绑定及已有算子范围内的 UNION ALL，可用于 FROM 派生表和安全内联 CTE。分支按列位置统一公共类型/可空性，重复行不去重；分支与外层 ORDER BY/LIMIT 独立保留，Union 自身不承诺顺序。普通 SELECT DISTINCT 与 UNION DISTINCT 使用完整分组去重，NULL 属同组；INTERSECT/EXCEPT 的 DISTINCT/ALL 已接通，按完整双 Gather 行域保留 NULL 与重复次数。精确共同 DECIMAL 超过 38、DISTINCT ON、混合业务与无来源常量分支仍拒绝。内部采用已有 UnionAll/Narrow/Stage，不引入 SQL 回退或共享计算；证据见[交付记录](work-items/architecture-evolution.md#union-all-slice)。
+正常 PG 路径支持来源绑定及已有算子范围内的 UNION ALL，可用于 FROM 派生表和安全内联 CTE。分支按列位置统一公共类型/可空性，重复行不去重；分支与外层 ORDER BY/LIMIT 独立保留，Union 自身不承诺顺序。普通 SELECT DISTINCT 与 UNION DISTINCT 使用完整分组去重，NULL 属同组；INTERSECT/EXCEPT 的 DISTINCT/ALL 已接通，按完整双 Gather 行域保留 NULL 与重复次数。精确共同 DECIMAL 超过 38、混合业务与无来源常量分支仍拒绝。内部采用已有 UnionAll/Narrow/Stage，不引入 SQL 回退或共享计算；证据见[交付记录](work-items/architecture-evolution.md#union-all-slice)。
 
 ## LOWER / ROUND 与去重增量
 
