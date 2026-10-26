@@ -15,6 +15,8 @@ DECIMAL 映射使用精确 NUMERIC(p,s)，精度或小数位改变时拒绝旧�
 
 多来源 INNER JOIN 可组合，支持多个等值键和残余过滤、Join 后多键/全局聚合与 HAVING。不同表及同一表自连接都保留独立关系身份；列名重叠时使用限定名，客户端结果标签允许重复；内部Schema保持唯一名称，字段引用按稳定ID处理。
 
+已有公共类型范围内的 INNER/LEFT/RIGHT/FULL 支持 `JOIN … USING` 和 `NATURAL JOIN`。合并列按 PG 的 USING 列表/NATURAL 列序输出，随后是左、右非合并列；FULL 合并键保留 COALESCE，NULL 键互不匹配，重复行保留。支持限定输入列、Join/USING 别名和已有派生关系；无共同列 NATURAL 沿 PG 无键连接语义执行。见 [USING/NATURAL 记录](work-items/join-using-natural.md)。
+
 ```sh
 ./build/cspark sql runs/join-query --table orders=runs/input/a.parquet --table users=runs/input/users.parquet --worker 127.0.0.1:9001 --join-strategy shuffle --sql 'SELECT o.user_id, SUM(o.amount) AS total, COUNT(*) AS n FROM orders o JOIN users u ON o.user_id=u.user_id GROUP BY o.user_id'
 ```

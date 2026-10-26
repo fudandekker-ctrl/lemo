@@ -634,12 +634,32 @@ static PlannedStmt *plan_insert(Query *q,const char *text,int options,ParamListI
     planned->externalFunctionChecks=list_concat_unique_oid(planned->externalFunctionChecks,list_copy(q->externalFunctionChecks));
     return planned;
 }
-typedef struct NormalizeContext {ParseState *pstate;Query *query;Node *case_argument;QueryScope *scope;} NormalizeContext;
+typedef struct NormalizeContext {ParseState *pstate;Query *query;Node *case_argument;QueryScope *scope;bool join_coercions;} NormalizeContext;
 static Node *normalize_numeric(Node *node,void *opaque) {
     NormalizeContext *context=opaque;ParseState *pstate=context->pstate;Node *result;ListCell *cell;
     if(!node)return NULL;
     if(IsA(node,Query))return node; /* Each nested query is converted with its own binding scope. */
-    if(IsA(node,Var))return refresh_derived_var(node,context->scope);
+    if(IsA(node,Var)){
+        Var *var=(Var *)node;
+        if(!var->varlevelsup && var->varno>0 && var->varno<=list_length(context->query->rtable) &&
+           rt_fetch(var->varno,context->query->rtable)->rtekind==RTE_JOIN){
+            /* PG's analyzed join aliases already own USING/NATURAL output
+             * order, coercions and FULL JOIN COALESCE. Expand before owned
+             * typing, just as PG does before planning. The PG helper also
+             * preserves nullingrels across nested outer joins. */
+            bool saved=context->join_coercions;Node *expanded;
+            context->join_coercions=true;
+            expanded=normalize_numeric(flatten_join_alias_vars(NULL,context->query,node),opaque);
+            context->join_coercions=saved;return expanded;
+        }
+        return refresh_derived_var(node,context->scope);
+    }
+    if(IsA(node,JoinExpr) && ((JoinExpr *)node)->usingClause){
+        JoinExpr *join=copyObject((JoinExpr *)node);bool saved=context->join_coercions;
+        join->larg=normalize_numeric(join->larg,opaque);join->rarg=normalize_numeric(join->rarg,opaque);
+        context->join_coercions=true;join->quals=normalize_numeric(join->quals,opaque);
+        context->join_coercions=saved;return (Node *)join;
+    }
     if(IsA(node,CaseTestExpr) && context->case_argument){
         CaseTestExpr *test=copyObject((CaseTestExpr *)node);
         test->typeId=exprType(context->case_argument);test->typeMod=exprTypmod(context->case_argument);test->collation=exprCollation(context->case_argument);
@@ -653,6 +673,18 @@ static Node *normalize_numeric(Node *node,void *opaque) {
         }
         c->defresult=(Expr *)normalize_numeric((Node *)c->defresult,opaque);context->case_argument=saved;result=(Node *)c;
     }else result=expression_tree_mutator(node,normalize_numeric,opaque);
+    /* USING's implicit common-type coercions precede owned child typing.
+     * A derived division/AVG may now be DOUBLE: let the equality/COALESCE
+     * below choose the new common type instead of casting it back to integer.
+     * Explicit user CASTs and ordinary ON expressions retain their targets. */
+    if(context->join_coercions && IsA(result,RelabelType) &&
+       ((RelabelType *)result)->relabelformat==COERCE_IMPLICIT_CAST &&
+       exprType((Node *)((RelabelType *)result)->arg)!=exprType((Node *)((RelabelType *)node)->arg))
+        return (Node *)((RelabelType *)result)->arg;
+    if(context->join_coercions && IsA(result,FuncExpr) &&
+       ((FuncExpr *)result)->funcformat==COERCE_IMPLICIT_CAST && list_length(((FuncExpr *)result)->args)==1 &&
+       exprType(linitial(((FuncExpr *)result)->args))!=exprType(linitial(((FuncExpr *)node)->args)))
+        return linitial(((FuncExpr *)result)->args);
     if(IsA(result,OpExpr) || IsA(result,DistinctExpr) || IsA(result,NullIfExpr)){
         OpExpr *op=(OpExpr *)result;char *name=get_opname(op->opno);List *args=op->args;
         if(get_func_namespace(op->opfuncid)!=PG_CATALOG_NAMESPACE)return result;
@@ -886,7 +918,7 @@ static bool convert_sublinks(Node *node,void *opaque){
 }
 static void convert_scope(ParseState *pstate,QueryScope *scope) {
     Query *query=scope->query,*converted;PlanContext context;CsparkPgGraph graph;CsparkPgOperator placeholder;ListCell *cell;
-    NormalizeContext normalization={pstate,query,NULL,scope};ConvertSublinks sublinks={pstate,scope};
+    NormalizeContext normalization={pstate,query,NULL,scope,false};ConvertSublinks sublinks={pstate,scope};
     if(scope->converted)return;scope->converted=true;
     foreach(cell,scope->ctes)convert_scope(pstate,lfirst(cell));
     for(int index=1;index<=list_length(query->rtable);++index)if(scope->children[index]) {
@@ -955,7 +987,7 @@ static void validate_from(Node *node,PlanContext *context) {
         foreach(cell,from->fromlist)validate_from(lfirst(cell),context);
     }else if(IsA(node,JoinExpr)){
         JoinExpr *join=(JoinExpr *)node;
-        if(!supported_join(join->jointype) || join->usingClause || join->isNatural)cspark_pg_unsupported("requires explicit inner Join");
+        if(!supported_join(join->jointype))cspark_pg_unsupported("unsupported Join kind");
         if(join->quals)owned_expr(join->quals,NULL,context,0);
         validate_from(join->larg,context);validate_from(join->rarg,context);
     }else if(!IsA(node,RangeTblRef))cspark_pg_unsupported("unsupported FROM node");

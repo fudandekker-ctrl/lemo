@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['join-using','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -135,11 +135,23 @@ def main():
         db.execute("COPY (SELECT id::INTEGER id,d::DATE AS day FROM (VALUES (0,'2024-01-01'),(1,'infinity'),(2,'-infinity'),(3,NULL),(4,'0001-01-01 (BC)'),(5,'-0001-12-31')) t(id,d)) TO "+literal(date_inf_file)+" (FORMAT PARQUET)")
         money_overflow=root/'money-overflow.parquet'
         db.execute('COPY (SELECT * FROM money WHERE id=1 UNION ALL SELECT * FROM money WHERE id=1) TO '+literal(money_overflow)+' (FORMAT PARQUET)')
+        using_files={}
+        if args.case in (None,'join-using'):
+            db.execute("CREATE TABLE using_left(k INTEGER,tag VARCHAR,l BIGINT)")
+            db.execute("INSERT INTO using_left VALUES (1,'a',10),(1,'a',10),(2,NULL,20),(NULL,'n',30),(4,'d',40),(6,'z',60)")
+            db.execute("CREATE TABLE using_right(k BIGINT,tag VARCHAR,r BIGINT)")
+            db.execute("INSERT INTO using_right VALUES (1,'a',100),(1,'a',101),(2,NULL,200),(NULL,'n',300),(3,'c',300),(6,'other',600)")
+            db.execute("CREATE TABLE using_third(k INTEGER,x BIGINT)")
+            db.execute("INSERT INTO using_third VALUES (1,7),(3,8),(5,9),(NULL,10)")
+            for name in ('using_left','using_right','using_third'):
+                using_files[name]=root/(name+'.parquet')
+                db.execute('COPY '+name+' TO '+literal(using_files[name])+' (FORMAT PARQUET)')
         master_args=[binary,'coordinator-serve','127.0.0.1:0',root/'master','--table','orders='+str(file),'--table','items='+str(typed),'--table','money='+str(money),'--table','money_overflow='+str(money_overflow),'--frontend-role',getpass.getuser(),'--frontend-role','cspark_reader','--consumer-lease-ms','2500']
         master_args.extend(['--table','floating='+str(floating_file),'--table','small_numbers='+str(small_file),'--table','real_numbers='+str(real_file),'--table','date_values='+str(dates_file),'--table','date_infinite='+str(date_inf_file)])
         for name in extra_tables:
             path=root/(name+'.parquet');db.execute('COPY '+name+' TO '+literal(path)+' (FORMAT PARQUET)')
             master_args.extend(['--table',name+'='+str(path)])
+        for name,path in using_files.items():master_args.extend(['--table',name+'='+str(path)])
         endpoint=start(master_args,'coordinator')
         master_process=children[-1]
         worker_endpoint=start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'worker'],'worker');worker_process=children[-1]
@@ -155,7 +167,7 @@ def main():
         run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','orders','--source','orders'])
         run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','items','--source','items'])
         run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','money','--source','money'])
-        for name in extra_tables+['money_overflow','floating','small_numbers','real_numbers','date_values','date_infinite']:
+        for name in extra_tables+['money_overflow','floating','small_numbers','real_numbers','date_values','date_infinite']+list(using_files):
             run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation',name,'--source',name])
         def failed(sql,state):
             rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']==state,(sql,errors,rows)
@@ -195,6 +207,113 @@ def main():
         (root/'q19.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q19)+')')[0][0])
         (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+        if args.case in (None,'join-using'):
+            using_queries=[];evidence=[]
+            def using_fields(description):
+                offset=2;fields=[]
+                for _ in range(struct.unpack('!H',description[:2])[0]):
+                    end=description.index(b'\0',offset);name=description[offset:end].decode();offset=end+1
+                    _,_,oid,_,typmod,_=struct.unpack('!IhIhiH',description[offset:offset+18]);offset+=18
+                    fields.append((name,oid,typmod))
+                return fields
+            def check_using(sql,oracle=None):
+                # PG orders merged columns by the USING list. DuckDB instead
+                # retains their left-input order, so select the PG order explicitly.
+                if oracle is None and sql.startswith('SELECT *') and sql.endswith('USING(tag,k)'):
+                    oracle=sql.replace('SELECT *','SELECT tag,k,l,r',1)
+                # PG admits a NATURAL join with no common names; DuckDB does not.
+                if oracle is None and 'NATURAL JOIN (SELECT k AS other,x' in sql:
+                    oracle=sql.replace('NATURAL JOIN','CROSS JOIN',1)
+                if oracle is None and 'NATURAL FULL JOIN (SELECT k AS other,x' in sql:
+                    oracle=sql.replace('NATURAL FULL JOIN','FULL JOIN',1)+' ON true'
+                if oracle is None and ' j ON t.k=j.k' in sql:
+                    oracle=sql.replace('(business.using_left a FULL JOIN business.using_right b USING(k)) j',
+                                       '(SELECT k,l,r FROM business.using_left a FULL JOIN business.using_right b USING(k)) j')
+                expected=db.execute((oracle or sql).replace('business.',''))
+                columns=[(column[0],str(column[1])) for column in expected.description]
+                wanted=expected.fetchall();rows,errors,description,_=client.query(sql)
+                assert not errors,(sql,errors)
+                fields=using_fields(description)
+                assert [name for name,_,_ in fields]==[name for name,_ in columns],(sql,fields,columns)
+                if sql.startswith('SELECT * FROM business.using_left a ') and sql.endswith(('USING(k)','USING(tag,k)','business.using_right b')):
+                    assert next(oid for name,oid,_ in fields if name=='k')==20,(sql,fields)
+                def normalized(values):
+                    return tuple(None if value is None else
+                                 ('t' if value in (True,'t') else 'f') if kind=='BOOLEAN' else
+                                 str(value) if kind in ('VARCHAR','DATE') else Decimal(str(value))
+                                 for value,(_,kind) in zip(values,columns))
+                assert Counter(map(normalized,rows))==Counter(map(normalized,wanted)),(sql,rows,wanted)
+                evidence.append({'sql':sql,'oracle':oracle,'fields':fields,'rows':len(rows)})
+            for join in ('INNER','LEFT','RIGHT','FULL'):
+                using_queries.extend([
+                    'SELECT * FROM business.using_left a '+join+' JOIN business.using_right b USING(k)',
+                    'SELECT * FROM business.using_left a '+join+' JOIN business.using_right b USING(tag,k)',
+                    'SELECT * FROM business.using_left a NATURAL '+join+' JOIN business.using_right b',
+                    'SELECT k,a.k AS left_key,b.k AS right_key,l,r FROM business.using_left a '+join+' JOIN business.using_right b USING(k)',
+                    'SELECT * FROM (business.using_left '+join+' JOIN business.using_right USING(k)) AS joined',
+                    'SELECT * FROM (SELECT * FROM business.using_left WHERE false) a '+join+' JOIN business.using_right b USING(k)',
+                    'SELECT * FROM business.using_left a '+join+' JOIN (SELECT * FROM business.using_right WHERE false) b USING(k)',
+                ])
+            using_queries.extend([
+                'SELECT * FROM business.using_left a JOIN business.using_left b USING(k,tag,l)',
+                'SELECT * FROM business.using_left a NATURAL FULL JOIN business.using_left b',
+                'SELECT * FROM business.using_left a NATURAL JOIN (SELECT k AS other,x FROM business.using_third) b',
+                'SELECT * FROM business.using_left a NATURAL FULL JOIN (SELECT k AS other,x FROM business.using_third WHERE false) b',
+                'SELECT * FROM business.using_left a FULL JOIN business.using_right b USING(k) FULL JOIN business.using_third c USING(k)',
+                'SELECT j.k,t.x,j.l,j.r FROM business.using_third t LEFT JOIN (business.using_left a FULL JOIN business.using_right b USING(k)) j ON t.k=j.k',
+                'SELECT * FROM (SELECT k/2 AS k,l FROM business.using_left) a FULL JOIN (SELECT k/2 AS k,r FROM business.using_right) b USING(k) FULL JOIN business.using_third c USING(k)',
+                'SELECT k,l,r FROM (SELECT k,l,r FROM business.using_left a FULL JOIN business.using_right b USING(k) ORDER BY k NULLS LAST,l,r LIMIT 5) s ORDER BY k NULLS LAST,l,r',
+                'SELECT k,COUNT(*) AS n,SUM(l) AS total FROM business.using_left a FULL JOIN business.using_right b USING(k) GROUP BY k HAVING COUNT(*)>1',
+                'WITH j AS MATERIALIZED (SELECT k,l,r FROM business.using_left a FULL JOIN business.using_right b USING(k)) SELECT a.k,a.l,b.r FROM j a JOIN j b USING(k)',
+                'SELECT k,ROW_NUMBER() OVER(PARTITION BY k ORDER BY l,r) AS n FROM business.using_left a FULL JOIN business.using_right b USING(k)',
+                'SELECT * FROM (SELECT CAST(k AS DECIMAL(12,2)) AS k,l FROM business.using_left) a FULL JOIN (SELECT CAST(k AS DECIMAL(15,3)) AS k,r FROM business.using_right) b USING(k)',
+                'SELECT * FROM (SELECT k/2 AS k,l FROM business.using_left) a FULL JOIN (SELECT k/2 AS k,r FROM business.using_right) b USING(k)',
+                'SELECT * FROM (SELECT k,AVG(l) AS v FROM business.using_left GROUP BY k) a FULL JOIN (SELECT k,AVG(r) AS v FROM business.using_right GROUP BY k) b USING(k)',
+                'SELECT * FROM (SELECT AVG(l) AS k FROM business.using_left GROUP BY k) a FULL JOIN (SELECT r/10 AS k FROM business.using_right) b USING(k)',
+                'SELECT * FROM (SELECT CAST(k/2 AS BIGINT) AS k,l FROM business.using_left) a FULL JOIN business.using_right b USING(k)',
+                'SELECT * FROM (SELECT k,l FROM business.using_left WHERE false) a FULL JOIN (SELECT k,r FROM business.using_right WHERE false) b USING(k)',
+            ])
+            for sql in using_queries:check_using(sql)
+            check_using('SELECT keys.k,l,r FROM business.using_left a FULL JOIN business.using_right b USING(k) AS keys',
+                        'SELECT k,l,r FROM using_left a FULL JOIN using_right b USING(k)')
+            # Describe must agree before execution, including merged key coercions.
+            schema_evidence=[]
+            for index,sql in enumerate([
+                'SELECT * FROM business.using_left a FULL JOIN business.using_right b USING(tag,k)',
+                'SELECT * FROM (SELECT k/2 AS k,l FROM business.using_left) a FULL JOIN business.using_right b USING(k)',
+                'SELECT * FROM (SELECT AVG(l) AS k FROM business.using_left GROUP BY k) a FULL JOIN business.using_right b USING(k)',
+            ]):
+                _,errors,desc,_=client.query(sql);assert not errors,(sql,errors);fields=using_fields(desc)
+                assert next(oid for name,oid,_ in fields if name=='k')==(20 if index==0 else 701),(sql,fields)
+                statement=('using_schema'+str(index)).encode();portal=('using_portal'+str(index)).encode()
+                client.socket.sendall(packet(b'P',statement+b'\0'+sql.encode()+b'\0'+struct.pack('!H',0))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
+                _,errors,desc,_=client.read_until(b'Z');assert not errors,(sql,errors);assert using_fields(desc)==fields,(sql,using_fields(desc),fields)
+                client.socket.sendall(packet(b'B',portal+b'\0'+statement+b'\0'+struct.pack('!HHH',0,0,0))+packet(b'D',b'P'+portal+b'\0')+packet(b'S'))
+                _,errors,desc,_=client.read_until(b'Z');assert not errors,(sql,errors);assert using_fields(desc)==fields,(sql,using_fields(desc),fields)
+                client.socket.sendall(packet(b'C',b'P'+portal+b'\0')+packet(b'C',b'S'+statement+b'\0')+packet(b'S'));client.read_until(b'Z')
+                schema_evidence.append({'sql':sql,'fields':fields})
+            # An independent bag checks unmatched keys, input NULLs and 2x2 duplicates.
+            assert Counter(map(tuple,query('SELECT k,l,r FROM business.using_left a FULL JOIN business.using_right b USING(k)')))==Counter([
+                ('1','10','100'),('1','10','100'),('1','10','101'),('1','10','101'),('2','20','200'),
+                (None,'30',None),(None,None,'300'),('3',None,'300'),('4','40',None),('6','60','600')])
+            failed('SELECT * FROM business.using_left a JOIN business.using_right b USING(missing)','42703')
+            failed('SELECT * FROM business.using_left a JOIN business.using_right b USING(k,k)','42701')
+            failed('SELECT * FROM (SELECT k,k FROM business.using_left) a JOIN business.using_right b USING(k)','42702')
+            query('PREPARE using_parameter(integer) AS SELECT k,l,r FROM business.using_left a FULL JOIN business.using_right b USING(k) WHERE k>=$1')
+            check_using('EXECUTE using_parameter(3)','SELECT k,l,r FROM using_left a FULL JOIN using_right b USING(k) WHERE k>=3')
+            check_using('EXECUTE using_parameter(NULL)','SELECT k,l,r FROM using_left a FULL JOIN using_right b USING(k) WHERE k>=NULL')
+            query('DEALLOCATE using_parameter')
+            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT(k) ON business.using_left,business.using_right TO cspark_reader')
+            query('SET ROLE cspark_reader')
+            check_using('SELECT k FROM business.using_left a FULL JOIN business.using_right b USING(k)')
+            failed('SELECT k,l FROM business.using_left a FULL JOIN business.using_right b USING(k)','42501')
+            query('PREPARE using_acl AS SELECT k FROM business.using_left a NATURAL JOIN (SELECT k FROM business.using_right) b')
+            query('RESET ROLE; REVOKE SELECT(k) ON business.using_right FROM cspark_reader; SET ROLE cspark_reader')
+            failed('EXECUTE using_acl','42501')
+            query('DEALLOCATE using_acl; RESET ROLE; DROP OWNED BY cspark_reader; DROP ROLE cspark_reader')
+            (root/'join-using-acceptance.json').write_text(json.dumps({'checks':evidence,'describe_checks':schema_evidence,'column_acl_and_cached_revoke':True,'independent_full_join_bag':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},ensure_ascii=False,indent=2)+'\n')
+            print('PASS resident JOIN USING/NATURAL: '+str(len(evidence))+' SQL comparisons, labels/types, NULLs, duplicates, aliases, nesting and parameters',flush=True)
+            if args.case=='join-using':return
         if args.case=='shuffle':
             queries=[
                 ('window','SELECT id,SUM(amount) OVER(PARTITION BY active) AS total FROM business.items ORDER BY id'),

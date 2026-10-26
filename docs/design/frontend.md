@@ -46,6 +46,8 @@ Extended：Parse 保存 Query/CachedPlanSource；Bind 经 GetCachedPlan 取得�
 
 跨 ABI 只传自有值描述，跨服务不传 PG 指针/OID 内存结构。PG 已接受某种 SQL 不代表 C++ 能执行，转换后须校验公共计划能力；C++ 已有算子也不代表 PG 描述已接通。普通函数和数值类型推导继续共用公共契约，禁止建立仅供 Describe 的另一套公式。
 
+USING/NATURAL 沿 PG 已绑定的 Join 条件、列序和别名表达式转换，owned 定型前使用 PG 的 Join alias 展开保留 FULL COALESCE 与 nullingrels。派生输入类型变化后重解 Join 自动生成的隐式共同类型转换，用户显式 CAST 保留；正常 PG 规划后的列槽仍按既有规则转换，后端 Join 和协议不变。当前范围与证据见 [USING/NATURAL](../work-items/join-using-natural.md)。
+
 UNION ALL 在同一路径内接通：分析阶段从内向外统一各 SetOperationStmt 的公共 OID/NUMERIC typmod 与输出位置，PG 继续规划；C adapter 导出 Append/MergeAppend 的分支及位置输出，C++ adapter 将各分支投影到统一 Schema，再使用已有 UnionAll。PG MergeAppend 的排序只作为属性保留，在分支 LIMIT 等语义消费处恢复真实 Sort，不固定 DuckDB 的本地实现。分支类型协商复用公共数值共同类型，精确 DECIMAL 超出 38 拒绝；nullable 为各分支的 OR，采用已有投影可空性扩宽规则。PG 裁掉分支后，出站图只保留实际扫描来源，但原权限检查不省略。纯常量业务分支、INTERSECT/EXCEPT 及其他原先拒绝的子计划仍不开放；后续普通 DISTINCT/UNION DISTINCT 的接通见本页末尾增量，见[交付证据](../work-items/architecture-evolution.md#union-all-slice)。
 
 ### 3.2 自有计划到物理执行与 AQE
