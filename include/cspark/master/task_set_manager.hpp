@@ -8,6 +8,7 @@ namespace cspark {
 class TaskSchedulerQuery;
 struct PreparedTaskResult;
 class SavedAttemptRequest;
+class AttemptReservation;
 struct PreparedAttempt {
     RemoteTask request;
     std::shared_ptr<const SavedAttemptRequest> checkpoint;
@@ -27,6 +28,7 @@ public:
         std::optional<TaskIdentity> queued;
         std::future<PreparedAttempt> preparing;
         std::shared_ptr<const SavedAttemptRequest> checkpoint;
+        std::shared_ptr<const AttemptReservation> reservation;
         std::future<int> submitting;
         std::future<RemoteStatus> reading;
         std::future<std::shared_ptr<PreparedTaskResult>> validating;

@@ -231,12 +231,12 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     std::chrono::milliseconds(options_.admission_timeout_ms),"cluster capacity wait deadline exceeded");
                 continue;
             }
-            state.node = selected; state.prepared = false; state.checkpoint.reset(); ++attempt;
+            state.node = selected; state.prepared = false; state.checkpoint.reset(); state.reservation.reset(); ++attempt;
             request.registration = nodes_[selected].registration;
             if (!scheduler.transport_pool_) {
                 auto prepare_timer = control->measure(ControlTimings::TaskPrepare);
                 { auto timer = control->measure(ControlTimings::TaskReserve);
-                    reserve_attempt(task_directory_, request.spec.identity, nodes_[selected].endpoint, nodes_[selected].incarnation, control.get()); }
+                    state.reservation = reserve_attempt(task_directory_, request.spec.identity, nodes_[selected].endpoint, nodes_[selected].incarnation, control.get()); }
                 { auto timer = control->measure(ControlTimings::TaskWorkerCheck);
                     if (callbacks_.validate_worker) callbacks_.validate_worker(request,nodes_[selected].descriptor()); }
                 { auto timer = control->measure(ControlTimings::TaskPrepareCallback);
@@ -249,7 +249,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             if (!scheduler.transport_pool_) {
                 auto prepare_timer = control->measure(ControlTimings::TaskPrepare);
                 auto timer = control->measure(ControlTimings::TaskRequestSave);
-                state.checkpoint = save_attempt_request(task_directory_, request, control.get());
+                state.checkpoint = state.reservation->save_request(request, control.get());
             }
             state.active = true; ++occupied[selected];
             state.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(options_.admission_timeout_ms);
@@ -266,15 +266,16 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             auto directory = task_directory_;
             auto work = scheduler.transport_pool_->submit([request, worker, directory, prepare, validate, control]() mutable {
                 auto prepare_timer = control->measure(ControlTimings::TaskPrepare);
+                std::shared_ptr<const AttemptReservation> reservation;
                 { auto timer = control->measure(ControlTimings::TaskReserve);
-                    reserve_attempt(directory, request.spec.identity, worker.endpoint, worker.incarnation, control.get()); }
+                    reservation = reserve_attempt(directory, request.spec.identity, worker.endpoint, worker.incarnation, control.get()); }
                 { auto timer = control->measure(ControlTimings::TaskWorkerCheck);
                     if (validate) validate(request,worker); }
                 { auto timer = control->measure(ControlTimings::TaskPrepareCallback);
                     if (prepare) prepare(request); }
                 std::shared_ptr<const SavedAttemptRequest> checkpoint;
                 { auto timer = control->measure(ControlTimings::TaskRequestSave);
-                    checkpoint = save_attempt_request(directory, request, control.get()); }
+                    checkpoint = reservation->save_request(request, control.get()); }
                 return PreparedAttempt{std::move(request), std::move(checkpoint)};
             }, scheduler.wake_scheduler_);
             if (work) state.preparing = std::move(*work);

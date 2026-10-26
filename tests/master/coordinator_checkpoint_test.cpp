@@ -60,8 +60,11 @@ int main(int argc, char **argv) {
         {
             QueryDirectoryLease owner(root, "q", true);
             save_plan(root / "execution.plan", plan, "q");
-            reserve_attempt(root / "tasks", request.spec.identity, {"127.0.0.1", 1234}, "worker-v1");
-            auto saved_request = save_attempt_request(root / "tasks", request);
+            auto reservation_proof = reserve_attempt(root / "tasks", request.spec.identity, {"127.0.0.1", 1234}, "worker-v1");
+            auto wrong_request=request;++wrong_request.spec.identity.attempt_id;
+            rejects([&] { reservation_proof->save_request(wrong_request); });
+            auto saved_request = reservation_proof->save_request(request);
+            rejects([&] { reservation_proof->save_request(request); });
             ResultManifest selected{request.spec.identity, request.spec.operation,
                 {{0, fs::path("/objects") / (remote_task_key(request.spec.identity) + "-part-0"), 10, mirror_hash.bytes}}};
             auto wrong = selected; wrong.outputs[0].path = "/objects/foreign";

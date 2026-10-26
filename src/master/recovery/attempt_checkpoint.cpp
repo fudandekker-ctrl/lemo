@@ -112,7 +112,7 @@ bool is_attempt_checkpoint_staging(const std::filesystem::path &path) {
     }
     return true;
 }
-void reserve_attempt(const std::filesystem::path &directory, const TaskIdentity &identity,
+std::shared_ptr<const AttemptReservation> reserve_attempt(const std::filesystem::path &directory, const TaskIdentity &identity,
                      const Endpoint &worker, const std::string &incarnation, ControlTimings *timings) {
     require(!identity.query_id.empty() && !incarnation.empty() && identity.attempt_id < UINT32_MAX, "invalid identity");
     Endpoint::parse(worker.str());
@@ -121,11 +121,18 @@ void reserve_attempt(const std::filesystem::path &directory, const TaskIdentity 
         << identity.task_id << ' ' << identity.attempt_id << ' ' << std::quoted(worker.str()) << ' '
         << std::quoted(incarnation) << '\n';
     std::filesystem::create_directories(directory);
+    auto saved = std::shared_ptr<const AttemptReservation>(new AttemptReservation(directory, identity));
     write_file(directory / (task_name(identity) + ".reservation"), out.str(), timings);
+    return saved;
 }
 std::shared_ptr<const SavedAttemptRequest> save_attempt_request(const std::filesystem::path &directory, const RemoteTask &request, ControlTimings *timings) {
     const auto checkpoint = reservation(directory / (task_name(request.spec.identity) + ".reservation"), request.spec.identity.query_id, timings);
     require(checkpoint.identity == request.spec.identity, "request identity mismatch");
+    return AttemptReservation(directory, checkpoint.identity).save_request(request, timings);
+}
+std::shared_ptr<const SavedAttemptRequest> AttemptReservation::save_request(const RemoteTask &request, ControlTimings *timings) const {
+    require(identity_ == request.spec.identity, "request identity mismatch");
+    const auto &directory = directory_;
     std::string encoded;
     { std::optional<ControlTimings::Scope> timer; if (timings) timer.emplace(*timings, ControlTimings::CheckpointEncode); encoded = encode_remote_task(request); }
     // Independent decode breaks all caller expression aliases. It is the exact
