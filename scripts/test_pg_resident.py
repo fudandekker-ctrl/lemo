@@ -3588,6 +3588,40 @@ def main():
             two_expected=[(active,label,n if active is not None and label is not None else None,n,0) for (active,label),n in full_groups.items()]+[(key,None,None,len(active_groups[key]),1) for key in active_keys]+[(None,None,None,len(source_rows),3)]
             two_expected.sort(key=lambda row:(row[4],row[0] is None,row[0] or False,row[1] is None,row[1] or ''))
             oracle_overrides[post_two]=(two_expected,['BOOLEAN','VARCHAR','BIGINT','BIGINT','INTEGER'])
+            computed='SELECT * FROM (SELECT CAST(v AS INTEGER) AS c,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.v GROUP BY b.id) AS n FROM (SELECT id/2 AS v FROM business.items) a GROUP BY v) q ORDER BY c,n'
+            computed_expected=[(round(row[0]/2),1 if row[0]%2==0 else None) for row in source_rows]
+            computed_expected.sort(key=lambda row:(row[0],row[1] is None,row[1] or 0))
+            oracle_overrides[computed]=(computed_expected,['INTEGER','BIGINT'])
+            computed_raw='SELECT a.v,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.v GROUP BY b.id) AS n,COUNT(*) AS outer_n,GROUPING(a.v) AS mask FROM (SELECT id/2 AS v FROM business.items) a GROUP BY ROLLUP(a.v) ORDER BY mask,a.v NULLS LAST'
+            computed_raw_expected=[(row[0]/2,1 if row[0]%2==0 else None,1,0) for row in source_rows]+[(None,None,len(source_rows),1)]
+            oracle_overrides[computed_raw]=(computed_raw_expected,['DOUBLE','BIGINT','BIGINT','INTEGER'])
+            computed_cast='SELECT CAST(a.v AS INTEGER) AS c,(SELECT COUNT(*) FROM business.items b WHERE b.id=CAST(a.v AS INTEGER) GROUP BY b.id) AS n,COUNT(*) AS outer_n,GROUPING(CAST(a.v AS INTEGER)) AS mask FROM (SELECT id/2 AS v FROM business.items) a GROUP BY ROLLUP(CAST(a.v AS INTEGER)) ORDER BY mask,c NULLS LAST'
+            rounded_counts=Counter(round(row[0]/2) for row in source_rows)
+            computed_cast_expected=[(key,1,count,0) for key,count in sorted(rounded_counts.items())]+[(None,None,len(source_rows),1)]
+            oracle_overrides[computed_cast]=(computed_cast_expected,['INTEGER','BIGINT','BIGINT','INTEGER'])
+            computed_cast_plain=computed_cast.replace('ROLLUP(CAST(a.v AS INTEGER))','CAST(a.v AS INTEGER)')
+            oracle_overrides[computed_cast_plain]=(computed_cast_expected[:-1],['INTEGER','BIGINT','BIGINT','INTEGER'])
+            computed_nullable=computed_raw.replace('SELECT id/2 AS v','SELECT CASE WHEN id<3 THEN NULL ELSE id/2 END AS v')
+            oracle_overrides[computed_nullable]=([(row[0]/2,1 if row[0]%2==0 else None,1,0) for row in source_rows if row[0]>=3]+[(None,None,3,0),(None,None,len(source_rows),1)],['DOUBLE','BIGINT','BIGINT','INTEGER'])
+            computed_global='SELECT a.v,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.v HAVING COUNT(*)>0) AS n,EXISTS(SELECT COUNT(*) FROM business.items b WHERE b.id=a.v HAVING COUNT(*)=0) AS e,GROUPING(a.v) AS group_mask FROM (SELECT id/2 AS v FROM business.items) a GROUP BY ROLLUP(a.v) ORDER BY group_mask,a.v NULLS LAST'
+            oracle_overrides[computed_global]=([(row[0]/2,1 if row[0]%2==0 else None,row[0]%2!=0,0) for row in source_rows]+[(None,None,True,1)],['DOUBLE','BIGINT','BOOLEAN','INTEGER'])
+            for materialization in ['', 'NOT MATERIALIZED ', 'MATERIALIZED ']:
+                prefix='WITH computed_input AS '+materialization+'(SELECT id/2 AS v FROM business.items) '
+                sql=prefix+computed_raw.replace('(SELECT id/2 AS v FROM business.items)','computed_input')
+                oracle_overrides[sql]=(computed_raw_expected,['DOUBLE','BIGINT','BIGINT','INTEGER'])
+            computed_values='SELECT a.v,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.v GROUP BY b.id) AS n,COUNT(*) AS outer_n,GROUPING(a.v) AS mask FROM (VALUES (0),(0),(2),(30),(NULL)) a(v) GROUP BY ROLLUP(a.v) ORDER BY mask,a.v NULLS LAST'
+            oracle_overrides[computed_values]=([(0,1,2,0),(2,1,1,0),(30,None,1,0),(None,None,1,0),(None,None,5,1)],['INTEGER','BIGINT','BIGINT','INTEGER'])
+            computed_union=computed_raw.replace('(SELECT id/2 AS v FROM business.items)','(SELECT id/2 AS v FROM business.items UNION ALL SELECT id/2 AS v FROM business.items)')
+            oracle_overrides[computed_union]=([(v,n,count*2,mask) for v,n,count,mask in computed_raw_expected],['DOUBLE','BIGINT','BIGINT','INTEGER'])
+            computed_right='SELECT a.id,(SELECT COUNT(*) FROM (SELECT CASE WHEN id<3 THEN NULL ELSE id END AS v FROM business.items) b WHERE b.v=a.id GROUP BY b.v) AS n FROM business.items a ORDER BY a.id'
+            oracle_overrides[computed_right]=([(row[0],1 if row[0]>=3 else None) for row in source_rows],['INTEGER','BIGINT'])
+            computed_right_text="SELECT a.id,(SELECT COUNT(*) FROM (SELECT COALESCE(label,'empty') AS v FROM business.items) b WHERE b.v=a.label GROUP BY b.v HAVING COUNT(*)>0) AS n FROM business.items a ORDER BY a.id"
+            label_counts=Counter(row[1] for row in source_rows if row[1] is not None)
+            oracle_overrides[computed_right_text]=([(row[0],label_counts[row[1]] if row[1] is not None else None) for row in source_rows],['INTEGER','BIGINT'])
+            for materialization in ['', 'NOT MATERIALIZED ', 'MATERIALIZED ']:
+                prefix='WITH computed_right AS '+materialization+'(SELECT CASE WHEN id<3 THEN NULL ELSE id END AS v FROM business.items) '
+                sql=prefix+computed_right.replace('(SELECT CASE WHEN id<3 THEN NULL ELSE id END AS v FROM business.items)','computed_right')
+                oracle_overrides[sql]=oracle_overrides[computed_right]
             # Bare field lineage through lexical CTE owners and derived aliases.
             for source in [
                 '(SELECT id,active,label FROM business.items)',
@@ -3629,15 +3663,23 @@ def main():
                 evidence.append({'sql':sql,'rows':len(rows),'oids':oids})
             pending=[]
             for sql in [
-                'SELECT * FROM (SELECT CAST(v AS INTEGER) AS c,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.v GROUP BY b.id) AS n FROM (SELECT id/2 AS v FROM business.items) a GROUP BY v) q ORDER BY c,n',
+
                 'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.active=a.active GROUP BY b.active,b.label) FROM business.items a',
                 'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id GROUP BY ROLLUP(b.id)) FROM business.items a',
                 'SELECT a.id,(SELECT SUM(b.id) FROM business.items b WHERE b.id=a.id GROUP BY b.id) FROM business.items a',
+                'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id+1 GROUP BY b.id) FROM business.items a',
                 'SELECT a.id,(SELECT COUNT(*) FROM (SELECT id FROM business.items LIMIT 3) b WHERE b.id=a.id GROUP BY b.id) FROM business.items a',
                 'SELECT a.id,(WITH base AS MATERIALIZED (SELECT id,MOD(id,0) AS bad FROM business.items) SELECT COUNT(*) FROM base b WHERE b.id=a.id GROUP BY b.id) FROM business.items a',
                 'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND MOD(b.id,0)=1 GROUP BY b.id) FROM business.items a',
             ]:
                 rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors);pending.append({'sql':sql,'reason':errors[0]['M']})
+            grouping_errors=[]
+            for sql in [
+                'SELECT CAST(a.v AS INTEGER) AS c,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.v GROUP BY b.id) AS n FROM (SELECT id/2 AS v FROM business.items) a GROUP BY CAST(a.v AS INTEGER) ORDER BY c,n',
+                'WITH computed_input AS MATERIALIZED (SELECT id/2 AS v FROM business.items) SELECT CAST(a.v AS INTEGER) AS c,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.v HAVING COUNT(*)>0) AS n FROM computed_input a GROUP BY CAST(a.v AS INTEGER) ORDER BY c,n',
+                'SELECT CAST(a.v AS INTEGER) AS c,EXISTS(SELECT COUNT(*) FROM business.items b WHERE b.id=a.v GROUP BY b.id) FROM (SELECT id/2 AS v FROM business.items) a GROUP BY ROLLUP(CAST(a.v AS INTEGER)) ORDER BY c',
+            ]:
+                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='42803',(sql,rows,errors);grouping_errors.append({'sql':sql,'reason':errors[0]['M']})
             query('PREPARE grouped_correlation_parameter(integer) AS SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=a.id AND b.id<$1 GROUP BY b.id HAVING COUNT(*)>0) AS n FROM business.items a ORDER BY a.id')
             for limit in [0,3,30]:assert query('EXECUTE grouped_correlation_parameter('+str(limit)+')')==[[str(i),'1' if i<limit else None] for i in range(23)]
             query('DEALLOCATE grouped_correlation_parameter')
@@ -3652,15 +3694,15 @@ def main():
                 assert expected==[(Decimal('90.00'),)] and [[Decimal(v) for v in row] for row in actual]==[list(row) for row in expected],(number,actual,expected)
             print('PASS correlated scalar/EXISTS: NULL, empty count/defaults, composite keys, OR/NOT, duplicate outer rows',root)
             if args.case!='sql-continuation':
-                shared_sql='WITH base AS MATERIALIZED (SELECT id,label,active FROM business.items), x AS MATERIALIZED ('+global_post.replace('business.items','base')+') SELECT a.active,a.n,a.e,a.group_mask,b.n FROM x a JOIN x b ON a.active IS NOT DISTINCT FROM b.active AND a.group_mask=b.group_mask ORDER BY a.group_mask,a.active NULLS LAST'
-                shared_expected=[(key,n,e,mask,n) for key,n,e,mask in oracle_overrides[global_post][0]]
-                assert query(shared_sql)==[[None if value is None else ('t' if value else 'f') if isinstance(value,bool) else str(value) for value in row] for row in shared_expected]
+                shared_sql='WITH base AS MATERIALIZED (SELECT id FROM business.items), computed_input AS MATERIALIZED (SELECT id/2 AS v FROM base), x AS MATERIALIZED ('+computed_global.replace('(SELECT id/2 AS v FROM business.items)','computed_input').replace('business.items','base')+') SELECT a.v,a.n,a.e,a.group_mask,b.n FROM x a JOIN x b ON a.v IS NOT DISTINCT FROM b.v AND a.group_mask=b.group_mask ORDER BY a.group_mask,a.v NULLS LAST'
+                shared_expected=[(key,n,e,mask,n) for key,n,e,mask in oracle_overrides[computed_global][0]]
+                assert [[None if value is None else value=='t' if index==2 else float(value) if index==0 else int(value) for index,value in enumerate(row)] for row in query(shared_sql)]==[list(row) for row in shared_expected]
                 shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0];assert 'CSPARK_BOUND_PLAN 5' in shared,shared
                 shared_bound=root/'grouped-correlation.bound';shared_bound.write_text(shared)
                 run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
                 from test_bound_recovery import check_bound_recovery
                 recovery=check_bound_recovery(binary,root,shared_bound,typed,db,shared_expected,prefix='grouped-correlation-pg-recovery',kind='bound')
-                (root/'correlated-subquery-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'prepared_limits':[0,3,30],'recovery':recovery,'workers':[worker_endpoint,peer_endpoint],'grouped_empty':'scalar NULL, EXISTS false; actual COUNT zero remains a row'},indent=2)+'\n')
+                (root/'correlated-subquery-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'grouping_errors':grouping_errors,'prepared_limits':[0,3,30],'recovery':recovery,'workers':[worker_endpoint,peer_endpoint],'grouped_empty':'scalar NULL, EXISTS false; actual COUNT zero remains a row'},indent=2)+'\n')
                 return
 
         if args.case in ('sql-continuation','scalar-subquery'):

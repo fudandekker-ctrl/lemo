@@ -306,3 +306,17 @@ F5/F6以RTE_RELATION作为本地分组键和组后外层键的准入条件，因
 最终聚焦`pg_correlated_subquery/pg_exists_subquery/pg_adapter`3/3（175.57秒），日志`runs/sql-foundations/batch-f7-final-focused.log`；64条结果查询、逐列类型/OID检查、7条明确待办拒绝、两组各三次准备参数及原始Q32/Q92哈希/结果保持。制品`runs/pg-resident-cnq7zc7h/correlated-subquery-acceptance.json`记录selected、restart-lineage和budget三种恢复：PG已停止、保存DAG不变，分别无修复、一次血缘修复和预算拒绝。共享base的实际NULL组与ROLLUP汇总组均按独立oracle精确比较。首轮定义节点准入修复后的专项1/1（122.24秒）仅为迭代，最终制品另含新增拒绝与新恢复图。
 
 构建无警告、Python语法、218文件模块边界、文档变更本地链接与diff检查通过。未扩大测试时限、降低故障或数据规模；无公共wire/Worker变更，未重复无关core和全仓回归。仍仅macOS单机多进程证据；计算相关键、条件子图需求域、日期时间RANGE与SRF/UDF等总目标继续推进，F7并非完成声明。
+
+## F8：计算输入字段的相关分组与定型后域证明
+
+F7的物理字段血缘要求仍拒绝外层`FROM (SELECT id/2 AS v ...) GROUP BY v`：但去关联在这里依赖的是同一输入字段在组内固定，不是该字段由何物理列计算。本批按原Var身份核对相关键与分组项，保留既有MIN/BOOL_OR与ROLLUP缺键守卫；子查询/CTE先定型，分组目标和生成的连接条件随后都从同一QueryScope刷新type/typmod/collation，并由原normalize_numeric重绑比较。除法变为DOUBLE时不强制回PG初始INTEGER。CASE产生NULL、重复VALUES和UNION ALL的外层袋域仍由已有关系运算执行。
+
+右侧分组同样按本地输入字段身份接受相关固定键；整个RHS仍走F5/F7安全检查，因而可接派生表或CTE的CASE/COALESCE计算列，不放行SUM/可失败算术、LIMIT/OFFSET或集合右源。删除已不适用的物理列透传追踪，保留CTE词法所属检查与共享根。相关等式仍限现有Var对Var形状，`b.id=a.id+1`等一般表达式参数不是本批已经实现的能力。
+
+恒定证明还必须经过最终定型：PG可能把初始INTEGER字段上的恒等CAST与裸字段合并，而子查询除法转换后，`GROUP BY CAST(v AS INTEGER)`可能合并多个DOUBLE v。若相关谓词仍引用裸v，MIN/BOOL_OR不能从其中任选一个值。本批按Query指针保存此次转换所依赖的字段，在子查询转换和原GROUP BY域恢复后重新核对实际分组表达式；失配返回42803，校验位于生成聚合之外。关联谓词也显式CAST到同一分组域时应正常执行，新增正反边界，避免只以拒绝计算键解决问题。该证明记录仅在一次前端转换内存中存在，不进公共wire、共享缓存或Worker，也没有新规划器/执行器。
+
+验证选择：运行相关子查询专项、CAST域专项、EXISTS专项及core pg_adapter。新增行为仅在前端有界语义转换与定型后校验，公共计划字节、Worker执行与依赖均未改；CAST专项直接覆盖本批依赖的G1/G5/G6域恢复，EXISTS验证布尔/空输入旧路径。没有因函数位于同一大文件而重复所有无关引擎测试；完整目标仍待后续实现及最终范围回归。
+
+最终`pg_correlated_subquery/pg_exists_subquery/pg_cast_boundary/pg_adapter`4/4（289.97秒），日志`runs/sql-foundations/batch-f8-final-focused.log`。相关专项80条结果查询，全部新增形状逐列OID检查，7条待补形状保持0A000、3条实际分组域失配返回42803，两组各三次准备参数及原始Q32/Q92哈希/结果保持。制品`runs/pg-resident-78dfyorc/correlated-subquery-acceptance.json`；共享base→计算输入→ROLLUP相关全局HAVING/EXISTS→共享自连接的保存图，在PG停止后通过selected、restart-lineage和budget三种恢复，DAG字节不变，实际DOUBLE值与独立Python oracle比较。CAST专项包含其原有保存图恢复；未缩小已有断言、数据或故障强度。
+
+迭代分别验证外层计算字段、两侧安全计算字段、定型后域证明，专项1/1分别130.82、150.75、153.07秒，最终集合覆盖相同产品并新增相同CAST域正例/一般表达式相关拒绝。构建无警告、Python语法、218文件模块边界、文档变更本地链接与diff检查通过。无公共wire/Worker改动、无全仓回归或物理多机证明。总目标仍开放：一般表达式/多层相关、条件需求域、日期时间RANGE、SRF/UDF及其余组合继续推进。
