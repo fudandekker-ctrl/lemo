@@ -100,7 +100,24 @@ void exact_range_bound(d::DataChunk &args,d::ExpressionState &,d::Vector &result
         else {const auto compared=compare_magnitude(base,digits);if(compared>=0)base=subtract_magnitude(base,digits);else {base=subtract_magnitude(digits,base);negative=!negative;}}
         if(base.size()>38)base="1"+std::string(38,'0');
         if(negative && base!="0")base.insert(base.begin(),'-');
-        result.SetValue(row,d::Value(base).DefaultCastAs(d::LogicalType::HUGEINT));
+        auto boundary=d::Value(base).DefaultCastAs(d::LogicalType::HUGEINT);
+        // DuckDB's FOLLOWING/PRECEDING search can otherwise truncate peers at
+        // the current row when an offset rounds to the same order value.
+        result.SetValue(row,boundary.GetValue<d::hugeint_t>()==exact_integral(value)?d::Value(d::LogicalType::HUGEINT):boundary);
+    }
+}
+void floating_range_bound(d::DataChunk &args,d::ExpressionState &,d::Vector &result) {
+    for(d::idx_t row=0;row<args.size();++row){
+        const auto key=args.GetValue(0,row);if(key.IsNull()){result.SetValue(row,d::Value(d::LogicalType::DOUBLE));continue;}
+        const auto base=key.GetValue<double>(),offset=args.GetValue(1,row).GetValue<double>();
+        if(std::isnan(offset) || offset<0)throw d::OutOfRangeException("invalid preceding or following size in window function");
+        const bool plus=args.GetValue(2,row).GetValue<bool>(),lower=args.GetValue(3,row).GetValue<bool>();
+        double boundary;
+        if(std::isnan(base))boundary=base;
+        else if(std::isinf(base) && std::isinf(offset) && (plus?base<0:base>0))boundary=lower?-std::numeric_limits<double>::infinity():std::numeric_limits<double>::infinity();
+        else boundary=plus?base+offset:base-offset;
+        const bool peer=boundary==base || (std::isnan(boundary) && std::isnan(base));
+        result.SetValue(row,peer?d::Value(d::LogicalType::DOUBLE):d::Value::DOUBLE(boundary));
     }
 }
 // Task-private evaluator: the wire carries only the owned bucket expression.
@@ -775,6 +792,7 @@ private:
             };
             auto window_order=[&](const LocalSortKey &key)->d::unique_ptr<d::Expression>{
                 auto value=expression(key.expression,children);if(!node.range_frame || (!node.range_frame->start_offset && !node.range_frame->end_offset))return value;
+                if(key.expression->type.kind==TypeKind::Float || key.expression->type.kind==TypeKind::Double)return d::BoundCastExpression::AddCastToType(*connection_.context,std::move(value),d::LogicalType::DOUBLE);
                 d::ScalarFunction function("cspark_exact_range_key",{value->return_type},d::LogicalType::HUGEINT,exact_range_key);
                 function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;
                 d::vector<d::unique_ptr<d::Expression>> args;args.push_back(std::move(value));
@@ -785,6 +803,16 @@ private:
                 auto constant=expression(offset,{});auto value=d::ExpressionExecutor::EvaluateScalar(*connection_.context,*constant);
                 if(value.IsNull())throw d::InvalidInputException("window RANGE offset must not be null");
                 const auto key_type=node.sort_keys[0].expression->type;
+                if(key_type.kind==TypeKind::Float || key_type.kind==TypeKind::Double){
+                    key=d::BoundCastExpression::AddCastToType(*connection_.context,std::move(key),d::LogicalType::DOUBLE);
+                    value=value.DefaultCastAs(d::LogicalType::DOUBLE);
+                    d::ScalarFunction function("cspark_floating_range_bound",{d::LogicalType::DOUBLE,d::LogicalType::DOUBLE,d::LogicalType::BOOLEAN,d::LogicalType::BOOLEAN},d::LogicalType::DOUBLE,floating_range_bound);
+                    function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                    d::vector<d::unique_ptr<d::Expression>> args;args.push_back(std::move(key));args.push_back(d::make_uniq<d::BoundConstantExpression>(std::move(value)));
+                    args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(following!=node.sort_keys[0].descending)));
+                    args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(start!=node.sort_keys[0].descending)));
+                    return d::make_uniq<d::BoundFunctionExpression>(d::LogicalType::DOUBLE,function,std::move(args),nullptr);
+                }
                 const int scale=key_type.kind==TypeKind::Decimal?int(key_type.scale):0;
                 d::ScalarFunction function("cspark_exact_range_bound",{key->return_type,value.type(),d::LogicalType::INTEGER,d::LogicalType::BOOLEAN,d::LogicalType::BOOLEAN},d::LogicalType::HUGEINT,exact_range_bound);
                 function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;

@@ -30,15 +30,15 @@ C++ `bind_sql` 在 `src/frontend/sql.cpp` 通过 libpq 和 `CSPARK_FRONTEND_DSN`
 
 当前 INTERSECT/EXCEPT DISTINCT/ALL 的 PG SetOp 适配、类型/NULL 与完整 Gather 边界见[标准设计](design/README.md#set-operations-slice)；LEFT/RIGHT/FULL 和左右 Anti 见[外连接交付](work-items/architecture-evolution.md#outer-join-slice)。
 
-当前无排序整分区 SUM/COUNT/MIN/MAX 窗口已接通（LocalPlan v7，先 Gather 单任务），保留明细行与类型/NULL；移动ROWS与GROUPS/EXCLUDE已沿v19/v48接通，整数/DECIMAL RANGE偏移与一般非偏移边界见[v55](design/README.md#exact-range-v55)，浮点/INTERVAL偏移仍待补；v10 的累计 frame 与 v11 排名增量见下文。见[设计与范围](design/README.md#whole-partition-window)。
+当前无排序整分区 SUM/COUNT/MIN/MAX 窗口已接通（LocalPlan v7，先 Gather 单任务），保留明细行与类型/NULL；移动ROWS与GROUPS/EXCLUDE已沿v19/v48接通，整数/DECIMAL RANGE偏移与一般非偏移边界见[v55](design/README.md#exact-range-v55)，FLOAT/DOUBLE偏移见[v56](design/README.md#floating-range-v56)，INTERVAL偏移仍待补；v10 的累计 frame 与 v11 排名增量见下文。见[设计与范围](design/README.md#whole-partition-window)。
 
 LocalPlan v8 已接无排序整分区 AVG 和数值 ABS，保留来源类型，AVG 输出可空 DOUBLE；v10/v11 的累计窗口与排名范围见下文。见[本批设计](design/README.md#window-average)。
 
 LocalPlan v9 已接 RANK 分区/排序/peer 跳号语义，先 Gather 单任务，输出非空 BIGINT；其他排名函数与有序聚合 frame 不由此开放。见[本批设计](design/README.md#rank-window)。
 
-本批累积窗口更新：LocalPlan v10 追加 WindowRows/WindowRange（UNBOUNDED PRECEDING 到 CURRENT ROW），支持已有 SUM/COUNT/MIN/MAX/AVG 与 STDDEV_SAMP；完整分区聚合可携带排序，移动ROWS与GROUPS/EXCLUDE已沿v19/v48接通，整数/DECIMAL RANGE偏移与一般非偏移边界见[v55](design/README.md#exact-range-v55)，浮点/INTERVAL偏移仍待补。保留类型、NULL、字段身份，沿既有 Gather/原生 DuckDB 窗口执行；详见[标准设计](design/README.md#cumulative-window)。
+本批累积窗口更新：LocalPlan v10 追加 WindowRows/WindowRange（UNBOUNDED PRECEDING 到 CURRENT ROW），支持已有 SUM/COUNT/MIN/MAX/AVG 与 STDDEV_SAMP；完整分区聚合可携带排序，移动ROWS与GROUPS/EXCLUDE已沿v19/v48接通，整数/DECIMAL RANGE偏移与一般非偏移边界见[v55](design/README.md#exact-range-v55)，FLOAT/DOUBLE偏移见[v56](design/README.md#floating-range-v56)，INTERVAL偏移仍待补。保留类型、NULL、字段身份，沿既有 Gather/原生 DuckDB 窗口执行；详见[标准设计](design/README.md#cumulative-window)。
 
-排名补齐：LocalPlan v11 追加 DENSE_RANK/ROW_NUMBER 原生节点，独立非空 BIGINT 字段；同一窗口的多个排名结果依次保留字段，完成后过滤。同spec混合排名/聚合已接通，PERCENT_RANK/CUME_DIST见v46；移动ROWS和GROUPS/EXCLUDE见v19/v48，NTILE与整数/DECIMAL RANGE偏移与一般非偏移边界见[v55](design/README.md#exact-range-v55)，浮点/INTERVAL偏移仍待补；排序 ties 的 ROW_NUMBER 不承诺稳定编号。分组集与子查询的后续 v12—v15 实现见标准设计 remaining-relational-contracts；本段仅记录 v11 历史切片。
+排名补齐：LocalPlan v11 追加 DENSE_RANK/ROW_NUMBER 原生节点，独立非空 BIGINT 字段；同一窗口的多个排名结果依次保留字段，完成后过滤。同spec混合排名/聚合已接通，PERCENT_RANK/CUME_DIST见v46；移动ROWS和GROUPS/EXCLUDE见v19/v48，NTILE见v54，整数/DECIMAL RANGE偏移与一般非偏移边界见[v55](design/README.md#exact-range-v55)，FLOAT/DOUBLE偏移见[v56](design/README.md#floating-range-v56)，INTERVAL偏移仍待补；排序 ties 的 ROW_NUMBER 不承诺稳定编号。分组集与子查询的后续 v12—v15 实现见标准设计 remaining-relational-contracts；本段仅记录 v11 历史切片。
 
 FIRST_VALUE/LAST_VALUE/NTH_VALUE已沿LocalPlan v49接入当前整分区、ROWS、无偏移RANGE、GROUPS和EXCLUDE帧，保留输入类型及NULL；NTH使用当前行INTEGER索引，NULL/越界返回NULL，非正数报错。v51开放已有受控可失败表达式的按需求值：value只在所选帧行计算，index在当前行计算，NULL索引/越界/空帧不访问value；具体范围见[帧取值契约](design/README.md#frame-values-v49)与[能力矩阵](development/sql-capabilities.md)。
 

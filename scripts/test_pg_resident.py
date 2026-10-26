@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -615,6 +615,78 @@ def main():
             (root/'uuid-acceptance.json').write_text(json.dumps({'queries':evidence,'binary_parameters':values,'oid':2950,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS UUID source/literals/NULL/comparison/group/Join/sort, native binary parameters/results and Describe',flush=True)
             return
+        if args.case=='floating-range':
+            import math
+            evidence=[]
+            def check(sql,expected):
+                rows,errors,desc,_=client.query(sql);assert not errors,(sql,errors)
+                wanted=[[None if v is None else str(v) for v in row] for row in expected]
+                assert rows==wanted,(sql,rows,wanted)
+                evidence.append({'sql':sql,'rows':len(rows)})
+            def in_range(value,base,offset,subtract,less):
+                assert not math.isnan(offset) and offset>=0
+                if math.isnan(value):return math.isnan(base) or not less
+                if math.isnan(base):return less
+                if math.isinf(offset) and math.isinf(base) and (base>0 if subtract else base<0):return True
+                boundary=base-offset if subtract else base+offset
+                return value<=boundary if less else value>=boundary
+            def peers(a,b):
+                return a is None and b is None or a is not None and b is not None and (a==b or math.isnan(a) and math.isnan(b))
+            def token(value,datatype):
+                if value is None:return 'NULL::'+datatype
+                text='NaN' if math.isnan(value) else 'Infinity' if value==math.inf else '-Infinity' if value==-math.inf else repr(value)
+                return literal(text)+'::'+datatype
+            for datatype in ['REAL','DOUBLE PRECISION']:
+                values=[None,-math.inf,-3.5,-0.0,0.0,1.25,1.25,math.inf,math.inf,math.nan,math.nan]
+                values.insert(3,3.4e38 if datatype=='REAL' else 1e300)
+                if datatype=='DOUBLE PRECISION':values[3:3]=[-1.7e308,-1e300,1.7e308]
+                else:values=[None if v is None else struct.unpack('!f',struct.pack('!f',v))[0] for v in values]
+                domain='(VALUES '+','.join('('+str(i)+','+token(v,datatype)+','+('NULL' if i%4==0 else str(i+1))+'::BIGINT)' for i,v in enumerate(values))+') t(id,k,m)'
+                frames=[(True,0.0,False,0.0),(True,1.0,False,1.0),(True,math.inf,False,math.inf),(False,math.inf,False,math.inf),(False,0.0,False,0.0),(False,1.0,False,1.0),(True,1.0,True,1.0),(True,1e308,False,1e308)]
+                for descending in [False,True]:
+                    cases=[(frame,'NO OTHERS') for frame in frames]+[((True,1.0,False,1.0),mode) for mode in ['CURRENT ROW','GROUP','TIES']]
+                    for (start_pre,lower,end_pre,upper),exclusion in cases:
+                        frame=token(lower,'DOUBLE PRECISION')+(' PRECEDING' if start_pre else ' FOLLOWING')+' AND '+token(upper,'DOUBLE PRECISION')+(' PRECEDING' if end_pre else ' FOLLOWING')
+                        sql='SELECT id,COUNT(*) OVER w,SUM(m) OVER w FROM '+domain+' WINDOW w AS (ORDER BY k'+(' DESC' if descending else '')+' NULLS FIRST RANGE BETWEEN '+frame+' EXCLUDE '+exclusion+') ORDER BY id'
+                        expected=[]
+                        for i,base in enumerate(values):
+                            members=[]
+                            for j,value in enumerate(values):
+                                inside=value is None if base is None else value is not None and in_range(value,base,lower,start_pre!=descending,descending) and in_range(value,base,upper,end_pre!=descending,not descending)
+                                if inside and exclusion=='CURRENT ROW' and j==i:inside=False
+                                if inside and exclusion=='GROUP' and peers(base,value):inside=False
+                                if inside and exclusion=='TIES' and j!=i and peers(base,value):inside=False
+                                if inside:members.append(j)
+                            selected=[j+1 for j in members if j%4!=0]
+                            expected.append((i,len(members),sum(selected) if selected else None))
+                        check(sql,expected)
+            for datatype in ['REAL','DOUBLE PRECISION']:
+                sql='SELECT id,COUNT(*) OVER w,FIRST_VALUE(id) OVER w,LAST_VALUE(id) OVER w,NTH_VALUE(id,2) OVER w FROM business.items WINDOW w AS (ORDER BY id::'+datatype+' RANGE BETWEEN 0.5 PRECEDING AND 1.5 FOLLOWING) ORDER BY id'
+                check(sql,[(i,min(2,23-i),i,min(22,i+1),i+1 if i<22 else None) for i in range(23)])
+            # Zero FOLLOWING must include the entire peer group, including peers before the current row.
+            check('SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN 0 FOLLOWING AND 0 FOLLOWING) FROM (VALUES (1,1),(2,1),(3,1)) t(id,k) ORDER BY id',[(1,3),(2,3),(3,3)])
+            native_peer=db.execute('SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN 0 FOLLOWING AND 0 FOLLOWING) FROM (VALUES (1,1),(2,1),(3,1)) t(id,k) ORDER BY id').fetchall()
+            assert native_peer==[(1,3),(2,2),(3,1)],native_peer
+            query('PREPARE floating_range_parameter(double precision) AS SELECT id,COUNT(*) OVER(ORDER BY id::DOUBLE PRECISION RANGE BETWEEN $1 PRECEDING AND $1 FOLLOWING) FROM business.items ORDER BY id')
+            for value in [0.0,0.5,1.5]:
+                check('EXECUTE floating_range_parameter('+str(value)+')',[(i,sum(abs(i-j)<=value for j in range(23))) for i in range(23)])
+            for value in ['NULL','-1',"'NaN'"]:
+                rows,errors,_,_=client.query('EXECUTE floating_range_parameter('+value+')');assert not rows and errors and errors[0]['C']!='0A000',(value,rows,errors)
+            query('DEALLOCATE floating_range_parameter')
+            check("SELECT id,COUNT(*) OVER(ORDER BY id::DOUBLE PRECISION RANGE BETWEEN 'NaN'::DOUBLE PRECISION PRECEDING AND CURRENT ROW) FROM business.items WHERE id<0",[])
+            check("SELECT id,COUNT(*) OVER(ORDER BY NULL::DOUBLE PRECISION RANGE BETWEEN 'NaN'::DOUBLE PRECISION PRECEDING AND CURRENT ROW) FROM business.items ORDER BY id",[(i,23) for i in range(23)])
+            bound=root/'floating-range.bound';bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal("SELECT id,COUNT(*) OVER(ORDER BY id::DOUBLE PRECISION RANGE BETWEEN 0.5 PRECEDING AND 1.5 FOLLOWING) FROM business.items ORDER BY id")+')')[0][0]);assert 'CSPARK_LOCAL_PLAN 56' in bound.read_text()
+            shared_sql="WITH x AS MATERIALIZED (SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN 'Infinity'::DOUBLE PRECISION PRECEDING AND 'Infinity'::DOUBLE PRECISION FOLLOWING) n FROM (VALUES (0,'-Infinity'::DOUBLE PRECISION),(1,0::DOUBLE PRECISION),(2,'Infinity'::DOUBLE PRECISION),(3,'NaN'::DOUBLE PRECISION),(4,'NaN'::DOUBLE PRECISION),(5,NULL::DOUBLE PRECISION)) t(id,k)) SELECT a.id,a.n,b.n FROM x a JOIN x b ON a.id=b.id ORDER BY a.id"
+            expected=[(0,3,3),(1,3,3),(2,3,3),(3,2,2),(4,2,2),(5,1,1)];check(shared_sql,expected)
+            shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
+            assert 'CSPARK_BOUND_PLAN 5' in shared and 'CSPARK_LOCAL_PLAN 56' in shared,shared
+            shared_bound=root/'shared-floating-range.bound';shared_bound.write_text(shared)
+            run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
+            from test_bound_recovery import check_bound_recovery
+            recovery=check_bound_recovery(binary,root,shared_bound,file,db,expected,prefix='floating-range-pg-recovery',kind='empty')
+            (root/'floating-range-acceptance.json').write_text(json.dumps({'queries':evidence,'recovery':recovery,'native_peer_diagnostic':{'raw_duckdb':native_peer,'required':[(1,3),(2,3),(3,3)]},'workers':[worker_endpoint,peer_endpoint],'oracle':'independent PG in_range pairwise comparisons, float32 rounding for REAL; no native RANGE oracle for nonfinite or rounded-equal boundaries'},indent=2)+'\n')
+            print('PASS FLOAT/DOUBLE RANGE '+str(len(evidence))+' queries',flush=True)
+            return
         if args.case=='range-offsets':
             import decimal
             decimal.getcontext().prec=100
@@ -671,7 +743,6 @@ def main():
             bound=root/'range-offsets.bound';bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal('SELECT id,COUNT(*) OVER(ORDER BY id RANGE BETWEEN 2 PRECEDING AND 3 FOLLOWING) FROM business.items ORDER BY id')+')')[0][0]);assert 'CSPARK_LOCAL_PLAN 55' in bound.read_text()
             pending=[]
             for sql in [
-                'SELECT COUNT(*) OVER(ORDER BY id::DOUBLE PRECISION RANGE BETWEEN 0.5 PRECEDING AND CURRENT ROW) FROM business.items',
                 "SELECT COUNT(*) OVER(ORDER BY day RANGE BETWEEN INTERVAL '1 day' PRECEDING AND CURRENT ROW) FROM business.items",
             ]:
                 rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)

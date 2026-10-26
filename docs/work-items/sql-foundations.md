@@ -161,3 +161,15 @@ Worker新增6000行、前缀2个NULL、完整总数6000、后续MOD错误被忽�
 最终追加lazy取值、共享恢复及AQE比较检查后pg_range_offsets/dataset/pg_adapter 3/3（30.48秒）。resident31条查询：升降序、分区、NULL、peer/四类EXCLUDE、起止CURRENT/FOLLOWING/UNBOUNDED、同侧空帧、多键/无排序非偏移、参数0/正/NULL/负、空输入、聚合/FIRST/LAST/NTH/排名/LAG/NTILE组合。38位正负极值和细于排序键20位小数网格的偏移由Python Decimal precision100独立逐对比较；未选中MOD错误与空帧value不求值。真实PG共享v5/v55计划停PG后通过既有输出、Worker重启lineage和预算耗尽3种恢复，保存DAG不变；dataset检查边界、offset内容/缺失改变会使AQE计划比较不同。
 
 制品`runs/pg-resident-z0oms75w/range-offsets-acceptance.json`、`range-offsets.bound`、`shared-range-offsets.bound`；日志`runs/sql-foundations/batch-c2-range-{build,tests,retest,accepted}.log`。FLOAT/DOUBLE偏移与日期INTERVAL两种具体0A000门禁及原因列在制品，后续继续补齐，不能据数值通过宣称RANGE全域完成。最终构建、模块边界218文件、Python语法、文档新增本地链接和diff检查通过，未做全仓回归，未推送。
+
+## C3：FLOAT/DOUBLE RANGE及相等边界完整peers v56
+
+固定PG17.4 float.c的in_range_float8_float8/float4_float8明确NaN排序、无穷相消和溢出规则，不能将其直接换成普通加减。v56沿v55帧布局新增浮点准入，adapter/master保留最低版本；FLOAT键只在任务内精确拓宽为DOUBLE，原公开类型不变。私有边界回调处理负/NaN偏移错误、NaN peers、有限溢出和无穷相消（按lower/upper给出负/正无穷）。NULL键/零输入不比较，未通过删除校验或SQL执行扩大支持。
+
+源码和原生探针又确认DuckDB1.4.3同值offset边界问题：3个相同键的RANGE BETWEEN 0 FOLLOWING AND 0 FOLLOWING原生结果3/2/1，PG语义应3/3/3。Worker对计算边界等于当前键的情形使用原生peer起止标记，覆盖零偏移、舍入后不变、NaN/无穷和v55精确键。实际cspark用例返回3/3/3，raw DuckDB诊断结果独立保存在制品，不将错误内核当oracle。
+
+首轮pg_floating_range/local_plan通过，Worker测试夹具用了未引号key别名而解析失败，修正夹具后worker_local_plan 1/1（8.13秒）。新增INTEGER/FLOAT/DOUBLE各6000行同值/NULL/NaN/±Infinity与大值舍入数据，双向EXCEPT ALL参考只用PARTITION BY peer计数，避免原生RANGE错误作为预期。protocol验证v56 FLOAT/DOUBLE保存读取、v55拒绝及精确键拒绝浮点偏移。
+
+最终pg_floating_range/pg_range_offsets/pg_adapter 3/3（66.20秒）：浮点53条结果查询，独立按PG in_range逐候选比较，REAL先作float32取整；覆盖升降序、PRECEDING/FOLLOWING同侧/跨侧、4种EXCLUDE、NULL/NaN/±Infinity、有限溢出、参数0/小数、NaN/负/NULL错误与空输入、NULL键不比较NaN偏移、取值函数和相等边界回归。整数/DECIMAL原专项31条及v55共享恢复回查通过；浮点实际共享v5/v56计划停PG后同样通过已有输出、Worker重启lineage和预算耗尽3种恢复，保存DAG不变。
+
+最终浮点制品`runs/pg-resident-t_f2pe4b/floating-range-acceptance.json`、`floating-range.bound`、`shared-floating-range.bound`；整数回查`runs/pg-resident-2gv36_x8/range-offsets-acceptance.json`。日志`runs/sql-foundations/batch-c3-floating-range-{build,tests,worker,accepted}.log`。构建、218文件模块边界、Python语法、增量文档本地链接和diff检查通过；未做全仓回归。日期时间INTERVAL偏移、一般消费者求值域及子查询/扩展实施继续，目标尚未完成。

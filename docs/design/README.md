@@ -1297,7 +1297,7 @@ v51在相同描述/字节布局上允许已有受控表达式的可失败value/i
 
 GROUPS沿已有WindowRows的显式边界增加peer-group单位标记：偏移按完整排序元组等价类计数，CURRENT ROW包含当前peer组，端点裁到完整分区，允许合法空帧。固定非负BIGINT常量/外部参数沿ROWS准入，NULL/负数在派发前报错；不能剥去未经证明的窄转换。EXCLUDE显式区分NO OTHERS、CURRENT ROW、GROUP和TIES，分别保持原帧、去当前行、去当前peer组、去当前peer但保留当前行（仅当它原在帧内）；适用于现有整分区、ROWS、无偏移RANGE及GROUPS聚合。
 
-Worker绑定DuckDB1.4.3的GROUPS边界及exclude_clause，同spec排名/LAG仍忽略帧并保留自身完整分区语义。master沿窗口Hash/Gather保证完整peer域，不新增调度权威。正FOLLOWING起点继续沿既有私有COUNT作有界归一；该计数不受EXCLUDE影响。v48在rows_frame后携带单位并增加window_exclusion段，v1–47布局保持；校验、master新造片段版本、AQE严格比较和持久恢复均覆盖单位与排除模式。FIRST/LAST/NTH沿v49复用此帧契约；整数/DECIMAL RANGE偏移沿[v55](#exact-range-v55)，浮点与INTERVAL偏移继续补齐；窗口DISTINCT/FILTER仍拒绝。实际证据见[持续交付](../work-items/sql-foundations.md)。
+Worker绑定DuckDB1.4.3的GROUPS边界及exclude_clause，同spec排名/LAG仍忽略帧并保留自身完整分区语义。master沿窗口Hash/Gather保证完整peer域，不新增调度权威。正FOLLOWING起点继续沿既有私有COUNT作有界归一；该计数不受EXCLUDE影响。v48在rows_frame后携带单位并增加window_exclusion段，v1–47布局保持；校验、master新造片段版本、AQE严格比较和持久恢复均覆盖单位与排除模式。FIRST/LAST/NTH沿v49复用此帧契约；整数/DECIMAL RANGE偏移沿[v55](#exact-range-v55)，FLOAT/DOUBLE偏移沿[v56](#floating-range-v56)，INTERVAL偏移继续补齐；窗口DISTINCT/FILTER仍拒绝。实际证据见[持续交付](../work-items/sql-foundations.md)。
 
 ### 数值标量 v20
 
@@ -1552,7 +1552,7 @@ v34复用v31 arguments段，无新字段，Correlation=12；必须恰好两个DO
 <a id="sql-capabilities-current-validation"></a>
 ### SQL能力当前实现与最终验证边界
 
-当前公共计划支持BoundPlan v4/v5、LocalPlan最高v55及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
+当前公共计划支持BoundPlan v4/v5、LocalPlan最高v56及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
 
 <a id="quantified-comparisons-v47"></a>
 ### 单列比较 ANY / ALL（LocalPlan v47）
@@ -1767,8 +1767,17 @@ v54在既有window_values描述追加Ntile=3，value是INTEGER桶表达式、无
 <a id="exact-range-v55"></a>
 ### RANGE数值偏移与一般非偏移边界（LocalPlan v55）
 
-LocalRangeFrame保存start/end及可选有类型常量偏移，与ROWS/GROUPS互斥；v55增加独立range_frame段，v1–54布局保持，旧接收端拒绝。offset仅用于PRECEDING/FOLLOWING，偏移表达式无输入列引用。PG保留绑定和初始规划，adapter将WindowAgg的RANGE边界转换为自有描述；C++ master保持完整分区、稳定字段和版本，AQE精确比较边界及两个偏移。当前偏移类型为整数/固定DECIMAL，恰好一个数值排序键；FLOAT/DOUBLE的NaN/无穷策略和日期时间INTERVAL偏移未开放。没有偏移的CURRENT ROW/UNBOUNDED组合不要求数值键，支持原有多键peer/无ORDER BY语义。
+LocalRangeFrame保存start/end及可选有类型常量偏移，与ROWS/GROUPS互斥；v55增加独立range_frame段，v1–54布局保持，旧接收端拒绝。offset仅用于PRECEDING/FOLLOWING，偏移表达式无输入列引用。PG保留绑定和初始规划，adapter将WindowAgg的RANGE边界转换为自有描述；C++ master保持完整分区、稳定字段和版本，AQE精确比较边界及两个偏移。v55偏移为整数/固定DECIMAL，恰好一个数值排序键；FLOAT/DOUBLE已沿[v56](#floating-range-v56)扩展，日期时间INTERVAL偏移仍未开放。没有偏移的CURRENT ROW/UNBOUNDED组合不要求数值键，支持原有多键peer/无ORDER BY语义。
 
 PG `in_range_int8_int8`在base±offset溢出时按真实边界比较，不应转成算术错误。Worker将整数/DECIMAL排序键映射为任务私有HUGEINT（DECIMAL使用原始未缩放整数，UBIGINT显式保留UINT64完整域），在十进制字符串上精确计算边界。超过所有公共数值键的阈值用±10^38哨兵表示；偏移先按排序键的十进制网格作方向一致的ceil/floor，再进行有符号运算，不先截断大偏移，也不经DOUBLE。例：NUMERIC(4,2)键的0.005 FOLLOWING起点需要上取整到下一格，终点需下取整，因此两者相同偏移可形成空帧。升降序比较都沿原生范围二分查找；NULL保持peer边界，非NULL键遇负偏移明确失败，NULL偏移失败，零输入不执行边界比较。
 
 原生Window的RANGE起止和EXCLUDE用于聚合及FIRST/LAST/NTH；排名、LAG/LEAD和NTILE继续自身完整域语义，私有键变换保持排序与peer等价。不存在Worker业务SQL、并行规划器或新公共HUGEINT类型；持久计划只保存自有帧/表达式，Worker恢复时重新绑定任务内实现。取消、Attempt和结果发布仍沿既有路径。范围、独立高精度oracle和保存恢复证据见[交付记录](../work-items/sql-foundations.md)。
+
+<a id="floating-range-v56"></a>
+### FLOAT/DOUBLE RANGE偏移（LocalPlan v56）
+
+v56复用v55 LocalRangeFrame字节布局，新增浮点排序键/偏移准入；exact整数/DECIMAL路径仍只接受精确偏移。PG负责绑定和初始规划，master保持窗口完整分区与最低版本，Worker直接绑定原生窗口边界。FLOAT键在任务内精确拓宽成DOUBLE计算边界，公开FLOAT列及结果类型保持；不将精确DECIMAL键改走浮点路径。
+
+固定PG17.4 `float.c::in_range_float8_float8/in_range_float4_float8`在非NULL键比较时拒绝负/NaN偏移，NaN键按高于普通数值排序且彼此为peer；有限加减溢出允许产生有符号无穷。base与offset同时无穷且相消时，PG对所有非NaN候选返回true，因此lower边界取负无穷、upper边界取正无穷；NaN候选仍按其排序位置判断。Worker私有类型化回调实现这些规则，不使用会提前拒绝溢出的普通算术函数。零输入或NULL键不发生in_range比较；NULL偏移按既有帧入口失败。
+
+固定DuckDB1.4.3的offset FOLLOWING起点/PRECEDING终点二分范围会以当前行截断相等peers；当零偏移、浮点舍入、NaN或无穷使计算边界等于当前键时，这会漏行。当前Worker把该边界标记为原生peer起止，获得完整peer组；修正同时覆盖v55精确键零偏移，EXCLUDE仍在原帧上应用。不匹配消费者求值域的其他边界仍按本任务继续审计。独立PG pairwise oracle、跨chunk及保存恢复证据见[交付记录](../work-items/sql-foundations.md)。

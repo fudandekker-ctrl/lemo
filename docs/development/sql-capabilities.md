@@ -2,7 +2,7 @@
 
 当前已启动新的 SQL 基础能力补齐任务，基线 main `2197639`，范围与状态见[持续缺口清单](sql-foundations.md)。下述 TPC-DS 收尾是前一任务的历史证据，不限制本任务继续实现。
 
-当前Hash/Range分布策略见[分布补齐](../work-items/shuffle-distribution.md)，LocalPlan最高v55、Task v5、ExecutionPlan v12；验收按制品区分。
+当前Hash/Range分布策略见[分布补齐](../work-items/shuffle-distribution.md)，LocalPlan最高v56、Task v5、ExecutionPlan v12；验收按制品区分。
 
 本轮已按用户要求结束：**原始TPC-DS 99/99分批累计正确**，证据来自7份报告、5个binary版本，不是最终制品一次完整回归，也不代表默认20秒99/99。累计核对保留原始SQL摘要、同一数据manifest及精确比较标准，见[逐条审计](../../runs/sql-capabilities-cumulative-closeout/correctness-audit.json)。用户最新指示覆盖此前收尾必须再跑完整99的约定：确认全部正确后立即结束，不再加功能、性能优化或额外完整回归。最后功能为v37回归均值；最终影响范围12/12通过（156.67秒）。剩余性能、通用UDF/新类型等矩阵开放项留给后续专项，不作为本轮继续扩展的理由。
 
@@ -50,8 +50,9 @@
 | 安全计算Join键/扩宽CAST | planning/patterns.scala；execution/exchange/ShuffleExchangeExec.scala | 现有Project准备私有键后沿Hash/Broadcast，保留字段身份/公开Schema；整个谓词须通过既有安全门禁 | bound_plan、typed_execution、resident computed-join；幂等/关闭优化器、别名ID、NULL/重复/空输入、保留可失败fallback |
 | JOIN USING / NATURAL | PG 17.4 parse_clause.c、optimizer/util/var.c | 已有类型内的 INNER/LEFT/RIGHT/FULL；保留 PG 合并列/列序/共同类型/FULL COALESCE，派生定型后重解 Join 隐式转换；无新节点或协议 | resident join-using/完整 resident；NULL/重复/空、列序/别名、除法/AVG/显式CAST、Describe/参数/列权限，见[交付记录](../work-items/join-using-natural.md) |
 | Inner/Outer/Anti/Semi/Mark、非等值 Nested Loop | expressions/predicates.scala；Spark SQL execution/joins/ | 有界已实现，Mark 保留三值逻辑，Nested Loop 右广播 | typed_execution 与 resident 各专项；组合等值分发和安全计算键已接；Mark 全局 NULL 域及非等值回退保持，代价规则仍待演进 |
-| 排名及聚合窗口 | expressions/windowExpressions.scala | v7–11 完整分区与无偏移累计，v18 同spec共用native Window；有 PARTITION BY 组合 Hash，无键 Gather | resident window/rank/cumulative；v18 同 spec 排名+聚合[聚焦7/7与resident通过](../work-items/architecture-evolution.md#mixed-window-v18)；v19 ROWS移动帧[聚焦7/7与合并resident通过](../work-items/architecture-evolution.md#rows-frame-v19)；v32已接窗口多参数COUNT；纯排名spec允许已有类型的偏移/GROUPS/EXCLUDE帧，见[记录](../work-items/ranking-and-distinct.md)；v48聚合GROUPS/EXCLUDE已接[帧契约](../design/README.md#groups-exclusion-v48)，整数/DECIMAL RANGE偏移已接v55，浮点/INTERVAL偏移继续补齐，窗口DISTINCT/FILTER按固定Spark仍拒绝 |
-| 精确数值RANGE偏移（v55） | PG17.4 in_range_int8_int8；DuckDB原生RANGE边界 | 一键整数/DECIMAL、精确越界与小数网格、升降序/NULL/空帧/EXCLUDE；聚合与取值/排名组合；非偏移边界可多键或无排序 | [契约](../design/README.md#exact-range-v55)与[本批证据](../work-items/sql-foundations.md)，FLOAT/DOUBLE与日期时间INTERVAL偏移未开放 |
+| 排名及聚合窗口 | expressions/windowExpressions.scala | v7–11 完整分区与无偏移累计，v18 同spec共用native Window；有 PARTITION BY 组合 Hash，无键 Gather | resident window/rank/cumulative；v18 同 spec 排名+聚合[聚焦7/7与resident通过](../work-items/architecture-evolution.md#mixed-window-v18)；v19 ROWS移动帧[聚焦7/7与合并resident通过](../work-items/architecture-evolution.md#rows-frame-v19)；v32已接窗口多参数COUNT；纯排名spec允许已有类型的偏移/GROUPS/EXCLUDE帧，见[记录](../work-items/ranking-and-distinct.md)；v48聚合GROUPS/EXCLUDE已接[帧契约](../design/README.md#groups-exclusion-v48)，整数/DECIMAL RANGE偏移已接v55，FLOAT/DOUBLE已接v56，INTERVAL偏移继续补齐，窗口DISTINCT/FILTER按固定Spark仍拒绝 |
+| 浮点RANGE偏移（v56） | PG17.4 float.c in_range；DuckDB原生窗口 | FLOAT/DOUBLE、升降序/peer/NaN/无穷/有限溢出、EXCLUDE；相等边界保留完整peers，含v55零偏移回归修正 | [契约](../design/README.md#floating-range-v56)与[本轮证据](../work-items/sql-foundations.md)，INTERVAL偏移和完整消费者需求域继续补齐 |
+| 精确数值RANGE偏移（v55） | PG17.4 in_range_int8_int8；DuckDB原生RANGE边界 | 一键整数/DECIMAL、精确越界与小数网格、升降序/NULL/空帧/EXCLUDE；聚合与取值/排名组合；非偏移边界可多键或无排序 | [契约](../design/README.md#exact-range-v55)与[本批证据](../work-items/sql-foundations.md)，FLOAT/DOUBLE见v56，日期时间INTERVAL偏移未开放 |
 | NTILE（v54） | PG17.4 windowfuncs.c::window_ntile | INTEGER nullable；分区首次非NULL桶数初始化、完整行数分桶、后续参数不求值；帧独立，有限直链LIMIT有请求域保护 | [契约](../design/README.md#ntile-v54)与[本轮证据](../work-items/sql-foundations.md)，更一般消费者/条件求值域仍继续审计 |
 | FIRST_VALUE / LAST_VALUE / NTH_VALUE | expressions/windowExpressions.scala (NthValue/First/Last)；PG windowfuncs.c | v49描述保留类型/NULL；v51可失败value只在所选帧行计算，NTH索引在当前行计算、NULL不访问value、非正数报错；既有帧及EXCLUDE保持 | [帧取值契约](../design/README.md#frame-values-v49)与[本任务证据](../work-items/sql-foundations.md)；NTILE另见v54；整数/DECIMAL RANGE偏移见v55，浮点及INTERVAL继续补齐 |
 | PERCENT_RANK / CUME_DIST | expressions/windowExpressions.scala (PercentRank/CumeDist) | v46非空DOUBLE，完整分区/peer、单行/无排序，独立及混合窗口 | [本任务证据](../work-items/sql-foundations.md)，帧敏感取值函数见下一行，NTILE另见v54 |

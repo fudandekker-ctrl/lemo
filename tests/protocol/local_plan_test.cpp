@@ -65,6 +65,20 @@ int main() {
                 bool rejected=false;try{encode_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"invalid exact RANGE frame admitted");
             }
         }
+        for(auto kind:{TypeKind::Float,TypeKind::Double}){
+            Schema schema{{1,"key",{kind},true}};
+            LocalPlan plan;plan.version=56;plan.inputs={{0,schema}};
+            LocalPlanNode input;input.schema=schema;
+            LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRange;window.children={0};window.schema=schema;
+            window.sort_keys={{column(0,schema[0]),false,true}};window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({2,"count",{},false});
+            auto infinity=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::DoubleLiteral,{TypeKind::Double},false,0,0,{},"Infinity",0,{}});
+            window.range_frame=LocalRangeFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Following,infinity,infinity};
+            plan.nodes={input,window};plan.outputs={{0,1,true}};const auto wire=encode_local_plan(plan);
+            require(encode_local_plan(decode_local_plan(wire))==wire,"floating RANGE roundtrip");
+            plan.version=55;bool rejected=false;try{encode_local_plan(plan);}catch(const std::exception &){rejected=true;}require(rejected,"old version admitted floating RANGE");
+            plan.version=56;plan.inputs[0].schema[0].type={TypeKind::Decimal,38,2};plan.nodes[0].schema=plan.inputs[0].schema;plan.nodes[1].schema[0]=plan.inputs[0].schema[0];plan.nodes[1].sort_keys[0].expression=column(0,plan.inputs[0].schema[0]);
+            rejected=false;try{encode_local_plan(plan);}catch(const std::exception &){rejected=true;}require(rejected,"exact RANGE admitted floating offset");
+        }
         for(auto kind:{LocalValueWindowKind::First,LocalValueWindowKind::Last,LocalValueWindowKind::Nth}){
             LocalPlan plan;plan.version=49;Schema schema{{1,"v",{},true},{2,"n",{TypeKind::Integer},true}};plan.inputs={{0,schema}};
             LocalPlanNode input;input.id=1;input.schema=schema;

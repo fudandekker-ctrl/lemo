@@ -104,6 +104,7 @@ struct LocalOutputPort {
     bool required = true;
 };
 struct LocalPlan {
+    // v56 adds FLOAT/DOUBLE RANGE offsets with the v55 layout.
     // v55 adds typed exact numeric RANGE frame boundaries.
     // v54 adds partition-initialized, demand-evaluated NTILE in window_values.
     // v53 admits timezone-free DATE/TIMESTAMP casts with the v49 byte layout.
