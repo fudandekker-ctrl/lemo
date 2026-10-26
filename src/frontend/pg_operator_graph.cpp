@@ -68,7 +68,7 @@ class GraphAdapter {
         LocalValueWindow w;w.kind=nth?LocalValueWindowKind::Nth:name=="first_value"?LocalValueWindowKind::First:LocalValueWindowKind::Last;
         w.value=expression(e->args[0],children,depth+1);
         if(nth){w.index=expression(e->args[1],children,depth+1);require((*w.index)->type==DataType{TypeKind::Integer},"NTH_VALUE index requires INTEGER");}
-        if(!inferring_){require(!expression_requires_acceptance(w.value),"frame value argument needs lazy evaluation");if(w.index)require(!expression_requires_acceptance(*w.index),"frame value index needs lazy evaluation");}
+        if(expression_requires_acceptance(w.value) || (w.index && expression_requires_acceptance(*w.index)))graph().version=std::max<uint32_t>(graph().version,51);
         graph().version=std::max<uint32_t>(graph().version,49);return w;
     }
     std::string signature(const CsparkPgExpr *e,unsigned depth=0) {

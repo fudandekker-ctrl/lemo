@@ -803,7 +803,41 @@ def main():
             for n in ['0','-1']:
                 rows,errors,_,_=client.query('EXECUTE nth_parameters('+n+')');assert errors and 'nth_value' in errors[0]['M'] and 'greater than zero' in errors[0]['M'],(rows,errors)
             query('DEALLOCATE nth_parameters')
-            for request in ['SELECT FIRST_VALUE(SUBSTRING(label,1,-id)) OVER(ORDER BY id) FROM business.items','SELECT NTH_VALUE(amount,MOD(id,0)) OVER(ORDER BY id) FROM business.items']:failed(request,'0A000')
+            def frame_lazy(sql,expected,error=False):
+                rows,errors,_,_=client.query(sql)
+                if error:assert errors and errors[0]['C']!='0A000',(sql,rows,errors)
+                else:assert not errors and rows==expected,(sql,rows,expected,errors)
+                evidence.append(sql)
+            full='ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING'
+            for function,order in [('FIRST_VALUE','DESC'),('LAST_VALUE','ASC')]:
+                frame_lazy('SELECT id,'+function+'(CAST(100.0/id AS INTEGER)) OVER(ORDER BY id '+order+' '+full+') FROM business.items ORDER BY id',[[str(i),str(round(100/22))] for i in range(23)])
+            for function in ['FIRST_VALUE','LAST_VALUE']:
+                frame_lazy('SELECT id,'+function+'(MOD(id,0)) OVER(ORDER BY id ROWS BETWEEN 1 PRECEDING AND 2 PRECEDING) FROM business.items ORDER BY id',[[str(i),None] for i in range(23)])
+            frame_lazy('SELECT id,NTH_VALUE(CAST(100.0/id AS INTEGER),2) OVER(ORDER BY id '+full+') FROM business.items ORDER BY id',[[str(i),'100'] for i in range(23)])
+            frame_lazy('SELECT id,NTH_VALUE(MOD(id,0),NULL) OVER(ORDER BY id '+full+') FROM business.items ORDER BY id',[[str(i),None] for i in range(23)])
+            frame_lazy('SELECT id,LAST_VALUE(CAST(100.0/(22-id) AS INTEGER)) OVER(ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) FROM business.items ORDER BY id',[[str(i),None if i==0 else str(round(100/(23-i)))] for i in range(23)])
+            frame_lazy('SELECT id,NTH_VALUE(id,CAST(100.0/(id+1) AS INTEGER)) OVER(ORDER BY id '+full+') FROM business.items ORDER BY id',[[str(i),str(round(100/(i+1))-1) if round(100/(i+1))<=23 else None] for i in range(23)])
+            frame_lazy('SELECT FIRST_VALUE(SUBSTRING(label,1,-id)) OVER(ORDER BY id) FROM business.items',[[None] for _ in range(23)])
+            for request in ['SELECT NTH_VALUE(amount,MOD(id,0)) OVER(ORDER BY id) FROM business.items',
+                            'SELECT NTH_VALUE(amount,MOD(id,0)) OVER(ORDER BY id ROWS BETWEEN 1 PRECEDING AND 2 PRECEDING) FROM business.items',
+                            'SELECT FIRST_VALUE(CAST(100.0/id AS INTEGER)) OVER(ORDER BY id) FROM business.items',
+                            'SELECT LAST_VALUE(SUBSTRING(label,1,-id)) OVER(ORDER BY id) FROM business.items']:
+                frame_lazy(request,None,True)
+
+            for exclusion in ['NO OTHERS','CURRENT ROW','GROUP','TIES']:
+                sql='SELECT id,FIRST_VALUE(id) OVER w,FIRST_VALUE(CAST(100.0/id AS INTEGER)) OVER w,LAST_VALUE(id) OVER w,LAST_VALUE(CAST(100.0/id AS INTEGER)) OVER w,NTH_VALUE(id,2) OVER w,NTH_VALUE(CAST(100.0/id AS INTEGER),2) OVER w,SUM(amount) OVER w,ROW_NUMBER() OVER w,LAG(id) OVER w FROM business.items WINDOW w AS (ORDER BY active NULLS FIRST GROUPS BETWEEN 1 FOLLOWING AND 1 FOLLOWING EXCLUDE '+exclusion+') ORDER BY id'
+                rows,errors,_,_=client.query(sql);assert not errors,(sql,errors)
+                for row in rows:
+                    for source,value in [(1,2),(3,4),(5,6)]:assert row[value]==(None if row[source] is None else str(round(100/int(row[source])))),(sql,row)
+                    i=int(row[0]);peer=None if i%7==0 else i%2==0;following=False if peer is None else True if peer is False else 'empty'
+                    total=None if following=='empty' else sum(j*10 for j in range(23) if j%7!=0 and (j%2==0)==following)
+                    assert row[7]==(None if total is None else str(total)),(sql,row,total)
+                evidence.append(sql)
+            frame_lazy('SELECT id,FIRST_VALUE(MOD(id,0)) OVER w,LAST_VALUE(MOD(id,0)) OVER w,NTH_VALUE(MOD(id,0),1) OVER w FROM business.items WINDOW w AS (ORDER BY active NULLS FIRST GROUPS BETWEEN CURRENT ROW AND CURRENT ROW EXCLUDE GROUP) ORDER BY id',[[str(i),None,None,None] for i in range(23)])
+            frame_lazy('SELECT NTH_VALUE(amount,MOD(id,0)) OVER(ORDER BY id) FROM business.items WHERE false',[])
+            lazy_sql='SELECT id,FIRST_VALUE(CAST(100.0/id AS INTEGER)) OVER(ORDER BY id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM business.items ORDER BY id'
+            lazy_saved=query('SELECT pg_catalog.cspark_compile('+literal(lazy_sql)+')')[0][0];assert 'CSPARK_LOCAL_PLAN 51' in lazy_saved,lazy_saved
+            (root/'lazy-frame-values.bound').write_text(lazy_saved)
             saved=query('SELECT pg_catalog.cspark_compile('+literal(requests[2])+')')[0][0];assert 'CSPARK_LOCAL_PLAN 49' in saved,saved
             (root/'window-values.bound').write_text(saved)
             (root/'window-values-acceptance.json').write_text(json.dumps({'queries':evidence,'types':len(samples),'descriptions':descriptions,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')

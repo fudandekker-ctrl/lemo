@@ -605,7 +605,7 @@ private:
                 checked->else_expr=std::move(bounded);return std::move(checked);
             };
             auto window=d::make_uniq<d::LogicalWindow>(binder_->GenerateTableIndex());
-            bool lazy_offsets=false;
+            bool lazy_arguments=false;
             d::vector<d::unique_ptr<d::Expression>> public_results;
             auto append_window=[&](d::unique_ptr<d::BoundWindowExpression> value)->d::unique_ptr<d::Expression>{
                 const auto binding=d::ColumnBinding(window->window_index,window->expressions.size());const auto result_type=value->return_type;
@@ -651,7 +651,7 @@ private:
             }
             for(const auto &w:node.window_offsets){
                 if(expression_requires_acceptance(w.value) || expression_requires_acceptance(w.default_value)){
-                    lazy_offsets=true;
+                    lazy_arguments=true;
                     auto shift=[&](d::unique_ptr<d::Expression> argument){
                         const auto argument_type=argument->return_type;
                         auto value=d::make_uniq<d::BoundWindowExpression>(w.lead?d::ExpressionType::WINDOW_LEAD:d::ExpressionType::WINDOW_LAG,argument_type,nullptr,nullptr);
@@ -693,24 +693,46 @@ private:
                 public_results.push_back(append_window(std::move(value)));
             }
             for(const auto &w:node.window_values){
-                auto value=d::make_uniq<d::BoundWindowExpression>(w.kind==LocalValueWindowKind::First?d::ExpressionType::WINDOW_FIRST_VALUE:
-                    w.kind==LocalValueWindowKind::Last?d::ExpressionType::WINDOW_LAST_VALUE:d::ExpressionType::WINDOW_NTH_VALUE,type(w.value->type),nullptr,nullptr);
-                value->children.push_back(expression(w.value,children));value->ignore_nulls=false;configure_frame(*value);
-                if(w.index){
-                    auto index=[&](){return d::BoundCastExpression::AddCastToType(*connection_.context,expression(*w.index,children),d::LogicalType::BIGINT);};
-                    d::unique_ptr<d::Expression> failure;
-                    connection_.context->RunFunctionInTransaction([&]{d::vector<d::unique_ptr<d::Expression>> args;args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("argument of nth_value must be greater than zero")));d::ErrorData details;
-                        failure=d::FunctionBinder(*connection_.context).BindScalarFunction("main","error",std::move(args),details,true);require(bool(failure),"NTH_VALUE error binding");});
-                    auto checked=d::make_uniq<d::BoundCaseExpression>(d::LogicalType::BIGINT);
-                    checked->case_checks.push_back({d::make_uniq<d::BoundComparisonExpression>(d::ExpressionType::COMPARE_LESSTHANOREQUALTO,index(),d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(0))),d::BoundCastExpression::AddCastToType(*connection_.context,std::move(failure),d::LogicalType::BIGINT)});
-                    checked->else_expr=index();value->children.push_back(std::move(checked));
-                }
-                for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
-                for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
-                    key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
-                public_results.push_back(append_window(std::move(value)));
+                auto select_value=[&](d::unique_ptr<d::Expression> argument){
+                    auto value=d::make_uniq<d::BoundWindowExpression>(w.kind==LocalValueWindowKind::First?d::ExpressionType::WINDOW_FIRST_VALUE:
+                        w.kind==LocalValueWindowKind::Last?d::ExpressionType::WINDOW_LAST_VALUE:d::ExpressionType::WINDOW_NTH_VALUE,argument->return_type,nullptr,nullptr);
+                    value->children.push_back(std::move(argument));value->ignore_nulls=false;configure_frame(*value);
+                    if(w.index){
+                        auto index=[&](){return d::BoundCastExpression::AddCastToType(*connection_.context,expression(*w.index,children),d::LogicalType::BIGINT);};
+                        d::unique_ptr<d::Expression> failure;
+                        connection_.context->RunFunctionInTransaction([&]{d::vector<d::unique_ptr<d::Expression>> args;args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("argument of nth_value must be greater than zero")));d::ErrorData details;
+                            failure=d::FunctionBinder(*connection_.context).BindScalarFunction("main","error",std::move(args),details,true);require(bool(failure),"NTH_VALUE error binding");});
+                        auto checked=d::make_uniq<d::BoundCaseExpression>(d::LogicalType::BIGINT);
+                        checked->case_checks.push_back({d::make_uniq<d::BoundComparisonExpression>(d::ExpressionType::COMPARE_LESSTHANOREQUALTO,index(),d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(0))),d::BoundCastExpression::AddCastToType(*connection_.context,std::move(failure),d::LogicalType::BIGINT)});
+                        checked->else_expr=index();value->children.push_back(std::move(checked));
+                    }
+                    for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
+                    for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
+                        key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
+                    return append_window(std::move(value));
+                };
+                if(expression_requires_acceptance(w.value)){
+                    lazy_arguments=true;
+                    std::map<uint32_t,Expression> columns;
+                    std::function<void(const Expression &)> collect=[&](const Expression &e){
+                        if(e->kind==ExpressionKind::Column){columns.emplace(e->column_id,e);return;}
+                        for(const auto &child:e->children)collect(child);
+                    };collect(w.value);
+                    std::map<uint32_t,d::ColumnBinding> selected_columns;
+                    for(const auto &[id,column]:columns){
+                        selected_columns.emplace(id,d::ColumnBinding(window->window_index,window->expressions.size()));
+                        select_value(expression(column,children));
+                    }
+                    auto presence=select_value(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1)));
+                    auto missing=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL,d::LogicalType::BOOLEAN);
+                    missing->children.push_back(std::move(presence));
+                    auto result=d::make_uniq<d::BoundCaseExpression>(type(w.value->type));
+                    result->case_checks.push_back({std::move(missing),d::make_uniq<d::BoundConstantExpression>(d::Value(type(w.value->type)))});
+                    result->else_expr=shifted_expression(w.value,children,selected_columns);
+                    public_results.push_back(std::move(result));
+                }else public_results.push_back(select_value(expression(w.value,children)));
             }
-            if(frame_count || lazy_offsets){
+            if(frame_count || lazy_arguments){
                 // Strip task-private count and shifted operands before exposing the declared schema.
                 d::vector<d::unique_ptr<d::Expression>> output;
                 auto bindings=children[0].root->GetColumnBindings();

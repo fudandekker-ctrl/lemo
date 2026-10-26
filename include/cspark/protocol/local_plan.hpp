@@ -99,6 +99,7 @@ struct LocalOutputPort {
     bool required = true;
 };
 struct LocalPlan {
+    // v51 admits lazy frame value/index arguments with the v49 byte layout.
     // v50 admits lazy LAG/LEAD parameters, retaining the v49 byte layout.
     // v49 adds FIRST_VALUE/LAST_VALUE/NTH_VALUE descriptors.
     // v48 adds GROUPS frame units and EXCLUDE, preserving v1-v47 layouts.

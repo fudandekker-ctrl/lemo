@@ -40,7 +40,7 @@ LocalPlan v9 已接 RANK 分区/排序/peer 跳号语义，先 Gather 单任务�
 
 排名补齐：LocalPlan v11 追加 DENSE_RANK/ROW_NUMBER 原生节点，独立非空 BIGINT 字段；同一窗口的多个排名结果依次保留字段，完成后过滤。同spec混合排名/聚合已接通，PERCENT_RANK/CUME_DIST见v46；移动ROWS和GROUPS/EXCLUDE见v19/v48，NTILE与RANGE值偏移仍待补；排序 ties 的 ROW_NUMBER 不承诺稳定编号。分组集与子查询的后续 v12—v15 实现见标准设计 remaining-relational-contracts；本段仅记录 v11 历史切片。
 
-FIRST_VALUE/LAST_VALUE/NTH_VALUE已沿LocalPlan v49接入当前整分区、ROWS、无偏移RANGE、GROUPS和EXCLUDE帧，保留输入类型及NULL；NTH使用当前行INTEGER索引，NULL/越界返回NULL，非正数报错。当前只接受可证明不失败的参数，按需求值仍继续补齐；具体范围见[帧取值契约](design/README.md#frame-values-v49)与[能力矩阵](development/sql-capabilities.md)。
+FIRST_VALUE/LAST_VALUE/NTH_VALUE已沿LocalPlan v49接入当前整分区、ROWS、无偏移RANGE、GROUPS和EXCLUDE帧，保留输入类型及NULL；NTH使用当前行INTEGER索引，NULL/越界返回NULL，非正数报错。v51开放已有受控可失败表达式的按需求值：value只在所选帧行计算，index在当前行计算，NULL索引/越界/空帧不访问value；具体范围见[帧取值契约](design/README.md#frame-values-v49)与[能力矩阵](development/sql-capabilities.md)。
 
 ## 本轮分组集与子查询交接
 

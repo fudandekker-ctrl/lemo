@@ -75,3 +75,13 @@ PG还可能把`SELECT CAST(id/2 AS INTEGER) GROUP BY id/2`的SELECT和分组键�
 原D批发现的窗口SQL保持原样，检查LAG/LEAD的整数参数、peer行序及ROWS SUM。resident专项19条结果/OID检查另含嵌套操作符、CASE、WHERE/HAVING、派生列、空SUM、SMALLINT/NULL、三个准备参数和Statement Describe；错误检查涵盖转换后无效分组及尚未保存原始域的嵌套/分组集。原始失败、CAST表达式门禁与分组去重暴露日志均保留，最终成功以`batch-g-cast-accepted.log`和对应`runs/pg-resident-*/cast-boundary-acceptance.json`为准。
 
 受影响窗口/adapter聚焦集合4/4（96.17秒），见`runs/sql-foundations/batch-g-final-focused.log`；最后仅收紧歧义保护及保持未重定型分组后，再跑CAST专项1/1（23.99秒）。原有resident numeric-functions专项通过（`batch-g-numeric.log`）；分组集专项通过，证据见`batch-g-grouping.log`。构建、Python语法、模块边界、变更文档链接和diff检查通过；没有全仓回归、性能或物理多机证明。后续继续帧取值lazy、NTILE、RANGE偏移、VALUES及其余组合。
+
+## D2：FIRST / LAST / NTH参数按需求值 v51
+
+v51沿v49字节布局开放已有受控可失败value/index；v49–50继续拒绝。Worker复用原生帧、EXCLUDE及NTH当前行索引，先选择value引用的原始字段和存在标记，再在公开结果投影中保护求值。空帧、NULL/越界索引不访问value；选中NULL保持NULL，存在标记不依赖目标值。NTH索引即使帧为空也按当前行计算和检查，零输入不计算。聚合/排名/LAG和私有FOLLOWING计数的字段映射保持；协议校验、PG转换、master片段最低版本同步，无SQL执行回退。
+
+固定依据为PG17.4 `windowfuncs.c::window_first_value/window_last_value/window_nth_value`及`nodeWindowAgg.c::WinGetFuncArgInFrame/WinGetFuncArgCurrent`，沿固定DuckDB1.4.3原生窗口取行。原非volatile/受控函数与类型门禁保持；NTH非正索引仍沿既有远端错误通道，不宣称22016映射、IGNORE NULLS、NTILE或RANGE偏移已完成。
+
+聚焦`worker_local_plan/pg_window_values/pg_adapter/local_plan`4/4（56.26秒），其中Worker6000行跨chunk同时FIRST/LAST和动态NTH，以未被选中的首/尾行真实CAST错误证明没有提前计算；旧lazy LAG/LEAD/私有帧计数检查同项保留。协议v51 roundtrip通过，49/50拒绝可失败value/index。随后补同spec GROUPS、四种EXCLUDE与SUM/ROW_NUMBER/LAG、整组排除、空输入及保存图版本断言，最终resident专项67条查询/19类型1/1（49.89秒），独立公式和真实错误检查不依赖DuckDB的预计算行为。
+
+`test_typed_recovery.py --case framevalue`三个场景通过：选中结果复用、Worker重启lineage重算、原预算；保存v51描述中未被选中的Nth行携带真实MOD零错误，恢复也必须跳过。恢复结果与独立安全输出双向EXCEPT ALL比较。证据：`runs/sql-foundations/batch-d2-focused.log`、`batch-d2-resident-final.log`、`batch-d2-recovery.log`；resident制品`runs/pg-resident-uvejkqqc/`，恢复`runs/typed-recovery-pndecfpg/`。最后补6000行极大FOLLOWING空帧与私有COUNT共存，Worker整项1/1（7.41秒），见`batch-d2-worker-final.log`。构建、Python语法、模块边界、变更链接和diff检查通过。仅macOS单机多进程，未执行全仓回归；NTILE、RANGE偏移、VALUES及剩余子查询/组合继续推进。

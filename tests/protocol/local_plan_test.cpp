@@ -19,6 +19,14 @@ int main() {
             window.window_values={{kind,column(0,schema[0]),kind==LocalValueWindowKind::Nth?std::optional<Expression>(column(0,schema[1])):std::nullopt}};
             window.schema.push_back({3,"value",{},true});plan.nodes={input,window};plan.outputs={{0,2,true}};
             const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"frame value roundtrip");
+            for(bool index:{false,true}){
+                if(index && kind!=LocalValueWindowKind::Nth)continue;
+                auto lazy=plan;lazy.version=51;auto &w=lazy.nodes[1].window_values[0];
+                if(index)w.index=cast_expression(arithmetic_expression(ExpressionKind::Add,column(0,schema[1]),integer_expression(1)),{TypeKind::Integer});
+                else w.value=arithmetic_expression(ExpressionKind::Add,column(0,schema[0]),integer_expression(1));
+                auto encoded=encode_local_plan(lazy);require(encode_local_plan(decode_local_plan(encoded))==encoded,"lazy frame value roundtrip");
+                for(auto version:{49u,50u}){lazy.version=version;bool rejected=false;try{validate_local_plan(lazy);}catch(const std::exception &){rejected=true;}require(rejected,"old version admitted lazy frame argument");}
+            }
             for(unsigned fault=0;fault<6;++fault){auto bad=plan;auto &w=bad.nodes[1];
                 if(fault==0)bad.version=48;else if(fault==1)w.schema.back().nullable=false;
                 else if(fault==2)w.window_values[0].kind=static_cast<LocalValueWindowKind>(3);

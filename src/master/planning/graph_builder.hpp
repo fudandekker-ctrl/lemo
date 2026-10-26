@@ -86,7 +86,7 @@ public:
         for(auto kind:node.window_rankings)if(ranking_type(kind).kind==TypeKind::Double)plan.version=std::max<uint32_t>(plan.version,46);
         if((node.rows_frame && node.rows_frame->groups) || node.window_exclusion!=LocalWindowExclusion::NoOthers)plan.version=std::max<uint32_t>(plan.version,48);
         if(!node.window_values.empty())plan.version=std::max<uint32_t>(plan.version,49);
-        for(const auto &w:node.window_values){promote(w.value);if(w.index)promote(*w.index);}
+        for(const auto &w:node.window_values){promote(w.value);if(w.index)promote(*w.index);if(expression_requires_acceptance(w.value) || (w.index && expression_requires_acceptance(*w.index)))plan.version=std::max<uint32_t>(plan.version,51);}
         if(!node.window_offsets.empty())plan.version=std::max<uint32_t>(plan.version,45);
         for(const auto &w:node.window_offsets){promote(w.value);promote(w.offset);promote(w.default_value);for(const auto &arg:{w.value,w.offset,w.default_value})if(expression_requires_acceptance(arg))plan.version=std::max<uint32_t>(plan.version,50);}
         for(const auto &e:node.expressions)promote(e);

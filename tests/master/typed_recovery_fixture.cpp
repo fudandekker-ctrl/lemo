@@ -70,7 +70,7 @@ int main(int argc, char **argv) {
             cspark::TableCatalog sources{{"source",cspark::TableDefinition({argv[2]},cspark::raw_schema())}};
             plan=cspark::compile_bound_graph(bound,sources,3,cspark::JoinStrategy::Auto).plan;
         }
-        if(argc==6 && (std::string(argv[5])=="range" || std::string(argv[5])=="window" || std::string(argv[5])=="offset" || std::string(argv[5])=="fractional" || std::string(argv[5])=="frames" || std::string(argv[5])=="values" || std::string(argv[5])=="lazy")){
+        if(argc==6 && (std::string(argv[5])=="range" || std::string(argv[5])=="window" || std::string(argv[5])=="offset" || std::string(argv[5])=="fractional" || std::string(argv[5])=="frames" || std::string(argv[5])=="values" || std::string(argv[5])=="lazy" || std::string(argv[5])=="framevalue")){
             using namespace cspark;
             BoundPlan bound;bound.format_version=4;bound.graph=BoundOperatorGraph{};auto &graph=*bound.graph;
             const auto schema=raw_schema();graph.sources={{1,"source","s",TableDefinition({},schema)}};graph.operators.inputs={{1,schema}};
@@ -88,6 +88,14 @@ int main(int argc, char **argv) {
                     root.window_offsets={{false,arithmetic_expression(ExpressionKind::Divide,integer_expression(1),col(schema[1])),zero,
                         cast_expression(cast_expression(arithmetic_expression(ExpressionKind::Divide,integer_expression(1),arithmetic_expression(ExpressionKind::Subtract,col(schema[0]),col(schema[0]))),{TypeKind::Integer}),{TypeKind::Double})}};
                     root.schema.push_back({4,"previous",{TypeKind::Double},true});
+                }
+                if(std::string(argv[5])=="framevalue"){
+                    graph.operators.version=51;root.sort_keys={{col(schema[1]),false,true}};
+                    auto value=cast_expression(arithmetic_expression(ExpressionKind::Divide,integer_expression(100),col(schema[1])),{TypeKind::Integer});
+                    auto nth=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Integer,{TypeKind::Integer},false,0,0,{},{},1,{}});
+                    auto guarded=case_expression({comparison_expression("=",col(schema[1]),integer_expression(10)),scalar_expression("mod",{col(schema[1]),integer_expression(0)}),col(schema[1])});
+                    root.window_values={{LocalValueWindowKind::First,value,{}},{LocalValueWindowKind::Last,value,{}},{LocalValueWindowKind::Nth,guarded,nth}};
+                    root.schema.push_back({4,"first_value",{TypeKind::Integer},true});root.schema.push_back({5,"last_value",{TypeKind::Integer},true});root.schema.push_back({6,"nth_value",{},true});
                 }
                 if(std::string(argv[5])=="values"){
                     graph.operators.version=49;root.kind=LocalNodeKind::WindowRows;root.sort_keys={{col(schema[1]),false,true}};

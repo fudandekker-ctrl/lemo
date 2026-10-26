@@ -1279,13 +1279,13 @@ v18 转换补充：PG 可因等值过滤省略物理 Sort，而 WindowAgg 仍保
 无偏移旧窗口保持原编码；v19 新边界仅准入 WindowRows。GROUPS/EXCLUDE由v48沿此契约补齐；聚合RANGE值偏移、窗口FILTER/DISTINCT和动态逐行帧边界仍未开放；纯排名与 LAG/LEAD 按各自帧无关契约转换。固定表达式只有经 PG 规划折叠为整数才进入本契约，不执行未知 UDF 或在 Worker 重发 SQL。
 
 <a id="frame-values-v49"></a>
-### FIRST_VALUE / LAST_VALUE / NTH_VALUE（LocalPlan v49）
+### FIRST_VALUE / LAST_VALUE / NTH_VALUE（v49描述，v51按需求值）
 
 三个函数保留输入公共类型并返回nullable结果，RESPECT NULLS；在当前帧完成EXCLUDE后分别选择首、尾和从1计数的第N行，空帧/越界为typed NULL。NTH索引为当前行INTEGER表达式：NULL返回NULL，非正数显式报错，即使该行帧为空也不得改成NULL；零行输入不触发索引错误。与固定DuckDB对非正索引返回NULL的行为有差异，Worker注入有检查的索引表达式；错误目前仍经既有远端执行错误通道返回，不宣称已映射PG的22016 SQLSTATE。
 
 v49追加window_values向量（kind、value、可选index），输出位于聚合、排名、LAG/LEAD之后；类型推导、字段身份、计划校验、AQE精确比较、master新造片段版本及恢复同步。PG只导出受控内置函数描述，派生参数改型后更新多态结果；Worker复用聚合的同一帧配置并直接绑定原生FIRST/LAST/NTH，非SQL回退。当前整分区、移动ROWS、无偏移RANGE、GROUPS与EXCLUDE沿v19/v48，其他同spec函数保持自身帧语义。
 
-可失败value/index仍使用与LAG/LEAD一致的求值门禁；不得提前计算SQL未访问的错误值，完整按需求值在后续批次继续补齐。现有安全列/常量/参数/表达式及已物化派生输入可用，19种公共类型在Worker贯通；不据此宣称一般可失败表达式、RANGE值偏移、NTILE或IGNORE NULLS完成。SQL与恢复证据见[持续交付](../work-items/sql-foundations.md)。
+v51在相同描述/字节布局上允许已有受控表达式的可失败value/index，v49–50仍拒绝。Worker在同一Window按原帧、EXCLUDE、当前行NTH索引选择value引用的原始字段和独立存在标记，结果投影仅在存在目标行时计算value；目标NULL与无目标不混淆。NTH索引在当前行计算，即使帧为空也检查非正值，NULL索引不访问value；零输入不计算索引。私有选择字段在投影剔除，聚合/排名/LAG及原公开列序保持；完整分区与恢复契约不变。19种公共类型保持原契约，不开放volatile/UDF、RANGE值偏移、NTILE或IGNORE NULLS。SQL与恢复证据见[持续交付](../work-items/sql-foundations.md)。
 
 <a id="groups-exclusion-v48"></a>
 ### GROUPS 与 EXCLUDE（LocalPlan v48）
@@ -1547,7 +1547,7 @@ v34复用v31 arguments段，无新字段，Correlation=12；必须恰好两个DO
 <a id="sql-capabilities-current-validation"></a>
 ### SQL能力当前实现与最终验证边界
 
-当前公共计划支持BoundPlan v4/v5、LocalPlan最高v50及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
+当前公共计划支持BoundPlan v4/v5、LocalPlan最高v51及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
 
 <a id="quantified-comparisons-v47"></a>
 ### 单列比较 ANY / ALL（LocalPlan v47）

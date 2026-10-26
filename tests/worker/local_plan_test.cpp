@@ -457,6 +457,29 @@ int main() {
             const Schema schema{{1,"id",{},false},{2,"den",{},false},{3,"step",{TypeKind::Integer},false}};
             const auto source=directory/"lazy-offset-input.parquet";
             executor.query("COPY (SELECT i::BIGINT id,(5999-i)::BIGINT den,(i%3)::INTEGER step FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+            {
+                LocalPlan lazy;lazy.version=51;lazy.inputs={{0,schema}};LocalPlanNode input;input.id=1;input.schema=schema;
+                LocalPlanNode window;window.id=2;window.kind=LocalNodeKind::WindowAggregate;window.children={1};window.schema=schema;
+                window.sort_keys={{column(0,schema[0]),false,false}};
+                auto checked_divide=[](Expression denominator){return cast_expression(arithmetic_expression(ExpressionKind::Divide,integer_expression(10000),denominator),{TypeKind::Integer});};
+                window.window_values={{LocalValueWindowKind::First,checked_divide(column(0,schema[1])),{}},
+                    {LocalValueWindowKind::Last,checked_divide(column(0,schema[0])),{}},
+                    {LocalValueWindowKind::Nth,checked_divide(column(0,schema[0])),cast_expression(arithmetic_expression(ExpressionKind::Add,column(0,schema[2]),integer_expression(2)),{TypeKind::Integer})}};
+                for(uint32_t i=0;i<3;++i)window.schema.push_back({4+i,"selected"+std::to_string(i),{TypeKind::Integer},true});
+                lazy.nodes={input,window};lazy.outputs={{0,2,true}};lazy=decode_local_plan(encode_local_plan(lazy));
+                const auto output=directory/"lazy-frame-output.parquet";
+                {ParquetOutputWriter writer(executor,window.schema,{output});executor.query(bind_local_output(lazy,{{0,{source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+                const auto expected="SELECT *,CAST(10000.0/5999 AS INTEGER) AS selected0,CAST(10000.0/5999 AS INTEGER) AS selected1,CAST(10000.0/(step+1) AS INTEGER) AS selected2 FROM read_parquet("+sql_string(source.string())+")";
+                const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+                require(executor.query("WITH expected AS MATERIALIZED ("+expected+"),actual AS MATERIALIZED ("+actual+") (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"lazy frame values/chunk/index mismatch");
+                lazy.nodes[1].kind=LocalNodeKind::WindowRows;
+                lazy.nodes[1].rows_frame=LocalRowsFrame{LocalWindowBoundary::Following,LocalWindowBoundary::UnboundedFollowing,INT64_MAX,0};
+                const auto empty_output=directory/"lazy-frame-empty.parquet";
+                {ParquetOutputWriter writer(executor,window.schema,{empty_output});executor.query(bind_local_output(lazy,{{0,{source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+                require(executor.query("SELECT * FROM read_parquet("+sql_string(empty_output.string())+")").rows==6000,"lazy huge frame row count");
+                require(executor.query("SELECT * FROM read_parquet("+sql_string(empty_output.string())+") WHERE selected0 IS NOT NULL OR selected1 IS NOT NULL OR selected2 IS NOT NULL").rows==0,"lazy huge frame/private count mismatch");
+
+            }
             LocalPlan plan;plan.version=50;plan.inputs={{0,schema}};LocalPlanNode input;input.id=1;input.schema=schema;
             LocalPlanNode window;window.id=2;window.kind=LocalNodeKind::WindowRows;window.children={1};window.schema=schema;
             window.rows_frame=LocalRowsFrame{LocalWindowBoundary::Following,LocalWindowBoundary::UnboundedFollowing,INT64_MAX,0};

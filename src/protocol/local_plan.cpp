@@ -14,7 +14,7 @@ void require(bool ok, const char *message) {
 bool numeric(DataType type) {
     return type.kind == TypeKind::Float || type.kind == TypeKind::SmallInt || type.kind == TypeKind::Double || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
 }
-void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=50) {
+void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=51) {
     require(e && depth < 64, "missing/deep expression");
     require(e->type.kind!=TypeKind::SmallInt || version>=21,"SMALLINT expression requires v21");
     require(e->type.kind!=TypeKind::Float || version>=22,"FLOAT expression requires v22");
@@ -244,7 +244,7 @@ std::vector<Expression> matching_partition_keys(const LocalPlanNode &node,
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 50, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 51, "unsupported version");
     require((plan.version>=35 || !plan.inputs.empty()) && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -414,9 +414,9 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
                 }
                 for(size_t i=0;i<node.window_values.size();++i){
                     const auto &w=node.window_values[i];require(unsigned(w.kind)<=unsigned(LocalValueWindowKind::Nth),"invalid frame value function");
-                    expression(w.value,inputs,0,plan.version);require(!expression_requires_acceptance(w.value),"frame value argument needs lazy evaluation");
+                    expression(w.value,inputs,0,plan.version);require(plan.version>=51 || !expression_requires_acceptance(w.value),"frame value fallible argument requires v51 lazy evaluation");
                     require(bool(w.index)==(w.kind==LocalValueWindowKind::Nth),"frame value index arity");
-                    if(w.index){expression(*w.index,inputs,0,plan.version);require((*w.index)->type==DataType{TypeKind::Integer} && !expression_requires_acceptance(*w.index),"frame value index type/evaluation");}
+                    if(w.index){expression(*w.index,inputs,0,plan.version);require((*w.index)->type==DataType{TypeKind::Integer} && (plan.version>=51 || !expression_requires_acceptance(*w.index)),"frame value index type/evaluation");}
                     const auto &field=node.schema[inputs[0]->size()+node.aggregates.size()+node.window_rankings.size()+node.window_offsets.size()+i];
                     require(field.type==w.value->type && field.nullable,"frame value output schema");
                 }
