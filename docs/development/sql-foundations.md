@@ -1,0 +1,28 @@
+# PG → C++ SQL 基础能力持续补齐
+
+本任务基线为 main `2197639`，工作分支 `codex/sql-foundations`。职责与语义遵循[标准设计](../design/README.md)，验证选择遵循[测试规则](../testing.md)。本文是本任务缺口清单，不替代[能力矩阵](sql-capabilities.md)。既有 TPC-DS 累计正确证据不代表本任务范围完成。
+
+## 基线审计
+
+- `de2d981` 已整合 operator-extension 的 `e58e99f`、`40a8fc8`、`564030e`、`26efecb`；main 的 LocalPlan v40–44 类型布局保留，LAG/LEAD 改为 v45。合并时未执行联合测试，见[原集成记录](../work-items/operator-extension-main-integration.md)。本任务补验证，不重复实现这四项。
+- `src/frontend/pg/plan_adapter.c::owned_expr/window_shape/aggregate_window_frame` 与 `src/frontend/pg_operator_graph.cpp::window` 仅接排名、既有聚合、LAG/LEAD；六个待补窗口函数没有全链路支持。
+- `LocalRowsFrame` 仅有 ROWS 与整数边界。聚合 RANGE 偏移、GROUPS、EXCLUDE 在 adapter 明确拒绝；排名和 LAG/LEAD 忽略帧不等于帧敏感函数已支持。
+- LAG/LEAD 的三个参数在公共校验和 adapter 拒绝可失败表达式。Worker 原生窗口参数会预计算，不能直接删除门禁；须保留目标行 value、当前行 offset、仅越界 default 的求值边界。
+- VALUES、非空无来源 Result 尚无自有关系叶。已有 Empty 是有类型零行，不能充当单行常量；GraphAdapter 构造还要求至少一个来源。
+- 非递归 CTE 已有安全内联与显式 MATERIALIZED 共享根。标量有单列/基数检查；关联聚合有等值去关联；ANY/IN 仅支持有限等值 Mark；ALL 在 convert_sublinks 准入拒绝。不能把这些已实现路径重做成另一个规划器。
+- 递归 CTE 在 Query/CTE 自引用准入拒绝；一般 SRF/UDF 未有可执行登记/生命周期契约。先核对固定依赖源码，再区分普通扩展与确需讨论的契约。
+
+## 待办与验收边界
+
+| 批次 | 范围 | 状态 / 必需证据 |
+|---|---|---|
+| A | v45 与已有类型/合并能力 | 已验证：19种公共类型 Worker、100条resident检查、计划与恢复；修正旧v40断言，见[证据](../work-items/sql-foundations.md) |
+| B | PERCENT_RANK/CUME_DIST/NTILE 与 FIRST/LAST/NTH | 待实现：结果类型、分区/peer/NULL/空/错误参数、混合窗口与 SQL Describe |
+| C | RANGE 偏移/GROUPS/EXCLUDE | 待实现：公共帧契约、排序方向/边界/类型、空帧、排名/取值/聚合组合 |
+| D | LAG/LEAD 按需求值 | 待实现：不得预计算无需求的错误参数；动态 offset/默认值与跨 chunk/分区边界 |
+| E | VALUES/常量关系 | 待实现：零来源 master/Task 契约、独立/子查询/JOIN/CTE/集合输入、类型统一与错误 |
+| F | 子查询/CTE | 待系统测试：标量/EXISTS/IN/ANY/ALL、关联、多层、非递归共享和内联；修复具体复现 |
+| G | 关系组合与类型贯通 | 待系统测试：JOIN/聚合/HAVING/DISTINCT/集合/Sort/Limit；19种既有类型、NULL/精度/日期条件表达式 |
+| H | 递归 CTE/SRF/UDF | 待固定源码评估；可闭环则实施，架构冲突需给出现有调用链、证据和最小方案 |
+
+每批在完成转换、公共计划与校验、Worker、相关组合/错误测试和文档后独立提交，不推送；局部阻塞不终止其余批次。最终报告逐项区分实现、实际验证和剩余边界，不把阶段性提交当作目标完成。开发中仅执行聚焦测试；最终代码与环境就绪后按实际影响选一次完整验收集合。

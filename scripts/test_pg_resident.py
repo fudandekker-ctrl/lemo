@@ -170,6 +170,17 @@ def main():
             blob_values=[b'',b'\x00',bytes([0,1,92,128,255]),b'\x80',b'\xff',None,b'',b'abc',b'abc\x00',bytes(range(256))]
             db.executemany('INSERT INTO blob_values VALUES (?,?)',list(enumerate(blob_values)))
             db.execute('COPY blob_values TO '+literal(blob_file)+' (FORMAT PARQUET)')
+        if args.case=='lag-lead':
+            # Cover the main types added after the original operator branch.
+            lag_types={'uuid':"md5(i::VARCHAR)::UUID",'blob':"from_hex(lpad(hex(i),8,'0'))",
+                       'timestamp':"make_timestamp(i::BIGINT)",'time':"'12:00:00'::TIME",
+                       'timestamptz':"to_timestamp(i/8.0)",
+                       'tinyint':"(i-4)::TINYINT",'utinyint':"i::UTINYINT",'usmallint':"(65535-i)::USMALLINT",
+                       'uinteger':"(4294967295-i)::UINTEGER",'ubigint':"(18446744073709551615::UBIGINT-i::UBIGINT)"}
+            for name,value in lag_types.items():
+                table='lag_'+name
+                db.execute('CREATE TABLE '+table+' AS SELECT i::INTEGER id,CASE WHEN i=3 THEN NULL ELSE '+value+' END AS value FROM range(8) t(i)')
+                extra_tables.append(table)
         using_files={}
         if args.case in (None,'join-using','distinct-on'):
             db.execute("CREATE TABLE using_left(k INTEGER,tag VARCHAR,l BIGINT)")
@@ -642,6 +653,14 @@ def main():
                 for name in ('LAG','LEAD'):
                     for args in [value,value+',0',value+',2,'+fallback]:
                         lag_check('SELECT '+value+' AS v,'+name+'('+args+') OVER(ORDER BY '+order+') AS shifted FROM business.'+table+' ORDER BY '+order)
+            for name in lag_types:
+                table='business.lag_'+name
+                base=query('SELECT id,value FROM '+table+' ORDER BY id')
+                request='SELECT id,LAG(value) OVER(ORDER BY id),LEAD(value,2) OVER(ORDER BY id) FROM '+table+' ORDER BY id'
+                actual=query(request)
+                expected=[[row[0],base[i-1][1] if i else None,base[i+2][1] if i+2<len(base) else None] for i,row in enumerate(base)]
+                assert actual==expected,(request,actual,expected)
+                evidence.append({'sql':request,'rows':len(actual),'oracle':'source positions'})
             dynamic='CASE id WHEN 0 THEN NULL WHEN 1 THEN 0 WHEN 2 THEN -1 ELSE 2 END'
             for name in ('LAG','LEAD'):
                 for offset in ['-1','NULL','2147483647','(-2147483648)',dynamic]:
@@ -699,7 +718,7 @@ def main():
             query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.lag(anyelement) FROM PUBLIC; SET ROLE cspark_reader')
             failed('EXECUTE lag_acl','42501');query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.lag(anyelement) TO PUBLIC; DEALLOCATE lag_acl; DROP OWNED BY cspark_reader; DROP ROLE cspark_reader')
             bound=query('SELECT pg_catalog.cspark_compile('+literal(peer_sql)+')')[0][0];(root/'lag-lead.bound').write_text(bound)
-            assert 'CSPARK_LOCAL_PLAN 40' in bound,bound
+            assert 'CSPARK_LOCAL_PLAN 45' in bound,bound
             (root/'lag-lead-acceptance.json').write_text(json.dumps({'checks':evidence,'same_spec_peer_order':True,'describe_checks':schemas,'fallible_argument_fences':True,'function_acl_cached_revoke':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},ensure_ascii=False,indent=2)+'\n')
             print('PASS resident LAG/LEAD: '+str(len(evidence))+' SQL comparisons, types, NULLs, dynamic offsets/defaults, shared peers, parameters, Describe and ACL',flush=True)
             return
