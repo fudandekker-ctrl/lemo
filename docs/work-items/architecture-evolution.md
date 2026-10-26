@@ -1050,3 +1050,58 @@ unchanged across Q88 and regression; module boundaries 216 files passed; no fina
 test or bootstrap failures. No original99 or whole-repository regression claim.
 Existing source audit limitation remains: all activation allocation/log-I/O
 failure positions and unconditional error-cleanup completion are not certified.
+
+<a id="aqe-activation-native-comparison"></a>
+## AQE activation native comparison (2026-10-26)
+
+Authorized slice: remove the two comparison-only encoding round trips in AQE
+activation, preserve validation and recovery, measure original Q88. Baseline
+3891f55, with prior activation telemetry retained under
+runs/aqe-activation-observe. No Shuffle rebuild/copy, optimizer policy, task
+submission order, state lock, persistence format or exception/rollback changes.
+
+The full codec gate is more than validate_plan: it includes wire sizes/counts,
+versions, query identity and NUL constraints. MaterializationState therefore
+retains graph validation and now either checks exact equality with private
+ValidatedAdaptivePlan evidence lent by AdaptivePlanWriter over its independent
+codec-decoded committed snapshot and query identity, or performs the original
+codec gate once for standalone callers. The ordinary coordinator borrows this
+evidence only immediately after successful durable append under the same query
+lock; arbitrary caller plans cannot construct it. Existing expected-plan copy
+and declared-stage/task/selected/materialized checks remain; native exact field
+comparison replaces both comparison encodings. Existing persisted proof chain
+and full recovery replay are untouched. The telemetry phase is now
+contract_compare; materialization_validate includes evidence validation or the
+standalone fallback, so total activation is compared as well as the small phase.
+
+Development dataset 1/1 passed (1.91s). Added accepted-evidence activation,
+changed strategy/result SQL/snapshot/source path/local fragment rejection,
+missing declarations and foreign-query evidence rejection. Rejected updates
+are followed by a successful valid update to verify no partial installation.
+Graph-valid NUL and oversized payloads remain rejected through standalone codec.
+Existing independent-expression/alias tests, byte-identical persisted chains
+and complete replay/missing-receipt rejection remain part of this test.
+
+Final Q88 same original SQL/SHA, source types, manifest, PG module, exact
+comparator and telemetry-on settings as 3891f55 baseline: bag_equal, 24 activation
+revisions, 312 trace spans, no drops/errors. Comparison 2.321118s -> 0.007074s;
+whole activation 2.711979s -> 0.389201s (85.65% reduction), Stage share 27.10% ->
+4.95%. Main Stage window 10.006964s -> 7.867631s, request 12.445318s -> 10.121768s
+(18.67% single-run decrease). Comparison is now 0.090% of Stage; materialization
+validation (including codec-evidence equality) 0.173079s vs baseline 0.168964s,
+Shuffle build 0.166114s vs 0.173586s. This verifies the removed encoding work was
+not moved into another validation phase. Nested metric counts, histogram +Inf
+and sums match trace, parent containment/exclusive partition and control coverage
+check out. Baseline retained at runs/aqe-activation-observe; final comparison,
+trace and metric pointers in runs/aqe-activation-opt/comparison.json. Debug/macOS
+ARM64/SF0.01/single host/two one-slot Workers, one diagnostic run per artifact;
+not stable benchmark, full99 or physical multi-host evidence.
+
+Final affected regression once on frozen final sources/binary/module, telemetry
+on: 7/7 passed, 71.40s (coordinator_checkpoint, dataset, typed_recovery,
+typed_execution, scheduler_retry, network_lifecycle, network_dag_recovery).
+Typed recovery 19 cases in runs/typed-recovery-w9qlaa_0/recovery-acceptance.json.
+No test/bootstrap failures. Module ownership 216 files passed; diff checks and
+frozen hashes unchanged. Durable record bytes/replay/missing-receipt validation
+remain covered by dataset/checkpoint/recovery tests. Non-atomic activation and
+failure-cleanup limitations remain unchanged, not solved by this optimization.

@@ -589,7 +589,8 @@ struct NetworkCoordinator::Impl {
             auto activate_timer = task_scheduler->control_timings()->measure(ControlTimings::AqeActivate);
             aqe_telemetry.context(id, ++activated_revision);
             AqeTelemetry::Scope activation(&aqe_telemetry, AqeTelemetry::Activation);
-            outputs->replace_unstarted_tasks(decision->plan, decision->revised_stages, &aqe_telemetry);
+            const auto validated = adaptive_writer->validated_plan();
+            outputs->replace_unstarted_tasks(decision->plan, decision->revised_stages, &aqe_telemetry, &validated);
             stage_executions->replace_unstarted_tasks(decision->plan, decision->revised_stages, &aqe_telemetry);
             AqeTelemetry::Scope install(&aqe_telemetry, AqeTelemetry::CoordinatorInstall);
             plan = decision->plan;

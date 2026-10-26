@@ -196,3 +196,10 @@ comparison-only full plan encodings take 2.321s/85.6%. Affected regression 6/6,
 including 19 recovery cases; local diagnostic export is not distributed telemetry
 or atomic activation certification. See [record](../work-items/architecture-evolution.md#aqe-activation-observability)
 and [usage](../benchmarking.md#aqe-activation-trace-and-metrics).
+
+AQE activation comparison optimization (2026-10-26): private writer-owned
+codec-validation evidence plus exact native comparison removes two redundant
+activation encodings, while standalone callers retain a codec gate. Original
+Q88 bag_equal; activation 2.712 -> 0.389s, Stage share 27.1% -> 4.95%, request
+12.45 -> 10.12s (single-run diagnostic). Final affected 7/7 with 19 recovery cases;
+no HA, atomic-install or full99 claim. See [record](../work-items/architecture-evolution.md#aqe-activation-native-comparison).

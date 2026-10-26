@@ -18,7 +18,7 @@ public:
         ShuffleInstall, OutputPlanInstall, LifecycleUpdate, CoordinatorInstall, Count };
     static const char *name(Phase p) noexcept {
         static const char *names[] = {"activation", "shuffle_build", "pending_check", "tracker_update",
-            "materialization_validate", "expected_build", "contract_encode_compare", "materialization_install",
+            "materialization_validate", "expected_build", "contract_compare", "materialization_install",
             "tracker_install", "shuffle_install", "output_plan_install", "lifecycle_update", "coordinator_install"};
         return names[p];
     }

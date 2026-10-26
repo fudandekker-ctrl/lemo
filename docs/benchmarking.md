@@ -436,3 +436,11 @@ outside the query service. Unset means the ordinary query directory and its
 ordinary lifetime. The exporter creates no recovery claims. A missing/unwritable
 sink logs an export failure and leaves the query outcome unchanged. The explicit
 sink is opt-in and has no automatic disk-retention service in this slice.
+
+Activation comparison update: `contract_compare` replaces the former
+`contract_encode_compare` phase name; both measure the task-change contract
+comparison, but only the older implementation serializes plans in that phase.
+`materialization_validate` includes full graph validation and either an exact
+comparison with the writer's independently decoded codec-validated committed
+revision, or the original codec gate for callers without that evidence. Compare
+both phases and total activation time to avoid mistaking moved work for savings.

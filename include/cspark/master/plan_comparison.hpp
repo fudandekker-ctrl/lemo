@@ -2,6 +2,16 @@
 #include "cspark/plan/plan.hpp"
 
 namespace cspark {
+// Borrowed only while the query state lock fences the writer. The writer owns
+// a separately decoded, codec-validated snapshot; callers cannot mint evidence
+// from arbitrary plans or mutable expression aliases.
+class ValidatedAdaptivePlan {
+    friend class AdaptivePlanWriter;
+    friend class MaterializationState;
+    ValidatedAdaptivePlan(const ExecutionPlan &plan, const std::string &query) : plan_(plan), query_(query) {}
+    const ExecutionPlan &plan_;
+    const std::string &query_;
+};
 namespace adaptive_comparison_detail {
 // Exact execution-contract comparison, not semantic SQL equivalence. Expressions are
 // shared_ptr<const BoundExpression>; identical pointers denote immutable values.

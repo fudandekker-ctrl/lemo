@@ -1,4 +1,5 @@
 #pragma once
+#include "cspark/master/plan_comparison.hpp"
 #include "cspark/master/coordinator.hpp"
 #include "cspark/master/attempt_checkpoint.hpp"
 #include "cspark/storage/immutable_file.hpp"
@@ -26,6 +27,7 @@ public:
     AdaptivePlanWriter(std::filesystem::path directory, const ExecutionPlan &original, std::string query);
     AdaptivePlanWriter(const AdaptivePlanWriter &) = delete;
     AdaptivePlanWriter &operator=(const AdaptivePlanWriter &) = delete;
+    ValidatedAdaptivePlan validated_plan() const { return {current_state_, query_}; }
     bool append(const ExecutionPlan &current, const Materialization &source,
         const CoalescedResultPlan &decision, const Materialization *secondary = nullptr);
 private:

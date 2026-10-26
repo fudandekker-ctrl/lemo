@@ -389,6 +389,34 @@ void adaptive_coalescing() {
     check(!fs::exists(incremental_directory/"result-coalescing.plan"));
     check(writer.append(plan,map_view,*chain));
     rejects([&] {writer.append(plan,map_view,*chain);});
+    const auto validated = writer.validated_plan();
+    MaterializationState fast(plan,"adaptive",original_bytes);
+    AqeTelemetry fast_timing(true);
+    fast.replace_unstarted_tasks(chain->plan,chain->revised_stages,&fast_timing,&validated);
+    check(fast_timing.metrics()[AqeTelemetry::ContractEncodeCompare].calls == 1);
+    const auto reject_activation = [&](auto mutate) {
+        auto changed = decode_plan(encode_plan(chain->plan,"adaptive"),"adaptive");
+        mutate(changed);
+        MaterializationState checked(plan,"adaptive",original_bytes);
+        rejects([&] {checked.replace_unstarted_tasks(changed,chain->revised_stages,nullptr,&validated);});
+        rejects([&] {checked.replace_unstarted_tasks(changed,chain->revised_stages);});
+        // Rejection must not install a partial new plan.
+        checked.replace_unstarted_tasks(chain->plan,chain->revised_stages,nullptr,&validated);
+    };
+    reject_activation([](auto &p) {p.strategy_reason += "changed";});
+    reject_activation([](auto &p) {p.result_sql += " ";});
+    reject_activation([](auto &p) {p.snapshots.push_back({"other",1,"file:/other",1});});
+    reject_activation([](auto &p) {p.stages.front().tasks.front().inputs.front().file="/other";});
+    reject_activation([](auto &p) {p.stages.front().local_plan->nodes.back().offset++;});
+    MaterializationState undeclared(plan,"adaptive",original_bytes);
+    rejects([&] {undeclared.replace_unstarted_tasks(chain->plan,{},nullptr,&validated);});
+    MaterializationState foreign(plan,"different-query",original_bytes);
+    rejects([&] {foreign.replace_unstarted_tasks(chain->plan,chain->revised_stages,nullptr,&validated);});
+    auto malformed=chain->plan;malformed.strategy_reason.push_back('\0');
+    validate_plan(malformed); // Graph-valid, but forbidden by the wire gate.
+    rejects([&] {undeclared.replace_unstarted_tasks(malformed,chain->revised_stages);});
+    auto oversized=chain->plan;oversized.strategy_reason=std::string(8*1024*1024,'x');
+    rejects([&] {undeclared.replace_unstarted_tasks(oversized,chain->revised_stages);});
     check(writer.append(chain->plan,next_view,*next));
     // The reused canonical encoding must preserve the existing persisted chain
     // byte for byte, including both the initial record and later revisions.

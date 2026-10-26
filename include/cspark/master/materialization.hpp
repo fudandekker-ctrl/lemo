@@ -1,4 +1,5 @@
 #pragma once
+#include "cspark/master/plan_comparison.hpp"
 #include "cspark/master/aqe_telemetry.hpp"
 
 #include "cspark/master/stage_statistics.hpp"
@@ -25,7 +26,8 @@ public:
     // Exact identity match prevents stale failures from invalidating a replacement.
     bool invalidate(const TaskIdentity &producer);
     const Materialization *ready(uint32_t dataset) const;
-    void replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, AqeTelemetry *telemetry = nullptr);
+    void replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, AqeTelemetry *telemetry = nullptr,
+        const ValidatedAdaptivePlan *validated = nullptr);
 private:
     ExecutionPlan plan_;
     std::string query_, digest_;

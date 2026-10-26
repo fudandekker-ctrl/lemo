@@ -1519,3 +1519,16 @@ AQE activation observability is advisory and optional, specified in
 [benchmarking](../benchmarking.md#aqe-activation-trace-and-metrics). It instruments
 existing operations without changing operation ordering, validation, locks,
 plan encoding, persistence or optimizer decisions.
+
+Activation comparison update: the expected old-plan-plus-declared-task-updates
+is compared by exact owned-field equality instead of two encoding round trips.
+The graph check remains. Under the same query lock, AdaptivePlanWriter can lend
+private-construction ValidatedAdaptivePlan evidence over its independent decoded
+committed state and query identity; activation must match every field before
+reusing its full codec size/count/version/NUL validation. This evidence is borrowed
+only for the immediate activation and must not outlive or cross updates to its
+writer. Other callers still perform the original canonical encoding/round-trip
+gate once on the proposed plan, then enforce the same exact task-change contract.
+No raw plan supplied by a caller can mint validation evidence. Persistence,
+selected-output authority and the non-atomic installation/error contract above
+are unchanged; this is neither HA nor an atomic activation redesign.
