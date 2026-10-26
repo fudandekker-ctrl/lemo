@@ -76,6 +76,7 @@ class GraphAdapter {
         const auto type=scalar(e->type);if(type.kind==TypeKind::SmallInt)graph().version=std::max<uint32_t>(graph().version,21);if(type.kind==TypeKind::Float)graph().version=std::max<uint32_t>(graph().version,22);
         if(type.kind==TypeKind::Uuid)graph().version=std::max<uint32_t>(graph().version,40);
         if(type.kind==TypeKind::Blob)graph().version=std::max<uint32_t>(graph().version,41);
+        if(type.kind==TypeKind::Timestamp)graph().version=std::max<uint32_t>(graph().version,42);
         if((e->kind==CSPARK_PG_AGGREGATE || e->kind==CSPARK_PG_WINDOW) && inferring_){
             auto name=text(e->value);const bool filtered=name.size()>9 && name.substr(name.size()-9)=="_filtered";if(filtered)name.resize(name.size()-9);if(name.size()>9 && name.substr(name.size()-9)=="_distinct")name.resize(name.size()-9);if(name=="count" || name=="count_star" || name=="count_distinct" || name=="rank" || name=="dense_rank" || name=="row_number")return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{},false,0,1,{},"__type_only",0,{}});
             require(e->children==((pair_statistical_name(name))?2u:1u)+(filtered?1u:0u),"aggregate argument arity");auto arg=expression(e->args[0],children,depth+1);
@@ -92,7 +93,7 @@ class GraphAdapter {
             return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Cast,declared,true,0,0,{}, {},0,{null_expression(declared)}});
         }
         if(e->kind==CSPARK_PG_INTEGER){auto value=text(e->value);int64_t n=0;auto parsed=std::from_chars(value.data(),value.data()+value.size(),n);require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size(),"integer literal");return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Integer,type,false,0,0,{},{},n,{}});}
-        if(e->kind==CSPARK_PG_TEXT && (type.kind==TypeKind::Uuid || type.kind==TypeKind::Blob)){
+        if(e->kind==CSPARK_PG_TEXT && (type.kind==TypeKind::Uuid || type.kind==TypeKind::Blob || type.kind==TypeKind::Timestamp)){
             auto value=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},text(e->value),0,{}});
             return cast_expression(value,type);
         }
@@ -134,6 +135,7 @@ class GraphAdapter {
         for(const auto &field:node.schema)if(field.type.kind==TypeKind::Float)graph().version=std::max<uint32_t>(graph().version,22);
         for(const auto &field:node.schema)if(field.type.kind==TypeKind::Uuid)graph().version=std::max<uint32_t>(graph().version,40);
         for(const auto &field:node.schema)if(field.type.kind==TypeKind::Blob)graph().version=std::max<uint32_t>(graph().version,41);
+        for(const auto &field:node.schema)if(field.type.kind==TypeKind::Timestamp)graph().version=std::max<uint32_t>(graph().version,42);
         try {validate_schema(node.schema);} catch(const std::exception &e) {
             std::string details=operator_contract(node.kind).name;
             for(const auto &f:node.schema)details+=" "+std::to_string(f.id)+":"+f.name;

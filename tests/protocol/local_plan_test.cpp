@@ -69,6 +69,22 @@ int main() {
             auto bad=plan;bad.nodes[1].schema[0].type.precision=1;rejected=false;
             try{validate_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"BLOB precision accepted");
         }
+        {
+            Schema fields{{1,"id",{TypeKind::Timestamp},true}};
+            LocalPlan plan;plan.version=42;plan.inputs={{0,fields}};
+            LocalPlanNode input;input.schema=fields;plan.nodes={input};plan.outputs={{0,0,true}};
+            const auto wire=encode_local_plan(plan);
+            require(encode_local_plan(decode_local_plan(wire))==wire,"TIMESTAMP schema persistence");
+            plan.version=41;bool rejected=false;try{validate_local_plan(plan);}catch(const std::exception &){rejected=true;}
+            require(rejected,"TIMESTAMP admitted by pre-v42 plan");
+            plan.version=42;LocalPlanNode project;project.id=1;project.kind=LocalNodeKind::Project;project.children={0};
+            auto text=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},"2000-01-01 00:00:00.000001",0,{}});
+            auto value=cast_expression(text,{TypeKind::Timestamp});project.schema={{2,"literal",{TypeKind::Timestamp},false}};project.expressions={value};
+            plan.nodes.push_back(project);plan.outputs={{0,1,true}};
+            require(encode_local_plan(decode_local_plan(encode_local_plan(plan)))==encode_local_plan(plan),"TIMESTAMP literal CAST persistence");
+            auto bad=plan;bad.nodes[1].schema[0].type.precision=1;rejected=false;
+            try{validate_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"TIMESTAMP precision accepted");
+        }
         const Schema schema{{17, "k", {}, true}};
         LocalPlan plan;
         plan.inputs = {{3, schema}, {7, schema}};

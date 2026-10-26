@@ -1,4 +1,5 @@
 #include "internal.h"
+#include <utils/timestamp.h>
 #include <parser/parsetree.h>
 #include <parser/parse_coerce.h>
 #include <parser/parse_oper.h>
@@ -47,7 +48,7 @@ static bool pair_statistical_name(const char *name) {
     return name && (!strcmp(name,"covar_samp") || !strcmp(name,"covar_pop") || !strcmp(name,"corr") || !strcmp(name,"regr_avgx") || !strcmp(name,"regr_avgy"));
 }
 static uint32_t owned_type(Oid type) {
-    switch(type){case INT8OID:return 0;case NUMERICOID:return 1;case BOOLOID:return 2;case TEXTOID:return 3;case DATEOID:return 4;case INT2OID:return 7;case INT4OID:return 5;case FLOAT4OID:return 8;case FLOAT8OID:return 6;case UUIDOID:return 9;case BYTEAOID:return 10;default:cspark_pg_unsupported("unsupported PG type");}return 0;
+    switch(type){case INT8OID:return 0;case NUMERICOID:return 1;case BOOLOID:return 2;case TEXTOID:return 3;case DATEOID:return 4;case INT2OID:return 7;case INT4OID:return 5;case FLOAT4OID:return 8;case FLOAT8OID:return 6;case UUIDOID:return 9;case BYTEAOID:return 10;case TIMESTAMPOID:return 11;default:cspark_pg_unsupported("unsupported PG type");}return 0;
 }
 static bool check_parameter(Node *node,void *context) {
     (void)context;
@@ -72,7 +73,7 @@ void cspark_pg_check_parameters(Query *query) {
     (void)query_tree_walker(query,check_parameter,NULL,0);
 }
 Oid cspark_pg_output_type(uint32_t type) {
-    switch(type){case 0:return INT8OID;case 1:return NUMERICOID;case 2:return BOOLOID;case 3:return TEXTOID;case 4:return DATEOID;case 7:return INT2OID;case 5:return INT4OID;case 8:return FLOAT4OID;case 6:return FLOAT8OID;case 9:return UUIDOID;case 10:return BYTEAOID;default:cspark_pg_unsupported("invalid owned output type");}return InvalidOid;
+    switch(type){case 0:return INT8OID;case 1:return NUMERICOID;case 2:return BOOLOID;case 3:return TEXTOID;case 4:return DATEOID;case 7:return INT2OID;case 5:return INT4OID;case 8:return FLOAT4OID;case 6:return FLOAT8OID;case 9:return UUIDOID;case 10:return BYTEAOID;case 11:return TIMESTAMPOID;default:cspark_pg_unsupported("invalid owned output type");}return InvalidOid;
 }
 typedef struct QueryScope {
     Query *query;
@@ -243,7 +244,7 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
             if(c->consttype==NUMERICOID && c->consttypmod>=VARHDRSZ){out->precision=((c->consttypmod-VARHDRSZ)>>16)&65535;out->scale=(c->consttypmod-VARHDRSZ)&2047;}
         }
         else {Oid output;bool var;
-            if(c->consttype!=BYTEAOID){getTypeOutputInfo(c->consttype,&output,&var);out->value=OidOutputFunctionCall(output,c->constvalue);}
+            if(c->consttype!=BYTEAOID && c->consttype!=TIMESTAMPOID){getTypeOutputInfo(c->consttype,&output,&var);out->value=OidOutputFunctionCall(output,c->constvalue);}
             if(c->consttype==INT2OID || c->consttype==INT4OID || c->consttype==INT8OID)out->kind=CSPARK_PG_INTEGER;
             else if(c->consttype==DATEOID){
                 DateADT date=DatumGetDateADT(c->constvalue);int year,month,day;
@@ -254,6 +255,16 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
             else if((c->consttype==FLOAT4OID || c->consttype==FLOAT8OID))out->kind=CSPARK_PG_DOUBLE;
             else if(c->consttype==NUMERICOID){out->kind=CSPARK_PG_DECIMAL;if(integral_numeric_parameter){char *dot=strchr((char *)out->value,'.');if(dot)*dot='\0';}}
             else if(c->consttype==BOOLOID)out->kind=CSPARK_PG_BOOLEAN;
+            else if(c->consttype==TIMESTAMPOID){
+                Timestamp value=DatumGetTimestamp(c->constvalue);struct pg_tm tm;fsec_t fsec;
+                out->kind=CSPARK_PG_TEXT;
+                if(TIMESTAMP_NOT_FINITE(value))out->value=value<0?"-infinity":"infinity";
+                else {
+                    if(timestamp2tm(value,NULL,&tm,&fsec,NULL,NULL)!=0)cspark_pg_unsupported("TIMESTAMP literal outside calendar range");
+                    /* PG tm_year and DuckDB use astronomical years; avoid session DateStyle and BC suffix conventions. */
+                    out->value=psprintf("%04d-%02d-%02d %02d:%02d:%02d.%06d",tm.tm_year,tm.tm_mon,tm.tm_mday,tm.tm_hour,tm.tm_min,tm.tm_sec,(int)fsec);
+                }
+            }
             else if(c->consttype==BYTEAOID){
                 bytea *value=DatumGetByteaPP(c->constvalue);Size size=VARSIZE_ANY_EXHDR(value),i;
                 const unsigned char *bytes=(const unsigned char *)VARDATA_ANY(value);static const char hex[]="0123456789abcdef";
@@ -393,7 +404,7 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         else {Oid t;if(list_length(args)<1 || list_length(args)>10000 || (pair_statistical_name(name)?list_length(args)!=2:(strcmp(name,"count") && list_length(args)!=1)))cspark_pg_unsupported("aggregate requires supported expression arity");t=exprType(linitial(args));
             if((!strcmp(name,"sum") || !strcmp(name,"avg") || !strcmp(name,"stddev_samp") || !strcmp(name,"var_samp") || !strcmp(name,"var_pop") || !strcmp(name,"stddev_pop")) && t!=INT2OID && t!=INT4OID && t!=INT8OID && t!=NUMERICOID && t!=FLOAT4OID && t!=FLOAT8OID)cspark_pg_unsupported("SUM requires integer or DECIMAL input");
             if(boolean_aggregate && t!=BOOLOID)cspark_pg_unsupported("boolean aggregate requires BOOLEAN input");
-            if((!strcmp(name,"min") || !strcmp(name,"max")) && !(boolean_aggregate && t==BOOLOID) && t!=INT2OID && t!=INT4OID && t!=INT8OID && t!=NUMERICOID && t!=FLOAT4OID && t!=FLOAT8OID && t!=DATEOID && t!=TEXTOID)cspark_pg_unsupported("unsupported MIN/MAX type");}
+            if((!strcmp(name,"min") || !strcmp(name,"max")) && !(boolean_aggregate && t==BOOLOID) && t!=INT2OID && t!=INT4OID && t!=INT8OID && t!=NUMERICOID && t!=FLOAT4OID && t!=FLOAT8OID && t!=DATEOID && t!=TIMESTAMPOID && t!=TEXTOID)cspark_pg_unsupported("unsupported MIN/MAX type");}
         if(a->aggdistinct)name=psprintf("%s_distinct",name);
         if(a->aggfilter){name=psprintf("%s_filtered",name);args=lappend(args,a->aggfilter);}
         out->kind=CSPARK_PG_AGGREGATE;out->value=name;children(out,args,owner,context,depth);
@@ -459,6 +470,7 @@ static void verify_mapping(Oid relid,const char *wire) {
         if(RelationGetDescr(relation)->natts!=(int)cspark_pg_field_count(binding))cspark_pg_unsupported("foreign table Schema width differs from fixed source");
         for(i=0;i<cspark_pg_field_count(binding);++i){CsparkPgField field;Form_pg_attribute attr=TupleDescAttr(RelationGetDescr(relation),i);
             if(!cspark_pg_field(binding,i,&field) || attr->attisdropped || attr->atttypid!=cspark_pg_output_type(field.type) ||
+                (field.type==11 && attr->atttypmod!=-1 && attr->atttypmod!=6) ||
                 (field.type==1 && attr->atttypmod!=(int32)(((field.precision<<16)|field.scale)+VARHDRSZ)) ||
                 strcmp(NameStr(attr->attname),field.name) || attr->attnotnull==field.nullable)cspark_pg_unsupported("foreign table mapping is stale or unsupported; refresh Schema before reprepare");
         }

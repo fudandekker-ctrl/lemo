@@ -71,7 +71,14 @@ std::optional<ResultRow> ParquetResultStream::next() {
                 const auto &bytes=duckdb::StringValue::Get(value);static const char hex[]="0123456789abcdef";
                 text="\\x";text.reserve(2+bytes.size()*2);
                 for(unsigned char byte:bytes){text+=hex[byte>>4];text+=hex[byte&15];}
-            }else text=value.ToString();
+            }else {
+                text=value.ToString();
+                // DuckDB places (BC) after the date; PG accepts BC after the complete timestamp.
+                if(impl_->schema[column].type.kind==TypeKind::Timestamp){
+                    auto bc=text.find(" (BC)");
+                    if(bc!=std::string::npos){text.erase(bc,5);text+=" BC";}
+                }
+            }
             row_bytes+=text.size();
             if(row_bytes>512*1024)throw std::runtime_error("result row exceeds transfer limit");
             row.push_back(std::move(text));

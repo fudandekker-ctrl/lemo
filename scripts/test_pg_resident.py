@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -135,6 +135,12 @@ def main():
         db.execute("COPY (SELECT id::INTEGER id,d::DATE AS day FROM (VALUES (0,'2024-01-01'),(1,'infinity'),(2,'-infinity'),(3,NULL),(4,'0001-01-01 (BC)'),(5,'-0001-12-31')) t(id,d)) TO "+literal(date_inf_file)+" (FORMAT PARQUET)")
         money_overflow=root/'money-overflow.parquet'
         db.execute('COPY (SELECT * FROM money WHERE id=1 UNION ALL SELECT * FROM money WHERE id=1) TO '+literal(money_overflow)+' (FORMAT PARQUET)')
+        if args.case=='timestamp':
+            timestamp_file=root/'timestamp_values.parquet'
+            timestamp_values=['1970-01-01 00:00:00.000001','1969-12-31 23:59:59.999999','2000-02-29 12:34:56.123456','2000-02-29 12:34:56.123456',None,'infinity','-infinity','0001-01-01 (BC) 01:02:03.000004','10000-01-01 00:00:00']
+            db.execute('CREATE TABLE timestamp_values(id INTEGER,value TIMESTAMP)')
+            db.executemany('INSERT INTO timestamp_values VALUES (?,?::TIMESTAMP)',list(enumerate(timestamp_values)))
+            db.execute('COPY timestamp_values TO '+literal(timestamp_file)+' (FORMAT PARQUET)')
         if args.case=='uuid':
             uuid_file=root/'uuid_values.parquet'
             db.execute("CREATE TABLE uuid_values AS SELECT id::INTEGER AS id,v::UUID AS value FROM (VALUES (0,'00000000-0000-0000-0000-000000000000'),(1,'7fffffff-ffff-ffff-ffff-ffffffffffff'),(2,'80000000-0000-0000-0000-000000000000'),(3,'ffffffff-ffff-ffff-ffff-ffffffffffff'),(4,NULL),(5,'80000000-0000-0000-0000-000000000000'),(6,'00000000-0000-0000-0000-000000000001')) t(id,v)")
@@ -147,6 +153,7 @@ def main():
             db.execute('COPY blob_values TO '+literal(blob_file)+' (FORMAT PARQUET)')
         master_args=[binary,'coordinator-serve','127.0.0.1:0',root/'master','--table','orders='+str(file),'--table','items='+str(typed),'--table','money='+str(money),'--table','money_overflow='+str(money_overflow),'--frontend-role',getpass.getuser(),'--frontend-role','cspark_reader','--consumer-lease-ms','2500']
         master_args.extend(['--table','floating='+str(floating_file),'--table','small_numbers='+str(small_file),'--table','real_numbers='+str(real_file),'--table','date_values='+str(dates_file),'--table','date_infinite='+str(date_inf_file)])
+        if args.case=='timestamp':master_args.extend(['--table','timestamp_values='+str(timestamp_file)])
         if args.case=='blob':master_args.extend(['--table','blob_values='+str(blob_file)])
         if args.case=='uuid':master_args.extend(['--table','uuid_values='+str(uuid_file)])
         for name in extra_tables:
@@ -170,6 +177,7 @@ def main():
         for name in extra_tables+['money_overflow','floating','small_numbers','real_numbers','date_values','date_infinite']:
             run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation',name,'--source',name])
         if args.case=='uuid':run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','uuid_values','--source','uuid_values'])
+        if args.case=='timestamp':run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','timestamp_values','--source','timestamp_values'])
         if args.case=='blob':run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','blob_values','--source','blob_values'])
         def failed(sql,state):
             rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']==state,(sql,errors,rows)
@@ -209,6 +217,79 @@ def main():
         (root/'q19.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q19)+')')[0][0])
         (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+        if args.case=='timestamp':
+            query("SET DateStyle='ISO, YMD'; SET TimeZone='Pacific/Honolulu'")
+            def canonical(value):
+                if value is None:return None
+                if ' (BC)' in value:return value.replace(' (BC)','')+' BC'
+                return value
+            queries=[
+                'SELECT id,value FROM business.timestamp_values ORDER BY value NULLS FIRST,id',
+                'SELECT id,value FROM business.timestamp_values ORDER BY value DESC NULLS LAST,id',
+                'SELECT value,COUNT(*) FROM business.timestamp_values GROUP BY value ORDER BY value NULLS FIRST',
+                'SELECT a.id,b.id FROM business.timestamp_values a JOIN business.timestamp_values b ON a.value=b.value ORDER BY a.id,b.id',
+                'SELECT MIN(value),MAX(value),COUNT(value),COUNT(DISTINCT value) FROM business.timestamp_values',
+                'SELECT DISTINCT value FROM business.timestamp_values ORDER BY value NULLS LAST',
+                'SELECT value FROM business.timestamp_values UNION SELECT value FROM business.timestamp_values ORDER BY value NULLS FIRST',
+                'SELECT id,value,ROW_NUMBER() OVER (ORDER BY value NULLS FIRST,id) FROM business.timestamp_values ORDER BY id',
+                "SELECT id,COALESCE(value,'1970-01-01'::timestamp),CASE WHEN id<3 THEN value ELSE NULL::timestamp END FROM business.timestamp_values ORDER BY id",
+                "SELECT id FROM business.timestamp_values WHERE value='2000-02-29 12:34:56.123456'::timestamp ORDER BY id",
+            ]
+            evidence=[]
+            for sql in queries:
+                oracle=sql.replace('business.timestamp_values','timestamp_values')
+                columns=db.execute(oracle).description
+                projection=','.join('CAST(c'+str(i)+' AS VARCHAR)' for i in range(len(columns)))
+                rows=db.execute('SELECT '+projection+' FROM ('+oracle+') q('+','.join('c'+str(i) for i in range(len(columns)))+')').fetchall()
+                expected=[[canonical(v) for v in row] for row in rows]
+                actual=query(sql);assert actual==expected,(sql,actual,expected)
+                if sql in queries[:4]:
+                    saved=root/('timestamp-plan-'+str(len(evidence))+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                    physical=run([binary,'explain','--bound-plan',saved,'--partitions','3','--join-strategy','shuffle','--table','timestamp_values='+str(timestamp_file)])
+                    saved.with_suffix('.txt').write_text(physical)
+                    if sql==queries[0]:assert 'Range Shuffle' in physical,physical
+                    if sql==queries[3]:assert len([line for line in physical.splitlines() if line.startswith('exchange ') and ' kind 0 buckets 3 key_field 2' in line])==2,physical
+                evidence.append({'sql':sql,'rows':len(actual)})
+            # Fixed canonical constants must survive other session output styles.
+            query("SET DateStyle='SQL, DMY'")
+            assert query("SELECT '2000-02-29 12:34:56.123456'::timestamp FROM business.timestamp_values WHERE id=0")==[['29/02/2000 12:34:56.123456']]
+            query("SET DateStyle='ISO, YMD'")
+            assert query("SELECT '0001-01-01 01:02:03.000004 BC'::timestamp FROM business.timestamp_values WHERE id=0")==[['0001-01-01 01:02:03.000004 BC']]
+            # PG binary timestamps use signed microseconds since 2000, including infinity sentinels.
+            statement=b'timestamp_echo';sql=b'SELECT $1::timestamp AS value FROM business.timestamp_values WHERE id=0'
+            client.socket.sendall(packet(b'P',statement+b'\0'+sql+b'\0'+struct.pack('!HI',1,1114))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
+            _,errors,desc,_=client.read_until(b'Z');assert not errors and desc is not None,errors
+            at=desc.index(b'\0',2)+1;assert struct.unpack_from('!I',desc,at+6)[0]==1114,desc
+            parameter_values=[(None,None),('2000-01-01 00:00:00',0),('1999-12-31 23:59:59.999999',-1),('2000-01-01 00:00:00.000001',1),('1970-01-01 00:00:00',-946684800000000),('infinity',2**63-1),('-infinity',-2**63)]
+            for text in ('0001-01-01 01:02:03.000004 BC','10000-01-01 00:00:00'):
+                native=text.replace(' BC','').split(' ')
+                canonical_text=native[0]+' (BC) '+native[1] if text.endswith(' BC') else text
+                micros=db.execute('SELECT epoch_us(?::TIMESTAMP)-946684800000000',[canonical_text]).fetchone()[0]
+                parameter_values.append((text,micros))
+            for index,(text,micros) in enumerate(parameter_values):
+                for binary_input in (False,True):
+                    raw=None if text is None else struct.pack('!q',micros) if binary_input else text.encode()
+                    portal=('timestamp_'+str(index)+'_'+str(int(binary_input))).encode()
+                    bind=portal+b'\0'+statement+b'\0'+struct.pack('!HHH',1,int(binary_input),1)+struct.pack('!i',-1 if raw is None else len(raw))+(raw or b'')+struct.pack('!HH',1,1)
+                    client.socket.sendall(packet(b'B',bind)+packet(b'D',b'P'+portal+b'\0')+packet(b'E',portal+b'\0'+struct.pack('!I',0))+packet(b'S'))
+                    observed=[];errors=[];desc=None
+                    while True:
+                        kind=client.receive(1);data=client.receive(struct.unpack('!I',client.receive(4))[0]-4)
+                        if kind==b'E':errors.append(data)
+                        if kind==b'T':desc=data
+                        if kind==b'D':
+                            length=struct.unpack_from('!i',data,2)[0];observed.append(None if length<0 else struct.unpack('!q',data[6:6+length])[0])
+                        if kind==b'Z':break
+                    assert not errors and observed==[micros],(text,observed,errors)
+                    at=desc.index(b'\0',2)+1;assert struct.unpack_from('!I',desc,at+6)[0]==1114 and struct.unpack_from('!H',desc,at+16)[0]==1,desc
+            failed("SELECT ''::timestamp FROM business.timestamp_values",'22007')
+            failed("SELECT '2000-01-01'::timestamptz FROM business.timestamp_values",'0A000')
+            query('ALTER FOREIGN TABLE business.timestamp_values ALTER COLUMN value TYPE timestamp(3)')
+            failed('SELECT value FROM business.timestamp_values','0A000')
+            query('ALTER FOREIGN TABLE business.timestamp_values ALTER COLUMN value TYPE timestamp(6)')
+            assert len(query('SELECT value FROM business.timestamp_values'))==len(timestamp_values)
+            (root/'timestamp-acceptance.json').write_text(json.dumps({'queries':evidence,'parameter_cases':len(parameter_values)*2,'oid':1114,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
+            print('timestamp acceptance passed',flush=True);return
         if args.case=='blob':
             query('SET bytea_output=hex')
             queries=[

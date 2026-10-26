@@ -46,6 +46,13 @@ int main() {
         check((*uuid_reader.next())[0]=="ffffffff-ffff-ffff-ffff-ffffffffffff");
         check(!(*uuid_reader.next())[0] && !uuid_reader.next());
         rejects([&]{ParquetResultStream wrong_uuid(instance,uuid_file.string(),{{1,"value",{TypeKind::Varchar},true}});});
+        const auto timestamp_file=root/"timestamp.parquet";
+        db.query("COPY (SELECT v::TIMESTAMP AS value FROM (VALUES ('1969-12-31 23:59:59.999999'),('0001-01-01 (BC) 00:00:00.000001'),('infinity'),('-infinity'),(NULL)) t(v)) TO "+sql_string(timestamp_file.string())+" (FORMAT PARQUET)");
+        ParquetResultStream timestamp_reader(instance,timestamp_file.string(),{{1,"value",{TypeKind::Timestamp},true}});
+        check((*timestamp_reader.next())[0]=="1969-12-31 23:59:59.999999");
+        check((*timestamp_reader.next())[0]=="0001-01-01 00:00:00.000001 BC");
+        check((*timestamp_reader.next())[0]=="infinity");check((*timestamp_reader.next())[0]=="-infinity");
+        check(!(*timestamp_reader.next())[0] && !timestamp_reader.next());
         const auto blob_file=root/"blob.parquet";
         db.query("COPY (SELECT from_hex(v) AS value FROM (VALUES (''),('00015c80ff'),(NULL)) t(v)) TO "+sql_string(blob_file.string())+" (FORMAT PARQUET)");
         ParquetResultStream blob_reader(instance,blob_file.string(),{{1,"value",{TypeKind::Blob},true}});

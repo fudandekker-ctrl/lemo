@@ -52,3 +52,5 @@ LocalPlan v9 已接 RANK 分区/排序/peer 跳号语义，先 Gather 单任务�
 共享CTE的当前契约与验证见[标准设计](design/README.md#cte-materialized-sql)。MATERIALIZED是PG前端的显式保留控制，不表示Spark采用相同SQL语法；C++ master保留全局规划/调度/AQE职责。共享根保留完整求值域，未引用定义不执行；一般STABLE/volatile/递归/修改仍拒绝，不能通过该语法运行任意UDF。默认CTE继续安全内联；原始99仍有空关系计划和超时缺口，不通过改写原SQL放宽验收。
 
 LocalPlan v35支持PG恒假Result的类型化空关系与无来源图，COUNT全局空初值、普通分组/ROLLUP、集合/外连接/标量及权限界限见[空关系契约](design/README.md#empty-relation-v35)；非空literal/VALUES业务分支仍拒绝。
+
+TIMESTAMP来源映射PG timestamp without time zone（OID1114），固定微秒；保留NULL、BC与正负infinity。支持既有同型比较、分组/Join键、排序和MIN/MAX；不自动接收TIMESTAMP_S/MS/NS或TIMESTAMPTZ。前端映射只接受缺省精度或timestamp(6)，其他精度需后续独立契约，见[TIMESTAMP范围](work-items/timestamp-type.md)。

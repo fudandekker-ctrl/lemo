@@ -29,6 +29,7 @@ std::string schema_json(DuckDBExecutor &executor, const Schema &schema, int32_t 
         case TypeKind::BigInt: type = "long"; break;
         case TypeKind::SmallInt:throw std::invalid_argument("Iceberg has no SMALLINT source type");
         case TypeKind::Blob:throw std::invalid_argument("Iceberg writes of BLOB are not supported yet");
+        case TypeKind::Timestamp:throw std::invalid_argument("Iceberg writes of TIMESTAMP are not supported yet");
         case TypeKind::Uuid:throw std::invalid_argument("Iceberg writes of UUID are not supported yet");
         case TypeKind::Float:throw std::invalid_argument("Iceberg writes of FLOAT are not supported yet");
         case TypeKind::Double: case TypeKind::Date: case TypeKind::Integer:

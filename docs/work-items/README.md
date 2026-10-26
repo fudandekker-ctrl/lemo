@@ -1,5 +1,7 @@
 # 实现与验证索引
 
+[TIMESTAMP类型接入](timestamp-type.md)：无时区微秒、BC/infinity、原生键操作及协议边界；按影响范围验证。
+
 [BLOB/bytea类型接入](blob-type.md)：任意字节、空与NULL、原生键操作、参数/结果及持久计划；本次仅影响范围7/7，不是全仓验收。
 
 [UUID类型纵向接入](uuid-type.md)：公共类型、PG参数/结果、Parquet、分布式键及持久计划；实际验证与限制以记录为准。

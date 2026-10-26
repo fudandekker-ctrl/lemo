@@ -16,6 +16,10 @@ Hash/Range分布补齐截至`3642a57`按用户指令合入main；主检查62/68�
 
 当前SQL范围及后续缺口统一查[能力矩阵](sql-capabilities.md)。共享CTE两步与v35空关系已完成对应范围验收；一般自动公共子计划复用、一般关联Apply、RANGE值偏移/GROUPS/EXCLUDE、通用UDF和未开放类型仍是独立后续项。
 
+## TIMESTAMP 连续类型接入
+
+已接通微秒、无时区Timestamp、LocalPlan v42、Parquet/native和PG timestamp/OID1114；固定精度保持原生，日期格式和BC传输显式适配。范围、限制与本轮聚焦验证见[TIMESTAMP记录](../work-items/timestamp-type.md)。
+
 ## BLOB 连续类型接入
 
 已接通公共Blob、LocalPlan v41、Parquet/native和PG bytea/OID17。按影响范围验证7/7（119.44秒），含真实BLOB专项、既有UUID专项及类型/结果/持久计划core；未跑全仓、metadata或TPC-DS99。参数原始字节上限4096，返回受既有行/批次字节限制；支持范围与证据见[BLOB记录](../work-items/blob-type.md)。连续类型切片优先受影响集合，集中集成或影响无法限定时再安排完整回归。
@@ -34,7 +38,7 @@ Hash/Range分布补齐截至`3642a57`按用户指令合入main；主检查62/68�
 
 | 目标 | 当前已接入代码 | 仍需保留的边界 |
 |---|---|---|
-| SQL/转换 | BoundPlan v4/v5、LocalPlan最高v41；已有Join/集合/分组集及有界子查询；确定性多引用CTE安全内联，显式MATERIALIZED不可变SELECT查询内共享；v35有类型Empty；同spec混合排名/聚合、移动ROWS及多参数COUNT、成对统计和回归均值；按键窗口/外连接/集合/分组集与末端Range排序；原始TPC-DS分批累计99/99正确 | 默认时限与最新制品整批无退化未证明；一般自动子计划复用、非空literal/VALUES、一般Apply、RANGE值偏移/GROUPS/EXCLUDE、窗口DISTINCT/FILTER、通用UDF等未开放；具体契约和验证见[能力矩阵](sql-capabilities.md) |
+| SQL/转换 | BoundPlan v4/v5、LocalPlan最高v42；已有Join/集合/分组集及有界子查询；确定性多引用CTE安全内联，显式MATERIALIZED不可变SELECT查询内共享；v35有类型Empty；同spec混合排名/聚合、移动ROWS及多参数COUNT、成对统计和回归均值；按键窗口/外连接/集合/分组集与末端Range排序；原始TPC-DS分批累计99/99正确 | 默认时限与最新制品整批无退化未证明；一般自动子计划复用、非空literal/VALUES、一般Apply、RANGE值偏移/GROUPS/EXCLUDE、窗口DISTINCT/FILTER、通用UDF等未开放；具体契约和验证见[能力矩阵](sql-capabilities.md) |
 | 调度与生命周期 | 全局 FIFO、异步任务传输/结果准备、取消/发布围栏、未知预留保留、旧 Attempt 隔离；入口见 task_scheduler/task_set_manager、DAG 与 Coordinator | 继续核对组合改写与恢复后的状态交接；无公平池、推测执行或 Master HA |
 | 扫描 | 固定大小/打开开销分组、行组范围、正常 PG/BoundPlan 配置传递；入口见 planning/graph_builder.hpp、worker/local_plan.cpp | 本地文件 RPC 首次仍传完整文件，同 Worker 范围任务可查询内复用；范围是合法行组读取，不是网络范围传输；未知统计及不可拆行组回退 |
 | Shuffle | 完整输入暂存准入、任务四路预取、Worker 全局四路/来源端点两路限额、取消、FetchFailed、删除失败保留额度、发送/元数据读取寿命 | 单输入逐行片段已接就绪文件消费；聚合/Join/缓存/范围输入仍等待预取；保持整块读取，暂存额度仍整任务预留 |
