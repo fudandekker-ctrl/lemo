@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -731,6 +731,60 @@ def main():
                 rows,errors,_,_=client.query('SELECT '+function+'('+fallible+') FROM business.items');assert errors and not rows,(rows,errors)
             (root/'statistical-aggregates-acceptance.json').write_text(json.dumps({'queries':statistics_queries,'describe_oids':types,'workers':[worker_endpoint,peer_endpoint],'partitions':3,'floating_comparison':{'rel_tol':1e-9,'abs_tol':1e-12},'nonfinite_policy':'native DuckDB error for multirow nonfinite input; not full Spark parity'},indent=2)+'\n')
             print('PASS statistical complete-group and window aggregates, aliases/DISTINCT/FILTER, NULL/single/empty and native error boundaries',flush=True)
+            return
+        if args.case=='cte-inline':
+            queries=[
+                'WITH s AS (SELECT id,amount FROM business.items WHERE id<5) SELECT a.id,b.amount FROM s a JOIN s b ON a.id=b.id ORDER BY a.id',
+                'WITH s(x,y) AS (SELECT id,amount FROM business.items WHERE id<4 UNION ALL SELECT id,amount FROM business.items WHERE id<4) SELECT a.x,b.y FROM s a JOIN s b ON a.x=b.x ORDER BY a.x,b.y',
+                'WITH s AS (SELECT id FROM business.items WHERE id<3),t AS (SELECT id FROM s UNION ALL SELECT id FROM s) SELECT id,COUNT(*) FROM (SELECT id FROM t UNION ALL SELECT id FROM t) u GROUP BY id ORDER BY id',
+                'WITH s AS (SELECT id FROM business.items WHERE id<3) SELECT a.id,b.id FROM s a JOIN (WITH s AS (SELECT id FROM business.items WHERE id>20) SELECT x.id FROM s x JOIN s y ON x.id=y.id) b ON a.id%2=b.id%2 ORDER BY a.id,b.id',
+                'WITH s AS (SELECT id,active FROM business.items WHERE id<6) SELECT a.id,b.id FROM s a JOIN s b ON a.active IS NOT DISTINCT FROM b.active ORDER BY a.id,b.id',
+                'WITH s AS (SELECT COUNT(*) AS n,SUM(amount) AS total FROM business.items WHERE id<0) SELECT a.n,b.n,a.total,b.total FROM s a CROSS JOIN s b',
+                'WITH s AS (SELECT active,SUM(amount) AS total,GROUPING(active) AS g FROM business.items GROUP BY ROLLUP(active)) SELECT a.g,b.g,a.total,b.total FROM s a JOIN s b ON a.g=b.g AND a.active IS NOT DISTINCT FROM b.active ORDER BY a.g,a.active NULLS FIRST',
+                'WITH s AS (SELECT id,ROW_NUMBER() OVER(ORDER BY id) AS n,SUM(amount) OVER(ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS total FROM business.items) SELECT a.id,a.n,b.total FROM s a JOIN s b ON a.id=b.id WHERE a.id<4 ORDER BY a.id',
+                'WITH s AS (SELECT id,amount FROM business.items ORDER BY id DESC LIMIT 5 OFFSET 1) SELECT a.id,b.id FROM s a CROSS JOIN s b WHERE a.id<20 AND b.id>19 ORDER BY a.id,b.id',
+                'WITH s AS (SELECT id,CASE WHEN id<0 THEN MOD(1,id-id) ELSE id END AS safe FROM business.items) SELECT a.safe,b.safe FROM s a JOIN s b ON a.id=b.id WHERE a.id<3 ORDER BY a.id',
+                'WITH s AS (SELECT id,amount FROM business.items WHERE id<0) SELECT a.id,b.amount FROM s a JOIN s b ON a.id=b.id',
+                'WITH s AS (SELECT id,amount FROM business.items WHERE id<5) SELECT id,amount FROM s WHERE amount>(SELECT AVG(amount) FROM s) ORDER BY id',
+            ]
+            queries.extend([
+                "WITH s AS (SELECT id,'s'::TEXT AS tag FROM business.items WHERE id<4 UNION ALL SELECT id,'w'::TEXT FROM business.items WHERE id<4) SELECT a.id,b.id FROM s a JOIN s b ON a.id=b.id WHERE a.tag='s' AND b.tag='w' ORDER BY a.id,b.id",
+                "WITH s AS (SELECT id,'s'::TEXT AS tag FROM business.items WHERE id<4 UNION ALL SELECT id,'w'::TEXT FROM business.items WHERE id<4) SELECT a.id,b.id FROM s a JOIN s b ON a.id=b.id WHERE a.tag IS NOT DISTINCT FROM 's' AND NULLIF(b.tag,'s')='w' ORDER BY a.id,b.id",
+            ])
+            evidence=[]
+            for sql in queries:
+                expected=db.execute(sql.replace('business.items',"read_parquet("+literal(typed)+")")).fetchall();rows=query(sql);assert len(rows)==len(expected),(sql,rows,expected)
+                for observed,wanted in zip(rows,expected):
+                    assert len(observed)==len(wanted),(sql,observed,wanted)
+                    for value,reference in zip(observed,wanted):
+                        if reference is None:assert value is None,(sql,value,reference)
+                        elif isinstance(reference,bool):assert value==('t' if reference else 'f'),(sql,value,reference)
+                        else:assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
+                path=root/('cte-inline-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0]);assert path.read_text().startswith('CSPARK_BOUND_PLAN 4'),path
+                run([binary,'explain','--bound-plan',path,'--table','items='+str(typed),'--partitions','3']);evidence.append({'sql':sql,'rows':len(rows),'saved_plan_explain':True})
+            query('PREPARE cte_inline_parameter(integer) AS WITH s AS (SELECT id FROM business.items WHERE id<$1) SELECT a.id,b.id FROM s a JOIN s b ON a.id=b.id ORDER BY a.id')
+            assert query('EXECUTE cte_inline_parameter(NULL)')==[];assert query('EXECUTE cte_inline_parameter(3)')==[['0','0'],['1','1'],['2','2']];query('DEALLOCATE cte_inline_parameter')
+            query('CREATE SEQUENCE public.cte_inline_calls')
+            query("CREATE FUNCTION public.cte_stable(integer) RETURNS integer LANGUAGE SQL STABLE AS 'SELECT $1+1'")
+            rejected=[]
+            for sql in [
+                'WITH s AS MATERIALIZED (SELECT id FROM business.items) SELECT a.id,b.id FROM s a JOIN s b ON a.id=b.id',
+                'WITH s AS (SELECT id,random() AS x FROM business.items) SELECT a.x,b.x FROM s a JOIN s b ON a.id=b.id',
+                "WITH s AS (SELECT id,nextval('public.cte_inline_calls') AS n FROM business.items) SELECT a.n,b.n FROM s a JOIN s b ON a.id=b.id",
+                'WITH s AS (SELECT id,public.cte_stable(id) AS n FROM business.items) SELECT a.n,b.n FROM s a JOIN s b ON a.id=b.id',
+                'WITH RECURSIVE s AS (SELECT id FROM business.items UNION ALL SELECT id FROM s) SELECT * FROM s',
+            ]:
+                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors);rejected.append({'sql':sql,'message':errors[0]['M']})
+            assert query("SELECT last_value FROM pg_catalog.pg_sequences WHERE schemaname='public' AND sequencename='cte_inline_calls'")==[[None]]
+            rows,errors,_,_=client.query('WITH s AS (SELECT id,MOD(1,id-id) AS bad FROM business.items) SELECT a.bad,b.bad FROM s a JOIN s b ON a.id=b.id');assert not rows and errors and 'division by zero' in errors[0]['M'],(rows,errors)
+            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
+            sql='WITH s AS (SELECT id,ABS(amount) AS x FROM business.items) SELECT a.x,b.x FROM s a JOIN s b ON a.id=b.id ORDER BY a.id'
+            query('SET ROLE cspark_reader');baseline=query(sql);query('PREPARE cte_inline_acl AS '+sql);query('RESET ROLE');query('REVOKE EXECUTE ON FUNCTION pg_catalog.abs(bigint) FROM PUBLIC');query('SET ROLE cspark_reader')
+            for request in [sql,'EXECUTE cte_inline_acl']:
+                rows,errors,_,_=client.query(request);assert not rows and errors and errors[0]['C']=='42501',(request,rows,errors)
+            query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.abs(bigint) TO PUBLIC');query('SET ROLE cspark_reader');assert query('EXECUTE cte_inline_acl')==baseline;query('DEALLOCATE cte_inline_acl');query('RESET ROLE')
+            (root/'cte-inline-acceptance.json').write_text(json.dumps({'queries':evidence,'rejected':rejected,'prepared_null':True,'volatile_sequence_untouched':True,'function_acl_cached':True,'error_zero_delivery':True,'comparison':'exact typed numeric values; no tolerance','workers':[worker_endpoint,peer_endpoint],'partitions':3,'implementation':'deterministic reference expansion; not shared materialization'},indent=2)+'\n')
+            print('PASS deterministic multi-reference CTE inline, scope/NULL/duplicates/parameters/ACL/error guards',flush=True)
             return
         if args.case=='correlation':
             source='(SELECT id,active,CASE WHEN id%3=0 THEN NULL ELSE CAST(id%5 AS DOUBLE PRECISION) END AS x,CASE WHEN id%7=0 THEN NULL ELSE CAST(amount%73 AS DOUBLE PRECISION) END AS y FROM business.items) s'
@@ -2044,9 +2098,9 @@ def main():
         assert expected_q71==[['51','union_brand','8','15','42.25']],expected_q71
         assert query(q71)==expected_q71
         (root/'q71-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q71.sql'],'rows':expected_q71,'source_types':'original pinned schemas','workers':2,'partitions':3,'union_queries':union_queries},indent=2)+'\n')
+        assert query('WITH s AS (SELECT user_id FROM orders WHERE user_id<3) SELECT a.user_id FROM s a JOIN s b ON a.user_id=b.user_id ORDER BY a.user_id')==[['0'],['1'],['2']]
         for sql in [
             'WITH s AS MATERIALIZED (SELECT user_id FROM orders) SELECT * FROM s',
-            'WITH s AS (SELECT user_id FROM orders) SELECT a.user_id FROM s a JOIN s b ON a.user_id=b.user_id',
             'WITH RECURSIVE s AS (SELECT user_id FROM orders UNION ALL SELECT user_id FROM s) SELECT * FROM s',
             'SELECT * FROM orders a JOIN LATERAL (SELECT user_id FROM orders b WHERE b.user_id=a.user_id LIMIT 1) s ON true',
             'SELECT * FROM (SELECT user_id FROM orders WHERE false AND random()>0) s',

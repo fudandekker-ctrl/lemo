@@ -871,3 +871,17 @@ typed_execution将原0/1键Count网络矩阵扩成0—3键，共16组（data/emp
 99/99目标未完成。当前20条拒绝为Q1/Q2/Q4/Q11/Q14/Q23/Q24/Q27/Q30/Q31/Q36/Q39/Q47/Q57/Q59/Q64/Q74/Q75/Q81/Q95，均实际停在`CTE requires nonvolatile SELECT and safe inlining (single reference or NOT MATERIALIZED)`。原始重复CTE静态引用盘点随相同SQL摘要复用，当前首门禁逐条刷新，见[阻塞清单](../../runs/sql-capabilities-validation-3117538/deferred-cte-cases.json)。`inline_safe_ctes`函数与dc410a4逐字一致。首门禁遮蔽的后续算子/表达式仍未验证，不能声称只要放开就全部正确。
 
 共享计算及物化CTE是用户明确暂缓项，本批没有用复制原SQL/更改NOT MATERIALIZED/改来源类型或转JVM绕过。已确认独立增量和最终原始验收已收尾，继续推进这20条需要先讨论该边界；不能将本阶段收尾标成全部目标完成。通用UDF运行、新类型、一般分布优化、Linux新路径/混合版本/物理多机等保留为明确未完成或未验证能力。
+
+
+<a id="cte-inline-authorized"></a>
+## CTE两步实施第一步：确定性多引用内联（2026-10-26）
+
+授权变化：用户已明确“解除暂缓，按两步方案实现”。此前3117538收尾及20条首门禁结果为历史证据，不能继续将共享能力视为未授权；也不能把本步内联写成第二步共享物化已完成。
+
+实现：固定Spark InlineCTE.shouldInline允许确定性非递归多引用。PG converter沿原copyObject/ctelevelsup与IncrementVarSublevelsUp作用域调整，为默认多引用增加contain_mutable_functions门禁，绑定体必须不可变；单引用/显式NOT MATERIALIZED保持原非volatile门禁。仍拒绝递归、修改/锁行、volatile、一般STABLE多引用及显式MATERIALIZED。所有展开表达式仍走既有类型/权限/owned白名单。无新计划/任务wire、无调度或AQE/恢复改动，不保证生产者只执行一次；内联造成的重复执行成本由第二步共享路径继续解决。
+
+开发专项：单机双Worker、3分区14条真实SQL通过，含默认多次引用、CTE链、内层同名遮蔽、列别名、UNION重复、自连接/NULL安全键、空全局聚合与空关系、ROLLUP/GROUPING、累计窗口、分支Sort/Limit/Offset、CASE错误保护、标量子查询、多引用文本常量分支及NULLIF/NOT DISTINCT。每条严格typed值比较并保存BoundPlan v4后explain；准备参数NULL/恢复、原函数fresh/cached撤权42501及恢复、未过滤除零零交付通过。5项递归/volatile/一般STABLE/MATERIALIZED拒绝通过，pg_sequences确认nextval未消耗。产物runs/pg-resident-9jcbc6tm/cte-inline-acceptance.json；未把原始比较器改成专项比较器。
+
+相关原始20条仅开发子集，默认20秒、原SQL/类型/比较器不变。首轮runs/cte-inline-original20-d766f4e/report.json：13条ordered_equal，Q14/Q23/Q31/Q64执行超时，Q4/Q11/Q74首次暴露文本比较collation错误。定位为normalize_numeric重建运算符调用make_op后未重新分配collation；PG在CTE展开后折叠常量比较时触发。补标准assign_expr_collations调用及两个文本分支反例，专项全部通过。只复验3条原始受影响case，runs/cte-inline-collation-d766f4e/report.json：collation错误消失，三条继续暴露source-less Result/owned empty relation缺口，尚未正确通过。没有绕过该门禁或伪造来源表来构造空关系；第二步保留共享/物化边界后继续核对原计划形状，必要时补自有空关系。
+
+因此本步仅证明20条已越过旧CTE首门禁；目前开发集合仍为13条正确、4条超时、3条空关系门禁，不计作新增完整99验收。第二步共享根/字段映射/生命周期、AQE和恢复仍未实现；不能宣称99/99。完整原始99与重型全仓回归未运行，留在两步最终制品收尾。模块边界213文件、Python编译及差异检查通过；受影响前端8项最终验收全部通过（280.01秒）：pg_resident_catalog、pg_internal、pg_resident、pg_bound_plan、pg_relational、pg_gateway、pg_adapter、frontend。没有运行全仓CTest；C++协议和Worker代码未变，沿用既有范围证据。

@@ -169,3 +169,8 @@ LocalPlan v34已接CORR双参数相关系数，沿完整组及既有窗口执行
 
 
 最新SQL整批收尾（运行时3117538）：原始99条仅完整运行一次，默认20秒78/99正确；Q88单独180秒上限下60.77秒严格一致，累计79。相对fdc9b32起点新增26、回退0；相对前序完整验收新增0、回退0，mismatch0、非超时执行错误0。20条重复CTE首门禁仍受共享/物化CTE暂缓边界限制，99/99目标未完成。各类型/函数/group/window/sort/join/distinct/count独立增量及UDF设计的实现/专项/后续缺口见[整批审计](../work-items/architecture-evolution.md#sql-capabilities-final)，未将通用UDF或新类型清单标成完成。本次复用已验收受影响范围，不跑重型全仓回归；455项输入摘要复核未变，仅文档收尾。
+
+
+最新授权：用户已解除共享计算/物化CTE暂缓，按[两步方案](../design/README.md#cte-two-step-authorized)开始实现。第一步默认确定性多引用CTE安全内联开发中；第二步真实查询内共享物化仍待接入，不能把内联计作共享执行。前述3117538原始99结果仅为历史制品；新原始20条开发子集和最终验收另记。
+
+第一步确定性多引用CTE已实现并通过14条真实组合专项，原始20开发子集越过旧CTE首门禁：13正确、4超时、3进一步暴露source-less Result/空关系门禁。展开后文本比较collation重建缺口已按PG标准分配修复，原始3条错误从collation推进到空关系门禁。完整验收见[第一步记录](../work-items/architecture-evolution.md#cte-inline-authorized)；不是共享物化完成或新完整99结果。第二步继续，无需逐项确认。

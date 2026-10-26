@@ -1458,3 +1458,15 @@ v34复用v31 arguments段，无新字段，Correlation=12；必须恰好两个DO
 ### SQL能力当前实现与最终验证边界
 
 LocalPlan当前最高v34，BoundPlan仍v4，Portal核心ABI2；类型、函数、聚合、窗口及分布优化的实现与固定源码对应见[能力矩阵](../development/sql-capabilities.md)。2026-10-26运行时3117538整批验收为默认78/99、Q88延长累计79，无结果错误或前序回退；共享/物化CTE首门禁20条仍暂缓，99/99目标未完成。设计中的通用UDF注册/安全inline、其他类型、统计多字段merge及一般分布优化不因本批收尾变成已实现。实际制品、范围证据复用、完整原始报告及剩余边界见[唯一整批记录](../work-items/architecture-evolution.md#sql-capabilities-final)。
+
+
+<a id="cte-two-step-authorized"></a>
+### CTE安全内联与查询内共享物化（2026-10-26已授权）
+
+用户已解除前文共享计算/物化CTE暂缓限制，授权两步实施；历史拒绝记录与原始78/99验收保留，不被追改为新能力证据。固定Spark4.0.1 InlineCTE.shouldInline允许确定性非递归CTE多次引用内联，ReplaceCTERefWithRepartition及ReuseExchangeAndSubquery为未内联CTE和物理复用提供独立机制。此前20条仅证明cspark当前保守策略首门禁，不等于都必须物化。
+
+第一步：默认多引用CTE在PG绑定后要求不可变表达式（contain_mutable_functions为假），在既有作用域调整与复制中展开；单次引用及显式NOT MATERIALIZED沿原非volatile规则。仍拒绝递归、修改/锁行、volatile及显式MATERIALIZED，后者留给第二步真实共享实现。不可变门禁比Spark所有可证明查询内确定表达式更保守，例如一般STABLE不自动视作纯函数。展开后仍逐表达式走已有owned白名单、字段身份、类型推导和原始函数ACL；不运行任意UDF。无需新wire或调度机制，不承诺多引用只计算一次。
+
+第二步目标：仅单查询确定性SELECT，保留一个共享根与各引用独立输出映射；沿BoundPlan版本化共享根元数据、master Dataset/RDD及StagePlanner强制物化边界形成一个生产者。共享根必须是完整关系结果而非聚合中间状态；消费者不同Hash/Broadcast/Gather要求在共享根之后组织，不能再次融合/复制生产者。Worker继续执行普通LocalPlan和现有中间结果，不新增CTE执行内核、全局缓存或临时业务表。
+
+调度继续复用DAGScheduler/TaskScheduler；有效输出唯一权威为OutputTracker。第一版按查询生命周期保留共享输出并验证租约，AQE对跨共享分支重映射无证明时回退，不能单方面改变共享生产者布局。恢复沿保存执行DAG、TaskIdentity/Attempt、文件摘要与Worker incarnation核对；generation只是当前tracker失效围栏，不单独授权跨恢复复用。多消费者不同输入布局、同Task多引用、自连接、NULL/重复/空结果、丢块/Worker丢失/Coordinator恢复和旧Attempt晚到都须真实验证，不能以现有菱形图测试代替CTE贯通证明。第二步尚未实现，本次不由方案文字开放MATERIALIZED。

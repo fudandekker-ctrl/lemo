@@ -3,6 +3,7 @@
 #include <parser/parse_coerce.h>
 #include <parser/parse_oper.h>
 #include <parser/parse_func.h>
+#include <parser/parse_collate.h>
 #include <catalog/pg_collation_d.h>
 #include <utils/array.h>
 #include <utils/acl.h>
@@ -453,8 +454,8 @@ static void query_bindings(Query *query,PlanContext *context) {
 }
 
 typedef struct InlineCte {CommonTableExpr *cte;int levels;} InlineCte;
-/* Mirrors PG 17.4 inline_cte's scope adjustment, with a deliberately narrower
- * admission rule. Materialization and repeated evaluation are not emulated. */
+/* Mirrors PG 17.4 inline_cte's scope adjustment. Deterministic multi-reference
+ * SELECTs follow Spark InlineCTE; explicit materialization is a separate path. */
 static bool inline_cte_reference(Node *node,InlineCte *context) {
     if(!node)return false;
     if(IsA(node,Query)){
@@ -477,9 +478,10 @@ static void inline_safe_ctes(Query *query) {
     if(query->hasRecursive || query->hasModifyingCTE)cspark_pg_unsupported("recursive/modifying CTE unsupported");
     foreach(cell,query->cteList){CommonTableExpr *cte=lfirst(cell);Query *body;InlineCte context;
         if(!IsA(cte->ctequery,Query))cspark_pg_unsupported("invalid CTE query");body=(Query *)cte->ctequery;
-        if(cte->cterecursive || (cte->cterefcount>1 && cte->ctematerialized!=CTEMaterializeNever) || cte->ctematerialized==CTEMaterializeAlways ||
+        if(cte->cterecursive || cte->ctematerialized==CTEMaterializeAlways ||
+           (cte->cterefcount>1 && cte->ctematerialized!=CTEMaterializeNever && contain_mutable_functions((Node *)body)) ||
            body->commandType!=CMD_SELECT || body->rowMarks || contain_volatile_functions((Node *)body))
-            cspark_pg_unsupported("CTE requires nonvolatile SELECT and safe inlining (single reference or NOT MATERIALIZED)");
+            cspark_pg_unsupported("CTE requires nonvolatile SELECT and safe inlining (immutable multi-reference or NOT MATERIALIZED); materialization is separate");
         context.cte=cte;context.levels=-1;inline_cte_reference((Node *)query,&context);
     }
     query->cteList=NIL;
@@ -592,6 +594,9 @@ static Node *normalize_numeric(Node *node,void *opaque) {
             Node *mapped=(Node *)make_op(pstate,list_make1(makeString(name)),list_length(args)==2?linitial(args):NULL,list_length(args)==2?lsecond(args):linitial(args),NULL,op->location);
             if(IsA(result,DistinctExpr))NodeSetTag(mapped,T_DistinctExpr);
             if(IsA(result,NullIfExpr)){NodeSetTag(mapped,T_NullIfExpr);((OpExpr *)mapped)->opresulttype=exprType(linitial(args));((OpExpr *)mapped)->opcollid=exprCollation(linitial(args));((OpExpr *)mapped)->inputcollid=op->inputcollid;}
+            /* make_op leaves collation assignment to the parser caller. The
+             * planner may fold text comparisons after CTE expansion. */
+            assign_expr_collations(pstate,mapped);
             return mapped;
         }
     }else if(IsA(result,Aggref)){
