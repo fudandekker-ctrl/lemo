@@ -1523,3 +1523,16 @@ Worker直接构造固定DuckDB1.4.3的LogicalEmptyResult(return_types,column_bin
 固定Spark4.0.1 [linearRegression.scala::RegrCount](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/aggregate/linearRegression.scala)以RuntimeReplaceableAggregate直接替换为Count(left,right)。PG17.4 `pg_proc.dat`绑定regr_count(float8,float8)→int8，`pg_aggregate.dat`以int8inc_float8_float8/int8pl及初值0实现；cspark保留PG既有DOUBLE参数与原函数OID权限，仅在owned描述中转换成两参数Count，要求精确两个参数，结果BIGINT NOT NULL。不同于Spark NumericType泛型输入，PG既有DOUBLE绑定可能先舍入大整数；不改变前端来源类型或偷偷绕过绑定CAST。
 
 普通/去重/FILTER复用v31参数向量、逐行成对NULL排除和现有完整域；普通计数可沿既有partial/merge，DISTINCT保持完整组。FILTER在PG投影移动前保护两个参数；全部被过滤时仍保留组并返回0，不提前求值被屏蔽的可失败参数。窗口复用v32完整/累计/移动帧与同spec排名，空帧0，窗口DISTINCT/FILTER仍拒绝。等值关联全局聚合沿既有转换，未匹配行的默认值补为0；普通空输入与零来源Empty也为0。原始regr_count EXECUTE权限仍在Portal启动重检，不要求用户取得实现COUNT的权限。BoundPlan/LocalPlan最高版本不因别名增加，Task/调度/AQE/恢复无新字段或路径；其他回归族仍待补。实际验证见[交付记录](../work-items/architecture-evolution.md#regr-count)。
+
+
+<a id="regression-means-v37"></a>
+### 成对回归均值 REGR_AVGX/REGR_AVGY（LocalPlan v37）
+
+固定Spark4.0.1 [linearRegression.scala::RegrAvgX/RegrAvgY](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/aggregate/linearRegression.scala)将成对非NULL条件下的右/左值交给Average。PG17.4原生签名均DOUBLE,DOUBLE→DOUBLE；本批保留PG绑定/原函数ACL，普通、FILTER及窗口的有效行必须两列均非NULL，空输入/空组/空帧结果NULL。
+
+LocalPlan v37在聚合枚举末尾追加RegressionAvgX/RegressionAvgY（13/14），复用既有双参数arguments向量、完整组Hash/Gather与Window原生路径，不引入新关系图或调度器。输出nullable DOUBLE、两个DOUBLE参数；v36拒绝新kind，master片段生成和adapter均提升最低版本。Worker绑定DuckDB1.4.3 [regr_avg.cpp](https://github.com/duckdb/duckdb/blob/v1.4.3/extension/core_functions/aggregate/regression/regr_avg.cpp)的二元原生聚合：成对排NULL，分别sum(x)/n及sum(y)/n。保持完整域，不把已经算出的均值当可加状态，未开放统计状态partial/merge。
+
+DISTINCT按PG已解析的整对值去重，不能把REGR_AVGX(DISTINCT y,x)盲目写成AVG(DISTINCT x)：不同y、相同x仍为不同输入对。这里保留PG双参数去重域及既有DuckDB原生契约，不宣称与Spark ReplaceExpressions之后的单表达式DISTINCT域完全相同。FILTER在PG规划投影前分别CASE保护两边，不提前求值被过滤的可失败输入；窗口DISTINCT/FILTER继续拒绝。原始函数权限、查询内来源、共享CTE、取消/恢复沿原机制；PG core ABI2和ExecutionPlan/Task外壳不变。实际实现/证据见[交付记录](../work-items/architecture-evolution.md#regression-means-v37)。
+
+
+2026-10-26本轮收尾边界：用户最后明确原始99条都已有正确证据则立即结束，额外测试/完整回归可以不再运行，性能以后另开专项。当前按7份报告逐条摘要核对为原始99/99分批累计正确，跨5个binary版本；不声称最终制品一次完整99或默认20秒全部通过。已在运行的v37影响范围12/12通过。实现边界按本标准及能力矩阵保留，未开放条目不是本轮无限增加功能的授权；后续须按新专项处理。唯一累计索引见[当前状态](../development/README.md)。

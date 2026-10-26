@@ -233,3 +233,8 @@ PG17.4 text/INTEGER、固定Spark4.0.1 UTF8String.repeat及DuckDB1.4.3文本repe
 PG17.4固定签名为DOUBLE,DOUBLE→BIGINT（初值0）；Spark4.0.1 RegrCount接受NumericType并替换为两参数Count。cspark保留PG对参数的DOUBLE绑定，包含已有数值CAST，因此不能宣称大整数/DECIMAL DISTINCT域与Spark泛型输入完全一致；不修改来源Schema。计数忽略任一参数为NULL的行，空组/空帧/关联无匹配返回0。
 
 真实专项初跑 `runs/pg-resident-3ulgii29` 复现DuckDB1.4.3关联标量REGR_COUNT在未匹配项返回NULL，而cspark为0；PG的agginitval=0及Spark Count替换支持cspark结果。仅该专题oracle替换成独立COUNT(CASE WHEN b.id IS NOT NULL AND b.amount IS NOT NULL THEN 1 END)，最终 `runs/pg-resident-supaxoo0/regr-count-acceptance.json` 再验证通过。原始TPC-DS SQL、来源类型与精确比较器未改，不将首次参考引擎差异记作cspark结果错误或删去初跑证据。
+
+
+## REGR_AVGX/REGR_AVGY的成对域（v37）
+
+普通有效域为两列均非NULL，AVGX平均第二参数、AVGY平均第一参数，空域NULL；PG绑定的DOUBLE保留。Spark4.0.1 RuntimeReplaceable将它们改为单个guarded Average，ReplaceExpressions会替换聚合函数；cspark的DISTINCT沿PG原始双参数对去重，不能以此声称逐项Spark DISTINCT语义一致。例如有效对(y,x)=(1,1),(2,1),(3,3)时，PG对域AVGX为5/3，单值AVG(DISTINCT x)为2。新Worker跨chunk专项明确验证对域，而不是用单列去重替代；普通/窗口用独立CASE AVG核对。统计计算沿现有DuckDB DOUBLE，非任意精度数值，未验证近极限浮点误差一致性。原始TPC-DS比较标准未修改。

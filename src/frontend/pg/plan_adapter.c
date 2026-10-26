@@ -44,7 +44,7 @@ static void check_function_permissions(List *functions) {
     }
 }
 static bool pair_statistical_name(const char *name) {
-    return name && (!strcmp(name,"covar_samp") || !strcmp(name,"covar_pop") || !strcmp(name,"corr"));
+    return name && (!strcmp(name,"covar_samp") || !strcmp(name,"covar_pop") || !strcmp(name,"corr") || !strcmp(name,"regr_avgx") || !strcmp(name,"regr_avgy"));
 }
 static uint32_t owned_type(Oid type) {
     switch(type){case INT8OID:return 0;case NUMERICOID:return 1;case BOOLOID:return 2;case TEXTOID:return 3;case DATEOID:return 4;case INT2OID:return 7;case INT4OID:return 5;case FLOAT4OID:return 8;case FLOAT8OID:return 6;default:cspark_pg_unsupported("unsupported PG type");}return 0;

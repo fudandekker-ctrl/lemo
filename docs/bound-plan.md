@@ -169,3 +169,8 @@ BoundPlan v4/v5图仅在内嵌v35时可relations=0/inputs=0；片段校验仍要
 ## LocalPlan v36 文本REPEAT
 
 新增注册Scalar `repeat`，最低v36；两个参数为VARCHAR和有检查转换的INTEGER，结果VARCHAR、NULL严格传播。沿既有Scalar参数/结果字段编码，无新增节点或外壳字段；adapter和master生成片段均根据注册契约提升版本，旧v35拒绝。Worker原生绑定及分配前字节上限见[标准设计](design/README.md#text-repeat-v36)。
+
+
+## LocalPlan v37 成对回归均值
+
+聚合enum追加RegressionAvgX=13、RegressionAvgY=14，复用双参数arguments；只接受恰好两个DOUBLE和nullable DOUBLE结果，最低v37。旧版本拒绝新kind，保存图和任务片段均保留原参数对域；master提升片段版本。普通/去重/FILTER用完整组，窗口沿已有完整/累计/移动帧；详细边界见[标准设计](design/README.md#regression-means-v37)。

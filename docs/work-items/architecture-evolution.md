@@ -961,3 +961,24 @@ typed_execution将原0/1键Count网络矩阵扩成0—3键，共16组（data/emp
 
 
 最终影响范围11/11通过（139.85秒），`runs/regr-count-final-scope.log`。专项保存的两个DISTINCT计划追加只读断言确认无partial/merge；原始99条SQL摘要与24个来源Schema复核不变。模块边界213文件、Python语法、新增本地文档链接与差异检查通过；制品/源码/报告摘要见 `runs/regr-count-validation/summary.json`。从最终20条resident到11项验收运行时代码未变，无额外重型全仓或完整99结论。本地完整功能提交，不推送，后续SQL能力目标保持。
+
+
+<a id="regression-means-v37"></a>
+## 成对回归均值 LocalPlan v37（2026-10-26）
+
+基线8ac9833。固定Spark RegrAvgX/Y普通替换为两列均非NULL的Average，PG17.4 DOUBLE签名和双参数DISTINCT域保留；DuckDB1.4.3 regr_avg.cpp直接提供成对原生求均值。v37追加RegressionAvgX/Y枚举13/14，沿既有arguments、schema、编解码、master版本推导、完整组/窗口及Worker绑定。不做统计均值标量merge；FILTER通过原Query规范化保护两个参数，原函数权限/准备参数/Describe沿ABI2。
+
+开发local_plan/worker_local_plan 2/2通过（2.98秒）；扩展既有协议测试覆盖参数/版本/nullable/结果类型/窗口DISTINCT拒绝。新Worker5000行六模式以独立成对AVG、SELECT DISTINCT pair→AVG、CASE AVG移动帧核对，涵盖多chunk、重复、单边NULL、全空及空窗口，明确区分对去重与单列去重。真实专项 `runs/pg-resident-w1mna0m8/regression-means-acceptance.json` 19条双Worker/3分区SQL、参数/ACL/Describe、空/NULL、DISTINCT/FILTER、ROLLUP/HAVING、六种窗口/同spec排名、关联标量与MATERIALIZED共享通过；保存计划确认完整输入无partial/merge。专题DOUBLE公式使用1e-12容差，原始TPC-DS比较器保持精确不变。
+
+用户再次指定优先原始SQL功能正确性，超时另做，允许延长验证。当前同制品原始Q14/Q23/Q31/Q64以1800秒上限开发验证 `runs/original4-correctness-extended-v37/report.json`，结果待追加；不跑整批完整99或性能实验。最终范围选12项：worker_local_plan、local_plan、pg_adapter、pg_bound_plan、pg_relational、pg_internal、pg_gateway、frontend、bound_plan、dataset、typed_execution、task_protocol；覆盖新版本双参数聚合全链路及PG规范化，调度/恢复外壳未变，不重复无关重型存储/全仓矩阵。先完成代码/文档/环境预检，最终制品一次运行范围验收，结果待追加。
+
+
+原始4条延长1800秒首跑：Q23 37.27秒、Q31 23.68秒、Q64 139.91秒均ordered_equal，Q14 107.44秒触发现有60秒admission等待期限而未得到结果，不是SQL能力拒绝或已证明结果错误。报告 `runs/original4-correctness-extended-v37/report.json` 保留该失败。用户已明确允许延长验证期限；CLI仅增加现有NetworkOptions的task/admission期限入口（1..3600000ms），默认60000不变，runner显式记录并传入。10个非法值拒绝检查通过，`runs/regression-means-validation/timeout-option-validation.json`；没有调度/重试/消费租约算法改动。Q14单独 `--timeout 1800 --coordinator-timeout-ms 1800000` 重验 `runs/q14-correctness-extended-v37/report.json` 进行中，保存上下文已确认两个期限1800000ms。首跑Q23/Q31/Q64与重验Q14的PG模块和核心执行代码相同，重验仅CLI显式配置入口及报告字段变化。
+
+
+Q14显式延长期限重验ordered_equal（150.66秒），报告 `runs/q14-correctness-extended-v37/report.json`；至此剩余原始4条全部在精确比较下正确完成。首跑容量等待失败继续保留。该重验仅延长验证期限，不以其耗时计默认20秒通过；完整原始99仍待冻结制品整批一次验收。
+
+
+最终影响范围12/12通过（156.67秒），`runs/regression-means-final-scope.log`；没有新增失败或bootstrap问题。模块边界213文件、Python语法、文档链接和差异预检通过；运行时/模块在19条resident至范围验收间仅CLI增加显式期限入口，核心聚合实现不变。相关制品/源码与报告摘要 `runs/regression-means-validation/summary.json`。
+
+用户最新收尾指令覆盖此前再跑完整99的约定：若原始99均已有正确证据则结束，不再加功能/性能优化或额外完整回归。已逐项读取并核对7份报告：历史3117538完整78条+Q88延长1条，CTE贯通13条，Empty默认Q11/Q74及Q4延长3条，当前Q23/Q31/Q64三条和Q14延长1条，唯一query id覆盖1..99，全部保留exact ordered/bag比较；数据manifest与SQL摘要逐报告相同。**99/99仅为跨5个binary版本分批累计正确，不是最新制品一次整批验收、默认20秒99/99或回归无退化证明。** 原失败/拒绝/超时报告原样保留，逐条所用制品/来源/耗时见 `runs/sql-capabilities-cumulative-closeout/correctness-audit.json`。没有启动最新完整99；本轮据此结束，性能/后续矩阵条目另开专项。本地按完成边界提交，不推送。

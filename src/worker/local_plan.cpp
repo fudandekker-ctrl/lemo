@@ -279,7 +279,7 @@ private:
     }
     d::unique_ptr<d::BoundAggregateExpression> bound_aggregate(const LocalAggregate &aggregate,const std::vector<Tree> &children) {
         d::unique_ptr<d::BoundAggregateExpression> result;
-        const char *name = aggregate.kind==LocalAggregateKind::Correlation?"corr":aggregate.kind==LocalAggregateKind::CovarianceSamp?"covar_samp":aggregate.kind==LocalAggregateKind::CovariancePop?"covar_pop":aggregate.kind == LocalAggregateKind::VarianceSamp ? "var_samp" : aggregate.kind == LocalAggregateKind::VariancePop ? "var_pop" : aggregate.kind == LocalAggregateKind::StddevPop ? "stddev_pop" : aggregate.kind == LocalAggregateKind::Average ? "avg" : aggregate.kind == LocalAggregateKind::StddevSamp ? "stddev_samp" : aggregate.kind == LocalAggregateKind::Sum ? "sum" :
+        const char *name = aggregate.kind==LocalAggregateKind::RegressionAvgX?"regr_avgx":aggregate.kind==LocalAggregateKind::RegressionAvgY?"regr_avgy":aggregate.kind==LocalAggregateKind::Correlation?"corr":aggregate.kind==LocalAggregateKind::CovarianceSamp?"covar_samp":aggregate.kind==LocalAggregateKind::CovariancePop?"covar_pop":aggregate.kind == LocalAggregateKind::VarianceSamp ? "var_samp" : aggregate.kind == LocalAggregateKind::VariancePop ? "var_pop" : aggregate.kind == LocalAggregateKind::StddevPop ? "stddev_pop" : aggregate.kind == LocalAggregateKind::Average ? "avg" : aggregate.kind == LocalAggregateKind::StddevSamp ? "stddev_samp" : aggregate.kind == LocalAggregateKind::Sum ? "sum" :
             aggregate.kind == LocalAggregateKind::Min ? "min" : aggregate.kind == LocalAggregateKind::Max ? "max" :
             aggregate.kind == LocalAggregateKind::CountStar ? "count_star" : "count";
         d::vector<d::unique_ptr<d::Expression>> args;

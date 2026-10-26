@@ -27,7 +27,7 @@ struct LocalSortKey {
     Expression expression;
     bool descending = false, nulls_first = false;
 };
-enum class LocalAggregateKind { Sum, Count, CountStar, Min, Max, StddevSamp, Average, VarianceSamp, VariancePop, StddevPop, CovarianceSamp, CovariancePop, Correlation };
+enum class LocalAggregateKind { Sum, Count, CountStar, Min, Max, StddevSamp, Average, VarianceSamp, VariancePop, StddevPop, CovarianceSamp, CovariancePop, Correlation, RegressionAvgX, RegressionAvgY };
 struct LocalInputPort {
     uint32_t id = 0;
     Schema schema;

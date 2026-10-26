@@ -1,5 +1,7 @@
 # SQL 能力矩阵与后续批次
 
+本轮已按用户要求结束：**原始TPC-DS 99/99分批累计正确**，证据来自7份报告、5个binary版本，不是最终制品一次完整回归，也不代表默认20秒99/99。累计核对保留原始SQL摘要、同一数据manifest及精确比较标准，见[逐条审计](../../runs/sql-capabilities-cumulative-closeout/correctness-audit.json)。用户最新指示覆盖此前收尾必须再跑完整99的约定：确认全部正确后立即结束，不再加功能、性能优化或额外完整回归。最后功能为v37回归均值；已启动的最终影响范围12/12通过（156.67秒）。剩余性能、通用UDF/新类型等矩阵开放项留给后续专项，不作为本轮继续扩展的理由。
+
 本表是开发与证据索引，架构以[标准设计](../design/README.md)为准。当前范围以算子、类型、内置函数和SQL语义补齐为主；用户已将超时/性能优化移至独立任务。共享CTE两步与v35空关系已闭环，历史20条CTE首门禁均已越过；部分原始case仍超时，不能计作默认通过或完整99验收。最近一次完整整批验收运行时 `3117538`：原始 TPC-DS 默认20秒78/99，Q88单独延长后累计79；结果错误0、前序完整基线回退0，该次20条重复CTE首门禁受当时暂缓边界限制，99/99未达成。详见[整批审计](../work-items/architecture-evolution.md#sql-capabilities-final)。历史切片专项与最终原始验收分列，不等于全部Spark能力完成。
 
 ## 契约与源码坐标
@@ -27,6 +29,7 @@
 | SUM/COUNT/MIN/MAX/AVG/STDDEV_SAMP/VAR_SAMP/VAR_POP/STDDEV_POP | expressions/aggregate/ | 已接 partial/merge 或完整组；精度和空组有既定契约 | typed_execution、resident；继续多表达式组合 |
 | COUNT普通/去重单参及多参数 | expressions/aggregate/Count.scala、optimizer/RewriteDistinctAggregates.scala | 完整组原生 distinct | v17 已接 SUM/AVG/MIN/MAX DISTINCT 与多个单参数 distinct 域；[本批聚焦及resident通过](../work-items/architecture-evolution.md#distinct-aggregates-v17)；v23四种统计单参数DISTINCT已闭环；v31多参数COUNT沿完整组已实现，v32已接窗口普通多参数，普通多参数已沿多键partial-merge，DISTINCT保持完整组；见[参数向量](../design/README.md#multi-count-v31)及[窗口契约](../design/README.md#window-multi-count-v32)；聚合 FILTER 已通过[本批验收](../work-items/architecture-evolution.md#aggregate-filter-case) |
 | COVAR_SAMP/COVAR_POP | expressions/aggregate/Covariance.scala | v33两个DOUBLE参数、成对NULL排除、nullable DOUBLE；普通/去重/FILTER完整组及已有窗口 | [契约](../design/README.md#covariance-v33)；独立公式、跨chunk、参数/权限/空组验证；多字段统计merge、回归族待补；CORR见下一项 |
+| REGR_AVGX/REGR_AVGY | expressions/aggregate/linearRegression.scala (成对非NULL→Average) | v37双DOUBLE参数/nullable DOUBLE，完整组及现有窗口；DISTINCT保留PG整对域，FILTER保护两边 | [契约](../design/README.md#regression-means-v37)；Worker5000行独立AVG公式及真实resident regression-means；统计partial/merge及其他回归族待补 |
 | REGR_COUNT | expressions/aggregate/linearRegression.scala (RegrCount replacement=Count) | 仅owned描述降低为既有双参数COUNT；PG DOUBLE参数保留、BIGINT NOT NULL；普通/去重/FILTER、窗口与关联空结果0 | [契约](../design/README.md#regr-count)；resident regr-count：20条真实组合、独立成对计数/去重域、参数/ACL；既有partial/merge与完整distinct域，不增加wire；其他回归统计待补 |
 | CORR | expressions/aggregate/Corr.scala | v34两个DOUBLE参数、成对NULL排除、nullable DOUBLE，完整组及既有窗口；单对/零方差按PG返回NULL | [契约](../design/README.md#correlation-v34)；独立±1、零方差/空/NULL、跨chunk/权限/错误；多字段merge与回归族待补 |
 | 多键GROUP BY普通partial/merge | sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/AggUtils.scala | 保留全部键前缀与G个键偏移，首键Hash后按完整键合并；支持既有标量状态，complete-only保持 | [契约](../design/README.md#multi-group-partial-merge)；双Worker20条与原始Q3/Q18/Q42/Q52严格子集通过，最终范围见记录 |

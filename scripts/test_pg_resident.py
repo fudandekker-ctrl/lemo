@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -973,6 +973,58 @@ def main():
             query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.abs(bigint) TO PUBLIC');query('SET ROLE cspark_reader');assert query('EXECUTE cte_inline_acl')==baseline;query('DEALLOCATE cte_inline_acl');query('RESET ROLE')
             (root/'cte-inline-acceptance.json').write_text(json.dumps({'queries':evidence,'rejected':rejected,'prepared_null':True,'volatile_sequence_untouched':True,'function_acl_cached':True,'error_zero_delivery':True,'comparison':'exact typed numeric values; no tolerance','workers':[worker_endpoint,peer_endpoint],'partitions':3,'implementation':'deterministic reference expansion; not shared materialization'},indent=2)+'\n')
             print('PASS deterministic multi-reference CTE inline, scope/NULL/duplicates/parameters/ACL/error guards',flush=True)
+            return
+        if args.case=='regression-means':
+            source="(SELECT id,active,CASE WHEN id%5=0 THEN NULL WHEN id%3=0 THEN 2 ELSE 1 END AS y,CASE WHEN id%7=0 THEN NULL ELSE id%4 END AS x FROM business.items) t"
+            queries=[
+                'SELECT REGR_AVGX(y,x),REGR_AVGY(y,x),REGR_COUNT(y,x) FROM '+source,
+                'SELECT active,REGR_AVGX(y,x),REGR_AVGY(y,x),SUM(id) FROM '+source+' GROUP BY active ORDER BY active NULLS FIRST',
+                'SELECT REGR_AVGX(DISTINCT y,x),REGR_AVGY(DISTINCT y,x) FROM '+source,
+                'SELECT active,REGR_AVGX(DISTINCT y,x),REGR_AVGY(y,x) FROM '+source+' GROUP BY active ORDER BY active NULLS FIRST',
+                'SELECT active,REGR_AVGX(y,x) FILTER(WHERE id<9),REGR_AVGY(y,x) FILTER(WHERE id<9),COUNT(*) FROM '+source+' GROUP BY ROLLUP(active) ORDER BY GROUPING(active),active NULLS FIRST',
+                'SELECT REGR_AVGX(id,amount),REGR_AVGY(id,amount) FROM business.items WHERE false',
+                'SELECT REGR_AVGX(id,amount),REGR_AVGY(id,amount) FROM business.items WHERE id=1',
+                'SELECT REGR_AVGX(NULL::DOUBLE PRECISION,id),REGR_AVGY(id,NULL::DOUBLE PRECISION) FROM business.items',
+                'SELECT REGR_AVGX(CAST(id AS SMALLINT),CAST(amount AS REAL)),REGR_AVGY(CAST(id AS NUMERIC(18,2)),amount) FROM business.items',
+                'SELECT active,REGR_AVGX(id,amount) FROM business.items GROUP BY active HAVING REGR_AVGX(id,amount)>0 ORDER BY active NULLS FIRST',
+                'SELECT a.id,(SELECT REGR_AVGX(b.id,b.amount) FROM business.items b WHERE b.id=a.id AND b.id<3) AS m FROM business.items a WHERE a.id<5 ORDER BY a.id',
+                'WITH q AS MATERIALIZED (SELECT active,REGR_AVGY(id,amount) AS m FROM business.items GROUP BY active) SELECT a.m,b.m FROM q a JOIN q b ON a.active IS NOT DISTINCT FROM b.active ORDER BY a.m,b.m',
+            ]
+            for spec in ['','PARTITION BY active','PARTITION BY active ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW','PARTITION BY active ORDER BY id%3 RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW','PARTITION BY active ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING','PARTITION BY active ORDER BY id ROWS BETWEEN 2 FOLLOWING AND 3 FOLLOWING']:
+                queries.append('SELECT id,REGR_AVGX(y,x) OVER('+spec+'),REGR_AVGY(y,x) OVER('+spec+') FROM '+source+' ORDER BY id')
+            queries.append('SELECT id,REGR_AVGX(y,x) OVER w,REGR_AVGY(y,x) OVER w,ROW_NUMBER() OVER w FROM '+source+' WINDOW w AS (PARTITION BY active ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) ORDER BY id')
+            evidence=[]
+            for sql in queries:
+                expected=db.execute(sql.replace('business.items',"read_parquet("+literal(typed)+")")).fetchall();actual=query(sql);assert len(actual)==len(expected),(sql,actual,expected)
+                for row,wanted in zip(actual,expected):
+                    for value,reference in zip(row,wanted):
+                        if reference is None:assert value is None,(sql,value,reference)
+                        elif isinstance(reference,bool):assert value==('t' if reference else 'f'),(sql,value,reference)
+                        elif isinstance(reference,float):assert math.isclose(float(value),reference,rel_tol=1e-12,abs_tol=1e-12),(sql,value,reference)
+                        else:assert Decimal(value)==Decimal(str(reference)),(sql,value,reference)
+                path=root/('regression-means-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                physical=run([binary,'explain','--bound-plan',path,'--table','items='+str(typed),'--partitions','3']);assert 'partial/merge' not in physical,(sql,physical)
+                saved=root/('regression-means-'+str(len(evidence))+'.txt');saved.write_text(physical);evidence.append({'sql':sql,'rows':len(actual),'physical_plan':str(saved)})
+            for function,field in [('REGR_AVGX','x'),('REGR_AVGY','y')]:
+                observed=float(query('SELECT '+function+'(DISTINCT y,x) FROM '+source)[0][0]);expected=db.execute('SELECT AVG('+field+') FROM (SELECT DISTINCT y::DOUBLE y,x::DOUBLE x FROM '+source.replace('business.items',"read_parquet("+literal(typed)+")")+' WHERE x IS NOT NULL AND y IS NOT NULL) p').fetchone()[0]
+                assert math.isclose(observed,expected,rel_tol=1e-12,abs_tol=1e-12),(observed,expected)
+                assert query('SELECT '+function+'(DISTINCT MOD(1,id-id),amount) FILTER(WHERE id<0) FROM business.items')==[[None]]
+                rows,errors,_,_=client.query('SELECT '+function+'(MOD(1,id-id),amount) FROM business.items');assert not rows and errors and 'division by zero' in errors[0]['M'],(rows,errors)
+            assert query('SELECT REGR_AVGX(id,amount),REGR_AVGY(id,amount) FROM business.items WHERE false')==[[None,None]]
+            query('PREPARE regression_means_argument(double precision) AS SELECT REGR_AVGX(id,$1),REGR_AVGY(id,$1) FROM business.items')
+            assert query('EXECUTE regression_means_argument(NULL)')==[[None,None]];assert query('EXECUTE regression_means_argument(1)')[0][0]=='1';query('DEALLOCATE regression_means_argument')
+            rows,errors,desc,_=client.query('SELECT REGR_AVGX(id,amount) AS m FROM business.items');assert not errors and desc;offset=desc.index(b'\0',2)+1;assert struct.unpack_from('!I',desc,offset+6)[0]==701
+            for sql in ['SELECT REGR_AVGX(label,id) FROM business.items','SELECT REGR_AVGY(id) FROM business.items','SELECT REGR_AVGX(id,amount) FILTER(WHERE id<4) OVER() FROM business.items','SELECT REGR_AVGY(DISTINCT id,amount) OVER() FROM business.items']:
+                rows,errors,_,_=client.query(sql);assert not rows and errors,(sql,rows,errors)
+            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
+            for function in ['regr_avgx','regr_avgy']:
+                query('SET ROLE cspark_reader');query('PREPARE regression_means_acl AS SELECT '+function+'(id,amount) FROM business.items');baseline=query('EXECUTE regression_means_acl');query('RESET ROLE')
+                query('REVOKE EXECUTE ON FUNCTION pg_catalog.'+function+'(double precision,double precision) FROM PUBLIC');query('SET ROLE cspark_reader')
+                for denied in ['SELECT '+function+'(id,amount) FROM business.items','EXECUTE regression_means_acl']:
+                    rows,errors,_,_=client.query(denied);assert not rows and errors and errors[0]['C']=='42501',(denied,rows,errors)
+                query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.'+function+'(double precision,double precision) TO PUBLIC');query('SET ROLE cspark_reader');assert query('EXECUTE regression_means_acl')==baseline;query('DEALLOCATE regression_means_acl');query('RESET ROLE')
+            (root/'regression-means-acceptance.json').write_text(json.dumps({'queries':evidence,'distinct_pair_formula':True,'parameters_checked':True,'function_acl_checked':True,'describe_oid':701,'workers':[worker_endpoint,peer_endpoint],'partitions':3},ensure_ascii=False,indent=2)+'\n')
+            print('PASS regression means pair NULL/DISTINCT/FILTER/window/empty/ACL',flush=True)
             return
         if args.case=='regr-count':
             source="(SELECT id,active,CASE WHEN id%5=0 THEN NULL WHEN id%3=0 THEN 2 ELSE 1 END AS x,CASE WHEN id%7=0 THEN NULL ELSE id%4 END AS y FROM business.items) t"

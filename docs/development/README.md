@@ -1,5 +1,7 @@
 # 开发进展
 
+本轮已按用户要求结束：**原始TPC-DS 99/99分批累计正确**，证据来自7份报告、5个binary版本，不是最终制品一次完整回归，也不代表默认20秒99/99。累计核对保留原始SQL摘要、同一数据manifest及精确比较标准，见[逐条审计](../../runs/sql-capabilities-cumulative-closeout/correctness-audit.json)。用户最新指示覆盖此前收尾必须再跑完整99的约定：确认全部正确后立即结束，不再加功能、性能优化或额外完整回归。最后功能为v37回归均值；已启动的最终影响范围12/12通过（156.67秒）。剩余性能、通用UDF/新类型等矩阵开放项留给后续专项，不作为本轮继续扩展的理由。
+
 更新日期：2026-10-26。原始 TPC-DS 续批从 `fdc9b32` 推进至验收运行时代码 `dc410a4`，按五个完整功能边界本地提交，未推送；后续能力增量见本页末。架构仍为 PG → adapter → C++ 关系优化/分布式规划与执行/AQE → Worker/DuckDB；未更换职责、调度或 SQL/来源类型。标准设计是目标与契约，以下为当前实现和实际验证。
 
 **最终原始验收：默认20秒，78/99精确一致（起点52/99，新增26、回退0），79条接受、20条边界拒绝，mismatch 0；唯一超时Q88。** 同制品Q88单独延长至180秒后68.53秒bag_equal，累计79条正确；默认条件仍为78/99。完整99条只运行一次；没有重型全仓CTest结论。[原始报告](../../runs/tpcds-continuation-final/report.json)、[汇总](../../runs/tpcds-continuation-validation/summary.json)、[Q88延长报告](../../runs/tpcds-continuation-q88-extended/report.json)、[本轮交付](../work-items/architecture-evolution.md#tpcds-continuation)。
@@ -192,3 +194,9 @@ LocalPlan v36文本REPEAT已贯通：text/INTEGER、UTF8字节重复、NULL严�
 
 
 REGR_COUNT已按Spark RuntimeReplaceableAggregate沿既有双参数COUNT贯通，结果BIGINT NOT NULL；PG原DOUBLE输入/权限保留，普通/去重/FILTER、窗口和关联未匹配0覆盖。20条真实双Worker/3分区组合专项及独立成对计数、空域、参数与ACL通过，最终影响范围见[记录](../work-items/architecture-evolution.md#regr-count)。没有新增计划协议、调度/AQE或性能优化；其他回归族未计为完成，原始99历史结果不更新。
+
+
+LocalPlan v37成对回归均值已实现REGR_AVGX/REGR_AVGY：nullable DOUBLE、成对NULL排除、PG整对DISTINCT域、FILTER保护与现有窗口，保持完整组原生执行。Worker5000行独立AVG/成对去重公式及真实双Worker专项已通过；最终影响范围与剩余边界见[记录](../work-items/architecture-evolution.md#regression-means-v37)。用户最新要求先保证原始SQL能执行且正确，允许延长时限；Q14/Q23/Q31/Q64按每条1800秒上限开发验证中，默认20秒超时与功能正确性分列，不进入性能优化。
+
+
+原先4条默认超时case已按用户优先正确性的要求延长验证：Q23 37.27秒、Q31 23.68秒、Q64 139.91秒，以及Q14 150.66秒，均ordered_equal。Q14首次触发现有admission60秒期限，CLI显式配置到1800000ms后完成，默认调度/重试规则不改；两份报告与完整范围见[记录](../work-items/architecture-evolution.md#regression-means-v37)。这是开发子集累计证据，不替代最终制品完整99。

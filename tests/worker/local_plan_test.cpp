@@ -482,6 +482,30 @@ int main() {
             }
         }
         {
+            const auto source=directory/"regression-means.parquet";
+            executor.query("COPY (SELECT i::BIGINT id,CASE i%6 WHEN 0 THEN 1 WHEN 1 THEN 2 WHEN 2 THEN 3 WHEN 3 THEN 1 WHEN 4 THEN NULL ELSE 999 END::DOUBLE y,CASE i%6 WHEN 2 THEN 3 WHEN 4 THEN 999 WHEN 5 THEN NULL ELSE 1 END::DOUBLE x FROM range(5000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+            const Schema schema{{1,"id",{},false},{2,"y",{TypeKind::Double},true},{3,"x",{TypeKind::Double},true}};
+            for(int mode=0;mode<6;++mode){
+                LocalPlan plan;plan.version=37;plan.inputs={{1,schema}};LocalPlanNode input;input.id=1;input.input_port=1;input.schema=schema;
+                LocalPlanNode agg;agg.id=2;agg.children={1};agg.kind=(mode==3 || mode==5)?LocalNodeKind::WindowRows:LocalNodeKind::Aggregate;
+                if(mode==3 || mode==5){agg.schema=schema;agg.sort_keys={{column(0,schema[0]),false,false}};agg.rows_frame=LocalRowsFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Following,1,1};}
+                for(auto kind:{LocalAggregateKind::RegressionAvgX,LocalAggregateKind::RegressionAvgY}){
+                    agg.aggregates.push_back({kind,{},mode==1,{column(0,schema[1]),mode==2?null_expression({TypeKind::Double}):column(0,schema[2])}});
+                    agg.schema.push_back({uint32_t(agg.schema.size()+1),kind==LocalAggregateKind::RegressionAvgX?"mx":"my",{TypeKind::Double},true});
+                }
+                plan.nodes={input,agg};plan.outputs={{0,2,true}};plan=decode_local_plan(encode_local_plan(plan));
+                const auto output=directory/("regression-means-"+std::to_string(mode)+".parquet");ParquetOutputWriter writer(executor,agg.schema,{output});
+                execute_local_output(plan,{{1,mode>=4?std::vector<std::string>{}:std::vector<std::string>{source.string()},mode>=4}},0,executor,directory,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
+                const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+                std::string expected;
+                if(mode==3 || mode==5)expected="SELECT *,AVG(CASE WHEN y IS NOT NULL AND x IS NOT NULL THEN x END) OVER w AS mx,AVG(CASE WHEN y IS NOT NULL AND x IS NOT NULL THEN y END) OVER w AS my FROM read_parquet("+sql_string(source.string())+")"+(mode==5?" WHERE FALSE":"")+" WINDOW w AS (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)";
+                else expected="SELECT AVG(x) AS mx,AVG(y) AS my FROM (SELECT "+std::string(mode==1?"DISTINCT ":"")+"x,y FROM read_parquet("+sql_string(source.string())+") WHERE x IS NOT NULL AND y IS NOT NULL"+(mode==2 || mode==4?" AND FALSE":"")+") p";
+                const auto predicate="(a.mx IS NULL)<>(e.mx IS NULL) OR (a.my IS NULL)<>(e.my IS NULL) OR ABS(a.mx-e.mx)>1e-12 OR ABS(a.my-e.my)>1e-12";
+                require(executor.query("SELECT 1 FROM ("+actual+") a "+std::string(mode==3 || mode==5?"JOIN (":"CROSS JOIN (")+expected+") e"+(mode==3 || mode==5?" USING(id)":"")+" WHERE "+predicate).rows==0,"regression pair mean formula/NULL/distinct/chunk/frame mismatch");
+                require(executor.query(actual).rows==(mode==3?5000:mode==5?0:1),"regression means empty domain cardinality");
+            }
+        }
+        {
             const auto source=directory/"covariance.parquet";
             executor.query("COPY (SELECT i::BIGINT AS id,CASE WHEN i%7=0 THEN NULL ELSE i%17 END::DOUBLE AS a,CASE WHEN i%11=0 THEN NULL ELSE 2*(i%17) END::DOUBLE AS b FROM range(5000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
             const Schema schema{{1,"id",{},false},{2,"a",{TypeKind::Double},true},{3,"b",{TypeKind::Double},true}};
