@@ -4,6 +4,7 @@
 #include "cspark/master/output_tracker.hpp"
 #include "cspark/master/shuffle_manager.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
+#include "cspark/master/plan_comparison.hpp"
 #include "cspark/master/stage_execution.hpp"
 #include "cspark/master/stage_outputs.hpp"
 #include "cspark/storage/immutable_file.hpp"
@@ -330,8 +331,58 @@ void adaptive_coalescing() {
     save_plan(incremental_directory/"execution.plan",plan,"adaptive");
     const auto original_bytes = fingerprint_local_file(incremental_directory/"execution.plan").sha256;
     AdaptivePlanWriter writer(incremental_directory,plan,"adaptive");
+    const auto independent = decode_plan(encode_plan(plan,"adaptive"),"adaptive");
+    check(same_adaptive_plan(plan,independent));
+    const auto changed_current = [&](auto mutate) {
+        auto changed = independent;
+        mutate(changed);
+        check(!same_adaptive_plan(plan,changed));
+        rejects([&] {writer.append(changed,map_view,*chain);});
+        check(!fs::exists(incremental_directory/"result-coalescing.plan"));
+    };
+    changed_current([](auto &p) {p.strategy_reason += "changed";});
+    changed_current([](auto &p) {++p.partition_count;});
+    changed_current([](auto &p) {++p.result_port;});
+    changed_current([](auto &p) {p.result_sql += " ";});
+    changed_current([](auto &p) {p.snapshots.push_back({"other",1,"file:/snapshot",1});});
+    changed_current([](auto &p) {++p.stages.front().tasks.front().output_ports.front().buckets;});
+    changed_current([](auto &p) {p.stages.front().tasks.front().input_ports.front().read_group=7;});
+    changed_current([](auto &p) {p.stages.front().tasks.front().inputs.front().range=ParquetReadRange{0,1};});
+    changed_current([](auto &p) {
+        auto &path=p.stages.front().tasks.front().inputs.front().file;
+        path="/"+path.native(); // Preserve exact wire spelling, even for equivalent POSIX paths.
+    });
+    changed_current([](auto &p) {p.stages.front().tasks.front().local_plan=p.stages.front().local_plan;});
+    changed_current([](auto &p) {p.stages.front().local_plan->outputs.front().required=false;});
+    changed_current([](auto &p) {p.stages.front().local_plan->nodes.back().offset++;});
+    changed_current([](auto &p) {p.stages.front().local_plan->nodes.back().rows_frame=LocalRowsFrame{};});
+    // A retained non-const alias must not mutate the writer's committed state.
+    auto aliased = independent;
+    std::shared_ptr<BoundExpression> mutable_expression;
+    for (auto &stage : aliased.stages) for (auto &node : stage.local_plan->nodes)
+        if (!mutable_expression && !node.expressions.empty()) {
+            mutable_expression=std::make_shared<BoundExpression>(*node.expressions.front());
+            node.expressions.front()=mutable_expression;
+        }
+    check(bool(mutable_expression));
+    const auto original_qualifier=mutable_expression->qualifier;
+    mutable_expression->qualifier="frontend-only";
+    check(!same_adaptive_plan(aliased,independent));
+    rejects([&] {encode_plan(aliased,"adaptive");});
+    rejects([&] {writer.append(aliased,map_view,*chain);});
+    mutable_expression->qualifier=original_qualifier;
+    const auto alias_directory=directory/"mutable-alias";
+    fs::create_directories(alias_directory);
+    save_plan(alias_directory/"execution.plan",aliased,"adaptive");
+    AdaptivePlanWriter alias_writer(alias_directory,aliased,"adaptive");
+    ++mutable_expression->integer;
+    rejects([&] {alias_writer.append(aliased,map_view,*chain);});
+    check(!fs::exists(alias_directory/"result-coalescing.plan"));
     auto wrong = *chain; wrong.producer_generation++;
     rejects([&] {writer.append(plan,map_view,wrong);});
+    check(!fs::exists(incremental_directory/"result-coalescing.plan"));
+    auto unrelated = *chain; unrelated.plan.strategy_reason += "changed";
+    rejects([&] {writer.append(plan,map_view,unrelated);});
     check(!fs::exists(incremental_directory/"result-coalescing.plan"));
     check(writer.append(plan,map_view,*chain));
     rejects([&] {writer.append(plan,map_view,*chain);});

@@ -31,6 +31,9 @@ public:
 private:
     std::filesystem::path directory_;
     std::string query_, current_plan_, previous_sha256_;
+    // Decoded committed bytes own an independent expression graph, so even a
+    // caller retaining a mutable expression alias cannot change this snapshot.
+    ExecutionPlan current_state_;
     uint64_t bytes_ = 0;
     uint32_t records_ = 0;
 };

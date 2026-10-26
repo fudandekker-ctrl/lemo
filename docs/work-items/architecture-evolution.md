@@ -963,3 +963,24 @@ scheduler_retry新增确定性窗口裁剪、同组嵌套及跨组并发覆盖�
 
 
 最终受影响范围一次6/6通过，66.03秒；typed_recovery原19种情形全部通过（runs/typed-recovery-xkweitxk/recovery-acceptance.json），调度重试与网络DAG/生命周期取消亦通过；真实PG原始Q83/Q88严格一致。无环境bootstrap失败或测试失败。模块边界214文件、差异检查与计时覆盖完整性检查通过，运行源码/测试/binary/module冻结摘要验收后未变。仅文档收尾不重复引擎验证。改动仅诊断计时，不宣称性能优化或master HA；本地按计时边界提交、不推送。
+
+
+<a id="aqe-record-native-comparison"></a>
+## AQE决策复核/编码/记录定点优化（2026-10-26）
+
+用户授权只针对record计时段优化，保留正确性校验和恢复语义。基线6f3f396。既有完整编码有两次只为比较：当前内存计划对已提交状态、重算候选对外部决策。本次新增master内执行契约逐字段比较，覆盖ExecutionPlan/Stage/Task/LocalPlan/Expression及Schema、布局、快照、frame/聚合参数；路径按原始native拼写比较，表达式qualifier虽然不进入wire，但LocalPlan明确要求为空，比较器也显式检查，不能据此放宽本地表达式准入。候选规划重算/物化generation和统计/Attempt校验均保留；外部决策仍通过原encode_plan含decode/图/大小/版本校验生成唯一写入字节。未改计划激活、优化策略、持久化格式或同步/原子发布顺序。
+
+Writer已提交状态从相同规范字节独立decode，避免保留非const别名的调用方改变比较基准；先构造下个独立状态，成功发布后才替换。不是裸指针或共享可变对象命中缓存。恢复入口仍完整重放；旧保存接口及新Writer生成初始/后续记录逐字节一致断言保留。新增独立解码判等、当前计划布局/分组/范围/任务片段/窗口/结果/来源变化拒绝、无关决策计划变化拒绝、mutable expression alias拒绝、非法qualifier拒绝及路径拼写边界；开发dataset专项两次均通过（加入路径/qualifier边界的最终测试由下述范围验收覆盖）。
+
+首候选诊断使用同SQL SHA/数据manifest/来源类型/PG module及原严格比较器，Debug/macOS ARM64/SF0.01/单机双Worker单槽，基线及首候选各仅原始Q83/Q88一轮，不跑99或宣称稳定性能。Q83/Q88均ordered_equal/bag_equal；record段1.378→0.872秒和4.605→2.601秒；SQL请求6.598→5.914秒和13.982→11.688秒。record占Stage窗口Q83 28.2%→21.0%，Q88 39.2%→27.4%；基线/优化分别13/24次实际AQE记录，dropped_spans均0，coverage八项之和精确等于窗口。原始报告与同口径分布runs/aqe-record-opt/comparison.json，不能以占比增加/减少推断其他未改段的绝对收益。
+
+最终受影响范围预选dataset、stage_statistics、coordinator_checkpoint、typed_execution、typed_recovery、scheduler_retry、network_lifecycle、network_dag_recovery共8项，覆盖内存判等、原记录版本与严格加载、真实Worker/Coordinator失败与取消；另上述两条原始PG SQL验证正常主路径。公共协议/类型/PG转换与Worker实现未改，不运行无关全仓回归。代码/文档/环境预检完成后对该范围运行一次，结果待补。
+
+
+首轮8项范围7/8通过（71.08秒），dataset新增测试将LocalPlan禁止的非空qualifier误作为正例，实际由原校验正确拒绝；其余7项通过，原始两SQL严格一致。修正为encode/native writer双重拒绝断言，比较器显式比较qualifier；无准入放宽。最终重建后dataset聚焦1/1通过（1.26秒）。原始失败完整保存在candidate-regression-initial.log，初始输入摘要candidate-inputs-initial.json，未追改为一次全绿。因比较器运行源码修正，最终制品重跑原始两SQL并重新验收8项，不复用首候选为最终通过。
+
+
+最终制品同口径原始两SQL均严格一致，无mismatch：Q83 record 1.378→0.882秒（降低约36.0%），占Stage 28.2%→21.4%，请求6.598→6.092秒；Q88 record 4.605→2.615秒（降低约43.2%），占Stage 39.2%→27.3%，请求13.982→11.844秒。最终对照comparison.json使用optimized-final报告和binary摘要，首候选对照另存candidate-comparison-initial.json；两轮记录次数分别仍为13/24，无计时丢弃、mask分割完整。占比以各自主Stage窗口为分母；仅单轮诊断，不宣称稳定吞吐或物理多机收益。激活路径与优化选择未改。
+
+
+最终受影响范围8/8通过，65.00秒；typed_recovery原19种情形全部通过（runs/typed-recovery-_ptbbj20/recovery-acceptance.json），真实Worker/Coordinator恢复、DAG与取消/重试均保持。模块边界215文件、差异检查、SQL摘要/结果比较、计时coverage完整性及冻结输入一致性通过，无bootstrap失败。原始失败7/8与修正后最终8/8分列，不抹去失败、不称全仓回归；最终运行源码/binary/module摘要与optimized-final一致。仅文档收尾不重复引擎验证。本地按本定点修正提交、不推送。

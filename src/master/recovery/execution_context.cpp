@@ -1,4 +1,5 @@
 #include "cspark/master/coordinator_checkpoint.hpp"
+#include "cspark/master/plan_comparison.hpp"
 #include "cspark/master/planning.hpp"
 #include <algorithm>
 #include <charconv>
@@ -142,7 +143,7 @@ std::string adaptive_text(const std::filesystem::path &directory, const Executio
         candidate->broadcast_right == decision.broadcast_right && candidate->skew_left == decision.skew_left && candidate->skew_pair == decision.skew_pair && candidate->skew_consumers == decision.skew_consumers && candidate->revised_stages == decision.revised_stages && candidate->task_groups == decision.task_groups &&
         candidate->selected == decision.selected && candidate->query_id == decision.query_id, "adaptive decision differs from materialization");
     auto encoded_plan = encode_plan(decision.plan, decision.query_id);
-    require(encode_plan(candidate->plan, decision.query_id) == encoded_plan, "adaptive decision differs from materialization");
+    require(same_adaptive_plan(candidate->plan, decision.plan), "adaptive decision differs from materialization");
     if (secondary) require(candidate->secondary_source && candidate->secondary_source->stage == decision.secondary_source->stage &&
         candidate->secondary_source->generation == decision.secondary_source->generation &&
         candidate->secondary_source->selected == decision.secondary_source->selected, "adaptive secondary source mismatch");
@@ -340,7 +341,8 @@ bool save_adaptive_result_plan(const std::filesystem::path &directory, const Exe
 
 AdaptivePlanWriter::AdaptivePlanWriter(std::filesystem::path directory,
     const ExecutionPlan &original, std::string query)
-    : directory_(std::move(directory)), query_(std::move(query)), current_plan_(encode_plan(original, query_)) {
+    : directory_(std::move(directory)), query_(std::move(query)), current_plan_(encode_plan(original, query_)),
+      current_state_(decode_plan(current_plan_, query_)) {
     require(!std::filesystem::exists(directory_/"result-coalescing.plan") && adaptive_paths(directory_).empty(),
         "incremental adaptive writer requires a fresh execution");
     require(fingerprint_local_file(directory_/"execution.plan").sha256 == fingerprint_bytes(current_plan_).sha256,
@@ -350,7 +352,7 @@ AdaptivePlanWriter::AdaptivePlanWriter(std::filesystem::path directory,
 bool AdaptivePlanWriter::append(const ExecutionPlan &current, const Materialization &source,
     const CoalescedResultPlan &decision, const Materialization *secondary) {
     if (records_ >= 64) return false;
-    require(decision.query_id == query_ && encode_plan(current, query_) == current_plan_,
+    require(decision.query_id == query_ && same_adaptive_plan(current, current_state_),
         "adaptive current plan differs from committed state");
     std::string next_plan;
     const auto payload = adaptive_text(directory_, current, source, decision, secondary, &next_plan);
@@ -366,6 +368,7 @@ bool AdaptivePlanWriter::append(const ExecutionPlan &current, const Materializat
         text = out.str();
     }
     if (text.size() > adaptive_file_limit || text.size() > adaptive_total_limit-bytes_) return false;
+    auto next_state = decode_plan(next_plan, query_);
     // Prepare the next in-memory authority before publishing. It changes only
     // after the immutable record is durable, before the caller activates tasks.
     auto next_sha256 = fingerprint_bytes(text).sha256;
@@ -380,6 +383,7 @@ bool AdaptivePlanWriter::append(const ExecutionPlan &current, const Materializat
     { std::ofstream file(temporary, std::ios::binary); file << text; file.close(); require(bool(file), "adaptive record write failed"); }
     publish_local_file(temporary, path); std::filesystem::remove(temporary);
     current_plan_.swap(next_plan); previous_sha256_.swap(next_sha256);
+    std::swap(current_state_, next_state);
     bytes_ += text.size(); ++records_;
     return true;
 }
