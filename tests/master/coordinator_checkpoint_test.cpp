@@ -281,6 +281,25 @@ int main(int argc, char **argv) {
               saved_context.options.rpc_timeout_ms == 321 && saved_context.options.task_timeout_ms == 54321 &&
               saved_context.options.admission_timeout_ms == 12345 && saved_context.depot.port == 5432 &&
               saved_context.local_inputs.size() == 1, "execution settings/source dedup lost");
+        check(saved_context.options.aqe_enabled, "legacy context must default AQE on");
+        const auto off_root = root / "context-off"; fs::create_directory(off_root);
+        auto off_options = original_options; off_options.aqe_enabled = false;
+        save_execution_context(off_root, "context-off", context_plan, off_options,
+                    QueryExecutionMode::Query, {"127.0.0.1",5432});
+        check(!read_execution_context(off_root,"context-off",context_plan).options.aqe_enabled,
+              "saved AQE off policy lost");
+        const auto off_file=off_root/"execution.context";
+        std::ifstream off_input(off_file); const std::string off_text((std::istreambuf_iterator<char>(off_input)),{});
+        check(off_text.find("CSPARK_EXECUTION_CONTEXT 2\n")==0 && off_text.find("\naqe 0\n")!=std::string::npos,
+              "off policy format mismatch");
+        fs::permissions(off_file,fs::perms::owner_write,fs::perm_options::add);
+        for (const auto &field : {std::string("aqe 2"),std::string("wrong 0"),std::string("aqe")}) {
+            auto bad=off_text; bad.replace(bad.find("aqe 0"),5,field);
+            {std::ofstream out(off_file);out<<bad;}
+            rejects([&]{read_execution_context(off_root,"context-off",context_plan);});
+        }
+        {std::ofstream out(off_file);out<<off_text<<"trailing";}
+        rejects([&]{read_execution_context(off_root,"context-off",context_plan);});
         verify_execution_inputs(saved_context);
         rejects([&] { read_execution_context(context_root, "wrong-query", context_plan); });
         rejects([&] { read_execution_context(context_root, "context", scan_plan({mirror})); });

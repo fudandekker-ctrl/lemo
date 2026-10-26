@@ -1470,7 +1470,7 @@ v34复用v31 arguments段，无新字段，Correlation=12；必须恰好两个DO
 
 共享物化：显式MATERIALIZED仅接受不可变、无副作用的非递归SELECT，保留一个共享根与各引用独立输出映射。沿BoundPlan共享根元数据、Dataset/RDD及StagePlanner物化边界形成一个生产者。共享根是完整关系结果而非聚合中间状态；消费者不同Hash/Broadcast/Gather要求在共享根之后组织，不能再次融合或复制生产者。Worker执行普通LocalPlan和现有中间结果，不新增CTE执行内核、全局缓存或临时业务表。
 
-调度继续复用DAGScheduler/TaskScheduler；有效输出唯一权威为OutputTracker。第一版按查询生命周期保留共享输出并验证租约，AQE对跨共享分支重映射无证明时回退，不能单方面改变共享生产者布局。恢复沿保存执行DAG、TaskIdentity/Attempt、文件摘要与Worker incarnation核对；generation只是当前tracker失效围栏，不单独授权跨恢复复用。多消费者不同输入布局、同Task多引用、自连接、NULL/重复/空结果、丢块/Worker丢失/Coordinator恢复和旧Attempt晚到都须真实验证，不能以现有菱形图测试代替CTE贯通证明。实现交接见下文，实际验证以对应交付记录为准。
+调度继续复用DAGScheduler/TaskScheduler；有效输出唯一权威为OutputTracker。第一版按查询生命周期保留共享输出并验证租约，AQE对跨共享分支重映射无证明时回退，不能单方面改变共享生产者布局。正常执行的AQE修订沿查询内当前计划和增量写入状态追加，不为每次新决策重放已有历史；只校验本次物化绑定和决策，成功持久化后才激活新任务。内存计划判等可逐字段比较执行契约，已提交基准必须与调用方的可变别名隔离；写入仍使用原规范编解码校验，不能以比较缓存替代物化/Attempt证明。完整历史链重放保留在显式恢复入口；这不是新增master HA。恢复沿保存执行DAG、TaskIdentity/Attempt、文件摘要与Worker incarnation核对；generation只是当前tracker失效围栏，不单独授权跨恢复复用。多消费者不同输入布局、同Task多引用、自连接、NULL/重复/空结果、丢块/Worker丢失/Coordinator恢复和旧Attempt晚到都须真实验证，不能以现有菱形图测试代替CTE贯通证明。实现交接见下文，实际验证以对应交付记录为准。
 
 
 <a id="cte-shared-root-runtime"></a>
@@ -1537,3 +1537,72 @@ DISTINCT按PG已解析的整对值去重，不能把REGR_AVGX(DISTINCT y,x)盲�
 
 
 当前开发范围、验收结论与后续专项统一维护在[开发状态](../development/README.md)，本设计不产生额外功能或回归任务授权。
+
+### AQE activation state and exception contract (2026-10-26)
+
+Current activation is serialized under the query scheduler state lock in
+DAGScheduler::submit_ready. The coordinator first persists the adaptive revision,
+then updates StageOutputTracker (Shuffle registration, OutputTracker and
+MaterializationState), StageExecutionState, and finally its ExecutionPlan.
+Only after prepare returns can the DAG restore/begin/submit revised tasks.
+MaterializationState validates the full plan and permits only declared task
+changes, preserving selected Attempt/generation authority. StageExecutionState
+requires waiting_dependencies and round zero, unchanged parents and unique tasks.
+
+This is **not** an atomic multi-object installation or a rollback transaction.
+Allocations, contract checks, copies or lifecycle-log writes can throw after an
+earlier object was updated. The exception leaves prepare, preventing revised
+submission on that path; NetworkCoordinator::execute fences the query, abandons
+scheduling, aborts lifecycle and cleans up. Failure-handling filesystem errors
+can themselves throw; no proof of unconditional successful cleanup is claimed.
+The same partially changed coordinator must not be reused. A fresh resume uses
+the durable revision chain plus receipt validation, never partial memory or
+telemetry. Durable append can already exist when activation fails. Any future
+prepare/install refactor must retain these publication/selection/recovery
+contracts and explicitly test failures between each state owner; observations
+alone do not prove allocation-failure atomicity. Master HA remains out of scope.
+
+AQE activation observability is advisory and optional, specified in
+[benchmarking](../benchmarking.md#aqe-activation-trace-and-metrics). It instruments
+existing operations without changing operation ordering, validation, locks,
+plan encoding, persistence or optimizer decisions.
+
+Activation comparison update: the expected old-plan-plus-declared-task-updates
+is compared by exact owned-field equality instead of two encoding round trips.
+The graph check remains. Under the same query lock, AdaptivePlanWriter can lend
+private-construction ValidatedAdaptivePlan evidence over its independent decoded
+committed state and query identity; activation must match every field before
+reusing its full codec size/count/version/NUL validation. This evidence is borrowed
+only for the immediate activation and must not outlive or cross updates to its
+writer. Other callers still perform the original canonical encoding/round-trip
+gate once on the proposed plan, then enforce the same exact task-change contract.
+No raw plan supplied by a caller can mint validation evidence. Persistence,
+selected-output authority and the non-atomic installation/error contract above
+are unchanged; this is neither HA nor an atomic activation redesign.
+
+AQE decision-record observability extends the same optional query-local telemetry
+through preparation and AdaptivePlanWriter, without changing any state or durable
+operation. Record spans bind to proposed next activation ordinal; a successful
+span is not authority that a revision was committed or activated. Recovery always
+uses durable checkpoints and receipt validation. Parent/child phase boundaries,
+resource bounds and export limitations are defined in
+[benchmarking](../benchmarking.md#aqe-decision-record-timing).
+
+AQE snapshot reuse: an additive encode_plan overload can retain the independent
+ExecutionPlan produced by its existing mandatory decode/validation. The original
+two-argument interface delegates with no output; codec bytes, limits and version/
+query/graph checks remain identical. AdaptivePlanWriter keeps this decoded result
+as private pending state, replacing its second decode of the same bytes. Only
+after successful durable publication does it swap the pending state into its
+committed snapshot; any earlier rejection discards it. Caller expressions are
+never used as the committed graph, and full recovery replay is unchanged.
+
+AQE policy is default-on and can be disabled explicitly for new queries using
+NetworkOptions::aqe_enabled (service CLI: --aqe on|off). Disabled execution uses
+the initial physical plan and skips only new AQE decisions/proofs/revisions and
+activation. Ordinary scheduling, selected-output authority, statistics, failure
+retry and recovery checks remain. Query context persists effective policy:
+default-on retains v1 format; disabled writes v2 with an explicit boolean. Resume
+accepts old v1 as on, restores saved options and continues to replay any existing
+committed revisions independently of process defaults. This is not session SET,
+hot reload, removal of persistence, or permission to ignore a prior revision.

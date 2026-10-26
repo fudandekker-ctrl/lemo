@@ -8,6 +8,7 @@
 #include <thread>
 #include <iostream>
 #include <algorithm>
+#include <cstdlib>
 
 // A coordinator-side test gate stops after durable producer selection and
 // before consumer reservation. No production Worker or execution hook is added.
@@ -85,6 +86,8 @@ int main(int argc, char **argv) {
             return true;
         };
         cspark::NetworkOptions options;
+        const auto *disable_aqe=std::getenv("CSPARK_TEST_AQE_OFF");
+        if(disable_aqe && std::string(disable_aqe)=="1")options.aqe_enabled=false;
         options.max_attempts = static_cast<uint32_t>(std::stoul(argv[4]));
         cspark::NetworkCoordinator coordinator(job,{cspark::Endpoint::parse(argv[3])},options,hooks);
         if (table) coordinator.execute_table(plan);

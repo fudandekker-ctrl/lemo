@@ -81,6 +81,9 @@ struct NetworkCoordinator::Impl {
     std::vector<PublishedTableOutput> published_outputs;
     std::shared_ptr<DuckDBExecutor> final_executor;
     uint64_t setup_ns = 0, stages_ns = 0, final_fetch_ns = 0, finish_ns = 0;
+    uint64_t control_begin_ns = 0, control_end_ns = 0;
+    AqeTelemetry aqe_telemetry;
+    uint64_t activated_revision = 0;
 
     static uint64_t elapsed(std::chrono::steady_clock::time_point start) {
         return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -101,19 +104,43 @@ struct NetworkCoordinator::Impl {
         return {true, ns(usage.ru_utime), ns(usage.ru_stime)};
     }
 
+    void save_aqe_telemetry() noexcept {
+        if (aqe_telemetry.enabled()) {
+            try {
+                auto directory = job;
+                // An explicit diagnostic sink survives QueryService result release.
+                // No data/checkpoint ownership is transferred to that directory.
+                const auto sink = std::getenv("CSPARK_AQE_TELEMETRY_DIR");
+                if (sink && *sink) {
+                    directory = fs::path(sink) / job.filename();
+                    fs::create_directories(directory);
+                }
+                std::ofstream trace(directory / "aqe-trace.json");
+                aqe_telemetry.write_trace(trace); trace.close();
+                std::ofstream metrics(directory / "aqe-metrics.prom");
+                aqe_telemetry.write_metrics(metrics); metrics.close();
+                if (!trace || !metrics) throw std::runtime_error("cannot export AQE telemetry");
+            } catch (...) { std::cerr << "AQE telemetry export unavailable\n"; }
+        }
+    }
+
     void save_timings(uint64_t cleanup_ns, uint64_t total_ns, ProcessCpu before, ProcessCpu after) noexcept {
+        save_aqe_telemetry();
         // Diagnostics must never change the outcome of an already published query.
         try {
             const bool available = before.available && after.available &&
                 after.user_ns >= before.user_ns && after.system_ns >= before.system_ns;
             std::ofstream out(job / "coordinator-timings.json");
-            out << "{\"version\":2,\"setup_ns\":" << setup_ns
+            out << "{\"version\":2,\"aqe_enabled\":" << (options.aqe_enabled ? "true" : "false")
+                << ",\"setup_ns\":" << setup_ns
                 << ",\"stages_ns\":" << stages_ns << ",\"final_fetch_ns\":" << final_fetch_ns
                 << ",\"finish_ns\":" << finish_ns << ",\"cleanup_ns\":" << cleanup_ns
                 << ",\"total_ns\":" << total_ns
                 << ",\"process_cpu_available\":" << (available ? "true" : "false")
                 << ",\"process_user_ns\":" << (available ? after.user_ns - before.user_ns : 0)
-                << ",\"process_system_ns\":" << (available ? after.system_ns - before.system_ns : 0) << "}\n";
+                << ",\"process_system_ns\":" << (available ? after.system_ns - before.system_ns : 0) << ",\"control\":";
+            task_scheduler->control_timings()->write_json(out, control_begin_ns, control_end_ns);
+            out << "}\n";
             out.close();
             if (!out) throw std::runtime_error("cannot save Coordinator timings");
         } catch (const std::exception &error) {
@@ -455,6 +482,7 @@ struct NetworkCoordinator::Impl {
         for (const auto &entry : external) depot->publish(entry.second.key, entry.first);
         setup_ns = elapsed(phase_start);
         phase_start = std::chrono::steady_clock::now();
+        control_begin_ns = task_scheduler->control_timings()->now();
         outputs = std::make_unique<StageOutputTracker>(plan, query,
             fingerprint_local_file(job / "execution.plan").sha256, job);
         auto find_stage = [&](uint32_t id) -> const PlanStage & {
@@ -462,6 +490,7 @@ struct NetworkCoordinator::Impl {
             check(found != plan.stages.end(), "lineage stage missing"); return *found;
         };
         auto make_request = [&](const PlanStage &planned, const PlanTask &task) {
+            auto task_build_timer = task_scheduler->control_timings()->measure(ControlTimings::TaskBuild);
             RemoteTask request;
             request.spec = plan_task_spec(plan, planned, task, {query, planned.id, task.id, 0}, "/network/output");
             request.spec.inputs.clear();
@@ -496,8 +525,10 @@ struct NetworkCoordinator::Impl {
         // dispatch/reuse; recovery obtains these facts from durable receipts.
         std::map<std::string, AttemptCheckpoint> adaptive_proofs;
         uint64_t adaptive_proof_bytes = 0;
+        std::optional<AdaptivePlanWriter> adaptive_writer;
         dag_callbacks.prepare = [&](uint32_t id) {
-            if (recovery || table_mode || !checked_stages.insert(id).second) return;
+            if (!options.aqe_enabled || recovery || table_mode || !checked_stages.insert(id).second) return;
+            auto decision_timer = task_scheduler->control_timings()->measure(ControlTimings::AqeDecision);
             const auto &sink = find_stage(id);
             if (sink.operation != TaskOperation::LocalPlan || sink.tasks.empty() || sink.tasks[0].inputs.empty() ||
                 !sink.tasks[0].inputs[0].producer) return;
@@ -529,11 +560,15 @@ struct NetworkCoordinator::Impl {
                 coalesce_stage_partitions(plan, id, *materialized);
             if (!decision && secondary) decision = broadcast_join_partitions(plan, id, *materialized, *secondary);
             if (!decision && secondary) decision = coalesce_join_partitions(plan, id, *materialized, *secondary);
+            decision_timer.stop();
             if (!decision) return;
+            auto record_timer = task_scheduler->control_timings()->measure(ControlTimings::AqeRecord);
+            aqe_telemetry.context(id, activated_revision + 1);
+            AqeTelemetry::Scope record_trace(&aqe_telemetry, AqeTelemetry::Record);
+            AqeTelemetry::Scope proof_timer(&aqe_telemetry, AqeTelemetry::RecordProofs);
             check_cancelled();
             // The scheduler state lock fences selection/invalidation throughout
             // preparation. Publish the revision before any revised task exists.
-            std::vector<AttemptCheckpoint> history;
             for (const auto *source : {materialized, secondary}) if (source) {
                 std::map<uint32_t, ResultManifest> manifests;
                 for (const auto &block : source->blocks) {
@@ -552,10 +587,20 @@ struct NetworkCoordinator::Impl {
                     }
                 }
             }
-            for (const auto &item : adaptive_proofs) history.push_back(item.second);
-            if (!save_adaptive_result_plan(job, plan, *materialized, *decision, history, secondary)) return;
-            outputs->replace_unstarted_tasks(decision->plan, decision->revised_stages);
-            stage_executions->replace_unstarted_tasks(decision->plan, decision->revised_stages);
+            proof_timer.stop();
+            AqeTelemetry::Scope writer_init(&aqe_telemetry, AqeTelemetry::RecordWriterInit);
+            if (!adaptive_writer) adaptive_writer.emplace(job, plan, query);
+            writer_init.stop();
+            if (!adaptive_writer->append(plan, *materialized, *decision, secondary, &aqe_telemetry)) return;
+            record_trace.stop();
+            record_timer.stop();
+            auto activate_timer = task_scheduler->control_timings()->measure(ControlTimings::AqeActivate);
+            aqe_telemetry.context(id, ++activated_revision);
+            AqeTelemetry::Scope activation(&aqe_telemetry, AqeTelemetry::Activation);
+            const auto validated = adaptive_writer->validated_plan();
+            outputs->replace_unstarted_tasks(decision->plan, decision->revised_stages, &aqe_telemetry, &validated);
+            stage_executions->replace_unstarted_tasks(decision->plan, decision->revised_stages, &aqe_telemetry);
+            AqeTelemetry::Scope install(&aqe_telemetry, AqeTelemetry::CoordinatorInstall);
             plan = decision->plan;
         };
         dag_callbacks.make_task = make_request;
@@ -625,6 +670,7 @@ struct NetworkCoordinator::Impl {
             }
         };
         dag.run(*task_scheduler, dag_callbacks);
+        control_end_ns = task_scheduler->control_timings()->now();
         stages_ns = elapsed(phase_start);
         phase_start = std::chrono::steady_clock::now();
         std::vector<Selected> results;
@@ -1065,6 +1111,7 @@ fs::path NetworkCoordinator::execute(const ExecutionPlan &plan) {
         }
         std::error_code ignored;
         if (!impl_->preserve_publication_staging) fs::remove(impl_->job / "result.tmp.parquet", ignored);
+        impl_->save_aqe_telemetry();
         impl_->task_scheduler->abandon(impl_->cancelled.load());
         if (impl_->stage_executions) impl_->stage_executions->abort(impl_->cancelled.load());
         impl_->cleanup();

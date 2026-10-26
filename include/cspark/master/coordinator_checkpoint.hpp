@@ -1,4 +1,5 @@
 #pragma once
+#include "cspark/master/plan_comparison.hpp"
 #include "cspark/master/coordinator.hpp"
 #include "cspark/master/attempt_checkpoint.hpp"
 #include "cspark/storage/immutable_file.hpp"
@@ -18,6 +19,27 @@ bool save_adaptive_result_plan(const std::filesystem::path &directory, const Exe
     const Materialization *secondary = nullptr);
 std::optional<ExecutionPlan> load_coalesced_result_plan(const std::filesystem::path &directory,
     const ExecutionPlan &original, const std::string &query, const std::vector<AttemptCheckpoint> &attempts);
+// Query-local append authority for a fresh, exclusively owned execution. Checks
+// each new decision against the current plan without replaying prior decisions.
+// Recovery continues to use load_coalesced_result_plan and its complete proofs.
+class AdaptivePlanWriter {
+public:
+    AdaptivePlanWriter(std::filesystem::path directory, const ExecutionPlan &original, std::string query);
+    AdaptivePlanWriter(const AdaptivePlanWriter &) = delete;
+    AdaptivePlanWriter &operator=(const AdaptivePlanWriter &) = delete;
+    ValidatedAdaptivePlan validated_plan() const { return {current_state_, query_}; }
+    bool append(const ExecutionPlan &current, const Materialization &source,
+        const CoalescedResultPlan &decision, const Materialization *secondary = nullptr,
+        AqeTelemetry *telemetry = nullptr);
+private:
+    std::filesystem::path directory_;
+    std::string query_, current_plan_, previous_sha256_;
+    // Decoded committed bytes own an independent expression graph, so even a
+    // caller retaining a mutable expression alias cannot change this snapshot.
+    ExecutionPlan current_state_;
+    uint64_t bytes_ = 0;
+    uint32_t records_ = 0;
+};
 // Cooperative local-filesystem ownership. Never unlink/replace the lock file.
 // create=true is only for a newly created query directory; recovery requires provenance.
 class QueryDirectoryLease {

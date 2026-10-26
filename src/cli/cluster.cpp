@@ -62,15 +62,17 @@ bool run_cluster_cli(int argc,char **argv) {
     if (argc<2) return false;
     const std::string command=argv[1];
     if (command=="coordinator-serve") {
-        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --table NAME=FILE | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--sql-compat on]");
+        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --table NAME=FILE | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--sql-compat on] [--aqe on|off]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
+        cspark::NetworkOptions execution_options;
         cspark::TableCatalog tables;std::map<std::string,std::string> catalog_tables;
         std::optional<cspark::Endpoint> catalog_endpoint;bool iceberg_metadata=false;
         std::set<std::string> internal_tables;fs::path internal_warehouse;
-        fs::path extensions=".deps/duckdb_extensions";cspark::QueryConsumptionOptions consumption;cspark::NetworkOptions network;cspark::ScanPlanningOptions scan;bool sql_compat=false;std::set<std::string> roles;
+        fs::path extensions=".deps/duckdb_extensions";cspark::QueryConsumptionOptions consumption;cspark::ScanPlanningOptions scan;bool sql_compat=false;std::set<std::string> roles;
         for(int i=4;i<argc;i+=2) {
             const std::string option=argv[i],value=argv[i+1];
             if(option=="--advertise-host")advertise=value;
+            else if(option=="--aqe"){require(value=="on" || value=="off","--aqe requires on or off");execution_options.aqe_enabled=value=="on";}
             else if(option=="--catalog")catalog_endpoint=cspark::Endpoint::parse(value);
             else if(option=="--metadata"){catalog_endpoint=cspark::Endpoint::parse(value);iceberg_metadata=true;}
             else if(option=="--internal-warehouse")internal_warehouse=fs::absolute(value).lexically_normal();
@@ -78,7 +80,7 @@ bool run_cluster_cli(int argc,char **argv) {
             else if(option=="--task-timeout-ms" || option=="--admission-timeout-ms"){
                 int timeout=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),timeout);
                 require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && timeout>0 && timeout<=3600000,"Coordinator timeout must be 1..3600000 ms");
-                if(option=="--task-timeout-ms")network.task_timeout_ms=timeout;else network.admission_timeout_ms=timeout;
+                if(option=="--task-timeout-ms")execution_options.task_timeout_ms=timeout;else execution_options.admission_timeout_ms=timeout;
             }
             else if(option=="--consumer-lease-ms"){int lease=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),lease);require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size() && lease>=2000,"consumer lease must be at least 2000 ms");consumption.lease_ms=lease;}
             else if(option=="--result-staging-bytes"){uint64_t bytes=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),bytes);require(parsed.ec==std::errc{} && parsed.ptr==value.data()+value.size(),"invalid result staging byte capacity");consumption.result_staging_bytes=bytes;}
@@ -139,7 +141,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 else add(plan.source_name,plan.snapshot);
                 return cspark::lower_bound_plan(plan,fixed,partitions,cspark::JoinStrategy::Auto,scan);
             };
-        cspark::ClusterQueryService service(bind,advertise,argv[3],std::move(compiler),network,5000,
+        cspark::ClusterQueryService service(bind,advertise,argv[3],std::move(compiler),execution_options,5000,
             lower,consumption,[resolve,authorize](const std::vector<std::string> &names,const std::string &principal) {
                 authorize(principal);std::vector<cspark::BoundPlan> bindings;
                 for(const auto &name:names)bindings.push_back(cspark::source_binding(name,resolve(name,{})));

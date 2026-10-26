@@ -371,3 +371,134 @@ Join 分别追加 `--workload join --join-strategy shuffle --expect-join-strateg
 该模式已于 2026-10-22 在 macOS/Linux VM 布局实测通过，证据位于 `runs/cross-os-lost-mirror/`。故障期间的 Linux Worker PID/命令核对及 SIGKILL 记录为 `worker-kill.json`；移走的镜像文件及摘要保留。恢复 Worker 完成 3 个任务、重新读取 399 字节源文件，活动选择集合仅包含 producer attempt 1 和两个 consumer attempt 1。旧 producer attempt 0 选择文件留作历史，但已有 invalidated 标记，不参与结果。生产代码未修改，故障仅注入到新建测试查询。
 
 正常 PG 游标现改为远端清单后逐分区下载。Coordinator 的 final_fetch_ns/finish_ns 不再覆盖游标消费期文件传输，不能与旧全量结果下载版本直接比较；本地结果暂存额度随副本删除归还，Worker 结果保留有独立额度及 TTL。当前未运行这一路径的基准，也无网络字节、峰值磁盘或延迟收益证据。
+
+
+### Query control phase wall intervals
+
+`coordinator-timings.json` retains version 2 and its existing fields. The optional
+`control` object (version 1) measures only the main Stage execution window using
+a query-local monotonic clock. It is advisory and never authorizes task dispatch,
+output selection or recovery. It does not alter optimization choices or retries.
+
+`phases` reports calls and cumulative wall nanoseconds for AQE eligibility/decision
+(`aqe_decision`), proof collection/decision validation/encoding/immutable publication
+(`aqe_record`), and activation (`aqe_activate`); task request construction/admission,
+preparation/checkpoint/capability checks, and submit RPC; status RPC, result validation
+(including output hashes), durable selection/resource release, and DAG completion
+application (including output statistics). Async timers start when the pool closure
+executes, excluding queue residence. Scope exit records exceptions as well as success.
+The phase call count is a count of measured operations, not a task count.
+
+Concurrent cumulative times are not an additive wall-time partition. `coverage_ns`
+is an eight-element nonoverlapping partition of `window_ns`: index bits 1, 2 and 4
+mean AQE, preparation/dispatch and completion respectively. Index 0 is time outside
+these measured operations (including Worker execution, pool/poll/lock waits and
+uninstrumented bookkeeping); indices 3/5/6/7 explicitly retain overlapping groups.
+Intervals are clipped to the Stage window; summing all eight entries equals that
+window. CPU usage and Worker timings remain separate, overlapping views.
+
+A query retains at most 100000 intervals; `dropped_spans` makes truncation visible.
+Missing diagnostics or a nonzero drop count cannot establish complete coverage.
+Reporting happens after scheduler work drains, inside existing best-effort timing
+publication. No Task/ExecutionPlan wire or saved recovery format changes.
+
+### AQE activation trace and metrics
+
+Set `CSPARK_AQE_TELEMETRY=1` in the master process environment before creating a
+query. Default is disabled. Each query directory receives `aqe-trace.json`
+(Chrome/Perfetto complete events, microsecond display timestamps plus exact
+nanosecond args) and `aqe-metrics.prom` (Prometheus text histograms in seconds,
+call/error counters and dropped-span count). The query directory supplies query
+identity; stage and activation revision are trace arguments only, never metric
+labels. Revision numbers count activation entries after durable append, not
+successful installations; an error root indicates installation did not complete.
+All spans use one query-local monotonic clock; this is not a distributed clock
+or cross-process tracing protocol. Parent IDs express nesting, so inclusive
+phase sums must not be added. Subtract direct-child interval unions for exclusive
+time. A failed child can be handled while its parent succeeds.
+
+The 13 fixed phase names bound metric cardinality. Trace storage is capped at
+10,000 spans per query; metrics continue counting after the cap or allocation
+failure, with explicit dropped count. Disabled collection stores no spans.
+Collection is serialized by the existing query scheduler state lock; exporters
+run after activation unwinds, on both success and query error. No SQL text,
+result data or file paths are recorded in trace arguments. Export is best effort
+and does not authorize execution/recovery or affect query outcomes. Files are
+local, end-of-query snapshots; this slice does not provide an HTTP scrape
+endpoint, OTLP transport, sampling policy, lock-wait measurement or PG/Worker
+trace propagation. Abrupt process death can lose unexported telemetry; recovery
+continues to use authoritative checkpoints exclusively.
+
+For resident PG, QueryService result release deletes its query directory. Set
+`CSPARK_AQE_TELEMETRY_DIR` to an explicit local diagnostic root to export under
+`ROOT/QUERY_ID/` before release; configure retention/permissions for that root
+outside the query service. Unset means the ordinary query directory and its
+ordinary lifetime. The exporter creates no recovery claims. A missing/unwritable
+sink logs an export failure and leaves the query outcome unchanged. The explicit
+sink is opt-in and has no automatic disk-retention service in this slice.
+
+Activation comparison update: `contract_compare` replaces the former
+`contract_encode_compare` phase name; both measure the task-change contract
+comparison, but only the older implementation serializes plans in that phase.
+`materialization_validate` includes full graph validation and either an exact
+comparison with the writer's independently decoded codec-validated committed
+revision, or the original codec gate for callers without that evidence. Compare
+both phases and total activation time to avoid mistaking moved work for savings.
+
+### AQE decision-record timing
+
+The same optional telemetry now includes `record` (Coordinator proof preparation,
+writer setup and append) plus `record_append` and its child phases. It retains
+activation metric names and adds 17 fixed names, making 30 bounded phase labels.
+`record_candidate` includes candidate recomputation and its initial metadata
+checks; `record_plan_encode` is the existing full encode + decode/validation,
+`record_candidate_check` compares candidate fields and secondary binding;
+`record_snapshot_decode` is the additional independent-state decode.
+`record_base_digest` and `record_previous_digest` hash persisted files;
+`record_payload_digest` hashes the complete new record. `record_payload_encode`
+constructs/quotes the payload, and `record_revision_encode` wraps later revisions
+and hashes the previous effective plan bytes. These encoding/hashing phases are
+memory work, not disk publication. `record_write` includes path checks, revision
+directory creation/sync when first required, and buffered temporary-file write/
+close. `record_publish` includes the existing durable immutable publication and
+temporary cleanup; it is not pure fsync latency. `record_install` swaps committed
+writer state; `record_writer_init` times the optional constructor (later calls
+only test presence). Never add parent `record`/`record_append` to their children.
+
+Record context uses the proposed next activation ordinal before durable append.
+A rejected/budget-skipped record can therefore have no matching activation and
+can reuse that ordinal on a later attempt. Root span IDs distinguish attempts;
+an error=false record is not proof of durable publication or activation: inspect
+publish/install spans and authoritative checkpoints. Ordering, budgets, checks,
+serialization, durable publication and full replay are unchanged.
+
+Snapshot reuse update: the record writer retains the independent decoded plan
+returned by the encoder's mandatory round-trip validation. No second decode is
+performed after payload construction. `record_snapshot_decode` remains a stable
+metric name with zero calls on this path; `record_plan_encode` still includes
+the complete decode/validation and now retains its result. Compare their combined
+cost and total record time before/after; zero duplicate-decode time does not mean
+validation was skipped. The first writer construction is unchanged.
+
+### AQE enable/disable comparison
+
+`coordinator-serve ... --aqe on|off` selects the policy for new queries on that
+service; omitted means on. This is a service-start option, not a SQL GUC or hot
+reload. C++ callers can set `NetworkOptions::aqe_enabled` per query. Off skips new
+AQE decisions before candidate evaluation/proof preparation/record append and
+activation; it retains initial physical planning, ordinary task output validation,
+selection, statistics, retries and checkpoints. It does not delete or ignore
+previously committed AQE revisions during resume. The effective saved option is
+reported as `aqe_enabled` in Coordinator timing JSON.
+
+Default-on writes the unchanged execution.context v1 bytes. Off writes v2 with
+an `aqe 0` line after depot options; this reader accepts v1 (on) and v2 (explicit
+boolean), and resume restores saved options before execution. Older binaries
+reject v2; no mixed-version off-context recovery is claimed. Task/ExecutionPlan
+and adaptive revision wire formats are unchanged. Changing process policy cannot
+rewrite an existing query's recovery history.
+
+Compare original SQL/data/types/comparator with one binary and identical
+telemetry/topology. Compare whole SQL request and Worker execution counts as well
+as AQE time: off can launch more tasks, so AQE time is not a predicted end-to-end
+saving. A small interleaved on/off sample is diagnostic, not a stable benchmark.

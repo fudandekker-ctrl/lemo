@@ -11,6 +11,7 @@ struct NetworkOptions {
     int task_timeout_ms = 60000;
     int admission_timeout_ms = 60000;
     std::string advertise_host = "127.0.0.1";
+    bool aqe_enabled = true;
 };
 
 

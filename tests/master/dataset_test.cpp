@@ -4,6 +4,7 @@
 #include "cspark/master/output_tracker.hpp"
 #include "cspark/master/shuffle_manager.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
+#include "cspark/master/plan_comparison.hpp"
 #include "cspark/master/stage_execution.hpp"
 #include "cspark/master/stage_outputs.hpp"
 #include "cspark/storage/immutable_file.hpp"
@@ -259,7 +260,9 @@ void adaptive_coalescing() {
     fs::permissions(directory/"result-coalescing.plan",fs::perms::owner_write,fs::perm_options::add);
     { std::ofstream file(directory / "result-coalescing.plan", std::ios::app); file << "trailing";check(bool(file)); }
     rejects([&] { load_coalesced_result_plan(directory, plan, "adaptive", receipts); });
-    runtime.replace_unstarted_tasks(decision->plan, decision->revised_stages);
+    AqeTelemetry activation_observed(true);
+    runtime.replace_unstarted_tasks(decision->plan, decision->revised_stages, &activation_observed);
+    check(activation_observed.metrics()[AqeTelemetry::ContractEncodeCompare].calls == 1);
     check(runtime.ready(parent->id) != nullptr);
     check(!coalesce_result_partitions(plan, materialized, 1));
     auto bad = materialized; bad.statistics.port_partitions.begin()->second.stored_bytes++;
@@ -298,7 +301,8 @@ void adaptive_coalescing() {
     }
     early.replace_unstarted_tasks(chain->plan, chain->revised_stages);
     check(early.ready(upstream_id) != nullptr);
-    rejects([&] { runtime.replace_unstarted_tasks(chain->plan, chain->revised_stages); });
+    rejects([&] { runtime.replace_unstarted_tasks(chain->plan, chain->revised_stages, &activation_observed); });
+    check(activation_observed.metrics()[AqeTelemetry::ExpectedBuild].errors == 1);
     const auto chain_directory = directory / "chain";
     fs::create_directories(chain_directory);
     save_plan(chain_directory / "execution.plan", plan, "adaptive");
@@ -325,6 +329,130 @@ void adaptive_coalescing() {
     check(fs::is_regular_file(chain_directory/"adaptive-revisions/1.plan"));
     const auto combined = load_coalesced_result_plan(chain_directory,plan,"adaptive",receipts);
     check(combined && encode_plan(*combined,"adaptive") == encode_plan(next->plan,"adaptive"));
+    const auto incremental_directory = directory/"incremental";
+    fs::create_directories(incremental_directory);
+    save_plan(incremental_directory/"execution.plan",plan,"adaptive");
+    const auto original_bytes = fingerprint_local_file(incremental_directory/"execution.plan").sha256;
+    AdaptivePlanWriter writer(incremental_directory,plan,"adaptive");
+    const auto independent = decode_plan(encode_plan(plan,"adaptive"),"adaptive");
+    check(same_adaptive_plan(plan,independent));
+    const auto changed_current = [&](auto mutate) {
+        auto changed = independent;
+        mutate(changed);
+        check(!same_adaptive_plan(plan,changed));
+        rejects([&] {writer.append(changed,map_view,*chain);});
+        check(!fs::exists(incremental_directory/"result-coalescing.plan"));
+    };
+    changed_current([](auto &p) {p.strategy_reason += "changed";});
+    changed_current([](auto &p) {++p.partition_count;});
+    changed_current([](auto &p) {++p.result_port;});
+    changed_current([](auto &p) {p.result_sql += " ";});
+    changed_current([](auto &p) {p.snapshots.push_back({"other",1,"file:/snapshot",1});});
+    changed_current([](auto &p) {++p.stages.front().tasks.front().output_ports.front().buckets;});
+    changed_current([](auto &p) {p.stages.front().tasks.front().input_ports.front().read_group=7;});
+    changed_current([](auto &p) {p.stages.front().tasks.front().inputs.front().range=ParquetReadRange{0,1};});
+    changed_current([](auto &p) {
+        auto &path=p.stages.front().tasks.front().inputs.front().file;
+        path="/"+path.native(); // Preserve exact wire spelling, even for equivalent POSIX paths.
+    });
+    changed_current([](auto &p) {p.stages.front().tasks.front().local_plan=p.stages.front().local_plan;});
+    changed_current([](auto &p) {p.stages.front().local_plan->outputs.front().required=false;});
+    changed_current([](auto &p) {p.stages.front().local_plan->nodes.back().offset++;});
+    changed_current([](auto &p) {p.stages.front().local_plan->nodes.back().rows_frame=LocalRowsFrame{};});
+    // A retained non-const alias must not mutate the writer's committed state.
+    auto aliased = independent;
+    std::shared_ptr<BoundExpression> mutable_expression;
+    for (auto &stage : aliased.stages) for (auto &node : stage.local_plan->nodes)
+        if (!mutable_expression && !node.expressions.empty()) {
+            mutable_expression=std::make_shared<BoundExpression>(*node.expressions.front());
+            node.expressions.front()=mutable_expression;
+        }
+    check(bool(mutable_expression));
+    const auto original_qualifier=mutable_expression->qualifier;
+    mutable_expression->qualifier="frontend-only";
+    check(!same_adaptive_plan(aliased,independent));
+    rejects([&] {encode_plan(aliased,"adaptive");});
+    rejects([&] {writer.append(aliased,map_view,*chain);});
+    mutable_expression->qualifier=original_qualifier;
+    const auto alias_directory=directory/"mutable-alias";
+    fs::create_directories(alias_directory);
+    save_plan(alias_directory/"execution.plan",aliased,"adaptive");
+    ExecutionPlan codec_snapshot;
+    const auto alias_wire=encode_plan(aliased,"adaptive",&codec_snapshot);
+    check(alias_wire==encode_plan(aliased,"adaptive"));
+    check(same_adaptive_plan(codec_snapshot,decode_plan(alias_wire,"adaptive")));
+    check(same_adaptive_plan(codec_snapshot,aliased));
+    AdaptivePlanWriter alias_writer(alias_directory,aliased,"adaptive");
+    ++mutable_expression->integer;
+    check(!same_adaptive_plan(codec_snapshot,aliased));
+    rejects([&] {alias_writer.append(aliased,map_view,*chain);});
+    check(!fs::exists(alias_directory/"result-coalescing.plan"));
+    AqeTelemetry record_observed(true);
+    record_observed.context(chain->consumer_stage,1);
+    auto wrong = *chain; wrong.producer_generation++;
+    rejects([&] {writer.append(plan,map_view,wrong,nullptr,&record_observed);});
+    check(record_observed.metrics()[AqeTelemetry::RecordAppend].errors == 1);
+    check(record_observed.metrics()[AqeTelemetry::RecordCandidate].errors == 1);
+    check(record_observed.metrics()[AqeTelemetry::RecordPlanEncode].calls == 0);
+    check(!fs::exists(incremental_directory/"result-coalescing.plan"));
+    auto unrelated = *chain; unrelated.plan.strategy_reason += "changed";
+    rejects([&] {writer.append(plan,map_view,unrelated);});
+    check(!fs::exists(incremental_directory/"result-coalescing.plan"));
+    check(writer.append(plan,map_view,*chain,nullptr,&record_observed));
+    rejects([&] {writer.append(plan,map_view,*chain);});
+    const auto validated = writer.validated_plan();
+    MaterializationState fast(plan,"adaptive",original_bytes);
+    AqeTelemetry fast_timing(true);
+    fast.replace_unstarted_tasks(chain->plan,chain->revised_stages,&fast_timing,&validated);
+    check(fast_timing.metrics()[AqeTelemetry::ContractEncodeCompare].calls == 1);
+    const auto reject_activation = [&](auto mutate) {
+        auto changed = decode_plan(encode_plan(chain->plan,"adaptive"),"adaptive");
+        mutate(changed);
+        MaterializationState checked(plan,"adaptive",original_bytes);
+        rejects([&] {checked.replace_unstarted_tasks(changed,chain->revised_stages,nullptr,&validated);});
+        rejects([&] {checked.replace_unstarted_tasks(changed,chain->revised_stages);});
+        // Rejection must not install a partial new plan.
+        checked.replace_unstarted_tasks(chain->plan,chain->revised_stages,nullptr,&validated);
+    };
+    reject_activation([](auto &p) {p.strategy_reason += "changed";});
+    reject_activation([](auto &p) {p.result_sql += " ";});
+    reject_activation([](auto &p) {p.snapshots.push_back({"other",1,"file:/other",1});});
+    reject_activation([](auto &p) {p.stages.front().tasks.front().inputs.front().file="/other";});
+    reject_activation([](auto &p) {p.stages.front().local_plan->nodes.back().offset++;});
+    MaterializationState undeclared(plan,"adaptive",original_bytes);
+    rejects([&] {undeclared.replace_unstarted_tasks(chain->plan,{},nullptr,&validated);});
+    MaterializationState foreign(plan,"different-query",original_bytes);
+    rejects([&] {foreign.replace_unstarted_tasks(chain->plan,chain->revised_stages,nullptr,&validated);});
+    auto malformed=chain->plan;malformed.strategy_reason.push_back('\0');
+    validate_plan(malformed); // Graph-valid, but forbidden by the wire gate.
+    rejects([&] {undeclared.replace_unstarted_tasks(malformed,chain->revised_stages);});
+    auto rejected_output=independent;
+    rejects([&] {encode_plan(malformed,"adaptive",&rejected_output);});
+    check(same_adaptive_plan(rejected_output,independent));
+    rejects([&] {encode_plan(chain->plan,"",&rejected_output);});
+    check(same_adaptive_plan(rejected_output,independent));
+    auto oversized=chain->plan;oversized.strategy_reason=std::string(8*1024*1024,'x');
+    rejects([&] {undeclared.replace_unstarted_tasks(oversized,chain->revised_stages);});
+    rejects([&] {encode_plan(oversized,"adaptive",&rejected_output);});
+    check(same_adaptive_plan(rejected_output,independent));
+    record_observed.context(next->consumer_stage,2);
+    check(writer.append(chain->plan,next_view,*next,nullptr,&record_observed));
+    check(record_observed.metrics()[AqeTelemetry::RecordPlanEncode].calls == 2);
+    check(record_observed.metrics()[AqeTelemetry::RecordSnapshotDecode].calls == 0);
+    check(record_observed.metrics()[AqeTelemetry::RecordPreviousDigest].calls == 1);
+    check(record_observed.metrics()[AqeTelemetry::RecordPublish].calls == 2);
+    check(record_observed.metrics()[AqeTelemetry::RecordInstall].calls == 2);
+    // The reused canonical encoding must preserve the existing persisted chain
+    // byte for byte, including both the initial record and later revisions.
+    for (const auto &record : {"result-coalescing.plan", "adaptive-revisions/1.plan"})
+        check(fingerprint_local_file(incremental_directory/record).sha256 ==
+            fingerprint_local_file(chain_directory/record).sha256);
+    const auto incremental = load_coalesced_result_plan(incremental_directory,plan,"adaptive",receipts);
+    check(incremental && encode_plan(*incremental,"adaptive") == encode_plan(next->plan,"adaptive"));
+    check(fingerprint_local_file(incremental_directory/"execution.plan").sha256 == original_bytes);
+    rejects([&] {AdaptivePlanWriter reopened(incremental_directory,plan,"adaptive");});
+    auto incomplete = receipts; incomplete.pop_back();
+    rejects([&] {load_coalesced_result_plan(incremental_directory,plan,"adaptive",incomplete);});
     auto missing_next = receipts; missing_next.pop_back();
     rejects([&] {load_coalesced_result_plan(chain_directory,plan,"adaptive",missing_next);});
     rejects([&] {save_adaptive_result_plan(chain_directory,chain->plan,next_view,*next,receipts);});

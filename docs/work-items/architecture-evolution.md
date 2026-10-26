@@ -982,3 +982,370 @@ Q14显式延长期限重验ordered_equal（150.66秒），报告 `runs/q14-corre
 最终影响范围12/12通过（156.67秒），`runs/regression-means-final-scope.log`；没有新增失败或bootstrap问题。模块边界213文件、Python语法、文档链接和差异预检通过；运行时/模块在19条resident至范围验收间仅CLI增加显式期限入口，核心聚合实现不变。相关制品/源码与报告摘要 `runs/regression-means-validation/summary.json`。
 
 用户最新收尾指令覆盖此前再跑完整99的约定：若原始99均已有正确证据则结束，不再加功能/性能优化或额外完整回归。已逐项读取并核对7份报告：历史3117538完整78条+Q88延长1条，CTE贯通13条，Empty默认Q11/Q74及Q4延长3条，当前Q23/Q31/Q64三条和Q14延长1条，唯一query id覆盖1..99，全部保留exact ordered/bag比较；数据manifest与SQL摘要逐报告相同。**99/99仅为跨5个binary版本分批累计正确，不是最新制品一次整批验收、默认20秒99/99或回归无退化证明。** 原失败/拒绝/超时报告原样保留，逐条所用制品/来源/耗时见 `runs/sql-capabilities-cumulative-closeout/correctness-audit.json`。没有启动最新完整99；本轮据此结束，性能/后续矩阵条目另开专项。本地按完成边界提交，不推送。
+
+
+<a id="aqe-incremental-writer"></a>
+## AQE正常更新去除历史链重复重放（2026-10-26）
+
+用户授权先处理框架开销，HA留后续。基线f5925c3，独立worktree与分支codex/framework-overhead，不修改并行工作的主目录。历史报告seconds包含oracle/单独compile/查询及比较，本轮诊断在原始runner外加分段计时和query observe，不改SQL、数据、来源类型或比较器；生成探针位于runs/framework-overhead，不进入生产路径。
+
+基线Debug/macOS ARM64/SF0.01/双Worker单槽：Q96 SQL请求1.066秒、Worker累计0.185秒，Q83请求15.639秒、Worker累计1.028秒，均严格ordered_equal。Q83 Coordinator总14.248秒、master进程CPU11.791秒。Q88请求25.096秒报08006 RPC超时，未完成，不能记性能通过；一次3秒采样的查询控制线程全部样本位于save_adaptive_result_plan→load_coalesced_result_plan历史重放。复制其保存记录只读调用原重放函数，初始记录/追加4/8/13条分别0.231/0.871/1.523/2.978秒，不含Worker/新文件发布，不作为端到端收益。
+
+最小修正：新增查询内AdaptivePlanWriter，首次绑定原始计划、拒绝已有修订目录；每次比对当前内存计划，沿既有adaptive_text重算核验本次决策/物化绑定，保存旧格式不可变记录，成功后更新内存尾摘要/计划/累计预算。保持最多64份记录、32MiB单份和64MiB总预算；保留尾记录摘要检查和原始计划摘要验证。正常Coordinator改用该入口；旧独立save接口及load_coalesced_result_plan的完整链/收据/映射重放保持。Task/BoundPlan/ExecutionPlan wire、Worker调度重试/取消/输出选择语义不变，无HA实现或默认查询恢复策略变更。
+
+dataset专项新增两次增量追加后由原loader严格重放、错误generation/旧当前计划拒绝、新writer不能接管已有链、缺失收据拒绝及原execution.plan不变。开发聚焦dataset 1/1通过。最终范围预选dataset、stage_statistics、coordinator_checkpoint、typed_execution、typed_recovery、scheduler_retry、consumption、network_cluster、network_lifecycle、network_dag_recovery及全部六个network_resume、pg_resident共17项：覆盖AQE/输出/原始恢复格式/真实Worker丢失与取消、PG正常入口；PG转换/协议/类型/依赖未改，不运行无关存储和元信息全仓回归。先完成代码/文档/环境预检再运行此范围一次。最终查询对照与范围结果待补。
+
+
+同SQL/SHA、数据manifest、来源类型、PG module与原比较器的单轮优化后诊断：Q96请求0.989秒（基线1.066），Q83请求7.549秒（基线15.639，约降低51.7%）、Coordinator6.176秒/进程CPU4.136秒；Q88请求15.416秒严格bag_equal，Coordinator13.932秒/进程CPU11.794秒，基线25.096秒RPC失败不能计算完成耗时加速比。Q96/Q83均ordered_equal，无mismatch。请求计时不含独立oracle和compile，但包含正常SQL内部编译和返回；Worker累计不等于关键路径，不能直接相减作为框架耗时。构建为Debug、单机双Worker，非稳定多轮基准、非物理多机性能成绩；Q88仍有显著控制侧CPU成本，未宣称全部框架开销解决。对照runs/framework-overhead/comparison.json，基线/优化报告各自保留，未重跑完整99。
+
+
+最终范围一次17/17通过，304.60秒：pg_resident176.47秒、typed_execution50.61秒，typed_recovery原19种情形全部通过（runs/typed-recovery-hxl75mfy/recovery-acceptance.json），含共享输出复用/Worker丢块重启后lineage重算/原预算拒绝；network_cluster及所有分场景恢复、取消和表结果恢复均通过。无bootstrap失败或测试失败。模块边界213文件、差异检查通过；运行源码/测试和binary/module冻结摘要验收后未变。仅文档收尾，不重复引擎回归。交付汇总runs/framework-overhead/delivery-summary.json，最终日志final-regression.log、制品摘要final-inputs.json与开发聚焦日志均保留。同制品仅原始3条诊断，不声明全99验收或全仓CTest；未实现master HA。按完整修正边界本地提交、不推送。
+
+
+<a id="aqe-canonical-plan-reuse"></a>
+## AQE本次决策的规范计划编码复用（2026-10-26）
+
+基线6a71fc4，继续定位框架开销，HA仍后置。同一worktree分支内最小改动，仅execution_context.cpp内部helper及dataset兼容性断言，不改公共协议、编解码校验或任务调度状态机。
+
+诊断先尝试在线8秒采样；Q83正确，Q88在约0.687秒返回08006，observe中没有该Q88执行记录，采样窗口没有捕获其执行热点。该次干扰运行只保留诊断，不当性能基线或功能回退结论。随后无采样同SQL/SF0.01/Debug/双Worker单槽基线：Q96 0.935秒、Q83 7.380秒、Q88 16.370秒，全部严格一致。离线对保存的同一64-Stage计划执行100次encode_plan耗时6.152秒、100次validate_plan0.719秒；采样展示encode_plan→decode_plan与嵌套LocalPlan编解码/校验，是离线成本证据，不直接当整条查询CPU占比。
+
+源码确认adaptive_text对同一decision.plan在决策比对、记录正文各编码一次，AdaptivePlanWriter更新已提交内存状态时又编码一次。本次helper保留所有决策/物化检查，只生成一份经原encode_plan校验的规范编码，复用到三个位置；候选重算及候选编码比对不变。不新增通用缓存，不去除公共encoder内部decode校验，记录格式/摘要/预算/持久化与激活顺序、显式恢复完整重放均不变。dataset新增旧路径与增量路径的初始和后续修订文件SHA逐字节相同断言，开发聚焦1/1通过。
+
+最终选择与上批相同17项master/Worker/PG入口/恢复范围，理由是helper由AQE追加及兼容保存调用，必须验证原记录和恢复读取兼容；无类型/协议/PG转换/存储语义变更，不跑无关全仓范围。先完成代码/文档/环境预检，再对最终制品运行此范围一次。原始三条诊断与最终范围结果见下文。
+
+
+无采样同制品口径单轮对照：Q96请求0.935→0.914秒，Q83 7.380→6.407秒（约降低13.2%），Q88 16.370→14.228秒（约降低13.1%），分别ordered_equal/ordered_equal/bag_equal，无mismatch。SQL摘要、数据manifest与PG module摘要相同，正常请求计时不含独立oracle/compile但含SQL内部编译和返回；均Debug/macOS ARM64单机双Worker单槽，不作为稳定多轮或物理多机基准，不与历史混合计时直接比较。结果runs/framework-overhead-next/comparison.json；失败的采样尝试及无采样基线分别保留在baseline和baseline-clean。
+
+
+最终受影响范围一次17/17通过，288.16秒；pg_resident168.77秒、typed_execution46.96秒、typed_recovery原19情形全部通过（runs/typed-recovery-qei2b3ct/recovery-acceptance.json），所有六项network_resume与网络综合/DAG/生命周期、调度重试、消费取消均通过。无bootstrap失败或最终测试失败；早期在线采样的08006仅为单独诊断记录，未抹去。模块边界213文件、差异检查通过，运行源码/测试/binary/module冻结摘要验收后未变。交付汇总runs/framework-overhead-next/delivery-summary.json，范围注册final-registration.log与最终日志final-regression.log保留。未运行完整99或全仓CTest，不扩大性能结论；仅文档收尾不重复引擎回归。本地按本修正边界提交、不推送。
+
+
+<a id="control-phase-timings"></a>
+## Q83/Q88三段控制面计时（2026-10-26）
+
+用户明确只补AQE/任务准备派发/完成确认三段计时，先不改优化逻辑。基线b2acadb，同worktree/分支。新增查询内有界ControlTimings单调时钟区间，AQE分decision/record/activate，任务分build/admission/prepare/submit，完成分status/validate/select/apply。异步区间只记实际closure服务时间，不将队列等待伪装成工作；累计耗时与三个类别重叠mask覆盖分别输出，coverage_ns八项严格分割主Stage窗口。新字段嵌入原coordinator-timings.json v2的control v1对象；旧字段、调度顺序、优化决策、Task/ExecutionPlan/恢复格式不变。计时失败不改变执行结果，最多100000个区间且显式报告丢弃数。
+
+scheduler_retry新增确定性窗口裁剪、同组嵌套及跨组并发覆盖断言，开发聚焦1/1通过（4.22秒）。最终选dataset/scheduler_retry/typed_execution/typed_recovery/network_lifecycle/network_dag_recovery六项，覆盖调度/异步结果/真实失败/取消与DAG恢复；另用原始Q83/Q88真实PG链路严格比较。仅计时新增、不改PG转换/Worker/物理策略，不跑无关全仓或原始99。模块边界214文件；代码/文档/环境预检后对最终制品执行该范围一次。耗时分布与最终范围结果待补。
+
+
+同SQL/数据/来源类型及原比较器的真实PG单轮诊断完成：Q83请求6.533秒、主Stage窗口4.694秒，Q88请求14.899秒、窗口12.465秒，分别ordered_equal/bag_equal。AQE类别区间并集Q83 2.816秒/60.0%、Q88 9.499秒/76.2%；准备派发并集0.489秒/10.4%、0.679秒/5.4%；完成确认并集0.764秒/16.3%、1.228秒/9.9%。类别间有并发重叠0.224秒/4.8%、0.384秒/3.1%，必须扣除后再加未覆盖0.850秒/18.1%、1.442秒/11.6%，不能将并发累计百分比直接相加。AQE内部decision/record/activate：Q83 0.469/1.411/0.936秒，Q88 1.341/4.670/3.488秒；record含本次决策复核/编码与持久化，不冒称纯fsync。Q83/Q88实际记录13/24次更新，准备/提交/结果校验各62/88次，与Worker执行数一致。两个报告dropped_spans均0、8项coverage之和精确等于窗口，计时纳秒窗口与既有stages_ns差小于1微秒。完整分布runs/control-timing/distribution.json，原始SQL与observe在tpcds目录；不据前后单轮波动宣称性能变化，当前未做新的定点优化。
+
+
+最终受影响范围一次6/6通过，66.03秒；typed_recovery原19种情形全部通过（runs/typed-recovery-xkweitxk/recovery-acceptance.json），调度重试与网络DAG/生命周期取消亦通过；真实PG原始Q83/Q88严格一致。无环境bootstrap失败或测试失败。模块边界214文件、差异检查与计时覆盖完整性检查通过，运行源码/测试/binary/module冻结摘要验收后未变。仅文档收尾不重复引擎验证。改动仅诊断计时，不宣称性能优化或master HA；本地按计时边界提交、不推送。
+
+
+<a id="aqe-record-native-comparison"></a>
+## AQE决策复核/编码/记录定点优化（2026-10-26）
+
+用户授权只针对record计时段优化，保留正确性校验和恢复语义。基线6f3f396。既有完整编码有两次只为比较：当前内存计划对已提交状态、重算候选对外部决策。本次新增master内执行契约逐字段比较，覆盖ExecutionPlan/Stage/Task/LocalPlan/Expression及Schema、布局、快照、frame/聚合参数；路径按原始native拼写比较，表达式qualifier虽然不进入wire，但LocalPlan明确要求为空，比较器也显式检查，不能据此放宽本地表达式准入。候选规划重算/物化generation和统计/Attempt校验均保留；外部决策仍通过原encode_plan含decode/图/大小/版本校验生成唯一写入字节。未改计划激活、优化策略、持久化格式或同步/原子发布顺序。
+
+Writer已提交状态从相同规范字节独立decode，避免保留非const别名的调用方改变比较基准；先构造下个独立状态，成功发布后才替换。不是裸指针或共享可变对象命中缓存。恢复入口仍完整重放；旧保存接口及新Writer生成初始/后续记录逐字节一致断言保留。新增独立解码判等、当前计划布局/分组/范围/任务片段/窗口/结果/来源变化拒绝、无关决策计划变化拒绝、mutable expression alias拒绝、非法qualifier拒绝及路径拼写边界；开发dataset专项两次均通过（加入路径/qualifier边界的最终测试由下述范围验收覆盖）。
+
+首候选诊断使用同SQL SHA/数据manifest/来源类型/PG module及原严格比较器，Debug/macOS ARM64/SF0.01/单机双Worker单槽，基线及首候选各仅原始Q83/Q88一轮，不跑99或宣称稳定性能。Q83/Q88均ordered_equal/bag_equal；record段1.378→0.872秒和4.605→2.601秒；SQL请求6.598→5.914秒和13.982→11.688秒。record占Stage窗口Q83 28.2%→21.0%，Q88 39.2%→27.4%；基线/优化分别13/24次实际AQE记录，dropped_spans均0，coverage八项之和精确等于窗口。原始报告与同口径分布runs/aqe-record-opt/comparison.json，不能以占比增加/减少推断其他未改段的绝对收益。
+
+最终受影响范围预选dataset、stage_statistics、coordinator_checkpoint、typed_execution、typed_recovery、scheduler_retry、network_lifecycle、network_dag_recovery共8项，覆盖内存判等、原记录版本与严格加载、真实Worker/Coordinator失败与取消；另上述两条原始PG SQL验证正常主路径。公共协议/类型/PG转换与Worker实现未改，不运行无关全仓回归。代码/文档/环境预检完成后对该范围运行一次，结果待补。
+
+
+首轮8项范围7/8通过（71.08秒），dataset新增测试将LocalPlan禁止的非空qualifier误作为正例，实际由原校验正确拒绝；其余7项通过，原始两SQL严格一致。修正为encode/native writer双重拒绝断言，比较器显式比较qualifier；无准入放宽。最终重建后dataset聚焦1/1通过（1.26秒）。原始失败完整保存在candidate-regression-initial.log，初始输入摘要candidate-inputs-initial.json，未追改为一次全绿。因比较器运行源码修正，最终制品重跑原始两SQL并重新验收8项，不复用首候选为最终通过。
+
+
+最终制品同口径原始两SQL均严格一致，无mismatch：Q83 record 1.378→0.882秒（降低约36.0%），占Stage 28.2%→21.4%，请求6.598→6.092秒；Q88 record 4.605→2.615秒（降低约43.2%），占Stage 39.2%→27.3%，请求13.982→11.844秒。最终对照comparison.json使用optimized-final报告和binary摘要，首候选对照另存candidate-comparison-initial.json；两轮记录次数分别仍为13/24，无计时丢弃、mask分割完整。占比以各自主Stage窗口为分母；仅单轮诊断，不宣称稳定吞吐或物理多机收益。激活路径与优化选择未改。
+
+
+最终受影响范围8/8通过，65.00秒；typed_recovery原19种情形全部通过（runs/typed-recovery-_ptbbj20/recovery-acceptance.json），真实Worker/Coordinator恢复、DAG与取消/重试均保持。模块边界215文件、差异检查、SQL摘要/结果比较、计时coverage完整性及冻结输入一致性通过，无bootstrap失败。原始失败7/8与修正后最终8/8分列，不抹去失败、不称全仓回归；最终运行源码/binary/module摘要与optimized-final一致。仅文档收尾不重复引擎验证。本地按本定点修正提交、不推送。
+
+<a id="aqe-activation-observability"></a>
+## AQE activation contract and observability (2026-10-26)
+
+Scope: user authorized state/exception review, then activation trace/metrics and
+original Q88 measurement. No optimizer, codec comparison, validation, lock,
+checkpoint format or recovery policy changes. Worktree codex/framework-overhead.
+
+Source review: coordinator.cpp prepare appends durable revision before activation;
+DAGScheduler::submit_ready holds query state lock and only restores/begins/submits
+after prepare returns. StageOutputTracker builds a temporary ShuffleManager,
+checks pending selections, replaces OutputTracker/MaterializationState, then
+installs shuffle and its plan. MaterializationState validates graph, creates an
+expected copy with only declared task updates, compares two canonical encodings,
+and installs its plan. OutputTracker copies the plan; StageExecutionState checks
+round=0/waiting_dependencies, unchanged parents and task uniqueness, installs task
+sets and writes lifecycle events. Finally coordinator copies its plan. There is
+no multi-object rollback; intermediate exceptions can leave partial memory, and
+query error handling fences/abandons/aborts/detaches instead of submitting revised
+tasks. Error cleanup itself can throw on filesystem failures. Resume uses a new
+coordinator with original plan, durable revision replay and selected-output
+revalidation. This source audit does not certify all allocation/fsync failure
+points or HA. Contracts are recorded in the authoritative design.
+
+Implementation: optional query-local AqeTelemetry with 13 fixed phase metrics,
+parented bounded Chrome trace spans (stage, activation ordinal, exact ns,
+unwind error), second-based cumulative histogram buckets/count/sum, error count
+and trace-drop count. Explicit optional pointer propagated through existing
+activation owners; same operation order, checks and encoding retained. Default
+CSPARK_AQE_TELEMETRY disabled. Export exceptions are isolated on success and
+query-error paths; telemetry never authorizes scheduling/recovery. Distinct
+CSPARK_AQE_TELEMETRY_DIR permits explicit retention past QueryService release.
+No online scrape endpoint, OTLP, global trace IDs, lock-wait metrics, distributed
+propagation or automatic diagnostic-root retention is claimed.
+
+Validation development: scheduler_test initially failed compilation because its
+new ostringstream test lacked <sstream>; include fixed before tests. Focused
+scheduler_retry/dataset 2/2 passed (4.43s), covering nested parent/revision/stage,
+handled child errors, cap/drop while metrics continue, disabled collection and
+real materialization acceptance/rejection. Initial Q88 bag_equal, but its query
+release removed query-local telemetry, so it is not distribution evidence.
+Explicit sink added; final-source Q88 and affected regression follow below.
+
+Final-source Q88: original SQL/source types/manifest/PG module and exact comparator
+unchanged; bag_equal, request 12.445s, main Stage window 10.007s. 24 activation
+roots, 312 spans, zero drops/errors; trace parent containment and direct-child
+exclusive partition checked, metric counts/+Inf buckets/sums match trace exactly.
+Activation 2.711979s (27.10% of Stage); contract_encode_compare 2.321118s (85.59%
+of activation, 23.20% of Stage), shuffle_build 0.173586s (6.40%), separate
+materialization_validate 0.168964s (6.23%), all other exclusive time 0.048311s
+(1.78%). tracker_update 2.517580s is an inclusive parent and must not be added to
+its children. All plan copies together are about 0.033s; evidence supports
+addressing comparison-only serialization first, not a broad state-storage rewrite.
+No optimization is implemented or inferred from single-run request fluctuations.
+Debug/macOS ARM64/SF0.01/one host/two one-slot Workers; instrumented single-run
+diagnostic, not stable benchmark or multi-host production proof. Distribution and
+retained trace/metrics: runs/aqe-activation-observe/distribution.json and telemetry/.
+
+Final affected regression with telemetry enabled: 6/6 passed, 76.02s
+(dataset, scheduler_retry, typed_execution, typed_recovery, network_lifecycle,
+network_dag_recovery); typed recovery's 19 cases passed in
+runs/typed-recovery-l6vdmxf_/recovery-acceptance.json. Source/binary frozen hashes
+unchanged across Q88 and regression; module boundaries 216 files passed; no final
+test or bootstrap failures. No original99 or whole-repository regression claim.
+Existing source audit limitation remains: all activation allocation/log-I/O
+failure positions and unconditional error-cleanup completion are not certified.
+
+<a id="aqe-activation-native-comparison"></a>
+## AQE activation native comparison (2026-10-26)
+
+Authorized slice: remove the two comparison-only encoding round trips in AQE
+activation, preserve validation and recovery, measure original Q88. Baseline
+3891f55, with prior activation telemetry retained under
+runs/aqe-activation-observe. No Shuffle rebuild/copy, optimizer policy, task
+submission order, state lock, persistence format or exception/rollback changes.
+
+The full codec gate is more than validate_plan: it includes wire sizes/counts,
+versions, query identity and NUL constraints. MaterializationState therefore
+retains graph validation and now either checks exact equality with private
+ValidatedAdaptivePlan evidence lent by AdaptivePlanWriter over its independent
+codec-decoded committed snapshot and query identity, or performs the original
+codec gate once for standalone callers. The ordinary coordinator borrows this
+evidence only immediately after successful durable append under the same query
+lock; arbitrary caller plans cannot construct it. Existing expected-plan copy
+and declared-stage/task/selected/materialized checks remain; native exact field
+comparison replaces both comparison encodings. Existing persisted proof chain
+and full recovery replay are untouched. The telemetry phase is now
+contract_compare; materialization_validate includes evidence validation or the
+standalone fallback, so total activation is compared as well as the small phase.
+
+Development dataset 1/1 passed (1.91s). Added accepted-evidence activation,
+changed strategy/result SQL/snapshot/source path/local fragment rejection,
+missing declarations and foreign-query evidence rejection. Rejected updates
+are followed by a successful valid update to verify no partial installation.
+Graph-valid NUL and oversized payloads remain rejected through standalone codec.
+Existing independent-expression/alias tests, byte-identical persisted chains
+and complete replay/missing-receipt rejection remain part of this test.
+
+Final Q88 same original SQL/SHA, source types, manifest, PG module, exact
+comparator and telemetry-on settings as 3891f55 baseline: bag_equal, 24 activation
+revisions, 312 trace spans, no drops/errors. Comparison 2.321118s -> 0.007074s;
+whole activation 2.711979s -> 0.389201s (85.65% reduction), Stage share 27.10% ->
+4.95%. Main Stage window 10.006964s -> 7.867631s, request 12.445318s -> 10.121768s
+(18.67% single-run decrease). Comparison is now 0.090% of Stage; materialization
+validation (including codec-evidence equality) 0.173079s vs baseline 0.168964s,
+Shuffle build 0.166114s vs 0.173586s. This verifies the removed encoding work was
+not moved into another validation phase. Nested metric counts, histogram +Inf
+and sums match trace, parent containment/exclusive partition and control coverage
+check out. Baseline retained at runs/aqe-activation-observe; final comparison,
+trace and metric pointers in runs/aqe-activation-opt/comparison.json. Debug/macOS
+ARM64/SF0.01/single host/two one-slot Workers, one diagnostic run per artifact;
+not stable benchmark, full99 or physical multi-host evidence.
+
+Final affected regression once on frozen final sources/binary/module, telemetry
+on: 7/7 passed, 71.40s (coordinator_checkpoint, dataset, typed_recovery,
+typed_execution, scheduler_retry, network_lifecycle, network_dag_recovery).
+Typed recovery 19 cases in runs/typed-recovery-w9qlaa_0/recovery-acceptance.json.
+No test/bootstrap failures. Module ownership 216 files passed; diff checks and
+frozen hashes unchanged. Durable record bytes/replay/missing-receipt validation
+remain covered by dataset/checkpoint/recovery tests. Non-atomic activation and
+failure-cleanup limitations remain unchanged, not solved by this optimization.
+
+<a id="aqe-record-observability"></a>
+## AQE decision-record trace decomposition (2026-10-26)
+
+User authorized measurement before choosing the next optimization. Baseline
+1370a33, same managed worktree codex/framework-overhead. Added 17 fixed phases
+under the existing optional bounded telemetry, preserving the 13 activation
+phase names. Coordinator record root covers selected-manifest proofs, optional
+writer initialization and append; append spans current-state check, deterministic
+candidate recomputation/metadata check, original plan encode+roundtrip validation,
+candidate/secondary equality, original/previous file digests, payload/revision
+encoding, independent snapshot decode, payload digest, write/path preparation,
+durable publication and committed-state install. Revision encoding includes the
+existing previous effective-plan byte hash; write includes first revision-dir
+sync; publication includes temporary cleanup and is not pure fsync time.
+Root/append inclusive time is never added to children. Existing operation order,
+condition checks, return values, budgets, codec, publication and recovery replay
+are unchanged; no optimization or persistence removal is implemented.
+
+Record context precedes append, with proposed next activation ordinal; failed or
+budget-skipped attempts may have no activation or reuse ordinal later. Root
+span ID distinguishes attempts, and no telemetry success flag authorizes recovery.
+Same max10000 trace storage, metrics continue after cap, no SQL/data/path labels,
+no online endpoint/OTLP/HA claim. See benchmarking section for exact boundaries.
+
+Focused dataset 1/1 passed (1.40s): new failure-path assertions verify candidate
+rejection increments candidate/append errors and does not reach encoding; two
+successful revisions verify encode/decode/publication/install counts and previous
+record digest only on the later revision. Existing exact record byte comparison,
+replay, missing receipts, immutable expression snapshot and rejection tests remain.
+
+Final-source original Q88, same SQL SHA/manifest/source types/PG module and exact
+comparator as 1370a33: bag_equal, request 9.421134s, Stage window 7.199028s.
+24 record roots followed by 24 activation roots; 718 spans, no errors/drops.
+Trace parent containment, root record-before-activation pairing, full exclusive
+partition, histogram count/+Inf/sum agreement and control-window coverage pass.
+Record 2.586035s/35.92% of Stage. Non-overlapping child distribution:
+plan encode+roundtrip validation 1.116883s/43.19%; candidate recomputation/check
+0.662113s/25.60%; independent snapshot decode 0.532069s/20.57%; write/path prep
+0.015700s/0.61%; durable publication/temporary cleanup 0.060187s/2.33%; all other
+exclusive work ~0.199083s/7.70%. Optional writer init (first call builds, remaining
+calls only check) totals 0.068924s; previous/base file digests 0.024494/0.025145s;
+payload/revision encoding 0.022972/0.025455s, with revision encoding including
+previous effective-plan memory hash. Parent append 2.516009s/97.29% overlaps
+children and is not additive. Disk write/publication is not the main measured
+cost. Original encode_plan already invokes decode_plan and discards its decoded
+value; returning/transferring that independent validated state to the writer is
+therefore the next concrete optimization candidate (~0.532s measured duplicate
+decode), subject to preserving full codec limits and mutable-alias isolation.
+No such optimization is included here, and the 9.421s single-run fluctuation is
+not claimed as a speedup from instrumentation.
+
+Raw report/observation and retained trace/metrics pointers are in
+runs/aqe-record-observe/distribution.json. Debug/macOS ARM64/SF0.01/single host/two
+one-slot Workers; no stable benchmark, full99 or physical-cluster claim.
+
+Final affected regression with telemetry enabled: 7/7 passed, 80.91s
+(coordinator_checkpoint, dataset, typed_recovery, typed_execution,
+scheduler_retry, network_lifecycle, network_dag_recovery), including 19 recovery
+cases in runs/typed-recovery-c4olf2z1/recovery-acceptance.json. No test/bootstrap
+failures; boundaries 216 files passed, diff check and frozen runtime/test/binary/
+module hashes unchanged after Q88 and regression. Only documentation closeout
+follows; no repeat engine regression is required for that closeout.
+
+<a id="aqe-snapshot-reuse"></a>
+## Reuse codec-validated AQE snapshot (2026-10-26)
+
+User authorized removal of the separately measured repeated record snapshot
+decode, preserving complete validation, alias isolation and recovery. Baseline
+5b5cfc3, codex/framework-overhead managed worktree. Additive encode_plan overload
+can retain the result of the same mandatory decode_plan of canonical bytes;
+old interface delegates with nullptr and keeps the same validation path. The
+serializer/parser, protocol versions, size/count/NUL/query checks are unchanged.
+Writer obtains that independent state from adaptive_text and discards it on
+rejection, installing it only after durable publication. Removed the second
+decode; did not alter candidate recheck, record encoding, hashing, fsync/atomic
+publication, checkpoint chain, task activation or recovery replay. Initial writer
+construction remains unchanged. The reserved snapshot-decode metric remains
+present with zero calls; full decode remains inside record_plan_encode.
+
+Dataset tests cover identical wire bytes and decoded fields, caller mutable
+expression changes not affecting retained decoded state, failed NUL/empty-query/
+oversized encodes leaving output unchanged, exact persisted revision chain
+bytes/replay and record telemetry expecting no extra snapshot decode. Because
+this touches shared plan codec, final validation will run the registered complete
+60-test CTest set once after code/docs/environment preflight, rather than claiming
+a narrow filtered run as complete. Original Q88 runs separately with the same
+telemetry-on topology to avoid regression-load interference.
+
+Focused dataset 1/1 passed, 1.40s. Original Q88 exact bag_equal with unchanged SQL
+SHA, source types, data manifest and PG module: request 9.421134s -> 9.105164s,
+Stage window 7.199028s -> 6.807840s. Record 2.586035s -> 2.012733s (22.17% single-run
+reduction), Stage share 35.92% -> 29.56%. Extra snapshot decode 0.532069s/24 calls
+-> zero/zero calls; full mandatory encode+roundtrip validation remains
+1.116883s -> 1.103245s, so validation was not skipped or shifted to an unmeasured
+phase. 24 record/activation roots, 694 spans, no drops/errors; trace parent
+containment/exclusive partition and metrics counts/+Inf/sums match, control
+coverage partitions the Stage window exactly. Initial writer construction and
+all other record phases remain unchanged. Original/baseline artifacts retained,
+comparison and trace/metric pointers in runs/aqe-snapshot-opt/comparison.json.
+Debug/macOS ARM64/SF0.01/single host/two one-slot Workers; single-run diagnostic,
+not a stable throughput or physical-cluster performance result.
+
+Final registered full CTest run: 59/60 passed, 612.38s; only s3_table_write failed
+at test_s3_table_write.py:384. Diagnostics retained actual/expected context paths
+in runs/aqe-snapshot-opt/s3-path-diagnostic.json: actual uses the worktree's
+.deps/duckdb_extensions symlink spelling, expected incorrectly resolves it to
+the main checkout. Both identify the same dependency directory. The insert
+context contract requires absolute lexical normalization, not symlink resolution
+(encode/decode in src/cli/insert_execution.cpp; write-fixture path normalization
+in src/cli/main.cpp). This assertion is unrelated to the changed plan decoder.
+The first standalone diagnostic omitted CTest's CSPARK_PRIVATE_PG_DEBUG=1 and
+hit a frontend setup error; the second inherited that setting and reproduced the
+original path assertion with values captured. All diagnostic logs are retained;
+neither setup error nor assertion was treated as a codec regression or green run.
+
+Minimal validation-scope extension: correct that one test expectation to
+os.path.abspath(sys.argv[3]), preserving its exact lexical-path assertion and
+all fault/recovery checks. No engine/configuration change. Re-ran the original
+registered s3_table_write once, 1/1 passed (34.46s), with the same binary and
+original CTest environment/command. Reuse the other 59 tests from the full run:
+this is not a claim that the original full invocation was 60/60 green. Final
+coverage is the original 59 passes plus the corrected affected test pass. Runtime,
+new codec tests, executable and PG module frozen hashes remained unchanged across
+Q88/full run/retest; final-inputs.json additionally records corrected test hash.
+Typed recovery includes 19 cases in runs/typed-recovery-5yyy1axy/recovery-acceptance.json.
+Module boundaries 216 files and diff check passed. No further engine regression
+is needed for documentation-only closeout.
+
+<a id="aqe-policy-switch"></a>
+## Default-on AQE policy and Q88 on/off comparison (2026-10-26)
+
+User authorized a default-enabled opt-out and performance comparison, explicitly
+asked not to run tests. No CTest/unit/recovery test suite is run for this slice.
+Build and original Q88 diagnostics only; lack of new failure/recovery regression
+must remain explicit. Baseline aec81ac, codex/framework-overhead worktree.
+
+NetworkOptions adds trailing bool aqe_enabled=true, preserving existing aggregate
+initializers. coordinator-serve accepts strict --aqe on|off (omitted on), passes
+options to new queries. The prepare callback returns before checked-stage,
+candidate, proof, writer and activation work when disabled. Normal planning,
+output validation, statistics, selected Attempts, retries and checkpoints remain.
+Timing JSON reports effective saved policy. Default-on execution.context remains
+byte-layout v1; off writes v2 with aqe 0 after depot. Reader accepts v1 as on and
+v2 explicit 0/1, validates no trailing data, and resume restores saved options.
+Existing revision replay occurs before context use and is never bypassed by the
+new flag. This is source-audited recovery behavior, not newly fault-tested proof;
+old binaries reject v2. No Task/ExecutionPlan/revision wire or SQL GUC change.
+
+Diagnostic runner copies the original existing probe and adds only service AQE
+argument selection. Same executable/module/SQL/source data/comparator, SF0.01,
+Debug/macOS ARM64, one host/two one-slot Workers, telemetry on. Run order is
+default-on, off, off, explicit-on (two samples each, not a stable benchmark).
+A bounded polling collector retains execution.context before ordinary query
+release, permitting inspection of actual persisted mode without changing query
+cleanup. No concurrent regression workload is introduced.
+
+Build succeeded, no compiler warnings/errors. Four original Q88 runs all strict
+bag_equal; identical executable/module/manifest/SQL hashes, all completed attempts
+match dispatched task counts, trace drops/errors zero. Default-on and explicit-on
+both report aqe_enabled=true, context v1 and 24 revisions. Off runs report false,
+context v2/aqe 0, empty AQE traces, zero decision/record/activation calls. Contexts
+were retained before normal release; this verifies saved bytes, not C++ resume
+fault behavior. Runtime/runner/binary frozen hashes stayed unchanged across runs.
+
+SQL request seconds: default-on 8.926797, off1 4.721407, off2 5.003759,
+explicit-on 8.926524. Two-sample means: on 8.926661s vs off 4.862583s (45.53%
+lower for this sample); Stage 6.705890s vs 2.672399s; Coordinator process CPU
+5.158490s vs 1.505624s; AQE cumulative 3.679313s vs zero. Actual Worker executions
+are 88 in both policies: AQE did not reduce task count in this sample, despite
+24 revisions. This supports prioritizing AQE overhead/adoption benefit checks;
+it does not establish that AQE is useless for larger/skewed data. Default remains
+on as requested. No test suite or recovery regression was run, per explicit user
+instruction; no production-readiness/mixed-version/physical-cluster performance
+claim. Detailed samples and trace pointers: runs/aqe-switch/comparison.json.

@@ -85,6 +85,10 @@ void schema(std::ostream &out, const Schema &columns) {
 }
 
 std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id) {
+    return encode_plan(plan, query_id, nullptr);
+}
+
+std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, ExecutionPlan *validated) {
     validate_plan(plan);
     require(!query_id.empty(), "empty query identity");
     std::ostringstream out;
@@ -171,7 +175,8 @@ std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id) 
     }
     auto text = out.str();
     // Apply exactly the same size, field and graph constraints to both directions.
-    decode_plan(text, query_id);
+    if (validated) *validated = decode_plan(text, query_id);
+    else decode_plan(text, query_id);
     return text;
 }
 ExecutionPlan decode_plan(const std::string &text, const std::string &expected_query_id) {

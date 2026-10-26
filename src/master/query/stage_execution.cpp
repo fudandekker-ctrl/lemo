@@ -47,7 +47,8 @@ void StageExecutionState::event(uint32_t id, const std::string &detail) {
     events_ << std::quoted(query_) << ' ' << id << ' ' << stage.round << ' ' << stage.state << ' ' << std::quoted(detail) << std::endl;
     require(bool(events_), "cannot write lifecycle log");
 }
-void StageExecutionState::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages) {
+void StageExecutionState::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, AqeTelemetry *telemetry) {
+    AqeTelemetry::Scope lifecycle(telemetry, AqeTelemetry::LifecycleUpdate);
     std::map<uint32_t, std::set<uint32_t>> replacements;
     for (auto id : stages) {
         const auto &stage = stages_.at(id);

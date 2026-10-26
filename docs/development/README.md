@@ -2,7 +2,9 @@
 
 本轮已按用户要求结束：**原始TPC-DS 99/99分批累计正确**，证据来自7份报告、5个binary版本，不是最终制品一次完整回归，也不代表默认20秒99/99。累计核对保留原始SQL摘要、同一数据manifest及精确比较标准，见[逐条审计](../../runs/sql-capabilities-cumulative-closeout/correctness-audit.json)。用户最新指示覆盖此前收尾必须再跑完整99的约定：确认全部正确后立即结束，不再加功能、性能优化或额外完整回归。最后功能为v37回归均值；最终影响范围12/12通过（156.67秒）。剩余性能、通用UDF/新类型等矩阵开放项留给后续专项，不作为本轮继续扩展的理由。
 
-更新日期：2026-10-26。最新交付提交为 `17a318e`（LocalPlan v37 成对回归均值及累计正确性收尾）。架构仍为 PG → adapter → C++ 关系优化/分布式规划与执行/AQE → Worker/DuckDB。标准设计定义目标与契约，能力矩阵列当前实现，交付记录保存各制品的验证证据。
+框架开销/AQE观测与默认开启开关已完成main集成验收，来源截至`bf46c49`；主完整68/68、独立metadata 2/2、关闭AQE恢复19/19通过。验证与清理见[集成记录](../work-items/framework-overhead-integration.md)。原始SQL正确性批次已结束，集成验证不重启该批次。
+
+更新日期：2026-10-26。最新SQL交付提交为 `17a318e`（LocalPlan v37 成对回归均值及累计正确性收尾）。架构仍为 PG → adapter → C++ 关系优化/分布式规划与执行/AQE → Worker/DuckDB。标准设计定义目标与契约，能力矩阵列当前实现，交付记录保存各制品的验证证据。
 
 验收口径分开保留：
 
@@ -195,3 +197,48 @@ LocalPlan v37成对回归均值已实现REGR_AVGX/REGR_AVGY：nullable DOUBLE、
 
 
 原先4条默认超时case已按用户优先正确性的要求延长验证：Q23 37.27秒、Q31 23.68秒、Q64 139.91秒，以及Q14 150.66秒，均ordered_equal。Q14首次触发现有admission60秒期限，CLI显式配置到1800000ms后完成，默认调度/重试规则不改；两份报告与完整范围见[记录](../work-items/architecture-evolution.md#regression-means-v37)。这是开发子集累计证据，不替代最终制品完整99。
+
+框架开销修正（2026-10-26，基线f5925c3）：正常AQE更新使用查询内AdaptivePlanWriter增量追加，避免逐次加载并重放此前整条修订链；本次决策校验、不可变记录格式/预算、发布先于任务激活及显式恢复完整重放保持。HA留待后续。Q96/Q83/Q88同SQL同数据对照与受影响范围验收见[本轮记录](../work-items/architecture-evolution.md#aqe-incremental-writer)；最终受影响范围17/17通过，Q83请求15.64→7.55秒，Q88本轮基线RPC失败→15.42秒严格一致；单轮诊断不作为稳定基准。
+
+AQE编码去重（基线6a71fc4）：本次决策的规范计划编码复用于比对、记录和已提交内存状态；不改变校验、记录格式或恢复语义。原始三条诊断及受影响17项验收见[本轮记录](../work-items/architecture-evolution.md#aqe-canonical-plan-reuse)，受影响范围17/17通过；本轮单轮Q83 7.38→6.41秒、Q88 16.37→14.23秒，均严格一致，非稳定性能基准。
+
+控制面计时（基线b2acadb）：仅增加主Stage窗口的AQE/准备派发/完成确认及子段区间，显式扣除并发重叠、不改优化逻辑。Q83/Q88严格一致，AQE区间占Stage窗口60.0%/76.2%，内部record/activate为最大两项；6/6受影响范围通过。计量定义见[基准口径](../benchmarking.md)，结果见[本轮记录](../work-items/architecture-evolution.md#control-phase-timings)。
+
+AQE record定点修正（基线6f3f396）：内存逐字段执行契约比较替代两次纯判等完整编码，保留候选重算/最终编解码校验/独立已提交状态与原恢复记录。原始Q83/Q88最终制品严格一致，record段1.378→0.882秒、4.605→2.615秒，占Stage 28.2%→21.4%及39.2%→27.3%；最终8/8通过，单轮诊断不当稳定基准，范围验收见[本轮记录](../work-items/architecture-evolution.md#aqe-record-native-comparison)。
+
+AQE activation observability (2026-10-26): state/exception contract reviewed and
+optional bounded trace + histogram snapshots added without optimizer/codec or
+recovery-policy changes. Q88 exact bag_equal; 24 activations take 2.712s, of which
+comparison-only full plan encodings take 2.321s/85.6%. Affected regression 6/6,
+including 19 recovery cases; local diagnostic export is not distributed telemetry
+or atomic activation certification. See [record](../work-items/architecture-evolution.md#aqe-activation-observability)
+and [usage](../benchmarking.md#aqe-activation-trace-and-metrics).
+
+AQE activation comparison optimization (2026-10-26): private writer-owned
+codec-validation evidence plus exact native comparison removes two redundant
+activation encodings, while standalone callers retain a codec gate. Original
+Q88 bag_equal; activation 2.712 -> 0.389s, Stage share 27.1% -> 4.95%, request
+12.45 -> 10.12s (single-run diagnostic). Final affected 7/7 with 19 recovery cases;
+no HA, atomic-install or full99 claim. See [record](../work-items/architecture-evolution.md#aqe-activation-native-comparison).
+
+AQE record observation (2026-10-26): original Q88 bag_equal; record 2.586s,
+encode+roundtrip 43.2%, candidate recomputation 25.6%, independent snapshot decode
+20.6%, write/publication combined 2.9%. Added trace/metrics only; no optimization
+or recovery behavior change. Final affected 7/7 including 19 recovery cases.
+Next candidate is reuse of the codec-decoded independent state, retaining all
+wire checks and alias isolation. See [record](../work-items/architecture-evolution.md#aqe-record-observability).
+
+AQE codec snapshot reuse (2026-10-26): the writer retains the independently decoded
+result of mandatory encoding validation, removing its second snapshot decode.
+Q88 bag_equal; record 2.586 -> 2.013s, Stage share 35.9% -> 29.6%, request
+9.42 -> 9.11s (single-run diagnostic). Full current 60-test invocation initially
+59/60: one S3 test assumed resolved rather than preserved symlink paths. Corrected
+only that fixture expectation; its original test passed on retest, reusing the
+unchanged binary's other 59 passes and 19 recovery cases. See [record](../work-items/architecture-evolution.md#aqe-snapshot-reuse).
+
+AQE opt-out (2026-10-26): default on, coordinator-serve --aqe on|off and per-query
+C++ NetworkOptions::aqe_enabled. Effective policy is saved (on context v1, off
+context v2) and reported in timings; existing revision replay is preserved.
+Q88 ABBA two samples each: mean on 8.93s vs off 4.86s, same 88 Worker tasks,
+all strict bag_equal; small-data diagnostic only. Build/Q88 only, no automated
+or recovery tests by user instruction. See [record](../work-items/architecture-evolution.md#aqe-policy-switch).

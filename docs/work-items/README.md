@@ -128,3 +128,5 @@ M02 已完成并纳入上表；[原始任务卡](M02-master-worker-compute.md)�
 - [输入读取与计算流水化计划](input-compute-pipeline.md)：逐行执行、逐文件背压、聚合状态、Join 推进及恢复/性能的五片计划和交付证据。
 
 - [标量函数与集合判断](scalar-functions.md)：IN/NOT IN、NOT、SUBSTRING、CONCAT、LIKE/NOT LIKE 的统一扩展与原始 99 条验证。
+
+- [框架开销与AQE观测main集成](framework-overhead-integration.md)：来源bf46c49、main并行改动保留、默认开启/关闭恢复及集成验证。

@@ -1,6 +1,9 @@
+#include "cspark/master/aqe_telemetry.hpp"
+#include <sstream>
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/master/local_scheduler.hpp"
 #include "cspark/master/network_scheduler.hpp"
+#include "cspark/master/control_timings.hpp"
 #include "cspark/executor/executor.hpp"
 
 #include <chrono>
@@ -284,6 +287,44 @@ int main(int argc, char **argv) {
     if (argc == 3 && std::string(argv[1]) == "worker") return worker(argv[2]);
     const auto root = fs::temp_directory_path() / ("cspark retry 'quoted'-" + std::to_string(getpid()));
     try {
+        using Aqe = cspark::AqeTelemetry;
+        Aqe observed(true, 1);
+        observed.context(7, 3);
+        {
+            Aqe::Scope root(&observed, Aqe::Activation);
+            try {
+                Aqe::Scope child(&observed, Aqe::ContractEncodeCompare);
+                throw std::runtime_error("expected telemetry unwind");
+            } catch (const std::runtime_error &) {}
+        }
+        require(observed.metrics()[Aqe::Activation].calls == 1 &&
+            observed.metrics()[Aqe::Activation].errors == 0 &&
+            observed.metrics()[Aqe::ContractEncodeCompare].errors == 1 && observed.dropped() == 1,
+            "AQE bounded trace must retain complete metrics and unwind outcome");
+        std::ostringstream trace, metrics;
+        observed.write_trace(trace); observed.write_metrics(metrics);
+        require(trace.str().find("\"parent_span_id\":1") != std::string::npos &&
+            trace.str().find("\"revision\":3") != std::string::npos &&
+            trace.str().find("\"stage\":7") != std::string::npos &&
+            trace.str().find("\"error\":true") != std::string::npos &&
+            metrics.str().find("cspark_aqe_phase_seconds_count{phase=\"activation\"} 1") != std::string::npos,
+            "AQE export lost context, hierarchy, errors or metric counts");
+        Aqe disabled(false);
+        { Aqe::Scope ignored(&disabled, Aqe::Activation); }
+        require(disabled.metrics()[Aqe::Activation].calls == 0, "disabled AQE telemetry recorded work");
+        using Timing = cspark::ControlTimings;
+        const auto distribution = Timing::summarize({
+            {Timing::AqeDecision, 0, 10}, {Timing::TaskPrepare, 5, 15},
+            {Timing::TaskSubmit, 6, 9}, {Timing::ResultValidate, 12, 18}}, 2, 20);
+        require(distribution.coverage_ns == std::array<uint64_t, 8>{2,3,2,5,3,0,3,0},
+            "control timing overlap partition or window clipping");
+        require(distribution.elapsed_ns[Timing::AqeDecision] == 8 &&
+            distribution.elapsed_ns[Timing::TaskPrepare] == 10 &&
+            distribution.elapsed_ns[Timing::TaskSubmit] == 3 &&
+            distribution.elapsed_ns[Timing::ResultValidate] == 6,
+            "control timing cumulative duration differs from union coverage");
+        require(Timing::summarize({}, 2, 20).coverage_ns[0] == 18,
+            "empty control timing window lost unmeasured time");
         test_scheduling_boundary();
         test_network_scheduler_boundary();
         require(argc == 2, "expected production executable path");

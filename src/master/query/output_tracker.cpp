@@ -6,10 +6,11 @@
 #include <stdexcept>
 
 namespace cspark {
-void OutputTracker::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages) {
+void OutputTracker::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, AqeTelemetry *telemetry, const ValidatedAdaptivePlan *validated) {
     for (auto id : stages) if (selected_count(id) != 0 || ready(id))
         throw std::invalid_argument("adaptive stage already selected");
-    materializations_.replace_unstarted_tasks(plan, stages);
+    materializations_.replace_unstarted_tasks(plan, stages, telemetry, validated);
+    AqeTelemetry::Scope install(telemetry, AqeTelemetry::TrackerInstall);
     plan_ = plan;
 }
 namespace {

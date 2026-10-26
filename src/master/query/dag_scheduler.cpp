@@ -90,6 +90,7 @@ void DAGScheduler::handle_events(TaskSchedulerQuery &scheduler, const Callbacks 
         for (auto id : callbacks.worker_lost(worker)) invalidate_stage(id);
     }
     for (const auto &event : events) {
+        auto completion_timer = scheduler.control_timings()->measure(ControlTimings::ResultApply);
         auto &stage = stages_.at(event.execution.stage_id);
         if (!stage.current || stage.state != State::Running || stage.current->task_set != event.task_set ||
             stage.current->execution.round != event.execution.round) continue; // old Stage Attempt

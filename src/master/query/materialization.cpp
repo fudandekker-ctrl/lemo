@@ -4,8 +4,19 @@
 #include <stdexcept>
 
 namespace cspark {
-void MaterializationState::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages) {
+void MaterializationState::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, AqeTelemetry *telemetry, const ValidatedAdaptivePlan *validated) {
+    AqeTelemetry::Scope validation(telemetry, AqeTelemetry::MaterializationValidate);
     validate_plan(plan);
+    if (validated) {
+        if (validated->query_ != query_ || !same_adaptive_plan(plan, validated->plan_))
+            throw std::runtime_error("adaptive plan differs from codec-validated revision");
+    } else {
+        // Standalone callers retain the complete wire limits and round-trip gate.
+        // The hot path supplies evidence from the already committed writer.
+        encode_plan(plan, query_);
+    }
+    validation.stop();
+    AqeTelemetry::Scope expected_timer(telemetry, AqeTelemetry::ExpectedBuild);
     auto expected = plan_;
     std::set<uint32_t> unique;
     for (auto id : stages) {
@@ -17,7 +28,11 @@ void MaterializationState::replace_unstarted_tasks(const ExecutionPlan &plan, co
         if (updated == plan.stages.end() || previous == expected.stages.end()) throw std::runtime_error("adaptive stage missing");
         previous->tasks = updated->tasks;
     }
-    if (encode_plan(expected, query_) != encode_plan(plan, query_)) throw std::runtime_error("adaptive plan changes undeclared fields");
+    expected_timer.stop();
+    AqeTelemetry::Scope contract(telemetry, AqeTelemetry::ContractEncodeCompare);
+    if (!same_adaptive_plan(expected, plan)) throw std::runtime_error("adaptive plan changes undeclared fields");
+    contract.stop();
+    AqeTelemetry::Scope install(telemetry, AqeTelemetry::MaterializationInstall);
     plan_ = plan;
 }
 MaterializationState::MaterializationState(const ExecutionPlan &plan, std::string query, std::string digest)

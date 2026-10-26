@@ -1,4 +1,5 @@
 #pragma once
+#include "cspark/master/aqe_telemetry.hpp"
 #include "cspark/plan/plan.hpp"
 #include "cspark/master/scheduling.hpp"
 #include <fstream>
@@ -17,7 +18,7 @@ public:
     void fail(StageExecutionIdentity identity, bool cancelled, const std::string &detail);
     void invalidate(uint32_t stage);
     void abort(bool cancelled);
-    void replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages);
+    void replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, AqeTelemetry *telemetry = nullptr);
 private:
     struct Stage {
         uint64_t round = 0;

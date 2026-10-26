@@ -1,0 +1,101 @@
+#pragma once
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <mutex>
+#include <ostream>
+#include <vector>
+
+namespace cspark {
+// Advisory, query-local wall intervals. Neither records nor timing failures
+// authorize execution, selection, recovery or a change in scheduling order.
+class ControlTimings {
+public:
+    enum Phase { AqeDecision, AqeRecord, AqeActivate, TaskBuild, TaskAdmission,
+        TaskPrepare, TaskSubmit, ResultStatus, ResultValidate, ResultSelect,
+        ResultApply, PhaseCount };
+    struct Span { Phase phase; uint64_t begin, end; };
+    struct Summary {
+        std::array<uint64_t, PhaseCount> calls{}, elapsed_ns{};
+        // Bit 0 AQE, bit 1 preparation/dispatch, bit 2 completion. Mask zero
+        // is uninstrumented time; concurrent groups retain their own masks.
+        std::array<uint64_t, 8> coverage_ns{};
+    };
+    class Scope {
+    public:
+        Scope(ControlTimings &owner, Phase phase) : owner_(&owner), phase_(phase), begin_(owner.now()) {}
+        Scope(const Scope &) = delete;
+        Scope &operator=(const Scope &) = delete;
+        ~Scope() { stop(); }
+        void stop() noexcept {
+            if (!owner_) return;
+            owner_->record(phase_, begin_, owner_->now()); owner_ = nullptr;
+        }
+    private:
+        ControlTimings *owner_;
+        Phase phase_;
+        uint64_t begin_;
+    };
+    uint64_t now() const noexcept {
+        return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now()-origin_).count());
+    }
+    Scope measure(Phase phase) { return Scope(*this, phase); }
+    static Summary summarize(const std::vector<Span> &spans, uint64_t begin, uint64_t end) {
+        Summary result;
+        if (end <= begin) return result;
+        struct Event { uint64_t at; unsigned group; int change; };
+        std::vector<Event> events;
+        for (const auto &span : spans) {
+            const auto lo = std::max(begin, span.begin), hi = std::min(end, span.end);
+            if (hi <= lo) continue;
+            ++result.calls[span.phase]; result.elapsed_ns[span.phase] += hi-lo;
+            const unsigned group = span.phase <= AqeActivate ? 0 : span.phase <= TaskSubmit ? 1 : 2;
+            events.push_back({lo, group, 1}); events.push_back({hi, group, -1});
+        }
+        std::sort(events.begin(), events.end(), [](const auto &a, const auto &b) { return a.at < b.at; });
+        std::array<int, 3> active{};
+        uint64_t previous = begin;
+        for (const auto &event : events) {
+            unsigned mask = 0;
+            for (unsigned i = 0; i < 3; ++i) if (active[i]) mask |= 1U << i;
+            result.coverage_ns[mask] += event.at-previous;
+            active[event.group] += event.change; previous = event.at;
+        }
+        result.coverage_ns[0] += end-previous;
+        return result;
+    }
+    void write_json(std::ostream &out, uint64_t begin, uint64_t end) const {
+        std::vector<Span> spans;
+        { std::lock_guard<std::mutex> guard(mutex_); spans = spans_; }
+        const auto summary = summarize(spans, begin, end);
+        static constexpr const char *names[] = {"aqe_decision", "aqe_record", "aqe_activate",
+            "task_build", "task_admission", "task_prepare", "task_submit", "result_status",
+            "result_validate", "result_select", "result_apply"};
+        out << "{\"version\":1,\"window_ns\":" << (end > begin ? end-begin : 0)
+            << ",\"dropped_spans\":" << dropped_.load() << ",\"phases\":{";
+        for (unsigned i = 0; i < PhaseCount; ++i) {
+            if (i) out << ',';
+            out << '"' << names[i] << "\":{\"calls\":" << summary.calls[i]
+                << ",\"cumulative_ns\":" << summary.elapsed_ns[i] << '}';
+        }
+        out << "},\"coverage_ns\":[";
+        for (unsigned i = 0; i < 8; ++i) { if (i) out << ','; out << summary.coverage_ns[i]; }
+        out << "]}";
+    }
+private:
+    void record(Phase phase, uint64_t begin, uint64_t end) noexcept {
+        try {
+            std::lock_guard<std::mutex> guard(mutex_);
+            if (spans_.size() < 100000) spans_.push_back({phase, begin, end});
+            else ++dropped_;
+        } catch (...) { ++dropped_; }
+    }
+    std::chrono::steady_clock::time_point origin_ = std::chrono::steady_clock::now();
+    mutable std::mutex mutex_;
+    std::vector<Span> spans_;
+    std::atomic<uint64_t> dropped_{0};
+};
+} // namespace cspark

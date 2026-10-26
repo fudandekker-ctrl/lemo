@@ -2,6 +2,7 @@
 """Crash a typed coordinator at a durable Stage boundary and resume production CLI."""
 import argparse
 import json
+import os
 import socket
 import struct
 import shlex
@@ -18,6 +19,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('binary',type=Path);p.add_argument('fixture',type=Path)
     p.add_argument('--case',choices=('all','shared'),default='all')
+    p.add_argument('--aqe',choices=('on','off'),default='on')
     args=p.parse_args();binary=args.binary.resolve();fixture=args.fixture.resolve()
     root=Path(tempfile.mkdtemp(prefix='typed-recovery-',dir=ROOT/'runs'))
     db=duckdb.connect();source=root/'source.parquet'
@@ -33,7 +35,7 @@ def main():
             base_mode=mode.split('-',1)[1] if table or diamond or ordered or complete or shared else mode
             job=root/mode
             with (root/(mode+'-coordinator.log')).open('w') as log:
-                child=subprocess.Popen([str(fixture),str(job),str(source),worker.endpoint,'1' if base_mode=='budget' else '3']+(['table'] if table else ['diamond'] if diamond else ['ordered'] if ordered else ['complete'] if complete else ['shared'] if shared else []),stdout=log,stderr=log)
+                child=subprocess.Popen([str(fixture),str(job),str(source),worker.endpoint,'1' if base_mode=='budget' else '3']+(['table'] if table else ['diamond'] if diamond else ['ordered'] if ordered else ['complete'] if complete else ['shared'] if shared else []),stdout=log,stderr=log,env={**os.environ,'CSPARK_TEST_AQE_OFF':'1' if args.aqe=='off' else '0'})
                 ready=job/'test-consumer-ready';deadline=time.monotonic()+15
                 while not ready.exists() or not ready.read_text().strip():
                     if child.poll() is not None or time.monotonic()>deadline:raise RuntimeError('coordinator did not reach gate '+mode)
@@ -63,6 +65,10 @@ def main():
                     if status[1]!='1':raise AssertionError('typed replay executed twice')
                     worker.call(9,quote(replay_query))
                 child.kill();child.wait(timeout=5);child=None
+            context=(job/'execution.context').read_text()
+            if not context.startswith('CSPARK_EXECUTION_CONTEXT '+('2' if args.aqe=='off' else '1')+'\n'):
+                raise AssertionError('saved AQE context version mismatch '+mode)
+            if args.aqe=='off' and '\naqe 0\n' not in context:raise AssertionError('missing saved off policy')
             saved=(job/'execution.plan').read_bytes()
             if not saved.startswith(b'CSPARK_EXECUTION_PLAN 11\n' if table else b'CSPARK_EXECUTION_PLAN 3\n'):raise AssertionError('legacy execution format')
             selections=list((job/'tasks').glob('*.selected'))
@@ -115,7 +121,7 @@ def main():
                 if (base_mode!='selected') != bool(replacements):raise AssertionError('unexpected producer recomputation '+mode)
             if (job/'mirror').exists() or (job/'depot').exists():raise AssertionError('resume retained intermediates')
             evidence.append({'mode':mode,'saved_graph_unchanged':True,'bag_equal':True,'producer_selections':len(selections),'shared_producer_selections':len(shared_selections) if shared or diamond else 0})
-        (root/'recovery-acceptance.json').write_text(json.dumps({'cases':evidence,'scope':args.case},indent=2)+'\n')
+        (root/'recovery-acceptance.json').write_text(json.dumps({'cases':evidence,'scope':args.case,'aqe':args.aqe},indent=2)+'\n')
         print('PASS typed query/table/diamond/shared coordinator SIGKILL/resume, fixed graph, Worker restart, lost submit reply, incarnation fence with retained files, lineage repair and original budget',root)
     finally:
         if child and child.poll() is None:child.kill();child.wait()
