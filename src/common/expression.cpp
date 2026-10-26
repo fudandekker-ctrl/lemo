@@ -230,6 +230,7 @@ bool expression_requires_acceptance(const Expression &expression,unsigned depth)
 namespace cspark {
 DataType common_numeric_type(DataType a,DataType b) {
     if(a==b)return a;
+    if((a.kind==TypeKind::Date && b.kind==TypeKind::Timestamp) || (b.kind==TypeKind::Date && a.kind==TypeKind::Timestamp))return {TypeKind::Timestamp};
     require(numeric(a) && numeric(b),"no common numeric type");
     if(a.kind==TypeKind::Double || b.kind==TypeKind::Double)return {TypeKind::Double};
     if(a.kind==TypeKind::Float || b.kind==TypeKind::Float)return (a.kind==TypeKind::Decimal || b.kind==TypeKind::Decimal)?DataType{TypeKind::Double}:DataType{TypeKind::Float};

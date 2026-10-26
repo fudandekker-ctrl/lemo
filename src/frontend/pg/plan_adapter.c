@@ -1,5 +1,6 @@
 #include "internal.h"
 #include <utils/timestamp.h>
+#include <utils/fmgroids.h>
 #include <parser/parsetree.h>
 #include <parser/parse_coerce.h>
 #include <parser/parse_oper.h>
@@ -399,6 +400,10 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         }
         if(!f->args)cspark_pg_unsupported("function call without cast argument unsupported");
         Oid source=exprType(linitial(f->args));int32 typmod=exprTypmod(node);
+        if(list_length(f->args)==1 && ((f->funcid==F_TIMESTAMP_DATE && source==DATEOID && f->funcresulttype==TIMESTAMPOID) ||
+            (f->funcid==F_DATE_TIMESTAMP && source==TIMESTAMPOID && f->funcresulttype==DATEOID))){
+            out->kind=CSPARK_PG_CAST;children(out,f->args,owner,context,depth);return out;
+        }
         if(f->funcformat==COERCE_EXPLICIT_CALL || get_func_namespace(f->funcid)!=PG_CATALOG_NAMESPACE ||
             (source!=INT2OID && source!=INT4OID && source!=INT8OID && source!=NUMERICOID && source!=FLOAT4OID && source!=FLOAT8OID) ||
             (f->funcresulttype!=INT2OID && f->funcresulttype!=INT4OID && f->funcresulttype!=INT8OID && f->funcresulttype!=NUMERICOID && f->funcresulttype!=FLOAT4OID && f->funcresulttype!=FLOAT8OID) ||

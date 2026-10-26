@@ -67,6 +67,7 @@ public:
         // the frontend graph version. Retain the minimum version of every nested registered scalar.
         std::function<void(const Expression &)> promote=[&](const Expression &e){
             if(!e)return;
+            if(e->kind==ExpressionKind::Cast && e->children.size()==1 && ((e->type.kind==TypeKind::Timestamp && e->children[0]->type.kind==TypeKind::Date) || (e->type.kind==TypeKind::Date && e->children[0]->type.kind==TypeKind::Timestamp)))plan.version=std::max<uint32_t>(plan.version,53);
             if(e->type.kind==TypeKind::SmallInt)plan.version=std::max<uint32_t>(plan.version,21);
             if(e->type.kind==TypeKind::Float)plan.version=std::max<uint32_t>(plan.version,22);
             if(e->type.kind==TypeKind::Uuid)plan.version=std::max<uint32_t>(plan.version,40);

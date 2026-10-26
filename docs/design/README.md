@@ -1552,7 +1552,7 @@ v34复用v31 arguments段，无新字段，Correlation=12；必须恰好两个DO
 <a id="sql-capabilities-current-validation"></a>
 ### SQL能力当前实现与最终验证边界
 
-当前公共计划支持BoundPlan v4/v5、LocalPlan最高v52及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
+当前公共计划支持BoundPlan v4/v5、LocalPlan最高v53及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
 
 <a id="quantified-comparisons-v47"></a>
 ### 单列比较 ANY / ALL（LocalPlan v47）
@@ -1747,3 +1747,10 @@ master 为有分区键的已有窗口、具有等值键的内/外/Semi/Anti Join
 LocalPlan v38 增加内部 PartitionHash Scalar，v39 增加 RangeBucket 与 PartitionSort。Task v5 / ExecutionPlan v12 增加 Range 布局及有界直接桶号路由，旧版本原布局读取保留；BoundPlan v4/v5、Result v2/v3、Remote v7 与 Portal ABI2/兼容 revision2 不变。Worker 通告/准入统一 Task 5。Range 的键/方向/NULL、桶完整覆盖、Task 范围顺序与规范片段在持久图重验，未经证明的 AQE 合并/倾斜改写继续拒绝。没有第二套执行或恢复权威。
 
 固定 DuckDB 1.4.3 的等值加残余 Semi/Anti 误判重复行已有 SQL 与 Worker 独立反例；Anti 在 native 绑定用左外连接存在标记保留原袋，Semi 用 task-local 行身份及实际 Inner 匹配保留原袋，纯等值和原非等值分支保留。该实现修正不改变 Anti 的公共关系语义或 wire kind。完整源码对应、反例、验证与限制见[交付记录](../work-items/shuffle-distribution.md)。
+
+<a id="temporal-casts-v53"></a>
+### 无时区日期转换（LocalPlan v53）
+
+DATE→TIMESTAMP补零时刻，TIMESTAMP→DATE取历法日期，保留微秒输入、NULL与原生有限范围检查；无时区转换不读取会话TimeZone。公共Cast复用既有节点和v49布局，v53门禁及master新建片段版本提升保持保存/恢复合同。Worker直接使用固定DuckDB1.4.3原生有类型CAST；不将日期或时间戳经浮点数中转。DATE/TIMESTAMP共同类型为TIMESTAMP，用于VALUES、条件表达式及集合分支；PG绑定与权限保留，前端仅增加固定pg_catalog timestamp(date)/date(timestamp)重载。
+
+值域仍按[类型合同](types.md)区分来源与PG字面量/参数：PG DATE有限ISO 1—9999入口不因此扩大，超出原生TIMESTAMP范围的来源日期明确报错。DATE/TIMESTAMPTZ、TIME及命名时区转换不在本切片；不能据此宣称完整PG时间函数兼容。测试与实际制品见[持续交付](../work-items/sql-foundations.md)。

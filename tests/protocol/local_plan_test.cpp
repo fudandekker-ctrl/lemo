@@ -174,6 +174,22 @@ int main() {
             try{validate_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"BLOB precision accepted");
         }
         {
+            for(auto source : {TypeKind::Date,TypeKind::Timestamp}) {
+                const auto target=source==TypeKind::Date?TypeKind::Timestamp:TypeKind::Date;
+                Schema fields{{1,"value",{source},true}};
+                LocalPlan plan;plan.version=53;plan.inputs={{0,fields}};
+                LocalPlanNode input;input.schema=fields;plan.nodes={input};
+                LocalPlanNode project;project.id=1;project.kind=LocalNodeKind::Project;project.children={0};
+                project.schema={{2,"converted",{target},true}};
+                project.expressions={cast_expression(column(0,fields[0]),{target})};
+                plan.nodes.push_back(project);plan.outputs={{0,1,true}};
+                const auto wire=encode_local_plan(plan);
+                require(encode_local_plan(decode_local_plan(wire))==wire,"temporal CAST persistence");
+                plan.version=52;bool rejected=false;try{validate_local_plan(plan);}catch(const std::exception &){rejected=true;}
+                require(rejected,"temporal CAST accepted before v53");
+            }
+        }
+        {
             Schema fields{{1,"id",{TypeKind::Timestamp},true}};
             LocalPlan plan;plan.version=42;plan.inputs={{0,fields}};
             LocalPlanNode input;input.schema=fields;plan.nodes={input};plan.outputs={{0,0,true}};

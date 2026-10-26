@@ -391,6 +391,24 @@ int main() {
         fs::create_directories(directory);
         DuckDBExecutor executor((directory / "spill").string());
         {
+            const Schema schema{{1,"d",{TypeKind::Date},true},{2,"ts",{TypeKind::Timestamp},true}};
+            const auto source=directory/"temporal-input.parquet",output=directory/"temporal-output.parquet";
+            executor.query("COPY (SELECT CASE WHEN i%13=0 THEN NULL ELSE DATE '1969-12-31'+(i%31)::INTEGER END d, CASE WHEN i%17=0 THEN NULL ELSE make_timestamp((i-3000)::BIGINT) END ts FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+            LocalPlan plan;plan.version=53;plan.inputs={{0,schema}};
+            LocalPlanNode input;input.schema=schema;
+            LocalPlanNode project;project.id=1;project.kind=LocalNodeKind::Project;project.children={0};
+            project.schema={{3,"midnight",{TypeKind::Timestamp},true},{4,"day",{TypeKind::Date},true}};
+            project.expressions={cast_expression(column(0,schema[0]),{TypeKind::Timestamp}),cast_expression(column(0,schema[1]),{TypeKind::Date})};
+            plan.nodes={input,project};plan.outputs={{0,1,true}};plan=decode_local_plan(encode_local_plan(plan));
+            {ParquetOutputWriter writer(executor,project.schema,{output});executor.query(bind_local_output(plan,{{0,{source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+            const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+            const auto expected="SELECT d::TIMESTAMP,ts::DATE FROM read_parquet("+sql_string(source.string())+")";
+            require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"temporal CAST chunk/NULL/negative epoch mismatch");
+            executor.query("COPY (SELECT DATE '500000-01-01' d,NULL::TIMESTAMP ts) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+            bool rejected=false;try{executor.query(bind_local_output(plan,{{0,{source}}},0));}catch(const std::exception &){rejected=true;}
+            require(rejected,"out-of-range DATE converted to TIMESTAMP");
+        }
+        {
             LocalPlan plan;plan.version=52;LocalPlanNode values;values.id=1;values.kind=LocalNodeKind::Values;
             values.schema={{1,"k",{},true},{2,"v",{TypeKind::Decimal,38,2},true}};
             for(int64_t i=0;i<4500;++i){

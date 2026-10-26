@@ -115,3 +115,11 @@ PG ValuesScan接v52叶，完整列定型后更新RTE和Var，保留Describe的�
 聚焦`pg_exists_subquery/pg_literal_values/pg_adapter`3/3（86.37秒），见`runs/sql-foundations/batch-f2-exists-accepted.log`。EXISTS专项37条结果查询及准备参数（46.19秒），覆盖空/NULL/多列/重复、丢弃的错误目标表达式、COUNT/MAX空输入、无状态全局分组、重复空分组集、HAVING、窗口、LIMIT/OFFSET、集合、无外层FROM、嵌套与默认/物化CTE。内部ABI检查BOOLEAN NOT NULL、已有limit/count表示、零目标Empty和非法元数；最初ABI夹具的未使用Empty被公共验证正确拒绝，改为真实别名节点后通过，没有绕过验证。VALUES专项原EXISTS组合转为正例，33条（39.74秒），其余原pending仍保留。
 
 实际PG生成的零来源共享CTE/EXISTS计划保存后停PG，选中复用、Worker重启lineage重算、原预算三种恢复均通过，DAG不变、一个来源任务。制品：`runs/pg-resident-1k91zx_x/exists-acceptance.json`、`exists.bound`与`exists-pg-recovery-*`；CASE复现在pending_queries。相关ANY/ALL专项1/1（104.05秒，`batch-f2-quantified.log`），原scalar-subquery专项通过（`batch-f2-scalar.log`），原多行错误契约不变。构建、Python语法、模块边界、本地链接与diff检查通过；未跑全仓，仍仅macOS单机多进程证据。
+
+## G2：无时区DATE/TIMESTAMP共同类型与转换 v53
+
+公共Cast新增DATE↔TIMESTAMP组合准入，保留v49字节布局并由v53门禁；adapter只接固定PG17.4内置timestamp(date)/date(timestamp)，master递归保留新版本，Worker复用既有原生有类型CAST。DATE补零时刻、TIMESTAMP取历法日期，NULL和微秒保持，无浮点中转或会话时区依赖。共同类型扩至TIMESTAMP，贯通VALUES、CASE/COALESCE及集合运算。组合验证另暴露PG消去NULL分支后单参数COALESCE被adapter拒绝，现直接保留唯一参数，仍由PG绑定类型与ACL。DATE字面量/参数有限ISO 1—9999入口、timestamp精度门禁及时区转换限制保持；PG提前折叠产生的BC DATE常量仍按既有入口拒绝，未冒称扩大值域。
+
+本worktree完整构建通过；聚焦worker_local_plan/pg_literal_values/pg_adapter/local_plan 4/4（50.73秒），Worker新增6000行跨chunk双向EXCEPT ALL，覆盖DATE→TIMESTAMP、微秒时间戳→DATE、负纪元、NULL与重复；来源日期500000年转换明确失败。protocol覆盖v53双向Cast保存读取及v52拒绝。初轮发现COALESCE真实缺口后修复，日志保留，不计作环境失败。
+
+新增恢复及边界用例后的最终pg_literal_values 1/1（47.86秒）：39条结果与字段检查，另验证BC及正负无穷；实际PG生成共享v5/v53图，停止PG后通过已有输出复用、Worker重启lineage重算、预算耗尽拒绝3种情形，保存DAG字节不变。首次BC用例被PG折叠成不准入DATE常量，改用显式物化CTE验证运行时Cast；没有放宽字面量校验。实际制品为`runs/pg-resident-8ai66dj2/temporal-casts.bound`及`literal-values-acceptance.json`；日志`runs/sql-foundations/batch-g2-temporal-{build,tests,recovery,recovery-final}.log`。模块边界218文件、Python语法、增量文档本地链接与diff检查通过。未跑全仓回归；本批不解决NTILE、偏移RANGE、VALUES内部子查询参数或条件子查询需求域，总目标继续。

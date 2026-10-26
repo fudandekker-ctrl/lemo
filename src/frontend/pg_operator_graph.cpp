@@ -145,6 +145,7 @@ class GraphAdapter {
         std::vector<Expression> args;for(uint32_t i=0;i<e->children;++i)args.push_back(expression(e->args[i],children,depth+1,aggregate_result));
         if(e->kind==CSPARK_PG_SCALAR){if(text(e->value)=="round_even"){require(args.size()==1,"round-even arity");return round_even_expression(args[0]);}graph().version=std::max<uint32_t>(graph().version,scalar_contract(text(e->value)).min_version);return scalar_expression(text(e->value),std::move(args));}
         if(e->kind==CSPARK_PG_NUMERIC_WIDEN){require(args.size()==1,"numeric widen arity");return args[0];}
+        if(e->kind==CSPARK_PG_CAST && args.size()==1 && ((type.kind==TypeKind::Timestamp && args[0]->type.kind==TypeKind::Date) || (type.kind==TypeKind::Date && args[0]->type.kind==TypeKind::Timestamp)))graph().version=std::max<uint32_t>(graph().version,53);
         if(e->kind==CSPARK_PG_CAST){require(args.size()==1,"cast arity");auto target=type;
             if(target.kind==TypeKind::Decimal){
                 if(e->precision)target={TypeKind::Decimal,e->precision,e->scale};
@@ -161,7 +162,7 @@ class GraphAdapter {
             auto value=arithmetic_expression(op=="+"?ExpressionKind::Add:op=="-"?ExpressionKind::Subtract:op=="*"?ExpressionKind::Multiply:ExpressionKind::Divide,args[0],args[1]);
             if(value->type.kind==TypeKind::Date)graph().version=std::max<uint32_t>(graph().version,5);return value;}
         if(e->kind==CSPARK_PG_CASE)return case_expression(std::move(args));
-        if(e->kind==CSPARK_PG_COALESCE){require(args.size()>=2,"COALESCE arity");auto t=args[0]->type;bool nullable=true,known=false;
+        if(e->kind==CSPARK_PG_COALESCE){require(!args.empty(),"COALESCE arity");if(args.size()==1)return args[0];auto t=args[0]->type;bool nullable=true,known=false;
             for(const auto &arg:args){if(arg->kind!=ExpressionKind::Null){t=known?common_numeric_type(t,arg->type):arg->type;known=true;}nullable&=arg->nullable;}
             for(auto &arg:args)arg=cast_expression(arg,t);
             return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Coalesce,t,nullable,0,0,{}, {},0,std::move(args)});}

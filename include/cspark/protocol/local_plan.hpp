@@ -99,6 +99,7 @@ struct LocalOutputPort {
     bool required = true;
 };
 struct LocalPlan {
+    // v53 admits timezone-free DATE/TIMESTAMP casts with the v49 byte layout.
     // v52 adds zero-input Values: row-major expressions, width = schema size.
     // v51 admits lazy frame value/index arguments with the v49 byte layout.
     // v50 admits lazy LAG/LEAD parameters, retaining the v49 byte layout.

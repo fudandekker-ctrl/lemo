@@ -707,6 +707,11 @@ def main():
                 evidence.append({'sql':sql,'rows':len(rows),'fields':metadata})
                 return rows
             requests=[
+                "VALUES (DATE '2000-01-01'),(TIMESTAMP '2000-01-02 03:04:05.123456'),(NULL) ORDER BY 1 NULLS LAST",
+                "SELECT id,day::timestamp,(day::timestamp)::date FROM business.items ORDER BY id",
+                "SELECT v::date FROM (VALUES (TIMESTAMP '1969-12-31 23:59:59.999999'),(TIMESTAMP '2000-02-29 00:00:00'),(NULL::timestamp)) x(v) ORDER BY 1 NULLS LAST",
+                "SELECT CASE WHEN id%2=0 THEN day ELSE TIMESTAMP '2000-01-02 03:04:05.123456' END,COALESCE(NULL::date,day::timestamp) FROM business.items ORDER BY id",
+                "SELECT day FROM business.items UNION SELECT TIMESTAMP '2000-01-02 03:04:05.123456' ORDER BY 1",
                 'VALUES (1),(2),(NULL),(2) ORDER BY 1 NULLS LAST',
                 "VALUES (NULL::NUMERIC(38,2)),(123456789012345678901234567890123456.78::NUMERIC(38,2)),(-1.25::NUMERIC(38,2)) ORDER BY 1 NULLS FIRST",
                 'VALUES (1/2),(3/2),(NULL) ORDER BY 1 NULLS LAST',
@@ -759,23 +764,32 @@ def main():
             for request,code in [('VALUES (1,2),(1)','42601'),("VALUES ('invalid'::integer)",'22P02'),('VALUES (-32768::smallint)','22003'),("VALUES (1),(DATE '2000-01-01')",'42804')]:
                 rows,errors,_,_=client.query(request);assert errors and errors[0]['C']==code,(request,rows,errors)
             limitations=[]
-            for request in ["VALUES (DATE '2000-01-01'),(TIMESTAMP '2000-01-02 03:04:05')",'SELECT x.v FROM business.items a CROSS JOIN LATERAL (VALUES (a.id)) x(v)','VALUES ((SELECT MAX(id) FROM business.items)),(NULL)']:
+            for request in ['SELECT x.v FROM business.items a CROSS JOIN LATERAL (VALUES (a.id)) x(v)','VALUES ((SELECT MAX(id) FROM business.items)),(NULL)']:
                 rows,errors,_,_=client.query(request);assert errors and errors[0]['C']=='0A000',(request,rows,errors)
                 limitations.append({'sql':request,'reason':errors[0]['M']})
             query('CREATE ROLE cspark_reader');query('SET ROLE cspark_reader');assert query('VALUES (7),(NULL) ORDER BY 1 NULLS LAST')==[['7'],[None]];query('RESET ROLE')
             saved_constant=query('SELECT pg_catalog.cspark_compile('+literal(requests[-1])+')')[0][0];assert 'CSPARK_LOCAL_PLAN 52' in saved_constant,saved_constant
             (root/'constant-result.bound').write_text(saved_constant)
 
-            saved=query('SELECT pg_catalog.cspark_compile('+literal(requests[0])+')')[0][0];assert 'CSPARK_LOCAL_PLAN 52' in saved,saved
+            saved=query('SELECT pg_catalog.cspark_compile('+literal('VALUES (1),(2),(NULL),(2) ORDER BY 1 NULLS LAST')+')')[0][0];assert 'CSPARK_LOCAL_PLAN 52' in saved,saved
             (root/'literal-values.bound').write_text(saved)
             shared_sql=next(sql for sql in requests if sql.startswith('WITH x AS MATERIALIZED'))
             shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
             assert 'CSPARK_BOUND_PLAN 5' in shared and 'CSPARK_LOCAL_PLAN 52' in shared,shared
             shared_bound=root/'shared-literal-values.bound';shared_bound.write_text(shared)
+            temporal_sql="WITH x AS MATERIALIZED (SELECT v::date d,v FROM (VALUES (TIMESTAMP '1969-12-31 23:59:59.999999'),(TIMESTAMP '2000-02-29 00:00:00'),(NULL::timestamp)) t(v)) SELECT a.d,b.v FROM x a JOIN x b ON a.d=b.d ORDER BY 1"
+            values_check(temporal_sql)
+            temporal=query('SELECT pg_catalog.cspark_compile('+literal(temporal_sql)+')')[0][0]
+            assert 'CSPARK_BOUND_PLAN 5' in temporal and 'CSPARK_LOCAL_PLAN 53' in temporal,temporal
+            temporal_bound=root/'temporal-casts.bound';temporal_bound.write_text(temporal)
+            temporal_expected=db.execute(temporal_sql).fetchall()
+            assert query("SELECT v::date FROM (VALUES ('infinity'::timestamp),('-infinity'::timestamp)) t(v) ORDER BY 1")==[['-infinity'],['infinity']]
+            assert query("WITH x AS MATERIALIZED (SELECT v FROM (VALUES ('0001-01-01 01:02:03.000004 BC'::timestamp)) t(v)) SELECT v::date FROM x")==[['0001-01-01 BC']]
             run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
             from test_bound_recovery import check_bound_recovery
             recovery=check_bound_recovery(binary,root,shared_bound,file,db,[(1,1)]*4+[(2,2)],prefix='values-pg-recovery',kind='empty')
-            (root/'literal-values-acceptance.json').write_text(json.dumps({'queries':evidence,'recovery':recovery,'pending_queries':limitations,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
+            temporal_recovery=check_bound_recovery(binary,root,temporal_bound,file,db,temporal_expected,prefix='temporal-pg-recovery',kind='empty')
+            (root/'literal-values-acceptance.json').write_text(json.dumps({'queries':evidence,'recovery':recovery,'temporal_recovery':temporal_recovery,'pending_queries':limitations,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
             print('PASS VALUES '+str(len(evidence))+' SQL queries, standalone, derived, JOIN, CTE, sets, windows, NULLs and precision',flush=True)
             return
         if args.case=='cast-boundary':
