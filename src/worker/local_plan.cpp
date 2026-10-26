@@ -92,6 +92,13 @@ private:
     const LocalPlan &plan_;
     const std::vector<LocalInputBinding> &inputs_;
     d::shared_ptr<d::Binder> binder_;
+    const std::map<uint32_t,d::ColumnBinding> *column_overrides_=nullptr;
+    d::unique_ptr<d::Expression> shifted_expression(const Expression &e,const std::vector<Tree> &children,const std::map<uint32_t,d::ColumnBinding> &bindings) {
+        const auto prior=column_overrides_;column_overrides_=&bindings;
+        try{auto result=expression(e,children);column_overrides_=prior;return result;}
+        catch(...){column_overrides_=prior;throw;}
+    }
+
     d::unique_ptr<d::Expression> expression(const Expression &e, const std::vector<Tree> &children) {
         d::unique_ptr<d::Expression> result;
         connection_.context->RunFunctionInTransaction([&] { result = expression_internal(e, children); });
@@ -100,6 +107,11 @@ private:
     d::unique_ptr<d::Expression> expression_internal(const Expression &e, const std::vector<Tree> &children) {
         using K = ExpressionKind;
         if (e->kind == K::Column) {
+            if(column_overrides_ && e->relation_id==0){auto found=column_overrides_->find(e->column_id);
+                require(found!=column_overrides_->end(),"missing shifted value binding");
+                return d::make_uniq<d::BoundColumnRefExpression>(type(e->type),found->second);
+            }
+
             const auto &child = children.at(e->relation_id);
             auto f = std::find_if(child.schema.begin(), child.schema.end(), [&](const auto &field) { return field.id == e->column_id; });
             auto index = static_cast<size_t>(f - child.schema.begin());
@@ -593,6 +605,12 @@ private:
                 checked->else_expr=std::move(bounded);return std::move(checked);
             };
             auto window=d::make_uniq<d::LogicalWindow>(binder_->GenerateTableIndex());
+            bool lazy_offsets=false;
+            d::vector<d::unique_ptr<d::Expression>> public_results;
+            auto append_window=[&](d::unique_ptr<d::BoundWindowExpression> value)->d::unique_ptr<d::Expression>{
+                const auto binding=d::ColumnBinding(window->window_index,window->expressions.size());const auto result_type=value->return_type;
+                window->expressions.push_back(std::move(value));return d::make_uniq<d::BoundColumnRefExpression>(result_type,binding);
+            };
             auto configure_frame=[&](d::BoundWindowExpression &value){
                 value.start=d::WindowBoundary::UNBOUNDED_PRECEDING;value.end=node.kind==LocalNodeKind::WindowRows?d::WindowBoundary::CURRENT_ROW_ROWS:
                     node.kind==LocalNodeKind::WindowRange?d::WindowBoundary::CURRENT_ROW_RANGE:d::WindowBoundary::UNBOUNDED_FOLLOWING;
@@ -618,7 +636,7 @@ private:
                 for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
                 for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
                     key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
-                window->expressions.push_back(std::move(value));
+                public_results.push_back(append_window(std::move(value)));
             }
             for(auto kind:node.window_rankings){
                 auto value=d::make_uniq<d::BoundWindowExpression>(kind==LocalNodeKind::WindowDenseRank?d::ExpressionType::WINDOW_RANK_DENSE:
@@ -629,9 +647,41 @@ private:
                 for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
                 for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
                     key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
-                window->expressions.push_back(std::move(value));
+                public_results.push_back(append_window(std::move(value)));
             }
             for(const auto &w:node.window_offsets){
+                if(expression_requires_acceptance(w.value) || expression_requires_acceptance(w.default_value)){
+                    lazy_offsets=true;
+                    auto shift=[&](d::unique_ptr<d::Expression> argument){
+                        const auto argument_type=argument->return_type;
+                        auto value=d::make_uniq<d::BoundWindowExpression>(w.lead?d::ExpressionType::WINDOW_LEAD:d::ExpressionType::WINDOW_LAG,argument_type,nullptr,nullptr);
+                        value->children.push_back(std::move(argument));value->ignore_nulls=false;
+                        value->offset_expr=d::BoundCastExpression::AddCastToType(*connection_.context,expression(w.offset,children),d::LogicalType::BIGINT);
+                        value->default_expr=d::make_uniq<d::BoundConstantExpression>(d::Value(argument_type));
+                        value->start=d::WindowBoundary::UNBOUNDED_PRECEDING;value->end=d::WindowBoundary::UNBOUNDED_FOLLOWING;
+                        for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
+                        for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
+                            key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
+                        return append_window(std::move(value));
+                    };
+                    std::map<uint32_t,Expression> columns;
+                    std::function<void(const Expression &)> collect=[&](const Expression &e){
+                        if(e->kind==ExpressionKind::Column){columns.emplace(e->column_id,e);return;}
+                        for(const auto &child:e->children)collect(child);
+                    };collect(w.value);
+                    std::map<uint32_t,d::ColumnBinding> shifted;
+                    for(const auto &[id,column]:columns){
+                        shifted.emplace(id,d::ColumnBinding(window->window_index,window->expressions.size()));
+                        shift(expression(column,children));
+                    }
+                    auto presence=shift(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1)));
+                    auto is_null=[](d::unique_ptr<d::Expression> argument){auto test=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL,d::LogicalType::BOOLEAN);test->children.push_back(std::move(argument));return test;};
+                    auto selected=d::make_uniq<d::BoundCaseExpression>(type(w.value->type));
+                    selected->case_checks.push_back({is_null(expression(w.offset,children)),d::make_uniq<d::BoundConstantExpression>(d::Value(type(w.value->type)))});
+                    selected->case_checks.push_back({is_null(std::move(presence)),expression(w.default_value,children)});
+                    selected->else_expr=shifted_expression(w.value,children,shifted);
+                    public_results.push_back(std::move(selected));continue;
+                }
                 auto value=d::make_uniq<d::BoundWindowExpression>(w.lead?d::ExpressionType::WINDOW_LEAD:d::ExpressionType::WINDOW_LAG,type(w.value->type),nullptr,nullptr);
                 value->children.push_back(expression(w.value,children));
                 value->offset_expr=d::BoundCastExpression::AddCastToType(*connection_.context,expression(w.offset,children),d::LogicalType::BIGINT);
@@ -640,7 +690,7 @@ private:
                 for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
                 for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
                     key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
-                window->expressions.push_back(std::move(value));
+                public_results.push_back(append_window(std::move(value)));
             }
             for(const auto &w:node.window_values){
                 auto value=d::make_uniq<d::BoundWindowExpression>(w.kind==LocalValueWindowKind::First?d::ExpressionType::WINDOW_FIRST_VALUE:
@@ -658,14 +708,14 @@ private:
                 for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
                 for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
                     key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
-                window->expressions.push_back(std::move(value));
+                public_results.push_back(append_window(std::move(value)));
             }
-            if(frame_count){
-                // Strip the task-private count before exposing the declared schema.
+            if(frame_count || lazy_offsets){
+                // Strip task-private count and shifted operands before exposing the declared schema.
                 d::vector<d::unique_ptr<d::Expression>> output;
                 auto bindings=children[0].root->GetColumnBindings();
                 for(size_t i=0;i<children[0].schema.size();++i)output.push_back(d::make_uniq<d::BoundColumnRefExpression>(type(children[0].schema[i].type),bindings[i]));
-                for(size_t i=children[0].schema.size();i<node.schema.size();++i)output.push_back(d::make_uniq<d::BoundColumnRefExpression>(type(node.schema[i].type),d::ColumnBinding(window->window_index,i-children[0].schema.size())));
+                for(auto &value:public_results)output.push_back(std::move(value));
                 window->children.push_back(std::move(children[0].root));auto projection=d::make_uniq<d::LogicalProjection>(binder_->GenerateTableIndex(),std::move(output));projection->children.push_back(std::move(window));root=std::move(projection);
             }else{window->children.push_back(std::move(children[0].root));root=std::move(window);}
         } else if(node.kind==LocalNodeKind::ScalarSubquery) {

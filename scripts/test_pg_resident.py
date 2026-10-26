@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -615,6 +615,78 @@ def main():
             (root/'uuid-acceptance.json').write_text(json.dumps({'queries':evidence,'binary_parameters':values,'oid':2950,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS UUID source/literals/NULL/comparison/group/Join/sort, native binary parameters/results and Describe',flush=True)
             return
+        if args.case=='lazy-offset':
+            evidence=[]
+            def check_lazy(sql,expected,error=False):
+                rows,errors,_,_=client.query(sql)
+                if error:
+                    assert errors and errors[0]['C']!='0A000',(sql,rows,errors)
+                else:
+                    assert not errors,(sql,errors)
+                    normalized=[[int(row[0]),None if row[1] is None else float(row[1])] for row in rows]
+                    assert len(normalized)==len(expected) and all(a[0]==b[0] and (a[1] is None if b[1] is None else a[1] is not None and math.isclose(a[1],b[1],rel_tol=1e-14,abs_tol=1e-14)) for a,b in zip(normalized,expected)),(sql,rows,expected)
+                evidence.append({'sql':sql,'error_expected':error})
+            for name,direction in [('LAG',-1),('LEAD',1)]:
+                for step in [-1,0,1,2,None]:
+                    for value,compute in [('CAST(CAST(100 AS DOUBLE PRECISION)/id AS INTEGER)',lambda i:round(100/i)),('CAST(CAST(100 AS DOUBLE PRECISION)/(22-id) AS INTEGER)',lambda i:round(100/(22-i)))]:
+                        for fallback,default in [('CAST(-9 AS INTEGER)',lambda i:-9),('CAST(CAST(100 AS DOUBLE PRECISION)/id AS INTEGER)',lambda i:round(100/i))]:
+                            sql='SELECT id,'+name+'('+value+','+('NULL' if step is None else str(step))+','+fallback+') OVER(ORDER BY id) AS v FROM business.items ORDER BY id'
+                            expected=[];error=False
+                            try:
+                                for i in range(23):
+                                    target=None if step is None else i+direction*step
+                                    expected.append([i,None if target is None else compute(target) if 0<=target<23 else default(i)])
+                            except ZeroDivisionError:error=True
+                            check_lazy(sql,expected,error)
+            requests=[
+                ('SELECT id,LAG(CAST(1 AS DOUBLE PRECISION)/(22-id),MOD(id,3),CAST(CAST(100 AS DOUBLE PRECISION)/id AS INTEGER)) OVER(ORDER BY id) FROM business.items ORDER BY id',[[i,1/(22-(i-i%3))] for i in range(23)]),
+                ('SELECT id,LEAD(CAST(1 AS DOUBLE PRECISION)/id,CASE WHEN id=0 THEN NULL ELSE 0 END,CAST(CAST(100 AS DOUBLE PRECISION)/(id-id) AS INTEGER)) OVER(ORDER BY id) FROM business.items ORDER BY id',[[i,None if i==0 else 1/i] for i in range(23)]),
+                ('SELECT id,LAG(CAST(CAST(1 AS DOUBLE PRECISION)/id AS INTEGER),NULL,CAST(CAST(100 AS DOUBLE PRECISION)/(id-id) AS INTEGER)) OVER(ORDER BY id) FROM business.items ORDER BY id',[[i,None] for i in range(23)]),
+            ]
+            for sql,expected in requests:check_lazy(sql,expected)
+            for sql in [
+                "SELECT id,LEAD(SUBSTRING('safe',1,id-1),1,'outside') OVER(ORDER BY id) FROM business.items ORDER BY id",
+                "SELECT id,LAG(label,1,SUBSTRING('safe',1,-id)) OVER(ORDER BY id) FROM business.items ORDER BY id",
+                "SELECT id,LAG(SUBSTRING('safe',1,id-1),NULL,SUBSTRING('safe',1,-id)) OVER(ORDER BY id) FROM business.items ORDER BY id",
+            ]:
+                actual=query(sql)
+                if 'LEAD' in sql:wanted=[[str(i),'safe'[:min(i,4)] if i<22 else 'outside'] for i in range(23)]
+                elif ',NULL,' in sql:wanted=[[str(i),None] for i in range(23)]
+                else:wanted=[[str(i),'' if i==0 else None if (i-1)%5==0 else '你好'] for i in range(23)]
+                assert actual==wanted,(sql,actual,wanted);evidence.append({'sql':sql,'error_expected':False})
+            mixed="SELECT id,ROW_NUMBER() OVER w,SUM(amount) OVER w,LAG(CAST(1 AS DOUBLE PRECISION)/(22-id),1,CAST(CAST(100 AS DOUBLE PRECISION)/(id-id) AS INTEGER)) OVER w,LAST_VALUE(id) OVER w,LEAD(id) OVER w FROM business.items WINDOW w AS (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) ORDER BY id"
+            # The first LAG default is required and must fail, even with other outputs.
+            check_lazy(mixed,[],True)
+            mixed=mixed.replace('CAST(CAST(100 AS DOUBLE PRECISION)/(id-id) AS INTEGER)','-9.0')
+            rows=query(mixed)
+            for i,row in enumerate(rows):
+                expected=[str(i),str(i+1),str(sum(j*10 for j in range(max(0,i-1),min(23,i+2)))), -9.0 if i==0 else 1/(23-i),str(min(22,i+1)),None if i==22 else str(i+1)]
+                assert row[:3]==expected[:3] and math.isclose(float(row[3]),expected[3],rel_tol=1e-14) and row[4:]==expected[4:],(i,row,expected)
+            evidence.append({'sql':mixed,'error_expected':False})
+            peers='SELECT id,ROW_NUMBER() OVER w AS n,LAG(ABS(id),1,CAST(100.0/(id+1) AS INTEGER)) OVER w,LEAD(ABS(id),1,CAST(100.0/(id+1) AS INTEGER)) OVER w,SUM(amount) OVER w FROM business.items WINDOW w AS (ORDER BY label NULLS FIRST ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) ORDER BY n'
+            rows=query(peers)
+            for i,row in enumerate(rows):
+                current=int(row[0]);previous=int(rows[i-1][0]) if i else round(100/(current+1));following=int(rows[i+1][0]) if i+1<len(rows) else round(100/(current+1))
+                assert row[1:]==[str(i+1),str(previous),str(following),str(current*10+(int(rows[i-1][0])*10 if i else 0))],(peers,i,rows)
+            evidence.append({'sql':peers,'error_expected':False})
+            partitioned='SELECT id,LAG(CAST(100.0/(22-id) AS INTEGER),1,CAST(100.0/(CASE WHEN id<=2 THEN 1 ELSE 0 END) AS INTEGER)) OVER(PARTITION BY active ORDER BY id) FROM business.items ORDER BY id'
+            groups={}
+            for i in range(23):groups.setdefault(None if i%7==0 else i%2==0,[]).append(i)
+            expected={}
+            for members in groups.values():
+                for position,i in enumerate(members):expected[i]=100 if position==0 else round(100/(22-members[position-1]))
+            check_lazy(partitioned,[[i,expected[i]] for i in range(23)])
+            sql='WITH x AS MATERIALIZED (SELECT id,LEAD(CAST(1 AS DOUBLE PRECISION)/id) OVER(ORDER BY id) AS v FROM business.items) SELECT a.id,a.v FROM x a JOIN x b ON a.id=b.id WHERE a.id>3 ORDER BY a.id LIMIT 5'
+            check_lazy(sql,[[i,1/(i+1)] for i in range(4,9)])
+            check_lazy('SELECT id,LAG(CAST(1 AS DOUBLE PRECISION)/id,MOD(id,0),0) OVER(ORDER BY id) FROM business.items',[],True)
+            for condition in ['false','id=22']:
+                sql='SELECT id,LAG(CAST(1 AS DOUBLE PRECISION)/(22-id),1,-9) OVER(ORDER BY id) FROM business.items WHERE '+condition+' ORDER BY id'
+                check_lazy(sql,[] if condition=='false' else [[22,-9]])
+            saved=query('SELECT pg_catalog.cspark_compile('+literal(mixed)+')')[0][0];assert 'CSPARK_LOCAL_PLAN 50' in saved,saved
+            (root/'lazy-offset.bound').write_text(saved)
+            (root/'lazy-offset-acceptance.json').write_text(json.dumps({'checks':evidence,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
+            print('PASS lazy LAG/LEAD '+str(len(evidence))+' independent value/offset/default/error checks',flush=True)
+            return
         if args.case=='window-values':
             evidence=[];descriptions=[]
             def value_fields(description):
@@ -884,15 +956,16 @@ def main():
                 'SELECT LAG(SUBSTRING(label,1,-id)) OVER(ORDER BY id) FROM business.items',
                 'SELECT LEAD(label,1,SUBSTRING(label,1,-id)) OVER(ORDER BY id) FROM business.items',
                 'SELECT LAG(id,MOD(id,0)) OVER(ORDER BY id) FROM business.items',
-                'SELECT LAG(id) OVER w,SUM(id) OVER w FROM business.items WINDOW w AS (ORDER BY id RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)',
-            ]:failed(request,'0A000')
+            ]:
+                rows,errors,_,_=client.query(request);assert errors and errors[0]['C']!='0A000',(request,rows,errors)
+            failed('SELECT LAG(id) OVER w,SUM(id) OVER w FROM business.items WINDOW w AS (ORDER BY id RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)','0A000')
             query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader; SET ROLE cspark_reader')
             query('PREPARE lag_acl AS SELECT LAG(id) OVER(ORDER BY id) FROM business.items')
             query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.lag(anyelement) FROM PUBLIC; SET ROLE cspark_reader')
             failed('EXECUTE lag_acl','42501');query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.lag(anyelement) TO PUBLIC; DEALLOCATE lag_acl; DROP OWNED BY cspark_reader; DROP ROLE cspark_reader')
             bound=query('SELECT pg_catalog.cspark_compile('+literal(peer_sql)+')')[0][0];(root/'lag-lead.bound').write_text(bound)
             assert 'CSPARK_LOCAL_PLAN 45' in bound,bound
-            (root/'lag-lead-acceptance.json').write_text(json.dumps({'checks':evidence,'same_spec_peer_order':True,'describe_checks':schemas,'fallible_argument_fences':True,'function_acl_cached_revoke':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},ensure_ascii=False,indent=2)+'\n')
+            (root/'lag-lead-acceptance.json').write_text(json.dumps({'checks':evidence,'same_spec_peer_order':True,'describe_checks':schemas,'fallible_argument_errors':True,'function_acl_cached_revoke':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},ensure_ascii=False,indent=2)+'\n')
             print('PASS resident LAG/LEAD: '+str(len(evidence))+' SQL comparisons, types, NULLs, dynamic offsets/defaults, shared peers, parameters, Describe and ACL',flush=True)
             return
         if args.case in (None,'distinct-on'):

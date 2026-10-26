@@ -88,7 +88,7 @@ public:
         if(!node.window_values.empty())plan.version=std::max<uint32_t>(plan.version,49);
         for(const auto &w:node.window_values){promote(w.value);if(w.index)promote(*w.index);}
         if(!node.window_offsets.empty())plan.version=std::max<uint32_t>(plan.version,45);
-        for(const auto &w:node.window_offsets){promote(w.value);promote(w.offset);promote(w.default_value);}
+        for(const auto &w:node.window_offsets){promote(w.value);promote(w.offset);promote(w.default_value);for(const auto &arg:{w.value,w.offset,w.default_value})if(expression_requires_acceptance(arg))plan.version=std::max<uint32_t>(plan.version,50);}
         for(const auto &e:node.expressions)promote(e);
         for(const auto &key:node.sort_keys)promote(key.expression);
         if(node.predicate)promote(*node.predicate);

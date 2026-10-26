@@ -64,6 +64,14 @@ int main() {
             window.window_offsets={{false,column(0,schema[0]),column(0,schema[1]),null_expression({})}};
             plan.nodes={input,window};plan.outputs={{0,2,true}};
             const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"v45 LAG roundtrip");
+            for(unsigned parameter=0;parameter<3;++parameter){auto lazy=plan;lazy.version=50;auto &w=lazy.nodes[1].window_offsets[0];
+                if(parameter==0)w.value=arithmetic_expression(ExpressionKind::Add,column(0,schema[0]),integer_expression(1));
+                else if(parameter==1)w.offset=cast_expression(arithmetic_expression(ExpressionKind::Add,column(0,schema[1]),integer_expression(1)),{TypeKind::Integer});
+                else w.default_value=arithmetic_expression(ExpressionKind::Add,column(0,schema[0]),integer_expression(1));
+                const auto encoded=encode_local_plan(lazy);require(encode_local_plan(decode_local_plan(encoded))==encoded,"lazy offset roundtrip");
+                lazy.version=49;bool rejected=false;try{validate_local_plan(lazy);}catch(const std::exception &){rejected=true;}require(rejected,"old version admitted lazy offset");
+            }
+
             for(unsigned fault=0;fault<10;++fault){auto invalid=plan;auto &w=invalid.nodes[1];
                 if(fault==0)invalid.version=44;
                 else if(fault==1)w.window_offsets[0].offset=integer_expression(1);

@@ -55,3 +55,13 @@ v48三种保存DAG恢复通过（复用选中输出、Worker重启lineage重算�
 首轮聚焦 `worker_local_plan/pg_window_values/pg_adapter/local_plan` 4/4（53.17秒）；Worker在6000行每种公共类型上同时验证FIRST/LAST/NTH、ROWS排除、NULL和wire roundtrip（整项8.82秒）。resident19种来源位置独立oracle及OID/typmod保持、GROUPS/EXCLUDE与排名/聚合/LAG组合、NULL/空帧/空输入/最大索引、动态/准备参数、错误与嵌套/MATERIALIZED CTE。随后新增AVG派生多态结果与全NULL常量，最终resident 48条/19类型专项1/1（36.48秒）；复用不变Worker等其余三项证据。v49三种保存图恢复通过：选中输出、Worker重启lineage重算、原预算，包含同spec聚合与GROUPS EXCLUDE后的三个取值函数。
 
 证据：`runs/sql-foundations/batch-b2-focused.log`、`batch-b2-resident-final.log`、`batch-b2-recovery.log`，SQL明细 `runs/pg-resident-390ul18h/window-values-acceptance.json`，恢复 `runs/typed-recovery-qn0_zjc9/`。新增比较器kind/value/index差异反例由typed_execution核对，整项1/1（66.75秒），见`runs/sql-foundations/batch-b2-typed.log`。构建、Python语法、模块边界与diff检查通过；不运行全仓/TPC-DS完整回归。剩余lazy参数、NTILE、RANGE值偏移、VALUES与系统子查询组合继续按缺口清单推进。
+
+## D1：LAG / LEAD参数按需求值 v50
+
+在原window_offsets上扩展求值语义，v50沿v49字节布局。校验器和master片段版本同步；v45–49仍拒绝可失败参数。Worker只在需要lazy的value/default上，将value引用的原始字段和独立存在标记放入同一原生Window，再在结果投影中保护求值：NULL offset返回NULL，越界计算当前行default，目标存在计算目标行value。目标NULL不等于越界；同spec聚合/排名/取值函数及私有帧计数的公开字段顺序保持。无需另一套调度、状态或PG Executor执行。受控表达式/非volatile门禁不变，运行时错误仍沿原通道。
+
+真实错误用显式数值CAST、负长度SUBSTRING和MOD零验证，不改变原有DOUBLE零除Infinity/NaN和CAST ties-even规则。测试初始模型将浮点零除当异常、之后将ties-even错作ties-away，各自保留失败日志，修正oracle后才计通过。Worker6000行验证未访问错误value、未用错误default、NULL offset、动态偏移，与排名/取值窗口、极大FOLLOWING私有计数共存，最终整项1/1（7.19秒）；protocol/pg_adapter两项通过证据来自初轮不变运行源码。resident最终独立公式54条1/1（28.49秒），包括真实错误/未触发错误、NULL目标、文本、同spec peer顺序与ROWS聚合、三分区含NULL键、空/单行及MATERIALIZED CTE；旧pg_lag_lead 100条专项1/1（59.16秒）。v50三个保存图恢复场景通过（选中复用、Worker重启lineage重算、原预算），未使用default中的真实CAST错误在重放时也不得提前触发。
+
+同spec新增测试另暴露已存在的冗余显式CAST恢复缺口：原`CAST(id/2 AS INTEGER)`被PG先消除，除法重定型后返回DOUBLE。保留失败SQL和输出，已登记G批次紧接修复；D的peer行序改用独立ABS表达式验证，不把该CAST算作正确支持。总体目标未因此缩小。
+
+证据：`runs/sql-foundations/batch-d-focused.log`、`batch-d-supplement.log`（oracle失败保留）、`batch-d-resident-complete.log`（CAST缺口）、`batch-d-resident-accepted.log`、`batch-d-legacy.log`、`batch-d-recovery.log`；恢复制品`runs/typed-recovery-f_j9imsi/`，最终SQL清单在对应`runs/pg-resident-*/lazy-offset-acceptance.json`（54条）。构建、Python语法、模块边界、diff及链接检查通过。未跑全仓；FIRST/LAST/NTH参数lazy、NTILE、RANGE偏移、VALUES与其余组合仍继续。

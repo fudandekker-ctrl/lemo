@@ -2,7 +2,7 @@
 
 当前已启动新的 SQL 基础能力补齐任务，基线 main `2197639`，范围与状态见[持续缺口清单](sql-foundations.md)。下述 TPC-DS 收尾是前一任务的历史证据，不限制本任务继续实现。
 
-当前Hash/Range分布策略见[分布补齐](../work-items/shuffle-distribution.md)，LocalPlan最高v49、Task v5、ExecutionPlan v12；验收按制品区分。
+当前Hash/Range分布策略见[分布补齐](../work-items/shuffle-distribution.md)，LocalPlan最高v50、Task v5、ExecutionPlan v12；验收按制品区分。
 
 本轮已按用户要求结束：**原始TPC-DS 99/99分批累计正确**，证据来自7份报告、5个binary版本，不是最终制品一次完整回归，也不代表默认20秒99/99。累计核对保留原始SQL摘要、同一数据manifest及精确比较标准，见[逐条审计](../../runs/sql-capabilities-cumulative-closeout/correctness-audit.json)。用户最新指示覆盖此前收尾必须再跑完整99的约定：确认全部正确后立即结束，不再加功能、性能优化或额外完整回归。最后功能为v37回归均值；最终影响范围12/12通过（156.67秒）。剩余性能、通用UDF/新类型等矩阵开放项留给后续专项，不作为本轮继续扩展的理由。
 
@@ -53,7 +53,7 @@
 | 排名及聚合窗口 | expressions/windowExpressions.scala | v7–11 完整分区与无偏移累计，v18 同spec共用native Window；有 PARTITION BY 组合 Hash，无键 Gather | resident window/rank/cumulative；v18 同 spec 排名+聚合[聚焦7/7与resident通过](../work-items/architecture-evolution.md#mixed-window-v18)；v19 ROWS移动帧[聚焦7/7与合并resident通过](../work-items/architecture-evolution.md#rows-frame-v19)；v32已接窗口多参数COUNT；纯排名spec允许已有类型的偏移/GROUPS/EXCLUDE帧，见[记录](../work-items/ranking-and-distinct.md)；v48聚合GROUPS/EXCLUDE已接[帧契约](../design/README.md#groups-exclusion-v48)，聚合RANGE偏移待补，窗口DISTINCT/FILTER按固定Spark仍拒绝 |
 | FIRST_VALUE / LAST_VALUE / NTH_VALUE | expressions/windowExpressions.scala (NthValue/First/Last)；PG windowfuncs.c | v49保留类型/NULL，既有帧及EXCLUDE后取值；NTH动态INTEGER索引及非正数错误；可失败参数仍拒绝 | [帧取值契约](../design/README.md#frame-values-v49)与[本任务证据](../work-items/sql-foundations.md)；按需求值、NTILE和RANGE值偏移继续补齐 |
 | PERCENT_RANK / CUME_DIST | expressions/windowExpressions.scala (PercentRank/CumeDist) | v46非空DOUBLE，完整分区/peer、单行/无排序，独立及混合窗口 | [本任务证据](../work-items/sql-foundations.md)，帧敏感取值函数见下一行，NTILE仍待补 |
-| LAG / LEAD | expressions/windowExpressions.scala (FrameLessOffsetWindowFunction) | v45已有公共类型、INTEGER常量/参数/安全逐行偏移、同类型默认值、RESPECT NULLS；与排名/聚合同spec共享顺序；可失败参数拒绝；沿PG允许安全动态偏移，与Spark常量限制区分 | 新注册pg_lag_lead、worker_local_plan跨chunk、local_plan及typed_recovery offset三场景，见[记录](../work-items/lag-lead.md) |
+| LAG / LEAD | expressions/windowExpressions.scala (FrameLessOffsetWindowFunction) | v45类型化描述；v50可失败value/offset/default按目标行/当前行及越界需求执行，NULL offset和目标NULL分别保持；INTEGER动态偏移与同spec顺序，RESPECT NULLS；与Spark常量限制区分 | pg_lazy_offset/pg_lag_lead、worker_local_plan跨chunk、协议旧版本门禁与保存图恢复，见[当前证据](../work-items/sql-foundations.md)及[来源历史](../work-items/lag-lead.md) |
 | 比较 ANY / ALL | optimizer/subquery.scala；PG17.4 nodeSubplan.c | v47不相关单列六种比较，ALL以否定比较Mark后NOT；NULL/空/重复和完整右侧域保持 | [本任务证据](../work-items/sql-foundations.md)；一般关联Apply和多列量化仍待补 |
 | 标量、关联聚合、EXISTS/IN/NOT IN | optimizer/subquery.scala (PullupCorrelatedPredicates) | v13–15 有界转换；标量多行报错 | resident sql-continuation；一般 Apply/跨子节点表达式尚未开放 |
 | 重复结果列名 | expressions/namedExpressions.scala (ExprId) | PG展示标签已与内部唯一名分开；同名输出按字段ID执行，Portal保留原标签 | [专项与契约](../design/README.md#duplicate-result-labels)；独立BoundPlan仅保留内部名称，v31多参数COUNT另见聚合项 |

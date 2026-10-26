@@ -454,6 +454,32 @@ int main() {
             }
         }
         {
+            const Schema schema{{1,"id",{},false},{2,"den",{},false},{3,"step",{TypeKind::Integer},false}};
+            const auto source=directory/"lazy-offset-input.parquet";
+            executor.query("COPY (SELECT i::BIGINT id,(5999-i)::BIGINT den,(i%3)::INTEGER step FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+            LocalPlan plan;plan.version=50;plan.inputs={{0,schema}};LocalPlanNode input;input.id=1;input.schema=schema;
+            LocalPlanNode window;window.id=2;window.kind=LocalNodeKind::WindowRows;window.children={1};window.schema=schema;
+            window.rows_frame=LocalRowsFrame{LocalWindowBoundary::Following,LocalWindowBoundary::UnboundedFollowing,INT64_MAX,0};
+            window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({4,"n",{},false});
+            window.window_rankings={LocalNodeKind::WindowRowNumber};window.schema.push_back({5,"rn",{},false});window.sort_keys={{column(0,schema[0]),false,false}};
+            const auto id=column(0,schema[0]),den=column(0,schema[1]);
+            auto divide=[](Expression a,Expression b){return cast_expression(cast_expression(arithmetic_expression(ExpressionKind::Divide,a,b),{TypeKind::Integer}),{TypeKind::Double});};
+            auto integer=[](int64_t value){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Integer,{TypeKind::Integer},false,0,0,{},{},value,{}});};
+            const auto fallback=divide(integer_expression(100),case_expression({comparison_expression("=",id,integer_expression(0)),integer_expression(1),integer_expression(0)}));
+            window.window_offsets={{true,divide(integer_expression(10000),id),integer(1),divide(integer_expression(100),id)},
+                {false,divide(integer_expression(10000),den),integer(1),fallback},
+                {false,divide(integer_expression(10000),id),null_expression({TypeKind::Integer}),fallback},
+                {false,divide(integer_expression(10000),den),column(0,schema[2]),divide(integer_expression(100),id)}};
+            for(uint32_t i=0;i<4;++i)window.schema.push_back({6+i,"shift"+std::to_string(i),{TypeKind::Double},true});
+            window.window_values={{LocalValueWindowKind::First,id,{}}};window.schema.push_back({10,"frame_first",{},true});
+            plan.nodes={input,window};plan.outputs={{0,2,true}};plan=decode_local_plan(encode_local_plan(plan));
+            const auto output=directory/"lazy-offset-output.parquet";
+            {ParquetOutputWriter writer(executor,window.schema,{output});executor.query(bind_local_output(plan,{{0,{source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+            const auto expected="SELECT *,0::BIGINT AS n,id+1 AS rn,CASE WHEN id=5999 THEN 0::DOUBLE ELSE CAST(10000.0/(id+1) AS INTEGER)::DOUBLE END AS shift0,CASE WHEN id=0 THEN 100.0 ELSE CAST(10000.0/(6000-id) AS INTEGER)::DOUBLE END AS shift1,NULL::DOUBLE AS shift2,CAST(10000.0/(5999-id+step) AS INTEGER)::DOUBLE AS shift3,NULL::BIGINT AS frame_first FROM read_parquet("+sql_string(source.string())+")";
+            const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+            require(executor.query("WITH expected AS MATERIALIZED ("+expected+"),actual AS MATERIALIZED ("+actual+") (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"lazy offset value/default/NULL/chunk/private frame columns mismatch");
+        }
+        {
             const Schema schema{{1,"id",{},false},{2,"v",{TypeKind::Varchar},true},{3,"step",{TypeKind::Integer},true}};
             const auto source=directory/"lag-input.parquet";
             executor.query("COPY (SELECT i::BIGINT id,CASE WHEN i%7=0 THEN NULL ELSE 'text-'||i END v,CASE WHEN i=1 THEN 2 WHEN i%5=0 THEN NULL ELSE (i%5-2)::INTEGER END step FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");

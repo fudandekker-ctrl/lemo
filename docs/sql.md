@@ -36,7 +36,7 @@ DECIMAL 映射使用精确 NUMERIC(p,s)，精度或小数位改变时拒绝旧�
 
 `DISTINCT ON` 按键域和 ORDER BY 选取一条完整行，NULL 键归同一域；非键列不会被独立聚合。没有 ORDER BY 或有并列时选中行不保证稳定，PG 的 ORDER BY 前缀检查仍适用；临时排名字段不对外返回。见[选首行记录](work-items/ranking-and-distinct.md)。
 
-LAG/LEAD 支持已有类型的一至三个参数、INTEGER 正/零/负/NULL 偏移及当前行默认值。目标行存在且为 NULL 时仍返回 NULL；仅目标越界时使用默认值。支持安全逐行偏移，与同 spec 聚合/排名共享行顺序；可失败参数、IGNORE NULLS 和新类型未开放。详见[范围与验证](work-items/lag-lead.md)。
+LAG/LEAD 支持已有类型的一至三个参数、INTEGER 正/零/负/NULL 偏移及当前行默认值。目标行存在且为 NULL 时仍返回 NULL；仅目标越界时使用默认值。v50支持已有表达式范围内的可失败参数按需执行，与同spec聚合/排名共享行顺序；NULL offset不计算value/default，仅越界计算当前行默认值。IGNORE NULLS和其他新类型未开放。详见[当前契约](design/README.md#lag-lead-v45)与[验证](work-items/sql-foundations.md)。
 
 ## UNION ALL
 

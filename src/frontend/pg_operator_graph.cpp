@@ -58,9 +58,8 @@ class GraphAdapter {
             return leaf->kind==ExpressionKind::Null?null_expression(type):cast_expression(arg,type);};
         value=typed(value);fallback=typed(fallback);
         require(offset->type==DataType{TypeKind::Integer},"LAG/LEAD offset requires INTEGER");
-        if(!inferring_)for(const auto &arg:{value,offset,fallback})
-            require(!expression_requires_acceptance(arg),"LAG/LEAD fallible arguments require lazy evaluation support");
         graph().version=std::max<uint32_t>(graph().version,45);
+        for(const auto &arg:{value,offset,fallback})if(expression_requires_acceptance(arg))graph().version=std::max<uint32_t>(graph().version,50);
         return {text(e->value)=="lead",value,offset,fallback};
     }
     LocalValueWindow value_window(const CsparkPgExpr *e,const std::vector<View> &children,unsigned depth=0) {
