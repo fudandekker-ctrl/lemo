@@ -1205,17 +1205,32 @@ def main():
             cast_check('WITH source AS MATERIALIZED (SELECT id FROM business.items) SELECT * FROM (SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n FROM source GROUP BY id/2) t ORDER BY n,v',[[round(i/2),1] for i in range(23)],[23,20])
             cast_check('SELECT * FROM (SELECT a.id/2 AS v,COUNT(*) AS n FROM business.items a JOIN business.items b ON a.id=b.id GROUP BY a.id/2) t ORDER BY v',[[i/2,1] for i in range(23)],[701,20])
             cast_check('SELECT * FROM (SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n FROM business.items GROUP BY CAST(id/2 AS INTEGER) HAVING CAST(id/2 AS INTEGER)>=2) t ORDER BY v',[[i,grouped[i]] for i in sorted(grouped) if i>=2],[23,20])
+            cast_check('SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n,GROUPING(id/2) AS g FROM business.items GROUP BY GROUPING SETS ((id/2),()) ORDER BY g,v',[[round(i/2),1,0] for i in range(23)]+[[None,23,1]],[23,20,23])
+            cast_check('SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n,GROUPING(id/2) AS g FROM business.items GROUP BY GROUPING SETS ((id/2),(id/2),()) ORDER BY g,v',sorted([[round(i/2),1,0] for i in range(23)]*2,key=lambda row:row[0])+[[None,23,1]],[23,20,23])
+            cast_check('SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n,GROUPING(id/2,id) AS g FROM business.items GROUP BY GROUPING SETS ((id/2,id),(id/2),()) ORDER BY g,v',[[round(i/2),1,0] for i in range(23)]+[[round(i/2),1,1] for i in range(23)]+[[None,23,3]],[23,20,23])
+            cast_check('SELECT * FROM (SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n,GROUPING(id/2) AS g FROM business.items GROUP BY ROLLUP(id/2)) t ORDER BY g,v',[[round(i/2),1,0] for i in range(23)]+[[None,23,1]],[23,20,23])
+            cast_check('SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n,GROUPING(id/2) AS g FROM business.items WHERE false GROUP BY GROUPING SETS ((id/2),())',[[None,0,1]],[23,20,23])
+            cast_check('SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n,GROUPING(CAST(id/2 AS INTEGER)) AS g FROM business.items GROUP BY ROLLUP(CAST(id/2 AS INTEGER)) ORDER BY g,v',[[i,grouped[i],0] for i in sorted(grouped)]+[[None,23,1]],[23,20,23])
+            cast_check('SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n,GROUPING(id/2,id) AS g FROM business.items GROUP BY CUBE(id/2,id) ORDER BY g,v',[[round(i/2),1,0] for i in range(23)]+[[round(i/2),1,1] for i in range(23)]+[[None,1,2] for i in range(23)]+[[None,23,3]],[23,20,23])
+            cast_check('SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n,GROUPING(id/2) AS g FROM business.items GROUP BY GROUPING SETS ((id/2),()) HAVING GROUPING(id/2)=0 AND CAST(id/2 AS INTEGER)>=2 ORDER BY v',[[round(i/2),1,0] for i in range(23) if round(i/2)>=2],[23,20,23])
+            for invalid_group in [
+                'SELECT id/2 AS v,COUNT(*) FROM business.items GROUP BY GROUPING SETS ((CAST(id/2 AS INTEGER)),())',
+                'SELECT CAST(id/2 AS INTEGER),GROUPING(CAST(id/2 AS INTEGER)) FROM business.items GROUP BY GROUPING SETS ((id/2),())',
+                'SELECT CAST(id/2 AS INTEGER),GROUPING(id/2) FROM business.items GROUP BY GROUPING SETS ((CAST(id/2 AS INTEGER)),())',
+                'SELECT GROUPING(CAST(id/2 AS INTEGER)) FROM business.items GROUP BY GROUPING SETS ((id/2),())',
+                'SELECT GROUPING(id/2) FROM business.items GROUP BY GROUPING SETS ((CAST(id/2 AS INTEGER)),())',
+            ]:
+                rows,errors,_,_=client.query(invalid_group);assert errors and errors[0]['C']=='42803',(invalid_group,rows,errors)
             ambiguous_nested='SELECT * FROM (SELECT id/2 AS v,COUNT(*) AS n FROM business.items GROUP BY CAST(id/2 AS INTEGER)) t'
             rows,errors,_,_=client.query(ambiguous_nested);assert errors and errors[0]['C']=='42803',(ambiguous_nested,rows,errors)
             for nested in [
                 'SELECT * FROM (SELECT CAST(a.id/2 AS INTEGER) AS v,COUNT(*) FROM business.items a JOIN business.items b ON a.id=b.id GROUP BY a.id/2) t',
-                'SELECT id/2 AS v,COUNT(*) FROM business.items GROUP BY GROUPING SETS ((CAST(id/2 AS INTEGER)),())',
-                'SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) FROM business.items GROUP BY GROUPING SETS ((id/2),())',
             ]:
                 rows,errors,_,_=client.query(nested);assert errors and errors[0]['C']=='0A000',(nested,rows,errors)
             small=query('SELECT id,value FROM business.small_numbers ORDER BY id')
             raw_groups=Counter(None if row[1] is None else int(row[1])/2 for row in small)
             nullable_expected=sorted([[None if key is None else round(key),count] for key,count in raw_groups.items()],key=lambda row:(row[0] is None,row[0] or 0,row[1]))
+            cast_check('SELECT CAST(value/2 AS INTEGER) AS v,COUNT(*) AS n,GROUPING(value/2) AS g FROM business.small_numbers GROUP BY GROUPING SETS ((value/2),()) ORDER BY g,v NULLS LAST,n',[row+[0] for row in nullable_expected]+[[None,len(small),1]],[23,20,23])
             cast_check('SELECT * FROM (SELECT CAST(value/2 AS INTEGER) AS v,COUNT(*) AS n FROM business.small_numbers GROUP BY value/2) t ORDER BY v NULLS LAST,n',nullable_expected,[23,20])
             cast_check('SELECT id,CAST(value/CAST(2 AS SMALLINT) AS SMALLINT) FROM business.small_numbers ORDER BY id',[[int(row[0]),None if row[1] is None else round(int(row[1])/2)] for row in small],[23,21])
             sql='SELECT id,CAST(id/$1 AS INTEGER) AS v FROM business.items ORDER BY id'
@@ -1230,9 +1245,9 @@ def main():
             statement=b'cast_schema';client.socket.sendall(packet(b'P',statement+b'\0'+request.encode()+b'\0'+struct.pack('!H',0))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
             _,errors,desc,_=client.read_until(b'Z');assert not errors and cast_fields(desc)==[(23,-1)],(errors,desc)
             client.socket.sendall(packet(b'C',b'S'+statement+b'\0')+packet(b'S'));client.read_until(b'Z')
-            shared_sql='WITH x(v,n) AS MATERIALIZED (SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n FROM business.items GROUP BY id/2) SELECT a.v,a.n,b.n FROM x a JOIN x b ON a.v=b.v ORDER BY 1,2,3'
-            shared_expected=sorted([(round(i/2),1,1) for i in range(23) for j in range(23) if round(i/2)==round(j/2)])
-            cast_check(shared_sql,shared_expected,[23,20,20])
+            shared_sql='WITH base AS MATERIALIZED (SELECT id FROM business.items),x(v,n,g) AS MATERIALIZED (SELECT CAST(id/2 AS INTEGER) AS v,COUNT(*) AS n,GROUPING(id/2) AS g FROM base GROUP BY GROUPING SETS ((id/2),())) SELECT a.v,a.n,b.n,a.g FROM x a JOIN x b ON a.v IS NOT DISTINCT FROM b.v AND a.g=b.g ORDER BY 4,1,2,3'
+            shared_expected=sorted([(round(i/2),1,1,0) for i in range(23) for j in range(23) if round(i/2)==round(j/2)])+[(None,23,23,1)]
+            cast_check(shared_sql,shared_expected,[23,20,20,23])
             shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
             assert 'CSPARK_BOUND_PLAN 5' in shared,shared
             shared_bound=root/'group-scope-cast.bound';shared_bound.write_text(shared)

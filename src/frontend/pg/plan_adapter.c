@@ -711,16 +711,22 @@ static int explicit_cast_location(Node *node) {
     if(IsA(node,MinMaxExpr))return ((MinMaxExpr *)node)->location;
     return -1;
 }
+static void explicit_group_marks(Node *node,SelectStmt *select,ExplicitCastContext *context,unsigned depth) {
+    ListCell *cell;if(!node)return;check_stack_depth();
+    if(depth>=64 || ++context->entries>100000)cspark_pg_unsupported("explicit group source limits");
+    if(IsA(node,GroupingSet)){foreach(cell,((GroupingSet *)node)->content)explicit_group_marks(lfirst(cell),select,context,depth+1);return;}
+    if(IsA(node,List)){foreach(cell,(List *)node)explicit_group_marks(lfirst(cell),select,context,depth+1);return;}
+    if(IsA(node,RowExpr) && ((RowExpr *)node)->row_format==COERCE_IMPLICIT_CAST){foreach(cell,((RowExpr *)node)->args)explicit_group_marks(lfirst(cell),select,context,depth+1);return;}
+    ExplicitCastMark *mark=palloc0(sizeof(*mark));mark->kind=T_Invalid;mark->location=-1;mark->group_expression=node;mark->select=select;
+    mark->stmt_location=context->stmt_location;mark->stmt_len=context->stmt_len;context->casts=lappend(context->casts,mark);
+}
 static bool explicit_integer_casts(Node *node,void *opaque) {
     ExplicitCastContext *context=opaque;
     if(!node)return false;check_stack_depth();
     if(++context->entries>100000)cspark_pg_unsupported("explicit cast source limits");
     if(IsA(node,SelectStmt)){
         ListCell *cell;bool result;++context->select_depth;
-        foreach(cell,((SelectStmt *)node)->groupClause){
-            Node *group=lfirst(cell);
-            {ExplicitCastMark *mark=palloc0(sizeof(*mark));mark->kind=T_Invalid;mark->location=-1;mark->group_expression=group;mark->select=(SelectStmt *)node;mark->stmt_location=context->stmt_location;mark->stmt_len=context->stmt_len;context->casts=lappend(context->casts,mark);}
-        }
+        foreach(cell,((SelectStmt *)node)->groupClause)explicit_group_marks(lfirst(cell),(SelectStmt *)node,context,0);
         result=raw_expression_tree_walker(node,explicit_integer_casts,opaque);--context->select_depth;return result;
     }
     if(IsA(node,PrepareStmt))return explicit_integer_casts(((PrepareStmt *)node)->query,opaque);
@@ -953,6 +959,13 @@ static bool ungrouped_converted_var(Node *node,void *opaque) {
     List *groups=opaque;ListCell *cell;if(!node)return false;
     foreach(cell,groups)if(equal(node,lfirst(cell)))return false;
     if(IsA(node,Aggref))return false;
+    if(IsA(node,GroupingFunc) && ((GroupingFunc *)node)->agglevelsup==0){
+        ListCell *arg;foreach(arg,((GroupingFunc *)node)->args){bool matched=false;
+            foreach(cell,groups)if(equal(lfirst(arg),lfirst(cell))){matched=true;break;}
+            if(!matched)ereport(ERROR,(errcode(ERRCODE_GROUPING_ERROR),errmsg("GROUPING argument differs from converted grouping domain")));
+        }
+        return false;
+    }
     if(IsA(node,Var))return ((Var *)node)->varlevelsup==0;
     if(IsA(node,Query))return false;
     return expression_tree_walker(node,ungrouped_converted_var,opaque);
@@ -1040,12 +1053,45 @@ static ParseState *group_scope_parse_state(QueryScope *scope,NormalizeContext *c
     }
     return state;
 }
+static void remap_grouping_sets(List *sets,Index before,Index after) {
+    ListCell *cell;foreach(cell,sets){GroupingSet *set=lfirst(cell);
+        if(set->kind==GROUPING_SET_SIMPLE){ListCell *ref;foreach(ref,set->content)if(lfirst_int(ref)==(int)before)lfirst_int(ref)=after;}
+        else if(set->kind!=GROUPING_SET_EMPTY)remap_grouping_sets(set->content,before,after);
+    }
+}
+typedef struct GroupRefRemap {Index before,after;} GroupRefRemap;
+static bool remap_grouping_functions(Node *node,void *opaque) {
+    GroupRefRemap *map=opaque;ListCell *cell;if(!node)return false;
+    if(IsA(node,Query))return false;
+    if(IsA(node,GroupingFunc) && ((GroupingFunc *)node)->agglevelsup==0){
+        foreach(cell,((GroupingFunc *)node)->refs)if(lfirst_int(cell)==(int)map->before)lfirst_int(cell)=map->after;
+    }
+    return expression_tree_walker(node,remap_grouping_functions,opaque);
+}
+static bool validate_grouping_arguments(Node *node,void *opaque) {
+    List *groups=opaque;ListCell *arg,*key;if(!node || IsA(node,Query))return false;
+    if(IsA(node,GroupingFunc) && ((GroupingFunc *)node)->agglevelsup==0){
+        foreach(arg,((GroupingFunc *)node)->args){bool matched=false;Node *value=group_comparison_expression(lfirst(arg),NULL);
+            foreach(key,groups)if(equal(value,lfirst(key))){matched=true;break;}
+            if(!matched)ereport(ERROR,(errcode(ERRCODE_GROUPING_ERROR),errmsg("GROUPING argument differs from converted grouping domain")));
+        }
+    }
+    return expression_tree_walker(node,validate_grouping_arguments,opaque);
+}
+static void validate_grouping_domains(Query *query) {
+    List *groups=NIL;ListCell *group,*target;if(!query->groupClause)return;
+    foreach(group,query->groupClause)foreach(target,query->targetList){TargetEntry *entry=lfirst(target);
+        if(entry->ressortgroupref==((SortGroupClause *)lfirst(group))->tleSortGroupRef){groups=lappend(groups,group_comparison_expression((Node *)entry->expr,NULL));break;}
+    }
+    query_tree_walker(query,validate_grouping_arguments,groups,QTW_IGNORE_RT_SUBQUERIES|QTW_IGNORE_CTE_SUBQUERIES);
+}
 /* PG can deduplicate an identity CAST with an uncast SELECT expression. Restore
  * the actual GROUP BY domain after owned typing, retaining output casts/aliases. */
 static void reconcile_group_casts(QueryScope *scope,List *original_targets,NormalizeContext *context) {
     ListCell *source_cell,*group_cell,*target_cell;Query *query=scope->query;bool changed=false;
     if(!query->groupClause)return;
-    if(scope->parent && !group_casts_need_preservation(scope,original_targets,context))return;
+    const bool normalized_casts=group_casts_need_preservation(scope,original_targets,context);
+    if(scope->parent && !normalized_casts)return;
     NormalizeContext local=*context;ParseState *binding=NULL;
 
     foreach(source_cell,context->explicit_casts){ExplicitCastMark *mark=lfirst(source_cell);Node *bound,*converted;
@@ -1065,18 +1111,22 @@ static void reconcile_group_casts(QueryScope *scope,List *original_targets,Norma
             foreach(target_cell,query->targetList){TargetEntry *entry=lfirst(target_cell);if(entry->ressortgroupref==group->tleSortGroupRef){after=entry;break;}}
             if(!before || !after || !equal(strip_implicit_coercions(bound),strip_implicit_coercions((Node *)before->expr)) ||
                equal(group_comparison_expression(converted,NULL),group_comparison_expression((Node *)after->expr,NULL)))continue;
-            if(query->groupingSets || query->hasSubLinks)cspark_pg_unsupported("converted grouping domains with grouping sets/subqueries require explicit expression preservation");
+            if(query->hasSubLinks)cspark_pg_unsupported("converted grouping domains with subqueries require explicit expression preservation");
             if(list_length(query->targetList)>=10000)cspark_pg_unsupported("converted grouping output budget");
             {Index ref=0;Oid lt,eq,gt;TargetEntry *key;
                 foreach(target_cell,query->targetList)ref=Max(ref,((TargetEntry *)lfirst(target_cell))->ressortgroupref);
                 key=makeTargetEntry((Expr *)copyObject(converted),list_length(query->targetList)+1,pstrdup("__cspark_group_cast"),true);key->ressortgroupref=ref+1;
-                query->targetList=lappend(query->targetList,key);group->tleSortGroupRef=key->ressortgroupref;
+                query->targetList=lappend(query->targetList,key);
+                GroupRefRemap map={group->tleSortGroupRef,key->ressortgroupref};
+                remap_grouping_sets(query->groupingSets,map.before,map.after);
+                query_tree_walker(query,remap_grouping_functions,&map,QTW_IGNORE_RT_SUBQUERIES|QTW_IGNORE_CTE_SUBQUERIES);
+                group->tleSortGroupRef=key->ressortgroupref;
                 get_sort_group_operators(exprType(converted),true,true,false,&lt,&eq,&gt,&group->hashable);group->eqop=eq;if(OidIsValid(group->sortop))group->sortop=lt;
                 changed=true;
             }
         }
     }
-    if(changed){List *groups=NIL;
+    if(changed || normalized_casts){List *groups=NIL;
         foreach(group_cell,query->groupClause){SortGroupClause *group=lfirst(group_cell);foreach(target_cell,query->targetList){TargetEntry *entry=lfirst(target_cell);if(entry->ressortgroupref==group->tleSortGroupRef){groups=lappend(groups,group_comparison_expression((Node *)entry->expr,NULL));break;}}}
         foreach(target_cell,query->targetList){TargetEntry *entry=lfirst(target_cell);if(ungrouped_converted_var(group_comparison_expression((Node *)entry->expr,NULL),groups))
             ereport(ERROR,(errcode(ERRCODE_GROUPING_ERROR),errmsg("selected expression differs from explicit grouped cast after numeric typing")));}
@@ -1280,7 +1330,8 @@ static void convert_scope(ParseState *pstate,QueryScope *scope,List *explicit_ca
             ((Var *)target->expr)->varcollid=exprCollation((Node *)typed->expr);
         }
         if(i!=list_length(outputs))cspark_pg_unsupported("UNION ALL result width");
-    } else {List *original_targets=query->targetList;if(query->groupingSets && group_casts_need_preservation(scope,original_targets,&normalization))cspark_pg_unsupported("grouping-set casts require preserved group references");converted=query_tree_mutator(query,normalize_numeric,&normalization,QTW_IGNORE_RT_SUBQUERIES|QTW_IGNORE_CTE_SUBQUERIES);*query=*converted;reconcile_group_casts(scope,original_targets,&normalization);}
+    } else {List *original_targets=query->targetList;converted=query_tree_mutator(query,normalize_numeric,&normalization,QTW_IGNORE_RT_SUBQUERIES|QTW_IGNORE_CTE_SUBQUERIES);*query=*converted;reconcile_group_casts(scope,original_targets,&normalization);}
+    validate_grouping_domains(query);
     memset(&context,0,sizeof(context));context.validating=true;scope_bindings(scope,&context);
     memset(&graph,0,sizeof(graph));memset(&placeholder,0,sizeof(placeholder));graph.sources=context.sources;graph.bindings=context.bindings;graph.aliases=context.aliases;graph.nodes=1;graph.operators=&placeholder;
     foreach(cell,query->targetList){TargetEntry *target=lfirst(cell);CsparkPgField field;CsparkPgError error;Oid oid;int32 typmod=-1;Node *mapped;

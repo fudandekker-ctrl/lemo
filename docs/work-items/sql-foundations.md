@@ -218,3 +218,18 @@ G1只在根查询恢复PG去重前的GROUP BY原始表达式；嵌套查询若`S
 首轮原CAST专项因脚本main内部重复`import math`遮蔽已有全局导入而中断；这是测试辅助代码错误，已移除局部重复导入并复验其原FLOAT RANGE消费者。随后`pg_floating_range/pg_cast_boundary/pg_adapter`3/3（76.51秒），日志`runs/sql-foundations/batch-g3-final-focused.log`。新增深层alias、NULL、CTE及三种停PG恢复均在本轮制品内。最后进一步补原ParseState参数钩子传递与三个嵌套GROUP BY准备参数；以最后专项结果为准。
 
 参数钩子最终制品`pg_cast_boundary/pg_adapter`2/2（43.40秒），见`runs/sql-foundations/batch-g3-parameters-final.log`；实际31条CAST结果/OID检查和三种停PG恢复，制品`runs/pg-resident-lbtrf5zg/cast-boundary-acceptance.json`。独立真实resident `--case grouping-sets`通过，涵盖NULL/合成NULL、重复集、空总计、位顺序、HAVING、AVG、窗口和多Worker，见`runs/sql-foundations/batch-g3-grouping-sets.log`及`runs/pg-resident-lo3ycees/`；该形状没有独立CTest具名注册，因此不将未匹配的`pg_grouping_sets`正则当作测试。最终构建、Python语法、218文件模块边界、文档变更链接及diff检查通过。未重复Worker协议core或全仓回归，公共表达式/执行器未变；仍仅macOS单机多进程证据。持续任务剩余JOIN/相关分组CAST、分组集引用及其他SQL缺口继续实施。
+
+
+## G4：分组集CAST域与GROUPING引用同步
+
+固定PG17.4 `parse_clause.c::transformGroupingSet/flatten_grouping_sets`将原始分组项转成GroupingSet中的ressortgroupref，`parse_agg.c::finalize_grouping_exprs_walker`为每个同层GROUPING参数记录对应refs，后续planner再得到cols。本批在raw mark收集时展开GroupingSet/List/隐式行元组的叶项；原始表达式恢复产生新分组引用后，递归更新已有GroupingSet和同层GroupingFunc.refs，跳过子查询作用域。不改GROUPING位次、重复集合或现有Worker分组算子，也不引入新公共版本。
+
+分组类型规范化发生显式CAST变化时，即使无需替换键，也重新检查SELECT/HAVING和GROUPING参数。PG要求GROUPING参数本身等于某个分组表达式；仅仅“能由键计算”不足。例如分组`id/2`经自有定型变成DOUBLE后，`GROUPING(CAST(id/2 AS INTEGER))`应42803，反向形状同样拒绝。普通SELECT对分组键作CAST仍允许。JOIN nulling/USING、外层相关及含子查询分组需另补原始绑定，不以本批扩大宣称。
+
+新增GROUPING SETS、重复集、多键位序、ROLLUP、CUBE、HAVING、真实NULL与空总计、嵌套和两种分组方向的错误；保存含subtotal与重复转换输出的共享图，NULL安全自连接后按独立Python袋结果检查，并在停PG后验证复用、重启lineage及原预算恢复。原G1/G3数值、嵌套、准备参数及Describe测试保持。
+
+首轮分组引用专项1/1（51.25秒）后增加CUBE/NULL/独立GROUPING反例；恢复夹具最初因分组集展开产生多来源Stage而在执行前拒绝（`runs/sql-foundations/batch-g4-recovery-gate-rejection.log`），不是结果错误或恢复损坏。恢复SQL现显式物化单个来源base，再共享分组结果，满足既有夹具单来源Stage前提；普通分组SQL仍直接验证，不修改来源强度或预期结果。独立GROUPING参数检查首次插入了错误的辅助函数位置，构建拒绝；已移至convert_scope定型后，并将最终命令改为构建成功才执行测试，旧二进制运行不计交付证据。
+
+最终`pg_cast_boundary/pg_adapter`2/2（55.75秒），日志`runs/sql-foundations/batch-g4-final-focused.log`；40条结果/OID检查及三种停PG恢复，制品`runs/pg-resident-tymn0hlb/cast-boundary-acceptance.json`。构建、Python语法、218文件模块边界、文档变更链接及diff检查通过；公共协议和Worker执行器未变，未重复其core或全仓回归。仍仅macOS单机多进程证据；JOIN/外层相关、含子查询分组及其他SQL基础缺口继续推进。
+
+最终制品独立`test_pg_resident.py --case grouping-sets`亦通过，保留真实NULL/小计、重复集、空总计、位序、HAVING、AVG、窗口及多Worker组合，日志`runs/sql-foundations/batch-g4-grouping-sets.log`，制品`runs/pg-resident-f_mbs5n_/`。该辅助入口未改动，无额外测试注册或测试强度缩减。
