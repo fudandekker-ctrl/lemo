@@ -147,7 +147,7 @@ PG Query/Plan → 语义 adapter → C++ 关系逻辑计划（沿 BoundPlan 演�
 | 自适应物理重规划 | 物化结果与关系语义关联、运行时统计、下游候选及计划修订 | 保留受限 AQE，逐步扩展到可证明正确的剩余计划重规划，见第 4.5 节 |
 | Worker/DuckDB | 固定输入域、类型化片段、Schema/输出属性与资源生命周期 | 复用原生绑定、取消和验收；局部优化不得更改全局快照、Exchange 或输出语义 |
 
-类型与表达式规则在两段 adapter、优化和执行之间有唯一语义契约。PG、C++ 推导与 DuckDB 的差异继续集中记录，不能因迁移 Spark 而静默改成另一套类型规则。函数登记、作用域上下文、节点访问与重写工具应围绕实际切片提取；它们不另持运行状态，也不与 master 分布式规划争夺权威。
+类型与表达式规则在两段 adapter、优化和执行之间有唯一语义契约，默认以固定 DuckDB 类型与局部计算行为为基准，见[类型与计算契约](#type-computation-contract)。PG、C++ 推导与 DuckDB 的既有差异按迁移清单逐项评估，不静默改变已开放行为。函数登记、作用域上下文、节点访问与重写工具应围绕实际切片提取；它们不另持运行状态，也不与 master 分布式规划争夺权威。
 
 <a id="plan-layering-current"></a>
 #### 3.2.1 当前调用链：源码事实
@@ -410,6 +410,65 @@ LocalPlan v9 追加单输入 WindowRank，expressions 为分区键、sort_keys �
 PG 17.4 WindowAgg 的 ordOperators 是 peer 等值算子，不携带排序方向；adapter 从已翻译的 PG Sort/IncrementalSort 排序属性恢复方向和 NULL 顺序，并按 child 槽位匹配，常量键可直接证明全部 peer，缺少属性则拒绝。该属性描述 PG 要求，不能冒充 C++ 物化已排序。rank-only WindowAgg 继续转递可映射的输入属性，供后继窗口/Limit 重建要求，不约束 DuckDB 的具体物理实现。
 
 PG 的 runCondition 是提前终止优化，不是另一个窗口算法。adapter 保留完整行域计算所有排名，把 topWindow 的原条件及顶层 qual 转为排名后的 Filter；下层 runCondition 不提前删行，PG planner 保存到顶层 qual 的相应条件在所有窗口完成后过滤。这样两个不同排序排名的 AND/OR 条件不会改写彼此的输入基数。v9 阶段普通聚合窗口保持整分区契约；当前 v10 另外明确表达无偏移累计 frame，v11 接 DENSE_RANK/ROW_NUMBER，见后续章节。同spec排名与聚合由v18统一计算；纯排名偏移及EXCLUDE仍拒绝。见[实际交付](../work-items/architecture-evolution.md#rank-window)。
+
+<a id="type-computation-contract"></a>
+### 3.4 类型、计算语义、方言与扩展契约
+
+本节为目标设计。默认基准是固定 DuckDB v1.4.3 的类型及局部计算语义；公共契约是这些实现语义在 Catalog、表达式、计划、协议、规划及恢复之间的稳定表达，与执行实现是一体两面，不另创相冲突的计算规则。DuckDB 支持某项能力不等于 cspark 已经接通。既有行为与迁移差异统一见[类型语义差异](../type-semantics-differences.md#semantic-baseline-migration)，实施顺序见[路线图](../development/roadmap.md#type-semantics-stages)。
+
+PG 准确接入采用的语义，保留协议、会话、解析绑定、权限及初始规划职责；C++ master 继续按固定 Spark 对应机制迁移关系优化、分布式规划、Shuffle、聚合合并、调度、AQE 与恢复；Worker/DuckDB 执行固定 Task 输入域内的计算。选择 DuckDB 语义基准不移除 master，不将局部优化器扩成全局分布式规划器。Spark 源码对照用于迁移这些职责及正确性机制；涉及本地类型/计算结果差异时，以本节采用基准及显式兼容例外为准。
+
+#### 公共类型与能力
+
+公共类型描述表达逻辑值域和必要参数，不传 DuckDB LogicalType 对象、内部枚举值、指针或内存布局。Worker 负责与固定版本原生类型互转；frontend 与公共库不因此链接 DuckDB。公共类型 ID、参数和子字段使用自有稳定编码；现有编码含义不可重排或复用，新增表示须有最低版本、解码校验和能力拒绝路径。
+
+| 契约 | 目标要求 | 当前实现边界 |
+|---|---|---|
+| 基础/参数化类型 | 值域、精度/scale、时间精度/时区含义、文本比较上下文等与所采用原生能力对应；未知参数拒绝 | DataType 目前只有9种 kind及 precision/scale；nullable在字段/表达式上，尚无时间/嵌套类型描述 |
+| 嵌套类型 | 按实际需求引入递归子类型、STRUCT字段身份/顺序、LIST元素、MAP键值、固定数组长度及各层NULL约束；区分父NULL、子NULL及空集合 | 不因 DuckDB 已有 LIST/STRUCT/MAP/ARRAY 就开放公共类型；具体首种嵌套类型和编码待实施切片确定 |
+| 操作能力 | 分别声明读/写、参数/结果、CAST、比较、排序、Hash、分组、聚合及格式接入能力；可分阶段支持 | 当前能力主要散落在白名单和switch，尚无完整统一能力描述 |
+| 存储与元信息 | Catalog保存公共Schema及稳定字段身份；格式适配保存原生权威并明确精确映射、可检查转换或拒绝；不降精度伪装接通 | SQLite Catalog保存kind、precision、scale、nullable；Iceberg公共读取适配目前仅long/int/boolean/string/date，其他入口须分别审计 |
+| 升级与恢复 | 计划固定语义版本、必要会话上下文、实现要求及Hash标识；相关执行角色在接收/重放前核对，不匹配拒绝；升级评估旧计划、持久输出与来源Schema | 已有嵌套计划版本、DuckDB/Hash注册检查；完整语义能力协商和跨版本迁移尚未实现，不承诺滚动混用 |
+
+类型存在、格式可读和可作为Shuffle键是三种能力。新类型先只开放投影/返回也可以，但规划器必须在任务提交前拒绝不支持的运算；来源和中间文件在Reader/Writer边界检查实际Schema，不能让多文件读取隐式统一为第一个文件类型。
+
+#### 表达式、值语义与分布式一致性
+
+类型合法性、共同类型、隐式转换、显式CAST、算术/函数结果和聚合状态类型沿公共构造/校验收敛。默认规则与固定DuckDB binder/执行行为对应，代码可以通过自有描述表达或经适配复用原生能力，不要求公共层持有DuckDB binder。禁止在Describe、master和Worker各维护一套相互独立的结果公式。PG接入细节见[前端语义契约](frontend.md#semantic-admission)。
+
+| 范围 | 必须保持的契约 |
+|---|---|
+| NULL与空 | NULL是带类型的缺失值；nullable是可能性而非当前有效位；空串是正常文本，空关系有Schema但零行；空集合与NULL集合分别定义。普通比较保留三值逻辑，NULL安全比较与分组等价单独表达 |
+| 比较/排序/Hash | 绑定后的共同类型、collation、NULL排序、NaN、Infinity及正负零按同一固定基准定义；不假设物理字节相同才相等。Hash键的相等关系必须满足等价值同桶，NULL分组可同桶而普通Join仍不匹配NULL；复合键和新类型另有能力门禁 |
+| Shuffle/Join/分组/去重 | master在分区前固定键类型及必要CAST，双方分区规则、Hash语义版本、桶数和布局相容；Worker按固定契约执行。Hash值只在声明版本/布局内有效，不当作永久业务ID。Broadcast与Gather也必须保持相同值语义，AQE改变布局不得改变比较域 |
+| 精度/错误 | 显式区分允许的浮点近似、CAST舍入、有界Decimal和溢出；默认采用原生规则，兼容例外逐项登记。非法转换、错误、取消不可伪装为NULL、空批次或EOF。可能失败表达式的移动与消除遵守已有求值边界 |
+| 聚合 | 定义参数/结果、中间状态、NULL过滤、空输入/全NULL、DISTINCT域和FILTER求值；partial/merge/final须能证明等价，不能平均各分区AVG；无可合并状态时使用完整组策略或拒绝该分布策略 |
+| 浮点 | 相同类型语义不保证不同分区/合并次序逐位相同；必须为每项验收声明精确或明确误差标准、非有限值及溢出策略。现有精确验收不自动放宽；可重复/逐位确定需求需额外算法与成本评估 |
+
+当前ShuffleWriter按声明字段找到单键，ParquetOutputWriter调用DuckDB VectorOperations::Hash，Worker注册核对`duckdb_hash_1_4_3`；这是固定实现的基础，不是全部类型在所有Join/GroupBy/Distinct/排序路径上的一致性证明。后续审计要覆盖NaN、正负零、NULL、混合数值CAST、Decimal边界和多文件Schema。
+
+分布式UDAF状态必须有独立的稳定状态Schema/编码、实现版本和合并顺序约束；DuckDB进程内aggregate state/指针或原生combine回调的存在不证明可以直接跨Task序列化。恢复固定状态版本和函数实现，不能将不同版本状态混合。中间状态的存储/传输格式在实际UDAF切片确定。
+
+#### 能力扩展与函数职责
+
+优先按以下路径扩展，每步保留公共语义与原生实现的对应：
+
+1. 固定DuckDB原生类型、表达式、函数和局部算子已有能力：补公共描述、PG接入、原生绑定及完整验收。
+2. 原生能力可等价组合：用类型化表达式/算子组合，证明NULL、错误、参数求值次数、精度及边界一致；函数API足够时实现原生函数扩展。
+3. 接口确实不足：先提交固定源码/复现、违反的契约和最小影响，才评估DuckDB源码扩展、维护补丁及升级成本；不是假定所有类型/优化器/算子都可通过插件实现。
+
+局部算子扩展由Worker/DuckDB承担；分布式策略由master沿Dataset/RDD/Exchange实现；前端语法由PG解析/绑定/规范化承担。三者分别评审，不因一个本地函数可运行就新建调度体系，也不把新语法交给Worker重解析业务SQL。
+
+内置函数签名/重载、NULL策略、结果nullable、确定性、状态、副作用、可失败性及最低语义/实现版本在公共契约登记；沿当前ScalarContract和表达式校验演进，保留PG原调用身份用于权限与依赖。计划携带解析后的函数身份、精确类型、CAST和必要上下文；Worker核对原生绑定的入出类型及能力，不能只凭同名函数重新选择语义。自定义函数的定义归属、注册及执行契约见[UDF契约](#udf-contract-next)。
+
+#### 尚需决定的事项
+
+以下不阻塞本设计定稿，但在对应实施前需要决定；本轮不改运行结果：
+
+- 既有PG/历史cspark行为迁移清单中，每项选择保留兼容例外还是切换默认基准；是否需要过渡版本及客户端迁移通知，不预建多套方言运行模式。
+- 首个真实新增能力由业务需求选定；TIMESTAMP/时区、嵌套类型和collation各有独立范围，不批量开放DuckDB全部类型。
+- 首批原生UDF是否仅部署级静态注册；持久定义放置、DDL暴露及跨frontend同步方式在UDF阶段确定。PG继续负责解析/权限，不能形成PG与Catalog双写而无权威/失效协议。
+- 分布式浮点是否要求逐位可重复；若要求，先评估固定顺序或专用累加算法代价，再决定，不默认宣称与单机DuckDB逐位等同。
 
 ## 4. compute-master
 
@@ -1159,7 +1218,7 @@ Shuffle 文件读取应同时限制节点总并发和来源端点并发，并原
 <a id="udf-contract-next"></a>
 ### UDF 对照与最小迁移契约（设计，尚未实现）
 
-2026-10-26 用户确认按固定Spark机制对照迁移，无需再选择UDF类别；以下顺序为实现切片安排，注册、NULL/确定性、实现身份和Worker验证逐项对齐。注册/展开方案仍是设计；当前拒绝门禁已有真实专项，不把用户确认或反例通过写成UDF运行能力。
+函数的类型与局部计算默认以[固定DuckDB基准](#type-computation-contract)为准，注册、分析期展开、分布式求值约束和恢复机制继续对照固定Spark迁移。以下是内置函数之后的渐进路径，均为设计：安全SQL表达式UDF → 静态注册原生C++标量UDF → 有明确状态的UDAF；动态库及其他语言后置，不预先冻结插件ABI。当前拒绝门禁已有真实专项，不把设计写成运行能力。
 
 固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的依据：
 
@@ -1171,7 +1230,11 @@ Shuffle 文件读取应同时限制节点总并发和来源端点并发，并原
 
 原生 C++ UDF 对照 Spark 原生语言 UDF 的表达式与注册机制迁移，不能直接序列化函数指针。最小可评审接口应包含稳定函数名/实现版本摘要、精确参数与结果类型、逐参数 NULL 接收策略、结果 nullable、deterministic/stateful、错误及取消行为。计划只携带解析后的身份与类型；Worker 执行前核对注册表和实现摘要，未知/不匹配拒绝；恢复重放也必须固定同一实现。每 Task 的有状态实例不得跨 Task 共享。第一批可研究静态链接注册表，动态库分发、环境管理、隔离和 Python 执行分别核对 Spark 源码后再定，不偷偷添加旁路调度或更换执行内核。
 
-验收至少覆盖命名空间/权限、同名重载/替换、参数数量/类型、NULL 与 nullable 违约、确定性与求值次数、嵌套调用、错误发生在发布前、未知 Worker 实现及持久计划重放。当前仅完成源码对照和设计；SQL UDF在PG inline前拒绝的实际门禁已专项复现，见[记录](../work-items/architecture-evolution.md#sql-udf-admission)；安全内联开放、原生注册器、分发/隔离/Python仍未实现。
+原生C++标量UDF优先通过固定DuckDB向量函数接口执行，公共签名和NULL/错误策略须与实际注册一致；回调是Worker本地实现，不进入wire。定义/版本的持久权威及PG名称/ACL映射须先明确，替换或撤权必须使缓存计划失效或在执行前拒绝；已经固定的持久执行计划不得静默切换实现。状态、外部副作用与非确定性是不同属性：有副作用函数首批不准入，非确定性函数不得被复制/常量折叠；重试可能再次调用，不能承诺外部exactly-once。长回调须合作处理中断和取消，未发布输出沿Attempt围栏丢弃；Task状态隔离并在取消/失败后析构。
+
+UDAF除签名外还需initialize/update/combine/finalize及析构、稳定状态编码、空输入/全NULL、DISTINCT/FILTER和可合并性；DuckDB的进程内combine不替代跨Task状态协议。master只对已证明可合并状态使用partial/merge，否则完整组执行或拒绝不支持的模式；实现摘要、状态版本和恢复必须一起核对。
+
+验收至少覆盖命名空间/权限、同名重载/替换及撤权、参数数量/类型、NULL 与 nullable 违约、确定性与求值次数、嵌套调用、取消与资源释放、错误发生在发布前、未知 Worker 实现、UDAF分组合并及持久计划重放。当前仅完成源码对照和设计；SQL UDF在PG inline前拒绝的实际门禁已专项复现，见[记录](../work-items/architecture-evolution.md#sql-udf-admission)；安全内联开放、原生注册器、分发/隔离/Python仍未实现。
 
 ### DISTINCT 聚合增量 v17
 

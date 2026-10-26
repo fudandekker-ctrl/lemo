@@ -1,6 +1,6 @@
 # PG frontend 整体设计
 
-更新日期：2026-10-25。本文是[总体设计](README.md)第 3 节的详细设计。当前目标由用户确认：PG 编译接入 → 自有 C++ 关系计划/分布式规划与 AQE → C++ Worker/DuckDB。T02 等任务卡保存历史切片；当前状态见[开发进展](../development/README.md)，实现和验证不能从本文目标推断。
+更新日期：2026-10-26。本文是[总体设计](README.md)第 3 节的详细设计。当前目标由用户确认：PG 编译接入 → 自有 C++ 关系计划/分布式规划与 AQE → C++ Worker/DuckDB。T02 等任务卡保存历史切片；当前状态见[开发进展](../development/README.md)，实现和验证不能从本文目标推断。
 
 ## 1. 目标和边界
 
@@ -33,6 +33,20 @@ Extended：Parse 保存 Query/CachedPlanSource；Bind 经 GetCachedPlan 取得�
 两段 adapter 控制 PG ERROR/longjmp 和 C++ 异常边界。PG 指针、OID 和回调不跨服务；C++ 异常在窄 ABI 内捕获，后台线程不调用 PG API。
 
 聚合适配接通 STDDEV_SAMP 与单参数 COUNT DISTINCT：C 描述保留去重语义，数值重新定型/函数重解时保留 DISTINCT；C++ 聚合状态按函数、distinct 标志和参数身份区分，不能将 AVG 的普通 COUNT 与 COUNT DISTINCT 合并。STDDEV_SAMP 定型为可空 DOUBLE，COUNT DISTINCT 为非空 BIGINT，与缓存 Describe 和 Portal 一致。新聚合提升内嵌 LocalPlan 至 v3，外层 BoundPlan v4 沿用。排序/LIMIT、HAVING、派生表和安全 CTE 仍通过现有公共关系图转换；分布与 Complete/partial 选择由 master 决定。SUM/STDDEV DISTINCT、聚合 FILTER/ORDER BY、多参数/行值去重仍明确拒绝。验证以[本批记录](../work-items/architecture-evolution.md#complete-aggregates)为准。
+
+<a id="semantic-admission"></a>
+### 类型语义接入与方言规范化（目标）
+
+类型/局部计算采用[标准设计的固定DuckDB基准](README.md#type-computation-contract)；本节只细化PG接入，当前兼容差异及待迁移项见[差异清单](../type-semantics-differences.md#semantic-baseline-migration)。PG可解析某种SQL或DuckDB存在同名函数均不构成准入证明。
+
+1. **解析/绑定。** PG保留名称解析、参数推断、重载和权限。adapter核对其绑定是否能准确表达采用的语义；需要不同参数/结果规则时在相关PG折叠和缓存Describe前通过合法coercion/函数绑定规范化。若PG原生绑定过早拒绝所需签名，须明确增加对应前端绑定入口/补丁或继续拒绝，不假定后置adapter可以补救解析失败。不篡改原始SQL或来源列定义。
+2. **统一定型。** 公共推导固定输入/结果、共同类型、CAST和nullable，再映射PG OID/typmod及sort/group属性。Statement Describe、Portal Describe和实际返回共用该签名；绑定参数不得使返回Schema随值改变，依赖参数值才能决定返回类型的签名须限制或重编译并遵守协议。无对应PG类型/编码的新类型须先完成映射或拒绝，不用text冒充。
+3. **常量与求值。** 先审计PG analyze/rewrite/planner各阶段的常量折叠和函数内联，再确定最早必要的规范化点。对数值舍入、除零、文本locale等差异，常量/列/参数应满足同一采用规则；不能通过先执行未知用户函数来验证。CASE/FILTER等受保护分支和函数参数求值次数必须保留；未能证明一致的入口明确限制。
+4. **会话与方言。** 方言别名、语法糖及默认参数在前端解析/规范化，公共计划保存解析后函数身份和精确类型；有语义影响的timezone、collation、日期解析等上下文按实际能力固定并随计划/执行传递，或在前端限制。缓存键/依赖及重放核对相关上下文；Worker不从本机会话重新猜方言，不解释业务SQL。当前仍只有PG入口及受限文本/日期语义，不宣称已有多方言模式。
+5. **来源与输出。** Catalog/原生外部格式提供固定Schema与字段身份；PG OID/typmod只是该Schema的接入表示。各来源读写能力分别登记，参数解码、文本/二进制结果编码处理NULL、非有限值及精度，不把传输格式误当计算语义。PG本地系统/会话查询继续原生PG执行，其范围与远端业务计算清楚区分。
+6. **函数与依赖。** 内置函数保留原声明ACL身份；安全SQL UDF仅在依赖/权限完成且可证明安全时展开为公共表达式。CREATE OR REPLACE、撤权、search_path及相关Schema变更要触发失效或执行前拒绝；原生UDF解析出实现摘要交Worker核对。定义权威、缓存失效和持久重放未闭环前不开放通用注册。
+
+当前分析hook与Portal已共用部分公共推导并保存结果签名，但这不证明所有PG绑定/折叠都采用了目标语义。后续分别验证Simple/Extended、常量/列/参数、两种Describe、文本/二进制返回、上下文变更及替换/撤权；Bind/Describe不调度计算，业务执行不回退PG Executor。
 
 ### 3.1 PG 描述到 C++ 关系语义
 

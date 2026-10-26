@@ -2,9 +2,30 @@
 
 日期：2026-10-26。本文集中记录已观察到的差异、采用方向和待讨论事项；不宣称条目已修复。总体服务职责仍以 [标准设计](design/README.md) 为准，本文不建立另一套执行架构。
 
-用户已确认：本轮补算术、CASE、必要 CAST 和 AVG 时采用 DuckDB 1.4.3 的计算结果类型规则，保持原始 SQL 和来源类型，不为通过 TPC-DS 改写输入。类型差异单独保留，后续独立讨论。涉及框架问题须先讨论。
+目标基准已确认：固定DuckDB 1.4.3的类型和局部计算语义，公共契约稳定表达这些语义，PG准确接入，C++ master保留Spark方向的分布式规划和执行控制。权威职责见[标准设计](design/README.md#type-computation-contract)，本页维护现有差异、迁移评估与未决问题，不另定义总体架构。下列历史实现不因目标确认自动改变；原始SQL、来源类型和既有比较标准保持，兼容变更逐项评审。
 
-这些计算规则用于 cspark 接管的业务查询；无业务来源的本地 PG 会话/目录查询继续采用原生 PG 语义。
+这些计算规则用于 cspark 接管的业务查询；经准入的本地 PG 会话/目录查询继续采用原生 PG 语义，业务零来源Empty不因此回退本地执行。
+
+<a id="semantic-baseline-migration"></a>
+## 语义基准与迁移评估
+
+当前源码基线为`2b6053b`。`scripts/bootstrap_duckdb.py`固定1.4.3及平台制品校验值，`scripts/bootstrap_pg.py`固定17.4；Spark机制对照版本仍为4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。本次为源码和设计核对，没有运行原生oracle或新引擎测试。以下“迁移评估”是候选动作，尚未授权实现，也不是新的运行行为。
+
+当前源码坐标：`include/cspark/common/{schema,expression}.hpp`、`src/common/expression.cpp`、`src/frontend/pg/plan_adapter.c`、`src/frontend/pg_operator_graph.cpp`、`src/worker/local_plan.cpp`、`src/catalog/{catalog.cpp,iceberg/provider.cpp}`、`src/executor/output_writer.cpp`及`src/master/cluster/registry.cpp`。本地固定DuckDB头文件`src/include/duckdb/common/types.hpp`提供参数化/嵌套类型构造，`function/udf_function.hpp`与`function/aggregate_function.hpp`提供原生函数/进程内聚合回调；这些接口只证明原生扩展入口存在，不证明公共编码、跨Task状态或PG接入已实现。
+
+| 领域 | 当前实现/已登记差异 | 迁移评估及需决定事项 |
+|---|---|---|
+| 基础映射 | 公共9种类型；PG OID/typmod与Worker原生LogicalType分别映射；Catalog保存同一Schema；Iceberg读取映射仅5种 | 默认保持精确值域；分别审计参数、结果、每种格式读写与操作能力，缺项拒绝，不把enum存在当端到端支持 |
+| `/`、AVG、SUM | 新SQL整数/Decimal除法及AVG结果DOUBLE；整数SUM使用Decimal(38,0)；旧算术助手保留历史推导 | `/`与AVG方向已有采用基础；SUM及旧助手与原生绑定差异需选择迁移或显式兼容例外；旧保存计划须可识别，不能直接改变既有编码含义 |
+| Decimal/NUMERIC | 上限38；无约束NUMERIC参数有限制；比较可封顶共同宽度并检查CAST，UNION要求精确共同表示 | 与固定原生推导逐入口核对，不将PG无约束NUMERIC冒充有界Decimal；哪些限制解除需真实参数/精度/Describe证据 |
+| PG折叠/CAST | 常量可能先按PG规则折叠或报错；数值CAST和ROUND存在签名相关行为 | 对常量/列/参数建立差分矩阵，选择折叠前规范化或受限准入；ROUND的PG兼容行为迁移须决定，不能只替换Worker函数 |
+| 文本 | text映射Varchar，C collation；LOWER/UPPER采用ASCII，LIKE默认转义、SUBSTRING边界和分配上限有显式补偿 | 逐项与固定DuckDB调用的默认/显式选项核对，决定保留的兼容例外；Unicode、collation、长度和错误变化单列，不把全部补偿一次删除 |
+| NULL/空 | 类型化NULL、独立有效位；空串与NULL分开；有Schema的零行Empty；函数/聚合各有NULL策略 | 明确NULL/空串/空关系/未来空集合矩阵，覆盖三值逻辑、空输入与全NULL、外连接、集合及受保护分支 |
+| 分布式键 | Shuffle使用DuckDB VectorOperations::Hash；注册核对版本/Hash标识；当前单字段布局 | 审计比较/分组/去重/排序与Hash等价域，含NaN、Infinity、正负零、Decimal和NULL；多键/表达式及新类型逐项证明，不把同版本当完整证明 |
+| 聚合与浮点 | 部分SUM/COUNT可合并；统计函数多采用完整组；不同AVG路径及合并次序存在边界 | 逐函数固定状态/合并/空输入和误差条件；是否要求浮点逐位可重复待决定，原精确验收不自动改为容差 |
+| 方言/UDF | PG入口/函数白名单；安全用户SQL函数仍在inline前被拒绝；无通用原生注册或UDAF状态协议 | 内置→安全SQL UDF→静态原生标量→UDAF，按[路线图](development/roadmap.md#type-semantics-stages)推进；定义权威、替换/撤权、实现摘要和重放先闭环 |
+
+每个未来切片需给出固定DuckDB源码入口或oracle、当前cspark复现、采用规则/保留例外、影响入口、适配位置、版本迁移及验收用例。下面按领域保存的实现说明只表示对应能力，历史“本轮不支持”不能覆盖最新[能力矩阵](development/sql-capabilities.md)。本轮不新增类型、切换方言或放宽历史验收。
 
 ## 1. 结果类型与数值行为
 

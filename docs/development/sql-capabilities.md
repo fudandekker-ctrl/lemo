@@ -6,7 +6,7 @@
 
 ## 契约与源码坐标
 
-固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`；DuckDB v1.4.3；PG 17.4。未写完整路径的 Catalyst 源码入口位于其 `sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/` 下。功能相似不表示 Spark 语义已完整迁移；PG 已采用的类型和错误规则继续保留，差异写入类型语义文档。
+固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`；DuckDB v1.4.3；PG 17.4。未写完整路径的 Catalyst 源码入口位于其 `sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/` 下。功能相似不表示 Spark 能力已完整迁移。类型与局部计算的目标默认基准为固定DuckDB，见[标准契约](../design/README.md#type-computation-contract)；PG已采用行为及其他差异在实现迁移前保持，逐项见[迁移评估](../type-semantics-differences.md#semantic-baseline-migration)。本矩阵仍描述实际支持，不把目标当作已实现。
 
 统一调用链：`src/frontend/pg/plan_adapter.c` → `pg_operator_graph.cpp` → BoundPlan/operator graph → master `planning/relational.cpp`、`graph_builder.hpp`、Dataset/RDD → LocalPlan codec/validation → Worker `local_plan.cpp` 原生绑定。新增可执行表达式须同时考虑版本提升、持久计划、发布前错误检查和部分/最终聚合片段。
 
