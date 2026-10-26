@@ -7,7 +7,7 @@
 namespace cspark {
 // A fragment is independent of files, Attempts and placement. Column references
 // use the child ordinal as relation_id and the child's stable field ID.
-enum class LocalNodeKind { Input, Filter, Project, Aggregate, InnerJoin, UnionAll, Sort, Limit, NestedLoopJoin, LeftJoin, RightJoin, FullJoin, LeftAntiJoin, RightAntiJoin, Intersect, IntersectAll, Except, ExceptAll, WindowAggregate, WindowRank, WindowRows, WindowRange, WindowDenseRank, WindowRowNumber, GroupingSets, ScalarSubquery, LeftSemiJoin, LeftMarkJoin, LocalTopK, Empty, PartitionSort, WindowPercentRank, WindowCumeDist };
+enum class LocalNodeKind { Input, Filter, Project, Aggregate, InnerJoin, UnionAll, Sort, Limit, NestedLoopJoin, LeftJoin, RightJoin, FullJoin, LeftAntiJoin, RightAntiJoin, Intersect, IntersectAll, Except, ExceptAll, WindowAggregate, WindowRank, WindowRows, WindowRange, WindowDenseRank, WindowRowNumber, GroupingSets, ScalarSubquery, LeftSemiJoin, LeftMarkJoin, LocalTopK, Empty, PartitionSort, WindowPercentRank, WindowCumeDist, Values };
 inline bool is_ranking_node(LocalNodeKind kind) {
     return kind==LocalNodeKind::WindowRank || kind==LocalNodeKind::WindowDenseRank || kind==LocalNodeKind::WindowRowNumber ||
         kind==LocalNodeKind::WindowPercentRank || kind==LocalNodeKind::WindowCumeDist;
@@ -99,6 +99,7 @@ struct LocalOutputPort {
     bool required = true;
 };
 struct LocalPlan {
+    // v52 adds zero-input Values: row-major expressions, width = schema size.
     // v51 admits lazy frame value/index arguments with the v49 byte layout.
     // v50 admits lazy LAG/LEAD parameters, retaining the v49 byte layout.
     // v49 adds FIRST_VALUE/LAST_VALUE/NTH_VALUE descriptors.

@@ -1547,7 +1547,7 @@ v34复用v31 arguments段，无新字段，Correlation=12；必须恰好两个DO
 <a id="sql-capabilities-current-validation"></a>
 ### SQL能力当前实现与最终验证边界
 
-当前公共计划支持BoundPlan v4/v5、LocalPlan最高v51及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
+当前公共计划支持BoundPlan v4/v5、LocalPlan最高v52及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
 
 <a id="quantified-comparisons-v47"></a>
 ### 单列比较 ANY / ALL（LocalPlan v47）
@@ -1605,6 +1605,15 @@ QueryScope新增词法父作用域与CTE定义集合，按ctelevelsup和名称�
 
 显式物化根保留完整表达式求值域，外层空过滤不能隐藏根内错误；未使用定义不进入执行图，不执行它。非空/NULL/重复/空输出、层级与同名遮蔽、DECIMAL与AVG类型、窗口/ROLLUP、标量基数、参数及权限必须由真实SQL验证。保存PG产生的公共计划可重放同一共享生产者；Coordinator崩溃后只依赖保存执行DAG，不重新调用PG或恢复PG内部参数。恒假无来源Result由v35 Empty契约承接，非空literal关系仍拒绝；SQL正确性与默认期限通过分别记入验收记录。
 
+
+<a id="literal-relation-v52"></a>
+### 有类型常量关系（LocalPlan v52）
+
+Values（枚举末尾追加33）是零输入、有非空Schema的关系叶；expressions按行优先排列，列宽取Schema宽度，表达式数须为非零整行且不超过10000。每个表达式只可使用已有无输入表达式契约，类型与对应列精确相同，nullable不能超过公开列声明；它不引用来源字段。零行仍使用Empty，两者不能互相替代。v52沿既有字节布局，由kind区分行优先含义；v1–51拒绝新kind，不把多行表达式解释为投影。
+
+master沿既有零输入Dataset/RDD/Stage路径安排一个完整逻辑分区；当另一个算子消费该全局叶时保留既有发布边界，不向多个消费者分区克隆常量袋。Worker直接构造固定DuckDB1.4.3的LogicalExpressionGet(types, rows)，以LogicalDummyScan提供原生表达式计算上下文；没有扫描假来源、业务SQL生成或新的调度权威。公开输出、Attempt/OutputTracker与原DAG恢复保持已有契约。
+
+当前完成自有计划、Worker、master的独立与JOIN/聚合/UnionAll组合及恢复；PG ValuesScan、非空Result转换与独立VALUES路由仍是下一步，不能把C++叶测试声明为SQL支持。当前范围和证据见[持续补齐](../development/sql-foundations.md)与[交付记录](../work-items/sql-foundations.md)。
 
 <a id="empty-relation-v35"></a>
 ### 有类型的空关系（LocalPlan v35）

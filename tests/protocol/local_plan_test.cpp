@@ -12,6 +12,22 @@ cspark::Expression column(uint32_t input, const cspark::ColumnField &field) {
 int main() {
     using namespace cspark;
     try {
+        {
+            LocalPlan plan;plan.version=52;LocalPlanNode values;values.id=1;values.kind=LocalNodeKind::Values;
+            values.schema={{1,"k",{},true},{2,"v",{TypeKind::Decimal,38,2},true}};
+            values.expressions={integer_expression(1),cast_expression(decimal_expression("12.34"),values.schema[1].type),null_expression(),null_expression(values.schema[1].type)};
+            plan.nodes={values};plan.outputs={{0,1,true}};
+            const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"VALUES roundtrip");
+            for(unsigned fault=0;fault<8;++fault){auto bad=plan;auto &node=bad.nodes[0];
+                if(fault==0)bad.version=51;else if(fault==1)node.expressions.pop_back();else if(fault==2)node.expressions.clear();
+                else if(fault==3)node.expressions[0]=null_expression({TypeKind::Varchar});
+                else if(fault==4)node.schema[0].nullable=false;
+                else if(fault==5)node.expressions[0]=column(0,node.schema[0]);
+                else if(fault==6)node.predicate=comparison_expression("=",integer_expression(1),integer_expression(1));
+                else node.input_port=1;
+                bool rejected=false;try{encode_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"invalid VALUES admitted");
+            }
+        }
         for(auto kind:{LocalValueWindowKind::First,LocalValueWindowKind::Last,LocalValueWindowKind::Nth}){
             LocalPlan plan;plan.version=49;Schema schema{{1,"v",{},true},{2,"n",{TypeKind::Integer},true}};plan.inputs={{0,schema}};
             LocalPlanNode input;input.id=1;input.schema=schema;

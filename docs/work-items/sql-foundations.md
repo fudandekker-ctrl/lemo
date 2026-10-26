@@ -85,3 +85,11 @@ v51沿v49字节布局开放已有受控可失败value/index；v49–50继续拒�
 聚焦`worker_local_plan/pg_window_values/pg_adapter/local_plan`4/4（56.26秒），其中Worker6000行跨chunk同时FIRST/LAST和动态NTH，以未被选中的首/尾行真实CAST错误证明没有提前计算；旧lazy LAG/LEAD/私有帧计数检查同项保留。协议v51 roundtrip通过，49/50拒绝可失败value/index。随后补同spec GROUPS、四种EXCLUDE与SUM/ROW_NUMBER/LAG、整组排除、空输入及保存图版本断言，最终resident专项67条查询/19类型1/1（49.89秒），独立公式和真实错误检查不依赖DuckDB的预计算行为。
 
 `test_typed_recovery.py --case framevalue`三个场景通过：选中结果复用、Worker重启lineage重算、原预算；保存v51描述中未被选中的Nth行携带真实MOD零错误，恢复也必须跳过。恢复结果与独立安全输出双向EXCEPT ALL比较。证据：`runs/sql-foundations/batch-d2-focused.log`、`batch-d2-resident-final.log`、`batch-d2-recovery.log`；resident制品`runs/pg-resident-uvejkqqc/`，恢复`runs/typed-recovery-pndecfpg/`。最后补6000行极大FOLLOWING空帧与私有COUNT共存，Worker整项1/1（7.41秒），见`batch-d2-worker-final.log`。构建、Python语法、模块边界、变更链接和diff检查通过。仅macOS单机多进程，未执行全仓回归；NTILE、RANGE偏移、VALUES及剩余子查询/组合继续推进。
+
+## E1：自有多行常量关系 v52
+
+新增零输入Values叶，expressions按Schema宽度作行优先解释；精确类型/nullable与整行、无来源引用和固定预算校验，旧版本拒绝。没有另增持久字段，v52保留原布局。master沿已有Empty的Single分区与零输入Task路径，Worker直接使用固定DuckDB1.4.3 LogicalExpressionGet+DummyScan，没有假表、业务SQL执行或新调度权威。本批是C++基础契约，PG转换和独立VALUES路由尚未实现，不能作为用户要求的VALUES SQL范围完成。
+
+预览后聚焦`worker_local_plan/typed_execution/local_plan`3/3（83.94秒）。Worker4500行/9000表达式跨chunk验证DECIMAL(38,2)边界值、NULL与重复次数（整项7.12秒）；protocol验证v52 roundtrip及51、缺列、空行向量、错误类型/nullable、来源字段、谓词/端口拒绝。typed_execution整项76.27秒，新增无来源BoundPlan→master→真实Worker的叶、JOIN、聚合与UnionAll四种组合，7个请求分区下叶只执行一任务；公共BoundPlan与ExecutionPlan保存/读取，双向EXCEPT ALL比袋，防止literal被多任务克隆。既有其余typed/core覆盖同项通过，未跑全仓。
+
+`test_typed_recovery.py --case literal`三个保存图场景通过：选中结果复用、Worker重启lineage重算及原重试预算，literal图检查不含测试外部来源路径，恢复不得重新规划。证据：`runs/sql-foundations/batch-e1-focused.log`、`batch-e1-recovery.log`，恢复制品`runs/typed-recovery-rt37z4u5/`。仍仅macOS单机多进程；下一步继续PG转换、路由、公共类型及用户要求的VALUES SQL组合，不把本协议提交当作总目标结束。

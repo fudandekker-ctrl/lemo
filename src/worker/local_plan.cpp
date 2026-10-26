@@ -9,6 +9,7 @@
 #include <duckdb/planner/bound_statement.hpp>
 #include <duckdb/planner/operator/logical_filter.hpp>
 #include <duckdb/planner/operator/logical_empty_result.hpp>
+#include <duckdb/planner/operator/logical_expression_get.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/planner/operator/logical_window.hpp>
@@ -394,7 +395,17 @@ private:
         std::vector<Tree> children;
         for (auto child : node.children) children.push_back(build(child));
         d::unique_ptr<d::LogicalOperator> root;
-        if(node.kind==LocalNodeKind::Empty) {
+        if(node.kind==LocalNodeKind::Values) {
+            d::vector<d::LogicalType> types;for(const auto &field:node.schema)types.push_back(type(field.type));
+            d::vector<d::vector<d::unique_ptr<d::Expression>>> rows;
+            for(size_t at=0;at<node.expressions.size();at+=node.schema.size()){
+                d::vector<d::unique_ptr<d::Expression>> row;
+                for(size_t column=0;column<node.schema.size();++column)row.push_back(expression(node.expressions[at+column],children));
+                rows.push_back(std::move(row));
+            }
+            auto values=d::make_uniq<d::LogicalExpressionGet>(binder_->GenerateTableIndex(),std::move(types),std::move(rows));
+            values->children.push_back(d::make_uniq<d::LogicalDummyScan>(binder_->GenerateTableIndex()));root=std::move(values);
+        } else if(node.kind==LocalNodeKind::Empty) {
             d::vector<d::LogicalType> types;d::vector<d::ColumnBinding> bindings;
             const auto table=binder_->GenerateTableIndex();
             for(const auto &field:node.schema){types.push_back(type(field.type));bindings.emplace_back(table,bindings.size());}

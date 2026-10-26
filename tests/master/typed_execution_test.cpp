@@ -205,6 +205,39 @@ int main() {
             require(failed,"malformed typed table sink accepted");
         }
         WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker"); server.start();
+        for(unsigned mode=0;mode<4;++mode){
+            BoundPlan bound;bound.format_version=4;bound.graph=BoundOperatorGraph{};auto &graph=bound.graph->operators;graph.version=52;
+            Schema schema{{1,"k",{},true},{2,"v",{},true}};
+            LocalPlanNode left;left.id=1;left.kind=LocalNodeKind::Values;left.schema=schema;
+            left.expressions={integer_expression(1),integer_expression(10),integer_expression(1),integer_expression(20),null_expression(),integer_expression(30),integer_expression(2),null_expression()};
+            LocalPlanNode right=left;right.id=2;right.expressions={integer_expression(1),integer_expression(1),integer_expression(2),integer_expression(3),null_expression(),integer_expression(4)};
+            graph.nodes={left};uint32_t result=1;
+            const auto a="(VALUES (1::BIGINT,10::BIGINT),(1,20),(NULL,30),(2,NULL))";
+            const auto b="(VALUES (1::BIGINT,1::BIGINT),(2,3),(NULL,4))";std::string expected="SELECT * FROM "+std::string(a)+" t(k,v)";
+            if(mode==1 || mode==2){graph.nodes.push_back(right);LocalPlanNode node;node.id=3;node.children={1,2};node.schema=schema;
+                if(mode==1){node.kind=LocalNodeKind::UnionAll;expected+=" UNION ALL SELECT * FROM "+std::string(b)+" t(k,v)";}
+                else{node.kind=LocalNodeKind::InnerJoin;node.schema={{11,"k",{},true},{12,"v",{},true},{13,"other",{},true}};
+                    node.predicate=comparison_expression("=",column(0,schema[0]),column(1,schema[0]));node.expressions={column(0,schema[0]),column(0,schema[1]),column(1,schema[1])};
+                    expected="SELECT a.k,a.v,b.v FROM "+std::string(a)+" a(k,v) JOIN "+b+" b(k,v) ON a.k=b.k";
+                }
+                graph.nodes.push_back(node);result=3;
+            }
+            if(mode==3){LocalPlanNode node;node.id=3;node.kind=LocalNodeKind::Aggregate;node.children={1};node.expressions={column(0,schema[0])};
+                node.aggregates={{LocalAggregateKind::Sum,column(0,schema[1])},{LocalAggregateKind::CountStar,{}}};node.schema={{11,"k",{},true},{12,"total",{TypeKind::Decimal,38,0},true},{13,"n",{},false}};
+                graph.nodes.push_back(node);result=3;expected="SELECT k,SUM(v)::DECIMAL(38,0),COUNT(*) FROM "+std::string(a)+" t(k,v) GROUP BY k";
+            }
+            graph.outputs={{0,result,true}};const auto wire=encode_bound_plan(bound);bound=decode_bound_plan(wire);
+            auto compiled=compile_bound_graph(bound,{},7,JoinStrategy::Auto);
+            bool zero_input=false;for(const auto &stage:compiled.plan.stages)if(stage.local_plan)for(const auto &node:stage.local_plan->nodes)if(node.kind==LocalNodeKind::Values){
+                require(stage.tasks.size()==1,"VALUES cloned into multiple task partitions");for(const auto &task:stage.tasks)zero_input|=task.inputs.empty();
+            }
+            require(zero_input,"VALUES lacks zero-input task");
+            const auto saved=encode_plan(compiled.plan,"values");auto persisted=decode_plan(saved,"values");
+            NetworkCoordinator coordinator(root/("values-"+std::to_string(mode)),{server.endpoint()});auto output=coordinator.execute(persisted);
+            const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+            require(db.query("WITH actual AS MATERIALIZED ("+actual+"),expected AS MATERIALIZED ("+expected+") (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"VALUES master composition/NULL/duplicate mismatch");
+        }
+
         for(auto key_type:{TypeKind::Uuid,TypeKind::Blob,TypeKind::Timestamp,TypeKind::Time,TypeKind::TimestampTz,TypeKind::TinyInt,TypeKind::UTinyInt,TypeKind::USmallInt,TypeKind::UInteger,TypeKind::UBigInt}){
             const auto label=type_sql({key_type});
             const auto ua=root/(label+"-a.parquet"),ub=root/(label+"-b.parquet"),ur=root/(label+"-r.parquet");

@@ -28,7 +28,7 @@
 | B | PERCENT_RANK/CUME_DIST/NTILE 与 FIRST/LAST/NTH | PERCENT_RANK/CUME_DIST已接v46，FIRST/LAST/NTH沿v49描述、v51按需求值接入；NTILE待补：结果类型、分区/peer/NULL/空/错误参数、混合窗口与 SQL Describe |
 | C | RANGE 偏移/GROUPS/EXCLUDE | v48已补GROUPS/EXCLUDE；RANGE偏移及取值窗口组合待实现：公共帧契约、排序方向/边界/类型、空帧、排名/取值/聚合组合 |
 | D | LAG/LEAD及帧取值参数按需求值 | v50已补LAG/LEAD、v51补帧取值；覆盖未访问错误、当前行动态索引、NULL/空帧与跨chunk，后续组合审计仍继续 |
-| E | VALUES/常量关系 | 待实现：零来源 master/Task 契约、独立/子查询/JOIN/CTE/集合输入、类型统一与错误 |
+| E | VALUES/常量关系 | v52已补自有零输入多行叶、master/Worker及保存图恢复；PG ValuesScan/常量Result转换、独立VALUES路由及子查询/JOIN/CTE/集合SQL输入仍继续，含类型统一与错误 |
 | F | 子查询/CTE | 已补v47不相关单列比较ANY/ALL；其余待系统测试：标量/EXISTS/IN/ANY/ALL、关联、多层、非递归共享和内联；修复具体复现 |
 | G | 关系组合与类型贯通 | G1已补显式整数CAST及根查询分组域恢复；嵌套分组CAST仍需scope内保存。继续系统测试：JOIN/聚合/HAVING/DISTINCT/集合/Sort/Limit；19种既有类型、NULL/精度/日期条件表达式 |
 | H | 递归 CTE/SRF/UDF | 待固定源码评估；可闭环则实施，架构冲突需给出现有调用链、证据和最小方案 |

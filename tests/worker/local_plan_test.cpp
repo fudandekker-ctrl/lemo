@@ -391,6 +391,21 @@ int main() {
         fs::create_directories(directory);
         DuckDBExecutor executor((directory / "spill").string());
         {
+            LocalPlan plan;plan.version=52;LocalPlanNode values;values.id=1;values.kind=LocalNodeKind::Values;
+            values.schema={{1,"k",{},true},{2,"v",{TypeKind::Decimal,38,2},true}};
+            for(int64_t i=0;i<4500;++i){
+                values.expressions.push_back(i%11==0?null_expression():integer_expression(i%17));
+                values.expressions.push_back(i%13==0?null_expression(values.schema[1].type):cast_expression(decimal_expression("123456789012345678901234567890123456.78"),values.schema[1].type));
+            }
+            plan.nodes={values};plan.outputs={{0,1,true}};plan=decode_local_plan(encode_local_plan(plan));
+            const auto output=directory/"values-output.parquet";
+            {ParquetOutputWriter writer(executor,values.schema,{output});executor.query(bind_local_output(plan,{},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+            const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+            const auto expected="SELECT CASE WHEN i%11=0 THEN NULL ELSE i%17 END::BIGINT k,CASE WHEN i%13=0 THEN NULL ELSE 123456789012345678901234567890123456.78 END::DECIMAL(38,2) v FROM range(4500) t(i)";
+            require(executor.query("WITH actual AS MATERIALIZED ("+actual+"),expected AS MATERIALIZED ("+expected+") (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"VALUES rows/chunks/NULL/precision/duplicates mismatch");
+        }
+
+        {
             const Schema schema{{1,"v",{},true}};
             const auto source=directory/"mark-input.parquet",empty=directory/"mark-empty.parquet";
             executor.query("COPY (SELECT v::BIGINT v FROM (VALUES (1),(1),(2),(NULL)) t(v)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");

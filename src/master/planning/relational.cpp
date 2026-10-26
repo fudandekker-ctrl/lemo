@@ -146,9 +146,9 @@ RelationalDecision select_relational_implementation(const BoundGraphView &view, 
     if (node.kind == LocalNodeKind::Input) {
         decision.implementation = RelationalImplementation::Source;
         decision.reason = "fixed relational source; splitting deferred to RDD planning";
-    } else if(node.kind==LocalNodeKind::Empty) {
+    } else if(node.kind==LocalNodeKind::Empty || node.kind==LocalNodeKind::Values) {
         decision.implementation=RelationalImplementation::Partition;decision.output.partitioning=OutputPartitioning::Single;
-        decision.reason="typed empty relation; no source dependency and one logical partition";
+        decision.reason="typed literal relation; no source dependency and one logical partition";
     } else if(node.kind==LocalNodeKind::ScalarSubquery){
         decision.implementation=RelationalImplementation::CompleteAggregate;
         decision.inputs={{DataDistribution::Gather,0}};decision.output.partitioning=OutputPartitioning::Single;

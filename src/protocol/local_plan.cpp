@@ -14,7 +14,7 @@ void require(bool ok, const char *message) {
 bool numeric(DataType type) {
     return type.kind == TypeKind::Float || type.kind == TypeKind::SmallInt || type.kind == TypeKind::Double || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
 }
-void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=51) {
+void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=52) {
     require(e && depth < 64, "missing/deep expression");
     require(e->type.kind!=TypeKind::SmallInt || version>=21,"SMALLINT expression requires v21");
     require(e->type.kind!=TypeKind::Float || version>=22,"FLOAT expression requires v22");
@@ -172,6 +172,7 @@ OperatorContract operator_contract(LocalNodeKind kind) {
     case LocalNodeKind::WindowDenseRank:case LocalNodeKind::WindowRowNumber:return {"ranking_window",1,1,OperatorScope::Keyed};
     case LocalNodeKind::WindowRank:return {"window_rank",1,1,OperatorScope::Keyed};
     case LocalNodeKind::WindowAggregate:return {"window_aggregate",1,1,OperatorScope::Keyed};
+    case LocalNodeKind::Values:return {"values",0,0,OperatorScope::Global};
     case LocalNodeKind::Empty:return {"empty_relation",0,0,OperatorScope::Global};
     case LocalNodeKind::Input:return {"input",0,0,OperatorScope::Source};
     case LocalNodeKind::Intersect:case LocalNodeKind::IntersectAll:case LocalNodeKind::Except:case LocalNodeKind::ExceptAll:return {"set_operation",2,2,OperatorScope::Keyed};
@@ -244,7 +245,7 @@ std::vector<Expression> matching_partition_keys(const LocalPlanNode &node,
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 51, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 52, "unsupported version");
     require((plan.version>=35 || !plan.inputs.empty()) && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -346,6 +347,13 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
             }
             if (node.kind != LocalNodeKind::Aggregate && node.kind != LocalNodeKind::GroupingSets && (is_ranking_node(node.kind) || !is_window_node(node.kind))) require(node.aggregates.empty(), "aggregates on non-aggregate node");
             switch (node.kind) {
+            case LocalNodeKind::Values:
+                require(plan.version>=52 && !node.predicate && !node.expressions.empty() && node.expressions.size()<=10000 && node.expressions.size()%node.schema.size()==0,"VALUES requires v52 and complete row-major expressions");
+                for(size_t i=0;i<node.expressions.size();++i){
+                    const auto &value=node.expressions[i];const auto &field=node.schema[i%node.schema.size()];
+                    require(value->type==field.type && (field.nullable || !value->nullable),"VALUES field type/nullability mismatch");
+                }
+                break;
             case LocalNodeKind::Empty:
                 require(plan.version>=35 && !node.predicate && node.expressions.empty(),"empty relation requires v35 and only Schema");break;
             case LocalNodeKind::LocalTopK: case LocalNodeKind::PartitionSort: case LocalNodeKind::Sort: case LocalNodeKind::Limit:

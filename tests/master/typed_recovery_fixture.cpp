@@ -124,6 +124,16 @@ int main(int argc, char **argv) {
             graph.operators.nodes={input,root};graph.operators.outputs={{0,2,true}};
             plan=compile_bound_graph(bound,{{"source",TableDefinition({argv[2]},schema)}},3,JoinStrategy::Auto).plan;
         }
+        if(argc==6 && std::string(argv[5])=="literal"){
+            using namespace cspark;
+            BoundPlan bound;bound.format_version=4;bound.graph=BoundOperatorGraph{};auto &graph=bound.graph->operators;graph.version=52;
+            const auto schema=raw_schema();LocalPlanNode values;values.id=1;values.kind=LocalNodeKind::Values;values.schema=schema;
+            values.expressions={integer_expression(1),integer_expression(10),integer_expression(1),null_expression(),integer_expression(2),integer_expression(5),null_expression(),integer_expression(7),integer_expression(2),integer_expression(5)};
+            LocalPlanNode aggregate;aggregate.id=2;aggregate.kind=LocalNodeKind::Aggregate;aggregate.children={1};aggregate.schema=total_schema();
+            aggregate.expressions={std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,schema[0].type,true,0,schema[0].id,{},schema[0].name,0,{}})};
+            aggregate.aggregates={{LocalAggregateKind::Sum,std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,schema[1].type,true,0,schema[1].id,{},schema[1].name,0,{}})}};
+            graph.nodes={values,aggregate};graph.outputs={{0,2,true}};plan=compile_bound_graph(bound,{},3,JoinStrategy::Auto).plan;
+        }
         if(argc==6 && std::string(argv[5])=="quantified"){
             using namespace cspark;
             BoundPlan bound;bound.format_version=4;bound.graph=BoundOperatorGraph{};auto &graph=*bound.graph;
