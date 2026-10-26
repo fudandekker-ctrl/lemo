@@ -57,6 +57,10 @@ void fifo() {
     check(!reserve_worker({{worker,true,1}},0,two,b) && reservations.empty(), "FIFO admitted onto a locally occupied slot");
     check(!reserve_worker({{worker,false,0}},0,two,b) && reservations.empty(), "FIFO admitted onto an unavailable Worker");
     check(reserve_worker(candidates, 0, two, b).has_value(), "idle earlier query blocked capacity");
+    a.ready(one,candidates);
+    check(!reserve_worker(candidates,0,one,a) && reservations.size()==1,
+          "FIFO advisory capacity probe bypassed a global reservation");
+    a.withdraw(one);
     ledger.release(worker, two);
     // Membership became available after the earlier query published readiness.
     a.ready(one, {}); b.ready(two, candidates);

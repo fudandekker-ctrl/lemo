@@ -125,6 +125,9 @@ bool ClusterRegistry::reserve_prioritized(const SchedulingWorker &worker,const T
     std::lock_guard<std::mutex> lock(mutex_);expire_locked();auto *target=find_locked(worker);
     if(!target || target->member.state!="alive")return false;
     if(target->reservations.count(key))return true;
+    // Reject a full target before scanning predecessor proofs, under the same
+    // lock as membership, priority and the final reservation (no advisory race).
+    if(occupied(*target)>=target->member.worker.slots)return false;
     // No capacity release, inventory refresh, drain/resume or registration can
     // occur between this precedence check and committing the new reservation.
     for(const auto &prior:predecessors)for(const auto &item:records_){
@@ -132,7 +135,6 @@ bool ClusterRegistry::reserve_prioritized(const SchedulingWorker &worker,const T
         const auto excluded=std::any_of(prior.unavailable.begin(),prior.unavailable.end(),[&](const auto &w){return same(w,record.member.worker);});
         if(!excluded && (record.reservations.count(remote_task_key(prior.identity)) || occupied(record)<record.member.worker.slots))return false;
     }
-    if(occupied(*target)>=target->member.worker.slots)return false;
     target->reservations.emplace(key,Reservation{task.query_id});return true;
 }
 void ClusterRegistry::release(const SchedulingWorker &worker,const TaskIdentity &task) {
