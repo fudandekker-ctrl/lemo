@@ -42,7 +42,8 @@ int main(int argc, char **argv) {
             cspark::NetworkCoordinator coordinator(argv[2],workers);
             cspark::LocalAppendRequest request{"orders",target.revision,options.at("--request-id"),
                 std::stoll(options.at("--snapshot-id")),std::stoll(options.at("--timestamp-ms")),"",
-                options.at("--write-directory"),options.at("--extensions")};
+                std::filesystem::absolute(options.at("--write-directory")).lexically_normal(),
+                std::filesystem::absolute(options.at("--extensions")).lexically_normal()};
             cspark::InsertRecoveryContext context{coordinator.query_id(),endpoint,target.table_id,request,"s3",options.at("--s3-prefix")};
             cspark::save_insert_context(argv[2],context,plan);
             auto callbacks=cspark::insert_publication_callbacks(context,plan,false);
