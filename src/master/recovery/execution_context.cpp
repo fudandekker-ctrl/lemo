@@ -128,7 +128,7 @@ constexpr uint64_t adaptive_file_limit = 32ULL*1024*1024;
 constexpr uint64_t adaptive_total_limit = 64ULL*1024*1024;
 std::string adaptive_text(const std::filesystem::path &directory, const ExecutionPlan &original,
     const Materialization &source, const CoalescedResultPlan &decision, const Materialization *secondary,
-    std::string *plan_wire = nullptr, AqeTelemetry *telemetry = nullptr) {
+    std::string *plan_wire = nullptr, AqeTelemetry *telemetry = nullptr, ExecutionPlan *validated = nullptr) {
     require(bool(decision.secondary_source) == bool(secondary), "adaptive source count mismatch");
     require(unsigned(decision.broadcast_right)+unsigned(decision.skew_left)+unsigned(decision.skew_pair)+unsigned(decision.skew_consumers) <= 1, "ambiguous adaptive transformation");
     require(!(decision.broadcast_right || decision.skew_left || decision.skew_pair || decision.skew_consumers) || secondary, "Join decision requires both sources");
@@ -145,7 +145,7 @@ std::string adaptive_text(const std::filesystem::path &directory, const Executio
         candidate->selected == decision.selected && candidate->query_id == decision.query_id, "adaptive decision differs from materialization");
     candidate_timer.stop();
     AqeTelemetry::Scope encode_timer(telemetry, AqeTelemetry::RecordPlanEncode);
-    auto encoded_plan = encode_plan(decision.plan, decision.query_id);
+    auto encoded_plan = encode_plan(decision.plan, decision.query_id, validated);
     encode_timer.stop();
     AqeTelemetry::Scope candidate_check(telemetry, AqeTelemetry::RecordCandidateCheck);
     require(same_adaptive_plan(candidate->plan, decision.plan), "adaptive decision differs from materialization");
@@ -367,7 +367,8 @@ bool AdaptivePlanWriter::append(const ExecutionPlan &current, const Materializat
         "adaptive current plan differs from committed state");
     current_check.stop();
     std::string next_plan;
-    const auto payload = adaptive_text(directory_, current, source, decision, secondary, &next_plan, telemetry);
+    ExecutionPlan next_state;
+    const auto payload = adaptive_text(directory_, current, source, decision, secondary, &next_plan, telemetry, &next_state);
     std::string text = payload;
     if (records_) {
         const auto previous = records_ == 1 ? directory_/"result-coalescing.plan" :
@@ -383,9 +384,9 @@ bool AdaptivePlanWriter::append(const ExecutionPlan &current, const Materializat
         text = out.str();
     }
     if (text.size() > adaptive_file_limit || text.size() > adaptive_total_limit-bytes_) return false;
-    AqeTelemetry::Scope snapshot_decode(telemetry, AqeTelemetry::RecordSnapshotDecode);
-    auto next_state = decode_plan(next_plan, query_);
-    snapshot_decode.stop();
+    // next_state is the independent result of the mandatory codec round trip.
+    // Keep it private until the durable record is published; never alias the
+    // caller's expression graph or decode the same canonical bytes again.
     // Prepare the next in-memory authority before publishing. It changes only
     // after the immutable record is durable, before the caller activates tasks.
     AqeTelemetry::Scope payload_digest(telemetry, AqeTelemetry::RecordPayloadDigest);

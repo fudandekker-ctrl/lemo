@@ -1540,3 +1540,12 @@ span is not authority that a revision was committed or activated. Recovery alway
 uses durable checkpoints and receipt validation. Parent/child phase boundaries,
 resource bounds and export limitations are defined in
 [benchmarking](../benchmarking.md#aqe-decision-record-timing).
+
+AQE snapshot reuse: an additive encode_plan overload can retain the independent
+ExecutionPlan produced by its existing mandatory decode/validation. The original
+two-argument interface delegates with no output; codec bytes, limits and version/
+query/graph checks remain identical. AdaptivePlanWriter keeps this decoded result
+as private pending state, replacing its second decode of the same bytes. Only
+after successful durable publication does it swap the pending state into its
+committed snapshot; any earlier rejection discards it. Caller expressions are
+never used as the committed graph, and full recovery replay is unchanged.

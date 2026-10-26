@@ -113,6 +113,9 @@ std::vector<uint32_t> validate_plan(const ExecutionPlan &plan);
 std::string describe_plan(const ExecutionPlan &plan);
 // Versioned recovery format, bound to the original query. Decoding validates the whole graph.
 std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id);
+// Optionally retain the independent result of the same mandatory round-trip
+// validation. Wire bytes/checks are identical; output is unchanged on rejection.
+std::string encode_plan(const ExecutionPlan &plan, const std::string &query_id, ExecutionPlan *validated);
 ExecutionPlan decode_plan(const std::string &text, const std::string &expected_query_id);
 // Trusted, exclusively owned directories; immutable publication, no replacement.
 void save_plan(const std::filesystem::path &path, const ExecutionPlan &plan, const std::string &query_id);

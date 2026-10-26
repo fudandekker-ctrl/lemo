@@ -1168,3 +1168,68 @@ cases in runs/typed-recovery-c4olf2z1/recovery-acceptance.json. No test/bootstra
 failures; boundaries 216 files passed, diff check and frozen runtime/test/binary/
 module hashes unchanged after Q88 and regression. Only documentation closeout
 follows; no repeat engine regression is required for that closeout.
+
+<a id="aqe-snapshot-reuse"></a>
+## Reuse codec-validated AQE snapshot (2026-10-26)
+
+User authorized removal of the separately measured repeated record snapshot
+decode, preserving complete validation, alias isolation and recovery. Baseline
+5b5cfc3, codex/framework-overhead managed worktree. Additive encode_plan overload
+can retain the result of the same mandatory decode_plan of canonical bytes;
+old interface delegates with nullptr and keeps the same validation path. The
+serializer/parser, protocol versions, size/count/NUL/query checks are unchanged.
+Writer obtains that independent state from adaptive_text and discards it on
+rejection, installing it only after durable publication. Removed the second
+decode; did not alter candidate recheck, record encoding, hashing, fsync/atomic
+publication, checkpoint chain, task activation or recovery replay. Initial writer
+construction remains unchanged. The reserved snapshot-decode metric remains
+present with zero calls; full decode remains inside record_plan_encode.
+
+Dataset tests cover identical wire bytes and decoded fields, caller mutable
+expression changes not affecting retained decoded state, failed NUL/empty-query/
+oversized encodes leaving output unchanged, exact persisted revision chain
+bytes/replay and record telemetry expecting no extra snapshot decode. Because
+this touches shared plan codec, final validation will run the registered complete
+60-test CTest set once after code/docs/environment preflight, rather than claiming
+a narrow filtered run as complete. Original Q88 runs separately with the same
+telemetry-on topology to avoid regression-load interference.
+
+Focused dataset 1/1 passed, 1.40s. Original Q88 exact bag_equal with unchanged SQL
+SHA, source types, data manifest and PG module: request 9.421134s -> 9.105164s,
+Stage window 7.199028s -> 6.807840s. Record 2.586035s -> 2.012733s (22.17% single-run
+reduction), Stage share 35.92% -> 29.56%. Extra snapshot decode 0.532069s/24 calls
+-> zero/zero calls; full mandatory encode+roundtrip validation remains
+1.116883s -> 1.103245s, so validation was not skipped or shifted to an unmeasured
+phase. 24 record/activation roots, 694 spans, no drops/errors; trace parent
+containment/exclusive partition and metrics counts/+Inf/sums match, control
+coverage partitions the Stage window exactly. Initial writer construction and
+all other record phases remain unchanged. Original/baseline artifacts retained,
+comparison and trace/metric pointers in runs/aqe-snapshot-opt/comparison.json.
+Debug/macOS ARM64/SF0.01/single host/two one-slot Workers; single-run diagnostic,
+not a stable throughput or physical-cluster performance result.
+
+Final registered full CTest run: 59/60 passed, 612.38s; only s3_table_write failed
+at test_s3_table_write.py:384. Diagnostics retained actual/expected context paths
+in runs/aqe-snapshot-opt/s3-path-diagnostic.json: actual uses the worktree's
+.deps/duckdb_extensions symlink spelling, expected incorrectly resolves it to
+the main checkout. Both identify the same dependency directory. The insert
+context contract requires absolute lexical normalization, not symlink resolution
+(encode/decode in src/cli/insert_execution.cpp; write-fixture path normalization
+in src/cli/main.cpp). This assertion is unrelated to the changed plan decoder.
+The first standalone diagnostic omitted CTest's CSPARK_PRIVATE_PG_DEBUG=1 and
+hit a frontend setup error; the second inherited that setting and reproduced the
+original path assertion with values captured. All diagnostic logs are retained;
+neither setup error nor assertion was treated as a codec regression or green run.
+
+Minimal validation-scope extension: correct that one test expectation to
+os.path.abspath(sys.argv[3]), preserving its exact lexical-path assertion and
+all fault/recovery checks. No engine/configuration change. Re-ran the original
+registered s3_table_write once, 1/1 passed (34.46s), with the same binary and
+original CTest environment/command. Reuse the other 59 tests from the full run:
+this is not a claim that the original full invocation was 60/60 green. Final
+coverage is the original 59 passes plus the corrected affected test pass. Runtime,
+new codec tests, executable and PG module frozen hashes remained unchanged across
+Q88/full run/retest; final-inputs.json additionally records corrected test hash.
+Typed recovery includes 19 cases in runs/typed-recovery-5yyy1axy/recovery-acceptance.json.
+Module boundaries 216 files and diff check passed. No further engine regression
+is needed for documentation-only closeout.

@@ -210,3 +210,11 @@ encode+roundtrip 43.2%, candidate recomputation 25.6%, independent snapshot deco
 or recovery behavior change. Final affected 7/7 including 19 recovery cases.
 Next candidate is reuse of the codec-decoded independent state, retaining all
 wire checks and alias isolation. See [record](../work-items/architecture-evolution.md#aqe-record-observability).
+
+AQE codec snapshot reuse (2026-10-26): the writer retains the independently decoded
+result of mandatory encoding validation, removing its second snapshot decode.
+Q88 bag_equal; record 2.586 -> 2.013s, Stage share 35.9% -> 29.6%, request
+9.42 -> 9.11s (single-run diagnostic). Full current 60-test invocation initially
+59/60: one S3 test assumed resolved rather than preserved symlink paths. Corrected
+only that fixture expectation; its original test passed on retest, reusing the
+unchanged binary's other 59 passes and 19 recovery cases. See [record](../work-items/architecture-evolution.md#aqe-snapshot-reuse).

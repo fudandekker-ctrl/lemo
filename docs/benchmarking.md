@@ -471,3 +471,11 @@ can reuse that ordinal on a later attempt. Root span IDs distinguish attempts;
 an error=false record is not proof of durable publication or activation: inspect
 publish/install spans and authoritative checkpoints. Ordering, budgets, checks,
 serialization, durable publication and full replay are unchanged.
+
+Snapshot reuse update: the record writer retains the independent decoded plan
+returned by the encoder's mandatory round-trip validation. No second decode is
+performed after payload construction. `record_snapshot_decode` remains a stable
+metric name with zero calls on this path; `record_plan_encode` still includes
+the complete decode/validation and now retains its result. Compare their combined
+cost and total record time before/after; zero duplicate-decode time does not mean
+validation was skipped. The first writer construction is unchanged.

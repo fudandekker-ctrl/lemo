@@ -377,8 +377,14 @@ void adaptive_coalescing() {
     const auto alias_directory=directory/"mutable-alias";
     fs::create_directories(alias_directory);
     save_plan(alias_directory/"execution.plan",aliased,"adaptive");
+    ExecutionPlan codec_snapshot;
+    const auto alias_wire=encode_plan(aliased,"adaptive",&codec_snapshot);
+    check(alias_wire==encode_plan(aliased,"adaptive"));
+    check(same_adaptive_plan(codec_snapshot,decode_plan(alias_wire,"adaptive")));
+    check(same_adaptive_plan(codec_snapshot,aliased));
     AdaptivePlanWriter alias_writer(alias_directory,aliased,"adaptive");
     ++mutable_expression->integer;
+    check(!same_adaptive_plan(codec_snapshot,aliased));
     rejects([&] {alias_writer.append(aliased,map_view,*chain);});
     check(!fs::exists(alias_directory/"result-coalescing.plan"));
     AqeTelemetry record_observed(true);
@@ -420,12 +426,19 @@ void adaptive_coalescing() {
     auto malformed=chain->plan;malformed.strategy_reason.push_back('\0');
     validate_plan(malformed); // Graph-valid, but forbidden by the wire gate.
     rejects([&] {undeclared.replace_unstarted_tasks(malformed,chain->revised_stages);});
+    auto rejected_output=independent;
+    rejects([&] {encode_plan(malformed,"adaptive",&rejected_output);});
+    check(same_adaptive_plan(rejected_output,independent));
+    rejects([&] {encode_plan(chain->plan,"",&rejected_output);});
+    check(same_adaptive_plan(rejected_output,independent));
     auto oversized=chain->plan;oversized.strategy_reason=std::string(8*1024*1024,'x');
     rejects([&] {undeclared.replace_unstarted_tasks(oversized,chain->revised_stages);});
+    rejects([&] {encode_plan(oversized,"adaptive",&rejected_output);});
+    check(same_adaptive_plan(rejected_output,independent));
     record_observed.context(next->consumer_stage,2);
     check(writer.append(chain->plan,next_view,*next,nullptr,&record_observed));
     check(record_observed.metrics()[AqeTelemetry::RecordPlanEncode].calls == 2);
-    check(record_observed.metrics()[AqeTelemetry::RecordSnapshotDecode].calls == 2);
+    check(record_observed.metrics()[AqeTelemetry::RecordSnapshotDecode].calls == 0);
     check(record_observed.metrics()[AqeTelemetry::RecordPreviousDigest].calls == 1);
     check(record_observed.metrics()[AqeTelemetry::RecordPublish].calls == 2);
     check(record_observed.metrics()[AqeTelemetry::RecordInstall].calls == 2);
