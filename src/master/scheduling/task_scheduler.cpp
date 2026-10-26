@@ -96,6 +96,7 @@ uint64_t TaskSchedulerQuery::submit_tasks(StageExecutionIdentity execution, std:
         // query overtake an already submitted older ready set.
         announce_ready(occupied);
     }
+    if (wake_scheduler_) wake_scheduler_();
     return id;
 }
 std::vector<SchedulingWorker> TaskSchedulerQuery::take_worker_losses() {
@@ -219,7 +220,7 @@ void TaskSchedulerQuery::detach() {
 TaskSchedulerImpl::TaskSchedulerImpl() : control_([this] { run(); }) {}
 TaskSchedulerImpl::~TaskSchedulerImpl() {
     { std::lock_guard<std::mutex> lock(mutex_); stopping_ = true; }
-    wake_.notify_all();
+    signal_->notify();
     if (control_.joinable()) control_.join();
     for (auto &weak : queries_) if (auto query = weak.lock()) {
         auto lock = query->lock_state();
@@ -235,6 +236,7 @@ std::shared_ptr<TaskSchedulerQuery> TaskSchedulerImpl::create_query(std::string 
         std::move(resources), std::move(callbacks), std::move(backend));
     context->managed_ = true;
     context->transport_pool_ = &transport_; context->result_pool_ = &results_;
+    context->wake_scheduler_ = [signal = signal_] { signal->notify(); };
     {
         std::lock_guard<std::mutex> lock(mutex_);
         check(!stopping_, "master scheduler stopping");
@@ -242,15 +244,15 @@ std::shared_ptr<TaskSchedulerQuery> TaskSchedulerImpl::create_query(std::string 
             check(prior->query_ != context->query_, "query already attached to master scheduler");
         queries_.push_back(context);
     }
-    wake_.notify_one();
+    signal_->notify();
     return context;
 }
 void TaskSchedulerImpl::run() {
     while (true) {
         std::vector<std::shared_ptr<TaskSchedulerQuery>> queries;
+        signal_->wait();
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            wake_.wait_for(lock, std::chrono::milliseconds(5));
             if (stopping_) return;
             for (auto it = queries_.begin(); it != queries_.end();) {
                 if (auto query = it->lock()) { queries.push_back(std::move(query)); ++it; }

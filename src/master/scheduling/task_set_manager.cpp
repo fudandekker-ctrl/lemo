@@ -236,7 +236,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             if (!scheduler.transport_pool_) {
                 auto prepare_timer = control->measure(ControlTimings::TaskPrepare);
                 { auto timer = control->measure(ControlTimings::TaskReserve);
-                    reserve_attempt(task_directory_, request.spec.identity, nodes_[selected].endpoint, nodes_[selected].incarnation); }
+                    reserve_attempt(task_directory_, request.spec.identity, nodes_[selected].endpoint, nodes_[selected].incarnation, control.get()); }
                 { auto timer = control->measure(ControlTimings::TaskWorkerCheck);
                     if (callbacks_.validate_worker) callbacks_.validate_worker(request,nodes_[selected].descriptor()); }
                 { auto timer = control->measure(ControlTimings::TaskPrepareCallback);
@@ -249,7 +249,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             if (!scheduler.transport_pool_) {
                 auto prepare_timer = control->measure(ControlTimings::TaskPrepare);
                 auto timer = control->measure(ControlTimings::TaskRequestSave);
-                save_attempt_request(task_directory_, request);
+                save_attempt_request(task_directory_, request, control.get());
             }
             state.active = true; ++occupied[selected];
             state.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(options_.admission_timeout_ms);
@@ -267,15 +267,15 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             auto work = scheduler.transport_pool_->submit([request, worker, directory, prepare, validate, control]() mutable {
                 auto prepare_timer = control->measure(ControlTimings::TaskPrepare);
                 { auto timer = control->measure(ControlTimings::TaskReserve);
-                    reserve_attempt(directory, request.spec.identity, worker.endpoint, worker.incarnation); }
+                    reserve_attempt(directory, request.spec.identity, worker.endpoint, worker.incarnation, control.get()); }
                 { auto timer = control->measure(ControlTimings::TaskWorkerCheck);
                     if (validate) validate(request,worker); }
                 { auto timer = control->measure(ControlTimings::TaskPrepareCallback);
                     if (prepare) prepare(request); }
                 { auto timer = control->measure(ControlTimings::TaskRequestSave);
-                    save_attempt_request(directory, request); }
+                    save_attempt_request(directory, request, control.get()); }
                 return request;
-            });
+            }, scheduler.wake_scheduler_);
             if (work) state.preparing = std::move(*work);
             continue;
         }
@@ -301,7 +301,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                             catch (const NetworkError &) {}
                         }
                         return 2;
-                    });
+                    }, scheduler.wake_scheduler_);
                     if (work) state.submitting = std::move(*work);
                     continue;
                 }
@@ -367,7 +367,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                             auto work = scheduler.result_pool_->submit([prepare, request, worker, result, control] {
                                 auto validation_timer = control->measure(ControlTimings::ResultValidate);
                                 return std::make_shared<PreparedTaskResult>(prepare(request, worker, result));
-                            });
+                            }, scheduler.wake_scheduler_);
                             if (work) { state.validating = std::move(*work); scheduler.validation_busy_ = true; }
                             continue;
                         }
@@ -384,7 +384,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     const auto publish = [&] {
                         { auto timer = control->measure(ControlTimings::ResultCheckpoint);
                             save_attempt_selection(task_directory_, *status.result,
-                                prepared.publication_sha256, prepared.output_sha256); }
+                                prepared.publication_sha256, prepared.output_sha256, control.get()); }
                         { auto timer = control->measure(ControlTimings::ResultPublish); prepared.selected(); }
                         state.selected = *status.result;
                     };

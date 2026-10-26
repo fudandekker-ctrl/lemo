@@ -1,5 +1,6 @@
 #include "cspark/storage/immutable_file.hpp"
 #include <array>
+#include <chrono>
 #include <cerrno>
 #include <fcntl.h>
 #include <random>
@@ -35,7 +36,7 @@ void sync_file(int fd) {
 }
 }
 LocalFileReceipt publish_local_file(const std::filesystem::path &source,
-                                   const std::filesystem::path &destination) {
+                                   const std::filesystem::path &destination, PublicationTimings *timings) {
     if (!destination.is_absolute() || destination.lexically_normal() != destination ||
         !destination.has_filename() || destination.string().find('\0') != std::string::npos ||
         source.string().find('\0') != std::string::npos)
@@ -78,17 +79,21 @@ LocalFileReceipt publish_local_file(const std::filesystem::path &source,
     if (bytes != static_cast<uint64_t>(initial.st_size))
         throw std::runtime_error("immutable source changed during copy");
     if (::fchmod(output.get(), 0444) < 0) fail("protect immutable staging file");
+    const auto file_begin = std::chrono::steady_clock::now();
     sync_file(output.get());
+    if (timings) timings->file_sync_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-file_begin).count();
     // linkat atomically fails if any destination entry already exists (including symlinks).
     if (::linkat(directory.get(), temporary.name.c_str(), directory.get(), destination.filename().c_str(), 0) < 0)
         fail("publish immutable file without replacement");
     if (::unlinkat(directory.get(), temporary.name.c_str(), 0) < 0)
         throw PublicationUncertain("immutable file visible; staging cleanup failed, reconcile publication");
     temporary.name.clear();
+    const auto directory_begin = std::chrono::steady_clock::now();
     try { sync_file(directory.get()); }
     catch (const std::exception &) {
         throw PublicationUncertain("immutable file visible; directory sync failed, reconcile publication");
     }
+    if (timings) timings->directory_sync_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-directory_begin).count();
     return {destination, bytes};
 }
 LocalFileReceipt adopt_local_file(const std::filesystem::path &source,

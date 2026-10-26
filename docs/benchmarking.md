@@ -587,3 +587,20 @@ Compare original SQL/data/types/comparator with one binary and identical
 telemetry/topology. Compare whole SQL request and Worker execution counts as well
 as AQE time: off can launch more tasks, so AQE time is not a predicted end-to-end
 saving. A small interleaved on/off sample is diagnostic, not a stable benchmark.
+
+### Attempt checkpoint detail
+
+Control timing adds nested `checkpoint_read`, `checkpoint_decode`,
+`checkpoint_encode` and `checkpoint_write` cumulative wall intervals. Read includes
+both stable-file fingerprints and the payload read; decode/encode currently cover
+RemoteTask only. Write includes temporary output, immutable publication and cleanup.
+`checkpoint_file_sync` and `checkpoint_directory_sync` report successful immutable
+publisher fsync calls (including EINTR retries), nested inside write. They do not
+include lifecycle/plan/Worker publication, and failed publication can leave no sync
+sample. These detail spans do not alter the preparation/completion coverage masks;
+never add them to their parents or interpret their cumulative sum as SQL latency.
+
+Managed scheduling also wakes on completed preparation, submit and validation
+futures and on new TaskSets. Notifications are coalesced; only the control thread
+applies replies, and the existing 5ms periodic Worker-status/discovery poll remains.
+Notifications carry no Task result, selection or recovery authority.

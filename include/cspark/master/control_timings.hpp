@@ -16,7 +16,7 @@ public:
     enum Phase { AqeDecision, AqeRecord, AqeActivate, TaskBuild, TaskAdmission,
         TaskPrepare, TaskReserve, TaskWorkerCheck, TaskPrepareCallback, TaskRequestSave, TaskSubmit,
         ResultStatus, ResultValidate, ResultSelect, ResultCheckpoint, ResultPublish,
-        ResultApply, ResultCollect, ResultCommit, ResultLifecycle, PhaseCount };
+        ResultApply, ResultCollect, ResultCommit, ResultLifecycle, CheckpointRead, CheckpointDecode, CheckpointEncode, CheckpointWrite, CheckpointFileSync, CheckpointDirectorySync, PhaseCount };
     struct Span { Phase phase; uint64_t begin, end; };
     struct Summary {
         std::array<uint64_t, PhaseCount> calls{}, elapsed_ns{};
@@ -43,6 +43,7 @@ public:
         return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now()-origin_).count());
     }
+    void observe(Phase phase, uint64_t elapsed) noexcept { const auto end = now(); record(phase, end >= elapsed ? end-elapsed : 0, end); }
     Scope measure(Phase phase) { return Scope(*this, phase); }
     static Summary summarize(const std::vector<Span> &spans, uint64_t begin, uint64_t end) {
         Summary result;
@@ -53,6 +54,7 @@ public:
             const auto lo = std::max(begin, span.begin), hi = std::min(end, span.end);
             if (hi <= lo) continue;
             ++result.calls[span.phase]; result.elapsed_ns[span.phase] += hi-lo;
+            if (span.phase >= CheckpointRead) continue; // Nested checkpoint detail does not change coverage.
             const unsigned group = span.phase <= AqeActivate ? 0 : span.phase <= TaskSubmit ? 1 : 2;
             events.push_back({lo, group, 1}); events.push_back({hi, group, -1});
         }
@@ -75,7 +77,7 @@ public:
         static constexpr const char *names[] = {"aqe_decision", "aqe_record", "aqe_activate",
             "task_build", "task_admission", "task_prepare", "task_reserve", "task_worker_check",
             "task_prepare_callback", "task_request_save", "task_submit", "result_status",
-            "result_validate", "result_select", "result_checkpoint", "result_publish", "result_apply", "result_collect", "result_commit", "result_lifecycle"};
+            "result_validate", "result_select", "result_checkpoint", "result_publish", "result_apply", "result_collect", "result_commit", "result_lifecycle", "checkpoint_read", "checkpoint_decode", "checkpoint_encode", "checkpoint_write", "checkpoint_file_sync", "checkpoint_directory_sync"};
         out << "{\"version\":1,\"window_ns\":" << (end > begin ? end-begin : 0)
             << ",\"dropped_spans\":" << dropped_.load() << ",\"phases\":{";
         for (unsigned i = 0; i < PhaseCount; ++i) {

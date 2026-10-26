@@ -2,6 +2,7 @@
 #include "cspark/protocol/remote_task.hpp"
 
 namespace cspark {
+class ControlTimings;
 // Reservation alone consumes an attempt ID, including a crash before request preparation.
 struct AttemptCheckpoint {
     TaskIdentity identity;
@@ -17,12 +18,12 @@ struct AttemptCheckpoint {
 bool is_attempt_checkpoint_staging(const std::filesystem::path &path);
 // Trusted, exclusively owned query directories. Both publications are immutable.
 void reserve_attempt(const std::filesystem::path &directory, const TaskIdentity &identity,
-                     const Endpoint &worker, const std::string &incarnation);
-void save_attempt_request(const std::filesystem::path &directory, const RemoteTask &request);
+                     const Endpoint &worker, const std::string &incarnation, ControlTimings *timings = nullptr);
+void save_attempt_request(const std::filesystem::path &directory, const RemoteTask &request, ControlTimings *timings = nullptr);
 // Records a checked remote result, not a guarantee that its data is still available.
 void save_attempt_selection(const std::filesystem::path &directory, const ResultManifest &result,
                             const std::string &publication_sha256 = {},
-                            const std::vector<std::string> &output_sha256 = {});
+                            const std::vector<std::string> &output_sha256 = {}, ControlTimings *timings = nullptr);
 void invalidate_attempt_selection(const std::filesystem::path &directory, const TaskIdentity &identity);
 std::vector<AttemptCheckpoint> load_attempt_checkpoints(const std::filesystem::path &directory,
                                                       const std::string &expected_query);

@@ -21,6 +21,20 @@ template<class F> void rejects(F action) {
     try { action(); } catch (const std::exception &) { return; }
     throw std::runtime_error("invalid transition accepted");
 }
+void async_completion_notification() {
+    AsyncWorkPool pool(1);
+    for (bool fail : {false, true}) {
+        std::promise<void> notified;
+        auto notification = notified.get_future();
+        auto result = pool.submit([fail] { if (fail) throw std::runtime_error("expected async failure"); return 42; },
+            [&] { notified.set_value(); });
+        check(bool(result), "completion test was not admitted");
+        notification.get();
+        check(reply_ready(*result), "notification preceded future readiness");
+        if (fail) rejects([&] { result->get(); });
+        else check(result->get() == 42, "notification changed async reply");
+    }
+}
 void fifo() {
     FifoTaskQueue queue;
     const auto first = queue.admit("first"), second = queue.admit("second");
@@ -701,6 +715,7 @@ int main() {
     const auto root = fs::temp_directory_path() / ("cspark-control-" + std::to_string(getpid()));
     try {
         fs::create_directories(root);
+        async_completion_notification();
         detached_readiness(root / "detach-ready");
         global_progress(root / "global-submit-result",false);
         global_progress(root / "global-prepare-status",true);
