@@ -6,15 +6,19 @@ Hash/Range分布补齐截至`3642a57`按用户指令合入main；主检查62/68�
 
 框架开销/AQE观测与默认开启开关已完成main集成验收，来源截至`bf46c49`；主完整68/68、独立metadata 2/2、关闭AQE恢复19/19通过。验证与清理见[集成记录](../work-items/framework-overhead-integration.md)。原始SQL正确性批次已结束，集成验证不重启该批次。
 
-更新日期：2026-10-26。最新SQL交付提交为 `17a318e`（LocalPlan v37 成对回归均值及累计正确性收尾）。架构仍为 PG → adapter → C++ 关系优化/分布式规划与执行/AQE → Worker/DuckDB。标准设计定义目标与契约，能力矩阵列当前实现，交付记录保存各制品的验证证据。
+更新日期：2026-10-26。此前TPC-DS正确性批次收尾提交为 `17a318e`（LocalPlan v37 成对回归均值及累计正确性收尾）。架构仍为 PG → adapter → C++ 关系优化/分布式规划与执行/AQE → Worker/DuckDB。标准设计定义目标与契约，能力矩阵列当前实现，交付记录保存各制品的验证证据。
 
 验收口径分开保留：
 
 - **累计正确性：99/99**，跨7份报告、5个binary版本，原始SQL摘要、数据manifest与精确比较标准一致；不构成最新制品无退化证明。
 - **最近一次完整整批：运行时 `3117538`，默认20秒78/99**；同制品Q88延长后累计79。该次20条CTE首门禁属于历史制品，后续已越过；详见[整批审计](../work-items/architecture-evolution.md#sql-capabilities-final)。
-- **最新功能影响范围：12/12通过（156.67秒）**，见[成对回归均值及收尾记录](../work-items/architecture-evolution.md#regression-means-v37)。没有最新制品一次完整99或重型全仓CTest结论。
+- **该批次最终功能影响范围：12/12通过（156.67秒）**，见[成对回归均值及收尾记录](../work-items/architecture-evolution.md#regression-means-v37)。没有最新制品一次完整99或重型全仓CTest结论。
 
 当前SQL范围及后续缺口统一查[能力矩阵](sql-capabilities.md)。共享CTE两步与v35空关系已完成对应范围验收；一般自动公共子计划复用、一般关联Apply、RANGE值偏移/GROUPS/EXCLUDE、通用UDF和未开放类型仍是独立后续项。
+
+## 类型设计收口
+
+类型扩展按用户要求到此结束：公共类型19种、LocalPlan v44，实现截至`3ca934e`。统一[类型详细设计](../design/types.md)已写明逻辑/物理类型影响、19种映射、NULL/空/时间/二进制、PG兼容拓宽、分布式键和剩余类型暂缓理由及依赖。后续不自动启动INTERVAL、纳秒、大整数、嵌套类型或UDF实现；本次只检查文档，不新增引擎测试结果。
 
 ## 整数批量接入与剩余类型盘点
 

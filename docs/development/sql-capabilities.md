@@ -73,19 +73,6 @@ PG函数权限：Portal ABI 2保留转换前OID并在每次Portal启动重检EXE
 
 截至本批整数接入，公共类型19种；完整逻辑/物理枚举见[固定版本清单](../work-items/duckdb-type-compute-source-review.md)。当前Parquet路径的[实测](../../runs/integer-types-validation/remaining-types-probe.json)区分“值能读取”和“原生类型能跨输入/Shuffle/结果保持”；不是所有类型都能靠追加enum完成。
 
-| 剩余类型 | 当前阻塞与下一步 |
-|---|---|
-| HUGEINT / UHUGEINT | 默认Parquet Writer转成DOUBLE，最大值无法精确往返；还需覆盖39位值的PG/公共精确数值域，现有DECIMAL最高38位。先定无损存储及大整数契约 |
-| BIGNUM（旧称VARINT） | Parquet往返变VARCHAR，现有公共Decimal最多38位；需要独立大整数编码/元信息和协议约束 |
-| BIT | Parquet往返变VARCHAR，位串类型身份丢失；需存储表示及PG varbit/长度契约，不能当VARCHAR键语义 |
-| INTERVAL | Parquet把1微秒写成零；需无损月/日/微秒存储和PG映射后再开放 |
-| TIME_TZ / TIMETZ | 默认Parquet读取丢偏移量（12:00+05:30成为12:00+00）；需无损偏移量存储及比较/Hash合同 |
-| TIME_NS | Parquet变VARCHAR，PG TIME仅微秒；需纳秒类型及无损PG表示 |
-| TIMESTAMP_NS | Parquet可无损保留9位小数；PG timestamp仅6位，当前业务接口不能无损声明此类型。需独立PG表示/协议和精度运算合同，不能默认截断 |
-| TIMESTAMP_SEC / TIMESTAMP_MS | Parquet读取提升为已有TIMESTAMP，值可由现有微秒类型读取，但秒/毫秒类型身份不能跨当前Writer/Reader保持；若新增独立kind需存储类型元信息，不能宣称独立精度已实现 |
-| LIST / ARRAY / STRUCT / MAP | DataType仅kind/precision/scale，无递归元素、字段身份/顺序、数组长度和嵌套NULL；先扩公共Schema、全部持久协议及PG复合/数组表示 |
-| UNION / VARIANT | 在递归Schema外还需变体标签、缺失/NULL、值访问及比较/Hash能力界限；不能把STRUCT布局等同语义 |
-| ENUM | 需要字典、类型身份、排序及元信息版本；不能只传其整数物理码或退成文本 |
-| CHAR | DuckDB兼容/内部枚举；不作为独立定长补空格类型接入。现有VARCHAR不承诺PG bpchar语义 |
+当前暂缓：HUGEINT/UHUGEINT、BIGNUM、BIT、INTERVAL、TIME_TZ、TIME_NS、TIMESTAMP_NS及独立TIMESTAMP_SEC/MS，LIST/ARRAY/STRUCT/MAP、UNION/VARIANT、ENUM；CHAR不作为独立bpchar能力开放。逐项“为什么暂缓、重新启动前须补什么”统一见[类型设计中的暂缓决策](../design/types.md#4-为什么剩余类型暂不实现)。SQLNULL等绑定/内部类型不作为待补业务列。
 
-SQLNULL/UNKNOWN/ANY/USER/TEMPLATE/STRING_LITERAL/INTEGER_LITERAL/TABLE/LAMBDA/POINTER/VALIDITY/AGGREGATE_STATE是绑定、内部或执行专用类型，不是待逐个开放的业务列；业务NULL继续由具体类型的nullable表达。JSON等扩展别名也不能仅凭底层VARCHAR就宣称对应语义/函数族已支持。列表中的阻塞需要新的表示或语义工作，不能通过改来源类型、降精度或仅追加枚举绕过。
+当前结论：5种窄/无符号整数已接通，公共类型19种、LocalPlan v44；其余类型没有因本轮文档定稿新增运行能力。TIMESTAMP_SEC/MS的值可按已有TIMESTAMP读取，不等于独立精度类型已经实现。类型扩展到此收口，后续依据独立需求及依赖决定，不自动继续。

@@ -9,13 +9,13 @@
 <a id="semantic-baseline-migration"></a>
 ## 语义基准与迁移评估
 
-当前源码基线为`2b6053b`。`scripts/bootstrap_duckdb.py`固定1.4.3及平台制品校验值，`scripts/bootstrap_pg.py`固定17.4；Spark机制对照版本仍为4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。本次为源码和设计核对，没有运行原生oracle或新引擎测试。以下“迁移评估”是候选动作，尚未授权实现，也不是新的运行行为。
+原数值/文本差异审计基线为`2b6053b`，不据此冻结当前类型数量。类型接入现已推进至`3ca934e`，19种类型的映射、兼容边界及暂缓决策见[类型详细设计](design/types.md)；数值/文本条目未因此宣称完成迁移。`scripts/bootstrap_duckdb.py`固定1.4.3及平台制品校验值，`scripts/bootstrap_pg.py`固定17.4；Spark机制对照版本仍为4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。本页原差异审计以源码/设计核对为主；后续类型切片已有各自原生往返及相关引擎验证，证据见能力矩阵，不能将原审计表述当作这些切片从未验证。以下未落实的“迁移评估”仍是候选动作，不是新的运行行为。
 
 当前源码坐标：`include/cspark/common/{schema,expression}.hpp`、`src/common/expression.cpp`、`src/frontend/pg/plan_adapter.c`、`src/frontend/pg_operator_graph.cpp`、`src/worker/local_plan.cpp`、`src/catalog/{catalog.cpp,iceberg/provider.cpp}`、`src/executor/output_writer.cpp`及`src/master/cluster/registry.cpp`。本地固定DuckDB头文件`src/include/duckdb/common/types.hpp`提供参数化/嵌套类型构造，`function/udf_function.hpp`与`function/aggregate_function.hpp`提供原生函数/进程内聚合回调；这些接口只证明原生扩展入口存在，不证明公共编码、跨Task状态或PG接入已实现。
 
 | 领域 | 当前实现/已登记差异 | 迁移评估及需决定事项 |
 |---|---|---|
-| 基础映射 | 公共9种类型；PG OID/typmod与Worker原生LogicalType分别映射；Catalog保存同一Schema；Iceberg读取映射仅5种 | 默认保持精确值域；分别审计参数、结果、每种格式读写与操作能力，缺项拒绝，不把enum存在当端到端支持 |
+| 基础映射 | 公共19种类型；PG OID/typmod与Worker原生LogicalType分别映射；5种窄/无符号整数在扫描边界显式无损拓宽，PG后续使用较宽域；Catalog保留原始来源Schema；Iceberg读取映射仅5种 | 默认保持精确值域；分别审计参数、结果、每种格式读写与操作能力，缺项拒绝，不把enum存在当端到端支持 |
 | `/`、AVG、SUM | 新SQL整数/Decimal除法及AVG结果DOUBLE；整数SUM使用Decimal(38,0)；旧算术助手保留历史推导 | `/`与AVG方向已有采用基础；SUM及旧助手与原生绑定差异需选择迁移或显式兼容例外；旧保存计划须可识别，不能直接改变既有编码含义 |
 | Decimal/NUMERIC | 上限38；无约束NUMERIC参数有限制；比较可封顶共同宽度并检查CAST，UNION要求精确共同表示 | 与固定原生推导逐入口核对，不将PG无约束NUMERIC冒充有界Decimal；哪些限制解除需真实参数/精度/Describe证据 |
 | PG折叠/CAST | 常量可能先按PG规则折叠或报错；数值CAST和ROUND存在签名相关行为 | 对常量/列/参数建立差分矩阵，选择折叠前规范化或受限准入；ROUND的PG兼容行为迁移须决定，不能只替换Worker函数 |
@@ -25,7 +25,7 @@
 | 聚合与浮点 | 部分SUM/COUNT可合并；统计函数多采用完整组；不同AVG路径及合并次序存在边界 | 逐函数固定状态/合并/空输入和误差条件；是否要求浮点逐位可重复待决定，原精确验收不自动改为容差 |
 | 方言/UDF | PG入口/函数白名单；安全用户SQL函数仍在inline前被拒绝；无通用原生注册或UDAF状态协议 | 内置→安全SQL UDF→静态原生标量→UDAF，按[路线图](development/roadmap.md#type-semantics-stages)推进；定义权威、替换/撤权、实现摘要和重放先闭环 |
 
-每个未来切片需给出固定DuckDB源码入口或oracle、当前cspark复现、采用规则/保留例外、影响入口、适配位置、版本迁移及验收用例。下面按领域保存的实现说明只表示对应能力，历史“本轮不支持”不能覆盖最新[能力矩阵](development/sql-capabilities.md)。本轮不新增类型、切换方言或放宽历史验收。
+每个未来切片需给出固定DuckDB源码入口或oracle、当前cspark复现、采用规则/保留例外、影响入口、适配位置、版本迁移及验收用例。下面按领域保存的实现说明只表示对应能力，历史“本轮不支持”不能覆盖最新[能力矩阵](development/sql-capabilities.md)。本次文档收口不新增类型、切换方言或放宽历史验收。
 
 ## 1. 结果类型与数值行为
 

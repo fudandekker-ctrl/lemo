@@ -1,0 +1,106 @@
+# 类型系统详细设计与当前收口
+
+更新日期：2026-10-26；实现基线`3ca934e`。本文细化[标准设计的类型与计算契约](README.md#type-computation-contract)，不建立另一套总体架构。当前公共类型19种、LocalPlan最高v44；本轮到此收口，剩余类型暂缓实现。后文的前提与候选路径不是已实现能力，也不自动启动下一阶段。
+
+## 1. 语义基准与职责
+
+默认采用固定DuckDB 1.4.3的类型和任务内计算语义；PG 17.4负责协议、会话、解析绑定、权限和初始规划，adapter将其转换为自有类型化关系计划。C++ master保留Spark方向的全局规划、Dataset/RDD/Stage/Task/Shuffle、调度、恢复和AQE；DuckDB只执行Task本地计划。这里没有一套JVM Spark DataType在生产链路中传递，Spark机制也不代替公共类型合同。
+
+PG已经完成的常量折叠、历史数值/文本规则及无符号整数的PG兼容映射是必须显式登记的边界，不能宣称三套引擎完全同义。现有差异与待迁移行为由[差异清单](../type-semantics-differences.md#semantic-baseline-migration)维护；未开放的语法、类型、函数或格式明确拒绝。
+
+## 2. 逻辑类型、物理表示与公共Schema
+
+逻辑类型决定值域、精度、合法CAST、函数重载、比较/排序/Hash、聚合状态和客户端描述，不只影响存储。物理表示决定向量载荷、读取/写出和执行模板；同一物理表示可以承载不同逻辑语义。例如VARCHAR/BLOB共享物理VARCHAR，BIGINT/TIME/TIMESTAMP共享INT64，都不能因此互换比较、单位或协议含义。
+
+公共`DataType`使用自有稳定kind及必要参数，不序列化DuckDB枚举、对象、指针或内存布局。当前仅有`kind/precision/scale`，非Decimal参数必须为0；`ColumnField`另存字段ID、名称及nullable，表达式也携带结果类型/nullable。nullable表示是否可能缺失，真实值是否NULL由独立有效位/协议标记表达。嵌套类型未来还需要递归子类型和各层NULL合同，当前结构不足以表达。
+
+| 公共kind / ID | DuckDB逻辑类型 | DuckDB物理表示 | PG可见类型 / OID |
+|---|---|---|---|
+| BigInt / 0 | BIGINT | INT64 | bigint / 20 |
+| Decimal / 1 | DECIMAL(p,s)，p≤38 | INT16/INT32/INT64/INT128，按精度 | numeric(p,s) / 1700 |
+| Boolean / 2 | BOOLEAN | BOOL | boolean / 16 |
+| Varchar / 3 | VARCHAR | VARCHAR | text / 25，当前C collation |
+| Date / 4 | DATE | INT32 | date / 1082 |
+| Integer / 5 | INTEGER | INT32 | integer / 23 |
+| Double / 6 | DOUBLE | DOUBLE | double precision / 701 |
+| SmallInt / 7 | SMALLINT | INT16 | smallint / 21 |
+| Float / 8 | FLOAT | FLOAT | real / 700 |
+| Uuid / 9 | UUID | INT128 | uuid / 2950 |
+| Blob / 10 | BLOB | VARCHAR | bytea / 17 |
+| Timestamp / 11 | TIMESTAMP，微秒无时区 | INT64 | timestamp / 1114 |
+| Time / 12 | TIME，微秒日内时间 | INT64 | time / 1083 |
+| TimestampTz / 13 | TIMESTAMP WITH TIME ZONE，UTC时间点 | INT64 | timestamptz / 1184 |
+| TinyInt / 14 | TINYINT | INT8 | 显式拓宽为smallint / 21 |
+| UTinyInt / 15 | UTINYINT | UINT8 | 显式拓宽为smallint / 21 |
+| USmallInt / 16 | USMALLINT | UINT16 | 显式拓宽为integer / 23 |
+| UInteger / 17 | UINTEGER | UINT32 | 显式拓宽为bigint / 20 |
+| UBigInt / 18 | UBIGINT | UINT64 | 显式拓宽为numeric(20,0) / 1700 |
+
+物理列仅描述固定DuckDB实现，不成为公共wire编码。原生源码完整枚举、向量形式与扩展入口见[源码梳理](../work-items/duckdb-type-compute-source-review.md)。
+
+## 3. 映射、值与计算边界
+
+### 从来源到客户端
+
+1. Catalog固定Schema、字段身份和来源引用；Reader检查实际文件Schema，不以第一个文件的类型掩盖后续不一致。原生来源类型与PG可见类型分别表达。
+2. PG绑定到准确的OID/typmod；外表声明与来源映射不符时拒绝，重新准备不能绕过检查。分析期Describe与执行期Portal必须给出一致结果类型，不通过Describe提交计算任务。
+3. 对没有直接PG等价物的5种整数，在原生Input之后生成显式无损拓宽Project；infer与实际构图共用映射。来源Schema不变，字段身份和NULL保持，后续PG业务表达式使用拓宽后的计算域。
+4. 公共表达式固定类型、CAST和结果Schema，master保持这些合同并决定分布；Worker核对原生绑定/输入/输出Schema。不能让Worker按同名SQL函数重新猜测语义。
+5. Task输出、Shuffle和最终Parquet必须无损保存所声明类型。ResultStream使用有类型Schema及规范结果单元格，PG构造原生Datum，再按客户端文本/二进制格式输出。传输文本不是业务类型降为VARCHAR的许可。
+
+UBIGINT最大值18446744073709551615超出BIGINT，必须完整进入Decimal(20,0)，不能经DOUBLE中转。PG外表只接受numeric(20,0)。该映射保证来源值精确，不保证后续PG表达式具有原始窄/无符号域的溢出行为；原生新整数算术、SUM/AVG和混型提升尚未开放。详细范围见[整数记录](../work-items/integer-types.md)。
+
+### NULL、空与二进制
+
+NULL、空文本、空BLOB、有Schema的零行关系是不同状态；未来空集合、NULL集合及包含NULL的集合也必须分别定义。普通比较使用三值逻辑；NULL安全比较、分组等价与Join匹配规则分别表达。COUNT空输入为0，其他聚合按其合同返回NULL等结果，不能统一用默认零值替代。
+
+BLOB原生计算保留任意字节、NUL和高位字节；PG先解析bytea Datum，计划常量使用逐字节有检查转义。结果以`\x`加十六进制传输，空BLOB与NULL分开；不依赖bytea_output或UTF-8解释。常量/参数和结果有不同大小限制，见[BLOB边界](../work-items/blob-type.md)。异常、溢出、取消或超限不能伪装成NULL、空批次或EOF。
+
+### 时间、精度与方言
+
+TIMESTAMP与TIMESTAMPTZ使用不同逻辑合同：前者无时区，后者保存UTC时间点，不保留输入偏移量或命名时区。PG的2000纪元与DuckDB的1970纪元不能直接混用整数；适配器按历法字段和微秒规范化。BC标记的位置显式转换；TIMESTAMPTZ有限结果明确带+00，PG再按会话TimeZone/DateStyle显示。TIME保留24:00:00，与00:00:00不同。
+
+时间来源映射固定微秒，PG外表接受缺省精度或6；低精度声明拒绝，不静默舍入来源。两引擎有限时间范围不完全一致，越界在对应解析/CAST/结果输入边界明确失败，不截断、饱和或变成NULL。PG已折叠的常量与运行时列不是天然等价，不能据常量成功宣称时间函数族或运行时精度归约已支持。
+
+DATE也有独立准入边界：当前PG DATE字面量/参数只接受公元1—9999年的有限ISO日期；不能把这个限制套用为所有Parquet来源日期的统一值域，也不能据DATE类型存在宣称日期无穷、BC、提取及跨时间类型转换都已完整兼容。各操作仍按已声明能力及范围检查执行。
+
+### 分布式键、向量与函数
+
+Join、GroupBy、Distinct和排序仍由master组织Exchange/Stage，Worker执行分区内运算。分区前固定共同键域和CAST，等价值必须同桶；NULL分组同桶不意味着普通Join匹配NULL。当前原生Hash标识为`duckdb_hash_1_4_3`，范围桶是排序布局估计，不能用显示串或单位错误的整数改变顺序。AQE与重放不得重解释类型或混用Hash实现。
+
+DuckDB通常按DataChunk/Vector执行，可使用flat/constant/dictionary及有效位；向量化不等于每个函数内部都有SIMD，也不等于所有路径不逐值处理。标量UDF可由向量执行包装后逐值调用，复杂函数可以自行处理批次；PG解析/折叠、计划/调度和结果协议也不是向量计算。类型接入不等于新增UDF注册或UDAF支持；函数签名、NULL/可失败性、实现版本及UDAF跨Task稳定状态仍遵守[UDF设计](README.md#udf-contract-next)。
+
+## 4. 为什么剩余类型暂不实现
+
+本轮停止的是尚未闭合的表示/协议工作，不是认定DuckDB没有这些类型，也不是认定以后无法实现。当前正常输入/Shuffle/输出链路使用Parquet；只验证DuckDB内存中的SELECT会漏掉落盘后的损失。固定版本的[往返复现](../../runs/integer-types-validation/remaining-types-probe.json)及[原生类型清单](../work-items/duckdb-type-compute-source-review.md)是下面取舍的依据。
+
+| 类型 | 暂缓原因 | 重新启动前必须补齐 |
+|---|---|---|
+| HUGEINT / UHUGEINT | 默认Parquet往返变DOUBLE；最大值失真。完整值域还需要39位，而公共Decimal上限38位 | 精确大整数公共表示、无损中间存储和PG结果/参数映射，不能借DOUBLE或截到Decimal38 |
+| BIGNUM / VARINT | Parquet变VARCHAR，公共类型没有变长大整数及其范围/资源合同 | 独立类型身份、精确编码、PG表示和算术/比较能力；不能仅保留十进制显示串 |
+| BIT | Parquet变VARCHAR，位串身份及长度合同丢失 | 无损存储元信息、PG varbit/长度映射和比较/Hash规则 |
+| INTERVAL | 1微秒经当前Parquet写读变成零 | 无损月/日/微秒三分量表示及PG映射；确认比较/Hash归一化和时间算术，不用固定秒数替代月份 |
+| TIME_TZ / TIMETZ | Parquet写读丢偏移量，12:00+05:30成为12:00+00 | 同时保存本地时间和偏移量，并证明比较、排序、Hash及PG二进制等价 |
+| TIME_NS | Parquet变VARCHAR，PG TIME只有微秒 | 纳秒存储身份、无损PG表示及精度运算合同 |
+| TIMESTAMP_NS | Parquet可保留9位，但PG timestamp只有6位 | 单独决定PG公开表示/协议、绑定和精度运算；不能截断成微秒后宣称接通 |
+| TIMESTAMP_SEC / TIMESTAMP_MS | Parquet读取提升为已有TIMESTAMP；值可读，独立秒/毫秒类型身份不能保持 | 若确需独立kind，保存/恢复精度身份；仅值读取继续用现有微秒类型，不重复造假身份 |
+| LIST / ARRAY / STRUCT / MAP | DataType不能描述递归元素/字段、固定长度和嵌套NULL | 递归Schema、字段/元素身份与边界、全部持久编码、PG数组/复合或其他明确表示及逐操作能力 |
+| UNION / VARIANT | 除递归结构外还缺变体标签、缺失/NULL和值访问合同 | 标签/Schema演进、编码及比较/Hash能力门禁；不能因为物理上类似STRUCT就等同处理 |
+| ENUM | 字典、类型身份、顺序和元信息版本未定义 | 稳定字典与类型权威、演进/恢复及PG映射；不传裸物理码或退成文本 |
+| CHAR | 固定DuckDB兼容/内部枚举不等于独立PG bpchar语义 | 有实际定长补空格需求时单独定义；当前继续只声明VARCHAR能力 |
+
+SQLNULL/UNKNOWN/ANY/USER/TEMPLATE/STRING_LITERAL/INTEGER_LITERAL/TABLE/LAMBDA/POINTER/VALIDITY/AGGREGATE_STATE属于绑定、内部或执行专用用途，不列作待开放业务列。SQL NULL由具体类型和nullable承载；JSON等扩展别名也不能仅凭底层VARCHAR就宣称语义/函数族已接通。
+
+## 5. 将来扩展时的准入与依赖
+
+新类型可以只开放部分操作，但必须分别声明来源/落盘、参数/结果、CAST、比较、Hash/分组/Join、排序、聚合和各格式读写能力；未支持项在适当准入边界拒绝。当前能力仍由各构造器/白名单/switch检查，尚无统一能力注册表，不能把本节写成已实现注册系统。
+
+兼容路径按依赖推进：先确定无损表示及PG边界，再定公共参数/子结构和稳定编码，随后接原生绑定与操作，最后验证分布/持久重放。INTERVAL可作为未来无损存储切片的候选；纳秒、大整数、嵌套/枚举各需独立合同。此处只记录前提，不排期、不继续实现，也不预选新的文件格式或建立旁路执行链路。
+
+新增公共kind只能追加稳定ID，必须设LocalPlan最低版本；UUID为v40、BLOB为v41、TIMESTAMP为v42、TIME/TIMESTAMPTZ为v43、5种窄/无符号整数为v44。decoder、嵌套表达式、master新造片段及保存计划均应保留要求，旧接收端拒绝未知能力，不承诺滚动混用。持久输出的类型身份、精度、Hash和函数实现版本也属于恢复合同。
+
+## 6. 当前交付与证据边界
+
+19个kind不代表所有CAST/函数或Iceberg/Hudi业务读写都已开放。新增类型的逐项支持与实际制品证据见[能力矩阵](../development/sql-capabilities.md)，其中UUID、BLOB、时间和整数分别链接交付记录。现有Catalog Schema持久化/服务、Parquet原生链路与外部原生表系统的支持范围必须分开判断。
+
+类型切片已完成各自相关验证；整数最新批次11项最终通过，保留首次失败及两项测试夹具修复记录。这些是对应制品的macOS同机多进程证据，不是最新制品全仓回归、全部历史类型组合、物理多机/Linux或完整Spark兼容证明。本文收口仅修改文档，运行内容、链接/锚点和diff检查；不重跑引擎，不把候选设计当成新增运行能力。
