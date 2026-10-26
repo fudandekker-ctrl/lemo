@@ -92,13 +92,14 @@ def main():
     (directory / 'query-cycles.json').write_text(json.dumps(result, indent=2) + '\n')
     lines = ['# Query cycle timing', '',
              'Seconds. Worker execute is summed task work; active union includes fetch/wait and is not CPU or a DAG critical path.', '',
-             '| SQL | comparison | request | Master planning | Stage | Worker execute sum | Worker attempt active union | request minus Gateway | issues |',
-             '|---|---|---:|---:|---:|---:|---:|---:|---|']
+             '| SQL | comparison | request | Master planning | Stage | statistics export | Worker execute sum | Worker attempt active union | request minus Gateway | issues |',
+             '|---|---|---:|---:|---:|---:|---:|---:|---:|---|']
     def seconds(row, key, field):
-        return f"{row[key][field] / 1e9:.6f}" if key in row else 'missing'
+        return f"{row[key][field] / 1e9:.6f}" if field in row.get(key, {}) else 'missing'
     for row in result['rows']:
         lines.append(f"| Q{row['query']:02} | {row['comparison']} | {row.get('request_seconds', 0):.6f} | "
                      f"{seconds(row, 'service', 'planning_ns')} | {seconds(row, 'coordinator', 'stages_ns')} | "
+                     f"{seconds(row, 'coordinator', 'statistics_ns')} | "
                      f"{row['worker_delta'].get('task_execute_ns', 0)/1e9:.6f} | "
                      f"{row['worker_attempt_active_union_seconds']:.6f} | "
                      f"{row.get('request_minus_gateway_seconds', 0):.6f} | {','.join(row['issues'])} |")

@@ -1,5 +1,7 @@
 # 实现与验证索引
 
+当前性能切片：[五条 SQL trace 与统计收尾批量校验](framework-statistics-optimization.md)，仅五条对照与两项聚焦测试；区分统计导出局部收益与端到端波动。
+
 当前性能切片：[查询全周期观测与 PG adapter 重复编码优化](framework-cycle-optimization.md)，保留逐任务 Worker 证据，并区分局部 handoff 与 SQL 端到端收益。
 
 最新性能诊断：[TPC-DS 99 SQL 的 AQE 开关与框架耗时](tpcds99-aqe-timing.md)，基线 `2b6053b`，两轮均 99/99 精确一致；逐条耗时、trace 分解及单次测量限制见记录。

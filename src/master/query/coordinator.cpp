@@ -80,7 +80,7 @@ struct NetworkCoordinator::Impl {
     std::set<std::string> publication_uris;
     std::vector<PublishedTableOutput> published_outputs;
     std::shared_ptr<DuckDBExecutor> final_executor;
-    uint64_t setup_ns = 0, stages_ns = 0, final_fetch_ns = 0, finish_ns = 0;
+    uint64_t setup_ns = 0, stages_ns = 0, final_fetch_ns = 0, finish_ns = 0, statistics_ns = 0;
     uint64_t control_begin_ns = 0, control_end_ns = 0;
     AqeTelemetry aqe_telemetry;
     uint64_t activated_revision = 0;
@@ -135,6 +135,7 @@ struct NetworkCoordinator::Impl {
                 << ",\"setup_ns\":" << setup_ns
                 << ",\"stages_ns\":" << stages_ns << ",\"final_fetch_ns\":" << final_fetch_ns
                 << ",\"finish_ns\":" << finish_ns << ",\"cleanup_ns\":" << cleanup_ns
+                << ",\"statistics_ns\":" << statistics_ns
                 << ",\"total_ns\":" << total_ns
                 << ",\"process_cpu_available\":" << (available ? "true" : "false")
                 << ",\"process_user_ns\":" << (available ? after.user_ns - before.user_ns : 0)
@@ -758,18 +759,23 @@ struct NetworkCoordinator::Impl {
         finish_ns = elapsed(phase_start);
         // Publish diagnostics only after successful query publication, from the final
         // selection set (including lineage and final-fetch recomputations).
+        const auto statistics_started = std::chrono::steady_clock::now();
         try {
             std::ostringstream diagnostic;
             diagnostic << "cspark_stage_statistics 1\nvalidity published_query_only\n";
             const auto digest = fingerprint_local_file(job / "execution.plan").sha256;
+            std::map<uint32_t, std::vector<ResultManifest>> selected_statistics;
+            for (const auto &planned : plan.stages) if (!is_table_output(planned)) {
+                auto &manifests = selected_statistics[planned.id];
+                for (const auto &item : outputs->completed(planned.id)) manifests.push_back(item.local);
+            }
+            const auto statistics = summarize_stages(plan, query, digest, selected_statistics);
             for (const auto &planned : plan.stages) {
                 if (is_table_output(planned)) {
                     diagnostic << "stage " << planned.id << " unsupported write_table\n";
                     continue;
                 }
-                std::vector<ResultManifest> manifests;
-                for (const auto &item : outputs->completed(planned.id)) manifests.push_back(item.local);
-                diagnostic << encode_stage_statistics(summarize_stage(plan, query, digest, planned.id, manifests));
+                diagnostic << encode_stage_statistics(statistics.at(planned.id));
             }
             const auto temporary = job / "stage-statistics.tmp";
             std::ofstream out(temporary);
@@ -782,6 +788,7 @@ struct NetworkCoordinator::Impl {
             fs::remove(job / "stage-statistics.txt", ignored);
             std::cerr << "Stage statistics unavailable: " << error.what() << '\n';
         }
+        statistics_ns = elapsed(statistics_started);
         return output;
     }
 

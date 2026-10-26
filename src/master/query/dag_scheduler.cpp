@@ -96,10 +96,19 @@ void DAGScheduler::handle_events(TaskSchedulerQuery &scheduler, const Callbacks 
             stage.current->execution.round != event.execution.round) continue; // old Stage Attempt
         stage.current.reset();
         if (event.kind == TaskSetEventKind::Completed) {
-            outputs_.collect(event.execution.stage_id, event.results);
+            {
+                auto timer = scheduler.control_timings()->measure(ControlTimings::ResultCollect);
+                outputs_.collect(event.execution.stage_id, event.results);
+            }
             if (outputs_.missing(event.execution.stage_id).empty()) {
-                outputs_.commit(event.execution.stage_id);
-                lifecycle_.complete(event.execution);
+                {
+                    auto timer = scheduler.control_timings()->measure(ControlTimings::ResultCommit);
+                    outputs_.commit(event.execution.stage_id);
+                }
+                {
+                    auto timer = scheduler.control_timings()->measure(ControlTimings::ResultLifecycle);
+                    lifecycle_.complete(event.execution);
+                }
                 stage.state = State::Completed;
                 if (callbacks.completed) callbacks.completed(event.execution.stage_id);
             } else {

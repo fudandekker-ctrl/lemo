@@ -15,7 +15,7 @@ class ControlTimings {
 public:
     enum Phase { AqeDecision, AqeRecord, AqeActivate, TaskBuild, TaskAdmission,
         TaskPrepare, TaskSubmit, ResultStatus, ResultValidate, ResultSelect,
-        ResultApply, PhaseCount };
+        ResultApply, ResultCollect, ResultCommit, ResultLifecycle, PhaseCount };
     struct Span { Phase phase; uint64_t begin, end; };
     struct Summary {
         std::array<uint64_t, PhaseCount> calls{}, elapsed_ns{};
@@ -73,7 +73,7 @@ public:
         const auto summary = summarize(spans, begin, end);
         static constexpr const char *names[] = {"aqe_decision", "aqe_record", "aqe_activate",
             "task_build", "task_admission", "task_prepare", "task_submit", "result_status",
-            "result_validate", "result_select", "result_apply"};
+            "result_validate", "result_select", "result_apply", "result_collect", "result_commit", "result_lifecycle"};
         out << "{\"version\":1,\"window_ns\":" << (end > begin ? end-begin : 0)
             << ",\"dropped_spans\":" << dropped_.load() << ",\"phases\":{";
         for (unsigned i = 0; i < PhaseCount; ++i) {

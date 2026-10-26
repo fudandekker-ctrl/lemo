@@ -1,5 +1,6 @@
 #include "cspark/master/planning.hpp"
 #include "cspark/master/stage_statistics.hpp"
+#include "cspark/master/control_timings.hpp"
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -16,30 +17,60 @@ int main() {
         std::vector<ResultManifest> selected{
             {{"q",0,0,2}, TaskOperation::PartialSum, {{0,"a0",0,10},{1,"a1",3,20}}},
             {{"q",0,1,1}, TaskOperation::PartialSum, {{0,"b0",0,15},{1,"b1",4,25}}}};
-        auto summarize = [&](const auto &outputs) { return summarize_stage(plan,"q",digest,0,outputs); };
+        auto summarize = [&](const auto &outputs) {
+            const auto single = summarize_stage(plan,"q",digest,0,outputs);
+            const auto batch = summarize_stages(plan,"q",digest,{{0,outputs}});
+            check(encode_stage_statistics(single)==encode_stage_statistics(batch.at(0)));
+            return single;
+        };
+        auto reject_selection = [&](const auto &outputs) {
+            rejects([&] { summarize_stage(plan,"q",digest,0,outputs); });
+            rejects([&] { summarize_stages(plan,"q",digest,{{0,outputs}}); });
+        };
         const auto result = summarize(selected);
         check(result.partitions.at(0).rows == 0 && result.partitions.at(0).stored_bytes == 25);
         check(result.partitions.at(1).rows == 7 && result.partitions.at(1).stored_bytes == 45);
         check(encode_stage_statistics(result) == encode_stage_statistics(summarize(selected)));
-        auto bad = selected; bad.pop_back(); rejects([&] { summarize(bad); });
-        bad = selected; bad[1].identity = bad[0].identity; rejects([&] { summarize(bad); });
-        bad[1].identity.attempt_id++; rejects([&] { summarize(bad); });
+        auto bad = selected; bad.pop_back(); reject_selection(bad);
+        bad = selected; bad[1].identity = bad[0].identity; reject_selection(bad);
+        bad[1].identity.attempt_id++; reject_selection(bad);
         for (int which = 0; which < 3; ++which) {
             bad = selected;
             if (which == 0) bad[0].identity.query_id = "wrong";
             if (which == 1) bad[0].identity.stage_id = 1;
             if (which == 2) bad[0].identity.task_id = 999;
-            rejects([&] { summarize(bad); });
+            reject_selection(bad);
         }
-        bad = selected; bad[0].outputs.pop_back(); rejects([&] { summarize(bad); });
-        bad = selected; bad[0].outputs[1].partition = 0; rejects([&] { summarize(bad); });
-        bad = selected; bad[0].outputs[1].path = "a0"; rejects([&] { summarize(bad); });
+        bad = selected; bad[0].outputs.pop_back(); reject_selection(bad);
+        bad = selected; bad[0].outputs[1].partition = 0; reject_selection(bad);
+        bad = selected; bad[0].outputs[1].path = "a0"; reject_selection(bad);
         bad = selected; bad[0].outputs[0].rows = std::numeric_limits<uint64_t>::max();
-        bad[1].outputs[0].rows = 1; rejects([&] { summarize(bad); });
+        bad[1].outputs[0].rows = 1; reject_selection(bad);
         bad = selected; bad[0].outputs[0].bytes = std::numeric_limits<uint64_t>::max();
-        rejects([&] { summarize(bad); });
-        bad = selected; bad[0].operation = TaskOperation::PartitionRows; rejects([&] { summarize(bad); });
+        reject_selection(bad);
+        bad = selected; bad[0].operation = TaskOperation::PartitionRows; reject_selection(bad);
         rejects([&] { summarize_stage(plan,"q","invalid",0,selected); });
+        std::map<uint32_t,std::vector<ResultManifest>> all{{0,selected}};
+        for (const auto &stage : plan.stages) if (stage.id!=0) {
+            for (const auto &task : stage.tasks)
+                all[stage.id].push_back({{"q",stage.id,task.id,0},stage.operation,
+                    {{task.legacy.output_partition,"s"+std::to_string(stage.id)+"t"+std::to_string(task.id),0,24}}});
+        }
+        const auto batch = summarize_stages(plan,"q",digest,all);
+        for (const auto &entry : all)
+            check(encode_stage_statistics(batch.at(entry.first))==
+                encode_stage_statistics(summarize_stage(plan,"q",digest,entry.first,entry.second)));
+        rejects([&] { summarize_stages(plan,"q","invalid",all); });
+        rejects([&] { summarize_stages(plan,"",digest,{}); });
+        rejects([&] { summarize_stages(plan,"q",digest,{{999,selected}}); });
+        auto invalid_plan=plan;invalid_plan.stages.back().id=invalid_plan.stages.front().id;
+        rejects([&] { summarize_stages(invalid_plan,"q",digest,{{0,selected}}); });
+        check(summarize_stages(plan,"q",digest,{}).empty());
+        using Timing=ControlTimings;
+        const auto nested=Timing::summarize({{Timing::ResultApply,0,10},{Timing::ResultCollect,1,3},
+            {Timing::ResultCommit,3,9},{Timing::ResultLifecycle,9,10}},0,10);
+        check(nested.coverage_ns[4]==10 && nested.coverage_ns[0]==0 &&
+            nested.elapsed_ns[Timing::ResultApply]==10 && nested.elapsed_ns[Timing::ResultCommit]==6);
         auto scan = legacy::scan_plan({"a"}, 2);
         ResultManifest scan_output{{"q",0,0,0},scan.stages[0].operation,{{0,"scan0",0,32},{1,"scan1",0,32}}};
         check(summarize_stage(scan,"q",digest,0,{scan_output}).partitions.at(0).rows == 0);

@@ -389,6 +389,16 @@ application (including output statistics). Async timers start when the pool clos
 executes, excluding queue residence. Scope exit records exceptions as well as success.
 The phase call count is a count of measured operations, not a task count.
 
+`result_collect`, `result_commit` and `result_lifecycle` refine the successful
+`result_apply` path. They are nested completion phases, so do not add them to
+their parent; the coverage masks continue to count their union once. Coordinator
+timing v2 also has optional `statistics_ns` for best-effort statistics export
+after query publication. It is inside `total_ns`, outside the Stage window, and
+includes construction/validation, encoding, write/rename and failure cleanup.
+Older reports without it do not measure that boundary. The
+[five-query statistics optimization](work-items/framework-statistics-optimization.md)
+documents the retained checks and local comparison.
+
 Concurrent cumulative times are not an additive wall-time partition. `coverage_ns`
 is an eight-element nonoverlapping partition of `window_ns`: index bits 1, 2 and 4
 mean AQE, preparation/dispatch and completion respectively. Index 0 is time outside

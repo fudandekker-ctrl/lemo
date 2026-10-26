@@ -248,7 +248,7 @@ struct ClusterQueryService::Impl {
                 try {
                     const auto target=fs::path(sink)/snapshot.id;
                     fs::create_directories(target);
-                    for (const auto *name : {"task-timings.log", "events.log", "coordinator-timings.json", "stage-statistics.txt"}) {
+                    for (const auto *name : {"task-timings.log", "events.log", "coordinator-timings.json", "stage-statistics.txt", "execution.plan"}) {
                         if (fs::exists(root/snapshot.id/name))
                             fs::copy_file(root/snapshot.id/name,target/name,fs::copy_options::overwrite_existing);
                     }
