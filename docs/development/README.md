@@ -180,3 +180,5 @@ LocalPlan v34已接CORR双参数相关系数，沿完整组及既有窗口执行
 
 
 2026-10-26共享CTE SQL贯通：PG显式MATERIALIZED不可变非递归SELECT现生成v5共享根；QueryScope词法CTE绑定、RTE/Var类型刷新、CteScan单生产者转换和独立引用Project已接通，Portal ABI2和Task/ExecutionPlan不变。24条双Worker真实SQL、参数/Describe/权限/错误、保存计划单生产者与PG停止后的三种恢复专项通过；默认安全内联14条及关系能力连续专项通过。原始受阻20条复验13正确/4超时/3空关系门禁，未变SQL/来源/比较器、未跑完整99；继续补这7条及自动复用能力，完整范围记录见[SQL贯通验收](../work-items/architecture-evolution.md#cte-materialized-sql)。
+
+框架开销修正（2026-10-26，基线f5925c3）：正常AQE更新使用查询内AdaptivePlanWriter增量追加，避免逐次加载并重放此前整条修订链；本次决策校验、不可变记录格式/预算、发布先于任务激活及显式恢复完整重放保持。HA留待后续。Q96/Q83/Q88同SQL同数据对照与受影响范围验收见[本轮记录](../work-items/architecture-evolution.md#aqe-incremental-writer)；最终受影响范围17/17通过，Q83请求15.64→7.55秒，Q88本轮基线RPC失败→15.42秒严格一致；单轮诊断不作为稳定基准。

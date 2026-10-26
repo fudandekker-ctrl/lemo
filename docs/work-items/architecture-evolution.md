@@ -913,3 +913,21 @@ typed_execution将原0/1键Count网络矩阵扩成0—3键，共16组（data/emp
 最终影响范围选择：pg_resident_catalog、pg_internal、pg_resident、pg_bound_plan、pg_relational、pg_gateway、pg_adapter、frontend、bound_plan、typed_recovery共10项；PG converter重排影响全部前端链路和标量/CTE上下文，增加typed_recovery覆盖共享测试夹具新bound入口，既有master/Worker运行时未改，复用46d36fa共享运行时范围证据。代码/文档/环境预检后进入该一次范围验收，结果待写；不将它称为全仓回归。模块边界213文件、Python编译及差异检查通过。
 
 最终范围10/10通过（268.95秒），完整pg_resident174.58秒；typed_recovery既有19种情形全部通过（/Users/dekker/code/ai/cspark/runs/typed-recovery-m37oi0bg/recovery-acceptance.json）。最终共享CTE专项扩至24条，增加物化根与默认/NOT MATERIALIZED内联混用两个作用域组合，runs/pg-resident-mob2agdu/cte-shared-acceptance.json再次包含全部参数/权限/错误及停PG三种恢复。该两条专用入口测试在范围验收期间新增，仅影响cte-shared分支，普通resident路径与运行时代码未变；最终专用入口已完整复验，无需重复普通resident。与原始20开发报告的最终binary/module摘要逐字匹配；摘要runs/cte-shared-sql-validation/summary.json记录制品/源码/测试/报告对应关系。文档本地链接、模块边界、Python编译与差异检查通过。本地按完整SQL贯通边界提交，不推送；目标继续，下一步处理3个原始空关系门禁和4条超时，不标完成。
+
+
+<a id="aqe-incremental-writer"></a>
+## AQE正常更新去除历史链重复重放（2026-10-26）
+
+用户授权先处理框架开销，HA留后续。基线f5925c3，独立worktree与分支codex/framework-overhead，不修改并行工作的主目录。历史报告seconds包含oracle/单独compile/查询及比较，本轮诊断在原始runner外加分段计时和query observe，不改SQL、数据、来源类型或比较器；生成探针位于runs/framework-overhead，不进入生产路径。
+
+基线Debug/macOS ARM64/SF0.01/双Worker单槽：Q96 SQL请求1.066秒、Worker累计0.185秒，Q83请求15.639秒、Worker累计1.028秒，均严格ordered_equal。Q83 Coordinator总14.248秒、master进程CPU11.791秒。Q88请求25.096秒报08006 RPC超时，未完成，不能记性能通过；一次3秒采样的查询控制线程全部样本位于save_adaptive_result_plan→load_coalesced_result_plan历史重放。复制其保存记录只读调用原重放函数，初始记录/追加4/8/13条分别0.231/0.871/1.523/2.978秒，不含Worker/新文件发布，不作为端到端收益。
+
+最小修正：新增查询内AdaptivePlanWriter，首次绑定原始计划、拒绝已有修订目录；每次比对当前内存计划，沿既有adaptive_text重算核验本次决策/物化绑定，保存旧格式不可变记录，成功后更新内存尾摘要/计划/累计预算。保持最多64份记录、32MiB单份和64MiB总预算；保留尾记录摘要检查和原始计划摘要验证。正常Coordinator改用该入口；旧独立save接口及load_coalesced_result_plan的完整链/收据/映射重放保持。Task/BoundPlan/ExecutionPlan wire、Worker调度重试/取消/输出选择语义不变，无HA实现或默认查询恢复策略变更。
+
+dataset专项新增两次增量追加后由原loader严格重放、错误generation/旧当前计划拒绝、新writer不能接管已有链、缺失收据拒绝及原execution.plan不变。开发聚焦dataset 1/1通过。最终范围预选dataset、stage_statistics、coordinator_checkpoint、typed_execution、typed_recovery、scheduler_retry、consumption、network_cluster、network_lifecycle、network_dag_recovery及全部六个network_resume、pg_resident共17项：覆盖AQE/输出/原始恢复格式/真实Worker丢失与取消、PG正常入口；PG转换/协议/类型/依赖未改，不运行无关存储和元信息全仓回归。先完成代码/文档/环境预检再运行此范围一次。最终查询对照与范围结果待补。
+
+
+同SQL/SHA、数据manifest、来源类型、PG module与原比较器的单轮优化后诊断：Q96请求0.989秒（基线1.066），Q83请求7.549秒（基线15.639，约降低51.7%）、Coordinator6.176秒/进程CPU4.136秒；Q88请求15.416秒严格bag_equal，Coordinator13.932秒/进程CPU11.794秒，基线25.096秒RPC失败不能计算完成耗时加速比。Q96/Q83均ordered_equal，无mismatch。请求计时不含独立oracle和compile，但包含正常SQL内部编译和返回；Worker累计不等于关键路径，不能直接相减作为框架耗时。构建为Debug、单机双Worker，非稳定多轮基准、非物理多机性能成绩；Q88仍有显著控制侧CPU成本，未宣称全部框架开销解决。对照runs/framework-overhead/comparison.json，基线/优化报告各自保留，未重跑完整99。
+
+
+最终范围一次17/17通过，304.60秒：pg_resident176.47秒、typed_execution50.61秒，typed_recovery原19种情形全部通过（runs/typed-recovery-hxl75mfy/recovery-acceptance.json），含共享输出复用/Worker丢块重启后lineage重算/原预算拒绝；network_cluster及所有分场景恢复、取消和表结果恢复均通过。无bootstrap失败或测试失败。模块边界213文件、差异检查通过；运行源码/测试和binary/module冻结摘要验收后未变。仅文档收尾，不重复引擎回归。交付汇总runs/framework-overhead/delivery-summary.json，最终日志final-regression.log、制品摘要final-inputs.json与开发聚焦日志均保留。同制品仅原始3条诊断，不声明全99验收或全仓CTest；未实现master HA。按完整修正边界本地提交、不推送。

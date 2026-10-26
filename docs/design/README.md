@@ -1469,7 +1469,7 @@ LocalPlan当前最高v34，BoundPlan仍v4，Portal核心ABI2；类型、函数�
 
 第二步目标：仅单查询确定性SELECT，保留一个共享根与各引用独立输出映射；沿BoundPlan版本化共享根元数据、master Dataset/RDD及StagePlanner强制物化边界形成一个生产者。共享根必须是完整关系结果而非聚合中间状态；消费者不同Hash/Broadcast/Gather要求在共享根之后组织，不能再次融合/复制生产者。Worker继续执行普通LocalPlan和现有中间结果，不新增CTE执行内核、全局缓存或临时业务表。
 
-调度继续复用DAGScheduler/TaskScheduler；有效输出唯一权威为OutputTracker。第一版按查询生命周期保留共享输出并验证租约，AQE对跨共享分支重映射无证明时回退，不能单方面改变共享生产者布局。恢复沿保存执行DAG、TaskIdentity/Attempt、文件摘要与Worker incarnation核对；generation只是当前tracker失效围栏，不单独授权跨恢复复用。多消费者不同输入布局、同Task多引用、自连接、NULL/重复/空结果、丢块/Worker丢失/Coordinator恢复和旧Attempt晚到都须真实验证，不能以现有菱形图测试代替CTE贯通证明。该段最初为目标；后续运行时与PG SQL贯通分别见下文，不能由方案文字推定验收完成。
+调度继续复用DAGScheduler/TaskScheduler；有效输出唯一权威为OutputTracker。第一版按查询生命周期保留共享输出并验证租约，AQE对跨共享分支重映射无证明时回退，不能单方面改变共享生产者布局。正常执行的AQE修订沿查询内当前计划和增量写入状态追加，不为每次新决策重放已有历史；只校验本次物化绑定和决策，成功持久化后才激活新任务。完整历史链重放保留在显式恢复入口；这不是新增master HA。恢复沿保存执行DAG、TaskIdentity/Attempt、文件摘要与Worker incarnation核对；generation只是当前tracker失效围栏，不单独授权跨恢复复用。多消费者不同输入布局、同Task多引用、自连接、NULL/重复/空结果、丢块/Worker丢失/Coordinator恢复和旧Attempt晚到都须真实验证，不能以现有菱形图测试代替CTE贯通证明。该段最初为目标；后续运行时与PG SQL贯通分别见下文，不能由方案文字推定验收完成。
 
 
 <a id="cte-shared-root-runtime"></a>

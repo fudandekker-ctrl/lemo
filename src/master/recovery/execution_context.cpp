@@ -335,4 +335,50 @@ bool save_adaptive_result_plan(const std::filesystem::path &directory, const Exe
     publish_local_file(temporary,path); std::filesystem::remove(temporary); return true;
 }
 
+AdaptivePlanWriter::AdaptivePlanWriter(std::filesystem::path directory,
+    const ExecutionPlan &original, std::string query)
+    : directory_(std::move(directory)), query_(std::move(query)), current_plan_(encode_plan(original, query_)) {
+    require(!std::filesystem::exists(directory_/"result-coalescing.plan") && adaptive_paths(directory_).empty(),
+        "incremental adaptive writer requires a fresh execution");
+    require(fingerprint_local_file(directory_/"execution.plan").sha256 == fingerprint_bytes(current_plan_).sha256,
+        "adaptive original plan differs from checkpoint");
+}
+
+bool AdaptivePlanWriter::append(const ExecutionPlan &current, const Materialization &source,
+    const CoalescedResultPlan &decision, const Materialization *secondary) {
+    if (records_ >= 64) return false;
+    require(decision.query_id == query_ && encode_plan(current, query_) == current_plan_,
+        "adaptive current plan differs from committed state");
+    const auto payload = adaptive_text(directory_, current, source, decision, secondary);
+    std::string text = payload;
+    if (records_) {
+        const auto previous = records_ == 1 ? directory_/"result-coalescing.plan" :
+            directory_/"adaptive-revisions"/(std::to_string(records_-1)+".plan");
+        require(fingerprint_local_file(previous).sha256 == previous_sha256_, "adaptive previous record changed");
+        std::ostringstream out;
+        out << "CSPARK_ADAPTIVE_REVISION 1\n" << std::quoted(query_) << ' '
+            << std::quoted(decision.original_plan_sha256) << ' ' << std::quoted(previous_sha256_) << ' '
+            << std::quoted(fingerprint_bytes(current_plan_).sha256) << '\n' << std::quoted(payload) << '\n';
+        text = out.str();
+    }
+    if (text.size() > adaptive_file_limit || text.size() > adaptive_total_limit-bytes_) return false;
+    // Prepare the next in-memory authority before publishing. It changes only
+    // after the immutable record is durable, before the caller activates tasks.
+    auto next_plan = encode_plan(decision.plan, query_);
+    auto next_sha256 = fingerprint_bytes(text).sha256;
+    auto path = directory_/"result-coalescing.plan";
+    if (records_) {
+        const auto root = directory_/"adaptive-revisions";
+        if (std::filesystem::create_directory(root)) sync_revision_parent(directory_);
+        path = root/(std::to_string(records_)+".plan");
+    }
+    const auto temporary = std::filesystem::path(path.string()+".tmp");
+    require(!std::filesystem::exists(path) && !std::filesystem::exists(temporary), "adaptive record already exists");
+    { std::ofstream file(temporary, std::ios::binary); file << text; file.close(); require(bool(file), "adaptive record write failed"); }
+    publish_local_file(temporary, path); std::filesystem::remove(temporary);
+    current_plan_.swap(next_plan); previous_sha256_.swap(next_sha256);
+    bytes_ += text.size(); ++records_;
+    return true;
+}
+
 } // namespace cspark

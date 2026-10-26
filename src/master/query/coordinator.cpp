@@ -496,6 +496,7 @@ struct NetworkCoordinator::Impl {
         // dispatch/reuse; recovery obtains these facts from durable receipts.
         std::map<std::string, AttemptCheckpoint> adaptive_proofs;
         uint64_t adaptive_proof_bytes = 0;
+        std::optional<AdaptivePlanWriter> adaptive_writer;
         dag_callbacks.prepare = [&](uint32_t id) {
             if (recovery || table_mode || !checked_stages.insert(id).second) return;
             const auto &sink = find_stage(id);
@@ -533,7 +534,6 @@ struct NetworkCoordinator::Impl {
             check_cancelled();
             // The scheduler state lock fences selection/invalidation throughout
             // preparation. Publish the revision before any revised task exists.
-            std::vector<AttemptCheckpoint> history;
             for (const auto *source : {materialized, secondary}) if (source) {
                 std::map<uint32_t, ResultManifest> manifests;
                 for (const auto &block : source->blocks) {
@@ -552,8 +552,8 @@ struct NetworkCoordinator::Impl {
                     }
                 }
             }
-            for (const auto &item : adaptive_proofs) history.push_back(item.second);
-            if (!save_adaptive_result_plan(job, plan, *materialized, *decision, history, secondary)) return;
+            if (!adaptive_writer) adaptive_writer.emplace(job, plan, query);
+            if (!adaptive_writer->append(plan, *materialized, *decision, secondary)) return;
             outputs->replace_unstarted_tasks(decision->plan, decision->revised_stages);
             stage_executions->replace_unstarted_tasks(decision->plan, decision->revised_stages);
             plan = decision->plan;
