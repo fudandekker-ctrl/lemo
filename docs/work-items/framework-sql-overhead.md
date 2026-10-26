@@ -93,3 +93,29 @@ A first implementation also advanced standalone submit/status together; the
 master_control assertion "new tasks completed before dispatch" failed. Restricted
 the change to managed control, preserving standalone turn boundaries; recheck
 passes. Notification callback failures are best-effort hints, never failed tasks.
+
+## Reservation ownership and impossible FIFO placement
+
+Reservation publication now returns private-construction AttemptReservation after
+the unchanged durable write succeeds. The owning Attempt can publish its request
+without reading the reservation back. Arbitrary save_attempt_request still reads
+and validates the reservation, then delegates to the same implementation. Wrong
+Attempt and duplicate request publication reject. This retains reservation-only
+crash high-water marks and all file formats/order/syncs. Focused control/checkpoint
+2/2 pass (2.65s after the FIFO addition).
+
+Q14 candidate traces still had 18,931-20,681 admission calls taking .786-1.388s.
+FIFO previously constructed predecessor proofs before reserve_worker's final
+candidate loop rejected every locally full/unavailable Worker. The same necessary
+capacity condition now returns early in FIFO. A candidate with available local
+capacity still uses the full predecessor and authoritative-ledger logic; this
+cannot override reservations, priority or newly joined membership. Tests explicitly
+reject full/unavailable candidates while preserving subsequent FIFO dispatch.
+
+An initial interleaved candidate Q88 failed after transient cannot-connect errors
+to both live Worker listeners; it hit the unchanged 180s statement timeout. All
+four preceding SQL were correct. Kept paired-1-candidate logs, incomplete telemetry
+and worker0-stall.sample.txt; excluded that failed query from valid performance
+samples. No cause is established. A fresh full five-query diagnostic rerun passed.
+Added errno to connection failure diagnostics without retry/timeout changes so a
+recurrence is distinguishable; no claim that this fixes the connection failure.

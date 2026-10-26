@@ -54,6 +54,8 @@ void fifo() {
     TaskIdentity one{"q1", 0, 0, 0}, two{"q2", 0, 0, 0}, retry{"q1", 0, 0, 1};
     std::vector<SchedulingCandidate> candidates{{worker, true, 0}};
     b.ready(two, candidates);
+    check(!reserve_worker({{worker,true,1}},0,two,b) && reservations.empty(), "FIFO admitted onto a locally occupied slot");
+    check(!reserve_worker({{worker,false,0}},0,two,b) && reservations.empty(), "FIFO admitted onto an unavailable Worker");
     check(reserve_worker(candidates, 0, two, b).has_value(), "idle earlier query blocked capacity");
     ledger.release(worker, two);
     // Membership became available after the earlier query published readiness.
