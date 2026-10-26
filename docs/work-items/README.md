@@ -1,6 +1,8 @@
 # 实现与验证索引
 
-当前性能切片：[Portal 准备复用 adapter 对象](framework-portal-prepare.md)，删除读取 Schema 的额外整图编解码；仅五条对照与直接相关小场景。
+当前性能切片：[来源描述检查去除临时旧版计划](framework-source-validation.md)，复用同制品五条基线，仅运行五条优化后对照和直接相关小测试。
+
+前序性能切片：[Portal 准备复用 adapter 对象](framework-portal-prepare.md)，删除读取 Schema 的额外整图编解码；仅五条对照与直接相关小场景。
 
 前序性能切片：[Stage 完成职责与移除全计划重查](framework-materialization-commit.md)，只在计划建立/更新时建立私有定义，Stage 完成保留本阶段有效输出规则；仅五条 SQL 对照。
 

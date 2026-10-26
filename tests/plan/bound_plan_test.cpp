@@ -14,6 +14,40 @@ namespace {
 void checked(bool b,int line) { if (!b) throw std::runtime_error("bound plan assertion failed at line "+std::to_string(line)); }
 #define check(...) checked((__VA_ARGS__),__LINE__)
 void rejects(const std::function<void()> &f) { try { f(); } catch (const std::exception &) { return; } throw std::runtime_error("bad bound plan accepted"); }
+void source_descriptor_contract() {
+    const auto fixture=relational_project_fixture();
+    const auto probe=[&](const std::function<void(BoundRelation &)> &mutate,bool accepted=false) {
+        auto plan=fixture;auto &source=plan.graph->sources.front();
+        source.definition.snapshot=SourceSnapshot{"source-table",1,"s3://metadata/v1.json",0};
+        mutate(source);
+        bool legacy=true,graph=true;
+        try { (void)source_binding(source.table,source.definition); } catch(const std::exception &) { legacy=false; }
+        try { validate_bound_plan(plan); } catch(const std::exception &) { graph=false; }
+        check(legacy==accepted && graph==accepted);
+    };
+    probe([](auto &) {},true);
+    probe([](auto &s) {s.definition.snapshot.reset();},true);
+    probe([](auto &s) {s.table.clear();});
+    probe([](auto &s) {s.table.push_back('\0');});
+    probe([](auto &s) {s.definition.schema.clear();});
+    probe([](auto &s) {s.definition.schema[0].id=0;});
+    probe([](auto &s) {s.definition.schema[0].name=s.definition.schema[1].name;});
+    probe([](auto &s) {s.definition.schema[0].name.push_back('\0');});
+    probe([](auto &s) {s.definition.schema[0].type={TypeKind::Decimal,39,0};});
+    probe([](auto &s) {s.definition.snapshot->table_id.clear();});
+    probe([](auto &s) {s.definition.snapshot->table_id.push_back('\0');});
+    probe([](auto &s) {s.definition.snapshot->table_id=std::string(16385,'x');});
+    probe([](auto &s) {s.definition.snapshot->metadata_uri.clear();});
+    probe([](auto &s) {s.definition.snapshot->metadata_uri.push_back('\0');});
+    probe([](auto &s) {s.definition.snapshot->metadata_uri=std::string(16385,'x');});
+    probe([](auto &s) {s.definition.snapshot->catalog_revision=0;});
+    probe([](auto &s) {s.definition.snapshot->catalog_revision=-1;});
+    probe([](auto &s) {s.definition.snapshot->snapshot_id=-1;});
+    auto physical=fixture;physical.graph->sources[0].definition.files.push_back("/tmp/forbidden");
+    rejects([&] {validate_bound_plan(physical);});
+    auto wide_name=fixture;wide_name.graph->sources[0].table=std::string(257,'x');
+    rejects([&] {validate_bound_plan(wide_name);});
+}
 void relational_boundaries() {
     {
         auto shared=relational_project_fixture();shared.format_version=5;shared.graph->shared_roots={2};
@@ -512,6 +546,7 @@ void scan_grouping() {
 }
 int main() {
     try {
+        source_descriptor_contract();
         relational_boundaries();
         relational_provenance();
         relational_rules();

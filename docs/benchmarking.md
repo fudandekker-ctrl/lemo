@@ -532,6 +532,12 @@ latency and the request-minus-Gateway view, not an additional additive phase.
 Older reports lack this measurement. See the
 [five-query Portal preparation comparison](work-items/framework-portal-prepare.md).
 
+Graph-source validation checks source descriptors directly through the same
+name/Schema/snapshot contract used by legacy bindings; it does not manufacture
+an identity Scan/Project plan solely to validate that metadata. The
+[five-query source-validation comparison](work-items/framework-source-validation.md)
+records the reused identical-binary baseline, profiling limits and phase results.
+
 `CSPARK_PG_RPC_TIMEOUT_MS` optionally selects the frontend's per-RPC timeout
 (1..3600000ms, default unchanged at 500ms). The runner exposes the same explicit
 budget as `--frontend-rpc-timeout-ms`. Keep it identical across comparisons;

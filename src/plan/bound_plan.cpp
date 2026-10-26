@@ -1,5 +1,6 @@
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/plan/bound_semantics.hpp"
+#include "source_binding_validation.hpp"
 #include <algorithm>
 #include <charconv>
 #include <fstream>
@@ -145,14 +146,7 @@ void validate_bound_plan(const BoundPlan &p) {
     if(p.format_version==3){validate_relational_bound_plan(p);return;}
     require(!p.relational,"relational query on legacy bound plan");
     require((p.format_version == 1 || p.format_version == 2) && p.semantic_version == 1, "unsupported format/semantic version");
-    require(!p.source_name.empty() && p.source_name.size() <= 16384 && p.source_name.find('\0') == std::string::npos, "invalid source name");
-    validate_schema(p.source_schema);
-    if (p.snapshot) {
-        require(!p.snapshot->table_id.empty() && p.snapshot->table_id.size() <= 16384 &&
-            p.snapshot->table_id.find('\0') == std::string::npos && !p.snapshot->metadata_uri.empty() &&
-            p.snapshot->metadata_uri.size() <= 16384 && p.snapshot->metadata_uri.find('\0') == std::string::npos &&
-            p.snapshot->catalog_revision > 0 && p.snapshot->snapshot_id >= 0, "invalid pinned snapshot");
-    }
+    bound_validation_detail::validate_source_descriptor(p.source_name,p.source_schema,p.snapshot);
     require(p.nodes.size() == 2 || p.nodes.size() == 3, "unsupported tree shape");
     if (p.format_version == 1) {
         std::function<void(const PlanExpression &, unsigned)> old_expression = [&](const auto &e, unsigned depth) {
