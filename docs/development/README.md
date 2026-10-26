@@ -1,6 +1,6 @@
 # 开发进展
 
-Trace分段与框架开销优化截至`c6212e2`合入main，来源五条SQL精确通过及相关5/5证据已核对并保留；本次仅构建/静态检查，按用户要求不跑测试，见[集成记录](../work-items/trace-timing-main-integration.md)。
+独立分支 SQL 框架开销续接 main `2197639`（含 `c6212e2`），本机同制品交错三样本的 Q14/Q64/Q88 中位数目标已达到；计时口径、全部样本、范围验收和限制见[本轮记录](../work-items/framework-sql-overhead.md)。前序 main 合并的构建/静态检查证据见[集成记录](../work-items/trace-timing-main-integration.md)。
 
 四项算子扩展截至`26efecb`合入，LAG/LEAD与main类型版本冲突已整合为v45；本次按用户要求不跑测试，构建/静态检查及未验证组合见[集成记录](../work-items/operator-extension-main-integration.md)。
 

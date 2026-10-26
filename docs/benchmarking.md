@@ -600,7 +600,15 @@ include lifecycle/plan/Worker publication, and failed publication can leave no s
 sample. These detail spans do not alter the preparation/completion coverage masks;
 never add them to their parents or interpret their cumulative sum as SQL latency.
 
-Managed scheduling also wakes on completed preparation, submit and validation
-futures and on new TaskSets. Notifications are coalesced; only the control thread
+Managed scheduling also wakes on completed preparation, submit, validation and
+terminal-status futures and on new TaskSets. Notifications are coalesced; only the control thread
 applies replies, and the existing 5ms periodic Worker-status/discovery poll remains.
 Notifications carry no Task result, selection or recovery authority.
+
+Live checkpoint ownership now retains private-construction durable reservation
+and independently decoded saved-request objects within one Attempt's query lease.
+The ordinary caller/recovery file readers remain unchanged. Status renewal uses
+a per-Attempt minimum 5ms launch interval and can renew a running reply in the same
+turn; managed DAG polling has no additional post-poll sleep. See the bounded
+[SQL framework comparison](work-items/framework-sql-overhead.md) for full timings,
+preserved durability/selection checks, interference exclusions and recovery evidence.

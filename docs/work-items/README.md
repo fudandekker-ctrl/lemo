@@ -21,7 +21,7 @@ main前序交付：[算子 Hash/Range Shuffle 补齐](shuffle-distribution.md)�
 
 前序 Shuffle 交付：[算子 Hash/Range Shuffle 补齐](shuffle-distribution.md)，包含完整等价域、范围有序交付、原生 Anti 重复行修正及恢复验证；对应回归以该记录为准。
 
-当前性能切片：[任务准备与结果选择分解、RemoteTask 去除重复编码](framework-attempt-overhead.md)，五条 SQL、五项聚焦测试与固定 Q14 任务计划编解码回放。
+当前性能切片：[SQL 框架开销持续优化](framework-sql-overhead.md)，从合入 c6212e2 的 main 建立基线，五条 SQL 交错三样本、checkpoint 成本分解和受影响范围验收；前序记录见[任务准备与结果选择](framework-attempt-overhead.md)。
 
 前序性能切片：[旧版绑定逐列复用入口 Schema 检查](framework-legacy-binding.md)，拆分 PG/adapter 四个阶段，仅五条对照与两项聚焦测试。
 
