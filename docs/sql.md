@@ -32,7 +32,7 @@ DECIMAL 映射使用精确 NUMERIC(p,s)，精度或小数位改变时拒绝旧�
 运行时需要常驻固定 PG 17.4 服务及其 Foreign Table 映射；配置 `CSPARK_FRONTEND_DSN` 为原生 libpq DSN，并让上述 SQL 中的表名/Schema 与已部署映射一致。重复 `--table` 的来源名称和固定 Schema/snapshot 必须与服务返回绑定匹配。Python 只用于一次 bootstrap/部署与历史 fixture；逐查询私有 PG 仅 `CSPARK_PRIVATE_PG_DEBUG=1` 明确启用。源码边界见[前端说明](frontend.md)。
 
 
-纯 RANK/DENSE_RANK/ROW_NUMBER 窗口允许已有类型和表达式范围内的 ROWS/RANGE/GROUPS/EXCLUDE 帧，排名仍按分区和排序计算。混合聚合继续检查聚合帧支持范围；不由此开放聚合偏移 RANGE/GROUPS/EXCLUDE 或新窗口函数。见[排名帧记录](work-items/ranking-and-distinct.md)。
+纯 RANK/DENSE_RANK/ROW_NUMBER 窗口允许已有类型和表达式范围内的 ROWS/RANGE/GROUPS/EXCLUDE 帧，排名仍按分区和排序计算。混合聚合继续检查聚合帧支持范围；聚合GROUPS/EXCLUDE另沿v48接通；RANGE值偏移与其他窗口函数仍按[能力矩阵](development/sql-capabilities.md)逐项补齐。见[排名帧记录](work-items/ranking-and-distinct.md)。
 
 `DISTINCT ON` 按键域和 ORDER BY 选取一条完整行，NULL 键归同一域；非键列不会被独立聚合。没有 ORDER BY 或有并列时选中行不保证稳定，PG 的 ORDER BY 前缀检查仍适用；临时排名字段不对外返回。见[选首行记录](work-items/ranking-and-distinct.md)。
 
@@ -46,15 +46,15 @@ LAG/LEAD 支持已有类型的一至三个参数、INTEGER 正/零/负/NULL 偏�
 
 LOWER 按 C locale 仅转换 ASCII A—Z，非 ASCII 保持，保留 NULL。ROUND 支持数值单参数和带整数 scale 的形式；DECIMAL scale 必须非 NULL 固定整数，动态 DECIMAL scale 拒绝。INTEGER/DOUBLE 允许执行期 scale；PG 原生单参 FLOAT8 ROUND 保持 ties-to-even，NUMERIC 签名保持 ties-away；来源和 SQL 保持原样，PG 自身不支持的函数签名仍在绑定时报错。Statement/Portal 描述、原始 99 条结果和限制见[持续补齐记录](work-items/architecture-evolution.md#operator-completion)，类型差异见[独立说明](type-semantics-differences.md)。
 
-当前无排序整分区 SUM/COUNT/MIN/MAX 窗口已接通（LocalPlan v7，先 Gather 单任务），保留明细行与类型/NULL；偏移/GROUPS/EXCLUDE 仍拒绝；v10 的累计 frame 与 v11 排名增量见下文。见[设计与范围](design/README.md#whole-partition-window)。
+当前无排序整分区 SUM/COUNT/MIN/MAX 窗口已接通（LocalPlan v7，先 Gather 单任务），保留明细行与类型/NULL；移动ROWS与GROUPS/EXCLUDE已沿v19/v48接通，RANGE值偏移仍待补；v10 的累计 frame 与 v11 排名增量见下文。见[设计与范围](design/README.md#whole-partition-window)。
 
 LocalPlan v8 已接无排序整分区 AVG 和数值 ABS，保留来源类型，AVG 输出可空 DOUBLE；v10/v11 的累计窗口与排名范围见下文。见[本批设计](design/README.md#window-average)。
 
 LocalPlan v9 已接 RANK 分区/排序/peer 跳号语义，先 Gather 单任务，输出非空 BIGINT；其他排名函数与有序聚合 frame 不由此开放。见[本批设计](design/README.md#rank-window)。
 
-本批累积窗口更新：LocalPlan v10 追加 WindowRows/WindowRange（UNBOUNDED PRECEDING 到 CURRENT ROW），支持已有 SUM/COUNT/MIN/MAX/AVG 与 STDDEV_SAMP；完整分区聚合可携带排序，偏移/GROUPS/EXCLUDE 仍拒绝。保留类型、NULL、字段身份，沿既有 Gather/原生 DuckDB 窗口执行；详见[标准设计](design/README.md#cumulative-window)。
+本批累积窗口更新：LocalPlan v10 追加 WindowRows/WindowRange（UNBOUNDED PRECEDING 到 CURRENT ROW），支持已有 SUM/COUNT/MIN/MAX/AVG 与 STDDEV_SAMP；完整分区聚合可携带排序，移动ROWS与GROUPS/EXCLUDE已沿v19/v48接通，RANGE值偏移仍待补。保留类型、NULL、字段身份，沿既有 Gather/原生 DuckDB 窗口执行；详见[标准设计](design/README.md#cumulative-window)。
 
-排名补齐：LocalPlan v11 追加 DENSE_RANK/ROW_NUMBER 原生节点，独立非空 BIGINT 字段；同一窗口的多个排名结果依次保留字段，完成后过滤。混合排名/聚合的同一 spec、NTILE/PERCENT_RANK、偏移/GROUPS/EXCLUDE 仍拒绝；排序 ties 的 ROW_NUMBER 不承诺稳定编号。分组集与标量子查询的公共契约方案为待讨论，尚未实现。
+排名补齐：LocalPlan v11 追加 DENSE_RANK/ROW_NUMBER 原生节点，独立非空 BIGINT 字段；同一窗口的多个排名结果依次保留字段，完成后过滤。同spec混合排名/聚合已接通，PERCENT_RANK/CUME_DIST见v46；移动ROWS和GROUPS/EXCLUDE见v19/v48，NTILE与RANGE值偏移仍待补；排序 ties 的 ROW_NUMBER 不承诺稳定编号。分组集、子查询与CTE的当前范围见[能力矩阵](development/sql-capabilities.md)。
 
 
 共享CTE的当前契约与验证见[标准设计](design/README.md#cte-materialized-sql)。MATERIALIZED是PG前端的显式保留控制，不表示Spark采用相同SQL语法；C++ master保留全局规划/调度/AQE职责。共享根保留完整求值域，未引用定义不执行；一般STABLE/volatile/递归/修改仍拒绝，不能通过该语法运行任意UDF。默认CTE继续安全内联；原始99仍有空关系计划和超时缺口，不通过改写原SQL放宽验收。

@@ -43,10 +43,12 @@ struct LocalAggregate {
     std::vector<Expression> arguments = {}; // v31 Count, v33 covariance, v34 correlation pairs; exclusive with argument.
 };
 bool supports_partial_merge(const LocalAggregate &aggregate);
+enum class LocalWindowExclusion { NoOthers, CurrentRow, Group, Ties };
 enum class LocalWindowBoundary { UnboundedPreceding, Preceding, CurrentRow, Following, UnboundedFollowing };
 struct LocalRowsFrame {
     LocalWindowBoundary start=LocalWindowBoundary::UnboundedPreceding, end=LocalWindowBoundary::CurrentRow;
     uint64_t start_offset=0, end_offset=0;
+    bool groups=false; // v48: offsets count peer groups instead of rows.
 };
 struct LocalOffsetWindow {
     bool lead = false;
@@ -64,7 +66,7 @@ struct LocalPlanNode {
     // keys, and aggregates append to the complete child Schema (whole frame).
     // WindowRank: expressions partition, sort_keys order; append one BIGINT rank.
     // v10 WindowRows/WindowRange aggregate from UNBOUNDED PRECEDING to CURRENT
-    // ROW (row position / complete peer group). No offsets or exclusions.
+    // ROW (row position / complete peer group); later versions add explicit frames.
     // Filter/UnionAll preserve the input schema.
     std::vector<Expression> expressions;
     std::vector<LocalAggregate> aggregates;
@@ -75,7 +77,8 @@ struct LocalPlanNode {
     uint64_t offset = 0;
     // v18: ranking outputs follow aggregate outputs in one native window.
     std::vector<LocalNodeKind> window_rankings;
-    std::optional<LocalRowsFrame> rows_frame; // v19 explicit ROWS boundaries.
+    std::optional<LocalRowsFrame> rows_frame; // v19 ROWS; v48 GROUPS.
+    LocalWindowExclusion window_exclusion=LocalWindowExclusion::NoOthers; // v48
     // v45: outputs follow aggregate and ranking outputs in the same native window.
     std::vector<LocalOffsetWindow> window_offsets;
 };
@@ -89,6 +92,7 @@ struct LocalOutputPort {
     bool required = true;
 };
 struct LocalPlan {
+    // v48 adds GROUPS frame units and EXCLUDE, preserving v1-v47 layouts.
     // v47 admits ordered/unequal single-comparison Mark joins.
     // v46 adds PERCENT_RANK/CUME_DIST ranking kinds; byte layout remains v45.
     // v45 adds LAG/LEAD window_offsets; v1-v44 retain their original byte layouts.

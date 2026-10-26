@@ -4,7 +4,7 @@ Trace分段与框架开销优化截至`c6212e2`合入main，来源五条SQL精�
 
 四项算子扩展截至`26efecb`合入，LAG/LEAD与main类型版本冲突已整合为v45；本次按用户要求不跑测试，构建/静态检查及未验证组合见[集成记录](../work-items/operator-extension-main-integration.md)。
 
-SQL基础能力持续任务：v45与19种既有类型已补联合验证；v46已接PERCENT_RANK/CUME_DIST，v47补单列比较ANY/ALL与持久恢复，见[清单](sql-foundations.md)与[证据](../work-items/sql-foundations.md)。本任务仍继续窗口、VALUES和子查询组合，不将前述历史收尾作为当前终点。
+SQL基础能力持续任务：v45与19种既有类型已补联合验证；v46已接PERCENT_RANK/CUME_DIST，v47补单列比较ANY/ALL，v48接GROUPS/EXCLUDE与持久恢复，见[清单](sql-foundations.md)与[证据](../work-items/sql-foundations.md)。本任务仍继续窗口、VALUES和子查询组合，不将前述历史收尾作为当前终点。
 
 Hash/Range分布补齐截至`3642a57`按用户指令合入main；主检查62/68通过、6项期限/RPC失败未复验，metadata 2/2通过，不宣称全量通过；来源切片及证据见[交付记录](../work-items/shuffle-distribution.md)，本次组合验证见[集成记录](../work-items/shuffle-main-integration.md)。
 
@@ -20,7 +20,7 @@ Hash/Range分布补齐截至`3642a57`按用户指令合入main；主检查62/68�
 - **最近一次完整整批：运行时 `3117538`，默认20秒78/99**；同制品Q88延长后累计79。该次20条CTE首门禁属于历史制品，后续已越过；详见[整批审计](../work-items/architecture-evolution.md#sql-capabilities-final)。
 - **该批次最终功能影响范围：12/12通过（156.67秒）**，见[成对回归均值及收尾记录](../work-items/architecture-evolution.md#regression-means-v37)。没有最新制品一次完整99或重型全仓CTest结论。
 
-当前SQL范围及后续缺口统一查[能力矩阵](sql-capabilities.md)。共享CTE两步与v35空关系已完成对应范围验收；一般自动公共子计划复用、一般关联Apply、RANGE值偏移/GROUPS/EXCLUDE、通用UDF和未开放类型仍是独立后续项。
+当前SQL范围及后续缺口统一查[能力矩阵](sql-capabilities.md)。共享CTE两步与v35空关系已完成对应范围验收；一般自动公共子计划复用、一般关联Apply、RANGE值偏移、通用UDF和未开放类型仍是独立后续项。
 
 ## 类型设计收口
 
@@ -58,7 +58,7 @@ Hash/Range分布补齐截至`3642a57`按用户指令合入main；主检查62/68�
 
 | 目标 | 当前已接入代码 | 仍需保留的边界 |
 |---|---|---|
-| SQL/转换 | USING/NATURAL JOIN、纯排名帧、DISTINCT ON及安全参数LAG/LEAD（v45）；BoundPlan v4/v5、LocalPlan最高v47；已有Join/集合/分组集及有界子查询；确定性多引用CTE安全内联，显式MATERIALIZED不可变SELECT查询内共享；v35有类型Empty；同spec混合排名/聚合、移动ROWS及多参数COUNT、成对统计和回归均值；按键窗口/外连接/集合/分组集与末端Range排序；原始TPC-DS分批累计99/99正确 | 默认时限与最新制品整批无退化未证明；一般自动子计划复用、非空literal/VALUES、一般Apply、RANGE值偏移/GROUPS/EXCLUDE、窗口DISTINCT/FILTER、通用UDF等未开放；具体契约和验证见[能力矩阵](sql-capabilities.md) |
+| SQL/转换 | USING/NATURAL JOIN、纯排名帧、DISTINCT ON及安全参数LAG/LEAD（v45）；BoundPlan v4/v5、LocalPlan最高v48；已有Join/集合/分组集及有界子查询；确定性多引用CTE安全内联，显式MATERIALIZED不可变SELECT查询内共享；v35有类型Empty；同spec混合排名/聚合、移动ROWS及多参数COUNT、成对统计和回归均值；按键窗口/外连接/集合/分组集与末端Range排序；原始TPC-DS分批累计99/99正确 | 默认时限与最新制品整批无退化未证明；一般自动子计划复用、非空literal/VALUES、一般Apply、RANGE值偏移、窗口DISTINCT/FILTER、通用UDF等未开放；具体契约和验证见[能力矩阵](sql-capabilities.md) |
 | 调度与生命周期 | 全局 FIFO、异步任务传输/结果准备、取消/发布围栏、未知预留保留、旧 Attempt 隔离；入口见 task_scheduler/task_set_manager、DAG 与 Coordinator | 继续核对组合改写与恢复后的状态交接；无公平池、推测执行或 Master HA |
 | 扫描 | 固定大小/打开开销分组、行组范围、正常 PG/BoundPlan 配置传递；入口见 planning/graph_builder.hpp、worker/local_plan.cpp | 本地文件 RPC 首次仍传完整文件，同 Worker 范围任务可查询内复用；范围是合法行组读取，不是网络范围传输；未知统计及不可拆行组回退 |
 | Shuffle | 完整输入暂存准入、任务四路预取、Worker 全局四路/来源端点两路限额、取消、FetchFailed、删除失败保留额度、发送/元数据读取寿命 | 单输入逐行片段已接就绪文件消费；聚合/Join/缓存/范围输入仍等待预取；保持整块读取，暂存额度仍整任务预留 |
@@ -150,7 +150,7 @@ LocalPlan v17 单参数 SUM/AVG/MIN/MAX DISTINCT 已完成，聚焦6/6（46.98�
 
 LocalPlan v18 同spec混合排名与聚合窗口已完成，最终聚焦7/7（57.53秒）、真实resident含并列ROWS顺序一致性和排名后置条件专项通过，见[交付记录](../work-items/architecture-evolution.md#mixed-window-v18)。沿原Gather/native Window，偏移帧、窗口FILTER/DISTINCT及一般排序满足仍待补。
 
-LocalPlan v19 ROWS显式移动帧已完成，最终聚焦7/7（46.21秒）与窗口合并resident专项通过，含BIGINT极值、预编译参数和空帧；见[记录](../work-items/architecture-evolution.md#rows-frame-v19)。RANGE值偏移、纯排名偏移、GROUPS/EXCLUDE、窗口FILTER/DISTINCT仍拒绝。私有COUNT只用于任务内FOLLOWING溢出归一，不开放共享计算。
+LocalPlan v19 ROWS显式移动帧已完成，最终聚焦7/7（46.21秒）与窗口合并resident专项通过，含BIGINT极值、预编译参数和空帧；见[记录](../work-items/architecture-evolution.md#rows-frame-v19)。纯排名帧及v48聚合GROUPS/EXCLUDE已补齐，见[当前帧契约](../design/README.md#groups-exclusion-v48)；RANGE值偏移与窗口FILTER/DISTINCT仍拒绝。私有COUNT只用于任务内FOLLOWING溢出归一，不开放共享计算。
 
 LocalPlan v20 常用数值标量已完成：FLOOR、CEIL/CEILING、TRUNC、SIGN、MOD及%，聚焦7/7（55.61秒），最后PG动态scale门禁的frontend复测1/1（5.91秒），最终resident组合/Describe/错误零交付通过；见[记录](../work-items/architecture-evolution.md#numeric-functions-v20)。动态DECIMAL TRUNC scale及其他数学/新类型仍在矩阵中。
 

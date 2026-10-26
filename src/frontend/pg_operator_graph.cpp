@@ -290,8 +290,11 @@ class GraphAdapter {
         graph().version=std::max<uint32_t>(graph().version,7);LocalPlanNode n;n.kind=kind;n.children={child.node};n.schema=child.schema;
         if(op.has_rows_frame){
             require(kind==LocalNodeKind::WindowRows,"ROWS frame on non-ROWS descriptor");graph().version=std::max<uint32_t>(graph().version,19);
-            n.rows_frame=LocalRowsFrame{static_cast<LocalWindowBoundary>(op.frame_start),static_cast<LocalWindowBoundary>(op.frame_end),op.frame_start_offset,op.frame_end_offset};
+            n.rows_frame=LocalRowsFrame{static_cast<LocalWindowBoundary>(op.frame_start),static_cast<LocalWindowBoundary>(op.frame_end),op.frame_start_offset,op.frame_end_offset,bool(op.frame_groups)};
         }
+        require(op.frame_groups<=1 && op.frame_exclusion<=3,"window frame metadata");
+        n.window_exclusion=static_cast<LocalWindowExclusion>(op.frame_exclusion);
+        if(op.frame_groups || op.frame_exclusion)graph().version=std::max<uint32_t>(graph().version,48);
         for(uint32_t i=0;i<op.groups;++i)n.expressions.push_back(expression(op.group[i],{child}));
         if(kind==LocalNodeKind::WindowRows || kind==LocalNodeKind::WindowRange || (!rank && op.orders))graph().version=std::max<uint32_t>(graph().version,10);
         if(rank)graph().version=std::max<uint32_t>(graph().version,9);

@@ -413,7 +413,7 @@ LocalPlan v9 追加单输入 WindowRank，expressions 为分区键、sort_keys �
 
 PG 17.4 WindowAgg 的 ordOperators 是 peer 等值算子，不携带排序方向；adapter 从已翻译的 PG Sort/IncrementalSort 排序属性恢复方向和 NULL 顺序，并按 child 槽位匹配，常量键可直接证明全部 peer，缺少属性则拒绝。该属性描述 PG 要求，不能冒充 C++ 物化已排序。rank-only WindowAgg 继续转递可映射的输入属性，供后继窗口/Limit 重建要求，不约束 DuckDB 的具体物理实现。
 
-PG 的 runCondition 是提前终止优化，不是另一个窗口算法。adapter 保留完整行域计算所有排名，把 topWindow 的原条件及顶层 qual 转为排名后的 Filter；下层 runCondition 不提前删行，PG planner 保存到顶层 qual 的相应条件在所有窗口完成后过滤。这样两个不同排序排名的 AND/OR 条件不会改写彼此的输入基数。v9 阶段普通聚合窗口保持整分区契约；当前 v10 另外明确表达无偏移累计 frame，v11 接 DENSE_RANK/ROW_NUMBER，见后续章节。同spec排名与聚合由v18统一计算；纯排名偏移及EXCLUDE仍拒绝。见[实际交付](../work-items/architecture-evolution.md#rank-window)。
+PG 的 runCondition 是提前终止优化，不是另一个窗口算法。adapter 保留完整行域计算所有排名，把 topWindow 的原条件及顶层 qual 转为排名后的 Filter；下层 runCondition 不提前删行，PG planner 保存到顶层 qual 的相应条件在所有窗口完成后过滤。这样两个不同排序排名的 AND/OR 条件不会改写彼此的输入基数。v9 阶段普通聚合窗口保持整分区契约；当前 v10 另外明确表达无偏移累计 frame，v11 接 DENSE_RANK/ROW_NUMBER，见后续章节。同spec排名与聚合由v18统一计算；纯排名偏移帧已按帧无关契约接通，聚合GROUPS/EXCLUDE见v48。见[实际交付](../work-items/architecture-evolution.md#rank-window)。
 
 <a id="type-computation-contract"></a>
 ### 3.4 类型、计算语义、方言与扩展契约
@@ -1274,7 +1274,14 @@ v18 转换补充：PG 可因等值过滤省略物理 Sort，而 WindowAgg 仍保
 
 固定 DuckDB [window_boundaries_state.cpp](https://github.com/duckdb/duckdb/blob/v1.4.3/src/function/window/window_boundaries_state.cpp) 的 FOLLOWING start 在 signed addition 溢出时回到 partition_begin，不能把极大正偏移直接绑定后宣称结果正确。对于正 FOLLOWING start，Worker 先用任务内原生全输入 COUNT 得到 N，偏移归一为 min(offset,N)；超出 N 的偏移仍在所有分区之外，且限制 N≤INT64_MAX/2 后，所有索引加法均在有符号范围。若实际输入超过该检查范围明确报错。私有 COUNT 不进入 public schema/协议，不成为共享 Dataset、缓存或物化 CTE。主窗口继续统一排序及计算所有公开结果，最后投影剔除私有列。极值用语义已知的空帧结果验收，不把同版 DuckDB 的错误结果当 oracle。
 
-无偏移旧窗口保持原编码；v19 新边界仅准入 WindowRows。聚合的 RANGE 值偏移、GROUPS/EXCLUDE、窗口 FILTER/DISTINCT 和动态逐行帧边界仍未开放；纯排名与 LAG/LEAD 按各自帧无关契约转换。固定表达式只有经 PG 规划折叠为整数才进入本契约，不执行未知 UDF 或在 Worker 重发 SQL。
+无偏移旧窗口保持原编码；v19 新边界仅准入 WindowRows。GROUPS/EXCLUDE由v48沿此契约补齐；聚合RANGE值偏移、窗口FILTER/DISTINCT和动态逐行帧边界仍未开放；纯排名与 LAG/LEAD 按各自帧无关契约转换。固定表达式只有经 PG 规划折叠为整数才进入本契约，不执行未知 UDF 或在 Worker 重发 SQL。
+
+<a id="groups-exclusion-v48"></a>
+### GROUPS 与 EXCLUDE（LocalPlan v48）
+
+GROUPS沿已有WindowRows的显式边界增加peer-group单位标记：偏移按完整排序元组等价类计数，CURRENT ROW包含当前peer组，端点裁到完整分区，允许合法空帧。固定非负BIGINT常量/外部参数沿ROWS准入，NULL/负数在派发前报错；不能剥去未经证明的窄转换。EXCLUDE显式区分NO OTHERS、CURRENT ROW、GROUP和TIES，分别保持原帧、去当前行、去当前peer组、去当前peer但保留当前行（仅当它原在帧内）；适用于现有整分区、ROWS、无偏移RANGE及GROUPS聚合。
+
+Worker绑定DuckDB1.4.3的GROUPS边界及exclude_clause，同spec排名/LAG仍忽略帧并保留自身完整分区语义。master沿窗口Hash/Gather保证完整peer域，不新增调度权威。正FOLLOWING起点继续沿既有私有COUNT作有界归一；该计数不受EXCLUDE影响。v48在rows_frame后携带单位并增加window_exclusion段，v1–47布局保持；校验、master新造片段版本、AQE严格比较和持久恢复均覆盖单位与排除模式。RANGE值偏移及帧敏感FIRST/LAST/NTH另行补齐，窗口DISTINCT/FILTER仍拒绝。实际证据见[持续交付](../work-items/sql-foundations.md)。
 
 ### 数值标量 v20
 
@@ -1529,7 +1536,7 @@ v34复用v31 arguments段，无新字段，Correlation=12；必须恰好两个DO
 <a id="sql-capabilities-current-validation"></a>
 ### SQL能力当前实现与最终验证边界
 
-当前公共计划支持BoundPlan v4/v5、LocalPlan最高v47及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
+当前公共计划支持BoundPlan v4/v5、LocalPlan最高v48及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
 
 <a id="quantified-comparisons-v47"></a>
 ### 单列比较 ANY / ALL（LocalPlan v47）

@@ -33,3 +33,15 @@ Worker 既有 writer fixture 补 DOUBLE，覆盖全部19种公共类型；新增
 首轮相关3/3通过，其中61条SQL；补充NULL常量和类型矩阵后，resident在常量NULL ANY真实失败，protocol/adapter仍2/2通过。修复Worker原生构造后最终resident 1/1通过（86.87秒）：115条SQL，含六比较/ANY/ALL、NULL/全NULL/空/重复、文本/日期/DECIMAL/REAL、MATERIALIZED CTE与TopK。新增Worker36种比较/列或常量或NULL左值/非空及空右域，整项1/1（6.25秒）；协议新增五种非等值roundtrip及旧版本拒绝。三种v47保存图恢复在最终native制品通过：选中输出、重启重算、原预算。恢复测试oracle最初缺AS导致Parser错误，已修正并保留失败日志，不计产品执行失败。
 
 证据：`runs/sql-foundations/batch-f-focused.log`、`batch-f-final.log`（真实NULL失败）、`batch-f-native-final.log`（115条通过）、`batch-f-worker-final.log`、`batch-f-native-recovery.log`，SQL明细 `runs/pg-resident-6gqhlccc/quantified-subquery-acceptance.json`，恢复 `runs/typed-recovery-de5kx5k0/`。构建/语法/模块边界/diff通过。新fractional与quantified场景各有独立CTest注册，默认resident不再次执行这两组以避免全量重复；没有删去其专用注册或原有断言。未运行全仓回归，不把本批当作整个子查询目标完成。
+
+## C1：GROUPS / EXCLUDE v48
+
+LocalRowsFrame追加GROUPS单位，LocalPlanNode追加四种排除模式；v48编解码、旧版本门禁、master新造片段版本、原生Window绑定和AQE逐字段比较同步。GROUPS按完整排序元组peer计数，EXCLUDE保留SQL帧域后再排除；同spec排名/LAG仍沿自身帧无关规则。没有新调度/共享计算权威。帧整数解析同步保留未经证明的窄转换门禁，不能剥去转换后悄悄使用原始宽值。
+
+预览后 `pg_window_frames/pg_adapter/local_plan` 3/3通过（38.21秒）：resident79条SQL，其中64条使用独立Python peer-group/排除公式；另含ROWS/RANGE排除、同spec排名/LAG、极大偏移、NULL/负参数、空/单行。Worker6000行8种ROWS/GROUPS与排除组合、wire往返及双向EXCEPT ALL，最终整项1/1（5.87秒）。初始Worker oracle重复声明命名窗口，被固定DuckDB parser拒绝；改为MATERIALIZED CTE各算一次后通过，未放松产品校验。
+
+v48三种保存DAG恢复通过（复用选中输出、Worker重启lineage重算、原预算），SUM GROUPS EXCLUDE TIES与CUME_DIST在完整域重放。typed_execution新增比较器单位/排除变更反例；首轮与两个resident进程同时运行时Worker连接丢失（26.17秒），无源码/配置/超时变化，之后单独复验1/1（69.40秒）。根因未确认，不把首次失败改写为环境已证实或一次全绿。
+
+旧rank-frames专项16条通过；移除旧GROUPS/EXCLUDE和v46 PERCENT_RANK拒绝断言，改为结果检查。旧ROWS综合专项同时覆盖DECIMAL和既有原始Q12/Q49/Q51/Q63；其新增“GROUPS无ORDER”oracle先暴露PG语法拒绝42P20，改用常量ORDER BY 1形成全部peer，并保留无ORDER语法错误断言。最终旧ROWS综合专项通过，见`batch-c-rows-frame-complete.log`及`runs/pg-resident-y4n8ao0b/`；原失败日志保留。
+
+证据：`runs/sql-foundations/batch-c-focused.log`、`batch-c-worker.log`与`batch-c-worker-final.log`、`batch-c-recovery.log`、`batch-c-typed.log`与`batch-c-typed-retest.log`、`batch-c-rank-frames.log`、旧ROWS失败及最终日志；SQL明细 `runs/pg-resident-91cznzy1/window-frames-acceptance.json`，恢复 `runs/typed-recovery-eogodd1c/`。源码/模块边界、Python语法、变更本地链接和diff检查通过；尚未执行最终全仓回归。RANGE值偏移与帧敏感取值函数仍继续补齐。

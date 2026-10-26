@@ -131,6 +131,9 @@ int main() {
             copy=node;copy.window_offsets[0].offset=cast_expression(integer_expression(2),{TypeKind::Integer});require(!Comparison::same(node,copy),"adaptive comparison ignores offset");
             copy=node;copy.window_offsets[0].default_value=integer_expression(9);require(!Comparison::same(node,copy),"adaptive comparison ignores default");
             copy=node;copy.window_offsets[0].value=integer_expression(2);require(!Comparison::same(node,copy),"adaptive comparison ignores value");
+            copy=node;copy.window_exclusion=LocalWindowExclusion::Group;require(!Comparison::same(node,copy),"adaptive comparison ignores exclusion");
+            node.rows_frame=LocalRowsFrame{};copy=node;copy.rows_frame->groups=true;require(!Comparison::same(node,copy),"adaptive comparison ignores frame units");
+
         }
         DuckDBExecutor db((root/"fixture").string());
         const auto a=root/"a.parquet",b=root/"b.parquet",r=root/"r.parquet";

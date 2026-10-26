@@ -18,7 +18,7 @@
 |---|---|---|
 | A | v45 与已有类型/合并能力 | 已验证：19种公共类型 Worker、100条resident检查、计划与恢复；修正旧v40断言，见[证据](../work-items/sql-foundations.md) |
 | B | PERCENT_RANK/CUME_DIST/NTILE 与 FIRST/LAST/NTH | PERCENT_RANK/CUME_DIST已接v46并验证；其余待实现：结果类型、分区/peer/NULL/空/错误参数、混合窗口与 SQL Describe |
-| C | RANGE 偏移/GROUPS/EXCLUDE | 待实现：公共帧契约、排序方向/边界/类型、空帧、排名/取值/聚合组合 |
+| C | RANGE 偏移/GROUPS/EXCLUDE | v48已补GROUPS/EXCLUDE；RANGE偏移及取值窗口组合待实现：公共帧契约、排序方向/边界/类型、空帧、排名/取值/聚合组合 |
 | D | LAG/LEAD 按需求值 | 待实现：不得预计算无需求的错误参数；动态 offset/默认值与跨 chunk/分区边界 |
 | E | VALUES/常量关系 | 待实现：零来源 master/Task 契约、独立/子查询/JOIN/CTE/集合输入、类型统一与错误 |
 | F | 子查询/CTE | 已补v47不相关单列比较ANY/ALL；其余待系统测试：标量/EXISTS/IN/ANY/ALL、关联、多层、非递归共享和内联；修复具体复现 |

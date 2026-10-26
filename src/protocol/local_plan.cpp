@@ -14,7 +14,7 @@ void require(bool ok, const char *message) {
 bool numeric(DataType type) {
     return type.kind == TypeKind::Float || type.kind == TypeKind::SmallInt || type.kind == TypeKind::Double || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
 }
-void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=47) {
+void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=48) {
     require(e && depth < 64, "missing/deep expression");
     require(e->type.kind!=TypeKind::SmallInt || version>=21,"SMALLINT expression requires v21");
     require(e->type.kind!=TypeKind::Float || version>=22,"FLOAT expression requires v22");
@@ -244,7 +244,7 @@ std::vector<Expression> matching_partition_keys(const LocalPlanNode &node,
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 47, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 48, "unsupported version");
     require((plan.version>=35 || !plan.inputs.empty()) && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -295,8 +295,11 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
         require(ranking_type(node.kind).kind!=TypeKind::Double || plan.version>=46,"fractional rankings require v46");
         require(node.window_rankings.empty() || (plan.version>=18 && is_window_node(node.kind) && !is_ranking_node(node.kind)),"mixed rankings require v18 aggregate window");
         require(node.window_offsets.empty() || (plan.version>=45 && is_window_node(node.kind) && !is_ranking_node(node.kind)),"offset windows require v45 aggregate window");
+        require(unsigned(node.window_exclusion)<=unsigned(LocalWindowExclusion::Ties),"invalid window exclusion");
+        require(node.window_exclusion==LocalWindowExclusion::NoOthers || (plan.version>=48 && is_window_node(node.kind) && !is_ranking_node(node.kind)),"window exclusion requires v48 aggregate window");
         if(node.rows_frame){
             const auto &f=*node.rows_frame;using B=LocalWindowBoundary;
+            require(!f.groups || plan.version>=48,"GROUPS requires v48");
             require(plan.version>=19 && node.kind==LocalNodeKind::WindowRows,"explicit ROWS frame requires v19 WindowRows");
             require(unsigned(f.start)<=unsigned(B::Following) && unsigned(f.end)>=unsigned(B::Preceding) && unsigned(f.end)<=unsigned(B::UnboundedFollowing) && f.start<=f.end,"invalid ROWS boundaries");
             require(f.start_offset<=INT64_MAX && f.end_offset<=INT64_MAX,"ROWS offset range");

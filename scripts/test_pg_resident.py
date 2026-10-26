@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -614,6 +614,61 @@ def main():
             (root/'uuid-acceptance.json').write_text(json.dumps({'queries':evidence,'binary_parameters':values,'oid':2950,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS UUID source/literals/NULL/comparison/group/Join/sort, native binary parameters/results and Describe',flush=True)
             return
+        if args.case=='window-frames':
+            evidence=[]
+            base=[(int(r[0]),int(r[1]),r[2]) for r in query('SELECT id,amount,active FROM business.items')]
+            exclusions=['NO OTHERS','CURRENT ROW','GROUP','TIES']
+            frames=[('UNBOUNDED PRECEDING AND CURRENT ROW',None,0),('1 PRECEDING AND CURRENT ROW',-1,0),
+                    ('CURRENT ROW AND 1 FOLLOWING',0,1),('1 PRECEDING AND 1 FOLLOWING',-1,1),
+                    ('CURRENT ROW AND CURRENT ROW',0,0),('2 PRECEDING AND 1 PRECEDING',-2,-1),
+                    ('1 PRECEDING AND 2 PRECEDING',-1,-2),('9223372036854775807 FOLLOWING AND UNBOUNDED FOLLOWING',9223372036854775807,None)]
+            for descending in [False,True]:
+                ordered=sorted(base,key=lambda r:(r[2] is not None,r[2]=='t'),reverse=descending)
+                peers=[]
+                for row in ordered:
+                    if not peers or peers[-1][0][2]!=row[2]:peers.append([])
+                    peers[-1].append(row)
+                for frame,start,end in frames:
+                    for exclusion in exclusions:
+                        expected={}
+                        for group,rows in enumerate(peers):
+                            lo=0 if start is None else max(0,group+start)
+                            hi=len(peers)-1 if end is None else min(len(peers)-1,group+end)
+                            selected=[row for g in range(lo,hi+1) for row in peers[g]] if lo<=hi else []
+                            for row in rows:
+                                chosen=[candidate[1] for candidate in selected if
+                                        (exclusion!='CURRENT ROW' or candidate[0]!=row[0]) and
+                                        (exclusion!='GROUP' or candidate[2]!=row[2]) and
+                                        (exclusion!='TIES' or candidate[2]!=row[2] or candidate[0]==row[0])]
+                                expected[row[0]]=[None if not chosen else str(sum(chosen)),str(len(chosen)),None if not chosen else str(min(chosen)),None if not chosen else str(max(chosen))]
+                        spec='ORDER BY active '+('DESC NULLS LAST' if descending else 'ASC NULLS FIRST')+' GROUPS BETWEEN '+frame+' EXCLUDE '+exclusion
+                        sql='SELECT id,SUM(amount) OVER w,COUNT(*) OVER w,MIN(amount) OVER w,MAX(amount) OVER w FROM business.items WINDOW w AS ('+spec+') ORDER BY id'
+                        wanted=[[str(i)]+expected[i] for i in sorted(expected)]
+                        actual=query(sql);assert actual==wanted,(sql,actual,wanted);evidence.append(sql)
+            for unit,frame in [('ROWS','UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING'),('ROWS','CURRENT ROW AND CURRENT ROW'),('RANGE','UNBOUNDED PRECEDING AND CURRENT ROW')]:
+                for exclusion in exclusions:
+                    sql='SELECT id,SUM(amount) OVER w,COUNT(*) OVER w,RANK() OVER w,CUME_DIST() OVER w FROM business.items WINDOW w AS (ORDER BY active NULLS FIRST '+unit+' BETWEEN '+frame+' EXCLUDE '+exclusion+') ORDER BY id'
+                    wanted=db.execute(sql.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()
+                    actual=query(sql)
+                    normalized=[[int(r[0]),None if r[1] is None else Decimal(r[1]),int(r[2]),int(r[3]),float(r[4])] for r in actual]
+                    assert normalized==[list(r) for r in wanted],(sql,actual,wanted);evidence.append(sql)
+            sql='SELECT id,SUM(amount) OVER w,LAG(id) OVER w,ROW_NUMBER() OVER w FROM business.items WINDOW w AS (PARTITION BY active ORDER BY id GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW) ORDER BY id'
+            wanted=db.execute(sql.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()
+            actual=query(sql);assert [[int(r[0]),None if r[1] is None else Decimal(r[1]),None if r[2] is None else int(r[2]),int(r[3])] for r in actual]==[list(r) for r in wanted],(actual,wanted);evidence.append(sql)
+            query('PREPARE group_offset(bigint) AS SELECT id,COUNT(*) OVER(ORDER BY active GROUPS BETWEEN $1 PRECEDING AND CURRENT ROW EXCLUDE TIES) FROM business.items ORDER BY id')
+            for offset in ['0','1','9223372036854775807']:
+                wanted=db.execute('SELECT id,COUNT(*) OVER(ORDER BY active GROUPS BETWEEN '+offset+' PRECEDING AND CURRENT ROW EXCLUDE TIES) FROM read_parquet('+literal(typed)+') ORDER BY id').fetchall()
+                assert [[int(v) for v in row] for row in query('EXECUTE group_offset('+offset+')')]==[list(row) for row in wanted]
+            failed('EXECUTE group_offset(NULL)','22004');failed('EXECUTE group_offset(-1)','22013');query('DEALLOCATE group_offset')
+            for condition in ['false','id=0']:
+                request='SELECT id,SUM(amount) OVER(ORDER BY id GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE GROUP) FROM business.items WHERE '+condition+' ORDER BY id'
+                wanted=db.execute(request.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()
+                assert [[int(row[0]),None if row[1] is None else Decimal(row[1])] for row in query(request)]==[list(row) for row in wanted];evidence.append(request)
+            saved=query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0];assert 'CSPARK_LOCAL_PLAN 48' in saved,saved
+            (root/'window-frames.bound').write_text(saved)
+            (root/'window-frames-acceptance.json').write_text(json.dumps({'queries':evidence,'independent_group_formulas':64,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
+            print('PASS GROUPS/EXCLUDE '+str(len(evidence))+' SQL cases, independent peers, parameters, errors, mixed windows',flush=True)
+            return
         if args.case=='quantified-subquery':
             evidence=[]
             for quantifier in ['ANY','ALL']:
@@ -888,13 +943,16 @@ def main():
             for parameters in ['2,1','0,0','-1,1','NULL,NULL']:
                 assert query('EXECUTE rank_frame_parameters('+parameters+')')==[[str(i),str(i+1)] for i in range(23)],parameters
             query('DEALLOCATE rank_frame_parameters')
-            # A frame-independent ranking never opens frame-sensitive aggregates.
-            for frame in [frames[3],frames[4],frames[5]]:
-                failed('SELECT RANK() OVER w,SUM(id) OVER w FROM business.items WINDOW w AS (ORDER BY id '+frame+')','0A000')
+            # RANGE value offsets remain separate; GROUPS/EXCLUDE now preserve aggregates.
+            failed('SELECT RANK() OVER w,SUM(id) OVER w FROM business.items WINDOW w AS (ORDER BY id '+frames[3]+')','0A000')
+            for frame in [frames[4],frames[5]]:
+                sql='SELECT id,RANK() OVER w,SUM(id) OVER w FROM business.items WINDOW w AS (ORDER BY id '+frame+') ORDER BY id'
+                wanted=[[None if v is None else str(v) for v in row] for row in db.execute(sql.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()]
+                assert query(sql)==wanted,sql;evidence.append(sql)
             failed('SELECT NTILE(2) OVER(ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM business.items','0A000')
             rows,errors,_,_=client.query('SELECT RANK() OVER(ORDER BY id ROWS BETWEEN (1/0) PRECEDING AND CURRENT ROW) FROM business.items')
             assert not rows and errors and errors[0]['C']=='22012',(rows,errors)
-            (root/'rank-frames-acceptance.json').write_text(json.dumps({'queries':evidence,'parameter_values':['2,1','0,0','-1,1','NULL,NULL'],'mixed_aggregate_fences':True,'constant_error_preserved':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
+            (root/'rank-frames-acceptance.json').write_text(json.dumps({'queries':evidence,'parameter_values':['2,1','0,0','-1,1','NULL,NULL'],'range_offset_fence':True,'mixed_group_exclusion':True,'constant_error_preserved':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS resident pure ranking frames: '+str(len(evidence))+' SQL comparisons, peers, parameters and mixed-aggregate/error fences',flush=True)
             if args.case=='rank-frames':return
         if args.case in (None,'join-using'):
@@ -2818,6 +2876,10 @@ def main():
                 'SELECT id,sum(price) OVER w AS s,count(price) OVER w AS n FROM business.money WHERE id=3 WINDOW w AS (ORDER BY id ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING) ORDER BY id',
                 'SELECT id,lo,hi FROM (SELECT id,sum(id) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS lo,sum(id) OVER (ORDER BY id ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING) AS hi FROM business.items) s WHERE lo>10 ORDER BY id LIMIT 5',
             ])
+            row_queries.extend([
+                'SELECT id,sum(id) OVER (ORDER BY id GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM business.items ORDER BY id',
+                'SELECT id,sum(id) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE CURRENT ROW) FROM business.items ORDER BY id',
+            ])
             for sql in row_queries:
                 expected=db.execute(sql.replace('business.money','money').replace('business.items',"read_parquet("+literal(typed)+")")).fetchall();actual=query(sql)
                 assert len(actual)==len(expected),(sql,actual,expected)
@@ -2831,7 +2893,7 @@ def main():
             assert query(huge)==[[str(i),'0',None] for i in range(23)]
             for offset,state in [('(-1)','22013'),('NULL','22004')]:
                 failed('SELECT sum(id) OVER (ORDER BY id ROWS BETWEEN '+offset+' PRECEDING AND CURRENT ROW) FROM business.items',state)
-            for sql in ['SELECT sum(id) OVER (ORDER BY id RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) FROM business.items','SELECT sum(id) OVER (ORDER BY id GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM business.items','SELECT sum(id) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE CURRENT ROW) FROM business.items']:failed(sql,'0A000')
+            failed('SELECT sum(id) OVER (ORDER BY id RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) FROM business.items','0A000')
             parameter_sql='SELECT id,sum(id) OVER (ORDER BY id ROWS BETWEEN $1 PRECEDING AND $2 FOLLOWING) AS s FROM business.items ORDER BY id'
             parse=b'rows_parameters\0'+parameter_sql.encode()+b'\0'+struct.pack('!HII',2,20,20)
             client.socket.sendall(packet(b'P',parse)+packet(b'S'));_,errors,_,_=client.read_until(b'Z');assert not errors,errors
@@ -2927,9 +2989,8 @@ def main():
                 for got,value in zip(observed,wanted):
                     assert (got is None if value is None else float(got)==value if isinstance(value,float) else got==(format(value,'f') if isinstance(value,Decimal) else str(value))),(sql,actual,expected)
         assert len(actual)==9 and {int(row[3]) for row in actual}=={1,3} and {int(row[4]) for row in actual}=={1,3},actual
-        for sql in ['SELECT ntile(2) OVER (ORDER BY id) FROM business.money',
-                    'SELECT percent_rank() OVER (ORDER BY id) FROM business.money']:
-            failed(sql,'0A000')
+        assert [float(r[0]) for r in query('SELECT percent_rank() OVER (ORDER BY id) FROM business.money ORDER BY id')]==[0.0,0.5,1.0]
+        failed('SELECT ntile(2) OVER (ORDER BY id) FROM business.money','0A000')
         if args.case in ('rank-window','mixed-window'):
             print('PASS focused resident rank: peer gaps, NULL/directions, multiple windows, pushed filters/OR/AND, nesting/LIMIT, original nonempty Q49',root);return
 
@@ -2984,6 +3045,12 @@ def main():
         window_queries.extend(cumulative_queries)
         q63_path=ROOT/'scripts/tpcds/queries/q63.sql';assert hashlib.sha256(q63_path.read_bytes()).hexdigest()==pin['query_sha256']['q63.sql']
         window_queries.append(q63_path.read_text())
+        window_queries.extend([
+            'SELECT id,sum(price) OVER (ORDER BY id GROUPS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM business.money ORDER BY id',
+            'SELECT id,sum(price) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW) FROM business.money ORDER BY id',
+            'SELECT id,sum(price) OVER (ORDER BY 1 GROUPS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE TIES) FROM business.money ORDER BY id',
+            'SELECT id,sum(price) OVER (ORDER BY 1 GROUPS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE GROUP),count(*) OVER (ORDER BY 1 GROUPS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE GROUP) FROM business.money ORDER BY id',
+        ])
         q12_path=ROOT/'scripts/tpcds/queries/q12.sql';assert hashlib.sha256(q12_path.read_bytes()).hexdigest()==pin['query_sha256']['q12.sql']
         window_queries.append(q12_path.read_text())
         for sql in window_queries:
@@ -2996,11 +3063,10 @@ def main():
                     assert (got is None if value is None else float(got)==value if isinstance(value,float) else got==(format(value,'f') if isinstance(value,Decimal) else str(value))),(sql,actual,expected)
         assert len(actual)==2 and [float(row[-1]) for row in actual]==[80.0,20.0]
         for sql in [
-            'SELECT sum(price) OVER (ORDER BY id GROUPS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM business.money',
-            'SELECT sum(price) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW) FROM business.money',
             'SELECT ntile(2) OVER (ORDER BY id) FROM business.money',
             'SELECT sum(price) FILTER (WHERE id=1) OVER () FROM business.money',
         ]:failed(sql,'0A000')
+        failed('SELECT sum(price) OVER (GROUPS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM business.money','42P20')
         q63_rows=query(q63_path.read_text());assert len(q63_rows)==3 and [float(row[-1]) for row in q63_rows]==[40.0,40.0,40.0],q63_rows
         for sql in ['SELECT abs(CAST(-2147483647-id AS INTEGER)) FROM business.items WHERE id=1',
                     "SELECT abs(CAST('-9223372036854775808' AS BIGINT)+id-1) FROM business.money WHERE id=1"]:

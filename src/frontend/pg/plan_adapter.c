@@ -1055,7 +1055,7 @@ static bool rank_window(List *targets,Index ref) {
     return shape.rank && !shape.other;
 }
 static uint32 aggregate_window_frame(int options,bool ordered,Node *start,Node *end) {
-    if(options&FRAMEOPTION_EXCLUSION || options&FRAMEOPTION_GROUPS)cspark_pg_unsupported("unsupported aggregate window frame");
+    if(options&FRAMEOPTION_GROUPS)return CSPARK_PG_OP_WINDOW_ROWS;
     if(options&FRAMEOPTION_ROWS){
         if((options&FRAMEOPTION_START_UNBOUNDED_PRECEDING) && (options&FRAMEOPTION_END_UNBOUNDED_FOLLOWING))return CSPARK_PG_OP_WINDOW_AGGREGATE;
         return CSPARK_PG_OP_WINDOW_ROWS;
@@ -1249,7 +1249,9 @@ static uint32 rows_boundary(int options,bool start) {
 }
 static uint64 rows_offset(Node *node,PlanContext *context) {
     CsparkPgExpr *value=owned_expr(node,NULL,context,0);int64 offset;
-    while(value->kind==CSPARK_PG_CAST && value->children==1 && (value->type==0 || value->type==5))value=(CsparkPgExpr *)value->args[0];
+    while(value->kind==CSPARK_PG_CAST && value->children==1 &&
+          ((value->type==0 && (value->args[0]->type==0 || value->args[0]->type==5 || value->args[0]->type==7)) ||
+           (value->type==5 && (value->args[0]->type==5 || value->args[0]->type==7))))value=(CsparkPgExpr *)value->args[0];
     if(value->kind==CSPARK_PG_NULL)ereport(ERROR,(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),errmsg("window ROWS offset must not be null")));
     if(value->kind!=CSPARK_PG_INTEGER)cspark_pg_unsupported("ROWS offset requires fixed integer or external parameter");
     offset=pg_strtoint64(value->value);
@@ -1491,10 +1493,14 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
         }
         if(op.children!=1 || (!shape.rank && (plan->qual || window->runCondition)) || window->partNumCols>10000 || window->ordNumCols>10000)cspark_pg_unsupported("unsupported window operator conditions");
         op.kind=rank?CSPARK_PG_OP_WINDOW_RANK:shape.sensitive?aggregate_window_frame(window->frameOptions,window->ordNumCols!=0,window->startOffset,window->endOffset):CSPARK_PG_OP_WINDOW_AGGREGATE;op.window_ref=window->winref;op.groups=window->partNumCols;
-        if(op.kind==CSPARK_PG_OP_WINDOW_ROWS && (!(window->frameOptions&FRAMEOPTION_START_UNBOUNDED_PRECEDING) || !(window->frameOptions&FRAMEOPTION_END_CURRENT_ROW))){
-            op.has_rows_frame=1;op.frame_start=rows_boundary(window->frameOptions,true);op.frame_end=rows_boundary(window->frameOptions,false);
+        if(op.kind==CSPARK_PG_OP_WINDOW_ROWS && ((window->frameOptions&FRAMEOPTION_GROUPS) || !(window->frameOptions&FRAMEOPTION_START_UNBOUNDED_PRECEDING) || !(window->frameOptions&FRAMEOPTION_END_CURRENT_ROW))){
+            op.has_rows_frame=1;op.frame_groups=(window->frameOptions&FRAMEOPTION_GROUPS)!=0;op.frame_start=rows_boundary(window->frameOptions,true);op.frame_end=rows_boundary(window->frameOptions,false);
             if(window->startOffset)op.frame_start_offset=rows_offset(window->startOffset,context);
             if(window->endOffset)op.frame_end_offset=rows_offset(window->endOffset,context);
+        }
+        if(!rank && shape.sensitive){
+            op.frame_exclusion=(window->frameOptions&FRAMEOPTION_EXCLUDE_CURRENT_ROW)?1:
+                (window->frameOptions&FRAMEOPTION_EXCLUDE_GROUP)?2:(window->frameOptions&FRAMEOPTION_EXCLUDE_TIES)?3:0;
         }
         {
             CsparkPgOrder *keys=palloc0(sizeof(*keys)*window->ordNumCols);op.orders=window->ordNumCols;op.order=keys;

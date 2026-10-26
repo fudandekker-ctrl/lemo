@@ -422,6 +422,28 @@ int main() {
             require(executor.query("("+actual+" EXCEPT ALL ("+wanted+")) UNION ALL (("+wanted+") EXCEPT ALL "+actual+")").rows==0,"fractional peer rankings/chunk mismatch");
         }
         {
+            const Schema schema{{1,"id",{},false},{2,"peer",{TypeKind::Integer},true}};
+            const auto source=directory/"groups-input.parquet";
+            executor.query("COPY (SELECT i::BIGINT id,CASE WHEN i%17=0 THEN NULL ELSE (i%31)::INTEGER END peer FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+            const std::vector<std::string> exclusions{"NO OTHERS","CURRENT ROW","GROUP","TIES"};
+            for(bool groups:{false,true})for(unsigned exclude=0;exclude<4;++exclude){
+                LocalPlan plan;plan.version=48;plan.inputs={{0,schema}};LocalPlanNode input;input.id=1;input.schema=schema;
+                LocalPlanNode window;window.id=2;window.kind=LocalNodeKind::WindowRows;window.children={1};window.schema=schema;
+                window.aggregates={{LocalAggregateKind::Sum,column(0,schema[0])},{LocalAggregateKind::CountStar,{}}};
+                window.schema.push_back({3,"total",{TypeKind::Decimal,38,0},true});window.schema.push_back({4,"n",{},false});
+                window.rows_frame=LocalRowsFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Following,1,1,groups};
+                window.window_exclusion=static_cast<LocalWindowExclusion>(exclude);
+                window.sort_keys={{column(0,schema[groups?1:0]),false,true}};
+                plan.nodes={input,window};plan.outputs={{0,2,true}};plan=decode_local_plan(encode_local_plan(plan));
+                const auto output=directory/"groups-output.parquet";
+                {ParquetOutputWriter writer(executor,window.schema,{output});executor.query(bind_local_output(plan,{{0,{source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+                const auto spec=std::string("ORDER BY ")+(groups?"peer":"id")+" NULLS FIRST "+(groups?"GROUPS":"ROWS")+" BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE "+exclusions[exclude];
+                const auto expected="SELECT *,SUM(id) OVER w AS total,COUNT(*) OVER w AS n FROM read_parquet("+sql_string(source.string())+") WINDOW w AS ("+spec+")";
+                const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+                require(executor.query("WITH expected AS MATERIALIZED ("+expected+"),actual AS MATERIALIZED ("+actual+") (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"GROUPS/exclusion/chunk mismatch");
+            }
+        }
+        {
             const Schema schema{{1,"id",{},false},{2,"v",{TypeKind::Varchar},true},{3,"step",{TypeKind::Integer},true}};
             const auto source=directory/"lag-input.parquet";
             executor.query("COPY (SELECT i::BIGINT id,CASE WHEN i%7=0 THEN NULL ELSE 'text-'||i END v,CASE WHEN i=1 THEN 2 WHEN i%5=0 THEN NULL ELSE (i%5-2)::INTEGER END step FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");

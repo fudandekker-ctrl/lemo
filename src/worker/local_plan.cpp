@@ -600,17 +600,18 @@ private:
                 value->children=std::move(bound->children);value->start=d::WindowBoundary::UNBOUNDED_PRECEDING;value->end=node.kind==LocalNodeKind::WindowRows?d::WindowBoundary::CURRENT_ROW_ROWS:
                     node.kind==LocalNodeKind::WindowRange?d::WindowBoundary::CURRENT_ROW_RANGE:d::WindowBoundary::UNBOUNDED_FOLLOWING;
                 if(node.rows_frame){
-                    auto boundary=[](LocalWindowBoundary b){switch(b){
+                    auto boundary=[&](LocalWindowBoundary b){switch(b){
                     case LocalWindowBoundary::UnboundedPreceding:return d::WindowBoundary::UNBOUNDED_PRECEDING;
-                    case LocalWindowBoundary::Preceding:return d::WindowBoundary::EXPR_PRECEDING_ROWS;
-                    case LocalWindowBoundary::CurrentRow:return d::WindowBoundary::CURRENT_ROW_ROWS;
-                    case LocalWindowBoundary::Following:return d::WindowBoundary::EXPR_FOLLOWING_ROWS;
+                    case LocalWindowBoundary::Preceding:return node.rows_frame->groups?d::WindowBoundary::EXPR_PRECEDING_GROUPS:d::WindowBoundary::EXPR_PRECEDING_ROWS;
+                    case LocalWindowBoundary::CurrentRow:return node.rows_frame->groups?d::WindowBoundary::CURRENT_ROW_GROUPS:d::WindowBoundary::CURRENT_ROW_ROWS;
+                    case LocalWindowBoundary::Following:return node.rows_frame->groups?d::WindowBoundary::EXPR_FOLLOWING_GROUPS:d::WindowBoundary::EXPR_FOLLOWING_ROWS;
                     case LocalWindowBoundary::UnboundedFollowing:return d::WindowBoundary::UNBOUNDED_FOLLOWING;
                     }throw std::invalid_argument("unknown ROWS boundary");};
                     const auto &frame=*node.rows_frame;value->start=boundary(frame.start);value->end=boundary(frame.end);
                     if(frame.start==LocalWindowBoundary::Preceding || frame.start==LocalWindowBoundary::Following)value->start_expr=frame_offset(frame.start_offset);
                     if(frame.end==LocalWindowBoundary::Preceding || frame.end==LocalWindowBoundary::Following)value->end_expr=frame_offset(frame.end_offset);
                 }
+                value->exclude_clause=static_cast<d::WindowExcludeMode>(node.window_exclusion);
                 for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
                 for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
                     key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
