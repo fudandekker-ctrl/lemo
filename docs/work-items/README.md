@@ -146,3 +146,5 @@ M02 已完成并纳入上表；[原始任务卡](M02-master-worker-compute.md)�
 - [框架开销与AQE观测main集成](framework-overhead-integration.md)：来源bf46c49、main并行改动保留、默认开启/关闭恢复及集成验证。
 
 - [Hash/Range分布补齐main集成](shuffle-main-integration.md)：来源3642a57与main AQE优化/策略的组合验证及分支清理。
+
+- [19种公共类型main集成](type-main-integration.md)：ec95865快进、分支验收复用及类型设计收口，不新增类型。

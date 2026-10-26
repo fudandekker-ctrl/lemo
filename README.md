@@ -100,7 +100,7 @@ PG 使用原生密码文件/认证与表权限，默认 SCRAM；不在每次查�
 
 ## 当前 SQL 能力与验收
 
-当前公共计划为 BoundPlan v4/v5，LocalPlan最高v39。已有多来源Join、集合运算、分组集、有界标量/关联子查询、白名单文本/数值/日期函数与统计聚合。窗口支持RANK/DENSE_RANK/ROW_NUMBER、同spec排名与聚合、完整分区/无偏移累计ROWS/RANGE及显式移动ROWS；有PARTITION BY时按完整键Hash，无分区键时Gather后原生执行。等值外连接/Semi/Anti、集合与分组集支持按键分布，末端Sort支持有界Range分发，具体范围见[分布契约](docs/work-items/shuffle-distribution.md)。具体类型、参数与版本门禁见[能力矩阵](docs/development/sql-capabilities.md)。
+当前公共计划为 BoundPlan v4/v5，LocalPlan最高v44。公共类型19种，含UUID、BLOB、微秒时间及窄/无符号整数的明确PG映射，见[类型设计](docs/design/types.md)。已有多来源Join、集合运算、分组集、有界标量/关联子查询、白名单文本/数值/日期函数与统计聚合。窗口支持RANK/DENSE_RANK/ROW_NUMBER、同spec排名与聚合、完整分区/无偏移累计ROWS/RANGE及显式移动ROWS；有PARTITION BY时按完整键Hash，无分区键时Gather后原生执行。等值外连接/Semi/Anti、集合与分组集支持按键分布，末端Sort支持有界Range分发，具体范围见[分布契约](docs/work-items/shuffle-distribution.md)。具体类型、参数与版本门禁见[能力矩阵](docs/development/sql-capabilities.md)。
 
 确定性多引用非递归CTE默认安全内联；显式MATERIALIZED不可变SELECT通过BoundPlan v5共享根贯通Dataset/RDD/Stage及保存DAG恢复。LocalPlan v35支持有Schema的零行Empty及合法零来源图。一般自动公共子计划复用、非空literal/VALUES、一般关联Apply、RANGE值偏移/GROUPS/EXCLUDE、窗口DISTINCT/FILTER和通用UDF仍未开放。
 
