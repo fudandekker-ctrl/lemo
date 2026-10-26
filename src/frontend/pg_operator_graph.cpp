@@ -63,6 +63,15 @@ class GraphAdapter {
         graph().version=std::max<uint32_t>(graph().version,45);
         return {text(e->value)=="lead",value,offset,fallback};
     }
+    LocalValueWindow value_window(const CsparkPgExpr *e,const std::vector<View> &children,unsigned depth=0) {
+        const auto name=text(e->value);const bool nth=name=="nth_value";
+        require(e->children==(nth?2u:1u),"frame value window arity");
+        LocalValueWindow w;w.kind=nth?LocalValueWindowKind::Nth:name=="first_value"?LocalValueWindowKind::First:LocalValueWindowKind::Last;
+        w.value=expression(e->args[0],children,depth+1);
+        if(nth){w.index=expression(e->args[1],children,depth+1);require((*w.index)->type==DataType{TypeKind::Integer},"NTH_VALUE index requires INTEGER");}
+        if(!inferring_){require(!expression_requires_acceptance(w.value),"frame value argument needs lazy evaluation");if(w.index)require(!expression_requires_acceptance(*w.index),"frame value index needs lazy evaluation");}
+        graph().version=std::max<uint32_t>(graph().version,49);return w;
+    }
     std::string signature(const CsparkPgExpr *e,unsigned depth=0) {
         require(e && depth<64 && ++entries_<=1000000 && e->children<=10000 && (!e->children || e->args),"operator expression limits");
         std::string s=std::to_string(e->kind)+":"+std::to_string(e->type)+":"+std::to_string(e->relation)+":"+std::to_string(e->slot);
@@ -105,6 +114,9 @@ class GraphAdapter {
             if(e->kind==CSPARK_PG_WINDOW && (text(e->value)=="lag" || text(e->value)=="lead")){
                 const auto w=offset_window(e,children,depth);
                 return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,w.value->type,true,0,1,{},"__type_only",0,{}});
+            }
+            if(e->kind==CSPARK_PG_WINDOW && (text(e->value)=="first_value" || text(e->value)=="last_value" || text(e->value)=="nth_value")){
+                const auto w=value_window(e,children,depth);return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,w.value->type,true,0,1,{},"__type_only",0,{}});
             }
             if(e->kind==CSPARK_PG_WINDOW && (text(e->value)=="percent_rank" || text(e->value)=="cume_dist"))return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{TypeKind::Double},false,0,1,{},"__type_only",0,{}});
             auto name=text(e->value);const bool filtered=name.size()>9 && name.substr(name.size()-9)=="_filtered";if(filtered)name.resize(name.size()-9);if(name.size()>9 && name.substr(name.size()-9)=="_distinct")name.resize(name.size()-9);if(name=="count" || name=="count_star" || name=="count_distinct" || name=="rank" || name=="dense_rank" || name=="row_number")return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{},false,0,1,{},"__type_only",0,{}});
@@ -301,21 +313,26 @@ class GraphAdapter {
         for(uint32_t i=0;i<op.orders;++i)n.sort_keys.push_back({expression(op.order[i].expression,{child}),bool(op.order[i].descending),bool(op.order[i].nulls_first)});
         struct Ranking {std::string key;LocalNodeKind kind;ColumnField field;};
         auto fields=child.fields;std::vector<Ranking> rankings;
-        std::vector<ColumnField> offset_fields;
-        std::set<std::string> offset_keys;
+        std::vector<ColumnField> offset_fields,value_fields;
+        std::set<std::string> window_keys;
         uint32_t next_field=0;for(const auto &f:n.schema)next_field=std::max(next_field,f.id);
         std::function<void(const CsparkPgExpr *)> collect=[&](const CsparkPgExpr *e){
             const auto key=signature(e);if(e->kind==CSPARK_PG_WINDOW){
                 const auto name=text(e->value);
-                const bool offset=name=="lag" || name=="lead";
+                const bool own_value=name=="lag" || name=="lead" || name=="first_value" || name=="last_value" || name=="nth_value";
                 // PG winrefs are query-local. A nested query may reuse both
                 // the ref and the child ordinal: deduplicate only this node.
-                if(offset?!offset_keys.insert(key).second:fields.count(key))return;
+                if(own_value?!window_keys.insert(key).second:fields.count(key))return;
                 require(e->relation==op.window_ref,"window scope mismatch");
                 if(name=="lag" || name=="lead"){
                     auto w=offset_window(e,{child});const auto id=++next_field;
                     offset_fields.push_back({id,"__offset"+std::to_string(id),w.value->type,true});
                     n.window_offsets.push_back(std::move(w));fields[key]=id;return;
+                }
+                if(name=="first_value" || name=="last_value" || name=="nth_value"){
+                    auto w=value_window(e,{child});const auto id=++next_field;
+                    value_fields.push_back({id,"__value"+std::to_string(id),w.value->type,true});
+                    n.window_values.push_back(std::move(w));fields[key]=id;return;
                 }
                 if(name=="rank" || name=="dense_rank" || name=="row_number" || name=="percent_rank" || name=="cume_dist"){
                     require(!e->children,"unsupported ranking function");
@@ -344,7 +361,7 @@ class GraphAdapter {
         };
         for(uint32_t i=0;i<op.outputs;++i)collect(op.target[i].expression);
         if(op.post_predicate)collect(op.post_predicate);
-        require(rank?!rankings.empty():(!n.aggregates.empty() || !n.window_offsets.empty()),"window has no owned expressions");
+        require(rank?!rankings.empty():(!n.aggregates.empty() || !n.window_offsets.empty() || !n.window_values.empty()),"window has no owned expressions");
         View result;
         if(rank){
             result=child;auto mapped=child.fields;
@@ -357,6 +374,7 @@ class GraphAdapter {
             if(!rankings.empty())graph().version=std::max<uint32_t>(graph().version,18);
             for(const auto &ranking:rankings){n.window_rankings.push_back(ranking.kind);n.schema.push_back(ranking.field);}
             n.schema.insert(n.schema.end(),offset_fields.begin(),offset_fields.end());
+            n.schema.insert(n.schema.end(),value_fields.begin(),value_fields.end());
             result=append(std::move(n),std::move(fields));
         }
         if(op.post_predicate)result=filter(result,op.post_predicate);

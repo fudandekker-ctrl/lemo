@@ -1276,12 +1276,21 @@ v18 转换补充：PG 可因等值过滤省略物理 Sort，而 WindowAgg 仍保
 
 无偏移旧窗口保持原编码；v19 新边界仅准入 WindowRows。GROUPS/EXCLUDE由v48沿此契约补齐；聚合RANGE值偏移、窗口FILTER/DISTINCT和动态逐行帧边界仍未开放；纯排名与 LAG/LEAD 按各自帧无关契约转换。固定表达式只有经 PG 规划折叠为整数才进入本契约，不执行未知 UDF 或在 Worker 重发 SQL。
 
+<a id="frame-values-v49"></a>
+### FIRST_VALUE / LAST_VALUE / NTH_VALUE（LocalPlan v49）
+
+三个函数保留输入公共类型并返回nullable结果，RESPECT NULLS；在当前帧完成EXCLUDE后分别选择首、尾和从1计数的第N行，空帧/越界为typed NULL。NTH索引为当前行INTEGER表达式：NULL返回NULL，非正数显式报错，即使该行帧为空也不得改成NULL；零行输入不触发索引错误。与固定DuckDB对非正索引返回NULL的行为有差异，Worker注入有检查的索引表达式；错误目前仍经既有远端执行错误通道返回，不宣称已映射PG的22016 SQLSTATE。
+
+v49追加window_values向量（kind、value、可选index），输出位于聚合、排名、LAG/LEAD之后；类型推导、字段身份、计划校验、AQE精确比较、master新造片段版本及恢复同步。PG只导出受控内置函数描述，派生参数改型后更新多态结果；Worker复用聚合的同一帧配置并直接绑定原生FIRST/LAST/NTH，非SQL回退。当前整分区、移动ROWS、无偏移RANGE、GROUPS与EXCLUDE沿v19/v48，其他同spec函数保持自身帧语义。
+
+可失败value/index仍使用与LAG/LEAD一致的求值门禁；不得提前计算SQL未访问的错误值，完整按需求值在后续批次继续补齐。现有安全列/常量/参数/表达式及已物化派生输入可用，19种公共类型在Worker贯通；不据此宣称一般可失败表达式、RANGE值偏移、NTILE或IGNORE NULLS完成。SQL与恢复证据见[持续交付](../work-items/sql-foundations.md)。
+
 <a id="groups-exclusion-v48"></a>
 ### GROUPS 与 EXCLUDE（LocalPlan v48）
 
 GROUPS沿已有WindowRows的显式边界增加peer-group单位标记：偏移按完整排序元组等价类计数，CURRENT ROW包含当前peer组，端点裁到完整分区，允许合法空帧。固定非负BIGINT常量/外部参数沿ROWS准入，NULL/负数在派发前报错；不能剥去未经证明的窄转换。EXCLUDE显式区分NO OTHERS、CURRENT ROW、GROUP和TIES，分别保持原帧、去当前行、去当前peer组、去当前peer但保留当前行（仅当它原在帧内）；适用于现有整分区、ROWS、无偏移RANGE及GROUPS聚合。
 
-Worker绑定DuckDB1.4.3的GROUPS边界及exclude_clause，同spec排名/LAG仍忽略帧并保留自身完整分区语义。master沿窗口Hash/Gather保证完整peer域，不新增调度权威。正FOLLOWING起点继续沿既有私有COUNT作有界归一；该计数不受EXCLUDE影响。v48在rows_frame后携带单位并增加window_exclusion段，v1–47布局保持；校验、master新造片段版本、AQE严格比较和持久恢复均覆盖单位与排除模式。RANGE值偏移及帧敏感FIRST/LAST/NTH另行补齐，窗口DISTINCT/FILTER仍拒绝。实际证据见[持续交付](../work-items/sql-foundations.md)。
+Worker绑定DuckDB1.4.3的GROUPS边界及exclude_clause，同spec排名/LAG仍忽略帧并保留自身完整分区语义。master沿窗口Hash/Gather保证完整peer域，不新增调度权威。正FOLLOWING起点继续沿既有私有COUNT作有界归一；该计数不受EXCLUDE影响。v48在rows_frame后携带单位并增加window_exclusion段，v1–47布局保持；校验、master新造片段版本、AQE严格比较和持久恢复均覆盖单位与排除模式。FIRST/LAST/NTH沿v49复用此帧契约；RANGE值偏移另行补齐，窗口DISTINCT/FILTER仍拒绝。实际证据见[持续交付](../work-items/sql-foundations.md)。
 
 ### 数值标量 v20
 
@@ -1536,7 +1545,7 @@ v34复用v31 arguments段，无新字段，Correlation=12；必须恰好两个DO
 <a id="sql-capabilities-current-validation"></a>
 ### SQL能力当前实现与最终验证边界
 
-当前公共计划支持BoundPlan v4/v5、LocalPlan最高v48及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
+当前公共计划支持BoundPlan v4/v5、LocalPlan最高v49及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
 
 <a id="quantified-comparisons-v47"></a>
 ### 单列比较 ANY / ALL（LocalPlan v47）

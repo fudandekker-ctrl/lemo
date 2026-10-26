@@ -14,7 +14,7 @@ void require(bool ok, const char *message) {
 bool numeric(DataType type) {
     return type.kind == TypeKind::Float || type.kind == TypeKind::SmallInt || type.kind == TypeKind::Double || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
 }
-void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=48) {
+void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=49) {
     require(e && depth < 64, "missing/deep expression");
     require(e->type.kind!=TypeKind::SmallInt || version>=21,"SMALLINT expression requires v21");
     require(e->type.kind!=TypeKind::Float || version>=22,"FLOAT expression requires v22");
@@ -244,7 +244,7 @@ std::vector<Expression> matching_partition_keys(const LocalPlanNode &node,
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 48, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 49, "unsupported version");
     require((plan.version>=35 || !plan.inputs.empty()) && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -297,6 +297,7 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
         require(node.window_offsets.empty() || (plan.version>=45 && is_window_node(node.kind) && !is_ranking_node(node.kind)),"offset windows require v45 aggregate window");
         require(unsigned(node.window_exclusion)<=unsigned(LocalWindowExclusion::Ties),"invalid window exclusion");
         require(node.window_exclusion==LocalWindowExclusion::NoOthers || (plan.version>=48 && is_window_node(node.kind) && !is_ranking_node(node.kind)),"window exclusion requires v48 aggregate window");
+        require(node.window_values.empty() || (plan.version>=49 && is_window_node(node.kind) && !is_ranking_node(node.kind)),"frame value windows require v49 aggregate window");
         if(node.rows_frame){
             const auto &f=*node.rows_frame;using B=LocalWindowBoundary;
             require(!f.groups || plan.version>=48,"GROUPS requires v48");
@@ -386,8 +387,8 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
                 [[fallthrough]];
             case LocalNodeKind::WindowAggregate:
                 for(const auto &key:node.sort_keys)expression(key.expression,inputs,0,plan.version);
-                require(plan.version>=7 && !node.predicate && (!node.aggregates.empty() || !node.window_offsets.empty()) &&
-                    node.schema.size()==inputs[0]->size()+node.aggregates.size()+node.window_rankings.size()+node.window_offsets.size(),"whole-partition window contract");
+                require(plan.version>=7 && !node.predicate && (!node.aggregates.empty() || !node.window_offsets.empty() || !node.window_values.empty()) &&
+                    node.schema.size()==inputs[0]->size()+node.aggregates.size()+node.window_rankings.size()+node.window_offsets.size()+node.window_values.size(),"whole-partition window contract");
                 require(std::equal(inputs[0]->begin(),inputs[0]->end(),node.schema.begin()),"window must retain child fields");
                 for(size_t i=0;i<node.aggregates.size();++i){
                     const auto &a=node.aggregates[i];
@@ -410,6 +411,14 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
                     require(w.offset->type==DataType{TypeKind::Integer} && w.value->type==w.default_value->type,"offset window argument types");
                     const auto &field=node.schema[inputs[0]->size()+node.aggregates.size()+node.window_rankings.size()+i];
                     require(field.type==w.value->type && field.nullable,"offset window output schema");
+                }
+                for(size_t i=0;i<node.window_values.size();++i){
+                    const auto &w=node.window_values[i];require(unsigned(w.kind)<=unsigned(LocalValueWindowKind::Nth),"invalid frame value function");
+                    expression(w.value,inputs,0,plan.version);require(!expression_requires_acceptance(w.value),"frame value argument needs lazy evaluation");
+                    require(bool(w.index)==(w.kind==LocalValueWindowKind::Nth),"frame value index arity");
+                    if(w.index){expression(*w.index,inputs,0,plan.version);require((*w.index)->type==DataType{TypeKind::Integer} && !expression_requires_acceptance(*w.index),"frame value index type/evaluation");}
+                    const auto &field=node.schema[inputs[0]->size()+node.aggregates.size()+node.window_rankings.size()+node.window_offsets.size()+i];
+                    require(field.type==w.value->type && field.nullable,"frame value output schema");
                 }
                 break;
             case LocalNodeKind::LeftMarkJoin:

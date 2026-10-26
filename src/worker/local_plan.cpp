@@ -593,11 +593,8 @@ private:
                 checked->else_expr=std::move(bounded);return std::move(checked);
             };
             auto window=d::make_uniq<d::LogicalWindow>(binder_->GenerateTableIndex());
-            for(const auto &aggregate:node.aggregates){
-                auto bound=bound_aggregate(aggregate,children);
-                auto value=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_AGGREGATE,bound->return_type,
-                    d::make_uniq<d::AggregateFunction>(bound->function),std::move(bound->bind_info));
-                value->children=std::move(bound->children);value->start=d::WindowBoundary::UNBOUNDED_PRECEDING;value->end=node.kind==LocalNodeKind::WindowRows?d::WindowBoundary::CURRENT_ROW_ROWS:
+            auto configure_frame=[&](d::BoundWindowExpression &value){
+                value.start=d::WindowBoundary::UNBOUNDED_PRECEDING;value.end=node.kind==LocalNodeKind::WindowRows?d::WindowBoundary::CURRENT_ROW_ROWS:
                     node.kind==LocalNodeKind::WindowRange?d::WindowBoundary::CURRENT_ROW_RANGE:d::WindowBoundary::UNBOUNDED_FOLLOWING;
                 if(node.rows_frame){
                     auto boundary=[&](LocalWindowBoundary b){switch(b){
@@ -607,11 +604,17 @@ private:
                     case LocalWindowBoundary::Following:return node.rows_frame->groups?d::WindowBoundary::EXPR_FOLLOWING_GROUPS:d::WindowBoundary::EXPR_FOLLOWING_ROWS;
                     case LocalWindowBoundary::UnboundedFollowing:return d::WindowBoundary::UNBOUNDED_FOLLOWING;
                     }throw std::invalid_argument("unknown ROWS boundary");};
-                    const auto &frame=*node.rows_frame;value->start=boundary(frame.start);value->end=boundary(frame.end);
-                    if(frame.start==LocalWindowBoundary::Preceding || frame.start==LocalWindowBoundary::Following)value->start_expr=frame_offset(frame.start_offset);
-                    if(frame.end==LocalWindowBoundary::Preceding || frame.end==LocalWindowBoundary::Following)value->end_expr=frame_offset(frame.end_offset);
+                    const auto &frame=*node.rows_frame;value.start=boundary(frame.start);value.end=boundary(frame.end);
+                    if(frame.start==LocalWindowBoundary::Preceding || frame.start==LocalWindowBoundary::Following)value.start_expr=frame_offset(frame.start_offset);
+                    if(frame.end==LocalWindowBoundary::Preceding || frame.end==LocalWindowBoundary::Following)value.end_expr=frame_offset(frame.end_offset);
                 }
-                value->exclude_clause=static_cast<d::WindowExcludeMode>(node.window_exclusion);
+                value.exclude_clause=static_cast<d::WindowExcludeMode>(node.window_exclusion);
+            };
+            for(const auto &aggregate:node.aggregates){
+                auto bound=bound_aggregate(aggregate,children);
+                auto value=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_AGGREGATE,bound->return_type,
+                    d::make_uniq<d::AggregateFunction>(bound->function),std::move(bound->bind_info));
+                value->children=std::move(bound->children);configure_frame(*value);
                 for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
                 for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
                     key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
@@ -634,6 +637,24 @@ private:
                 value->offset_expr=d::BoundCastExpression::AddCastToType(*connection_.context,expression(w.offset,children),d::LogicalType::BIGINT);
                 value->default_expr=expression(w.default_value,children);value->ignore_nulls=false;
                 value->start=d::WindowBoundary::UNBOUNDED_PRECEDING;value->end=d::WindowBoundary::UNBOUNDED_FOLLOWING;
+                for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
+                for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
+                    key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
+                window->expressions.push_back(std::move(value));
+            }
+            for(const auto &w:node.window_values){
+                auto value=d::make_uniq<d::BoundWindowExpression>(w.kind==LocalValueWindowKind::First?d::ExpressionType::WINDOW_FIRST_VALUE:
+                    w.kind==LocalValueWindowKind::Last?d::ExpressionType::WINDOW_LAST_VALUE:d::ExpressionType::WINDOW_NTH_VALUE,type(w.value->type),nullptr,nullptr);
+                value->children.push_back(expression(w.value,children));value->ignore_nulls=false;configure_frame(*value);
+                if(w.index){
+                    auto index=[&](){return d::BoundCastExpression::AddCastToType(*connection_.context,expression(*w.index,children),d::LogicalType::BIGINT);};
+                    d::unique_ptr<d::Expression> failure;
+                    connection_.context->RunFunctionInTransaction([&]{d::vector<d::unique_ptr<d::Expression>> args;args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("argument of nth_value must be greater than zero")));d::ErrorData details;
+                        failure=d::FunctionBinder(*connection_.context).BindScalarFunction("main","error",std::move(args),details,true);require(bool(failure),"NTH_VALUE error binding");});
+                    auto checked=d::make_uniq<d::BoundCaseExpression>(d::LogicalType::BIGINT);
+                    checked->case_checks.push_back({d::make_uniq<d::BoundComparisonExpression>(d::ExpressionType::COMPARE_LESSTHANOREQUALTO,index(),d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(0))),d::BoundCastExpression::AddCastToType(*connection_.context,std::move(failure),d::LogicalType::BIGINT)});
+                    checked->else_expr=index();value->children.push_back(std::move(checked));
+                }
                 for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
                 for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
                     key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));

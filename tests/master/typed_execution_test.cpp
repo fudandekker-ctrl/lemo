@@ -133,6 +133,11 @@ int main() {
             copy=node;copy.window_offsets[0].value=integer_expression(2);require(!Comparison::same(node,copy),"adaptive comparison ignores value");
             copy=node;copy.window_exclusion=LocalWindowExclusion::Group;require(!Comparison::same(node,copy),"adaptive comparison ignores exclusion");
             node.rows_frame=LocalRowsFrame{};copy=node;copy.rows_frame->groups=true;require(!Comparison::same(node,copy),"adaptive comparison ignores frame units");
+            node.window_values={{LocalValueWindowKind::Nth,integer_expression(1),cast_expression(integer_expression(2),{TypeKind::Integer})}};
+            copy=node;copy.window_values[0].kind=LocalValueWindowKind::First;require(!Comparison::same(node,copy),"adaptive comparison ignores frame value kind");
+            copy=node;copy.window_values[0].value=integer_expression(2);require(!Comparison::same(node,copy),"adaptive comparison ignores frame value input");
+            copy=node;copy.window_values[0].index.reset();require(!Comparison::same(node,copy),"adaptive comparison ignores frame value index");
+
 
         }
         DuckDBExecutor db((root/"fixture").string());

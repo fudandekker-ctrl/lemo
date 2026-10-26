@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -170,13 +170,14 @@ def main():
             blob_values=[b'',b'\x00',bytes([0,1,92,128,255]),b'\x80',b'\xff',None,b'',b'abc',b'abc\x00',bytes(range(256))]
             db.executemany('INSERT INTO blob_values VALUES (?,?)',list(enumerate(blob_values)))
             db.execute('COPY blob_values TO '+literal(blob_file)+' (FORMAT PARQUET)')
-        if args.case=='lag-lead':
+        if args.case in ('lag-lead','window-values'):
             # Cover the main types added after the original operator branch.
             lag_types={'uuid':"md5(i::VARCHAR)::UUID",'blob':"from_hex(lpad(hex(i),8,'0'))",
                        'timestamp':"make_timestamp(i::BIGINT)",'time':"'12:00:00'::TIME",
                        'timestamptz':"to_timestamp(i/8.0)",
                        'tinyint':"(i-4)::TINYINT",'utinyint':"i::UTINYINT",'usmallint':"(65535-i)::USMALLINT",
                        'uinteger':"(4294967295-i)::UINTEGER",'ubigint':"(18446744073709551615::UBIGINT-i::UBIGINT)"}
+            if args.case=='window-values':lag_types['double']='i/8.0'
             for name,value in lag_types.items():
                 table='lag_'+name
                 db.execute('CREATE TABLE '+table+' AS SELECT i::INTEGER id,CASE WHEN i=3 THEN NULL ELSE '+value+' END AS value FROM range(8) t(i)')
@@ -614,6 +615,65 @@ def main():
             (root/'uuid-acceptance.json').write_text(json.dumps({'queries':evidence,'binary_parameters':values,'oid':2950,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS UUID source/literals/NULL/comparison/group/Join/sort, native binary parameters/results and Describe',flush=True)
             return
+        if args.case=='window-values':
+            evidence=[];descriptions=[]
+            def value_fields(description):
+                offset=2;fields=[]
+                for _ in range(struct.unpack('!H',description[:2])[0]):
+                    end=description.index(b'\0',offset);offset=end+1
+                    _,_,oid,_,typmod,_=struct.unpack('!IhIhiH',description[offset:offset+18]);offset+=18;fields.append((oid,typmod))
+                return fields
+            samples=[('items','id'),('items','amount'),('items','label'),('items','active'),('items','day'),('money','price'),('small_numbers','value'),('real_numbers','value')]+[('lag_'+name,'value') for name in lag_types]
+            for table,value in samples:
+                relation='business.'+table
+                base,errors,desc,_=client.query('SELECT id,'+value+' FROM '+relation+' ORDER BY id');assert not errors,errors
+                source_type=value_fields(desc)[1]
+                spec='ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW'
+                sql='SELECT id,FIRST_VALUE('+value+') OVER w,LAST_VALUE('+value+') OVER w,NTH_VALUE('+value+',2) OVER w FROM '+relation+' WINDOW w AS ('+spec+') ORDER BY id'
+                actual,errors,desc,_=client.query(sql);assert not errors,(sql,errors)
+                expected=[]
+                for i,row in enumerate(base):
+                    chosen=[base[j][1] for j in range(max(0,i-1),min(len(base),i+2)) if j!=i]
+                    expected.append([row[0],chosen[0] if chosen else None,chosen[-1] if chosen else None,chosen[1] if len(chosen)>1 else None])
+                assert actual==expected,(sql,actual,expected)
+                assert value_fields(desc)[1:]==[source_type]*3,(sql,value_fields(desc),source_type)
+                evidence.append(sql);descriptions.append(value_fields(desc))
+            for frame in ['ROWS BETWEEN 2 PRECEDING AND 1 FOLLOWING','ROWS BETWEEN CURRENT ROW AND CURRENT ROW','ROWS BETWEEN 1 PRECEDING AND 2 PRECEDING','RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW','GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING']:
+                for exclusion in ['NO OTHERS','CURRENT ROW','GROUP','TIES']:
+                    sql='SELECT id,FIRST_VALUE(active) OVER w,LAST_VALUE(active) OVER w,NTH_VALUE(active,2) OVER w FROM business.items WINDOW w AS (ORDER BY active NULLS FIRST '+frame+' EXCLUDE '+exclusion+') ORDER BY id'
+                    # ROWS offsets need a total order; GROUPS/RANGE peers retain Boolean identity.
+                    if frame.startswith('ROWS'):sql=sql.replace('ORDER BY active NULLS FIRST','ORDER BY id')
+                    wanted=[[None if v is None else 't' if v is True else 'f' if v is False else str(v) for v in row] for row in db.execute(sql.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()]
+                    assert query(sql)==wanted,(sql,query(sql),wanted);evidence.append(sql)
+            requests=[
+                'SELECT id,previous,LAST_VALUE(previous) OVER(ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS following FROM (SELECT id,LAST_VALUE(amount) OVER(ORDER BY id DESC) AS previous FROM business.items) t ORDER BY id',
+                'SELECT id,previous,RANK() OVER(ORDER BY id DESC) AS following FROM (SELECT id,RANK() OVER(ORDER BY id) AS previous FROM business.items) t ORDER BY id',
+                'SELECT id,FIRST_VALUE(amount) OVER w,LAST_VALUE(amount) OVER w,NTH_VALUE(amount,CASE WHEN id=0 THEN NULL WHEN id=1 THEN 1 ELSE 2 END) OVER w,SUM(amount) OVER w,ROW_NUMBER() OVER w,LAG(amount) OVER w FROM business.items WINDOW w AS (PARTITION BY active ORDER BY id GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE TIES) ORDER BY id',
+                'SELECT id,FIRST_VALUE(amount) OVER(ORDER BY id),LAST_VALUE(amount) OVER(ORDER BY id),NTH_VALUE(amount,0) OVER(ORDER BY id) FROM business.items WHERE false ORDER BY id',
+                'SELECT id,NTH_VALUE(amount,NULL) OVER(ORDER BY id),NTH_VALUE(amount,2147483647) OVER(ORDER BY id) FROM business.items ORDER BY id',
+                'SELECT id,FIRST_VALUE(amount) OVER(ORDER BY id ROWS BETWEEN 9223372036854775807 FOLLOWING AND UNBOUNDED FOLLOWING) FROM business.items ORDER BY id',
+                'WITH x AS MATERIALIZED (SELECT id,LAST_VALUE(price) OVER(ORDER BY id) AS v FROM business.money) SELECT a.id,a.v,b.v FROM x a JOIN x b ON a.id=b.id ORDER BY a.id',
+                'SELECT id,AVG(price),FIRST_VALUE(AVG(price)) OVER(ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING),LAST_VALUE(AVG(price)) OVER(ORDER BY id),NTH_VALUE(AVG(price),1) OVER(ORDER BY id) FROM business.money GROUP BY id ORDER BY id',
+                'SELECT id,FIRST_VALUE(NULL::text) OVER(ORDER BY id),LAST_VALUE(NULL::text) OVER(ORDER BY id),NTH_VALUE(NULL::text,1) OVER(ORDER BY id) FROM business.items ORDER BY id',
+            ]
+            for sql in requests:
+                oracle=sql.replace('business.items','read_parquet('+literal(typed)+')').replace('business.money','read_parquet('+literal(money)+')')
+                if '9223372036854775807 FOLLOWING' in sql:wanted=[[str(i),None] for i in range(23)]
+                else:wanted=[[None if v is None else str(v) for v in row] for row in db.execute(oracle).fetchall()]
+                assert query(sql)==wanted,(sql,query(sql),wanted);evidence.append(sql)
+            query('PREPARE nth_parameters(integer) AS SELECT id,NTH_VALUE(label,$1) OVER(ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM business.items ORDER BY id')
+            for n in ['1','2','NULL']:
+                wanted=[[None if v is None else str(v) for v in row] for row in db.execute('SELECT id,NTH_VALUE(label,'+n+') OVER(ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM read_parquet('+literal(typed)+') ORDER BY id').fetchall()]
+                assert query('EXECUTE nth_parameters('+n+')')==wanted
+            for n in ['0','-1']:
+                rows,errors,_,_=client.query('EXECUTE nth_parameters('+n+')');assert errors and 'nth_value' in errors[0]['M'] and 'greater than zero' in errors[0]['M'],(rows,errors)
+            query('DEALLOCATE nth_parameters')
+            for request in ['SELECT FIRST_VALUE(SUBSTRING(label,1,-id)) OVER(ORDER BY id) FROM business.items','SELECT NTH_VALUE(amount,MOD(id,0)) OVER(ORDER BY id) FROM business.items']:failed(request,'0A000')
+            saved=query('SELECT pg_catalog.cspark_compile('+literal(requests[2])+')')[0][0];assert 'CSPARK_LOCAL_PLAN 49' in saved,saved
+            (root/'window-values.bound').write_text(saved)
+            (root/'window-values-acceptance.json').write_text(json.dumps({'queries':evidence,'types':len(samples),'descriptions':descriptions,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
+            print('PASS FIRST/LAST/NTH '+str(len(evidence))+' queries, 19 type identities, frames, NULLs, parameters, nested scopes and errors',flush=True)
+            return
         if args.case=='window-frames':
             evidence=[]
             base=[(int(r[0]),int(r[1]),r[2]) for r in query('SELECT id,amount,active FROM business.items')]
@@ -825,7 +885,6 @@ def main():
                 'SELECT LEAD(label,1,SUBSTRING(label,1,-id)) OVER(ORDER BY id) FROM business.items',
                 'SELECT LAG(id,MOD(id,0)) OVER(ORDER BY id) FROM business.items',
                 'SELECT LAG(id) OVER w,SUM(id) OVER w FROM business.items WINDOW w AS (ORDER BY id RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)',
-                'SELECT FIRST_VALUE(id) OVER(ORDER BY id) FROM business.items',
             ]:failed(request,'0A000')
             query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader; SET ROLE cspark_reader')
             query('PREPARE lag_acl AS SELECT LAG(id) OVER(ORDER BY id) FROM business.items')

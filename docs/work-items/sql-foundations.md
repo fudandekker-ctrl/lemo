@@ -45,3 +45,13 @@ v48三种保存DAG恢复通过（复用选中输出、Worker重启lineage重算�
 旧rank-frames专项16条通过；移除旧GROUPS/EXCLUDE和v46 PERCENT_RANK拒绝断言，改为结果检查。旧ROWS综合专项同时覆盖DECIMAL和既有原始Q12/Q49/Q51/Q63；其新增“GROUPS无ORDER”oracle先暴露PG语法拒绝42P20，改用常量ORDER BY 1形成全部peer，并保留无ORDER语法错误断言。最终旧ROWS综合专项通过，见`batch-c-rows-frame-complete.log`及`runs/pg-resident-y4n8ao0b/`；原失败日志保留。
 
 证据：`runs/sql-foundations/batch-c-focused.log`、`batch-c-worker.log`与`batch-c-worker-final.log`、`batch-c-recovery.log`、`batch-c-typed.log`与`batch-c-typed-retest.log`、`batch-c-rank-frames.log`、旧ROWS失败及最终日志；SQL明细 `runs/pg-resident-91cznzy1/window-frames-acceptance.json`，恢复 `runs/typed-recovery-eogodd1c/`。源码/模块边界、Python语法、变更本地链接和diff检查通过；尚未执行最终全仓回归。RANGE值偏移与帧敏感取值函数仍继续补齐。
+
+## B2：FIRST_VALUE / LAST_VALUE / NTH_VALUE v49
+
+追加自有window_values(kind/value/index)向量，nullable输出保留输入公共类型；PG多态结果推导、公共版本/元数/类型校验、master片段最低版本、AQE严格比较及原生执行贯通。复用聚合的同一frame配置函数，支持已有ROWS/无偏移RANGE/GROUPS/EXCLUDE；取值函数保持RESPECT NULLS，LAG/排名仍按自己的帧语义。NTH动态INTEGER索引NULL/越界返回NULL，非正索引在有行时明确报错，空输入不报错；固定DuckDB非正数返回NULL，故原生绑定注入有检查索引，未使用其错误结果。当前NTH索引错误沿既有远端XX000类通道，未声称已映射PG22016。
+
+可失败value/index仍受既有求值门禁保护，完整lazy表达式支持留待后续；这不是全部函数参数已兼容。新增函数表达式只在当前窗口节点去重，避免query-local winref重复；先核对的旧嵌套RANK本来已通过，未改其逻辑。固定PG17.4 windowfuncs.c与DuckDB1.4.3 window_value_function.cpp为语义依据，无业务SQL执行回退。
+
+首轮聚焦 `worker_local_plan/pg_window_values/pg_adapter/local_plan` 4/4（53.17秒）；Worker在6000行每种公共类型上同时验证FIRST/LAST/NTH、ROWS排除、NULL和wire roundtrip（整项8.82秒）。resident19种来源位置独立oracle及OID/typmod保持、GROUPS/EXCLUDE与排名/聚合/LAG组合、NULL/空帧/空输入/最大索引、动态/准备参数、错误与嵌套/MATERIALIZED CTE。随后新增AVG派生多态结果与全NULL常量，最终resident 48条/19类型专项1/1（36.48秒）；复用不变Worker等其余三项证据。v49三种保存图恢复通过：选中输出、Worker重启lineage重算、原预算，包含同spec聚合与GROUPS EXCLUDE后的三个取值函数。
+
+证据：`runs/sql-foundations/batch-b2-focused.log`、`batch-b2-resident-final.log`、`batch-b2-recovery.log`，SQL明细 `runs/pg-resident-390ul18h/window-values-acceptance.json`，恢复 `runs/typed-recovery-qn0_zjc9/`。新增比较器kind/value/index差异反例由typed_execution核对，整项1/1（66.75秒），见`runs/sql-foundations/batch-b2-typed.log`。构建、Python语法、模块边界与diff检查通过；不运行全仓/TPC-DS完整回归。剩余lazy参数、NTILE、RANGE值偏移、VALUES与系统子查询组合继续按缺口清单推进。

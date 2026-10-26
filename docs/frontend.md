@@ -40,6 +40,8 @@ LocalPlan v9 已接 RANK 分区/排序/peer 跳号语义，先 Gather 单任务�
 
 排名补齐：LocalPlan v11 追加 DENSE_RANK/ROW_NUMBER 原生节点，独立非空 BIGINT 字段；同一窗口的多个排名结果依次保留字段，完成后过滤。同spec混合排名/聚合已接通，PERCENT_RANK/CUME_DIST见v46；移动ROWS和GROUPS/EXCLUDE见v19/v48，NTILE与RANGE值偏移仍待补；排序 ties 的 ROW_NUMBER 不承诺稳定编号。分组集与子查询的后续 v12—v15 实现见标准设计 remaining-relational-contracts；本段仅记录 v11 历史切片。
 
+FIRST_VALUE/LAST_VALUE/NTH_VALUE已沿LocalPlan v49接入当前整分区、ROWS、无偏移RANGE、GROUPS和EXCLUDE帧，保留输入类型及NULL；NTH使用当前行INTEGER索引，NULL/越界返回NULL，非正数报错。当前只接受可证明不失败的参数，按需求值仍继续补齐；具体范围见[帧取值契约](design/README.md#frame-values-v49)与[能力矩阵](development/sql-capabilities.md)。
+
 ## 本轮分组集与子查询交接
 
 LocalPlan v12 显式分组集与 GROUPING；v13 单列非关联标量基数节点；v14 有界等值关联全局聚合/EXISTS 等价转换与 Semi Join；v15 非关联单列等号 IN/NOT IN Mark Join。converter 在 PG 缓存描述前逐层定型、权限/白名单检查；Query 辅助等价展开保留空聚合默认值与外连接存在标记，不选择 Join 顺序/分布/成本。PG PlannedStmt/Plan 仍是初始规划交接，纯 C 描述/adapter 输出自有关系语义，master 独立规划 Dataset/RDD/Exchange/Stage/Task，Worker 原生执行。InitPlan.setParam 与 SubPlan.paramIds 只在对应作用域转成自有结果/右列，不能当作任意 PARAM_EXEC 准入。共享/物化 CTE、多层/一般相关 Apply、跨两个消费子节点的 IN 操作数仍未支持；完整契约与验收见标准设计和当前开发状态。

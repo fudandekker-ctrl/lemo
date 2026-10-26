@@ -70,7 +70,7 @@ int main(int argc, char **argv) {
             cspark::TableCatalog sources{{"source",cspark::TableDefinition({argv[2]},cspark::raw_schema())}};
             plan=cspark::compile_bound_graph(bound,sources,3,cspark::JoinStrategy::Auto).plan;
         }
-        if(argc==6 && (std::string(argv[5])=="range" || std::string(argv[5])=="window" || std::string(argv[5])=="offset" || std::string(argv[5])=="fractional" || std::string(argv[5])=="frames")){
+        if(argc==6 && (std::string(argv[5])=="range" || std::string(argv[5])=="window" || std::string(argv[5])=="offset" || std::string(argv[5])=="fractional" || std::string(argv[5])=="frames" || std::string(argv[5])=="values")){
             using namespace cspark;
             BoundPlan bound;bound.format_version=4;bound.graph=BoundOperatorGraph{};auto &graph=*bound.graph;
             const auto schema=raw_schema();graph.sources={{1,"source","s",TableDefinition({},schema)}};graph.operators.inputs={{1,schema}};
@@ -82,6 +82,13 @@ int main(int argc, char **argv) {
             }else{
                 graph.operators.version=7;root.kind=LocalNodeKind::WindowAggregate;root.expressions={col(schema[0])};
                 root.aggregates={{LocalAggregateKind::Sum,col(schema[1])}};root.schema.push_back({3,"total",{TypeKind::Decimal,38,0},true});
+                if(std::string(argv[5])=="values"){
+                    graph.operators.version=49;root.kind=LocalNodeKind::WindowRows;root.sort_keys={{col(schema[1]),false,true}};
+                    root.rows_frame=LocalRowsFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Following,1,1,true};root.window_exclusion=LocalWindowExclusion::Ties;
+                    auto nth=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Integer,{TypeKind::Integer},false,0,0,{},{},2,{}});
+                    root.window_values={{LocalValueWindowKind::First,col(schema[1]),{}},{LocalValueWindowKind::Last,col(schema[1]),{}},{LocalValueWindowKind::Nth,col(schema[1]),nth}};
+                    root.schema.push_back({4,"first_value",{},true});root.schema.push_back({5,"last_value",{},true});root.schema.push_back({6,"nth_value",{},true});
+                }
                 if(std::string(argv[5])=="frames"){
                     graph.operators.version=48;root.kind=LocalNodeKind::WindowRows;root.sort_keys={{col(schema[1]),false,true}};
                     root.rows_frame=LocalRowsFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Following,1,1,true};

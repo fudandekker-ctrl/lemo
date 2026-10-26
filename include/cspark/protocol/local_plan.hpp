@@ -54,6 +54,12 @@ struct LocalOffsetWindow {
     bool lead = false;
     Expression value, offset, default_value; // canonical value, INTEGER offset, same-type default
 };
+enum class LocalValueWindowKind { First, Last, Nth };
+struct LocalValueWindow {
+    LocalValueWindowKind kind=LocalValueWindowKind::First;
+    Expression value;
+    std::optional<Expression> index; // Nth only, current-row INTEGER.
+};
 struct LocalPlanNode {
     uint32_t id = 0;
     LocalNodeKind kind = LocalNodeKind::Input;
@@ -81,6 +87,7 @@ struct LocalPlanNode {
     LocalWindowExclusion window_exclusion=LocalWindowExclusion::NoOthers; // v48
     // v45: outputs follow aggregate and ranking outputs in the same native window.
     std::vector<LocalOffsetWindow> window_offsets;
+    std::vector<LocalValueWindow> window_values; // v49, outputs follow offset windows.
 };
 // An existing key whose equality is necessary for matching rows to meet.
 // Empty means complete-input semantics (including null-aware Mark joins).
@@ -92,6 +99,7 @@ struct LocalOutputPort {
     bool required = true;
 };
 struct LocalPlan {
+    // v49 adds FIRST_VALUE/LAST_VALUE/NTH_VALUE descriptors.
     // v48 adds GROUPS frame units and EXCLUDE, preserving v1-v47 layouts.
     // v47 admits ordered/unequal single-comparison Mark joins.
     // v46 adds PERCENT_RANK/CUME_DIST ranking kinds; byte layout remains v45.

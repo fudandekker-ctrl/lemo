@@ -443,6 +443,9 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         if(!w->winagg && name && (!strcmp(name,"rank") || !strcmp(name,"dense_rank") || !strcmp(name,"row_number") || !strcmp(name,"percent_rank") || !strcmp(name,"cume_dist")) && get_func_namespace(w->winfnoid)==PG_CATALOG_NAMESPACE && !w->args && !w->aggfilter){
             out->kind=CSPARK_PG_WINDOW;out->relation=w->winref;out->value=name;return out;
         }
+        if(!w->winagg && name && (!strcmp(name,"first_value") || !strcmp(name,"last_value") || !strcmp(name,"nth_value")) && get_func_namespace(w->winfnoid)==PG_CATALOG_NAMESPACE && !w->aggfilter && !w->runCondition && list_length(w->args)==(!strcmp(name,"nth_value")?2:1)){
+            out->kind=CSPARK_PG_WINDOW;out->relation=w->winref;out->value=name;children(out,w->args,owner,context,depth);return out;
+        }
         if(!w->winagg && name && (!strcmp(name,"lag") || !strcmp(name,"lead")) && get_func_namespace(w->winfnoid)==PG_CATALOG_NAMESPACE && !w->aggfilter && !w->runCondition && list_length(w->args)>=1 && list_length(w->args)<=3){
             out->kind=CSPARK_PG_WINDOW;out->relation=w->winref;out->value=name;children(out,w->args,owner,context,depth);return out;
         }
@@ -772,6 +775,8 @@ static Node *normalize_numeric(Node *node,void *opaque) {
             if(list_length(w->args)==3)lthird(w->args)=coerce_to_common_type(pstate,lthird(w->args),common,"LAG/LEAD");
             w->wintype=common;
         }
+        if(changed && !w->winagg && get_func_namespace(w->winfnoid)==PG_CATALOG_NAMESPACE &&
+           (!strcmp(get_func_name(w->winfnoid),"first_value") || !strcmp(get_func_name(w->winfnoid),"last_value") || !strcmp(get_func_name(w->winfnoid),"nth_value")))w->wintype=exprType(linitial(w->args));
         if(changed && list_length(w->args)==1 && w->winagg && !w->aggfilter){
             types[0]=exprType(linitial(w->args));w->winfnoid=LookupFuncName(list_make2(makeString("pg_catalog"),makeString(get_func_name(old->winfnoid))),1,types,false);
             w->wintype=get_func_rettype(w->winfnoid);

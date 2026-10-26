@@ -86,6 +86,16 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         const auto expected="SELECT *,LAG("+sql_identifier(field.name)+") OVER(ORDER BY i) previous,LEAD("+sql_identifier(field.name)+",2) OVER(ORDER BY i) AS next_value FROM "+scan;
         const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
         require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"v45 typed offset window roundtrip mismatch");
+        plan.version=49;auto &framed=plan.nodes.back();framed.window_offsets.clear();framed.schema=schema;framed.kind=LocalNodeKind::WindowRows;
+        framed.rows_frame=LocalRowsFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Following,1,1};framed.window_exclusion=LocalWindowExclusion::CurrentRow;
+        framed.window_values={{LocalValueWindowKind::First,column(0,field),{}},{LocalValueWindowKind::Last,column(0,field),{}},{LocalValueWindowKind::Nth,column(0,field),step(2)}};
+        framed.schema.push_back({100,"first_value",field.type,true});framed.schema.push_back({101,"last_value",field.type,true});framed.schema.push_back({102,"nth_value",field.type,true});
+        const auto value_output=directory/("typed-value-window-"+field.name+".parquet");
+        {ParquetOutputWriter writer(executor,framed.schema,{value_output});executor.query(bind_local_output(decode_local_plan(encode_local_plan(plan)),{{0,{window_source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+        const auto value_expected="SELECT *,FIRST_VALUE("+sql_identifier(field.name)+") OVER w AS first_value,LAST_VALUE("+sql_identifier(field.name)+") OVER w AS last_value,NTH_VALUE("+sql_identifier(field.name)+",2) OVER w AS nth_value FROM "+scan+" WINDOW w AS (ORDER BY i ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW)";
+        const auto value_actual="SELECT * FROM read_parquet("+sql_string(value_output.string())+")";
+        require(executor.query("WITH expected AS MATERIALIZED ("+value_expected+"),actual AS MATERIALIZED ("+value_actual+") (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"typed frame values/chunk mismatch");
+
     }
     // A file-open failure after another bucket was written must remain an error.
     bool rejected=false;

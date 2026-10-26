@@ -12,6 +12,22 @@ cspark::Expression column(uint32_t input, const cspark::ColumnField &field) {
 int main() {
     using namespace cspark;
     try {
+        for(auto kind:{LocalValueWindowKind::First,LocalValueWindowKind::Last,LocalValueWindowKind::Nth}){
+            LocalPlan plan;plan.version=49;Schema schema{{1,"v",{},true},{2,"n",{TypeKind::Integer},true}};plan.inputs={{0,schema}};
+            LocalPlanNode input;input.id=1;input.schema=schema;
+            LocalPlanNode window;window.id=2;window.kind=LocalNodeKind::WindowAggregate;window.children={1};window.schema=schema;
+            window.window_values={{kind,column(0,schema[0]),kind==LocalValueWindowKind::Nth?std::optional<Expression>(column(0,schema[1])):std::nullopt}};
+            window.schema.push_back({3,"value",{},true});plan.nodes={input,window};plan.outputs={{0,2,true}};
+            const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"frame value roundtrip");
+            for(unsigned fault=0;fault<6;++fault){auto bad=plan;auto &w=bad.nodes[1];
+                if(fault==0)bad.version=48;else if(fault==1)w.schema.back().nullable=false;
+                else if(fault==2)w.window_values[0].kind=static_cast<LocalValueWindowKind>(3);
+                else if(fault==3){if(kind==LocalValueWindowKind::Nth)w.window_values[0].index.reset();else w.window_values[0].index=column(0,schema[1]);}
+                else if(fault==4)w.window_values[0].value=arithmetic_expression(ExpressionKind::Add,column(0,schema[0]),integer_expression(1));
+                else w.window_values[0].value.reset();
+                bool rejected=false;try{validate_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"invalid frame value admitted");
+            }
+        }
         for(bool groups:{false,true})for(auto exclusion:{LocalWindowExclusion::NoOthers,LocalWindowExclusion::CurrentRow,LocalWindowExclusion::Group,LocalWindowExclusion::Ties}){
             LocalPlan plan;plan.version=48;Schema schema{{1,"v",{},true}};plan.inputs={{0,schema}};
             LocalPlanNode input;input.id=1;input.schema=schema;
