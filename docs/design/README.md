@@ -1504,3 +1504,6 @@ LocalPlan v35在枚举末尾追加Empty（29）：无子节点、输入端口、
 PG的WHERE false/NULL等可能成为无来源Result，且全空UNION的targetlist可保留指向已裁剪RTE_SUBQUERY的Var。只有可证明resconstantqual含布尔false/NULL的无来源Result接Empty：这些Var只保留原OID/typmod类型签名，不求不存在的值；非空无来源Result继续拒绝。常量NULL比较的ANY若RHS是可证明空Result（可穿过不增加行或求值的Material包装），结果false、NOT IN结果true；不是一般非等号/关联SubPlan准入。其他输出仍走现有表达式白名单、类型/字段与转换规则。
 
 Worker直接构造固定DuckDB1.4.3的LogicalEmptyResult(return_types,column_bindings)，不生成SQL、不扫描借来的表或制造一行NULL。完整聚合在空关系上保留COUNT=0/SUM=NULL的一行，普通分组无组，ROLLUP的空分组仍沿GroupingSets契约产生总计。保存的零输入执行DAG、选中Attempt、输出摘要和原重试预算沿现有恢复链路；无外部来源的检查点无需PG重编译。原始Q4/Q11/Q74的门禁与超时变化、NULL/重复/连接/集合/精度及恢复证据以[实际验收](../work-items/architecture-evolution.md#empty-relation-v35)为准。
+
+
+2026-10-26范围补充：共享计算/物化CTE暂缓已由用户解除，上述两步实现及v35空关系为当前能力；此前暂缓表述仅保留历史语境。用户另明确将超时/性能优化留给独立任务，当前继续SQL语义与算子能力。空分支传播实验尚未纳入本实现，不改变上文v35第一版边界；不因原始case超时修改SQL、来源类型、比较标准、调度预算或既定角色职责。当前范围和证据索引见[开发状态](../development/README.md)。

@@ -183,3 +183,6 @@ LocalPlan v34已接CORR双参数相关系数，沿完整组及既有窗口执行
 
 
 LocalPlan v35空关系已接PG恒假Result→公共零来源图→单分区Dataset/RDD→零输入Task→DuckDB原生LogicalEmptyResult；没有伪造来源表/文件，也不开放一般literal/VALUES。开发专项空聚合/分组/ROLLUP、UNION/集合/外连接/标量/CTE、NULL、DECIMAL及权限和PG停止后三种零输入恢复已推进；原始Q74默认20秒正确，Q4/Q11已接受但首次默认20秒超时，延长上限后均严格正确。默认统计与延长验证分开，最终制品相关3条和受影响范围验收见[记录](../work-items/architecture-evolution.md#empty-relation-v35)；完整99仍待整批最终制品，仅阶段记录不宣称全部完成。
+
+
+2026-10-26用户进一步收窄本任务：继续算子、类型、内置函数及SQL语义能力，超时和性能优化另开任务；不以降低耗时扩大优化器或调度变更。已写出的空分支传播实验及保存计划剖析未合入运行时，保存在Git stash `deferred performance work: empty propagation and saved-plan profiling`，补丁副本 `runs/q04-profile-baseline-8670cdc/deferred-empty-propagation.patch`。实验bound_plan/typed_execution 2/2通过（54.17秒）；实验原始Q4仍默认20秒超时、Q11/Q74严格一致，报告 `runs/empty-propagation-original3/report.json`，这不是恢复后运行时的新验收。恢复运行时源码至8670cdc并重新构建；保留既有共享/物化CTE与有类型空关系功能。后续功能正确性、未验证语义与默认时限分列，完整99仍未复跑。
