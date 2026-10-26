@@ -482,6 +482,18 @@ validation was skipped. The first writer construction is unchanged.
 
 ### AQE enable/disable comparison
 
+`scripts/tpcds_baseline.py --aqe on|off --telemetry` can run the original
+99-query suite with request-only latency and retained AQE diagnostics. Use the
+same dataset, binary, module and timeout for both runs, with output directories
+named `aqe-on` and `aqe-off` under a new diagnostic root. Then run
+`python3 scripts/summarize_tpcds_aqe.py ROOT` to generate `comparison.json` and
+`comparison.csv`. The original `seconds` field still includes oracle/precheck/
+comparison work; compare `request_seconds` for SQL latency. Coordinator timings
+are copied by a best-effort 2ms observer before result release; inspect capture
+coverage and trace drops/checks. Both policies retain telemetry overhead. One
+on-then-off pair is a diagnostic, not a stable performance benchmark.
+See the [99-query observation](work-items/tpcds99-aqe-timing.md) for one recorded run.
+
 `coordinator-serve ... --aqe on|off` selects the policy for new queries on that
 service; omitted means on. This is a service-start option, not a SQL GUC or hot
 reload. C++ callers can set `NetworkOptions::aqe_enabled` per query. Off skips new
