@@ -100,4 +100,4 @@ network_cluster 经 `scripts/test_network_planner.py` 在一次测试内拥有�
 只运行修改入口与现有 fixture 隔离检查；不能将这组测试通过视作同时进行的元信息合并验收。实际结果见[其他私有 PG 测试优化](work-items/private-pg-expansion.md)。
 
 
-SQL单元格标量需求域：`pg_deferred_scalar`覆盖VALUES中的空/单/多行、NULL、CASE/COALESCE、纯JOIN/分组/HAVING/DISTINCT/集合RHS、准备参数、简单OFFSET/LIMIT及MATERIALIZED完整域，并在停PG后验证v58保存图三种恢复。修改受控标量表示或callback时同时选择`local_plan`、`worker_local_plan`；修改参数连接/类型时选择`pg_adapter`、`pg_values_subqueries`。这是受影响聚焦集合，不是全仓或完整SQL兼容验收。
+SQL单元格标量需求域：`pg_deferred_scalar`覆盖VALUES中的空/单/多行、NULL、CASE/COALESCE、纯JOIN/分组/HAVING/DISTINCT/集合RHS、准备参数、前缀/零行/排序完整域OFFSET/LIMIT及MATERIALIZED完整域，并在停PG后对排序结果和零行输入各验证v58保存图三种恢复。修改受控标量表示或callback时同时选择`local_plan`、`worker_local_plan`；修改参数连接/类型时选择`pg_adapter`、`pg_values_subqueries`。这是受影响聚焦集合，不是全仓或完整SQL兼容验收。

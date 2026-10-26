@@ -634,12 +634,19 @@ def main():
             check('VALUES ((SELECT a.id FROM business.items a JOIN business.items b ON a.id=b.id WHERE a.id=2)),(NULL) ORDER BY 1 NULLS LAST')
             check('VALUES (CASE WHEN (SELECT COUNT(*) FROM business.items)>0 THEN 7 ELSE (SELECT a.id FROM business.items a JOIN business.items b ON a.id=b.id) END),(NULL) ORDER BY 1 NULLS LAST',[(7,),(None,)])
             check('VALUES ((SELECT id FROM business.items WHERE id=2 UNION SELECT id FROM business.items WHERE id<0)),(NULL) ORDER BY 1 NULLS LAST')
+            check('VALUES (7),((SELECT id FROM business.items)) LIMIT 0',[])
+            check('VALUES ((SELECT id FROM business.items)),(7) LIMIT 0 OFFSET 1',[])
+            check('VALUES ((SELECT id FROM business.items)),(7) ORDER BY 1 LIMIT 0',[])
+            check('VALUES ((SELECT id FROM business.items WHERE id=2)),(1),(NULL) ORDER BY 1 NULLS LAST LIMIT 2')
+            check('VALUES ((SELECT id FROM business.items WHERE id=2)),(1),(NULL) ORDER BY 1 DESC NULLS FIRST LIMIT 1 OFFSET 1')
+            check('SELECT v FROM (VALUES ((SELECT id FROM business.items WHERE id=2)),(1),(NULL)) x(v) ORDER BY v LIMIT 2')
             query('PREPARE deferred_values_parameter(integer) AS VALUES ($1),((SELECT id FROM business.items)) LIMIT 1')
             for value in [3,9]:check('EXECUTE deferred_values_parameter('+str(value)+')',[(value,)])
             query('DEALLOCATE deferred_values_parameter')
             failures=[]
             for sql in [
                 'VALUES ((SELECT id FROM business.items)),(NULL)',
+                'VALUES (7),((SELECT id FROM business.items)) ORDER BY 1 LIMIT 1',
                 'VALUES ((SELECT label FROM business.items WHERE id=0 OR id=5)),(NULL::TEXT)',
                 'VALUES (COALESCE((SELECT id FROM business.items WHERE id<0),(SELECT id FROM business.items))),(NULL)',
                 'VALUES ((SELECT id FROM business.items)),(7) LIMIT 1 OFFSET 1',
@@ -649,8 +656,6 @@ def main():
                 failures.append({'sql':sql,'sqlstate':errors[0]['C'],'reason':errors[0]['M']})
             pending=[]
             for sql in [
-                'VALUES (7),((SELECT id FROM business.items)) ORDER BY 1 LIMIT 1',
-                'VALUES (7),((SELECT id FROM business.items)) LIMIT 0',
                 'SELECT v FROM (VALUES (7),((SELECT id FROM business.items))) x(v) WHERE v=7 LIMIT 1',
                 'VALUES ((SELECT MOD(id,0) FROM business.items)),(NULL)',
             ]:
@@ -658,15 +663,21 @@ def main():
                 pending.append({'sql':sql,'reason':errors[0]['M']})
             saved=query('SELECT pg_catalog.cspark_compile('+literal('VALUES (7),((SELECT id FROM business.items)) LIMIT 1')+')')[0][0]
             assert 'CSPARK_LOCAL_PLAN 58' in saved,saved;(root/'deferred-scalar.bound').write_text(saved)
-            shared_sql='WITH x(v) AS MATERIALIZED (VALUES ((SELECT id FROM business.items WHERE id=2)),(2),(NULL)) SELECT a.v,b.v FROM x a JOIN x b ON a.v=b.v ORDER BY 1,2'
+            shared_sql='WITH x(v) AS MATERIALIZED (VALUES ((SELECT id FROM business.items WHERE id=2)),(1),(NULL) ORDER BY 1 LIMIT 2) SELECT a.v,b.v FROM x a JOIN x b ON a.v=b.v ORDER BY 1,2'
             check(shared_sql)
             shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
             assert 'CSPARK_BOUND_PLAN 5' in shared and 'CSPARK_LOCAL_PLAN 58' in shared,shared
             shared_bound=root/'shared-deferred-scalar.bound';shared_bound.write_text(shared)
+            empty_sql='WITH x(v) AS MATERIALIZED (VALUES ((SELECT id FROM business.items)),(7) LIMIT 0) SELECT a.v,b.v FROM x a JOIN x b ON a.v=b.v'
+            check(empty_sql,[])
+            empty=query('SELECT pg_catalog.cspark_compile('+literal(empty_sql)+')')[0][0]
+            assert 'CSPARK_LOCAL_PLAN 58' in empty,empty
+            empty_bound=root/'empty-deferred-scalar.bound';empty_bound.write_text(empty)
             run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
             from test_bound_recovery import check_bound_recovery
-            recovery=check_bound_recovery(binary,root,shared_bound,typed,db,[(2,2)]*4,prefix='deferred-scalar-pg-recovery',kind='bound')
-            (root/'deferred-scalar-acceptance.json').write_text(json.dumps({'queries':evidence,'failures':failures,'pending':pending,'recovery':recovery,'workers':[worker_endpoint,peer_endpoint],'semantics':'bounded pure RHS collector; cardinality checked only at demanded VALUES cell'},indent=2)+'\n')
+            recovery=check_bound_recovery(binary,root,shared_bound,typed,db,[(1,1),(2,2)],prefix='deferred-scalar-pg-recovery',kind='bound')
+            empty_recovery=check_bound_recovery(binary,root,empty_bound,typed,db,[],prefix='empty-deferred-scalar-pg-recovery',kind='bound')
+            (root/'deferred-scalar-acceptance.json').write_text(json.dumps({'queries':evidence,'failures':failures,'pending':pending,'recovery':recovery,'empty_recovery':empty_recovery,'workers':[worker_endpoint,peer_endpoint],'semantics':'bounded pure RHS collector; cell cardinality follows prefix, empty or complete sort demand'},indent=2)+'\n')
             print('PASS deferred scalar cardinality at VALUES demand',flush=True)
             return
         if args.case=='values-subqueries':

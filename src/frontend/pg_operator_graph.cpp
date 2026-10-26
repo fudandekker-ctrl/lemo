@@ -422,7 +422,12 @@ class GraphAdapter {
         for(const auto &child:e->children)if(has_cardinality_check(child))return true;return false;
     }
     void limit_deferred_values() {
+        // At most one empty-input filter per existing LIMIT. Keep node references
+        // stable while appending those ordinary relational nodes.
+        graph().nodes.reserve(graph().nodes.size()*2);
+        std::vector<uint32_t> limits;
         std::map<uint32_t,LocalPlanNode *> nodes;std::map<uint32_t,unsigned> consumers;
+        for(const auto &node:graph().nodes)if(node.kind==LocalNodeKind::Limit && node.limit)limits.push_back(node.id);
         for(auto &node:graph().nodes){nodes.emplace(node.id,&node);for(auto child:node.children)++consumers[child];}
         const std::set<uint32_t> shared(plan_.graph->shared_roots.begin(),plan_.graph->shared_roots.end());
         for(const auto &output:graph().outputs)++consumers[output.node];for(auto id:shared)++consumers[id];
@@ -430,19 +435,29 @@ class GraphAdapter {
             if(shared.count(id) || !seen.insert(id).second)return false;
             if(deferred_values_.count(id))return true;for(auto child:nodes.at(id)->children)if(contains(child,seen))return true;return false;
         };
-        for(const auto &limit:graph().nodes)if(limit.kind==LocalNodeKind::Limit && limit.limit){
-            auto id=limit.children[0];bool found=false;
+        for(auto limit_id:limits){
+            const auto &limit=*nodes.at(limit_id);
+            auto id=limit.children[0];bool found=false,complete=false;
             while(!shared.count(id) && consumers[id]==1){auto &node=*nodes.at(id);
                 if(deferred_values_.count(id)){
-                    require(*limit.limit>0,"zero-limit deferred scalar VALUES requires empty propagation");
+                    if(*limit.limit==0){
+                        require(node.children.size()==1,"deferred scalar VALUES input");
+                        LocalPlanNode empty;empty.kind=LocalNodeKind::Filter;empty.children=node.children;
+                        empty.schema=nodes.at(node.children[0])->schema;empty.predicate=comparison_expression("=",integer_expression(0),integer_expression(1));
+                        auto filtered=append(std::move(empty),{});node.children={filtered.node};
+                        nodes.emplace(filtered.node,&graph().nodes.back());deferred_values_.erase(id);found=true;break;
+                    }
                     const auto count=*limit.limit>UINT64_MAX-limit.offset?UINT64_MAX:*limit.limit+limit.offset;const auto rows=node.expressions.size()/node.schema.size();
-                    if(count<rows)node.expressions.resize(size_t(count)*node.schema.size());
+                    if(!complete && count<rows)node.expressions.resize(size_t(count)*node.schema.size());
                     bool remaining=false;for(const auto &e:node.expressions)remaining|=has_cardinality_check(e);
                     if(!remaining)deferred_values_.erase(id);found=true;break;
                 }
-                if(node.kind!=LocalNodeKind::Project || node.children.size()!=1)break;id=node.children[0];
+                if(node.children.size()!=1)break;
+                if(node.kind==LocalNodeKind::Sort)complete=true;
+                else if(node.kind!=LocalNodeKind::Project)break;
+                id=node.children[0];
             }
-            if(!found){std::set<uint32_t> seen;require(!contains(limit.children[0],seen),"deferred scalar VALUES requires a complete or simple prefix consumer");}
+            if(!found){std::set<uint32_t> seen;require(!contains(limit.children[0],seen),"deferred scalar VALUES requires a complete, sorted or simple prefix consumer");}
         }
     }
     Expression without_cardinality_check(const Expression &e) {

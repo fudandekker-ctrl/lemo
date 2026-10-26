@@ -195,3 +195,12 @@ Worker既有可失败节点检查物化继续生效；未取消任何检查。�
 新增resident专项覆盖空/单/多行及多行全NULL、CASE/COALESCE未访问错误、纯JOIN/分组/HAVING/DISTINCT/集合RHS、准备参数、前缀LIMIT/OFFSET与MATERIALIZED完整域；保存v58共享图后停PG，验证结果复用、Worker重启lineage重算及原预算三种恢复。Worker对19种公共类型各6000行检查单行值复制和零行有类型NULL，另验负行数、多行错误和未选CASE分支；协议检查v58 roundtrip、v57拒绝及非NULL BIGINT计数契约。测试不把DuckDB的预计算标量行为当作PG按需求值oracle。
 
 最终聚焦`worker_local_plan/pg_deferred_scalar/pg_values_subqueries/pg_adapter/local_plan`5/5（78.25秒），见`runs/sql-foundations/batch-f3-final-focused.log`；新增专项15个成功查询、5个真实基数错误、4个明确待办形状及三种停PG恢复，制品`runs/pg-resident-sy03rmo5/deferred-scalar-acceptance.json`。早期用MOD谓词验证多NULL错误触发现有可失败RHS门禁，改用等价纯OR谓词；排序有限消费者仍门禁，测试不将其误报为已支持。构建、Python语法、218文件模块边界、变更链接及diff检查通过。仅macOS单机多进程；未运行全仓回归，持续目标与其余缺口保持开放。
+
+
+## F4：VALUES的零LIMIT与排序完整域消费者
+
+沿v58现有表示补消费者语义，没有新协议或另设执行系统。正数LIMIT经过独占Project/Sort链时，Sort要求消费所有VALUES模板，保持完整检查后排序；不会裁剪原始模板冒充排序后的前缀。零LIMIT沿同一独占链给VALUES参数输入添加普通恒假Filter，保留原模板、收集关系及可达性校验，运行时零输入不访问单元格；不是将多行错误替换成NULL。固定PG17.4 `nodeLimit.c::ExecLimit`在LIMIT_RESCAN确认零count后直接返回、尚未获取OFFSET前缀，因而零LIMIT加正OFFSET也不求值。共享根边界保持：生产者内部零LIMIT输出零行，消费者外部LIMIT仍不能隐藏完整共享生产者的错误。
+
+新增正常形状包含零LIMIT、零LIMIT加OFFSET、排序零LIMIT、升降序/NULL/偏移及派生列；多行标量位于排序尾部仍必须XX000，不被LIMIT 1掩盖。保存排序正数LIMIT共享图与含真实多行标量的零LIMIT共享图，分别停PG跑结果复用、Worker重启lineage重算及原预算恢复；后者预期空袋。Filter后有限LIMIT与可失败RHS继续显式门禁，不将这两个消费者修正扩张为一般需求域完成。
+
+最终聚焦`pg_deferred_scalar/pg_values_subqueries/pg_adapter/bound_plan`4/4（76.33秒），日志`runs/sql-foundations/batch-f4-final-focused.log`；实际新专项22个正常查询、6个多行基数错误、2个明确待办形状与两套各三种停PG恢复，制品`runs/pg-resident-_6uauwv4/deferred-scalar-acceptance.json`。首轮消费者专项1/1（33.97秒）通过后补保存恢复再运行最终集合；首次构建误用不存在的boolean literal helper，已改为公共恒假比较表达式。构建、Python语法、218文件模块边界、变更文档链接及diff检查通过。Worker/protocol表达式契约未变，复用F3 core证据，未重复引擎或全仓回归；仍仅macOS单机多进程。
