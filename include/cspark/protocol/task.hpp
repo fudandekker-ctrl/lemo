@@ -43,7 +43,8 @@ struct TaskInputPort {
     uint32_t port = 0;
     std::vector<uint32_t> inputs;
 };
-enum class OutputLayout { Single, Hash };
+enum class OutputLayout { Single, Hash, Range };
+inline bool partitioned_output(OutputLayout layout) { return layout==OutputLayout::Hash || layout==OutputLayout::Range; }
 struct TaskOutputPort {
     uint32_t port = 0;
     OutputLayout layout = OutputLayout::Single;

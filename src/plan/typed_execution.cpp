@@ -18,7 +18,7 @@ std::set<Block> blocks(const PlanStage &stage, uint32_t port) {
     for (const auto &task : stage.tasks) {
         auto output = std::find_if(task.output_ports.begin(), task.output_ports.end(), [&](const auto &o) { return o.port == port; });
         require(output != task.output_ports.end(), "missing producer port layout");
-        if (output->layout == OutputLayout::Hash)
+        if (partitioned_output(output->layout))
             for (uint32_t i = 0; i < output->buckets; ++i) result.emplace(task.id, port, i);
         else result.emplace(task.id, port, output->partition);
     }
@@ -187,28 +187,15 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
         for (const auto &exchange : stage.exchanges) {
             require(exchanges.emplace(exchange.id, std::make_pair(stage.id, &exchange)).second, "duplicate exchange ID");
             stage_output_schema(stage, exchange.port);
-            require(exchange.kind == ExchangeKind::Hash || exchange.kind == ExchangeKind::Broadcast || exchange.kind == ExchangeKind::Gather, "unknown exchange kind");
+            require(partitioned_exchange(exchange.kind) || exchange.kind == ExchangeKind::Broadcast || exchange.kind == ExchangeKind::Gather, "unknown exchange kind");
             require(exchange.buckets > 0 && exchange.buckets <= 10000, "invalid exchange layout");
-            require(exchange.kind == ExchangeKind::Hash || (!exchange.key_field && exchange.buckets == 1), "non-hash exchange layout");
+            require(partitioned_exchange(exchange.kind) || (!exchange.key_field && exchange.buckets == 1), "non-hash exchange layout");
         }
         for (const auto &task : stage.tasks) {
             require(task.legacy.empty() && tasks.emplace(std::make_pair(stage.id,task.id), &task).second, "legacy task fields/duplicate task");
             validate_task_spec(plan_task_spec(plan,stage,task,{"validate",stage.id,task.id,0},"/validate"));
-            const auto &computation=task.local_plan?*task.local_plan:*stage.local_plan;
-            for(const auto &node:computation.nodes)if(node.kind==LocalNodeKind::NestedLoopJoin || node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::LeftMarkJoin || node.kind==LocalNodeKind::LeftSemiJoin || node.kind==LocalNodeKind::LeftAntiJoin){
-                auto kind=[&](uint32_t port){
-                    auto input=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==port;});
-                    require(input!=task.input_ports.end(),"nested loop task input");return input->kind;
-                };
-                const auto left=local_input_ports(computation,node.children[0]),right=local_input_ports(computation,node.children[1]);
-                require(std::all_of(right.begin(),right.end(),[&](auto port){return kind(port)==PartitionReadKind::Broadcast;}),"nested loop task requires right Broadcast");
-                require(std::any_of(left.begin(),left.end(),[&](auto port){return kind(port)!=PartitionReadKind::Broadcast;}),"nested loop task requires streamed coverage");
-            }
-            for(const auto &node:computation.nodes)if(node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::RightAntiJoin || node.kind==LocalNodeKind::Intersect || node.kind==LocalNodeKind::IntersectAll || node.kind==LocalNodeKind::Except || node.kind==LocalNodeKind::ExceptAll || is_window_node(node.kind) || node.kind==LocalNodeKind::GroupingSets || node.kind==LocalNodeKind::ScalarSubquery)
-                for(auto port:local_input_ports(computation,node.id)){
-                    auto input=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==port;});
-                    require(input!=task.input_ports.end() && input->kind==PartitionReadKind::Gather,"global matching task requires Gather inputs");
-                }
+            if(std::any_of(stage.local_plan->nodes.begin(),stage.local_plan->nodes.end(),[](const auto &n){return n.kind==LocalNodeKind::PartitionSort;}) && task.local_plan)
+                require(encode_local_plan(*task.local_plan)==encode_local_plan(*stage.local_plan),"Range Tasks cannot change their canonical sort fragment");
             if(task.local_plan) {
                 const auto &fragment=*task.local_plan;
                 for(const auto &node:fragment.nodes)if(operator_contract(node.kind).scope==OperatorScope::Global)
@@ -222,19 +209,19 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 }
             }
             total_inputs += task.inputs.size();
-            for (const auto &output : task.output_ports) total_blocks += output.layout == OutputLayout::Hash ? output.buckets : 1;
+            for (const auto &output : task.output_ports) total_blocks += partitioned_output(output.layout) ? output.buckets : 1;
             require(total_blocks <= 100000 && total_inputs <= 100000, "physical graph metadata limit");
             std::set<uint32_t> output_exchanges;
             for (const auto &exchange : stage.exchanges) {
                 require(output_exchanges.insert(exchange.port).second, "multiple exchanges on one output port");
                 auto output = std::find_if(task.output_ports.begin(),task.output_ports.end(),[&](const auto &o) { return o.port == exchange.port; });
                 require(output != task.output_ports.end(), "exchange has no output contract");
-                if (exchange.kind == ExchangeKind::Hash)
-                    require(output->layout == OutputLayout::Hash && output->buckets == exchange.buckets && output->key_field == exchange.key_field, "exchange/task layout mismatch");
+                if (partitioned_exchange(exchange.kind))
+                    require(partitioned_output(output->layout) && output->layout==(exchange.kind==ExchangeKind::Range?OutputLayout::Range:OutputLayout::Hash) && output->buckets == exchange.buckets && output->key_field == exchange.key_field, "exchange/task layout mismatch");
                 else require(output->layout == OutputLayout::Single && !output->partition, "broadcast/gather block layout mismatch");
             }
             for (const auto &output : task.output_ports)
-                require(output.layout != OutputLayout::Hash || output_exchanges.count(output.port), "hash layout lacks exchange identity");
+                require(!partitioned_output(output.layout) || output_exchanges.count(output.port), "hash layout lacks exchange identity");
         }
     }
     require(stages.count(plan.result_stage), "missing result stage");
@@ -248,6 +235,134 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
         if (found == emitted_blocks.end()) found = emitted_blocks.emplace(key,blocks(*stages.at(stage),port)).first;
         return found->second;
     };
+    for(const auto &stage:plan.stages)for(const auto &task:stage.tasks){
+        const auto &fragment=task.local_plan?*task.local_plan:*stage.local_plan;
+        for(const auto &sort:fragment.nodes)if(sort.kind==LocalNodeKind::PartitionSort){
+            require(stage.id==plan.result_stage && stage.exchanges.empty(),"range order currently requires a terminal Stage");
+            require(std::any_of(stage.local_plan->nodes.begin(),stage.local_plan->nodes.end(),[](const auto &n){return n.kind==LocalNodeKind::PartitionSort;}),"Range sort must be declared in the Stage template");
+            const auto leaf=std::find_if(fragment.nodes.begin(),fragment.nodes.end(),[&](const auto &n){return n.id==sort.children[0];});
+            require(leaf!=fragment.nodes.end() && leaf->kind==LocalNodeKind::Input,"range sort must read its complete range directly");
+            const auto read=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==leaf->input_port;});
+            require(read!=task.input_ports.end() && read->kind==PartitionReadKind::Shuffle,"range sort lacks Shuffle");
+            const auto exchange=exchanges.find(read->exchange);
+            require(exchange!=exchanges.end() && exchange->second.second->kind==ExchangeKind::Range,"range sort lacks Range Exchange");
+            const auto &layout=*exchange->second.second;
+            require(stage.tasks.size()==layout.buckets && !read->inputs.empty(),"range sort task count differs from ranges");
+            for(size_t i=0;i<stage.tasks.size();++i)require(stage.tasks[i].id==i,"range result Tasks must be in range order");
+            const auto &order=sort.sort_keys.front();
+            require(order.expression->kind==ExpressionKind::Column && order.expression->relation_id==0,"range first sort key must be materialized");
+            for(auto index:read->inputs){
+                const auto &ref=task.inputs.at(index).producer;
+                require(ref && ref->partition==task.id,"range sort read belongs to another range");
+                const auto producer=tasks.find({ref->stage_id,ref->task_id});
+                require(producer!=tasks.end(),"range sort producer missing");
+                const auto &parent=*stages.at(ref->stage_id);
+                const auto &computation=producer->second->local_plan?*producer->second->local_plan:*parent.local_plan;
+                const auto port=std::find_if(computation.outputs.begin(),computation.outputs.end(),[&](const auto &o){return o.id==ref->port;});
+                require(port!=computation.outputs.end(),"range route output missing");
+                const auto route=std::find_if(computation.nodes.begin(),computation.nodes.end(),[&](const auto &n){return n.id==port->node;});
+                require(route!=computation.nodes.end() && route->kind==LocalNodeKind::NestedLoopJoin,"range route must use fixed broadcast bounds");
+                const auto field=std::find_if(route->schema.begin(),route->schema.end(),[&](const auto &f){return f.id==layout.key_field;});
+                require(field!=route->schema.end(),"range bucket field missing");
+                const auto &bucket=route->expressions.at(field-route->schema.begin());
+                require(bucket->kind==ExpressionKind::Scalar && bucket->name=="__cspark_range_bucket" &&
+                    bucket->children[0]->kind==ExpressionKind::Column && bucket->children[0]->relation_id==0 && bucket->children[0]->column_id==order.expression->column_id &&
+                    bucket->children[0]->type==order.expression->type && bucket->children[3]->integer==layout.buckets &&
+                    bool(bucket->children[4]->integer)==order.descending && bool(bucket->children[5]->integer)==order.nulls_first,
+                    "range routing differs from sort contract");
+            }
+        }
+    }
+    // Prove key locality on the persisted physical graph as well as the RDD
+    // graph. A Shuffle tag alone is insufficient: keys, bucket domains and
+    // per-task bucket ownership must agree, including through fused Projects.
+    struct KeyLayout {
+        uint32_t buckets=1;
+        std::set<uint32_t> owned;
+        bool operator==(const KeyLayout &b) const { return buckets==b.buckets && owned==b.owned; }
+    };
+    std::function<std::optional<KeyLayout>(const PlanStage &,const PlanTask &,uint32_t,uint32_t,unsigned)> key_layout;
+    key_layout=[&](const PlanStage &stage,const PlanTask &task,uint32_t id,uint32_t field,unsigned depth)->std::optional<KeyLayout> {
+        if(depth>=256)return {};
+        const auto &fragment=task.local_plan?*task.local_plan:*stage.local_plan;
+        const auto it=std::find_if(fragment.nodes.begin(),fragment.nodes.end(),[&](const auto &n){return n.id==id;});
+        if(it==fragment.nodes.end())return {};
+        const auto &node=*it;
+        if(node.kind==LocalNodeKind::Input){
+            const auto port=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==node.input_port;});
+            if(port==task.input_ports.end())return {};
+            if(port->kind==PartitionReadKind::Gather)return KeyLayout{1,{0}};
+            if(port->kind==PartitionReadKind::Shuffle){
+                const auto ex=exchanges.find(port->exchange);
+                if(ex==exchanges.end() || ex->second.second->kind!=ExchangeKind::Hash || ex->second.second->key_field!=field)return {};
+                KeyLayout result;result.buckets=ex->second.second->buckets;
+                for(auto index:port->inputs){const auto &ref=task.inputs.at(index).producer;if(!ref)return {};result.owned.insert(ref->partition);}
+                return result;
+            }
+            if(port->kind!=PartitionReadKind::Narrow)return {};
+            std::optional<KeyLayout> result;
+            for(auto index:port->inputs){
+                const auto &ref=task.inputs.at(index).producer;if(!ref)return {};
+                const auto parent=stages.find(ref->stage_id);const auto producer=tasks.find({ref->stage_id,ref->task_id});
+                if(parent==stages.end() || producer==tasks.end())return {};
+                const auto &plan=producer->second->local_plan?*producer->second->local_plan:*parent->second->local_plan;
+                const auto root=std::find_if(plan.outputs.begin(),plan.outputs.end(),[&](const auto &o){return o.id==ref->port;});
+                if(root==plan.outputs.end())return {};
+                auto actual=key_layout(*parent->second,*producer->second,root->node,field,depth+1);
+                if(!actual || (result && result->buckets!=actual->buckets))return {};
+                if(!result)result=actual;else result->owned.insert(actual->owned.begin(),actual->owned.end());
+            }
+            return result;
+        }
+        if(node.kind==LocalNodeKind::Filter || node.kind==LocalNodeKind::Sort || node.kind==LocalNodeKind::Limit ||
+           node.kind==LocalNodeKind::LocalTopK || is_window_node(node.kind))
+            return key_layout(stage,task,node.children[0],field,depth+1);
+        const auto f=std::find_if(node.schema.begin(),node.schema.end(),[&](const auto &f){return f.id==field;});
+        if(f==node.schema.end())return {};
+        const auto index=static_cast<size_t>(f-node.schema.begin());
+        if(index>=node.expressions.size())return {};
+        const auto &e=node.expressions[index];if(e->kind!=ExpressionKind::Column)return {};
+        if(node.kind==LocalNodeKind::FullJoin || (node.kind==LocalNodeKind::LeftJoin && e->relation_id==1) ||
+           (node.kind==LocalNodeKind::RightJoin && e->relation_id==0))return {};
+        return key_layout(stage,task,node.children.at(e->relation_id),e->column_id,depth+1);
+    };
+    for(const auto &stage:plan.stages)for(const auto &task:stage.tasks){
+        const auto &fragment=task.local_plan?*task.local_plan:*stage.local_plan;
+        for(const auto &node:fragment.nodes){
+            const bool left=node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::LeftSemiJoin || node.kind==LocalNodeKind::LeftAntiJoin;
+            const bool broadcast_required=node.kind==LocalNodeKind::NestedLoopJoin || node.kind==LocalNodeKind::LeftMarkJoin;
+            const bool matching=left || broadcast_required || is_window_node(node.kind) || node.kind==LocalNodeKind::RightJoin ||
+                node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::RightAntiJoin ||
+                node.kind==LocalNodeKind::Intersect || node.kind==LocalNodeKind::IntersectAll ||
+                node.kind==LocalNodeKind::Except || node.kind==LocalNodeKind::ExceptAll ||
+                node.kind==LocalNodeKind::GroupingSets || node.kind==LocalNodeKind::ScalarSubquery;
+            if(!matching)continue;
+            auto read_kind=[&](uint32_t port){
+                auto p=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==port;});
+                require(p!=task.input_ports.end(),"matching input port missing");return p->kind;
+            };
+            if(left || broadcast_required){
+                const auto l=local_input_ports(fragment,node.children[0]),r=local_input_ports(fragment,node.children[1]);
+                const bool broadcast=std::all_of(r.begin(),r.end(),[&](auto port){return read_kind(port)==PartitionReadKind::Broadcast;});
+                if(broadcast){require(std::any_of(l.begin(),l.end(),[&](auto port){return read_kind(port)!=PartitionReadKind::Broadcast;}),"matching join needs streamed coverage");continue;}
+                require(!broadcast_required,"null-aware/non-equi join requires complete right Broadcast");
+            }
+            const auto ports=local_input_ports(fragment,node.id);
+            if(std::all_of(ports.begin(),ports.end(),[&](auto port){return read_kind(port)==PartitionReadKind::Gather;})){
+                require(stage.tasks.size()==1,"complete matching domain needs one Task");continue;
+            }
+            std::vector<const Schema *> schemas;
+            for(auto child:node.children)schemas.push_back(&std::find_if(fragment.nodes.begin(),fragment.nodes.end(),[&](const auto &n){return n.id==child;})->schema);
+            const auto keys=matching_partition_keys(node,schemas);
+            require(!keys.empty(),"matching operator lacks a proven partition key");
+            std::optional<KeyLayout> layout;
+            for(size_t side=0;side<keys.size();++side){
+                auto actual=key_layout(stage,task,node.children[side],keys[side]->column_id,0);
+                require(actual.has_value(),"matching input is not clustered on its key");
+                require(!layout || *layout==*actual,"matching inputs have different bucket ownership");layout=actual;
+            }
+        }
+    }
     std::map<uint32_t, std::set<uint32_t>> dependencies;
     for (const auto &stage : plan.stages) {
         // Per logical input port: shuffled buckets belong to exactly one task;
@@ -296,7 +411,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                     auto exchange = exchanges.find(port.exchange);
                     require(exchange != exchanges.end() && exchange->second.first == ref.stage_id && exchange->second.second->port == ref.port, "read exchange identity mismatch");
                     const auto kind = exchange->second.second->kind;
-                    require(((port.kind == PartitionReadKind::Shuffle || port.kind == PartitionReadKind::SkewProbe || port.kind == PartitionReadKind::SkewBuild || port.kind == PartitionReadKind::SkewPairLeft || port.kind == PartitionReadKind::SkewPairRight) && kind == ExchangeKind::Hash) ||
+                    require(((port.kind == PartitionReadKind::Shuffle || port.kind == PartitionReadKind::SkewProbe || port.kind == PartitionReadKind::SkewBuild || port.kind == PartitionReadKind::SkewPairLeft || port.kind == PartitionReadKind::SkewPairRight) && partitioned_exchange(kind)) ||
                         (port.kind == PartitionReadKind::Broadcast && (kind == ExchangeKind::Broadcast || kind == ExchangeKind::Hash)) ||
                         (port.kind == PartitionReadKind::Gather && kind == ExchangeKind::Gather), "read/exchange kind mismatch");
                     if (port.kind == PartitionReadKind::Shuffle) {

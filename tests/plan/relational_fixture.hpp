@@ -176,6 +176,7 @@ inline cspark::BoundPlan relational_window_fixture(unsigned partition,bool avera
     const auto col=[&](size_t i){const auto &f=source[i];return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,f.type,f.nullable,0,f.id,{},f.name,0,{}});};
     if(partition==1)n.expressions={col(0)};
     if(partition==2)n.expressions={col(0),col(2)};
+    if(partition==3){g.operators.version=8;n.expressions={scalar_expression("abs",{col(1)}),col(2)};}
     n.schema.insert(n.schema.end(),{{4,"total",{TypeKind::Decimal,38,2},true},{5,"nonnull",{},false},{6,"rows",{},false},{7,"earliest",{TypeKind::Date},true},{8,"last_key",{TypeKind::Varchar},true}});
     n.aggregates={{LocalAggregateKind::Sum,col(1),false},{LocalAggregateKind::Count,col(1),false},{LocalAggregateKind::CountStar,{},false},{LocalAggregateKind::Min,col(2),false},{LocalAggregateKind::Max,col(0),false}};
     if(average){g.operators.version=8;n.schema.push_back({9,"mean",{TypeKind::Double},true});n.aggregates.push_back({LocalAggregateKind::Average,col(1),false});}

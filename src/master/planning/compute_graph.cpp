@@ -122,8 +122,8 @@ private:
                 auto node=collect(root.dataset,{partition},root_op,fragment,port_ids,"root/"+std::to_string(root.port),
                     register_materialization?std::optional<uint32_t>(root.dataset):std::nullopt);
                 fragment.plan.outputs.push_back({root.port,node,true});
-                if(root.exchange && root.exchange->kind==ExchangeKind::Hash)
-                    fragment.task.output_ports.push_back({root.port,OutputLayout::Hash,root.exchange->buckets,0,root.exchange->key_field});
+                if(root.exchange && partitioned_exchange(root.exchange->kind))
+                    fragment.task.output_ports.push_back({root.port,root.exchange->kind==ExchangeKind::Range?OutputLayout::Range:OutputLayout::Hash,root.exchange->buckets,0,root.exchange->key_field});
                 else fragment.task.output_ports.push_back({root.port,OutputLayout::Single,1,0,0});
             }
             const auto encoded=encode_local_plan(fragment.plan);
@@ -214,7 +214,7 @@ private:
                 const auto child_path=path+"/operator/"+std::to_string(op.id)+"/input/"+std::to_string(dependency->port);
                 std::set<uint32_t> selected;
                 auto domain=parent.partitions;
-                if(dependency->kind==DependencyKind::HashExchange) {
+                if((dependency->kind==DependencyKind::HashExchange || dependency->kind==DependencyKind::RangeExchange)) {
                     domain.clear();for(uint32_t i=0;i<exchanges_.at(dependency->exchange)->buckets;++i)domain.push_back(i);
                 }
                 for(auto partition:partitions)for(auto p:rdd_parents(*dependency,partition,domain))selected.insert(p);
@@ -223,12 +223,12 @@ private:
                     result=collect(parent.id,{selected.begin(),selected.end()},root_op,fragment,port_ids,child_path,materialization_root);
                 else {
                     auto produced=shuffle(dependency->exchange);std::vector<PlanInput> inputs;
-                    if(dependency->kind==DependencyKind::HashExchange) {
+                    if((dependency->kind==DependencyKind::HashExchange || dependency->kind==DependencyKind::RangeExchange)) {
                         for(auto bucket:selected)for(auto producer:parent.partitions)
                             inputs.push_back({{},ProducerPartition{produced.stage,producer,bucket,produced.port}});
                     } else for(auto producer:parent.partitions)
                         inputs.push_back({{},ProducerPartition{produced.stage,producer,0,produced.port}});
-                    const auto kind=dependency->kind==DependencyKind::HashExchange?PartitionReadKind::Shuffle:
+                    const auto kind=(dependency->kind==DependencyKind::HashExchange || dependency->kind==DependencyKind::RangeExchange)?PartitionReadKind::Shuffle:
                         dependency->kind==DependencyKind::Broadcast?PartitionReadKind::Broadcast:PartitionReadKind::Gather;
                     result=leaf(fragment,port_ids,child_path+"/exchange/"+std::to_string(dependency->exchange),parent.id,kind,dependency->exchange,inputs);
                 }

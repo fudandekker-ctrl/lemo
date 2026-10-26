@@ -7,7 +7,7 @@
 namespace cspark {
 // A fragment is independent of files, Attempts and placement. Column references
 // use the child ordinal as relation_id and the child's stable field ID.
-enum class LocalNodeKind { Input, Filter, Project, Aggregate, InnerJoin, UnionAll, Sort, Limit, NestedLoopJoin, LeftJoin, RightJoin, FullJoin, LeftAntiJoin, RightAntiJoin, Intersect, IntersectAll, Except, ExceptAll, WindowAggregate, WindowRank, WindowRows, WindowRange, WindowDenseRank, WindowRowNumber, GroupingSets, ScalarSubquery, LeftSemiJoin, LeftMarkJoin, LocalTopK, Empty };
+enum class LocalNodeKind { Input, Filter, Project, Aggregate, InnerJoin, UnionAll, Sort, Limit, NestedLoopJoin, LeftJoin, RightJoin, FullJoin, LeftAntiJoin, RightAntiJoin, Intersect, IntersectAll, Except, ExceptAll, WindowAggregate, WindowRank, WindowRows, WindowRange, WindowDenseRank, WindowRowNumber, GroupingSets, ScalarSubquery, LeftSemiJoin, LeftMarkJoin, LocalTopK, Empty, PartitionSort };
 inline bool is_ranking_node(LocalNodeKind kind) {
     return kind==LocalNodeKind::WindowRank || kind==LocalNodeKind::WindowDenseRank || kind==LocalNodeKind::WindowRowNumber;
 }
@@ -69,6 +69,10 @@ struct LocalPlanNode {
     std::vector<LocalNodeKind> window_rankings;
     std::optional<LocalRowsFrame> rows_frame; // v19 explicit ROWS boundaries.
 };
+// An existing key whose equality is necessary for matching rows to meet.
+// Empty means complete-input semantics (including null-aware Mark joins).
+std::vector<Expression> matching_partition_keys(const LocalPlanNode &node,
+    const std::vector<const Schema *> &inputs);
 struct LocalOutputPort {
     uint32_t id = 0;
     uint32_t node = 0;

@@ -349,7 +349,10 @@ bool project_join_keys(RelationalOptimization &result, std::set<uint32_t> &reser
     auto &g=result.plan.graph->operators;
     for(const auto &n:g.nodes)reserved.insert(n.id);
     for(const auto &join:g.nodes){
-        if(join.kind!=LocalNodeKind::InnerJoin || !join.predicate || equi_join_keys(*join.predicate) ||
+        const bool keyed_join=join.kind==LocalNodeKind::InnerJoin || join.kind==LocalNodeKind::LeftJoin ||
+            join.kind==LocalNodeKind::RightJoin || join.kind==LocalNodeKind::FullJoin ||
+            join.kind==LocalNodeKind::LeftSemiJoin || join.kind==LocalNodeKind::LeftAntiJoin || join.kind==LocalNodeKind::RightAntiJoin;
+        if(!keyed_join || !join.predicate ||
             expression_requires_acceptance(*join.predicate))continue;
         std::vector<Expression> parts;conjuncts(*join.predicate,parts);
         for(size_t part=0;part<parts.size();++part){

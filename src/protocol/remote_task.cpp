@@ -20,7 +20,7 @@ std::string encode_remote_task(const RemoteTask &task) {
     validate_task_spec(task.spec);
     const auto key = remote_task_key(task.spec.identity);
     for (const auto &port : task.spec.output_ports) {
-        const auto partition = port.layout == OutputLayout::Hash ? port.buckets - 1 : port.partition;
+        const auto partition = partitioned_output(port.layout) ? port.buckets - 1 : port.partition;
         require(valid_key(key + output_suffix(task.spec.operation, port.port, partition)), "output artifact key too long");
     }
     std::ostringstream out;

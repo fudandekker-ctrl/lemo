@@ -43,8 +43,8 @@ void validate_dataset_graph(const DatasetGraph &graph) {
             auto port=std::find_if(op.computation.inputs.begin(),op.computation.inputs.end(),[&](const auto &p){return p.id==input.port;});
             require(port!=op.computation.inputs.end() && port->schema==datasets.at(input.dataset_id)->schema,"data input Schema");
             require(input.distribution==DataDistribution::Preserve || input.distribution==DataDistribution::Hash ||
-                input.distribution==DataDistribution::Gather || input.distribution==DataDistribution::Broadcast,"data distribution");
-            require(input.distribution==DataDistribution::Hash || !input.key_field,"key on non-Hash requirement");
+                input.distribution==DataDistribution::Gather || input.distribution==DataDistribution::Broadcast || input.distribution==DataDistribution::Range,"data distribution");
+            require((input.distribution==DataDistribution::Hash || input.distribution==DataDistribution::Range) || !input.key_field,"key on non-Hash requirement");
         }
         for(const auto &output:op.outputs) {
             require(datasets.count(output.dataset_id) && outputs.insert(output.port).second &&
@@ -101,7 +101,7 @@ void validate_rdd_graph(const RDDGraph &graph) {
     for(const auto &exchange:graph.exchanges) {
         require(exchanges.emplace(exchange.id,&exchange).second && datasets.count(exchange.rdd_id),"invalid/duplicate Exchange");
         require(exchange.buckets>0 && exchange.buckets<=10000,"Exchange bucket count");
-        if(exchange.kind==ExchangeKind::Hash) {
+        if(partitioned_exchange(exchange.kind)) {
             const auto &schema=datasets.at(exchange.rdd_id)->schema;
             require(std::any_of(schema.begin(),schema.end(),[&](const auto &f){return f.id==exchange.key_field;}),"unknown Hash key");
         } else require((exchange.kind==ExchangeKind::Broadcast || exchange.kind==ExchangeKind::Gather) &&
@@ -122,11 +122,11 @@ void validate_rdd_graph(const RDDGraph &graph) {
                 auto found=exchanges.find(dependency.exchange);
                 require(found!=exchanges.end() && found->second->rdd_id==dependency.rdd_id,"Exchange source mismatch");
                 auto kind=found->second->kind;
-                require((dependency.kind==DependencyKind::HashExchange && kind==ExchangeKind::Hash) ||
+                require((dependency.kind==DependencyKind::HashExchange && kind==ExchangeKind::Hash) || (dependency.kind==DependencyKind::RangeExchange && kind==ExchangeKind::Range) ||
                     (dependency.kind==DependencyKind::Gather && kind==ExchangeKind::Gather) ||
                     (dependency.kind==DependencyKind::Broadcast && kind==ExchangeKind::Broadcast),"dependency/Exchange kind mismatch");
                 used_exchanges.insert(dependency.exchange);
-                if(kind==ExchangeKind::Hash) {
+                if(partitioned_exchange(kind)) {
                     parent_domain.clear(); for(uint32_t i=0;i<found->second->buckets;++i) parent_domain.push_back(i);
                 }
                 if(kind==ExchangeKind::Gather) require(children.size()==1,"Gather has multiple consumer partitions");
@@ -147,7 +147,7 @@ void validate_rdd_graph(const RDDGraph &graph) {
                 }
                 if(dependency.kind==DependencyKind::Broadcast || dependency.kind==DependencyKind::Gather)
                     require(unique==std::set<uint32_t>(parent_domain.begin(),parent_domain.end()),"incomplete Broadcast/Gather mapping");
-                if(dependency.kind==DependencyKind::HashExchange) require(!selected.empty(),"empty Shuffle bucket mapping");
+                if(dependency.kind==DependencyKind::HashExchange || dependency.kind==DependencyKind::RangeExchange) require(!selected.empty(),"empty Shuffle bucket mapping");
             }
             // This fixed-plan implementation does not silently prune partitions.
             require(used_parents==std::set<uint32_t>(parent_domain.begin(),parent_domain.end()),"incomplete dependency partition coverage");
@@ -225,9 +225,9 @@ void validate_rdd_graph(const RDDGraph &graph) {
             if(children.size()!=1)return {};
             result.partitions[children[0]]={0};return result;
         }
-        if(dependency.kind==DependencyKind::HashExchange) {
+        if(dependency.kind==DependencyKind::HashExchange || dependency.kind==DependencyKind::RangeExchange) {
             const auto &exchange=*exchanges.at(dependency.exchange);
-            if(exchange.key_field!=field)return {};
+            if(exchange.kind!=ExchangeKind::Hash || exchange.key_field!=field)return {};
             result.buckets=exchange.buckets;
             for(auto child:children) {
                 auto buckets=rdd_parents(dependency,child,{});
@@ -293,16 +293,37 @@ void validate_rdd_graph(const RDDGraph &graph) {
             auto input=std::find_if(op.inputs.begin(),op.inputs.end(),[&](const auto &d){return d.port==port;});
             require(input!=op.inputs.end(),"nested loop input port");return input->kind;
         };
+        const auto keys=matching_partition_keys(node,{&std::find_if(op.local_plan.nodes.begin(),op.local_plan.nodes.end(),[&](const auto &n){return n.id==node.children[0];})->schema,
+            &std::find_if(op.local_plan.nodes.begin(),op.local_plan.nodes.end(),[&](const auto &n){return n.id==node.children[1];})->schema});
+        if(!keys.empty() && std::all_of(op.inputs.begin(),op.inputs.end(),[](const auto &d){return d.kind==DependencyKind::HashExchange;}))continue;
         const auto left=local_input_ports(op.local_plan,node.children[0]),right=local_input_ports(op.local_plan,node.children[1]);
         require(std::all_of(right.begin(),right.end(),[&](auto port){return kind(port)==DependencyKind::Broadcast;}),"nested loop requires complete right Broadcast");
         require(std::any_of(left.begin(),left.end(),[&](auto port){return kind(port)!=DependencyKind::Broadcast;}),"nested loop requires streamed coverage");
     }
-    for(const auto &op:graph.operators)for(const auto &node:op.local_plan.nodes)
-        if(node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::RightAntiJoin || node.kind==LocalNodeKind::Intersect || node.kind==LocalNodeKind::IntersectAll || node.kind==LocalNodeKind::Except || node.kind==LocalNodeKind::ExceptAll || is_window_node(node.kind) || node.kind==LocalNodeKind::GroupingSets || node.kind==LocalNodeKind::ScalarSubquery)
-            for(auto port:local_input_ports(op.local_plan,node.id)){
-                auto input=std::find_if(op.inputs.begin(),op.inputs.end(),[&](const auto &d){return d.port==port;});
-                require(input!=op.inputs.end() && input->kind==DependencyKind::Gather,"global matching operator requires complete Gather inputs");
-            }
+    for(const auto &op:graph.operators)for(const auto &node:op.local_plan.nodes) {
+        const bool matching=is_window_node(node.kind) || node.kind==LocalNodeKind::RightJoin ||
+            node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::RightAntiJoin ||
+            node.kind==LocalNodeKind::Intersect || node.kind==LocalNodeKind::IntersectAll ||
+            node.kind==LocalNodeKind::Except || node.kind==LocalNodeKind::ExceptAll ||
+            node.kind==LocalNodeKind::GroupingSets || node.kind==LocalNodeKind::ScalarSubquery;
+        const bool left=node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::LeftSemiJoin || node.kind==LocalNodeKind::LeftAntiJoin;
+        if(!matching && !left)continue;
+        std::vector<const Schema *> schemas;
+        for(auto child:node.children)schemas.push_back(&std::find_if(op.local_plan.nodes.begin(),op.local_plan.nodes.end(),[&](const auto &n){return n.id==child;})->schema);
+        const auto keys=matching_partition_keys(node,schemas);
+        const auto ports=local_input_ports(op.local_plan,node.id);
+        auto kind=[&](uint32_t port){return std::find_if(op.inputs.begin(),op.inputs.end(),[&](const auto &d){return d.port==port;})->kind;};
+        if(left && std::any_of(ports.begin(),ports.end(),[&](auto port){return kind(port)==DependencyKind::Broadcast;}))continue;
+        if(std::all_of(ports.begin(),ports.end(),[&](auto port){return kind(port)==DependencyKind::Gather;}))continue;
+        require(!keys.empty(),"complete matching operator lacks Gather");
+        std::optional<Layout> layout;
+        for(size_t side=0;side<keys.size();++side){
+            auto actual=origin_layout(op,origins(op,node.children[side],keys[side]->column_id));
+            require(actual.has_value(),"matching key is not hash clustered");
+            require(!layout || *layout==*actual,"matching inputs have different bucket ownership");
+            layout=std::move(actual);
+        }
+    }
     // Validate all definitions, including unreachable ones, before pruning pure
     // unused branches during Stage construction.
 }

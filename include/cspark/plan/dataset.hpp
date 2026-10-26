@@ -4,7 +4,7 @@
 
 namespace cspark {
 // Schema-aware data definitions. Execution partitions and lineage live in RDDGraph.
-enum class DataDistribution { Preserve, Hash, Gather, Broadcast };
+enum class DataDistribution { Preserve, Hash, Gather, Broadcast, Range };
 struct DatasetInput {
     uint32_t dataset_id = 0, port = 0;
     DataDistribution distribution = DataDistribution::Preserve;

@@ -1,4 +1,5 @@
 #include <limits>
+#include <cmath>
 #include "cspark/worker/local_plan.hpp"
 #include "cspark/executor/output_writer.hpp"
 #include <set>
@@ -126,6 +127,47 @@ private:
             result->else_expr=std::move(args.back());return std::move(result);}
         if(e->kind==K::Scalar){
             auto contract=scalar_contract(e->name);
+            if(contract.family==ScalarFamily::RangeBucket){
+                const auto buckets=e->children[3]->integer;
+                const bool descending=e->children[4]->integer,nulls_first=e->children[5]->integer;
+                d::vector<d::LogicalType> types;for(const auto &arg:args)types.push_back(arg->return_type);
+                d::ScalarFunction function("cspark_range_bucket",types,d::LogicalType::BIGINT,
+                    [buckets,descending,nulls_first](d::DataChunk &input,d::ExpressionState &,d::Vector &result){
+                        result.SetVectorType(d::VectorType::FLAT_VECTOR);auto output=d::FlatVector::GetData<int64_t>(result);
+                        auto &validity=d::FlatVector::Validity(result);validity.SetAllValid(input.size());
+                        for(d::idx_t row=0;row<input.size();++row){
+                            const auto value=input.GetValue(0,row),low=input.GetValue(1,row),high=input.GetValue(2,row);
+                            if(buckets==1){output[row]=0;continue;}
+                            if(value.IsNull()){output[row]=nulls_first?0:buckets-1;continue;}
+                            long double fraction=0;
+                            if(!low.IsNull() && !high.IsNull()){
+                                if(value.type()==d::LogicalType::VARCHAR){
+                                    const auto a=low.GetValue<std::string>(),b=high.GetValue<std::string>(),v=value.GetValue<std::string>();
+                                    size_t prefix=0;while(prefix<a.size() && prefix<b.size() && a[prefix]==b[prefix])++prefix;
+                                    auto ordinal=[&](const std::string &text){long double n=0;for(size_t i=0;i<8;++i)n=n*257+(prefix+i<text.size()?static_cast<unsigned char>(text[prefix+i])+1:0);return n;};
+                                    auto l=ordinal(a),h=ordinal(b);if(h>l)fraction=(ordinal(v)-l)/(h-l);
+                                }else{
+                                    auto number=[](const d::Value &v)->long double{
+                                        if(v.type()==d::LogicalType::DATE)return v.GetValue<d::date_t>().days;
+                                        return v.DefaultCastAs(d::LogicalType::DOUBLE).GetValue<double>();
+                                    };
+                                    const auto l=number(low),h=number(high),v=number(value);
+                                    if(std::isfinite(l) && std::isfinite(h) && h>l)fraction=(v-l)/(h-l);
+                                    else if(h!=l){
+                                        if(std::isnan(v))fraction=1;
+                                        else fraction=(std::atan(v)+std::acos(-1.0L)/2)/std::acos(-1.0L);
+                                    }
+                                }
+                            }
+                            if(std::isnan(fraction))fraction=1;
+                            fraction=std::max(0.0L,std::min(1.0L,fraction));if(descending)fraction=1-fraction;
+                            const auto slot=std::min<int64_t>(buckets-1,static_cast<int64_t>(fraction*buckets));
+                            output[row]=slot;
+                        }
+                    });
+                function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;
+                return d::make_uniq<d::BoundFunctionExpression>(d::LogicalType::BIGINT,std::move(function),std::move(args),nullptr);
+            }
             if(contract.family==ScalarFamily::TextConcatWs && args.size()==1)args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::VARCHAR)));
             if(contract.family==ScalarFamily::NullIf){
                 auto compared=comparison_expression("=",e->children[0],e->children[1]);
@@ -403,23 +445,69 @@ private:
                 root = d::make_uniq<d::LogicalSetOperation>(binder_->GenerateTableIndex(), node.schema.size(),
                     std::move(root), std::move(children[i].root), d::LogicalOperatorType::LOGICAL_UNION, true);
         } else if (node.kind == LocalNodeKind::Project || node.kind == LocalNodeKind::InnerJoin || node.kind == LocalNodeKind::NestedLoopJoin || node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::LeftSemiJoin || node.kind==LocalNodeKind::LeftAntiJoin || node.kind==LocalNodeKind::RightAntiJoin) {
+            const bool anti=node.kind==LocalNodeKind::LeftAntiJoin || node.kind==LocalNodeKind::RightAntiJoin;
+            std::function<bool(const Expression &)> equality_only=[&](const Expression &e){
+                if(e->kind==ExpressionKind::And)return std::all_of(e->children.begin(),e->children.end(),equality_only);
+                return bool(equi_join_keys(e));
+            };
+            const bool residual_anti=anti && node.predicate && equi_join_keys(*node.predicate) && !equality_only(*node.predicate);
+            std::optional<d::ColumnBinding> presence;
+            if(residual_anti){
+                // Pinned v1.4.3 ANTI with an equality plus residual can drop an
+                // unmatched duplicate. A private outer-join marker retains the
+                // original bag and evaluates the same complete predicate.
+                auto &build=children[node.kind==LocalNodeKind::RightAntiJoin?0:1];
+                const auto bindings=build.root->GetColumnBindings();
+                d::vector<d::unique_ptr<d::Expression>> values;
+                for(size_t i=0;i<build.schema.size();++i)values.push_back(d::make_uniq<d::BoundColumnRefExpression>(type(build.schema[i].type),bindings[i]));
+                values.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(true)));
+                const auto index=binder_->GenerateTableIndex();presence=d::ColumnBinding(index,build.schema.size());
+                auto marked=d::make_uniq<d::LogicalProjection>(index,std::move(values));marked->children.push_back(std::move(build.root));build.root=std::move(marked);
+            }
+            const bool residual_semi=node.kind==LocalNodeKind::LeftSemiJoin && node.predicate &&
+                equi_join_keys(*node.predicate) && !equality_only(*node.predicate);
+            if(residual_semi){
+                // The same pinned SEMI residual path can mark a nonmatching
+                // duplicate as matched. Give each probe row a task-local identity,
+                // then retain one actual INNER match per identity, never DISTINCT
+                // on the public values (which would collapse input duplicates).
+                auto &probe=children[0];
+                auto numbered=d::make_uniq<d::LogicalWindow>(binder_->GenerateTableIndex());
+                auto row=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_ROW_NUMBER,d::LogicalType::BIGINT,nullptr,nullptr);
+                row->start=d::WindowBoundary::UNBOUNDED_PRECEDING;row->end=d::WindowBoundary::CURRENT_ROW_ROWS;
+                numbered->expressions.push_back(std::move(row));numbered->children.push_back(std::move(probe.root));probe.root=std::move(numbered);
+                const auto bindings=probe.root->GetColumnBindings();d::vector<d::unique_ptr<d::Expression>> groups;
+                for(size_t i=0;i<probe.schema.size();++i)groups.push_back(d::make_uniq<d::BoundColumnRefExpression>(type(probe.schema[i].type),bindings[i]));
+                groups.push_back(d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,bindings[probe.schema.size()]));
+                auto predicate=expression(*node.predicate,children);
+                auto joined=d::LogicalComparisonJoin::CreateJoin(*connection_.context,d::JoinType::INNER,d::JoinRefType::REGULAR,
+                    std::move(children[0].root),std::move(children[1].root),std::move(predicate));
+                auto unique=d::make_uniq<d::LogicalAggregate>(binder_->GenerateTableIndex(),binder_->GenerateTableIndex(),d::vector<d::unique_ptr<d::Expression>>{});
+                unique->groups=std::move(groups);unique->children.push_back(std::move(joined));probe.root=std::move(unique);
+            }
             d::vector<d::unique_ptr<d::Expression>> projections;
             for (const auto &e : node.expressions) projections.push_back(expression(e, children));
-            if(node.kind==LocalNodeKind::NestedLoopJoin && !node.predicate){
+            if(residual_semi){root=std::move(children[0].root);}
+            else if(node.kind==LocalNodeKind::NestedLoopJoin && !node.predicate){
                 root=d::LogicalCrossProduct::Create(std::move(children[0].root),std::move(children[1].root));
             } else if (node.kind == LocalNodeKind::InnerJoin || node.kind == LocalNodeKind::NestedLoopJoin || node.kind==LocalNodeKind::LeftJoin || node.kind==LocalNodeKind::RightJoin || node.kind==LocalNodeKind::FullJoin || node.kind==LocalNodeKind::LeftSemiJoin || node.kind==LocalNodeKind::LeftAntiJoin || node.kind==LocalNodeKind::RightAntiJoin) {
                 d::unique_ptr<d::Expression> predicate=node.predicate?expression(*node.predicate, children):d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(true));
-                const auto join_type=node.kind==LocalNodeKind::LeftSemiJoin?d::JoinType::SEMI:node.kind==LocalNodeKind::LeftAntiJoin?d::JoinType::ANTI:node.kind==LocalNodeKind::RightAntiJoin?d::JoinType::ANTI:node.kind==LocalNodeKind::LeftJoin?d::JoinType::LEFT:node.kind==LocalNodeKind::RightJoin?d::JoinType::RIGHT:node.kind==LocalNodeKind::FullJoin?d::JoinType::OUTER:d::JoinType::INNER;
+                const auto join_type=residual_anti?d::JoinType::LEFT:node.kind==LocalNodeKind::LeftSemiJoin?d::JoinType::SEMI:node.kind==LocalNodeKind::LeftAntiJoin?d::JoinType::ANTI:node.kind==LocalNodeKind::RightAntiJoin?d::JoinType::ANTI:node.kind==LocalNodeKind::LeftJoin?d::JoinType::LEFT:node.kind==LocalNodeKind::RightJoin?d::JoinType::RIGHT:node.kind==LocalNodeKind::FullJoin?d::JoinType::OUTER:d::JoinType::INNER;
                 // v1.4.3 cannot execute RIGHT_ANTI in its piecewise merge
                 // path. Normalize only the native tree; bound table identities
                 // and public output coordinates remain unchanged.
                 if(node.kind==LocalNodeKind::RightAntiJoin)std::swap(children[0].root,children[1].root);
                 root = d::LogicalComparisonJoin::CreateJoin(*connection_.context, join_type, d::JoinRefType::REGULAR,
                     std::move(children[0].root), std::move(children[1].root), std::move(predicate));
+                if(presence){
+                    auto missing=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL,d::LogicalType::BOOLEAN);
+                    missing->children.push_back(d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BOOLEAN,*presence));
+                    auto filter=d::make_uniq<d::LogicalFilter>(std::move(missing));filter->children.push_back(std::move(root));root=std::move(filter);
+                }
             } else root = std::move(children[0].root);
             auto project = d::make_uniq<d::LogicalProjection>(binder_->GenerateTableIndex(), std::move(projections));
             project->children.push_back(std::move(root)); root = std::move(project);
-        } else if(node.kind==LocalNodeKind::Sort || node.kind==LocalNodeKind::LocalTopK) {
+        } else if(node.kind==LocalNodeKind::Sort || node.kind==LocalNodeKind::PartitionSort || node.kind==LocalNodeKind::LocalTopK) {
             d::vector<d::BoundOrderByNode> orders;
             for(const auto &key:node.sort_keys)
                 orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,

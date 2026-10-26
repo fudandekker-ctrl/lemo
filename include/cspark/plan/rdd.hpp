@@ -3,7 +3,7 @@
 #include "cspark/plan/plan.hpp"
 
 namespace cspark {
-enum class DependencyKind { Narrow, HashExchange, Gather, Broadcast };
+enum class DependencyKind { Narrow, HashExchange, Gather, Broadcast, RangeExchange };
 struct ParentPartitionMapping {
     uint32_t partition = 0;
     std::vector<uint32_t> parents;

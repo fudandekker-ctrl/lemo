@@ -337,11 +337,11 @@ int main() {
                 const auto l=(empty_side&1)?empty:left,r=(empty_side&2)?empty:right;
                 ScanPlanningOptions scan;scan.max_partition_bytes=1;
                 auto compiled=compile_bound_graph(bound,{{"left",TableDefinition({l,l,l},schema)},{"right",TableDefinition({r,r},schema)}},3,JoinStrategy::Auto,scan);
-                require(compiled.bindings.back().decision.implementation==RelationalImplementation::GatherSetOperation,"set operation must gather both complete bags");
+                require(compiled.bindings.back().decision.implementation==RelationalImplementation::HashSetOperation,"set operation must shuffle complete equality classes");
                 const auto wire=encode_plan(compiled.plan,"sets");require(encode_plan(decode_plan(wire,"sets"),"sets")==wire,"set saved plan roundtrip");
                 auto malformed=compiled.plan;bool changed=false,rejected=false;
                 for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)
-                    if(!changed && port.kind==PartitionReadKind::Gather){port.kind=PartitionReadKind::Narrow;changed=true;}
+                    if(!changed && (port.kind==PartitionReadKind::Gather || port.kind==PartitionReadKind::Shuffle)){port.kind=PartitionReadKind::Narrow;changed=true;}
                 try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}require(changed && rejected,"set operation accepted incomplete input bag");
                 NetworkCoordinator coordinator(root/("set-"+std::to_string(unsigned(kind))+"-"+std::to_string(empty_side)),{server.endpoint()});
                 const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
@@ -386,6 +386,37 @@ int main() {
             }
         }
         {
+            const auto file=root/"set-left.parquet";
+            for(unsigned first=0;first<3;++first)for(bool descending:{false,true})for(bool nulls_first:{false,true}){
+                auto bound=relational_window_fixture(0);auto &graph=bound.graph->operators;
+                graph.version=8;graph.nodes.pop_back();const auto source=graph.nodes[0];
+                LocalPlanNode sort;sort.id=3;sort.kind=LocalNodeKind::Sort;sort.children={source.id};sort.schema=source.schema;
+                sort.sort_keys.push_back({column(0,source.schema[first]),descending,nulls_first});
+                std::string ordering=sql_identifier(source.schema[first].name)+(descending?" DESC":" ASC")+(nulls_first?" NULLS FIRST":" NULLS LAST");
+                for(unsigned i=0;i<source.schema.size();++i)if(i!=first){sort.sort_keys.push_back({column(0,source.schema[i]),false,false});ordering+=","+sql_identifier(source.schema[i].name)+" ASC NULLS LAST";}
+                graph.nodes.push_back(sort);graph.outputs={{0,3,true}};
+                ScanPlanningOptions scan;scan.max_partition_bytes=1;
+                auto compiled=compile_bound_graph(bound,{{"left",TableDefinition({file,file,file},source.schema)}},3,JoinStrategy::Auto,scan);
+                require(compiled.bindings.back().decision.implementation==RelationalImplementation::RangeSort,"terminal global sort did not choose Range Shuffle");
+                const auto wire=encode_plan(compiled.plan,"range");require(encode_plan(decode_plan(wire,"range"),"range")==wire,"range plan persistence");
+                for(unsigned fault=0;fault<4;++fault){auto bad=compiled.plan;bool changed=false;
+                    for(auto &stage:bad.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && port.kind==PartitionReadKind::Shuffle){
+                        if(fault==0)port.kind=PartitionReadKind::Narrow;
+                        if(fault==1){for(auto &node:stage.local_plan->nodes)if(node.kind==LocalNodeKind::PartitionSort)node.sort_keys[0].descending=!node.sort_keys[0].descending;}
+                        if(fault==2)task.inputs[port.inputs[0]].producer->partition=(task.id+1)%3;
+                        if(fault==3){task.local_plan=*stage.local_plan;for(auto &node:task.local_plan->nodes)if(node.kind==LocalNodeKind::PartitionSort){node.sort_keys[0].nulls_first=!node.sort_keys[0].nulls_first;}}
+                        changed=true;
+                    }
+                    bool rejected=false;try{validate_plan(bad);}catch(const std::exception &){rejected=true;}require(changed && rejected,"invalid range order accepted");
+                }
+                NetworkCoordinator coordinator(root/("range-"+std::to_string(first)+"-"+std::to_string(descending)+"-"+std::to_string(nulls_first)),{server.endpoint()});
+                const auto output=coordinator.execute(compiled.plan);
+                const auto actual="SELECT row_number() OVER () __pos,* FROM read_parquet("+sql_string(output.string())+")";
+                const auto expected="SELECT row_number() OVER (ORDER BY "+ordering+") __pos,* FROM read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+","+sql_string(file.string())+"])";
+                require(db.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"range sort lost global row order/NULL/duplicates");
+            }
+        }
+        {
             for(bool empty:{false,true}){
                 auto bound=relational_window_fixture(2);auto &graph=bound.graph->operators;graph.version=12;auto &n=graph.nodes.back();
                 n.kind=LocalNodeKind::GroupingSets;n.aggregates.resize(3);n.schema.resize(2);
@@ -396,7 +427,7 @@ int main() {
                 auto compiled=compile_bound_graph(bound,{{"left",TableDefinition({file,file,file},source)}},3,JoinStrategy::Auto,scan);
                 auto wire=encode_plan(compiled.plan,"grouping");require(encode_plan(decode_plan(wire,"grouping"),"grouping")==wire,"grouping saved plan");
                 auto malformed=compiled.plan;bool changed=false,rejected=false;
-                for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && port.kind==PartitionReadKind::Gather){port.kind=PartitionReadKind::Narrow;changed=true;}
+                for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && (port.kind==PartitionReadKind::Gather || port.kind==PartitionReadKind::Shuffle)){port.kind=PartitionReadKind::Narrow;changed=true;}
                 try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}require(changed && rejected,"grouping accepted incomplete domain");
                 NetworkCoordinator coordinator(root/(empty?"grouping-empty":"grouping-data"),{server.endpoint()});
                 const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
@@ -458,7 +489,8 @@ int main() {
         {
             const auto left=root/"set-left.parquet",empty=root/"set-empty.parquet";
             unsigned multi_count_windows=0;
-            for(unsigned partition=0;partition<3;++partition)for(bool no_rows:{false,true})for(unsigned mode=0;mode<4;++mode){
+            for(unsigned partition=0;partition<4;++partition)for(bool no_rows:{false,true})for(unsigned mode=0;mode<4;++mode){
+                if(partition==3 && mode>0)continue;
                 const bool average=mode>0;auto bound=relational_window_fixture(partition,average);const auto schema=bound.graph->sources.front().definition.schema;
                 if(mode==2){auto &graph=bound.graph->operators;graph.version=18;auto &node=graph.nodes.back();node.window_rankings={LocalNodeKind::WindowRank,LocalNodeKind::WindowDenseRank};node.schema.push_back({10,"rank",{},false});node.schema.push_back({11,"dense",{},false});}
                 if(mode==3){++multi_count_windows;auto &graph=bound.graph->operators;graph.version=32;auto &node=graph.nodes.back();
@@ -467,14 +499,14 @@ int main() {
                 }
                 const auto file=no_rows?empty:left;ScanPlanningOptions scan;scan.max_partition_bytes=1;
                 auto compiled=compile_bound_graph(bound,{{"left",TableDefinition({file,file,file},schema)}},3,JoinStrategy::Auto,scan);
-                require(compiled.bindings.back().decision.implementation==RelationalImplementation::GatherWindowAggregate && compiled.bindings.back().input_fields.size()==3,"window distribution/direct field mapping");
+                require(compiled.bindings.back().decision.implementation==(partition==0?RelationalImplementation::GatherWindowAggregate:RelationalImplementation::HashWindow) && compiled.bindings.back().input_fields.size()==3,"window distribution/direct field mapping");
                 const auto wire=encode_plan(compiled.plan,"window");require(encode_plan(decode_plan(wire,"window"),"window")==wire,"window saved plan");
                 auto malformed=compiled.plan;bool changed=false,rejected=false;
-                for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && port.kind==PartitionReadKind::Gather){port.kind=PartitionReadKind::Narrow;changed=true;}
+                for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && (port.kind==PartitionReadKind::Gather || port.kind==PartitionReadKind::Shuffle)){port.kind=PartitionReadKind::Narrow;changed=true;}
                 try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}require(changed && rejected,"window accepted incomplete partitions");
                 NetworkCoordinator coordinator(root/("window-"+std::to_string(partition)+"-"+std::to_string(no_rows)+"-"+std::to_string(mode)),{server.endpoint()});
                 const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
-                const std::string over=partition==0?"()":partition==1?"(PARTITION BY k)":"(PARTITION BY k,d)";
+                const std::string over=partition==0?"()":partition==1?"(PARTITION BY k)":partition==3?"(PARTITION BY abs(v),d)":"(PARTITION BY k,d)";
                 const auto expected="SELECT *,sum(v) OVER "+over+",count(v) OVER "+over+",count(*) OVER "+over+",min(d) OVER "+over+",max(k) OVER "+over+(average?",avg(v) OVER "+over:"")+(mode==2?",rank() OVER "+over+",dense_rank() OVER "+over:"")+(mode==3?",count(CASE WHEN k IS NOT NULL AND d IS NOT NULL THEN (k,d) END) OVER "+over:"")+" FROM read_parquet(["+sql_string(file.string())+","+sql_string(file.string())+","+sql_string(file.string())+"])";
                 require(db.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"window whole partition/NULL/duplicate/empty bag mismatch");
             }
@@ -490,7 +522,7 @@ int main() {
                 require(compiled.bindings.back().input_fields.size()==3,"rank lost retained fields");
                 auto wire=encode_plan(compiled.plan,"rank");require(encode_plan(decode_plan(wire,"rank"),"rank")==wire,"rank persistence");
                 auto malformed=compiled.plan;bool changed=false,rejected=false;
-                for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && port.kind==PartitionReadKind::Gather){port.kind=PartitionReadKind::Narrow;changed=true;}
+                for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && (port.kind==PartitionReadKind::Gather || port.kind==PartitionReadKind::Shuffle)){port.kind=PartitionReadKind::Narrow;changed=true;}
                 try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}require(changed && rejected,"rank accepted incomplete peer domain");
                 NetworkCoordinator coordinator(root/("rank-"+std::to_string(partition)+"-"+std::to_string(order)+"-"+std::to_string(no_rows)+"-"+std::to_string(unsigned(kind))),{server.endpoint()});
                 const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
@@ -512,7 +544,7 @@ int main() {
                 require(compiled.bindings.back().input_fields.size()==3,"cumulative window field origins");
                 auto wire=encode_plan(compiled.plan,"cumulative");require(encode_plan(decode_plan(wire,"cumulative"),"cumulative")==wire,"cumulative persistence");
                 auto malformed=compiled.plan;bool changed=false,rejected=false;
-                for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && port.kind==PartitionReadKind::Gather){port.kind=PartitionReadKind::Narrow;changed=true;}
+                for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)if(!changed && (port.kind==PartitionReadKind::Gather || port.kind==PartitionReadKind::Shuffle)){port.kind=PartitionReadKind::Narrow;changed=true;}
                 try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}require(changed && rejected,"cumulative accepted partial window");
                 NetworkCoordinator coordinator(root/("cumulative-"+std::to_string(partition)+"-"+std::to_string(frame)+"-"+std::to_string(no_rows)),{server.endpoint()});
                 const auto output=coordinator.execute(compiled.plan);const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
@@ -532,11 +564,11 @@ int main() {
                 const auto l=empty_side==1?empty:left,r=empty_side==2?empty:right;
                 ScanPlanningOptions scan;scan.max_partition_bytes=1;
                 auto compiled=compile_bound_graph(bound,{{"left",TableDefinition({l,l},schema)},{"right",TableDefinition({r,r},schema)}},3,JoinStrategy::Auto,scan);
-                require(compiled.bindings.back().decision.implementation==((kind==LocalNodeKind::LeftSemiJoin || kind==LocalNodeKind::LeftJoin || kind==LocalNodeKind::LeftAntiJoin)?RelationalImplementation::BroadcastLeftJoin:RelationalImplementation::GatherOuterJoin),"outer Join distribution");
+                require(compiled.bindings.back().decision.implementation==(condition<2?RelationalImplementation::HashOuterJoin:((kind==LocalNodeKind::LeftSemiJoin || kind==LocalNodeKind::LeftJoin || kind==LocalNodeKind::LeftAntiJoin)?RelationalImplementation::BroadcastLeftJoin:RelationalImplementation::GatherOuterJoin)),"outer Join distribution");
                 auto wire=encode_plan(compiled.plan,"outer");require(encode_plan(decode_plan(wire,"outer"),"outer")==wire,"outer saved plan");
                 auto malformed=compiled.plan;bool changed=false;
                 for(auto &stage:malformed.stages)for(auto &task:stage.tasks)for(auto &port:task.input_ports)
-                    if(!changed && (port.kind==PartitionReadKind::Broadcast || port.kind==PartitionReadKind::Gather)){port.kind=PartitionReadKind::Narrow;changed=true;}
+                    if(!changed && (port.kind==PartitionReadKind::Broadcast || port.kind==PartitionReadKind::Gather || port.kind==PartitionReadKind::Shuffle)){port.kind=PartitionReadKind::Narrow;changed=true;}
                 require(changed,"outer test lacks distribution boundary");bool rejected=false;try{validate_plan(malformed);}catch(const std::exception &){rejected=true;}
                 require(rejected,"outer Join accepted incomplete matching domain");
                 NetworkCoordinator coordinator(root/("outer-"+std::to_string(unsigned(kind))+"-"+std::to_string(condition)+"-"+std::to_string(empty_side)),{server.endpoint()});
@@ -544,8 +576,8 @@ int main() {
                 const std::string operation=kind==LocalNodeKind::LeftJoin?" LEFT JOIN ":kind==LocalNodeKind::RightJoin?" RIGHT JOIN ":" FULL JOIN ";
                 const std::string predicate=condition==0?"a.k=b.k":condition==1?"a.k=b.k AND a.v>b.v":condition==2?"a.v>b.v":condition==3?"true":"NULL::BOOLEAN";
                 const auto a="read_parquet(["+sql_string(l.string())+","+sql_string(l.string())+"]) a",b="read_parquet(["+sql_string(r.string())+","+sql_string(r.string())+"]) b";
-                const auto expected=kind==LocalNodeKind::LeftSemiJoin?"SELECT a.k,a.v FROM "+a+" SEMI JOIN "+b+" ON "+predicate:kind==LocalNodeKind::LeftAntiJoin?"SELECT a.k,a.v FROM "+a+" ANTI JOIN "+b+" ON "+predicate:
-                    kind==LocalNodeKind::RightAntiJoin?"SELECT b.k,b.v FROM "+b+" ANTI JOIN "+a+" ON "+predicate:
+                const auto expected=kind==LocalNodeKind::LeftSemiJoin?"SELECT a.k,a.v FROM "+a+" SEMI JOIN "+b+" ON "+predicate:kind==LocalNodeKind::LeftAntiJoin?"SELECT a.k,a.v FROM "+a+" LEFT JOIN (SELECT *, TRUE __present FROM "+b+") b ON "+predicate+" WHERE b.__present IS NULL":
+                    kind==LocalNodeKind::RightAntiJoin?"SELECT b.k,b.v FROM "+b+" LEFT JOIN (SELECT *, TRUE __present FROM "+a+") a ON "+predicate+" WHERE a.__present IS NULL":
                     "SELECT a.k,a.v,b.k,b.v FROM "+a+operation+b+" ON "+predicate;
                 require(db.query("("+actual+" EXCEPT ALL "+expected+") UNION ALL ("+expected+" EXCEPT ALL "+actual+")").rows==0,"outer NULL/unmatched/duplicate pair bag mismatch");
             }

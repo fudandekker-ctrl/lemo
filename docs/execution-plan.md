@@ -228,3 +228,16 @@ v9 WindowRank 共用现有窗口的单 Task/完整 Gather 校验，避免局部�
 本批累积窗口更新：LocalPlan v10 追加 WindowRows/WindowRange（UNBOUNDED PRECEDING 到 CURRENT ROW），支持已有 SUM/COUNT/MIN/MAX/AVG 与 STDDEV_SAMP；完整分区聚合可携带排序，偏移/GROUPS/EXCLUDE 仍拒绝。保留类型、NULL、字段身份，沿既有 Gather/原生 DuckDB 窗口执行；详见[标准设计](design/README.md#cumulative-window)。
 
 排名补齐：LocalPlan v11 追加 DENSE_RANK/ROW_NUMBER 原生节点，独立非空 BIGINT 字段；同一窗口的多个排名结果依次保留字段，完成后过滤。混合排名/聚合的同一 spec、NTILE/PERCENT_RANK、偏移/GROUPS/EXCLUDE 仍拒绝；排序 ties 的 ROW_NUMBER 不承诺稳定编号。分组集与标量子查询的公共契约方案为待讨论，尚未实现。
+
+<a id="range-shuffle-v12"></a>
+## Hash/Range 分布与保存格式 v12（当前实现）
+
+DatasetInput 追加 Range，RDDDependency 追加 RangeExchange，ExecutionPlan 的 ExchangeKind 追加 Range=3；对应输出布局为 Range=2。Range 与 Hash 同样有固定桶数、稳定键字段、完整生产者块和唯一消费归属，但 Range 键是已计算的 BIGINT 桶号，Writer 直接路由。普通 Hash 的私有组合键使用 LocalPlan v38；RangeBucket 与 PartitionSort 使用 v39。
+
+保存格式按需提升到 v12，在已有 v11 可选表用途/v10 Task 片段布局中保存新枚举；v1–v11 原字节读取保留。不是将旧 Hash 值解释成范围号。Task v5、Result v2/v3、Remote v7 的交接见[任务协议](task-protocol.md)。
+
+分区窗口及等值外/Semi/Anti Join 现在可读 Hash 完整等价域；集合运算按完整行 Hash；分组集分支按各 set 的真实键 Hash，空总计可复用 scalar partial/merge。持久执行图沿私有 Project 和 Narrow 来源核对键及桶归属，原始谓词、字段身份及袋语义保持。无分区窗口、非等值外连接、Mark 全局 NULL 域及不能合并的无键聚合仍保留完整输入策略。
+
+末端 Sort（可仅后接 Project/Filter）先固定共享输入，再以共用全局 min/max 界生成单调 RangeBucket，按范围 Shuffle 后在各 Task 原生排序。首键相等的行不跨桶，因此完整次级键只在桶内排序即可得到全局有序结果。任务数组必须严格按范围编号排列、每 Task 读取自己的完整范围；方向、NULL 规则、规范片段和桶覆盖重验。未经证明的 per-Task 片段变更或 AQE 改写拒绝。PG 保持分区顺序；CLI 单线程保序拼接已排序文件，不做全量再排序。
+
+当前边界不是采样分位点，浮点/DECIMAL 精度折叠、长文本共同前缀及倾斜可能集中到少数范围，不构成负载均衡或性能保证。有限 TopK 保持候选裁剪；内部排序/Limit、共享排序和宽度/证明预算不足仍保守回退。完整映射、失败与最终验证见[交付记录](work-items/shuffle-distribution.md)。
