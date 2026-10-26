@@ -62,8 +62,9 @@ bool run_cluster_cli(int argc,char **argv) {
     if (argc<2) return false;
     const std::string command=argv[1];
     if (command=="coordinator-serve") {
-        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --table NAME=FILE | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--sql-compat on]");
+        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --table NAME=FILE | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--sql-compat on] [--aqe on|off]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
+        cspark::NetworkOptions execution_options;
         cspark::TableCatalog tables;std::map<std::string,std::string> catalog_tables;
         std::optional<cspark::Endpoint> catalog_endpoint;bool iceberg_metadata=false;
         std::set<std::string> internal_tables;fs::path internal_warehouse;
@@ -71,6 +72,7 @@ bool run_cluster_cli(int argc,char **argv) {
         for(int i=4;i<argc;i+=2) {
             const std::string option=argv[i],value=argv[i+1];
             if(option=="--advertise-host")advertise=value;
+            else if(option=="--aqe"){require(value=="on" || value=="off","--aqe requires on or off");execution_options.aqe_enabled=value=="on";}
             else if(option=="--catalog")catalog_endpoint=cspark::Endpoint::parse(value);
             else if(option=="--metadata"){catalog_endpoint=cspark::Endpoint::parse(value);iceberg_metadata=true;}
             else if(option=="--internal-warehouse")internal_warehouse=fs::absolute(value).lexically_normal();
@@ -134,7 +136,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 else add(plan.source_name,plan.snapshot);
                 return cspark::lower_bound_plan(plan,fixed,partitions,cspark::JoinStrategy::Auto,scan);
             };
-        cspark::ClusterQueryService service(bind,advertise,argv[3],std::move(compiler),{},5000,
+        cspark::ClusterQueryService service(bind,advertise,argv[3],std::move(compiler),execution_options,5000,
             lower,consumption,[resolve,authorize](const std::vector<std::string> &names,const std::string &principal) {
                 authorize(principal);std::vector<cspark::BoundPlan> bindings;
                 for(const auto &name:names)bindings.push_back(cspark::source_binding(name,resolve(name,{})));

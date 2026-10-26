@@ -131,7 +131,8 @@ struct NetworkCoordinator::Impl {
             const bool available = before.available && after.available &&
                 after.user_ns >= before.user_ns && after.system_ns >= before.system_ns;
             std::ofstream out(job / "coordinator-timings.json");
-            out << "{\"version\":2,\"setup_ns\":" << setup_ns
+            out << "{\"version\":2,\"aqe_enabled\":" << (options.aqe_enabled ? "true" : "false")
+                << ",\"setup_ns\":" << setup_ns
                 << ",\"stages_ns\":" << stages_ns << ",\"final_fetch_ns\":" << final_fetch_ns
                 << ",\"finish_ns\":" << finish_ns << ",\"cleanup_ns\":" << cleanup_ns
                 << ",\"total_ns\":" << total_ns
@@ -526,7 +527,7 @@ struct NetworkCoordinator::Impl {
         uint64_t adaptive_proof_bytes = 0;
         std::optional<AdaptivePlanWriter> adaptive_writer;
         dag_callbacks.prepare = [&](uint32_t id) {
-            if (recovery || table_mode || !checked_stages.insert(id).second) return;
+            if (!options.aqe_enabled || recovery || table_mode || !checked_stages.insert(id).second) return;
             auto decision_timer = task_scheduler->control_timings()->measure(ControlTimings::AqeDecision);
             const auto &sink = find_stage(id);
             if (sink.operation != TaskOperation::LocalPlan || sink.tasks.empty() || sink.tasks[0].inputs.empty() ||

@@ -1233,3 +1233,50 @@ Q88/full run/retest; final-inputs.json additionally records corrected test hash.
 Typed recovery includes 19 cases in runs/typed-recovery-5yyy1axy/recovery-acceptance.json.
 Module boundaries 216 files and diff check passed. No further engine regression
 is needed for documentation-only closeout.
+
+<a id="aqe-policy-switch"></a>
+## Default-on AQE policy and Q88 on/off comparison (2026-10-26)
+
+User authorized a default-enabled opt-out and performance comparison, explicitly
+asked not to run tests. No CTest/unit/recovery test suite is run for this slice.
+Build and original Q88 diagnostics only; lack of new failure/recovery regression
+must remain explicit. Baseline aec81ac, codex/framework-overhead worktree.
+
+NetworkOptions adds trailing bool aqe_enabled=true, preserving existing aggregate
+initializers. coordinator-serve accepts strict --aqe on|off (omitted on), passes
+options to new queries. The prepare callback returns before checked-stage,
+candidate, proof, writer and activation work when disabled. Normal planning,
+output validation, statistics, selected Attempts, retries and checkpoints remain.
+Timing JSON reports effective saved policy. Default-on execution.context remains
+byte-layout v1; off writes v2 with aqe 0 after depot. Reader accepts v1 as on and
+v2 explicit 0/1, validates no trailing data, and resume restores saved options.
+Existing revision replay occurs before context use and is never bypassed by the
+new flag. This is source-audited recovery behavior, not newly fault-tested proof;
+old binaries reject v2. No Task/ExecutionPlan/revision wire or SQL GUC change.
+
+Diagnostic runner copies the original existing probe and adds only service AQE
+argument selection. Same executable/module/SQL/source data/comparator, SF0.01,
+Debug/macOS ARM64, one host/two one-slot Workers, telemetry on. Run order is
+default-on, off, off, explicit-on (two samples each, not a stable benchmark).
+A bounded polling collector retains execution.context before ordinary query
+release, permitting inspection of actual persisted mode without changing query
+cleanup. No concurrent regression workload is introduced.
+
+Build succeeded, no compiler warnings/errors. Four original Q88 runs all strict
+bag_equal; identical executable/module/manifest/SQL hashes, all completed attempts
+match dispatched task counts, trace drops/errors zero. Default-on and explicit-on
+both report aqe_enabled=true, context v1 and 24 revisions. Off runs report false,
+context v2/aqe 0, empty AQE traces, zero decision/record/activation calls. Contexts
+were retained before normal release; this verifies saved bytes, not C++ resume
+fault behavior. Runtime/runner/binary frozen hashes stayed unchanged across runs.
+
+SQL request seconds: default-on 8.926797, off1 4.721407, off2 5.003759,
+explicit-on 8.926524. Two-sample means: on 8.926661s vs off 4.862583s (45.53%
+lower for this sample); Stage 6.705890s vs 2.672399s; Coordinator process CPU
+5.158490s vs 1.505624s; AQE cumulative 3.679313s vs zero. Actual Worker executions
+are 88 in both policies: AQE did not reduce task count in this sample, despite
+24 revisions. This supports prioritizing AQE overhead/adoption benefit checks;
+it does not establish that AQE is useless for larger/skewed data. Default remains
+on as requested. No test suite or recovery regression was run, per explicit user
+instruction; no production-readiness/mixed-version/physical-cluster performance
+claim. Detailed samples and trace pointers: runs/aqe-switch/comparison.json.

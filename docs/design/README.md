@@ -1549,3 +1549,13 @@ as private pending state, replacing its second decode of the same bytes. Only
 after successful durable publication does it swap the pending state into its
 committed snapshot; any earlier rejection discards it. Caller expressions are
 never used as the committed graph, and full recovery replay is unchanged.
+
+AQE policy is default-on and can be disabled explicitly for new queries using
+NetworkOptions::aqe_enabled (service CLI: --aqe on|off). Disabled execution uses
+the initial physical plan and skips only new AQE decisions/proofs/revisions and
+activation. Ordinary scheduling, selected-output authority, statistics, failure
+retry and recovery checks remain. Query context persists effective policy:
+default-on retains v1 format; disabled writes v2 with an explicit boolean. Resume
+accepts old v1 as on, restores saved options and continues to replay any existing
+committed revisions independently of process defaults. This is not session SET,
+hot reload, removal of persistence, or permission to ignore a prior revision.

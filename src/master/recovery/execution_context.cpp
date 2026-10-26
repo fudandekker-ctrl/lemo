@@ -74,10 +74,11 @@ void save_execution_context(const std::filesystem::path &directory, const std::s
     for (const auto &path : sources(plan)) context.local_inputs.emplace(path, fingerprint_local_file(path));
     validate(context, plan);
     std::ostringstream out;
-    out << "CSPARK_EXECUTION_CONTEXT 1\n" << std::quoted(query) << ' ' << mode_name(mode) << '\n'
+    out << "CSPARK_EXECUTION_CONTEXT " << (options.aqe_enabled ? 1 : 2) << '\n' << std::quoted(query) << ' ' << mode_name(mode) << '\n'
         << options.max_attempts << ' ' << options.rpc_timeout_ms << ' ' << options.task_timeout_ms << ' '
-        << options.admission_timeout_ms << ' ' << std::quoted(options.advertise_host) << ' ' << std::quoted(depot.str()) << '\n'
-        << context.local_inputs.size() << '\n';
+        << options.admission_timeout_ms << ' ' << std::quoted(options.advertise_host) << ' ' << std::quoted(depot.str()) << '\n';
+    if (!options.aqe_enabled) out << "aqe 0\n";
+    out << context.local_inputs.size() << '\n';
     for (const auto &entry : context.local_inputs)
         out << std::quoted(entry.first.string()) << ' ' << entry.second.bytes << ' ' << std::quoted(entry.second.sha256) << '\n';
     const auto text = out.str(); require(text.size() <= max_bytes, "context too large");
@@ -97,7 +98,9 @@ QueryExecutionContext read_execution_context(const std::filesystem::path &direct
     const auto after = fingerprint_local_file(path);
     require(before.bytes == after.bytes && before.sha256 == after.sha256 && text.find('\0') == std::string::npos, "context changed or contains NUL");
     std::istringstream in(text); std::string magic, mode;
-    require(bool(in >> magic) && magic == "CSPARK_EXECUTION_CONTEXT" && number(in, 1) == 1, "unsupported context version");
+    require(bool(in >> magic) && magic == "CSPARK_EXECUTION_CONTEXT", "unsupported context magic");
+    const auto version = number(in, 2);
+    require(version == 1 || version == 2, "unsupported context version");
     require(!query.empty() && quoted(in) == query, "query identity mismatch"); require(bool(in >> mode), "missing mode");
     QueryExecutionContext result;
     if (mode == "query") result.mode = QueryExecutionMode::Query;
@@ -110,7 +113,9 @@ QueryExecutionContext read_execution_context(const std::filesystem::path &direct
     o.max_attempts = static_cast<uint32_t>(number(in, 1000));
     o.rpc_timeout_ms = static_cast<int>(number(in, 60000)); o.task_timeout_ms = static_cast<int>(number(in, 3600000));
     o.admission_timeout_ms = static_cast<int>(number(in, 3600000)); o.advertise_host = quoted(in);
-    result.depot = Endpoint::parse(quoted(in)); const auto count = number(in, 10000);
+    result.depot = Endpoint::parse(quoted(in));
+    if (version == 2) { std::string field; require(bool(in >> field) && field == "aqe", "missing AQE setting"); o.aqe_enabled = number(in, 1) != 0; }
+    const auto count = number(in, 10000);
     for (uint64_t i = 0; i < count; ++i) {
         const auto source = quoted(in); const auto bytes = number(in, UINT64_MAX); const auto digest = quoted(in);
         require(result.local_inputs.emplace(source, FileFingerprint{bytes, digest}).second, "duplicate source");

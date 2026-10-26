@@ -218,3 +218,10 @@ Q88 bag_equal; record 2.586 -> 2.013s, Stage share 35.9% -> 29.6%, request
 59/60: one S3 test assumed resolved rather than preserved symlink paths. Corrected
 only that fixture expectation; its original test passed on retest, reusing the
 unchanged binary's other 59 passes and 19 recovery cases. See [record](../work-items/architecture-evolution.md#aqe-snapshot-reuse).
+
+AQE opt-out (2026-10-26): default on, coordinator-serve --aqe on|off and per-query
+C++ NetworkOptions::aqe_enabled. Effective policy is saved (on context v1, off
+context v2) and reported in timings; existing revision replay is preserved.
+Q88 ABBA two samples each: mean on 8.93s vs off 4.86s, same 88 Worker tasks,
+all strict bag_equal; small-data diagnostic only. Build/Q88 only, no automated
+or recovery tests by user instruction. See [record](../work-items/architecture-evolution.md#aqe-policy-switch).

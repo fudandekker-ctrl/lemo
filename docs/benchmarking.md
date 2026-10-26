@@ -479,3 +479,26 @@ metric name with zero calls on this path; `record_plan_encode` still includes
 the complete decode/validation and now retains its result. Compare their combined
 cost and total record time before/after; zero duplicate-decode time does not mean
 validation was skipped. The first writer construction is unchanged.
+
+### AQE enable/disable comparison
+
+`coordinator-serve ... --aqe on|off` selects the policy for new queries on that
+service; omitted means on. This is a service-start option, not a SQL GUC or hot
+reload. C++ callers can set `NetworkOptions::aqe_enabled` per query. Off skips new
+AQE decisions before candidate evaluation/proof preparation/record append and
+activation; it retains initial physical planning, ordinary task output validation,
+selection, statistics, retries and checkpoints. It does not delete or ignore
+previously committed AQE revisions during resume. The effective saved option is
+reported as `aqe_enabled` in Coordinator timing JSON.
+
+Default-on writes the unchanged execution.context v1 bytes. Off writes v2 with
+an `aqe 0` line after depot options; this reader accepts v1 (on) and v2 (explicit
+boolean), and resume restores saved options before execution. Older binaries
+reject v2; no mixed-version off-context recovery is claimed. Task/ExecutionPlan
+and adaptive revision wire formats are unchanged. Changing process policy cannot
+rewrite an existing query's recovery history.
+
+Compare original SQL/data/types/comparator with one binary and identical
+telemetry/topology. Compare whole SQL request and Worker execution counts as well
+as AQE time: off can launch more tasks, so AQE time is not a predicted end-to-end
+saving. A small interleaved on/off sample is diagnostic, not a stable benchmark.
