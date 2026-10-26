@@ -1,6 +1,7 @@
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/master/local_scheduler.hpp"
 #include "cspark/master/network_scheduler.hpp"
+#include "cspark/master/control_timings.hpp"
 #include "cspark/executor/executor.hpp"
 
 #include <chrono>
@@ -284,6 +285,19 @@ int main(int argc, char **argv) {
     if (argc == 3 && std::string(argv[1]) == "worker") return worker(argv[2]);
     const auto root = fs::temp_directory_path() / ("cspark retry 'quoted'-" + std::to_string(getpid()));
     try {
+        using Timing = cspark::ControlTimings;
+        const auto distribution = Timing::summarize({
+            {Timing::AqeDecision, 0, 10}, {Timing::TaskPrepare, 5, 15},
+            {Timing::TaskSubmit, 6, 9}, {Timing::ResultValidate, 12, 18}}, 2, 20);
+        require(distribution.coverage_ns == std::array<uint64_t, 8>{2,3,2,5,3,0,3,0},
+            "control timing overlap partition or window clipping");
+        require(distribution.elapsed_ns[Timing::AqeDecision] == 8 &&
+            distribution.elapsed_ns[Timing::TaskPrepare] == 10 &&
+            distribution.elapsed_ns[Timing::TaskSubmit] == 3 &&
+            distribution.elapsed_ns[Timing::ResultValidate] == 6,
+            "control timing cumulative duration differs from union coverage");
+        require(Timing::summarize({}, 2, 20).coverage_ns[0] == 18,
+            "empty control timing window lost unmeasured time");
         test_scheduling_boundary();
         test_network_scheduler_boundary();
         require(argc == 2, "expected production executable path");

@@ -81,6 +81,7 @@ struct NetworkCoordinator::Impl {
     std::vector<PublishedTableOutput> published_outputs;
     std::shared_ptr<DuckDBExecutor> final_executor;
     uint64_t setup_ns = 0, stages_ns = 0, final_fetch_ns = 0, finish_ns = 0;
+    uint64_t control_begin_ns = 0, control_end_ns = 0;
 
     static uint64_t elapsed(std::chrono::steady_clock::time_point start) {
         return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -113,7 +114,9 @@ struct NetworkCoordinator::Impl {
                 << ",\"total_ns\":" << total_ns
                 << ",\"process_cpu_available\":" << (available ? "true" : "false")
                 << ",\"process_user_ns\":" << (available ? after.user_ns - before.user_ns : 0)
-                << ",\"process_system_ns\":" << (available ? after.system_ns - before.system_ns : 0) << "}\n";
+                << ",\"process_system_ns\":" << (available ? after.system_ns - before.system_ns : 0) << ",\"control\":";
+            task_scheduler->control_timings()->write_json(out, control_begin_ns, control_end_ns);
+            out << "}\n";
             out.close();
             if (!out) throw std::runtime_error("cannot save Coordinator timings");
         } catch (const std::exception &error) {
@@ -455,6 +458,7 @@ struct NetworkCoordinator::Impl {
         for (const auto &entry : external) depot->publish(entry.second.key, entry.first);
         setup_ns = elapsed(phase_start);
         phase_start = std::chrono::steady_clock::now();
+        control_begin_ns = task_scheduler->control_timings()->now();
         outputs = std::make_unique<StageOutputTracker>(plan, query,
             fingerprint_local_file(job / "execution.plan").sha256, job);
         auto find_stage = [&](uint32_t id) -> const PlanStage & {
@@ -462,6 +466,7 @@ struct NetworkCoordinator::Impl {
             check(found != plan.stages.end(), "lineage stage missing"); return *found;
         };
         auto make_request = [&](const PlanStage &planned, const PlanTask &task) {
+            auto task_build_timer = task_scheduler->control_timings()->measure(ControlTimings::TaskBuild);
             RemoteTask request;
             request.spec = plan_task_spec(plan, planned, task, {query, planned.id, task.id, 0}, "/network/output");
             request.spec.inputs.clear();
@@ -499,6 +504,7 @@ struct NetworkCoordinator::Impl {
         std::optional<AdaptivePlanWriter> adaptive_writer;
         dag_callbacks.prepare = [&](uint32_t id) {
             if (recovery || table_mode || !checked_stages.insert(id).second) return;
+            auto decision_timer = task_scheduler->control_timings()->measure(ControlTimings::AqeDecision);
             const auto &sink = find_stage(id);
             if (sink.operation != TaskOperation::LocalPlan || sink.tasks.empty() || sink.tasks[0].inputs.empty() ||
                 !sink.tasks[0].inputs[0].producer) return;
@@ -530,7 +536,9 @@ struct NetworkCoordinator::Impl {
                 coalesce_stage_partitions(plan, id, *materialized);
             if (!decision && secondary) decision = broadcast_join_partitions(plan, id, *materialized, *secondary);
             if (!decision && secondary) decision = coalesce_join_partitions(plan, id, *materialized, *secondary);
+            decision_timer.stop();
             if (!decision) return;
+            auto record_timer = task_scheduler->control_timings()->measure(ControlTimings::AqeRecord);
             check_cancelled();
             // The scheduler state lock fences selection/invalidation throughout
             // preparation. Publish the revision before any revised task exists.
@@ -554,6 +562,8 @@ struct NetworkCoordinator::Impl {
             }
             if (!adaptive_writer) adaptive_writer.emplace(job, plan, query);
             if (!adaptive_writer->append(plan, *materialized, *decision, secondary)) return;
+            record_timer.stop();
+            auto activate_timer = task_scheduler->control_timings()->measure(ControlTimings::AqeActivate);
             outputs->replace_unstarted_tasks(decision->plan, decision->revised_stages);
             stage_executions->replace_unstarted_tasks(decision->plan, decision->revised_stages);
             plan = decision->plan;
@@ -625,6 +635,7 @@ struct NetworkCoordinator::Impl {
             }
         };
         dag.run(*task_scheduler, dag_callbacks);
+        control_end_ns = task_scheduler->control_timings()->now();
         stages_ns = elapsed(phase_start);
         phase_start = std::chrono::steady_clock::now();
         std::vector<Selected> results;

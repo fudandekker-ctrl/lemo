@@ -371,3 +371,33 @@ Join 分别追加 `--workload join --join-strategy shuffle --expect-join-strateg
 该模式已于 2026-10-22 在 macOS/Linux VM 布局实测通过，证据位于 `runs/cross-os-lost-mirror/`。故障期间的 Linux Worker PID/命令核对及 SIGKILL 记录为 `worker-kill.json`；移走的镜像文件及摘要保留。恢复 Worker 完成 3 个任务、重新读取 399 字节源文件，活动选择集合仅包含 producer attempt 1 和两个 consumer attempt 1。旧 producer attempt 0 选择文件留作历史，但已有 invalidated 标记，不参与结果。生产代码未修改，故障仅注入到新建测试查询。
 
 正常 PG 游标现改为远端清单后逐分区下载。Coordinator 的 final_fetch_ns/finish_ns 不再覆盖游标消费期文件传输，不能与旧全量结果下载版本直接比较；本地结果暂存额度随副本删除归还，Worker 结果保留有独立额度及 TTL。当前未运行这一路径的基准，也无网络字节、峰值磁盘或延迟收益证据。
+
+
+### Query control phase wall intervals
+
+`coordinator-timings.json` retains version 2 and its existing fields. The optional
+`control` object (version 1) measures only the main Stage execution window using
+a query-local monotonic clock. It is advisory and never authorizes task dispatch,
+output selection or recovery. It does not alter optimization choices or retries.
+
+`phases` reports calls and cumulative wall nanoseconds for AQE eligibility/decision
+(`aqe_decision`), proof collection/decision validation/encoding/immutable publication
+(`aqe_record`), and activation (`aqe_activate`); task request construction/admission,
+preparation/checkpoint/capability checks, and submit RPC; status RPC, result validation
+(including output hashes), durable selection/resource release, and DAG completion
+application (including output statistics). Async timers start when the pool closure
+executes, excluding queue residence. Scope exit records exceptions as well as success.
+The phase call count is a count of measured operations, not a task count.
+
+Concurrent cumulative times are not an additive wall-time partition. `coverage_ns`
+is an eight-element nonoverlapping partition of `window_ns`: index bits 1, 2 and 4
+mean AQE, preparation/dispatch and completion respectively. Index 0 is time outside
+these measured operations (including Worker execution, pool/poll/lock waits and
+uninstrumented bookkeeping); indices 3/5/6/7 explicitly retain overlapping groups.
+Intervals are clipped to the Stage window; summing all eight entries equals that
+window. CPU usage and Worker timings remain separate, overlapping views.
+
+A query retains at most 100000 intervals; `dropped_spans` makes truncation visible.
+Missing diagnostics or a nonzero drop count cannot establish complete coverage.
+Reporting happens after scheduler work drains, inside existing best-effort timing
+publication. No Task/ExecutionPlan wire or saved recovery format changes.

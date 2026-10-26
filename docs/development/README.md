@@ -184,3 +184,5 @@ LocalPlan v34已接CORR双参数相关系数，沿完整组及既有窗口执行
 框架开销修正（2026-10-26，基线f5925c3）：正常AQE更新使用查询内AdaptivePlanWriter增量追加，避免逐次加载并重放此前整条修订链；本次决策校验、不可变记录格式/预算、发布先于任务激活及显式恢复完整重放保持。HA留待后续。Q96/Q83/Q88同SQL同数据对照与受影响范围验收见[本轮记录](../work-items/architecture-evolution.md#aqe-incremental-writer)；最终受影响范围17/17通过，Q83请求15.64→7.55秒，Q88本轮基线RPC失败→15.42秒严格一致；单轮诊断不作为稳定基准。
 
 AQE编码去重（基线6a71fc4）：本次决策的规范计划编码复用于比对、记录和已提交内存状态；不改变校验、记录格式或恢复语义。原始三条诊断及受影响17项验收见[本轮记录](../work-items/architecture-evolution.md#aqe-canonical-plan-reuse)，受影响范围17/17通过；本轮单轮Q83 7.38→6.41秒、Q88 16.37→14.23秒，均严格一致，非稳定性能基准。
+
+控制面计时（基线b2acadb）：仅增加主Stage窗口的AQE/准备派发/完成确认及子段区间，显式扣除并发重叠、不改优化逻辑。Q83/Q88严格一致，AQE区间占Stage窗口60.0%/76.2%，内部record/activate为最大两项；6/6受影响范围通过。计量定义见[基准口径](../benchmarking.md)，结果见[本轮记录](../work-items/architecture-evolution.md#control-phase-timings)。

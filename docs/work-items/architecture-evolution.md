@@ -949,3 +949,17 @@ dataset专项新增两次增量追加后由原loader严格重放、错误generat
 
 
 最终受影响范围一次17/17通过，288.16秒；pg_resident168.77秒、typed_execution46.96秒、typed_recovery原19情形全部通过（runs/typed-recovery-qei2b3ct/recovery-acceptance.json），所有六项network_resume与网络综合/DAG/生命周期、调度重试、消费取消均通过。无bootstrap失败或最终测试失败；早期在线采样的08006仅为单独诊断记录，未抹去。模块边界213文件、差异检查通过，运行源码/测试/binary/module冻结摘要验收后未变。交付汇总runs/framework-overhead-next/delivery-summary.json，范围注册final-registration.log与最终日志final-regression.log保留。未运行完整99或全仓CTest，不扩大性能结论；仅文档收尾不重复引擎回归。本地按本修正边界提交、不推送。
+
+
+<a id="control-phase-timings"></a>
+## Q83/Q88三段控制面计时（2026-10-26）
+
+用户明确只补AQE/任务准备派发/完成确认三段计时，先不改优化逻辑。基线b2acadb，同worktree/分支。新增查询内有界ControlTimings单调时钟区间，AQE分decision/record/activate，任务分build/admission/prepare/submit，完成分status/validate/select/apply。异步区间只记实际closure服务时间，不将队列等待伪装成工作；累计耗时与三个类别重叠mask覆盖分别输出，coverage_ns八项严格分割主Stage窗口。新字段嵌入原coordinator-timings.json v2的control v1对象；旧字段、调度顺序、优化决策、Task/ExecutionPlan/恢复格式不变。计时失败不改变执行结果，最多100000个区间且显式报告丢弃数。
+
+scheduler_retry新增确定性窗口裁剪、同组嵌套及跨组并发覆盖断言，开发聚焦1/1通过（4.22秒）。最终选dataset/scheduler_retry/typed_execution/typed_recovery/network_lifecycle/network_dag_recovery六项，覆盖调度/异步结果/真实失败/取消与DAG恢复；另用原始Q83/Q88真实PG链路严格比较。仅计时新增、不改PG转换/Worker/物理策略，不跑无关全仓或原始99。模块边界214文件；代码/文档/环境预检后对最终制品执行该范围一次。耗时分布与最终范围结果待补。
+
+
+同SQL/数据/来源类型及原比较器的真实PG单轮诊断完成：Q83请求6.533秒、主Stage窗口4.694秒，Q88请求14.899秒、窗口12.465秒，分别ordered_equal/bag_equal。AQE类别区间并集Q83 2.816秒/60.0%、Q88 9.499秒/76.2%；准备派发并集0.489秒/10.4%、0.679秒/5.4%；完成确认并集0.764秒/16.3%、1.228秒/9.9%。类别间有并发重叠0.224秒/4.8%、0.384秒/3.1%，必须扣除后再加未覆盖0.850秒/18.1%、1.442秒/11.6%，不能将并发累计百分比直接相加。AQE内部decision/record/activate：Q83 0.469/1.411/0.936秒，Q88 1.341/4.670/3.488秒；record含本次决策复核/编码与持久化，不冒称纯fsync。Q83/Q88实际记录13/24次更新，准备/提交/结果校验各62/88次，与Worker执行数一致。两个报告dropped_spans均0、8项coverage之和精确等于窗口，计时纳秒窗口与既有stages_ns差小于1微秒。完整分布runs/control-timing/distribution.json，原始SQL与observe在tpcds目录；不据前后单轮波动宣称性能变化，当前未做新的定点优化。
+
+
+最终受影响范围一次6/6通过，66.03秒；typed_recovery原19种情形全部通过（runs/typed-recovery-xkweitxk/recovery-acceptance.json），调度重试与网络DAG/生命周期取消亦通过；真实PG原始Q83/Q88严格一致。无环境bootstrap失败或测试失败。模块边界214文件、差异检查与计时覆盖完整性检查通过，运行源码/测试/binary/module冻结摘要验收后未变。仅文档收尾不重复引擎验证。改动仅诊断计时，不宣称性能优化或master HA；本地按计时边界提交、不推送。

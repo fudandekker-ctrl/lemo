@@ -3,6 +3,7 @@
 #include "cspark/master/scheduler_backend.hpp"
 #include "cspark/master/task_set_manager.hpp"
 #include "cspark/master/async_work.hpp"
+#include "cspark/master/control_timings.hpp"
 #include <map>
 #include <memory>
 #include <set>
@@ -64,6 +65,7 @@ public:
     // Withdraw pending readiness, stop central advancement and join in-flight callback/I/O work
     // before the Coordinator releases outputs or callback owners.
     void detach();
+    std::shared_ptr<ControlTimings> control_timings() const { return control_timings_; }
 private:
     friend class TaskSchedulerImpl;
     std::vector<TaskSetEvent> advance();
@@ -95,6 +97,7 @@ private:
     std::exception_ptr failure_;
     std::vector<TaskSetEvent> delivered_;
     std::vector<SchedulingWorker> returned_losses_;
+    std::shared_ptr<ControlTimings> control_timings_ = std::make_shared<ControlTimings>();
 };
 
 // Master-wide owner of all active query TaskSets. A single control thread applies
