@@ -248,3 +248,16 @@ G1只在根查询恢复PG去重前的GROUP BY原始表达式；嵌套查询若`S
 最终聚焦`pg_values_subqueries/pg_cast_boundary/pg_adapter`3/3（111.03秒），日志`runs/sql-foundations/batch-g5-final-focused.log`；CAST专项55条结果/OID检查、双域共享图三种停PG恢复，制品`runs/pg-resident-ag6fjjp5/cast-boundary-acceptance.json`。最后明确保留无相关SELECT标量子查询组合，并将分组项子查询/相关消费者与其区分；相关scope仍明确拒绝。Python语法、218文件模块边界、构建无警告、文档变更链接和diff检查通过。没有协议、Worker或依赖版本改动，不重复无关core或全仓回归；仍仅macOS单机多进程证据，持续目标保持开放。
 
 最终制品resident `--case grouping-sets`通过，保留真实NULL/汇总NULL、重复集、空总计、位序、HAVING、AVG、窗口及多Worker组合，见`runs/sql-foundations/batch-g5-grouping-sets.log`与`runs/pg-resident-6eitcgw9/`。未改变故障强度、超时、数据规模或测试注册。
+
+
+## G6：嵌套JOIN的局部分组namespace与nulling域
+
+G3的局部分组ParseState拒绝所有RTE_JOIN，导致普通嵌套JOIN显式整数CAST分组仍0A000。本批按固定PG17.4 `parse_clause.c::transformFromClauseItem/markRelsAsNulledBy`从已绑定jointree重建命名可见性及nullable侧：无别名JOIN保留输入的限定表名但隐藏不限定列入口，JOIN别名隐藏全部输入，USING AS别名只暴露合并列；LEFT/RIGHT/FULL分别标记nullable子树，含其内部JOIN输出。保留真实RTE索引、权限信息、类型/typmod/collation和原参数钩子。
+
+JOIN namespace的输出Var继续由已有`normalize_numeric`调用PG `flatten_join_alias_vars`展开，保留USING共同类型、FULL COALESCE及外层nullingrels，不手写另一份合并值规则。这样直接输入字段、合并字段、重命名JOIN输出和多层外连接恢复为同一owned表达式与稳定字段。未改公共协议/Worker、PG core或规划/执行权威。外层相关引用与分组项子查询仍须自身绑定契约，不将本批作为一般相关分组完成。
+
+新增INNER/LEFT/RIGHT/FULL/CROSS、NATURAL FULL、USING别名、整体JOIN别名/列重命名、FULL再接LEFT，分别用独立Python结果检查缺席输入NULL、合并值和计数。另含派生除法使USING共同类型由初始INTEGER变为DOUBLE，再在嵌套GROUPING SETS拆分CAST/非CAST域；错误SELECT和GROUPING参数要求42803。保存从单一共享base输入形成嵌套FULL JOIN及双域分组的共享图，NULL安全自连接后停PG验证复用、Worker重启lineage重算和原预算；保持原恢复夹具故障强度。
+
+首轮CAST/JOIN新增形状1/1（88.37秒）后补USING共同类型重定型、非法分组及保存JOIN图恢复。最终`pg_cast_boundary/pg_adapter`2/2（91.36秒），日志`runs/sql-foundations/batch-g6-final-focused.log`；CAST专项67条结果/OID检查和嵌套FULL JOIN共享图三种停PG恢复，制品`runs/pg-resident-lc6dw7mf/cast-boundary-acceptance.json`。独立resident `--case join-using`通过49条SQL、标签/类型、NULL/重复/嵌套/参数、列权限和缓存撤权检查，见`runs/sql-foundations/batch-g6-join-using.log`及`runs/pg-resident-x5436uqw/`；`--case grouping-sets`亦通过NULL/小计、重复集、空总计、位序、HAVING、AVG、窗口、多Worker，见`batch-g6-grouping-sets.log`与`runs/pg-resident-lmvphj9g/`。
+
+构建无警告、Python语法、218文件模块边界、文档新增链接与diff检查通过；无测试注册、超时、故障强度或数据规模缩减。公共协议/执行器未改，不重复其core或全仓回归。仍仅macOS单机多进程验证；目标继续推进外层相关及分组子查询、其他子查询需求域、窗口帧、SRF/UDF等原范围。

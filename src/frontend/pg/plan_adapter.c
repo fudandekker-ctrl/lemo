@@ -1028,18 +1028,53 @@ static bool group_casts_need_preservation(QueryScope *scope,List *targets,Normal
     }
     return false;
 }
+/* PG17.4 parse_clause.c::markRelsAsNulledBy records the nullable side
+ * and every nested join output. The parser's Var builder consumes this map. */
+static void group_mark_nulling(ParseState *state,Node *node,Index join,unsigned depth) {
+    Index index;check_stack_depth();if(depth>=64)cspark_pg_unsupported("group join nulling depth");
+    if(IsA(node,RangeTblRef))index=((RangeTblRef *)node)->rtindex;
+    else if(IsA(node,JoinExpr)){JoinExpr *nested=(JoinExpr *)node;
+        group_mark_nulling(state,nested->larg,join,depth+1);group_mark_nulling(state,nested->rarg,join,depth+1);index=nested->rtindex;
+    }else{cspark_pg_unsupported("group join nulling shape");return;}
+    if(!index || index>(Index)list_length(state->p_nullingrels))cspark_pg_unsupported("group join nulling identity");
+    ListCell *slot=list_nth_cell(state->p_nullingrels,index-1);lfirst(slot)=bms_add_member(lfirst(slot),join);
+}
+static List *group_from_namespace(ParseState *state,Node *node,ParseNamespaceItem **items,unsigned depth) {
+    ListCell *cell;List *names=NIL;check_stack_depth();if(!node || depth>=64)cspark_pg_unsupported("group FROM namespace depth");
+    if(IsA(node,FromExpr)){foreach(cell,((FromExpr *)node)->fromlist)names=list_concat(names,group_from_namespace(state,lfirst(cell),items,depth+1));return names;}
+    if(IsA(node,RangeTblRef)){Index index=((RangeTblRef *)node)->rtindex;
+        if(!index || index>(Index)list_length(state->p_rtable) || !items[index])cspark_pg_unsupported("group range namespace identity");
+        items[index]->p_rel_visible=true;items[index]->p_cols_visible=true;return list_make1(items[index]);
+    }
+    if(!IsA(node,JoinExpr))cspark_pg_unsupported("group FROM namespace shape");
+    JoinExpr *join=(JoinExpr *)node;Index index=join->rtindex;
+    if(!index || index>(Index)list_length(state->p_rtable) || !items[index])cspark_pg_unsupported("group join namespace identity");
+    names=list_concat(group_from_namespace(state,join->larg,items,depth+1),group_from_namespace(state,join->rarg,items,depth+1));
+    list_nth_cell(state->p_joinexprs,index-1)->ptr_value=join;
+    if(join->jointype==JOIN_LEFT || join->jointype==JOIN_FULL)group_mark_nulling(state,join->rarg,index,0);
+    if(join->jointype==JOIN_RIGHT || join->jointype==JOIN_FULL)group_mark_nulling(state,join->larg,index,0);
+    if(join->join_using_alias){ParseNamespaceItem *using=palloc(sizeof(*using));*using=*items[index];using->p_names=join->join_using_alias;
+        using->p_rel_visible=true;using->p_cols_visible=true;names=lappend(names,using);
+    }
+    /* A JOIN alias hides its inputs; otherwise only their qualified names
+     * remain visible. Merged columns are exposed once through the join. */
+    if(join->alias)names=NIL;else foreach(cell,names)((ParseNamespaceItem *)lfirst(cell))->p_cols_visible=false;
+    items[index]->p_rel_visible=join->alias!=NULL;items[index]->p_cols_visible=true;
+    return lappend(names,items[index]);
+}
 /* Recreate only the local name binding for raw GROUP BY expressions. PG has
  * already bound/authorized the Query; no SQL is executed or relation replanned.
  * Match PG17.4 parse_relation.c namespace columns, including dropped slots.
- * JOIN nulling/USING namespaces and outer references need their own preservation. */
+ * JOIN output Vars are expanded by the existing PG flatten_join_alias_vars
+ * normalization, retaining USING coercion/COALESCE and outer nulling sets. */
 static ParseState *group_scope_parse_state(QueryScope *scope,NormalizeContext *context) {
-    ParseState *state=make_parsestate(NULL);ListCell *cell;int index=0;
+    ParseState *state=make_parsestate(NULL);ListCell *cell;int index=0;ParseNamespaceItem *items[257]={0};
     state->p_sourcetext=context->pstate->p_sourcetext;
     state->p_paramref_hook=context->pstate->p_paramref_hook;state->p_coerce_param_hook=context->pstate->p_coerce_param_hook;state->p_ref_hook_state=context->pstate->p_ref_hook_state;
     state->p_rtable=scope->query->rtable;state->p_rteperminfos=scope->query->rteperminfos;
     for(int level=1;level<=64;++level)if(contain_vars_of_level((Node *)scope->query,level))cspark_pg_unsupported("correlated grouping casts require preserved outer namespace");
     foreach(cell,state->p_rtable){RangeTblEntry *r=lfirst(cell);List *names=NIL,*vars=NIL;ListCell *value;ParseNamespaceItem *item;int column=0;++index;
-        if(r->rtekind==RTE_JOIN)cspark_pg_unsupported("nested grouping casts require preserved join namespace");
+        state->p_nullingrels=lappend(state->p_nullingrels,NULL);state->p_joinexprs=lappend(state->p_joinexprs,NULL);
         if(!r->inFromCl)continue;
         expandRTE(r,index,0,-1,true,&names,&vars);
         if(list_length(names)!=list_length(r->eref->colnames) || list_length(vars)!=list_length(names))cspark_pg_unsupported("grouping scope column dimensions");
@@ -1052,8 +1087,9 @@ static ParseState *group_scope_parse_state(QueryScope *scope,NormalizeContext *c
             field->p_vartype=var->vartype;field->p_vartypmod=var->vartypmod;field->p_varcollid=var->varcollid;
             field->p_varnosyn=var->varnosyn;field->p_varattnosyn=var->varattnosyn;
         }
-        item->p_rel_visible=true;item->p_cols_visible=true;item->p_lateral_ok=true;state->p_namespace=lappend(state->p_namespace,item);
+        item->p_rel_visible=true;item->p_cols_visible=true;item->p_lateral_ok=true;items[index]=item;
     }
+    state->p_namespace=group_from_namespace(state,(Node *)scope->query->jointree,items,0);
     return state;
 }
 typedef struct GroupClauseBinding {NormalizeContext *context;ParseState *state;List *values;} GroupClauseBinding;

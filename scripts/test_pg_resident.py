@@ -1248,10 +1248,35 @@ def main():
                 rows,errors,_,_=client.query(invalid_group);assert errors and errors[0]['C']=='42803',(invalid_group,rows,errors)
             ambiguous_nested='SELECT * FROM (SELECT id/2 AS v,COUNT(*) AS n FROM business.items GROUP BY CAST(id/2 AS INTEGER)) t'
             rows,errors,_,_=client.query(ambiguous_nested);assert errors and errors[0]['C']=='42803',(ambiguous_nested,rows,errors)
-            for nested in [
-                'SELECT * FROM (SELECT CAST(a.id/2 AS INTEGER) AS v,COUNT(*) FROM business.items a JOIN business.items b ON a.id=b.id GROUP BY a.id/2) t',
+            left_source='(SELECT id FROM business.items WHERE id<12) a'
+            right_source='(SELECT id FROM business.items WHERE id>=6 AND id<18) b'
+            join_checks=[
+                ('business.items a JOIN business.items b ON a.id=b.id','a.id',[[round(i/2),1] for i in range(23)]),
+                (left_source+' LEFT JOIN '+right_source+' ON a.id=b.id','b.id',[[round(i/2),1] for i in range(6,12)]+[[None,6]]),
+                (left_source+' RIGHT JOIN '+right_source+' ON a.id=b.id','a.id',[[round(i/2),1] for i in range(6,12)]+[[None,6]]),
+                (left_source+' FULL JOIN '+right_source+' USING(id)','id',[[round(i/2),1] for i in range(18)]),
+                ('('+left_source+' FULL JOIN '+right_source+' USING(id)) j','j.id',[[round(i/2),1] for i in range(18)]),
+                (left_source+' FULL JOIN '+right_source+' USING(id) AS u','u.id',[[round(i/2),1] for i in range(18)]),
+                ('('+left_source+' FULL JOIN '+right_source+' ON a.id=b.id) j(left_id,right_id)','j.left_id',[[round(i/2),1] for i in range(12)]+[[None,6]]),
+                (left_source+' NATURAL FULL JOIN '+right_source,'id',[[round(i/2),1] for i in range(18)]),
+                ('(SELECT id FROM business.items WHERE id<3) a CROSS JOIN (SELECT id FROM business.items WHERE id<2) b','a.id',[[round(i/2),2] for i in range(3)]),
+                ('(SELECT id FROM business.items WHERE id<4 OR id=22) c LEFT JOIN ((SELECT id FROM business.items WHERE id<2) a FULL JOIN (SELECT id FROM business.items WHERE id>=1 AND id<3) b USING(id)) j ON c.id=j.id','j.id',[[0,1],[0,1],[1,1],[None,2]]),
+            ]
+            for source,key,expected in join_checks:
+                expected=sorted(expected,key=lambda row:(row[0] is None,row[0] or 0,row[1]))
+                cast_check('SELECT * FROM (SELECT CAST('+key+'/2 AS INTEGER) AS v,COUNT(*) AS n FROM '+source+' GROUP BY '+key+'/2) t ORDER BY v NULLS LAST,n',expected,[23,20])
+            retyped_join='((SELECT id/2 AS k FROM business.items WHERE id<6) a FULL JOIN (SELECT id AS k FROM business.items WHERE id<4) b USING(k)) j'
+            merged=[i/2 for i in range(6)]+[3]
+            cast_check('SELECT * FROM (SELECT CAST(j.k/2 AS INTEGER) AS v,COUNT(*) AS n FROM '+retyped_join+' GROUP BY j.k/2) t ORDER BY v,n',sorted([[round(k/2),1] for k in merged]),[23,20])
+            merged_groups=Counter(round(k) for k in merged)
+            retyped_split=[[k,None,n,1] for k,n in merged_groups.items()]+[[None,k,1,2] for k in merged]+[[None,None,len(merged),3]]
+            retyped_split.sort(key=lambda row:(row[3],row[1] is None,row[1] or 0,row[0] is None,row[0] or 0))
+            cast_check('SELECT * FROM (SELECT CAST(j.k AS INTEGER) AS v,j.k AS d,COUNT(*) AS n,GROUPING(CAST(j.k AS INTEGER),j.k) AS g FROM '+retyped_join+' GROUP BY GROUPING SETS ((CAST(j.k AS INTEGER)),(j.k),())) t ORDER BY g,d NULLS LAST,v NULLS LAST',retyped_split,[23,701,20,23])
+            for bad_join_group in [
+                'SELECT * FROM (SELECT a.id/2 AS v,COUNT(*) FROM business.items a JOIN business.items b ON a.id=b.id GROUP BY CAST(a.id/2 AS INTEGER)) t',
+                'SELECT * FROM (SELECT CAST(id/2 AS INTEGER),GROUPING(id/2) FROM '+left_source+' FULL JOIN '+right_source+' USING(id) GROUP BY CAST(id/2 AS INTEGER)) t',
             ]:
-                rows,errors,_,_=client.query(nested);assert errors and errors[0]['C']=='0A000',(nested,rows,errors)
+                rows,errors,_,_=client.query(bad_join_group);assert errors and errors[0]['C']=='42803',(bad_join_group,rows,errors)
             small=query('SELECT id,value FROM business.small_numbers ORDER BY id')
             raw_groups=Counter(None if row[1] is None else int(row[1])/2 for row in small)
             nullable_expected=sorted([[None if key is None else round(key),count] for key,count in raw_groups.items()],key=lambda row:(row[0] is None,row[0] or 0,row[1]))
@@ -1274,8 +1299,9 @@ def main():
             statement=b'cast_schema';client.socket.sendall(packet(b'P',statement+b'\0'+request.encode()+b'\0'+struct.pack('!H',0))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
             _,errors,desc,_=client.read_until(b'Z');assert not errors and cast_fields(desc)==[(23,-1)],(errors,desc)
             client.socket.sendall(packet(b'C',b'S'+statement+b'\0')+packet(b'S'));client.read_until(b'Z')
-            shared_sql='WITH base AS MATERIALIZED (SELECT id FROM business.items),x(v,d,n,g) AS MATERIALIZED (SELECT CAST(id/2 AS INTEGER) AS v,id/2 AS d,COUNT(*) AS n,GROUPING(CAST(id/2 AS INTEGER),id/2) AS g FROM base GROUP BY GROUPING SETS ((CAST(id/2 AS INTEGER)),(id/2),())) SELECT a.v,a.d,a.n,b.n,a.g FROM x a JOIN x b ON a.v IS NOT DISTINCT FROM b.v AND a.d IS NOT DISTINCT FROM b.d AND a.g=b.g ORDER BY 5,2 NULLS LAST,1 NULLS LAST,3,4'
-            shared_expected=[(i,None,grouped[i],grouped[i],1) for i in sorted(grouped)]+[(None,i/2,1,1,2) for i in range(23)]+[(None,None,23,23,3)]
+            shared_sql='WITH base AS MATERIALIZED (SELECT id FROM business.items),x(v,d,n,g) AS MATERIALIZED (SELECT * FROM (SELECT CAST(j.id/2 AS INTEGER) AS v,j.id/2 AS d,COUNT(*) AS n,GROUPING(CAST(j.id/2 AS INTEGER),j.id/2) AS g FROM ((SELECT id FROM base WHERE id<12) a FULL JOIN (SELECT id FROM base WHERE id>=6 AND id<18) b USING(id)) j GROUP BY GROUPING SETS ((CAST(j.id/2 AS INTEGER)),(j.id/2),())) t) SELECT a.v,a.d,a.n,b.n,a.g FROM x a JOIN x b ON a.v IS NOT DISTINCT FROM b.v AND a.d IS NOT DISTINCT FROM b.d AND a.g=b.g ORDER BY 5,2 NULLS LAST,1 NULLS LAST,3,4'
+            shared_groups=Counter(round(i/2) for i in range(18))
+            shared_expected=[(i,None,shared_groups[i],shared_groups[i],1) for i in sorted(shared_groups)]+[(None,i/2,1,1,2) for i in range(18)]+[(None,None,18,18,3)]
             cast_check(shared_sql,shared_expected,[23,701,20,20,23])
             shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
             assert 'CSPARK_BOUND_PLAN 5' in shared,shared

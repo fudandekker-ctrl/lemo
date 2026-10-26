@@ -103,4 +103,4 @@ network_cluster 经 `scripts/test_network_planner.py` 在一次测试内拥有�
 SQL单元格标量需求域：`pg_deferred_scalar`覆盖VALUES中的空/单/多行、NULL、CASE/COALESCE、纯JOIN/分组/HAVING/DISTINCT/集合RHS、准备参数、前缀/零行/排序完整域OFFSET/LIMIT及MATERIALIZED完整域，并在停PG后对排序结果和零行输入各验证v58保存图三种恢复。修改受控标量表示或callback时同时选择`local_plan`、`worker_local_plan`；修改参数连接/类型时选择`pg_adapter`、`pg_values_subqueries`。这是受影响聚焦集合，不是全仓或完整SQL兼容验收。
 
 
-显式整数CAST的分组定型修改选择`pg_cast_boundary`与`pg_adapter`；改变分组绑定/隐藏目标时，另运行resident `--case grouping-sets`覆盖既有多键NULL、重复集、空总计、HAVING/窗口，并选择受影响的`pg_values_subqueries`。CAST专项同时检查PG初始合并后的不同类型域、GROUPING位序、缺席键NULL、别名/ordinal、准备参数、普通GROUPING零值及停PG保存图恢复；不能以单域分组集绿灯证明初始合并的多域正确。
+显式整数CAST的分组定型修改选择`pg_cast_boundary`与`pg_adapter`；改变JOIN局部namespace时另运行resident `--case join-using`；改变分组绑定/隐藏目标时，另运行resident `--case grouping-sets`覆盖既有多键NULL、重复集、空总计、HAVING/窗口，并选择受影响的`pg_values_subqueries`。CAST专项同时检查PG初始合并后的不同类型域、GROUPING位序、缺席键NULL、别名/ordinal、准备参数、普通GROUPING零值及停PG保存图恢复；不能以单域分组集绿灯证明初始合并的多域正确。
