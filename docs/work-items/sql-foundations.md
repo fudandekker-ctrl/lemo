@@ -233,3 +233,18 @@ G1只在根查询恢复PG去重前的GROUP BY原始表达式；嵌套查询若`S
 最终`pg_cast_boundary/pg_adapter`2/2（55.75秒），日志`runs/sql-foundations/batch-g4-final-focused.log`；40条结果/OID检查及三种停PG恢复，制品`runs/pg-resident-tymn0hlb/cast-boundary-acceptance.json`。构建、Python语法、218文件模块边界、文档变更链接及diff检查通过；公共协议和Worker执行器未变，未重复其core或全仓回归。仍仅macOS单机多进程证据；JOIN/外层相关、含子查询分组及其他SQL基础缺口继续推进。
 
 最终制品独立`test_pg_resident.py --case grouping-sets`亦通过，保留真实NULL/小计、重复集、空总计、位序、HAVING、AVG、窗口及多Worker组合，日志`runs/sql-foundations/batch-g4-grouping-sets.log`，制品`runs/pg-resident-f_mbs5n_/`。该辅助入口未改动，无额外测试注册或测试强度缩减。
+
+
+## G5：拆分PG初始合并的CAST/非CAST分组域
+
+新增原样复现`SELECT CAST(id/2 AS INTEGER),COUNT(*) ... GROUP BY GROUPING SETS ((CAST(id/2 AS INTEGER)),(id/2))`。PG初次整数除法绑定把两键去重，G4全局替换同一引用会将两集合都改为DOUBLE域，错误输出46行；实际自有语义应有12个整数键组和23个DOUBLE键组，共35行。两个键分别有自身输出权威，raw-only集合中显式CAST键缺席，投影为NULL，不能因为能由Double键再计算CAST就冒充存在。
+
+修正改用PG17.4公开`parse_clause.c::transformGroupClause`：已有raw group结构的叶先transformExpr绑定并沿现有normalize_numeric定型，以解析私有ParamRef引用这些已绑定表达式，PG在独立ParseState副本中重新建立分组键、GROUPING SETS/ROLLUP/CUBE及重复集合。SQL92输入列优先于输出alias、ordinal仍交PG处理；不存在运行参数新增、业务SQL执行、PG core变更或另一套规划器。保留仍由排序/去重/窗口使用的隐藏目标，清理不再引用的旧分组隐藏项并重排resno；GROUPING.refs按各参数的实际键重新匹配，不能沿旧编号统一替换。
+
+普通GROUP BY无分组集时，先按同一规则验证GROUPING参数，再在PG owned转换阶段折为INTEGER 0，修复原`GROUPING outside grouping sets`门禁。保留不合法参数42803，零输入不会新增行。无相关引用的SELECT标量子查询继续可与重绑分组组合；分组项自身含子查询、相关消费者及需重建的JOIN命名/nulling域仍明确门禁，不缩小持续目标。
+
+独立Python按整数ties-even键和Double键分别建袋，验证双域普通分组、GROUPING SETS、ROLLUP/CUBE、重复集合、缺席键NULL、真实NULL、位序、HAVING、alias/ordinal、嵌套和普通GROUPING。保存显式共享base后的双域分组结果，NULL安全自连接包含小计后，在停PG情况下验证复用、Worker重启lineage与原预算。初始错误证据见`runs/sql-foundations/batch-g5-split-domain-before.log`；首个测试参考未区分缺席CAST键NULL，已按GROUPING SETS输出合同修正，原SQL保留。普通GROUPING门禁及仅输出GROUPING时raw位置未匹配问题在迭代中实际复现并修复。
+
+最终聚焦`pg_values_subqueries/pg_cast_boundary/pg_adapter`3/3（111.03秒），日志`runs/sql-foundations/batch-g5-final-focused.log`；CAST专项55条结果/OID检查、双域共享图三种停PG恢复，制品`runs/pg-resident-ag6fjjp5/cast-boundary-acceptance.json`。最后明确保留无相关SELECT标量子查询组合，并将分组项子查询/相关消费者与其区分；相关scope仍明确拒绝。Python语法、218文件模块边界、构建无警告、文档变更链接和diff检查通过。没有协议、Worker或依赖版本改动，不重复无关core或全仓回归；仍仅macOS单机多进程证据，持续目标保持开放。
+
+最终制品resident `--case grouping-sets`通过，保留真实NULL/汇总NULL、重复集、空总计、位序、HAVING、AVG、窗口及多Worker组合，见`runs/sql-foundations/batch-g5-grouping-sets.log`与`runs/pg-resident-6eitcgw9/`。未改变故障强度、超时、数据规模或测试注册。
