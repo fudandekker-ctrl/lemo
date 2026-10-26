@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -973,6 +973,62 @@ def main():
             query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.abs(bigint) TO PUBLIC');query('SET ROLE cspark_reader');assert query('EXECUTE cte_inline_acl')==baseline;query('DEALLOCATE cte_inline_acl');query('RESET ROLE')
             (root/'cte-inline-acceptance.json').write_text(json.dumps({'queries':evidence,'rejected':rejected,'prepared_null':True,'volatile_sequence_untouched':True,'function_acl_cached':True,'error_zero_delivery':True,'comparison':'exact typed numeric values; no tolerance','workers':[worker_endpoint,peer_endpoint],'partitions':3,'implementation':'deterministic reference expansion; not shared materialization'},indent=2)+'\n')
             print('PASS deterministic multi-reference CTE inline, scope/NULL/duplicates/parameters/ACL/error guards',flush=True)
+            return
+        if args.case=='regr-count':
+            source="(SELECT id,active,CASE WHEN id%5=0 THEN NULL WHEN id%3=0 THEN 2 ELSE 1 END AS x,CASE WHEN id%7=0 THEN NULL ELSE id%4 END AS y FROM business.items) t"
+            queries=[
+                ('SELECT REGR_COUNT(x,y),REGR_COUNT(y,x),COUNT(*) FROM '+source,True),
+                ('SELECT active,REGR_COUNT(x,y),SUM(id) FROM '+source+' GROUP BY active ORDER BY active NULLS FIRST',True),
+                ('SELECT REGR_COUNT(DISTINCT x,y),REGR_COUNT(DISTINCT x,id) FROM '+source,False),
+                ('SELECT active,REGR_COUNT(DISTINCT x,y),REGR_COUNT(x,y) FROM '+source+' GROUP BY active ORDER BY active NULLS FIRST',False),
+                ('SELECT active,REGR_COUNT(x,y) FILTER(WHERE id<9),COUNT(*) FROM '+source+' GROUP BY ROLLUP(active) ORDER BY GROUPING(active),active NULLS FIRST',False),
+                ('SELECT REGR_COUNT(id,amount) FROM business.items WHERE false',True),
+                ('SELECT REGR_COUNT(id,amount) FROM business.items WHERE id=1',True),
+                ('SELECT REGR_COUNT(NULL::DOUBLE PRECISION,id),REGR_COUNT(id,NULL::DOUBLE PRECISION) FROM business.items',True),
+                ('SELECT REGR_COUNT(CAST(id AS SMALLINT),CAST(amount AS REAL)) FROM business.items',True),
+                ('SELECT REGR_COUNT(CAST(id AS NUMERIC(18,2)),amount) FROM business.items',True),
+                ('SELECT active,REGR_COUNT(id,amount) FROM business.items GROUP BY active HAVING REGR_COUNT(id,amount)>1 ORDER BY active NULLS FIRST',True),
+                ('SELECT a.id,(SELECT REGR_COUNT(b.id,b.amount) FROM business.items b WHERE b.id=a.id AND b.id<3) AS n FROM business.items a WHERE a.id<5 ORDER BY a.id',False),
+                ('WITH q AS MATERIALIZED (SELECT active,REGR_COUNT(id,amount) AS n FROM business.items GROUP BY active) SELECT a.n,b.n FROM q a JOIN q b ON a.active IS NOT DISTINCT FROM b.active ORDER BY a.n,b.n',True),
+            ]
+            for spec in ['','PARTITION BY active','PARTITION BY active ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW','PARTITION BY active ORDER BY id%3 RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW','PARTITION BY active ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING','PARTITION BY active ORDER BY id ROWS BETWEEN 2 FOLLOWING AND 3 FOLLOWING']:
+                queries.append(('SELECT id,REGR_COUNT(x,y) OVER('+spec+'),COUNT(*) OVER('+spec+') FROM '+source+' ORDER BY id',False))
+            queries.append(('SELECT id,REGR_COUNT(x,y) OVER w,ROW_NUMBER() OVER w FROM '+source+' WINDOW w AS (PARTITION BY active ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) ORDER BY id',False))
+            evidence=[]
+            for sql,partial in queries:
+                # DuckDB 1.4.3 loses REGR_COUNT's zero in this decorrelated
+                # scalar shape; use the independent pair-count formula there.
+                oracle=sql.replace('REGR_COUNT(b.id,b.amount)','COUNT(CASE WHEN b.id IS NOT NULL AND b.amount IS NOT NULL THEN 1 END)').replace('business.items',"read_parquet("+literal(typed)+")")
+                expected=[[None if v is None else ('t' if v else 'f') if isinstance(v,bool) else str(v) for v in row] for row in db.execute(oracle).fetchall()]
+                actual=query(sql);assert actual==expected,(sql,actual,expected)
+                path=root/('regr-count-'+str(len(evidence))+'.bound');path.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                physical=run([binary,'explain','--bound-plan',path,'--table','items='+str(typed),'--partitions','3'])
+                if partial and 'WHERE false' not in sql:assert 'partial/merge' in physical,(sql,physical)
+                saved=root/('regr-count-'+str(len(evidence))+'.txt');saved.write_text(physical)
+                evidence.append({'sql':sql,'rows':len(actual),'physical_plan':str(saved),'partial_merge_expected':partial})
+            pair_count='COUNT(CASE WHEN x IS NOT NULL AND y IS NOT NULL THEN 1 END)'
+            assert query('SELECT REGR_COUNT(x,y) FROM '+source)==query('SELECT '+pair_count+' FROM '+source)
+            assert query('SELECT REGR_COUNT(DISTINCT x,y) FROM '+source)==query('SELECT COUNT(x,y) FROM (SELECT DISTINCT x,y FROM '+source+') d')
+            assert query('SELECT REGR_COUNT(id,amount) FROM business.items WHERE false')==[['0']]
+            for sql in ['SELECT REGR_COUNT(DISTINCT MOD(1,id-id),amount) FILTER(WHERE id<0) FROM business.items','SELECT REGR_COUNT(id,MOD(1,id-id)) FILTER(WHERE id<0) FROM business.items']:
+                assert query(sql)==[['0']],sql
+            rows,errors,_,_=client.query('SELECT REGR_COUNT(id,MOD(1,id-id)) FROM business.items');assert not rows and errors and 'division by zero' in errors[0]['M'],(rows,errors)
+            query('PREPARE regr_count_argument(double precision) AS SELECT REGR_COUNT(id,$1) FROM business.items')
+            assert query('EXECUTE regr_count_argument(NULL)')==[['0']]
+            assert query('EXECUTE regr_count_argument(1)')==query('SELECT COUNT(id) FROM business.items');query('DEALLOCATE regr_count_argument')
+            rows,errors,desc,_=client.query('SELECT REGR_COUNT(id,amount) AS n FROM business.items');assert not errors and desc,(errors,desc)
+            offset=desc.index(b'\0',2)+1;assert struct.unpack_from('!I',desc,offset+6)[0]==20
+            for sql in ['SELECT REGR_COUNT(label,id) FROM business.items','SELECT REGR_COUNT(id) FROM business.items','SELECT REGR_COUNT(id,amount) FILTER(WHERE id<4) OVER() FROM business.items','SELECT REGR_COUNT(DISTINCT id,amount) OVER() FROM business.items']:
+                rows,errors,_,_=client.query(sql);assert not rows and errors,(sql,rows,errors)
+            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader')
+            query('SET ROLE cspark_reader');query('PREPARE regr_count_acl AS SELECT REGR_COUNT(id,amount) FROM business.items');baseline=query('EXECUTE regr_count_acl');query('RESET ROLE')
+            query('REVOKE EXECUTE ON FUNCTION pg_catalog.regr_count(double precision,double precision) FROM PUBLIC');query('SET ROLE cspark_reader')
+            for denied in ['SELECT REGR_COUNT(id,amount) FROM business.items','EXECUTE regr_count_acl']:
+                rows,errors,_,_=client.query(denied);assert not rows and errors and errors[0]['C']=='42501',(denied,rows,errors)
+            query('RESET ROLE');query('GRANT EXECUTE ON FUNCTION pg_catalog.regr_count(double precision,double precision) TO PUBLIC');query('SET ROLE cspark_reader')
+            assert query('EXECUTE regr_count_acl')==baseline;query('DEALLOCATE regr_count_acl');query('RESET ROLE')
+            (root/'regr-count-acceptance.json').write_text(json.dumps({'queries':evidence,'pair_null_formula_checked':True,'distinct_pair_domain_checked':True,'filter_errors_suppressed':True,'error_zero_delivery':True,'parameters_checked':True,'describe_oid':20,'function_acl_checked':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},ensure_ascii=False,indent=2)+'\n')
+            print('PASS REGR_COUNT pair NULLs, DISTINCT/FILTER/partial merge, windows, correlated empty and ACL',flush=True)
             return
         if args.case=='correlation':
             source='(SELECT id,active,CASE WHEN id%3=0 THEN NULL ELSE CAST(id%5 AS DOUBLE PRECISION) END AS x,CASE WHEN id%7=0 THEN NULL ELSE CAST(amount%73 AS DOUBLE PRECISION) END AS y FROM business.items) s'

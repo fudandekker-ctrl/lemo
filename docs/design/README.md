@@ -1515,3 +1515,11 @@ Worker直接构造固定DuckDB1.4.3的LogicalEmptyResult(return_types,column_bin
 固定Spark4.0.1 [StringRepeat/UTF8String.repeat](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/common/unsafe/src/main/java/org/apache/spark/unsafe/types/UTF8String.java)按UTF8字节重复，非正次数返回空串；NULL严格传播。PG17.4 `src/backend/utils/adt/oracle_compat.c::repeat`要求text/INTEGER，负数归零，实际字节数加VARHDRSZ须满足MaxAllocSize。固定DuckDB1.4.3 [RepeatFunction](https://github.com/duckdb/duckdb/blob/v1.4.3/extension/core_functions/scalar/string/repeat.cpp)已有VARCHAR/BIGINT原生实现；cspark只开放文本签名。
 
 共享ScalarContract新增TextRepeat（最低v36、requires_acceptance=true），公共结果VARCHAR，nullable为两个输入NULL性的或；次数显式有检查转INTEGER。PG精确pg_catalog内置repeat经原转换链进入公共表达式，保留原函数EXECUTE权限、Portal ABI2和既有参数/Describe链路。Worker先严格NULL，再以BIGINT字节长度乘次数检查结果不大于1073741819，超限在分配前报错，最后绑定DuckDB原生repeat；非正次数和空文本不分配大结果。此上限保留PG的MaxAllocSize而非宣称与Spark最大数组长度一致。输入错误仍沿既有任务验收边界，不被LIMIT/TopK吞掉。未增加关系节点、Task/ExecutionPlan字段、调度或AQE分支；v35拒绝新表达式，v36复用原Scalar编解码。ARRAY/BINARY重复和一般UDF未开放。实现与真实验证见[交付记录](../work-items/architecture-evolution.md#text-repeat-v36)。
+
+
+<a id="regr-count"></a>
+### REGR_COUNT：沿现有成对COUNT降低
+
+固定Spark4.0.1 [linearRegression.scala::RegrCount](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/aggregate/linearRegression.scala)以RuntimeReplaceableAggregate直接替换为Count(left,right)。PG17.4 `pg_proc.dat`绑定regr_count(float8,float8)→int8，`pg_aggregate.dat`以int8inc_float8_float8/int8pl及初值0实现；cspark保留PG既有DOUBLE参数与原函数OID权限，仅在owned描述中转换成两参数Count，要求精确两个参数，结果BIGINT NOT NULL。不同于Spark NumericType泛型输入，PG既有DOUBLE绑定可能先舍入大整数；不改变前端来源类型或偷偷绕过绑定CAST。
+
+普通/去重/FILTER复用v31参数向量、逐行成对NULL排除和现有完整域；普通计数可沿既有partial/merge，DISTINCT保持完整组。FILTER在PG投影移动前保护两个参数；全部被过滤时仍保留组并返回0，不提前求值被屏蔽的可失败参数。窗口复用v32完整/累计/移动帧与同spec排名，空帧0，窗口DISTINCT/FILTER仍拒绝。等值关联全局聚合沿既有转换，未匹配行的默认值补为0；普通空输入与零来源Empty也为0。原始regr_count EXECUTE权限仍在Portal启动重检，不要求用户取得实现COUNT的权限。BoundPlan/LocalPlan最高版本不因别名增加，Task/调度/AQE/恢复无新字段或路径；其他回归族仍待补。实际验证见[交付记录](../work-items/architecture-evolution.md#regr-count)。

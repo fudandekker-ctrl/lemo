@@ -189,3 +189,6 @@ LocalPlan v35空关系已接PG恒假Result→公共零来源图→单分区Datas
 
 
 LocalPlan v36文本REPEAT已贯通：text/INTEGER、UTF8字节重复、NULL严格传播、非正次数空串及PG实际字节上限分配前拒绝。5000行Worker与10条双Worker真实SQL、参数/Describe/权限及共享CTE/聚合/窗口组合专项通过；最终范围与限制见[交付记录](../work-items/architecture-evolution.md#text-repeat-v36)。无调度/AQE或性能优化变更，原始SQL/来源类型/精确比较标准未改，完整99未复跑。
+
+
+REGR_COUNT已按Spark RuntimeReplaceableAggregate沿既有双参数COUNT贯通，结果BIGINT NOT NULL；PG原DOUBLE输入/权限保留，普通/去重/FILTER、窗口和关联未匹配0覆盖。20条真实双Worker/3分区组合专项及独立成对计数、空域、参数与ACL通过，最终影响范围见[记录](../work-items/architecture-evolution.md#regr-count)。没有新增计划协议、调度/AQE或性能优化；其他回归族未计为完成，原始99历史结果不更新。

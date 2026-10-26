@@ -226,3 +226,10 @@ PG恒假无来源Result已转换为Schema保留的零行叶；来源关系被裁
 ## 文本REPEAT的大小边界（v36）
 
 PG17.4 text/INTEGER、固定Spark4.0.1 UTF8String.repeat及DuckDB1.4.3文本repeat均按字节重复，非正次数为空串、NULL严格传播。cspark保留PG的有检查INTEGER次数和实际结果字节数≤1073741819（MaxAllocSize减4字节varlena头），超过时明确失败，不截断或返回NULL。Spark的数组分配上限和DuckDB的独立字符串上限并不相同；未验证近1GiB的实际分配，只验证超界在分配前拒绝。空文本配INT_MAX次数与NULL配大次数已验证不产生大结果。ARRAY/BINARY及BIGINT SQL重载未开放。
+
+
+## REGR_COUNT的输入类型与关联空值
+
+PG17.4固定签名为DOUBLE,DOUBLE→BIGINT（初值0）；Spark4.0.1 RegrCount接受NumericType并替换为两参数Count。cspark保留PG对参数的DOUBLE绑定，包含已有数值CAST，因此不能宣称大整数/DECIMAL DISTINCT域与Spark泛型输入完全一致；不修改来源Schema。计数忽略任一参数为NULL的行，空组/空帧/关联无匹配返回0。
+
+真实专项初跑 `runs/pg-resident-3ulgii29` 复现DuckDB1.4.3关联标量REGR_COUNT在未匹配项返回NULL，而cspark为0；PG的agginitval=0及Spark Count替换支持cspark结果。仅该专题oracle替换成独立COUNT(CASE WHEN b.id IS NOT NULL AND b.amount IS NOT NULL THEN 1 END)，最终 `runs/pg-resident-supaxoo0/regr-count-acceptance.json` 再验证通过。原始TPC-DS SQL、来源类型与精确比较器未改，不将首次参考引擎差异记作cspark结果错误或删去初跑证据。

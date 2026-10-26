@@ -365,6 +365,13 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
          * binding identity through planning; only the owned description lowers. */
         if(name && !strcmp(name,"stddev"))name="stddev_samp";
         if(name && !strcmp(name,"variance"))name="var_samp";
+        /* Spark RegrCount replaces itself with Count(left,right). Preserve
+         * the original PG DOUBLE arguments and permission OID; lower only the
+         * owned description, never the PG aggregate used for binding. */
+        if(name && !strcmp(name,"regr_count")){
+            if(a->aggstar || list_length(a->args)!=2)cspark_pg_unsupported("REGR_COUNT requires two arguments");
+            name="count";
+        }
         const bool boolean_aggregate=name && (!strcmp(name,"bool_and") || !strcmp(name,"every") || !strcmp(name,"bool_or"));
         if(boolean_aggregate)name=!strcmp(name,"bool_or")?"max":"min";
         if(get_func_namespace(a->aggfnoid)!=PG_CATALOG_NAMESPACE || !name ||
@@ -395,6 +402,10 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         WindowFunc *w=(WindowFunc *)node;char *name=get_func_name(w->winfnoid);
         if(name && !strcmp(name,"stddev"))name="stddev_samp";
         if(name && !strcmp(name,"variance"))name="var_samp";
+        if(w->winagg && name && !strcmp(name,"regr_count")){
+            if(w->winstar || list_length(w->args)!=2)cspark_pg_unsupported("window REGR_COUNT requires two arguments");
+            name="count";
+        }
         if(w->winagg && name && (!strcmp(name,"bool_and") || !strcmp(name,"every") || !strcmp(name,"bool_or"))){
             if(list_length(w->args)!=1 || exprType(linitial(w->args))!=BOOLOID)cspark_pg_unsupported("boolean window aggregate requires BOOLEAN input");
             name=!strcmp(name,"bool_or")?"max":"min";
@@ -666,7 +677,7 @@ static Node *normalize_numeric(Node *node,void *opaque) {
         /* DISTINCT planning may project arguments below the aggregate. Put
          * the FILTER guard inside each multi-count/pair-statistical argument before that move.
          * The owned whitelist has no volatile/side-effecting predicates. */
-        if(a->aggfilter && list_length(a->args)>=2 && get_func_namespace(a->aggfnoid)==PG_CATALOG_NAMESPACE && (!strcmp(get_func_name(a->aggfnoid),"count") || pair_statistical_name(get_func_name(a->aggfnoid)))){
+        if(a->aggfilter && list_length(a->args)>=2 && get_func_namespace(a->aggfnoid)==PG_CATALOG_NAMESPACE && (!strcmp(get_func_name(a->aggfnoid),"count") || !strcmp(get_func_name(a->aggfnoid),"regr_count") || pair_statistical_name(get_func_name(a->aggfnoid)))){
             args=NIL;
             foreach(cell,a->args){TargetEntry *entry=lfirst_node(TargetEntry,cell);Node *value=(Node *)entry->expr;
                 CaseExpr *guard=makeNode(CaseExpr);CaseWhen *when=makeNode(CaseWhen);
@@ -783,7 +794,7 @@ static Node *empty_aggregate_value(Node *node,void *unused) {
     (void)unused;if(!node)return NULL;
     if(IsA(node,Aggref)){
         Aggref *agg=(Aggref *)node;char *name=get_func_name(agg->aggfnoid);
-        if(name && !strcmp(name,"count"))return (Node *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(0),false,true);
+        if(name && (!strcmp(name,"count") || (get_func_namespace(agg->aggfnoid)==PG_CATALOG_NAMESPACE && !strcmp(name,"regr_count"))))return (Node *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(0),false,true);
         return (Node *)makeNullConst(agg->aggtype,-1,agg->aggcollid);
     }
     return expression_tree_mutator(node,empty_aggregate_value,NULL);

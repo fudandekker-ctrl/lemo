@@ -946,3 +946,18 @@ typed_execution将原0/1键Count网络矩阵扩成0—3键，共16组（data/emp
 
 
 最终影响范围8/8通过（66.08秒），`runs/text-repeat-final-scope.log`；预检模块边界213文件、Python语法、差异及新增本地文档链接均通过。运行时/模块在真实resident专项与最终8项之间未变化。制品、源码和专项摘要 `runs/text-repeat-validation/summary.json`，未跑完整原始99/重型全仓或物理多机。按完整REPEAT功能边界本地提交，不推送，后续继续SQL能力，不处理性能实验。
+
+
+<a id="regr-count"></a>
+## REGR_COUNT沿既有双参数Count降低（2026-10-26）
+
+基线e691733。固定Spark4.0.1 linearRegression.scala::RegrCount直接replacement=Count(left,right)，PG17.4 pg_proc/pg_aggregate绑定DOUBLE双参数、BIGINT初值0；已有v31/v32执行契约足够。本批只在PG owned Aggref/WindowFunc描述中校验两个参数并映射count，保留PG绑定及原函数ACL；FILTER预规划逐参数CASE保护加入regr_count，等值关联空值默认补0。既有Dataset/RDD/partial-merge/完整distinct/native Window执行原样，不追加LocalPlan版本、算子或第二套统计状态。
+
+开发20条真实双Worker/3分区SQL覆盖普通/交换参数、分组/ROLLUP、去重对域/FILTER、多种数值输入、HAVING、全空/单行/NULL、等值关联未匹配与共享MATERIALIZED、六种完整/累计/移动窗口及同spec排名；保存公共计划后explain核对适用普通组partial/merge。独立CASE成对计数和SELECT DISTINCT→COUNT两种公式通过；两边被FILTER屏蔽的可失败参数不报错、未屏蔽报错且零交付；准备参数NULL/非NULL、OID20、非法重载/窗口FILTER/DISTINCT拒绝、fresh/cached原函数撤权42501及恢复均通过。
+
+首次 `runs/pg-resident-3ulgii29` 在关联空结果对比上失败：DuckDB返回NULL，cspark为符合PG/Spark的0；已保留证据并将这一oracle改为独立成对CASE计数，最终 `runs/pg-resident-supaxoo0/regr-count-acceptance.json` 完整通过。不是修改TPC-DS比较器或放宽容差。没有近似DOUBLE比较，所有计数和组合输出按精确文本核对。
+
+最终影响范围选11项：worker_local_plan、local_plan、pg_adapter、pg_bound_plan、pg_relational、pg_internal、pg_gateway、frontend、bound_plan、typed_execution、task_protocol，覆盖PG C转换/Query FILTER/关联默认值、类型描述、保存计划与Count执行边界。无调度/恢复框架或文件格式改变，不重复无关重型存储/全仓测试；专用resident覆盖原函数权限、准备参数、窗口/共享组合。代码/文档/环境检查完成后一次运行该范围，结果待追加；原始99未复跑，超时优化继续在独立任务。
+
+
+最终影响范围11/11通过（139.85秒），`runs/regr-count-final-scope.log`。专项保存的两个DISTINCT计划追加只读断言确认无partial/merge；原始99条SQL摘要与24个来源Schema复核不变。模块边界213文件、Python语法、新增本地文档链接与差异检查通过；制品/源码/报告摘要见 `runs/regr-count-validation/summary.json`。从最终20条resident到11项验收运行时代码未变，无额外重型全仓或完整99结论。本地完整功能提交，不推送，后续SQL能力目标保持。
