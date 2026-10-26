@@ -50,6 +50,8 @@ USING/NATURAL 沿 PG 已绑定的 Join 条件、列序和别名表达式转换�
 
 纯 RANK/DENSE_RANK/ROW_NUMBER spec 按固定 PG support 回调的帧无关契约转换，不套用聚合帧限制；offset 表达式准入、PG 原表达式预处理及混合聚合帧门禁保留，见[排名帧记录](../work-items/ranking-and-distinct.md)。
 
+LAG/LEAD 按一至三个参数转换为 LocalPlan v40 的同 spec offset 向量；派生类型变化后刷新 PG 多态窗口结果/共同类型，原 OID 权限仍在 Portal 重检。值、偏移、默认值需通过不失败求值门禁，以兼容 PG 按需求值与 DuckDB 提前参数计算；frame offset 的独立检查及混合聚合帧门禁保留。见[标准契约](README.md#lag-lead-v40)与[验证](../work-items/lag-lead.md)。
+
 PG Unique 的全部输出均为键时转换为完整分组去重；有非键输出时按输入排序属性降低为已有 ROW_NUMBER、Filter、Project，保留 DISTINCT ON 的完整首行及内外排序/LIMIT。临时字段受原宽度预算约束，输出剔除；不增加公共协议或后端算子，见[选首行记录](../work-items/ranking-and-distinct.md)。
 
 UNION ALL 在同一路径内接通：分析阶段从内向外统一各 SetOperationStmt 的公共 OID/NUMERIC typmod 与输出位置，PG 继续规划；C adapter 导出 Append/MergeAppend 的分支及位置输出，C++ adapter 将各分支投影到统一 Schema，再使用已有 UnionAll。PG MergeAppend 的排序只作为属性保留，在分支 LIMIT 等语义消费处恢复真实 Sort，不固定 DuckDB 的本地实现。分支类型协商复用公共数值共同类型，精确 DECIMAL 超出 38 拒绝；nullable 为各分支的 OR，采用已有投影可空性扩宽规则。PG 裁掉分支后，出站图只保留实际扫描来源，但原权限检查不省略。纯常量业务分支、INTERSECT/EXCEPT 及其他原先拒绝的子计划仍不开放；后续普通 DISTINCT/UNION DISTINCT 的接通见本页末尾增量，见[交付证据](../work-items/architecture-evolution.md#union-all-slice)。

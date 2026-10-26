@@ -413,6 +413,9 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         if(!w->winagg && name && (!strcmp(name,"rank") || !strcmp(name,"dense_rank") || !strcmp(name,"row_number")) && get_func_namespace(w->winfnoid)==PG_CATALOG_NAMESPACE && !w->args && !w->aggfilter){
             out->kind=CSPARK_PG_WINDOW;out->relation=w->winref;out->value=name;return out;
         }
+        if(!w->winagg && name && (!strcmp(name,"lag") || !strcmp(name,"lead")) && get_func_namespace(w->winfnoid)==PG_CATALOG_NAMESPACE && !w->aggfilter && !w->runCondition && list_length(w->args)>=1 && list_length(w->args)<=3){
+            out->kind=CSPARK_PG_WINDOW;out->relation=w->winref;out->value=name;children(out,w->args,owner,context,depth);return out;
+        }
         if(!w->winagg || w->aggfilter || w->runCondition || get_func_namespace(w->winfnoid)!=PG_CATALOG_NAMESPACE || !name ||
             (!pair_statistical_name(name) && strcmp(name,"stddev_samp") && strcmp(name,"var_samp") && strcmp(name,"var_pop") && strcmp(name,"stddev_pop") && strcmp(name,"avg") && strcmp(name,"sum") && strcmp(name,"count") && strcmp(name,"min") && strcmp(name,"max")))cspark_pg_unsupported("unsupported whole-partition window function");
         if(w->winstar){if(strcmp(name,"count") || w->args)cspark_pg_unsupported("invalid star window aggregate");name="count_star";}
@@ -728,6 +731,15 @@ static Node *normalize_numeric(Node *node,void *opaque) {
     }else if(IsA(result,WindowFunc)){
         WindowFunc *w=(WindowFunc *)result,*old=(WindowFunc *)node;ListCell *before;bool changed=false;Oid types[1];
         forboth(cell,w->args,before,old->args)changed|=exprType(lfirst(cell))!=exprType(lfirst(before));
+        if(changed && !w->winagg && get_func_namespace(w->winfnoid)==PG_CATALOG_NAMESPACE &&
+           (!strcmp(get_func_name(w->winfnoid),"lag") || !strcmp(get_func_name(w->winfnoid),"lead"))){
+            List *values=list_make1(linitial(w->args));Oid common;
+            if(list_length(w->args)==3)values=lappend(values,lthird(w->args));
+            common=select_common_type(pstate,values,"LAG/LEAD",NULL);
+            linitial(w->args)=coerce_to_common_type(pstate,linitial(w->args),common,"LAG/LEAD");
+            if(list_length(w->args)==3)lthird(w->args)=coerce_to_common_type(pstate,lthird(w->args),common,"LAG/LEAD");
+            w->wintype=common;
+        }
         if(changed && list_length(w->args)==1 && w->winagg && !w->aggfilter){
             types[0]=exprType(linitial(w->args));w->winfnoid=LookupFuncName(list_make2(makeString("pg_catalog"),makeString(get_func_name(old->winfnoid))),1,types,false);
             w->wintype=get_func_rettype(w->winfnoid);
@@ -992,20 +1004,21 @@ static void validate_from(Node *node,PlanContext *context) {
         validate_from(join->larg,context);validate_from(join->rarg,context);
     }else if(!IsA(node,RangeTblRef))cspark_pg_unsupported("unsupported FROM node");
 }
-typedef struct WindowShape {Index ref;bool rank,other;} WindowShape;
+typedef struct WindowShape {Index ref;bool rank,other,sensitive;} WindowShape;
 static bool window_shape(Node *node,void *opaque) {
     WindowShape *shape=opaque;
     if(!node || IsA(node,Query))return false;
     if(IsA(node,WindowFunc)){
         WindowFunc *w=(WindowFunc *)node;
         if(w->winref==shape->ref){char *name=get_func_name(w->winfnoid);
-            if(!w->winagg && name && (!strcmp(name,"rank") || !strcmp(name,"dense_rank") || !strcmp(name,"row_number")))shape->rank=true;else shape->other=true;}
+            if(!w->winagg && name && (!strcmp(name,"rank") || !strcmp(name,"dense_rank") || !strcmp(name,"row_number")))shape->rank=true;
+            else {shape->other=true;if(w->winagg || !name || (strcmp(name,"lag") && strcmp(name,"lead")))shape->sensitive=true;}}
         return false;
     }
     return expression_tree_walker(node,window_shape,opaque);
 }
 static bool rank_window(List *targets,Index ref) {
-    WindowShape shape={ref,false,false};window_shape((Node *)targets,&shape);
+    WindowShape shape={ref,false,false,false};window_shape((Node *)targets,&shape);
     return shape.rank && !shape.other;
 }
 static uint32 aggregate_window_frame(int options,bool ordered,Node *start,Node *end) {
@@ -1034,7 +1047,8 @@ static void validate_scope(QueryScope *scope,PlanContext *context) {
          * results independent of the frame. Keep offset admission and PG
          * preprocessing (including errors), but require supported frames
          * whenever this spec also contains a frame-sensitive aggregate. */
-        if(!rank_window(q->targetList,window->winref))
+        WindowShape shape={window->winref,false,false,false};window_shape((Node *)q->targetList,&shape);
+        if(shape.sensitive)
             aggregate_window_frame(window->frameOptions,window->orderClause!=NIL,window->startOffset,window->endOffset);
         if(window->startOffset)owned_expr(window->startOffset,NULL,context,0);
         if(window->endOffset)owned_expr(window->endOffset,NULL,context,0);
@@ -1414,10 +1428,32 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
         }
     }else if(IsA(plan,WindowAgg)) {
         WindowAgg *window=(WindowAgg *)plan;const CsparkPgExpr **groups;
-        const bool rank=rank_window(plan->targetlist,window->winref);WindowShape shape={window->winref,false,false};
+        const bool rank=rank_window(plan->targetlist,window->winref);WindowShape shape={window->winref,false,false,false};
         window_shape((Node *)plan->targetlist,&shape);
+        if(!rank && !shape.sensitive){
+            /* Unlike ranking support functions, PG does not remove LAG/LEAD
+             * frame offsets. ExecWindowAgg still checks NULL and ROWS/GROUPS
+             * negative offsets even though these functions ignore the frame. */
+            Node *offsets[2]={window->startOffset,window->endOffset};
+            for(unsigned i=0;i<2;++i)if(offsets[i]){
+                if(window->frameOptions&(FRAMEOPTION_ROWS|FRAMEOPTION_GROUPS)){
+                    CsparkPgExpr *value=owned_expr(offsets[i],NULL,context,0);
+                    while(value->kind==CSPARK_PG_CAST && value->children==1 &&
+                          ((value->type==0 && (value->args[0]->type==0 || value->args[0]->type==5 || value->args[0]->type==7)) ||
+                           (value->type==5 && (value->args[0]->type==5 || value->args[0]->type==7))))value=(CsparkPgExpr *)value->args[0];
+                    if(value->kind!=CSPARK_PG_NULL && value->kind!=CSPARK_PG_INTEGER)
+                        cspark_pg_unsupported("LAG/LEAD frame offset requires safe integer literal or parameter");
+                    (void)rows_offset(offsets[i],context);
+                }
+                else {CsparkPgExpr *value=owned_expr(offsets[i],NULL,context,0);
+                    if(value->kind==CSPARK_PG_NULL)ereport(ERROR,(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),errmsg("window frame offset must not be null")));
+                    if(value->kind!=CSPARK_PG_INTEGER && value->kind!=CSPARK_PG_DOUBLE && value->kind!=CSPARK_PG_DECIMAL)
+                        cspark_pg_unsupported("LAG/LEAD RANGE frame offset requires literal or external parameter");
+                }
+            }
+        }
         if(op.children!=1 || (!shape.rank && (plan->qual || window->runCondition)) || window->partNumCols>10000 || window->ordNumCols>10000)cspark_pg_unsupported("unsupported window operator conditions");
-        op.kind=rank?CSPARK_PG_OP_WINDOW_RANK:aggregate_window_frame(window->frameOptions,window->ordNumCols!=0,window->startOffset,window->endOffset);op.window_ref=window->winref;op.groups=window->partNumCols;
+        op.kind=rank?CSPARK_PG_OP_WINDOW_RANK:shape.sensitive?aggregate_window_frame(window->frameOptions,window->ordNumCols!=0,window->startOffset,window->endOffset):CSPARK_PG_OP_WINDOW_AGGREGATE;op.window_ref=window->winref;op.groups=window->partNumCols;
         if(op.kind==CSPARK_PG_OP_WINDOW_ROWS && (!(window->frameOptions&FRAMEOPTION_START_UNBOUNDED_PRECEDING) || !(window->frameOptions&FRAMEOPTION_END_CURRENT_ROW))){
             op.has_rows_frame=1;op.frame_start=rows_boundary(window->frameOptions,true);op.frame_end=rows_boundary(window->frameOptions,false);
             if(window->startOffset)op.frame_start_offset=rows_offset(window->startOffset,context);

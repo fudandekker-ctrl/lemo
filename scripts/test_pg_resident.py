@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['distinct-on','rank-frames','join-using','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['lag-lead','distinct-on','rank-frames','join-using','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -207,6 +207,106 @@ def main():
         (root/'q19.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(q19)+')')[0][0])
         (root/'q19-acceptance.json').write_text(json.dumps({'sql_sha256':pin['query_sha256']['q19.sql'],'expected':expected_q19,'original_source_types':True,'partitions':3,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
         db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
+        if args.case=='lag-lead':
+            evidence=[];schemas=[]
+            sources={'items':typed,'money':money,'small_numbers':small_file,'real_numbers':real_file,'floating':floating_file}
+            def lag_fields(description):
+                offset=2;fields=[]
+                for _ in range(struct.unpack('!H',description[:2])[0]):
+                    end=description.index(b'\0',offset);name=description[offset:end].decode();offset=end+1
+                    _,_,oid,_,typmod,_=struct.unpack('!IhIhiH',description[offset:offset+18]);offset+=18
+                    fields.append((name,oid,typmod))
+                return fields
+            def lag_check(sql,oracle=None):
+                reference=oracle or sql
+                for name,path in sources.items():reference=reference.replace('business.'+name,'read_parquet('+literal(path)+')')
+                expected=db.execute(reference);columns=expected.description;wanted=expected.fetchall()
+                rows,errors,desc,_=client.query(sql);assert not errors,(sql,errors)
+                fields=lag_fields(desc);assert [f[0] for f in fields]==[f[0] for f in columns],(sql,fields,columns)
+                def normalize(values):
+                    result=[]
+                    for value,(_,kind,*_) in zip(values,columns):
+                        if value is None:result.append(None)
+                        elif str(kind)=='BOOLEAN':result.append('t' if value in (True,'t') else 'f')
+                        elif str(kind) in ('VARCHAR','DATE'):result.append(str(value))
+                        elif str(kind) in ('FLOAT','DOUBLE'):
+                            number=float(value)
+                            result.append('NaN' if math.isnan(number) else str(number) if math.isinf(number) else struct.pack('!f',number) if str(kind)=='FLOAT' else number)
+                        else:result.append(Decimal(str(value)))
+                    return result
+                assert [normalize(row) for row in rows]==[normalize(row) for row in wanted],(sql,rows,wanted)
+                evidence.append({'sql':sql,'fields':fields,'rows':len(rows)})
+                return rows,fields
+            types=[('items','id','id','-1'),('items','amount','id','-9'),('items','label','id',"'missing'"),
+                   ('items','active','id','false'),('items','day','id',"DATE '2000-01-01'"),
+                   ('money','price','id','CAST(-9 AS NUMERIC(18,2))'),('money','wide','id','CAST(0 AS NUMERIC(38,0))'),
+                   ('small_numbers','value','id','CAST(0 AS SMALLINT)'),('real_numbers','value','id','CAST(0 AS REAL)'),
+                   ('floating','value','value NULLS FIRST','CAST(0 AS DOUBLE PRECISION)')]
+            for table,value,order,fallback in types:
+                for name in ('LAG','LEAD'):
+                    for args in [value,value+',0',value+',2,'+fallback]:
+                        lag_check('SELECT '+value+' AS v,'+name+'('+args+') OVER(ORDER BY '+order+') AS shifted FROM business.'+table+' ORDER BY '+order)
+            dynamic='CASE id WHEN 0 THEN NULL WHEN 1 THEN 0 WHEN 2 THEN -1 ELSE 2 END'
+            for name in ('LAG','LEAD'):
+                for offset in ['-1','NULL','2147483647','(-2147483648)',dynamic]:
+                    lag_check('SELECT id,'+name+'(amount,'+offset+',amount) OVER(PARTITION BY active ORDER BY id) AS shifted FROM business.items ORDER BY id')
+            for frame in ['ROWS BETWEEN CURRENT ROW AND CURRENT ROW','RANGE BETWEEN 2 PRECEDING AND CURRENT ROW','GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE GROUP']:
+                lag_check('SELECT id,LAG(id) OVER w AS previous,LEAD(id) OVER w AS following FROM business.items WINDOW w AS (ORDER BY id '+frame+') ORDER BY id')
+            for frame,state in [('ROWS BETWEEN (-1) PRECEDING AND CURRENT ROW','22013'),('GROUPS BETWEEN NULL PRECEDING AND CURRENT ROW','22004'),('RANGE BETWEEN NULL PRECEDING AND CURRENT ROW','22004')]:
+                failed('SELECT LAG(id) OVER(ORDER BY id '+frame+') FROM business.items',state)
+            lag_check('SELECT id,LAG(amount) OVER w AS previous,SUM(amount) OVER w AS total,ROW_NUMBER() OVER w AS n FROM business.items WINDOW w AS (PARTITION BY active ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) ORDER BY id')
+            lag_check('SELECT id,LAG(label,1,NULL) OVER(ORDER BY id) AS previous FROM business.items WHERE false ORDER BY id')
+            lag_check('SELECT id,LAG(price,1,NULL) OVER(ORDER BY id) AS previous FROM business.money ORDER BY id')
+            lag_check('SELECT id,LEAD(previous) OVER(ORDER BY id) AS following FROM (SELECT id,LAG(amount) OVER(ORDER BY id) AS previous FROM business.items) s ORDER BY id')
+            lag_check('SELECT id,LAG(previous) OVER(ORDER BY id) AS previous FROM (SELECT id,LAG(amount) OVER(ORDER BY id) AS previous FROM business.items) s ORDER BY id')
+            lag_check('SELECT id,LEAD(following) OVER(ORDER BY id) AS following FROM (SELECT id,LEAD(amount) OVER(ORDER BY id) AS following FROM business.items) s ORDER BY id')
+            lag_check('SELECT id,previous FROM (SELECT id,LAG(amount) OVER(ORDER BY id) AS previous FROM business.items) s WHERE id>10 ORDER BY id DESC LIMIT 3')
+            lag_check('WITH a AS MATERIALIZED (SELECT active,AVG(id) AS v FROM business.items GROUP BY active) SELECT active,LAG(v,1,CAST(0 AS DOUBLE PRECISION)) OVER(ORDER BY active NULLS FIRST) AS previous FROM a ORDER BY active NULLS FIRST')
+            lag_check('WITH a AS MATERIALIZED (SELECT id,id/2 AS v FROM business.items) SELECT id,LEAD(v) OVER(ORDER BY id) AS following FROM a ORDER BY id')
+            # Same-spec ties must use one row order for rank and both offsets.
+            peer_sql='SELECT id,ROW_NUMBER() OVER w AS n,LAG(id) OVER w AS previous,LEAD(id) OVER w AS following FROM business.items WINDOW w AS (ORDER BY label NULLS FIRST) ORDER BY n'
+            peer_rows=query(peer_sql)
+            assert len(peer_rows)==23
+            for i,row in enumerate(peer_rows):assert row[1:]==[str(i+1),None if i==0 else peer_rows[i-1][0],None if i==22 else peer_rows[i+1][0]],(i,row,peer_rows)
+            unordered=query('SELECT id,ROW_NUMBER() OVER() AS n,LAG(id) OVER() AS previous,LEAD(id) OVER() AS following FROM business.items ORDER BY n')
+            assert len(unordered)==23
+            for i,row in enumerate(unordered):assert row[1:]==[str(i+1),None if i==0 else unordered[i-1][0],None if i==22 else unordered[i+1][0]],(i,row,unordered)
+            sql='SELECT id,LAG(amount,$1,$2) OVER(ORDER BY id) AS shifted FROM business.items ORDER BY id'
+            query('PREPARE lag_parameters(integer,bigint) AS '+sql)
+            for offset,fallback in [('1','-9'),('0','-9'),('-1','-9'),('NULL','-9'),('2','NULL')]:
+                lag_check('EXECUTE lag_parameters('+offset+','+fallback+')',sql.replace('$1',offset).replace('$2',fallback))
+            query('DEALLOCATE lag_parameters')
+            query('PREPARE lag_narrow_frame(bigint) AS SELECT LAG(id) OVER(ORDER BY id ROWS BETWEEN CAST($1 AS INTEGER) PRECEDING AND CURRENT ROW) FROM business.items')
+            failed('EXECUTE lag_narrow_frame(2147483648)','0A000')
+            failed('EXECUTE lag_narrow_frame(1)','0A000')
+            query('DEALLOCATE lag_narrow_frame')
+            for i,request in enumerate([
+                'SELECT LAG(id) OVER(ORDER BY id) AS previous FROM business.items',
+                'SELECT LEAD(label,1,\'missing\') OVER(ORDER BY id) AS following FROM business.items',
+                'SELECT LAG(price) OVER(ORDER BY id) AS previous FROM business.money',
+            ]):
+                _,fields=lag_check(request);statement=('lag_schema'+str(i)).encode();portal=('lag_portal'+str(i)).encode()
+                client.socket.sendall(packet(b'P',statement+b'\0'+request.encode()+b'\0'+struct.pack('!H',0))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
+                _,errors,desc,_=client.read_until(b'Z');assert not errors and lag_fields(desc)==fields,(request,errors)
+                client.socket.sendall(packet(b'B',portal+b'\0'+statement+b'\0'+struct.pack('!HHH',0,0,0))+packet(b'D',b'P'+portal+b'\0')+packet(b'S'))
+                _,errors,desc,_=client.read_until(b'Z');assert not errors and lag_fields(desc)==fields,(request,errors)
+                client.socket.sendall(packet(b'C',b'P'+portal+b'\0')+packet(b'C',b'S'+statement+b'\0')+packet(b'S'));client.read_until(b'Z');schemas.append(fields)
+            for request in [
+                'SELECT LAG(SUBSTRING(label,1,-id)) OVER(ORDER BY id) FROM business.items',
+                'SELECT LEAD(label,1,SUBSTRING(label,1,-id)) OVER(ORDER BY id) FROM business.items',
+                'SELECT LAG(id,MOD(id,0)) OVER(ORDER BY id) FROM business.items',
+                'SELECT LAG(id) OVER w,SUM(id) OVER w FROM business.items WINDOW w AS (ORDER BY id RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)',
+                'SELECT FIRST_VALUE(id) OVER(ORDER BY id) FROM business.items',
+            ]:failed(request,'0A000')
+            query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader; SET ROLE cspark_reader')
+            query('PREPARE lag_acl AS SELECT LAG(id) OVER(ORDER BY id) FROM business.items')
+            query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.lag(anyelement) FROM PUBLIC; SET ROLE cspark_reader')
+            failed('EXECUTE lag_acl','42501');query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.lag(anyelement) TO PUBLIC; DEALLOCATE lag_acl; DROP OWNED BY cspark_reader; DROP ROLE cspark_reader')
+            bound=query('SELECT pg_catalog.cspark_compile('+literal(peer_sql)+')')[0][0];(root/'lag-lead.bound').write_text(bound)
+            assert 'CSPARK_LOCAL_PLAN 40' in bound,bound
+            (root/'lag-lead-acceptance.json').write_text(json.dumps({'checks':evidence,'same_spec_peer_order':True,'describe_checks':schemas,'fallible_argument_fences':True,'function_acl_cached_revoke':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},ensure_ascii=False,indent=2)+'\n')
+            print('PASS resident LAG/LEAD: '+str(len(evidence))+' SQL comparisons, types, NULLs, dynamic offsets/defaults, shared peers, parameters, Describe and ACL',flush=True)
+            return
         if args.case in (None,'distinct-on'):
             evidence=[]
             queries=[

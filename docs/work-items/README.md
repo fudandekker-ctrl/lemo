@@ -1,5 +1,7 @@
 # 实现与验证索引
 
+当前窗口扩展：[LAG/LEAD 与 LocalPlan v40](lag-lead.md)。
+
 当前基础能力切片：[排名帧与选首行转换](ranking-and-distinct.md)。
 
 当前分支交付：[JOIN USING/NATURAL 基础转换](join-using-natural.md)，复用已有 Join，覆盖合并列、外连接、派生类型与权限；验证以该记录为准。

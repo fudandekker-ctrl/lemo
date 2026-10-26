@@ -357,6 +357,26 @@ int main() {
         fs::create_directories(directory);
         DuckDBExecutor executor((directory / "spill").string());
         {
+            const Schema schema{{1,"id",{},false},{2,"v",{TypeKind::Varchar},true},{3,"step",{TypeKind::Integer},true}};
+            const auto source=directory/"lag-input.parquet";
+            executor.query("COPY (SELECT i::BIGINT id,CASE WHEN i%7=0 THEN NULL ELSE 'text-'||i END v,CASE WHEN i=1 THEN 2 WHEN i%5=0 THEN NULL ELSE (i%5-2)::INTEGER END step FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+            LocalPlan plan;plan.version=40;plan.inputs={{0,schema}};LocalPlanNode input;input.id=1;input.schema=schema;
+            LocalPlanNode window;window.id=2;window.kind=LocalNodeKind::WindowAggregate;window.children={1};window.schema=schema;
+            window.sort_keys={{column(0,schema[0]),false,false}};
+            window.window_rankings={LocalNodeKind::WindowRowNumber};window.schema.push_back({4,"n",{},false});
+            auto fallback=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},"fallback",0,{}});
+            window.window_offsets={{false,column(0,schema[1]),column(0,schema[2]),fallback},{true,column(0,schema[1]),std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Integer,{TypeKind::Integer},false,0,0,{}, {},1,{}}),null_expression({TypeKind::Varchar})}};
+            window.schema.push_back({5,"previous",{TypeKind::Varchar},true});window.schema.push_back({6,"next_value",{TypeKind::Varchar},true});
+            plan.nodes={input,window};plan.outputs={{0,2,true}};
+            const auto output=directory/"lag-output.parquet";
+            {ParquetOutputWriter writer(executor,window.schema,{output});executor.query(bind_local_output(plan,{{0,{source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+            const auto expected="SELECT *,ROW_NUMBER() OVER(ORDER BY id) n,LAG(v,step,'fallback') OVER(ORDER BY id) previous,LEAD(v) OVER(ORDER BY id) AS next_value FROM read_parquet("+sql_string(source.string())+")";
+            const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+            require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"LAG/LEAD dynamic offset/NULL/default/shared ranking/chunk mismatch");
+            require(executor.query(actual+" WHERE id=0 AND previous IS NULL AND next_value='text-1'").rows==1,"NULL offset incorrectly selected default");
+            require(executor.query(actual+" WHERE id=1 AND previous='fallback'").rows==1 && executor.query(actual+" WHERE id=5999 AND next_value IS NULL").rows==1,"partition boundary default mismatch");
+        }
+        {
             const Schema schema{{1,"k",{TypeKind::Integer},false},{2,"v",{TypeKind::Decimal,38,2},true},{3,"text",{TypeKind::Varchar},true}};
             LocalPlan plan;plan.version=35;LocalPlanNode empty;empty.id=1;empty.kind=LocalNodeKind::Empty;empty.schema=schema;
             plan.nodes={empty};plan.outputs={{0,1,true}};const auto file=directory/"empty-native.parquet";

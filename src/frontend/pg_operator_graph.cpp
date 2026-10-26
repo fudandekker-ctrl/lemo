@@ -46,6 +46,22 @@ class GraphAdapter {
     bool inferring_=false,mark_predicate_=false;
     uint32_t mark_ordinal_=0;
     LocalPlan &graph(){return plan_.graph->operators;}
+    LocalOffsetWindow offset_window(const CsparkPgExpr *e,const std::vector<View> &children,unsigned depth=0) {
+        require(e->children>=1 && e->children<=3,"LAG/LEAD requires one to three arguments");
+        auto value=expression(e->args[0],children,depth+1);
+        auto offset=e->children>=2?expression(e->args[1],children,depth+1):std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Integer,{TypeKind::Integer},false,0,0,{}, {},1,{}});
+        auto fallback=e->children==3?expression(e->args[2],children,depth+1):null_expression(value->type);
+        if(e->children==3 && e->args[2]->kind==CSPARK_PG_NULL && !e->args[2]->precision)fallback=null_expression(value->type);
+        const auto type=common_numeric_type(value->type,fallback->type);
+        auto typed=[&](Expression arg){auto leaf=arg;while(leaf->kind==ExpressionKind::Cast)leaf=leaf->children[0];
+            return leaf->kind==ExpressionKind::Null?null_expression(type):cast_expression(arg,type);};
+        value=typed(value);fallback=typed(fallback);
+        require(offset->type==DataType{TypeKind::Integer},"LAG/LEAD offset requires INTEGER");
+        if(!inferring_)for(const auto &arg:{value,offset,fallback})
+            require(!expression_requires_acceptance(arg),"LAG/LEAD fallible arguments require lazy evaluation support");
+        graph().version=std::max<uint32_t>(graph().version,40);
+        return {text(e->value)=="lead",value,offset,fallback};
+    }
     std::string signature(const CsparkPgExpr *e,unsigned depth=0) {
         require(e && depth<64 && ++entries_<=1000000 && e->children<=10000 && (!e->children || e->args),"operator expression limits");
         std::string s=std::to_string(e->kind)+":"+std::to_string(e->type)+":"+std::to_string(e->relation)+":"+std::to_string(e->slot);
@@ -75,6 +91,10 @@ class GraphAdapter {
         if(!literal)for(uint32_t i=0;i<children.size();++i){auto found=children[i].fields.find(key);if(found!=children[i].fields.end())return e->kind==CSPARK_PG_GROUPING?cast_expression(column(children[i],found->second,i),{TypeKind::Integer}):column(children[i],found->second,i);}
         const auto type=scalar(e->type);if(type.kind==TypeKind::SmallInt)graph().version=std::max<uint32_t>(graph().version,21);if(type.kind==TypeKind::Float)graph().version=std::max<uint32_t>(graph().version,22);
         if((e->kind==CSPARK_PG_AGGREGATE || e->kind==CSPARK_PG_WINDOW) && inferring_){
+            if(e->kind==CSPARK_PG_WINDOW && (text(e->value)=="lag" || text(e->value)=="lead")){
+                const auto w=offset_window(e,children,depth);
+                return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,w.value->type,true,0,1,{},"__type_only",0,{}});
+            }
             auto name=text(e->value);const bool filtered=name.size()>9 && name.substr(name.size()-9)=="_filtered";if(filtered)name.resize(name.size()-9);if(name.size()>9 && name.substr(name.size()-9)=="_distinct")name.resize(name.size()-9);if(name=="count" || name=="count_star" || name=="count_distinct" || name=="rank" || name=="dense_rank" || name=="row_number")return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,{},false,0,1,{},"__type_only",0,{}});
             require(e->children==((pair_statistical_name(name))?2u:1u)+(filtered?1u:0u),"aggregate argument arity");auto arg=expression(e->args[0],children,depth+1);
             if(pair_statistical_name(name)){(void)cast_expression(arg,{TypeKind::Double});(void)cast_expression(expression(e->args[1],children,depth+1),{TypeKind::Double});}
@@ -252,12 +272,22 @@ class GraphAdapter {
         for(uint32_t i=0;i<op.orders;++i)n.sort_keys.push_back({expression(op.order[i].expression,{child}),bool(op.order[i].descending),bool(op.order[i].nulls_first)});
         struct Ranking {std::string key;LocalNodeKind kind;ColumnField field;};
         auto fields=child.fields;std::vector<Ranking> rankings;
+        std::vector<ColumnField> offset_fields;
+        std::set<std::string> offset_keys;
         uint32_t next_field=0;for(const auto &f:n.schema)next_field=std::max(next_field,f.id);
         std::function<void(const CsparkPgExpr *)> collect=[&](const CsparkPgExpr *e){
             const auto key=signature(e);if(e->kind==CSPARK_PG_WINDOW){
-                if(fields.count(key))return;
-                require(e->relation==op.window_ref,"window scope mismatch");
                 const auto name=text(e->value);
+                const bool offset=name=="lag" || name=="lead";
+                // PG winrefs are query-local. A nested query may reuse both
+                // the ref and the child ordinal: deduplicate only this node.
+                if(offset?!offset_keys.insert(key).second:fields.count(key))return;
+                require(e->relation==op.window_ref,"window scope mismatch");
+                if(name=="lag" || name=="lead"){
+                    auto w=offset_window(e,{child});const auto id=++next_field;
+                    offset_fields.push_back({id,"__offset"+std::to_string(id),w.value->type,true});
+                    n.window_offsets.push_back(std::move(w));fields[key]=id;return;
+                }
                 if(name=="rank" || name=="dense_rank" || name=="row_number"){
                     require(!e->children,"unsupported ranking function");
                     const auto id=++next_field;
@@ -283,7 +313,7 @@ class GraphAdapter {
         };
         for(uint32_t i=0;i<op.outputs;++i)collect(op.target[i].expression);
         if(op.post_predicate)collect(op.post_predicate);
-        require(rank?!rankings.empty():!n.aggregates.empty(),"window has no owned expressions");
+        require(rank?!rankings.empty():(!n.aggregates.empty() || !n.window_offsets.empty()),"window has no owned expressions");
         View result;
         if(rank){
             result=child;auto mapped=child.fields;
@@ -295,6 +325,7 @@ class GraphAdapter {
         }else {
             if(!rankings.empty())graph().version=std::max<uint32_t>(graph().version,18);
             for(const auto &ranking:rankings){n.window_rankings.push_back(ranking.kind);n.schema.push_back(ranking.field);}
+            n.schema.insert(n.schema.end(),offset_fields.begin(),offset_fields.end());
             result=append(std::move(n),std::move(fields));
         }
         if(op.post_predicate)result=filter(result,op.post_predicate);

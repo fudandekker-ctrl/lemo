@@ -1207,7 +1207,7 @@ v18 转换补充：PG 可因等值过滤省略物理 Sort，而 WindowAgg 仍保
 
 固定 DuckDB [window_boundaries_state.cpp](https://github.com/duckdb/duckdb/blob/v1.4.3/src/function/window/window_boundaries_state.cpp) 的 FOLLOWING start 在 signed addition 溢出时回到 partition_begin，不能把极大正偏移直接绑定后宣称结果正确。对于正 FOLLOWING start，Worker 先用任务内原生全输入 COUNT 得到 N，偏移归一为 min(offset,N)；超出 N 的偏移仍在所有分区之外，且限制 N≤INT64_MAX/2 后，所有索引加法均在有符号范围。若实际输入超过该检查范围明确报错。私有 COUNT 不进入 public schema/协议，不成为共享 Dataset、缓存或物化 CTE。主窗口继续统一排序及计算所有公开结果，最后投影剔除私有列。极值用语义已知的空帧结果验收，不把同版 DuckDB 的错误结果当 oracle。
 
-无偏移旧窗口保持原编码；v19 新边界仅准入 WindowRows。RANGE 值偏移、GROUPS/EXCLUDE、窗口 FILTER/DISTINCT、动态逐行边界及纯排名的偏移帧仍未开放。固定表达式只有经 PG 规划折叠为整数才进入本契约，不执行未知 UDF 或在 Worker 重发 SQL。
+无偏移旧窗口保持原编码；v19 新边界仅准入 WindowRows。聚合的 RANGE 值偏移、GROUPS/EXCLUDE、窗口 FILTER/DISTINCT 和动态逐行帧边界仍未开放；纯排名与 LAG/LEAD 按各自帧无关契约转换。固定表达式只有经 PG 规划折叠为整数才进入本契约，不执行未知 UDF 或在 Worker 重发 SQL。
 
 ### 数值标量 v20
 
@@ -1462,7 +1462,14 @@ v34复用v31 arguments段，无新字段，Correlation=12；必须恰好两个DO
 <a id="sql-capabilities-current-validation"></a>
 ### SQL能力当前实现与最终验证边界
 
-当前公共计划支持BoundPlan v4/v5、LocalPlan最高v37及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
+当前公共计划支持BoundPlan v4/v5、LocalPlan最高v40及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
+
+<a id="lag-lead-v40"></a>
+### LAG / LEAD（LocalPlan v40）
+
+既有 window 节点以有类型参数向量保存方向、value、INTEGER offset 和同共同类型 default；输出跟在聚合、排名之后，默认值只替换不存在的目标行，目标 NULL 和 NULL offset 均保留 NULL。分区域由 master 沿既有窗口 Hash/Gather 契约保证，Worker 原生绑定，同 spec 所有输出共享同一行顺序。offset 行访问与帧内聚合范围分开，但 PG frame offset 的独立 NULL/负值检查须保留。
+
+固定 PG 按需计算参数而 DuckDB 提前计算，当前只接受既有安全门禁证明不失败的参数，不能提前触发错误或把目标 NULL 当成越界。派生输入先定型；codec 独立检查参数、版本、输出和求值门禁；持久图及严格比较器覆盖全部新字段。v1–v39 布局保留，不增加外层 Task/ExecutionPlan 协议或第二套规划。具体边界、固定源码差异及验证见 [LAG/LEAD](../work-items/lag-lead.md)。
 
 
 <a id="cte-two-step-authorized"></a>
