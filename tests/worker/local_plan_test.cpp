@@ -86,6 +86,21 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"NTILE prefix/total/lazy argument/chunks/frame independence");
     }
     for(const auto &field:schema){
+        const auto t=field.type.kind;
+        if(t!=TypeKind::BigInt && t!=TypeKind::Integer && t!=TypeKind::SmallInt && t!=TypeKind::Decimal && widened_integer_type(field.type)==field.type)continue;
+        LocalPlan plan;plan.version=55;plan.inputs={{0,schema}};
+        LocalPlanNode input;input.schema=schema;
+        LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRange;window.children={0};window.schema=schema;
+        window.sort_keys={{column(0,field),false,true}};window.range_frame=LocalRangeFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Following,integer_expression(3),integer_expression(3)};
+        window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({100,"count",{},false});
+        plan.nodes={input,window};plan.outputs={{0,1,true}};plan=decode_local_plan(encode_local_plan(plan));
+        const auto output=directory/("range-offset-"+field.name+".parquet");
+        {ParquetOutputWriter writer(executor,window.schema,{output});executor.query(bind_local_output(plan,{{0,{window_source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+        const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+        const auto expected="SELECT *,COUNT(*) OVER(ORDER BY CAST("+sql_identifier(field.name)+" AS DECIMAL(38,2)) NULLS FIRST RANGE BETWEEN 3 PRECEDING AND 3 FOLLOWING) count FROM read_parquet("+sql_string(window_source.string())+")";
+        require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"exact RANGE numeric type/chunk/NULL/unsigned boundary mismatch");
+    }
+    for(const auto &field:schema){
         LocalPlan plan;plan.version=45;plan.inputs={{0,schema}};
         LocalPlanNode input;input.id=1;input.schema=schema;
         LocalPlanNode window;window.id=2;window.kind=LocalNodeKind::WindowAggregate;

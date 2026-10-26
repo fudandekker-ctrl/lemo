@@ -65,6 +65,8 @@ typedef struct CsparkPgOperator {
     uint32_t frame_groups,frame_exclusion;
     uint32_t frame_start,frame_end;
     uint64_t frame_start_offset,frame_end_offset;
+    int has_range_frame;
+    const CsparkPgExpr *range_start_offset,*range_end_offset;
     uint32_t value_rows; /* VALUES row-major cells, width = outputs. */
     const CsparkPgExpr **values;
 } CsparkPgOperator;

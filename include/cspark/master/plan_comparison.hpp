@@ -46,6 +46,9 @@ struct Comparison {
     static bool same(const LocalSortKey &a, const LocalSortKey &b) {
         return a.descending == b.descending && a.nulls_first == b.nulls_first && same(a.expression, b.expression);
     }
+    static bool same(const LocalRangeFrame &a,const LocalRangeFrame &b) {
+        return a.start==b.start && a.end==b.end && optional(a.start_offset,b.start_offset) && optional(a.end_offset,b.end_offset);
+    }
     static bool same(const LocalRowsFrame &a, const LocalRowsFrame &b) {
         return a.start == b.start && a.end == b.end && a.start_offset == b.start_offset && a.end_offset == b.end_offset && a.groups == b.groups;
     }
@@ -61,7 +64,7 @@ struct Comparison {
             sequence(a.aggregates, b.aggregates) && a.grouping_sets == b.grouping_sets &&
             a.grouping_functions == b.grouping_functions && sequence(a.sort_keys, b.sort_keys) &&
             a.limit == b.limit && a.offset == b.offset && a.window_rankings == b.window_rankings &&
-            a.window_exclusion == b.window_exclusion && optional(a.rows_frame, b.rows_frame) && sequence(a.window_offsets, b.window_offsets) && sequence(a.window_values,b.window_values);
+            a.window_exclusion == b.window_exclusion && optional(a.rows_frame, b.rows_frame) && optional(a.range_frame,b.range_frame) && sequence(a.window_offsets, b.window_offsets) && sequence(a.window_values,b.window_values);
     }
     static bool same(const LocalPlan &a, const LocalPlan &b) {
         return a.version == b.version && sequence(a.inputs, b.inputs) && sequence(a.nodes, b.nodes) &&

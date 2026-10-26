@@ -306,6 +306,12 @@ class GraphAdapter {
             n.rows_frame=LocalRowsFrame{static_cast<LocalWindowBoundary>(op.frame_start),static_cast<LocalWindowBoundary>(op.frame_end),op.frame_start_offset,op.frame_end_offset,bool(op.frame_groups)};
         }
         require(op.frame_groups<=1 && op.frame_exclusion<=3,"window frame metadata");
+        if(op.has_range_frame){
+            LocalRangeFrame frame;frame.start=static_cast<LocalWindowBoundary>(op.frame_start);frame.end=static_cast<LocalWindowBoundary>(op.frame_end);
+            if(op.range_start_offset)frame.start_offset=expression(op.range_start_offset,{});
+            if(op.range_end_offset)frame.end_offset=expression(op.range_end_offset,{});
+            n.range_frame=std::move(frame);graph().version=std::max<uint32_t>(graph().version,55);
+        }
         n.window_exclusion=static_cast<LocalWindowExclusion>(op.frame_exclusion);
         if(op.frame_groups || op.frame_exclusion)graph().version=std::max<uint32_t>(graph().version,48);
         for(uint32_t i=0;i<op.groups;++i)n.expressions.push_back(expression(op.group[i],{child}));

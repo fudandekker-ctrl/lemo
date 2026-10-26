@@ -81,6 +81,7 @@ std::string encode_local_plan(const LocalPlan &plan) {
         }
         if(plan.version>=18){out<<"rankings "<<node.window_rankings.size();for(auto kind:node.window_rankings)out<<' '<<unsigned(kind);out<<'\n';}
         if(plan.version>=19){out<<"rows_frame "<<bool(node.rows_frame);if(node.rows_frame){const auto &f=*node.rows_frame;out<<' '<<unsigned(f.start)<<' '<<unsigned(f.end)<<' '<<f.start_offset<<' '<<f.end_offset;if(plan.version>=48)out<<' '<<f.groups;}out<<'\n';}
+        if(plan.version>=55){out<<"range_frame "<<bool(node.range_frame);if(node.range_frame){const auto &f=*node.range_frame;out<<' '<<unsigned(f.start)<<' '<<unsigned(f.end)<<' '<<bool(f.start_offset)<<' '<<bool(f.end_offset)<<'\n';if(f.start_offset)expression(out,*f.start_offset);if(f.end_offset)expression(out,*f.end_offset);}else out<<'\n';}
         if(plan.version>=48)out<<"window_exclusion "<<unsigned(node.window_exclusion)<<'\n';
         if(plan.version>=45){out<<"offset_windows "<<node.window_offsets.size()<<'\n';for(const auto &w:node.window_offsets){out<<w.lead<<'\n';expression(out,w.value);expression(out,w.offset);expression(out,w.default_value);}}
         if(plan.version>=49){out<<"window_values "<<node.window_values.size()<<'\n';for(const auto &w:node.window_values){out<<unsigned(w.kind)<<' '<<bool(w.index)<<'\n';expression(out,w.value);if(w.index)expression(out,*w.index);}}
@@ -96,8 +97,8 @@ std::string encode_local_plan(const LocalPlan &plan) {
 }
 LocalPlan decode_local_plan(const std::string &text) {
     require(!text.empty() && text.size() <= 8 * 1024 * 1024 && text.find('\0') == std::string::npos, "payload limit/NUL");
-    Reader r(text); r.tag("CSPARK_LOCAL_PLAN"); LocalPlan plan; plan.version = r.number(54);
-    require(plan.version >= 1 && plan.version <= 54, "unsupported version");
+    Reader r(text); r.tag("CSPARK_LOCAL_PLAN"); LocalPlan plan; plan.version = r.number(55);
+    require(plan.version >= 1 && plan.version <= 55, "unsupported version");
     r.tag("inputs"); auto n = r.count();
     for (uint32_t i = 0; i < n; ++i) { r.tag("input"); auto id = r.number(); plan.inputs.push_back({id, r.schema()}); }
     r.tag("nodes"); n = r.count();
@@ -122,6 +123,7 @@ LocalPlan decode_local_plan(const std::string &text) {
         }
         if(plan.version>=18){r.tag("rankings");auto count=r.count();for(uint32_t k=0;k<count;++k)node.window_rankings.push_back(static_cast<LocalNodeKind>(r.number(unsigned(plan.version>=52?LocalNodeKind::Values:plan.version>=46?LocalNodeKind::WindowCumeDist:LocalNodeKind::LeftMarkJoin))));}
         if(plan.version>=19){r.tag("rows_frame");if(r.number(1)){LocalRowsFrame f;f.start=static_cast<LocalWindowBoundary>(r.number(4));f.end=static_cast<LocalWindowBoundary>(r.number(4));f.start_offset=wire_text::integer(r.token(),INT64_MAX);f.end_offset=wire_text::integer(r.token(),INT64_MAX);if(plan.version>=48)f.groups=r.number(1);node.rows_frame=f;}}
+        if(plan.version>=55){r.tag("range_frame");if(r.number(1)){LocalRangeFrame f;f.start=static_cast<LocalWindowBoundary>(r.number(4));f.end=static_cast<LocalWindowBoundary>(r.number(4));bool start=r.number(1),end=r.number(1);if(start)f.start_offset=r.expression();if(end)f.end_offset=r.expression();node.range_frame=std::move(f);}}
         if(plan.version>=48){r.tag("window_exclusion");node.window_exclusion=static_cast<LocalWindowExclusion>(r.number(3));}
         if(plan.version>=45){r.tag("offset_windows");auto count=r.count();for(uint32_t k=0;k<count;++k){LocalOffsetWindow w;w.lead=r.number(1);w.value=r.expression();w.offset=r.expression();w.default_value=r.expression();node.window_offsets.push_back(std::move(w));}}
         if(plan.version>=49){r.tag("window_values");auto count=r.count();for(uint32_t k=0;k<count;++k){LocalValueWindow w;w.kind=static_cast<LocalValueWindowKind>(r.number(plan.version>=54?3:2));bool indexed=r.number(1);w.value=r.expression();if(indexed)w.index=r.expression();node.window_values.push_back(std::move(w));}}

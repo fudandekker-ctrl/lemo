@@ -1315,7 +1315,7 @@ static uint32 aggregate_window_frame(int options,bool ordered,Node *start,Node *
         if((options&FRAMEOPTION_START_UNBOUNDED_PRECEDING) && (options&FRAMEOPTION_END_UNBOUNDED_FOLLOWING))return CSPARK_PG_OP_WINDOW_AGGREGATE;
         return CSPARK_PG_OP_WINDOW_ROWS;
     }
-    if(start || end || !(options&FRAMEOPTION_START_UNBOUNDED_PRECEDING))cspark_pg_unsupported("unsupported aggregate window frame");
+    if((options&FRAMEOPTION_RANGE) && (start || end || !(options&FRAMEOPTION_START_UNBOUNDED_PRECEDING)))return CSPARK_PG_OP_WINDOW_RANGE;
     if(options&FRAMEOPTION_END_UNBOUNDED_FOLLOWING)return CSPARK_PG_OP_WINDOW_AGGREGATE;
     if(options&FRAMEOPTION_END_CURRENT_ROW){
         if(options&FRAMEOPTION_ROWS)return CSPARK_PG_OP_WINDOW_ROWS;
@@ -1785,6 +1785,12 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
             op.has_rows_frame=1;op.frame_groups=(window->frameOptions&FRAMEOPTION_GROUPS)!=0;op.frame_start=rows_boundary(window->frameOptions,true);op.frame_end=rows_boundary(window->frameOptions,false);
             if(window->startOffset)op.frame_start_offset=rows_offset(window->startOffset,context);
             if(window->endOffset)op.frame_end_offset=rows_offset(window->endOffset,context);
+        }
+        if(op.kind==CSPARK_PG_OP_WINDOW_RANGE && (window->startOffset || window->endOffset || !(window->frameOptions&FRAMEOPTION_START_UNBOUNDED_PRECEDING))){
+            if((window->startOffset || window->endOffset) && window->ordNumCols!=1)cspark_pg_unsupported("RANGE offsets require one order key");
+            op.has_range_frame=1;op.frame_start=rows_boundary(window->frameOptions,true);op.frame_end=rows_boundary(window->frameOptions,false);
+            if(window->startOffset)op.range_start_offset=owned_expr(window->startOffset,NULL,context,0);
+            if(window->endOffset)op.range_end_offset=owned_expr(window->endOffset,NULL,context,0);
         }
         if(!rank && shape.sensitive){
             op.frame_exclusion=(window->frameOptions&FRAMEOPTION_EXCLUDE_CURRENT_ROW)?1:

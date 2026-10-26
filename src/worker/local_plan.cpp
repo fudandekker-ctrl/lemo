@@ -47,6 +47,62 @@ namespace d = duckdb;
 void require(bool ok, const char *message) {
     if (!ok) throw std::invalid_argument(std::string("worker local plan: ") + message);
 }
+// Exact RANGE arithmetic uses bounded decimal strings, never DOUBLE or a
+// potentially overflowing DECIMAL sum. +/-10^38 are task-private sentinels
+// strictly outside every public integer/DECIMAL order value after unscaling.
+std::string magnitude(std::string value) {
+    const auto first=value.find_first_not_of('0');return first==value.npos?"0":value.substr(first);
+}
+int compare_magnitude(const std::string &a,const std::string &b) {
+    if(a.size()!=b.size())return a.size()<b.size()?-1:1;return a==b?0:a<b?-1:1;
+}
+std::string add_magnitude(const std::string &a,const std::string &b) {
+    std::string result;int carry=0;size_t i=a.size(),j=b.size();
+    while(i || j || carry){int digit=carry+(i?a[--i]-'0':0)+(j?b[--j]-'0':0);result.push_back(char('0'+digit%10));carry=digit/10;}
+    std::reverse(result.begin(),result.end());return result;
+}
+std::string subtract_magnitude(const std::string &a,const std::string &b) {
+    std::string result;int borrow=0;size_t i=a.size(),j=b.size();
+    while(i){int digit=a[--i]-'0'-borrow-(j?b[--j]-'0':0);borrow=digit<0;if(borrow)digit+=10;result.push_back(char('0'+digit));}
+    std::reverse(result.begin(),result.end());return magnitude(result);
+}
+d::hugeint_t exact_integral(const d::Value &value) {
+    // DuckDB 1.4.3 IntegralValue::Get narrows UINT64 through int64_t.
+    // Preserve the full public UBIGINT domain explicitly.
+    if(value.type().InternalType()==d::PhysicalType::UINT64)return d::hugeint_t(0,value.GetValueUnsafe<uint64_t>());
+    return d::IntegralValue::Get(value);
+}
+void exact_range_key(d::DataChunk &args,d::ExpressionState &,d::Vector &result) {
+    for(d::idx_t row=0;row<args.size();++row){const auto value=args.GetValue(0,row);
+        result.SetValue(row,value.IsNull()?d::Value(d::LogicalType::HUGEINT):d::Value::HUGEINT(exact_integral(value)));}
+}
+void exact_range_bound(d::DataChunk &args,d::ExpressionState &,d::Vector &result) {
+    for(d::idx_t row=0;row<args.size();++row){
+        const auto value=args.GetValue(0,row),offset=args.GetValue(1,row);
+        if(value.IsNull()){result.SetValue(row,d::Value(d::LogicalType::HUGEINT));continue;}
+        if(exact_integral(offset)<d::hugeint_t(0))throw d::OutOfRangeException("invalid preceding or following size in window function");
+        const auto scale=args.GetValue(2,row).GetValue<int32_t>();
+        const bool plus=args.GetValue(3,row).GetValue<bool>(),ceil=args.GetValue(4,row).GetValue<bool>();
+        auto digits=offset.ToString();const auto point=digits.find('.');
+        const int offset_scale=point==digits.npos?0:int(digits.size()-point-1);
+        if(point!=digits.npos)digits.erase(point,1);digits=magnitude(digits);
+        if(scale>=offset_scale)digits.append(size_t(scale-offset_scale),'0');
+        else {
+            const auto count=size_t(offset_scale-scale);bool fraction=false;
+            const auto first=count>=digits.size()?0:digits.size()-count;
+            for(size_t i=first;i<digits.size();++i)fraction|=digits[i]!='0';
+            digits=first?digits.substr(0,first):"0";
+            if(ceil && fraction)digits=add_magnitude(digits,"1");
+        }
+        digits=magnitude(digits);
+        auto base=d::Value::HUGEINT(exact_integral(value)).ToString();bool negative=base[0]=='-';if(negative)base.erase(0,1);
+        if(negative==!plus)base=add_magnitude(base,digits);
+        else {const auto compared=compare_magnitude(base,digits);if(compared>=0)base=subtract_magnitude(base,digits);else {base=subtract_magnitude(digits,base);negative=!negative;}}
+        if(base.size()>38)base="1"+std::string(38,'0');
+        if(negative && base!="0")base.insert(base.begin(),'-');
+        result.SetValue(row,d::Value(base).DefaultCastAs(d::LogicalType::HUGEINT));
+    }
+}
 // Task-private evaluator: the wire carries only the owned bucket expression.
 // Raw partition rows are collected without evaluating it. Inspect at most the
 // current row, and stop at the first non-NULL argument, as PG window_ntile does.
@@ -717,6 +773,27 @@ private:
                 const auto binding=d::ColumnBinding(window->window_index,window->expressions.size());const auto result_type=value->return_type;
                 window->expressions.push_back(std::move(value));return d::make_uniq<d::BoundColumnRefExpression>(result_type,binding);
             };
+            auto window_order=[&](const LocalSortKey &key)->d::unique_ptr<d::Expression>{
+                auto value=expression(key.expression,children);if(!node.range_frame || (!node.range_frame->start_offset && !node.range_frame->end_offset))return value;
+                d::ScalarFunction function("cspark_exact_range_key",{value->return_type},d::LogicalType::HUGEINT,exact_range_key);
+                function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;
+                d::vector<d::unique_ptr<d::Expression>> args;args.push_back(std::move(value));
+                return d::make_uniq<d::BoundFunctionExpression>(d::LogicalType::HUGEINT,function,std::move(args),nullptr);
+            };
+            auto range_bound=[&](const Expression &offset,bool start,bool following)->d::unique_ptr<d::Expression>{
+                auto key=expression(node.sort_keys[0].expression,children);
+                auto constant=expression(offset,{});auto value=d::ExpressionExecutor::EvaluateScalar(*connection_.context,*constant);
+                if(value.IsNull())throw d::InvalidInputException("window RANGE offset must not be null");
+                const auto key_type=node.sort_keys[0].expression->type;
+                const int scale=key_type.kind==TypeKind::Decimal?int(key_type.scale):0;
+                d::ScalarFunction function("cspark_exact_range_bound",{key->return_type,value.type(),d::LogicalType::INTEGER,d::LogicalType::BOOLEAN,d::LogicalType::BOOLEAN},d::LogicalType::HUGEINT,exact_range_bound);
+                function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                d::vector<d::unique_ptr<d::Expression>> args;args.push_back(std::move(key));args.push_back(d::make_uniq<d::BoundConstantExpression>(std::move(value)));
+                args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(scale)));
+                args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(following!=node.sort_keys[0].descending)));
+                args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(following==start)));
+                return d::make_uniq<d::BoundFunctionExpression>(d::LogicalType::HUGEINT,function,std::move(args),nullptr);
+            };
             auto configure_frame=[&](d::BoundWindowExpression &value){
                 value.start=d::WindowBoundary::UNBOUNDED_PRECEDING;value.end=node.kind==LocalNodeKind::WindowRows?d::WindowBoundary::CURRENT_ROW_ROWS:
                     node.kind==LocalNodeKind::WindowRange?d::WindowBoundary::CURRENT_ROW_RANGE:d::WindowBoundary::UNBOUNDED_FOLLOWING;
@@ -732,6 +809,19 @@ private:
                     if(frame.start==LocalWindowBoundary::Preceding || frame.start==LocalWindowBoundary::Following)value.start_expr=frame_offset(frame.start_offset);
                     if(frame.end==LocalWindowBoundary::Preceding || frame.end==LocalWindowBoundary::Following)value.end_expr=frame_offset(frame.end_offset);
                 }
+                if(node.range_frame){
+                    const auto &f=*node.range_frame;
+                    auto boundary=[](LocalWindowBoundary b){switch(b){
+                        case LocalWindowBoundary::UnboundedPreceding:return d::WindowBoundary::UNBOUNDED_PRECEDING;
+                        case LocalWindowBoundary::Preceding:return d::WindowBoundary::EXPR_PRECEDING_RANGE;
+                        case LocalWindowBoundary::CurrentRow:return d::WindowBoundary::CURRENT_ROW_RANGE;
+                        case LocalWindowBoundary::Following:return d::WindowBoundary::EXPR_FOLLOWING_RANGE;
+                        case LocalWindowBoundary::UnboundedFollowing:return d::WindowBoundary::UNBOUNDED_FOLLOWING;
+                    }throw std::invalid_argument("unknown RANGE boundary");};
+                    value.start=boundary(f.start);value.end=boundary(f.end);
+                    if(f.start_offset)value.start_expr=range_bound(*f.start_offset,true,f.start==LocalWindowBoundary::Following);
+                    if(f.end_offset)value.end_expr=range_bound(*f.end_offset,false,f.end==LocalWindowBoundary::Following);
+                }
                 value.exclude_clause=static_cast<d::WindowExcludeMode>(node.window_exclusion);
             };
             for(const auto &aggregate:node.aggregates){
@@ -741,7 +831,7 @@ private:
                 value->children=std::move(bound->children);configure_frame(*value);
                 for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
                 for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
-                    key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
+                    key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,window_order(key));
                 public_results.push_back(append_window(std::move(value)));
             }
             for(auto kind:node.window_rankings){
@@ -752,7 +842,7 @@ private:
                 value->start=d::WindowBoundary::UNBOUNDED_PRECEDING;value->end=d::WindowBoundary::CURRENT_ROW_ROWS;
                 for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
                 for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
-                    key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
+                    key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,window_order(key));
                 public_results.push_back(append_window(std::move(value)));
             }
             for(const auto &w:node.window_offsets){
@@ -767,7 +857,7 @@ private:
                         value->start=d::WindowBoundary::UNBOUNDED_PRECEDING;value->end=d::WindowBoundary::UNBOUNDED_FOLLOWING;
                         for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
                         for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
-                            key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
+                            key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,window_order(key));
                         return append_window(std::move(value));
                     };
                     std::map<uint32_t,Expression> columns;
@@ -795,7 +885,7 @@ private:
                 value->start=d::WindowBoundary::UNBOUNDED_PRECEDING;value->end=d::WindowBoundary::UNBOUNDED_FOLLOWING;
                 for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
                 for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
-                    key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
+                    key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,window_order(key));
                 public_results.push_back(append_window(std::move(value)));
             }
             for(const auto &w:node.window_values){
@@ -842,7 +932,7 @@ private:
                         value->start=d::WindowBoundary::UNBOUNDED_PRECEDING;value->end=d::WindowBoundary::UNBOUNDED_FOLLOWING;
                         for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
                         for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
-                            key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
+                            key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,window_order(key));
                     }
                     auto rows=append_window(std::move(partition));auto ordinal=append_window(std::move(numbered));
                     d::ScalarFunction function("cspark_ntile",{rows->return_type,d::LogicalType::BIGINT},d::LogicalType::INTEGER,ntile_partition);
@@ -867,7 +957,7 @@ private:
                     }
                     for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
                     for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
-                        key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,expression(key.expression,children));
+                        key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,window_order(key));
                     return append_window(std::move(value));
                 };
                 if(expression_requires_acceptance(w.value)){

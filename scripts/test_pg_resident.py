@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -614,6 +614,78 @@ def main():
             assert len(query('SELECT value FROM business.uuid_values'))==7
             (root/'uuid-acceptance.json').write_text(json.dumps({'queries':evidence,'binary_parameters':values,'oid':2950,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS UUID source/literals/NULL/comparison/group/Join/sort, native binary parameters/results and Describe',flush=True)
+            return
+        if args.case=='range-offsets':
+            import decimal
+            decimal.getcontext().prec=100
+            evidence=[]
+            def check(sql,expected=None):
+                rows,errors,desc,_=client.query(sql);assert not errors,(sql,errors)
+                if expected is None:expected=db.execute(sql.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()
+                wanted=[[None if v is None else str(v) for v in row] for row in expected]
+                assert len(rows)==len(wanted),(sql,rows,wanted)
+                for actual,reference in zip(rows,wanted):
+                    for value,want in zip(actual,reference):
+                        if value==want:continue
+                        assert value is not None and want is not None,(sql,actual,reference)
+                        try:assert Decimal(value)==Decimal(want),(sql,actual,reference)
+                        except decimal.InvalidOperation:raise AssertionError((sql,actual,reference))
+                evidence.append({'sql':sql,'rows':len(rows)})
+            for order in ['id','id DESC NULLS FIRST']:
+                for frame in ['2 PRECEDING AND 3 FOLLOWING','CURRENT ROW AND 3 FOLLOWING','2 PRECEDING AND CURRENT ROW','2 FOLLOWING AND 1 FOLLOWING','CURRENT ROW AND UNBOUNDED FOLLOWING']:
+                    check('SELECT id,COUNT(*) OVER w,SUM(amount) OVER w,FIRST_VALUE(id) OVER w,LAST_VALUE(id) OVER w,NTH_VALUE(id,2) OVER w,RANK() OVER w FROM business.items WINDOW w AS (ORDER BY '+order+' RANGE BETWEEN '+frame+') ORDER BY id')
+            check('SELECT id,COUNT(*) OVER(ORDER BY label,id RANGE BETWEEN CURRENT ROW AND CURRENT ROW EXCLUDE TIES) FROM business.items ORDER BY id')
+            check('SELECT id,COUNT(*) OVER(RANGE BETWEEN CURRENT ROW AND CURRENT ROW) FROM business.items ORDER BY id')
+            check('SELECT id,COUNT(*) OVER(PARTITION BY active ORDER BY id RANGE BETWEEN 2 PRECEDING AND 3 FOLLOWING EXCLUDE CURRENT ROW),LAG(id) OVER(ORDER BY id),NTILE(4) OVER(ORDER BY id) FROM business.items ORDER BY id')
+            check('SELECT id,NTILE(4) OVER w,COUNT(*) OVER w,PERCENT_RANK() OVER w,CUME_DIST() OVER w FROM business.items WINDOW w AS (ORDER BY id RANGE BETWEEN 2 PRECEDING AND 3 FOLLOWING) ORDER BY id')
+            for exclusion in ['NO OTHERS','CURRENT ROW','GROUP','TIES']:
+                check('SELECT id,COUNT(*) OVER(ORDER BY id%4 RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE '+exclusion+') FROM business.items ORDER BY id')
+            def exact_case(values,datatype,lower,upper,descending=False,following=False):
+                cells=','.join('('+str(i)+','+('NULL' if v is None else literal(str(v)))+'::'+datatype+','+('NULL' if i%3==0 else str(i+1))+'::BIGINT)' for i,v in enumerate(values))
+                start=' FOLLOWING' if following else ' PRECEDING';end=' PRECEDING' if following else ' FOLLOWING'
+                # Same-side empty ranges use a separate direct oracle below.
+                sql='SELECT id,COUNT(*) OVER w,SUM(m) OVER w FROM (VALUES '+cells+') t(id,k,m) WINDOW w AS (ORDER BY k'+(' DESC' if descending else '')+' NULLS FIRST RANGE BETWEEN '+str(lower)+start+' AND '+str(upper)+end+') ORDER BY id'
+                expected=[]
+                for i,base in enumerate(values):
+                    members=[]
+                    for j,value in enumerate(values):
+                        inside=value is None if base is None else value is not None and ((base-upper<=value<=base+lower) if descending else (base-lower<=value<=base+upper))
+                        if inside:members.append(j)
+                    selected=[j+1 for j in members if j%3!=0]
+                    expected.append((i,len(members),sum(selected) if selected else None))
+                check(sql,expected)
+            maximum=Decimal('9'*38)
+            for descending in [False,True]:
+                exact_case([None,-maximum,-maximum,Decimal(-1),Decimal(0),Decimal(1),maximum], 'NUMERIC(38,0)',maximum,maximum,descending)
+                exact_case([None,Decimal('-999999999999999999.99999999999999999999'),Decimal('-0.00000000000000000001'),Decimal(0),Decimal('0.00000000000000000001'),Decimal('999999999999999999.99999999999999999999')], 'NUMERIC(38,20)',Decimal('0.000000000000000000005'),Decimal('0.000000000000000000005'),descending)
+            check("SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN 0.005 FOLLOWING AND 0.005 FOLLOWING) FROM (VALUES (1,0.00::NUMERIC(4,2)),(2,0.01::NUMERIC(4,2)),(3,0.02::NUMERIC(4,2))) t(id,k) ORDER BY id",[(1,0),(2,0),(3,0)])
+            check('SELECT id,COUNT(*) OVER(ORDER BY amount RANGE BETWEEN 9223372036854775807 PRECEDING AND 9223372036854775807 FOLLOWING) FROM business.items ORDER BY id',[(i,23) for i in range(23)])
+            check('SELECT id,FIRST_VALUE(CASE WHEN id=0 THEN MOD(id,0) ELSE id END) OVER(ORDER BY id RANGE BETWEEN 1 FOLLOWING AND 2 FOLLOWING) FROM business.items ORDER BY id',[(i,i+1 if i<22 else None) for i in range(23)])
+            check('SELECT id,FIRST_VALUE(MOD(id,0)) OVER(ORDER BY id RANGE BETWEEN 2 FOLLOWING AND 1 FOLLOWING) FROM business.items ORDER BY id',[(i,None) for i in range(23)])
+            query('PREPARE range_parameter(integer) AS SELECT id,COUNT(*) OVER(ORDER BY id RANGE BETWEEN $1 PRECEDING AND $1 FOLLOWING) FROM business.items ORDER BY id')
+            for value in [0,2,100]:check('EXECUTE range_parameter('+str(value)+')',[(i,min(22,i+value)-max(0,i-value)+1) for i in range(23)])
+            for sql in ['EXECUTE range_parameter(NULL)','EXECUTE range_parameter(-1)']:
+                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']!='0A000',(sql,rows,errors)
+            query('DEALLOCATE range_parameter')
+            check('SELECT id,COUNT(*) OVER(ORDER BY id RANGE BETWEEN (-1) PRECEDING AND CURRENT ROW) FROM business.items WHERE id<0',[])
+            bound=root/'range-offsets.bound';bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal('SELECT id,COUNT(*) OVER(ORDER BY id RANGE BETWEEN 2 PRECEDING AND 3 FOLLOWING) FROM business.items ORDER BY id')+')')[0][0]);assert 'CSPARK_LOCAL_PLAN 55' in bound.read_text()
+            pending=[]
+            for sql in [
+                'SELECT COUNT(*) OVER(ORDER BY id::DOUBLE PRECISION RANGE BETWEEN 0.5 PRECEDING AND CURRENT ROW) FROM business.items',
+                "SELECT COUNT(*) OVER(ORDER BY day RANGE BETWEEN INTERVAL '1 day' PRECEDING AND CURRENT ROW) FROM business.items",
+            ]:
+                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
+                pending.append({'sql':sql,'reason':errors[0]['M']})
+            shared_sql='WITH x AS MATERIALIZED (SELECT id,COUNT(*) OVER(ORDER BY id RANGE BETWEEN 2 PRECEDING AND 3 FOLLOWING) n FROM (VALUES '+','.join('('+str(i)+')' for i in range(9))+') t(id)) SELECT a.id,a.n,b.n FROM x a JOIN x b ON a.id=b.id ORDER BY a.id'
+            expected=[(i,min(8,i+3)-max(0,i-2)+1,min(8,i+3)-max(0,i-2)+1) for i in range(9)];check(shared_sql,expected)
+            shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
+            assert 'CSPARK_BOUND_PLAN 5' in shared and 'CSPARK_LOCAL_PLAN 55' in shared,shared
+            shared_bound=root/'shared-range-offsets.bound';shared_bound.write_text(shared)
+            run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
+            from test_bound_recovery import check_bound_recovery
+            recovery=check_bound_recovery(binary,root,shared_bound,file,db,expected,prefix='range-pg-recovery',kind='empty')
+            (root/'range-offsets-acceptance.json').write_text(json.dumps({'queries':evidence,'recovery':recovery,'pending_types':pending,'workers':[worker_endpoint,peer_endpoint],'oracle':'native for ordinary values; independent Decimal precision100 comparisons for 38 digit and fractional-grid boundaries'},indent=2)+'\n')
+            print('PASS exact numeric RANGE '+str(len(evidence))+' queries',flush=True)
             return
         if args.case=='ntile':
             evidence=[]

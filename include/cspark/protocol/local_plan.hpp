@@ -50,6 +50,10 @@ struct LocalRowsFrame {
     uint64_t start_offset=0, end_offset=0;
     bool groups=false; // v48: offsets count peer groups instead of rows.
 };
+struct LocalRangeFrame {
+    LocalWindowBoundary start=LocalWindowBoundary::UnboundedPreceding,end=LocalWindowBoundary::CurrentRow;
+    std::optional<Expression> start_offset,end_offset; // constant typed numeric values, exclusive with ROWS/GROUPS.
+};
 struct LocalOffsetWindow {
     bool lead = false;
     Expression value, offset, default_value; // canonical value, INTEGER offset, same-type default
@@ -84,6 +88,7 @@ struct LocalPlanNode {
     // v18: ranking outputs follow aggregate outputs in one native window.
     std::vector<LocalNodeKind> window_rankings;
     std::optional<LocalRowsFrame> rows_frame; // v19 ROWS; v48 GROUPS.
+    std::optional<LocalRangeFrame> range_frame; // v55 exact numeric RANGE boundaries.
     LocalWindowExclusion window_exclusion=LocalWindowExclusion::NoOthers; // v48
     // v45: outputs follow aggregate and ranking outputs in the same native window.
     std::vector<LocalOffsetWindow> window_offsets;
@@ -99,6 +104,7 @@ struct LocalOutputPort {
     bool required = true;
 };
 struct LocalPlan {
+    // v55 adds typed exact numeric RANGE frame boundaries.
     // v54 adds partition-initialized, demand-evaluated NTILE in window_values.
     // v53 admits timezone-free DATE/TIMESTAMP casts with the v49 byte layout.
     // v52 adds zero-input Values: row-major expressions, width = schema size.

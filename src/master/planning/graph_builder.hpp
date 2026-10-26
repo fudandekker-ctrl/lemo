@@ -85,6 +85,7 @@ public:
         };
         if(ranking_type(node.kind).kind==TypeKind::Double)plan.version=std::max<uint32_t>(plan.version,46);
         for(auto kind:node.window_rankings)if(ranking_type(kind).kind==TypeKind::Double)plan.version=std::max<uint32_t>(plan.version,46);
+        if(node.range_frame){plan.version=std::max<uint32_t>(plan.version,55);if(node.range_frame->start_offset)promote(*node.range_frame->start_offset);if(node.range_frame->end_offset)promote(*node.range_frame->end_offset);}
         if((node.rows_frame && node.rows_frame->groups) || node.window_exclusion!=LocalWindowExclusion::NoOthers)plan.version=std::max<uint32_t>(plan.version,48);
         if(!node.window_values.empty())plan.version=std::max<uint32_t>(plan.version,49);
         for(const auto &w:node.window_values){if(w.kind==LocalValueWindowKind::Ntile)plan.version=std::max<uint32_t>(plan.version,54);promote(w.value);if(w.index)promote(*w.index);if(expression_requires_acceptance(w.value) || (w.index && expression_requires_acceptance(*w.index)))plan.version=std::max<uint32_t>(plan.version,51);}

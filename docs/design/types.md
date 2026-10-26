@@ -1,6 +1,6 @@
 # 类型系统详细设计与当前收口
 
-更新日期：2026-10-26；实现基线`3ca934e`。本文细化[标准设计的类型与计算契约](README.md#type-computation-contract)，不建立另一套总体架构。当前公共类型19种；类型准入基线为LocalPlan v44，SQL基础能力后续扩展至v54，当前最高版本与验收见[能力矩阵](../development/sql-capabilities.md)。后文的前提与候选路径不是已实现能力，也不自动启动下一阶段。
+更新日期：2026-10-26；实现基线`3ca934e`。本文细化[标准设计的类型与计算契约](README.md#type-computation-contract)，不建立另一套总体架构。当前公共类型19种；类型准入基线为LocalPlan v44，SQL基础能力后续扩展至v55，当前最高版本与验收见[能力矩阵](../development/sql-capabilities.md)。后文的前提与候选路径不是已实现能力，也不自动启动下一阶段。
 
 ## 1. 语义基准与职责
 

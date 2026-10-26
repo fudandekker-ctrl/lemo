@@ -151,3 +151,13 @@ H1验证制品：`runs/pg-resident-wl1owsgb/extension-assessment.json`及`sql-ud
 Worker新增6000行、前缀2个NULL、完整总数6000、后续MOD错误被忽略、空ROWS帧/EXCLUDE仍不改变NTILE，双向EXCEPT ALL检查整行和重复次数。protocol验证v54 roundtrip及旧版本、错误桶类型/index、nullable、输出类型、未知枚举拒绝。聚焦worker_local_plan/pg_ntile/local_plan 3/3（27.75秒）；之后仅追加消费者门禁和resident恢复/组合探针，最终pg_ntile/pg_adapter 2/2（30.06秒），未重复全仓回归。
 
 最终resident21条结果/INTEGER OID23检查，覆盖常量与动态参数、分区、peer、无ORDER BY、NULL/零输入、桶数超过行数、混合窗口、GROUPS/EXCLUDE、CTE/聚合、LIMIT/OFFSET和不匹配排序错误域；6种运行错误确保零交付行（远端错误沿现有XX000，非PG22014映射），另2种需求域门禁明确0A000。实际PG共享v5/v54计划停止PG后，已有输出、Worker重启lineage、预算耗尽3种恢复通过，原DAG字节不变。制品`runs/pg-resident-z1n7m9o1/ntile-acceptance.json`、`ntile.bound`、`shared-ntile.bound`。日志`runs/sql-foundations/batch-b3-ntile-{build,probe,tests,tests-final,recovery,accepted}.log`；最终build、218文件模块边界、Python语法、增量文档本地链接与diff检查通过。更多关系消费者需求域、偏移RANGE及其余子查询/扩展实施仍未完成。
+
+## C2：精确数值RANGE偏移与非偏移边界 v55
+
+新增自有LocalRangeFrame与v55持久字段，adapter导出PG WindowAgg的起止与类型化偏移；协议校验唯一偏移排序键、整数/DECIMAL类型、无输入列引用、边界/offset对应及与ROWS/GROUPS互斥。非偏移CURRENT ROW/UNBOUNDED允许原有多键peer和无ORDER BY。master片段版本与AQE比较同步，Worker使用原生RANGE边界和同一EXCLUDE；任务内HUGEINT精确键和十进制有符号边界计算保留38位，不用DOUBLE，也不把溢出变成范围错误。小于键网格的偏移按起止方向取ceil/floor；先精确计算再将超域阈值化为严格位于公共键域之外的±10^38，不先截断偏移。公共Schema仍19种类型，恢复只保存自有帧/表达式。
+
+首轮local_plan通过；Worker新UBIGINT测试发现固定DuckDB IntegralValue::Get经int64_t窄化UINT64的真实问题，已用显式upper=0/lower=UINT64转换修复。resident的普通和38位独立比较用例通过后，最大BIGINT偏移的原生SQL oracle溢出，改用独立预期；不是cspark该SQL失败，也不是环境故障。原日志`runs/sql-foundations/batch-c2-range-tests.log`保留这两个不同原因。修复后worker_local_plan/pg_range_offsets 2/2（30.58秒，Worker8.04秒）；Worker新增每种公共整数与DECIMAL排序键的6000行跨chunk、NULL、UINT64边界和双向EXCEPT ALL，普通参考用精确DECIMAL(38,2)比较以避开原生UBIGINT加法溢出。
+
+最终追加lazy取值、共享恢复及AQE比较检查后pg_range_offsets/dataset/pg_adapter 3/3（30.48秒）。resident31条查询：升降序、分区、NULL、peer/四类EXCLUDE、起止CURRENT/FOLLOWING/UNBOUNDED、同侧空帧、多键/无排序非偏移、参数0/正/NULL/负、空输入、聚合/FIRST/LAST/NTH/排名/LAG/NTILE组合。38位正负极值和细于排序键20位小数网格的偏移由Python Decimal precision100独立逐对比较；未选中MOD错误与空帧value不求值。真实PG共享v5/v55计划停PG后通过既有输出、Worker重启lineage和预算耗尽3种恢复，保存DAG不变；dataset检查边界、offset内容/缺失改变会使AQE计划比较不同。
+
+制品`runs/pg-resident-z0oms75w/range-offsets-acceptance.json`、`range-offsets.bound`、`shared-range-offsets.bound`；日志`runs/sql-foundations/batch-c2-range-{build,tests,retest,accepted}.log`。FLOAT/DOUBLE偏移与日期INTERVAL两种具体0A000门禁及原因列在制品，后续继续补齐，不能据数值通过宣称RANGE全域完成。最终构建、模块边界218文件、Python语法、文档新增本地链接和diff检查通过，未做全仓回归，未推送。

@@ -865,6 +865,16 @@ void adaptive_join_coalescing() {
 }
 int main() {
     try {
+        {
+            using adaptive_comparison_detail::Comparison;
+            LocalPlanNode node;node.range_frame=LocalRangeFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Following,integer_expression(2),decimal_expression("0.005")};
+            auto copy=node;check(Comparison::same(node,copy));
+            copy.range_frame.reset();check(!Comparison::same(node,copy));
+            copy=node;copy.range_frame->start=LocalWindowBoundary::CurrentRow;check(!Comparison::same(node,copy));
+            copy=node;copy.range_frame->end_offset=decimal_expression("0.006");check(!Comparison::same(node,copy));
+            copy=node;copy.range_frame->start_offset=integer_expression(3);check(!Comparison::same(node,copy));
+        }
+
         tracker_ports();
         adaptive_coalescing();
         adaptive_join_coalescing();

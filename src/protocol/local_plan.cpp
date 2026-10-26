@@ -14,7 +14,7 @@ void require(bool ok, const char *message) {
 bool numeric(DataType type) {
     return type.kind == TypeKind::Float || type.kind == TypeKind::SmallInt || type.kind == TypeKind::Double || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
 }
-void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=54) {
+void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=55) {
     require(e && depth < 64, "missing/deep expression");
     require(e->type.kind!=TypeKind::SmallInt || version>=21,"SMALLINT expression requires v21");
     require(e->type.kind!=TypeKind::Float || version>=22,"FLOAT expression requires v22");
@@ -246,7 +246,7 @@ std::vector<Expression> matching_partition_keys(const LocalPlanNode &node,
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 54, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 55, "unsupported version");
     require((plan.version>=35 || !plan.inputs.empty()) && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -300,6 +300,19 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
         require(unsigned(node.window_exclusion)<=unsigned(LocalWindowExclusion::Ties),"invalid window exclusion");
         require(node.window_exclusion==LocalWindowExclusion::NoOthers || (plan.version>=48 && is_window_node(node.kind) && !is_ranking_node(node.kind)),"window exclusion requires v48 aggregate window");
         require(node.window_values.empty() || (plan.version>=49 && is_window_node(node.kind) && !is_ranking_node(node.kind)),"frame value windows require v49 aggregate window");
+        if(node.range_frame){
+            const auto &f=*node.range_frame;using B=LocalWindowBoundary;
+            require(plan.version>=55 && node.kind==LocalNodeKind::WindowRange && !node.rows_frame,"RANGE requires v55 and exclusive frame");
+            const bool offset=f.start_offset || f.end_offset;
+            require(!offset || node.sort_keys.size()==1,"RANGE offsets require one order key");
+            require(unsigned(f.start)<=unsigned(B::Following) && unsigned(f.end)>=unsigned(B::Preceding) && unsigned(f.end)<=unsigned(B::UnboundedFollowing) && f.start<=f.end,"invalid RANGE boundaries");
+            auto exact=[](DataType t){return t.kind!=TypeKind::Double && t.kind!=TypeKind::Float && (numeric(t) || widened_integer_type(t)!=t);};
+            if(offset){expression(node.sort_keys[0].expression,inputs,0,plan.version);require(exact(node.sort_keys[0].expression->type),"exact RANGE order type");}
+            for(const auto &item:{std::make_pair(f.start,&f.start_offset),std::make_pair(f.end,&f.end_offset)}){
+                require(bool(*item.second)==(item.first==B::Preceding || item.first==B::Following),"RANGE offset arity");
+                if(*item.second){expression(**item.second,{},0,plan.version);require(exact((**item.second)->type),"exact RANGE offset type");}
+            }
+        }
         if(node.rows_frame){
             const auto &f=*node.rows_frame;using B=LocalWindowBoundary;
             require(!f.groups || plan.version>=48,"GROUPS requires v48");
