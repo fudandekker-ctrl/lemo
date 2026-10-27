@@ -68,4 +68,6 @@ M4已接UUID/bytea纯等值相关标量候选值：PG多态ANY_VALUE描述降低
 
 嵌套标量进一步接入searched CASE、COALESCE及布尔短路：候选和失败状态遵循同一分支域，WHEN条件自身错误及NULL不能短路的情形保留。简单CASE参数域已沿同参数BOOLEAN CASE补齐；算术失败RHS等未证明形状仍明确受限。
 
-关联量化比较继续接通全局COUNT/MIN/MAX聚合及HAVING：无HAVING直接按唯一标量行比较，有HAVING显式保留结果存在性，空RHS与NULL聚合结果不混淆；组后ROLLUP按既有固定域处理。多组RHS和可失败聚合仍明确受限。
+关联量化比较继续接通全局COUNT/MIN/MAX聚合及HAVING：无HAVING直接按唯一标量行比较，有HAVING显式保留结果存在性，空RHS与NULL聚合结果不混淆；组后ROLLUP按既有固定域处理。非等值相关的多组RHS和可失败聚合仍明确受限。
+
+等值相关的显式GROUP BY多行量化RHS已接：附加相关键分组维度，v66 truth-only Mark组合TRUE/UNKNOWN/空域。同步修复通用单侧布尔谓词规范化及聚合前/后参数连接域，保留原公共校验；含HAVING、多键、ROLLUP及COALESCE，非等值/可失败RHS等仍受控。

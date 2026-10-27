@@ -990,3 +990,21 @@ simple-case-nested-build.log构建；simple-case-nested-resident.log / `runs/pg-
 基线33e5148。decorrelate_quantified对纯无显式分组的全局聚合，无HAVING按其唯一标量行作原始严格比较，ANY与ALL相同；有HAVING时先保留EXISTS结果存在性，存在才选择标量比较，空RHS分别false/true（含左值NULL），实际NULL聚合结果仍UNKNOWN。沿既有纯COUNT/MIN/MAX标量与EXISTS、固定组域转换，无新Apply/公共版本或PG执行业务SQL。显式多组RHS、窗口/行裁剪与可失败RHS仍受控。
 
 aggregate-quantified-build.log首轮构建与aggregate-quantified-resident.log十二条无HAVING结果/原HAVING门禁通过；在同一完整能力边界内继续实现HAVING并构建aggregate-quantified-having-build.log。aggregate-quantified-final.log十八条PG结果通过后追加必要ROLLUP组合；最终aggregate-quantified-rollup-final.log / `runs/pg-resident-evqtkdrn/aggregate-quantified-acceptance.json` 十九条独立PG结果通过。覆盖严格比较/IN/WHERE、COUNT/MIN/MAX空输入、重复、NULL键/左值/聚合结果，HAVING COUNT>0/=0/>1及组后ROLLUP；明确区分空RHS和NULL行。aggregate-quantified-existing.log原非聚合相关量化十四条PG结果保持；aggregate-quantified-core.log适配器/模块2/2，Python编译/diff通过。未重跑全量/恢复/容量，HAVING值/存在生产者可有重复纯计算但不做性能优化，未推送。
+
+
+## 分组多行关联量化：通用谓词与消费域机制
+
+基线6ed13a7。等值相关的纯显式GROUP BY单列IN/ANY/ALL不再要求分组关系只有一行：从WHERE分离相关键，把局部键加到原分组维度/输出，保留本地过滤与HAVING；三个v66 truth-only Mark描述同域比较成立、NULL值与行存在性，合成nullable结果，ALL沿否定比较ANY取反。添加键不改变每个外层等号固定域内的分组。原NULL键/空域、重复输入对COUNT的作用保持；非等值、DISTINCT ON、分组集、行数裁剪、内部子链接及可失败RHS继续拒绝。
+
+首轮grouped-quantified-resident.log被v66比较合取校验拦下；将TRUE=IS NULL写在PG层仍会被简化（grouped-quantified-conjunctive.log）。最终没有保留“防折叠”SQL技巧：GraphAdapter统一规范化纯单侧BOOLEAN及反向比较，保留公共校验。grouped-quantified-normalized.log进一步暴露组后槽位问题；按聚合前参数/组后SELECT-HAVING分离连接域，并递归收集Mark消费表达式中隐藏的聚合状态及其前置参数，修复混合COUNT FILTER/SELECT ANY用例。物化字段身份查找仅在显式组后域使用，普通投影沿当前Schema槽位，防止同型列重排错绑。
+
+高精度夹具还暴露NUMERIC常量精度标注的过早纯度拒绝。仅增加固定numeric(numeric,int4)有限字面量的无损网格证明，不调用转换：precision<=38、整数位数及非零小数位数均满足目标；未知/非有限/需执行的舍入或溢出仍不凭此放开。第一次舍入门禁夹具外源只有一行，被PG的simple VALUES提升/常量化后走既有非关联路径并正确返回，原断言错误，不算引擎失败或门禁证据；最终使用两个变化外层键保留关联，门禁通过。
+
+最终源码/二进制/核心产物SHA256见 `runs/sql-foundations/grouped-quantified-delivery-manifest.json`。最终构建grouped-quantified-consumer-scope-build.log：
+
+- grouped-quantified-consumer-scope.log / `runs/pg-resident-aecgzrvl/grouped-quantified-acceptance.json`：16条独立PG结果、非等值与保留关联的需舍入标注两项0A000门禁。覆盖多组/多键、NULL/空/重复/HAVING、WHERE、ROLLUP、COALESCE键、VARCHAR、NUMERIC(38,10)末位区别，以及同一查询的聚合FILTER前域/SELECT后域。
+- grouped-quantified-consumer-scope-combinations.log / `runs/pg-resident-3ovtow5a/expression-exists-acceptance.json`：最终制品135条PG结果、8门禁、8基数错误通过。由于修改通用聚合参数域，按实际影响复验该组合专项；未跑全量CTest。
+- grouped-quantified-consumer-scope-core.log：adapter/module 2/2（0.94秒）。adapter新增左右单侧BOOL、反向比较、单侧OR、拒绝混合OR/可失败布尔叶六形状及同型投影重排检查，解码后仍满足v66严格谓词契约。
+- 同批grouped-quantified-dependencies-global.log中19条全局聚合/HAVING量化结果复用；运行在聚合依赖修复后、组后字段查找范围收紧前，不称最终制品另跑了这19条。
+
+Python编译/diff通过，无新公共版本/类型/执行系统，无Worker或master实现变更；未做恢复/物理多机/容量验收，未推送。新机制按表达式和消费域递归复用，不按二层/三层或具体SQL文本堆分支；剩余支持边界见当前契约。

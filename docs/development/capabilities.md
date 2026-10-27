@@ -62,6 +62,7 @@
 | LAG / LEAD | expressions/windowExpressions.scala (FrameLessOffsetWindowFunction) | v45类型化描述；v50可失败value/offset/default按目标行/当前行及越界需求执行，NULL offset和目标NULL分别保持；INTEGER动态偏移与同spec顺序，RESPECT NULLS；与Spark常量限制区分 | pg_window_prefix补同序无分区LIMIT的value/default及可失败动态offset需求；纯输入Filter、无分区同序有限前缀已补；输出依赖/可失败Filter及分区有限消费者仍有缺口。pg_lazy_offset/pg_lag_lead、worker_local_plan跨chunk、协议旧版本门禁与保存图恢复，见[当前证据](../work-items/sql-foundations.md)及[来源历史](../work-items/lag-lead.md) |
 | 窗口聚合参数按选中行求值 | PG17.4 nodeWindowAgg.c；已有原生表达式与聚合函数 | 可失败参数先选帧及EXCLUDE，再求值；空帧不触发参数错误，选中行错误保留；REGR_COUNT全部参数先求值后判NULL；支持完整分区和简单无分区LIMIT前缀 | [契约](../reference/sql-foundations.md#window-aggregate-arguments)及[证据](../work-items/sql-foundations.md)；Filter/分区有限消费者明确拒绝，状态溢出及一般需求域继续补齐；非性能/容量证明 |
 | 比较 ANY / ALL | optimizer/subquery.scala；PG17.4 nodeSubplan.c | v47不相关单列六种比较，ALL以否定比较Mark后NOT；NULL/空/重复和完整右侧域保持 | [本任务证据](../work-items/sql-foundations.md)；一般关联Apply和多列量化仍待补 |
+| 等值相关的分组多行 IN/ANY/ALL | 既有v66 truth-only Mark、GROUP BY与typed BOOLEAN组合 | 纯COUNT/MIN/MAX及HAVING，多列等值相关键、原有多组结果、NULL/空/重复，VARCHAR与精确DECIMAL(38,10)；组后ROLLUP与纯COALESCE键，聚合前后按消费域连接参数 | [分组量化契约](../reference/sql-foundations.md#等值相关的分组多行量化关系)；非等值、DISTINCT ON、分组集/行裁剪、内部子链接与可失败RHS仍受控 |
 | 不相关EXISTS/NOT EXISTS InitPlan | PG17.4 subselect.c / nodeSubplan.c；既有Limit/COUNT关系 | 多列/NULL输入只按行存在判断，BOOLEAN NOT NULL；空/分组/HAVING/集合/原LIMIT/OFFSET及CTE保留；条件位置的可失败子图仍拒绝，待需求域 | [契约](../reference/sql-foundations.md#exists-initplan)与[本任务证据](../work-items/sql-foundations.md)；37条专项及停PG保存DAG恢复，不代表一般Apply完成 |
 | 相关全局聚合HAVING / EXISTS | PG17.4 nodeSubplan.c、planner.c degenerate grouping | 实际分组HAVING与空输入HAVING分别求值，NULL为拒绝；保留COUNT零值/标量NULL，纯全局聚合EXISTS即使空输入也有一行；外层ROLLUP空键同样处理 | [契约](../reference/sql-foundations.md#correlated-global-having)；限纯RHS等值相关，非一般Apply |
 | 相关GROUP BY/HAVING标量与EXISTS | PG17.4 nodeSubplan.c；既有等值键分组/LEFT JOIN | 每个分组键由相关等号固定，纯Count/Min/Max与安全表达式；无行返回NULL/false，实际COUNT零值与MIN NULL不冒充缺组；保留NULL键与外层重复；外层固定键分组/HAVING/ROLLUP按组内常量与GROUPING守卫处理，WHERE/聚合参数保留逐行域 | [契约](../reference/sql-foundations.md#correlated-grouped-rows)；派生表/非递归CTE（含MATERIALIZED）支持输入字段作为内外关联键；外层计算列按同一字段刷新类型，右侧CASE/COALESCE计算列保留全源纯度证明；多行分组、分组集和可失败RHS继续补齐 |
@@ -129,4 +130,4 @@ searched CASE、COALESCE、AND/OR/NOT内的生成嵌套标量基数状态已按�
 
 简单CASE中的生成嵌套标量已按参数、WHEN和选中结果分支分别传递基数状态，保持CaseTestExpr作用域、NULL不匹配和后续WHEN短路，含组后ROLLUP；详见条件域契约。
 
-关联IN/ANY/ALL已接纯COUNT/MIN/MAX全局聚合及HAVING零/一行路径：EXISTS区分空RHS与聚合NULL，含WHERE、GROUP BY/ROLLUP外层消费。显式多组RHS及可失败聚合/表达式继续受控，见[聚合量化契约](../reference/sql-foundations.md#关联量化比较与全局聚合)。
+关联IN/ANY/ALL已接纯COUNT/MIN/MAX全局聚合及HAVING零/一行路径：EXISTS区分空RHS与聚合NULL，含WHERE、GROUP BY/ROLLUP外层消费。非等值相关的多组RHS及可失败聚合/表达式继续受控，见[聚合量化契约](../reference/sql-foundations.md#关联量化比较与全局聚合)。

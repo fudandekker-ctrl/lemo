@@ -1456,6 +1456,25 @@ typedef struct CorrelationSafety {const CorrelationScope *scope;CorrelationSafet
 /* A new grouped decorrelation must not pre-evaluate failing expressions in
  * unrelated key groups. Admit a pure RHS; existing global-aggregate behavior
  * remains separate. All ordinary owned-plan checks still run afterwards. */
+/* An exact finite NUMERIC literal already inside its declared DECIMAL
+ * grid cannot throw. Inspect its representation; do not execute the cast. */
+static bool exact_decimal_literal_cast(FuncExpr *function) {
+    if(function->funcid!=F_NUMERIC_NUMERIC_INT4 || function->funcformat==COERCE_EXPLICIT_CALL || list_length(function->args)!=2)return false;
+    Node *argument=linitial(function->args),*target=lsecond(function->args);if(!IsA(argument,Const) || !IsA(target,Const))return false;
+    Const *value=(Const *)argument,*modifier=(Const *)target;
+    if(value->consttype!=NUMERICOID || modifier->consttype!=INT4OID || modifier->constisnull)return false;
+    int32 typmod=DatumGetInt32(modifier->constvalue);if(typmod<VARHDRSZ)return false;typmod-=VARHDRSZ;
+    int precision=(typmod>>16)&65535,scale=typmod&2047;
+    if(precision<1 || precision>38 || scale>precision || (typmod&65535)!=scale)return false;
+    if(value->constisnull)return true;
+    const char *text=DatumGetCString(DirectFunctionCall1(numeric_out,value->constvalue)),*start=text,*dot=NULL,*end;
+    if(*start=='-' || *start=='+')++start;end=start+strlen(start);if(start==end)return false;
+    for(const char *c=start;c<end;++c){if(*c=='.'){if(dot)return false;dot=c;}else if(*c<'0' || *c>'9')return false;}
+    const char *integer_end=dot?dot:end;while(start<integer_end && *start=='0')++start;
+    if(integer_end-start>precision-scale)return false;
+    if(dot){while(end>dot+1 && end[-1]=='0')--end;if(end-dot-1>scale)return false;}
+    return true;
+}
 static bool unsafe_grouped_expression(Node *node,void *opaque) {
     CorrelationSafety *safety=opaque;ListCell *cell;if(!node)return false;check_stack_depth();
     if(++safety->memo->entries>100000)return true;
@@ -1491,6 +1510,7 @@ static bool unsafe_grouped_expression(Node *node,void *opaque) {
         if(get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE || !name ||
            (strcmp(name,"=") && strcmp(name,"<>") && strcmp(name,"<") && strcmp(name,"<=") && strcmp(name,">") && strcmp(name,">=")))return true;
     }else if(IsA(node,FuncExpr)){FuncExpr *func=(FuncExpr *)node;Oid from;
+        if(exact_decimal_literal_cast(func))return false;
         if(get_func_namespace(func->funcid)!=PG_CATALOG_NAMESPACE || list_length(func->args)!=1 || func->funcformat==COERCE_EXPLICIT_CALL)return true;
         from=exprType(linitial(func->args));
         if(!((from==INT2OID && (func->funcresulttype==INT4OID || func->funcresulttype==INT8OID)) || (from==INT4OID && func->funcresulttype==INT8OID)))return true;
@@ -1689,10 +1709,59 @@ static Node *scalar_count_greater(Node *left,Node *right) {
  * unknown if none is true but a qualifying operand is NULL, otherwise false.
  * ALL is NOT ANY of the comparison negator. Keep correlation in each EXISTS
  * input so NULLs outside the current key never affect the result. */
+static Param *quantified_output_param(Node *value,int position) {
+    Param *parameter=makeNode(Param);parameter->paramkind=PARAM_SUBLINK;parameter->paramid=position;
+    parameter->paramtype=exprType(value);parameter->paramtypmod=exprTypmod(value);parameter->paramcollid=exprCollation(value);parameter->location=-1;return parameter;
+}
+/* Each equality correlation key is fixed for one outer row. Adding those
+ * keys to a pure explicit grouping preserves its per-row grouped relation,
+ * while allowing a single uncorrelated RHS and truth-only tuple marks. */
+static Node *decorrelate_grouped_quantified(SubLink *link,const DecorrelateContext *context,Node *left,Oid operation) {
+    Query *body=copyObject((Query *)link->subselect);List *remaining=NIL,*locals=NIL,*outers=NIL,*tests=NIL;ListCell *cell,*other;
+    if(body->hasDistinctOn)return NULL;
+    foreach(cell,make_ands_implicit(canonicalize_qual((Expr *)body->jointree->quals,false))){Node *clause=lfirst(cell);
+        if(!contain_vars_of_level(clause,1)){remaining=lappend(remaining,clause);continue;}
+        if(!IsA(clause,OpExpr))return NULL;OpExpr *comparison=(OpExpr *)clause;char *name=get_opname(comparison->opno);
+        if(!name || strcmp(name,"=") || list_length(comparison->args)!=2 || get_func_namespace(get_opcode(comparison->opno))!=PG_CATALOG_NAMESPACE)return NULL;
+        Node *local=linitial(comparison->args),*outer=lsecond(comparison->args);unsigned a=correlation_operand_side(local),b=correlation_operand_side(outer);
+        if(a==2 && b<=1){Node *swap=local;local=outer;outer=swap;}
+        else if(!(a<=1 && b==2))return NULL;
+        locals=lappend(locals,copyObject(local));outer=copyObject(outer);IncrementVarSublevelsUp(outer,-1,0);outers=lappend(outers,outer);
+    }
+    if(!locals)return NULL;body->jointree->quals=(Node *)make_ands_explicit(remaining);body->sortClause=NIL;body->distinctClause=NIL;body->hasDistinctOn=false;
+    if(contain_vars_of_level((Node *)body,1))return NULL;
+    CorrelationScope right={body,context->scope,context->scope->depth+1};if(unsafe_grouped_rhs((Node *)body,&right))return NULL;
+    List *refs=NIL;if(context->after_group && !fixed_outer_group_keys(context->outer,outers,&refs))return NULL;
+    TargetEntry *output=NULL;unsigned next_ref=0;
+    foreach(cell,body->targetList){TargetEntry *entry=lfirst(cell);if(entry->ressortgroupref>next_ref)next_ref=entry->ressortgroupref;if(!entry->resjunk){if(output)return NULL;output=entry;}}
+    if(!output)return NULL;Param *value=quantified_output_param((Node *)output->expr,1);int position=2;
+    forboth(cell,locals,other,outers){Node *local=lfirst(cell),*outer=lfirst(other);bool grouped=false;ListCell *group,*target;
+        foreach(group,body->groupClause)foreach(target,body->targetList){TargetEntry *entry=lfirst(target);
+            if(entry->ressortgroupref==((SortGroupClause *)lfirst(group))->tleSortGroupRef && equal(entry->expr,local))grouped=true;}
+        TargetEntry *entry=makeTargetEntry((Expr *)copyObject(local),list_length(body->targetList)+1,psprintf("__quantified_key_%d",position),false);
+        if(!grouped){SortGroupClause *group=makeNode(SortGroupClause);Oid lt,eq;entry->ressortgroupref=++next_ref;
+            get_sort_group_operators(exprType(local),true,true,false,&lt,&eq,NULL,&group->hashable);group->tleSortGroupRef=entry->ressortgroupref;group->eqop=eq;group->sortop=lt;body->groupClause=lappend(body->groupClause,group);}
+        body->targetList=lappend(body->targetList,entry);Oid equality;get_sort_group_operators(exprType(local),false,true,false,NULL,&equality,NULL,NULL);
+        OpExpr *test=(OpExpr *)make_opclause(equality,BOOLOID,false,(Expr *)copyObject(outer),(Expr *)quantified_output_param(local,position++),InvalidOid,exprCollation(local));test->opfuncid=get_opcode(equality);tests=lappend(tests,test);
+    }
+    OpExpr *comparison=copyObject((OpExpr *)link->testexpr);comparison->opno=operation;comparison->opfuncid=get_opcode(operation);comparison->args=list_make2(copyObject(left),copyObject(value));
+    NullTest *left_null=makeNode(NullTest),*right_null=makeNode(NullTest);left_null->arg=(Expr *)copyObject(left);left_null->nulltesttype=IS_NULL;left_null->location=-1;
+    right_null->arg=(Expr *)copyObject(value);right_null->nulltesttype=IS_NULL;right_null->location=-1;
+    Oid boolean_equal;get_sort_group_operators(BOOLOID,false,true,false,NULL,&boolean_equal,NULL,NULL);
+    OpExpr *null_comparison=(OpExpr *)make_opclause(boolean_equal,BOOLOID,false,(Expr *)makeBoolConst(true,false),(Expr *)right_null,InvalidOid,InvalidOid);null_comparison->opfuncid=get_opcode(boolean_equal);
+    Node *predicates[3]={(Node *)comparison,(Node *)null_comparison,NULL},*exists[3];
+    for(int i=0;i<3;++i){SubLink *mark=copyObject(link);mark->subLinkType=ANY_SUBLINK;mark->operName=NIL;mark->subselect=(Node *)copyObject(body);
+        List *conditions=copyObject(tests);if(predicates[i])conditions=lappend(conditions,predicates[i]);
+        mark->testexpr=(Node *)make_ands_explicit(conditions);exists[i]=having_is_true((Node *)mark);}
+    if(context->after_group){GroupCorrelationCheck *check=palloc(sizeof(*check));check->query=context->outer;check->keys=copyObject(outer_correlation_fields(outers));*context->group_checks=lappend(*context->group_checks,check);}
+    Node *result=correlated_condition((Node *)left_null,correlated_condition(exists[2],(Node *)makeBoolConst(false,true),(Node *)makeBoolConst(false,false)),
+        correlated_condition(exists[0],(Node *)makeBoolConst(true,false),correlated_condition(exists[1],(Node *)makeBoolConst(false,true),(Node *)makeBoolConst(false,false))));
+    return link->subLinkType==ALL_SUBLINK?(Node *)make_notclause((Expr *)result):result;
+}
 static Node *decorrelate_quantified(SubLink *link,const DecorrelateContext *context) {
     Query *sub=(Query *)link->subselect;ListCell *cell;TargetEntry *output=NULL;
     if((link->subLinkType!=ANY_SUBLINK && link->subLinkType!=ALL_SUBLINK) ||
-       !contain_vars_of_level((Node *)sub,1) || !IsA(link->testexpr,OpExpr) || sub->groupClause ||
+       !contain_vars_of_level((Node *)sub,1) || !IsA(link->testexpr,OpExpr) ||
        sub->setOperations || sub->groupingSets || sub->windowClause || sub->limitCount || sub->limitOffset || sub->hasSubLinks || sub->hasTargetSRFs)return NULL;
     OpExpr *test=(OpExpr *)link->testexpr;if(list_length(test->args)!=2)return NULL;
     Node *left=linitial(test->args),*parameter=lsecond(test->args);
@@ -1704,6 +1773,7 @@ static Node *decorrelate_quantified(SubLink *link,const DecorrelateContext *cont
     if(!output || contain_vars_of_level((Node *)output->expr,1))return NULL;
     CorrelationScope right={sub,context->scope,context->scope->depth+1};
     if(unsafe_grouped_rhs(left,context->scope) || unsafe_grouped_rhs((Node *)sub,&right))return NULL;
+    if(sub->groupClause)return decorrelate_grouped_quantified(link,context,left,operation);
     if(sub->hasAggs || sub->havingQual){
         // An ungrouped aggregate without HAVING or row slicing has exactly
         // one result even on empty input. ANY and ALL both reduce to the

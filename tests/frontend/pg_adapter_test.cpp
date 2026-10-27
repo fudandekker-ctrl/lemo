@@ -64,6 +64,43 @@ int main(){
             check(limited && counted,"EXISTS lost existing limit/count lowering");
             ops[2].children=0;Handle rejected(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(!rejected,"invalid EXISTS producer accepted");
         }
+        // PG may simplify truth-only conjuncts to one-sided BOOLEANs.
+        // Normalize them to the existing sided comparison wire contract.
+        for(unsigned mode=0;mode<6;++mode){
+            CsparkPgExpr one{CSPARK_PG_INTEGER,5,0,0,0,"1",nullptr},missing{CSPARK_PG_NULL,5,0,0,0,nullptr,nullptr};
+            const CsparkPgExpr *cells[]={&missing,&one};CsparkPgOutput field{"value",&missing};
+            CsparkPgOperator ops[4]{};for(unsigned i=0;i<2;++i){ops[i].id=i+1;ops[i].kind=CSPARK_PG_OP_VALUES;ops[i].outputs=1;ops[i].target=&field;ops[i].value_rows=2;ops[i].values=cells;}
+            CsparkPgExpr left_column{CSPARK_PG_CHILD_COLUMN,5,0,1,0,nullptr,nullptr},right_column{CSPARK_PG_SUBLINK_COLUMN,5,0,1,0,nullptr,nullptr};
+            const CsparkPgExpr *left_args[]={&left_column},*right_args[]={&right_column};
+            CsparkPgExpr left_null{CSPARK_PG_IS_NULL,2,0,0,1,nullptr,left_args},right_null{CSPARK_PG_IS_NULL,2,0,0,1,nullptr,right_args};
+            const CsparkPgExpr *flipped_args[]={&right_column,&left_column},*mixed_args[]={&left_null,&right_null};
+            CsparkPgExpr flipped{CSPARK_PG_COMPARE,2,0,0,2,"<",flipped_args},mixed{CSPARK_PG_OR,2,0,0,2,nullptr,mixed_args};
+            const CsparkPgExpr *same_args[]={&right_null,&right_null};CsparkPgExpr same{CSPARK_PG_OR,2,0,0,2,nullptr,same_args};
+            CsparkPgExpr absolute{CSPARK_PG_SCALAR,5,0,0,1,"abs",left_args};const CsparkPgExpr *absolute_args[]={&absolute};CsparkPgExpr unsafe{CSPARK_PG_IS_NULL,2,0,0,1,nullptr,absolute_args};
+            const CsparkPgExpr *predicates[]={&right_null,&left_null,&flipped,&mixed,&same,&unsafe};
+            uint32_t rhs[]={2},lhs[]={1};ops[2].id=3;ops[2].kind=CSPARK_PG_OP_MARK_SUBQUERY;ops[2].children=1;ops[2].child_ids=rhs;ops[2].exec_param=17;ops[2].mark_true_only=1;ops[2].predicate=predicates[mode];
+            CsparkPgExpr parameter{CSPARK_PG_EXEC_PARAM,2,0,17,0,nullptr,nullptr};CsparkPgOutput output{"marked",&parameter};
+            ops[3].id=4;ops[3].kind=CSPARK_PG_OP_PROJECT;ops[3].children=1;ops[3].child_ids=lhs;ops[3].outputs=1;ops[3].target=&output;
+            CsparkPgGraph graph{0,4,4,nullptr,nullptr,ops};Handle owned(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);
+            if(mode==3 || mode==5){check(!owned && !strcmp(error.sqlstate,"0A000"),"mixed-side or fallible truth-only predicate admitted");continue;}
+            check(bool(owned),error.message);const auto decoded=decode_bound_plan(cspark_pg_plan_wire(owned.get()));const LocalPlanNode *mark=nullptr;
+            for(const auto &node:decoded.graph->operators.nodes)if(node.kind==LocalNodeKind::LeftMarkJoin)mark=&node;
+            check(mark && mark->mark_true_only && (*mark->predicate)->kind==ExpressionKind::Compare,"truth-only predicate not normalized to comparison");
+            if(mode==2)check((*mark->predicate)->name==">" && (*mark->predicate)->children[0]->relation_id==0 && (*mark->predicate)->children[1]->relation_id==1,"flipped mark comparison changed semantics");
+        }
+        { // A new projection's child slots must not reuse its input-slot map.
+            CsparkPgExpr one{CSPARK_PG_INTEGER,5,0,0,0,"1",nullptr},hundred{CSPARK_PG_INTEGER,5,0,0,0,"100",nullptr};
+            const CsparkPgExpr *cells[]={&one,&hundred};CsparkPgOutput fields[]={{"key",&one},{"value",&hundred}};CsparkPgOperator ops[5]{};
+            ops[0].id=1;ops[0].kind=CSPARK_PG_OP_VALUES;ops[0].outputs=2;ops[0].target=fields;ops[0].value_rows=1;ops[0].values=cells;
+            CsparkPgExpr first{CSPARK_PG_CHILD_COLUMN,5,0,1,0,nullptr,nullptr},second{CSPARK_PG_CHILD_COLUMN,5,0,2,0,nullptr,nullptr},rhs{CSPARK_PG_SUBLINK_COLUMN,5,0,1,0,nullptr,nullptr};
+            uint32_t input[]={1};CsparkPgOutput reordered[]={{"value",&second},{"key",&first}};ops[1].id=2;ops[1].kind=CSPARK_PG_OP_PROJECT;ops[1].children=1;ops[1].child_ids=input;ops[1].outputs=2;ops[1].target=reordered;
+            const CsparkPgExpr *right_cells[]={&hundred};CsparkPgOutput right_field{"candidate",&hundred};ops[2].id=3;ops[2].kind=CSPARK_PG_OP_VALUES;ops[2].outputs=1;ops[2].target=&right_field;ops[2].value_rows=1;ops[2].values=right_cells;
+            const CsparkPgExpr *arguments[]={&first,&rhs};CsparkPgExpr predicate{CSPARK_PG_COMPARE,2,0,0,2,"=",arguments};uint32_t right[]={3},left[]={2};
+            ops[3].id=4;ops[3].kind=CSPARK_PG_OP_MARK_SUBQUERY;ops[3].children=1;ops[3].child_ids=right;ops[3].exec_param=17;ops[3].mark_true_only=1;ops[3].predicate=&predicate;
+            CsparkPgExpr parameter{CSPARK_PG_EXEC_PARAM,2,0,17,0,nullptr,nullptr};CsparkPgOutput output{"marked",&parameter};ops[4].id=5;ops[4].kind=CSPARK_PG_OP_PROJECT;ops[4].children=1;ops[4].child_ids=left;ops[4].outputs=1;ops[4].target=&output;
+            CsparkPgGraph graph{0,5,5,nullptr,nullptr,ops};Handle owned(cspark_pg_adapt_graph(&graph,&error),cspark_pg_plan_free);check(bool(owned),error.message);
+            const auto decoded=decode_bound_plan(cspark_pg_plan_wire(owned.get()));bool checked=false;for(const auto &node:decoded.graph->operators.nodes)if(node.kind==LocalNodeKind::LeftMarkJoin){check((*node.predicate)->children[0]->column_id==node.schema[0].id,"Mark reused a previous projection's input slot");checked=true;}check(checked,"reordered Mark fixture missing");
+        }
         const CsparkPgExpr *sum_args[]={&amount};CsparkPgExpr sum{CSPARK_PG_AGGREGATE,1,0,0,1,"sum",sum_args};
         CsparkPgExpr count{CSPARK_PG_AGGREGATE,0,0,0,0,"count_star",nullptr};
         CsparkPgExpr literal{CSPARK_PG_INTEGER,5,0,0,0,"2",nullptr};const CsparkPgExpr *compare_args[]={&count,&literal};

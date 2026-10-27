@@ -45,7 +45,7 @@ class GraphAdapter {
     struct Mark {View input;const CsparkPgExpr *predicate;bool true_only;};
     std::map<uint32_t,Mark> marks_;
     uint32_t next_=1,entries_=0;
-    bool inferring_=false,mark_predicate_=false;
+    bool inferring_=false,mark_predicate_=false,mark_grouped_=false;
     uint32_t mark_ordinal_=0;
     LocalPlan &graph(){return plan_.graph->operators;}
     LocalOffsetWindow offset_window(const CsparkPgExpr *e,const std::vector<View> &children,unsigned depth=0) {
@@ -88,7 +88,11 @@ class GraphAdapter {
     Expression expression(const CsparkPgExpr *e,const std::vector<View> &children,unsigned depth=0,bool aggregate_result=false) {
         const auto key=signature(e);require(depth<64,"operator expression depth");
         if(e->kind==CSPARK_PG_SUBLINK_COLUMN){require(children.size()==2 && e->slot>0 && e->slot<=children[1].schema.size(),"sublink right column");return column(children[1],children[1].schema[e->slot-1].id,1);}
-        if(e->kind==CSPARK_PG_CHILD_COLUMN && mark_predicate_){require(e->relation==mark_ordinal_ && e->slot>0 && e->slot<=children[0].schema.size(),"mark consumer child slot");return column(children[0],children[0].schema[e->slot-1].id,0);}
+        if(e->kind==CSPARK_PG_CHILD_COLUMN && mark_predicate_){
+            require(e->relation==mark_ordinal_,"mark consumer child ordinal");
+            if(mark_grouped_){auto materialized=children[0].fields.find(key);require(materialized!=children[0].fields.end(),"grouped mark field is not materialized");return column(children[0],materialized->second,0);}
+            require(e->slot>0 && e->slot<=children[0].schema.size(),"mark consumer child slot");return column(children[0],children[0].schema[e->slot-1].id,0);
+        }
         if(e->kind==CSPARK_PG_CHILD_COLUMN && !aggregate_result) {
             require(e->relation<children.size() && e->slot>0 && e->slot<=children[e->relation].schema.size(),"planned child slot outside Schema");
             const auto &view=children[e->relation];const auto &f=view.schema[e->slot-1];
@@ -613,7 +617,25 @@ class GraphAdapter {
         for(auto child:n.children)if(!demand_safe_relation(child,seen))return false;
         return true;
     }
-    View attach_params(View child,const CsparkPgOperator &op,uint32_t ordinal=0) {
+    Expression truth_only_predicate(const Expression &value) {
+        if(value->kind==ExpressionKind::And){std::vector<Expression> children;for(const auto &child:value->children)children.push_back(truth_only_predicate(child));return boolean_expression(ExpressionKind::And,children);}
+        std::function<bool(const Expression &,uint32_t)> side=[&](const Expression &e,uint32_t input){
+            if(e->kind==ExpressionKind::Column && e->relation_id!=input)return false;
+            return std::all_of(e->children.begin(),e->children.end(),[&](const auto &child){return side(child,input);});};
+        if(value->kind==ExpressionKind::Compare && value->children.size()==2){
+            if(side(value->children[0],0) && side(value->children[1],1))return value;
+            if(side(value->children[0],1) && side(value->children[1],0)){
+                const auto &op=value->name;const auto inverse=op=="<"?">":op==">"?"<":op=="<="?">=":op==">="?"<=":op;
+                return comparison_expression(inverse,value->children[1],value->children[0]);
+            }
+        }
+        require(value->type==DataType{TypeKind::Boolean} && !expression_requires_acceptance(value),"truth-only single-side predicate requires a pure BOOLEAN");
+        auto yes=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false,0,0,{},{},1,{}});
+        if(side(value,0))return comparison_expression("=",value,yes);
+        if(side(value,1))return comparison_expression("=",yes,value);
+        throw std::invalid_argument("truth-only mixed-side predicate requires conjunctive comparisons");
+    }
+    View attach_params(View child,const CsparkPgOperator &op,uint32_t ordinal=0,bool grouped=false) {
         std::map<uint32_t,const CsparkPgExpr *> needed;
         std::function<void(const CsparkPgExpr *,bool)> demand=[&](const CsparkPgExpr *e,bool conditional){
             if(!e || child.fields.count(signature(e)))return;
@@ -650,11 +672,12 @@ class GraphAdapter {
                 graph().version=std::max<uint32_t>(graph().version,15);LocalPlanNode join;join.kind=LocalNodeKind::LeftMarkJoin;join.children={child.node,value.node};join.schema=child.schema;
                 uint32_t next=0;for(const auto &field:child.schema)next=std::max(next,field.id);++next;
                 join.mark_true_only=marks_.at(id).true_only;if(join.mark_true_only)graph().version=std::max<uint32_t>(graph().version,66);
-                join.schema.push_back({next,"__mark"+std::to_string(next_),{TypeKind::Boolean},!join.mark_true_only});mark_predicate_=true;mark_ordinal_=ordinal;if(marks_.at(id).predicate->kind==CSPARK_PG_NULL){
+                join.schema.push_back({next,"__mark"+std::to_string(next_),{TypeKind::Boolean},!join.mark_true_only});mark_predicate_=true;mark_grouped_=grouped;mark_ordinal_=ordinal;if(marks_.at(id).predicate->kind==CSPARK_PG_NULL){
                     // A folded UNKNOWN predicate is false on empty RHS, UNKNOWN otherwise.
                     const auto right=column(value,value.schema[0].id,1);
                     join.predicate=comparison_expression("=",null_expression(right->type),right);
-                }else join.predicate=expression(marks_.at(id).predicate,{child,value});mark_predicate_=false;
+                }else join.predicate=expression(marks_.at(id).predicate,{child,value});mark_predicate_=false;mark_grouped_=false;
+                if(join.mark_true_only)join.predicate=truth_only_predicate(*join.predicate);
                 if((*join.predicate)->name!="=")graph().version=std::max<uint32_t>(graph().version,47);
                 auto fields=child.fields;fields.emplace(key,next);child=append(std::move(join),std::move(fields));continue;
             }
@@ -684,7 +707,9 @@ class GraphAdapter {
         // PG may remove constant/functionally determined grouping columns while
         // retaining their child slots in the output. Keep those values as keys:
         // expanding a proven group this way preserves its complete row domain.
+        std::set<uint32_t> group_consumer_marks;
         std::function<void(const CsparkPgExpr *)> retain_group=[&](const CsparkPgExpr *e){
+            if(e->kind==CSPARK_PG_EXEC_PARAM && marks_.count(e->slot)){if(group_consumer_marks.insert(e->slot).second)retain_group(marks_.at(e->slot).predicate);return;}
             if(e->kind==CSPARK_PG_AGGREGATE)return;
             if(e->kind==CSPARK_PG_CHILD_COLUMN){const auto key=signature(e);if(!fields.count(key)){
                 auto value=expression(e,{child});uint32_t id=n.schema.size()+1;
@@ -709,7 +734,9 @@ class GraphAdapter {
         };
         std::vector<const CsparkPgExpr *> grouping;
         std::map<std::string,std::pair<uint32_t,uint32_t>> averages;
+        std::set<uint32_t> aggregate_consumer_marks;
         std::function<void(const CsparkPgExpr *)> collect=[&](const CsparkPgExpr *e){
+            if(e->kind==CSPARK_PG_EXEC_PARAM && marks_.count(e->slot)){if(aggregate_consumer_marks.insert(e->slot).second)collect(marks_.at(e->slot).predicate);return;}
             const auto key=signature(e);
             if(e->kind==CSPARK_PG_GROUPING){grouping.push_back(e);return;}
             if(e->kind==CSPARK_PG_AGGREGATE){
@@ -782,7 +809,7 @@ class GraphAdapter {
             }
             result=append(std::move(derived),std::move(mapped));
         }
-        result=attach_params(std::move(result),op);result=filter(std::move(result),op.predicate,true);return project(op,{result},LocalNodeKind::Project,true);
+        result=attach_params(std::move(result),op,0,true);result=filter(std::move(result),op.predicate,true);return project(op,{result},LocalNodeKind::Project,true);
     }
 public:
     explicit GraphAdapter(const CsparkPgGraph &input):input_(input){
@@ -895,7 +922,20 @@ public:
             auto kind=op.kind==CSPARK_PG_OP_SEMI_JOIN?LocalNodeKind::LeftSemiJoin:op.kind==CSPARK_PG_OP_SCALAR_SUBQUERY?LocalNodeKind::ScalarSubquery:op.kind==CSPARK_PG_OP_WINDOW_ROWS?LocalNodeKind::WindowRows:op.kind==CSPARK_PG_OP_WINDOW_RANGE?LocalNodeKind::WindowRange:op.kind==CSPARK_PG_OP_WINDOW_RANK?LocalNodeKind::WindowRank:op.kind==CSPARK_PG_OP_WINDOW_AGGREGATE?LocalNodeKind::WindowAggregate:op.kind==CSPARK_PG_OP_INTERSECT?LocalNodeKind::Intersect:op.kind==CSPARK_PG_OP_INTERSECT_ALL?LocalNodeKind::IntersectAll:op.kind==CSPARK_PG_OP_EXCEPT?LocalNodeKind::Except:op.kind==CSPARK_PG_OP_EXCEPT_ALL?LocalNodeKind::ExceptAll:op.kind==CSPARK_PG_OP_ANTI_JOIN?LocalNodeKind::LeftAntiJoin:op.kind==CSPARK_PG_OP_RIGHT_ANTI_JOIN?LocalNodeKind::RightAntiJoin:op.kind==CSPARK_PG_OP_LEFT_JOIN?LocalNodeKind::LeftJoin:op.kind==CSPARK_PG_OP_RIGHT_JOIN?LocalNodeKind::RightJoin:op.kind==CSPARK_PG_OP_FULL_JOIN?LocalNodeKind::FullJoin:static_cast<LocalNodeKind>(op.kind);std::vector<View> children;for(uint32_t j=0;j<op.children;++j){require(views_.count(op.child_ids[j]),"operator topology");children.push_back(views_.at(op.child_ids[j]));}
             require(!op.has_rows_frame || kind==LocalNodeKind::WindowRows || (kind==LocalNodeKind::WindowAggregate && op.frame_initialization_only==1),"ROWS frame on non-window operator");
             require(!op.post_predicate || is_window_node(kind) || kind==LocalNodeKind::LeftSemiJoin || kind==LocalNodeKind::LeftJoin || kind==LocalNodeKind::RightJoin || kind==LocalNodeKind::FullJoin || kind==LocalNodeKind::LeftAntiJoin || kind==LocalNodeKind::RightAntiJoin,"post predicate on unsupported operator");
-            if(kind!=LocalNodeKind::ScalarSubquery)for(uint32_t side=0;side<children.size();++side)children[side]=attach_params(std::move(children[side]),op,side);
+            if(kind==LocalNodeKind::Aggregate){
+                // Group inputs/aggregate arguments consume pre-group params;
+                // SELECT/HAVING expressions consume the materialized group.
+                std::vector<CsparkPgOutput> targets;
+                std::set<uint32_t> input_consumer_marks;
+                std::function<void(const CsparkPgExpr *)> inputs=[&](const CsparkPgExpr *e){if(!e)return;
+                    if(e->kind==CSPARK_PG_EXEC_PARAM && marks_.count(e->slot)){if(input_consumer_marks.insert(e->slot).second)inputs(marks_.at(e->slot).predicate);return;}
+                    if(e->kind==CSPARK_PG_AGGREGATE){for(uint32_t i=0;i<e->children;++i)targets.push_back({"__aggregate_parameter",e->args[i]});return;}
+                    for(uint32_t i=0;i<e->children;++i)inputs(e->args[i]);};
+                for(uint32_t i=0;i<op.groups;++i)targets.push_back({"__group_parameter",op.group[i]});
+                for(uint32_t i=0;i<op.outputs;++i)inputs(op.target[i].expression);inputs(op.predicate);
+                CsparkPgOperator parameters{};parameters.outputs=uint32_t(targets.size());parameters.target=targets.data();
+                for(uint32_t side=0;side<children.size();++side)children[side]=attach_params(std::move(children[side]),parameters,side);
+            }else if(kind!=LocalNodeKind::ScalarSubquery)for(uint32_t side=0;side<children.size();++side)children[side]=attach_params(std::move(children[side]),op,side);
             View result;
             if(kind==LocalNodeKind::ScalarSubquery){
                 require(children.size()==1 && children[0].schema.size()==1 && !params_.count(op.exec_param),"scalar producer dimensions/identity");
