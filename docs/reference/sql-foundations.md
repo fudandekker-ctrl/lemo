@@ -461,3 +461,10 @@ EXISTS(p OR q)按相同RHS关系域分成EXISTS(p) OR EXISTS(q)，相关AND/OR�
 词法子查询先于外层相关转换准备；每层 Query 的 hasSubLinks 从当前表达式树刷新，忽略由子关系自行拥有的 RTE/CTE 查询。内层纯相关 MAX/COUNT 完成既有去关联后，外层可使用现有纯关系证明与 MIN(value)+COUNT(*) 标量守卫，保留外层零行NULL和多行错误。不能只删 hasSubLinks 门禁；未转换的内层仍有真实SubLink，可失败/多行内层的私有标量守卫仍受原纯度/volatile门禁约束。
 
 固定验收为两层相关标量、内层聚合的主路径，含空内层、NULL/重复、CTE、有限输出和外层多行错误。任意层数、直接跨越多层相关、一般嵌套可失败生产者未因此证明；它们继续作为已知限制，不借PG执行兜底。
+
+
+## UUID/bytea 相关标量候选值（M4）
+
+PG17.4的pg_aggregate.dat提供any_value(anyelement)，但无MIN(uuid/bytea)签名。纯等值相关标量使用该多态签名保存合法PG Aggref，owned转换仅在UUID/bytea类型把ANY_VALUE降低为原生MIN候选；MIN是一个非NULL候选值选择，全部NULL仍为NULL。独立COUNT(*)与既有标量守卫决定零/一/多行语义，多行不能因选出候选值被当作成功。分组外层的恒定候选也复用该签名；INTEGER/BOOLEAN继续使用原MIN/BOOL_OR签名。业务聚合与执行均在C++，不调用PG Executor。
+
+类型NULL、无匹配、CTE、DISTINCT及外层GROUP BY已验；bytea使用真实非NULL字节值。没有新增公共协议或放开普通PG MIN(uuid/bytea)绑定，也不宣称所有聚合/类型/嵌套组合均已贯通。

@@ -12,7 +12,7 @@
 | 4. VALUES | 独立、派生子查询、JOIN、非递归 CTE、集合输入；有类型 NULL、精度、参数、安全子查询单元格与保存恢复 | 无新增主路径；可失败单元格与 LATERAL 保留限制 |
 | 5. 子查询与 CTE | 非关联标量/EXISTS/IN/ANY/ALL；纯相关 EXISTS 比较与布尔组合；等值相关标量及聚合、基数守卫；非递归内联/共享 CTE；多层 EXISTS 新探针通过 | M2 已验纯等值关联过滤下的 IN/ANY/ALL；M3 已验两层相关标量、内层纯聚合生产者 |
 | 6. 关系组合 | JOIN/聚合/HAVING/分组集/DISTINCT/集合/排序/LIMIT/OFFSET 已有组合修复和 PG 对照；修复排序后标量守卫、目标 SRF 与 DISTINCT ON/GROUPING 的顺序 | 无新增主路径；复杂动态 LIMIT、任意 DISTINCT ON 相关结果等作为明确后续边界 |
-| 7. 表达式与类型 | main 的公共类型布局；显式整数 CAST、共同类型、日期时间、NULL、CASE/COALESCE、分组字段身份与精度修复 | M4：UUID/bytea 相关标量候选值贯通；不能把基础类型支持外推为所有子查询组合支持 |
+| 7. 表达式与类型 | main 的公共类型布局；显式整数 CAST、共同类型、日期时间、NULL、CASE/COALESCE、分组字段身份与精度修复 | M4 已验 UUID/bytea 相关标量候选值贯通；不能把基础类型支持外推为所有子查询组合支持 |
 | 8. 扩展评估 | INTEGER/BIGINT generate_series 关系/受控目标 SRF；纯控制参数；不可变、无表 SQL 标量 UDF 内联、默认/命名参数和权限变更已验 | 递归 CTE、非内联 UDF 的具体契约见下；输入相关 SRF 等仍明确受限 |
 
 ## 固定主路径待办与验收
@@ -24,11 +24,11 @@
 | M1（已验） | LAG/LEAD 当前行 offset 表达式需求域；见交付记录 M1 | 同序无分区 LIMIT/OFFSET：未请求行错误不触发；请求行错误保留；NULL、零/负偏移及越界 default，目标 value 仍按目标行取值 |
 | M2（已验） | 纯等值关联过滤下的单列 IN/ANY/ALL | true/false/NULL、空 RHS、重复、NULL 外键；SELECT 与谓词组合；保留 SQL 三值逻辑和完整关联条件 |
 | M3（已验） | 两层相关标量生产者、内层纯聚合 | 直接相关 MAX 嵌入外层相关标量；零/一/多行及 NULL；嵌套 EXISTS 通过证据保持。一般 Apply 不作为本项隐含交付 |
-| M4 | 已有 UUID/bytea 类型的等值相关标量 | 非 NULL、类型 NULL、无匹配与多行基数错误；既有整数/BOOLEAN 路径不回退；不得借 PG 本地执行绕过 C++ |
+| M4（已验） | 已有 UUID/bytea 类型的等值相关标量 | 非 NULL、类型 NULL、无匹配与多行基数错误；既有整数/BOOLEAN 路径不回退；不得借 PG 本地执行绕过 C++ |
 
-完成每项后独立提交、更新本表和能力矩阵。剩余 M4 闭环后，以原八项主路径和复用证据进行一次范围匹配的最终验收；不循环扩大到完整 PG 兼容。确实无法在现有契约下闭环时，提供具体源码/SQL 证据和最小方案供用户决定。尚有明确实现缺口时，总目标保持 active。
+完成每项后独立提交、更新本表和能力矩阵。M1–M4 已完成聚焦验收，接下来以原八项主路径和复用证据进行一次范围匹配的最终验收；不循环扩大到完整 PG 兼容。确实无法在现有契约下闭环时，提供具体源码/SQL 证据和最小方案供用户决定。尚有明确实现缺口时，总目标保持 active。
 
-## 新鲜诊断证据
+## 初始诊断证据
 
 `python scripts/test_pg_resident.py build/cspark .deps/pg-sql-inline build/cspark_pg.so --case closeout-audit`，基线 `2e0a44f`。独立未加载扩展的 PG 提供期望结果；诊断逐项记录结果，不以存在缺口伪装测试通过。
 
@@ -46,3 +46,8 @@
 - 递归 CTE：公共计划是 DAG，尚无工作表/迭代节点；即使 DuckDB 有递归内核，也需定义 master 与 Worker 对工作表、UNION 去重、停止、取消、资源和恢复的权责。最小方案与固定依赖证据见交付记录的 extension-assessment。
 - 非内联/原生 UDF：需定义函数登记、版本、二进制和状态生命周期；现有不可变无表 SQL 内联主路径不需要这套新契约。
 - TIMESTAMPTZ 日历 RANGE：当前自有计划缺少会话时区/tzdb 权威；`src/protocol/local_plan.cpp` 明确拒绝月/日分量，纯微秒已有支持。需要先决定时区语义归属，不能把日历日默认为固定 24 小时。
+
+
+## M1–M4 后的诊断复核
+
+M4制品基于 `0f1d13d`（加本批候选聚合修复），`runs/pg-resident-03oc6ruw/closeout-audit.json` / `runs/sql-foundations/batch-m4-audit.log` 中八个探针全部与独立PG结果匹配。M1–M4独立验收与提交记录见交付记录；这八条并非原八项的全部验收，也不覆盖上列后续边界。下一步完成证据覆盖核对与一次范围匹配的最终检查，不能仅凭探针全绿宣布总目标完成。

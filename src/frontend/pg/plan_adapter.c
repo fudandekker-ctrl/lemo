@@ -572,6 +572,11 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
             if(a->aggstar || list_length(a->args)!=2)cspark_pg_unsupported("REGR_COUNT requires two arguments");
             name="count";
         }
+        // PG has no MIN(uuid/bytea). ANY_VALUE supplies the polymorphic
+        // candidate signature; native MIN is a valid non-NULL candidate.
+        // Cardinality is independently counted before scalar consumption.
+        const bool candidate_aggregate=name && !strcmp(name,"any_value") && (a->aggtype==UUIDOID || a->aggtype==BYTEAOID);
+        if(candidate_aggregate)name="min";
         const bool boolean_aggregate=name && (!strcmp(name,"bool_and") || !strcmp(name,"every") || !strcmp(name,"bool_or"));
         if(boolean_aggregate)name=!strcmp(name,"bool_or")?"max":"min";
         if(get_func_namespace(a->aggfnoid)!=PG_CATALOG_NAMESPACE || !name ||
@@ -582,7 +587,7 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         else {Oid t;if(list_length(args)<1 || list_length(args)>10000 || (pair_statistical_name(name)?list_length(args)!=2:(strcmp(name,"count") && list_length(args)!=1)))cspark_pg_unsupported("aggregate requires supported expression arity");t=exprType(linitial(args));
             if((!strcmp(name,"sum") || !strcmp(name,"avg") || !strcmp(name,"stddev_samp") || !strcmp(name,"var_samp") || !strcmp(name,"var_pop") || !strcmp(name,"stddev_pop")) && t!=INT2OID && t!=INT4OID && t!=INT8OID && t!=NUMERICOID && t!=FLOAT4OID && t!=FLOAT8OID)cspark_pg_unsupported("SUM requires integer or DECIMAL input");
             if(boolean_aggregate && t!=BOOLOID)cspark_pg_unsupported("boolean aggregate requires BOOLEAN input");
-            if((!strcmp(name,"min") || !strcmp(name,"max")) && !(boolean_aggregate && t==BOOLOID) && t!=INT2OID && t!=INT4OID && t!=INT8OID && t!=NUMERICOID && t!=FLOAT4OID && t!=FLOAT8OID && t!=DATEOID && t!=TIMESTAMPOID && t!=TIMEOID && t!=TIMESTAMPTZOID && t!=TEXTOID)cspark_pg_unsupported("unsupported MIN/MAX type");}
+            if((!strcmp(name,"min") || !strcmp(name,"max")) && !(boolean_aggregate && t==BOOLOID) && !(candidate_aggregate && (t==UUIDOID || t==BYTEAOID)) && t!=INT2OID && t!=INT4OID && t!=INT8OID && t!=NUMERICOID && t!=FLOAT4OID && t!=FLOAT8OID && t!=DATEOID && t!=TIMESTAMPOID && t!=TIMEOID && t!=TIMESTAMPTZOID && t!=TEXTOID)cspark_pg_unsupported("unsupported MIN/MAX type");}
         if(a->aggdistinct)name=psprintf("%s_distinct",name);
         if(a->aggfilter){name=psprintf("%s_filtered",name);args=lappend(args,a->aggfilter);}
         out->kind=CSPARK_PG_AGGREGATE;out->value=name;children(out,args,owner,context,depth);if(regression_count)regr_count_pair(out);
@@ -1715,6 +1720,13 @@ static Node *decorrelate_quantified(SubLink *link,const DecorrelateContext *cont
         correlated_condition(existence[0],(Node *)makeBoolConst(true,false),correlated_condition(existence[1],unknown,no)));
     return link->subLinkType==ALL_SUBLINK?(Node *)make_notclause((Expr *)result):result;
 }
+static Oid scalar_candidate_aggregate(Oid type) {
+    Oid function=LookupFuncName(list_make2(makeString("pg_catalog"),makeString(type==BOOLOID?"bool_or":"min")),1,&type,true);
+    if(!OidIsValid(function) && (type==UUIDOID || type==BYTEAOID)){
+        Oid argument=ANYELEMENTOID;function=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("any_value")),1,&argument,false);
+    }
+    return function;
+}
 static Node *decorrelate_scalar(Node *node,void *opaque) {
     DecorrelateContext *conversion=opaque;Query *outer=conversion->outer,*sub;SubLink *link;List *locals=NIL,*outers=NIL,*remaining=NIL,*clauses;ListCell *cell,*other;TargetEntry *value=NULL;
     bool exists,grouped,global_exists,global_aggregate,expression_keys=false,plain_scalar=false,distinct_scalar=false;Node *cardinality_value=NULL;Node *having=NULL,*empty_having=NULL;int having_slot=0;Oid group_function=InvalidOid;List *group_refs=NIL;int result_slot,present_slot,count_slot=0;Index relation;RangeTblEntry *rte;RangeTblRef *ref;Node *left,*quals=NULL;List *names=NIL;
@@ -1854,7 +1866,7 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
         if(!value)return node;
         if(plain_scalar){
             cardinality_value=(Node *)copyObject(value->expr);sub->distinctClause=NIL;
-            Oid type=exprType((Node *)value->expr),minimum=LookupFuncName(list_make2(makeString("pg_catalog"),makeString(type==BOOLOID?"bool_or":"min")),1,&type,true);
+            Oid type=exprType((Node *)value->expr),minimum=scalar_candidate_aggregate(type);
             if(!OidIsValid(minimum))return node;
             Aggref *aggregate=makeNode(Aggref);aggregate->aggfnoid=minimum;aggregate->aggtype=type;
             aggregate->aggcollid=exprCollation((Node *)value->expr);aggregate->inputcollid=aggregate->aggcollid;
@@ -1865,7 +1877,7 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
         sub->targetList=list_make1(value);value->resno=1;value->resjunk=false;value->resname=pstrdup("__scalar_value");
     }else sub->targetList=NIL;
     if(conversion->after_group){Oid type=exists?BOOLOID:exprType((Node *)value->expr);
-        group_function=LookupFuncName(list_make2(makeString("pg_catalog"),makeString(type==BOOLOID?"bool_or":"min")),1,&type,true);
+        group_function=scalar_candidate_aggregate(type);
         if(!OidIsValid(group_function))return node;
     }
     sub->sortClause=NIL;sub->groupClause=NIL;

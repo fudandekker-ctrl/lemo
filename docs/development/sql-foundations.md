@@ -51,3 +51,5 @@ H2还修复master先物化输入导致LIMIT 0触发零步长错误的组合：�
 M2已补纯等值关联过滤下单列严格比较IN/ANY/ALL，按关联关系分别保持NULL与空集；沿现有EXISTS转换和MarkJoin实现，固定验收14条PG结果。关联聚合/窗口/有限子查询及可失败RHS不因此放开，见[收口审计](sql-foundations-closeout.md)。
 
 M3修复词法子查询准备顺序与hasSubLinks状态刷新；两层相关标量的内层纯MAX/COUNT先去关联，外层沿既有基数守卫，含零/一/多行、NULL/重复及CTE组合。一般嵌套可失败/跨层生产者仍受门禁，见[收口审计](sql-foundations-closeout.md)。
+
+M4已接UUID/bytea纯等值相关标量候选值：PG多态ANY_VALUE描述降低到C++MIN候选，COUNT独立保留零/一/多行语义；NULL、真实字节值、CTE、DISTINCT与分组已验。M1–M4固定主路径已逐项聚焦验收，继续进行原八项证据收口，尚不宣布总目标完成。

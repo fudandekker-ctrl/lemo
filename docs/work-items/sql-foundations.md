@@ -902,3 +902,10 @@ batch-w3-build.log cspark/cspark_pg构建通过；batch-w3-prefix.log注册专�
 基线 `dba59de`。原 prepare_query 先去关联外层再准备词法子查询，且残留 hasSubLinks 标记使已可降低的内层纯聚合阻塞外层。调整为先准备词法子查询，再从当前表达式树刷新本层标记并去关联；RTE/CTE子关系仍自行拥有状态。未转换SubLink和可失败标量守卫仍受原门禁，不删验证或引入Apply。
 
 构建 `batch-m3-build.log`；`batch-m3-audit.log` / `runs/pg-resident-39900wc6/closeout-audit.json` 原嵌套标量探针通过（M1/M2/嵌套EXISTS保持通过，M4两项仍拒绝）。`batch-m3-nested.log` / `runs/pg-resident-gll3lydi/nested-scalar-acceptance.json` 六条独立PG结果加一条外层多行错误，含MAX/COUNT空输入、NULL/重复、CTE、COALESCE与有限输出；基数错误仍为远端XX000，对照PG21000。`batch-m3-combinations.log` / `runs/pg-resident-6n3ief04/expression-exists-acceptance.json` 既有纯表达式相关/组合专项通过，实际条目见制品；`batch-m3-adapter.log` 适配器/模块2/2，Python编译与diff检查通过。未重跑完整CTest/恢复；任意深度、直接跨层相关和一般可失败嵌套生产者仍未证明。
+
+
+## M4：UUID/bytea 标量类型贯通
+
+基线 `0f1d13d`。源码定位PG缺少MIN(uuid/bytea)候选聚合签名，导致普通标量去关联提前返回；不是基础类型或DuckDB执行不支持。固定PG17.4 `src/include/catalog/pg_aggregate.dat:665` 的any_value(anyelement)提供候选签名，owned转换对UUID/bytea降低为MIN。COUNT与既有守卫保留基数约束，普通整数/BOOLEAN仍使用原MIN/BOOL_OR；公共协议不变，PG不执行业务聚合。
+
+`batch-m4-build.log` 构建；`batch-m4-audit.log` / `runs/pg-resident-03oc6ruw/closeout-audit.json` 八个固定诊断探针全部匹配。`batch-m4-types.log` / `runs/pg-resident-t6i7d0ne/typed-scalar-acceptance.json` 八条独立PG结果加两条基数错误，覆盖非NULL UUID与bytea字节值、类型NULL、无匹配、NULL键、DISTINCT重复、CTE与GROUP BY；多行仍远端XX000，对照PG21000。`batch-m4-adapter.log` 适配器/模块2/2，Python编译、diff检查通过。M3最终制品已验的135条组合结果/8门禁/8基数错误作为未改变原类型候选路径的既有证据，不宣称对本制品重新执行；未重跑全量/恢复/容量。
