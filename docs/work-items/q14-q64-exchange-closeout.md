@@ -48,6 +48,29 @@
 
 新规则单独省4个 Q14 Stage；规范化开启时进一步省2个。Q64这条路径没有新增机会。两项仍默认 off，未进行本轮稳定耗时重复测量，不据此撤回上一节记录的规范化负收益结论。原始 report、telemetry、制品副本及 SHA 摘要保留在本 worktree `runs/composite-hash-switches/REPORT.md`、`summary.json`、`artifacts.json`。最终 binary SHA256 `6388050a2fedc9562373ce4cfdeb01a1f49686d5b649c8c6cc045f6dc7dd671d`，PG module SHA256 `912c763549349fbcf8cf4c4a8597ecad84b7ef5f4d81a17fcb7e2d1075109190`。仅本机多进程/SF0.01证据，不代表全仓回归、99条 SQL 或物理多机验证。
 
+## 当前与 Spark 剩余差异：保存计划复核
+
+本次只读复核当前验收保存图，未重跑 SQL 或 Spark，未改变引擎。cspark 对照 `244d124` 制品的默认/两项 opt-in 均开启两种图；Spark 使用先前同 SQL、同 SF0.01 数据摘要核对的3.5.2默认及关闭广播事件日志。不能将历史 Spark 性能当成本轮同机性能测量。
+
+|查询|cspark默认Stage|cspark两项on Stage|Spark默认实际Stage|Spark关闭广播实际Stage|
+|---|---|---|---|---|
+|Q14|46|37|24|34|
+|Q64|49|49|20|51|
+
+两项on后的 Exchange 实际定义数（排除 Spark ReusedExchange 引用）：Q14 cspark Hash/Broadcast/Gather=31/1/3，Spark=14/7/1；Q64 cspark Hash/Broadcast/Gather/Range=43/2/1/1，Spark=4/13/0/1。差值在这两组图中分别对应13/29个实际Stage差，不能把Hash多出的17/39个都视为可直接删除，广播会替换部分边界。
+
+具体落点（E/S仅指本轮两项on图）：
+
+- Q14 E1/E2先按sold_date连接事实表/date_dim，E4随后再按item分发连接item；Spark在对应cross_items分支广播item/date_dim。三渠道主链还有E20/E58/E96按sold_date重分发；广播维表并保留事实分区是不同物理策略，不是相同Shuffle输出漏共享。当前普通InnerJoin Auto源码明确为“Auto conservative Hash; no cost claim”。
+- Q14 ROLLUP的E115–E118为四个分组Hash，E119为总计Gather，另有总计完成S35；Spark单个Expand后按四个业务分组字段+grouping_id分组Hash。当前五条分组路径实际仍含重复的上游局部聚合/标量连接（输入Exchange已经共享），属于GroupingSets降低路径；不按完整生产等价把不同grouping set硬合并。
+- Q14 AVG已只剩E28 Gather和E29 Broadcast这一条生产链，不再六次。E120为最终TopK汇总，保留其职责；与Spark结果交付边界不同，不直接当作无用Gather。
+- Q64主链E4→E6→E8→E16→E18→E20→E22→E23→E26→E29→E30→E32→E34分别切换store、cdemo、hdemo、item、income_band、sold_date、address、item、customer组合、current_hdemo、first_sales_date、first_shipto_date、current_address等分布。Spark大多广播维表，主事实链保持原有分区；这解释主要策略差，关闭Spark广播后实际Stage51，与本图49接近，不代表两图逐一相同或差29均可归因单一规则。
+- Q64 E25先广播cd2做婚姻状态不等式NestedLoop，E26/E27再按(customer_sk,cd2_sk)双边Hash连接customer；Spark先连接customer，再按current_cdemo_sk广播cd2，婚姻状态不等式留作残余谓词。这里还缺Join树重关联，不能只改广播标志。
+- Q64 E36/E72按15个字段完整分组Hash，之后E73/E74又按(item,store_name,store_zip)分发连接两年份结果。Spark中连续广播保留的item分布可满足含item的分组，因此没有那两个完整分组Shuffle。须结合输入分布及合法分组键子集选择，不能凭Schema相同删除。
+- Q64 E75 Gather/E76 Broadcast是Range边界统计，E77为Range分发；Spark也有范围采样/边界职责但其执行图表达不同，不直接承诺删除两个Stage。
+
+当前逐Exchange键及消费者清单位于本worktree `runs/stage-gap-current/q14-exchange-inventory.txt`、`q64-exchange-inventory.txt`，对应JSON及默认/两项on原图解码一并保留。下一优先是Dataset对有统计依据的小维表广播选择及Probe分布传递；Q14 ROLLUP是另一项独立结构机会。按原要求本次仅分析，不新增SQL/全仓回归。
+
 ## 历史：多版本交错性能对比（2026-10-27）
 
 本轮仅测量保留制品，不改运行代码、默认开关或数据。五种状态各一次预热排除、三轮测量；版本顺序轮换/反转，第二轮 SQL 顺序反转，查询串行。使用同一测量入口、固定 DuckDB 1.4.3 SF0.01 manifest、原 SQL/Schema/精确 oracle、本机双单槽 Worker、AQE off 和 telemetry。共40次 SQL精确结果通过：10次预热、30次入统计。每个会话新启服务；主指标是客户端 SQL 请求耗时，不含服务启动、额外编译检查和 oracle。
