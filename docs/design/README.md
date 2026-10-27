@@ -1308,6 +1308,13 @@ GROUPS沿已有WindowRows的显式边界增加peer-group单位标记：偏移按
 
 Worker绑定DuckDB1.4.3的GROUPS边界及exclude_clause，同spec排名/LAG仍忽略帧并保留自身完整分区语义。master沿窗口Hash/Gather保证完整peer域，不新增调度权威。正FOLLOWING起点继续沿既有私有COUNT作有界归一；该计数不受EXCLUDE影响。v48在rows_frame后携带单位并增加window_exclusion段，v1–47布局保持；校验、master新造片段版本、AQE严格比较和持久恢复均覆盖单位与排除模式。FIRST/LAST/NTH沿v49复用此帧契约；整数/DECIMAL RANGE偏移沿[v55](#exact-range-v55)，FLOAT/DOUBLE偏移沿[v56](#floating-range-v56)，DATE/TIMESTAMP的INTERVAL偏移沿[v59](#calendar-range-v59)接入，TIME/TIMESTAMPTZ及消费者需求域继续补齐；窗口DISTINCT/FILTER仍拒绝。实际证据见[持续交付](../work-items/sql-foundations.md)。
 
+<a id="empty-window-frame"></a>
+### 空帧与排除前行域
+
+ROWS、GROUPS和RANGE的空帧必须先于EXCLUDE决定；EXCLUDE只能删除原帧内的行，不能在交叉端点间重新引入行。固定DuckDB1.4.3的COUNT快速路径对交叉端点可能返回负差，EvaluateSubFrames的TIES中间区间还可能反转该空区间，产生正COUNT和错误取值。Worker以相同边界、排序和分区的任务私有NO OTHERS计数证明排除前空域；该计数不使用公开value参数，零/负端点差为空。公开COUNT返回BIGINT 0，SUM/MIN/MAX及FIRST/LAST/NTH返回各自类型NULL，而不是只把负COUNT截成零。
+
+RANGE的NULL排序键仍按完整NULL peers决定真实帧，正基数不会被误判为空；CURRENT ROW/GROUP/TIES按原域删除。帧取值的存在标记与原字段选择同样受空域约束，可失败value不会被原生错误选行提前触发；NTH索引保持当前行检查。排名、LAG/LEAD、NTILE保持自身完整分区语义，不受此空帧掩码影响。任务私有计数与选择表达式在公开投影剔除，公开Schema、字段身份、LocalPlan布局/版本及master分布不变；保存的既有帧恢复时绑定同一修正。独立行集oracle、跨chunk和空帧共享图恢复见[持续证据](../work-items/sql-foundations.md)。
+
 ### 数值标量 v20
 
 固定 Spark [mathExpressions.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/mathExpressions.scala) 提供 Ceil/Floor/Signum 及数值类型分析参照；本批沿现有 ScalarContract 增加 FLOOR、CEIL/CEILING、TRUNC、SIGN、MOD 与 `%` 入口。PG 继续解析重载和权限，adapter 保留 owned 数值语义，master 在新片段递归提升到v20，Worker绑定固定DuckDB原生表达式。FLOOR/CEIL/TRUNC直接接整数时保持身份，不经DuckDB默认整数→DOUBLE floor/ceil而损失大整数；PG若已选择DOUBLE重载则保留该显式转换。DECIMAL返回精度保持输入p，FLOOR/CEIL/SIGN scale=0，TRUNC scale按固定整数截断，公开结果OID/typmod在Describe前确定。
@@ -1798,7 +1805,7 @@ LocalRangeFrame在v59增加互斥的start_calendar/end_calendar：有符号int32
 
 Worker按固定PG17.4 timestamp.c的月份（月底夹取）→天→微秒顺序计算，逐步检查范围；间隔非负按PG的30天月比较规则，以宽整数作符号判断。非NULL键遇负偏移报错，NULL键保持peer；远端负偏移/越界沿既有XX000，NULL偏移22004，不宣称补齐PG远端SQLSTATE映射。正无穷及与无穷base相消沿PG in_range支持函数处理。DATE在任务内提升到TIMESTAMP，公开字段仍为DATE。TIME/TIMESTAMPTZ及复杂偏移表达式尚未接通，不把Worker本地时区当作PG会话时区。
 
-混合分量的非负间隔可能让实际边界跨向PRECEDING/FOLLOWING另一侧，且月底微秒可使连续排序行的原始边界回退。PG17.4 nodeWindowAgg.c的frame head/tail始终向前，并在每行更新辅助指针；因此先用原生前缀MAX（升序）或MIN（降序）保留该可观察边界，再用有条件保护的原生RANGE方向组合选择正确结果。相等边界仍使用完整peer模式，EXCLUDE由原生窗口作用于真实帧。DuckDB1.4.3常量COUNT快速路径对交叉空帧可能返回负的端点差，本路径规范为空帧COUNT 0；其余空帧NULL按原聚合/取值语义处理。
+混合分量的非负间隔可能让实际边界跨向PRECEDING/FOLLOWING另一侧，且月底微秒可使连续排序行的原始边界回退。PG17.4 nodeWindowAgg.c的frame head/tail始终向前，并在每行更新辅助指针；因此先用原生前缀MAX（升序）或MIN（降序）保留该可观察边界，再用有条件保护的原生RANGE方向组合选择正确结果。相等边界仍使用完整peer模式，EXCLUDE由原生窗口作用于真实帧。DuckDB1.4.3交叉端点及EXCLUDE TIES的空域问题沿[排除前空帧契约](#empty-window-frame)统一修正；COUNT 0与其他聚合/取值NULL不能被未选窗口变体覆盖。
 
 FIRST/LAST/NTH可失败value继续只在实际选中的帧行求值；任务私有取值映射能携带方向选择表达式，不能误取某个未选窗口变体的列。排名、LAG/LEAD仍按完整排序分区。有限LIMIT消费者可能提前计算尚未请求的日历边界，当前明确拒绝该未证明安全的形状（包括重建排序属性），继续按需求域补齐；条件EXISTS也不能把可失败日历子图当作安全生产者。共享CTE、master完整分区、AQE严格比较、版本提升及保存恢复沿原有权威；不新增SQL执行旁路、规划器或调度器。布局见[任务协议](../task-protocol.md#localplan-v59-日历range偏移)，实际证据见[本任务](../work-items/sql-foundations.md)。
 

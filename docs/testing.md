@@ -110,3 +110,6 @@ SQL单元格标量需求域：`pg_deferred_scalar`覆盖VALUES中的空/单/多�
 
 
 日期时间RANGE：`pg_calendar_range`使用独立、未加载cspark的PG17.4实例作本地窗口oracle，业务VALUES和保存图仍走C++。覆盖DATE/TIMESTAMP、混合分量、前向游标、升降序/NULL位置、EXCLUDE、空帧、按需取值与参数；恢复前停止业务及oracle两个PG。改变日历帧/边界回调选择`local_plan`、`worker_local_plan`、`dataset`、`pg_adapter`，同时运行`pg_range_offsets`/`pg_floating_range`核对旧布局与边界，取值映射变化另选`pg_window_values`；Worker含6000行peer/无穷/NULL/EXCLUDE跨chunk证据。有限LIMIT与未开放时间键仍显式门禁，不以普通RANGE成功证明需求域已完成。
+
+
+交叉空帧修正选择`worker_local_plan`、`pg_range_offsets`、`pg_window_frames`、`pg_window_values`，并用`pg_floating_range`、`pg_calendar_range`检查共享边界和方向选择。`pg_range_offsets`新增独立行集oracle，不能用已知会返回负COUNT或EXCLUDE TIES误取行的原生窗口作此边界oracle；保留非空恢复图，另加共享空帧COUNT/取值图的三种停PG恢复。6000行ROWS/GROUPS/RANGE验证NULL peers及排除，输入与故障强度沿原规则。

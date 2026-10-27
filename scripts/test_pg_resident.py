@@ -925,6 +925,27 @@ def main():
                         try:assert Decimal(value)==Decimal(want),(sql,actual,reference)
                         except decimal.InvalidOperation:raise AssertionError((sql,actual,reference))
                 evidence.append({'sql':sql,'rows':len(rows)})
+            check('SELECT id,COUNT(*) OVER(ORDER BY id RANGE BETWEEN 1 PRECEDING AND 30 PRECEDING) FROM business.items ORDER BY id',[(i,0) for i in range(23)])
+            # Crossed finite bounds are empty except RANGE's NULL peer group.
+            # Independent selected-row oracle: raw DuckDB COUNT can be negative.
+            empty_domain='(SELECT id,CASE WHEN id%5=0 THEN NULL ELSE id%4 END AS k,CASE WHEN id%3=0 THEN NULL ELSE CAST(id AS BIGINT) END AS m FROM business.items) t'
+            for unit in ['ROWS','GROUPS','RANGE']:
+                for descending,nulls_first in [(direction,nulls) for direction in [False,True] for nulls in [False,True]]:
+                    for frame in ['1 PRECEDING AND 30 PRECEDING','30 FOLLOWING AND 1 FOLLOWING']:
+                        for exclusion in ['NO OTHERS','CURRENT ROW','GROUP','TIES']:
+                            expected=[]
+                            for i in range(23):
+                                members=[j for j in range(23) if j%5==0] if unit=='RANGE' and i%5==0 else []
+                                if exclusion=='CURRENT ROW':members=[j for j in members if j!=i]
+                                if exclusion=='GROUP':members=[]
+                                if exclusion=='TIES':members=[j for j in members if j==i]
+                                selected=[j for j in members if j%3!=0]
+                                expected.append((i,len(members),len(selected),len(members),0,sum(selected) if selected else None,None,None,None))
+                            sql='SELECT id,COUNT(*) OVER w,COUNT(m) OVER w,COUNT(1) OVER w,COUNT(CAST(NULL AS BIGINT)) OVER w,SUM(m) OVER w,FIRST_VALUE(k) OVER w,LAST_VALUE(k) OVER w,NTH_VALUE(k,2) OVER w FROM '+empty_domain+' WINDOW w AS (ORDER BY k'+(' DESC' if descending else '')+(' NULLS FIRST' if nulls_first else ' NULLS LAST')+' '+unit+' BETWEEN '+frame+' EXCLUDE '+exclusion+') ORDER BY id'
+                            check(sql,expected)
+            for unit in ['ROWS','GROUPS','RANGE']:
+                sql='SELECT id,COUNT(*) OVER w,FIRST_VALUE(MOD(id,0)) OVER w,LAST_VALUE(MOD(id,0)) OVER w,NTH_VALUE(MOD(id,0),2) OVER w,RANK() OVER w,LAG(id) OVER w,LEAD(id) OVER w,NTILE(4) OVER w FROM business.items WINDOW w AS (ORDER BY id '+unit+' BETWEEN 1 PRECEDING AND 30 PRECEDING EXCLUDE TIES) ORDER BY id'
+                check(sql,[(i,0,None,None,None,i+1,i-1 if i else None,i+1 if i<22 else None,i//6+1 if i<18 else 4) for i in range(23)])
             for order in ['id','id DESC NULLS FIRST']:
                 for frame in ['2 PRECEDING AND 3 FOLLOWING','CURRENT ROW AND 3 FOLLOWING','2 PRECEDING AND CURRENT ROW','2 FOLLOWING AND 1 FOLLOWING','CURRENT ROW AND UNBOUNDED FOLLOWING']:
                     check('SELECT id,COUNT(*) OVER w,SUM(amount) OVER w,FIRST_VALUE(id) OVER w,LAST_VALUE(id) OVER w,NTH_VALUE(id,2) OVER w,RANK() OVER w FROM business.items WINDOW w AS (ORDER BY '+order+' RANGE BETWEEN '+frame+') ORDER BY id')
@@ -970,10 +991,15 @@ def main():
             shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
             assert 'CSPARK_BOUND_PLAN 5' in shared and 'CSPARK_LOCAL_PLAN 55' in shared,shared
             shared_bound=root/'shared-range-offsets.bound';shared_bound.write_text(shared)
+            empty_sql='WITH x AS MATERIALIZED (SELECT id,COUNT(*) OVER w AS n,LAST_VALUE(id) OVER w AS v FROM (VALUES '+','.join('('+str(i)+')' for i in range(9))+') t(id) WINDOW w AS (ORDER BY id RANGE BETWEEN 1 PRECEDING AND 30 PRECEDING EXCLUDE TIES)) SELECT a.id,a.n,a.v,b.n,b.v FROM x a JOIN x b ON a.id=b.id ORDER BY a.id'
+            empty_expected=[(i,0,None,0,None) for i in range(9)];check(empty_sql,empty_expected)
+            empty_wire=query('SELECT pg_catalog.cspark_compile('+literal(empty_sql)+')')[0][0];assert 'CSPARK_LOCAL_PLAN 55' in empty_wire
+            empty_bound=root/'shared-empty-frame.bound';empty_bound.write_text(empty_wire)
             run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
             from test_bound_recovery import check_bound_recovery
             recovery=check_bound_recovery(binary,root,shared_bound,file,db,expected,prefix='range-pg-recovery',kind='empty')
-            (root/'range-offsets-acceptance.json').write_text(json.dumps({'queries':evidence,'recovery':recovery,'pending_types':pending,'workers':[worker_endpoint,peer_endpoint],'oracle':'native for ordinary values; independent Decimal precision100 comparisons for 38 digit and fractional-grid boundaries'},indent=2)+'\n')
+            empty_recovery=check_bound_recovery(binary,root,empty_bound,file,db,empty_expected,prefix='empty-frame-pg-recovery',kind='empty')
+            (root/'range-offsets-acceptance.json').write_text(json.dumps({'queries':evidence,'recovery':recovery,'empty_frame_recovery':empty_recovery,'pending_types':pending,'workers':[worker_endpoint,peer_endpoint],'oracle':'native for ordinary values; independent Decimal precision100 comparisons for exact boundaries and selected-row oracle for crossed frames'},indent=2)+'\n')
             print('PASS exact numeric RANGE '+str(len(evidence))+' queries',flush=True)
             return
         if args.case=='ntile':

@@ -98,6 +98,22 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")",expected="SELECT *,1::BIGINT count FROM read_parquet("+sql_string(source.string())+")";
         require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"calendar zero/NULL/infinite peers/EXCLUDE TIES across chunks");
     }
+    for(unsigned unit=0;unit<3;++unit){
+        const Schema fields{{1,"id",{TypeKind::Integer},false},{2,"key",{TypeKind::Integer},true},{3,"m",{},true}};
+        const auto source=directory/("empty-count-"+std::to_string(unit)+".parquet"),output=directory/("empty-count-result-"+std::to_string(unit)+".parquet");
+        executor.query("COPY (SELECT i::INTEGER id,CASE WHEN i%11=0 THEN NULL ELSE i%17 END::INTEGER AS \"key\",CASE WHEN i%13=0 THEN NULL ELSE i END::BIGINT m FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+        LocalPlan plan;plan.version=55;plan.inputs={{0,fields}};LocalPlanNode input;input.schema=fields;
+        LocalPlanNode window;window.id=1;window.kind=unit==2?LocalNodeKind::WindowRange:LocalNodeKind::WindowRows;window.children={0};window.schema=fields;window.sort_keys={{column(0,fields[1]),false,true}};
+        window.aggregates={{LocalAggregateKind::CountStar,{}},{LocalAggregateKind::Count,column(0,fields[2])},{LocalAggregateKind::Count,integer_expression(1)}};
+        window.schema.push_back({4,"n",{},false});window.schema.push_back({5,"nm",{},false});window.schema.push_back({6,"n1",{},false});window.window_exclusion=LocalWindowExclusion::Ties;
+        if(unit==2)window.range_frame=LocalRangeFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Preceding,integer_expression(1),integer_expression(30)};
+        else window.rows_frame=LocalRowsFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Preceding,1,30,unit==1};
+        plan.nodes={input,window};plan.outputs={{0,1,true}};plan=decode_local_plan(encode_local_plan(plan));
+        {ParquetOutputWriter writer(executor,window.schema,{output});executor.query(bind_local_output(plan,{{0,{source.string()},false}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+        const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+        const std::string expected="SELECT *,"+std::string(unit==2?"CASE WHEN \"key\" IS NULL THEN 1 ELSE 0 END::BIGINT n,CASE WHEN \"key\" IS NULL AND m IS NOT NULL THEN 1 ELSE 0 END::BIGINT nm,CASE WHEN \"key\" IS NULL THEN 1 ELSE 0 END::BIGINT n1":"0::BIGINT n,0::BIGINT nm,0::BIGINT n1")+" FROM read_parquet("+sql_string(source.string())+")";
+        require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"crossed ROWS/GROUPS/RANGE count/NULL/peers/EXCLUDE TIES across chunks");
+    }
     for(auto kind:{TypeKind::Integer,TypeKind::Float,TypeKind::Double}){
         const Schema fields{{1,"id",{TypeKind::Integer},false},{2,"key",{kind},true}};
         const auto input_path=directory/("range-peer-input-"+std::to_string(unsigned(kind))+".parquet");

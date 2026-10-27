@@ -985,6 +985,18 @@ private:
                 }
                 value.exclude_clause=static_cast<d::WindowExcludeMode>(node.window_exclusion);
             };
+            d::unique_ptr<d::Expression> empty_frame;
+            if(node.kind==LocalNodeKind::WindowRows || node.kind==LocalNodeKind::WindowRange){
+                // The pinned COUNT fast path exposes the signed endpoint
+                // difference before EXCLUDE. Crossed/identical endpoints mean
+                // an empty frame; EXCLUDE must never reintroduce any rows.
+                auto bound=bound_aggregate({LocalAggregateKind::CountStar,{}},children);
+                auto counted=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_AGGREGATE,bound->return_type,d::make_uniq<d::AggregateFunction>(bound->function),std::move(bound->bind_info));
+                counted->children=std::move(bound->children);configure_frame(*counted);counted->exclude_clause=static_cast<d::WindowExcludeMode>(0);
+                for(const auto &key:node.expressions)counted->partitions.push_back(expression(key,children));
+                for(const auto &key:node.sort_keys)counted->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,window_order(key));
+                empty_frame=d::make_uniq<d::BoundComparisonExpression>(d::ExpressionType::COMPARE_LESSTHANOREQUALTO,append_window(std::move(counted)),d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(0)));lazy_arguments=true;
+            }
             for(const auto &aggregate:node.aggregates){
                 auto bound=bound_aggregate(aggregate,children);
                 auto value=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_AGGREGATE,bound->return_type,
@@ -994,11 +1006,10 @@ private:
                 for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
                     key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,window_order(key));
                 auto result=append_window(std::move(value));
-                if(calendar && (aggregate.kind==LocalAggregateKind::CountStar || aggregate.kind==LocalAggregateKind::Count)){
-                    // DuckDB's constant COUNT frame fast path subtracts crossed
-                    // bounds without clamping an empty RANGE to zero.
-                    auto checked=d::make_uniq<d::BoundCaseExpression>(d::LogicalType::BIGINT);
-                    checked->case_checks.push_back({d::make_uniq<d::BoundComparisonExpression>(d::ExpressionType::COMPARE_LESSTHAN,result->Copy(),d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(0))),d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(0))});checked->else_expr=std::move(result);result=std::move(checked);
+                if(empty_frame){
+                    const bool count=aggregate.kind==LocalAggregateKind::CountStar || aggregate.kind==LocalAggregateKind::Count;
+                    auto checked=d::make_uniq<d::BoundCaseExpression>(result->return_type);
+                    checked->case_checks.push_back({empty_frame->Copy(),d::make_uniq<d::BoundConstantExpression>(count?d::Value::BIGINT(0):d::Value(result->return_type))});checked->else_expr=std::move(result);result=std::move(checked);
                 }
                 public_results.push_back(std::move(result));
             }
@@ -1125,7 +1136,9 @@ private:
                     for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
                     for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
                         key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,window_order(key));
-                    return append_window(std::move(value));
+                    auto result=append_window(std::move(value));
+                    if(empty_frame){auto checked=d::make_uniq<d::BoundCaseExpression>(result->return_type);checked->case_checks.push_back({empty_frame->Copy(),d::make_uniq<d::BoundConstantExpression>(d::Value(result->return_type))});checked->else_expr=std::move(result);result=std::move(checked);}
+                    return result;
                 };
                 if(expression_requires_acceptance(w.value)){
                     lazy_arguments=true;

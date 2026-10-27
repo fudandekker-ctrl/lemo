@@ -336,3 +336,15 @@ INTERVAL外部参数仅在WindowClause偏移位置准入，原始参数类型仍
 最终聚焦`worker_local_plan/pg_calendar_range/pg_floating_range/pg_range_offsets/pg_window_values/dataset/pg_adapter/local_plan`8/8（172.23秒），日志`runs/sql-foundations/batch-c7-final-focused.log`。新专项94条结果查询，其中88个多函数形状逐列OID核对，覆盖两类型、升降序、NULL两端、月底/闰日/微秒/混合分量、无穷间隔、空帧、EXCLUDE及MIN/MAX/取值/排名/LAG/LEAD组合；四组INTERVAL准备参数、NULL/负偏移错误、普通INTERVAL业务结果与有限LIMIT门禁保持。制品`runs/pg-resident-7n2iljd5/calendar-range-acceptance.json`记录独立oracle已停止，selected/restart-lineage/budget三种恢复全部业务PG停止、保存DAG不变；一次血缘修复和预算拒绝分别按原故障强度验证。6000行TIMESTAMP peers/NULL/无穷/EXCLUDE TIES跨chunk通过；旧数值帧和取值专项与同一制品通过。
 
 新增测试入口及六个模块/层级标签、production resident debug隔离、Python语法、218文件模块边界、文档变更本地链接和diff检查通过；最终构建无警告，未降低测试数据/故障强度、未扩大既有时限。没有全仓回归或物理多机证明，完整目标仍开放。补充固定DuckDB原生探针发现普通ROWS/RANGE的`1 PRECEDING AND 30 PRECEDING` COUNT也可返回负数，此处仅记录依赖复现；当前cspark旧数值路径还须独立确认并作为下一兼容修复边界，不能将原生探针当作已验证修复。
+
+## C8：交叉空帧、COUNT与EXCLUDE TIES
+
+C7记录的依赖问题已在实际业务路径复现：`SELECT id,COUNT(*) OVER(ORDER BY id RANGE BETWEEN 1 PRECEDING AND 30 PRECEDING) FROM business.items ORDER BY id`在id=2返回-1，期望0；基线`3ce98d2`日志`runs/sql-foundations/batch-c8-empty-count-before.log`保留该失败。仅将负COUNT规范为0仍不完整：ROW帧与EXCLUDE TIES在NULLS LAST下可返回正COUNT 17，FIRST/LAST/NTH也误取帧外值，见`batch-c8-empty-count-focused.log`。固定DuckDB1.4.3 `window_aggregator.hpp::EvaluateSubFrames`在交叉frame_begin/frame_end时，TIES中间部分的min/max可形成反转后的正区间；不是SQL允许从空帧重新纳入当前行。
+
+本批用既有原生窗口、同一排序/分区/边界、不带EXCLUDE的任务私有COUNT证明基础帧为空（零/负端点差）。公开COUNT各形态为空时返回0，其他聚合及FIRST/LAST/NTH返回typed NULL；取值的原字段和存在标记同样受该证明保护，因此空帧不会求值MOD(id,0)等未选value。NTH当前行索引校验保持，排名/LAG/LEAD/NTILE不应用此掩码。RANGE NULL键的peer基数可能为正，即使有限键的对应偏移交叉也不能全部置零；EXCLUDE CURRENT/GROUP/TIES在原真实域上处理。没有改PG规划、公共算子/Schema/wire或master调度，不提高LocalPlan最低版本；计数及结果选择在Worker公开投影剔除。
+
+新增96个独立选行oracle组合：ROWS/GROUPS/RANGE、升降序、NULL两端、两种同向交叉偏移和四种EXCLUDE，验证COUNT(*)/COUNT(nullable)/COUNT(1)/COUNT(NULL)、SUM和帧取值；另有三种帧的MOD错误value与排名/LAG/LEAD/NTILE组合。6000行三种帧验证COUNT及NULL peers/EXCLUDE TIES跨chunk；首次core fixture因key未加引号报SQL解析错误，属于测试环境写法，修复后原断言与数据均保留。非空共享RANGE恢复图继续保留，另加空帧COUNT/LAST_VALUE自连接图，在业务PG停止后进行同样selected/restart-lineage/budget恢复。
+
+最终聚焦`worker_local_plan/pg_calendar_range/pg_floating_range/pg_range_offsets/pg_window_values/pg_window_frames`6/6（255.73秒），日志`runs/sql-foundations/batch-c8-final-focused.log`。`pg_range_offsets`133条结果查询，包含96个新选行组合、错误value短路、忽略帧函数与旧精确边界/参数；制品`runs/pg-resident-qlb3tfz7/range-offsets-acceptance.json`同时记录非空和空帧共享图各三种停PG恢复（DAG不变、一次血缘修复及预算拒绝），没有用空帧图替换非空覆盖。Worker三种帧各6000行精确比较通过；日历94条、浮点、原有取值与GROUPS/EXCLUDE专项对最终相同制品通过。
+
+Python语法、218文件模块边界、文档变更本地链接及diff检查通过，最终构建无警告。未改协议/类型/依赖/测试注册，未扩大时限或降低数据/故障强度；只选受影响的原生窗口core与resident，不重跑未改的codec/master core或全仓回归。仍仅macOS单机多进程证据；本批结果域保护不能外推为可失败聚合参数的完整按需执行证明，其他需求域及TIME/TIMESTAMPTZ、SRF/UDF等原目标继续。
