@@ -2014,17 +2014,29 @@ static Query *correlated_distinct_relation(Query *original,const DecorrelateCont
 }
 /* Fixed slicing is evaluated after the original DISTINCT/grouped relation.
  * Row numbers skip input rows; peer ranks retain WITH TIES at the end. */
+static bool fixed_slice_bounds(Query *query,int64 *skip,bool *finite,int64 *take) {
+    *skip=0;*take=0;*finite=false;Node *bounds[2]={query->limitOffset,query->limitCount};
+    for(int i=0;i<2;++i){if(!bounds[i])continue;if(!integer_series_fixed_argument(bounds[i]))return false;
+        Node *bound=eval_const_expressions(NULL,bounds[i]);if(!IsA(bound,Const) || ((Const *)bound)->consttype!=INT8OID)return false;
+        Const *value=(Const *)bound;if(value->constisnull)continue;int64 number=DatumGetInt64(value->constvalue);if(number<0)return false;
+        if(i){*take=number;*finite=true;}else *skip=number;
+    }return true;
+}
 static Query *correlated_slice_relation(Query *original,const DecorrelateContext *context) {
     if(!original->limitCount && !original->limitOffset)return NULL;
-    int64 skip=0,take=0;bool finite=false;
-    Node *bounds[2]={original->limitOffset,original->limitCount};
-    for(int i=0;i<2;++i){if(!bounds[i])continue;if(!integer_series_fixed_argument(bounds[i]))return NULL;
-        Node *bound=eval_const_expressions(NULL,bounds[i]);if(!IsA(bound,Const) || ((Const *)bound)->consttype!=INT8OID)return NULL;
-        Const *value=(Const *)bound;if(value->constisnull)continue;int64 number=DatumGetInt64(value->constvalue);if(number<0)return NULL;
-        if(i){take=number;finite=true;}else skip=number;
-    }
+    int64 skip,take;bool finite;if(!fixed_slice_bounds(original,&skip,&finite,&take))return NULL;
     Query *selection=copyObject(original);selection->limitCount=NULL;selection->limitOffset=NULL;
     return correlated_ordered_relation(selection,context,true,skip,finite,take,original->limitOption==LIMIT_OPTION_WITH_TIES);
+}
+/* A global aggregate has at most one row after HAVING, including empty
+ * input. Slicing removes that result row, never its aggregate input. */
+static Query *correlated_global_slice(Query *original,const DecorrelateContext *context) {
+    if(original->groupClause || original->groupingSets || (!original->hasAggs && !original->havingQual) || original->setOperations || original->windowClause || original->hasSubLinks || original->hasTargetSRFs)return NULL;
+    int64 skip,take;bool finite;if(!fixed_slice_bounds(original,&skip,&finite,&take))return NULL;
+    Query *result=copyObject(original);result->limitCount=NULL;result->limitOffset=NULL;
+    CorrelationScope scope={result,context->scope,context->scope->depth+1};if(unsafe_grouped_rhs((Node *)result,&scope))return NULL;
+    if(skip>0 || (finite && take==0))result->havingQual=(Node *)makeBoolConst(false,false);
+    return result;
 }
 static Node *decorrelate_scalar(Node *node,void *opaque) {
     DecorrelateContext *conversion=opaque;Query *outer=conversion->outer,*sub;SubLink *link;List *locals=NIL,*outers=NIL,*remaining=NIL,*clauses;ListCell *cell,*other;TargetEntry *value=NULL;
@@ -2034,6 +2046,10 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     if(IsA(node,Aggref)){DecorrelateContext input=*conversion;input.after_group=false;return expression_tree_mutator(node,decorrelate_scalar,&input);}
     if(!IsA(node,SubLink))return expression_tree_mutator(node,decorrelate_scalar,opaque);
     link=(SubLink *)node;if(!IsA(link->subselect,Query))return node;sub=(Query *)link->subselect;exists=link->subLinkType==EXISTS_SUBLINK;grouped=sub->groupClause!=NIL;global_aggregate=!grouped && (sub->hasAggs || sub->havingQual);global_exists=exists && global_aggregate;
+    if((exists || link->subLinkType==EXPR_SUBLINK || link->subLinkType==ANY_SUBLINK || link->subLinkType==ALL_SUBLINK) && global_aggregate && (sub->limitCount || sub->limitOffset) && contain_vars_of_level((Node *)sub,1)){
+        Query *selected=correlated_global_slice(sub,conversion);
+        if(selected){link=copyObject(link);link->subselect=(Node *)selected;sub=selected;}
+    }
     if((link->subLinkType==EXPR_SUBLINK || link->subLinkType==ANY_SUBLINK || link->subLinkType==ALL_SUBLINK) && (sub->limitCount || sub->limitOffset) && contain_vars_of_level((Node *)sub,1)){
         Query *selected=correlated_slice_relation(sub,conversion);
         if(selected){link=copyObject(link);link->subselect=(Node *)selected;sub=selected;grouped=false;global_aggregate=false;global_exists=false;}

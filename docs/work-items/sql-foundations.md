@@ -1093,3 +1093,12 @@ correlated-slice-fixed.log暴露LIMIT 0的外层恒假在canonicalize_qual中抹
 最终correlated-slice-delivery-build.log模块构建通过（只有既有copyObject指针类型警告，无新增警告）；correlated-slice-core.log的pg_adapter/module_boundaries 2/2通过。runs/pg-resident-v9klz4ix/correlated-slice-acceptance.json实际22条独立PG结果、2条多行基数错误和2条ACL拒绝：OFFSET-only/ALL/NULL、WITH TIES与零行、普通DISTINCT先去重、DISTINCT ON先选行、分组/HAVING、两层祖先MATERIALIZED CTE引用、外层ROLLUP/COALESCE、INT64_MAX边界、外层有限消费者延迟守卫、嵌套ROW_NUMBER/RANK不同排序且同winref的域隔离。NUMERIC(38,10)两条直接返回BOOL区分末位不同值，避免近似数字比较掩盖精度错误。相同值的WITH TIES多行仍对照PG21000报错；LIMIT 0未隐藏未授权排序列或已内联函数的42501。
 
 同一功能制品的旧专项：runs/pg-resident-_matc2t7/correlated-top-one-acceptance.json 12结果/2可失败表达式门禁；runs/pg-resident-75nismcz/distinct-quantified-acceptance.json 14结果/2门禁（原LIMIT门禁改为成功结果）；runs/pg-resident-z_8azt79/local-distinct-acceptance.json 13结果及原专项检查通过。最后源码仅更新说明注释，功能代码未再变化。Python语法、diff与改动链接检查通过，不重复无关全量/恢复/性能。动态/未证明边界、无显式分组的全局聚合、可失败RHS等仍为具体实现事项；main e230bbf未额外整合，新路径持久重放不冒称已验。未推送，总目标active。
+
+
+## 无显式分组的相关聚合结果切片
+
+基线11385da。global-aggregate-slice-audit.log实际复现COUNT/MIN相关全局聚合连LIMIT 1也0A000。fixed_slice_bounds抽出原关系切片的固定非负边界证明，correlated_global_slice沿原纯COUNT/MIN/MAX与HAVING路径：全局聚合结果至多一行，OFFSET为0且LIMIT正数/ALL/NULL保留原聚合；正数OFFSET或LIMIT 0设置HAVING FALSE删除结果行，不改成WHERE FALSE。后者仍会产生空输入COUNT=0的一行，不能代表切片后的空结果。原HAVING/空输入恢复、标量NULL、EXISTS及ANY/ALL真假与NULL规则继续复用；WITH TIES在至多一行关系上不改变结论。原纯度和ACL身份不放松，无新公共计划/Worker节点。
+
+global-aggregate-slice-build.log模块构建通过（仅既有copyObject指针类型警告）。runs/pg-resident-k8bu1_8f/global-aggregate-slice-acceptance.json实际24条独立PG结果与2条0A000门禁，覆盖COUNT/MIN的空输入及实际NULL、LIMIT 0/1、正数OFFSET、ALL/NULL、仅OFFSET、WITH TIES、HAVING COUNT=0、IN/NOT IN的NULL左值、EXISTS和ROLLUP；可失败SUM及MIN除零即使LIMIT 0仍受控，不删除表达式绕过原准入。
+
+同一制品runs/pg-resident-3fv97ibd/aggregate-quantified-acceptance.json的19条全局聚合量化/HAVING结果通过；runs/pg-resident-w6w_x_c5/correlated-slice-acceptance.json的22条结果、2基数错误、2 ACL拒绝通过，验证共享边界提取没有破坏普通关系切片。Python语法与diff/改动链接检查通过；前批pg_adapter/module_boundaries 2/2为历史复用，本批未重复执行，不宣称全量回归。动态边界与一般可失败RHS等继续推进；当前main新鲜核对仍e230bbf未额外整合。未推送，总目标active。
