@@ -68,7 +68,7 @@
 ## 部署和操作指南
 
 - 服务：[frontend](guides/deployment/frontend.md)、[集群](guides/deployment/cluster.md)、[Worker](guides/deployment/worker.md)、[控制台](guides/deployment/console.md)。
-- [优化开关手册](guides/deployment/cluster.md#优化开关使用手册)：19 项编译规则、默认值、配置与回退。
+- [优化开关手册](guides/deployment/cluster.md#优化开关使用手册)：23 项编译规则、默认值、配置与回退。
 - 查询与恢复：[SQL](guides/sql.md)、[执行续跑和发布核对](guides/recovery.md)。
 - 表：[内部表](guides/tables/internal.md)、[外部目录](guides/tables/external-catalog.md)、[Iceberg](guides/tables/iceberg.md)、[Hudi/普通文件表](guides/tables/open-tables.md)。
 - 存储：[S3](guides/storage/s3.md)、[HDFS](guides/storage/hdfs.md)。

@@ -4,6 +4,10 @@
 
 ## 当前工作
 
+当前分支新增首个 RBO 切片：Filter 合并、InnerJoin 谓词下推、列需求传播与有界规则重排，四项编译规则默认开启。设计及限制见[关系规则设计](../design/data-description.md#首个-rbo-规则切片)，制品与验证状态见[RBO 首片记录](../work-items/rbo-first-slice.md)。统计估计/CBO 和一般 AQE 重优化仍未实施。
+
+随后处理首片范围回归中的五项既有失败：完整域 Narrow 读取的计划校验，以及自连接/diamond/恢复测试对旧图形的固定断言。修复范围和组合制品验收见[既有失败修复](../work-items/existing-five-failures.md)；首片18/23记录保留为历史制品证据。
+
 文档职责与目录整理已完成，只修改文档和引用；检查与证据保留见[整理记录](../work-items/documentation-reorganization.md)，没有新增运行能力或新引擎验收。随后补齐了四条阅读路径、当前协议说明与部署排查入口，见[阅读路径整理记录](../work-items/documentation-reading-paths.md)。运行时功能和优化批次已分别收尾，后续开发按独立范围选择。
 
 Dataset 物理属性、完整生产等价及兼容桶 Exchange 复用、独立编译开关和初始自动 MapJoin 已合入；新增三项规则默认关闭。来源验收及本次集成边界见[集成记录](../work-items/q14-q64-optimizer-main-integration.md)，使用见[优化开关手册](../guides/deployment/cluster.md#优化开关使用手册)。

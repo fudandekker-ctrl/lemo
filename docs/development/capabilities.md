@@ -12,6 +12,7 @@
 
 | 能力 | Spark 源码入口 | 当前实现/边界 | 验证入口与限制 |
 |---|---|---|---|
+| 首个 RBO 规则切片 | optimizer/Optimizer.scala（CombineFilters、PushPredicateThroughJoin、ColumnPruning）、optimizer/joins.scala（ReorderJoin） | 单消费者安全 Filter 合并、InnerJoin 谓词下推、列需求传播和最多16叶关系的规则重排；四项默认开启，求值/共享/算子边界见[设计](../design/data-description.md#首个-rbo-规则切片)；不增加 SQL 准入或 CBO/AQE 能力 | bound_plan、typed_execution 新反例及现有 SQL/分布式场景；实际制品结果见[RBO 首片记录](../work-items/rbo-first-slice.md) |
 | SMALLINT/INTEGER/BIGINT/DECIMAL/REAL/DOUBLE/BOOLEAN/DATE/VARCHAR | expressions/cast.scala、arithmetic.scala | 公共 DataType、typed expression、PG OID/typmod 与 Parquet；v21 SMALLINT[11/11与resident通过](../work-items/architecture-evolution.md#smallint-v21)，v22 REAL见[专项记录](../work-items/architecture-evolution.md#float32-v22)，DECIMAL ≤38 | typed_execution、pg_resident；继续补类型组合与精度错误 |
 | UUID | 固定DuckDB原生UUID；Spark机制仍用于分布式执行 | LocalPlan v40、公共Uuid/PG OID2950、Parquet/native和已有键算子接入；一般文本CAST/生成函数/外部格式未开放 | [独立验收](../work-items/uuid-type.md)，验证结果与范围以记录为准 |
 | TINYINT / UTINYINT / USMALLINT / UINTEGER / UBIGINT | 固定DuckDB原生整数值域 | LocalPlan v44、Catalog/Parquet/native；PG扫描明确拓宽为SMALLINT/SMALLINT/INTEGER/BIGINT/NUMERIC(20,0)，保留原来源类型；PG后续表达式按拓宽后的域计算 | [批量验收](../work-items/integer-types.md) |

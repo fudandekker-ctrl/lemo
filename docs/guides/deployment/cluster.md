@@ -106,13 +106,17 @@ MapJoin只沿安全Project/Filter传递完整固定来源统计，不猜过滤�
 
 此示例使用同表自连接展示MapJoin配置；是否触发取决于来源统计及阈值，可通过计划说明检查。
 
-### 已有默认开启的16项规则
+### 默认开启的20项规则
 
 |规则名|作用|
 |---|---|
 |`remove-identity-project`|删除恒等投影|
 |`collapse-project`|原有投影合并|
-|`push-filter`|安全过滤下推|
+|`push-filter`|Filter穿过安全Project|
+|`combine-filters`|合并单消费者的相邻安全Filter|
+|`push-join-predicates`|InnerJoin单侧谓词下推，Filter跨侧条件归入Join|
+|`prune-columns`|传播列需求，裁剪Project/InnerJoin输出并缩窄Join/聚合输入|
+|`reorder-inner-joins`|有界InnerJoin规则重排，优先连接有条件的关系|
 |`prune-project`|投影裁列|
 |`reassociate-join`|受限Join重排|
 |`project-join-keys`|Join键投影优化|
@@ -126,6 +130,8 @@ MapJoin只沿安全Project/Filter传递完整固定来源统计，不猜过滤�
 |`aggregate-exchange-reuse`|将上述复用扩展到AVG/SUM、已准入可失败表达式、Scalar/Empty/Gather|
 |`bucket-reuse`|Hash桶数整除兼容复用|
 |`source-packing-reuse`|直接来源扫描打包不同仍可复用|
+
+四项 RBO 规则复用编译开关、改写记录和预算；适用条件及保守边界见[关系规则设计](../../design/data-description.md#首个-rbo-规则切片)。它们不启用 CBO 或修改 AQE。只回退这四项时分别追加 `combine-filters=off`、`push-join-predicates=off`、`prune-columns=off`、`reorder-inner-joins=off`，每项前均加 `--optimizer-rule`；已有规则继续独立生效。
 
 例如只关闭桶数兼容扩展，追加 `--optimizer-rule bucket-reuse=off`；只关闭AVG/SUM等扩展，追加 `--optimizer-rule aggregate-exchange-reuse=off`。后者保留原有受限聚合复用，不意味着全部聚合禁止共享。
 

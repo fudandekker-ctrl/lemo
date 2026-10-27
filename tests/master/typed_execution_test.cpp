@@ -118,6 +118,165 @@ void equivalent(DuckDBExecutor &db,const fs::path &result,const fs::path &a,cons
     require(db.query("("+reference+" EXCEPT ALL "+actual+") UNION ALL ("+actual+" EXCEPT ALL "+reference+")").rows==0,"distributed typed bag result differs from DuckDB");
 }
 
+void rbo_execution(DuckDBExecutor &db,const fs::path &root,WorkerServer &server) {
+    const auto fixture=relational_rbo_fixture();
+    std::array<fs::path,4> files;
+    for(size_t i=0;i<files.size();++i) {
+        files[i]=root/("rbo-"+std::to_string(i)+".parquet");
+        db.query("COPY (SELECT k::BIGINT k,v::BIGINT v,999::BIGINT unused FROM (VALUES (1,10),(1,10),(2,NULL),(NULL,9),(3,-1)) t(k,v)) TO "+sql_string(files[i].string())+" (FORMAT PARQUET)");
+    }
+    const auto empty=root/"rbo-empty.parquet";
+    db.query("COPY (SELECT * FROM read_parquet("+sql_string(files[2].string())+") WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
+    for(unsigned scenario=0;scenario<3;++scenario) {
+        auto bound=fixture;auto &g=bound.graph->operators;
+        const auto output=g.nodes.back().schema;
+        if(scenario==1) {
+            g.version=26;
+            std::function<Expression(const Expression &)> null_safe=[&](const Expression &e)->Expression {
+                if(e->kind==ExpressionKind::Compare && e->name=="=")return scalar_expression("not",{scalar_expression("distinct_from",e->children)});
+                auto copy=*e;copy.children.clear();for(const auto &child:e->children)copy.children.push_back(null_safe(child));
+                if(e->kind==ExpressionKind::And || e->kind==ExpressionKind::Or)return boolean_expression(e->kind,copy.children);
+                return std::make_shared<const BoundExpression>(copy);
+            };
+            for(auto &n:g.nodes)if(n.predicate)n.predicate=null_safe(*n.predicate);
+        }
+        LocalPlanNode filter;filter.id=8;filter.kind=LocalNodeKind::Filter;filter.children={7};filter.schema=output;
+        filter.predicate=boolean_expression(ExpressionKind::And,{
+            comparison_expression(">",column(0,output[1]),integer_expression(0)),
+            boolean_expression(ExpressionKind::Or,{null_test_expression(column(0,output[2]),false),comparison_expression("<",column(0,output[2]),integer_expression(100))})});
+        auto upper=filter;upper.id=9;upper.children={8};upper.predicate=null_test_expression(column(0,output[3]),true);
+        LocalPlanNode project;project.id=10;project.kind=LocalNodeKind::Project;project.children={9};
+        project.schema={output[0],output[3]};project.expressions={column(0,output[0]),column(0,output[3])};
+        g.nodes.insert(g.nodes.end(),{filter,upper,project});g.outputs={{0,10,true}};
+        const auto original=encode_bound_plan(bound);
+        auto inputs=files;if(scenario==2)inputs[2]=empty;
+        TableCatalog tables;for(size_t i=0;i<inputs.size();++i)tables.emplace(bound.graph->sources[i].table,TableDefinition({inputs[i]},bound.graph->sources[i].definition.schema));
+        const auto equality=scenario==1?" IS NOT DISTINCT FROM ":"=";
+        const auto expected="SELECT a.k,c.v FROM read_parquet("+sql_string(inputs[0].string())+") a,read_parquet("+sql_string(inputs[1].string())+") b,read_parquet("+sql_string(inputs[2].string())+") c,read_parquet("+sql_string(inputs[3].string())+") d WHERE a.k"+equality+"c.k AND b.k"+equality+"d.k AND c.k"+equality+"d.k AND a.v>0 AND (b.v IS NULL OR b.v<100) AND c.v IS NOT NULL";
+        require(db.query(expected).rows==(scenario==2?0u:scenario==1?17u:16u),"RBO fixture lost duplicate/NULL/empty coverage");
+        for(bool enabled:{false,true})for(auto strategy:{JoinStrategy::Shuffle,JoinStrategy::BroadcastRight}) {
+            RelationalOptimizerOptions options;options.enabled=enabled;
+            const auto compiled=compile_bound_graph(bound,tables,3,strategy,{},options);
+            validate_relational_compilation(compiled);
+            const auto saved=decode_plan(encode_plan(compiled.plan,"rbo-roundtrip"),"rbo-roundtrip");
+            NetworkCoordinator query(root/("rbo-"+std::to_string(scenario)+(enabled?"-on":"-off")+(strategy==JoinStrategy::Shuffle?"-hash":"-broadcast")),{server.endpoint()});
+            const auto result=query.execute(saved);
+            const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+            require(db.query("WITH expected AS MATERIALIZED ("+expected+"),actual AS MATERIALIZED ("+actual+") SELECT * FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)) differences").rows==0,"RBO changed four-way Join bags/NULLs/filters");
+            if(enabled) {
+                for(const auto &stage:compiled.plan.stages)for(const auto &exchange:stage.exchanges) {
+                    const auto fields=stage_output_schema(stage,exchange.port);
+                    require(std::none_of(fields.begin(),fields.end(),[](const auto &f){return f.name=="unused";}),"RBO left an unused source column in Exchange output");
+                }
+                require(std::any_of(compiled.rewrites.begin(),compiled.rewrites.end(),[](const auto &r){return r.rule=="combine_filters";}),"RBO did not combine filters");
+                require(std::any_of(compiled.rewrites.begin(),compiled.rewrites.end(),[](const auto &r){return r.rule=="push_join_predicates";}),"RBO did not push Join predicates");
+                require(std::any_of(compiled.rewrites.begin(),compiled.rewrites.end(),[](const auto &r){return r.rule=="prune_join_input";}),"RBO did not narrow Exchange inputs");
+            }
+        }
+        require(encode_bound_plan(bound)==original,"RBO mutated the source plan");
+    }
+    for(bool enabled:{false,true}) {
+        auto guarded=fixture;auto &g=guarded.graph->operators;
+        auto &join=g.nodes.back();join.expressions[1]=arithmetic_expression(ExpressionKind::Add,join.expressions[1],integer_expression(INT64_MAX));
+        LocalPlanNode filter;filter.id=8;filter.kind=LocalNodeKind::Filter;filter.children={7};filter.schema=join.schema;
+        filter.predicate=comparison_expression("<",column(0,join.schema[0]),integer_expression(0));
+        g.nodes.push_back(filter);g.outputs={{0,8,true}};
+        TableCatalog tables;for(size_t i=0;i<files.size();++i)tables.emplace(guarded.graph->sources[i].table,TableDefinition({files[i]},guarded.graph->sources[i].definition.schema));
+        RelationalOptimizerOptions options;options.enabled=enabled;
+        const auto compiled=compile_bound_graph(guarded,tables,3,JoinStrategy::Shuffle,{},options);
+        NetworkCoordinator query(root/(enabled?"rbo-error-on":"rbo-error-off"),{server.endpoint()});
+        bool failed=false;
+        try {query.execute(compiled.plan);}catch(const std::exception &e) {
+            const auto text=std::string(e.what());failed=text.find("Overflow")!=text.npos || text.find("overflow")!=text.npos;
+        }
+        require(failed,"RBO hid checked Join output behind a rejecting filter");
+    }
+    std::cout<<"PASS RBO four-way Join: on/off, Shuffle/broadcast, duplicates, NULL-safe keys, empty input and saved plans\n";
+}
+
+void diamond_execution(DuckDBExecutor &db,const fs::path &root,WorkerServer &server,
+    const fs::path &a,const fs::path &b) {
+    const auto data=diamond_fixture(a,b);
+    const auto local_rows=db.query(bind_local_output(data.operators.back().computation,{{0,{a.string(),b.string()},false},{1,{a.string(),b.string()},false}},0)).rows;
+    require(local_rows==14,
+        "multi-file local UnionAll lost an input");
+    ScanPlanningOptions scan;scan.max_partition_bytes=1;
+    const auto rdds=plan_rdds(data,3,scan);
+    require(rdds.exchanges.size()==1 && rdds.operators[1].inputs[0].exchange==rdds.operators[2].inputs[0].exchange &&
+        std::all_of(rdds.operators.back().inputs.begin(),rdds.operators.back().inputs.end(),
+            [](const auto &input){return input.kind==DependencyKind::Narrow;}),
+        "identical Dataset distribution requirements duplicated a shared Exchange");
+    for(bool other_source:{false,true}) {
+        auto distinct=data;
+        if(other_source)distinct.operators[2].inputs[0].dataset_id=8;
+        else distinct.operators[2].inputs[0].key_field=18;
+        const auto separate=plan_rdds(distinct,3,scan);
+        require(separate.exchanges.size()==(other_source?2u:3u) && separate.operators[1].inputs[0].exchange!=separate.operators[2].inputs[0].exchange,
+            "different RDD output or Hash key shared an Exchange");
+    }
+    for(auto distribution:{DataDistribution::Gather,DataDistribution::Broadcast}) {
+        auto repeated=data;
+        for(size_t branch=1;branch<3;++branch) {
+            repeated.operators[branch].inputs[0].distribution=distribution;
+            repeated.operators[branch].inputs[0].key_field=0;
+        }
+        const auto shared_layout=plan_rdds(repeated,3,scan);
+        require(shared_layout.exchanges.size()==3 && shared_layout.operators[1].inputs[0].exchange==shared_layout.operators[2].inputs[0].exchange,
+            "identical non-Hash Exchange was not shared");
+    }
+    auto fused_data=data;
+    for(auto &input:fused_data.operators.back().inputs) {input.distribution=DataDistribution::Preserve;input.key_field=0;}
+    const auto fused_plan=compile_rdd_graph(plan_rdds(fused_data,3,scan));
+    require(fused_plan.stages.size()==2,"narrow diamond branches introduced extra Stages");
+    {
+        NetworkCoordinator coordinator(root/"diamond-fused",{server.endpoint()});
+        const auto result=coordinator.execute(fused_plan);
+        require(db.query("SELECT * FROM read_parquet("+sql_string(result.string())+")").rows==11,
+            "two reads of one Exchange in a fused Stage lost multiplicity");
+    }
+    const auto diamond=compile_rdd_graph(rdds);
+    auto unsatisfied=data;unsatisfied.optimizations.hash_satisfaction=false;
+    const auto baseline=compile_rdd_graph(plan_rdds(unsatisfied,3,scan));
+    require(diamond.stages.size()==2 && baseline.stages.size()==4,"diamond did not reuse its proven Hash layout");
+    const auto shared=std::find_if(diamond.stages.begin(),diamond.stages.end(),[](const auto &s){return s.local_plan->outputs.size()==2;});
+    require(shared!=diamond.stages.end() && shared->tasks.size()==2,"diamond lost multi-output producer partitions");
+    const auto wire=encode_plan(diamond,"diamond");
+    require(encode_plan(decode_plan(wire,"diamond"),"diamond")==wire,"diamond roundtrip changed shared dependencies");
+    for(bool loss:{false,true}) {
+        bool removed=false;SchedulingHooks hooks;
+        hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &id) {
+            if(loss && id.stage_id!=shared->id && !removed) {
+                const auto key=remote_task_key({id.query_id,shared->id,0,0});
+                require(fs::remove(root/"worker"/("session-"+server.incarnation())/"tasks"/key/"output"/
+                    output_file_name(TaskOperation::LocalPlan,0,0)),"cannot remove shared diamond output");
+                removed=true;
+            }
+            return true;
+        };
+        const auto job=root/(loss?"diamond-loss":"diamond");
+        std::string query;
+        {
+            NetworkCoordinator coordinator(job,{server.endpoint()},{},hooks);query=coordinator.query_id();
+            const auto result=coordinator.execute(diamond);
+            const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+"])";
+            const auto expected="SELECT * FROM "+source+" WHERE k>=1 UNION ALL SELECT * FROM "+source+" WHERE k<=2";
+            const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+            require(db.query("WITH actual AS MATERIALIZED ("+actual+"), expected AS MATERIALIZED ("+expected+") "
+                "(SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL "
+                "(SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"diamond lost branch multiplicity or NULL semantics");
+            size_t original=0,repaired=0;
+            for(const auto &attempt:coordinator.attempts())if(attempt.identity.stage_id==shared->id) {
+                if(attempt.identity.attempt_id==0)++original;
+                else {require(attempt.identity.task_id==0 && attempt.identity.attempt_id==1,"shared loss recomputed an unaffected partition");++repaired;}
+            }
+            require(original==2 && repaired==(loss?1u:0u) && removed==loss,"shared producer was duplicated or repaired more than once");
+        }
+        const auto checkpoint=load_coordinator_checkpoint(job,query);
+        require(encode_plan(checkpoint.plan,"diamond")==wire && check_query_publication(job,checkpoint).artifact.has_value(),
+            "diamond repair changed the saved graph or lost publication");
+    }
+}
+
 }
 int main(int argc, char **argv) {
     const auto root=fs::temp_directory_path()/("cspark-typed-execution-"+std::to_string(getpid()));
@@ -197,6 +356,14 @@ int main(int argc, char **argv) {
             require(failed,"malformed typed table sink accepted");
         }
         WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker"); server.start();
+        if(argc==2 && std::string(argv[1])=="--fixed-layout-only") {
+            diamond_execution(db,root,server,a,b);
+            std::cout<<"PASS fixed layouts, shared Exchange and diamond recovery artifacts="<<root<<'\n';return 0;
+        }
+        if(argc==2 && std::string(argv[1])=="--rbo-only") {
+            rbo_execution(db,root,server);
+            std::cout<<"artifacts="<<root<<'\n';return 0;
+        }
         {
             const Schema schema{{17,"k",{},true},{18,"v",{},true}};
             for(unsigned mode=0;mode<9;++mode){
@@ -636,7 +803,7 @@ int main(int argc, char **argv) {
         {
             RelationalOptimizerOptions defaults;
             const auto settings=optimizer_rule_settings(defaults);
-            require(settings.size()==19,"optimizer rule registry incomplete");
+            require(settings.size()==23,"optimizer rule registry incomplete");
             for(const auto &entry:settings) {
                 auto changed=defaults;set_optimizer_rule(changed,entry.first,!entry.second);
                 const auto actual=optimizer_rule_settings(changed);
@@ -1311,6 +1478,8 @@ int main(int argc, char **argv) {
             require(encode_bound_plan(relation)==original,"reassociation mutated the caller's plan");
         }
 
+        rbo_execution(db,root,server);
+
         {
             const auto input=root/"rel-left.parquet";auto relation=relational_project_fixture();auto &g=relation.graph->operators;
             LocalPlanNode filter;filter.id=4;filter.kind=LocalNodeKind::Filter;filter.children={3};filter.schema=g.nodes.back().schema;
@@ -1410,83 +1579,8 @@ int main(int argc, char **argv) {
                 require(encode_bound_plan(bound)==bound_wire,"lowering changed cached shared relation");
             }
         }
-        {
-            const auto data=diamond_fixture(a,b);
-            const auto local_rows=db.query(bind_local_output(data.operators.back().computation,{{0,{a.string(),b.string()},false},{1,{a.string(),b.string()},false}},0)).rows;
-            require(local_rows==14,
-                "multi-file local UnionAll lost an input");
-            ScanPlanningOptions scan;scan.max_partition_bytes=1;
-            const auto rdds=plan_rdds(data,3,scan);
-            require(rdds.exchanges.size()==3 && rdds.operators[1].inputs[0].exchange==rdds.operators[2].inputs[0].exchange,
-                "identical Dataset distribution requirements duplicated a shared Exchange");
-            for(bool other_source:{false,true}) {
-                auto distinct=data;
-                if(other_source)distinct.operators[2].inputs[0].dataset_id=8;
-                else distinct.operators[2].inputs[0].key_field=18;
-                const auto separate=plan_rdds(distinct,3,scan);
-                require(separate.exchanges.size()==4 && separate.operators[1].inputs[0].exchange!=separate.operators[2].inputs[0].exchange,
-                    "different RDD output or Hash key shared an Exchange");
-            }
-            for(auto distribution:{DataDistribution::Gather,DataDistribution::Broadcast}) {
-                auto repeated=data;
-                for(size_t branch=1;branch<3;++branch) {
-                    repeated.operators[branch].inputs[0].distribution=distribution;
-                    repeated.operators[branch].inputs[0].key_field=0;
-                }
-                const auto shared_layout=plan_rdds(repeated,3,scan);
-                require(shared_layout.exchanges.size()==3 && shared_layout.operators[1].inputs[0].exchange==shared_layout.operators[2].inputs[0].exchange,
-                    "identical non-Hash Exchange was not shared");
-            }
-            auto fused_data=data;
-            for(auto &input:fused_data.operators.back().inputs) {input.distribution=DataDistribution::Preserve;input.key_field=0;}
-            const auto fused_plan=compile_rdd_graph(plan_rdds(fused_data,3,scan));
-            require(fused_plan.stages.size()==2,"narrow diamond branches introduced extra Stages");
-            {
-                NetworkCoordinator coordinator(root/"diamond-fused",{server.endpoint()});
-                const auto result=coordinator.execute(fused_plan);
-                require(db.query("SELECT * FROM read_parquet("+sql_string(result.string())+")").rows==11,
-                    "two reads of one Exchange in a fused Stage lost multiplicity");
-            }
-            const auto diamond=compile_rdd_graph(rdds);
-            require(diamond.stages.size()==4,"diamond did not share its Exchange producer");
-            const auto shared=std::find_if(diamond.stages.begin(),diamond.stages.end(),[](const auto &s){return s.local_plan->outputs.size()==2;});
-            require(shared!=diamond.stages.end() && shared->tasks.size()==2,"diamond lost multi-output producer partitions");
-            const auto wire=encode_plan(diamond,"diamond");
-            require(encode_plan(decode_plan(wire,"diamond"),"diamond")==wire,"diamond roundtrip changed shared dependencies");
-            for(bool loss:{false,true}) {
-                bool removed=false;SchedulingHooks hooks;
-                hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &id) {
-                    if(loss && id.stage_id!=shared->id && !removed) {
-                        const auto key=remote_task_key({id.query_id,shared->id,0,0});
-                        require(fs::remove(root/"worker"/("session-"+server.incarnation())/"tasks"/key/"output"/
-                            output_file_name(TaskOperation::LocalPlan,0,0)),"cannot remove shared diamond output");
-                        removed=true;
-                    }
-                    return true;
-                };
-                const auto job=root/(loss?"diamond-loss":"diamond");
-                std::string query;
-                {
-                    NetworkCoordinator coordinator(job,{server.endpoint()},{},hooks);query=coordinator.query_id();
-                    const auto result=coordinator.execute(diamond);
-                    const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+"])";
-                    const auto expected="SELECT * FROM "+source+" WHERE k>=1 UNION ALL SELECT * FROM "+source+" WHERE k<=2";
-                    const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
-                    require(db.query("WITH actual AS MATERIALIZED ("+actual+"), expected AS MATERIALIZED ("+expected+") "
-                        "(SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL "
-                        "(SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"diamond lost branch multiplicity or NULL semantics");
-                    size_t original=0,repaired=0;
-                    for(const auto &attempt:coordinator.attempts())if(attempt.identity.stage_id==shared->id) {
-                        if(attempt.identity.attempt_id==0)++original;
-                        else {require(attempt.identity.task_id==0 && attempt.identity.attempt_id==1,"shared loss recomputed an unaffected partition");++repaired;}
-                    }
-                    require(original==2 && repaired==(loss?1u:0u) && removed==loss,"shared producer was duplicated or repaired more than once");
-                }
-                const auto checkpoint=load_coordinator_checkpoint(job,query);
-                require(encode_plan(checkpoint.plan,"diamond")==wire && check_query_publication(job,checkpoint).artifact.has_value(),
-                    "diamond repair changed the saved graph or lost publication");
-            }
-        }
+        diamond_execution(db,root,server,a,b);
+
         {
             auto multiple = plan;
             auto &stage = multiple.stages.back();

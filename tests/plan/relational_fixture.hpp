@@ -28,6 +28,41 @@ inline cspark::BoundPlan relational_join_fixture() {
     validate_bound_plan(plan);return plan;
 }
 
+// Four-way bag with two avoidable Cartesian intermediates. Every source uses
+// the same field IDs: resolution must include the relation coordinate.
+inline cspark::BoundPlan relational_rbo_fixture() {
+    using namespace cspark;
+    const auto col = [](uint32_t side, const ColumnField &f) {
+        return std::make_shared<const BoundExpression>(BoundExpression{
+            ExpressionKind::Column,f.type,f.nullable,side,f.id,{},f.name,0,{}});
+    };
+    Schema source{{17,"k",{},true},{18,"v",{},true},{99,"unused",{},true}};
+    BoundPlan plan; plan.format_version=4; plan.graph=BoundOperatorGraph{};
+    auto &b=*plan.graph; auto &g=b.operators;
+    for(uint32_t i=1;i<=4;++i) {
+        b.sources.push_back({i,"rbo"+std::to_string(i),"s",TableDefinition({},source)});
+        g.inputs.push_back({i,source});
+        LocalPlanNode n;n.id=i;n.input_port=i;n.schema=source;g.nodes.push_back(n);
+    }
+    LocalPlanNode ab;ab.id=5;ab.kind=LocalNodeKind::InnerJoin;ab.children={1,2};
+    ab.predicate=comparison_expression("=",integer_expression(1),integer_expression(1));
+    ab.schema={{101,"ak",{},true},{102,"av",{},true},{103,"bk",{},true},{104,"bv",{},true}};
+    ab.expressions={col(0,source[0]),col(0,source[1]),col(1,source[0]),col(1,source[1])};
+    auto abc=ab;abc.id=6;abc.children={5,3};abc.expressions.clear();
+    for(const auto &f:ab.schema)abc.expressions.push_back(col(0,f));
+    abc.schema.push_back({105,"ck",{},true});abc.schema.push_back({106,"cv",{},true});
+    abc.expressions.push_back(col(1,source[0]));abc.expressions.push_back(col(1,source[1]));
+    LocalPlanNode join;join.id=7;join.kind=LocalNodeKind::InnerJoin;join.children={6,4};
+    join.schema={{201,"ak",{},true},{202,"av",{},true},{203,"bv",{},true},{204,"cv",{},true},{205,"dv",{},true}};
+    join.expressions={col(0,abc.schema[0]),col(0,abc.schema[1]),col(0,abc.schema[3]),col(0,abc.schema[5]),col(1,source[1])};
+    join.predicate=boolean_expression(ExpressionKind::And,{
+        comparison_expression("=",col(0,abc.schema[0]),col(0,abc.schema[4])),
+        comparison_expression("=",col(0,abc.schema[2]),col(1,source[0])),
+        comparison_expression("=",col(0,abc.schema[4]),col(1,source[0]))});
+    g.nodes.insert(g.nodes.end(),{ab,abc,join});g.outputs={{0,7,true}};
+    validate_bound_plan(plan);return plan;
+}
+
 inline cspark::BoundPlan relational_null_safe_join_fixture() {
     using namespace cspark;
     auto plan=relational_join_fixture();plan.graph->operators.version=26;

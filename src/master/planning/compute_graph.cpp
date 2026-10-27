@@ -200,13 +200,17 @@ private:
             }
             return leaf(fragment,port_ids,path+"/source/"+std::to_string(dataset),dataset,PartitionReadKind::Source,0,inputs);
         }
-        // A UNION consumer may have several tasks although this ancestor is
-        // a complete global Sort/Limit or Gather consumer. Preserve its single-task
-        // contract instead of cloning a global operator into that Stage.
+        // A UNION consumer may have several tasks although this ancestor has
+        // a complete one-partition computation. Gather satisfaction can replace
+        // the dependency with Narrow, so retain keyed single-domain boundaries
+        // as well as explicit global operators/Gather consumers. This does not
+        // infer a source layout from its file count or suppress any Exchange.
         const auto &producer=*generator->second;
         const bool global=std::any_of(producer.local_plan.nodes.begin(),producer.local_plan.nodes.end(),
             [](const auto &node){return operator_contract(node.kind).scope==OperatorScope::Global;}) ||
-            std::any_of(producer.inputs.begin(),producer.inputs.end(),[](const auto &input){return input.kind==DependencyKind::Gather;});
+            std::any_of(producer.inputs.begin(),producer.inputs.end(),[](const auto &input){return input.kind==DependencyKind::Gather;}) ||
+            (definition.partitions.size()==1 && std::any_of(producer.local_plan.nodes.begin(),producer.local_plan.nodes.end(),
+                [](const auto &node){return operator_contract(node.kind).scope==OperatorScope::Keyed;}));
         if(global && root_op && generator->second!=root_op &&
            datasets_.at(root_op->outputs.front().rdd_id)->partitions.size()!=1) {
             auto produced=materialize(dataset);std::vector<PlanInput> inputs;

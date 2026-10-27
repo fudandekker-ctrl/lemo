@@ -498,6 +498,208 @@ void join_reassociation() {
     LocalPlanNode unite;unite.id=8;unite.kind=LocalNodeKind::UnionAll;unite.children={6,7};unite.schema=second.schema;
     h.nodes.push_back(unite);h.outputs={{0,8,true}};check(!rewritten(optimize_bound_graph(shared)));
 }
+void rbo_rules() {
+    const auto col=[](uint32_t side,const ColumnField &f) {
+        return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,f.type,f.nullable,side,f.id,{},f.name,0,{}});
+    };
+    const auto changed=[](const RelationalOptimization &r,const std::string &rule) {
+        return std::any_of(r.changes.begin(),r.changes.end(),[&](const auto &c){return c.rule==rule;});
+    };
+    RelationalOptimizerOptions options;
+    options.remove_identity_project=false;options.collapse_project=false;options.push_filter=false;
+    options.prune_project=false;options.reassociate_join=false;options.project_join_keys=false;
+    options.combine_filters=false;options.push_join_predicates=false;options.prune_columns=false;options.reorder_inner_joins=false;
+    auto pair=relational_join_fixture();auto &pg=pair.graph->operators;pg.nodes.pop_back();pg.outputs={{0,3,true}};
+    LocalPlanNode filter;filter.id=4;filter.kind=LocalNodeKind::Filter;filter.children={3};filter.schema=pg.nodes.back().schema;
+    filter.predicate=boolean_expression(ExpressionKind::And,{
+        comparison_expression(">",col(0,filter.schema[0]),integer_expression(0)),
+        comparison_expression("<",col(0,filter.schema[1]),integer_expression(50)),
+        comparison_expression("<>",col(0,filter.schema[0]),col(0,filter.schema[1]))});
+    pg.nodes.push_back(filter);pg.outputs={{0,4,true}};
+    const auto original=encode_bound_plan(pair);
+    auto push=options;push.push_join_predicates=true;
+    const auto pushed=optimize_bound_graph(pair,push);check(changed(pushed,"push_join_predicates"));
+    BoundGraphView pv(pushed.plan);const auto &join=pv.node(3);
+    for(auto child:join.children)check(pv.node(child).kind==LocalNodeKind::Filter);
+    check(pv.node(4).schema==filter.schema && encode_bound_plan(pair)==original);
+    check(encode_bound_plan(optimize_bound_graph(pushed.plan,push).plan)==encode_bound_plan(pushed.plan));
+    check(encode_bound_plan(optimize_bound_graph(pair,options).plan)==original);
+    // An OR spanning both sides moves as one Join condition, never splits into
+    // two input filters. NULL-sensitive predicates keep their original 3VL.
+    auto disjunction=pair;auto &or_filter=disjunction.graph->operators.nodes.back();
+    or_filter.predicate=boolean_expression(ExpressionKind::Or,{
+        null_test_expression(col(0,filter.schema[0]),false),null_test_expression(col(0,filter.schema[1]),false)});
+    const auto or_result=optimize_bound_graph(disjunction,push);BoundGraphView ov(or_result.plan);
+    check(ov.node(3).children==std::vector<uint32_t>({1,2}));
+    // Fallible Join outputs and child expressions fence predicate movement.
+    for(unsigned fault=0;fault<3;++fault) {
+        auto guarded=pair;auto &g=guarded.graph->operators;
+        if(fault==0)g.nodes[2].expressions[0]=arithmetic_expression(ExpressionKind::Add,g.nodes[2].expressions[0],integer_expression(INT64_MAX));
+        if(fault==1) {
+            auto project=g.nodes[0];project.id=5;project.kind=LocalNodeKind::Project;project.children={1};project.input_port=0;
+            for(const auto &f:project.schema)project.expressions.push_back(col(0,f));
+            project.expressions[1]=arithmetic_expression(ExpressionKind::Add,project.expressions[1],integer_expression(INT64_MAX));
+            g.nodes.push_back(project);g.nodes[2].children[0]=5;
+        }
+        if(fault==2){g.version=5;g.nodes[2].kind=LocalNodeKind::LeftJoin;}
+        validate_bound_plan(guarded);check(!changed(optimize_bound_graph(guarded,push),"push_join_predicates"));
+    }
+    auto shared=pair;shared.format_version=5;shared.graph->shared_roots={3};
+    check(!changed(optimize_bound_graph(shared,push),"push_join_predicates"));
+
+    auto combined=pair;auto &cg=combined.graph->operators;
+    auto upper=filter;upper.id=5;upper.children={4};upper.predicate=null_test_expression(col(0,filter.schema[2]),true);
+    cg.nodes.push_back(upper);cg.outputs={{0,5,true}};
+    auto combine=options;combine.combine_filters=true;
+    const auto merged=optimize_bound_graph(combined,combine);check(changed(merged,"combine_filters"));
+    check(merged.plan.graph->operators.nodes.size()+1==cg.nodes.size());
+    auto unsafe=combined;unsafe.graph->operators.nodes.back().predicate=comparison_expression(">",arithmetic_expression(ExpressionKind::Add,col(0,filter.schema[0]),integer_expression(INT64_MAX)),integer_expression(0));
+    check(!changed(optimize_bound_graph(unsafe,combine),"combine_filters"));
+    auto deep=combined;
+    Expression nested=*deep.graph->operators.nodes.back().predicate;
+    for(unsigned i=0;i<62;++i)nested=scalar_expression("not",{nested});
+    deep.graph->operators.nodes.back().predicate=nested;
+    validate_bound_plan(deep);
+    check(!changed(optimize_bound_graph(deep,combine),"combine_filters"));
+
+    auto narrow=pair;auto &ng=narrow.graph->operators;
+    LocalPlanNode project;project.id=5;project.kind=LocalNodeKind::Project;project.children={4};
+    project.schema={{91,"key",{},true}};project.expressions={col(0,filter.schema[2])};
+    ng.nodes.back().predicate=null_test_expression(col(0,filter.schema[2]),true);
+    ng.nodes[2].predicate=comparison_expression("=",col(0,ng.nodes[0].schema[0]),col(1,ng.nodes[1].schema[0]));
+    ng.nodes.push_back(project);ng.outputs={{0,5,true}};
+    auto prune=options;prune.prune_columns=true;
+    const auto pruned=optimize_bound_graph(narrow,prune);BoundGraphView nv(pruned.plan);
+    check(nv.node(3).schema.size()==1 && nv.node(4).schema==nv.node(3).schema);
+    check(pruned.plan.graph->sources[0].definition.schema.size()==3);
+    check(changed(pruned,"prune_join_input"));
+    for(auto child:nv.node(3).children)check(nv.node(child).schema.size()==1); // predicate keys remain live
+    auto aliases=narrow;auto &ag=aliases.graph->operators;
+    LocalPlanNode alias;alias.id=6;alias.kind=LocalNodeKind::Project;alias.children={4};alias.schema=filter.schema;
+    for(const auto &f:alias.schema)alias.expressions.push_back(col(0,f));
+    ag.nodes.push_back(alias);ag.nodes[4].children={6};
+    const auto alias_result=optimize_bound_graph(aliases,prune);BoundGraphView av(alias_result.plan);
+    check(av.node(3).schema.size()==1 && av.node(6).schema.size()==1);
+    auto checked_output=narrow;auto &checked_join=checked_output.graph->operators.nodes[2];
+    checked_join.expressions[0]=arithmetic_expression(ExpressionKind::Add,checked_join.expressions[0],integer_expression(INT64_MAX));
+    const auto retained=optimize_bound_graph(checked_output,prune);BoundGraphView rv(retained.plan);
+    check(rv.node(3).schema.size()==2);
+    auto shared_narrow=narrow;shared_narrow.format_version=5;shared_narrow.graph->shared_roots={3};
+    const auto preserved=optimize_bound_graph(shared_narrow,prune);BoundGraphView sv(preserved.plan);
+    check(sv.node(3).schema==ng.nodes[2].schema);
+    auto exhausted=narrow;
+    exhausted.graph->operators.nodes.back().id=UINT32_MAX;
+    exhausted.graph->operators.outputs[0].node=UINT32_MAX;
+    validate_bound_plan(exhausted);validate_bound_plan(optimize_bound_graph(exhausted,prune).plan);
+    // An edge projection at the existing 256-node depth bound must be skipped.
+    auto deep_graph=narrow;auto &dg=deep_graph.graph->operators;
+    dg.nodes[4].children={4};
+    for(uint32_t i=6;i<=257;++i) {
+        auto pass=dg.nodes[4];pass.id=i;pass.children={i==6?5:i-1};
+        pass.schema=dg.nodes[4].schema;pass.expressions={col(0,pass.schema[0])};
+        dg.nodes.push_back(pass);
+    }
+    dg.outputs={{0,257,true}};
+    validate_bound_plan(deep_graph);validate_bound_plan(optimize_bound_graph(deep_graph,prune).plan);
+
+    const auto four=relational_rbo_fixture();const auto four_wire=encode_bound_plan(four);
+    const auto default_result=optimize_bound_graph(four);check(!default_result.limit_reached);
+    for(const auto &n:default_result.plan.graph->operators.nodes)if(n.kind==LocalNodeKind::InnerJoin)check(equi_join_keys(*n.predicate).has_value());
+    auto reorder=options;reorder.reorder_inner_joins=true;
+    const auto reordered=optimize_bound_graph(four,reorder);check(changed(reordered,"reorder_inner_joins"));
+    BoundGraphView jv(reordered.plan);check(jv.node(7).schema==four.graph->operators.nodes.back().schema);
+    for(const auto &n:reordered.plan.graph->operators.nodes)if(n.kind==LocalNodeKind::InnerJoin)check(equi_join_keys(*n.predicate).has_value());
+    check(encode_bound_plan(four)==four_wire && !changed(optimize_bound_graph(reordered.plan,reorder),"reorder_inner_joins"));
+    auto limited=four;auto &lg=limited.graph->operators;lg.version=2;
+    auto limit=lg.nodes[0];limit.id=8;limit.input_port=0;limit.kind=LocalNodeKind::Limit;limit.children={1};limit.limit=1;
+    lg.nodes.push_back(limit);lg.nodes[4].children[0]=8;
+    check(!changed(optimize_bound_graph(limited,reorder),"reorder_inner_joins"));
+    auto budget=reorder;budget.max_changes=1;
+    check(optimize_bound_graph(four,budget).changes.size()==1 && optimize_bound_graph(four,budget).limit_reached);
+    for(const auto &name:{"combine-filters","push-join-predicates","prune-columns","reorder-inner-joins"}) {
+        auto switches=options;set_optimizer_rule(switches,name,true);
+        const auto settings=optimizer_rule_settings(switches);
+        check(std::find(settings.begin(),settings.end(),std::make_pair(std::string(name),true))!=settings.end());
+        set_optimizer_rule(switches,name,false);
+    }
+}
+void complete_narrow_matching() {
+    const Schema schema{{17,"k",{},true},{18,"v",{},true}};
+    const auto col=[](uint32_t side,const ColumnField &f) {
+        return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,f.type,f.nullable,side,f.id,{},f.name,0,{}});
+    };
+    BoundPlan bound;bound.format_version=4;bound.graph=BoundOperatorGraph{};
+    auto &g=bound.graph->operators;g.version=45;
+    LocalPlanNode empty;empty.id=1;empty.kind=LocalNodeKind::Empty;empty.schema=schema;
+    LocalPlanNode window;window.id=2;window.kind=LocalNodeKind::WindowAggregate;window.children={1};window.schema=schema;
+    window.schema.push_back({19,"previous",{},true});window.sort_keys={{col(0,schema[0]),false,true}};
+    const auto offset=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Integer,{TypeKind::Integer},false,0,0,{},{},1,{}});
+    window.window_offsets={{false,col(0,schema[1]),offset,null_expression({})}};
+    g.nodes={empty,window};g.outputs={{0,2,true}};
+    const auto plan=compile_bound_graph(bound,{},3,JoinStrategy::Auto).plan;
+    const auto sink=std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s){return s.id==plan.result_stage;});
+    check(sink!=plan.stages.end() && sink->tasks.size()==1 && sink->tasks[0].input_ports.size()==1 &&
+        sink->tasks[0].input_ports[0].kind==PartitionReadKind::Narrow);
+    // Single-domain matching work must remain single when a wider UNION reads
+    // it twice; satisfying Gather with Narrow must not clone its execution.
+    auto expanded=bound;
+    LocalPlanNode united;united.id=3;united.kind=LocalNodeKind::UnionAll;united.children={2,2};united.schema=window.schema;
+    expanded.graph->operators.nodes.push_back(united);expanded.graph->operators.outputs={{0,3,true}};
+    const auto union_plan=compile_bound_graph(expanded,{},3,JoinStrategy::Auto).plan;
+    unsigned windows=0;
+    for(const auto &stage:union_plan.stages)for(const auto &n:stage.local_plan->nodes)if(is_window_node(n.kind)) {
+        ++windows;check(stage.tasks.size()==1);
+    }
+    check(windows==1);
+    const auto rejects_matching=[&](const ExecutionPlan &invalid) {
+        bool rejected=false;
+        try {validate_plan(invalid);}catch(const std::invalid_argument &e) {
+            const auto message=std::string(e.what());
+            rejected=message.find("matching operator lacks a proven partition key")!=message.npos ||
+                message.find("complete matching domain needs one Task")!=message.npos;
+        }
+        check(rejected);
+    };
+    // A Narrow tag alone is insufficient: all producer blocks must be read.
+    auto incomplete=plan;
+    const auto ref=*sink->tasks[0].inputs[0].producer;
+    auto producer=std::find_if(incomplete.stages.begin(),incomplete.stages.end(),[&](const auto &s){return s.id==ref.stage_id;});
+    auto extra=producer->tasks.front();extra.id=1;producer->tasks.push_back(extra);
+    // Use a valid partition-scoped producer so its two tasks are legal; the
+    // consumer must reject reading only one of their complete output blocks.
+    producer->local_plan->inputs={{0,schema}};
+    producer->local_plan->nodes[0].kind=LocalNodeKind::Input;
+    producer->local_plan->nodes[0].input_port=0;
+    for(auto &task:producer->tasks) {
+        task.inputs={{"/tmp/partition-"+std::to_string(task.id)+".parquet",{}}};
+        task.input_ports={{0,{0},PartitionReadKind::Source,0}};
+    }
+    rejects_matching(incomplete);
+    auto replicated=plan;
+    auto result=std::find_if(replicated.stages.begin(),replicated.stages.end(),[&](const auto &s){return s.id==plan.result_stage;});
+    extra=result->tasks.front();extra.id=1;result->tasks.push_back(extra);
+    rejects_matching(replicated);
+    auto raw_source=plan;
+    result=std::find_if(raw_source.stages.begin(),raw_source.stages.end(),[&](const auto &s){return s.id==plan.result_stage;});
+    result->tasks[0].input_ports[0].kind=PartitionReadKind::Source;
+    result->tasks[0].inputs[0]={"/tmp/one-file-is-not-a-complete-domain.parquet",{}};
+    rejects_matching(raw_source);
+    auto joined=bound;auto &jg=joined.graph->operators;
+    joined.graph->sources={{1,"left","s",TableDefinition({},schema)}};jg.inputs={{1,schema}};
+    LocalPlanNode source;source.id=3;source.input_port=1;source.schema=schema;
+    LocalPlanNode full;full.id=4;full.kind=LocalNodeKind::FullJoin;full.children={3,1};
+    for(uint32_t side=0;side<2;++side)for(auto field:schema) {
+        full.expressions.push_back(col(side,field));field.id=21+full.schema.size();
+        field.name=(side?"right_":"left_")+field.name;full.schema.push_back(field);
+    }
+    jg.nodes={empty,source,full};jg.outputs={{0,4,true}};
+    const auto mixed=compile_bound_graph(joined,{{"left",TableDefinition({"/tmp/complete-left.parquet"},schema)}},3,JoinStrategy::Auto).plan;
+    const auto mixed_sink=std::find_if(mixed.stages.begin(),mixed.stages.end(),[&](const auto &s){return s.id==mixed.result_stage;});
+    check(mixed_sink!=mixed.stages.end() && mixed_sink->tasks.size()==1);
+    const auto &reads=mixed_sink->tasks[0].input_ports;
+    check(std::count_if(reads.begin(),reads.end(),[](const auto &p){return p.kind==PartitionReadKind::Narrow;})==1 &&
+        std::count_if(reads.begin(),reads.end(),[](const auto &p){return p.kind==PartitionReadKind::Gather;})==1);
+}
 void scan_grouping() {
     namespace fs = std::filesystem;
     const auto root = fs::temp_directory_path() / ("cspark-scan-groups-" + std::to_string(getpid()));
@@ -611,6 +813,8 @@ int main() {
         relational_rules();
         projection_normalization_rules();
         join_reassociation();
+        rbo_rules();
+        complete_narrow_matching();
         scan_grouping();
         BoundPlan p; p.source_name = "orders";
         p.source_schema = {{11,"id",{},true},{29,"amount",{},true}};

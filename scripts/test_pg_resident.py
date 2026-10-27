@@ -26,6 +26,22 @@ ROOT=Path(__file__).resolve().parents[1]
 
 def literal(s):return "'"+str(s).replace("'","''")+"'"
 
+def assert_shared_hash_join(physical):
+    exchanges=[shlex.split(line) for line in physical.splitlines()
+               if line.startswith('exchange ') and ' kind 0 buckets 3 key_field 2' in line]
+    assert len(exchanges)==1,physical
+    exchange=exchanges[0][1]
+    stage=None;task=None;reads={}
+    for line in physical.splitlines():
+        fields=shlex.split(line) if line.startswith(('stage ','task ','read_port ')) else []
+        if fields and fields[0]=='stage':stage=int(fields[1])
+        elif fields and fields[0]=='task':task=int(fields[1])
+        elif fields and fields[0]=='read_port' and fields[3]=='2' and fields[5]==exchange:
+            reads.setdefault((stage,task),set()).add(int(fields[1]))
+    # Both Join sides retain separate read ports into the same three buckets.
+    assert len(reads)==3 and {task for _,task in reads}=={0,1,2},physical
+    assert all(len(ports)==2 for ports in reads.values()),physical
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
     parser.add_argument('--case',choices=['physical-properties','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
@@ -305,7 +321,7 @@ def main():
                         physical=run([binary,'explain','--bound-plan',saved,'--partitions','3','--join-strategy','shuffle','--table',name+'='+str(integer_files[name])])
                         saved.with_suffix('.txt').write_text(physical);record['plan']=str(saved.with_suffix('.txt'))
                         if index==0:assert 'Range Shuffle' in physical,physical
-                        if index==3:assert len([line for line in physical.splitlines() if line.startswith('exchange ') and ' kind 0 buckets 3 key_field 2' in line])==2,physical
+                        if index==3:assert_shared_hash_join(physical)
                     evidence.append(record)
                 statement=(typ+'_echo').encode();sql=('SELECT $1::'+pg_type+' AS value FROM '+relation+' WHERE id=0').encode()
                 client.socket.sendall(packet(b'P',statement+b'\0'+sql+b'\0'+struct.pack('!HI',1,oid))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
@@ -368,7 +384,7 @@ def main():
                         physical=run([binary,'explain','--bound-plan',saved,'--partitions','3','--join-strategy','shuffle','--table',name+'='+str(temporal_files[name])])
                         saved.with_suffix('.txt').write_text(physical);record['plan']=str(saved.with_suffix('.txt'))
                         if index==0:assert 'Range Shuffle' in physical,physical
-                        if index==3:assert len([line for line in physical.splitlines() if line.startswith('exchange ') and ' kind 0 buckets 3 key_field 2' in line])==2,physical
+                        if index==3:assert_shared_hash_join(physical)
                     evidence.append(record)
                 statement=(typ+'_echo').encode();sql=('SELECT $1::'+typ+' AS value FROM '+relation+' WHERE id=0').encode()
                 client.socket.sendall(packet(b'P',statement+b'\0'+sql+b'\0'+struct.pack('!HI',1,oid))+packet(b'D',b'S'+statement+b'\0')+packet(b'S'))
@@ -438,7 +454,7 @@ def main():
                     physical=run([binary,'explain','--bound-plan',saved,'--partitions','3','--join-strategy','shuffle','--table','timestamp_values='+str(timestamp_file)])
                     saved.with_suffix('.txt').write_text(physical)
                     if sql==queries[0]:assert 'Range Shuffle' in physical,physical
-                    if sql==queries[3]:assert len([line for line in physical.splitlines() if line.startswith('exchange ') and ' kind 0 buckets 3 key_field 2' in line])==2,physical
+                    if sql==queries[3]:assert_shared_hash_join(physical)
                 evidence.append({'sql':sql,'rows':len(actual)})
             # Fixed canonical constants must survive other session output styles.
             query("SET DateStyle='SQL, DMY'")
@@ -513,7 +529,7 @@ def main():
                     physical=run([binary,'explain','--bound-plan',saved,'--partitions','3','--join-strategy','shuffle','--table','blob_values='+str(blob_file)])
                     plan_file=saved.with_suffix('.txt');plan_file.write_text(physical);record['physical_plan']=str(plan_file)
                     if sql==queries[0]:assert 'Range Shuffle' in physical,physical
-                    if sql==queries[9]:assert len([line for line in physical.splitlines() if line.startswith('exchange ') and ' kind 0 buckets 3 key_field 2' in line])==2,physical
+                    if sql==queries[9]:assert_shared_hash_join(physical)
                 evidence.append(record)
             query('SET bytea_output=escape')
             statement=b'blob_echo'
@@ -581,7 +597,7 @@ def main():
                     physical=run([binary,'explain','--bound-plan',saved,'--partitions','3','--join-strategy','shuffle','--table','uuid_values='+str(uuid_file)])
                     plan_file=saved.with_suffix('.txt');plan_file.write_text(physical);record['physical_plan']=str(plan_file)
                     if sql==queries[0]:assert 'Range Shuffle' in physical,physical
-                    if sql==queries[10]:assert len([line for line in physical.splitlines() if line.startswith('exchange ') and ' kind 0 buckets 3 key_field 2' in line])==2,physical
+                    if sql==queries[10]:assert_shared_hash_join(physical)
                 evidence.append(record)
             rows,errors,desc,_=client.query('SELECT value FROM business.uuid_values ORDER BY id LIMIT 1');assert not errors,errors
             at=desc.index(b'\0',2)+1;assert struct.unpack_from('!I',desc,at+6)[0]==2950,desc

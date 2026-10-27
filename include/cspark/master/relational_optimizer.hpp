@@ -12,6 +12,8 @@ struct RelationalOptimizerOptions {
     bool prune_project = true, reassociate_join = true, project_join_keys = true;
     bool top_k = true, range_sort = true;
     PhysicalOptimizationOptions physical;
+    bool combine_filters = true, push_join_predicates = true;
+    bool prune_columns = true, reorder_inner_joins = true;
 };
 std::vector<std::pair<std::string, bool>> optimizer_rule_settings(const RelationalOptimizerOptions &options);
 void set_optimizer_rule(RelationalOptimizerOptions &options, const std::string &name, bool enabled);
