@@ -315,6 +315,32 @@ void nth_frame_value(d::DataChunk &args,d::ExpressionState &state,d::Vector &res
         computed.Reset();evaluator.Execute(row,computed);result.SetValue(output,computed.GetValue(0,0));
     }
 }
+// Keep current-row offset/default evaluation outside the complete partition.
+struct OffsetValueData : d::FunctionData {
+    d::unique_ptr<d::Expression> value,offset,fallback;d::vector<d::LogicalType> columns;bool lead;
+    OffsetValueData(d::unique_ptr<d::Expression> v,d::unique_ptr<d::Expression> o,d::unique_ptr<d::Expression> f,d::vector<d::LogicalType> t,bool l)
+        :value(std::move(v)),offset(std::move(o)),fallback(std::move(f)),columns(std::move(t)),lead(l) {}
+    d::unique_ptr<d::FunctionData> Copy() const override {return d::make_uniq<OffsetValueData>(value->Copy(),offset->Copy(),fallback->Copy(),columns,lead);}
+    bool Equals(const d::FunctionData &other) const override {const auto &v=other.Cast<OffsetValueData>();return lead==v.lead && columns==v.columns && value->Equals(*v.value) && offset->Equals(*v.offset) && fallback->Equals(*v.fallback);}
+};
+void offset_partition_value(d::DataChunk &args,d::ExpressionState &state,d::Vector &result) {
+    const auto &data=state.expr.Cast<d::BoundFunctionExpression>().bind_info->Cast<OffsetValueData>();
+    d::UnifiedVectorFormat lists;args.data[0].ToUnifiedFormat(args.size(),lists);const auto entries=d::UnifiedVectorFormat::GetData<d::list_entry_t>(lists);
+    const auto &fields=d::StructVector::GetEntries(d::ListVector::GetEntry(args.data[0]));
+    d::DataChunk row;row.Initialize(d::Allocator::DefaultAllocator(),data.columns);
+    auto load=[&](d::idx_t index){row.Reset();row.SetCardinality(1);for(d::idx_t c=0;c<fields.size();++c)row.SetValue(c,0,fields[c]->GetValue(index));};
+    auto evaluate=[&](const d::Expression &expression){d::DataChunk computed;computed.Initialize(d::Allocator::DefaultAllocator(),{expression.return_type});d::ExpressionExecutor executor(state.GetContext(),expression);executor.Execute(row,computed);return computed.GetValue(0,0);};
+    for(d::idx_t output=0;output<args.size();++output){
+        if(state.GetContext().interrupted)throw d::InterruptException();result.SetValue(output,d::Value(result.GetType()));
+        const auto selected=lists.sel->get_index(output);if(!lists.validity.RowIsValid(selected))continue;const auto entry=entries[selected];
+        const auto ordinal=args.GetValue(1,output).GetValue<int64_t>();load(entry.offset+ordinal-1);
+        const auto offset=evaluate(*data.offset);if(offset.IsNull())continue;
+        const auto distance=offset.GetValue<int64_t>();
+        const __int128 target=__int128(ordinal)-1+(data.lead?__int128(distance):-__int128(distance));
+        if(target<0 || target>=__int128(entry.length))result.SetValue(output,evaluate(*data.fallback));
+        else {load(entry.offset+d::idx_t(target));result.SetValue(output,evaluate(*data.value));}
+    }
+}
 // Frame membership is selected on raw fields. Native aggregate arguments
 // must run only for those rows, after EXCLUDE and empty-frame handling.
 struct FrameAggregateData : d::FunctionData {
@@ -1344,6 +1370,32 @@ private:
                 public_results.push_back(append_window(std::move(value)));
             }
             for(const auto &w:node.window_offsets){
+                if(expression_requires_acceptance(w.offset)){
+                    lazy_arguments=true;std::map<uint32_t,Expression> referenced;
+                    std::function<void(const Expression &)> collect=[&](const Expression &e){if(e->kind==ExpressionKind::Column){referenced.emplace(e->column_id,e);return;}for(const auto &child:e->children)collect(child);};collect(w.value);collect(w.offset);collect(w.default_value);
+                    d::vector<d::unique_ptr<d::Expression>> raw;d::vector<d::LogicalType> raw_types;std::map<std::pair<d::idx_t,d::idx_t>,d::idx_t> positions;
+                    for(const auto &[id,column]:referenced){auto value=expression(column,children);const auto binding=value->Cast<d::BoundColumnRefExpression>().binding;
+                        positions.emplace(std::make_pair(binding.table_index,binding.column_index),raw.size());raw_types.push_back(value->return_type);raw.push_back(std::move(value));}
+                    if(raw.empty()){raw_types.push_back(d::LogicalType::INTEGER);raw.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(1)));}
+                    auto selected_value=expression(w.value,children);
+                    std::function<void(d::unique_ptr<d::Expression> &)> resolve=[&](d::unique_ptr<d::Expression> &e){if(e->expression_class==d::ExpressionClass::BOUND_COLUMN_REF){const auto binding=e->Cast<d::BoundColumnRefExpression>().binding;
+                            e=d::make_uniq<d::BoundReferenceExpression>(e->return_type,positions.at({binding.table_index,binding.column_index}));return;}d::ExpressionIterator::EnumerateChildren(*e,resolve);};resolve(selected_value);auto selected_offset=d::BoundCastExpression::AddCastToType(*connection_.context,expression(w.offset,children),d::LogicalType::BIGINT);resolve(selected_offset);auto selected_default=expression(w.default_value,children);resolve(selected_default);
+                    d::unique_ptr<d::BoundAggregateExpression> bound;
+                    connection_.context->RunFunctionInTransaction([&]{d::ErrorData error;auto tuple=d::FunctionBinder(*connection_.context).BindScalarFunction("main","row",std::move(raw),error,true);require(bool(tuple),"offset raw tuple binding");
+                        auto &entry=d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(*connection_.context,"system","main","list");auto function=entry.functions.GetFunctionByArguments(*connection_.context,{tuple->return_type});
+                        d::vector<d::unique_ptr<d::Expression>> args;args.push_back(std::move(tuple));bound=d::FunctionBinder(*connection_.context).BindAggregateFunction(function,std::move(args),nullptr,d::AggregateType::NON_DISTINCT);});
+                    auto partition=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_AGGREGATE,bound->return_type,d::make_uniq<d::AggregateFunction>(bound->function),std::move(bound->bind_info));partition->children=std::move(bound->children);
+                    auto numbered=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_ROW_NUMBER,d::LogicalType::BIGINT,nullptr,nullptr);
+                    for(auto *value:{partition.get(),numbered.get()}){
+                        value->start=d::WindowBoundary::UNBOUNDED_PRECEDING;value->end=d::WindowBoundary::UNBOUNDED_FOLLOWING;
+                        for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
+                        for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,window_order(key));
+                    }
+                    auto rows=append_window(std::move(partition));auto ordinal=append_window(std::move(numbered));const auto list_type=rows->return_type;
+                    d::vector<d::unique_ptr<d::Expression>> args;args.push_back(std::move(rows));args.push_back(std::move(ordinal));
+                    d::ScalarFunction function("cspark_offset_value",{list_type,d::LogicalType::BIGINT},type(w.value->type),offset_partition_value);function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                    public_results.push_back(d::make_uniq<d::BoundFunctionExpression>(type(w.value->type),function,std::move(args),d::make_uniq<OffsetValueData>(std::move(selected_value),std::move(selected_offset),std::move(selected_default),std::move(raw_types),w.lead)));continue;
+                }
                 if(expression_requires_acceptance(w.value) || expression_requires_acceptance(w.default_value)){
                     lazy_arguments=true;
                     auto shift=[&](d::unique_ptr<d::Expression> argument){

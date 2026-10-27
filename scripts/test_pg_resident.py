@@ -814,6 +814,12 @@ def main():
                 print('AUDIT '+','.join(r['name']+('=pass' if r['matches'] else '=gap') for r in results),flush=True);return
             if args.case=='window-prefix':
                 for sql in [
+                    'SELECT id,LAG(id,CASE WHEN id=22 THEN CAST(100.0/(id-id) AS INTEGER) ELSE 1 END,-1) OVER(ORDER BY id) FROM business.items ORDER BY id LIMIT 2',
+                    'SELECT id,LEAD(id,CASE WHEN id=22 THEN CAST(100.0/(id-id) AS INTEGER) ELSE 1 END,-1) OVER(ORDER BY id) FROM business.items ORDER BY id LIMIT 2 OFFSET 1',
+                    'SELECT id,LAG(CAST(100.0/id AS INTEGER),CASE WHEN id=0 THEN NULL ELSE CAST(0.0/(id-22) AS INTEGER) END,MOD(id,0)) OVER(ORDER BY id) FROM business.items ORDER BY id LIMIT 2',
+                    'SELECT id,LEAD(MOD(id,0),CAST(100.0/(id+1) AS INTEGER),id+10) OVER(ORDER BY id) FROM business.items ORDER BY id LIMIT 2',
+                    'SELECT id,LAG(id,CASE WHEN id=0 THEN CAST(-1.0 AS INTEGER) ELSE CAST(0.0/(id-22) AS INTEGER) END,-1) OVER(ORDER BY id) FROM business.items ORDER BY id LIMIT 2',
+
                     'SELECT id,LAG(CAST(100.0/(22-id) AS INTEGER),0,-9) OVER(ORDER BY id) FROM business.items ORDER BY id LIMIT 2',
                     'SELECT id,LEAD(CAST(100.0/(22-id) AS INTEGER),1,-9) OVER(ORDER BY id) FROM business.items ORDER BY id LIMIT 2 OFFSET 1',
                     'SELECT id,LEAD(id,1,CAST(100.0/(22-id) AS INTEGER)) OVER(ORDER BY id) FROM business.items ORDER BY id LIMIT 2',
@@ -834,7 +840,12 @@ def main():
                 sql='SELECT NTH_VALUE(id,CASE WHEN id=0 THEN 0 ELSE 1 END) OVER(ORDER BY id ROWS BETWEEN 1 PRECEDING AND 2 PRECEDING) FROM business.items LIMIT 1'
                 rows,errors,_,_=client.query(sql);expected,pg_errors,_,_=oracle_client.query(sql.replace('business.items','items'))
                 assert errors and errors[0]['C']=='XX000' and 'argument of nth_value' in errors[0]['M'] and pg_errors and pg_errors[0]['C']=='22016',(sql,rows,errors,expected,pg_errors)
-                (root/'window-prefix-acceptance.json').write_text(json.dumps({'queries':evidence,'error':sort_error,'nth_error':{'sql':sql,'cpp':errors[0]['C'],'pg':pg_errors[0]['C']}},indent=2)+'\n')
+                nth_error={'sql':sql,'cpp':errors[0]['C'],'pg':pg_errors[0]['C']}
+                sql='SELECT LAG(id,CAST(100.0/id AS INTEGER),-1) OVER(ORDER BY id) FROM business.items LIMIT 1'
+                rows,errors,_,_=client.query(sql);expected,pg_errors,_,_=oracle_client.query(sql.replace('business.items','items'))
+                assert errors and errors[0]['C']=='XX000' and pg_errors and pg_errors[0]['C']=='22012',(sql,rows,errors,expected,pg_errors)
+                offset_error={'sql':sql,'cpp':errors[0]['C'],'pg':pg_errors[0]['C']}
+                (root/'window-prefix-acceptance.json').write_text(json.dumps({'queries':evidence,'error':sort_error,'nth_error':nth_error,'offset_error':offset_error},indent=2)+'\n')
                 print('PASS window value/default prefix demand',flush=True);return
             grouping_series_sql=[
                 'SELECT active,GROUPING(active),COUNT(*),generate_series(1,2) AS value FROM business.items GROUP BY ROLLUP(active) ORDER BY GROUPING(active),active NULLS FIRST,value',

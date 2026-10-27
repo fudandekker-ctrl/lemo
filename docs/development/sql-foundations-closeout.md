@@ -7,7 +7,7 @@
 | 原范围 | 已具备的主路径 | 本次收口剩余 |
 |---|---|---|
 | 1. 已有成果整合 | operator-extension 已在 main；保留类型布局，LAG/LEAD 版本迁至 v45，后续 LocalPlan 最高 v66。已再次合入 main 的 Exchange/Hash 与文档重组，构建、适配器、模块、Exchange 专项通过 | 无新增整合实现；最终报告须明确分支尚未合回 main、未推送 |
-| 2. 窗口函数 | FIRST/LAST/NTH、NTILE、PERCENT_RANK、CUME_DIST；LAG/LEAD value/default、帧取值和动态 NTH 索引按请求行求值。W3 对照 10 条结果及两条错误边界 | M1：LAG/LEAD 动态偏移仍在未请求行提前求值 |
+| 2. 窗口函数 | FIRST/LAST/NTH、NTILE、PERCENT_RANK、CUME_DIST；LAG/LEAD value/default、帧取值和动态 NTH 索引按请求行求值。W3 对照 10 条结果及两条错误边界 | M1 已修复并验证同序无分区有限消费者；Filter/分区后有限需求仍列独立边界 |
 | 3. 窗口帧 | GROUPS/EXCLUDE；整数、DECIMAL、浮点 RANGE；DATE/TIMESTAMP 日历、TIME 与 TIMESTAMPTZ 微秒偏移；与排名、取值、聚合、FILTER 组合及空帧修复 | 会话时区相关的 TIMESTAMPTZ 月/日偏移需契约讨论；其他有限消费者边界单独披露 |
 | 4. VALUES | 独立、派生子查询、JOIN、非递归 CTE、集合输入；有类型 NULL、精度、参数、安全子查询单元格与保存恢复 | 无新增主路径；可失败单元格与 LATERAL 保留限制 |
 | 5. 子查询与 CTE | 非关联标量/EXISTS/IN/ANY/ALL；纯相关 EXISTS 比较与布尔组合；等值相关标量及聚合、基数守卫；非递归内联/共享 CTE；多层 EXISTS 新探针通过 | M2：关联 IN/ANY/ALL；M3：多层相关标量生产者 |
@@ -21,12 +21,12 @@
 
 | 编号 | 固定范围 | 最小验收 |
 |---|---|---|
-| M1 | LAG/LEAD 当前行 offset 表达式需求域 | 同序无分区 LIMIT/OFFSET：未请求行错误不触发；请求行错误保留；NULL、零/负偏移及越界 default，目标 value 仍按目标行取值 |
+| M1（已验） | LAG/LEAD 当前行 offset 表达式需求域；见交付记录 M1 | 同序无分区 LIMIT/OFFSET：未请求行错误不触发；请求行错误保留；NULL、零/负偏移及越界 default，目标 value 仍按目标行取值 |
 | M2 | 纯等值关联过滤下的单列 IN/ANY/ALL | true/false/NULL、空 RHS、重复、NULL 外键；SELECT 与谓词组合；保留 SQL 三值逻辑和完整关联条件 |
 | M3 | 两层相关标量生产者 | 直接相关 MAX 嵌入外层相关标量；零/一/多行及 NULL；嵌套 EXISTS 通过证据保持。一般 Apply 不作为本项隐含交付 |
 | M4 | 已有 UUID/bytea 类型的等值相关标量 | 非 NULL、类型 NULL、无匹配与多行基数错误；既有整数/BOOLEAN 路径不回退；不得借 PG 本地执行绕过 C++ |
 
-完成每项后独立提交、更新本表和能力矩阵。四项闭环后，以原八项主路径和复用证据进行一次范围匹配的最终验收；不循环扩大到完整 PG 兼容。确实无法在现有契约下闭环时，提供具体源码/SQL 证据和最小方案供用户决定。尚有明确实现缺口时，总目标保持 active。
+完成每项后独立提交、更新本表和能力矩阵。剩余 M2–M4 闭环后，以原八项主路径和复用证据进行一次范围匹配的最终验收；不循环扩大到完整 PG 兼容。确实无法在现有契约下闭环时，提供具体源码/SQL 证据和最小方案供用户决定。尚有明确实现缺口时，总目标保持 active。
 
 ## 新鲜诊断证据
 

@@ -881,3 +881,10 @@ batch-w2-build.log cspark/cspark_pg构建通过；注册pg_window_prefix的batch
 batch-w3-build.log cspark/cspark_pg构建通过；batch-w3-prefix.log注册专项通过（12.90秒），详情batch-w3-prefix-details.log，runs/pg-resident-tq7n5ab2/window-prefix-acceptance.json实际十条独立PG结果及两条错误边界。新增未请求索引0/除零、NULL索引保护失败value、GROUPS/EXCLUDE空帧，且请求行索引0即便空帧也须PG22016/远端XX000。原LAG/LEAD与帧value前缀/反序错误保留。worker_local_plan_test重新链接后batch-w3-worker.log 1/1（9.39秒），Python语法、220文件模块边界与diff检查通过。
 
 仅该专项和受影响Worker core，注册仍102项，无全量/恢复/性能重跑。分区/Filter有限需求、复杂RANGE错误优先顺序、可失败LAG/LEAD offset、新图持久恢复与大分区LIST内存边界未完整验证；本实现关注正确性，不宣称性能优化。未推送，总目标保持开放。下一步按用户最新收口要求审计原八项并固定剩余主路径，不把每个新边界升级为当前必做项。
+
+
+## M1：LAG/LEAD 可失败 offset 的当前行需求
+
+基线 `8c3206b`，修复收口审计 `2e0a44f` 的两个提前报错探针。Worker 在完整原始分区 LIST 与 ROW_NUMBER 之上，对请求行依次计算 offset、目标 value 或越界 default；NULL offset 不求另外两个参数。只对可失败 offset 选择新私有回调，复用现有 deferred projection 标记及同序无分区 OFFSET+LIMIT 需求裁剪，不增加公共协议或 PG 执行路径。原有安全偏移实现保留。
+
+验证：`batch-m1-build.log` 构建 cspark/cspark_pg；`batch-m1-prefix.log` 与 `runs/pg-resident-uk96qegp/window-prefix-acceptance.json` 为 15 条独立 PG 结果及 3 条错误（排序需求、NTH 非正索引、请求行 offset 错误）。包含未请求行错误、OFFSET、NULL、零/负偏移、越界 default 与目标 value 需求。Worker 测试先重链接最终制品，再执行 `batch-m1-worker.log`；模块边界、Python 编译与 diff 检查。未重跑全量 CTest/恢复；Filter/分区有限消费者、一般共享排序和错误 SQLSTATE 对齐仍未宣称完成。实现使用完整分区原始行，未做性能优化或容量证明。
