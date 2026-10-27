@@ -955,3 +955,10 @@ partition-prefix-gather-build.log之后partition-prefix-gather.log七条PG结果
 基线c8172aa。固定PG17.4 planner.c::make_pathkeys_for_window要求先PARTITION再ORDER键；parse_clause.c普通分组SortGroupClause默认升序/NULLS LAST。对直接字段分区键、独占有限消费且无显式外层排序的形状，前端允许该证明，Worker在完整窗口结果之上生成同一私有排序及前缀；有纯Filter时沿既有扫描计数。保留全分区/帧与NTILE总行数，不把内部前缀顺序发布为SQL有序性保证。已有master Gather规则不变；显式不同排序、共享和复杂分区仍未放开。
 
 implicit-partition-build.log最终构建。第一轮implicit-partition-resident.log八条无外层排序结果通过（错误SQL当时仍有外层排序，未据此宣称无排序错误覆盖）；补齐错误夹具后implicit-partition-final.log / `runs/pg-resident-bmmshcej/implicit-partition-prefix-acceptance.json` 八条独立PG结果、两条无外层排序请求错误和一条显式不兼容NULL排序门禁通过。包含LAG/NTILE/聚合/FIRST、Filter/OFFSET、跨分区、双键与混合完整分区COUNT。implicit-partition-core.log最终重链接后的Worker/adapter/module三项3/3（10.37秒），Python编译/diff通过。master实现未改，复用上批规划1/1证据；未全量/恢复/容量，未推送。
+
+
+## 直接嵌套标量的非负基数状态提升
+
+基线347e112。普通相关标量直接返回另一个生成标量守卫时，过去因volatile/纯度门禁拒绝。现识别生成签名、派生关系.__scalar_cardinality的COALESCE零缺行形状，结构证明COUNT/非负常量/CASE/COALESCE计数非负，分离纯候选及状态。内层0先恢复类型NULL；外层MAX收集内层计数，>1合并为守卫计数2，再沿原COUNT及最终消费守卫处理。保留外层多行，未请求行和未选外层CASE不提前检查；任意未知/负数私有调用、一般内层表达式与可失败RHS仍不放行。未添加Apply/公共版本或PG执行业务计算。
+
+nested-cardinality-build.log构建；首次nested-cardinality-resident.log六条PG结果及两条错误通过。补私有负计数调用门禁后nested-cardinality-final.log（产物见该日志首行nested-cardinality-acceptance.json）最终六条独立PG结果、两条基数错误及一条0A000门禁通过，含两层/三层直接嵌套、内外零/一/多行、NULL、LIMIT和未选外层CASE。nested-cardinality-existing.log既有内层MAX/COUNT六条结果及一条基数错误保持；nested-cardinality-core.log适配器/模块2/2。Python编译/diff通过；未重跑全量/恢复/容量，组后/一般内部表达式仍未证明，未推送。

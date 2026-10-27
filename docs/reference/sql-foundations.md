@@ -458,7 +458,7 @@ EXISTS(p OR q)按相同RHS关系域分成EXISTS(p) OR EXISTS(q)，相关AND/OR�
 
 ## 两层相关标量准备顺序（M3）
 
-词法子查询先于外层相关转换准备；每层 Query 的 hasSubLinks 从当前表达式树刷新，忽略由子关系自行拥有的 RTE/CTE 查询。内层纯相关 MAX/COUNT 完成既有去关联后，外层可使用现有纯关系证明与 MIN(value)+COUNT(*) 标量守卫，保留外层零行NULL和多行错误。不能只删 hasSubLinks 门禁；未转换的内层仍有真实SubLink，可失败/多行内层的私有标量守卫仍受原纯度/volatile门禁约束。
+词法子查询先于外层相关转换准备；每层 Query 的 hasSubLinks 从当前表达式树刷新，忽略由子关系自行拥有的 RTE/CTE 查询。内层纯相关 MAX/COUNT 完成既有去关联后，外层可使用现有纯关系证明与 MIN(value)+COUNT(*) 标量守卫，保留外层零行NULL和多行错误。不能只删 hasSubLinks 门禁；未转换的内层仍有真实SubLink，一般可失败/多行内层仍受原纯度/volatile门禁约束；直接返回的生成标量守卫可按下节非负基数状态证明提升。
 
 固定验收为两层相关标量、内层聚合的主路径，含空内层、NULL/重复、CTE、有限输出和外层多行错误。任意层数、直接跨越多层相关、一般嵌套可失败生产者未因此证明；它们继续作为已知限制，不借PG执行兜底。
 
@@ -489,3 +489,12 @@ master必须在窗口阶段保持该消费需求：原Hash窗口会在下游全�
 
 
 省略外层ORDER BY的依据是固定PG17.4 `planner.c::make_pathkeys_for_window`要求PARTITION keys先于ORDER keys，`parse_clause.c`的普通分组SortGroupClause使用默认升序/NULLS LAST。该顺序用于本切片的任务内部求值前缀，不新增公共有序性契约；没有ORDER BY的SQL输出不因此获得通用有序保证。仍保留完整分区、NTILE总行数和聚合帧。显式不兼容输出排序继续受控，不能把它默认为内部顺序。
+
+
+## 直接嵌套标量的基数状态提升
+
+普通等值相关标量直接返回已转换的内层标量时，可把生成守卫拆成纯候选值和非负BIGINT基数状态。只识别现有pg_catalog.cspark_scalar_value签名及COALESCE(派生关系.__scalar_cardinality,0)形状，并逐层证明COUNT/非负常量/CASE/COALESCE的结果非负。任意用户调用、负数/未知计数、其他volatile函数不因同名守卫被放开。
+
+外层仍使用MIN候选和独立COUNT；另用MAX收集内层基数，存在>1时把外层守卫计数置为2，在最终消费点触发已有基数错误。内层基数0显式恢复类型NULL，不能把缺行候选当真实值。错误状态只提升到直接返回的语义范围，不提升CASE/COALESCE内未证明的内部守卫，也不提前执行可失败RHS。纯生产者可跨两层/三层，未请求外层行和未选外层CASE不检查该守卫，外层自身多行仍报错。
+
+现验普通相关直接嵌套、零/一/多行、NULL、LIMIT及外层CASE；组后消费者、内层守卫嵌入一般表达式/谓词及算术失败生产者继续受控，不视为一般Apply或所有嵌套语义完成。没有新公共版本或PG Executor路径。
