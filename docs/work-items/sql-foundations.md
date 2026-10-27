@@ -1062,3 +1062,14 @@ runs/pg-resident-0mss7hdp/distinct-quantified-acceptance.json的13结果/3门禁
 基线17e8c35。grouped-distinct-audit.log复现纯GROUP BY后DISTINCT ON标量0A000。correlated_distinct_relation现保留原显式分组、COUNT/MIN/MAX与HAVING，把局部相关键同时追加到分组维度、DISTINCT ON/ORDER前缀及输出。在固定相关域内这些键为常量，因此不会拆分原组；选行后才执行现有标量基数守卫或量化Mark。标量转换在包装后重置原聚合阶段标记，避免把已物化关系误认成外层全局聚合。无显式分组的全局聚合、分组集/窗口、内部子链接与可失败聚合仍不由此开放。
 
 grouped-distinct-build.log模块构建通过；runs/pg-resident-dv74tg8g/grouped-distinct-acceptance.json实际10条独立PG结果及1条基数错误：COUNT排序选择相反首行、MAX与NULL/缺组、四种量化运算、纯Group无Agg、COUNT/HAVING删除组、外层ROLLUP与MATERIALIZED CTE。多个DISTINCT ON组仍与PG21000对照报多行，不能用最终MAX/MIN合并组。runs/pg-resident-ium75cu5/grouped-quantified-acceptance.json既有16条结果/2门禁通过。普通无分组DISTINCT ON/helper路径未改变，复用上一批同类型/精确公共类型证据；未重跑广域/恢复/性能。Python语法与diff检查通过，未推送，总目标active。
+
+
+## 外层分组后的普通与选行量化关系
+
+基线c472321。postgroup-quantified-audit.log实际复现：外层GROUP BY后的普通相关IN即0A000。将decorrelate_grouped_quantified泛化为decorrelate_relation_quantified：显式分组RHS保留原分组并附加局部键；纯普通关系只暴露局部键，不能为了接Mark而无故增加GROUP BY。两者复用三值Mark及已有固定组键/定型后复核。已保留选行的DISTINCT ON包装同样是普通关系，不另写SQL形状分支。
+
+初次扩展12结果通过，补COUNT左值后postgroup-quantified-final.log暴露作用域分类把所有Aggref视作非法。CorrelationExpressionSide增加显式组后消费标记，仅允许当前层Aggref按其参数继续检查；原相关键分类保持禁用聚合，原纯度检查仍限COUNT/MIN/MAX及纯表达式。C++既有按消费域连接参数/收集Mark内聚合状态直接复用，没有新增协议或执行路径。
+
+postgroup-quantified-aggregate-build.log构建通过；最终runs/pg-resident-u5k8v875/postgroup-quantified-acceptance.json实际22条独立PG结果：普通、DISTINCT ON、显式分组DISTINCT ON四种量化运算，重复/NULL/空域，SELECT/HAVING，ROLLUP/COALESCE键，COUNT/MIN/MAX及COUNT FILTER左值、仅HAVING内的COUNT、MATERIALIZED CTE；空输入ROLLUP仍有总计行并用实际组后NULL/COALESCE匹配RHS。runs/pg-resident-kpd3tq9k/grouped-quantified-acceptance.json既有16结果/2门禁通过，postgroup-quantified-core.log的pg_adapter/module_boundaries 2/2通过。未修改Worker/C++实现，未重复无关广域/恢复/性能验收；Python语法与diff检查通过。
+
+未固定相关字段、其他层聚合、可失败表达式与RHS、未证明的分组集内部关系等仍属具体实现边界。分支未额外整合main e230bbf，未推送，总目标active。

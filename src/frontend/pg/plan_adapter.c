@@ -1578,15 +1578,16 @@ typedef struct DecorrelateContext {Query *outer;bool after_group;const Correlati
 /* EXISTS over a pure comparison can use the existing quantified mark path:
  * outer OP ANY(inner) IS TRUE discards UNKNOWN exactly like EXISTS's WHERE.
  * The subquery retains its relational source and local filters. */
-typedef struct CorrelationExpressionSide {unsigned levels;} CorrelationExpressionSide;
+typedef struct CorrelationExpressionSide {unsigned levels;bool grouped;} CorrelationExpressionSide;
 static bool correlation_expression_side(Node *node,void *opaque) {
     CorrelationExpressionSide *side=opaque;if(!node)return false;check_stack_depth();
+    if(side->grouped && IsA(node,Aggref) && !((Aggref *)node)->agglevelsup)return expression_tree_walker(node,correlation_expression_side,opaque);
     if(IsA(node,Query) || IsA(node,SubLink) || IsA(node,SubPlan) || IsA(node,Aggref) || IsA(node,WindowFunc) || IsA(node,GroupingFunc)){side->levels|=4;return true;}
     if(IsA(node,Var)){Var *value=(Var *)node;side->levels|=value->varlevelsup==0?1:value->varlevelsup==1?2:4;return false;}
     return expression_tree_walker(node,correlation_expression_side,opaque);
 }
 static unsigned correlation_operand_side(Node *node) {
-    CorrelationExpressionSide side={0};correlation_expression_side(node,&side);return side.levels;
+    CorrelationExpressionSide side={0,false};correlation_expression_side(node,&side);return side.levels;
 }
 static Node *decorrelate_comparison_exists(SubLink *link,const DecorrelateContext *context,bool allow_equal) {
     Query *sub=(Query *)link->subselect;List *remaining=NIL,*tests=NIL,*targets=NIL;ListCell *cell;bool unequal=false,computed=false;
@@ -1734,11 +1735,12 @@ static Param *quantified_output_param(Node *value,int position) {
     parameter->paramtype=exprType(value);parameter->paramtypmod=exprTypmod(value);parameter->paramcollid=exprCollation(value);parameter->location=-1;return parameter;
 }
 /* Each equality correlation key is fixed for one outer row. Adding those
- * keys to a pure explicit grouping preserves its per-row grouped relation,
- * while allowing a single uncorrelated RHS and truth-only tuple marks. */
-static Node *decorrelate_grouped_quantified(SubLink *link,const DecorrelateContext *context,Node *left,Oid operation) {
+ * keys to a pure explicit grouping preserves its per-row grouped relation.
+ * Plain relations retain their rows and only expose the correlation keys.
+ * Both use one uncorrelated RHS and truth-only tuple marks. */
+static Node *decorrelate_relation_quantified(SubLink *link,const DecorrelateContext *context,Node *left,Oid operation) {
     Query *body=copyObject((Query *)link->subselect);List *remaining=NIL,*locals=NIL,*outers=NIL,*tests=NIL;ListCell *cell,*other;
-    if(body->hasDistinctOn)return NULL;
+    if(body->hasDistinctOn)return NULL;bool grouped_relation=body->groupClause!=NIL;
     foreach(cell,make_ands_implicit(canonicalize_qual((Expr *)body->jointree->quals,false))){Node *clause=lfirst(cell);
         if(!contain_vars_of_level(clause,1)){remaining=lappend(remaining,clause);continue;}
         if(!IsA(clause,OpExpr))return NULL;OpExpr *comparison=(OpExpr *)clause;char *name=get_opname(comparison->opno);
@@ -1759,7 +1761,7 @@ static Node *decorrelate_grouped_quantified(SubLink *link,const DecorrelateConte
         foreach(group,body->groupClause)foreach(target,body->targetList){TargetEntry *entry=lfirst(target);
             if(entry->ressortgroupref==((SortGroupClause *)lfirst(group))->tleSortGroupRef && equal(entry->expr,local))grouped=true;}
         TargetEntry *entry=makeTargetEntry((Expr *)copyObject(local),list_length(body->targetList)+1,psprintf("__quantified_key_%d",position),false);
-        if(!grouped){SortGroupClause *group=makeNode(SortGroupClause);Oid lt,eq;entry->ressortgroupref=++next_ref;
+        if(grouped_relation && !grouped){SortGroupClause *group=makeNode(SortGroupClause);Oid lt,eq;entry->ressortgroupref=++next_ref;
             get_sort_group_operators(exprType(local),true,true,false,&lt,&eq,NULL,&group->hashable);group->tleSortGroupRef=entry->ressortgroupref;group->eqop=eq;group->sortop=lt;body->groupClause=lappend(body->groupClause,group);}
         body->targetList=lappend(body->targetList,entry);Oid equality;get_sort_group_operators(exprType(local),false,true,false,NULL,&equality,NULL,NULL);
         OpExpr *test=(OpExpr *)make_opclause(equality,BOOLOID,false,(Expr *)copyObject(outer),(Expr *)quantified_output_param(local,position++),InvalidOid,exprCollation(local));test->opfuncid=get_opcode(equality);tests=lappend(tests,test);
@@ -1786,7 +1788,8 @@ static Node *decorrelate_quantified(SubLink *link,const DecorrelateContext *cont
        sub->setOperations || sub->groupingSets || sub->windowClause || sub->limitCount || sub->limitOffset || sub->hasSubLinks || sub->hasTargetSRFs)return NULL;
     OpExpr *test=(OpExpr *)link->testexpr;if(list_length(test->args)!=2)return NULL;
     Node *left=linitial(test->args),*parameter=lsecond(test->args);
-    if(!IsA(parameter,Param) || ((Param *)parameter)->paramkind!=PARAM_SUBLINK || ((Param *)parameter)->paramid!=1 || correlation_operand_side(left)>1)return NULL;
+    CorrelationExpressionSide left_side={0,context->after_group};correlation_expression_side(left,&left_side);
+    if(!IsA(parameter,Param) || ((Param *)parameter)->paramkind!=PARAM_SUBLINK || ((Param *)parameter)->paramid!=1 || left_side.levels>1)return NULL;
     Oid operation=link->subLinkType==ALL_SUBLINK?get_negator(test->opno):test->opno;char *name=get_opname(operation);
     if(!OidIsValid(operation) || !name || (strcmp(name,"=") && strcmp(name,"<>") && strcmp(name,"<") && strcmp(name,">") && strcmp(name,"<=") && strcmp(name,">=")) ||
        get_func_namespace(get_opcode(operation))!=PG_CATALOG_NAMESPACE || !func_strict(get_opcode(operation)))return NULL;
@@ -1794,7 +1797,7 @@ static Node *decorrelate_quantified(SubLink *link,const DecorrelateContext *cont
     if(!output || contain_vars_of_level((Node *)output->expr,1))return NULL;
     CorrelationScope right={sub,context->scope,context->scope->depth+1};
     if(unsafe_grouped_rhs(left,context->scope) || unsafe_grouped_rhs((Node *)sub,&right))return NULL;
-    if(sub->groupClause)return decorrelate_grouped_quantified(link,context,left,operation);
+    if(sub->groupClause)return decorrelate_relation_quantified(link,context,left,operation);
     if(sub->hasAggs || sub->havingQual){
         // An ungrouped aggregate without HAVING or row slicing has exactly
         // one result even on empty input. ANY and ALL both reduce to the
@@ -1809,7 +1812,7 @@ static Node *decorrelate_quantified(SubLink *link,const DecorrelateContext *cont
         }
         return (Node *)comparison;
     }
-    if(context->after_group)return NULL;
+    if(context->after_group)return decorrelate_relation_quantified(link,context,left,operation);
     Node *outer=copyObject(left);IncrementVarSublevelsUp(outer,1,0);
     OpExpr *comparison=copyObject(test);comparison->opno=operation;comparison->opfuncid=get_opcode(operation);comparison->args=list_make2(outer,copyObject(output->expr));
     NullTest *right_null=makeNode(NullTest);right_null->arg=copyObject(output->expr);right_null->nulltesttype=IS_NULL;right_null->location=-1;

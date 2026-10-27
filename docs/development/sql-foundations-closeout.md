@@ -90,3 +90,5 @@ searched CASE/COALESCE/布尔短路中的生成嵌套标量状态也已按分支
 已补混合有符号整数/DECIMAL比较的无损扩宽及相关键，PG纯Group节点也统一进入既有分组表示；INT64最小值附近精确比较、普通/常量分组空输入与NULL已验。窄化和其他可失败转换继续作为明确限制。
 
 DISTINCT ON相关标量已沿既有ROW_NUMBER与标量COUNT守卫补齐纯等值、同类型或可精确统一整数/NUMERIC相关键的不同键/返回值形状：每个相关域先按原排序选行，再检查结果基数。MATERIALIZED CTE、多个键、ROLLUP、CASE未消费分支与相同值/全NULL多组错误均有专项对照；剩余未证明类型组合、可失败表达式与有界RHS是实现事项，不能列为等待用户决定。历史失败诊断与修复证据见交付记录。量化子查询复核还发现清除DISTINCT ON会把应为false的ANY变为true；现复用选行关系后再作三值比较，未证明形状不删除选行。
+
+组后量化消费进一步统一到同一关系转换：普通RHS仅暴露相关键，分组RHS保留原组并追加局部键；DISTINCT ON保持先选行。SELECT/HAVING、ROLLUP/COALESCE以及COUNT/MIN/MAX左值沿已物化分组域接入，原输入参数/FILTER仍在聚合前。当前阶段与边界证据见交付记录，不再把所有组后普通量化列为未支持。
