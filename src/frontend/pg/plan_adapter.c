@@ -185,7 +185,7 @@ typedef struct PlanContext {
     GraphBuild *build;
     List *mark_params;
     ParamListInfo params;
-    bool validating;
+    bool validating,mark_true_only;
     bool child_refs;
     Node *case_argument;
     const char *bindings[128],*aliases[128];
@@ -277,7 +277,8 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
     }
     if(IsA(node,Param)){
         Param *param=(Param *)node;ParamExternData fetched,*value;int16 length;bool byval;
-        if(param->paramkind==PARAM_EXEC && list_member_int(context->mark_params,param->paramid)){out=palloc0(sizeof(*out));out->kind=CSPARK_PG_SUBLINK_COLUMN;out->type=owned_type(param->paramtype);out->slot=1;return out;}
+        if(param->paramkind==PARAM_EXEC && list_member_int(context->mark_params,param->paramid)){ListCell *cell;unsigned slot=1;out=palloc0(sizeof(*out));out->kind=CSPARK_PG_SUBLINK_COLUMN;out->type=owned_type(param->paramtype);
+            foreach(cell,context->mark_params){if(lfirst_int(cell)==param->paramid){out->slot=slot;break;}++slot;}return out;}
         if(param->paramkind==PARAM_SUBLINK && owner){out=palloc0(sizeof(*out));out->kind=CSPARK_PG_SUBLINK_COLUMN;out->type=owned_type(param->paramtype);out->slot=param->paramid;return out;}
         if(param->paramkind==PARAM_EXEC && owner){out=palloc0(sizeof(*out));out->kind=CSPARK_PG_EXEC_PARAM;out->type=owned_type(param->paramtype);out->slot=param->paramid;return out;}
         if(param->paramkind!=PARAM_EXTERN)cspark_pg_unsupported("internal execution parameters are unsupported");
@@ -462,7 +463,8 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         if(b->boolop!=AND_EXPR && b->boolop!=OR_EXPR)cspark_pg_unsupported("NOT expression unsupported");
         out->kind=b->boolop==AND_EXPR?CSPARK_PG_AND:CSPARK_PG_OR;children(out,b->args,owner,context,depth);
     }else if(IsA(node,BooleanTest)){
-        BooleanTest *test=(BooleanTest *)node;
+        BooleanTest *test=(BooleanTest *)node;bool saved_true_only=context->mark_true_only;
+        context->mark_true_only=(test->booltesttype==IS_TRUE || test->booltesttype==IS_NOT_TRUE) && IsA(test->arg,SubPlan);
         if(exprType((Node *)test->arg)!=BOOLOID)cspark_pg_unsupported("boolean test requires BOOLEAN input");
         if(test->booltesttype==IS_UNKNOWN || test->booltesttype==IS_NOT_UNKNOWN){
             out->kind=test->booltesttype==IS_UNKNOWN?CSPARK_PG_IS_NULL:CSPARK_PG_IS_NOT_NULL;
@@ -477,6 +479,7 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
             if(positive){CsparkPgExpr *comparison=palloc(sizeof(*comparison));*comparison=*out;
                 out->value="not";out->children=1;out->args=palloc(sizeof(*out->args));out->args[0]=comparison;}
         }
+        context->mark_true_only=saved_true_only;
     }else if(IsA(node,NullTest)){
         NullTest *n=(NullTest *)node;if(n->argisrow)cspark_pg_unsupported("row NULL test");out->kind=n->nulltesttype==IS_NULL?CSPARK_PG_IS_NULL:CSPARK_PG_IS_NOT_NULL;children(out,list_make1(n->arg),owner,context,depth);
     }else if(IsA(node,FuncExpr)){
@@ -1493,33 +1496,34 @@ typedef struct DecorrelateContext {Query *outer;bool after_group;const Correlati
  * outer OP ANY(inner) IS TRUE discards UNKNOWN exactly like EXISTS's WHERE.
  * The subquery retains its relational source and local filters. */
 static Node *decorrelate_comparison_exists(SubLink *link,const DecorrelateContext *context) {
-    Query *sub=(Query *)link->subselect;OpExpr *comparison=NULL;Var *local=NULL,*outer=NULL;
-    List *remaining=NIL;ListCell *cell;bool swapped=false;
+    Query *sub=(Query *)link->subselect;List *remaining=NIL,*tests=NIL,*targets=NIL;ListCell *cell;bool unequal=false;
     if(context->after_group || link->subLinkType!=EXISTS_SUBLINK || sub->hasAggs || sub->groupClause || sub->havingQual)return NULL;
     sub=copyObject(sub);
     foreach(cell,make_ands_implicit(canonicalize_qual((Expr *)sub->jointree->quals,false))){Node *clause=lfirst(cell);
         if(!contain_vars_of_level(clause,1)){remaining=lappend(remaining,clause);continue;}
-        if(comparison || !IsA(clause,OpExpr))return NULL;
-        comparison=(OpExpr *)clause;const char *name=get_opname(comparison->opno);
-        if(!name || (strcmp(name,"<") && strcmp(name,"<=") && strcmp(name,">") && strcmp(name,">=") && strcmp(name,"<>")) ||
+        if(!IsA(clause,OpExpr))return NULL;
+        OpExpr *comparison=(OpExpr *)clause;const char *name=get_opname(comparison->opno);
+        if(!name || (strcmp(name,"=") && strcmp(name,"<") && strcmp(name,"<=") && strcmp(name,">") && strcmp(name,">=") && strcmp(name,"<>")) ||
            get_func_namespace(get_opcode(comparison->opno))!=PG_CATALOG_NAMESPACE || list_length(comparison->args)!=2 ||
            !IsA(linitial(comparison->args),Var) || !IsA(lsecond(comparison->args),Var))return NULL;
-        Var *a=linitial(comparison->args),*b=lsecond(comparison->args);
+        Var *a=linitial(comparison->args),*b=lsecond(comparison->args),*local,*outer;bool swapped=false;
         if(a->varlevelsup==0 && b->varlevelsup==1){local=a;outer=copyObject(b);swapped=true;}
         else if(a->varlevelsup==1 && b->varlevelsup==0){outer=copyObject(a);local=b;}
         else return NULL;
-        outer->varlevelsup=0;
+        outer->varlevelsup=0;unequal|=strcmp(name,"=")!=0;
+        TargetEntry *target=NULL;ListCell *entry;
+        foreach(entry,targets)if(equal(((TargetEntry *)lfirst(entry))->expr,local)){target=lfirst(entry);break;}
+        if(!target){if(list_length(targets)>=10000)return NULL;target=makeTargetEntry((Expr *)copyObject(local),list_length(targets)+1,pstrdup("__exists_comparison"),false);targets=lappend(targets,target);}
+        OpExpr *test=copyObject(comparison);if(swapped){test->opno=get_commutator(test->opno);if(!OidIsValid(test->opno))return NULL;}
+        test->opfuncid=get_opcode(test->opno);Param *parameter=makeNode(Param);parameter->paramkind=PARAM_SUBLINK;parameter->paramid=target->resno;
+        parameter->paramtype=local->vartype;parameter->paramtypmod=local->vartypmod;parameter->paramcollid=local->varcollid;parameter->location=-1;
+        test->args=list_make2(outer,parameter);tests=lappend(tests,test);
     }
-    if(!comparison)return NULL;
-    sub->jointree->quals=(Node *)make_ands_explicit(remaining);
-    sub->targetList=list_make1(makeTargetEntry((Expr *)copyObject(local),1,pstrdup("__exists_comparison"),false));sub->sortClause=NIL;
+    if(!tests || !unequal)return NULL; // Preserve the existing equality decorrelation.
+    sub->jointree->quals=(Node *)make_ands_explicit(remaining);sub->targetList=targets;sub->sortClause=NIL;
     CorrelationScope right={sub,context->scope,context->scope->depth+1};
     if(contain_vars_of_level((Node *)sub,1) || unsafe_grouped_rhs((Node *)sub,&right))return NULL;
-    OpExpr *test=copyObject(comparison);if(swapped){test->opno=get_commutator(test->opno);if(!OidIsValid(test->opno))return NULL;}
-    test->opfuncid=get_opcode(test->opno);Param *parameter=makeNode(Param);parameter->paramkind=PARAM_SUBLINK;parameter->paramid=1;
-    parameter->paramtype=local->vartype;parameter->paramtypmod=local->vartypmod;parameter->paramcollid=local->varcollid;parameter->location=-1;
-    test->args=list_make2(outer,parameter);
-    SubLink *quantified=copyObject(link);quantified->subLinkType=ANY_SUBLINK;quantified->subselect=(Node *)sub;quantified->testexpr=(Node *)test;quantified->operName=NIL;
+    SubLink *quantified=copyObject(link);quantified->subLinkType=ANY_SUBLINK;quantified->subselect=(Node *)sub;quantified->testexpr=(Node *)make_ands_explicit(tests);quantified->operName=NIL;
     return having_is_true((Node *)quantified);
 }
 static bool fixed_outer_group_keys(Query *outer,List *keys,List **refs) {
@@ -1981,7 +1985,7 @@ typedef struct GraphBuild {
     CsparkPgOperator ordering;
     bool order_applied;
     PlannedStmt *planned;
-    bool *marks;
+    bool *marks,*true_marks;
     uint32 *ctes;
     bool *cte_building;
 } GraphBuild;
@@ -2450,14 +2454,19 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
 }
 static uint32 register_mark_subplan(SubPlan *sub,Plan *owner,PlanContext *context,int depth){
     GraphBuild *build=context->build;Plan *plan;CsparkPgOperator visible,mark;CsparkPgOutput *target;ListCell *cell;uint32 *input;
-    if(!build || !owner || depth>=64 || (sub->subLinkType!=ANY_SUBLINK && sub->subLinkType!=ALL_SUBLINK) || sub->parParam || sub->args || sub->plan_id<1 || sub->plan_id>list_length(build->planned->subplans) || sub->plan_id>=10000 || !sub->testexpr || (!IsA(sub->testexpr,OpExpr) && !(IsA(sub->testexpr,Const) && ((Const *)sub->testexpr)->consttype==BOOLOID && ((Const *)sub->testexpr)->constisnull)))cspark_pg_unsupported("unsupported predicate SubPlan contract");
-    if(build->marks[sub->plan_id])return 100000u+sub->plan_id;
+    if(!build || !owner || depth>=64 || (sub->subLinkType!=ANY_SUBLINK && sub->subLinkType!=ALL_SUBLINK) || sub->parParam || sub->args || sub->plan_id<1 || sub->plan_id>list_length(build->planned->subplans) || sub->plan_id>=10000 || !sub->testexpr || (!IsA(sub->testexpr,OpExpr) && !(context->mark_true_only && sub->subLinkType==ANY_SUBLINK && IsA(sub->testexpr,BoolExpr) && ((BoolExpr *)sub->testexpr)->boolop==AND_EXPR) && !(IsA(sub->testexpr,Const) && ((Const *)sub->testexpr)->consttype==BOOLOID && ((Const *)sub->testexpr)->constisnull)))cspark_pg_unsupported("unsupported predicate SubPlan contract");
+    if(build->marks[sub->plan_id]){if(build->true_marks[sub->plan_id] && !context->mark_true_only)cspark_pg_unsupported("truth-only mark reused by a nullable consumer");return 100000u+sub->plan_id;}
     build->marks[sub->plan_id]=true;plan=list_nth(build->planned->subplans,sub->plan_id-1);
+    {bool saved=context->mark_true_only;context->mark_true_only=false;
     memset(&visible,0,sizeof(visible));visible.kind=CSPARK_PG_OP_PROJECT;visible.children=1;input=palloc(sizeof(uint32));input[0]=graph_plan(plan,build,1).id;visible.child_ids=input;
-    target=palloc0(sizeof(*target));visible.target=target;
-    foreach(cell,plan->targetlist){TargetEntry *entry=lfirst(cell);if(!entry->resjunk){if(visible.outputs)cspark_pg_unsupported("IN plan output width");visible.outputs=1;target->name="in_value";target->expression=child_slot(plan,entry->resno);}}
+    context->mark_true_only=saved;}
+    foreach(cell,plan->targetlist)if(!((TargetEntry *)lfirst(cell))->resjunk)++visible.outputs;
+    if(!visible.outputs || visible.outputs>10000 || (visible.outputs>1 && (!context->mark_true_only || sub->subLinkType!=ANY_SUBLINK)))cspark_pg_unsupported("IN plan output width requires a truth-only consumer");
+    target=palloc0(sizeof(*target)*visible.outputs);visible.target=target;
+    {unsigned slot=0;foreach(cell,plan->targetlist){TargetEntry *entry=lfirst(cell);if(!entry->resjunk){target[slot].name=psprintf("in_value_%u",slot+1);target[slot].expression=child_slot(plan,entry->resno);++slot;}}}
     memset(&mark,0,sizeof(mark));mark.kind=CSPARK_PG_OP_MARK_SUBQUERY;mark.exec_param=100000u+sub->plan_id;mark.children=1;input=palloc(sizeof(uint32));input[0]=graph_append(build,&visible);mark.child_ids=input;
-    {List *saved=context->mark_params;if(list_length(sub->paramIds)!=1)cspark_pg_unsupported("IN parameter arity");context->mark_params=sub->paramIds;
+    mark.mark_true_only=context->mark_true_only && (visible.outputs>1 || IsA(sub->testexpr,BoolExpr));build->true_marks[sub->plan_id]=mark.mark_true_only;
+    {List *saved=context->mark_params;if(list_length(sub->paramIds)!=(int)visible.outputs)cspark_pg_unsupported("IN parameter arity");context->mark_params=sub->paramIds;
         if(sub->subLinkType==ALL_SUBLINK && IsA(sub->testexpr,OpExpr)){
             OpExpr *inverse=copyObject((OpExpr *)sub->testexpr);inverse->opno=get_negator(inverse->opno);
             if(!OidIsValid(inverse->opno))cspark_pg_unsupported("ALL requires a supported comparison negator");
@@ -2478,7 +2487,7 @@ void *cspark_pg_adapt_owned_plan(PlannedStmt *planned,ParamListInfo params) {
         List *relations=planned->commandType==CMD_INSERT?list_truncate(list_copy(planned->rtable),list_length(planned->rtable)-1):planned->rtable;
         get_bindings(relations,bindings,&context);
     }
-    memset(&build,0,sizeof(build));build.context=&context;build.planned=planned;build.marks=palloc0(sizeof(bool)*10000);build.ctes=palloc0(sizeof(uint32)*10001);build.cte_building=palloc0(sizeof(bool)*10001);context.build=&build;build.nodes=palloc0(sizeof(CsparkPgOperator)*10000);
+    memset(&build,0,sizeof(build));build.context=&context;build.planned=planned;build.marks=palloc0(sizeof(bool)*10000);build.true_marks=palloc0(sizeof(bool)*10000);build.ctes=palloc0(sizeof(uint32)*10001);build.cte_building=palloc0(sizeof(bool)*10001);context.build=&build;build.nodes=palloc0(sizeof(CsparkPgOperator)*10000);
     graph_order_requirement(&build,strVal(list_nth(planned->externalBindings,list_length(planned->externalBindings)-(planned->commandType==CMD_INSERT?2:1))),planned->planTree);
     memset(&output,0,sizeof(output));output.kind=CSPARK_PG_OP_PROJECT;output.children=1;child=palloc(sizeof(uint32));child[0]=graph_order(&build,graph_plan(planned->planTree,&build,0).id);output.child_ids=child;output.final_output=1;
     graph_targets(&output,planned->planTree,&context,true);

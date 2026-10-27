@@ -14,7 +14,7 @@ void require(bool ok, const char *message) {
 bool numeric(DataType type) {
     return type.kind == TypeKind::Float || type.kind == TypeKind::SmallInt || type.kind == TypeKind::Double || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
 }
-void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=65) {
+void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=66) {
     require(e && depth < 64, "missing/deep expression");
     require(e->type.kind!=TypeKind::SmallInt || version>=21,"SMALLINT expression requires v21");
     require(e->type.kind!=TypeKind::Float || version>=22,"FLOAT expression requires v22");
@@ -264,7 +264,7 @@ std::optional<uint64_t> integer_series_cardinality(const LocalPlanNode &node) {
     return last+1;
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 65, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 66, "unsupported version");
     require((plan.version>=35 || !plan.inputs.empty()) && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -318,6 +318,7 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
         require(unsigned(node.window_exclusion)<=unsigned(LocalWindowExclusion::Ties),"invalid window exclusion");
         require(node.window_exclusion==LocalWindowExclusion::NoOthers || (plan.version>=48 && is_window_node(node.kind) && !is_ranking_node(node.kind)),"window exclusion requires v48 aggregate window");
         require(node.window_values.empty() || (plan.version>=49 && is_window_node(node.kind) && !is_ranking_node(node.kind)),"frame value windows require v49 aggregate window");
+        require(!node.mark_true_only || (plan.version>=66 && node.kind==LocalNodeKind::LeftMarkJoin),"truth-only Mark requires v66 Mark node");
         require(!node.frame_initialization_only || (plan.version>=65 && node.kind==LocalNodeKind::WindowAggregate &&
             node.aggregates.empty() && (node.rows_frame || node.range_frame) && !(node.rows_frame && node.range_frame) &&
             (!node.window_offsets.empty() || !node.window_values.empty()) &&
@@ -495,10 +496,19 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
                 }
                 break;
             case LocalNodeKind::LeftMarkJoin:
-                require(plan.version>=15 && inputs.size()==2 && inputs[1]->size()==1 && node.schema.size()==inputs[0]->size()+1 && node.expressions.empty() && node.predicate && (*node.predicate)->kind==ExpressionKind::Compare,"mark Join contract");
+                require(plan.version>=15 && inputs.size()==2 && !inputs[1]->empty() && node.schema.size()==inputs[0]->size()+1 && node.expressions.empty() && node.predicate,"mark Join contract");
                 for(size_t i=0;i<inputs[0]->size();++i)require(node.schema[i]==(*inputs[0])[i],"mark Join left prefix");
-                require((*node.predicate)->name=="=" || plan.version>=47,"ordered/unequal mark comparisons require v47");
-                require(node.schema.back().type==DataType{TypeKind::Boolean} && node.schema.back().nullable,"mark Join nullable BOOLEAN");
+                if(node.mark_true_only){
+                    std::function<bool(const Expression &,uint32_t)> side=[&](const Expression &e,uint32_t input){if(e->kind==ExpressionKind::Column && e->relation_id!=input)return false;for(const auto &child:e->children)if(!side(child,input))return false;return true;};
+                    std::function<void(const Expression &)> conjunct=[&](const Expression &e){
+                        if(e->kind==ExpressionKind::And){for(const auto &child:e->children)conjunct(child);return;}
+                        require(e->kind==ExpressionKind::Compare && e->children.size()==2 && side(e->children[0],0) && side(e->children[1],1),"truth-only Mark requires conjunctive left/right comparisons");
+                    };conjunct(*node.predicate);
+                }else{
+                    require(inputs[1]->size()==1 && (*node.predicate)->kind==ExpressionKind::Compare,"nullable Mark requires single column/comparison");
+                    require((*node.predicate)->name=="=" || plan.version>=47,"ordered/unequal mark comparisons require v47");
+                }
+                require(node.schema.back().type==DataType{TypeKind::Boolean} && node.schema.back().nullable!=node.mark_true_only,"mark Join BOOLEAN nullability");
                 break;
             case LocalNodeKind::ScalarSubquery:
                 require(plan.version>=13 && inputs.size()==1 && inputs[0]->size()==1 && node.schema.size()==1 &&

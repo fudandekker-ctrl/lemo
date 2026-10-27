@@ -154,6 +154,18 @@ int main() {
             const auto ignored=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(ignored))==ignored,"ignored frame initialization v65 roundtrip");
             plan.version=64;bool rejected=false;try{encode_local_plan(plan);}catch(const std::exception &){rejected=true;}require(rejected,"old version admitted initialization-only frame");
         }
+        {
+            Schema fields{{1,"k",{TypeKind::Integer},true},{2,"flag",{TypeKind::Boolean},true}};
+            LocalPlan plan;plan.version=66;plan.inputs={{0,fields},{1,fields}};LocalPlanNode left;left.schema=fields;LocalPlanNode right=left;right.id=1;right.input_port=1;
+            LocalPlanNode mark;mark.id=2;mark.kind=LocalNodeKind::LeftMarkJoin;mark.children={0,1};mark.mark_true_only=true;mark.schema=fields;mark.schema.push_back({3,"exists",{TypeKind::Boolean},false});
+            mark.predicate=boolean_expression(ExpressionKind::And,{comparison_expression("<",column(0,fields[0]),column(1,fields[0])),comparison_expression("=",column(0,fields[1]),column(1,fields[1]))});
+            plan.nodes={left,right,mark};plan.outputs={{0,2,true}};const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"truth-only compound Mark v66 roundtrip");
+            for(unsigned fault=0;fault<4;++fault){auto bad=plan;
+                if(!fault)bad.version=65;else if(fault==1)bad.nodes[2].mark_true_only=false;else if(fault==2)bad.nodes[2].schema.back().nullable=true;
+                else bad.nodes[2].predicate=comparison_expression("<",column(1,fields[0]),column(0,fields[0]));
+                bool rejected=false;try{encode_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"invalid truth-only Mark admitted");
+            }
+        }
         for(auto kind:{TypeKind::Float,TypeKind::Double}){
             Schema schema{{1,"key",{kind},true}};
             LocalPlan plan;plan.version=56;plan.inputs={{0,schema}};

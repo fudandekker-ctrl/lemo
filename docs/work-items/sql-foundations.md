@@ -535,3 +535,16 @@ RHS须经既有纯度检查，原等值/相关聚合路径保留。多个相关�
 按加速要求，仅cspark_pg模块构建（batch-f10-build.log）及一个必要SQL入口；batch-f10-comparison.log通过，runs/pg-resident-ifih9so2/comparison-exists-acceptance.json实际9条结果对照独立PG：五比较各两个方向、NULL外值/空RHS/重复外值、NULL文本与NOT、MOD(id,0)未用目标不执行、共享MATERIALIZED CTE/CASE/排序LIMIT，以及按组COUNT FILTER消费者。另2个多相关条件/计算键形状仍0A000，未削弱原SQL或错误断言。未跑协议/Worker全套、恢复或全量；重用未改的v47内核证据，不把复用说成新图重放证明。
 
 注册pg_comparison_exists，现98项；模块无新增编译警告、Python语法、模块边界219文件、新文档锚点及diff检查通过。仅macOS同机多进程SQL证据；其余标量不等值聚合、多层/多条件及完整需求域继续推进，未推送。
+
+<a id="compound-exists-f11"></a>
+## F11：AND多相关条件与多列 truth-only Mark（v66）
+
+基线bad988c。F10只有单个比较/一列RHS，本批把AND各比较移入同一量化测试，按字段身份去重RHS投影并按PG paramIds位置恢复每列，保留等值加范围和多范围的同一行约束。PG仅在直接IS TRUE/IS NOT TRUE消费者下准入新模式，防止嵌套RHS或缓存同SubPlan的其他nullable消费者继承已收窄的真值；旧nullable单列Mark路径保留。原全部等值decorrelation不重做，纯RHS及非分组后消费者限制仍在。
+
+公共LeftMarkJoin增加mark_true_only，v66逐节点保存新布尔字段，Schema末列BOOLEAN NOT NULL；允许多列及左右分离的比较AND，旧v65拒绝新模式，旧nullable模式仍一列/一个比较。master新片段保持66，完整右域广播策略不变；Worker绑定原生条件并将NULL归false。不开放一般可空多列IN/ANY结果、公共ROW类型或新执行系统。
+
+首轮真实SQL发现a.id=0/amount=0时，EXISTS(b.id>a.id AND b.id<=a.amount)错误为true、PG为false；原SQL保留。runs/pg-resident-zh1nc4qt/compound-current.bound确认公开谓词两个条件都正确，随后从固定DuckDB1.4.3归档只读取出plan_comparison_join.cpp、physical_nested_loop_join.cpp、nested_loop_join_mark.cpp：无等值键、多条件Mark进NestedLoop，Perform逐条件累积同一found_match，等价分别满足而非同一行AND。归档由bootstrap_duckdb.py固定SHA b6a2afd09d9cf07e50d5cd07077df7f7697b61cca2eb00754f5adf89a1ae6c64，证据文件在runs/sql-foundations。改为在没有等值键时添加任务私有的非NULL恒1相等键，回调作为不可折叠围栏，保证原生Hash Mark仍检查全部原条件；未更换依赖、删条件或放宽断言。一次局部构建误用Tree不存在的columns成员已修为现有root绑定，失败后旧制品SQL不计验证。
+
+batch-f11-native-fixed-build.log构建通过；batch-f11-compound-fixed.log主路径通过，runs/pg-resident-96z11vja/compound-exists-acceptance.json独立PG 8条结果：等值+范围、多范围/同字段去重、F10原两个比较不可能同时成立的SQL转正、NULL文本/布尔、重复/NULL外值、NOT、三列共享CTE/CASE/LIMIT、按组COUNT FILTER及WHERE/LIMIT。OR与原可空多列IN输出两类仍0A000。最后仅补C ABI非Mark不得携带标记的围栏，相关SQL路径与Worker未变，复用上述SQL证据。最终batch-f11-close-build.log通过无新增警告；local_plan 1/1（0.51秒，batch-f11-protocol.log）验证新模式往返、旧65拒绝、Schema空值性、模式与左右分离约束。
+
+按加速要求未跑Worker全套、恢复、全量或性能；私有恒键是正确性降低，不宣称高效，也不是新的分布式分区规则。更多类型/极值/错误顺序、持久重放及原M1 RPC/容量期限风险仍未关闭；OR、计算键、分组后/深层相关、可失败RHS和一般相关标量继续推进。注册pg_compound_exists，现99项；Python语法、219文件模块边界、新文档锚点和diff检查通过。未推送，目标未结束。

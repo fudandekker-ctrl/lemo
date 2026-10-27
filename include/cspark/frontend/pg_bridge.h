@@ -64,6 +64,7 @@ typedef struct CsparkPgOperator {
     int final_output;
     const CsparkPgExpr *post_predicate; /* Outer Join WHERE/plan qual, after NULL extension. */
     uint32_t exec_param; /* output identity of an uncorrelated scalar InitPlan */
+    int mark_true_only; /* v66 compound EXISTS truth, never a nullable row IN. */
     uint32_t grouping_sets;
     const CsparkPgGroupingSet *sets;
     uint32_t window_ref; /* Private PG scope identity, never a public field ID. */

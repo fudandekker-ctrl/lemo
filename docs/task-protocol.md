@@ -383,3 +383,7 @@ v63追加IntegerSeries节点种类，复用既有Schema及expressions段，不�
 ### LocalPlan v65 窗口初始化状态
 
 在v64 calendar_expression段之后，每节点追加frame_initialization_only BOOL及两端row_offset_expression PRESENT/typed-expression。存在整数表达式须有ROWS/GROUPS帧及相应PRECEDING/FOLLOWING边界，固定偏移必须0，表达式不引用输入、结果为BIGINT/INTEGER/SMALLINT。初始化标记只准无聚合的WindowAggregate、LAG/LEAD/NTILE及可选排名，帧互斥；旧版本拒绝新状态，v1–v64布局不变。保存图保持表达式，Worker初始化后在本地副本解析偏移；RANGE仍维护检查。外层协议与19种公共行类型不变，须匹配部署；[契约](design/README.md#window-initialization-v65)。
+
+### LocalPlan v66 truth-only Mark
+
+每节点在v65 frame初始化/row_offset_expression段之后追加mark_true_only BOOL。true仅准LeftMarkJoin，右Schema非空、谓词为左右输入分离的比较AND，末列BOOLEAN NOT NULL；其他节点不能携带，v65以前拒绝。false仍为原单列/单比较、可空BOOLEAN的v15/v47 Mark。没有新的行类型或外层协议，v1–v65布局不变；保存图保留新模式，混合版本部署未验证。新模式只承诺TRUE匹配，不把复合UNKNOWN当作可空Mark结果暴露，见[契约](design/README.md#compound-exists-v66)。

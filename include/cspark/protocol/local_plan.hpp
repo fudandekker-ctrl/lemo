@@ -100,6 +100,7 @@ struct LocalPlanNode {
     std::vector<LocalNodeKind> window_rankings;
     std::optional<LocalRowsFrame> rows_frame; // v19 ROWS; v48 GROUPS.
     std::optional<LocalRangeFrame> range_frame; // v55 exact numeric RANGE boundaries.
+    bool mark_true_only=false; // v66: conjunctive/multi-column Mark reports only TRUE matches.
     bool frame_initialization_only=false; // v65: LAG/LEAD/NTILE ignore frames after offset initialization.
     LocalWindowExclusion window_exclusion=LocalWindowExclusion::NoOthers; // v48
     // v45: outputs follow aggregate and ranking outputs in the same native window.

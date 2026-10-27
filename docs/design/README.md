@@ -1919,8 +1919,17 @@ LocalPlanNode追加frame_initialization_only，只有WindowAggregate、无聚合
 PG仅绑定表达式、原函数权限与初始计划；Worker在窗口任务绑定时先计算，空输入不能隐藏初始化NULL/除零，LIMIT0则没有窗口任务。远端NULL/负数错误目前XX000，不宣称对应PG22004/22013已映射。实际验收只覆盖主路径及所选错误，更多有限消费者、跨Stage错误优先顺序和持久重放仍未完整验证；见[证据](../work-items/sql-foundations.md#window-initialization-c16)。
 
 <a id="comparison-correlated-exists"></a>
-### 单比较相关 EXISTS 的量化关系降低
+### 相关比较 EXISTS 的量化关系降低
 
-对非聚合、非分组的EXISTS，若WHERE恰有一个直接内/外字段的相关比较（<、<=、>、>=、<>），adapter保留本地过滤与关系输入，把相关比较移到外层ANY测试，再以IS TRUE消除UNKNOWN。内字段投影为唯一RHS列，必要时使用原PG比较的commutator保持操作数方向；不是把EXISTS误当可空ANY，也不将NOT EXISTS简单替换为NOT ANY。空RHS、NULL及重复值沿已有Mark完整域语义。
+对非聚合、非分组的EXISTS，若WHERE包含直接内/外字段的相关比较（<、<=、>、>=、<>以及AND组合中的=），adapter保留本地过滤与关系输入，把相关比较移到外层ANY测试，再以IS TRUE消除UNKNOWN。内字段按身份去重投影，必要时使用原PG比较的commutator保持操作数方向；不是把EXISTS误当可空ANY，也不将NOT EXISTS简单替换为NOT ANY。空RHS、NULL及重复值沿已有Mark完整域语义。
 
-展开后RHS必须通过现有纯度检查；EXISTS不执行的目标列表与无LIMIT排序可丢弃，原函数/关系权限身份仍保留。等值相关聚合路径不改；多个相关条件、计算式关联键、分组后SELECT/HAVING、易变或可失败RHS仍未在此路径开放。当前复用v47单列量化表达式与现有主/Worker执行，无新wire或执行系统；结果和边界见[证据](../work-items/sql-foundations.md#comparison-exists-f10)。
+展开后RHS必须通过现有纯度检查；EXISTS不执行的目标列表与无LIMIT排序可丢弃，原函数/关系权限身份仍保留。等值相关聚合路径不改；OR、计算式关联键、分组后SELECT/HAVING、易变或可失败RHS仍未在此路径开放。单比较复用v47，多个AND比较沿下述v66 truth-only Mark；结果和边界见[证据](../work-items/sql-foundations.md#comparison-exists-f10)。
+
+<a id="compound-exists-v66"></a>
+### 多比较 EXISTS 的 truth-only Mark（LocalPlan v66）
+
+LeftMarkJoin增加mark_true_only：允许多列RHS以及按左右输入分离的比较AND，输出BOOLEAN NOT NULL，表示是否有同一RHS行令全部比较为TRUE；FALSE/UNKNOWN都不构成匹配。旧nullable Mark仍只允许单列/单比较，保持v15/v47语义。PG只在直接IS TRUE/IS NOT TRUE消费者下选择新模式，禁止把已收窄的标记复用于nullable消费者；这不等于开放一般可空多列IN/ANY输出或公共ROW类型。
+
+PG保留比较方向、列位置及原ACL，多比较内字段投影按身份去重，PARAM_EXEC按subPlan.paramIds位置映射；master仍完整广播右域，新片段保持66。Worker构造原生复合Mark并把NULL归false。固定DuckDB1.4.3 nested_loop_join_mark.cpp会把多个非等值条件逐个写入同一found_match，产生各条件OR式匹配；因此没有等值键时增加任务私有、非NULL的恒1相等键，并以不可折叠回调保留该约束，使原生Hash Mark计算完整AND。它不筛选任何行、不是分布式分区键，也不执行业务SQL或改变公开比较。
+
+本批仅主路径结果、协议往返与版本/Schema/谓词围栏；未做性能、恢复或完整SQL回归。OR、计算键、分组后/更深相关、可失败RHS及一般可空多列量化仍待补齐。详见[证据与内核反例](../work-items/sql-foundations.md#compound-exists-f11)。

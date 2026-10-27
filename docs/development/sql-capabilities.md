@@ -2,7 +2,7 @@
 
 当前已启动新的 SQL 基础能力补齐任务，基线 main `2197639`，范围与状态见[持续缺口清单](sql-foundations.md)。下述 TPC-DS 收尾是前一任务的历史证据，不限制本任务继续实现。
 
-当前Hash/Range分布策略见[分布补齐](../work-items/shuffle-distribution.md)，LocalPlan最高v65、Task v5、ExecutionPlan v12；验收按制品区分。
+当前Hash/Range分布策略见[分布补齐](../work-items/shuffle-distribution.md)，LocalPlan最高v66、Task v5、ExecutionPlan v12；验收按制品区分。
 
 本轮已按用户要求结束：**原始TPC-DS 99/99分批累计正确**，证据来自7份报告、5个binary版本，不是最终制品一次完整回归，也不代表默认20秒99/99。累计核对保留原始SQL摘要、同一数据manifest及精确比较标准，见[逐条审计](../../runs/sql-capabilities-cumulative-closeout/correctness-audit.json)。用户最新指示覆盖此前收尾必须再跑完整99的约定：确认全部正确后立即结束，不再加功能、性能优化或额外完整回归。最后功能为v37回归均值；最终影响范围12/12通过（156.67秒）。剩余性能、通用UDF/新类型等矩阵开放项留给后续专项，不作为本轮继续扩展的理由。
 
@@ -109,4 +109,6 @@ SQL表达式UDF：PG绑定时展开IMMUTABLE且满足PG安全内联条件的单�
 
 窗口初始化（v65）：ROWS/GROUPS支持有类型的无输入整数表达式；LAG/LEAD/NTILE即使忽略帧也先求偏移，RANGE仍保留PG的边界维护检查。已验8条结果、9条错误及LIMIT0，错误仍经远端XX000；有限消费者的完整需求域、跨Stage错误顺序及重放未完整验收。见[契约](../design/README.md#window-initialization-v65)。
 
-非等值相关EXISTS：单个直接内/外字段的<、<=、>、>=、<>，保留纯RHS本地过滤，降低为现有单列ANY标记及IS TRUE；已验NOT/NULL/空/重复、共享CTE/CASE/LIMIT和聚合FILTER。多个相关条件、计算键、分组后消费者与一般可失败RHS未接，见[契约](../design/README.md#comparison-correlated-exists)。
+非等值相关EXISTS：单个直接内/外字段的<、<=、>、>=、<>，保留纯RHS本地过滤，降低为现有单列ANY标记及IS TRUE；已验NOT/NULL/空/重复、共享CTE/CASE/LIMIT和聚合FILTER。F11/v66已接AND多相关条件；OR、计算键、分组后消费者与一般可失败RHS未接，见[契约](../design/README.md#comparison-correlated-exists)。
+
+多比较相关EXISTS（v66）：按同一RHS行判断全部AND比较，支持等值加范围、多个范围、不同字段及同字段去重；非NULL布尔模式保持NOT/NULL/空/重复。原可空单列Mark不变，多列可空IN/ANY输出仍拒绝。独立PG 8条组合结果及协议围栏通过；[契约](../design/README.md#compound-exists-v66)。

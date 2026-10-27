@@ -138,4 +138,6 @@ SQL表达式UDF主路径：`pg_sql_udf`使用sql-udf-contract入口，验证五�
 
 窗口初始化：`pg_window_initialization`用独立PG通用计划对照ROWS/GROUPS整数表达式、LAG/LEAD/NTILE忽略帧时的初始化及RANGE游标错误，含NULL/负偏移、空输入、LIMIT0。结构改动另选local_plan；不默认重跑旧窗口/恢复/全量集合。旧ROWS/GROUPS/LAG错误断言同步为Worker远端XX000；旧大专项未据此声称已重跑。
 
-相关比较EXISTS主路径：`pg_comparison_exists`对独立PG检查五种比较和双操作数方向、NULL/空/重复、NOT、未求值目标、共享CTE/CASE/LIMIT与聚合FILTER，共9条结果；另确认多相关条件及计算键仍明确拒绝。仅PG转换模块变化时运行此入口并构建模块即可，复用未改v47协议/Mark内核证据，不默认重跑全量或恢复。
+相关比较EXISTS主路径：`pg_comparison_exists`对独立PG检查五种比较和双操作数方向、NULL/空/重复、NOT、未求值目标、共享CTE/CASE/LIMIT与聚合FILTER，原9条结果并新增F11原多条件门禁SQL的结果断言；计算键仍明确拒绝。仅PG转换模块变化时运行此入口并构建模块即可，复用未改v47协议/Mark内核证据，不默认重跑全量或恢复。
+
+多比较相关EXISTS：`pg_compound_exists`对独立PG检查8条AND/多字段/同字段去重、NULL/重复/NOT、共享CTE/CASE/LIMIT与聚合FILTER，保留“分别可满足但不能同一行满足”的原SQL。无等值键双范围用例必须判false，防止固定DuckDB多条件NestedLoop Mark的OR式匹配；Worker使用私有公共键保留原生Hash Mark完整AND。另选local_plan验证66往返、65拒绝、nullable模式与新模式隔离；不默认全量/性能/恢复。F10原多条件拒绝已转正，旧证据按基线保留。

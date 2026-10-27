@@ -110,6 +110,7 @@ std::string encode_local_plan(const LocalPlan &plan) {
                 out<<"row_offset_expression "<<bool(value)<<'\n';if(value)expression(out,*value);
             }
         }
+        if(plan.version>=66)out<<"mark_true_only "<<node.mark_true_only<<'\n';
         if(plan.version>=48)out<<"window_exclusion "<<unsigned(node.window_exclusion)<<'\n';
         if(plan.version>=45){out<<"offset_windows "<<node.window_offsets.size()<<'\n';for(const auto &w:node.window_offsets){out<<w.lead<<'\n';expression(out,w.value);expression(out,w.offset);expression(out,w.default_value);}}
         if(plan.version>=49){out<<"window_values "<<node.window_values.size()<<'\n';for(const auto &w:node.window_values){out<<unsigned(w.kind)<<' '<<bool(w.index)<<'\n';expression(out,w.value);if(w.index)expression(out,*w.index);}}
@@ -125,8 +126,8 @@ std::string encode_local_plan(const LocalPlan &plan) {
 }
 LocalPlan decode_local_plan(const std::string &text) {
     require(!text.empty() && text.size() <= 8 * 1024 * 1024 && text.find('\0') == std::string::npos, "payload limit/NUL");
-    Reader r(text); r.tag("CSPARK_LOCAL_PLAN"); LocalPlan plan; plan.version = r.number(65);
-    require(plan.version >= 1 && plan.version <= 65, "unsupported version");
+    Reader r(text); r.tag("CSPARK_LOCAL_PLAN"); LocalPlan plan; plan.version = r.number(66);
+    require(plan.version >= 1 && plan.version <= 66, "unsupported version");
     r.tag("inputs"); auto n = r.count();
     for (uint32_t i = 0; i < n; ++i) { r.tag("input"); auto id = r.number(); plan.inputs.push_back({id, r.schema()}); }
     r.tag("nodes"); n = r.count();
@@ -169,6 +170,7 @@ LocalPlan decode_local_plan(const std::string &text) {
                 (side?node.rows_frame->end_expression:node.rows_frame->start_expression)=r.expression();
             }}
         }
+        if(plan.version>=66){r.tag("mark_true_only");node.mark_true_only=r.number(1);}
         if(plan.version>=48){r.tag("window_exclusion");node.window_exclusion=static_cast<LocalWindowExclusion>(r.number(3));}
         if(plan.version>=45){r.tag("offset_windows");auto count=r.count();for(uint32_t k=0;k<count;++k){LocalOffsetWindow w;w.lead=r.number(1);w.value=r.expression();w.offset=r.expression();w.default_value=r.expression();node.window_offsets.push_back(std::move(w));}}
         if(plan.version>=49){r.tag("window_values");auto count=r.count();for(uint32_t k=0;k<count;++k){LocalValueWindow w;w.kind=static_cast<LocalValueWindowKind>(r.number(plan.version>=54?3:2));bool indexed=r.number(1);w.value=r.expression();if(indexed)w.index=r.expression();node.window_values.push_back(std::move(w));}}

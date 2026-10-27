@@ -125,6 +125,12 @@ void floating_range_bound(d::DataChunk &args,d::ExpressionState &,d::Vector &res
         result.SetValue(row,peer?d::Value(d::LogicalType::DOUBLE):d::Value::DOUBLE(boundary));
     }
 }
+// A task-private common key keeps compound inequality MARK on native Hash
+// Join. v1.4.3 nested-loop MARK ORs separate condition matches. The function
+// is an optimizer fence, not a nondeterministic business expression.
+void exists_common_key(d::DataChunk &,d::ExpressionState &,d::Vector &result) {
+    result.SetVectorType(d::VectorType::CONSTANT_VECTOR);result.SetValue(0,d::Value::INTEGER(1));
+}
 // The extra arguments carry PG's retained RANGE cursor checks even when the
 // public function reads its partition rather than the frame.
 void checked_window_result(d::DataChunk &arguments,d::ExpressionState &,d::Vector &result) {
@@ -902,7 +908,25 @@ private:
                     return std::all_of(e->children.begin(),e->children.end(),check);
                 };return check(arg);
             };
-            if(single_side(comparison.children[0],0) && single_side(comparison.children[1],1)){
+            if(node.mark_true_only){
+                auto join=d::make_uniq<d::LogicalComparisonJoin>(d::JoinType::MARK);
+                std::function<void(const Expression &)> condition=[&](const Expression &e){
+                    if(e->kind==ExpressionKind::And){for(const auto &child:e->children)condition(child);return;}
+                    auto bound=expression(e,children);auto &comparison=bound->Cast<d::BoundComparisonExpression>();d::JoinCondition item;
+                    item.comparison=comparison.GetExpressionType();item.left=std::move(comparison.left);item.right=std::move(comparison.right);join->conditions.push_back(std::move(item));
+                };condition(*node.predicate);
+                if(std::none_of(join->conditions.begin(),join->conditions.end(),[](const auto &item){return item.comparison==d::ExpressionType::COMPARE_EQUAL;})){
+                    auto common_key=[&](uint32_t side){
+                        const auto &field=children[side].schema.front();auto argument=d::make_uniq<d::BoundColumnRefExpression>(type(field.type),children[side].root->GetColumnBindings().front());
+                        d::ScalarFunction function("cspark_exists_common_key",{argument->return_type},d::LogicalType::INTEGER,exists_common_key);
+                        function.stability=d::FunctionStability::VOLATILE;function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;
+                        d::vector<d::unique_ptr<d::Expression>> values;values.push_back(std::move(argument));
+                        return d::make_uniq<d::BoundFunctionExpression>(d::LogicalType::INTEGER,function,std::move(values),nullptr);
+                    };
+                    d::JoinCondition key;key.comparison=d::ExpressionType::COMPARE_EQUAL;key.left=common_key(0);key.right=common_key(1);join->conditions.push_back(std::move(key));
+                }
+                join->children.push_back(std::move(children[0].root));join->children.push_back(std::move(children[1].root));root=std::move(join);
+            }else if(single_side(comparison.children[0],0) && single_side(comparison.children[1],1)){
                 // Keep a constant UNKNOWN comparison as a Mark condition. The generic
                 // Join builder pushes single-sided conditions into an arbitrary join.
                 auto &bound=predicate->Cast<d::BoundComparisonExpression>();
@@ -915,6 +939,17 @@ private:
                 std::move(children[0].root),std::move(children[1].root),std::move(predicate));
             require(root->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN,"mark Join must have comparison keys");
             root->Cast<d::LogicalComparisonJoin>().mark_index=binder_->GenerateTableIndex();
+            if(node.mark_true_only){
+                root->ResolveOperatorTypes();const auto bindings=root->GetColumnBindings();d::vector<d::unique_ptr<d::Expression>> values;
+                for(size_t i=0;i<node.schema.size();++i){
+                    d::unique_ptr<d::Expression> value=d::make_uniq<d::BoundColumnRefExpression>(type(node.schema[i].type),bindings.at(i));
+                    if(i+1==node.schema.size()){
+                        auto absent=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL,d::LogicalType::BOOLEAN);absent->children.push_back(value->Copy());
+                        auto checked=d::make_uniq<d::BoundCaseExpression>(d::LogicalType::BOOLEAN);checked->case_checks.push_back({std::move(absent),d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(false))});checked->else_expr=std::move(value);value=std::move(checked);
+                    }values.push_back(std::move(value));
+                }
+                auto projected=d::make_uniq<d::LogicalProjection>(binder_->GenerateTableIndex(),std::move(values));projected->children.push_back(std::move(root));root=std::move(projected);
+            }
         } else if (node.kind == LocalNodeKind::Filter) {
             root = d::make_uniq<d::LogicalFilter>(expression(*node.predicate, children));
             root->children.push_back(std::move(children[0].root));
