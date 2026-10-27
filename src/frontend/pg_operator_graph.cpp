@@ -575,9 +575,35 @@ class GraphAdapter {
                 break;
             }
             if(!project)continue;
-            // Only a PG post-sort guard projection may use a sorted prefix.
-            // A guard below its semantic Sort still needs the complete domain.
-            if(sorted_above && nodes.at(project->children[0])->kind!=LocalNodeKind::Sort)continue;
+            // A sorted prefix must precede the demand-check projection.
+            // Recover that position only with a proof for the fields/errors.
+            if(sorted_above && nodes.at(project->children[0])->kind!=LocalNodeKind::Sort){
+                // Internal demand checks may be placed below a key-only Sort
+                // by PG. Commute only that exclusive, predicate-free Project;
+                // other failures and guarded sort keys retain their full domain.
+                if(project->predicate)continue;
+                std::function<bool(const Expression &)> deferred_only=[&](const Expression &e){
+                    for(const auto &child:e->children)if(!deferred_only(child))return false;
+                    if(e->kind==ExpressionKind::Scalar && (e->name=="__cspark_scalar_value" || e->name=="__cspark_slice_bounds"))return true;
+                    auto probe=*e;probe.children.clear();for(const auto &child:e->children)probe.children.push_back(null_expression(child->type));
+                    return !expression_requires_acceptance(std::make_shared<const BoundExpression>(std::move(probe)));
+                };
+                bool safe=true;for(const auto &value:project->expressions)safe&=deferred_only(value);if(!safe)continue;
+                LocalPlanNode *sort=nullptr;for(auto &candidate:graph().nodes)if(candidate.kind==LocalNodeKind::Sort && candidate.children.size()==1 && candidate.children[0]==project->id && consumers[candidate.id]==1 && !shared.count(candidate.id)){sort=&candidate;break;}
+                if(!sort)continue;
+                std::function<Expression(const Expression &)> remap=[&](const Expression &e)->Expression{
+                    if(e->kind==ExpressionKind::Column){
+                        if(e->relation_id!=0){safe=false;return e;}
+                        for(size_t i=0;i<project->schema.size();++i)if(project->schema[i].id==e->column_id)return project->expressions.at(i);
+                        safe=false;return e;
+                    }
+                    auto value=*e;value.children.clear();for(const auto &child:e->children)value.children.push_back(remap(child));return std::make_shared<const BoundExpression>(std::move(value));
+                };
+                auto order=sort->sort_keys;for(auto &key:order){key.expression=remap(key.expression);safe&=!expression_requires_acceptance(key.expression);}if(!safe)continue;
+                const auto source=project->children[0],sort_id=sort->id,project_id=project->id;
+                for(auto &node:graph().nodes)for(auto &child:node.children)if(child==sort_id)child=project_id;
+                sort->children={source};sort->schema=nodes.at(source)->schema;sort->sort_keys=std::move(order);project->children={sort_id};
+            }
             require(*limit.limit<=uint64_t(INT64_MAX)-limit.offset,"scalar projection prefix exceeds native signed row count");
             LocalPlanNode cap;cap.kind=LocalNodeKind::Limit;cap.children=project->children;cap.schema=nodes.at(cap.children[0])->schema;cap.limit=*limit.limit+limit.offset;
             auto prefix=append(std::move(cap),{});project->children={prefix.node};nodes.emplace(prefix.node,&graph().nodes.back());consumers[prefix.node]=1;

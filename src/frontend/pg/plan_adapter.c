@@ -1496,6 +1496,15 @@ static bool exact_integer_literal_cast(FuncExpr *cast) {
     int64 number=from==INT4OID?DatumGetInt32(value->constvalue):DatumGetInt64(value->constvalue);
     return to==INT2OID?(number>=PG_INT16_MIN && number<=PG_INT16_MAX):(number>=PG_INT32_MIN && number<=PG_INT32_MAX);
 }
+/* Exact integer-to-NUMERIC operands sum within 20 digits. */
+static bool exact_integer_numeric_add(OpExpr *op) {
+    if(op->opresulttype!=NUMERICOID || list_length(op->args)!=2 || get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE)return false;
+    char *name=get_opname(op->opno);if(!name || strcmp(name,"+"))return false;ListCell *cell;
+    foreach(cell,op->args){Node *arg=lfirst(cell);if(!IsA(arg,FuncExpr))return false;FuncExpr *cast=(FuncExpr *)arg;
+        if(cast->funcformat==COERCE_EXPLICIT_CALL || list_length(cast->args)!=1)return false;
+        Oid from=exprType(linitial(cast->args));if(!((from==INT2OID && cast->funcid==F_NUMERIC_INT2) || (from==INT4OID && cast->funcid==F_NUMERIC_INT4) || (from==INT8OID && cast->funcid==F_NUMERIC_INT8)))return false;
+    }return true;
+}
 static bool unsafe_grouped_expression(Node *node,void *opaque) {
     CorrelationSafety *safety=opaque;ListCell *cell;if(!node)return false;check_stack_depth();
     if(++safety->memo->entries>100000)return true;
@@ -1534,7 +1543,7 @@ static bool unsafe_grouped_expression(Node *node,void *opaque) {
            (strcmp(name,"count") && strcmp(name,"min") && strcmp(name,"max")))return true;
     }else if(IsA(node,OpExpr) || IsA(node,DistinctExpr) || IsA(node,NullIfExpr)){OpExpr *op=(OpExpr *)node;char *name=get_opname(op->opno);
         if(get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE || !name ||
-           (strcmp(name,"=") && strcmp(name,"<>") && strcmp(name,"<") && strcmp(name,"<=") && strcmp(name,">") && strcmp(name,">=")))return true;
+           (strcmp(name,"=") && strcmp(name,"<>") && strcmp(name,"<") && strcmp(name,"<=") && strcmp(name,">") && strcmp(name,">=") && !exact_integer_numeric_add(op)))return true;
     }else if(IsA(node,FuncExpr)){FuncExpr *func=(FuncExpr *)node;Oid from;
         if(exact_decimal_literal_cast(func) || exact_integer_literal_cast(func))return false;
         if(get_func_namespace(func->funcid)!=PG_CATALOG_NAMESPACE || list_length(func->args)!=1 || func->funcformat==COERCE_EXPLICIT_CALL)return true;
@@ -1944,7 +1953,18 @@ static bool exact_correlation_keys(Node **local,Node **outer) {
 }
 /* Preserve DISTINCT/grouped row sets and optional ordered slicing inside
  * each fixed key domain. Cardinality checks consume the resulting relation. */
-static Query *correlated_ordered_relation(Query *original,const DecorrelateContext *context,bool sliced,int64 skip,bool finite,int64 take,bool ties) {
+static Node *slice_comparison(Node *left,Node *right,const char *name) {
+    Oid op=OpernameGetOprid(list_make2(makeString("pg_catalog"),makeString(pstrdup(name))),exprType(left),exprType(right));
+    OpExpr *result=(OpExpr *)make_opclause(op,BOOLOID,false,(Expr *)left,(Expr *)right,InvalidOid,InvalidOid);result->opfuncid=get_opcode(op);return (Node *)result;
+}
+static Node *slice_numeric(Node *value) {
+    return (Node *)makeFuncExpr(F_NUMERIC_INT8,NUMERICOID,list_make1(value),InvalidOid,InvalidOid,COERCE_EXPLICIT_CAST);
+}
+static Node *slice_bound_or_null(Node *value) {return value?copyObject(value):(Node *)makeNullConst(INT8OID,-1,InvalidOid);}
+static Node *slice_offset(Node *value) {
+    CoalesceExpr *offset=makeNode(CoalesceExpr);offset->coalescetype=INT8OID;offset->args=list_make2(slice_bound_or_null(value),makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(0),false,true));return (Node *)offset;
+}
+static Query *correlated_ordered_relation(Query *original,const DecorrelateContext *context,bool sliced,int64 skip,bool finite,int64 take,bool ties,Query *dynamic) {
     if((!sliced && !original->hasDistinctOn) || ((original->hasAggs || original->havingQual) && !original->groupClause) || original->groupingSets || original->setOperations || original->windowClause || original->limitCount || original->limitOffset || original->hasSubLinks || original->hasTargetSRFs)return NULL;
     CorrelationScope scope={original,context->scope,context->scope->depth+1};if(unsafe_grouped_rhs((Node *)original,&scope))return NULL;
     Query *inner=copyObject(original);List *locals=NIL,*outers=NIL,*remaining=NIL,*prefix=NIL;ListCell *cell,*other;TargetEntry *output=NULL;unsigned reference=0;
@@ -2002,7 +2022,19 @@ static Query *correlated_ordered_relation(Query *original,const DecorrelateConte
     forboth(cell,locals,other,outers){Node *local=lfirst(cell);Oid equality;get_sort_group_operators(exprType(local),false,true,false,NULL,&equality,NULL,NULL);
         OpExpr *test=(OpExpr *)make_opclause(equality,BOOLOID,false,(Expr *)makeVar(1,position++,exprType(local),exprTypmod(local),exprCollation(local),0),(Expr *)lfirst(other),InvalidOid,exprCollation(local));test->opfuncid=get_opcode(equality);conditions=lappend(conditions,test);
     }
-    if(sliced){
+    if(sliced && dynamic){
+        Node *offset=slice_offset(dynamic->limitOffset),*limit=slice_bound_or_null(dynamic->limitCount);
+        Node *zero=(Node *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(0),false,true);
+        NullTest *unbounded=makeNode(NullTest);unbounded->arg=(Expr *)copyObject(limit);unbounded->nulltesttype=IS_NULL;
+        conditions=lappend(conditions,slice_comparison(copyObject(offset),copyObject(zero),">="));
+        conditions=lappend(conditions,makeBoolExpr(OR_EXPR,list_make2(copyObject(unbounded),slice_comparison(copyObject(limit),copyObject(zero),">")),-1));
+        conditions=lappend(conditions,slice_comparison((Node *)makeVar(1,row_slot,INT8OID,-1,InvalidOid,0),copyObject(offset),">"));
+        Oid plus=OpernameGetOprid(list_make2(makeString("pg_catalog"),makeString("+")),NUMERICOID,NUMERICOID);
+        OpExpr *end=(OpExpr *)make_opclause(plus,NUMERICOID,false,(Expr *)slice_numeric(offset),(Expr *)slice_numeric(limit),InvalidOid,InvalidOid);end->opfuncid=get_opcode(plus);
+        Node *before=slice_comparison(slice_numeric((Node *)makeVar(1,ties?rank_slot:row_slot,INT8OID,-1,InvalidOid,0)),(Node *)end,"<=");
+        conditions=lappend(conditions,makeBoolExpr(OR_EXPR,list_make2(unbounded,before),-1));
+    }
+    if(sliced && !dynamic){
         Oid gt;get_sort_group_operators(INT8OID,false,false,true,NULL,NULL,&gt,NULL);
         Expr *row=(Expr *)makeVar(1,row_slot,INT8OID,-1,InvalidOid,0);
         OpExpr *after=(OpExpr *)make_opclause(gt,BOOLOID,false,row,(Expr *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(skip),false,true),InvalidOid,InvalidOid);after->opfuncid=get_opcode(gt);conditions=lappend(conditions,after);
@@ -2015,7 +2047,7 @@ static Query *correlated_ordered_relation(Query *original,const DecorrelateConte
     RangeTblRef *input=makeNode(RangeTblRef);input->rtindex=1;wrapper->jointree=makeFromExpr(list_make1(input),(Node *)make_ands_explicit(conditions));return wrapper;
 }
 static Query *correlated_distinct_relation(Query *original,const DecorrelateContext *context) {
-    return correlated_ordered_relation(original,context,false,0,false,0,false);
+    return correlated_ordered_relation(original,context,false,0,false,0,false,NULL);
 }
 /* Fixed slicing is evaluated after the original DISTINCT/grouped relation.
  * Row numbers skip input rows; peer ranks retain WITH TIES at the end. */
@@ -2063,7 +2095,7 @@ static Query *correlated_slice_relation(Query *original,const DecorrelateContext
     if(!original->limitCount && !original->limitOffset)return NULL;
     int64 skip,take;bool finite;if(!fixed_slice_bounds(original,&skip,&finite,&take))return NULL;
     Query *selection=copyObject(original);selection->limitCount=NULL;selection->limitOffset=NULL;
-    return correlated_ordered_relation(selection,context,true,skip,finite,take,original->limitOption==LIMIT_OPTION_WITH_TIES);
+    return correlated_ordered_relation(selection,context,true,skip,finite,take,original->limitOption==LIMIT_OPTION_WITH_TIES,NULL);
 }
 /* A global aggregate has at most one row after HAVING, including empty
  * input. Slicing removes that result row, never its aggregate input. */
@@ -2083,6 +2115,26 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     if(IsA(node,Aggref)){DecorrelateContext input=*conversion;input.after_group=false;return expression_tree_mutator(node,decorrelate_scalar,&input);}
     if(!IsA(node,SubLink))return expression_tree_mutator(node,decorrelate_scalar,opaque);
     link=(SubLink *)node;if(!IsA(link->subselect,Query))return node;sub=(Query *)link->subselect;exists=link->subLinkType==EXISTS_SUBLINK;grouped=sub->groupClause!=NIL;global_aggregate=!grouped && (sub->hasAggs || sub->havingQual);global_exists=exists && global_aggregate;
+    if((exists || link->subLinkType==EXPR_SUBLINK || link->subLinkType==ANY_SUBLINK || link->subLinkType==ALL_SUBLINK) && (sub->limitCount || sub->limitOffset) && contain_vars_of_level((Node *)sub,1)){
+        int64 skip,take;bool finite;
+        if(!fixed_slice_bounds(sub,&skip,&finite,&take) && (!sub->limitCount || integer_series_fixed_argument(sub->limitCount)) && (!sub->limitOffset || integer_series_fixed_argument(sub->limitOffset))){
+            Query *body=copyObject(sub);body->limitCount=NULL;body->limitOffset=NULL;Query *selected=NULL;
+            if(global_aggregate){
+                CorrelationScope proof={body,conversion->scope,conversion->scope->depth+1};
+                if(!body->groupingSets && !body->setOperations && !body->windowClause && !body->hasSubLinks && !body->hasTargetSRFs && !unsafe_grouped_rhs((Node *)body,&proof)){
+                    Node *zero=(Node *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(0),false,true),*limit=slice_bound_or_null(sub->limitCount);
+                    NullTest *unbounded=makeNode(NullTest);unbounded->arg=(Expr *)copyObject(limit);unbounded->nulltesttype=IS_NULL;
+                    Node *keep=(Node *)makeBoolExpr(AND_EXPR,list_make2(slice_comparison(slice_offset(sub->limitOffset),zero,"="),makeBoolExpr(OR_EXPR,list_make2(unbounded,slice_comparison(limit,copyObject(zero),">")),-1)),-1);
+                    body->havingQual=(Node *)make_and_qual(body->havingQual,keep);selected=body;
+                }
+            }else selected=correlated_ordered_relation(body,conversion,true,0,false,0,sub->limitOption==LIMIT_OPTION_WITH_TIES,sub);
+            if(selected){
+                SubLink *prepared=copyObject(link);prepared->subselect=(Node *)selected;Node *value=decorrelate_scalar((Node *)prepared,opaque);
+                Oid types[3]={ANYELEMENTOID,INT8OID,INT8OID};Oid guard=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("cspark_slice_bounds")),3,types,false);
+                return (Node *)makeFuncExpr(guard,exprType(value),list_make3(value,slice_bound_or_null(sub->limitCount),slice_bound_or_null(sub->limitOffset)),exprCollation(value),InvalidOid,COERCE_EXPLICIT_CALL);
+            }
+        }
+    }
     if((exists || link->subLinkType==EXPR_SUBLINK || link->subLinkType==ANY_SUBLINK || link->subLinkType==ALL_SUBLINK) && global_aggregate && (sub->limitCount || sub->limitOffset) && contain_vars_of_level((Node *)sub,1)){
         Query *selected=correlated_global_slice(sub,conversion);
         if(selected){link=copyObject(link);link->subselect=(Node *)selected;sub=selected;}

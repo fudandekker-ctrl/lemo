@@ -375,7 +375,7 @@ RHS不含可失败表达式且无法证明至多一行时，adapter用既有Limi
 
 正数有限LIMIT在独占Project链下将VALUES模板数截到OFFSET+LIMIT；经过Sort时必须保留全部模板，先检查和排序全部输入，再取所需窗口，不能把语法上的VALUES前缀当作排序结果前缀。零LIMIT在同一独占Project/Sort链下给VALUES的参数输入增加既有恒假Filter，使其输出零行、单元格不求值；模板和纯参数收集关系仍有完整类型及可达性校验，不以假NULL结果替代错误。OFFSET跳过的前缀仍求值；不通过共享根推动裁剪。经过Filter或其他未证明消费者的有限LIMIT继续明确0A000，等待完整需求域。MATERIALIZED共享根保持完整生产者求值契约，外层LIMIT不能隐藏其中的错误。计划描述、字段类型和收集关系整体进入现有保存恢复，不依赖PG存活。
 
-普通SELECT的正数有限LIMIT仅沿独占Project链，在最深的基数守卫投影下增加OFFSET+LIMIT的全局前缀；保留原外层OFFSET，跳过行仍求值。排序所需完整投影域仍可报错，不能越过共享根；PG已将基数守卫Result投影推迟到排序之后时，adapter必须先恢复该排序边界，C++可在其上、守卫投影下取全局前缀。仅在该直接子Sort边界存在时跨过外层排序属性恢复，不把一般排序前投影改成延迟。有限Filter谓词中的守卫、Filter输入中的未物化守卫投影明确拒绝，等待消费者行掩码；纯Filter之后的独占投影可截前缀。无新wire字段，现有v58表达式、最高v67布局和保存恢复沿原契约。
+普通SELECT的正数有限LIMIT仅沿独占Project链，在最深的基数守卫投影下增加OFFSET+LIMIT的全局前缀；保留原外层OFFSET，跳过行仍求值。排序所需完整投影域仍可报错，不能越过共享根；PG已将基数守卫Result投影推迟到排序之后时，adapter必须先恢复该排序边界，C++可在其上、守卫投影下取全局前缀。若PG把内部守卫投影保留在排序前，仅当Project独占、无谓词，排序键可按字段身份重映射且不依赖守卫，其他表达式除内部检查外都不会失败时，才交换Sort/Project并在投影前取排序前缀；否则保留完整域，不把一般可失败投影改成延迟。有限Filter谓词中的守卫、Filter输入中的未物化守卫投影明确拒绝，等待消费者行掩码；纯Filter之后的独占投影可截前缀。无新wire字段，现有v58表达式、最高v67布局和保存恢复沿原契约。
 
 <a id="sql-expression-udf"></a>
 
@@ -558,7 +558,10 @@ LIMIT 0把原纯输入置空，保留关系/函数权限身份和包装的相关
 可失败输出/排序、动态或未证明的边界、分组集、RHS顶层窗口/内部子链接及其他未证明RHS仍受控。该路径复用公共窗口/过滤/Mark/聚合与标量守卫，没有新增协议版本或PG执行业务计算。通用持久重放、全量SQL与物理多机不由专项结果证明。
 
 
-参数化切片的当前缺口已按阶段复核：SQL PREPARE成功，但相关标量、量化及全局聚合的LIMIT $1/OFFSET $2在多组EXECUTE绑定值下仍0A000。不能把一次绑定值写进缓存Query/计划来冒充参数支持，也不能用强制custom plan掩盖generic plan缺口。现有post-parse转换在绑定前完成，后续 owned_expr 的参数值只属于本次Portal；完整支持需要保留边界表达式及按实际消费触发的非负检查。空RHS、外层空输入和未消费CASE分支的错误需求必须分别验证，尚未实现的运行期守卫属于既有架构内的实现工作。
+参数化切片保留缓存Query中的外部整数边界及已证明安全的控制表达式，由owned_expr只为本次Portal绑定值，不冻结参数、不强制custom plan。纯等值相关标量、IN/ANY/ALL、EXISTS、COUNT/MIN/MAX全局聚合沿既有选行/关系域转换；支持普通DISTINCT、DISTINCT ON、显式分组/HAVING、WITH TIES及外层分组/ROLLUP的已验组合。NULL LIMIT不限行，NULL OFFSET按0处理；无效参数在生产者中筛成空关系，消费点仍以v67守卫检查OFFSET再LIMIT，即使RHS为空也不略过。外层空输入、CASE未消费分支和外层有限前缀保留需求语义；SQLSTATE仍可能为远端XX000，不宣称与PG完全一致。
+
+动态结束位置用两个BIGINT精确扩宽NUMERIC后的加法与行号/同序排名比较，完整有符号输入域的和只需20位，不会先发生BIGINT加法溢出。纯度证明只放行这类固定内置扩宽的加法，子表达式仍逐项校验，不能扩为任意NUMERIC算术。无效负参数不会先触发标量多行或边界算术错误。未证明的边界函数、可失败转换、行相关边界和一般可失败RHS仍明确拒绝。
 
 
-运行期边界守卫的底层契约已完成LocalPlan v67：`__cspark_slice_bounds(value, limit, offset)`仅在消费时依次检查OFFSET/LIMIT负值，NULL边界有效，value类型与NULL性原样保留；不能因value为NULL就略过负值检查。Worker原生表达式直接执行，不转回PG或通过业务SQL生成执行。CASE未选分支与空外层输入已有聚焦证明。PG签名转换桥已接入，新部署建立仅供转换的pg_catalog.cspark_slice_bounds(anyelement,bigint,bigint)，PG函数体拒绝计算；实际表达式仍由C++执行。直接守卫已验证Portal绑定、force_custom_plan/force_generic_plan、缓存撤权、VALUES与有限投影消费。普通VALUES即使没有PARAM_EXEC，只要含消费守卫也沿单行种子与延迟消费路径处理；需要完整排序时不能截断未选行。完整参数化切片改写仍未接入，前述SQL EXECUTE缺口继续存在。见[协议](protocols/task.md#localplan-v67-切片边界消费守卫)。
+
+运行期边界守卫的底层契约已完成LocalPlan v67：`__cspark_slice_bounds(value, limit, offset)`仅在消费时依次检查OFFSET/LIMIT负值，NULL边界有效，value类型与NULL性原样保留；不能因value为NULL就略过负值检查。Worker原生表达式直接执行，不转回PG或通过业务SQL生成执行。CASE未选分支与空外层输入已有聚焦证明。PG签名转换桥已接入，新部署建立仅供转换的pg_catalog.cspark_slice_bounds(anyelement,bigint,bigint)，PG函数体拒绝计算；实际表达式仍由C++执行。直接守卫已验证Portal绑定、force_custom_plan/force_generic_plan、缓存撤权、VALUES与有限投影消费。普通VALUES即使没有PARAM_EXEC，只要含消费守卫也沿单行种子与延迟消费路径处理；需要完整排序时不能截断未选行。该桥现已用于上述受控参数化切片改写；generic/custom缓存、空域/需求与精度/权限均有专项对照。见[协议](protocols/task.md#localplan-v67-切片边界消费守卫)。

@@ -63,7 +63,7 @@
 | 窗口聚合参数按选中行求值 | PG17.4 nodeWindowAgg.c；已有原生表达式与聚合函数 | 可失败参数先选帧及EXCLUDE，再求值；空帧不触发参数错误，选中行错误保留；REGR_COUNT全部参数先求值后判NULL；支持完整分区和简单无分区LIMIT前缀 | [契约](../reference/sql-foundations.md#window-aggregate-arguments)及[证据](../work-items/sql-foundations.md)；Filter/分区有限消费者明确拒绝，状态溢出及一般需求域继续补齐；非性能/容量证明 |
 | 比较 ANY / ALL | optimizer/subquery.scala；PG17.4 nodeSubplan.c | v47不相关单列六种比较，ALL以否定比较Mark后NOT；NULL/空/重复和完整右侧域保持 | [本任务证据](../work-items/sql-foundations.md)；一般关联Apply和多列量化仍待补 |
 | 等值相关 DISTINCT ON 的 IN/ANY/ALL | 原排序选行关系、既有三值 Mark | 纯等值相关键，支持整数无损提升及整数/NUMERIC精确公共域，支持纯显式GROUP BY及COUNT/MIN/MAX/HAVING，先在相关域内选行，再比较选行结果；保留NULL、空集、多组及NOT IN语义 | [相关子查询契约](../reference/sql-foundations.md#comparison-correlated-exists)；未证明的类型组合、行数裁剪、全局无分组聚合/分组集/窗口/内部子链接及可失败RHS仍受控 |
-| 纯等值相关 ORDER BY LIMIT/OFFSET | 既有ROW_NUMBER/RANK、Filter与标量/量化消费 | 固定非负边界及已证明的整数常量算术、ALL/NULL、仅OFFSET、WITH TIES；先DISTINCT/DISTINCT ON或分组/HAVING再切片，纯全局COUNT/MIN/MAX结果保留/删除，CTE与外层分组/ROLLUP | [切片契约](../reference/sql-foundations.md#纯等值相关的-order-by-limitoffset)；动态边界、可失败RHS等仍受控 |
+| 纯等值相关 ORDER BY LIMIT/OFFSET | 既有ROW_NUMBER/RANK、Filter与标量/量化消费 | 固定边界、外部整数参数及已证明安全的控制表达式、ALL/NULL、仅OFFSET、WITH TIES；先DISTINCT/DISTINCT ON或分组/HAVING再切片，纯全局COUNT/MIN/MAX结果保留/删除，CTE与外层分组/ROLLUP | [切片契约](../reference/sql-foundations.md#纯等值相关的-order-by-limitoffset)；行相关/可失败边界、可失败RHS等仍受控 |
 | 外层分组后的 IN/ANY/ALL | 既有关系量化转换与组后Mark | 纯普通RHS、已保留选行的DISTINCT ON及显式分组RHS；SELECT/HAVING、ROLLUP、COALESCE键及当前层COUNT/MIN/MAX比较左值 | [消费域契约](../reference/sql-foundations.md#等值相关的分组多行量化关系)；相关字段须由分组键固定，仍保留RHS纯度与阶段检查 |
 | 等值相关的分组多行 IN/ANY/ALL | 既有v66 truth-only Mark、GROUP BY与typed BOOLEAN组合 | 纯COUNT/MIN/MAX及HAVING，多列等值相关键、原有多组结果、NULL/空/重复，VARCHAR与精确DECIMAL(38,10)；组后ROLLUP与纯COALESCE键，聚合前后按消费域连接参数 | [分组量化契约](../reference/sql-foundations.md#等值相关的分组多行量化关系)；非等值、DISTINCT ON、分组集/行裁剪、内部子链接与可失败RHS仍受控 |
 | 不相关EXISTS/NOT EXISTS InitPlan | PG17.4 subselect.c / nodeSubplan.c；既有Limit/COUNT关系 | 多列/NULL输入只按行存在判断，BOOLEAN NOT NULL；空/分组/HAVING/集合/原LIMIT/OFFSET及CTE保留；条件位置的可失败子图仍拒绝，待需求域 | [契约](../reference/sql-foundations.md#exists-initplan)与[本任务证据](../work-items/sql-foundations.md)；37条专项及停PG保存DAG恢复，不代表一般Apply完成 |
@@ -137,4 +137,4 @@ searched CASE、COALESCE、AND/OR/NOT内的生成嵌套标量基数状态已按�
 
 纯相关比较已接SMALLINT/INTEGER/BIGINT到无约束NUMERIC的精确扩宽，含DECIMAL量化/标量相关键、组后及INT64最小值相邻值比较；窄化/未知精度调整仍受控。PG纯GROUP BY的Group节点已统一承接，常量键消去后的空输入仍零行，详见[类型与Group契约](../reference/sql-foundations.md#整数与numeric的无损关联扩宽及普通group)。
 
-LocalPlan v67新增切片边界消费守卫，Worker/协议及PG签名桥已闭环，直接守卫通过Portal参数与custom/generic缓存检查；完整PG参数化LIMIT/OFFSET改写尚未接入。该底层能力不是SQL参数化切片验收，见[协议契约](../reference/protocols/task.md#localplan-v67-切片边界消费守卫)。
+LocalPlan v67新增切片边界消费守卫，Worker/协议及PG签名桥已闭环，直接守卫通过Portal参数与custom/generic缓存检查；受控纯等值相关参数化切片已接入，custom/generic下106条PG结果及34条错误检查通过，另有精度/缓存撤权检查。其余边界不外推为支持，见[协议契约](../reference/protocols/task.md#localplan-v67-切片边界消费守卫)。

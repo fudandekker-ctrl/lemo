@@ -1137,3 +1137,18 @@ slice-guard-pg-resident.log实际暴露普通VALUES无PARAM_EXEC时未进入延�
 slice-guard-pg-values-build.log最终功能构建通过；runs/pg-resident-wv6xqewa/slice-guard-acceptance.json实际25项精确检查：force_custom_plan/force_generic_plan各六组绑定值、三类负值（NULL value仍校验，两负值先OFFSET），CASE/空输入、排序后有限投影、普通VALUES有限/零消费；需要完整排序的VALUES仍报负LIMIT。slice-guard.bound实际包含CSPARK_LOCAL_PLAN67与新函数。缓存准备语句撤销EXECUTE后42501，初次ACL夹具用未授权master角色失败记录在slice-guard-pg-delivery.log；改用夹具已授权cspark_reader后通过，不扩大master授权。
 
 runs/pg-resident-2eb88zgv/deferred-scalar-acceptance.json旧VALUES标量消费/错误/恢复专项通过；slice-guard-pg-core.log pg_adapter/module_boundaries 2/2通过（0.62秒）。Python语法、diff与改动链接检查通过；Worker/v67编解码功能未改，复用前批对应证据，不重复全量/性能验收。该签名桥和直接参数守卫不是完整的LIMIT $1/OFFSET $2转换，原三类SQL EXECUTE缺口仍待接入；不能提前宣布参数化切片完成。未推送，总目标active。
+
+
+## 参数化相关切片：符号边界、消费守卫与排序前缀
+
+基线840dec8。在缓存Query保留外部整数参数及已证明安全的控制表达式，重写为每个相关键域内既有ROW_NUMBER/RANK与过滤；本次Portal的owned_expr绑定实际参数。动态上界使用两个整数精确扩宽NUMERIC后的加法，完整有符号BIGINT域的和仅20位，避免LIMIT+OFFSET先溢出。纯度只新增固定整数扩宽的NUMERIC加法证明，参数/子表达式仍按原总性规则检查。零/负LIMIT及负OFFSET使生产者为空，最终v67守卫仍在实际结果消费时校验OFFSET再LIMIT，空RHS不会隐藏负值，也不会先触发标量多行错误。全局COUNT/MIN/MAX/HAVING按零/一结果行保留；没有冻结缓存值或强制custom plan。
+
+旧诊断parameter-slice-implementation.log的断言不接受现已正确出现的NULL LIMIT多行标量错误，改为真实PG结果/错误对照。扩展矩阵parameter-slice-matrix.log随后发现外层ORDER BY键后LIMIT 1仍提前触发未取行的基数错误；parameter-prefix-debug.log保留失败。PG把内部检查投影放在Sort下，旧逻辑不跨越；现仅对独占、无谓词且除了内部检查之外都不会失败的Project，按字段身份重映射不依赖守卫的排序键，交换Sort/Project，再沿既有有限前缀。带守卫排序键或其他可失败表达式不移动，字段Schema随输入保持。首轮C++编译误用order成员，修正为sort_keys后parameter-prefix-final-build.log功能构建通过；两种缓存前缀各自与PG匹配，不关闭检查来过测试。
+
+runs/pg-resident-k42ewtzf/parameter-slice-acceptance.json / parameter-slice-combinations.log实际106条独立PG结果及34条错误检查：force_custom_plan/force_generic_plan、标量/IN/NOT IN/EXISTS、全局聚合/HAVING、普通DISTINCT与DISTINCT ON、显式分组、WITH TIES、ROLLUP/COALESCE、INTEGER/SMALLINT参数，NULL/空域与INT64_MAX端点；32条负边界检查包含有外层行但全空RHS，两负值先OFFSET，另2条守卫排序键保留完整域并报多行。CASE未选分支与空外层输入不报错；外层独占有序前缀只检查所需行。原生远端错误仍可能XX000，未宣称PG SQLSTATE全部对齐。
+
+runs/pg-resident-aw647gpp/parameter-slice-acceptance.json / parameter-slice-types-acl.log另有4条PG结果与1条ACL检查：generic下NUMERIC(38,10)直接返回BOOL区别末位，证明参数切片与值守卫保留精度；缓存查询撤销RHS列权限后即使LIMIT 0仍42501。旧固定切片runs/pg-resident-ticyar0p/correlated-slice-acceptance.json 22结果/2基数错误/2 ACL通过；旧runs/pg-resident-foq69it_/scalar-consumers-acceptance.json 30结果/6基数错误及原保存恢复专项通过。
+
+parameter-slice-core.log选中的pg_adapter/module_boundaries通过；其首次bound_plan二进制未新链接，不将该项当作当前源码证据。parameter-slice-bound-build.log重链接后parameter-slice-bound-current.log实际bound_plan 1/1通过（3.02秒），未重复其他已通过检查。Python语法、diff及改动链接检查通过；最后只更新注释/文档，功能未改，无无关全量/性能/物理多机验收。先前参数失败诊断JSON保留，当前parameter-slice-audit入口已转为成功验收别名。初始批量编辑断言未落盘时的parameter-slice-first.log仍是旧制品诊断，不作实现验收。
+
+本批接入的是纯等值相关、外部整数参数及受控边界表达式。行相关/可失败边界、一般可失败RHS、共享/复杂消费等其他未证明形状仍有普通实现工作；当前main新鲜核对仍e230bbf未额外整合。未推送，总目标active。
