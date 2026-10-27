@@ -34,6 +34,93 @@ CSPARK_PRIVATE_PG_DEBUG=1 ./build/cspark coordinator-serve 127.0.0.1:19090 runs/
 
 同一进程内相同 ID、SQL 文本和分区数重复提交幂等；ID 搭配不同参数拒绝。结果目标文件必须不存在。状态为 queued/running/succeeded/failed/cancelled，失败细节在 status 中。取消排队查询立即转 cancelled；运行查询接受取消后等待任务退出和清理，终态不再发布结果。终态取消返回 terminal。
 
+## 优化开关使用手册
+
+### 配置入口和生效范围
+
+Master编译开关统一使用 `--optimizer-rule NAME=on|off`，可重复指定，支持 `coordinator-serve`、`sql`、`explain`。只接受小写 `on` / `off`；未知规则名和非法值直接报错。同一规则重复配置时，最后一个值生效。
+
+- 常驻PG/psql业务：在 `coordinator-serve` 启动时配置，作用于该Coordinator后续新编译的查询。修改时正常重启服务，不清理原查询目录；先妥善处理在途查询。
+- `sql` / `explain`：为本次编译传参，正常SQL编译仍要求已有 `CSPARK_FRONTEND_DSN`；显式 `--bound-plan` 可使用已有语义输入。`sql` 的输出目录必须新建。
+- 不是SQL `SET` 参数，也不是Worker参数；`cluster-sql` / `cluster-submit` 不接收这些编译开关，应配置服务端。
+- 保存的执行计划已经固定选择；改变开关不会修改旧图，恢复仍按原图执行。关闭优化不关闭类型、NULL、分区兼容、行袋及发布校验，显式共享输出边界继续保留。
+
+### 本轮三项默认关闭的规则
+
+|规则名|默认|作用与边界|
+|---|---|---|
+|`auto-mapjoin`|off|执行前根据来源统计自动选广播。仅Auto等值InnerJoin可选任一侧，LeftSemiJoin只选右侧；保留Probe分区。未知或超限仍选Hash。|
+|`projection-normalization`|off|批处理单消费者安全纯投影链，帮助后续识别完整生产等价；保留类型、NULL、求值及独立输出边界。|
+|`composite-hash-satisfaction`|off|追踪多列隐藏Hash的有序列来源，已有相同桶布局可满足后续要求时沿用分区，避免重复Shuffle。|
+
+`--projection-normalization on|off` 是第二项的兼容别名，与 `--optimizer-rule projection-normalization=on|off` 修改同一字段，仍按参数顺序最后一个值生效。
+
+MapJoin只沿安全Project/Filter传递完整固定来源统计，不猜过滤比例，不推测Join/Aggregate等中间结果规模。候选限制：来源stored bytes≤8MiB、rows≤100000、stored bytes×规划分区数≤64MiB。stored bytes是压缩文件量，不是解压后Hash表内存，限制是规划启发式；本轮没有新增阈值CLI。显式 `sql` / `explain --join-strategy shuffle` 不会被自动MapJoin覆盖；`--join-strategy broadcast-right` 仍是原有显式策略，不是自动选择。
+
+先只试MapJoin，其他两项保持默认关闭；以下命令替换README中的Coordinator启动命令，Worker和常驻PG部署方式不变：
+
+```sh
+./build/cspark coordinator-serve 127.0.0.1:19090 runs/coordinator-mapjoin \
+  --table orders=runs/input/a.parquet --frontend-role "$USER" \
+  --optimizer-rule auto-mapjoin=on
+```
+
+需要对照三个开关的组合时，保留其余服务参数，追加：
+
+```sh
+--optimizer-rule auto-mapjoin=on \
+--optimizer-rule projection-normalization=on \
+--optimizer-rule composite-hash-satisfaction=on
+```
+
+上述片段是追加参数，不是单独命令。回退本轮三项新规则时分别改为 `off`，或省略这三项以使用默认值；已有Exchange复用仍保持默认开启。
+
+单次查看计划的完整示例（来源文件需存在，SQL编译服务须已部署）：
+
+```sh
+./build/cspark explain \
+  --table orders=runs/input/a.parquet \
+  --sql 'SELECT l.user_id AS left_id, r.user_id AS right_id FROM orders l JOIN orders r ON l.user_id = r.user_id' \
+  --optimizer-rule auto-mapjoin=on \
+  --projection-normalization off \
+  --optimizer-rule composite-hash-satisfaction=off
+```
+
+此示例使用同表自连接展示MapJoin配置；是否触发取决于来源统计及阈值，可通过计划说明检查。
+
+### 已有默认开启的16项规则
+
+|规则名|作用|
+|---|---|
+|`remove-identity-project`|删除恒等投影|
+|`collapse-project`|原有投影合并|
+|`push-filter`|安全过滤下推|
+|`prune-project`|投影裁列|
+|`reassociate-join`|受限Join重排|
+|`project-join-keys`|Join键投影优化|
+|`top-k`|有界TopK选择|
+|`range-sort`|末端Range排序选择|
+|`hash-satisfaction`|已有单键Hash满足要求|
+|`single-satisfaction`|已有Single满足要求|
+|`semi-hash-propagation`|SemiJoin同键属性传递|
+|`aggregate-hash-propagation`|聚合分组键属性传递|
+|`exchange-reuse`|完整生产计算等价的已有Exchange复用|
+|`aggregate-exchange-reuse`|将上述复用扩展到AVG/SUM、已准入可失败表达式、Scalar/Empty/Gather|
+|`bucket-reuse`|Hash桶数整除兼容复用|
+|`source-packing-reuse`|直接来源扫描打包不同仍可复用|
+
+例如只关闭桶数兼容扩展，追加 `--optimizer-rule bucket-reuse=off`；只关闭AVG/SUM等扩展，追加 `--optimizer-rule aggregate-exchange-reuse=off`。后者保留原有受限聚合复用，不意味着全部聚合禁止共享。
+
+规则配置字段独立，机会存在自然依赖：关闭 `exchange-reuse` 后，聚合、桶数和扫描打包扩展都不再发挥复用作用；关闭属性传播会减少Hash满足机会。复合Hash沿用不要求普通 `hash-satisfaction` 开启。不同规则可能产生相同最终图，因此不能要求每次开关都改变Stage数。
+
+### AQE、检查与性能对照
+
+`coordinator-serve --aqe on|off` 是独立的运行时总开关，默认on；AQE子策略目前尚未逐条拆分。它与执行前MapJoin、投影规范化和复合Hash沿用不是同一个开关。隔离初始规划效果时在服务启动参数中使用 `--aqe off`，正常默认值保持on。
+
+`explain` 的计划说明包含 `optimizer_rules=...`；投影另有 `projection_normalization` / `normalization_rewrites`，MapJoin触发时说明包含 `auto MapJoin build=0|1`、来源规模及阈值（0是左侧，1是右侧）。先确认配置与触发原因，再核对结果、实际保存执行图中的Stage和Exchange。Exchange/Stage编号可以不连续，不能按最大编号计数；一条规则没触发时先检查统计是否缺失、规模是否超限或算子是否不在支持范围。
+
+同一数据、制品和并行度下逐项开关对照，保持AQE配置一致，分别记录结果、实际Stage/Exchange和请求耗时；不要把Stage减少直接视为提速。当前SF0.01原Q14/Q64：默认46/49个Stage，仅MapJoin为36/27，三项组合为29/27；同制品三轮测量的Q14组合耗时中位数高于默认，因此三项继续默认off。这只是本机小数据证据。完整制品、结果及性能样本见[验收记录](work-items/q14-q64-exchange-closeout.md#initial-mapjoin)。
+
 ## FIFO 与执行诊断
 
 真实集群在 Registry 同一把容量锁下检查前序就绪任务、成员资格并预留，防止槽位在探测与预留之间释放时后序查询插队。master 按查询接纳顺序裁决已就绪任务，查询内按就绪登记顺序；仅排队或编译中的前序查询不占槽，不抢占在途任务。前序任务在可用节点上无法执行时，后续查询可以使用剩余容量。普通重试保留查询优先级，输入丢失的依赖修复经原查询协调器重新提交任务子集，不改变固定计划。输入失效时该任务集先退役并停止新派发，后台核对旧在途执行；DAG 可以组织必要上游修复，其他查询及无关分支继续使用可用容量。未知终止仍保留预留。

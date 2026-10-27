@@ -16,7 +16,7 @@
 |---|---|
 | [常驻 PG frontend](resident-frontend.md)、[frontend–master 协议](frontend-master-protocol.md) | 一次部署、原生 PG 接入、固定来源、自有计划和有界结果 |
 | [SQL](sql.md)、[前端](frontend.md) | 常驻编译入口、能力及历史兼容边界 |
-| [常驻集群](cluster.md) | 当前 Coordinator、成员管理、查询与命令协议 |
+| [常驻集群](cluster.md)、[优化开关手册](cluster.md#优化开关使用手册) | Coordinator、查询、19项编译规则默认值、配置/回退和AQE区别 |
 | [Worker](worker.md) | 当前单实例、多连接及资源配置 |
 | [网络执行](network.md) | 任务传输、镜像、取消、故障与恢复 |
 | [任务协议](task-protocol.md)、[执行计划](execution-plan.md) | 当前版本的数据契约 |
