@@ -788,3 +788,12 @@ Python语法、219文件模块边界和diff检查通过。仅PG转换模块变�
 batch-h10-build.log模块构建通过；batch-h10-companions.log通过，runs/pg-resident-83wy2ab2/expression-exists-acceptance.json实际111条独立PG结果、原8条门禁及8条基数错误。新增TEXT常量+生成列+NULL BIGINT、按第二列倒序LIMIT、零步长LIMIT 0、force_generic_plan CASE/COALESCE伴随参数的true/false/NULL三组。原H9单目标、参数表达式与标量组合证据继续通过。Python语法、219文件模块边界及diff检查通过。
 
 仅模块构建及此入口，复用未改v63执行与C++适配器证据，无全量/恢复/性能重跑。更复杂目标SRF表达式、输入行展开、zip、可失败伴随值、LATERAL及新图权限撤销/恢复仍待补齐；未推送，总目标保持开放。
+
+<a id="input-target-series-h11"></a>
+## H11：纯输入上的行独立目标整数 SRF
+
+基线494031b。目标生成器不引用输入字段且参数已是纯可绑定树时，可沿既有序列关系与cross product展开每个输入行；但若步长会失败，提前建立序列可能在原ProjectSet无输入时错误。本批仅接默认步长或无损扩宽后的固定非零/NULL步长，对输入关系/过滤/伴随目标全树做原纯度证明（证明副本将SRF目标换常量、忽略外层LIMIT/OFFSET而非修改SQL），再追加RTE_FUNCTION及fromlist引用，原字段身份/权限和排序目标保持。现有输入rtable不重置，生成器Var指向新索引；多个SRF、输入相关LATERAL及失败需求仍门禁。
+
+batch-h11-build.log模块构建通过；batch-h11-input-series.log通过，runs/pg-resident-8513m2n5/expression-exists-acceptance.json实际116条独立PG结果、原8条门禁与8条基数错误。新增原extension-assessment的SELECT id,generate_series(1,3) WHERE id=0转正（同SQL移入supported列表）、降序与NULL伴随label、空输入、NULL端点和排序LIMIT/OFFSET。Python语法、219文件模块边界及diff检查通过。
+
+无新wire/C++/Worker/master/core改动，仅模块与此入口，复用既有v63关系/Join及C++适配器证据，未跑全量/恢复/性能或原extension-assessment大入口。动态/零步长在输入空域的按需初始化、可失败输入、CTE/聚合窗口种子、zip和LATERAL仍待补，不将安全cross product子集称作一般ProjectSet实现。未推送，总目标保持开放。

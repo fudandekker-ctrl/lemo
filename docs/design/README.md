@@ -1867,7 +1867,7 @@ PG拥有generate_series的INTEGER/BIGINT重载、参数类型和原函数EXECUTE
 
 固定PG17.4 int.c/int8.c的generate_series_step_*在首调用检查零步长，整数加法溢出表示终止；FunctionScan与ProjectSet是不同语义入口。固定DuckDB1.4.3 range.cpp使用hugeint边界的原生table-in/table-out核，Worker绑定LogicalGet与一个三列原生单行输入，复用其局部状态/执行；参数不交给会提前除零的绑定期基数估计。INTEGER结果按已验证的输入域转换，WITH ORDINALITY沿固定bind_table_function.cpp的无排序ROW_NUMBER绑定；生成器保留一条逻辑分区，不引入Source假表、PG业务Executor或业务SQL重生成。
 
-固定原生核会将current_idx转换到有符号int64，因此当前完整行域不得超过INT64_MAX；校验用无溢出的无符号距离/步长商证明，不截断。零步长保持为可失败节点，安全的非零/NULL参数才进入既有子查询需求域；H9仅将无FROM/原rtable/CTE、无聚合/窗口/子链接且唯一生成器为整数目标SRF时改为既有FunctionScan；H10允许其余输出为已证明纯、无行引用的常量/参数控制表达式。WHERE仅无条件或常量；原函数权限和输出名称/ORDER/LIMIT保留。相关LATERAL、一般目标列表SRF/输入行扩展、多函数ROWS FROM的zip/NULL补齐、算术/其他复杂参数与其他返回类型不由此开放。无mapped来源的generate_series/unnest也进入业务准入，不让未支持的类型或形状转回PG执行。
+固定原生核会将current_idx转换到有符号int64，因此当前完整行域不得超过INT64_MAX；校验用无溢出的无符号距离/步长商证明，不截断。零步长保持为可失败节点，安全的非零/NULL参数才进入既有子查询需求域；H9仅将无FROM/原rtable/CTE、无聚合/窗口/子链接且唯一生成器为整数目标SRF时改为既有FunctionScan；H10允许其余输出为已证明纯、无行引用的常量/参数控制表达式。WHERE仅无条件或常量；原函数权限和输出名称/ORDER/LIMIT保留。H11另接纯输入关系上的单目标行独立生成器，以既有cross product展开；步长须默认或固定非零/NULL，输入/过滤/伴随列均须纯，防止空输入下提前建立生成器暴露错误。相关LATERAL、其余目标SRF、多函数ROWS FROM的zip/NULL补齐、算术/其他复杂参数与其他返回类型不由此开放。无mapped来源的generate_series/unnest也进入业务准入，不让未支持的类型或形状转回PG执行。
 
 master在创建Stage/Task依赖前强制降低LIMIT 0为同Schema Empty，删除仅被该需求引用的节点/来源/共享根；其他真实消费者仍保留原共享生产者。此规则独立于可选优化器开关，原BoundPlan不被修改，PG绑定/权限检查仍执行；不能先物化输入再在结果阶段丢掉全部行。新节点复用v62字节布局的expressions/Schema，旧接收端拒绝v63及未知节点，外层协议和19种类型不变；当前零步长仍沿远端XX000，不声称PG22023映射完成。实际证据与剩余范围见[H2交付](../work-items/sql-foundations.md#integer-series-h2)。
 

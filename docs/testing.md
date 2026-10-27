@@ -193,3 +193,5 @@ H8在`pg_expression_exists`增加通用计划的整数GREATEST/LEAST范围钳制
 H9在`pg_expression_exists`补SELECT generate_series独立入口、按输出倒序LIMIT、LIMIT 0/WHERE false保护零步长、通用计划CASE/COALESCE参数；原integer-series入口的同一旧门禁SQL转为正结果，不删除原查询。未重复运行其恢复大入口。
 
 H10在`pg_expression_exists`补目标整数SRF的TEXT/NULL/BIGINT常量伴随列、按生成值排序LIMIT、零步长LIMIT 0，以及force_generic_plan CASE参数伴随列的true/false/NULL条件。输入行、多生成器和可失败伴随表达式仍门禁。
+
+H11在`pg_expression_exists`新增原target_series门禁SQL的正结果、输入行降序展开、空输入、NULL端点、排序LIMIT/OFFSET；extension-assessment同一原SQL移至supported列表。步长可能失败及可失败输入不因此开放，无恢复大入口重跑。

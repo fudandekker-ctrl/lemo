@@ -1951,26 +1951,39 @@ static void normalize_values(NormalizeContext *normalization){
 static void convert_scope(ParseState *pstate,QueryScope *scope,List *explicit_casts,List *group_checks);
 typedef struct ConvertSublinks {ParseState *pstate;QueryScope *scope;List *explicit_casts;List *group_checks;} ConvertSublinks;
 typedef struct PrepareQueryContext {const CorrelationScope *scope;List **group_checks;} PrepareQueryContext;
-/* A standalone target generator with pure companions has one scalar seed row.
+/* A row-independent target generator with pure companions uses an owned cross product.
  * Bind it as the existing owned relation, preserving LIMIT/ORDER semantics.
- * Multiple SRFs, input rows and aggregate/window evaluation stay separate. */
+ * Multiple SRFs and aggregate/window evaluation stay separate. */
 static void standalone_target_series(Query *query) {
-    if(!query->hasTargetSRFs || !query->jointree || query->jointree->fromlist || query->rtable || query->cteList ||
+    if(!query->hasTargetSRFs || !query->jointree || query->cteList ||
        query->hasAggs || query->hasWindowFuncs || query->groupClause || query->groupingSets || query->havingQual ||
        query->hasSubLinks || query->setOperations)return;
-    if(query->jointree->quals && !IsA(query->jointree->quals,Const))return;
+    const bool input=query->jointree->fromlist!=NIL;
+    if(!input && (query->rtable || (query->jointree->quals && !IsA(query->jointree->quals,Const))))return;
     TargetEntry *target=NULL;ListCell *cell;
     foreach(cell,query->targetList){TargetEntry *entry=lfirst(cell);
         if(cspark_pg_integer_series((Node *)entry->expr)){if(target || entry->resjunk)return;target=entry;}
-        else if(expression_returns_set((Node *)entry->expr) || !integer_series_fixed_argument((Node *)entry->expr))return;
+        else if(expression_returns_set((Node *)entry->expr) || (!input && !integer_series_fixed_argument((Node *)entry->expr)))return;
     }
     if(!target)return;
     RangeTblFunction *function=makeNode(RangeTblFunction);function->funcexpr=(Node *)copyObject(target->expr);function->funccolcount=1;
     (void)integer_series_call(function);
+    if(input){
+        FuncExpr *call=(FuncExpr *)function->funcexpr;
+        if(list_length(call->args)==3){Node *step=lthird(call->args);
+            while(IsA(step,FuncExpr) && list_length(((FuncExpr *)step)->args)==1)step=linitial(((FuncExpr *)step)->args);
+            if(!IsA(step,Const))return;Const *fixed=(Const *)step;
+            if(!fixed->constisnull){int64 value=fixed->consttype==INT2OID?DatumGetInt16(fixed->constvalue):fixed->consttype==INT4OID?DatumGetInt32(fixed->constvalue):DatumGetInt64(fixed->constvalue);if(!value)return;}
+        }
+        Query *proof=copyObject(query);proof->limitCount=NULL;proof->limitOffset=NULL;proof->hasTargetSRFs=false;
+        foreach(cell,proof->targetList){TargetEntry *entry=lfirst(cell);if(entry->resno==target->resno)entry->expr=(Expr *)makeConst(INT4OID,-1,InvalidOid,4,Int32GetDatum(0),false,true);}
+        CorrelationScope scope={proof,NULL,0};if(unsafe_grouped_rhs((Node *)proof,&scope))return;
+    }
+
     RangeTblEntry *rte=makeNode(RangeTblEntry);rte->rtekind=RTE_FUNCTION;rte->functions=list_make1(function);rte->inFromCl=true;
-    rte->eref=makeAlias("__target_series",list_make1(makeString("value")));query->rtable=list_make1(rte);
-    RangeTblRef *source=makeNode(RangeTblRef);source->rtindex=1;query->jointree->fromlist=list_make1(source);
-    target->expr=(Expr *)makeVar(1,1,exprType(function->funcexpr),-1,InvalidOid,0);query->hasTargetSRFs=false;
+    rte->eref=makeAlias("__target_series",list_make1(makeString("value")));query->rtable=lappend(query->rtable,rte);
+    RangeTblRef *source=makeNode(RangeTblRef);source->rtindex=list_length(query->rtable);query->jointree->fromlist=lappend(query->jointree->fromlist,source);
+    target->expr=(Expr *)makeVar(source->rtindex,1,exprType(function->funcexpr),-1,InvalidOid,0);query->hasTargetSRFs=false;
 }
 static bool prepare_query(Node *node,void *opaque) {
     if(!node)return false;check_stack_depth();

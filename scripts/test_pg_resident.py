@@ -965,6 +965,14 @@ def main():
                 query(body);oracle(body)
                 for arguments in ('NULL,true','2,false','2,NULL'):check('EXECUTE target_companion('+arguments+')')
                 query('DEALLOCATE target_companion');oracle('DEALLOCATE target_companion')
+                for sql in [
+                    'SELECT id,generate_series(1,3) FROM business.items WHERE id=0',
+                    'SELECT a.id,a.label,generate_series(3,1,-1) AS value FROM business.items a WHERE a.id<2 ORDER BY a.id,value',
+                    'SELECT a.id,generate_series(1,3) AS value FROM business.items a WHERE a.id<0 ORDER BY a.id,value',
+                    'SELECT a.id,generate_series(NULL::integer,3) AS value FROM business.items a ORDER BY a.id,value',
+                    'SELECT a.id,generate_series(1,3) AS value FROM business.items a WHERE a.id<2 ORDER BY a.id,value LIMIT 2 OFFSET 1',
+                ]:check(sql)
+
 
 
 
@@ -4243,12 +4251,12 @@ def main():
                     ('recursive_union_distinct',"WITH RECURSIVE t(v) AS (SELECT id FROM business.items WHERE id=0 UNION SELECT v FROM t) SELECT v FROM t"),
                     ('recursive_unused',"WITH RECURSIVE t(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM t WHERE v<3) SELECT id FROM business.items WHERE id=0"),
                     ('lateral_series',"SELECT a.id,s.v FROM business.items a CROSS JOIN LATERAL generate_series(1,a.id) s(v) WHERE a.id<4"),
-                    ('target_series',"SELECT id,generate_series(1,3) FROM business.items WHERE id=0"),
                     ('rows_from_zip',"SELECT a.id,s.x,s.y FROM business.items a CROSS JOIN ROWS FROM(generate_series(1,2),generate_series(1,3)) s(x,y) WHERE a.id=0"),
                     ('unnest',"SELECT a.id,u.v FROM business.items a CROSS JOIN unnest(ARRAY[1,NULL,2]) u(v) WHERE a.id=0"),
                 ]
                 supported=[]
                 for sql,wanted in [
+                    ("SELECT id,generate_series(1,3) FROM business.items WHERE id=0",[('0',str(i)) for i in range(1,4)]),
                     ("SELECT a.id,s.v FROM business.items a CROSS JOIN generate_series(1,3) s(v) WHERE a.id=0",[('0',str(i)) for i in range(1,4)]),
                     ("SELECT a.id,s.v,s.n FROM business.items a CROSS JOIN generate_series(1,3) WITH ORDINALITY s(v,n) WHERE a.id=0",[('0',str(i),str(i)) for i in range(1,4)]),
                 ]:
