@@ -548,3 +548,14 @@ RHS须经既有纯度检查，原等值/相关聚合路径保留。多个相关�
 batch-f11-native-fixed-build.log构建通过；batch-f11-compound-fixed.log主路径通过，runs/pg-resident-96z11vja/compound-exists-acceptance.json独立PG 8条结果：等值+范围、多范围/同字段去重、F10原两个比较不可能同时成立的SQL转正、NULL文本/布尔、重复/NULL外值、NOT、三列共享CTE/CASE/LIMIT、按组COUNT FILTER及WHERE/LIMIT。OR与原可空多列IN输出两类仍0A000。最后仅补C ABI非Mark不得携带标记的围栏，相关SQL路径与Worker未变，复用上述SQL证据。最终batch-f11-close-build.log通过无新增警告；local_plan 1/1（0.51秒，batch-f11-protocol.log）验证新模式往返、旧65拒绝、Schema空值性、模式与左右分离约束。
 
 按加速要求未跑Worker全套、恢复、全量或性能；私有恒键是正确性降低，不宣称高效，也不是新的分布式分区规则。更多类型/极值/错误顺序、持久重放及原M1 RPC/容量期限风险仍未关闭；OR、计算键、分组后/深层相关、可失败RHS和一般相关标量继续推进。注册pg_compound_exists，现99项；Python语法、219文件模块边界、新文档锚点和diff检查通过。未推送，目标未结束。
+
+<a id="boolean-exists-f12"></a>
+## F12：纯 OR/AND 相关 EXISTS 与已计算字段边界
+
+基线fd45897。EXISTS对OR可按同一RHS域分成外层非空布尔OR；本批有界展开相关AND/OR，各分支复用F10/F11量化/Mark，局部分支复用原不相关EXISTS InitPlan。纯度检查覆盖完整关系与原WHERE，目标/无LIMIT排序沿EXISTS规则不求值；构造分支不修改outer查询，任一分支不适配时不留下半个JOIN。普通等值/单比较优先，局部OR仍保留原RHS过滤，不受64相关分支/64深度预算误拒绝；原图预算仍有效。无协议/19类型/Worker或PG core变化，最高66。
+
+实际第7条按组COUNT FILTER原SQL出现comparison type mismatch。临时PG计划输出runs/sql-foundations/f12-filter-pg-plan.txt确认输入依次active/id/label正确；C++诊断发现聚合之后的第二个标记把旧label槽位3读成新BOOLEAN __mark19。原因是aggregate已由字段保存结果，attach_params随后仍向下遍历原聚合体并再次连接其中的子查询。修复为参数收集及需求检查遇到child.fields已表示的表达式即停止，保持原求值边界和字段权威；不是跳过表达式校验或按类型猜测选列。临时日志/诊断代码全部移除，原失败SQL保留。
+
+batch-f12-binding-build.log构建通过无新增警告，pg_adapter 1/1（0.57秒，batch-f12-adapter.log）。最终仅PG分支优先/局部OR保护及测试无序比较调整，模块构建batch-f12-local-build.log通过；batch-f12-boolean-bag.log主路径通过，runs/pg-resident-lbltidjf/boolean-exists-acceptance.json独立PG实际8条结果、2类门禁：原F11 OR拒绝转正，AND包OR、互斥分支加等值、局部空RHS、NULL/重复/NOT、共享CTE/CASE/排序LIMIT与按组COUNT FILTER。65个局部备选原SQL不改，按完整bag比较（无ORDER BY，初次误用逐行比较），检查22个true及1个false而非删除差异；128个相关分支超过64预算明确0A000，可失败MOD RHS仍0A000。
+
+只运行必要适配器core及本主路径；未跑协议/Worker全套、性能、恢复或全仓回归，不将新图说成已重放。计算键、分组后/更深相关、含LIMIT/聚合/窗口的复杂分支、可失败关系需求及一般相关标量继续实施；纯度支持仍以既有来源白名单为准。注册pg_boolean_exists，现100项；Python语法、模块边界219文件、新文档锚点及diff检查通过。旧部署/运行证据保留，未推送，目标保持开放。

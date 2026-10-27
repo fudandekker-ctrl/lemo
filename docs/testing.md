@@ -141,3 +141,5 @@ SQL表达式UDF主路径：`pg_sql_udf`使用sql-udf-contract入口，验证五�
 相关比较EXISTS主路径：`pg_comparison_exists`对独立PG检查五种比较和双操作数方向、NULL/空/重复、NOT、未求值目标、共享CTE/CASE/LIMIT与聚合FILTER，原9条结果并新增F11原多条件门禁SQL的结果断言；计算键仍明确拒绝。仅PG转换模块变化时运行此入口并构建模块即可，复用未改v47协议/Mark内核证据，不默认重跑全量或恢复。
 
 多比较相关EXISTS：`pg_compound_exists`对独立PG检查8条AND/多字段/同字段去重、NULL/重复/NOT、共享CTE/CASE/LIMIT与聚合FILTER，保留“分别可满足但不能同一行满足”的原SQL。无等值键双范围用例必须判false，防止固定DuckDB多条件NestedLoop Mark的OR式匹配；Worker使用私有公共键保留原生Hash Mark完整AND。另选local_plan验证66往返、65拒绝、nullable模式与新模式隔离；不默认全量/性能/恢复。F10原多条件拒绝已转正，旧证据按基线保留。
+
+布尔相关EXISTS：`pg_boolean_exists`对独立PG检查8条OR/AND分支、NOT/NULL/重复、纯局部分支、共享CTE/CASE/LIMIT及聚合FILTER；无ORDER BY的局部OR原SQL按完整bag比较，保留False/True数量与重复。另验128个相关组合超过64预算及可失败RHS拒绝。修改参数连接边界另选pg_adapter；本批无新协议/Worker实现，不默认回归其全套或恢复。F11原OR门禁SQL已转正，历史证据保留。

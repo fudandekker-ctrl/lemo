@@ -1495,7 +1495,7 @@ typedef struct DecorrelateContext {Query *outer;bool after_group;const Correlati
 /* EXISTS over a pure comparison can use the existing quantified mark path:
  * outer OP ANY(inner) IS TRUE discards UNKNOWN exactly like EXISTS's WHERE.
  * The subquery retains its relational source and local filters. */
-static Node *decorrelate_comparison_exists(SubLink *link,const DecorrelateContext *context) {
+static Node *decorrelate_comparison_exists(SubLink *link,const DecorrelateContext *context,bool allow_equal) {
     Query *sub=(Query *)link->subselect;List *remaining=NIL,*tests=NIL,*targets=NIL;ListCell *cell;bool unequal=false;
     if(context->after_group || link->subLinkType!=EXISTS_SUBLINK || sub->hasAggs || sub->groupClause || sub->havingQual)return NULL;
     sub=copyObject(sub);
@@ -1519,12 +1519,45 @@ static Node *decorrelate_comparison_exists(SubLink *link,const DecorrelateContex
         parameter->paramtype=local->vartype;parameter->paramtypmod=local->vartypmod;parameter->paramcollid=local->varcollid;parameter->location=-1;
         test->args=list_make2(outer,parameter);tests=lappend(tests,test);
     }
-    if(!tests || !unequal)return NULL; // Preserve the existing equality decorrelation.
+    if(!tests || (!unequal && !allow_equal))return NULL; // Preserve the ordinary equality path.
     sub->jointree->quals=(Node *)make_ands_explicit(remaining);sub->targetList=targets;sub->sortClause=NIL;
     CorrelationScope right={sub,context->scope,context->scope->depth+1};
     if(contain_vars_of_level((Node *)sub,1) || unsafe_grouped_rhs((Node *)sub,&right))return NULL;
     SubLink *quantified=copyObject(link);quantified->subLinkType=ANY_SUBLINK;quantified->subselect=(Node *)sub;quantified->testexpr=(Node *)make_ands_explicit(tests);quantified->operName=NIL;
     return having_is_true((Node *)quantified);
+}
+/* Pure EXISTS distributes over OR, including AND products. Build branches
+ * without changing the outer relation; an unsupported branch leaves the
+ * original query untouched. This is semantic lowering, not another planner. */
+static List *exists_boolean_branches(Node *node,unsigned depth,bool *overflow) {
+    if(depth>=64){*overflow=true;return NIL;}
+    if(!contain_vars_of_level(node,1) || !IsA(node,BoolExpr) || ((BoolExpr *)node)->boolop==NOT_EXPR)return list_make1(list_make1(node));
+    BoolExpr *boolean=(BoolExpr *)node;List *result=boolean->boolop==AND_EXPR?list_make1(NIL):NIL;ListCell *cell;
+    foreach(cell,boolean->args){List *part=exists_boolean_branches(lfirst(cell),depth+1,overflow);if(*overflow)return NIL;
+        if(boolean->boolop==OR_EXPR){if(list_length(result)+list_length(part)>64){*overflow=true;return NIL;}result=list_concat(result,part);}
+        else {List *product=NIL;ListCell *left,*right;
+            if(list_length(result)*list_length(part)>64){*overflow=true;return NIL;}
+            foreach(left,result)foreach(right,part)product=lappend(product,list_concat_copy(lfirst(left),lfirst(right)));result=product;
+        }
+    }
+    return result;
+}
+static Node *decorrelate_boolean_exists(SubLink *link,const DecorrelateContext *context) {
+    Query *sub=(Query *)link->subselect;bool overflow=false;List *results=NIL;ListCell *cell;
+    if(context->after_group || link->subLinkType!=EXISTS_SUBLINK || sub->hasAggs || sub->groupClause || sub->havingQual)return NULL;
+    for(int level=2;level<=64;++level)if(contain_vars_of_level((Node *)sub,level))return NULL;
+    List *branches=exists_boolean_branches((Node *)canonicalize_qual((Expr *)sub->jointree->quals,false),0,&overflow);
+    if(overflow)cspark_pg_unsupported("correlated EXISTS Boolean expansion exceeds 64 branches or depth");
+    if(list_length(branches)<=1)return NULL;
+    Query *proof=copyObject(sub);proof->targetList=NIL;proof->sortClause=NIL;
+    CorrelationScope right={proof,context->scope,context->scope->depth+1};
+    if(unsafe_grouped_rhs((Node *)proof,&right))return NULL;
+    foreach(cell,branches){SubLink *branch=copyObject(link);Query *body=(Query *)branch->subselect;
+        body->jointree->quals=(Node *)make_ands_explicit(copyObject(lfirst(cell)));
+        if(!contain_vars_of_level((Node *)body,1)){results=lappend(results,branch);continue;}
+        Node *converted=decorrelate_comparison_exists(branch,context,true);if(!converted)return NULL;results=lappend(results,converted);
+    }
+    return (Node *)make_orclause(results);
 }
 static bool fixed_outer_group_keys(Query *outer,List *keys,List **refs) {
     ListCell *cell,*group,*target;
@@ -1568,7 +1601,8 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     link=(SubLink *)node;if(!IsA(link->subselect,Query))return node;sub=(Query *)link->subselect;exists=link->subLinkType==EXISTS_SUBLINK;grouped=sub->groupClause!=NIL;global_aggregate=!grouped && (sub->hasAggs || sub->havingQual);global_exists=exists && global_aggregate;
     if((!exists && link->subLinkType!=EXPR_SUBLINK) || !contain_vars_of_level((Node *)sub,1))return node;
     if(!outer->jointree->fromlist || sub->setOperations || sub->groupingSets || sub->windowClause || sub->limitCount || sub->limitOffset || sub->distinctClause || sub->hasSubLinks || sub->hasTargetSRFs || contain_volatile_functions((Node *)sub))return node;
-    if(exists){Node *comparison=decorrelate_comparison_exists(link,conversion);if(comparison)return comparison;}
+    if(exists){Node *comparison=decorrelate_comparison_exists(link,conversion,false);if(comparison)return comparison;
+        Node *boolean=decorrelate_boolean_exists(link,conversion);if(boolean)return boolean;}
     if(!exists && !sub->hasAggs && !grouped && !sub->havingQual)return node;
     sub=copyObject(sub);CorrelationScope right={sub,conversion->scope,conversion->scope->depth+1};clauses=make_ands_implicit(canonicalize_qual((Expr *)sub->jointree->quals,false));
     foreach(cell,clauses){Node *clause=lfirst(cell);

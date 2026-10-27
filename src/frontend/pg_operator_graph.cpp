@@ -560,7 +560,7 @@ class GraphAdapter {
     View attach_params(View child,const CsparkPgOperator &op,uint32_t ordinal=0) {
         std::map<uint32_t,const CsparkPgExpr *> needed;
         std::function<void(const CsparkPgExpr *,bool)> demand=[&](const CsparkPgExpr *e,bool conditional){
-            if(!e)return;
+            if(!e || child.fields.count(signature(e)))return;
             if(e->kind==CSPARK_PG_EXEC_PARAM && conditional && fallible_exists_.count(e->slot))
                 throw std::invalid_argument("conditional fallible EXISTS requires demand-sensitive subquery execution");
             if(e->kind==CSPARK_PG_EXEC_PARAM && conditional && fallible_scalars_.count(e->slot))
@@ -569,7 +569,9 @@ class GraphAdapter {
         };
         for(uint32_t i=0;i<op.outputs;++i)demand(op.target[i].expression,false);demand(op.predicate,false);demand(op.post_predicate,false);
         for(uint32_t i=0;i<op.groups;++i)demand(op.group[i],false);for(uint32_t i=0;i<op.orders;++i)demand(op.order[i].expression,false);
-        std::function<void(const CsparkPgExpr *)> collect=[&](const CsparkPgExpr *e){if(!e)return;
+        // An aggregate/projection already represented by a field must not
+        // reattach its input subqueries in the new output namespace.
+        std::function<void(const CsparkPgExpr *)> collect=[&](const CsparkPgExpr *e){if(!e || child.fields.count(signature(e)))return;
             if(e->kind==CSPARK_PG_EXEC_PARAM){needed.emplace(e->slot,e);return;}
             for(uint32_t i=0;i<e->children;++i)collect(e->args[i]);};
         for(uint32_t i=0;i<op.outputs;++i)collect(op.target[i].expression);collect(op.predicate);collect(op.post_predicate);
