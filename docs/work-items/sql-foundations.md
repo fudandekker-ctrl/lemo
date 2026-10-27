@@ -1055,3 +1055,10 @@ Python语法与diff检查通过，无无关全量/恢复/性能重跑。混合�
 初次mixed-distinct-resident.log暴露原纯度检查连1::smallint常量也拒绝，补常量范围证明后通过。最终mixed-distinct-literals-build.log模块构建通过，仅含原1904/1905行copyObject指针类型警告，无新增警告。runs/pg-resident-hh7tt4gk/mixed-distinct-acceptance.json通过18条独立PG结果及2条窄化/错误边界：六组双向整数与NUMERIC组合、标量与量化、NULL/缺组、BIGINT最小值及相邻整数、带小数不匹配NUMERIC、SMALLINT/INTEGER上下限。变量BIGINT到INTEGER保留0A000；32768::smallint在PG规划阶段返回22003，与独立PG相同。首轮错误边界误要求0A000，mixed-distinct-final.log记录失败；修正断言后mixed-distinct-delivery.log通过，没有更改SQL或降低错误要求。
 
 runs/pg-resident-0mss7hdp/distinct-quantified-acceptance.json的13结果/3门禁通过，浮点相关键继续拒绝，内部LIMIT与可失败RHS不变。mixed-distinct-core.log的pg_adapter/module_boundaries 2/2通过；Python语法与diff检查通过。不重复无关广域/恢复/性能验收。当前main仍e230bbf，未额外整合；无推送，总目标active。
+
+
+## 显式分组与HAVING后的相关DISTINCT ON
+
+基线17e8c35。grouped-distinct-audit.log复现纯GROUP BY后DISTINCT ON标量0A000。correlated_distinct_relation现保留原显式分组、COUNT/MIN/MAX与HAVING，把局部相关键同时追加到分组维度、DISTINCT ON/ORDER前缀及输出。在固定相关域内这些键为常量，因此不会拆分原组；选行后才执行现有标量基数守卫或量化Mark。标量转换在包装后重置原聚合阶段标记，避免把已物化关系误认成外层全局聚合。无显式分组的全局聚合、分组集/窗口、内部子链接与可失败聚合仍不由此开放。
+
+grouped-distinct-build.log模块构建通过；runs/pg-resident-dv74tg8g/grouped-distinct-acceptance.json实际10条独立PG结果及1条基数错误：COUNT排序选择相反首行、MAX与NULL/缺组、四种量化运算、纯Group无Agg、COUNT/HAVING删除组、外层ROLLUP与MATERIALIZED CTE。多个DISTINCT ON组仍与PG21000对照报多行，不能用最终MAX/MIN合并组。runs/pg-resident-ium75cu5/grouped-quantified-acceptance.json既有16条结果/2门禁通过。普通无分组DISTINCT ON/helper路径未改变，复用上一批同类型/精确公共类型证据；未重跑广域/恢复/性能。Python语法与diff检查通过，未推送，总目标active。

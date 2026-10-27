@@ -1932,7 +1932,7 @@ static bool exact_correlation_keys(Node **local,Node **outer) {
 /* Keep ordered first-row selection inside each fixed correlation domain;
  * aggregate only the selected relation when checking scalar cardinality. */
 static Query *correlated_distinct_relation(Query *original,const DecorrelateContext *context) {
-    if(!original->hasDistinctOn || original->hasAggs || original->groupClause || original->havingQual || original->groupingSets || original->setOperations || original->windowClause || original->limitCount || original->limitOffset || original->hasSubLinks || original->hasTargetSRFs)return NULL;
+    if(!original->hasDistinctOn || ((original->hasAggs || original->havingQual) && !original->groupClause) || original->groupingSets || original->setOperations || original->windowClause || original->limitCount || original->limitOffset || original->hasSubLinks || original->hasTargetSRFs)return NULL;
     CorrelationScope scope={original,context->scope,context->scope->depth+1};if(unsafe_grouped_rhs((Node *)original,&scope))return NULL;
     Query *inner=copyObject(original);List *locals=NIL,*outers=NIL,*remaining=NIL,*prefix=NIL;ListCell *cell,*other;TargetEntry *output=NULL;unsigned reference=0;
     foreach(cell,inner->targetList){TargetEntry *entry=lfirst(cell);if(entry->ressortgroupref>reference)reference=entry->ressortgroupref;if(!entry->resjunk){if(output)return NULL;output=entry;}}
@@ -1951,7 +1951,7 @@ static Query *correlated_distinct_relation(Query *original,const DecorrelateCont
     foreach(cell,inner->targetList){TargetEntry *entry=lfirst(cell);if(entry==output)result_slot=position;entry->resno=position++;entry->resjunk=false;entry->resname=psprintf("__distinct_input_%d",entry->resno);names=lappend(names,makeString(pstrdup(entry->resname)));}
     foreach(cell,locals){Node *key=lfirst(cell);int slot=position++;TargetEntry *entry=makeTargetEntry((Expr *)copyObject(key),slot,psprintf("__distinct_key_%d",slot),false);SortGroupClause *group=makeNode(SortGroupClause);Oid lt,eq;
         entry->ressortgroupref=++reference;get_sort_group_operators(exprType(key),true,true,false,&lt,&eq,NULL,&group->hashable);
-        group->tleSortGroupRef=entry->ressortgroupref;group->eqop=eq;group->sortop=lt;prefix=lappend(prefix,group);inner->targetList=lappend(inner->targetList,entry);names=lappend(names,makeString(pstrdup(entry->resname)));
+        group->tleSortGroupRef=entry->ressortgroupref;group->eqop=eq;group->sortop=lt;prefix=lappend(prefix,group);if(original->groupClause)inner->groupClause=lappend(inner->groupClause,copyObject(group));inner->targetList=lappend(inner->targetList,entry);names=lappend(names,makeString(pstrdup(entry->resname)));
     }
     inner->distinctClause=list_concat(copyObject(prefix),inner->distinctClause);inner->sortClause=list_concat(copyObject(prefix),inner->sortClause);
     // The inner query is now one lexical level deeper. Its local CTEs stay
@@ -1979,6 +1979,12 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
         Query *selected=correlated_distinct_relation(sub,conversion);
         if(!selected)return node;
         link=copyObject(link);link->subselect=(Node *)selected;sub=selected;
+    }
+    if(link->subLinkType==EXPR_SUBLINK && sub->hasDistinctOn && sub->groupClause){
+        Query *selected=correlated_distinct_relation(sub,conversion);
+        if(!selected)return node;
+        link=copyObject(link);link->subselect=(Node *)selected;sub=selected;
+        grouped=false;global_aggregate=false;global_exists=false;
     }
     Node *quantified=decorrelate_quantified(link,conversion);if(quantified)return decorrelate_scalar(quantified,opaque);
     if((!exists && link->subLinkType!=EXPR_SUBLINK) || !contain_vars_of_level((Node *)sub,1))return node;
