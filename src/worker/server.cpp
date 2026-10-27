@@ -28,10 +28,45 @@ uint64_t elapsed_ns(std::chrono::steady_clock::time_point start) {
 uint64_t wall_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
+// Optional local diagnostics: preserve real phase intervals, including pipeline
+// nesting, so parallel Worker elapsed time can be unioned rather than summed.
+struct AttemptIntervals {
+    struct Span { const char *phase; uint64_t begin, end; };
+    bool enabled = std::getenv("CSPARK_WORKER_INTERVAL_TRACE") != nullptr;
+    bool complete = true;
+    fs::path path;
+    TaskIdentity identity;
+    std::vector<Span> spans;
+    std::chrono::steady_clock::time_point origin = std::chrono::steady_clock::now();
+    uint64_t epoch = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
+    uint64_t clock() const { return epoch + elapsed_ns(origin); }
+    void record(const char *phase, uint64_t begin, uint64_t end) noexcept {
+        if (!enabled) return;
+        try { spans.push_back({phase,begin,end}); } catch (...) { complete=false; }
+    }
+    ~AttemptIntervals() {
+        if (!enabled) return;
+        record("attempt",epoch,clock());
+        try {
+            fs::create_directories(path.parent_path());
+            std::ofstream out(path);
+            out << "CSPARK_WORKER_INTERVALS 1 " << complete << ' ' << std::quoted(identity.query_id)
+                << ' ' << task_name(identity) << '\n';
+            for (const auto &span : spans) out << span.phase << ' ' << span.begin << ' ' << span.end << '\n';
+        } catch (...) { /* Missing/incomplete diagnostics never change task authority. */ }
+    }
+};
 struct PhaseTimer {
     uint64_t &counter;
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-    ~PhaseTimer() { counter += elapsed_ns(start); }
+    AttemptIntervals *intervals = nullptr;
+    const char *name = nullptr;
+    uint64_t begin = intervals && intervals->enabled ? intervals->clock() : 0;
+    ~PhaseTimer() {
+        counter += elapsed_ns(start);
+        if (begin) intervals->record(name,begin,intervals->clock());
+    }
 };
 struct AttemptMeasurement {
     WorkerTimings &destination;
@@ -704,6 +739,11 @@ struct WorkerServer::Impl {
     }
 
     void execute(const std::shared_ptr<Entry> &entry) {
+        AttemptIntervals intervals;
+        if (intervals.enabled) {
+            intervals.identity = entry->request.spec.identity;
+            intervals.path = session_root / "execution-traces" / (remote_task_key(intervals.identity) + ".intervals");
+        }
         AttemptMeasurement measurement{timing_totals,mutex,entry->measurement,entry->measurement_ready,entry->finished_ms,{}};
         auto check_cancel = [&] {
             std::lock_guard<std::mutex> lock(mutex);
@@ -718,7 +758,7 @@ struct WorkerServer::Impl {
         std::set<uint32_t> cached_inputs;
         std::vector<BroadcastInputLease> broadcast_leases;
         {
-            PhaseTimer phase{measurement.value.input_fetch_ns};
+            PhaseTimer phase{measurement.value.input_fetch_ns, std::chrono::steady_clock::now(), &intervals, "fetch"};
             for(size_t i=0;i<spec.inputs.size();++i) {
                 const auto &source=entry->request.files[i];
                 if(!spec.inputs[i].range || !spec.inputs[i].uri.empty() || spec.inputs[i].empty ||
@@ -785,7 +825,7 @@ struct WorkerServer::Impl {
             if (succeeded) fetch_bytes += file.bytes;
         };
         if (!pipelined) {
-            PhaseTimer phase{measurement.value.input_fetch_ns};
+            PhaseTimer phase{measurement.value.input_fetch_ns, std::chrono::steady_clock::now(), &intervals, "fetch"};
             ShuffleReader{}.fetch_many(reads, read_budget, check_cancel, finished);
         }
         write_task_spec(folder / "execution.task", spec);
@@ -817,12 +857,12 @@ struct WorkerServer::Impl {
                     value.task_execute_ns -= wait;
                 }
             } accounting{measurement.value, pipeline_ns, consume_ns};
-            PhaseTimer phase{measurement.value.task_execute_ns};
+            PhaseTimer phase{measurement.value.task_execute_ns, std::chrono::steady_clock::now(), &intervals, "execute"};
             TaskInputPipeline pipeline;
             if (pipelined) pipeline = [&](const TaskInputConsumer &consume) {
-                PhaseTimer pipeline_phase{pipeline_ns};
+                PhaseTimer pipeline_phase{pipeline_ns, std::chrono::steady_clock::now(), &intervals, "pipeline"};
                 ShuffleReader{}.fetch_pipeline(reads, read_budget, check_cancel, finished, [&](uint32_t i) {
-                    PhaseTimer compute_phase{consume_ns};
+                    PhaseTimer compute_phase{consume_ns, std::chrono::steady_clock::now(), &intervals, "pipeline_consume"};
                     consume(spec.inputs[i]);
                 });
             };
