@@ -1046,3 +1046,12 @@ Python编译/diff检查通过，本轮无引擎变更，未运行回归或推送
 模块distinct-quantified-build.log构建通过；runs/pg-resident-on2wvmtx/distinct-quantified-acceptance.json实际13条独立PG结果与3条0A000门禁，覆盖升降序、ANY/ALL/IN/NOT IN、NULL左值/选中NULL、空集、NULL相关键、多组与MATERIALIZED CTE。门禁保留可失败RHS、混合类型相关键与内部LIMIT；未修改这些SQL来换通过。runs/pg-resident-q0r74yhv/correlated-quantified-acceptance.json的既有14条PG结果通过。纯选行helper与标量分支未改，复用ad8d3f8的9结果/3基数错误及136组合结果/7门禁/8基数错误、pg_adapter/module_boundaries 2/2证据，不宣称其在新模块重复执行；无公共协议或Worker变化。
 
 Python语法与diff检查通过，无无关全量/恢复/性能重跑。混合类型键、可失败RHS与其余已记录普通实现边界继续推进；递归工作表/非内联UDF/日历时区契约仍是独立讨论项。未推送，总目标active。
+
+
+## DISTINCT ON相关键的精确公共类型
+
+基线b6b06c6。correlated_distinct_relation的同类型限制改为exact_correlation_keys：SMALLINT/INTEGER/BIGINT向较宽整数提升，整数与NUMERIC统一为NUMERIC。只使用PG固定内置无损转换，不把整数经浮点转回，不采用可能改变相等域的窄化。相关键前缀、包装输出及最终等值条件使用同一公共类型；正反操作数方向一致。纯度检查另加exact_integer_literal_cast，只证明固定内置int4/int8到较小整数的常量转换且数值在目标范围；NULL允许，变量窄化/越界值不因此安全化。
+
+初次mixed-distinct-resident.log暴露原纯度检查连1::smallint常量也拒绝，补常量范围证明后通过。最终mixed-distinct-literals-build.log模块构建通过，仅含原1904/1905行copyObject指针类型警告，无新增警告。runs/pg-resident-hh7tt4gk/mixed-distinct-acceptance.json通过18条独立PG结果及2条窄化/错误边界：六组双向整数与NUMERIC组合、标量与量化、NULL/缺组、BIGINT最小值及相邻整数、带小数不匹配NUMERIC、SMALLINT/INTEGER上下限。变量BIGINT到INTEGER保留0A000；32768::smallint在PG规划阶段返回22003，与独立PG相同。首轮错误边界误要求0A000，mixed-distinct-final.log记录失败；修正断言后mixed-distinct-delivery.log通过，没有更改SQL或降低错误要求。
+
+runs/pg-resident-0mss7hdp/distinct-quantified-acceptance.json的13结果/3门禁通过，浮点相关键继续拒绝，内部LIMIT与可失败RHS不变。mixed-distinct-core.log的pg_adapter/module_boundaries 2/2通过；Python语法与diff检查通过。不重复无关广域/恢复/性能验收。当前main仍e230bbf，未额外整合；无推送，总目标active。

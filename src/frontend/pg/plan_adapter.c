@@ -1481,6 +1481,16 @@ static bool exact_decimal_literal_cast(FuncExpr *function) {
     if(dot){while(end>dot+1 && end[-1]=='0')--end;if(end-dot-1>scale)return false;}
     return true;
 }
+static bool exact_integer_literal_cast(FuncExpr *cast) {
+    if(list_length(cast->args)!=1 || cast->funcformat==COERCE_EXPLICIT_CALL || !IsA(linitial(cast->args),Const))return false;
+    Const *value=linitial_node(Const,cast->args);Oid from=value->consttype,to=cast->funcresulttype;
+    bool builtin=(from==INT4OID && to==INT2OID && cast->funcid==F_INT2_INT4) ||
+        (from==INT8OID && to==INT2OID && cast->funcid==F_INT2_INT8) ||
+        (from==INT8OID && to==INT4OID && cast->funcid==F_INT4_INT8);
+    if(!builtin)return false;if(value->constisnull)return true;
+    int64 number=from==INT4OID?DatumGetInt32(value->constvalue):DatumGetInt64(value->constvalue);
+    return to==INT2OID?(number>=PG_INT16_MIN && number<=PG_INT16_MAX):(number>=PG_INT32_MIN && number<=PG_INT32_MAX);
+}
 static bool unsafe_grouped_expression(Node *node,void *opaque) {
     CorrelationSafety *safety=opaque;ListCell *cell;if(!node)return false;check_stack_depth();
     if(++safety->memo->entries>100000)return true;
@@ -1516,7 +1526,7 @@ static bool unsafe_grouped_expression(Node *node,void *opaque) {
         if(get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE || !name ||
            (strcmp(name,"=") && strcmp(name,"<>") && strcmp(name,"<") && strcmp(name,"<=") && strcmp(name,">") && strcmp(name,">=")))return true;
     }else if(IsA(node,FuncExpr)){FuncExpr *func=(FuncExpr *)node;Oid from;
-        if(exact_decimal_literal_cast(func))return false;
+        if(exact_decimal_literal_cast(func) || exact_integer_literal_cast(func))return false;
         if(get_func_namespace(func->funcid)!=PG_CATALOG_NAMESPACE || list_length(func->args)!=1 || func->funcformat==COERCE_EXPLICIT_CALL)return true;
         from=exprType(linitial(func->args));
         const bool integer_numeric=func->funcresulttype==NUMERICOID &&
@@ -1906,6 +1916,19 @@ static Node *lift_nested_scalar(Node *node,void *opaque) {
     }
     return expression_tree_mutator(node,lift_nested_scalar,opaque);
 }
+/* Normalize only exact domains: signed integer widening, or integer to
+ * NUMERIC. Floating and narrowing coercions need their own equivalence proof. */
+static bool exact_correlation_keys(Node **local,Node **outer) {
+    Oid a=exprType(*local),b=exprType(*outer),common;
+    if(a==b)return true;
+    bool ai=a==INT2OID || a==INT4OID || a==INT8OID,bi=b==INT2OID || b==INT4OID || b==INT8OID;
+    if(ai && bi)common=a==INT8OID || b==INT8OID?INT8OID:INT4OID;
+    else if((ai && b==NUMERICOID) || (a==NUMERICOID && bi))common=NUMERICOID;
+    else return false;
+    *local=coerce_to_common_type(NULL,copyObject(*local),common,"correlation key");
+    *outer=coerce_to_common_type(NULL,copyObject(*outer),common,"correlation key");
+    return true;
+}
 /* Keep ordered first-row selection inside each fixed correlation domain;
  * aggregate only the selected relation when checking scalar cardinality. */
 static Query *correlated_distinct_relation(Query *original,const DecorrelateContext *context) {
@@ -1920,7 +1943,7 @@ static Query *correlated_distinct_relation(Query *original,const DecorrelateCont
         if(!name || strcmp(name,"=") || list_length(comparison->args)!=2 || get_func_namespace(get_opcode(comparison->opno))!=PG_CATALOG_NAMESPACE)return NULL;
         Node *local=linitial(comparison->args),*outer=lsecond(comparison->args);unsigned a=correlation_operand_side(local),b=correlation_operand_side(outer);
         if(a==2 && b<=1){Node *swap=local;local=outer;outer=swap;}else if(!(a<=1 && b==2))return NULL;
-        if(exprType(local)!=exprType(outer))return NULL;
+        if(!exact_correlation_keys(&local,&outer))return NULL;
         locals=lappend(locals,copyObject(local));outers=lappend(outers,copyObject(outer));
     }
     if(!locals)return NULL;inner->jointree->quals=(Node *)make_ands_explicit(remaining);if(contain_vars_of_level((Node *)inner,1))return NULL;

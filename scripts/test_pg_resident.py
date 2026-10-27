@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -763,7 +763,7 @@ def main():
             (root/'values-subqueries-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'recovery':recovery,'cached_relation_acl_revocation':True,'large_bound_bytes':len(large_wire.encode()),'workers':[worker_endpoint,peer_endpoint],'semantics':'existing scalar/mark producers plus complete-input VALUES; unsafe producer/cardinality/cell evaluation remains explicit gate'},indent=2)+'\n')
             print('PASS parameterized VALUES '+str(len(evidence))+' SQL queries',flush=True)
             return
-        if args.case in ('distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
+        if args.case in ('mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
             evidence=[];error_evidence=[]
             oracle_data=root/'aggregate-oracle';run([install/'bin/initdb','-D',oracle_data,'-A','trust','--no-locale','--encoding=UTF8'])
             oracle_log=(root/'aggregate-oracle.log').open('w');logs.append(oracle_log)
@@ -795,6 +795,29 @@ def main():
                         except Exception:raise AssertionError((sql,actual,wanted))
                         assert abs(av-bv)<=Decimal('1e-10')*max(1,abs(bv)),(sql,actual,wanted)
                 evidence.append({'sql':sql,'rows':len(rows)});return expected
+            if args.case=='mixed-distinct':
+                for inner,outer in [('smallint','integer'),('integer','smallint'),('integer','bigint'),('bigint','integer'),('numeric(38,2)','bigint'),('bigint','numeric(38,2)')]:
+                    rhs=f'(VALUES (1::{inner},1,7,1),(1::{inner},1,8,2),(2::{inner},1,NULL::integer,1)) b(k,g,v,s)'
+                    lhs=f'(VALUES (1::{outer}),(2::{outer}),(3::{outer}),(NULL::{outer})) a(k)'
+                    check(f'SELECT a.k,(SELECT DISTINCT ON(b.g) b.v FROM {rhs} WHERE b.k=a.k ORDER BY b.g,b.s DESC) FROM {lhs} ORDER BY a.k NULLS FIRST')
+                    check(f'SELECT a.k,7 IN(SELECT DISTINCT ON(b.g) b.v FROM {rhs} WHERE a.k=b.k ORDER BY b.g,b.s DESC) FROM {lhs} ORDER BY a.k NULLS FIRST')
+                rhs="(VALUES ('-9223372036854775808'::bigint,1,7,1),('-9223372036854775808'::bigint,1,8,2),('-9223372036854775807'::bigint,1,9,1)) b(k,g,v,s)"
+                lhs='(VALUES (-9223372036854775808.00::numeric(38,2)),(-9223372036854775807.00::numeric(38,2)),(-9223372036854775807.01::numeric(38,2))) a(k)'
+                check(f'SELECT a.k,(SELECT DISTINCT ON(b.g) b.v FROM {rhs} WHERE b.k=a.k ORDER BY b.g,b.s DESC) FROM {lhs} ORDER BY a.k')
+                check(f'SELECT a.k,8=ANY(SELECT DISTINCT ON(b.g) b.v FROM {rhs} WHERE a.k=b.k ORDER BY b.g,b.s DESC) FROM {lhs} ORDER BY a.k')
+                for value,kind in [('-32768','smallint'),('32767','smallint'),('-2147483648','integer'),('2147483647','integer')]:
+                    check(f"SELECT a.k,(SELECT DISTINCT ON(b.g) b.v FROM (VALUES (CAST('{value}'::bigint AS {kind}),1,7,1),(CAST('{value}'::bigint AS {kind}),1,8,2)) b(k,g,v,s) WHERE b.k=a.k ORDER BY b.g,b.s DESC) FROM (VALUES ('{value}'::bigint),(NULL::bigint)) a(k) ORDER BY a.k NULLS FIRST")
+                gates=[]
+                for sql,code in [
+                    ('SELECT (SELECT DISTINCT ON(b.g) b.v FROM (VALUES (2147483648::bigint,1,7),(2::bigint,1,8)) b(k,g,v) WHERE b.k::integer=a.k ORDER BY b.g) FROM (VALUES (1),(2)) a(k)','0A000'),
+                    ('SELECT (SELECT DISTINCT ON(b.g) b.v FROM (VALUES (32768::smallint,1,7),(2::smallint,1,8)) b(k,g,v) WHERE b.k=a.k ORDER BY b.g) FROM (VALUES (1),(2)) a(k)','22003'),
+                ]:
+                    rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']==code,(sql,rows,errors)
+                    if code=='22003':
+                        _,pg_errors,_,_=oracle_client.query(sql);assert pg_errors and pg_errors[0]['C']==code,(sql,pg_errors)
+                    gates.append({'sql':sql,'error':errors[0]['C']})
+                (root/'mixed-distinct-acceptance.json').write_text(json.dumps({'queries':evidence,'gates':gates},indent=2)+'\n')
+                print('PASS mixed DISTINCT ON '+str(len(evidence))+' PG results and '+str(len(gates))+' narrowing/error boundaries',flush=True);return
             if args.case=='distinct-quantified':
                 rhs='(VALUES (1,1,1,1),(1,1,2,2),(2,1,NULL::integer,1),(2,1,7,2),(3,1,NULL::integer,1),(3,1,7,2),(3,2,8,1)) b(k,g,v,s)'
                 lhs='(VALUES (1,1),(1,2),(2,7),(3,8),(4,9),(NULL::integer,1),(1,NULL::integer)) a(k,v)'
@@ -805,7 +828,7 @@ def main():
                 gates=[]
                 for sql in [
                     f'SELECT a.v IN(SELECT DISTINCT ON(b.g) b.v/0 FROM {rhs} WHERE b.k=a.k ORDER BY b.g,b.s) FROM {lhs}',
-                    f'SELECT a.v IN(SELECT DISTINCT ON(b.g) b.v FROM {rhs} WHERE b.k::bigint=a.k ORDER BY b.g,b.s) FROM {lhs}',
+                    f'SELECT a.v IN(SELECT DISTINCT ON(b.g) b.v FROM {rhs} WHERE b.k::real=a.k ORDER BY b.g,b.s) FROM {lhs}',
                     f'SELECT a.v IN(SELECT DISTINCT ON(b.g) b.v FROM {rhs} WHERE b.k=a.k ORDER BY b.g,b.s LIMIT 1) FROM {lhs}',
                 ]:
                     rows,errors,_,_=client.query(sql)
