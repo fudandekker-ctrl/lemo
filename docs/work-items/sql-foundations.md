@@ -591,3 +591,10 @@ batch-f15-build.log模块构建通过；batch-f15-distinct.log通过，runs/pg-r
 基线3b59ff8。固定PG17.4 subselect.c simplify_EXISTS_query对limitCount调用eval_const_expressions，只有INT8 Const且NULL或正数才移除。本批复用该折叠规则；先复制RHS去未用目标/排序及LIMIT并做原完整纯度检查，只有无聚合/分组/HAVING且无OFFSET的纯关系通过才复制SubLink并移除LIMIT。避免把提前停止改为完整域后暴露可失败行；原查询、非EXISTS标量、零/负/动态LIMIT与OFFSET不修改，原后续准入/校验继续生效。无新wire/Worker/master/core变化。
 
 batch-f16-build.log模块构建通过；batch-f16-limit.log通过，runs/pg-resident-0t6wezep/expression-exists-acceptance.json实际21条独立PG结果和原4条错误/门禁：新增LIMIT 1非等值、LIMIT 3等值/NOT、LIMIT NULL与DISTINCT/OR、NULL/重复VALUES及LIMIT (1+1)。Python语法、219文件模块边界和diff检查通过。只跑此必要入口与模块构建，未跑全量/恢复/性能；动态/零/OFFSET及可失败RHS需求仍是明确缺口，不能据此宣称一般相关LIMIT已完成。未推送，总目标继续开放。
+
+<a id="offset-exists-f17"></a>
+## F17：纯等值相关 EXISTS 的常量 OFFSET
+
+基线31147c9。OFFSET会改变有无行，不能沿F16正数LIMIT规则直接删。本批先对完整RHS（包含目标/排序）移除LIMIT/OFFSET后做原纯度证明，再按PG常量折叠读取INT8偏移及正数/NULL上界。OFFSET 0/NULL移除后复用现有比较/布尔路径；正数k改为全局COUNT(*) HAVING COUNT(*)>k，并接原F6等值键分组/空聚合及后分组固定域路径，重复行按COUNT(*)计数，缺匹配用COUNT=0的HAVING结果。无DISTINCT/原聚合/GROUP BY/HAVING前提；动态、负偏移、零LIMIT及非等值正偏移保留原拒绝，未引入Apply或另一套规划。
+
+batch-f17-build.log模块构建通过；batch-f17-offset.log通过，runs/pg-resident-56v5p0qu/expression-exists-acceptance.json实际25条独立PG结果及原4条错误/门禁：新增非等值OFFSET 0、LIMIT 1/OFFSET NULL、NULL/重复VALUES上OFFSET 1及LIMIT 1/OFFSET 2/NOT、外层GROUP BY上的LIMIT NULL/OFFSET (1+1)。Python语法、219文件模块边界及diff检查通过。无新wire/Worker/master/core变化；按加速要求只此入口及模块构建，未跑全量/恢复/性能。更广范围COUNT极值、ROLLUP、多类型/错误顺序未新增验证；非等值正偏移、动态OFFSET、零LIMIT及可失败RHS需求继续推进。未推送，目标保持开放。

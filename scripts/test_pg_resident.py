@@ -825,6 +825,12 @@ def main():
                     'SELECT a.id,EXISTS(SELECT DISTINCT b.label FROM business.items b WHERE b.id<a.id OR b.id=a.id LIMIT NULL) FROM business.items a ORDER BY a.id',
                     'SELECT a.id,EXISTS(SELECT 1 FROM (VALUES (NULL::integer),(2),(2)) b(id) WHERE b.id<a.id LIMIT (1+1)) FROM business.items a ORDER BY a.id',
                 ]:check(sql)
+                for sql in [
+                    'SELECT a.id,EXISTS(SELECT 1 FROM business.items b WHERE b.id<a.id OFFSET 0) FROM business.items a ORDER BY a.id',
+                    'SELECT a.id,EXISTS(SELECT 1 FROM business.items b WHERE b.id<a.id LIMIT 1 OFFSET NULL) FROM business.items a ORDER BY a.id',
+                    'SELECT a.id,EXISTS(SELECT 1 FROM (VALUES (NULL::integer),(2),(2),(3)) b(id) WHERE b.id=a.id OFFSET 1),NOT EXISTS(SELECT 1 FROM (VALUES (NULL::integer),(2),(2),(3)) b(id) WHERE b.id=a.id LIMIT 1 OFFSET 2) FROM business.items a ORDER BY a.id',
+                    'SELECT a.active,EXISTS(SELECT 1 FROM business.items b WHERE b.active=a.active LIMIT NULL OFFSET (1+1)) FROM business.items a GROUP BY a.active ORDER BY a.active NULLS FIRST',
+                ]:check(sql)
                 pending=[]
                 for sql in [
                     'SELECT EXISTS(SELECT 1 FROM business.items b WHERE CAST(b.amount AS SMALLINT)<a.id) FROM business.items a',

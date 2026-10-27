@@ -1616,6 +1616,35 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     if(!IsA(node,SubLink))return expression_tree_mutator(node,decorrelate_scalar,opaque);
     link=(SubLink *)node;if(!IsA(link->subselect,Query))return node;sub=(Query *)link->subselect;exists=link->subLinkType==EXISTS_SUBLINK;grouped=sub->groupClause!=NIL;global_aggregate=!grouped && (sub->hasAggs || sub->havingQual);global_exists=exists && global_aggregate;
     if((!exists && link->subLinkType!=EXPR_SUBLINK) || !contain_vars_of_level((Node *)sub,1))return node;
+    /* For a pure equality-correlated relation, OFFSET k preserves existence
+     * exactly when COUNT(*) > k. Reuse owned grouped aggregation/HAVING. */
+    if(exists && sub->limitOffset && !sub->hasAggs && !sub->groupClause && !sub->havingQual && !sub->distinctClause){
+        Query *proof=copyObject(sub);proof->limitCount=NULL;proof->limitOffset=NULL;
+        CorrelationScope right={proof,conversion->scope,conversion->scope->depth+1};
+        if(!unsafe_grouped_rhs((Node *)proof,&right)){
+            Node *folded=eval_const_expressions(NULL,sub->limitOffset);
+            Node *bound=sub->limitCount?eval_const_expressions(NULL,sub->limitCount):NULL;
+            bool positive=!bound || (IsA(bound,Const) && ((Const *)bound)->consttype==INT8OID &&
+                (((Const *)bound)->constisnull || DatumGetInt64(((Const *)bound)->constvalue)>0));
+            if(positive && IsA(folded,Const) && ((Const *)folded)->consttype==INT8OID){
+                Const *offset=(Const *)folded;int64 skip=offset->constisnull?0:DatumGetInt64(offset->constvalue);
+                if(skip>=0){
+                    link=copyObject(link);sub=(Query *)link->subselect;sub->limitCount=NULL;sub->limitOffset=NULL;
+                    if(skip>0){
+                        Aggref *count=makeNode(Aggref);Oid gt;
+                        count->aggfnoid=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("count")),0,NULL,false);
+                        count->aggtype=INT8OID;count->aggstar=true;count->aggkind='n';count->aggsplit=AGGSPLIT_SIMPLE;
+                        count->aggno=-1;count->aggtransno=-1;count->location=-1;
+                        get_sort_group_operators(INT8OID,false,false,true,NULL,NULL,&gt,NULL);
+                        OpExpr *having=(OpExpr *)make_opclause(gt,BOOLOID,false,(Expr *)count,
+                            (Expr *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(skip),false,true),InvalidOid,InvalidOid);
+                        having->opfuncid=get_opcode(gt);sub->havingQual=(Node *)having;sub->hasAggs=true;
+                        sub->targetList=NIL;sub->sortClause=NIL;global_aggregate=true;global_exists=true;
+                    }
+                }
+            }
+        }
+    }
     /* Match PG17 simplify_EXISTS_query's positive/NULL constant LIMIT
      * rule. Prove the relation pure before exposing all RHS rows to a mark;
      * an ordinary early-stop LIMIT must not expose previously unseen errors. */

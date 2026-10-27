@@ -151,3 +151,5 @@ F14复用`pg_expression_exists`，追加纯VALUES右源的比较EXISTS、共享M
 F15仍复用`pg_expression_exists`：DISTINCT及DISTINCT ON目标、NOT、等值与OR、NULL/重复VALUES，以及未用MOD目标不执行，对照独立PG。此证据不覆盖相关DISTINCT标量、LIMIT/OFFSET、聚合/HAVING或SRF。
 
 F16复用`pg_expression_exists`：纯相关EXISTS的LIMIT 1、LIMIT 3/NOT、LIMIT NULL/DISTINCT/OR以及VALUES上的折叠正数LIMIT，对照独立PG；未验证零/动态/OFFSET与可失败RHS需求域。
+
+F17复用`pg_expression_exists`：纯RHS的OFFSET 0/NULL、等值相关OFFSET 1/2与COUNT阈值、重复/NULL VALUES、NOT及外层分组；正数LIMIT/NULL组合对照PG。非等值正数OFFSET、动态值和可失败需求域尚未覆盖。
