@@ -346,7 +346,7 @@ void frame_aggregate(d::DataChunk &args,d::ExpressionState &state,d::Vector &res
     }
 }
 bool has_demand_window(const d::Expression &expression) {
-    if(expression.expression_class==d::ExpressionClass::BOUND_FUNCTION && (expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_ntile" || expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_frame_aggregate" || expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_offset_value"))return true;
+    if(expression.expression_class==d::ExpressionClass::BOUND_FUNCTION && (expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_ntile" || expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_frame_aggregate" || expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_offset_value" || expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_frame_value"))return true;
     bool found=false;d::ExpressionIterator::EnumerateChildren(expression,std::function<void(const d::Expression &)>([&](const d::Expression &child){found|=has_demand_window(child);}));return found;
 }
 // Keep the complete partition below its window. For a finite consumer demand,
@@ -1457,7 +1457,10 @@ private:
                     auto result=d::make_uniq<d::BoundCaseExpression>(type(w.value->type));
                     result->case_checks.push_back({std::move(missing),d::make_uniq<d::BoundConstantExpression>(d::Value(type(w.value->type)))});
                     result->else_expr=shifted_expression(w.value,children,selected_columns);
-                    public_results.push_back(std::move(result));
+                    const auto result_type=result->return_type;d::vector<d::unique_ptr<d::Expression>> arguments;arguments.push_back(std::move(result));
+                    d::ScalarFunction deferred("cspark_frame_value",{result_type},result_type,checked_window_result);
+                    deferred.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;deferred.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                    public_results.push_back(d::make_uniq<d::BoundFunctionExpression>(result_type,deferred,std::move(arguments),nullptr));
                 }else public_results.push_back(select_value(expression(w.value,children)));
             }
             if(node.frame_initialization_only && node.range_frame){

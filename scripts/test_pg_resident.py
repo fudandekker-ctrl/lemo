@@ -800,6 +800,10 @@ def main():
                     'SELECT id,LAG(CAST(100.0/(22-id) AS INTEGER),0,-9) OVER(ORDER BY id) FROM business.items ORDER BY id LIMIT 2',
                     'SELECT id,LEAD(CAST(100.0/(22-id) AS INTEGER),1,-9) OVER(ORDER BY id) FROM business.items ORDER BY id LIMIT 2 OFFSET 1',
                     'SELECT id,LEAD(id,1,CAST(100.0/(22-id) AS INTEGER)) OVER(ORDER BY id) FROM business.items ORDER BY id LIMIT 2',
+                    'SELECT id,FIRST_VALUE(CAST(100.0/(22-id) AS INTEGER)) OVER(ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) FROM business.items ORDER BY id LIMIT 2',
+                    'SELECT id,LAST_VALUE(CAST(100.0/(22-id) AS INTEGER)) OVER(ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM business.items ORDER BY id LIMIT 2 OFFSET 1',
+                    'SELECT id,NTH_VALUE(CAST(100.0/(22-id) AS INTEGER),1) OVER(ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) FROM business.items ORDER BY id LIMIT 2',
+
                 ]:check(sql)
                 sql='SELECT id,LAG(CAST(100.0/(22-id) AS INTEGER),0,-9) OVER(ORDER BY id) FROM business.items ORDER BY id DESC LIMIT 2'
                 rows,errors,_,_=client.query(sql);expected,pg_errors,_,_=oracle_client.query(sql.replace('business.items','items'))

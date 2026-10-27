@@ -84,6 +84,8 @@ FILTER 是聚合局部条件，不能变成输入关系 WHERE，否则会删除�
 
 v49追加window_values向量（kind、value、可选index），输出位于聚合、排名、LAG/LEAD之后；类型推导、字段身份、计划校验、AQE精确比较、master新造片段版本及恢复同步。PG只导出受控内置函数描述，派生参数改型后更新多态结果；Worker复用聚合的同一帧配置并直接绑定原生FIRST/LAST/NTH，非SQL回退。当前整分区、移动ROWS、无偏移RANGE、GROUPS与EXCLUDE沿v19/v48，其他同spec函数保持自身帧语义。
 
+同序、无分区的有限消费者会在完整原生帧选择后、可失败value投影前应用OFFSET+LIMIT前缀，FIRST/LAST及安全固定NTH索引不再计算未请求行的value。可失败NTH索引自身、分区和Filter消费者仍需独立需求域。
+
 v51在相同描述/字节布局上允许已有受控表达式的可失败value/index，v49–50仍拒绝。Worker在同一Window按原帧、EXCLUDE、当前行NTH索引选择value引用的原始字段和独立存在标记，结果投影仅在存在目标行时计算value；目标NULL与无目标不混淆。NTH索引在当前行计算，即使帧为空也检查非正值，NULL索引不访问value；零输入不计算索引。私有选择字段在投影剔除，聚合/排名/LAG及原公开列序保持；完整分区与恢复契约不变。19种公共类型保持原契约，不开放volatile/UDF或IGNORE NULLS；NTILE另沿[v54](#ntile-v54)，整数/DECIMAL RANGE偏移沿[v55](#exact-range-v55)。SQL与恢复证据见[持续交付](../work-items/sql-foundations.md)。
 
 <a id="groups-exclusion-v48"></a>

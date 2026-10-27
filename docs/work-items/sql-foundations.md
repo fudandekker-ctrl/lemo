@@ -863,3 +863,12 @@ batch-a-main-doc-links.json记录文档检查：非制品文件和锚点断链�
 batch-w1-build.log构建cspark/cspark_pg通过；batch-w1-prefix.log通过，runs/pg-resident-k_gpurue/window-prefix-acceptance.json实际三条独立PG结果（LAG value、LEAD value+OFFSET、LEAD default后续未请求错误）及一条反向排序必须错误，PG22012/远端XX000按实际记录。worker_local_plan_test重新链接，batch-w1-worker.log 1/1（9.15秒）通过。Python语法、220文件模块边界与diff检查通过。
 
 新增独立pg_window_prefix，不重复大lazy-offset入口；CMake配置及batch-w1-registration.json确认当前102项、该入口正确命令/标签和非private路径。未跑全仓/恢复/性能；可失败offset自身、分区/Filter行掩码、复杂多Window/共享消费及SQLSTATE映射继续缺口，不将value/default同序前缀当作一般窗口需求完成。未推送，总目标保持开放。
+
+<a id="frame-value-prefix-w2"></a>
+## W2：帧取值函数的有限前缀 value 需求
+
+基线fa89c58。FIRST_VALUE的当前行帧+LIMIT 2仍由未请求末行value中的Infinity→INT32错误提前终止，batch-w2-before.log保留原SQL；独立PG正常结果。与W1同因，已有按选中帧行延迟的CASE结果缺少前缀识别。本批任务私有cspark_frame_value身份回调保留该投影，沿现有limit_window_evaluation在完整原生帧选择之后、value表达式之前取同序无分区OFFSET+LIMIT前缀。Frame/EXCLUDE、存在性/NULL保护和公开Schema不变，无新wire/版本或master/PG执行路径。
+
+batch-w2-build.log cspark/cspark_pg构建通过；注册pg_window_prefix的batch-w2-prefix.log通过（10.06秒），完整stdout保留batch-w2-prefix-details.log，runs/pg-resident-z0ig9sti/window-prefix-acceptance.json实际六条独立PG结果及一条反向排序错误：前三条LAG/LEAD继续，新增FIRST当前行帧、LAST移动帧+OFFSET、NTH固定索引1的value延迟。反向排序依旧需要完整域错误，PG22012/远端XX000按实际记录。worker_local_plan_test重新链接，batch-w2-worker.log 1/1（9.04秒）。Python语法、220文件模块边界与diff检查通过。
+
+只跑该注册入口及受影响Worker core，无全量/恢复/性能重跑；当前注册仍102项。可失败NTH索引本身仍处于原生窗口参数求值，不能据value前缀修复声称index的有限需求正确；分区/Filter掩码、多窗口共享/重排及新图持久恢复继续待补。未推送，总目标保持开放。
