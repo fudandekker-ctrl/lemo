@@ -969,3 +969,10 @@ nested-cardinality-build.log构建；首次nested-cardinality-resident.log六条
 基线4ec634d。去除基数状态提取对after_group的过早排除，仍逐项证明生成守卫及非负计数，并沿既有fixed_outer_group_keys、定型后域复核和group_constant_result处理组后候选/计数。ROLLUP遗漏键按既有GROUPING选择NULL/零基数。没有删除组键证明、引入新的组语义或放开一般内部表达式。
 
 grouped-nested-build.log构建；grouped-nested-resident.log首行产物中的grouped-nested-cardinality-acceptance.json六条独立PG结果、一条请求行基数错误通过，含GROUP BY、ROLLUP、HAVING、内外缺行/NULL、重复外层输入及LIMIT未访问错误；错误仍为远端XX000，对照PG21000。grouped-nested-core.log适配器/模块2/2，Python编译/diff通过。普通直接嵌套提升路径未改变，复用上批六结果/两错误/一门禁；未重跑全量/恢复/容量，未推送。
+
+
+## 条件表达式内的嵌套标量基数域
+
+基线86374af。lift_nested_scalar将已证明生成守卫改写为纯候选和失败状态对，并保留searched CASE条件/结果域、COALESCE的NULL后续域和AND/OR的三值短路域。NULL布尔值不能当FALSE/TRUE跳过后项；WHEN条件自身失败独立保留。最终状态仍经非负0/2计数、外层MAX和原消费守卫传播，0行候选为类型NULL。候选/状态继续整体纯度和相关组域校验；未知/负计数私有调用、简单CASE词法参数及算术失败RHS不因此放开。无公共版本/Worker/调度或PG执行路径变化。
+
+conditional-nested-build.log构建；首轮conditional-nested-resident.log七条结果/两错误通过后，只补WHEN条件与NULL布尔边界。最终conditional-nested-final.log / `runs/pg-resident-8ajabmrw/conditional-nested-cardinality-acceptance.json` 九条独立PG结果、四条基数错误通过，含CASE未选/已选分支、WHEN自身错误、COALESCE非NULL/NULL分支、AND/OR及NULL AND、组后ROLLUP，远端XX000对照PG21000。conditional-nested-direct.log旧直接嵌套六结果/两错误/一门禁、conditional-nested-grouped.log旧组后六结果/一错误保持；conditional-nested-core.log适配器/模块2/2。Python编译/diff通过；未重跑全量/恢复/容量，未推送。
