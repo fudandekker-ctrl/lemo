@@ -203,3 +203,5 @@ H13在`pg_expression_exists`补目标SRF的内联CTE、MATERIALIZED CTE、同一
 H14在`pg_expression_exists`补COUNT全局聚合种子、GROUP BY/HAVING+MIN、空输入全局COUNT、空显式分组及普通DISTINCT在展开后去重五条PG对照。窗口、GROUPING SETS、可失败聚合/步长仍门禁，不声称一般ProjectSet。
 
 H15可用`test_pg_resident.py ... --case grouping-series`独立运行五条汇总种子对照（同一列表也保留在pg_expression_exists中），包含ROLLUP、CUBE、空输入汇总组、重复GROUPING SETS及HAVING。仅推导模式泄漏会使GROUPING全0，专项必须核对实际标记和计数；C++变化追加pg_adapter测试。
+
+`pg_window_prefix`独立对照PG验证LAG/LEAD可失败value/default的同序无分区LIMIT/OFFSET前缀，及反向排序需要错误的完整域。修改该任务私有投影识别时同时选择`worker_local_plan`；不将此入口替代分区/Filter掩码、可失败offset或恢复验证。

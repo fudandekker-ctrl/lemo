@@ -346,7 +346,7 @@ void frame_aggregate(d::DataChunk &args,d::ExpressionState &state,d::Vector &res
     }
 }
 bool has_demand_window(const d::Expression &expression) {
-    if(expression.expression_class==d::ExpressionClass::BOUND_FUNCTION && (expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_ntile" || expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_frame_aggregate"))return true;
+    if(expression.expression_class==d::ExpressionClass::BOUND_FUNCTION && (expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_ntile" || expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_frame_aggregate" || expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_offset_value"))return true;
     bool found=false;d::ExpressionIterator::EnumerateChildren(expression,std::function<void(const d::Expression &)>([&](const d::Expression &child){found|=has_demand_window(child);}));return found;
 }
 // Keep the complete partition below its window. For a finite consumer demand,
@@ -1349,7 +1349,12 @@ private:
                     selected->case_checks.push_back({is_null(expression(w.offset,children)),d::make_uniq<d::BoundConstantExpression>(d::Value(type(w.value->type)))});
                     selected->case_checks.push_back({is_null(std::move(presence)),expression(w.default_value,children)});
                     selected->else_expr=shifted_expression(w.value,children,shifted);
-                    public_results.push_back(std::move(selected));continue;
+                    // Retain the deferred projection's identity so a matching
+                    // finite consumer caps result evaluation, not the partition.
+                    const auto result_type=selected->return_type;d::vector<d::unique_ptr<d::Expression>> result_args;result_args.push_back(std::move(selected));
+                    d::ScalarFunction deferred("cspark_offset_value",{result_type},result_type,checked_window_result);
+                    deferred.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;deferred.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                    public_results.push_back(d::make_uniq<d::BoundFunctionExpression>(result_type,deferred,std::move(result_args),nullptr));continue;
                 }
                 auto value=d::make_uniq<d::BoundWindowExpression>(w.lead?d::ExpressionType::WINDOW_LEAD:d::ExpressionType::WINDOW_LAG,type(w.value->type),nullptr,nullptr);
                 value->children.push_back(expression(w.value,children));

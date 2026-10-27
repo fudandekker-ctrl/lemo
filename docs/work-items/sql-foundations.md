@@ -852,3 +852,14 @@ batch-a-main-refresh-build.log构建cspark/cspark_pg/pg_adapter_test/typed_execu
 batch-a-main-sql.log通过，runs/pg-resident-aldleq_x/expression-exists-acceptance.json实际135条独立PG结果、8条门禁及8条标量基数错误，包括H15汇总种子与前序窗口/子查询/序列组合。仅对应这个合并制品的所选范围；按用户加速要求未跑全仓CTest、原TPC-DS、恢复矩阵/性能，原M1环境/期限故障不据此关闭。固定PG17.4 inline-only依赖和DuckDB1.4.3未升级，旧部署/日志保留。
 
 batch-a-main-doc-links.json记录文档检查：非制品文件和锚点断链均0；82个历史runs引用在本worktree不可用，保留真实路径且不补造证据，不据此断言原位置制品已删除。git diff --check和全部冲突标记检查通过。只合入当前SQL工作分支，未推送、未改变main分支指针；系统补齐总目标继续开放。
+
+<a id="lag-prefix-w1"></a>
+## W1：LAG/LEAD value/default 的有限前缀需求
+
+基线5030f41，返回原窗口能力目标。独立window-prefix场景复现LAG(CAST(100.0/(22-id) AS INTEGER),0,-9) ORDER BY id LIMIT 2被未请求id=22的Infinity→INT32错误提前终止，batch-d2-before.log保留原SQL/失败；独立PG正常两行。原因是Worker已有limit_window_evaluation只识别cspark_ntile/cspark_frame_aggregate，延迟LAG/LEAD的CASE投影没有标记。
+
+本批为原value/default按需CASE结果加任务私有cspark_offset_value身份回调，沿已有checked_window_result引用原值，NULL handling与可失败标记保持；有限消费者识别该投影后，仍在完整定位Window上方、结果表达式下方取匹配顺序的OFFSET+LIMIT前缀。不能截掉窗口分区输入，目标行可超出请求前缀；排序依赖窗口结果或顺序不匹配时仍需完整结果域。无新公共表达式、wire字段/版本、master规划或PG旁路。
+
+batch-w1-build.log构建cspark/cspark_pg通过；batch-w1-prefix.log通过，runs/pg-resident-k_gpurue/window-prefix-acceptance.json实际三条独立PG结果（LAG value、LEAD value+OFFSET、LEAD default后续未请求错误）及一条反向排序必须错误，PG22012/远端XX000按实际记录。worker_local_plan_test重新链接，batch-w1-worker.log 1/1（9.15秒）通过。Python语法、220文件模块边界与diff检查通过。
+
+新增独立pg_window_prefix，不重复大lazy-offset入口；CMake配置及batch-w1-registration.json确认当前102项、该入口正确命令/标签和非private路径。未跑全仓/恢复/性能；可失败offset自身、分区/Filter行掩码、复杂多Window/共享消费及SQLSTATE映射继续缺口，不将value/default同序前缀当作一般窗口需求完成。未推送，总目标保持开放。

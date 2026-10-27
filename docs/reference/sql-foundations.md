@@ -177,7 +177,7 @@ PG17.4 windowfuncs.c与固定DuckDB1.4.3 window_rank_function.cpp的分区/peer�
 
 既有 window 节点以有类型参数向量保存方向、value、INTEGER offset 和同共同类型 default；输出跟在聚合、排名之后，默认值只替换不存在的目标行，目标 NULL 和 NULL offset 均保留 NULL。分区域由 master 沿既有窗口 Hash/Gather 契约保证，Worker 原生绑定，同 spec 所有输出共享同一行顺序。offset 行访问与帧内聚合范围分开，但 PG frame offset 的独立 NULL/负值检查须保留。
 
-固定PG按需计算参数而DuckDB原生窗口提前计算。v45–49继续只允许安全参数；v50在原window_offsets描述上开放已有表达式范围内的可失败参数。offset属于当前行；NULL offset直接NULL。Worker对可失败value/default先在同一个原生Window内移动value引用的原始字段及独立存在标记，再以typed CASE保护：越界只计算当前行default，存在目标只在该目标字段上计算value，不把目标NULL误作越界。私有原始字段/标记在最终投影剔除，聚合、排名、其他取值函数与原公开Schema保持；完整分区、OutputTracker与Attempt不变。offset沿当前行求值，既有非volatile/受控函数准入不变，未开放任意UDF。
+固定PG按需计算参数而DuckDB原生窗口提前计算。v45–49继续只允许安全参数；v50在原window_offsets描述上开放已有表达式范围内的可失败参数。同序、无分区的有限消费者会在完整定位窗口之后、可失败value/default投影之前截取OFFSET+LIMIT前缀，避免未请求行提前错误；相反排序或输出依赖排序保持完整需求。Filter/分区掩码及可失败offset自身仍需后续实现。offset属于当前行；NULL offset直接NULL。Worker对可失败value/default先在同一个原生Window内移动value引用的原始字段及独立存在标记，再以typed CASE保护：越界只计算当前行default，存在目标只在该目标字段上计算value，不把目标NULL误作越界。私有原始字段/标记在最终投影剔除，聚合、排名、其他取值函数与原公开Schema保持；完整分区、OutputTracker与Attempt不变。offset沿当前行求值，既有非volatile/受控函数准入不变，未开放任意UDF。
 
 v50保留v49字节布局，校验器及master新造片段保留最低版本；旧版本不得接受新求值语义。固定DOUBLE零除/CAST舍入规则不因lazy扩展改变；SQLSTATE仍沿既有错误通道，不承诺全部PG错误码。来源历史见[LAG/LEAD](../work-items/lag-lead.md)，当前SQL/Worker/恢复证据见[持续交付](../work-items/sql-foundations.md)。
 
