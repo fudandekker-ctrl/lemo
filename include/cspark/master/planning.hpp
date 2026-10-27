@@ -2,6 +2,8 @@
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/plan/rdd.hpp"
 #include "cspark/master/materialization.hpp"
+#include "cspark/master/relational_optimizer.hpp"
+#include <set>
 
 namespace cspark {
 // Configure the existing result tasks to write table candidates. No new Stage,
@@ -70,7 +72,7 @@ std::vector<std::vector<PlanInput>> group_source_inputs(const std::vector<PlanIn
 // Source resolution belongs to the caller. Exact snapshot/schema checks precede lowering.
 RDDGraph build_bound_rdds(const BoundPlan &plan, const TableCatalog &pinned_sources, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
 
-ExecutionPlan lower_bound_plan(const BoundPlan &plan, const TableCatalog &pinned_sources, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
+ExecutionPlan lower_bound_plan(const BoundPlan &plan, const TableCatalog &pinned_sources, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {}, RelationalOptimizerOptions optimizer = {});
 
 ExecutionPlan lower_logical_plan(const LogicalPlan &plan, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
 RDDGraph build_logical_rdds(const LogicalPlan &plan, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
@@ -97,6 +99,26 @@ DatasetGraph build_bound_dataset(const BoundPlan &plan, const TableCatalog &pinn
     uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
 DatasetGraph build_logical_dataset(const LogicalPlan &plan, uint32_t partitions = 2,
     JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
+// Dataset physical preparation owns relation properties and satisfaction.
+// RDD lowering checks these choices against the actual partition domains.
+struct DatasetPhysicalProperties {
+    uint32_t buckets = 0; // Zero means unknown; never inferred from source file count.
+    std::set<uint32_t> hash_fields; // Alternative exact single-field keys, not a composite key.
+    std::map<uint32_t, std::vector<uint32_t>> partition_hashes = {}; // Value descriptions, not guarantees.
+};
+struct DatasetInputChoice {
+    bool satisfied = false;
+    uint32_t buckets = 0;
+};
+struct DatasetPhysicalPreparation {
+    std::string strategy_reason;
+    std::map<uint32_t, DatasetPhysicalProperties> outputs;
+    std::map<std::pair<uint32_t, uint32_t>, DatasetInputChoice> inputs;
+};
+DatasetPhysicalPreparation prepare_dataset_physical(const DatasetGraph &graph, uint32_t partitions);
 RDDGraph plan_rdds(const DatasetGraph &graph, uint32_t partitions = 2, ScanPlanningOptions scan = {});
+// Dataset physical preparation refined with concrete partition/source facts.
+// Maps each existing Exchange to an equivalent compatible existing output.
+std::map<uint32_t, uint32_t> prepare_exchange_reuse(const RDDGraph &graph);
 ExecutionPlan compile_rdd_graph(const RDDGraph &graph);
 } // namespace cspark

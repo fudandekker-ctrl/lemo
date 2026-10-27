@@ -104,6 +104,48 @@ bool collapse_project(RelationalOptimization &result) {
     }
     return false;
 }
+// Only fields/literals and strict NULL casts are admitted in this batch. It
+// does not relax safe_project(), move filters, or change general cast checks.
+Expression projection_atom(const Expression &e) {
+    switch(e->kind) {
+    case ExpressionKind::Column: case ExpressionKind::Integer: case ExpressionKind::Null:
+    case ExpressionKind::DecimalLiteral: case ExpressionKind::DateLiteral:
+    case ExpressionKind::BooleanLiteral: case ExpressionKind::TextLiteral: return e;
+    case ExpressionKind::Cast: {
+        auto value=e;
+        while(value->kind==ExpressionKind::Cast && value->children.size()==1 && value->nullable)
+            value=value->children[0];
+        if(value->kind==ExpressionKind::Null && e->nullable)return null_expression(e->type);
+        return {};
+    }
+    default: return {};
+    }
+}
+bool normalize_projection(RelationalOptimization &result) {
+    auto &g=result.plan.graph->operators;const auto uses=consumers(result.plan);
+    for(auto &parent:g.nodes) {
+        if(parent.kind!=LocalNodeKind::Project)continue;
+        const auto &child=node(g,parent.children[0]);
+        if(child.kind!=LocalNodeKind::Project || uses.at(child.id).size()!=1)continue;
+        auto prepared=child;bool atoms=true;
+        for(auto &e:prepared.expressions){e=projection_atom(e);if(!e){atoms=false;break;}}
+        if(!atoms)continue;
+        std::vector<Expression> expressions;
+        try {
+            size_t budget=100000;
+            for(const auto &e:parent.expressions) {
+                auto atom=projection_atom(e);if(!atom){atoms=false;break;}
+                expressions.push_back(substitute(atom,prepared,budget));
+            }
+            if(!atoms)continue;
+            const auto removed=child.id,id=parent.id;
+            parent.expressions=std::move(expressions);parent.children=child.children;
+            erase_node(g,removed);retire_aliases(result,removed);
+            result.changes.push_back({"normalize_projection",id,id,0});return true;
+        }catch(const std::length_error &){ /* Preserve exact type/NULL and expression budget fences. */ }
+    }
+    return false;
+}
 bool push_filter(RelationalOptimization &result) {
     auto &g = result.plan.graph->operators; const auto uses = consumers(result.plan);
     for (auto &filter : g.nodes) {
@@ -411,6 +453,34 @@ bool project_join_keys(RelationalOptimization &result, std::set<uint32_t> &reser
 }
 
 }
+namespace {
+const std::pair<const char *, bool RelationalOptimizerOptions::*> logical_rules[] = {
+    {"remove-identity-project",&RelationalOptimizerOptions::remove_identity_project},
+    {"collapse-project",&RelationalOptimizerOptions::collapse_project},
+    {"push-filter",&RelationalOptimizerOptions::push_filter},{"prune-project",&RelationalOptimizerOptions::prune_project},
+    {"reassociate-join",&RelationalOptimizerOptions::reassociate_join},{"project-join-keys",&RelationalOptimizerOptions::project_join_keys},
+    {"top-k",&RelationalOptimizerOptions::top_k},{"range-sort",&RelationalOptimizerOptions::range_sort},
+    {"projection-normalization",&RelationalOptimizerOptions::projection_normalization}};
+const std::pair<const char *, bool PhysicalOptimizationOptions::*> physical_rules[] = {
+    {"hash-satisfaction",&PhysicalOptimizationOptions::hash_satisfaction},{"single-satisfaction",&PhysicalOptimizationOptions::single_satisfaction},
+    {"semi-hash-propagation",&PhysicalOptimizationOptions::semi_hash_propagation},
+    {"aggregate-hash-propagation",&PhysicalOptimizationOptions::aggregate_hash_propagation},
+    {"exchange-reuse",&PhysicalOptimizationOptions::exchange_reuse},{"aggregate-exchange-reuse",&PhysicalOptimizationOptions::aggregate_exchange_reuse},
+    {"bucket-reuse",&PhysicalOptimizationOptions::bucket_reuse},{"source-packing-reuse",&PhysicalOptimizationOptions::source_packing_reuse},
+    {"composite-hash-satisfaction",&PhysicalOptimizationOptions::composite_hash_satisfaction},
+    {"auto-mapjoin",&PhysicalOptimizationOptions::auto_map_join}};
+}
+std::vector<std::pair<std::string,bool>> optimizer_rule_settings(const RelationalOptimizerOptions &options) {
+    std::vector<std::pair<std::string,bool>> result;
+    for(const auto &rule:logical_rules)result.emplace_back(rule.first,options.*(rule.second));
+    for(const auto &rule:physical_rules)result.emplace_back(rule.first,options.physical.*(rule.second));
+    return result;
+}
+void set_optimizer_rule(RelationalOptimizerOptions &options,const std::string &name,bool enabled) {
+    for(const auto &rule:logical_rules)if(name==rule.first){options.*(rule.second)=enabled;return;}
+    for(const auto &rule:physical_rules)if(name==rule.first){options.physical.*(rule.second)=enabled;return;}
+    throw std::invalid_argument("unknown optimizer rule: "+name);
+}
 RelationalOptimization optimize_bound_graph(const BoundPlan &plan, RelationalOptimizerOptions options) {
     BoundGraphView before(plan);
     if (!options.max_passes || options.max_passes > 64 || !options.max_changes || options.max_changes > 10000)
@@ -418,20 +488,25 @@ RelationalOptimization optimize_bound_graph(const BoundPlan &plan, RelationalOpt
     RelationalOptimization result; result.plan = plan;
     if (!options.enabled) return result;
     std::set<uint32_t> reserved;for(const auto &n:plan.graph->operators.nodes)reserved.insert(n.id);
-    using Rule = bool (*)(RelationalOptimization &);
-    const Rule rules[] = {remove_identity, collapse_project, push_filter, prune_project, reassociate_join};
+    struct Rule { bool (*apply)(RelationalOptimization &); bool RelationalOptimizerOptions::*enabled; };
+    const Rule rules[] = {{remove_identity,&RelationalOptimizerOptions::remove_identity_project},
+        {collapse_project,&RelationalOptimizerOptions::collapse_project},{push_filter,&RelationalOptimizerOptions::push_filter},
+        {prune_project,&RelationalOptimizerOptions::prune_project},{reassociate_join,&RelationalOptimizerOptions::reassociate_join}};
+    if(options.projection_normalization)
+        while(result.changes.size()<options.max_changes && normalize_projection(result))validate_bound_plan(result.plan);
+    const bool normalization_limit=options.projection_normalization && result.changes.size()==options.max_changes;
     bool changed = false;
     do {
         changed = false; ++result.passes;
         for (auto rule : rules) {
             if (result.changes.size() >= options.max_changes) break;
-            if (rule(result)) { validate_bound_plan(result.plan); changed = true; }
+            if (options.*(rule.enabled) && rule.apply(result)) { validate_bound_plan(result.plan); changed = true; }
         }
-        if(result.changes.size()<options.max_changes && project_join_keys(result,reserved)){
+        if(options.project_join_keys && result.changes.size()<options.max_changes && project_join_keys(result,reserved)){
             validate_bound_plan(result.plan);changed=true;
         }
     } while (changed && result.passes < options.max_passes && result.changes.size() < options.max_changes);
-    result.limit_reached = changed && (result.passes == options.max_passes || result.changes.size() == options.max_changes);
+    result.limit_reached = normalization_limit || (changed && (result.passes == options.max_passes || result.changes.size() == options.max_changes));
     BoundGraphView after(result.plan);
     if (before.node(before.result()).schema != after.node(after.result()).schema)
         throw std::logic_error("optimizer changed public result Schema");

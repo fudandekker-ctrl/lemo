@@ -68,23 +68,40 @@ Dataset 物理规划拥有上述推导和满足决策。RDD 规划负责将选�
 
 运行时统计通过 Master AQE 反馈到剩余物理计划；初始广播、分布满足和复用不能全部推迟到调度时处理。统计估计、可复用输出身份与实际 Attempt 输出选择仍是三种不同事实。
 
-## 当前实现与目标的差距
+## 当前实现与剩余差距
 
-以下按当前已交付源码 `9f56c57` 描述，不代表目标已全部完成。
+- [BoundPlan](../../include/cspark/plan/bound_plan.hpp) 表达绑定后的来源与关系图；关系图仍复用 LocalPlan 类型，逻辑与任务片段的容器尚未完全区分职责。
+- [relational.cpp](../../src/master/planning/relational.cpp) 在关系改写后选择 Join、聚合、全局/范围排序等实现并构造 DatasetGraph。RelationalDecision 保留语义节点的实现选择及初步属性；不能用其单个 key_field 代替已降低物理输出的确切保证。
+- [dataset.cpp](../../src/master/planning/dataset.cpp) 的 `prepare_dataset_physical` 按 Dataset 依赖顺序为每个实际物理输出推导分区域宽度和替代单字段 Hash 保证，在 DatasetInput 原始要求之上决定 Narrow 或必要 Exchange。来源布局未知；单文件不证明 Single。Hash/Range 要求落实为固定桶数，Gather 为 Single；Union 跨父域重映射后清除 Hash 保证。Filter、直接字段 Project、InnerJoin、LeftSemiJoin 和聚合直接分组键可传递 Hash；计算键、丢失键及其他未知节点保守失效。多个 Hash 字段是各自可用的单键保证，不表示复合键。
+- [rdd.cpp](../../src/master/planning/rdd.cpp) 消费该准备结果，落实来源 Split、实际分区域和依赖。只有父域和子域与准备结果精确一致才使用已满足的 Narrow，否则仍建立原要求的 Exchange；不再维护关系级 Hash 推导或按算子名决定满足。公共 RDD 校验仍独立检查键类型、桶所有权和分区映射；Single 窄依赖须真实覆盖完整唯一父分区。
+- PG adapter 的私有排序说明区分根 SQL 排序及“存在显式嵌套排序”。无嵌套 SQL 排序时 SubqueryScan 不把 PG 算法附带顺序提升为全局 Sort；有显式嵌套排序时保守保留原边界，LIMIT 独立恢复所需顺序。旧缓存说明保持保守行为。该说明不是公共 BoundPlan/Task 协议或 PG core ABI 的变化。
 
-- [BoundPlan](../../include/cspark/plan/bound_plan.hpp) 已表达绑定后的来源与关系图；关系图仍复用 LocalPlan 类型，逻辑与任务片段的容器尚未完全区分职责。
-- [relational.cpp](../../src/master/planning/relational.cpp) 已先执行关系改写，再选择物理实现并构造 DatasetGraph。[RelationalDecision](../../include/cspark/master/relational_planning.hpp) 已分开输入要求与输出属性，但属性覆盖仍有限。
-- [Dataset](../../include/cspark/plan/dataset.hpp) 本体主要是数据身份、Schema 和来源。分布要求位于 DatasetInput，部分输出属性位于 RelationalProperties，尚无完整统一的物理属性传递契约。
-- [rdd.cpp](../../src/master/planning/rdd.cpp) 已落实来源 Split、分区域和依赖。当前单键 Hash 沿用实现同时在此推导属性、检查 InnerJoin 要求并消除交换；功能可用，但属性推导和关系级满足决策低于本文目标归属。具体功能和限制见[交付记录](../work-items/hash-distribution-satisfaction.md)。
+已有 Hash/Broadcast/Gather Exchange 的代表输出选择由 `dataset.cpp::prepare_exchange_reuse` 负责，在取得 RDD 的确切来源范围和分区域后细化物理准备；StagePlanner 消费该选择并生成已有发布边界及读取依赖。Hash 的 M 桶可供 N 桶要求复用，仅当 M 为 N 的整数倍；消费者读取所有 `bucket % N` 相同的原桶，不拆桶、不新建交换。直接来源及纯身份投影的固定范围行袋可跨扫描任务打包共享；重复文件保留重复次数，非直接来源的上游分区域仍保守进入等价证明。继续仅复用已有 Hash/Broadcast/Gather 独立输出边界，不新建任意子图物化。完整排序满足、一般复合表达式重建、一般集合输出分布、通用成本选择和 Expand 仍未实现；有界复合 Hash 沿用与初始自动 MapJoin 见下文，不能将本轮描述为完整 Spark 物理属性体系。逐项处理及原始 Q14/Q64 验收见[任务记录](../work-items/q14-q64-exchange-closeout.md)。
 
-当前 RDD 层实现不能表述为已经完成 Dataset 物理属性体系。后续应将关系级属性推导和满足判断收敛到 Dataset 物理规划，保留 RDD 的具体分区落实与校验。迁移期间不得长期并存两套各自拥有相同事实的推导规则。
+## 完整生产计算的等价描述
 
-已有 Exchange 等价识别目前也在 `compute_graph.cpp` 的 StagePlanner 调用链中落实，而非完整的 Dataset 物理准备阶段；其行为及校验已交付，目标归属仍应按上表收敛。分层迁移属于后续实施，本设计文档不表示代码位置已经调整。Q14/Q64 的剩余边界、直接消除项和策略改变候选见[本次收尾分析](../work-items/q14-q64-exchange-closeout.md)，候选数量不能相加承诺 Stage 或耗时收益。
+单个 `Dataset` 的 Schema、来源和 ID 不足以证明两份结果相同。关系语义来自 `DatasetGraph` 中的 `DatasetOperator.computation` 及其完整输入祖先；Dataset 物理准备在 RDD 具体化之后继续核对固定来源范围、分区域和 Exchange 布局。两份输出的字段相同、估计行数相同，甚至来自同表，都不是生产等价证明。
+
+当前采用保守的结构规范化作为充分条件：固定来源身份及快照上下文、文件/对象/范围和重复次数一致；完整输入计算、端口对应及分区映射一致；算子、谓词、参数值、表达式树、聚合函数/参数/DISTINCT、类型/精度/NULL 和输出位置一致。允许无语义影响的节点/字段编号、显示名重命名及已有纯身份投影消除；没有把任意不同形状的 SQL 做代数等价判定，也不忽略分区内计算的输入布局。
+
+AVG、SUM、ScalarSubquery 和可能报错的已准入纯表达式不再被直接排除。比较的是完整生产计算，既不合并 AVG 中间状态，也不改变过滤、CASE 或错误检查的求值范围；成功发布的同一 Exchange 输出由所有等价消费者读取。溢出和多行标量错误仍发生在原有计算/验收边界，失败不会发布可复用结果。
+
+复用位置仍只限已有 Hash/Broadcast/Gather 输出；Gather 不改变所有生产分区的完整读取要求。字段别名与消费映射由编译证据重验，实际读取由既有持久图和输出权威检查。Sort/Limit/TopK/窗口等顺序敏感形状尚无本轮所需的完整规范化证明时保守不复用，Range 未开放；这不构成对 AVG/SUM 的类型禁令。
+
+## 可关闭的安全投影规范化
+
+`RelationalOptimizerOptions::projection_normalization` 默认 false。关系优化阶段在已有规则批次之前，有界合并单消费者的连续纯投影，整体仍受既有 `max_changes` 上限约束；不开启时不进入该批处理，不提高原有16轮/256改动预算，不关闭既有 Exchange 复用。服务及 SQL/explain 入口通过 `--projection-normalization on|off` 传入同一编译选项。
+
+新批处理仅接受直接字段、已经验证的整数/布尔/文本/精确 DECIMAL/日期/NULL 字面量，以及严格 NULL 的 CAST 链；后者在替换副本中转成目标类型的 NULL。浮点文本字面量及其他 CAST、算术、函数和复杂表达式不由新批处理处理。连续投影组合会去掉后面不再引用的安全占位列，但不做一般常量计算或跨 Filter/Join/Limit/集合算子的移动。
+
+复用原 `substitute` 的稳定字段映射、完整类型和精确 nullable 检查；保守 nullable 与实际非空常量不一致时保留边界。多消费者或显式共享根不能被删除/裁窄，公共输出 Schema 保持。每次改写重验 BoundPlan；记录 `normalize_projection` 改写及计划中的有效开关、次数和预算状态。纯函数规范化本身不产生新的执行/发布边界，后续 Dataset 等价识别继续决定已有 Exchange 是否共享。
+
+开关是编译设置，不加入运行时调度选项或公共 wire 版本。已保存执行图包含确定的 Stage/Task 和计划说明，重读按该制品执行；本轮只以保存图重读和基本执行验证，不增加复杂恢复任务。
 
 ## 落地顺序与验收
 
 1. 沿现有 RelationalProperties、RelationalDecision 和 DatasetGraph 明确属性归属，关联每个物理输出，区分要求、保证和估计。优先演进已有结构，不先复制完整物理 AST。
-2. 将当前支持范围内的 Filter、直接字段 Project、InnerJoin 的属性传播及满足决策移至 Dataset 物理规划；来源无布局证明时保持未知。
+2. 当前支持的 Filter、直接字段 Project、InnerJoin、LeftSemiJoin 和聚合直接分组键已在 Dataset 推导；后续复合键和集合输出仍需各自证明，来源无布局证明时保持未知。
 3. RDD 保留 Split、实际分区域、依赖映射及桶兼容校验，执行层继续沿用现有 Stage/Task、Attempt 和输出权威。统计反馈通过 Master AQE 修订剩余物理计划，不由 Worker 或 Table 层另行决策。
 4. 用单边与双边满足、字段改名、不同键、计算键、NULL 和不兼容布局检查行为；原 SQL 结果与字段契约保持，符合条件时少生成 Exchange。按当前任务约束采用基本功能和 Q14/Q64 验证，不为文档整理运行引擎回归。
 
@@ -97,3 +114,21 @@ Dataset 物理规划拥有上述推导和满足决策。RDD 规划负责将选�
 - Calcite 的 [RelTraitSet](https://calcite.apache.org/javadocAggregate/org/apache/calcite/plan/RelTraitSet.html) 表达分布和排序等属性，[RelMetadataQuery](https://calcite.apache.org/javadocAggregate/org/apache/calcite/rel/metadata/RelMetadataQuery.html) 提供关系统计等信息。[Trino](https://trino.io/docs/current/overview/concepts.html) 使用 Stage、Task、Split 和 Driver 等执行抽象，说明 RDD 不是行业统一命名。
 
 这些实现支持的是关系语义、物理属性和分区执行的职责分离，不是对 Table、Dataset、RDD 三个名字的统一规定。cspark 在现有 C++ Master 规划链路内落实该原则。
+
+### 编译规则与复合 Hash 沿用
+
+`RelationalOptimizerOptions` 分别控制关系规则和物理选择；`PhysicalOptimizationOptions` 随 DatasetGraph/RDDGraph 在编译期传递。规则登记表统一服务 CLI 解析和计划说明，未知规则或非 on/off 值拒绝。初始自动 MapJoin、投影规范化与复合 Hash 沿用默认关闭，其他已登记规则保持开启；完整目录见[任务记录](../work-items/q14-q64-exchange-closeout.md#compiler-switches)。关闭父规则时，其子扩展不产生决策；关闭一条规则不保证其他规则不能取得同样结果。
+
+复合 Hash 的推导在 Dataset 物理准备完成：以有序列元组描述隐藏 `__cspark_partition_hash` 的值来源，通过精确直接投影、Filter 和保留左侧值的集合运算向后追踪。投影删除隐藏列后，若后续重算相同元组，且已有 Hash 要求已落实为相同桶数，可证明重复 Hash 要求已满足。未知表达式、不同顺序、计算列或桶数不匹配均保留 Exchange；不凭 Schema 相同或单源文件数量作分布推断，不新增物化或合并独立输出边界。
+
+公共纯辅助函数仅提供值来源和布局追踪。RDD 验证实际父分区映射，保存执行计划验证实际 Shuffle 桶所有权；集合匹配各侧仍须分别证明且布局一致。所有生产 Task 的复合键描述必须一致。校验不受优化开关控制，持久化计划不依赖编译时开关。
+
+### 初始自动 MapJoin
+
+`PhysicalOptimizationOptions::auto_map_join` 默认 false，通过同一 `--optimizer-rule auto-mapjoin=on|off` 登记入口控制。C++ Master 的关系到 Dataset 物理降低在 Auto 模式选择现有广播输入要求；RDD 继续落实完整广播与 Probe 分区，不新增执行算子、输出权威或持久化协议。关闭规则不推导此统计提示，显式 Shuffle/BroadcastRight 仍按调用方策略执行，AQE不变。
+
+只对普通等值 InnerJoin（含NULL安全等值键及残余谓词）和 LeftSemiJoin启用。内连接可广播任一侧，两侧都有来源统计时按 stored bytes、rows取较小者，同值优先左侧；SemiJoin只能广播右侧，避免重复/遗漏左侧行。其他outer/anti/mark/non-equi及Join树重关联不在本切片。RDD校验接受内连接任一侧完整广播，但拒绝两侧均广播；原有覆盖和发布检查不关闭。
+
+统计从已解析固定来源 `TableDefinition.statistics` 获取，仅沿不要求额外准入的Project/Filter传递；不折算列宽、不猜选择率，不通过Join/Aggregate/Union/Limit推测输出规模。候选需 stored bytes≤8MiB、rows≤100000、stored bytes×规划分区数≤64MiB。bytes是压缩文件量，不是解压后或Hash表内存，阈值仅为资源启发式；缺失或超限保留原Hash。决策说明记录build侧、来源规模和阈值。
+
+Probe直接输出字段保留已有Hash/Single属性，不保留顺序；Dataset的现有字段来源推导与RDD实际桶映射验证负责后继Hash满足。不凭原始文件数量推导分布，不因广播推断聚合结果或任意子图等价。实际独立输出边界和Exchange复用契约继续保留。

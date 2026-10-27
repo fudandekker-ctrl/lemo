@@ -50,3 +50,5 @@ SELECT user_id, total FROM totals ORDER BY total DESC LIMIT 10;
 注册内部 Parquet 表支持受限 writable autocommit `INSERT INTO … SELECT`；目标列、类型及提交回执要求见[内部表指南](tables/internal.md)。CLI SELECT 示例和独立 Iceberg API 不代表通用 PG DML 支持。
 
 PG 绑定、常量折叠和 DuckDB 局部计算有显式兼容差异，见[差异清单](../reference/type-semantics-differences.md)。不支持的能力明确拒绝，不回落到旧 parser、PG 本地业务执行或逐查询私有 PG。
+
+`sql` / `explain` 可重复传入 `--optimizer-rule NAME=on|off`，独立控制 master 编译规则。新增 MapJoin、投影规范化、复合 Hash 沿用默认关闭；常驻 PG 业务需在 Coordinator 服务端配置，不使用 SQL SET。完整默认值、组合/回退及 AQE 区别见[优化开关使用手册](deployment/cluster.md#优化开关使用手册)。

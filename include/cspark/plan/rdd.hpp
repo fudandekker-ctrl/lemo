@@ -44,6 +44,7 @@ struct RDDGraph {
     std::vector<RDDOperator> operators;
     std::vector<RDDExchange> exchanges;
     std::string strategy_reason;
+    PhysicalOptimizationOptions optimizations;
 };
 std::vector<uint32_t> rdd_parents(const RDDDependency &dependency,
     uint32_t child_partition, const std::vector<uint32_t> &parent_partitions);

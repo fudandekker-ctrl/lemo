@@ -23,6 +23,52 @@ uint32_t projected_field(const LocalPlanNode &node, uint32_t input_field) {
     }
     return 0;
 }
+// Size hints describe a fixed source bag. Do not invent selectivity or carry
+// estimates through joins/aggregates, where cardinality may multiply. Checked
+// expressions retain their existing evaluation boundary.
+std::optional<TableStatistics> source_size_hint(const BoundGraphView &view,const LocalPlanNode &node,
+    const TableCatalog &sources,const std::map<uint32_t,std::optional<TableStatistics>> &hints) {
+    if(node.kind==LocalNodeKind::Input) {
+        const auto actual=sources.find(view.source(node.input_port).table);
+        if(actual!=sources.end())return actual->second.statistics;
+    } else if(node.children.size()==1 && (node.kind==LocalNodeKind::Project || node.kind==LocalNodeKind::Filter)) {
+        if(node.predicate && expression_requires_acceptance(*node.predicate))return {};
+        if(std::any_of(node.expressions.begin(),node.expressions.end(),[](const auto &e){return expression_requires_acceptance(e);}))return {};
+        return hints.at(node.children[0]); // Keep full rows/bytes; no guessed reduction.
+    }
+    return {};
+}
+void choose_map_join(const LocalPlanNode &node,const std::vector<RelationalProperties> &inputs,
+    const std::map<uint32_t,std::optional<TableStatistics>> &hints,uint32_t partitions,RelationalDecision &decision) {
+    const bool inner=node.kind==LocalNodeKind::InnerJoin;
+    if(!inner && node.kind!=LocalNodeKind::LeftSemiJoin)return;
+    if(!node.predicate || !equi_join_keys(*node.predicate))return;
+    std::optional<unsigned> build;
+    for(unsigned side=inner?0:1;side<2;++side) {
+        const auto &hint=hints.at(node.children[side]);
+        if(!hint || hint->data_bytes>8*1024*1024 || hint->rows>100000 ||
+            hint->data_bytes>(64*1024*1024)/partitions)continue;
+        if(!build || std::tie(hint->data_bytes,hint->rows)<
+            std::tie(hints.at(node.children[*build])->data_bytes,hints.at(node.children[*build])->rows))build=side;
+    }
+    if(!build)return;
+    const unsigned probe=1-*build;const auto &size=*hints.at(node.children[*build]);
+    decision.implementation=inner?RelationalImplementation::BroadcastHashJoin:RelationalImplementation::BroadcastLeftJoin;
+    decision.inputs={{DataDistribution::Preserve,0},{DataDistribution::Preserve,0}};
+    decision.inputs[*build].distribution=DataDistribution::Broadcast;
+    decision.output={};
+    if(single(inputs[probe]))decision.output.partitioning=OutputPartitioning::Single;
+    else if(inputs[probe].partitioning==OutputPartitioning::Hash) {
+        for(size_t i=0;i<node.expressions.size();++i) {
+            const auto &e=node.expressions[i];
+            if(e->kind==ExpressionKind::Column && e->relation_id==probe && e->column_id==inputs[probe].key_field) {
+                decision.output.partitioning=OutputPartitioning::Hash;decision.output.key_field=node.schema[i].id;break;
+            }
+        }
+    }
+    decision.reason="auto MapJoin build="+std::to_string(*build)+" stored_bytes="+std::to_string(size.data_bytes)+
+        " rows_upper="+std::to_string(size.rows)+" limits=8388608_stored_bytes,100000_rows,67108864_estimated_transfer_bytes; preserve probe distribution";
+}
 LocalPlan physical_fragment(const LocalPlanNode &node,const std::vector<Schema> &schemas,uint32_t version) {
     LocalPlan result; result.version=version;
     for(uint32_t i=0;i<schemas.size();++i){
@@ -255,8 +301,9 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
     using namespace typed_lowering;
     require(partitions > 0 && partitions <= 10000, "partition count");
     auto optimized = optimize_bound_graph(plan, optimizer);
-    BoundGraphView view(optimized.plan); GraphBuilder builder;
+    BoundGraphView view(optimized.plan); GraphBuilder builder;builder.graph.optimizations=optimizer.physical;
     RelationalPlanningResult result; std::map<uint32_t, uint32_t> datasets;
+    std::map<uint32_t,std::optional<TableStatistics>> size_hints;
     std::map<uint32_t, RelationalProperties> properties; std::ostringstream reasons;
     result.rewrites = std::move(optimized.changes); result.identity_aliases = std::move(optimized.aliases);
     // Fuse only an exclusively consumed immediate Sort+finite Limit. A Sort
@@ -265,7 +312,7 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
     std::map<uint32_t,uint64_t> top_k_limits;
     for(auto id:view.order())for(auto child:view.node(id).children)++uses[child];
     for(auto id:optimized.plan.graph->shared_roots)uses[id]+=2;
-    if(optimizer.enabled && optimizer.top_k_threshold)for(auto id:view.order()){
+    if(optimizer.enabled && optimizer.top_k && optimizer.top_k_threshold)for(auto id:view.order()){
         const auto &limit=view.node(id);
         if(limit.kind!=LocalNodeKind::Limit || !limit.limit || *limit.limit>uint64_t(INT64_MAX)-limit.offset)continue;
         const auto &sort=view.node(limit.children[0]);const auto k=*limit.limit+limit.offset;
@@ -281,6 +328,12 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
         terminal=candidate.children[0];
     }
     std::set<uint32_t> fused_sorts;
+    reasons << "optimizer_rules=";
+    for(const auto &rule:optimizer_rule_settings(optimizer))reasons << rule.first << '=' << (rule.second?"on":"off") << ',';
+    reasons << "; ";
+    reasons << "projection_normalization=" << (optimizer.enabled && optimizer.projection_normalization ? "on" : "off")
+        << "; normalization_rewrites=" << std::count_if(result.rewrites.begin(),result.rewrites.end(),
+            [](const auto &rewrite){return rewrite.rule=="normalize_projection";}) << "; ";
     reasons << "relational rewrites=" << result.rewrites.size() << "; bounded=" << optimized.limit_reached << "; ";
     for (auto id : view.order()) {
         const auto &node = view.node(id); std::vector<RelationalProperties> children;
@@ -294,6 +347,12 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
             decision.fused_sort=node.children[0];decision.local_top_k=top_k_limits.at(id);
             decision.reason="local TopK="+std::to_string(*decision.local_top_k)+" candidates; Gather then global Sort/Limit; fused sort="+std::to_string(*decision.fused_sort);
         }else decision = select_relational_implementation(view, id, children, strategy);
+        if(strategy==JoinStrategy::Auto && optimizer.physical.auto_map_join) {
+            size_hints.emplace(id,source_size_hint(view,node,sources,size_hints));
+            choose_map_join(node,children,size_hints,partitions,decision);
+        }
+        if(!optimizer.physical.single_satisfaction && (node.kind==LocalNodeKind::Sort || node.kind==LocalNodeKind::Limit) && !top_k)
+            decision.inputs[0]={DataDistribution::Gather,0};
         uint32_t dataset;
         if (decision.implementation == RelationalImplementation::Source) {
             const auto &relation = view.source(node.input_port); const auto actual = sources.find(relation.table);
@@ -307,7 +366,7 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
                     << ' ' << std::quoted(snapshot.metadata_uri) << ' ' << snapshot.snapshot_id;
             }
             builder.graph.datasets.back().source_identity = identity.str();
-        } else if(node.kind==LocalNodeKind::Sort && terminal_sorts.count(id) && optimizer.enabled && partitions>1 && !single(children[0]) && view.node(node.children[0]).schema.size()<9999){
+        } else if(node.kind==LocalNodeKind::Sort && terminal_sorts.count(id) && optimizer.enabled && optimizer.range_sort && partitions>1 && !single(children[0]) && view.node(node.children[0]).schema.size()<9999){
             dataset=range_sort(builder,datasets.at(node.children[0]),node,partitions,view.graph().operators.version);
             decision.implementation=RelationalImplementation::RangeSort;decision.output={};
             decision.reason="shared min/max bounds; Range Shuffle; partition sort; ordered range delivery";
@@ -658,8 +717,9 @@ void validate_relational_compilation(const RelationalCompilation &compilation) {
             const auto canonical = std::find_if(graph.exchanges.begin(), graph.exchanges.end(), [&](const auto &e) { return e.id == link.reused_exchange->second; });
             require(requested != graph.exchanges.end() && canonical != graph.exchanges.end() && requested->rdd_id == link.rdd,
                 "Exchange alias changes requested producer");
-            const auto key = exchange_equivalence->key(*requested);
-            require(key && key == exchange_equivalence->key(*canonical), "Exchange alias production/distribution differs");
+            const auto key = exchange_equivalence->key(*requested, true);
+            require(canonical->buckets >= requested->buckets && canonical->buckets % requested->buckets == 0, "Exchange alias incompatible bucket counts");
+            require(key && key == exchange_equivalence->key(*canonical, true), "Exchange alias production/distribution differs");
             const auto original = std::find_if(graph.rdds.begin(), graph.rdds.end(), [&](const auto &r) { return r.id == requested->rdd_id; });
             require(original != graph.rdds.end() && original->schema == node.schema, "Exchange alias requested Schema differs");
             const auto source = std::find_if(graph.rdds.begin(), graph.rdds.end(), [&](const auto &r) { return r.id == canonical->rdd_id; });
@@ -676,7 +736,8 @@ void validate_relational_compilation(const RelationalCompilation &compilation) {
             const auto read = std::find_if(task->input_ports.begin(), task->input_ports.end(), [&](const auto &p) { return p.port == raw->input_port; });
             require(read != task->input_ports.end() && read->exchange == canonical->id &&
                 ((canonical->kind == ExchangeKind::Hash && read->kind == PartitionReadKind::Shuffle) ||
-                 (canonical->kind == ExchangeKind::Broadcast && read->kind == PartitionReadKind::Broadcast)), "Exchange alias read contract differs");
+                 (canonical->kind == ExchangeKind::Broadcast && read->kind == PartitionReadKind::Broadcast) ||
+                 (canonical->kind == ExchangeKind::Gather && read->kind == PartitionReadKind::Gather)), "Exchange alias read contract differs");
             if (project) for (size_t i = 0; i < source->schema.size(); ++i) {
                 const auto &e = node.expressions[i]; const auto &f = source->schema[i];
                 require(e->kind == ExpressionKind::Column && e->relation_id == 0 && e->column_id == f.id &&

@@ -1,4 +1,5 @@
 #include "cspark/plan/rdd.hpp"
+#include "cspark/plan/partition_keys.hpp"
 #include "cspark/storage/uri.hpp"
 #include <algorithm>
 #include <functional>
@@ -68,6 +69,7 @@ void validate_dataset_graph(const DatasetGraph &graph) {
             require(port!=op.computation.inputs.end() && port->schema==datasets.at(input.dataset_id)->schema,"data input Schema");
             require(input.distribution==DataDistribution::Preserve || input.distribution==DataDistribution::Hash ||
                 input.distribution==DataDistribution::Gather || input.distribution==DataDistribution::Broadcast || input.distribution==DataDistribution::Range,"data distribution");
+            require(input.buckets<=10000 && (!input.buckets || input.distribution==DataDistribution::Hash || input.distribution==DataDistribution::Range),"invalid requested bucket count");
             require((input.distribution==DataDistribution::Hash || input.distribution==DataDistribution::Range) || !input.key_field,"key on non-Hash requirement");
         }
         for(const auto &output:op.outputs) {
@@ -217,10 +219,25 @@ void validate_rdd_graph(const RDDGraph &graph) {
     const auto origins=[](const RDDOperator &op,uint32_t node,uint32_t field) {
         return rdd_field_origins(op.local_plan,node,field);
     };
-    std::map<std::pair<uint32_t,uint32_t>,std::optional<Layout>> layouts;
-    std::function<std::optional<Layout>(uint32_t,uint32_t)> dataset_layout;
-    std::function<std::optional<Layout>(const RDDOperator &,const RDDDependency &,uint32_t)> input_layout;
-    input_layout=[&](const RDDOperator &op,const RDDDependency &dependency,uint32_t field)->std::optional<Layout> {
+    std::map<uint32_t,PartitionHashExpressions> descriptions;
+    std::function<PartitionHashExpressions(uint32_t,unsigned)> describe;
+    describe=[&](uint32_t id,unsigned depth)->PartitionHashExpressions {
+        if(depth>=256)return {};
+        const auto known=descriptions.find(id);if(known!=descriptions.end())return known->second;
+        const auto generated=producers.find(id);
+        if(generated==producers.end()){descriptions.emplace(id,PartitionHashExpressions{});return {};}
+        const auto &op=*generated->second;std::map<uint32_t,PartitionHashExpressions> inputs;
+        for(const auto &dep:op.inputs)inputs.emplace(dep.port,describe(dep.rdd_id,depth+1));
+        const auto all=describe_partition_hashes(op.local_plan,inputs);
+        const auto output=std::find_if(op.outputs.begin(),op.outputs.end(),[&](const auto &o){return o.rdd_id==id;});
+        const auto root=std::find_if(op.local_plan.outputs.begin(),op.local_plan.outputs.end(),[&](const auto &o){return o.id==output->port;});
+        return descriptions.emplace(id,all.at(root->node)).first->second;
+    };
+    std::map<std::pair<uint32_t,PartitionKeyFields>,std::optional<Layout>> layouts;
+    std::function<std::optional<Layout>(uint32_t,const PartitionKeyFields &,unsigned)> dataset_layout;
+    std::function<std::optional<Layout>(const RDDOperator &,const RDDDependency &,const PartitionKeyFields &,unsigned)> input_layout;
+    input_layout=[&](const RDDOperator &op,const RDDDependency &dependency,const PartitionKeyFields &fields,unsigned depth)->std::optional<Layout> {
+        if(depth>=256)return {};
         const auto &children=datasets.at(op.outputs[0].rdd_id)->partitions;
         Layout result;
         if(dependency.kind==DependencyKind::Broadcast || dependency.kind==DependencyKind::Gather) {
@@ -229,46 +246,43 @@ void validate_rdd_graph(const RDDGraph &graph) {
         }
         if(dependency.kind==DependencyKind::HashExchange || dependency.kind==DependencyKind::RangeExchange) {
             const auto &exchange=*exchanges.at(dependency.exchange);
-            if(exchange.kind!=ExchangeKind::Hash || exchange.key_field!=field)return {};
-            result.buckets=exchange.buckets;
-            for(auto child:children) {
-                auto buckets=rdd_parents(dependency,child,{});
-                result.partitions[child]={buckets.begin(),buckets.end()};
+            if(exchange.kind!=ExchangeKind::Hash)return {};
+            bool matches=fields.size()==1 && exchange.key_field==fields[0];
+            if(fields.size()>1) {
+                const auto computed=describe(dependency.rdd_id,0);const auto key=computed.find(exchange.key_field);
+                matches=key!=computed.end() && key->second==fields;
             }
+            if(!matches)return {};
+            result.buckets=exchange.buckets;
+            for(auto child:children){auto buckets=rdd_parents(dependency,child,{});result.partitions[child]={buckets.begin(),buckets.end()};}
             return result;
         }
-        auto parent=dataset_layout(dependency.rdd_id,field);if(!parent)return {};
+        auto parent=dataset_layout(dependency.rdd_id,fields,depth+1);if(!parent)return {};
         result.buckets=parent->buckets;
-        for(auto child:children) {
-            auto &buckets=result.partitions[child];
-            for(auto partition:rdd_parents(dependency,child,datasets.at(dependency.rdd_id)->partitions)) {
-                const auto &source=parent->partitions.at(partition);buckets.insert(source.begin(),source.end());
-            }
+        for(auto child:children)for(auto partition:rdd_parents(dependency,child,datasets.at(dependency.rdd_id)->partitions)) {
+            const auto &source=parent->partitions.at(partition);result.partitions[child].insert(source.begin(),source.end());
         }
         return result;
     };
-    auto origin_layout=[&](const RDDOperator &op,const std::vector<Origin> &sources)->std::optional<Layout> {
-        std::optional<Layout> result;
-        for(const auto &source:sources) {
-            auto dependency=std::find_if(op.inputs.begin(),op.inputs.end(),[&](const auto &d){return d.port==source.first;});
-            auto layout=input_layout(op,*dependency,source.second);
-            if(!layout || (result && !(*result==*layout)))return {};
-            result=std::move(layout);
-        }
-        return result;
+    const auto local_layout=[&](const RDDOperator &op,uint32_t node,const PartitionKeyFields &fields,unsigned depth)->std::optional<Layout> {
+        return partition_key_layout<Layout>(op.local_plan,node,fields,
+            [&](uint32_t port,const PartitionKeyFields &keys,unsigned d)->std::optional<Layout>{
+                const auto dep=std::find_if(op.inputs.begin(),op.inputs.end(),[&](const auto &i){return i.port==port;});
+                return input_layout(op,*dep,keys,depth+d);
+            });
     };
-    dataset_layout=[&](uint32_t id,uint32_t field)->std::optional<Layout> {
-        auto key=std::make_pair(id,field);auto prior=layouts.find(key);if(prior!=layouts.end())return prior->second;
-        std::optional<Layout> result;
-        auto generated=producers.find(id);
+    dataset_layout=[&](uint32_t id,const PartitionKeyFields &fields,unsigned depth)->std::optional<Layout> {
+        if(depth>=256)return {};
+        const auto key=std::make_pair(id,fields);const auto prior=layouts.find(key);if(prior!=layouts.end())return prior->second;
+        std::optional<Layout> result;const auto generated=producers.find(id);
         if(generated==producers.end()) {
             const auto &domain=datasets.at(id)->partitions;
-            if(domain.size()==1) {Layout single;single.partitions[domain[0]]={0};result=single;}
+            if(domain.size()==1){Layout single;single.partitions[domain[0]]={0};result=single;}
         } else {
             const auto &op=*generated->second;
-            auto output=std::find_if(op.outputs.begin(),op.outputs.end(),[&](const auto &o){return o.rdd_id==id;});
-            auto root=std::find_if(op.local_plan.outputs.begin(),op.local_plan.outputs.end(),[&](const auto &o){return o.id==output->port;});
-            result=origin_layout(op,origins(op,root->node,field));
+            const auto output=std::find_if(op.outputs.begin(),op.outputs.end(),[&](const auto &o){return o.rdd_id==id;});
+            const auto root=std::find_if(op.local_plan.outputs.begin(),op.local_plan.outputs.end(),[&](const auto &o){return o.id==output->port;});
+            result=local_layout(op,root->node,fields,depth+1);
         }
         layouts.emplace(key,result);return result;
     };
@@ -284,9 +298,9 @@ void validate_rdd_graph(const RDDGraph &graph) {
             }
             return true;
         };
-        if(broadcast(r))require(!broadcast(l),"both Join inputs are Broadcast");
+        if(broadcast(l) || broadcast(r))require(!(broadcast(l) && broadcast(r)),"both Join inputs are Broadcast");
         else {
-            auto ll=origin_layout(op,l),rr=origin_layout(op,r);
+            auto ll=local_layout(op,node.children[0],{left->column_id},0),rr=local_layout(op,node.children[1],{right->column_id},0);
             require(ll && rr && *ll==*rr,"Join key distribution/layout/partition mapping mismatch");
         }
     }
@@ -297,7 +311,7 @@ void validate_rdd_graph(const RDDGraph &graph) {
         };
         const auto keys=matching_partition_keys(node,{&std::find_if(op.local_plan.nodes.begin(),op.local_plan.nodes.end(),[&](const auto &n){return n.id==node.children[0];})->schema,
             &std::find_if(op.local_plan.nodes.begin(),op.local_plan.nodes.end(),[&](const auto &n){return n.id==node.children[1];})->schema});
-        if(!keys.empty() && std::all_of(op.inputs.begin(),op.inputs.end(),[](const auto &d){return d.kind==DependencyKind::HashExchange;}))continue;
+        if(!keys.empty())continue; // Matching layouts are checked below, including satisfied Narrow inputs.
         const auto left=local_input_ports(op.local_plan,node.children[0]),right=local_input_ports(op.local_plan,node.children[1]);
         require(std::all_of(right.begin(),right.end(),[&](auto port){return kind(port)==DependencyKind::Broadcast;}),"nested loop requires complete right Broadcast");
         require(std::any_of(left.begin(),left.end(),[&](auto port){return kind(port)!=DependencyKind::Broadcast;}),"nested loop requires streamed coverage");
@@ -316,11 +330,20 @@ void validate_rdd_graph(const RDDGraph &graph) {
         const auto ports=local_input_ports(op.local_plan,node.id);
         auto kind=[&](uint32_t port){return std::find_if(op.inputs.begin(),op.inputs.end(),[&](const auto &d){return d.port==port;})->kind;};
         if(left && std::any_of(ports.begin(),ports.end(),[&](auto port){return kind(port)==DependencyKind::Broadcast;}))continue;
-        if(std::all_of(ports.begin(),ports.end(),[&](auto port){return kind(port)==DependencyKind::Gather;}))continue;
+        const bool complete = std::all_of(ports.begin(), ports.end(), [&](auto port) {
+            const auto dep = std::find_if(op.inputs.begin(), op.inputs.end(), [&](const auto &d) { return d.port == port; });
+            if (dep->kind == DependencyKind::Gather) return true;
+            if (dep->kind != DependencyKind::Narrow) return false;
+            const auto &parent = datasets.at(dep->rdd_id)->partitions;
+            const auto &children = datasets.at(op.outputs.front().rdd_id)->partitions;
+            return parent.size() == 1 && children.size() == 1 &&
+                rdd_parents(*dep, children.front(), parent) == parent;
+        });
+        if(complete)continue;
         require(!keys.empty(),"complete matching operator lacks Gather");
         std::optional<Layout> layout;
         for(size_t side=0;side<keys.size();++side){
-            auto actual=origin_layout(op,origins(op,node.children[side],keys[side]->column_id));
+            auto actual=local_layout(op,node.children[side],{keys[side]->column_id},0);
             require(actual.has_value(),"matching key is not hash clustered");
             require(!layout || *layout==*actual,"matching inputs have different bucket ownership");
             layout=std::move(actual);

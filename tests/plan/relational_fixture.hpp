@@ -202,3 +202,46 @@ inline cspark::BoundPlan relational_cumulative_fixture(unsigned partition,bool r
     n.schema.push_back({10,"stddev",{TypeKind::Double},true});n.aggregates.push_back({LocalAggregateKind::StddevSamp,col(1),false});
     validate_bound_plan(plan);return plan;
 }
+
+inline cspark::BoundPlan relational_projection_normalization_fixture(unsigned mode) {
+    using namespace cspark;
+    BoundPlan plan;plan.format_version=4;plan.graph=BoundOperatorGraph{};
+    auto &g=*plan.graph;
+    const Schema source{{17,"k",{},true},{18,"v",{},true}};
+    g.sources={{1,"projection","p",TableDefinition({},source)}};
+    g.operators.inputs={{1,source}};g.operators.version=2;
+    auto col=[](const ColumnField &field){return std::make_shared<const BoundExpression>(
+        BoundExpression{ExpressionKind::Column,field.type,field.nullable,0,field.id,{},field.name,0,{}});};
+    LocalPlanNode input;input.id=1;input.input_port=1;input.schema=source;g.operators.nodes.push_back(input);
+    uint32_t parent=1,next=2;Schema current=source;
+    for(unsigned i=0;i<(mode==0?24u:1u);++i) {
+        LocalPlanNode add;add.id=next++;add.kind=LocalNodeKind::Project;add.children={parent};
+        add.schema={{101,"k",{},true},{102,"v",{},true},{103,"unused_null",{TypeKind::Integer},true},{104,"unused_zero",{},false}};
+        add.expressions={col(current[0]),col(current[1]),cast_expression(null_expression(),{TypeKind::Integer}),integer_expression(0)};
+        if(mode==1){add.schema[2].type={};add.expressions[2]=arithmetic_expression(ExpressionKind::Add,col(current[1]),integer_expression(INT64_MAX));}
+        if(mode==2){add.schema={{101,"constant",{},true}};add.expressions={integer_expression(1)};}
+        if(mode==3){add.schema={{101,"narrow",{TypeKind::Integer},true}};add.expressions={cast_expression(col(current[1]),{TypeKind::Integer})};}
+        if(mode==7){add.schema={{101,"typed_null",{TypeKind::Decimal,18,2},true}};add.expressions={cast_expression(null_expression(),{TypeKind::Decimal,18,2})};}
+        g.operators.nodes.push_back(add);
+        LocalPlanNode drop;drop.id=next++;drop.kind=LocalNodeKind::Project;drop.children={add.id};
+        drop.schema={add.schema.begin(),add.schema.begin()+(mode==2 || mode==3 || mode==7?1:2)};
+        for(const auto &field:drop.schema)drop.expressions.push_back(col(field));
+        if(mode==6) {
+            LocalPlanNode limit;limit.id=next++;limit.kind=LocalNodeKind::Limit;limit.children={add.id};limit.schema=add.schema;limit.limit=0;
+            g.operators.nodes.push_back(limit);drop.children={limit.id};
+        }
+        g.operators.nodes.push_back(drop);parent=drop.id;current=drop.schema;
+        if(mode==4) {
+            auto other=drop;other.id=next++;g.operators.nodes.push_back(other);
+            LocalPlanNode united;united.id=next++;united.kind=LocalNodeKind::UnionAll;united.children={drop.id,other.id};united.schema=current;
+            g.operators.nodes.push_back(united);parent=united.id;
+        }
+        if(mode==5){plan.format_version=5;g.shared_roots={add.id};}
+    }
+    if(mode==1) {
+        LocalPlanNode filter;filter.id=next++;filter.kind=LocalNodeKind::Filter;filter.children={parent};filter.schema=current;
+        filter.predicate=comparison_expression("<",integer_expression(0),integer_expression(0));
+        g.operators.nodes.push_back(filter);parent=filter.id;
+    }
+    g.operators.outputs={{0,parent,true}};validate_bound_plan(plan);return plan;
+}

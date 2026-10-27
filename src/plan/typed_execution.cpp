@@ -1,4 +1,5 @@
 #include "cspark/plan/plan.hpp"
+#include "cspark/plan/partition_keys.hpp"
 #include <algorithm>
 #include <array>
 #include <functional>
@@ -281,50 +282,85 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
         std::set<uint32_t> owned;
         bool operator==(const KeyLayout &b) const { return buckets==b.buckets && owned==b.owned; }
     };
-    std::function<std::optional<KeyLayout>(const PlanStage &,const PlanTask &,uint32_t,uint32_t,unsigned)> key_layout;
-    key_layout=[&](const PlanStage &stage,const PlanTask &task,uint32_t id,uint32_t field,unsigned depth)->std::optional<KeyLayout> {
+    using TaskKey=std::pair<uint32_t,uint32_t>;
+    std::map<TaskKey,std::map<uint32_t,PartitionHashExpressions>> hash_descriptions;
+    std::function<PartitionHashExpressions(const PlanStage &,const PlanTask &,uint32_t,unsigned)> describe;
+    describe=[&](const PlanStage &stage,const PlanTask &task,uint32_t node,unsigned depth)->PartitionHashExpressions {
+        if(depth>=256)return {};
+        const TaskKey key{stage.id,task.id};auto found=hash_descriptions.find(key);
+        if(found==hash_descriptions.end()) {
+            const auto &fragment=task.local_plan?*task.local_plan:*stage.local_plan;
+            std::map<uint32_t,PartitionHashExpressions> inputs;
+            for(const auto &port:task.input_ports) {
+                std::optional<PartitionHashExpressions> value;
+                for(auto index:port.inputs) {
+                    const auto &ref=task.inputs.at(index).producer;if(!ref){value=PartitionHashExpressions{};break;}
+                    const auto *parent=stages.at(ref->stage_id);const auto *producer=tasks.at({ref->stage_id,ref->task_id});
+                    const auto &local=producer->local_plan?*producer->local_plan:*parent->local_plan;
+                    const auto output=std::find_if(local.outputs.begin(),local.outputs.end(),[&](const auto &o){return o.id==ref->port;});
+                    const auto actual=describe(*parent,*producer,output->node,depth+1);
+                    if(value && *value!=actual){value=PartitionHashExpressions{};break;}value=actual;
+                }
+                if(value)inputs.emplace(port.port,*value);
+            }
+            found=hash_descriptions.emplace(key,describe_partition_hashes(fragment,inputs)).first;
+        }
+        return found->second.at(node);
+    };
+    std::function<std::optional<KeyLayout>(const PlanStage &,const PlanTask &,uint32_t,const PartitionKeyFields &,unsigned)> key_layout_fields;
+    key_layout_fields=[&](const PlanStage &stage,const PlanTask &task,uint32_t id,const PartitionKeyFields &fields,unsigned depth)->std::optional<KeyLayout> {
         if(depth>=256)return {};
         const auto &fragment=task.local_plan?*task.local_plan:*stage.local_plan;
-        const auto it=std::find_if(fragment.nodes.begin(),fragment.nodes.end(),[&](const auto &n){return n.id==id;});
-        if(it==fragment.nodes.end())return {};
-        const auto &node=*it;
-        if(node.kind==LocalNodeKind::Input){
-            const auto port=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==node.input_port;});
-            if(port==task.input_ports.end())return {};
-            if(port->kind==PartitionReadKind::Gather)return KeyLayout{1,{0}};
-            if(port->kind==PartitionReadKind::Shuffle){
-                const auto ex=exchanges.find(port->exchange);
-                if(ex==exchanges.end() || ex->second.second->kind!=ExchangeKind::Hash || ex->second.second->key_field!=field)return {};
-                KeyLayout result;result.buckets=ex->second.second->buckets;
-                for(auto index:port->inputs){const auto &ref=task.inputs.at(index).producer;if(!ref)return {};result.owned.insert(ref->partition);}
+        return partition_key_layout<KeyLayout>(fragment,id,fields,
+            [&](uint32_t port_id,const PartitionKeyFields &keys,unsigned d)->std::optional<KeyLayout> {
+                if(depth+d>=256)return {};
+                const auto port=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==port_id;});
+                if(port==task.input_ports.end())return {};
+                if(port->kind==PartitionReadKind::Gather)return KeyLayout{1,{0}};
+                if(port->kind==PartitionReadKind::Shuffle) {
+                    const auto ex=exchanges.find(port->exchange);
+                    if(ex==exchanges.end() || ex->second.second->kind!=ExchangeKind::Hash)return {};
+                    bool matches=keys.size()==1 && ex->second.second->key_field==keys[0];
+                    if(keys.size()>1 && !port->inputs.empty()) {
+                        matches=true;
+                        for(auto index:port->inputs) {
+                        const auto &producer_ref=task.inputs.at(index).producer;if(!producer_ref)return {};
+                        const auto &ref=*producer_ref;
+                        const auto *parent=stages.at(ref.stage_id);const auto *producer=tasks.at({ref.stage_id,ref.task_id});
+                        const auto &local=producer->local_plan?*producer->local_plan:*parent->local_plan;
+                        const auto output=std::find_if(local.outputs.begin(),local.outputs.end(),[&](const auto &o){return o.id==ref.port;});
+                        const auto computed=describe(*parent,*producer,output->node,0);
+                        const auto key=computed.find(ex->second.second->key_field);
+                        if(key==computed.end() || key->second!=keys){matches=false;break;}
+                        }
+                    }
+                    if(!matches)return {};
+                    KeyLayout result;result.buckets=ex->second.second->buckets;
+                    for(auto index:port->inputs){const auto &ref=task.inputs.at(index).producer;if(!ref)return {};result.owned.insert(ref->partition);}
+                    const auto consumers=result.owned.empty() || result.buckets%result.owned.size()?0u:static_cast<uint32_t>(result.buckets/result.owned.size());
+                    if(consumers) {
+                        const auto residue=*result.owned.begin()%consumers;std::set<uint32_t> expected;
+                        for(uint32_t bucket=residue;bucket<result.buckets;bucket+=consumers)expected.insert(bucket);
+                        if(result.owned==expected){result.buckets=consumers;result.owned={residue};}
+                    }
+                    return result;
+                }
+                if(port->kind!=PartitionReadKind::Narrow)return {};
+                std::optional<KeyLayout> result;
+                for(auto index:port->inputs) {
+                    const auto &ref=task.inputs.at(index).producer;if(!ref)return {};
+                    const auto *parent=stages.at(ref->stage_id);const auto *producer=tasks.at({ref->stage_id,ref->task_id});
+                    const auto &local=producer->local_plan?*producer->local_plan:*parent->local_plan;
+                    const auto output=std::find_if(local.outputs.begin(),local.outputs.end(),[&](const auto &o){return o.id==ref->port;});
+                    auto actual=key_layout_fields(*parent,*producer,output->node,keys,depth+d+1);
+                    if(!actual || (result && result->buckets!=actual->buckets))return {};
+                    if(!result)result=actual;else result->owned.insert(actual->owned.begin(),actual->owned.end());
+                }
                 return result;
-            }
-            if(port->kind!=PartitionReadKind::Narrow)return {};
-            std::optional<KeyLayout> result;
-            for(auto index:port->inputs){
-                const auto &ref=task.inputs.at(index).producer;if(!ref)return {};
-                const auto parent=stages.find(ref->stage_id);const auto producer=tasks.find({ref->stage_id,ref->task_id});
-                if(parent==stages.end() || producer==tasks.end())return {};
-                const auto &plan=producer->second->local_plan?*producer->second->local_plan:*parent->second->local_plan;
-                const auto root=std::find_if(plan.outputs.begin(),plan.outputs.end(),[&](const auto &o){return o.id==ref->port;});
-                if(root==plan.outputs.end())return {};
-                auto actual=key_layout(*parent->second,*producer->second,root->node,field,depth+1);
-                if(!actual || (result && result->buckets!=actual->buckets))return {};
-                if(!result)result=actual;else result->owned.insert(actual->owned.begin(),actual->owned.end());
-            }
-            return result;
-        }
-        if(node.kind==LocalNodeKind::Filter || node.kind==LocalNodeKind::Sort || node.kind==LocalNodeKind::Limit ||
-           node.kind==LocalNodeKind::LocalTopK || is_window_node(node.kind))
-            return key_layout(stage,task,node.children[0],field,depth+1);
-        const auto f=std::find_if(node.schema.begin(),node.schema.end(),[&](const auto &f){return f.id==field;});
-        if(f==node.schema.end())return {};
-        const auto index=static_cast<size_t>(f-node.schema.begin());
-        if(index>=node.expressions.size())return {};
-        const auto &e=node.expressions[index];if(e->kind!=ExpressionKind::Column)return {};
-        if(node.kind==LocalNodeKind::FullJoin || (node.kind==LocalNodeKind::LeftJoin && e->relation_id==1) ||
-           (node.kind==LocalNodeKind::RightJoin && e->relation_id==0))return {};
-        return key_layout(stage,task,node.children.at(e->relation_id),e->column_id,depth+1);
+            });
+    };
+    const auto key_layout=[&](const PlanStage &stage,const PlanTask &task,uint32_t id,uint32_t field,unsigned depth) {
+        return key_layout_fields(stage,task,id,{field},depth);
     };
     for(const auto &stage:plan.stages)for(const auto &task:stage.tasks){
         const auto &fragment=task.local_plan?*task.local_plan:*stage.local_plan;

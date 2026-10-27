@@ -261,6 +261,7 @@ void run_sql_cli(int argc, char **argv) {
     uint32_t count = 2;
     cspark::JoinStrategy strategy = cspark::JoinStrategy::Auto;
     cspark::ScanPlanningOptions scan;
+    cspark::RelationalOptimizerOptions optimizer;
     bool count_set = false, host_set = false, sql_set = false, strategy_set = false;
     for (int i = start; i < argc; i += 2) {
         if (i + 1 >= argc) throw std::invalid_argument("missing option value");
@@ -273,6 +274,15 @@ void run_sql_cli(int argc, char **argv) {
         else if (insert && key == "--timestamp-ms" && !timestamp_ms) timestamp_ms = positive(value);
         else if (insert && key == "--write-directory" && write_directory.empty() && !value.empty()) write_directory = fs::absolute(value).lexically_normal();
         else if (insert && key == "--s3-prefix" && s3_prefix.empty() && !value.empty()) s3_prefix = value;
+        else if (key == "--optimizer-rule") {
+            const auto equal=value.find('=');
+            if(equal==std::string::npos || (value.substr(equal+1)!="on" && value.substr(equal+1)!="off"))throw std::invalid_argument("--optimizer-rule requires NAME=on|off");
+            cspark::set_optimizer_rule(optimizer,value.substr(0,equal),value.substr(equal+1)=="on");
+        }
+        else if (key == "--projection-normalization") {
+            if(value!="on" && value!="off")throw std::invalid_argument("--projection-normalization requires on or off");
+            optimizer.projection_normalization=value=="on";
+        }
         else if (key == "--extensions") extension_directory = value;
         else if (key == "--scan-max-bytes" || key == "--scan-open-cost-bytes" || key == "--scan-min-partitions") {
             uint64_t bytes = 0; const auto parsed = std::from_chars(value.data(), value.data()+value.size(), bytes);
@@ -372,11 +382,11 @@ void run_sql_cli(int argc, char **argv) {
     const auto plan = [&] {
         if (public_plan) {
             std::cout << cspark::encode_bound_plan(*public_plan);
-            return cspark::lower_bound_plan(*public_plan, tables, count, strategy, scan);
+            return cspark::lower_bound_plan(*public_plan, tables, count, strategy, scan, optimizer);
         }
         const auto logical = cspark::bind_sql(sql, tables);
         std::cout << cspark::encode_bound_plan(logical);
-        return cspark::lower_bound_plan(logical, tables, count, strategy, scan);
+        return cspark::lower_bound_plan(logical, tables, count, strategy, scan, optimizer);
     }();
     std::cout << cspark::describe_plan(plan);
     if (!explain) {

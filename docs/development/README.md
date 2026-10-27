@@ -6,13 +6,15 @@
 
 文档职责与目录整理已完成，只修改文档和引用；检查与证据保留见[整理记录](../work-items/documentation-reorganization.md)，没有新增运行能力或新引擎验收。随后补齐了四条阅读路径、当前协议说明与部署排查入口，见[阅读路径整理记录](../work-items/documentation-reading-paths.md)。运行时功能和优化批次已分别收尾，后续开发按独立范围选择。
 
+Dataset 物理属性、完整生产等价及兼容桶 Exchange 复用、独立编译开关和初始自动 MapJoin 已合入；新增三项规则默认关闭。来源验收及本次集成边界见[集成记录](../work-items/q14-q64-optimizer-main-integration.md)，使用见[优化开关手册](../guides/deployment/cluster.md#优化开关使用手册)。
+
 ## 当前实现与主要缺口
 
 | 领域 | 当前结论 | 依据与剩余边界 |
 |---|---|---|
 | 计算主链路 | PG→adapter→C++ 关系优化/分布式规划→Dataset/RDD/Stage/Task→Worker/DuckDB | [设计](../design/README.md)、[框架交付](../work-items/dataset-rdd-framework.md)；不代表完整 Spark 迁移 |
 | SQL 与类型 | 公共类型 19 种；LocalPlan 最高 v45；有界子查询、共享 CTE、空关系、窗口和白名单函数已有对应范围接入 | [能力矩阵](capabilities.md)；一般 Apply/UDF、未开放类型和聚合窗口帧仍有缺口 |
-| 分布与复用 | Hash/Range、保守 Exchange 语义复用和精确单键分布沿用已有交付 | [复用集成](../work-items/exchange-reuse-main-integration.md)；Dataset 属性体系、多键属性传播与一般成本选择未完成 |
+| 分布与复用 | Hash/Range、保守 Exchange 语义复用和精确单键分布沿用已有交付 | [复用集成](../work-items/exchange-reuse-main-integration.md)；已补齐有界 Dataset 属性推导与 opt-in 复合 Hash 沿用；一般属性/成本选择仍有缺口 |
 | 调度与 AQE | 共享任务调度、恢复、默认开启及显式关闭 AQE 已接通 | [框架集成](../work-items/framework-overhead-integration.md)；物理多机、HA、容量需独立验证 |
 | 性能分析 | Q14/Q64 计划优化及 SQL 框架开销专项已收尾 | [计划收尾](../work-items/q14-q64-exchange-closeout.md)、[框架集成](../work-items/sql-framework-main-integration.md)；本机固定输入证据不外推生产收益 |
 

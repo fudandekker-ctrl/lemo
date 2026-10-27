@@ -1,12 +1,20 @@
 #pragma once
 #include "cspark/plan/bound_graph.hpp"
+#include "cspark/plan/dataset.hpp"
 
 namespace cspark {
 struct RelationalOptimizerOptions {
     bool enabled = true;
     uint32_t max_passes = 16, max_changes = 256;
     uint64_t top_k_threshold = 2147483632ULL; // Spark MAX_ROUNDED_ARRAY_LENGTH; 0 disables.
+    bool projection_normalization = false; // Opt-in bounded batch of atom-only projection composition.
+    bool remove_identity_project = true, collapse_project = true, push_filter = true;
+    bool prune_project = true, reassociate_join = true, project_join_keys = true;
+    bool top_k = true, range_sort = true;
+    PhysicalOptimizationOptions physical;
 };
+std::vector<std::pair<std::string, bool>> optimizer_rule_settings(const RelationalOptimizerOptions &options);
+void set_optimizer_rule(RelationalOptimizerOptions &options, const std::string &name, bool enabled);
 struct RelationalRewrite {
     std::string rule;
     uint32_t node = 0, replacement = 0;

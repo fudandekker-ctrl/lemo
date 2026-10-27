@@ -30,7 +30,7 @@ struct Fragment {
 };
 class StagePlanner {
 public:
-    explicit StagePlanner(const RDDGraph &graph, std::vector<planning_detail::FragmentBoundary> *boundaries=nullptr):graph_(graph),boundaries_(boundaries),equivalence_(graph) {
+    explicit StagePlanner(const RDDGraph &graph, std::vector<planning_detail::FragmentBoundary> *boundaries=nullptr):graph_(graph),boundaries_(boundaries),exchange_representatives_(prepare_exchange_reuse(graph)) {
         for(const auto &dataset:graph.rdds)datasets_.emplace(dataset.id,&dataset);
         for(const auto &op:graph.operators)for(const auto &output:op.outputs)producers_.emplace(output.rdd_id,&op);
         for(const auto &exchange:graph.exchanges)exchanges_.emplace(exchange.id,&exchange);
@@ -61,8 +61,6 @@ private:
     std::map<uint32_t,const RDDExchange *> exchanges_;
     std::map<uint32_t,PlanStage> stages_;
     std::map<uint32_t,Produced> materialized_,shuffle_stages_;
-    planning_detail::ExchangeEquivalence equivalence_;
-    std::map<std::string,uint32_t> semantic_exchanges_;
     std::map<uint32_t,uint32_t> exchange_representatives_;
     uint32_t next_stage_=0;
     std::map<std::string,uint32_t> read_groups_;
@@ -114,19 +112,14 @@ private:
     }
     Produced shuffle(uint32_t id) {
         auto found=shuffle_stages_.find(id);if(found!=shuffle_stages_.end())return found->second;
-        const auto key=equivalence_.key(*exchanges_.at(id));
-        if(key) {
-            const auto shared=semantic_exchanges_.find(*key);
-            if(shared!=semantic_exchanges_.end()) {
-                const auto representative=shared->second;
-                exchange_representatives_.emplace(id,representative);
-                const auto produced=shuffle_stages_.at(representative);
-                shuffle_stages_.emplace(id,produced);return produced;
-            }
+        const auto representative=exchange_representatives_.at(id);
+        if (representative != id) {
+            const auto produced=shuffle(representative);
+            shuffle_stages_.emplace(id,produced);
+            return produced;
         }
         auto produced=build_stage(exchanges_.at(id)->rdd_id,exchanges_.at(id),false);
-        shuffle_stages_.emplace(id,produced);exchange_representatives_.emplace(id,id);
-        if(key)semantic_exchanges_.emplace(*key,id);
+        shuffle_stages_.emplace(id,produced);
         return produced;
     }
     Produced build_stage(uint32_t dataset,const RDDExchange *exchange,bool register_materialization) {
@@ -254,14 +247,17 @@ private:
                     result=collect(parent.id,{selected.begin(),selected.end()},root_op,fragment,port_ids,child_path,materialization_root);
                 else {
                     auto produced=shuffle(dependency->exchange);std::vector<PlanInput> inputs;
+                    const auto representative=exchange_representatives_.at(dependency->exchange);
+                    const auto &actual=*exchanges_.at(representative);
                     if((dependency->kind==DependencyKind::HashExchange || dependency->kind==DependencyKind::RangeExchange)) {
-                        for(auto bucket:selected)for(auto producer:parent.partitions)
-                            inputs.push_back({{},ProducerPartition{produced.stage,producer,bucket,produced.port}});
-                    } else for(auto producer:parent.partitions)
+                        const auto requested=exchanges_.at(dependency->exchange)->buckets;
+                        for(auto bucket:selected)for(uint32_t physical=bucket;physical<actual.buckets;physical+=requested)
+                            for(auto producer:datasets_.at(actual.rdd_id)->partitions)
+                                inputs.push_back({{},ProducerPartition{produced.stage,producer,physical,produced.port}});
+                    } else for(auto producer:datasets_.at(actual.rdd_id)->partitions)
                         inputs.push_back({{},ProducerPartition{produced.stage,producer,0,produced.port}});
                     const auto kind=(dependency->kind==DependencyKind::HashExchange || dependency->kind==DependencyKind::RangeExchange)?PartitionReadKind::Shuffle:
                         dependency->kind==DependencyKind::Broadcast?PartitionReadKind::Broadcast:PartitionReadKind::Gather;
-                    const auto representative=exchange_representatives_.at(dependency->exchange);
                     const auto canonical=exchanges_.at(representative)->rdd_id;
                     const bool alias=datasets_.at(canonical)->schema!=parent.schema;
                     result=leaf(fragment,port_ids,child_path+"/exchange/"+std::to_string(dependency->exchange),alias?canonical:parent.id,kind,representative,inputs);
