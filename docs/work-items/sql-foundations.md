@@ -895,3 +895,10 @@ batch-w3-build.log cspark/cspark_pg构建通过；batch-w3-prefix.log注册专�
 基线 `c8874c5`。`plan_adapter.c::decorrelate_quantified` 将纯单列严格比较降低到三条现有相关 EXISTS 与 BOOLEAN CASE：比较成立、当前关联关系内NULL、当前关联关系存在行；外层NULL及空集单独处理，ALL使用比较否定符的ANY取反。既有纯度、相关表达式和MarkJoin转换负责后续证明，没有直接放开参数化SubPlan，也没有PG业务执行或新增公共版本。组后消费者、聚合/窗口/有限子查询、多层子链接及可失败RHS不在本批放开。
 
 证据：`batch-m2-build.log`；`batch-m2-audit.log` / `runs/pg-resident-5mg91t1c/closeout-audit.json` 确认原关联ANY/ALL探针通过，M1两项及多层EXISTS保持通过，M3/M4三项仍拒绝。`batch-m2-quantified.log` / `runs/pg-resident-xszful2_/correlated-quantified-acceptance.json` 共14条独立PG对照，含六类比较、IN/NOT IN、当前关联组NULL、NULL外键/操作数、空集、重复、局部过滤和WHERE/IS UNKNOWN。`batch-m2-existing.log` / `runs/pg-resident-cuz1qb77/quantified-subquery-acceptance.json` 既有115条非关联量化比较检查通过（该专项使用DuckDB oracle，不能称为独立PG对照）。`batch-m2-adapter.log` 适配器/模块2/2；Python编译与diff检查通过。未运行完整CTest/恢复/容量验证，其他边界保持收口审计所列限制。
+
+
+## M3：两层相关标量生产者
+
+基线 `dba59de`。原 prepare_query 先去关联外层再准备词法子查询，且残留 hasSubLinks 标记使已可降低的内层纯聚合阻塞外层。调整为先准备词法子查询，再从当前表达式树刷新本层标记并去关联；RTE/CTE子关系仍自行拥有状态。未转换SubLink和可失败标量守卫仍受原门禁，不删验证或引入Apply。
+
+构建 `batch-m3-build.log`；`batch-m3-audit.log` / `runs/pg-resident-39900wc6/closeout-audit.json` 原嵌套标量探针通过（M1/M2/嵌套EXISTS保持通过，M4两项仍拒绝）。`batch-m3-nested.log` / `runs/pg-resident-gll3lydi/nested-scalar-acceptance.json` 六条独立PG结果加一条外层多行错误，含MAX/COUNT空输入、NULL/重复、CTE、COALESCE与有限输出；基数错误仍为远端XX000，对照PG21000。`batch-m3-combinations.log` / `runs/pg-resident-6n3ief04/expression-exists-acceptance.json` 既有纯表达式相关/组合专项通过，实际条目见制品；`batch-m3-adapter.log` 适配器/模块2/2，Python编译与diff检查通过。未重跑完整CTest/恢复；任意深度、直接跨层相关和一般可失败嵌套生产者仍未证明。

@@ -2039,13 +2039,25 @@ static void standalone_target_series(Query *query) {
     RangeTblRef *source=makeNode(RangeTblRef);source->rtindex=list_length(query->rtable);query->jointree->fromlist=lappend(query->jointree->fromlist,source);
     target->expr=(Expr *)makeVar(source->rtindex,1,exprType(function->funcexpr),-1,InvalidOid,0);query->hasTargetSRFs=false;
 }
+static bool query_has_sublink(Node *node,void *unused) {
+    (void)unused;if(!node || IsA(node,Query))return false;
+    if(IsA(node,SubLink))return true;
+    return expression_tree_walker(node,query_has_sublink,NULL);
+}
 static bool prepare_query(Node *node,void *opaque) {
     if(!node)return false;check_stack_depth();
     if(IsA(node,Query)){Query *query=(Query *)node;PrepareQueryContext *conversion=opaque;
         CorrelationScope frame={query,conversion->scope,conversion->scope?conversion->scope->depth+1:0};PrepareQueryContext child={&frame,conversion->group_checks};
         standalone_target_series(query);
-        inline_safe_ctes(query);decorrelate_query(query,&frame,conversion->group_checks);
-        query_tree_walker(query,prepare_query,&child,0);return false;
+        inline_safe_ctes(query);
+        // Prepare each lexical child before deciding whether its containing
+        // scalar producer still has unresolved sublinks. Preserve guards for
+        // genuinely fallible/multirow children; pure aggregate children can
+        // reuse the ordinary grouped decorrelation contract.
+        query_tree_walker(query,prepare_query,&child,0);
+        query->hasSubLinks=query_tree_walker(query,query_has_sublink,NULL,QTW_IGNORE_RT_SUBQUERIES|QTW_IGNORE_CTE_SUBQUERIES);
+        decorrelate_query(query,&frame,conversion->group_checks);
+        query->hasSubLinks=query_tree_walker(query,query_has_sublink,NULL,QTW_IGNORE_RT_SUBQUERIES|QTW_IGNORE_CTE_SUBQUERIES);return false;
     }
     return expression_tree_walker(node,prepare_query,opaque);
 }

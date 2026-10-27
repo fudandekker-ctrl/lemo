@@ -110,3 +110,5 @@ H9支持无输入关系的唯一整数generate_series目标输出，H10接常量
 帧取值有限需求：W2已验证同序无分区LIMIT/OFFSET下FIRST/LAST及安全固定NTH索引的可失败value延迟；W3已补同序无分区的动态/可失败NTH索引需求，分区/Filter掩码未完成，见[证据](../work-items/sql-foundations.md#frame-value-prefix-w2)。
 
 M2：纯等值关联过滤下的单列严格比较IN/ANY/ALL已接入，包含NULL、空集、重复及NOT IN；参见[量化比较契约](../reference/sql-foundations.md#纯关联量化比较m2)和[固定收口](sql-foundations-closeout.md)。分组/窗口/有限子查询及可失败RHS仍受控拒绝，不代表一般参数化SubPlan可执行。
+
+M3：两层相关标量（内层纯MAX/COUNT）已沿现有去关联/基数守卫执行；先准备词法子查询并刷新hasSubLinks。见[准备顺序](../reference/sql-foundations.md#两层相关标量准备顺序m3)。不外推为任意深度或一般可失败相关生产者。
