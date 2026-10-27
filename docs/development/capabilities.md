@@ -119,4 +119,4 @@ Filter有限窗口前缀：纯原始字段谓词、无分区同序LIMIT/OFFSET�
 
 纯输入Filter的无分区同序有限消费者也已接NTILE和聚合窗口：NTILE后续未请求参数不初始化，聚合按真实帧保留错误；完整帧后续错误不被LIMIT隐藏。六条独立PG结果、三条错误证据见交付记录。输出依赖/可失败谓词、分区及不同排序限制继续保留。
 
-分区窗口有限需求：显式分区键ASC NULLS LAST加窗口键同序、独占消费时已接LAG/取值、NTILE与可失败聚合，含纯输入Filter/OFFSET。master沿现有GatherWindowAggregate保留消费边界，窗口仍有完整分区；无有限需求/共享生产者保留Hash。其他分区顺序/共享需求未放开，详见[分区前缀契约](../reference/sql-foundations.md#分区窗口的有限前缀需求)。
+分区窗口有限需求：显式分区键ASC NULLS LAST加窗口键同序、或省略外层ORDER BY的独占消费已接LAG/取值、NTILE与可失败聚合，含纯输入Filter/OFFSET。master沿现有GatherWindowAggregate保留消费边界，窗口仍有完整分区；无有限需求/共享生产者保留Hash。其他分区顺序/共享需求未放开，详见[分区前缀契约](../reference/sql-foundations.md#分区窗口的有限前缀需求)。

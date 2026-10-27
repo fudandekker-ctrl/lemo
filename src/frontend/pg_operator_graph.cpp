@@ -958,7 +958,8 @@ public:
             for(unsigned depth=0;depth<64;++depth){
                 if(prefix_consumers[current->id]!=1)return false;
                 if(is_window_node(current->kind)){
-                    if((!filtered && current->expressions.empty()) || (!current->expressions.empty() && !ordered) || *limit.limit>uint64_t(INT64_MAX) || limit.offset>uint64_t(INT64_MAX)-*limit.limit)return false;
+                    if((!filtered && current->expressions.empty()) || *limit.limit>uint64_t(INT64_MAX) || limit.offset>uint64_t(INT64_MAX)-*limit.limit)return false;
+                    if(!ordered)for(const auto &key:current->expressions)if(key->kind!=ExpressionKind::Column)return false;
                     if(ordered){const auto partitions=current->expressions.size();if(orders.size()!=partitions+current->sort_keys.size())return false;
                         for(size_t i=0;i<partitions;++i){const auto &a=orders[i];const auto &b=current->expressions[i];
                             if(a.descending || a.nulls_first || a.expression->kind!=ExpressionKind::Column || b->kind!=ExpressionKind::Column || a.expression->column_id!=b->column_id)return false;

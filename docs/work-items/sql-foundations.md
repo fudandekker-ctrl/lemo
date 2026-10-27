@@ -948,3 +948,10 @@ batch-w3-build.log cspark/cspark_pg构建通过；batch-w3-prefix.log注册专�
 partition-prefix-gather-build.log之后partition-prefix-gather.log七条PG结果和两条请求错误通过；新增双分区键与独占保护后最终partition-prefix-exclusive-build.log、partition-prefix-final-resident.log / `runs/pg-resident-1x8gv0bf/partition-window-prefix-acceptance.json` 八条独立PG结果、两条错误、不同分区NULL排序门禁通过。覆盖LAG/NTILE/SUM/COUNT/FIRST、完整分区COUNT、跨分区LIMIT、Filter/OFFSET和双键；不缩短分区总数或帧。partition-prefix-existing-filter.log既有8条纯Filter结果/2错误/门禁通过，partition-prefix-final-core.log Worker/adapter/module三项3/3；最终前端独占保护由partition-prefix-final-adapter.log再验adapter/module2/2。
 
 新增bound_plan_test规划断言：原窗口Hash、有限独占Gather、共享仍Hash，自有BoundPlan编码不变。首次夹具遗漏format_version=5；一次修正误写graph.version导致构建失败，旧测试产物未算最终证据。已修为BoundPlan.format_version并用set-e重新构建，partition-prefix-master-corrected-build.log与partition-prefix-master-corrected.log最终1/1（3.11秒）。模块/源归属与Python编译/diff通过。未运行完整CTest/恢复/容量，Gather有集中输入资源代价，不宣称性能优化；未推送。
+
+
+## 分区窗口直接LIMIT：省略外层ORDER BY
+
+基线c8172aa。固定PG17.4 planner.c::make_pathkeys_for_window要求先PARTITION再ORDER键；parse_clause.c普通分组SortGroupClause默认升序/NULLS LAST。对直接字段分区键、独占有限消费且无显式外层排序的形状，前端允许该证明，Worker在完整窗口结果之上生成同一私有排序及前缀；有纯Filter时沿既有扫描计数。保留全分区/帧与NTILE总行数，不把内部前缀顺序发布为SQL有序性保证。已有master Gather规则不变；显式不同排序、共享和复杂分区仍未放开。
+
+implicit-partition-build.log最终构建。第一轮implicit-partition-resident.log八条无外层排序结果通过（错误SQL当时仍有外层排序，未据此宣称无排序错误覆盖）；补齐错误夹具后implicit-partition-final.log / `runs/pg-resident-bmmshcej/implicit-partition-prefix-acceptance.json` 八条独立PG结果、两条无外层排序请求错误和一条显式不兼容NULL排序门禁通过。包含LAG/NTILE/聚合/FIRST、Filter/OFFSET、跨分区、双键与混合完整分区COUNT。implicit-partition-core.log最终重链接后的Worker/adapter/module三项3/3（10.37秒），Python编译/diff通过。master实现未改，复用上批规划1/1证据；未全量/恢复/容量，未推送。

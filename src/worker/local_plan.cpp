@@ -429,6 +429,13 @@ void limit_window_evaluation(d::unique_ptr<d::LogicalOperator> &root,uint64_t co
                 for(const auto &key:orders)if(!proven(!has_demand_window(*key.expression)))return;
                 const auto &input=*projection.children[0];
                 if(!proven(input.type==d::LogicalOperatorType::LOGICAL_WINDOW))return;
+                if(!ordered){
+                    const auto &window=input.Cast<d::LogicalWindow>().expressions[0]->Cast<d::BoundWindowExpression>();
+                    if(!window.partitions.empty()){
+                        for(const auto &key:window.partitions)orders.emplace_back(d::OrderType::ASCENDING,d::OrderByNullType::NULLS_LAST,key->Copy());
+                        for(const auto &key:window.orders)orders.push_back(key.Copy());ordered=true;
+                    }
+                }
                 for(const auto &e:input.Cast<d::LogicalWindow>().expressions){
                     const auto &window=e->Cast<d::BoundWindowExpression>();
                     if(!proven(window.partitions.empty() || ordered))return;

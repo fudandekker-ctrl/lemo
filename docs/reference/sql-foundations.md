@@ -481,8 +481,11 @@ PG17.4的pg_aggregate.dat提供any_value(anyelement)，但无MIN(uuid/bytea)签�
 
 ## 分区窗口的有限前缀需求
 
-显式输出排序为“各分区键ASC NULLS LAST，再接窗口排序键”时，独占的正数有限消费者可延迟窗口结果求值。前端证明分区/排序为对应原始字段、谓词纯度、各中间节点独占和有限边界；无显式分区顺序、其他分区方向/NULL排序、共享生产者及复杂排序不由此放开。Worker只在完整窗口之上截取输出前缀；有纯输入Filter时沿同一全局扫描前缀计数，不截短任何分区、帧或NTILE分区总数。
+分区键为直接字段，且显式输出排序为“各分区键ASC NULLS LAST，再接窗口排序键”或没有最外层ORDER BY时，独占的正数有限消费者可延迟窗口结果求值。前端证明分区/排序为对应原始字段、谓词纯度、各中间节点独占和有限边界；没有最外层ORDER BY时，Worker在完整窗口上按PG兼容的分区键ASC NULLS LAST、窗口排序键生成私有求值前缀；其他显式分区方向/NULL排序、共享生产者及复杂排序不由此放开。Worker只在完整窗口之上截取输出前缀；有纯输入Filter时沿同一全局扫描前缀计数，不截短任何分区、帧或NTILE分区总数。
 
 master必须在窗口阶段保持该消费需求：原Hash窗口会在下游全局LIMIT前发布各分区的全部结果，Worker单独挪动LIMIT不足以修复。现对沿独占Project/Filter/Sort通向有限消费者、包含偏移/取值函数或可失败聚合的分区窗口，选择现有GatherWindowAggregate，使完整输入和最终消费者在Single路径内组合。无有限需求和共享生产者仍走原Hash路径，公共关系/协议不变；这是正确性选择，有集中输入资源代价，不声称容量或性能改进。
 
 已验LAG、NTILE、SUM/COUNT、FIRST_VALUE、混合完整分区COUNT、纯Filter/OFFSET、跨分区和双分区键，保留请求行错误。其他顺序/共享需求仍受控，不把本切片称为全部分区窗口消费完成。
+
+
+省略外层ORDER BY的依据是固定PG17.4 `planner.c::make_pathkeys_for_window`要求PARTITION keys先于ORDER keys，`parse_clause.c`的普通分组SortGroupClause使用默认升序/NULLS LAST。该顺序用于本切片的任务内部求值前缀，不新增公共有序性契约；没有ORDER BY的SQL输出不因此获得通用有序保证。仍保留完整分区、NTILE总行数和聚合帧。显式不兼容输出排序继续受控，不能把它默认为内部顺序。
