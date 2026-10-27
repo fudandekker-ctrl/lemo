@@ -139,4 +139,4 @@ searched CASE、COALESCE、AND/OR/NOT内的生成嵌套标量基数状态已按�
 
 LocalPlan v67新增切片边界消费守卫，Worker/协议及PG签名桥已闭环，直接守卫通过Portal参数与custom/generic缓存检查；受控纯等值相关参数化切片已接入，custom/generic下106条PG结果及34条错误检查通过，另有精度/缓存撤权检查。其余边界不外推为支持，见[协议契约](../reference/protocols/task.md#localplan-v67-切片边界消费守卫)。
 
-LocalPlan v68消费守卫已接入受控嵌套参数切片：保持基数、负OFFSET、负LIMIT类别，普通标量中间关系按前两条生产结果选择首错，条件需求与空域保留；受控Sort按实际PG custom/generic计划区分全输入、前缀及无需求；DISTINCT/聚合/窗口/集合及未证明排序形状的多类别提升仍待补。见[有序状态契约](../reference/sql-foundations.md#嵌套参数切片的有序错误状态)、[协议契约](../reference/protocols/task.md#localplan-v68-延迟错误状态消费)和[验证记录](../work-items/sql-foundations.md)。
+LocalPlan v68消费守卫已接入受控嵌套参数切片：保持基数、负OFFSET、负LIMIT类别，普通标量中间关系按前两条生产结果选择首错，条件需求与空域保留；受控Sort按实际PG custom/generic计划区分全输入、前缀及无需求；普通DISTINCT已接HashAggregate/完整Sort输入的多类别提升，候选去重基数独立含NULL；流式去重、聚合/窗口/集合及未证明排序形状仍待补。见[有序状态契约](../reference/sql-foundations.md#嵌套参数切片的有序错误状态)、[协议契约](../reference/protocols/task.md#localplan-v68-延迟错误状态消费)和[验证记录](../work-items/sql-foundations.md)。

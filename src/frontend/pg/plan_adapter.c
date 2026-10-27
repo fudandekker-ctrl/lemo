@@ -1655,14 +1655,14 @@ static Node *having_is_true(Node *value) {
 }
 typedef struct GroupCorrelationCheck {Query *query;List *keys;} GroupCorrelationCheck;
 typedef struct SortDemand {Query *query;char *label,*original_name;Node *binding;} SortDemand;
-/* 1: projection before complete Sort; 2: ordered streaming/post-Sort.
+/* 1: complete blocking input; 2: ordered streaming/post-Sort.
  * Unknown and incremental frontiers are deliberately not guessed. */
 static bool sorted_scalar_queries(Node *node,void *opaque) {
     List **queries=opaque;if(!node)return false;check_stack_depth();
     if(IsA(node,SubLink)){SubLink *link=(SubLink *)node;
         if(link->subLinkType==EXPR_SUBLINK && IsA(link->subselect,Query)){
             Query *q=(Query *)link->subselect;
-            if(q->sortClause && !q->limitCount && !q->limitOffset && !q->hasAggs && !q->groupClause && !q->havingQual && !q->windowClause && !q->setOperations && projection_sublink((Node *)q,NULL))*queries=lappend(*queries,q);
+            if((q->sortClause || (q->distinctClause && !q->hasDistinctOn)) && !q->limitCount && !q->limitOffset && !q->hasAggs && !q->groupClause && !q->havingQual && !q->windowClause && !q->setOperations && projection_sublink((Node *)q,NULL))*queries=lappend(*queries,q);
         }
     }
     if(IsA(node,Query))return query_tree_walker((Query *)node,sorted_scalar_queries,opaque,0);
@@ -1710,6 +1710,31 @@ static int sort_plan_demand(Plan *plan) {
     }
     return 0;
 }
+/* Ordinary DISTINCT must evaluate its input keys before a blocking hash
+ * aggregate or complete sort can produce even the first distinct row. A
+ * streaming Unique has a different duplicate-dependent demand; reject it. */
+static int distinct_plan_demand(Plan *plan) {
+    unsigned depth=0;
+    while(plan && depth++<128){
+        if(IsA(plan,Result)){
+            if(empty_result(plan))return 3;
+            if(expression_subplan((Node *)plan->targetlist,NULL) || expression_exec_param((Node *)plan->targetlist,NULL))return 0;
+            plan=outerPlan(plan);continue;
+        }
+        if(IsA(plan,Material)){plan=outerPlan(plan);continue;}
+        /* ORDER BY above a hash/streaming DISTINCT consumes its complete
+         * output too; its keys are the ordinary DISTINCT value itself. */
+        if(IsA(plan,Sort))return 1;
+        if(IsA(plan,Agg)){
+            Agg *aggregate=(Agg *)plan;
+            if(aggregate->aggstrategy==AGG_HASHED)return 1;
+            if(aggregate->aggstrategy==AGG_SORTED && outerPlan(plan) && IsA(outerPlan(plan),Sort))return 1;
+        }
+        if(IsA(plan,Unique) && outerPlan(plan) && IsA(outerPlan(plan),Sort))return 1;
+        return 0;
+    }
+    return 0;
+}
 static List *capture_sort_demands(Query *query) {
     List *originals=NIL,*copies=NIL,*demands=NIL;ListCell *a,*b,*p;bool safe=true;
     sorted_scalar_queries((Node *)query,&originals);if(!originals)return NIL;
@@ -1746,7 +1771,7 @@ static bool restore_sort_labels(Node *node,void *opaque) {
     if(IsA(node,Query)){query_sort_demand((Query *)node,(List *)opaque);return query_tree_walker((Query *)node,restore_sort_labels,opaque,0);}
     return expression_tree_walker(node,restore_sort_labels,opaque);
 }
-typedef struct SortBoundPlan {char *payload;PlannedStmt *planned;} SortBoundPlan;
+typedef struct SortBoundPlan {char *payload;PlannedStmt *planned;List *distinct_labels;} SortBoundPlan;
 typedef struct SortBindContext {ParamListInfo params;const char *text;int options;List *plans;} SortBindContext;
 static Node *bind_sort_demand(Node *node,void *opaque) {
     SortBindContext *context=opaque;if(!node)return NULL;check_stack_depth();
@@ -1760,14 +1785,19 @@ static Node *bind_sort_demand(Node *node,void *opaque) {
             bool safe=true;Query *proof=sort_proof_query((Query *)tree,&safe);CorrelationScope scope={proof,NULL,0};
             if(!safe || unsafe_grouped_rhs((Node *)proof,&scope))cspark_pg_unsupported("sort demand snapshot proof");
             binding=palloc0(sizeof(*binding));binding->payload=payload;
+            List *queries=NIL;sorted_scalar_queries(tree,&queries);
+            foreach(cell,queries){Query *q=lfirst(cell);ListCell *entry;if(!q->distinctClause || q->hasDistinctOn)continue;
+                foreach(entry,q->targetList){TargetEntry *t=lfirst(entry);if(!t->resjunk){if(t->resname)binding->distinct_labels=lappend(binding->distinct_labels,pstrdup(t->resname));break;}}
+            }
             /* The real planning call supplies bound params for a custom plan,
              * and NULL for a generic plan. Do not freeze that choice at PREPARE. */
             binding->planned=standard_planner((Query *)tree,context->text,context->options,context->params);context->plans=lappend(context->plans,binding);
         }
+        bool distinct=false;foreach(cell,binding->distinct_labels)if(!strcmp(label,(char *)lfirst(cell)))distinct=true;
         int mode=0;bool found=false;List *plans=lcons(binding->planned->planTree,list_copy(binding->planned->subplans));
         foreach(cell,plans){Plan *plan=lfirst(cell);ListCell *target;
             foreach(target,plan->targetlist){TargetEntry *t=lfirst(target);if(!t->resjunk && t->resname && !strcmp(label,t->resname)){
-                    int current=sort_plan_demand(plan);if(found && mode!=current)cspark_pg_unsupported("ambiguous copied sort frontier");found=true;mode=current;
+                    int current=distinct?distinct_plan_demand(plan):sort_plan_demand(plan);if(found && mode!=current)cspark_pg_unsupported("ambiguous copied sort frontier");found=true;mode=current;
                 }}
         }
         /* An EXPR subplan omitted by the native planner is not demanded
@@ -2202,12 +2232,13 @@ static Node *slice_bound_or_null(Node *value) {return value?copyObject(value):(N
 static Node *slice_offset(Node *value) {
     CoalesceExpr *offset=makeNode(CoalesceExpr);offset->coalescetype=INT8OID;offset->args=list_make2(slice_bound_or_null(value),makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(0),false,true));return (Node *)offset;
 }
-/* A scalar consumer asks for at most two producer rows. Number the pure
- * relation in its producer stream, and encode (row position, error category)
- * for those two rows only. MIN selects the row, never an error priority. */
+/* A streaming scalar consumer asks for at most two producer rows; a
+ * proven blocking frontier consumes the complete input instead. Number
+ * the pure producer stream before choosing the demanded error state. MIN
+ * selects the row position, never an error category priority. */
 static Query *nested_error_relation(Query *original,List **keys,Node **error,Node *demand,Node **ordinal) {
-    if((original->sortClause && !demand) || original->distinctClause || original->hasAggs || original->groupClause || original->havingQual || original->windowClause || original->setOperations)return NULL;
-    Query *inner=copyObject(original);List *names=NIL,*partitions=NIL,*mapped=NIL;ListCell *cell;int ref=0,position=0,output=0;
+    if(((original->sortClause || original->distinctClause) && !demand) || original->hasDistinctOn || original->hasAggs || original->groupClause || original->havingQual || original->windowClause || original->setOperations)return NULL;
+    Query *inner=copyObject(original);inner->distinctClause=NIL;List *names=NIL,*partitions=NIL,*mapped=NIL;ListCell *cell;int ref=0,position=0,output=0;
     foreach(cell,inner->targetList){TargetEntry *entry=lfirst(cell);if(!entry->resjunk){if(output)return NULL;output=position+1;}entry->resno=++position;entry->resjunk=false;
         if((int)entry->ressortgroupref>ref)ref=entry->ressortgroupref;entry->resname=psprintf("__nested_input_%d",position);names=lappend(names,makeString(pstrdup(entry->resname)));}
     if(!output)return NULL;

@@ -129,7 +129,7 @@ v68新增`__cspark_deferred_error(value, state)`。state必须是非NULL BIGINT�
 
 候选值与错误状态应由生产者分别构建，在实际消费域恢复错误。守卫本身不隔离任意可失败子表达式，也不选择多个生产者的首个错误；一般嵌套转换必须另外保留条件需求和顺序，不能据此放开。节点布局沿v67，函数要求v68，旧版本编码及伪装旧前缀解码均拒绝。外层Task/BoundPlan/ExecutionPlan与19种行类型不变，混合版本部署未验证。
 
-嵌套切片的受控Sort需求由PG绑定期私有cspark_sort_demand元数据确定，并在owned转换前消去；Query快照不进入LocalPlan/BoundPlan/Task，v68布局与错误枚举不变。新bootstrap建立并撤销PUBLIC执行权限，旧部署不原地修改。见[有序错误状态](../sql-foundations.md#嵌套参数切片的有序错误状态)。
+嵌套切片的受控Sort及普通DISTINCT完整输入需求由PG绑定期私有cspark_sort_demand元数据确定，并在owned转换前消去；Query快照不进入LocalPlan/BoundPlan/Task，v68布局与错误枚举不变。新bootstrap建立并撤销PUBLIC执行权限，旧部署不原地修改。见[有序错误状态](../sql-foundations.md#嵌套参数切片的有序错误状态)。
 
 
 PG的cspark_deferred_error(anyelement,bigint)仅为VOLATILE转换签名，C函数体拒绝执行；新bootstrap目录建立签名，旧部署不自动迁移。Worker/编解码及PG签名桥已完成；受控嵌套参数切片通过既有ROW_NUMBER/CASE/MIN提升有序状态，范围与阻塞边界限制见[有序状态契约](../sql-foundations.md#嵌套参数切片的有序错误状态)。

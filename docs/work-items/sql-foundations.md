@@ -1250,3 +1250,24 @@ nested-slice-delivery.log的扩展验收在四层参数切片PREPARE触发表达
 尚未证明的IncrementalSort、PARAM_EXEC投影及复制后不一致边界继续0A000；DISTINCT/聚合/HAVING/窗口/集合中间域、一般可失败RHS与行相关边界继续实施，没有据此请求架构决定或宣布总目标结束。
 
 最终复制安全制品复验：runs/pg-resident-7x19itp6/nested-slice-acceptance.json / sort-demand-copy-stream.log通过16条原生产流错误顺序、12条原深层/精度/权限检查，加新16条排序错误、28条结果、15条动态计划检查及3条围栏；runs/pg-resident-8ryr0z3d/nested-cardinality-acceptance.json / sort-demand-copy-depth.log的既有13结果/3错误通过，含2/4/6/8层。sort-demand-copy-core.log的pg_adapter/module_boundaries 2/2通过（0.28秒）。Python语法、五份变更文档本地链接和diff检查通过；复用未变v68 Worker/协议及既有180项非排序参数切片证据，没有重跑无关全仓/性能/恢复。当前本地main重新核对仍e230bbf，未额外整合，未推送，总目标active。
+
+
+## 嵌套参数切片：普通DISTINCT的完整输入需求
+
+基线45ef7e1。复用上一批绑定Query快照与实际custom/generic PG规划元数据，扩展到含嵌套标量的普通DISTINCT：实际HashAggregate或直接消费完整Sort的Unique/有序Agg证明去重前消费全部输入键。固定PG17.4 nodeAgg.c::agg_fill_hash_table逐条读取至输入耗尽；nodeSort.c先读入并完成排序；nodeUnique.c只读取至下一不同值，故没有完整Sort的流式Unique不能套用普通标量两条原输入前缀。未证明的计划形状继续拒绝，不根据enable_hashagg或SQL语法猜测实际算法。
+
+adapter在原生产流上计算错误类别和行号，保留原顺序首错；去重单独沿既有COUNT(DISTINCT value)加NULL存在性求基数，不能把状态列加进业务去重键，不能先去重就隐藏第三条输入错误。候选、状态及基数仍由v68守卫消费，无公共版本/Worker/PG core修改。普通DISTINCT只扩大已证明完整输入域，没有放开DISTINCT ON、流式去重、任意可失败RHS或聚合/窗口/集合中间域。
+
+新增nested-slice-distinct独立PG对照入口，在custom/generic和enable_hashagg on/off下检查重复单值、有类型NULL、空中间关系、未选CASE、负LIMIT/OFFSET首错、第三条原输入错误；扩展NULL与非NULL混合的去重基数及NUMERIC(38,10)末位/非递归内联CTE复制。保存独立PG EXPLAIN JSON以核对实际HashAggregate与Unique/Sort路径，不把GUC设置本身当作算法证据。
+
+首次distinct-demand-build.log构建通过，仅既有两处copyObject指针告警。distinct-demand-first.log / runs/pg-resident-55rd0d4k为64条PG结果和40条错误通过。扩展轮distinct-demand-final.log / runs/pg-resident-3o79cfc8因测试将NUMERIC内层两条相同值误当作可成功标量而失败，独立PG实际21000；这是测试预期错误，不是环境故障或cspark执行失败。改为分别以LIMIT1/OFFSET0与OFFSET1检查精度；不修改运行实现或SQL多行基数语义。普通矩阵仍覆盖LIMIT NULL的21000。
+
+修正后distinct-demand-corrected.log / runs/pg-resident-m6iu4gfr/nested-distinct-acceptance.json实际70条结果、64条错误通过。保存的四份独立PG计划均为Unique/Sort；即使enable_hashagg=on也没有选择HashAggregate，外部覆盖断言明确发现这一证据不足。新增nested-distinct-hash专项以enable_sort=off且enable_hashagg=on引导另一候选，并在JSON内明确断言实际Aggregate/Hashed节点；原专项同时断言Unique/Sort。不能将GUC开关矩阵称作两种算法都已验。
+
+同一运行制品的既有排序复验distinct-demand-sort-regression.log / runs/pg-resident-7caysm7h为16条首错、28条结果、15条动态custom/generic及3围栏通过；distinct-demand-scalar-regression.log / runs/pg-resident-w8h_vfgj为9条DISTINCT ON结果及3条基数错误通过。distinct-demand-core.log的pg_adapter/module_boundaries 2/2通过（0.29秒）。变化只在PG adapter及专项测试/文档，复用未变v68 Worker、协议、非排序前缀和深层证据，不重跑全仓、性能或恢复。
+
+第一版强制Hash专项distinct-demand-hash.log / runs/pg-resident-ka3uats6在所有结果/错误对照后，仍因实际没有Hashed节点而覆盖断言失败，不能算Hash路径验收。独立PG-only EXPLAIN控制探针保存在runs/sql-foundations/distinct-native-xzifyqza/plans.json：内层ORDER BY在enable_sort=off时携带约1e10成本，整体仍选Unique/Sort；保留该原SQL矩阵，另增加无内层排序要求的普通切片，实际出现Aggregate/Hashed。此探针不执行cspark业务行。诊断进程因保持连接而在smart shutdown等待，已对该明确自建数据目录fast stop，未处理其他PG或删除证据。
+
+最终Hash专项保留custom/generic、全部原去重结果/错误/空域/未选分支及NUMERIC/CTE检查，并逐份原生计划断言Hashed节点。运行实现另接受普通DISTINCT输出上的完整Sort：它也必须消费完整去重输出及其生产域；Result中无法证明的子计划投影仍拒绝。distinct-demand-hash-build.log重新构建通过，没有将enable_sort=off或测试SQL形状写成运行改写特例。
+
+最终distinct-demand-hash-final.log / runs/pg-resident-jy093gof/nested-distinct-hash-acceptance.json实际38条结果、32条错误通过，两份custom/generic独立PG计划逐份确认Aggregate/Hashed；NUMERIC精度/CTE也通过。对先前runs/pg-resident-m6iu4gfr四份计划逐份复核Unique/Sort，70结果/64错误证据保留。最终代码仅额外接受DISTINCT输出上方完整Sort，不改变此前Unique/Sort分类、候选/状态降低或非DISTINCT排序分类；复用这些未变分支的上述结果，不重跑整个重复矩阵。distinct-demand-hash-core.log最终pg_adapter/module_boundaries 2/2通过（0.28秒）。Python语法、五份变更文档本地链接、diff检查通过。专项入口未改变CTest注册或移除原场景。未推送，流式DISTINCT及聚合/HAVING/窗口/集合域继续实施，总目标active。
