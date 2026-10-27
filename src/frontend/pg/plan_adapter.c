@@ -1955,11 +1955,11 @@ typedef struct PrepareQueryContext {const CorrelationScope *scope;List **group_c
  * Bind it as the existing owned relation, preserving LIMIT/ORDER semantics.
  * Multiple SRFs and aggregate/window evaluation stay separate. */
 static void standalone_target_series(Query *query) {
-    if(!query->hasTargetSRFs || !query->jointree || query->cteList ||
+    if(!query->hasTargetSRFs || !query->jointree || query->hasRecursive || query->hasModifyingCTE ||
        query->hasAggs || query->hasWindowFuncs || query->groupClause || query->groupingSets || query->havingQual ||
        query->hasSubLinks || query->setOperations)return;
     const bool input=query->jointree->fromlist!=NIL;
-    if(!input && (query->rtable || (query->jointree->quals && !IsA(query->jointree->quals,Const))))return;
+    if(!input && (query->rtable || query->cteList || (query->jointree->quals && !IsA(query->jointree->quals,Const))))return;
     TargetEntry *target=NULL;ListCell *cell;
     foreach(cell,query->targetList){TargetEntry *entry=lfirst(cell);
         if(cspark_pg_integer_series((Node *)entry->expr)){if(target || entry->resjunk)return;target=entry;}
@@ -1989,7 +1989,7 @@ static void standalone_target_series(Query *query) {
         }
         RangeTblEntry *source=makeNode(RangeTblEntry);source->rtekind=RTE_SUBQUERY;source->subquery=seed;source->inFromCl=true;source->eref=makeAlias("__series_seed",names);
         query->rtable=list_make1(source);query->rteperminfos=NIL;RangeTblRef *ref=makeNode(RangeTblRef);ref->rtindex=1;
-        query->jointree=makeFromExpr(list_make1(ref),NULL);query->distinctClause=NIL;query->hasDistinctOn=false;
+        query->jointree=makeFromExpr(list_make1(ref),NULL);query->distinctClause=NIL;query->hasDistinctOn=false;query->cteList=NIL;
         foreach(cell,query->targetList){TargetEntry *entry=lfirst(cell);if(entry==target)continue;
             Node *value=(Node *)entry->expr;entry->expr=(Expr *)makeVar(1,entry->resno,exprType(value),exprTypmod(value),exprCollation(value),0);
         }

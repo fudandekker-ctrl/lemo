@@ -808,3 +808,12 @@ batch-h11-build.log模块构建通过；batch-h11-input-series.log通过，runs/
 batch-h12-build.log模块构建通过；batch-h12-fixed.log通过，runs/pg-resident-tjq95sbo/expression-exists-acceptance.json实际120条独立PG结果、原8条门禁及8条基数错误。原1/3行SQL完整保留且修复为3行，新增有输入的nullable active DISTINCT ON先选id再展开、生成值参与ORDER时展开后选行、普通DISTINCT展开后行集。Python语法、219文件模块边界及diff检查通过。
 
 仅模块构建和此入口，无全量/恢复/性能重跑；未将新种子图声称已停PG恢复或单独撤权验证。更复杂LIMIT/HAVING/CTE种子、动态步长空域需求、多SRF zip及LATERAL仍待补齐；失败是本目标推进中真实转换语义缺陷，不标作环境问题。未推送，总目标保持开放。
+
+<a id="cte-target-series-h13"></a>
+## H13：目标整数 SRF 的非递归 CTE 输入
+
+基线de856e1。H11统一拒绝cteList，但原纯度检查已能按词法所属解析非递归CTE及共享来源。本批允许有实际输入的纯CTE查询进入单目标展开，显式拒绝hasRecursive/hasModifyingCTE；无输入却带CTE列表的种子仍不开放。DISTINCT ON推迟SRF时，将原CTE列表完整留在seed副本并清空外层列表，避免同名CTE双份所属域；seed内cte引用与原rtable/权限元数据保持，不手工猜来源或解除MATERIALIZED共享。
+
+batch-h13-build.log模块构建通过；batch-h13-cte-input.log通过，runs/pg-resident-n6zvgjec/expression-exists-acceptance.json实际125条独立PG结果、原8条门禁与8条基数错误。新增内联CTE、MATERIALIZED CTE的nullable label、同一共享CTE自JOIN、CTE DISTINCT ON种子先选行再展开、空CTE输入。Python语法、219文件模块边界与diff检查通过。
+
+无新wire/C++/Worker/master/core变化，仅模块及此入口，复用既有共享CTE/Join和v63执行证据，不重复全量/恢复/性能或大扩展入口。递归/写入CTE、更多跨层CTE/参数需求、动态步长、聚合窗口种子、多SRF zip与LATERAL及新图撤权/持久恢复仍待补齐；未推送，总目标保持开放。
