@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -763,7 +763,7 @@ def main():
             (root/'values-subqueries-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'recovery':recovery,'cached_relation_acl_revocation':True,'large_bound_bytes':len(large_wire.encode()),'workers':[worker_endpoint,peer_endpoint],'semantics':'existing scalar/mark producers plus complete-input VALUES; unsafe producer/cardinality/cell evaluation remains explicit gate'},indent=2)+'\n')
             print('PASS parameterized VALUES '+str(len(evidence))+' SQL queries',flush=True)
             return
-        if args.case in ('nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
+        if args.case in ('nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
             evidence=[];error_evidence=[]
             oracle_data=root/'aggregate-oracle';run([install/'bin/initdb','-D',oracle_data,'-A','trust','--no-locale','--encoding=UTF8'])
             oracle_log=(root/'aggregate-oracle.log').open('w');logs.append(oracle_log)
@@ -886,11 +886,11 @@ def main():
                 results.append({'cached_revoke':'42501'});query('RESET ROLE')
                 (root/'deferred-error-acceptance.json').write_text(json.dumps({'checks':results},indent=2)+'\n')
                 print('PASS deferred error '+str(len(results))+' result/error/demand/cache checks',flush=True);return
-            if args.case in ('nested-slice-order','nested-slice','nested-slice-audit'):
+            if args.case in ('nested-slice-sort','nested-slice-order','nested-slice','nested-slice-audit'):
                 probes=[]
                 inner='(SELECT c.v FROM (VALUES (1,7,1),(1,8,2),(2,NULL::integer,1)) c(k,v,s) WHERE c.k=b.k ORDER BY c.s LIMIT $1 OFFSET $2)'
                 shapes=[('direct',inner),('case_unread','CASE WHEN b.k>0 THEN 7 ELSE '+inner+' END'),('coalesce_unread','COALESCE(b.k,'+inner+')'),('boolean_unread','b.k>0 OR '+inner+'>0'),('case_demand','CASE WHEN b.k=1 THEN '+inner+' ELSE 7 END')]
-                if args.case=='nested-slice-order':shapes=[]
+                if args.case in ('nested-slice-order','nested-slice-sort'):shapes=[]
                 for mode in ['force_custom_plan','force_generic_plan']:
                     query('SET plan_cache_mode='+mode);oracle('SET plan_cache_mode='+mode)
                     for name,value in shapes:
@@ -935,6 +935,7 @@ def main():
                         ('coalesce_first_error',f'COALESCE({limit_error},{offset_error})','ASC','2201W'),
                         ('simple_case_argument_error',f'CASE {limit_error} WHEN {offset_error} THEN 7 ELSE 9 END','ASC','2201W'),
                     ]
+                    if args.case=='nested-slice-sort':cases=[]
                     for mode in ['force_custom_plan','force_generic_plan']:
                         query('SET plan_cache_mode='+mode);oracle('SET plan_cache_mode='+mode)
                         for name,value,direction,expected_state in cases:
@@ -946,7 +947,7 @@ def main():
                             assert pg_errors and pg_errors[0]['C']==expected_state and errors and message in errors[0]['M'],(name,mode,rows,errors,pg_rows,pg_errors)
                             order_checks.append({'name':name,'mode':mode,'sql':body,'cpp':errors[0]['C'],'pg':expected_state});query('DEALLOCATE order_probe');oracle('DEALLOCATE order_probe')
                 extra_checks=[]
-                if args.case!='nested-slice-audit':
+                if args.case not in ('nested-slice-audit','nested-slice-sort'):
                     for mode in ['force_custom_plan','force_generic_plan']:
                         query('SET plan_cache_mode='+mode);oracle('SET plan_cache_mode='+mode)
                         number='1234567890123456789012345678.1234567890::numeric(38,10)'
@@ -973,16 +974,103 @@ def main():
                     query('RESET ROLE; REVOKE SELECT(amount) ON business.items FROM cspark_reader; SET ROLE cspark_reader')
                     rows,errors,_,_=client.query('EXECUTE cached_nested(0,0)');assert not rows and errors and errors[0]['C']=='42501',(rows,errors)
                     extra_checks.append({'name':'cached_rhs_revoke_limit_zero','cpp':errors[0]['C']});query('RESET ROLE')
-                rejected=[]
+                rejected=[];sort_checks=[]
                 if args.case!='nested-slice-audit':
-                    body=f'SELECT (SELECT CASE WHEN b.s=1 THEN {duplicate} ELSE {sliced} END FROM (VALUES (1,1),(1,2),(1,3)) b(k,s) WHERE b.k=a.k ORDER BY b.s DESC) FROM (VALUES (1)) a(k)'
-                    sql='PREPARE sorted_error_probe(bigint,bigint) AS '+body;_,errors,_,_=client.query(sql);oracle(sql)
-                    assert errors and errors[0]['C']=='0A000',(sql,errors)
-                    _,pg_errors,_,_=oracle_client.query('EXECUTE sorted_error_probe(-1,-1)');assert pg_errors and pg_errors[0]['C']=='21000',pg_errors
-                    rejected.append({'sql':sql,'cpp':errors[0]['C'],'pg':pg_errors[0]['C'],'reason':'projection error domain before blocking sort not yet represented'});oracle('DEALLOCATE sorted_error_probe')
-                filename='nested-slice-acceptance.json' if args.case in ('nested-slice','nested-slice-order') else 'nested-slice-audit.json'
-                (root/filename).write_text(json.dumps({'probes':probes,'order_checks':order_checks,'extra_checks':extra_checks,'rejected':rejected},indent=2)+'\n')
-                print(('PASS' if args.case in ('nested-slice','nested-slice-order') else 'AUDIT')+' nested slice '+str(len(probes))+' probes, '+str(len(order_checks))+' order checks, '+str(len(extra_checks))+' extra checks and '+str(len(rejected))+' gates',flush=True);return
+                    sorted_cases=[
+                        ('sort_projection_before_desc',f'CASE WHEN b.s=1 THEN {duplicate} ELSE {sliced} END','(VALUES (1,1),(1,2),(1,3))','b.s DESC','21000'),
+                        ('sort_projection_before_asc',f'CASE WHEN b.s=1 THEN {duplicate} ELSE {sliced} END','(VALUES (1,1),(1,2),(1,3))','b.s ASC','21000'),
+                        ('sort_third_row_demanded',f'CASE WHEN b.s=3 THEN {sliced} ELSE 7 END','(VALUES (1,1),(1,2),(1,3))','b.s DESC','2201X'),
+                        ('sort_first_limit_wins',f'CASE WHEN b.s=1 THEN {limit_error} ELSE {offset_error} END','(VALUES (1,1),(1,2),(1,3))','b.s DESC','2201W'),
+                        ('sort_reverse_producer',f'CASE WHEN b.s=1 THEN {duplicate} ELSE {sliced} END','(VALUES (1,3),(1,2),(1,1))','b.s ASC','2201X'),
+                        ('constant_order_streams_two',f'CASE WHEN b.s=3 THEN {sliced} ELSE 7 END','(VALUES (1,1),(1,2),(1,3))','b.k','21000'),
+                        ('sort_value_error',f'CASE WHEN b.s=1 THEN {duplicate} ELSE {sliced} END','(VALUES (1,1),(1,2),(1,3))','1','21000'),
+                        ('marker_alias_collision',f'CASE WHEN b.s=3 THEN {sliced} ELSE 7 END','(VALUES (1,1),(1,2),(1,3))','b.s DESC','2201X'),
+                    ]
+                    for mode in ['force_custom_plan','force_generic_plan']:
+                        query('SET plan_cache_mode='+mode);oracle('SET plan_cache_mode='+mode)
+                        for name,value,middle,ordering,expected_state in sorted_cases:
+                            body=f'SELECT (SELECT {value} FROM {middle} b(k,s) WHERE b.k=a.k ORDER BY {ordering}) FROM (VALUES (1)) a(k)'
+                            if name=='marker_alias_collision':body=f'SELECT (SELECT {value} FROM {middle} b(k,s) WHERE b.k=a.k ORDER BY {ordering}) AS "__cspark_sort_demand_1",(SELECT 1 AS "__cspark_sort_demand_1") FROM (VALUES (1)) a(k)'
+                            sql='PREPARE sorted_error_probe(bigint,bigint) AS '+body;query(sql);oracle(sql)
+                            rows,errors,_,_=client.query('EXECUTE sorted_error_probe(-1,-1)');pg_rows,pg_errors,_,_=oracle_client.query('EXECUTE sorted_error_probe(-1,-1)')
+                            message={'21000':'more than one row','2201X':'OFFSET must not be negative','2201W':'LIMIT must not be negative'}[expected_state]
+                            assert pg_errors and pg_errors[0]['C']==expected_state and errors and message in errors[0]['M'],(name,mode,rows,errors,pg_rows,pg_errors)
+                            sort_checks.append({'name':name,'mode':mode,'sql':body,'cpp':errors[0]['C'],'pg':expected_state});query('DEALLOCATE sorted_error_probe');oracle('DEALLOCATE sorted_error_probe')
+                dynamic_sort_checks=[]
+                sort_results=[]
+                if args.case!='nested-slice-audit':
+                    for mode in ['force_custom_plan','force_generic_plan']:
+                        query('SET plan_cache_mode='+mode);oracle('SET plan_cache_mode='+mode)
+                        for empty in [False,True]:
+                            suffix=' AND FALSE' if empty else ''
+                            body=f'SELECT a.k,(SELECT {sliced} FROM (VALUES (1,1),(2,2),(3,3)) b(k,s) WHERE b.k=a.k{suffix} ORDER BY b.s DESC) FROM (VALUES (1),(2),(3),(4)) a(k) ORDER BY a.k'
+                            sql='PREPARE sort_result(bigint,bigint) AS '+body;query(sql);oracle(sql)
+                            for args_text in ['1,0','0,0','NULL,0']+(['-1,-1'] if empty else []):
+                                rows=check('EXECUTE sort_result('+args_text+')');sort_results.append({'mode':mode,'sql':body,'arguments':args_text,'rows':rows})
+                            query('DEALLOCATE sort_result');oracle('DEALLOCATE sort_result')
+                        body='WITH rhs AS MATERIALIZED (SELECT * FROM (VALUES (1,7),(2,NULL::integer)) c(k,v)) SELECT a.k,(SELECT (SELECT c.v FROM rhs c WHERE c.k=b.k LIMIT $1 OFFSET $2) FROM (VALUES (1,1),(2,2),(3,3)) b(k,s) WHERE b.k=a.k ORDER BY b.s DESC) FROM (VALUES (1),(2),(3),(4)) a(k) ORDER BY a.k'
+                        sql='PREPARE sort_cte(bigint,bigint) AS '+body;query(sql);oracle(sql);rows=check('EXECUTE sort_cte(1,0)');sort_results.append({'mode':mode,'sql':body,'rows':rows});query('DEALLOCATE sort_cte');oracle('DEALLOCATE sort_cte')
+                        number='1234567890123456789012345678.1234567890::numeric(38,10)';neighbor='1234567890123456789012345678.1234567891::numeric(38,10)'
+                        value=f'(SELECT (SELECT c.v FROM (VALUES (1,{number}),(2,NULL::numeric(38,10))) c(k,v) WHERE c.k=b.k LIMIT $1 OFFSET $2) FROM (VALUES (1,1),(2,2),(3,3)) b(k,s) WHERE b.k=a.k ORDER BY b.s DESC)'
+                        body=f'SELECT a.k,{value} IS NOT DISTINCT FROM CASE WHEN a.k=1 THEN {number} ELSE NULL::numeric(38,10) END,{value} IS DISTINCT FROM {neighbor} FROM (VALUES (1),(2),(3)) a(k) ORDER BY a.k'
+                        sql='PREPARE sort_numeric(bigint,bigint) AS '+body;query(sql);oracle(sql);rows=check('EXECUTE sort_numeric(1,0)');assert rows==[['1','t','t'],['2','t','t'],['3','t','t']],rows
+                        sort_results.append({'mode':mode,'name':'numeric38_last_digit','sql':body,'rows':rows});query('DEALLOCATE sort_numeric');oracle('DEALLOCATE sort_numeric')
+                    for mode in ['force_custom_plan','force_generic_plan']:
+                        query('SET plan_cache_mode='+mode);oracle('SET plan_cache_mode='+mode)
+                        producer=f'SELECT a.k,(SELECT {sliced} FROM (VALUES (1,1),(2,2),(3,3)) b(k,s) WHERE b.k=a.k ORDER BY b.s DESC) AS v FROM (VALUES (1),(2),(3),(4)) a(k)'
+                        for projection,args_text in [('k,v,v','1,0'),('k,CASE WHEN k>0 THEN 7 ELSE v END','-1,-1')]:
+                            body=f'WITH x AS NOT MATERIALIZED ({producer}) SELECT {projection} FROM x ORDER BY k'
+                            sql='PREPARE sort_inline(bigint,bigint) AS '+body;query(sql);oracle(sql);rows=check('EXECUTE sort_inline('+args_text+')')
+                            sort_results.append({'mode':mode,'name':'inline_projection_copy','sql':body,'arguments':args_text,'rows':rows});query('DEALLOCATE sort_inline');oracle('DEALLOCATE sort_inline')
+                    dynamic_value=f'CASE WHEN b.s=3 THEN {sliced} ELSE 7 END'
+                    body=f'SELECT (SELECT {dynamic_value} FROM (VALUES (1,1),(1,2),(1,3)) b(k,s) WHERE b.k=a.k ORDER BY CASE WHEN $3 THEN b.s ELSE b.k END) FROM (VALUES (1)) a(k)'
+                    query('PREPARE dynamic_sort(bigint,bigint,boolean) AS '+body);oracle('PREPARE dynamic_sort(bigint,bigint,boolean) AS '+body)
+                    for mode in ['force_custom_plan','force_generic_plan','force_custom_plan']:
+                        query('SET plan_cache_mode='+mode);oracle('SET plan_cache_mode='+mode)
+                        for flag in ['TRUE','FALSE','NULL','TRUE','FALSE']:
+                            sql=f'EXECUTE dynamic_sort(-1,-1,{flag})';rows,errors,_,_=client.query(sql);pg_rows,pg_errors,_,_=oracle_client.query(sql)
+                            state='2201X' if mode=='force_generic_plan' or flag=='TRUE' else '21000';message='OFFSET must not be negative' if state=='2201X' else 'more than one row'
+                            assert pg_errors and pg_errors[0]['C']==state and errors and message in errors[0]['M'],(mode,flag,rows,errors,pg_rows,pg_errors)
+                            dynamic_sort_checks.append({'mode':mode,'flag':flag,'sql':body,'cpp':errors[0]['C'],'pg':state})
+                    query('DEALLOCATE dynamic_sort');oracle('DEALLOCATE dynamic_sort')
+                    for mode in ['force_custom_plan','force_generic_plan']:
+                        query('SET plan_cache_mode='+mode);oracle('SET plan_cache_mode='+mode)
+                        value=f'(SELECT {dynamic_value} FROM (VALUES (1,1),(1,2),(1,3)) b(k,s) WHERE b.k=a.k ORDER BY b.s DESC)'
+                        for body,wanted in [
+                            (f'SELECT CASE WHEN TRUE THEN 7 ELSE {value} END FROM (VALUES (1)) a(k)',[['7']]),
+                            (f'SELECT {value} FROM (VALUES (1)) a(k) LIMIT 0',[]),
+                        ]:
+                            sql='PREPARE skipped_sort(bigint,bigint) AS '+body;query(sql);oracle(sql);rows=check('EXECUTE skipped_sort(-1,-1)');assert rows==wanted,(body,rows)
+                            sort_results.append({'mode':mode,'name':'undemanded_sort','sql':body,'rows':rows});query('DEALLOCATE skipped_sort');oracle('DEALLOCATE skipped_sort')
+
+                    constant=sliced.replace('$1','-1').replace('$2','-1')
+                    body=f'SELECT a.k,(SELECT CASE WHEN b.s>0 THEN 7 ELSE {constant} END FROM (VALUES (1,1),(2,2),(3,3)) b(k,s) WHERE b.k=a.k ORDER BY b.s DESC) FROM (VALUES (1),(2),(3),(4)) a(k) ORDER BY a.k'
+                    rows=check(body);assert rows==[['1','7'],['2','7'],['3','7'],['4',None]],rows
+                    wire=query('SELECT pg_catalog.cspark_compile('+literal(body)+')')[0][0]
+                    assert 'CSPARK_LOCAL_PLAN 68' in wire and '__cspark_deferred_error' in wire and 'cspark_sort_demand' not in wire and '{QUERY' not in wire,wire
+                    (root/'sort-demand-portable.bound').write_text(wire);sort_results.append({'name':'portable_owned_sort_demand','sql':body,'rows':rows,'bound':'sort-demand-portable.bound'})
+                    query('CREATE SEQUENCE public.sort_probe_calls')
+                    body=f"SELECT (SELECT CASE WHEN b.s=1 THEN {sliced} ELSE nextval('public.sort_probe_calls') END FROM (VALUES (1,1),(1,2)) b(k,s) WHERE b.k=a.k ORDER BY b.s) FROM (VALUES (1)) a(k)"
+                    _,errors,_,_=client.query('PREPARE sort_volatile(bigint,bigint) AS '+body);assert errors and errors[0]['C']=='0A000',errors
+                    assert query("SELECT last_value FROM pg_catalog.pg_sequences WHERE schemaname='public' AND sequencename='sort_probe_calls'")==[[None]]
+                    rejected.append({'sql':body,'cpp':errors[0]['C'],'volatile_sequence_untouched':True})
+                    if not query("SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='cspark_reader'"):query('CREATE ROLE cspark_reader')
+                    query('SET plan_cache_mode=force_generic_plan; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT(id,amount) ON business.items TO cspark_reader; GRANT SELECT(id,price) ON business.money TO cspark_reader; SET ROLE cspark_reader')
+                    body='SELECT a.id,(SELECT (SELECT c.price FROM business.money c WHERE c.id=b.id LIMIT $1 OFFSET $2) FROM business.items b WHERE b.id=a.id ORDER BY b.amount) FROM business.items a WHERE a.id<2 ORDER BY a.id'
+                    query('PREPARE sort_reader(bigint,bigint) AS '+body);rows=query('EXECUTE sort_reader(1,0)');assert rows==[['0',None],['1','12.34']],rows
+                    sort_results.append({'name':'reader_generated_private_metadata','sql':body,'rows':rows});query('DEALLOCATE sort_reader')
+                    body='SELECT a.id,(SELECT (SELECT c.price FROM business.money c WHERE c.id=b.id LIMIT $1 OFFSET $2) FROM business.items b WHERE b.id=a.id AND FALSE ORDER BY b.id) FROM business.items a WHERE a.id<2 ORDER BY a.id'
+                    query('PREPARE sort_empty_acl(bigint,bigint) AS '+body);assert query('EXECUTE sort_empty_acl(-1,-1)')==[['0',None],['1',None]]
+                    query('RESET ROLE; REVOKE SELECT(price) ON business.money FROM cspark_reader; SET ROLE cspark_reader')
+                    rows,errors,_,_=client.query('EXECUTE sort_empty_acl(-1,-1)');assert not rows and errors and errors[0]['C']=='42501',(rows,errors)
+                    rejected.append({'sql':body,'cpp':errors[0]['C'],'empty_rhs_column_acl_retained':True});query('RESET ROLE')
+                    query('SET ROLE cspark_reader');_,errors,_,_=client.query("VALUES (pg_catalog.cspark_sort_demand('not a query snapshot','label'))")
+                    assert errors and errors[0]['C']=='42501',errors;rejected.append({'private_sort_binding_exec_denied':errors[0]['C']});query('RESET ROLE')
+
+
+                filename='nested-slice-acceptance.json' if args.case in ('nested-slice','nested-slice-order','nested-slice-sort') else 'nested-slice-audit.json'
+                (root/filename).write_text(json.dumps({'probes':probes,'order_checks':order_checks,'extra_checks':extra_checks,'rejected':rejected,'sort_checks':sort_checks,'sort_results':sort_results,'dynamic_sort_checks':dynamic_sort_checks},indent=2)+'\n')
+                print(('PASS' if args.case in ('nested-slice','nested-slice-order','nested-slice-sort') else 'AUDIT')+' nested slice '+str(len(probes))+' probes, '+str(len(order_checks))+' order checks, '+str(len(extra_checks))+' extra checks and '+str(len(rejected))+' gates, '+str(len(sort_checks))+' sort checks and '+str(len(sort_results))+' sort results, '+str(len(dynamic_sort_checks))+' dynamic sort checks',flush=True);return
             if args.case=='slice-combination-audit':
                 rhs='(VALUES (1,7,1),(1,8,2),(2,9,1)) b(k,v,s)'
                 lhs='(VALUES (1),(2),(3)) a(k)'

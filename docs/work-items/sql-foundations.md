@@ -1237,3 +1237,16 @@ nested-slice-delivery.log的扩展验收在四层参数切片PREPARE触发表达
 类型校验改动后复验：runs/pg-resident-0kvqbkz8/nested-cardinality-acceptance.json既有12结果/2错误；runs/pg-resident-7_6qj2rn/typed-scalar-acceptance.json为UUID/bytea、NULL/重复/DISTINCT/CTE/组后8结果/2错误；runs/pg-resident-e7bvh2z5/cte-inline-acceptance.json的既有结果/门禁、参数、缓存ACL通过。收尾代码检查移除一个不必要的提前排序守卫门禁，避免回退旧仅基数路径；它不影响上述矩阵中无中间Sort的接受形状或按独立b.s排序的多类别反例。nested-slice-sort-preservation-build.log重新构建后，runs/pg-resident-cmtel8zi/nested-cardinality-acceptance.json实际13结果/3错误通过（新增仅基数的ORDER BY 1结果/错误），nested-slice-sort-core.log的pg_adapter/module_boundaries 2/2通过（0.28秒）；未因该窄门禁移除重复180项。Python语法、当前文档本地链接、diff检查通过。
 
 本批仅改变adapter及专项测试/文档，复用既有v68编解码/Worker证据，不重跑无关全仓/性能/恢复。排序消费域、DISTINCT等阻塞边界、一般可失败RHS/边界仍继续实现；main新鲜核对仍e230bbf未额外整合。未推送，总目标active。
+
+
+## 嵌套参数切片：实际PG排序需求与复制安全元数据
+
+基线697c214。中间标量Sort不再按语法一概拒绝。保留通过来源/总性检查的原绑定Query快照，在实际初始规划调用时向同一固定PG standard_planner传递custom参数或generic空参数，识别完整Sort前投影、排序消除/排序后投影及被PG消去的EXPR子计划。前者消费全部生产行，流式消费者只消费前两行，无需求分支不消费状态。按三种错误各自最早行号比较恢复首错，不按类别优先级归并；v68消费者与公共协议不变，无PG业务Executor或另一套规划执行系统。
+
+复制安全的临时标签超过NAMEDATALEN，不能与SQL别名冲突；CTE/派生投影复制后仍可找到对应元数据，owned转换前恢复输出名称。多个复制的原生边界必须一致，否则拒绝。编译私有cspark_sort_demand(text,text)只承载绑定Query节点快照，bootstrap撤销PUBLIC调用，绑定阶段消去；保存bound断言不含该函数或PG Query树。原权限身份仍在Query/RTE；恒假空中间关系只证明没有状态消费，不删除权限来源。旧部署与PG core不改。
+
+原sort-demand-results.log保留恒假谓词消除相关键后PREPARE 0A000的失败；已以保留原RTE的空域证明修复。后续sort-demand-empty.log通过。sort-demand-bind-first.log发现并验证实际custom/generic计划选择需求，sort-demand-skipped.log验证常量未选CASE/外层LIMIT0与低权限合法生成元数据。最终sort-demand-copy-build.log构建通过（仅既有两处copyObject指针告警）；runs/pg-resident-kga5s_wn/nested-slice-acceptance.json / sort-demand-copy.log实际16条排序首错、28条结果、15条custom→generic→custom检查及3条围栏通过。包含正反生产顺序、第三行完整Sort错误、常量排序消除、参数化排序键、NUMERIC(38,10)末位、MATERIALIZED/NOT MATERIALIZED复制、未选分支、空域、bound元数据消去、合法低权限查询和cached RHS列撤权。围栏包括易变函数拒绝且序列未调用、cached撤权42501、私有函数直接调用42501，不能称作三个新增支持。
+
+尚未证明的IncrementalSort、PARAM_EXEC投影及复制后不一致边界继续0A000；DISTINCT/聚合/HAVING/窗口/集合中间域、一般可失败RHS与行相关边界继续实施，没有据此请求架构决定或宣布总目标结束。
+
+最终复制安全制品复验：runs/pg-resident-7x19itp6/nested-slice-acceptance.json / sort-demand-copy-stream.log通过16条原生产流错误顺序、12条原深层/精度/权限检查，加新16条排序错误、28条结果、15条动态计划检查及3条围栏；runs/pg-resident-8ryr0z3d/nested-cardinality-acceptance.json / sort-demand-copy-depth.log的既有13结果/3错误通过，含2/4/6/8层。sort-demand-copy-core.log的pg_adapter/module_boundaries 2/2通过（0.28秒）。Python语法、五份变更文档本地链接和diff检查通过；复用未变v68 Worker/协议及既有180项非排序参数切片证据，没有重跑无关全仓/性能/恢复。当前本地main重新核对仍e230bbf，未额外整合，未推送，总目标active。

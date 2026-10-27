@@ -23,6 +23,7 @@ PG_FUNCTION_INFO_V1(cspark_compile);
 PG_FUNCTION_INFO_V1(cspark_scalar_value);
 PG_FUNCTION_INFO_V1(cspark_slice_bounds);
 PG_FUNCTION_INFO_V1(cspark_deferred_error);
+PG_FUNCTION_INFO_V1(cspark_sort_demand);
 PG_FUNCTION_INFO_V1(cspark_fdw_handler);
 PG_FUNCTION_INFO_V1(cspark_fdw_validator);
 void _PG_init(void);
@@ -217,4 +218,9 @@ Datum cspark_slice_bounds(PG_FUNCTION_ARGS) {
 /* Signature only: candidates and error states are consumed by C++ workers. */
 Datum cspark_deferred_error(PG_FUNCTION_ARGS) {
     (void)fcinfo;cspark_pg_unsupported("deferred error guard requires C++ execution");PG_RETURN_NULL();
+}
+
+/* Compiler metadata is bound before planning, never executed by PG. */
+Datum cspark_sort_demand(PG_FUNCTION_ARGS) {
+    (void)fcinfo;cspark_pg_unsupported("sort demand metadata requires adapter binding");PG_RETURN_NULL();
 }
