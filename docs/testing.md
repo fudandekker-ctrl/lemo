@@ -133,3 +133,5 @@ TIMESTAMPTZ纯微秒RANGE：`pg_instant_range`为专用resident入口（--case t
 普通消费者标量需求域：`pg_scalar_consumers`对独立PG检查普通SELECT/CASE/COALESCE/WHERE、聚合/HAVING、窗口、JOIN/集合/DISTINCT、空输入与LIMIT/OFFSET；保留原NUMERIC缩窄和时间戳转换失败形状为明确门禁。修改此转换时聚焦选择本入口、`pg_deferred_scalar`与`pg_adapter`，不默认全量。新恢复fixture模式`bound-aliases`只接受同表、同Schema、同快照的多个逻辑别名；故障前确认所有前置Task已完成，删除全部Worker制品并换incarnation后，要求所有前置Task恰好修复一次，保留冻结图与预算拒绝。原`bound`单来源检查保持，异表别名必须在调度前拒绝。
 
 SQL表达式UDF主路径：`pg_sql_udf`使用sql-udf-contract入口，验证五种基本结果、嵌套、缓存内层函数替换和撤权，以及易变拒绝。PG core补丁变化必须先在新的依赖/部署目录构建；本批按加速要求只运行此入口的同命令主路径，不扩大为完整PG/引擎/恢复回归。同入口另验默认、反序命名、混合调用和默认表达式内的嵌套UDF；复杂实参求值和持久重放仍待后续验证。
+
+日历帧表达式：`pg_calendar_expression`对独立PG通用计划检查五种INTERVAL算术、COUNT/FIRST/LAST、普通/空输入除零和LIMIT0不初始化；暂停一个真实Portal检查持久片段版本64。协议结构改动另选`local_plan`；本批仅此两项，未扩张旧窗口全套或恢复。旧calendar/time专项NULL参数预期同步为远端XX000，但本批未重跑这些入口。LAG/LEAD忽略帧表达式仍为独立缺口。

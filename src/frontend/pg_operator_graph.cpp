@@ -318,7 +318,14 @@ class GraphAdapter {
             LocalRangeFrame frame;frame.start=static_cast<LocalWindowBoundary>(op.frame_start);frame.end=static_cast<LocalWindowBoundary>(op.frame_end);
             if(op.range_start_offset)frame.start_offset=expression(op.range_start_offset,{});
             if(op.range_end_offset)frame.end_offset=expression(op.range_end_offset,{});
-            auto calendar=[](const CsparkPgCalendarOffset *offset)->std::optional<LocalCalendarOffset>{if(!offset)return {};return LocalCalendarOffset{offset->months,offset->days,offset->micros,offset->infinity};};
+            std::function<LocalCalendarOffset(const CsparkPgCalendarOffset *,unsigned)> calendar_tree=[&](const CsparkPgCalendarOffset *offset,unsigned depth){
+                require(offset && depth<64 && offset->operation<=6 && offset->arguments<=2 && (!offset->arguments || offset->args),"calendar expression descriptor");
+                LocalCalendarOffset value{offset->months,offset->days,offset->micros,offset->infinity};value.operation=offset->operation;
+                if(value.operation)graph().version=std::max<uint32_t>(graph().version,64);
+                if(offset->factor)value.factor=expression(offset->factor,{});
+                for(uint32_t i=0;i<offset->arguments;++i)value.arguments.push_back(calendar_tree(offset->args[i],depth+1));return value;
+            };
+            auto calendar=[&](const CsparkPgCalendarOffset *offset)->std::optional<LocalCalendarOffset>{if(!offset)return {};return calendar_tree(offset,0);};
             frame.start_calendar=calendar(op.range_start_calendar);frame.end_calendar=calendar(op.range_end_calendar);
             const bool temporal=frame.start_calendar || frame.end_calendar;
             n.range_frame=std::move(frame);graph().version=std::max<uint32_t>(graph().version,temporal?59:55);

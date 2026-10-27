@@ -129,6 +129,18 @@ int main() {
                 else {auto bad=decode_local_plan(wire);bad.nodes[0].schema[0].nullable=false;encode_local_plan(bad);}
             }catch(const std::exception &){rejected=true;}require(rejected,"invalid regression pair guard admitted");}
         }
+        {
+            Schema schema{{1,"key",{TypeKind::Date},true}};LocalPlan plan;plan.version=64;plan.inputs={{0,schema}};
+            LocalPlanNode input;input.schema=schema;LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRange;window.children={0};window.schema=schema;
+            window.sort_keys={{column(0,schema[0]),false,true}};window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({2,"n",{},false});
+            LocalCalendarOffset tree;tree.operation=6;tree.arguments={{1,0,0,0}};tree.factor=cast_expression(integer_expression(12),{TypeKind::Double});
+            LocalRangeFrame frame;frame.start=LocalWindowBoundary::Preceding;frame.start_calendar=tree;window.range_frame=frame;plan.nodes={input,window};plan.outputs={{0,1,true}};
+            const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"calendar expression v64 roundtrip");
+            for(unsigned fault=0;fault<4;++fault){auto bad=plan;auto &value=*bad.nodes[1].range_frame->start_calendar;
+                if(!fault)bad.version=63;else if(fault==1)value.arguments.clear();else if(fault==2)value.factor=integer_expression(1);else value.factor=column(0,schema[0]);
+                bool rejected=false;try{encode_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"malformed calendar expression admitted");
+            }
+        }
         for(auto kind:{TypeKind::Float,TypeKind::Double}){
             Schema schema{{1,"key",{kind},true}};
             LocalPlan plan;plan.version=56;plan.inputs={{0,schema}};

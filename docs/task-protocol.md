@@ -375,3 +375,7 @@ v63追加IntegerSeries节点种类，复用既有Schema及expressions段，不�
 ### LocalPlan v58 标量基数守卫的普通消费者
 
 现有`__cspark_scalar_value`表示扩至普通SELECT等消费者，仍为v58最低版本，无新字段或版本。adapter对可证明不会抛表达式错误的多行RHS收集MIN/COUNT，在实际消费者检查基数；有限独占投影用既有Limit节点保存全局前缀。旧保存图中的ScalarSubquery仍保持原含义，不自动猜测改写；受影响SQL重新编译取得新需求域。整个可失败RHS与有限Filter掩码仍门禁，见[标准契约](design/README.md#deferred-scalar-v58)。
+
+### LocalPlan v64 日历帧算术树
+
+每个节点的旧calendar_offset段之后写两行calendar_expression PRESENT；存在时递归写calendar_tree OP MONTHS DAYS MICROS INFINITY CHILDREN FACTOR，再写可选typed因子及孩子。树根四分量须与旧头一致；空段必须与无calendar_offset相符。OP0字面量、1NULL、2加、3减、4负、5乘、6除，孩子0/0/2/2/1/1/1；仅乘除带DOUBLE因子。递归深度64、计数及字节结构按原Reader围栏。旧布局不变，旧版本拒绝新表达式；外层Task/BoundPlan/ExecutionPlan不变，混合版本部署未验证。Worker初始化计算后复用旧边界，[语义与限制](design/README.md#calendar-expression-v64)。

@@ -14,7 +14,7 @@ void require(bool ok, const char *message) {
 bool numeric(DataType type) {
     return type.kind == TypeKind::Float || type.kind == TypeKind::SmallInt || type.kind == TypeKind::Double || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
 }
-void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=63) {
+void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=64) {
     require(e && depth < 64, "missing/deep expression");
     require(e->type.kind!=TypeKind::SmallInt || version>=21,"SMALLINT expression requires v21");
     require(e->type.kind!=TypeKind::Float || version>=22,"FLOAT expression requires v22");
@@ -264,7 +264,7 @@ std::optional<uint64_t> integer_series_cardinality(const LocalPlanNode &node) {
     return last+1;
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 63, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 64, "unsupported version");
     require((plan.version>=35 || !plan.inputs.empty()) && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -336,7 +336,16 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
             for(const auto &item:{std::make_pair(f.start,&f.start_calendar),std::make_pair(f.end,&f.end_calendar)}){
                 if(calendar)require(bool(*item.second)==(item.first==B::Preceding || item.first==B::Following),"calendar RANGE offset arity");
                 if(*item.second){const auto &value=**item.second;require(value.infinity>=-1 && value.infinity<=1 && (!value.infinity || (!value.months && !value.days && !value.micros)),"invalid calendar infinity");
-                    require(node.sort_keys[0].expression->type.kind!=TypeKind::TimestampTz || (!value.months && !value.days),"TIMESTAMPTZ calendar RANGE requires owned session timezone semantics");}
+                    std::function<void(const LocalCalendarOffset &,unsigned)> calendar=[&](const LocalCalendarOffset &v,unsigned depth){
+                        require(depth<64 && v.operation<=6 && (!v.operation || plan.version>=64),"calendar expression version/depth/operation");
+                        require(v.operation==0 || (!v.months && !v.days && !v.micros && !v.infinity),"calendar expression literal metadata");
+                        const unsigned arity=v.operation==2 || v.operation==3?2:v.operation>=4?1:0;
+                        require(v.arguments.size()==arity && bool(v.factor)==(v.operation==5 || v.operation==6),"calendar expression arity/factor");
+                        require(v.infinity>=-1 && v.infinity<=1 && (!v.infinity || (!v.months && !v.days && !v.micros)),"calendar expression infinity");
+                        require(node.sort_keys[0].expression->type.kind!=TypeKind::TimestampTz || (!v.months && !v.days),"TIMESTAMPTZ calendar RANGE requires owned session timezone semantics");
+                        if(v.factor){expression(*v.factor,{},0,plan.version);require((*v.factor)->type.kind==TypeKind::Double,"calendar factor requires DOUBLE");}
+                        for(const auto &child:v.arguments)calendar(child,depth+1);
+                    };calendar(value,0);}
             }
         }
         if(node.rows_frame){

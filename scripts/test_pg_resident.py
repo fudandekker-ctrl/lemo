@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -763,7 +763,7 @@ def main():
             (root/'values-subqueries-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'recovery':recovery,'cached_relation_acl_revocation':True,'large_bound_bytes':len(large_wire.encode()),'workers':[worker_endpoint,peer_endpoint],'semantics':'existing scalar/mark producers plus complete-input VALUES; unsafe producer/cardinality/cell evaluation remains explicit gate'},indent=2)+'\n')
             print('PASS parameterized VALUES '+str(len(evidence))+' SQL queries',flush=True)
             return
-        if args.case in ('scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
+        if args.case in ('calendar-expression','scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
             evidence=[];error_evidence=[]
             oracle_data=root/'aggregate-oracle';run([install/'bin/initdb','-D',oracle_data,'-A','trust','--no-locale','--encoding=UTF8'])
             oracle_log=(root/'aggregate-oracle.log').open('w');logs.append(oracle_log)
@@ -780,7 +780,7 @@ def main():
             assert oracle('SHOW shared_preload_libraries')==[['']]
             oracle("CREATE TEMP TABLE items AS SELECT i::integer id,(i*10)::bigint amount,CASE WHEN i%5=0 THEN NULL ELSE '你好' END::text label,CASE WHEN i%7=0 THEN NULL ELSE i%2=0 END::boolean active,DATE '2026-10-23' AS day FROM generate_series(0,22) t(i)")
             def check(sql):
-                expected=oracle(sql.replace('business.items','items').replace('business.money','money'))
+                expected=oracle(sql.replace('business.items','items').replace('business.money','money').replace('business.date_values','date_values'))
                 rows,errors,_,_=client.query(sql);assert not errors,(sql,errors)
                 assert len(rows)==len(expected),(sql,len(rows),len(expected))
                 for actual,wanted in zip(rows,expected):
@@ -792,6 +792,48 @@ def main():
                         except Exception:raise AssertionError((sql,actual,wanted))
                         assert abs(av-bv)<=Decimal('1e-10')*max(1,abs(bv)),(sql,actual,wanted)
                 evidence.append({'sql':sql,'rows':len(rows)});return expected
+            if args.case=='calendar-expression':
+                query('SET plan_cache_mode=force_generic_plan');oracle('SET plan_cache_mode=force_generic_plan')
+                oracle('CREATE TEMP TABLE date_values(id integer,day date)')
+                values=db.execute('SELECT id,CAST(day AS VARCHAR) FROM read_parquet('+literal(dates_file)+') ORDER BY id').fetchall()
+                oracle('INSERT INTO date_values VALUES '+','.join('('+str(i)+','+('NULL' if day is None else literal(day))+')' for i,day in values))
+                for expression,value,factor in [('$1/$2','1 month',12),('$1*$2','1 day',2.5),('$2*$1','1 day',2.5),('-(-$1)+INTERVAL \'1 day\'','1 day',1),('$1-INTERVAL \'1 day\'','3 days',1)]:
+                    body='SELECT id,COUNT(*) OVER w,FIRST_VALUE(id) OVER w,LAST_VALUE(id) OVER w FROM business.date_values WINDOW w AS (ORDER BY day RANGE BETWEEN ('+expression+') PRECEDING AND CURRENT ROW) ORDER BY id'
+                    statement='PREPARE calendar_expression(interval,double precision) AS '+body
+                    query(statement);oracle(statement.replace('business.date_values','date_values'))
+                    check('EXECUTE calendar_expression(INTERVAL '+literal(value)+','+str(factor)+')')
+                    query('DEALLOCATE calendar_expression');oracle('DEALLOCATE calendar_expression')
+                for suffix in ('',' WHERE id<0',' LIMIT 0'):
+                    body='SELECT COUNT(*) OVER(ORDER BY day RANGE BETWEEN ($1/$2) PRECEDING AND CURRENT ROW) FROM business.items'+suffix
+                    statement='PREPARE calendar_demand(interval,double precision) AS '+body
+                    query(statement);oracle(statement.replace('business.items','items'))
+                    sql="EXECUTE calendar_demand(INTERVAL '1 day',0)"
+                    if suffix==' LIMIT 0':check(sql)
+                    else:
+                        expected,pg_errors,_,_=oracle_client.query(sql);actual,errors,_,_=client.query(sql)
+                        assert not expected and pg_errors and pg_errors[0]['C']=='22012',(suffix,expected,pg_errors)
+                        assert not actual and errors and errors[0]['C']=='XX000' and 'division by zero' in errors[0]['M'],(suffix,actual,errors)
+                        error_evidence.append({'suffix':suffix,'pg_code':pg_errors[0]['C'],'cpp_code':errors[0]['C'],'message':errors[0]['M']})
+                    query('DEALLOCATE calendar_demand');oracle('DEALLOCATE calendar_demand')
+                # Completed portals release their jobs. Hold one real bound
+                # portal after its first row while inspecting durable fragments.
+                query('BEGIN READ ONLY');statement=b'calendar_wire';portal=b'calendar_live'
+                body=b'SELECT COUNT(*) OVER(ORDER BY day RANGE BETWEEN ($1/$2) PRECEDING AND CURRENT ROW) FROM business.date_values'
+                client.socket.sendall(packet(b'P',statement+b'\0'+body+b'\0'+struct.pack('!HII',2,1186,701)))
+                parameters=[b'1 month',b'12'];bind=portal+b'\0'+statement+b'\0'+struct.pack('!HH',0,2)
+                for value in parameters:bind+=struct.pack('!I',len(value))+value
+                bind+=struct.pack('!H',0)
+                client.socket.sendall(packet(b'B',bind)+packet(b'E',portal+b'\0'+struct.pack('!I',1))+packet(b'S'))
+                rows,errors,_,_=client.read_until(b'Z');assert len(rows)==1 and not errors,(rows,errors)
+                saved=[]
+                for path in (root/'master').rglob('execution.plan'):
+                    if 'CSPARK_LOCAL_PLAN 64' in path.read_text():
+                        target=root/('calendar-runtime-'+str(len(saved))+'.execution.plan');target.write_bytes(path.read_bytes());saved.append(target)
+                assert saved,'runtime fragments lost deferred calendar version'
+                query('ROLLBACK')
+                (root/'calendar-expression-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'generic_plan':True,'saved_execution_plans_with_v64':list(map(str,saved)),'scope':'Worker initialization; basic interval arithmetic and LIMIT0; no recovery or complete combinations'},indent=2)+'\n')
+                print('PASS deferred calendar arithmetic and window initialization demand',flush=True)
+                return
             if args.case=='scalar-consumers':
                 query("SET TimeZone='UTC'");oracle("SET TimeZone='UTC'")
                 oracle('CREATE TEMP TABLE money(id BIGINT,price NUMERIC(18,2))');oracle('INSERT INTO money VALUES(1,12.34),(2,-0.01),(3,NULL)')
@@ -1197,7 +1239,7 @@ def main():
                 oracle('PREPARE instant_frame(interval) AS SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN $1 PRECEDING AND CURRENT ROW) FROM '+domain+' ORDER BY id')
                 for offset in ['0 seconds','1 hour','24 hours','infinity']:check_instant('EXECUTE instant_frame('+literal(offset)+')')
                 errors_checked=[]
-                for offset,code,pg_code in [('NULL','22004','22004'),("INTERVAL '-1 microsecond'",'XX000','22013')]:
+                for offset,code,pg_code in [('NULL','XX000','22004'),("INTERVAL '-1 microsecond'",'XX000','22013')]:
                     rows,errors,_,_=client.query('EXECUTE instant_frame('+offset+')');pg_rows,pg_errors,_,_=oracle_client.query('EXECUTE instant_frame('+offset+')')
                     assert not rows and not pg_rows and errors and errors[0]['C']==code and pg_errors and pg_errors[0]['C']==pg_code,(offset,rows,errors,pg_rows,pg_errors)
                     errors_checked.append({'parameter':offset,'cpp_code':code,'pg_code':pg_code})
@@ -1269,7 +1311,8 @@ def main():
                 actual=query('EXECUTE calendar_frame('+literal(offset)+')')
                 expected=oracle('SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN INTERVAL '+literal(offset)+' PRECEDING AND CURRENT ROW) FROM calendar_oracle ORDER BY id')
                 assert actual==expected,(offset,actual,expected)
-            for offset,code in [('NULL','22004'),("INTERVAL '-1 microsecond'" if clock else "INTERVAL '-1 day'",'XX000')]:
+            # NULL calendar offsets now initialize in the Worker, whose error code remains XX000.
+            for offset,code in [('NULL','XX000'),("INTERVAL '-1 microsecond'" if clock else "INTERVAL '-1 day'",'XX000')]:
                 rows,errors,_,_=client.query('EXECUTE calendar_frame('+offset+')');assert not rows and errors and errors[0]['C']==code,(offset,rows,errors)
             if clock:
                 for offset in ['1 month -1 microsecond','-infinity']:
@@ -3203,7 +3246,7 @@ def main():
             ])
             evidence=[]
             for sql in queries:
-                expected=db.execute(sql.replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money')).fetchall();rows=query(sql);assert len(rows)==len(expected),(sql,rows,expected)
+                expected=db.execute(sql.replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money').replace('business.date_values','date_values')).fetchall();rows=query(sql);assert len(rows)==len(expected),(sql,rows,expected)
                 for observed,wanted in zip(rows,expected):
                     for value,reference in zip(observed,wanted):
                         if reference is None:assert value is None,(sql,value,reference)
@@ -4010,7 +4053,7 @@ def main():
                 rows,errors,_,_=client.query('SELECT COUNT(SUBSTRING(label,1,-id)) FILTER(WHERE id>0) AS n FROM business.items')
                 assert errors and 'negative substring length' in errors[0]['M'],(rows,errors)
             for sql in distinct_queries:
-                expected=db.execute(sql.replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money')).fetchall()
+                expected=db.execute(sql.replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money').replace('business.date_values','date_values')).fetchall()
                 actual=query(sql);assert len(actual)==len(expected),(sql,actual,expected)
                 for observed,wanted in zip(actual,expected):
                     for value,reference in zip(observed,wanted):
@@ -4055,7 +4098,7 @@ def main():
                 'SELECT sum(price) BETWEEN 0.9*sum(price) AND 1.1*sum(price) AS compared FROM business.money WHERE id<0',
             ]
             for sql in decimal_queries:
-                expected=db.execute(sql.replace('business.money','money')).fetchall();actual=query(sql)
+                expected=db.execute(sql.replace('business.money','money').replace('business.date_values','date_values')).fetchall();actual=query(sql)
                 wanted=[[None if v is None else ('t' if v else 'f') if isinstance(v,bool) else str(v) for v in row] for row in expected]
                 assert actual==wanted,(sql,actual,wanted)
             rows,errors,_,_=client.query('SELECT wide>CAST(price AS DECIMAL(38,2)) AS compared FROM business.money WHERE id=1')
@@ -4079,7 +4122,7 @@ def main():
                 'SELECT a.id,a.price IN (SELECT b.price FROM business.money b ORDER BY b.id LIMIT 1) AS matched FROM business.money a ORDER BY a.id',
             ]
             for sql in mark_queries:
-                expected=db.execute(sql.replace('business.money','money')).fetchall();actual=query(sql)
+                expected=db.execute(sql.replace('business.money','money').replace('business.date_values','date_values')).fetchall();actual=query(sql)
                 expected=[[None if v is None else ('t' if v else 'f') if isinstance(v,bool) else format(v,'f') if isinstance(v,Decimal) else str(v) for v in row] for row in expected]
                 assert actual==expected,(sql,actual,expected)
             path=ROOT/'scripts/tpcds/queries/q45.sql';assert hashlib.sha256(path.read_bytes()).hexdigest()==pin['query_sha256'][path.name]
@@ -4302,7 +4345,7 @@ def main():
                 'SELECT id FROM business.money WHERE id=(SELECT max(id) FROM business.money WHERE price>(SELECT avg(price) FROM business.money)) ORDER BY id',
             ]
             for sql in scalar_queries:
-                expected=db.execute(sql.replace('business.money','money')).fetchall();numeric=[str(d[1]) not in ('VARCHAR','DATE') for d in db.description];actual=query(sql)
+                expected=db.execute(sql.replace('business.money','money').replace('business.date_values','date_values')).fetchall();numeric=[str(d[1]) not in ('VARCHAR','DATE') for d in db.description];actual=query(sql)
                 expected=[tuple(None if v is None else Decimal(str(v)) if numeric[i] else str(v) for i,v in enumerate(row)) for row in expected]
                 observed=[tuple(None if v is None else Decimal(v) if numeric[i] else v for i,v in enumerate(row)) for row in actual]
                 assert observed==expected,(sql,actual,expected)
@@ -4328,7 +4371,7 @@ def main():
                 'SELECT price,count(*) FROM (SELECT price FROM business.money UNION ALL SELECT price FROM business.money) s GROUP BY ROLLUP(price)',
             ]
             for sql in grouping_queries:
-                expected=db.execute(sql.replace('business.money','money')).fetchall();actual=query(sql)
+                expected=db.execute(sql.replace('business.money','money').replace('business.date_values','date_values')).fetchall();actual=query(sql)
                 numeric=[str(d[1])!='VARCHAR' and str(d[1])!='DATE' for d in db.description]
                 expected=[tuple(None if v is None else Decimal(str(v)) if numeric[i] else str(v) for i,v in enumerate(row)) for row in expected]
                 observed=[tuple(None if v is None else Decimal(v) if numeric[i] else v for i,v in enumerate(row)) for row in actual]
@@ -4896,7 +4939,7 @@ def main():
             "SELECT a.id FROM business.items a JOIN business.items b ON a.id=b.id WHERE (a.label='你好' AND a.label=b.label) OR (a.label='other' AND a.label=b.label) ORDER BY a.id",
             "SELECT DISTINCT ROUND(price/3,1) AS n FROM business.money ORDER BY n NULLS FIRST",
         ]:
-            oracle=db.execute(sql.replace('ROUND(value)','round_even(value,0)').replace('LOWER(','cspark_c_lower(').replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money'))
+            oracle=db.execute(sql.replace('ROUND(value)','round_even(value,0)').replace('LOWER(','cspark_c_lower(').replace('business.items',"read_parquet("+literal(typed)+")").replace('business.money','money').replace('business.date_values','date_values'))
             floating=[str(d[1])=='DOUBLE' for d in oracle.description]
             expected=[[None if v is None else ('t' if v else 'f') if isinstance(v,bool) else format(v,'f') if isinstance(v,Decimal) else str(v) for v in row] for row in oracle.fetchall()]
             actual=query(sql)
@@ -4946,7 +4989,7 @@ def main():
             'SELECT a.n AS n,b.mean AS mean FROM (SELECT COUNT(*) AS n FROM orders WHERE user_id<0) a CROSS JOIN (SELECT AVG(amount) AS mean FROM orders WHERE user_id<0) b',
             'SELECT a.id AS a,b.id AS b FROM (SELECT id FROM business.money ORDER BY id DESC LIMIT 2) a CROSS JOIN (SELECT id FROM business.money ORDER BY id LIMIT 2) b ORDER BY a.id,b.id LIMIT 3',
         ]:
-            oracle=db.execute(sql.replace('business.money','money'))
+            oracle=db.execute(sql.replace('business.money','money').replace('business.date_values','date_values'))
             floating=[str(d[1])=='DOUBLE' for d in oracle.description]
             expected=[[None if v is None else format(v,'f') if isinstance(v,Decimal) else str(v) for v in row] for row in oracle.fetchall()]
             actual=query(sql)

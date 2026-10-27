@@ -21,6 +21,11 @@ void expression(std::ostream &out, const Expression &e) {
         << ' ' << e->integer << ' ' << e->children.size() << '\n';
     for (const auto &child : e->children) expression(out, child);
 }
+void calendar_tree(std::ostream &out,const LocalCalendarOffset &value) {
+    out<<"calendar_tree "<<value.operation<<' '<<value.months<<' '<<value.days<<' '<<value.micros<<' '<<value.infinity<<' '<<value.arguments.size()<<' '<<bool(value.factor)<<'\n';
+    if(value.factor)expression(out,*value.factor);
+    for(const auto &child:value.arguments)calendar_tree(out,child);
+}
 struct Reader {
     std::istringstream in;
     uint64_t entries = 0;
@@ -45,6 +50,14 @@ struct Reader {
             result.push_back({id, name, t, bool(nullable)});
         }
         validate_schema(result); return result;
+    }
+    LocalCalendarOffset calendar_tree(unsigned depth=0) {
+        require(depth<64 && ++entries<=100000,"calendar expression limit");
+        tag("calendar_tree");LocalCalendarOffset value;value.operation=number(6);
+        auto months=signed_number(),days=signed_number();require(months>=INT32_MIN && months<=INT32_MAX && days>=INT32_MIN && days<=INT32_MAX,"calendar component range");
+        value.months=int32_t(months);value.days=int32_t(days);value.micros=signed_number();auto infinity=signed_number();require(infinity>=-1 && infinity<=1,"calendar infinity");value.infinity=int32_t(infinity);
+        auto children=count();require(children<=2,"calendar expression arity");if(number(1))value.factor=expression();
+        for(uint32_t i=0;i<children;++i)value.arguments.push_back(calendar_tree(depth+1));return value;
     }
     Expression expression(unsigned depth = 0) {
         require(depth < 64 && ++entries <= 100000, "expression limit");
@@ -89,6 +102,9 @@ std::string encode_local_plan(const LocalPlan &plan) {
         if(plan.version>=59){for(const auto &offset:{node.range_frame?node.range_frame->start_calendar:std::optional<LocalCalendarOffset>{},node.range_frame?node.range_frame->end_calendar:std::optional<LocalCalendarOffset>{}}){
             out<<"calendar_offset "<<bool(offset);if(offset)out<<' '<<offset->months<<' '<<offset->days<<' '<<offset->micros<<' '<<offset->infinity;out<<'\n';
         }}
+        if(plan.version>=64){for(const auto &offset:{node.range_frame?node.range_frame->start_calendar:std::optional<LocalCalendarOffset>{},node.range_frame?node.range_frame->end_calendar:std::optional<LocalCalendarOffset>{}}){
+            out<<"calendar_expression "<<bool(offset)<<'\n';if(offset)calendar_tree(out,*offset);
+        }}
         if(plan.version>=48)out<<"window_exclusion "<<unsigned(node.window_exclusion)<<'\n';
         if(plan.version>=45){out<<"offset_windows "<<node.window_offsets.size()<<'\n';for(const auto &w:node.window_offsets){out<<w.lead<<'\n';expression(out,w.value);expression(out,w.offset);expression(out,w.default_value);}}
         if(plan.version>=49){out<<"window_values "<<node.window_values.size()<<'\n';for(const auto &w:node.window_values){out<<unsigned(w.kind)<<' '<<bool(w.index)<<'\n';expression(out,w.value);if(w.index)expression(out,*w.index);}}
@@ -104,8 +120,8 @@ std::string encode_local_plan(const LocalPlan &plan) {
 }
 LocalPlan decode_local_plan(const std::string &text) {
     require(!text.empty() && text.size() <= 8 * 1024 * 1024 && text.find('\0') == std::string::npos, "payload limit/NUL");
-    Reader r(text); r.tag("CSPARK_LOCAL_PLAN"); LocalPlan plan; plan.version = r.number(63);
-    require(plan.version >= 1 && plan.version <= 63, "unsupported version");
+    Reader r(text); r.tag("CSPARK_LOCAL_PLAN"); LocalPlan plan; plan.version = r.number(64);
+    require(plan.version >= 1 && plan.version <= 64, "unsupported version");
     r.tag("inputs"); auto n = r.count();
     for (uint32_t i = 0; i < n; ++i) { r.tag("input"); auto id = r.number(); plan.inputs.push_back({id, r.schema()}); }
     r.tag("nodes"); n = r.count();
@@ -137,6 +153,11 @@ LocalPlan decode_local_plan(const std::string &text) {
             offset.months=int32_t(months);offset.days=int32_t(days);offset.micros=r.signed_number();auto infinity=r.signed_number();require(infinity>=-1 && infinity<=1,"calendar infinity");offset.infinity=int32_t(infinity);
             (side?node.range_frame->end_calendar:node.range_frame->start_calendar)=offset;
         }}}
+        if(plan.version>=64){for(unsigned side=0;side<2;++side){r.tag("calendar_expression");if(r.number(1)){
+            require(bool(node.range_frame),"calendar expression without RANGE frame");auto &offset=side?node.range_frame->end_calendar:node.range_frame->start_calendar;
+            require(bool(offset),"calendar expression without offset");auto value=r.calendar_tree();
+            require(value.months==offset->months && value.days==offset->days && value.micros==offset->micros && value.infinity==offset->infinity,"calendar expression header mismatch");offset=std::move(value);
+        }else require(!node.range_frame || !(side?node.range_frame->end_calendar:node.range_frame->start_calendar),"missing calendar expression");}}
         if(plan.version>=48){r.tag("window_exclusion");node.window_exclusion=static_cast<LocalWindowExclusion>(r.number(3));}
         if(plan.version>=45){r.tag("offset_windows");auto count=r.count();for(uint32_t k=0;k<count;++k){LocalOffsetWindow w;w.lead=r.number(1);w.value=r.expression();w.offset=r.expression();w.default_value=r.expression();node.window_offsets.push_back(std::move(w));}}
         if(plan.version>=49){r.tag("window_values");auto count=r.count();for(uint32_t k=0;k<count;++k){LocalValueWindow w;w.kind=static_cast<LocalValueWindowKind>(r.number(plan.version>=54?3:2));bool indexed=r.number(1);w.value=r.expression();if(indexed)w.index=r.expression();node.window_values.push_back(std::move(w));}}

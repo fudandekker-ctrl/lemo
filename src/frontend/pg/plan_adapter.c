@@ -1814,7 +1814,9 @@ static uint32 aggregate_window_frame(int options,bool ordered,Node *start,Node *
 }
 /* INTERVAL belongs to frame metadata here, not to the public row types.
  * A Portal binds external values afresh; cached validation retains no value. */
-static const CsparkPgCalendarOffset *calendar_offset(Node *node,PlanContext *context) {
+static const CsparkPgCalendarOffset *calendar_offset_tree(Node *node,PlanContext *context,unsigned depth) {
+    if(depth>=64)cspark_pg_unsupported("calendar frame expression depth");
+    while(IsA(node,RelabelType))node=(Node *)((RelabelType *)node)->arg;
     CsparkPgCalendarOffset *result=palloc0(sizeof(*result));Datum datum=0;bool null=false;
     if(exprType(node)!=INTERVALOID)cspark_pg_unsupported("calendar frame offset type");
     if(IsA(node,Const)){Const *value=(Const *)node;null=value->constisnull;datum=value->constvalue;}
@@ -1824,13 +1826,32 @@ static const CsparkPgCalendarOffset *calendar_offset(Node *node,PlanContext *con
         value=context->params->paramFetch?context->params->paramFetch(context->params,param->paramid,false,&fetched):&context->params->params[param->paramid-1];
         if(!value || value->ptype!=INTERVALOID)ereport(ERROR,(errcode(ERRCODE_DATATYPE_MISMATCH),errmsg("cspark: calendar frame parameter type mismatch")));
         null=value->isnull;datum=value->value;
-    }else cspark_pg_unsupported("calendar RANGE offset requires literal or external parameter");
-    if(null){if(context->validating)return result;ereport(ERROR,(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),errmsg("window frame offset must not be null")));}
+    }else if(IsA(node,OpExpr)){
+        OpExpr *op=(OpExpr *)node;Oid function=get_opcode(op->opno);unsigned arguments=list_length(op->args),factor=UINT_MAX;
+        if(get_func_namespace(function)!=PG_CATALOG_NAMESPACE)cspark_pg_unsupported("calendar frame expression operator identity");
+        if(function==F_INTERVAL_PL && arguments==2)result->operation=2;
+        else if(function==F_INTERVAL_MI && arguments==2)result->operation=3;
+        else if(function==F_INTERVAL_UM && arguments==1)result->operation=4;
+        else if(function==F_INTERVAL_MUL && arguments==2){result->operation=5;factor=1;}
+        else if(function==F_MUL_D_INTERVAL && arguments==2){result->operation=5;factor=0;}
+        else if(function==F_INTERVAL_DIV && arguments==2){result->operation=6;factor=1;}
+        else cspark_pg_unsupported("calendar RANGE expression requires interval arithmetic");
+        result->arguments=factor==UINT_MAX?arguments:1;result->args=palloc(sizeof(*result->args)*result->arguments);
+        if(factor!=UINT_MAX){
+            result->factor=owned_expr(list_nth(op->args,factor),NULL,context,0);
+            result->args[0]=calendar_offset_tree(list_nth(op->args,1-factor),context,depth+1);
+        }else for(unsigned i=0;i<arguments;++i)result->args[i]=calendar_offset_tree(list_nth(op->args,i),context,depth+1);
+        return result;
+    }else cspark_pg_unsupported("calendar RANGE offset requires literal, external parameter or interval arithmetic");
+    if(null){result->operation=1;return result;}
     Interval *value=DatumGetIntervalP(datum);
     if(INTERVAL_IS_NOEND(value))result->infinity=1;
     else if(INTERVAL_IS_NOBEGIN(value))result->infinity=-1;
     else {result->months=value->month;result->days=value->day;result->micros=value->time;}
     return result;
+}
+static const CsparkPgCalendarOffset *calendar_offset(Node *node,PlanContext *context) {
+    return calendar_offset_tree(node,context,0);
 }
 static void validate_scope(QueryScope *scope,PlanContext *context) {
     Query *q=scope->query;ListCell *cell;QueryScope *saved=context->scope;
@@ -2310,7 +2331,11 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
                         cspark_pg_unsupported("LAG/LEAD frame offset requires safe integer literal or parameter");
                     (void)rows_offset(offsets[i],context);
                 }
-                else {if(exprType(offsets[i])==INTERVALOID){calendar_offset(offsets[i],context);continue;}CsparkPgExpr *value=owned_expr(offsets[i],NULL,context,0);
+                else {if(exprType(offsets[i])==INTERVALOID){
+                    const CsparkPgCalendarOffset *value=calendar_offset(offsets[i],context);
+                    if(value->operation==1)ereport(ERROR,(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),errmsg("window frame offset must not be null")));
+                    if(value->operation)cspark_pg_unsupported("LAG/LEAD calendar expression requires deferred initialization metadata");
+                    continue;}CsparkPgExpr *value=owned_expr(offsets[i],NULL,context,0);
                     if(value->kind==CSPARK_PG_NULL)ereport(ERROR,(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),errmsg("window frame offset must not be null")));
                     if(value->kind!=CSPARK_PG_INTEGER && value->kind!=CSPARK_PG_DOUBLE && value->kind!=CSPARK_PG_DECIMAL)
                         cspark_pg_unsupported("LAG/LEAD RANGE frame offset requires literal or external parameter");

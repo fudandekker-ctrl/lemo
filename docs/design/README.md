@@ -1899,3 +1899,12 @@ PG17.4补丁导出`external_inline_sql_function`（独立API版本1），复用�
 adapter在自有类型转换前递归展开用户函数，保留原调用与展开体函数权限，深度64并拒绝递归；展开后必须符合原有表达式白名单。独立用户函数SELECT进入业务准入，不能落回PG本地计算。PG仍拥有函数命名/绑定/声明和权限，C++拥有展开后类型语义、关系规划及业务求值。PG Query缓存依赖提取及最终PlannedStmt都登记消失的函数身份，替换后重新编译，Portal启动继续原权限重检；保存公共计划仅包含展开后的表达式，不带PG函数指针或正文SQL。
 
 参数进入内联前先复用PG expand_function_arguments恢复命名顺序、补默认表达式并重查所需CAST，默认表达式中的函数同样先收集ACL/依赖再递归展开。已验证少量主路径、默认/反序命名/混合调用/嵌套默认表达式、缓存内层替换与撤权、易变拒绝；复杂/重复/未用实参的完整错误求值域、类型重载组合或持久重放仍未证明。PG拒绝安全内联的形状保持明确拒绝，原生/其他语言UDF仍无注册和实现版本权威。详见[交付证据](../work-items/sql-foundations.md#sql-udf-h3)。
+
+<a id="calendar-expression-v64"></a>
+### 日历 RANGE 偏移的延迟算术（LocalPlan v64）
+
+LocalCalendarOffset在既有四分量之后增加自有算术树：Literal/NULL/Add/Subtract/Negate/Scale/Divide。非叶不能带字面量状态，最多二个孩子，Scale/Divide恰有一个DOUBLE有类型因子且不能引用输入字段，深度小于64。它仍是帧元数据，不新增公共INTERVAL行/Parquet类型。v64在旧calendar_offset段之后追加两端calendar_expression树，旧v1–v63布局不变；低版本不能携带非字面量状态，master新片段传播64。
+
+PG只绑定常量/外部参数叶和固定内置INTERVAL运算身份，不在Portal执行算术。Worker绑定实际可达窗口任务时求值，再使用既有日历边界核；NULL在初始化时报错，四分量有检查加减/取负，倍率按固定PG17.4的月→日→微秒余数级联、rint微秒与无穷规则。因子表达式沿既有原生有类型计算。master在Stage建立前的零LIMIT裁剪保留零需求；普通及空输入仍初始化，不能用空输入隐藏除零。TIMESTAMPTZ树的所有叶仍要求月/日为零，不借Worker时区实现日历。
+
+本批实际验证五种基本算术的COUNT/FIRST/LAST结果、普通/空输入除零与LIMIT0、真实运行片段v64；更多极值/非有限/NULL、全部类型组合、一般有限消费者及持久重放未做完整验证。LAG/LEAD忽略帧时还没有独立初始化元数据，复杂日历偏移继续明确拒绝，后续独立补齐。远端NULL/算术错误目前XX000，未声称PG22004/22012映射一致。见[证据](../work-items/sql-foundations.md#calendar-expression-c15)。

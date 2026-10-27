@@ -2,7 +2,7 @@
 
 当前已启动新的 SQL 基础能力补齐任务，基线 main `2197639`，范围与状态见[持续缺口清单](sql-foundations.md)。下述 TPC-DS 收尾是前一任务的历史证据，不限制本任务继续实现。
 
-当前Hash/Range分布策略见[分布补齐](../work-items/shuffle-distribution.md)，LocalPlan最高v63、Task v5、ExecutionPlan v12；验收按制品区分。
+当前Hash/Range分布策略见[分布补齐](../work-items/shuffle-distribution.md)，LocalPlan最高v64、Task v5、ExecutionPlan v12；验收按制品区分。
 
 本轮已按用户要求结束：**原始TPC-DS 99/99分批累计正确**，证据来自7份报告、5个binary版本，不是最终制品一次完整回归，也不代表默认20秒99/99。累计核对保留原始SQL摘要、同一数据manifest及精确比较标准，见[逐条审计](../../runs/sql-capabilities-cumulative-closeout/correctness-audit.json)。用户最新指示覆盖此前收尾必须再跑完整99的约定：确认全部正确后立即结束，不再加功能、性能优化或额外完整回归。最后功能为v37回归均值；最终影响范围12/12通过（156.67秒）。剩余性能、通用UDF/新类型等矩阵开放项留给后续专项，不作为本轮继续扩展的理由。
 
@@ -104,3 +104,5 @@ PG函数权限：Portal ABI 2保留转换前OID并在每次Portal启动重检EXE
 当前结论：5种窄/无符号整数已接通，公共类型19种、LocalPlan v44；其余类型没有因本轮文档定稿新增运行能力。TIMESTAMP_SEC/MS的值可按已有TIMESTAMP读取，不等于独立精度类型已经实现。类型扩展到此收口，后续依据独立需求及依赖决定，不自动继续。
 
 SQL表达式UDF：PG绑定时展开IMMUTABLE且满足PG安全内联条件的单个无表SELECT，之后沿自有表达式与C++执行；已验STRICT/NULL、COALESCE、嵌套、缓存内层替换及撤权。默认/命名参数已接并验反序、混合调用与嵌套默认表达式；复杂实参求值次数和重放未验证；非SQL/易变/非可内联仍拒绝。见[契约](../design/README.md#sql-expression-udf)与[证据](../work-items/sql-foundations.md#sql-udf-h3)。
+
+日历RANGE表达式（v64）：帧元数据保存INTERVAL加/减/取负/乘除树，浮点因子沿已有有类型表达式；Worker初始化求值，LIMIT0由master裁剪后不触发。已验基本算术、COUNT/FIRST/LAST组合、空输入与零需求除零，实际执行片段保持v64。LAG/LEAD忽略帧的初始化表达式、一般有限消费者和完整边界/恢复仍未完成，见[契约](../design/README.md#calendar-expression-v64)。

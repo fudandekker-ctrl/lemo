@@ -502,3 +502,14 @@ runs/pg-resident-1_l9jq43/scalar-consumers-acceptance.json实际30条结果、6�
 基线9e5da40。PG公开expand_function_arguments在不执行正文的前提下恢复命名位置、补默认表达式并复核CAST；adapter先调用它，再对实际完整参数树收集函数ACL/依赖及递归展开。默认表达式中的嵌套UDF不再成为遗漏身份。无PG core/依赖/wire变化，沿H3独立部署。
 
 按加速要求，仅重建受影响cspark_pg模块（batch-h4-build.log）及一个必要UDF主路径入口（batch-h4-udf.log），通过；runs/pg-resident-wq4kq6nx/sql-udf-contract.json保留原5条基本结果、缓存替换/撤权与易变拒绝，新增默认2、反序命名5、混合调用3、嵌套默认表达式2四条精确结果。无恢复或全量回归；复杂实参求值次数/错误域、更多类型重载和持久重放仍未验证。Python语法、模块边界及diff检查通过，阶段提交不代表总目标完成，不推送。
+
+<a id="calendar-expression-c15"></a>
+## C15：日历帧 INTERVAL 算术树与初始化需求（v64）
+
+基线55b6dcc。C12撤回原型的实际问题仍是Portal早于ExecWindowAgg初始化；本批将Literal/NULL/Add/Subtract/Negate/Scale/Divide放入自有帧元数据。PG只绑定叶及固定函数OID，DOUBLE因子沿已有自有表达式，Worker构建实际窗口任务时才计算，再复用日历边界。H2强制零LIMIT裁剪在任务建立前切断未需求窗口；普通和空输入仍初始化。未新增公共INTERVAL行类型、PG业务计算或另一套规划器。
+
+LocalPlan最高64：旧59四分量头保留，64追加两端calendar_expression递归树；深度/孩子数/参数类型/输入引用/根头一致性校验，旧版本拒绝新状态。master构造片段递归传播版本及因子最低版本。Worker按固定PG17.4 timestamp.c区分有检查四分量加减/取负、无穷及乘除、月/日分数下落和微秒rint；未把除法改成乘倒数。TIMESTAMPTZ叶仍月/日0，日历月日继续需自有时区契约。
+
+按加速要求仅构建cspark、cspark_pg与协议测试目标（batch-c15-build.log、batch-c15-final-build.log），无新增警告；local_plan 1/1 0.63秒，检查树往返、v63拒绝及畸形孩子/类型/输入引用。新专项同命令batch-c15-calendar-final.log通过；runs/pg-resident-ch_llg3m/calendar-expression-acceptance.json实际5种算术结果+1个LIMIT0结果、2条普通/空输入除零错误，均与独立PG force_generic_plan对照。日期输入中COUNT/FIRST/LAST组合实测；一个真实绑定Portal暂停后保存calendar-runtime-0.execution.plan，确认实际片段含64。第一次全部SQL已通过，最后版本查找因完成Portal释放任务目录而失败；改为暂停真实Portal再查，不放宽版本断言。没有恢复/全量/性能回归。
+
+已知范围与风险：只做上述主路径，更多极值/非有限/NULL、TIMESTAMP/TIME/TIMESTAMPTZ及复杂因子组合未完整验收；保存片段不是故障重放证明。NULL日历偏移现在在Worker初始化错误，沿既有远端XX000，未实现PG22004映射；旧calendar/time/instant参数专项预期同步，未重跑其大集合。LAG/LEAD忽略帧缺独立初始化状态，复杂INTERVAL仍明确拒绝，单字面量/外参保持原路径；一般有限消费者也未放宽。上述项拆成后续工作，不扩大本批或宣布全部窗口完成。注册pg_calendar_expression，现96项；Python语法、模块边界与diff检查通过，旧安装保留、未推送。

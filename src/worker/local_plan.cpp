@@ -125,6 +125,59 @@ void floating_range_bound(d::DataChunk &args,d::ExpressionState &,d::Vector &res
         result.SetValue(row,peer?d::Value(d::LogicalType::DOUBLE):d::Value::DOUBLE(boundary));
     }
 }
+// PG17.4 timestamp.c interval arithmetic, evaluated only while binding a
+// reachable window task. INTERVAL remains frame metadata, never a row type.
+LocalCalendarOffset checked_calendar(__int128 months,__int128 days,__int128 micros) {
+    if(months<INT32_MIN || months>INT32_MAX || days<INT32_MIN || days>INT32_MAX || micros<INT64_MIN || micros>INT64_MAX ||
+       (months==INT32_MIN && days==INT32_MIN && micros==INT64_MIN) ||
+       (months==INT32_MAX && days==INT32_MAX && micros==INT64_MAX))throw d::OutOfRangeException("interval out of range");
+    return {int32_t(months),int32_t(days),int64_t(micros),0};
+}
+std::optional<LocalCalendarOffset> evaluate_calendar(const LocalCalendarOffset &tree,const std::function<d::Value(const Expression &)> &factor_value) {
+    if(!tree.operation)return tree;
+    if(tree.operation==1)return {};
+    std::vector<std::optional<LocalCalendarOffset>> children;
+    for(const auto &child:tree.arguments)children.push_back(evaluate_calendar(child,factor_value));
+    std::optional<double> factor;
+    if(tree.factor){auto value=factor_value(*tree.factor);if(!value.IsNull())factor=value.GetValue<double>();}
+    for(const auto &child:children)if(!child)return {};
+    if(tree.factor && !factor)return {};
+    auto a=*children[0];
+    if(tree.operation==4){
+        if(a.infinity)return LocalCalendarOffset{0,0,0,-a.infinity};
+        return checked_calendar(-__int128(a.months),-__int128(a.days),-__int128(a.micros));
+    }
+    if(tree.operation==2 || tree.operation==3){
+        auto b=*children[1];const int sign=tree.operation==2?1:-1;
+        if(a.infinity || b.infinity){
+            if(a.infinity && b.infinity && a.infinity!=sign*b.infinity)throw d::OutOfRangeException("interval out of range");
+            return LocalCalendarOffset{0,0,0,a.infinity?a.infinity:sign*b.infinity};
+        }
+        return checked_calendar(__int128(a.months)+sign*__int128(b.months),__int128(a.days)+sign*__int128(b.days),__int128(a.micros)+sign*__int128(b.micros));
+    }
+    const double f=*factor;const bool divide=tree.operation==6;
+    if(divide && f==0)throw d::OutOfRangeException("division by zero");
+    if(std::isnan(f))throw d::OutOfRangeException("interval out of range");
+    if(a.infinity){
+        if((divide && std::isinf(f)) || (!divide && f==0))throw d::OutOfRangeException("interval out of range");
+        return LocalCalendarOffset{0,0,0,f<0?-a.infinity:a.infinity};
+    }
+    if(!divide && std::isinf(f)){
+        const auto sign=(__int128(a.months)*30+a.days)*86400000000LL+a.micros;
+        if(!sign)throw d::OutOfRangeException("interval out of range");
+        return LocalCalendarOffset{0,0,0,(sign<0)!=(f<0)?-1:1};
+    }
+    const auto scale=[&](double value){return divide?value/f:value*f;};
+    const double months=scale(a.months),days=scale(a.days);
+    if(!std::isfinite(months) || months<INT32_MIN || months>=2147483648.0 || !std::isfinite(days) || days<INT32_MIN || days>=2147483648.0)throw d::OutOfRangeException("interval out of range");
+    const auto round_seconds=[](double value){return std::rint(value*1000000.0)/1000000.0;};
+    double month_days=round_seconds((months-int32_t(months))*30);
+    double seconds=round_seconds((days-int32_t(days)+month_days-std::trunc(month_days))*86400);
+    const auto carry=std::trunc(seconds/86400);seconds-=carry*86400;
+    const double micros=std::rint(scale(double(a.micros))+seconds*1000000.0);
+    if(!std::isfinite(micros) || micros< -9223372036854775808.0 || micros>=9223372036854775808.0)throw d::OutOfRangeException("interval out of range");
+    return checked_calendar(int32_t(months),__int128(int32_t(days))+int64_t(carry)+int64_t(std::trunc(month_days)),int64_t(micros));
+}
 // Calendar components retain PG's month/day/microsecond order and its
 // 30-day-month sign comparison. A mixed-sign interval can reverse direction.
 void calendar_range_bound(d::DataChunk &args,d::ExpressionState &,d::Vector &result) {
@@ -693,7 +746,12 @@ private:
     }
     Tree build(uint32_t id) {
         const auto found = std::find_if(plan_.nodes.begin(), plan_.nodes.end(), [&](const auto &n) { return n.id == id; });
-        const auto &node = *found;
+        auto node = *found;
+        if(node.range_frame)for(auto *offset:{&node.range_frame->start_calendar,&node.range_frame->end_calendar})if(*offset && (*offset)->operation){
+            auto value=evaluate_calendar(**offset,[&](const Expression &factor){auto bound=expression(factor,{});return d::ExpressionExecutor::EvaluateScalar(*connection_.context,*bound);});
+            if(!value)throw d::InvalidInputException("window frame offset must not be null");
+            *offset=std::move(value);
+        }
         std::vector<Tree> children;
         for (auto child : node.children) children.push_back(build(child));
         d::unique_ptr<d::LogicalOperator> root;

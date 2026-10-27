@@ -17,7 +17,7 @@
 ## 已核对的后续语义边界
 
 - RANGE偏移：v55已接精确整数/DECIMAL；固定PG17.4 `int8.c::in_range_int8_int8` 对边界加减溢出仍能比较，`numeric.c/float.c::in_range_*`显式处理负/NaN/无限偏移。固定DuckDB1.4.3 `bind_window_expression.cpp::BindRangeExpression`把order±offset绑定为边界表达式。不能仅放开adapter门禁后直接使用有溢出的同宽算术，也不能把精确DECIMAL转DOUBLE扩大支持。v55已保留精确边界、方向与精度；v56已补FLOAT/DOUBLE非有限语义及相等边界完整peers，v59已接DATE/TIMESTAMP日历偏移，v60已接TIME的只微秒、不回绕规则；v62已接TIMESTAMPTZ纯微秒偏移，月/日、复杂偏移及有限消费者需求域继续补齐。
-- 复杂日历偏移仍未开放：参数INTERVAL算术的Portal提前求值原型已撤回；固定PG通用计划在LIMIT 0下不初始化窗口，原型却提前除零，见[实验与证据](../work-items/sql-foundations.md#calendar-expression-demand-audit)。需要保留窗口初始化需求域的自有表示，不能仅在Portal计算后放开门禁；这不是等待用户架构选择的阻塞，其他独立能力继续推进。
+- C15/v64已补日历帧INTERVAL算术树，推迟到Worker窗口任务初始化，沿master零需求裁剪保留LIMIT0不除零。原Portal提前求值原型撤回的[实验](../work-items/sql-foundations.md#calendar-expression-demand-audit)仍保留。LAG/LEAD忽略帧的表达式初始化、更多类型/极值/NULL组合和持久重放未验证或未完成，继续独立补齐。
 - NTILE已接v54：固定PG `windowfuncs.c::window_ntile`在分区首次非NULL桶数处初始化，初始化后忽略后续桶数；前缀NULL行返回NULL但分区总行数仍完整。Worker按原始分区行和当前行位置按需计算，未直接套DuckDB逐行桶数语义；更多消费者组合仍须审计。
 - LAG/LEAD可失败参数由v50、FIRST/LAST/NTH由v51补按需求值；NTH非正索引当前经既有远端错误返回，不宣称PG 22016映射已实现。这些是继续实现/评估的实际缺口，不作为总目标完成理由。
 
@@ -37,7 +37,7 @@ H2还修复master先物化输入导致LIMIT 0触发零步长错误的组合：�
 |---|---|---|
 | A | v45 与已有类型/合并能力 | 已验证：19种公共类型 Worker、100条resident检查、计划与恢复；修正旧v40断言，见[证据](../work-items/sql-foundations.md) |
 | B | PERCENT_RANK/CUME_DIST/NTILE 与 FIRST/LAST/NTH | PERCENT_RANK/CUME_DIST已接v46，FIRST/LAST/NTH沿v49描述、v51按需求值接入；NTILE已接v54 INTEGER nullable、分区/peer/NULL/空/错误参数、混合窗口、SQL Describe及保存恢复；Filter/分区窗口后有限LIMIT的动态参数仍门禁，需继续消费者求值域 |
-| C | RANGE 偏移/GROUPS/EXCLUDE | v48已补GROUPS/EXCLUDE；v55已接整数/DECIMAL偏移、一般非偏移边界、排序方向/空帧/EXCLUDE与排名/取值/聚合组合；v56已补FLOAT/DOUBLE的NaN/无穷与相等边界peers；v59已补DATE/TIMESTAMP月/日/微秒日历偏移、混合分量及PG前向游标、无穷/参数/空帧与取值组合；C8修复各帧交叉端点的COUNT及EXCLUDE TIES误取行，保留RANGE NULL peers；v60已补TIME的微秒/无穷及月日忽略，保持24:00；v62接TIMESTAMPTZ纯微秒，月/日需自有会话时区，复杂偏移和有限消费者求值域继续实施 |
+| C | RANGE 偏移/GROUPS/EXCLUDE | v48已补GROUPS/EXCLUDE；v55已接整数/DECIMAL偏移、一般非偏移边界、排序方向/空帧/EXCLUDE与排名/取值/聚合组合；v56已补FLOAT/DOUBLE的NaN/无穷与相等边界peers；v59已补DATE/TIMESTAMP月/日/微秒日历偏移、混合分量及PG前向游标、无穷/参数/空帧与取值组合；C8修复各帧交叉端点的COUNT及EXCLUDE TIES误取行，保留RANGE NULL peers；v60已补TIME的微秒/无穷及月日忽略，保持24:00；v62接TIMESTAMPTZ纯微秒，月/日需自有会话时区；C15/v64接日历算术初始化，忽略帧初始化与有限消费者求值域继续实施 |
 | D | LAG/LEAD及帧取值参数按需求值 | v50已补LAG/LEAD、v51补帧取值；C10补可失败聚合参数按选中帧求值，C11/v61区分PG REGR_COUNT参数对与普通COUNT的NULL/错误契约，C13补窗口FILTER，完整分区与简单LIMIT前缀；Filter/分区有限消费者和一般需求域继续补齐，覆盖未访问错误、当前行动态索引、NULL/空帧与跨chunk |
 | E | VALUES/常量关系 | v52自有叶和PG ValuesScan/常量Result、独立路由已接；已验独立/派生/JOIN/CTE/集合/窗口、NULL/精度/参数和保存图恢复。v57已接可证明安全的多行单元格子查询参数，含标量/EXISTS/IN/ALL及保存恢复；可失败生产者/单元格和LATERAL仍与F继续补齐 |
 | F | 子查询/CTE | 已补v47不相关单列比较ANY/ALL与EXISTS InitPlan；F5补相关等值键固定的GROUP BY/HAVING标量与EXISTS及外层固定键分组/ROLLUP求值域，F6补纯相关全局聚合HAVING与全局EXISTS空输入，F7补透传派生表/非递归CTE的词法所属与共享组合，F8补组后外层计算输入字段及右侧纯计算字段；条件可失败子图需求域、F9将v58纯RHS按需基数扩至普通SELECT/WHERE/聚合/HAVING/窗口及关系组合，含CASE/COALESCE、独占Project前缀/OFFSET、零行/排序完整域LIMIT；有限Filter行掩码和整个可失败RHS延迟仍缺，其他未证明安全的参数及其余形状继续系统测试：标量/EXISTS/IN/ANY/ALL、关联、多层、非递归共享和内联；修复具体复现 |
