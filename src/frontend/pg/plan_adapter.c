@@ -1956,10 +1956,10 @@ typedef struct PrepareQueryContext {const CorrelationScope *scope;List **group_c
  * Aggregation remains in a seed query; multiple SRFs/windows stay separate. */
 static void standalone_target_series(Query *query) {
     if(!query->hasTargetSRFs || !query->jointree || query->hasRecursive || query->hasModifyingCTE ||
-       query->hasWindowFuncs || query->groupingSets ||
+       query->hasWindowFuncs ||
        query->hasSubLinks || query->setOperations)return;
     const bool input=query->jointree->fromlist!=NIL;
-    const bool grouped_seed=query->hasAggs || query->groupClause || query->havingQual;
+    const bool grouped_seed=query->hasAggs || query->groupClause || query->groupingSets || query->havingQual;
     if(!input && (query->rtable || query->cteList || (query->jointree->quals && !IsA(query->jointree->quals,Const))))return;
     TargetEntry *target=NULL;ListCell *cell;
     foreach(cell,query->targetList){TargetEntry *entry=lfirst(cell);
@@ -1993,7 +1993,7 @@ static void standalone_target_series(Query *query) {
         query->rtable=list_make1(source);query->rteperminfos=NIL;RangeTblRef *ref=makeNode(RangeTblRef);ref->rtindex=1;
         query->jointree=makeFromExpr(list_make1(ref),NULL);query->cteList=NIL;
         if(postponed_distinct){query->distinctClause=NIL;query->hasDistinctOn=false;}
-        query->hasAggs=false;query->groupClause=NIL;query->havingQual=NULL;
+        query->hasAggs=false;query->groupClause=NIL;query->groupingSets=NIL;query->havingQual=NULL;
         foreach(cell,query->targetList){TargetEntry *entry=lfirst(cell);if(entry==target)continue;
             Node *value=(Node *)entry->expr;entry->expr=(Expr *)makeVar(1,entry->resno,exprType(value),exprTypmod(value),exprCollation(value),0);
         }

@@ -201,3 +201,5 @@ H12在`pg_expression_exists`保留原DISTINCT ON常量键+目标序列的1/3行�
 H13在`pg_expression_exists`补目标SRF的内联CTE、MATERIALIZED CTE、同一共享CTE自JOIN、CTE DISTINCT ON种子及空CTE五条PG对照。CTE列表随种子迁移，递归/写入CTE仍门禁；无恢复大入口重跑。
 
 H14在`pg_expression_exists`补COUNT全局聚合种子、GROUP BY/HAVING+MIN、空输入全局COUNT、空显式分组及普通DISTINCT在展开后去重五条PG对照。窗口、GROUPING SETS、可失败聚合/步长仍门禁，不声称一般ProjectSet。
+
+H15可用`test_pg_resident.py ... --case grouping-series`独立运行五条汇总种子对照（同一列表也保留在pg_expression_exists中），包含ROLLUP、CUBE、空输入汇总组、重复GROUPING SETS及HAVING。仅推导模式泄漏会使GROUPING全0，专项必须核对实际标记和计数；C++变化追加pg_adapter测试。

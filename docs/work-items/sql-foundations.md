@@ -826,3 +826,16 @@ batch-h13-build.log模块构建通过；batch-h13-cte-input.log通过，runs/pg-
 batch-h14-build.log模块构建通过；batch-h14-aggregate-seed.log通过，runs/pg-resident-aaq_2a7v/expression-exists-acceptance.json实际130条独立PG结果、原8条门禁与8条基数错误。新增COUNT全局种子、nullable active GROUP BY/HAVING/MIN、空输入COUNT=0仍展开两行、空显式分组不展开、普通DISTINCT对多个相同聚合结果在展开后去重。原CTE及DISTINCT ON相反阶段结果继续保持。
 
 Python语法、219文件模块边界与diff检查通过；验收后仅源码注释与文档修改，未重复构建相同功能制品。无新wire/C++/Worker/master/core，复用既有聚合/Join/v63执行证据，无全量/恢复/性能重跑。GROUPING SETS、窗口种子、可失败聚合/动态步长、新种子图权限撤销/恢复仍待补；未推送，总目标保持开放。
+
+<a id="grouping-target-series-h15"></a>
+## H15：汇总集合种子与序列推导模式修复
+
+基线5cea952。本批将ROLLUP/CUBE/GROUPING SETS留在种子内，外层清除groupingSets再展开序列；实际表达式纯度及安全步长规则保持，未放松协议。固定PG17.4 nodeFuncs.c明确groupingSets仅为ressortgrouprefs元数据，query_tree_walker不遍历它，实际键/聚合/HAVING仍由原树检查覆盖。
+
+首轮batch-h15-grouping-seed.log失败：ROLLUP汇总行错误GROUPING=0，排序后COUNT23对上预期明细COUNT4。追加独立grouping-series入口，同一五条SQL列表也保留在pg_expression_exists中；batch-h15-focused-before.log再次复现。runs/pg-resident-fh295ayg/grouping-series.bound及临时PG计划日志证明公开GroupingSets节点已含正确集合/分组函数，但其后Project将GROUPING换成字面值0。根因为C++ IntegerSeries输出Schema调用infer后未恢复inferring_，污染后续表达式绑定。修复为按原VALUES/Input模式保存/恢复状态，未跳过验证、猜字段或替换错误结果。
+
+batch-h15-fixed-build.log cspark/cspark_pg构建通过；batch-h15-focused-fixed.log通过，runs/pg-resident-kc9bmaxq/grouping-series-acceptance.json实际五条独立PG结果：ROLLUP标记与计数、双键CUBE、空输入汇总组、重复GROUPING SETS、GROUPING/COUNT HAVING。最终grouping-series.bound保留实际图；临时debug_print_plan已移除。pg_adapter_test重新链接，batch-h15-adapter.log 1/1（0.34秒）；Python语法、219文件模块边界与diff检查通过。
+
+按加速要求本批改用这五条独立专项，不再重跑原130条入口；不将其宣称为当前135条全通过。无全量/恢复/性能重跑，新汇总图尚未停PG恢复。剩余窗口种子、多SRF/zip、LATERAL及动态失败需求继续推进，未推送。
+
+同步核对本地main已到ba53a9b，较本分支多6个提交（Exchange复用及文档职责重组），本批功能基线仍5cea952，不把新main源验证视为已合入。下一批需先整合main并按新文档位置维护当前能力；总目标保持开放。

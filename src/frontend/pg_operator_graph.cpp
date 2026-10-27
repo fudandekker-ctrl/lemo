@@ -816,7 +816,8 @@ public:
             if(op.kind==CSPARK_PG_OP_INTEGER_SERIES){
                 require(!op.children && (op.outputs==1 || op.outputs==2) && op.target && !op.predicate && !op.post_predicate && !op.source && !op.groups && !op.orders,"integer series descriptor");
                 graph().version=std::max<uint32_t>(graph().version,63);LocalPlanNode node;node.kind=LocalNodeKind::IntegerSeries;
-                for(uint32_t column=0;column<op.outputs;++column)node.schema.push_back({column+1,column?"ordinality":"value",infer(op.target[column].expression),false});
+                for(uint32_t column=0;column<op.outputs;++column){const auto prior=inferring_;const auto type=infer(op.target[column].expression);inferring_=prior;
+                    node.schema.push_back({column+1,column?"ordinality":"value",type,false});}
                 for(const auto *value:{op.series_start,op.series_end,op.series_step}){
                     require(value,"missing integer series argument");auto literal=expression(value,{});const auto type=node.schema[0].type;
                     require(literal->type==type,"integer series bound type");
