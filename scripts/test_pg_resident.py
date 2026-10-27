@@ -933,6 +933,12 @@ def main():
                 for arguments in ('NULL,NULL,false','2,4,true','3,1,true','NULL,NULL,true','NULL,2,NULL'):
                     check('EXECUTE series_expr('+arguments+')')
                 query('DEALLOCATE series_expr');oracle('DEALLOCATE series_expr')
+                body='PREPARE series_condition(integer,integer,boolean,boolean) AS SELECT * FROM generate_series($1,CASE WHEN ($3 AND $4) OR NOT $3 THEN $2 ELSE $1 END,CASE WHEN $1<=$2 THEN 1 ELSE -1 END) WITH ORDINALITY t(v,n) ORDER BY n'
+                query(body);oracle(body)
+                for arguments in ('1,3,true,true','3,1,false,NULL','1,3,NULL,false','1,3,true,NULL','NULL,3,false,true','1,NULL,false,true'):
+                    check('EXECUTE series_condition('+arguments+')')
+                query('DEALLOCATE series_condition');oracle('DEALLOCATE series_condition')
+
                 pending=[]
                 for sql in [
                     "SELECT (SELECT DISTINCT ON(b.id) b.label FROM (VALUES (2,'x'::text),(2,'y')) b(id,label) WHERE b.id=a.id ORDER BY b.id,b.label) FROM business.items a",

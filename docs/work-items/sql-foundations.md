@@ -741,3 +741,12 @@ batch-f30-build.log模块构建通过；batch-f30-distinct-on.log通过，runs/p
 batch-h5-build.log cspark/cspark_pg构建通过；batch-h5-series-expressions.log通过，runs/pg-resident-l75bc_5m/expression-exists-acceptance.json共83条独立PG结果、原8条门禁与8条基数错误。新增force_generic_plan PREPARE的五组CASE/COALESCE外部参数：默认1/3、显式范围、方向空集、选中NULL输出空集、NULL布尔条件和WITH ORDINALITY。原查询无改写删减，CASE选择只在C++完成。pg_adapter_test重新链接后batch-h5-adapter.log 1/1（0.46秒）；Python语法、219文件模块边界及diff检查通过。
 
 按加速要求不重复原integer-series大入口/停PG恢复或全量回归；复用未改v63字面值执行/协议证据，不宣称本批新绑定图已重放。更复杂条件/算术参数、SRF zip/目标列表、时间序列、LATERAL和错误求值域仍待补；继续系统目标，未推送。
+
+<a id="series-boolean-conditions-h6"></a>
+## H6：整数序列参数的比较与三值布尔条件
+
+基线1e4c69b。H5只能以Boolean Param/NULL判断选择CASE，不能按参数大小选正负步长。本批PG准入仅扩展pg_catalog六种比较（参数类型限整数/BOOLEAN）及BoolExpr；C++字面值选择器支持Compare、AND/OR、NOT，显式保持UNKNOWN：NULL比较返回NULL，AND遇false为false、OR遇true为true，其余含NULL为UNKNOWN，CASE只选true分支。没有整数算术、文本排序规则、窄化或一般函数求值；仍是绑定后折成v63字面值，不在协议/Worker增加第二套表达式执行。
+
+batch-h6-build.log cspark/cspark_pg构建通过；batch-h6-conditions.log通过，runs/pg-resident-2m8vqmx3/expression-exists-acceptance.json实际89条独立PG结果、原8条门禁及8条基数错误。新增force_generic_plan六组整数比较方向、布尔true/false/NULL、NOT及AND/OR、NULL端点与WITH ORDINALITY；原H5及子查询/组合证据保留。pg_adapter_test重新链接，batch-h6-adapter.log 1/1（0.74秒）；Python语法、219文件模块边界、diff检查通过。
+
+仅构建与此入口/聚焦适配器测试，无全量/恢复/性能重跑。复用未改v63字面值校验及Worker证据，不声称所有复杂参数或新图已恢复。简单CASE、BooleanTest、算术/错误需求、SRF zip/目标与LATERAL、其他返回类型仍待系统推进。未推送，总目标保持开放。

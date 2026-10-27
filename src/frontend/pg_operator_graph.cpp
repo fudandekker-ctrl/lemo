@@ -444,6 +444,25 @@ class GraphAdapter {
             require(source==target || (target.kind==TypeKind::BigInt && (source.kind==TypeKind::Integer || source.kind==TypeKind::SmallInt)) || (target.kind==TypeKind::Integer && source.kind==TypeKind::SmallInt),"integer series only permits lossless argument widening");
             return series_literal(e->children[0],depth+1);
         }
+        auto boolean=[](bool value){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false,0,0,{},{},int64_t(value),{}});};
+        if(e->kind==ExpressionKind::Compare && e->children.size()==2){
+            auto left=series_literal(e->children[0],depth+1),right=series_literal(e->children[1],depth+1);
+            if(left->kind==ExpressionKind::Null || right->kind==ExpressionKind::Null)return null_expression({TypeKind::Boolean});
+            require((left->kind==ExpressionKind::Integer || left->kind==ExpressionKind::BooleanLiteral) && (right->kind==ExpressionKind::Integer || right->kind==ExpressionKind::BooleanLiteral),"integer series comparison domain");
+            const auto a=left->integer,b=right->integer;const auto &op=e->name;
+            require(op=="=" || op=="<>" || op=="<" || op=="<=" || op==">" || op==">=","integer series comparison operator");
+            return boolean(op=="="?a==b:op=="<>"?a!=b:op=="<"?a<b:op=="<="?a<=b:op==">"?a>b:a>=b);
+        }
+        if(e->kind==ExpressionKind::And || e->kind==ExpressionKind::Or){bool unknown=false;
+            for(const auto &child:e->children){auto value=series_literal(child,depth+1);require(value->kind==ExpressionKind::BooleanLiteral || value->kind==ExpressionKind::Null,"integer series Boolean domain");
+                if(value->kind==ExpressionKind::Null)unknown=true;
+                else if((e->kind==ExpressionKind::And && !value->integer) || (e->kind==ExpressionKind::Or && value->integer))return boolean(value->integer!=0);
+            }return unknown?null_expression(DataType{TypeKind::Boolean}):boolean(e->kind==ExpressionKind::And);
+        }
+        if(e->kind==ExpressionKind::Scalar && e->name=="not" && e->children.size()==1){auto value=series_literal(e->children[0],depth+1);
+            require(value->kind==ExpressionKind::BooleanLiteral || value->kind==ExpressionKind::Null,"integer series NOT domain");
+            return value->kind==ExpressionKind::Null?null_expression(DataType{TypeKind::Boolean}):boolean(!value->integer);
+        }
         if(e->kind==ExpressionKind::Coalesce){for(const auto &child:e->children){auto value=series_literal(child,depth+1);if(value->kind!=ExpressionKind::Null)return value;}return null_expression(e->type);}
         if(e->kind==ExpressionKind::Case){for(size_t i=0;i+1<e->children.size();i+=2){auto condition=series_literal(e->children[i],depth+1);
                 require(condition->kind==ExpressionKind::BooleanLiteral || condition->kind==ExpressionKind::Null,"integer series CASE condition");
