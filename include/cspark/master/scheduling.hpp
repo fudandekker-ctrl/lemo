@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cspark/master/resources.hpp"
+#include "cspark/master/adaptive_options.hpp"
 #include <optional>
 #include <vector>
 
@@ -12,6 +13,7 @@ struct NetworkOptions {
     int admission_timeout_ms = 60000;
     std::string advertise_host = "127.0.0.1";
     bool aqe_enabled = true;
+    AdaptiveOptimizationOptions aqe_rules;
 };
 
 

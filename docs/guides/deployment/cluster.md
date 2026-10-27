@@ -196,3 +196,10 @@ SQL 支持范围见[能力矩阵](../../development/capabilities.md)；受限 AQ
 ### 显式分析本地来源统计
 
 explain、sql 和 coordinator-serve 可加 `--analyze-statistics on`，默认 off。开启时对每个本地 `--table NAME=FILE` 固定文件袋分析列 NDV、NULL 数和变长宽度，Coordinator 在启动时做一次；不能仅注册 Catalog 来源而开启。分析是完整扫描和精确去重，有 256 列/10000 文件上限；暂不支持持久化或后台刷新。用途为 explain 的 Source/Project/Filter 估计，不改变现有广播和 AQE 策略。详情见[采集及固定文件约定](../../reference/scan-planning.md#显式来源列统计)。
+
+<a id="optimizer-rule-controls"></a>
+### RBO、成本选择和 AQE 子规则
+
+新增编译开关 `--optimizer-rule redundant-sort=on`、`--optimizer-rule cost-based-join=on` 均默认关闭，分别清理相邻相同字段排序和启用有界 Hash/Broadcast 传输成本比较。来源分析与成本开关独立；没有列统计仍可利用固定宽度/行数，未知或溢出保留 Hash。显式 Join 策略优先于成本，可用取值以 CLI 原接口为准。
+
+sql 和 coordinator-serve 的 `--aqe on|off` 控制总开关；`--aqe-rule coalesce=off`、`broadcast=off`、`skew=off` 可逐项关闭（默认均开启），`--aqe-rule avoid-sparse-broadcast=on` 启用非空桶比例低于20%时的广播抑制（默认关闭）。每项均需重复写完整 `--aqe-rule` 参数，未知名称/非 on-off 状态拒绝。总开关 off 时子规则 on 不生效。子规则仅控制新提交查询；已保存执行修订仍按原恢复契约验证和重放，不会被当前开关撤销。详见[机制和限制](../../design/data-description.md#optimizer-rbo-cbo-aqe)。

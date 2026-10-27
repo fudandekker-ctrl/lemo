@@ -69,6 +69,66 @@ void choose_map_join(const LocalPlanNode &node,const std::vector<RelationalPrope
     decision.reason="auto MapJoin build="+std::to_string(*build)+" stored_bytes="+std::to_string(size.data_bytes)+
         " rows_upper="+std::to_string(size.rows)+" limits=8388608_stored_bytes,100000_rows,67108864_estimated_transfer_bytes; preserve probe distribution";
 }
+void choose_cost_join(const BoundGraphView &view, const LocalPlanNode &node,
+    const std::vector<RelationalProperties> &inputs, const std::map<uint32_t,RelationalStatistics> &statistics,
+    uint32_t partitions, bool hash_satisfaction, RelationalDecision &decision) {
+    const bool inner = node.kind == LocalNodeKind::InnerJoin;
+    if ((!inner && node.kind != LocalNodeKind::LeftSemiJoin) || !node.predicate || !equi_join_keys(*node.predicate)) return;
+    const auto &left = statistics.at(node.children[0]), &right = statistics.at(node.children[1]);
+    // Start from the conservative choice, even when legacy auto-mapjoin is on.
+    decision = select_relational_implementation(view, node.id, inputs, JoinStrategy::Shuffle);
+    const auto fallback = [&] { decision.reason += "; CBO missing/overflow statistics; Hash fallback"; };
+    if (!left.rows.value || !right.rows.value || !left.logical_bytes.value || !right.logical_bytes.value) { fallback(); return; }
+    const auto pair = *equi_join_keys(*node.predicate);
+    const std::vector<Expression> keys{pair.first,pair.second};
+    const auto shuffle_cost = [&](unsigned side) {
+        if (hash_satisfaction && inputs[side].partitioning == OutputPartitioning::Hash && inputs[side].key_field == keys[side]->column_id) return 0.0L;
+        return static_cast<long double>(*(side ? right : left).logical_bytes.value) * (partitions - 1) / partitions;
+    };
+    const auto hash_cost = shuffle_cost(0) + shuffle_cost(1);
+    long double selected_cost = hash_cost;
+    std::optional<unsigned> build;
+    for (unsigned side = inner ? 0 : 1; side < 2; ++side) {
+        const auto &stats = side ? right : left;
+        // Estimate-based cost does not prove RAM safety. Retain a proven row cap
+        // and bounded logical payload/replication heuristics for every candidate.
+        if (!stats.rows_upper_bound || *stats.rows_upper_bound > 100000 ||
+            *stats.logical_bytes.value > 8ULL*1024*1024 ||
+            *stats.logical_bytes.value > (64ULL*1024*1024)/partitions) continue;
+        bool widths = true;
+        for (const auto &field : view.node(node.children[side]).schema)
+            if (field.type.kind == TypeKind::Varchar || field.type.kind == TypeKind::Blob) {
+                const auto found = stats.columns.find(field.id);
+                widths &= found != stats.columns.end() && found->second.average_width.value.has_value() &&
+                    found->second.average_width.kind == StatisticsKind::Exact;
+            }
+        if (!widths) continue;
+        // Hash and broadcast perform the same join work. Compare the modeled
+        // distribution transfer, requiring a strict saving and stable tie order.
+        const auto cost = static_cast<long double>(*stats.logical_bytes.value) * (partitions - 1);
+        if (cost < selected_cost) { selected_cost = cost; build = side; }
+    }
+    if (build) {
+        const unsigned probe = 1 - *build;
+        decision.implementation = inner ? RelationalImplementation::BroadcastHashJoin : RelationalImplementation::BroadcastLeftJoin;
+        decision.inputs = {{DataDistribution::Preserve,0},{DataDistribution::Preserve,0}};
+        decision.inputs[*build].distribution = DataDistribution::Broadcast;
+        decision.output = {};
+        if (single(inputs[probe])) decision.output.partitioning = OutputPartitioning::Single;
+        else if (inputs[probe].partitioning == OutputPartitioning::Hash)
+            for (size_t i = 0; i < node.expressions.size(); ++i) {
+                const auto &e = node.expressions[i];
+                if (e->kind == ExpressionKind::Column && e->relation_id == probe && e->column_id == inputs[probe].key_field) {
+                    decision.output.partitioning = OutputPartitioning::Hash; decision.output.key_field = node.schema[i].id; break;
+                }
+            }
+    }
+    std::ostringstream reason;
+    reason << "CBO transfer model hash=" << hash_cost << " selected=" << selected_cost
+        << " logical_bytes; build=" << (build ? std::to_string(*build) : "none")
+        << "; strict saving, row/payload/replication guards; estimates are not RAM bounds";
+    decision.reason = reason.str();
+}
 LocalPlan physical_fragment(const LocalPlanNode &node,const std::vector<Schema> &schemas,uint32_t version) {
     LocalPlan result; result.version=version;
     for(uint32_t i=0;i<schemas.size();++i){
@@ -352,6 +412,8 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
             size_hints.emplace(id,source_size_hint(view,node,sources,size_hints));
             choose_map_join(node,children,size_hints,partitions,decision);
         }
+        if (strategy == JoinStrategy::Auto && optimizer.enabled && optimizer.cost_based_join)
+            choose_cost_join(view,node,children,statistics,partitions,optimizer.physical.hash_satisfaction,decision);
         if(!optimizer.physical.single_satisfaction && (node.kind==LocalNodeKind::Sort || node.kind==LocalNodeKind::Limit) && !top_k)
             decision.inputs[0]={DataDistribution::Gather,0};
         uint32_t dataset;

@@ -284,6 +284,16 @@ void run_sql_cli(int argc, char **argv) {
             if(value!="on" && value!="off")throw std::invalid_argument("--projection-normalization requires on or off");
             optimizer.projection_normalization=value=="on";
         }
+        else if (key == "--aqe-rule") {
+            const auto equal = value.find('=');
+            if (equal == std::string::npos || (value.substr(equal+1) != "on" && value.substr(equal+1) != "off"))
+                throw std::invalid_argument("--aqe-rule requires NAME=on|off");
+            cspark::set_adaptive_rule(options.aqe_rules, value.substr(0,equal), value.substr(equal+1)=="on");
+        }
+        else if (key == "--aqe") {
+            if (value != "on" && value != "off") throw std::invalid_argument("--aqe requires on or off");
+            options.aqe_enabled = value == "on";
+        }
         else if (key == "--analyze-statistics") {
             if (value != "on" && value != "off") throw std::invalid_argument("--analyze-statistics requires on or off");
             analyze_statistics = value == "on";
@@ -716,7 +726,7 @@ int main(int argc, char **argv) {
                       << "  cspark self-test OUTPUT_DIRECTORY\n";
             std::cerr << "  cspark serve BIND_IPV4 PORT WORK_DIRECTORY [ADVERTISE_HOST]\n"
                       << "  cspark demo-data NEW_DIRECTORY\n"
-                      << "  cspark explain --table NAME=FILE [--table NAME=FILE ...] --sql SQL [--partitions N] [--analyze-statistics on|off]\n"
+                      << "  cspark explain --table NAME=FILE [--table NAME=FILE ...] --sql SQL [--partitions N] [--analyze-statistics on|off] [--optimizer-rule NAME=on|off] [--aqe on|off] [--aqe-rule NAME=on|off]\n"
                       << "  cspark explain|sql [NEW_JOB_DIRECTORY] --bound-plan FILE --table NAME=FILE|--catalog HOST:PORT --catalog-table NAME|--external-iceberg NAME [--worker HOST:PORT ...]\n"
                       << "  cspark sql NEW_JOB_DIRECTORY --table NAME=FILE [--table NAME=FILE ...] --sql SQL --worker HOST:PORT [--worker HOST:PORT ...] [--partitions N] [--advertise-host HOST]\n"
                       << "  cspark run-aggregate NEW_JOB_DIRECTORY --input FILE [--input FILE ...] --worker HOST:PORT [--worker HOST:PORT ...] [--partitions N] [--advertise-host HOST]\n"

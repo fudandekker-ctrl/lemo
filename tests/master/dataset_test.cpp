@@ -546,6 +546,45 @@ void adaptive_join_coalescing() {
     check(broadcast && broadcast->broadcast_right && broadcast->task_groups.size() == join->tasks.size() &&
         broadcast->revised_stages == std::vector<uint32_t>{join->id});
     check(!broadcast_join_partitions(plan, join->id, views[0], views[1], 1));
+    AdaptiveOptimizationOptions policy;
+    policy.skew=false;policy.coalesce=false;
+    check(select_adaptive_plan(plan,join->id,views[0],&views[1],policy)->broadcast_right);
+    set_adaptive_rule(policy,"broadcast",false);
+    check(!select_adaptive_plan(plan,join->id,views[0],&views[1],policy));
+    set_adaptive_rule(policy,"coalesce",true);
+    const auto only_coalesce=select_adaptive_plan(plan,join->id,views[0],&views[1],policy);
+    check(only_coalesce && !only_coalesce->broadcast_right && only_coalesce->plan.stages.back().tasks.size()<join->tasks.size());
+    rejects([&]{set_adaptive_rule(policy,"unknown",true);});
+    {
+        const auto sparse_plan=inner_join_plan({"/tmp/sparse-left"},{"/tmp/sparse-right"},8);
+        const auto consumer=std::find_if(sparse_plan.stages.begin(),sparse_plan.stages.end(),[](const auto &s){
+            return s.local_plan && std::any_of(s.local_plan->nodes.begin(),s.local_plan->nodes.end(),[](const auto &n){return n.kind==LocalNodeKind::InnerJoin;});});
+        check(consumer!=sparse_plan.stages.end());
+        std::vector<Materialization> materialized;
+        for(unsigned side=0;side<2;++side) {
+            const auto &read=consumer->tasks.front().input_ports[side];
+            const auto parent_id=consumer->tasks.front().inputs[read.inputs.front()].producer->stage_id;
+            const auto &parent=*std::find_if(sparse_plan.stages.begin(),sparse_plan.stages.end(),[&](const auto &s){return s.id==parent_id;});
+            std::vector<ResultManifest> manifests;
+            for(const auto &task:parent.tasks) {
+                ResultManifest manifest{{"sparse",parent_id,task.id,0},parent.operation,{}};
+                for(const auto &port:task.output_ports)for(uint32_t bucket=0;bucket<port.buckets;++bucket)
+                    manifest.outputs.push_back({bucket,"/tmp/sparse-"+std::to_string(parent_id)+"-"+std::to_string(task.id)+"-"+std::to_string(bucket),
+                        uint64_t(side==0 || bucket==0?5:0),10,port.port});
+                manifests.push_back(std::move(manifest));
+            }
+            MaterializationState state(sparse_plan,"sparse",digest);
+            materialized.push_back(state.commit(parent_id,manifests));
+        }
+        AdaptiveOptimizationOptions sparse_policy;sparse_policy.skew=false;sparse_policy.coalesce=false;
+        check(select_adaptive_plan(sparse_plan,consumer->id,materialized[0],&materialized[1],sparse_policy)->broadcast_right);
+        set_adaptive_rule(sparse_policy,"avoid-sparse-broadcast",true);
+        check(!select_adaptive_plan(sparse_plan,consumer->id,materialized[0],&materialized[1],sparse_policy));
+        set_adaptive_rule(sparse_policy,"coalesce",true);
+        const auto fallback=select_adaptive_plan(sparse_plan,consumer->id,materialized[0],&materialized[1],sparse_policy);
+        check(fallback && !fallback->broadcast_right);
+    }
+
     const auto switched = std::find_if(broadcast->plan.stages.begin(), broadcast->plan.stages.end(), [&](const auto &s) { return s.id == join->id; });
     for (size_t i = 0; i < switched->tasks.size(); ++i) {
         const auto &task = switched->tasks[i];

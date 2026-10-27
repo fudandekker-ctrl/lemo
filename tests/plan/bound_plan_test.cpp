@@ -765,6 +765,103 @@ void relational_statistics_contract() {
     check(compiled.plan.strategy_reason.find("rows=8:estimated")!=std::string::npos);
     check(compiled.plan.strategy_reason.find("stored_bytes=512")!=std::string::npos);
 }
+void redundant_sort_rule() {
+    auto plan=relational_project_fixture();auto &graph=plan.graph->operators;graph.version=2;
+    LocalPlanNode inner;inner.id=4;inner.kind=LocalNodeKind::Sort;inner.children={3};inner.schema=graph.nodes.back().schema;
+    const auto &field=inner.schema.front();
+    inner.sort_keys={{std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,field.type,field.nullable,0,field.id,{},field.name,0,{}}),false,false}};
+    auto outer=inner;outer.id=5;outer.children={4};graph.nodes.push_back(inner);graph.nodes.push_back(outer);graph.outputs={{0,5,true}};
+    const auto original=encode_bound_plan(plan);
+    RelationalOptimizerOptions options;set_optimizer_rule(options,"redundant-sort",true);
+    const auto optimized=optimize_bound_graph(plan,options);
+    check(std::any_of(optimized.changes.begin(),optimized.changes.end(),[](const auto &change){return change.rule=="remove_redundant_sort";}));
+    check(optimized.aliases.at(5)==4 && BoundGraphView(optimized.plan).result()==4);
+    check(encode_bound_plan(optimize_bound_graph(optimized.plan,options).plan)==encode_bound_plan(optimized.plan));
+    const auto retained=[&](BoundPlan copy,RelationalOptimizerOptions policy) {
+        const auto result=optimize_bound_graph(copy,policy);
+        check(std::none_of(result.changes.begin(),result.changes.end(),[](const auto &change){return change.rule=="remove_redundant_sort";}));
+    };
+    retained(plan,{});
+    auto different=plan;different.graph->operators.nodes.back().sort_keys[0].descending=true;retained(different,options);
+    different=plan;different.graph->operators.nodes.back().sort_keys[0].nulls_first=true;retained(different,options);
+    different=plan;different.graph->operators.nodes.back().sort_keys[0].expression=integer_expression(1);retained(different,options);
+    different=plan;different.format_version=5;different.graph->shared_roots={5};retained(different,options);
+    options.enabled=false;retained(plan,options);check(encode_bound_plan(plan)==original);
+}
+void cbo_cardinality_and_choices() {
+    auto plan=relational_join_fixture();
+    auto &join=plan.graph->operators.nodes[2];
+    join.predicate=(*join.predicate)->children[0]; // Pure ordinary key; residuals are deliberately unknown.
+    TableCatalog tables;
+    for(const auto &source:plan.graph->sources) {
+        TableDefinition table({"/tmp/cbo-input"},source.definition.schema);
+        const auto rows=source.table=="left"?100:10;
+        table.statistics=TableStatistics{uint64_t(rows),1024};
+        table.statistics->columns={{17,{{},uint64_t(rows==10?8:10),uint64_t(rows/5),{}}},{18,{{},5,0,{}}},{99,{{},1,0,{}}}};
+        tables.emplace(source.table,std::move(table));
+    }
+    const auto before=encode_bound_plan(plan);
+    auto stats=estimate_bound_graph(plan,tables);
+    check(stats.at(3).rows.value==64 && stats.at(3).rows.kind==StatisticsKind::Estimated && stats.at(3).rows_upper_bound==1000);
+    check(stats.at(3).columns.at(73).null_count.value==0 && stats.at(3).columns.at(73).null_count.kind==StatisticsKind::Exact);
+    auto missing=tables;missing.at("left").statistics.reset();
+    check(!estimate_bound_graph(plan,missing).at(3).rows.value);
+    auto empty=tables;empty.at("right").statistics=TableStatistics{0,0};
+    check(estimate_bound_graph(plan,empty).at(3).rows.kind==StatisticsKind::Exact && estimate_bound_graph(plan,empty).at(3).rows.value==0);
+    auto residual=plan;residual.graph->operators.nodes[2].predicate=relational_join_fixture().graph->operators.nodes[2].predicate;
+    check(estimate_bound_graph(residual,tables).at(3).rows.kind==StatisticsKind::UpperBound);
+    auto grouped=plan;auto &g=grouped.graph->operators;
+    LocalPlanNode agg;agg.id=5;agg.kind=LocalNodeKind::Aggregate;agg.children={1};
+    const auto &field=g.nodes[0].schema[0];
+    auto key=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,field.type,field.nullable,0,field.id,{},field.name,0,{}});
+    agg.expressions={key};agg.schema={{201,"key",{},true},{202,"n",{},false}};
+    agg.aggregates={{LocalAggregateKind::CountStar,{}}};
+    // Keep only reachable inputs for the owned graph contract.
+    g.nodes={g.nodes[0],agg};g.inputs.resize(1);grouped.graph->sources.resize(1);g.outputs={{0,5,true}};
+    auto result=estimate_bound_graph(grouped,tables).at(5);
+    check(result.rows.value==11 && result.rows.kind==StatisticsKind::Exact);
+    auto multi=grouped;
+    const auto &second=multi.graph->operators.nodes[0].schema[1];
+    const auto second_key=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,second.type,second.nullable,0,second.id,{},second.name,0,{}});
+    multi.graph->operators.nodes.back().expressions.push_back(second_key);
+    multi.graph->operators.nodes.back().schema={{201,"key",{},true},{202,"value",{},true},{203,"n",{},false}};
+    result=estimate_bound_graph(multi,tables).at(5);
+    check(result.rows.value==55 && result.rows.kind==StatisticsKind::UpperBound && result.rows_upper_bound==55);
+    auto uncertain=grouped;auto &ug=uncertain.graph->operators;
+    LocalPlanNode filter;filter.id=6;filter.kind=LocalNodeKind::Filter;filter.children={1};filter.schema=ug.nodes[0].schema;
+    filter.predicate=comparison_expression("=",key,integer_expression(1));
+    ug.nodes.back().children={6};ug.nodes.back().expressions={second_key};ug.nodes.push_back(filter);
+    result=estimate_bound_graph(uncertain,tables).at(5);
+    check(result.rows.kind==StatisticsKind::Estimated && result.rows_upper_bound==100);
+    auto no_input=tables;no_input.at("left").statistics=TableStatistics{0,0};
+    result=estimate_bound_graph(grouped,no_input).at(5);check(result.rows.value==0 && result.rows.kind==StatisticsKind::Exact);
+    grouped.graph->operators.nodes.back().expressions.clear();grouped.graph->operators.nodes.back().schema.erase(grouped.graph->operators.nodes.back().schema.begin());
+    result=estimate_bound_graph(grouped,missing).at(5);check(result.rows.value==1 && result.rows.kind==StatisticsKind::Exact);
+    result=estimate_bound_graph(grouped,empty).at(5);check(result.rows.value==1);
+    RelationalOptimizerOptions options;options.enabled=true;options.reorder_inner_joins=false;
+    set_optimizer_rule(options,"cost-based-join",true);
+    const auto chosen=plan_bound_graph(plan,tables,3,JoinStrategy::Auto,options);
+    const auto selected=std::find_if(chosen.bindings.begin(),chosen.bindings.end(),[](const auto &b){return b.decision.reason.find("CBO transfer")!=std::string::npos;});
+    check(selected!=chosen.bindings.end());const auto &decision=selected->decision;
+    if(decision.implementation!=RelationalImplementation::BroadcastHashJoin || decision.inputs[1].distribution!=DataDistribution::Broadcast) throw std::runtime_error(decision.reason);
+    check(encode_bound_plan(plan)==before);
+    const auto explicit_hash=plan_bound_graph(plan,tables,3,JoinStrategy::Shuffle,options);
+    check(std::none_of(explicit_hash.bindings.begin(),explicit_hash.bindings.end(),[](const auto &b){return b.decision.reason.find("CBO")!=std::string::npos;}));
+    auto swapped=tables;std::swap(swapped.at("left").statistics,swapped.at("right").statistics);
+    const auto left_build=plan_bound_graph(plan,swapped,3,JoinStrategy::Auto,options);
+    check(std::any_of(left_build.bindings.begin(),left_build.bindings.end(),[](const auto &b){return b.decision.reason.find("build=0")!=std::string::npos;}));
+    auto capped=tables;for(auto &entry:capped)entry.second.statistics->rows=100001;
+    const auto guarded=plan_bound_graph(plan,capped,3,JoinStrategy::Auto,options);
+    check(std::none_of(guarded.bindings.begin(),guarded.bindings.end(),[](const auto &b){return b.decision.implementation==RelationalImplementation::BroadcastHashJoin;}));
+    auto equal=tables;equal.at("right").statistics=equal.at("left").statistics;
+    const auto no_saving=plan_bound_graph(plan,equal,3,JoinStrategy::Auto,options);
+    check(std::none_of(no_saving.bindings.begin(),no_saving.bindings.end(),[](const auto &b){return b.decision.implementation==RelationalImplementation::BroadcastHashJoin;}));
+    const auto unknown=plan_bound_graph(plan,missing,3,JoinStrategy::Auto,options);
+    check(std::any_of(unknown.bindings.begin(),unknown.bindings.end(),[](const auto &b){return b.decision.reason.find("CBO missing")!=std::string::npos;}));
+    options.enabled=false;
+    const auto disabled=plan_bound_graph(plan,tables,3,JoinStrategy::Auto,options);
+    check(std::none_of(disabled.bindings.begin(),disabled.bindings.end(),[](const auto &b){return b.decision.reason.find("CBO")!=std::string::npos;}));
+}
 void analyzed_source_statistics() {
     namespace fs=std::filesystem;
     const auto root=fs::temp_directory_path()/("cspark-statistics-"+std::to_string(getpid()));
@@ -919,6 +1016,8 @@ int main() {
         complete_narrow_matching();
         relational_statistics_contract();
         analyzed_source_statistics();
+        cbo_cardinality_and_choices();
+        redundant_sort_rule();
         scan_grouping();
         BoundPlan p; p.source_name = "orders";
         p.source_schema = {{11,"id",{},true},{29,"amount",{},true}};

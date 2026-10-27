@@ -89,6 +89,32 @@ bool remove_identity(RelationalOptimization &result) {
     }
     return false;
 }
+bool remove_redundant_sort(RelationalOptimization &result) {
+    auto &graph = result.plan.graph->operators;
+    for (const auto &outer : graph.nodes) {
+        if (outer.kind != LocalNodeKind::Sort ||
+            std::find(result.plan.graph->shared_roots.begin(),result.plan.graph->shared_roots.end(),outer.id) != result.plan.graph->shared_roots.end()) continue;
+        const auto &inner = node(graph,outer.children[0]);
+        if (inner.kind != LocalNodeKind::Sort || outer.schema != inner.schema || outer.sort_keys.size() != inner.sort_keys.size()) continue;
+        bool same = true;
+        for (size_t i = 0; i < outer.sort_keys.size(); ++i) {
+            const auto &a = outer.sort_keys[i], &b = inner.sort_keys[i];
+            same &= a.expression->kind == ExpressionKind::Column && b.expression->kind == ExpressionKind::Column &&
+                a.expression->relation_id == 0 && b.expression->relation_id == 0 &&
+                a.expression->column_id == b.expression->column_id && a.expression->type == b.expression->type &&
+                a.expression->nullable == b.expression->nullable && a.descending == b.descending && a.nulls_first == b.nulls_first;
+        }
+        if (!same) continue;
+        const auto id = outer.id, replacement = inner.id;
+        for (auto &parent : graph.nodes) for (auto &child : parent.children) if (child == id) child = replacement;
+        for (auto &output : graph.outputs) if (output.node == id) output.node = replacement;
+        erase_node(graph,id);
+        for (auto &alias : result.aliases) if (alias.second == id) alias.second = replacement;
+        result.aliases[id] = replacement;
+        result.changes.push_back({"remove_redundant_sort",id,replacement,0});return true;
+    }
+    return false;
+}
 bool collapse_project(RelationalOptimization &result) {
     auto &g = result.plan.graph->operators; const auto uses = consumers(result.plan);
     for (auto &parent : g.nodes) {
@@ -813,6 +839,8 @@ bool project_join_keys(RelationalOptimization &result, std::set<uint32_t> &reser
 }
 namespace {
 const std::pair<const char *, bool RelationalOptimizerOptions::*> logical_rules[] = {
+    {"redundant-sort",&RelationalOptimizerOptions::remove_redundant_sort},
+    {"cost-based-join",&RelationalOptimizerOptions::cost_based_join},
     {"combine-filters",&RelationalOptimizerOptions::combine_filters},
     {"push-join-predicates",&RelationalOptimizerOptions::push_join_predicates},
     {"prune-columns",&RelationalOptimizerOptions::prune_columns},
@@ -851,7 +879,7 @@ RelationalOptimization optimize_bound_graph(const BoundPlan &plan, RelationalOpt
     if (!options.enabled) return result;
     std::set<uint32_t> reserved;for(const auto &n:plan.graph->operators.nodes)reserved.insert(n.id);
     struct Rule { bool (*apply)(RelationalOptimization &); bool RelationalOptimizerOptions::*enabled; };
-    const Rule rules[] = {{remove_identity,&RelationalOptimizerOptions::remove_identity_project},
+    const Rule rules[] = {{remove_redundant_sort,&RelationalOptimizerOptions::remove_redundant_sort},{remove_identity,&RelationalOptimizerOptions::remove_identity_project},
         {collapse_project,&RelationalOptimizerOptions::collapse_project},{combine_filters,&RelationalOptimizerOptions::combine_filters},
         {push_filter,&RelationalOptimizerOptions::push_filter},
         {prune_project,&RelationalOptimizerOptions::prune_project}};

@@ -14,6 +14,8 @@ struct RelationalOptimizerOptions {
     PhysicalOptimizationOptions physical;
     bool combine_filters = true, push_join_predicates = true;
     bool prune_columns = true, reorder_inner_joins = true;
+    bool remove_redundant_sort = false; // Opt-in identical direct-column Sort cleanup.
+    bool cost_based_join = false; // Opt-in bounded Hash/Broadcast candidate costs.
 };
 std::vector<std::pair<std::string, bool>> optimizer_rule_settings(const RelationalOptimizerOptions &options);
 void set_optimizer_rule(RelationalOptimizerOptions &options, const std::string &name, bool enabled);

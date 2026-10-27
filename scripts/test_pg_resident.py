@@ -44,7 +44,7 @@ def assert_shared_hash_join(physical):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['source-statistics','physical-properties','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['optimizer','source-statistics','physical-properties','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -210,7 +210,8 @@ def main():
             path=root/(name+'.parquet');db.execute('COPY '+name+' TO '+literal(path)+' (FORMAT PARQUET)')
             master_args.extend(['--table',name+'='+str(path)])
         for name,path in using_files.items():master_args.extend(['--table',name+'='+str(path)])
-        if args.case=='source-statistics':master_args.extend(['--analyze-statistics','on'])
+        if args.case in ('source-statistics','optimizer'):master_args.extend(['--analyze-statistics','on'])
+        if args.case=='optimizer':master_args.extend(['--optimizer-rule','cost-based-join=on','--optimizer-rule','redundant-sort=on','--aqe-rule','broadcast=off','--aqe-rule','avoid-sparse-broadcast=on'])
         endpoint=start(master_args,'coordinator')
         master_process=children[-1]
         worker_endpoint=start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'worker'],'worker');worker_process=children[-1]
@@ -255,6 +256,41 @@ def main():
                 assert failed_process.returncode and '--analyze-statistics' in failed_process.stderr,failed_process
             print('PASS source statistics: default off, analyzed UTF8/NULL/NDV, estimates, flags and native result',root)
             if args.case=='source-statistics':return
+        if args.case in (None,'optimizer'):
+            cases=[("SELECT m.id,i.amount FROM business.money m JOIN business.items i ON m.id=i.id",'build=0'),
+                   ("SELECT m.id,i.amount FROM business.items i JOIN business.money m ON m.id=i.id",'build=1')]
+            for index,(sql,build) in enumerate(cases):
+                saved=root/('cbo-'+str(index)+'.bound');saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                command=[binary,'explain','--bound-plan',saved,'--table','items='+str(typed),'--table','money='+str(money),'--partitions','3']
+                normal=run(command);costed=run(command+['--analyze-statistics','on','--optimizer-rule','cost-based-join=on'])
+                (root/('cbo-'+str(index)+'.txt')).write_text(costed)
+                assert 'CBO transfer model' not in normal and 'CBO transfer model' in costed and build in costed,costed
+                forced=run(command+['--optimizer-rule','cost-based-join=on','--join-strategy','shuffle'])
+                assert 'CBO transfer model' not in forced,forced
+                assert Counter(map(tuple,query(sql)))==Counter((str(i),str(i*10)) for i in (1,2,3))
+            bad=subprocess.run(list(map(str,command+['--aqe-rule','unknown=on'])),capture_output=True,text=True,timeout=30)
+            assert bad.returncode and 'unknown AQE rule' in bad.stderr,bad
+            assert query('SELECT id FROM (SELECT id FROM business.money ORDER BY id) s ORDER BY id')==[['1'],['2'],['3']]
+            replay_sql='SELECT o.user_id,m.id FROM business.orders o JOIN business.money m ON o.user_id=m.id'
+            replay_plan=root/'aqe-rules.bound';replay_plan.write_text(query('SELECT pg_catalog.cspark_compile('+literal(replay_sql)+')')[0][0])
+            from test_worker_resources import Worker
+            replay_worker=Worker(binary,root/'optimizer-worker','512000000','2').ready()
+            try:
+                for mode in ('off','master-off','broadcast','coalesce'):
+                    job=root/('aqe-'+mode)
+                    arguments=[binary,'sql',job,'--bound-plan',replay_plan,'--table','orders='+str(file),'--table','money='+str(money),'--worker',replay_worker.endpoint,'--partitions','3','--join-strategy','shuffle','--aqe-rule','skew=off','--aqe-rule','broadcast='+('on' if mode=='broadcast' else 'off'),'--aqe-rule','coalesce='+('on' if mode=='coalesce' else 'off')]
+                    if mode=='master-off':arguments.extend(['--aqe','off','--aqe-rule','broadcast=on','--aqe-rule','coalesce=on'])
+                    output=run(arguments);(root/('aqe-'+mode+'.txt')).write_text(output)
+                    result=next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))
+                    assert Counter(db.execute('SELECT * FROM read_parquet('+literal(result)+')').fetchall())==Counter((i,i) for i in (1,2,3))
+                    revision=job/'result-coalescing.plan'
+                    assert revision.exists()==(mode not in ('off','master-off')),(mode,output)
+                    if mode=='broadcast':assert 'broadcast_right' in revision.read_text(),revision.read_text()
+                    if mode=='coalesce':assert 'broadcast_right' not in revision.read_text(),revision.read_text()
+            finally:replay_worker.stop()
+
+            print('PASS optimizer CBO both build sides, explicit override, AQE policies and native rows',root)
+            if args.case=='optimizer':return
         if args.case=='physical-properties':
             assert query('SELECT s.id FROM (SELECT id FROM business.money ORDER BY id DESC) s ORDER BY s.id DESC')==[['3'],['2'],['1']]
             assert query('SELECT s.id FROM (SELECT id FROM business.money ORDER BY id DESC) s LIMIT 1')==[['3']]

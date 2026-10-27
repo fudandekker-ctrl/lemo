@@ -154,8 +154,33 @@ Probe直接输出字段保留已有Hash/Single属性，不保留顺序；Dataset
 
 `TableStatistics` 保留固定来源的实测 rows、stored bytes，列统计按字段 ID 与类型绑定：NDV 不含 NULL，null_count 是 NULL 行数，average_width 是非 NULL VARCHAR 的 UTF-8 / BLOB 有效载荷平均字节数。全来源 NDV 不能相加；文件行数和存储字节可按袋重数累加，合并时不沿用单文件列统计。固定来源约束与显式采集入口见[扫描规划](../reference/scan-planning.md#显式来源列统计)。
 
-C++ `master/relational_statistics.hpp` / `planning/relational_statistics.cpp` 在 RBO 后、物理选择前计算旁路统计，绑定到 RelationalBinding 并进入 explain 的 strategy reason。行数、列指标分别标记 exact / upper / estimated / unknown；独立 row_upper 只保存有证明的上界。Project 保留行数，直接字段别名沿用列统计，简单常量提供相应界限；一般计算表达式的 NDV 未知。Filter 支持 NULL 测试、列与常量的等值/不等值、NULL 安全等值及 AND/OR：等值按非 NULL 行数 / NDV，布尔组合按独立性假设，向上取整；NULL 谓词遵守三值逻辑。缺失统计、范围或其他未支持谓词保留行数上界；Join、Aggregate 等其他算子的输出行数未知，不凭空猜选择率。过滤后的列统计是估计或上界，不冒充采集事实；均匀分布与独立性假设不能证明某个常量实际存在。
+C++ `master/relational_statistics.hpp` / `planning/relational_statistics.cpp` 在 RBO 后、物理选择前计算旁路统计，绑定到 RelationalBinding 并进入 explain 的 strategy reason。行数、列指标分别标记 exact / upper / estimated / unknown；独立 row_upper 只保存有证明的上界。Project 保留行数，直接字段别名沿用列统计，简单常量提供相应界限；一般计算表达式的 NDV 未知。Filter 支持 NULL 测试、列与常量的等值/不等值、NULL 安全等值及 AND/OR：等值按非 NULL 行数 / NDV，布尔组合按独立性假设，向上取整；NULL 谓词遵守三值逻辑。缺失统计、范围或其他未支持谓词保留行数上界；普通等值 InnerJoin、Aggregate、Sort/window 和 Limit/Offset 的后续估计见下节；其他未支持算子的行数未知，不凭空猜选择率。过滤后的列统计是估计或上界，不冒充采集事实；均匀分布与独立性假设不能证明某个常量实际存在。
 
-logical_bytes 是行数乘以逐字段 NULL 标记及非 NULL 有效载荷的估计模型；变长宽度缺失采用规划缺省值，溢出为 unknown。它与 Source 的压缩 stored_bytes 分开，不表示 DuckDB vector、Hash 表内存或实际网络字节。每节点最多 256 列提示，说明最多显示前四列。所有新估计目前仅供检查，不改变初始自动 MapJoin、Join 顺序或 AQE；现有自动 MapJoin 仍使用上一节的来源规模门槛。
+logical_bytes 是行数乘以逐字段 NULL 标记及非 NULL 有效载荷的估计模型；变长宽度缺失采用规划缺省值，溢出为 unknown。它与 Source 的压缩 stored_bytes 分开，不表示 DuckDB vector、Hash 表内存或实际网络字节。每节点最多 256 列提示，说明最多显示前四列。默认仍不使用这些估计改变策略；显式 cost-based-join 入口见下节。现有自动 MapJoin 仍使用上一节的来源规模门槛。
 
 来源统计不会写入公共 BoundPlan，估计不会新增 Task/ExecutionPlan wire 字段、持久 Catalog 存储或 Shuffle 列统计。现有 AQE 继续读取已选中有效输出的实际 rows/bytes；未来全局 Shuffle NDV 必须用可合并 sketch 或实际全局去重，不能累加各分区 NDV。实现与验收见[来源统计切片](../work-items/source-statistics.md)。
+
+<a id="optimizer-rbo-cbo-aqe"></a>
+## RBO、CBO 与 AQE 的有界推进
+
+### 关系规则与统计
+
+新增 `redundant-sort` 默认关闭：仅删除相邻、Schema 相同、全部直接字段排序键完全同序且方向/NULL 顺序一致的外层 Sort；显式共享根、计算键和跨算子形状保留。规则只改 owned graph 并记录字段保持的身份别名，不凭数据文件布局推断全局排序；父优化器关闭时不运行。
+
+普通等值 InnerJoin 在双方有点估计及 NDV/NULL 数据时，按非 NULL 行数乘积除以较大 NDV 估计；多键采用最有选择性的单键，避免相关键选择率相乘。无重叠/min-max 证据时结果标 estimated，即便估计为零也不是精确空。残余谓词、NULL 安全键或缺失数据只保留可计算的笛卡尔上界，乘法溢出未知；任一输入精确空则精确空。直接输出字段的 NDV 只保留上界或估计，正 NULL 数不穿过行数倍增；普通等值键输出的 NULL 数为精确 0。
+
+全局 Aggregate 输出精确一行，分组空输入输出零行；单个直接字段且输入/NDV/NULL 均精确时，组数为 NDV 加可能的 NULL 组。多键组数用各字段去重域乘积、按输入已证明行数上界封顶，标 upper；使用估计 NDV 时标 estimated，不将点估计升级为证明。一般聚合值 NDV 未推导。Sort、PartitionSort 和窗口保留输入行数；Limit/Offset 传播行数界、清除子集列统计。Outer/Semi/Anti/Mark、GroupingSets 估计、直方图及范围选择率未完成。
+
+### 初始成本选择
+
+`--optimizer-rule cost-based-join=on` 默认关闭，父优化器开启且 JoinStrategy=Auto 时才生效；显式策略优先。覆盖等值 InnerJoin 和 LeftSemiJoin，后者只允许右 build。候选为既有 Hash 与合法广播侧，不重排 Join 树。双方 logical_bytes/rows 缺失或溢出保留 Hash。使用自有传输估计：Hash 未满足侧为 `logical_bytes*(P-1)/P`，广播为 build `logical_bytes*(P-1)`；仅严格更低成本时改选，平局稳定保留先前选择。已证明的同键 Hash 属性可免除该侧传输估计，关闭 hash-satisfaction 时不减免。该模型不是 Spark 完整 CPU/I/O 成本模型。
+
+广播候选要求已证明行数上界≤100000、逻辑有效载荷估计≤8MiB、估计乘 P≤64MiB；变长列必须有 exact 的采集宽度，不使用缺省宽度或被 Filter 降级的宽度。行数上界是证明，其余字节/内存限制仍为启发式：平均宽度不等于最大值或 Hash 内存保证。选择说明记录 Hash/选中成本与 build 侧。与旧 auto-mapjoin 同时开启时，本入口接管支持的 Auto Join，缺失统计也回退 Hash；关闭本入口保留旧行为。实际 Lowering、分布校验和保存图继续使用已有实现与权威。
+
+### 运行时规则选择
+
+`NetworkOptions.aqe_rules` 仅配置新提交查询，CLI sql / coordinator-serve 接受 `--aqe-rule NAME=on|off`：coalesce、broadcast、skew 默认开启，避免稀疏广播 avoid-sparse-broadcast 默认关闭。AQE 总开关优先于全部子规则。统一选择入口 `select_adaptive_plan` 仍按原顺序先倾斜拆分、再广播、再合并；关闭某项不阻止其他规则取得相同任务数。来源仍必须是完整、当前有效的已选物化输出，关闭规则不关闭证明和校验。
+
+开启 avoid-sparse-broadcast 时，先经过原广播候选验证，再按其实际右输出端口的有效分区行数检查：非空桶比例处于 (0,20%) 时不广播，继续尝试合并；全空不按稀疏处理。使用 rows 而非压缩 bytes，是因为空 Parquet 块也含头字节。此规则借鉴 Spark DynamicJoinSelection，但仅适用于本机已支持的 InnerJoin 运行时广播转换，不扩展 outer/anti 语义。
+
+子规则不写入公共计划或执行上下文的新 wire；恢复沿既有逻辑不再运行 AQE，而是核对并重放已持久修订，所以关闭规则不能让恢复丢弃已完成修订。运行时策略选择、持久记录、激活围栏、Attempt 选择与恢复职责保持。上述配置是静态规则控制，不是动态第三方插件 ABI。实际交付证据见[优化器推进记录](../work-items/optimizer-rbo-cbo-aqe.md)。

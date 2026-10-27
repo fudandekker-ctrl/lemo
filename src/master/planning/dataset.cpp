@@ -755,4 +755,29 @@ std::vector<std::vector<PlanInput>> group_source_inputs(const std::vector<PlanIn
     flush();
     return groups;
 }
+std::optional<CoalescedResultPlan> select_adaptive_plan(const ExecutionPlan &plan, uint32_t stage,
+    const Materialization &left, const Materialization *right, AdaptiveOptimizationOptions options) {
+    if (!right) return options.coalesce ? coalesce_stage_partitions(plan, stage, left) : std::nullopt;
+    if (options.skew) if (auto decision = split_skew_join_with_consumers(plan, stage, left, *right)) return decision;
+    if (options.broadcast) if (auto decision = broadcast_join_partitions(plan, stage, left, *right)) {
+        bool sparse = false;
+        if (options.avoid_sparse_broadcast) {
+            const auto &consumer = *std::find_if(decision->plan.stages.begin(), decision->plan.stages.end(),
+                [&](const auto &s) { return s.id == stage; });
+            const auto &task = consumer.tasks.front();
+            const auto read = std::find_if(task.input_ports.begin(), task.input_ports.end(),
+                [](const auto &p) { return p.kind == PartitionReadKind::Broadcast; });
+            const auto port = task.inputs.at(read->inputs.front()).producer->port;
+            uint64_t total = 0, nonempty = 0;
+            for (const auto &[key, statistics] : right->statistics.port_partitions) if (key.first == port) {
+                ++total; nonempty += statistics.rows > 0;
+            }
+            // Unlike Spark byte statistics, Parquet empty blocks contain headers.
+            // Use validated selected row counts; all-empty is not a sparse bag.
+            sparse = total && nonempty && static_cast<long double>(nonempty) / total < 0.2L;
+        }
+        if (!sparse) return decision;
+    }
+    return options.coalesce ? coalesce_join_partitions(plan, stage, left, *right) : std::nullopt;
+}
 } // namespace cspark

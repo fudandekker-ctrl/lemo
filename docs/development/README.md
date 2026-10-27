@@ -1,16 +1,18 @@
 # 开发进展
 
-更新日期：2026-10-27。本页维护当前工作、已知阻塞与近期证据入口；能力细节见[能力矩阵](capabilities.md)，后续依赖见[路线图](roadmap.md)。历史任务的收尾指令保存在对应记录，不作为新任务授权。
+更新日期：2026-10-28。本页维护当前工作、已知阻塞与近期证据入口；能力细节见[能力矩阵](capabilities.md)，后续依赖见[路线图](roadmap.md)。历史任务的收尾指令保存在对应记录，不作为新任务授权。
 
 ## 当前工作
 
-当前分支新增首个 RBO 切片：Filter 合并、InnerJoin 谓词下推、列需求传播与有界规则重排，四项编译规则默认开启。设计及限制见[关系规则设计](../design/data-description.md#首个-rbo-规则切片)，制品与验证状态见[RBO 首片记录](../work-items/rbo-first-slice.md)。随后已接入显式来源列统计和 Project/Filter 估计，见[统计切片](../work-items/source-statistics.md)；Join/Aggregate 估计、一般 CBO 和 AQE 重优化仍待后续。
+当前分支新增首个 RBO 切片：Filter 合并、InnerJoin 谓词下推、列需求传播与有界规则重排，四项编译规则默认开启。设计及限制见[关系规则设计](../design/data-description.md#首个-rbo-规则切片)，制品与验证状态见[RBO 首片记录](../work-items/rbo-first-slice.md)。随后已接入显式来源列统计和 Project/Filter 估计，见[统计切片](../work-items/source-statistics.md)；本轮有界估计与成本/AQE 增量见下文；一般 CBO 和 AQE 重优化仍待后续。
 
 随后处理首片范围回归中的五项既有失败：完整域 Narrow 读取的计划校验，以及自连接/diamond/恢复测试对旧图形的固定断言。修复范围和组合制品验收见[既有失败修复](../work-items/existing-five-failures.md)；首片18/23记录保留为历史制品证据。
 
 文档职责与目录整理已完成，只修改文档和引用；检查与证据保留见[整理记录](../work-items/documentation-reorganization.md)，没有新增运行能力或新引擎验收。随后补齐了四条阅读路径、当前协议说明与部署排查入口，见[阅读路径整理记录](../work-items/documentation-reading-paths.md)。运行时功能和优化批次已分别收尾，后续开发按独立范围选择。
 
 Dataset 物理属性、完整生产等价及兼容桶 Exchange 复用、独立编译开关和初始自动 MapJoin 已合入；新增三项规则默认关闭。来源验收及本次集成边界见[集成记录](../work-items/q14-q64-optimizer-main-integration.md)，使用见[优化开关手册](../guides/deployment/cluster.md#优化开关使用手册)。
+
+本轮按用户授权持续推进 RBO/CBO/AQE：已实现 opt-in 重复 Sort 清理、InnerJoin/Aggregate 等有界估计、初始 Hash/Broadcast 成本比较、AQE 子规则控制和 opt-in 稀疏广播抑制。工作基线、开关、源码对照与实际验收统一见[优化器推进](../work-items/optimizer-rbo-cbo-aqe.md)。完整 Join 顺序搜索、直方图/范围/outer 估计、通用 AQE 重规划和性能收益仍未宣称完成。
 
 ## 当前实现与主要缺口
 

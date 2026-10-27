@@ -3,8 +3,8 @@
 #include <cmath>
 #include <limits>
 #include <iomanip>
-#include <limits>
 #include <sstream>
+#include <set>
 #include <stdexcept>
 
 namespace cspark {
@@ -190,7 +190,7 @@ RelationalStatistics source_statistics(const BoundRelation &relation, const Tabl
             if (field == actual.schema.end() || raw.type != field->type ||
                 (raw.null_count && (*raw.null_count > rows || (!field->nullable && *raw.null_count))) ||
                 (raw.distinct_count && *raw.distinct_count > rows - raw.null_count.value_or(0)) ||
-                (raw.distinct_count && !*raw.distinct_count && raw.null_count && *raw.null_count != rows) ||
+                (raw.distinct_count && !*raw.distinct_count && ((raw.null_count && *raw.null_count != rows) || (!field->nullable && rows))) ||
                 (raw.average_width && (!std::isfinite(*raw.average_width) || *raw.average_width < 0)))
                 throw std::invalid_argument("statistics: invalid fixed-source column hint");
             ColumnEstimate column;
@@ -211,6 +211,157 @@ RelationalStatistics source_statistics(const BoundRelation &relation, const Tabl
         if (!result.columns[field.id].average_width.value)
             result.columns[field.id].average_width = {default_width(field.type), StatisticsKind::Estimated};
     }
+    return result;
+}
+// Cardinality arithmetic must never wrap or turn overflow into an exact count.
+std::optional<uint64_t> multiply(uint64_t a, uint64_t b) {
+    if (b && a > UINT64_MAX / b) return {};
+    return a * b;
+}
+bool exact_zero(const RelationalStatistics &stats) {
+    return stats.rows.kind == StatisticsKind::Exact && stats.rows.value == std::optional<uint64_t>{0};
+}
+std::optional<uint64_t> rounded_count(long double value) {
+    if (!std::isfinite(value) || value < 0 || value >= static_cast<long double>(UINT64_MAX)) return {};
+    const auto tolerance = std::min<long double>(0.000001L,
+        8 * std::numeric_limits<long double>::epsilon() * std::max<long double>(1, value));
+    return static_cast<uint64_t>(std::ceil(value - tolerance));
+}
+// Only ordinary equality conjuncts are modeled. Unsupported residual predicates
+// retain a cross-product bound; NULL-safe keys need their additional NULL domain.
+bool join_keys(const Expression &e, std::vector<std::pair<uint32_t, uint32_t>> &keys, unsigned depth = 0) {
+    if (depth >= 64) return false;
+    if (e->kind == ExpressionKind::And) {
+        for (const auto &child : e->children) if (!join_keys(child, keys, depth + 1)) return false;
+        return true;
+    }
+    if (e->kind != ExpressionKind::Compare || e->name != "=") return false;
+    auto left = e->children[0], right = e->children[1];
+    if (left->kind != ExpressionKind::Column || right->kind != ExpressionKind::Column) return false;
+    if (left->relation_id == 1) std::swap(left, right);
+    if (left->relation_id != 0 || right->relation_id != 1) return false;
+    const auto pair = std::make_pair(left->column_id, right->column_id);
+    if (std::find(keys.begin(), keys.end(), pair) == keys.end()) keys.push_back(pair);
+    return true;
+}
+RelationalStatistics inner_join_statistics(const LocalPlanNode &node,
+    const RelationalStatistics &left, const RelationalStatistics &right) {
+    RelationalStatistics result;
+    result.reason = "InnerJoin selectivity unknown; cross-product row bound only";
+    if (left.rows_upper_bound && right.rows_upper_bound)
+        result.rows_upper_bound = multiply(*left.rows_upper_bound, *right.rows_upper_bound);
+    if (exact_zero(left) || exact_zero(right)) {
+        result.rows = count(0); result.rows_upper_bound = 0;
+        result.reason = "InnerJoin proven empty input"; return result;
+    }
+    std::vector<std::pair<uint32_t,uint32_t>> keys;
+    bool estimated = node.predicate && join_keys(*node.predicate, keys) && !keys.empty() &&
+        left.rows.value && right.rows.value && left.rows.kind != StatisticsKind::UpperBound &&
+        right.rows.kind != StatisticsKind::UpperBound;
+    long double rows = left.rows.value && right.rows.value ?
+        static_cast<long double>(*left.rows.value) * *right.rows.value : 0;
+    for (const auto &[l, r] : keys) {
+        if (!estimated) break;
+        const auto a = left.columns.find(l), b = right.columns.find(r);
+        if (a == left.columns.end() || b == right.columns.end() || !a->second.distinct_count.value ||
+            !b->second.distinct_count.value || !a->second.null_count.value || !b->second.null_count.value) {
+            estimated = false; break;
+        }
+        const auto ndv = std::max(*a->second.distinct_count.value, *b->second.distinct_count.value);
+        // The most selective key avoids multiplying correlated key selectivities.
+        const auto ln = *left.rows.value - std::min(*left.rows.value, *a->second.null_count.value);
+        const auto rn = *right.rows.value - std::min(*right.rows.value, *b->second.null_count.value);
+        rows = std::min(rows, ndv ? static_cast<long double>(ln) * rn / ndv : 0);
+    }
+    if (estimated) {
+        if (const auto rounded = rounded_count(rows)) {
+            result.rows = count(*rounded, StatisticsKind::Estimated);
+            result.reason = "InnerJoin uniform max-NDV equality estimate; most selective key, no overlap proof";
+        }
+    }
+    if (!result.rows.value && result.rows_upper_bound) result.rows = count(*result.rows_upper_bound, StatisticsKind::UpperBound);
+    // Preserve only direct output identities, downgrade facts changed by row
+    // multiplication/filtering, and do not invent expression statistics.
+    for (size_t i = 0; i < node.expressions.size() && result.columns.size() < max_column_hints; ++i) {
+        const auto &e = node.expressions[i];
+        if (e->kind != ExpressionKind::Column) continue;
+        const auto &input = e->relation_id ? right : left;
+        const auto found = input.columns.find(e->column_id);
+        if (found == input.columns.end()) continue;
+        auto column = found->second;
+        if (column.distinct_count.value && column.distinct_count.kind != StatisticsKind::Estimated)
+            column.distinct_count.kind = StatisticsKind::UpperBound;
+        if (column.null_count.value && *column.null_count.value) column.null_count = {};
+        if (column.average_width.value) column.average_width.kind = StatisticsKind::Estimated;
+        if (estimated) for (const auto &key : keys) if (e->column_id == (e->relation_id ? key.second : key.first)) {
+            column.null_count = count(0);
+            const auto &other = e->relation_id ? left.columns.at(key.first) : right.columns.at(key.second);
+            const auto kind = column.distinct_count.kind == StatisticsKind::Estimated || other.distinct_count.kind == StatisticsKind::Estimated ?
+                StatisticsKind::Estimated : StatisticsKind::UpperBound;
+            column.distinct_count = count(std::min(*column.distinct_count.value, *other.distinct_count.value), kind);
+        }
+        result.columns.emplace(node.schema[i].id, std::move(column));
+    }
+    return result;
+}
+RelationalStatistics aggregate_statistics(const LocalPlanNode &node, const RelationalStatistics &input) {
+    RelationalStatistics result;
+    result.reason = "Aggregate grouping NDV unknown; input row bound only";
+    if (node.expressions.empty()) {
+        result.rows = count(1); result.rows_upper_bound = 1;
+        result.reason = "global Aggregate always emits one row"; return result;
+    }
+    if (exact_zero(input)) {
+        result.rows = count(0); result.rows_upper_bound = 0;
+        result.reason = "grouped Aggregate proven empty input"; return result;
+    }
+    result.rows_upper_bound = input.rows_upper_bound;
+    std::optional<uint64_t> groups = 1;
+    bool exact_group = node.expressions.size() == 1 && input.rows.kind == StatisticsKind::Exact;
+    std::set<uint32_t> seen;
+    for (size_t i = 0; i < node.expressions.size(); ++i) {
+        const auto &e = node.expressions[i];
+        const auto found = e->kind == ExpressionKind::Column ? input.columns.find(e->column_id) : input.columns.end();
+        if (found == input.columns.end() || !found->second.distinct_count.value || !found->second.null_count.value) {
+            groups.reset(); exact_group = false; continue;
+        }
+        const auto &column = found->second;
+        const auto null_group = *column.null_count.value ? 1ULL : 0ULL;
+        if (groups && seen.insert(e->column_id).second) {
+            if (*column.distinct_count.value > UINT64_MAX - null_group) groups.reset();
+            else groups = multiply(*groups, *column.distinct_count.value + null_group);
+        }
+        exact_group &= column.distinct_count.kind == StatisticsKind::Exact && column.null_count.kind == StatisticsKind::Exact;
+        if (result.columns.size() < max_column_hints) {
+            ColumnEstimate output;
+            output.distinct_count = column.distinct_count;
+            if (output.distinct_count.kind != StatisticsKind::Estimated) output.distinct_count.kind = StatisticsKind::UpperBound;
+            output.average_width = column.average_width;
+            if (output.average_width.value) output.average_width.kind = StatisticsKind::Estimated;
+            if (!*column.null_count.value) output.null_count = count(0);
+            result.columns.emplace(node.schema[i].id, std::move(output));
+        }
+    }
+    if (groups) {
+        if (result.rows_upper_bound) result.rows_upper_bound = std::min(*groups, *result.rows_upper_bound);
+        // A product of estimated NDVs is not a proven bound.
+        if (exact_group) {
+            result.rows = count(*groups); result.rows_upper_bound = *groups;
+            result.reason = "single grouping field exact NDV plus NULL group";
+        } else {
+            bool proven = true;
+            for (const auto &e : node.expressions) {
+                const auto &column = input.columns.at(e->column_id);
+                proven &= column.distinct_count.kind != StatisticsKind::Estimated && column.null_count.kind != StatisticsKind::Estimated;
+            }
+            if (!proven) result.rows_upper_bound = input.rows_upper_bound;
+            else result.rows_upper_bound = input.rows_upper_bound ? std::min(*groups,*input.rows_upper_bound) : *groups;
+            auto value = proven ? *result.rows_upper_bound : *groups;
+            if (!proven && input.rows.value) value = std::min(value, *input.rows.value);
+            result.rows = count(value, proven ? StatisticsKind::UpperBound : StatisticsKind::Estimated);
+            result.reason = "Aggregate product of grouping NDV plus NULL groups, capped by input rows";
+        }
+    } else if (result.rows_upper_bound) result.rows = count(*result.rows_upper_bound, StatisticsKind::UpperBound);
     return result;
 }
 const char *kind_name(StatisticsKind kind) {
@@ -279,6 +430,27 @@ std::map<uint32_t, RelationalStatistics> estimate_bound_graph(const BoundPlan &p
             }
             filter_constraints(*node.predicate, result);
         }
+        if (node.kind == LocalNodeKind::InnerJoin) {
+            result = inner_join_statistics(node, results.at(node.children[0]), results.at(node.children[1]));
+        } else if (node.kind == LocalNodeKind::Aggregate) {
+            result = aggregate_statistics(node, results.at(node.children[0]));
+        } else if (node.kind == LocalNodeKind::Sort || node.kind == LocalNodeKind::PartitionSort || is_window_node(node.kind)) {
+            const auto &input = results.at(node.children[0]);
+            result.rows = input.rows; result.rows_upper_bound = input.rows_upper_bound; result.columns = input.columns;
+            result.reason = "Sort/window preserves input rows";
+        } else if (node.kind == LocalNodeKind::Limit) {
+            const auto &input = results.at(node.children[0]);
+            const auto limited = [&](uint64_t value) { value = value > node.offset ? value - node.offset : 0;
+                return node.limit ? std::min(value, *node.limit) : value; };
+            if (input.rows.value) result.rows = count(limited(*input.rows.value), input.rows.kind);
+            if (input.rows_upper_bound) result.rows_upper_bound = limited(*input.rows_upper_bound);
+            else if (node.limit) result.rows_upper_bound = *node.limit;
+            if (result.rows_upper_bound == std::optional<uint64_t>{0}) result.rows = count(0);
+            else if (!result.rows.value && result.rows_upper_bound) result.rows = count(*result.rows_upper_bound, StatisticsKind::UpperBound);
+            result.reason = "Limit/Offset bounds rows; subset column counts unknown";
+        }
+        if (exact_zero(result)) for (size_t i = 0; i < node.schema.size() && i < max_column_hints; ++i)
+            result.columns[node.schema[i].id] = empty_column();
         if (node.schema.size() > max_column_hints) result.reason += "; column hints capped at 256";
         output_size(result, node.schema);
         results.emplace(id, std::move(result));
