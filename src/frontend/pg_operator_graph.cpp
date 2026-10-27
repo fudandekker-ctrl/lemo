@@ -494,9 +494,10 @@ class GraphAdapter {
             if(node.kind==LocalNodeKind::Limit && node.limit && *node.limit)limits.push_back(node.id);}
         const std::set<uint32_t> shared(plan_.graph->shared_roots.begin(),plan_.graph->shared_roots.end());
         for(const auto &output:graph().outputs)++consumers[output.node];for(auto id:shared)++consumers[id];
-        for(auto limit_id:limits){const auto &limit=*nodes.at(limit_id);auto current=limit.children[0];LocalPlanNode *project=nullptr;
+        for(auto limit_id:limits){const auto &limit=*nodes.at(limit_id);auto current=limit.children[0];LocalPlanNode *project=nullptr;bool sorted_above=false;
             for(unsigned depth=0;depth<64;++depth){auto &node=*nodes.at(current);
                 if(shared.count(current) || consumers[current]!=1)break;
+                if(node.kind==LocalNodeKind::Sort && node.children.size()==1){sorted_above=true;current=node.children[0];continue;}
                 if(node.kind==LocalNodeKind::Project && node.children.size()==1){
                     for(const auto &value:node.expressions)if(has_cardinality_check(value)){project=&node;break;}
                     current=node.children[0];continue;
@@ -518,6 +519,9 @@ class GraphAdapter {
                 break;
             }
             if(!project)continue;
+            // Only a PG post-sort guard projection may use a sorted prefix.
+            // A guard below its semantic Sort still needs the complete domain.
+            if(sorted_above && nodes.at(project->children[0])->kind!=LocalNodeKind::Sort)continue;
             require(*limit.limit<=uint64_t(INT64_MAX)-limit.offset,"scalar projection prefix exceeds native signed row count");
             LocalPlanNode cap;cap.kind=LocalNodeKind::Limit;cap.children=project->children;cap.schema=nodes.at(cap.children[0])->schema;cap.limit=*limit.limit+limit.offset;
             auto prefix=append(std::move(cap),{});project->children={prefix.node};nodes.emplace(prefix.node,&graph().nodes.back());consumers[prefix.node]=1;

@@ -165,3 +165,5 @@ F21复用`pg_expression_exists`：普通外层GROUP BY后的COALESCE相关COUNT/
 G8在`pg_expression_exists`补五条关系组合主路径：相关聚合经共享MATERIALIZED CTE后LEFT JOIN/HAVING/排序LIMIT OFFSET、共享CTE/UNION去重、内联CTE/ROWS窗口、INTERSECT/EXCEPT及VALUES EXISTS、DISTINCT/COALESCE/LIMIT。比较完整独立PG结果，仅证明这些组合，不代表一般相关标量、恢复或全部矩阵通过。
 
 F22复用`pg_expression_exists`：非聚合纯等值相关标量的单行、零行NULL、原NULL值、重复NULL/重复行的多行错误，以及CASE未选分支不触发基数错误。新部署由pg_frontend.py安装签名守卫，旧部署保留，不据此证明持久重放或一般有限消费者需求域。
+
+F23复用`pg_expression_exists`新增有限无排序LIMIT、ORDER BY id/LIMIT 1、LIMIT 0、COALESCE短路及聚合FILTER的相关标量需求检查。保存sorted-scalar-demand.bound供检查转换边界；实际新增图未做停PG重放。C++转换变化追加pg_adapter聚焦验证。

@@ -869,6 +869,15 @@ def main():
                     'SELECT a.id,CASE WHEN a.id=2 THEN NULL::integer ELSE (SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id) END FROM business.items a ORDER BY a.id',
                 ]:check(sql)
                 for sql in [
+                    'SELECT a.id,(SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id) FROM business.items a LIMIT 1',
+                    'SELECT a.id,(SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id) FROM business.items a ORDER BY a.id LIMIT 1',
+                    'SELECT a.id,(SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id) FROM business.items a LIMIT 0',
+                    'SELECT a.id,COALESCE(a.id,(SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id)) FROM business.items a ORDER BY a.id',
+                    'SELECT COUNT((SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id)) FILTER(WHERE a.id<>2) FROM business.items a',
+                ]:
+                    if 'ORDER BY a.id LIMIT 1' in sql:(root/'sorted-scalar-demand.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+                    check(sql)
+                for sql in [
                     'SELECT (SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id) FROM business.items a',
                     'SELECT (SELECT b.id FROM (VALUES (NULL::integer),(NULL::integer)) b(id) WHERE COALESCE(b.id,0)=a.id) FROM business.items a',
                 ]:

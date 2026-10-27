@@ -1815,6 +1815,13 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
         return conversion->after_group?group_constant_result(outer,(Node *)result,(Node *)copyObject(when->result),outers,group_refs,group_function):(Node *)result;
     }
 }
+static bool contains_scalar_guard(Node *node,void *unused) {
+    (void)unused;if(!node)return false;
+    if(IsA(node,FuncExpr)){FuncExpr *function=(FuncExpr *)node;char *name=get_func_name(function->funcid);
+        if(name && !strcmp(name,"cspark_scalar_value") && get_func_namespace(function->funcid)==PG_CATALOG_NAMESPACE)return true;
+    }
+    return expression_tree_walker(node,contains_scalar_guard,NULL);
+}
 static void decorrelate_query(Query *query,const CorrelationScope *scope,List **group_checks) {
     ListCell *cell;DecorrelateContext context={query,query->groupClause!=NIL || query->groupingSets!=NIL,scope,group_checks};
     foreach(cell,query->targetList){TargetEntry *target=lfirst(cell);target->expr=(Expr *)decorrelate_scalar((Node *)target->expr,&context);}
@@ -2615,6 +2622,7 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
     }else if(IsA(plan,Hash) || IsA(plan,Material) || IsA(plan,Result) || IsA(plan,SubqueryScan)) {
         op.kind=CSPARK_PG_OP_PROJECT;
         if(IsA(plan,SubqueryScan))children[0]=restore_order(build,left);
+        if(IsA(plan,Result) && left.orders && contains_scalar_guard((Node *)plan->targetlist,NULL))children[0]=restore_order(build,left);
         if(IsA(plan,Result) && ((Result *)plan)->resconstantqual)op.predicate=combine((CsparkPgExpr *)op.predicate,predicate((List *)((Result *)plan)->resconstantqual,plan,context));
     }else cspark_pg_unsupported(psprintf("unsupported initial PG operator tag %d",(int)nodeTag(plan)));
     {

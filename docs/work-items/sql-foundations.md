@@ -656,3 +656,14 @@ PG需在标准规划前保留该按需调用，因此新frontend bootstrap安装
 batch-f22-build.log模块构建通过；batch-f22-scalar.log通过，runs/pg-resident-s1eyz2vv/expression-exists-acceptance.json为50条独立PG结果、6条原错误/门禁及2条新增基数错误：普通表单行amount、零行/NULL label、NULL/纯COALESCE键与VALUES、CASE未访问的重复行分支；重复值及重复NULL均XX000且含scalar subquery returned more than one row。原46条组合与权限路径不变。Python语法、219文件模块边界及diff检查通过。
 
 只构建模块及此必要入口，无全量/恢复/性能验证；SQLSTATE当前沿既有Worker错误仍XX000，不声称已对齐PG21000。有限LIMIT/Filter/Sort的完整需求域、外层组后非聚合标量、非等值、多类型极值、可失败RHS和新图持久重放未证明，继续推进。未推送，总目标保持开放。
+
+<a id="correlated-scalar-consumers-f23"></a>
+## F23：相关标量的排序后需求与组合修复
+
+基线6238135。新增实际需求检查发现ORDER BY a.id LIMIT 1在独立PG返回第一行而cspark错误计算后续id=2的重复标量；batch-f23-consumers.log和batch-f23-capture.log保留原失败SQL。runs/pg-resident-m250q1sm/sorted-scalar-demand.bound显示守卫Project在最终Sort/Limit之前。固定PG17.4 planner.c make_sort_input_target已推迟非排序键中的volatile目标，问题在adapter把真实Sort暂存属性、到LIMIT才恢复，跨过了PG延期的Result投影。
+
+本批只在PG Result目标含pg_catalog.cspark_scalar_value且子输入有排序属性时先restore_order，保留该求值边界；C++有限前缀逻辑允许遍历外层恢复排序，但仅在守卫Project直接子节点已为Sort时加OFFSET+LIMIT全局前缀。一般排序前守卫投影及排序键本身需求仍不借此延期，Filter行掩码/共享根门禁保留。无新wire/Worker/master/core改动，最高66。
+
+batch-f23-build.log cspark/cspark_pg构建通过；batch-f23-fixed.log通过，runs/pg-resident-a8bfshxd/expression-exists-acceptance.json实际55条独立PG结果、6条门禁及2条多行错误。新增无排序LIMIT 1、原失败ORDER/LIMIT 1、LIMIT 0、COALESCE未访问重复标量和聚合COUNT FILTER排除重复行。保存sorted-scalar-demand.bound为最终图证据，未做新图停PG重放。pg_adapter_test重新链接，batch-f23-adapter.log 1/1（0.73秒）；Python语法、219文件模块边界、diff检查通过。
+
+按加速要求无全量/恢复/性能重跑。一般Filter有限需求、共享/复杂多Sort边界、排序键直接包含守卫的更多极值组合、OFFSET跳过错误行与错误SQLSTATE仍未新增证明，后续继续；不以55条代替全部需求语义。未推送，总目标保持开放。
