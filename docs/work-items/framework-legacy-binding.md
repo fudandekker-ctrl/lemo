@@ -6,7 +6,7 @@
 ## 定位与修改
 
 新增成功 SELECT 的四段诊断计时：query_convert、preplan_prepare、pg_planner、
-postplan_bindings，定义及覆盖边界见 [benchmarking](../benchmarking.md)。
+postplan_bindings，定义及覆盖边界见 [benchmarking](../testing/benchmarking.md)。
 runner 在独立 compile 预检后截取实际 SQL 的新事件，保留 calls/ns，避免混入预检。
 两侧都带相同观测；本次新跑五条基线以获得此前缺少的前端分段。
 

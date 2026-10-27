@@ -1,0 +1,447 @@
+# SQL 基础转换与执行契约
+
+本文维护窗口、常量关系、子查询和受控扩展的详细 owned 语义；职责以[总体设计](../design/README.md)为准，支持清单见[能力矩阵](../development/capabilities.md)，验证见[工作记录](../work-items/sql-foundations.md)。版本门禁描述兼容边界，不表示完整 SQL 兼容。
+
+<a id="remaining-relational-contracts"></a>
+### 剩余公共语义：证据、实现与后续契约
+
+1. **分组集 / ROLLUP / GROUPING（已实现第一版）。** LocalPlan v12 增加 Global `GroupingSets`，显式保存分组键索引集合（包括重复与空集）及 GROUPING 参数顺序；输出依次为可空分组键、聚合值、非空 BIGINT grouping 位，PG 接口转换为 INTEGER。PG `Agg.groupingSets/chain` 的不同键顺序按真实 child slot 统一；`GroupingFunc.cols` 同样是 child slot，不能直接视作分组序号。master 沿现有 Dataset/RDD 完整 Gather，Worker 创建 DuckDB 原生 LogicalAggregate 的 grouping_sets/grouping_functions；不创建共享 producer，不复制业务 SQL，不改变调度/AQE。分组集身份由明确集合与后端原生分组域保留，真实 NULL 与汇总 NULL 由 GROUPING 区分。参照固定 Spark constructExpand/constructAggregate 的语义契约，当前采用等价显式集合，尚未实现分布式 Expand/partial 合并优化。验证含重复集、空输入总计、多列位顺序、HAVING/窗口/AVG；原始Q22/Q67/Q77/Q80/Q86等验证证据见对应交付记录。
+
+2. **标量/关联子查询与内部参数（非关联已实现，关联待补齐）。** LocalPlan v13 单输入 Global ScalarSubquery 接收完整单列关系，零行输出有类型 NULL，一行输出该值（包括 NULL），多行明确报错。Worker 使用原生 COUNT(*)/FIRST 和不可绕过的基数检查，不用 LIMIT/MIN/MAX 吞多行错误；现有执行错误通道保留错误文本，暂仍为 XX000 而非专有 21000。PG Query 子链接逐层定型/权限与白名单验证，初始计划仍由 PG 生成；adapter将EXPR InitPlan与PARAM_EXEC关联到自有标量结果；不相关EXISTS InitPlan沿[存在性关系](#exists-initplan)接入，其他类型/有parParam的InitPlan仍不放行。resjunk 分组/排序字段在标量边界删除，只保留单列。每个消费位置分别绑定纯子计划，共享CTE单独沿共享根契约处理；已保留同一查询固定来源/取消路径。参照固定 Spark ScalarSubquery.updateResult 的基数契约。关联标记及EXISTS/IN/NOT IN分别沿下述v14/v15契约转换，一般内部参数仍不放行；首次错误不代表所有深层表达式已支持。
+
+<a id="exists-initplan"></a>
+**不相关EXISTS InitPlan：** adapter单独保留EXISTS语义，将完整子关系降低为已有Limit(1)→COUNT(*)→大于0的BOOLEAN NOT NULL投影，再绑定PARAM_EXEC；不使用ScalarSubquery的单列/多行错误契约，不取输入值是否NULL来判断存在。PG删除目标列表后，空关系使用私有类型字段携带零行，全局聚合无输出状态时追加私有COUNT保留空输入一行；分组、HAVING、重复空分组、集合及原LIMIT/OFFSET仍决定真实行域。不存在值列与不存在行必须区分。原EXPR标量基数检查保持。使用现有公开算子，不新增wire版本或调度权威，也不承诺跨Stage只扫描一行。原函数权限及受控表达式准入不因PG丢弃目标而放松。
+
+CASE/COALESCE条件位置引用可失败EXISTS子图仍明确拒绝：现有参数连接先于消费者投影，直接放开会提前触发未选中分支的错误。必须继续建立按需求值域，不能只在最终布尔结果外包CASE。当前SQL、私有基数与停PG恢复证据见[持续交付](../work-items/sql-foundations.md)，该门禁不是全部子查询目标已完成。
+
+**等值关联基础（v14）：** 对单层、等值关联、无原有分组/HAVING/窗口/截断的全局聚合，converter 做有界等价去关联：提取关联键为分组键，生成 LEFT JOIN，并追加恒 TRUE 存在字段；缺组时用空输入聚合表达式替换（COUNT=0，COUNT+1=1，其他聚合 NULL，保留 COALESCE 等默认值），不以结果是否 NULL 判断是否缺组。重复外层行保留；NULL 键按原严格等号不匹配。等值关联 EXISTS 可转完整键去重关系与 LEFT JOIN 标记，支持 OR/NOT；其余可被 PG 合法拉起的 EXISTS/IN 保留初始计划，并将 Semi Join 转成 v14 LeftSemiJoin，右完整 Broadcast、左行域只输出一次。PARAM_SUBLINK 仅在对应 SubLink.testexpr 中准入；不能据此放行任意 PARAM_EXEC。规则位于 frontend 语义转换，不选择 Join 顺序、分布或成本策略；master 仍独立优化/规划。参照固定 Spark [RewriteCorrelatedScalarSubquery](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/subquery.scala) 的 LEFT JOIN 与存在标记/空聚合契约，非一般去关联等价物。多层/非等值标量、标量分组多行、一般SubPlan仍拒绝，非关联IN/NOT IN沿下述v15契约。
+
+<a id="correlated-global-having"></a>
+**相关全局聚合HAVING：** 等值相关且纯RHS时，保留右侧每个实际键的聚合行，将HAVING投影为单独BOOLEAN字段，不能先过滤掉它再把“被HAVING拒绝”和“无匹配输入”混为一类。匹配时检查该字段；无输入时用空聚合替换（COUNT=0、MIN/MAX=NULL等）分别计算HAVING和结果，只有HAVING为TRUE才保留标量行，否则标量为NULL。EXISTS明确使用IS TRUE，HAVING NULL为false；没有HAVING的纯全局聚合即使没有输入也存在一行。没有Aggref、仅变量自由HAVING时仍是隐式全局分组，遵循PG17.4 planner.c的degenerate grouping零/一行语义。外层分组/ROLLUP继续沿下述值域守卫，以真正空输入HAVING结果处理省略键。仍限既有纯RHS与等值相关，未开放可失败聚合、额外HAVING相关变量或一般SubPlan。
+
+<a id="correlated-grouped-rows"></a>
+**有键约束的相关GROUP BY/HAVING：** RHS每个分组键必须是严格相关等号固定的本地输入字段（包括纯派生表/非递归CTE的计算输出）；右侧保留全部相关键分组，因此对每个外层键元组至多一行。复用上述分组关系/LEFT JOIN/恒TRUE存在字段，不引入一般Apply或选择物理Join策略。原显式分组可能因空输入或HAVING没有行：标量返回有类型NULL、EXISTS为false，不能套用全局COUNT空输入的0/COALESCE默认值。真实分组的COUNT=0或MIN=NULL仍由存在字段识别为一行；NULL关联键保持严格等号不匹配，重复外层行保留。 外层SELECT/HAVING也有分组时，仅在全部关联外层键以同一输入字段身份属于外层分组键的证明下，使用已有MIN/BOOL_OR保存组内恒定的相关结果；外层ROLLUP省略关联键时，用GROUPING位守卫返回对应空输入/缺组结果，不能对该汇总组随意选择一个原始行的关联值。WHERE与聚合参数中的子查询保持分组前逐行域。输入字段按Var身份证明组内恒定，不要求其物理列血缘；子查询/CTE先转换输出，分组键和生成的关联条件再从同一QueryScope刷新type/typmod/collation并重绑比较。计算输出、VALUES和集合关系输入沿既有关系语义接入；不把不同输入字段或被CAST改变的分组域混为一组。去关联保留组内恒定性所依赖的原输入字段，完成子查询定型与原始GROUP BY恢复后再次对照实际分组表达式；不再属于分组域时返回42803，不能由生成的MIN/BOOL_OR绕过检查。语义生成的内部LEFT JOIN不形成用户命名空间，其右侧临时字段不能隐藏原FROM列名。
+
+新形状仅接现有可证明无可失败标量的纯RHS：Count/Min/Max、受控比较/布尔/条件/COALESCE及安全整数扩宽等；所有普通owned类型/函数/关系检查仍执行。提前对无关分组计算SUM、缩窄转换或算术错误可能改变标量需求域，当前不因此开放。派生右源及非递归CTE（含MATERIALIZED）的CASE/COALESCE等安全计算字段沿同一纯RHS证明开放；CTE按ctelevelsup及所属查询解析并检查定义，保留共享根及原求值边界。右源集合或LIMIT/OFFSET、可失败计算字段、未被相关键固定的分组、多集合和一般相关/多层形状仍显式拒绝，继续按缺口清单补齐。实际SQL、类型与保存恢复见[交付证据](../work-items/sql-foundations.md)。
+
+
+**非关联 IN/NOT IN（v15）：** 未被 PG 拉起为 Semi 的单列等号 ANY SubPlan 转为 LeftMarkJoin，公共输出保留左侧前缀并追加可空 BOOLEAN；右侧完整 Broadcast，原生 MARK 保留 true/false/UNKNOWN。NOT 在标记结果上求值，不能用普通 Anti 替代含 NULL 的 NOT IN。空右侧使 IN=false/NOT IN=true，包括左值 NULL；重复右值不放大左袋。SubPlan.paramIds 仅在对应 testexpr 范围映射为右列，普通内部参数仍不能任意准入。当前 IN 操作数限来自一个消费子节点，跨两侧组合表达式及关联 ANY SubPlan 明确拒绝；不引入一般 Apply 或共享计算。子计划 root 与最外层 root 区分，子查询 LIMIT 不得消费外层排序要求。
+
+3. **类型与函数。** Q58 暴露 DECIMAL(38,2)/(38,3) 比较共同精度39的问题；现按固定 DuckDB comparison binder 保留最大scale并将宽度封顶38，显式有检查CAST，不转DOUBLE、不改来源类型，真实极值装不下仍报错。普通UNION要求精确共同表示的拒绝边界不变。 固定 TPC-DS 来源列只含 BIGINT/VARCHAR/INTEGER/DATE 和 DECIMAL(5,2)/(7,2)/(15,2)，现有 source mapping 全部接受；原始来源类型不能为绕过门禁变成 DOUBLE/TEXT。现有 SUM/COUNT/MIN/MAX/AVG/STDDEV_SAMP、ROUND/ABS/COALESCE/CASE、文本拼接/截取等应先跨组合验证。首门禁没有普通函数/类型错误并不证明被遮住的表达式已支持。PG_CATALOG 绑定函数经明确白名单翻译为自有语义，通用 UDF 的注册、版本、任务分发与失败隔离是另一契约；当前原始 99 条没有用户自定义函数需求，不以实现任意 UDF loader 为该组验收条件。
+
+<a id="udf-contract-next"></a>
+### UDF 对照与最小迁移契约
+
+函数的类型与局部计算默认以[固定DuckDB基准](../design/README.md#type-computation-contract)为准，注册、分析期展开、分布式求值约束和恢复机制继续对照固定Spark迁移。以下是内置函数之后的渐进路径，均为设计：安全SQL表达式UDF → 静态注册原生C++标量UDF → 有明确状态的UDAF；动态库及其他语言后置，不预先冻结插件ABI。当前安全SQL表达式路径已有实现，实际边界见[内联契约](#sql-expression-udf)；原生UDF/UDAF仍为设计。
+
+固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的依据：
+
+- [FunctionRegistry.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/FunctionRegistry.scala)：函数名到表达式 builder 的注册/解析，参数数量及类型分析在执行前完成。
+- [SQLFunctionExpression.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/SQLFunctionExpression.scala)、[EliminateSQLFunctionNode.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/EliminateSQLFunctionNode.scala)：SQL 函数是分析期包装和展开，不是执行期再提交 SQL；包装保留到分析/ACL 完成，之后执行其 child 表达式。确定性同时取决于声明与子表达式。
+- [ScalaUDF.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/ScalaUDF.scala)：返回类型、nullable、输入编码/primitive NULL 行为、deterministic 和 stateful 是不同契约；不能把所有 UDF 当成同一种 strict/pure 标量。
+
+对应 cspark 的第一条独立路径为 SQL 表达式函数：PG 继续拥有命名空间、函数注册、解析、类型和权限检查；核对 PG 已完成的安全 inline 后，adapter 仅接收现有白名单表达式树，C++ 仍独立规划与执行。不得因为函数语言为 SQL 就允许任意残留 FuncExpr、非确定性体、表访问/子查询或递归依赖；这些须由后续具体契约覆盖。需检查 PG 展开是否保留参数求值次数、严格 NULL 条件、输出 typmod 和权限，不以单个算术函数可运行宣称一般 SQL UDF 完成。若 PG 拒绝安全内联，优先明确报告拒绝原因；不得将函数正文重新生成 SQL 交给 Worker。
+
+原生 C++ UDF 对照 Spark 原生语言 UDF 的表达式与注册机制迁移，不能直接序列化函数指针。最小可评审接口应包含稳定函数名/实现版本摘要、精确参数与结果类型、逐参数 NULL 接收策略、结果 nullable、deterministic/stateful、错误及取消行为。计划只携带解析后的身份与类型；Worker 执行前核对注册表和实现摘要，未知/不匹配拒绝；恢复重放也必须固定同一实现。每 Task 的有状态实例不得跨 Task 共享。第一批可研究静态链接注册表，动态库分发、环境管理、隔离和 Python 执行分别核对 Spark 源码后再定，不偷偷添加旁路调度或更换执行内核。
+
+原生C++标量UDF优先通过固定DuckDB向量函数接口执行，可同时承接逐值便利包装与高级批量回调；批量入口不保证函数内部采用批量算法或SIMD，不按输入行数自动切换成另一套执行器。具体机制及边界见[源码梳理](../work-items/duckdb-type-compute-source-review.md)。公共签名和NULL/错误策略须与实际注册一致；回调是Worker本地实现，不进入wire。定义/版本的持久权威及PG名称/ACL映射须先明确，替换或撤权必须使缓存计划失效或在执行前拒绝；已经固定的持久执行计划不得静默切换实现。状态、外部副作用与非确定性是不同属性：有副作用函数首批不准入，非确定性函数不得被复制/常量折叠；重试可能再次调用，不能承诺外部exactly-once。长回调须合作处理中断和取消，未发布输出沿Attempt围栏丢弃；Task状态隔离并在取消/失败后析构。
+
+UDAF除签名外还需initialize/update/combine/finalize及析构、稳定状态编码、空输入/全NULL、DISTINCT/FILTER和可合并性；DuckDB的进程内combine不替代跨Task状态协议。master只对已证明可合并状态使用partial/merge，否则完整组执行或拒绝不支持的模式；实现摘要、状态版本和恢复必须一起核对。
+
+验收至少覆盖命名空间/权限、同名重载/替换及撤权、参数数量/类型、NULL 与 nullable 违约、确定性与求值次数、嵌套调用、取消与资源释放、错误发生在发布前、未知 Worker 实现、UDAF分组合并及持久计划重放。原始SQL UDF在PG inline前拒绝的基线见[记录](../work-items/architecture-evolution.md#sql-udf-admission)；现已接下述受控内联，原生注册器、分发/隔离/Python仍未实现。
+
+### 聚合 FILTER 的兼容转换
+
+FILTER 是聚合局部条件，不能变成输入关系 WHERE，否则会删除结果分组并影响同节点的其他聚合。固定 Spark 的 RewriteDistinctAggregates 保留不同聚合域及其条件；cspark 本批针对现有忽略 NULL 的单参数聚合，将 `F(x) FILTER (WHERE p)` 转为 `F(CASE WHEN p THEN x ELSE typed NULL END)`，`COUNT(*)` 转为 `COUNT(CASE WHEN p THEN 1 ELSE NULL END)`。这是 adapter 到既有 C++ 表达式的兼容降低，不宣称已移植 Spark 原生 AggregateExpression.filter 或 Expand 改写。Worker 执行原生 CASE，false/UNKNOWN 分支不计算 x；普通聚合的 partial/merge、DISTINCT 完整组与现有类型规则保持不变。过滤条件必须进入状态身份，不能把参数相同而 FILTER 不同的聚合合并。
+
+无新增公共节点、wire 字段或协议版本；已有协议能完整表达降低后的 CASE。BOOL 条件、类型化 NULL、空输入/空组、不同 FILTER/DISTINCT 域、HAVING/GroupingSets 与被过滤掉的错误参数必须验证。窗口FILTER的当前接入见[下节](#window-filter-case)；ORDER BY聚合及非确定性UDF不由普通FILTER降低自动开放，多参数沿各自已登记契约。
+
+<a id="window-filter-case"></a>
+
+
+### 窗口聚合 FILTER 的兼容转换
+
+已有忽略NULL的窗口聚合沿类型化CASE接入PG FILTER：`F(x) FILTER(WHERE p) OVER w`降低为同一w内的`F(CASE WHEN p THEN x ELSE typed NULL END)`，COUNT(*)以INTEGER 1为受保护参数。每个多参数输入分别受同一确定性谓词保护；PG REGR_COUNT在保护后的参数对外保留v61守卫，不能借普通COUNT的NULL短路丢掉原参数错误。谓词进入表达式/状态身份，不得把FILTER推成关系WHERE或改变分区、peer、帧和EXCLUDE的成员域。
+
+固定PG17.4 nodeWindowAgg.c::advance_windowaggregate先求FILTER，false/NULL时不求参数；当前既有白名单没有volatile/副作用谓词。可失败谓词或参数沿已有原始帧选行→表达式回调→原生聚合的路径执行，空帧不求谓词，恒NULL参数也不能消掉可失败谓词。安全表达式仍可沿原生窗口；按需LIMIT只继承已证明的既有消费形状，不据此开放一般有限消费者。此为PG兼容增量，区别于固定Spark对窗口FILTER的准入限制；没有新执行系统、wire字段或版本，窗口DISTINCT仍未开放。转换后类型变化仍按实际参数重新绑定聚合重载，保留原PG函数权限；验证见[SQL基础能力C13](../work-items/sql-foundations.md#window-filter-c13)。
+
+### ROWS 显式边界 v19
+
+沿已有 WindowRows 增加可选 rows_frame：边界为 UNBOUNDED PRECEDING、带非负偏移 PRECEDING、CURRENT ROW、带非负偏移 FOLLOWING、UNBOUNDED FOLLOWING，值为固定 BIGINT。PG 仍负责语法、类型与作用域；adapter 在绑定后解析常量或外部整数参数为 owned 边界，负数/NULL 在派发前报错。C++ 保留帧语义与字段身份，master 沿 GatherWindowAggregate 保证完整输入，Worker 将边界与偏移绑定为原生 BoundWindowExpression，仍与 v18 排名共用主窗口。无第二套计划或调度。
+
+依据固定 Spark windowExpressions.scala 的 RowFrame/SpecifiedWindowFrame 与 DuckDB v1.4.3 的 WindowBoundariesState：ROWS 是行位置，不是 peer 范围；边界随当前行移动且裁到分区，帧可为空。PG 同类边界逆向偏移（如1 PRECEDING到2 PRECEDING）允许空帧，本批保留该语义；不套用 Spark 更严格的常量边界排序拒绝规则。偏移范围沿 PG BIGINT，而非 Spark ROWS 的 Integer 范围；差异明确记录，不改来源类型或原SQL。
+
+固定 DuckDB [window_boundaries_state.cpp](https://github.com/duckdb/duckdb/blob/v1.4.3/src/function/window/window_boundaries_state.cpp) 的 FOLLOWING start 在 signed addition 溢出时回到 partition_begin，不能把极大正偏移直接绑定后宣称结果正确。对于正 FOLLOWING start，Worker 先用任务内原生全输入 COUNT 得到 N，偏移归一为 min(offset,N)；超出 N 的偏移仍在所有分区之外，且限制 N≤INT64_MAX/2 后，所有索引加法均在有符号范围。若实际输入超过该检查范围明确报错。私有 COUNT 不进入 public schema/协议，不成为共享 Dataset、缓存或物化 CTE。主窗口继续统一排序及计算所有公开结果，最后投影剔除私有列。极值用语义已知的空帧结果验收，不把同版 DuckDB 的错误结果当 oracle。
+
+无偏移旧窗口保持原编码；v19 新边界仅准入 WindowRows。GROUPS/EXCLUDE由v48沿此契约补齐；聚合RANGE值偏移见v55–v65范围，窗口FILTER按需求域准入，窗口DISTINCT和动态逐行帧边界仍未开放；纯排名与 LAG/LEAD 按各自帧无关契约转换。固定表达式只有经 PG 规划折叠为整数才进入本契约，不执行未知 UDF 或在 Worker 重发 SQL。
+
+<a id="frame-values-v49"></a>
+
+
+### FIRST_VALUE / LAST_VALUE / NTH_VALUE（v49描述，v51按需求值）
+
+三个函数保留输入公共类型并返回nullable结果，RESPECT NULLS；在当前帧完成EXCLUDE后分别选择首、尾和从1计数的第N行，空帧/越界为typed NULL。NTH索引为当前行INTEGER表达式：NULL返回NULL，非正数显式报错，即使该行帧为空也不得改成NULL；零行输入不触发索引错误。与固定DuckDB对非正索引返回NULL的行为有差异，Worker注入有检查的索引表达式；错误目前仍经既有远端执行错误通道返回，不宣称已映射PG的22016 SQLSTATE。
+
+v49追加window_values向量（kind、value、可选index），输出位于聚合、排名、LAG/LEAD之后；类型推导、字段身份、计划校验、AQE精确比较、master新造片段版本及恢复同步。PG只导出受控内置函数描述，派生参数改型后更新多态结果；Worker复用聚合的同一帧配置并直接绑定原生FIRST/LAST/NTH，非SQL回退。当前整分区、移动ROWS、无偏移RANGE、GROUPS与EXCLUDE沿v19/v48，其他同spec函数保持自身帧语义。
+
+v51在相同描述/字节布局上允许已有受控表达式的可失败value/index，v49–50仍拒绝。Worker在同一Window按原帧、EXCLUDE、当前行NTH索引选择value引用的原始字段和独立存在标记，结果投影仅在存在目标行时计算value；目标NULL与无目标不混淆。NTH索引在当前行计算，即使帧为空也检查非正值，NULL索引不访问value；零输入不计算索引。私有选择字段在投影剔除，聚合/排名/LAG及原公开列序保持；完整分区与恢复契约不变。19种公共类型保持原契约，不开放volatile/UDF或IGNORE NULLS；NTILE另沿[v54](#ntile-v54)，整数/DECIMAL RANGE偏移沿[v55](#exact-range-v55)。SQL与恢复证据见[持续交付](../work-items/sql-foundations.md)。
+
+<a id="groups-exclusion-v48"></a>
+
+
+### GROUPS 与 EXCLUDE（LocalPlan v48）
+
+GROUPS沿已有WindowRows的显式边界增加peer-group单位标记：偏移按完整排序元组等价类计数，CURRENT ROW包含当前peer组，端点裁到完整分区，允许合法空帧。固定非负BIGINT常量/外部参数沿ROWS准入，NULL/负数在派发前报错；不能剥去未经证明的窄转换。EXCLUDE显式区分NO OTHERS、CURRENT ROW、GROUP和TIES，分别保持原帧、去当前行、去当前peer组、去当前peer但保留当前行（仅当它原在帧内）；适用于现有整分区、ROWS、无偏移RANGE及GROUPS聚合。
+
+Worker绑定DuckDB1.4.3的GROUPS边界及exclude_clause，同spec排名/LAG仍忽略帧并保留自身完整分区语义。master沿窗口Hash/Gather保证完整peer域，不新增调度权威。正FOLLOWING起点继续沿既有私有COUNT作有界归一；该计数不受EXCLUDE影响。v48在rows_frame后携带单位并增加window_exclusion段，v1–47布局保持；校验、master新造片段版本、AQE严格比较和持久恢复均覆盖单位与排除模式。FIRST/LAST/NTH沿v49复用此帧契约；整数/DECIMAL RANGE偏移沿[v55](#exact-range-v55)，FLOAT/DOUBLE偏移沿[v56](#floating-range-v56)，DATE/TIMESTAMP的INTERVAL偏移沿[v59](#calendar-range-v59)接入，TIME偏移沿[v60](#time-range-v60)接入，TIMESTAMPTZ及消费者需求域继续补齐；窗口DISTINCT/FILTER仍拒绝。实际证据见[持续交付](../work-items/sql-foundations.md)。
+
+<a id="empty-window-frame"></a>
+
+
+### 空帧与排除前行域
+
+ROWS、GROUPS和RANGE的空帧必须先于EXCLUDE决定；EXCLUDE只能删除原帧内的行，不能在交叉端点间重新引入行。固定DuckDB1.4.3的COUNT快速路径对交叉端点可能返回负差，EvaluateSubFrames的TIES中间区间还可能反转该空区间，产生正COUNT和错误取值。Worker以相同边界、排序和分区的任务私有NO OTHERS计数证明排除前空域；该计数不使用公开value参数，零/负端点差为空。公开COUNT返回BIGINT 0，SUM/MIN/MAX及FIRST/LAST/NTH返回各自类型NULL，而不是只把负COUNT截成零。
+
+RANGE的NULL排序键仍按完整NULL peers决定真实帧，正基数不会被误判为空；CURRENT ROW/GROUP/TIES按原域删除。帧取值的存在标记与原字段选择同样受空域约束，可失败value不会被原生错误选行提前触发；NTH索引保持当前行检查。排名、LAG/LEAD、NTILE保持自身完整分区语义，不受此空帧掩码影响。任务私有计数与选择表达式在公开投影剔除，公开Schema、字段身份、LocalPlan布局/版本及master分布不变；保存的既有帧恢复时绑定同一修正。独立行集oracle、跨chunk和空帧共享图恢复见[持续证据](../work-items/sql-foundations.md)。
+
+<a id="window-aggregate-arguments"></a>
+
+
+### 窗口聚合参数的选中行求值
+
+固定PG17.4 `nodeWindowAgg.c::eval_windowaggregates`先用`row_is_in_frame`判断成员及排除，再由`advance_windowaggregate`计算该行聚合参数。空帧或未进入任何所需帧的行不能提前触发MOD、CAST、SUBSTRING等错误；已经选中的行仍应报错，PG REGR_COUNT通过[v61参数对守卫](#regr-count)先求两个参数，再判断NULL；普通多参数COUNT保持其既有契约，不把REGR_COUNT的要求推广成所有COUNT的新规则。
+
+Worker对可失败参数收集其引用的原始字段，绑定任务私有原生LIST(STRUCT)窗口，复用已有分区、顺序、帧、EXCLUDE和排除前空域。公开投影按选中帧行分批运行已有原生表达式，再用同一个已绑定的DuckDB聚合函数初始化、更新、完成并销毁状态；可变宽结果在状态释放前复制。非失败参数保持原生窗口路径，结果类型、字段身份和NULL/空集初值不变。公开计划仍携带原表达式，没有新公共LIST/STRUCT类型、SQL重生成、PG业务执行或另一套规划/聚合权威；帧收集本身不新增LocalPlan布局或版本，REGR_COUNT守卫沿v61单独准入，保存图恢复时重新绑定相同实现。
+
+简单、无分区且排序匹配的有限消费者只在完整窗口输入之后限制投影求值前缀；它不能把输入截成LIMIT行而缩短帧。不同排序仍需要全部结果；Filter或分区后的可失败聚合参数有限消费者尚未证明，前端明确拒绝，日历RANGE的既有有限消费者门禁保持。完整输入的分区窗口不受此限制。窗口DISTINCT/FILTER仍沿既有门禁，条件子查询、嵌套消费者及聚合状态自身溢出的需求域不因本修正完成。
+
+此路径以正确性为本批目标，原始帧列表和逐帧状态会随所需帧大小增长；未验证大分区容量或性能，也未宣称新增spill保证。实际PG对照、6000行跨chunk、完整分区单输出和停PG恢复证据见[持续交付](../work-items/sql-foundations.md)。
+
+<a id="multi-count-v31"></a>
+### 多参数COUNT v31（当前实现，完整组执行）
+
+前文multi-argument-count-contract的前端/参数向量缺口已在本切片贯通；固定Spark Count.scala的任意参数NULL不计数、完整元组DISTINCT和非NULL BIGINT零结果规则保持。仍未迁移RewriteDistinctAggregates的Expand/多阶段去重优化，沿现有完整组Hash/Gather维护每个独立聚合域，不相加分区ndv。
+
+LocalAggregate追加arguments向量，与旧optional argument互斥；非空仅准Count、长度2—10000、LocalPlan≥31，逐参数验证自有类型/引用。2—10000是C++ wire边界，PG入口仍受固定PG的FUNC_MAX_ARGS等前端限制。v31每个aggregate的旧argument段之后追加arguments计数及表达式；v1—v30不读写新段。未知版本/越界/单元素向量/双重参数载荷/其他聚合或窗口携带向量均拒绝。BoundPlan仍v4，Dataset/RDD及持久计划沿嵌套LocalPlan保留v31；优化器裁剪必须保留所有参数引用。v31初次交付时普通/去重均完整组，避免在旧单值AggregateSpec转换中丢参数；后续普通Count已在master降低为标量CASE后复用partial/merge，见multi-count-partial-merge，DISTINCT仍保持完整组。
+
+固定DuckDB1.4.3源码src/function/scalar/struct/struct_pack.cpp的RowFun/StructPackBind<false>保留每参数类型并构造任务内元组；Catalog绑定沿已有RunFunctionInTransaction。Worker以原生row函数绑定仅任务内的异型元组，任意参数NULL时将整个元组置NULL，再绑定原生count/COUNT DISTINCT。该私有中间值不进入公共Schema或新STRUCT来源类型；非空tuple和单个ROW参数不混淆。各聚合有独立NULL/去重域，不能先全局过滤输入而误伤COUNT(*)或其他SUM/域。空组输出、全NULL、重复和已有来源精度规则保持。
+
+新managed frontend的builtin_compatibility_revision=2在bootstrap注册pg_catalog.count("any",VARIADIC "any")，两个及以上实参才使用该重载；原count("any")与count()星号签名保留。仅用于PG绑定/编译，transition函数cspark_count_transition若被PG Executor调用即拒绝，业务数据仍由C++/DuckDB执行；不是SQL UDF或旁路聚合器。核心PG17.4 Portal ABI2/补丁未变，需新frontend目录；旧目录不自动升级。原聚合EXECUTE权限在ABI2原始OID元数据保留，撤权须同时拦截普通及已准备调用。
+
+PG DISTINCT规划可能先投影参数，故在normalize_numeric的多参数Count分支将FILTER提前降低为逐参数typed CASE并移除外层FILTER，防止被排除的有错误参数在PG生成的输入Project中提前求值。谓词及参数仍受现有无volatile/副作用白名单约束；没有下推成全输入过滤，组域和其他聚合保持。C++ adapter也保留直接描述符FILTER的CASE降低。原始函数ACL在转换前捕获不丢失。
+
+验证覆盖协议拒绝/旧版、Worker跨chunk异型NULL/重复、完整组分布规划与引用裁剪、真实双Worker的普通/去重及多域组合、准备参数、OID20、撤权缓存、PG Executor拒绝及错误零交付。窗口多参数Count、general STRUCT/ARRAY、普通参数向量partial/merge、Expand分布去重和物理多机仍未据此开放或验证。
+
+<a id="aggregate-input-evaluation"></a>
+
+
+### 聚合参数与PG预排序边界
+
+普通多参数COUNT的NULL保护及各聚合的FILTER必须先于被保护参数求值，再进入各自DISTINCT/计数域；添加另一个聚合、ROLLUP、JOIN或SQL排序/截断不能使PG的物理预投影扩大该域。固定PG17.4 `planner.c::adjust_group_pathkeys_for_groupagg`在开启`enable_presorted_aggregate`时，会为DISTINCT聚合选择输入排序，可能在Sort/Scan投影中提前求参数。C++ adapter沿Plan取得这些输入槽后无法将其与SQL语义投影混同；C++ master/Worker已经拥有完整DISTINCT与参数求值契约，不依赖PG的aggpresorted属性。
+
+业务初始PG规划在调用既有planner的限定范围内关闭预排序聚合，成功或异常均通过PG_FINALLY恢复原布尔值；会话配置及PG本地非业务规划保持原值。PG继续解析绑定、权限、初始规划，C++继续选择聚合分布及节点内算法。SQL显式ORDER BY、其后LIMIT/OFFSET以及用户MATERIALIZED CTE的计算/验收边界照常保留，不能为避免错误删除它们。此处是求值正确性修正，不是新的性能优化或第二套规划。
+
+新编译的公开图不再携带这项无权威的PG提前投影；既有Schema、字段身份、LocalPlan/BoundPlan字节布局和版本不变。旧保存图按已有自有图含义执行，不能猜测并删除其中的可失败投影；若原SQL受旧PG预排序影响，应重新编译，不能声称旧图自动恢复已丢失的投影来源。PG REGR_COUNT仍使用[v61严格参数对守卫](#regr-count)，不因COUNT的NULL保护而吞错。组合、会话状态恢复及停PG保存图恢复见[持续交付](../work-items/sql-foundations.md)。
+
+<a id="window-multi-count-v32"></a>
+
+<a id="sql-capabilities-current-validation"></a>
+### SQL能力当前实现与最终验证边界
+
+当前公共计划支持BoundPlan v4/v5、LocalPlan最高v66及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
+
+<a id="quantified-comparisons-v47"></a>
+
+
+### 单列比较 ANY / ALL（LocalPlan v47）
+
+不相关单列ANY支持=、<>、<、<=、>、>=，ALL按NOT ANY(比较的否定)降低为既有nullable BOOLEAN Mark结果后取NOT。空右侧ANY为false、ALL为true，包括NULL左值；非空全UNKNOWN结果为NULL，true/false的存在性与NOT保持SQL三值逻辑。右侧重复不增加左侧结果次数；master继续保证Mark消费完整右侧域，不以匹配键Hash丢失其他NULL/空集信息。
+
+PG的ALL SubPlan保留原身份与参数，adapter仅对受控内置比较复制否定算子描述，不更改PG缓存计划；折叠的UNKNOWN表达式恢复为typed NULL比较。Worker对已证明左右参数分别属于各自输入的单一比较直接构造原生LogicalComparisonJoin MARK，避免通用Join构造把单侧UNKNOWN下推为任意条件Join；其他已有形状仍沿原绑定/校验。v47仅扩展既有Mark比较准入，旧布局保持，旧版本仍拒绝非等值比较。一般关联Apply、多列量化比较及超出已有表达式能力的形状不由此开放。验证见[持续交付](../work-items/sql-foundations.md)。
+
+<a id="fractional-ranking-v46"></a>
+
+
+### PERCENT_RANK / CUME_DIST（LocalPlan v46）
+
+沿现有排名节点增加两个kind，返回非空DOUBLE；PERCENT_RANK为(rank−1)/(分区行数−1)，单行分区为0；CUME_DIST为当前peer末行位置/分区行数。无排序时全分区同peer，分别为0和1。排序方向、NULL顺序、多键及完整分区域沿原契约；与聚合/LAG同spec时复用同一原生Window。排名结果与frame无关，不借此放开聚合帧。
+
+PG17.4 windowfuncs.c与固定DuckDB1.4.3 window_rank_function.cpp的分区/peer定义一致。Worker直接绑定WINDOW_PERCENT_RANK/WINDOW_CUME_DIST，master仍负责Hash/Gather完整分区。v46复用v45字节布局，旧kind数值及v1–45含义保留；独立及混合排名均校验最低版本和DOUBLE非空Schema，master新建片段不得降级。无新的调度、结果或状态权威。实际验证见[交付证据](../work-items/sql-foundations.md)。
+
+<a id="lag-lead-v40"></a>
+<a id="lag-lead-v45"></a>
+
+
+
+### LAG / LEAD（v45描述，v50按需求值）
+
+既有 window 节点以有类型参数向量保存方向、value、INTEGER offset 和同共同类型 default；输出跟在聚合、排名之后，默认值只替换不存在的目标行，目标 NULL 和 NULL offset 均保留 NULL。分区域由 master 沿既有窗口 Hash/Gather 契约保证，Worker 原生绑定，同 spec 所有输出共享同一行顺序。offset 行访问与帧内聚合范围分开，但 PG frame offset 的独立 NULL/负值检查须保留。
+
+固定PG按需计算参数而DuckDB原生窗口提前计算。v45–49继续只允许安全参数；v50在原window_offsets描述上开放已有表达式范围内的可失败参数。offset属于当前行；NULL offset直接NULL。Worker对可失败value/default先在同一个原生Window内移动value引用的原始字段及独立存在标记，再以typed CASE保护：越界只计算当前行default，存在目标只在该目标字段上计算value，不把目标NULL误作越界。私有原始字段/标记在最终投影剔除，聚合、排名、其他取值函数与原公开Schema保持；完整分区、OutputTracker与Attempt不变。offset沿当前行求值，既有非volatile/受控函数准入不变，未开放任意UDF。
+
+v50保留v49字节布局，校验器及master新造片段保留最低版本；旧版本不得接受新求值语义。固定DOUBLE零除/CAST舍入规则不因lazy扩展改变；SQLSTATE仍沿既有错误通道，不承诺全部PG错误码。来源历史见[LAG/LEAD](../work-items/lag-lead.md)，当前SQL/Worker/恢复证据见[持续交付](../work-items/sql-foundations.md)。
+
+
+<a id="cte-two-step-authorized"></a>
+
+<a id="cte-materialized-sql"></a>
+#### 第二步SQL贯通：保留的CTE定义与独立引用
+
+PG保留显式MATERIALIZED的不可变、无副作用、非递归SELECT；这是PG前端的保留控制，不宣称Spark采用同一语法。默认不可变多引用与NOT MATERIALIZED仍沿第一步安全内联，符合已采用的Spark InlineCTE方向，不将所有默认多引用强制物化。volatile、一般STABLE、修改/递归/锁行及非可内联SQL/非SQL UDF仍拒绝；不借此改变既有表达式白名单或释放一般关联Apply。该切片不是Spark任意公共子计划canonicalize/ReuseExchangeAndSubquery的完整实现；自动公共子计划复用及成本选择仍待扩展。
+
+QueryScope新增词法父作用域与CTE定义集合，按ctelevelsup和名称绑定定义，按列位置而非显示名追踪输出。转换按CTE体与派生输入优先，再更新CTE/RTE列OID/typmod/collation和外层Var；聚合/除法变为自有DOUBLE或固定DECIMAL时，缓存Describe仍与公共Schema一致。共享作用域只在PG当前转换中存在，真实来源在每个验证上下文中去重编号；标量子查询验证暂用自己的编号后恢复父上下文，防多来源CTE编号串位。作用域深度/数量及PG栈检查保留；原函数ACL身份在任何内联/数值重写前保存，表/函数权限在规划及Portal适配重检，缓存不能绕过撤权。
+
+固定PG17.4源码`optimizer/plan/subselect.c:SS_process_ctes`的CTE_SUBLINK使用特殊setParam作生产者间通信，不能当普通标量结果。converter跳过该特殊InitPlan值路径，只用CteScan.ctePlanId索引自有PlannedStmt子计划并有循环/范围围栏；一个生产者仅转换一次。每个CteScan按生产者可见输出位置生成自己的Project/谓词，C++适配器将SHARED_ROOT私有标记变为BoundPlan v5共享根元数据，不把PG指针/OID/slot/cteParam送入公共图。PG Sort/Hash/Material选择仍不决定分布式实现；master沿既有根标记和Dataset/RDD选择中立物化与分支布局，Worker不感知CTE。无需修改PG Portal ABI2核心补丁或Task/ExecutionPlan版本，模块/master仍需匹配v5能力。
+
+显式物化根保留完整表达式求值域，外层空过滤不能隐藏根内错误；未使用定义不进入执行图，不执行它。非空/NULL/重复/空输出、层级与同名遮蔽、DECIMAL与AVG类型、窗口/ROLLUP、标量基数、参数及权限必须由真实SQL验证。保存PG产生的公共计划可重放同一共享生产者；Coordinator崩溃后只依赖保存执行DAG，不重新调用PG或恢复PG内部参数。恒假无来源Result由v35 Empty契约承接，非空literal/VALUES沿[v52](#literal-relation-v52)；SQL正确性与默认期限通过分别记入验收记录。
+
+
+<a id="literal-relation-v52"></a>
+
+
+### 有类型常量关系（LocalPlan v52）
+
+v52的Values（枚举末尾追加33）是零输入、有非空Schema的关系叶；v57的完整输入扩展见[后续契约](#input-values-v57)。expressions按行优先排列，列宽取Schema宽度，表达式数须为非零整行且不超过10000。每个表达式只可使用已有无输入表达式契约，类型与对应列精确相同，nullable不能超过公开列声明；它不引用来源字段。零行仍使用Empty，两者不能互相替代。v52沿既有字节布局，由kind区分行优先含义；v1–51拒绝新kind，不把多行表达式解释为投影。
+
+master沿既有零输入Dataset/RDD/Stage路径安排一个完整逻辑分区；当另一个算子消费该全局叶时保留既有发布边界，不向多个消费者分区克隆常量袋。Worker直接构造固定DuckDB1.4.3的LogicalExpressionGet(types, rows)，以LogicalDummyScan提供原生表达式计算上下文；没有扫描假来源、业务SQL生成或新的调度权威。公开输出、Attempt/OutputTracker与原DAG恢复保持已有契约。
+
+PG已接ValuesScan与非空Result：VALUES先按完整列和共享converter求公共类型/精度，再更新Vars与Describe；无约束NUMERIC NULL不作为精度约束。ValuesScan在PG清理RTE类型列表后使用保留Var的类型签名，未使用列从完整行集推导，不能按首行定型。非空Result使用单行Values种子，再执行原qual/one-time qual和结果投影，false/NULL不计算被挡住的输出。纯VALUES关系查询进入C++ Portal路径；系统表加VALUES的元数据查询保留本地兼容路由，既有受控函数、权限和会话边界保持。独立、派生、JOIN、非递归CTE、集合及窗口已有SQL与停PG恢复证据；安全的内部子查询单元格已沿[v57](#input-values-v57)接入；可失败生产者/单元格、LATERAL及未开放日期转换仍是明确缺口，见[持续补齐](../development/sql-foundations.md)与[交付记录](../work-items/sql-foundations.md)。
+
+<a id="empty-relation-v35"></a>
+
+
+### 有类型的空关系（LocalPlan v35）
+
+固定Spark4.0.1 [LocalRelation](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/LocalRelation.scala)保留已解析的输出属性和空data；[PropagateEmptyRelation](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/PropagateEmptyRelation.scala)明确区分空输入分组聚合与全局聚合。cspark本步迁移的是有Schema、恒零行、无来源依赖的关系契约，不声称已迁移全部空关系传播规则、消除所有空任务或支持一般常量/VALUES关系。
+
+LocalPlan v35在枚举末尾追加Empty（29）：无子节点、输入端口、谓词、输出表达式或聚合状态，仅携带非空Schema，结果恒零行。叶节点按一个完整逻辑分区规划；关系降低沿既有DatasetOperator/RDDOperator，不构造假来源TableDefinition。StagePlanner在另一个算子消费该零输入叶时先发布其结果，使Join保留真实类型化读端口及完整输入域，不能把Global叶克隆到多个消费者分区。第一版可产生一个空Task/中间文件，不把这当作已实现Spark的零任务优化；后续可独立做有证明的空分支消除。
+
+公共BoundPlan v4/v5图在内嵌v35时允许零来源，仍由同一LocalPlan校验器保证所有叶和端口合法、可达；旧局部版本拒绝零端口/新kind。类型化Task仅在v35且片段无输入端口时可无输入文件，legacy继续拒绝；Task/ExecutionPlan外壳格式不变，接收端通过嵌套LocalPlan版本拒绝不支持的制品。无来源Gateway跳过空read_context请求（该协议仍要求正来源数），正常Submit仍验证principal；PG原分析/规划/Portal表与函数权限准入保留，不能因空结果绕过撤权。
+
+PG的WHERE false/NULL等可能成为无来源Result，且全空UNION的targetlist可保留指向已裁剪RTE_SUBQUERY的Var。只有可证明resconstantqual含布尔false/NULL的无来源Result接Empty：这些Var只保留原OID/typmod类型签名，不求不存在的值；非空无来源Result沿v52单行种子与受保护投影接入。常量NULL比较的ANY若RHS是可证明空Result（可穿过不增加行或求值的Material包装），结果false、NOT IN结果true；不是一般非等号/关联SubPlan准入。其他输出仍走现有表达式白名单、类型/字段与转换规则。
+
+Worker直接构造固定DuckDB1.4.3的LogicalEmptyResult(return_types,column_bindings)，不生成SQL、不扫描借来的表或制造一行NULL。完整聚合在空关系上保留COUNT=0/SUM=NULL的一行，普通分组无组，ROLLUP的空分组仍沿GroupingSets契约产生总计。保存的零输入执行DAG、选中Attempt、输出摘要和原重试预算沿现有恢复链路；无外部来源的检查点无需PG重编译。原始Q4/Q11/Q74的门禁与超时变化、NULL/重复/连接/集合/精度及恢复证据以[实际验收](../work-items/architecture-evolution.md#empty-relation-v35)为准。
+
+
+空关系传播优化与有类型Empty叶是不同能力；前者不由v35自动开放。不能因原始case超时修改SQL、来源类型、比较标准或既定角色职责。当前范围和证据索引见[开发状态](../development/README.md)。
+
+
+<a id="text-repeat-v36"></a>
+
+<a id="regr-count"></a>
+### REGR_COUNT：PG参数对守卫（LocalPlan v61）
+
+固定Spark4.0.1 [linearRegression.scala::RegrCount](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/aggregate/linearRegression.scala)以RuntimeReplaceableAggregate替换为Count(left,right)。PG17.4 `pg_proc.dat`则绑定regr_count(float8,float8)→int8，`pg_aggregate.dat`以int8inc_float8_float8/int8pl及初值0实现；`execExpr.c::ExecBuildAggTrans`先求参数，再检查严格转移函数的NULL输入，窗口同样在帧成员判定后求两个参数。PG参数一边为NULL不能屏蔽另一边的表达式错误；FILTER不选中的行仍不求参数。不能仅用普通多参数COUNT的NULL短路别名代替这一求值要求。
+
+adapter保留原DOUBLE绑定与函数OID权限，并将拥有描述降低为Count(guard(x,y),COALESCE(x,0::DOUBLE),COALESCE(y,0::DOUBLE))。私有Scalar `__cspark_regr_pair`最低v61，精确两个DOUBLE输入，返回nullable BIGINT：两参数都非NULL为1，否则NULL。Worker以SPECIAL_HANDLING的原生函数先计算全部参数，再判NULL；保守NULL性及错误标记保持求值边界。后两项填充仅作用于已被guard排除的NULL pair，合法pair仍是原值，所以三元组与原非NULL二元组具有同一DISTINCT等价关系；同时避免COUNT的NULL-OR归约因常量NULL把guard整个消掉。没有将来源类型转换为文本，也未开放公共STRUCT/LIST或用户UDF。
+
+普通计数沿既有partial/merge，DISTINCT保持完整组；窗口复用完整/累计/移动帧与同spec排名，空帧0，窗口DISTINCT仍拒绝，FILTER按窗口需求域契约准入。等值关联全局聚合保留无匹配默认0、完整空输入0及原EXECUTE权限。普通多参数COUNT的partial和窗口NULL短路保留；其DISTINCT完整域同样先遵守NULL/FILTER保护，PG预排序投影的修正见[聚合输入边界](#aggregate-input-evaluation)。非相关、关联、FILTER和共享CTE均不新增规划/调度权威。
+
+v61复用已有Scalar及calendar_offset字节布局；公共校验拒绝v60及以下携带新守卫，master凡携带该表达式的新片段自动提升版本，保存及恢复保留表达式。v1–60旧COUNT描述不被猜测重解释：早期REGR_COUNT已降成无身份的Count，无法从旧wire可靠区分普通COUNT；若需要本修正的PG参数错误语义，应由PG重新编译原查询为v61，不能声称旧wire自动恢复丢失的函数身份。BoundPlan/Task/ExecutionPlan/Portal版本不变，未验证混合部署。
+
+独立PG17.4 oracle对DISTINCT/FILTER关闭`enable_presorted_aggregate`，因为其默认预排序会在FILTER之前投影错误参数；两种真实计划与结果均保留证据。这不修改业务PG配置，也不让PG物理投影决定C++逻辑求值边界。实际运行、NULL/错误与旧COUNT兼容、保存图恢复证据见[持续交付](../work-items/sql-foundations.md)。
+
+
+<a id="regression-means-v37"></a>
+
+<a id="shuffle-distribution-completion"></a>
+### 按完整等价域分发与末端范围排序（当前实现，LocalPlan v38/v39）
+
+master 为有分区键的已有窗口、具有等值键的内/外/Semi/Anti Join、集合运算及分组集合选择可证明的 Hash 域。私有 Project 准备计算键，组合键使用固定 DuckDB hash 的精确 DECIMAL(20,0) 值；原始分组/分区键和完整 Join 谓词始终保留，hash 冲突不能代替语义比较。安全计算 Join 键沿已有规则扩至外连接/Semi/Anti；整个谓词的可失败求值门禁不撤回。Mark 仍要求全局右侧空/NULL 域，非等值外连接仍需要完整匹配域，不无条件改为 Hash。
+
+窗口同一逻辑分区必须完整落在一个 Task，之后由 DuckDB 排序和计算原 frame；没有 PARTITION BY 时仍 Gather。集合运算按完整行等价类双侧 Hash 后计算重复次数。GroupingSets 对每个显式 set 分支：非空组按实际分组键 Hash，可合并空总计沿原 partial/merge，再袋 Union 保留重复集合与 GROUPING 位语义；未迁移 Expand。普通多键 partial/merge、完整组 DISTINCT/统计沿组合键分发；完整组和统计状态能否合并是另一项契约，不能因增加 Shuffle 就把状态按标量相加。超过固定私有列/图预算保留完整域回退。
+
+末端 Sort（可后接仅 Project/Filter）可选择 Range Exchange。源前缀经现有中立共享 Stage 固定一次，MIN/MAX partial/merge 提供全部生产者共用的 leading-key 界，内部 RangeBucket 将行单调映射到整数桶；NULL 进入相应端点，同一 leading key 不分裂。每桶按完整 SortOrder 原生排序，结果 Task 按范围编号交付；CLI 对已有有序文件保序拼接，PG 按有序分区消费。此插值实现没有 Spark RangePartitioner 的采样/分位点/倾斜能力，不证明负载均衡。有限 Sort→Limit 保留 LocalTopK；内部排序、共享排序、全局 Limit 或证明不足不因此获得一般范围/顺序满足能力。
+
+LocalPlan v38 增加内部 PartitionHash Scalar，v39 增加 RangeBucket 与 PartitionSort。Task v5 / ExecutionPlan v12 增加 Range 布局及有界直接桶号路由，旧版本原布局读取保留；BoundPlan v4/v5、Result v2/v3、Remote v7 与 Portal ABI2/兼容 revision2 不变。Worker 通告/准入统一 Task 5。Range 的键/方向/NULL、桶完整覆盖、Task 范围顺序与规范片段在持久图重验，未经证明的 AQE 合并/倾斜改写继续拒绝。没有第二套执行或恢复权威。
+
+固定 DuckDB 1.4.3 的等值加残余 Semi/Anti 误判重复行已有 SQL 与 Worker 独立反例；Anti 在 native 绑定用左外连接存在标记保留原袋，Semi 用 task-local 行身份及实际 Inner 匹配保留原袋，纯等值和原非等值分支保留。该实现修正不改变 Anti 的公共关系语义或 wire kind。完整源码对应、反例、验证与限制见[交付记录](../work-items/shuffle-distribution.md)。
+
+<a id="temporal-casts-v53"></a>
+
+
+### 无时区日期转换（LocalPlan v53）
+
+DATE→TIMESTAMP补零时刻，TIMESTAMP→DATE取历法日期，保留微秒输入、NULL与原生有限范围检查；无时区转换不读取会话TimeZone。公共Cast复用既有节点和v49布局，v53门禁及master新建片段版本提升保持保存/恢复合同。Worker直接使用固定DuckDB1.4.3原生有类型CAST；不将日期或时间戳经浮点数中转。DATE/TIMESTAMP共同类型为TIMESTAMP，用于VALUES、条件表达式及集合分支；PG绑定与权限保留，前端仅增加固定pg_catalog timestamp(date)/date(timestamp)重载。
+
+值域仍按[类型合同](../design/types.md)区分来源与PG字面量/参数：PG DATE有限ISO 1—9999入口不因此扩大，超出原生TIMESTAMP范围的来源日期明确报错。DATE/TIMESTAMPTZ、TIME及命名时区转换不在本切片；不能据此宣称完整PG时间函数兼容。测试与实际制品见[持续交付](../work-items/sql-foundations.md)。
+
+<a id="ntile-v54"></a>
+
+
+### NTILE（LocalPlan v54）
+
+固定PG17.4 `windowfuncs.c::window_ntile`的初始化域不能替换为DuckDB原生NTILE逐行桶数：分区当前行参数为NULL时输出NULL并保持未初始化，首次非NULL INTEGER桶数必须大于0，初始化后忽略后续行参数。分桶边界仍按完整分区行数计算，前缀NULL行不从总数扣除；前面的较大桶按余数优先，桶数大于行数时每个被分配的行占一桶。返回INTEGER nullable，零输入不检查参数，帧与EXCLUDE不改变NTILE结果；与敏感函数同spec时那些函数仍使用各自帧。
+
+v54在既有window_values描述追加Ntile=3，value是INTEGER桶表达式、无index，不增加wire字段，v53及更早明确拒绝。PG仅转换受控内置重载，数字归一后保持INTEGER参数；master保留原窗口完整域、输出字段身份及新版本。Worker用原生窗口收集参数引用的原始字段和同序ROW_NUMBER，私有类型化回调在当前行之前的原始行上按需计算，至首个非NULL为止；不计算后续参数，不把任务私有LIST/STRUCT暴露到公共Schema，也不把函数正文或业务SQL交给执行器。受控表达式仍不可带易变/UDF副作用，求值中合作检查取消；输出发布与Attempt保持原机制。
+
+有限LIMIT在同任务、仅Project/匹配的无分区Window排序链上可把请求行数（含OFFSET）限制放在私有桶结果投影之前，分区输入与总数仍完整；不将该截断穿过Filter、分区窗口、不匹配的Sort或物化边界。可失败/未证明安全的动态桶参数遇到Filter或分区窗口之后的有限LIMIT，adapter当前明确报0A000，待补完整消费者需求域；已知正整数字面量或NULL参数可沿普通路径执行。外部排序若需要完整结果，窗口参数错误仍在LIMIT前发生。一般条件子图及更多消费者求值域继续沿当前任务审计，不能把本切片当作所有关系组合的完成证明。实际参数、NULL/空集、peer、混合帧、跨chunk及持久恢复证据见[交付记录](../work-items/sql-foundations.md)。
+
+<a id="exact-range-v55"></a>
+
+
+### RANGE数值偏移与一般非偏移边界（LocalPlan v55）
+
+LocalRangeFrame保存start/end及可选有类型常量偏移，与ROWS/GROUPS互斥；v55增加独立range_frame段，v1–54布局保持，旧接收端拒绝。offset仅用于PRECEDING/FOLLOWING，偏移表达式无输入列引用。PG保留绑定和初始规划，adapter将WindowAgg的RANGE边界转换为自有描述；C++ master保持完整分区、稳定字段和版本，AQE精确比较边界及两个偏移。v55偏移为整数/固定DECIMAL，恰好一个数值排序键；FLOAT/DOUBLE已沿[v56](#floating-range-v56)扩展，DATE/TIMESTAMP的INTERVAL偏移见[v59](#calendar-range-v59)，TIME沿[v60](#time-range-v60)接入，TIMESTAMPTZ继续补齐。没有偏移的CURRENT ROW/UNBOUNDED组合不要求数值键，支持原有多键peer/无ORDER BY语义。
+
+PG `in_range_int8_int8`在base±offset溢出时按真实边界比较，不应转成算术错误。Worker将整数/DECIMAL排序键映射为任务私有HUGEINT（DECIMAL使用原始未缩放整数，UBIGINT显式保留UINT64完整域），在十进制字符串上精确计算边界。超过所有公共数值键的阈值用±10^38哨兵表示；偏移先按排序键的十进制网格作方向一致的ceil/floor，再进行有符号运算，不先截断大偏移，也不经DOUBLE。例：NUMERIC(4,2)键的0.005 FOLLOWING起点需要上取整到下一格，终点需下取整，因此两者相同偏移可形成空帧。升降序比较都沿原生范围二分查找；NULL保持peer边界，非NULL键遇负偏移明确失败，NULL偏移失败，零输入不执行边界比较。
+
+原生Window的RANGE起止和EXCLUDE用于聚合及FIRST/LAST/NTH；排名、LAG/LEAD和NTILE继续自身完整域语义，私有键变换保持排序与peer等价。不存在Worker业务SQL、并行规划器或新公共HUGEINT类型；持久计划只保存自有帧/表达式，Worker恢复时重新绑定任务内实现。取消、Attempt和结果发布仍沿既有路径。范围、独立高精度oracle和保存恢复证据见[交付记录](../work-items/sql-foundations.md)。
+
+<a id="floating-range-v56"></a>
+
+
+### FLOAT/DOUBLE RANGE偏移（LocalPlan v56）
+
+v56复用v55 LocalRangeFrame字节布局，新增浮点排序键/偏移准入；exact整数/DECIMAL路径仍只接受精确偏移。PG负责绑定和初始规划，master保持窗口完整分区与最低版本，Worker直接绑定原生窗口边界。FLOAT键在任务内精确拓宽成DOUBLE计算边界，公开FLOAT列及结果类型保持；不将精确DECIMAL键改走浮点路径。
+
+固定PG17.4 `float.c::in_range_float8_float8/in_range_float4_float8`在非NULL键比较时拒绝负/NaN偏移，NaN键按高于普通数值排序且彼此为peer；有限加减溢出允许产生有符号无穷。base与offset同时无穷且相消时，PG对所有非NaN候选返回true，因此lower边界取负无穷、upper边界取正无穷；NaN候选仍按其排序位置判断。Worker私有类型化回调实现这些规则，不使用会提前拒绝溢出的普通算术函数。零输入或NULL键不发生in_range比较；NULL偏移按既有帧入口失败。
+
+固定DuckDB1.4.3的offset FOLLOWING起点/PRECEDING终点二分范围会以当前行截断相等peers；当零偏移、浮点舍入、NaN或无穷使计算边界等于当前键时，这会漏行。当前Worker把该边界标记为原生peer起止，获得完整peer组；修正同时覆盖v55精确键零偏移，EXCLUDE仍在原帧上应用。不匹配消费者求值域的其他边界仍按本任务继续审计。独立PG pairwise oracle、跨chunk及保存恢复证据见[交付记录](../work-items/sql-foundations.md)。
+
+<a id="calendar-range-v59"></a>
+
+
+### 日期时间RANGE偏移（LocalPlan v59）
+
+LocalRangeFrame在v59增加互斥的start_calendar/end_calendar：有符号int32月份、天数及int64微秒，另有-1/0/+1无穷标记；无穷时有限分量为零。仅接一个DATE或无时区TIMESTAMP排序键、INTERVAL字面量或外部参数，不增加公共INTERVAL列类型、Parquet存储或普通INTERVAL结果表达式。PG保留解析、函数权限、初始计划和每次Portal参数绑定；缓存验证不保留参数值，类型化月份不能折算成固定秒数。DATE字面量仍沿原有公元1–9999准入，时间计算沿既有PG/DuckDB有限范围检查；不宣称两引擎所有有限时间互相可表示。
+
+Worker按固定PG17.4 timestamp.c的月份（月底夹取）→天→微秒顺序计算，逐步检查范围；间隔非负按PG的30天月比较规则，以宽整数作符号判断。非NULL键遇负偏移报错，NULL键保持peer；远端负偏移/越界沿既有XX000，NULL偏移22004，不宣称补齐PG远端SQLSTATE映射。正无穷及与无穷base相消沿PG in_range支持函数处理。DATE在任务内提升到TIMESTAMP，公开字段仍为DATE。TIME沿[v60](#time-range-v60)接入，TIMESTAMPTZ纯微秒沿[v62](#instant-range-v62)接入，带月/日及复杂偏移表达式尚未接通，不把Worker本地时区当作PG会话时区。
+
+混合分量的非负间隔可能让实际边界跨向PRECEDING/FOLLOWING另一侧，且月底微秒可使连续排序行的原始边界回退。PG17.4 nodeWindowAgg.c的frame head/tail始终向前，并在每行更新辅助指针；因此先用原生前缀MAX（升序）或MIN（降序）保留该可观察边界，再用有条件保护的原生RANGE方向组合选择正确结果。相等边界仍使用完整peer模式，EXCLUDE由原生窗口作用于真实帧。DuckDB1.4.3交叉端点及EXCLUDE TIES的空域问题沿[排除前空帧契约](#empty-window-frame)统一修正；COUNT 0与其他聚合/取值NULL不能被未选窗口变体覆盖。
+
+FIRST/LAST/NTH可失败value继续只在实际选中的帧行求值；任务私有取值映射能携带方向选择表达式，不能误取某个未选窗口变体的列。排名、LAG/LEAD仍按完整排序分区。有限LIMIT消费者可能提前计算尚未请求的日历边界，当前明确拒绝该未证明安全的形状（包括重建排序属性），继续按需求域补齐；条件EXISTS也不能把可失败日历子图当作安全生产者。共享CTE、master完整分区、AQE严格比较、版本提升及保存恢复沿原有权威；不新增SQL执行旁路、规划器或调度器。布局见[任务协议](protocols/task.md#localplan-v59-日历range偏移)，实际证据见[本任务](../work-items/sql-foundations.md)。
+
+<a id="time-range-v60"></a>
+
+
+### TIME的RANGE偏移（LocalPlan v60）
+
+v60沿v59的calendar_offset布局准入一个TIME排序键及INTERVAL偏移，不新增公共类型、外层协议或时区状态。固定PG17.4 date.c::in_range_time_interval只使用offset的time分量，月份/天数即使为负也忽略；负微秒（含负无穷）在非NULL键比较时报错。`1 day`与`24 hours`因此可能有不同帧结果，不能先将月/日折成秒，也不能按整体interval符号拒绝一个有效TIME偏移。NULL键仍按peers处理，零输入不执行边界比较，NULL偏移沿既有22004，远端偏移错误沿XX000。
+
+TIME键与边界在任务内映射为精确HUGEINT微秒；原0和24:00保持不同，公开字段仍为TIME。加减不按午夜回绕；超大或正无穷偏移按PG相应比较覆盖真实TIME域，不触发无意义的int64加法溢出或经过DOUBLE。PG正无穷interval的time分量为INT64_MAX，该映射用于帧比较，未开放普通TIME±INTERVAL表达式。原生窗口继续保留升降序、NULL位置、完整peers及EXCLUDE，帧取值/忽略帧函数沿原契约；v59前缀游标与C8排除前空域证明复用，所有私有宽整数在公开投影剔除。
+
+字面量和外部参数仍由PG解析，Portal按当前分量绑定；普通INTERVAL结果列仍拒绝。master片段保留最低60，v59及以前不得携带TIME日历偏移；v1–v59字节与含义保持，匹配二进制部署要求不变。有限消费者仍沿现有未证明需求域门禁，TIMESTAMPTZ时区规则与复杂偏移继续推进；不是全部时间RANGE或普通时间函数族完成声明。独立PG oracle、6000行与停PG恢复见[本批证据](../work-items/sql-foundations.md)。
+
+<a id="instant-range-v62"></a>
+
+
+### TIMESTAMPTZ纯微秒RANGE（LocalPlan v62）
+
+v62复用v59的calendar_offset布局，仅准入TIMESTAMPTZ排序键且月份/天数均为0的INTERVAL偏移，含正无穷；保留微秒精度、NULL/无穷、方向/peer/EXCLUDE及既有排名取值与FILTER组合。固定PG17.4 timestamp.c::timestamptz_pl_interval_internal对month/day作会话时区的本地日历转换，而time分量直接加到TimestampTz时间点；in_range_timestamptz_interval保留正无穷相消比较和负偏移错误。此路径不需要把PG会话时区传给Worker。
+
+Worker通过任务私有函数从TIMESTAMPTZ取出时间点微秒，映射为内部TIMESTAMP边界键；不能使用TIMESTAMPTZ→TIMESTAMP CAST，因为该CAST会使用Worker时区，可能把夏令时回拨的两个不同时间点合并。公开字段、类型、结果输出与顺序身份保持，复用既有calendar边界/游标与排除前空域；不新增普通时区转换或时间函数族。master新片段保留最低62，v61及以前拒绝此形状，v1–61旧字节/含义不变，外层协议版本不变。
+
+月或日非0即明确拒绝，包括总时长符号折算为零的混合分量；不能把`1 day`改写为`24 hours`。独立PG在America/New_York夏令时切换下已证明两者帧不同，后续须保留自有PG会话TimeZone和固定时区规则/恢复上下文，再补日历路径；Worker本地配置不能成为该权威。复杂偏移、有限消费者仍沿现有门禁，证据见[本批交付](../work-items/sql-foundations.md#instant-range-c14)。
+
+<a id="integer-series-v63"></a>
+
+
+### 整数generate_series关系（LocalPlan v63）
+
+PG拥有generate_series的INTEGER/BIGINT重载、参数类型和原函数EXECUTE权限；adapter仅接单个FROM FunctionScan，参数为字面量/外部整数参数及无损扩宽，H5另接无行引用的CASE/COALESCE与NULL判断，H6接整数/BOOLEAN比较及AND/OR/NOT的三值条件，H7接简单CASE及BOOLEAN测试，H8接整数GREATEST/LEAST及NULLIF；绑定后由C++转换层按条件折成Integer/Null，不调用PG表达式求值器，公共v63仍只保存字面值。v63新增零输入IntegerSeries节点：三个同类型Integer/Null表达式依次为start/end/step，未显式step时为1；Schema第一列是INTEGER或BIGINT NOT NULL，可选第二列为BIGINT NOT NULL ordinality。端点包含，步长支持正负，方向相反或任一参数NULL输出零行；NULL保护零步长，非NULL零步长在实际请求输入时错误。PG原参数类型不会因一般算术归一改变，公共图不含PG对象或函数OID。
+
+固定PG17.4 int.c/int8.c的generate_series_step_*在首调用检查零步长，整数加法溢出表示终止；FunctionScan与ProjectSet是不同语义入口。固定DuckDB1.4.3 range.cpp使用hugeint边界的原生table-in/table-out核，Worker绑定LogicalGet与一个三列原生单行输入，复用其局部状态/执行；参数不交给会提前除零的绑定期基数估计。INTEGER结果按已验证的输入域转换，WITH ORDINALITY沿固定bind_table_function.cpp的无排序ROW_NUMBER绑定；生成器保留一条逻辑分区，不引入Source假表、PG业务Executor或业务SQL重生成。
+
+固定原生核会将current_idx转换到有符号int64，因此当前完整行域不得超过INT64_MAX；校验用无溢出的无符号距离/步长商证明，不截断。零步长保持为可失败节点，安全的非零/NULL参数才进入既有子查询需求域；H9仅将无FROM/原rtable/CTE、无聚合/窗口/子链接且唯一生成器为整数目标SRF时改为既有FunctionScan；H10允许其余输出为已证明纯、无行引用的常量/参数控制表达式。WHERE仅无条件或常量；原函数权限和输出名称/ORDER/LIMIT保留。H12保留PG推迟SRF的DISTINCT ON边界：生成器无sortgroupref时，在原种子子查询先DISTINCT ON，再于外层展开；原LIMIT/OFFSET留在展开之后，原权限/排序元数据留在其所属查询。生成值参与排序/去重键时仍先展开再去重。H11另接纯输入关系上的单目标行独立生成器，以既有cross product展开；步长须默认或固定非零/NULL，输入/过滤/伴随列均须纯，防止空输入下提前建立生成器暴露错误。H13允许通过词法纯度证明的非递归CTE输入；DISTINCT ON种子包装时CTE列表只保留在种子所属查询，递归/写入CTE仍拒绝。H14将已证明纯的普通聚合/GROUP BY/HAVING留在种子查询，序列只展开聚合结果行；全局空聚合一行与显式分组空输入零行保持区别，普通DISTINCT仍在展开之后。H15保留ROLLUP/CUBE/GROUPING SETS的原聚合与GROUPING标记在种子内，外层不重复执行汇总集合；序列Schema推导必须恢复模式，不能污染后续表达式绑定。相关LATERAL、其余目标SRF、多函数ROWS FROM的zip/NULL补齐、算术/其他复杂参数与其他返回类型不由此开放。无mapped来源的generate_series/unnest也进入业务准入，不让未支持的类型或形状转回PG执行。
+
+master在创建Stage/Task依赖前强制降低LIMIT 0为同Schema Empty，删除仅被该需求引用的节点/来源/共享根；其他真实消费者仍保留原共享生产者。此规则独立于可选优化器开关，原BoundPlan不被修改，PG绑定/权限检查仍执行；不能先物化输入再在结果阶段丢掉全部行。新节点复用v62字节布局的expressions/Schema，旧接收端拒绝v63及未知节点，外层协议和19种类型不变；当前零步长仍沿远端XX000，不声称PG22023映射完成。实际证据与剩余范围见[H2交付](../work-items/sql-foundations.md#integer-series-h2)。
+
+<a id="input-values-v57"></a>
+
+
+### VALUES参数输入与行展开（LocalPlan v57）
+
+v57复用v52行优先expressions布局，将Values输入数从0扩到0或1；旧版本继续只允许零输入。无输入仍是自有常量关系；有输入时，对每个输入行执行全部行模板，输入M行、模板N行输出M×N行，空输入输出零行。表达式只可引用直接输入的稳定字段，按输出列校验类型/nullable和完整行预算。master沿既有完整输入/Gather与Single输出，不推断保留输入Hash键；没有新增规划器、调度、Source或结果权威。
+
+Worker对零输入继续绑定原生LogicalExpressionGet；有输入时以原生输入与私有模板索引作CrossProduct，再用类型化平衡CASE选择单元格，保留输入行数和重复次数。固定DuckDB1.4.3的foldable ExpressionGet会忽略其child基数，因而不能把常量模板直接挂在输入后。模板索引和CASE只在任务内生成，公开计划保持紧凑；PG plan-handle 512KiB、BoundPlan 4MiB、LocalPlan 8MiB及10000单元格等校验不变，未通过放宽预算接入。
+
+PG ValuesScan中的PARAM_EXEC保留所属Plan，adapter复用既有ScalarSubquery/EXISTS/Mark生产者，以真实单行Values种子连接参数，再由有输入Values直接引用。前端证明输入至多一行、标量检查不会因多行失败，并只接现有受控表达式/Count/Min/Max等可证明不会抛SQL表达式错误的子图；单元格的转换和表达式也需安全。原始函数/关系权限及Portal启动重检保持，字段类型从实际生产者推导，未使用列也不能靠不完整NUMERIC typmod猜测。允许的查询可组合外层过滤、LIMIT、JOIN、CTE、集合与窗口；v58已沿下述契约接多行标量的按需基数检查；可能溢出的聚合、其他可失败单元格及未证明的子图仍明确0A000，待实现完整延迟需求域，不能视为所有VALUES子查询完成。PG LATERAL准入不因此开放。实际SQL/类型/权限、跨chunk和保存恢复证据见[交付记录](../work-items/sql-foundations.md)。
+
+纯等值相关的非聚合标量沿相同v58值/计数保护：RHS按相关键保留MIN(value)（BOOLEAN用BOOL_OR）和COUNT(*)，LEFT JOIN缺组计数补0，结果消费时验证0/1/多行；MIN不是多行合法化。PG签名函数`pg_catalog.cspark_scalar_value(anyelement,bigint)`只承载转换表达式，业务执行在C++，PG实现明确拒绝。仅纯RHS/纯键且支持MIN或BOOLEAN的类型准入；普通外层分组后位置须证明每个相关引用字段固定，并将值/计数分别保存为组内常量，基数守卫置于外层聚合之后；ROLLUP/GROUPING SETS的外层直接字段键沿GROUPING补NULL值/零计数，右侧可为已证明纯表达式；外层纯计算键只有原字段NULL能逐层传播时才沿此缺组规则，GROUPING参数保留实际分组字段。外层COALESCE/CASE等非NULL传播键、非等值、可失败RHS及有限消费者需求仍须独立证明。新frontend部署安装该签名，旧部署不得静默回退PG执行。
+
+相关非聚合标量的DISTINCT保留去重后的基数：非NULL部分用COUNT(DISTINCT value)，另由COUNT(*)>COUNT(value)判断是否存在NULL行。只有NULL时基数1；NULL与任意非NULL值并存时基数至少2，守卫必须报多行错误。候选MIN/BOOL_OR仍只在最终基数为1时有效，不能用普通COUNT忽略NULL而批准混合结果。DISTINCT ON仅在全部去重键与唯一可见输出表达式结构相同时复用该行集：选择首行不会改变输出值。键/输出不同的DISTINCT ON、LIMIT/OFFSET及可失败RHS仍需各自的行域证明。
+
+<a id="deferred-scalar-v58"></a>
+
+
+### 标量子查询的按需基数检查（LocalPlan v58）
+
+公共受控表达式`__cspark_scalar_value(value T, rows BIGINT NOT NULL)`返回nullable T：零行返回有类型NULL，一行保留值及NULL，多行抛标量基数错误，负行数拒绝；v57及以前拒绝该表达式。它是可失败表达式，继续接受既有检查物化边界，不能将错误节点当作安全表达式或取消中间检查。Worker绑定原生typed callback，CASE/COALESCE保留分支短路；当前远端错误仍映射XX000，不宣称PG 21000映射。
+
+RHS不含可失败表达式且无法证明至多一行时，adapter用既有Limit 2与全局MIN/COUNT收集有类型值和0/1/2行数，再在实际引用处放入上述表达式；既适用于VALUES，也适用于普通SELECT、CASE/COALESCE、WHERE、聚合/HAVING、窗口及关系组合。两行时MIN值不对外使用，一行NULL不可丢；纯JOIN、DISTINCT、集合、分组及HAVING沿既有关系语义。这是延迟基数检查，不是延迟整个RHS。条件位置的可失败RHS明确拒绝；可能溢出的NUMERIC缩窄和文本到时间戳检查转换均不能仅凭当前数据猜测安全。多消费者复用收集结果，各实际引用保留自己的守卫。
+
+正数有限LIMIT在独占Project链下将VALUES模板数截到OFFSET+LIMIT；经过Sort时必须保留全部模板，先检查和排序全部输入，再取所需窗口，不能把语法上的VALUES前缀当作排序结果前缀。零LIMIT在同一独占Project/Sort链下给VALUES的参数输入增加既有恒假Filter，使其输出零行、单元格不求值；模板和纯参数收集关系仍有完整类型及可达性校验，不以假NULL结果替代错误。OFFSET跳过的前缀仍求值；不通过共享根推动裁剪。经过Filter或其他未证明消费者的有限LIMIT继续明确0A000，等待完整需求域。MATERIALIZED共享根保持完整生产者求值契约，外层LIMIT不能隐藏其中的错误。计划描述、字段类型和收集关系整体进入现有保存恢复，不依赖PG存活。
+
+普通SELECT的正数有限LIMIT仅沿独占Project链，在最深的基数守卫投影下增加OFFSET+LIMIT的全局前缀；保留原外层OFFSET，跳过行仍求值。排序所需完整投影域仍可报错，不能越过共享根；PG已将基数守卫Result投影推迟到排序之后时，adapter必须先恢复该排序边界，C++可在其上、守卫投影下取全局前缀。仅在该直接子Sort边界存在时跨过外层排序属性恢复，不把一般排序前投影改成延迟。有限Filter谓词中的守卫、Filter输入中的未物化守卫投影明确拒绝，等待消费者行掩码；纯Filter之后的独占投影可截前缀。无新wire字段，现有v58表达式、最高v66布局和保存恢复沿原契约。
+
+<a id="sql-expression-udf"></a>
+
+
+### 安全 SQL 表达式 UDF 的 PG 绑定与 C++ 执行
+
+PG17.4补丁导出`external_inline_sql_function`（独立API版本1），复用原inline_function的SQL语言、单个无表SELECT、非SECURITY DEFINER、非集合/record、无proconfig、STRICT/参数次数、EXECUTE等检查，另要求IMMUTABLE。该入口只省去替换后的eval_const_expressions，不执行函数正文或对正文作常量求值；普通PG规划入口仍保留原简化行为。需要全新PG安装与frontend部署，旧安装保留，Portal ABI2和C++ wire版本不变。
+
+adapter在自有类型转换前递归展开用户函数，保留原调用与展开体函数权限，深度64并拒绝递归；展开后必须符合原有表达式白名单。独立用户函数SELECT进入业务准入，不能落回PG本地计算。PG仍拥有函数命名/绑定/声明和权限，C++拥有展开后类型语义、关系规划及业务求值。PG Query缓存依赖提取及最终PlannedStmt都登记消失的函数身份，替换后重新编译，Portal启动继续原权限重检；保存公共计划仅包含展开后的表达式，不带PG函数指针或正文SQL。
+
+参数进入内联前先复用PG expand_function_arguments恢复命名顺序、补默认表达式并重查所需CAST，默认表达式中的函数同样先收集ACL/依赖再递归展开。已验证少量主路径、默认/反序命名/混合调用/嵌套默认表达式、缓存内层替换与撤权、易变拒绝；复杂/重复/未用实参的完整错误求值域、类型重载组合或持久重放仍未证明。PG拒绝安全内联的形状保持明确拒绝，原生/其他语言UDF仍无注册和实现版本权威。详见[交付证据](../work-items/sql-foundations.md#sql-udf-h3)。
+
+<a id="calendar-expression-v64"></a>
+
+
+### 日历 RANGE 偏移的延迟算术（LocalPlan v64）
+
+LocalCalendarOffset在既有四分量之后增加自有算术树：Literal/NULL/Add/Subtract/Negate/Scale/Divide。非叶不能带字面量状态，最多二个孩子，Scale/Divide恰有一个DOUBLE有类型因子且不能引用输入字段，深度小于64。它仍是帧元数据，不新增公共INTERVAL行/Parquet类型。v64在旧calendar_offset段之后追加两端calendar_expression树，旧v1–v63布局不变；低版本不能携带非字面量状态，master新片段传播64。
+
+PG只绑定常量/外部参数叶和固定内置INTERVAL运算身份，不在Portal执行算术。Worker绑定实际可达窗口任务时求值，再使用既有日历边界核；NULL在初始化时报错，四分量有检查加减/取负，倍率按固定PG17.4的月→日→微秒余数级联、rint微秒与无穷规则。因子表达式沿既有原生有类型计算。master在Stage建立前的零LIMIT裁剪保留零需求；普通及空输入仍初始化，不能用空输入隐藏除零。TIMESTAMPTZ树的所有叶仍要求月/日为零，不借Worker时区实现日历。
+
+本批实际验证五种基本算术的COUNT/FIRST/LAST结果、普通/空输入除零与LIMIT0、真实运行片段v64；更多极值/非有限/NULL、全部类型组合、一般有限消费者及持久重放未做完整验证。LAG/LEAD/NTILE忽略帧的复杂偏移已沿下述v65初始化标记接入；一般有限消费者继续补齐。远端NULL/算术错误目前XX000，未声称PG22004/22012映射一致。见[证据](../work-items/sql-foundations.md#calendar-expression-c15)。
+
+<a id="window-initialization-v65"></a>
+
+
+### 窗口偏移表达式与忽略帧函数（LocalPlan v65）
+
+LocalRowsFrame追加可选start_expression/end_expression，表示在窗口初始化时计算的无输入有类型有符号整数；与对应固定偏移互斥，计算后检查NULL/负数。旧正数字面量仍沿原固定字段；NULL、负数及算术表达式不再在Portal提前报错。master新片段传播65及子表达式最低版本，零LIMIT在任务建立前裁剪。
+
+LocalPlanNode追加frame_initialization_only，只有WindowAggregate、无聚合、仅LAG/LEAD/NTILE（可混合排名）、恰一种帧且v65可用。它保留函数忽略的帧偏移初始化，ROWS/GROUPS随后不参与公共取值；RANGE仍沿固定PG17.4 ExecWindowAgg维护边界游标的实际行为进行逐键检查，不能简单丢掉帧。Worker通过私有结果保护表达式消费已有RANGE边界，不改变LAG/LEAD/NTILE结果。日历运算沿v64，TIMESTAMPTZ仍仅月/日0，正数有限日历消费者门禁保留。
+
+PG仅绑定表达式、原函数权限与初始计划；Worker在窗口任务绑定时先计算，空输入不能隐藏初始化NULL/除零，LIMIT0则没有窗口任务。远端NULL/负数错误目前XX000，不宣称对应PG22004/22013已映射。实际验收只覆盖主路径及所选错误，更多有限消费者、跨Stage错误优先顺序和持久重放仍未完整验证；见[证据](../work-items/sql-foundations.md#window-initialization-c16)。
+
+<a id="comparison-correlated-exists"></a>
+
+
+### 相关比较 EXISTS 的量化关系降低
+
+对非聚合、非分组的EXISTS，若WHERE包含分别属于内/外作用域的纯表达式比较（<、<=、>、>=、<>以及AND组合中的=），adapter保留本地过滤与关系输入，把相关比较移到外层ANY测试，再以IS TRUE消除UNKNOWN。内字段按身份去重投影，必要时使用原PG比较的commutator保持操作数方向；不是把EXISTS误当可空ANY，也不将NOT EXISTS简单替换为NOT ANY。空RHS、NULL及重复值沿已有Mark完整域语义。
+
+展开后RHS必须通过现有纯度检查；EXISTS不执行的目标列表与无LIMIT排序可丢弃，原函数/关系权限身份仍保留。等值相关聚合路径不改；纯OR条件沿下述布尔分支降低，纯计算式键沿下述扩展接入，分组后SELECT/HAVING、易变或可失败RHS仍未在此路径开放。单比较复用v47，多个AND比较沿下述v66 truth-only Mark；结果和边界见[证据](../work-items/sql-foundations.md#comparison-exists-f10)。
+
+<a id="compound-exists-v66"></a>
+
+
+### 多比较 EXISTS 的 truth-only Mark（LocalPlan v66）
+
+LeftMarkJoin增加mark_true_only：允许多列RHS以及按左右输入分离的比较AND，输出BOOLEAN NOT NULL，表示是否有同一RHS行令全部比较为TRUE；FALSE/UNKNOWN都不构成匹配。旧nullable Mark仍只允许单列/单比较，保持v15/v47语义。PG只在直接IS TRUE/IS NOT TRUE消费者下选择新模式，禁止把已收窄的标记复用于nullable消费者；这不等于开放一般可空多列IN/ANY输出或公共ROW类型。
+
+PG保留比较方向、列位置及原ACL，多比较内字段投影按身份去重，PARAM_EXEC按subPlan.paramIds位置映射；master仍完整广播右域，新片段保持66。Worker构造原生复合Mark并把NULL归false。固定DuckDB1.4.3 nested_loop_join_mark.cpp会把多个非等值条件逐个写入同一found_match，产生各条件OR式匹配；因此没有等值键时增加任务私有、非NULL的恒1相等键，并以不可折叠回调保留该约束，使原生Hash Mark计算完整AND。它不筛选任何行、不是分布式分区键，也不执行业务SQL或改变公开比较。
+
+本批仅主路径结果、协议往返与版本/Schema/谓词围栏；未做性能、恢复或完整SQL回归。纯OR沿下述既有节点组合实现，不进入复合Mark谓词；纯计算键沿下述扩展接入；可失败计算、分组后/更深相关、可失败RHS及一般可空多列量化仍待补齐。详见[证据与内核反例](../work-items/sql-foundations.md#compound-exists-f11)。
+
+<a id="boolean-correlated-exists"></a>
+
+
+### 纯相关 EXISTS 的布尔分支
+
+EXISTS(p OR q)按相同RHS关系域分成EXISTS(p) OR EXISTS(q)，相关AND/OR组合以有界分支表达，每个相关分支沿已有比较ANY IS TRUE与truth-only Mark；局部分支可沿既有不相关EXISTS InitPlan。所有分支先通过完整RHS纯度检查，没有LIMIT/分组/聚合等改变存在性语义的结构；不提前执行可失败表达式。原等值/单比较路径优先，局部不相关OR保留在原过滤中，不被新相关分支预算误拒绝。最多64相关分支、深度小于64，并继续受原图预算限制。
+
+构造分支不修改外层关系，任一分支不能转换就保留原门禁，避免半改写；每个EXISTS先把UNKNOWN归false，所以NOT、NULL、空与重复保留存在性语义。PG仍负责绑定，C++仍执行原有关系节点，无新wire/类型，最高66。适配器在收集参数及检查需求域时停止于已经由child字段表示的表达式；聚合结果不能重新连接聚合输入中的子查询，也不能将旧输入槽位解释成新增标记列。实际证据及剩余边界见[交付](../work-items/sql-foundations.md#boolean-exists-f12)。
+
+<a id="pure-expression-correlation"></a>
+
+
+### 相关比较中的纯表达式键
+
+比较操作数按Var作用域分类：一边只含本层字段或常量，另一边只含直接外层字段，禁止单个操作数混合内外层、聚合/窗口/子查询或更深引用。两边均通过已有总是安全的表达式白名单，当前包含CASE、COALESCE、NULL/布尔判断、比较、无损整数扩宽等；不因当前数据恰好不溢出就批准算术或缩窄CAST。降低时复制外侧表达式并整体降一级Var引用，本地表达式作为RHS输出按结构去重，参数类型/typmod/collation来自实际表达式。纯计算式等值键也可沿ANY IS TRUE，原直接字段等值decorrelation保留。
+
+常量本地操作数仍保留真实RHS行域：没有RHS行时EXISTS必须false，而不能只返回外侧布尔条件。表达式结果沿既有PG转换、owned类型推导、Mark及Worker原生表达式；不新增wire、公共类型或执行分支，最高66。仅所选主路径通过，更多类型/重载、有限需求域与持久重放仍未完整验证；[证据](../work-items/sql-foundations.md#expression-exists-f13)。

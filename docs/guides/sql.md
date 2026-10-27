@@ -1,0 +1,52 @@
+# SQL 使用指南
+
+普通业务 SQL 通过已部署的 PostgreSQL frontend 执行。先按[部署指南](deployment/frontend.md)启动服务、绑定来源，并确认查询表名与 Foreign Table 映射一致。[能力矩阵](../development/capabilities.md)统一维护支持范围，[语义参考](../reference/sql-semantics.md)解释关键行为。
+
+## PG 客户端
+
+```sh
+psql 'host=/tmp/cspark-frontend port=55432 dbname=postgres' -c 'SELECT user_id, COUNT(*) AS n, SUM(amount) AS total FROM business.orders GROUP BY user_id HAVING COUNT(*) > 0'
+```
+
+可使用 Simple Query、Extended Query 和 SQL PREPARE/EXECUTE。参数、只读事务、Schema 刷新和升级要求见[frontend 指南](deployment/frontend.md)。没有全局 ORDER BY 时不承诺结果顺序；有并列排序键时也不自动保证唯一顺序。
+
+## CLI 与解释计划
+
+CLI 使用 `CSPARK_FRONTEND_DSN` 连接 resident PG 的 compile-only 接口；来源名称、Schema 和固定 snapshot 必须与服务绑定匹配。以下文件和 Worker 地址需替换为实际部署值：
+
+```sh
+./build/cspark explain --table orders=runs/input/a.parquet --sql 'SELECT user_id, COUNT(*) AS n, SUM(amount) AS total FROM orders GROUP BY user_id'
+./build/cspark sql runs/query --table orders=runs/input/a.parquet --worker 127.0.0.1:9001 --sql 'SELECT SUM(amount) AS total FROM orders'
+```
+
+重复 `--table orders=FILE` 可注册同一来源的多个文件。显式 `--bound-plan FILE` 使用已编译计划，不是另一套 SQL 编译器。查询输出目录应新建，CLI 结果保存为 `result.parquet`；恢复与结果未知处理见[恢复指南](recovery.md)。
+
+## 分组、Join 与派生查询
+
+聚合示例中的 COUNT(*) 统计行，COUNT(amount) 只统计非 NULL 值；无分组空输入返回一行，普通分组空输入没有组。完整类型、溢出和 partial/merge 规则见[聚合参考](../reference/aggregation.md)。
+
+```sql
+SELECT o.user_id, SUM(o.amount) AS total, COUNT(*) AS n
+FROM business.orders o
+JOIN business.users u ON o.user_id = u.user_id
+GROUP BY o.user_id;
+```
+
+列名重叠时使用限定名。客户端展示标签可重复，内部字段仍按唯一身份绑定；不要通过改写来源类型或别名掩盖绑定错误。
+
+```sql
+WITH totals AS MATERIALIZED (
+    SELECT user_id, SUM(amount) AS total
+    FROM business.orders
+    GROUP BY user_id
+)
+SELECT user_id, total FROM totals ORDER BY total DESC LIMIT 10;
+```
+
+显式共享 CTE、集合运算、窗口和有界子查询各有准入边界，见[能力矩阵](../development/capabilities.md)。MATERIALIZED 保留完整生产者求值域，外层 LIMIT 不应隐藏生产者错误。
+
+## 写入与语义差异
+
+注册内部 Parquet 表支持受限 writable autocommit `INSERT INTO … SELECT`；目标列、类型及提交回执要求见[内部表指南](tables/internal.md)。CLI SELECT 示例和独立 Iceberg API 不代表通用 PG DML 支持。
+
+PG 绑定、常量折叠和 DuckDB 局部计算有显式兼容差异，见[差异清单](../reference/type-semantics-differences.md)。不支持的能力明确拒绝，不回落到旧 parser、PG 本地业务执行或逐查询私有 PG。

@@ -10,7 +10,7 @@
 - 每次执行/EXPLAIN 重新解析表头并固定一次，不在排队/编译后自动追随新 head。历史恢复只读旧结果和旧绑定，再次提交读新 head；失效/错误来源明确拒绝，无静默回退。
 - 新增可复现示例 `scripts/console_catalog_demo.py`：独立自有 Catalog 服务、独立第三方 PyIceberg SQL Catalog 和真实 Iceberg 数据。它是可选测试夹具，不接管已有目录。
 
-使用和复现见 [控制台说明](../console.md)。没有新增包或前端构建依赖。
+使用和复现见 [控制台说明](../guides/deployment/console.md)。没有新增包或前端构建依赖。
 
 ## 验证
 

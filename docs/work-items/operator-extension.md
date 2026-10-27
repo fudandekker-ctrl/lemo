@@ -1,6 +1,6 @@
 # 组合式算子扩展与 TPC-DS 验证
 
-日期：2026-10-24。起点 main `3582e13`，工作区已有单机多进程闭环、TPC-DS 基线和 DECIMAL 来源接入改动；本轮沿用并保留，未提交/推送。架构入口仍为[标准设计](../design/README.md)，开发扩展位置见[算子扩展说明](../development/operator-extension.md)。
+日期：2026-10-24。起点 main `3582e13`，工作区已有单机多进程闭环、TPC-DS 基线和 DECIMAL 来源接入改动；本轮沿用并保留，未提交/推送。架构入口仍为[标准设计](../design/README.md)，开发扩展位置见[算子扩展说明](../development/extending-operators.md)。
 
 ## 本轮完成
 

@@ -9,7 +9,7 @@
 - Worker 创建任务连接后，先在状态锁内登记连接，再运行第一条配置检查语句，取消可及时路由。执行适配补充跨语句停止检查，并在清单与目录发布前检查永久停止；WorkerServer 仍是成功/取消状态的唯一裁定者。
 - 失败清理器只管理本次创建的输出临时目录，先释放内部语句和结果、桥接资源与自有连接，再清理不完整文件。不会删除先前存在的目录、成功结果、共享 spill 或表发布恢复数据。
 
-代码涉及 `executor` 与 `worker`；网络协议、master、事务提交及计划设计不变。使用说明见 [worker.md](../worker.md)，职责原则仍维护于[标准设计](../design/README.md)。
+代码涉及 `executor` 与 `worker`；网络协议、master、事务提交及计划设计不变。使用说明见 [worker.md](../guides/deployment/worker.md)，职责原则仍维护于[标准设计](../design/README.md)。
 
 ## 验证
 

@@ -1,6 +1,6 @@
 # Worker 与 DuckDB 的直接输出交接
 
-日期：2026-10-23。基线 `265e17d`，分支 `codex/worker-direct-output`。用户授权在独立 worktree 实现 Worker 输入、计算、输出的交接，移除 LocalPlan 的整表中转。标准架构见 [Worker 与 DuckDB](../design/README.md#5-compute-worker-与-duckdb)。
+日期：2026-10-23。基线 `265e17d`，分支 `codex/worker-direct-output`。用户授权在独立 worktree 实现 Worker 输入、计算、输出的交接，移除 LocalPlan 的整表中转。标准架构见 [Worker 与 DuckDB](../design/worker.md#5-compute-worker-与-duckdb)。
 
 ## 范围与实现
 

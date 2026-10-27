@@ -133,7 +133,7 @@ PG ValuesScan接v52叶，完整列定型后更新RTE和Var，保留Describe的�
 |---|---|---|
 | 递归CTE | PG17.4 `nodeRecursiveunion.c::ExecRecursiveUnion`维护working/intermediate表，UNION用跨轮seen-set去重；`nodeWorktablescan.c`读wtParam工作表。当前`prepare_query`直接拒绝hasRecursive，`cte_scope`拒绝self_reference，公共BoundPlan/LocalPlan只有有向无环依赖，没有有作用域的工作表引用。DuckDB1.4.3已有`LogicalRecursiveCTE`/`LogicalCTERef`，含union_all，不是缺少任务内内核 | 优先评审封闭的自有RecursiveRelation：锚点、递归体、精确Schema、作用域工作表引用、UNION/ALL与停止条件；master收集完整输入并选择Single，Worker绑定原生递归节点，外部Stage DAG仍无环。需要明确迭代/取消/资源上限和恢复边界、需求LIMIT能否早停、SEARCH/CYCLE生成字段；不得改成PG Executor或擅自新增跨Stage循环调度。这是尚未批准的表示/求值契约，不能仅删hasRecursive门禁 |
 | SRF/FROM表函数 | `query_scope`仅接relation/join/subquery/cte/values，RTE_FUNCTION被拒；target SRF也不能进入现有标量owned_expr。PG17.4 `nodeFunctionscan.c`/`nodeProjectSet.c`分别处理FROM与投影SRF，ROWS FROM有zip和短输入NULL补齐，WITH ORDINALITY是BIGINT，不能作普通CrossJoin。DuckDB `src/function/table/range.cpp`、`unnest.cpp`已有原生核 | 可独立继续整数generate_series的自有有类型关系节点及PG FunctionScan转换，沿既有Single/普通来源调度；明确起止包含、正负步长、NULL零行、零步长错误、溢出终止、输出INTEGER/BIGINT、ordinality。相关LATERAL与target多SRF的zip/NULL补齐另需相应关系语义，不能只转换单个函数后宣称全部SRF。数组UNNEST还依赖尚未开放的公共嵌套类型。无需另造规划系统或WorkerSQL路径 |
-| SQL表达式UDF | 既有专项6形状在PG inline前拒绝，`convert_scope`的定型调用owned_expr无法接用户FuncExpr。PG17.4 `clauses.c::inline_function`是static，检查SQL语言、非SECURITY DEFINER、非set/record、无proconfig、递归/EXECUTE、函数体形状、声明与正文易变性、STRICT及参数使用次数；`simplify_function`先尝试evaluate_function，再inline。直接对任意用户调用运行eval_const_expressions并非安全inline-only API | 沿已批准[UDF设计](../design/README.md#udf-contract-next)继续安全SQL表达式展开：在PG拥有的绑定/展开阶段接入受控inline-only入口（若需PG core改动，使用新的独立部署），保留原函数及展开体权限/依赖，再按既有自有类型规则转换；拒绝残留FuncExpr、递归/表访问/非确定性体及PG拒绝内联的调用，不执行正文SQL。先实现纯表达式路径和缓存替换/撤权、STRICT/非STRICT、NULL、重复/未用参数的可失败求值次数测试。此为已有架构内的后续实施项，不能以本次评估代替实现 |
+| SQL表达式UDF | 既有专项6形状在PG inline前拒绝，`convert_scope`的定型调用owned_expr无法接用户FuncExpr。PG17.4 `clauses.c::inline_function`是static，检查SQL语言、非SECURITY DEFINER、非set/record、无proconfig、递归/EXECUTE、函数体形状、声明与正文易变性、STRICT及参数使用次数；`simplify_function`先尝试evaluate_function，再inline。直接对任意用户调用运行eval_const_expressions并非安全inline-only API | 沿已批准[UDF设计](../reference/sql-foundations.md#udf-contract-next)继续安全SQL表达式展开：在PG拥有的绑定/展开阶段接入受控inline-only入口（若需PG core改动，使用新的独立部署），保留原函数及展开体权限/依赖，再按既有自有类型规则转换；拒绝残留FuncExpr、递归/表访问/非确定性体及PG拒绝内联的调用，不执行正文SQL。先实现纯表达式路径和缓存替换/撤权、STRICT/非STRICT、NULL、重复/未用参数的可失败求值次数测试。此为已有架构内的后续实施项，不能以本次评估代替实现 |
 | 原生/其他语言UDF | 公共ScalarContract是固定内置语义，没有稳定实现摘要、Worker注册/能力协商及重放版本权威；现有DuckDB向量函数接口不自动解决定义分发 | 静态C++注册可作为最小后续方案，但定义/实现版本权威、PG名称与ACL、Worker匹配失败和持久重放必须先明确，沿现有UDF设计讨论；不序列化函数指针或自动引入Python/JVM/动态库系统 |
 
 真实resident新增注册`pg_extension_assessment`：3种递归形状（含未使用定义），6种SRF形状（FROM、LATERAL、target、ordinality、ROWS FROM zip、UNNEST），以及原6种SQL UDF门禁。所有拒绝要求SQLSTATE 0A000且零交付行，易变序列未触发。原生DuckDB额外探针仅证明内核候选：负步长包含端点、NULL表生成器零行、递归UNION全局去重；表generate_series零步长报错，而标量generate_series零步长返回空列表，证实不能盲用标量列表加UNNEST替代PG合同。这些原生SQL只是测试oracle，未进入业务执行路径。
@@ -839,3 +839,16 @@ batch-h15-fixed-build.log cspark/cspark_pg构建通过；batch-h15-focused-fixed
 按加速要求本批改用这五条独立专项，不再重跑原130条入口；不将其宣称为当前135条全通过。无全量/恢复/性能重跑，新汇总图尚未停PG恢复。剩余窗口种子、多SRF/zip、LATERAL及动态失败需求继续推进，未推送。
 
 同步核对本地main已到ba53a9b，较本分支多6个提交（Exchange复用及文档职责重组），本批功能基线仍5cea952，不把新main源验证视为已合入。下一批需先整合main并按新文档位置维护当前能力；总目标保持开放。
+
+<a id="main-refresh-a2"></a>
+## A2：同步 main Exchange 复用与文档职责重组
+
+本分支基线365b9ce，同步本地main ba53a9b的6个提交：8629f10/79a8c43/9f56c57的Exchange等价生产者复用、属性provenance及单键Hash沿用，另三个为交付/文档整理。保留SQL分支v66、LIMIT 0需求降低、VALUES/窗口/标量与目标SRF实现；运行源码自动合并，唯一测试源码冲突是typed_execution_test两侧独立新增块，完整保留VALUES及输入VALUES场景、Exchange/Hash场景和--exchange-reuse-only早退边界，没有删除断言。
+
+文档沿main新职责：总体设计保持简明，分支37组SQL详细契约迁到reference/sql-foundations.md；能力矩阵移到development/capabilities.md，当前最高LocalPlan66；协议v59–66补充保留在reference/protocols/task.md；新的PG inline-only安装/签名要求保留在部署指南。旧frontend入口删除、历史快照按main基线保留，当前支持不由快照定义。修复迁移引用及过期最高版本/窗口FILTER描述，原SQL任务和固定证据不丢弃。
+
+batch-a-main-refresh-build.log构建cspark/cspark_pg/pg_adapter_test/typed_execution_test通过；模块边界220个源码/头文件。注册预览batch-a-main-all-registration.log为101项，未修改注册或层级。batch-a-main-core.log 2/2（pg_adapter/module_boundaries）通过。batch-a-main-exchange.log直接运行typed_execution_test --exchange-reuse-only通过，覆盖保留的VALUES及输入VALUES块、Hash/Broadcast复用、Schema/字段/provenance/谓词围栏、保存DAG和链式Join单键分布/NULL袋结果；不是完整typed_execution。
+
+batch-a-main-sql.log通过，runs/pg-resident-aldleq_x/expression-exists-acceptance.json实际135条独立PG结果、8条门禁及8条标量基数错误，包括H15汇总种子与前序窗口/子查询/序列组合。仅对应这个合并制品的所选范围；按用户加速要求未跑全仓CTest、原TPC-DS、恢复矩阵/性能，原M1环境/期限故障不据此关闭。固定PG17.4 inline-only依赖和DuckDB1.4.3未升级，旧部署/日志保留。
+
+batch-a-main-doc-links.json记录文档检查：非制品文件和锚点断链均0；82个历史runs引用在本worktree不可用，保留真实路径且不补造证据，不据此断言原位置制品已删除。git diff --check和全部冲突标记检查通过。只合入当前SQL工作分支，未推送、未改变main分支指针；系统补齐总目标继续开放。

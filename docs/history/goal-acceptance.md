@@ -8,12 +8,12 @@
 
 | 要求 | 实现与验证入口 | 当前结论 |
 | --- | --- | --- |
-| PostgreSQL parser、自有绑定与类型、逻辑/物理计划、拒绝不支持语义 | `src/frontend/sql.cpp`、`schema.cpp`、`expression.cpp`、`logical.cpp`、`plan.cpp`；`frontend`、`network_cluster`；[前端边界](../frontend.md) | 实现、语义拒绝断言及当前完整回归已核对 |
-| 独立 Catalog、固定快照、Worker 直接读取 | `src/catalog*.cpp`、`scan.cpp`；`catalog_service`、`iceberg_scan`、`s3_scan`、`hdfs_bridge`；[扫描规划](../scan-planning.md) | 有模拟及真实服务证据；真实 HDFS 报告对应早于条件删除保护的二进制，不冒充当前制品重测 |
-| Exchange、容量/背压、取消、重试、迟到隔离、Lineage 重算 | `src/runtime/network_coordinator.cpp`、网络 Worker 实现；`network_cluster`、`coordinator_checkpoint`；[网络协议](../network.md) | 查询取消、迟到隔离、容量及重算断言和当前回归通过；混合系统恢复报告核对通过 |
-| Iceberg 方案选择、append/overwrite、快照、原子/幂等提交、冲突与不确定恢复 | `src/transaction/append.cpp`、Catalog、S3 发布代码；`catalog`、`catalog_gc`、`s3_table_write`；[写入设计](../iceberg-writing.md) | 有实现和互操作证据；回收依赖后端条件删除契约 |
-| HDFS、Broadcast、统计策略 | WebHDFS 读取、`src/plan/logical.cpp`；[HDFS 实测](../real-hdfs-validation.md)、[SQL 策略](../sql.md) | HDFS 读已验证；不支持 HDFS 写入。Broadcast 与 Shuffle 均有结果对照 |
-| 计算、存储、Shuffle、Coordinator、提交成本 | Worker RPC 计数、任务 profile、`coordinator-timings.json`、`commit-timings.json`；[测量口径](../benchmarking.md) | 已有分项观测；拉取/算子/CPU/端到端时间有重叠，不能作为互斥成本相加 |
+| PostgreSQL parser、自有绑定与类型、逻辑/物理计划、拒绝不支持语义 | `src/frontend/sql.cpp`、`schema.cpp`、`expression.cpp`、`logical.cpp`、`plan.cpp`；`frontend`、`network_cluster`；[前端边界](../reference/frontend.md) | 实现、语义拒绝断言及当前完整回归已核对 |
+| 独立 Catalog、固定快照、Worker 直接读取 | `src/catalog*.cpp`、`scan.cpp`；`catalog_service`、`iceberg_scan`、`s3_scan`、`hdfs_bridge`；[扫描规划](../reference/scan-planning.md) | 有模拟及真实服务证据；真实 HDFS 报告对应早于条件删除保护的二进制，不冒充当前制品重测 |
+| Exchange、容量/背压、取消、重试、迟到隔离、Lineage 重算 | `src/runtime/network_coordinator.cpp`、网络 Worker 实现；`network_cluster`、`coordinator_checkpoint`；[网络协议](../guides/recovery.md) | 查询取消、迟到隔离、容量及重算断言和当前回归通过；混合系统恢复报告核对通过 |
+| Iceberg 方案选择、append/overwrite、快照、原子/幂等提交、冲突与不确定恢复 | `src/transaction/append.cpp`、Catalog、S3 发布代码；`catalog`、`catalog_gc`、`s3_table_write`；[写入设计](../reference/iceberg-writing.md) | 有实现和互操作证据；回收依赖后端条件删除契约 |
+| HDFS、Broadcast、统计策略 | WebHDFS 读取、`src/plan/logical.cpp`；[HDFS 实测](real-hdfs-validation.md)、[SQL 策略](../guides/sql.md) | HDFS 读已验证；不支持 HDFS 写入。Broadcast 与 Shuffle 均有结果对照 |
+| 计算、存储、Shuffle、Coordinator、提交成本 | Worker RPC 计数、任务 profile、`coordinator-timings.json`、`commit-timings.json`；[测量口径](../testing/benchmarking.md) | 已有分项观测；拉取/算子/CPU/端到端时间有重叠，不能作为互斥成本相加 |
 | 可用环境的多机正确性、恢复与性能 | `scripts/benchmark_cluster.py`、`test_remote_recovery.py` | 已测一台物理机上的 macOS/Linux VM；没有物理多机证据，按原目标明确保留未验证项 |
 
 ## 本次直接核对的运行证据

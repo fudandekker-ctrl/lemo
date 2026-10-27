@@ -37,7 +37,7 @@ master 的 `relational_optimizer.cpp` 在物理决策前复制既有 BoundPlan�
 
 ## 最终整合验收选择
 
-本轮改变 master 的关系规则、物理 lowering、AQE eligibility 和全局构建输入，影响不能只限定到单个模块，依 docs/testing.md 选择一次无过滤主 CTest（当前注册 68），另运行 metadata 与独立 frontend adapter，并运行原始 99 条。聚焦日志保留为开发证据；最终结果见末尾，之前聚焦及探测失败均保留。共享计算、新 SQL 算子、通用优化器、成本模型、多键 Exchange 消除、普通 PG 所有 Join/AQE 组合及物理多机仍不作为本轮已完成能力。
+本轮改变 master 的关系规则、物理 lowering、AQE eligibility 和全局构建输入，影响不能只限定到单个模块，依 docs/testing/README.md 选择一次无过滤主 CTest（当前注册 68），另运行 metadata 与独立 frontend adapter，并运行原始 99 条。聚焦日志保留为开发证据；最终结果见末尾，之前聚焦及探测失败均保留。共享计算、新 SQL 算子、通用优化器、成本模型、多键 Exchange 消除、普通 PG 所有 Join/AQE 组合及物理多机仍不作为本轮已完成能力。
 
 普通 Join 补充：`runs/pg-resident-ne93ln1t/main-path-aqe-join/` 保存普通自连接的实际右广播记录，左右 producer 分别 stage 1/2，consumer stage 0 保持 3 个任务，两侧各 1 个生产任务，23 行精确一致。此补充 resident 聚焦 1/1（83.36 秒）。最终测试分别验证主/次来源 generation 和选中回执，不能用左侧统计冒充双侧证明。开发中生产片段 fixture 曾误用要求非零关系 ID 的绑定辅助函数而失败，已改为合法 Task 子坐标表达式后通过；不属于 bootstrap 故障或生产引擎失败。
 
@@ -73,7 +73,7 @@ master 的 `relational_optimizer.cpp` 在物理决策前复制既有 BoundPlan�
 
 范围限制：这是普通 PG 生成计划在计算中崩溃后，经正常计算恢复入口接管的闭环；不是 PG Portal 自动续接、master 成员/会话 registry HA 或 managed Worker 注册恢复。当前 fixture 的 standalone Worker 经公开注册参与正常调度，恢复时使用固定地址，以保持已有恢复契约；不据此放宽 managed Worker 的 registration 围栏。两 Worker 主路径合并/广播证据与真实网络其他故障仍复用前序完整验收。
 
-验证选择：未改变产品运行源码、CMake、协议或依赖，前序冻结输入中 242 项运行/构建输入和 cspark/cspark_pg 主制品摘要均一致。只扩展既有场景、不调整测试注册/标签或选择规则，依据 docs/testing.md 的证据复用规则，最终运行完整 `pg_resident` 影响范围；68/68、独立服务与原始 26/99 结果属于同一运行制品，可复用，不重复无关全量或 99 条。不声称这次把所有 68 项再次运行。
+验证选择：未改变产品运行源码、CMake、协议或依赖，前序冻结输入中 242 项运行/构建输入和 cspark/cspark_pg 主制品摘要均一致。只扩展既有场景、不调整测试注册/标签或选择规则，依据 docs/testing/README.md 的证据复用规则，最终运行完整 `pg_resident` 影响范围；68/68、独立服务与原始 26/99 结果属于同一运行制品，可复用，不重复无关全量或 99 条。不声称这次把所有 68 项再次运行。
 
 ## 本轮授权范围核对
 
@@ -103,7 +103,7 @@ master 的 `relational_optimizer.cpp` 在物理决策前复制既有 BoundPlan�
 
 真实 PG 双 Worker 的原始 Q19 非空 fixture 沿用 pin 中八张表的完整来源类型，销售记录不带 Q96 时间引用以保持其原断言；重复地址×重复销售聚合为 `49.36`，相同前缀与 NULL 邮编排除。`pg_resident` 1/1（80.26 秒），证据 `runs/pg-resident-b4kx9tkj/q19-acceptance.json`。新增 `scripts/tpcds/queries/q19.sql` 与既有 pin/数据集的原文 SHA256 完全一致，不重写业务 SQL。原 SF=0.01 Q19 聚焦在 `runs/q19-reassociation-development/report.json` 已执行且 ordered_equal；该结果为空，非空语义依靠上述 fixture 补证。
 
-最终验证选择：规则可影响所有 v4 规划及 Stage/恢复组合，本轮不只以 bound_plan/typed_execution 或空结果验收。完成源码、文档、模块与依赖预检后，按 docs/testing.md 对最终制品运行一次完整主 CTest、独立 metadata、独立 frontend adapter，再运行完整原始 99 条；不会重复已被最终集合覆盖的 quick。最终结果见下节。日志使用 `runs/architecture-evolution-validation/q19-*`，前序完整证据不冒充本次新制品结果。
+最终验证选择：规则可影响所有 v4 规划及 Stage/恢复组合，本轮不只以 bound_plan/typed_execution 或空结果验收。完成源码、文档、模块与依赖预检后，按 docs/testing/README.md 对最终制品运行一次完整主 CTest、独立 metadata、独立 frontend adapter，再运行完整原始 99 条；不会重复已被最终集合覆盖的 quick。最终结果见下节。日志使用 `runs/architecture-evolution-validation/q19-*`，前序完整证据不冒充本次新制品结果。
 
 ### Q19 最终交付结果（2026-10-25）
 
@@ -135,7 +135,7 @@ master 的 `relational_optimizer.cpp` 在物理决策前复制既有 BoundPlan�
 
 ### 最终验收（2026-10-25）
 
-正常 v4 lowering 和共享 StagePlanner 均有改动，按 docs/testing.md 选择最终制品主完整 CTest 一次，包含真实 PG/Worker、网络故障、AQE 恢复及存储消费者；独立 metadata 按系统集成要求补验。原始 99 条复用 SF=0.01 数据、固定 SQL SHA/来源类型，对比前序 27/99 和最初 18/99。独立 frontend adapter 的源码与构建输入未改，不重新 provision，不将旧证据记作本轮新测试。Linux、物理多机、性能容量和通用 AQE 不在本次验收范围。
+正常 v4 lowering 和共享 StagePlanner 均有改动，按 docs/testing/README.md 选择最终制品主完整 CTest 一次，包含真实 PG/Worker、网络故障、AQE 恢复及存储消费者；独立 metadata 按系统集成要求补验。原始 99 条复用 SF=0.01 数据、固定 SQL SHA/来源类型，对比前序 27/99 和最初 18/99。独立 frontend adapter 的源码与构建输入未改，不重新 provision，不将旧证据记作本轮新测试。Linux、物理多机、性能容量和通用 AQE 不在本次验收范围。
 
 
 最终主完整 CTest **68/68（764.30 秒）**，含全部拆分网络/恢复及存储场景；其中 typed_execution 8.73 秒、bound_plan 2.91 秒、pg_resident 76.44 秒。独立 metadata **2/2（1.06 秒）**。唯一[汇总](../../runs/relational-links-validation/summary.json)、[主日志](../../runs/relational-links-validation/main-final.log)、[详细场景日志](../../runs/relational-links-validation/main-final-details.log)与[冻结输入](../../runs/relational-links-validation/validated-inputs.json)保留。最终回归和原始 99 条后 357 个输入/制品摘要复核一致；文档收尾不重复引擎回归。
@@ -152,7 +152,7 @@ master 的 `relational_optimizer.cpp` 在物理决策前复制既有 BoundPlan�
 
 现有 `validate_rdd_graph` 已含 origins/layout 和 Narrow 桶映射证明，不能误报为必须修改公共校验契约才能省交换。最小方案是在 RDD 规划阶段复用该纯推导，为串联 Join 经直接 Project/Filter 的精确单键布局选择 Narrow；其他布局保持原交换。排序比较须重绑定身份并检查前缀/方向/NULL 与局部/全局作用域，首批不删除 SQL Sort，也不复制 Spark 本地执行器的保序假设。
 
-已记录关键影响：去掉 Exchange 会改变 Stage 切点，可能让多个 Join 融合，现有单 Join AQE 规则会保守拒绝。不能为追求交换数量或测试通过扩展 AQE；若必须保留旧 AQE 机会则保留交换。特定三表两层 Join 的四份→三份 Hash Exchange 只是待验证结构目标，非已执行结果。方案、源码对应和未来正反例/恢复验收统一见[标准设计 3.2.6](../design/README.md#distribution-ordering-slice)。
+已记录关键影响：去掉 Exchange 会改变 Stage 切点，可能让多个 Join 融合，现有单 Join AQE 规则会保守拒绝。不能为追求交换数量或测试通过扩展 AQE；若必须保留旧 AQE 机会则保留交换。特定三表两层 Join 的四份→三份 Hash Exchange 只是待验证结构目标，非已执行结果。方案、源码对应和未来正反例/恢复验收统一见[标准设计 3.2.6](../reference/sql-semantics.md#distribution-ordering-slice)。
 
 本轮只更新三份设计/状态文档，不改运行时代码、协议、构建和测试；357 个前序验证输入摘要复核一致。未运行引擎、Spark 或原始 99 条，未获得新性能/多机/AQE 证据；共享计算继续暂缓。源码与文档链接/差异核对作为本次验证，不重复前序引擎回归。
 
@@ -216,7 +216,7 @@ master 的 `relational_optimizer.cpp` 在物理决策前复制既有 BoundPlan�
 
 ### 最终验收与结果（2026-10-25）
 
-前端公共 C ABI/定型与 RDD/Stage 构造都有改动，按 docs/testing.md 对最终制品运行主完整 CTest 一次，覆盖真实 PG、Worker、已有 Union/DAG 与有序恢复、存储和网络失败矩阵；独立 metadata 2 项及独立 frontend-only adapter 另验。原始 99 条完整运行一次，对照前序 27/99 与最初 18/99；非空 Q71 单独补证，不能凭小数据空结果宣称正确。现有恢复矩阵不代表本切片所有分支 LIMIT 组合都单独注入过崩溃。范围仍限 macOS ARM64、单机 loopback；不作物理多机或性能结论。
+前端公共 C ABI/定型与 RDD/Stage 构造都有改动，按 docs/testing/README.md 对最终制品运行主完整 CTest 一次，覆盖真实 PG、Worker、已有 Union/DAG 与有序恢复、存储和网络失败矩阵；独立 metadata 2 项及独立 frontend-only adapter 另验。原始 99 条完整运行一次，对照前序 27/99 与最初 18/99；非空 Q71 单独补证，不能凭小数据空结果宣称正确。现有恢复矩阵不代表本切片所有分支 LIMIT 组合都单独注入过崩溃。范围仍限 macOS ARM64、单机 loopback；不作物理多机或性能结论。
 
 
 最终主完整 CTest **68/68（749.20 秒）**，其中 resident 90.58 秒、typed_execution 8.87 秒、typed_recovery 6.32 秒；独立 metadata **2/2（0.82 秒）**，重新构建的 frontend-only **1/1（0.44 秒）**。编译/模块边界（213 个源码/头文件）、68/2/1 注册集合、Python 语法、文档目标与差异检查通过。360 个源码/测试/构建/制品摘要在最终回归和原始 99 条结束后复核完全一致；文档收尾不重复引擎回归。
@@ -437,7 +437,7 @@ resident 新 `--case rank-window` 开发通过，含 13 条合成 SQL、原始 Q
 
 2026-10-25，基线 `9290597`。用户授权连续盘点并实现已知算子/类型/函数缺口；不修改原始 TPC-DS SQL/来源类型，重型全回归、共享计算/物化 CTE 继续暂缓，本地提交不推送。按完整功能边界分批，最终对同一制品跑一次原始 99 条，不承诺一次覆盖所有尚被前置门禁遮住的语义。
 
-首批已实现 LocalPlan v10 无偏移累计 ROWS/RANGE、完整 frame 排序及窗口 STDDEV_SAMP；PG 按真实 frame 转换，不混淆 peer 与行位置，排序属性从 PG child 槽位恢复；C++ 分布规划/持久图校验复用完整 Gather 与前缀字段来源，Worker 原生窗口执行。机制及未来契约边界见[标准设计](../design/README.md#cumulative-window)。
+首批已实现 LocalPlan v10 无偏移累计 ROWS/RANGE、完整 frame 排序及窗口 STDDEV_SAMP；PG 按真实 frame 转换，不混淆 peer 与行位置，排序属性从 PG child 槽位恢复；C++ 分布规划/持久图校验复用完整 Gather 与前缀字段来源，Worker 原生窗口执行。机制及未来契约边界见[标准设计](../reference/sql-semantics.md#cumulative-window)。
 
 开发聚焦 4/4（31.22 秒），新增 12 个真实 Worker 场景（3 分区方式 × ROWS/RANGE × 非空/空），覆盖重复文件、多来源分区、NULL peer、方向/复合键、SUM/COUNT/MIN/MAX/AVG/STDDEV、持久化 roundtrip、拒绝不完整 Gather。resident 累积窗口入口连同既有排名/整分区窗口通过，新增 11 条合成 SQL 和非空原始 Q51，验证两条输出的 web 累计 15/85、FULL JOIN 缺失侧和 MAX 累计填充。初次误选旧 `.deps/pg-portal` 被 Portal patch provenance 拒绝；改用 CMake 当前 `.deps/pg-internal` 后成功，属于验证环境预检错误而非查询失败。日志 `runs/window-batch-focused.log`、`runs/window-batch-resident-v2.log`；未跑重型全回归或新窗口故障恢复。
 
@@ -445,7 +445,7 @@ resident 新 `--case rank-window` 开发通过，含 13 条合成 SQL、原始 Q
 
 原始 Q51 开发 case 接受且 ordered_equal，报告 [Q51](../../runs/window-batch-q51/report.json)；该原始 fixture 按 manifest 原字节引入，来源类型不变。整批原始验收仍待后续实现收尾。
 
-第二批：v11 追加 DENSE_RANK/ROW_NUMBER，同一 PG 窗口的多种排名分别生成自有结果字段，重复引用共享同一字段，顶层过滤仍在全部排名后。不同排名类型用独立原生节点，未实现共享计算；图版本升级使用 max，防止后续 AVG/STDDEV/累计节点将 v11 降为 v8/v10。机制与剩余分组集/标量子查询的具体证据、影响、最小方案已进入[标准设计](../design/README.md#remaining-relational-contracts)，未静默改变这些核心语义。
+第二批：v11 追加 DENSE_RANK/ROW_NUMBER，同一 PG 窗口的多种排名分别生成自有结果字段，重复引用共享同一字段，顶层过滤仍在全部排名后。不同排名类型用独立原生节点，未实现共享计算；图版本升级使用 max，防止后续 AVG/STDDEV/累计节点将 v11 降为 v8/v10。机制与剩余分组集/标量子查询的具体证据、影响、最小方案已进入[标准设计](../history/architecture-snapshot-2026-10-27.md#remaining-relational-contracts)，未静默改变这些核心语义。
 
 最终聚焦 4/4（44.51 秒），新增 DENSE_RANK 18、ROW_NUMBER 12 个真实 Worker 场景（加前批 RANK 18 与累计 12），同值/NULL/方向/空输入/持久化/不完整 Gather 拒绝均通过；ROW_NUMBER 使用覆盖全部输入字段的顺序做精确 bag oracle，不把未指定 ties 顺序当作错误。最终 resident 同一次验证含上述累计/整分区/排名全前置，新增 9 条多排名/同 spec/推送过滤/嵌套统计组合通过，原始非空 Q49/Q51/Q12/Q63 保留。日志 `runs/rank-family-focused.log`、`runs/rank-family-resident.log`。不重复被覆盖的较短 rank-window 入口，不跑重型全回归。
 
@@ -483,7 +483,7 @@ resident 新 `--case rank-window` 开发通过，含 13 条合成 SQL、原始 Q
 <a id="text-functions-v16"></a>
 ### SQL 能力矩阵与文本函数 v16
 
-基线 `722f4f9` 后续：新增 UPPER、LENGTH/CHAR_LENGTH、OCTET_LENGTH、BTRIM/LTRIM/RTRIM、REPLACE、STRPOS、REVERSE、LEFT/RIGHT；ScalarContract 最低协议版本贯穿 adapter、master 片段生成和 Worker 校验。沿现有 BoundPlan/Dataset/RDD/LocalPlan，不改变调度或共享计算边界。新增[能力矩阵](../development/sql-capabilities.md)，其待办不表示已迁移完成。
+基线 `722f4f9` 后续：新增 UPPER、LENGTH/CHAR_LENGTH、OCTET_LENGTH、BTRIM/LTRIM/RTRIM、REPLACE、STRPOS、REVERSE、LEFT/RIGHT；ScalarContract 最低协议版本贯穿 adapter、master 片段生成和 Worker 校验。沿现有 BoundPlan/Dataset/RDD/LocalPlan，不改变调度或共享计算边界。新增[能力矩阵](../development/capabilities.md)，其待办不表示已迁移完成。
 
 本批聚焦 6/6，40.59 秒（worker_local_plan、pg_adapter、typed_execution、bound_plan、frontend、local_plan）；Worker 原生测试覆盖 Unicode、组合音标、空串、NULL、重复、空搜索、显式 trim 集合和负数截取、wire roundtrip/v15拒绝及错误类型。真实 resident 专项 `runs/pg-resident-3_0am3ws/text-functions-acceptance.json` 通过：PG 编译→master→单机双 Worker、3 分区，覆盖 GROUP BY、COUNT DISTINCT、SUM、DISTINCT、Sort/Limit 和 Join；长度/位置结果 OID 23。附带原始非空 Q19/Q96 校验通过。未跑重型全仓及原始99条，历史78/99与Q88延长累计79只属于前序验收；物理多机、混合版本和超大字符串溢出压力未验证。
 

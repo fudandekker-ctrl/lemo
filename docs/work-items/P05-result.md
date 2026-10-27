@@ -1,6 +1,6 @@
 # P05：PostgreSQL 常驻 frontend 交付
 
-状态：完成，最终完整回归 49/49 通过。M02 已先完成并提交为 `5185fd0`，P05 实现验收基线为 `32de8d5`。未 push。标准设计仍唯一，参考文件的长期约束已归入[设计 3.1](../design/README.md#31-常驻-pg-frontend实现约束)。
+状态：完成，最终完整回归 49/49 通过。M02 已先完成并提交为 `5185fd0`，P05 实现验收基线为 `32de8d5`。未 push。标准设计仍唯一，参考文件的长期约束已归入[设计 3.1](../history/architecture-snapshot-2026-10-27.md#31-常驻-pg-frontend实现约束)。
 
 ## 实现结果
 
@@ -44,7 +44,7 @@ ctest --test-dir build -j1 --output-on-failure --output-junit runs/p05-final-32d
 
 ## 使用与限制
 
-部署、连接、Catalog 配置和 Schema 更新步骤见[常驻 frontend](../resident-frontend.md)，接口见[frontend–master 协议](../frontend-master-protocol.md)。
+部署、连接、Catalog 配置和 Schema 更新步骤见[常驻 frontend](../guides/deployment/frontend.md)，接口见[frontend–master 协议](../reference/protocols/frontend-master.md)。
 
 业务仅只读、READ COMMITTED 的语句级固定上下文，支持 autocommit 或 BEGIN READ ONLY。PG 本地事务只管理 PG 元信息/会话，不参与业务表事务、WAL、提交或两阶段事务；多语句可见不同业务版本，不承诺跨表原子快照。Schema 变化要求管理员同步 Foreign Table 并重新 PREPARE，未做远端自动失效通知。
 

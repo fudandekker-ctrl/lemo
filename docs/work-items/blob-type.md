@@ -24,6 +24,6 @@
 
 C++验证补充：Catalog重新打开、v40拒绝BLOB、有检查CAST持久化、含NUL/空BLOB/NULL的结果流及返回大小拒绝；6000行Parquet Writer按各字段分桶与原生Hash oracle一致；UUID/BLOB两种键分别运行保存计划、分布式Join/聚合、检查点加载与已发布结果核对。
 
-唯一汇总及制品：[report.json](../../runs/blob-validation/report.json)、[artifact.json](../../runs/blob-validation/artifact.json)、[聚焦日志](../../runs/blob-validation/focused.log)、[真实PG专项](../../runs/pg-resident-accrcj6b/blob-acceptance.json)。测试注册保留在常规CTest内，不要求每个连续类型切片都跑全量。
+唯一汇总及制品：`runs/blob-validation/report.json`（当前工作区未保留）、`runs/blob-validation/artifact.json`（当前工作区未保留）、`runs/blob-validation/focused.log`（当前工作区未保留）、`runs/pg-resident-accrcj6b/blob-acceptance.json`（当前工作区未保留）。测试注册保留在常规CTest内，不要求每个连续类型切片都跑全量。
 
 这些证据仅为macOS同机多进程；不证明物理多机、Linux、混合版本、未开放的格式/函数或BLOB任务执行中崩溃重算。开发期间修复了测试脚本字符串转义和C++测试SQL字符串拼接，未发生引擎测试失败。

@@ -4,7 +4,7 @@
 
 ## 交付范围
 
-`tools/console/server.py` 和 `web/` 提供本地 SQL 工作台、真实 EXPLAIN/执行、实际 Stage/Attempt、精确结果预览/Parquet 下载、历史与 Worker 资源。没有引入前端构建依赖或修改 C++ 引擎、调度、协议。运行和边界见 [控制台说明](../console.md)。
+`tools/console/server.py` 和 `web/` 提供本地 SQL 工作台、真实 EXPLAIN/执行、实际 Stage/Attempt、精确结果预览/Parquet 下载、历史与 Worker 资源。没有引入前端构建依赖或修改 C++ 引擎、调度、协议。运行和边界见 [控制台说明](../guides/deployment/console.md)。
 
 复用 `compile.py` 的私有 PG 路径；为控制台进程退出增加 SIGTERM 清理、专用子进程组和调用方指定新建 run-dir，避免遗留自己的 initdb/PG。不接入或停止已有数据库。
 

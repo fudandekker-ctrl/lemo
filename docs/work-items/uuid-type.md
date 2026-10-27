@@ -24,7 +24,7 @@
 
 真实resident单机双Worker/三分区专项：19条查询、4组UUID/NULL原生二进制输入返回，Statement/Portal Describe均OID2950；3份物理计划分别保存范围排序、分组、双侧UUID键Hash Join，后者核对两侧字段2的3桶Hash Exchange。C++ Writer在6000行跨chunk数据上按各字段分别分桶并与原生Hash oracle比较；UUID检查点加载与已发布结果恢复核对也通过。
 
-唯一汇总：[report.json](../../runs/uuid-validation/report.json)；[制品摘要](../../runs/uuid-validation/artifact.json)、[完整注册集合](../../runs/uuid-validation/registered-final.json)、[主日志](../../runs/uuid-validation/final-main.log)、[metadata日志](../../runs/uuid-validation/final-metadata.log)、[UUID真实SQL/物理计划证据](../../runs/pg-resident-twm6vjkp/uuid-acceptance.json)。
+唯一汇总：`runs/uuid-validation/report.json`（当前工作区未保留）；`runs/uuid-validation/artifact.json`（当前工作区未保留）、`runs/uuid-validation/registered-final.json`（当前工作区未保留）、`runs/uuid-validation/final-main.log`（当前工作区未保留）、`runs/uuid-validation/final-metadata.log`（当前工作区未保留）、`runs/pg-resident-twm6vjkp/uuid-acceptance.json`（当前工作区未保留）。
 
 开发失败及复验保留在`runs/uuid-validation/focused*.log`：首次PG专项误继承private-debug环境；检查点测试先错误要求AQE前后布局相同、随后持锁重复获取目录，再误用terminal-query任务resume，均改为核对类型并按发布恢复接口处理。真实接入缺口为范围排序版本丢失和UUID→DOUBLE分桶失败；分别修复后，聚焦typed_execution通过62.85秒、PG专项通过21.73秒。物理计划断言曾依赖错误reason文案，改为检查实际序列化Exchange；最终新增专项23.59秒通过。
 

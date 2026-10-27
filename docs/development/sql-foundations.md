@@ -1,8 +1,8 @@
 # PG → C++ SQL 基础能力持续补齐
 
-本任务基线为 main `2197639`，工作分支 `codex/sql-foundations`。职责与语义遵循[标准设计](../design/README.md)，验证选择遵循[测试规则](../testing.md)。本文是本任务缺口清单，不替代[能力矩阵](sql-capabilities.md)。既有 TPC-DS 累计正确证据不代表本任务范围完成。
+本任务基线为 main `2197639`，工作分支 `codex/sql-foundations`。职责与语义遵循[标准设计](../design/README.md)，验证选择遵循[测试规则](../testing/README.md)。本文是本任务缺口清单，不替代[能力矩阵](capabilities.md)。既有 TPC-DS 累计正确证据不代表本任务范围完成。
 
-当前main复核：`55517b0`（框架/时序观测，main自身仍为v45基线）的19个提交已合并到本SQL工作分支，整合时保留本分支v61与G7求值修复；后续C14/H2已推进到v63。整合后的构建与私有请求隔离聚焦验证通过；完整注册91项首轮89通过，两项旧窗口门禁已修正为结果校验。复验另暴露本机RPC连接超时/Worker lost及容量期限，综合resident尚未取得最终绿灯，详见M1证据；不把本分支SQL能力报告成main现状。
+当前已同步本地 main `ba53a9b`，整合其Exchange复用/Hash属性沿用和文档重组，保留本SQL分支v66及窗口/子查询/目标SRF修复。合并制品构建、模块/适配器检查、Exchange专项及135条PG结果对照通过，详见[整合记录](../work-items/sql-foundations.md#main-refresh-a2)。这不是全仓回归；原M1的RPC/容量期限证据未因此关闭，也不把本分支能力报告为main自身验收。
 
 ## 基线审计
 
@@ -21,7 +21,7 @@
 - NTILE已接v54：固定PG `windowfuncs.c::window_ntile`在分区首次非NULL桶数处初始化，初始化后忽略后续桶数；前缀NULL行返回NULL但分区总行数仍完整。Worker按原始分区行和当前行位置按需计算，未直接套DuckDB逐行桶数语义；更多消费者组合仍须审计。
 - LAG/LEAD可失败参数由v50、FIRST/LAST/NTH由v51补按需求值；NTH非正索引当前经既有远端错误返回，不宣称PG 22016映射已实现。这些是继续实现/评估的实际缺口，不作为总目标完成理由。
 
-- C13已接窗口聚合FILTER的类型化CASE降低，保留分区/帧/排名取值与NULL/错误需求域；COUNT(*)和多参数、REGR_COUNT守卫及定型后重载沿现有表示，无新版本，见[契约](../design/README.md#window-filter-case)。
+- C13已接窗口聚合FILTER的类型化CASE降低，保留分区/帧/排名取值与NULL/错误需求域；COUNT(*)和多参数、REGR_COUNT守卫及定型后重载沿现有表示，无新版本，见[契约](../reference/sql-foundations.md#window-filter-case)。
 
 - C10已修复可失败窗口聚合参数的提前求值：先按帧/EXCLUDE选择原字段，再用原生表达式及同一聚合函数计算；COUNT空帧为0，其他聚合类型NULL，选中行错误保留，PG REGR_COUNT经C11/v61显式守卫保留两个参数的错误，普通多参数COUNT契约保持。完整分区、简单无分区匹配顺序LIMIT前缀可用；Filter/分区有限消费者、状态自身错误及一般嵌套需求域继续补齐，不能外推为所有窗口消费者完成。
 

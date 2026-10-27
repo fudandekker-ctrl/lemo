@@ -10,7 +10,7 @@ Worker 根目录保存稳定 ID，进程和注册代分别隔离。反向 invent
 
 运行时调度接口改为可选 discover/reserve/release/valid/accept/finish_query hooks，默认静态入口继续保留。准入占用是实际活动与预留 key 的并集，多个查询原子共享；未知 submit/终止不乐观释放，query close 确认后回收。选择结果与成员租约核验同锁，Remote v5 token 防止重连后的旧 submit 混入。原 Task/Attempt、结果选择日志、重试、检查点、lineage 和静态恢复接口保留。
 
-[标准架构](../design/README.md)记录职责与差距；[常驻集群](../cluster.md)记录可复制使用步骤及线协议。原测试页面继续使用静态 Worker，本轮不迁移。
+[标准架构](../design/README.md)记录职责与差距；[常驻集群](../guides/deployment/cluster.md)记录可复制使用步骤及线协议。原测试页面继续使用静态 Worker，本轮不迁移。
 
 ## 验证
 

@@ -16,6 +16,7 @@ struct Dataset {
     Schema schema;
     std::optional<TableDefinition> source;
     bool shared_materialization = false;
+    std::string source_identity = {}; // Compilation-only stable catalog binding; no runtime/wire identity.
 };
 struct DatasetOperator {
     uint32_t id = 0;

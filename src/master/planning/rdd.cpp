@@ -15,6 +15,39 @@ void require(bool ok,const char *message) {
 std::vector<uint32_t> domain(uint32_t n) {
     std::vector<uint32_t> result(n);std::iota(result.begin(),result.end(),0);return result;
 }
+// Compile-time guarantees, derived from actual input dependencies, never from
+// source file counts or a requested Dataset distribution. Each field is an
+// alternative single-column key using the runtime's fixed Hash/bucket rule.
+using HashFields = std::set<uint32_t>;
+std::map<uint32_t,HashFields> output_hash_fields(const LocalPlan &plan,
+    const std::map<uint32_t,HashFields> &inputs) {
+    std::map<uint32_t,HashFields> outputs;
+    // Restrict propagation to the first supported slice. Shared field-origin
+    // tracing is also used by validate_rdd_graph; it proves identity, not layout.
+    const bool supported = std::all_of(plan.nodes.begin(),plan.nodes.end(),[](const auto &node) {
+        return node.kind == LocalNodeKind::Input || node.kind == LocalNodeKind::Filter ||
+            node.kind == LocalNodeKind::Project || node.kind == LocalNodeKind::InnerJoin;
+    });
+    for (const auto &output : plan.outputs) {
+        auto &fields = outputs[output.id];
+        if (!supported) continue;
+        const auto root = std::find_if(plan.nodes.begin(),plan.nodes.end(),
+            [&](const auto &node) { return node.id == output.node; });
+        for (const auto &field : root->schema) {
+            const auto origins = rdd_field_origins(plan,output.node,field.id);
+            if (!origins.empty() && std::all_of(origins.begin(),origins.end(),[&](const auto &origin) {
+                const auto input = inputs.find(origin.first);
+                if (input == inputs.end() || !input->second.count(origin.second)) return false;
+                const auto port = std::find_if(plan.inputs.begin(),plan.inputs.end(),
+                    [&](const auto &p) { return p.id == origin.first; });
+                const auto source = std::find_if(port->schema.begin(),port->schema.end(),
+                    [&](const auto &f) { return f.id == origin.second; });
+                return source != port->schema.end() && source->type == field.type;
+            })) fields.insert(field.id);
+        }
+    }
+    return outputs;
+}
 void split_source(RDD &result,const TableDefinition &source,const ScanPlanningOptions &scan,RDDGraph &graph) {
         std::vector<PlanInput> files;
         for(const auto &file:source.files) {require(!file.empty(),"empty source file");files.push_back({std::filesystem::absolute(file).lexically_normal(),{}});}
@@ -78,11 +111,12 @@ RDDGraph plan_rdds(const DatasetGraph &data,uint32_t partitions,ScanPlanningOpti
     std::map<uint32_t,const Dataset *> datasets;
     std::map<uint32_t,const DatasetOperator *> producers;
     std::map<uint32_t,size_t> rdds;
+    std::map<uint32_t,HashFields> hash_fields;
     std::set<uint32_t> built;
     for(const auto &dataset:data.datasets)datasets.emplace(dataset.id,&dataset);
     for(const auto &op:data.operators)for(const auto &output:op.outputs)producers.emplace(output.dataset_id,&op);
     const auto add=[&](uint32_t id,std::vector<uint32_t> ids) {
-        RDD rdd;rdd.id=id;rdd.dataset_id=id;rdd.schema=datasets.at(id)->schema;rdd.shared_materialization=datasets.at(id)->shared_materialization;rdd.partitions=std::move(ids);
+        RDD rdd;rdd.id=id;rdd.dataset_id=id;rdd.schema=datasets.at(id)->schema;rdd.shared_materialization=datasets.at(id)->shared_materialization;rdd.source_identity=datasets.at(id)->source_identity;rdd.partitions=std::move(ids);
         rdds.emplace(id,graph.rdds.size());graph.rdds.push_back(std::move(rdd));
     };
     std::function<void(uint32_t)> plan=[&](uint32_t id) {
@@ -116,15 +150,25 @@ RDDGraph plan_rdds(const DatasetGraph &data,uint32_t partitions,ScanPlanningOpti
         }
         if(children.empty())children=op.inputs.empty()?std::vector<uint32_t>{0}:domain(partitions);
         size_t union_partition=0;
+        std::map<uint32_t,HashFields> input_hash_fields;
         for(const auto &input:op.inputs) {
             const auto &parent=graph.rdds.at(rdds.at(input.dataset_id));
             RDDDependency dependency;dependency.rdd_id=parent.id;dependency.port=input.port;
-            if(input.distribution==DataDistribution::Preserve) {
+            const bool satisfies_hash = output_root->kind == LocalNodeKind::InnerJoin &&
+                input.distribution == DataDistribution::Hash &&
+                parent.partitions == domain(partitions) && hash_fields[parent.id].count(input.key_field);
+            if(input.distribution==DataDistribution::Preserve || satisfies_hash) {
                 dependency.kind=DependencyKind::Narrow;
                 if(union_all || parent.partitions!=children) {
                     for(auto child:children)dependency.partition_map.push_back({child,{}});
                     for(size_t i=0;i<parent.partitions.size();++i)dependency.partition_map[(union_all?union_partition++:i)%children.size()].parents.push_back(parent.partitions[i]);
                 }
+                if (!union_all && parent.partitions == children)
+                    input_hash_fields[input.port] = hash_fields[parent.id];
+                if (satisfies_hash && graph.strategy_reason.size() < 32000)
+                    graph.strategy_reason += "RDD op " + std::to_string(op.id) + " input " +
+                        std::to_string(input.port) + ": existing Hash field " + std::to_string(input.key_field) +
+                        " / buckets " + std::to_string(partitions) + " satisfies requirement; Narrow; ";
             } else {
                 RDDExchange exchange;exchange.id=graph.exchanges.size()+1;exchange.rdd_id=parent.id;
                 exchange.kind=input.distribution==DataDistribution::Range?ExchangeKind::Range:input.distribution==DataDistribution::Hash?ExchangeKind::Hash:
@@ -141,11 +185,20 @@ RDDGraph plan_rdds(const DatasetGraph &data,uint32_t partitions,ScanPlanningOpti
                 });
                 if(shared!=graph.exchanges.end())dependency.exchange=shared->id;
                 else {dependency.exchange=exchange.id;graph.exchanges.push_back(exchange);}
+                if (exchange.kind == ExchangeKind::Hash) input_hash_fields[input.port] = {input.key_field};
+                if (exchange.kind == ExchangeKind::Hash && output_root->kind == LocalNodeKind::InnerJoin &&
+                    graph.strategy_reason.size() < 32000)
+                    graph.strategy_reason += "RDD op " + std::to_string(op.id) + " input " +
+                        std::to_string(input.port) + ": Hash field " + std::to_string(input.key_field) +
+                        " / buckets " + std::to_string(partitions) +
+                        " not proven in exact parent domain; HashExchange; ";
             }
             physical.inputs.push_back(std::move(dependency));
         }
+        const auto output_hash = output_hash_fields(op.computation,input_hash_fields);
         for(const auto &output:op.outputs) {
             add(output.dataset_id,children);physical.outputs.push_back({output.port,output.dataset_id});
+            hash_fields[output.dataset_id] = output_hash.at(output.port);
         }
         graph.operators.push_back(std::move(physical));built.insert(op.id);
     };

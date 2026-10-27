@@ -1,5 +1,6 @@
 #include "cspark/master/planning.hpp"
 #include "fragment_boundaries.hpp"
+#include "exchange_reuse.hpp"
 #include <algorithm>
 #include <functional>
 #include <regex>
@@ -25,10 +26,11 @@ struct Fragment {
     PlanTask task;
     uint32_t next_node=0;
     std::set<std::pair<uint32_t,uint32_t>> boundaries;
+    std::map<std::pair<uint32_t,uint32_t>,std::pair<uint32_t,uint32_t>> exchange_aliases;
 };
 class StagePlanner {
 public:
-    explicit StagePlanner(const RDDGraph &graph, std::vector<planning_detail::FragmentBoundary> *boundaries=nullptr):graph_(graph),boundaries_(boundaries) {
+    explicit StagePlanner(const RDDGraph &graph, std::vector<planning_detail::FragmentBoundary> *boundaries=nullptr):graph_(graph),boundaries_(boundaries),equivalence_(graph) {
         for(const auto &dataset:graph.rdds)datasets_.emplace(dataset.id,&dataset);
         for(const auto &op:graph.operators)for(const auto &output:op.outputs)producers_.emplace(output.rdd_id,&op);
         for(const auto &exchange:graph.exchanges)exchanges_.emplace(exchange.id,&exchange);
@@ -59,6 +61,9 @@ private:
     std::map<uint32_t,const RDDExchange *> exchanges_;
     std::map<uint32_t,PlanStage> stages_;
     std::map<uint32_t,Produced> materialized_,shuffle_stages_;
+    planning_detail::ExchangeEquivalence equivalence_;
+    std::map<std::string,uint32_t> semantic_exchanges_;
+    std::map<uint32_t,uint32_t> exchange_representatives_;
     uint32_t next_stage_=0;
     std::map<std::string,uint32_t> read_groups_;
     uint32_t leaf(Fragment &fragment,std::map<std::string,uint32_t> &port_ids,const std::string &key,
@@ -109,8 +114,20 @@ private:
     }
     Produced shuffle(uint32_t id) {
         auto found=shuffle_stages_.find(id);if(found!=shuffle_stages_.end())return found->second;
+        const auto key=equivalence_.key(*exchanges_.at(id));
+        if(key) {
+            const auto shared=semantic_exchanges_.find(*key);
+            if(shared!=semantic_exchanges_.end()) {
+                const auto representative=shared->second;
+                exchange_representatives_.emplace(id,representative);
+                const auto produced=shuffle_stages_.at(representative);
+                shuffle_stages_.emplace(id,produced);return produced;
+            }
+        }
         auto produced=build_stage(exchanges_.at(id)->rdd_id,exchanges_.at(id),false);
-        shuffle_stages_.emplace(id,produced);return produced;
+        shuffle_stages_.emplace(id,produced);exchange_representatives_.emplace(id,id);
+        if(key)semantic_exchanges_.emplace(*key,id);
+        return produced;
     }
     Produced build_stage(uint32_t dataset,const RDDExchange *exchange,bool register_materialization) {
         const auto stage_id=next_stage_++;
@@ -139,8 +156,12 @@ private:
             const auto encoded=encode_local_plan(fragment.plan);
             if(!stage.local_plan) {stage.local_plan=fragment.plan;canonical=encoded;}
             else if(canonical!=encoded)fragment.task.local_plan=fragment.plan;
-            if(boundaries_)for(const auto &b:fragment.boundaries)
-                boundaries_->push_back({b.first,stage_id,partition,b.second});
+            if(boundaries_)for(const auto &b:fragment.boundaries) {
+                planning_detail::FragmentBoundary boundary{b.first,stage_id,partition,b.second};
+                const auto alias=fragment.exchange_aliases.find(b);
+                if(alias!=fragment.exchange_aliases.end())boundary.reused_exchange=alias->second;
+                boundaries_->push_back(std::move(boundary));
+            }
             stage.tasks.push_back(std::move(fragment.task));
         }
         std::map<uint32_t,std::set<uint32_t>> aliases;
@@ -240,7 +261,26 @@ private:
                         inputs.push_back({{},ProducerPartition{produced.stage,producer,0,produced.port}});
                     const auto kind=(dependency->kind==DependencyKind::HashExchange || dependency->kind==DependencyKind::RangeExchange)?PartitionReadKind::Shuffle:
                         dependency->kind==DependencyKind::Broadcast?PartitionReadKind::Broadcast:PartitionReadKind::Gather;
-                    result=leaf(fragment,port_ids,child_path+"/exchange/"+std::to_string(dependency->exchange),parent.id,kind,dependency->exchange,inputs);
+                    const auto representative=exchange_representatives_.at(dependency->exchange);
+                    const auto canonical=exchanges_.at(representative)->rdd_id;
+                    const bool alias=datasets_.at(canonical)->schema!=parent.schema;
+                    result=leaf(fragment,port_ids,child_path+"/exchange/"+std::to_string(dependency->exchange),alias?canonical:parent.id,kind,representative,inputs);
+                    if(!alias && representative!=dependency->exchange && boundaries_)
+                        fragment.exchange_aliases.emplace(std::make_pair(parent.id,result),std::make_pair(dependency->exchange,representative));
+                    if(alias) {
+                        // ReusedExchangeExec-style output mapping in this same
+                        // task: restore the requested attributes, never a Stage.
+                        LocalPlanNode project;project.id=fragment.next_node++;project.kind=LocalNodeKind::Project;
+                        project.children={result};project.schema=parent.schema;
+                        for(const auto &field:datasets_.at(canonical)->schema)
+                            project.expressions.push_back(std::make_shared<const BoundExpression>(BoundExpression{
+                                ExpressionKind::Column,field.type,field.nullable,0,field.id,{},field.name,0,{}}));
+                        result=project.id;fragment.plan.nodes.push_back(std::move(project));
+                        if(boundaries_) {
+                            fragment.boundaries.emplace(parent.id,result);
+                            fragment.exchange_aliases.emplace(std::make_pair(parent.id,result),std::make_pair(dependency->exchange,representative));
+                        }
+                    }
                 }
                 translated.emplace(id,result);return result;
             }

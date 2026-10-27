@@ -1,0 +1,100 @@
+# 常驻集群部署与管理
+
+默认 master 接收自有计划和固定来源，正常业务 SQL 通过[常驻 frontend](frontend.md)。依赖、构建和首次部署见[项目 README](../../../README.md)，Worker 资源配置见[指南](worker.md)。
+
+## 启动与查询
+
+各进程使用独立根目录；输入文件须存在，且来源与 frontend 映射匹配：
+
+```sh
+./build/cspark coordinator-serve 127.0.0.1:19090 runs/coordinator --table orders=/absolute/a.parquet --frontend-role "$USER"
+./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker-a
+./build/cspark join-worker 127.0.0.1:19090 127.0.0.1:19092 runs/worker-b
+```
+
+按 frontend 指南 init/start/bind 后使用 psql。AQE 默认开启；master 启动参数 `--aqe on|off` 只影响新查询策略，恢复保留原上下文及已提交修订。
+
+```sh
+./build/cspark cluster-members 127.0.0.1:19090
+./build/cspark cluster-status 127.0.0.1:19090 REQUEST_ID
+./build/cspark cluster-cancel 127.0.0.1:19090 REQUEST_ID
+```
+
+跨机器使用互相可达的真实地址和 `--advertise-host HOST`，并保证查询文件服务可达；回环地址不能跨机器使用。地址接口存在不代表物理多机已验证。
+
+旧 `cluster-sql` / `cluster-submit --sql` 需要显式 `--sql-compat on`，仅作为兼容入口，不用于正常 PG 部署。旧命令、私有 fixture 与历史 SQL 限制见[历史记录](../../history/cluster-snapshot-2026-10-27.md)。
+
+## 启动后的检查与常见故障
+
+完成 frontend 绑定后，先用 psql 执行部署指南中的聚合查询，再用 cluster-members 核对 Worker 的启动身份、成员状态和生效槽位。成功返回行才说明本次查询链路可用，不代表其他来源或故障恢复已经验证。
+
+| 现象 | 首先检查 | 处理边界 |
+|---|---|---|
+| 无法连接 PG | frontend status、socket/port、认证及密码文件 | 按[frontend 部署](frontend.md#一次部署常驻运行)修正连接，不改用私有 PG 掩盖故障 |
+| Worker 不在线或被拒绝 | members、Worker 启动日志、相互可达地址、Task/Remote/依赖版本 | 修正部署或升级匹配制品，不通过降低版本检查让未知节点进入 |
+| 查询等待容量 | cluster-status 与 cluster-diagnostics 的等待原因、成员 slots/reserved/occupied | 区分排队、drain 与未知在途任务，不强行释放尚未确认终止的预留 |
+| 来源/Schema 不匹配 | master 来源注册、Foreign Table 映射及缓存 PREPARE | 按固定 Schema 同步映射并重新准备，不静默改读 latest 或改写来源类型 |
+| 查询成功但取结果失败 | 消费租约、Worker 原进程代、结果暂存预算和摘要 | 执行成功与消费失败分别报告；游标已返回行后不自动重跑，见[结果契约](../../reference/protocols/frontend-master.md#结果游标-v1已接入) |
+| 写入连接中断或提交未知 | 原操作 ID、不可变日志及提交回执 | 按[恢复指南](../recovery.md)核对，不换身份重写或删除文件 |
+
+## 显式 SQL 兼容入口
+
+此入口只用于需要旧 SQL 服务接口的调试/兼容调用，正常用户仍使用 PG。前提是 master 注册本地来源并显式传 `--sql-compat on`；编译使用已有 resident DSN，私有 PG 仅在历史 fixture 显式启用。输出目录和文件目标必须新建：
+
+```sh
+./build/cspark cluster-submit 127.0.0.1:19090 example-001 --sql 'SELECT COUNT(*) AS n FROM orders'
+./build/cspark cluster-status 127.0.0.1:19090 example-001
+./build/cspark cluster-result 127.0.0.1:19090 example-001 runs/result-001.parquet
+./build/cspark cluster-cancel 127.0.0.1:19090 example-001
+```
+
+cluster-result 仅在查询成功后取回结果，并核对大小/SHA-256；异步 submit 返回 accepted 不表示完成。相同 request ID/SQL/分区数重放幂等，不同内容拒绝；中断客户端不等于远端取消，需保存 ID 再查状态。消费完成再 release，release 会删除该查询的恢复资料。默认 master 没有打开 SQL 兼容入口时应拒绝，不回落到本地业务执行。
+
+历史基线保留旧命令和初次验收；本节才是兼容入口的当前操作说明。
+
+## FIFO 与执行诊断
+
+真实集群在 Registry 同一把容量锁下检查前序就绪任务、成员资格并预留，防止槽位在探测与预留之间释放时后序查询插队。master 按查询接纳顺序裁决已就绪任务，查询内按就绪登记顺序；仅排队或编译中的前序查询不占槽，不抢占在途任务。前序任务在可用节点上无法执行时，后续查询可以使用剩余容量。普通重试保留查询优先级，输入丢失的依赖修复经原查询协调器重新提交任务子集，不改变固定计划。输入失效时该任务集先退役并停止新派发，后台核对旧在途执行；DAG 可以组织必要上游修复，其他查询及无关分支继续使用可用容量。未知终止仍保留预留。
+
+```sh
+./build/cspark cluster-diagnostics 127.0.0.1:19090
+./build/cspark cluster-release 127.0.0.1:19090 example-001
+```
+
+`diagnostics` 返回 FIFO 接纳序号、就绪数量、累计派发数和等待原因（`no_ready_tasks` / `waiting_capacity` / `fifo_predecessor`），随后列出 Worker 容量、活动/预留 Attempt、待确认关闭的查询及查询终态。各部分分别加锁取快照，不承诺跨模块原子快照。服务的 `scheduling.log` 记录有序的全局槽位授予事件及 ready-to-reserve 的 `wait_ns`（包含容量等待，不是单次裁决耗时）；它表示预留成功，不保证 Worker 已接收。日志失败在诊断中标注 `diagnostic_failed=1`，不会撤销已经成功的资源预留。
+
+查询目录 `stages.log` 记录依赖等待、就绪、提交、完成、失效、失败及取消；`stage-rounds/` 标记消费过的轮次。恢复时仍须重验原有 Attempt 检查点与输出；Stage 日志不能作为结果证据。`events.log` 保留原有列并追加 `round=N` 关联执行轮次；恢复的旧 Attempt 没有新轮次证据时为 0。成功与失败 Attempt 不合计为有效数据统计。
+
+旧 SQL 兼容接口结果完成后仍由客户端持有消费权，不自动删除；新类型化计划接口另有消费租约和结果游标引用。`release` 只接受终态且已清理完成的查询：撤销结果下载入口、释放内存索引并删除该查询目录中的生成文件，不删除注册表来源文件或其他查询数据。该操作会放弃此查询的手动恢复资料，需在结果消费完成后调用。相同 ID 的重复 release 幂等；同一服务启动内保留小型 released 标记，原 ID 不可重新提交。服务重启仍按独立 session 命名空间处理。
+
+## 成员与资源
+
+Worker 根目录 `worker.id` 是 32 位十六进制稳定身份；每次进程启动的新 incarnation 标识本次执行进程。注册记录另含 registration，租约过期重入及重启均更换，正常注册重发不更换。活跃身份不能被另一地址覆盖；换地址重启需等待旧租约过期。根目录独占锁防止同目录两个 Worker 同时运行，不能把 worker.id 复制给另一个节点。
+
+Worker 主动每 500ms 心跳；Coordinator 对 Worker 反向读取 inventory，默认 5000ms 未完成有效心跳即标记 lost。inventory 核对稳定 ID、incarnation、DuckDB v1.4.3、Task v5/Remote v7、Hash 语义及当前生效资源版本/预算。Worker 使用 `CSPARK_WORKER_THREADS` / `CSPARK_WORKER_MEMORY_BYTES` 设置；默认两个槽位共享一个常驻实例；fixed 配额及在线调整详见[单机 Worker](worker.md)；资源预留是槽位准入，不是操作系统内存硬限制。
+
+members 每行字段为 ID、incarnation、registration、endpoint、state、slots、threads、memory_bytes、reserved、occupied。occupied 是实际活动和预留 Attempt key 的并集；实际活动包含正在取消但尚未退出的执行器，因此瞬时值可以高于槽位，期间停止新预留。每个任务原子预留后才能提交，多个查询共享同一成员表。
+
+```sh
+./build/cspark cluster-drain 127.0.0.1:19090 WORKER_ID
+./build/cspark cluster-resume 127.0.0.1:19090 WORKER_ID
+```
+
+draining 节点不接新任务，已接任务可以完成；resume 恢复接任务。排空意图跨节点失联和重入保留，Coordinator 重启后不保留。失联及网络超时不证明旧进程停止：未确认结束的预留保守保留到查询关闭确认或该注册代失效，不会立刻给另一查询复用。新一代 inventory 中的旧活动任务继续占槽。心跳会重试未完成的 query close 以回收资源。
+
+Worker 重连前清空本地 admission token，注册成功后安装新 token。迟到 submit 若 token 过期被拒绝；尚待注册则返回 busy。已运行任务不因换 token 自动消失；Coordinator 只能在同一注册代租约有效时选中结果。任务依然保存 Attempt reservation、请求、选择日志、查询终态和物化统计，沿用原重试/lineage 修复路径。
+
+## 服务边界与关闭
+
+当前常驻 master 使用一个全局 TaskScheduler 控制线程；最多 64 个活跃查询调用上下文、64 个排队项及 1024 个保留查询。调用上下文承担规划、DAG 事件消费和最终交付，活跃名额满时新接请求继续排队，排队或登记满时显式拒绝；不再固定为两个同步查询执行线程。通信池为 8 线程、结果池为 4 线程，各最多 256 个待执行工作；饱和时调度等待，不增加 Worker 槽位。采用上述就绪任务 FIFO；没有公平调度、多租户配额或动态资源分配保证。保留查询可显式 release，避免终态索引永久占满。无 Worker 时已接查询可以等待加入，最长受现有 admission timeout 约束。参数错误和不支持的 SQL 在编译阶段转 failed，不回退其他绑定器。
+
+Coordinator 根目录由进程锁独占，每次启动创建新的 `session-*` 命名空间。成员表、request ID、状态索引只在内存；重启后 Worker 会自动重新注册，但旧查询不会自动接管，旧 request ID 不具备跨进程幂等保证。持久查询目录和原恢复工具保留，人工恢复需在原入口的约束下使用；不可把此能力当作 Coordinator HA。SIGINT/SIGTERM 会取消在执行查询、加入查询线程后退出；编译中的私有 PG 调用须先返回。
+
+SQL 支持范围见[能力矩阵](../../development/capabilities.md)；受限 AQE 已接入，独立 Shuffle Service、HA 和容量仍需独立工作与验证。
+
+
+## 输入、结果预算与恢复
+
+输入下载准入、广播 payload、结果保留和本地结果暂存分别计量，不与 DuckDB 内存预算混为一谈。完整分区需能容纳在相应预算内；删除失败或在途发送未排空时不能提前归还容量。字段、默认预算和能力协商见[集群协议参考](../../reference/protocols/cluster.md)。
+
+服务重启不会自动接管所有旧查询；人工续跑、发布核对和表交接见[恢复指南](../recovery.md)。查询执行终态、消费失效和资源释放分别处理。

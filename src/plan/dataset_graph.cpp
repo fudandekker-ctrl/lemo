@@ -20,6 +20,30 @@ std::vector<uint32_t> rdd_parents(const RDDDependency &dependency,uint32_t child
     if(dependency.kind==DependencyKind::Broadcast || dependency.kind==DependencyKind::Gather) return parents;
     return {child};
 }
+std::vector<RDDFieldOrigin> rdd_field_origins(const LocalPlan &plan,uint32_t node_id,uint32_t field) {
+    const auto node=std::find_if(plan.nodes.begin(),plan.nodes.end(),[&](const auto &n){return n.id==node_id;});
+    if(node->kind==LocalNodeKind::Input)return {{node->input_port,field}};
+    if(node->kind==LocalNodeKind::Filter || node->kind==LocalNodeKind::Sort || node->kind==LocalNodeKind::Limit || node->kind==LocalNodeKind::LocalTopK)return rdd_field_origins(plan,node->children[0],field);
+    if(is_window_node(node->kind)){
+        const auto child=std::find_if(plan.nodes.begin(),plan.nodes.end(),[&](const auto &n){return n.id==node->children[0];});
+        if(std::any_of(child->schema.begin(),child->schema.end(),[&](const auto &f){return f.id==field;}))return rdd_field_origins(plan,child->id,field);
+        return {};
+    }
+    if(node->kind==LocalNodeKind::UnionAll) {
+        std::vector<RDDFieldOrigin> result;
+        for(auto child:node->children) {auto source=rdd_field_origins(plan,child,field);if(source.empty())return {};result.insert(result.end(),source.begin(),source.end());}
+        return result;
+    }
+    auto f=std::find_if(node->schema.begin(),node->schema.end(),[&](const auto &column){return column.id==field;});
+    const auto index=static_cast<size_t>(f-node->schema.begin());
+    if(index>=node->expressions.size())return {};
+    const auto &e=node->expressions[index];
+    if(e->kind!=ExpressionKind::Column)return {};
+    // NULL synthesis changes the value domain of the non-preserved side.
+    if(node->kind==LocalNodeKind::FullJoin || (node->kind==LocalNodeKind::LeftJoin && e->relation_id==1) ||
+       (node->kind==LocalNodeKind::RightJoin && e->relation_id==0))return {};
+    return rdd_field_origins(plan,node->children[e->relation_id],e->column_id);
+}
 void validate_dataset_graph(const DatasetGraph &graph) {
     require(!graph.datasets.empty() && graph.datasets.size()<=10000 && graph.operators.size()<=10000,"data graph size");
     std::map<uint32_t,const Dataset *> datasets;
@@ -189,31 +213,9 @@ void validate_rdd_graph(const RDDGraph &graph) {
         std::map<uint32_t,std::set<uint32_t>> partitions;
         bool operator==(const Layout &other) const {return buckets==other.buckets && partitions==other.partitions;}
     };
-    using Origin=std::pair<uint32_t,uint32_t>; // local input port, stable field.
-    std::function<std::vector<Origin>(const RDDOperator &,uint32_t,uint32_t)> origins;
-    origins=[&](const RDDOperator &op,uint32_t node_id,uint32_t field)->std::vector<Origin> {
-        const auto node=std::find_if(op.local_plan.nodes.begin(),op.local_plan.nodes.end(),[&](const auto &n){return n.id==node_id;});
-        if(node->kind==LocalNodeKind::Input)return {{node->input_port,field}};
-        if(node->kind==LocalNodeKind::Filter || node->kind==LocalNodeKind::Sort || node->kind==LocalNodeKind::Limit || node->kind==LocalNodeKind::LocalTopK)return origins(op,node->children[0],field);
-        if(is_window_node(node->kind)){
-            const auto child=std::find_if(op.local_plan.nodes.begin(),op.local_plan.nodes.end(),[&](const auto &n){return n.id==node->children[0];});
-            if(std::any_of(child->schema.begin(),child->schema.end(),[&](const auto &f){return f.id==field;}))return origins(op,child->id,field);
-            return {};
-        }
-        if(node->kind==LocalNodeKind::UnionAll) {
-            std::vector<Origin> result;
-            for(auto child:node->children) {auto source=origins(op,child,field);if(source.empty())return {};result.insert(result.end(),source.begin(),source.end());}
-            return result;
-        }
-        auto f=std::find_if(node->schema.begin(),node->schema.end(),[&](const auto &column){return column.id==field;});
-        const auto index=static_cast<size_t>(f-node->schema.begin());
-        if(index>=node->expressions.size())return {};
-        const auto &e=node->expressions[index];
-        if(e->kind!=ExpressionKind::Column)return {};
-        // NULL synthesis changes the value domain of the non-preserved side.
-        if(node->kind==LocalNodeKind::FullJoin || (node->kind==LocalNodeKind::LeftJoin && e->relation_id==1) ||
-           (node->kind==LocalNodeKind::RightJoin && e->relation_id==0))return {};
-        return origins(op,node->children[e->relation_id],e->column_id);
+    using Origin=RDDFieldOrigin;
+    const auto origins=[](const RDDOperator &op,uint32_t node,uint32_t field) {
+        return rdd_field_origins(op.local_plan,node,field);
     };
     std::map<std::pair<uint32_t,uint32_t>,std::optional<Layout>> layouts;
     std::function<std::optional<Layout>(uint32_t,uint32_t)> dataset_layout;

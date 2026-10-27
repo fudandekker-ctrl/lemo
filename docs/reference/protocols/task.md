@@ -1,0 +1,116 @@
+# Task、LocalPlan、远端封装与结果协议
+
+公共定义为 [TaskSpec / ResultManifest](../../../include/cspark/protocol/task.hpp)和[LocalPlan](../../../include/cspark/protocol/local_plan.hpp)；编码校验见 [task.cpp](../../../src/protocol/task.cpp)、[local_plan_codec.cpp](../../../src/protocol/local_plan_codec.cpp)。本文规定协议对象与兼容边界，SQL 能力见[能力矩阵](../../development/capabilities.md)。
+
+## 协议对象和版本
+
+| 对象 | 当前最高版本 | 职责 |
+|---|---|---|
+| Task | v5 | Query/Stage/Task/Attempt 身份、输入、计算片段、输出端口和布局 |
+| LocalPlan | v66 | 类型化任务内关系与表达式；独立于 Task 外壳版本 |
+| Remote | v7 | 网络输入定位、来源分类、发布目标及广播完整块证明 |
+| Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
+
+当前托管集群准入要求 Task 5 / Remote 7 及固定 DuckDB 版本，见[Registry 校验](../../../src/master/cluster/registry.cpp)。编码器按实际字段选用兼容版本，不把最高版本当作所有消息的固定前缀；未知能力必须拒绝，不能降级重提为另一输出用途。混合版本滚动部署没有由兼容 reader 自动得到验证。
+
+## 身份与发布
+
+`query/stage/task/attempt` 标识执行，Worker incarnation 和注册关系区分进程实例。相同 Attempt 和规范描述重发幂等；不同描述不能复用身份。只有关闭完整文件并生成成功清单后才报告成功，调度器验收并选择一个完整 Attempt；失败/迟到输出不参与结果。
+
+数据端口、目标 Schema、分区编号、文件大小及摘要按相应格式校验。输出清单不授权表提交；表适配收到选中候选并确认原生提交后，才能报告写入成功。
+
+## Task 外壳兼容
+
+| 版本 | 新增内容 |
+|---|---|
+| v1 | 显式历史 SQL Task；旧操作和模分区规则按原意义读取 |
+| v2 | `local_plan`、多端口类型化输出和原生计算 |
+| v3 | 输入的单文件半开行号范围 `[begin,end)`；空输入不带范围 |
+| v4 | 表输出端口与目标 Schema，使用目标字段 ID 写 Parquet |
+| v5 | Range 分布及有界直接桶号路由 |
+
+字符串使用 `std::quoted`，不是 JSON。路径、计数、输入范围、Schema、版本、输出覆盖和尾随内容由 codec 与验收层拒绝检查；不能忽略范围后读取整个文件。源文件行号属于各文件，不能当作多文件全局行号。
+
+## LocalPlan
+
+普通执行使用 Worker 原生逻辑计划，PG OID、SQL 文本和后端对象布局不进入片段。LocalPlan 的版本门禁同时约束节点、表达式、参数向量与输出类型。
+
+重要兼容节点包括 v31 多参数聚合、v35 有类型 Empty/零输入、v38/v39 内部组合 Hash 与 Range、v40–v44 新类型、v45 WindowOffset（LAG/LEAD）。v40 旧 LAG/LEAD 分支布局不是合并后的 v45 契约，不能仅因旧分支名称相同就解释为兼容；见[算子集成记录](../../work-items/operator-extension-main-integration.md)。
+
+可失败中间节点须完成既定验收，不能被后续 HAVING/TopK 等裁掉错误；节点内临时物化不是新的 Stage 或可复用输出。计算语义见[参考](../sql-semantics.md)。
+
+## LocalPlan 编码与版本字段
+
+源码核对：2026-10-27，运行源码基线 `c01c4db`。`CSPARK_LOCAL_PLAN VERSION` 后依次是 `inputs`（端口 ID 与 Schema）、`nodes` 和 `outputs`。每个 node 先记录 ID/kind/input_port/children，再记录结果 Schema、可选 predicate、expressions、aggregates 和以下版本条件字段：
+
+| 最低版本 | 固定顺序中的附加字段 |
+|---|---|
+| v2 | sort key 的方向/NULL 顺序与表达式，随后 limit 标志/值及 offset |
+| v3 | 每个 aggregate 在 kind/argument 标志后增加 distinct 标志 |
+| v12 | aggregates 后依次写 grouping_sets 和 grouping_functions 两个 `grouping` 列表 |
+| v18 | grouping 后写 `rankings`，保留同 spec 的排名类型 |
+| v19 | rankings 后写可选 `rows_frame` 与首尾边界/偏移 |
+| v31 | 每个 aggregate 的可选单 argument 后再写 `arguments` 向量；由 kind 校验实际参数元数 |
+| v45 | rows_frame 后、sort 之前写 `offset_windows`；每项保存 lead 标志及 value/offset/default 三个表达式 |
+
+Schema 按 field ID、名称、type kind/precision/scale 和 nullable 编码。表达式采用递归 `expression kind type nullable relation column name integer children...`；内部枚举值按稳定编号而非名字推断，作用域和字段绑定由语义验证器核对。outputs 逐项保存输出 ID、根 node 和 required 标志。
+
+LocalPlan payload 最多 8 MiB，单个列表最多 10000、累计计数最多 100000、表达式深度小于 64、字符串最多 16384 字节；拒绝 NUL、尾随内容和不被当前版本允许的节点/类型/表达式。Task 外壳最多 16 MiB，Result 最多 8 MiB；嵌套在 BoundPlan 或 submit 消息中还须满足更小的外层上限，不把局部上限当作端到端可提交保证。
+
+## Task 与 Result 字段顺序
+
+当前[Task codec](../../../src/protocol/task.cpp)按字段顺序解析，不能忽略未知字段。类型化 Task 在前缀、执行身份和 operation 后编码表输出信息（若有）、output_directory、引号 LocalPlan、input_ports、output_ports 和 inputs。输入为本地 input/path/bytes、object/URI 或 empty；v3 起每项再写 range 标志。v4 的 `table_output PORT` 自带目标 Schema；v5 则先写 table_output 0/1，可选 `table_port`/table_schema，再进入共同字段。
+
+Result 前缀和相同执行身份后是 operation、可选 table_output 标志、`status succeeded` 与 outputs。v1 每项为 partition/path/rows/bytes；v2/v3 在 partition 前增加 port，v3 要求 LocalPlan 操作且 table_output=1。普通成功清单本身不包含 SHA-256；摘要由输出元数据/选中回执和发布契约绑定，不能仅凭清单字节大小认定内容相同。清单需要结合 Task 完整布局验收，不能从 Result 解码成功推断已选中或已提交。
+
+## Remote v7 广播证明
+
+广播标记保存输入索引和选中完整块 SHA-256，要求完整 Exchange 文件，不与 URI、empty、range 或 native_write 混用。Worker 下载后核对字节与摘要，失败按对应索引报告 FetchFailed。恢复还须核对原 Broadcast 端口与选中回执。
+
+有证明的完整 payload 才可按既有容量和生命周期规则复用；未标记的旧输入仍是普通下载。Remote v6 原生写入和 v7 广播封装各有适用范围，不能只按最大版本推断字段组合有效。
+
+## 旧格式明细与证据
+
+历史 v1 文本示例、逐版本节点布局和验收入口保留在[协议历史快照](../../history/task-protocol-snapshot-2026-10-27.md)。其中旧 Task 4 准入、Gather 限制和“未验证”描述属于对应基线；当前门禁以上表和源码为准。验证选择见[测试规则](../../testing/README.md)。
+
+## SQL 基础能力格式兼容
+
+v46–v66增加分数排名、量化比较、窗口帧/按需参数、VALUES、时间范围、IntegerSeries、延迟初始化及truth-only Mark等门禁。具体字段以codec及[详细执行契约](../sql-foundations.md)为准；未知布局拒绝，不以Task外壳版本推断LocalPlan能力。v63序列仍保存三字面值，v64日历表达式、v65初始化表达式、v66 Mark真值模式必须贯通片段版本；旧reader不能忽略新字段。
+
+### LocalPlan v59 日历RANGE偏移
+
+v59在每个节点既有range_frame段之后追加两行`calendar_offset PRESENT [MONTHS DAYS MICROS INFINITY]`，依次表示start/end；无RANGE帧也写两个0。MONTHS/DAYS为有检查的有符号int32、MICROS为int64，INFINITY仅-1/0/+1且非零时有限分量必须全零。只有WindowRange、恰好一个DATE/TIMESTAMP排序键、PRECEDING/FOLLOWING对应有偏移的形状准入；与numeric offsets及ROWS/GROUPS互斥。v1–v58布局及类型枚举不变，旧版本不能携带日历偏移，新接收端继续按原版本解码。
+
+master新造片段保留最低59，AQE严格比较包括四分量和两端存在性；保存计划记录自有分量，任务内原生回调和窗口变体不进入wire。BoundPlan/Task/ExecutionPlan/Remote外层版本不变，须部署匹配frontend/master/Worker，未验证混合版本滚动升级。不是公共INTERVAL列存储能力，参见[标准设计](../sql-foundations.md#calendar-range-v59)。
+
+### LocalPlan v60 TIME RANGE
+
+v60复用v59的两条calendar_offset段，新增TIME排序键的INTERVAL偏移准入；字段数、符号范围、互斥与端点约束不变，TIME版本不足60拒绝。月/日保留原值供严格计划身份比较，但TIME边界只使用微秒/无穷分量；执行规则见[标准设计](../sql-foundations.md#time-range-v60)。master新片段、持久图及恢复保持最低60，旧接收端拒绝未知版本，不降级为普通TIME加法或静默改成按日回绕。公共19类型、BoundPlan/Task/ExecutionPlan/Remote版本不变，未验证混合部署。
+
+### LocalPlan v61 REGR_COUNT参数对守卫
+
+v61复用Scalar载荷和v59/v60的帧字节布局，准入私有`__cspark_regr_pair`：恰好两个DOUBLE参数、nullable BIGINT结果，完整递归校验原字段/类型及最小版本。前端将其置于Count向量首项，后两项为原DOUBLE值的非NULL填充；非NULL pair的计数和DISTINCT身份保持，NULL pair仅由守卫排除。执行及版本兼容见[标准设计](../sql-foundations.md#regr-count)。旧接收端拒绝未知v61，v60不得携带新函数；未携带守卫的旧Count保持旧含义，不从类型/参数个数猜测PG原始函数身份。master新造片段递归保留守卫版本，BoundPlan、Task及ExecutionPlan外层版本不变。
+
+### LocalPlan v62 TIMESTAMPTZ纯微秒RANGE
+
+v62沿v59–61原布局准入TIMESTAMPTZ排序键的calendar_offset；月份/天数必须均为0，微秒/无穷字段与互斥约束不变。旧版本不得携带该排序键/日历偏移组合；新decoder仍按旧版本原含义读取。图转换及master新片段保留最低62，接收端未知版本拒绝，Task/BoundPlan/ExecutionPlan外壳不变。执行只取时间点，不以Worker时区CAST；月/日偏移需要自有会话时区上下文，不能静默换成微秒，详见[标准设计](../sql-foundations.md#instant-range-v62)。
+
+### LocalPlan v63 IntegerSeries
+
+v63追加IntegerSeries节点种类，复用既有Schema及expressions段，不增加帧或节点外壳字段。节点无输入，三个Integer/Null参数严格同INTEGER/BIGINT输出类型；第一输出NOT NULL，可选ordinality严格BIGINT NOT NULL。零步长不在解码/绑定时执行，NULL参数零行，完整原生域有INT64_MAX索引上限；其余字段按非聚合/非窗口节点严格拒绝。旧版本保留原节点取值上限，未知v63或篡改版本后携带新节点仍拒绝。master完整输入与单一输出、保存重放、PG原函数权限和零需求规则见[标准设计](../sql-foundations.md#integer-series-v63)，未验证混合二进制部署。
+
+### LocalPlan v58 标量基数守卫的普通消费者
+
+现有`__cspark_scalar_value`表示扩至普通SELECT等消费者，仍为v58最低版本，无新字段或版本。adapter对可证明不会抛表达式错误的多行RHS收集MIN/COUNT，在实际消费者检查基数；有限独占投影用既有Limit节点保存全局前缀。旧保存图中的ScalarSubquery仍保持原含义，不自动猜测改写；受影响SQL重新编译取得新需求域。整个可失败RHS与有限Filter掩码仍门禁，见[标准契约](../sql-foundations.md#deferred-scalar-v58)。
+
+### LocalPlan v64 日历帧算术树
+
+每个节点的旧calendar_offset段之后写两行calendar_expression PRESENT；存在时递归写calendar_tree OP MONTHS DAYS MICROS INFINITY CHILDREN FACTOR，再写可选typed因子及孩子。树根四分量须与旧头一致；空段必须与无calendar_offset相符。OP0字面量、1NULL、2加、3减、4负、5乘、6除，孩子0/0/2/2/1/1/1；仅乘除带DOUBLE因子。递归深度64、计数及字节结构按原Reader围栏。旧布局不变，旧版本拒绝新表达式；外层Task/BoundPlan/ExecutionPlan不变，混合版本部署未验证。Worker初始化计算后复用旧边界，[语义与限制](../sql-foundations.md#calendar-expression-v64)。
+
+### LocalPlan v65 窗口初始化状态
+
+在v64 calendar_expression段之后，每节点追加frame_initialization_only BOOL及两端row_offset_expression PRESENT/typed-expression。存在整数表达式须有ROWS/GROUPS帧及相应PRECEDING/FOLLOWING边界，固定偏移必须0，表达式不引用输入、结果为BIGINT/INTEGER/SMALLINT。初始化标记只准无聚合的WindowAggregate、LAG/LEAD/NTILE及可选排名，帧互斥；旧版本拒绝新状态，v1–v64布局不变。保存图保持表达式，Worker初始化后在本地副本解析偏移；RANGE仍维护检查。外层协议与19种公共行类型不变，须匹配部署；[契约](../sql-foundations.md#window-initialization-v65)。
+
+### LocalPlan v66 truth-only Mark
+
+每节点在v65 frame初始化/row_offset_expression段之后追加mark_true_only BOOL。true仅准LeftMarkJoin，右Schema非空、谓词为左右输入分离的比较AND，末列BOOLEAN NOT NULL；其他节点不能携带，v65以前拒绝。false仍为原单列/单比较、可空BOOLEAN的v15/v47 Mark。没有新的行类型或外层协议，v1–v65布局不变；保存图保留新模式，混合版本部署未验证。新模式只承诺TRUE匹配，不把复合UNKNOWN当作可空Mark结果暴露，见[契约](../sql-foundations.md#compound-exists-v66)。

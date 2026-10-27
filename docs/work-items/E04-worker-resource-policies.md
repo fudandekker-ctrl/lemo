@@ -1,6 +1,6 @@
 # E04 Worker 资源策略与在线配置
 
-日期：2026-10-23。基线 `265e17d`，工作目录 `/Users/dekker/.codex/worktrees/single-node-engine/cspark`。本记录说明实现及验证，资源设计仍以[标准设计第 5 节](../design/README.md#5-compute-worker-与-duckdb)为准。
+日期：2026-10-23。基线 `265e17d`，工作目录 `/Users/dekker/.codex/worktrees/single-node-engine/cspark`。本记录说明实现及验证，资源设计仍以[标准设计第 5 节](../design/worker.md#5-compute-worker-与-duckdb)为准。
 
 ## 范围与实现
 
@@ -9,7 +9,7 @@
 - WorkerServer 异步处理期望版本、请求 ID 和完整目标配置，配置/回执原子替换并同步。旧请求回放不会再次应用；状态 get 区分本地生效与 master confirmed revision。
 - shared 槽位数量在线调整；固定模式槽位增减及模式切换围栏新接纳，待活动、排队和取消中任务退出后原地重建。托管 Worker 等 master 观察更新状态后再重建，网络服务、incarnation、输出文件与恢复证据保留。
 - inventory v2 扩展资源版本、ready 及配置，读取端兼容 v1。master 对合法单调资源版本更新容量，保持注册关系、已有预留和迟到输出围栏；更新中成员不新派发。
-- CLI `worker-resources` 提供查询及更新，格式与例子见[Worker 使用说明](../worker.md#资源策略与在线管理)。
+- CLI `worker-resources` 提供查询及更新，格式与例子见[Worker 使用说明](../guides/deployment/worker.md#资源策略与在线管理)。
 
 源码归属：协议值及校验在 `protocol/worker_resources`；实例更新在 `executor/executor`；策略组织在 `worker/worker`；控制、持久状态和接纳在 `worker/server`；成员确认在 `worker/registration` 和 `master/cluster/registry`；入口在 `cli/main`。没有新增角色或 frontend/DuckDB 依赖。
 

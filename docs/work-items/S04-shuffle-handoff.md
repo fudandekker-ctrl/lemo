@@ -1,6 +1,6 @@
 # S04：Shuffle 文件实现的控制与数据交接首片
 
-日期：2026-10-23。基线 `d1e5b8a`，分支 `codex/worker-direct-output`，独立 worktree。用户授权继续 S04，并明确要求本次不运行测试。架构沿用[标准 Shuffle 职责](../design/README.md#8-shuffle)，不新增并行设计。
+日期：2026-10-23。基线 `d1e5b8a`，分支 `codex/worker-direct-output`，独立 worktree。用户授权继续 S04，并明确要求本次不运行测试。架构沿用[标准 Shuffle 职责](../design/distributed-execution.md#8-shuffle)，不新增并行设计。
 
 ## 已实现的接口与接入
 

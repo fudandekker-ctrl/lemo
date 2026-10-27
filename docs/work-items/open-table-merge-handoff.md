@@ -4,13 +4,13 @@
 
 ## 设计、实现与缺口
 
-唯一总体架构为 [docs/design/README.md 第 7 节](../design/README.md#7-表读写原生事务与可替换-tx-封装)：计算与 frontend 不解释原生事务状态，Iceberg/Hudi 各自原生提交，普通文件可绕过 TX。移除 TX 封装仍须保留格式内的固定读取、提交证据、Unknown 确认及恢复。
+唯一总体架构为 [docs/design/README.md 第 7 节](../design/metadata.md#7-内部事务表与外部表访问)：计算与 frontend 不解释原生事务状态，Iceberg/Hudi 各自原生提交，普通文件可绕过 TX。移除 TX 封装仍须保留格式内的固定读取、提交证据、Unknown 确认及恢复。
 
 跨表原子事务既包括两个 Iceberg/两个 Hudi 表，也包括 Iceberg+Hudi，当前均不支持；逐表固定快照也不保证全局一致读时点。没有新通用事务模型、全局事务管理器或用户级多语句业务事务。
 
 当前实现为：保留 Iceberg；无事务 Parquet 固定输入及新文件发布；Hudi COW 原生文件固定读取、默认协调端 bulk insert，以及两个逻辑分片的 Worker 原生写入、有效 Attempt 选择、原生统一提交、进程围栏和恢复。Hudi 为可选 JDK 17/Hudi 1.0.2 适配，Spark 仅用于独立 oracle，不用于业务写入。
 
-完整使用和限制见 [open-tables.md](../open-tables.md)；未完成事项集中在其[能力缺口清单](../open-tables.md#未完成功能与待验证事项)。主要缺口包括正式 Catalog/PG 入口、远端存储与物理多机围栏、并发写及维护、读取保护/回收、MOR/分区/类型及写语义扩展、HA、依赖完整锁定。中间 SELECT 物化、重新 hash 分发及 Coordinator 镜像仍保留；不宣称性能目标已达成。
+完整使用和限制见 [open-tables.md](../guides/tables/open-tables.md)；未完成事项集中在其[能力缺口清单](../guides/tables/open-tables.md#未完成功能与待验证事项)。主要缺口包括正式 Catalog/PG 入口、远端存储与物理多机围栏、并发写及维护、读取保护/回收、MOR/分区/类型及写语义扩展、HA、依赖完整锁定。中间 SELECT 物化、重新 hash 分发及 Coordinator 镜像仍保留；不宣称性能目标已达成。
 
 ## 提交与验证
 

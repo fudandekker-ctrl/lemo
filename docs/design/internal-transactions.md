@@ -1,6 +1,6 @@
 # 内部表 transaction
 
-本页从[总体设计第 7 节](README.md#7-内部事务表与外部表访问)链接，是内部表事务的详细设计。内部表、外部事务表、外部非事务表分开；本页只规定内部表。当前实现入口和验证分别见[使用说明](../internal-tables.md)及[交付记录](../work-items/T01-internal-transactions.md)。
+本页从[总体设计第 7 节](metadata.md#7-内部事务表与外部表访问)链接，是内部表事务的详细设计。内部表、外部事务表、外部非事务表分开；本页只规定内部表。当前实现入口和验证分别见[使用说明](../guides/tables/internal.md)及[交付记录](../work-items/T01-internal-transactions.md)。
 
 ## 存储与事务模型
 
