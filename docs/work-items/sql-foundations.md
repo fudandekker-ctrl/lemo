@@ -432,3 +432,14 @@ M1完整主CTest一次实际89/91（1188.51秒），日志`runs/sql-foundations/
 复验实际记录：`main-sync-repaired-tests.log`中pg_lag_lead通过（34.73秒），但并行手动验证时pg_resident遇08006、手动rows-frame在已通过专项后续Q63遇08006（`main-sync-rows-frame.log`）。随后串行resident在127.29秒完成JOIN USING等49条对照及既有窗口/聚合/集合测试后，暴露常量UNION旧门禁（`main-sync-resident-serial.log`）；修正后再串行运行在91.85秒出现Worker连接errno60、lost及容量等待期限（`main-sync-resident-final.log`，制品`runs/pg-resident-2arx_7qy`）。因此连接失败并非仅并行可复现，不能一概归为环境故障或SQL错误；原因尚未定位。main前序集成也记录过同类RPC/容量失败，但这不是当前根因证明。不增加超时、不屏蔽异常、不反复重跑完整集合来获得绿灯；综合resident后半生命周期仍未取得此整合制品最终证据，单独保留风险继续其余SQL切片。
 
 相同冻结制品下，手动rows-frame与mixed-window改为顺序运行均完整通过，日志`main-sync-rows-frame-serial.log`、`main-sync-mixed-window-serial.log`；包含其既有后续排名/whole/cumulative/statistical与原始Q12/Q51/Q63/Q49组合，没有只截取专项PASS行。修改后的常量UNION新增1001行断言尚未被最后一次综合resident执行到，已有v52常量关系专项在完整轮通过，但不能据此外推该新增断言已跑过。无未解冲突，Python语法、diff与新增/改动文档链接检查通过；README原有指向忽略runs的历史证据在本worktree缺失，未重写其历史路径。main复核仍55517b0。M1为带明确未决RPC风险的整合提交，非全仓绿灯/总目标完成；其余SQL范围继续。
+
+<a id="window-filter-c13"></a>
+## C13：窗口聚合FILTER与按帧参数保护
+
+基线5506107的owned_expr(WindowFunc)无条件拒绝aggfilter；不是Worker缺少CASE或聚合核。固定PG17.4 nodeWindowAgg.c::advance_windowaggregate先求谓词，false/NULL时跳过参数。先审计恒NULL参数是否会被优化掉谓词：`runs/pg-resident-zi0ax6l9/window-filter-lowering-audit.json`以真实C++ CASE窗口对独立PG FILTER检查当前帧、交叉空帧及FOLLOWING三形状，已有C10回调保持除零错误与空帧不执行，假设风险未复现。未为此新增过滤协议或原生函数。
+
+adapter把每个参数变成typed CASE，COUNT(*)用受保护INTEGER 1，仍在原分区/帧内聚合；不变成WHERE，不移除peer。REGR_COUNT对保护后的参数保留v61双参守卫，普通多参数COUNT原NULL短路保持；不同谓词进入表达式身份。对参数因C++共同类型规则变化的单参数窗口，即使带FILTER也重新解析聚合重载，避免原PG返回类型冻结后续。原始函数权限捕获、已有白名单和有限消费者门禁保留，无新wire、依赖或Worker实现。窗口FILTER是明确的PG兼容扩展，不宣称固定Spark原生支持该准入。
+
+沿用户最新要求，本批只做构建、静态检查及一个现有必要聚焦入口，不运行全仓/性能测试。`pg_aggregate_demand`1/1（31.58秒），日志`runs/sql-foundations/batch-c13-focused.log`；`runs/pg-resident-gywk3x81/aggregate-demand-acceptance.json`实际92条结果（21条FILTER组合及3次预编译绑定）、原8条错误与新5条FILTER错误。ROWS/GROUPS/RANGE各四种EXCLUDE，NULL/空/重复、COUNT/SUM/AVG/MIN/MAX/布尔/成对统计、排名/FIRST_VALUE、NUMERIC精度和聚合后类型、零/前缀LIMIT、普通多参数COUNT保护均检查；恒NULL参数的可失败谓词与已选参数仍除零、零交付。原M1新增常量UNION断言在本入口实际检查1001行及重复1，补齐该断言证据，不因此声称完整resident通过。
+
+共享MATERIALIZED图同时携带filtered SUM/COUNT(*)/v61 REGR_COUNT，停止两套PG后selected/restart-lineage/budget三种恢复均通过，图不变、血缘修复与预算拒绝强度保持。主构建通过，仅adapter C编译及模块重链接；复用未改Worker/协议的既有跨chunk与版本证据，没有重跑其全套。当前仍macOS同机多进程；M1综合resident的RPC连接/容量期限原因未结，不以本专项绿灯覆盖。其余复杂偏移、TIMESTAMPTZ、有限消费者、子查询及扩展能力继续推进。

@@ -909,6 +909,47 @@ def main():
                 (root/'regr-demand-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'prepared_errors':prepared_errors,'generic_count_short_circuit':short_circuit,'generic_distinct_null_guard_checked':True,'oracle_enable_presorted_aggregate':'off','physical':physical,'recovery':recovery,'oracle_stopped_before_replay':True,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
                 print('PASS REGR_COUNT eager pair '+str(len(evidence))+' results, '+str(len(error_evidence))+' errors, generic COUNT contract and saved v61 recovery',flush=True)
                 return
+            filter_queries=[];filter_errors=[]
+            for unit in ['ROWS','GROUPS','RANGE']:
+                key='id' if unit=='ROWS' else 'MOD(id,4)'
+                for exclusion in ['NO OTHERS','CURRENT ROW','GROUP','TIES']:
+                    frame='ORDER BY '+key+' '+unit+' BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE '+exclusion
+                    calls=['COUNT(*) FILTER(WHERE active)','COUNT(label) FILTER(WHERE NOT active)',
+                        'SUM(amount::NUMERIC(18,2)) FILTER(WHERE id%3=0)','AVG(id) FILTER(WHERE active)',
+                        'MIN(label) FILTER(WHERE id<7)','MAX(day) FILTER(WHERE NULL)',
+                        'BOOL_AND(active) FILTER(WHERE id>0)','CORR(id,amount) FILTER(WHERE id<10)',
+                        'REGR_COUNT(NULL::double precision,MOD(id,0)) FILTER(WHERE id<0)']
+                    sql='SELECT id,'+','.join(call+' OVER w' for call in calls)+',RANK() OVER w,FIRST_VALUE('+key+') OVER w FROM business.items WINDOW w AS ('+frame+') ORDER BY id'
+                    check(sql);filter_queries.append(sql)
+                sql='SELECT id,COUNT(NULL::integer) FILTER(WHERE MOD(id,0)=0) OVER w,SUM(id) FILTER(WHERE MOD(id,0)=0) OVER w FROM business.items WINDOW w AS (ORDER BY id '+unit+' BETWEEN 1 PRECEDING AND 2 PRECEDING) ORDER BY id'
+                check(sql);filter_queries.append(sql)
+            for sql in [
+                'SELECT id,COUNT(*) FILTER(WHERE NULL) OVER(),SUM(MOD(id,0)) FILTER(WHERE id<0) OVER() FROM business.items ORDER BY id',
+                'SELECT id,AVG(n) FILTER(WHERE id>0) OVER(),SUM(n) FILTER(WHERE id>0) OVER() FROM (SELECT id,SUM(amount) n FROM business.items GROUP BY id) x ORDER BY id',
+                'SELECT id,COUNT(*) FILTER(WHERE active) OVER w,SUM(amount) FILTER(WHERE id%2=0) OVER w FROM (SELECT * FROM business.items UNION ALL SELECT * FROM business.items) x WINDOW w AS (ORDER BY id GROUPS BETWEEN CURRENT ROW AND CURRENT ROW) ORDER BY id',
+                'SELECT id,COUNT(NULL::integer) FILTER(WHERE MOD(id,0)=0) OVER() FROM business.items WHERE false',
+                'SELECT id,COUNT(NULL::integer) FILTER(WHERE MOD(id,0)=0) OVER() FROM business.items LIMIT 0',
+                'SELECT id,COUNT(*) FILTER(WHERE MOD(100,id-2)>0) OVER(ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) FROM business.items ORDER BY id LIMIT 2',
+            ]:check(sql);filter_queries.append(sql)
+            # FILTER is evaluated before even a constant-NULL argument, but
+            # only for visited frame rows; these must not fold to plain zero.
+            for expression in ['COUNT(NULL::integer) FILTER(WHERE MOD(id,0)=0)',
+                'COUNT(*) FILTER(WHERE MOD(id,0)=0)','SUM(id) FILTER(WHERE MOD(id,0)=0)',
+                'SUM(MOD(id,0)) FILTER(WHERE id>=0)',
+                'REGR_COUNT(NULL::double precision,MOD(id,0)) FILTER(WHERE id>=0)']:
+                sql='SELECT '+expression+' OVER(ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) FROM business.items'
+                pg_rows,pg_errors,_,_=oracle_client.query(sql.replace('business.items','items'));rows,errors,_,_=client.query(sql)
+                assert pg_errors and pg_errors[0]['C']=='22012' and not rows and errors and errors[0]['C']=='XX000' and 'division by zero' in errors[0]['M'],(sql,rows,errors,pg_rows,pg_errors)
+                filter_errors.append({'sql':sql,'pg_code':pg_errors[0]['C'],'cpp_code':errors[0]['C'],'cpp_message':errors[0]['M']})
+            # The existing multi-argument COUNT extension retains its own NULL
+            # short circuit; FILTER must protect every argument before that.
+            assert query('SELECT COUNT(NULL::integer,MOD(id,0)) FILTER(WHERE id<0) OVER(),COUNT(NULL::integer,MOD(id,0)) FILTER(WHERE id>=0) OVER() FROM business.items')==[['0','0']]*23
+            query('PREPARE window_filter_parameter(integer) AS SELECT id,SUM(MOD(id,$1)) FILTER(WHERE id<0) OVER(),COUNT(*) FILTER(WHERE id<$1) OVER() FROM business.items ORDER BY id')
+            oracle('PREPARE window_filter_parameter(integer) AS SELECT id,SUM(MOD(id,$1)) FILTER(WHERE id<0) OVER(),COUNT(*) FILTER(WHERE id<$1) OVER() FROM items ORDER BY id')
+            for value in ['0','NULL','3']:check('EXECUTE window_filter_parameter('+value+')')
+            query('DEALLOCATE window_filter_parameter')
+            sql='SELECT user_id FROM orders UNION ALL SELECT 1'
+            assert Counter(map(tuple,query(sql)))==Counter([(str(i),) for i in range(1000)]+[('1',)]),sql
             for unit in ['ROWS','GROUPS','RANGE']:
                 for exclusion in ['NO OTHERS','CURRENT ROW','GROUP','TIES']:
                     frame=unit+' BETWEEN 1 PRECEDING AND 2 PRECEDING EXCLUDE '+exclusion
@@ -962,7 +1003,7 @@ def main():
             query('PREPARE aggregate_argument_parameter(integer) AS SELECT id,SUM(MOD(id,$1-id)) OVER(ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) FROM business.items ORDER BY id')
             oracle('PREPARE aggregate_argument_parameter(integer) AS SELECT id,SUM(MOD(id,$1-id)) OVER(ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) FROM items ORDER BY id')
             check('EXECUTE aggregate_argument_parameter(22)');check('EXECUTE aggregate_argument_parameter(NULL)');query('DEALLOCATE aggregate_argument_parameter')
-            shared_sql='WITH x AS MATERIALIZED (SELECT id,SUM(MOD(id,id)) OVER(ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING) v FROM business.items) SELECT a.id,a.v,b.v FROM x a JOIN x b ON a.id=b.id ORDER BY a.id'
+            shared_sql='WITH x AS MATERIALIZED (SELECT id,SUM(MOD(id,id)) FILTER(WHERE id>0) OVER w v,COUNT(*) FILTER(WHERE active) OVER w n,REGR_COUNT(NULL::double precision,MOD(id,0)) FILTER(WHERE id<0) OVER w r FROM business.items WINDOW w AS (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING)) SELECT a.id,a.v,b.v,a.n,b.n,a.r,b.r FROM x a JOIN x b ON a.id=b.id ORDER BY a.id'
             expected=check(shared_sql);shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
             shared_bound=root/'shared-aggregate-demand.bound';shared_bound.write_text(shared);assert 'CSPARK_BOUND_PLAN 5' in shared
             run([install/'bin/pg_ctl','-D',oracle_data,'-m','fast','-w','stop']);oracle_process.wait(timeout=15)
@@ -970,7 +1011,7 @@ def main():
             from test_bound_recovery import check_bound_recovery
             expected=[tuple(None if v is None else int(v) for v in row) for row in expected]
             recovery=check_bound_recovery(binary,root,shared_bound,typed,db,expected,prefix='aggregate-demand-pg-recovery',kind='bound')
-            (root/'aggregate-demand-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'pending':pending,'recovery':recovery,'oracle_stopped_before_replay':True,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
+            (root/'aggregate-demand-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'window_filter_queries':filter_queries,'window_filter_errors':filter_errors,'constant_union_1001_rows_checked':True,'pending':pending,'recovery':recovery,'oracle_stopped_before_replay':True,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
             print('PASS lazy aggregate arguments '+str(len(evidence))+' queries and '+str(len(error_evidence))+' selected-row errors',flush=True)
             return
         if args.case in ('calendar-range','time-range'):
@@ -4338,7 +4379,8 @@ def main():
                     assert [int(value) for value in row[3:]]==[index,index,total,rank,dense],row
             sql='SELECT rank() OVER w,sum(id) OVER w FROM business.items WINDOW w AS (ORDER BY id RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)'
             assert Counter(map(tuple,query(sql)))==Counter((str(i+1),str(sum(range(max(0,i-1),i+1)))) for i in range(23)),sql
-            failed('SELECT rank() OVER w,sum(id) FILTER(WHERE active) OVER w FROM business.items WINDOW w AS (ORDER BY id)','0A000')
+            sql='SELECT rank() OVER w,sum(id) FILTER(WHERE active) OVER w FROM business.items WINDOW w AS (ORDER BY id)'
+            assert Counter(map(tuple,query(sql)))==Counter((str(i+1),None if i<2 else str(sum(j for j in range(i+1) if j%7 and j%2==0))) for i in range(23)),sql
             (root/'mixed-window-acceptance.json').write_text(json.dumps({'queries':mixed_queries,'tie_invariant_query':tied,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS mixed windows including shared ROWS tie order, NULL/empty, pushed filters and LIMIT',flush=True)
 
@@ -4452,7 +4494,7 @@ def main():
                 for got,value in zip(observed,wanted):
                     assert (got is None if value is None else float(got)==value if isinstance(value,float) else got==(format(value,'f') if isinstance(value,Decimal) else str(value))),(sql,actual,expected)
         assert len(actual)==2 and [float(row[-1]) for row in actual]==[80.0,20.0]
-        failed('SELECT sum(price) FILTER (WHERE id=1) OVER () FROM business.money','0A000')
+        assert query('SELECT sum(price) FILTER (WHERE id=1) OVER () FROM business.money')==[['12.34']]*3
         failed('SELECT sum(price) OVER (GROUPS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM business.money','42P20')
         q63_rows=query(q63_path.read_text());assert len(q63_rows)==3 and [float(row[-1]) for row in q63_rows]==[40.0,40.0,40.0],q63_rows
         for sql in ['SELECT abs(CAST(-2147483647-id AS INTEGER)) FROM business.items WHERE id=1',

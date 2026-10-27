@@ -123,3 +123,5 @@ TIME RANGE：`pg_time_range`复用隔离PG17.4 oracle，验证忽略月份/天�
 REGR_COUNT求值边界：选择`pg_regr_demand`、`pg_aggregate_demand`、`local_plan`、`worker_local_plan`、`dataset`与`pg_adapter`。新专项以独立PG17.4的非预排序聚合路径作FILTER保护oracle，记录`enable_presorted_aggregate=off`且不改变业务PG配置；默认预排序路径的提前错误另有诊断证据。覆盖NULL与错误两种参数顺序、DISTINCT、HAVING、FILTER/空输入、参数、普通COUNT旧契约及v61保存恢复；Worker各6000行验证pair NULL/去重域、错误零交付、空帧与普通COUNT窗口短路。已有resident `--case regr-count/count-partial/multi-count/window-multi-count`用于原OID权限、partial/merge及原COUNT路径的兼容验证，不用新的REGR规则改写其既有期望。
 
 聚合输入域与PG预排序：选择`pg_count_domains`、`pg_regr_demand`及`pg_adapter`，再按影响检查原resident的`aggregate-distinct/aggregate-filter/multi-count/count-partial/window-multi-count`与成对统计DISTINCT专项。新用例以独立选中行/去重pair计数作oracle，验证其他聚合完整域、ROLLUP、外连接NULL、重复UNION、子查询显式Sort→Limit/Offset、用户物化投影错误、参数与会话GUC的成功/规划异常恢复；保存共享图在停止PG后按三种恢复模式验证。不得用PG默认预排序下的提前参数错误作为C++逻辑求值oracle。
+
+窗口聚合FILTER转换仅改变PG adapter时，选择现有`pg_aggregate_demand`：已含独立PG对照、COUNT(*)/NULL/参数、ROW/GROUP/RANGE与EXCLUDE/排名取值、恒NULL参数前谓词错误、可失败参数保护、类型重定型及共享图停PG三种恢复。原生CASE/帧回调和协议未改变时复用其既有core/跨chunk证据，不重复全仓或所有窗口专项；改动原生框架时再按受影响范围选择。验证报告继续保留未决RPC风险。

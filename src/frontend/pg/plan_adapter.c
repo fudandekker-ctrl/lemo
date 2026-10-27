@@ -480,7 +480,7 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
     }else if(IsA(node,CoalesceExpr)){out->kind=CSPARK_PG_COALESCE;children(out,((CoalesceExpr *)node)->args,owner,context,depth);
     }else if(IsA(node,RelabelType)){return owned_expr((Node *)((RelabelType *)node)->arg,owner,context,depth+1);
     }else if(IsA(node,WindowFunc)){
-        WindowFunc *w=(WindowFunc *)node;char *name=get_func_name(w->winfnoid);
+        WindowFunc *w=(WindowFunc *)node;char *name=get_func_name(w->winfnoid);List *arguments=w->args;
         const bool regression_count=w->winagg && name && !strcmp(name,"regr_count");
         if(name && !strcmp(name,"stddev"))name="stddev_samp";
         if(name && !strcmp(name,"variance"))name="var_samp";
@@ -501,11 +501,31 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         if(!w->winagg && name && (!strcmp(name,"lag") || !strcmp(name,"lead")) && get_func_namespace(w->winfnoid)==PG_CATALOG_NAMESPACE && !w->aggfilter && !w->runCondition && list_length(w->args)>=1 && list_length(w->args)<=3){
             out->kind=CSPARK_PG_WINDOW;out->relation=w->winref;out->value=name;children(out,w->args,owner,context,depth);return out;
         }
-        if(!w->winagg || w->aggfilter || w->runCondition || get_func_namespace(w->winfnoid)!=PG_CATALOG_NAMESPACE || !name ||
+        if(!w->winagg || w->runCondition || get_func_namespace(w->winfnoid)!=PG_CATALOG_NAMESPACE || !name ||
             (!pair_statistical_name(name) && strcmp(name,"stddev_samp") && strcmp(name,"var_samp") && strcmp(name,"var_pop") && strcmp(name,"stddev_pop") && strcmp(name,"avg") && strcmp(name,"sum") && strcmp(name,"count") && strcmp(name,"min") && strcmp(name,"max")))cspark_pg_unsupported("unsupported whole-partition window function");
         if(w->winstar){if(strcmp(name,"count") || w->args)cspark_pg_unsupported("invalid star window aggregate");name="count_star";}
         else if(list_length(w->args)<1 || list_length(w->args)>10000 || (pair_statistical_name(name)?list_length(w->args)!=2:(strcmp(name,"count") && list_length(w->args)!=1)))cspark_pg_unsupported("window aggregate requires supported argument arity");
-        out->kind=CSPARK_PG_WINDOW;out->relation=w->winref;out->value=name;children(out,w->args,owner,context,depth);if(regression_count)regr_count_pair(out);
+        if(w->aggfilter){
+            ListCell *cell;List *guarded=NIL;
+            if(exprType((Node *)w->aggfilter)!=BOOLOID)cspark_pg_unsupported("window FILTER requires BOOLEAN");
+            if(w->winstar){
+                name="count";
+                arguments=list_make1(makeConst(INT4OID,-1,InvalidOid,sizeof(int32),Int32GetDatum(1),false,true));
+            }
+            /* Keep the original partition/frame. Only selected frame rows
+             * evaluate this CASE; false/NULL predicates never evaluate the
+             * argument. Fallible predicates use the existing deferred-frame
+             * path even when the argument is a constant NULL. */
+            foreach(cell,arguments){Node *value=lfirst(cell);
+                CaseExpr *guard=makeNode(CaseExpr);CaseWhen *when=makeNode(CaseWhen);
+                guard->casetype=exprType(value);guard->casecollid=exprCollation(value);guard->location=-1;
+                when->expr=w->aggfilter;when->result=(Expr *)value;when->location=-1;
+                guard->args=list_make1(when);guard->defresult=(Expr *)makeNullConst(exprType(value),exprTypmod(value),exprCollation(value));
+                guarded=lappend(guarded,guard);
+            }
+            arguments=guarded;
+        }
+        out->kind=CSPARK_PG_WINDOW;out->relation=w->winref;out->value=name;children(out,arguments,owner,context,depth);if(regression_count)regr_count_pair(out);
     }
     else if(IsA(node,GroupingFunc)){
         GroupingFunc *g=(GroupingFunc *)node;StringInfoData keys;ListCell *cell;
@@ -917,7 +937,7 @@ static Node *normalize_numeric(Node *node,void *opaque) {
         }
         if(changed && !w->winagg && get_func_namespace(w->winfnoid)==PG_CATALOG_NAMESPACE &&
            (!strcmp(get_func_name(w->winfnoid),"first_value") || !strcmp(get_func_name(w->winfnoid),"last_value") || !strcmp(get_func_name(w->winfnoid),"nth_value")))w->wintype=exprType(linitial(w->args));
-        if(changed && list_length(w->args)==1 && w->winagg && !w->aggfilter){
+        if(changed && list_length(w->args)==1 && w->winagg){
             types[0]=exprType(linitial(w->args));w->winfnoid=LookupFuncName(list_make2(makeString("pg_catalog"),makeString(get_func_name(old->winfnoid))),1,types,false);
             w->wintype=get_func_rettype(w->winfnoid);
         }

@@ -60,7 +60,7 @@ Hash/Range分布补齐截至`3642a57`按用户指令合入main；主检查62/68�
 
 | 目标 | 当前已接入代码 | 仍需保留的边界 |
 |---|---|---|
-| SQL/转换 | USING/NATURAL JOIN、纯排名帧、DISTINCT ON及按需求值LAG/LEAD（v50）；BoundPlan v4/v5、LocalPlan最高v61；已有Join/集合/分组集及有界子查询；确定性多引用CTE安全内联，显式MATERIALIZED不可变SELECT查询内共享；v35有类型Empty；同spec混合排名/聚合、移动ROWS及多参数COUNT、成对统计和回归均值；按键窗口/外连接/集合/分组集与末端Range排序；原始TPC-DS分批累计99/99正确 | 默认时限与最新制品整批无退化未证明；一般自动子计划复用、可失败VALUES生产者、一般Apply、复杂/有时区RANGE偏移、有限消费者需求域、窗口DISTINCT/FILTER、通用UDF等继续补齐；具体契约和验证见[能力矩阵](sql-capabilities.md) |
+| SQL/转换 | USING/NATURAL JOIN、纯排名帧、DISTINCT ON及按需求值LAG/LEAD（v50）；BoundPlan v4/v5、LocalPlan最高v61；已有Join/集合/分组集及有界子查询；确定性多引用CTE安全内联，显式MATERIALIZED不可变SELECT查询内共享；v35有类型Empty；同spec混合排名/聚合、移动ROWS及多参数COUNT、成对统计和回归均值；按键窗口/外连接/集合/分组集与末端Range排序；原始TPC-DS分批累计99/99正确 | 默认时限与最新制品整批无退化未证明；一般自动子计划复用、可失败VALUES生产者、一般Apply、复杂/有时区RANGE偏移、有限消费者需求域、窗口DISTINCT、通用UDF等继续补齐；具体契约和验证见[能力矩阵](sql-capabilities.md) |
 | 调度与生命周期 | 全局 FIFO、异步任务传输/结果准备、取消/发布围栏、未知预留保留、旧 Attempt 隔离；入口见 task_scheduler/task_set_manager、DAG 与 Coordinator | 继续核对组合改写与恢复后的状态交接；无公平池、推测执行或 Master HA |
 | 扫描 | 固定大小/打开开销分组、行组范围、正常 PG/BoundPlan 配置传递；入口见 planning/graph_builder.hpp、worker/local_plan.cpp | 本地文件 RPC 首次仍传完整文件，同 Worker 范围任务可查询内复用；范围是合法行组读取，不是网络范围传输；未知统计及不可拆行组回退 |
 | Shuffle | 完整输入暂存准入、任务四路预取、Worker 全局四路/来源端点两路限额、取消、FetchFailed、删除失败保留额度、发送/元数据读取寿命 | 单输入逐行片段已接就绪文件消费；聚合/Join/缓存/范围输入仍等待预取；保持整块读取，暂存额度仍整任务预留 |
@@ -152,7 +152,7 @@ LocalPlan v17 单参数 SUM/AVG/MIN/MAX DISTINCT 已完成，聚焦6/6（46.98�
 
 LocalPlan v18 同spec混合排名与聚合窗口已完成，最终聚焦7/7（57.53秒）、真实resident含并列ROWS顺序一致性和排名后置条件专项通过，见[交付记录](../work-items/architecture-evolution.md#mixed-window-v18)。沿原Gather/native Window，偏移帧、窗口FILTER/DISTINCT及一般排序满足仍待补。
 
-LocalPlan v19 ROWS显式移动帧已完成，最终聚焦7/7（46.21秒）与窗口合并resident专项通过，含BIGINT极值、预编译参数和空帧；见[记录](../work-items/architecture-evolution.md#rows-frame-v19)。纯排名帧及v48聚合GROUPS/EXCLUDE已补齐，见[当前帧契约](../design/README.md#groups-exclusion-v48)；RANGE值偏移与窗口FILTER/DISTINCT仍拒绝。私有COUNT只用于任务内FOLLOWING溢出归一，不开放共享计算。
+LocalPlan v19 ROWS显式移动帧已完成，最终聚焦7/7（46.21秒）与窗口合并resident专项通过，含BIGINT极值、预编译参数和空帧；见[记录](../work-items/architecture-evolution.md#rows-frame-v19)。纯排名帧及v48聚合GROUPS/EXCLUDE已补齐，见[当前帧契约](../design/README.md#groups-exclusion-v48)；RANGE值偏移现见[当前能力](sql-capabilities.md)，窗口FILTER沿[CASE兼容转换](../design/README.md#window-filter-case)接入；窗口DISTINCT仍拒绝。私有COUNT只用于任务内FOLLOWING溢出归一，不开放共享计算。
 
 LocalPlan v20 常用数值标量已完成：FLOOR、CEIL/CEILING、TRUNC、SIGN、MOD及%，聚焦7/7（55.61秒），最后PG动态scale门禁的frontend复测1/1（5.91秒），最终resident组合/Describe/错误零交付通过；见[记录](../work-items/architecture-evolution.md#numeric-functions-v20)。动态DECIMAL TRUNC scale及其他数学/新类型仍在矩阵中。
 
@@ -160,7 +160,7 @@ LocalPlan v21 SMALLINT纵向类型已完成，受影响范围11/11（72.13秒）
 
 LocalPlan v22 REAL/FLOAT32纵向类型完成：受影响11/11（75.65秒），真实resident 10条组合与7组binary参数通过，见[记录](../work-items/architecture-evolution.md#float32-v22)。PG OID700、Parquet FLOAT与有限binary32保真；NaN payload不保证，Iceberg写入未开放。原始99历史数字未更新。
 
-布尔聚合BOOL_AND/EVERY、BOOL_OR沿Spark降低为MIN/MAX：受影响7/7（55.17秒），真实resident 12条组合与错误门禁通过，见[记录](../work-items/architecture-evolution.md#boolean-aggregates)。复用既有LocalPlan、Partial/Merge和窗口，不新增协议版本；窗口FILTER/DISTINCT仍拒绝。
+布尔聚合BOOL_AND/EVERY、BOOL_OR沿Spark降低为MIN/MAX：受影响7/7（55.17秒），真实resident 12条组合与错误门禁通过，见[记录](../work-items/architecture-evolution.md#boolean-aggregates)。复用既有LocalPlan、Partial/Merge和窗口，不新增协议版本；窗口FILTER现沿[CASE兼容转换](../design/README.md#window-filter-case)接入，窗口DISTINCT仍拒绝。
 
 SQL UDF准入缺口已实际复现：安全IMMUTABLE函数也在PG inline前拒绝；6条门禁反例均零结果，volatile序列未消耗，见[记录](../work-items/architecture-evolution.md#sql-udf-admission)。这是源码/反例证据，未开放UDF；下一实现须同时保留权限、缓存失效与参数求值契约。
 
@@ -196,7 +196,7 @@ PG重复结果标签已沿原PlannedStmt恢复，内部存储仍保持唯一名�
 
 LocalPlan v31多参数COUNT普通/去重已贯通PG兼容签名、参数向量、完整组Hash/Gather和Worker任务内元组NULL守卫；fresh frontend兼容revision2，ABI2不变，旧目录不自动注册。29条resident组合及权限/参数/错误专项通过，最终范围见[交付记录](../work-items/architecture-evolution.md#multi-count-v31)。前文多参数COUNT拒绝/待设计为历史状态；窗口、向量partial/merge及Expand分布去重仍待补。
 
-LocalPlan v32窗口多参数COUNT已沿原Gather/native Window贯通完整、累计ROWS/RANGE、移动ROWS及同spec混合排名；复用revision2签名/ABI2。专项33条真实查询与5000行Worker场景通过，最终验收见[记录](../work-items/architecture-evolution.md#window-multi-count-v32)。前文窗口多参数拒绝为v31时状态；窗口DISTINCT/FILTER按固定Spark仍拒绝，向量partial/merge未因此开放。
+LocalPlan v32窗口多参数COUNT已沿原Gather/native Window贯通完整、累计ROWS/RANGE、移动ROWS及同spec混合排名；复用revision2签名/ABI2。专项33条真实查询与5000行Worker场景通过，最终验收见[记录](../work-items/architecture-evolution.md#window-multi-count-v32)。前文窗口多参数拒绝为v31时状态；窗口FILTER现见[CASE兼容转换](../design/README.md#window-filter-case)，窗口DISTINCT仍拒绝，向量partial/merge未因此开放。
 
 普通多参数COUNT已接既有零/单分组键partial/merge，以整行NULL谓词CASE计数，再沿原SUM/COALESCE零归一化；DISTINCT及complete-only混合保持完整组。真实10条原SQL及物理选择专项通过，最终验收见[记录](../work-items/architecture-evolution.md#multi-count-partial-merge)。同时纠正上批窗口网络mode分支未触发，实际6组由本批执行次数断言验证，旧“4组”声明不再作为证据。
 

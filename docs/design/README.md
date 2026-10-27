@@ -1270,7 +1270,14 @@ STDDEV_SAMP DISTINCT 暂不开放：既有 Worker 在统计前转 DOUBLE，对�
 
 FILTER 是聚合局部条件，不能变成输入关系 WHERE，否则会删除结果分组并影响同节点的其他聚合。固定 Spark 的 RewriteDistinctAggregates 保留不同聚合域及其条件；cspark 本批针对现有忽略 NULL 的单参数聚合，将 `F(x) FILTER (WHERE p)` 转为 `F(CASE WHEN p THEN x ELSE typed NULL END)`，`COUNT(*)` 转为 `COUNT(CASE WHEN p THEN 1 ELSE NULL END)`。这是 adapter 到既有 C++ 表达式的兼容降低，不宣称已移植 Spark 原生 AggregateExpression.filter 或 Expand 改写。Worker 执行原生 CASE，false/UNKNOWN 分支不计算 x；普通聚合的 partial/merge、DISTINCT 完整组与现有类型规则保持不变。过滤条件必须进入状态身份，不能把参数相同而 FILTER 不同的聚合合并。
 
-无新增公共节点、wire 字段或协议版本；已有协议能完整表达降低后的 CASE。BOOL 条件、类型化 NULL、空输入/空组、不同 FILTER/DISTINCT 域、HAVING/GroupingSets 与被过滤掉的错误参数必须验证。一般窗口 FILTER、ORDER BY 聚合、多参数及非确定性 UDF 尚未因此开放。
+无新增公共节点、wire 字段或协议版本；已有协议能完整表达降低后的 CASE。BOOL 条件、类型化 NULL、空输入/空组、不同 FILTER/DISTINCT 域、HAVING/GroupingSets 与被过滤掉的错误参数必须验证。窗口FILTER的当前接入见[下节](#window-filter-case)；ORDER BY聚合及非确定性UDF不由普通FILTER降低自动开放，多参数沿各自已登记契约。
+
+<a id="window-filter-case"></a>
+### 窗口聚合 FILTER 的兼容转换
+
+已有忽略NULL的窗口聚合沿类型化CASE接入PG FILTER：`F(x) FILTER(WHERE p) OVER w`降低为同一w内的`F(CASE WHEN p THEN x ELSE typed NULL END)`，COUNT(*)以INTEGER 1为受保护参数。每个多参数输入分别受同一确定性谓词保护；PG REGR_COUNT在保护后的参数对外保留v61守卫，不能借普通COUNT的NULL短路丢掉原参数错误。谓词进入表达式/状态身份，不得把FILTER推成关系WHERE或改变分区、peer、帧和EXCLUDE的成员域。
+
+固定PG17.4 nodeWindowAgg.c::advance_windowaggregate先求FILTER，false/NULL时不求参数；当前既有白名单没有volatile/副作用谓词。可失败谓词或参数沿已有原始帧选行→表达式回调→原生聚合的路径执行，空帧不求谓词，恒NULL参数也不能消掉可失败谓词。安全表达式仍可沿原生窗口；按需LIMIT只继承已证明的既有消费形状，不据此开放一般有限消费者。此为PG兼容增量，区别于固定Spark对窗口FILTER的准入限制；没有新执行系统、wire字段或版本，窗口DISTINCT仍未开放。转换后类型变化仍按实际参数重新绑定聚合重载，保留原PG函数权限；验证见[SQL基础能力C13](../work-items/sql-foundations.md#window-filter-c13)。
 
 ### 同一 spec 的排名与聚合窗口（LocalPlan v18）
 
