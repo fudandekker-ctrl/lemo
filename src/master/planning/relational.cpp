@@ -281,6 +281,9 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
         terminal=candidate.children[0];
     }
     std::set<uint32_t> fused_sorts;
+    reasons << "projection_normalization=" << (optimizer.enabled && optimizer.projection_normalization ? "on" : "off")
+        << "; normalization_rewrites=" << std::count_if(result.rewrites.begin(),result.rewrites.end(),
+            [](const auto &rewrite){return rewrite.rule=="normalize_projection";}) << "; ";
     reasons << "relational rewrites=" << result.rewrites.size() << "; bounded=" << optimized.limit_reached << "; ";
     for (auto id : view.order()) {
         const auto &node = view.node(id); std::vector<RelationalProperties> children;

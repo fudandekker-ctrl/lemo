@@ -62,9 +62,10 @@ bool run_cluster_cli(int argc,char **argv) {
     if (argc<2) return false;
     const std::string command=argv[1];
     if (command=="coordinator-serve") {
-        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --table NAME=FILE | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--sql-compat on] [--aqe on|off]");
+        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --table NAME=FILE | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--sql-compat on] [--aqe on|off] [--projection-normalization on|off]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         cspark::NetworkOptions execution_options;
+        cspark::RelationalOptimizerOptions optimizer;
         cspark::TableCatalog tables;std::map<std::string,std::string> catalog_tables;
         std::optional<cspark::Endpoint> catalog_endpoint;bool iceberg_metadata=false;
         std::set<std::string> internal_tables;fs::path internal_warehouse;
@@ -72,6 +73,7 @@ bool run_cluster_cli(int argc,char **argv) {
         for(int i=4;i<argc;i+=2) {
             const std::string option=argv[i],value=argv[i+1];
             if(option=="--advertise-host")advertise=value;
+            else if(option=="--projection-normalization"){require(value=="on" || value=="off","--projection-normalization requires on or off");optimizer.projection_normalization=value=="on";}
             else if(option=="--aqe"){require(value=="on" || value=="off","--aqe requires on or off");execution_options.aqe_enabled=value=="on";}
             else if(option=="--catalog")catalog_endpoint=cspark::Endpoint::parse(value);
             else if(option=="--metadata"){catalog_endpoint=cspark::Endpoint::parse(value);iceberg_metadata=true;}
@@ -126,12 +128,12 @@ bool run_cluster_cli(int argc,char **argv) {
         cspark::ClusterCompiler compiler;
         if(sql_compat) {
             require(catalog_tables.empty(),"SQL compatibility compiler only supports explicit local tables");
-            compiler=[tables,scan](const std::string &sql,uint32_t partitions){return cspark::lower_bound_plan(cspark::bind_sql(sql,tables),tables,partitions,cspark::JoinStrategy::Auto,scan);};
+            compiler=[tables,scan,optimizer](const std::string &sql,uint32_t partitions){return cspark::lower_bound_plan(cspark::bind_sql(sql,tables),tables,partitions,cspark::JoinStrategy::Auto,scan,optimizer);};
         }
         std::vector<cspark::ClusterCatalogSource> source_catalogs;
         if(iceberg_metadata)for(const auto &entry:catalog_tables)
             source_catalogs.push_back({entry.first,catalog_endpoint->str(),entry.second});
-        const auto lower = [resolve,authorize,scan](const cspark::BoundPlan &plan,uint32_t partitions,const std::string &principal) {
+        const auto lower = [resolve,authorize,scan,optimizer](const cspark::BoundPlan &plan,uint32_t partitions,const std::string &principal) {
                 authorize(principal);cspark::TableCatalog fixed;
                 const auto add=[&](const std::string &name,const std::optional<cspark::SourceSnapshot> &snapshot) {
                     const auto table=resolve(name,snapshot?std::optional<int64_t>(snapshot->catalog_revision):std::nullopt);
@@ -139,7 +141,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 };
                 if(const auto *relations=cspark::bound_relations(plan))for(const auto &relation:*relations)add(relation.table,relation.definition.snapshot);
                 else add(plan.source_name,plan.snapshot);
-                return cspark::lower_bound_plan(plan,fixed,partitions,cspark::JoinStrategy::Auto,scan);
+                return cspark::lower_bound_plan(plan,fixed,partitions,cspark::JoinStrategy::Auto,scan,optimizer);
             };
         cspark::ClusterQueryService service(bind,advertise,argv[3],std::move(compiler),execution_options,5000,
             lower,consumption,[resolve,authorize](const std::vector<std::string> &names,const std::string &principal) {

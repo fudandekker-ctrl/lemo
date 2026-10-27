@@ -70,6 +70,8 @@ Catalog/Iceberg/S3 的完整集成验证还需要扩展、测试 Python 环境�
 
 AQE 默认开启；可在 `coordinator-serve` 启动命令追加 `--aqe off` 关闭新查询的自适应决策，`--aqe on` 显式开启。该选项不是 SQL 会话参数；任务校验、失败重试及既有恢复记录仍保留。
 
+投影规范化默认关闭。可给 `coordinator-serve` 追加 `--projection-normalization on`，或在 `sql` / `explain` 命令使用同名选项；`off` 恢复本次新增规范化之前的规则流程，已有 AVG/SUM 等 Exchange 复用保持开启。该开关仅影响关系图的新编译，不是 SQL 会话参数；计划说明记录 `projection_normalization=on|off` 和 `normalization_rewrites` 次数。保存的执行图已经固定具体决策，重读/恢复按原图执行，不依赖重新打开该开关。规则范围、回退与 Q14/Q64 双状态验收见[任务记录](docs/work-items/q14-q64-exchange-closeout.md)。
+
 另一个终端一次部署 PG frontend（密码文件由部署者准备），随后直接使用 psql/libpq：
 
 ```sh

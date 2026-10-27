@@ -2,6 +2,8 @@
 
 已有Exchange语义复用、精确单键Hash沿用及分层设计截至`b3b2241`已快进合入main；Q14/Q64维持65/101与56/92 Stage/Task，单键沿用无额外结构收益。来源验收复用、本次静态检查及原始证据保留见[集成记录](../work-items/exchange-reuse-main-integration.md)。
 
+安全投影规范化增加独立 `--projection-normalization on|off` 编译开关，默认关闭。实际 Q14 的主要阻断是旧批次每轮仅合并一处投影，16轮预算耗尽；新开关只批处理可证明安全的单消费者纯投影链，不修改全局预算或关闭已有 Exchange 复用。根因、边界及原 SQL 开关两种状态的实际验收见[任务记录](../work-items/q14-q64-exchange-closeout.md)。
+
 Q14/Q64 的 Dataset 物理准备已承接关系级属性推导与 Hash/Single 输入满足判断，RDD 保留实际分区落实和兼容校验；已处理重复 Gather、SemiJoin 后同键分发及无 SQL 排序要求的内部 Sort/Gather。原 SQL 结果、实际 Exchange 计数和逐项剩余限制见[任务记录](../work-items/q14-q64-exchange-closeout.md)，职责见[数据描述与规划分层](../design/data-description.md)。 已有 Hash Exchange 还支持按整除关系合并桶读取，代表输出选择收敛到 Dataset 物理准备；直接来源允许不同扫描任务打包，其他计算仍保守核对分区域。 完整生产等价现在覆盖 AVG/SUM、ScalarSubquery、已准入可失败表达式及已有 Gather 输出；Q14 的六份 AVG 在保存执行图中归并为一个生产 Stage，最终原 SQL 验收见同一任务记录。
 
 单键 Hash 分布满足已接入 Dataset 物理准备，RDD 核对实际分区域：InnerJoin 经 Filter/直接投影保留的同键、同桶、原编号分区域可直接走 Narrow；字段来源与公共校验共用纯辅助函数。计算键、域变化和证明不足保留 Exchange；广播选择与多键等价未扩展。基本执行及 Q14/Q64 证据见[记录](../work-items/hash-distribution-satisfaction.md)。

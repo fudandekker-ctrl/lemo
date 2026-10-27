@@ -2,6 +2,7 @@
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/plan/rdd.hpp"
 #include "cspark/master/materialization.hpp"
+#include "cspark/master/relational_optimizer.hpp"
 #include <set>
 
 namespace cspark {
@@ -71,7 +72,7 @@ std::vector<std::vector<PlanInput>> group_source_inputs(const std::vector<PlanIn
 // Source resolution belongs to the caller. Exact snapshot/schema checks precede lowering.
 RDDGraph build_bound_rdds(const BoundPlan &plan, const TableCatalog &pinned_sources, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
 
-ExecutionPlan lower_bound_plan(const BoundPlan &plan, const TableCatalog &pinned_sources, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
+ExecutionPlan lower_bound_plan(const BoundPlan &plan, const TableCatalog &pinned_sources, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {}, RelationalOptimizerOptions optimizer = {});
 
 ExecutionPlan lower_logical_plan(const LogicalPlan &plan, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
 RDDGraph build_logical_rdds(const LogicalPlan &plan, uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});

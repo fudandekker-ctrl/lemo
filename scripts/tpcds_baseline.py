@@ -145,6 +145,7 @@ def main():
     parser.add_argument('--module', type=Path, default=ROOT / 'build/cspark_pg.so')
     parser.add_argument('--timeout', type=int, default=20)
     parser.add_argument('--frontend-rpc-timeout-ms', type=int, default=500, help='explicit frontend RPC budget; default unchanged')
+    parser.add_argument('--projection-normalization', choices=('on', 'off'), default='off')
     parser.add_argument('--aqe', choices=('on', 'off'), default='on')
     parser.add_argument('--telemetry', action='store_true', help='retain query/task telemetry and per-query Worker counter snapshots')
     parser.add_argument('--coordinator-timeout-ms', type=int, help='explicit task/admission timeout override; defaults remain unchanged')
@@ -184,6 +185,7 @@ def main():
     report['statement_timeout_seconds'] = args.timeout
     report['frontend_rpc_timeout_ms'] = args.frontend_rpc_timeout_ms
     report['aqe'] = args.aqe
+    report['projection_normalization'] = args.projection_normalization
     report['telemetry'] = args.telemetry
     report['coordinator_timeout_ms'] = args.coordinator_timeout_ms
     children, logs, client, started = [], [], None, False
@@ -230,7 +232,8 @@ def main():
     save()
     try:
         command = [binary, 'coordinator-serve', '127.0.0.1:0', output / 'master',
-                   '--frontend-role', getpass.getuser(), '--scan-max-bytes', '1', '--aqe', args.aqe]
+                   '--frontend-role', getpass.getuser(), '--scan-max-bytes', '1', '--aqe', args.aqe,
+                   '--projection-normalization', args.projection_normalization]
         if args.coordinator_timeout_ms is not None:
             command += ['--task-timeout-ms', str(args.coordinator_timeout_ms), '--admission-timeout-ms', str(args.coordinator_timeout_ms)]
         for table in manifest['tables']:

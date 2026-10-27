@@ -88,6 +88,16 @@ AVG、SUM、ScalarSubquery 和可能报错的已准入纯表达式不再被直�
 
 复用位置仍只限已有 Hash/Broadcast/Gather 输出；Gather 不改变所有生产分区的完整读取要求。字段别名与消费映射由编译证据重验，实际读取由既有持久图和输出权威检查。Sort/Limit/TopK/窗口等顺序敏感形状尚无本轮所需的完整规范化证明时保守不复用，Range 未开放；这不构成对 AVG/SUM 的类型禁令。
 
+## 可关闭的安全投影规范化
+
+`RelationalOptimizerOptions::projection_normalization` 默认 false。关系优化阶段在已有规则批次之前，有界合并单消费者的连续纯投影，整体仍受既有 `max_changes` 上限约束；不开启时不进入该批处理，不提高原有16轮/256改动预算，不关闭既有 Exchange 复用。服务及 SQL/explain 入口通过 `--projection-normalization on|off` 传入同一编译选项。
+
+新批处理仅接受直接字段、已经验证的整数/布尔/文本/精确 DECIMAL/日期/NULL 字面量，以及严格 NULL 的 CAST 链；后者在替换副本中转成目标类型的 NULL。浮点文本字面量及其他 CAST、算术、函数和复杂表达式不由新批处理处理。连续投影组合会去掉后面不再引用的安全占位列，但不做一般常量计算或跨 Filter/Join/Limit/集合算子的移动。
+
+复用原 `substitute` 的稳定字段映射、完整类型和精确 nullable 检查；保守 nullable 与实际非空常量不一致时保留边界。多消费者或显式共享根不能被删除/裁窄，公共输出 Schema 保持。每次改写重验 BoundPlan；记录 `normalize_projection` 改写及计划中的有效开关、次数和预算状态。纯函数规范化本身不产生新的执行/发布边界，后续 Dataset 等价识别继续决定已有 Exchange 是否共享。
+
+开关是编译设置，不加入运行时调度选项或公共 wire 版本。已保存执行图包含确定的 Stage/Task 和计划说明，重读按该制品执行；本轮只以保存图重读和基本执行验证，不增加复杂恢复任务。
+
 ## 落地顺序与验收
 
 1. 沿现有 RelationalProperties、RelationalDecision 和 DatasetGraph 明确属性归属，关联每个物理输出，区分要求、保证和估计。优先演进已有结构，不先复制完整物理 AST。

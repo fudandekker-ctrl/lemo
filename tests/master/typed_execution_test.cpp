@@ -584,6 +584,39 @@ int main(int argc, char **argv) {
             }
             std::cout<<"PASS complete production equivalence: AVG/SUM, checked expressions, Gather/scalar, empty/NULL/duplicates, differing arguments/filters/DISTINCT, overflow and cardinality\n";
         }
+        {
+            const Schema source{{17,"k",{},true},{18,"v",{},true}};
+            const auto large=root/"projection-large.parquet";
+            db.query("COPY (SELECT 1::BIGINT k,9223372036854775807::BIGINT v) TO "+sql_string(large.string())+" (FORMAT PARQUET)");
+            for(unsigned mode=0;mode<8;++mode)for(bool enabled:{false,true}) {
+                const auto bound=relational_projection_normalization_fixture(mode);
+                RelationalOptimizerOptions optimizer;optimizer.projection_normalization=enabled;
+                const TableCatalog sources{{"projection",TableDefinition(mode==3?std::vector<fs::path>{large}:std::vector<fs::path>{a,b,a},source)}};
+                ScanPlanningOptions scan;scan.max_partition_bytes=1;
+                const auto compiled=compile_bound_graph(bound,sources,3,JoinStrategy::Auto,scan,optimizer);
+                require(compiled.plan.strategy_reason.find(enabled?"projection_normalization=on":"projection_normalization=off")!=std::string::npos,"projection switch was not recorded");
+                const auto directory=root/("projection-"+std::to_string(mode)+(enabled?"-on":"-off"));
+                NetworkCoordinator coordinator(directory,{server.endpoint()});bool failed=false;
+                try {
+                    const auto output=coordinator.execute(decode_plan(encode_plan(compiled.plan,"projection"),"projection"));
+                    require(mode!=1 && mode!=3,"projection normalization suppressed evaluation error");
+                    const auto files="["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"]";
+                    auto expected=mode==2?"SELECT 1::BIGINT FROM read_parquet("+files+")":"SELECT k,v FROM read_parquet("+files+")";
+                    if(mode==7)expected="SELECT CAST(NULL AS DECIMAL(18,2)) FROM read_parquet("+files+")";
+                    if(mode==4)expected="("+expected+") UNION ALL ("+expected+")";
+                    if(mode==6)expected+=" WHERE false";
+                    const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+                    require(db.query("WITH e AS MATERIALIZED ("+expected+"), a AS MATERIALIZED ("+actual+") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,"projection switch changed values/NULLs/bags");
+                }catch(const std::exception &error){
+                    const std::string message=error.what();
+                    failed=message.find("overflow")!=std::string::npos || message.find("Overflow")!=std::string::npos || message.find("out of range")!=std::string::npos;
+                    if(!failed)throw;
+                }
+                require(failed==(mode==1 || mode==3),"projection error boundary changed");
+                if(failed)require(!fs::exists(directory/"result.parquet"),"failed projection published result");
+            }
+            std::cout<<"PASS projection normalization on/off: long chains, typed NULLs, conservative metadata, error/filter, narrowing, multi-consumer/shared and LIMIT boundaries\n";
+        }
         if(argc==2 && std::string(argv[1])=="--exchange-reuse-only"){
             std::cout<<"artifacts="<<root<<'\n';return 0;
         }

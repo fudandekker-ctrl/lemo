@@ -397,6 +397,31 @@ void relational_rules() {
     LocalPlanNode united;united.id=5;united.kind=LocalNodeKind::UnionAll;united.children={3,4};united.schema=filter.schema;
     h.nodes.push_back(united);h.outputs={{0,5,true}};check(optimize_bound_graph(shared).changes.empty());
 }
+void projection_normalization_rules() {
+    RelationalOptimizerOptions on;on.projection_normalization=true;
+    const auto normalized=[](const RelationalOptimization &value) {
+        return std::count_if(value.changes.begin(),value.changes.end(),[](const auto &r){return r.rule=="normalize_projection";});
+    };
+    for(unsigned mode=0;mode<8;++mode) {
+        const auto plan=relational_projection_normalization_fixture(mode);const auto wire=encode_bound_plan(plan);
+        const auto off=optimize_bound_graph(plan);RelationalOptimizerOptions explicit_off;
+        check(!explicit_off.projection_normalization && encode_bound_plan(optimize_bound_graph(plan,explicit_off).plan)==encode_bound_plan(off.plan));
+        const auto enabled=optimize_bound_graph(plan,on);
+        check(encode_bound_plan(plan)==wire && !normalized(off));
+        BoundGraphView before(plan),after(enabled.plan);
+        check(before.node(before.result()).schema==after.node(after.result()).schema);
+        if(mode==0) {
+            check(normalized(enabled)>16 && enabled.plan.graph->operators.nodes.size()<off.plan.graph->operators.nodes.size());
+            check(!normalized(optimize_bound_graph(enabled.plan,on)));
+            auto bounded=on;bounded.max_changes=1;
+            const auto limited=optimize_bound_graph(plan,bounded);check(limited.limit_reached && limited.changes.size()==1);
+        } else if(mode==7)check(normalized(enabled)==1);
+        else check(!normalized(enabled));
+        if(mode==5)check(enabled.plan.graph->shared_roots==plan.graph->shared_roots && after.node(2).schema==before.node(2).schema);
+    }
+    const auto disabled=relational_projection_normalization_fixture(0);on.enabled=false;
+    check(encode_bound_plan(optimize_bound_graph(disabled,on).plan)==encode_bound_plan(disabled));
+}
 void join_reassociation() {
     auto plan=relational_reassociation_fixture();const auto original=encode_bound_plan(plan);
     const auto rewritten=[](const RelationalOptimization &r) {
@@ -584,6 +609,7 @@ int main() {
         relational_boundaries();
         relational_provenance();
         relational_rules();
+        projection_normalization_rules();
         join_reassociation();
         scan_grouping();
         BoundPlan p; p.source_name = "orders";

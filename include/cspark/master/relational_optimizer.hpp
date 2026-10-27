@@ -6,6 +6,7 @@ struct RelationalOptimizerOptions {
     bool enabled = true;
     uint32_t max_passes = 16, max_changes = 256;
     uint64_t top_k_threshold = 2147483632ULL; // Spark MAX_ROUNDED_ARRAY_LENGTH; 0 disables.
+    bool projection_normalization = false; // Opt-in bounded batch of atom-only projection composition.
 };
 struct RelationalRewrite {
     std::string rule;

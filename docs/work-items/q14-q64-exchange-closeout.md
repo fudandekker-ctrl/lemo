@@ -2,7 +2,30 @@
 
 当前分支 `codex/q14-q64-exchange` 从本地 main `c01c4db` 开始；工作目录 `/Users/dekker/.codex/worktrees/2616/cspark`。本轮按用户要求实施 Dataset 物理准备及可证明的 Q14/Q64 交换消除，仅做基本功能与这两条原始 SQL 验证。总体契约见[标准设计](../design/README.md)，职责见[数据描述与规划分层](../design/data-description.md)。
 
-## 当前：完整生产计算等价复用
+## 当前：默认关闭的安全投影规范化
+
+基线 `6ce8a69`，分支和目录不变。先对保存的原 Q14 BoundPlan 执行原规则并检查剩余相邻投影：实际为16轮、32次改写（16次 collapse_project、16次 prune_project），已到轮数预算；大量剩余相邻投影为单消费者且 `expression_requires_acceptance=false`。因此本轮的主要原因是批次预算耗尽，不是此前根据物理图推测的 `CAST(NULL)` 被 safe_project 拒绝。根因证据为 `runs/projection-normalization/q14-blockers-off.log`，命令行说明为 `cli-off.log` / `cli-on.log`。
+
+没有扩大通用规则预算。新增默认 false 的 `projection_normalization` 独立开关，在旧规则之前、既有 max_changes 上限内批处理连续单消费者纯投影。支持直接字段、已验证基本字面量和严格 NULL 的 CAST；NULL CAST 仅在替换副本中化为带目标类型的 NULL，浮点文本字面量不在批处理范围内。未使用的安全占位列随组合自然消失；不折叠算术、一般 CAST/函数，不跨 Filter/Limit/Join/集合边界，不删除多消费者或显式共享根，不放宽精确类型/nullable 校验。
+
+开关由 `coordinator-serve`、`sql` 和 `explain` 的 `--projection-normalization on|off` 实际传入编译。省略等于 off；关闭只绕过新批处理，AVG/SUM/Gather 的已有 Exchange 复用保留。计划说明记录有效状态及 normalization_rewrites 次数，C++ 编译结果保留 normalize_projection 具名记录。服务配置仅影响新编译，保存图按已经确定的 Stage/Task 重读；没有新增运行时开关、协议版本或恢复权威。
+
+基本验证：新规则的有界批处理、默认/显式关闭等价、输入描述不变、幂等与公共 Schema；八类真实 Worker 场景分别开/关执行（长链与占位 NULL/0、未用溢出计算加拒绝过滤、保守 nullable 元数据、窄化 CAST、多消费者、共享根、LIMIT、保留的 DECIMAL(18,2) NULL）。正确结果按重复文件/NULL 行袋比较，错误仍报出且不发布最终结果，均保存图重读。旧35个共享/分布场景保留。命令行另外核对默认与显式 off 说明逐字一致、on 生效，以及两入口非法值被拒绝。
+
+本轮只做基本功能和原始 Q14/Q64 的 on/off 验收，证据在 `runs/projection-normalization/`；不运行全量 CTest、其他97条 SQL或复杂恢复。开发 on 样本精确结果通过，Q14 的 normalize_projection 为121次，旧后续规则7轮收敛、不再命中轮数上限；最终同一制品验收如下：
+
+| 原始 SQL | 开关 | Stage / Task | Exchange（Hash/Broadcast/Gather/Range） | normalize_projection | 结果 |
+|---|---|---|---|---:|---|
+| Q14 | off（默认） | 46 / 74 | 44（40/1/3/0） | 0 | ordered_equal，100行 |
+| Q14 | on | 39 / 61 | 37（33/1/3/0） | 121 | ordered_equal，100行 |
+| Q64 | off（默认） | 49 / 80 | 47（43/2/1/1） | 0 | ordered_equal，0行 |
+| Q64 | on | 49 / 80 | 47（43/2/1/1） | 61 | ordered_equal，0行 |
+
+Q14 开启时实际少7个 Hash Exchange、7个 Stage；Q64 虽规范化61处，但没有新增 Stage 收益。两状态的实际结果 JSON 也逐字值比较相同。使用相同 SF0.01 manifest、原 SQL/Schema、双单槽 Worker、AQE off；不据单次请求耗时承诺提速，Q64 空结果不作规模效果证明。
+
+`summary.json` 保存制品 SHA-256，`artifacts/` 保存二进制/模块/测试副本；`final-off` / `final-on` 分别保存报告与 telemetry 的持久执行图。最终每状态只验收一次；`basic.log` 的51个 Worker 场景通过后未改变制品，复用该证据不重复 quick；`core.log` 为2/2，`cli-check.json` 记录命令行回退检查。模块边界、修改的源码/设计链接及 diff 检查通过；原有生成制品 correctness-audit.json 链接在新 worktree 缺失，证据仍保留于原 main 目录，未改动该历史链接。默认继续 off；需要回退时为新编译指定 `--projection-normalization off`，不影响既有复用。
+
+## 前一切片：完整生产计算等价复用
 
 本切片基线 `b293225`，仍在 `codex/q14-q64-exchange`。等价判断继续由 Dataset 物理准备选择代表输出；根据实际源码，完整描述是 DatasetGraph 的算子/表达式和输入祖先，加上 RDD 具体化后的固定来源范围与布局，不是单个 Dataset 的 Schema/ID。
 
