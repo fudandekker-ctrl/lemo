@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -763,7 +763,7 @@ def main():
             (root/'values-subqueries-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'recovery':recovery,'cached_relation_acl_revocation':True,'large_bound_bytes':len(large_wire.encode()),'workers':[worker_endpoint,peer_endpoint],'semantics':'existing scalar/mark producers plus complete-input VALUES; unsafe producer/cardinality/cell evaluation remains explicit gate'},indent=2)+'\n')
             print('PASS parameterized VALUES '+str(len(evidence))+' SQL queries',flush=True)
             return
-        if args.case in ('aggregate-demand','regr-demand'):
+        if args.case in ('aggregate-demand','regr-demand','count-domains'):
             evidence=[];error_evidence=[]
             oracle_data=root/'aggregate-oracle';run([install/'bin/initdb','-D',oracle_data,'-A','trust','--no-locale','--encoding=UTF8'])
             oracle_log=(root/'aggregate-oracle.log').open('w');logs.append(oracle_log)
@@ -790,6 +790,71 @@ def main():
                         except Exception:raise AssertionError((sql,actual,wanted))
                         assert abs(av-bv)<=Decimal('1e-10')*max(1,abs(bv)),(sql,actual,wanted)
                 evidence.append({'sql':sql,'rows':len(rows)});return expected
+            if args.case=='count-domains':
+                evidence=[];failures=[];settings=[]
+                records=[(i,None if i%5==0 else '你好',None if i%7==0 else i%2==0) for i in range(23)]
+                cases=[
+                    ('NULL::integer','MOD(id,0)',lambda row:None),
+                    ('label','MOD(id,CASE WHEN label IS NULL THEN 0 ELSE 1 END)',lambda row:None if row[1] is None else (row[1],0)),
+                    ('CASE WHEN id%2=0 THEN NULL ELSE id END','MOD(id,CASE WHEN id%2=0 THEN 0 ELSE 1 END)',lambda row:None if row[0]%2==0 else (row[0],0)),
+                    ('CASE WHEN id%7=0 THEN NULL ELSE id::NUMERIC(18,2) END','MOD(amount,CASE WHEN id%7=0 THEN 0 ELSE 1 END)',lambda row:None if row[0]%7==0 else (row[0],0)),
+                ]
+                def values_text(rows):return [[None if value is None else 't' if value is True else 'f' if value is False else str(value) for value in row] for row in rows]
+                for distinct in [False,True]:
+                    for grouped in [False,True]:
+                        for duplicated in [False,True]:
+                            for first,second,pair in cases:
+                                relation='(SELECT id,label,active,amount FROM business.items UNION ALL SELECT id,label,active,amount FROM business.items) d' if duplicated else 'business.items'
+                                sql='SELECT '+('active,' if grouped else '')+'COUNT('+('DISTINCT ' if distinct else '')+first+','+second+'),COUNT(*),COUNT(DISTINCT id) FROM '+relation+(' GROUP BY active ORDER BY active NULLS FIRST' if grouped else '')
+                                expected=[]
+                                for key in ([None,False,True] if grouped else ['all']):
+                                    selected=[row for row in records if not grouped or row[2]==key]*(2 if duplicated else 1)
+                                    pairs=[pair(row) for row in selected if pair(row) is not None]
+                                    expected.append(([key] if grouped else [])+[len(set(pairs)) if distinct else len(pairs),len(selected),len(set(row[0] for row in selected))])
+                                actual=query(sql);assert actual==values_text(expected),(sql,actual,expected)
+                                evidence.append({'sql':sql,'rows':len(actual),'expected':values_text(expected)})
+                sql='SELECT active,GROUPING(active),COUNT(DISTINCT CASE WHEN id%2=0 THEN NULL ELSE id END,MOD(id,CASE WHEN id%2=0 THEN 0 ELSE 1 END)),COUNT(*) FROM business.items GROUP BY ROLLUP(active) ORDER BY GROUPING(active),active NULLS FIRST'
+                expected=[[None,'0','2','4'],['f','0','9','9'],['t','0','0','10'],[None,'1','11','23']]
+                assert query(sql)==expected;evidence.append({'sql':sql,'expected':expected})
+                sql='SELECT COUNT(DISTINCT b.label,MOD(a.id,CASE WHEN b.label IS NULL THEN 0 ELSE 1 END)),COUNT(*),COUNT(DISTINCT a.id) FROM business.items a LEFT JOIN business.items b ON a.id=b.id AND b.id<3'
+                assert query(sql)==[['1','23','23']];evidence.append({'sql':sql,'expected':[['1','23','23']]})
+                for suffix,expected in [('ORDER BY id DESC LIMIT 3',[['1','3','2']]),('ORDER BY id DESC LIMIT 3 OFFSET 2',[['1','3','2']]),('ORDER BY id DESC LIMIT 0',[['0','0','0']])]:
+                    sql='SELECT COUNT(DISTINCT label,MOD(id,CASE WHEN label IS NULL THEN 0 ELSE 1 END)),COUNT(*),COUNT(DISTINCT id,label) FROM (SELECT id,label FROM business.items '+suffix+') s'
+                    actual=query(sql);assert actual==expected,(sql,actual,expected);evidence.append({'sql':sql,'expected':expected})
+                for distinct in ['', 'DISTINCT ']:
+                    sql='SELECT COUNT('+distinct+'NULL::integer,MOD(id,0)) FROM business.items HAVING COUNT(*)=0'
+                    assert query(sql)==[];evidence.append({'sql':sql,'expected':[]})
+                for sql in [
+                    'SELECT COUNT(DISTINCT id,MOD(id,0)) FROM business.items',
+                    'SELECT active,COUNT(DISTINCT id,MOD(id,0)) FROM business.items GROUP BY active HAVING COUNT(*)=0',
+                    'SELECT COUNT(DISTINCT label,MOD(id,0)) FILTER(WHERE label IS NOT NULL) FROM business.items',
+                    'WITH x AS MATERIALIZED (SELECT id,MOD(id,0) bad FROM business.items) SELECT COUNT(DISTINCT NULL::integer,bad) FROM x',
+                ]:
+                    rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='XX000' and 'division by zero' in errors[0]['M'],(sql,rows,errors)
+                    failures.append({'sql':sql,'code':errors[0]['C'],'message':errors[0]['M']})
+                query('PREPARE count_domain_parameter(integer) AS SELECT COUNT(DISTINCT $1,MOD(id,0)) FROM business.items')
+                assert query('EXECUTE count_domain_parameter(NULL)')==[['0']]
+                rows,errors,_,_=client.query('EXECUTE count_domain_parameter(1)');assert not rows and errors and 'division by zero' in errors[0]['M'],(rows,errors)
+                query('DEALLOCATE count_domain_parameter')
+                for setting in ['on','off']:
+                    query('SET enable_presorted_aggregate='+setting)
+                    assert query('SELECT COUNT(DISTINCT NULL::integer,MOD(id,0)) FROM business.items')==[['0']]
+                    assert query('SHOW enable_presorted_aggregate')==[[setting]]
+                    rows,errors,_,_=client.query("SELECT SUBSTRING('abc',1,-1) FROM business.items")
+                    assert not rows and errors and errors[0]['C']=='22011',(rows,errors)
+                    assert query('SHOW enable_presorted_aggregate')==[[setting]];settings.append({'setting':setting,'restored_after_success':True,'restored_after_planner_error':True})
+                query('SET enable_presorted_aggregate=on')
+                shared_sql='WITH x AS MATERIALIZED (SELECT active,COUNT(DISTINCT label,MOD(id,CASE WHEN label IS NULL THEN 0 ELSE 1 END)) n,COUNT(*) total FROM business.items GROUP BY active) SELECT a.n,b.n,a.total,b.total FROM x a JOIN x b ON a.active IS NOT DISTINCT FROM b.active ORDER BY a.total'
+                expected=[(1,1,4,4),(1,1,9,9),(1,1,10,10)];assert query(shared_sql)==values_text(expected)
+                wire=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0];assert 'CSPARK_BOUND_PLAN 5' in wire
+                bound=root/'count-domains.bound';bound.write_text(wire)
+                run([install/'bin/pg_ctl','-D',oracle_data,'-m','fast','-w','stop']);oracle_process.wait(timeout=15)
+                run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
+                from test_bound_recovery import check_bound_recovery
+                recovery=check_bound_recovery(binary,root,bound,typed,db,expected,prefix='count-domains-pg-recovery',kind='bound')
+                (root/'count-domains-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':failures,'settings':settings,'prepared_null_and_error_checked':True,'recovery':recovery,'oracle_stopped_before_replay':True,'oracle':'independent selected-row pair counts; no physical presorted aggregate as oracle','workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
+                print('PASS aggregate evaluation domains '+str(len(evidence))+' queries, selected errors, GUC restoration and saved shared graph',flush=True)
+                return
             if args.case=='regr-demand':
                 # PG17 presorted DISTINCT projects arguments before FILTER.
                 # Use its non-presorted executor path for the adopted FILTER
@@ -824,10 +889,9 @@ def main():
                     saved=root/('regr-demand-'+str(len(physical))+'.txt');saved.write_text(explained);physical.append(str(saved))
                 for sql in ['SELECT COUNT(NULL::integer,MOD(id,0)) FROM business.items','SELECT COUNT(NULL::integer,MOD(id,0)) OVER() FROM business.items','SELECT COUNT(NULL::integer,MOD(id,0)) OVER(ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM business.items']:
                     rows,errors,_,_=client.query(sql);assert not errors and rows and all(row==['0'] for row in rows),(sql,rows,errors);short_circuit.append(sql)
-                # The existing generic DISTINCT path validates all arguments
-                # over its complete domain. Preserve that separate contract.
-                rows,errors,_,_=client.query('SELECT COUNT(DISTINCT NULL::integer,MOD(id,0)) FROM business.items')
-                assert not rows and errors and errors[0]['C']=='XX000' and 'division by zero' in errors[0]['M'],(rows,errors)
+                # DISTINCT must not import PG's physical input projection
+                # below the existing COUNT NULL guard.
+                assert query('SELECT COUNT(DISTINCT NULL::integer,MOD(id,0)) FROM business.items')==[['0']]
                 prepared_errors=[]
                 query('PREPARE regr_demand_parameter(double precision) AS SELECT REGR_COUNT($1,MOD(id,0)) FROM business.items')
                 for value in ['NULL','1']:
@@ -842,7 +906,7 @@ def main():
                 run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
                 from test_bound_recovery import check_bound_recovery
                 recovery=check_bound_recovery(binary,root,shared_bound,typed,db,[tuple(int(v) for v in row) for row in expected],prefix='regr-demand-pg-recovery',kind='bound')
-                (root/'regr-demand-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'prepared_errors':prepared_errors,'generic_count_short_circuit':short_circuit,'generic_distinct_complete_error_checked':True,'oracle_enable_presorted_aggregate':'off','physical':physical,'recovery':recovery,'oracle_stopped_before_replay':True,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
+                (root/'regr-demand-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'prepared_errors':prepared_errors,'generic_count_short_circuit':short_circuit,'generic_distinct_null_guard_checked':True,'oracle_enable_presorted_aggregate':'off','physical':physical,'recovery':recovery,'oracle_stopped_before_replay':True,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
                 print('PASS REGR_COUNT eager pair '+str(len(evidence))+' results, '+str(len(error_evidence))+' errors, generic COUNT contract and saved v61 recovery',flush=True)
                 return
             for unit in ['ROWS','GROUPS','RANGE']:

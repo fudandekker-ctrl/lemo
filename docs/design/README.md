@@ -1507,6 +1507,15 @@ PG DISTINCT规划可能先投影参数，故在normalize_numeric的多参数Coun
 
 验证覆盖协议拒绝/旧版、Worker跨chunk异型NULL/重复、完整组分布规划与引用裁剪、真实双Worker的普通/去重及多域组合、准备参数、OID20、撤权缓存、PG Executor拒绝及错误零交付。窗口多参数Count、general STRUCT/ARRAY、普通参数向量partial/merge、Expand分布去重和物理多机仍未据此开放或验证。
 
+<a id="aggregate-input-evaluation"></a>
+### 聚合参数与PG预排序边界
+
+普通多参数COUNT的NULL保护及各聚合的FILTER必须先于被保护参数求值，再进入各自DISTINCT/计数域；添加另一个聚合、ROLLUP、JOIN或SQL排序/截断不能使PG的物理预投影扩大该域。固定PG17.4 `planner.c::adjust_group_pathkeys_for_groupagg`在开启`enable_presorted_aggregate`时，会为DISTINCT聚合选择输入排序，可能在Sort/Scan投影中提前求参数。C++ adapter沿Plan取得这些输入槽后无法将其与SQL语义投影混同；C++ master/Worker已经拥有完整DISTINCT与参数求值契约，不依赖PG的aggpresorted属性。
+
+业务初始PG规划在调用既有planner的限定范围内关闭预排序聚合，成功或异常均通过PG_FINALLY恢复原布尔值；会话配置及PG本地非业务规划保持原值。PG继续解析绑定、权限、初始规划，C++继续选择聚合分布及节点内算法。SQL显式ORDER BY、其后LIMIT/OFFSET以及用户MATERIALIZED CTE的计算/验收边界照常保留，不能为避免错误删除它们。此处是求值正确性修正，不是新的性能优化或第二套规划。
+
+新编译的公开图不再携带这项无权威的PG提前投影；既有Schema、字段身份、LocalPlan/BoundPlan字节布局和版本不变。旧保存图按已有自有图含义执行，不能猜测并删除其中的可失败投影；若原SQL受旧PG预排序影响，应重新编译，不能声称旧图自动恢复已丢失的投影来源。PG REGR_COUNT仍使用[v61严格参数对守卫](#regr-count)，不因COUNT的NULL保护而吞错。组合、会话状态恢复及停PG保存图恢复见[持续交付](../work-items/sql-foundations.md)。
+
 <a id="window-multi-count-v32"></a>
 ### 窗口多参数COUNT v32（当前实现）
 
@@ -1679,7 +1688,7 @@ Worker直接构造固定DuckDB1.4.3的LogicalEmptyResult(return_types,column_bin
 
 adapter保留原DOUBLE绑定与函数OID权限，并将拥有描述降低为Count(guard(x,y),COALESCE(x,0::DOUBLE),COALESCE(y,0::DOUBLE))。私有Scalar `__cspark_regr_pair`最低v61，精确两个DOUBLE输入，返回nullable BIGINT：两参数都非NULL为1，否则NULL。Worker以SPECIAL_HANDLING的原生函数先计算全部参数，再判NULL；保守NULL性及错误标记保持求值边界。后两项填充仅作用于已被guard排除的NULL pair，合法pair仍是原值，所以三元组与原非NULL二元组具有同一DISTINCT等价关系；同时避免COUNT的NULL-OR归约因常量NULL把guard整个消掉。没有将来源类型转换为文本，也未开放公共STRUCT/LIST或用户UDF。
 
-普通计数沿既有partial/merge，DISTINCT保持完整组；窗口复用完整/累计/移动帧与同spec排名，空帧0，DISTINCT/FILTER窗口仍拒绝。等值关联全局聚合保留无匹配默认0、完整空输入0及原EXECUTE权限。普通多参数COUNT的partial和窗口NULL短路保留；其DISTINCT完整域参数验收保持原行为，未在本批重新定义这个扩展的各阶段契约。非相关、关联、FILTER和共享CTE均不新增规划/调度权威。
+普通计数沿既有partial/merge，DISTINCT保持完整组；窗口复用完整/累计/移动帧与同spec排名，空帧0，DISTINCT/FILTER窗口仍拒绝。等值关联全局聚合保留无匹配默认0、完整空输入0及原EXECUTE权限。普通多参数COUNT的partial和窗口NULL短路保留；其DISTINCT完整域同样先遵守NULL/FILTER保护，PG预排序投影的修正见[聚合输入边界](#aggregate-input-evaluation)。非相关、关联、FILTER和共享CTE均不新增规划/调度权威。
 
 v61复用已有Scalar及calendar_offset字节布局；公共校验拒绝v60及以下携带新守卫，master凡携带该表达式的新片段自动提升版本，保存及恢复保留表达式。v1–60旧COUNT描述不被猜测重解释：早期REGR_COUNT已降成无身份的Count，无法从旧wire可靠区分普通COUNT；若需要本修正的PG参数错误语义，应由PG重新编译原查询为v61，不能声称旧wire自动恢复丢失的函数身份。BoundPlan/Task/ExecutionPlan/Portal版本不变，未验证混合部署。
 

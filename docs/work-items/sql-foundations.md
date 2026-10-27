@@ -394,3 +394,24 @@ Worker在ROWS/GROUPS/RANGE各6000行验证选中帧与交叉空帧、COUNT/SUM�
 构建无警告，Python语法、218文件模块边界、变更文档本地链接及diff检查通过。首轮guard被NULL归约消除及PG presorted oracle的FILTER提前计算均有真实失败/计划证据，修复后再验证；没有改写错误SQL、降低规模或扩大时限。普通COUNT不同物理路径的需求域仍沿现有契约继续审计，TIMESTAMPTZ、复杂帧偏移、一般有限消费者/子查询及SRF/UDF等原目标未完成；本批仅macOS同机多进程，未推送。
 
 最终仅对错误原因验收追加`pg_regr_demand`（29.39秒，`runs/sql-foundations/batch-c11-error-reason-check.log`）：8条普通/去重/HAVING及2条参数错误均进一步核对包含division by zero，避免其他XX000误通过；同一产品代码未重建或重复完整集合。最终证据包含两次参数请求的错误文本、oracle控制值及三种恢复状态。
+
+<a id="calendar-expression-demand-audit"></a>
+## C12实验：复杂INTERVAL偏移的初始化需求域（原型撤回）
+
+在`d292d57`上尝试于Portal绑定时把无行引用的INTERVAL加减/取负/倍率/除数归一为现有四分量；原型及测试保存在`runs/sql-foundations/calendar-expression-prototype.patch`，没有合入生产源码。独立PG17.4通用计划对照保存在`runs/pg-resident-z3mnv5o_/calendar-expression-demand-audit.json`，驱动`runs/sql-foundations/calendar-demand-audit.py`显式设置oracle的plan_cache_mode=force_generic_plan，对齐业务初始planner不绑定运行参数的既有规则。
+
+同一参数表达式`$1/$2`绑定INTERVAL '1 day'/0：COUNT窗口和LAG均在PG/C++报22012，RANK丢弃未使用帧后两者正常；但COUNT窗口后LIMIT 0在PG返回空结果，Portal提前求值原型却报22012。固定`nodeWindowAgg.c::ExecWindowAgg`在首次实际调用时初始化偏移；Portal编译并非这一需求域。默认PG custom-plan还会提前折叠参数，因此不能把其规划错误当作通用参数执行域的oracle。
+
+据此撤回整个提前归一实现，当前复杂偏移仍按原门禁拒绝；未通过放宽错误、改SQL/来源或静默降级开放。后续需要能保留窗口初始化需求域的自有延迟表示及消费证据，不能只在Portal调用PG内置函数。该事项继续实施，尚不构成必须由用户决定架构的阻塞；本批转向独立的聚合输入域问题。实验不计作SQL支持或验收通过。
+
+## G7：防止PG预排序投影扩大聚合参数求值域
+
+基线`d292d57`记录过普通COUNT的partial/窗口NULL保护与DISTINCT提前除零差异；固定PG17.4 `planner.c::adjust_group_pathkeys_for_groupagg`和C11的`runs/regr-oracle-xw9u9m8s/oracle-comparison.json`进一步定位到预排序聚合把DISTINCT参数放入Scan/Sort投影。该PG物理投影经Plan slot交接后会在C++逻辑NULL/FILTER守卫之前求值，不能把这种错误当成普通COUNT DISTINCT应有的完整域语义。
+
+业务初始planner调用内临时关闭enable_presorted_aggregate，PG_FINALLY在成功、规划异常和原本on/off两种配置下均恢复布尔值；本地非业务PG规划不经过此调整，会话配置不被写回。解析绑定、函数权限、初始规划及INSERT的SELECT递归链仍由PG承担，C++ master/Worker继续决定自己的聚合分布、DISTINCT和参数求值。没有新wire/类型/依赖、SQL重生成或另一套规划。公开图不再保存该无权威的PG提前投影，SQL显式ORDER BY→LIMIT/OFFSET和用户MATERIALIZED投影的验收仍保留。旧含提前投影的保存图不被猜测重解释，受影响的原SQL应重新编译。
+
+`pg_count_domains`用独立选中行pair计数核对NULL常量、动态NULL、NUMERIC类型、重复UNION、普通/去重混合COUNT与COUNT(*)/其他DISTINCT完整域、分组及ROLLUP、外连接NULL扩宽、HAVING、子查询显式Sort/Limit/Offset/零Limit和共享CTE；选中参数及用户MATERIALIZED投影中的除零仍错误零交付。另检查参数NULL/非NULL切换，以及会话GUC在成功和PG规划期22011后的恢复。共享图在停止两个PG后沿selected/restart-lineage/budget三种模式恢复，故障强度与DAG身份不降低。C11 REGR_COUNT守卫专项仍须通过，证明没有依赖PG预投影来维持其严格参数错误。
+
+最终`pg_count_domains/pg_regr_demand/pg_aggregate_demand/pg_cast_boundary/pg_window_frames/pg_adapter`6/6（246.64秒），日志`runs/sql-foundations/batch-g7-final-focused.log`；39条新结果查询、4条选中/用户物化错误及会话恢复/三种停PG恢复证据为`runs/pg-resident-a3507miq/count-domains-acceptance.json`。同一产品代码追加原有aggregate-distinct、aggregate-filter、statistical-aggregates、covariance、correlation、regression-means、regr-count、multi-count、count-partial、window-multi-count十个专项，全部通过，实际逐项耗时和日志见`runs/sql-foundations/batch-g7-existing-summary.json`；未重复全仓或未改的核心协议/Worker全套。
+
+构建无警告，Python语法、218文件模块边界、变更文档链接及diff检查通过。没有缩减数据/错误/恢复强度或扩大时限；仍仅macOS同机多进程，不作性能/Linux/物理集群声明。最终核对main已从本任务基线2197639推进到55517b0，新增框架与时序观测19提交，merge-base仍为2197639；本次验证制品是d292d57加G7修复，未冒称已包含新main。后续单独同步主线并检查新增SQL字段与其私有请求复制/恢复链路的兼容，原目标继续。

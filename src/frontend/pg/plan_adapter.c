@@ -16,6 +16,7 @@
 #include <utils/acl.h>
 #include <catalog/pg_proc_d.h>
 #include <optimizer/optimizer.h>
+#include <optimizer/cost.h>
 #include <rewrite/rewriteManip.h>
 
 /* Preserve original call identities before numeric/aggregate normalization.
@@ -1763,7 +1764,21 @@ PlannedStmt *cspark_pg_plan_business(Query *q,const char *text,int options,Param
     /* Keep a value-independent PG plan even for custom-plan requests. PG must
      * not fold a NULL/false binding into Result or hide the admitted shape. */
     cspark_pg_phase_record("preplan_prepare",phase_started);phase_started=cspark_pg_phase_clock();
-    planned=old_planner?old_planner(q,text,options,NULL):standard_planner(q,text,options,NULL);
+    /* Presorted DISTINCT can project an argument below its aggregate's
+     * NULL/FILTER guard. C++ owns aggregate input evaluation and DISTINCT;
+     * do not import this PG-only physical pre-evaluation into the owned DAG. */
+    {const bool saved_presorted=enable_presorted_aggregate;
+        PG_TRY();
+        {
+            enable_presorted_aggregate=false;
+            planned=old_planner?old_planner(q,text,options,NULL):standard_planner(q,text,options,NULL);
+        }
+        PG_FINALLY();
+        {
+            enable_presorted_aggregate=saved_presorted;
+        }
+        PG_END_TRY();
+    }
     cspark_pg_phase_record("pg_planner",phase_started);phase_started=cspark_pg_phase_clock();
     memset(&context,0,sizeof(context));get_bindings(planned->rtable,NIL,&context);
     planned->externalExecution=true;

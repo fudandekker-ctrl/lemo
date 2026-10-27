@@ -2,6 +2,8 @@
 
 本任务基线为 main `2197639`，工作分支 `codex/sql-foundations`。职责与语义遵循[标准设计](../design/README.md)，验证选择遵循[测试规则](../testing.md)。本文是本任务缺口清单，不替代[能力矩阵](sql-capabilities.md)。既有 TPC-DS 累计正确证据不代表本任务范围完成。
 
+当前main复核：已推进到`55517b0`（框架/时序观测，仍保留其v45基线）；本SQL工作分支尚未同步这19个主线提交。G7按自身制品独立验收，后续先同步并核对请求复制/恢复兼容，不把分支能力报告成main现状。
+
 ## 基线审计
 
 - `de2d981` 已整合 operator-extension 的 `e58e99f`、`40a8fc8`、`564030e`、`26efecb`；main 的 LocalPlan v40–44 类型布局保留，LAG/LEAD 改为 v45。合并时未执行联合测试，见[原集成记录](../work-items/operator-extension-main-integration.md)。本任务补验证，不重复实现这四项。
@@ -15,6 +17,7 @@
 ## 已核对的后续语义边界
 
 - RANGE偏移：v55已接精确整数/DECIMAL；固定PG17.4 `int8.c::in_range_int8_int8` 对边界加减溢出仍能比较，`numeric.c/float.c::in_range_*`显式处理负/NaN/无限偏移。固定DuckDB1.4.3 `bind_window_expression.cpp::BindRangeExpression`把order±offset绑定为边界表达式。不能仅放开adapter门禁后直接使用有溢出的同宽算术，也不能把精确DECIMAL转DOUBLE扩大支持。v55已保留精确边界、方向与精度；v56已补FLOAT/DOUBLE非有限语义及相等边界完整peers，v59已接DATE/TIMESTAMP日历偏移，v60已接TIME的只微秒、不回绕规则；TIMESTAMPTZ、复杂偏移及有限消费者需求域继续补齐。
+- 复杂日历偏移仍未开放：参数INTERVAL算术的Portal提前求值原型已撤回；固定PG通用计划在LIMIT 0下不初始化窗口，原型却提前除零，见[实验与证据](../work-items/sql-foundations.md#calendar-expression-demand-audit)。需要保留窗口初始化需求域的自有表示，不能仅在Portal计算后放开门禁；这不是等待用户架构选择的阻塞，其他独立能力继续推进。
 - NTILE已接v54：固定PG `windowfuncs.c::window_ntile`在分区首次非NULL桶数处初始化，初始化后忽略后续桶数；前缀NULL行返回NULL但分区总行数仍完整。Worker按原始分区行和当前行位置按需计算，未直接套DuckDB逐行桶数语义；更多消费者组合仍须审计。
 - LAG/LEAD可失败参数由v50、FIRST/LAST/NTH由v51补按需求值；NTH非正索引当前经既有远端错误返回，不宣称PG 22016映射已实现。这些是继续实现/评估的实际缺口，不作为总目标完成理由。
 
@@ -34,7 +37,7 @@
 | D | LAG/LEAD及帧取值参数按需求值 | v50已补LAG/LEAD、v51补帧取值；C10补可失败聚合参数按选中帧求值，C11/v61区分PG REGR_COUNT参数对与普通COUNT的NULL/错误契约，完整分区与简单LIMIT前缀；Filter/分区有限消费者和一般需求域继续补齐，覆盖未访问错误、当前行动态索引、NULL/空帧与跨chunk |
 | E | VALUES/常量关系 | v52自有叶和PG ValuesScan/常量Result、独立路由已接；已验独立/派生/JOIN/CTE/集合/窗口、NULL/精度/参数和保存图恢复。v57已接可证明安全的多行单元格子查询参数，含标量/EXISTS/IN/ALL及保存恢复；可失败生产者/单元格和LATERAL仍与F继续补齐 |
 | F | 子查询/CTE | 已补v47不相关单列比较ANY/ALL与EXISTS InitPlan；F5补相关等值键固定的GROUP BY/HAVING标量与EXISTS及外层固定键分组/ROLLUP求值域，F6补纯相关全局聚合HAVING与全局EXISTS空输入，F7补透传派生表/非递归CTE的词法所属与共享组合，F8补组后外层计算输入字段及右侧纯计算字段；条件可失败子图需求域、v58已接纯RHS标量单元格按需基数/CASE/COALESCE、前缀/零行/排序完整域LIMIT，其他未证明安全的参数及其余形状继续系统测试：标量/EXISTS/IN/ANY/ALL、关联、多层、非递归共享和内联；修复具体复现 |
-| G | 关系组合与类型贯通 | G1已补显式整数CAST及根查询分组域恢复，G2补无时区DATE↔TIMESTAMP转换与共同类型；G3/G6补无外层相关引用的嵌套分组CAST与JOIN/USING/外连接；G4补GROUPING SETS/ROLLUP/CUBE的键与GROUPING引用；G5补初始合并的多域拆分和普通GROUPING；未去关联的外层相关与分组项自身含子查询的原始域仍待补。继续系统测试：JOIN/聚合/HAVING/DISTINCT/集合/Sort/Limit；19种既有类型、NULL/精度/日期条件表达式 |
+| G | 关系组合与类型贯通 | G1已补显式整数CAST及根查询分组域恢复，G2补无时区DATE↔TIMESTAMP转换与共同类型；G3/G6补无外层相关引用的嵌套分组CAST与JOIN/USING/外连接；G4补GROUPING SETS/ROLLUP/CUBE的键与GROUPING引用；G5补初始合并的多域拆分和普通GROUPING；未去关联的外层相关与分组项自身含子查询的原始域仍待补。G7已修复PG预排序DISTINCT在NULL/FILTER之前投影参数的组合错误，含ROLLUP/JOIN/UNION/子查询Sort→Limit/共享CTE，用户物化投影仍验收；继续系统测试JOIN/聚合/HAVING/DISTINCT/集合/Sort/Limit及19种既有类型、NULL/精度/日期条件表达式 |
 | H | 递归 CTE/SRF/UDF | H1已核对PG17.4/DuckDB1.4.3及15种真实拒绝形状，见[证据与最小路径](../work-items/sql-foundations.md#extension-assessment)。整数SRF、受控PG安全SQL表达式展开可继续兼容实施；递归工作表表示/求值域与原生UDF实现版本权威需先明确契约，不能仅放宽门禁 |
 
 每批在完成转换、公共计划与校验、Worker、相关组合/错误测试和文档后独立提交，不推送；局部阻塞不终止其余批次。最终报告逐项区分实现、实际验证和剩余边界，不把阶段性提交当作目标完成。开发中仅执行聚焦测试；最终代码与环境就绪后按实际影响选一次完整验收集合。
