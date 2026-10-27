@@ -183,3 +183,5 @@ M02 已完成并纳入上表；[原始任务卡](M02-master-worker-compute.md)�
 - [Trace分段与框架开销main集成](trace-timing-main-integration.md)：c6212e2、来源证据核对与保留，合并制品未执行测试。
 
 - [SQL框架优化与墙钟分解main集成](sql-framework-main-integration.md)：d970035快进、来源验收核对、trace/复现制品保留，本次未运行测试。
+
+- [Exchange复用与Hash沿用main集成](exchange-reuse-main-integration.md)：b3b2241快进、来源证据复用、原始分析制品复制保留，不继续优化。
