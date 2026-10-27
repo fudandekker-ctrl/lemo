@@ -1115,3 +1115,14 @@ constant-slice-build.log构建通过（仅既有copyObject指针类型警告）�
 运行期最小方案待实现：保留符号边界表达式，由owned_expr按本次Portal绑定值，新增与既有ScalarFamily::ScalarSubqueryValue/Worker延迟守卫相同消费域的边界检查，不冻结缓存Query、不强制custom plan或绕过generic plan。负值检查必须覆盖有外层行但空RHS；外层空输入/未消费CASE分支不能提前报错。切片生产者对无效边界必须避免先发生加减溢出，消费守卫再按SQL边界类别报错；全局聚合沿零/一结果行选择。相关入口：src/frontend/pg/resident.c的analyze、plan_adapter.c的prepare_query/fixed_slice_bounds/owned_expr PARAM_EXTERN/graph_bound，以及include/cspark/common/expression.hpp的ScalarSubqueryValue、src/worker/local_plan.cpp的__cspark_scalar_value。需要注册与序列化兼容检查及必要的版本/新部署更新，不复用标量基数错误来假装LIMIT错误。这是现有架构内的普通实现事项，不是等待用户决定的架构阻塞。
 
 本批未推送，总目标active；参数化边界和一般可失败RHS等继续推进。
+
+
+## LocalPlan v67：切片边界的消费守卫基础
+
+基线8f5902d。新增ScalarFamily::SliceBounds与__cspark_slice_bounds(value,limit,offset)：后两参数只能是允许NULL的BIGINT，结果类型/NULL性只来自value；Worker原生表达式SPECIAL_HANDLING保证value=NULL也检查负值，先OFFSET后LIMIT，与固定PG17.4 nodeLimit.c重新计算边界的检查顺序一致。NULL边界有效，值原样透传。requires_acceptance标记消费风险，CASE未消费分支与空外层输入不报错；不是查询全局强制初始化。表达式SQL渲染只沿既有调试接口，业务执行用原生绑定函数，无PG Executor或业务SQL重生成。
+
+新增表达式能力最低LocalPlan67，沿v66布局，编码/解码/最大版本及版本前置拒绝一起更新，旧版本不能携带该名称。协议测试检查v67往返、v66编码及伪装v66解码拒绝、非法BOOL边界、nullable边界不污染非NULL value结果。Worker跨6000行与chunk逐一对照19种公共类型、NULL及精度；value=NULL仍拒绝负limit/offset，两者同时负时先OFFSET；未选CASE、空输入均保持不求值。
+
+首轮slice-guard-build.log因测试误用boolean_expression接口编译失败，修正后最终依赖构建slice-guard-delivery-build.log通过。首轮slice-guard-tests.log发现reader还用number(66)，修正后slice-guard-codec-tests.log实际module_boundaries/worker_local_plan/local_plan 3/3通过（10.19秒）；后补伪装旧版本解码围栏，slice-guard-delivery-tests.log pg_adapter/local_plan 2/2通过（0.95秒）。Worker功能与制品未再改，不重复9.60秒Worker专项；cspark/cspark_pg及受影响测试目标均已重链接，没有使用旧二进制替代构建失败。diff与改动本地链接检查通过，无全量/恢复/性能重跑。
+
+这是参数化切片所需的类型/协议/Worker基础，PG转换、Portal参数与generic/custom缓存矩阵尚未接入，不把底层守卫算作SQL参数化能力。value的任意可失败生产者错误优先级也不由该原生函数单独解决；接入必须保护无效边界的生产者并在实际消费点校验，包括空RHS与未选CASE。前批三类EXECUTE缺口继续存在。当前功能尚无新PG SQL签名，不修改旧部署；下一批接入时建立所需新支持部署并验证权限/缓存。未推送，总目标active。

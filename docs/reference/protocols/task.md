@@ -7,7 +7,7 @@
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
 | Task | v5 | Query/Stage/Task/Attempt 身份、输入、计算片段、输出端口和布局 |
-| LocalPlan | v66 | 类型化任务内关系与表达式；独立于 Task 外壳版本 |
+| LocalPlan | v67 | 类型化任务内关系与表达式；独立于 Task 外壳版本 |
 | Remote | v7 | 网络输入定位、来源分类、发布目标及广播完整块证明 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
@@ -114,3 +114,10 @@ v63追加IntegerSeries节点种类，复用既有Schema及expressions段，不�
 ### LocalPlan v66 truth-only Mark
 
 每节点在v65 frame初始化/row_offset_expression段之后追加mark_true_only BOOL。true仅准LeftMarkJoin，右Schema非空、谓词为左右输入分离的比较AND，末列BOOLEAN NOT NULL；其他节点不能携带，v65以前拒绝。false仍为原单列/单比较、可空BOOLEAN的v15/v47 Mark。没有新的行类型或外层协议，v1–v65布局不变；保存图保留新模式，混合版本部署未验证。新模式只承诺TRUE匹配，不把复合UNKNOWN当作可空Mark结果暴露，见[契约](../sql-foundations.md#compound-exists-v66)。
+
+
+### LocalPlan v67 切片边界消费守卫
+
+v67新增标量函数`__cspark_slice_bounds(value, limit, offset)`，后两参数必须BIGINT、允许NULL；结果类型与NULL性仅来自value。消费该表达式时先检查OFFSET再检查LIMIT，负值分别报错；NULL边界不报错，value本身包括NULL原样透传。未消费CASE分支或空外层输入不得提前检查。它负责边界校验，不负责取行，也不把NULL LIMIT变成0。value生产者仍遵循原消费域；PG接入还须遮蔽无效边界造成的提前基数/算术错误，不能据此宣称任意value计算的错误优先级已解决。
+
+节点布局沿v66，新增表达式能力要求v67，v66及更早计划拒绝携带此函数。当前完成Worker与编解码契约，PG参数化切片尚未接入；不能据此宣称LIMIT $1/OFFSET $2已支持，也不复用标量基数错误伪装切片错误。

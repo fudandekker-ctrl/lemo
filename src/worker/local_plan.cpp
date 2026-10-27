@@ -597,6 +597,17 @@ private:
                 function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
                 return d::make_uniq<d::BoundFunctionExpression>(d::LogicalType::BIGINT,function,std::move(args),nullptr);
             }
+            if(contract.family==ScalarFamily::SliceBounds){
+                d::ScalarFunction function("__cspark_slice_bounds",{args[0]->return_type,d::LogicalType::BIGINT,d::LogicalType::BIGINT},type(e->type),
+                    [](d::DataChunk &input,d::ExpressionState &,d::Vector &result){for(d::idx_t row=0;row<input.size();++row){
+                        const auto offset=input.GetValue(2,row),limit=input.GetValue(1,row);
+                        if(!offset.IsNull() && offset.GetValue<int64_t>()<0)throw d::InvalidInputException("OFFSET must not be negative");
+                        if(!limit.IsNull() && limit.GetValue<int64_t>()<0)throw d::InvalidInputException("LIMIT must not be negative");
+                        result.SetValue(row,input.GetValue(0,row));
+                    }});
+                function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                return d::make_uniq<d::BoundFunctionExpression>(type(e->type),function,std::move(args),nullptr);
+            }
             if(contract.family==ScalarFamily::ScalarSubqueryValue){
                 d::ScalarFunction function("__cspark_scalar_value",{args[0]->return_type,d::LogicalType::BIGINT},type(e->type),
                     [](d::DataChunk &input,d::ExpressionState &,d::Vector &result){for(d::idx_t row=0;row<input.size();++row){

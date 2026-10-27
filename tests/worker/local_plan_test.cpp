@@ -302,6 +302,27 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
 
     }
     for(const auto &field:schema){
+        LocalPlan plan;plan.version=67;plan.inputs={{0,schema}};LocalPlanNode input;input.schema=schema;
+        auto checked=scalar_expression("__cspark_slice_bounds",{column(0,field),null_expression(),integer_expression(0)});
+        LocalPlanNode project;project.id=1;project.kind=LocalNodeKind::Project;project.children={0};project.schema={{100,"value",field.type,checked->nullable}};project.expressions={checked};plan.nodes={input,project};plan.outputs={{0,1,true}};
+        const auto output=directory/("slice-copy-"+field.name+".parquet");
+        {ParquetOutputWriter writer(executor,project.schema,{output});executor.query(bind_local_output(decode_local_plan(encode_local_plan(plan)),{{0,{window_source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+        const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")",expected="SELECT "+sql_identifier(field.name)+" FROM read_parquet("+sql_string(window_source.string())+")";
+        require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"slice guard changed typed value/NULL/chunk");
+        if(field.name==schema.front().name){
+            for(const auto bounds:std::vector<std::pair<int64_t,int64_t>>{{-1,0},{0,-1},{-1,-1}}){
+                auto invalid=scalar_expression("__cspark_slice_bounds",{null_expression(field.type),integer_expression(bounds.first),integer_expression(bounds.second)});
+                plan.nodes[1].schema[0].nullable=true;plan.nodes[1].expressions={invalid};bool failed=false;
+                try{executor.query(bind_local_output(plan,{{0,{window_source}}},0));}catch(const std::exception &error){failed=std::string(error.what()).find(bounds.second<0?"OFFSET must not be negative":"LIMIT must not be negative")!=std::string::npos;}
+                require(failed,"slice guard ignored NULL value or OFFSET error priority");
+                plan.nodes[1].expressions={case_expression({comparison_expression("=",integer_expression(0),integer_expression(1)),invalid,null_expression(field.type)})};
+                require(executor.query(bind_local_output(plan,{{0,{window_source}}},0)).rows==6000,"unselected slice guard evaluated");
+                plan.nodes[1].expressions={invalid};LocalPlanNode empty;empty.id=2;empty.kind=LocalNodeKind::Filter;empty.children={0};empty.schema=schema;empty.predicate=comparison_expression("=",integer_expression(0),integer_expression(1));
+                plan.nodes[1].children={2};plan.nodes.push_back(empty);require(executor.query(bind_local_output(plan,{{0,{window_source}}},0)).rows==0,"empty outer input evaluated slice guard");plan.nodes.pop_back();plan.nodes[1].children={0};
+            }
+        }
+    }
+    for(const auto &field:schema){
         const auto t=field.type.kind;
         if(t!=TypeKind::BigInt && t!=TypeKind::Integer && t!=TypeKind::SmallInt && t!=TypeKind::Decimal && widened_integer_type(field.type)==field.type)continue;
         LocalPlan plan;plan.version=55;plan.inputs={{0,schema}};

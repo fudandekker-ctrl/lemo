@@ -4,7 +4,7 @@
 
 本页是当前 SQL 支持范围和剩余缺口的唯一完整清单。未列出的签名、类型组合或语法不由相似能力自动开放；详细语义见[语义参考](../reference/sql-semantics.md)。验证结果按制品区分，累计正确性与完整回归边界见[开发进展](README.md#验证边界)。
 
-当前公共类型 19 种，BoundPlan v4/v5、LocalPlan 最高 v66、Task v5、ExecutionPlan v12。Hash/Range 分发见[分布契约](../reference/sql-semantics.md#distribution)；单键属性沿用见[专项记录](../work-items/hash-distribution-satisfaction.md)。
+当前公共类型 19 种，BoundPlan v4/v5、LocalPlan 最高 v67、Task v5、ExecutionPlan v12。Hash/Range 分发见[分布契约](../reference/sql-semantics.md#distribution)；单键属性沿用见[专项记录](../work-items/hash-distribution-satisfaction.md)。
 
 ## 支持范围与源码坐标
 
@@ -91,7 +91,7 @@
 
 当前暂缓：HUGEINT/UHUGEINT、BIGNUM、BIT、INTERVAL、TIME_TZ、TIME_NS、TIMESTAMP_NS及独立TIMESTAMP_SEC/MS，LIST/ARRAY/STRUCT/MAP、UNION/VARIANT、ENUM；CHAR不作为独立bpchar能力开放。逐项“为什么暂缓、重新启动前须补什么”统一见[类型设计中的暂缓决策](../design/types.md#4-为什么剩余类型暂不实现)。SQLNULL等绑定/内部类型不作为待补业务列。
 
-当前类型结论：5种窄/无符号整数已接通，公共类型19种，整数准入最低v44、当前LocalPlan最高v66。TIMESTAMP_SEC/MS可按已有TIMESTAMP读取，不等于独立精度类型；其他类型依赖按[类型设计](../design/types.md)逐项核对。
+当前类型结论：5种窄/无符号整数已接通，公共类型19种，整数准入最低v44、当前LocalPlan最高v67。TIMESTAMP_SEC/MS可按已有TIMESTAMP读取，不等于独立精度类型；其他类型依赖按[类型设计](../design/types.md)逐项核对。
 
 SQL表达式UDF：PG绑定时展开IMMUTABLE且满足PG安全内联条件的单个无表SELECT，之后沿自有表达式与C++执行；已验STRICT/NULL、COALESCE、嵌套、缓存内层替换及撤权。默认/命名参数已接并验反序、混合调用与嵌套默认表达式；复杂实参求值次数和重放未验证；非SQL/易变/非可内联仍拒绝。见[契约](../reference/sql-foundations.md#sql-expression-udf)与[证据](../work-items/sql-foundations.md#sql-udf-h3)。
 
@@ -136,3 +136,5 @@ searched CASE、COALESCE、AND/OR/NOT内的生成嵌套标量基数状态已按�
 关联IN/ANY/ALL已接纯COUNT/MIN/MAX全局聚合及HAVING零/一行路径：EXISTS区分空RHS与聚合NULL，含WHERE、GROUP BY/ROLLUP外层消费。非等值相关的多组RHS及可失败聚合/表达式继续受控，见[聚合量化契约](../reference/sql-foundations.md#关联量化比较与全局聚合)。
 
 纯相关比较已接SMALLINT/INTEGER/BIGINT到无约束NUMERIC的精确扩宽，含DECIMAL量化/标量相关键、组后及INT64最小值相邻值比较；窄化/未知精度调整仍受控。PG纯GROUP BY的Group节点已统一承接，常量键消去后的空输入仍零行，详见[类型与Group契约](../reference/sql-foundations.md#整数与numeric的无损关联扩宽及普通group)。
+
+LocalPlan v67新增切片边界消费守卫，Worker/协议已闭环；PG参数化LIMIT/OFFSET尚未接入。该底层能力不是SQL参数化切片验收，见[协议契约](../reference/protocols/task.md#localplan-v67-切片边界消费守卫)。

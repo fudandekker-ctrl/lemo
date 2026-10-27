@@ -150,7 +150,7 @@ PG DISTINCT规划可能先投影参数，故在normalize_numeric的多参数Coun
 <a id="sql-capabilities-current-validation"></a>
 ### SQL能力当前实现与最终验证边界
 
-当前公共计划支持BoundPlan v4/v5、LocalPlan最高v66及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
+当前公共计划支持BoundPlan v4/v5、LocalPlan最高v67及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
 
 <a id="quantified-comparisons-v47"></a>
 
@@ -375,7 +375,7 @@ RHS不含可失败表达式且无法证明至多一行时，adapter用既有Limi
 
 正数有限LIMIT在独占Project链下将VALUES模板数截到OFFSET+LIMIT；经过Sort时必须保留全部模板，先检查和排序全部输入，再取所需窗口，不能把语法上的VALUES前缀当作排序结果前缀。零LIMIT在同一独占Project/Sort链下给VALUES的参数输入增加既有恒假Filter，使其输出零行、单元格不求值；模板和纯参数收集关系仍有完整类型及可达性校验，不以假NULL结果替代错误。OFFSET跳过的前缀仍求值；不通过共享根推动裁剪。经过Filter或其他未证明消费者的有限LIMIT继续明确0A000，等待完整需求域。MATERIALIZED共享根保持完整生产者求值契约，外层LIMIT不能隐藏其中的错误。计划描述、字段类型和收集关系整体进入现有保存恢复，不依赖PG存活。
 
-普通SELECT的正数有限LIMIT仅沿独占Project链，在最深的基数守卫投影下增加OFFSET+LIMIT的全局前缀；保留原外层OFFSET，跳过行仍求值。排序所需完整投影域仍可报错，不能越过共享根；PG已将基数守卫Result投影推迟到排序之后时，adapter必须先恢复该排序边界，C++可在其上、守卫投影下取全局前缀。仅在该直接子Sort边界存在时跨过外层排序属性恢复，不把一般排序前投影改成延迟。有限Filter谓词中的守卫、Filter输入中的未物化守卫投影明确拒绝，等待消费者行掩码；纯Filter之后的独占投影可截前缀。无新wire字段，现有v58表达式、最高v66布局和保存恢复沿原契约。
+普通SELECT的正数有限LIMIT仅沿独占Project链，在最深的基数守卫投影下增加OFFSET+LIMIT的全局前缀；保留原外层OFFSET，跳过行仍求值。排序所需完整投影域仍可报错，不能越过共享根；PG已将基数守卫Result投影推迟到排序之后时，adapter必须先恢复该排序边界，C++可在其上、守卫投影下取全局前缀。仅在该直接子Sort边界存在时跨过外层排序属性恢复，不把一般排序前投影改成延迟。有限Filter谓词中的守卫、Filter输入中的未物化守卫投影明确拒绝，等待消费者行掩码；纯Filter之后的独占投影可截前缀。无新wire字段，现有v58表达式、最高v67布局和保存恢复沿原契约。
 
 <a id="sql-expression-udf"></a>
 
@@ -559,3 +559,6 @@ LIMIT 0把原纯输入置空，保留关系/函数权限身份和包装的相关
 
 
 参数化切片的当前缺口已按阶段复核：SQL PREPARE成功，但相关标量、量化及全局聚合的LIMIT $1/OFFSET $2在多组EXECUTE绑定值下仍0A000。不能把一次绑定值写进缓存Query/计划来冒充参数支持，也不能用强制custom plan掩盖generic plan缺口。现有post-parse转换在绑定前完成，后续 owned_expr 的参数值只属于本次Portal；完整支持需要保留边界表达式及按实际消费触发的非负检查。空RHS、外层空输入和未消费CASE分支的错误需求必须分别验证，尚未实现的运行期守卫属于既有架构内的实现工作。
+
+
+运行期边界守卫的底层契约已完成LocalPlan v67：`__cspark_slice_bounds(value, limit, offset)`仅在消费时依次检查OFFSET/LIMIT负值，NULL边界有效，value类型与NULL性原样保留；不能因value为NULL就略过负值检查。Worker原生表达式直接执行，不转回PG或通过业务SQL生成执行。CASE未选分支与空外层输入已有聚焦证明。PG参数化切片转换、泛型缓存与实际Portal绑定的接入仍未完成，前述SQL EXECUTE缺口继续存在。见[协议](protocols/task.md#localplan-v67-切片边界消费守卫)。

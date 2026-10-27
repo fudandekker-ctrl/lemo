@@ -194,6 +194,15 @@ int main() {
             }
         }
         {
+            auto value=scalar_expression("__cspark_slice_bounds",{integer_expression(7),null_expression(),integer_expression(0)});
+            require(value->type==DataType{TypeKind::BigInt} && !value->nullable && expression_requires_acceptance(value),"slice bound value/evaluation contract");
+            LocalPlan plan;plan.version=67;LocalPlanNode seed;seed.id=1;seed.kind=LocalNodeKind::Values;seed.schema={{1,"v",{},false}};seed.expressions={value};plan.nodes={seed};plan.outputs={{0,1,true}};
+            const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"slice bound roundtrip");
+            plan.version=66;bool rejected=false;try{encode_local_plan(plan);}catch(const std::exception &){rejected=true;}require(rejected,"v66 admitted slice bounds");
+            auto old_wire=wire;old_wire.replace(old_wire.find("CSPARK_LOCAL_PLAN 67"),std::string("CSPARK_LOCAL_PLAN 67").size(),"CSPARK_LOCAL_PLAN 66");rejected=false;try{decode_local_plan(old_wire);}catch(const std::exception &){rejected=true;}require(rejected,"v66 reader admitted slice bounds");
+            rejected=false;try{scalar_expression("__cspark_slice_bounds",{integer_expression(7),comparison_expression("=",integer_expression(1),integer_expression(1)),integer_expression(0)});}catch(const std::exception &){rejected=true;}require(rejected,"BOOLEAN slice bound admitted");
+        }
+        {
             auto value=scalar_expression("__cspark_scalar_value",{integer_expression(7),integer_expression(1)});
             require(value->type==DataType{TypeKind::BigInt} && value->nullable && expression_requires_acceptance(value),"scalar result type/evaluation contract");
             LocalPlan plan;plan.version=58;LocalPlanNode seed;seed.id=1;seed.kind=LocalNodeKind::Values;seed.schema={{1,"v",{},true}};seed.expressions={value};plan.nodes={seed};plan.outputs={{0,1,true}};
