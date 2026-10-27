@@ -109,7 +109,7 @@ SQL表达式UDF：PG绑定时展开IMMUTABLE且满足PG安全内联条件的单�
 
 窗口初始化（v65）：ROWS/GROUPS支持有类型的无输入整数表达式；LAG/LEAD/NTILE即使忽略帧也先求偏移，RANGE仍保留PG的边界维护检查。已验8条结果、9条错误及LIMIT0，错误仍经远端XX000；有限消费者的完整需求域、跨Stage错误顺序及重放未完整验收。见[契约](../design/README.md#window-initialization-v65)。
 
-非等值相关EXISTS：单个直接内/外字段的<、<=、>、>=、<>，保留纯RHS本地过滤，降低为现有单列ANY标记及IS TRUE；已验NOT/NULL/空/重复、共享CTE/CASE/LIMIT和聚合FILTER。F11/v66已接AND多相关条件，F12接纯OR的有界分支；F13已接纯CASE/COALESCE/无损整数CAST计算键，F14接非LATERAL纯VALUES右源及共享CTE；可失败或混合作用域计算、分组后消费者与一般可失败RHS未接，见[契约](../design/README.md#comparison-correlated-exists)。
+非等值相关EXISTS：单个直接内/外字段的<、<=、>、>=、<>，保留纯RHS本地过滤，降低为现有单列ANY标记及IS TRUE；已验NOT/NULL/空/重复、共享CTE/CASE/LIMIT和聚合FILTER。F11/v66已接AND多相关条件，F12接纯OR的有界分支；F13已接纯CASE/COALESCE/无损整数CAST计算键，F14接非LATERAL纯VALUES右源及共享CTE，F15接无聚合/分组/HAVING的EXISTS内DISTINCT/DISTINCT ON；可失败或混合作用域计算、分组后消费者与一般可失败RHS未接，见[契约](../design/README.md#comparison-correlated-exists)。
 
 多比较相关EXISTS（v66）：按同一RHS行判断全部AND比较，支持等值加范围、多个范围、不同字段及同字段去重；非NULL布尔模式保持NOT/NULL/空/重复。原可空单列Mark不变，多列可空IN/ANY输出仍拒绝。独立PG 8条组合结果及协议围栏通过；[契约](../design/README.md#compound-exists-v66)。
 

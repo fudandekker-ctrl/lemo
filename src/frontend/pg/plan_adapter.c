@@ -1616,7 +1616,15 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     if(!IsA(node,SubLink))return expression_tree_mutator(node,decorrelate_scalar,opaque);
     link=(SubLink *)node;if(!IsA(link->subselect,Query))return node;sub=(Query *)link->subselect;exists=link->subLinkType==EXISTS_SUBLINK;grouped=sub->groupClause!=NIL;global_aggregate=!grouped && (sub->hasAggs || sub->havingQual);global_exists=exists && global_aggregate;
     if((!exists && link->subLinkType!=EXPR_SUBLINK) || !contain_vars_of_level((Node *)sub,1))return node;
-    if(!outer->jointree->fromlist || sub->setOperations || sub->groupingSets || sub->windowClause || sub->limitCount || sub->limitOffset || sub->distinctClause || sub->hasSubLinks || sub->hasTargetSRFs || contain_volatile_functions((Node *)sub))return node;
+    if(!outer->jointree->fromlist || sub->setOperations || sub->groupingSets || sub->windowClause || sub->limitCount || sub->limitOffset || (!exists && sub->distinctClause) || sub->hasSubLinks || sub->hasTargetSRFs || contain_volatile_functions((Node *)sub))return node;
+    /* PG17 simplify_EXISTS_query likewise discards DISTINCT: duplicates
+     * cannot change existence. Keep aggregate/HAVING cases separate, since
+     * those still need the owned grouped decorrelation proof. */
+    if(exists && sub->distinctClause){
+        if(sub->hasAggs || sub->groupClause || sub->havingQual)return node;
+        link=copyObject(link);sub=(Query *)link->subselect;
+        sub->distinctClause=NIL;sub->hasDistinctOn=false;
+    }
     if(exists){Node *comparison=decorrelate_comparison_exists(link,conversion,false);if(comparison)return comparison;
         Node *boolean=decorrelate_boolean_exists(link,conversion);if(boolean)return boolean;}
     if(!exists && !sub->hasAggs && !grouped && !sub->havingQual)return node;

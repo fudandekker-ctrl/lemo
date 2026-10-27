@@ -577,3 +577,10 @@ batch-f13-build.log模块构建通过无新增警告；batch-f13-expression.log�
 batch-f14-build.log模块构建通过。复用pg_expression_exists，batch-f14-values-final.log通过，runs/pg-resident-aoz6qkbs/expression-exists-acceptance.json为12条独立PG结果及4条错误/未接边界：新增NULL/重复VALUES上的COALESCE比较EXISTS、共享MATERIALIZED CTE与OR、相关COUNT及空过滤。首轮四条新增结果均通过，但常量MOD(1,0)预期0A000不正确：PG在adapter之前常量折叠报22012，原SQL保留并改为此准确错误断言；失败日志batch-f14-values.log保留。其余三类0A000门禁不改。
 
 Python语法、219文件模块边界和diff检查通过。按加速要求只构建模块并跑此入口，未跑全量/恢复/性能；重用原VALUES执行与Mark证据，不据此宣称所有VALUES关联/需求域已完成。未知类型组合、LATERAL及可失败单元格仍待推进。未推送，总目标保持开放。
+
+<a id="distinct-exists-f15"></a>
+## F15：相关 EXISTS 内 DISTINCT / DISTINCT ON
+
+基线872fec1。入口原来统一拒绝distinctClause，导致EXISTS关系组合失败。固定PG17.4 optimizer/plan/subselect.c simplify_EXISTS_query明确在合适前提下移除目标与DISTINCT，因为去重不改变有无行。本批在原LIMIT/OFFSET、窗口、SRF、易变、嵌套等门禁之后，仅复制无聚合/分组/HAVING的EXISTS子查询并清空distinctClause及hasDistinctOn，再复用原等值、比较或布尔降低；原解析查询不修改。标量DISTINCT及聚合/HAVING组合未因此开放，不移除真正影响行数的限制，无新wire/Worker/master/core变化。
+
+batch-f15-build.log模块构建通过；batch-f15-distinct.log通过，runs/pg-resident-nls59cuy/expression-exists-acceptance.json实际17条独立PG结果及4条错误/门禁。新增五条覆盖DISTINCT目标、DISTINCT ON/排序/NOT、旧等值路径、OR下未使用MOD(b.id,0)目标不执行、NULL/重复VALUES与空匹配；原F13/F14输入和错误检查保留。Python语法、219文件模块边界和diff检查通过。按加速要求无全量/恢复/性能重跑，未把主路径当作所有组合闭环。一般相关标量、LIMIT/OFFSET、可失败RHS及后分组相关等继续推进；未推送，总目标保持开放。
