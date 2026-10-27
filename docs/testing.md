@@ -177,3 +177,5 @@ F26复用`pg_expression_exists`：ROLLUP/GROUPING SETS直接字段相关键的�
 F27复用`pg_expression_exists`：ROLLUP/GROUPING SETS中外层直接键与RHS COALESCE/CASE纯计算键，非聚合NULL标量及COUNT/MIN，含实际NULL明细组与省略键汇总组。外层计算键仍未接。
 
 F28复用`pg_expression_exists`：ROLLUP/GROUPING SETS的无损整数CAST外层键（非聚合标量/COUNT）和nullable BOOLEAN NOT外层键，对照PG；COALESCE外层键仍0A000。只声明原纯度白名单内、逐字段NULL传播的表达式子集。
+
+F29复用`pg_expression_exists`：纯等值相关标量DISTINCT的重复整数/重复NULL/重复文本，零匹配，以及NULL与非NULL并存仍报21000语义（远端XX000）；不把COUNT DISTINCT忽略NULL当作正确基数。

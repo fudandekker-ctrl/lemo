@@ -899,12 +899,18 @@ def main():
                     'SELECT a.active,GROUPING(a.active),(SELECT COUNT(*) FROM business.items b WHERE b.active=NOT a.active) FROM business.items a GROUP BY ROLLUP(a.active) ORDER BY GROUPING(a.active),a.active NULLS FIRST',
                 ]:check(sql)
                 for sql in [
+                    'SELECT a.id,(SELECT DISTINCT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id) FROM business.items a ORDER BY a.id',
+                    'SELECT a.id,(SELECT DISTINCT b.id FROM (VALUES (NULL::integer),(NULL::integer)) b(id) WHERE COALESCE(b.id,0)=a.id) FROM business.items a ORDER BY a.id',
+                    "SELECT a.id,(SELECT DISTINCT b.label FROM (VALUES (2,'x'::text),(2,'x')) b(id,label) WHERE b.id=a.id) FROM business.items a ORDER BY a.id",
+                ]:check(sql)
+                for sql in [
                     'SELECT a.id,(SELECT b.active FROM business.items b WHERE b.id=a.id) FROM business.items a ORDER BY a.id',
                     'SELECT a.id,(SELECT b.active FROM business.items b WHERE b.id=a.id AND b.id<2) FROM business.items a ORDER BY a.id',
                     'SELECT a.id,(SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id) FROM business.items a ORDER BY a.id LIMIT 1 OFFSET 1',
                 ]:check(sql)
                 for sql in [
                     'SELECT a.id,(SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id) FROM business.items a ORDER BY a.id LIMIT 1 OFFSET 3',
+                    'SELECT (SELECT DISTINCT b.id FROM (VALUES (NULL::integer),(0)) b(id) WHERE COALESCE(b.id,0)=a.id) FROM business.items a',
                     'SELECT a.id,(SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id) FROM business.items a GROUP BY a.id',
                     'SELECT a.id,(SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id) FROM business.items a GROUP BY ROLLUP(a.id)',
                     'SELECT (SELECT b.active FROM (VALUES (2,true),(2,false)) b(id,active) WHERE b.id=a.id) FROM business.items a',

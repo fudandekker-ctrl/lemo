@@ -712,3 +712,14 @@ Python语法、219文件模块边界与diff检查通过。只构建模块并跑�
 batch-f28-build.log模块构建通过；batch-f28-strict-rollup.log通过，runs/pg-resident-j2xh133f/expression-exists-acceptance.json实际71条独立PG结果、7条门禁、6条基数错误。新增ROLLUP(id)无损BIGINT CAST相关非聚合标量、GROUPING SETS CAST相关COUNT、ROLLUP(nullable active)上NOT相关COUNT；新增外层COALESCE(id,0)的ROLLUP标量仍0A000，不能误以省略键为空匹配。原直接/右侧计算键、基数错误及权限检查全部保留。
 
 Python语法、219文件模块边界与diff检查通过。无新wire/Worker/master/core变化，仅模块构建及此入口，无全量/恢复/性能验证。多键严格比较/CUBE、空外层与更多类型、非NULL传播外层键、非等值/可失败需求及持久重放继续待补，不把结构子集视为所有表达式。未推送，总目标保持开放。
+
+<a id="distinct-scalar-cardinality-f29"></a>
+## F29：相关标量 DISTINCT 的 NULL 行基数
+
+基线10071df。原标量distinctClause统一门禁，本批允许无DISTINCT ON/原聚合/GROUP BY/HAVING及无LIMIT/OFFSET的纯等值相关非聚合标量。候选值仍MIN/BOOL_OR，但基数以COUNT(DISTINCT value)计非NULL去重值，并以COUNT(*)>COUNT(value)判断NULL行；有NULL且有非NULL直接给基数2，有NULL无非NULL为1，无NULL用真实去重计数。COUNT不忽略NULL行语义，不对值做哨兵替换或隐式文本转换；最终仍由v58按需求值守卫决定是否报错。
+
+增加scalar_count helper生成正常PG COUNT/Aggref及DISTINCT排序/相等元数据，复用既有聚合和类型转换。原多行非DISTINCT错误保持；DISTINCT ON/有界右源及可失败表达式继续门禁，无新wire/Worker/master/core。首轮编译有Expr*到Node*指针警告，显式转换后batch-f29-final-build.log模块构建无新增警告，未用警告版本运行验收。
+
+batch-f29-distinct-scalar.log通过，runs/pg-resident-6_yo77ay/expression-exists-acceptance.json实际74条独立PG结果、7条门禁及7条基数错误。新增重复整数、重复NULL、重复TEXT的DISTINCT标量（含外层无匹配）；NULL与0并存的DISTINCT结果仍与PG21000对照并核对远端XX000多行错误。Python语法、219文件模块边界及diff检查通过。
+
+只构建模块及该入口，无全量/恢复/性能重跑。更多类型/精度、组后DISTINCT与汇总组、CASE及有限消费者的新DISTINCT图组合、DISTINCT ON与持久重放未由本批新增证明，继续推进。未推送，总目标保持开放。
