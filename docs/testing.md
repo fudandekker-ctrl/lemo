@@ -173,3 +173,5 @@ F24复用`pg_expression_exists`：BOOLEAN相关标量的true/false/NULL及零行
 F25复用`pg_expression_exists`：普通外层GROUP BY后非聚合相关标量的值/计数、BOOLEAN与缺匹配、CASE未访问重复行、HAVING消费者和真实重复组错误。错误对照PG21000，远端仍XX000；ROLLUP/GROUPING SETS仍门禁。
 
 F26复用`pg_expression_exists`：ROLLUP/GROUPING SETS直接字段相关键的非聚合标量、汇总组NULL、BOOLEAN、CASE抑制重复行及实际重复明细组错误。计算键ROLLUP仍门禁；空外层、多键CUBE与持久重放未由这三条结果证明。
+
+F27复用`pg_expression_exists`：ROLLUP/GROUPING SETS中外层直接键与RHS COALESCE/CASE纯计算键，非聚合NULL标量及COUNT/MIN，含实际NULL明细组与省略键汇总组。外层计算键仍未接。

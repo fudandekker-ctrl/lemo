@@ -694,3 +694,12 @@ Python语法、219文件模块边界及diff检查通过。只构建模块与该�
 batch-f26-build.log模块构建通过；batch-f26-rollup.log通过，runs/pg-resident-yf4yss5m/expression-exists-acceptance.json实际65条独立PG结果、6条门禁及6条基数错误。新增ROLLUP(id)的普通数值标量、显式GROUPING SETS的BOOLEAN/NULL、CASE用GROUPING与id=2抑制重复行；增加真实重复明细组错误，对照独立PG21000（cspark仍XX000/准确多行文本）。未削弱原标量错误或计算键纯度规则。
 
 Python语法、219文件模块边界及diff检查通过。按加速要求仅模块构建和该入口，无全量/恢复/性能验证。空外层汇总组、多键CUBE、更复杂HAVING/有限共享需求及计算键ROLLUP未由这些结果证明，继续推进。未推送，总目标保持开放。
+
+<a id="local-expression-rollup-f27"></a>
+## F27：外层直接汇总键与右侧纯计算键
+
+基线e2ae0d9。F21统一拒绝groupingSets下两侧任一计算表达式，但省略键语义由外层操作数决定：外层直接字段被省略后为NULL，普通等值不匹配任何右侧纯表达式。本批在作用域分类/交换操作数之后，仅当外层操作数非Var时维持groupingSets门禁；右侧纯CASE/COALESCE/无损CAST仍经完整RHS纯度证明，复用原GROUPING缺失值/计数补值。未把外层COALESCE等计算键错误视作NULL，不修改SQL等值/NULL规则。无新wire/Worker/master/core变化。
+
+batch-f27-build.log模块构建通过；batch-f27-local-rollup.log通过，runs/pg-resident-n6qrxx8g/expression-exists-acceptance.json实际68条独立PG结果、原6条门禁及6条基数错误。新增ROLLUP(id)上COALESCE右键的非聚合NULL标量、ROLLUP(label)上COALESCE右键的COUNT，以及显式GROUPING SETS上CASE右键的MIN，覆盖真实NULL明细组与省略键汇总组。原直接键、多行错误与普通计算键证据保持。
+
+Python语法、219文件模块边界与diff检查通过。只构建模块并跑该入口，无全量/恢复/性能验证。外层计算汇总键、非等值/可失败RHS需求、多键CUBE/空外层与保存重放未由此新增证明，继续推进，不把右侧计算子集声明为所有计算相关键已完成。未推送，总目标保持开放。

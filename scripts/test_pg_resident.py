@@ -889,6 +889,11 @@ def main():
                     'SELECT a.id,GROUPING(a.id),CASE WHEN GROUPING(a.id)=1 OR a.id=2 THEN NULL::integer ELSE (SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id) END FROM business.items a GROUP BY ROLLUP(a.id) ORDER BY GROUPING(a.id),a.id',
                 ]:check(sql)
                 for sql in [
+                    'SELECT a.id,GROUPING(a.id),(SELECT b.id FROM (VALUES (NULL::integer),(2),(3)) b(id) WHERE COALESCE(b.id,0)=a.id) FROM business.items a GROUP BY ROLLUP(a.id) ORDER BY GROUPING(a.id),a.id',
+                    "SELECT a.label,GROUPING(a.label),(SELECT COUNT(*) FROM business.items b WHERE COALESCE(b.label,'x')=a.label) FROM business.items a GROUP BY ROLLUP(a.label) ORDER BY GROUPING(a.label),a.label NULLS FIRST",
+                    'SELECT a.id,GROUPING(a.id),(SELECT MIN(b.amount) FROM business.items b WHERE CASE WHEN b.active THEN b.id ELSE -1 END=a.id) FROM business.items a GROUP BY GROUPING SETS ((a.id),()) ORDER BY GROUPING(a.id),a.id',
+                ]:check(sql)
+                for sql in [
                     'SELECT a.id,(SELECT b.active FROM business.items b WHERE b.id=a.id) FROM business.items a ORDER BY a.id',
                     'SELECT a.id,(SELECT b.active FROM business.items b WHERE b.id=a.id AND b.id<2) FROM business.items a ORDER BY a.id',
                     'SELECT a.id,(SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id) FROM business.items a ORDER BY a.id LIMIT 1 OFFSET 1',

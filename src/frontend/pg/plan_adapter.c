@@ -1717,10 +1717,11 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
             if((grouped || global_exists || sub->havingQual) && get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE)return node;
             a=linitial(op->args);b=lsecond(op->args);
             if(!IsA(a,Var) || !IsA(b,Var)){
-                if((conversion->after_group && outer->groupingSets) || get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE)return node;
+                if(get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE)return node;
                 unsigned left=correlation_operand_side(a),right=correlation_operand_side(b);
                 if(left==2 && right<=1){Node *swap=a;a=b;b=swap;}
                 else if(!(left<=1 && right==2))return node;
+                if(conversion->after_group && outer->groupingSets && !IsA(b,Var))return node;
                 if(unsafe_grouped_rhs(a,conversion->scope) || unsafe_grouped_rhs(b,conversion->scope))return node;
                 expression_keys=true;
             }else{
