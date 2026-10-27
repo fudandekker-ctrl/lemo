@@ -640,3 +640,11 @@ execution / fetch-without-execution / Worker-other / outside-Attempt buckets sum
 to SQL time. Execution includes task-local planning and output work, not only CPU
 or DuckDB operators. See [current measured shares](work-items/worker-execution-share.md)
 for the exact boundary, all samples and remaining attribution gaps.
+
+`CSPARK_QUERY_INTERVAL_TRACE=1` additionally aligns PG phase markers, Gateway,
+Master planning/Coordinator/control intervals to the SQL request epoch.
+`python3 scripts/summarize_sql_breakdown.py RUN_DIRECTORY` produces an exclusive
+SQL ledger, retaining concurrent preparation/completion in its own bucket and
+unobserved work explicitly. Master phase coverage is not CPU attribution.
+See [Q14/Q64 breakdown](work-items/q14-q64-framework-breakdown.md) for samples,
+classification priority, raw traces and remaining causal gaps.
