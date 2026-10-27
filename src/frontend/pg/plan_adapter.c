@@ -2098,7 +2098,8 @@ static Node *nested_error_code(int64 code) {
 static Node *nested_error_present(Node *state) {
     return scalar_count_greater(state,nested_error_code(0));
 }
-typedef struct NestedScalarLift {Query *query;Node *error;bool found;} NestedScalarLift;
+typedef struct AggregateInputLift {Node *ordinal;List *originals,*errors;bool inputs,unsupported;} AggregateInputLift;
+typedef struct NestedScalarLift {Query *query;Node *error;bool found;AggregateInputLift *aggregate;} NestedScalarLift;
 /* Prove the generated state domain independently of error precedence. */
 static bool bounded_error_state(Node *node,Query *owner,int64 maximum) {
     ListCell *cell;if(!node)return false;check_stack_depth();
@@ -2126,7 +2127,7 @@ static bool nested_deferred_error(Query *query,FuncExpr *guard) {
 }
 static Node *lift_nested_scalar(Node *node,void *opaque);
 static Node *lift_nested_child(Node *node,NestedScalarLift *parent,Node **failure) {
-    NestedScalarLift child={parent->query,nested_error_code(0),false};
+    NestedScalarLift child={parent->query,nested_error_code(0),false,parent->aggregate};
     Node *value=lift_nested_scalar(node,&child);parent->found|=child.found;*failure=child.error;return value;
 }
 static bool nested_no_error(Node *node) {
@@ -2139,9 +2140,15 @@ static Node *nested_error_first(Node *left,Node *right) {
 }
 /* Failure states follow the same conditional domain as their candidates.
  * All rewritten candidates remain subject to the ordinary pure-RHS proof. */
+static Node *lift_aggregate_input(Aggref *original,NestedScalarLift *state);
 static Node *lift_nested_scalar(Node *node,void *opaque) {
     NestedScalarLift *state=opaque;ListCell *cell;if(!node)return NULL;check_stack_depth();
     if(IsA(node,Query) || IsA(node,SubLink))return copyObject(node);
+    if(IsA(node,Aggref) && state->aggregate)return lift_aggregate_input((Aggref *)node,state);
+    if(IsA(node,FuncExpr) && state->aggregate && !state->aggregate->inputs){
+        FuncExpr *f=(FuncExpr *)node;char *name=get_func_name(f->funcid);
+        if(get_func_namespace(f->funcid)==PG_CATALOG_NAMESPACE && name && (!strcmp(name,"cspark_scalar_value") || !strcmp(name,"cspark_slice_bounds") || !strcmp(name,"cspark_deferred_error"))){state->aggregate->unsupported=true;return copyObject(node);}
+    }
     if(IsA(node,FuncExpr)){
         FuncExpr *guard=(FuncExpr *)node;char *name=get_func_name(guard->funcid);
         if(name && !strcmp(name,"cspark_slice_bounds") && get_func_namespace(guard->funcid)==PG_CATALOG_NAMESPACE && list_length(guard->args)==3 && exprType(lsecond(guard->args))==INT8OID && exprType(lthird(guard->args))==INT8OID && integer_series_fixed_argument(lsecond(guard->args)) && integer_series_fixed_argument(lthird(guard->args))){
@@ -2205,6 +2212,133 @@ static Node *lift_nested_scalar(Node *node,void *opaque) {
         BoolExpr *value=copyObject(node);value->args=values;return (Node *)value;
     }
     return expression_tree_mutator(node,lift_nested_scalar,opaque);
+}
+/* One fallible aggregate has row-major FILTER/argument demand. Distinct
+ * fallible aggregates need a separate transition-order contract; identical
+ * references in SELECT/HAVING share the same state and are accepted. */
+static Node *lift_aggregate_input(Aggref *original,NestedScalarLift *state) {
+    AggregateInputLift *context=state->aggregate;
+    if(context->inputs || original->agglevelsup || original->aggkind!='n' || original->aggorder || original->aggdistinct){context->unsupported=true;return (Node *)copyObject(original);}
+    Aggref *value=copyObject(original);NestedScalarLift input={state->query,nested_error_code(0),false,context};
+    Node *filter_error=nested_error_code(0),*argument_error=nested_error_code(0);ListCell *cell;
+    context->inputs=true;
+    if(original->aggfilter)value->aggfilter=(Expr *)lift_nested_child((Node *)original->aggfilter,&input,&filter_error);
+    foreach(cell,value->args){TargetEntry *entry=lfirst(cell);Node *error;entry->expr=(Expr *)lift_nested_child((Node *)entry->expr,&input,&error);argument_error=nested_error_first(argument_error,error);}
+    context->inputs=false;
+    if(!input.found)return (Node *)value;
+    state->found=true;
+    Node *error=argument_error;
+    if(value->aggfilter)error=correlated_condition(having_is_true(copyObject((Node *)value->aggfilter)),error,nested_error_code(0));
+    error=nested_error_first(filter_error,error);
+    if(!bounded_error_state(error,state->query,3)){context->unsupported=true;return (Node *)value;}
+    foreach(cell,context->originals)if(equal(original,lfirst(cell)))return (Node *)value;
+    if(context->originals){context->unsupported=true;return (Node *)value;}
+    context->originals=lappend(context->originals,copyObject(original));
+    Node *first[3];Oid type=INT8OID;
+    for(int category=1;category<=3;++category){
+        Node *matched=(Node *)make_andclause(list_make2(scalar_count_greater(copyObject(error),nested_error_code(category-1)),makeBoolExpr(NOT_EXPR,list_make1(scalar_count_greater(copyObject(error),nested_error_code(category))),-1)));
+        Node *selected=correlated_condition(matched,copyObject(context->ordinal),(Node *)makeNullConst(INT8OID,-1,InvalidOid));
+        Aggref *minimum=scalar_count(selected,false);minimum->aggfnoid=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("min")),1,&type,false);minimum->aggargtypes=list_make1_oid(type);first[category-1]=(Node *)minimum;
+    }
+    Node *code=nested_error_code(0);
+    for(int category=0;category<3;++category){
+        NullTest *present=makeNode(NullTest);present->arg=(Expr *)copyObject(first[category]);present->nulltesttype=IS_NOT_NULL;List *conditions=list_make1(present);
+        for(int other=0;other<3;++other)if(other!=category){
+            NullTest *missing=makeNode(NullTest);missing->arg=(Expr *)copyObject(first[other]);missing->nulltesttype=IS_NULL;
+            conditions=lappend(conditions,make_orclause(list_make2(missing,scalar_count_greater(copyObject(first[other]),copyObject(first[category])))));
+        }
+        code=correlated_condition((Node *)make_ands_explicit(conditions),nested_error_code(category+1),code);
+    }
+    context->errors=lappend(context->errors,code);return (Node *)value;
+}
+/* Outside aggregate input, parameter/constant Boolean control can erase a
+ * whole aggregate during custom planning. Do not assume it is demanded. */
+static bool unsafe_aggregate_control(Node *node,void *unused) {
+    (void)unused;if(!node)return false;
+    if(IsA(node,Aggref))return false;
+    if(IsA(node,Query) || IsA(node,SubLink) || IsA(node,Param) || IsA(node,Var))return true;
+    if(IsA(node,Const) && ((Const *)node)->consttype==BOOLOID)return true;
+    return expression_tree_walker(node,unsafe_aggregate_control,NULL);
+}
+typedef struct AggregateProjection {List *fields;int ordinal;bool invalid;int depth;bool subqueries;} AggregateProjection;
+static bool aggregate_projection_fields(Node *node,void *opaque) {
+    AggregateProjection *context=opaque;if(!node)return false;check_stack_depth();
+    if(IsA(node,Query)){
+        if(!context->subqueries){context->invalid=true;return false;}
+        ++context->depth;query_tree_walker((Query *)node,aggregate_projection_fields,opaque,0);--context->depth;return false;
+    }
+    if(IsA(node,SubLink) && !context->subqueries){context->invalid=true;return false;}
+    if(IsA(node,Var)){Var *v=(Var *)node;
+        if(v->varno==OUTER_VAR && !v->varattno)return false;
+        if(v->varlevelsup==(unsigned)context->depth){Var *field=copyObject(v);field->varlevelsup=0;if(!list_member(context->fields,field))context->fields=lappend(context->fields,field);}return false;
+    }
+    return expression_tree_walker(node,aggregate_projection_fields,opaque);
+}
+static Node *aggregate_projection_map(Node *node,void *opaque) {
+    AggregateProjection *context=opaque;if(!node)return NULL;check_stack_depth();
+    if(IsA(node,Query)){++context->depth;Query *copy=query_tree_mutator((Query *)node,aggregate_projection_map,opaque,0);--context->depth;return (Node *)copy;}
+    if(IsA(node,Var)){Var *v=(Var *)node;if(v->varlevelsup!=(unsigned)context->depth)return copyObject(node);int position=0;ListCell *cell;Var *field=copyObject(v);field->varlevelsup=0;
+        if(v->varno==OUTER_VAR && !v->varattno)return (Node *)makeVar(1,context->ordinal,INT8OID,-1,InvalidOid,context->depth);
+        foreach(cell,context->fields){++position;if(equal(field,lfirst(cell)))return (Node *)makeVar(1,position,v->vartype,v->vartypmod,v->varcollid,context->depth);}
+        cspark_pg_unsupported("aggregate input field mapping");
+    }
+    return expression_tree_mutator(node,aggregate_projection_map,opaque);
+}
+/* Stamp the original producer before scalar decorrelation introduces joins.
+ * Those joins may reorder rows; the ordinal must travel as data through them. */
+static void stamp_aggregate_producer(Query *query,const CorrelationScope *scope) {
+    if(!query->hasAggs || !query->hasSubLinks || query->groupClause || query->groupingSets || query->windowClause || query->sortClause || query->distinctClause || query->setOperations || query->limitCount || query->limitOffset || query->hasTargetSRFs || query->cteList)return;
+    AggregateProjection projection={NIL,0,false,0,true};List *correlation=NIL,*remaining=NIL;ListCell *cell;
+    foreach(cell,make_ands_implicit((Expr *)query->jointree->quals)){Node *clause=lfirst(cell);if(contain_vars_of_level(clause,1))correlation=lappend(correlation,clause);else remaining=lappend(remaining,clause);}
+    if(!correlation)return;
+    aggregate_projection_fields((Node *)query->targetList,&projection);aggregate_projection_fields(query->havingQual,&projection);aggregate_projection_fields((Node *)correlation,&projection);
+    if(projection.invalid || list_length(projection.fields)>=10000)return;
+    Query *input=copyObject(query);input->targetList=NIL;input->hasAggs=false;input->havingQual=NULL;input->jointree->quals=(Node *)make_ands_explicit(copyObject(remaining));
+    List *names=NIL;int position=0;
+    foreach(cell,projection.fields){++position;TargetEntry *target=makeTargetEntry((Expr *)copyObject(lfirst(cell)),position,psprintf("__producer_input_%d",position),false);input->targetList=lappend(input->targetList,target);names=lappend(names,makeString(pstrdup(target->resname)));}
+    WindowClause *window=makeNode(WindowClause);window->winref=1;window->frameOptions=FRAMEOPTION_DEFAULTS;input->windowClause=list_make1(window);input->hasWindowFuncs=true;
+    WindowFunc *number=makeNode(WindowFunc);number->winfnoid=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("row_number")),0,NULL,false);number->wintype=INT8OID;number->winref=1;number->location=-1;
+    input->targetList=lappend(input->targetList,makeTargetEntry((Expr *)number,++position,pstrdup("__producer_row"),false));names=lappend(names,makeString("__producer_row"));input->hasSubLinks=false;
+    CorrelationScope proof={input,scope->parent,scope->depth};if(unsafe_grouped_rhs((Node *)input,&proof))return;
+    IncrementVarSublevelsUp((Node *)input,1,1);
+    query->targetList=(List *)aggregate_projection_map((Node *)query->targetList,&projection);query->havingQual=aggregate_projection_map(query->havingQual,&projection);
+    RangeTblEntry *rte=makeNode(RangeTblEntry);rte->rtekind=RTE_SUBQUERY;rte->subquery=input;rte->inFromCl=true;rte->eref=makeAlias("__aggregate_producer",names);query->rtable=list_make1(rte);query->rteperminfos=NIL;
+    RangeTblRef *source=makeNode(RangeTblRef);source->rtindex=1;query->jointree=makeFromExpr(list_make1(source),aggregate_projection_map((Node *)make_ands_explicit(correlation),&projection));
+}
+static Query *nested_aggregate_relation(Query *original,Node **error,const CorrelationScope *parent) {
+    if(!original->hasAggs || original->groupClause || original->groupingSets || original->windowClause || original->sortClause || original->distinctClause || original->setOperations || original->limitCount || original->limitOffset || original->hasSubLinks || original->hasTargetSRFs || original->cteList)return NULL;
+    if(unsafe_aggregate_control((Node *)original->targetList,NULL) || unsafe_aggregate_control(original->havingQual,NULL))return NULL;
+    if(!original->rtable)return NULL;RangeTblEntry *producer=linitial(original->rtable);
+    if(producer->rtekind!=RTE_SUBQUERY || !producer->eref || strcmp(producer->eref->aliasname,"__aggregate_producer") || !producer->subquery->targetList)return NULL;
+    TargetEntry *ordinal=llast(producer->subquery->targetList);
+    if(!IsA(ordinal->expr,WindowFunc) || ((WindowFunc *)ordinal->expr)->wintype!=INT8OID || !ordinal->resname || strcmp(ordinal->resname,"__producer_row"))return NULL;
+    WindowFunc *number=(WindowFunc *)ordinal->expr;Query *stream=producer->subquery;
+    if(number->winfnoid!=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("row_number")),0,NULL,false) || number->args || number->aggfilter || list_length(stream->windowClause)!=1 || stream->hasAggs || stream->sortClause || stream->distinctClause || stream->limitCount || stream->limitOffset)return NULL;
+    WindowClause *frontier=linitial(stream->windowClause);
+    if(frontier->winref!=number->winref || frontier->partitionClause || frontier->orderClause || frontier->frameOptions!=FRAMEOPTION_DEFAULTS || frontier->startOffset || frontier->endOffset)return NULL;
+    Query *result=copyObject(original);AggregateInputLift aggregate={(Node *)makeVar(OUTER_VAR,0,INT8OID,-1,InvalidOid,0),NIL,NIL,false,false};
+    NestedScalarLift rewrite={original,nested_error_code(0),false,&aggregate};ListCell *cell;
+    foreach(cell,result->targetList){TargetEntry *target=lfirst(cell);target->expr=(Expr *)lift_nested_scalar((Node *)target->expr,&rewrite);}
+    result->havingQual=lift_nested_scalar(result->havingQual,&rewrite);
+    if(!rewrite.found || aggregate.unsupported || list_length(aggregate.errors)!=1)return NULL;
+    Node *state=linitial(aggregate.errors);List *correlation=NIL,*remaining=NIL;
+    foreach(cell,make_ands_implicit((Expr *)result->jointree->quals)){Node *clause=lfirst(cell);if(contain_vars_of_level(clause,1))correlation=lappend(correlation,clause);else remaining=lappend(remaining,clause);}
+    if(!correlation)return NULL;
+    AggregateProjection projection={NIL,0,false,0,false};
+    aggregate_projection_fields((Node *)result->targetList,&projection);aggregate_projection_fields(result->havingQual,&projection);aggregate_projection_fields((Node *)correlation,&projection);aggregate_projection_fields(state,&projection);
+    if(projection.invalid || list_length(projection.fields)>=10000)return NULL;
+    Query *input=copyObject(original);input->targetList=NIL;input->hasAggs=false;input->havingQual=NULL;input->jointree->quals=(Node *)make_ands_explicit(remaining);
+    List *names=NIL;int position=0;
+    foreach(cell,projection.fields){Var *field=lfirst(cell);++position;TargetEntry *target=makeTargetEntry((Expr *)copyObject(field),position,psprintf("__aggregate_input_%d",position),false);input->targetList=lappend(input->targetList,target);names=lappend(names,makeString(pstrdup(target->resname)));}
+    projection.ordinal=++position;input->targetList=lappend(input->targetList,makeTargetEntry((Expr *)makeVar(1,ordinal->resno,INT8OID,-1,InvalidOid,0),position,pstrdup("__aggregate_row"),false));names=lappend(names,makeString("__aggregate_row"));
+    IncrementVarSublevelsUp((Node *)input,1,1);
+    result->targetList=(List *)aggregate_projection_map((Node *)result->targetList,&projection);result->havingQual=aggregate_projection_map(result->havingQual,&projection);*error=aggregate_projection_map(state,&projection);
+    RangeTblEntry *rte=makeNode(RangeTblEntry);rte->rtekind=RTE_SUBQUERY;rte->subquery=input;rte->inFromCl=true;rte->eref=makeAlias("__aggregate_input",names);
+    result->rtable=list_make1(rte);result->rteperminfos=NIL;result->cteList=NIL;
+    RangeTblRef *source=makeNode(RangeTblRef);source->rtindex=1;result->jointree=makeFromExpr(list_make1(source),aggregate_projection_map((Node *)make_ands_explicit(correlation),&projection));
+    CorrelationScope frame={result,parent,parent?parent->depth+1:0};
+    if(unsafe_grouped_rhs((Node *)result,&frame) || unsafe_grouped_rhs(*error,&frame))return NULL;
+    return result;
 }
 /* Normalize only exact domains: signed integer widening, or integer to
  * NUMERIC. Floating and narrowing coercions need their own equivalence proof. */
@@ -2469,11 +2603,15 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     }
     Node *quantified=decorrelate_quantified(link,conversion);if(quantified)return decorrelate_scalar(quantified,opaque);
     if((!exists && link->subLinkType!=EXPR_SUBLINK) || !contain_vars_of_level((Node *)sub,1))return node;
+    if(!exists && global_aggregate){
+        Node *state=NULL;Query *prepared=nested_aggregate_relation(sub,&state,conversion->scope);
+        if(prepared){link=copyObject(link);link->subselect=(Node *)prepared;sub=prepared;nested_error=state;}
+    }
     if(!exists && !grouped && !sub->hasAggs && !sub->havingQual){
         TargetEntry *target=NULL;bool single=true;
         foreach(cell,sub->targetList){TargetEntry *entry=lfirst(cell);if(!entry->resjunk){if(target)single=false;target=entry;}}
         if(single && target){
-            NestedScalarLift rewrite={sub,nested_error_code(0),false};Node *candidate=lift_nested_scalar((Node *)target->expr,&rewrite);
+            NestedScalarLift rewrite={sub,nested_error_code(0),false,NULL};Node *candidate=lift_nested_scalar((Node *)target->expr,&rewrite);
             if(rewrite.found){link=copyObject(link);sub=(Query *)link->subselect;target=get_tle_by_resno(sub->targetList,target->resno);target->expr=(Expr *)candidate;
                 nested_error=rewrite.error;
             }
@@ -2616,7 +2754,7 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
         sub->havingQual=NULL;
     }
     if(conversion->after_group && (!fixed_outer_group_keys(outer,outers,&group_refs) || unsafe_grouped_rhs((Node *)sub,&right)))return node;
-    if(nested_error && !bounded_error_state(nested_error,sub,1)){
+    if(plain_scalar && nested_error && !bounded_error_state(nested_error,sub,1)){
         Query *numbered=nested_error_relation(sub,&locals,&nested_error,sort_demand,&nested_ordinal);if(!numbered)return node;sub=numbered;right.query=sub;ordered_error=true;
     }
     if(!exists){foreach(cell,sub->targetList){TargetEntry *entry=lfirst(cell);if(!entry->resjunk){if(value)return node;value=entry;}}
@@ -2681,6 +2819,7 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
             error_slot=list_length(sub->targetList)+1;sub->targetList=lappend(sub->targetList,makeTargetEntry((Expr *)code,error_slot,pstrdup("__scalar_error"),false));
         }
     }
+    if(nested_error && !plain_scalar){error_slot=list_length(sub->targetList)+1;sub->targetList=lappend(sub->targetList,makeTargetEntry((Expr *)copyObject(nested_error),error_slot,pstrdup("__scalar_error"),false));}
     if(having){having_slot=list_length(sub->targetList)+1;sub->targetList=lappend(sub->targetList,makeTargetEntry((Expr *)having,having_slot,pstrdup("__having"),false));}
     rte=makeNode(RangeTblEntry);rte->rtekind=RTE_SUBQUERY;rte->subquery=sub;rte->inFromCl=true;
     foreach(cell,sub->targetList)names=lappend(names,makeString(pstrdup(((TargetEntry *)lfirst(cell))->resname)));
@@ -2737,6 +2876,13 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
                 return (Node *)makeFuncExpr(function,result->casetype,list_make2(guard_value,safe),result->casecollid,InvalidOid,COERCE_EXPLICIT_CALL);
             }
             return (Node *)makeFuncExpr(function,result->casetype,list_make2(guard_value,guard_count),result->casecollid,InvalidOid,COERCE_EXPLICIT_CALL);
+        }
+        if(error_slot){
+            Var *state=makeVar(relation,error_slot,INT8OID,-1,InvalidOid,0);state->varnullingrels=bms_make_singleton(((JoinExpr *)left)->rtindex);Node *code=(Node *)state,*candidate=(Node *)result;
+            if(conversion->after_group){Oid type=INT8OID;Oid maximum=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("max")),1,&type,false);code=group_constant_result(outer,code,nested_error_code(0),outers,group_refs,maximum);candidate=group_constant_result(outer,candidate,(Node *)copyObject(when->result),outers,group_refs,group_function);}
+            CoalesceExpr *safe=makeNode(CoalesceExpr);safe->coalescetype=INT8OID;safe->args=list_make2(code,nested_error_code(0));safe->location=-1;
+            Oid types[2]={ANYELEMENTOID,INT8OID};Oid function=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("cspark_deferred_error")),2,types,false);
+            return (Node *)makeFuncExpr(function,result->casetype,list_make2(candidate,safe),result->casecollid,InvalidOid,COERCE_EXPLICIT_CALL);
         }
         return conversion->after_group?group_constant_result(outer,(Node *)result,(Node *)copyObject(when->result),outers,group_refs,group_function):(Node *)result;
     }
@@ -2868,6 +3014,7 @@ static bool prepare_query(Node *node,void *opaque) {
         CorrelationScope frame={query,conversion->scope,conversion->scope?conversion->scope->depth+1:0};PrepareQueryContext child={&frame,conversion->group_checks,conversion->sort_demands};
         standalone_target_series(query);
         inline_safe_ctes(query);
+        stamp_aggregate_producer(query,&frame);
         // Prepare each lexical child before deciding whether its containing
         // scalar producer still has unresolved sublinks. Preserve guards for
         // genuinely fallible/multirow children; pure aggregate children can

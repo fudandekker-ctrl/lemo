@@ -1284,3 +1284,18 @@ aggregate-nested-baseline.log / runs/pg-resident-x96jymb5/nested-aggregate-audit
 本批仅增加可复现诊断与当前缺口证据；没有修改运行源码，不重跑引擎构建、已验收排序/DISTINCT或全仓回归。后续实现以这些原SQL及独立PG结果为基线，不修改用例绕过错误域。
 
 最终诊断入口aggregate-nested-baseline-final.log / runs/pg-resident-5v18ty7k/nested-aggregate-audit.json复核仍为108个准入缺口、PG 44结果/16基数/32 OFFSET/16 LIMIT；标签与PG错误类别断言均更新后运行。Python语法、两份变更文档本地链接和diff检查通过。工作目标继续active，无推送。
+
+
+## 全局聚合的嵌套标量输入、FILTER与HAVING状态
+
+基线b02763f。沿既有输入Project/Window/Aggregate及v68守卫，接通全局COUNT/MIN/MAX内单个可失败聚合（同一聚合在SELECT/HAVING重复引用可共享）。先分别提升FILTER及参数候选/状态，FILTER为FALSE/NULL不消费参数，FILTER错误在参数之前；按行条件沿原需求选择状态。固定PG17.4 execExpr.c::ExecBuildAggTrans先发出FILTER检查，再计算参数。聚合结果外CASE不取消其聚合输入，故聚合状态独立于该CASE传递。HAVING候选与输入错误独立，HAVING为假也不能隐藏实际消费错误；空输入沿既有COUNT0、MIN/MAX NULL和缺组恢复。
+
+状态不是类别优先级：三个类别分别MIN最早输入位置，再比较位置恢复首错。候选、错误及空/缺组的present保持分离。新字段都属于既有owned关系/表达式，没有新公共版本、Worker回调、PG core或bootstrap变更。完整纯度/词法范围/权限校验保留，未知函数、可失败纯候选、多个不同可失败聚合、当前全局查询自有CTE、显式分组/分组集/聚合内ORDER/DISTINCT、无法证明不会在custom规划中消去聚合的结果条件继续拒绝。它们仍是普通后续实现事项，没有据此请求架构决定。
+
+首次aggregate-input-build.log新增copyObject返回类型、Expr参数及结构初始化告警已修正，最终aggregate-producer-checked-build.log仅两处既有copyObject指针告警。aggregate-input-first.log / runs/pg-resident-rta7eldy/nested-aggregate-audit.json首次108项全部进入EXECUTE、0项准入缺口，44结果及64错误与PG一致；仍是audit，不作为严格验收。
+
+扩展严格轮aggregate-input-strict.log / runs/pg-resident-eroy163p发现真实首错错误：原第一行应报基数21000，cspark却报OFFSET。新引入的标量decorrelation连接会改变输出顺序，在连接后ROW_NUMBER不能代表原输入位置。修复为prepare_query在子链接转换前，给通过纯度检查的原生产流赋ROW_NUMBER，位置作为字段穿过后续生成连接；正常化聚合只引用该位置，不重新编号。字段映射按Query词法深度处理相关Var，原输入RTE/perminfo留在生产Query，外层字段按类型/typmod/collation重建。内置ROW_NUMBER、无分区/排序/偏移的原生帧及生产形状均显式检查，不单凭别名信任位置来源。没有更改失败SQL或按错误类别取MAX来掩盖反例。
+
+最终aggregate-producer-strict.log / runs/pg-resident-_gaianvj/nested-aggregate-acceptance.json严格108项全部EXECUTE：44条结果、16条21000、32条2201X、16条2201W；另25项为10条结果、10条错误、1份owned bound断言、3条准入围栏及1条cached列撤权42501。覆盖首行LIMIT与后续OFFSET、反序OFFSET优先、首行基数、FILTER丢弃第一行及NULL FILTER、HAVING COUNT>10不隐藏输入错误、参数内未选CASE、NUMERIC(38,10)末位与非递归内联CTE复制；保存nested-aggregate.bound含LocalPlan68与既有延迟守卫。围栏为易变函数（序列未调用）、多个不同可失败聚合及参数化结果CASE；不能称作新增支持。mapped items/money路径正常执行后撤销price列，即使内层LIMIT0仍42501，验证包装未丢权限。
+
+最终同一运行制品回归：aggregate-input-scalar-regression.log / runs/pg-resident-mmgg5jjy为既有6条结果及1条基数错误；aggregate-input-depth-regression.log / runs/pg-resident-w2iri83u/nested-cardinality-acceptance.json为13条结果及3条错误，包含2/4/6/8层；aggregate-input-sort-regression.log / runs/pg-resident-mq0ic671/nested-slice-acceptance.json为16条排序错误、28条结果、15条custom/generic动态检查与3条围栏。aggregate-input-registration.log预览pg_adapter/module_boundaries，aggregate-input-core.log实际2/2通过（0.25秒）。Python语法、五份变更文档本地链接与diff检查通过。仅PG转换新增关系组合，复用未变v68 Worker/协议及此前DISTINCT、类型和非排序180项证据，不冒充全仓/物理多机/性能/恢复验收。未推送，总目标active，后续继续多个聚合执行顺序与其他阻塞域。

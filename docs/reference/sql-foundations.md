@@ -515,10 +515,18 @@ master必须在窗口阶段保持该消费需求：原Hash窗口会在下游全�
 
 快照只供PG绑定阶段读取，不执行PG业务行；编译私有cspark_sort_demand禁止PUBLIC调用，在owned转换前替换为BIGINT常量，PG节点树和私有函数不进入BoundPlan/Task。临时不可与SQL别名冲突的标签在复制/CTE展开后恢复。恒假空关系保留原Query/RTE及权限检查，只证明没有生产者状态被消费。普通DISTINCT另按实际PG计划检查：HashAggregate，或Unique/有序分组直接消费完整Sort时，去重前必须计算完整输入键；DISTINCT输出上方的完整Sort同样消费完整去重结果及其生产域。错误状态沿完整原生产流编号，各类别最早行号选首错；候选基数单独按去重值计算，并把NULL作为一个真实去重值，不把状态列纳入去重键。所有候选值相同仍可能在第三条原输入报错，不能先去重或只消费两条原输入。
 
-IncrementalSort、无法证明的PARAM_EXEC投影、复制后需求不一致、没有完整阻塞输入的流式DISTINCT/Unique，以及聚合/HAVING、窗口、集合边界继续明确拒绝；流式去重的需求取决于重复行分布，不能复用普通两行前缀。没有扩展到一般可失败RHS或边界。
+IncrementalSort、无法证明的PARAM_EXEC投影、复制后需求不一致、没有完整阻塞输入的流式DISTINCT/Unique，以及未证明的显式分组、聚合需求、窗口、集合边界继续明确拒绝；流式去重的需求取决于重复行分布，不能复用普通两行前缀。没有扩展到一般可失败RHS或边界。
 
 类型/形状检查先完成子关系，再使用其已确认的输出类型和typmod；不为每个派生Var递归展开整个已检查关系。每个子关系的表达式与权限仍完整校验，表达式/图上限不提高。实际执行继续按计划字段读取，不用类型占位替代业务值。
 
+
+## 全局聚合输入内的嵌套标量状态
+
+受控等值相关的全局COUNT/MIN/MAX标量生产者中，一个可失败聚合可含嵌套标量或参数切片；同一聚合在输出/HAVING中重复引用仍视为同一个。先从FILTER提取纯候选与状态，FALSE/NULL不消费参数；FILTER本身失败优先，参数按其原分支顺序取首错。固定PG17.4 execExpr.c::ExecBuildAggTrans在参数前检查FILTER。聚合结果外的CASE不会取消已经需要的聚合输入计算；按行CASE在参数内时继续遵循实际分支。
+
+原始生产流在子链接转换引入连接之前由既有无排序ROW_NUMBER赋予位置，位置作为普通字段穿过生成连接，不能在连接后重新编号。转换后的连接可能改变输出顺序。聚合为各错误类别分别求最早生产位置，再比较位置恢复首错，不能按类别MAX/MIN归并。候选聚合、状态聚合及HAVING候选独立传递；HAVING为假不能隐藏已消费的输入错误。无匹配输入沿原empty_aggregate_value保留COUNT 0、MIN/MAX NULL，错误状态为空则取0。关系、列与函数权限身份留在原输入Query/RTE，仍完整校验。
+
+当前只接现有纯度白名单及能保留原始生产位置的全局聚合。多个不同的可失败聚合需进一步保留PG transition执行顺序；显式分组/分组集、聚合内ORDER/DISTINCT、当前查询自有CTE与可能在custom参数规划中消去整个聚合的结果条件仍受控。其余可失败表达式、共享复杂需求域不由此开放。复用既有Project/Window/Aggregate及v68守卫，没有新wire、PG业务Executor或另一套规划器。
 
 ## 条件表达式内的嵌套标量基数
 
@@ -583,4 +591,4 @@ LIMIT 0把原纯输入置空，保留关系/函数权限身份和包装的相关
 
 运行期边界守卫的底层契约已完成LocalPlan v67：`__cspark_slice_bounds(value, limit, offset)`仅在消费时依次检查OFFSET/LIMIT负值，NULL边界有效，value类型与NULL性原样保留；不能因value为NULL就略过负值检查。Worker原生表达式直接执行，不转回PG或通过业务SQL生成执行。CASE未选分支与空外层输入已有聚焦证明。PG签名转换桥已接入，新部署建立仅供转换的pg_catalog.cspark_slice_bounds(anyelement,bigint,bigint)，PG函数体拒绝计算；实际表达式仍由C++执行。直接守卫已验证Portal绑定、force_custom_plan/force_generic_plan、缓存撤权、VALUES与有限投影消费。普通VALUES即使没有PARAM_EXEC，只要含消费守卫也沿单行种子与延迟消费路径处理；需要完整排序时不能截断未选行。该桥现已用于上述受控参数化切片改写；generic/custom缓存、空域/需求与精度/权限均有专项对照。见[协议](protocols/task.md#localplan-v67-切片边界消费守卫)。
 
-嵌套参数切片仍有具体缺口：内层cspark_slice_bounds进入外层标量生产者时，现有提升只携带基数状态，尚不能携带边界错误类别/需求域，PREPARE仍0A000。此处的volatile拒绝来自内部守卫签名，不是发现用户函数有真实易变副作用；不能靠删除守卫或把边界错误伪装成多行错误来放行。
+v68已沿有序状态契约接通受控嵌套参数切片，分别保留基数、负OFFSET及负LIMIT和实际需求；受控Sort、普通DISTINCT及全局聚合输入的扩展见对应小节。其余未证明域继续明确拒绝，不能删除内部守卫或把边界错误伪装成多行错误来放行。
