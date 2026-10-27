@@ -1595,7 +1595,7 @@ v34复用v31 arguments段，无新字段，Correlation=12；必须恰好两个DO
 <a id="sql-capabilities-current-validation"></a>
 ### SQL能力当前实现与最终验证边界
 
-当前公共计划支持BoundPlan v4/v5、LocalPlan最高v61及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
+当前公共计划支持BoundPlan v4/v5、LocalPlan最高v62及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
 
 <a id="quantified-comparisons-v47"></a>
 ### 单列比较 ANY / ALL（LocalPlan v47）
@@ -1836,7 +1836,7 @@ v56复用v55 LocalRangeFrame字节布局，新增浮点排序键/偏移准入；
 
 LocalRangeFrame在v59增加互斥的start_calendar/end_calendar：有符号int32月份、天数及int64微秒，另有-1/0/+1无穷标记；无穷时有限分量为零。仅接一个DATE或无时区TIMESTAMP排序键、INTERVAL字面量或外部参数，不增加公共INTERVAL列类型、Parquet存储或普通INTERVAL结果表达式。PG保留解析、函数权限、初始计划和每次Portal参数绑定；缓存验证不保留参数值，类型化月份不能折算成固定秒数。DATE字面量仍沿原有公元1–9999准入，时间计算沿既有PG/DuckDB有限范围检查；不宣称两引擎所有有限时间互相可表示。
 
-Worker按固定PG17.4 timestamp.c的月份（月底夹取）→天→微秒顺序计算，逐步检查范围；间隔非负按PG的30天月比较规则，以宽整数作符号判断。非NULL键遇负偏移报错，NULL键保持peer；远端负偏移/越界沿既有XX000，NULL偏移22004，不宣称补齐PG远端SQLSTATE映射。正无穷及与无穷base相消沿PG in_range支持函数处理。DATE在任务内提升到TIMESTAMP，公开字段仍为DATE。TIME沿[v60](#time-range-v60)接入，TIMESTAMPTZ及复杂偏移表达式尚未接通，不把Worker本地时区当作PG会话时区。
+Worker按固定PG17.4 timestamp.c的月份（月底夹取）→天→微秒顺序计算，逐步检查范围；间隔非负按PG的30天月比较规则，以宽整数作符号判断。非NULL键遇负偏移报错，NULL键保持peer；远端负偏移/越界沿既有XX000，NULL偏移22004，不宣称补齐PG远端SQLSTATE映射。正无穷及与无穷base相消沿PG in_range支持函数处理。DATE在任务内提升到TIMESTAMP，公开字段仍为DATE。TIME沿[v60](#time-range-v60)接入，TIMESTAMPTZ纯微秒沿[v62](#instant-range-v62)接入，带月/日及复杂偏移表达式尚未接通，不把Worker本地时区当作PG会话时区。
 
 混合分量的非负间隔可能让实际边界跨向PRECEDING/FOLLOWING另一侧，且月底微秒可使连续排序行的原始边界回退。PG17.4 nodeWindowAgg.c的frame head/tail始终向前，并在每行更新辅助指针；因此先用原生前缀MAX（升序）或MIN（降序）保留该可观察边界，再用有条件保护的原生RANGE方向组合选择正确结果。相等边界仍使用完整peer模式，EXCLUDE由原生窗口作用于真实帧。DuckDB1.4.3交叉端点及EXCLUDE TIES的空域问题沿[排除前空帧契约](#empty-window-frame)统一修正；COUNT 0与其他聚合/取值NULL不能被未选窗口变体覆盖。
 
@@ -1850,6 +1850,15 @@ v60沿v59的calendar_offset布局准入一个TIME排序键及INTERVAL偏移，�
 TIME键与边界在任务内映射为精确HUGEINT微秒；原0和24:00保持不同，公开字段仍为TIME。加减不按午夜回绕；超大或正无穷偏移按PG相应比较覆盖真实TIME域，不触发无意义的int64加法溢出或经过DOUBLE。PG正无穷interval的time分量为INT64_MAX，该映射用于帧比较，未开放普通TIME±INTERVAL表达式。原生窗口继续保留升降序、NULL位置、完整peers及EXCLUDE，帧取值/忽略帧函数沿原契约；v59前缀游标与C8排除前空域证明复用，所有私有宽整数在公开投影剔除。
 
 字面量和外部参数仍由PG解析，Portal按当前分量绑定；普通INTERVAL结果列仍拒绝。master片段保留最低60，v59及以前不得携带TIME日历偏移；v1–v59字节与含义保持，匹配二进制部署要求不变。有限消费者仍沿现有未证明需求域门禁，TIMESTAMPTZ时区规则与复杂偏移继续推进；不是全部时间RANGE或普通时间函数族完成声明。独立PG oracle、6000行与停PG恢复见[本批证据](../work-items/sql-foundations.md)。
+
+<a id="instant-range-v62"></a>
+### TIMESTAMPTZ纯微秒RANGE（LocalPlan v62）
+
+v62复用v59的calendar_offset布局，仅准入TIMESTAMPTZ排序键且月份/天数均为0的INTERVAL偏移，含正无穷；保留微秒精度、NULL/无穷、方向/peer/EXCLUDE及既有排名取值与FILTER组合。固定PG17.4 timestamp.c::timestamptz_pl_interval_internal对month/day作会话时区的本地日历转换，而time分量直接加到TimestampTz时间点；in_range_timestamptz_interval保留正无穷相消比较和负偏移错误。此路径不需要把PG会话时区传给Worker。
+
+Worker通过任务私有函数从TIMESTAMPTZ取出时间点微秒，映射为内部TIMESTAMP边界键；不能使用TIMESTAMPTZ→TIMESTAMP CAST，因为该CAST会使用Worker时区，可能把夏令时回拨的两个不同时间点合并。公开字段、类型、结果输出与顺序身份保持，复用既有calendar边界/游标与排除前空域；不新增普通时区转换或时间函数族。master新片段保留最低62，v61及以前拒绝此形状，v1–61旧字节/含义不变，外层协议版本不变。
+
+月或日非0即明确拒绝，包括总时长符号折算为零的混合分量；不能把`1 day`改写为`24 hours`。独立PG在America/New_York夏令时切换下已证明两者帧不同，后续须保留自有PG会话TimeZone和固定时区规则/恢复上下文，再补日历路径；Worker本地配置不能成为该权威。复杂偏移、有限消费者仍沿现有门禁，证据见[本批交付](../work-items/sql-foundations.md#instant-range-c14)。
 
 <a id="input-values-v57"></a>
 ### VALUES参数输入与行展开（LocalPlan v57）

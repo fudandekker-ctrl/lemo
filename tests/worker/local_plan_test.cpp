@@ -81,6 +81,20 @@ void lazy_aggregate_contract(cspark::DuckDBExecutor &executor,const std::filesys
     const Schema fields{{1,"id",{},false},{2,"k",{},false},{3,"text_value",{TypeKind::Varchar},true}};
     const auto source=directory/"lazy-aggregate-input.parquet";
     executor.query("COPY (SELECT i::BIGINT id,(i//3)::BIGINT k,CASE WHEN i%7=0 THEN NULL ELSE repeat('wide-你好-',20)||i END text_value FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+    {
+        const Schema fields{{1,"id",{TypeKind::Integer},false},{2,"instant",{TypeKind::TimestampTz},true}};
+        const auto source=directory/"instant-range.parquet",output=directory/"instant-range-result.parquet";
+        executor.query("COPY (SELECT i::INTEGER id,CASE WHEN i%11=0 THEN NULL WHEN i%13=0 THEN TIMESTAMPTZ 'infinity' WHEN i%17=0 THEN TIMESTAMPTZ '-infinity' ELSE (CASE WHEN i%2=0 THEN TIMESTAMPTZ '2024-11-03 01:30:00-04' ELSE TIMESTAMPTZ '2024-11-03 01:30:00-05' END)+(i%9)*INTERVAL '1 microsecond' END instant FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+        LocalPlan plan;plan.version=62;plan.inputs={{0,fields}};LocalPlanNode input;input.schema=fields;
+        LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRange;window.children={0};window.schema=fields;window.sort_keys={{column(0,fields[1]),false,true}};
+        window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({3,"n",{},false});window.window_exclusion=LocalWindowExclusion::Ties;
+        LocalRangeFrame frame;frame.start=LocalWindowBoundary::Preceding;frame.end=LocalWindowBoundary::Following;frame.start_calendar=LocalCalendarOffset{0,0,1,0};frame.end_calendar=frame.start_calendar;window.range_frame=frame;
+        plan.nodes={input,window};plan.outputs={{0,1,true}};plan=decode_local_plan(encode_local_plan(plan));
+        {ParquetOutputWriter writer(executor,window.schema,{output});executor.query(bind_local_output(plan,{{0,{source.string()},false}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+        const auto table="read_parquet("+sql_string(source.string())+")",actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+        const auto expected="SELECT a.*,1+(SELECT COUNT(*) FROM "+table+" b WHERE isfinite(a.instant) AND isfinite(b.instant) AND a.instant<>b.instant AND abs(epoch_us(a.instant)-epoch_us(b.instant))<=1) n FROM "+table+" a";
+        require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"TIMESTAMPTZ instant offsets preserve fold instants, NULL/infinity/peers across chunks");
+    }
     for(unsigned unit=0;unit<3;++unit){
         LocalPlan plan;plan.version=55;plan.inputs={{0,fields}};LocalPlanNode input;input.id=1;input.schema=fields;
         LocalPlanNode window;window.id=2;window.kind=unit==2?LocalNodeKind::WindowRange:LocalNodeKind::WindowRows;window.children={1};window.schema=fields;

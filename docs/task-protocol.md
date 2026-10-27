@@ -363,3 +363,7 @@ v60复用v59的两条calendar_offset段，新增TIME排序键的INTERVAL偏移�
 ### LocalPlan v61 REGR_COUNT参数对守卫
 
 v61复用Scalar载荷和v59/v60的帧字节布局，准入私有`__cspark_regr_pair`：恰好两个DOUBLE参数、nullable BIGINT结果，完整递归校验原字段/类型及最小版本。前端将其置于Count向量首项，后两项为原DOUBLE值的非NULL填充；非NULL pair的计数和DISTINCT身份保持，NULL pair仅由守卫排除。执行及版本兼容见[标准设计](design/README.md#regr-count)。旧接收端拒绝未知v61，v60不得携带新函数；未携带守卫的旧Count保持旧含义，不从类型/参数个数猜测PG原始函数身份。master新造片段递归保留守卫版本，BoundPlan、Task及ExecutionPlan外层版本不变。
+
+### LocalPlan v62 TIMESTAMPTZ纯微秒RANGE
+
+v62沿v59–61原布局准入TIMESTAMPTZ排序键的calendar_offset；月份/天数必须均为0，微秒/无穷字段与互斥约束不变。旧版本不得携带该排序键/日历偏移组合；新decoder仍按旧版本原含义读取。图转换及master新片段保留最低62，接收端未知版本拒绝，Task/BoundPlan/ExecutionPlan外壳不变。执行只取时间点，不以Worker时区CAST；月/日偏移需要自有会话时区上下文，不能静默换成微秒，详见[标准设计](design/README.md#instant-range-v62)。

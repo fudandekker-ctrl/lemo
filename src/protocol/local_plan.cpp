@@ -14,7 +14,7 @@ void require(bool ok, const char *message) {
 bool numeric(DataType type) {
     return type.kind == TypeKind::Float || type.kind == TypeKind::SmallInt || type.kind == TypeKind::Double || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
 }
-void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=61) {
+void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=62) {
     require(e && depth < 64, "missing/deep expression");
     require(e->type.kind!=TypeKind::SmallInt || version>=21,"SMALLINT expression requires v21");
     require(e->type.kind!=TypeKind::Float || version>=22,"FLOAT expression requires v22");
@@ -246,7 +246,7 @@ std::vector<Expression> matching_partition_keys(const LocalPlanNode &node,
     return {};
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 61, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 62, "unsupported version");
     require((plan.version>=35 || !plan.inputs.empty()) && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -310,14 +310,15 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
             require(unsigned(f.start)<=unsigned(B::Following) && unsigned(f.end)>=unsigned(B::Preceding) && unsigned(f.end)<=unsigned(B::UnboundedFollowing) && f.start<=f.end,"invalid RANGE boundaries");
             auto exact=[](DataType t){return t.kind!=TypeKind::Double && t.kind!=TypeKind::Float && (numeric(t) || widened_integer_type(t)!=t);};
             bool floating=false;
-            if(offset){expression(node.sort_keys[0].expression,inputs,0,plan.version);auto key=node.sort_keys[0].expression->type;floating=key.kind==TypeKind::Float || key.kind==TypeKind::Double;require(calendar?(key.kind==TypeKind::Date || key.kind==TypeKind::Timestamp || (plan.version>=60 && key.kind==TypeKind::Time)):(exact(key) || (plan.version>=56 && floating)),"RANGE order type/version");}
+            if(offset){expression(node.sort_keys[0].expression,inputs,0,plan.version);auto key=node.sort_keys[0].expression->type;floating=key.kind==TypeKind::Float || key.kind==TypeKind::Double;require(calendar?(key.kind==TypeKind::Date || key.kind==TypeKind::Timestamp || (plan.version>=60 && key.kind==TypeKind::Time) || (plan.version>=62 && key.kind==TypeKind::TimestampTz)):(exact(key) || (plan.version>=56 && floating)),"RANGE order type/version");}
             for(const auto &item:{std::make_pair(f.start,&f.start_offset),std::make_pair(f.end,&f.end_offset)}){
                 require(calendar?!bool(*item.second):(bool(*item.second)==(item.first==B::Preceding || item.first==B::Following)),"RANGE offset arity");
                 if(*item.second){expression(**item.second,{},0,plan.version);require(exact((**item.second)->type) || (plan.version>=56 && floating && numeric((**item.second)->type)),"RANGE offset type/version");}
             }
             for(const auto &item:{std::make_pair(f.start,&f.start_calendar),std::make_pair(f.end,&f.end_calendar)}){
                 if(calendar)require(bool(*item.second)==(item.first==B::Preceding || item.first==B::Following),"calendar RANGE offset arity");
-                if(*item.second){const auto &value=**item.second;require(value.infinity>=-1 && value.infinity<=1 && (!value.infinity || (!value.months && !value.days && !value.micros)),"invalid calendar infinity");}
+                if(*item.second){const auto &value=**item.second;require(value.infinity>=-1 && value.infinity<=1 && (!value.infinity || (!value.months && !value.days && !value.micros)),"invalid calendar infinity");
+                    require(node.sort_keys[0].expression->type.kind!=TypeKind::TimestampTz || (!value.months && !value.days),"TIMESTAMPTZ calendar RANGE requires owned session timezone semantics");}
             }
         }
         if(node.rows_frame){

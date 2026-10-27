@@ -125,3 +125,5 @@ REGR_COUNT求值边界：选择`pg_regr_demand`、`pg_aggregate_demand`、`local
 聚合输入域与PG预排序：选择`pg_count_domains`、`pg_regr_demand`及`pg_adapter`，再按影响检查原resident的`aggregate-distinct/aggregate-filter/multi-count/count-partial/window-multi-count`与成对统计DISTINCT专项。新用例以独立选中行/去重pair计数作oracle，验证其他聚合完整域、ROLLUP、外连接NULL、重复UNION、子查询显式Sort→Limit/Offset、用户物化投影错误、参数与会话GUC的成功/规划异常恢复；保存共享图在停止PG后按三种恢复模式验证。不得用PG默认预排序下的提前参数错误作为C++逻辑求值oracle。
 
 窗口聚合FILTER转换仅改变PG adapter时，选择现有`pg_aggregate_demand`：已含独立PG对照、COUNT(*)/NULL/参数、ROW/GROUP/RANGE与EXCLUDE/排名取值、恒NULL参数前谓词错误、可失败参数保护、类型重定型及共享图停PG三种恢复。原生CASE/帧回调和协议未改变时复用其既有core/跨chunk证据，不重复全仓或所有窗口专项；改动原生框架时再按受影响范围选择。验证报告继续保留未决RPC风险。
+
+TIMESTAMPTZ纯微秒RANGE：`pg_instant_range`为专用resident入口（--case timestamptz-range），覆盖独立PG在UTC/America/New_York/Asia/Shanghai下的帧、夏令时两个不同时间点、24小时与1天差异、NULL/无穷/EXCLUDE/取值/FILTER、参数与停PGv62恢复。协议/原生键变化时选择`local_plan`与`worker_local_plan`；后者含6000行时间点及独立epoch微秒计数。月/日与有限消费者仍检查明确门禁；仅注册或文档变化不重复已用同命令、同制品取得的专项证据。

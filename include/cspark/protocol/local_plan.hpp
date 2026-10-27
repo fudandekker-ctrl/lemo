@@ -110,6 +110,7 @@ struct LocalOutputPort {
     bool required = true;
 };
 struct LocalPlan {
+    // v62 admits TIMESTAMPTZ RANGE with time-only offsets in the v59 layout.
     // v61 admits the eager PG REGR_COUNT argument-pair guard.
     // v60 admits TIME RANGE with the v59 calendar-offset layout.
     // v59 adds calendar INTERVAL offsets for DATE/TIMESTAMP RANGE frames.

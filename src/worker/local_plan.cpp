@@ -153,6 +153,14 @@ void calendar_range_bound(d::DataChunk &args,d::ExpressionState &,d::Vector &res
         result.SetValue(row,d::Value::TIMESTAMP(boundary));
     }
 }
+// A TIMESTAMPTZ key is an instant. Never CAST it to TIMESTAMP here:
+// that cast applies the Worker's timezone and can collapse DST-fold peers.
+void instant_range_key(d::DataChunk &args,d::ExpressionState &,d::Vector &result) {
+    for(d::idx_t row=0;row<args.size();++row){const auto key=args.GetValue(0,row);
+        result.SetValue(row,key.IsNull()?d::Value(d::LogicalType::TIMESTAMP):
+            d::Value::TIMESTAMP(d::timestamp_t(key.GetValue<d::timestamp_tz_t>().value)));
+    }
+}
 // PG17.4 in_range_time_interval ignores months/days, tests only the time
 // component for negativity, and never wraps a boundary around midnight.
 void time_range_key(d::DataChunk &args,d::ExpressionState &,d::Vector &result) {
@@ -934,6 +942,12 @@ private:
             const auto calendar_type=clock?d::LogicalType::HUGEINT:d::LogicalType::TIMESTAMP;
             auto calendar_key=[&](const Expression &key)->d::unique_ptr<d::Expression>{
                 auto value=expression(key,children);
+                if(key->type.kind==TypeKind::TimestampTz){
+                    d::ScalarFunction function("cspark_instant_range_key",{d::LogicalType::TIMESTAMP_TZ},calendar_type,instant_range_key);
+                    function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;
+                    d::vector<d::unique_ptr<d::Expression>> args;args.push_back(std::move(value));
+                    return d::make_uniq<d::BoundFunctionExpression>(calendar_type,function,std::move(args),nullptr);
+                }
                 if(!clock)return d::BoundCastExpression::AddCastToType(*connection_.context,std::move(value),calendar_type);
                 d::ScalarFunction function("cspark_time_range_key",{d::LogicalType::TIME},calendar_type,time_range_key);
                 function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;

@@ -443,3 +443,14 @@ adapter把每个参数变成typed CASE，COUNT(*)用受保护INTEGER 1，仍在�
 沿用户最新要求，本批只做构建、静态检查及一个现有必要聚焦入口，不运行全仓/性能测试。`pg_aggregate_demand`1/1（31.58秒），日志`runs/sql-foundations/batch-c13-focused.log`；`runs/pg-resident-gywk3x81/aggregate-demand-acceptance.json`实际92条结果（21条FILTER组合及3次预编译绑定）、原8条错误与新5条FILTER错误。ROWS/GROUPS/RANGE各四种EXCLUDE，NULL/空/重复、COUNT/SUM/AVG/MIN/MAX/布尔/成对统计、排名/FIRST_VALUE、NUMERIC精度和聚合后类型、零/前缀LIMIT、普通多参数COUNT保护均检查；恒NULL参数的可失败谓词与已选参数仍除零、零交付。原M1新增常量UNION断言在本入口实际检查1001行及重复1，补齐该断言证据，不因此声称完整resident通过。
 
 共享MATERIALIZED图同时携带filtered SUM/COUNT(*)/v61 REGR_COUNT，停止两套PG后selected/restart-lineage/budget三种恢复均通过，图不变、血缘修复与预算拒绝强度保持。主构建通过，仅adapter C编译及模块重链接；复用未改Worker/协议的既有跨chunk与版本证据，没有重跑其全套。当前仍macOS同机多进程；M1综合resident的RPC连接/容量期限原因未结，不以本专项绿灯覆盖。其余复杂偏移、TIMESTAMPTZ、有限消费者、子查询及扩展能力继续推进。
+
+<a id="instant-range-c14"></a>
+## C14：TIMESTAMPTZ纯微秒RANGE及时间点身份（v62）
+
+基线600b0d0中calendar RANGE排序键只准入DATE/TIMESTAMP/TIME。固定PG17.4 timestamp.c::timestamptz_pl_interval_internal在month/day非零时才转换会话本地日历，time分量直接作有检查的时间点加法；in_range_timestamptz_interval另处理无穷相消和负偏移。故可以独立闭环月/日均0的字面量/外部INTERVAL参数，不必借Worker时区，也不新增另一个规划器。
+
+v62沿原v59–61布局加入精确准入/校验；即使month=1/day=-30也拒绝，不能把符号比较的30天折算当作日历等价。GraphAdapter及master重建片段保持62，旧版本/未知版本继续拒绝，旧wire含义不变。Worker仅将TIMESTAMPTZ时间点微秒映射为私有TIMESTAMP键，复用边界/游标、空域和帧函数；避免Tz→Timestamp CAST使用Worker时区而合并回拨时刻。公开Tz列与Portal输出格式不改变，外层协议/类型数量不变。月/日仍报明确会话timezone语义缺口，复杂偏移、有限消费者不放宽。
+
+按最新少量聚焦要求：构建通过且无新增警告；协议与Worker core 2/2（9.55秒），日志`runs/sql-foundations/batch-c14-core.log`。手动运行新注册pg_instant_range的同一命令成功（`batch-c14-resident.log`），22条独立PG结果、2种参数错误、3种月/日和有限消费者共4个门禁；证据`runs/pg-resident-9e30d_p0/instant-range-acceptance.json`。UTC/纽约/上海三会话、ASC/DESC、NULL/重复/±无穷、EXCLUDE CURRENT/TIES、排名/FIRST/LAST/NTH和filtered SUM均对照；纽约DST下1day与24hours有两行计数分别2/3、3/4，保留具体反例而非静默按秒处理。6000行Worker用epoch微秒差独立计数，覆盖两个明确offset的回拨时刻、NULL/无穷和EXCLUDE TIES跨chunk；协议拒绝v61、月、日及混合抵消元数据。
+
+共享VALUES MATERIALIZED图含filtered COUNT与新RANGE，停止业务及oracle两PG后selected/restart-lineage/budget三种恢复均通过，source-less图保持、一次血缘修复/预算拒绝不变；实测保存图含62，证明master新片段未降级。新增pg_instant_range按同命令注册并具备全部模块/层级标签，现92项；重新配置构建无工作，不重复已验证专项或完整集合。最终完整验收留收尾，M1综合resident RPC/容量期限未决风险仍保留；此批非全部TIMESTAMPTZ日历/时间函数或总目标完成。

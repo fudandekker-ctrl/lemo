@@ -89,6 +89,20 @@ int main() {
             plan.version=59;bool rejected=false;try{encode_local_plan(plan);}catch(const std::exception &){rejected=true;}require(rejected,"TIME RANGE accepted before v60");
         }
         {
+            Schema schema{{1,"key",{TypeKind::TimestampTz},true}};LocalPlan plan;plan.version=62;plan.inputs={{0,schema}};LocalPlanNode input;input.schema=schema;
+            LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRange;window.children={0};window.schema=schema;window.sort_keys={{column(0,schema[0]),false,true}};
+            window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({2,"n",{},false});
+            LocalRangeFrame frame;frame.start=LocalWindowBoundary::Preceding;frame.start_calendar=LocalCalendarOffset{0,0,13,0};window.range_frame=frame;plan.nodes={input,window};plan.outputs={{0,1,true}};
+            const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"TIMESTAMPTZ time-only RANGE v62 roundtrip");
+            for(unsigned fault=0;fault<4;++fault){auto bad=plan;
+                if(!fault)bad.version=61;else if(fault==1)bad.nodes[1].range_frame->start_calendar->months=1;
+                else if(fault==2)bad.nodes[1].range_frame->start_calendar->days=1;
+                else {bad.nodes[1].range_frame->start_calendar->months=1;bad.nodes[1].range_frame->start_calendar->days=-30;}
+                bool rejected=false;try{encode_local_plan(bad);}catch(const std::exception &){rejected=true;}
+                require(rejected,"TIMESTAMPTZ RANGE missing version/timezone contract admitted");
+            }
+        }
+        {
             auto pair=scalar_expression("__cspark_regr_pair",{null_expression({TypeKind::Double}),cast_expression(integer_expression(1),{TypeKind::Double})});
             LocalPlan plan;plan.version=61;LocalPlanNode values;values.id=1;values.kind=LocalNodeKind::Values;values.schema={{1,"pair",{},true}};values.expressions={pair};plan.nodes={values};plan.outputs={{0,1,true}};
             const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"REGR_COUNT pair guard v61 roundtrip");

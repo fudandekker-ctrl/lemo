@@ -331,6 +331,7 @@ class GraphAdapter {
         for(uint32_t i=0;i<op.orders;++i)n.sort_keys.push_back({expression(op.order[i].expression,{child}),bool(op.order[i].descending),bool(op.order[i].nulls_first)});
         if(n.range_frame && (n.range_frame->start_offset || n.range_frame->end_offset) && n.sort_keys.size()==1 && (n.sort_keys[0].expression->type.kind==TypeKind::Float || n.sort_keys[0].expression->type.kind==TypeKind::Double))graph().version=std::max<uint32_t>(graph().version,56);
         if(n.range_frame && (n.range_frame->start_calendar || n.range_frame->end_calendar) && n.sort_keys.size()==1 && n.sort_keys[0].expression->type.kind==TypeKind::Time)graph().version=std::max<uint32_t>(graph().version,60);
+        if(n.range_frame && (n.range_frame->start_calendar || n.range_frame->end_calendar) && n.sort_keys.size()==1 && n.sort_keys[0].expression->type.kind==TypeKind::TimestampTz)graph().version=std::max<uint32_t>(graph().version,62);
         struct Ranking {std::string key;LocalNodeKind kind;ColumnField field;};
         auto fields=child.fields;std::vector<Ranking> rankings;
         std::vector<ColumnField> offset_fields,value_fields;

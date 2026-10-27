@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -1014,7 +1014,7 @@ def main():
             (root/'aggregate-demand-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'window_filter_queries':filter_queries,'window_filter_errors':filter_errors,'constant_union_1001_rows_checked':True,'pending':pending,'recovery':recovery,'oracle_stopped_before_replay':True,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
             print('PASS lazy aggregate arguments '+str(len(evidence))+' queries and '+str(len(error_evidence))+' selected-row errors',flush=True)
             return
-        if args.case in ('calendar-range','time-range'):
+        if args.case in ('calendar-range','time-range','timestamptz-range'):
             clock=args.case=='time-range';evidence=[]
             oracle_data=root/'calendar-oracle';run([install/'bin/initdb','-D',oracle_data,'-A','trust','--no-locale','--encoding=UTF8'])
             oracle_log=(root/'calendar-oracle.log').open('w');logs.append(oracle_log)
@@ -1027,6 +1027,48 @@ def main():
             def oracle(sql):
                 rows,errors,_,_=oracle_client.query(sql);assert not errors,(sql,errors);return rows
             assert oracle('SHOW shared_preload_libraries')==[['']]
+            if args.case=='timestamptz-range':
+                values=[None,'-infinity','2024-03-09 02:30:00-05','2024-03-10 01:30:00-05','2024-03-10 03:00:00-04','2024-03-10 03:30:00-04','2024-11-03 01:30:00-04','2024-11-03 01:30:00-05','2024-11-03 01:30:00-05','infinity']
+                domain='(VALUES '+','.join('('+str(i)+','+('NULL' if value is None else literal(value))+'::TIMESTAMPTZ)' for i,value in enumerate(values))+') t(id,k)'
+                def check_instant(sql):
+                    expected=oracle(sql);actual=query(sql);assert actual==expected,(sql,actual,expected)
+                    evidence.append({'sql':sql,'rows':len(expected)});return expected
+                for zone in ['UTC','America/New_York','Asia/Shanghai']:
+                    query('SET TimeZone='+literal(zone));oracle('SET TimeZone='+literal(zone))
+                    for direction in ['ASC','DESC']:
+                        for exclusion in ['CURRENT ROW','TIES']:
+                            check_instant('SELECT id,COUNT(*) OVER w,SUM(id) FILTER(WHERE id%2=0) OVER w,RANK() OVER w,FIRST_VALUE(k) OVER w,LAST_VALUE(k) OVER w,NTH_VALUE(k,2) OVER w FROM '+domain+" WINDOW w AS (ORDER BY k "+direction+" NULLS FIRST RANGE BETWEEN INTERVAL '1 hour' PRECEDING AND INTERVAL '30 minutes' FOLLOWING EXCLUDE "+exclusion+') ORDER BY id')
+                    check_instant('SELECT id,COUNT(*) OVER w FROM '+domain+" WINDOW w AS (ORDER BY k RANGE BETWEEN INTERVAL '0 seconds' PRECEDING AND INTERVAL '0 seconds' FOLLOWING EXCLUDE TIES) ORDER BY id")
+                query("SET TimeZone='America/New_York'");oracle("SET TimeZone='America/New_York'")
+                pg_day=oracle('SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN INTERVAL '+literal('1 day')+' PRECEDING AND CURRENT ROW) FROM '+domain+' ORDER BY id')
+                pg_hours=check_instant('SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN INTERVAL '+literal('24 hours')+' PRECEDING AND CURRENT ROW) FROM '+domain+' ORDER BY id')
+                assert pg_day!=pg_hours,(pg_day,pg_hours)
+                pending=[]
+                for offset in ['1 day','1 month','1 month -30 days']:
+                    sql='SELECT COUNT(*) OVER(ORDER BY k RANGE BETWEEN INTERVAL '+literal(offset)+' PRECEDING AND CURRENT ROW) FROM '+domain
+                    rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000' and 'timezone' in errors[0]['M'],(sql,rows,errors)
+                    pending.append({'sql':sql,'reason':errors[0]['M']})
+                query('PREPARE instant_frame(interval) AS SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN $1 PRECEDING AND CURRENT ROW) FROM '+domain+' ORDER BY id')
+                oracle('PREPARE instant_frame(interval) AS SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN $1 PRECEDING AND CURRENT ROW) FROM '+domain+' ORDER BY id')
+                for offset in ['0 seconds','1 hour','24 hours','infinity']:check_instant('EXECUTE instant_frame('+literal(offset)+')')
+                errors_checked=[]
+                for offset,code,pg_code in [('NULL','22004','22004'),("INTERVAL '-1 microsecond'",'XX000','22013')]:
+                    rows,errors,_,_=client.query('EXECUTE instant_frame('+offset+')');pg_rows,pg_errors,_,_=oracle_client.query('EXECUTE instant_frame('+offset+')')
+                    assert not rows and not pg_rows and errors and errors[0]['C']==code and pg_errors and pg_errors[0]['C']==pg_code,(offset,rows,errors,pg_rows,pg_errors)
+                    errors_checked.append({'parameter':offset,'cpp_code':code,'pg_code':pg_code})
+                query('DEALLOCATE instant_frame')
+                check_instant('SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN INTERVAL '+literal('-1 microsecond')+' PRECEDING AND CURRENT ROW) FROM '+domain+' WHERE false')
+                sql='SELECT COUNT(*) OVER(ORDER BY k RANGE BETWEEN INTERVAL '+literal('1 hour')+' PRECEDING AND CURRENT ROW) FROM '+domain+' LIMIT 1'
+                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors);pending.append({'sql':sql,'reason':errors[0]['M']})
+                shared_sql='WITH x AS MATERIALIZED (SELECT id,COUNT(*) FILTER(WHERE id%2=0) OVER(ORDER BY k RANGE BETWEEN INTERVAL '+literal('1 hour')+' PRECEDING AND CURRENT ROW EXCLUDE TIES) n FROM '+domain+') SELECT a.id,a.n,b.n FROM x a JOIN x b ON a.id=b.id ORDER BY a.id'
+                expected=check_instant(shared_sql);wire=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0];assert 'CSPARK_LOCAL_PLAN 62' in wire
+                bound=root/'instant-range.bound';bound.write_text(wire)
+                run([install/'bin/pg_ctl','-D',oracle_data,'-m','fast','-w','stop']);oracle_process.wait(timeout=15)
+                run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
+                from test_bound_recovery import check_bound_recovery
+                recovery=check_bound_recovery(binary,root,bound,file,db,[tuple(int(v) for v in row) for row in expected],prefix='instant-range-pg-recovery',kind='empty')
+                (root/'instant-range-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':errors_checked,'pending':pending,'zones':['UTC','America/New_York','Asia/Shanghai'],'dst_day_not_24_hours':{'day':pg_day,'hours':pg_hours},'recovery':recovery,'workers':[worker_endpoint,peer_endpoint],'oracle_stopped_before_replay':True},indent=2)+'\n')
+                print('PASS TIMESTAMPTZ time-only RANGE '+str(len(evidence))+' results, DST instants, timezone gates and saved v62 recovery',flush=True);return
             values=[None,'2024-01-28','2024-01-29','2024-01-30','2024-01-31','2024-01-31','2024-02-01','2024-02-28','2024-02-29','2024-03-01','2024-03-30','2024-03-31','2024-04-01','infinity','infinity','-infinity']
             if clock:values=[None,'00:00:00','00:00:00.000001','00:00:00.000001','00:30:00','01:00:00','11:59:59.999999','12:00:00','12:00:00.123456','23:59:59.999998','23:59:59.999999','24:00:00','24:00:00']
             oracle('CREATE TEMP TABLE calendar_oracle(id INTEGER,k TIMESTAMP,m BIGINT)')
