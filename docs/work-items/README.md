@@ -175,3 +175,5 @@ M02 已完成并纳入上表；[原始任务卡](M02-master-worker-compute.md)�
 - [四项算子扩展main集成](operator-extension-main-integration.md)：26efecb、v45版本整合，按用户要求不执行测试。
 
 - [Trace分段与框架开销main集成](trace-timing-main-integration.md)：c6212e2、来源证据核对与保留，合并制品未执行测试。
+
+- [SQL框架优化与墙钟分解main集成](sql-framework-main-integration.md)：d970035快进、来源验收核对、trace/复现制品保留，本次未运行测试。
