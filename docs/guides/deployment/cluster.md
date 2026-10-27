@@ -2,6 +2,19 @@
 
 默认 master 接收自有计划和固定来源，正常业务 SQL 通过[常驻 frontend](frontend.md)。依赖、构建和首次部署见[项目 README](../../../README.md)，Worker 资源配置见[指南](worker.md)。
 
+## 部署前准备
+
+首次部署先完成[依赖与构建](../../../README.md#构建与演示)，使用同一套匹配的 master、Worker、PG 和扩展制品。正常入口需要仓库固定且带 Portal 补丁的 PG；系统已有 PostgreSQL 不能直接视为兼容替代。
+
+启动前确定以下内容：
+
+- 每个进程独立的工作目录、监听端口和可达地址；示例路径相对仓库根目录，首次演示使用未占用的新目录，不覆盖已有部署。
+- 实际存在的输入 Parquet、master 注册来源名和 PG Foreign Table 映射；第一次建议使用[README 演示数据](../../../README.md#常驻集群示例)。
+- PG 用户、认证文件及 master 的 frontend 角色白名单，按[frontend 指南](frontend.md#一次部署常驻运行)配置。
+- Worker 的槽位、线程、内存与 spill，以及输入/输出暂存磁盘空间；资源配置见[Worker 指南](worker.md)。
+
+首次闭环使用单机回环地址，成功后再按实际网络规划部署地址。master、Worker 和 PG 各自保持常驻；以下命令分别在独立终端执行。
+
 ## 启动与查询
 
 各进程使用独立根目录；输入文件须存在，且来源与 frontend 映射匹配：
@@ -23,6 +36,16 @@
 跨机器使用互相可达的真实地址和 `--advertise-host HOST`，并保证查询文件服务可达；回环地址不能跨机器使用。地址接口存在不代表物理多机已验证。
 
 旧 `cluster-sql` / `cluster-submit --sql` 需要显式 `--sql-compat on`，仅作为兼容入口，不用于正常 PG 部署。旧命令、私有 fixture 与历史 SQL 限制见[历史记录](../../history/cluster-snapshot-2026-10-27.md)。
+
+## 部署验收与停止顺序
+
+1. 用 `cluster-members` 确认预期 Worker 在线，检查 slots、threads、memory_bytes 与计划配置一致。
+2. 用 `python3 scripts/pg_frontend.py status runs/frontend` 确认 PG 实例运行，再通过 psql 执行绑定表的聚合查询；与已知演示输入或独立预期结果核对，不能仅以没有报错作为正确性验收。
+3. 保存制品版本、启动参数、目录、来源映射及查询结果。此闭环只确认本次部署和来源，其他存储、表写、故障恢复另按对应指南验收。
+
+计划停服时先停止接入新业务请求，等待在途查询执行并消费完结果；需要中止的查询按[取消与恢复指南](../recovery.md)处理。随后执行 `python3 scripts/pg_frontend.py stop runs/frontend`，再向 master、Worker 发送 SIGINT/SIGTERM 并等待退出。PG stop 使用 fast shutdown；master/Worker 收到信号会处理在途执行后退出。不要通过删除工作目录代替停服。
+
+master 重启使用新 session，不自动接管旧查询；保留旧目录并按恢复指南核对。升级 PG 或扩展按[部署隔离](frontend.md#升级与部署隔离)使用匹配的新安装和部署目录。
 
 ## 启动后的检查与常见故障
 

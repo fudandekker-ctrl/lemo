@@ -26,6 +26,8 @@ Catalog/Iceberg/S3 的完整集成验证还需要扩展、测试 Python 环境�
 
 ## 常驻集群示例
 
+需要逐步操作和预期输出时，使用[首次部署教程](docs/guides/getting-started.md)。下面保留简要命令。
+
 先生成演示文件：
 
 ```sh
@@ -61,6 +63,7 @@ PG 使用原生密码文件/认证与表权限，默认 SCRAM；不在每次查�
 
 ## 文档入口
 
+- [使用手册](docs/guides/README.md)：部署、SQL、性能诊断、调优与日常运维。
 - [工作规则](AGENTS.md)：开发代理必读、架构红线与交付要求。
 - [文档导航](docs/README.md)：按设计、接口、使用、研发和验证查找。
 - [测试规则](docs/testing/README.md)：环境预检、聚焦测试和最终回归选择。
