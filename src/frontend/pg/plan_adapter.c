@@ -1582,6 +1582,18 @@ static Node *decorrelate_boolean_exists(SubLink *link,const DecorrelateContext *
     }
     return (Node *)make_orclause(results);
 }
+/* Every field's NULL must propagate to the root. This is deliberately
+ * structural: COALESCE/CASE and NULL tests cannot inherit this proof. */
+static bool strict_correlation_key(Node *node) {
+    List *args=NIL;ListCell *cell;if(!node)return false;check_stack_depth();
+    if(IsA(node,Var) || IsA(node,Const))return true;
+    if(IsA(node,RelabelType))return strict_correlation_key((Node *)((RelabelType *)node)->arg);
+    if(IsA(node,FuncExpr)){FuncExpr *call=(FuncExpr *)node;if(!func_strict(call->funcid))return false;args=call->args;}
+    else if(IsA(node,OpExpr)){OpExpr *call=(OpExpr *)node;if(!func_strict(get_opcode(call->opno)))return false;args=call->args;}
+    else if(IsA(node,BoolExpr) && ((BoolExpr *)node)->boolop==NOT_EXPR)args=((BoolExpr *)node)->args;
+    else return false;
+    foreach(cell,args)if(!strict_correlation_key(lfirst(cell)))return false;return args!=NIL;
+}
 /* For ordinary groups a total expression is fixed when each referenced
  * input field is fixed. Grouping sets need a separate omitted-key contract. */
 static List *outer_correlation_fields(List *keys) {
@@ -1617,7 +1629,7 @@ static Node *group_constant_result(Query *outer,Node *value,Node *missing,List *
     aggregate->aggkind='n';aggregate->aggsplit=AGGSPLIT_SIMPLE;aggregate->aggno=-1;aggregate->aggtransno=-1;aggregate->location=-1;
     outer->hasAggs=true;
     if(!outer->groupingSets)return (Node *)aggregate;
-    GroupingFunc *grouping=makeNode(GroupingFunc);grouping->args=copyObject(keys);grouping->refs=refs;grouping->location=-1;
+    GroupingFunc *grouping=makeNode(GroupingFunc);grouping->args=copyObject(outer_correlation_fields(keys));grouping->refs=refs;grouping->location=-1;
     Oid eq;get_sort_group_operators(INT4OID,false,true,false,NULL,&eq,NULL,NULL);
     OpExpr *condition=(OpExpr *)make_opclause(eq,BOOLOID,false,(Expr *)grouping,(Expr *)makeConst(INT4OID,-1,InvalidOid,4,Int32GetDatum(0),false,true),InvalidOid,InvalidOid);condition->opfuncid=get_opcode(eq);
     CaseExpr *result=makeNode(CaseExpr);CaseWhen *present=makeNode(CaseWhen);
@@ -1721,7 +1733,7 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
                 unsigned left=correlation_operand_side(a),right=correlation_operand_side(b);
                 if(left==2 && right<=1){Node *swap=a;a=b;b=swap;}
                 else if(!(left<=1 && right==2))return node;
-                if(conversion->after_group && outer->groupingSets && !IsA(b,Var))return node;
+                if(conversion->after_group && outer->groupingSets && !strict_correlation_key(b))return node;
                 if(unsafe_grouped_rhs(a,conversion->scope) || unsafe_grouped_rhs(b,conversion->scope))return node;
                 expression_keys=true;
             }else{

@@ -703,3 +703,12 @@ Python语法、219文件模块边界及diff检查通过。按加速要求仅模�
 batch-f27-build.log模块构建通过；batch-f27-local-rollup.log通过，runs/pg-resident-n6qrxx8g/expression-exists-acceptance.json实际68条独立PG结果、原6条门禁及6条基数错误。新增ROLLUP(id)上COALESCE右键的非聚合NULL标量、ROLLUP(label)上COALESCE右键的COUNT，以及显式GROUPING SETS上CASE右键的MIN，覆盖真实NULL明细组与省略键汇总组。原直接键、多行错误与普通计算键证据保持。
 
 Python语法、219文件模块边界与diff检查通过。只构建模块并跑该入口，无全量/恢复/性能验证。外层计算汇总键、非等值/可失败RHS需求、多键CUBE/空外层与保存重放未由此新增证明，继续推进，不把右侧计算子集声明为所有计算相关键已完成。未推送，总目标保持开放。
+
+<a id="strict-outer-rollup-f28"></a>
+## F28：NULL逐字段传播的外层纯计算汇总键
+
+基线bf3f95f。外层COALESCE/CASE不一定在省略键时为NULL，但无损CAST、严格比较、NOT可在每个引用字段NULL时逐层传播。本批在原作用域分类与完整纯度白名单之外增加结构证明：Var/Const叶、identity Relabel、func_strict的函数/运算符及NOT递归；不接COALESCE/CASE/NULL测试或一般Bool AND/OR。只有整个树通过才允许groupingSets外层计算键，不根据夹具结果推导纯度。GROUPING参数从计算表达式改为实际引用的分组字段，refs与这些字段逐项对应；省略任一字段时沿原缺组值/计数规则。
+
+batch-f28-build.log模块构建通过；batch-f28-strict-rollup.log通过，runs/pg-resident-j2xh133f/expression-exists-acceptance.json实际71条独立PG结果、7条门禁、6条基数错误。新增ROLLUP(id)无损BIGINT CAST相关非聚合标量、GROUPING SETS CAST相关COUNT、ROLLUP(nullable active)上NOT相关COUNT；新增外层COALESCE(id,0)的ROLLUP标量仍0A000，不能误以省略键为空匹配。原直接/右侧计算键、基数错误及权限检查全部保留。
+
+Python语法、219文件模块边界与diff检查通过。无新wire/Worker/master/core变化，仅模块构建及此入口，无全量/恢复/性能验证。多键严格比较/CUBE、空外层与更多类型、非NULL传播外层键、非等值/可失败需求及持久重放继续待补，不把结构子集视为所有表达式。未推送，总目标保持开放。

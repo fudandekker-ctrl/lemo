@@ -894,6 +894,11 @@ def main():
                     'SELECT a.id,GROUPING(a.id),(SELECT MIN(b.amount) FROM business.items b WHERE CASE WHEN b.active THEN b.id ELSE -1 END=a.id) FROM business.items a GROUP BY GROUPING SETS ((a.id),()) ORDER BY GROUPING(a.id),a.id',
                 ]:check(sql)
                 for sql in [
+                    'SELECT a.id,GROUPING(a.id),(SELECT b.amount FROM business.items b WHERE CAST(b.id AS BIGINT)=CAST(a.id AS BIGINT)) FROM business.items a GROUP BY ROLLUP(a.id) ORDER BY GROUPING(a.id),a.id',
+                    'SELECT a.id,GROUPING(a.id),(SELECT COUNT(*) FROM business.items b WHERE CAST(b.id AS BIGINT)=CAST(a.id AS BIGINT)) FROM business.items a GROUP BY GROUPING SETS ((a.id),()) ORDER BY GROUPING(a.id),a.id',
+                    'SELECT a.active,GROUPING(a.active),(SELECT COUNT(*) FROM business.items b WHERE b.active=NOT a.active) FROM business.items a GROUP BY ROLLUP(a.active) ORDER BY GROUPING(a.active),a.active NULLS FIRST',
+                ]:check(sql)
+                for sql in [
                     'SELECT a.id,(SELECT b.active FROM business.items b WHERE b.id=a.id) FROM business.items a ORDER BY a.id',
                     'SELECT a.id,(SELECT b.active FROM business.items b WHERE b.id=a.id AND b.id<2) FROM business.items a ORDER BY a.id',
                     'SELECT a.id,(SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id) FROM business.items a ORDER BY a.id LIMIT 1 OFFSET 1',
@@ -911,6 +916,7 @@ def main():
                     error_evidence.append({'sql':sql,'code':errors[0]['C']})
                 pending=[]
                 for sql in [
+                    'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=COALESCE(a.id,0)) FROM business.items a GROUP BY ROLLUP(a.id)',
                     "SELECT (SELECT COUNT(*) FROM business.items b WHERE COALESCE(b.label,'x')=COALESCE(a.label,'x') GROUP BY b.id) FROM business.items a",
                     'SELECT EXISTS(SELECT 1 FROM business.items b WHERE CAST(b.amount AS SMALLINT)<a.id) FROM business.items a',
                     'SELECT EXISTS(SELECT 1 FROM business.items b WHERE MOD(b.id,0)<a.id) FROM business.items a',
