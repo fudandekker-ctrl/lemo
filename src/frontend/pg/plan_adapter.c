@@ -786,14 +786,19 @@ static bool inline_cte_reference(Node *node,InlineCte *context) {
     }
     return expression_tree_walker(node,inline_cte_reference,context);
 }
+static bool projection_sublink(Node *node,void *unused) {
+    (void)unused;if(!node)return false;check_stack_depth();if(IsA(node,SubLink))return true;
+    if(IsA(node,Query))return query_tree_walker((Query *)node,projection_sublink,NULL,0);
+    return expression_tree_walker(node,projection_sublink,NULL);
+}
 /* Expand a single-reference projection before owned checks add artificial
  * volatility. Keep grouping, ordering, joins and security boundaries intact. */
-static bool inline_cte_projection(Query *query,int index) {
+static bool inline_control_projection(Query *query,int index) {
     if(query->groupClause || query->groupingSets || query->havingQual || query->hasAggs || query->hasWindowFuncs || query->hasRowSecurity || list_length(query->jointree->fromlist)!=1)return false;
     Node *source=linitial(query->jointree->fromlist);if(!IsA(source,RangeTblRef) || ((RangeTblRef *)source)->rtindex!=index)return false;
     RangeTblEntry *rte=list_nth(query->rtable,index-1);if(rte->rtekind!=RTE_SUBQUERY || rte->lateral || rte->security_barrier)return false;
     Query *body=rte->subquery;
-    if(!body || !body->hasSubLinks || body->hasAggs || body->groupClause || body->groupingSets || body->havingQual || body->windowClause || body->hasTargetSRFs || body->distinctClause || body->sortClause || body->limitCount || body->limitOffset || body->setOperations || body->cteList || body->rowMarks || body->hasRowSecurity || contain_volatile_functions((Node *)body))return false;
+    if(!body || !projection_sublink((Node *)body,NULL) || body->hasAggs || body->groupClause || body->groupingSets || body->havingQual || body->windowClause || body->hasTargetSRFs || body->distinctClause || body->sortClause || body->limitCount || body->limitOffset || body->setOperations || body->cteList || body->rowMarks || body->hasRowSecurity || contain_volatile_functions((Node *)body))return false;
     if(list_length(body->jointree->fromlist)>1 || (body->jointree->fromlist && !IsA(linitial(body->jointree->fromlist),RangeTblRef)))return false;
     body=copyObject(body);OffsetVarNodes((Node *)body,list_length(query->rtable),0);IncrementVarSublevelsUp((Node *)body,-1,1);
     bool sublinks=query->hasSubLinks;Query *rewritten=(Query *)ReplaceVarsFromTargetList((Node *)query,index,0,rte,body->targetList,REPLACEVARS_REPORT_ERROR,0,&sublinks);
@@ -823,7 +828,7 @@ static void inline_safe_ctes(Query *query) {
             if(r->rtekind==RTE_CTE && r->ctelevelsup==0 && !strcmp(r->ctename,cte->ctename))projection=index;
         }
         context.cte=cte;context.levels=-1;inline_cte_reference((Node *)query,&context);
-        if(projection)inline_cte_projection(query,projection);
+        if(projection)inline_control_projection(query,projection);
     }
     query->cteList=retained;
 }
@@ -2518,6 +2523,21 @@ static bool query_has_sublink(Node *node,void *unused) {
     if(IsA(node,SubLink))return true;
     return expression_tree_walker(node,query_has_sublink,NULL);
 }
+/* Normalize original derived projections in a separate phase, before CTE
+ * references become subqueries or any internal guard is introduced. */
+static bool prepare_derived_projections(Node *node,void *unused) {
+    (void)unused;if(!node)return false;check_stack_depth();
+    if(IsA(node,Query)){
+        Query *query=(Query *)node;
+        if(query->commandType!=CMD_SELECT || !query->jointree || query->hasRecursive || query->hasModifyingCTE)return false;
+        while(list_length(query->jointree->fromlist)==1 && IsA(linitial(query->jointree->fromlist),RangeTblRef)){
+            int index=((RangeTblRef *)linitial(query->jointree->fromlist))->rtindex;
+            if(!inline_control_projection(query,index))break;
+        }
+        return query_tree_walker(query,prepare_derived_projections,NULL,0);
+    }
+    return expression_tree_walker(node,prepare_derived_projections,NULL);
+}
 static bool prepare_query(Node *node,void *opaque) {
     if(!node)return false;check_stack_depth();
     if(IsA(node,Query)){Query *query=(Query *)node;PrepareQueryContext *conversion=opaque;
@@ -2642,6 +2662,7 @@ void cspark_pg_convert_query(ParseState *pstate,Query *query) {
     if(query->commandType!=CMD_SELECT)return;
     {SqlInlineContext expansion={&query->externalFunctionChecks,NIL,0};expand_sql_functions((Node *)query,&expansion);}
     {uint64 prepare_started=cspark_pg_phase_clock();List *group_checks=NIL;QueryScope *scope;PrepareQueryContext preparation={NULL,&group_checks};
+    prepare_derived_projections((Node *)query,NULL);
     prepare_query((Node *)query,&preparation);scope=query_scope(query,NULL,0);
     cspark_pg_phase_record("query_convert_prepare",prepare_started);
     convert_scope(pstate,scope,query_explicit_integer_casts(pstate),group_checks);}

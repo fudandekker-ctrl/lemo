@@ -1165,3 +1165,13 @@ parameter-slice-core.log选中的pg_adapter/module_boundaries通过；其首次b
 cte-projection-build.log功能模块构建通过（仅既有copyObject指针类型警告）。runs/pg-resident-w9dnt5_m/cte-slice-demand-acceptance.json / cte-projection-delivery.log实际46条独立PG结果、4条需求错误：custom/generic，CASE/COALESCE/布尔短路、NOT MATERIALIZED、列别名、无FROM单行源、真实mapped关系与WHERE。未消费负边界不报错；实际选用结果及显式MATERIALIZED仍与PG一样报OFFSET。原runs/pg-resident-22hybo8w/cte-inline-acceptance.json 14结果/4门禁、runs/pg-resident-ncyg32i0/cte-shared-acceptance.json 24结果/5门禁及原三种保存恢复检查通过；cte-projection-core.log pg_adapter/module_boundaries 2/2通过。Python语法、diff与改动链接检查通过，不跑无关全量或性能。
 
 runs/pg-resident-wqnwa7j1/slice-combination-audit.json保留修复后的组合诊断：普通CTE未选CASE已匹配；嵌套参数切片仍在PREPARE报volatile scalar subquery unsupported，实际来自内部SliceBounds签名。现有nested ScalarValue提升仅承载多行状态；后续需保留边界错误类别、所在消费域及与父基数检查的先后，不能删除守卫或统一改成基数错误。该项是普通实现缺口，总目标继续active；未推送。
+
+## 简单派生投影链中的参数切片消费域
+
+基线73b3f7b。derived-projection-audit.log确认同一问题也存在于普通派生表：未选用的CASE分支仍执行负OFFSET，而独立PG成功。修复将前批简单投影替换扩为inline_control_projection；递归检查子链接，在添加内部守卫之前逐层展开符合条件的原始派生投影，不按嵌套深度分支。仍使用既有Var替换、层级/范围表重编号和权限记录合并，不调用需要PlannerInfo上下文的规划API。
+
+原始派生表规范化独立于CTE内联，先完成该阶段，再执行原有CTE策略和守卫转换，避免把后续CTE生成的RTE_SUBQUERY误当原始派生表并越过物化策略。非SELECT、递归/修改型CTE在早期遍历跳过，继续由原有准入拒绝；分组、窗口、排序/截断、JOIN和安全边界保持。此规则不代表一般可失败RHS或复杂消费已完成。
+
+最终derived-projection-final-build.log构建通过；runs/pg-resident-taqx_25x/derived-slice-demand-acceptance.json / derived-projection-admission-final.log实际38条独立PG结果、2条负边界消费错误及2条0A000准入检查。覆盖custom/generic、1/3/5层简单投影、CASE/COALESCE/布尔短路与实际消费。admission首轮误以为纯常量递归SQL会进入业务转换，实际它按既有策略留在PG本地成功；derived-projection-admission.log保留该测试断言失败。最终将递归种子明确绑定business.items以实际进入业务链路，未改变运行实现或递归支持声明。
+
+runs/pg-resident-wj_g07e7/cte-slice-demand-acceptance.json的46结果/4错误在阶段分离后通过；之后仅增加早期非SELECT/递归/修改型遍历跳过，不重复该正常SELECT矩阵。最终制品runs/pg-resident-ow9oc5dm/cte-inline-acceptance.json与runs/pg-resident-oh0h_igp/cte-shared-acceptance.json通过，包含原有权限、物化求值及保存计划恢复检查；derived-projection-core.log的pg_adapter/module_boundaries 2/2通过。Python语法、当前能力本地链接、diff检查通过，不宣称全仓回归。嵌套参数切片的错误类别/消费域提升仍是下一普通实现缺口，main仍e230bbf未额外整合，未推送，总目标active。
