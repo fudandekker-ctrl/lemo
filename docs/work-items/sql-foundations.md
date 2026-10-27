@@ -888,3 +888,10 @@ batch-w3-build.log cspark/cspark_pg构建通过；batch-w3-prefix.log注册专�
 基线 `8c3206b`，修复收口审计 `2e0a44f` 的两个提前报错探针。Worker 在完整原始分区 LIST 与 ROW_NUMBER 之上，对请求行依次计算 offset、目标 value 或越界 default；NULL offset 不求另外两个参数。只对可失败 offset 选择新私有回调，复用现有 deferred projection 标记及同序无分区 OFFSET+LIMIT 需求裁剪，不增加公共协议或 PG 执行路径。原有安全偏移实现保留。
 
 验证：`batch-m1-build.log` 构建 cspark/cspark_pg；`batch-m1-prefix.log` 与 `runs/pg-resident-uk96qegp/window-prefix-acceptance.json` 为 15 条独立 PG 结果及 3 条错误（排序需求、NTH 非正索引、请求行 offset 错误）。包含未请求行错误、OFFSET、NULL、零/负偏移、越界 default 与目标 value 需求。Worker 测试先重链接最终制品，再执行 `batch-m1-worker.log`；模块边界、Python 编译与 diff 检查。未重跑全量 CTest/恢复；Filter/分区有限消费者、一般共享排序和错误 SQLSTATE 对齐仍未宣称完成。实现使用完整分区原始行，未做性能优化或容量证明。
+
+
+## M2：纯关联 IN/ANY/ALL
+
+基线 `c8874c5`。`plan_adapter.c::decorrelate_quantified` 将纯单列严格比较降低到三条现有相关 EXISTS 与 BOOLEAN CASE：比较成立、当前关联关系内NULL、当前关联关系存在行；外层NULL及空集单独处理，ALL使用比较否定符的ANY取反。既有纯度、相关表达式和MarkJoin转换负责后续证明，没有直接放开参数化SubPlan，也没有PG业务执行或新增公共版本。组后消费者、聚合/窗口/有限子查询、多层子链接及可失败RHS不在本批放开。
+
+证据：`batch-m2-build.log`；`batch-m2-audit.log` / `runs/pg-resident-5mg91t1c/closeout-audit.json` 确认原关联ANY/ALL探针通过，M1两项及多层EXISTS保持通过，M3/M4三项仍拒绝。`batch-m2-quantified.log` / `runs/pg-resident-xszful2_/correlated-quantified-acceptance.json` 共14条独立PG对照，含六类比较、IN/NOT IN、当前关联组NULL、NULL外键/操作数、空集、重复、局部过滤和WHERE/IS UNKNOWN。`batch-m2-existing.log` / `runs/pg-resident-cuz1qb77/quantified-subquery-acceptance.json` 既有115条非关联量化比较检查通过（该专项使用DuckDB oracle，不能称为独立PG对照）。`batch-m2-adapter.log` 适配器/模块2/2；Python编译与diff检查通过。未运行完整CTest/恢复/容量验证，其他边界保持收口审计所列限制。

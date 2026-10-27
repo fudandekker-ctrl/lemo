@@ -1680,6 +1680,41 @@ static Node *scalar_count_greater(Node *left,Node *right) {
     Oid greater;get_sort_group_operators(INT8OID,false,false,true,NULL,NULL,&greater,NULL);
     OpExpr *test=(OpExpr *)make_opclause(greater,BOOLOID,false,(Expr *)left,(Expr *)right,InvalidOid,InvalidOid);test->opfuncid=get_opcode(greater);return (Node *)test;
 }
+/* A strict comparison ANY is true if a qualifying comparison is true,
+ * unknown if none is true but a qualifying operand is NULL, otherwise false.
+ * ALL is NOT ANY of the comparison negator. Keep correlation in each EXISTS
+ * input so NULLs outside the current key never affect the result. */
+static Node *decorrelate_quantified(SubLink *link,const DecorrelateContext *context) {
+    Query *sub=(Query *)link->subselect;ListCell *cell;TargetEntry *output=NULL;
+    if(context->after_group || (link->subLinkType!=ANY_SUBLINK && link->subLinkType!=ALL_SUBLINK) ||
+       !contain_vars_of_level((Node *)sub,1) || !IsA(link->testexpr,OpExpr) || sub->hasAggs || sub->groupClause || sub->havingQual ||
+       sub->setOperations || sub->groupingSets || sub->windowClause || sub->limitCount || sub->limitOffset || sub->hasSubLinks || sub->hasTargetSRFs)return NULL;
+    OpExpr *test=(OpExpr *)link->testexpr;if(list_length(test->args)!=2)return NULL;
+    Node *left=linitial(test->args),*parameter=lsecond(test->args);
+    if(!IsA(parameter,Param) || ((Param *)parameter)->paramkind!=PARAM_SUBLINK || ((Param *)parameter)->paramid!=1 || correlation_operand_side(left)>1)return NULL;
+    Oid operation=link->subLinkType==ALL_SUBLINK?get_negator(test->opno):test->opno;char *name=get_opname(operation);
+    if(!OidIsValid(operation) || !name || (strcmp(name,"=") && strcmp(name,"<>") && strcmp(name,"<") && strcmp(name,">") && strcmp(name,"<=") && strcmp(name,">=")) ||
+       get_func_namespace(get_opcode(operation))!=PG_CATALOG_NAMESPACE || !func_strict(get_opcode(operation)))return NULL;
+    foreach(cell,sub->targetList){TargetEntry *entry=lfirst(cell);if(!entry->resjunk){if(output)return NULL;output=entry;}}
+    if(!output || contain_vars_of_level((Node *)output->expr,1))return NULL;
+    CorrelationScope right={sub,context->scope,context->scope->depth+1};
+    if(unsafe_grouped_rhs(left,context->scope) || unsafe_grouped_rhs((Node *)sub,&right))return NULL;
+    Node *outer=copyObject(left);IncrementVarSublevelsUp(outer,1,0);
+    OpExpr *comparison=copyObject(test);comparison->opno=operation;comparison->opfuncid=get_opcode(operation);comparison->args=list_make2(outer,copyObject(output->expr));
+    NullTest *right_null=makeNode(NullTest);right_null->arg=copyObject(output->expr);right_null->nulltesttype=IS_NULL;right_null->location=-1;
+    NullTest *left_null=makeNode(NullTest);left_null->arg=(Expr *)copyObject(left);left_null->nulltesttype=IS_NULL;left_null->location=-1;
+    Node *existence[3];Node *extra[3]={(Node *)comparison,(Node *)right_null,NULL};
+    for(int i=0;i<3;++i){SubLink *exists=makeNode(SubLink);Query *body=copyObject(sub);
+        body->sortClause=NIL;body->distinctClause=NIL;body->hasDistinctOn=false;
+        body->targetList=list_make1(makeTargetEntry((Expr *)makeConst(INT4OID,-1,InvalidOid,4,Int32GetDatum(1),false,true),1,NULL,false));
+        if(extra[i])body->jointree->quals=(Node *)make_and_qual(body->jointree->quals,copyObject(extra[i]));
+        exists->subLinkType=EXISTS_SUBLINK;exists->subselect=(Node *)body;exists->location=-1;existence[i]=(Node *)exists;
+    }
+    Node *unknown=(Node *)makeBoolConst(false,true),*no=(Node *)makeBoolConst(false,false);
+    Node *result=correlated_condition((Node *)left_null,correlated_condition(existence[2],copyObject(unknown),copyObject(no)),
+        correlated_condition(existence[0],(Node *)makeBoolConst(true,false),correlated_condition(existence[1],unknown,no)));
+    return link->subLinkType==ALL_SUBLINK?(Node *)make_notclause((Expr *)result):result;
+}
 static Node *decorrelate_scalar(Node *node,void *opaque) {
     DecorrelateContext *conversion=opaque;Query *outer=conversion->outer,*sub;SubLink *link;List *locals=NIL,*outers=NIL,*remaining=NIL,*clauses;ListCell *cell,*other;TargetEntry *value=NULL;
     bool exists,grouped,global_exists,global_aggregate,expression_keys=false,plain_scalar=false,distinct_scalar=false;Node *cardinality_value=NULL;Node *having=NULL,*empty_having=NULL;int having_slot=0;Oid group_function=InvalidOid;List *group_refs=NIL;int result_slot,present_slot,count_slot=0;Index relation;RangeTblEntry *rte;RangeTblRef *ref;Node *left,*quals=NULL;List *names=NIL;
@@ -1688,6 +1723,7 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     if(IsA(node,Aggref)){DecorrelateContext input=*conversion;input.after_group=false;return expression_tree_mutator(node,decorrelate_scalar,&input);}
     if(!IsA(node,SubLink))return expression_tree_mutator(node,decorrelate_scalar,opaque);
     link=(SubLink *)node;if(!IsA(link->subselect,Query))return node;sub=(Query *)link->subselect;exists=link->subLinkType==EXISTS_SUBLINK;grouped=sub->groupClause!=NIL;global_aggregate=!grouped && (sub->hasAggs || sub->havingQual);global_exists=exists && global_aggregate;
+    Node *quantified=decorrelate_quantified(link,conversion);if(quantified)return decorrelate_scalar(quantified,opaque);
     if((!exists && link->subLinkType!=EXPR_SUBLINK) || !contain_vars_of_level((Node *)sub,1))return node;
     /* Keep the original relation tree/permission metadata for LIMIT 0.
      * Only an undemanded pure WHERE correlation is removed; the retained

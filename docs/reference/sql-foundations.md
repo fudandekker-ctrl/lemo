@@ -25,7 +25,7 @@ CASE/COALESCE条件位置引用可失败EXISTS子图仍明确拒绝：现有参�
 新形状仅接现有可证明无可失败标量的纯RHS：Count/Min/Max、受控比较/布尔/条件/COALESCE及安全整数扩宽等；所有普通owned类型/函数/关系检查仍执行。提前对无关分组计算SUM、缩窄转换或算术错误可能改变标量需求域，当前不因此开放。派生右源及非递归CTE（含MATERIALIZED）的CASE/COALESCE等安全计算字段沿同一纯RHS证明开放；CTE按ctelevelsup及所属查询解析并检查定义，保留共享根及原求值边界。右源集合或LIMIT/OFFSET、可失败计算字段、未被相关键固定的分组、多集合和一般相关/多层形状仍显式拒绝，继续按缺口清单补齐。实际SQL、类型与保存恢复见[交付证据](../work-items/sql-foundations.md)。
 
 
-**非关联 IN/NOT IN（v15）：** 未被 PG 拉起为 Semi 的单列等号 ANY SubPlan 转为 LeftMarkJoin，公共输出保留左侧前缀并追加可空 BOOLEAN；右侧完整 Broadcast，原生 MARK 保留 true/false/UNKNOWN。NOT 在标记结果上求值，不能用普通 Anti 替代含 NULL 的 NOT IN。空右侧使 IN=false/NOT IN=true，包括左值 NULL；重复右值不放大左袋。SubPlan.paramIds 仅在对应 testexpr 范围映射为右列，普通内部参数仍不能任意准入。当前 IN 操作数限来自一个消费子节点，跨两侧组合表达式及关联 ANY SubPlan 明确拒绝；不引入一般 Apply 或共享计算。子计划 root 与最外层 root 区分，子查询 LIMIT 不得消费外层排序要求。
+**非关联 IN/NOT IN（v15）：** 未被 PG 拉起为 Semi 的单列等号 ANY SubPlan 转为 LeftMarkJoin，公共输出保留左侧前缀并追加可空 BOOLEAN；右侧完整 Broadcast，原生 MARK 保留 true/false/UNKNOWN。NOT 在标记结果上求值，不能用普通 Anti 替代含 NULL 的 NOT IN。空右侧使 IN=false/NOT IN=true，包括左值 NULL；重复右值不放大左袋。SubPlan.paramIds 仅在对应 testexpr 范围映射为右列，普通内部参数仍不能任意准入。当前 IN 操作数限来自一个消费子节点，跨两侧组合表达式及未降低的关联 ANY SubPlan 明确拒绝；不引入一般 Apply 或共享计算。子计划 root 与最外层 root 区分，子查询 LIMIT 不得消费外层排序要求。
 
 3. **类型与函数。** Q58 暴露 DECIMAL(38,2)/(38,3) 比较共同精度39的问题；现按固定 DuckDB comparison binder 保留最大scale并将宽度封顶38，显式有检查CAST，不转DOUBLE、不改来源类型，真实极值装不下仍报错。普通UNION要求精确共同表示的拒绝边界不变。 固定 TPC-DS 来源列只含 BIGINT/VARCHAR/INTEGER/DATE 和 DECIMAL(5,2)/(7,2)/(15,2)，现有 source mapping 全部接受；原始来源类型不能为绕过门禁变成 DOUBLE/TEXT。现有 SUM/COUNT/MIN/MAX/AVG/STDDEV_SAMP、ROUND/ABS/COALESCE/CASE、文本拼接/截取等应先跨组合验证。首门禁没有普通函数/类型错误并不证明被遮住的表达式已支持。PG_CATALOG 绑定函数经明确白名单翻译为自有语义，通用 UDF 的注册、版本、任务分发与失败隔离是另一契约；当前原始 99 条没有用户自定义函数需求，不以实现任意 UDF loader 为该组验收条件。
 
@@ -447,3 +447,10 @@ EXISTS(p OR q)按相同RHS关系域分成EXISTS(p) OR EXISTS(q)，相关AND/OR�
 比较操作数按Var作用域分类：一边只含本层字段或常量，另一边只含直接外层字段，禁止单个操作数混合内外层、聚合/窗口/子查询或更深引用。两边均通过已有总是安全的表达式白名单，当前包含CASE、COALESCE、NULL/布尔判断、比较、无损整数扩宽等；不因当前数据恰好不溢出就批准算术或缩窄CAST。降低时复制外侧表达式并整体降一级Var引用，本地表达式作为RHS输出按结构去重，参数类型/typmod/collation来自实际表达式。纯计算式等值键也可沿ANY IS TRUE，原直接字段等值decorrelation保留。
 
 常量本地操作数仍保留真实RHS行域：没有RHS行时EXISTS必须false，而不能只返回外侧布尔条件。表达式结果沿既有PG转换、owned类型推导、Mark及Worker原生表达式；不新增wire、公共类型或执行分支，最高66。仅所选主路径通过，更多类型/重载、有限需求域与持久重放仍未完整验证；[证据](../work-items/sql-foundations.md#expression-exists-f13)。
+
+
+## 纯关联量化比较（M2）
+
+单列严格比较的 IN/ANY/ALL 可先降低到现有纯相关 EXISTS 和可空 BOOLEAN CASE：当前关联关系存在比较成立行则 ANY=true；否则只在当前关联关系存在 NULL 操作数时为 UNKNOWN；否则 false。外层操作数 NULL 时需区分关联关系为空（false）和非空（UNKNOWN）。ALL 是比较否定符对应 ANY 的 NOT，空集保持 true。重复右行不放大左行，NOT IN 保留三值逻辑。每个存在性分支都保留原相关过滤，不能用其他关联键的 NULL 改变当前键的结果。
+
+只接受 pg_catalog 严格单列比较及现有纯度证明；不提前计算可失败 RHS。分组/聚合/窗口/子链接/有限子查询和组后外层消费未由这次扩展放开。没有新增 Apply、公共版本或执行系统，生成关系继续转换为 owned Mark/聚合/Join。固定验收覆盖等值相关过滤及本地过滤，其他关联条件只有沿已有转换证明才可接入。

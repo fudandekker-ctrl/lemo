@@ -47,3 +47,5 @@ H2还修复master先物化输入导致LIMIT 0触发零步长错误的组合：�
 | H | 递归 CTE/SRF/UDF | H1已核对PG17.4/DuckDB1.4.3及15种真实拒绝形状，见[证据与最小路径](../work-items/sql-foundations.md#extension-assessment)。H2/v63已接INTEGER/BIGINT单FROM generate_series及ordinality，含独立路由、关系组合、权限与停PG恢复；H5接绑定后C++折叠的纯CASE/COALESCE参数，H6补整数/BOOLEAN比较与三值布尔条件，H7接简单CASE/BOOLEAN测试，H8接整数GREATEST/LEAST范围钳制及NULLIF步长；H9接无FROM的唯一整数目标SRF，H10允许常量/参数及纯控制表达式伴随输出；H11接纯输入关系上的行独立单目标展开（默认/固定安全步长）；H12修复DISTINCT ON在种子/展开两侧的先后语义；H13接内联/共享非递归CTE输入及其种子所属域；H14接纯聚合/GROUP BY/HAVING种子及空聚合行域；H15接ROLLUP/CUBE/GROUPING SETS并修复序列推导模式泄漏；相关LATERAL、其余目标SRF/zip、算术/其余复杂参数与其他类型及超原生索引域继续；H3已接IMMUTABLE可内联SQL标量表达式，含独立SELECT、嵌套与缓存替换/撤权主路径；H4已接默认/命名参数，含反序与混合调用、嵌套默认表达式；复杂实参和重放未验证。递归工作表/求值域与原生UDF版本权威需明确契约，不能仅放宽门禁 |
 
 每批在完成转换、公共计划与校验、Worker、相关组合/错误测试和文档后独立提交，不推送；局部阻塞不终止其余批次。最终报告逐项区分实现、实际验证和剩余边界，不把阶段性提交当作目标完成。开发中仅执行聚焦测试；最终代码与环境就绪后按实际影响选一次完整验收集合。
+
+M2已补纯等值关联过滤下单列严格比较IN/ANY/ALL，按关联关系分别保持NULL与空集；沿现有EXISTS转换和MarkJoin实现，固定验收14条PG结果。关联聚合/窗口/有限子查询及可失败RHS不因此放开，见[收口审计](sql-foundations-closeout.md)。
