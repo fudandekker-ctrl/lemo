@@ -612,3 +612,18 @@ a per-Attempt minimum 5ms launch interval and can renew a running reply in the s
 turn; managed DAG polling has no additional post-poll sleep. See the bounded
 [SQL framework comparison](work-items/framework-sql-overhead.md) for full timings,
 preserved durability/selection checks, interference exclusions and recovery evidence.
+
+### Frontend source and scheduler detail
+
+`query_convert_prepare` covers converter preparation and scope construction.
+`convert_scope_normalize/sources/infer/keys` measure each scope's local work after
+recursive children; calls may exceed one. `bindings_read_context` and
+`bindings_verify_mapping` cover get_bindings' RPC/context and mapping work across
+all callers, so they also occur outside query_convert. `source_rpc_wait` is nested
+wait time, including actual RPC service and completion-discovery delay, not pure
+network latency. Do not add these to enclosing phases.
+
+Control phases `scheduler_turn/refresh/ready` are cumulative nested diagnostic
+views and do not alter the existing coverage masks. Compare with Stage wall and
+Worker intervals separately. Source-RPC continuation evidence is in
+[the follow-up record](work-items/framework-source-rpc-latency.md).

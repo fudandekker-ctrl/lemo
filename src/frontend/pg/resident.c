@@ -68,7 +68,9 @@ void *cspark_pg_read_sources(const char **names,uint32_t count) {
     if(!rpc)cspark_pg_abi_error(&error);
     PG_TRY();{
         int state;const char *response=NULL;
-        while(!(state=cspark_pg_rpc_poll(rpc,&response,&error)))cspark_pg_wait_interrupt();
+        while(!(state=cspark_pg_rpc_poll(rpc,&response,&error))){uint64 wait_started=cspark_pg_phase_clock();
+            cspark_pg_wait_interrupt();cspark_pg_phase_record("source_rpc_wait",wait_started);}
+
         if(state<0)cspark_pg_abi_error(&error);
         context=cspark_pg_context(response,&error);if(!context)cspark_pg_abi_error(&error);
     }PG_FINALLY();{cspark_pg_rpc_free(rpc);}PG_END_TRY();return context;

@@ -107,6 +107,7 @@ std::vector<SchedulingWorker> TaskSchedulerQuery::take_worker_losses() {
     return losses;
 }
 void TaskSchedulerQuery::announce_ready(const std::vector<uint32_t> &occupied) {
+    auto timer = control_timings_->measure(ControlTimings::SchedulerReady);
     for (const auto &entry : task_sets_) {
         auto &manager = *entry.second;
         if (manager.zombie_) { withdraw(manager); continue; }
@@ -124,13 +125,14 @@ void TaskSchedulerQuery::announce_ready(const std::vector<uint32_t> &occupied) {
     }
 }
 std::vector<TaskSetEvent> TaskSchedulerQuery::advance() {
+    auto timer = control_timings_->measure(ControlTimings::SchedulerTurn);
     callbacks_.check_cancelled();
     background_.erase(std::remove_if(background_.begin(), background_.end(), [](auto &work) {
         if (!reply_ready(work)) return false;
         try { work.get(); } catch (...) {} // Optional diagnostics cannot change execution.
         return true;
     }), background_.end());
-    backend_->refresh();
+    { auto refresh_timer = control_timings_->measure(ControlTimings::SchedulerRefresh); backend_->refresh(); }
     const auto &nodes = backend_->workers();
     for (size_t n = 0; n < nodes.size(); ++n) {
         const auto &node = nodes[n];

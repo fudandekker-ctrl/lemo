@@ -488,7 +488,7 @@ static void verify_mapping(Oid relid,const char *wire) {
 }
 static void get_bindings(List *rtable,List *seeds,PlanContext *context) {
     ListCell *cell;int index=0,count=0,i;const char *names[128],*unique_names[128];int unique_index[128],unique_count=0;Oid relids[128];
-    void *volatile sources=NULL;
+    void *volatile sources=NULL;uint64 phase_started;
     foreach(cell,rtable){RangeTblEntry *r=lfirst(cell);++index;
         if(index>=257)cspark_pg_unsupported("too many range table entries");
         if(r->rtekind==RTE_SUBQUERY || r->rtekind==RTE_CTE)continue;
@@ -507,12 +507,14 @@ static void get_bindings(List *rtable,List *seeds,PlanContext *context) {
     }
     for(i=0;i<count;++i){int j;for(j=0;j<unique_count;++j)if(!strcmp(names[i],unique_names[j]))break;
         if(j==unique_count)unique_names[unique_count++]=names[i];unique_index[i]=j;}
-    sources=cspark_pg_read_sources(unique_names,unique_count);
+    phase_started=cspark_pg_phase_clock();sources=cspark_pg_read_sources(unique_names,unique_count);
+    cspark_pg_phase_record("bindings_read_context",phase_started);phase_started=cspark_pg_phase_clock();
     PG_TRY();{
         if(cspark_pg_context_count(sources)!=(uint32_t)unique_count)cspark_pg_unsupported("read context source count mismatch");
         for(i=0;i<count;++i){const char *wire=cspark_pg_context_binding(sources,unique_index[i]);
             if(!wire)cspark_pg_unsupported("missing read context source");context->bindings[i]=pstrdup(wire);verify_mapping(relids[i],wire);
         }
+        cspark_pg_phase_record("bindings_verify_mapping",phase_started);
     }PG_FINALLY();{cspark_pg_context_free(sources);}PG_END_TRY();
 }
 /* Query-local indexes never escape their scope. Only real relation bindings
@@ -959,7 +961,7 @@ static bool convert_sublinks(Node *node,void *opaque){
     return expression_tree_walker(node,convert_sublinks,opaque);
 }
 static void convert_scope(ParseState *pstate,QueryScope *scope) {
-    Query *query=scope->query,*converted;PlanContext context;CsparkPgGraph graph;CsparkPgOperator placeholder;ListCell *cell;
+    Query *query=scope->query,*converted;PlanContext context;CsparkPgGraph graph;CsparkPgOperator placeholder;ListCell *cell;uint64 phase_started;
     NormalizeContext normalization={pstate,query,NULL,scope,false};ConvertSublinks sublinks={pstate,scope};
     if(scope->converted)return;scope->converted=true;
     foreach(cell,scope->ctes)convert_scope(pstate,lfirst(cell));
@@ -980,6 +982,7 @@ static void convert_scope(ParseState *pstate,QueryScope *scope) {
         }
     }
     query_tree_walker(query,convert_sublinks,&sublinks,QTW_IGNORE_RT_SUBQUERIES|QTW_IGNORE_CTE_SUBQUERIES);
+    phase_started=cspark_pg_phase_clock();
     ExecCheckPermissions(query->rtable,query->rteperminfos,true);
     if(query->setOperations) {
         List *outputs=union_targets(query->setOperations,query,0);int i=0;
@@ -992,7 +995,9 @@ static void convert_scope(ParseState *pstate,QueryScope *scope) {
         }
         if(i!=list_length(outputs))cspark_pg_unsupported("UNION ALL result width");
     } else {converted=query_tree_mutator(query,normalize_numeric,&normalization,QTW_IGNORE_RT_SUBQUERIES|QTW_IGNORE_CTE_SUBQUERIES);*query=*converted;}
+    cspark_pg_phase_record("convert_scope_normalize",phase_started);phase_started=cspark_pg_phase_clock();
     memset(&context,0,sizeof(context));context.validating=true;scope_bindings(scope,&context);
+    cspark_pg_phase_record("convert_scope_sources",phase_started);phase_started=cspark_pg_phase_clock();
     memset(&graph,0,sizeof(graph));memset(&placeholder,0,sizeof(placeholder));graph.sources=context.sources;graph.bindings=context.bindings;graph.aliases=context.aliases;graph.nodes=1;graph.operators=&placeholder;
     {uint32 count=0,index=0;const CsparkPgExpr **expressions;CsparkPgField *fields;CsparkPgError error;
     foreach(cell,query->targetList)if(!((TargetEntry *)lfirst(cell))->resjunk)++count;
@@ -1009,6 +1014,7 @@ static void convert_scope(ParseState *pstate,QueryScope *scope) {
         if(!mapped)cspark_pg_unsupported("converter cannot map public result type to PG");target->expr=(Expr *)mapped;
     }
     pfree(expressions);pfree(fields);}
+    cspark_pg_phase_record("convert_scope_infer",phase_started);phase_started=cspark_pg_phase_clock();
     /* Sort/group metadata must follow a changed result OID as well. */
     {List *clauses=list_concat(list_concat(list_copy(query->sortClause),list_copy(query->groupClause)),list_copy(query->distinctClause));ListCell *key_cell;
         foreach(key_cell,clauses){SortGroupClause *key=lfirst(key_cell);TargetEntry *target=NULL;bool descending=false;Oid lt,eq,gt;
@@ -1019,6 +1025,7 @@ static void convert_scope(ParseState *pstate,QueryScope *scope) {
             key->eqop=eq;if(OidIsValid(key->sortop))key->sortop=descending?gt:lt;
         }
     }
+    cspark_pg_phase_record("convert_scope_keys",phase_started);
 }
 void cspark_pg_convert_query(ParseState *pstate,Query *query) {
     ListCell *cell;uint64 phase_started=cspark_pg_phase_clock();
@@ -1026,7 +1033,10 @@ void cspark_pg_convert_query(ParseState *pstate,Query *query) {
     check_function_permissions(query->externalFunctionChecks);
     if(query->commandType==CMD_INSERT){foreach(cell,query->rtable){RangeTblEntry *r=lfirst(cell);if(r->rtekind==RTE_SUBQUERY)cspark_pg_convert_query(pstate,r->subquery);}return;}
     if(query->commandType!=CMD_SELECT)return;
-    prepare_query((Node *)query,NULL);convert_scope(pstate,query_scope(query,NULL,0));
+    {uint64 prepare_started=cspark_pg_phase_clock();QueryScope *scope;
+    prepare_query((Node *)query,NULL);scope=query_scope(query,NULL,0);
+    cspark_pg_phase_record("query_convert_prepare",prepare_started);
+    convert_scope(pstate,scope);}
     cspark_pg_phase_record("query_convert",phase_started);
 }
 static void validate_from(Node *node,PlanContext *context) {
