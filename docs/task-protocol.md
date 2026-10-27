@@ -371,3 +371,7 @@ v62沿v59–61原布局准入TIMESTAMPTZ排序键的calendar_offset；月份/天
 ### LocalPlan v63 IntegerSeries
 
 v63追加IntegerSeries节点种类，复用既有Schema及expressions段，不增加帧或节点外壳字段。节点无输入，三个Integer/Null参数严格同INTEGER/BIGINT输出类型；第一输出NOT NULL，可选ordinality严格BIGINT NOT NULL。零步长不在解码/绑定时执行，NULL参数零行，完整原生域有INT64_MAX索引上限；其余字段按非聚合/非窗口节点严格拒绝。旧版本保留原节点取值上限，未知v63或篡改版本后携带新节点仍拒绝。master完整输入与单一输出、保存重放、PG原函数权限和零需求规则见[标准设计](design/README.md#integer-series-v63)，未验证混合二进制部署。
+
+### LocalPlan v58 标量基数守卫的普通消费者
+
+现有`__cspark_scalar_value`表示扩至普通SELECT等消费者，仍为v58最低版本，无新字段或版本。adapter对可证明不会抛表达式错误的多行RHS收集MIN/COUNT，在实际消费者检查基数；有限独占投影用既有Limit节点保存全局前缀。旧保存图中的ScalarSubquery仍保持原含义，不自动猜测改写；受影响SQL重新编译取得新需求域。整个可失败RHS与有限Filter掩码仍门禁，见[标准契约](design/README.md#deferred-scalar-v58)。

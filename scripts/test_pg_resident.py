@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -676,7 +676,7 @@ def main():
             run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
             from test_bound_recovery import check_bound_recovery
             recovery=check_bound_recovery(binary,root,shared_bound,typed,db,[(1,1),(2,2)],prefix='deferred-scalar-pg-recovery',kind='bound')
-            empty_recovery=check_bound_recovery(binary,root,empty_bound,typed,db,[],prefix='empty-deferred-scalar-pg-recovery',kind='bound')
+            empty_recovery=check_bound_recovery(binary,root,empty_bound,typed,db,[],prefix='empty-deferred-scalar-pg-recovery',kind='bound-pruned')
             (root/'deferred-scalar-acceptance.json').write_text(json.dumps({'queries':evidence,'failures':failures,'pending':pending,'recovery':recovery,'empty_recovery':empty_recovery,'workers':[worker_endpoint,peer_endpoint],'semantics':'bounded pure RHS collector; cell cardinality follows prefix, empty or complete sort demand'},indent=2)+'\n')
             print('PASS deferred scalar cardinality at VALUES demand',flush=True)
             return
@@ -763,13 +763,15 @@ def main():
             (root/'values-subqueries-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'recovery':recovery,'cached_relation_acl_revocation':True,'large_bound_bytes':len(large_wire.encode()),'workers':[worker_endpoint,peer_endpoint],'semantics':'existing scalar/mark producers plus complete-input VALUES; unsafe producer/cardinality/cell evaluation remains explicit gate'},indent=2)+'\n')
             print('PASS parameterized VALUES '+str(len(evidence))+' SQL queries',flush=True)
             return
-        if args.case in ('integer-series','aggregate-demand','regr-demand','count-domains'):
+        if args.case in ('scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
             evidence=[];error_evidence=[]
             oracle_data=root/'aggregate-oracle';run([install/'bin/initdb','-D',oracle_data,'-A','trust','--no-locale','--encoding=UTF8'])
             oracle_log=(root/'aggregate-oracle.log').open('w');logs.append(oracle_log)
             oracle_process=subprocess.Popen([str(install/'bin/postgres'),'-D',str(oracle_data),'-k',str(sockets),'-p','55440','-h',''],stdout=oracle_log,stderr=oracle_log);children.append(oracle_process)
             deadline=time.monotonic()+15
             while True:
+                if subprocess.run([str(install/'bin/pg_isready'),'-h',str(sockets),'-p','55440','-d','postgres','-U',getpass.getuser()],capture_output=True).returncode:
+                    assert oracle_process.poll() is None and time.monotonic()<deadline,(root/'aggregate-oracle.log').read_text();time.sleep(.02);continue
                 try:oracle_client=Client(sockets/'.s.PGSQL.55440');clients.append(oracle_client);break
                 except OSError:
                     assert oracle_process.poll() is None and time.monotonic()<deadline,(root/'aggregate-oracle.log').read_text();time.sleep(.02)
@@ -778,7 +780,7 @@ def main():
             assert oracle('SHOW shared_preload_libraries')==[['']]
             oracle("CREATE TEMP TABLE items AS SELECT i::integer id,(i*10)::bigint amount,CASE WHEN i%5=0 THEN NULL ELSE '你好' END::text label,CASE WHEN i%7=0 THEN NULL ELSE i%2=0 END::boolean active,DATE '2026-10-23' AS day FROM generate_series(0,22) t(i)")
             def check(sql):
-                expected=oracle(sql.replace('business.items','items'))
+                expected=oracle(sql.replace('business.items','items').replace('business.money','money'))
                 rows,errors,_,_=client.query(sql);assert not errors,(sql,errors)
                 assert len(rows)==len(expected),(sql,len(rows),len(expected))
                 for actual,wanted in zip(rows,expected):
@@ -790,6 +792,76 @@ def main():
                         except Exception:raise AssertionError((sql,actual,wanted))
                         assert abs(av-bv)<=Decimal('1e-10')*max(1,abs(bv)),(sql,actual,wanted)
                 evidence.append({'sql':sql,'rows':len(rows)});return expected
+            if args.case=='scalar-consumers':
+                query("SET TimeZone='UTC'");oracle("SET TimeZone='UTC'")
+                oracle('CREATE TEMP TABLE money(id BIGINT,price NUMERIC(18,2))');oracle('INSERT INTO money VALUES(1,12.34),(2,-0.01),(3,NULL)')
+                for sql in [
+                    'SELECT a.id,CASE WHEN a.id>=0 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items a ORDER BY a.id',
+                    'SELECT id,COALESCE(id,(SELECT id FROM business.items)) v FROM business.items ORDER BY id',
+                    'SELECT id FROM business.items WHERE CASE WHEN id>=0 THEN true ELSE (SELECT id FROM business.items)>0 END ORDER BY id',
+                    'SELECT (SELECT id FROM business.items) FROM business.items WHERE id<0',
+                    'SELECT id,COALESCE((SELECT id FROM business.items WHERE id=2),(SELECT id FROM business.items)) v FROM business.items ORDER BY id',
+                    "SELECT id,COALESCE((SELECT label FROM business.items WHERE id=1),(SELECT label FROM business.items)) v FROM business.items ORDER BY id",
+                    'SELECT a.id,CASE WHEN a.id>=0 THEN CASE WHEN a.id<0 THEN (SELECT id FROM business.items) ELSE 8 END ELSE (SELECT id FROM business.items WHERE id<4) END v FROM business.items a ORDER BY a.id',
+                    'SELECT a.id,CASE WHEN (SELECT COUNT(*) FROM business.items)>0 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items a ORDER BY a.id',
+                    'SELECT a.id,CASE WHEN a.id>=0 THEN 7 ELSE (SELECT b.id FROM business.items b JOIN business.items c ON b.id=c.id) END v FROM business.items a ORDER BY a.id',
+                    'SELECT a.id,CASE WHEN a.id>=0 THEN 7 ELSE (SELECT id FROM business.items UNION ALL SELECT id FROM business.items) END v FROM business.items a ORDER BY a.id',
+                    'SELECT a.id,CASE WHEN a.id>=0 THEN 7 ELSE (SELECT MIN(id) FROM business.items GROUP BY active HAVING COUNT(*)>0) END v FROM business.items a ORDER BY a.id',
+                    'SELECT a.id,CASE WHEN a.id>=0 THEN 7 ELSE (SELECT id FROM business.items ORDER BY id DESC LIMIT 2) END v FROM business.items a ORDER BY a.id',
+                    'SELECT COUNT((SELECT id FROM business.items)) FROM business.items WHERE false',
+                    'SELECT active,SUM(CASE WHEN id>=0 THEN 1 ELSE (SELECT id FROM business.items) END) FROM business.items GROUP BY active ORDER BY active NULLS FIRST',
+                    'SELECT active,COUNT(*) FROM business.items GROUP BY active HAVING CASE WHEN COUNT(*)>0 THEN true ELSE (SELECT id FROM business.items)>0 END ORDER BY active NULLS FIRST',
+                    'SELECT DISTINCT CASE WHEN a.id>=0 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items a ORDER BY v',
+                    'SELECT a.id,CASE WHEN a.id>=0 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items a JOIN business.items b ON a.id=b.id ORDER BY a.id',
+                    'SELECT a.id,CASE WHEN a.id>=0 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items a WHERE a.id<2 UNION ALL SELECT a.id,9 FROM business.items a WHERE a.id<2 ORDER BY 1,2',
+                    'SELECT id,COUNT(CASE WHEN id>=0 THEN 1 ELSE (SELECT id FROM business.items) END) OVER(ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM business.items ORDER BY id',
+                    'SELECT id,CASE WHEN id=0 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items LIMIT 1',
+                    'SELECT id,CASE WHEN id<2 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items LIMIT 1 OFFSET 1',
+                    'SELECT id,CASE WHEN id<2 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items WHERE id<3 LIMIT 1',
+                    'SELECT (SELECT id FROM business.items) FROM business.items LIMIT 0',
+                    'WITH x AS MATERIALIZED(SELECT id,CASE WHEN id>=0 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items) SELECT a.id,a.v,b.v FROM x a JOIN x b ON a.id=b.id ORDER BY a.id',
+                ]:check(sql)
+                for datatype,constant,source in [
+                    ('TEXT',"'你好'",'label'),
+                    ('DATE',"DATE '2024-02-29'",'day'),('BOOLEAN','TRUE','active'),
+                ]:check('SELECT a.id,CASE WHEN a.id>=0 THEN '+constant+' ELSE (SELECT '+source+' FROM business.items) END::'+datatype+' v FROM business.items a ORDER BY a.id')
+                check('SELECT a.id,CASE WHEN a.id>=0 THEN 1.25 ELSE (SELECT price FROM business.money) END::NUMERIC(18,2) v FROM business.items a ORDER BY a.id')
+                for sql in [
+                    'SELECT (SELECT id FROM business.items) FROM business.items',
+                    'SELECT id,COALESCE((SELECT label FROM business.items WHERE id=0),(SELECT label FROM business.items)) v FROM business.items ORDER BY id',
+                    'SELECT id FROM business.items WHERE CASE WHEN id=0 THEN (SELECT id FROM business.items)>0 ELSE true END ORDER BY id',
+                    'SELECT id,CASE WHEN id=0 THEN (SELECT id FROM business.items) ELSE 7 END v FROM business.items LIMIT 1 OFFSET 1',
+                    'SELECT a.id,CASE WHEN a.id>0 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items a ORDER BY a.id DESC LIMIT 1',
+                    'SELECT id,CASE WHEN id>0 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items ORDER BY 2 DESC LIMIT 1',
+                ]:
+                    pg_rows,pg_errors,_,_=oracle_client.query(sql.replace('business.items','items'));rows,errors,_,_=client.query(sql)
+                    assert pg_errors and pg_errors[0]['C']=='21000' and not rows and errors and errors[0]['C']=='XX000' and 'scalar subquery returned more than one row' in errors[0]['M'],(sql,rows,errors,pg_rows,pg_errors)
+                    error_evidence.append({'sql':sql,'pg_code':pg_errors[0]['C'],'cpp_code':errors[0]['C'],'cpp_message':errors[0]['M']})
+                query('PREPARE scalar_case_parameter(integer) AS SELECT id,CASE WHEN id<=$1 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items LIMIT 1')
+                oracle('PREPARE scalar_case_parameter(integer) AS SELECT id,CASE WHEN id<=$1 THEN 7 ELSE (SELECT id FROM items) END v FROM items LIMIT 1')
+                check('EXECUTE scalar_case_parameter(0)')
+                rows,errors,_,_=client.query('EXECUTE scalar_case_parameter(-1)');assert not rows and errors and 'scalar subquery returned more than one row' in errors[0]['M'],(rows,errors)
+                query('DEALLOCATE scalar_case_parameter')
+                pending=[]
+                for sql in [
+                    'SELECT id FROM business.items WHERE CASE WHEN id=0 THEN true ELSE (SELECT id FROM business.items)>0 END LIMIT 1',
+                    'SELECT a.id,CASE WHEN a.id>=0 THEN 1.25 ELSE (SELECT amount::NUMERIC(18,2) FROM business.items) END::NUMERIC(18,2) v FROM business.items a ORDER BY a.id',
+                    "SELECT a.id,CASE WHEN a.id>=0 THEN TIMESTAMP '2024-02-29 12:00:00.123456' ELSE (SELECT TIMESTAMP '2024-02-29 12:00:00.123456' FROM business.items) END::TIMESTAMP v FROM business.items a ORDER BY a.id",
+                    "SELECT a.id,CASE WHEN a.id>=0 THEN TIMESTAMPTZ '2024-02-29 12:00:00.123456+00' ELSE (SELECT TIMESTAMPTZ '2024-02-29 12:00:00.123456+00' FROM business.items) END::TIMESTAMPTZ v FROM business.items a ORDER BY a.id",
+
+
+                    'SELECT id,v FROM (SELECT id,CASE WHEN id=0 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items) x WHERE v=7 LIMIT 1',
+                ]:
+                    rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors);pending.append({'sql':sql,'reason':errors[0]['M']})
+                shared_sql='WITH x AS MATERIALIZED(SELECT id,CASE WHEN id>=0 THEN 7 ELSE (SELECT id FROM business.items) END v FROM business.items) SELECT a.id,a.v,b.v FROM x a JOIN x b ON a.id=b.id ORDER BY a.id'
+                expected=check(shared_sql);wire=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0];assert '__cspark_scalar_value' in wire
+                bound=root/'scalar-consumers.bound';bound.write_text(wire)
+                run([install/'bin/pg_ctl','-D',oracle_data,'-m','fast','-w','stop']);oracle_process.wait(timeout=15)
+                run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
+                from test_bound_recovery import check_bound_recovery
+                recovery=check_bound_recovery(binary,root,bound,typed,db,[tuple(int(v) for v in row) for row in expected],prefix='scalar-consumers-pg-recovery',kind='bound-aliases')
+                (root/'scalar-consumers-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'pending':pending,'recovery':recovery,'workers':[worker_endpoint,peer_endpoint],'oracle_stopped_before_replay':True,'producer_scope':'demand-safe RHS; deferred cardinality only'},indent=2)+'\n')
+                print('PASS scalar consumers '+str(len(evidence))+' results, '+str(len(error_evidence))+' cardinality errors, prefix/complete-domain/NULL and saved recovery',flush=True);return
             if args.case=='integer-series':
                 for sql in [
                     'SELECT * FROM generate_series(1,3)',

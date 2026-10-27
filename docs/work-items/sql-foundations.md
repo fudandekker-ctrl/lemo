@@ -471,3 +471,16 @@ v63复用旧节点Schema/expressions布局，三个同类型固定Integer/Null�
 共享无来源MATERIALIZED图在业务及oracle两PG停止后，selected/restart-lineage/budget三种恢复保持图不变、一次血缘修复/预算拒绝强度。`batch-h2-assessment-final.log`与`runs/pg-resident-fxun9ft6/extension-assessment.json`实际是7种扩展拒绝+6种UDF拒绝及2种已支持FROM结果，易变序列未触发；修正旧硬编码15的输出文案，以JSON实际断言为准。最后路由改动仅PG C模块，C++ core制品未变，复用其已过证据；没有重跑全仓/性能测试。pg_integer_series已按同命令注册，现93项且标签检查通过，注册后构建无工作。
 
 仍仅macOS同机多进程；M1综合resident的RPC/容量期限原因未结，不能用本专项覆盖。相关LATERAL、目标ProjectSet多SRF zip/NULL补齐、复杂/可失败参数、时间/数组生成器与超索引域继续；递归工作表及原生UDF版本契约仍未决定，安全SQL表达式UDF可继续实施。目标保持开放，未推送。
+
+<a id="scalar-consumers-f9"></a>
+## F9：普通消费者的延迟标量基数检查
+
+基线7e60d3b。独立PG审计发现普通CASE/COALESCE、条件WHERE、空外层及简单LIMIT仍提前执行ScalarSubquery多行检查；v58既有VALUES收集器可复用。adapter取消仅单元格限制，对可证明安全的RHS采用Limit2与MIN/COUNT，在实际引用放置守卫。普通有限LIMIT只沿独占Project链插入OFFSET+LIMIT全局前缀，保留OFFSET跳过行求值，不跨Sort或共享根；排序即使使用独立键也保留完整投影错误域。没有新Worker函数、wire字段或版本，最高仍63。
+
+完整延迟RHS尚未实现。原始NUMERIC缩窄、TIMESTAMP/TIMESTAMPTZ字面量检查转换在条件分支下暴露提前执行，保留原SQL为0A000门禁，未改写成易通过用例；另用真实NUMERIC源字段验证纯生产者类型。有限Filter守卫与Filter下守卫投影需要行掩码，继续明确拒绝。初次独立oracle遇PG仍启动中，添加pg_isready就绪检查，原15秒期限不变；这是bootstrap修复，与SQL断言分开。
+
+主构建通过（batch-f9-final-build.log），新增pg_scalar_consumers 26.16秒、pg_adapter 0.39秒通过。旧pg_deferred_scalar所有SQL通过，但恢复夹具在H2已裁掉的LIMIT0来源上仍要求文件源，报missing shared source stage；独立bound-pruned模式严格要求原单来源共享图且编译后无源文件，再对空生产者执行原故障流程。修正后pg_deferred_scalar 18.99秒通过（batch-f9-values-final.log）。不将第一次失败隐藏为全绿，也未运行全仓。现94项注册、标签检查通过；模块边界219文件、Python语法和diff检查通过。
+
+runs/pg-resident-1_l9jq43/scalar-consumers-acceptance.json实际30条结果、6条基数错误、5类门禁，另验准备参数的成功/失败绑定；NULL/空输入/重复、TEXT/DATE/BOOLEAN/NUMERIC、COUNT/SUM/HAVING/窗口、JOIN/UNION/DISTINCT、纯分组/排序RHS与共享CTE均有具体SQL。远端多行错误仍XX000，对照PG21000，不声称错误码已统一。
+
+同一MATERIALIZED多别名图停业务及oracle两PG后，selected/restart-lineage/budget三种恢复保持DAG字节不变。新增bound-aliases仅接受同表同Schema同快照，故障前确认16个前置Task全部已选，删除全部Worker Parquet并换incarnation后准确修复全部16个、指定共享生产者一次；预算模式不分配未授权attempt。原bound多来源拒绝及异表别名拒绝在调度前验证（batch-f9-fixture-rejections.json），原单来源模式未放宽。最终旧VALUES亦保留两组恢复。仅macOS同机多进程，M1综合resident RPC/容量期限未决；本批不证明整个可失败RHS、一般Apply或总目标完成。未推送。

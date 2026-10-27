@@ -20,6 +20,12 @@ def check_bound_recovery(binary,root,bound,source,db,expected,prefix='cte-shared
                 gated.kill();gated.wait(timeout=5);gated=None
             saved=(job/'execution.plan').read_bytes()
             originals=list((job/'tasks').glob('stage-'+str(producer)+'-task-*-attempt-0.selected'));assert len(originals)==1,(mode,originals)
+            prerequisites=[]
+            if kind=='bound-aliases':
+                prerequisites=[tuple(map(int,line.split())) for line in (job/'test-prerequisite-tasks').read_text().splitlines()]
+                assert prerequisites and len(set(prerequisites))==len(prerequisites),prerequisites
+                for stage,task in prerequisites:assert (job/'tasks'/('stage-'+str(stage)+'-task-'+str(task)+'-attempt-0.selected')).exists(),(mode,stage,task)
+
             if mode!='selected':
                 files=list((worker.root/('session-'+worker.session)/'tasks').rglob('*.parquet'));assert files
                 for file in files:file.unlink()
@@ -36,7 +42,13 @@ def check_bound_recovery(binary,root,bound,source,db,expected,prefix='cte-shared
                 path=str(job/'result.parquet').replace("'","''")
                 actual=db.execute("SELECT * FROM read_parquet('"+path+"')").fetchall();assert Counter(actual)==Counter(expected),(mode,actual,expected)
                 assert len(repairs)==(0 if mode=='selected' else 1),(mode,repairs)
-            recovery.append({'mode':mode,'pg_stopped':True,'saved_dag_unchanged':True,'source_partitions':len(originals),'repairs':len(repairs),'budget_rejected':mode=='budget','source_less':kind=='empty'})
+                if prerequisites:
+                    actual={file.name for file in (job/'tasks').glob('*attempt-1.reservation')}
+                    expected_repairs=set() if mode=='selected' else {'stage-'+str(stage)+'-task-'+str(task)+'-attempt-1.reservation' for stage,task in prerequisites}
+                    assert actual==expected_repairs,(mode,actual,expected_repairs)
+
+            recovery.append({'mode':mode,'pg_stopped':True,'saved_dag_unchanged':True,'source_partitions':len(originals),'repairs':len(repairs),'budget_rejected':mode=='budget','source_less':kind in ('empty','bound-pruned')})
+            if prerequisites:recovery[-1].update({'prerequisite_tasks':[list(pair) for pair in prerequisites],'total_lineage_repairs':len(list((job/'tasks').glob('*attempt-1.reservation')))})
     finally:
         if gated and gated.poll() is None:gated.kill();gated.wait(timeout=5)
         worker.stop()

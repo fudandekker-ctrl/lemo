@@ -18,20 +18,35 @@ int main(int argc, char **argv) {
         const std::filesystem::path job = argv[1];
         auto plan = cspark::aggregate_plan({argv[2]}, 3);
         std::optional<uint32_t> shared_source_stage;
+        std::vector<std::pair<uint32_t,uint32_t>> prerequisite_tasks;
         if(argc==7) {
-            const bool empty=std::string(argv[5])=="empty";
-            if(!empty && std::string(argv[5])!="bound")throw std::runtime_error("unknown bound recovery fixture");
+            const bool empty=std::string(argv[5])=="empty",aliases=std::string(argv[5])=="bound-aliases",pruned=std::string(argv[5])=="bound-pruned";
+            if(!empty && !aliases && !pruned && std::string(argv[5])!="bound")throw std::runtime_error("unknown bound recovery fixture");
             const auto bound=cspark::read_bound_plan(argv[6]);cspark::TableCatalog sources;
             if(!bound.graph)throw std::runtime_error("bound recovery requires operator graph");
             if(empty) {
                 if(bound.graph->operators.version<35 || !bound.graph->sources.empty())throw std::runtime_error("empty recovery requires source-less v35 graph");
             } else {
-                if(bound.format_version!=5 || bound.graph->sources.size()!=1 || bound.graph->shared_roots.empty())throw std::runtime_error("bound recovery requires one-source shared graph");
-                const auto &source=bound.graph->sources.front();sources.emplace(source.table,cspark::TableDefinition({argv[2]},source.definition.schema));
+                if(bound.format_version!=5 || bound.graph->sources.empty() || (!aliases && bound.graph->sources.size()!=1) || bound.graph->shared_roots.empty())throw std::runtime_error("bound recovery requires one-source shared graph or explicit identical aliases");
+                const auto &source=bound.graph->sources.front();
+                const auto binding=cspark::encode_bound_plan(cspark::source_binding(source.table,source.definition));
+                for(const auto &alias:bound.graph->sources)if(alias.table!=source.table || cspark::encode_bound_plan(cspark::source_binding(alias.table,alias.definition))!=binding)
+                    throw std::runtime_error("bound alias recovery requires identical table/schema/snapshot bindings");
+                sources.emplace(source.table,cspark::TableDefinition({argv[2]},source.definition.schema));
             }
-            plan=cspark::compile_bound_graph(bound,sources,3,cspark::JoinStrategy::Shuffle).plan;
-            for(const auto &stage:plan.stages)for(const auto &task:stage.tasks) {
-                bool leaf=empty?task.inputs.empty():std::any_of(task.inputs.begin(),task.inputs.end(),[](const auto &input){return !input.file.empty();});
+            auto compiled=cspark::compile_bound_graph(bound,sources,3,cspark::JoinStrategy::Shuffle);plan=compiled.plan;
+            if(pruned)for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)for(const auto &input:task.inputs)
+                if(!input.file.empty())throw std::runtime_error("pruned recovery retained a source file");
+            if(aliases){
+                auto logical=bound.graph->shared_roots.front();
+                while(compiled.identity_aliases.count(logical))logical=compiled.identity_aliases.at(logical);
+                for(const auto &link:compiled.links)if(link.logical_node==logical && !link.input_port && !link.output_ports.empty()){
+                    if(shared_source_stage && *shared_source_stage!=link.stage)throw std::runtime_error("shared alias producer spans stages");
+                    shared_source_stage=link.stage;
+                }
+                for(const auto &stage:plan.stages)if(stage.id!=plan.result_stage)for(const auto &task:stage.tasks)prerequisite_tasks.emplace_back(stage.id,task.id);
+            }else for(const auto &stage:plan.stages)for(const auto &task:stage.tasks) {
+                bool leaf=(empty || pruned)?task.inputs.empty():std::any_of(task.inputs.begin(),task.inputs.end(),[](const auto &input){return !input.file.empty();});
                 if(leaf){if(shared_source_stage && *shared_source_stage!=stage.id)throw std::runtime_error("producer executed in multiple stages");shared_source_stage=stage.id;}
             }
             if(!shared_source_stage)throw std::runtime_error("missing shared source stage");
@@ -151,9 +166,10 @@ int main(int argc, char **argv) {
         if (table) cspark::plan_table_output(plan,cspark::total_schema());
         const auto consumer = plan.result_stage;
         cspark::SchedulingHooks hooks;
-        hooks.reserve = [job,consumer,shared_source_stage](const cspark::SchedulingWorker &, const cspark::TaskIdentity &id) {
+        hooks.reserve = [job,consumer,shared_source_stage,prerequisite_tasks](const cspark::SchedulingWorker &, const cspark::TaskIdentity &id) {
             if (id.stage_id == consumer) {
                 if(shared_source_stage){std::ofstream producer(job/"test-shared-producer");producer<<*shared_source_stage<<'\n';}
+                if(!prerequisite_tasks.empty()){std::ofstream tasks(job/"test-prerequisite-tasks");for(const auto &[stage,task]:prerequisite_tasks)tasks<<stage<<' '<<task<<'\n';}
                 { std::ofstream ready(job / "test-consumer-ready"); ready << id.query_id << '\n'; }
                 const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
                 while (!std::filesystem::exists(job / "test-release")) {
