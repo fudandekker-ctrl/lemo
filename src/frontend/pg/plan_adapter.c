@@ -1724,6 +1724,20 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
             }
         }
     }
+    /* DISTINCT ON the sole output expression has the same scalar row set
+     * as DISTINCT: ordering can only choose an identical output value. */
+    if(!exists && sub->hasDistinctOn && !sub->hasAggs && !sub->groupClause && !sub->havingQual){
+        TargetEntry *output=NULL;bool equivalent=true;ListCell *key_cell,*entry_cell;
+        foreach(entry_cell,sub->targetList){TargetEntry *entry=lfirst(entry_cell);if(!entry->resjunk){if(output){equivalent=false;break;}output=entry;}}
+        if(!output)equivalent=false;
+        foreach(key_cell,sub->distinctClause){SortGroupClause *key=lfirst(key_cell);bool matched=false;
+            foreach(entry_cell,sub->targetList){TargetEntry *entry=lfirst(entry_cell);
+                if(entry->ressortgroupref==key->tleSortGroupRef && output && equal(entry->expr,output->expr)){matched=true;break;}
+            }
+            if(!matched){equivalent=false;break;}
+        }
+        if(equivalent){link=copyObject(link);sub=(Query *)link->subselect;sub->hasDistinctOn=false;}
+    }
     if(!outer->jointree->fromlist || sub->setOperations || sub->groupingSets || sub->windowClause || sub->limitCount || sub->limitOffset || (!exists && sub->distinctClause && (sub->hasDistinctOn || sub->hasAggs || sub->groupClause || sub->havingQual)) || sub->hasSubLinks || sub->hasTargetSRFs || contain_volatile_functions((Node *)sub))return node;
     /* PG17 simplify_EXISTS_query likewise discards DISTINCT: duplicates
      * cannot change existence. Keep aggregate/HAVING cases separate, since

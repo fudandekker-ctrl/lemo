@@ -723,3 +723,12 @@ Python语法、219文件模块边界与diff检查通过。无新wire/Worker/mast
 batch-f29-distinct-scalar.log通过，runs/pg-resident-6_yo77ay/expression-exists-acceptance.json实际74条独立PG结果、7条门禁及7条基数错误。新增重复整数、重复NULL、重复TEXT的DISTINCT标量（含外层无匹配）；NULL与0并存的DISTINCT结果仍与PG21000对照并核对远端XX000多行错误。Python语法、219文件模块边界及diff检查通过。
 
 只构建模块及该入口，无全量/恢复/性能重跑。更多类型/精度、组后DISTINCT与汇总组、CASE及有限消费者的新DISTINCT图组合、DISTINCT ON与持久重放未由本批新增证明，继续推进。未推送，总目标保持开放。
+
+<a id="equivalent-distinct-on-f30"></a>
+## F30：与唯一输出相同的 DISTINCT ON 键
+
+基线afbf286。相关标量DISTINCT ON原来统一门禁；如果全部去重键的target表达式均与唯一可见输出结构相同，每个键组内选择哪一行都输出同一值，行集等价普通DISTINCT。本批在原纯度证明前只复制并清除该形状的hasDistinctOn标记，再沿F29去重基数。不同键/输出仍保持门禁，不把ORDER选首行偷换为MIN，LIMIT/OFFSET和原聚合/显式分组边界不扩大。无新wire/Worker/master/core变化。
+
+batch-f30-build.log模块构建通过；batch-f30-distinct-on.log通过，runs/pg-resident-c6fm5cu5/expression-exists-acceptance.json实际78条独立PG结果、8条门禁及8条基数错误。新增DISTINCT ON整数、重复NULL、重复TEXT（保留次级ORDER表达式）以及TIMESTAMP普通DISTINCT；NULL与0两种输出的DISTINCT ON仍对照PG21000/远端XX000多行错误。键为id却输出label的ORDER选行查询仍0A000，原SQL未改。Python语法、219文件模块边界、diff检查通过。
+
+只构建模块并跑该入口，无全量/恢复/性能重跑。不同键输出的DISTINCT ON、排序选择/有界右源、更多日期精度/汇总组合与持久重放继续待补，不把等价子集当作一般DISTINCT ON完成。未推送，总目标保持开放。

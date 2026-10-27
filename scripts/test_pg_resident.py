@@ -904,12 +904,19 @@ def main():
                     "SELECT a.id,(SELECT DISTINCT b.label FROM (VALUES (2,'x'::text),(2,'x')) b(id,label) WHERE b.id=a.id) FROM business.items a ORDER BY a.id",
                 ]:check(sql)
                 for sql in [
+                    'SELECT a.id,(SELECT DISTINCT ON(b.id) b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id ORDER BY b.id DESC) FROM business.items a ORDER BY a.id',
+                    'SELECT a.id,(SELECT DISTINCT ON(b.id) b.id FROM (VALUES (NULL::integer),(NULL::integer)) b(id) WHERE COALESCE(b.id,0)=a.id ORDER BY b.id NULLS FIRST) FROM business.items a ORDER BY a.id',
+                    "SELECT a.id,(SELECT DISTINCT ON(b.label) b.label FROM (VALUES (2,'x'::text),(2,'x')) b(id,label) WHERE b.id=a.id ORDER BY b.label,b.id DESC) FROM business.items a ORDER BY a.id",
+                    "SELECT a.id,(SELECT DISTINCT b.ts FROM (VALUES (2,TIMESTAMP '2026-10-27 12:34:56.123456'),(2,TIMESTAMP '2026-10-27 12:34:56.123456')) b(id,ts) WHERE b.id=a.id) FROM business.items a ORDER BY a.id",
+                ]:check(sql)
+                for sql in [
                     'SELECT a.id,(SELECT b.active FROM business.items b WHERE b.id=a.id) FROM business.items a ORDER BY a.id',
                     'SELECT a.id,(SELECT b.active FROM business.items b WHERE b.id=a.id AND b.id<2) FROM business.items a ORDER BY a.id',
                     'SELECT a.id,(SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id) FROM business.items a ORDER BY a.id LIMIT 1 OFFSET 1',
                 ]:check(sql)
                 for sql in [
                     'SELECT a.id,(SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id) FROM business.items a ORDER BY a.id LIMIT 1 OFFSET 3',
+                    'SELECT (SELECT DISTINCT ON(b.id) b.id FROM (VALUES (NULL::integer),(0)) b(id) WHERE COALESCE(b.id,0)=a.id ORDER BY b.id) FROM business.items a',
                     'SELECT (SELECT DISTINCT b.id FROM (VALUES (NULL::integer),(0)) b(id) WHERE COALESCE(b.id,0)=a.id) FROM business.items a',
                     'SELECT a.id,(SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id) FROM business.items a GROUP BY a.id',
                     'SELECT a.id,(SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id) FROM business.items a GROUP BY ROLLUP(a.id)',
@@ -922,6 +929,7 @@ def main():
                     error_evidence.append({'sql':sql,'code':errors[0]['C']})
                 pending=[]
                 for sql in [
+                    "SELECT (SELECT DISTINCT ON(b.id) b.label FROM (VALUES (2,'x'::text),(2,'y')) b(id,label) WHERE b.id=a.id ORDER BY b.id,b.label) FROM business.items a",
                     'SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE b.id=COALESCE(a.id,0)) FROM business.items a GROUP BY ROLLUP(a.id)',
                     "SELECT (SELECT COUNT(*) FROM business.items b WHERE COALESCE(b.label,'x')=COALESCE(a.label,'x') GROUP BY b.id) FROM business.items a",
                     'SELECT EXISTS(SELECT 1 FROM business.items b WHERE CAST(b.amount AS SMALLINT)<a.id) FROM business.items a',
