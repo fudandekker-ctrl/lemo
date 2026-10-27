@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -763,7 +763,7 @@ def main():
             (root/'values-subqueries-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'recovery':recovery,'cached_relation_acl_revocation':True,'large_bound_bytes':len(large_wire.encode()),'workers':[worker_endpoint,peer_endpoint],'semantics':'existing scalar/mark producers plus complete-input VALUES; unsafe producer/cardinality/cell evaluation remains explicit gate'},indent=2)+'\n')
             print('PASS parameterized VALUES '+str(len(evidence))+' SQL queries',flush=True)
             return
-        if args.case in ('window-initialization','calendar-expression','scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
+        if args.case in ('comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
             evidence=[];error_evidence=[]
             oracle_data=root/'aggregate-oracle';run([install/'bin/initdb','-D',oracle_data,'-A','trust','--no-locale','--encoding=UTF8'])
             oracle_log=(root/'aggregate-oracle.log').open('w');logs.append(oracle_log)
@@ -792,6 +792,22 @@ def main():
                         except Exception:raise AssertionError((sql,actual,wanted))
                         assert abs(av-bv)<=Decimal('1e-10')*max(1,abs(bv)),(sql,actual,wanted)
                 evidence.append({'sql':sql,'rows':len(rows)});return expected
+            if args.case=='comparison-exists':
+                for operator in ('<','<=','>','>=','<>'):
+                    check('SELECT a.id,EXISTS(SELECT 1 FROM business.items b WHERE b.id'+operator+'a.id) AS inside,EXISTS(SELECT 1 FROM business.items b WHERE a.id'+operator+'b.id) AS outside FROM business.items a ORDER BY a.id')
+                check('SELECT a.id,EXISTS(SELECT 1 FROM business.items b WHERE b.id<a.id AND b.id<0) AS present FROM (VALUES (NULL::integer),(0),(22),(22)) a(id) ORDER BY a.id NULLS FIRST')
+                check('SELECT a.id,EXISTS(SELECT MOD(b.id,0) FROM business.items b WHERE b.label<>a.label AND b.id<4) AS present,NOT EXISTS(SELECT 1 FROM business.items b WHERE b.label<a.label) AS absent FROM business.items a ORDER BY a.id')
+                check('WITH s AS MATERIALIZED(SELECT id FROM business.items WHERE id<3) SELECT a.id,CASE WHEN a.id<3 THEN EXISTS(SELECT 1 FROM s b WHERE b.id<a.id) ELSE false END AS present FROM business.items a ORDER BY a.id LIMIT 6')
+                check('SELECT a.active,COUNT(*) FILTER(WHERE EXISTS(SELECT 1 FROM business.items b WHERE b.id<a.id AND b.id<2)) FROM business.items a GROUP BY a.active ORDER BY a.active NULLS FIRST')
+                pending=[]
+                for sql in [
+                    'SELECT EXISTS(SELECT 1 FROM business.items b WHERE b.id<a.id AND b.amount>a.amount) FROM business.items a',
+                    'SELECT EXISTS(SELECT 1 FROM business.items b WHERE MOD(b.id,0)<a.id) FROM business.items a',
+                ]:
+                    rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
+                    pending.append({'sql':sql,'reason':errors[0]['M']})
+                (root/'comparison-exists-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'scope':'single comparison correlated EXISTS through existing ANY mark; no new protocol or recovery'},indent=2)+'\n')
+                print('PASS correlated comparison EXISTS, NULL/empty/duplicates and combinations',flush=True);return
             if args.case=='window-initialization':
                 query('SET plan_cache_mode=force_generic_plan');oracle('SET plan_cache_mode=force_generic_plan')
                 oracle('CREATE TEMP TABLE date_values(id integer,day date)')

@@ -1917,3 +1917,10 @@ LocalRowsFrame追加可选start_expression/end_expression，表示在窗口初�
 LocalPlanNode追加frame_initialization_only，只有WindowAggregate、无聚合、仅LAG/LEAD/NTILE（可混合排名）、恰一种帧且v65可用。它保留函数忽略的帧偏移初始化，ROWS/GROUPS随后不参与公共取值；RANGE仍沿固定PG17.4 ExecWindowAgg维护边界游标的实际行为进行逐键检查，不能简单丢掉帧。Worker通过私有结果保护表达式消费已有RANGE边界，不改变LAG/LEAD/NTILE结果。日历运算沿v64，TIMESTAMPTZ仍仅月/日0，正数有限日历消费者门禁保留。
 
 PG仅绑定表达式、原函数权限与初始计划；Worker在窗口任务绑定时先计算，空输入不能隐藏初始化NULL/除零，LIMIT0则没有窗口任务。远端NULL/负数错误目前XX000，不宣称对应PG22004/22013已映射。实际验收只覆盖主路径及所选错误，更多有限消费者、跨Stage错误优先顺序和持久重放仍未完整验证；见[证据](../work-items/sql-foundations.md#window-initialization-c16)。
+
+<a id="comparison-correlated-exists"></a>
+### 单比较相关 EXISTS 的量化关系降低
+
+对非聚合、非分组的EXISTS，若WHERE恰有一个直接内/外字段的相关比较（<、<=、>、>=、<>），adapter保留本地过滤与关系输入，把相关比较移到外层ANY测试，再以IS TRUE消除UNKNOWN。内字段投影为唯一RHS列，必要时使用原PG比较的commutator保持操作数方向；不是把EXISTS误当可空ANY，也不将NOT EXISTS简单替换为NOT ANY。空RHS、NULL及重复值沿已有Mark完整域语义。
+
+展开后RHS必须通过现有纯度检查；EXISTS不执行的目标列表与无LIMIT排序可丢弃，原函数/关系权限身份仍保留。等值相关聚合路径不改；多个相关条件、计算式关联键、分组后SELECT/HAVING、易变或可失败RHS仍未在此路径开放。当前复用v47单列量化表达式与现有主/Worker执行，无新wire或执行系统；结果和边界见[证据](../work-items/sql-foundations.md#comparison-exists-f10)。

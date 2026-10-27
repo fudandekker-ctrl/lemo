@@ -108,3 +108,5 @@ SQL表达式UDF：PG绑定时展开IMMUTABLE且满足PG安全内联条件的单�
 日历RANGE表达式（v64）：帧元数据保存INTERVAL加/减/取负/乘除树，浮点因子沿已有有类型表达式；Worker初始化求值，LIMIT0由master裁剪后不触发。已验基本算术、COUNT/FIRST/LAST组合、空输入与零需求除零，实际执行片段保持v64。C16已接忽略帧初始化与ROWS/GROUPS表达式；一般有限消费者和完整边界/恢复仍未完成，见[契约](../design/README.md#calendar-expression-v64)。
 
 窗口初始化（v65）：ROWS/GROUPS支持有类型的无输入整数表达式；LAG/LEAD/NTILE即使忽略帧也先求偏移，RANGE仍保留PG的边界维护检查。已验8条结果、9条错误及LIMIT0，错误仍经远端XX000；有限消费者的完整需求域、跨Stage错误顺序及重放未完整验收。见[契约](../design/README.md#window-initialization-v65)。
+
+非等值相关EXISTS：单个直接内/外字段的<、<=、>、>=、<>，保留纯RHS本地过滤，降低为现有单列ANY标记及IS TRUE；已验NOT/NULL/空/重复、共享CTE/CASE/LIMIT和聚合FILTER。多个相关条件、计算键、分组后消费者与一般可失败RHS未接，见[契约](../design/README.md#comparison-correlated-exists)。

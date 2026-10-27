@@ -1489,6 +1489,39 @@ static Node *having_is_true(Node *value) {
 }
 typedef struct GroupCorrelationCheck {Query *query;List *keys;} GroupCorrelationCheck;
 typedef struct DecorrelateContext {Query *outer;bool after_group;const CorrelationScope *scope;List **group_checks;} DecorrelateContext;
+/* EXISTS over a pure comparison can use the existing quantified mark path:
+ * outer OP ANY(inner) IS TRUE discards UNKNOWN exactly like EXISTS's WHERE.
+ * The subquery retains its relational source and local filters. */
+static Node *decorrelate_comparison_exists(SubLink *link,const DecorrelateContext *context) {
+    Query *sub=(Query *)link->subselect;OpExpr *comparison=NULL;Var *local=NULL,*outer=NULL;
+    List *remaining=NIL;ListCell *cell;bool swapped=false;
+    if(context->after_group || link->subLinkType!=EXISTS_SUBLINK || sub->hasAggs || sub->groupClause || sub->havingQual)return NULL;
+    sub=copyObject(sub);
+    foreach(cell,make_ands_implicit(canonicalize_qual((Expr *)sub->jointree->quals,false))){Node *clause=lfirst(cell);
+        if(!contain_vars_of_level(clause,1)){remaining=lappend(remaining,clause);continue;}
+        if(comparison || !IsA(clause,OpExpr))return NULL;
+        comparison=(OpExpr *)clause;const char *name=get_opname(comparison->opno);
+        if(!name || (strcmp(name,"<") && strcmp(name,"<=") && strcmp(name,">") && strcmp(name,">=") && strcmp(name,"<>")) ||
+           get_func_namespace(get_opcode(comparison->opno))!=PG_CATALOG_NAMESPACE || list_length(comparison->args)!=2 ||
+           !IsA(linitial(comparison->args),Var) || !IsA(lsecond(comparison->args),Var))return NULL;
+        Var *a=linitial(comparison->args),*b=lsecond(comparison->args);
+        if(a->varlevelsup==0 && b->varlevelsup==1){local=a;outer=copyObject(b);swapped=true;}
+        else if(a->varlevelsup==1 && b->varlevelsup==0){outer=copyObject(a);local=b;}
+        else return NULL;
+        outer->varlevelsup=0;
+    }
+    if(!comparison)return NULL;
+    sub->jointree->quals=(Node *)make_ands_explicit(remaining);
+    sub->targetList=list_make1(makeTargetEntry((Expr *)copyObject(local),1,pstrdup("__exists_comparison"),false));sub->sortClause=NIL;
+    CorrelationScope right={sub,context->scope,context->scope->depth+1};
+    if(contain_vars_of_level((Node *)sub,1) || unsafe_grouped_rhs((Node *)sub,&right))return NULL;
+    OpExpr *test=copyObject(comparison);if(swapped){test->opno=get_commutator(test->opno);if(!OidIsValid(test->opno))return NULL;}
+    test->opfuncid=get_opcode(test->opno);Param *parameter=makeNode(Param);parameter->paramkind=PARAM_SUBLINK;parameter->paramid=1;
+    parameter->paramtype=local->vartype;parameter->paramtypmod=local->vartypmod;parameter->paramcollid=local->varcollid;parameter->location=-1;
+    test->args=list_make2(outer,parameter);
+    SubLink *quantified=copyObject(link);quantified->subLinkType=ANY_SUBLINK;quantified->subselect=(Node *)sub;quantified->testexpr=(Node *)test;quantified->operName=NIL;
+    return having_is_true((Node *)quantified);
+}
 static bool fixed_outer_group_keys(Query *outer,List *keys,List **refs) {
     ListCell *cell,*group,*target;
     foreach(cell,keys){Var *key=lfirst(cell);Index matched=0;
@@ -1531,6 +1564,7 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     link=(SubLink *)node;if(!IsA(link->subselect,Query))return node;sub=(Query *)link->subselect;exists=link->subLinkType==EXISTS_SUBLINK;grouped=sub->groupClause!=NIL;global_aggregate=!grouped && (sub->hasAggs || sub->havingQual);global_exists=exists && global_aggregate;
     if((!exists && link->subLinkType!=EXPR_SUBLINK) || !contain_vars_of_level((Node *)sub,1))return node;
     if(!outer->jointree->fromlist || sub->setOperations || sub->groupingSets || sub->windowClause || sub->limitCount || sub->limitOffset || sub->distinctClause || sub->hasSubLinks || sub->hasTargetSRFs || contain_volatile_functions((Node *)sub))return node;
+    if(exists){Node *comparison=decorrelate_comparison_exists(link,conversion);if(comparison)return comparison;}
     if(!exists && !sub->hasAggs && !grouped && !sub->havingQual)return node;
     sub=copyObject(sub);CorrelationScope right={sub,conversion->scope,conversion->scope->depth+1};clauses=make_ands_implicit(canonicalize_qual((Expr *)sub->jointree->quals,false));
     foreach(cell,clauses){Node *clause=lfirst(cell);

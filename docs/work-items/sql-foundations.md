@@ -524,3 +524,14 @@ LocalPlan最高64：旧59四分量头保留，64追加两端calendar_expression�
 按最新加速要求，只构建cspark、cspark_pg和local_plan_test。最初C接口uint64指针类型警告已修为uint64_t，后续构建无新增警告。batch-c16-window-cursors.log主路径通过，runs/pg-resident-m1dvsd4s/window-initialization-acceptance.json记录独立PG force_generic_plan对照8条结果、9条错误：ROWS/GROUPS的COUNT算术偏移、LAG/LEAD/RANK混合、NTILE/日历算术、NULL、负偏移、普通/空输入除零与两种LIMIT0。最后仅恢复未覆盖的TIMESTAMPTZ月日/有限日历准入门禁；Worker与上述SQL路径未变，按要求复用该结果，不重复专项。最终构建batch-c16-close-build.log通过；local_plan 1/1 0.79秒（batch-c16-protocol-final.log），验证表达式和初始化标记往返、旧64拒绝、错误类型/输入引用/固定偏移冲突。
 
 没有全量/性能/恢复回归。NULL/负偏移移到Worker后当前SQLSTATE仍XX000，对照PG22004/22013/22012分别记录；旧ROWS/GROUPS/LAG预期同步，未重跑其大专项。更多有限消费者、跨Stage错误优先顺序、类型/极值/非有限与持久重放仍未完整验证，不能以此批宣布全部窗口完成。注册pg_window_initialization，现97项；Python语法、219文件模块边界、文档新锚点及diff检查通过。旧安装与运行证据保留，未推送，目标继续开放。
+
+<a id="comparison-exists-f10"></a>
+## F10：单比较非等值相关 EXISTS
+
+基线1a0a89e。现有decorrelate_scalar只识别等值相关；普通EXISTS的单个内/外直接字段比较可沿既有v47量化路径闭环，不需要另造Apply。PG转换把<、<=、>、>=、<>的相关比较移到ANY测试，必要时使用commutator；RHS只投影原内部字段、保留本地过滤/关系及词法CTE，外包IS TRUE把UNKNOWN按EXISTS WHERE规则归false。原NOT自然作用于非空布尔；不把它误成NOT ANY。EXISTS未执行的目标表达式丢弃，原函数及关系ACL身份仍按现有规则保存。
+
+RHS须经既有纯度检查，原等值/相关聚合路径保留。多个相关条件、计算键、外层分组后SELECT/HAVING、易变/可失败RHS以及更深相关仍留后续；本批不宣称一般相关子查询完成。无新wire、类型、Worker/master实现或PG core改动，最高仍65。
+
+按加速要求，仅cspark_pg模块构建（batch-f10-build.log）及一个必要SQL入口；batch-f10-comparison.log通过，runs/pg-resident-ifih9so2/comparison-exists-acceptance.json实际9条结果对照独立PG：五比较各两个方向、NULL外值/空RHS/重复外值、NULL文本与NOT、MOD(id,0)未用目标不执行、共享MATERIALIZED CTE/CASE/排序LIMIT，以及按组COUNT FILTER消费者。另2个多相关条件/计算键形状仍0A000，未削弱原SQL或错误断言。未跑协议/Worker全套、恢复或全量；重用未改的v47内核证据，不把复用说成新图重放证明。
+
+注册pg_comparison_exists，现98项；模块无新增编译警告、Python语法、模块边界219文件、新文档锚点及diff检查通过。仅macOS同机多进程SQL证据；其余标量不等值聚合、多层/多条件及完整需求域继续推进，未推送。

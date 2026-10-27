@@ -137,3 +137,5 @@ SQL表达式UDF主路径：`pg_sql_udf`使用sql-udf-contract入口，验证五�
 日历帧表达式：`pg_calendar_expression`对独立PG通用计划检查五种INTERVAL算术、COUNT/FIRST/LAST、普通/空输入除零和LIMIT0不初始化；暂停一个真实Portal检查持久片段版本64。协议结构改动另选`local_plan`；本批仅此两项，未扩张旧窗口全套或恢复。旧calendar/time专项NULL参数预期同步为远端XX000，但本批未重跑这些入口。LAG/LEAD忽略帧表达式已由下述初始化专项接入。
 
 窗口初始化：`pg_window_initialization`用独立PG通用计划对照ROWS/GROUPS整数表达式、LAG/LEAD/NTILE忽略帧时的初始化及RANGE游标错误，含NULL/负偏移、空输入、LIMIT0。结构改动另选local_plan；不默认重跑旧窗口/恢复/全量集合。旧ROWS/GROUPS/LAG错误断言同步为Worker远端XX000；旧大专项未据此声称已重跑。
+
+相关比较EXISTS主路径：`pg_comparison_exists`对独立PG检查五种比较和双操作数方向、NULL/空/重复、NOT、未求值目标、共享CTE/CASE/LIMIT与聚合FILTER，共9条结果；另确认多相关条件及计算键仍明确拒绝。仅PG转换模块变化时运行此入口并构建模块即可，复用未改v47协议/Mark内核证据，不默认重跑全量或恢复。
