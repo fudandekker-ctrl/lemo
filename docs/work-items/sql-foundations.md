@@ -1271,3 +1271,16 @@ adapter在原生产流上计算错误类别和行号，保留原顺序首错；�
 最终Hash专项保留custom/generic、全部原去重结果/错误/空域/未选分支及NUMERIC/CTE检查，并逐份原生计划断言Hashed节点。运行实现另接受普通DISTINCT输出上的完整Sort：它也必须消费完整去重输出及其生产域；Result中无法证明的子计划投影仍拒绝。distinct-demand-hash-build.log重新构建通过，没有将enable_sort=off或测试SQL形状写成运行改写特例。
 
 最终distinct-demand-hash-final.log / runs/pg-resident-jy093gof/nested-distinct-hash-acceptance.json实际38条结果、32条错误通过，两份custom/generic独立PG计划逐份确认Aggregate/Hashed；NUMERIC精度/CTE也通过。对先前runs/pg-resident-m6iu4gfr四份计划逐份复核Unique/Sort，70结果/64错误证据保留。最终代码仅额外接受DISTINCT输出上方完整Sort，不改变此前Unique/Sort分类、候选/状态降低或非DISTINCT排序分类；复用这些未变分支的上述结果，不重跑整个重复矩阵。distinct-demand-hash-core.log最终pg_adapter/module_boundaries 2/2通过（0.28秒）。Python语法、五份变更文档本地链接、diff检查通过。专项入口未改变CTest注册或移除原场景。未推送，流式DISTINCT及聚合/HAVING/窗口/集合域继续实施，总目标active。
+
+
+## 聚合内嵌套标量：输入需求域基线
+
+基线fd79317。新增nested-aggregate-audit诊断入口，不作为支持验收。原生独立PG与业务链路比较custom/generic、MAX/MIN/COUNT参数、恒假FILTER/按行FILTER、FILTER表达式本身含标量、聚合结果外CASE、HAVING计数和HAVING内嵌套聚合；内层参数切片覆盖LIMIT1/0/NULL和负LIMIT/OFFSET，中间输入含重复、NULL及空相关域。每项记录原SQL、参数、阶段和双方完整结果/错误；准入成功的项必须比较结果/错误，拒绝只能是明确0A000，不允许把诊断数叫作通过数。
+
+aggregate-nested-baseline.log / runs/pg-resident-x96jymb5/nested-aggregate-audit.json共108项，cspark全部PREPARE 0A000。独立PG为44条结果、16条21000、32条2201X及16条2201W。恒假FILTER的12项均成功，包括负边界；聚合结果外CASE的12项只有4结果，另外8项仍执行聚合参数并报错。原JSON标签case_skip仅是早期测试名，入口现更名case_after_aggregate；不能把它解读为已跳过聚合输入。两种空域需区分：COUNT空输入为0，MIN/MAX为NULL；HAVING可把这一全局聚合行过滤掉。
+
+源码：decorrelate_scalar仅在无分组、无聚合、无HAVING时调用lift_nested_scalar；volatile_computation随后拒绝未提升的cspark_slice_bounds/cspark_scalar_value。nested_error_relation也明确拒绝聚合/HAVING。现有逐行状态不能直接提升为分组输出字段，否则层级无效；也不能按错误类别MAX/MIN归并或先应用HAVING隐藏输入错误。下一实现应在聚合前为参数/FILTER分别提取候选、状态、原输入行位置，FILTER先确定参数需求（FALSE/NULL不消费参数），再按真实聚合输入域保留首错，聚合候选、输入错误与HAVING结果分别传递。聚合结果外条件不能反向跳过聚合输入；无输入必须沿既有empty_aggregate_value处理。仍属现有adapter/owned/master/Worker中的普通实现缺口，无架构阻塞，也不改变总目标。
+
+本批仅增加可复现诊断与当前缺口证据；没有修改运行源码，不重跑引擎构建、已验收排序/DISTINCT或全仓回归。后续实现以这些原SQL及独立PG结果为基线，不修改用例绕过错误域。
+
+最终诊断入口aggregate-nested-baseline-final.log / runs/pg-resident-5v18ty7k/nested-aggregate-audit.json复核仍为108个准入缺口、PG 44结果/16基数/32 OFFSET/16 LIMIT；标签与PG错误类别断言均更新后运行。Python语法、两份变更文档本地链接和diff检查通过。工作目标继续active，无推送。
