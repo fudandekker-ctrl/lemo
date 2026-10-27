@@ -4,7 +4,7 @@
 
 ## 当前工作
 
-SQL 基础能力持续补齐，当前 LocalPlan 最高 v66。窗口需求域、子查询/CTE、表达式类型和受控扩展的进度见[任务清单](sql-foundations.md)、[能力矩阵](capabilities.md)与[固定制品证据](../work-items/sql-foundations.md)；阶段性提交不表示总目标完成。
+SQL 基础能力持续补齐，当前 LocalPlan 最高 v66。窗口需求域、子查询/CTE、表达式类型和受控扩展的进度见[任务清单](sql-foundations.md)、[八项收口审计](sql-foundations-closeout.md)、[能力矩阵](capabilities.md)与[固定制品证据](../work-items/sql-foundations.md)；阶段性提交不表示总目标完成。
 
 文档职责与目录整理已完成，只修改文档和引用；检查与证据保留见[整理记录](../work-items/documentation-reorganization.md)，没有新增运行能力或新引擎验收。随后补齐了四条阅读路径、当前协议说明与部署排查入口，见[阅读路径整理记录](../work-items/documentation-reading-paths.md)。既有 Exchange/框架优化批次已分别收尾；SQL 基础能力按上述持续任务继续。
 

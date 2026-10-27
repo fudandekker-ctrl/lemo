@@ -4,6 +4,8 @@
 
 当前已同步本地 main `ba53a9b`，整合其Exchange复用/Hash属性沿用和文档重组，保留本SQL分支v66及窗口/子查询/目标SRF修复。合并制品构建、模块/适配器检查、Exchange专项及135条PG结果对照通过，详见[整合记录](../work-items/sql-foundations.md#main-refresh-a2)。这不是全仓回归；原M1的RPC/容量期限证据未因此关闭，也不把本分支能力报告为main自身验收。
 
+当前收口以[原八项范围审计](sql-foundations-closeout.md)为准：固定 M1–M4 主路径待办、独立后续边界和契约讨论项分列，不使用完成百分比。下文基线审计保留初始状态，不能作为当前未实现列表。
+
 ## 基线审计
 
 - `de2d981` 已整合 operator-extension 的 `e58e99f`、`40a8fc8`、`564030e`、`26efecb`；main 的 LocalPlan v40–44 类型布局保留，LAG/LEAD 改为 v45。合并时未执行联合测试，见[原集成记录](../work-items/operator-extension-main-integration.md)。本任务补验证，不重复实现这四项。

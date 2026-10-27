@@ -1,0 +1,48 @@
+# SQL 基础能力收口审计
+
+本审计按用户最初八项范围固定收口清单，不使用完成百分比。审计制品为 `codex/sql-foundations` 的 `2e0a44f`，已通过 `5030f41` 合入本地 main `ba53a9b`。以下“已具备”只指记录的主路径，不代表完整 PostgreSQL 兼容。架构仍遵循[标准设计](../design/README.md)；详细契约见[SQL 实现说明](../reference/sql-foundations.md)，历史批次与证据见[交付记录](../work-items/sql-foundations.md)。
+
+## 原八项对照
+
+| 原范围 | 已具备的主路径 | 本次收口剩余 |
+|---|---|---|
+| 1. 已有成果整合 | operator-extension 已在 main；保留类型布局，LAG/LEAD 版本迁至 v45，后续 LocalPlan 最高 v66。已再次合入 main 的 Exchange/Hash 与文档重组，构建、适配器、模块、Exchange 专项通过 | 无新增整合实现；最终报告须明确分支尚未合回 main、未推送 |
+| 2. 窗口函数 | FIRST/LAST/NTH、NTILE、PERCENT_RANK、CUME_DIST；LAG/LEAD value/default、帧取值和动态 NTH 索引按请求行求值。W3 对照 10 条结果及两条错误边界 | M1：LAG/LEAD 动态偏移仍在未请求行提前求值 |
+| 3. 窗口帧 | GROUPS/EXCLUDE；整数、DECIMAL、浮点 RANGE；DATE/TIMESTAMP 日历、TIME 与 TIMESTAMPTZ 微秒偏移；与排名、取值、聚合、FILTER 组合及空帧修复 | 会话时区相关的 TIMESTAMPTZ 月/日偏移需契约讨论；其他有限消费者边界单独披露 |
+| 4. VALUES | 独立、派生子查询、JOIN、非递归 CTE、集合输入；有类型 NULL、精度、参数、安全子查询单元格与保存恢复 | 无新增主路径；可失败单元格与 LATERAL 保留限制 |
+| 5. 子查询与 CTE | 非关联标量/EXISTS/IN/ANY/ALL；纯相关 EXISTS 比较与布尔组合；等值相关标量及聚合、基数守卫；非递归内联/共享 CTE；多层 EXISTS 新探针通过 | M2：关联 IN/ANY/ALL；M3：多层相关标量生产者 |
+| 6. 关系组合 | JOIN/聚合/HAVING/分组集/DISTINCT/集合/排序/LIMIT/OFFSET 已有组合修复和 PG 对照；修复排序后标量守卫、目标 SRF 与 DISTINCT ON/GROUPING 的顺序 | 无新增主路径；复杂动态 LIMIT、任意 DISTINCT ON 相关结果等作为明确后续边界 |
+| 7. 表达式与类型 | main 的公共类型布局；显式整数 CAST、共同类型、日期时间、NULL、CASE/COALESCE、分组字段身份与精度修复 | M4：UUID/bytea 相关标量候选值贯通；不能把基础类型支持外推为所有子查询组合支持 |
+| 8. 扩展评估 | INTEGER/BIGINT generate_series 关系/受控目标 SRF；纯控制参数；不可变、无表 SQL 标量 UDF 内联、默认/命名参数和权限变更已验 | 递归 CTE、非内联 UDF 的具体契约见下；输入相关 SRF 等仍明确受限 |
+
+## 固定主路径待办与验收
+
+本列表用于下一轮实施顺序。发现其他边界时先分类、记录；不自动升级为同等必做项，也不删去已有已知错误。
+
+| 编号 | 固定范围 | 最小验收 |
+|---|---|---|
+| M1 | LAG/LEAD 当前行 offset 表达式需求域 | 同序无分区 LIMIT/OFFSET：未请求行错误不触发；请求行错误保留；NULL、零/负偏移及越界 default，目标 value 仍按目标行取值 |
+| M2 | 纯等值关联过滤下的单列 IN/ANY/ALL | true/false/NULL、空 RHS、重复、NULL 外键；SELECT 与谓词组合；保留 SQL 三值逻辑和完整关联条件 |
+| M3 | 两层相关标量生产者 | 直接相关 MAX 嵌入外层相关标量；零/一/多行及 NULL；嵌套 EXISTS 通过证据保持。一般 Apply 不作为本项隐含交付 |
+| M4 | 已有 UUID/bytea 类型的等值相关标量 | 非 NULL、类型 NULL、无匹配与多行基数错误；既有整数/BOOLEAN 路径不回退；不得借 PG 本地执行绕过 C++ |
+
+完成每项后独立提交、更新本表和能力矩阵。四项闭环后，以原八项主路径和复用证据进行一次范围匹配的最终验收；不循环扩大到完整 PG 兼容。确实无法在现有契约下闭环时，提供具体源码/SQL 证据和最小方案供用户决定。尚有明确实现缺口时，总目标保持 active。
+
+## 新鲜诊断证据
+
+`python scripts/test_pg_resident.py build/cspark .deps/pg-sql-inline build/cspark_pg.so --case closeout-audit`，基线 `2e0a44f`。独立未加载扩展的 PG 提供期望结果；诊断逐项记录结果，不以存在缺口伪装测试通过。
+
+- 产物：`runs/pg-resident-90s3eojk/closeout-audit.json`；日志：`runs/sql-foundations/closeout-scope-audit.log`。
+- 8 个探针：多层 EXISTS 1 项匹配；LAG/LEAD offset 两项在未请求 id=22 处错误（远端 XX000）；关联 ANY/ALL、多层标量、UUID/bytea 标量五项明确拒绝（0A000，unsupported predicate SubPlan contract）。
+- UUID/bytea 的更深根因尚未在此诊断证明；需要沿转换纯度检查、候选聚合和类型校验定位，不能仅凭拒绝推断 DuckDB 不支持。
+- 复用 main 整合后的 135 条 PG 结果、8 条门禁、8 条基数错误；W3 窗口 10 条结果及两条错误、Worker 专项和模块检查。尚未重跑完整 CTest、恢复、物理多机或容量验收。
+
+## 独立后续边界与验证限制
+
+这些边界不等于已通过，也不因列入后续而静默放行：窗口 Filter/分区有限消费者、多窗口共享排序和日历帧错误优先级；可失败子查询整个 RHS 的延迟需求、混合内外层表达式与一般 Apply；任意 DISTINCT ON 相关输出、动态 LIMIT/OFFSET；LATERAL/输入相关生成器、多 SRF zip/ROWS FROM 与其他 SRF 类型；SQL UDF 复杂重复/未用参数；新路径的通用持久重放。远端错误目前可能是 XX000，不能宣称已与 PG SQLSTATE 完全对齐。原广域 RPC/容量超时证据仍未关闭。
+
+## 确需架构或语义决定
+
+- 递归 CTE：公共计划是 DAG，尚无工作表/迭代节点；即使 DuckDB 有递归内核，也需定义 master 与 Worker 对工作表、UNION 去重、停止、取消、资源和恢复的权责。最小方案与固定依赖证据见交付记录的 extension-assessment。
+- 非内联/原生 UDF：需定义函数登记、版本、二进制和状态生命周期；现有不可变无表 SQL 内联主路径不需要这套新契约。
+- TIMESTAMPTZ 日历 RANGE：当前自有计划缺少会话时区/tzdb 权威；`src/protocol/local_plan.cpp` 明确拒绝月/日分量，纯微秒已有支持。需要先决定时区语义归属，不能把日历日默认为固定 24 小时。
