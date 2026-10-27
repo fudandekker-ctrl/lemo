@@ -1746,7 +1746,7 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     if(!exists){foreach(cell,sub->targetList){TargetEntry *entry=lfirst(cell);if(!entry->resjunk){if(value)return node;value=entry;}}
         if(!value)return node;
         if(plain_scalar){
-            Oid type=exprType((Node *)value->expr),minimum=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("min")),1,&type,true);
+            Oid type=exprType((Node *)value->expr),minimum=LookupFuncName(list_make2(makeString("pg_catalog"),makeString(type==BOOLOID?"bool_or":"min")),1,&type,true);
             if(!OidIsValid(minimum))return node;
             Aggref *aggregate=makeNode(Aggref);aggregate->aggfnoid=minimum;aggregate->aggtype=type;
             aggregate->aggcollid=exprCollation((Node *)value->expr);aggregate->inputcollid=aggregate->aggcollid;

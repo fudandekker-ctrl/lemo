@@ -667,3 +667,12 @@ batch-f22-build.log模块构建通过；batch-f22-scalar.log通过，runs/pg-res
 batch-f23-build.log cspark/cspark_pg构建通过；batch-f23-fixed.log通过，runs/pg-resident-a8bfshxd/expression-exists-acceptance.json实际55条独立PG结果、6条门禁及2条多行错误。新增无排序LIMIT 1、原失败ORDER/LIMIT 1、LIMIT 0、COALESCE未访问重复标量和聚合COUNT FILTER排除重复行。保存sorted-scalar-demand.bound为最终图证据，未做新图停PG重放。pg_adapter_test重新链接，batch-f23-adapter.log 1/1（0.73秒）；Python语法、219文件模块边界、diff检查通过。
 
 按加速要求无全量/恢复/性能重跑。一般Filter有限需求、共享/复杂多Sort边界、排序键直接包含守卫的更多极值组合、OFFSET跳过错误行与错误SQLSTATE仍未新增证明，后续继续；不以55条代替全部需求语义。未推送，总目标保持开放。
+
+<a id="boolean-scalar-offset-f24"></a>
+## F24：BOOLEAN标量候选值与OFFSET错误需求证据
+
+基线2373ae6。F22依赖PG MIN签名，BOOLEAN没有MIN而被不必要拒绝。本批仅对BOOLEAN改用已支持BOOL_OR保存候选值，仍携带COUNT(*)且消费时v58检查；COUNT=1时BOOL_OR等于原true/false/NULL值，COUNT>1无论值是否重复/相反/NULL都必须错误，不借布尔聚合改变标量语义。无新wire/Worker/master/core变化。
+
+先测ORDER BY id LIMIT 1 OFFSET 3，原假设为结果但独立PG在跳过id=2时即21000，batch-f24-offset-demand.log保留该验证失败；不是cspark回归，未据此删除正确的OFFSET+LIMIT前缀。原SQL移入错误组，所有四条基数错误现在同时向oracle核实21000，而cspark仍沿远端XX000并核对具体多行文本。另增OFFSET 1的正常结果，证明前缀不足以触及后续id=2时不提前报错。
+
+batch-f24-build.log模块构建通过；batch-f24-boolean.log通过，runs/pg-resident-1dlnff2o/expression-exists-acceptance.json实际58条独立PG结果、6条门禁及4条基数错误。新增BOOLEAN普通表true/false/NULL、零行、VALUES真假重复，以及上述OFFSET结果/错误对照。Python语法、219文件模块边界、diff检查通过。仅模块及此入口，无全量/恢复/性能重跑；更多类型、Filter行掩码、复杂排序/共享需求、SQLSTATE结构化传递未闭环，继续总目标。未推送。
