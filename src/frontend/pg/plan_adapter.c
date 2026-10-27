@@ -1818,16 +1818,32 @@ static Node *fold_aggregate_control(Node *node,void *opaque) {
     return expression_tree_mutator(node,fold_aggregate_control,opaque);
 }
 
-typedef struct AggregateTransitionSearch {int identity,rank;bool found;} AggregateTransitionSearch;
+/* Only an actual constant-false/NULL one-time input gate proves no rows.
+ * A false aggregate output qual does not suppress transition evaluation. */
+static bool aggregate_input_empty(Plan *plan) {
+    if(!plan || !IsA(plan,Result))return false;
+    Node *qual=((Result *)plan)->resconstantqual;if(!qual || !IsA(qual,List))return false;
+    ListCell *cell;foreach(cell,(List *)qual){Node *clause=lfirst(cell);
+        if(IsA(clause,Const)){Const *c=(Const *)clause;
+            if(c->consttype==BOOLOID && (c->constisnull || !DatumGetBool(c->constvalue)))return true;
+        }
+    }
+    return false;
+}
+typedef struct AggregateTransitionSearch {int identity,rank;bool found,input_empty;} AggregateTransitionSearch;
 static bool find_aggregate_transition(Node *node,void *opaque) {
     AggregateTransitionSearch *search=opaque;if(!node)return false;check_stack_depth();
     if(IsA(node,Aggref)){Aggref *a=(Aggref *)node;if(a->location==search->identity){
-        if(a->aggtransno<0 || (search->found && search->rank!=a->aggtransno+1))cspark_pg_unsupported("ambiguous aggregate transition identity");search->found=true;search->rank=a->aggtransno+1;
+        int rank=search->input_empty?0:a->aggtransno+1;
+        if(a->aggtransno<0 || (search->found && search->rank!=rank))cspark_pg_unsupported("ambiguous aggregate transition identity");search->found=true;search->rank=rank;
     }}
     return expression_tree_walker(node,find_aggregate_transition,opaque);
 }
 static void search_aggregate_plan(Plan *plan,AggregateTransitionSearch *search) {
-    if(!plan)return;check_stack_depth();find_aggregate_transition((Node *)plan->targetlist,search);find_aggregate_transition((Node *)plan->qual,search);
+    if(!plan)return;check_stack_depth();
+    search->input_empty=IsA(plan,Agg) && aggregate_input_empty(outerPlan(plan));
+    find_aggregate_transition((Node *)plan->targetlist,search);find_aggregate_transition((Node *)plan->qual,search);
+    search->input_empty=false;
     search_aggregate_plan(outerPlan(plan),search);search_aggregate_plan(innerPlan(plan),search);ListCell *cell;
     if(IsA(plan,SubqueryScan))search_aggregate_plan(((SubqueryScan *)plan)->subplan,search);
     else if(IsA(plan,Append)){foreach(cell,((Append *)plan)->appendplans)search_aggregate_plan(lfirst(cell),search);}
@@ -1865,9 +1881,9 @@ static Node *bind_sort_demand(Node *node,void *opaque) {
         }
         int identity=0,used=0;
         if(sscanf(label,"@aggregate-transition:%d%n",&identity,&used)==1 && used>0 && !label[used]){
-            AggregateTransitionSearch search={identity,0,false};search_aggregate_plan(binding->planned->planTree,&search);
+            AggregateTransitionSearch search={identity,0,false,false};search_aggregate_plan(binding->planned->planTree,&search);
             foreach(cell,binding->planned->subplans)search_aggregate_plan(lfirst(cell),&search);
-            if(!search.found && !list_member_int(binding->erased_aggregates,identity))cspark_pg_unsupported("aggregate transition identity not preserved");
+            if((!search.found || !search.rank) && !list_member_int(binding->erased_aggregates,identity))cspark_pg_unsupported("aggregate transition identity not preserved");
             return (Node *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(search.rank),false,true);
         }
         bool distinct=false;foreach(cell,binding->distinct_labels)if(!strcmp(label,(char *)lfirst(cell)))distinct=true;
@@ -2421,18 +2437,10 @@ static Query *nested_aggregate_relation(Query *original,Node **error,const Corre
             continue;
         }
         if(unsafe_aggregate_control(clause,&control))return NULL;
-        if(control){
-            /* A disjunction of query-invariant parameters and uncontrolled
-             * aggregate predicates remains after aggregation. Reject nested
-             * controls: folding those can create a new input gate even while
-             * the native plan retains an unreachable aggregate node. */
-            if(!IsA(clause,BoolExpr) || ((BoolExpr *)clause)->boolop!=OR_EXPR)return NULL;
-            ListCell *branch;foreach(branch,((BoolExpr *)clause)->args){Node *arg=lfirst(branch);bool branch_control=false;
-                if(IsA(arg,Param) && ((Param *)arg)->paramkind==PARAM_EXTERN && ((Param *)arg)->paramtype==BOOLOID)continue;
-                if(!contain_agg_clause(arg) || unsafe_aggregate_control(arg,&branch_control) || branch_control)return NULL;
-            }
-            requires_binding=true;
-        }
+        /* A folded mixed predicate can create a new input gate. Demand
+         * requires both the fold proof and an absent transition or a native
+         * constant-false input Result, never a false output qual alone. */
+        requires_binding|=control;
     }
     Query *result=copyObject(original);AggregateInputLift aggregate={(Node *)makeVar(OUTER_VAR,0,INT8OID,-1,InvalidOid,0),NIL,NIL,false,false,demands,NIL,NIL,requires_binding};
     NestedScalarLift rewrite={original,nested_error_code(0),false,&aggregate};ListCell *cell;

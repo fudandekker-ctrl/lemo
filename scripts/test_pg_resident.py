@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -763,7 +763,7 @@ def main():
             (root/'values-subqueries-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'recovery':recovery,'cached_relation_acl_revocation':True,'large_bound_bytes':len(large_wire.encode()),'workers':[worker_endpoint,peer_endpoint],'semantics':'existing scalar/mark producers plus complete-input VALUES; unsafe producer/cardinality/cell evaluation remains explicit gate'},indent=2)+'\n')
             print('PASS parameterized VALUES '+str(len(evidence))+' SQL queries',flush=True)
             return
-        if args.case in ('mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
+        if args.case in ('mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
             evidence=[];error_evidence=[]
             oracle_data=root/'aggregate-oracle';run([install/'bin/initdb','-D',oracle_data,'-A','trust','--no-locale','--encoding=UTF8'])
             oracle_log=(root/'aggregate-oracle.log').open('w');logs.append(oracle_log)
@@ -795,8 +795,8 @@ def main():
                         except Exception:raise AssertionError((sql,actual,wanted))
                         assert abs(av-bv)<=Decimal('1e-10')*max(1,abs(bv)),(sql,actual,wanted)
                 evidence.append({'sql':sql,'rows':len(rows)});return expected
-            if args.case in ('mixed-aggregate-having','aggregate-having-input','having-input-witness'):
-                results=[];failures=[];guards=[]
+            if args.case in ('mixed-having-control','mixed-aggregate-having','aggregate-having-input','having-input-witness'):
+                results=[];failures=[];guards=[];native_plans=[]
                 inner='(SELECT c.v FROM (VALUES (1,7),(1,8),(2,NULL::integer)) c(k,v) WHERE c.k=b.k LIMIT $1 OFFSET $2)'
                 source='(VALUES (1,1),(1,2),(2,1),(3,1)) b(k,s)'
                 for grouped in ([] if args.case=='having-input-witness' else [False,True]):
@@ -807,6 +807,15 @@ def main():
                         ('having_value',f'COUNT(*)',f'$3 OR MAX({inner})>0'),
                         ('two_values',f'MAX({inner})',f'$3 OR MIN({inner})>0'),
                     ]
+                    controlled_having=[
+                        ('case_count',f'MAX({inner})','CASE WHEN $3 THEN COUNT(*)>1 ELSE FALSE END'),
+                        ('case_reverse',f'MAX({inner})','CASE WHEN $3 THEN FALSE ELSE COUNT(*)>1 END'),
+                        ('simple_case',f'MAX({inner})','CASE $3 WHEN TRUE THEN COUNT(*)>1 ELSE FALSE END'),
+                        ('coalesce_count',f'MAX({inner})','COALESCE($3,COUNT(*)>1)'),
+                        ('having_case',f'COUNT(*)',f'CASE WHEN $3 THEN TRUE ELSE MAX({inner})>0 END'),
+                        ('strict_null',f'MAX({inner})',f'MIN({inner})=NULL::integer'),
+                        ('false_output',f'MAX({inner})','COUNT(*)<0'),
+                    ]
                     independent_having=[
                         ('parameter',f'MAX({inner})','$3'),
                         ('count_empty',f'COUNT({inner})','$3'),
@@ -816,11 +825,21 @@ def main():
                         ('constant_null',f'MAX({inner})','NULL::boolean'),
                         ('multiple',f'MAX({inner})=MIN({inner})','$3'),
                     ]
-                    for name,value,having in (mixed_having if args.case=='mixed-aggregate-having' else independent_having):
+                    for name,value,having in (controlled_having if args.case=='mixed-having-control' else mixed_having if args.case=='mixed-aggregate-having' else independent_having):
                         body=f'SELECT a.k,(SELECT {value} FROM {source} WHERE b.k=a.k{group} HAVING {having}) FROM (VALUES (1),(2),(3),(4)) a(k) ORDER BY a.k'
                         sql='PREPARE having_input(bigint,bigint,boolean) AS '+body;query(sql);oracle(sql)
                         for mode in ['force_custom_plan','force_generic_plan']:
                             query('SET plan_cache_mode='+mode);oracle('SET plan_cache_mode='+mode)
+                            if args.case=='mixed-having-control' and name=='case_count' and not grouped:
+                                plan=json.loads(oracle('EXPLAIN (VERBOSE,FORMAT JSON) EXECUTE having_input(NULL,0,FALSE)')[0][0])
+                                def plan_nodes(node):
+                                    yield node
+                                    for child in node.get('Plans',[]):yield from plan_nodes(child)
+                                aggregates=[n for n in plan_nodes(plan[0]['Plan']) if n.get('Node Type')=='Aggregate']
+                                assert aggregates,(mode,plan)
+                                gates=[n for a in aggregates for n in a.get('Plans',[]) if n.get('Parent Relationship')=='Outer' and n.get('Node Type')=='Result' and n.get('One-Time Filter')=='false']
+                                assert bool(gates)==(mode=='force_custom_plan'),(mode,plan)
+                                native_plans.append({'mode':mode,'plan':plan,'constant_false_aggregate_input':bool(gates)})
                             for flag in ['TRUE','FALSE','NULL']:
                                 for bounds in ['1,0','0,0','NULL,0','-1,0','-1,-1']:
                                     execute='EXECUTE having_input('+bounds+','+flag+')';expected,pg_errors,_,_=oracle_client.query(execute);rows,errors,_,_=client.query(execute)
@@ -850,17 +869,29 @@ def main():
                 body=f'SELECT (SELECT MAX({inner}) FROM {source} WHERE b.k=a.k HAVING $3 OR COUNT(*)/$1>0) FROM (VALUES (1)) a(k)'
                 _,errors,_,_=client.query('PREPARE having_or(bigint,bigint,boolean) AS '+body);assert errors and errors[0]['C']=='0A000',errors
                 guards.append({'name':'failable_mixed_having_rejected','cpp':'0A000'})
-                if args.case=='mixed-aggregate-having':
-                    body=f'SELECT (SELECT MAX({inner}) FROM {source} WHERE b.k=a.k HAVING CASE WHEN $3 THEN COUNT(*)>1 ELSE FALSE END) FROM (VALUES (1)) a(k)'
+                if args.case in ('mixed-having-control','mixed-aggregate-having'):
+                    body=f'SELECT (SELECT MAX({inner}) FROM {source} WHERE b.k=a.k HAVING CASE WHEN a.k=1 THEN COUNT(*)>1 ELSE FALSE END) FROM (VALUES (1)) a(k)'
                     _,errors,_,_=client.query('PREPARE having_case_gate(bigint,bigint,boolean) AS '+body);assert errors and errors[0]['C']=='0A000',errors
-                    guards.append({'name':'folded_case_input_gate_rejected','sql':body,'cpp':'0A000'})
+                    guards.append({'name':'row_correlated_case_gate_rejected','sql':body,'cpp':'0A000'})
                 query('CREATE ROLE cspark_reader; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT(id) ON business.items TO cspark_reader; GRANT SELECT(id,price) ON business.money TO cspark_reader; SET plan_cache_mode=force_generic_plan; SET ROLE cspark_reader')
                 body='SELECT a.id,(SELECT MAX((SELECT c.price FROM business.money c WHERE c.id=b.id LIMIT $1 OFFSET $2)) FROM business.items b WHERE b.id=a.id HAVING $3) FROM business.items a WHERE a.id<2 ORDER BY a.id'
                 query('PREPARE having_acl(bigint,bigint,boolean) AS '+body);rows=query('EXECUTE having_acl(-1,-1,FALSE)');assert rows==[['0',None],['1',None]],rows
                 query('RESET ROLE; REVOKE SELECT(price) ON business.money FROM cspark_reader; SET ROLE cspark_reader')
                 rows,errors,_,_=client.query('EXECUTE having_acl(-1,-1,FALSE)');assert not rows and errors and errors[0]['C']=='42501',(rows,errors)
                 query('RESET ROLE');guards.append({'name':'false_having_cached_rhs_revoke','cpp':'42501'})
-                (root/('having-input-witness.json' if args.case=='having-input-witness' else ('mixed-aggregate-having-acceptance.json' if args.case=='mixed-aggregate-having' else 'aggregate-having-input-acceptance.json'))).write_text(json.dumps({'results':results,'errors':failures,'guards':guards},indent=2)+'\n')
+                if args.case=='mixed-having-control':
+                    body=f'SELECT a.k,(SELECT MAX({literal_inner}) FROM {source} WHERE b.k=a.k HAVING CASE WHEN FALSE THEN COUNT(*)>1 ELSE FALSE END) FROM (VALUES (1),(4)) a(k) ORDER BY a.k'
+                    rows=check(body);assert rows==[['1',None],['4',None]],rows
+                    wire=query('SELECT pg_catalog.cspark_compile('+literal(body)+')')[0][0]
+                    assert 'CSPARK_LOCAL_PLAN 68' in wire and 'cspark_sort_demand' not in wire and '{QUERY' not in wire,wire
+                    (root/'having-control.bound').write_text(wire);guards.append({'name':'mixed_case_literal_owned_wire','bound':'having-control.bound'})
+                    query('GRANT SELECT(price) ON business.money TO cspark_reader; SET plan_cache_mode=force_custom_plan; SET ROLE cspark_reader')
+                    body='SELECT a.id,(SELECT MAX((SELECT c.price FROM business.money c WHERE c.id=b.id LIMIT $1 OFFSET $2)) FROM business.items b WHERE b.id=a.id HAVING CASE WHEN $3 THEN COUNT(*)>1 ELSE FALSE END) FROM business.items a WHERE a.id<2 ORDER BY a.id'
+                    query('PREPARE having_case_acl(bigint,bigint,boolean) AS '+body);rows=query('EXECUTE having_case_acl(-1,-1,FALSE)');assert rows==[['0',None],['1',None]],rows
+                    query('RESET ROLE; REVOKE SELECT(price) ON business.money FROM cspark_reader; SET ROLE cspark_reader')
+                    rows,errors,_,_=client.query('EXECUTE having_case_acl(-1,-1,FALSE)');assert not rows and errors and errors[0]['C']=='42501',(rows,errors)
+                    query('RESET ROLE');guards.append({'name':'mixed_case_cached_rhs_revoke','cpp':'42501'})
+                (root/('having-input-witness.json' if args.case=='having-input-witness' else ('mixed-having-control-acceptance.json' if args.case=='mixed-having-control' else 'mixed-aggregate-having-acceptance.json' if args.case=='mixed-aggregate-having' else 'aggregate-having-input-acceptance.json'))).write_text(json.dumps({'results':results,'errors':failures,'guards':guards,'native_plans':native_plans},indent=2)+'\n')
                 print('PASS aggregate HAVING input '+str(len(results))+' PG results and '+str(len(failures))+' errors and '+str(len(guards))+' guards',flush=True);return
             if args.case=='aggregate-result-control':
                 results=[];failures=[];guards=[]

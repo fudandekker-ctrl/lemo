@@ -1370,3 +1370,22 @@ mixed-having-final-build.log构建通过（仅两处既有copyObject指针告警
 mixed-having-registration.log预览pg_adapter/module_boundaries；mixed-having-core.log实际2/2通过（0.47秒）。Python语法、当前四份文档本地链接与diff检查通过。没有改变独立HAVING匹配路径、结果控制和旧多聚合合并逻辑，复用5034517的420项独立HAVING、4076924的252项结果控制和此前142项多聚合证据；不称本制品重跑。未变v68 Worker/编解码、排序和深层证据也复用，不重复全仓/性能/恢复。总目标保持active，未推送。
 
 最终回归mixed-having-single-regression.log / runs/pg-resident-h444dpz_/nested-aggregate-acceptance.json通过108项独立PG对照及25项扩展；mixed-having-witness.log / runs/pg-resident-9qokhpzh/having-input-witness.json通过5项既有围栏（0项结果矩阵，不冒称重跑420项）。最终diff、Python语法和五份变更文档本地链接检查通过。该完整参数OR边界独立提交，不把本批当作原八项目标完成。
+
+
+## 混合HAVING控制：原生恒假输入门控证明
+
+基线709b4f9，继续处理上批case_count已复现的普通实现缺口，不改变原八项目标。固定PG17.4的独立原生EXPLAIN证据为runs/sql-foundations/having-case-plan-SPzxQy/plans.txt：custom FALSE仍保留全局Aggregate和MAX transition，但直接输入Result的One-Time Filter为false；generic则保留CASE输出条件及正常VALUES输入。nodeResult.c 75—94在该一次性qual不为TRUE时立即返回NULL；不能把“仍能找到Aggref”视为已经消费参数，也不能把Aggregate输出qual为false当作输入为空。
+
+新增aggregate_input_empty仅识别实际Aggregate直接输入Result，其resconstantqual列表明确含BOOLEAN常量false/NULL的情况；不使用估计行数或输出过滤、不猜未知子树。实际transition搜索在该节点给出无输入需求0，同时必须有原Query同次eval_const_expressions移除该临时身份的独立证明。任一复制位置的需求不一致仍明确拒绝；实际输入未知、身份丢失且无常量化证明等不默认0。上述元数据仍在owned转换前消去，Worker沿既有v68状态，不增加新wire/PG业务执行路径。其余总性/相关域/RTE权限证明保持。
+
+接通总性参数searched/simple CASE、COALESCE和严格NULL混合HAVING，保留custom/generic差异；generic参数令最终HAVING为假也不能屏蔽已经消费的聚合输入。COUNT(*)<0等只有输出为假的谓词仍须报告参数错误。原参数OR路径保留；行相关控制、可失败表达式、非固定分组/分组集及未证明输入门控继续列明确实现缺口。原folded_case_input_gate_rejected围栏替换为row_correlated_case_gate_rejected，不再将已支持CASE列为拒绝能力。
+
+独立EXPLAIN诊断首次initdb因宿主locale设置失败，属环境bootstrap错误；改为显式--locale=C --encoding=UTF8的新独立数据目录后成功，已确认pg_ctl fast停止，仅保留证据，不触碰已有部署。having-control-build.log编译通过（两处既有copyObject指针告警），having-control-first.log / runs/pg-resident-x8k8n8ad/mixed-having-control-acceptance.json首次360项：222条PG结果、138条错误及6围栏通过。随后只扩展验收，运行制品不变，增加仅输出恒假的反例、custom/generic原生计划门控断言、混合CASE literal owned wire和cached列撤权。
+
+本轮只读复核本地main仍为e230bbf，HEAD..main仍为既有Q14/Q64 Dataset/Exchange/优化器及部署文档批次；未发生新的main整合，不能宣称最新main联合回归。该批未自动扩大为本轮性能优化。总目标active，未推送。
+
+最终同一运行制品的having-control-final.log / runs/pg-resident-y91ghpwd/mixed-having-control-acceptance.json实际420项通过：246条独立PG结果、174条错误（PG 21000/2201W/2201X各58条，C++按消息核对类别，远端SQLSTATE仍可能XX000）。searched/reversed/simple CASE、COALESCE、仅HAVING可失败聚合、严格NULL及COUNT<0仅输出恒假均覆盖全局/固定键分组、custom/generic、TRUE/FALSE/NULL和正/零/空/负切片。两份实际原生计划断言确认只有custom FALSE的Aggregate直接输入Result含One-Time Filter false；独立复核相同case_count/FALSE/NULL,0，custom全NULL、generic报告21000，不能统一按执行参数短路。
+
+另8项为缺失生产谓词证明拒绝、旧FALSE HAVING owned wire、易变函数拒绝且未调用、可失败除法拒绝、行相关CASE拒绝、独立HAVING cached撤权、mixed CASE literal negative bounds owned wire（v68且不含私有调用/PG Query）、mixed CASE custom FALSE消去输入后的cached money.price撤权42501。所有围栏按实际类别披露，没有把拒绝项记作能力完成。
+
+最终同一制品回归：having-control-or-regression.log / runs/pg-resident-f62ujaw0/mixed-aggregate-having-acceptance.json为原参数OR 102结果/138错误及6围栏；having-control-multiple-regression.log / runs/pg-resident-dtcq_q3c/multi-aggregate-acceptance.json为70结果/72错误，多个transition按原行及实际顺序选首错通过。having-control-registration.log预览注册，having-control-core.log的pg_adapter/module_boundaries实际2/2通过（0.24秒）。Python语法、五份变更文档本地链接及diff检查通过。原独立HAVING420项、结果控制252项及原单聚合108项+25扩展为历史复用，本批不冒称重跑；仅本地双Worker及独立原生PG，不代表物理多机、最新main联合或全仓测试。未变Worker/v68、窗口/VALUES/类型、排序、深层、恢复与性能路径不重复运行。未推送，总目标active。
