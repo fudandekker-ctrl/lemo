@@ -843,8 +843,15 @@ def main():
                     'SELECT a.id,(SELECT COUNT(*) FROM (VALUES (NULL::integer),(2),(2)) b(id) WHERE COALESCE(b.id,0)=COALESCE(a.id,0) HAVING COUNT(*)>1) FROM (VALUES (NULL::integer),(0),(2),(2),(3)) a(id) ORDER BY a.id NULLS FIRST',
                     'SELECT a.id,EXISTS(SELECT 1 FROM business.items b WHERE COALESCE(b.id,0)=COALESCE(a.id,0) HAVING COUNT(*)=0) FROM business.items a ORDER BY a.id',
                 ]:check(sql)
+                for sql in [
+                    "SELECT a.id,(SELECT COUNT(*) FROM business.items b WHERE COALESCE(b.label,'x')=COALESCE(a.label,'x') GROUP BY COALESCE(b.label,'x')) FROM business.items a ORDER BY a.id",
+                    'SELECT a.id,(SELECT MIN(b.amount) FROM business.items b WHERE CASE WHEN b.active THEN b.id ELSE 0 END=COALESCE(a.id,0) GROUP BY CASE WHEN b.active THEN b.id ELSE 0 END HAVING COUNT(*)>1) FROM business.items a ORDER BY a.id',
+                    'SELECT a.id,EXISTS(SELECT 1 FROM (VALUES (NULL::integer),(2),(2)) b(id) WHERE COALESCE(b.id,0)=COALESCE(a.id,0) GROUP BY COALESCE(b.id,0) HAVING COUNT(*)>1) FROM (VALUES (NULL::integer),(0),(2),(2),(3)) a(id) ORDER BY a.id NULLS FIRST',
+                    'SELECT a.id,(SELECT MAX(b.amount) FROM business.items b WHERE CAST(b.id AS BIGINT)=CAST(a.id AS BIGINT) GROUP BY CAST(b.id AS BIGINT)) FROM business.items a ORDER BY a.id',
+                ]:check(sql)
                 pending=[]
                 for sql in [
+                    "SELECT (SELECT COUNT(*) FROM business.items b WHERE COALESCE(b.label,'x')=COALESCE(a.label,'x') GROUP BY b.id) FROM business.items a",
                     'SELECT EXISTS(SELECT 1 FROM business.items b WHERE CAST(b.amount AS SMALLINT)<a.id) FROM business.items a',
                     'SELECT EXISTS(SELECT 1 FROM business.items b WHERE MOD(b.id,0)<a.id) FROM business.items a',
                     'SELECT EXISTS(SELECT 1 FROM business.items b WHERE b.id+a.id<a.amount) FROM business.items a',

@@ -157,3 +157,5 @@ F17复用`pg_expression_exists`：纯RHS的OFFSET 0/NULL、等值相关OFFSET 1/
 F18复用`pg_expression_exists`：LIMIT 0/折叠零值、NOT、DISTINCT/OR、聚合FILTER，以及内表仅授id列而引用amount仍42501。保留原子查询关系/权限元数据，无OFFSET的纯WHERE相关是当前边界。
 
 F19复用`pg_expression_exists`，追加全局相关COUNT/MIN/MAX的COALESCE、CASE、无损BIGINT扩宽等值键及HAVING，含NULL、缺匹配、重复VALUES。新计算键要求完整纯RHS；显式GROUP BY及外层组后计算键仍未开放。
+
+F20复用`pg_expression_exists`：显式GROUP BY为相关键的COALESCE/CASE/无损CAST，标量COUNT/MIN/MAX、HAVING及EXISTS，NULL/重复VALUES和无匹配；反例按label相关却按id分组仍0A000，不能将多组静默压成单值。外层组后计算键仍未开放。

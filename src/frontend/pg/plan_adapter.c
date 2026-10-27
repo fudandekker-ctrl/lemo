@@ -1469,10 +1469,12 @@ static bool unsafe_grouped_rhs(Node *node,const CorrelationScope *scope) {
 }
 static bool grouped_correlation_keys(Query *query,List *locals,const CorrelationScope *scope) {
     ListCell *cell,*target,*local;
-    foreach(cell,locals){Var *key=lfirst(cell);
-        /* The local slot, not its physical-column ancestry, is fixed by
-         * equality. The entire source is checked for pure evaluation below. */
-        if(key->varlevelsup || key->varno<=0 || key->varno>list_length(query->rtable) || key->varattno<=0)return false;
+    foreach(cell,locals){Node *key=lfirst(cell);
+        /* Equality fixes the entire local expression, not just a physical
+         * column. Every actual grouping expression must match such a key. */
+        if(IsA(key,Var)){Var *field=(Var *)key;
+            if(field->varlevelsup || field->varno<=0 || field->varno>list_length(query->rtable) || field->varattno<=0)return false;
+        }else if(unsafe_grouped_rhs(key,scope))return false;
     }
     foreach(cell,query->groupClause){SortGroupClause *group=lfirst(cell);bool matched=false;
         foreach(target,query->targetList){TargetEntry *entry=lfirst(target);
@@ -1700,7 +1702,7 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
             if((grouped || global_exists || sub->havingQual) && get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE)return node;
             a=linitial(op->args);b=lsecond(op->args);
             if(!IsA(a,Var) || !IsA(b,Var)){
-                if(grouped || conversion->after_group || get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE)return node;
+                if(conversion->after_group || get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE)return node;
                 unsigned left=correlation_operand_side(a),right=correlation_operand_side(b);
                 if(left==2 && right<=1){Node *swap=a;a=b;b=swap;}
                 else if(!(left<=1 && right==2))return node;

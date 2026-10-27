@@ -616,3 +616,12 @@ Python语法、219文件模块边界与diff检查通过。无新wire/Worker/mast
 沿原全局聚合/HAVING和empty_aggregate_value路径处理无匹配：COUNT为0、MIN/MAX为NULL，HAVING不成立的标量为NULL，EXISTS按空聚合HAVING决定有无行。batch-f19-build.log模块构建通过；batch-f19-scalar.log通过，runs/pg-resident-cc1nyy_j/expression-exists-acceptance.json共33条独立PG结果及原5条错误/门禁。新增五条：双方COALESCE文本COUNT、内CASE/外COALESCE的MIN、BIGINT扩宽MAX、NULL/重复VALUES的COUNT/HAVING>1，以及全局EXISTS/HAVING COUNT=0。原28条关系/权限证据继续通过。
 
 Python语法、219文件模块边界和diff检查通过。无新wire/Worker/master/core变化，按加速要求只构建模块及此入口，无全量/恢复/性能验证。显式分组计算相关键、外层分组后计算相关键、普通非聚合相关标量、非等值聚合及可失败RHS/需求域仍未完成；新计算键不是一般表达式支持声明。未推送，总目标保持开放。
+
+<a id="grouped-expression-keys-f20"></a>
+## F20：被相关等值表达式固定的显式分组
+
+基线851e33e。grouped_correlation_keys原先要求每个本地相关键为Var。本批允许已通过作用域分类及纯度证明的表达式键，但每个实际GROUP BY表达式仍必须与一个相关等值本地键结构匹配，因此每个外层值至多一个匹配组；不推导任意函数依赖或把多组压成一组。全RHS纯度、原HAVING、真实缺组NULL/false及类型校验保持，外层组后计算键仍拒绝。无新wire/Worker/master/core变化。
+
+batch-f20-build.log模块构建通过；batch-f20-grouped.log通过，runs/pg-resident-d5y1fp5k/expression-exists-acceptance.json实际37条独立PG结果、6条错误/门禁。新增COALESCE文本分组COUNT、CASE分组MIN/HAVING、NULL/重复VALUES上COALESCE分组EXISTS/HAVING、BIGINT无损扩宽分组MAX。反例以COALESCE(label)等值相关但GROUP BY id仍0A000，原SQL不变；不借标量单值假设放开多行结果。原权限与LIMIT/OFFSET等主路径均保留。
+
+Python语法、219文件模块边界及diff检查通过。按加速要求只构建模块和此入口，无全量/恢复/性能验证。更多分组表达式类型、外层ROLLUP/组后计算键、一般非等值聚合和可失败需求域继续推进，不把固定分组子集当作一般相关标量完成。未推送，总目标保持开放。
