@@ -3,6 +3,7 @@
 #include "graph_builder.hpp"
 #include "fragment_boundaries.hpp"
 #include <sstream>
+#include <iomanip>
 #include <algorithm>
 #include <set>
 #include <tuple>
@@ -297,6 +298,14 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
             const auto &relation = view.source(node.input_port); const auto actual = sources.find(relation.table);
             require(actual != sources.end(), "unresolved graph source"); source_matches(relation, actual->second);
             dataset = builder.source(actual->second, node.schema);
+            std::ostringstream identity;
+            identity << std::quoted(relation.table) << ' ' << bool(actual->second.snapshot);
+            if (actual->second.snapshot) {
+                const auto &snapshot = *actual->second.snapshot;
+                identity << ' ' << std::quoted(snapshot.table_id) << ' ' << snapshot.catalog_revision
+                    << ' ' << std::quoted(snapshot.metadata_uri) << ' ' << snapshot.snapshot_id;
+            }
+            builder.graph.datasets.back().source_identity = identity.str();
         } else if(node.kind==LocalNodeKind::Sort && terminal_sorts.count(id) && optimizer.enabled && partitions>1 && !single(children[0]) && view.node(node.children[0]).schema.size()<9999){
             dataset=range_sort(builder,datasets.at(node.children[0]),node,partitions,view.graph().operators.version);
             decision.implementation=RelationalImplementation::RangeSort;decision.output={};

@@ -1,5 +1,7 @@
 # 实现与验证索引
 
+- [Exchange语义去重](exchange-semantic-reuse.md)：只复用已有Hash/Broadcast生产者，不新增任意子图物化；固定Spark调用链及基本验证。
+
 [窄/无符号整数批量接入](integer-types.md)：5种整数、PG显式拓宽及最大值；[剩余类型盘点](../development/sql-capabilities.md#remaining-types)维护后续阻塞。
 
 [TIME/TIMESTAMPTZ批量接入](temporal-types.md)：微秒TIME、UTC时间点、协议/键操作和会话显示；INTERVAL精度阻塞有明确记录。

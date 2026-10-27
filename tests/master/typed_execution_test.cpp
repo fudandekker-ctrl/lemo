@@ -119,7 +119,7 @@ void equivalent(DuckDBExecutor &db,const fs::path &result,const fs::path &a,cons
 }
 
 }
-int main() {
+int main(int argc, char **argv) {
     const auto root=fs::temp_directory_path()/("cspark-typed-execution-"+std::to_string(getpid()));
     try {
         fs::create_directories(root);
@@ -197,6 +197,80 @@ int main() {
             require(failed,"malformed typed table sink accepted");
         }
         WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker"); server.start();
+        {
+            const Schema schema{{17,"k",{},true},{18,"v",{},true}};
+            for(unsigned mode=0;mode<6;++mode){
+                const bool broadcast=mode==5;
+                BoundPlan bound;bound.format_version=4;bound.graph=BoundOperatorGraph{};auto &g=*bound.graph;
+                g.sources={{1,"common","l",TableDefinition({},schema)},{2,mode==3?"other":"common","r",TableDefinition({},schema)}};
+                g.operators.version=5;g.operators.inputs={{1,schema},{2,schema}};
+                LocalPlanNode l;l.id=1;l.input_port=1;l.schema=schema;
+                auto rinput=l;rinput.id=2;rinput.input_port=2;
+                g.operators.nodes={l,rinput};uint32_t left=1,right=2;
+                Schema right_schema=schema;
+                if(mode==1){
+                    LocalPlanNode f;f.id=3;f.kind=LocalNodeKind::Filter;f.children={1};f.schema=schema;
+                    f.predicate=comparison_expression(">=",column(0,schema[0]),integer_expression(1));g.operators.nodes.push_back(f);left=3;
+                    f.id=4;f.children={2};f.predicate=comparison_expression(">=",column(0,schema[0]),integer_expression(2));g.operators.nodes.push_back(f);right=4;
+                }
+                if(mode==4){
+                    LocalPlanNode p;p.id=4;p.kind=LocalNodeKind::Project;p.children={2};p.schema={{117,"rk",{},true},{118,"rv",{},true}};
+                    p.expressions={column(0,schema[0]),column(0,schema[1])};g.operators.nodes.push_back(p);right=4;right_schema=p.schema;
+                }
+                LocalPlanNode join;join.id=5;join.kind=LocalNodeKind::InnerJoin;join.children={left,right};
+                join.predicate=comparison_expression("=",column(0,schema[0]),column(1,right_schema[mode==2?1:0]));
+                join.schema={{101,"lv",{},true},{102,"rv",{},true}};join.expressions={column(0,schema[1]),column(1,right_schema[1])};
+                g.operators.nodes.push_back(join);g.operators.outputs={{0,5,true}};
+                if(broadcast){
+                    g.sources.push_back({3,"common","l2",TableDefinition({},schema)});g.sources.push_back({4,"common","r2",TableDefinition({},schema)});
+                    g.operators.inputs.push_back({3,schema});g.operators.inputs.push_back({4,schema});
+                    l.id=11;l.input_port=3;rinput.id=12;rinput.input_port=4;g.operators.nodes.push_back(l);g.operators.nodes.push_back(rinput);
+                    join.id=15;join.children={11,12};g.operators.nodes.push_back(join);
+                    LocalPlanNode u;u.id=20;u.kind=LocalNodeKind::UnionAll;u.children={5,15};u.schema=join.schema;g.operators.nodes.push_back(u);g.operators.outputs={{0,20,true}};
+                }
+                const auto before=encode_bound_plan(bound);
+                TableCatalog sources{{"common",TableDefinition({a,b,a},schema)},{"other",TableDefinition({a,b,a},schema)}};
+                ScanPlanningOptions scan;scan.max_partition_bytes=1;
+                const auto compiled=compile_bound_graph(bound,sources,3,broadcast?JoinStrategy::BroadcastRight:JoinStrategy::Auto,scan);
+                size_t exchanges=0;for(const auto &stage:compiled.plan.stages)for(const auto &e:stage.exchanges){
+                    ++exchanges;require(e.kind==(broadcast?ExchangeKind::Broadcast:ExchangeKind::Hash),"Exchange reuse changed distribution kind");
+                }
+                require(exchanges==((mode==0 || broadcast)?1u:2u),"Exchange reuse crossed key/predicate/source/field-layout boundary");
+                require(compiled.plan.stages.size()==exchanges+1,"Exchange reuse introduced a neutral materialization Stage");
+                const auto data=plan_bound_graph(bound,sources,3,broadcast?JoinStrategy::BroadcastRight:JoinStrategy::Auto).graph;
+                require(std::none_of(data.datasets.begin(),data.datasets.end(),[](const auto &d){return d.shared_materialization;}),"Exchange reuse introduced shared_materialization");
+                if(mode==0 || broadcast){
+                    auto original=plan_rdds(data,3,scan);for(auto &rdd:original.rdds)rdd.source_identity.clear();
+                    const auto unshared=compile_rdd_graph(original);
+                    require(unshared.stages.size()==3,"untagged producer must retain independent Exchanges");
+                    if(mode==0){
+                        auto mixed=plan_rdds(data,3,scan);
+                        auto &dependency=mixed.operators.back().inputs.back();dependency.kind=DependencyKind::Broadcast;
+                        auto exchange=std::find_if(mixed.exchanges.begin(),mixed.exchanges.end(),[&](const auto &e){return e.id==dependency.exchange;});
+                        exchange->kind=ExchangeKind::Broadcast;exchange->buckets=1;exchange->key_field=0;
+                        const auto physical=compile_rdd_graph(mixed);size_t hashes=0,broadcasts=0;
+                        for(const auto &stage:physical.stages)for(const auto &e:stage.exchanges){hashes+=e.kind==ExchangeKind::Hash;broadcasts+=e.kind==ExchangeKind::Broadcast;}
+                        require(hashes==1 && broadcasts==1,"same computation with different Exchange contracts was shared");
+                    }
+                }
+                const auto wire=encode_plan(compiled.plan,"exchange-reuse");const auto saved=decode_plan(wire,"exchange-reuse");
+                require(encode_plan(saved,"exchange-reuse")==wire,"reused Exchange saved graph changed");
+                NetworkCoordinator coordinator(root/("exchange-reuse-"+std::to_string(mode)),{server.endpoint()});
+                const auto result=coordinator.execute(saved);
+                const auto files="["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"]";
+                auto expected="SELECT l.v lv,r.v rv FROM read_parquet("+files+") l JOIN read_parquet("+files+") r ON l.k=r."+std::string(mode==2?"v":"k");
+                if(mode==1)expected+=" WHERE l.k>=1 AND r.k>=2";
+                if(broadcast)expected="("+expected+") UNION ALL ("+expected+")";
+                const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+                require(db.query("WITH expected AS MATERIALIZED ("+expected+"), actual AS MATERIALIZED ("+actual+") (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)").rows==0,"Exchange reuse changed duplicate/NULL/field semantics");
+                require(encode_bound_plan(bound)==before,"Exchange reuse mutated public source/field identity");
+            }
+            std::cout<<"PASS Exchange semantic reuse: Hash/Broadcast, source/key/predicate/schema fences, bags/NULLs, saved DAG and no added materialization\n";
+        }
+        if(argc==2 && std::string(argv[1])=="--exchange-reuse-only"){
+            std::cout<<"artifacts="<<root<<'\n';return 0;
+        }
+
         for(auto key_type:{TypeKind::Uuid,TypeKind::Blob,TypeKind::Timestamp,TypeKind::Time,TypeKind::TimestampTz,TypeKind::TinyInt,TypeKind::UTinyInt,TypeKind::USmallInt,TypeKind::UInteger,TypeKind::UBigInt}){
             const auto label=type_sql({key_type});
             const auto ua=root/(label+"-a.parquet"),ub=root/(label+"-b.parquet"),ur=root/(label+"-r.parquet");

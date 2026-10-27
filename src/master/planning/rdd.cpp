@@ -82,7 +82,7 @@ RDDGraph plan_rdds(const DatasetGraph &data,uint32_t partitions,ScanPlanningOpti
     for(const auto &dataset:data.datasets)datasets.emplace(dataset.id,&dataset);
     for(const auto &op:data.operators)for(const auto &output:op.outputs)producers.emplace(output.dataset_id,&op);
     const auto add=[&](uint32_t id,std::vector<uint32_t> ids) {
-        RDD rdd;rdd.id=id;rdd.dataset_id=id;rdd.schema=datasets.at(id)->schema;rdd.shared_materialization=datasets.at(id)->shared_materialization;rdd.partitions=std::move(ids);
+        RDD rdd;rdd.id=id;rdd.dataset_id=id;rdd.schema=datasets.at(id)->schema;rdd.shared_materialization=datasets.at(id)->shared_materialization;rdd.source_identity=datasets.at(id)->source_identity;rdd.partitions=std::move(ids);
         rdds.emplace(id,graph.rdds.size());graph.rdds.push_back(std::move(rdd));
     };
     std::function<void(uint32_t)> plan=[&](uint32_t id) {

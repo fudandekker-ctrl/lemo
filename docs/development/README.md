@@ -1,5 +1,7 @@
 # 开发进展
 
+已有Hash/Broadcast Exchange增加保守语义去重，仅在生产计算、字段布局和Exchange契约一致时复用现有生产Stage，不新增任意子图物化。基本功能与Q14/Q64结果已检查，未作完整回归或性能收益结论，见[本轮记录](../work-items/exchange-semantic-reuse.md)。
+
 SQL框架优化及Q14/Q64互斥墙钟分解截至`d970035`已无冲突快进合入main；来源验收、原始trace/复现制品保留与本次不跑测试的边界见[集成记录](../work-items/sql-framework-main-integration.md)。
 
 独立分支 SQL 框架开销续接 main `2197639`（含 `c6212e2`），本机同制品交错三样本的 Q14/Q64/Q88 中位数目标已达到；计时口径、全部样本、范围验收和限制见[本轮记录](../work-items/framework-sql-overhead.md)。前序 main 合并的构建/静态检查证据见[集成记录](../work-items/trace-timing-main-integration.md)。

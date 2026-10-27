@@ -23,6 +23,7 @@ struct RDD {
     std::vector<SourcePartition> source_partitions;
     uint32_t dataset_id = 0;
     bool shared_materialization = false;
+    std::string source_identity = {}; // Carried from Dataset for query-local Exchange equivalence.
 };
 struct RDDOutput { uint32_t port = 0, rdd_id = 0; };
 struct RDDOperator {
