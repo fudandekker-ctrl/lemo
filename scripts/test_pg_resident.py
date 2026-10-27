@@ -878,12 +878,19 @@ def main():
                     if 'ORDER BY a.id LIMIT 1' in sql:(root/'sorted-scalar-demand.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
                     check(sql)
                 for sql in [
+                    'SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.id=a.id) FROM business.items a GROUP BY a.id ORDER BY a.id',
+                    'SELECT a.id,(SELECT b.active FROM business.items b WHERE b.id=a.id AND b.id<2) FROM business.items a GROUP BY a.id ORDER BY a.id',
+                    'SELECT a.id,CASE WHEN a.id=2 THEN NULL::integer ELSE (SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id) END FROM business.items a GROUP BY a.id ORDER BY a.id',
+                    'SELECT a.id,COUNT(*) FROM business.items a GROUP BY a.id HAVING (SELECT b.amount FROM business.items b WHERE b.id=a.id)>100 ORDER BY a.id',
+                ]:check(sql)
+                for sql in [
                     'SELECT a.id,(SELECT b.active FROM business.items b WHERE b.id=a.id) FROM business.items a ORDER BY a.id',
                     'SELECT a.id,(SELECT b.active FROM business.items b WHERE b.id=a.id AND b.id<2) FROM business.items a ORDER BY a.id',
                     'SELECT a.id,(SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id) FROM business.items a ORDER BY a.id LIMIT 1 OFFSET 1',
                 ]:check(sql)
                 for sql in [
                     'SELECT a.id,(SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id) FROM business.items a ORDER BY a.id LIMIT 1 OFFSET 3',
+                    'SELECT a.id,(SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id) FROM business.items a GROUP BY a.id',
                     'SELECT (SELECT b.active FROM (VALUES (2,true),(2,false)) b(id,active) WHERE b.id=a.id) FROM business.items a',
                     'SELECT (SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id) FROM business.items a',
                     'SELECT (SELECT b.id FROM (VALUES (NULL::integer),(NULL::integer)) b(id) WHERE COALESCE(b.id,0)=a.id) FROM business.items a',

@@ -676,3 +676,12 @@ batch-f23-build.log cspark/cspark_pg构建通过；batch-f23-fixed.log通过，r
 先测ORDER BY id LIMIT 1 OFFSET 3，原假设为结果但独立PG在跳过id=2时即21000，batch-f24-offset-demand.log保留该验证失败；不是cspark回归，未据此删除正确的OFFSET+LIMIT前缀。原SQL移入错误组，所有四条基数错误现在同时向oracle核实21000，而cspark仍沿远端XX000并核对具体多行文本。另增OFFSET 1的正常结果，证明前缀不足以触及后续id=2时不提前报错。
 
 batch-f24-build.log模块构建通过；batch-f24-boolean.log通过，runs/pg-resident-1dlnff2o/expression-exists-acceptance.json实际58条独立PG结果、6条门禁及4条基数错误。新增BOOLEAN普通表true/false/NULL、零行、VALUES真假重复，以及上述OFFSET结果/错误对照。Python语法、219文件模块边界、diff检查通过。仅模块及此入口，无全量/恢复/性能重跑；更多类型、Filter行掩码、复杂排序/共享需求、SQLSTATE结构化传递未闭环，继续总目标。未推送。
+
+<a id="postgroup-scalar-cardinality-f25"></a>
+## F25：普通外层分组后的非聚合相关标量
+
+基线7f1b8d6。F22只开放外层组前。本批在原相关引用字段逐一固定及定型后复核的前提下，将候选值和计数各自保存为组内常量，基数守卫放在外层聚合之后；候选值用现有MIN/BOOL_OR，计数用MIN并在外部COALESCE(...,0)满足非NULL BIGINT契约。普通组内相同相关键的计数相同，不提前按每个外层输入执行守卫；CASE等消费者保留组后需求。ROLLUP/GROUPING SETS非聚合标量仍拒绝，省略键域未擅自定义。无新wire/Worker/master/core改动。
+
+首轮batch-f25-postgroup.log真实失败：MIN(count)的公共可空性不满足scalar row count requires non-NULL BIGINT；不是环境故障。添加组后COALESCE补零，保留验证器和原SQL，没有把计数字段直接标为非空。batch-f25-final-build.log模块构建通过；batch-f25-final.log通过，runs/pg-resident-mpl5hxsm/expression-exists-acceptance.json实际62条独立PG结果、6条门禁与5条基数错误。新增外层GROUP BY后的单值amount、BOOLEAN/缺匹配、CASE未访问重复行、外层HAVING；实际重复相关组仍对照PG21000且cspark XX000/多行文本。
+
+Python语法、219文件模块边界及diff检查通过。只构建模块与该入口，无全量/恢复/性能重跑。GROUPING SETS/ROLLUP、复杂共享/有限需求、非等值相关标量及可失败RHS仍待补齐；更多类型极值和新图持久重放未验证。未推送，总目标继续开放。

@@ -1708,7 +1708,7 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     if(exists){Node *comparison=decorrelate_comparison_exists(link,conversion,false);if(comparison)return comparison;
         Node *boolean=decorrelate_boolean_exists(link,conversion);if(boolean)return boolean;}
     plain_scalar=!exists && !sub->hasAggs && !grouped && !sub->havingQual;
-    if(plain_scalar && conversion->after_group)return node;
+    if(plain_scalar && conversion->after_group && outer->groupingSets)return node;
     sub=copyObject(sub);CorrelationScope right={sub,conversion->scope,conversion->scope->depth+1};clauses=make_ands_implicit(canonicalize_qual((Expr *)sub->jointree->quals,false));
     foreach(cell,clauses){Node *clause=lfirst(cell);
         if(contain_vars_of_level(clause,1)){
@@ -1810,7 +1810,15 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
             CoalesceExpr *rows=makeNode(CoalesceExpr);rows->coalescetype=INT8OID;rows->location=-1;
             rows->args=list_make2(count,makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(0),false,true));
             Oid types[2]={ANYELEMENTOID,INT8OID};Oid function=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("cspark_scalar_value")),2,types,false);
-            return (Node *)makeFuncExpr(function,result->casetype,list_make2(result,rows),result->casecollid,InvalidOid,COERCE_EXPLICIT_CALL);
+            Node *guard_value=(Node *)result,*guard_count=(Node *)rows;
+            if(conversion->after_group){
+                Oid count_type=INT8OID;Oid minimum=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("min")),1,&count_type,false);
+                guard_value=group_constant_result(outer,guard_value,(Node *)copyObject(when->result),outers,group_refs,group_function);
+                guard_count=group_constant_result(outer,guard_count,(Node *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(0),false,true),outers,group_refs,minimum);
+                CoalesceExpr *group_rows=makeNode(CoalesceExpr);group_rows->coalescetype=INT8OID;group_rows->location=-1;
+                group_rows->args=list_make2(guard_count,makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(0),false,true));guard_count=(Node *)group_rows;
+            }
+            return (Node *)makeFuncExpr(function,result->casetype,list_make2(guard_value,guard_count),result->casecollid,InvalidOid,COERCE_EXPLICIT_CALL);
         }
         return conversion->after_group?group_constant_result(outer,(Node *)result,(Node *)copyObject(when->result),outers,group_refs,group_function):(Node *)result;
     }
