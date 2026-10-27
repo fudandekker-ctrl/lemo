@@ -607,3 +607,12 @@ batch-f17-build.log模块构建通过；batch-f17-offset.log通过，runs/pg-res
 初轮batch-f18-build.log和batch-f18-zero.log通过；检查后收紧为目标/排序也须纯，以免丢弃潜在PG编译错误；最终batch-f18-final-build.log构建及batch-f18-final-zero.log入口均通过。runs/pg-resident-husfn97w/expression-exists-acceptance.json为28条独立PG结果、5条错误/门禁，新增LIMIT 0/折叠零、NOT、DISTINCT/OR与聚合FILTER。cspark_reader仅授business.items的id列，LIMIT 0子查询引用amount仍42501，证明未绕过内表列权限。先前28条结果版本证据也保留，不用其替代最终版本验证。
 
 Python语法、219文件模块边界与diff检查通过。无新wire/Worker/master/core变化，只构建和此必要入口，无全量/恢复/性能证明。零上界与OFFSET、复杂目标/需求域、动态偏移、非等值正数OFFSET及一般相关标量仍待后续。未推送，总目标保持开放。
+
+<a id="scalar-expression-keys-f19"></a>
+## F19：全局相关标量聚合的纯表达式等值键
+
+基线2fb8543。原等值去相关只接受两个直接Var，即使RHS与键均为纯CASE/COALESCE/无损CAST也不能用于相关标量聚合。本批沿F13作用域分类识别本地与直接外层操作数，外层树整体降一级，保留表达式type/typmod/collation并由现有聚合键投影/LEFT JOIN承接；新计算键只在无显式GROUP BY且非外层组后位置准入，并要求整个RHS满足既有纯度白名单（COUNT/MIN/MAX等），不依据夹具数据批准SUM/算术溢出或缩窄。原直接Var路径不改，混合内外作用域/深层引用仍拒绝；没有引入Apply或新的执行系统。
+
+沿原全局聚合/HAVING和empty_aggregate_value路径处理无匹配：COUNT为0、MIN/MAX为NULL，HAVING不成立的标量为NULL，EXISTS按空聚合HAVING决定有无行。batch-f19-build.log模块构建通过；batch-f19-scalar.log通过，runs/pg-resident-cc1nyy_j/expression-exists-acceptance.json共33条独立PG结果及原5条错误/门禁。新增五条：双方COALESCE文本COUNT、内CASE/外COALESCE的MIN、BIGINT扩宽MAX、NULL/重复VALUES的COUNT/HAVING>1，以及全局EXISTS/HAVING COUNT=0。原28条关系/权限证据继续通过。
+
+Python语法、219文件模块边界和diff检查通过。无新wire/Worker/master/core变化，按加速要求只构建模块及此入口，无全量/恢复/性能验证。显式分组计算相关键、外层分组后计算相关键、普通非聚合相关标量、非等值聚合及可失败RHS/需求域仍未完成；新计算键不是一般表达式支持声明。未推送，总目标保持开放。

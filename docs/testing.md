@@ -155,3 +155,5 @@ F16复用`pg_expression_exists`：纯相关EXISTS的LIMIT 1、LIMIT 3/NOT、LIMI
 F17复用`pg_expression_exists`：纯RHS的OFFSET 0/NULL、等值相关OFFSET 1/2与COUNT阈值、重复/NULL VALUES、NOT及外层分组；正数LIMIT/NULL组合对照PG。非等值正数OFFSET、动态值和可失败需求域尚未覆盖。
 
 F18复用`pg_expression_exists`：LIMIT 0/折叠零值、NOT、DISTINCT/OR、聚合FILTER，以及内表仅授id列而引用amount仍42501。保留原子查询关系/权限元数据，无OFFSET的纯WHERE相关是当前边界。
+
+F19复用`pg_expression_exists`，追加全局相关COUNT/MIN/MAX的COALESCE、CASE、无损BIGINT扩宽等值键及HAVING，含NULL、缺匹配、重复VALUES。新计算键要求完整纯RHS；显式GROUP BY及外层组后计算键仍未开放。

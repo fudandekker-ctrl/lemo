@@ -1609,7 +1609,7 @@ static Node *group_constant_result(Query *outer,Node *value,Node *missing,List *
 }
 static Node *decorrelate_scalar(Node *node,void *opaque) {
     DecorrelateContext *conversion=opaque;Query *outer=conversion->outer,*sub;SubLink *link;List *locals=NIL,*outers=NIL,*remaining=NIL,*clauses;ListCell *cell,*other;TargetEntry *value=NULL;
-    bool exists,grouped,global_exists,global_aggregate;Node *having=NULL,*empty_having=NULL;int having_slot=0;Oid group_function=InvalidOid;List *group_refs=NIL;int result_slot,present_slot;Index relation;RangeTblEntry *rte;RangeTblRef *ref;Node *left,*quals=NULL;List *names=NIL;
+    bool exists,grouped,global_exists,global_aggregate,expression_keys=false;Node *having=NULL,*empty_having=NULL;int having_slot=0;Oid group_function=InvalidOid;List *group_refs=NIL;int result_slot,present_slot;Index relation;RangeTblEntry *rte;RangeTblRef *ref;Node *left,*quals=NULL;List *names=NIL;
     if(!node)return NULL;
     if(IsA(node,Query))return node;
     if(IsA(node,Aggref)){DecorrelateContext input=*conversion;input.after_group=false;return expression_tree_mutator(node,decorrelate_scalar,&input);}
@@ -1694,17 +1694,28 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     sub=copyObject(sub);CorrelationScope right={sub,conversion->scope,conversion->scope->depth+1};clauses=make_ands_implicit(canonicalize_qual((Expr *)sub->jointree->quals,false));
     foreach(cell,clauses){Node *clause=lfirst(cell);
         if(contain_vars_of_level(clause,1)){
-            OpExpr *op;Var *a,*b;
+            OpExpr *op;Node *a,*b;
             if(!IsA(clause,OpExpr))return node;op=(OpExpr *)clause;
-            if(list_length(op->args)!=2 || strcmp(get_opname(op->opno),"=") || !IsA(linitial(op->args),Var) || !IsA(lsecond(op->args),Var))return node;
+            if(list_length(op->args)!=2 || strcmp(get_opname(op->opno),"="))return node;
             if((grouped || global_exists || sub->havingQual) && get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE)return node;
-            a=linitial(op->args);b=lsecond(op->args);if(a->varlevelsup==1 && b->varlevelsup==0){Var *swap=a;a=b;b=swap;}
-            if(a->varlevelsup!=0 || b->varlevelsup!=1)return node;
-            locals=lappend(locals,copyObject(a));b=copyObject(b);b->varlevelsup=0;outers=lappend(outers,b);
+            a=linitial(op->args);b=lsecond(op->args);
+            if(!IsA(a,Var) || !IsA(b,Var)){
+                if(grouped || conversion->after_group || get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE)return node;
+                unsigned left=correlation_operand_side(a),right=correlation_operand_side(b);
+                if(left==2 && right<=1){Node *swap=a;a=b;b=swap;}
+                else if(!(left<=1 && right==2))return node;
+                if(unsafe_grouped_rhs(a,conversion->scope) || unsafe_grouped_rhs(b,conversion->scope))return node;
+                expression_keys=true;
+            }else{
+                if(((Var *)a)->varlevelsup==1 && ((Var *)b)->varlevelsup==0){Node *swap=a;a=b;b=swap;}
+                if(((Var *)a)->varlevelsup!=0 || ((Var *)b)->varlevelsup!=1)return node;
+            }
+            locals=lappend(locals,copyObject(a));b=copyObject(b);IncrementVarSublevelsUp(b,-1,0);outers=lappend(outers,b);
         }else remaining=lappend(remaining,clause);
     }
     if(!locals)return node;sub->jointree->quals=(Node *)make_ands_explicit(remaining);
     if(contain_vars_of_level((Node *)sub,1))return node;
+    if(expression_keys && unsafe_grouped_rhs((Node *)sub,&right))return node;
     if(grouped && !grouped_correlation_keys(sub,locals,&right))return node;
     if(sub->cteList && unsafe_grouped_rhs((Node *)sub,&right))return node;
     if(!grouped && (sub->havingQual || global_exists)){
