@@ -1769,7 +1769,22 @@ static Node *lift_nested_scalar(Node *node,void *opaque) {
         return correlated_condition(scalar_count_greater(count,zero),copyObject(linitial(guard->args)),(Node *)makeNullConst(guard->funcresulttype,-1,guard->funccollid));
     }
     if(IsA(node,CaseExpr)){
-        CaseExpr *original=(CaseExpr *)node;if(original->arg)return copyObject(node); // CaseTestExpr owns a separate lexical argument.
+        CaseExpr *original=(CaseExpr *)node;
+        if(original->arg){
+            CaseExpr *value=copyObject(original),*failure=makeNode(CaseExpr);Node *argument_failure,*default_failure;
+            value->arg=(Expr *)lift_nested_child((Node *)original->arg,state,&argument_failure);value->args=NIL;
+            value->defresult=(Expr *)lift_nested_child((Node *)original->defresult,state,&default_failure);
+            failure->casetype=BOOLOID;failure->casecollid=InvalidOid;failure->arg=copyObject(value->arg);failure->defresult=(Expr *)default_failure;failure->location=-1;
+            foreach(cell,original->args){CaseWhen *when=lfirst(cell),*copy=copyObject(when),*failed=makeNode(CaseWhen);Node *test_failure,*value_failure;
+                copy->expr=(Expr *)lift_nested_child((Node *)when->expr,state,&test_failure);copy->result=(Expr *)lift_nested_child((Node *)when->result,state,&value_failure);value->args=lappend(value->args,copy);
+                // Keep CaseTestExpr inside the CASE owning its argument. A
+                // failed WHEN expression selects an error state regardless of
+                // the placeholder candidate's comparison result.
+                failed->expr=(Expr *)nested_failure_or(copyObject(test_failure),copyObject((Node *)copy->expr));
+                failed->result=(Expr *)correlated_condition(test_failure,(Node *)makeBoolConst(true,false),value_failure);failed->location=-1;failure->args=lappend(failure->args,failed);
+            }
+            state->failure=nested_failure_or(state->failure,nested_failure_or(argument_failure,(Node *)failure));return (Node *)value;
+        }
         CaseExpr *value=copyObject(original);List *tests=NIL,*results=NIL;Node *failure;
         value->defresult=(Expr *)lift_nested_child((Node *)original->defresult,state,&failure);value->args=NIL;
         foreach(cell,original->args){CaseWhen *when=lfirst(cell),*copy=copyObject(when);Node *test_failure,*value_failure;

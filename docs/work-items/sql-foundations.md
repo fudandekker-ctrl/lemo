@@ -976,3 +976,10 @@ grouped-nested-build.log构建；grouped-nested-resident.log首行产物中的gr
 基线86374af。lift_nested_scalar将已证明生成守卫改写为纯候选和失败状态对，并保留searched CASE条件/结果域、COALESCE的NULL后续域和AND/OR的三值短路域。NULL布尔值不能当FALSE/TRUE跳过后项；WHEN条件自身失败独立保留。最终状态仍经非负0/2计数、外层MAX和原消费守卫传播，0行候选为类型NULL。候选/状态继续整体纯度和相关组域校验；未知/负计数私有调用、简单CASE词法参数及算术失败RHS不因此放开。无公共版本/Worker/调度或PG执行路径变化。
 
 conditional-nested-build.log构建；首轮conditional-nested-resident.log七条结果/两错误通过后，只补WHEN条件与NULL布尔边界。最终conditional-nested-final.log / `runs/pg-resident-8ajabmrw/conditional-nested-cardinality-acceptance.json` 九条独立PG结果、四条基数错误通过，含CASE未选/已选分支、WHEN自身错误、COALESCE非NULL/NULL分支、AND/OR及NULL AND、组后ROLLUP，远端XX000对照PG21000。conditional-nested-direct.log旧直接嵌套六结果/两错误/一门禁、conditional-nested-grouped.log旧组后六结果/一错误保持；conditional-nested-core.log适配器/模块2/2。Python编译/diff通过；未重跑全量/恢复/容量，未推送。
+
+
+## 简单CASE的嵌套基数词法域
+
+基线4c051e4。对CaseExpr.arg非空的简单CASE，在原CASE内改写候选参数、WHEN和结果；失败状态另建拥有同一候选参数的BOOLEAN CASE，保留CaseTestExpr词法作用域。参数自身失败先合并，WHEN失败状态选择错误状态，普通比较匹配才选择结果失败状态；前面匹配时不检查后续WHEN，NULL参数不匹配WHEN NULL。依旧只提取已证明的生成非负计数，候选和状态继续纯度/固定域校验，无公共协议/Worker或PG业务执行变更。
+
+simple-case-nested-build.log构建；simple-case-nested-resident.log / `runs/pg-resident-m4t1twtd/simple-case-nested-acceptance.json` 六条独立PG结果、三条基数错误通过，覆盖参数/WHEN/结果分别含标量、NULL参数、先匹配跳过后续WHEN、LIMIT未访问错误及组后ROLLUP。simple-case-nested-conditional.log既有searched CASE/COALESCE/布尔短路九条PG结果、四条错误保持；simple-case-nested-core.log适配器/模块2/2。Python编译/diff通过，未重跑全量/恢复/容量；一般算术失败及谓词生产者仍受控，未推送。
