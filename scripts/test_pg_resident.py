@@ -956,6 +956,16 @@ def main():
                 ]:check(sql)
                 body='PREPARE target_series(integer,integer) AS SELECT generate_series(COALESCE($1,1),COALESCE($2,3)) AS value ORDER BY 1'
                 query(body);oracle(body);check('EXECUTE target_series(NULL,2)');query('DEALLOCATE target_series');oracle('DEALLOCATE target_series')
+                for sql in [
+                    "SELECT 'x'::text AS tag,generate_series(1,3) AS value,NULL::bigint AS absent ORDER BY 2",
+                    'SELECT 7 AS tag,generate_series(1,4) AS value ORDER BY 2 DESC LIMIT 2',
+                    'SELECT true AS tag,generate_series(1,3,0) AS value LIMIT 0',
+                ]:check(sql)
+                body='PREPARE target_companion(integer,boolean) AS SELECT CASE WHEN $2 IS TRUE THEN COALESCE($1,7) ELSE 9 END AS tag,generate_series(1,3) AS value ORDER BY 2'
+                query(body);oracle(body)
+                for arguments in ('NULL,true','2,false','2,NULL'):check('EXECUTE target_companion('+arguments+')')
+                query('DEALLOCATE target_companion');oracle('DEALLOCATE target_companion')
+
 
 
 

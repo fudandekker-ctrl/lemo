@@ -1951,16 +1951,20 @@ static void normalize_values(NormalizeContext *normalization){
 static void convert_scope(ParseState *pstate,QueryScope *scope,List *explicit_casts,List *group_checks);
 typedef struct ConvertSublinks {ParseState *pstate;QueryScope *scope;List *explicit_casts;List *group_checks;} ConvertSublinks;
 typedef struct PrepareQueryContext {const CorrelationScope *scope;List **group_checks;} PrepareQueryContext;
-/* A sole standalone target generator has exactly one scalar seed row.
+/* A standalone target generator with pure companions has one scalar seed row.
  * Bind it as the existing owned relation, preserving LIMIT/ORDER semantics.
  * Multiple SRFs, input rows and aggregate/window evaluation stay separate. */
 static void standalone_target_series(Query *query) {
     if(!query->hasTargetSRFs || !query->jointree || query->jointree->fromlist || query->rtable || query->cteList ||
        query->hasAggs || query->hasWindowFuncs || query->groupClause || query->groupingSets || query->havingQual ||
-       query->hasSubLinks || query->setOperations || list_length(query->targetList)!=1)return;
+       query->hasSubLinks || query->setOperations)return;
     if(query->jointree->quals && !IsA(query->jointree->quals,Const))return;
-    TargetEntry *target=linitial_node(TargetEntry,query->targetList);
-    if(target->resjunk || !cspark_pg_integer_series((Node *)target->expr))return;
+    TargetEntry *target=NULL;ListCell *cell;
+    foreach(cell,query->targetList){TargetEntry *entry=lfirst(cell);
+        if(cspark_pg_integer_series((Node *)entry->expr)){if(target || entry->resjunk)return;target=entry;}
+        else if(expression_returns_set((Node *)entry->expr) || !integer_series_fixed_argument((Node *)entry->expr))return;
+    }
+    if(!target)return;
     RangeTblFunction *function=makeNode(RangeTblFunction);function->funcexpr=(Node *)copyObject(target->expr);function->funccolcount=1;
     (void)integer_series_call(function);
     RangeTblEntry *rte=makeNode(RangeTblEntry);rte->rtekind=RTE_FUNCTION;rte->functions=list_make1(function);rte->inFromCl=true;

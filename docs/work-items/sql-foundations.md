@@ -779,3 +779,12 @@ batch-h8-build.log cspark/cspark_pg构建通过；batch-h8-clamp.log通过，run
 初轮编译Expr*赋Node*警告已补显式转换，batch-h9-final-build.log模块构建无新增警告；未用初轮制品验收。batch-h9-target-series.log通过，runs/pg-resident-84d33xr4/expression-exists-acceptance.json实际105条独立PG结果、原8条门禁及8条基数错误。新增原独立SELECT、输出倒序LIMIT 2、零步长LIMIT 0/WHERE false不执行、force_generic_plan目标序列COALESCE参数。integer-series旧门禁的同一SELECT SQL转入该入口正结果列表，未删除查询或改变断言来掩盖失败。
 
 Python语法、219文件模块边界和diff检查通过。仅PG转换模块变化，复用未改C++ v63执行/Worker与原pg_adapter证据，无新增协议、全量/恢复/性能重跑；原integer-series恢复大入口未重复。目标SQL的新图权限撤销/持久重放、其他类型、输入行SRF/zip、算术需求和LATERAL仍待补齐。未推送，总目标保持开放。
+
+<a id="target-series-companions-h10"></a>
+## H10：独立目标整数 SRF 的纯伴随列
+
+基线15c93f4。H9只接唯一targetList项，SELECT常量,generate_series本可在同一标量种子上展开却仍拒绝。本批要求全targetList只有一个直接整数生成器，其余表达式经既有纯字面值/参数控制树证明，无嵌套set-returning表达式；只替换生成器为既有FunctionScan Var，其他输出名/类型/排序引用保持。纯伴随值可在生成行投影而不改变结果/错误边界；不放开volatile/可失败表达式、多个生成器、输入关系/CTE、聚合窗口或非恒定WHERE。无新wire/C++/Worker/master/core变化。
+
+batch-h10-build.log模块构建通过；batch-h10-companions.log通过，runs/pg-resident-83wy2ab2/expression-exists-acceptance.json实际111条独立PG结果、原8条门禁及8条基数错误。新增TEXT常量+生成列+NULL BIGINT、按第二列倒序LIMIT、零步长LIMIT 0、force_generic_plan CASE/COALESCE伴随参数的true/false/NULL三组。原H9单目标、参数表达式与标量组合证据继续通过。Python语法、219文件模块边界及diff检查通过。
+
+仅模块构建及此入口，复用未改v63执行与C++适配器证据，无全量/恢复/性能重跑。更复杂目标SRF表达式、输入行展开、zip、可失败伴随值、LATERAL及新图权限撤销/恢复仍待补齐；未推送，总目标保持开放。
