@@ -1185,3 +1185,15 @@ runs/pg-resident-wj_g07e7/cte-slice-demand-acceptance.json的46结果/4错误在
 下一实现需要把候选值与结构化错误状态分离，保留错误类别及条件消费域，在实际外层消费时恢复错误；空中间域不能传播不存在的内层错误，未选内层分支仍要保留外层多行错误。不能仅按错误类别取MAX代替执行先后：多个不同内部失败还需随实际消费顺序选择首个错误。此为现有adapter/owned表达式/Worker内的普通实现工作，没有据此请求架构变更或收缩总目标。
 
 nested-slice-baseline-final.log / runs/pg-resident-j_zfn7ci/nested-slice-audit.json完成180个对照探针：独立PG为104项结果、52项21000、16项2201X、8项2201W；cspark全部在PREPARE为0A000，不能称为180项执行通过。正常结果、空域及未选分支也被拒绝，证明需要补转换能力而不是只补报错文本。Python语法与diff检查通过。本批仅新增专项诊断与实现证据，没有修改运行源码，不重跑构建/引擎全量。未推送，总目标active，下一步为通用错误状态承载与提升。
+
+## v68：候选值与延迟错误状态消费
+
+基线645546c。在现有owned标量注册表新增__cspark_deferred_error(value,state)，state为非NULL BIGINT，0透传、1基数错误、2负OFFSET、3负LIMIT；非法类别明确报错，NULL候选不隐藏错误。类别不是优先级，不使用MAX/MIN选择首错，也不重载行数语义。LocalPlan最高68，节点布局不变，旧67编码及伪装67前缀解码拒绝新函数；公共19类型、Task/BoundPlan/ExecutionPlan版本不变。
+
+Worker回调按真实消费域恢复错误并原样复制候选；值和状态孩子仍按普通表达式执行，因此没有承诺任意可失败孩子的优先级已自动解决。PG只增加VOLATILE签名及owned转换，C签名拒绝PG业务执行；新bootstrap部署建立函数，旧部署保留。内部守卫识别、普通VALUES延迟消费和已有有限投影/排序规则纳入该类别；没有更改原有基数/切片守卫语义或放开嵌套准入。
+
+首次deferred-error-build.log因新增测试误写不存在的TypeKind::Text编译失败；改为既有Varchar后deferred-error-final-build.log实际重新链接cspark与受影响测试，deferred-error-tests.log的module_boundaries/worker_local_plan/pg_adapter/local_plan 4/4通过（11.05秒）。新增Worker检查19种类型、每种6000行/NULL/DECIMAL精度/跨向量块，三种错误、未知负/大状态、NULL候选、未选CASE和空输入；协议检查往返、旧版本拒绝与状态类型/NULL性。
+
+PG桥最终deferred-error-bridge-build.log构建通过（仅既有copyObject指针警告）；runs/pg-resident-c2ia8lfp/deferred-error-acceptance.json / deferred-error-resident.log实际25项检查：custom/generic参数绑定、全部错误类别与未知状态、空输入/未选CASE、普通VALUES有限/零消费、排序投影前缀、NUMERIC(38,10)末位相等BOOL证据、缓存EXECUTE撤权42501；保存bound包含LocalPlan68。桥接后deferred-error-bridge-core.log的pg_adapter/module_boundaries 2/2通过；Worker和协议功能未再改，复用本批对应专项，不重复全仓/恢复/性能测试。Python语法、本地链接、diff检查通过。
+
+本批完成错误状态消费与PG签名桥，不是嵌套参数切片转换。nested-slice-audit的180项基线仍是待解决缺口；下一步在条件需求、关系空域和多行状态间提升结构化错误，并保留消费顺序。未推送，总目标active。

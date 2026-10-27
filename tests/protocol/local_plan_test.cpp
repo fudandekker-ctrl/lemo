@@ -194,6 +194,19 @@ int main() {
             }
         }
         {
+            auto value=scalar_expression("__cspark_deferred_error",{integer_expression(7),integer_expression(0)});
+            require(value->type==DataType{TypeKind::BigInt} && !value->nullable && expression_requires_acceptance(value),"deferred error value/evaluation contract");
+            LocalPlan plan;plan.version=68;LocalPlanNode seed;seed.id=1;seed.kind=LocalNodeKind::Values;seed.schema={{1,"v",{},false}};seed.expressions={value};plan.nodes={seed};plan.outputs={{0,1,true}};
+            const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"deferred error roundtrip");
+            plan.version=67;bool rejected=false;try{encode_local_plan(plan);}catch(const std::exception &){rejected=true;}require(rejected,"v67 admitted deferred error");
+            auto old_wire=wire;old_wire.replace(old_wire.find("CSPARK_LOCAL_PLAN 68"),std::string("CSPARK_LOCAL_PLAN 68").size(),"CSPARK_LOCAL_PLAN 67");rejected=false;try{decode_local_plan(old_wire);}catch(const std::exception &){rejected=true;}require(rejected,"v67 reader admitted deferred error");
+            for(auto state:{null_expression(),comparison_expression("=",integer_expression(1),integer_expression(1))}){
+                rejected=false;try{scalar_expression("__cspark_deferred_error",{integer_expression(7),state});}catch(const std::exception &){rejected=true;}require(rejected,"invalid deferred error state type admitted");
+            }
+            auto nullable=scalar_expression("__cspark_deferred_error",{null_expression({TypeKind::Varchar}),integer_expression(0)});
+            require(nullable->nullable && nullable->type==DataType{TypeKind::Varchar},"deferred error changed NULL/type");
+        }
+        {
             auto value=scalar_expression("__cspark_slice_bounds",{integer_expression(7),null_expression(),integer_expression(0)});
             require(value->type==DataType{TypeKind::BigInt} && !value->nullable && expression_requires_acceptance(value),"slice bound value/evaluation contract");
             LocalPlan plan;plan.version=67;LocalPlanNode seed;seed.id=1;seed.kind=LocalNodeKind::Values;seed.schema={{1,"v",{},false}};seed.expressions={value};plan.nodes={seed};plan.outputs={{0,1,true}};

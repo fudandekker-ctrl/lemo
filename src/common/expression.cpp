@@ -150,6 +150,10 @@ std::string expression_sql(const Expression &e) {
         if(e->name=="__cspark_regr_pair"){
             return "CASE WHEN list_count(list_value("+expression_sql(e->children[0])+","+expression_sql(e->children[1])+"))=2 THEN CAST(1 AS BIGINT) ELSE CAST(NULL AS BIGINT) END";
         }
+        if(e->name=="__cspark_deferred_error"){
+            const auto value=expression_sql(e->children[0]),state=expression_sql(e->children[1]),type=type_sql(e->type);
+            return "CASE WHEN "+state+"=0 THEN "+value+" WHEN "+state+"=1 THEN CAST(error('scalar subquery returned more than one row') AS "+type+") WHEN "+state+"=2 THEN CAST(error('OFFSET must not be negative') AS "+type+") WHEN "+state+"=3 THEN CAST(error('LIMIT must not be negative') AS "+type+") ELSE CAST(error('invalid deferred error state') AS "+type+") END";
+        }
         if(e->name=="__cspark_slice_bounds"){
             const auto value=expression_sql(e->children[0]),limit=expression_sql(e->children[1]),offset=expression_sql(e->children[2]),type=type_sql(e->type);
             return "CASE WHEN "+offset+"<0 THEN CAST(error('OFFSET must not be negative') AS "+type+") WHEN "+limit+"<0 THEN CAST(error('LIMIT must not be negative') AS "+type+") ELSE "+value+" END";
@@ -295,6 +299,7 @@ ScalarContract scalar_contract(const std::string &name) {
         {"__cspark_regr_pair","",2,2,ScalarFamily::RegressionPair,false,61},
         {"__cspark_scalar_value","",2,2,ScalarFamily::ScalarSubqueryValue,true,58},
         {"__cspark_slice_bounds","",3,3,ScalarFamily::SliceBounds,true,67},
+        {"__cspark_deferred_error","",2,2,ScalarFamily::DeferredError,true,68},
         {"__cspark_range_bucket","",6,6,ScalarFamily::RangeBucket,false,39},
         {"__cspark_partition_hash","hash",1,10000,ScalarFamily::PartitionHash,false,38},
         {"repeat","repeat",2,2,ScalarFamily::TextRepeat,true,36},
@@ -333,6 +338,8 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
     DataType result{TypeKind::Boolean};
     if(contract.family==ScalarFamily::RegressionPair){
         require(args[0]->type==DataType{TypeKind::Double} && args[1]->type==DataType{TypeKind::Double},"regression pair requires two DOUBLE arguments");result={TypeKind::BigInt};nullable=true;
+    }else if(contract.family==ScalarFamily::DeferredError){
+        require(args[1]->type==DataType{TypeKind::BigInt} && !args[1]->nullable,"deferred error state requires non-null BIGINT");result=args[0]->type;nullable=args[0]->nullable;
     }else if(contract.family==ScalarFamily::SliceBounds){
         require(args[1]->type==DataType{TypeKind::BigInt} && args[2]->type==DataType{TypeKind::BigInt},"slice bounds require BIGINT");result=args[0]->type;nullable=args[0]->nullable;
     }else if(contract.family==ScalarFamily::ScalarSubqueryValue){

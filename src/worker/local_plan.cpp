@@ -597,6 +597,23 @@ private:
                 function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
                 return d::make_uniq<d::BoundFunctionExpression>(d::LogicalType::BIGINT,function,std::move(args),nullptr);
             }
+            if(contract.family==ScalarFamily::DeferredError){
+                d::ScalarFunction function("__cspark_deferred_error",{args[0]->return_type,d::LogicalType::BIGINT},type(e->type),
+                    [](d::DataChunk &input,d::ExpressionState &,d::Vector &result){for(d::idx_t row=0;row<input.size();++row){
+                        const auto state=input.GetValue(1,row);
+                        if(state.IsNull())throw d::InvalidInputException("invalid deferred error state");
+                        switch(static_cast<DeferredErrorCode>(state.GetValue<int64_t>())){
+                        case DeferredErrorCode::None:break;
+                        case DeferredErrorCode::ScalarCardinality:throw d::InvalidInputException("scalar subquery returned more than one row");
+                        case DeferredErrorCode::NegativeOffset:throw d::InvalidInputException("OFFSET must not be negative");
+                        case DeferredErrorCode::NegativeLimit:throw d::InvalidInputException("LIMIT must not be negative");
+                        default:throw d::InvalidInputException("invalid deferred error state");
+                        }
+                        result.SetValue(row,input.GetValue(0,row));
+                    }});
+                function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                return d::make_uniq<d::BoundFunctionExpression>(type(e->type),function,std::move(args),nullptr);
+            }
             if(contract.family==ScalarFamily::SliceBounds){
                 d::ScalarFunction function("__cspark_slice_bounds",{args[0]->return_type,d::LogicalType::BIGINT,d::LogicalType::BIGINT},type(e->type),
                     [](d::DataChunk &input,d::ExpressionState &,d::Vector &result){for(d::idx_t row=0;row<input.size();++row){

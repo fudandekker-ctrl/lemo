@@ -28,7 +28,9 @@ Expression cast_expression(Expression value, DataType target);
 Expression arithmetic_expression(ExpressionKind kind, Expression left, Expression right);
 Expression case_expression(std::vector<Expression> children); // WHEN,value,...,ELSE
 // Whitelisted scalar signatures are shared by inference, wire validation and execution.
-enum class ScalarFamily { BooleanNot, Membership, Substring, TextConcat, TextPredicate, TextCase, TextTransform, TextMeasure, TextPosition, TextSlice, Round, Absolute, NumericIntegral, NumericSign, Truncate, Modulo, DateExtract, NullSafeEquality, TextPad, NullIf, Extremum, TextConcatWs, TextRepeat, PartitionHash, RangeBucket, ScalarSubqueryValue, RegressionPair, SliceBounds };
+enum class ScalarFamily { BooleanNot, Membership, Substring, TextConcat, TextPredicate, TextCase, TextTransform, TextMeasure, TextPosition, TextSlice, Round, Absolute, NumericIntegral, NumericSign, Truncate, Modulo, DateExtract, NullSafeEquality, TextPad, NullIf, Extremum, TextConcatWs, TextRepeat, PartitionHash, RangeBucket, ScalarSubqueryValue, RegressionPair, SliceBounds, DeferredError };
+// Error categories are data until the owning consumer demands its candidate.
+enum class DeferredErrorCode : int64_t { None = 0, ScalarCardinality = 1, NegativeOffset = 2, NegativeLimit = 3 };
 struct ScalarContract { const char *name; const char *native_name; size_t min_args, max_args; ScalarFamily family; bool requires_acceptance; uint32_t min_version = 1; };
 ScalarContract scalar_contract(const std::string &name);
 Expression scalar_expression(const std::string &name, std::vector<Expression> arguments);

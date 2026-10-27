@@ -514,6 +514,10 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
     }else if(IsA(node,FuncExpr)){
         FuncExpr *f=(FuncExpr *)node;
         char *name=get_func_name(f->funcid);
+        if(name && !strcmp(name,"cspark_deferred_error") && get_func_namespace(f->funcid)==PG_CATALOG_NAMESPACE){
+            if(list_length(f->args)!=2 || exprType(lsecond(f->args))!=INT8OID)cspark_pg_unsupported("deferred error guard signature");
+            out->kind=CSPARK_PG_SCALAR;out->value="__cspark_deferred_error";children(out,f->args,owner,context,depth);return out;
+        }
         if(name && !strcmp(name,"cspark_slice_bounds") && get_func_namespace(f->funcid)==PG_CATALOG_NAMESPACE){
             if(list_length(f->args)!=3 || exprType(lsecond(f->args))!=INT8OID || exprType(lthird(f->args))!=INT8OID)cspark_pg_unsupported("slice bounds guard signature");
             out->kind=CSPARK_PG_SCALAR;out->value="__cspark_slice_bounds";children(out,f->args,owner,context,depth);return out;
@@ -2420,7 +2424,7 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
 static bool contains_scalar_guard(Node *node,void *unused) {
     (void)unused;if(!node)return false;
     if(IsA(node,FuncExpr)){FuncExpr *function=(FuncExpr *)node;char *name=get_func_name(function->funcid);
-        if(name && (!strcmp(name,"cspark_scalar_value") || !strcmp(name,"cspark_slice_bounds")) && get_func_namespace(function->funcid)==PG_CATALOG_NAMESPACE)return true;
+        if(name && (!strcmp(name,"cspark_scalar_value") || !strcmp(name,"cspark_slice_bounds") || !strcmp(name,"cspark_deferred_error")) && get_func_namespace(function->funcid)==PG_CATALOG_NAMESPACE)return true;
     }
     return expression_tree_walker(node,contains_scalar_guard,NULL);
 }

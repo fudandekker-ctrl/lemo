@@ -7,7 +7,7 @@
 | 对象 | 当前最高版本 | 职责 |
 |---|---|---|
 | Task | v5 | Query/Stage/Task/Attempt 身份、输入、计算片段、输出端口和布局 |
-| LocalPlan | v67 | 类型化任务内关系与表达式；独立于 Task 外壳版本 |
+| LocalPlan | v68 | 类型化任务内关系与表达式；独立于 Task 外壳版本 |
 | Remote | v7 | 网络输入定位、来源分类、发布目标及广播完整块证明 |
 | Result | v3 | 完整 Attempt 输出清单与表输出用途；数据结果也可保持 v2 |
 
@@ -121,3 +121,12 @@ v63追加IntegerSeries节点种类，复用既有Schema及expressions段，不�
 v67新增标量函数`__cspark_slice_bounds(value, limit, offset)`，后两参数必须BIGINT、允许NULL；结果类型与NULL性仅来自value。消费该表达式时先检查OFFSET再检查LIMIT，负值分别报错；NULL边界不报错，value本身包括NULL原样透传。未消费CASE分支或空外层输入不得提前检查。它负责边界校验，不负责取行，也不把NULL LIMIT变成0。value生产者仍遵循原消费域；PG接入还须遮蔽无效边界造成的提前基数/算术错误，不能据此宣称任意value计算的错误优先级已解决。
 
 节点布局沿v66，新增表达式能力要求v67，v66及更早计划拒绝携带此函数。当前完成Worker、编解码与PG签名转换桥；直接守卫的Portal参数、custom/generic缓存及撤权已验证，受控的纯等值相关LIMIT $1/OFFSET $2改写已接入并验证空域、消费需求及generic/custom缓存；其余行相关/可失败边界仍受控，也不复用标量基数错误伪装切片错误。
+
+
+### LocalPlan v68 延迟错误状态消费
+
+v68新增`__cspark_deferred_error(value, state)`。state必须是非NULL BIGINT，枚举0为无错误、1为标量多行、2为负OFFSET、3为负LIMIT；未知状态（包括运行时NULL）报invalid deferred error state。0原样透传value，包括NULL；结果类型与NULL性仅来自value。此枚举是类别标识，不是错误优先级，不能按编号MAX/MIN选择错误。CASE未选分支及空输入不调用消费守卫。
+
+候选值与错误状态应由生产者分别构建，在实际消费域恢复错误。守卫本身不隔离任意可失败子表达式，也不选择多个生产者的首个错误；一般嵌套转换必须另外保留条件需求和顺序，不能据此放开。节点布局沿v67，函数要求v68，旧版本编码及伪装旧前缀解码均拒绝。外层Task/BoundPlan/ExecutionPlan与19种行类型不变，混合版本部署未验证。
+
+PG的cspark_deferred_error(anyelement,bigint)仅为VOLATILE转换签名，C函数体拒绝执行；新bootstrap目录建立签名，旧部署不自动迁移。当前完成Worker/编解码及PG签名桥，嵌套参数切片的状态提升仍待实现。

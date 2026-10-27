@@ -493,7 +493,7 @@ class GraphAdapter {
         throw std::invalid_argument("integer series requires a pure bound argument");
     }
     bool has_deferred_check(const Expression &e) {
-        if(e->kind==ExpressionKind::Scalar && (e->name=="__cspark_scalar_value" || e->name=="__cspark_slice_bounds"))return true;
+        if(e->kind==ExpressionKind::Scalar && (e->name=="__cspark_scalar_value" || e->name=="__cspark_slice_bounds" || e->name=="__cspark_deferred_error"))return true;
         for(const auto &child:e->children)if(has_deferred_check(child))return true;return false;
     }
     void limit_deferred_values() {
@@ -536,7 +536,7 @@ class GraphAdapter {
         }
     }
     Expression without_deferred_check(const Expression &e) {
-        if(e->kind==ExpressionKind::Scalar && (e->name=="__cspark_scalar_value" || e->name=="__cspark_slice_bounds"))return null_expression(e->type);
+        if(e->kind==ExpressionKind::Scalar && (e->name=="__cspark_scalar_value" || e->name=="__cspark_slice_bounds" || e->name=="__cspark_deferred_error"))return null_expression(e->type);
         auto value=*e;value.children.clear();for(const auto &child:e->children)value.children.push_back(without_deferred_check(child));return std::make_shared<const BoundExpression>(std::move(value));
     }
     void limit_scalar_projections() {
@@ -584,7 +584,7 @@ class GraphAdapter {
                 if(project->predicate)continue;
                 std::function<bool(const Expression &)> deferred_only=[&](const Expression &e){
                     for(const auto &child:e->children)if(!deferred_only(child))return false;
-                    if(e->kind==ExpressionKind::Scalar && (e->name=="__cspark_scalar_value" || e->name=="__cspark_slice_bounds"))return true;
+                    if(e->kind==ExpressionKind::Scalar && (e->name=="__cspark_scalar_value" || e->name=="__cspark_slice_bounds" || e->name=="__cspark_deferred_error"))return true;
                     auto probe=*e;probe.children.clear();for(const auto &child:e->children)probe.children.push_back(null_expression(child->type));
                     return !expression_requires_acceptance(std::make_shared<const BoundExpression>(std::move(probe)));
                 };
@@ -893,7 +893,7 @@ public:
                     if(!type)type=infer(op.values[column]);inferring_=prior;
                     node.schema.push_back({column+1,"__n"+std::to_string(next_)+"_f"+std::to_string(column+1),*type,true});}
                 bool parameterized=false,deferred_guard=false;
-                std::function<void(const CsparkPgExpr *)> has_parameter=[&](const CsparkPgExpr *e){require(e,"missing VALUES cell");parameterized|=e->kind==CSPARK_PG_EXEC_PARAM;deferred_guard|=e->kind==CSPARK_PG_SCALAR && (text(e->value)=="__cspark_scalar_value" || text(e->value)=="__cspark_slice_bounds");for(uint32_t i=0;i<e->children;++i)has_parameter(e->args[i]);};
+                std::function<void(const CsparkPgExpr *)> has_parameter=[&](const CsparkPgExpr *e){require(e,"missing VALUES cell");parameterized|=e->kind==CSPARK_PG_EXEC_PARAM;deferred_guard|=e->kind==CSPARK_PG_SCALAR && (text(e->value)=="__cspark_scalar_value" || text(e->value)=="__cspark_slice_bounds" || text(e->value)=="__cspark_deferred_error");for(uint32_t i=0;i<e->children;++i)has_parameter(e->args[i]);};
                 for(uint32_t cell=0;cell<op.value_rows*op.outputs;++cell)has_parameter(op.values[cell]);
                 if(parameterized || deferred_guard){
                     LocalPlanNode seed;seed.kind=LocalNodeKind::Values;seed.schema={{1,"__values_one",{},false}};seed.expressions={integer_expression(1)};
