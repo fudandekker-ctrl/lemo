@@ -51,3 +51,21 @@
 ## M1–M4 后的诊断复核
 
 M4制品基于 `0f1d13d`（加本批候选聚合修复），`runs/pg-resident-03oc6ruw/closeout-audit.json` / `runs/sql-foundations/batch-m4-audit.log` 中八个探针全部与独立PG结果匹配。M1–M4独立验收与提交记录见交付记录；这八条并非原八项的全部验收，也不覆盖上列后续边界。下一步完成证据覆盖核对与一次范围匹配的最终检查，不能仅凭探针全绿宣布总目标完成。
+
+
+## 最终制品的聚焦收口（793b9db）
+
+四组固定主路径在同一最终制品上顺序执行一次，43条独立PG结果、6条错误边界全部通过。注册快照仍为102项；没有将它称为全CTest通过。日志和逐项产物索引为 `runs/sql-foundations/final-acceptance/manifest.json`：
+
+| 专项 | PG结果 | 错误边界 | 产物 |
+|---|---:|---:|---|
+| window-prefix | 15 | 3 | runs/pg-resident-fauqlyjj/window-prefix-acceptance.json |
+| correlated-quantified | 14 | 0 | runs/pg-resident-4y05arw_/correlated-quantified-acceptance.json |
+| nested-scalar | 6 | 1 | runs/pg-resident-9koxrgs_/nested-scalar-acceptance.json |
+| typed-scalar | 8 | 2 | runs/pg-resident-2zq6yk9b/typed-scalar-acceptance.json |
+
+原八项代表性历史产物均已在当前worktree重新读取并记录SHA256与条目数量，索引为 `runs/sql-foundations/final-acceptance/evidence-index.json`；它明确标为历史复用，不代表在793b9db重跑。详细批次含版本/类型、窗口帧、VALUES、子查询/关系组合、SRF/UDF及恢复证据，仍以交付记录和原制品的具体范围为准。尚无整个原八项在最新main上的联合验收证明。
+
+核对时本地main已前进至 `e230bbf`，相对已整合的 `ba53a9b` 新增Q14/Q64 Dataset/Exchange、优化器开关、固定来源统计MapJoin和部署文档。本分支未纳入该批，不能称为最新main集成；不为本轮正确性收口自动扩大成性能优化整合。当前分支未合回main、未推送。
+
+M1–M4固定主路径已完成，不等于原目标无剩余。现有有限消费者/可失败生产者等属于明确实现边界，不能冒充只能等待用户架构决定的事项；递归工作表、非内联UDF版本权威与TIMESTAMPTZ日历时区才是前述具体契约讨论项。后续按这些边界的实际SQL影响继续判断，保持总目标active，不用阶段性验收或历史证据标记全部完成。

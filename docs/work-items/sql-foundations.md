@@ -909,3 +909,10 @@ batch-w3-build.log cspark/cspark_pg构建通过；batch-w3-prefix.log注册专�
 基线 `0f1d13d`。源码定位PG缺少MIN(uuid/bytea)候选聚合签名，导致普通标量去关联提前返回；不是基础类型或DuckDB执行不支持。固定PG17.4 `src/include/catalog/pg_aggregate.dat:665` 的any_value(anyelement)提供候选签名，owned转换对UUID/bytea降低为MIN。COUNT与既有守卫保留基数约束，普通整数/BOOLEAN仍使用原MIN/BOOL_OR；公共协议不变，PG不执行业务聚合。
 
 `batch-m4-build.log` 构建；`batch-m4-audit.log` / `runs/pg-resident-03oc6ruw/closeout-audit.json` 八个固定诊断探针全部匹配。`batch-m4-types.log` / `runs/pg-resident-t6i7d0ne/typed-scalar-acceptance.json` 八条独立PG结果加两条基数错误，覆盖非NULL UUID与bytea字节值、类型NULL、无匹配、NULL键、DISTINCT重复、CTE与GROUP BY；多行仍远端XX000，对照PG21000。`batch-m4-adapter.log` 适配器/模块2/2，Python编译、diff检查通过。M3最终制品已验的135条组合结果/8门禁/8基数错误作为未改变原类型候选路径的既有证据，不宣称对本制品重新执行；未重跑全量/恢复/容量。
+
+
+## 原八项证据复核与最终四组验收
+
+固定制品793b9db，工作区干净。`runs/sql-foundations/final-acceptance/manifest.json` 记录四条实际resident命令结果及各自日志/产物：window-prefix 15结果+3错误，correlated-quantified 14结果，nested-scalar 6结果+1错误，typed-scalar 8结果+2错误；合计43条独立PG结果和6条错误边界，四组均exit0，耗时11.48/18.67/12.52/14.41秒。源码/制品在这四组期间没有变化。`closeout-registration.log` 仅为102项注册预览，不是102项执行通过。
+
+`evidence-index.json` 从当前worktree读取原八项代表性历史JSON并记录SHA256、数组条目数及historical标志，无缺失；不把历史pending/gate当作当前未实现结论，也不把该索引当作本制品全域验收。原来的M1广域RPC/容量超时未关闭。复核发现本地main现为e230bbf，而本分支合入的是ba53a9b；新Q14/Q64优化批次未纳入此次SQL制品，避免未验组合或扩大为性能工作。下一步仍按收口审计中的实现限制与契约讨论分列推进；目标未标complete/blocked，未推送。
