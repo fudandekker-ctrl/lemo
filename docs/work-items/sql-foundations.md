@@ -559,3 +559,12 @@ batch-f11-native-fixed-build.log构建通过；batch-f11-compound-fixed.log主�
 batch-f12-binding-build.log构建通过无新增警告，pg_adapter 1/1（0.57秒，batch-f12-adapter.log）。最终仅PG分支优先/局部OR保护及测试无序比较调整，模块构建batch-f12-local-build.log通过；batch-f12-boolean-bag.log主路径通过，runs/pg-resident-lbltidjf/boolean-exists-acceptance.json独立PG实际8条结果、2类门禁：原F11 OR拒绝转正，AND包OR、互斥分支加等值、局部空RHS、NULL/重复/NOT、共享CTE/CASE/排序LIMIT与按组COUNT FILTER。65个局部备选原SQL不改，按完整bag比较（无ORDER BY，初次误用逐行比较），检查22个true及1个false而非删除差异；128个相关分支超过64预算明确0A000，可失败MOD RHS仍0A000。
 
 只运行必要适配器core及本主路径；未跑协议/Worker全套、性能、恢复或全仓回归，不将新图说成已重放。计算键、分组后/更深相关、含LIMIT/聚合/窗口的复杂分支、可失败关系需求及一般相关标量继续实施；纯度支持仍以既有来源白名单为准。注册pg_boolean_exists，现100项；Python语法、模块边界219文件、新文档锚点及diff检查通过。旧部署/运行证据保留，未推送，目标保持开放。
+
+<a id="expression-exists-f13"></a>
+## F13：纯 CASE/COALESCE/CAST 相关键
+
+基线39f71a6。F10–F12要求比较两侧直接Var；本批按表达式内引用分为本地、直接外层或不适配，复制外侧树后整体IncrementVarSublevelsUp(-1)，本地树按结构去重为RHS列，Param的type/typmod/collation来自该表达式。只允许两边分别属于一个作用域（本地可为常量），聚合/窗口/子查询、更深或混合内外引用拒绝；两侧再复用原纯度白名单，不放开可能溢出的算术、缩窄/跨域CAST。原直接字段全等值路径保留，纯计算式全等值可沿既有ANY IS TRUE接入；无新wire/类型/Worker、master或PG core变化，最高66。
+
+batch-f13-build.log模块构建通过无新增警告；batch-f13-expression.log必要主路径通过，runs/pg-resident-85boz7n0/expression-exists-acceptance.json独立PG 8条结果：双方COALESCE文本与多条件、内CASE、外CASE等值、BIGINT扩宽的等值及范围、外表达式对常量且RHS非空/空、OR组合、NULL/重复VALUES外值、共享MATERIALIZED CTE与按组COUNT FILTER。另3类原SQL保持0A000：BIGINT→SMALLINT缩窄、MOD(id,0)、一个操作数同时引用内外字段。不会按23行夹具恰好不溢出来批准它们。
+
+按加速要求只构建模块并运行此入口；未重复未改协议/Worker测试，未跑恢复/全量/性能。更多类型/重载、外部参数组合、复杂需求域及持久重放未完整验证；普通可失败计算和一般相关标量仍未完成，不把纯表达式子集当作所有表达式完成。注册pg_expression_exists，现101项；Python语法、219文件模块边界、新文档锚点与diff检查通过。旧安装和运行证据保留，未推送，继续总目标。

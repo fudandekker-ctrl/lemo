@@ -1495,8 +1495,18 @@ typedef struct DecorrelateContext {Query *outer;bool after_group;const Correlati
 /* EXISTS over a pure comparison can use the existing quantified mark path:
  * outer OP ANY(inner) IS TRUE discards UNKNOWN exactly like EXISTS's WHERE.
  * The subquery retains its relational source and local filters. */
+typedef struct CorrelationExpressionSide {unsigned levels;} CorrelationExpressionSide;
+static bool correlation_expression_side(Node *node,void *opaque) {
+    CorrelationExpressionSide *side=opaque;if(!node)return false;check_stack_depth();
+    if(IsA(node,Query) || IsA(node,SubLink) || IsA(node,SubPlan) || IsA(node,Aggref) || IsA(node,WindowFunc) || IsA(node,GroupingFunc)){side->levels|=4;return true;}
+    if(IsA(node,Var)){Var *value=(Var *)node;side->levels|=value->varlevelsup==0?1:value->varlevelsup==1?2:4;return false;}
+    return expression_tree_walker(node,correlation_expression_side,opaque);
+}
+static unsigned correlation_operand_side(Node *node) {
+    CorrelationExpressionSide side={0};correlation_expression_side(node,&side);return side.levels;
+}
 static Node *decorrelate_comparison_exists(SubLink *link,const DecorrelateContext *context,bool allow_equal) {
-    Query *sub=(Query *)link->subselect;List *remaining=NIL,*tests=NIL,*targets=NIL;ListCell *cell;bool unequal=false;
+    Query *sub=(Query *)link->subselect;List *remaining=NIL,*tests=NIL,*targets=NIL;ListCell *cell;bool unequal=false,computed=false;
     if(context->after_group || link->subLinkType!=EXISTS_SUBLINK || sub->hasAggs || sub->groupClause || sub->havingQual)return NULL;
     sub=copyObject(sub);
     foreach(cell,make_ands_implicit(canonicalize_qual((Expr *)sub->jointree->quals,false))){Node *clause=lfirst(cell);
@@ -1504,22 +1514,25 @@ static Node *decorrelate_comparison_exists(SubLink *link,const DecorrelateContex
         if(!IsA(clause,OpExpr))return NULL;
         OpExpr *comparison=(OpExpr *)clause;const char *name=get_opname(comparison->opno);
         if(!name || (strcmp(name,"=") && strcmp(name,"<") && strcmp(name,"<=") && strcmp(name,">") && strcmp(name,">=") && strcmp(name,"<>")) ||
-           get_func_namespace(get_opcode(comparison->opno))!=PG_CATALOG_NAMESPACE || list_length(comparison->args)!=2 ||
-           !IsA(linitial(comparison->args),Var) || !IsA(lsecond(comparison->args),Var))return NULL;
-        Var *a=linitial(comparison->args),*b=lsecond(comparison->args),*local,*outer;bool swapped=false;
-        if(a->varlevelsup==0 && b->varlevelsup==1){local=a;outer=copyObject(b);swapped=true;}
-        else if(a->varlevelsup==1 && b->varlevelsup==0){outer=copyObject(a);local=b;}
+           get_func_namespace(get_opcode(comparison->opno))!=PG_CATALOG_NAMESPACE || list_length(comparison->args)!=2)return NULL;
+        Node *a=linitial(comparison->args),*b=lsecond(comparison->args),*local,*outer;bool swapped=false;
+        const unsigned a_side=correlation_operand_side(a),b_side=correlation_operand_side(b);
+        if(a_side<=1 && b_side==2){local=a;outer=copyObject(b);swapped=true;}
+        else if(a_side==2 && b_side<=1){outer=copyObject(a);local=b;}
         else return NULL;
-        outer->varlevelsup=0;unequal|=strcmp(name,"=")!=0;
+        /* Moving expressions across EXISTS is safe only for the existing
+         * total/pure whitelist. Do not precompute overflow/division/cast errors. */
+        if(unsafe_grouped_rhs(a,context->scope) || unsafe_grouped_rhs(b,context->scope))return NULL;
+        computed|=!IsA(a,Var) || !IsA(b,Var);IncrementVarSublevelsUp(outer,-1,0);unequal|=strcmp(name,"=")!=0;
         TargetEntry *target=NULL;ListCell *entry;
         foreach(entry,targets)if(equal(((TargetEntry *)lfirst(entry))->expr,local)){target=lfirst(entry);break;}
         if(!target){if(list_length(targets)>=10000)return NULL;target=makeTargetEntry((Expr *)copyObject(local),list_length(targets)+1,pstrdup("__exists_comparison"),false);targets=lappend(targets,target);}
         OpExpr *test=copyObject(comparison);if(swapped){test->opno=get_commutator(test->opno);if(!OidIsValid(test->opno))return NULL;}
         test->opfuncid=get_opcode(test->opno);Param *parameter=makeNode(Param);parameter->paramkind=PARAM_SUBLINK;parameter->paramid=target->resno;
-        parameter->paramtype=local->vartype;parameter->paramtypmod=local->vartypmod;parameter->paramcollid=local->varcollid;parameter->location=-1;
+        parameter->paramtype=exprType(local);parameter->paramtypmod=exprTypmod(local);parameter->paramcollid=exprCollation(local);parameter->location=-1;
         test->args=list_make2(outer,parameter);tests=lappend(tests,test);
     }
-    if(!tests || (!unequal && !allow_equal))return NULL; // Preserve the ordinary equality path.
+    if(!tests || (!unequal && !allow_equal && !computed))return NULL; // Preserve the ordinary equality path.
     sub->jointree->quals=(Node *)make_ands_explicit(remaining);sub->targetList=targets;sub->sortClause=NIL;
     CorrelationScope right={sub,context->scope,context->scope->depth+1};
     if(contain_vars_of_level((Node *)sub,1) || unsafe_grouped_rhs((Node *)sub,&right))return NULL;

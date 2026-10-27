@@ -1921,9 +1921,9 @@ PG仅绑定表达式、原函数权限与初始计划；Worker在窗口任务绑
 <a id="comparison-correlated-exists"></a>
 ### 相关比较 EXISTS 的量化关系降低
 
-对非聚合、非分组的EXISTS，若WHERE包含直接内/外字段的相关比较（<、<=、>、>=、<>以及AND组合中的=），adapter保留本地过滤与关系输入，把相关比较移到外层ANY测试，再以IS TRUE消除UNKNOWN。内字段按身份去重投影，必要时使用原PG比较的commutator保持操作数方向；不是把EXISTS误当可空ANY，也不将NOT EXISTS简单替换为NOT ANY。空RHS、NULL及重复值沿已有Mark完整域语义。
+对非聚合、非分组的EXISTS，若WHERE包含分别属于内/外作用域的纯表达式比较（<、<=、>、>=、<>以及AND组合中的=），adapter保留本地过滤与关系输入，把相关比较移到外层ANY测试，再以IS TRUE消除UNKNOWN。内字段按身份去重投影，必要时使用原PG比较的commutator保持操作数方向；不是把EXISTS误当可空ANY，也不将NOT EXISTS简单替换为NOT ANY。空RHS、NULL及重复值沿已有Mark完整域语义。
 
-展开后RHS必须通过现有纯度检查；EXISTS不执行的目标列表与无LIMIT排序可丢弃，原函数/关系权限身份仍保留。等值相关聚合路径不改；纯OR条件沿下述布尔分支降低，计算式关联键、分组后SELECT/HAVING、易变或可失败RHS仍未在此路径开放。单比较复用v47，多个AND比较沿下述v66 truth-only Mark；结果和边界见[证据](../work-items/sql-foundations.md#comparison-exists-f10)。
+展开后RHS必须通过现有纯度检查；EXISTS不执行的目标列表与无LIMIT排序可丢弃，原函数/关系权限身份仍保留。等值相关聚合路径不改；纯OR条件沿下述布尔分支降低，纯计算式键沿下述扩展接入，分组后SELECT/HAVING、易变或可失败RHS仍未在此路径开放。单比较复用v47，多个AND比较沿下述v66 truth-only Mark；结果和边界见[证据](../work-items/sql-foundations.md#comparison-exists-f10)。
 
 <a id="compound-exists-v66"></a>
 ### 多比较 EXISTS 的 truth-only Mark（LocalPlan v66）
@@ -1932,7 +1932,7 @@ LeftMarkJoin增加mark_true_only：允许多列RHS以及按左右输入分离的
 
 PG保留比较方向、列位置及原ACL，多比较内字段投影按身份去重，PARAM_EXEC按subPlan.paramIds位置映射；master仍完整广播右域，新片段保持66。Worker构造原生复合Mark并把NULL归false。固定DuckDB1.4.3 nested_loop_join_mark.cpp会把多个非等值条件逐个写入同一found_match，产生各条件OR式匹配；因此没有等值键时增加任务私有、非NULL的恒1相等键，并以不可折叠回调保留该约束，使原生Hash Mark计算完整AND。它不筛选任何行、不是分布式分区键，也不执行业务SQL或改变公开比较。
 
-本批仅主路径结果、协议往返与版本/Schema/谓词围栏；未做性能、恢复或完整SQL回归。纯OR沿下述既有节点组合实现，不进入复合Mark谓词；计算键、分组后/更深相关、可失败RHS及一般可空多列量化仍待补齐。详见[证据与内核反例](../work-items/sql-foundations.md#compound-exists-f11)。
+本批仅主路径结果、协议往返与版本/Schema/谓词围栏；未做性能、恢复或完整SQL回归。纯OR沿下述既有节点组合实现，不进入复合Mark谓词；纯计算键沿下述扩展接入；可失败计算、分组后/更深相关、可失败RHS及一般可空多列量化仍待补齐。详见[证据与内核反例](../work-items/sql-foundations.md#compound-exists-f11)。
 
 <a id="boolean-correlated-exists"></a>
 ### 纯相关 EXISTS 的布尔分支
@@ -1940,3 +1940,10 @@ PG保留比较方向、列位置及原ACL，多比较内字段投影按身份去
 EXISTS(p OR q)按相同RHS关系域分成EXISTS(p) OR EXISTS(q)，相关AND/OR组合以有界分支表达，每个相关分支沿已有比较ANY IS TRUE与truth-only Mark；局部分支可沿既有不相关EXISTS InitPlan。所有分支先通过完整RHS纯度检查，没有LIMIT/分组/聚合等改变存在性语义的结构；不提前执行可失败表达式。原等值/单比较路径优先，局部不相关OR保留在原过滤中，不被新相关分支预算误拒绝。最多64相关分支、深度小于64，并继续受原图预算限制。
 
 构造分支不修改外层关系，任一分支不能转换就保留原门禁，避免半改写；每个EXISTS先把UNKNOWN归false，所以NOT、NULL、空与重复保留存在性语义。PG仍负责绑定，C++仍执行原有关系节点，无新wire/类型，最高66。适配器在收集参数及检查需求域时停止于已经由child字段表示的表达式；聚合结果不能重新连接聚合输入中的子查询，也不能将旧输入槽位解释成新增标记列。实际证据及剩余边界见[交付](../work-items/sql-foundations.md#boolean-exists-f12)。
+
+<a id="pure-expression-correlation"></a>
+### 相关比较中的纯表达式键
+
+比较操作数按Var作用域分类：一边只含本层字段或常量，另一边只含直接外层字段，禁止单个操作数混合内外层、聚合/窗口/子查询或更深引用。两边均通过已有总是安全的表达式白名单，当前包含CASE、COALESCE、NULL/布尔判断、比较、无损整数扩宽等；不因当前数据恰好不溢出就批准算术或缩窄CAST。降低时复制外侧表达式并整体降一级Var引用，本地表达式作为RHS输出按结构去重，参数类型/typmod/collation来自实际表达式。纯计算式等值键也可沿ANY IS TRUE，原直接字段等值decorrelation保留。
+
+常量本地操作数仍保留真实RHS行域：没有RHS行时EXISTS必须false，而不能只返回外侧布尔条件。表达式结果沿既有PG转换、owned类型推导、Mark及Worker原生表达式；不新增wire、公共类型或执行分支，最高66。仅所选主路径通过，更多类型/重载、有限需求域与持久重放仍未完整验证；[证据](../work-items/sql-foundations.md#expression-exists-f13)。
