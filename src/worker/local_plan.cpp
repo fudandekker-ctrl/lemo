@@ -403,12 +403,15 @@ bool has_demand_window(const d::Expression &expression) {
 // evaluate deferred window arguments only on the selected prefix in a
 // matching, partition-free order. An unrelated sort requires all results.
 // This is task-private expression lowering; the owned relational DAG is intact.
-void limit_window_evaluation(d::unique_ptr<d::LogicalOperator> &root,uint64_t count) {
-    auto *cursor=&root;d::vector<d::BoundOrderByNode> orders;bool ordered=false;
+void limit_window_evaluation(d::unique_ptr<d::LogicalOperator> &root,uint64_t count,d::ClientContext &context,d::Binder &binder) {
+    auto *cursor=&root;d::vector<d::BoundOrderByNode> orders;d::vector<d::unique_ptr<d::Expression>> predicates;bool ordered=false;
     while((*cursor)->children.size()==1){
         if((*cursor)->type==d::LogicalOperatorType::LOGICAL_ORDER_BY){
             auto &order=(*cursor)->Cast<d::LogicalOrder>();if(!order.projection_map.empty())return;
             if(!ordered){for(const auto &key:order.orders)orders.push_back(key.Copy());ordered=true;}
+        }else if((*cursor)->type==d::LogicalOperatorType::LOGICAL_FILTER){
+            const auto &filter=(*cursor)->Cast<d::LogicalFilter>();if(!filter.projection_map.empty())return;
+            for(const auto &predicate:filter.expressions)predicates.push_back(predicate->Copy());
         }else if((*cursor)->type==d::LogicalOperatorType::LOGICAL_PROJECTION){
             auto &projection=(*cursor)->Cast<d::LogicalProjection>();
             std::function<void(d::unique_ptr<d::Expression> &)> inline_fields=[&](d::unique_ptr<d::Expression> &e){
@@ -418,19 +421,48 @@ void limit_window_evaluation(d::unique_ptr<d::LogicalOperator> &root,uint64_t co
                 }
                 d::ExpressionIterator::EnumerateChildren(*e,inline_fields);
             };
-            for(auto &key:orders)inline_fields(key.expression);
+            for(auto &key:orders)inline_fields(key.expression);for(auto &predicate:predicates)inline_fields(predicate);
             bool deferred=false;for(const auto &e:projection.expressions)deferred|=has_demand_window(*e);
             if(deferred){
-                for(const auto &key:orders)if(has_demand_window(*key.expression))return;
+                auto proven=[&](bool condition){require(condition || predicates.empty(),"filtered window consumer lowering differs from its owned proof");return condition;};
+                for(const auto &key:orders)if(!proven(!has_demand_window(*key.expression)))return;
                 const auto &input=*projection.children[0];
-                if(input.type!=d::LogicalOperatorType::LOGICAL_WINDOW)return;
+                if(!proven(input.type==d::LogicalOperatorType::LOGICAL_WINDOW))return;
                 for(const auto &e:input.Cast<d::LogicalWindow>().expressions){
                     const auto &window=e->Cast<d::BoundWindowExpression>();
-                    if(!window.partitions.empty())return;
+                    if(!proven(window.partitions.empty()))return;
                     if(ordered){
-                        if(orders.size()!=window.orders.size())return;
-                        for(size_t i=0;i<orders.size();++i)if(orders[i].type!=window.orders[i].type || orders[i].null_order!=window.orders[i].null_order || !orders[i].expression->Equals(*window.orders[i].expression))return;
+                        if(!proven(orders.size()==window.orders.size()))return;
+                        for(size_t i=0;i<orders.size();++i)if(!proven(orders[i].type==window.orders[i].type && orders[i].null_order==window.orders[i].null_order && orders[i].expression->Equals(*window.orders[i].expression)))return;
                     }
+                }
+                if(!predicates.empty()){
+                    for(const auto &predicate:predicates)require(!has_demand_window(*predicate) && !predicate->CanThrow() && !predicate->IsVolatile(),"filtered window predicate differs from its owned purity proof");
+                    if(!ordered)for(const auto &key:input.Cast<d::LogicalWindow>().expressions[0]->Cast<d::BoundWindowExpression>().orders)orders.push_back(key.Copy());
+                    auto predicate=d::make_uniq<d::BoundConjunctionExpression>(d::ExpressionType::CONJUNCTION_AND);predicate->children=std::move(predicates);
+                    d::unique_ptr<d::BoundAggregateExpression> aggregate;
+                    context.RunFunctionInTransaction([&]{auto &entry=d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(context,"system","main","count_star");
+                        auto function=entry.functions.GetFunctionByArguments(context,{});d::vector<d::unique_ptr<d::Expression>> arguments;
+                        aggregate=d::FunctionBinder(context).BindAggregateFunction(function,std::move(arguments),nullptr,d::AggregateType::NON_DISTINCT);});
+                    auto prefix=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_AGGREGATE,aggregate->return_type,d::make_uniq<d::AggregateFunction>(aggregate->function),std::move(aggregate->bind_info));
+                    prefix->children=std::move(aggregate->children);prefix->filter_expr=std::move(predicate);
+                    prefix->start=d::WindowBoundary::UNBOUNDED_PRECEDING;prefix->end=d::WindowBoundary::EXPR_PRECEDING_ROWS;
+                    prefix->end_expr=d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1));for(const auto &key:orders)prefix->orders.push_back(key.Copy());
+                    const auto table=binder.GenerateTableIndex();auto numbered=d::make_uniq<d::LogicalWindow>(table);numbered->expressions.push_back(std::move(prefix));numbered->children.push_back(std::move(projection.children[0]));
+                    auto demanded=d::make_uniq<d::BoundComparisonExpression>(d::ExpressionType::COMPARE_LESSTHAN,
+                        d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,d::ColumnBinding(table,0)),d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(int64_t(count))));
+                    auto mask=d::make_uniq<d::LogicalFilter>(std::move(demanded));mask->children.push_back(std::move(numbered));projection.children[0]=std::move(mask);
+                    // Every public field carries the deferred row's evaluation
+                    // dependency. Filter pushdown must not skip a scanned row's
+                    // window errors merely because its predicate uses raw id.
+                    d::vector<d::unique_ptr<d::Expression>> dependencies;
+                    for(const auto &value:projection.expressions)if(has_demand_window(*value))dependencies.push_back(value->Copy());
+                    for(auto &value:projection.expressions){const auto result_type=value->return_type;d::vector<d::LogicalType> types{result_type};d::vector<d::unique_ptr<d::Expression>> arguments;arguments.push_back(std::move(value));
+                        for(const auto &dependency:dependencies){types.push_back(dependency->return_type);arguments.push_back(dependency->Copy());}
+                        d::ScalarFunction fence("cspark_window_row",types,result_type,checked_window_result);fence.stability=d::FunctionStability::VOLATILE;fence.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;fence.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                        value=d::make_uniq<d::BoundFunctionExpression>(result_type,fence,std::move(arguments),nullptr);
+                    }
+                    return;
                 }
                 auto child=std::move(projection.children[0]);
                 if(ordered){auto sorted=d::make_uniq<d::LogicalOrder>(std::move(orders));sorted->children.push_back(std::move(child));child=std::move(sorted);}
@@ -1090,7 +1122,7 @@ private:
                 limited->children.push_back(std::move(root));root=std::move(limited);
             }
         } else if(node.kind==LocalNodeKind::Limit) {
-            if(node.limit && node.offset<=uint64_t(INT64_MAX)-*node.limit)limit_window_evaluation(children[0].root,node.offset+*node.limit);
+            if(node.limit && node.offset<=uint64_t(INT64_MAX)-*node.limit)limit_window_evaluation(children[0].root,node.offset+*node.limit,*connection_.context,*binder_);
             root=d::make_uniq<d::LogicalLimit>(node.limit?d::BoundLimitNode::ConstantValue(*node.limit):d::BoundLimitNode(),
                                              d::BoundLimitNode::ConstantValue(node.offset));
             root->children.push_back(std::move(children[0].root));

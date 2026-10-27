@@ -925,3 +925,10 @@ batch-w3-build.log cspark/cspark_pg构建通过；batch-w3-prefix.log注册专�
 固定DuckDB1.4.3源包 `src/optimizer/pushdown/pushdown_projection.cpp::PushdownProjection` 只对谓词引用的投影列检查volatile，并检查谓词自身CanThrow；id谓词可越过另一列含私有offset回调的投影。简单将Filter推到延迟投影下会继续隐藏已扫描行错误；正确实现须保持扫描顺序的前缀，取够OFFSET+LIMIT匹配行后才停止，且前缀内丢弃行的窗口错误仍可见。
 
 先补GraphAdapter缺失的有限filtered deferred-window校验，拒绝该未证明形状，避免继续返回错误成功。此为临时正确性准入修复，不算Filter能力实现或总目标完成；后续仍需上述需求边界实现，不以门禁替代交付。诊断入口--case window-consumer-audit保留独立PG期望并断言两条filtered语句明确0A000，分区案例只记录，不假称结果通过。构建/校验日志filtered-window-validation-build.log、filtered-window-validation.log。未重跑全量或恢复。
+
+
+## 纯Filter有限窗口的扫描前缀闭环
+
+基线1e2cc33。前端逐层替换投影字段，证明谓词为原始输入上的不可失败表达式、无分区且同序（当前显式排序证明限直接字段），保留窗口输出依赖/可失败谓词等门禁。Worker在完整原生窗口上增加私有COUNT(*) FILTER的“当前行之前”累积数，保留匹配计数<OFFSET+LIMIT的扫描前缀；依赖identity阻止Filter下推跨过延迟行求值。前缀内被丢弃行错误仍可见，后续未请求行不求值，帧/分区完整。Worker复核原生绑定形状/谓词纯度，证明不一致时错误，不静默退回旧错误路径。无新公共版本或PG执行系统；NTILE/聚合、分区、不同排序和输出依赖/可失败Filter未一并放开。
+
+最终构建filtered-prefix-final-build.log。首次修复诊断 `runs/pg-resident-74__vf_7/window-consumer-audit.json` 验证两个原失败SQL分别返回正确结果和保留请求错误。最终resident `filtered-prefix-final.log` 的7条结果/2错误/1门禁通过；只追加必要跨chunk夹具后 `filtered-prefix-cross-chunk.log` / `runs/pg-resident-ki08h_ns/filtered-window-prefix-acceptance.json` 共8条独立PG结果、2条错误及输出依赖Filter门禁通过，6000行源在2048边界后取OFFSET+LIMIT，未访问5999坏行。包含LAG/LEAD、FIRST/LAST/动态NTH、NULL谓词及NULL offset保护。`filtered-prefix-existing.log` / `runs/pg-resident-8qfky8z_/window-prefix-acceptance.json` 既有15结果/3错误通过；最终已重链接worker_local_plan_test与pg_adapter_test，filtered-prefix-core.log三项3/3（11.29秒）。Python编译、模块220文件及diff检查通过。新入口手动运行，未新增CTest注册；未重跑全量/恢复/物理多机或容量，未推送。

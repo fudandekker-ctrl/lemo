@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -763,7 +763,7 @@ def main():
             (root/'values-subqueries-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'recovery':recovery,'cached_relation_acl_revocation':True,'large_bound_bytes':len(large_wire.encode()),'workers':[worker_endpoint,peer_endpoint],'semantics':'existing scalar/mark producers plus complete-input VALUES; unsafe producer/cardinality/cell evaluation remains explicit gate'},indent=2)+'\n')
             print('PASS parameterized VALUES '+str(len(evidence))+' SQL queries',flush=True)
             return
-        if args.case in ('window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
+        if args.case in ('filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
             evidence=[];error_evidence=[]
             oracle_data=root/'aggregate-oracle';run([install/'bin/initdb','-D',oracle_data,'-A','trust','--no-locale','--encoding=UTF8'])
             oracle_log=(root/'aggregate-oracle.log').open('w');logs.append(oracle_log)
@@ -795,6 +795,27 @@ def main():
                         except Exception:raise AssertionError((sql,actual,wanted))
                         assert abs(av-bv)<=Decimal('1e-10')*max(1,abs(bv)),(sql,actual,wanted)
                 evidence.append({'sql':sql,'rows':len(rows)});return expected
+            if args.case=='filtered-window-prefix':
+                for sql in [
+                    'SELECT id,v FROM (SELECT id,LAG(id,CAST(0.0/(22-id) AS INTEGER),-1) OVER(ORDER BY id) v FROM business.items) s WHERE id>=1 ORDER BY id LIMIT 1',
+                    'SELECT id,v FROM (SELECT id,LEAD(id,CAST(0.0/(22-id) AS INTEGER),-1) OVER(ORDER BY id) v FROM business.items) s WHERE id>=1 ORDER BY id LIMIT 2 OFFSET 1',
+                    'SELECT id,v FROM (SELECT id,FIRST_VALUE(CAST(100.0/(22-id) AS INTEGER)) OVER(ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) v FROM business.items) s WHERE id>=2 ORDER BY id LIMIT 2',
+                    'SELECT id,v FROM (SELECT id,LAST_VALUE(CAST(100.0/(22-id) AS INTEGER)) OVER(ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) v FROM business.items) s WHERE id>=2 ORDER BY id LIMIT 2 OFFSET 1',
+                    'SELECT id,v FROM (SELECT id,NTH_VALUE(id,CASE WHEN id=22 THEN 0 ELSE 1 END) OVER(ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) v FROM business.items) s WHERE id>=2 ORDER BY id LIMIT 2',
+                    'SELECT id,v FROM (SELECT id,active,LAG(id,CAST(0.0/(22-id) AS INTEGER),-1) OVER(ORDER BY id) v FROM business.items) s WHERE active AND id>=1 ORDER BY id LIMIT 2',
+                    'SELECT id,v FROM (SELECT id,LAG(id,CASE WHEN id=0 THEN NULL ELSE CAST(0.0/(22-id) AS INTEGER) END,MOD(id,0)) OVER(ORDER BY id) v FROM business.items) s WHERE id>=1 ORDER BY id LIMIT 2',
+                    'SELECT id,v FROM (SELECT id,LAG(id,CAST(0.0/(5999-id) AS INTEGER),-1) OVER(ORDER BY id) v FROM generate_series(0,5999) t(id)) s WHERE id>=2048 ORDER BY id LIMIT 2 OFFSET 1',
+                ]:check(sql)
+                failures=[]
+                for denominator,limit in [('id',1),('22-id',22)]:
+                    sql='SELECT id,v FROM (SELECT id,LAG(id,CAST(100.0/('+denominator+') AS INTEGER),-1) OVER(ORDER BY id) v FROM business.items) s WHERE id>=1 ORDER BY id LIMIT '+str(limit)
+                    rows,errors,_,_=client.query(sql);expected,pg_errors,_,_=oracle_client.query(sql.replace('business.items','items'))
+                    assert errors and errors[0]['C']=='XX000' and pg_errors and pg_errors[0]['C']=='22012',(sql,rows,errors,expected,pg_errors)
+                    failures.append({'sql':sql,'cpp':errors[0]['C'],'pg':pg_errors[0]['C']})
+                sql='SELECT id,v FROM (SELECT id,LAG(id,CAST(0.0/(22-id) AS INTEGER),-1) OVER(ORDER BY id) v FROM business.items) s WHERE v>=1 ORDER BY id LIMIT 1'
+                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
+                (root/'filtered-window-prefix-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':failures,'output_dependent_filter_gate':sql},indent=2)+'\n')
+                print('PASS filtered window prefix '+str(len(evidence))+' PG results, two errors and output-dependent gate',flush=True);return
             if args.case=='window-consumer-audit':
                 probes=[
                     ('filtered_stop','SELECT id,v FROM (SELECT id,LAG(id,CAST(0.0/(22-id) AS INTEGER),-1) OVER(ORDER BY id) v FROM business.items) s WHERE id>=1 ORDER BY id LIMIT 1'),
@@ -804,7 +825,8 @@ def main():
                 results=[]
                 for name,sql in probes:
                     expected,pg_errors,_,_=oracle_client.query(sql.replace('business.items','items'));rows,errors,_,_=client.query(sql)
-                    if name.startswith('filtered_'):assert not rows and errors and errors[0]['C']=='0A000' and 'demand-preserving consumer boundary' in errors[0]['M'],(name,rows,errors)
+                    if name=='filtered_stop':assert not errors and not pg_errors and rows==expected,(name,rows,errors,expected,pg_errors)
+                    if name=='filtered_skipped_error':assert not rows and errors and pg_errors and errors[0]['C']=='XX000' and pg_errors[0]['C']=='22012',(name,rows,errors,expected,pg_errors)
                     results.append({'name':name,'sql':sql,'expected':expected,'pg_errors':pg_errors,'actual':rows,'errors':errors,'matches':not errors and not pg_errors and rows==expected})
                 (root/'window-consumer-audit.json').write_text(json.dumps({'baseline':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),'probes':results},indent=2)+'\n')
                 print('AUDIT '+','.join(r['name']+('=result-match' if r['matches'] else '=inspect-errors') for r in results),flush=True);return

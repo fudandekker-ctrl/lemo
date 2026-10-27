@@ -59,7 +59,7 @@
 | NTILE（v54） | PG17.4 windowfuncs.c::window_ntile | INTEGER nullable；分区首次非NULL桶数初始化、完整行数分桶、后续参数不求值；帧独立，有限直链LIMIT有请求域保护 | [契约](../reference/sql-foundations.md#ntile-v54)与[本轮证据](../work-items/sql-foundations.md)，更一般消费者/条件求值域仍继续审计 |
 | FIRST_VALUE / LAST_VALUE / NTH_VALUE | expressions/windowExpressions.scala (NthValue/First/Last)；PG windowfuncs.c | v49描述保留类型/NULL；v51可失败value只在所选帧行计算，NTH索引在当前行计算、NULL不访问value、非正数报错；既有帧及EXCLUDE保持 | [帧取值契约](../reference/sql-foundations.md#frame-values-v49)与[本任务证据](../work-items/sql-foundations.md)；NTILE另见v54；整数/DECIMAL RANGE偏移见v55，浮点见v56，DATE/TIMESTAMP日历偏移见v59，其他时间键和需求域继续补齐 |
 | PERCENT_RANK / CUME_DIST | expressions/windowExpressions.scala (PercentRank/CumeDist) | v46非空DOUBLE，完整分区/peer、单行/无排序，独立及混合窗口 | [本任务证据](../work-items/sql-foundations.md)，帧敏感取值函数见下一行，NTILE另见v54 |
-| LAG / LEAD | expressions/windowExpressions.scala (FrameLessOffsetWindowFunction) | v45类型化描述；v50可失败value/offset/default按目标行/当前行及越界需求执行，NULL offset和目标NULL分别保持；INTEGER动态偏移与同spec顺序，RESPECT NULLS；与Spark常量限制区分 | pg_window_prefix补同序无分区LIMIT的value/default及可失败动态offset需求；Filter/分区有限消费者仍有缺口。pg_lazy_offset/pg_lag_lead、worker_local_plan跨chunk、协议旧版本门禁与保存图恢复，见[当前证据](../work-items/sql-foundations.md)及[来源历史](../work-items/lag-lead.md) |
+| LAG / LEAD | expressions/windowExpressions.scala (FrameLessOffsetWindowFunction) | v45类型化描述；v50可失败value/offset/default按目标行/当前行及越界需求执行，NULL offset和目标NULL分别保持；INTEGER动态偏移与同spec顺序，RESPECT NULLS；与Spark常量限制区分 | pg_window_prefix补同序无分区LIMIT的value/default及可失败动态offset需求；纯输入Filter、无分区同序有限前缀已补；输出依赖/可失败Filter及分区有限消费者仍有缺口。pg_lazy_offset/pg_lag_lead、worker_local_plan跨chunk、协议旧版本门禁与保存图恢复，见[当前证据](../work-items/sql-foundations.md)及[来源历史](../work-items/lag-lead.md) |
 | 窗口聚合参数按选中行求值 | PG17.4 nodeWindowAgg.c；已有原生表达式与聚合函数 | 可失败参数先选帧及EXCLUDE，再求值；空帧不触发参数错误，选中行错误保留；REGR_COUNT全部参数先求值后判NULL；支持完整分区和简单无分区LIMIT前缀 | [契约](../reference/sql-foundations.md#window-aggregate-arguments)及[证据](../work-items/sql-foundations.md)；Filter/分区有限消费者明确拒绝，状态溢出及一般需求域继续补齐；非性能/容量证明 |
 | 比较 ANY / ALL | optimizer/subquery.scala；PG17.4 nodeSubplan.c | v47不相关单列六种比较，ALL以否定比较Mark后NOT；NULL/空/重复和完整右侧域保持 | [本任务证据](../work-items/sql-foundations.md)；一般关联Apply和多列量化仍待补 |
 | 不相关EXISTS/NOT EXISTS InitPlan | PG17.4 subselect.c / nodeSubplan.c；既有Limit/COUNT关系 | 多列/NULL输入只按行存在判断，BOOLEAN NOT NULL；空/分组/HAVING/集合/原LIMIT/OFFSET及CTE保留；条件位置的可失败子图仍拒绝，待需求域 | [契约](../reference/sql-foundations.md#exists-initplan)与[本任务证据](../work-items/sql-foundations.md)；37条专项及停PG保存DAG恢复，不代表一般Apply完成 |
@@ -114,3 +114,5 @@ M2：纯等值关联过滤下的单列严格比较IN/ANY/ALL已接入，包含NU
 M3：两层相关标量（内层纯MAX/COUNT）已沿现有去关联/基数守卫执行；先准备词法子查询并刷新hasSubLinks。见[准备顺序](../reference/sql-foundations.md#两层相关标量准备顺序m3)。不外推为任意深度或一般可失败相关生产者。
 
 M4：UUID/bytea纯等值相关标量及组后恒定候选已贯通，复用PG多态ANY_VALUE签名和C++MIN/COUNT；零行NULL、一行真实值、多行错误保持，见[类型候选契约](../reference/sql-foundations.md#uuidbytea-相关标量候选值m4)。
+
+Filter有限窗口前缀：纯原始字段谓词、无分区同序LIMIT/OFFSET已接，含扫描后丢弃行的错误保留；详见[需求契约](../reference/sql-foundations.md#filter-后的有限窗口前缀需求)。复杂谓词/窗口输出依赖、分区及不同排序保留限制。

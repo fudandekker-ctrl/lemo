@@ -179,7 +179,7 @@ PG17.4 windowfuncs.c与固定DuckDB1.4.3 window_rank_function.cpp的分区/peer�
 
 既有 window 节点以有类型参数向量保存方向、value、INTEGER offset 和同共同类型 default；输出跟在聚合、排名之后，默认值只替换不存在的目标行，目标 NULL 和 NULL offset 均保留 NULL。分区域由 master 沿既有窗口 Hash/Gather 契约保证，Worker 原生绑定，同 spec 所有输出共享同一行顺序。offset 行访问与帧内聚合范围分开，但 PG frame offset 的独立 NULL/负值检查须保留。
 
-固定PG按需计算参数而DuckDB原生窗口提前计算。v45–49继续只允许安全参数；v50在原window_offsets描述上开放已有表达式范围内的可失败参数。同序、无分区的有限消费者会在完整定位窗口之后、可失败value/default投影之前截取OFFSET+LIMIT前缀，避免未请求行提前错误；相反排序或输出依赖排序保持完整需求。可失败offset由原生完整分区的原始字段LIST与行号定位，在当前请求行先求offset；NULL直接NULL，越界只求当前行default，否则只求目标行value。目标位置以私有宽整数计算，避免符号反转溢出；已有不可失败offset路径保持。Filter/分区有限消费者掩码仍需后续实现。offset属于当前行；NULL offset直接NULL。Worker对可失败value/default先在同一个原生Window内移动value引用的原始字段及独立存在标记，再以typed CASE保护：越界只计算当前行default，存在目标只在该目标字段上计算value，不把目标NULL误作越界。私有原始字段/标记在最终投影剔除，聚合、排名、其他取值函数与原公开Schema保持；完整分区、OutputTracker与Attempt不变。offset沿当前行求值，既有非volatile/受控函数准入不变，未开放任意UDF。
+固定PG按需计算参数而DuckDB原生窗口提前计算。v45–49继续只允许安全参数；v50在原window_offsets描述上开放已有表达式范围内的可失败参数。同序、无分区的有限消费者会在完整定位窗口之后、可失败value/default投影之前截取OFFSET+LIMIT前缀，避免未请求行提前错误；相反排序或输出依赖排序保持完整需求。可失败offset由原生完整分区的原始字段LIST与行号定位，在当前请求行先求offset；NULL直接NULL，越界只求当前行default，否则只求目标行value。目标位置以私有宽整数计算，避免符号反转溢出；已有不可失败offset路径保持。原始输入纯Filter的同序无分区有限需求已接，见本文Filter契约；输出依赖/可失败Filter及分区有限消费者掩码仍需后续实现。offset属于当前行；NULL offset直接NULL。Worker对可失败value/default先在同一个原生Window内移动value引用的原始字段及独立存在标记，再以typed CASE保护：越界只计算当前行default，存在目标只在该目标字段上计算value，不把目标NULL误作越界。私有原始字段/标记在最终投影剔除，聚合、排名、其他取值函数与原公开Schema保持；完整分区、OutputTracker与Attempt不变。offset沿当前行求值，既有非volatile/受控函数准入不变，未开放任意UDF。
 
 v50保留v49字节布局，校验器及master新造片段保留最低版本；旧版本不得接受新求值语义。固定DOUBLE零除/CAST舍入规则不因lazy扩展改变；SQLSTATE仍沿既有错误通道，不承诺全部PG错误码。来源历史见[LAG/LEAD](../work-items/lag-lead.md)，当前SQL/Worker/恢复证据见[持续交付](../work-items/sql-foundations.md)。
 
@@ -468,3 +468,12 @@ EXISTS(p OR q)按相同RHS关系域分成EXISTS(p) OR EXISTS(q)，相关AND/OR�
 PG17.4的pg_aggregate.dat提供any_value(anyelement)，但无MIN(uuid/bytea)签名。纯等值相关标量使用该多态签名保存合法PG Aggref，owned转换仅在UUID/bytea类型把ANY_VALUE降低为原生MIN候选；MIN是一个非NULL候选值选择，全部NULL仍为NULL。独立COUNT(*)与既有标量守卫决定零/一/多行语义，多行不能因选出候选值被当作成功。分组外层的恒定候选也复用该签名；INTEGER/BOOLEAN继续使用原MIN/BOOL_OR签名。业务聚合与执行均在C++，不调用PG Executor。
 
 类型NULL、无匹配、CTE、DISTINCT及外层GROUP BY已验；bytea使用真实非NULL字节值。没有新增公共协议或放开普通PG MIN(uuid/bytea)绑定，也不宣称所有聚合/类型/嵌套组合均已贯通。
+
+
+## Filter 后的有限窗口前缀需求
+
+无分区、同窗口顺序的正数有限LIMIT/OFFSET，当Filter只依赖原始输入字段且可证明不会失败时，可以保留原扫描前缀：在完整原生窗口之上，用相同排序的私有COUNT(*) FILTER计数“当前行之前”的匹配数，仅在该数小于OFFSET+LIMIT时保留当前行。故包含最后所需匹配行，包含此前所有被丢弃行；匹配不足时保留全部扫描行。没有缩短窗口分区、帧或目标行可访问范围。
+
+延迟窗口公开投影的每个输出携带该行延迟窗口表达式作为额外求值依赖，私有VOLATILE identity防止原生Filter穿过投影隐藏被扫描行的窗口错误；它不引入业务非确定性。原Filter、排序、OFFSET和LIMIT仍保留。纯谓词的私有计数可以读取完整输入，但不能调用可失败/volatile表达式或依赖窗口输出。原字段Schema与公共LocalPlan版本不变，Worker从自有关系重建该局部形状。
+
+前端沿投影逐层替换字段，证明Filter字段均来自窗口输入，输出顺序直接字段与窗口一致且无分区；Worker再核对绑定后的形状与纯度，不匹配时明确错误，不退回错误的成功路径。现验LAG/LEAD偏移及value/default、FIRST/LAST、动态NTH的此类消费。窗口输出依赖Filter、可失败谓词、不同排序、分区有限需求与复杂多窗口仍未由本批放开；NTILE/聚合有限Filter仍沿原门禁，不因复用回调而扩大声明。

@@ -949,6 +949,35 @@ public:
         // the task-private, partition-free prefix lowering can currently prove.
         // Reject that unresolved shape instead of exposing eager parameter errors.
         std::map<uint32_t,const LocalPlanNode *> nodes;for(const auto &node:graph().nodes)nodes.emplace(node.id,&node);
+        auto filtered_prefix_safe=[&](const LocalPlanNode &limit){
+            std::vector<Expression> predicates;std::vector<LocalSortKey> orders;bool ordered=false,filtered=false;
+            auto current=nodes.at(limit.children[0]);
+            for(unsigned depth=0;depth<64;++depth){
+                if(is_window_node(current->kind)){
+                    if(!filtered || !current->expressions.empty() || *limit.limit>uint64_t(INT64_MAX) || limit.offset>uint64_t(INT64_MAX)-*limit.limit)return false;
+                    if(ordered){if(orders.size()!=current->sort_keys.size())return false;
+                        for(size_t i=0;i<orders.size();++i){const auto &a=orders[i],&b=current->sort_keys[i];
+                            if(a.descending!=b.descending || a.nulls_first!=b.nulls_first || a.expression->kind!=ExpressionKind::Column || b.expression->kind!=ExpressionKind::Column || a.expression->column_id!=b.expression->column_id)return false;
+                        }
+                    }
+                    const auto &schema=nodes.at(current->children[0])->schema;
+                    std::function<bool(const Expression &)> raw=[&](const Expression &value){if(value->kind==ExpressionKind::Column)return std::any_of(schema.begin(),schema.end(),[&](const auto &field){return field.id==value->column_id;});for(const auto &child:value->children)if(!raw(child))return false;return true;};
+                    for(const auto &predicate:predicates)if(expression_requires_acceptance(predicate) || !raw(predicate))return false;
+                    return true;
+                }
+                if(current->children.size()!=1)return false;
+                if(current->kind==LocalNodeKind::Filter){if(!current->predicate)return false;predicates.push_back(*current->predicate);filtered=true;}
+                else if(current->kind==LocalNodeKind::Sort){if(!ordered){orders=current->sort_keys;ordered=true;}}
+                else if(current->kind==LocalNodeKind::Project){
+                    std::function<Expression(const Expression &)> inline_fields=[&](const Expression &value)->Expression{
+                        if(value->kind==ExpressionKind::Column){for(size_t i=0;i<current->schema.size();++i)if(current->schema[i].id==value->column_id)return current->expressions.at(i);return value;}
+                        auto copy=*value;copy.children.clear();for(const auto &child:value->children)copy.children.push_back(inline_fields(child));return std::make_shared<const BoundExpression>(std::move(copy));};
+                    for(auto &predicate:predicates)predicate=inline_fields(predicate);for(auto &order:orders)order.expression=inline_fields(order.expression);
+                }else return false;
+                current=nodes.at(current->children[0]);
+            }
+            return false;
+        };
         for(const auto &limit:graph().nodes)if(limit.kind==LocalNodeKind::Limit && limit.limit && *limit.limit){
             auto calendar=nodes.at(limit.children[0]);
             for(unsigned depth=0;depth<64;++depth){
@@ -971,8 +1000,13 @@ public:
                     for(const auto &w:current->window_values)if(w.kind!=LocalValueWindowKind::Ntile){
                         deferred_value|=expression_requires_acceptance(w.value);
                         if(w.index)deferred_value|=expression_requires_acceptance(*w.index);
+                        if(w.kind==LocalValueWindowKind::Nth && w.index){
+                            auto index=*w.index;
+                            if(index->kind==ExpressionKind::Cast && index->children.size()==1 && index->children[0]->kind==ExpressionKind::Integer && index->children[0]->integer>0 && index->children[0]->integer<=INT32_MAX)index=index->children[0];
+                            deferred_value|=!(index->kind==ExpressionKind::Null || (index->kind==ExpressionKind::Integer && index->integer>0));
+                        }
                     }
-                    require(!filtered || !deferred_value,"filtered deferred window LIMIT requires a demand-preserving consumer boundary");
+                    require(!filtered || !deferred_value || filtered_prefix_safe(limit),"filtered deferred window LIMIT requires a demand-preserving consumer boundary");
                     bool aggregate_fallible=false;
                     for(const auto &a:current->aggregates){
                         if(a.argument)aggregate_fallible|=expression_requires_acceptance(*a.argument);

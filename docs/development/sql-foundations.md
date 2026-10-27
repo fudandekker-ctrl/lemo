@@ -53,3 +53,5 @@ M2已补纯等值关联过滤下单列严格比较IN/ANY/ALL，按关联关系�
 M3修复词法子查询准备顺序与hasSubLinks状态刷新；两层相关标量的内层纯MAX/COUNT先去关联，外层沿既有基数守卫，含零/一/多行、NULL/重复及CTE组合。一般嵌套可失败/跨层生产者仍受门禁，见[收口审计](sql-foundations-closeout.md)。
 
 M4已接UUID/bytea纯等值相关标量候选值：PG多态ANY_VALUE描述降低到C++MIN候选，COUNT独立保留零/一/多行语义；NULL、真实字节值、CTE、DISTINCT与分组已验。M1–M4固定主路径已逐项聚焦验收，继续进行原八项证据收口，尚不宣布总目标完成。
+
+已继续实现Filter有限窗口前缀需求：不以临时门禁作为交付，在完整窗口之上按纯谓词累计匹配数保留实际扫描前缀，防止原生Filter下推跳过前缀内窗口错误。无分区同序LAG/LEAD与帧取值消费者已聚焦验证；窗口输出依赖/可失败谓词及分区仍受控，见[具体契约](../reference/sql-foundations.md#filter-后的有限窗口前缀需求)。
