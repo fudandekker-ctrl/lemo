@@ -561,4 +561,4 @@ LIMIT 0把原纯输入置空，保留关系/函数权限身份和包装的相关
 参数化切片的当前缺口已按阶段复核：SQL PREPARE成功，但相关标量、量化及全局聚合的LIMIT $1/OFFSET $2在多组EXECUTE绑定值下仍0A000。不能把一次绑定值写进缓存Query/计划来冒充参数支持，也不能用强制custom plan掩盖generic plan缺口。现有post-parse转换在绑定前完成，后续 owned_expr 的参数值只属于本次Portal；完整支持需要保留边界表达式及按实际消费触发的非负检查。空RHS、外层空输入和未消费CASE分支的错误需求必须分别验证，尚未实现的运行期守卫属于既有架构内的实现工作。
 
 
-运行期边界守卫的底层契约已完成LocalPlan v67：`__cspark_slice_bounds(value, limit, offset)`仅在消费时依次检查OFFSET/LIMIT负值，NULL边界有效，value类型与NULL性原样保留；不能因value为NULL就略过负值检查。Worker原生表达式直接执行，不转回PG或通过业务SQL生成执行。CASE未选分支与空外层输入已有聚焦证明。PG参数化切片转换、泛型缓存与实际Portal绑定的接入仍未完成，前述SQL EXECUTE缺口继续存在。见[协议](protocols/task.md#localplan-v67-切片边界消费守卫)。
+运行期边界守卫的底层契约已完成LocalPlan v67：`__cspark_slice_bounds(value, limit, offset)`仅在消费时依次检查OFFSET/LIMIT负值，NULL边界有效，value类型与NULL性原样保留；不能因value为NULL就略过负值检查。Worker原生表达式直接执行，不转回PG或通过业务SQL生成执行。CASE未选分支与空外层输入已有聚焦证明。PG签名转换桥已接入，新部署建立仅供转换的pg_catalog.cspark_slice_bounds(anyelement,bigint,bigint)，PG函数体拒绝计算；实际表达式仍由C++执行。直接守卫已验证Portal绑定、force_custom_plan/force_generic_plan、缓存撤权、VALUES与有限投影消费。普通VALUES即使没有PARAM_EXEC，只要含消费守卫也沿单行种子与延迟消费路径处理；需要完整排序时不能截断未选行。完整参数化切片改写仍未接入，前述SQL EXECUTE缺口继续存在。见[协议](protocols/task.md#localplan-v67-切片边界消费守卫)。

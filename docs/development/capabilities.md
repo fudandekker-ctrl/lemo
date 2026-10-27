@@ -137,4 +137,4 @@ searched CASE、COALESCE、AND/OR/NOT内的生成嵌套标量基数状态已按�
 
 纯相关比较已接SMALLINT/INTEGER/BIGINT到无约束NUMERIC的精确扩宽，含DECIMAL量化/标量相关键、组后及INT64最小值相邻值比较；窄化/未知精度调整仍受控。PG纯GROUP BY的Group节点已统一承接，常量键消去后的空输入仍零行，详见[类型与Group契约](../reference/sql-foundations.md#整数与numeric的无损关联扩宽及普通group)。
 
-LocalPlan v67新增切片边界消费守卫，Worker/协议已闭环；PG参数化LIMIT/OFFSET尚未接入。该底层能力不是SQL参数化切片验收，见[协议契约](../reference/protocols/task.md#localplan-v67-切片边界消费守卫)。
+LocalPlan v67新增切片边界消费守卫，Worker/协议及PG签名桥已闭环，直接守卫通过Portal参数与custom/generic缓存检查；完整PG参数化LIMIT/OFFSET改写尚未接入。该底层能力不是SQL参数化切片验收，见[协议契约](../reference/protocols/task.md#localplan-v67-切片边界消费守卫)。

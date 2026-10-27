@@ -1126,3 +1126,14 @@ constant-slice-build.log构建通过（仅既有copyObject指针类型警告）�
 首轮slice-guard-build.log因测试误用boolean_expression接口编译失败，修正后最终依赖构建slice-guard-delivery-build.log通过。首轮slice-guard-tests.log发现reader还用number(66)，修正后slice-guard-codec-tests.log实际module_boundaries/worker_local_plan/local_plan 3/3通过（10.19秒）；后补伪装旧版本解码围栏，slice-guard-delivery-tests.log pg_adapter/local_plan 2/2通过（0.95秒）。Worker功能与制品未再改，不重复9.60秒Worker专项；cspark/cspark_pg及受影响测试目标均已重链接，没有使用旧二进制替代构建失败。diff与改动本地链接检查通过，无全量/恢复/性能重跑。
 
 这是参数化切片所需的类型/协议/Worker基础，PG转换、Portal参数与generic/custom缓存矩阵尚未接入，不把底层守卫算作SQL参数化能力。value的任意可失败生产者错误优先级也不由该原生函数单独解决；接入必须保护无效边界的生产者并在实际消费点校验，包括空RHS与未选CASE。前批三类EXECUTE缺口继续存在。当前功能尚无新PG SQL签名，不修改旧部署；下一批接入时建立所需新支持部署并验证权限/缓存。未推送，总目标active。
+
+
+## 切片消费守卫的PG签名桥与缓存/需求域
+
+基线983b30d。新增pg_catalog.cspark_slice_bounds(anyelement,bigint,bigint)仅供转换的VOLATILE C签名，PG函数体明确拒绝执行；owned_expr生成既有CSPARK_PG_SCALAR并由注册表提升LocalPlan67。新pg_frontend init目录bootstrap建立签名，未修改旧bootstrapped部署或PG core/install。扩展既有延迟守卫识别与PG排序恢复，函数类别仍沿v67协议/Worker实现，不调用PG计算。
+
+slice-guard-pg-resident.log实际暴露普通VALUES无PARAM_EXEC时未进入延迟消费，LIMIT 1仍提前报第二行负值。GraphAdapter现将含守卫的普通VALUES也接既有单行种子/输入Values及有限消费规则，不另写值切片机制；guard元数据用于推导/需求检查，不能当作基数候选或错误状态替代。已有has_cardinality_check等内部检查改名deferred_check，清除守卫只用于纯度检查副本，不影响实际校验表达式。
+
+slice-guard-pg-values-build.log最终功能构建通过；runs/pg-resident-wv6xqewa/slice-guard-acceptance.json实际25项精确检查：force_custom_plan/force_generic_plan各六组绑定值、三类负值（NULL value仍校验，两负值先OFFSET），CASE/空输入、排序后有限投影、普通VALUES有限/零消费；需要完整排序的VALUES仍报负LIMIT。slice-guard.bound实际包含CSPARK_LOCAL_PLAN67与新函数。缓存准备语句撤销EXECUTE后42501，初次ACL夹具用未授权master角色失败记录在slice-guard-pg-delivery.log；改用夹具已授权cspark_reader后通过，不扩大master授权。
+
+runs/pg-resident-2eb88zgv/deferred-scalar-acceptance.json旧VALUES标量消费/错误/恢复专项通过；slice-guard-pg-core.log pg_adapter/module_boundaries 2/2通过（0.62秒）。Python语法、diff与改动链接检查通过；Worker/v67编解码功能未改，复用前批对应证据，不重复全量/性能验收。该签名桥和直接参数守卫不是完整的LIMIT $1/OFFSET $2转换，原三类SQL EXECUTE缺口仍待接入；不能提前宣布参数化切片完成。未推送，总目标active。

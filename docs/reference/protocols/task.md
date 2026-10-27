@@ -120,4 +120,4 @@ v63追加IntegerSeries节点种类，复用既有Schema及expressions段，不�
 
 v67新增标量函数`__cspark_slice_bounds(value, limit, offset)`，后两参数必须BIGINT、允许NULL；结果类型与NULL性仅来自value。消费该表达式时先检查OFFSET再检查LIMIT，负值分别报错；NULL边界不报错，value本身包括NULL原样透传。未消费CASE分支或空外层输入不得提前检查。它负责边界校验，不负责取行，也不把NULL LIMIT变成0。value生产者仍遵循原消费域；PG接入还须遮蔽无效边界造成的提前基数/算术错误，不能据此宣称任意value计算的错误优先级已解决。
 
-节点布局沿v66，新增表达式能力要求v67，v66及更早计划拒绝携带此函数。当前完成Worker与编解码契约，PG参数化切片尚未接入；不能据此宣称LIMIT $1/OFFSET $2已支持，也不复用标量基数错误伪装切片错误。
+节点布局沿v66，新增表达式能力要求v67，v66及更早计划拒绝携带此函数。当前完成Worker、编解码与PG签名转换桥；直接守卫的Portal参数、custom/generic缓存及撤权已验证，但完整PG参数化切片改写尚未接入；不能据此宣称LIMIT $1/OFFSET $2已支持，也不复用标量基数错误伪装切片错误。

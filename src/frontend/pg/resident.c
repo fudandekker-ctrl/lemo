@@ -21,6 +21,7 @@ PG_FUNCTION_INFO_V1(cspark_source_ddl);
 PG_FUNCTION_INFO_V1(cspark_count_transition);
 PG_FUNCTION_INFO_V1(cspark_compile);
 PG_FUNCTION_INFO_V1(cspark_scalar_value);
+PG_FUNCTION_INFO_V1(cspark_slice_bounds);
 PG_FUNCTION_INFO_V1(cspark_fdw_handler);
 PG_FUNCTION_INFO_V1(cspark_fdw_validator);
 void _PG_init(void);
@@ -205,4 +206,9 @@ Datum cspark_count_transition(PG_FUNCTION_ARGS) {
 /* Signature-only owned scalar cardinality guard; never execute business SQL here. */
 Datum cspark_scalar_value(PG_FUNCTION_ARGS) {
     (void)fcinfo;cspark_pg_unsupported("scalar cardinality guard requires C++ execution");PG_RETURN_NULL();
+}
+
+/* Signature only: validation belongs to the owned C++ consumption scope. */
+Datum cspark_slice_bounds(PG_FUNCTION_ARGS) {
+    (void)fcinfo;cspark_pg_unsupported("slice bound guard requires C++ execution");PG_RETURN_NULL();
 }

@@ -492,9 +492,9 @@ class GraphAdapter {
         if((e->kind==ExpressionKind::IsNull || e->kind==ExpressionKind::IsNotNull) && e->children.size()==1){auto value=series_literal(e->children[0],depth+1);return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false,0,0,{},{},int64_t((value->kind==ExpressionKind::Null)==(e->kind==ExpressionKind::IsNull)),{}});}
         throw std::invalid_argument("integer series requires a pure bound argument");
     }
-    bool has_cardinality_check(const Expression &e) {
-        if(e->kind==ExpressionKind::Scalar && e->name=="__cspark_scalar_value")return true;
-        for(const auto &child:e->children)if(has_cardinality_check(child))return true;return false;
+    bool has_deferred_check(const Expression &e) {
+        if(e->kind==ExpressionKind::Scalar && (e->name=="__cspark_scalar_value" || e->name=="__cspark_slice_bounds"))return true;
+        for(const auto &child:e->children)if(has_deferred_check(child))return true;return false;
     }
     void limit_deferred_values() {
         // At most one empty-input filter per existing LIMIT. Keep node references
@@ -524,7 +524,7 @@ class GraphAdapter {
                     }
                     const auto count=*limit.limit>UINT64_MAX-limit.offset?UINT64_MAX:*limit.limit+limit.offset;const auto rows=node.expressions.size()/node.schema.size();
                     if(!complete && count<rows)node.expressions.resize(size_t(count)*node.schema.size());
-                    bool remaining=false;for(const auto &e:node.expressions)remaining|=has_cardinality_check(e);
+                    bool remaining=false;for(const auto &e:node.expressions)remaining|=has_deferred_check(e);
                     if(!remaining)deferred_values_.erase(id);found=true;break;
                 }
                 if(node.children.size()!=1)break;
@@ -535,9 +535,9 @@ class GraphAdapter {
             if(!found){std::set<uint32_t> seen;require(!contains(limit.children[0],seen),"deferred scalar VALUES requires a complete, sorted or simple prefix consumer");}
         }
     }
-    Expression without_cardinality_check(const Expression &e) {
-        if(e->kind==ExpressionKind::Scalar && e->name=="__cspark_scalar_value")return null_expression(e->type);
-        auto value=*e;value.children.clear();for(const auto &child:e->children)value.children.push_back(without_cardinality_check(child));return std::make_shared<const BoundExpression>(std::move(value));
+    Expression without_deferred_check(const Expression &e) {
+        if(e->kind==ExpressionKind::Scalar && (e->name=="__cspark_scalar_value" || e->name=="__cspark_slice_bounds"))return null_expression(e->type);
+        auto value=*e;value.children.clear();for(const auto &child:e->children)value.children.push_back(without_deferred_check(child));return std::make_shared<const BoundExpression>(std::move(value));
     }
     void limit_scalar_projections() {
         // The cardinality guard belongs to the requested output rows. A global
@@ -555,16 +555,16 @@ class GraphAdapter {
                 if(shared.count(current) || consumers[current]!=1)break;
                 if(node.kind==LocalNodeKind::Sort && node.children.size()==1){sorted_above=true;current=node.children[0];continue;}
                 if(node.kind==LocalNodeKind::Project && node.children.size()==1){
-                    for(const auto &value:node.expressions)if(has_cardinality_check(value)){project=&node;break;}
+                    for(const auto &value:node.expressions)if(has_deferred_check(value)){project=&node;break;}
                     current=node.children[0];continue;
                 }
                 if(node.kind==LocalNodeKind::Filter && node.children.size()==1){
-                    require(!node.predicate || !has_cardinality_check(*node.predicate),"finite scalar-subquery predicate requires demand-sensitive filtering");
+                    require(!node.predicate || !has_deferred_check(*node.predicate),"finite scalar-subquery predicate requires demand-sensitive filtering");
                     // A Filter above a scalar Project needs a row mask, not
                     // the unfiltered prefix. Keep that unresolved shape fenced.
                     {std::set<uint32_t> seen;
                         std::function<bool(uint32_t)> guarded=[&](uint32_t id){if(!seen.insert(id).second || shared.count(id))return false;const auto &n=*nodes.at(id);
-                            for(const auto &value:n.expressions)if(has_cardinality_check(value))return true;
+                            for(const auto &value:n.expressions)if(has_deferred_check(value))return true;
                             for(auto child:n.children)if(guarded(child))return true;return false;};
                         require(!guarded(node.children[0]),"finite filtered scalar projection requires a consumer row mask");
                     }
@@ -866,10 +866,10 @@ public:
                     }
                     if(!type)type=infer(op.values[column]);inferring_=prior;
                     node.schema.push_back({column+1,"__n"+std::to_string(next_)+"_f"+std::to_string(column+1),*type,true});}
-                bool parameterized=false;
-                std::function<void(const CsparkPgExpr *)> has_parameter=[&](const CsparkPgExpr *e){require(e,"missing VALUES cell");parameterized|=e->kind==CSPARK_PG_EXEC_PARAM;for(uint32_t i=0;i<e->children;++i)has_parameter(e->args[i]);};
+                bool parameterized=false,deferred_guard=false;
+                std::function<void(const CsparkPgExpr *)> has_parameter=[&](const CsparkPgExpr *e){require(e,"missing VALUES cell");parameterized|=e->kind==CSPARK_PG_EXEC_PARAM;deferred_guard|=e->kind==CSPARK_PG_SCALAR && (text(e->value)=="__cspark_scalar_value" || text(e->value)=="__cspark_slice_bounds");for(uint32_t i=0;i<e->children;++i)has_parameter(e->args[i]);};
                 for(uint32_t cell=0;cell<op.value_rows*op.outputs;++cell)has_parameter(op.values[cell]);
-                if(parameterized){
+                if(parameterized || deferred_guard){
                     LocalPlanNode seed;seed.kind=LocalNodeKind::Values;seed.schema={{1,"__values_one",{},false}};seed.expressions={integer_expression(1)};
                     auto input=append(std::move(seed),{});
                     std::vector<CsparkPgOutput> targets(op.value_rows*op.outputs);
@@ -879,8 +879,8 @@ public:
                     std::set<uint32_t> seen;require(demand_safe_relation(input.node,seen),"VALUES cell subquery requires demand-safe producer or deferred parameter execution");
                     node.children={input.node};
                     for(uint32_t cell=0;cell<op.value_rows*op.outputs;++cell){auto value=cast_expression(expression(op.values[cell],{input}),node.schema[cell%op.outputs].type);
-                        require(!expression_requires_acceptance(without_cardinality_check(value)),"VALUES cell expression requires deferred parameter execution");node.expressions.push_back(std::move(value));}
-                    graph().version=std::max<uint32_t>(graph().version,57);bool checked=false;for(const auto &e:node.expressions)checked|=has_cardinality_check(e);
+                        require(!expression_requires_acceptance(without_deferred_check(value)),"VALUES cell expression requires deferred parameter execution");node.expressions.push_back(std::move(value));}
+                    graph().version=std::max<uint32_t>(graph().version,57);bool checked=false;for(const auto &e:node.expressions)checked|=has_deferred_check(e);
                     auto value=append(std::move(node),{});if(checked)deferred_values_.insert(value.node);views_.emplace(op.id,std::move(value));continue;
                 }
                 for(uint32_t cell=0;cell<op.value_rows*op.outputs;++cell)node.expressions.push_back(cast_expression(expression(op.values[cell],{}),node.schema[cell%op.outputs].type));

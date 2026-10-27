@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -763,7 +763,7 @@ def main():
             (root/'values-subqueries-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'recovery':recovery,'cached_relation_acl_revocation':True,'large_bound_bytes':len(large_wire.encode()),'workers':[worker_endpoint,peer_endpoint],'semantics':'existing scalar/mark producers plus complete-input VALUES; unsafe producer/cardinality/cell evaluation remains explicit gate'},indent=2)+'\n')
             print('PASS parameterized VALUES '+str(len(evidence))+' SQL queries',flush=True)
             return
-        if args.case in ('constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
+        if args.case in ('slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
             evidence=[];error_evidence=[]
             oracle_data=root/'aggregate-oracle';run([install/'bin/initdb','-D',oracle_data,'-A','trust','--no-locale','--encoding=UTF8'])
             oracle_log=(root/'aggregate-oracle.log').open('w');logs.append(oracle_log)
@@ -795,6 +795,42 @@ def main():
                         except Exception:raise AssertionError((sql,actual,wanted))
                         assert abs(av-bv)<=Decimal('1e-10')*max(1,abs(bv)),(sql,actual,wanted)
                 evidence.append({'sql':sql,'rows':len(rows)});return expected
+            if args.case=='slice-guard':
+                results=[]
+                for mode in ['force_custom_plan','force_generic_plan']:
+                    query('SET plan_cache_mode='+mode)
+                    query('PREPARE checked_slice(integer,bigint,bigint) AS VALUES (pg_catalog.cspark_slice_bounds($1,$2,$3))')
+                    for value,limit,offset in [('7','NULL','NULL'),('NULL','1','0'),('-8','0','2'),('9','100','0'),('11','NULL','3'),('12','4','NULL')]:
+                        sql=f'EXECUTE checked_slice({value},{limit},{offset})';rows,errors,_,_=client.query(sql)
+                        expected=[[None if value=='NULL' else value]];assert not errors and rows==expected,(sql,rows,errors)
+                        results.append({'mode':mode,'sql':sql,'rows':rows})
+                    for limit,offset,part in [('-1','0','LIMIT'),('0','-1','OFFSET'),('-1','-1','OFFSET')]:
+                        sql=f'EXECUTE checked_slice(NULL,{limit},{offset})';rows,errors,_,_=client.query(sql)
+                        assert errors and errors[0]['C']=='XX000' and part+' must not be negative' in errors[0]['M'],(sql,rows,errors)
+                        results.append({'mode':mode,'sql':sql,'error':errors[0]['C'],'message':part})
+                    query('DEALLOCATE checked_slice')
+                query('SET plan_cache_mode=auto')
+                for sql,expected in [
+                    ('VALUES (CASE WHEN TRUE THEN 7 ELSE pg_catalog.cspark_slice_bounds(9,-1,-1) END)',[['7']]),
+                    ('SELECT pg_catalog.cspark_slice_bounds(id,-1,-1) FROM business.items WHERE id<0',[]),
+                    ('SELECT pg_catalog.cspark_slice_bounds(id,CASE WHEN id>0 THEN -1 ELSE 1 END,0) FROM business.items ORDER BY id LIMIT 1',[['0']]),
+                    ('VALUES (pg_catalog.cspark_slice_bounds(7,1,0)),(pg_catalog.cspark_slice_bounds(8,-1,0)) LIMIT 1',[['7']]),
+                    ('VALUES (pg_catalog.cspark_slice_bounds(7,-1,-1)) LIMIT 0',[]),
+                ]:
+                    rows,errors,_,_=client.query(sql);assert not errors and rows==expected,(sql,rows,errors,expected);results.append({'sql':sql,'rows':rows})
+                sql='SELECT v FROM (VALUES (pg_catalog.cspark_slice_bounds(7,1,0)),(pg_catalog.cspark_slice_bounds(8,-1,0))) t(v) ORDER BY v LIMIT 1'
+                rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']=='XX000' and 'LIMIT must not be negative' in errors[0]['M'],(sql,rows,errors);results.append({'sql':sql,'error':errors[0]['C']})
+                sql='VALUES (pg_catalog.cspark_slice_bounds(7,1,0))'
+                wire=query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0]
+                assert 'CSPARK_LOCAL_PLAN 67' in wire and '__cspark_slice_bounds' in wire,wire
+                (root/'slice-guard.bound').write_text(wire)
+                query('CREATE ROLE cspark_reader; SET ROLE cspark_reader; PREPARE reader_guard(integer,bigint,bigint) AS VALUES (pg_catalog.cspark_slice_bounds($1,$2,$3))')
+                rows,errors,_,_=client.query('EXECUTE reader_guard(7,1,0)');assert not errors and rows==[['7']],(rows,errors)
+                query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.cspark_slice_bounds(anyelement,bigint,bigint) FROM PUBLIC; SET ROLE cspark_reader')
+                rows,errors,_,_=client.query('EXECUTE reader_guard(7,1,0)');assert errors and errors[0]['C']=='42501',(rows,errors);results.append({'cached_revoke':'42501'})
+                query('RESET ROLE')
+                (root/'slice-guard-acceptance.json').write_text(json.dumps({'checks':results},indent=2)+'\n')
+                print('PASS PG slice guard '+str(len(results))+' cache, error and demand checks',flush=True);return
             if args.case=='constant-slice':
                 rhs='(VALUES (1,7,1),(1,8,2),(1,9,3),(2,NULL::integer,1)) b(k,v,s)'
                 lhs='(VALUES (1),(2),(3)) a(k)'
