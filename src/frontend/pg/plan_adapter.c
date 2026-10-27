@@ -362,6 +362,10 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
             TargetEntry *target=get_tle_by_resno(child->query->targetList,v->varattno);
             CsparkPgExpr *result;
             if(!target || target->resjunk)cspark_pg_unsupported("invalid derived field identity");
+            /* A checked child owns its expressions. Type validation must not
+             * inline that whole relation again for every projected Var. */
+            if(context->validating && (child->converted || child->validated))
+                return owned_expr((Node *)makeNullConst(exprType((Node *)target->expr),exprTypmod((Node *)target->expr),exprCollation((Node *)target->expr)),NULL,context,depth+1);
             context->scope=child;result=owned_expr((Node *)target->expr,NULL,context,depth+1);context->scope=saved;
             return result;
         }
@@ -1917,32 +1921,30 @@ static Node *nested_error_present(Node *state) {
     return scalar_count_greater(state,nested_error_code(0));
 }
 typedef struct NestedScalarLift {Query *query;Node *error;bool found;} NestedScalarLift;
-/* Until ordered multi-category reduction is installed, generated relation
- * states contain only NONE/cardinality. This is a proof of the state domain,
- * never a priority comparison between different SQL errors. */
-static bool cardinality_error_state(Node *node,Query *owner) {
+/* Prove the generated state domain independently of error precedence. */
+static bool bounded_error_state(Node *node,Query *owner,int64 maximum) {
     ListCell *cell;if(!node)return false;check_stack_depth();
     if(IsA(node,Var)){
         Var *field=(Var *)node;if(!owner || field->varlevelsup || field->vartype!=INT8OID || field->varno<=0 || field->varno>list_length(owner->rtable) || field->varattno<=0)return false;
         RangeTblEntry *rte=rt_fetch(field->varno,owner->rtable);if(rte->rtekind!=RTE_SUBQUERY)return false;
         TargetEntry *target=get_tle_by_resno(rte->subquery->targetList,field->varattno);
-        return target && target->resname && !strcmp(target->resname,"__scalar_error") && cardinality_error_state((Node *)target->expr,rte->subquery);
+        return target && target->resname && !strcmp(target->resname,"__scalar_error") && bounded_error_state((Node *)target->expr,rte->subquery,maximum);
     }
-    if(IsA(node,Const)){Const *c=(Const *)node;return c->consttype==INT8OID && !c->constisnull && (DatumGetInt64(c->constvalue)==0 || DatumGetInt64(c->constvalue)==1);}
-    if(IsA(node,CaseExpr)){CaseExpr *c=(CaseExpr *)node;if(!cardinality_error_state((Node *)c->defresult,owner))return false;foreach(cell,c->args)if(!cardinality_error_state((Node *)((CaseWhen *)lfirst(cell))->result,owner))return false;return true;}
-    if(IsA(node,CoalesceExpr)){foreach(cell,((CoalesceExpr *)node)->args)if(!cardinality_error_state(lfirst(cell),owner))return false;return true;}
-    if(IsA(node,Aggref)){Aggref *a=(Aggref *)node;char *name=get_func_name(a->aggfnoid);return get_func_namespace(a->aggfnoid)==PG_CATALOG_NAMESPACE && name && !strcmp(name,"max") && list_length(a->args)==1 && cardinality_error_state((Node *)((TargetEntry *)linitial(a->args))->expr,owner);}
+    if(IsA(node,Const)){Const *c=(Const *)node;return c->consttype==INT8OID && !c->constisnull && (DatumGetInt64(c->constvalue)>=0 && DatumGetInt64(c->constvalue)<=maximum);}
+    if(IsA(node,CaseExpr)){CaseExpr *c=(CaseExpr *)node;if(!bounded_error_state((Node *)c->defresult,owner,maximum))return false;foreach(cell,c->args)if(!bounded_error_state((Node *)((CaseWhen *)lfirst(cell))->result,owner,maximum))return false;return true;}
+    if(IsA(node,CoalesceExpr)){foreach(cell,((CoalesceExpr *)node)->args)if(!bounded_error_state(lfirst(cell),owner,maximum))return false;return true;}
+    if(IsA(node,Aggref)){Aggref *a=(Aggref *)node;char *name=get_func_name(a->aggfnoid);return get_func_namespace(a->aggfnoid)==PG_CATALOG_NAMESPACE && name && !strcmp(name,"max") && list_length(a->args)==1 && bounded_error_state((Node *)((TargetEntry *)linitial(a->args))->expr,owner,maximum);}
     return false;
 }
 static bool nested_deferred_error(Query *query,FuncExpr *guard) {
     char *name=get_func_name(guard->funcid);if(!name || strcmp(name,"cspark_deferred_error") || get_func_namespace(guard->funcid)!=PG_CATALOG_NAMESPACE || list_length(guard->args)!=2)return false;
     Node *state=lsecond(guard->args);if(!IsA(state,CoalesceExpr) || list_length(((CoalesceExpr *)state)->args)!=2)return false;
     Node *first=linitial(((CoalesceExpr *)state)->args),*zero=lsecond(((CoalesceExpr *)state)->args);
-    if(!IsA(first,Var) || !IsA(zero,Const) || !cardinality_error_state(zero,query) || DatumGetInt64(((Const *)zero)->constvalue)!=0)return false;
+    if(!IsA(first,Var) || !IsA(zero,Const) || !bounded_error_state(zero,query,3) || DatumGetInt64(((Const *)zero)->constvalue)!=0)return false;
     Var *field=(Var *)first;if(field->varlevelsup || field->vartype!=INT8OID || field->varno<=0 || field->varno>list_length(query->rtable) || field->varattno<=0)return false;
     RangeTblEntry *rte=rt_fetch(field->varno,query->rtable);if(rte->rtekind!=RTE_SUBQUERY)return false;
     TargetEntry *target=get_tle_by_resno(rte->subquery->targetList,field->varattno);
-    return target && target->resname && !strcmp(target->resname,"__scalar_error") && cardinality_error_state((Node *)target->expr,rte->subquery);
+    return target && target->resname && !strcmp(target->resname,"__scalar_error") && bounded_error_state((Node *)target->expr,rte->subquery,3);
 }
 static Node *lift_nested_scalar(Node *node,void *opaque);
 static Node *lift_nested_child(Node *node,NestedScalarLift *parent,Node **failure) {
@@ -1962,6 +1964,16 @@ static Node *nested_error_first(Node *left,Node *right) {
 static Node *lift_nested_scalar(Node *node,void *opaque) {
     NestedScalarLift *state=opaque;ListCell *cell;if(!node)return NULL;check_stack_depth();
     if(IsA(node,Query) || IsA(node,SubLink))return copyObject(node);
+    if(IsA(node,FuncExpr)){
+        FuncExpr *guard=(FuncExpr *)node;char *name=get_func_name(guard->funcid);
+        if(name && !strcmp(name,"cspark_slice_bounds") && get_func_namespace(guard->funcid)==PG_CATALOG_NAMESPACE && list_length(guard->args)==3 && exprType(lsecond(guard->args))==INT8OID && exprType(lthird(guard->args))==INT8OID && integer_series_fixed_argument(lsecond(guard->args)) && integer_series_fixed_argument(lthird(guard->args))){
+            Node *child_error;Node *candidate=lift_nested_child(linitial(guard->args),state,&child_error);state->found=true;
+            Node *offset=scalar_count_greater(nested_error_code(0),copyObject(lthird(guard->args)));
+            Node *limit=scalar_count_greater(nested_error_code(0),copyObject(lsecond(guard->args)));
+            Node *error=correlated_condition(offset,nested_error_code(2),correlated_condition(limit,nested_error_code(3),child_error));
+            state->error=nested_error_first(state->error,error);return candidate;
+        }
+    }
     if(IsA(node,FuncExpr) && nested_deferred_error(state->query,(FuncExpr *)node)){
         FuncExpr *guard=(FuncExpr *)node;state->found=true;
         state->error=nested_error_first(state->error,copyObject(lsecond(guard->args)));
@@ -2041,6 +2053,37 @@ static Node *slice_numeric(Node *value) {
 static Node *slice_bound_or_null(Node *value) {return value?copyObject(value):(Node *)makeNullConst(INT8OID,-1,InvalidOid);}
 static Node *slice_offset(Node *value) {
     CoalesceExpr *offset=makeNode(CoalesceExpr);offset->coalescetype=INT8OID;offset->args=list_make2(slice_bound_or_null(value),makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(0),false,true));return (Node *)offset;
+}
+/* A scalar consumer asks for at most two producer rows. Number the pure
+ * relation in its producer stream, and encode (row position, error category)
+ * for those two rows only. MIN selects the row, never an error priority. */
+static Query *nested_error_relation(Query *original,List **keys,Node **error) {
+    if(original->sortClause || original->distinctClause || original->hasAggs || original->groupClause || original->havingQual || original->windowClause || original->setOperations)return NULL;
+    Query *inner=copyObject(original);List *names=NIL,*partitions=NIL,*mapped=NIL;ListCell *cell;int ref=0,position=0,output=0;
+    foreach(cell,inner->targetList){TargetEntry *entry=lfirst(cell);if(!entry->resjunk){if(output)return NULL;output=position+1;}entry->resno=++position;entry->resjunk=false;
+        if((int)entry->ressortgroupref>ref)ref=entry->ressortgroupref;entry->resname=psprintf("__nested_input_%d",position);names=lappend(names,makeString(pstrdup(entry->resname)));}
+    if(!output)return NULL;
+    foreach(cell,*keys){Node *key=lfirst(cell);++position;TargetEntry *entry=makeTargetEntry((Expr *)copyObject(key),position,psprintf("__nested_key_%d",position),false);SortGroupClause *partition=makeNode(SortGroupClause);Oid lt,eq;
+        entry->ressortgroupref=++ref;get_sort_group_operators(exprType(key),true,true,false,&lt,&eq,NULL,&partition->hashable);partition->tleSortGroupRef=ref;partition->eqop=eq;partition->sortop=lt;
+        partitions=lappend(partitions,partition);inner->targetList=lappend(inner->targetList,entry);names=lappend(names,makeString(pstrdup(entry->resname)));
+        mapped=lappend(mapped,makeVar(1,position,exprType(key),exprTypmod(key),exprCollation(key),0));}
+    int error_slot=++position;inner->targetList=lappend(inner->targetList,makeTargetEntry((Expr *)copyObject(*error),error_slot,pstrdup("__nested_error"),false));names=lappend(names,makeString("__nested_error"));
+    WindowClause *window=makeNode(WindowClause);window->winref=1;window->partitionClause=partitions;window->orderClause=inner->sortClause;window->frameOptions=FRAMEOPTION_DEFAULTS;
+    inner->windowClause=list_make1(window);inner->hasWindowFuncs=true;inner->sortClause=NIL;
+    WindowFunc *number=makeNode(WindowFunc);number->winfnoid=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("row_number")),0,NULL,false);number->wintype=INT8OID;number->winref=1;number->location=-1;
+    int row_slot=++position;inner->targetList=lappend(inner->targetList,makeTargetEntry((Expr *)number,row_slot,pstrdup("__nested_row"),false));names=lappend(names,makeString("__nested_row"));
+    IncrementVarSublevelsUp((Node *)inner,1,1);
+    Query *wrapper=makeNode(Query);wrapper->commandType=CMD_SELECT;wrapper->querySource=original->querySource;
+    wrapper->externalFunctionChecks=list_copy(original->externalFunctionChecks);wrapper->externalFunctionChecksSet=original->externalFunctionChecksSet;
+    RangeTblEntry *rte=makeNode(RangeTblEntry);rte->rtekind=RTE_SUBQUERY;rte->subquery=inner;rte->inFromCl=true;rte->eref=makeAlias("__nested_numbered",names);wrapper->rtable=list_make1(rte);
+    TargetEntry *target=get_tle_by_resno(inner->targetList,output);wrapper->targetList=list_make1(makeTargetEntry((Expr *)makeVar(1,output,exprType((Node *)target->expr),exprTypmod((Node *)target->expr),exprCollation((Node *)target->expr),0),1,pstrdup("__nested_value"),false));
+    RangeTblRef *source=makeNode(RangeTblRef);source->rtindex=1;wrapper->jointree=makeFromExpr(list_make1(source),NULL);
+    Node *state=(Node *)makeVar(1,error_slot,INT8OID,-1,InvalidOid,0),*row=(Node *)makeVar(1,row_slot,INT8OID,-1,InvalidOid,0);
+    Node *absent=(Node *)makeNullConst(INT8OID,-1,InvalidOid),*second=copyObject(absent);
+    for(int code=1;code<=3;++code)second=correlated_condition(slice_comparison(copyObject(state),nested_error_code(code),"="),nested_error_code(4+code),second);
+    Node *first=correlated_condition(nested_error_present(copyObject(state)),state,copyObject(absent));
+    *error=correlated_condition(scalar_count_greater(copyObject(row),nested_error_code(2)),absent,correlated_condition(scalar_count_greater(row,nested_error_code(1)),second,first));
+    *keys=mapped;return wrapper;
 }
 static Query *correlated_ordered_relation(Query *original,const DecorrelateContext *context,bool sliced,int64 skip,bool finite,int64 take,bool ties,Query *dynamic) {
     if((!sliced && !original->hasDistinctOn) || ((original->hasAggs || original->havingQual) && !original->groupClause) || original->groupingSets || original->setOperations || original->windowClause || original->limitCount || original->limitOffset || original->hasSubLinks || original->hasTargetSRFs)return NULL;
@@ -2187,7 +2230,7 @@ static Query *correlated_global_slice(Query *original,const DecorrelateContext *
 }
 static Node *decorrelate_scalar(Node *node,void *opaque) {
     DecorrelateContext *conversion=opaque;Query *outer=conversion->outer,*sub;SubLink *link;List *locals=NIL,*outers=NIL,*remaining=NIL,*clauses;ListCell *cell,*other;TargetEntry *value=NULL;
-    bool exists,grouped,global_exists,global_aggregate,expression_keys=false,plain_scalar=false,distinct_scalar=false;Node *cardinality_value=NULL,*nested_error=NULL;Node *having=NULL,*empty_having=NULL;int having_slot=0;Oid group_function=InvalidOid;List *group_refs=NIL;int result_slot,present_slot,count_slot=0,error_slot=0;Index relation;RangeTblEntry *rte;RangeTblRef *ref;Node *left,*quals=NULL;List *names=NIL;
+    bool exists,grouped,global_exists,global_aggregate,expression_keys=false,plain_scalar=false,distinct_scalar=false,ordered_error=false;Node *cardinality_value=NULL,*nested_error=NULL;Node *having=NULL,*empty_having=NULL;int having_slot=0;Oid group_function=InvalidOid;List *group_refs=NIL;int result_slot,present_slot,count_slot=0,error_slot=0;Index relation;RangeTblEntry *rte;RangeTblRef *ref;Node *left,*quals=NULL;List *names=NIL;
     if(!node)return NULL;
     if(IsA(node,Query))return node;
     if(IsA(node,Aggref)){DecorrelateContext input=*conversion;input.after_group=false;return expression_tree_mutator(node,decorrelate_scalar,&input);}
@@ -2360,7 +2403,7 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     if(!locals)return node;sub->jointree->quals=(Node *)make_ands_explicit(remaining);
     if(contain_vars_of_level((Node *)sub,1))return node;
     if(plain_scalar && unsafe_grouped_rhs((Node *)sub,&right))return node;
-    if(nested_error && (!cardinality_error_state(nested_error,sub) || unsafe_grouped_rhs(nested_error,&right)))return node;
+    if(nested_error && (!bounded_error_state(nested_error,sub,3) || unsafe_grouped_rhs(nested_error,&right)))return node;
     if(expression_keys && unsafe_grouped_rhs((Node *)sub,&right))return node;
     if(grouped && !grouped_correlation_keys(sub,locals,&right))return node;
     if(sub->cteList && unsafe_grouped_rhs((Node *)sub,&right))return node;
@@ -2370,6 +2413,9 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
         sub->havingQual=NULL;
     }
     if(conversion->after_group && (!fixed_outer_group_keys(outer,outers,&group_refs) || unsafe_grouped_rhs((Node *)sub,&right)))return node;
+    if(nested_error && !bounded_error_state(nested_error,sub,1)){
+        Query *numbered=nested_error_relation(sub,&locals,&nested_error);if(!numbered)return node;sub=numbered;right.query=sub;ordered_error=true;
+    }
     if(!exists){foreach(cell,sub->targetList){TargetEntry *entry=lfirst(cell);if(!entry->resjunk){if(value)return node;value=entry;}}
         if(!value)return node;
         if(plain_scalar){
@@ -2407,8 +2453,14 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
         count_slot=list_length(sub->targetList)+1;sub->targetList=lappend(sub->targetList,makeTargetEntry((Expr *)count,count_slot,pstrdup("__scalar_cardinality"),false));
         if(nested_error){
             Oid type=INT8OID;Aggref *maximum=scalar_count(copyObject(nested_error),false);
-            maximum->aggfnoid=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("max")),1,&type,false);maximum->aggargtypes=list_make1_oid(type);
-            Node *code=correlated_condition(nested_error_present((Node *)maximum),nested_error_code(1),correlated_condition(scalar_count_greater(copyObject(count),nested_error_code(1)),nested_error_code(1),nested_error_code(0)));
+            maximum->aggfnoid=LookupFuncName(list_make2(makeString("pg_catalog"),makeString(ordered_error?"min":"max")),1,&type,false);maximum->aggargtypes=list_make1_oid(type);
+            Node *code=correlated_condition(scalar_count_greater(copyObject(count),nested_error_code(1)),nested_error_code(1),nested_error_code(0));
+            if(ordered_error){
+                for(int category=1;category<=3;++category){
+                    Node *matched=(Node *)make_orclause(list_make2(slice_comparison(copyObject((Node *)maximum),nested_error_code(category),"="),slice_comparison(copyObject((Node *)maximum),nested_error_code(category+4),"=")));
+                    code=correlated_condition(matched,nested_error_code(category),code);
+                }
+            }else code=correlated_condition(nested_error_present((Node *)maximum),nested_error_code(1),code);
             error_slot=list_length(sub->targetList)+1;sub->targetList=lappend(sub->targetList,makeTargetEntry((Expr *)code,error_slot,pstrdup("__scalar_error"),false));
         }
     }
@@ -2815,7 +2867,9 @@ static void validate_scope(QueryScope *scope,PlanContext *context) {
     foreach(cell,scope->ctes)validate_scope(lfirst(cell),context);
     if(q->commandType!=CMD_SELECT || q->hasModifyingCTE || q->rowMarks || q->resultRelation)
         cspark_pg_unsupported("unsupported business query scope");
-    ExecCheckPermissions(q->rtable,q->rteperminfos,true);context->scope=scope;
+    ExecCheckPermissions(q->rtable,q->rteperminfos,true);
+    for(int i=1;i<=list_length(q->rtable);++i)if(scope->children[i])validate_scope(scope->children[i],context);
+    context->scope=scope;
     foreach(cell,q->windowClause){WindowClause *window=lfirst(cell);
         /* PG's rank/dense_rank/row_number support functions prove these
          * results independent of the frame. Keep offset admission and PG
@@ -2833,7 +2887,6 @@ static void validate_scope(QueryScope *scope,PlanContext *context) {
     foreach(cell,q->targetList)owned_expr((Node *)((TargetEntry *)lfirst(cell))->expr,NULL,context,0);
     validate_from((Node *)q->jointree,context);
     if(q->havingQual)owned_expr(q->havingQual,NULL,context,0);
-    for(int i=1;i<=list_length(q->rtable);++i)if(scope->children[i])validate_scope(scope->children[i],context);
     context->scope=saved;
 }
 PlannedStmt *cspark_pg_plan_business(Query *q,const char *text,int options,ParamListInfo params,planner_hook_type old_planner) {

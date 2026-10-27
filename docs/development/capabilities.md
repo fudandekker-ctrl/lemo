@@ -139,4 +139,4 @@ searched CASE、COALESCE、AND/OR/NOT内的生成嵌套标量基数状态已按�
 
 LocalPlan v67新增切片边界消费守卫，Worker/协议及PG签名桥已闭环，直接守卫通过Portal参数与custom/generic缓存检查；受控纯等值相关参数化切片已接入，custom/generic下106条PG结果及34条错误检查通过，另有精度/缓存撤权检查。其余边界不外推为支持，见[协议契约](../reference/protocols/task.md#localplan-v67-切片边界消费守卫)。
 
-LocalPlan v68提供候选值与错误类别分离后的消费守卫，保留基数、负OFFSET、负LIMIT三类错误；协议、Worker及PG签名桥已实现，具体证据见[SQL基础能力记录](../work-items/sql-foundations.md)。这不是嵌套参数切片的转换实现，也不证明多个错误的执行顺序已处理；该普通缺口继续推进，见[协议契约](../reference/protocols/task.md#localplan-v68-延迟错误状态消费)。
+LocalPlan v68消费守卫已接入受控嵌套参数切片：保持基数、负OFFSET、负LIMIT类别，普通标量中间关系按前两条生产结果选择首错，条件需求与空域保留；Sort/DISTINCT/聚合/窗口/集合等阻塞边界的多类别提升仍待补。见[有序状态契约](../reference/sql-foundations.md#嵌套参数切片的有序错误状态)、[协议契约](../reference/protocols/task.md#localplan-v68-延迟错误状态消费)和[验证记录](../work-items/sql-foundations.md)。

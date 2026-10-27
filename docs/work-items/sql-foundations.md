@@ -1221,3 +1221,19 @@ slots/map改由PG查询上下文palloc持有，map按已校验numCols分配，�
 最终nested-depth-iterative-build.log构建通过；runs/pg-resident-qbjqmm_2/nested-cardinality-acceptance.json / nested-depth-iterative.log实际12条独立PG结果、2条多行错误和原私有守卫准入检查通过，2/4/6/8层bound均保存并包含LocalPlan68。runs/pg-resident-o_nb85qa / nested-depth-grouping-final.log的既有分组集专项通过，覆盖NULL/汇总、重复/空总计、位序、HAVING/AVG/窗口及双Worker。dataset新增64层片段、乱序节点、UnionAll重复子边的单生产者与执行计划往返检查；nested-depth-dataset-build.log重新链接后nested-depth-core-final.log实际dataset/pg_adapter/module_boundaries 3/3通过（1.72秒）。
 
 nested-depth-exchange-build.log重新链接typed_execution_test；其--exchange-reuse-only在nested-depth-exchange.log通过Hash/Broadcast来源/键/谓词/Schema隔离、袋/NULL、保存DAG及Hash链式Join/过滤/更名/计算键专项，覆盖Stage遍历改动相关规则，不冒充完整typed_execution或全仓回归。Python语法、当前文档本地链接、diff检查通过。无一般恢复/容量/性能重跑。多类别首错选择与180项嵌套参数切片仍待接入；本批消除具体深层执行缺口，不声明无限深度。未推送，总目标active。
+
+## 嵌套参数切片：按标量消费前缀提升多类别错误
+
+基线b705332。lift_nested_scalar接收受控总性整数边界的SliceBounds，拆出纯候选与0—3错误类别；单行先OFFSET、再LIMIT、再候选基数，条件表达式沿原需求选择首个非0状态。多层__scalar_error来源与类别范围递归验证。对无阻塞节点的中间标量关系，沿固定PG17.4 nodeSubplan.c::ExecScanSubPlan的最多两条输入需求，复用ROW_NUMBER按相关键编号纯生产流：第一行1—3、第二行5—7，无错误及后续行NULL，MIN按行位置选首错，再解码到v68；外层COUNT独立，不能因候选NULL或未选内层分支而隐藏自身多行。使用CASE编码而非可能溢出的行号乘加，无新协议/Worker/PG core修改。
+
+nested-slice-ordered-first.log / runs/pg-resident-hh_46fl9/nested-slice-audit.json的180项诊断全部已进入EXECUTE，独立复核0项结果/错误类别不匹配；此时仍是audit，不当作严格验收。初次构建新增key位置参数有unsequenced告警，已将递增独立成语句；最终仅保留既有copyObject类型告警。新增严格nested-slice入口强制每项准入成功、成功结果一致及PG预期错误类别对应，不再只在双方成功时比较。
+
+首错扩展nested-slice-order.log暴露错误的排序后编号：ORDER BY b.s DESC反例，cspark报OFFSET而独立PG在阻塞Sort前先计算原第一行的投影并报21000。没有改这条原SQL来冒充支持；新多类别中间关系暂拒绝Sort/DISTINCT/聚合/HAVING/窗口/集合，sorted_error_probe完整保留原反例、cspark PREPARE 0A000与独立PG EXECUTE 21000。普通生产流使用正/反VALUES顺序分别验证首错，另验证第三行未被请求、第二行被消费、LIMIT/OFFSET类别、COALESCE与简单CASE参数顺序；nested-slice-stream-order.log的16项通过。该门禁是普通待补求值域，不是架构阻塞。
+
+nested-slice-delivery.log的扩展验收在四层参数切片PREPARE触发表达式限制，不能当作环境故障或整批通过。原因是类型/形状校验每引用派生Var就重新展开整个已转换子关系，使关系层次累计为表达式深度。改为先完成子关系校验，再用其已确认的结果OID/typmod作类型占位；所有子表达式、RTE权限和原深度/条目上限保留，实际执行值不替换。nested-slice-derived-type-build.log构建后，nested-slice-derived-type.log / runs/pg-resident-fw9012_s/nested-slice-acceptance.json实际三/四层、NUMERIC(38,10)相等与末位不同的BOOL、mapped关系及缓存撤权通过。
+
+严格轮nested-slice-final.log / runs/pg-resident-acy5qmly/nested-slice-acceptance.json共209项：180项为104条PG结果、52条基数错误、16条负OFFSET、8条负LIMIT；另16条生产流首错错误检查、12项额外检查（7条结果、4条三/四层负边界、1条cached列权限撤销后即使LIMIT 0仍42501），以及1条明确排序门禁。即111条结果、96条执行错误、1 ACL及1门禁，不能将门禁称为支持。custom/generic均独立执行；NUMERIC测试除相等还必须与末位相邻值不同，避免浮点近似掩盖精度。
+
+类型校验改动后复验：runs/pg-resident-0kvqbkz8/nested-cardinality-acceptance.json既有12结果/2错误；runs/pg-resident-7_6qj2rn/typed-scalar-acceptance.json为UUID/bytea、NULL/重复/DISTINCT/CTE/组后8结果/2错误；runs/pg-resident-e7bvh2z5/cte-inline-acceptance.json的既有结果/门禁、参数、缓存ACL通过。收尾代码检查移除一个不必要的提前排序守卫门禁，避免回退旧仅基数路径；它不影响上述矩阵中无中间Sort的接受形状或按独立b.s排序的多类别反例。nested-slice-sort-preservation-build.log重新构建后，runs/pg-resident-cmtel8zi/nested-cardinality-acceptance.json实际13结果/3错误通过（新增仅基数的ORDER BY 1结果/错误），nested-slice-sort-core.log的pg_adapter/module_boundaries 2/2通过（0.28秒）；未因该窄门禁移除重复180项。Python语法、当前文档本地链接、diff检查通过。
+
+本批仅改变adapter及专项测试/文档，复用既有v68编解码/Worker证据，不重跑无关全仓/性能/恢复。排序消费域、DISTINCT等阻塞边界、一般可失败RHS/边界仍继续实现；main新鲜核对仍e230bbf未额外整合。未推送，总目标active。
