@@ -1863,7 +1863,7 @@ Worker通过任务私有函数从TIMESTAMPTZ取出时间点微秒，映射为内
 <a id="integer-series-v63"></a>
 ### 整数generate_series关系（LocalPlan v63）
 
-PG拥有generate_series的INTEGER/BIGINT重载、参数类型和原函数EXECUTE权限；adapter仅接单个FROM FunctionScan，参数为字面量/外部整数参数及无损扩宽，H5另接无行引用的CASE/COALESCE与NULL判断，H6接整数/BOOLEAN比较及AND/OR/NOT的三值条件，H7接简单CASE及BOOLEAN测试；绑定后由C++转换层按条件折成Integer/Null，不调用PG表达式求值器，公共v63仍只保存字面值。v63新增零输入IntegerSeries节点：三个同类型Integer/Null表达式依次为start/end/step，未显式step时为1；Schema第一列是INTEGER或BIGINT NOT NULL，可选第二列为BIGINT NOT NULL ordinality。端点包含，步长支持正负，方向相反或任一参数NULL输出零行；NULL保护零步长，非NULL零步长在实际请求输入时错误。PG原参数类型不会因一般算术归一改变，公共图不含PG对象或函数OID。
+PG拥有generate_series的INTEGER/BIGINT重载、参数类型和原函数EXECUTE权限；adapter仅接单个FROM FunctionScan，参数为字面量/外部整数参数及无损扩宽，H5另接无行引用的CASE/COALESCE与NULL判断，H6接整数/BOOLEAN比较及AND/OR/NOT的三值条件，H7接简单CASE及BOOLEAN测试，H8接整数GREATEST/LEAST及NULLIF；绑定后由C++转换层按条件折成Integer/Null，不调用PG表达式求值器，公共v63仍只保存字面值。v63新增零输入IntegerSeries节点：三个同类型Integer/Null表达式依次为start/end/step，未显式step时为1；Schema第一列是INTEGER或BIGINT NOT NULL，可选第二列为BIGINT NOT NULL ordinality。端点包含，步长支持正负，方向相反或任一参数NULL输出零行；NULL保护零步长，非NULL零步长在实际请求输入时错误。PG原参数类型不会因一般算术归一改变，公共图不含PG对象或函数OID。
 
 固定PG17.4 int.c/int8.c的generate_series_step_*在首调用检查零步长，整数加法溢出表示终止；FunctionScan与ProjectSet是不同语义入口。固定DuckDB1.4.3 range.cpp使用hugeint边界的原生table-in/table-out核，Worker绑定LogicalGet与一个三列原生单行输入，复用其局部状态/执行；参数不交给会提前除零的绑定期基数估计。INTEGER结果按已验证的输入域转换，WITH ORDINALITY沿固定bind_table_function.cpp的无排序ROW_NUMBER绑定；生成器保留一条逻辑分区，不引入Source假表、PG业务Executor或业务SQL重生成。
 

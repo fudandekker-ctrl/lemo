@@ -943,6 +943,12 @@ def main():
                 for arguments in ('1,3,true','2,4,false','2,4,NULL','NULL,3,true','NULL,NULL,false','NULL,3,NULL'):
                     check('EXECUTE series_simple('+arguments+')')
                 query('DEALLOCATE series_simple');oracle('DEALLOCATE series_simple')
+                body='PREPARE series_clamp(integer,integer,integer) AS SELECT * FROM generate_series(GREATEST(0,$1),LEAST($2,5),NULLIF($3,0)) WITH ORDINALITY t(v,n) ORDER BY n'
+                query(body);oracle(body)
+                for arguments in ('-2,8,2','NULL,NULL,1','2,4,0','2,4,NULL','6,2,-2'):
+                    check('EXECUTE series_clamp('+arguments+')')
+                query('DEALLOCATE series_clamp');oracle('DEALLOCATE series_clamp')
+
 
 
                 pending=[]

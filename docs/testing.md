@@ -187,3 +187,5 @@ H5复用`pg_expression_exists`加入force_generic_plan的generate_series CASE/CO
 H6在`pg_expression_exists`新增force_generic_plan序列参数的整数方向比较及AND/OR/NOT三值条件六组，覆盖降序、UNKNOWN选择ELSE、NULL端点；C++变化追加pg_adapter聚焦验证，无协议/Worker变化。
 
 H7在`pg_expression_exists`新增force_generic_plan的简单BOOLEAN CASE及IS TRUE/FALSE/UNKNOWN/NOT FALSE参数六组，保留NULL匹配跳过、非NULL布尔测试结果及WITH ORDINALITY；一般函数/算术和LATERAL仍未接。
+
+H8在`pg_expression_exists`增加通用计划的整数GREATEST/LEAST范围钳制与NULLIF(step,0)五组，检查忽略NULL候选值、NULL步长空集、正负步长及ordinality；无新协议/Worker，追加pg_adapter聚焦测试。

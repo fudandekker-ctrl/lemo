@@ -759,3 +759,14 @@ batch-h6-build.log cspark/cspark_pg构建通过；batch-h6-conditions.log通过�
 batch-h7-build.log cspark/cspark_pg构建通过；batch-h7-case-tests.log通过，runs/pg-resident-g0bgfok9/expression-exists-acceptance.json实际95条独立PG结果、原8条门禁及8条基数错误。新增force_generic_plan六组简单BOOLEAN CASE、IS TRUE/FALSE/UNKNOWN/NOT FALSE、TRUE/FALSE/NULL条件、NULL端点、默认分支及WITH ORDINALITY。pg_adapter_test重新链接，batch-h7-adapter.log 1/1通过；Python语法、219文件模块边界及diff检查通过。
 
 只构建及此入口/适配器聚焦测试，未跑全量/恢复/性能；公共图/Worker未改，复用原v63执行证据，不宣称新绑定图已重放。文本简单CASE/排序规则、一般函数/算术与错误需求、LATERAL、目标SRF/zip和其他序列类型仍待补齐。未推送，总目标保持开放。
+
+<a id="series-extrema-nullif-h8"></a>
+## H8：整数序列范围钳制与 NULLIF 步长
+
+基线0a06862。序列参数中的GREATEST/LEAST与NULLIF没有失败算术需求，可在既有纯字面值绑定内闭环。本批PG准入限INT2/4/8的MinMaxExpr/NullIfExpr，参数树仍递归校验；C++选择器以有符号整数直接比较、GREATEST/LEAST忽略NULL且全NULL返回NULL，NULLIF两非NULL值相等时返回NULL，否则原第一值。NULLIF(step,0)的NULL沿序列严格参数规则产生空集，不把它当非NULL零步长错误。公共保存图仍v63三字面值，未放松协议校验/Worker或引入PG求值。
+
+当前一般算术参数不能仅删除前端门禁：local_plan.cpp integer_series_cardinality和v63校验都要求Integer/Null，提前绑定可失败算术会错过LIMIT 0需求边界。该项是后续表达式初始化/错误时机实现问题，本批不以安全控制子集代替它，也不列作用户架构决策阻塞。
+
+batch-h8-build.log cspark/cspark_pg构建通过；batch-h8-clamp.log通过，runs/pg-resident-66c4uwfy/expression-exists-acceptance.json实际100条独立PG结果、原8条门禁及8条基数错误。新增force_generic_plan五组负输入钳制、NULL端点候选值、NULLIF零/NULL步长空集和负步长，均带ordinality。pg_adapter_test重新链接，batch-h8-adapter.log 1/1（0.63秒）；Python语法、219文件模块边界及diff检查通过。
+
+按加速要求无全量/恢复/性能重跑，复用未改v63字面值执行证据。一般算术/类型转换错误、LATERAL、目标SRF/zip、时间序列及持久重放继续待补。未推送，总目标保持开放。

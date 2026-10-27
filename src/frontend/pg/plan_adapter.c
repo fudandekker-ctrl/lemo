@@ -115,6 +115,16 @@ bool cspark_pg_integer_series(Node *node) {
 }
 static bool integer_series_fixed_argument(Node *node) {
     ListCell *cell;if(!node)return false;check_stack_depth();
+    if(IsA(node,MinMaxExpr)){foreach(cell,((MinMaxExpr *)node)->args){Node *argument=lfirst(cell);Oid type=exprType(argument);
+            if((type!=INT2OID && type!=INT4OID && type!=INT8OID) || !integer_series_fixed_argument(argument))return false;
+        }return true;
+    }
+    if(IsA(node,NullIfExpr)){OpExpr *op=(OpExpr *)node;
+        if(get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE || list_length(op->args)!=2)return false;
+        foreach(cell,op->args){Node *argument=lfirst(cell);Oid type=exprType(argument);
+            if((type!=INT2OID && type!=INT4OID && type!=INT8OID) || !integer_series_fixed_argument(argument))return false;
+        }return true;
+    }
     if(IsA(node,CoalesceExpr)){foreach(cell,((CoalesceExpr *)node)->args)if(!integer_series_fixed_argument(lfirst(cell)))return false;return true;}
     if(IsA(node,NullTest))return integer_series_fixed_argument((Node *)((NullTest *)node)->arg);
     if(IsA(node,BooleanTest))return integer_series_fixed_argument((Node *)((BooleanTest *)node)->arg);

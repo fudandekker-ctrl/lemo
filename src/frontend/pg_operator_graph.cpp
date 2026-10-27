@@ -469,6 +469,17 @@ class GraphAdapter {
             require(value->kind==ExpressionKind::BooleanLiteral || value->kind==ExpressionKind::Null,"integer series NOT domain");
             return value->kind==ExpressionKind::Null?null_expression(DataType{TypeKind::Boolean}):boolean(!value->integer);
         }
+        if(e->kind==ExpressionKind::Scalar && (e->name=="greatest" || e->name=="least")){
+            Expression selected;for(const auto &child:e->children){auto value=series_literal(child,depth+1);if(value->kind==ExpressionKind::Null)continue;
+                require(value->kind==ExpressionKind::Integer,"integer series extremum domain");
+                if(!selected || (e->name=="greatest"?value->integer>selected->integer:value->integer<selected->integer))selected=value;
+            }return selected?selected:null_expression(e->type);
+        }
+        if(e->kind==ExpressionKind::Scalar && e->name=="null_if" && e->children.size()==2){
+            auto left=series_literal(e->children[0],depth+1),right=series_literal(e->children[1],depth+1);
+            require((left->kind==ExpressionKind::Integer || left->kind==ExpressionKind::Null) && (right->kind==ExpressionKind::Integer || right->kind==ExpressionKind::Null),"integer series NULLIF domain");
+            return left->kind!=ExpressionKind::Null && right->kind!=ExpressionKind::Null && left->integer==right->integer?null_expression(e->type):left;
+        }
         if(e->kind==ExpressionKind::Coalesce){for(const auto &child:e->children){auto value=series_literal(child,depth+1);if(value->kind!=ExpressionKind::Null)return value;}return null_expression(e->type);}
         if(e->kind==ExpressionKind::Case){for(size_t i=0;i+1<e->children.size();i+=2){auto condition=series_literal(e->children[i],depth+1);
                 require(condition->kind==ExpressionKind::BooleanLiteral || condition->kind==ExpressionKind::Null,"integer series CASE condition");
