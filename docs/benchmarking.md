@@ -627,3 +627,16 @@ Control phases `scheduler_turn/refresh/ready` are cumulative nested diagnostic
 views and do not alter the existing coverage masks. Compare with Stage wall and
 Worker intervals separately. Source-RPC continuation evidence is in
 [the follow-up record](work-items/framework-source-rpc-latency.md).
+
+### SQL wall-time share of Worker execution
+
+`CSPARK_WORKER_INTERVAL_TRACE=1` records optional single-host per-Attempt local
+intervals in each Worker session's `execution-traces/`. It does not change RPC,
+validation or output/recovery authority. Run
+`python3 scripts/summarize_worker_intervals.py RUN_DIRECTORY` after the existing
+query-cycle summarizer. The script subtracts pipeline waits and unions execution
+across Workers before dividing by SQL request wall time. Its mutually exclusive
+execution / fetch-without-execution / Worker-other / outside-Attempt buckets sum
+to SQL time. Execution includes task-local planning and output work, not only CPU
+or DuckDB operators. See [current measured shares](work-items/worker-execution-share.md)
+for the exact boundary, all samples and remaining attribution gaps.
