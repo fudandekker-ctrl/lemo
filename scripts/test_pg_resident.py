@@ -3867,20 +3867,34 @@ def main():
                 "CREATE FUNCTION public.udf_volatile(bigint) RETURNS bigint LANGUAGE SQL VOLATILE AS $$SELECT nextval('public.udf_calls')+$1$$",
             ]
             for sql in definitions:query(sql)
-            rejected=[
-                'SELECT public.udf_strict(id) FROM business.items',
-                'SELECT public.udf_strict(NULL::INTEGER) FROM business.items',
-                'SELECT public.udf_null(id) FROM business.items',
-                'SELECT public.udf_null(NULL::INTEGER) FROM business.items',
-                'SELECT public.udf_volatile(amount) FROM business.items',
-                'SELECT public.udf_strict(1)',
-            ]
+            supported=[]
+            for sql,expected in [
+                ('SELECT public.udf_strict(id) FROM business.items ORDER BY id',[[str(row[0]+1)] for row in db.execute('SELECT id FROM read_parquet('+literal(typed)+') ORDER BY id').fetchall()]),
+                ('SELECT public.udf_strict(NULL::INTEGER) FROM business.items',[[None]]*23),
+                ('SELECT public.udf_null(id) FROM business.items ORDER BY id',[[str(row[0])] for row in db.execute('SELECT id FROM read_parquet('+literal(typed)+') ORDER BY id').fetchall()]),
+                ('SELECT public.udf_null(NULL::INTEGER) FROM business.items',[['7']]*23),
+                ('SELECT public.udf_strict(1)',[['2']]),
+            ]:
+                actual=query(sql);assert actual==expected,(sql,actual,expected);supported.append({'sql':sql,'rows':len(actual)})
+            query("CREATE FUNCTION public.udf_nested(integer) RETURNS integer LANGUAGE SQL IMMUTABLE AS 'SELECT public.udf_strict($1)+2'")
+            assert query('SELECT public.udf_nested(id) FROM business.items WHERE id=0')==[['3']]
+            query('PREPARE udf_cached AS SELECT public.udf_nested(id) FROM business.items WHERE id=0')
+            assert query('EXECUTE udf_cached')==[['3']]
+            query("CREATE OR REPLACE FUNCTION public.udf_strict(integer) RETURNS integer LANGUAGE SQL IMMUTABLE STRICT AS 'SELECT $1+5'")
+            assert query('EXECUTE udf_cached')==[['7']]
+            query('DEALLOCATE udf_cached')
+            query('CREATE ROLE cspark_reader; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader; SET ROLE cspark_reader')
+            query('PREPARE udf_acl AS SELECT public.udf_nested(id) FROM business.items WHERE id=0');assert query('EXECUTE udf_acl')==[['7']]
+            query('RESET ROLE; REVOKE EXECUTE ON FUNCTION public.udf_strict(integer) FROM PUBLIC; SET ROLE cspark_reader')
+            rows,errors,_,_=client.query('EXECUTE udf_acl');assert not rows and errors and errors[0]['C']=='42501',(rows,errors)
+            query('RESET ROLE; GRANT EXECUTE ON FUNCTION public.udf_strict(integer) TO PUBLIC; DEALLOCATE udf_acl; DROP OWNED BY cspark_reader; DROP ROLE cspark_reader')
+            rejected=['SELECT public.udf_volatile(amount) FROM business.items']
             for sql in rejected:
                 rows,errors,_,_=client.query(sql)
                 assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
-            # Pre-planner rejection must not execute the volatile function.
             assert query("SELECT last_value FROM pg_catalog.pg_sequences WHERE schemaname='public' AND sequencename='udf_calls'")==[[None]]
-            (root/'sql-udf-contract.json').write_text(json.dumps({'definitions':definitions,'rejected':rejected,'volatile_sequence_untouched':True,'status':'pre-inline admission gap; no general UDF implementation'},indent=2)+'\n')
+            (root/'sql-udf-contract.json').write_text(json.dumps({'definitions':definitions,'supported':supported,'nested_result_checked':True,'cached_nested_definition_replacement_checked':True,'cached_nested_acl_checked':True,'rejected':rejected,'volatile_sequence_untouched':True,'status':'immutable inlineable SQL scalar expressions; extended argument demand and recovery not checked in this batch'},indent=2)+'\n')
+            udf_supported=supported
             if args.case=='extension-assessment':
                 probes=[
                     ('recursive_union_all',"WITH RECURSIVE t(v) AS (SELECT id FROM business.items WHERE id=0 UNION ALL SELECT v+1 FROM t WHERE v<3) SELECT v FROM t"),
@@ -3915,9 +3929,9 @@ def main():
                 try:db.execute('SELECT * FROM generate_series(1,3,0)').fetchall()
                 except duckdb.Error as error:native_probes.append({'sql':'SELECT * FROM generate_series(1,3,0)','error':str(error).splitlines()[0]})
                 else:raise AssertionError('native table generator accepted zero step')
-                (root/'extension-assessment.json').write_text(json.dumps({'extension_rejections':extension_evidence,'integer_series_results':supported,'native_probes':native_probes,'udf_rejections':rejected,'volatile_sequence_untouched':True,'workers':[worker_endpoint,peer_endpoint],'status':'bounded integer FROM/ordinality execution verified; other admission gaps retained'},indent=2)+'\n')
+                (root/'extension-assessment.json').write_text(json.dumps({'extension_rejections':extension_evidence,'integer_series_results':supported,'native_probes':native_probes,'udf_results':udf_supported,'udf_rejections':rejected,'volatile_sequence_untouched':True,'workers':[worker_endpoint,peer_endpoint],'status':'bounded integer FROM/ordinality execution verified; other admission gaps retained'},indent=2)+'\n')
                 print('PASS recursive CTE/SRF/UDF assessment: '+str(len(extension_evidence)+len(rejected))+' rejected shapes, '+str(len(supported))+' integer-series results, no volatile side effect',flush=True)
-            print('PASS SQL UDF pre-inline rejection evidence; no rows and no volatile side effect',flush=True)
+            print('PASS immutable inlineable SQL UDF execution, cached replacement/ACL, no volatile side effect',flush=True)
             return
         if args.case=='boolean-aggregate':
             boolean_queries=[

@@ -484,3 +484,14 @@ v63复用旧节点Schema/expressions布局，三个同类型固定Integer/Null�
 runs/pg-resident-1_l9jq43/scalar-consumers-acceptance.json实际30条结果、6条基数错误、5类门禁，另验准备参数的成功/失败绑定；NULL/空输入/重复、TEXT/DATE/BOOLEAN/NUMERIC、COUNT/SUM/HAVING/窗口、JOIN/UNION/DISTINCT、纯分组/排序RHS与共享CTE均有具体SQL。远端多行错误仍XX000，对照PG21000，不声称错误码已统一。
 
 同一MATERIALIZED多别名图停业务及oracle两PG后，selected/restart-lineage/budget三种恢复保持DAG字节不变。新增bound-aliases仅接受同表同Schema同快照，故障前确认16个前置Task全部已选，删除全部Worker Parquet并换incarnation后准确修复全部16个、指定共享生产者一次；预算模式不分配未授权attempt。原bound多来源拒绝及异表别名拒绝在调度前验证（batch-f9-fixture-rejections.json），原单来源模式未放宽。最终旧VALUES亦保留两组恢复。仅macOS同机多进程，M1综合resident RPC/容量期限未决；本批不证明整个可失败RHS、一般Apply或总目标完成。未推送。
+
+<a id="sql-udf-h3"></a>
+## H3：IMMUTABLE SQL 表达式 UDF 主路径
+
+基线12c0c17。按用户最新加速要求，本批完成可提交主路径，不要求穷尽组合、错误和恢复后再交付。PG17.4 inline_function在完成解析/检查/参数替换后还会eval_const_expressions_mutator，不能直接暴露该入口。新增external_inline_sql_function复用原准入与替换，要求IMMUTABLE，跳过替换后简化；普通PG内联仍用原行为。API版本1、Portal ABI2、LocalPlan最高63不变。Query依赖提取及PlannedStmt登记展开后消失的函数身份；adapter在owned类型转换前展开，保留原/正文函数ACL，嵌套与递归/深度围栏。独立SELECT用户函数也进入业务准入，不走PG业务执行。
+
+使用全新`.deps/pg-sql-inline`安装，旧pg-function-acl与旧部署保留。归档SHA仍c4605b73fea11963406699f949b966e5d173a7ee0ccaef8938dec0ca8a995fe7，新补丁SHA91a68f1e30f181c9ed79daed43070490e97a7814e06442fb98b35b10529a387b，来源manifest及configure/build/install日志均在新目录。PG构建仅观察到已有locale回退警告；C++/模块构建通过（batch-h3-build.log），没有新C++协议或Worker实现。
+
+主路径手动执行注册pg_sql_udf的同命令，batch-h3-udf-final.log通过；runs/pg-resident-x4nfg095/sql-udf-contract.json实际5种基本结果、嵌套、缓存内层定义替换后3→7、缓存内层EXECUTE撤权42501，以及易变函数0A000且序列未触发。第一次ACL夹具使用未授权的udf_reader在master角色检查被拒；改用原夹具已配置的cspark_reader，未放宽服务端授权。无全量/性能/恢复回归。原extension-assessment中的旧UDF拒绝清单同步为结果与剩余拒绝，未重跑其额外场景；其历史6个拒绝不能再代表当前能力。新注册95项，Python语法、模块边界219文件通过；patch属性仅排除统一diff上下文前缀产生的空白误报，未改补丁内容或安装摘要。
+
+已实现与未验证严格区分：目前只准PG能安全展开的IMMUTABLE无表SQL标量表达式；默认/命名调用、复杂/重复/未用实参的完整求值错误域、更多重载/精度组合及持久计划重放本批未验，不宣称一般UDF完成。PG拒绝内联、SECURITY DEFINER、易变、表访问/集合/其他语言仍拒绝；原生UDF版本权威和递归工作表仍待契约。主路径先交付，边界继续独立补齐；仅macOS同机多进程证据，M1 RPC/容量期限未决，不推送。

@@ -1240,9 +1240,9 @@ CASE/COALESCE条件位置引用可失败EXISTS子图仍明确拒绝：现有参�
 [SQL 能力矩阵](../development/sql-capabilities.md)记录固定 Spark 源码、当前链路、实现与验证边界及后续批次，不引入第二套计划或优化器。文本函数增量采用 LocalPlan v16 的注册契约最低版本：adapter 和 master 片段生成均提升版本，Worker 仅绑定显式白名单。PG INTEGER 长度结果、C locale ASCII 大小写、TRIM 默认普通空格及严格 NULL 传播保持前端语义；仍通过原生表达式执行，不再生成业务 SQL。新批次验证结果以当前状态为准。
 
 <a id="udf-contract-next"></a>
-### UDF 对照与最小迁移契约（设计，尚未实现）
+### UDF 对照与最小迁移契约
 
-函数的类型与局部计算默认以[固定DuckDB基准](#type-computation-contract)为准，注册、分析期展开、分布式求值约束和恢复机制继续对照固定Spark迁移。以下是内置函数之后的渐进路径，均为设计：安全SQL表达式UDF → 静态注册原生C++标量UDF → 有明确状态的UDAF；动态库及其他语言后置，不预先冻结插件ABI。当前拒绝门禁已有真实专项，不把设计写成运行能力。
+函数的类型与局部计算默认以[固定DuckDB基准](#type-computation-contract)为准，注册、分析期展开、分布式求值约束和恢复机制继续对照固定Spark迁移。以下是内置函数之后的渐进路径，均为设计：安全SQL表达式UDF → 静态注册原生C++标量UDF → 有明确状态的UDAF；动态库及其他语言后置，不预先冻结插件ABI。当前安全SQL表达式路径已有实现，实际边界见[内联契约](#sql-expression-udf)；原生UDF/UDAF仍为设计。
 
 固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的依据：
 
@@ -1258,7 +1258,7 @@ CASE/COALESCE条件位置引用可失败EXISTS子图仍明确拒绝：现有参�
 
 UDAF除签名外还需initialize/update/combine/finalize及析构、稳定状态编码、空输入/全NULL、DISTINCT/FILTER和可合并性；DuckDB的进程内combine不替代跨Task状态协议。master只对已证明可合并状态使用partial/merge，否则完整组执行或拒绝不支持的模式；实现摘要、状态版本和恢复必须一起核对。
 
-验收至少覆盖命名空间/权限、同名重载/替换及撤权、参数数量/类型、NULL 与 nullable 违约、确定性与求值次数、嵌套调用、取消与资源释放、错误发生在发布前、未知 Worker 实现、UDAF分组合并及持久计划重放。当前仅完成源码对照和设计；SQL UDF在PG inline前拒绝的实际门禁已专项复现，见[记录](../work-items/architecture-evolution.md#sql-udf-admission)；安全内联开放、原生注册器、分发/隔离/Python仍未实现。
+验收至少覆盖命名空间/权限、同名重载/替换及撤权、参数数量/类型、NULL 与 nullable 违约、确定性与求值次数、嵌套调用、取消与资源释放、错误发生在发布前、未知 Worker 实现、UDAF分组合并及持久计划重放。原始SQL UDF在PG inline前拒绝的基线见[记录](../work-items/architecture-evolution.md#sql-udf-admission)；现已接下述受控内联，原生注册器、分发/隔离/Python仍未实现。
 
 ### DISTINCT 聚合增量 v17
 
@@ -1890,3 +1890,12 @@ RHS不含可失败表达式且无法证明至多一行时，adapter用既有Limi
 正数有限LIMIT在独占Project链下将VALUES模板数截到OFFSET+LIMIT；经过Sort时必须保留全部模板，先检查和排序全部输入，再取所需窗口，不能把语法上的VALUES前缀当作排序结果前缀。零LIMIT在同一独占Project/Sort链下给VALUES的参数输入增加既有恒假Filter，使其输出零行、单元格不求值；模板和纯参数收集关系仍有完整类型及可达性校验，不以假NULL结果替代错误。OFFSET跳过的前缀仍求值；不通过共享根推动裁剪。经过Filter或其他未证明消费者的有限LIMIT继续明确0A000，等待完整需求域。MATERIALIZED共享根保持完整生产者求值契约，外层LIMIT不能隐藏其中的错误。计划描述、字段类型和收集关系整体进入现有保存恢复，不依赖PG存活。
 
 普通SELECT的正数有限LIMIT仅沿独占Project链，在最深的基数守卫投影下增加OFFSET+LIMIT的全局前缀；保留原外层OFFSET，跳过行仍求值。不能越过Sort，排序所需完整投影域仍可报错；不能越过共享根。有限Filter谓词中的守卫、Filter输入中的未物化守卫投影明确拒绝，等待消费者行掩码；纯Filter之后的独占投影可截前缀。无新wire字段，现有v58表达式、最高v63布局和保存恢复沿原契约。
+
+<a id="sql-expression-udf"></a>
+### 安全 SQL 表达式 UDF 的 PG 绑定与 C++ 执行
+
+PG17.4补丁导出`external_inline_sql_function`（独立API版本1），复用原inline_function的SQL语言、单个无表SELECT、非SECURITY DEFINER、非集合/record、无proconfig、STRICT/参数次数、EXECUTE等检查，另要求IMMUTABLE。该入口只省去替换后的eval_const_expressions，不执行函数正文或对正文作常量求值；普通PG规划入口仍保留原简化行为。需要全新PG安装与frontend部署，旧安装保留，Portal ABI2和C++ wire版本不变。
+
+adapter在自有类型转换前递归展开用户函数，保留原调用与展开体函数权限，深度64并拒绝递归；展开后必须符合原有表达式白名单。独立用户函数SELECT进入业务准入，不能落回PG本地计算。PG仍拥有函数命名/绑定/声明和权限，C++拥有展开后类型语义、关系规划及业务求值。PG Query缓存依赖提取及最终PlannedStmt都登记消失的函数身份，替换后重新编译，Portal启动继续原权限重检；保存公共计划仅包含展开后的表达式，不带PG函数指针或正文SQL。
+
+本批只验证少量主路径、缓存内层替换与撤权、易变拒绝，未证明默认/命名参数、复杂/重复/未用实参的完整错误求值域、类型重载组合或持久重放。PG拒绝安全内联的形状保持明确拒绝，原生/其他语言UDF仍无注册和实现版本权威。详见[交付证据](../work-items/sql-foundations.md#sql-udf-h3)。

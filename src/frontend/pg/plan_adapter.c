@@ -16,6 +16,9 @@
 #include <utils/acl.h>
 #include <catalog/pg_proc_d.h>
 #include <optimizer/optimizer.h>
+#if !defined(PG_EXTERNAL_SQL_INLINE_ABI) || PG_EXTERNAL_SQL_INLINE_ABI != 1
+#error "cspark requires the PG inline-only SQL expression binding API"
+#endif
 #include <optimizer/cost.h>
 #include <rewrite/rewriteManip.h>
 
@@ -50,6 +53,43 @@ static void check_function_permissions(List *functions) {
         permission=object_aclcheck(ProcedureRelationId,function,GetUserId(),ACL_EXECUTE);
         if(permission!=ACLCHECK_OK)aclcheck_error(permission,OBJECT_FUNCTION,name);
     }
+}
+/* PG expands table-free immutable SQL expressions; the owned adapter then
+ * handles the resulting tree exactly like caller-written expressions. */
+typedef struct SqlInlineContext {List **checks;List *active;unsigned depth;} SqlInlineContext;
+static Node *expand_sql_functions(Node *node,void *opaque) {
+    SqlInlineContext *context=opaque;
+    if(!node)return NULL;
+    check_stack_depth();
+    if(context->depth>=64)cspark_pg_unsupported("SQL function expansion depth limit");
+    if(IsA(node,Query)){
+        Query *query=(Query *)node;SqlInlineContext nested=*context;
+        nested.checks=&query->externalFunctionChecks;++nested.depth;
+        query=query_tree_mutator(query,expand_sql_functions,&nested,QTW_DONT_COPY_QUERY);
+        if(context->checks!=nested.checks)*context->checks=list_concat_unique_oid(*context->checks,list_copy(query->externalFunctionChecks));
+        return (Node *)query;
+    }
+    if(IsA(node,FuncExpr) && get_func_namespace(((FuncExpr *)node)->funcid)!=PG_CATALOG_NAMESPACE){
+        FuncExpr *call=(FuncExpr *)expression_tree_mutator(node,expand_sql_functions,context);
+        SqlInlineContext nested=*context;Expr *body;
+        if(list_member_oid(context->active,call->funcid))cspark_pg_unsupported("recursive SQL expression function requires a separate execution contract");
+        *context->checks=list_append_unique_oid(*context->checks,call->funcid);
+        check_function_permissions(*context->checks);
+        body=external_inline_sql_function(call,context->active);
+        if(!body)cspark_pg_unsupported("SQL function is not an immutable safely inlineable scalar expression");
+        /* Nested body calls retain their original ACL identities before they
+         * too disappear. This metadata also feeds PG cache invalidation. */
+        function_checks((Node *)body,context->checks);check_function_permissions(*context->checks);
+        nested.active=lappend_oid(list_copy(context->active),call->funcid);++nested.depth;
+        return expand_sql_functions((Node *)body,&nested);
+    }
+    return expression_tree_mutator(node,expand_sql_functions,context);
+}
+static void add_function_dependencies(PlannedStmt *planned,List *functions) {
+    PlannerGlobal global;PlannerInfo root;ListCell *cell;
+    memset(&global,0,sizeof(global));memset(&root,0,sizeof(root));root.glob=&global;
+    foreach(cell,functions)record_plan_function_dependency(&root,lfirst_oid(cell));
+    planned->invalItems=list_concat(planned->invalItems,global.invalItems);
 }
 bool cspark_pg_generator(Node *node) {
     if(!node || !IsA(node,FuncExpr))return false;
@@ -784,6 +824,7 @@ static PlannedStmt *plan_insert(Query *q,const char *text,int options,ParamListI
     planned->relationOids=list_append_unique_oid(planned->relationOids,target->relid);
     planned->externalBindings=lappend(planned->externalBindings,makeString(binding));
     planned->externalFunctionChecks=list_concat_unique_oid(planned->externalFunctionChecks,list_copy(q->externalFunctionChecks));
+    add_function_dependencies(planned,planned->externalFunctionChecks);
     return planned;
 }
 typedef struct ExplicitCastMark {TypeCast *cast;NodeTag kind;int location;Node *group_expression;SelectStmt *select;int stmt_location,stmt_len;} ExplicitCastMark;
@@ -1709,6 +1750,7 @@ void cspark_pg_convert_query(ParseState *pstate,Query *query) {
     check_function_permissions(query->externalFunctionChecks);
     if(query->commandType==CMD_INSERT){foreach(cell,query->rtable){RangeTblEntry *r=lfirst(cell);if(r->rtekind==RTE_SUBQUERY)cspark_pg_convert_query(pstate,r->subquery);}return;}
     if(query->commandType!=CMD_SELECT)return;
+    {SqlInlineContext expansion={&query->externalFunctionChecks,NIL,0};expand_sql_functions((Node *)query,&expansion);}
     {uint64 prepare_started=cspark_pg_phase_clock();List *group_checks=NIL;QueryScope *scope;PrepareQueryContext preparation={NULL,&group_checks};
     prepare_query((Node *)query,&preparation);scope=query_scope(query,NULL,0);
     cspark_pg_phase_record("query_convert_prepare",prepare_started);
@@ -1859,6 +1901,7 @@ PlannedStmt *cspark_pg_plan_business(Query *q,const char *text,int options,Param
     memset(&context,0,sizeof(context));get_bindings(planned->rtable,NIL,&context);
     planned->externalExecution=true;
     planned->externalFunctionChecks=list_copy(q->externalFunctionChecks);
+    add_function_dependencies(planned,planned->externalFunctionChecks);
     planned->externalBindings=NIL;
     for(int i=0;i<context.sources;++i)planned->externalBindings=lappend(planned->externalBindings,makeString(pstrdup(context.bindings[i])));
     planned->externalBindings=lappend(planned->externalBindings,makeString(ordering.data));

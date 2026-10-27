@@ -48,6 +48,8 @@ ctest --test-dir build --output-on-failure
 CSPARK_PRIVATE_PG_DEBUG=1 ./build/cspark self-test runs/demo
 ```
 
+现有 PG 安装的补丁摘要若与当前仓库不同，保留旧目录，使用新的依赖目录（例如 `python3 scripts/bootstrap_pg.py --deps .deps/pg-sql-inline`），并在 CMake 指定 `-DCSPARK_PG_FRONTEND_DEPS=$PWD/.deps/pg-sql-inline`；常驻 frontend 也需用新的部署目录和匹配模块初始化，不能覆盖旧安装。当前补丁包含安全 SQL 表达式 UDF 的 inline-only API，Portal ABI 仍为 2。
+
 Catalog/Iceberg/S3 的完整集成验证还需要扩展、测试 Python 环境和夹具，具体配置见[扫描说明](docs/scan-planning.md)及对应交付记录；不能将未配置集成项的测试通过视为完整验证。
 
 依赖下载支持 macOS 和 Linux amd64/arm64；历史 Ubuntu ARM64 VM 验证见[Linux 记录](docs/linux-validation.md)。平台下载支持不等于当前制品已在全部平台验证，Windows 进程启动尚不支持。

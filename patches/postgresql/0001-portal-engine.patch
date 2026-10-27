@@ -324,3 +324,97 @@
 +	/* Original function ACL identities, owned by the external frontend. */
 +	List	   *externalFunctionChecks pg_node_attr(query_jumble_ignore);
 +	bool		externalFunctionChecksSet pg_node_attr(query_jumble_ignore);
+--- a/src/backend/optimizer/util/clauses.c
++++ b/src/backend/optimizer/util/clauses.c
+@@ -143,7 +143,7 @@
+ 							 Oid input_collid, List *args,
+ 							 bool funcvariadic,
+ 							 HeapTuple func_tuple,
+-							 eval_const_expressions_context *context);
++							 eval_const_expressions_context *context, bool simplify_result);
+ static Node *substitute_actual_parameters(Node *expr, int nargs, List *args,
+ 										  int *usecounts);
+ static Node *substitute_actual_parameters_mutator(Node *node,
+@@ -4144,7 +4144,7 @@
+ 	if (!newexpr && allow_non_const)
+ 		newexpr = inline_function(funcid, result_type, result_collid,
+ 								  input_collid, args, funcvariadic,
+-								  func_tuple, context);
++								  func_tuple, context, true);
+ 
+ 	ReleaseSysCache(func_tuple);
+ 
+@@ -4552,7 +4552,7 @@
+ 				Oid input_collid, List *args,
+ 				bool funcvariadic,
+ 				HeapTuple func_tuple,
+-				eval_const_expressions_context *context)
++				eval_const_expressions_context *context, bool simplify_result)
+ {
+ 	Form_pg_proc funcform = (Form_pg_proc) GETSTRUCT(func_tuple);
+ 	char	   *src;
+@@ -4884,7 +4884,8 @@
+ 	 * the current function to the context list of active functions.
+ 	 */
+ 	context->active_fns = lappend_oid(context->active_fns, funcid);
+-	newexpr = eval_const_expressions_mutator(newexpr, context);
++	if (simplify_result)
++		newexpr = eval_const_expressions_mutator(newexpr, context);
+ 	context->active_fns = list_delete_last(context->active_fns);
+ 
+ 	error_context_stack = sqlerrcontext.previous;
+@@ -4898,6 +4899,29 @@
+ 	error_context_stack = sqlerrcontext.previous;
+ 
+ 	return NULL;
++}
++
++/* External frontend binding only: never evaluate or simplify the body. */
++Expr *
++external_inline_sql_function(FuncExpr *call, List *active_functions)
++{
++    HeapTuple tuple;
++    Expr *result = NULL;
++    eval_const_expressions_context context;
++
++    MemSet(&context, 0, sizeof(context));
++    context.active_fns = list_copy(active_functions);
++    tuple = SearchSysCache1(PROCOID, ObjectIdGetDatum(call->funcid));
++    if (!HeapTupleIsValid(tuple))
++        elog(ERROR, "cache lookup failed for function %u", call->funcid);
++    /* Safe expression UDFs are deterministic; other languages/properties are
++     * checked by the same inline_function gate used by the ordinary planner. */
++    if (((Form_pg_proc) GETSTRUCT(tuple))->provolatile == PROVOLATILE_IMMUTABLE)
++        result = inline_function(call->funcid, call->funcresulttype,
++                                 call->funccollid, call->inputcollid, call->args,
++                                 call->funcvariadic, tuple, &context, false);
++    ReleaseSysCache(tuple);
++    return result;
+ }
+ 
+ /*
+--- a/src/backend/optimizer/plan/setrefs.c
++++ b/src/backend/optimizer/plan/setrefs.c
+@@ -3626,6 +3626,10 @@
+ 				return false;
+ 		}
+ 
++		/* Calls expanded by the external binder still invalidate cached SQL. */
++		foreach(lc, query->externalFunctionChecks)
++			record_plan_function_dependency(context, lfirst_oid(lc));
++
+ 		/* Remember if any Query has RLS quals applied by rewriter */
+ 		if (query->hasRowSecurity)
+ 			context->glob->dependsOnRole = true;
+--- a/src/include/optimizer/optimizer.h
++++ b/src/include/optimizer/optimizer.h
+@@ -126,6 +126,9 @@
+ 
+ /* in plan/setrefs.c: */
+ 
++#define PG_EXTERNAL_SQL_INLINE_ABI 1
++extern Expr *external_inline_sql_function(FuncExpr *call, List *active_functions);
++
+ extern void extract_query_dependencies(Node *query,
+ 									   List **relationOids,
+ 									   List **invalItems,

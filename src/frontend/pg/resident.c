@@ -64,7 +64,7 @@ static bool business_shape(Node *node,void *opaque){
         }
         return query_tree_walker(q,business_shape,opaque,0);
     }
-    if(cspark_pg_generator(node))shape->values=true;
+    if(cspark_pg_generator(node) || (IsA(node,FuncExpr) && get_func_namespace(((FuncExpr *)node)->funcid)!=PG_CATALOG_NAMESPACE))shape->values=true;
     return expression_tree_walker(node,business_shape,opaque);
 }
 bool cspark_pg_business(Query *q) {

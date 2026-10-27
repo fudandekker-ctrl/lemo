@@ -102,3 +102,5 @@ PG函数权限：Portal ABI 2保留转换前OID并在每次Portal启动重检EXE
 当前暂缓：HUGEINT/UHUGEINT、BIGNUM、BIT、INTERVAL、TIME_TZ、TIME_NS、TIMESTAMP_NS及独立TIMESTAMP_SEC/MS，LIST/ARRAY/STRUCT/MAP、UNION/VARIANT、ENUM；CHAR不作为独立bpchar能力开放。逐项“为什么暂缓、重新启动前须补什么”统一见[类型设计中的暂缓决策](../design/types.md#4-为什么剩余类型暂不实现)。SQLNULL等绑定/内部类型不作为待补业务列。
 
 当前结论：5种窄/无符号整数已接通，公共类型19种、LocalPlan v44；其余类型没有因本轮文档定稿新增运行能力。TIMESTAMP_SEC/MS的值可按已有TIMESTAMP读取，不等于独立精度类型已经实现。类型扩展到此收口，后续依据独立需求及依赖决定，不自动继续。
+
+SQL表达式UDF：PG绑定时展开IMMUTABLE且满足PG安全内联条件的单个无表SELECT，之后沿自有表达式与C++执行；已验STRICT/NULL、COALESCE、嵌套、缓存内层替换及撤权。默认/命名、复杂实参求值次数和重放未验证；非SQL/易变/非可内联仍拒绝。见[契约](../design/README.md#sql-expression-udf)与[证据](../work-items/sql-foundations.md#sql-udf-h3)。

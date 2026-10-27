@@ -131,3 +131,5 @@ TIMESTAMPTZ纯微秒RANGE：`pg_instant_range`为专用resident入口（--case t
 整数生成器：`pg_integer_series`（--case integer-series）以独立PG对照单FROM/ordinality、端点/步长/NULL/错误、参数/Describe/原函数ACL、JOIN/CTE/集合/窗口/子查询及v63停PG三种恢复。协议/Worker变化选择`local_plan`与`worker_local_plan`；master零需求降低选择`dataset`，检查优化器on/off、原图不变和共享根仍被其他消费者引用。改变原扩展门禁时再选`pg_extension_assessment`，其中已支持的两种整数FROM形状需验结果，其余递归/target/lateral/zip/UNNEST/UDF保留拒绝。不把注册或输出文案调整当作运行制品变化而重复全部集合。
 
 普通消费者标量需求域：`pg_scalar_consumers`对独立PG检查普通SELECT/CASE/COALESCE/WHERE、聚合/HAVING、窗口、JOIN/集合/DISTINCT、空输入与LIMIT/OFFSET；保留原NUMERIC缩窄和时间戳转换失败形状为明确门禁。修改此转换时聚焦选择本入口、`pg_deferred_scalar`与`pg_adapter`，不默认全量。新恢复fixture模式`bound-aliases`只接受同表、同Schema、同快照的多个逻辑别名；故障前确认所有前置Task已完成，删除全部Worker制品并换incarnation后，要求所有前置Task恰好修复一次，保留冻结图与预算拒绝。原`bound`单来源检查保持，异表别名必须在调度前拒绝。
+
+SQL表达式UDF主路径：`pg_sql_udf`使用sql-udf-contract入口，验证五种基本结果、嵌套、缓存内层函数替换和撤权，以及易变拒绝。PG core补丁变化必须先在新的依赖/部署目录构建；本批按加速要求只运行此入口的同命令主路径，不扩大为完整PG/引擎/恢复回归。默认/命名参数、复杂实参求值和持久重放仍待后续验证。
