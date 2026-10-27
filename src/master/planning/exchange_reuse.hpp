@@ -8,7 +8,7 @@
 #include <stdexcept>
 
 namespace cspark::planning_detail {
-// Compilation-local equality proof for existing Hash/Broadcast Exchanges.
+// Compilation-local equality proof for existing Hash/Broadcast/Gather Exchanges.
 // Never introduces a materialization, changes a distribution, or owns outputs.
 // Output attributes are normalized by ordinal; callers restore each read schema.
 class ExchangeEquivalence {
@@ -19,7 +19,8 @@ public:
         for (const auto &exchange : graph.exchanges) exchanges_.emplace(exchange.id, &exchange);
     }
     std::optional<std::string> key(const RDDExchange &exchange, bool compatible_buckets = false) {
-        if (exchange.kind != ExchangeKind::Hash && exchange.kind != ExchangeKind::Broadcast) return {};
+        if (exchange.kind != ExchangeKind::Hash && exchange.kind != ExchangeKind::Broadcast &&
+            exchange.kind != ExchangeKind::Gather) return {};
         const auto c = computation(exchange.rdd_id);
         if (!safe_.at(exchange.rdd_id)) return {};
         std::ostringstream out;
@@ -73,18 +74,15 @@ private:
             case LocalNodeKind::LeftMarkJoin: case LocalNodeKind::UnionAll:
             case LocalNodeKind::Intersect: case LocalNodeKind::IntersectAll:
             case LocalNodeKind::Except: case LocalNodeKind::ExceptAll: break;
-            case LocalNodeKind::Aggregate:
-                for (const auto &a : n.aggregates)
-                    if (a.kind != LocalAggregateKind::Count && a.kind != LocalAggregateKind::CountStar &&
-                        a.kind != LocalAggregateKind::Min && a.kind != LocalAggregateKind::Max) return false;
-                break;
+            // Aggregate kind, arguments, DISTINCT, types and the complete input
+            // dependency graph are part of the canonical computation. Checked
+            // arithmetic is not a reason to reject an otherwise identical
+            // producer: its evaluation domain and error boundary stay intact.
+            case LocalNodeKind::Aggregate: case LocalNodeKind::ScalarSubquery:
+            case LocalNodeKind::Empty: break;
+            // Ordering-sensitive operators need their own equivalence proof;
+            // keep their consumers conservative rather than discarding order.
             default: return false;
-            }
-            if (n.predicate && expression_requires_acceptance(*n.predicate)) return false;
-            for (const auto &e : n.expressions) if (expression_requires_acceptance(e)) return false;
-            for (const auto &a : n.aggregates) {
-                if (a.argument && expression_requires_acceptance(*a.argument)) return false;
-                for (const auto &e : a.arguments) if (expression_requires_acceptance(e)) return false;
             }
         }
         return true;

@@ -2,7 +2,28 @@
 
 当前分支 `codex/q14-q64-exchange` 从本地 main `c01c4db` 开始；工作目录 `/Users/dekker/.codex/worktrees/2616/cspark`。本轮按用户要求实施 Dataset 物理准备及可证明的 Q14/Q64 交换消除，仅做基本功能与这两条原始 SQL 验证。总体契约见[标准设计](../design/README.md)，职责见[数据描述与规划分层](../design/data-description.md)。
 
-## 后续：兼容桶数的已有 Exchange 共享
+## 当前：完整生产计算等价复用
+
+本切片基线 `b293225`，仍在 `codex/q14-q64-exchange`。等价判断继续由 Dataset 物理准备选择代表输出；根据实际源码，完整描述是 DatasetGraph 的算子/表达式和输入祖先，加上 RDD 具体化后的固定来源范围与布局，不是单个 Dataset 的 Schema/ID。
+
+本轮移除“Aggregate 只能为 COUNT/MIN/MAX”及 `expression_requires_acceptance` 直接拒绝条件。完整规范化保留聚合函数、DISTINCT、所有参数、谓词/表达式树、类型/NULL/精度、完整输入计算和分区域；不合并平均值、不调整算术顺序、不移动错误求值域。已有 ScalarSubquery 及 Empty 计算可进入该证明，增加已有 Gather 输出复用及消费字段证据检查。固定来源身份缺失、预算不足、未证明的顺序敏感形状继续保守回退，不宣称证明了所有代数等价。
+
+仅合并已有 Exchange 生产 Stage；不改 adapter 的标量复制规则，不添加任意子图物化、AVG 专属缓存、新调度或输出权威，不改公共 wire 版本。成功结果仍沿原 Attempt/发布选择；错误不会发布可复用结果。之前章节的“SUM/AVG/Gather 门禁保留”描述的是各自历史切片，不再是当前限制。
+
+基本验证新增11个场景：相同 AVG、SUM、空输入 AVG、全 NULL AVG；不同常量参数、不同过滤、不同 DISTINCT、相同输出类型但 AVG/SUM 不同；共享计算的 DECIMAL 乘法溢出、共享标量多行错误、过滤域不同仍保留另一路溢出。全部使用重复输入文件及真实 Worker、保存图重读；正确结果以双向 EXCEPT ALL 比较，错误检查最终结果未发布。构造场景原本就声明了输出 Exchange，优化器不为测试新增边界。此前24个复用/Hash/Single/兼容桶场景继续覆盖。
+
+开发阶段 fixture 初稿要求 Gather，但 Dataset 已证明 Single 而省略该要求，改用 fixture 已声明的 Broadcast 输出检查完整聚合结果；DISTINCT AVG 的 fixture 版本亦按现有 v17 契约修正。没有为通过测试放松生产校验。
+
+证据保存在本 worktree `runs/exchange-production-equivalence/`。开发原 SQL 均 ordered_equal；Q14 保存图含 AVG 的 Stage 从 `[23,28,33,35,47,49]` 六个降为 `[23]` 一个，分别保存为 `q14-before-execution.json` / `q14-after-execution.json`，是实际执行图对照而非候选指纹。Q14 共少5个 Gather和5个 Broadcast；Q64共少3个 Hash。最终验收如下，不以单次耗时推断提速。
+
+| 原始 SQL | 本切片前 Stage/Task | 最终 Stage/Task | Exchange 前→后（Hash/Broadcast/Gather/Range） | 结果 |
+|---|---|---|---|---|
+| Q14 | 56/89 | 46/74 | 54→44（40/1/3/0） | ordered_equal，100行 |
+| Q64 | 52/86 | 49/80 | 50→47（43/2/1/1） | ordered_equal，0行 |
+
+最终原 SQL 验收只运行一次，保持同一 SF0.01 manifest、原 SQL/Schema、双单槽 Worker、AQE off 和精确比较；Q64 空结果不作规模效果证明。最终持久图再次核对 Q14 只有一个含 AVG 的生产 Stage。`summary.json` 记录二进制/模块/测试制品 SHA-256，`artifacts/` 保存副本，`final-sql/report.json` 与 telemetry 下 `execution.plan` 是最终证据；`basic.log` 为35个 Worker 场景通过后的未变制品，直接复用，不重复 quick；`core.log` 为2/2。模块边界、本地源码/设计链接及 diff 检查通过。未运行全量 CTest、其他97条 SQL、复杂恢复或物理多机验证。
+
+## 前一切片：兼容桶数的已有 Exchange 共享
 
 基线为本分支 `f2c19be`。本切片扩展“逻辑生产相同、物理分片数不同”的已有 Hash Exchange 复用，不扩展 SUM/AVG、ScalarSubquery 或 Gather 的安全门禁。
 

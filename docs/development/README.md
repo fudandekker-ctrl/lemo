@@ -2,11 +2,11 @@
 
 已有Exchange语义复用、精确单键Hash沿用及分层设计截至`b3b2241`已快进合入main；Q14/Q64维持65/101与56/92 Stage/Task，单键沿用无额外结构收益。来源验收复用、本次静态检查及原始证据保留见[集成记录](../work-items/exchange-reuse-main-integration.md)。
 
-Q14/Q64 的 Dataset 物理准备已承接关系级属性推导与 Hash/Single 输入满足判断，RDD 保留实际分区落实和兼容校验；已处理重复 Gather、SemiJoin 后同键分发及无 SQL 排序要求的内部 Sort/Gather。原 SQL 结果、实际 Exchange 计数和逐项剩余限制见[任务记录](../work-items/q14-q64-exchange-closeout.md)，职责见[数据描述与规划分层](../design/data-description.md)。 已有 Hash Exchange 还支持按整除关系合并桶读取，代表输出选择收敛到 Dataset 物理准备；直接来源允许不同扫描任务打包，其他计算仍保守核对分区域。
+Q14/Q64 的 Dataset 物理准备已承接关系级属性推导与 Hash/Single 输入满足判断，RDD 保留实际分区落实和兼容校验；已处理重复 Gather、SemiJoin 后同键分发及无 SQL 排序要求的内部 Sort/Gather。原 SQL 结果、实际 Exchange 计数和逐项剩余限制见[任务记录](../work-items/q14-q64-exchange-closeout.md)，职责见[数据描述与规划分层](../design/data-description.md)。 已有 Hash Exchange 还支持按整除关系合并桶读取，代表输出选择收敛到 Dataset 物理准备；直接来源允许不同扫描任务打包，其他计算仍保守核对分区域。 完整生产等价现在覆盖 AVG/SUM、ScalarSubquery、已准入可失败表达式及已有 Gather 输出；Q14 的六份 AVG 在保存执行图中归并为一个生产 Stage，最终原 SQL 验收见同一任务记录。
 
-单键 Hash 分布满足已接入 RDD 规划：InnerJoin 经 Filter/直接投影保留的同键、同桶、原编号分区域可直接走 Narrow；字段来源与公共校验共用纯辅助函数。计算键、域变化和证明不足保留 Exchange；广播选择与多键等价未扩展。基本执行及 Q14/Q64 证据见[记录](../work-items/hash-distribution-satisfaction.md)。
+单键 Hash 分布满足已接入 Dataset 物理准备，RDD 核对实际分区域：InnerJoin 经 Filter/直接投影保留的同键、同桶、原编号分区域可直接走 Narrow；字段来源与公共校验共用纯辅助函数。计算键、域变化和证明不足保留 Exchange；广播选择与多键等价未扩展。基本执行及 Q14/Q64 证据见[记录](../work-items/hash-distribution-satisfaction.md)。
 
-已有Hash/Broadcast Exchange增加保守语义去重，仅在生产计算与Exchange契约一致、字段按位置可证明映射时复用现有生产Stage，消费Task内恢复字段身份，不新增任意子图物化。基本功能与Q14/Q64结果已检查，未作完整回归或性能收益结论，见[本轮记录](../work-items/exchange-semantic-reuse.md)。
+已有 Hash/Broadcast/Gather Exchange 按完整生产计算及兼容布局复用现有生产 Stage，消费 Task 内恢复字段身份，不新增任意子图物化。当前基本功能和原 Q14/Q64 证据见[任务记录](../work-items/q14-q64-exchange-closeout.md)，初始交付范围见[历史记录](../work-items/exchange-semantic-reuse.md)；没有全仓回归或性能收益结论。
 
 SQL框架优化及Q14/Q64互斥墙钟分解截至`d970035`已无冲突快进合入main；来源验收、原始trace/复现制品保留与本次不跑测试的边界见[集成记录](../work-items/sql-framework-main-integration.md)。
 

@@ -492,6 +492,98 @@ int main(int argc, char **argv) {
             }
             std::cout<<"PASS Dataset Exchange sharing: 4-to-2 modulo buckets, reverse discovery, 4/3 fallback, missing identity, mixed bucket domains, corrupt mapping, source task packing, saved Worker execution\n";
         }
+        {
+            const Schema source{{1,"v",{TypeKind::Decimal,38,0},true}};
+            for(unsigned mode=0;mode<11;++mode) {
+                const bool average=mode==0 || mode==2 || mode==3 || mode==4 || mode==6 || mode==10;
+                const bool raw_scalar=mode==8;
+                const bool fails=mode==7 || mode==8 || mode==9;
+                const bool equal=mode!=4 && mode!=5 && mode!=6 && mode!=9 && mode!=10;
+                const auto file=root/("production-"+std::to_string(mode)+".parquet");
+                const auto values=mode==3?"(NULL),(NULL)":mode==7 || mode==9?
+                    "('60000000000000000000000000000000000000'),('-60000000000000000000000000000000000000'),('1')":"('1'),('1'),('3'),(NULL)";
+                db.query("COPY (SELECT v::DECIMAL(38,0) v FROM (VALUES "+std::string(values)+") t(v)"+(mode==2?" WHERE false":"")+") TO "+sql_string(file.string())+" (FORMAT PARQUET)");
+                BoundPlan bound;bound.format_version=4;bound.graph=BoundOperatorGraph{};auto &g=*bound.graph;
+                g.operators.version=17;
+                for(uint32_t id=1;id<=2;++id) {
+                    g.sources.push_back({id,"production","p",TableDefinition({},source)});
+                    g.operators.inputs.push_back({id,source});
+                    LocalPlanNode input;input.id=id;input.input_port=id;input.schema=source;g.operators.nodes.push_back(input);
+                }
+                const Schema result{{50,"value",average?DataType{TypeKind::Double}:source[0].type,true}};
+                std::vector<std::string> expected;
+                for(uint32_t side=0;side<2;++side) {
+                    uint32_t child=side+1;
+                    std::string where;
+                    if(mode==5 || (mode==9 && side==0)) {
+                        const auto literal=mode==5 && side==1?3:1;
+                        LocalPlanNode filter;filter.id=8+side;filter.kind=LocalNodeKind::Filter;filter.children={child};filter.schema=source;
+                        filter.predicate=comparison_expression("=",column(0,source[0]),cast_expression(integer_expression(literal),source[0].type));
+                        g.operators.nodes.push_back(filter);child=filter.id;where=" WHERE v="+std::to_string(literal);
+                    }
+                    const auto factor=mode==4 && side==1?3:2;
+                    const bool distinct=mode==6 && side==1;
+                    const bool avg_function=average && !(mode==10 && side==1);
+                    if(!raw_scalar) {
+                        LocalPlanNode aggregate;aggregate.id=3+side;aggregate.kind=LocalNodeKind::Aggregate;
+                        aggregate.children={child};aggregate.schema=result;
+                        auto argument=multiply_expression(column(0,source[0]),integer_expression(factor));
+                        if(average)argument=cast_expression(argument,{TypeKind::Double});
+                        aggregate.aggregates={{avg_function?LocalAggregateKind::Average:LocalAggregateKind::Sum,argument,distinct}};
+                        g.operators.nodes.push_back(aggregate);child=aggregate.id;
+                    }
+                    LocalPlanNode scalar;scalar.id=5+side;scalar.kind=LocalNodeKind::ScalarSubquery;scalar.children={child};
+                    scalar.schema=raw_scalar?source:result;g.operators.nodes.push_back(scalar);
+                    const auto files="["+sql_string(file.string())+","+sql_string(file.string())+"]";
+                    expected.push_back("SELECT "+std::string(avg_function?"AVG(": "SUM(")+(distinct?"DISTINCT ":"")+
+                        (average?"CAST(v*":"v*")+std::to_string(factor)+(average?" AS DOUBLE)": "")+") AS value FROM read_parquet("+files+")"+where);
+                }
+                LocalPlanNode united;united.id=7;united.kind=LocalNodeKind::UnionAll;united.children={5,6};
+                united.schema=raw_scalar?source:result;g.operators.nodes.push_back(united);g.operators.outputs={{0,7,true}};
+                const TableCatalog sources{{"production",TableDefinition({file,file},source)}};
+                auto data=plan_bound_graph(bound,sources,3,JoinStrategy::Auto);
+                // These are already-declared output boundaries. The reuse pass
+                // must merge them without adding a cache/materialization node.
+                DatasetOperator *consumer=nullptr;
+                for(auto &op:data.graph.operators)for(const auto &output:op.outputs)
+                    if(output.dataset_id==data.graph.result_dataset)consumer=&op;
+                require(consumer && consumer->inputs.size()==2,"production fixture output boundaries");
+                for(auto &input:consumer->inputs)input.distribution=DataDistribution::Broadcast;
+                const auto left=consumer->inputs[0].dataset_id,right=consumer->inputs[1].dataset_id;
+                ScanPlanningOptions scan;scan.max_partition_bytes=1;
+                const auto rdds=plan_rdds(data.graph,1,scan);
+                const auto choices=prepare_exchange_reuse(rdds);
+                uint32_t le=0,re=0;
+                for(const auto &exchange:rdds.exchanges)if(exchange.kind==ExchangeKind::Broadcast) {
+                    if(exchange.rdd_id==left)le=exchange.id;
+                    if(exchange.rdd_id==right)re=exchange.id;
+                }
+                require(le && re && ((choices.at(le)==choices.at(re))==equal),"complete producer equivalence lost aggregate/argument/filter/DISTINCT identity");
+                const auto plan=compile_rdd_graph(rdds);
+                if(equal) {
+                    auto independent=rdds;for(auto &rdd:independent.rdds)rdd.source_identity.clear();
+                    const auto baseline=compile_rdd_graph(independent);
+                    require(plan.stages.size()<baseline.stages.size(),"equal aggregate producers did not reduce Stages");
+                }
+                NetworkCoordinator coordinator(root/("production-run-"+std::to_string(mode)),{server.endpoint()});
+                bool rejected=false;
+                try {
+                    const auto output=coordinator.execute(decode_plan(encode_plan(plan,"production"),"production"));
+                    require(!fails,"failing producer published a result");
+                    const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+                    const auto oracle="("+expected[0]+") UNION ALL ("+expected[1]+")";
+                    require(db.query("WITH e AS MATERIALIZED ("+oracle+"), a AS MATERIALIZED ("+actual+") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,"shared complete aggregate changed values/NULLs/bags");
+                } catch(const std::exception &error) {
+                    const std::string message=error.what();
+                    rejected=mode==8?message.find("more than one row")!=std::string::npos:
+                        message.find("Overflow")!=std::string::npos || message.find("overflow")!=std::string::npos || message.find("exceeds declared DECIMAL precision")!=std::string::npos;
+                    if(!rejected)throw;
+                }
+                require(rejected==fails,"producer errors were suppressed by sharing");
+                if(fails)require(!fs::exists(root/("production-run-"+std::to_string(mode))/"result.parquet"),"failed producer published final result");
+            }
+            std::cout<<"PASS complete production equivalence: AVG/SUM, checked expressions, Gather/scalar, empty/NULL/duplicates, differing arguments/filters/DISTINCT, overflow and cardinality\n";
+        }
         if(argc==2 && std::string(argv[1])=="--exchange-reuse-only"){
             std::cout<<"artifacts="<<root<<'\n';return 0;
         }

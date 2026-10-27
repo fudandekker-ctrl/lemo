@@ -677,7 +677,8 @@ void validate_relational_compilation(const RelationalCompilation &compilation) {
             const auto read = std::find_if(task->input_ports.begin(), task->input_ports.end(), [&](const auto &p) { return p.port == raw->input_port; });
             require(read != task->input_ports.end() && read->exchange == canonical->id &&
                 ((canonical->kind == ExchangeKind::Hash && read->kind == PartitionReadKind::Shuffle) ||
-                 (canonical->kind == ExchangeKind::Broadcast && read->kind == PartitionReadKind::Broadcast)), "Exchange alias read contract differs");
+                 (canonical->kind == ExchangeKind::Broadcast && read->kind == PartitionReadKind::Broadcast) ||
+                 (canonical->kind == ExchangeKind::Gather && read->kind == PartitionReadKind::Gather)), "Exchange alias read contract differs");
             if (project) for (size_t i = 0; i < source->schema.size(); ++i) {
                 const auto &e = node.expressions[i]; const auto &f = source->schema[i];
                 require(e->kind == ExpressionKind::Column && e->relation_id == 0 && e->column_id == f.id &&
