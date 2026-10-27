@@ -454,3 +454,20 @@ v62沿原v59–61布局加入精确准入/校验；即使month=1/day=-30也拒�
 按最新少量聚焦要求：构建通过且无新增警告；协议与Worker core 2/2（9.55秒），日志`runs/sql-foundations/batch-c14-core.log`。手动运行新注册pg_instant_range的同一命令成功（`batch-c14-resident.log`），22条独立PG结果、2种参数错误、3种月/日和有限消费者共4个门禁；证据`runs/pg-resident-9e30d_p0/instant-range-acceptance.json`。UTC/纽约/上海三会话、ASC/DESC、NULL/重复/±无穷、EXCLUDE CURRENT/TIES、排名/FIRST/LAST/NTH和filtered SUM均对照；纽约DST下1day与24hours有两行计数分别2/3、3/4，保留具体反例而非静默按秒处理。6000行Worker用epoch微秒差独立计数，覆盖两个明确offset的回拨时刻、NULL/无穷和EXCLUDE TIES跨chunk；协议拒绝v61、月、日及混合抵消元数据。
 
 共享VALUES MATERIALIZED图含filtered COUNT与新RANGE，停止业务及oracle两PG后selected/restart-lineage/budget三种恢复均通过，source-less图保持、一次血缘修复/预算拒绝不变；实测保存图含62，证明master新片段未降级。新增pg_instant_range按同命令注册并具备全部模块/层级标签，现92项；重新配置构建无工作，不重复已验证专项或完整集合。最终完整验收留收尾，M1综合resident RPC/容量期限未决风险仍保留；此批非全部TIMESTAMPTZ日历/时间函数或总目标完成。
+
+<a id="integer-series-h2"></a>
+## H2：整数generate_series、ordinality与零行需求（v63）
+
+基线43a2ba3，main复核仍55517b0。H1的兼容实施项本批接入：PG17.4固定INTEGER/BIGINT generate_series二/三参数签名、原函数ACL和FunctionScan；C++自有IntegerSeries零输入关系；Worker复用DuckDB1.4.3 range.cpp table-in/table-out与原生ROW_NUMBER。不是PG返回结果、编译期VALUES展开或另一套规划/执行。原生绑定探针`runs/sql-foundations/series-native-probe.cpp`/`.log`证明正反生成、零步长实际错误、LIMIT0不执行、NULL保护和INT64_MAX包含端点；最初缺本地dylib rpath属于探针环境，修复后运行，不记产品失败。
+
+v63复用旧节点Schema/expressions布局，三个同类型固定Integer/Null值，输出INTEGER/BIGINT NOT NULL及可选BIGINT NOT NULL ordinality；Portal每次绑定外部参数，PG解析的无损整数扩宽在自有转换中只折叠已绑定字面量，拒绝其他参数表达式。原生核使用hugeint边界，但current_idx经signed int64，完整域超过INT64_MAX现明确拒绝，不静默截断或以DOUBLE推算。新decoder/validator保留旧版本/节点上限，母图与真实保存片段保持63，外层协议/PG core部署/19种公共类型未变。
+
+真实迭代先后发现：有类型NULL的身份CAST未符合源字面量约束、PG混合INTEGER/BIGINT调用的安全扩宽被前门禁误拒、以及单Task正确但master先建立源Task导致LIMIT0仍触发零步长。前两项在新生成器边界规范化，不全局移除CAST或运行未知PG表达式。第三项按最小必要范围补强制需求降低：master在可选优化器之前将LIMIT0替换同Schema Empty、按结果可达性清理仅被它引用的节点/来源/共享根，其他活消费者的生产者保留，原BoundPlan不改。源码/复现及最终Core验证分列，未通过增大超时、改原SQL/类型或屏蔽错误放开。
+
+按最新少量聚焦要求，主构建通过、无新增警告；`dataset/local_plan/worker_local_plan`3/3（11.00秒，`runs/sql-foundations/batch-h2-core.log`）。master检查优化器开关均不执行零需求源、输入图编码不变、第二个活引用保留共享生成器；Worker6001行检查value与ordinality的一一身份及完整数量，另验零步长零交付、LIMIT0/NULL不初始化；协议验往返、版本/Schema/参数个数/索引域拒绝和NULL短路。
+
+最终SQL入口`batch-h2-routing-final.log`通过，证据`runs/pg-resident-4trstjv7/integer-series-acceptance.json`：独立PG33条结果、两种输出OID、原函数权限/缓存撤权与恢复、零步长PG22023/C++XX000零交付、6类明确剩余门禁。独立整数生成、正负/反向空域、NULL保护零步长、int4/int8端点/大负步长、过滤/LIMIT/OFFSET、6001行聚合、JOIN/外连接、CTE/集合、FILTER窗口和IN/ANY/ALL/EXISTS/标量VALUES组合均有实际结果；普通SUM和MATERIALIZED投影的LIMIT0以及共享生产者一支零需求/另一支仍消费也验证。未声称复杂参数或所有SRF完成。无mapped来源的generate_series/unnest也进入准入，未接的时间生成器与UNNEST/target/zip明确拒绝，不落回PG业务执行。
+
+共享无来源MATERIALIZED图在业务及oracle两PG停止后，selected/restart-lineage/budget三种恢复保持图不变、一次血缘修复/预算拒绝强度。`batch-h2-assessment-final.log`与`runs/pg-resident-fxun9ft6/extension-assessment.json`实际是7种扩展拒绝+6种UDF拒绝及2种已支持FROM结果，易变序列未触发；修正旧硬编码15的输出文案，以JSON实际断言为准。最后路由改动仅PG C模块，C++ core制品未变，复用其已过证据；没有重跑全仓/性能测试。pg_integer_series已按同命令注册，现93项且标签检查通过，注册后构建无工作。
+
+仍仅macOS同机多进程；M1综合resident的RPC/容量期限原因未结，不能用本专项覆盖。相关LATERAL、目标ProjectSet多SRF zip/NULL补齐、复杂/可失败参数、时间/数组生成器与超索引域继续；递归工作表及原生UDF版本契约仍未决定，安全SQL表达式UDF可继续实施。目标保持开放，未推送。

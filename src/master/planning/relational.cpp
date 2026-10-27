@@ -6,10 +6,32 @@
 #include <algorithm>
 #include <set>
 #include <tuple>
+#include <functional>
 
 namespace cspark {
 namespace {
 using namespace typed_lowering;
+// LIMIT 0 does not initialize its input. Enforce that demand before creating
+// Stage/Task dependencies, independently of optional relational rewrites.
+BoundPlan lower_zero_limit_inputs(const BoundPlan &input) {
+    validate_bound_plan(input);require(bool(input.graph),"relational planning requires an operator graph");auto result=input;auto &graph=*result.graph;bool changed=false;
+    for(auto &node:graph.operators.nodes)if(node.kind==LocalNodeKind::Limit && node.limit && !*node.limit){
+        node.kind=LocalNodeKind::Empty;node.children.clear();node.limit.reset();node.offset=0;changed=true;
+    }
+    if(!changed)return result;
+    graph.operators.version=std::max<uint32_t>(graph.operators.version,35);
+    std::map<uint32_t,const LocalPlanNode *> nodes;for(const auto &node:graph.operators.nodes)nodes.emplace(node.id,&node);
+    std::set<uint32_t> needed,ports;
+    std::function<void(uint32_t)> visit=[&](uint32_t id){if(!needed.insert(id).second)return;const auto &node=*nodes.at(id);
+        if(node.kind==LocalNodeKind::Input)ports.insert(node.input_port);for(auto child:node.children)visit(child);
+    };
+    for(const auto &output:graph.operators.outputs)visit(output.node);
+    graph.operators.nodes.erase(std::remove_if(graph.operators.nodes.begin(),graph.operators.nodes.end(),[&](const auto &node){return !needed.count(node.id);}),graph.operators.nodes.end());
+    graph.operators.inputs.erase(std::remove_if(graph.operators.inputs.begin(),graph.operators.inputs.end(),[&](const auto &port){return !ports.count(port.id);}),graph.operators.inputs.end());
+    graph.sources.erase(std::remove_if(graph.sources.begin(),graph.sources.end(),[&](const auto &source){return !ports.count(source.id);}),graph.sources.end());
+    graph.shared_roots.erase(std::remove_if(graph.shared_roots.begin(),graph.shared_roots.end(),[&](uint32_t id){return !needed.count(id);}),graph.shared_roots.end());
+    validate_bound_plan(result);return result;
+}
 bool single(const RelationalProperties &properties) {
     return properties.partitioning == OutputPartitioning::Single;
 }
@@ -146,9 +168,9 @@ RelationalDecision select_relational_implementation(const BoundGraphView &view, 
     if (node.kind == LocalNodeKind::Input) {
         decision.implementation = RelationalImplementation::Source;
         decision.reason = "fixed relational source; splitting deferred to RDD planning";
-    } else if(node.kind==LocalNodeKind::Empty || node.kind==LocalNodeKind::Values) {
+    } else if(node.kind==LocalNodeKind::Empty || node.kind==LocalNodeKind::Values || node.kind==LocalNodeKind::IntegerSeries) {
         decision.implementation=RelationalImplementation::Partition;decision.output.partitioning=OutputPartitioning::Single;
-        decision.reason="typed literal relation; no source dependency and one logical partition";
+        decision.reason=node.kind==LocalNodeKind::IntegerSeries?"typed integer generator; one logical partition":"typed literal relation; no source dependency and one logical partition";
         if(!inputs.empty()){if(!single(inputs[0]))decision.inputs[0].distribution=DataDistribution::Gather;decision.reason="typed VALUES row expressions over the complete input domain";}
     } else if(node.kind==LocalNodeKind::ScalarSubquery){
         decision.implementation=RelationalImplementation::CompleteAggregate;
@@ -253,7 +275,7 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
     uint32_t partitions, JoinStrategy strategy, RelationalOptimizerOptions optimizer) {
     using namespace typed_lowering;
     require(partitions > 0 && partitions <= 10000, "partition count");
-    auto optimized = optimize_bound_graph(plan, optimizer);
+    auto optimized = optimize_bound_graph(lower_zero_limit_inputs(plan), optimizer);
     BoundGraphView view(optimized.plan); GraphBuilder builder;
     RelationalPlanningResult result; std::map<uint32_t, uint32_t> datasets;
     std::map<uint32_t, RelationalProperties> properties; std::ostringstream reasons;

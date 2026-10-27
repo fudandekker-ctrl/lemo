@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -763,7 +763,7 @@ def main():
             (root/'values-subqueries-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'recovery':recovery,'cached_relation_acl_revocation':True,'large_bound_bytes':len(large_wire.encode()),'workers':[worker_endpoint,peer_endpoint],'semantics':'existing scalar/mark producers plus complete-input VALUES; unsafe producer/cardinality/cell evaluation remains explicit gate'},indent=2)+'\n')
             print('PASS parameterized VALUES '+str(len(evidence))+' SQL queries',flush=True)
             return
-        if args.case in ('aggregate-demand','regr-demand','count-domains'):
+        if args.case in ('integer-series','aggregate-demand','regr-demand','count-domains'):
             evidence=[];error_evidence=[]
             oracle_data=root/'aggregate-oracle';run([install/'bin/initdb','-D',oracle_data,'-A','trust','--no-locale','--encoding=UTF8'])
             oracle_log=(root/'aggregate-oracle.log').open('w');logs.append(oracle_log)
@@ -790,6 +790,79 @@ def main():
                         except Exception:raise AssertionError((sql,actual,wanted))
                         assert abs(av-bv)<=Decimal('1e-10')*max(1,abs(bv)),(sql,actual,wanted)
                 evidence.append({'sql':sql,'rows':len(rows)});return expected
+            if args.case=='integer-series':
+                for sql in [
+                    'SELECT * FROM generate_series(1,3)',
+                    'SELECT * FROM generate_series(3,1,-1)',
+                    'SELECT * FROM generate_series(3,1)',
+                    'SELECT * FROM generate_series(NULL::integer,3,0)',
+                    'SELECT * FROM generate_series(1,NULL::bigint,0)',
+                    'SELECT * FROM generate_series(1,3,NULL::integer)',
+                    'SELECT * FROM generate_series(1,3,0) LIMIT 0',
+                    'SELECT * FROM generate_series(1,3,0) WHERE false',
+                    'SELECT SUM(MOD(id,0)) FROM business.items LIMIT 0',
+                    'WITH x AS MATERIALIZED(SELECT MOD(id,0) v FROM business.items) SELECT * FROM x LIMIT 0',
+                    'WITH x AS MATERIALIZED(SELECT * FROM generate_series(1,3)) (SELECT * FROM x LIMIT 0) UNION ALL SELECT * FROM x ORDER BY 1',
+
+                    'SELECT * FROM generate_series(2147483646,2147483647)',
+                    "SELECT * FROM generate_series('-9223372036854775808'::bigint,'-9223372036854775807'::bigint)",
+                    "SELECT * FROM generate_series('9223372036854775806'::bigint,'9223372036854775807'::bigint)",
+                    "SELECT * FROM generate_series('9223372036854775807'::bigint,'-9223372036854775808'::bigint,'-9223372036854775808'::bigint)",
+                    'SELECT * FROM generate_series(5,-5,-2) WITH ORDINALITY AS t(v,n) ORDER BY n',
+                    'SELECT * FROM generate_series(1,7,2) WITH ORDINALITY AS t(v,n) WHERE v>2 ORDER BY n LIMIT 2 OFFSET 1',
+                    'SELECT COUNT(*),MIN(v),MAX(v),SUM(v) FROM generate_series(-3000,3000) t(v)',
+                    'SELECT a.id,s.v FROM business.items a CROSS JOIN generate_series(1,3) s(v) WHERE a.id<2 ORDER BY a.id,s.v',
+                    'SELECT a.id,s.v,s.n FROM business.items a CROSS JOIN generate_series(1,3) WITH ORDINALITY s(v,n) WHERE a.id=0 ORDER BY s.n',
+                    'SELECT a.id,s.v FROM business.items a LEFT JOIN generate_series(1,3) s(v) ON s.v=a.id WHERE a.id<5 ORDER BY a.id',
+                    'SELECT v,COUNT(*) FROM (SELECT * FROM generate_series(1,4) UNION ALL VALUES(1),(NULL)) t(v) GROUP BY v HAVING COUNT(*)>0 ORDER BY v NULLS LAST',
+                    'WITH x AS (SELECT * FROM generate_series(1,4)) SELECT * FROM x INTERSECT SELECT * FROM generate_series(3,8) ORDER BY 1',
+                    'SELECT v,ROW_NUMBER() OVER(ORDER BY v),SUM(v) FILTER(WHERE v%2=0) OVER(ORDER BY v ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM generate_series(-3,3) t(v) ORDER BY v',
+                    'SELECT id FROM business.items WHERE id IN(SELECT * FROM generate_series(1,3)) ORDER BY id',
+                    'SELECT id,id<ALL(SELECT * FROM generate_series(1,3)),id=ANY(SELECT * FROM generate_series(3,1)) FROM business.items WHERE id<4 ORDER BY id',
+                    'SELECT id FROM business.items WHERE EXISTS(SELECT 1 FROM generate_series(3,1)) ORDER BY id',
+                    'VALUES ((SELECT v FROM generate_series(3,3) t(v))),(NULL)',
+                ]:check(sql)
+                query('PREPARE series_args(integer,integer,integer) AS SELECT * FROM generate_series($1,$2,$3) WITH ORDINALITY t(v,n) ORDER BY n')
+                oracle('PREPARE series_args(integer,integer,integer) AS SELECT * FROM generate_series($1,$2,$3) WITH ORDINALITY t(v,n) ORDER BY n')
+                for args_sql in ['1,5,2','5,1,-2','NULL,3,0','3,1,1']:check('EXECUTE series_args('+args_sql+')')
+                rows,errors,_,_=client.query('EXECUTE series_args(1,3,0)');pg_rows,pg_errors,_,_=oracle_client.query('EXECUTE series_args(1,3,0)')
+                assert not rows and not pg_rows and errors and errors[0]['C']=='XX000' and 'interval cannot be 0' in errors[0]['M'] and pg_errors and pg_errors[0]['C']=='22023',(rows,errors,pg_rows,pg_errors)
+                error_evidence.append({'cpp_code':errors[0]['C'],'pg_code':pg_errors[0]['C'],'reason':errors[0]['M']})
+                query('DEALLOCATE series_args')
+                type_evidence=[]
+                for args_sql,wanted in [('1,3',[23,20]),('1::bigint,3::bigint',[20,20])]:
+                    sql='SELECT * FROM generate_series('+args_sql+') WITH ORDINALITY t(v,n)';rows,errors,desc,_=client.query(sql);assert not errors,(sql,errors)
+                    types=[];offset=2
+                    for _ in range(struct.unpack_from('!H',desc)[0]):
+                        offset=desc.index(b'\0',offset)+1;types.append(struct.unpack_from('!I',desc,offset+6)[0]);offset+=18
+                    assert types==wanted,(sql,types,wanted);type_evidence.append({'sql':sql,'oids':types})
+                query('CREATE ROLE cspark_reader LOGIN; SET ROLE cspark_reader')
+                query('PREPARE series_acl AS SELECT * FROM generate_series(1,3)')
+                query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.generate_series(integer,integer) FROM PUBLIC; SET ROLE cspark_reader')
+                failed('EXECUTE series_acl','42501');failed('SELECT * FROM generate_series(1,3) LIMIT 0','42501')
+                query('RESET ROLE; GRANT EXECUTE ON FUNCTION pg_catalog.generate_series(integer,integer) TO PUBLIC; SET ROLE cspark_reader')
+                assert query('EXECUTE series_acl')==[['1'],['2'],['3']]
+                query('DEALLOCATE series_acl; RESET ROLE; DROP ROLE cspark_reader')
+                pending=[]
+                for sql in [
+                    'SELECT a.id,s.v FROM business.items a CROSS JOIN LATERAL generate_series(1,a.id) s(v)',
+                    'SELECT generate_series(1,3)',
+                    "SELECT * FROM generate_series(TIMESTAMP '2024-01-01',TIMESTAMP '2024-01-03',INTERVAL '1 day')",
+                    'SELECT * FROM unnest(ARRAY[1,NULL,2])',
+
+                    'SELECT * FROM ROWS FROM(generate_series(1,2),generate_series(1,3)) t(x,y)',
+                    "SELECT * FROM generate_series('-9223372036854775808'::bigint,'9223372036854775807'::bigint)",
+                ]:
+                    rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors);pending.append({'sql':sql,'reason':errors[0]['M']})
+                shared_sql='WITH x AS MATERIALIZED (SELECT * FROM generate_series(-3,3) WITH ORDINALITY t(v,n)) SELECT a.v,a.n,b.v FROM x a JOIN x b ON a.n=b.n ORDER BY a.n'
+                expected=check(shared_sql);wire=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0];assert 'CSPARK_LOCAL_PLAN 63' in wire
+                bound=root/'integer-series.bound';bound.write_text(wire)
+                run([install/'bin/pg_ctl','-D',oracle_data,'-m','fast','-w','stop']);oracle_process.wait(timeout=15)
+                run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
+                from test_bound_recovery import check_bound_recovery
+                recovery=check_bound_recovery(binary,root,bound,file,db,[tuple(None if v is None else int(v) for v in row) for row in expected],prefix='integer-series-pg-recovery',kind='empty')
+                (root/'integer-series-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'pending':pending,'recovery':recovery,'workers':[worker_endpoint,peer_endpoint],'oracle_stopped_before_replay':True,'literal_and_parameter_overloads':['integer','bigint'],'describe':type_evidence,'original_execute_acl_and_cached_revoke':True},indent=2)+'\n')
+                print('PASS integer series '+str(len(evidence))+' results, demand/overflow/ordinality/combinations and saved v63 recovery',flush=True);return
             if args.case=='count-domains':
                 evidence=[];failures=[];settings=[]
                 records=[(i,None if i%5==0 else '你好',None if i%7==0 else i%2==0) for i in range(23)]
@@ -3741,13 +3814,17 @@ def main():
                     ('recursive_union_all',"WITH RECURSIVE t(v) AS (SELECT id FROM business.items WHERE id=0 UNION ALL SELECT v+1 FROM t WHERE v<3) SELECT v FROM t"),
                     ('recursive_union_distinct',"WITH RECURSIVE t(v) AS (SELECT id FROM business.items WHERE id=0 UNION SELECT v FROM t) SELECT v FROM t"),
                     ('recursive_unused',"WITH RECURSIVE t(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM t WHERE v<3) SELECT id FROM business.items WHERE id=0"),
-                    ('from_series',"SELECT a.id,s.v FROM business.items a CROSS JOIN generate_series(1,3) s(v) WHERE a.id=0"),
                     ('lateral_series',"SELECT a.id,s.v FROM business.items a CROSS JOIN LATERAL generate_series(1,a.id) s(v) WHERE a.id<4"),
                     ('target_series',"SELECT id,generate_series(1,3) FROM business.items WHERE id=0"),
-                    ('series_ordinality',"SELECT a.id,s.v,s.n FROM business.items a CROSS JOIN generate_series(1,3) WITH ORDINALITY s(v,n) WHERE a.id=0"),
                     ('rows_from_zip',"SELECT a.id,s.x,s.y FROM business.items a CROSS JOIN ROWS FROM(generate_series(1,2),generate_series(1,3)) s(x,y) WHERE a.id=0"),
                     ('unnest',"SELECT a.id,u.v FROM business.items a CROSS JOIN unnest(ARRAY[1,NULL,2]) u(v) WHERE a.id=0"),
                 ]
+                supported=[]
+                for sql,wanted in [
+                    ("SELECT a.id,s.v FROM business.items a CROSS JOIN generate_series(1,3) s(v) WHERE a.id=0",[('0',str(i)) for i in range(1,4)]),
+                    ("SELECT a.id,s.v,s.n FROM business.items a CROSS JOIN generate_series(1,3) WITH ORDINALITY s(v,n) WHERE a.id=0",[('0',str(i),str(i)) for i in range(1,4)]),
+                ]:
+                    assert Counter(map(tuple,query(sql)))==Counter(wanted),sql;supported.append(sql)
                 extension_evidence=[]
                 for name,sql in probes:
                     rows,errors,_,_=client.query(sql)
@@ -3766,8 +3843,8 @@ def main():
                 try:db.execute('SELECT * FROM generate_series(1,3,0)').fetchall()
                 except duckdb.Error as error:native_probes.append({'sql':'SELECT * FROM generate_series(1,3,0)','error':str(error).splitlines()[0]})
                 else:raise AssertionError('native table generator accepted zero step')
-                (root/'extension-assessment.json').write_text(json.dumps({'extension_rejections':extension_evidence,'native_probes':native_probes,'udf_rejections':rejected,'volatile_sequence_untouched':True,'workers':[worker_endpoint,peer_endpoint],'status':'evidence of current admission gaps; not execution support'},indent=2)+'\n')
-                print('PASS recursive CTE/SRF/UDF admission assessment: 15 rejected shapes, zero delivered rows, no volatile side effect',flush=True)
+                (root/'extension-assessment.json').write_text(json.dumps({'extension_rejections':extension_evidence,'integer_series_results':supported,'native_probes':native_probes,'udf_rejections':rejected,'volatile_sequence_untouched':True,'workers':[worker_endpoint,peer_endpoint],'status':'bounded integer FROM/ordinality execution verified; other admission gaps retained'},indent=2)+'\n')
+                print('PASS recursive CTE/SRF/UDF assessment: '+str(len(extension_evidence)+len(rejected))+' rejected shapes, '+str(len(supported))+' integer-series results, no volatile side effect',flush=True)
             print('PASS SQL UDF pre-inline rejection evidence; no rows and no volatile side effect',flush=True)
             return
         if args.case=='boolean-aggregate':

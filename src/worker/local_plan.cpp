@@ -11,6 +11,8 @@
 #include <duckdb/planner/binder.hpp>
 #include <duckdb/planner/bound_statement.hpp>
 #include <duckdb/planner/operator/logical_filter.hpp>
+#include <duckdb/planner/operator/logical_get.hpp>
+#include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
 #include <duckdb/planner/operator/logical_empty_result.hpp>
 #include <duckdb/planner/operator/logical_expression_get.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
@@ -695,7 +697,36 @@ private:
         std::vector<Tree> children;
         for (auto child : node.children) children.push_back(build(child));
         d::unique_ptr<d::LogicalOperator> root;
-        if(node.kind==LocalNodeKind::Values) {
+        if(node.kind==LocalNodeKind::IntegerSeries) {
+            d::vector<d::LogicalType> arguments(3,d::LogicalType::BIGINT);
+            d::vector<d::unique_ptr<d::Expression>> row;
+            for(const auto &value:node.expressions)row.push_back(d::BoundCastExpression::AddCastToType(*connection_.context,expression(value,{}),d::LogicalType::BIGINT));
+            d::vector<d::vector<d::unique_ptr<d::Expression>>> rows;rows.push_back(std::move(row));
+            auto seed=d::make_uniq<d::LogicalExpressionGet>(binder_->GenerateTableIndex(),arguments,std::move(rows));
+            seed->children.push_back(d::make_uniq<d::LogicalDummyScan>(binder_->GenerateTableIndex()));
+            const auto index=binder_->GenerateTableIndex();
+            connection_.context->RunFunctionInTransaction([&]{
+                auto &entry=d::Catalog::GetEntry<d::TableFunctionCatalogEntry>(*connection_.context,"system","main","generate_series");
+                auto function=entry.functions.GetFunctionByArguments(*connection_.context,arguments);
+                require(function.in_out_function && function.init_local,"pinned integer series native contract");
+                // Arguments are an ordinary one-row native child. Do not bind
+                // constant parameters through RangeFunctionBindData: its
+                // cardinality estimate divides by zero even under LIMIT 0.
+                auto get=d::make_uniq<d::LogicalGet>(index,function,nullptr,d::vector<d::LogicalType>{d::LogicalType::BIGINT},d::vector<d::string>{"value"});
+                get->input_table_types=arguments;get->AddColumnId(0);get->children.push_back(std::move(seed));root=std::move(get);
+            });
+            d::vector<d::unique_ptr<d::Expression>> output;
+            output.push_back(d::BoundCastExpression::AddCastToType(*connection_.context,d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,d::ColumnBinding(index,0)),type(node.schema[0].type)));
+            if(node.schema.size()==2){
+                auto window=d::make_uniq<d::LogicalWindow>(binder_->GenerateTableIndex());
+                auto ordinal=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_ROW_NUMBER,d::LogicalType::BIGINT,nullptr,nullptr);
+                ordinal->start=d::WindowBoundary::UNBOUNDED_PRECEDING;ordinal->end=d::WindowBoundary::CURRENT_ROW_ROWS;
+                window->expressions.push_back(std::move(ordinal));
+                output.push_back(d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,d::ColumnBinding(window->window_index,0)));
+                window->children.push_back(std::move(root));root=std::move(window);
+            }
+            auto projection=d::make_uniq<d::LogicalProjection>(binder_->GenerateTableIndex(),std::move(output));projection->children.push_back(std::move(root));root=std::move(projection);
+        } else if(node.kind==LocalNodeKind::Values) {
             d::vector<d::LogicalType> types;for(const auto &field:node.schema)types.push_back(type(field.type));
             d::vector<d::vector<d::unique_ptr<d::Expression>>> rows;
             for(size_t at=0;at<node.expressions.size();at+=node.schema.size()){

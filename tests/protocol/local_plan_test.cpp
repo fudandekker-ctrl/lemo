@@ -103,6 +103,22 @@ int main() {
             }
         }
         {
+            auto value=[](int64_t n){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Integer,{TypeKind::Integer},false,0,0,{},{},n,{}});};
+            LocalPlan plan;plan.version=63;LocalPlanNode series;series.id=1;series.kind=LocalNodeKind::IntegerSeries;
+            series.schema={{1,"value",{TypeKind::Integer},false},{2,"ordinality",{},false}};
+            series.expressions={value(-3),value(3),value(2)};plan.nodes={series};plan.outputs={{0,1,true}};
+            const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"integer series v63 roundtrip");
+            require(integer_series_cardinality(series)==std::optional<uint64_t>(4),"integer series inclusive cardinality");
+            for(unsigned fault=0;fault<5;++fault){auto bad=plan;
+                if(!fault)bad.version=62;else if(fault==1)bad.nodes[0].schema[0].nullable=true;
+                else if(fault==2)bad.nodes[0].schema[1].type={TypeKind::Integer};else if(fault==3)bad.nodes[0].expressions.pop_back();
+                else {bad.nodes[0].schema[0].type={};bad.nodes[0].expressions={integer_expression(INT64_MIN),integer_expression(INT64_MAX),integer_expression(1)};}
+                bool rejected=false;try{encode_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"invalid integer series admitted");
+            }
+            series.expressions[2]=value(0);require(!integer_series_cardinality(series),"zero step lost demanded error");
+            series.expressions[0]=null_expression({TypeKind::Integer});require(integer_series_cardinality(series)==std::optional<uint64_t>(0),"strict NULL did not protect zero step");
+        }
+        {
             auto pair=scalar_expression("__cspark_regr_pair",{null_expression({TypeKind::Double}),cast_expression(integer_expression(1),{TypeKind::Double})});
             LocalPlan plan;plan.version=61;LocalPlanNode values;values.id=1;values.kind=LocalNodeKind::Values;values.schema={{1,"pair",{},true}};values.expressions={pair};plan.nodes={values};plan.outputs={{0,1,true}};
             const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"REGR_COUNT pair guard v61 roundtrip");

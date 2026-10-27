@@ -51,6 +51,38 @@ static void check_function_permissions(List *functions) {
         if(permission!=ACLCHECK_OK)aclcheck_error(permission,OBJECT_FUNCTION,name);
     }
 }
+bool cspark_pg_generator(Node *node) {
+    if(!node || !IsA(node,FuncExpr))return false;
+    FuncExpr *function=(FuncExpr *)node;const char *name=get_func_name(function->funcid);
+    return function->funcretset && get_func_namespace(function->funcid)==PG_CATALOG_NAMESPACE && name &&
+        (!strcmp(name,"generate_series") || !strcmp(name,"unnest"));
+}
+bool cspark_pg_integer_series(Node *node) {
+    if(!node || !IsA(node,FuncExpr))return false;
+    FuncExpr *function=(FuncExpr *)node;
+    return function->funcid==F_GENERATE_SERIES_INT4_INT4 || function->funcid==F_GENERATE_SERIES_INT4_INT4_INT4 ||
+        function->funcid==F_GENERATE_SERIES_INT8_INT8 || function->funcid==F_GENERATE_SERIES_INT8_INT8_INT8;
+}
+static bool integer_series_fixed_argument(Node *node) {
+    if(IsA(node,FuncExpr)){
+        FuncExpr *cast=(FuncExpr *)node;
+        if((cast->funcid==F_INT8_INT4 || cast->funcid==F_INT8_INT2 || cast->funcid==F_INT4_INT2) && list_length(cast->args)==1)
+            return integer_series_fixed_argument(linitial(cast->args));
+        return false;
+    }
+    return IsA(node,Const) || (IsA(node,Param) && ((Param *)node)->paramkind==PARAM_EXTERN);
+}
+static FuncExpr *integer_series_call(RangeTblFunction *entry) {
+    if(!cspark_pg_integer_series(entry->funcexpr) || entry->funccolcount!=1 || entry->funccolnames || entry->funccoltypes)
+        cspark_pg_unsupported("only integer generate_series without column definitions is supported");
+    FuncExpr *function=(FuncExpr *)entry->funcexpr;ListCell *cell;
+    if(!function->funcretset || list_length(function->args)<2 || list_length(function->args)>3)cspark_pg_unsupported("integer generate_series arity");
+    foreach(cell,function->args){Node *argument=lfirst(cell);
+        if(!integer_series_fixed_argument(argument) || exprType(argument)!=function->funcresulttype)
+            cspark_pg_unsupported("integer generate_series arguments require fixed literals or external parameters");
+    }
+    return function;
+}
 static bool pair_statistical_name(const char *name) {
     return name && (!strcmp(name,"covar_samp") || !strcmp(name,"covar_pop") || !strcmp(name,"corr") || !strcmp(name,"regr_avgx") || !strcmp(name,"regr_avgy"));
 }
@@ -239,10 +271,11 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
             if(v->vartype==NUMERICOID && v->vartypmod>=VARHDRSZ){int32 tm=v->vartypmod-VARHDRSZ;out->precision=(tm>>16)&65535;out->scale=tm&2047;}
             return out;
         }
-        if(owner && IsA(owner,ValuesScan) && v->varno==(int)((ValuesScan *)owner)->scan.scanrelid){
+        if(owner && ((IsA(owner,ValuesScan) && v->varno==(int)((ValuesScan *)owner)->scan.scanrelid) ||
+            (IsA(owner,FunctionScan) && v->varno==(int)((FunctionScan *)owner)->scan.scanrelid))){
             out=palloc0(sizeof(*out));out->kind=CSPARK_PG_CHILD_COLUMN;out->type=owned_type(v->vartype);out->slot=v->varattno;return out;
         }
-        if(context->validating && context->scope && v->varno>0 && v->varno<=list_length(context->scope->query->rtable) && rt_fetch(v->varno,context->scope->query->rtable)->rtekind==RTE_VALUES)
+        if(context->validating && context->scope && v->varno>0 && v->varno<=list_length(context->scope->query->rtable) && (rt_fetch(v->varno,context->scope->query->rtable)->rtekind==RTE_VALUES || rt_fetch(v->varno,context->scope->query->rtable)->rtekind==RTE_FUNCTION))
             return owned_expr((Node *)makeNullConst(v->vartype,v->vartypmod,v->varcollid),NULL,context,depth+1);
         if(context->scope && v->varno>0 && v->varno<257 && context->scope->children[v->varno]) {
             QueryScope *saved=context->scope,*child=saved->children[v->varno];
@@ -568,7 +601,7 @@ static void get_bindings(List *rtable,List *seeds,PlanContext *context) {
     void *volatile sources=NULL;uint64 phase_started;
     foreach(cell,rtable){RangeTblEntry *r=lfirst(cell);++index;
         if(index>=257)cspark_pg_unsupported("too many range table entries");
-        if(r->rtekind==RTE_SUBQUERY || r->rtekind==RTE_CTE || r->rtekind==RTE_VALUES || r->rtekind==RTE_RESULT)continue;
+        if(r->rtekind==RTE_SUBQUERY || r->rtekind==RTE_CTE || r->rtekind==RTE_VALUES || r->rtekind==RTE_FUNCTION || r->rtekind==RTE_RESULT)continue;
         if(r->rtekind==RTE_JOIN){if(!supported_join(r->jointype))cspark_pg_unsupported("outer Join unsupported");continue;}
         if(r->rtekind!=RTE_RELATION || !cspark_pg_mapped(r->relid) || count>=128)cspark_pg_unsupported("business queries require only registered foreign sources");
         context->relation_ids[index]=count+1;context->aliases[count]=pstrdup(r->eref->aliasname);names[count]=cspark_pg_mapped_source(r->relid);relids[count++]=r->relid;
@@ -614,7 +647,10 @@ static QueryScope *query_scope(Query *query,QueryScope *parent,int depth) {
     foreach(cell,query->rtable){RangeTblEntry *r=lfirst(cell);++index;
         if(r->rtekind==RTE_SUBQUERY)scope->children[index]=query_scope(r->subquery,scope,depth+1);
         else if(r->rtekind==RTE_CTE)scope->children[index]=cte_scope(scope,r);
-        else if(r->rtekind!=RTE_RELATION && r->rtekind!=RTE_JOIN && r->rtekind!=RTE_VALUES)cspark_pg_unsupported("unsupported query source kind");
+        else if(r->rtekind==RTE_FUNCTION){
+            if(list_length(r->functions)!=1)cspark_pg_unsupported("ROWS FROM zip requires owned multi-generator semantics");
+            (void)integer_series_call(linitial_node(RangeTblFunction,r->functions));
+        }else if(r->rtekind!=RTE_RELATION && r->rtekind!=RTE_JOIN && r->rtekind!=RTE_VALUES)cspark_pg_unsupported("unsupported query source kind");
     }
     return scope;
 }
@@ -831,6 +867,7 @@ static Node *normalize_numeric(Node *node,void *opaque) {
     if(!node)return NULL;
     if(list_member_ptr(context->value_rows,node))return copyObject(node);
     if(IsA(node,Query))return node; /* Each nested query is converted with its own binding scope. */
+    if(cspark_pg_integer_series(node))return copyObject(node); /* Preserve the PG-bound INTEGER/BIGINT overload. */
     if(IsA(node,Var)){
         Var *var=(Var *)node;
         if(!var->varlevelsup && var->varno>0 && var->varno<=list_length(context->query->rtable) &&
@@ -2106,6 +2143,20 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
             build->ctes[key]=graph_append(build,&shared);build->cte_building[key]=false;
         }
         children[0]=build->ctes[key];op.children=1;op.kind=CSPARK_PG_OP_PROJECT;
+        op.predicate=predicate(plan->qual,plan,context);graph_targets(&op,plan,context,false);
+        {SubgraphResult result={graph_append(build,&op),0,NULL};return result;}
+    }
+    if(IsA(plan,FunctionScan)){
+        FunctionScan *scan=(FunctionScan *)plan;CsparkPgOperator series={0};CsparkPgOutput *targets;
+        if(op.children || list_length(scan->functions)!=1)cspark_pg_unsupported("integer series scan dimensions");
+        FuncExpr *function=integer_series_call(linitial_node(RangeTblFunction,scan->functions));
+        series.kind=CSPARK_PG_OP_INTEGER_SERIES;series.outputs=scan->funcordinality?2:1;
+        targets=palloc0(sizeof(*targets)*series.outputs);series.target=targets;
+        targets[0].name="value";targets[0].expression=owned_expr((Node *)makeNullConst(function->funcresulttype,-1,InvalidOid),NULL,context,0);
+        if(scan->funcordinality){targets[1].name="ordinality";targets[1].expression=owned_expr((Node *)makeNullConst(INT8OID,-1,InvalidOid),NULL,context,0);}
+        series.series_start=owned_expr(linitial(function->args),plan,context,0);series.series_end=owned_expr(lsecond(function->args),plan,context,0);
+        series.series_step=owned_expr(list_length(function->args)==3?lthird(function->args):(Node *)makeConst(function->funcresulttype,-1,InvalidOid,function->funcresulttype==INT4OID?4:8,function->funcresulttype==INT4OID?Int32GetDatum(1):Int64GetDatum(1),false,true),plan,context,0);
+        children=palloc(sizeof(uint32));children[0]=graph_append(build,&series);op.children=1;op.child_ids=children;op.kind=CSPARK_PG_OP_PROJECT;
         op.predicate=predicate(plan->qual,plan,context);graph_targets(&op,plan,context,false);
         {SubgraphResult result={graph_append(build,&op),0,NULL};return result;}
     }

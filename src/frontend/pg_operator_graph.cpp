@@ -405,6 +405,7 @@ class GraphAdapter {
         if(!seen.insert(root).second)return false;
         const auto found=std::find_if(graph().nodes.begin(),graph().nodes.end(),[&](const auto &n){return n.id==root;});require(found!=graph().nodes.end(),"EXISTS input root");
         const auto &node=*found;
+        if(node.kind==LocalNodeKind::IntegerSeries && !integer_series_cardinality(node))return true;
         if(node.kind==LocalNodeKind::ScalarSubquery || (node.range_frame && (node.range_frame->start_calendar || node.range_frame->end_calendar)))return true;
         if(node.predicate && expression_requires_acceptance(*node.predicate))return true;
         for(const auto &value:node.expressions)if(expression_requires_acceptance(value))return true;
@@ -474,6 +475,7 @@ class GraphAdapter {
         const auto found=std::find_if(graph().nodes.begin(),graph().nodes.end(),[&](const auto &n){return n.id==root;});
         require(found!=graph().nodes.end(),"parameter cardinality node");const auto &n=*found;
         if(n.kind==LocalNodeKind::Empty || n.kind==LocalNodeKind::ScalarSubquery)return true;
+        if(n.kind==LocalNodeKind::IntegerSeries){const auto count=integer_series_cardinality(n);return count && *count<=1;}
         if(n.kind==LocalNodeKind::Values)return n.expressions.size()==n.schema.size() && (n.children.empty() || (n.children.size()==1 && at_most_one(n.children[0],depth+1)));
         if(n.kind==LocalNodeKind::Aggregate && n.expressions.empty())return true;
         if(n.kind==LocalNodeKind::Limit && n.limit && *n.limit<=1)return true;
@@ -486,6 +488,7 @@ class GraphAdapter {
         if(!seen.insert(root).second)return true;
         const auto found=std::find_if(graph().nodes.begin(),graph().nodes.end(),[&](const auto &n){return n.id==root;});require(found!=graph().nodes.end(),"parameter safety node");const auto &n=*found;
         switch(n.kind){
+        case LocalNodeKind::IntegerSeries:if(!integer_series_cardinality(n))return false;break;
         case LocalNodeKind::Input:case LocalNodeKind::Empty:case LocalNodeKind::Values:case LocalNodeKind::Project:case LocalNodeKind::Filter:case LocalNodeKind::Sort:case LocalNodeKind::Limit:case LocalNodeKind::NestedLoopJoin:case LocalNodeKind::LeftMarkJoin:case LocalNodeKind::InnerJoin:case LocalNodeKind::LeftJoin:case LocalNodeKind::RightJoin:case LocalNodeKind::FullJoin:
         case LocalNodeKind::LeftSemiJoin:case LocalNodeKind::LeftAntiJoin:case LocalNodeKind::RightAntiJoin:case LocalNodeKind::UnionAll:case LocalNodeKind::Intersect:case LocalNodeKind::IntersectAll:case LocalNodeKind::Except:case LocalNodeKind::ExceptAll:break;
         case LocalNodeKind::ScalarSubquery:if(n.children.size()!=1 || !at_most_one(n.children[0]))return false;break;
@@ -696,7 +699,24 @@ public:
             if(op.kind==CSPARK_PG_OP_VALUES){require(uint64_t(op.value_rows)*op.outputs<=10000 && op.values,"VALUES parameter dimensions");for(uint32_t j=0;j<op.value_rows*op.outputs;++j)refs(op.values[j],inside,0);}
         }
         for(auto id:inside)if(!outside.count(id))cell_only_params_.insert(id);
-        for(uint32_t i=0;i<input_.nodes;++i){const auto &op=input_.operators[i];require(!views_.count(op.id) && op.kind<=CSPARK_PG_OP_EXISTS_SUBQUERY && op.children<=128 && (!op.children || op.child_ids),"operator identity/arity");
+        for(uint32_t i=0;i<input_.nodes;++i){const auto &op=input_.operators[i];require(!views_.count(op.id) && op.kind<=CSPARK_PG_OP_INTEGER_SERIES && op.children<=128 && (!op.children || op.child_ids),"operator identity/arity");
+            if(op.kind==CSPARK_PG_OP_INTEGER_SERIES){
+                require(!op.children && (op.outputs==1 || op.outputs==2) && op.target && !op.predicate && !op.post_predicate && !op.source && !op.groups && !op.orders,"integer series descriptor");
+                graph().version=std::max<uint32_t>(graph().version,63);LocalPlanNode node;node.kind=LocalNodeKind::IntegerSeries;
+                for(uint32_t column=0;column<op.outputs;++column)node.schema.push_back({column+1,column?"ordinality":"value",infer(op.target[column].expression),false});
+                for(const auto *value:{op.series_start,op.series_end,op.series_step}){
+                    require(value,"missing integer series argument");auto literal=expression(value,{});const auto type=node.schema[0].type;
+                    require(literal->type==type,"integer series bound type");
+                    while(literal->kind==ExpressionKind::Cast && literal->children.size()==1){
+                        const auto source=literal->children[0]->type,target=literal->type;
+                        require(source==target || (target.kind==TypeKind::BigInt && (source.kind==TypeKind::Integer || source.kind==TypeKind::SmallInt)) || (target.kind==TypeKind::Integer && source.kind==TypeKind::SmallInt),"integer series only permits lossless argument widening");
+                        literal=literal->children[0];
+                    }
+                    require(literal->kind==ExpressionKind::Integer || literal->kind==ExpressionKind::Null,"integer series requires a bound integer literal");
+                    node.expressions.push_back(literal->kind==ExpressionKind::Null?null_expression(type):std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Integer,type,false,0,0,{},{},literal->integer,{}}));
+                }
+                views_.emplace(op.id,append(std::move(node),{}));continue;
+            }
             if(op.kind==CSPARK_PG_OP_VALUES){
                 require(!op.children && op.outputs && op.outputs<=10000 && op.target && op.value_rows && uint64_t(op.value_rows)*op.outputs<=10000 && op.values && !op.predicate && !op.post_predicate && !op.source && !op.groups && !op.orders,"VALUES descriptor");
                 graph().version=std::max<uint32_t>(graph().version,52);LocalPlanNode node;node.kind=LocalNodeKind::Values;

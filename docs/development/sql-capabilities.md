@@ -2,7 +2,7 @@
 
 当前已启动新的 SQL 基础能力补齐任务，基线 main `2197639`，范围与状态见[持续缺口清单](sql-foundations.md)。下述 TPC-DS 收尾是前一任务的历史证据，不限制本任务继续实现。
 
-当前Hash/Range分布策略见[分布补齐](../work-items/shuffle-distribution.md)，LocalPlan最高v62、Task v5、ExecutionPlan v12；验收按制品区分。
+当前Hash/Range分布策略见[分布补齐](../work-items/shuffle-distribution.md)，LocalPlan最高v63、Task v5、ExecutionPlan v12；验收按制品区分。
 
 本轮已按用户要求结束：**原始TPC-DS 99/99分批累计正确**，证据来自7份报告、5个binary版本，不是最终制品一次完整回归，也不代表默认20秒99/99。累计核对保留原始SQL摘要、同一数据manifest及精确比较标准，见[逐条审计](../../runs/sql-capabilities-cumulative-closeout/correctness-audit.json)。用户最新指示覆盖此前收尾必须再跑完整99的约定：确认全部正确后立即结束，不再加功能、性能优化或额外完整回归。最后功能为v37回归均值；最终影响范围12/12通过（156.67秒）。剩余性能、通用UDF/新类型等矩阵开放项留给后续专项，不作为本轮继续扩展的理由。
 
@@ -69,7 +69,8 @@
 | 相关GROUP BY/HAVING标量与EXISTS | PG17.4 nodeSubplan.c；既有等值键分组/LEFT JOIN | 每个分组键由相关等号固定，纯Count/Min/Max与安全表达式；无行返回NULL/false，实际COUNT零值与MIN NULL不冒充缺组；保留NULL键与外层重复；外层固定键分组/HAVING/ROLLUP按组内常量与GROUPING守卫处理，WHERE/聚合参数保留逐行域 | [契约](../design/README.md#correlated-grouped-rows)；派生表/非递归CTE（含MATERIALIZED）支持输入字段作为内外关联键；外层计算列按同一字段刷新类型，右侧CASE/COALESCE计算列保留全源纯度证明；多行分组、分组集和可失败RHS继续补齐 |
 | 标量、关联聚合、EXISTS/IN/NOT IN | optimizer/subquery.scala (PullupCorrelatedPredicates) | v13–15 有界转换；标量多行报错 | resident sql-continuation；一般 Apply/跨子节点表达式尚未开放 |
 | 重复结果列名 | expressions/namedExpressions.scala (ExprId) | PG展示标签已与内部唯一名分开；同名输出按字段ID执行，Portal保留原标签 | [专项与契约](../design/README.md#duplicate-result-labels)；独立BoundPlan仅保留内部名称，v31多参数COUNT另见聚合项 |
-| 递归CTE / 集合返回函数 | PG17.4 RecursiveUnion/WorkTableScan、FunctionScan/ProjectSet；DuckDB1.4.3原生递归/生成器 | 当前转换门禁，未开放运行能力；有作用域工作表引用、SRF行扩张/zip语义尚缺 | [H1源码评估、真实拒绝证据及最小路径](../work-items/sql-foundations.md#extension-assessment)，不是内核运行支持证明 |
+| INTEGER/BIGINT generate_series（v63） | PG17.4 int.c/int8.c、FunctionScan；DuckDB1.4.3 range.cpp及原生ROW_NUMBER | 单FROM函数、固定字面量/外部整数参数及无损扩宽，含正负步长、包含端点、NULL零行、错误需求域和ordinality；沿Single关系组合/保存恢复 | [契约](../design/README.md#integer-series-v63)及[H2证据](../work-items/sql-foundations.md#integer-series-h2)；相关LATERAL、目标SRF、ROWS FROM zip、复杂参数/其他类型、超过原生索引域仍未开放 |
+| 递归CTE / 其余集合返回函数 | PG17.4 RecursiveUnion/WorkTableScan、FunctionScan/ProjectSet；DuckDB1.4.3原生核 | 递归工作表及其求值/恢复、其余SRF行扩张/zip与嵌套类型仍有缺口，不能据INTEGER生成器宣称全部SRF | [H1源码评估、真实拒绝证据及最小路径](../work-items/sql-foundations.md#extension-assessment)，后续兼容增量继续 |
 | SQL 表达式 UDF | analysis/FunctionResolution.scala、analysis/SQLFunctionExpression.scala | 未开放一般注册契约；不能把 PG 任意 FuncExpr 直送 DuckDB | 已形成[源码对照和最小契约设计](../design/README.md#udf-contract-next)，[PG inline前门禁已复现](../work-items/architecture-evolution.md#sql-udf-admission)，运行时尚未实现 |
 | 原生 UDF | expressions/ScalaUDF.scala、analysis/FunctionRegistry.scala | 未开放 loader；目标是迁移相应契约到 C++ | 注册名/版本、入出类型、NULL、确定性、有错误执行及 Worker 分发待明确 |
 | Python UDF | expressions/PythonUDF.scala；Spark SQL execution/python/ | 未实现 | 进程、数据交换、环境与生命周期影响须先核对设计职责 |

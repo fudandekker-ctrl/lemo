@@ -2,7 +2,7 @@
 
 本任务基线为 main `2197639`，工作分支 `codex/sql-foundations`。职责与语义遵循[标准设计](../design/README.md)，验证选择遵循[测试规则](../testing.md)。本文是本任务缺口清单，不替代[能力矩阵](sql-capabilities.md)。既有 TPC-DS 累计正确证据不代表本任务范围完成。
 
-当前main复核：`55517b0`（框架/时序观测，main自身仍为v45基线）的19个提交已合并到本SQL工作分支，整合时保留本分支v61与G7求值修复；后续C14已推进到v62。整合后的构建与私有请求隔离聚焦验证通过；完整注册91项首轮89通过，两项旧窗口门禁已修正为结果校验。复验另暴露本机RPC连接超时/Worker lost及容量期限，综合resident尚未取得最终绿灯，详见M1证据；不把本分支SQL能力报告成main现状。
+当前main复核：`55517b0`（框架/时序观测，main自身仍为v45基线）的19个提交已合并到本SQL工作分支，整合时保留本分支v61与G7求值修复；后续C14/H2已推进到v63。整合后的构建与私有请求隔离聚焦验证通过；完整注册91项首轮89通过，两项旧窗口门禁已修正为结果校验。复验另暴露本机RPC连接超时/Worker lost及容量期限，综合resident尚未取得最终绿灯，详见M1证据；不把本分支SQL能力报告成main现状。
 
 ## 基线审计
 
@@ -29,6 +29,8 @@
 
 - G1恢复PG初次绑定消去的显式SMALLINT/INTEGER/BIGINT CAST，覆盖除法、派生列、CASE和聚合输出，保留自有数值转换规则。根查询GROUP BY恢复原始分组表达式；分组域与SELECT/HAVING不一致时报42803。G3已补普通嵌套查询局部绑定，G6补JOIN别名/USING/外连接nulling及原始分组保存；G4补分组集/ROLLUP/CUBE及GROUPING引用，G5重建PG合并后分离的CAST/非CAST域及普通GROUPING零值；F8已补可去关联计算输入字段的定型后域复核；尚不能安全去关联的外层相关或分组项自身含子查询的歧义CAST仍明确拒绝，继续补齐；不能以错误分组扩大支持。原始窗口失败SQL保持不变并纳入专项。
 
+H2还修复master先物化输入导致LIMIT 0触发零步长错误的组合：在Stage/Task建立前降低零需求，保留其他消费者的共享输入，独立于可选优化器开关。该规则不能替代复杂帧偏移的Portal初始化需求修复，原剩余项不缩小。
+
 ## 待办与验收边界
 
 | 批次 | 范围 | 状态 / 必需证据 |
@@ -40,6 +42,6 @@
 | E | VALUES/常量关系 | v52自有叶和PG ValuesScan/常量Result、独立路由已接；已验独立/派生/JOIN/CTE/集合/窗口、NULL/精度/参数和保存图恢复。v57已接可证明安全的多行单元格子查询参数，含标量/EXISTS/IN/ALL及保存恢复；可失败生产者/单元格和LATERAL仍与F继续补齐 |
 | F | 子查询/CTE | 已补v47不相关单列比较ANY/ALL与EXISTS InitPlan；F5补相关等值键固定的GROUP BY/HAVING标量与EXISTS及外层固定键分组/ROLLUP求值域，F6补纯相关全局聚合HAVING与全局EXISTS空输入，F7补透传派生表/非递归CTE的词法所属与共享组合，F8补组后外层计算输入字段及右侧纯计算字段；条件可失败子图需求域、v58已接纯RHS标量单元格按需基数/CASE/COALESCE、前缀/零行/排序完整域LIMIT，其他未证明安全的参数及其余形状继续系统测试：标量/EXISTS/IN/ANY/ALL、关联、多层、非递归共享和内联；修复具体复现 |
 | G | 关系组合与类型贯通 | G1已补显式整数CAST及根查询分组域恢复，G2补无时区DATE↔TIMESTAMP转换与共同类型；G3/G6补无外层相关引用的嵌套分组CAST与JOIN/USING/外连接；G4补GROUPING SETS/ROLLUP/CUBE的键与GROUPING引用；G5补初始合并的多域拆分和普通GROUPING；未去关联的外层相关与分组项自身含子查询的原始域仍待补。G7已修复PG预排序DISTINCT在NULL/FILTER之前投影参数的组合错误，含ROLLUP/JOIN/UNION/子查询Sort→Limit/共享CTE，用户物化投影仍验收；继续系统测试JOIN/聚合/HAVING/DISTINCT/集合/Sort/Limit及19种既有类型、NULL/精度/日期条件表达式 |
-| H | 递归 CTE/SRF/UDF | H1已核对PG17.4/DuckDB1.4.3及15种真实拒绝形状，见[证据与最小路径](../work-items/sql-foundations.md#extension-assessment)。整数SRF、受控PG安全SQL表达式展开可继续兼容实施；递归工作表表示/求值域与原生UDF实现版本权威需先明确契约，不能仅放宽门禁 |
+| H | 递归 CTE/SRF/UDF | H1已核对PG17.4/DuckDB1.4.3及15种真实拒绝形状，见[证据与最小路径](../work-items/sql-foundations.md#extension-assessment)。H2/v63已接INTEGER/BIGINT单FROM generate_series及ordinality，含独立路由、关系组合、权限与停PG恢复；相关LATERAL、目标SRF/zip、复杂参数与其他类型及超原生索引域继续；受控PG安全SQL表达式展开可兼容实施，递归工作表/求值域与原生UDF版本权威需明确契约，不能仅放宽门禁 |
 
 每批在完成转换、公共计划与校验、Worker、相关组合/错误测试和文档后独立提交，不推送；局部阻塞不终止其余批次。最终报告逐项区分实现、实际验证和剩余边界，不把阶段性提交当作目标完成。开发中仅执行聚焦测试；最终代码与环境就绪后按实际影响选一次完整验收集合。

@@ -104,14 +104,14 @@ std::string encode_local_plan(const LocalPlan &plan) {
 }
 LocalPlan decode_local_plan(const std::string &text) {
     require(!text.empty() && text.size() <= 8 * 1024 * 1024 && text.find('\0') == std::string::npos, "payload limit/NUL");
-    Reader r(text); r.tag("CSPARK_LOCAL_PLAN"); LocalPlan plan; plan.version = r.number(62);
-    require(plan.version >= 1 && plan.version <= 62, "unsupported version");
+    Reader r(text); r.tag("CSPARK_LOCAL_PLAN"); LocalPlan plan; plan.version = r.number(63);
+    require(plan.version >= 1 && plan.version <= 63, "unsupported version");
     r.tag("inputs"); auto n = r.count();
     for (uint32_t i = 0; i < n; ++i) { r.tag("input"); auto id = r.number(); plan.inputs.push_back({id, r.schema()}); }
     r.tag("nodes"); n = r.count();
     for (uint32_t i = 0; i < n; ++i) {
         r.tag("node"); LocalPlanNode node;
-        node.id = r.number(); node.kind = static_cast<LocalNodeKind>(r.number(unsigned(plan.version>=52?LocalNodeKind::Values:plan.version>=46?LocalNodeKind::WindowCumeDist:plan.version>=39?LocalNodeKind::PartitionSort:plan.version>=35?LocalNodeKind::Empty:plan.version>=24?LocalNodeKind::LocalTopK:plan.version>=15?LocalNodeKind::LeftMarkJoin:plan.version>=14?LocalNodeKind::LeftSemiJoin:plan.version>=13?LocalNodeKind::ScalarSubquery:plan.version>=12?LocalNodeKind::GroupingSets:plan.version>=11?LocalNodeKind::WindowRowNumber:plan.version>=10?LocalNodeKind::WindowRange:plan.version>=9?LocalNodeKind::WindowRank:plan.version>=7?LocalNodeKind::WindowAggregate:plan.version>=6?LocalNodeKind::ExceptAll:plan.version>=5?LocalNodeKind::RightAntiJoin:plan.version>=4?LocalNodeKind::NestedLoopJoin:LocalNodeKind::Limit)));
+        node.id = r.number(); node.kind = static_cast<LocalNodeKind>(r.number(unsigned(plan.version>=63?LocalNodeKind::IntegerSeries:plan.version>=52?LocalNodeKind::Values:plan.version>=46?LocalNodeKind::WindowCumeDist:plan.version>=39?LocalNodeKind::PartitionSort:plan.version>=35?LocalNodeKind::Empty:plan.version>=24?LocalNodeKind::LocalTopK:plan.version>=15?LocalNodeKind::LeftMarkJoin:plan.version>=14?LocalNodeKind::LeftSemiJoin:plan.version>=13?LocalNodeKind::ScalarSubquery:plan.version>=12?LocalNodeKind::GroupingSets:plan.version>=11?LocalNodeKind::WindowRowNumber:plan.version>=10?LocalNodeKind::WindowRange:plan.version>=9?LocalNodeKind::WindowRank:plan.version>=7?LocalNodeKind::WindowAggregate:plan.version>=6?LocalNodeKind::ExceptAll:plan.version>=5?LocalNodeKind::RightAntiJoin:plan.version>=4?LocalNodeKind::NestedLoopJoin:LocalNodeKind::Limit)));
         node.input_port = r.number(); auto children = r.count();
         for (uint32_t j = 0; j < children; ++j) node.children.push_back(r.number());
         node.schema = r.schema(); r.tag("predicate"); if (r.number(1)) node.predicate = r.expression();
@@ -128,7 +128,7 @@ LocalPlan decode_local_plan(const std::string &text) {
         if(plan.version>=12){
             for(auto *lists:{&node.grouping_sets,&node.grouping_functions}){r.tag("grouping");auto count=r.count();for(uint32_t k=0;k<count;++k){std::vector<uint32_t> keys;auto n=r.count();for(uint32_t j=0;j<n;++j)keys.push_back(r.number());lists->push_back(std::move(keys));}}
         }
-        if(plan.version>=18){r.tag("rankings");auto count=r.count();for(uint32_t k=0;k<count;++k)node.window_rankings.push_back(static_cast<LocalNodeKind>(r.number(unsigned(plan.version>=52?LocalNodeKind::Values:plan.version>=46?LocalNodeKind::WindowCumeDist:LocalNodeKind::LeftMarkJoin))));}
+        if(plan.version>=18){r.tag("rankings");auto count=r.count();for(uint32_t k=0;k<count;++k)node.window_rankings.push_back(static_cast<LocalNodeKind>(r.number(unsigned(plan.version>=63?LocalNodeKind::IntegerSeries:plan.version>=52?LocalNodeKind::Values:plan.version>=46?LocalNodeKind::WindowCumeDist:LocalNodeKind::LeftMarkJoin))));}
         if(plan.version>=19){r.tag("rows_frame");if(r.number(1)){LocalRowsFrame f;f.start=static_cast<LocalWindowBoundary>(r.number(4));f.end=static_cast<LocalWindowBoundary>(r.number(4));f.start_offset=wire_text::integer(r.token(),INT64_MAX);f.end_offset=wire_text::integer(r.token(),INT64_MAX);if(plan.version>=48)f.groups=r.number(1);node.rows_frame=f;}}
         if(plan.version>=55){r.tag("range_frame");if(r.number(1)){LocalRangeFrame f;f.start=static_cast<LocalWindowBoundary>(r.number(4));f.end=static_cast<LocalWindowBoundary>(r.number(4));bool start=r.number(1),end=r.number(1);if(start)f.start_offset=r.expression();if(end)f.end_offset=r.expression();node.range_frame=std::move(f);}}
         if(plan.version>=59){for(unsigned side=0;side<2;++side){r.tag("calendar_offset");if(r.number(1)){

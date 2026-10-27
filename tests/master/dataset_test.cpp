@@ -1,4 +1,5 @@
 #include "cspark/master/planning.hpp"
+#include "cspark/master/relational_planning.hpp"
 #include "cspark/plan/dataset.hpp"
 #include "cspark/master/materialization.hpp"
 #include "cspark/master/output_tracker.hpp"
@@ -865,6 +866,25 @@ void adaptive_join_coalescing() {
 }
 int main() {
     try {
+        {
+            BoundPlan plan;plan.format_version=5;plan.graph=BoundOperatorGraph{};auto &local=plan.graph->operators;local.version=63;
+            LocalPlanNode series;series.id=1;series.kind=LocalNodeKind::IntegerSeries;series.schema={{1,"v",{},false}};series.expressions={integer_expression(1),integer_expression(3),integer_expression(0)};
+            LocalPlanNode limit;limit.id=2;limit.kind=LocalNodeKind::Limit;limit.schema=series.schema;limit.children={1};limit.limit=0;
+            local.nodes={series,limit};local.outputs={{0,2,true}};plan.graph->shared_roots={1};
+            const auto original=encode_bound_plan(plan);
+            for(bool enabled:{false,true}){
+                RelationalOptimizerOptions options;options.enabled=enabled;
+                const auto compiled=compile_bound_graph(plan,{},3,JoinStrategy::Auto,{},options);
+                validate_relational_compilation(compiled);bool empty=false,generated=false;
+                for(const auto &stage:compiled.plan.stages)for(const auto &task:stage.tasks){const auto &fragment=task.local_plan?*task.local_plan:*stage.local_plan;
+                    for(const auto &node:fragment.nodes){empty|=node.kind==LocalNodeKind::Empty;generated|=node.kind==LocalNodeKind::IntegerSeries;}}
+                check(empty && !generated && encode_bound_plan(plan)==original);
+            }
+            LocalPlanNode united;united.id=3;united.kind=LocalNodeKind::UnionAll;united.schema=series.schema;united.children={2,1};local.nodes.push_back(united);local.outputs[0].node=3;
+            RelationalOptimizerOptions options;options.enabled=false;const auto selected=plan_bound_graph(plan,{},3,JoinStrategy::Auto,options);
+            bool generated=false;for(const auto &op:selected.graph.operators)for(const auto &node:op.computation.nodes)generated|=node.kind==LocalNodeKind::IntegerSeries;
+            check(generated); // A live second reference still demands the shared generator.
+        }
         {
             using adaptive_comparison_detail::Comparison;
             LocalPlanNode node;node.range_frame=LocalRangeFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Following,integer_expression(2),decimal_expression("0.005")};

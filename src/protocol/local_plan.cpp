@@ -14,7 +14,7 @@ void require(bool ok, const char *message) {
 bool numeric(DataType type) {
     return type.kind == TypeKind::Float || type.kind == TypeKind::SmallInt || type.kind == TypeKind::Double || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
 }
-void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=62) {
+void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=63) {
     require(e && depth < 64, "missing/deep expression");
     require(e->type.kind!=TypeKind::SmallInt || version>=21,"SMALLINT expression requires v21");
     require(e->type.kind!=TypeKind::Float || version>=22,"FLOAT expression requires v22");
@@ -173,6 +173,7 @@ OperatorContract operator_contract(LocalNodeKind kind) {
     case LocalNodeKind::WindowDenseRank:case LocalNodeKind::WindowRowNumber:return {"ranking_window",1,1,OperatorScope::Keyed};
     case LocalNodeKind::WindowRank:return {"window_rank",1,1,OperatorScope::Keyed};
     case LocalNodeKind::WindowAggregate:return {"window_aggregate",1,1,OperatorScope::Keyed};
+    case LocalNodeKind::IntegerSeries:return {"integer_series",0,0,OperatorScope::Global};
     case LocalNodeKind::Values:return {"values",0,1,OperatorScope::Global};
     case LocalNodeKind::Empty:return {"empty_relation",0,0,OperatorScope::Global};
     case LocalNodeKind::Input:return {"input",0,0,OperatorScope::Source};
@@ -245,8 +246,25 @@ std::vector<Expression> matching_partition_keys(const LocalPlanNode &node,
     }
     return {};
 }
+std::optional<uint64_t> integer_series_cardinality(const LocalPlanNode &node) {
+    require(node.kind==LocalNodeKind::IntegerSeries && node.expressions.size()==3,"integer series argument dimensions");
+    for(const auto &value:node.expressions){
+        require(value && (value->kind==ExpressionKind::Integer || value->kind==ExpressionKind::Null),"integer series requires bound literal arguments");
+    }
+    for(const auto &value:node.expressions)if(value->kind==ExpressionKind::Null)return uint64_t(0);
+    const auto start=node.expressions[0]->integer,end=node.expressions[1]->integer,step=node.expressions[2]->integer;
+    if(!step)return {};
+    if((step>0 && start>end) || (step<0 && start<end))return uint64_t(0);
+    const uint64_t distance=step>0?uint64_t(end)-uint64_t(start):uint64_t(start)-uint64_t(end);
+    const uint64_t stride=step>0?uint64_t(step):uint64_t(0)-uint64_t(step);
+    const auto last=distance/stride;
+    // Fixed DuckDB 1.4.3 casts its generated-row index through signed int64.
+    // Reject an unrepresentable complete domain instead of silently truncating.
+    require(last<uint64_t(INT64_MAX),"integer series exceeds native signed row-index contract");
+    return last+1;
+}
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 62, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 63, "unsupported version");
     require((plan.version>=35 || !plan.inputs.empty()) && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -369,6 +387,13 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
             }
             if (node.kind != LocalNodeKind::Aggregate && node.kind != LocalNodeKind::GroupingSets && (is_ranking_node(node.kind) || !is_window_node(node.kind))) require(node.aggregates.empty(), "aggregates on non-aggregate node");
             switch (node.kind) {
+            case LocalNodeKind::IntegerSeries:
+                require(plan.version>=63 && !node.predicate && (node.schema.size()==1 || node.schema.size()==2) && node.expressions.size()==3,"integer series requires v63 and one value/optional ordinal");
+                require(!node.schema[0].nullable && (node.schema[0].type.kind==TypeKind::Integer || node.schema[0].type.kind==TypeKind::BigInt),"integer series output type/nullability");
+                if(node.schema.size()==2)require(node.schema[1].type==DataType{} && !node.schema[1].nullable,"integer series ordinality must be BIGINT NOT NULL");
+                for(const auto &value:node.expressions)require(value->type==node.schema[0].type,"integer series bound type mismatch");
+                (void)integer_series_cardinality(node);
+                break;
             case LocalNodeKind::Values:
                 require((node.children.empty() || plan.version>=57) && plan.version>=52 && !node.predicate && !node.expressions.empty() && node.expressions.size()<=10000 && node.expressions.size()%node.schema.size()==0,"VALUES requires v52 and complete row-major expressions");
                 for(size_t i=0;i<node.expressions.size();++i){

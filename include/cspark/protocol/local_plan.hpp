@@ -7,7 +7,7 @@
 namespace cspark {
 // A fragment is independent of files, Attempts and placement. Column references
 // use the child ordinal as relation_id and the child's stable field ID.
-enum class LocalNodeKind { Input, Filter, Project, Aggregate, InnerJoin, UnionAll, Sort, Limit, NestedLoopJoin, LeftJoin, RightJoin, FullJoin, LeftAntiJoin, RightAntiJoin, Intersect, IntersectAll, Except, ExceptAll, WindowAggregate, WindowRank, WindowRows, WindowRange, WindowDenseRank, WindowRowNumber, GroupingSets, ScalarSubquery, LeftSemiJoin, LeftMarkJoin, LocalTopK, Empty, PartitionSort, WindowPercentRank, WindowCumeDist, Values };
+enum class LocalNodeKind { Input, Filter, Project, Aggregate, InnerJoin, UnionAll, Sort, Limit, NestedLoopJoin, LeftJoin, RightJoin, FullJoin, LeftAntiJoin, RightAntiJoin, Intersect, IntersectAll, Except, ExceptAll, WindowAggregate, WindowRank, WindowRows, WindowRange, WindowDenseRank, WindowRowNumber, GroupingSets, ScalarSubquery, LeftSemiJoin, LeftMarkJoin, LocalTopK, Empty, PartitionSort, WindowPercentRank, WindowCumeDist, Values, IntegerSeries };
 inline bool is_ranking_node(LocalNodeKind kind) {
     return kind==LocalNodeKind::WindowRank || kind==LocalNodeKind::WindowDenseRank || kind==LocalNodeKind::WindowRowNumber ||
         kind==LocalNodeKind::WindowPercentRank || kind==LocalNodeKind::WindowCumeDist;
@@ -109,7 +109,10 @@ struct LocalOutputPort {
     uint32_t node = 0;
     bool required = true;
 };
+// Nullopt denotes the demanded zero-step error; NULL arguments produce zero rows.
+std::optional<uint64_t> integer_series_cardinality(const LocalPlanNode &node);
 struct LocalPlan {
+    // v63 adds a zero-input, typed integer generate_series relation.
     // v62 admits TIMESTAMPTZ RANGE with time-only offsets in the v59 layout.
     // v61 admits the eager PG REGR_COUNT argument-pair guard.
     // v60 admits TIME RANGE with the v59 calendar-offset layout.

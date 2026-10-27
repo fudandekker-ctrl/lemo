@@ -95,6 +95,24 @@ void lazy_aggregate_contract(cspark::DuckDBExecutor &executor,const std::filesys
         const auto expected="SELECT a.*,1+(SELECT COUNT(*) FROM "+table+" b WHERE isfinite(a.instant) AND isfinite(b.instant) AND a.instant<>b.instant AND abs(epoch_us(a.instant)-epoch_us(b.instant))<=1) n FROM "+table+" a";
         require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"TIMESTAMPTZ instant offsets preserve fold instants, NULL/infinity/peers across chunks");
     }
+    {
+        LocalPlan plan;plan.version=63;LocalPlanNode series;series.id=1;series.kind=LocalNodeKind::IntegerSeries;
+        series.schema={{1,"value",{TypeKind::Integer},false},{2,"ordinality",{},false}};
+        for(int64_t n:{-3000,3000,1})series.expressions.push_back(std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Integer,{TypeKind::Integer},false,0,0,{},{},n,{}}));
+        plan.nodes={series};plan.outputs={{0,1,true}};plan=decode_local_plan(encode_local_plan(plan));
+        const auto output=directory/"integer-series.parquet";
+        {ParquetOutputWriter writer(executor,series.schema,{output});executor.query(bind_local_output(plan,{},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+        require(executor.query("SELECT * FROM read_parquet("+sql_string(output.string())+") WHERE value<>ordinality-3001 OR ordinality<1 OR ordinality>6001").rows==0,"integer series value/ordinal identity across chunks");
+        require(executor.query("SELECT * FROM read_parquet("+sql_string(output.string())+")").rows==6001,"integer series complete cross-chunk count");
+        series.expressions[2]=std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Integer,{TypeKind::Integer},false,0,0,{},{},0,{}});plan.nodes={series};
+        uint64_t delivered=0;bool failed=false;try{executor.query(bind_local_output(plan,{},0),[&](duckdb_data_chunk chunk){delivered+=duckdb_data_chunk_get_size(chunk);return true;});}
+        catch(const std::exception &error){failed=std::string(error.what()).find("interval cannot be 0")!=std::string::npos;}
+        require(failed && !delivered,"zero-step series error delivered rows or was lost");
+        LocalPlanNode limit;limit.id=2;limit.kind=LocalNodeKind::Limit;limit.children={1};limit.schema=series.schema;limit.limit=0;
+        plan.nodes.push_back(limit);plan.outputs[0].node=2;require(executor.query(bind_local_output(plan,{},0),[](duckdb_data_chunk){return true;}).rows==0,"LIMIT 0 initialized failing integer series");
+        plan.nodes={series};plan.outputs[0].node=1;plan.nodes[0].expressions[0]=null_expression({TypeKind::Integer});
+        require(executor.query(bind_local_output(plan,{},0),[](duckdb_data_chunk){return true;}).rows==0,"NULL integer series argument initialized zero step");
+    }
     for(unsigned unit=0;unit<3;++unit){
         LocalPlan plan;plan.version=55;plan.inputs={{0,fields}};LocalPlanNode input;input.id=1;input.schema=fields;
         LocalPlanNode window;window.id=2;window.kind=unit==2?LocalNodeKind::WindowRange:LocalNodeKind::WindowRows;window.children={1};window.schema=fields;

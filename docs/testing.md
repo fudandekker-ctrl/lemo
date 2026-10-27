@@ -127,3 +127,5 @@ REGR_COUNT求值边界：选择`pg_regr_demand`、`pg_aggregate_demand`、`local
 窗口聚合FILTER转换仅改变PG adapter时，选择现有`pg_aggregate_demand`：已含独立PG对照、COUNT(*)/NULL/参数、ROW/GROUP/RANGE与EXCLUDE/排名取值、恒NULL参数前谓词错误、可失败参数保护、类型重定型及共享图停PG三种恢复。原生CASE/帧回调和协议未改变时复用其既有core/跨chunk证据，不重复全仓或所有窗口专项；改动原生框架时再按受影响范围选择。验证报告继续保留未决RPC风险。
 
 TIMESTAMPTZ纯微秒RANGE：`pg_instant_range`为专用resident入口（--case timestamptz-range），覆盖独立PG在UTC/America/New_York/Asia/Shanghai下的帧、夏令时两个不同时间点、24小时与1天差异、NULL/无穷/EXCLUDE/取值/FILTER、参数与停PGv62恢复。协议/原生键变化时选择`local_plan`与`worker_local_plan`；后者含6000行时间点及独立epoch微秒计数。月/日与有限消费者仍检查明确门禁；仅注册或文档变化不重复已用同命令、同制品取得的专项证据。
+
+整数生成器：`pg_integer_series`（--case integer-series）以独立PG对照单FROM/ordinality、端点/步长/NULL/错误、参数/Describe/原函数ACL、JOIN/CTE/集合/窗口/子查询及v63停PG三种恢复。协议/Worker变化选择`local_plan`与`worker_local_plan`；master零需求降低选择`dataset`，检查优化器on/off、原图不变和共享根仍被其他消费者引用。改变原扩展门禁时再选`pg_extension_assessment`，其中已支持的两种整数FROM形状需验结果，其余递归/target/lateral/zip/UNNEST/UDF保留拒绝。不把注册或输出文案调整当作运行制品变化而重复全部集合。
