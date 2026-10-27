@@ -1,10 +1,12 @@
 # 开发进展
 
-Trace分段与框架开销优化截至`c6212e2`合入main，来源五条SQL精确通过及相关5/5证据已核对并保留；本次仅构建/静态检查，按用户要求不跑测试，见[集成记录](../work-items/trace-timing-main-integration.md)。
+SQL框架优化及Q14/Q64互斥墙钟分解截至`d970035`已无冲突快进合入main；来源验收、原始trace/复现制品保留与本次不跑测试的边界见[集成记录](../work-items/sql-framework-main-integration.md)。
+
+独立分支 SQL 框架开销续接 main `2197639`（含 `c6212e2`），本机同制品交错三样本的 Q14/Q64/Q88 中位数目标已达到；计时口径、全部样本、范围验收和限制见[本轮记录](../work-items/framework-sql-overhead.md)。前序 main 合并的构建/静态检查证据见[集成记录](../work-items/trace-timing-main-integration.md)。
 
 四项算子扩展截至`26efecb`合入，LAG/LEAD与main类型版本冲突已整合为v45；本次按用户要求不跑测试，构建/静态检查及未验证组合见[集成记录](../work-items/operator-extension-main-integration.md)。
 
-SQL基础能力持续任务：v45与19种既有类型已补联合验证；v46接PERCENT_RANK/CUME_DIST，v47补单列比较ANY/ALL，v48接GROUPS/EXCLUDE，v49接FIRST/LAST/NTH，v50/v51补窗口参数按需求值，v52接VALUES，F2补不相关EXISTS InitPlan，v53补无时区DATE↔TIMESTAMP转换与共同类型，v54接NTILE按分区初始化参数与结果，v55接整数/DECIMAL RANGE偏移与一般非偏移边界，v56补FLOAT/DOUBLE及NaN/无穷和相等边界peers，v57接VALUES完整输入与安全子查询单元格，v58补VALUES单元格标量按需基数检查及前缀、零行和排序完整域LIMIT。G3已补普通嵌套查询的显式整数CAST分组域，G4同步GROUPING SETS/ROLLUP/CUBE及GROUPING引用，G5补初始合并键的实际类型域拆分和普通GROUPING零值，G6补嵌套JOIN的局部命名与外连接nulling域，F5补等值键固定的纯相关GROUP BY/HAVING标量与EXISTS，F6补纯相关全局HAVING及全局EXISTS空输入语义。具体当前边界及待办见[清单](sql-foundations.md)，实际验证见[证据](../work-items/sql-foundations.md)。任务继续推进窗口、子查询及关系组合，不将阶段性提交作为终点。
+SQL基础能力持续任务：本工作分支已补齐v45–61的窗口、帧、VALUES、有界子查询与类型增量，修复分组/关联及聚合输入求值组合；已同步main `55517b0`的框架改动并保留SQL字段与版本。具体支持及尚缺范围见[清单](sql-foundations.md)和[能力矩阵](sql-capabilities.md)，整合制品验收见[证据](../work-items/sql-foundations.md)。任务继续推进复杂偏移、消费需求域、一般子查询和扩展能力，不将阶段提交视作完成。
 
 Hash/Range分布补齐截至`3642a57`按用户指令合入main；主检查62/68通过、6项期限/RPC失败未复验，metadata 2/2通过，不宣称全量通过；来源切片及证据见[交付记录](../work-items/shuffle-distribution.md)，本次组合验证见[集成记录](../work-items/shuffle-main-integration.md)。
 
@@ -58,7 +60,7 @@ Hash/Range分布补齐截至`3642a57`按用户指令合入main；主检查62/68�
 
 | 目标 | 当前已接入代码 | 仍需保留的边界 |
 |---|---|---|
-| SQL/转换 | USING/NATURAL JOIN、纯排名帧、DISTINCT ON及按需求值LAG/LEAD（v50）；BoundPlan v4/v5、LocalPlan最高v50；已有Join/集合/分组集及有界子查询；确定性多引用CTE安全内联，显式MATERIALIZED不可变SELECT查询内共享；v35有类型Empty；同spec混合排名/聚合、移动ROWS及多参数COUNT、成对统计和回归均值；按键窗口/外连接/集合/分组集与末端Range排序；原始TPC-DS分批累计99/99正确 | 默认时限与最新制品整批无退化未证明；一般自动子计划复用、非空literal/VALUES、一般Apply、RANGE值偏移、窗口DISTINCT/FILTER、通用UDF等未开放；具体契约和验证见[能力矩阵](sql-capabilities.md) |
+| SQL/转换 | USING/NATURAL JOIN、纯排名帧、DISTINCT ON及按需求值LAG/LEAD（v50）；BoundPlan v4/v5、LocalPlan最高v61；已有Join/集合/分组集及有界子查询；确定性多引用CTE安全内联，显式MATERIALIZED不可变SELECT查询内共享；v35有类型Empty；同spec混合排名/聚合、移动ROWS及多参数COUNT、成对统计和回归均值；按键窗口/外连接/集合/分组集与末端Range排序；原始TPC-DS分批累计99/99正确 | 默认时限与最新制品整批无退化未证明；一般自动子计划复用、可失败VALUES生产者、一般Apply、复杂/有时区RANGE偏移、有限消费者需求域、窗口DISTINCT/FILTER、通用UDF等继续补齐；具体契约和验证见[能力矩阵](sql-capabilities.md) |
 | 调度与生命周期 | 全局 FIFO、异步任务传输/结果准备、取消/发布围栏、未知预留保留、旧 Attempt 隔离；入口见 task_scheduler/task_set_manager、DAG 与 Coordinator | 继续核对组合改写与恢复后的状态交接；无公平池、推测执行或 Master HA |
 | 扫描 | 固定大小/打开开销分组、行组范围、正常 PG/BoundPlan 配置传递；入口见 planning/graph_builder.hpp、worker/local_plan.cpp | 本地文件 RPC 首次仍传完整文件，同 Worker 范围任务可查询内复用；范围是合法行组读取，不是网络范围传输；未知统计及不可拆行组回退 |
 | Shuffle | 完整输入暂存准入、任务四路预取、Worker 全局四路/来源端点两路限额、取消、FetchFailed、删除失败保留额度、发送/元数据读取寿命 | 单输入逐行片段已接就绪文件消费；聚合/Join/缓存/范围输入仍等待预取；保持整块读取，暂存额度仍整任务预留 |

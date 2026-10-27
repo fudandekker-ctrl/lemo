@@ -2009,7 +2009,9 @@ def main():
                 'SELECT LAG(id,MOD(id,0)) OVER(ORDER BY id) FROM business.items',
             ]:
                 rows,errors,_,_=client.query(request);assert errors and errors[0]['C']!='0A000',(request,rows,errors)
-            failed('SELECT LAG(id) OVER w,SUM(id) OVER w FROM business.items WINDOW w AS (ORDER BY id RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)','0A000')
+            sql='SELECT LAG(id) OVER w,SUM(id) OVER w FROM business.items WINDOW w AS (ORDER BY id RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)'
+            wanted=[(None if i==0 else str(i-1),str(sum(range(max(0,i-1),i+1)))) for i in range(23)]
+            assert Counter(map(tuple,query(sql)))==Counter(wanted),sql
             query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.items TO cspark_reader; SET ROLE cspark_reader')
             query('PREPARE lag_acl AS SELECT LAG(id) OVER(ORDER BY id) FROM business.items')
             query('RESET ROLE; REVOKE EXECUTE ON FUNCTION pg_catalog.lag(anyelement) FROM PUBLIC; SET ROLE cspark_reader')
@@ -2017,6 +2019,7 @@ def main():
             bound=query('SELECT pg_catalog.cspark_compile('+literal(peer_sql)+')')[0][0];(root/'lag-lead.bound').write_text(bound)
             assert 'CSPARK_LOCAL_PLAN 45' in bound,bound
             (root/'lag-lead-acceptance.json').write_text(json.dumps({'checks':evidence,'same_spec_peer_order':True,'describe_checks':schemas,'fallible_argument_errors':True,'function_acl_cached_revoke':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},ensure_ascii=False,indent=2)+'\n')
+
             print('PASS resident LAG/LEAD: '+str(len(evidence))+' SQL comparisons, types, NULLs, dynamic offsets/defaults, shared peers, parameters, Describe and ACL',flush=True)
             return
         if args.case in (None,'distinct-on'):
@@ -2126,16 +2129,19 @@ def main():
             for parameters in ['2,1','0,0','-1,1','NULL,NULL']:
                 assert query('EXECUTE rank_frame_parameters('+parameters+')')==[[str(i),str(i+1)] for i in range(23)],parameters
             query('DEALLOCATE rank_frame_parameters')
-            # RANGE value offsets remain separate; GROUPS/EXCLUDE now preserve aggregates.
-            failed('SELECT RANK() OVER w,SUM(id) OVER w FROM business.items WINDOW w AS (ORDER BY id '+frames[3]+')','0A000')
+            # Ranking still ignores its frame; same-spec SUM uses the supported RANGE.
+            sql='SELECT RANK() OVER w,SUM(id) OVER w FROM business.items WINDOW w AS (ORDER BY id '+frames[3]+')'
+            wanted=[(str(i+1),str(sum(range(max(0,i-2),min(23,i+2))))) for i in range(23)]
+            assert Counter(map(tuple,query(sql)))==Counter(wanted),sql;evidence.append(sql)
             for frame in [frames[4],frames[5]]:
                 sql='SELECT id,RANK() OVER w,SUM(id) OVER w FROM business.items WINDOW w AS (ORDER BY id '+frame+') ORDER BY id'
                 wanted=[[None if v is None else str(v) for v in row] for row in db.execute(sql.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()]
                 assert query(sql)==wanted,sql;evidence.append(sql)
-            failed('SELECT NTILE(2) OVER(ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM business.items','0A000')
+            sql='SELECT NTILE(2) OVER(ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM business.items'
+            assert Counter(map(tuple,query(sql)))==Counter((str(1 if i<12 else 2),) for i in range(23)),sql;evidence.append(sql)
             rows,errors,_,_=client.query('SELECT RANK() OVER(ORDER BY id ROWS BETWEEN (1/0) PRECEDING AND CURRENT ROW) FROM business.items')
             assert not rows and errors and errors[0]['C']=='22012',(rows,errors)
-            (root/'rank-frames-acceptance.json').write_text(json.dumps({'queries':evidence,'parameter_values':['2,1','0,0','-1,1','NULL,NULL'],'range_offset_fence':True,'mixed_group_exclusion':True,'constant_error_preserved':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
+            (root/'rank-frames-acceptance.json').write_text(json.dumps({'queries':evidence,'parameter_values':['2,1','0,0','-1,1','NULL,NULL'],'range_offset_results_checked':True,'mixed_group_exclusion':True,'constant_error_preserved':True,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS resident pure ranking frames: '+str(len(evidence))+' SQL comparisons, peers, parameters and mixed-aggregate/error fences',flush=True)
             if args.case=='rank-frames':return
         if args.case in (None,'join-using'):
@@ -4277,7 +4283,8 @@ def main():
             assert query(huge)==[[str(i),'0',None] for i in range(23)]
             for offset,state in [('(-1)','22013'),('NULL','22004')]:
                 failed('SELECT sum(id) OVER (ORDER BY id ROWS BETWEEN '+offset+' PRECEDING AND CURRENT ROW) FROM business.items',state)
-            failed('SELECT sum(id) OVER (ORDER BY id RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) FROM business.items','0A000')
+            sql='SELECT sum(id) OVER (ORDER BY id RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) FROM business.items'
+            assert Counter(map(tuple,query(sql)))==Counter((str(sum(range(max(0,i-1),i+1))),) for i in range(23)),sql
             parameter_sql='SELECT id,sum(id) OVER (ORDER BY id ROWS BETWEEN $1 PRECEDING AND $2 FOLLOWING) AS s FROM business.items ORDER BY id'
             parse=b'rows_parameters\0'+parameter_sql.encode()+b'\0'+struct.pack('!HII',2,20,20)
             client.socket.sendall(packet(b'P',parse)+packet(b'S'));_,errors,_,_=client.read_until(b'Z');assert not errors,errors
@@ -4329,10 +4336,9 @@ def main():
                     total+=int(row[0])
                     if row[2]!=previous:dense+=1;rank=index;previous=row[2]
                     assert [int(value) for value in row[3:]]==[index,index,total,rank,dense],row
-            for sql in [
-                'SELECT rank() OVER w,sum(id) OVER w FROM business.items WINDOW w AS (ORDER BY id RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)',
-                'SELECT rank() OVER w,sum(id) FILTER(WHERE active) OVER w FROM business.items WINDOW w AS (ORDER BY id)',
-            ]:failed(sql,'0A000')
+            sql='SELECT rank() OVER w,sum(id) OVER w FROM business.items WINDOW w AS (ORDER BY id RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)'
+            assert Counter(map(tuple,query(sql)))==Counter((str(i+1),str(sum(range(max(0,i-1),i+1)))) for i in range(23)),sql
+            failed('SELECT rank() OVER w,sum(id) FILTER(WHERE active) OVER w FROM business.items WINDOW w AS (ORDER BY id)','0A000')
             (root/'mixed-window-acceptance.json').write_text(json.dumps({'queries':mixed_queries,'tie_invariant_query':tied,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS mixed windows including shared ROWS tie order, NULL/empty, pushed filters and LIMIT',flush=True)
 
@@ -4374,7 +4380,7 @@ def main():
                     assert (got is None if value is None else float(got)==value if isinstance(value,float) else got==(format(value,'f') if isinstance(value,Decimal) else str(value))),(sql,actual,expected)
         assert len(actual)==9 and {int(row[3]) for row in actual}=={1,3} and {int(row[4]) for row in actual}=={1,3},actual
         assert [float(r[0]) for r in query('SELECT percent_rank() OVER (ORDER BY id) FROM business.money ORDER BY id')]==[0.0,0.5,1.0]
-        failed('SELECT ntile(2) OVER (ORDER BY id) FROM business.money','0A000')
+        assert Counter(map(tuple,query('SELECT ntile(2) OVER (ORDER BY id) FROM business.money')))==Counter({('1',):2,('2',):1})
         if args.case in ('rank-window','mixed-window'):
             print('PASS focused resident rank: peer gaps, NULL/directions, multiple windows, pushed filters/OR/AND, nesting/LIMIT, original nonempty Q49',root);return
 
@@ -4446,10 +4452,7 @@ def main():
                 for got,value in zip(observed,wanted):
                     assert (got is None if value is None else float(got)==value if isinstance(value,float) else got==(format(value,'f') if isinstance(value,Decimal) else str(value))),(sql,actual,expected)
         assert len(actual)==2 and [float(row[-1]) for row in actual]==[80.0,20.0]
-        for sql in [
-            'SELECT ntile(2) OVER (ORDER BY id) FROM business.money',
-            'SELECT sum(price) FILTER (WHERE id=1) OVER () FROM business.money',
-        ]:failed(sql,'0A000')
+        failed('SELECT sum(price) FILTER (WHERE id=1) OVER () FROM business.money','0A000')
         failed('SELECT sum(price) OVER (GROUPS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM business.money','42P20')
         q63_rows=query(q63_path.read_text());assert len(q63_rows)==3 and [float(row[-1]) for row in q63_rows]==[40.0,40.0,40.0],q63_rows
         for sql in ['SELECT abs(CAST(-2147483647-id AS INTEGER)) FROM business.items WHERE id=1',
@@ -4709,10 +4712,9 @@ def main():
             expected=[[str(v) for v in row] for row in db.execute(sql).fetchall()]
             assert Counter(map(tuple,query(sql)))==Counter(map(tuple,expected)),sql
         assert Counter(map(tuple,query('SELECT * FROM (SELECT row_number() OVER () AS n FROM orders) s')))==Counter((str(i),) for i in range(1,1001))
-        for sql in [
-                    'SELECT fraction AS x FROM business.money UNION ALL SELECT id FROM business.money',
-                    'SELECT user_id FROM orders UNION ALL SELECT 1']:
-            _,errors,_,_=client.query(sql);assert errors and errors[0]['C']=='0A000',(sql,errors)
+        failed('SELECT fraction AS x FROM business.money UNION ALL SELECT id FROM business.money','0A000')
+        sql='SELECT user_id FROM orders UNION ALL SELECT 1'
+        assert Counter(map(tuple,query(sql)))==Counter([(str(i),) for i in range(1000)]+[('1',)]),sql
         q71_path=ROOT/'scripts/tpcds/queries/q71.sql';assert hashlib.sha256(q71_path.read_bytes()).hexdigest()==pin['query_sha256']['q71.sql']
         q71=q71_path.read_text();expected_q71=[[str(v) for v in row] for row in db.execute(q71).fetchall()]
         assert expected_q71==[['51','union_brand','8','15','42.25']],expected_q71

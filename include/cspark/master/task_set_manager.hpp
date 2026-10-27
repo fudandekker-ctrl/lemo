@@ -7,6 +7,12 @@
 namespace cspark {
 class TaskSchedulerQuery;
 struct PreparedTaskResult;
+class SavedAttemptRequest;
+class AttemptReservation;
+struct PreparedAttempt {
+    RemoteTask request;
+    std::shared_ptr<const SavedAttemptRequest> checkpoint;
+};
 // Spark TaskSetManager subset: one Stage Attempt owns partition attempts.
 // FetchFailed makes the manager a zombie; it retires only its own in-flight
 // work and can never publish a late result into a replacement Stage Attempt.
@@ -16,11 +22,13 @@ public:
         uint32_t tries = 0, failures = 0;
         size_t node = 0, history_index = 0;
         bool active = false, submitted = false, cancel_sent = false, prepared = false;
-        std::chrono::steady_clock::time_point next_submit, deadline;
+        std::chrono::steady_clock::time_point next_submit, next_status, deadline;
         std::chrono::steady_clock::time_point waiting_since = std::chrono::steady_clock::now();
         std::optional<ResultManifest> selected;
         std::optional<TaskIdentity> queued;
-        std::future<RemoteTask> preparing;
+        std::future<PreparedAttempt> preparing;
+        std::shared_ptr<const SavedAttemptRequest> checkpoint;
+        std::shared_ptr<const AttemptReservation> reservation;
         std::future<int> submitting;
         std::future<RemoteStatus> reading;
         std::future<std::shared_ptr<PreparedTaskResult>> validating;

@@ -866,6 +866,24 @@ extern "C" int cspark_pg_union_type(const CsparkPgField *left,const CsparkPgFiel
     catch(...){if(error){std::memcpy(error->sqlstate,"XX000",6);std::strcpy(error->message,"UNION ALL typing failed");}return 0;}
 }
 
+extern "C" int cspark_pg_infer_expressions(const CsparkPgGraph *graph,uint32_t count,const CsparkPgExpr *const *expressions,CsparkPgField *fields,CsparkPgError *error) {
+    try {
+        if(!graph || !count || count>10000 || !expressions || !fields)throw std::invalid_argument("invalid inference batch");
+        const cspark::GraphAdapter sources(*graph);
+        std::vector<CsparkPgField> result(count);
+        for(uint32_t i=0;i<count;++i) {
+            // Each expression retains the original limits, graph version and scratch
+            // state. Only already-decoded owned source definitions are copied.
+            auto independent=sources;
+            const auto type=independent.infer(expressions[i]);
+            result[i].type=unsigned(type.kind);result[i].precision=type.precision;result[i].scale=type.scale;
+        }
+        for(uint32_t i=0;i<count;++i)fields[i]=result[i];
+        return 1;
+    }catch(const std::exception &e){if(error){std::memcpy(error->sqlstate,"0A000",6);std::strncpy(error->message,e.what(),4096);error->message[4096]=0;}return 0;}
+    catch(...){if(error){std::memcpy(error->sqlstate,"XX000",6);std::strcpy(error->message,"type inference failed");}return 0;}
+}
+
 extern "C" int cspark_pg_infer_expression(const CsparkPgGraph *graph,const CsparkPgExpr *expr,CsparkPgField *field,CsparkPgError *error){
     try {if(!graph || !field)throw std::invalid_argument("missing inference input");auto t=cspark::GraphAdapter(*graph).infer(expr);
         field->type=unsigned(t.kind);field->precision=t.precision;field->scale=t.scale;return 1;

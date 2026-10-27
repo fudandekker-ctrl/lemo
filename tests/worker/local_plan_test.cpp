@@ -606,6 +606,7 @@ int main() {
     namespace fs = std::filesystem;
     const auto directory = fs::temp_directory_path() / ("cspark-local-adapter-" + std::to_string(getpid()));
     try {
+        setenv("CSPARK_WORKER_INTERVAL_TRACE", "1", 1);
         fs::create_directories(directory);
         DuckDBExecutor executor((directory / "spill").string());
         {
@@ -1498,6 +1499,25 @@ int main() {
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             } while(true);
             require(started>0 && finished>=started && compute>0 && total>=input+compute+publish,"Worker phase timings");
+            bool trace_complete=false;
+            while (!trace_complete) {
+                for (const auto &file : fs::recursive_directory_iterator(directory)) {
+                    if (file.path().filename()!=remote_task_key(remote.spec.identity)+".intervals") continue;
+                    std::ifstream trace(file.path());std::string magic,query,task,phase;unsigned version=0;bool complete=false;
+                    if (!(trace>>magic>>version>>complete>>std::quoted(query)>>task)) continue;
+                    require(magic=="CSPARK_WORKER_INTERVALS" && version==1 && complete &&
+                        query==remote.spec.identity.query_id && task==task_name(remote.spec.identity),"interval trace identity");
+                    uint64_t begin=0,end=0;bool execution=false,attempt=false;
+                    while(trace>>phase>>begin>>end) {
+                        require(end>=begin && begin>0,"invalid interval bounds");
+                        execution|=phase=="execute" && end>begin;attempt|=phase=="attempt" && end>begin;
+                    }
+                    trace_complete=execution && attempt;
+                }
+                require(std::chrono::steady_clock::now()<deadline,"interval trace completion deadline");
+                if(!trace_complete)std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+
             rejected=false;
             try {client.attempt_timings("stale-incarnation",remote.spec.identity);}catch(const std::exception &){rejected=true;}
             require(rejected,"attempt timing must fence stale Worker incarnation");

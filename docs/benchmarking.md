@@ -587,3 +587,64 @@ Compare original SQL/data/types/comparator with one binary and identical
 telemetry/topology. Compare whole SQL request and Worker execution counts as well
 as AQE time: off can launch more tasks, so AQE time is not a predicted end-to-end
 saving. A small interleaved on/off sample is diagnostic, not a stable benchmark.
+
+### Attempt checkpoint detail
+
+Control timing adds nested `checkpoint_read`, `checkpoint_decode`,
+`checkpoint_encode` and `checkpoint_write` cumulative wall intervals. Read includes
+both stable-file fingerprints and the payload read; decode/encode currently cover
+RemoteTask only. Write includes temporary output, immutable publication and cleanup.
+`checkpoint_file_sync` and `checkpoint_directory_sync` report successful immutable
+publisher fsync calls (including EINTR retries), nested inside write. They do not
+include lifecycle/plan/Worker publication, and failed publication can leave no sync
+sample. These detail spans do not alter the preparation/completion coverage masks;
+never add them to their parents or interpret their cumulative sum as SQL latency.
+
+Managed scheduling also wakes on completed preparation, submit, validation and
+terminal-status futures and on new TaskSets. Notifications are coalesced; only the control thread
+applies replies, and the existing 5ms periodic Worker-status/discovery poll remains.
+Notifications carry no Task result, selection or recovery authority.
+
+Live checkpoint ownership now retains private-construction durable reservation
+and independently decoded saved-request objects within one Attempt's query lease.
+The ordinary caller/recovery file readers remain unchanged. Status renewal uses
+a per-Attempt minimum 5ms launch interval and can renew a running reply in the same
+turn; managed DAG polling has no additional post-poll sleep. See the bounded
+[SQL framework comparison](work-items/framework-sql-overhead.md) for full timings,
+preserved durability/selection checks, interference exclusions and recovery evidence.
+
+### Frontend source and scheduler detail
+
+`query_convert_prepare` covers converter preparation and scope construction.
+`convert_scope_normalize/sources/infer/keys` measure each scope's local work after
+recursive children; calls may exceed one. `bindings_read_context` and
+`bindings_verify_mapping` cover get_bindings' RPC/context and mapping work across
+all callers, so they also occur outside query_convert. `source_rpc_wait` is nested
+wait time, including actual RPC service and completion-discovery delay, not pure
+network latency. Do not add these to enclosing phases.
+
+Control phases `scheduler_turn/refresh/ready` are cumulative nested diagnostic
+views and do not alter the existing coverage masks. Compare with Stage wall and
+Worker intervals separately. Source-RPC continuation evidence is in
+[the follow-up record](work-items/framework-source-rpc-latency.md).
+
+### SQL wall-time share of Worker execution
+
+`CSPARK_WORKER_INTERVAL_TRACE=1` records optional single-host per-Attempt local
+intervals in each Worker session's `execution-traces/`. It does not change RPC,
+validation or output/recovery authority. Run
+`python3 scripts/summarize_worker_intervals.py RUN_DIRECTORY` after the existing
+query-cycle summarizer. The script subtracts pipeline waits and unions execution
+across Workers before dividing by SQL request wall time. Its mutually exclusive
+execution / fetch-without-execution / Worker-other / outside-Attempt buckets sum
+to SQL time. Execution includes task-local planning and output work, not only CPU
+or DuckDB operators. See [current measured shares](work-items/worker-execution-share.md)
+for the exact boundary, all samples and remaining attribution gaps.
+
+`CSPARK_QUERY_INTERVAL_TRACE=1` additionally aligns PG phase markers, Gateway,
+Master planning/Coordinator/control intervals to the SQL request epoch.
+`python3 scripts/summarize_sql_breakdown.py RUN_DIRECTORY` produces an exclusive
+SQL ledger, retaining concurrent preparation/completion in its own bucket and
+unobserved work explicitly. Master phase coverage is not CPU attribution.
+See [Q14/Q64 breakdown](work-items/q14-q64-framework-breakdown.md) for samples,
+classification priority, raw traces and remaining causal gaps.

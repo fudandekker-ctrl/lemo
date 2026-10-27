@@ -48,6 +48,15 @@ SchedulingHooks FifoTaskQueue::scheduling(uint64_t ticket, SchedulingHooks resou
         if (query == queries_.end()) return std::nullopt; // cancelled or terminal
         const auto current = query->second.ready.find({task.stage_id, task.task_id});
         if (current == query->second.ready.end() || !(current->second.identity == task)) return std::nullopt;
+        // FIFO cannot place onto a locally occupied/unschedulable candidate.
+        // Avoid constructing every predecessor proof when the final placement
+        // loop would reject all candidates before consulting the ledger.
+        if (std::none_of(candidates.begin(), candidates.end(), [](const auto &candidate) {
+                return candidate.available && candidate.occupied < candidate.worker.slots;
+            })) {
+            query->second.waiting = "waiting_capacity";
+            return std::nullopt;
+        }
         const auto workers = !resources.reserve_prioritized && resources.discover ? resources.discover() : std::vector<SchedulingWorker>{};
         std::vector<SchedulingPredecessor> predecessors;
         for (auto prior = queries_.begin(); prior != queries_.end() && prior->first <= ticket; ++prior) {

@@ -141,7 +141,7 @@ void DAGScheduler::run(TaskSchedulerQuery &scheduler, const Callbacks &callbacks
         submit_ready(scheduler, callbacks);
         const auto events = scheduler.poll();
         handle_events(scheduler, callbacks, events, scheduler.take_worker_losses());
-        if (events.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (events.empty() && !scheduler.has_background_control()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
 }
 } // namespace cspark

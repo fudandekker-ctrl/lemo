@@ -1,10 +1,12 @@
 #include "cspark/master/planning.hpp"
+#include "cspark/common/wall_intervals.hpp"
 #include "cspark/master/stage_statistics.hpp"
 #include "cspark/master/materialization.hpp"
 #include "cspark/master/control_timings.hpp"
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 using namespace cspark;
 void check(bool ok) { if (!ok) throw std::runtime_error("statistics assertion failed"); }
@@ -96,6 +98,19 @@ int main() {
             {Timing::ResultSelect,8,15},{Timing::ResultCheckpoint,8,14},{Timing::ResultPublish,14,15}},0,15);
         check(attempts.coverage_ns[2]==8 && attempts.coverage_ns[6]==2 && attempts.coverage_ns[4]==5 &&
             attempts.elapsed_ns[Timing::TaskRequestSave]==5 && attempts.elapsed_ns[Timing::ResultCheckpoint]==6);
+        const auto diagnostic=Timing::summarize({{Timing::TaskPrepare,2,5},
+            {Timing::SchedulerTurn,0,10},{Timing::SchedulerRefresh,0,1},{Timing::SchedulerReady,1,2},{Timing::DagPoll,0,10}},0,10);
+        check(diagnostic.coverage_ns[0]==7 && diagnostic.coverage_ns[2]==3 &&
+            diagnostic.elapsed_ns[Timing::SchedulerTurn]==10 && diagnostic.elapsed_ns[Timing::SchedulerReady]==1);
+        {
+            setenv("CSPARK_QUERY_INTERVAL_TRACE","1",1);
+            WallIntervals wall;const auto start=WallIntervals::Clock::now();wall.record("test",start);
+            std::ostringstream out;wall.write_json(out);
+            check(wall.enabled() && out.str().find("[\"test\",")!=std::string::npos && out.str().find("\"dropped_spans\":0")!=std::string::npos);
+            Timing control;control.observe(Timing::TaskPrepare,1);std::ostringstream trace;
+            control.write_intervals(trace,0,control.now());check(trace.str().find("\"epoch_ns\":")!=std::string::npos);
+            unsetenv("CSPARK_QUERY_INTERVAL_TRACE");
+        }
         auto scan = legacy::scan_plan({"a"}, 2);
         ResultManifest scan_output{{"q",0,0,0},scan.stages[0].operation,{{0,"scan0",0,32},{1,"scan1",0,32}}};
         check(summarize_stage(scan,"q",digest,0,{scan_output}).partitions.at(0).rows == 0);

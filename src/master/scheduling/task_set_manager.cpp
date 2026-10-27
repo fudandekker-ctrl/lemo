@@ -47,7 +47,7 @@ void TaskSetManager::retire(TaskSchedulerQuery &scheduler, std::vector<uint32_t>
                 // reconciliation. Never reinterpret its reply as new-round work.
                 if (task.preparing.valid()) {
                     if (!reply_ready(task.preparing)) continue;
-                    try { requests_[i] = task.preparing.get(); } catch (...) {}
+                    try { requests_[i] = task.preparing.get().request; } catch (...) {}
                     scheduler.preparation_busy_ = false;
                 }
                 if (task.submitting.valid()) {
@@ -187,7 +187,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
         if (state.preparing.valid()) {
             if (!reply_ready(state.preparing)) continue;
             scheduler.preparation_busy_ = false;
-            try { requests[i] = state.preparing.get(); }
+            try { auto prepared = state.preparing.get(); requests[i] = std::move(prepared.request); state.checkpoint = std::move(prepared.checkpoint); }
             catch (const NetworkError &error) {
                 lose(i,error.what());
                 continue;
@@ -231,12 +231,12 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     std::chrono::milliseconds(options_.admission_timeout_ms),"cluster capacity wait deadline exceeded");
                 continue;
             }
-            state.node = selected; state.prepared = false; ++attempt;
+            state.node = selected; state.prepared = false; state.checkpoint.reset(); state.reservation.reset(); state.next_status = {}; ++attempt;
             request.registration = nodes_[selected].registration;
             if (!scheduler.transport_pool_) {
                 auto prepare_timer = control->measure(ControlTimings::TaskPrepare);
                 { auto timer = control->measure(ControlTimings::TaskReserve);
-                    reserve_attempt(task_directory_, request.spec.identity, nodes_[selected].endpoint, nodes_[selected].incarnation); }
+                    state.reservation = reserve_attempt(task_directory_, request.spec.identity, nodes_[selected].endpoint, nodes_[selected].incarnation, control.get()); }
                 { auto timer = control->measure(ControlTimings::TaskWorkerCheck);
                     if (callbacks_.validate_worker) callbacks_.validate_worker(request,nodes_[selected].descriptor()); }
                 { auto timer = control->measure(ControlTimings::TaskPrepareCallback);
@@ -249,7 +249,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             if (!scheduler.transport_pool_) {
                 auto prepare_timer = control->measure(ControlTimings::TaskPrepare);
                 auto timer = control->measure(ControlTimings::TaskRequestSave);
-                save_attempt_request(task_directory_, request);
+                state.checkpoint = state.reservation->save_request(request, control.get());
             }
             state.active = true; ++occupied[selected];
             state.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(options_.admission_timeout_ms);
@@ -266,16 +266,18 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             auto directory = task_directory_;
             auto work = scheduler.transport_pool_->submit([request, worker, directory, prepare, validate, control]() mutable {
                 auto prepare_timer = control->measure(ControlTimings::TaskPrepare);
+                std::shared_ptr<const AttemptReservation> reservation;
                 { auto timer = control->measure(ControlTimings::TaskReserve);
-                    reserve_attempt(directory, request.spec.identity, worker.endpoint, worker.incarnation); }
+                    reservation = reserve_attempt(directory, request.spec.identity, worker.endpoint, worker.incarnation, control.get()); }
                 { auto timer = control->measure(ControlTimings::TaskWorkerCheck);
                     if (validate) validate(request,worker); }
                 { auto timer = control->measure(ControlTimings::TaskPrepareCallback);
                     if (prepare) prepare(request); }
+                std::shared_ptr<const SavedAttemptRequest> checkpoint;
                 { auto timer = control->measure(ControlTimings::TaskRequestSave);
-                    save_attempt_request(directory, request); }
-                return request;
-            });
+                    checkpoint = reservation->save_request(request, control.get()); }
+                return PreparedAttempt{std::move(request), std::move(checkpoint)};
+            }, scheduler.wake_scheduler_);
             if (work) state.preparing = std::move(*work);
             continue;
         }
@@ -301,7 +303,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                             catch (const NetworkError &) {}
                         }
                         return 2;
-                    });
+                    }, scheduler.wake_scheduler_);
                     if (work) state.submitting = std::move(*work);
                     continue;
                 }
@@ -329,7 +331,9 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             state.submitted = true;
             state.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(options_.task_timeout_ms);
             record(state.history_index, "running");
-            continue;
+            // Managed submit is already acknowledged; request status in this turn.
+            if (!scheduler.transport_pool_) continue;
+
         }
         try {
             if (!state.candidate && std::chrono::steady_clock::now() > state.deadline) {
@@ -337,16 +341,25 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
             }
             if (scheduling_.valid && !scheduling_.valid(nodes_[state.node].descriptor()))
                 throw NetworkError("cluster membership expired or replaced");
+            const auto request_status = [&] {
+                const auto now = std::chrono::steady_clock::now();
+                if (now < state.next_status) return;
+                auto fetch = backend_->fetch_status(state.node, request.spec.identity);
+                auto terminal = std::make_shared<bool>(false);
+                auto wake = scheduler.wake_scheduler_;
+                auto work = scheduler.transport_pool_->submit([fetch, control, terminal] {
+                    auto status_timer = control->measure(ControlTimings::ResultStatus);
+                    auto result = fetch();
+                    *terminal = result.state != "running" && result.state != "queued";
+                    return result;
+                }, [terminal, wake] { if (*terminal && wake) wake(); });
+                if (work) { state.reading = std::move(*work); state.next_status = now + std::chrono::milliseconds(5); }
+            };
             RemoteStatus status;
             if (state.candidate) status = {"succeeded", 0, {}, state.candidate, {}};
             else if (scheduler.transport_pool_) {
                 if (!state.reading.valid()) {
-                    auto fetch = backend_->fetch_status(state.node, request.spec.identity);
-                    auto work = scheduler.transport_pool_->submit([fetch, control] {
-                        auto status_timer = control->measure(ControlTimings::ResultStatus);
-                        return fetch();
-                    });
-                    if (work) state.reading = std::move(*work);
+                    request_status();
                     continue;
                 }
                 status = state.reading.get();
@@ -367,7 +380,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                             auto work = scheduler.result_pool_->submit([prepare, request, worker, result, control] {
                                 auto validation_timer = control->measure(ControlTimings::ResultValidate);
                                 return std::make_shared<PreparedTaskResult>(prepare(request, worker, result));
-                            });
+                            }, scheduler.wake_scheduler_);
                             if (work) { state.validating = std::move(*work); scheduler.validation_busy_ = true; }
                             continue;
                         }
@@ -383,8 +396,9 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     check(bool(prepared.selected), "missing result selection callback");
                     const auto publish = [&] {
                         { auto timer = control->measure(ControlTimings::ResultCheckpoint);
-                            save_attempt_selection(task_directory_, *status.result,
-                                prepared.publication_sha256, prepared.output_sha256); }
+                            check(bool(state.checkpoint), "missing durable request evidence");
+                            state.checkpoint->select(*status.result,
+                                prepared.publication_sha256, prepared.output_sha256, control.get()); }
                         { auto timer = control->measure(ControlTimings::ResultPublish); prepared.selected(); }
                         state.selected = *status.result;
                     };
@@ -437,6 +451,10 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                 if (scheduling_.release) scheduling_.release(nodes_[state.node].descriptor(), request.spec.identity);
                 --occupied[state.node]; state.active = false; state.submitted = false;
                 fail(TaskFailureKind::Cancelled, "remote task cancelled", i);
+            } else if (status.state == "queued" || status.state == "running") {
+                // Consume and renew in one control turn. The per-Attempt 5ms
+                // launch bound prevents notification-driven busy polling.
+                if (scheduler.transport_pool_) request_status();
             } else if (status.state == "lost") {
                 lose(i, status.detail);
             } else check(status.state == "queued" || status.state == "running", "unknown remote task state");

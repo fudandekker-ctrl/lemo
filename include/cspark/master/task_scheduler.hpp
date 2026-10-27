@@ -48,6 +48,7 @@ public:
         std::vector<RemoteAttempt> history);
     uint64_t submit_tasks(StageExecutionIdentity execution, std::vector<RemoteTask> requests);
     std::vector<TaskSetEvent> poll();
+    bool has_background_control() const { return managed_; }
     std::vector<SchedulingWorker> take_worker_losses();
     ~TaskSchedulerQuery();
     // Isolated compatibility entry point; FetchFailed requires DAGScheduler.
@@ -92,6 +93,7 @@ private:
     std::condition_variable_any changed_;
     bool managed_ = false, detached_ = false;
     AsyncWorkPool *transport_pool_ = nullptr, *result_pool_ = nullptr;
+    std::function<void()> wake_scheduler_;
     bool preparation_busy_ = false, validation_busy_ = false;
     std::vector<std::future<void>> background_;
     std::exception_ptr failure_;
@@ -111,10 +113,25 @@ public:
         NetworkOptions options, SchedulingHooks resources, NetworkSchedulingCallbacks callbacks,
         std::unique_ptr<SchedulerBackend> backend = {});
 private:
+    struct WakeSignal {
+        void notify() {
+            { std::lock_guard<std::mutex> lock(mutex); pending = true; }
+            changed.notify_one();
+        }
+        void wait() {
+            std::unique_lock<std::mutex> lock(mutex);
+            changed.wait_for(lock, std::chrono::milliseconds(5), [&] { return pending; });
+            pending = false;
+        }
+        std::mutex mutex;
+        std::condition_variable changed;
+        bool pending = false;
+    };
     void run();
+    // Shared by queued closures: notification remains safe during pool drain.
+    std::shared_ptr<WakeSignal> signal_ = std::make_shared<WakeSignal>();
     AsyncWorkPool transport_{8}, results_{4};
     std::mutex mutex_;
-    std::condition_variable wake_;
     bool stopping_ = false;
     std::vector<std::weak_ptr<TaskSchedulerQuery>> queries_;
     std::thread control_;

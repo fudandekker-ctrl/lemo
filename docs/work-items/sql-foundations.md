@@ -415,3 +415,20 @@ Worker在ROWS/GROUPS/RANGE各6000行验证选中帧与交叉空帧、COUNT/SUM�
 最终`pg_count_domains/pg_regr_demand/pg_aggregate_demand/pg_cast_boundary/pg_window_frames/pg_adapter`6/6（246.64秒），日志`runs/sql-foundations/batch-g7-final-focused.log`；39条新结果查询、4条选中/用户物化错误及会话恢复/三种停PG恢复证据为`runs/pg-resident-a3507miq/count-domains-acceptance.json`。同一产品代码追加原有aggregate-distinct、aggregate-filter、statistical-aggregates、covariance、correlation、regression-means、regr-count、multi-count、count-partial、window-multi-count十个专项，全部通过，实际逐项耗时和日志见`runs/sql-foundations/batch-g7-existing-summary.json`；未重复全仓或未改的核心协议/Worker全套。
 
 构建无警告，Python语法、218文件模块边界、变更文档链接及diff检查通过。没有缩减数据/错误/恢复强度或扩大时限；仍仅macOS同机多进程，不作性能/Linux/物理集群声明。最终核对main已从本任务基线2197639推进到55517b0，新增框架与时序观测19提交，merge-base仍为2197639；本次验证制品是d292d57加G7修复，未冒称已包含新main。后续单独同步主线并检查新增SQL字段与其私有请求复制/恢复链路的兼容，原目标继续。
+
+
+## M1：同步main 55517b0与私有请求/类型批量推导兼容
+
+本分支父制品`ce9a757`，main侧`55517b0`，共同基线`2197639`。同步main新增19提交的框架/时序改动，不把main v45现状覆盖本分支v61能力，也不在本任务新增性能优化。源码冲突限PG转换与LAG证据标签：保留原始CAST/分组域恢复、相关键定型复核、VALUES及按需参数语义；同时接入main的批量结果类型推导、源解码复用与phase记录。LAG标签保留本分支实际错误行为，而非恢复早期门禁说明。
+
+main私有请求所有权由encode_remote_task→decode_remote_task生成独立对象，并在不可变发布成功后形成SavedAttemptRequest；未发现按旧字段手写复制导致新SQL字段遗漏。新增coordinator_checkpoint回归将v61守卫、RANGE偏移、LAG/NTH索引和NTILE桶数放入同一请求，发布后从调用者别名修改字段ID与三个参数，再用私有证明选择结果并重读持久请求；完整编码必须与变更前一致。不是仅用类名或浅拷贝宣称隔离成立。
+
+冲突聚焦`pg_values_subqueries/pg_cast_boundary/coordinator_checkpoint/pg_adapter`4/4（69.48秒），日志`runs/sql-foundations/main-sync-focused.log`。主构建通过；元信息C++23构建声明的源/共享基础与当前main无差异，确认没有活动metadata进程后增量重建既有独立构建，避免复用过期immutable_file实现。链接器仍报告既有LLVM libc++/libunwind最低macOS 13.6高于目标13.0的警告，运行证据只面向当前主机，不声称13.0兼容。
+
+完整验证预检发现本工作区缺少固定扩展目录入口，已以工作区私有.deps/duckdb_extensions链接现有固定依赖，未复制/删除依赖或运行目录；HTTPFS/Avro/Iceberg加载与Python集成依赖检查通过。重新配置后91项注册，包含原可用但缺入口时未注册的hdfs_bridge；Hudi依赖未配置，不能把未注册能力记为验证通过。219文件模块边界和Python语法通过。按docs/testing.md对源码冲突及跨功能整合的要求，本制品计划一次无过滤主CTest及独立metadata 2项；不将合并前各切片绿灯直接当整合制品全量结果。
+
+M1完整主CTest一次实际89/91（1188.51秒），日志`runs/sql-foundations/main-sync-full.log`。两项为既有测试仍期待RANGE窗口被拒：pg_resident的RANK+SUM、pg_lag_lead的LAG+SUM；实际已返回正确结果。只修改测试为精确多重集结果检查，同时审计相同入口的NTILE、手动rows-frame/mixed-window与常量UNION旧门禁；保留不支持的窗口FILTER、超精度共同类型等拒绝。常量UNION用原SQL核对1001行及重复1，未降低数据规模或错误要求。生产cspark、PG模块及metadata的SHA256与完整轮前冻结清单一致（`main-sync-artifacts.json`）。独立metadata 2/2（1.22秒），日志`main-sync-metadata-tests.log`。
+
+复验实际记录：`main-sync-repaired-tests.log`中pg_lag_lead通过（34.73秒），但并行手动验证时pg_resident遇08006、手动rows-frame在已通过专项后续Q63遇08006（`main-sync-rows-frame.log`）。随后串行resident在127.29秒完成JOIN USING等49条对照及既有窗口/聚合/集合测试后，暴露常量UNION旧门禁（`main-sync-resident-serial.log`）；修正后再串行运行在91.85秒出现Worker连接errno60、lost及容量等待期限（`main-sync-resident-final.log`，制品`runs/pg-resident-2arx_7qy`）。因此连接失败并非仅并行可复现，不能一概归为环境故障或SQL错误；原因尚未定位。main前序集成也记录过同类RPC/容量失败，但这不是当前根因证明。不增加超时、不屏蔽异常、不反复重跑完整集合来获得绿灯；综合resident后半生命周期仍未取得此整合制品最终证据，单独保留风险继续其余SQL切片。
+
+相同冻结制品下，手动rows-frame与mixed-window改为顺序运行均完整通过，日志`main-sync-rows-frame-serial.log`、`main-sync-mixed-window-serial.log`；包含其既有后续排名/whole/cumulative/statistical与原始Q12/Q51/Q63/Q49组合，没有只截取专项PASS行。修改后的常量UNION新增1001行断言尚未被最后一次综合resident执行到，已有v52常量关系专项在完整轮通过，但不能据此外推该新增断言已跑过。无未解冲突，Python语法、diff与新增/改动文档链接检查通过；README原有指向忽略runs的历史证据在本worktree缺失，未重写其历史路径。main复核仍55517b0。M1为带明确未决RPC风险的整合提交，非全仓绿灯/总目标完成；其余SQL范围继续。

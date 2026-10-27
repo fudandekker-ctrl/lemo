@@ -21,6 +21,20 @@ template<class F> void rejects(F action) {
     try { action(); } catch (const std::exception &) { return; }
     throw std::runtime_error("invalid transition accepted");
 }
+void async_completion_notification() {
+    AsyncWorkPool pool(1);
+    for (bool fail : {false, true}) {
+        std::promise<void> notified;
+        auto notification = notified.get_future();
+        auto result = pool.submit([fail] { if (fail) throw std::runtime_error("expected async failure"); return 42; },
+            [&] { notified.set_value(); });
+        check(bool(result), "completion test was not admitted");
+        notification.get();
+        check(reply_ready(*result), "notification preceded future readiness");
+        if (fail) rejects([&] { result->get(); });
+        else check(result->get() == 42, "notification changed async reply");
+    }
+}
 void fifo() {
     FifoTaskQueue queue;
     const auto first = queue.admit("first"), second = queue.admit("second");
@@ -40,7 +54,13 @@ void fifo() {
     TaskIdentity one{"q1", 0, 0, 0}, two{"q2", 0, 0, 0}, retry{"q1", 0, 0, 1};
     std::vector<SchedulingCandidate> candidates{{worker, true, 0}};
     b.ready(two, candidates);
+    check(!reserve_worker({{worker,true,1}},0,two,b) && reservations.empty(), "FIFO admitted onto a locally occupied slot");
+    check(!reserve_worker({{worker,false,0}},0,two,b) && reservations.empty(), "FIFO admitted onto an unavailable Worker");
     check(reserve_worker(candidates, 0, two, b).has_value(), "idle earlier query blocked capacity");
+    a.ready(one,candidates);
+    check(!reserve_worker(candidates,0,one,a) && reservations.size()==1,
+          "FIFO advisory capacity probe bypassed a global reservation");
+    a.withdraw(one);
     ledger.release(worker, two);
     // Membership became available after the earlier query published readiness.
     a.ready(one, {}); b.ready(two, candidates);
@@ -701,6 +721,7 @@ int main() {
     const auto root = fs::temp_directory_path() / ("cspark-control-" + std::to_string(getpid()));
     try {
         fs::create_directories(root);
+        async_completion_notification();
         detached_readiness(root / "detach-ready");
         global_progress(root / "global-submit-result",false);
         global_progress(root / "global-prepare-status",true);

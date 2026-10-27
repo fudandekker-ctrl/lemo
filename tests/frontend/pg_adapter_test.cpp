@@ -244,6 +244,13 @@ int main(){
             const CsparkPgExpr *args[]={&price,&fraction};CsparkPgExpr product{};product.kind=CSPARK_PG_ARITHMETIC;product.type=1;product.value="*";product.children=2;product.args=args;
             CsparkPgField inferred{};check(cspark_pg_infer_expression(&graph,&product,&inferred,&error),error.message);
             check(inferred.type==1 && inferred.precision==18 && inferred.scale==3,"shared converter DECIMAL multiplication typing");
+            const CsparkPgExpr *batch_exprs[]={&product,&product};CsparkPgField batch_fields[2]{};
+            check(cspark_pg_infer_expressions(&graph,2,batch_exprs,batch_fields,&error),error.message);
+            for(const auto &f:batch_fields)check(f.type==inferred.type && f.precision==inferred.precision && f.scale==inferred.scale,"batch inference differs from independent inference");
+            check(!cspark_pg_infer_expressions(&graph,0,batch_exprs,batch_fields,&error),"empty inference batch accepted");
+            batch_exprs[1]=nullptr;batch_fields[0].type=99;
+            check(!cspark_pg_infer_expressions(&graph,2,batch_exprs,batch_fields,&error) && batch_fields[0].type==99,"failed inference batch published partial output");
+            batch_exprs[1]=&product;
             product.value="/";check(cspark_pg_infer_expression(&graph,&product,&inferred,&error) && inferred.type==6,"shared converter division typing");
             CsparkPgExpr mean{};mean.kind=CSPARK_PG_AGGREGATE;mean.type=1;mean.value="avg";mean.children=1;mean.args=args;
             check(cspark_pg_infer_expression(&graph,&mean,&inferred,&error) && inferred.type==6,"shared converter AVG typing");

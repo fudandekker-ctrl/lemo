@@ -1,4 +1,5 @@
 #include "cspark/master/dag_scheduler.hpp"
+#include "cspark/common/wall_intervals.hpp"
 #include "cspark/master/planning.hpp"
 #include "cspark/master/coordinator.hpp"
 #include "cspark/master/task_scheduler.hpp"
@@ -80,6 +81,7 @@ struct NetworkCoordinator::Impl {
     std::set<std::string> publication_uris;
     std::vector<PublishedTableOutput> published_outputs;
     std::shared_ptr<DuckDBExecutor> final_executor;
+    WallIntervals intervals;
     uint64_t setup_ns = 0, stages_ns = 0, final_fetch_ns = 0, finish_ns = 0, statistics_ns = 0;
     uint64_t control_begin_ns = 0, control_end_ns = 0;
     AqeTelemetry aqe_telemetry;
@@ -144,6 +146,11 @@ struct NetworkCoordinator::Impl {
             out << "}\n";
             out.close();
             if (!out) throw std::runtime_error("cannot save Coordinator timings");
+            if (intervals.enabled()) {
+                std::ofstream wall(job / "coordinator-intervals.json");intervals.write_json(wall);
+                std::ofstream control(job / "control-intervals.json");
+                task_scheduler->control_timings()->write_intervals(control,control_begin_ns,control_end_ns);
+            }
         } catch (const std::exception &error) {
             std::cerr << "Coordinator timings unavailable: " << error.what() << '\n';
         }
@@ -460,6 +467,8 @@ struct NetworkCoordinator::Impl {
                     check(!input.producer || input.producer->stage_id != publication_stage,
                         "published result stage cannot feed another stage");
         }
+        intervals.record("setup_validation",phase_start);
+        auto detail_started=std::chrono::steady_clock::now();
         // Preflight every external source before any worker task is submitted.
         std::map<fs::path, RemoteFile> external;
         for (const auto &stage : plan.stages) for (const auto &task : stage.tasks) {
@@ -470,6 +479,7 @@ struct NetworkCoordinator::Impl {
                 external.emplace(input.file, RemoteFile{depot->endpoint(), key, fs::file_size(input.file), {}, {}, InputOrigin::CoordinatorSource});
             }
         }
+        intervals.record("setup_sources",detail_started);detail_started=std::chrono::steady_clock::now();
         used = true;
         if (!recovery) {
             save_plan(job / "execution.plan", plan, query);
@@ -480,8 +490,11 @@ struct NetworkCoordinator::Impl {
                 depot->endpoint());
             { std::ofstream out(job / "plan.txt"); out << describe_plan(plan); check(bool(out), "cannot save execution plan"); }
         } else check(encode_plan(plan, query) == encode_plan(recovery->plan, query), "resume plan differs from original");
+        intervals.record("setup_records",detail_started);detail_started=std::chrono::steady_clock::now();
         for (const auto &entry : external) depot->publish(entry.second.key, entry.first);
+        intervals.record("setup_publish",detail_started);
         setup_ns = elapsed(phase_start);
+        intervals.record("setup", phase_start);
         phase_start = std::chrono::steady_clock::now();
         control_begin_ns = task_scheduler->control_timings()->now();
         outputs = std::make_unique<StageOutputTracker>(plan, query,
@@ -673,6 +686,7 @@ struct NetworkCoordinator::Impl {
         dag.run(*task_scheduler, dag_callbacks);
         control_end_ns = task_scheduler->control_timings()->now();
         stages_ns = elapsed(phase_start);
+        intervals.record("stages", phase_start);
         phase_start = std::chrono::steady_clock::now();
         std::vector<Selected> results;
         while (true) {
@@ -750,6 +764,7 @@ struct NetworkCoordinator::Impl {
             dag.run(*task_scheduler, dag_callbacks);
         }
         final_fetch_ns = elapsed(phase_start);
+        intervals.record("final_fetch", phase_start);
         phase_start = std::chrono::steady_clock::now();
         const auto &result_stage = find_stage(plan.result_stage);
         const auto output = prepare_publication ? finish_remote_table(results, table_output_schema(result_stage)) :
@@ -757,6 +772,7 @@ struct NetworkCoordinator::Impl {
                 (remote_result ? finish_remote_partitioned() :
                     (partitioned_result ? finish_partitioned(results, plan.result_port) : finish(results, plan.result_sql, plan.result_port,result_stage.local_plan && std::any_of(result_stage.local_plan->nodes.begin(),result_stage.local_plan->nodes.end(),[](const auto &n){return n.kind==LocalNodeKind::PartitionSort;})))));
         finish_ns = elapsed(phase_start);
+        intervals.record("finish", phase_start);
         // Publish diagnostics only after successful query publication, from the final
         // selection set (including lineage and final-fetch recomputations).
         const auto statistics_started = std::chrono::steady_clock::now();
@@ -789,13 +805,16 @@ struct NetworkCoordinator::Impl {
             std::cerr << "Stage statistics unavailable: " << error.what() << '\n';
         }
         statistics_ns = elapsed(statistics_started);
+        intervals.record("statistics",statistics_started);
         return output;
     }
 
     void cleanup() noexcept {
         // Resource cleanup cannot change an already published result or query error.
+        auto detail_started=std::chrono::steady_clock::now();
         task_scheduler->detach();
         if (outputs) outputs->retire();
+        intervals.record("cleanup_detach",detail_started);detail_started=std::chrono::steady_clock::now();
         try {
             std::ofstream log(job / "cleanup.log");
             // A prepared publication may already be durable; never revoke its
@@ -827,12 +846,14 @@ struct NetworkCoordinator::Impl {
                 }
                 if (scheduling.finish_query) scheduling.finish_query(node.descriptor(),query,closed);
             }
+            intervals.record("cleanup_workers",detail_started);detail_started=std::chrono::steady_clock::now();
             {
                 std::lock_guard<std::mutex> lock(terminal_mutex);
                 final_executor.reset();
             }
             // Stop file serving and join in-flight handlers before deleting mirrors.
             depot.reset();
+            intervals.record("cleanup_depot",detail_started);detail_started=std::chrono::steady_clock::now();
             if (outputs) outputs->release();
             for (const auto &name : {"mirror", "depot", "recovered", "final-input", "spill", "result.tmp.parquet", "result-files.tmp", "result-remote.tmp"}) {
                 if (preserve_publication_staging && (std::string(name) == "result.tmp.parquet" || std::string(name) == "result-files.tmp" || std::string(name) == "result-remote.tmp")) {
@@ -843,6 +864,7 @@ struct NetworkCoordinator::Impl {
                 log << "local " << name << ' ' << (error ? "unconfirmed" : "removed")
                     << ' ' << std::quoted(error.message()) << '\n';
             }
+            intervals.record("cleanup_files",detail_started);
             if (partitioned_result && !preserve_publication_staging && !fs::exists(job / "result-files.txt")) {
                 std::error_code error;
                 fs::remove_all(job / "result-data", error);
@@ -1101,6 +1123,7 @@ fs::path NetworkCoordinator::execute(const ExecutionPlan &plan) {
         const auto cleanup_started = std::chrono::steady_clock::now();
         impl_->cleanup();
         const auto cleanup_ns = Impl::elapsed(cleanup_started);
+        impl_->intervals.record("cleanup",cleanup_started);
         const auto cpu_after = Impl::process_cpu();
         impl_->save_timings(cleanup_ns, Impl::elapsed(started), cpu_before, cpu_after);
         return result;

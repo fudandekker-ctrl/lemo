@@ -120,24 +120,26 @@ inline Socket connect_to(const Endpoint &endpoint, int timeout_ms) {
     const auto port = std::to_string(endpoint.port);
     if (getaddrinfo(endpoint.host.c_str(), port.c_str(), &hints, &addresses)) throw NetworkError("cannot resolve " + endpoint.str());
     struct FreeAddress { addrinfo *ptr; ~FreeAddress() { freeaddrinfo(ptr); } } cleanup{addresses};
+    int last_error = 0;
     for (auto address = addresses; address; address = address->ai_next) {
         Socket socket(::socket(address->ai_family, SOCK_STREAM, 0));
-        if (socket.fd < 0) continue;
+        if (socket.fd < 0) { last_error = errno; continue; }
         fcntl(socket.fd, F_SETFL, O_NONBLOCK);
         int status = ::connect(socket.fd, address->ai_addr, address->ai_addrlen);
         if (status < 0 && errno == EINPROGRESS) {
             pollfd event{socket.fd, POLLOUT, 0};
             do { status = poll(&event, 1, timeout_ms); } while (status < 0 && errno == EINTR);
-            if (status <= 0) continue;
+            if (status <= 0) { last_error = status == 0 ? ETIMEDOUT : errno; continue; }
             int error = 0;
             socklen_t length = sizeof(error);
-            if (getsockopt(socket.fd, SOL_SOCKET, SO_ERROR, &error, &length) || error) continue;
-        } else if (status < 0) continue;
+            if (getsockopt(socket.fd, SOL_SOCKET, SO_ERROR, &error, &length)) { last_error = errno; continue; }
+            if (error) { last_error = error; continue; }
+        } else if (status < 0) { last_error = errno; continue; }
         fcntl(socket.fd, F_SETFL, 0);
         configure(socket.fd, timeout_ms);
         return socket;
     }
-    throw NetworkError("cannot connect to " + endpoint.str());
+    throw NetworkError("cannot connect to " + endpoint.str() + " (errno=" + std::to_string(last_error) + ": " + std::strerror(last_error) + ")");
 }
 
 inline void request(int fd, uint8_t command, const std::string &value) {

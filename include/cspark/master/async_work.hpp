@@ -30,14 +30,17 @@ public:
         } catch (...) { stop(); throw; }
     }
     ~AsyncWorkPool() { stop(); }
-    template<class F> auto submit(F action) -> std::optional<std::future<decltype(action())>> {
+    template<class F> auto submit(F action, std::function<void()> completed = {}) -> std::optional<std::future<decltype(action())>> {
         using Result = decltype(action());
         auto work = std::make_shared<std::packaged_task<Result()>>(std::move(action));
         auto result = work->get_future();
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (stopping_ || queue_.size() >= capacity_) return {};
-            queue_.emplace_back([work] { (*work)(); });
+            queue_.emplace_back([work, completed = std::move(completed)] {
+                (*work)(); // The future must become ready before notifying its consumer.
+                try { if (completed) completed(); } catch (...) {} // A wake hint cannot change the reply.
+            });
         }
         wake_.notify_one();
         return std::optional<std::future<Result>>(std::move(result));

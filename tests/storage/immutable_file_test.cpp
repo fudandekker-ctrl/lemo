@@ -34,6 +34,14 @@ int main() {
         require(cspark::fingerprint_local_file(source).sha256 ==
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "SHA-256 known vector mismatch");
         write(source, original);
+        cspark::PublicationTimings measured;
+        const auto direct = cspark::publish_local_bytes(original, root / "direct", &measured);
+        require(direct.bytes==original.size() && read(direct.path)==original, "byte publication changed binary payload");
+        require(measured.file_sync_ns>0 && measured.directory_sync_ns>0, "byte publication omitted sync observations");
+        bool byte_collision=false;
+        try { cspark::publish_local_bytes("replacement", direct.path); } catch(const std::system_error &e) { byte_collision=e.code().value()==EEXIST; }
+        require(byte_collision && read(direct.path)==original, "byte publication replaced immutable output");
+        require(cspark::publish_local_bytes({},root/"direct-empty").bytes==0, "empty byte publication failed");
         const auto receipt = cspark::publish_local_file(source, target);
         require(receipt.path == target && receipt.bytes == original.size(), "incorrect receipt");
         require(read(target) == original, "copy lost bytes");

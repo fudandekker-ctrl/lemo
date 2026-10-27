@@ -16,7 +16,7 @@ public:
     enum Phase { AqeDecision, AqeRecord, AqeActivate, TaskBuild, TaskAdmission,
         TaskPrepare, TaskReserve, TaskWorkerCheck, TaskPrepareCallback, TaskRequestSave, TaskSubmit,
         ResultStatus, ResultValidate, ResultSelect, ResultCheckpoint, ResultPublish,
-        ResultApply, ResultCollect, ResultCommit, ResultLifecycle, PhaseCount };
+        ResultApply, ResultCollect, ResultCommit, ResultLifecycle, CheckpointRead, CheckpointDecode, CheckpointEncode, CheckpointWrite, CheckpointFileSync, CheckpointDirectorySync, SchedulerTurn, SchedulerRefresh, SchedulerReady, DagPoll, PhaseCount };
     struct Span { Phase phase; uint64_t begin, end; };
     struct Summary {
         std::array<uint64_t, PhaseCount> calls{}, elapsed_ns{};
@@ -43,6 +43,7 @@ public:
         return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now()-origin_).count());
     }
+    void observe(Phase phase, uint64_t elapsed) noexcept { const auto end = now(); record(phase, end >= elapsed ? end-elapsed : 0, end); }
     Scope measure(Phase phase) { return Scope(*this, phase); }
     static Summary summarize(const std::vector<Span> &spans, uint64_t begin, uint64_t end) {
         Summary result;
@@ -53,6 +54,7 @@ public:
             const auto lo = std::max(begin, span.begin), hi = std::min(end, span.end);
             if (hi <= lo) continue;
             ++result.calls[span.phase]; result.elapsed_ns[span.phase] += hi-lo;
+            if (span.phase >= CheckpointRead) continue; // Nested diagnostic detail does not change coverage.
             const unsigned group = span.phase <= AqeActivate ? 0 : span.phase <= TaskSubmit ? 1 : 2;
             events.push_back({lo, group, 1}); events.push_back({hi, group, -1});
         }
@@ -75,7 +77,7 @@ public:
         static constexpr const char *names[] = {"aqe_decision", "aqe_record", "aqe_activate",
             "task_build", "task_admission", "task_prepare", "task_reserve", "task_worker_check",
             "task_prepare_callback", "task_request_save", "task_submit", "result_status",
-            "result_validate", "result_select", "result_checkpoint", "result_publish", "result_apply", "result_collect", "result_commit", "result_lifecycle"};
+            "result_validate", "result_select", "result_checkpoint", "result_publish", "result_apply", "result_collect", "result_commit", "result_lifecycle", "checkpoint_read", "checkpoint_decode", "checkpoint_encode", "checkpoint_write", "checkpoint_file_sync", "checkpoint_directory_sync", "scheduler_turn", "scheduler_refresh", "scheduler_ready", "dag_poll"};
         out << "{\"version\":1,\"window_ns\":" << (end > begin ? end-begin : 0)
             << ",\"dropped_spans\":" << dropped_.load() << ",\"phases\":{";
         for (unsigned i = 0; i < PhaseCount; ++i) {
@@ -87,6 +89,19 @@ public:
         for (unsigned i = 0; i < 8; ++i) { if (i) out << ','; out << summary.coverage_ns[i]; }
         out << "]}";
     }
+    // Raw intervals are a separate optional diagnostic; ordinary coverage is unchanged.
+    void write_intervals(std::ostream &out, uint64_t begin, uint64_t end) const {
+        std::vector<Span> spans;
+        { std::lock_guard<std::mutex> guard(mutex_); spans = spans_; }
+        out << "{\"version\":1,\"epoch_ns\":" << epoch_ns_ << ",\"begin_ns\":" << begin
+            << ",\"end_ns\":" << end << ",\"dropped_spans\":" << dropped_.load() << ",\"spans\":[";
+        bool first=true;
+        for (const auto &span : spans) {
+            if (!first) out << ',';
+            first=false;out << '[' << unsigned(span.phase) << ',' << span.begin << ',' << span.end << ']';
+        }
+        out << "]}";
+    }
 private:
     void record(Phase phase, uint64_t begin, uint64_t end) noexcept {
         try {
@@ -96,6 +111,8 @@ private:
         } catch (...) { ++dropped_; }
     }
     std::chrono::steady_clock::time_point origin_ = std::chrono::steady_clock::now();
+    uint64_t epoch_ns_ = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
     mutable std::mutex mutex_;
     std::vector<Span> spans_;
     std::atomic<uint64_t> dropped_{0};

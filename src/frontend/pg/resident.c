@@ -8,8 +8,13 @@ uint64 cspark_pg_phase_clock(void) {
     return (uint64)stamp.tv_sec*1000000000ULL+(uint64)stamp.tv_nsec;
 }
 void cspark_pg_phase_record(const char *phase,uint64 start) {
-    if(start){uint64 end=cspark_pg_phase_clock();if(end>=start)
-        fprintf(stderr,"CSPARK_FRONTEND_PHASE phase=%s ns=" UINT64_FORMAT "\n",phase,end-start);}
+    if(start){uint64 end=cspark_pg_phase_clock();if(end>=start){
+        struct timespec stamp;
+        if(getenv("CSPARK_QUERY_INTERVAL_TRACE") && clock_gettime(CLOCK_REALTIME,&stamp)==0){
+            uint64 wall=(uint64)stamp.tv_sec*1000000000ULL+(uint64)stamp.tv_nsec;
+            fprintf(stderr,"CSPARK_FRONTEND_PHASE phase=%s ns=" UINT64_FORMAT " begin_unix_ns=" UINT64_FORMAT " end_unix_ns=" UINT64_FORMAT "\n",phase,end-start,wall-(end-start),wall);
+        }else fprintf(stderr,"CSPARK_FRONTEND_PHASE phase=%s ns=" UINT64_FORMAT "\n",phase,end-start);
+    }}
 }
 PG_MODULE_MAGIC;
 PG_FUNCTION_INFO_V1(cspark_source_ddl);
@@ -30,6 +35,13 @@ void cspark_pg_abi_error(const CsparkPgError *e) {
 }
 void cspark_pg_wait_interrupt(void) {
     CHECK_FOR_INTERRUPTS();(void)WaitLatch(MyLatch,WL_LATCH_SET|WL_TIMEOUT|WL_EXIT_ON_PM_DEATH,20,PG_WAIT_EXTENSION);ResetLatch(MyLatch);CHECK_FOR_INTERRUPTS();
+}
+static void wait_source_rpc(void *rpc) {
+    const int fd=cspark_pg_rpc_wait_fd(rpc);
+    if(fd<0){cspark_pg_wait_interrupt();return;}
+    CHECK_FOR_INTERRUPTS();
+    (void)WaitLatchOrSocket(MyLatch,WL_LATCH_SET|WL_SOCKET_READABLE|WL_TIMEOUT|WL_EXIT_ON_PM_DEATH,fd,20,PG_WAIT_EXTENSION);
+    ResetLatch(MyLatch);CHECK_FOR_INTERRUPTS();
 }
 bool cspark_pg_mapped(Oid relid) {
     ForeignTable *table;ForeignServer *server;ForeignDataWrapper *wrapper;
@@ -79,7 +91,9 @@ void *cspark_pg_read_sources(const char **names,uint32_t count) {
     if(!rpc)cspark_pg_abi_error(&error);
     PG_TRY();{
         int state;const char *response=NULL;
-        while(!(state=cspark_pg_rpc_poll(rpc,&response,&error)))cspark_pg_wait_interrupt();
+        while(!(state=cspark_pg_rpc_poll(rpc,&response,&error))){uint64 wait_started=cspark_pg_phase_clock();
+            wait_source_rpc(rpc);cspark_pg_phase_record("source_rpc_wait",wait_started);}
+
         if(state<0)cspark_pg_abi_error(&error);
         context=cspark_pg_context(response,&error);if(!context)cspark_pg_abi_error(&error);
     }PG_FINALLY();{cspark_pg_rpc_free(rpc);}PG_END_TRY();return context;
