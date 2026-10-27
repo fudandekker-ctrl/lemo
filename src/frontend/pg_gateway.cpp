@@ -10,9 +10,11 @@
 #include <map>
 #include <atomic>
 #include <chrono>
+#include <cerrno>
 #include <condition_variable>
 #include <cstring>
 #include <future>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <cstdlib>
@@ -58,14 +60,49 @@ struct HelperSignalMask {
     HelperSignalMask(){sigset_t all;sigfillset(&all);if(pthread_sigmask(SIG_BLOCK,&all,&previous)!=0)throw GatewayError("XX000","cannot block helper thread signals");}
     ~HelperSignalMask(){pthread_sigmask(SIG_SETMASK,&previous,nullptr);}
 };
-std::future<std::string> launch_rpc(std::string endpoint,std::string request){
-    const auto timeout=rpc_timeout();
-    HelperSignalMask mask;return std::async(std::launch::async,[endpoint=std::move(endpoint),request=std::move(request),timeout]{return RpcClient(Endpoint::parse(endpoint),timeout).service(request);});
+// The helper never touches PG state. A level-triggered pipe byte remains
+// readable even when completion precedes the backend's interruptible wait.
+struct RpcCompletion {
+    int descriptors[2]{-1,-1};
+    RpcCompletion() {
+        if(::pipe(descriptors)!=0)throw GatewayError("58030","cannot create frontend RPC completion pipe");
+        for(const auto fd:descriptors) {
+            const auto flags=::fcntl(fd,F_GETFL,0);
+            if(flags<0 || ::fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0 || ::fcntl(fd,F_SETFD,FD_CLOEXEC)<0) {
+                ::close(descriptors[0]);::close(descriptors[1]);descriptors[0]=descriptors[1]=-1;
+                throw GatewayError("58030","cannot configure frontend RPC completion pipe");
+            }
+        }
+    }
+    ~RpcCompletion(){for(const auto fd:descriptors)if(fd>=0)::close(fd);}
+    void notify() noexcept {
+        const char byte=1;ssize_t written;
+        do {written=::write(descriptors[1],&byte,1);}while(written<0 && errno==EINTR);
+        // EAGAIN already means readable; other failures retain the bounded
+        // periodic fallback. Neither notification nor its absence is RPC state.
+    }
+};
+std::future<void> launch_rpc(std::string endpoint,std::string request,
+    std::shared_ptr<std::promise<std::string>> promise,std::shared_ptr<RpcCompletion> completion){
+    const auto timeout=rpc_timeout();HelperSignalMask mask;
+    return std::async(std::launch::async,[endpoint=std::move(endpoint),request=std::move(request),timeout,promise,completion]{
+        try {promise->set_value(RpcClient(Endpoint::parse(endpoint),timeout).service(request));}
+        catch(...) {promise->set_exception(std::current_exception());}
+        // Publish value/exception first: readiness notification cannot race
+        // ahead of future state, and it carries no response authority itself.
+        completion->notify();
+    });
 }
 struct RpcHandle {
-    std::future<std::string> future;
+    std::shared_ptr<RpcCompletion> completion=std::make_shared<RpcCompletion>();
+    std::shared_ptr<std::promise<std::string>> promise=std::make_shared<std::promise<std::string>>();
+    std::future<std::string> future=promise->get_future();
+    // Destroy/join the helper before closing its pipe. Captured shared ownership
+    // also keeps notification descriptors alive during constructor failure.
+    std::future<void> worker;
     std::string response;CsparkPgError failure{};int state=0;
-    RpcHandle(std::string endpoint,std::string request):future(launch_rpc(std::move(endpoint),std::move(request))){}
+    RpcHandle(std::string endpoint,std::string request)
+        :worker(launch_rpc(std::move(endpoint),std::move(request),promise,completion)){}
     int poll(CsparkPgError *out,const char **result) noexcept {
         if(!state && future.wait_for(std::chrono::milliseconds(0))==std::future_status::ready){
             if(guard(&failure,[&]()->void *{response=future.get();state=1;return this;})==nullptr)state=-1;
@@ -206,6 +243,7 @@ void *cspark_pg_read_context_start(const char *endpoint,const char *principal,
     });
 }
 int cspark_pg_rpc_poll(void *p,const char **response,CsparkPgError *error){if(!p)return -1;return static_cast<cspark::RpcHandle *>(p)->poll(error,response);}
+int cspark_pg_rpc_wait_fd(const void *p){return p?static_cast<const cspark::RpcHandle *>(p)->completion->descriptors[0]:-1;}
 void cspark_pg_rpc_free(void *p){delete static_cast<cspark::RpcHandle *>(p);}
 void *cspark_pg_context(const char *wire,CsparkPgError *error){return cspark::guard(error,[&]()->void *{cspark::require(wire,"missing read context");auto result=std::make_unique<cspark::Context>();result->bindings=cspark::decode_read_context(wire);for(const auto &s:result->bindings)cspark::decode_bound_plan(s);return result.release();});}
 uint32_t cspark_pg_context_count(const void *p){return p?static_cast<const cspark::Context *>(p)->bindings.size():0;}

@@ -91,6 +91,9 @@ void cspark_pg_plan_free(void *plan);
 void *cspark_pg_read_context_start(const char *endpoint, const char *principal,
                                    const char *const *sources, uint32_t count, CsparkPgError *error);
 int cspark_pg_rpc_poll(void *rpc, const char **response, CsparkPgError *error);
+/* Borrowed, level-triggered completion fd. Do not read/close; valid until free.
+ * Readability follows future value/exception publication; poll remains authority. */
+int cspark_pg_rpc_wait_fd(const void *rpc);
 void cspark_pg_rpc_free(void *rpc);
 void *cspark_pg_context(const char *wire, CsparkPgError *error);
 uint32_t cspark_pg_context_count(const void *context);

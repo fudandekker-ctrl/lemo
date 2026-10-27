@@ -12,6 +12,8 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <poll.h>
+#include <fcntl.h>
 #include <thread>
 #include <unistd.h>
 using namespace cspark;
@@ -47,8 +49,24 @@ int main(){
         const char *sources[]={"orders"};
         std::unique_ptr<void,decltype(&cspark_pg_rpc_free)> rpc(cspark_pg_read_context_start(endpoint.c_str(),"reader",sources,1,&error),cspark_pg_rpc_free);
         const char *response=nullptr;int state;
-        while(!(state=cspark_pg_rpc_poll(rpc.get(),&response,&error)))std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        check(state==1,error.message);std::unique_ptr<void,decltype(&cspark_pg_context_free)> context(cspark_pg_context(response,&error),cspark_pg_context_free);
+        const auto completion_fd=cspark_pg_rpc_wait_fd(rpc.get());
+        check(completion_fd>=0 && cspark_pg_rpc_wait_fd(nullptr)==-1,"invalid completion descriptor");
+        check((fcntl(completion_fd,F_GETFL)&O_NONBLOCK) && (fcntl(completion_fd,F_GETFD)&FD_CLOEXEC),"completion descriptor flags");
+        pollfd completion{completion_fd,POLLIN,0};
+        check(::poll(&completion,1,10000)==1 && (completion.revents&POLLIN),"RPC completion did not wake");
+        state=cspark_pg_rpc_poll(rpc.get(),&response,&error);
+        check(state==1,error.message);
+        completion.revents=0;check(::poll(&completion,1,0)==1 && (completion.revents&POLLIN),"completion before wait was lost");
+        {
+            const char *missing[]={"not-orders"};
+            std::unique_ptr<void,decltype(&cspark_pg_rpc_free)> failed_rpc(cspark_pg_read_context_start(endpoint.c_str(),"reader",missing,1,&error),cspark_pg_rpc_free);
+            check(bool(failed_rpc),error.message);pollfd failed{cspark_pg_rpc_wait_fd(failed_rpc.get()),POLLIN,0};
+            check(::poll(&failed,1,10000)==1 && (failed.revents&POLLIN),"failed RPC did not wake");
+            const char *unexpected=nullptr;
+            check(cspark_pg_rpc_poll(failed_rpc.get(),&unexpected,&error)==-1 && error.message[0] && !unexpected,
+                  "failure notification replaced RPC error authority");
+        }
+        std::unique_ptr<void,decltype(&cspark_pg_context_free)> context(cspark_pg_context(response,&error),cspark_pg_context_free);
         check(context && cspark_pg_context_count(context.get())==1 && decode_bound_plan(cspark_pg_context_binding(context.get(),0)).source_name=="orders","async context");
         Session session(cspark_pg_session_start(endpoint.c_str(),wire.c_str(),"reader",2,3,256,&error),cspark_pg_session_free);check(bool(session),error.message);
         check(wait(session.get(),error)==1,error.message);
