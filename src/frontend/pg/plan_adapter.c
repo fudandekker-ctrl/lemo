@@ -1770,6 +1770,7 @@ static Node *decorrelate_grouped_quantified(SubLink *link,const DecorrelateConte
 }
 static Node *decorrelate_quantified(SubLink *link,const DecorrelateContext *context) {
     Query *sub=(Query *)link->subselect;ListCell *cell;TargetEntry *output=NULL;
+    if(sub->hasDistinctOn)return NULL;
     if((link->subLinkType!=ANY_SUBLINK && link->subLinkType!=ALL_SUBLINK) ||
        !contain_vars_of_level((Node *)sub,1) || !IsA(link->testexpr,OpExpr) ||
        sub->setOperations || sub->groupingSets || sub->windowClause || sub->limitCount || sub->limitOffset || sub->hasSubLinks || sub->hasTargetSRFs)return NULL;
@@ -1951,6 +1952,11 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     if(IsA(node,Aggref)){DecorrelateContext input=*conversion;input.after_group=false;return expression_tree_mutator(node,decorrelate_scalar,&input);}
     if(!IsA(node,SubLink))return expression_tree_mutator(node,decorrelate_scalar,opaque);
     link=(SubLink *)node;if(!IsA(link->subselect,Query))return node;sub=(Query *)link->subselect;exists=link->subLinkType==EXISTS_SUBLINK;grouped=sub->groupClause!=NIL;global_aggregate=!grouped && (sub->hasAggs || sub->havingQual);global_exists=exists && global_aggregate;
+    if((link->subLinkType==ANY_SUBLINK || link->subLinkType==ALL_SUBLINK) && sub->hasDistinctOn && contain_vars_of_level((Node *)sub,1)){
+        Query *selected=correlated_distinct_relation(sub,conversion);
+        if(!selected)return node;
+        link=copyObject(link);link->subselect=(Node *)selected;sub=selected;
+    }
     Node *quantified=decorrelate_quantified(link,conversion);if(quantified)return decorrelate_scalar(quantified,opaque);
     if((!exists && link->subLinkType!=EXPR_SUBLINK) || !contain_vars_of_level((Node *)sub,1))return node;
     if(!exists && !grouped && !sub->hasAggs && !sub->havingQual){

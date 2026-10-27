@@ -1037,3 +1037,12 @@ Python编译/diff检查通过，本轮无引擎变更，未运行回归或推送
 最终模块构建distinct-scalar-delivery-build.log通过；distinct-scalar-core.log中pg_adapter/module_boundaries 2/2通过。专项runs/pg-resident-vq8neo33/distinct-scalar-acceptance.json通过9条独立PG结果和3条基数错误，包括升/降序不同选行、NULL/缺组、ROLLUP、普通与MATERIALIZED CTE、多相关键、CASE未消费分支、相同值/全NULL多组。广域组合runs/pg-resident-zb538323/expression-exists-acceptance.json通过；旧门禁SQL现转为成功结果。初次广域复验因该SQL没有外层排序却按位置对照而失败，distinct-scalar-combinations.log保留；补明确外层ORDER BY后通过distinct-scalar-combinations-final.log，不改业务实现。旧distinct-scalar-audit命令现在复用成功验收入口，历史失败JSON保留。
 
 本批不运行无关全量/恢复/性能；Python语法与diff检查通过。最新main e230bbf尚未整合，不宣称当前main联合验收。下一步复现量化子查询内DISTINCT ON清除排序选行的影响，继续沿可复用关系域补齐；总目标active，未推送。
+
+
+## DISTINCT ON量化子查询：修复删除选行导致的错误结果
+
+基线ad8d3f8。distinct-quantified-audit.log实际复现：等值相关RHS在同组有1/2两行、原排序选2时，1=ANY应为false却返回true。decorrelate_quantified原来像普通DISTINCT一样清除DISTINCT ON，错误把未选中行加入比较域。本批在构造量化关系前复用correlated_distinct_relation保留选行，再沿已有ANY/ALL真假/NULL与存在性Mark；原始DISTINCT ON不再直接进入删除去重的通用转换。不能证明的形状保留拒绝，不靠删除选行扩大支持。
+
+模块distinct-quantified-build.log构建通过；runs/pg-resident-on2wvmtx/distinct-quantified-acceptance.json实际13条独立PG结果与3条0A000门禁，覆盖升降序、ANY/ALL/IN/NOT IN、NULL左值/选中NULL、空集、NULL相关键、多组与MATERIALIZED CTE。门禁保留可失败RHS、混合类型相关键与内部LIMIT；未修改这些SQL来换通过。runs/pg-resident-q0r74yhv/correlated-quantified-acceptance.json的既有14条PG结果通过。纯选行helper与标量分支未改，复用ad8d3f8的9结果/3基数错误及136组合结果/7门禁/8基数错误、pg_adapter/module_boundaries 2/2证据，不宣称其在新模块重复执行；无公共协议或Worker变化。
+
+Python语法与diff检查通过，无无关全量/恢复/性能重跑。混合类型键、可失败RHS与其余已记录普通实现边界继续推进；递归工作表/非内联UDF/日历时区契约仍是独立讨论项。未推送，总目标active。

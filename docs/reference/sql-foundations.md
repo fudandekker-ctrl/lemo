@@ -362,7 +362,7 @@ PG ValuesScan中的PARAM_EXEC保留所属Plan，adapter复用既有ScalarSubquer
 
 纯等值相关的非聚合标量沿相同v58值/计数保护：RHS按相关键保留MIN(value)（BOOLEAN用BOOL_OR）和COUNT(*)，LEFT JOIN缺组计数补0，结果消费时验证0/1/多行；MIN不是多行合法化。PG签名函数`pg_catalog.cspark_scalar_value(anyelement,bigint)`只承载转换表达式，业务执行在C++，PG实现明确拒绝。仅纯RHS/纯键且支持MIN或BOOLEAN的类型准入；普通外层分组后位置须证明每个相关引用字段固定，并将值/计数分别保存为组内常量，基数守卫置于外层聚合之后；ROLLUP/GROUPING SETS的外层直接字段键沿GROUPING补NULL值/零计数，右侧可为已证明纯表达式；外层纯计算键只有原字段NULL能逐层传播时才沿此缺组规则，GROUPING参数保留实际分组字段。外层COALESCE/CASE等非NULL传播键、非等值、可失败RHS及有限消费者需求仍须独立证明。新frontend部署安装该签名，旧部署不得静默回退PG执行。
 
-相关非聚合标量的DISTINCT保留去重后的基数：非NULL部分用COUNT(DISTINCT value)，另由COUNT(*)>COUNT(value)判断是否存在NULL行。只有NULL时基数1；NULL与任意非NULL值并存时基数至少2，守卫必须报多行错误。候选MIN/BOOL_OR仍只在最终基数为1时有效，不能用普通COUNT忽略NULL而批准混合结果。DISTINCT ON在全部去重键与唯一可见输出表达式结构相同时复用该行集：选择首行不会改变输出值。键与输出不同的纯等值相关形状则保留原查询作为选行关系，在DISTINCT ON/ORDER BY前缀追加局部相关键；复用既有ROW_NUMBER首行选择后，外层包装再沿原标量候选/COUNT守卫。COUNT计算选行后的结果组，多个组即使值相同或全NULL仍报多行；缺组返回NULL。原类型、隐藏排序列、RTE/函数权限与CTE所属域保留，祖先CTE引用随包装增加层级。本路径要求每对相关键类型一致；混合类型键、原聚合/分组/窗口/子链接、LIMIT/OFFSET及可失败值/排序表达式仍需各自证明。
+相关非聚合标量的DISTINCT保留去重后的基数：非NULL部分用COUNT(DISTINCT value)，另由COUNT(*)>COUNT(value)判断是否存在NULL行。只有NULL时基数1；NULL与任意非NULL值并存时基数至少2，守卫必须报多行错误。候选MIN/BOOL_OR仍只在最终基数为1时有效，不能用普通COUNT忽略NULL而批准混合结果。DISTINCT ON在全部去重键与唯一可见输出表达式结构相同时复用该行集：选择首行不会改变输出值。键与输出不同的纯等值相关形状则保留原查询作为选行关系，在DISTINCT ON/ORDER BY前缀追加局部相关键；复用既有ROW_NUMBER首行选择后，外层包装再沿原标量候选/COUNT守卫。COUNT计算选行后的结果组，多个组即使值相同或全NULL仍报多行；缺组返回NULL。原类型、隐藏排序列、RTE/函数权限与CTE所属域保留，祖先CTE引用随包装增加层级。IN/ANY/ALL也复用同一选行关系后才构造三值Mark；不得像普通DISTINCT那样直接删除DISTINCT ON，因为未选中的值和NULL不能参与量化结果。无法证明选行关系的相关形状保留拒绝，不退回删除选行的转换。本路径要求每对相关键类型一致；混合类型键、原聚合/分组/窗口/子链接、LIMIT/OFFSET及可失败值/排序表达式仍需各自证明。
 
 <a id="deferred-scalar-v58"></a>
 
