@@ -1017,3 +1017,14 @@ Python编译/diff通过，无新公共版本/类型/执行系统，无Worker或m
 最终mixed-numeric-literals-build.log构建，mixed-numeric-literals-final.log / `runs/pg-resident-mibd8pzg/mixed-numeric-quantified-acceptance.json` 十三条独立PG结果及窄化关联键0A000门禁通过：SMALLINT/INTEGER/BIGINT与DECIMAL、INT64最小值相邻精确区别、量化/标量相关键、组后、NULL/空/重复及普通/常量GROUP BY空输入。无浮点替代精确比较。
 
 mixed-numeric-grouped-regression.log / `runs/pg-resident-_hj4klzk/grouped-quantified-acceptance.json` 十六条分组量化结果/两门禁保持；mixed-numeric-combinations.log / `runs/pg-resident-43jcgl4i/expression-exists-acceptance.json` 既有135结果/8门禁/8基数错误通过，覆盖此次纯度与Group承接影响的组合。mixed-numeric-core.log adapter/module 2/2（0.34秒）；Python编译/diff通过。未运行全量/恢复/物理多机或容量，未推送；其他可能失败的数值/浮点/精度转换仍明确受控。
+
+
+## DISTINCT ON相关标量：现状与可复用降低边界
+
+基线e1c8c4e。`distinct-scalar-audit.log` / `runs/pg-resident-us0hf297/distinct-scalar-audit.json` 四条独立PG诊断：不同返回值与DISTINCT ON键的三条形状均确认0A000（单输入行、按ORDER选择一行、多组标量）；多组PG结果明确21000。键即返回值的既有F30控制查询与PG结果匹配。此入口记录缺口并断言当前门禁，不伪称新增能力验收。
+
+源码：decorrelate_scalar仅把所有DISTINCT ON键等于唯一返回表达式的形状视为普通DISTINCT；其余在早期准入拒绝。graph_first_row已把PG Unique降低为既有ROW_NUMBER分区/原排序、rank=1过滤及投影，因此缺口不是Worker缺少首行选择算子。不能用MIN/MAX替代一般ORDER BY选择，也不能在首行选择前COUNT原输入。
+
+下一步兼容方案：先分离纯等值相关WHERE键，把局部键作为内层DISTINCT ON与ORDER BY前缀及输出，保持每个固定相关域内原选择；再用关系包装在首行结果上作现有标量候选/COUNT守卫。必须保留原RTE/函数权限身份、NULL/缺组/多组语义、输出字段类型与子查询/CTE层级；插入作用域时按现有层级调整规则处理外层CTE引用。一般可失败值/排序键、剩余外层引用与LIMIT/OFFSET不靠删除门禁放开。该方案复用现有关系/窗口/守卫，无需新增架构契约；尚未实现，不记完成或blocked。
+
+Python编译/diff检查通过，本轮无引擎变更，未运行回归或推送。
