@@ -171,3 +171,5 @@ F23复用`pg_expression_exists`新增有限无排序LIMIT、ORDER BY id/LIMIT 1�
 F24复用`pg_expression_exists`：BOOLEAN相关标量的true/false/NULL及零行，真假重复仍报多行错误；OFFSET 1结果对照PG，OFFSET 3跳过重复行的错误也对照PG21000（当前远端映射XX000）。错误路径必须对照oracle，不能把应报错的OFFSET当成正结果。
 
 F25复用`pg_expression_exists`：普通外层GROUP BY后非聚合相关标量的值/计数、BOOLEAN与缺匹配、CASE未访问重复行、HAVING消费者和真实重复组错误。错误对照PG21000，远端仍XX000；ROLLUP/GROUPING SETS仍门禁。
+
+F26复用`pg_expression_exists`：ROLLUP/GROUPING SETS直接字段相关键的非聚合标量、汇总组NULL、BOOLEAN、CASE抑制重复行及实际重复明细组错误。计算键ROLLUP仍门禁；空外层、多键CUBE与持久重放未由这三条结果证明。

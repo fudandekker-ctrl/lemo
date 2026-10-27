@@ -685,3 +685,12 @@ batch-f24-build.log模块构建通过；batch-f24-boolean.log通过，runs/pg-re
 首轮batch-f25-postgroup.log真实失败：MIN(count)的公共可空性不满足scalar row count requires non-NULL BIGINT；不是环境故障。添加组后COALESCE补零，保留验证器和原SQL，没有把计数字段直接标为非空。batch-f25-final-build.log模块构建通过；batch-f25-final.log通过，runs/pg-resident-mpl5hxsm/expression-exists-acceptance.json实际62条独立PG结果、6条门禁与5条基数错误。新增外层GROUP BY后的单值amount、BOOLEAN/缺匹配、CASE未访问重复行、外层HAVING；实际重复相关组仍对照PG21000且cspark XX000/多行文本。
 
 Python语法、219文件模块边界及diff检查通过。只构建模块与该入口，无全量/恢复/性能重跑。GROUPING SETS/ROLLUP、复杂共享/有限需求、非等值相关标量及可失败RHS仍待补齐；更多类型极值和新图持久重放未验证。未推送，总目标继续开放。
+
+<a id="rollup-scalar-cardinality-f26"></a>
+## F26：直接字段相关键的 ROLLUP / GROUPING SETS 标量
+
+基线6f64c18。F25已有group_constant_result分别保存候选值与计数，且支持GROUPING缺失键；统一plain_scalar+groupingSets门禁比实际实现边界更严。本批移除该统一拒绝，直接字段等值键仍先验证每个字段为外层分组键，沿GROUPING在省略键处选NULL候选值与零计数，外部COALESCE保证计数非空，组后守卫保持真实多行错误。表达式相关键的after_group+groupingSets门禁保留，未把COALESCE等非NULL缺失键结果错误当作无匹配。无新wire/Worker/master/core变化。
+
+batch-f26-build.log模块构建通过；batch-f26-rollup.log通过，runs/pg-resident-yf4yss5m/expression-exists-acceptance.json实际65条独立PG结果、6条门禁及6条基数错误。新增ROLLUP(id)的普通数值标量、显式GROUPING SETS的BOOLEAN/NULL、CASE用GROUPING与id=2抑制重复行；增加真实重复明细组错误，对照独立PG21000（cspark仍XX000/准确多行文本）。未削弱原标量错误或计算键纯度规则。
+
+Python语法、219文件模块边界及diff检查通过。按加速要求仅模块构建和该入口，无全量/恢复/性能验证。空外层汇总组、多键CUBE、更复杂HAVING/有限共享需求及计算键ROLLUP未由这些结果证明，继续推进。未推送，总目标保持开放。

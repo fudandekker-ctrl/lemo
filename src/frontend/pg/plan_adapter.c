@@ -1708,7 +1708,6 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     if(exists){Node *comparison=decorrelate_comparison_exists(link,conversion,false);if(comparison)return comparison;
         Node *boolean=decorrelate_boolean_exists(link,conversion);if(boolean)return boolean;}
     plain_scalar=!exists && !sub->hasAggs && !grouped && !sub->havingQual;
-    if(plain_scalar && conversion->after_group && outer->groupingSets)return node;
     sub=copyObject(sub);CorrelationScope right={sub,conversion->scope,conversion->scope->depth+1};clauses=make_ands_implicit(canonicalize_qual((Expr *)sub->jointree->quals,false));
     foreach(cell,clauses){Node *clause=lfirst(cell);
         if(contain_vars_of_level(clause,1)){
