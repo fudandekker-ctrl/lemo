@@ -1342,3 +1342,18 @@ aggregate-control-first.log / runs/pg-resident-0w62jlpg首次92结果/52错误�
 aggregate-control-single-regression.log / runs/pg-resident-nqp6qyab为原单聚合108项及25扩展；aggregate-control-multiple-regression.log / runs/pg-resident-sm3mqq_h为原多聚合70结果/72错误；aggregate-control-sort-regression.log / runs/pg-resident-dkn4x1a9为16排序错误/28结果/15动态custom-generic/3围栏。aggregate-control-registration.log预览注册，aggregate-control-core.log的pg_adapter/module_boundaries实际2/2通过（0.26秒）。Python语法、五份变更文档本地链接及diff检查通过；不重跑未变Worker/v68编解码、深层、全仓、性能或恢复。
 
 独立参数/布尔常量HAVING保留准入围栏，原parameter_result_control围栏已替换为parameter_having_control，因为结果控制已进入支持。PG17.4 planner.c 1009—1067对无聚合/易变/subplan的HAVING按分组条件移入或复制到WHERE；其他可折叠HAVING也须单独补输入域，不可把未选结果分支与未消费输入混同。此为下一普通实现事项，不请求架构决定，不收缩原八项目标。未推送，总目标active。
+
+
+## 独立HAVING的输入域与结果过滤
+
+基线4076924。按固定PG17.4 planner.c 1009—1067的规则，接入现有总性白名单内、无行引用/聚合/子链接或子计划/易变函数的独立HAVING合取项。原PG显式分组将其移入WHERE，全局聚合复制到WHERE并保留HAVING；adapter在原ROW_NUMBER生产位置之前复制输入谓词，并保留结果副本，统一恢复缺组/全局空聚合。谓词查询不变且已证明总性，重复求值不增加可观察行为，不是性能优化或另一套规划。
+
+输入FALSE/NULL不计算聚合参数，不传播其负切片/基数错误；全局输出仍由HAVING过滤，不能留下COUNT0假结果行。TRUE且无匹配输入保留全局COUNT0、固定键分组无组标量NULL的区别。AND中的独立合取项可复制，含聚合和参数的OR/CASE等未证明混合域不拆。native常量化将HAVING变成永不TRUE时，在无分组集条件下按同一PG输入规则证明该查询目标/HAVING聚合无输入需求；实际原生身份未保留且该证明成立才返回编译0，其他身份丢失继续拒绝。RTE、列及函数权限仍保留，不删除校验。
+
+having-input-build.log构建通过（仅两处既有copyObject指针告警）；having-input-first.log / runs/pg-resident-vkbiaywf为148结果/20 OFFSET需求错误。扩展having-input-final.log / runs/pg-resident-i9ctinw5/aggregate-having-input-acceptance.json实际420项：360条独立PG结果，21000/2201W/2201X各20条错误；custom/generic、全局/固定键分组、TRUE/FALSE/NULL、LIMIT1/0/NULL与负LIMIT/OFFSET，独立谓词、COUNT空域、正反AND聚合条件、常量false/NULL、多聚合均通过。另4项为literal negative-bound HAVING FALSE结果与owned bound（不含PG Query树/私有调用）、易变函数0A000且序列未调用、混合OR0A000，以及generic FALSE过滤后cached money.price列撤权42501。
+
+收尾代码复核将独立HAVING的输入证明改强：输入层必须显式含同一谓词，否则立即拒绝，不能落入后续普通控制检查。该变更仅改变缺失谓词的失败分支，已验证匹配分支及非独立分支保持，故复用上述420项结果，不重跑相同矩阵。having-input-checked-build.log重新构建后，having-input-witness.log / runs/pg-resident-chl6x6um/having-input-witness.json的5项围栏通过，新增同名用户__aggregate_producer派生输入但未应用输入谓词的0A000检查，其余4项重新执行；不能把这个0项结果矩阵的聚焦入口称作420项重验。
+
+新聚焦入口不删除或重排原测试注册。原parameter_having_control围栏现明确为mixed_parameter_having（HAVING参数OR COUNT），简单参数HAVING已由本批独立PG矩阵验收。其他含子计划/行引用、非总性谓词、分组集及混合需求继续补齐，未宣布全部HAVING/SQL完成或架构阻塞。
+
+最终checked制品回归：having-input-single-regression.log / runs/pg-resident-24ol6ltr/nested-aggregate-acceptance.json为原单聚合108项及25扩展；having-input-multiple-regression.log / runs/pg-resident-e0llyqqr/multi-aggregate-acceptance.json为原多聚合70结果/72错误。having-input-registration.log预览pg_adapter/module_boundaries，having-input-core.log实际2/2通过（0.25秒）。另独立复核420项记录：TRUE时全局COUNT空域0、分组空域NULL；FALSE/NULL时COUNT也全部为标量NULL，无假结果行。Python语法、五份变更文档本地链接及diff检查通过。仅PG转换与专项测试/文档变化，复用未变Worker/v68协议及此前结果CASE、排序、深层证据，不重跑全仓/性能/恢复；未推送，总目标active。

@@ -1805,6 +1805,14 @@ static Node *fold_aggregate_control(Node *node,void *opaque) {
         memset(&global,0,sizeof(global));memset(&root,0,sizeof(root));global.type=T_PlannerGlobal;root.type=T_PlannerInfo;global.boundParams=params;root.glob=&global;root.parse=copy;
         copy->targetList=(List *)eval_const_expressions(&root,(Node *)copy->targetList);
         copy->havingQual=eval_const_expressions(&root,copy->havingQual);
+        if(!copy->groupingSets){ListCell *cell;foreach(cell,make_ands_implicit((Expr *)copy->havingQual)){Node *clause=lfirst(cell);
+            if(IsA(clause,Const) && ((Const *)clause)->consttype==BOOLOID && (((Const *)clause)->constisnull || !DatumGetBool(((Const *)clause)->constvalue))){
+                /* PG moves this independent never-TRUE conjunct into WHERE
+                 * and suppresses the output row too. No aggregate arguments
+                 * in this query's target/HAVING are consumed. */
+                copy->targetList=NIL;copy->havingQual=NULL;break;
+            }
+        }}
         return (Node *)query_tree_mutator(copy,fold_aggregate_control,opaque,0);
     }
     return expression_tree_mutator(node,fold_aggregate_control,opaque);
@@ -2365,11 +2373,21 @@ static Node *aggregate_projection_map(Node *node,void *opaque) {
 }
 /* Stamp the original producer before scalar decorrelation introduces joins.
  * Those joins may reorder rows; the ordinal must travel as data through them. */
+static bool independent_having_input(Node *clause,const CorrelationScope *scope) {
+    /* PG copies variable-free, nonaggregate, nonvolatile, subplan-free
+     * HAVING conjuncts into the input. Require our total-expression proof
+     * too: evaluating it once per input row must not introduce failures. */
+    return clause && !contain_agg_clause(clause) && !correlation_operand_side(clause) &&
+        !volatile_computation(clause) && !unsafe_grouped_rhs(clause,scope);
+}
 static void stamp_aggregate_producer(Query *query,const CorrelationScope *scope) {
     if(!query->hasAggs || !query->hasSubLinks || query->groupingSets || query->windowClause || query->sortClause || query->distinctClause || query->setOperations || query->limitCount || query->limitOffset || query->hasTargetSRFs || query->cteList)return;
     AggregateProjection projection={NIL,0,false,0,true};List *correlation=NIL,*remaining=NIL;ListCell *cell;
     foreach(cell,make_ands_implicit((Expr *)query->jointree->quals)){Node *clause=lfirst(cell);if(contain_vars_of_level(clause,1))correlation=lappend(correlation,clause);else remaining=lappend(remaining,clause);}
     if(!correlation)return;
+    foreach(cell,make_ands_implicit((Expr *)query->havingQual)){Node *clause=lfirst(cell);
+        if(independent_having_input(clause,scope))remaining=lappend(remaining,copyObject(clause));
+    }
     aggregate_projection_fields((Node *)query->targetList,&projection);aggregate_projection_fields(query->havingQual,&projection);aggregate_projection_fields((Node *)correlation,&projection);
     if(projection.invalid || list_length(projection.fields)>=10000)return;
     Query *input=copyObject(query);input->targetList=NIL;input->hasAggs=false;input->groupClause=NIL;input->havingQual=NULL;input->jointree->quals=(Node *)make_ands_explicit(copyObject(remaining));
@@ -2386,9 +2404,8 @@ static void stamp_aggregate_producer(Query *query,const CorrelationScope *scope)
 }
 static Query *nested_aggregate_relation(Query *original,Node **error,const CorrelationScope *parent,List *demands) {
     if(!original->hasAggs || original->groupingSets || original->windowClause || original->sortClause || original->distinctClause || original->setOperations || original->limitCount || original->limitOffset || original->hasSubLinks || original->hasTargetSRFs || original->cteList)return NULL;
-    bool requires_binding=false,having_control=false;
+    bool requires_binding=false;
     ListCell *output;foreach(output,original->targetList){TargetEntry *target=lfirst(output);if(!target->resjunk && unsafe_aggregate_control((Node *)target->expr,&requires_binding))return NULL;}
-    if(unsafe_aggregate_control(original->havingQual,&having_control) || having_control)return NULL;
     if(!original->rtable)return NULL;RangeTblEntry *producer=linitial(original->rtable);
     if(producer->rtekind!=RTE_SUBQUERY || !producer->eref || strcmp(producer->eref->aliasname,"__aggregate_producer") || !producer->subquery->targetList)return NULL;
     TargetEntry *ordinal=llast(producer->subquery->targetList);
@@ -2397,6 +2414,14 @@ static Query *nested_aggregate_relation(Query *original,Node **error,const Corre
     if(number->winfnoid!=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("row_number")),0,NULL,false) || number->args || number->aggfilter || list_length(stream->windowClause)!=1 || stream->hasAggs || stream->sortClause || stream->distinctClause || stream->limitCount || stream->limitOffset)return NULL;
     WindowClause *frontier=linitial(stream->windowClause);
     if(frontier->winref!=number->winref || frontier->partitionClause || frontier->orderClause || frontier->frameOptions!=FRAMEOPTION_DEFAULTS || frontier->startOffset || frontier->endOffset)return NULL;
+    CorrelationScope having_scope={original,parent,parent?parent->depth+1:0};ListCell *having_cell;
+    foreach(having_cell,make_ands_implicit((Expr *)original->havingQual)){Node *clause=lfirst(having_cell);bool control=false;
+        if(independent_having_input(clause,&having_scope)){
+            if(!list_member(make_ands_implicit((Expr *)stream->jointree->quals),clause))return NULL;
+            continue;
+        }
+        if(unsafe_aggregate_control(clause,&control) || control)return NULL;
+    }
     Query *result=copyObject(original);AggregateInputLift aggregate={(Node *)makeVar(OUTER_VAR,0,INT8OID,-1,InvalidOid,0),NIL,NIL,false,false,demands,NIL,NIL,requires_binding};
     NestedScalarLift rewrite={original,nested_error_code(0),false,&aggregate};ListCell *cell;
     foreach(cell,result->targetList){TargetEntry *target=lfirst(cell);target->expr=(Expr *)lift_nested_scalar((Node *)target->expr,&rewrite);}
