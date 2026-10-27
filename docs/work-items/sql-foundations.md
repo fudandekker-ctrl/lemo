@@ -872,3 +872,12 @@ batch-w1-build.log构建cspark/cspark_pg通过；batch-w1-prefix.log通过，run
 batch-w2-build.log cspark/cspark_pg构建通过；注册pg_window_prefix的batch-w2-prefix.log通过（10.06秒），完整stdout保留batch-w2-prefix-details.log，runs/pg-resident-z0ig9sti/window-prefix-acceptance.json实际六条独立PG结果及一条反向排序错误：前三条LAG/LEAD继续，新增FIRST当前行帧、LAST移动帧+OFFSET、NTH固定索引1的value延迟。反向排序依旧需要完整域错误，PG22012/远端XX000按实际记录。worker_local_plan_test重新链接，batch-w2-worker.log 1/1（9.04秒）。Python语法、220文件模块边界与diff检查通过。
 
 只跑该注册入口及受影响Worker core，无全量/恢复/性能重跑；当前注册仍102项。可失败NTH索引本身仍处于原生窗口参数求值，不能据value前缀修复声称index的有限需求正确；分区/Filter掩码、多窗口共享/重排及新图持久恢复继续待补。未推送，总目标保持开放。
+
+<a id="nth-index-demand-w3"></a>
+## W3：动态 NTH 索引的当前请求行求值
+
+基线05ccdcc。batch-w3-before.log在原pg_window_prefix内复现未请求id=22的动态NTH索引0提前错误。固定PG17.4 windowfuncs.c先WinGetFuncArgCurrent(index)，NULL直接NULL，非正值22016，然后WinGetFuncArgInFrame(value)。本批对非安全固定NTH索引，原生LIST窗口仅收集按原帧/排序/EXCLUDE选择的原始字段；索引移到当前请求行投影，回调先检NULL/正数/越界，再对选中原始行执行value。固定安全正索引与NULL索引保留原生路径，空原帧屏蔽继续复用原empty_frame证明。任务私有FrameValueData保留自有表达式副本/原始字段类型，结果在复用执行器前复制，无新wire或规划系统。
+
+batch-w3-build.log cspark/cspark_pg构建通过；batch-w3-prefix.log注册专项通过（12.90秒），详情batch-w3-prefix-details.log，runs/pg-resident-tq7n5ab2/window-prefix-acceptance.json实际十条独立PG结果及两条错误边界。新增未请求索引0/除零、NULL索引保护失败value、GROUPS/EXCLUDE空帧，且请求行索引0即便空帧也须PG22016/远端XX000。原LAG/LEAD与帧value前缀/反序错误保留。worker_local_plan_test重新链接后batch-w3-worker.log 1/1（9.39秒），Python语法、220文件模块边界与diff检查通过。
+
+仅该专项和受影响Worker core，注册仍102项，无全量/恢复/性能重跑。分区/Filter有限需求、复杂RANGE错误优先顺序、可失败LAG/LEAD offset、新图持久恢复与大分区LIST内存边界未完整验证；本实现关注正确性，不宣称性能优化。未推送，总目标保持开放。下一步按用户最新收口要求审计原八项并固定剩余主路径，不把每个新边界升级为当前必做项。

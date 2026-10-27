@@ -107,4 +107,4 @@ SQL表达式UDF：PG绑定时展开IMMUTABLE且满足PG安全内联条件的单�
 
 H9支持无输入关系的唯一整数generate_series目标输出，H10接常量/参数与纯控制表达式伴随列，沿现有FunctionScan/v63执行，保留常量WHERE、排序及LIMIT边界。H11接纯输入关系上默认/固定安全步长的行独立目标展开；H12按PG sortgroupref保留DISTINCT ON种子去重或展开后去重的边界；H13支持纯非递归CTE输入（含共享MATERIALIZED及种子包装）；H14支持COUNT/MIN/MAX等纯聚合/分组/HAVING结果后的目标序列；H15补汇总集合种子及GROUPING标记；多目标SRF、其余输入需求与zip仍待补，见[交付证据](../work-items/sql-foundations.md#standalone-target-series-h9)。
 
-帧取值有限需求：W2已验证同序无分区LIMIT/OFFSET下FIRST/LAST及安全固定NTH索引的可失败value延迟；可失败索引、分区/Filter掩码未完成，见[证据](../work-items/sql-foundations.md#frame-value-prefix-w2)。
+帧取值有限需求：W2已验证同序无分区LIMIT/OFFSET下FIRST/LAST及安全固定NTH索引的可失败value延迟；W3已补同序无分区的动态/可失败NTH索引需求，分区/Filter掩码未完成，见[证据](../work-items/sql-foundations.md#frame-value-prefix-w2)。

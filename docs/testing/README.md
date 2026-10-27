@@ -207,3 +207,5 @@ H15可用`test_pg_resident.py ... --case grouping-series`独立运行五条汇�
 `pg_window_prefix`独立对照PG验证LAG/LEAD可失败value/default的同序无分区LIMIT/OFFSET前缀，及反向排序需要错误的完整域。修改该任务私有投影识别时同时选择`worker_local_plan`；不将此入口替代分区/Filter掩码、可失败offset或恢复验证。
 
 W2在`pg_window_prefix`保留前三条LAG/LEAD，新增FIRST/LAST/NTH安全固定索引下的帧value有限前缀，包含OFFSET；反向排序错误边界保持。Worker改动仍选择`worker_local_plan`，不把value延迟当作NTH索引延迟证明。
+
+W3在`pg_window_prefix`增加动态NTH索引的未请求0/除零、NULL索引保护value、GROUPS/EXCLUDE空帧，并核对空帧非正索引PG22016；新回调改动仍运行`worker_local_plan`。不据此证明分区/Filter有限需求或所有RANGE错误优先顺序。

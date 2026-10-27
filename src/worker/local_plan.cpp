@@ -291,6 +291,30 @@ void ntile_partition(d::DataChunk &args,d::ExpressionState &state,d::Vector &res
         }
     }
 }
+struct FrameValueData : d::FunctionData {
+    d::unique_ptr<d::Expression> value;d::vector<d::LogicalType> columns;
+    FrameValueData(d::unique_ptr<d::Expression> expression,d::vector<d::LogicalType> types):value(std::move(expression)),columns(std::move(types)) {}
+    d::unique_ptr<d::FunctionData> Copy() const override {return d::make_uniq<FrameValueData>(value->Copy(),columns);}
+    bool Equals(const d::FunctionData &other) const override {const auto &data=other.Cast<FrameValueData>();return columns==data.columns && value->Equals(*data.value);}
+};
+void nth_frame_value(d::DataChunk &args,d::ExpressionState &state,d::Vector &result) {
+    const auto &data=state.expr.Cast<d::BoundFunctionExpression>().bind_info->Cast<FrameValueData>();
+    d::UnifiedVectorFormat lists;args.data[0].ToUnifiedFormat(args.size(),lists);
+    const auto entries=d::UnifiedVectorFormat::GetData<d::list_entry_t>(lists);
+    const auto &fields=d::StructVector::GetEntries(d::ListVector::GetEntry(args.data[0]));
+    d::DataChunk row,computed;row.Initialize(d::Allocator::DefaultAllocator(),data.columns);computed.Initialize(d::Allocator::DefaultAllocator(),{data.value->return_type});
+    d::ExpressionExecutor evaluator(state.GetContext(),*data.value);
+    for(d::idx_t output=0;output<args.size();++output){
+        if(state.GetContext().interrupted)throw d::InterruptException();
+        result.SetValue(output,d::Value(result.GetType()));const auto index=args.GetValue(1,output);
+        if(index.IsNull())continue;const auto position=index.GetValue<int64_t>();
+        if(position<=0)throw d::InvalidInputException("argument of nth_value must be greater than zero");
+        const auto selected=lists.sel->get_index(output);if(!lists.validity.RowIsValid(selected))continue;
+        const auto entry=entries[selected];if(uint64_t(position)>entry.length)continue;
+        row.Reset();row.SetCardinality(1);for(d::idx_t column=0;column<fields.size();++column)row.SetValue(column,0,fields[column]->GetValue(entry.offset+position-1));
+        computed.Reset();evaluator.Execute(row,computed);result.SetValue(output,computed.GetValue(0,0));
+    }
+}
 // Frame membership is selected on raw fields. Native aggregate arguments
 // must run only for those rows, after EXCLUDE and empty-frame handling.
 struct FrameAggregateData : d::FunctionData {
@@ -346,7 +370,7 @@ void frame_aggregate(d::DataChunk &args,d::ExpressionState &state,d::Vector &res
     }
 }
 bool has_demand_window(const d::Expression &expression) {
-    if(expression.expression_class==d::ExpressionClass::BOUND_FUNCTION && (expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_ntile" || expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_frame_aggregate" || expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_offset_value" || expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_frame_value"))return true;
+    if(expression.expression_class==d::ExpressionClass::BOUND_FUNCTION && (expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_ntile" || expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_frame_aggregate" || expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_offset_value" || expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_frame_value" || expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_nth_value"))return true;
     bool found=false;d::ExpressionIterator::EnumerateChildren(expression,std::function<void(const d::Expression &)>([&](const d::Expression &child){found|=has_demand_window(child);}));return found;
 }
 // Keep the complete partition below its window. For a finite consumer demand,
@@ -1419,6 +1443,30 @@ private:
                     public_results.push_back(d::make_uniq<d::BoundFunctionExpression>(d::LogicalType::INTEGER,function,std::move(arguments),
                         d::make_uniq<NtileData>(std::move(bucket),std::move(raw_types))));
                     continue;
+                }
+                auto index=w.index?*w.index:Expression{};
+                if(index && index->kind==ExpressionKind::Cast && index->children.size()==1 && index->children[0]->kind==ExpressionKind::Integer && index->children[0]->integer>0 && index->children[0]->integer<=INT32_MAX)index=index->children[0];
+                const bool safe_index=!index || index->kind==ExpressionKind::Null || (index->kind==ExpressionKind::Integer && index->integer>0);
+                if(w.kind==LocalValueWindowKind::Nth && !safe_index){
+                    lazy_arguments=true;std::map<uint32_t,Expression> referenced;
+                    std::function<void(const Expression &)> collect=[&](const Expression &e){if(e->kind==ExpressionKind::Column){referenced.emplace(e->column_id,e);return;}for(const auto &child:e->children)collect(child);};collect(w.value);
+                    d::vector<d::unique_ptr<d::Expression>> raw;d::vector<d::LogicalType> raw_types;std::map<std::pair<d::idx_t,d::idx_t>,d::idx_t> positions;
+                    for(const auto &[id,column]:referenced){auto value=expression(column,children);const auto binding=value->Cast<d::BoundColumnRefExpression>().binding;
+                        positions.emplace(std::make_pair(binding.table_index,binding.column_index),raw.size());raw_types.push_back(value->return_type);raw.push_back(std::move(value));}
+                    if(raw.empty()){raw_types.push_back(d::LogicalType::INTEGER);raw.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(1)));}
+                    auto selected_value=expression(w.value,children);
+                    std::function<void(d::unique_ptr<d::Expression> &)> resolve=[&](d::unique_ptr<d::Expression> &e){if(e->expression_class==d::ExpressionClass::BOUND_COLUMN_REF){const auto binding=e->Cast<d::BoundColumnRefExpression>().binding;
+                            e=d::make_uniq<d::BoundReferenceExpression>(e->return_type,positions.at({binding.table_index,binding.column_index}));return;}d::ExpressionIterator::EnumerateChildren(*e,resolve);};resolve(selected_value);
+                    d::unique_ptr<d::BoundAggregateExpression> bound;
+                    connection_.context->RunFunctionInTransaction([&]{d::ErrorData error;auto tuple=d::FunctionBinder(*connection_.context).BindScalarFunction("main","row",std::move(raw),error,true);require(bool(tuple),"NTH raw tuple binding");
+                        auto &entry=d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(*connection_.context,"system","main","list");auto function=entry.functions.GetFunctionByArguments(*connection_.context,{tuple->return_type});
+                        d::vector<d::unique_ptr<d::Expression>> args;args.push_back(std::move(tuple));bound=d::FunctionBinder(*connection_.context).BindAggregateFunction(function,std::move(args),nullptr,d::AggregateType::NON_DISTINCT);});
+                    auto frame=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_AGGREGATE,bound->return_type,d::make_uniq<d::AggregateFunction>(bound->function),std::move(bound->bind_info));frame->children=std::move(bound->children);configure_frame(*frame);
+                    for(const auto &key:node.expressions)frame->partitions.push_back(expression(key,children));for(const auto &key:node.sort_keys)frame->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,window_order(key));
+                    auto rows=append_window(std::move(frame));if(empty_frame){auto guarded=d::make_uniq<d::BoundCaseExpression>(rows->return_type);guarded->case_checks.push_back({empty_frame->Copy(),d::make_uniq<d::BoundConstantExpression>(d::Value(rows->return_type))});guarded->else_expr=std::move(rows);rows=std::move(guarded);}
+                    const auto list_type=rows->return_type;d::vector<d::unique_ptr<d::Expression>> args;args.push_back(std::move(rows));args.push_back(d::BoundCastExpression::AddCastToType(*connection_.context,expression(*w.index,children),d::LogicalType::BIGINT));
+                    d::ScalarFunction function("cspark_nth_value",{list_type,d::LogicalType::BIGINT},type(w.value->type),nth_frame_value);function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                    public_results.push_back(d::make_uniq<d::BoundFunctionExpression>(type(w.value->type),function,std::move(args),d::make_uniq<FrameValueData>(std::move(selected_value),std::move(raw_types))));continue;
                 }
                 auto select_value=[&](d::unique_ptr<d::Expression> argument){
                     auto value=d::make_uniq<d::BoundWindowExpression>(w.kind==LocalValueWindowKind::First?d::ExpressionType::WINDOW_FIRST_VALUE:
