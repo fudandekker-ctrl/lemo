@@ -3326,11 +3326,14 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
     }else if(IsA(plan,Agg)) {
         Agg *agg=(Agg *)plan;const CsparkPgExpr **groups;Plan *child=outerPlan(plan);uint32 i;
         List *all=list_concat(list_make1(agg),list_copy(agg->chain));ListCell *part,*setcell;
-        int slots[10000];CsparkPgGroupingSet *sets=palloc0(sizeof(*sets)*10000);
-        if(agg->aggsplit!=AGGSPLIT_SIMPLE || agg->numCols>10000)cspark_pg_unsupported("unsupported aggregate operator");
+        // Keep aggregate scratch storage in the query context: this function
+        // recurses through every plan node, including non-aggregate nodes.
+        int *slots=palloc(sizeof(*slots)*10000);CsparkPgGroupingSet *sets=palloc0(sizeof(*sets)*10000);
+        if(agg->aggsplit!=AGGSPLIT_SIMPLE || agg->numCols<0 || agg->numCols>10000)cspark_pg_unsupported("unsupported aggregate operator");
         op.kind=CSPARK_PG_OP_AGGREGATE;groups=palloc0(sizeof(*groups)*10000);op.group=groups;
-        foreach(part,all){Agg *a=lfirst(part);uint32 map[10000];
-            if(!IsA(a,Agg) || a->aggsplit!=AGGSPLIT_SIMPLE || a->numCols>10000)cspark_pg_unsupported("invalid aggregate chain");
+        foreach(part,all){Agg *a=lfirst(part);uint32 *map;
+            if(!IsA(a,Agg) || a->aggsplit!=AGGSPLIT_SIMPLE || a->numCols<0 || a->numCols>10000)cspark_pg_unsupported("invalid aggregate chain");
+            map=palloc(sizeof(*map)*a->numCols);
             for(i=0;i<(uint32)a->numCols;++i){uint32 k;int slot=a->grpColIdx[i];
                 if(slot<1 || slot>list_length(child->targetlist))cspark_pg_unsupported("invalid grouping slot");
                 for(k=0;k<op.groups;++k)if(slots[k]==slot)break;

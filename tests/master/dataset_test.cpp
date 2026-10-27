@@ -974,6 +974,26 @@ int main() {
         check(rdds.rdds.back().dataset_id==3 && data.datasets[0].source->files.size()==2);
         const auto planned=compile_rdd_graph(rdds);
         check(planned.stages.size()==2 && planned.stages[0].tasks.size()==4);
+        {
+            // A deep fragment with a repeated child must retain one producer
+            // and two bag-union references, regardless of wire node order.
+            auto deep=identity;uint32_t previous=0;
+            for(uint32_t level=1;level<=64;++level) {
+                LocalPlanNode project;project.id=level;project.kind=LocalNodeKind::Project;project.children={previous};project.schema=schema;
+                for(const auto &field:schema)project.expressions.push_back(std::make_shared<const BoundExpression>(BoundExpression{
+                    ExpressionKind::Column,field.type,field.nullable,0,field.id,{},field.name,0,{}}));
+                deep.nodes.push_back(std::move(project));previous=level;
+            }
+            LocalPlanNode united;united.id=65;united.kind=LocalNodeKind::UnionAll;united.children={previous,previous};united.schema=schema;
+            deep.nodes.push_back(united);deep.outputs={{0,65,true}};std::reverse(deep.nodes.begin(),deep.nodes.end());
+            DatasetGraph graph;graph.datasets={data.datasets.front(),{2,schema,{}}};graph.result_dataset=2;
+            graph.operators={{1,deep,{{1,0,DataDistribution::Preserve,0}},{{0,2}}}};
+            const auto compiled=compile_rdd_graph(plan_rdds(graph,2));check(compiled.stages.size()==1);
+            const auto &fragment=*compiled.stages.front().local_plan;check(fragment.nodes.size()==66);
+            const auto output=std::find_if(fragment.nodes.begin(),fragment.nodes.end(),[&](const auto &n){return n.id==fragment.outputs.front().node;});
+            check(output!=fragment.nodes.end() && output->kind==LocalNodeKind::UnionAll && output->children.size()==2 && output->children[0]==output->children[1]);
+            check(encode_plan(decode_plan(encode_plan(compiled,"deep"),"deep"),"deep")==encode_plan(compiled,"deep"));
+        }
         // Changing execution parallelism leaves the table-style data graph intact.
         check(plan_rdds(data,2).rdds.back().partitions.size()==2);
         auto bad_data=data;bad_data.operators[1].inputs[0].dataset_id=3;

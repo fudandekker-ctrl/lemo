@@ -1209,3 +1209,15 @@ PG桥最终deferred-error-bridge-build.log构建通过（仅既有copyObject指�
 最终nested-error-delivery-build.log构建通过（仅既有copyObject类型警告）；以下最终制品证据通过：runs/pg-resident-95k6i_aj/nested-cardinality-acceptance.json为8条PG结果、2条基数错误和1条已知六层缺口，新增二/四层bound明确包含LocalPlan68及__cspark_deferred_error；runs/pg-resident-d7st5q_g/grouped-nested-cardinality-acceptance.json为6结果/1错误；runs/pg-resident-thz67k09/simple-case-nested-acceptance.json为6结果/3错误；runs/pg-resident-wkxt4_92/conditional-nested-cardinality-acceptance.json为9结果/4错误。合计29结果、10基数错误，另单列深度缺口。nested-error-delivery-core.log的pg_adapter/module_boundaries 2/2通过。Python语法、链接、diff检查通过；协议/Worker本批未变，复用89764be专项，不重复全仓/恢复/性能。
 
 本批是现有嵌套机制的状态承载迁移，尚未完成180项嵌套参数切片。下一实现仍需跨行多类别的首错选择与SliceBounds提升，不能把当前0/1归并直接外推到2/3。未推送，总目标active。
+
+## 深层嵌套的adapter与Stage片段栈修复
+
+基线ec9a24e。利用固定PG17.4的backtrace_functions仅在本轮诊断会话采样check_stack_depth，nested-depth-backtrace.log / runs/pg-resident-pip_br6q/frontend/postgres.log明确回溯为values_field→graph_plan多层递归→cspark_pg_adapt_owned_plan，定位到adapter图转换而非笼统归为PG规划环境限制。临时诊断脚本已在finally删除，没有修改PG core/install或提高栈GUC。nested-depth-stack-before.log的arm64反汇编显示graph_plan每次递归分配0x14660（83552）字节，来自Agg分支内slots[10000]与map[10000]，即使当前节点不是Agg也占用栈帧。
+
+slots/map改由PG查询上下文palloc持有，map按已校验numCols分配，补负维度拒绝；输出索引仍逐值复制，原10000维度/组数及128层转换上限保留。nested-depth-stack-after.log对应0xdd0（3536）字节，属于消除实际栈失败的正确性修复，不是SQL性能基准或栈配置调优。六层在nested-depth-stack-fixed.log实际9条PG结果/2错误通过；原depth_gaps门禁恢复为成功SQL，并新增六层WHERE及未选CASE隔离重复值的结果检查。
+
+向八层扩展的nested-depth-final.log / runs/pg-resident-2jsm9i70中master进程退出，前端随即08006；这是实际实现失败，不是连接环境错误。系统cspark-2026-10-28-031216.ips确认EXC_BAD_ACCESS/SIGBUS、故障线程27的StagePlanner::collect_node递归clone栈；原报告复制为nested-depth-master-crash.ips保留。必须扩大到该已触发的master路径：同一局部片段的克隆改用显式后序栈，逆序压入孩子保持原左至右顺序，沿原translated映射保持共享节点及重复边；RDD依赖、来源/Exchange、物化、分区与字段映射规则不变，没有新增规划系统或协议。
+
+最终nested-depth-iterative-build.log构建通过；runs/pg-resident-qbjqmm_2/nested-cardinality-acceptance.json / nested-depth-iterative.log实际12条独立PG结果、2条多行错误和原私有守卫准入检查通过，2/4/6/8层bound均保存并包含LocalPlan68。runs/pg-resident-o_nb85qa / nested-depth-grouping-final.log的既有分组集专项通过，覆盖NULL/汇总、重复/空总计、位序、HAVING/AVG/窗口及双Worker。dataset新增64层片段、乱序节点、UnionAll重复子边的单生产者与执行计划往返检查；nested-depth-dataset-build.log重新链接后nested-depth-core-final.log实际dataset/pg_adapter/module_boundaries 3/3通过（1.72秒）。
+
+nested-depth-exchange-build.log重新链接typed_execution_test；其--exchange-reuse-only在nested-depth-exchange.log通过Hash/Broadcast来源/键/谓词/Schema隔离、袋/NULL、保存DAG及Hash链式Join/过滤/更名/计算键专项，覆盖Stage遍历改动相关规则，不冒充完整typed_execution或全仓回归。Python语法、当前文档本地链接、diff检查通过。无一般恢复/容量/性能重跑。多类别首错选择与180项嵌套参数切片仍待接入；本批消除具体深层执行缺口，不声明无限深度。未推送，总目标active。
