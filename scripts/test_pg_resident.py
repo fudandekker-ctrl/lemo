@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -763,6 +763,81 @@ def main():
             (root/'values-subqueries-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'recovery':recovery,'cached_relation_acl_revocation':True,'large_bound_bytes':len(large_wire.encode()),'workers':[worker_endpoint,peer_endpoint],'semantics':'existing scalar/mark producers plus complete-input VALUES; unsafe producer/cardinality/cell evaluation remains explicit gate'},indent=2)+'\n')
             print('PASS parameterized VALUES '+str(len(evidence))+' SQL queries',flush=True)
             return
+        if args.case=='calendar-range':
+            evidence=[]
+            oracle_data=root/'calendar-oracle';run([install/'bin/initdb','-D',oracle_data,'-A','trust','--no-locale','--encoding=UTF8'])
+            oracle_log=(root/'calendar-oracle.log').open('w');logs.append(oracle_log)
+            oracle_process=subprocess.Popen([str(install/'bin/postgres'),'-D',str(oracle_data),'-k',str(sockets),'-p','55440','-h',''],stdout=oracle_log,stderr=oracle_log);children.append(oracle_process)
+            deadline=time.monotonic()+15
+            while True:
+                try:oracle_client=Client(sockets/'.s.PGSQL.55440');clients.append(oracle_client);break
+                except OSError:
+                    assert oracle_process.poll() is None and time.monotonic()<deadline,(root/'calendar-oracle.log').read_text();time.sleep(.02)
+            def oracle(sql):
+                rows,errors,_,_=oracle_client.query(sql);assert not errors,(sql,errors);return rows
+            assert oracle('SHOW shared_preload_libraries')==[['']]
+            values=[None,'2024-01-28','2024-01-29','2024-01-30','2024-01-31','2024-01-31','2024-02-01','2024-02-28','2024-02-29','2024-03-01','2024-03-30','2024-03-31','2024-04-01','infinity','infinity','-infinity']
+            oracle('CREATE TEMP TABLE calendar_oracle(id INTEGER,k TIMESTAMP,m BIGINT)')
+            saved_domain=None
+            for datatype in ['DATE','TIMESTAMP']:
+                selected_values=[value for value in values if datatype=='TIMESTAMP' or value is None or 'infinity' not in value]
+                tokens=[('NULL' if value is None else literal(value+((' 12:00:00.123456' if i%2 else ' 00:00:00') if datatype=='TIMESTAMP' and 'infinity' not in value else '')))+'::'+datatype for i,value in enumerate(selected_values)]
+                domain='(VALUES '+','.join('('+str(i)+','+value+','+('NULL' if i%4==0 else str(i+1))+'::BIGINT)' for i,value in enumerate(tokens))+') t(id,k,m)'
+                oracle('DROP TABLE calendar_oracle');oracle('CREATE TEMP TABLE calendar_oracle(id INTEGER,k '+datatype+',m BIGINT)')
+                oracle('INSERT INTO calendar_oracle SELECT * FROM '+domain)
+                if datatype=='DATE':saved_domain=domain
+                frames=[("INTERVAL '1 month' PRECEDING AND CURRENT ROW",'NO OTHERS'),("INTERVAL '1 month -30 days' PRECEDING AND INTERVAL '1 month -30 days' FOLLOWING",'NO OTHERS'),("INTERVAL 'infinity' PRECEDING AND INTERVAL 'infinity' FOLLOWING",'NO OTHERS'),("INTERVAL '0 microsecond' FOLLOWING AND INTERVAL '0 microsecond' FOLLOWING",'NO OTHERS')]
+                frames += [("INTERVAL '1 month -30 days' PRECEDING AND INTERVAL '1 month -30 days' FOLLOWING",mode) for mode in ['CURRENT ROW','GROUP','TIES']]
+                frames += [("INTERVAL '1 day 0.000001 second' PRECEDING AND INTERVAL '12 hours' FOLLOWING",'NO OTHERS'),("CURRENT ROW AND INTERVAL '1 month' FOLLOWING",'NO OTHERS'),("INTERVAL '1 day' PRECEDING AND INTERVAL '1 month' PRECEDING",'NO OTHERS'),("INTERVAL '2 days' FOLLOWING AND UNBOUNDED FOLLOWING",'NO OTHERS')]
+                for descending,nulls_first in [(direction,nulls) for direction in [False,True] for nulls in [False,True]]:
+                    for frame,exclusion in frames:
+                        sql='SELECT id,COUNT(*) OVER w,SUM(m) OVER w,MIN(k) OVER w,MAX(k) OVER w,FIRST_VALUE(k) OVER w,LAST_VALUE(k) OVER w,NTH_VALUE(k,2) OVER w,RANK() OVER w,DENSE_RANK() OVER w FROM '+domain+' WINDOW w AS (ORDER BY k'+(' DESC' if descending else '')+(' NULLS FIRST' if nulls_first else ' NULLS LAST')+' RANGE BETWEEN '+frame+' EXCLUDE '+exclusion+') ORDER BY id'
+                        expected=oracle(sql.replace(domain,'calendar_oracle'))
+                        rows,errors,desc,_=client.query(sql);assert not errors and rows==expected,(sql,rows,expected,errors)
+                        position=2;oids=[]
+                        for _ in range(struct.unpack('!H',desc[:2])[0]):
+                            position=desc.index(b'\0',position)+1
+                            _,_,oid,_,_,_=struct.unpack('!IhIhiH',desc[position:position+18]);position+=18;oids.append(oid)
+                        expected_oid=1082 if datatype=='DATE' else 1114
+                        assert oids==[23,20,1700]+[expected_oid]*5+[20,20],(sql,oids)
+                        evidence.append({'sql':sql,'rows':len(rows),'oids':oids})
+            for expression,frame in [("LAST_VALUE(MOD(id,id-1))","INTERVAL '1 month -30 days' PRECEDING AND INTERVAL '1 month -30 days' FOLLOWING"),("FIRST_VALUE(MOD(id,id-1))","INTERVAL '0 days' PRECEDING AND CURRENT ROW EXCLUDE GROUP")]:
+                sql='SELECT id,'+expression+' OVER(ORDER BY k RANGE BETWEEN '+frame+') FROM '+domain+' ORDER BY id'
+                expected=oracle(sql.replace(domain,'calendar_oracle'));assert query(sql)==expected,(sql,query(sql),expected);evidence.append({'sql':sql,'rows':len(expected)})
+            extra=[
+                'SELECT id,NTH_VALUE(k,CASE WHEN id=3 THEN NULL ELSE 1 END) OVER(ORDER BY k RANGE BETWEEN INTERVAL '+literal('1 month -30 days')+' PRECEDING AND INTERVAL '+literal('1 month -30 days')+' FOLLOWING) FROM '+domain+' ORDER BY id',
+                'SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN INTERVAL '+literal('-1 day')+' PRECEDING AND CURRENT ROW) FROM '+domain+' WHERE id<0 ORDER BY id',
+                "SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN INTERVAL '-1 day' PRECEDING AND CURRENT ROW) FROM (VALUES (1,NULL::TIMESTAMP),(2,NULL::TIMESTAMP)) t(id,k) ORDER BY id",
+            ]
+            for sql in extra:
+                expected=oracle(sql);assert query(sql)==expected,(sql,query(sql),expected);evidence.append({'sql':sql,'rows':len(expected)})
+            sql='SELECT k,LAG(k,1,k) OVER w,LEAD(k,1,k) OVER w,COUNT(*) OVER w FROM '+domain+" WINDOW w AS (ORDER BY k NULLS LAST RANGE BETWEEN INTERVAL '1 month -30 days' PRECEDING AND INTERVAL '1 month -30 days' FOLLOWING EXCLUDE GROUP)"
+            assert Counter(map(tuple,query(sql)))==Counter(map(tuple,oracle(sql))),(query(sql),oracle(sql));evidence.append({'sql':sql,'rows':len(values),'comparison':'typed peer bag; ties have no id ordering'})
+            rows,errors,_,_=client.query('SELECT COUNT(*) OVER(ORDER BY k RANGE BETWEEN INTERVAL '+literal('1 day')+' PRECEDING AND CURRENT ROW) FROM '+domain+' LIMIT 1')
+            assert not rows and errors and errors[0]['C']=='0A000',(rows,errors)
+            rows,errors,_,_=client.query('PREPARE invalid_interval_result(interval) AS SELECT $1 FROM business.items')
+            assert not rows and errors and errors[0]['C']=='0A000',(rows,errors)
+            # Portal-local INTERVAL rebinding; native PG heap oracle stays separate.
+            query('PREPARE calendar_frame(interval) AS SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN $1 PRECEDING AND CURRENT ROW) FROM '+domain+' ORDER BY id')
+            for offset in ['0 days','1 day','1 month -30 days','infinity']:
+                actual=query('EXECUTE calendar_frame('+literal(offset)+')')
+                expected=oracle('SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN INTERVAL '+literal(offset)+' PRECEDING AND CURRENT ROW) FROM calendar_oracle ORDER BY id')
+                assert actual==expected,(offset,actual,expected)
+            for offset,code in [('NULL','22004'),("INTERVAL '-1 day'",'XX000')]:
+                rows,errors,_,_=client.query('EXECUTE calendar_frame('+offset+')');assert not rows and errors and errors[0]['C']==code,(offset,rows,errors)
+            query('DEALLOCATE calendar_frame')
+            shared_sql="WITH x AS MATERIALIZED (SELECT id,COUNT(*) OVER(ORDER BY k RANGE BETWEEN INTERVAL '1 month -30 days' PRECEDING AND INTERVAL '1 month -30 days' FOLLOWING EXCLUDE TIES) AS n FROM "+saved_domain+") SELECT a.id,a.n,b.n FROM x a JOIN x b ON a.id=b.id ORDER BY a.id"
+            oracle('DROP TABLE calendar_oracle');oracle('CREATE TEMP TABLE calendar_oracle(id INTEGER,k DATE,m BIGINT)');oracle('INSERT INTO calendar_oracle SELECT * FROM '+saved_domain)
+            expected=oracle(shared_sql.replace(saved_domain,'calendar_oracle'))
+            assert query(shared_sql)==expected
+            oracle_client.close();run([install/'bin/pg_ctl','-D',oracle_data,'-m','fast','-w','stop']);oracle_process.wait(timeout=5);assert oracle_process.poll() is not None
+            wire=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0];assert 'CSPARK_LOCAL_PLAN 59' in wire
+            bound=root/'calendar-range.bound';bound.write_text(wire)
+            run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
+            from test_bound_recovery import check_bound_recovery
+            recovery=check_bound_recovery(binary,root,bound,file,db,[tuple(int(v) for v in row) for row in expected],prefix='calendar-range-pg-recovery',kind='empty')
+            (root/'calendar-range-acceptance.json').write_text(json.dumps({'queries':evidence,'recovery':recovery,'workers':[worker_endpoint,peer_endpoint],'oracle_stopped_before_replay':True,'oracle':'isolated PG17.4 heap windows; business inputs and saved graph use native C++ runtime'},indent=2)+'\n')
+            print('PASS calendar RANGE '+str(len(evidence))+' queries',flush=True);return
         if args.case=='floating-range':
             evidence=[]
             def check(sql,expected):
@@ -889,11 +964,7 @@ def main():
             check('SELECT id,COUNT(*) OVER(ORDER BY id RANGE BETWEEN (-1) PRECEDING AND CURRENT ROW) FROM business.items WHERE id<0',[])
             bound=root/'range-offsets.bound';bound.write_text(query('SELECT pg_catalog.cspark_compile('+literal('SELECT id,COUNT(*) OVER(ORDER BY id RANGE BETWEEN 2 PRECEDING AND 3 FOLLOWING) FROM business.items ORDER BY id')+')')[0][0]);assert 'CSPARK_LOCAL_PLAN 55' in bound.read_text()
             pending=[]
-            for sql in [
-                "SELECT COUNT(*) OVER(ORDER BY day RANGE BETWEEN INTERVAL '1 day' PRECEDING AND CURRENT ROW) FROM business.items",
-            ]:
-                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
-                pending.append({'sql':sql,'reason':errors[0]['M']})
+            check("SELECT COUNT(*) OVER(ORDER BY day RANGE BETWEEN INTERVAL '1 day' PRECEDING AND CURRENT ROW) FROM business.items",[(23,)]*23)
             shared_sql='WITH x AS MATERIALIZED (SELECT id,COUNT(*) OVER(ORDER BY id RANGE BETWEEN 2 PRECEDING AND 3 FOLLOWING) n FROM (VALUES '+','.join('('+str(i)+')' for i in range(9))+') t(id)) SELECT a.id,a.n,b.n FROM x a JOIN x b ON a.id=b.id ORDER BY a.id'
             expected=[(i,min(8,i+3)-max(0,i-2)+1,min(8,i+3)-max(0,i-2)+1) for i in range(9)];check(shared_sql,expected)
             shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]

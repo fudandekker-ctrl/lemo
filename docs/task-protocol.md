@@ -349,3 +349,9 @@ v5 在 operation 后编码 `table_output 0/1`；存在表用途时再保存 `tab
 ### LocalPlan v45 LAG/LEAD
 
 v45在每个节点的rows_frame段之后、sort段之前追加`offset_windows <count>`，逐项保存lead的0/1方向及value、INTEGER offset、同型default三个typed表达式。只允许非纯排名的窗口节点携带，结果依次位于聚合与排名输出之后，类型与value一致且可空；参数须通过既有安全求值门禁。旧v1–v44完全沿main原字节布局，不读写该段，也不得携带offset状态；UUID/BLOB/微秒时间/窄无符号整数最低v40–v44不变。来源operator-extension旧v40的offset_windows布局不是main v40，不做自动兼容或隐式重解释。外层BoundPlan/Task/ExecutionPlan/Remote版本不变；须部署匹配的frontend/master/Worker，混合部署未验证。详见[契约](design/README.md#lag-lead-v45)及[集成记录](work-items/operator-extension-main-integration.md)。
+
+### LocalPlan v59 日历RANGE偏移
+
+v59在每个节点既有range_frame段之后追加两行`calendar_offset PRESENT [MONTHS DAYS MICROS INFINITY]`，依次表示start/end；无RANGE帧也写两个0。MONTHS/DAYS为有检查的有符号int32、MICROS为int64，INFINITY仅-1/0/+1且非零时有限分量必须全零。只有WindowRange、恰好一个DATE/TIMESTAMP排序键、PRECEDING/FOLLOWING对应有偏移的形状准入；与numeric offsets及ROWS/GROUPS互斥。v1–v58布局及类型枚举不变，旧版本不能携带日历偏移，新接收端继续按原版本解码。
+
+master新造片段保留最低59，AQE严格比较包括四分量和两端存在性；保存计划记录自有分量，任务内原生回调和窗口变体不进入wire。BoundPlan/Task/ExecutionPlan/Remote外层版本不变，须部署匹配frontend/master/Worker，未验证混合版本滚动升级。不是公共INTERVAL列存储能力，参见[标准设计](design/README.md#calendar-range-v59)。

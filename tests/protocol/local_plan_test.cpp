@@ -65,6 +65,21 @@ int main() {
                 bool rejected=false;try{encode_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"invalid exact RANGE frame admitted");
             }
         }
+        {
+            Schema schema{{1,"key",{TypeKind::Timestamp},true}};LocalPlan plan;plan.version=59;plan.inputs={{0,schema}};
+            LocalPlanNode input;input.schema=schema;LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRange;window.children={0};window.schema=schema;
+            window.sort_keys={{column(0,schema[0]),false,true}};window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({2,"count",{},false});
+            LocalRangeFrame frame;frame.start=LocalWindowBoundary::Preceding;frame.end=LocalWindowBoundary::Following;frame.start_calendar=LocalCalendarOffset{1,-30,7,0};frame.end_calendar=LocalCalendarOffset{0,0,0,1};window.range_frame=frame;
+            plan.nodes={input,window};plan.outputs={{0,1,true}};const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"calendar RANGE signed components roundtrip");
+            for(unsigned fault=0;fault<6;++fault){auto bad=plan;auto &w=bad.nodes[1];
+                if(fault==0)bad.version=58;else if(fault==1)w.range_frame->start_offset=integer_expression(1);
+                else if(fault==2)w.range_frame->start_calendar.reset();else if(fault==3)w.range_frame->end_calendar->infinity=2;
+                else if(fault==4)w.range_frame->end_calendar->days=1;else w.sort_keys.clear();
+                bool rejected=false;try{encode_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"invalid calendar RANGE contract admitted");
+            }
+            auto malformed=wire;const auto offset=malformed.find("calendar_offset 1 1 -30");require(offset!=std::string::npos,"calendar wire fixture");malformed.replace(offset,std::string("calendar_offset 1 1 -30").size(),"calendar_offset 1 2147483648 -30");
+            bool rejected=false;try{decode_local_plan(malformed);}catch(const std::exception &){rejected=true;}require(rejected,"oversized calendar component admitted");
+        }
         for(auto kind:{TypeKind::Float,TypeKind::Double}){
             Schema schema{{1,"key",{kind},true}};
             LocalPlan plan;plan.version=56;plan.inputs={{0,schema}};

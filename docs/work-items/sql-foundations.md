@@ -320,3 +320,19 @@ F7的物理字段血缘要求仍拒绝外层`FROM (SELECT id/2 AS v ...) GROUP B
 最终`pg_correlated_subquery/pg_exists_subquery/pg_cast_boundary/pg_adapter`4/4（289.97秒），日志`runs/sql-foundations/batch-f8-final-focused.log`。相关专项80条结果查询，全部新增形状逐列OID检查，7条待补形状保持0A000、3条实际分组域失配返回42803，两组各三次准备参数及原始Q32/Q92哈希/结果保持。制品`runs/pg-resident-78dfyorc/correlated-subquery-acceptance.json`；共享base→计算输入→ROLLUP相关全局HAVING/EXISTS→共享自连接的保存图，在PG停止后通过selected、restart-lineage和budget三种恢复，DAG字节不变，实际DOUBLE值与独立Python oracle比较。CAST专项包含其原有保存图恢复；未缩小已有断言、数据或故障强度。
 
 迭代分别验证外层计算字段、两侧安全计算字段、定型后域证明，专项1/1分别130.82、150.75、153.07秒，最终集合覆盖相同产品并新增相同CAST域正例/一般表达式相关拒绝。构建无警告、Python语法、218文件模块边界、文档变更本地链接与diff检查通过。无公共wire/Worker改动、无全仓回归或物理多机证明。总目标仍开放：一般表达式/多层相关、条件需求域、日期时间RANGE、SRF/UDF及其余组合继续推进。
+
+## C7：DATE/TIMESTAMP日历RANGE与LocalPlan v59
+
+核对固定PG17.4 `date.c::in_range_date_interval`及`timestamp.c::in_range_timestamp_interval/timestamp_pl_interval`：DATE提升到无时区TIMESTAMP，间隔按月（夹取月底）、日、微秒顺序执行，符号按30天月比较，正负无穷有独立规则。现有公共19类型仍没有INTERVAL行/Parquet无损契约，因此本批将月/日/微秒及无穷状态放入LocalRangeFrame自有子结构，不把间隔序列化成显示字符串或DOUBLE，也不借PG Executor执行生产窗口。v59独立追加两端calendar_offset段，v1–v58布局不变；校验、master片段版本、AQE四分量比较和保存图重放均贯通，外壳BoundPlan/Task/ExecutionPlan未改。
+
+原生绑定不能直接等同PG。DuckDB1.4.3 `window_boundaries_state.cpp::FindTypedRangeBound`假定PRECEDING/FOLLOWING边界仍在当前键相应一侧；`1 month -30 days`整体非负但月底可能跨侧。Worker用受保护的原生方向组合并选择实际方向的结果，未选变体不会触发无效范围错误；相等边界保持完整peers，EXCLUDE仍由原生窗口执行。首次Timestamp混合间隔oracle对照另复现Jan31零点帧COUNT为0而PG为1：PG `nodeWindowAgg.c::update_frameheadpos/update_frametailpos`的辅助指针只向前，ExecWindowAgg每行强制更新，因此连续微秒排序行的原始边界回退不能当作逐行独立pairwise判定。原生前缀MAX/MIN保留该可观察规则，没有改测试期望以迎合DuckDB。
+
+扩展空帧后再复现DuckDB常量COUNT快速路径把交叉端点差直接返回为负数。本日历路径将空帧负COUNT规范为0，MIN/MAX/SUM和取值空帧仍为NULL。LAST_VALUE可失败参数原映射只容一个ColumnBinding，不足以表达方向选择；现以原生表达式的有类型拷贝保留真实所选行，LAG/LEAD既有单绑定行为不变。可失败value仍只在所选行求值，NTH索引NULL、空/全NULL关系与帧忽略函数组合均与独立PG核对。
+
+INTERVAL外部参数仅在WindowClause偏移位置准入，原始参数类型仍由PG管理；缓存验证用无值形状，Portal再按当前Datum三分量绑定。业务结果列INTERVAL仍拒绝。日历边界可失败，有限LIMIT尚未具有按需求值域证明；排序属性重建不代表真实完整消费，因此该未证明形状仍明确0A000，条件EXISTS也识别日历子图为可失败，不以提前报错扩大支持面。TIME/TIMESTAMPTZ、复杂偏移表达式、有限消费者及既有时间范围差异继续在总目标内补齐，本批不是全部RANGE/SQL完成声明。
+
+验证环境先被resident PG本地写入门禁拒绝，属于oracle fixture故障，未计作窗口能力失败；改用同一固定安装的独立initdb实例，shared_preload_libraries为空。生产VALUES/业务表继续由cspark接管，oracle使用PG17.4原生窗口；保存图恢复前明确停止业务与oracle两个PG。其后修复的混合帧游标、偏移参数准入、交叉空帧COUNT均有真实失败日志，保留原形状。日期字面量沿main有限ISO准入，Timestamp包含微秒和正负无穷；不宣称新增公共INTERVAL存储或两引擎全部有限日期时间范围等价。
+
+最终聚焦`worker_local_plan/pg_calendar_range/pg_floating_range/pg_range_offsets/pg_window_values/dataset/pg_adapter/local_plan`8/8（172.23秒），日志`runs/sql-foundations/batch-c7-final-focused.log`。新专项94条结果查询，其中88个多函数形状逐列OID核对，覆盖两类型、升降序、NULL两端、月底/闰日/微秒/混合分量、无穷间隔、空帧、EXCLUDE及MIN/MAX/取值/排名/LAG/LEAD组合；四组INTERVAL准备参数、NULL/负偏移错误、普通INTERVAL业务结果与有限LIMIT门禁保持。制品`runs/pg-resident-7n2iljd5/calendar-range-acceptance.json`记录独立oracle已停止，selected/restart-lineage/budget三种恢复全部业务PG停止、保存DAG不变；一次血缘修复和预算拒绝分别按原故障强度验证。6000行TIMESTAMP peers/NULL/无穷/EXCLUDE TIES跨chunk通过；旧数值帧和取值专项与同一制品通过。
+
+新增测试入口及六个模块/层级标签、production resident debug隔离、Python语法、218文件模块边界、文档变更本地链接和diff检查通过；最终构建无警告，未降低测试数据/故障强度、未扩大既有时限。没有全仓回归或物理多机证明，完整目标仍开放。补充固定DuckDB原生探针发现普通ROWS/RANGE的`1 PRECEDING AND 30 PRECEDING` COUNT也可返回负数，此处仅记录依赖复现；当前cspark旧数值路径还须独立确认并作为下一兼容修复边界，不能将原生探针当作已验证修复。

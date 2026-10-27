@@ -873,6 +873,12 @@ int main() {
             copy=node;copy.range_frame->start=LocalWindowBoundary::CurrentRow;check(!Comparison::same(node,copy));
             copy=node;copy.range_frame->end_offset=decimal_expression("0.006");check(!Comparison::same(node,copy));
             copy=node;copy.range_frame->start_offset=integer_expression(3);check(!Comparison::same(node,copy));
+            node.range_frame->start_calendar=LocalCalendarOffset{1,-30,7,0};copy=node;check(Comparison::same(node,copy));
+            copy.range_frame->start_calendar->months=2;check(!Comparison::same(node,copy));
+            copy=node;copy.range_frame->start_calendar->days=-29;check(!Comparison::same(node,copy));
+            copy=node;copy.range_frame->start_calendar->micros=8;check(!Comparison::same(node,copy));
+            copy=node;copy.range_frame->start_calendar->infinity=1;check(!Comparison::same(node,copy));
+            copy=node;copy.range_frame->end_calendar=LocalCalendarOffset{};check(!Comparison::same(node,copy));
         }
 
         tracker_ports();

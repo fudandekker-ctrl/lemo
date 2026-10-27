@@ -107,3 +107,6 @@ SQL单元格标量需求域：`pg_deferred_scalar`覆盖VALUES中的空/单/多�
 
 
 `pg_correlated_subquery`注册既有相关标量/EXISTS专项与有键约束GROUP BY/HAVING扩展，含原始Q32/Q92不变哈希检查、空组与COUNT零值、NULL键、外层重复、结果类型、准备参数及三种停PG恢复。修改相关语义重写时同时选择`pg_adapter`及受影响的`pg_exists_subquery`；未证明多行或可失败体需检查明确拒绝，不能只验证匹配行。该入口是integration，不能据此宣称一般Apply或所有相关子查询完整。
+
+
+日期时间RANGE：`pg_calendar_range`使用独立、未加载cspark的PG17.4实例作本地窗口oracle，业务VALUES和保存图仍走C++。覆盖DATE/TIMESTAMP、混合分量、前向游标、升降序/NULL位置、EXCLUDE、空帧、按需取值与参数；恢复前停止业务及oracle两个PG。改变日历帧/边界回调选择`local_plan`、`worker_local_plan`、`dataset`、`pg_adapter`，同时运行`pg_range_offsets`/`pg_floating_range`核对旧布局与边界，取值映射变化另选`pg_window_values`；Worker含6000行peer/无穷/NULL/EXCLUDE跨chunk证据。有限LIMIT与未开放时间键仍显式门禁，不以普通RANGE成功证明需求域已完成。

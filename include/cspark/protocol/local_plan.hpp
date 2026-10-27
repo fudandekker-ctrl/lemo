@@ -50,9 +50,15 @@ struct LocalRowsFrame {
     uint64_t start_offset=0, end_offset=0;
     bool groups=false; // v48: offsets count peer groups instead of rows.
 };
+struct LocalCalendarOffset {
+    int32_t months=0,days=0;
+    int64_t micros=0;
+    int32_t infinity=0; // -1, 0, +1; finite components are zero for infinities.
+};
 struct LocalRangeFrame {
     LocalWindowBoundary start=LocalWindowBoundary::UnboundedPreceding,end=LocalWindowBoundary::CurrentRow;
-    std::optional<Expression> start_offset,end_offset; // constant typed numeric values, exclusive with ROWS/GROUPS.
+    std::optional<Expression> start_offset,end_offset; // constant typed numeric values.
+    std::optional<LocalCalendarOffset> start_calendar={},end_calendar={}; // v59, exclusive with numeric offsets.
 };
 struct LocalOffsetWindow {
     bool lead = false;
@@ -104,6 +110,7 @@ struct LocalOutputPort {
     bool required = true;
 };
 struct LocalPlan {
+    // v59 adds calendar INTERVAL offsets for DATE/TIMESTAMP RANGE frames.
     // v58 adds demand-evaluated scalar subquery cardinality checks.
     // v57 permits one complete input for VALUES row expressions.
     // v56 adds FLOAT/DOUBLE RANGE offsets with the v55 layout.

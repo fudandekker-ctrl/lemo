@@ -318,7 +318,10 @@ class GraphAdapter {
             LocalRangeFrame frame;frame.start=static_cast<LocalWindowBoundary>(op.frame_start);frame.end=static_cast<LocalWindowBoundary>(op.frame_end);
             if(op.range_start_offset)frame.start_offset=expression(op.range_start_offset,{});
             if(op.range_end_offset)frame.end_offset=expression(op.range_end_offset,{});
-            n.range_frame=std::move(frame);graph().version=std::max<uint32_t>(graph().version,55);
+            auto calendar=[](const CsparkPgCalendarOffset *offset)->std::optional<LocalCalendarOffset>{if(!offset)return {};return LocalCalendarOffset{offset->months,offset->days,offset->micros,offset->infinity};};
+            frame.start_calendar=calendar(op.range_start_calendar);frame.end_calendar=calendar(op.range_end_calendar);
+            const bool temporal=frame.start_calendar || frame.end_calendar;
+            n.range_frame=std::move(frame);graph().version=std::max<uint32_t>(graph().version,temporal?59:55);
         }
         n.window_exclusion=static_cast<LocalWindowExclusion>(op.frame_exclusion);
         if(op.frame_groups || op.frame_exclusion)graph().version=std::max<uint32_t>(graph().version,48);
@@ -400,7 +403,7 @@ class GraphAdapter {
         if(!seen.insert(root).second)return false;
         const auto found=std::find_if(graph().nodes.begin(),graph().nodes.end(),[&](const auto &n){return n.id==root;});require(found!=graph().nodes.end(),"EXISTS input root");
         const auto &node=*found;
-        if(node.kind==LocalNodeKind::ScalarSubquery)return true;
+        if(node.kind==LocalNodeKind::ScalarSubquery || (node.range_frame && (node.range_frame->start_calendar || node.range_frame->end_calendar)))return true;
         if(node.predicate && expression_requires_acceptance(*node.predicate))return true;
         for(const auto &value:node.expressions)if(expression_requires_acceptance(value))return true;
         for(const auto &key:node.sort_keys)if(expression_requires_acceptance(key.expression))return true;
@@ -812,6 +815,12 @@ public:
         // Reject that unresolved shape instead of exposing eager parameter errors.
         std::map<uint32_t,const LocalPlanNode *> nodes;for(const auto &node:graph().nodes)nodes.emplace(node.id,&node);
         for(const auto &limit:graph().nodes)if(limit.kind==LocalNodeKind::Limit && limit.limit && *limit.limit){
+            auto calendar=nodes.at(limit.children[0]);
+            for(unsigned depth=0;depth<64;++depth){
+                require(!calendar->range_frame || (!calendar->range_frame->start_calendar && !calendar->range_frame->end_calendar),"calendar RANGE finite consumer requires demand-sensitive frame evaluation");
+                if(calendar->children.size()!=1 || (!is_window_node(calendar->kind) && calendar->kind!=LocalNodeKind::Project && calendar->kind!=LocalNodeKind::Filter && calendar->kind!=LocalNodeKind::Sort))break;
+                calendar=nodes.at(calendar->children[0]);
+            }
             auto current=nodes.at(limit.children[0]);bool filtered=false;
             for(unsigned depth=0;depth<64;++depth){
                 if(is_window_node(current->kind)){

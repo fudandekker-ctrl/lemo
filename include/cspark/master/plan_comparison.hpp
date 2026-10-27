@@ -46,8 +46,11 @@ struct Comparison {
     static bool same(const LocalSortKey &a, const LocalSortKey &b) {
         return a.descending == b.descending && a.nulls_first == b.nulls_first && same(a.expression, b.expression);
     }
+    static bool same(const LocalCalendarOffset &a,const LocalCalendarOffset &b) {
+        return a.months==b.months && a.days==b.days && a.micros==b.micros && a.infinity==b.infinity;
+    }
     static bool same(const LocalRangeFrame &a,const LocalRangeFrame &b) {
-        return a.start==b.start && a.end==b.end && optional(a.start_offset,b.start_offset) && optional(a.end_offset,b.end_offset);
+        return a.start==b.start && a.end==b.end && optional(a.start_offset,b.start_offset) && optional(a.end_offset,b.end_offset) && optional(a.start_calendar,b.start_calendar) && optional(a.end_calendar,b.end_calendar);
     }
     static bool same(const LocalRowsFrame &a, const LocalRowsFrame &b) {
         return a.start == b.start && a.end == b.end && a.start_offset == b.start_offset && a.end_offset == b.end_offset && a.groups == b.groups;

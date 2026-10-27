@@ -59,14 +59,18 @@ static uint32_t owned_type(Oid type) {
 static bool check_parameter(Node *node,void *context) {
     (void)context;
     if(!node)return false;
-    if(IsA(node,Query))return query_tree_walker((Query *)node,check_parameter,NULL,0);
+    if(IsA(node,Query))return query_tree_walker((Query *)node,check_parameter,NULL,QTW_EXAMINE_SORTGROUP);
     if(IsA(node,SubLink)){
         SubLink *link=(SubLink *)node;
         if(link->testexpr)check_parameter(link->testexpr,(void *)1);
         check_parameter(link->subselect,NULL);return false;
     }
+    if(IsA(node,WindowClause)){WindowClause *window=(WindowClause *)node;
+        check_parameter(window->startOffset,(void *)2);check_parameter(window->endOffset,(void *)2);return false;
+    }
     if(IsA(node,Param)){
         Param *param=(Param *)node;
+        if(param->paramkind==PARAM_EXTERN && param->paramtype==INTERVALOID && context==(void *)2){if(param->paramid<=0)cspark_pg_unsupported("invalid calendar parameter number");return false;}
         if(param->paramkind==PARAM_SUBLINK && context){if(param->paramid<=0)cspark_pg_unsupported("invalid sublink parameter");(void)owned_type(param->paramtype);return false;}
         if(param->paramkind!=PARAM_EXTERN)cspark_pg_unsupported("internal execution parameters are unsupported");
         if(param->paramid<=0)cspark_pg_unsupported("invalid external parameter number");
@@ -76,7 +80,7 @@ static bool check_parameter(Node *node,void *context) {
     return expression_tree_walker(node,check_parameter,context);
 }
 void cspark_pg_check_parameters(Query *query) {
-    (void)query_tree_walker(query,check_parameter,NULL,0);
+    (void)query_tree_walker(query,check_parameter,NULL,QTW_EXAMINE_SORTGROUP);
 }
 Oid cspark_pg_output_type(uint32_t type) {
     switch(type){case 0:return INT8OID;case 1:return NUMERICOID;case 2:return BOOLOID;case 3:return TEXTOID;case 4:return DATEOID;case 7:return INT2OID;case 5:return INT4OID;case 8:return FLOAT4OID;case 6:return FLOAT8OID;case 9:return UUIDOID;case 10:return BYTEAOID;case 11:return TIMESTAMPOID;case 12:return TIMEOID;case 13:return TIMESTAMPTZOID;case 14:case 15:return INT2OID;case 16:return INT4OID;case 17:return INT8OID;case 18:return NUMERICOID;default:cspark_pg_unsupported("invalid owned output type");}return InvalidOid;
@@ -1655,6 +1659,26 @@ static uint32 aggregate_window_frame(int options,bool ordered,Node *start,Node *
     }
     cspark_pg_unsupported("unsupported aggregate window frame");return 0;
 }
+/* INTERVAL belongs to frame metadata here, not to the public row types.
+ * A Portal binds external values afresh; cached validation retains no value. */
+static const CsparkPgCalendarOffset *calendar_offset(Node *node,PlanContext *context) {
+    CsparkPgCalendarOffset *result=palloc0(sizeof(*result));Datum datum=0;bool null=false;
+    if(exprType(node)!=INTERVALOID)cspark_pg_unsupported("calendar frame offset type");
+    if(IsA(node,Const)){Const *value=(Const *)node;null=value->constisnull;datum=value->constvalue;}
+    else if(IsA(node,Param) && ((Param *)node)->paramkind==PARAM_EXTERN){Param *param=(Param *)node;ParamExternData fetched,*value;
+        if(context->validating)return result;
+        if(param->paramid<=0 || !context->params || param->paramid>context->params->numParams)ereport(ERROR,(errcode(ERRCODE_UNDEFINED_PARAMETER),errmsg("cspark: missing calendar frame parameter")));
+        value=context->params->paramFetch?context->params->paramFetch(context->params,param->paramid,false,&fetched):&context->params->params[param->paramid-1];
+        if(!value || value->ptype!=INTERVALOID)ereport(ERROR,(errcode(ERRCODE_DATATYPE_MISMATCH),errmsg("cspark: calendar frame parameter type mismatch")));
+        null=value->isnull;datum=value->value;
+    }else cspark_pg_unsupported("calendar RANGE offset requires literal or external parameter");
+    if(null){if(context->validating)return result;ereport(ERROR,(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),errmsg("window frame offset must not be null")));}
+    Interval *value=DatumGetIntervalP(datum);
+    if(INTERVAL_IS_NOEND(value))result->infinity=1;
+    else if(INTERVAL_IS_NOBEGIN(value))result->infinity=-1;
+    else {result->months=value->month;result->days=value->day;result->micros=value->time;}
+    return result;
+}
 static void validate_scope(QueryScope *scope,PlanContext *context) {
     Query *q=scope->query;ListCell *cell;QueryScope *saved=context->scope;
     check_stack_depth();if(scope->validated)return;scope->validated=true;
@@ -1670,8 +1694,8 @@ static void validate_scope(QueryScope *scope,PlanContext *context) {
         WindowShape shape={window->winref,false,false,false};window_shape((Node *)q->targetList,&shape);
         if(shape.sensitive)
             aggregate_window_frame(window->frameOptions,window->orderClause!=NIL,window->startOffset,window->endOffset);
-        if(window->startOffset)owned_expr(window->startOffset,NULL,context,0);
-        if(window->endOffset)owned_expr(window->endOffset,NULL,context,0);
+        if(window->startOffset){if(exprType(window->startOffset)==INTERVALOID)calendar_offset(window->startOffset,context);else owned_expr(window->startOffset,NULL,context,0);}
+        if(window->endOffset){if(exprType(window->endOffset)==INTERVALOID)calendar_offset(window->endOffset,context);else owned_expr(window->endOffset,NULL,context,0);}
     }
     foreach(cell,q->rtable){RangeTblEntry *r=lfirst(cell);
         if(r->rtekind==RTE_JOIN && !supported_join(r->jointype))cspark_pg_unsupported("outer Join unsupported");
@@ -2104,7 +2128,7 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
                         cspark_pg_unsupported("LAG/LEAD frame offset requires safe integer literal or parameter");
                     (void)rows_offset(offsets[i],context);
                 }
-                else {CsparkPgExpr *value=owned_expr(offsets[i],NULL,context,0);
+                else {if(exprType(offsets[i])==INTERVALOID){calendar_offset(offsets[i],context);continue;}CsparkPgExpr *value=owned_expr(offsets[i],NULL,context,0);
                     if(value->kind==CSPARK_PG_NULL)ereport(ERROR,(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),errmsg("window frame offset must not be null")));
                     if(value->kind!=CSPARK_PG_INTEGER && value->kind!=CSPARK_PG_DOUBLE && value->kind!=CSPARK_PG_DECIMAL)
                         cspark_pg_unsupported("LAG/LEAD RANGE frame offset requires literal or external parameter");
@@ -2121,8 +2145,8 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
         if(op.kind==CSPARK_PG_OP_WINDOW_RANGE && (window->startOffset || window->endOffset || !(window->frameOptions&FRAMEOPTION_START_UNBOUNDED_PRECEDING))){
             if((window->startOffset || window->endOffset) && window->ordNumCols!=1)cspark_pg_unsupported("RANGE offsets require one order key");
             op.has_range_frame=1;op.frame_start=rows_boundary(window->frameOptions,true);op.frame_end=rows_boundary(window->frameOptions,false);
-            if(window->startOffset)op.range_start_offset=owned_expr(window->startOffset,NULL,context,0);
-            if(window->endOffset)op.range_end_offset=owned_expr(window->endOffset,NULL,context,0);
+            if(window->startOffset){if(exprType(window->startOffset)==INTERVALOID)op.range_start_calendar=calendar_offset(window->startOffset,context);else op.range_start_offset=owned_expr(window->startOffset,NULL,context,0);}
+            if(window->endOffset){if(exprType(window->endOffset)==INTERVALOID)op.range_end_calendar=calendar_offset(window->endOffset,context);else op.range_end_offset=owned_expr(window->endOffset,NULL,context,0);}
         }
         if(!rank && shape.sensitive){
             op.frame_exclusion=(window->frameOptions&FRAMEOPTION_EXCLUDE_CURRENT_ROW)?1:
