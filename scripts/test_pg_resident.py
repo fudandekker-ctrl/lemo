@@ -806,6 +806,12 @@ def main():
                     'SELECT a.id,EXISTS(SELECT 1 FROM business.items b WHERE b.id=COALESCE(a.id,0)) AS matched FROM (VALUES (NULL::integer),(0),(2),(2)) a(id) ORDER BY a.id NULLS FIRST',
                     "WITH s AS MATERIALIZED(SELECT id,label FROM business.items WHERE id<5) SELECT a.active,COUNT(*) FILTER(WHERE EXISTS(SELECT 1 FROM s b WHERE COALESCE(b.label,'x')=COALESCE(a.label,'x') AND b.id<CASE WHEN a.active THEN a.id ELSE 0 END)) FROM business.items a GROUP BY a.active ORDER BY a.active NULLS FIRST",
                 ]:check(sql)
+                for sql in [
+                    'SELECT a.id,EXISTS(SELECT 1 FROM (VALUES (NULL::integer),(0),(2),(2)) b(id) WHERE COALESCE(b.id,0)<a.id) FROM business.items a ORDER BY a.id',
+                    'WITH s AS MATERIALIZED(SELECT * FROM (VALUES (NULL::integer),(0),(2),(2)) t(id)) SELECT a.id,EXISTS(SELECT 1 FROM s b WHERE b.id<a.id OR b.id=a.id) FROM business.items a ORDER BY a.id',
+                    'SELECT a.id,(SELECT COUNT(*) FROM (VALUES (NULL::integer),(0),(2),(2)) b(id) WHERE b.id=a.id) FROM business.items a ORDER BY a.id',
+                    'SELECT a.id,EXISTS(SELECT 1 FROM (VALUES (0),(2)) b(id) WHERE b.id<0 AND b.id<a.id) FROM business.items a ORDER BY a.id',
+                ]:check(sql)
                 pending=[]
                 for sql in [
                     'SELECT EXISTS(SELECT 1 FROM business.items b WHERE CAST(b.amount AS SMALLINT)<a.id) FROM business.items a',
@@ -814,6 +820,9 @@ def main():
                 ]:
                     rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
                     pending.append({'sql':sql,'reason':errors[0]['M']})
+                sql='SELECT EXISTS(SELECT 1 FROM (VALUES (MOD(1,0))) b(id) WHERE b.id<a.id) FROM business.items a'
+                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='22012',(sql,rows,errors)
+                pending.append({'sql':sql,'reason':'PG constant folding raises 22012 before decorrelation'})
                 (root/'expression-exists-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'scope':'pure separately scoped EXISTS operands; no unsafe arithmetic/cast or general Apply'},indent=2)+'\n')
                 print('PASS pure expression correlation keys and casts',flush=True);return
             if args.case=='boolean-exists':

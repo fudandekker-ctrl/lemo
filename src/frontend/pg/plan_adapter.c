@@ -1430,6 +1430,9 @@ static bool unsafe_grouped_expression(Node *node,void *opaque) {
         foreach(cell,query->rtable){RangeTblEntry *r=lfirst(cell);
             if(r->rtekind==RTE_RELATION || r->rtekind==RTE_JOIN)continue;
             if(r->rtekind==RTE_SUBQUERY && !r->lateral && !r->security_barrier)continue;
+            /* query_tree_walker checks every VALUES cell below. Lateral
+             * sources still require a separate evaluation contract. */
+            if(r->rtekind==RTE_VALUES && !r->lateral)continue;
             if(r->rtekind==RTE_CTE){CorrelationScope body;
                 if(correlation_cte(&frame,r,&body)){CorrelationSafety cte={&body,safety->memo};if(!unsafe_grouped_expression((Node *)body.query,&cte))continue;}
             }

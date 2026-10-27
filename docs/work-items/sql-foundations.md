@@ -568,3 +568,12 @@ batch-f12-binding-build.log构建通过无新增警告，pg_adapter 1/1（0.57�
 batch-f13-build.log模块构建通过无新增警告；batch-f13-expression.log必要主路径通过，runs/pg-resident-85boz7n0/expression-exists-acceptance.json独立PG 8条结果：双方COALESCE文本与多条件、内CASE、外CASE等值、BIGINT扩宽的等值及范围、外表达式对常量且RHS非空/空、OR组合、NULL/重复VALUES外值、共享MATERIALIZED CTE与按组COUNT FILTER。另3类原SQL保持0A000：BIGINT→SMALLINT缩窄、MOD(id,0)、一个操作数同时引用内外字段。不会按23行夹具恰好不溢出来批准它们。
 
 按加速要求只构建模块并运行此入口；未重复未改协议/Worker测试，未跑恢复/全量/性能。更多类型/重载、外部参数组合、复杂需求域及持久重放未完整验证；普通可失败计算和一般相关标量仍未完成，不把纯表达式子集当作所有表达式完成。注册pg_expression_exists，现101项；Python语法、219文件模块边界、新文档锚点与diff检查通过。旧安装和运行证据保留，未推送，继续总目标。
+
+<a id="values-correlation-f14"></a>
+## F14：纯 VALUES 相关右源
+
+基线a032e43。纯度检查原来统一拒绝RTE_VALUES，导致已经具备VALUES执行能力的纯相关右源不能组合。本批仅允许非LATERAL的RTE_VALUES；固定PG17.4的nodeFuncs.c range_table_entry_walker对values_lists逐单元格调用原walker，原类型/表达式纯度及作用域检查全部继续执行。LATERAL、可失败算术、一般Apply不开放，无新协议/Worker/master/core改动，最高66。
+
+batch-f14-build.log模块构建通过。复用pg_expression_exists，batch-f14-values-final.log通过，runs/pg-resident-aoz6qkbs/expression-exists-acceptance.json为12条独立PG结果及4条错误/未接边界：新增NULL/重复VALUES上的COALESCE比较EXISTS、共享MATERIALIZED CTE与OR、相关COUNT及空过滤。首轮四条新增结果均通过，但常量MOD(1,0)预期0A000不正确：PG在adapter之前常量折叠报22012，原SQL保留并改为此准确错误断言；失败日志batch-f14-values.log保留。其余三类0A000门禁不改。
+
+Python语法、219文件模块边界和diff检查通过。按加速要求只构建模块并跑此入口，未跑全量/恢复/性能；重用原VALUES执行与Mark证据，不据此宣称所有VALUES关联/需求域已完成。未知类型组合、LATERAL及可失败单元格仍待推进。未推送，总目标保持开放。
