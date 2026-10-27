@@ -4,7 +4,7 @@
 
 ## 当前工作
 
-当前分支新增首个 RBO 切片：Filter 合并、InnerJoin 谓词下推、列需求传播与有界规则重排，四项编译规则默认开启。设计及限制见[关系规则设计](../design/data-description.md#首个-rbo-规则切片)，制品与验证状态见[RBO 首片记录](../work-items/rbo-first-slice.md)。统计估计/CBO 和一般 AQE 重优化仍未实施。
+当前分支新增首个 RBO 切片：Filter 合并、InnerJoin 谓词下推、列需求传播与有界规则重排，四项编译规则默认开启。设计及限制见[关系规则设计](../design/data-description.md#首个-rbo-规则切片)，制品与验证状态见[RBO 首片记录](../work-items/rbo-first-slice.md)。随后已接入显式来源列统计和 Project/Filter 估计，见[统计切片](../work-items/source-statistics.md)；Join/Aggregate 估计、一般 CBO 和 AQE 重优化仍待后续。
 
 随后处理首片范围回归中的五项既有失败：完整域 Narrow 读取的计划校验，以及自连接/diamond/恢复测试对旧图形的固定断言。修复范围和组合制品验收见[既有失败修复](../work-items/existing-five-failures.md)；首片18/23记录保留为历史制品证据。
 

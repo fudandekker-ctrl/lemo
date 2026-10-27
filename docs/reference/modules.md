@@ -188,3 +188,5 @@ NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Re
 `plan/bound_graph.hpp` / `plan/bound_graph_view.cpp` 提供借用现有 v4 图的只读关系访问，不包含角色实现。`master/relational_planning.hpp` / `master/planning/relational.cpp` 拥有纯物理决策、Dataset 构造与编译期字段映射；`master/relational_optimizer.hpp` / `master/planning/relational_optimizer.cpp` 在该边界前拥有有界关系改写与校验，不含 frontend/Worker 依赖；不改变 plan/Task wire，完整阶段状态见[规划演进长目标](../work-items/architecture-evolution.md)。
 
 `plan/rdd.hpp::rdd_field_origins` 是从既有 RDD 校验提取的纯字段来源推导；公共校验与 master Hash 满足规划共用，不包含分发策略或角色实现。`master/planning/rdd.cpp` 根据实际 HashExchange、完整类型和一对一分区域维护编译期保证，满足现有 Dataset Hash 要求时选 Narrow，最终仍由原 RDD 布局校验检查。见[交付记录](../work-items/hash-distribution-satisfaction.md)。
+
+`master/relational_statistics.hpp` / `master/planning/relational_statistics.cpp` 属于 master/planning，读取固定 TableCatalog 与 owned graph，提供中间关系统计及有界说明，不扫描或选择执行策略。table 层的显式 Parquet 列统计采集复用现有 DuckDB 依赖，不取得成本或 AQE 决策权。契约见[来源统计](../design/data-description.md#来源统计与中间关系估计)。

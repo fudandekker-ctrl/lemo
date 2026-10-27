@@ -6,9 +6,18 @@
 #include <optional>
 
 namespace cspark {
+// Whole fixed-source bag statistics. Counts exclude NULL from distinct_count;
+// average_width is non-NULL VARCHAR UTF-8 / BLOB payload bytes, not file or RAM size.
+struct ColumnStatistics {
+    DataType type;
+    std::optional<uint64_t> distinct_count;
+    std::optional<uint64_t> null_count;
+    std::optional<double> average_width;
+};
 struct TableStatistics {
     uint64_t rows = 0;
     uint64_t data_bytes = 0; // Stored Parquet bytes, not decoded or hash-table memory.
+    std::map<uint32_t, ColumnStatistics> columns = {};
 };
 struct ParquetRowGroup {
     uint64_t row_start = 0;

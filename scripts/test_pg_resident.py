@@ -44,7 +44,7 @@ def assert_shared_hash_join(physical):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['physical-properties','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['source-statistics','physical-properties','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -210,6 +210,7 @@ def main():
             path=root/(name+'.parquet');db.execute('COPY '+name+' TO '+literal(path)+' (FORMAT PARQUET)')
             master_args.extend(['--table',name+'='+str(path)])
         for name,path in using_files.items():master_args.extend(['--table',name+'='+str(path)])
+        if args.case=='source-statistics':master_args.extend(['--analyze-statistics','on'])
         endpoint=start(master_args,'coordinator')
         master_process=children[-1]
         worker_endpoint=start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'worker'],'worker');worker_process=children[-1]
@@ -236,6 +237,24 @@ def main():
         if args.case=='blob':run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',frontend,'--schema','business','--relation','blob_values','--source','blob_values'])
         def failed(sql,state):
             rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']==state,(sql,errors,rows)
+        if args.case in (None,'source-statistics'):
+            sql="SELECT id,label FROM business.items WHERE label='你好'"
+            saved=root/'source-statistics.bound'
+            saved.write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+            command=[binary,'explain','--bound-plan',saved,'--table','items='+str(typed)]
+            ordinary=run(command)
+            analyzed=run(command+['--analyze-statistics','on'])
+            (root/'source-statistics-default.txt').write_text(ordinary)
+            (root/'source-statistics-analyzed.txt').write_text(analyzed)
+            assert 'rows=23:exact' in ordinary and 'ndv=unknown' in ordinary,ordinary
+            assert 'rows=18:estimated' in analyzed and 'ndv=1:exact,nulls=5:exact,avg_bytes=6:exact' in analyzed,analyzed
+            expected=[[str(i),'你好'] for i in range(23) if i%5]
+            assert Counter(map(tuple,query(sql)))==Counter(map(tuple,expected))
+            for arguments in (command+['--analyze-statistics','invalid'],[binary,'explain','--bound-plan',saved,'--analyze-statistics','on']):
+                failed_process=subprocess.run(list(map(str,arguments)),capture_output=True,text=True,timeout=30)
+                assert failed_process.returncode and '--analyze-statistics' in failed_process.stderr,failed_process
+            print('PASS source statistics: default off, analyzed UTF8/NULL/NDV, estimates, flags and native result',root)
+            if args.case=='source-statistics':return
         if args.case=='physical-properties':
             assert query('SELECT s.id FROM (SELECT id FROM business.money ORDER BY id DESC) s ORDER BY s.id DESC')==[['3'],['2'],['1']]
             assert query('SELECT s.id FROM (SELECT id FROM business.money ORDER BY id DESC) s LIMIT 1')==[['3']]

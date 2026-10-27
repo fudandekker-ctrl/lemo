@@ -2,6 +2,7 @@
 #include "cspark/master/planning.hpp"
 #include "cspark/plan/bound_graph.hpp"
 #include "cspark/master/relational_optimizer.hpp"
+#include "cspark/master/relational_statistics.hpp"
 
 namespace cspark {
 enum class RelationalImplementation { Source, Partition, HashJoin, BroadcastRightJoin,
@@ -40,6 +41,7 @@ struct RelationalBinding {
     Schema schema;
     // Only direct column outputs. Computed expressions are not identity aliases.
     std::map<uint32_t, RelationalField> input_fields;
+    RelationalStatistics statistics = {};
 };
 struct RelationalPlanningResult {
     DatasetGraph graph;

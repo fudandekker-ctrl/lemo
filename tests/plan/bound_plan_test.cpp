@@ -5,11 +5,13 @@
 #include "cspark/plan/bound_semantics.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/worker/local_plan.hpp"
+#include "cspark/table/table.hpp"
 #include <algorithm>
 #include <unistd.h>
 #include <functional>
 #include <iostream>
 #include <fstream>
+#include <cmath>
 using namespace cspark;
 namespace {
 void checked(bool b,int line) { if (!b) throw std::runtime_error("bound plan assertion failed at line "+std::to_string(line)); }
@@ -700,6 +702,106 @@ void complete_narrow_matching() {
     check(std::count_if(reads.begin(),reads.end(),[](const auto &p){return p.kind==PartitionReadKind::Narrow;})==1 &&
         std::count_if(reads.begin(),reads.end(),[](const auto &p){return p.kind==PartitionReadKind::Gather;})==1);
 }
+void relational_statistics_contract() {
+    const auto fixture=relational_project_fixture();
+    const auto &source=fixture.graph->sources[0];
+    TableDefinition table({"/tmp/statistics-only.parquet"},source.definition.schema);
+    table.statistics=TableStatistics{100,512};
+    table.statistics->columns={{17,{{},10,20,{}}},{18,{{},20,0,{}}},{99,{{},1,0,{}}}};
+    TableCatalog tables{{"left",table}};
+    const auto original=encode_bound_plan(fixture);
+    const auto base=estimate_bound_graph(fixture,tables);
+    check(base.at(1).rows.value==100 && base.at(1).rows.kind==StatisticsKind::Exact && base.at(1).stored_bytes==512);
+    check(base.at(3).rows.value==100 && !base.at(3).stored_bytes && base.at(3).columns.at(62).distinct_count.value==10);
+    check(*base.at(3).logical_bytes.value<*base.at(1).logical_bytes.value);
+    const auto &root=fixture.graph->operators.nodes.back();
+    const auto col=[](const ColumnField &f){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Column,f.type,f.nullable,0,f.id,{},f.name,0,{}});};
+    const auto key=col(root.schema[1]),value=col(root.schema[0]);
+    const auto filter=[&](const Expression &predicate) {
+        auto plan=fixture;LocalPlanNode f;f.id=4;f.kind=LocalNodeKind::Filter;f.children={3};f.schema=root.schema;f.predicate=predicate;
+        plan.graph->operators.nodes.push_back(f);plan.graph->operators.outputs={{0,4,true}};return plan;
+    };
+    const auto equality=filter(comparison_expression("=",key,integer_expression(1)));
+    const auto estimated=estimate_bound_graph(equality,tables).at(4);
+    check(estimated.rows.value==8 && estimated.rows.kind==StatisticsKind::Estimated && estimated.rows_upper_bound==100);
+    check(estimated.columns.at(62).null_count.value==0 && estimated.columns.at(62).null_count.kind==StatisticsKind::Exact);
+    check(estimated.columns.at(62).distinct_count.value==1 && estimated.columns.at(62).distinct_count.kind==StatisticsKind::UpperBound);
+    check(estimate_bound_graph(filter(null_test_expression(key,false)),tables).at(4).rows.value==20);
+    check(estimate_bound_graph(filter(null_test_expression(key,true)),tables).at(4).rows.value==80);
+    const auto zero=estimate_bound_graph(filter(comparison_expression("=",key,null_expression({}))),tables).at(4);
+    check(zero.rows.value==0 && zero.rows.kind==StatisticsKind::Exact && zero.logical_bytes.value==0);
+    const auto unknown=estimate_bound_graph(filter(comparison_expression(">",key,integer_expression(0))),tables).at(4);
+    check(unknown.rows.value==100 && unknown.rows.kind==StatisticsKind::UpperBound);
+    const auto and_filter=filter(boolean_expression(ExpressionKind::And,{comparison_expression("=",key,integer_expression(1)),comparison_expression("=",value,integer_expression(2))}));
+    const auto or_filter=filter(boolean_expression(ExpressionKind::Or,{comparison_expression("=",key,integer_expression(1)),comparison_expression("=",value,integer_expression(2))}));
+    check(estimate_bound_graph(and_filter,tables).at(4).rows.value==1);
+    check(estimate_bound_graph(or_filter,tables).at(4).rows.value==13);
+    auto chain=equality;auto next=chain.graph->operators.nodes.back();next.id=5;next.children={4};
+    chain.graph->operators.nodes.push_back(next);chain.graph->operators.outputs={{0,5,true}};
+    check(estimate_bound_graph(chain,tables).at(5).rows.value==8);
+    auto missing=tables;missing.at("left").statistics->columns.at(17).distinct_count.reset();
+    check(estimate_bound_graph(equality,missing).at(4).rows.kind==StatisticsKind::UpperBound);
+    missing.at("left").statistics.reset();
+    check(!estimate_bound_graph(equality,missing).at(4).rows.value);
+    auto huge=tables;huge.at("left").statistics=TableStatistics{UINT64_MAX,10};
+    const auto overflow=estimate_bound_graph(fixture,huge).at(1);
+    check(overflow.rows.value==UINT64_MAX && !overflow.logical_bytes.value);
+    for(unsigned fault=0;fault<5;++fault) {
+        auto invalid=tables;auto &statistics=*invalid.at("left").statistics;
+        if(fault==0)statistics.columns.at(17).distinct_count=101;
+        if(fault==1)statistics.columns.at(17).null_count=101;
+        if(fault==2)statistics.columns.at(17).type={TypeKind::Varchar};
+        if(fault==3)statistics.columns.emplace(777,ColumnStatistics{{},1,0,{}});
+        if(fault==4)invalid.at("left").snapshot=SourceSnapshot{"stale",1,"/metadata",1};
+        rejects([&]{estimate_bound_graph(fixture,invalid);});
+    }
+    const auto join=relational_join_fixture();TableCatalog joined;
+    for(const auto &s:join.graph->sources)joined.emplace(s.table,TableDefinition({"/tmp/unknown-join.parquet"},s.definition.schema));
+    check(!estimate_bound_graph(join,joined).at(3).rows.value);
+    check(encode_bound_plan(fixture)==original);
+    RelationalOptimizerOptions off;off.enabled=false;
+    const auto compiled=compile_bound_graph(equality,tables,3,JoinStrategy::Auto,{},off);
+    check(compiled.bindings.back().statistics.rows.value==8);
+    check(compiled.plan.strategy_reason.find("rows=8:estimated")!=std::string::npos);
+    check(compiled.plan.strategy_reason.find("stored_bytes=512")!=std::string::npos);
+}
+void analyzed_source_statistics() {
+    namespace fs=std::filesystem;
+    const auto root=fs::temp_directory_path()/("cspark-statistics-"+std::to_string(getpid()));
+    fs::create_directories(root);
+    struct Cleanup {fs::path root;~Cleanup(){std::error_code error;fs::remove_all(root,error);}} cleanup{root};
+    DuckDBExecutor db((root/"spill").string());
+    const auto a=root/"a' quoted.parquet",b=root/"b.parquet";
+    db.query("COPY (SELECT k::BIGINT AS k,t::VARCHAR AS "+sql_identifier("a\"b")+",from_hex('00ff') AS payload FROM (VALUES (1,'汉'),(2,'ab'),(NULL,NULL)) q(k,t)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
+    db.query("COPY (SELECT k::BIGINT AS k,t::VARCHAR AS "+sql_identifier("a\"b")+",NULL::BLOB AS payload FROM (VALUES (2,'ab'),(3,''),(NULL,NULL)) q(k,t)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
+    const auto ordinary=discover_parquet_table({a,b,a});check(ordinary.statistics->columns.empty());
+    const auto analyzed=discover_parquet_table({a,b,a},true);
+    const auto &statistics=*analyzed.statistics;check(statistics.rows==9 && statistics.data_bytes==ordinary.statistics->data_bytes);
+    check(statistics.columns.at(1).distinct_count==3 && statistics.columns.at(1).null_count==3);
+    check(statistics.columns.at(2).distinct_count==3 && statistics.columns.at(2).null_count==3);
+    check(statistics.columns.at(2).average_width && std::abs(*statistics.columns.at(2).average_width-2.0)<1e-9);
+    check(statistics.columns.at(3).distinct_count==1 && statistics.columns.at(3).null_count==3 && statistics.columns.at(3).average_width==2.0);
+    auto invalid=ordinary;invalid.schema[0].type={TypeKind::Varchar};
+    rejects([&]{collect_parquet_column_statistics(invalid);});check(invalid.statistics->columns.empty());
+    invalid=ordinary;invalid.statistics->rows=8;
+    rejects([&]{collect_parquet_column_statistics(invalid);});check(invalid.statistics->columns.empty());
+    invalid=analyzed;invalid.file_statistics.at(a.string()).rows+=1;
+    rejects([&]{collect_parquet_column_statistics(invalid);});
+    check(invalid.statistics->columns.at(2).average_width==statistics.columns.at(2).average_width);
+    invalid=ordinary;invalid.files.resize(10001,a);
+    rejects([&]{collect_parquet_column_statistics(invalid);});check(invalid.statistics->columns.empty());
+    const auto nulls=root/"nulls.parquet";
+    db.query("COPY (SELECT NULL::VARCHAR AS text FROM range(4)) TO "+sql_string(nulls.string())+" (FORMAT PARQUET)");
+    const auto all_nulls=discover_parquet_table({nulls},true);
+    check(all_nulls.statistics->columns.at(1).distinct_count==0 && all_nulls.statistics->columns.at(1).null_count==4 &&
+        !all_nulls.statistics->columns.at(1).average_width);
+    TableStatistics merged=statistics;add_statistics(merged,statistics);check(merged.rows==18 && merged.columns.empty());
+    const auto empty=root/"empty.parquet";
+    db.query("COPY (SELECT * FROM read_parquet("+sql_string(a.string())+") WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
+    const auto no_rows=discover_parquet_table({empty},true);
+    check(no_rows.statistics->rows==0 && no_rows.statistics->columns.at(1).distinct_count==0 &&
+        no_rows.statistics->columns.at(2).null_count==0 && !no_rows.statistics->columns.at(2).average_width);
+}
 void scan_grouping() {
     namespace fs = std::filesystem;
     const auto root = fs::temp_directory_path() / ("cspark-scan-groups-" + std::to_string(getpid()));
@@ -815,6 +917,8 @@ int main() {
         join_reassociation();
         rbo_rules();
         complete_narrow_matching();
+        relational_statistics_contract();
+        analyzed_source_statistics();
         scan_grouping();
         BoundPlan p; p.source_name = "orders";
         p.source_schema = {{11,"id",{},true},{29,"amount",{},true}};

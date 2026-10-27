@@ -62,10 +62,11 @@ bool run_cluster_cli(int argc,char **argv) {
     if (argc<2) return false;
     const std::string command=argv[1];
     if (command=="coordinator-serve") {
-        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --table NAME=FILE | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--sql-compat on] [--aqe on|off] [--projection-normalization on|off]");
+        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --table NAME=FILE | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--sql-compat on] [--aqe on|off] [--projection-normalization on|off] [--analyze-statistics on|off]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         cspark::NetworkOptions execution_options;
         cspark::RelationalOptimizerOptions optimizer;
+        bool analyze_statistics = false;
         cspark::TableCatalog tables;std::map<std::string,std::string> catalog_tables;
         std::optional<cspark::Endpoint> catalog_endpoint;bool iceberg_metadata=false;
         std::set<std::string> internal_tables;fs::path internal_warehouse;
@@ -73,6 +74,10 @@ bool run_cluster_cli(int argc,char **argv) {
         for(int i=4;i<argc;i+=2) {
             const std::string option=argv[i],value=argv[i+1];
             if(option=="--advertise-host")advertise=value;
+            else if(option=="--analyze-statistics") {
+                require(value=="on" || value=="off","--analyze-statistics requires on or off");
+                analyze_statistics=value=="on";
+            }
             else if(option=="--optimizer-rule") {
                 const auto equal=value.find('=');require(equal!=std::string::npos,"--optimizer-rule requires NAME=on|off");
                 const auto state=value.substr(equal+1);require(state=="on" || state=="off","--optimizer-rule requires NAME=on|off");
@@ -113,7 +118,8 @@ bool run_cluster_cli(int argc,char **argv) {
         require(catalog_tables.empty() || bool(catalog_endpoint),"Catalog tables require --catalog");
         require(internal_tables.empty() || (!iceberg_metadata && !internal_warehouse.empty()),"internal tables require --catalog and --internal-warehouse");
         scan.validate();
-        for(auto &entry:tables)entry.second=cspark::discover_parquet_table(entry.second.files);
+        require(!analyze_statistics || !tables.empty(),"--analyze-statistics on requires a local --table source");
+        for(auto &entry:tables)entry.second=cspark::discover_parquet_table(entry.second.files,analyze_statistics);
         const auto authorize=[roles](const std::string &principal){require(roles.count(principal),"frontend role not authorized");};
         const auto resolve=[tables,catalog_tables,catalog_endpoint,extensions,iceberg_metadata,internal_tables](const std::string &name,std::optional<int64_t> revision) {
             const auto local=tables.find(name);

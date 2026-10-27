@@ -149,3 +149,13 @@ Join 谓词移动和一般重排只进入可证明安全的 Input/Project/Filter
 统计从已解析固定来源 `TableDefinition.statistics` 获取，仅沿不要求额外准入的Project/Filter传递；不折算列宽、不猜选择率，不通过Join/Aggregate/Union/Limit推测输出规模。候选需 stored bytes≤8MiB、rows≤100000、stored bytes×规划分区数≤64MiB。bytes是压缩文件量，不是解压后或Hash表内存，阈值仅为资源启发式；缺失或超限保留原Hash。决策说明记录build侧、来源规模和阈值。
 
 Probe直接输出字段保留已有Hash/Single属性，不保留顺序；Dataset的现有字段来源推导与RDD实际桶映射验证负责后继Hash满足。不凭原始文件数量推导分布，不因广播推断聚合结果或任意子图等价。实际独立输出边界和Exchange复用契约继续保留。
+
+## 来源统计与中间关系估计
+
+`TableStatistics` 保留固定来源的实测 rows、stored bytes，列统计按字段 ID 与类型绑定：NDV 不含 NULL，null_count 是 NULL 行数，average_width 是非 NULL VARCHAR 的 UTF-8 / BLOB 有效载荷平均字节数。全来源 NDV 不能相加；文件行数和存储字节可按袋重数累加，合并时不沿用单文件列统计。固定来源约束与显式采集入口见[扫描规划](../reference/scan-planning.md#显式来源列统计)。
+
+C++ `master/relational_statistics.hpp` / `planning/relational_statistics.cpp` 在 RBO 后、物理选择前计算旁路统计，绑定到 RelationalBinding 并进入 explain 的 strategy reason。行数、列指标分别标记 exact / upper / estimated / unknown；独立 row_upper 只保存有证明的上界。Project 保留行数，直接字段别名沿用列统计，简单常量提供相应界限；一般计算表达式的 NDV 未知。Filter 支持 NULL 测试、列与常量的等值/不等值、NULL 安全等值及 AND/OR：等值按非 NULL 行数 / NDV，布尔组合按独立性假设，向上取整；NULL 谓词遵守三值逻辑。缺失统计、范围或其他未支持谓词保留行数上界；Join、Aggregate 等其他算子的输出行数未知，不凭空猜选择率。过滤后的列统计是估计或上界，不冒充采集事实；均匀分布与独立性假设不能证明某个常量实际存在。
+
+logical_bytes 是行数乘以逐字段 NULL 标记及非 NULL 有效载荷的估计模型；变长宽度缺失采用规划缺省值，溢出为 unknown。它与 Source 的压缩 stored_bytes 分开，不表示 DuckDB vector、Hash 表内存或实际网络字节。每节点最多 256 列提示，说明最多显示前四列。所有新估计目前仅供检查，不改变初始自动 MapJoin、Join 顺序或 AQE；现有自动 MapJoin 仍使用上一节的来源规模门槛。
+
+来源统计不会写入公共 BoundPlan，估计不会新增 Task/ExecutionPlan wire 字段、持久 Catalog 存储或 Shuffle 列统计。现有 AQE 继续读取已选中有效输出的实际 rows/bytes；未来全局 Shuffle NDV 必须用可合并 sketch 或实际全局去重，不能累加各分区 NDV。实现与验收见[来源统计切片](../work-items/source-statistics.md)。

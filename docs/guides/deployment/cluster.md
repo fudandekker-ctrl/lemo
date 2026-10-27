@@ -192,3 +192,7 @@ SQL 支持范围见[能力矩阵](../../development/capabilities.md)；受限 AQ
 输入下载准入、广播 payload、结果保留和本地结果暂存分别计量，不与 DuckDB 内存预算混为一谈。完整分区需能容纳在相应预算内；删除失败或在途发送未排空时不能提前归还容量。字段、默认预算和能力协商见[集群协议参考](../../reference/protocols/cluster.md)。
 
 服务重启不会自动接管所有旧查询；人工续跑、发布核对和表交接见[恢复指南](../recovery.md)。查询执行终态、消费失效和资源释放分别处理。
+
+### 显式分析本地来源统计
+
+explain、sql 和 coordinator-serve 可加 `--analyze-statistics on`，默认 off。开启时对每个本地 `--table NAME=FILE` 固定文件袋分析列 NDV、NULL 数和变长宽度，Coordinator 在启动时做一次；不能仅注册 Catalog 来源而开启。分析是完整扫描和精确去重，有 256 列/10000 文件上限；暂不支持持久化或后台刷新。用途为 explain 的 Source/Project/Filter 估计，不改变现有广播和 AQE 策略。详情见[采集及固定文件约定](../../reference/scan-planning.md#显式来源列统计)。

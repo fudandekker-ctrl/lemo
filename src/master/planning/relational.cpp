@@ -302,6 +302,7 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
     require(partitions > 0 && partitions <= 10000, "partition count");
     auto optimized = optimize_bound_graph(plan, optimizer);
     BoundGraphView view(optimized.plan); GraphBuilder builder;builder.graph.optimizations=optimizer.physical;
+    const auto statistics = estimate_bound_graph(optimized.plan, sources);
     RelationalPlanningResult result; std::map<uint32_t, uint32_t> datasets;
     std::map<uint32_t,std::optional<TableStatistics>> size_hints;
     std::map<uint32_t, RelationalProperties> properties; std::ostringstream reasons;
@@ -529,7 +530,9 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
             for(const auto &field:view.node(node.children[0]).schema)binding.input_fields.emplace(field.id,RelationalField{node.children[0],field.id});
         for (const auto &f : node.schema) binding.fields.emplace(f.id, f.id);
         properties.emplace(id, decision.output); datasets.emplace(id, dataset);
-        if (reasons.tellp() < 16000) reasons << "n" << id << ": " << decision.reason << "; ";
+        binding.statistics = statistics.at(id);
+        if (reasons.tellp() < 16000) reasons << "n" << id << ": " << decision.reason << "; statistics "
+            << describe_relational_statistics(binding.statistics) << "; ";
         binding.decision = std::move(decision); result.bindings.push_back(std::move(binding));
     }
     // An omitted complete Sort cannot remain an identity-alias boundary.

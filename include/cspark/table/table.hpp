@@ -15,8 +15,12 @@ std::vector<ParquetRowGroup> parquet_row_groups(const std::filesystem::path &fil
 // row-group hints; leaves the source unchanged on failure. Empty sources skip DB setup.
 void collect_local_row_groups(TableDefinition &source, uint64_t max_groups = 10000);
 void add_statistics(TableStatistics &total, const TableStatistics &file);
+// Explicit full data scan over the fixed local Parquet bag (including repeats).
+// Does not sum per-file NDV. Publishes all column hints atomically after checking
+// row totals and schemas. At most 256 columns; no catalog persistence or wire change.
+void collect_parquet_column_statistics(TableDefinition &source);
 
 // Reads each local Parquet file's schema, rejects unsupported/mixed structures.
 // Ordinal field IDs are query-local until a persistent catalog owns their identity.
-TableDefinition discover_parquet_table(const std::vector<std::filesystem::path> &files);
+TableDefinition discover_parquet_table(const std::vector<std::filesystem::path> &files, bool analyze_columns = false);
 } // namespace cspark
