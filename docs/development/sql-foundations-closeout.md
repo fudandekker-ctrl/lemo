@@ -96,3 +96,5 @@ DISTINCT ON相关标量已沿既有ROW_NUMBER与标量COUNT守卫补齐纯等值
 纯等值相关的固定非负ORDER BY LIMIT/OFFSET已接既有ROW_NUMBER/RANK窗口切片，支持标量/量化、普通DISTINCT、DISTINCT ON及显式分组/HAVING后再裁剪、WITH TIES和ALL/NULL边界；原关系先完成，窗口行号与同序排名分别处理跳过/结束。纯全局COUNT/MIN/MAX及HAVING也按至多一行结果保留/删除接入，正数OFFSET/LIMIT 0删除结果，不能改成空聚合输入。动态边界及可失败RHS等仍列具体实现边界。没有删除有界输入来扩大支持。
 
 原PREPARE成功/EXECUTE失败的纯等值相关参数切片缺口已接入v67消费守卫与符号边界关系转换。custom/generic矩阵覆盖标量、量化、聚合、EXISTS、DISTINCT/分组/同序选行、空域、NULL和有限消费；动态结束位置在精确20位NUMERIC域计算，不溢出BIGINT或冻结缓存参数。其他行相关/可失败边界仍属具体实现事项，不是等待用户架构决定。
+
+组合复核修复了普通单引用CTE中未选CASE仍触发参数切片负值错误的问题：在添加内部守卫前展开受控简单投影，MATERIALIZED保持原生产域。两种缓存模式46条结果/4条需求错误与原CTE专项通过；嵌套参数切片的边界状态提升仍PREPARE 0A000，不能并入既有纯基数提升或标为架构阻塞。

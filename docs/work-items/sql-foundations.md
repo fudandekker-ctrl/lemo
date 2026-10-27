@@ -1152,3 +1152,16 @@ runs/pg-resident-aw647gpp/parameter-slice-acceptance.json / parameter-slice-type
 parameter-slice-core.log选中的pg_adapter/module_boundaries通过；其首次bound_plan二进制未新链接，不将该项当作当前源码证据。parameter-slice-bound-build.log重链接后parameter-slice-bound-current.log实际bound_plan 1/1通过（3.02秒），未重复其他已通过检查。Python语法、diff及改动链接检查通过；最后只更新注释/文档，功能未改，无无关全量/性能/物理多机验收。先前参数失败诊断JSON保留，当前parameter-slice-audit入口已转为成功验收别名。初始批量编辑断言未落盘时的parameter-slice-first.log仍是旧制品诊断，不作实现验收。
 
 本批接入的是纯等值相关、外部整数参数及受控边界表达式。行相关/可失败边界、一般可失败RHS、共享/复杂消费等其他未证明形状仍有普通实现工作；当前main新鲜核对仍e230bbf未额外整合。未推送，总目标active。
+
+
+## 单引用CTE投影中的参数切片消费域
+
+基线ed9295e。slice-combination-stages.log / runs/pg-resident-khx7l90h/slice-combination-audit.json记录八种组合：普通/共享CTE、集合、JOIN及消费边界，嵌套参数切片在PREPARE为0A000；另确认普通单引用CTE的未选CASE在负边界下错误报OFFSET，独立PG不报错。CTE先变成RTE_SUBQUERY，其子目标随后加入VOLATILE签名的内部守卫，阻止PG原本可做的投影拉起，制造了错误的独立求值域。
+
+尝试提前调用PG pull_up_subqueries需要未建立的PlannerInfo上下文，cte-guard-scope-first.log和对应frontend/postgres.log确认测试后台SIGSEGV及清理超时。这是实现试验失败，不是环境或SQL验收；该尝试已完整撤回，最终源码不调用该规划例程，也不新增PlannerInfo状态。仅对本轮创建的runs/pg-resident-o0snv48y测试服务器用pg_ctl immediate停止，确认server stopped，未操作其他服务或删除证据。
+
+最终inline_cte_projection只在单引用、单一直接来源的简单投影上，使用现有重写工具按输出位置替换Var，调整嵌套层级和范围表索引、合并RTE权限记录、删除已展开的中间RTE；保留原目标名与外层CASE/COALESCE/BOOL域，再添加owned检查。parent/producer的分组、窗口、排序/截断、集合、安全或join边界不强行拉起；MATERIALIZED与多引用不套用该规则。没有修改函数真实易变性标记、取消守卫或绕过权限。
+
+cte-projection-build.log功能模块构建通过（仅既有copyObject指针类型警告）。runs/pg-resident-w9dnt5_m/cte-slice-demand-acceptance.json / cte-projection-delivery.log实际46条独立PG结果、4条需求错误：custom/generic，CASE/COALESCE/布尔短路、NOT MATERIALIZED、列别名、无FROM单行源、真实mapped关系与WHERE。未消费负边界不报错；实际选用结果及显式MATERIALIZED仍与PG一样报OFFSET。原runs/pg-resident-22hybo8w/cte-inline-acceptance.json 14结果/4门禁、runs/pg-resident-ncyg32i0/cte-shared-acceptance.json 24结果/5门禁及原三种保存恢复检查通过；cte-projection-core.log pg_adapter/module_boundaries 2/2通过。Python语法、diff与改动链接检查通过，不跑无关全量或性能。
+
+runs/pg-resident-wqnwa7j1/slice-combination-audit.json保留修复后的组合诊断：普通CTE未选CASE已匹配；嵌套参数切片仍在PREPARE报volatile scalar subquery unsupported，实际来自内部SliceBounds签名。现有nested ScalarValue提升仅承载多行状态；后续需保留边界错误类别、所在消费域及与父基数检查的先后，不能删除守卫或统一改成基数错误。该项是普通实现缺口，总目标继续active；未推送。

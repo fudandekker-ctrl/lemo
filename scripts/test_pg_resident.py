@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -763,7 +763,7 @@ def main():
             (root/'values-subqueries-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'recovery':recovery,'cached_relation_acl_revocation':True,'large_bound_bytes':len(large_wire.encode()),'workers':[worker_endpoint,peer_endpoint],'semantics':'existing scalar/mark producers plus complete-input VALUES; unsafe producer/cardinality/cell evaluation remains explicit gate'},indent=2)+'\n')
             print('PASS parameterized VALUES '+str(len(evidence))+' SQL queries',flush=True)
             return
-        if args.case in ('parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
+        if args.case in ('cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
             evidence=[];error_evidence=[]
             oracle_data=root/'aggregate-oracle';run([install/'bin/initdb','-D',oracle_data,'-A','trust','--no-locale','--encoding=UTF8'])
             oracle_log=(root/'aggregate-oracle.log').open('w');logs.append(oracle_log)
@@ -795,6 +795,64 @@ def main():
                         except Exception:raise AssertionError((sql,actual,wanted))
                         assert abs(av-bv)<=Decimal('1e-10')*max(1,abs(bv)),(sql,actual,wanted)
                 evidence.append({'sql':sql,'rows':len(rows)});return expected
+            if args.case=='cte-slice-demand':
+                rhs='(VALUES (1,70,1),(1,80,2),(2,90,1)) b(k,v,s)'
+                lhs='(VALUES (1),(2),(3)) a(k)'
+                value=f'(SELECT b.v FROM {rhs} WHERE b.k=a.k ORDER BY b.s LIMIT $1 OFFSET $2)'
+                body=f'SELECT a.k,{value} v FROM {lhs}'
+                failures=[]
+                for mode in ['force_custom_plan','force_generic_plan']:
+                    query('SET plan_cache_mode='+mode);oracle('SET plan_cache_mode='+mode)
+                    cases=[
+                        ('case',f'WITH x AS ({body}) SELECT k,CASE WHEN k>0 THEN 7 ELSE v END FROM x ORDER BY k'),
+                        ('coalesce',f'WITH x AS ({body}) SELECT k,COALESCE(k,v) FROM x ORDER BY k'),
+                        ('boolean',f'WITH x AS ({body}) SELECT k,k>0 OR v>0 FROM x ORDER BY k'),
+                        ('explicit',f'WITH x AS NOT MATERIALIZED ({body}) SELECT k,CASE WHEN k>0 THEN 7 ELSE v END FROM x ORDER BY k'),
+                        ('columnalias',f'WITH x(external_k,external_v) AS ({body}) SELECT external_k,CASE WHEN external_k>0 THEN 7 ELSE external_v END FROM x ORDER BY external_k'),
+                        ('one_row',f'WITH x AS (SELECT 1 k,(SELECT b.v FROM {rhs} WHERE b.k=1 ORDER BY b.s LIMIT $1 OFFSET $2) v) SELECT k,CASE WHEN k>0 THEN 7 ELSE v END FROM x ORDER BY k'),
+                        ('mapped','WITH x AS (SELECT a.id k,(SELECT b.amount FROM business.items b WHERE b.id=a.id ORDER BY b.amount LIMIT $1 OFFSET $2) v FROM business.items a WHERE a.id BETWEEN 1 AND 2) SELECT k,CASE WHEN k>0 THEN 7 ELSE v END FROM x ORDER BY k'),
+                    ]
+                    for name,sql in cases:
+                        prepare=f'PREPARE cte_{name}(bigint,bigint) AS '+sql;query(prepare);oracle(prepare.replace('business.items','items'))
+                        for arguments in ['1,0','0,1','-1,-1']:check(f'EXECUTE cte_{name}({arguments})')
+                        query('DEALLOCATE cte_'+name);oracle('DEALLOCATE cte_'+name)
+                    for name,sql in [
+                        ('demand',f'WITH x AS ({body}) SELECT k,CASE WHEN k=1 THEN v ELSE 7 END FROM x ORDER BY k'),
+                        ('materialized',f'WITH x AS MATERIALIZED ({body}) SELECT k,CASE WHEN k>0 THEN 7 ELSE v END FROM x ORDER BY k'),
+                    ]:
+                        prepare=f'PREPARE cte_{name}(bigint,bigint) AS '+sql;query(prepare);oracle(prepare);check(f'EXECUTE cte_{name}(1,0)')
+                        execute=f'EXECUTE cte_{name}(-1,-1)';rows,errors,_,_=client.query(execute);_,pg_errors,_,_=oracle_client.query(execute)
+                        assert errors and 'OFFSET must not be negative' in errors[0]['M'] and pg_errors and 'OFFSET must not be negative' in pg_errors[0]['M'],(execute,rows,errors,pg_errors)
+                        failures.append({'mode':mode,'sql':execute,'cpp':errors[0]['C'],'pg':pg_errors[0]['C']})
+                        query('DEALLOCATE cte_'+name);oracle('DEALLOCATE cte_'+name)
+                (root/'cte-slice-demand-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':failures},indent=2)+'\n')
+                print('PASS CTE slice demand '+str(len(evidence))+' PG results and '+str(len(failures))+' demand errors',flush=True);return
+            if args.case=='slice-combination-audit':
+                rhs='(VALUES (1,7,1),(1,8,2),(2,9,1)) b(k,v,s)'
+                lhs='(VALUES (1),(2),(3)) a(k)'
+                value=f'(SELECT b.v FROM {rhs} WHERE b.k=a.k ORDER BY b.s LIMIT $1 OFFSET $2)'
+                bodies=[
+                    ('inline',f'WITH x AS (SELECT a.k,{value} v FROM {lhs}) SELECT k,v FROM x ORDER BY k'),
+                    ('shared',f'WITH x AS MATERIALIZED (SELECT a.k,{value} v FROM {lhs}) SELECT l.k,l.v,r.v FROM x l JOIN x r ON l.k=r.k ORDER BY l.k'),
+                    ('set',f'SELECT a.k,{value} v FROM {lhs} UNION ALL SELECT 4,NULL::integer ORDER BY 1'),
+                    ('join',f'SELECT a.k,{value} v FROM {lhs} LEFT JOIN (VALUES (1),(2)) c(k) ON a.k=c.k ORDER BY a.k'),
+                    ('inline_unread',f'WITH x AS (SELECT a.k,{value} v FROM {lhs}) SELECT CASE WHEN l.k>0 THEN 7 ELSE l.v END FROM x l ORDER BY l.k'),
+                    ('nested',f'SELECT a.k,(SELECT (SELECT c.v FROM (VALUES (1,7,1),(1,8,2),(2,9,1)) c(k,v,s) WHERE c.k=b.k ORDER BY c.s LIMIT $1 OFFSET $2) FROM (VALUES (1),(2),(3)) b(k) WHERE b.k=a.k) FROM {lhs} ORDER BY a.k'),
+                    ('shared_prefix',f'WITH x AS MATERIALIZED (SELECT a.k,{value} v FROM {lhs}) SELECT k,v FROM x ORDER BY k DESC LIMIT 1'),
+                    ('shared_unread',f'WITH x AS MATERIALIZED (SELECT a.k,{value} v FROM {lhs}) SELECT CASE WHEN l.k>0 THEN 7 ELSE l.v END FROM x l ORDER BY l.k'),
+                ]
+                probes=[]
+                for name,body in bodies:
+                    sql=f'PREPARE comb_{name}(bigint,bigint) AS '+body;oracle(sql);_,prepare_errors,_,_=client.query(sql)
+                    if prepare_errors:
+                        probes.append({'name':name,'stage':'PREPARE','sql':sql,'errors':prepare_errors});oracle('DEALLOCATE comb_'+name);continue
+                    for arguments in ['1,0','0,1','-1,-1']:
+                        sql=f'EXECUTE comb_{name}({arguments})';expected,pg_errors,_,_=oracle_client.query(sql);rows,errors,_,_=client.query(sql)
+                        if not errors and not pg_errors:assert rows==expected,(sql,rows,expected)
+                        probes.append({'name':name,'sql':sql,'expected':expected,'pg_errors':pg_errors,'rows':rows,'errors':errors,'matched':not errors and not pg_errors and rows==expected})
+                    query('DEALLOCATE comb_'+name);oracle('DEALLOCATE comb_'+name)
+                (root/'slice-combination-audit.json').write_text(json.dumps({'probes':probes},indent=2)+'\n')
+                print('AUDIT slice combinations '+str(len(probes))+' probes recorded',flush=True);return
             if args.case=='slice-guard':
                 results=[]
                 for mode in ['force_custom_plan','force_generic_plan']:

@@ -786,6 +786,24 @@ static bool inline_cte_reference(Node *node,InlineCte *context) {
     }
     return expression_tree_walker(node,inline_cte_reference,context);
 }
+/* Expand a single-reference projection before owned checks add artificial
+ * volatility. Keep grouping, ordering, joins and security boundaries intact. */
+static bool inline_cte_projection(Query *query,int index) {
+    if(query->groupClause || query->groupingSets || query->havingQual || query->hasAggs || query->hasWindowFuncs || query->hasRowSecurity || list_length(query->jointree->fromlist)!=1)return false;
+    Node *source=linitial(query->jointree->fromlist);if(!IsA(source,RangeTblRef) || ((RangeTblRef *)source)->rtindex!=index)return false;
+    RangeTblEntry *rte=list_nth(query->rtable,index-1);if(rte->rtekind!=RTE_SUBQUERY || rte->lateral || rte->security_barrier)return false;
+    Query *body=rte->subquery;
+    if(!body || !body->hasSubLinks || body->hasAggs || body->groupClause || body->groupingSets || body->havingQual || body->windowClause || body->hasTargetSRFs || body->distinctClause || body->sortClause || body->limitCount || body->limitOffset || body->setOperations || body->cteList || body->rowMarks || body->hasRowSecurity || contain_volatile_functions((Node *)body))return false;
+    if(list_length(body->jointree->fromlist)>1 || (body->jointree->fromlist && !IsA(linitial(body->jointree->fromlist),RangeTblRef)))return false;
+    body=copyObject(body);OffsetVarNodes((Node *)body,list_length(query->rtable),0);IncrementVarSublevelsUp((Node *)body,-1,1);
+    bool sublinks=query->hasSubLinks;Query *rewritten=(Query *)ReplaceVarsFromTargetList((Node *)query,index,0,rte,body->targetList,REPLACEVARS_REPORT_ERROR,0,&sublinks);
+    rewritten->hasSubLinks|=sublinks || body->hasSubLinks;rewritten->hasRowSecurity|=body->hasRowSecurity;
+    rewritten->jointree->fromlist=body->jointree->fromlist;rewritten->jointree->quals=(Node *)make_and_qual(rewritten->jointree->quals,body->jointree->quals);
+    CombineRangeTables(&rewritten->rtable,&rewritten->rteperminfos,body->rtable,body->rteperminfos);
+    rewritten->rtable=list_delete_nth_cell(rewritten->rtable,index-1);
+    for(int old=index+1;old<=list_length(rewritten->rtable)+1;++old)ChangeVarNodes((Node *)rewritten,old,old-1,0);
+    *query=*rewritten;return true;
+}
 static void inline_safe_ctes(Query *query) {
     ListCell *cell;List *retained=NIL;
     if(query->hasRecursive || query->hasModifyingCTE)cspark_pg_unsupported("recursive/modifying CTE unsupported");
@@ -799,7 +817,13 @@ static void inline_safe_ctes(Query *query) {
             if(contain_mutable_functions((Node *)body))cspark_pg_unsupported("materialized CTE requires immutable SELECT");
             retained=lappend(retained,cte);continue;
         }
+        int projection=0;
+        if(cte->cterefcount==1 && body->hasSubLinks && list_length(query->jointree->fromlist)==1 && IsA(linitial(query->jointree->fromlist),RangeTblRef)){
+            int index=((RangeTblRef *)linitial(query->jointree->fromlist))->rtindex;RangeTblEntry *r=list_nth(query->rtable,index-1);
+            if(r->rtekind==RTE_CTE && r->ctelevelsup==0 && !strcmp(r->ctename,cte->ctename))projection=index;
+        }
         context.cte=cte;context.levels=-1;inline_cte_reference((Node *)query,&context);
+        if(projection)inline_cte_projection(query,projection);
     }
     query->cteList=retained;
 }

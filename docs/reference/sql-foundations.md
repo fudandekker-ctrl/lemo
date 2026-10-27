@@ -191,6 +191,8 @@ v50保留v49字节布局，校验器及master新造片段保留最低版本；�
 
 PG保留显式MATERIALIZED的不可变、无副作用、非递归SELECT；这是PG前端的保留控制，不宣称Spark采用同一语法。默认不可变多引用与NOT MATERIALIZED仍沿第一步安全内联，符合已采用的Spark InlineCTE方向，不将所有默认多引用强制物化。volatile、一般STABLE、修改/递归/锁行及非可内联SQL/非SQL UDF仍拒绝；不借此改变既有表达式白名单或释放一般关联Apply。该切片不是Spark任意公共子计划canonicalize/ReuseExchangeAndSubquery的完整实现；自动公共子计划复用及成本选择仍待扩展。
 
+单引用CTE的简单投影若含子链接，在添加内部消费守卫之前按列位置展开到消费者，保留原CASE、COALESCE和布尔短路域，避免签名函数的人工VOLATILE标记把它变成新的求值屏障。该展开限单一直接来源、无分组/窗口/排序/截断/集合与安全屏障的投影，范围表索引、子链接层级、别名及权限记录一起调整，不按显示名或SQL文本替换。显式MATERIALIZED不展开，仍按其生产域检查错误；多引用与其他复杂形状不套用这条规则。
+
 QueryScope新增词法父作用域与CTE定义集合，按ctelevelsup和名称绑定定义，按列位置而非显示名追踪输出。转换按CTE体与派生输入优先，再更新CTE/RTE列OID/typmod/collation和外层Var；聚合/除法变为自有DOUBLE或固定DECIMAL时，缓存Describe仍与公共Schema一致。共享作用域只在PG当前转换中存在，真实来源在每个验证上下文中去重编号；标量子查询验证暂用自己的编号后恢复父上下文，防多来源CTE编号串位。作用域深度/数量及PG栈检查保留；原函数ACL身份在任何内联/数值重写前保存，表/函数权限在规划及Portal适配重检，缓存不能绕过撤权。
 
 固定PG17.4源码`optimizer/plan/subselect.c:SS_process_ctes`的CTE_SUBLINK使用特殊setParam作生产者间通信，不能当普通标量结果。converter跳过该特殊InitPlan值路径，只用CteScan.ctePlanId索引自有PlannedStmt子计划并有循环/范围围栏；一个生产者仅转换一次。每个CteScan按生产者可见输出位置生成自己的Project/谓词，C++适配器将SHARED_ROOT私有标记变为BoundPlan v5共享根元数据，不把PG指针/OID/slot/cteParam送入公共图。PG Sort/Hash/Material选择仍不决定分布式实现；master沿既有根标记和Dataset/RDD选择中立物化与分支布局，Worker不感知CTE。无需修改PG Portal ABI2核心补丁或Task/ExecutionPlan版本，模块/master仍需匹配v5能力。
@@ -565,3 +567,5 @@ LIMIT 0把原纯输入置空，保留关系/函数权限身份和包装的相关
 
 
 运行期边界守卫的底层契约已完成LocalPlan v67：`__cspark_slice_bounds(value, limit, offset)`仅在消费时依次检查OFFSET/LIMIT负值，NULL边界有效，value类型与NULL性原样保留；不能因value为NULL就略过负值检查。Worker原生表达式直接执行，不转回PG或通过业务SQL生成执行。CASE未选分支与空外层输入已有聚焦证明。PG签名转换桥已接入，新部署建立仅供转换的pg_catalog.cspark_slice_bounds(anyelement,bigint,bigint)，PG函数体拒绝计算；实际表达式仍由C++执行。直接守卫已验证Portal绑定、force_custom_plan/force_generic_plan、缓存撤权、VALUES与有限投影消费。普通VALUES即使没有PARAM_EXEC，只要含消费守卫也沿单行种子与延迟消费路径处理；需要完整排序时不能截断未选行。该桥现已用于上述受控参数化切片改写；generic/custom缓存、空域/需求与精度/权限均有专项对照。见[协议](protocols/task.md#localplan-v67-切片边界消费守卫)。
+
+嵌套参数切片仍有具体缺口：内层cspark_slice_bounds进入外层标量生产者时，现有提升只携带基数状态，尚不能携带边界错误类别/需求域，PREPARE仍0A000。此处的volatile拒绝来自内部守卫签名，不是发现用户函数有真实易变副作用；不能靠删除守卫或把边界错误伪装成多行错误来放行。
