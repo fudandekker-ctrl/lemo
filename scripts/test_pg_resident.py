@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -763,7 +763,7 @@ def main():
             (root/'values-subqueries-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'recovery':recovery,'cached_relation_acl_revocation':True,'large_bound_bytes':len(large_wire.encode()),'workers':[worker_endpoint,peer_endpoint],'semantics':'existing scalar/mark producers plus complete-input VALUES; unsafe producer/cardinality/cell evaluation remains explicit gate'},indent=2)+'\n')
             print('PASS parameterized VALUES '+str(len(evidence))+' SQL queries',flush=True)
             return
-        if args.case in ('global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
+        if args.case in ('constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
             evidence=[];error_evidence=[]
             oracle_data=root/'aggregate-oracle';run([install/'bin/initdb','-D',oracle_data,'-A','trust','--no-locale','--encoding=UTF8'])
             oracle_log=(root/'aggregate-oracle.log').open('w');logs.append(oracle_log)
@@ -795,6 +795,43 @@ def main():
                         except Exception:raise AssertionError((sql,actual,wanted))
                         assert abs(av-bv)<=Decimal('1e-10')*max(1,abs(bv)),(sql,actual,wanted)
                 evidence.append({'sql':sql,'rows':len(rows)});return expected
+            if args.case=='constant-slice':
+                rhs='(VALUES (1,7,1),(1,8,2),(1,9,3),(2,NULL::integer,1)) b(k,v,s)'
+                lhs='(VALUES (1),(2),(3)) a(k)'
+                for limit,offset in [('1+0','3-2'),('6/3','5%2'),('2*2-3','-(-1)'),('9223372036854775806::bigint+1','1'),('1','NULL::bigint+1'),('NULL::bigint+1','1'),("'-9223372036854775808'::bigint % -1",'0'),("'2'::smallint+'1'::smallint",'1')]:
+                    check(f'SELECT a.k,8 IN(SELECT b.v FROM {rhs} WHERE b.k=a.k ORDER BY b.s LIMIT ({limit}) OFFSET ({offset})) FROM {lhs} ORDER BY a.k')
+                    check(f'SELECT a.k,(SELECT COUNT(*) FROM {rhs} WHERE b.k=a.k LIMIT ({limit}) OFFSET ({offset})) FROM {lhs} ORDER BY a.k')
+                errors_checked=[]
+                for bound,code in [('1/0','22012'),('2147483647+1','22003'),("'9223372036854775807'::bigint+1",'22003'),("'-9223372036854775808'::bigint / -1",'22003'),("'32767'::smallint+'1'::smallint",'22003')]:
+                    sql=f'SELECT a.k,(SELECT b.v FROM {rhs} WHERE b.k=a.k ORDER BY b.s LIMIT ({bound})) FROM {lhs} ORDER BY a.k'
+                    rows,errors,_,_=client.query(sql);_,pg_errors,_,_=oracle_client.query(sql)
+                    assert errors and errors[0]['C'] in (code,'0A000') and pg_errors and pg_errors[0]['C']==code,(sql,rows,errors,pg_errors)
+                    errors_checked.append({'sql':sql,'cpp':errors[0]['C'],'pg':code})
+                (root/'constant-slice-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':errors_checked},indent=2)+'\n')
+                print('PASS constant slice '+str(len(evidence))+' PG results and '+str(len(errors_checked))+' arithmetic error/gate boundaries',flush=True);return
+            if args.case=='parameter-slice-audit':
+                rhs='(VALUES (1,7,1),(1,8,2),(2,9,1)) b(k,v,s)'
+                lhs='(VALUES (1),(2),(3)) a(k)'
+                probes=[]
+                for name,body in [
+                    ('scalar',f'SELECT a.k,(SELECT b.v FROM {rhs} WHERE b.k=a.k ORDER BY b.s LIMIT $1 OFFSET $2) FROM {lhs} ORDER BY a.k'),
+                    ('quantified',f'SELECT a.k,7 IN(SELECT b.v FROM {rhs} WHERE b.k=a.k ORDER BY b.s LIMIT $1 OFFSET $2) FROM {lhs} ORDER BY a.k'),
+                    ('aggregate',f'SELECT a.k,(SELECT COUNT(*) FROM {rhs} WHERE b.k=a.k LIMIT $1 OFFSET $2) FROM {lhs} ORDER BY a.k'),
+                ]:
+                    sql=f'PREPARE slice_{name}(bigint,bigint) AS '+body
+                    oracle(sql);rows,errors,_,_=client.query(sql)
+                    results=[]
+                    if errors:
+                        assert errors[0]['C']=='0A000',(sql,rows,errors)
+                    else:
+                        for arguments in ['1,0','0,1','1,1','NULL,NULL']:
+                            execute=f'EXECUTE slice_{name}({arguments})';expected,pg_errors,_,_=oracle_client.query(execute);actual,failures,_,_=client.query(execute)
+                            if failures:assert failures[0]['C']=='0A000',(execute,failures)
+                            else:assert not pg_errors and actual==expected,(execute,actual,expected,pg_errors)
+                            results.append({'execute':execute,'expected':expected,'pg_errors':pg_errors,'actual':actual,'errors':failures})
+                    probes.append({'sql':sql,'prepare_errors':errors,'executions':results})
+                (root/'parameter-slice-audit.json').write_text(json.dumps({'probes':probes},indent=2)+'\n')
+                print('AUDIT parameter slice stages recorded for three prepared shapes',flush=True);return
             if args.case=='global-aggregate-slice':
                 rhs='(VALUES (1,7),(1,8),(2,NULL::integer)) b(k,v)'
                 lhs='(VALUES (1,2),(2,NULL::integer),(3,0),(NULL::integer,0)) a(k,v)'

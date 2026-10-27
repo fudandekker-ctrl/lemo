@@ -1,5 +1,6 @@
 #include "internal.h"
 #include <utils/timestamp.h>
+#include <common/int.h>
 #include <utils/fmgroids.h>
 #include <parser/parsetree.h>
 #include <parser/parse_coerce.h>
@@ -2014,10 +2015,42 @@ static Query *correlated_distinct_relation(Query *original,const DecorrelateCont
 }
 /* Fixed slicing is evaluated after the original DISTINCT/grouped relation.
  * Row numbers skip input rows; peer ranks retain WITH TIES at the end. */
+/* Prove closed integer arithmetic without executing a cast/function or
+ * catching SQL errors. Respect the PG operator's result width, not just int64. */
+static Const *fixed_slice_integer(Node *node) {
+    if(!node)return NULL;check_stack_depth();Oid type=exprType(node);
+    if(type!=INT2OID && type!=INT4OID && type!=INT8OID)return NULL;
+    if(IsA(node,Const))return (Const *)node;
+    int64 result=0;bool null=false;
+    if(IsA(node,FuncExpr)){
+        FuncExpr *cast=(FuncExpr *)node;if(list_length(cast->args)!=1 || cast->funcformat==COERCE_EXPLICIT_CALL)return NULL;
+        Const *value=fixed_slice_integer(linitial(cast->args));if(!value)return NULL;
+        if(!((value->consttype==INT2OID && ((type==INT4OID && cast->funcid==F_INT4_INT2) || (type==INT8OID && cast->funcid==F_INT8_INT2))) || (value->consttype==INT4OID && type==INT8OID && cast->funcid==F_INT8_INT4)))return NULL;
+        null=value->constisnull;result=null?0:value->consttype==INT2OID?DatumGetInt16(value->constvalue):DatumGetInt32(value->constvalue);
+    }else if(IsA(node,OpExpr)){
+        OpExpr *op=(OpExpr *)node;char *name=get_opname(op->opno);int count=list_length(op->args);
+        if(!name || get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE || !func_strict(get_opcode(op->opno)) || (count!=1 && count!=2))return NULL;
+        if(strcmp(name,"+") && strcmp(name,"-") && strcmp(name,"*") && strcmp(name,"/") && strcmp(name,"%"))return NULL;
+        if(count==1 && strcmp(name,"+") && strcmp(name,"-"))return NULL;
+        Const *a=fixed_slice_integer(linitial(op->args)),*b=count==2?fixed_slice_integer(lsecond(op->args)):NULL;if(!a || (count==2 && !b))return NULL;
+        null=a->constisnull || (b && b->constisnull);
+        if(!null){int64 left=a->consttype==INT2OID?DatumGetInt16(a->constvalue):a->consttype==INT4OID?DatumGetInt32(a->constvalue):DatumGetInt64(a->constvalue);
+            int64 right=!b?0:b->consttype==INT2OID?DatumGetInt16(b->constvalue):b->consttype==INT4OID?DatumGetInt32(b->constvalue):DatumGetInt64(b->constvalue);
+            if(count==1){if(!strcmp(name,"-")){if(pg_sub_s64_overflow(0,left,&result))return NULL;}else result=left;}
+            else if(!strcmp(name,"+")){if(pg_add_s64_overflow(left,right,&result))return NULL;}
+            else if(!strcmp(name,"-")){if(pg_sub_s64_overflow(left,right,&result))return NULL;}
+            else if(!strcmp(name,"*")){if(pg_mul_s64_overflow(left,right,&result))return NULL;}
+            else {if(right==0)return NULL;if(left==PG_INT64_MIN && right==-1){if(!strcmp(name,"/"))return NULL;result=0;}else result=!strcmp(name,"/")?left/right:left%right;}
+        }
+    }else return NULL;
+    if(!null && ((type==INT2OID && (result<PG_INT16_MIN || result>PG_INT16_MAX)) || (type==INT4OID && (result<PG_INT32_MIN || result>PG_INT32_MAX))))return NULL;
+    if(null)return makeNullConst(type,-1,InvalidOid);
+    return makeConst(type,-1,InvalidOid,type==INT2OID?2:type==INT4OID?4:8,type==INT2OID?Int16GetDatum((int16)result):type==INT4OID?Int32GetDatum((int32)result):Int64GetDatum(result),false,true);
+}
 static bool fixed_slice_bounds(Query *query,int64 *skip,bool *finite,int64 *take) {
     *skip=0;*take=0;*finite=false;Node *bounds[2]={query->limitOffset,query->limitCount};
-    for(int i=0;i<2;++i){if(!bounds[i])continue;if(!integer_series_fixed_argument(bounds[i]))return false;
-        Node *bound=eval_const_expressions(NULL,bounds[i]);if(!IsA(bound,Const) || ((Const *)bound)->consttype!=INT8OID)return false;
+    for(int i=0;i<2;++i){if(!bounds[i])continue;Node *bound=(Node *)fixed_slice_integer(bounds[i]);
+        if(!bound){if(!integer_series_fixed_argument(bounds[i]))return false;bound=eval_const_expressions(NULL,bounds[i]);}if(!IsA(bound,Const) || ((Const *)bound)->consttype!=INT8OID)return false;
         Const *value=(Const *)bound;if(value->constisnull)continue;int64 number=DatumGetInt64(value->constvalue);if(number<0)return false;
         if(i){*take=number;*finite=true;}else *skip=number;
     }return true;

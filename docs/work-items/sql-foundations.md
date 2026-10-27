@@ -1102,3 +1102,16 @@ correlated-slice-fixed.log暴露LIMIT 0的外层恒假在canonicalize_qual中抹
 global-aggregate-slice-build.log模块构建通过（仅既有copyObject指针类型警告）。runs/pg-resident-k8bu1_8f/global-aggregate-slice-acceptance.json实际24条独立PG结果与2条0A000门禁，覆盖COUNT/MIN的空输入及实际NULL、LIMIT 0/1、正数OFFSET、ALL/NULL、仅OFFSET、WITH TIES、HAVING COUNT=0、IN/NOT IN的NULL左值、EXISTS和ROLLUP；可失败SUM及MIN除零即使LIMIT 0仍受控，不删除表达式绕过原准入。
 
 同一制品runs/pg-resident-3fv97ibd/aggregate-quantified-acceptance.json的19条全局聚合量化/HAVING结果通过；runs/pg-resident-w6w_x_c5/correlated-slice-acceptance.json的22条结果、2基数错误、2 ACL拒绝通过，验证共享边界提取没有破坏普通关系切片。Python语法与diff/改动链接检查通过；前批pg_adapter/module_boundaries 2/2为历史复用，本批未重复执行，不宣称全量回归。动态边界与一般可失败RHS等继续推进；当前main新鲜核对仍e230bbf未额外整合。未推送，总目标active。
+
+
+## 闭合整数边界表达式与参数化切片阶段诊断
+
+基线5e24b81。新增fixed_slice_integer为固定LIMIT/OFFSET证明闭合整数表达式：只接受固定pg_catalog严格整数运算与既有无损扩宽，支持一元正负、加减乘除/取模，使用PG的有符号64位溢出检查并按每个节点SMALLINT/INTEGER/BIGINT实际结果宽度再检查。不能把int4中间溢出因最终转换int8就视为安全；MIN/-1除法拒绝、对应取模按PG得到0，NULL只在全部子表达式已证明安全后传播。不执行用户函数/转换或捕获SQL异常来作证明，未证明表达式仍走原准入。
+
+constant-slice-build.log构建通过（仅既有copyObject指针类型警告）；runs/pg-resident-vpgz55qm/constant-slice-acceptance.json实际16条独立PG结果、5条错误/门禁：混合算术、整数除法/取模、一元负号、INT64上界、NULL、SMALLINT以及关系/全局聚合两条路径。四条除零/溢出保留PG22012/22003；BIGINT最小值除以int4 -1仍0A000而PG22003，明确记录为错误码/准入未对齐，不把它称为错误语义完全等价。constant-slice-delivery.log首轮错误断言失败保留，修改为区分原SQL错误与受控拒绝后constant-slice-final.log通过，原SQL未变。runs/pg-resident-cfxyg0ga/correlated-slice-acceptance.json的22结果/2基数错误/2 ACL拒绝通过；constant-slice-core.log pg_adapter/module_boundaries 2/2通过。Python语法、diff及改动链接检查通过，无无关全量/恢复/性能重跑。
+
+参数诊断先推翻了PREPARE阶段失败的假设：parameter-slice-audit.log记录错误断言。实际runs/pg-resident-3f6363az/parameter-slice-audit.json / parameter-slice-stages.log证明三种SQL PREPARE均成功，随后标量、量化、全局聚合四组参数EXECUTE（1/0、0/1、1/1、NULL/NULL）共12次均0A000；独立PG给出对应结果。该诊断在本批实现前的5e24b81制品上执行，当前源码的PARAM_EXTERN仍不属于闭合常量证明，没有宣称动态参数能力完成。
+
+运行期最小方案待实现：保留符号边界表达式，由owned_expr按本次Portal绑定值，新增与既有ScalarFamily::ScalarSubqueryValue/Worker延迟守卫相同消费域的边界检查，不冻结缓存Query、不强制custom plan或绕过generic plan。负值检查必须覆盖有外层行但空RHS；外层空输入/未消费CASE分支不能提前报错。切片生产者对无效边界必须避免先发生加减溢出，消费守卫再按SQL边界类别报错；全局聚合沿零/一结果行选择。相关入口：src/frontend/pg/resident.c的analyze、plan_adapter.c的prepare_query/fixed_slice_bounds/owned_expr PARAM_EXTERN/graph_bound，以及include/cspark/common/expression.hpp的ScalarSubqueryValue、src/worker/local_plan.cpp的__cspark_scalar_value。需要注册与序列化兼容检查及必要的版本/新部署更新，不复用标量基数错误来假装LIMIT错误。这是现有架构内的普通实现事项，不是等待用户决定的架构阻塞。
+
+本批未推送，总目标active；参数化边界和一般可失败RHS等继续推进。

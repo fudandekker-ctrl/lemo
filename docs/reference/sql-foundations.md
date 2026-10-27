@@ -551,8 +551,11 @@ PG纯GROUP BY也可能生成Group而非Agg。该初始物理节点统一转换�
 
 LIMIT 0把原纯输入置空，保留关系/函数权限身份和包装的相关键，不能因为外层恒假被折叠而丢掉转换域。普通DISTINCT先去重再编号，DISTINCT ON先按原排序选每组首行再编号，显式分组先聚合/HAVING再编号；候选值/COUNT标量守卫只看切片后的关系，多行即使值相同仍报错，按需消费守卫继续受外层LIMIT/CASE控制。缺组与实际NULL结果保持区别；无排序或排序并列时不承诺稳定赢家。
 
-边界表达式先要求已有总函数/固定参数形状，再常量折叠为BIGINT；未固定的参数不猜值。ROW_NUMBER/RANK只在默认无偏移帧、无参数/FILTER/运行条件时视为安全，输入表达式仍逐项检查。新增层级按规则调整祖先CTE引用；原RTE/函数ACL保留，LIMIT 0也不得隐藏未授权的列或函数。普通PG Unique虽然降低为owned分组，仍保留PG排序元数据，供语义Sort或窗口重新表达顺序，不声称owned聚合天然有序。
+边界表达式先要求已有安全控制表达式或已证明的闭合整数算术，再折叠为BIGINT；闭合整数支持一元正负、加减乘除及取模，按固定PG内置运算的SMALLINT/INTEGER/BIGINT结果宽度逐项检查溢出、除零和MIN/-1边界，不执行用户函数来作证明。NULL按严格运算传播，不能因为最终转BIGINT就忽略中间INTEGER溢出。无法证明的可失败表达式仍受控，PG已折叠的错误保留其SQLSTATE，其余门禁不冒称与PG错误码一致；未固定参数不猜值。ROW_NUMBER/RANK只在默认无偏移帧、无参数/FILTER/运行条件时视为安全，输入表达式仍逐项检查。新增层级按规则调整祖先CTE引用；原RTE/函数ACL保留，LIMIT 0也不得隐藏未授权的列或函数。普通PG Unique虽然降低为owned分组，仍保留PG排序元数据，供语义Sort或窗口重新表达顺序，不声称owned聚合天然有序。
 
 无显式GROUP BY的纯COUNT/MIN/MAX及HAVING关系沿既有全局聚合转换：原聚合/HAVING的结果至多一行，OFFSET为0且LIMIT为正数/ALL/NULL时保留，正数OFFSET或LIMIT 0以HAVING FALSE删除结果行，而不是把聚合输入改空。空输入COUNT=0与MIN=NULL仍是存在的一行；删除后标量返回NULL、ANY为false、ALL为true，EXISTS为false。固定WITH TIES不改变这个至多一行的结论，原纯度/ACL和空输入HAVING恢复规则仍保留。
 
 可失败输出/排序、动态或未证明的边界、分组集、RHS顶层窗口/内部子链接及其他未证明RHS仍受控。该路径复用公共窗口/过滤/Mark/聚合与标量守卫，没有新增协议版本或PG执行业务计算。通用持久重放、全量SQL与物理多机不由专项结果证明。
+
+
+参数化切片的当前缺口已按阶段复核：SQL PREPARE成功，但相关标量、量化及全局聚合的LIMIT $1/OFFSET $2在多组EXECUTE绑定值下仍0A000。不能把一次绑定值写进缓存Query/计划来冒充参数支持，也不能用强制custom plan掩盖generic plan缺口。现有post-parse转换在绑定前完成，后续 owned_expr 的参数值只属于本次Portal；完整支持需要保留边界表达式及按实际消费触发的非负检查。空RHS、外层空输入和未消费CASE分支的错误需求必须分别验证，尚未实现的运行期守卫属于既有架构内的实现工作。

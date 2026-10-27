@@ -94,3 +94,5 @@ DISTINCT ON相关标量已沿既有ROW_NUMBER与标量COUNT守卫补齐纯等值
 组后量化消费进一步统一到同一关系转换：普通RHS仅暴露相关键，分组RHS保留原组并追加局部键；DISTINCT ON保持先选行。SELECT/HAVING、ROLLUP/COALESCE以及COUNT/MIN/MAX左值沿已物化分组域接入，原输入参数/FILTER仍在聚合前。当前阶段与边界证据见交付记录，不再把所有组后普通量化列为未支持。
 
 纯等值相关的固定非负ORDER BY LIMIT/OFFSET已接既有ROW_NUMBER/RANK窗口切片，支持标量/量化、普通DISTINCT、DISTINCT ON及显式分组/HAVING后再裁剪、WITH TIES和ALL/NULL边界；原关系先完成，窗口行号与同序排名分别处理跳过/结束。纯全局COUNT/MIN/MAX及HAVING也按至多一行结果保留/删除接入，正数OFFSET/LIMIT 0删除结果，不能改成空聚合输入。动态边界及可失败RHS等仍列具体实现边界。没有删除有界输入来扩大支持。
+
+参数化切片已确认SQL PREPARE成功、EXECUTE转换失败，覆盖相关标量、量化和全局聚合三种形状及不同绑定值；不是已完成参数支持。固定边界现补闭合整数算术和逐结果宽度的安全证明。动态边界仍需按消费域保留表达式与运行期负值守卫，属于普通实现事项，不是等待用户架构决定。
