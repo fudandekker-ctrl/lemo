@@ -855,6 +855,13 @@ def main():
                     'SELECT a.active,(SELECT COUNT(*) FROM business.items b WHERE COALESCE(b.active,false)=COALESCE(a.active,false) GROUP BY COALESCE(b.active,false) HAVING COUNT(*)>1) FROM business.items a GROUP BY a.active ORDER BY a.active NULLS FIRST',
                     'SELECT a.active,COUNT(*) FROM business.items a GROUP BY a.active HAVING (SELECT COUNT(*) FROM business.items b WHERE COALESCE(b.active,false)=COALESCE(a.active,false))>1 ORDER BY a.active NULLS FIRST',
                 ]:check(sql)
+                for sql in [
+                    "WITH s AS MATERIALIZED(SELECT a.id,a.active,(SELECT COUNT(*) FROM business.items b WHERE COALESCE(b.label,'x')=COALESCE(a.label,'x')) AS n FROM business.items a) SELECT s.active,SUM(s.n),COUNT(t.id) FROM s LEFT JOIN (SELECT id FROM business.items WHERE id<4) t ON s.id=t.id GROUP BY s.active HAVING SUM(s.n)>0 ORDER BY s.active NULLS FIRST LIMIT 2 OFFSET 1",
+                    'WITH s AS MATERIALIZED(SELECT a.id,(SELECT MAX(b.amount) FROM business.items b WHERE CAST(b.id AS BIGINT)=CAST(a.id AS BIGINT)) AS v FROM business.items a) SELECT id,v FROM (SELECT id,v FROM s WHERE id<4 UNION SELECT id,v FROM s WHERE id<2) u ORDER BY id DESC LIMIT 3',
+                    'WITH s AS (SELECT a.id,(SELECT MIN(b.amount) FROM business.items b WHERE CASE WHEN b.active THEN b.id ELSE 0 END=COALESCE(a.id,0)) AS v FROM business.items a) SELECT id,v,ROW_NUMBER() OVER(ORDER BY id),COUNT(v) OVER(ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM s ORDER BY id LIMIT 8 OFFSET 1',
+                    'SELECT id FROM (SELECT id FROM business.items WHERE id<5 INTERSECT SELECT a.id FROM business.items a WHERE EXISTS(SELECT 1 FROM (VALUES (0),(2),(2),(4)) b(id) WHERE b.id=a.id)) x EXCEPT SELECT id FROM business.items WHERE id=2 ORDER BY id',
+                    'SELECT DISTINCT a.active,COALESCE((SELECT MAX(b.amount) FROM business.items b WHERE COALESCE(b.active,false)=COALESCE(a.active,false)),0) AS v FROM business.items a ORDER BY a.active NULLS FIRST LIMIT 2',
+                ]:check(sql)
                 pending=[]
                 for sql in [
                     "SELECT (SELECT COUNT(*) FROM business.items b WHERE COALESCE(b.label,'x')=COALESCE(a.label,'x') GROUP BY b.id) FROM business.items a",

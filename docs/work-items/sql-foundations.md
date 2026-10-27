@@ -636,3 +636,12 @@ Python语法、219文件模块边界及diff检查通过。按加速要求只构�
 batch-f21-build.log模块构建通过；batch-f21-postgroup.log通过，runs/pg-resident-hr1trog0/expression-exists-acceptance.json实际41条独立PG结果、原6条错误/门禁。新增普通外层GROUP BY上文本COALESCE相关COUNT、nullable BOOLEAN COALESCE相关MAX、内外双分组/HAVING以及外层HAVING消费者；NULL组保留独立PG结果。Python语法、219文件模块边界及diff检查通过。
 
 只构建模块并跑该必要入口，未跑全量/恢复/性能；新增计算键的ROLLUP缺失域、空外层全局聚合、更多函数/类型/错误顺序未证明，不扩大声明。一般非等值聚合、非聚合相关标量及可失败需求域继续推进。未推送，目标保持开放。
+
+<a id="relation-combinations-g8"></a>
+## G8：新增相关聚合的关系组合主路径
+
+基线1ba6629。前批分别验证了纯表达式相关聚合及分组，但没有证明它们进入后续关系运算时保持字段、NULL与求值边界。本批只增加五条独立PG对照：MATERIALIZED CTE中相关COUNT再LEFT JOIN/GROUP BY/HAVING/ORDER/LIMIT OFFSET；共享CTE中相关MAX再UNION去重；内联CTE中相关MIN再ROW_NUMBER/COUNT ROWS窗口；VALUES相关EXISTS与INTERSECT/EXCEPT；DISTINCT+COALESCE相关MAX及LIMIT。原SQL保留完整组合，没有拆成各算子单测。
+
+batch-g8-combinations.log通过，runs/pg-resident-jbjxmzdo/expression-exists-acceptance.json共46条结果与原6条错误/门禁。未发现新的组合错误，无生产代码变化，因此复用1ba6629最终构建，只做Python语法与diff检查，不重复构建/全量/恢复/性能测试。此批是能力组合证据扩充，不声称新执行能力或整个关系矩阵通过。
+
+非聚合相关标量仍有具体缺口：pg_operator_graph.cpp expression只在fields中同一表达式签名同时携带#scalar_count时生成v58 __cspark_scalar_value；attach_params当前只对deferred_params_生产者附带该计数，普通语义LEFT JOIN没有该绑定。Worker local_plan.cpp回调已能按需验证count>1，但不能把相关标量直接改成MIN而丢弃原匹配行数。下一步需将相关分组的值/计数与结果表达式绑定到同一求值需求域，覆盖0/1/多行及CASE/LIMIT未访问错误；这是现有架构内实现工作，非待用户批准的结构性阻塞。目标保持开放，未推送。

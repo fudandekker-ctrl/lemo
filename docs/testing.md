@@ -161,3 +161,5 @@ F19复用`pg_expression_exists`，追加全局相关COUNT/MIN/MAX的COALESCE、C
 F20复用`pg_expression_exists`：显式GROUP BY为相关键的COALESCE/CASE/无损CAST，标量COUNT/MIN/MAX、HAVING及EXISTS，NULL/重复VALUES和无匹配；反例按label相关却按id分组仍0A000，不能将多组静默压成单值。外层组后计算键仍未开放。
 
 F21复用`pg_expression_exists`：普通外层GROUP BY后的COALESCE相关COUNT/MAX、内外双分组/HAVING，以及外层HAVING消费者，NULL组对照独立PG。定型后逐引用字段重查分组身份；ROLLUP/GROUPING SETS计算键仍拒绝，不能沿直接字段的缺失键补值。
+
+G8在`pg_expression_exists`补五条关系组合主路径：相关聚合经共享MATERIALIZED CTE后LEFT JOIN/HAVING/排序LIMIT OFFSET、共享CTE/UNION去重、内联CTE/ROWS窗口、INTERSECT/EXCEPT及VALUES EXISTS、DISTINCT/COALESCE/LIMIT。比较完整独立PG结果，仅证明这些组合，不代表一般相关标量、恢复或全部矩阵通过。
