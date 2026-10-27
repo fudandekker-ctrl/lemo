@@ -1907,4 +1907,13 @@ LocalCalendarOffset在既有四分量之后增加自有算术树：Literal/NULL/
 
 PG只绑定常量/外部参数叶和固定内置INTERVAL运算身份，不在Portal执行算术。Worker绑定实际可达窗口任务时求值，再使用既有日历边界核；NULL在初始化时报错，四分量有检查加减/取负，倍率按固定PG17.4的月→日→微秒余数级联、rint微秒与无穷规则。因子表达式沿既有原生有类型计算。master在Stage建立前的零LIMIT裁剪保留零需求；普通及空输入仍初始化，不能用空输入隐藏除零。TIMESTAMPTZ树的所有叶仍要求月/日为零，不借Worker时区实现日历。
 
-本批实际验证五种基本算术的COUNT/FIRST/LAST结果、普通/空输入除零与LIMIT0、真实运行片段v64；更多极值/非有限/NULL、全部类型组合、一般有限消费者及持久重放未做完整验证。LAG/LEAD忽略帧时还没有独立初始化元数据，复杂日历偏移继续明确拒绝，后续独立补齐。远端NULL/算术错误目前XX000，未声称PG22004/22012映射一致。见[证据](../work-items/sql-foundations.md#calendar-expression-c15)。
+本批实际验证五种基本算术的COUNT/FIRST/LAST结果、普通/空输入除零与LIMIT0、真实运行片段v64；更多极值/非有限/NULL、全部类型组合、一般有限消费者及持久重放未做完整验证。LAG/LEAD/NTILE忽略帧的复杂偏移已沿下述v65初始化标记接入；一般有限消费者继续补齐。远端NULL/算术错误目前XX000，未声称PG22004/22012映射一致。见[证据](../work-items/sql-foundations.md#calendar-expression-c15)。
+
+<a id="window-initialization-v65"></a>
+### 窗口偏移表达式与忽略帧函数（LocalPlan v65）
+
+LocalRowsFrame追加可选start_expression/end_expression，表示在窗口初始化时计算的无输入有类型有符号整数；与对应固定偏移互斥，计算后检查NULL/负数。旧正数字面量仍沿原固定字段；NULL、负数及算术表达式不再在Portal提前报错。master新片段传播65及子表达式最低版本，零LIMIT在任务建立前裁剪。
+
+LocalPlanNode追加frame_initialization_only，只有WindowAggregate、无聚合、仅LAG/LEAD/NTILE（可混合排名）、恰一种帧且v65可用。它保留函数忽略的帧偏移初始化，ROWS/GROUPS随后不参与公共取值；RANGE仍沿固定PG17.4 ExecWindowAgg维护边界游标的实际行为进行逐键检查，不能简单丢掉帧。Worker通过私有结果保护表达式消费已有RANGE边界，不改变LAG/LEAD/NTILE结果。日历运算沿v64，TIMESTAMPTZ仍仅月/日0，正数有限日历消费者门禁保留。
+
+PG仅绑定表达式、原函数权限与初始计划；Worker在窗口任务绑定时先计算，空输入不能隐藏初始化NULL/除零，LIMIT0则没有窗口任务。远端NULL/负数错误目前XX000，不宣称对应PG22004/22013已映射。实际验收只覆盖主路径及所选错误，更多有限消费者、跨Stage错误优先顺序和持久重放仍未完整验证；见[证据](../work-items/sql-foundations.md#window-initialization-c16)。

@@ -513,3 +513,14 @@ LocalPlan最高64：旧59四分量头保留，64追加两端calendar_expression�
 按加速要求仅构建cspark、cspark_pg与协议测试目标（batch-c15-build.log、batch-c15-final-build.log），无新增警告；local_plan 1/1 0.63秒，检查树往返、v63拒绝及畸形孩子/类型/输入引用。新专项同命令batch-c15-calendar-final.log通过；runs/pg-resident-ch_llg3m/calendar-expression-acceptance.json实际5种算术结果+1个LIMIT0结果、2条普通/空输入除零错误，均与独立PG force_generic_plan对照。日期输入中COUNT/FIRST/LAST组合实测；一个真实绑定Portal暂停后保存calendar-runtime-0.execution.plan，确认实际片段含64。第一次全部SQL已通过，最后版本查找因完成Portal释放任务目录而失败；改为暂停真实Portal再查，不放宽版本断言。没有恢复/全量/性能回归。
 
 已知范围与风险：只做上述主路径，更多极值/非有限/NULL、TIMESTAMP/TIME/TIMESTAMPTZ及复杂因子组合未完整验收；保存片段不是故障重放证明。NULL日历偏移现在在Worker初始化错误，沿既有远端XX000，未实现PG22004映射；旧calendar/time/instant参数专项预期同步，未重跑其大集合。LAG/LEAD忽略帧缺独立初始化状态，复杂INTERVAL仍明确拒绝，单字面量/外参保持原路径；一般有限消费者也未放宽。上述项拆成后续工作，不扩大本批或宣布全部窗口完成。注册pg_calendar_expression，现96项；Python语法、模块边界与diff检查通过，旧安装保留、未推送。
+
+<a id="window-initialization-c16"></a>
+## C16：ROWS/GROUPS表达式及忽略帧函数的初始化（v65）
+
+基线263917c。C15留下的LAG/LEAD复杂帧初始化继续实现，本批也接同一初始化边界内的ROWS/GROUPS无输入整数表达式。PG绑定旧正数字面量仍用固定偏移；NULL、负数及算术表达式保留到Worker计算，避免Portal早于零需求裁剪报错。LocalRowsFrame追加两端可选表达式，LocalPlanNode以frame_initialization_only显式保留LAG/LEAD/NTILE忽略的帧；只准无聚合WindowAggregate、frameless函数及可选排名、恰一种帧。v65保存标记/表达式，v1–v64布局不变，master片段保持65，19种行类型和外层协议未改。
+
+实际迭代先遇adapter第二处旧ROWS节点门禁，改为只接受带显式标记的WindowAggregate，未放开其他节点。独立PG又推翻了“忽略RANGE帧可省掉边界检查”的假设：原SQL含LAG/LEAD/RANK，负偏移仍在in_range_int4_int8报22013；固定PG nodeWindowAgg.c会为tuplestore裁剪持续更新framehead/frametail。Worker因此保留RANGE游标检查，用私有结果保护表达式消费已有边界；ROWS/GROUPS仅初始化后不参与LAG/LEAD取值。原错误SQL保留并转成明确错误断言，负日历偏移也对照报错。TIMESTAMPTZ月/日和正数有限日历消费者原门禁保留，不因忽略帧绕过会话时区/需求域缺口。
+
+按最新加速要求，只构建cspark、cspark_pg和local_plan_test。最初C接口uint64指针类型警告已修为uint64_t，后续构建无新增警告。batch-c16-window-cursors.log主路径通过，runs/pg-resident-m1dvsd4s/window-initialization-acceptance.json记录独立PG force_generic_plan对照8条结果、9条错误：ROWS/GROUPS的COUNT算术偏移、LAG/LEAD/RANK混合、NTILE/日历算术、NULL、负偏移、普通/空输入除零与两种LIMIT0。最后仅恢复未覆盖的TIMESTAMPTZ月日/有限日历准入门禁；Worker与上述SQL路径未变，按要求复用该结果，不重复专项。最终构建batch-c16-close-build.log通过；local_plan 1/1 0.79秒（batch-c16-protocol-final.log），验证表达式和初始化标记往返、旧64拒绝、错误类型/输入引用/固定偏移冲突。
+
+没有全量/性能/恢复回归。NULL/负偏移移到Worker后当前SQLSTATE仍XX000，对照PG22004/22013/22012分别记录；旧ROWS/GROUPS/LAG预期同步，未重跑其大专项。更多有限消费者、跨Stage错误优先顺序、类型/极值/非有限与持久重放仍未完整验证，不能以此批宣布全部窗口完成。注册pg_window_initialization，现97项；Python语法、219文件模块边界、文档新锚点及diff检查通过。旧安装与运行证据保留，未推送，目标继续开放。

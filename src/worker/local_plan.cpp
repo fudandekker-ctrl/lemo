@@ -125,6 +125,11 @@ void floating_range_bound(d::DataChunk &args,d::ExpressionState &,d::Vector &res
         result.SetValue(row,peer?d::Value(d::LogicalType::DOUBLE):d::Value::DOUBLE(boundary));
     }
 }
+// The extra arguments carry PG's retained RANGE cursor checks even when the
+// public function reads its partition rather than the frame.
+void checked_window_result(d::DataChunk &arguments,d::ExpressionState &,d::Vector &result) {
+    result.Reference(arguments.data[0]);
+}
 // PG17.4 timestamp.c interval arithmetic, evaluated only while binding a
 // reachable window task. INTERVAL remains frame metadata, never a row type.
 LocalCalendarOffset checked_calendar(__int128 months,__int128 days,__int128 micros) {
@@ -751,6 +756,22 @@ private:
             auto value=evaluate_calendar(**offset,[&](const Expression &factor){auto bound=expression(factor,{});return d::ExpressionExecutor::EvaluateScalar(*connection_.context,*bound);});
             if(!value)throw d::InvalidInputException("window frame offset must not be null");
             *offset=std::move(value);
+        }
+        if(node.rows_frame){auto &frame=*node.rows_frame;
+            for(const auto &side:{std::make_pair(&frame.start_expression,&frame.start_offset),std::make_pair(&frame.end_expression,&frame.end_offset)})if(*side.first){
+                auto bound=expression(**side.first,{});auto value=d::ExpressionExecutor::EvaluateScalar(*connection_.context,*bound);
+                if(value.IsNull())throw d::InvalidInputException("window ROWS offset must not be null");
+                const auto offset=value.DefaultCastAs(d::LogicalType::BIGINT).GetValue<int64_t>();
+                if(offset<0)throw d::OutOfRangeException("window ROWS offset must not be negative");
+                *side.second=uint64_t(offset);side.first->reset();
+            }
+        }
+        if(node.frame_initialization_only){
+            if(node.range_frame)for(const auto &offset:{node.range_frame->start_offset,node.range_frame->end_offset})if(offset){
+                auto bound=expression(*offset,{});auto value=d::ExpressionExecutor::EvaluateScalar(*connection_.context,*bound);
+                if(value.IsNull())throw d::InvalidInputException("window RANGE offset must not be null");
+            }
+            node.rows_frame.reset(); // RANGE cursor checks remain part of execution.
         }
         std::vector<Tree> children;
         for (auto child : node.children) children.push_back(build(child));
@@ -1398,6 +1419,28 @@ private:
                     result->else_expr=shifted_expression(w.value,children,selected_columns);
                     public_results.push_back(std::move(result));
                 }else public_results.push_back(select_value(expression(w.value,children)));
+            }
+            if(node.frame_initialization_only && node.range_frame){
+                // ExecWindowAgg updates frame cursors for RANGE even when all
+                // functions ignore the frame. Keep their per-key errors alive.
+                lazy_arguments=true;
+                for(auto &value:public_results){
+                    d::vector<d::unique_ptr<d::Expression>> arguments;d::vector<d::LogicalType> types;
+                    const auto result_type=value->return_type;types.push_back(result_type);arguments.push_back(std::move(value));
+                    const auto &frame=*node.range_frame;
+                    for(bool start:{true,false}){
+                        const auto &numeric=start?frame.start_offset:frame.end_offset;
+                        const auto &calendar_offset=start?frame.start_calendar:frame.end_calendar;
+                        const auto boundary=start?frame.start:frame.end;
+                        d::unique_ptr<d::Expression> checked;
+                        if(numeric)checked=range_bound(*numeric,start,boundary==LocalWindowBoundary::Following);
+                        else if(calendar_offset)checked=calendar_bound(*calendar_offset,start,boundary==LocalWindowBoundary::Following);
+                        if(checked){types.push_back(checked->return_type);arguments.push_back(std::move(checked));}
+                    }
+                    d::ScalarFunction function("cspark_checked_window_result",types,result_type,checked_window_result);
+                    function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                    value=d::make_uniq<d::BoundFunctionExpression>(result_type,function,std::move(arguments),nullptr);
+                }
             }
             if(frame_count || lazy_arguments){
                 // Strip task-private count and shifted operands before exposing the declared schema.

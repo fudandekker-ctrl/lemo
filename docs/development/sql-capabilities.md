@@ -2,7 +2,7 @@
 
 当前已启动新的 SQL 基础能力补齐任务，基线 main `2197639`，范围与状态见[持续缺口清单](sql-foundations.md)。下述 TPC-DS 收尾是前一任务的历史证据，不限制本任务继续实现。
 
-当前Hash/Range分布策略见[分布补齐](../work-items/shuffle-distribution.md)，LocalPlan最高v64、Task v5、ExecutionPlan v12；验收按制品区分。
+当前Hash/Range分布策略见[分布补齐](../work-items/shuffle-distribution.md)，LocalPlan最高v65、Task v5、ExecutionPlan v12；验收按制品区分。
 
 本轮已按用户要求结束：**原始TPC-DS 99/99分批累计正确**，证据来自7份报告、5个binary版本，不是最终制品一次完整回归，也不代表默认20秒99/99。累计核对保留原始SQL摘要、同一数据manifest及精确比较标准，见[逐条审计](../../runs/sql-capabilities-cumulative-closeout/correctness-audit.json)。用户最新指示覆盖此前收尾必须再跑完整99的约定：确认全部正确后立即结束，不再加功能、性能优化或额外完整回归。最后功能为v37回归均值；最终影响范围12/12通过（156.67秒）。剩余性能、通用UDF/新类型等矩阵开放项留给后续专项，不作为本轮继续扩展的理由。
 
@@ -105,4 +105,6 @@ PG函数权限：Portal ABI 2保留转换前OID并在每次Portal启动重检EXE
 
 SQL表达式UDF：PG绑定时展开IMMUTABLE且满足PG安全内联条件的单个无表SELECT，之后沿自有表达式与C++执行；已验STRICT/NULL、COALESCE、嵌套、缓存内层替换及撤权。默认/命名参数已接并验反序、混合调用与嵌套默认表达式；复杂实参求值次数和重放未验证；非SQL/易变/非可内联仍拒绝。见[契约](../design/README.md#sql-expression-udf)与[证据](../work-items/sql-foundations.md#sql-udf-h3)。
 
-日历RANGE表达式（v64）：帧元数据保存INTERVAL加/减/取负/乘除树，浮点因子沿已有有类型表达式；Worker初始化求值，LIMIT0由master裁剪后不触发。已验基本算术、COUNT/FIRST/LAST组合、空输入与零需求除零，实际执行片段保持v64。LAG/LEAD忽略帧的初始化表达式、一般有限消费者和完整边界/恢复仍未完成，见[契约](../design/README.md#calendar-expression-v64)。
+日历RANGE表达式（v64）：帧元数据保存INTERVAL加/减/取负/乘除树，浮点因子沿已有有类型表达式；Worker初始化求值，LIMIT0由master裁剪后不触发。已验基本算术、COUNT/FIRST/LAST组合、空输入与零需求除零，实际执行片段保持v64。C16已接忽略帧初始化与ROWS/GROUPS表达式；一般有限消费者和完整边界/恢复仍未完成，见[契约](../design/README.md#calendar-expression-v64)。
+
+窗口初始化（v65）：ROWS/GROUPS支持有类型的无输入整数表达式；LAG/LEAD/NTILE即使忽略帧也先求偏移，RANGE仍保留PG的边界维护检查。已验8条结果、9条错误及LIMIT0，错误仍经远端XX000；有限消费者的完整需求域、跨Stage错误顺序及重放未完整验收。见[契约](../design/README.md#window-initialization-v65)。

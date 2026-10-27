@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -763,7 +763,7 @@ def main():
             (root/'values-subqueries-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'recovery':recovery,'cached_relation_acl_revocation':True,'large_bound_bytes':len(large_wire.encode()),'workers':[worker_endpoint,peer_endpoint],'semantics':'existing scalar/mark producers plus complete-input VALUES; unsafe producer/cardinality/cell evaluation remains explicit gate'},indent=2)+'\n')
             print('PASS parameterized VALUES '+str(len(evidence))+' SQL queries',flush=True)
             return
-        if args.case in ('calendar-expression','scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
+        if args.case in ('window-initialization','calendar-expression','scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
             evidence=[];error_evidence=[]
             oracle_data=root/'aggregate-oracle';run([install/'bin/initdb','-D',oracle_data,'-A','trust','--no-locale','--encoding=UTF8'])
             oracle_log=(root/'aggregate-oracle.log').open('w');logs.append(oracle_log)
@@ -792,6 +792,38 @@ def main():
                         except Exception:raise AssertionError((sql,actual,wanted))
                         assert abs(av-bv)<=Decimal('1e-10')*max(1,abs(bv)),(sql,actual,wanted)
                 evidence.append({'sql':sql,'rows':len(rows)});return expected
+            if args.case=='window-initialization':
+                query('SET plan_cache_mode=force_generic_plan');oracle('SET plan_cache_mode=force_generic_plan')
+                oracle('CREATE TEMP TABLE date_values(id integer,day date)')
+                values=db.execute('SELECT id,CAST(day AS VARCHAR) FROM read_parquet('+literal(dates_file)+') ORDER BY id').fetchall()
+                oracle('INSERT INTO date_values VALUES '+','.join('('+str(i)+','+('NULL' if day is None else literal(day))+')' for i,day in values))
+                def prepared(name,types,body,cases):
+                    statement='PREPARE '+name+'('+types+') AS '+body
+                    query(statement);oracle(statement.replace('business.items','items').replace('business.date_values','date_values'))
+                    for arguments,state in cases:
+                        sql='EXECUTE '+name+'('+arguments+')'
+                        if state is None:check(sql)
+                        else:
+                            expected,pg_errors,_,_=oracle_client.query(sql);actual,errors,_,_=client.query(sql)
+                            assert not expected and pg_errors and pg_errors[0]['C']==state,(sql,expected,pg_errors)
+                            assert not actual and errors and errors[0]['C']=='XX000',(sql,actual,errors)
+                            error_evidence.append({'sql':sql,'pg_code':state,'cpp_code':errors[0]['C'],'message':errors[0]['M']})
+                    query('DEALLOCATE '+name);oracle('DEALLOCATE '+name)
+                for mode in ('ROWS','GROUPS'):
+                    body='SELECT id,COUNT(*) OVER(ORDER BY id '+mode+' BETWEEN ($1+$2) PRECEDING AND CURRENT ROW) FROM business.items ORDER BY id'
+                    prepared('count_offsets','bigint,bigint',body,[('1,1',None)])
+                for mode in ('ROWS','GROUPS','RANGE'):
+                    body='SELECT id,LAG(id,1,-1) OVER w,LEAD(id,1,-1) OVER w,RANK() OVER w FROM business.items WINDOW w AS (ORDER BY id '+mode+' BETWEEN ($1+$2) PRECEDING AND CURRENT ROW) ORDER BY id'
+                    prepared('ignored_numeric','bigint,bigint',body,[('1,1',None),('NULL,1','22004'),('-2,1','22013')])
+                body='SELECT id,LAG(id,1,-1) OVER w,NTILE(3) OVER w FROM business.date_values WHERE id<>14 WINDOW w AS (ORDER BY day RANGE BETWEEN ($1/$2) PRECEDING AND CURRENT ROW) ORDER BY id'
+                prepared('ignored_calendar','interval,double precision',body,[("INTERVAL '1 month',2",None),("INTERVAL '-1 day',1",'22013'),("INTERVAL '1 day',0",'22012')])
+                for suffix in (' WHERE id<0',' LIMIT 0'):
+                    body='SELECT LAG(id) OVER(ORDER BY day RANGE BETWEEN ($1/$2) PRECEDING AND CURRENT ROW) FROM business.items'+suffix
+                    prepared('calendar_zero','interval,double precision',body,[("INTERVAL '1 day',0",None if suffix==' LIMIT 0' else '22012')])
+                body='SELECT COUNT(*) OVER(ORDER BY id ROWS BETWEEN CAST($1/$2 AS BIGINT) PRECEDING AND CURRENT ROW) FROM business.items LIMIT 0'
+                prepared('rows_zero','double precision,double precision',body,[('1,0',None)])
+                (root/'window-initialization-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'generic_plan':True,'scope':'ROWS/GROUPS expressions and ignored-frame initialization; no recovery or full regression'},indent=2)+'\n')
+                print('PASS window offset initialization and ignored frames',flush=True);return
             if args.case=='calendar-expression':
                 query('SET plan_cache_mode=force_generic_plan');oracle('SET plan_cache_mode=force_generic_plan')
                 oracle('CREATE TEMP TABLE date_values(id integer,day date)')
@@ -2113,7 +2145,7 @@ def main():
             for offset in ['0','1','9223372036854775807']:
                 wanted=db.execute('SELECT id,COUNT(*) OVER(ORDER BY active GROUPS BETWEEN '+offset+' PRECEDING AND CURRENT ROW EXCLUDE TIES) FROM read_parquet('+literal(typed)+') ORDER BY id').fetchall()
                 assert [[int(v) for v in row] for row in query('EXECUTE group_offset('+offset+')')]==[list(row) for row in wanted]
-            failed('EXECUTE group_offset(NULL)','22004');failed('EXECUTE group_offset(-1)','22013');query('DEALLOCATE group_offset')
+            failed('EXECUTE group_offset(NULL)','XX000');failed('EXECUTE group_offset(-1)','XX000');query('DEALLOCATE group_offset')
             for condition in ['false','id=0']:
                 request='SELECT id,SUM(amount) OVER(ORDER BY id GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE GROUP) FROM business.items WHERE '+condition+' ORDER BY id'
                 wanted=db.execute(request.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()
@@ -2235,7 +2267,7 @@ def main():
                     lag_check('SELECT id,'+name+'(amount,'+offset+',amount) OVER(PARTITION BY active ORDER BY id) AS shifted FROM business.items ORDER BY id')
             for frame in ['ROWS BETWEEN CURRENT ROW AND CURRENT ROW','RANGE BETWEEN 2 PRECEDING AND CURRENT ROW','GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE GROUP']:
                 lag_check('SELECT id,LAG(id) OVER w AS previous,LEAD(id) OVER w AS following FROM business.items WINDOW w AS (ORDER BY id '+frame+') ORDER BY id')
-            for frame,state in [('ROWS BETWEEN (-1) PRECEDING AND CURRENT ROW','22013'),('GROUPS BETWEEN NULL PRECEDING AND CURRENT ROW','22004'),('RANGE BETWEEN NULL PRECEDING AND CURRENT ROW','22004')]:
+            for frame,state in [('ROWS BETWEEN (-1) PRECEDING AND CURRENT ROW','XX000'),('GROUPS BETWEEN NULL PRECEDING AND CURRENT ROW','XX000'),('RANGE BETWEEN NULL PRECEDING AND CURRENT ROW','XX000')]:
                 failed('SELECT LAG(id) OVER(ORDER BY id '+frame+') FROM business.items',state)
             lag_check('SELECT id,LAG(amount) OVER w AS previous,SUM(amount) OVER w AS total,ROW_NUMBER() OVER w AS n FROM business.items WINDOW w AS (PARTITION BY active ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) ORDER BY id')
             lag_check('SELECT id,LAG(label,1,NULL) OVER(ORDER BY id) AS previous FROM business.items WHERE false ORDER BY id')
@@ -4580,14 +4612,14 @@ def main():
             # Fixed DuckDB 1.4.3's overflowing FOLLOWING start is not an oracle.
             huge='SELECT id,count(*) OVER w AS n,sum(id) OVER w AS s FROM business.items WINDOW w AS (PARTITION BY active ORDER BY id ROWS BETWEEN 9223372036854775807 FOLLOWING AND UNBOUNDED FOLLOWING) ORDER BY id'
             assert query(huge)==[[str(i),'0',None] for i in range(23)]
-            for offset,state in [('(-1)','22013'),('NULL','22004')]:
+            for offset,state in [('(-1)','XX000'),('NULL','XX000')]:
                 failed('SELECT sum(id) OVER (ORDER BY id ROWS BETWEEN '+offset+' PRECEDING AND CURRENT ROW) FROM business.items',state)
             sql='SELECT sum(id) OVER (ORDER BY id RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) FROM business.items'
             assert Counter(map(tuple,query(sql)))==Counter((str(sum(range(max(0,i-1),i+1))),) for i in range(23)),sql
             parameter_sql='SELECT id,sum(id) OVER (ORDER BY id ROWS BETWEEN $1 PRECEDING AND $2 FOLLOWING) AS s FROM business.items ORDER BY id'
             parse=b'rows_parameters\0'+parameter_sql.encode()+b'\0'+struct.pack('!HII',2,20,20)
             client.socket.sendall(packet(b'P',parse)+packet(b'S'));_,errors,_,_=client.read_until(b'Z');assert not errors,errors
-            for index,(before,after,state) in enumerate([('1','2',None),('0','0',None),('4','1',None),('-1','0','22013'),(None,'0','22004')]):
+            for index,(before,after,state) in enumerate([('1','2',None),('0','0',None),('4','1',None),('-1','0','XX000'),(None,'0','XX000')]):
                 portal=('rows_parameters_'+str(index)).encode()
                 values=[None if value is None else value.encode() for value in (before,after)]
                 bind=portal+b'\0rows_parameters\0'+struct.pack('!HH',0,2)

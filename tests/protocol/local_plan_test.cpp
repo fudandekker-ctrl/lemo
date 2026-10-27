@@ -141,6 +141,19 @@ int main() {
                 bool rejected=false;try{encode_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"malformed calendar expression admitted");
             }
         }
+        {
+            Schema schema{{1,"key",{TypeKind::Integer},false}};LocalPlan plan;plan.version=65;plan.inputs={{0,schema}};
+            LocalPlanNode input;input.schema=schema;LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRows;window.children={0};window.schema=schema;
+            window.sort_keys={{column(0,schema[0]),false,true}};window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({2,"n",{},false});
+            LocalRowsFrame frame;frame.start=LocalWindowBoundary::Preceding;frame.start_expression=arithmetic_expression(ExpressionKind::Add,integer_expression(1),integer_expression(1));window.rows_frame=frame;
+            plan.nodes={input,window};plan.outputs={{0,1,true}};const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"ROWS initialization expression v65 roundtrip");
+            for(unsigned fault=0;fault<3;++fault){auto bad=plan;if(!fault)bad.version=64;else if(fault==1)bad.nodes[1].rows_frame->start_offset=1;else bad.nodes[1].rows_frame->start_expression=column(0,schema[0]);
+                bool rejected=false;try{encode_local_plan(bad);}catch(const std::exception &){rejected=true;}require(rejected,"malformed ROWS initialization admitted");}
+            plan.nodes[1].kind=LocalNodeKind::WindowAggregate;plan.nodes[1].frame_initialization_only=true;plan.nodes[1].aggregates.clear();
+            plan.nodes[1].window_values={{LocalValueWindowKind::Ntile,cast_expression(integer_expression(2),{TypeKind::Integer}),{}}};plan.nodes[1].schema.back().type={TypeKind::Integer};plan.nodes[1].schema.back().nullable=true;
+            const auto ignored=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(ignored))==ignored,"ignored frame initialization v65 roundtrip");
+            plan.version=64;bool rejected=false;try{encode_local_plan(plan);}catch(const std::exception &){rejected=true;}require(rejected,"old version admitted initialization-only frame");
+        }
         for(auto kind:{TypeKind::Float,TypeKind::Double}){
             Schema schema{{1,"key",{kind},true}};
             LocalPlan plan;plan.version=56;plan.inputs={{0,schema}};

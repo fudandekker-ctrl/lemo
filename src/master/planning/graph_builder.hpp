@@ -90,6 +90,8 @@ public:
         if(node.range_frame)for(const auto &offset:{node.range_frame->start_calendar,node.range_frame->end_calendar})if(offset){
             std::function<void(const LocalCalendarOffset &)> calendar=[&](const LocalCalendarOffset &value){if(value.operation)plan.version=std::max<uint32_t>(plan.version,64);if(value.factor)promote(*value.factor);for(const auto &child:value.arguments)calendar(child);};calendar(*offset);
         }
+        if(node.frame_initialization_only)plan.version=std::max<uint32_t>(plan.version,65);
+        if(node.rows_frame)for(const auto &value:{node.rows_frame->start_expression,node.rows_frame->end_expression})if(value){plan.version=std::max<uint32_t>(plan.version,65);promote(*value);}
         if((node.rows_frame && node.rows_frame->groups) || node.window_exclusion!=LocalWindowExclusion::NoOthers)plan.version=std::max<uint32_t>(plan.version,48);
         if(!node.window_values.empty())plan.version=std::max<uint32_t>(plan.version,49);
         for(const auto &w:node.window_values){if(w.kind==LocalValueWindowKind::Ntile)plan.version=std::max<uint32_t>(plan.version,54);promote(w.value);if(w.index)promote(*w.index);if(expression_requires_acceptance(w.value) || (w.index && expression_requires_acceptance(*w.index)))plan.version=std::max<uint32_t>(plan.version,51);}

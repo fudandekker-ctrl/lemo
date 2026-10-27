@@ -14,7 +14,7 @@ void require(bool ok, const char *message) {
 bool numeric(DataType type) {
     return type.kind == TypeKind::Float || type.kind == TypeKind::SmallInt || type.kind == TypeKind::Double || type.kind == TypeKind::Integer || type.kind == TypeKind::BigInt || type.kind == TypeKind::Decimal;
 }
-void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=64) {
+void expression(const Expression &e, const std::vector<const Schema *> &inputs, unsigned depth = 0,uint32_t version=65) {
     require(e && depth < 64, "missing/deep expression");
     require(e->type.kind!=TypeKind::SmallInt || version>=21,"SMALLINT expression requires v21");
     require(e->type.kind!=TypeKind::Float || version>=22,"FLOAT expression requires v22");
@@ -264,7 +264,7 @@ std::optional<uint64_t> integer_series_cardinality(const LocalPlanNode &node) {
     return last+1;
 }
 std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
-    require(plan.version >= 1 && plan.version <= 64, "unsupported version");
+    require(plan.version >= 1 && plan.version <= 65, "unsupported version");
     require((plan.version>=35 || !plan.inputs.empty()) && plan.inputs.size() <= 10000 && !plan.nodes.empty() && plan.nodes.size() <= 10000 &&
         !plan.outputs.empty() && plan.outputs.size() <= 10000, "invalid graph size");
     std::map<uint32_t, const Schema *> ports;
@@ -318,9 +318,13 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
         require(unsigned(node.window_exclusion)<=unsigned(LocalWindowExclusion::Ties),"invalid window exclusion");
         require(node.window_exclusion==LocalWindowExclusion::NoOthers || (plan.version>=48 && is_window_node(node.kind) && !is_ranking_node(node.kind)),"window exclusion requires v48 aggregate window");
         require(node.window_values.empty() || (plan.version>=49 && is_window_node(node.kind) && !is_ranking_node(node.kind)),"frame value windows require v49 aggregate window");
+        require(!node.frame_initialization_only || (plan.version>=65 && node.kind==LocalNodeKind::WindowAggregate &&
+            node.aggregates.empty() && (node.rows_frame || node.range_frame) && !(node.rows_frame && node.range_frame) &&
+            (!node.window_offsets.empty() || !node.window_values.empty()) &&
+            std::all_of(node.window_values.begin(),node.window_values.end(),[](const auto &value){return value.kind==LocalValueWindowKind::Ntile;})),"frame initialization-only requires v65 frameless functions");
         if(node.range_frame){
             const auto &f=*node.range_frame;using B=LocalWindowBoundary;
-            require(plan.version>=55 && node.kind==LocalNodeKind::WindowRange && !node.rows_frame,"RANGE requires v55 and exclusive frame");
+            require(plan.version>=55 && (node.kind==LocalNodeKind::WindowRange || node.frame_initialization_only) && !node.rows_frame,"RANGE requires v55 and exclusive frame");
             const bool calendar=f.start_calendar || f.end_calendar;
             const bool offset=f.start_offset || f.end_offset || calendar;
             require(!calendar || (plan.version>=59 && !f.start_offset && !f.end_offset),"calendar RANGE version/exclusivity");
@@ -351,10 +355,15 @@ std::vector<uint32_t> validate_local_plan(const LocalPlan &plan) {
         if(node.rows_frame){
             const auto &f=*node.rows_frame;using B=LocalWindowBoundary;
             require(!f.groups || plan.version>=48,"GROUPS requires v48");
-            require(plan.version>=19 && node.kind==LocalNodeKind::WindowRows,"explicit ROWS frame requires v19 WindowRows");
+            require(plan.version>=19 && (node.kind==LocalNodeKind::WindowRows || node.frame_initialization_only),"explicit ROWS frame requires v19 WindowRows");
             require(unsigned(f.start)<=unsigned(B::Following) && unsigned(f.end)>=unsigned(B::Preceding) && unsigned(f.end)<=unsigned(B::UnboundedFollowing) && f.start<=f.end,"invalid ROWS boundaries");
             require(f.start_offset<=INT64_MAX && f.end_offset<=INT64_MAX,"ROWS offset range");
             require((f.start==B::Preceding || f.start==B::Following || !f.start_offset) && (f.end==B::Preceding || f.end==B::Following || !f.end_offset),"unused ROWS offset");
+            for(const auto &item:{std::make_pair(f.start,std::make_pair(f.start_offset,&f.start_expression)),std::make_pair(f.end,std::make_pair(f.end_offset,&f.end_expression))})if(*item.second.second){
+                require(plan.version>=65 && !item.second.first && (item.first==B::Preceding || item.first==B::Following),"ROWS expression version/offset/boundary");
+                expression(**item.second.second,{},0,plan.version);const auto type=(**item.second.second)->type.kind;
+                require(type==TypeKind::BigInt || type==TypeKind::Integer || type==TypeKind::SmallInt,"ROWS expression requires signed integer");
+            }
         }
         const bool set_operation=node.kind==LocalNodeKind::Intersect || node.kind==LocalNodeKind::IntersectAll || node.kind==LocalNodeKind::Except || node.kind==LocalNodeKind::ExceptAll;
         require(!set_operation || plan.version>=6,"set operation requires v6");

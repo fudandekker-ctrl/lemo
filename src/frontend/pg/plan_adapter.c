@@ -2047,16 +2047,15 @@ static uint32 rows_boundary(int options,bool start) {
     if(options&(start?FRAMEOPTION_START_UNBOUNDED_FOLLOWING:FRAMEOPTION_END_UNBOUNDED_FOLLOWING))return 4;
     cspark_pg_unsupported("unknown ROWS boundary");return 0;
 }
-static uint64 rows_offset(Node *node,PlanContext *context) {
-    CsparkPgExpr *value=owned_expr(node,NULL,context,0);int64 offset;
+static const CsparkPgExpr *rows_offset(Node *node,PlanContext *context,uint64_t *literal) {
+    CsparkPgExpr *original=owned_expr(node,NULL,context,0),*value=original;
     while(value->kind==CSPARK_PG_CAST && value->children==1 &&
           ((value->type==0 && (value->args[0]->type==0 || value->args[0]->type==5 || value->args[0]->type==7)) ||
            (value->type==5 && (value->args[0]->type==5 || value->args[0]->type==7))))value=(CsparkPgExpr *)value->args[0];
-    if(value->kind==CSPARK_PG_NULL)ereport(ERROR,(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),errmsg("window ROWS offset must not be null")));
-    if(value->kind!=CSPARK_PG_INTEGER)cspark_pg_unsupported("ROWS offset requires fixed integer or external parameter");
-    offset=pg_strtoint64(value->value);
-    if(offset<0)ereport(ERROR,(errcode(ERRCODE_INVALID_PRECEDING_OR_FOLLOWING_SIZE),errmsg("window ROWS offset must not be negative")));
-    return (uint64)offset;
+    if(value->kind==CSPARK_PG_INTEGER){int64 offset=pg_strtoint64(value->value);if(offset>=0){*literal=(uint64_t)offset;return NULL;}}
+    /* NULL, negative and arithmetic offsets initialize with the window, not
+     * while the Portal is compiling a potentially unrequested subtree. */
+    return original;
 }
 static uint64 graph_bound(Node *node,PlanContext *context,bool *present) {
     CsparkPgExpr *e;int64 value;
@@ -2316,40 +2315,15 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
         WindowAgg *window=(WindowAgg *)plan;const CsparkPgExpr **groups;
         const bool rank=rank_window(plan->targetlist,window->winref);WindowShape shape={window->winref,false,false,false};
         window_shape((Node *)plan->targetlist,&shape);
-        if(!rank && !shape.sensitive){
-            /* Unlike ranking support functions, PG does not remove LAG/LEAD
-             * frame offsets. ExecWindowAgg still checks NULL and ROWS/GROUPS
-             * negative offsets even though these functions ignore the frame. */
-            Node *offsets[2]={window->startOffset,window->endOffset};
-            for(unsigned i=0;i<2;++i)if(offsets[i]){
-                if(window->frameOptions&(FRAMEOPTION_ROWS|FRAMEOPTION_GROUPS)){
-                    CsparkPgExpr *value=owned_expr(offsets[i],NULL,context,0);
-                    while(value->kind==CSPARK_PG_CAST && value->children==1 &&
-                          ((value->type==0 && (value->args[0]->type==0 || value->args[0]->type==5 || value->args[0]->type==7)) ||
-                           (value->type==5 && (value->args[0]->type==5 || value->args[0]->type==7))))value=(CsparkPgExpr *)value->args[0];
-                    if(value->kind!=CSPARK_PG_NULL && value->kind!=CSPARK_PG_INTEGER)
-                        cspark_pg_unsupported("LAG/LEAD frame offset requires safe integer literal or parameter");
-                    (void)rows_offset(offsets[i],context);
-                }
-                else {if(exprType(offsets[i])==INTERVALOID){
-                    const CsparkPgCalendarOffset *value=calendar_offset(offsets[i],context);
-                    if(value->operation==1)ereport(ERROR,(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),errmsg("window frame offset must not be null")));
-                    if(value->operation)cspark_pg_unsupported("LAG/LEAD calendar expression requires deferred initialization metadata");
-                    continue;}CsparkPgExpr *value=owned_expr(offsets[i],NULL,context,0);
-                    if(value->kind==CSPARK_PG_NULL)ereport(ERROR,(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),errmsg("window frame offset must not be null")));
-                    if(value->kind!=CSPARK_PG_INTEGER && value->kind!=CSPARK_PG_DOUBLE && value->kind!=CSPARK_PG_DECIMAL)
-                        cspark_pg_unsupported("LAG/LEAD RANGE frame offset requires literal or external parameter");
-                }
-            }
-        }
         if(op.children!=1 || (!shape.rank && (plan->qual || window->runCondition)) || window->partNumCols>10000 || window->ordNumCols>10000)cspark_pg_unsupported("unsupported window operator conditions");
         op.kind=rank?CSPARK_PG_OP_WINDOW_RANK:shape.sensitive?aggregate_window_frame(window->frameOptions,window->ordNumCols!=0,window->startOffset,window->endOffset):CSPARK_PG_OP_WINDOW_AGGREGATE;op.window_ref=window->winref;op.groups=window->partNumCols;
-        if(op.kind==CSPARK_PG_OP_WINDOW_ROWS && ((window->frameOptions&FRAMEOPTION_GROUPS) || !(window->frameOptions&FRAMEOPTION_START_UNBOUNDED_PRECEDING) || !(window->frameOptions&FRAMEOPTION_END_CURRENT_ROW))){
+        op.frame_initialization_only=!rank && !shape.sensitive && (window->startOffset || window->endOffset);
+        if((op.kind==CSPARK_PG_OP_WINDOW_ROWS || (op.frame_initialization_only && (window->frameOptions&(FRAMEOPTION_ROWS|FRAMEOPTION_GROUPS)))) && ((window->frameOptions&FRAMEOPTION_GROUPS) || !(window->frameOptions&FRAMEOPTION_START_UNBOUNDED_PRECEDING) || !(window->frameOptions&FRAMEOPTION_END_CURRENT_ROW))){
             op.has_rows_frame=1;op.frame_groups=(window->frameOptions&FRAMEOPTION_GROUPS)!=0;op.frame_start=rows_boundary(window->frameOptions,true);op.frame_end=rows_boundary(window->frameOptions,false);
-            if(window->startOffset)op.frame_start_offset=rows_offset(window->startOffset,context);
-            if(window->endOffset)op.frame_end_offset=rows_offset(window->endOffset,context);
+            if(window->startOffset)op.range_start_offset=rows_offset(window->startOffset,context,&op.frame_start_offset);
+            if(window->endOffset)op.range_end_offset=rows_offset(window->endOffset,context,&op.frame_end_offset);
         }
-        if(op.kind==CSPARK_PG_OP_WINDOW_RANGE && (window->startOffset || window->endOffset || !(window->frameOptions&FRAMEOPTION_START_UNBOUNDED_PRECEDING))){
+        if((op.kind==CSPARK_PG_OP_WINDOW_RANGE || (op.frame_initialization_only && (window->frameOptions&FRAMEOPTION_RANGE))) && (window->startOffset || window->endOffset || !(window->frameOptions&FRAMEOPTION_START_UNBOUNDED_PRECEDING))){
             if((window->startOffset || window->endOffset) && window->ordNumCols!=1)cspark_pg_unsupported("RANGE offsets require one order key");
             op.has_range_frame=1;op.frame_start=rows_boundary(window->frameOptions,true);op.frame_end=rows_boundary(window->frameOptions,false);
             if(window->startOffset){if(exprType(window->startOffset)==INTERVALOID)op.range_start_calendar=calendar_offset(window->startOffset,context);else op.range_start_offset=owned_expr(window->startOffset,NULL,context,0);}

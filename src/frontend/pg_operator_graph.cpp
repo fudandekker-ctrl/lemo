@@ -309,9 +309,14 @@ class GraphAdapter {
         const bool rank=kind==LocalNodeKind::WindowRank;
         require(!op.predicate && (!op.orders || op.order) && op.outputs && op.target && op.groups<=10000 && (!op.groups || op.group),"window dimensions");
         graph().version=std::max<uint32_t>(graph().version,7);LocalPlanNode n;n.kind=kind;n.children={child.node};n.schema=child.schema;
+        require(op.frame_initialization_only>=0 && op.frame_initialization_only<=1,"frame initialization descriptor");n.frame_initialization_only=op.frame_initialization_only;
+        if(n.frame_initialization_only)graph().version=std::max<uint32_t>(graph().version,65);
         if(op.has_rows_frame){
-            require(kind==LocalNodeKind::WindowRows,"ROWS frame on non-ROWS descriptor");graph().version=std::max<uint32_t>(graph().version,19);
+            require(kind==LocalNodeKind::WindowRows || n.frame_initialization_only,"ROWS frame on non-ROWS descriptor");graph().version=std::max<uint32_t>(graph().version,19);
             n.rows_frame=LocalRowsFrame{static_cast<LocalWindowBoundary>(op.frame_start),static_cast<LocalWindowBoundary>(op.frame_end),op.frame_start_offset,op.frame_end_offset,bool(op.frame_groups)};
+            if(op.range_start_offset)n.rows_frame->start_expression=expression(op.range_start_offset,{});
+            if(op.range_end_offset)n.rows_frame->end_expression=expression(op.range_end_offset,{});
+            if(n.rows_frame->start_expression || n.rows_frame->end_expression)graph().version=std::max<uint32_t>(graph().version,65);
         }
         require(op.frame_groups<=1 && op.frame_exclusion<=3,"window frame metadata");
         if(op.has_range_frame){
@@ -413,7 +418,7 @@ class GraphAdapter {
         const auto found=std::find_if(graph().nodes.begin(),graph().nodes.end(),[&](const auto &n){return n.id==root;});require(found!=graph().nodes.end(),"EXISTS input root");
         const auto &node=*found;
         if(node.kind==LocalNodeKind::IntegerSeries && !integer_series_cardinality(node))return true;
-        if(node.kind==LocalNodeKind::ScalarSubquery || (node.range_frame && (node.range_frame->start_calendar || node.range_frame->end_calendar)))return true;
+        if(node.kind==LocalNodeKind::ScalarSubquery || node.frame_initialization_only || (node.rows_frame && (node.rows_frame->start_expression || node.rows_frame->end_expression)) || (node.range_frame && (node.range_frame->start_calendar || node.range_frame->end_calendar)))return true;
         if(node.predicate && expression_requires_acceptance(*node.predicate))return true;
         for(const auto &value:node.expressions)if(expression_requires_acceptance(value))return true;
         for(const auto &key:node.sort_keys)if(expression_requires_acceptance(key.expression))return true;
@@ -830,7 +835,7 @@ public:
                 const auto right=views_.at(op.child_ids[0]);require(right.schema.size()==1,"IN subquery output width");marks_.emplace(op.exec_param,std::make_pair(right,op.predicate));views_.emplace(op.id,right);continue;
             }
             auto kind=op.kind==CSPARK_PG_OP_SEMI_JOIN?LocalNodeKind::LeftSemiJoin:op.kind==CSPARK_PG_OP_SCALAR_SUBQUERY?LocalNodeKind::ScalarSubquery:op.kind==CSPARK_PG_OP_WINDOW_ROWS?LocalNodeKind::WindowRows:op.kind==CSPARK_PG_OP_WINDOW_RANGE?LocalNodeKind::WindowRange:op.kind==CSPARK_PG_OP_WINDOW_RANK?LocalNodeKind::WindowRank:op.kind==CSPARK_PG_OP_WINDOW_AGGREGATE?LocalNodeKind::WindowAggregate:op.kind==CSPARK_PG_OP_INTERSECT?LocalNodeKind::Intersect:op.kind==CSPARK_PG_OP_INTERSECT_ALL?LocalNodeKind::IntersectAll:op.kind==CSPARK_PG_OP_EXCEPT?LocalNodeKind::Except:op.kind==CSPARK_PG_OP_EXCEPT_ALL?LocalNodeKind::ExceptAll:op.kind==CSPARK_PG_OP_ANTI_JOIN?LocalNodeKind::LeftAntiJoin:op.kind==CSPARK_PG_OP_RIGHT_ANTI_JOIN?LocalNodeKind::RightAntiJoin:op.kind==CSPARK_PG_OP_LEFT_JOIN?LocalNodeKind::LeftJoin:op.kind==CSPARK_PG_OP_RIGHT_JOIN?LocalNodeKind::RightJoin:op.kind==CSPARK_PG_OP_FULL_JOIN?LocalNodeKind::FullJoin:static_cast<LocalNodeKind>(op.kind);std::vector<View> children;for(uint32_t j=0;j<op.children;++j){require(views_.count(op.child_ids[j]),"operator topology");children.push_back(views_.at(op.child_ids[j]));}
-            require(!op.has_rows_frame || kind==LocalNodeKind::WindowRows,"ROWS frame on non-window operator");
+            require(!op.has_rows_frame || kind==LocalNodeKind::WindowRows || (kind==LocalNodeKind::WindowAggregate && op.frame_initialization_only==1),"ROWS frame on non-window operator");
             require(!op.post_predicate || is_window_node(kind) || kind==LocalNodeKind::LeftSemiJoin || kind==LocalNodeKind::LeftJoin || kind==LocalNodeKind::RightJoin || kind==LocalNodeKind::FullJoin || kind==LocalNodeKind::LeftAntiJoin || kind==LocalNodeKind::RightAntiJoin,"post predicate on unsupported operator");
             if(kind!=LocalNodeKind::ScalarSubquery)for(uint32_t side=0;side<children.size();++side)children[side]=attach_params(std::move(children[side]),op,side);
             View result;

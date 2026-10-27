@@ -49,6 +49,7 @@ struct LocalRowsFrame {
     LocalWindowBoundary start=LocalWindowBoundary::UnboundedPreceding, end=LocalWindowBoundary::CurrentRow;
     uint64_t start_offset=0, end_offset=0;
     bool groups=false; // v48: offsets count peer groups instead of rows.
+    std::optional<Expression> start_expression={},end_expression={}; // v65: initialization-time integer offsets.
 };
 struct LocalCalendarOffset {
     int32_t months=0,days=0;
@@ -99,6 +100,7 @@ struct LocalPlanNode {
     std::vector<LocalNodeKind> window_rankings;
     std::optional<LocalRowsFrame> rows_frame; // v19 ROWS; v48 GROUPS.
     std::optional<LocalRangeFrame> range_frame; // v55 exact numeric RANGE boundaries.
+    bool frame_initialization_only=false; // v65: LAG/LEAD/NTILE ignore frames after offset initialization.
     LocalWindowExclusion window_exclusion=LocalWindowExclusion::NoOthers; // v48
     // v45: outputs follow aggregate and ranking outputs in the same native window.
     std::vector<LocalOffsetWindow> window_offsets;
