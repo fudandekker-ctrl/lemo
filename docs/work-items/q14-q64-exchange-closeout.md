@@ -1,6 +1,55 @@
 # Q14/Q64 执行计划比较与本次收尾
 
-本次分支 `codex/exchange-semantic-reuse`，从 `main` 的 `55517b0` 开始；已交付代码截至 `9f56c57`。后续收尾只完善技术设计、保存分析结论及核对已有证据，不继续开发分层迁移、广播策略或 SQL 优化。总体契约见[标准设计](../design/README.md)，分层职责见[数据描述与规划分层](../design/data-description.md)。
+当前分支 `codex/q14-q64-exchange` 从本地 main `c01c4db` 开始；工作目录 `/Users/dekker/.codex/worktrees/2616/cspark`。本轮按用户要求实施 Dataset 物理准备及可证明的 Q14/Q64 交换消除，仅做基本功能与这两条原始 SQL 验证。总体契约见[标准设计](../design/README.md)，职责见[数据描述与规划分层](../design/data-description.md)。
+
+## 本轮实现
+
+`prepare_dataset_physical` 统一推导每个已降低 Dataset 输出的已知分区数、精确单键 Hash 替代字段和 Hash/Single 满足选择。原 RDD Hash 推导已移除；RDD 消费选择并核对实际父子分区域，校验失败时保守落实原 Exchange。来源未知，不借文件数推导 Single；计算键和未证明的复合表达式失效。实现选择继续在现有 Dataset 构造链中，不增设规划器。
+
+Hash 传播增加 LeftSemiJoin 和 Aggregate 的直接分组键。聚合只传播分组输出的身份和类型，不把聚合状态当成可加结果，也不推导整个复合 Hash 可由其中一个字段代替。Single 可穿过一对一计算，Union 的跨域重映射清除原 Hash 保证。RDD 公共校验增加完整单分区 Narrow 覆盖判断，匹配 Join 的校验继续检查实际共同桶所有权。
+
+PG 私有排序说明 v3 保存是否有显式嵌套 SQL 排序；有该要求时保守沿用原 SubqueryScan 边界，无要求时不恢复 PG 算法附带的全局排序。根 ORDER BY、LIMIT/OFFSET 的顺序恢复保留；旧 v2 缓存说明保持保守。PG core、公共 BoundPlan/Task/ExecutionPlan 版本、Attempt/输出选择均不变。
+
+仍仅使用既有独立执行/发布边界，未放宽 Exchange 复用的 SUM/AVG、可失败表达式或 Gather 门禁，未为任意重复子图增加物化。
+
+## 本轮逐项处理
+
+以下 E 编号指本文后半部保存的历史基线，非新图编号。
+
+| 原记录机会 | 本轮结果及边界 |
+|---|---|
+| Q14 E32/42/75/85/118/128 | 已处理：AVG 完整结果为 Single，后续 ScalarSubquery 的 Gather 被满足，共少六个 Gather；多行标量仍报错 |
+| Q14 E22/65/108 | 已处理：LeftSemiJoin 保留左侧 item 分布，经直接投影传递，共少三个同键 Hash |
+| Q14 E15/17/101/103 | 保留：隐藏复合 Hash 列已裁掉，需要从三列值重建表达式级等价及集合 NULL 契约；本轮单键身份保证不伪装为该证明 |
+| Q14 六套 AVG 的重复 Exchange | 保留：Gather 复用及 AVG/可失败祖先的完整域等价门禁未开放；本轮省去重复 Gather 不等于完成结果复用 |
+| Q14 web 的六个投影候选 | 保留：占位列和投影组合尚未形成相同已验证输出身份，不按同表名合并 |
+| Q14 E130–134 ROLLUP | 保留：现有逐 set 降低仍使用独立 Hash/总计；未实现 Expand/grouping_id 的新物理实现 |
+| Q64 E16/54 内部 Sort/Gather | 已处理：原 SQL 无该 ORDER BY/LIMIT，adapter 不恢复 PG 算法顺序，共少两个 Gather |
+| Q64 E18/56 再按 item 分发 | 已处理：去掉内部 Gather 后，最终 Aggregate/Filter/Project 保留 item Hash，共少两个 Hash |
+| Q64 五组重复前缀 | 排序项已与上两行重叠；剩余 SUM/退款加法祖先仍受复用门禁限制，不叠加计算节省 |
+| Q64 换键 Hash、E27/28/66/29、E38/76 | 保留：分别依赖带资源约束的成本广播、逻辑 Join 重关联和上游保留合法分组键；现有保守实现不猜测新策略 |
+| Q14 最终汇总；Q64 E13/14、E77/78、E79–81 | 保留必要职责：复合键到 item 不能自动满足，最终 Join 换键和 Range 建界/分发仍需执行 |
+
+这些剩余项尚未实现，本轮不宣称全部候选已关闭或达到 Spark 的 Stage 数。
+
+## 本轮验证
+
+最终制品由 `runs/q14-q64-dataset/summary.json` 的 SHA-256 固定，副本位于 `final-artifacts/`，SQL 报告为 `final-sql/report.json`，执行图为相应 telemetry 下的 `execution.plan`。基本验证全部通过：`final-core.log` 为 2/2；`preflight-basic.log` 和 `preflight-pg3.log` 对应的通过后制品未再改变，直接复用，不重复 quick。最终原 SQL 验收运行一次。
+
+| SQL | 历史基线 Exchange（Hash/Broadcast/Gather/Range） | 本轮 Exchange（Hash/Broadcast/Gather/Range） | Stage / Task 基线→本轮 | 原始结果 |
+|---|---|---|---|---|
+| Q14 | 63（43/6/14/0） | 54（40/6/8/0） | 65/101 → 56/89 | ordered_equal，100行 |
+| Q64 | 54（48/2/3/1） | 50（46/2/1/1） | 56/92 → 52/86 | ordered_equal，0行 |
+
+以上按最终持久执行图逐条计数 Exchange 定义，不按编号最大值或 Stage 差推算；共减少 13 个 Exchange。历史基线使用上轮保存制品，不冒称本轮重新执行了基线程序。开发验证日志和失败记录保留：首轮发现新推导对 Union 跨域的错误约束，已修正；排序 fixture 初稿对外层未要求顺序的查询使用了过强断言，另一个纯标量无业务外层查询触发既有前端准入限制，均只修正 fixture，不放松准入。
+
+验证范围：`dataset`、`bound_plan` 两个 core；`typed_execution_test --exchange-reuse-only` 的既有九个复用场景、七个 Hash 沿用场景及两个 Single/标量场景；resident PG 的 `--case physical-properties` 检查显式排序、嵌套 LIMIT/OFFSET、分组、AVG 和标量基数错误；原始 Q14/Q64。基本功能含真实 Worker 和保存计划重读，模块边界及 diff/本地链接检查另行记录。
+
+不运行全量 CTest、其他 TPC-DS SQL、复杂恢复矩阵或物理多机测试。两条 SQL 使用同一 DuckDB 1.4.3 SF0.01 manifest、原 SQL/Schema、本机双单槽 Worker 和 AQE off；Q64 空结果不作为规模效果证据。只以精确结果和实际 Exchange 定义减少验收，不据单次请求耗时宣称提速。
+
+## 历史交付基线
+
+以下保留 `codex/exchange-semantic-reuse` 从 `55517b0` 到 `9f56c57` 的交付、原 Exchange 编号及分析；其中“当前”均指该历史制品，不能当作本轮新图。历史证据从原 main 工作目录保留在 `/Users/dekker/code/ai/cspark/runs/q14-q64-stage-comparison/`。
 
 ## 已交付与验证范围
 
@@ -82,9 +131,9 @@ E13/14复合item/order Hash不能自动满足E15按item聚合；Spark广播retur
 
 ## 后续边界与复现入口
 
-上述是只读分析：可消除表示SQL与现图显示没有该额外分发需求；候选仍需等价及实现证明，均未生成新执行图验收。重分区消除、结果复用和策略改变互有重叠，不能相加为承诺Stage数或耗时；原始Q64为空，不作为大规模效果证明。
+上述历史清单是实施前只读分析：可消除表示SQL与现图显示没有该额外分发需求；候选仍需等价及实现证明，均未生成新执行图验收。重分区消除、结果复用和策略改变互有重叠，不能相加为承诺Stage数或耗时；原始Q64为空，不作为大规模效果证明。
 
-后续先按[分层设计](../design/data-description.md)把现有关系级物理属性与满足决策收敛到Dataset，再以具体Q14/Q64机会作功能闭环。语义排序交接和Join顺序各留在adapter与逻辑层，RDD保留具体分区校验，继续只复用已有独立执行/发布边界。采用基本功能和两条SQL验证，不用构造场景替代原SQL收益证据。
+本轮 Dataset 迁移和直接优化结果见本文前半部；剩余机会仍按[分层设计](../design/data-description.md)推进。语义排序交接和Join顺序各留在adapter与逻辑层，RDD保留具体分区校验，继续只复用已有独立执行/发布边界。采用基本功能和两条SQL验证，不用构造场景替代原SQL收益证据。
 
 详细本地证据位于本worktree的 `runs/q14-q64-stage-comparison/`，该目录被Git忽略，不随分支合并自动复制：
 
@@ -94,4 +143,4 @@ E13/14复合item/order Hash不能自动满足E15按item聚合；Spark广播retur
 - `exchange-final-q14-q64/report.json`、`hash-satisfaction-final-q14-q64/report.json`及对应telemetry下execution.plan：原始SQL与最终制品结果。
 - `hash-satisfaction-core.log`、`hash-satisfaction-final-basic3.log`、两轮final-artifacts及summary：聚焦验证和制品摘要。
 
-主线合并可复用上述分支证据，但有源码冲突或组合风险时按实际影响选择基本验证，不把分支测试报告称为合并后全仓验收。合并窗口确认提交已包含并保留所需本地证据前，不清理本worktree或runs。本文只记录本次基线交付与后续入口，不授权继续实施。
+主线合并可复用上述分支证据，但有源码冲突或组合风险时按实际影响选择基本验证，不把分支测试报告称为合并后全仓验收。合并窗口确认提交已包含并保留所需本地证据前，不清理本worktree或runs。历史证据仅证明对应制品，不替代本轮新制品验收。

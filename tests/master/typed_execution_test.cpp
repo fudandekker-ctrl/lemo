@@ -291,7 +291,7 @@ int main(int argc, char **argv) {
             // Filter and renamed columns. Use distinct source identities so
             // Exchange producer reuse cannot hide a missing distribution proof.
             const Schema schema{{17,"k",{},true},{18,"v",{},true}};
-            for (unsigned mode=0;mode<5;++mode) {
+            for (unsigned mode=0;mode<7;++mode) {
                 BoundPlan bound;bound.format_version=4;bound.graph=BoundOperatorGraph{};
                 auto &g=*bound.graph;g.operators.version=26;
                 TableCatalog sources;
@@ -307,18 +307,24 @@ int main(int argc, char **argv) {
                     if(mode==1) return scalar_expression("not",{scalar_expression("distinct_from",{column(0,left),column(1,right)})});
                     return comparison_expression("=",column(0,left),column(1,right));
                 };
-                LocalPlanNode join;join.id=4;join.kind=LocalNodeKind::InnerJoin;join.children={1,2};
+                LocalPlanNode join;join.id=4;join.kind=mode==5?LocalNodeKind::LeftSemiJoin:LocalNodeKind::InnerJoin;join.children={1,2};
                 join.schema={{101,"k",{},true},{102,"v",{},true}};
                 join.expressions={column(0,schema[0]),column(0,schema[1])};
                 join.predicate=predicate(schema[0],schema[0]);g.operators.nodes.push_back(join);
-                LocalPlanNode filter;filter.id=5;filter.kind=LocalNodeKind::Filter;filter.children={4};filter.schema=join.schema;
+                if(mode==6) {
+                    LocalPlanNode grouped;grouped.id=8;grouped.kind=LocalNodeKind::Aggregate;grouped.children={4};
+                    grouped.schema=join.schema;grouped.expressions={column(0,join.schema[0])};
+                    grouped.aggregates={{LocalAggregateKind::Max,column(0,join.schema[1])}};
+                    g.operators.nodes.push_back(grouped);
+                }
+                LocalPlanNode filter;filter.id=5;filter.kind=LocalNodeKind::Filter;filter.children={mode==6?8u:4u};filter.schema=join.schema;
                 filter.predicate=comparison_expression(">=",column(0,join.schema[1]),integer_expression(0));g.operators.nodes.push_back(filter);
                 LocalPlanNode project;project.id=6;project.kind=LocalNodeKind::Project;project.children={5};
                 project.schema={{201,"renamed_k",{},true},{202,"v",{},true}};
                 project.expressions={column(0,join.schema[0]),column(0,join.schema[1])};
                 if(mode==3)project.expressions[0]=integer_expression(1);
                 g.operators.nodes.push_back(project);
-                join.id=7;join.children={6,3};join.schema={{301,"k",{},true},{302,"v",{},true},{303,"rv",{},true}};
+                join.id=7;join.kind=LocalNodeKind::InnerJoin;join.children={6,3};join.schema={{301,"k",{},true},{302,"v",{},true},{303,"rv",{},true}};
                 join.expressions={column(0,project.schema[0]),column(0,project.schema[1]),column(1,schema[1])};
                 join.predicate=predicate(project.schema[mode==2?1:0],schema[0]);
                 if(mode==4) {
@@ -343,7 +349,7 @@ int main(int argc, char **argv) {
                 }
                 auto compiled=compile_bound_graph(bound,sources,3,JoinStrategy::Auto,scan);
                 size_t exchanges=0;for(const auto &stage:compiled.plan.stages)exchanges+=stage.exchanges.size();
-                require(exchanges==(mode==4?2u:mode<2?3u:4u),"Hash satisfaction ignored renamed/different/computed key boundary");
+                require(exchanges==(mode==4?2u:(mode<2 || mode>=5)?3u:4u),"Hash satisfaction ignored renamed/different/computed key boundary");
                 if(mode==0) {
                     bool fused=false;
                     for(const auto &stage:compiled.plan.stages) if(stage.local_plan &&
@@ -363,10 +369,54 @@ int main(int argc, char **argv) {
                 const std::string op=mode==1?" IS NOT DISTINCT FROM ":"=";
                 const auto key=mode==3?"1":"l.k";
                 auto expected="SELECT "+std::string(key)+",l.v,c.v FROM read_parquet("+files+") l JOIN read_parquet("+files+") r ON l.k"+op+"r.k JOIN read_parquet("+files+") c ON "+(mode==2?"l.v":key)+op+"c.k WHERE l.v>=0";
+                if(mode==6) expected="WITH x AS (SELECT l.k,MAX(l.v) v FROM read_parquet("+files+") l JOIN read_parquet("+files+") r ON l.k=r.k GROUP BY l.k) SELECT l.k,l.v,c.v FROM x l JOIN read_parquet("+files+") c ON l.k=c.k WHERE l.v>=0";
+                if(mode==5) expected="WITH x AS (SELECT l.k,l.v FROM read_parquet("+files+") l SEMI JOIN read_parquet("+files+") r ON l.k=r.k WHERE l.v>=0) SELECT l.k,l.v,c.v FROM x l JOIN read_parquet("+files+") c ON l.k=c.k";
                 if(mode==4) expected="WITH x AS (SELECT l.k,l.v FROM read_parquet("+files+") l JOIN read_parquet("+files+") r ON l.k=r.k WHERE l.v>=0) SELECT l.k,l.v,c.v FROM x l JOIN x c ON l.k=c.k";
                 require(db.query("WITH expected AS MATERIALIZED ("+expected+"), actual AS MATERIALIZED ("+actual+") (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)").rows==0,"Hash satisfaction changed Join bag/NULL semantics");
             }
-            std::cout<<"PASS Hash distribution satisfaction: chained Join, Filter, renamed/computed/different keys, NULL-safe bags and saved plan\n";
+            std::cout<<"PASS Hash distribution satisfaction: chained Join, SemiJoin, Aggregate, Filter, renamed/computed/different keys, NULL-safe bags and saved plan\n";
+        }
+        {
+            // A gathered complete AVG remains Single through ScalarSubquery.
+            // Raw sources remain unknown even when their current file count is one.
+            for (bool aggregate : {false, true}) {
+                Schema source{{1,"value",{TypeKind::Double},true}};
+                const auto file = root / "single-average.parquet";
+                db.query("COPY (SELECT v::DOUBLE AS value FROM (VALUES (1),(3),(NULL)) t(v)) TO " + sql_string(file.string()) + " (FORMAT PARQUET)");
+                BoundPlan bound; bound.format_version=4; bound.graph=BoundOperatorGraph{};
+                auto &g=*bound.graph; g.sources={{1,"single","s",TableDefinition({},source)}};
+                g.operators.version=13; g.operators.inputs={{1,source}};
+                LocalPlanNode input; input.id=1; input.input_port=1; input.schema=source;
+                g.operators.nodes.push_back(input);
+                if (aggregate) {
+                    LocalPlanNode avg; avg.id=2; avg.kind=LocalNodeKind::Aggregate; avg.children={1}; avg.schema=source;
+                    avg.aggregates={{LocalAggregateKind::Average,column(0,source[0])}};
+                    g.operators.nodes.push_back(avg);
+                }
+                LocalPlanNode scalar; scalar.id=3; scalar.kind=LocalNodeKind::ScalarSubquery;
+                scalar.children={aggregate?2u:1u}; scalar.schema=source;
+                g.operators.nodes.push_back(scalar); g.operators.outputs={{0,3,true}};
+                const TableCatalog sources{{"single",TableDefinition({file},source)}};
+                const auto data=plan_bound_graph(bound,sources,3,JoinStrategy::Auto);
+                const auto prepared=prepare_dataset_physical(data.graph,3);
+                size_t satisfied=0; for (const auto &choice:prepared.inputs) satisfied+=choice.second.satisfied;
+                require(satisfied==(aggregate?1u:0u),"Dataset Single proof used source file count or lost gathered AVG");
+                const auto compiled=compile_bound_graph(bound,sources,3,JoinStrategy::Auto);
+                size_t gathers=0; for(const auto &stage:compiled.plan.stages) for(const auto &exchange:stage.exchanges) gathers+=exchange.kind==ExchangeKind::Gather;
+                require(gathers==1,"Scalar Gather requirement was not satisfied exactly once");
+                NetworkCoordinator coordinator(root/(aggregate?"single-avg":"scalar-cardinality"),{server.endpoint()});
+                bool rejected=false;
+                try {
+                    const auto output=coordinator.execute(decode_plan(encode_plan(compiled.plan,"single"),"single"));
+                    require(aggregate,"scalar accepted multiple source rows");
+                    require(db.query("SELECT * FROM read_parquet("+sql_string(output.string())+") WHERE value=2").rows==1,"Single AVG changed result");
+                } catch(const std::exception &error) {
+                    rejected=std::string(error.what()).find("more than one row")!=std::string::npos;
+                    if(!rejected)throw;
+                }
+                require(rejected==!aggregate,"Scalar cardinality error was hidden");
+            }
+            std::cout<<"PASS Dataset Single satisfaction: AVG, source-unknown fence and scalar cardinality\n";
         }
         if(argc==2 && std::string(argv[1])=="--exchange-reuse-only"){
             std::cout<<"artifacts="<<root<<'\n';return 0;

@@ -2,7 +2,7 @@
 
 已有Exchange语义复用、精确单键Hash沿用及分层设计截至`b3b2241`已快进合入main；Q14/Q64维持65/101与56/92 Stage/Task，单键沿用无额外结构收益。来源验收复用、本次静态检查及原始证据保留见[集成记录](../work-items/exchange-reuse-main-integration.md)。
 
-Q14/Q64执行计划优化本轮已收尾，未继续实现后续优化；交付范围、当前计数与剩余Exchange分析见[收尾记录](../work-items/q14-q64-exchange-closeout.md)。已明确[数据描述与规划分层](../design/data-description.md)：Dataset拥有关系级物理属性和输入要求满足决策，RDD落实并校验具体分区；当前rdd.cpp中的推导尚待后续迁移，不宣称Dataset属性体系已完成。
+Q14/Q64 的 Dataset 物理准备已承接关系级属性推导与 Hash/Single 输入满足判断，RDD 保留实际分区落实和兼容校验；已处理重复 Gather、SemiJoin 后同键分发及无 SQL 排序要求的内部 Sort/Gather。原 SQL 结果、实际 Exchange 计数和逐项剩余限制见[任务记录](../work-items/q14-q64-exchange-closeout.md)，职责见[数据描述与规划分层](../design/data-description.md)。
 
 单键 Hash 分布满足已接入 RDD 规划：InnerJoin 经 Filter/直接投影保留的同键、同桶、原编号分区域可直接走 Narrow；字段来源与公共校验共用纯辅助函数。计算键、域变化和证明不足保留 Exchange；广播选择与多键等价未扩展。基本执行及 Q14/Q64 证据见[记录](../work-items/hash-distribution-satisfaction.md)。
 
@@ -82,7 +82,7 @@ UNION ALL 纵向切片（基线 `d4939f0`，已完成并通过最终验收）：
 
 TPC-DS 缺口复测（基线 `ea8a7c6`，仅测试/盘点）：完整原始 99 条维持 27/99 精确一致、72 条编译拒绝，无新增/回退，oracle 99/99、原 SQL/来源映射不变。首次错误按类别为 shape/scope 25、CTE 14、Window 10、内部子计划参数 9、Outer Join 4、无谓词组合 3、聚合 2、GROUPING 1、函数 3、collation 1；首次失败会遮住其他缺口。源码、逐条语法盘点及建议候选见[唯一记录](../work-items/architecture-evolution.md#tpcds-gap-review)。未修改运行时代码/runner，未重复 CTest；共享计算继续暂缓，新增 SQL 能力待另定切片。
 
-分布/排序满足的目标契约见[标准设计](../design/README.md#distribution-ordering-slice)。当前首个实现为 RDD 精确单键 Hash 满足判断，见[交付记录](../work-items/hash-distribution-satisfaction.md)；排序消除、复合键等价、聚合传播及外部 bucket 推断未实现，现有受限 AQE 对融合后多 Join 仍保守回退。
+分布/排序满足的目标契约见[标准设计](../design/README.md#distribution-ordering-slice)。当前 Dataset 已推导精确单键 Hash/Single 并满足输入要求，含直接分组键和 SemiJoin 传播；PG 附带排序的消除及验证见[任务记录](../work-items/q14-q64-exchange-closeout.md)。一般排序满足、复合键等价及外部 bucket 推断仍未实现，现有受限 AQE 对融合后多 Join 仍保守回退。
 
 Join→Project 来源关联切片（基线 `e16e308`，已完成并通过最终验收）：新增 master 编译期 RelationalCompilation，将关系输出/直接输入身份经 Dataset、RDD 来源关联到实际 Stage/Task 片段节点及端口；正常 v4 lower_bound_plan 执行该校验后仍返回原 ExecutionPlan。未改变公共协议/恢复、PG/Worker 或调度契约，未新增共享计算/AQE 规则。最终主完整回归 68/68（764.30 秒）、metadata 2/2（1.06 秒），原始 99 条维持 27/99 精确一致、72 条编译拒绝，前序通过集合及最初 18 条全部保留；357 个冻结输入摘要不变。聚焦测试和边界证据见[唯一实施记录](../work-items/architecture-evolution.md#join-project-links)。下一步仍是属性满足证明与受控物化关联，分别定范围；本切片不意味着通用血缘或运行时逻辑替换已完成。
 

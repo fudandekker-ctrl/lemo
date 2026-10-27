@@ -1110,6 +1110,17 @@ static void validate_scope(QueryScope *scope,PlanContext *context) {
     for(int i=1;i<=list_length(q->rtable);++i)if(scope->children[i])validate_scope(scope->children[i],context);
     context->scope=saved;
 }
+/* Preserve explicit nested SQL ordering conservatively at all SubqueryScan
+ * boundaries when any nested scope requests it. PG algorithm-only ordering
+ * can be discarded only when this query-level proof is available. */
+static bool nested_sql_order(Node *node,void *opaque) {
+    if(!node)return false;check_stack_depth();
+    if(IsA(node,Query)) {
+        Query *query=(Query *)node;
+        return query->sortClause!=NIL || query_tree_walker(query,nested_sql_order,opaque,0);
+    }
+    return expression_tree_walker(node,nested_sql_order,opaque);
+}
 PlannedStmt *cspark_pg_plan_business(Query *q,const char *text,int options,ParamListInfo params,planner_hook_type old_planner) {
     PlanContext context;PlannedStmt *planned;ListCell *cell;StringInfoData ordering;uint64 phase_started;
     if(!cspark_pg_business(q)){
@@ -1126,7 +1137,7 @@ PlannedStmt *cspark_pg_plan_business(Query *q,const char *text,int options,Param
     if(IsTransactionBlock() && !XactReadOnly)ereport(ERROR,(errcode(ERRCODE_READ_ONLY_SQL_TRANSACTION),errmsg("cspark business queries require autocommit or BEGIN READ ONLY; PG local transactions do not enlist business data")));
     ExecCheckPermissions(q->rtable,q->rteperminfos,true);
     memset(&context,0,sizeof(context));context.validating=true;query_bindings(q,&context);validate_scope(context.scope,&context);
-    initStringInfo(&ordering);appendStringInfo(&ordering,"CSPARK_ORDER 2 %d",list_length(q->sortClause));
+    initStringInfo(&ordering);appendStringInfo(&ordering,"CSPARK_ORDER 3 %d",list_length(q->sortClause));
     foreach(cell,q->sortClause){SortGroupClause *key=lfirst(cell);char *name=get_opname(key->sortop);
         if(!name || (strcmp(name,"<") && strcmp(name,">")))cspark_pg_unsupported("unsupported SQL ordering operator");
         appendStringInfo(&ordering," %u %d %d",key->tleSortGroupRef,!strcmp(name,">"),key->nulls_first);}
@@ -1140,6 +1151,7 @@ PlannedStmt *cspark_pg_plan_business(Query *q,const char *text,int options,Param
             appendStringInfo(&ordering," %u %u %u",kind,precision,scale);
         }
     }
+    appendStringInfo(&ordering," NESTED_ORDER %d",query_tree_walker(q,nested_sql_order,NULL,0)?1:0);
     /* Keep a value-independent PG plan even for custom-plan requests. PG must
      * not fold a NULL/false binding into Result or hide the admitted shape. */
     cspark_pg_phase_record("preplan_prepare",phase_started);phase_started=cspark_pg_phase_clock();
@@ -1160,7 +1172,7 @@ typedef struct GraphBuild {
     uint32 count,result_fields;
     CsparkPgField *result_schema;
     CsparkPgOperator ordering;
-    bool order_applied;
+    bool order_applied,preserve_subquery_order;
     PlannedStmt *planned;
     bool *marks;
     uint32 *ctes;
@@ -1207,8 +1219,8 @@ static uint32 graph_order(GraphBuild *build,uint32 child) {
     return graph_append(build,&op);
 }
 static void graph_order_requirement(GraphBuild *build,const char *metadata,Plan *root) {
-    unsigned count,i;int used;const char *cursor;CsparkPgOrder *orders;ListCell *cell;
-    if(sscanf(metadata,"CSPARK_ORDER 2 %u%n",&count,&used)!=1 || count>10000)cspark_pg_unsupported("cached operator ordering metadata");
+    unsigned count,i,version;int used;const char *cursor;CsparkPgOrder *orders;ListCell *cell;
+    if(sscanf(metadata,"CSPARK_ORDER %u %u%n",&version,&count,&used)!=2 || (version!=2 && version!=3) || count>10000)cspark_pg_unsupported("cached operator ordering metadata");
     cursor=metadata+used;orders=palloc0(sizeof(*orders)*count);build->ordering.orders=count;build->ordering.order=orders;
     for(i=0;i<count;++i){unsigned ref;int desc,nulls;TargetEntry *target=NULL;
         if(sscanf(cursor," %u %d %d%n",&ref,&desc,&nulls,&used)!=3 || !ref || desc<0 || desc>1 || nulls<0 || nulls>1)cspark_pg_unsupported("cached ordering key");
@@ -1223,6 +1235,12 @@ static void graph_order_requirement(GraphBuild *build,const char *metadata,Plan 
         if(sscanf(cursor," %u %u %u%n",&field->type,&field->precision,&field->scale,&used)!=3)cspark_pg_unsupported("cached result field");
         cursor+=used;(void)cspark_pg_output_type(field->type);
         if((field->type==1 && (!field->precision || field->precision>38 || field->scale>field->precision)) || (field->type!=1 && (field->precision || field->scale)))cspark_pg_unsupported("cached result type");
+    }
+    build->preserve_subquery_order=true; // Old cached descriptions lack the proof.
+    if(version==3) {
+        unsigned nested;
+        if(sscanf(cursor," NESTED_ORDER %u%n",&nested,&used)!=1 || nested>1)cspark_pg_unsupported("cached nested ordering metadata");
+        cursor+=used;build->preserve_subquery_order=nested!=0;
     }
     if(*cursor)cspark_pg_unsupported("trailing ordering metadata");
 }
@@ -1581,7 +1599,9 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
         op.kind=CSPARK_PG_OP_LIMIT;op.limit=graph_bound(limit->limitCount,context,&present);op.has_limit=present;op.offset=graph_bound(limit->limitOffset,context,&present);
     }else if(IsA(plan,Hash) || IsA(plan,Material) || IsA(plan,Result) || IsA(plan,SubqueryScan)) {
         op.kind=CSPARK_PG_OP_PROJECT;
-        if(IsA(plan,SubqueryScan))children[0]=restore_order(build,left);
+        /* LIMIT always restores the property independently. Explicit nested
+         * SQL ordering keeps the conservative query-boundary behavior. */
+        if(IsA(plan,SubqueryScan) && build->preserve_subquery_order)children[0]=restore_order(build,left);
         if(IsA(plan,Result) && ((Result *)plan)->resconstantqual)op.predicate=combine((CsparkPgExpr *)op.predicate,predicate((List *)((Result *)plan)->resconstantqual,plan,context));
     }else cspark_pg_unsupported(psprintf("unsupported initial PG operator tag %d",(int)nodeTag(plan)));
     {

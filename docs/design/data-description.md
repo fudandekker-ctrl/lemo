@@ -68,23 +68,20 @@ Dataset 物理规划拥有上述推导和满足决策。RDD 规划负责将选�
 
 运行时统计通过 Master AQE 反馈到剩余物理计划；初始广播、分布满足和复用不能全部推迟到调度时处理。统计估计、可复用输出身份与实际 Attempt 输出选择仍是三种不同事实。
 
-## 当前实现与目标的差距
+## 当前实现与剩余差距
 
-以下按当前已交付源码 `9f56c57` 描述，不代表目标已全部完成。
+- [BoundPlan](../../include/cspark/plan/bound_plan.hpp) 表达绑定后的来源与关系图；关系图仍复用 LocalPlan 类型，逻辑与任务片段的容器尚未完全区分职责。
+- [relational.cpp](../../src/master/planning/relational.cpp) 在关系改写后选择 Join、聚合、全局/范围排序等实现并构造 DatasetGraph。RelationalDecision 保留语义节点的实现选择及初步属性；不能用其单个 key_field 代替已降低物理输出的确切保证。
+- [dataset.cpp](../../src/master/planning/dataset.cpp) 的 `prepare_dataset_physical` 按 Dataset 依赖顺序为每个实际物理输出推导分区域宽度和替代单字段 Hash 保证，在 DatasetInput 原始要求之上决定 Narrow 或必要 Exchange。来源布局未知；单文件不证明 Single。Hash/Range 要求落实为固定桶数，Gather 为 Single；Union 跨父域重映射后清除 Hash 保证。Filter、直接字段 Project、InnerJoin、LeftSemiJoin 和聚合直接分组键可传递 Hash；计算键、丢失键及其他未知节点保守失效。多个 Hash 字段是各自可用的单键保证，不表示复合键。
+- [rdd.cpp](../../src/master/planning/rdd.cpp) 消费该准备结果，落实来源 Split、实际分区域和依赖。只有父域和子域与准备结果精确一致才使用已满足的 Narrow，否则仍建立原要求的 Exchange；不再维护关系级 Hash 推导或按算子名决定满足。公共 RDD 校验仍独立检查键类型、桶所有权和分区映射；Single 窄依赖须真实覆盖完整唯一父分区。
+- PG adapter 的私有排序说明区分根 SQL 排序及“存在显式嵌套排序”。无嵌套 SQL 排序时 SubqueryScan 不把 PG 算法附带顺序提升为全局 Sort；有显式嵌套排序时保守保留原边界，LIMIT 独立恢复所需顺序。旧缓存说明保持保守行为。该说明不是公共 BoundPlan/Task 协议或 PG core ABI 的变化。
 
-- [BoundPlan](../../include/cspark/plan/bound_plan.hpp) 已表达绑定后的来源与关系图；关系图仍复用 LocalPlan 类型，逻辑与任务片段的容器尚未完全区分职责。
-- [relational.cpp](../../src/master/planning/relational.cpp) 已先执行关系改写，再选择物理实现并构造 DatasetGraph。[RelationalDecision](../../include/cspark/master/relational_planning.hpp) 已分开输入要求与输出属性，但属性覆盖仍有限。
-- [Dataset](../../include/cspark/plan/dataset.hpp) 本体主要是数据身份、Schema 和来源。分布要求位于 DatasetInput，部分输出属性位于 RelationalProperties，尚无完整统一的物理属性传递契约。
-- [rdd.cpp](../../src/master/planning/rdd.cpp) 已落实来源 Split、分区域和依赖。当前单键 Hash 沿用实现同时在此推导属性、检查 InnerJoin 要求并消除交换；功能可用，但属性推导和关系级满足决策低于本文目标归属。具体功能和限制见[交付记录](../work-items/hash-distribution-satisfaction.md)。
-
-当前 RDD 层实现不能表述为已经完成 Dataset 物理属性体系。后续应将关系级属性推导和满足判断收敛到 Dataset 物理规划，保留 RDD 的具体分区落实与校验。迁移期间不得长期并存两套各自拥有相同事实的推导规则。
-
-已有 Exchange 等价识别目前也在 `compute_graph.cpp` 的 StagePlanner 调用链中落实，而非完整的 Dataset 物理准备阶段；其行为及校验已交付，目标归属仍应按上表收敛。分层迁移属于后续实施，本设计文档不表示代码位置已经调整。Q14/Q64 的剩余边界、直接消除项和策略改变候选见[本次收尾分析](../work-items/q14-q64-exchange-closeout.md)，候选数量不能相加承诺 Stage 或耗时收益。
+已有 Exchange 等价识别仍在 `compute_graph.cpp` 的 StagePlanner 调用链中落实，未迁移为完整 Dataset 物理准备；继续仅复用已有 Hash/Broadcast 独立输出边界，不新建任意子图物化。完整排序满足、复合表达式重建、集合输出分布、成本广播和 Expand 仍未实现，不能将本轮描述为完整 Spark 物理属性体系。逐项处理及原始 Q14/Q64 验收见[任务记录](../work-items/q14-q64-exchange-closeout.md)。
 
 ## 落地顺序与验收
 
 1. 沿现有 RelationalProperties、RelationalDecision 和 DatasetGraph 明确属性归属，关联每个物理输出，区分要求、保证和估计。优先演进已有结构，不先复制完整物理 AST。
-2. 将当前支持范围内的 Filter、直接字段 Project、InnerJoin 的属性传播及满足决策移至 Dataset 物理规划；来源无布局证明时保持未知。
+2. 当前支持的 Filter、直接字段 Project、InnerJoin、LeftSemiJoin 和聚合直接分组键已在 Dataset 推导；后续复合键和集合输出仍需各自证明，来源无布局证明时保持未知。
 3. RDD 保留 Split、实际分区域、依赖映射及桶兼容校验，执行层继续沿用现有 Stage/Task、Attempt 和输出权威。统计反馈通过 Master AQE 修订剩余物理计划，不由 Worker 或 Table 层另行决策。
 4. 用单边与双边满足、字段改名、不同键、计算键、NULL 和不兼容布局检查行为；原 SQL 结果与字段契约保持，符合条件时少生成 Exchange。按当前任务约束采用基本功能和 Q14/Q64 验证，不为文档整理运行引擎回归。
 

@@ -297,7 +297,7 @@ void validate_rdd_graph(const RDDGraph &graph) {
         };
         const auto keys=matching_partition_keys(node,{&std::find_if(op.local_plan.nodes.begin(),op.local_plan.nodes.end(),[&](const auto &n){return n.id==node.children[0];})->schema,
             &std::find_if(op.local_plan.nodes.begin(),op.local_plan.nodes.end(),[&](const auto &n){return n.id==node.children[1];})->schema});
-        if(!keys.empty() && std::all_of(op.inputs.begin(),op.inputs.end(),[](const auto &d){return d.kind==DependencyKind::HashExchange;}))continue;
+        if(!keys.empty())continue; // Matching layouts are checked below, including satisfied Narrow inputs.
         const auto left=local_input_ports(op.local_plan,node.children[0]),right=local_input_ports(op.local_plan,node.children[1]);
         require(std::all_of(right.begin(),right.end(),[&](auto port){return kind(port)==DependencyKind::Broadcast;}),"nested loop requires complete right Broadcast");
         require(std::any_of(left.begin(),left.end(),[&](auto port){return kind(port)!=DependencyKind::Broadcast;}),"nested loop requires streamed coverage");
@@ -316,7 +316,16 @@ void validate_rdd_graph(const RDDGraph &graph) {
         const auto ports=local_input_ports(op.local_plan,node.id);
         auto kind=[&](uint32_t port){return std::find_if(op.inputs.begin(),op.inputs.end(),[&](const auto &d){return d.port==port;})->kind;};
         if(left && std::any_of(ports.begin(),ports.end(),[&](auto port){return kind(port)==DependencyKind::Broadcast;}))continue;
-        if(std::all_of(ports.begin(),ports.end(),[&](auto port){return kind(port)==DependencyKind::Gather;}))continue;
+        const bool complete = std::all_of(ports.begin(), ports.end(), [&](auto port) {
+            const auto dep = std::find_if(op.inputs.begin(), op.inputs.end(), [&](const auto &d) { return d.port == port; });
+            if (dep->kind == DependencyKind::Gather) return true;
+            if (dep->kind != DependencyKind::Narrow) return false;
+            const auto &parent = datasets.at(dep->rdd_id)->partitions;
+            const auto &children = datasets.at(op.outputs.front().rdd_id)->partitions;
+            return parent.size() == 1 && children.size() == 1 &&
+                rdd_parents(*dep, children.front(), parent) == parent;
+        });
+        if(complete)continue;
         require(!keys.empty(),"complete matching operator lacks Gather");
         std::optional<Layout> layout;
         for(size_t side=0;side<keys.size();++side){

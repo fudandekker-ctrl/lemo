@@ -2,6 +2,7 @@
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/plan/rdd.hpp"
 #include "cspark/master/materialization.hpp"
+#include <set>
 
 namespace cspark {
 // Configure the existing result tasks to write table candidates. No new Stage,
@@ -97,6 +98,22 @@ DatasetGraph build_bound_dataset(const BoundPlan &plan, const TableCatalog &pinn
     uint32_t partitions = 2, JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
 DatasetGraph build_logical_dataset(const LogicalPlan &plan, uint32_t partitions = 2,
     JoinStrategy strategy = JoinStrategy::Auto, ScanPlanningOptions scan = {});
+// Dataset physical preparation owns relation properties and satisfaction.
+// RDD lowering checks these choices against the actual partition domains.
+struct DatasetPhysicalProperties {
+    uint32_t buckets = 0; // Zero means unknown; never inferred from source file count.
+    std::set<uint32_t> hash_fields; // Alternative exact single-field keys, not a composite key.
+};
+struct DatasetInputChoice {
+    bool satisfied = false;
+    uint32_t buckets = 0;
+};
+struct DatasetPhysicalPreparation {
+    std::string strategy_reason;
+    std::map<uint32_t, DatasetPhysicalProperties> outputs;
+    std::map<std::pair<uint32_t, uint32_t>, DatasetInputChoice> inputs;
+};
+DatasetPhysicalPreparation prepare_dataset_physical(const DatasetGraph &graph, uint32_t partitions);
 RDDGraph plan_rdds(const DatasetGraph &graph, uint32_t partitions = 2, ScanPlanningOptions scan = {});
 ExecutionPlan compile_rdd_graph(const RDDGraph &graph);
 } // namespace cspark
