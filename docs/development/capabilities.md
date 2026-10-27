@@ -131,3 +131,5 @@ searched CASE、COALESCE、AND/OR/NOT内的生成嵌套标量基数状态已按�
 简单CASE中的生成嵌套标量已按参数、WHEN和选中结果分支分别传递基数状态，保持CaseTestExpr作用域、NULL不匹配和后续WHEN短路，含组后ROLLUP；详见条件域契约。
 
 关联IN/ANY/ALL已接纯COUNT/MIN/MAX全局聚合及HAVING零/一行路径：EXISTS区分空RHS与聚合NULL，含WHERE、GROUP BY/ROLLUP外层消费。非等值相关的多组RHS及可失败聚合/表达式继续受控，见[聚合量化契约](../reference/sql-foundations.md#关联量化比较与全局聚合)。
+
+纯相关比较已接SMALLINT/INTEGER/BIGINT到无约束NUMERIC的精确扩宽，含DECIMAL量化/标量相关键、组后及INT64最小值相邻值比较；窄化/未知精度调整仍受控。PG纯GROUP BY的Group节点已统一承接，常量键消去后的空输入仍零行，详见[类型与Group契约](../reference/sql-foundations.md#整数与numeric的无损关联扩宽及普通group)。

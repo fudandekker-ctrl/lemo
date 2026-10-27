@@ -1008,3 +1008,12 @@ aggregate-quantified-build.log首轮构建与aggregate-quantified-resident.log�
 - 同批grouped-quantified-dependencies-global.log中19条全局聚合/HAVING量化结果复用；运行在聚合依赖修复后、组后字段查找范围收紧前，不称最终制品另跑了这19条。
 
 Python编译/diff通过，无新公共版本/类型/执行系统，无Worker或master实现变更；未做恢复/物理多机/容量验收，未推送。新机制按表达式和消费域递归复用，不按二层/三层或具体SQL文本堆分支；剩余支持边界见当前契约。
+
+
+## 混合整数/DECIMAL关联扩宽与普通PG Group
+
+基线c35fc96。mixed-numeric-before.log复现INTEGER与NUMERIC量化比较因纯度门禁拒绝。仅允许固定F_NUMERIC_INT2/INT4/INT8的一元无约束扩宽（参数仍递归证明），不放开后续typmod窄化/未知转换。mixed-numeric-final.log随后暴露PG Group tag360未承接；将Group统一转换为已有自有分组，常量键被PG全部消去时保留私有常量维度，区分空输入零组与全局空总计一行。mixed-numeric-group-final.log再定位到整数常量先扩宽再标注NUMERIC(p,s)的遗漏，复用同一无损网格证明读取整数表示，不执行转换或舍入。无Worker/master/公共协议变化。
+
+最终mixed-numeric-literals-build.log构建，mixed-numeric-literals-final.log / `runs/pg-resident-mibd8pzg/mixed-numeric-quantified-acceptance.json` 十三条独立PG结果及窄化关联键0A000门禁通过：SMALLINT/INTEGER/BIGINT与DECIMAL、INT64最小值相邻精确区别、量化/标量相关键、组后、NULL/空/重复及普通/常量GROUP BY空输入。无浮点替代精确比较。
+
+mixed-numeric-grouped-regression.log / `runs/pg-resident-_hj4klzk/grouped-quantified-acceptance.json` 十六条分组量化结果/两门禁保持；mixed-numeric-combinations.log / `runs/pg-resident-43jcgl4i/expression-exists-acceptance.json` 既有135结果/8门禁/8基数错误通过，覆盖此次纯度与Group承接影响的组合。mixed-numeric-core.log adapter/module 2/2（0.34秒）；Python编译/diff通过。未运行全量/恢复/物理多机或容量，未推送；其他可能失败的数值/浮点/精度转换仍明确受控。

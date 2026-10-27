@@ -1460,14 +1460,20 @@ typedef struct CorrelationSafety {const CorrelationScope *scope;CorrelationSafet
  * grid cannot throw. Inspect its representation; do not execute the cast. */
 static bool exact_decimal_literal_cast(FuncExpr *function) {
     if(function->funcid!=F_NUMERIC_NUMERIC_INT4 || function->funcformat==COERCE_EXPLICIT_CALL || list_length(function->args)!=2)return false;
-    Node *argument=linitial(function->args),*target=lsecond(function->args);if(!IsA(argument,Const) || !IsA(target,Const))return false;
-    Const *value=(Const *)argument,*modifier=(Const *)target;
-    if(value->consttype!=NUMERICOID || modifier->consttype!=INT4OID || modifier->constisnull)return false;
+    Node *argument=linitial(function->args),*target=lsecond(function->args);Oid source=NUMERICOID;
+    if(IsA(argument,FuncExpr)){FuncExpr *widen=(FuncExpr *)argument;
+        if(list_length(widen->args)!=1 || widen->funcformat==COERCE_EXPLICIT_CALL)return false;
+        source=widen->funcid==F_NUMERIC_INT2?INT2OID:widen->funcid==F_NUMERIC_INT4?INT4OID:widen->funcid==F_NUMERIC_INT8?INT8OID:InvalidOid;
+        if(!OidIsValid(source))return false;argument=linitial(widen->args);
+    }
+    if(!IsA(argument,Const) || !IsA(target,Const))return false;Const *value=(Const *)argument,*modifier=(Const *)target;
+    if(value->consttype!=source || modifier->consttype!=INT4OID || modifier->constisnull)return false;
     int32 typmod=DatumGetInt32(modifier->constvalue);if(typmod<VARHDRSZ)return false;typmod-=VARHDRSZ;
     int precision=(typmod>>16)&65535,scale=typmod&2047;
     if(precision<1 || precision>38 || scale>precision || (typmod&65535)!=scale)return false;
     if(value->constisnull)return true;
-    const char *text=DatumGetCString(DirectFunctionCall1(numeric_out,value->constvalue)),*start=text,*dot=NULL,*end;
+    Datum formatted=source==INT2OID?DirectFunctionCall1(int2out,value->constvalue):source==INT4OID?DirectFunctionCall1(int4out,value->constvalue):source==INT8OID?DirectFunctionCall1(int8out,value->constvalue):DirectFunctionCall1(numeric_out,value->constvalue);
+    const char *text=DatumGetCString(formatted),*start=text,*dot=NULL,*end;
     if(*start=='-' || *start=='+')++start;end=start+strlen(start);if(start==end)return false;
     for(const char *c=start;c<end;++c){if(*c=='.'){if(dot)return false;dot=c;}else if(*c<'0' || *c>'9')return false;}
     const char *integer_end=dot?dot:end;while(start<integer_end && *start=='0')++start;
@@ -1513,7 +1519,11 @@ static bool unsafe_grouped_expression(Node *node,void *opaque) {
         if(exact_decimal_literal_cast(func))return false;
         if(get_func_namespace(func->funcid)!=PG_CATALOG_NAMESPACE || list_length(func->args)!=1 || func->funcformat==COERCE_EXPLICIT_CALL)return true;
         from=exprType(linitial(func->args));
-        if(!((from==INT2OID && (func->funcresulttype==INT4OID || func->funcresulttype==INT8OID)) || (from==INT4OID && func->funcresulttype==INT8OID)))return true;
+        const bool integer_numeric=func->funcresulttype==NUMERICOID &&
+            ((from==INT2OID && func->funcid==F_NUMERIC_INT2) || (from==INT4OID && func->funcid==F_NUMERIC_INT4) || (from==INT8OID && func->funcid==F_NUMERIC_INT8));
+        // Every public signed integer fits unconstrained NUMERIC exactly.
+        // A following typmod/narrowing cast must prove its own safety.
+        if(!integer_numeric && !((from==INT2OID && (func->funcresulttype==INT4OID || func->funcresulttype==INT8OID)) || (from==INT4OID && func->funcresulttype==INT8OID)))return true;
     }else if(IsA(node,RelabelType)){RelabelType *cast=(RelabelType *)node;
         if(exprType((Node *)cast->arg)!=cast->resulttype || exprTypmod((Node *)cast->arg)!=cast->resulttypmod)return true;
     }else if(IsA(node,GroupingFunc)){if(((GroupingFunc *)node)->agglevelsup)return true;
@@ -2962,6 +2972,16 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
         }
         groups=palloc0(sizeof(*groups)*op.groups);op.group=groups;
         for(uint32 i=0;i<op.groups;++i)groups[i]=child_slot(outerPlan(plan),window->partColIdx[i]);
+    }else if(IsA(plan,Group)) {
+        Group *group=(Group *)plan;const CsparkPgExpr **keys;
+        if(op.children!=1 || group->numCols<0 || group->numCols>10000)cspark_pg_unsupported("unsupported grouping operator");
+        op.kind=CSPARK_PG_OP_AGGREGATE;op.groups=group->numCols?group->numCols:1;keys=palloc0(sizeof(*keys)*op.groups);op.group=keys;
+        for(int i=0;i<group->numCols;++i){if(group->grpColIdx[i]<1 || group->grpColIdx[i]>list_length(outerPlan(plan)->targetlist))cspark_pg_unsupported("invalid grouping slot");keys[i]=child_slot(outerPlan(plan),group->grpColIdx[i]);}
+        if(!group->numCols){
+            // A constant-key Group still has zero rows on empty input;
+            // it is not an ungrouped aggregate's synthetic empty total.
+            CsparkPgExpr *constant=palloc0(sizeof(*constant));constant->kind=CSPARK_PG_INTEGER;constant->type=5;constant->value="1";keys[0]=constant;
+        }
     }else if(IsA(plan,Agg)) {
         Agg *agg=(Agg *)plan;const CsparkPgExpr **groups;Plan *child=outerPlan(plan);uint32 i;
         List *all=list_concat(list_make1(agg),list_copy(agg->chain));ListCell *part,*setcell;
