@@ -1905,6 +1905,44 @@ static Node *lift_nested_scalar(Node *node,void *opaque) {
     }
     return expression_tree_mutator(node,lift_nested_scalar,opaque);
 }
+/* Keep ordered first-row selection inside each fixed correlation domain;
+ * aggregate only the selected relation when checking scalar cardinality. */
+static Query *correlated_distinct_relation(Query *original,const DecorrelateContext *context) {
+    if(!original->hasDistinctOn || original->hasAggs || original->groupClause || original->havingQual || original->groupingSets || original->setOperations || original->windowClause || original->limitCount || original->limitOffset || original->hasSubLinks || original->hasTargetSRFs)return NULL;
+    CorrelationScope scope={original,context->scope,context->scope->depth+1};if(unsafe_grouped_rhs((Node *)original,&scope))return NULL;
+    Query *inner=copyObject(original);List *locals=NIL,*outers=NIL,*remaining=NIL,*prefix=NIL;ListCell *cell,*other;TargetEntry *output=NULL;unsigned reference=0;
+    foreach(cell,inner->targetList){TargetEntry *entry=lfirst(cell);if(entry->ressortgroupref>reference)reference=entry->ressortgroupref;if(!entry->resjunk){if(output)return NULL;output=entry;}}
+    if(!output)return NULL;Oid result_type=exprType((Node *)output->expr),result_collation=exprCollation((Node *)output->expr);int32 result_modifier=exprTypmod((Node *)output->expr);int result_slot=output->resno;
+    foreach(cell,make_ands_implicit(canonicalize_qual((Expr *)inner->jointree->quals,false))){Node *clause=lfirst(cell);
+        if(!contain_vars_of_level(clause,1)){remaining=lappend(remaining,clause);continue;}
+        if(!IsA(clause,OpExpr))return NULL;OpExpr *comparison=(OpExpr *)clause;char *name=get_opname(comparison->opno);
+        if(!name || strcmp(name,"=") || list_length(comparison->args)!=2 || get_func_namespace(get_opcode(comparison->opno))!=PG_CATALOG_NAMESPACE)return NULL;
+        Node *local=linitial(comparison->args),*outer=lsecond(comparison->args);unsigned a=correlation_operand_side(local),b=correlation_operand_side(outer);
+        if(a==2 && b<=1){Node *swap=local;local=outer;outer=swap;}else if(!(a<=1 && b==2))return NULL;
+        if(exprType(local)!=exprType(outer))return NULL;
+        locals=lappend(locals,copyObject(local));outers=lappend(outers,copyObject(outer));
+    }
+    if(!locals)return NULL;inner->jointree->quals=(Node *)make_ands_explicit(remaining);if(contain_vars_of_level((Node *)inner,1))return NULL;
+    int original_width=list_length(inner->targetList);List *names=NIL;int position=1;
+    foreach(cell,inner->targetList){TargetEntry *entry=lfirst(cell);if(entry==output)result_slot=position;entry->resno=position++;entry->resjunk=false;entry->resname=psprintf("__distinct_input_%d",entry->resno);names=lappend(names,makeString(pstrdup(entry->resname)));}
+    foreach(cell,locals){Node *key=lfirst(cell);int slot=position++;TargetEntry *entry=makeTargetEntry((Expr *)copyObject(key),slot,psprintf("__distinct_key_%d",slot),false);SortGroupClause *group=makeNode(SortGroupClause);Oid lt,eq;
+        entry->ressortgroupref=++reference;get_sort_group_operators(exprType(key),true,true,false,&lt,&eq,NULL,&group->hashable);
+        group->tleSortGroupRef=entry->ressortgroupref;group->eqop=eq;group->sortop=lt;prefix=lappend(prefix,group);inner->targetList=lappend(inner->targetList,entry);names=lappend(names,makeString(pstrdup(entry->resname)));
+    }
+    inner->distinctClause=list_concat(copyObject(prefix),inner->distinctClause);inner->sortClause=list_concat(copyObject(prefix),inner->sortClause);
+    // The inner query is now one lexical level deeper. Its local CTEs stay
+    // local; references to ancestor CTEs must cross the new wrapper too.
+    IncrementVarSublevelsUp((Node *)inner,1,1);
+    Query *wrapper=makeNode(Query);wrapper->commandType=CMD_SELECT;wrapper->querySource=original->querySource;
+    wrapper->externalFunctionChecks=list_copy(original->externalFunctionChecks);wrapper->externalFunctionChecksSet=original->externalFunctionChecksSet;
+    RangeTblEntry *relation=makeNode(RangeTblEntry);relation->rtekind=RTE_SUBQUERY;relation->subquery=inner;relation->inFromCl=true;relation->eref=makeAlias("__distinct_selected",names);wrapper->rtable=list_make1(relation);
+    wrapper->targetList=list_make1(makeTargetEntry((Expr *)makeVar(1,result_slot,result_type,result_modifier,result_collation,0),1,pstrdup("__distinct_value"),false));
+    List *conditions=NIL;position=original_width+1;
+    forboth(cell,locals,other,outers){Node *local=lfirst(cell);Oid equality;get_sort_group_operators(exprType(local),false,true,false,NULL,&equality,NULL,NULL);
+        OpExpr *test=(OpExpr *)make_opclause(equality,BOOLOID,false,(Expr *)makeVar(1,position++,exprType(local),exprTypmod(local),exprCollation(local),0),(Expr *)lfirst(other),InvalidOid,exprCollation(local));test->opfuncid=get_opcode(equality);conditions=lappend(conditions,test);
+    }
+    RangeTblRef *input=makeNode(RangeTblRef);input->rtindex=1;wrapper->jointree=makeFromExpr(list_make1(input),(Node *)make_ands_explicit(conditions));return wrapper;
+}
 static Node *decorrelate_scalar(Node *node,void *opaque) {
     DecorrelateContext *conversion=opaque;Query *outer=conversion->outer,*sub;SubLink *link;List *locals=NIL,*outers=NIL,*remaining=NIL,*clauses;ListCell *cell,*other;TargetEntry *value=NULL;
     bool exists,grouped,global_exists,global_aggregate,expression_keys=false,plain_scalar=false,distinct_scalar=false;Node *cardinality_value=NULL,*nested_count=NULL;Node *having=NULL,*empty_having=NULL;int having_slot=0;Oid group_function=InvalidOid;List *group_refs=NIL;int result_slot,present_slot,count_slot=0;Index relation;RangeTblEntry *rte;RangeTblRef *ref;Node *left,*quals=NULL;List *names=NIL;
@@ -2001,7 +2039,7 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
             }
             if(!matched){equivalent=false;break;}
         }
-        if(equivalent){link=copyObject(link);sub=(Query *)link->subselect;sub->hasDistinctOn=false;}
+        if(equivalent){link=copyObject(link);sub=(Query *)link->subselect;sub->hasDistinctOn=false;}else {Query *selected=correlated_distinct_relation(sub,conversion);if(selected){link=copyObject(link);link->subselect=(Node *)selected;sub=selected;}}
     }
     if(!outer->jointree->fromlist || sub->setOperations || sub->groupingSets || sub->windowClause || sub->limitCount || sub->limitOffset || (!exists && sub->distinctClause && (sub->hasDistinctOn || sub->hasAggs || sub->groupClause || sub->havingQual)) || sub->hasSubLinks || sub->hasTargetSRFs || contain_volatile_functions((Node *)sub))return node;
     /* PG17 simplify_EXISTS_query likewise discards DISTINCT: duplicates

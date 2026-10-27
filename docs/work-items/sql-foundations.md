@@ -1028,3 +1028,12 @@ mixed-numeric-grouped-regression.log / `runs/pg-resident-_hj4klzk/grouped-quanti
 下一步兼容方案：先分离纯等值相关WHERE键，把局部键作为内层DISTINCT ON与ORDER BY前缀及输出，保持每个固定相关域内原选择；再用关系包装在首行结果上作现有标量候选/COUNT守卫。必须保留原RTE/函数权限身份、NULL/缺组/多组语义、输出字段类型与子查询/CTE层级；插入作用域时按现有层级调整规则处理外层CTE引用。一般可失败值/排序键、剩余外层引用与LIMIT/OFFSET不靠删除门禁放开。该方案复用现有关系/窗口/守卫，无需新增架构契约；尚未实现，不记完成或blocked。
 
 Python编译/diff检查通过，本轮无引擎变更，未运行回归或推送。
+
+
+## DISTINCT ON相关标量：在相关域内先选行再检查基数
+
+基线f0728c5。新增correlated_distinct_relation复用原Query的DISTINCT ON/ORDER BY：移出纯等值相关谓词，在局部相关键域内选首行，再用包装关系返回原值并接已有MIN/BOOL_OR候选与COUNT守卫。多个选行结果即使值相同或全NULL仍为多行，不用MIN替代选行，不以COUNT(DISTINCT value)抹掉结果组。隐藏排序输出保留为包装输入，祖先CTE引用随新增层级调整，本地CTE保持所属；原RTE/权限与函数检查身份保留。相关两侧类型须一致；原聚合/分组/窗口/子链接、LIMIT/OFFSET与可失败表达式仍受控，无新wire/Worker/master节点。
+
+最终模块构建distinct-scalar-delivery-build.log通过；distinct-scalar-core.log中pg_adapter/module_boundaries 2/2通过。专项runs/pg-resident-vq8neo33/distinct-scalar-acceptance.json通过9条独立PG结果和3条基数错误，包括升/降序不同选行、NULL/缺组、ROLLUP、普通与MATERIALIZED CTE、多相关键、CASE未消费分支、相同值/全NULL多组。广域组合runs/pg-resident-zb538323/expression-exists-acceptance.json通过；旧门禁SQL现转为成功结果。初次广域复验因该SQL没有外层排序却按位置对照而失败，distinct-scalar-combinations.log保留；补明确外层ORDER BY后通过distinct-scalar-combinations-final.log，不改业务实现。旧distinct-scalar-audit命令现在复用成功验收入口，历史失败JSON保留。
+
+本批不运行无关全量/恢复/性能；Python语法与diff检查通过。最新main e230bbf尚未整合，不宣称当前main联合验收。下一步复现量化子查询内DISTINCT ON清除排序选行的影响，继续沿可复用关系域补齐；总目标active，未推送。
