@@ -180,6 +180,7 @@ std::vector<TaskSetEvent> TaskSchedulerQuery::advance() {
     return events;
 }
 std::vector<TaskSetEvent> TaskSchedulerQuery::poll() {
+    auto timer = control_timings_->measure(ControlTimings::DagPoll);
     auto lock = lock_state();
     if (!managed_) return advance();
     callbacks_.check_cancelled();

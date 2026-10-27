@@ -1,4 +1,5 @@
 #include "cspark/transport/server.hpp"
+#include "cspark/common/wall_intervals.hpp"
 #include "cspark/master/query_service.hpp"
 #include "cspark/master/result_cursor.hpp"
 #include "cspark/protocol/query_status.hpp"
@@ -248,7 +249,7 @@ struct ClusterQueryService::Impl {
                 try {
                     const auto target=fs::path(sink)/snapshot.id;
                     fs::create_directories(target);
-                    for (const auto *name : {"task-timings.log", "events.log", "coordinator-timings.json", "stage-statistics.txt", "execution.plan"}) {
+                    for (const auto *name : {"task-timings.log", "events.log", "coordinator-timings.json", "coordinator-intervals.json", "control-intervals.json", "stage-statistics.txt", "execution.plan"}) {
                         if (fs::exists(root/snapshot.id/name))
                             fs::copy_file(root/snapshot.id/name,target/name,fs::copy_options::overwrite_existing);
                     }
@@ -518,6 +519,7 @@ struct ClusterQueryService::Impl {
         }
     }
     void execute_query(const std::shared_ptr<Query> &q) {
+        WallIntervals intervals;
         {
             std::lock_guard<std::mutex> guard(mutex);
             if(q->cancel_accepted)return;
@@ -531,9 +533,11 @@ struct ClusterQueryService::Impl {
             if(q->insert_target){writing=write_resolver({*q->bound_plan,q->insert_target},q->partitions,q->principal,q->id);require(bool(writing->publish),"missing write publication callback");}
             const auto plan=writing?writing->plan:q->bound_plan ? plan_resolver(*q->bound_plan,q->partitions,q->principal) : compiler(q->sql,q->partitions);
             const auto planning_ns=elapsed_ns(planning_started);
+            intervals.record("planning",planning_started);
             const auto initialization_started=std::chrono::steady_clock::now();
             auto execution=std::make_shared<NetworkCoordinator>(root/q->id,std::vector<Endpoint>{},options,scheduling_queue.scheduling(q->ticket,registry.scheduling()),task_scheduler);
             const auto initialization_ns=elapsed_ns(initialization_started);
+            intervals.record("initialization",initialization_started);
             {
                 std::lock_guard<std::mutex> guard(mutex);
                 q->execution=execution;q->phase="execution";q->execution_plan=describe_plan(plan);
@@ -577,7 +581,8 @@ struct ClusterQueryService::Impl {
                     fs::create_directories(target);
                     std::ofstream out(target/"query-service-timings.json");
                     out << "{\"version\":1,\"planning_ns\":" << planning_ns
-                        << ",\"initialization_ns\":" << initialization_ns << "}\n";
+                        << ",\"initialization_ns\":" << initialization_ns << ",\"timeline\":";
+                    intervals.write_json(out);out << "}\n";
                 } catch (...) {}
             }
             std::lock_guard<std::mutex> guard(mutex);

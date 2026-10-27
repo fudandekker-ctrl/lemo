@@ -1,4 +1,5 @@
 #include "cspark/frontend/pg_bridge.h"
+#include "cspark/common/wall_intervals.hpp"
 #include "cspark/plan/statement.hpp"
 #include "cspark/protocol/write_result.hpp"
 #include "cspark/protocol/cluster.hpp"
@@ -118,6 +119,7 @@ struct Session {
     std::mutex mutex;std::condition_variable wake;std::atomic<bool> stopping{false};
     bool ready=false,want=true,opened=false;int failed=0;CsparkPgError failure{};
     std::thread thread;uint64_t sequence=0,affected=0;
+    WallIntervals intervals;
     uint64_t refresh_ns=0,submit_ns=0,query_wait_ns=0,open_ns=0,fetch_rpc_ns=0,fetch_calls=0,cleanup_ns=0;
     static uint64_t elapsed(std::chrono::steady_clock::time_point start) {
         return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-start).count();
@@ -159,11 +161,11 @@ struct Session {
     void execute(){
         auto phase=std::chrono::steady_clock::now();
         refresh();
-        refresh_ns=elapsed(phase);phase=std::chrono::steady_clock::now();
+        refresh_ns=elapsed(phase);intervals.record("refresh",phase);phase=std::chrono::steady_clock::now();
         require(call(std::string(statement.insert_target?"submit_write_plan 1 ":"submit_cursor_plan 1 ")+quote(id)+" "+std::to_string(partitions)+" "+quote(principal)+" "+quote(encode_statement(statement)))=="accepted","plan not accepted");
-        submit_ns=elapsed(phase);phase=std::chrono::steady_clock::now();
+        submit_ns=elapsed(phase);intervals.record("submit",phase);phase=std::chrono::steady_clock::now();
         for(;;){auto s=status();if(s.state=="succeeded")break;std::unique_lock<std::mutex> lock(mutex);wake.wait_for(lock,std::chrono::milliseconds(25),[this]{return bool(stopping);});}
-        query_wait_ns=elapsed(phase);
+        query_wait_ns=elapsed(phase);intervals.record("query_wait",phase);
         if(statement.insert_target){
             auto result=decode_write_result(call("write_result 1 "+quote(id)));
             require(result.operation==id && result.table_id==statement.insert_target->snapshot->table_id &&
@@ -172,7 +174,7 @@ struct Session {
         }
         phase=std::chrono::steady_clock::now();
         auto d=decode_result_descriptor(call("open_result 1 "+quote(id)+" "+quote(cursor)+" "+std::to_string(limits.rows)+" "+std::to_string(limits.bytes)));
-        open_ns=elapsed(phase);
+        open_ns=elapsed(phase);intervals.record("open",phase);
         require(d.schema==schema && d.limits.rows==limits.rows && d.limits.bytes==limits.bytes,"result descriptor mismatch");opened=true;
         auto heartbeat=std::chrono::steady_clock::now();
         while(!stopping){
@@ -183,7 +185,7 @@ struct Session {
             if(fetch){
                 phase=std::chrono::steady_clock::now();
                 const auto response=call("fetch_batch 2 "+quote(id)+" "+quote(cursor)+" "+std::to_string(sequence));
-                fetch_rpc_ns+=elapsed(phase);++fetch_calls;
+                fetch_rpc_ns+=elapsed(phase);intervals.record("fetch_rpc",phase);++fetch_calls;
                 if(decode_result_pending(response,sequence)) {
                     std::unique_lock<std::mutex> lock(mutex);want=true;
                     wake.wait_for(lock,std::chrono::milliseconds(25),[this]{return bool(stopping);});
@@ -211,7 +213,8 @@ struct Session {
             return this;
         })==nullptr){std::lock_guard<std::mutex> lock(mutex);failure=result;failed=-1;}
         const auto cleanup_started=std::chrono::steady_clock::now();
-        cleanup();cleanup_ns=elapsed(cleanup_started);
+        cleanup();cleanup_ns=elapsed(cleanup_started);intervals.record("cleanup",cleanup_started);
+        intervals.record("session",started);
         if (const auto sink=std::getenv("CSPARK_AQE_TELEMETRY_DIR"); sink && *sink) {
             try {
                 const auto directory=std::filesystem::path(sink)/id;
@@ -221,7 +224,8 @@ struct Session {
                     << ",\"refresh_ns\":" << refresh_ns << ",\"submit_ns\":" << submit_ns
                     << ",\"query_wait_ns\":" << query_wait_ns << ",\"open_ns\":" << open_ns
                     << ",\"fetch_rpc_ns\":" << fetch_rpc_ns << ",\"fetch_calls\":" << fetch_calls
-                    << ",\"cleanup_ns\":" << cleanup_ns << "}\n";
+                    << ",\"cleanup_ns\":" << cleanup_ns << ",\"timeline\":";
+                intervals.write_json(out);out << "}\n";
             } catch (...) {}
         }
     }

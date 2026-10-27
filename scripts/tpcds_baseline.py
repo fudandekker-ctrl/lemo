@@ -292,8 +292,12 @@ def main():
                     phases_before = len(re.findall(r'CSPARK_FRONTEND_PHASE phase=([a-z_]+) ns=([0-9]+)',
                                                   (frontend / 'postgres.log').read_text(errors='replace')))
                 request_begin = time.monotonic()
+                request_epoch_ns = time.time_ns()
                 actual, errors, description, _ = client.query(sql)
                 row['request_seconds'] = time.monotonic() - request_begin
+                if args.telemetry:
+                    row['request_begin_unix_ns'] = request_epoch_ns
+                    row['request_end_unix_ns'] = request_epoch_ns + round(row['request_seconds'] * 1e9)
                 if args.telemetry:
                     row['worker_after'] = {ep: json.loads(run([binary, 'worker-stats', ep])) for ep in workers}
                     prepares = re.findall(r'CSPARK_PORTAL_PREPARE ns=([0-9]+)',

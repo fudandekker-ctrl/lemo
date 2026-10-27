@@ -8,8 +8,13 @@ uint64 cspark_pg_phase_clock(void) {
     return (uint64)stamp.tv_sec*1000000000ULL+(uint64)stamp.tv_nsec;
 }
 void cspark_pg_phase_record(const char *phase,uint64 start) {
-    if(start){uint64 end=cspark_pg_phase_clock();if(end>=start)
-        fprintf(stderr,"CSPARK_FRONTEND_PHASE phase=%s ns=" UINT64_FORMAT "\n",phase,end-start);}
+    if(start){uint64 end=cspark_pg_phase_clock();if(end>=start){
+        struct timespec stamp;
+        if(getenv("CSPARK_QUERY_INTERVAL_TRACE") && clock_gettime(CLOCK_REALTIME,&stamp)==0){
+            uint64 wall=(uint64)stamp.tv_sec*1000000000ULL+(uint64)stamp.tv_nsec;
+            fprintf(stderr,"CSPARK_FRONTEND_PHASE phase=%s ns=" UINT64_FORMAT " begin_unix_ns=" UINT64_FORMAT " end_unix_ns=" UINT64_FORMAT "\n",phase,end-start,wall-(end-start),wall);
+        }else fprintf(stderr,"CSPARK_FRONTEND_PHASE phase=%s ns=" UINT64_FORMAT "\n",phase,end-start);
+    }}
 }
 PG_MODULE_MAGIC;
 PG_FUNCTION_INFO_V1(cspark_source_ddl);

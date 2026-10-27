@@ -81,6 +81,7 @@ static void start(Portal portal,ParamListInfo params,int flags) {
     ++started;
     if(prepare_started){uint64 ended=portal_prepare_clock();if(ended>=prepare_started)
         fprintf(stderr,"CSPARK_PORTAL_PREPARE ns=" UINT64_FORMAT "\n",ended-prepare_started);}
+    if(getenv("CSPARK_QUERY_INTERVAL_TRACE"))cspark_pg_phase_record("portal_prepare",prepare_started);
 }
 static bool next(ResidentState *state) {
     TupleTableSlot *slot=state->slot;CsparkPgError error;int i;
