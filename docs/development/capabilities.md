@@ -116,3 +116,5 @@ M3：两层相关标量（内层纯MAX/COUNT）已沿现有去关联/基数守�
 M4：UUID/bytea纯等值相关标量及组后恒定候选已贯通，复用PG多态ANY_VALUE签名和C++MIN/COUNT；零行NULL、一行真实值、多行错误保持，见[类型候选契约](../reference/sql-foundations.md#uuidbytea-相关标量候选值m4)。
 
 Filter有限窗口前缀：纯原始字段谓词、无分区同序LIMIT/OFFSET已接，含扫描后丢弃行的错误保留；详见[需求契约](../reference/sql-foundations.md#filter-后的有限窗口前缀需求)。复杂谓词/窗口输出依赖、分区及不同排序保留限制。
+
+纯输入Filter的无分区同序有限消费者也已接NTILE和聚合窗口：NTILE后续未请求参数不初始化，聚合按真实帧保留错误；完整帧后续错误不被LIMIT隐藏。六条独立PG结果、三条错误证据见交付记录。输出依赖/可失败谓词、分区及不同排序限制继续保留。

@@ -476,4 +476,4 @@ PG17.4的pg_aggregate.dat提供any_value(anyelement)，但无MIN(uuid/bytea)签�
 
 延迟窗口公开投影的每个输出携带该行延迟窗口表达式作为额外求值依赖，私有VOLATILE identity防止原生Filter穿过投影隐藏被扫描行的窗口错误；它不引入业务非确定性。原Filter、排序、OFFSET和LIMIT仍保留。纯谓词的私有计数可以读取完整输入，但不能调用可失败/volatile表达式或依赖窗口输出。原字段Schema与公共LocalPlan版本不变，Worker从自有关系重建该局部形状。
 
-前端沿投影逐层替换字段，证明Filter字段均来自窗口输入，输出顺序直接字段与窗口一致且无分区；Worker再核对绑定后的形状与纯度，不匹配时明确错误，不退回错误的成功路径。现验LAG/LEAD偏移及value/default、FIRST/LAST、动态NTH的此类消费。窗口输出依赖Filter、可失败谓词、不同排序、分区有限需求与复杂多窗口仍未由本批放开；NTILE/聚合有限Filter仍沿原门禁，不因复用回调而扩大声明。
+前端沿投影逐层替换字段，证明Filter字段均来自窗口输入，输出顺序直接字段与窗口一致且无分区；Worker再核对绑定后的形状与纯度，不匹配时明确错误，不退回错误的成功路径。现验LAG/LEAD偏移及value/default、FIRST/LAST、动态NTH、NTILE和聚合窗口的此类消费。窗口输出依赖Filter、可失败谓词、不同排序、分区有限需求与复杂多窗口仍未由本批放开。NTILE保留首次非NULL参数初始化，聚合仍只按真实帧求值；完整帧包含的后续行错误不能被外层LIMIT隐藏。

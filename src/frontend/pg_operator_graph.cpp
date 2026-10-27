@@ -994,7 +994,7 @@ public:
                         const bool safe=value->kind==ExpressionKind::Null || (value->kind==ExpressionKind::Integer && value->integer>0 && value->integer<=INT32_MAX);
                         fallible|=!safe;
                     }
-                    require(!fallible || (!filtered && current->expressions.empty()),"filtered or partitioned NTILE LIMIT requires demand-sensitive window consumers");
+                    require(!fallible || (!filtered && current->expressions.empty()) || filtered_prefix_safe(limit),"filtered or partitioned NTILE LIMIT requires demand-sensitive window consumers");
                     bool deferred_value=false;
                     for(const auto &w:current->window_offsets)for(const auto &argument:{w.value,w.offset,w.default_value})deferred_value|=expression_requires_acceptance(argument);
                     for(const auto &w:current->window_values)if(w.kind!=LocalValueWindowKind::Ntile){
@@ -1012,7 +1012,7 @@ public:
                         if(a.argument)aggregate_fallible|=expression_requires_acceptance(*a.argument);
                         for(const auto &argument:a.arguments)aggregate_fallible|=expression_requires_acceptance(argument);
                     }
-                    require(!aggregate_fallible || (!filtered && current->expressions.empty()),"filtered or partitioned aggregate LIMIT requires demand-sensitive window consumers");break;
+                    require(!aggregate_fallible || (!filtered && current->expressions.empty()) || filtered_prefix_safe(limit),"filtered or partitioned aggregate LIMIT requires demand-sensitive window consumers");break;
                 }
                 if(current->children.size()!=1 || (current->kind!=LocalNodeKind::Project && current->kind!=LocalNodeKind::Sort && current->kind!=LocalNodeKind::Filter))break;
                 filtered|=current->kind==LocalNodeKind::Filter;current=nodes.at(current->children[0]);

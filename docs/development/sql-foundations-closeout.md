@@ -73,4 +73,4 @@ M1–M4固定主路径已完成，不等于原目标无剩余。现有有限消�
 
 ## Filter需求的具体缺口与已完成切片
 
-`runs/pg-resident-7jpg6g_k/window-consumer-audit.json` 证明有限Filter消费者曾既提前报错，也因Filter下推隐藏PG要求的错误。现已实现纯原始输入Filter、无分区同序的扫描前缀边界，替换该形状的临时拒绝：原生COUNT FILTER标记所需扫描前缀，投影依赖防止丢弃行窗口错误被下推隐藏。八条PG结果（含6000行跨chunk/OFFSET）、两条请求错误和输出依赖Filter门禁已验，具体产物见交付记录。窗口输出依赖/可失败谓词、分区和不同排序等继续受控，不外推为所有消费者完成。历史诊断和临时门禁记录保留在work-items，不作为当前支持面的结论。
+`runs/pg-resident-7jpg6g_k/window-consumer-audit.json` 证明有限Filter消费者曾既提前报错，也因Filter下推隐藏PG要求的错误。现已实现纯原始输入Filter、无分区同序的扫描前缀边界，替换该形状的临时拒绝：原生COUNT FILTER标记所需扫描前缀，投影依赖防止丢弃行窗口错误被下推隐藏。取值窗口八条PG结果（含6000行跨chunk/OFFSET）、两条请求错误和输出依赖Filter门禁已验；NTILE/聚合另有六条PG结果及三条初始化/帧错误，具体产物见交付记录。窗口输出依赖/可失败谓词、分区和不同排序等继续受控，不外推为所有消费者完成。历史诊断和临时门禁记录保留在work-items，不作为当前支持面的结论。

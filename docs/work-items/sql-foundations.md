@@ -932,3 +932,10 @@ batch-w3-build.log cspark/cspark_pg构建通过；batch-w3-prefix.log注册专�
 基线1e2cc33。前端逐层替换投影字段，证明谓词为原始输入上的不可失败表达式、无分区且同序（当前显式排序证明限直接字段），保留窗口输出依赖/可失败谓词等门禁。Worker在完整原生窗口上增加私有COUNT(*) FILTER的“当前行之前”累积数，保留匹配计数<OFFSET+LIMIT的扫描前缀；依赖identity阻止Filter下推跨过延迟行求值。前缀内被丢弃行错误仍可见，后续未请求行不求值，帧/分区完整。Worker复核原生绑定形状/谓词纯度，证明不一致时错误，不静默退回旧错误路径。无新公共版本或PG执行系统；NTILE/聚合、分区、不同排序和输出依赖/可失败Filter未一并放开。
 
 最终构建filtered-prefix-final-build.log。首次修复诊断 `runs/pg-resident-74__vf_7/window-consumer-audit.json` 验证两个原失败SQL分别返回正确结果和保留请求错误。最终resident `filtered-prefix-final.log` 的7条结果/2错误/1门禁通过；只追加必要跨chunk夹具后 `filtered-prefix-cross-chunk.log` / `runs/pg-resident-ki08h_ns/filtered-window-prefix-acceptance.json` 共8条独立PG结果、2条错误及输出依赖Filter门禁通过，6000行源在2048边界后取OFFSET+LIMIT，未访问5999坏行。包含LAG/LEAD、FIRST/LAST/动态NTH、NULL谓词及NULL offset保护。`filtered-prefix-existing.log` / `runs/pg-resident-8qfky8z_/window-prefix-acceptance.json` 既有15结果/3错误通过；最终已重链接worker_local_plan_test与pg_adapter_test，filtered-prefix-core.log三项3/3（11.29秒）。Python编译、模块220文件及diff检查通过。新入口手动运行，未新增CTest注册；未重跑全量/恢复/物理多机或容量，未推送。
+
+
+## 纯Filter有限消费者：NTILE与聚合窗口
+
+基线2299d73。沿上批已实现的filtered_prefix_safe证明及Worker扫描前缀/行求值依赖，允许NTILE和可失败聚合窗口使用该已证明消费者。只改变前端两处门禁条件，不删除纯度/字段/顺序/分区校验，不改变Worker或公共协议。NTILE仍只在当前行之前寻找首次非NULL桶数；聚合仍按真实帧选择参数，完整帧包含的后续坏行不能被LIMIT隐藏。
+
+构建filtered-aggregate-build.log；filtered-aggregate-resident.log / `runs/pg-resident-6hcp1ksb/filtered-window-aggregate-acceptance.json` 六条独立PG结果、三条错误通过：NTILE后续零值不初始化、首次桶数后忽略可失败参数，SUM/COUNT运行帧、聚合FILTER与EXCLUDE空帧；NTILE初始0、扫描后丢弃行除零、完整帧后续除零分别保持PG22014/22012，远端仍XX000。filtered-aggregate-core.log适配器/模块2/2，Python编译/diff通过。Worker实现未改变，复用上批重链接后3/3及跨chunk/OFFSET证据，不重复全量或恢复；分区、不同排序和输出依赖/可失败Filter仍未由此放开，未推送。
