@@ -1315,6 +1315,17 @@ ROWS、GROUPS和RANGE的空帧必须先于EXCLUDE决定；EXCLUDE只能删除原
 
 RANGE的NULL排序键仍按完整NULL peers决定真实帧，正基数不会被误判为空；CURRENT ROW/GROUP/TIES按原域删除。帧取值的存在标记与原字段选择同样受空域约束，可失败value不会被原生错误选行提前触发；NTH索引保持当前行检查。排名、LAG/LEAD、NTILE保持自身完整分区语义，不受此空帧掩码影响。任务私有计数与选择表达式在公开投影剔除，公开Schema、字段身份、LocalPlan布局/版本及master分布不变；保存的既有帧恢复时绑定同一修正。独立行集oracle、跨chunk和空帧共享图恢复见[持续证据](../work-items/sql-foundations.md)。
 
+<a id="window-aggregate-arguments"></a>
+### 窗口聚合参数的选中行求值
+
+固定PG17.4 `nodeWindowAgg.c::eval_windowaggregates`先用`row_is_in_frame`判断成员及排除，再由`advance_windowaggregate`计算该行聚合参数。空帧或未进入任何所需帧的行不能提前触发MOD、CAST、SUBSTRING等错误；已经选中的行仍应报错，COUNT的NULL规则不能屏蔽后续参数错误。该契约同样适用于多参数REGR_COUNT，不能用短路OR判断NULL而跳过后续参数。
+
+Worker对可失败参数收集其引用的原始字段，绑定任务私有原生LIST(STRUCT)窗口，复用已有分区、顺序、帧、EXCLUDE和排除前空域。公开投影按选中帧行分批运行已有原生表达式，再用同一个已绑定的DuckDB聚合函数初始化、更新、完成并销毁状态；可变宽结果在状态释放前复制。非失败参数保持原生窗口路径，结果类型、字段身份和NULL/空集初值不变。公开计划仍携带原表达式，没有新公共LIST/STRUCT类型、SQL重生成、PG业务执行或另一套规划/聚合权威；LocalPlan布局和版本不变，保存图恢复时重新绑定相同实现。
+
+简单、无分区且排序匹配的有限消费者只在完整窗口输入之后限制投影求值前缀；它不能把输入截成LIMIT行而缩短帧。不同排序仍需要全部结果；Filter或分区后的可失败聚合参数有限消费者尚未证明，前端明确拒绝，日历RANGE的既有有限消费者门禁保持。完整输入的分区窗口不受此限制。窗口DISTINCT/FILTER仍沿既有门禁，条件子查询、嵌套消费者及聚合状态自身溢出的需求域不因本修正完成。
+
+此路径以正确性为本批目标，原始帧列表和逐帧状态会随所需帧大小增长；未验证大分区容量或性能，也未宣称新增spill保证。实际PG对照、6000行跨chunk、完整分区单输出和停PG恢复证据见[持续交付](../work-items/sql-foundations.md)。
+
 ### 数值标量 v20
 
 固定 Spark [mathExpressions.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/mathExpressions.scala) 提供 Ceil/Floor/Signum 及数值类型分析参照；本批沿现有 ScalarContract 增加 FLOOR、CEIL/CEILING、TRUNC、SIGN、MOD 与 `%` 入口。PG 继续解析重载和权限，adapter 保留 owned 数值语义，master 在新片段递归提升到v20，Worker绑定固定DuckDB原生表达式。FLOOR/CEIL/TRUNC直接接整数时保持身份，不经DuckDB默认整数→DOUBLE floor/ceil而损失大整数；PG若已选择DOUBLE重载则保留该显式转换。DECIMAL返回精度保持输入p，FLOOR/CEIL/SIGN scale=0，TRUNC scale按固定整数截断，公开结果OID/typmod在Describe前确定。

@@ -6,6 +6,7 @@
 #include <functional>
 #include <duckdb/main/relation.hpp>
 #include <duckdb/common/types/interval.hpp>
+#include <duckdb/storage/arena_allocator.hpp>
 #include <duckdb/common/types/timestamp.hpp>
 #include <duckdb/planner/binder.hpp>
 #include <duckdb/planner/bound_statement.hpp>
@@ -216,15 +217,78 @@ void ntile_partition(d::DataChunk &args,d::ExpressionState &state,d::Vector &res
         }
     }
 }
-bool has_ntile(const d::Expression &expression) {
-    if(expression.expression_class==d::ExpressionClass::BOUND_FUNCTION && expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_ntile")return true;
-    bool found=false;d::ExpressionIterator::EnumerateChildren(expression,std::function<void(const d::Expression &)>([&](const d::Expression &child){found|=has_ntile(child);}));return found;
+// Multi-argument COUNT skips NULL tuples only after all argument expressions
+// have run. An OR of IS NULL tests would short-circuit a later failing input.
+void count_tuple(d::DataChunk &args,d::ExpressionState &,d::Vector &result) {
+    for(d::idx_t row=0;row<args.size();++row){
+        auto value=args.GetValue(0,row);bool null=value.IsNull();
+        if(!null)for(const auto &field:d::StructValue::GetChildren(value))null|=field.IsNull();
+        result.SetValue(row,null?d::Value(value.type()):value);
+    }
+}
+// Frame membership is selected on raw fields. Native aggregate arguments
+// must run only for those rows, after EXCLUDE and empty-frame handling.
+struct FrameAggregateData : d::FunctionData {
+    d::unique_ptr<d::BoundAggregateExpression> aggregate;
+    d::vector<d::LogicalType> columns;
+    FrameAggregateData(d::unique_ptr<d::BoundAggregateExpression> value,d::vector<d::LogicalType> types)
+        :aggregate(std::move(value)),columns(std::move(types)) {}
+    d::unique_ptr<d::FunctionData> Copy() const override {
+        return d::make_uniq<FrameAggregateData>(d::unique_ptr_cast<d::Expression,d::BoundAggregateExpression>(aggregate->Copy()),columns);
+    }
+    bool Equals(const d::FunctionData &other) const override {
+        const auto &value=other.Cast<FrameAggregateData>();return columns==value.columns && aggregate->Equals(*value.aggregate);
+    }
+};
+void frame_aggregate(d::DataChunk &args,d::ExpressionState &state,d::Vector &result) {
+    const auto &data=state.expr.Cast<d::BoundFunctionExpression>().bind_info->Cast<FrameAggregateData>();
+    const auto &aggregate=*data.aggregate;const auto &function=aggregate.function;
+    d::UnifiedVectorFormat lists;args.data[0].ToUnifiedFormat(args.size(),lists);
+    const auto entries=d::UnifiedVectorFormat::GetData<d::list_entry_t>(lists);
+    const auto &fields=d::StructVector::GetEntries(d::ListVector::GetEntry(args.data[0]));
+    d::vector<d::LogicalType> argument_types;
+    d::ExpressionExecutor evaluator(state.GetContext());
+    for(const auto &argument:aggregate.children){argument_types.push_back(argument->return_type);evaluator.AddExpression(*argument);}
+    d::DataChunk rows,computed;rows.Initialize(d::Allocator::DefaultAllocator(),data.columns);
+    computed.Initialize(d::Allocator::DefaultAllocator(),argument_types);
+    for(d::idx_t output=0;output<args.size();++output){
+        d::ArenaAllocator arena(d::Allocator::DefaultAllocator());
+        d::AggregateInputData input(aggregate.bind_info.get(),arena);
+        auto memory=d::Allocator::DefaultAllocator().Allocate(function.state_size(function));
+        function.initialize(function,memory.get());
+        d::Vector pointers(d::Value::POINTER(reinterpret_cast<uintptr_t>(memory.get())));
+        struct Cleanup {
+            const d::AggregateFunction &function;d::Vector &pointers;d::AggregateInputData &input;
+            ~Cleanup(){if(function.destructor)function.destructor(pointers,input,1);}
+        } cleanup{function,pointers,input};
+        if(lists.validity.RowIsValid(lists.sel->get_index(output))){
+            const auto entry=entries[lists.sel->get_index(output)];
+            for(d::idx_t first=0;first<entry.length;){
+                if(state.GetContext().interrupted)throw d::InterruptException();
+                const auto count=std::min<d::idx_t>(STANDARD_VECTOR_SIZE,entry.length-first);
+                rows.Reset();rows.SetCardinality(count);
+                for(d::idx_t column=0;column<fields.size();++column)
+                    for(d::idx_t row=0;row<count;++row)rows.SetValue(column,row,fields[column]->GetValue(entry.offset+first+row));
+                computed.Reset();evaluator.Execute(rows,computed);
+                if(function.simple_update)function.simple_update(computed.data.data(),input,computed.ColumnCount(),memory.get(),count);
+                else function.update(computed.data.data(),input,computed.ColumnCount(),pointers,count);
+                first+=count;
+            }
+        }
+        d::Vector finalized(aggregate.return_type);function.finalize(pointers,input,finalized,1,0);
+        // Copy variable-width results before releasing the aggregate arena.
+        result.SetValue(output,finalized.GetValue(0));
+    }
+}
+bool has_demand_window(const d::Expression &expression) {
+    if(expression.expression_class==d::ExpressionClass::BOUND_FUNCTION && (expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_ntile" || expression.Cast<d::BoundFunctionExpression>().function.name=="cspark_frame_aggregate"))return true;
+    bool found=false;d::ExpressionIterator::EnumerateChildren(expression,std::function<void(const d::Expression &)>([&](const d::Expression &child){found|=has_demand_window(child);}));return found;
 }
 // Keep the complete partition below its window. For a finite consumer demand,
-// evaluate NTILE only on the selected prefix in a matching, partition-free
-// window order. An unrelated sort still requires all NTILE results.
+// evaluate deferred window arguments only on the selected prefix in a
+// matching, partition-free order. An unrelated sort requires all results.
 // This is task-private expression lowering; the owned relational DAG is intact.
-void limit_ntile_evaluation(d::unique_ptr<d::LogicalOperator> &root,uint64_t count) {
+void limit_window_evaluation(d::unique_ptr<d::LogicalOperator> &root,uint64_t count) {
     auto *cursor=&root;d::vector<d::BoundOrderByNode> orders;bool ordered=false;
     while((*cursor)->children.size()==1){
         if((*cursor)->type==d::LogicalOperatorType::LOGICAL_ORDER_BY){
@@ -240,9 +304,9 @@ void limit_ntile_evaluation(d::unique_ptr<d::LogicalOperator> &root,uint64_t cou
                 d::ExpressionIterator::EnumerateChildren(*e,inline_fields);
             };
             for(auto &key:orders)inline_fields(key.expression);
-            bool ntile=false;for(const auto &e:projection.expressions)ntile|=has_ntile(*e);
-            if(ntile){
-                for(const auto &key:orders)if(has_ntile(*key.expression))return;
+            bool deferred=false;for(const auto &e:projection.expressions)deferred|=has_demand_window(*e);
+            if(deferred){
+                for(const auto &key:orders)if(has_demand_window(*key.expression))return;
                 const auto &input=*projection.children[0];
                 if(input.type!=d::LogicalOperatorType::LOGICAL_WINDOW)return;
                 for(const auto &e:input.Cast<d::LogicalWindow>().expressions){
@@ -825,7 +889,7 @@ private:
                 limited->children.push_back(std::move(root));root=std::move(limited);
             }
         } else if(node.kind==LocalNodeKind::Limit) {
-            if(node.limit && node.offset<=uint64_t(INT64_MAX)-*node.limit)limit_ntile_evaluation(children[0].root,node.offset+*node.limit);
+            if(node.limit && node.offset<=uint64_t(INT64_MAX)-*node.limit)limit_window_evaluation(children[0].root,node.offset+*node.limit);
             root=d::make_uniq<d::LogicalLimit>(node.limit?d::BoundLimitNode::ConstantValue(*node.limit):d::BoundLimitNode(),
                                              d::BoundLimitNode::ConstantValue(node.offset));
             root->children.push_back(std::move(children[0].root));
@@ -1028,13 +1092,66 @@ private:
             }
             for(const auto &aggregate:node.aggregates){
                 auto bound=bound_aggregate(aggregate,children);
-                auto value=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_AGGREGATE,bound->return_type,
-                    d::make_uniq<d::AggregateFunction>(bound->function),std::move(bound->bind_info));
-                value->children=std::move(bound->children);configure_frame(*value);
-                for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
-                for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
-                    key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,window_order(key));
-                auto result=append_window(std::move(value));
+                bool deferred=aggregate.argument && expression_requires_acceptance(*aggregate.argument);
+                for(const auto &argument:aggregate.arguments)deferred|=expression_requires_acceptance(argument);
+                d::unique_ptr<d::Expression> result;
+                if(deferred){
+                    lazy_arguments=true;
+                    if(aggregate.kind==LocalAggregateKind::Count && !aggregate.arguments.empty()){
+                        auto tuple=std::move(bound->children[0]->Cast<d::BoundCaseExpression>().else_expr);
+                        const auto tuple_type=tuple->return_type;
+                        d::ScalarFunction function("cspark_count_tuple",{tuple_type},tuple_type,count_tuple);
+                        function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;
+                        d::vector<d::unique_ptr<d::Expression>> args;args.push_back(std::move(tuple));
+                        bound->children[0]=d::make_uniq<d::BoundFunctionExpression>(tuple_type,function,std::move(args),nullptr);
+                    }
+                    std::map<uint32_t,Expression> referenced;
+                    std::function<void(const Expression &)> collect=[&](const Expression &e){
+                        if(e->kind==ExpressionKind::Column){referenced.emplace(e->column_id,e);return;}
+                        for(const auto &argument:e->children)collect(argument);
+                    };
+                    if(aggregate.argument)collect(*aggregate.argument);
+                    for(const auto &argument:aggregate.arguments)collect(argument);
+                    d::vector<d::unique_ptr<d::Expression>> raw;d::vector<d::LogicalType> raw_types;
+                    std::map<std::pair<d::idx_t,d::idx_t>,d::idx_t> positions;
+                    for(const auto &[id,column]:referenced){
+                        auto value=expression(column,children);const auto binding=value->Cast<d::BoundColumnRefExpression>().binding;
+                        positions.emplace(std::make_pair(binding.table_index,binding.column_index),raw.size());
+                        raw_types.push_back(value->return_type);raw.push_back(std::move(value));
+                    }
+                    if(raw.empty()){raw_types.push_back(d::LogicalType::INTEGER);raw.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(1)));}
+                    std::function<void(d::unique_ptr<d::Expression> &)> resolve=[&](d::unique_ptr<d::Expression> &e){
+                        if(e->expression_class==d::ExpressionClass::BOUND_COLUMN_REF){const auto binding=e->Cast<d::BoundColumnRefExpression>().binding;
+                            e=d::make_uniq<d::BoundReferenceExpression>(e->return_type,positions.at({binding.table_index,binding.column_index}));return;}
+                        d::ExpressionIterator::EnumerateChildren(*e,resolve);
+                    };
+                    for(auto &argument:bound->children)resolve(argument);
+                    d::unique_ptr<d::BoundAggregateExpression> collected;
+                    connection_.context->RunFunctionInTransaction([&]{
+                        d::ErrorData error;auto tuple=d::FunctionBinder(*connection_.context).BindScalarFunction("main","row",std::move(raw),error,true);require(bool(tuple),"aggregate raw frame tuple binding");
+                        auto &entry=d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(*connection_.context,"system","main","list");
+                        auto function=entry.functions.GetFunctionByArguments(*connection_.context,{tuple->return_type});
+                        d::vector<d::unique_ptr<d::Expression>> values;values.push_back(std::move(tuple));
+                        collected=d::FunctionBinder(*connection_.context).BindAggregateFunction(function,std::move(values),nullptr,d::AggregateType::NON_DISTINCT);
+                    });
+                    auto value=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_AGGREGATE,collected->return_type,d::make_uniq<d::AggregateFunction>(collected->function),std::move(collected->bind_info));
+                    value->children=std::move(collected->children);configure_frame(*value);
+                    for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
+                    for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,window_order(key));
+                    auto rows=append_window(std::move(value));
+                    d::ScalarFunction function("cspark_frame_aggregate",{rows->return_type},bound->return_type,frame_aggregate);
+                    function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                    d::vector<d::unique_ptr<d::Expression>> arguments;arguments.push_back(std::move(rows));const auto return_type=bound->return_type;
+                    result=d::make_uniq<d::BoundFunctionExpression>(return_type,function,std::move(arguments),d::make_uniq<FrameAggregateData>(std::move(bound),std::move(raw_types)));
+                }else{
+                    auto value=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_AGGREGATE,bound->return_type,
+                        d::make_uniq<d::AggregateFunction>(bound->function),std::move(bound->bind_info));
+                    value->children=std::move(bound->children);configure_frame(*value);
+                    for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
+                    for(const auto &key:node.sort_keys)value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,
+                        key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,window_order(key));
+                    result=append_window(std::move(value));
+                }
                 if(empty_frame){
                     const bool count=aggregate.kind==LocalAggregateKind::CountStar || aggregate.kind==LocalAggregateKind::Count;
                     auto checked=d::make_uniq<d::BoundCaseExpression>(result->return_type);

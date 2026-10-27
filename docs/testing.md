@@ -114,5 +114,8 @@ SQL单元格标量需求域：`pg_deferred_scalar`覆盖VALUES中的空/单/多�
 
 交叉空帧修正选择`worker_local_plan`、`pg_range_offsets`、`pg_window_frames`、`pg_window_values`，并用`pg_floating_range`、`pg_calendar_range`检查共享边界和方向选择。`pg_range_offsets`新增独立行集oracle，不能用已知会返回负COUNT或EXCLUDE TIES误取行的原生窗口作此边界oracle；保留非空恢复图，另加共享空帧COUNT/取值图的三种停PG恢复。6000行ROWS/GROUPS/RANGE验证NULL peers及排除，输入与故障强度沿原规则。
 
+窗口聚合可失败参数：选择`pg_aggregate_demand`与`worker_local_plan`；前者使用未加载cspark的独立PG17.4对照空帧、EXCLUDE、未访问/已访问错误、多参数COUNT、NULL、类型、分区/组合、参数与LIMIT，并在停止两套PG后执行保存共享图的三种恢复。后者对ROWS/GROUPS/RANGE各6000行验证空帧和选中行、字符串状态生命周期，另以完整6000行分区只取一个输出验证原生向量分批。共用投影需求限制或帧绑定变化时加`pg_ntile`、`pg_window_values`、`pg_window_frames`及精确/浮点/日历/TIME RANGE专项；前端门禁变化另选`pg_adapter`。不以小帧成功宣称容量/性能或一般有限消费者完成。
+
+
 
 TIME RANGE：`pg_time_range`复用隔离PG17.4 oracle，验证忽略月份/天数、微秒符号、24:00、不回绕、极大微秒/无穷、升降序/NULL/EXCLUDE、参数和共享图恢复。改变通用时间边界绑定时选择`pg_calendar_range`；改变私有键/窗口框架时选择`worker_local_plan`、`pg_floating_range`、`pg_range_offsets`，版本/最低片段变化选择`local_plan`、`dataset`、`pg_adapter`。Worker含两组6000行TIME，分别为月/日负值但零微秒的peer帧及INT64_MAX微秒覆盖真实TIME域；期望用独立关系计数，不用原生TIME加法作RANGE oracle。

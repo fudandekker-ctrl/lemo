@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -762,6 +762,97 @@ def main():
             recovery=check_bound_recovery(binary,root,shared_bound,typed,db,[(22,22)]*4,prefix='values-subqueries-pg-recovery',kind='bound')
             (root/'values-subqueries-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'recovery':recovery,'cached_relation_acl_revocation':True,'large_bound_bytes':len(large_wire.encode()),'workers':[worker_endpoint,peer_endpoint],'semantics':'existing scalar/mark producers plus complete-input VALUES; unsafe producer/cardinality/cell evaluation remains explicit gate'},indent=2)+'\n')
             print('PASS parameterized VALUES '+str(len(evidence))+' SQL queries',flush=True)
+            return
+        if args.case=='aggregate-demand':
+            evidence=[];error_evidence=[]
+            oracle_data=root/'aggregate-oracle';run([install/'bin/initdb','-D',oracle_data,'-A','trust','--no-locale','--encoding=UTF8'])
+            oracle_log=(root/'aggregate-oracle.log').open('w');logs.append(oracle_log)
+            oracle_process=subprocess.Popen([str(install/'bin/postgres'),'-D',str(oracle_data),'-k',str(sockets),'-p','55440','-h',''],stdout=oracle_log,stderr=oracle_log);children.append(oracle_process)
+            deadline=time.monotonic()+15
+            while True:
+                try:oracle_client=Client(sockets/'.s.PGSQL.55440');clients.append(oracle_client);break
+                except OSError:
+                    assert oracle_process.poll() is None and time.monotonic()<deadline,(root/'aggregate-oracle.log').read_text();time.sleep(.02)
+            def oracle(sql):
+                rows,errors,_,_=oracle_client.query(sql);assert not errors,(sql,errors);return rows
+            assert oracle('SHOW shared_preload_libraries')==[['']]
+            oracle("CREATE TEMP TABLE items AS SELECT i::integer id,(i*10)::bigint amount,CASE WHEN i%5=0 THEN NULL ELSE '你好' END::text label,CASE WHEN i%7=0 THEN NULL ELSE i%2=0 END::boolean active,DATE '2026-10-23' AS day FROM generate_series(0,22) t(i)")
+            def check(sql):
+                expected=oracle(sql.replace('business.items','items'))
+                rows,errors,_,_=client.query(sql);assert not errors,(sql,errors)
+                assert len(rows)==len(expected),(sql,len(rows),len(expected))
+                for actual,wanted in zip(rows,expected):
+                    assert len(actual)==len(wanted),(sql,actual,wanted)
+                    for a,b in zip(actual,wanted):
+                        if a==b:continue
+                        assert a is not None and b is not None,(sql,actual,wanted)
+                        try:av,bv=Decimal(a),Decimal(b)
+                        except Exception:raise AssertionError((sql,actual,wanted))
+                        assert abs(av-bv)<=Decimal('1e-10')*max(1,abs(bv)),(sql,actual,wanted)
+                evidence.append({'sql':sql,'rows':len(rows)});return expected
+            for unit in ['ROWS','GROUPS','RANGE']:
+                for exclusion in ['NO OTHERS','CURRENT ROW','GROUP','TIES']:
+                    frame=unit+' BETWEEN 1 PRECEDING AND 2 PRECEDING EXCLUDE '+exclusion
+                    expressions=','.join(expression+' OVER w' for expression in ['COUNT(*)','COUNT(MOD(id,0))','SUM(MOD(id,0))','AVG(MOD(id,0))','MIN(MOD(id,0))','MAX(MOD(id,0))','VAR_POP(MOD(id,0))','STDDEV_SAMP(MOD(id,0))','REGR_COUNT(MOD(id,0),amount)','CORR(MOD(id,0),amount)'])
+                    check('SELECT id,'+expressions+' FROM business.items WINDOW w AS (ORDER BY id '+frame+') ORDER BY id')
+                for exclusion in ['CURRENT ROW','GROUP']:
+                    check('SELECT id,COUNT(MOD(id,0)) OVER w,SUM(MOD(id,0)) OVER w FROM business.items WINDOW w AS (ORDER BY id '+unit+' BETWEEN CURRENT ROW AND CURRENT ROW EXCLUDE '+exclusion+') ORDER BY id')
+            for direction in ['ASC','DESC']:
+                for unit in ['ROWS','GROUPS','RANGE']:
+                    first=0 if direction=='ASC' else 22
+                    argument='MOD(id,id-'+str(first)+')'
+                    for exclusion in ['NO OTHERS','CURRENT ROW','GROUP','TIES']:
+                        check('SELECT id,COUNT('+argument+') OVER w,SUM('+argument+') OVER w,AVG('+argument+') OVER w,MIN('+argument+') OVER w,MAX('+argument+') OVER w FROM business.items WINDOW w AS (ORDER BY id '+direction+' '+unit+' BETWEEN 1 FOLLOWING AND 2 FOLLOWING EXCLUDE '+exclusion+') ORDER BY id')
+            check('SELECT id,SUM(MOD(id,22-id)) OVER(ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) FROM business.items ORDER BY id')
+            check('SELECT id,MIN(SUBSTRING(label,1,CASE WHEN active IS NULL THEN -1 ELSE 1 END)) OVER w,MAX(SUBSTRING(label,1,CASE WHEN active IS NULL THEN -1 ELSE 1 END)) OVER w FROM business.items WINDOW w AS (ORDER BY active NULLS FIRST GROUPS BETWEEN 1 FOLLOWING AND 1 FOLLOWING) ORDER BY id')
+            check('SELECT id,SUM(CASE WHEN active IS NULL THEN MOD(id,0) ELSE amount END) OVER w,COUNT(*) OVER w,FIRST_VALUE(active) OVER w,DENSE_RANK() OVER w,RANK() OVER w FROM business.items WINDOW w AS (ORDER BY active NULLS FIRST GROUPS BETWEEN 1 FOLLOWING AND 1 FOLLOWING) ORDER BY id')
+            check('SELECT id,SUM(MOD(id,id)) OVER(ORDER BY id RANGE BETWEEN 1 FOLLOWING AND 2 FOLLOWING) FROM business.items WHERE false')
+            check('SELECT id,MIN(CASE WHEN active IS NULL THEN MOD(id,0) ELSE NULL::integer END) OVER(ORDER BY active NULLS FIRST GROUPS BETWEEN 1 FOLLOWING AND 1 FOLLOWING) FROM business.items ORDER BY id')
+            check('SELECT id,SUM(MOD(id,id)) OVER( PARTITION BY active ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING) FROM business.items ORDER BY id')
+            check('SELECT id,MIN(CASE WHEN id=0 THEN MOD(id,0)::bigint ELSE n END) OVER(ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING) FROM (SELECT id,COUNT(*) n FROM business.items GROUP BY id HAVING COUNT(*)>0) x ORDER BY id')
+            check('SELECT a.id,b.id,SUM(MOD(b.id,b.id)) OVER(PARTITION BY a.id ORDER BY b.id ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING) FROM business.items a JOIN business.items b ON b.id<4 WHERE a.id<2 ORDER BY a.id,b.id')
+            for datatype,constant in [('DATE',"DATE '2024-02-29'"),('TIME',"TIME '24:00:00'"),('TIMESTAMP',"TIMESTAMP '2024-02-29 12:00:00.123456'"),('TIMESTAMPTZ',"TIMESTAMPTZ '2024-02-29 12:00:00.123456+00'")]:
+                check('SELECT id,MIN(CASE WHEN MOD(id,id)=0 THEN '+constant+' ELSE NULL::'+datatype+' END) OVER w,MAX(CASE WHEN MOD(id,id)=0 THEN '+constant+' ELSE NULL::'+datatype+' END) OVER w FROM business.items WINDOW w AS (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING) ORDER BY id')
+            check('SELECT id,SUM(MOD(id,id)) OVER(ORDER BY id::DOUBLE PRECISION RANGE BETWEEN 0.5 FOLLOWING AND 1.5 FOLLOWING) FROM business.items ORDER BY id')
+            for datatype,key in [('DATE',"DATE '2024-02-29'"),('TIME',"TIME '24:00:00'"),('TIMESTAMP',"TIMESTAMP '2024-02-29 12:00:00.123456'")]:
+                check('SELECT id,SUM(MOD(id,0)) OVER(ORDER BY '+key+" RANGE BETWEEN INTERVAL '0 days' PRECEDING AND CURRENT ROW EXCLUDE GROUP) FROM business.items ORDER BY id")
+            for frame in ['ORDER BY id ROWS BETWEEN 2 PRECEDING AND 3 FOLLOWING EXCLUDE CURRENT ROW','ORDER BY active NULLS FIRST GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE TIES']:
+                y='CASE WHEN active IS NULL THEN NULL::bigint ELSE amount END'
+                calls=['VAR_SAMP(MOD(id,5))','VAR_POP(MOD(id,5))','STDDEV_SAMP(MOD(id,5))','STDDEV_POP(MOD(id,5))']+[name+'(MOD(id,5),'+y+')' for name in ['CORR','COVAR_SAMP','COVAR_POP','REGR_AVGX','REGR_AVGY','REGR_COUNT']]
+                check('SELECT id,'+','.join(call+' OVER w' for call in calls)+' FROM business.items WINDOW w AS ('+frame+') ORDER BY id')
+            check('SELECT id,SUM(CAST(MOD(id,id) AS NUMERIC(18,2))) OVER(ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING) FROM business.items ORDER BY id')
+            for expression in ['SUM(MOD(id,0))','COUNT(MOD(id,0))','MIN(SUBSTRING(label,1,-id))','CORR(amount,MOD(id,0))','REGR_COUNT(NULL::double precision,MOD(id,0))','REGR_COUNT(MOD(id,0),NULL::double precision)']:
+                sql='SELECT '+expression+' OVER(ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) FROM business.items'
+                pg_rows,pg_errors,_,_=oracle_client.query(sql.replace('business.items','items'));rows,errors,_,_=client.query(sql)
+                assert pg_errors and errors and errors[0]['C']=='XX000',(sql,rows,errors,pg_rows,pg_errors)
+                error_evidence.append({'sql':sql,'pg_code':pg_errors[0]['C'],'cpp_code':errors[0]['C']})
+            for expression in ['CASE WHEN id<0 THEN SUM(MOD(id,0)) OVER w ELSE 0 END','CASE WHEN active IS NULL THEN COUNT(MOD(id,0)) OVER w ELSE 0 END']:
+                sql='SELECT id,'+expression+' FROM business.items WINDOW w AS (ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) ORDER BY id'
+                pg_rows,pg_errors,_,_=oracle_client.query(sql.replace('business.items','items'));rows,errors,_,_=client.query(sql)
+                assert pg_errors and errors and errors[0]['C']=='XX000',(sql,rows,errors,pg_rows,pg_errors)
+                error_evidence.append({'sql':sql,'pg_code':pg_errors[0]['C'],'cpp_code':errors[0]['C']})
+            for suffix in ['LIMIT 1','LIMIT 1 OFFSET 1','ORDER BY id LIMIT 2','ORDER BY id LIMIT 0']:
+                check('SELECT id,SUM(MOD(100,id-2)) OVER(ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) FROM business.items '+suffix)
+            pending=[]
+            for sql in [
+                'SELECT id,v FROM (SELECT id,SUM(MOD(100,id-2)) OVER(ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) v FROM business.items) x WHERE id=0 LIMIT 1',
+                'SELECT id,SUM(MOD(100,id-2)) OVER(PARTITION BY active ORDER BY id ROWS BETWEEN CURRENT ROW AND CURRENT ROW) FROM business.items LIMIT 1',
+            ]:
+                rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']=='0A000',(sql,rows,errors)
+                pending.append({'sql':sql,'reason':errors[0]['M']})
+            query('PREPARE aggregate_argument_parameter(integer) AS SELECT id,SUM(MOD(id,$1-id)) OVER(ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) FROM business.items ORDER BY id')
+            oracle('PREPARE aggregate_argument_parameter(integer) AS SELECT id,SUM(MOD(id,$1-id)) OVER(ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) FROM items ORDER BY id')
+            check('EXECUTE aggregate_argument_parameter(22)');check('EXECUTE aggregate_argument_parameter(NULL)');query('DEALLOCATE aggregate_argument_parameter')
+            shared_sql='WITH x AS MATERIALIZED (SELECT id,SUM(MOD(id,id)) OVER(ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING) v FROM business.items) SELECT a.id,a.v,b.v FROM x a JOIN x b ON a.id=b.id ORDER BY a.id'
+            expected=check(shared_sql);shared=query('SELECT pg_catalog.cspark_compile('+literal(shared_sql)+')')[0][0]
+            shared_bound=root/'shared-aggregate-demand.bound';shared_bound.write_text(shared);assert 'CSPARK_BOUND_PLAN 5' in shared
+            run([install/'bin/pg_ctl','-D',oracle_data,'-m','fast','-w','stop']);oracle_process.wait(timeout=15)
+            run([install/'bin/pg_ctl','-D',frontend/'data','-m','fast','-w','stop']);started=False
+            from test_bound_recovery import check_bound_recovery
+            expected=[tuple(None if v is None else int(v) for v in row) for row in expected]
+            recovery=check_bound_recovery(binary,root,shared_bound,typed,db,expected,prefix='aggregate-demand-pg-recovery',kind='bound')
+            (root/'aggregate-demand-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':error_evidence,'pending':pending,'recovery':recovery,'oracle_stopped_before_replay':True,'workers':[worker_endpoint,peer_endpoint]},indent=2)+'\n')
+            print('PASS lazy aggregate arguments '+str(len(evidence))+' queries and '+str(len(error_evidence))+' selected-row errors',flush=True)
             return
         if args.case in ('calendar-range','time-range'):
             clock=args.case=='time-range';evidence=[]

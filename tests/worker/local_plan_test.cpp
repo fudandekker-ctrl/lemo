@@ -30,6 +30,56 @@ cspark::Expression column(uint32_t input, const cspark::ColumnField &field) {
     return std::make_shared<const cspark::BoundExpression>(cspark::BoundExpression{
         cspark::ExpressionKind::Column, field.type, field.nullable, input, field.id, {}, field.name, 0, {}});
 }
+void lazy_aggregate_contract(cspark::DuckDBExecutor &executor,const std::filesystem::path &directory) {
+    using namespace cspark;
+    const Schema fields{{1,"id",{},false},{2,"k",{},false},{3,"text_value",{TypeKind::Varchar},true}};
+    const auto source=directory/"lazy-aggregate-input.parquet";
+    executor.query("COPY (SELECT i::BIGINT id,(i//3)::BIGINT k,CASE WHEN i%7=0 THEN NULL ELSE repeat('wide-你好-',20)||i END text_value FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+    for(unsigned unit=0;unit<3;++unit){
+        LocalPlan plan;plan.version=55;plan.inputs={{0,fields}};LocalPlanNode input;input.id=1;input.schema=fields;
+        LocalPlanNode window;window.id=2;window.kind=unit==2?LocalNodeKind::WindowRange:LocalNodeKind::WindowRows;window.children={1};window.schema=fields;
+        const auto key=column(0,fields[unit==0?0:1]);window.sort_keys={{key,false,false}};
+        const auto argument=scalar_expression("mod",{integer_expression(10000),key});
+        const auto length=case_expression({comparison_expression("=",key,integer_expression(0)),integer_expression(-1),integer_expression(4)});
+        const auto text=scalar_expression("substring",{column(0,fields[2]),integer_expression(1),length});
+        window.aggregates={{LocalAggregateKind::Sum,argument},{LocalAggregateKind::Count,argument},{LocalAggregateKind::Min,text},{LocalAggregateKind::Max,text}};
+        window.schema.push_back({4,"total",{TypeKind::Decimal,38,0},true});window.schema.push_back({5,"n",{},false});
+        window.schema.push_back({6,"first_text",{TypeKind::Varchar},true});window.schema.push_back({7,"last_text",{TypeKind::Varchar},true});
+        if(unit==2)window.range_frame=LocalRangeFrame{LocalWindowBoundary::Following,LocalWindowBoundary::Following,integer_expression(1),integer_expression(2)};
+        else window.rows_frame=LocalRowsFrame{LocalWindowBoundary::Following,LocalWindowBoundary::Following,1,2,unit==1};
+        plan.nodes={input,window};plan.outputs={{0,2,true}};plan=decode_local_plan(encode_local_plan(plan));
+        const auto output=directory/"lazy-aggregate-output.parquet";
+        {ParquetOutputWriter writer(executor,window.schema,{output});executor.query(bind_local_output(plan,{{0,{source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+        const auto name=unit==0?"id":"k";const auto frame=unit==0?"ROWS":unit==1?"GROUPS":"RANGE";
+        const std::string safe="CASE WHEN "+std::string(name)+"=0 THEN NULL ELSE 10000%"+name+" END";
+        const auto expected="SELECT *,SUM("+safe+") OVER w AS total,COUNT("+safe+") OVER w AS n,MIN(SUBSTRING(text_value,1,4)) OVER w AS first_text,MAX(SUBSTRING(text_value,1,4)) OVER w AS last_text FROM read_parquet("+sql_string(source.string())+") WINDOW w AS (ORDER BY "+name+" "+frame+" BETWEEN 1 FOLLOWING AND 2 FOLLOWING)";
+        const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+        require(executor.query("WITH expected AS MATERIALIZED ("+expected+"),actual AS MATERIALIZED ("+actual+") (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"lazy aggregate selected frame/chunk/result lifetime mismatch");
+        auto &empty=plan.nodes.back();const auto fail=scalar_expression("mod",{column(0,fields[0]),integer_expression(0)});
+        empty.aggregates={{LocalAggregateKind::Sum,fail},{LocalAggregateKind::Count,fail},{LocalAggregateKind::Min,text},{LocalAggregateKind::Max,text}};
+        empty.window_exclusion=LocalWindowExclusion::Ties;
+        if(unit==2)empty.range_frame=LocalRangeFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Preceding,integer_expression(1),integer_expression(2)};
+        else empty.rows_frame=LocalRowsFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Preceding,1,2,unit==1};
+        {ParquetOutputWriter writer(executor,empty.schema,{output});executor.query(bind_local_output(plan,{{0,{source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+        require(executor.query(actual+" WHERE total IS NOT NULL OR n<>0 OR first_text IS NOT NULL OR last_text IS NOT NULL").rows==0,"empty frame evaluated fallible aggregate argument");
+        require(executor.query(actual).rows==6000,"empty lazy aggregate cardinality");
+    }
+    // One demanded output still needs the full partition. Its argument batch
+    // spans three native vectors; row LIMIT must not truncate frame input.
+    LocalPlan full;full.version=55;full.inputs={{0,fields}};LocalPlanNode input;input.id=1;input.schema=fields;
+    LocalPlanNode window;window.id=2;window.kind=LocalNodeKind::WindowAggregate;window.children={1};window.schema=fields;
+    const auto argument=scalar_expression("mod",{integer_expression(10000),arithmetic_expression(ExpressionKind::Add,column(0,fields[0]),integer_expression(1))});
+    window.aggregates={{LocalAggregateKind::Sum,argument},{LocalAggregateKind::Count,argument}};
+    window.schema.push_back({4,"total",{TypeKind::Decimal,38,0},true});window.schema.push_back({5,"n",{},false});
+    LocalPlanNode limit;limit.id=3;limit.kind=LocalNodeKind::Limit;limit.children={2};limit.schema=window.schema;limit.limit=1;
+    full.nodes={input,window,limit};full.outputs={{0,3,true}};full=decode_local_plan(encode_local_plan(full));
+    const auto output=directory/"lazy-aggregate-full-partition.parquet";
+    {ParquetOutputWriter writer(executor,window.schema,{output});executor.query(bind_local_output(full,{{0,{source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+    const auto expected="SELECT SUM(10000%(id+1)) AS total,COUNT(*) AS n FROM read_parquet("+sql_string(source.string())+")";
+    const auto actual="SELECT total,n FROM read_parquet("+sql_string(output.string())+")";
+    require(executor.query("WITH expected AS MATERIALIZED ("+expected+"),actual AS MATERIALIZED ("+actual+") (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"lazy aggregate complete input/vector batch mismatch");
+
+}
 void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::path &directory) {
     using namespace cspark;
     const Schema schema{{1,"k",{},true}, {2,"s",{TypeKind::Varchar},true},
@@ -981,6 +1031,7 @@ int main() {
                 require(failed,"repeat oversized result/count did not fail");
             }
         }
+        lazy_aggregate_contract(executor,directory);
         writer_contract(executor, directory);
         reader_contract(directory);
         {

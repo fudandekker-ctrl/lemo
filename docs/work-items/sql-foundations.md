@@ -360,3 +360,19 @@ v60复用v59四分量子结构及字节布局；前端在TIME排序键下提升�
 最终`worker_local_plan/pg_time_range/pg_calendar_range/pg_floating_range/pg_range_offsets/dataset/pg_adapter/local_plan`8/8（192.19秒），日志`runs/sql-foundations/batch-c9-final-focused.log`。制品`runs/pg-resident-rakj8txt/time-range-acceptance.json`记录oracle已停止，selected/restart-lineage/budget均业务PG停止、DAG不变，一次血缘修复及预算拒绝沿原强度验证；TIME偏移保存为v60，未降级成v59。两组6000行分别检查负月/日零微秒的peer/EXCLUDE TIES，以及最大微秒跨午夜覆盖全部非NULL TIME域；计数与LAST_VALUE精确比较通过。首轮新TIME/core专项2/2（41.31秒）后扩展分区/负微秒错误及6000行，对最终产品再运行上述集合。
 
 最终构建无警告；新入口标签与resident debug隔离、Python语法、218文件模块边界、文档变更链接和diff检查通过。无依赖版本变化、未缩小数据或故障强度、未扩大时限；复用了未变的帧值/排除逻辑C8证据，未重复全仓回归。仍仅macOS单机多进程；TIMESTAMPTZ、复杂偏移/需求域及子查询/SRF/UDF等总目标继续。
+
+## C10：窗口聚合参数按帧内选中行求值
+
+基线`653d267`真实复现：`SUM(MOD(id,0)) OVER(ORDER BY id ROWS BETWEEN 1 PRECEDING AND 2 PRECEDING)`、CURRENT ROW EXCLUDE CURRENT ROW及GROUPS CURRENT ROW EXCLUDE GROUP在原生PG17.4返回23行NULL，而C++提前报除零。原始对照保存在`runs/pg-resident-v6un_ona/aggregate-demand-audit.json`。PG固定源码`nodeWindowAgg.c::eval_windowaggregates`先检查`row_is_in_frame`，再调用`advance_windowaggregate`求参数；直接把可失败表达式作为原生窗口聚合输入会提前计算整份输入，排除后结果掩码不能修正这一点。
+
+Worker按参数引用字段构造任务私有LIST(STRUCT)窗口，复用既有分区、顺序、帧、方向选择、EXCLUDE和排除前空域。公开投影只对选中帧行分批执行原生参数，再调用原来绑定的聚合函数initialize/update/finalize/destructor；原生表达式及聚合实现权威未替换，可变宽结果先复制再释放状态。COUNT空域0，其他聚合为同类型NULL；原本被选中行的错误保持。多参数窗口COUNT/REGR_COUNT在可失败路径先求完原生tuple所有参数，再判断NULL，避免`OR IS NULL`短路吞掉后续参数错误。普通非窗口多参数聚合不由本批改写；其余需求域仍需继续审计。
+
+既有NTILE的任务私有前缀投影限制扩展到该回调：完整窗口输入之后才限制输出求值，匹配窗口顺序的无分区简单LIMIT/OFFSET可以跳过未请求输出的错误。不同排序仍需要全部结果；经过Filter或分区的有限消费者明确0A000，日历RANGE的既有有限消费者门禁不放松。完整分区窗口、JOIN、分组/HAVING和共享CTE组合分别验证。未引入业务SQL重生成、PG业务执行、另一套规划/调度、公共嵌套类型或新计划版本；保存的原自有表达式在恢复时重新绑定。
+
+新增`pg_aggregate_demand`使用未加载cspark的独立PG17.4作oracle，业务请求仍由resident接管交给C++。覆盖ROWS/GROUPS/RANGE及四种EXCLUDE、交叉空帧、升降序、NULL与空输入、未访问首/尾错误、字符串及四种日期时间类型、精确小数、统计/多参数聚合、参数、完整分区和关系组合、简单LIMIT与明确门禁。错误检查区分PG的22012/22011与既有远端XX000，不宣称新增SQLSTATE映射。恢复前停止业务和oracle两个PG，selected/restart-lineage/budget沿原强度保持DAG不变、一次血缘修复与预算拒绝。
+
+Worker在ROWS/GROUPS/RANGE各6000行验证选中帧与交叉空帧、COUNT/SUM及可变宽MIN/MAX结果生命周期；另以完整6000行分区只取一个输出，实际参数分成三个原生向量，核对LIMIT没有截短输入。此实现保留原始帧列表并按帧创建聚合状态，内存和工作量随帧域增长；未做性能优化、容量或新spill承诺，仍仅macOS同机多进程证据。
+
+最终`worker_local_plan/pg_aggregate_demand/pg_ntile/pg_window_frames/pg_window_values/pg_range_offsets/pg_floating_range/pg_calendar_range/pg_time_range/pg_adapter`10/10（377.41秒），日志`runs/sql-foundations/batch-c10-final-focused.log`。相同产品代码追加非空统计/小数与外层CASE错误需求边界后，单跑`pg_aggregate_demand`通过（47.15秒），日志`runs/sql-foundations/batch-c10-final-additional.log`；最终证据`docs/work-items/sql-foundations.md`为68条结果查询、8条选中行/外层CASE错误和2种明确门禁，三种停PG恢复均通过。未因新增测试重跑已覆盖的全部集合或全仓回归。
+
+最终构建无警告；Python语法、218文件模块边界、变更文档链接和diff检查通过。最初新增oracle用例漏写日期别名AS、核心用例误用CASE构造，以及逐行比较未指定顺序的peer取值，分别修正测试构造后再验证；没有降低行数、错误/故障强度或延长时限。聚合状态自身错误、Filter/分区有限消费者、条件子查询及其余原目标继续补齐，未将本批视为总目标完成。
