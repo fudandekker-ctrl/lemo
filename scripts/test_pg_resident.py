@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -763,7 +763,7 @@ def main():
             (root/'values-subqueries-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'recovery':recovery,'cached_relation_acl_revocation':True,'large_bound_bytes':len(large_wire.encode()),'workers':[worker_endpoint,peer_endpoint],'semantics':'existing scalar/mark producers plus complete-input VALUES; unsafe producer/cardinality/cell evaluation remains explicit gate'},indent=2)+'\n')
             print('PASS parameterized VALUES '+str(len(evidence))+' SQL queries',flush=True)
             return
-        if args.case in ('multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
+        if args.case in ('aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
             evidence=[];error_evidence=[]
             oracle_data=root/'aggregate-oracle';run([install/'bin/initdb','-D',oracle_data,'-A','trust','--no-locale','--encoding=UTF8'])
             oracle_log=(root/'aggregate-oracle.log').open('w');logs.append(oracle_log)
@@ -795,6 +795,55 @@ def main():
                         except Exception:raise AssertionError((sql,actual,wanted))
                         assert abs(av-bv)<=Decimal('1e-10')*max(1,abs(bv)),(sql,actual,wanted)
                 evidence.append({'sql':sql,'rows':len(rows)});return expected
+            if args.case=='aggregate-result-control':
+                results=[];failures=[];guards=[]
+                inner='(SELECT c.v FROM (VALUES (1,7),(1,8),(2,NULL::integer)) c(k,v) WHERE c.k=b.k LIMIT $1 OFFSET $2)'
+                limit='(SELECT c.v FROM (VALUES (1,9),(2,NULL::integer)) c(k,v) WHERE c.k=b.k LIMIT $1)'
+                source='(VALUES (1,1),(1,2),(2,1),(3,1)) b(k,s)'
+                for grouped in [False,True]:
+                    group=' GROUP BY b.k' if grouped else ''
+                    for name,value in [
+                        ('searched',f'CASE WHEN $3 THEN 7 ELSE MAX({inner}) END'),
+                        ('inverse',f'CASE WHEN $3 THEN MAX({inner}) ELSE 7 END'),
+                        ('simple',f'CASE $3 WHEN TRUE THEN 7 ELSE MAX({inner}) END'),
+                        ('multiple',f'CASE WHEN $3 THEN 7 ELSE CASE WHEN MAX({inner})=MIN({limit}) THEN 1 ELSE 0 END END'),
+                        ('constant_coalesce',f'COALESCE(7,MAX({inner}))'),
+                        ('strict_null',f'NULL::integer=MAX({inner})'),
+                        ('mandatory_having',f'CASE WHEN $3 THEN 7 ELSE MAX({inner}) END'),
+                    ]:
+                        having=f' HAVING MAX({inner}) IS NULL OR COUNT(*)>0' if name=='mandatory_having' else ''
+                        body=f'SELECT a.k,(SELECT {value} FROM {source} WHERE b.k=a.k{group}{having}) FROM (VALUES (1),(2),(3),(4)) a(k) ORDER BY a.k'
+                        sql='PREPARE aggregate_control(bigint,bigint,boolean) AS '+body;query(sql);oracle(sql)
+                        for mode in ['force_custom_plan','force_generic_plan','force_custom_plan']:
+                            query('SET plan_cache_mode='+mode);oracle('SET plan_cache_mode='+mode)
+                            for flag in ['TRUE','FALSE','NULL']:
+                                for bounds in ['1,0','-1,-1']:
+                                    execute='EXECUTE aggregate_control('+bounds+','+flag+')';expected,pg_errors,_,_=oracle_client.query(execute);rows,errors,_,_=client.query(execute)
+                                    if pg_errors:
+                                        state=pg_errors[0]['C'];assert state=='2201X' and errors and 'OFFSET must not be negative' in errors[0]['M'],(name,mode,grouped,flag,bounds,rows,errors,pg_errors)
+                                        failures.append({'name':name,'mode':mode,'grouped':grouped,'flag':flag,'bounds':bounds,'sql':body,'pg':state,'cpp':errors[0]['C']})
+                                    else:
+                                        assert not errors and rows==expected,(name,mode,grouped,flag,bounds,rows,errors,expected)
+                                        results.append({'name':name,'mode':mode,'grouped':grouped,'flag':flag,'bounds':bounds,'sql':body,'rows':rows})
+                        query('DEALLOCATE aggregate_control');oracle('DEALLOCATE aggregate_control')
+                body=f'SELECT a.k,(SELECT CASE WHEN TRUE THEN 7 ELSE MAX({inner.replace("$1","-1").replace("$2","-1")}) END FROM {source} WHERE b.k=a.k) FROM (VALUES (1),(2),(3),(4)) a(k) ORDER BY a.k'
+                rows=check(body);assert rows==[['1','7'],['2','7'],['3','7'],['4','7']],rows
+                wire=query('SELECT pg_catalog.cspark_compile('+literal(body)+')')[0][0]
+                assert 'CSPARK_LOCAL_PLAN 68' in wire and 'cspark_sort_demand' not in wire and '{QUERY' not in wire,wire
+                (root/'aggregate-control.bound').write_text(wire);guards.append({'name':'erased_owned_wire','rows':rows,'bound':'aggregate-control.bound'})
+                query('CREATE SEQUENCE public.aggregate_control_calls')
+                body=f"SELECT (SELECT CASE WHEN $3 THEN 7 ELSE MAX(CASE WHEN b.s=1 THEN {inner} ELSE nextval('public.aggregate_control_calls') END) END FROM {source} WHERE b.k=a.k) FROM (VALUES (1)) a(k)"
+                _,errors,_,_=client.query('PREPARE volatile_control(bigint,bigint,boolean) AS '+body);assert errors and errors[0]['C']=='0A000',errors
+                assert query("SELECT last_value FROM pg_catalog.pg_sequences WHERE schemaname='public' AND sequencename='aggregate_control_calls'")==[[None]]
+                guards.append({'name':'volatile_validation_retained','sql':body,'cpp':'0A000','sequence_untouched':True})
+                query('CREATE ROLE cspark_reader; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT(id) ON business.items TO cspark_reader; GRANT SELECT(id,price) ON business.money TO cspark_reader; SET plan_cache_mode=force_custom_plan; SET ROLE cspark_reader')
+                body='SELECT a.id,(SELECT CASE WHEN $3 THEN 0.00::numeric(10,2) ELSE MAX((SELECT c.price FROM business.money c WHERE c.id=b.id LIMIT $1 OFFSET $2)) END FROM business.items b WHERE b.id=a.id) FROM business.items a WHERE a.id<2 ORDER BY a.id'
+                query('PREPARE cached_control(bigint,bigint,boolean) AS '+body);rows=query('EXECUTE cached_control(-1,-1,TRUE)');assert len(rows)==2 and all(Decimal(row[1])==0 for row in rows),rows
+                query('RESET ROLE; REVOKE SELECT(price) ON business.money FROM cspark_reader; SET ROLE cspark_reader')
+                rows,errors,_,_=client.query('EXECUTE cached_control(-1,-1,TRUE)');assert not rows and errors and errors[0]['C']=='42501',(rows,errors)
+                query('RESET ROLE');guards.append({'name':'erased_cached_rhs_column_revoke','sql':body,'cpp':'42501'})
+                (root/'aggregate-control-acceptance.json').write_text(json.dumps({'results':results,'errors':failures,'guards':guards},indent=2)+'\n')
+                print('PASS aggregate result control '+str(len(results))+' PG results and '+str(len(failures))+' errors and '+str(len(guards))+' guards',flush=True);return
             if args.case=='multi-aggregate':
                 results=[];failures=[]
                 offset='(SELECT c.v FROM (VALUES (1,7),(1,8),(2,NULL::integer)) c(k,v) WHERE c.k=b.k LIMIT $1 OFFSET $2)'
@@ -929,9 +978,9 @@ def main():
                     for name,body in [
                         ('volatile',f"SELECT (SELECT MAX(CASE WHEN b.s=1 THEN {inner} ELSE nextval('public.aggregate_probe_calls') END) FROM {source} WHERE b.k=a.k{grouping}) FROM (VALUES (1)) a(k)"),
                         ('unproved_result_arithmetic',f'SELECT (SELECT MAX({inner})+COUNT({inner}) FROM {source} WHERE b.k=a.k{grouping}) FROM (VALUES (1)) a(k)'),
-                        ('parameter_result_control',f'SELECT (SELECT CASE WHEN $3 THEN 7 ELSE MAX({inner}) END FROM {source} WHERE b.k=a.k{grouping}) FROM (VALUES (1)) a(k)'),
+                        ('parameter_having_control',f'SELECT (SELECT MAX({inner}) FROM {source} WHERE b.k=a.k{grouping} HAVING $3) FROM (VALUES (1)) a(k)'),
                     ]:
-                        types='bigint,bigint,boolean' if name=='parameter_result_control' else 'bigint,bigint'
+                        types='bigint,bigint,boolean' if name=='parameter_having_control' else 'bigint,bigint'
                         _,errors,_,_=client.query('PREPARE aggregate_gate('+types+') AS '+body);assert errors and errors[0]['C']=='0A000',(name,errors)
                         extra.append({'name':name,'sql':body,'gate':errors[0]['C']})
                     assert query("SELECT last_value FROM pg_catalog.pg_sequences WHERE schemaname='public' AND sequencename='aggregate_probe_calls'")==[[None]]

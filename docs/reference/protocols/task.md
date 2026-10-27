@@ -132,4 +132,4 @@ v68新增`__cspark_deferred_error(value, state)`。state必须是非NULL BIGINT�
 嵌套切片的受控Sort及普通DISTINCT完整输入需求由PG绑定期私有cspark_sort_demand元数据确定，并在owned转换前消去；Query快照不进入LocalPlan/BoundPlan/Task，v68布局与错误枚举不变。新bootstrap建立并撤销PUBLIC执行权限，旧部署不原地修改。见[有序错误状态](../sql-foundations.md#嵌套参数切片的有序错误状态)。
 
 
-PG的cspark_deferred_error(anyelement,bigint)仅为VOLATILE转换签名，C函数体拒绝执行；新bootstrap目录建立签名，旧部署不自动迁移。Worker/编解码及PG签名桥已完成；受控嵌套参数切片通过既有ROW_NUMBER/CASE/MIN提升有序状态，范围与阻塞边界限制见[有序状态契约](../sql-foundations.md#嵌套参数切片的有序错误状态)。受控全局及固定键分组聚合沿既有Window/Project/Aggregate携带生成连接前的生产位置，并独立归并各类别最早位置；[聚合输入状态](../sql-foundations.md#聚合输入内的嵌套标量状态)不增加wire字段或版本。多个聚合的transition顺序也仅在PG绑定时提取并消去，实际首错按原行位置及该顺序合并，Worker仍只消费既有v68状态。
+PG的cspark_deferred_error(anyelement,bigint)仅为VOLATILE转换签名，C函数体拒绝执行；新bootstrap目录建立签名，旧部署不自动迁移。Worker/编解码及PG签名桥已完成；受控嵌套参数切片通过既有ROW_NUMBER/CASE/MIN提升有序状态，范围与阻塞边界限制见[有序状态契约](../sql-foundations.md#嵌套参数切片的有序错误状态)。受控全局及固定键分组聚合沿既有Window/Project/Aggregate携带生成连接前的生产位置，并独立归并各类别最早位置；[聚合输入状态](../sql-foundations.md#聚合输入内的嵌套标量状态)不增加wire字段或版本。多个聚合的transition顺序也仅在PG绑定时提取并消去，实际首错按原行位置及该顺序合并，Worker仍只消费既有v68状态。结果控制的聚合无需求须由同次PG常量化及原生计划共同确认，编译需求0仅用于消去错误状态，不引入新错误枚举或PG执行路径。

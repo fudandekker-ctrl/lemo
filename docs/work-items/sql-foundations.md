@@ -1327,3 +1327,18 @@ aggregate-nested-baseline.log / runs/pg-resident-x96jymb5/nested-aggregate-audit
 非总性候选（如未证明安全的整数加法）、聚合内ORDER/DISTINCT、非固定分组/分组集、窗口/集合及可能消去整个聚合的参数化结果条件仍有缺口；快照总性或transition身份无法证明时也继续拒绝，不把上述142项当作全部聚合/SQL兼容或架构阻塞。
 
 最终multi-aggregate-final-build.log构建通过（仅两处既有copyObject指针告警）；multi-aggregate-final.log / runs/pg-resident-5mna2a19/multi-aggregate-acceptance.json与multi-aggregate.bound实际70结果/72错误及owned元数据消去断言通过。multi-aggregate-grouped-regression.log / runs/pg-resident-mikbaypz为单聚合108项及26扩展；multi-aggregate-sort-regression.log / runs/pg-resident-3ld_ggbk为原排序16错误/28结果/15动态custom-generic/3围栏；multi-aggregate-count-regression.log / runs/pg-resident-g__i7k_s通过普通多参数COUNT partial/merge、完整DISTINCT域、NULL/空/FILTER及错误。原MAX+COUNT准入围栏仍是未证明总性的结果算术，已澄清测试名，不再称作所有多聚合门禁；四个聚合的CASE标签也改为four_aggregate_case，仅改报告名称，不改SQL/断言。multi-aggregate-registration.log预览pg_adapter/module_boundaries，multi-aggregate-core.log实际2/2通过（0.27秒）。Python语法、五份变更文档本地链接和diff检查通过。复用未变v68 Worker/编解码及上一批深层/其他SQL证据，不重跑全仓/性能/恢复。未推送，总目标active。
+
+
+## 聚合结果控制：同次常量化与原生消去证明
+
+基线a243238。接通参数化searched/simple CASE、多聚合结果CASE、常量COALESCE和严格NULL表达式造成的聚合消去。单次PREPARE按custom→generic→custom切换：实际PG仍保留的聚合，其输入不能被运行时未选CASE跳过；只有同次参数下的常量化明确移除原身份且实际原生计划也找不到transition，才返回编译无需求0。未证明的身份缺失/复制后不一致仍0A000，不能把所有查找失败当作不消费。
+
+fold_aggregate_control仅作用于已通过既有总性/来源检查的原Query快照，以同次ParamListInfo构造PG PlannerInfo/PlannerGlobal，调用固定eval_const_expressions再检查身份；retained身份范围也显式验证，防止位置丢失被误认消去。实际standard_planner仍使用同次custom参数或generic空参数。所有快照及私有调用在owned前消去，无PG业务Executor、公共协议/Worker/Bootstrap变化。输出与HAVING中的同形聚合按各自身份判断，不能仅按equal表达式去重；单聚合无消去控制时保留原无元数据路径。消去需求在聚合结果状态/位置上掩码，纯候选及原RTE仍完整校验，权限与未知/易变函数不因分支未选而丢失。
+
+aggregate-control-first.log / runs/pg-resident-0w62jlpg首次92结果/52错误通过。扩展aggregate-control-proof-build.log出现真实构建失败：新增contain_agg_clause缺少PG optimizer/clauses.h声明；该shell未在失败处停止，错误启动旧制品的aggregate-control-proof.log，已确认其PID后SIGINT停止，退出130，不将该轮计作验证。加入正确PG声明头并重新构建，aggregate-control-expanded-build.log成功；direct module边界检查通过。aggregate-control-expanded.log / runs/pg-resident-4jum3s9x实际182结果/70错误通过。
+
+最终aggregate-control-final-build.log构建通过（仅两处既有copyObject指针告警），aggregate-control-final-boundaries.log直接检查220份源码/头文件的模块与include边界通过。aggregate-control-final.log / runs/pg-resident-a7kah46x/aggregate-control-acceptance.json实际252项：182条PG结果、70条2201X需求错误；全局/固定键分组、TRUE/FALSE/NULL、正/负边界，单次PREPARE的三次模式切换均覆盖。包含常量COALESCE、严格NULL消去，以及结果引用被消去但HAVING引用仍必须消费的情况。另3项为negative-bound常量消去结果及owned bound（不含cspark_sort_demand/PG Query树）、易变函数0A000且序列未调用、mapped money.price在custom TRUE消去聚合后缓存列撤权仍42501。没有把围栏称作新增支持。
+
+aggregate-control-single-regression.log / runs/pg-resident-nqp6qyab为原单聚合108项及25扩展；aggregate-control-multiple-regression.log / runs/pg-resident-sm3mqq_h为原多聚合70结果/72错误；aggregate-control-sort-regression.log / runs/pg-resident-dkn4x1a9为16排序错误/28结果/15动态custom-generic/3围栏。aggregate-control-registration.log预览注册，aggregate-control-core.log的pg_adapter/module_boundaries实际2/2通过（0.26秒）。Python语法、五份变更文档本地链接及diff检查通过；不重跑未变Worker/v68编解码、深层、全仓、性能或恢复。
+
+独立参数/布尔常量HAVING保留准入围栏，原parameter_result_control围栏已替换为parameter_having_control，因为结果控制已进入支持。PG17.4 planner.c 1009—1067对无聚合/易变/subplan的HAVING按分组条件移入或复制到WHERE；其他可折叠HAVING也须单独补输入域，不可把未选结果分支与未消费输入混同。此为下一普通实现事项，不请求架构决定，不收缩原八项目标。未推送，总目标active。

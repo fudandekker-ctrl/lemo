@@ -18,6 +18,7 @@
 #include <utils/acl.h>
 #include <catalog/pg_proc_d.h>
 #include <optimizer/optimizer.h>
+#include <optimizer/clauses.h>
 #if !defined(PG_EXTERNAL_SQL_INLINE_ABI) || PG_EXTERNAL_SQL_INLINE_ABI != 1
 #error "cspark requires the PG inline-only SQL expression binding API"
 #endif
@@ -1795,8 +1796,20 @@ static bool restore_sort_labels(Node *node,void *opaque) {
     if(IsA(node,Aggref)){ListCell *cell;foreach(cell,(List *)opaque){SortDemand *d=lfirst(cell);if(d->aggregate_location && d->aggregate_location==((Aggref *)node)->location){((Aggref *)node)->location=d->original_location;break;}}}
     return expression_tree_walker(node,restore_sort_labels,opaque);
 }
-typedef struct SortBoundPlan {char *payload;PlannedStmt *planned;List *distinct_labels;} SortBoundPlan;
+typedef struct SortBoundPlan {char *payload;PlannedStmt *planned;List *distinct_labels,*erased_aggregates;} SortBoundPlan;
 typedef struct SortBindContext {ParamListInfo params;const char *text;int options;List *plans;} SortBindContext;
+static Node *fold_aggregate_control(Node *node,void *opaque) {
+    ParamListInfo params=opaque;if(!node)return NULL;check_stack_depth();
+    if(IsA(node,Query)){
+        Query *copy=copyObject((Query *)node);PlannerGlobal global;PlannerInfo root;
+        memset(&global,0,sizeof(global));memset(&root,0,sizeof(root));global.type=T_PlannerGlobal;root.type=T_PlannerInfo;global.boundParams=params;root.glob=&global;root.parse=copy;
+        copy->targetList=(List *)eval_const_expressions(&root,(Node *)copy->targetList);
+        copy->havingQual=eval_const_expressions(&root,copy->havingQual);
+        return (Node *)query_tree_mutator(copy,fold_aggregate_control,opaque,0);
+    }
+    return expression_tree_mutator(node,fold_aggregate_control,opaque);
+}
+
 typedef struct AggregateTransitionSearch {int identity,rank;bool found;} AggregateTransitionSearch;
 static bool find_aggregate_transition(Node *node,void *opaque) {
     AggregateTransitionSearch *search=opaque;if(!node)return false;check_stack_depth();
@@ -1829,6 +1842,11 @@ static Node *bind_sort_demand(Node *node,void *opaque) {
             List *references=NIL;aggregate_references(tree,&references);int aggregate_identity=-1000000;
             foreach(cell,references)((Aggref *)lfirst(cell))->location=--aggregate_identity;
             binding=palloc0(sizeof(*binding));binding->payload=payload;
+            if(references){
+                Node *folded=fold_aggregate_control(tree,context->params);List *retained=NIL,*identities=NIL;aggregate_references(folded,&retained);
+                foreach(cell,retained){int id=((Aggref *)lfirst(cell))->location;if(id>=-1000000 || id<aggregate_identity)cspark_pg_unsupported("aggregate erasure proof lost identity");identities=lappend_int(identities,id);}
+                foreach(cell,references){int id=((Aggref *)lfirst(cell))->location;if(!list_member_int(identities,id))binding->erased_aggregates=lappend_int(binding->erased_aggregates,id);}
+            }
             List *queries=NIL;sorted_scalar_queries(tree,&queries);
             foreach(cell,queries){Query *q=lfirst(cell);ListCell *entry;if(!q->distinctClause || q->hasDistinctOn)continue;
                 foreach(entry,q->targetList){TargetEntry *t=lfirst(entry);if(!t->resjunk){if(t->resname)binding->distinct_labels=lappend(binding->distinct_labels,pstrdup(t->resname));break;}}
@@ -1841,7 +1859,7 @@ static Node *bind_sort_demand(Node *node,void *opaque) {
         if(sscanf(label,"@aggregate-transition:%d%n",&identity,&used)==1 && used>0 && !label[used]){
             AggregateTransitionSearch search={identity,0,false};search_aggregate_plan(binding->planned->planTree,&search);
             foreach(cell,binding->planned->subplans)search_aggregate_plan(lfirst(cell),&search);
-            if(!search.found)cspark_pg_unsupported("aggregate transition identity not preserved");
+            if(!search.found && !list_member_int(binding->erased_aggregates,identity))cspark_pg_unsupported("aggregate transition identity not preserved");
             return (Node *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(search.rank),false,true);
         }
         bool distinct=false;foreach(cell,binding->distinct_labels)if(!strcmp(label,(char *)lfirst(cell)))distinct=true;
@@ -2149,7 +2167,7 @@ static Node *nested_error_code(int64 code) {
 static Node *nested_error_present(Node *state) {
     return scalar_count_greater(state,nested_error_code(0));
 }
-typedef struct AggregateInputLift {Node *ordinal;List *originals,*errors;bool inputs,unsupported;List *demands,*positions,*ranks;} AggregateInputLift;
+typedef struct AggregateInputLift {Node *ordinal;List *originals,*errors;bool inputs,unsupported;List *demands,*positions,*ranks;bool require_binding;} AggregateInputLift;
 typedef struct NestedScalarLift {Query *query;Node *error;bool found;AggregateInputLift *aggregate;} NestedScalarLift;
 /* Prove the generated state domain independently of error precedence. */
 static bool bounded_error_state(Node *node,Query *owner,int64 maximum) {
@@ -2282,8 +2300,9 @@ static Node *lift_aggregate_input(Aggref *original,NestedScalarLift *state) {
     if(value->aggfilter)error=correlated_condition(having_is_true(copyObject((Node *)value->aggfilter)),error,nested_error_code(0));
     error=nested_error_first(filter_error,error);
     if(!bounded_error_state(error,state->query,3)){context->unsupported=true;return (Node *)value;}
-    foreach(cell,context->originals)if(equal(original,lfirst(cell)))return (Node *)value;
     Node *rank=aggregate_transition_binding(original,context->demands);
+    if(context->require_binding && !rank){context->unsupported=true;return (Node *)value;}
+    foreach(cell,context->originals){Aggref *prior=lfirst(cell);if(equal(original,prior) && (!rank || original->location==prior->location))return (Node *)value;}
     if(context->originals && (!rank || !linitial(context->ranks))){context->unsupported=true;return (Node *)value;}
     context->originals=lappend(context->originals,copyObject(original));context->ranks=lappend(context->ranks,rank);
     Node *selected_row=correlated_condition(nested_error_present(copyObject(error)),copyObject(context->ordinal),(Node *)makeNullConst(INT8OID,-1,InvalidOid));
@@ -2308,11 +2327,17 @@ static Node *lift_aggregate_input(Aggref *original,NestedScalarLift *state) {
 /* Outside aggregate input, parameter/constant Boolean control can erase a
  * whole aggregate during custom planning. Do not assume it is demanded. */
 static bool unsafe_aggregate_control(Node *node,void *unused) {
-    (void)unused;if(!node)return false;
+    bool *requires_binding=unused;if(!node)return false;check_stack_depth();
     if(IsA(node,Aggref))return false;
-    if(IsA(node,Query) || IsA(node,SubLink) || IsA(node,Param) || IsA(node,Var))return true;
-    if(IsA(node,Const) && ((Const *)node)->consttype==BOOLOID)return true;
-    return expression_tree_walker(node,unsafe_aggregate_control,NULL);
+    if(IsA(node,Query) || IsA(node,SubLink) || IsA(node,Var))return true;
+    if(IsA(node,Param) || (IsA(node,Const) && ((Const *)node)->consttype==BOOLOID)){*requires_binding=true;return false;}
+    if(IsA(node,CaseExpr)){CaseExpr *c=(CaseExpr *)node;ListCell *cell;
+        if(c->arg){if(!contain_agg_clause((Node *)c->arg))*requires_binding=true;}
+        else{foreach(cell,c->args)if(!contain_agg_clause((Node *)((CaseWhen *)lfirst(cell))->expr))*requires_binding=true;}
+    }
+    if(IsA(node,CoalesceExpr)){List *args=((CoalesceExpr *)node)->args;ListCell *cell;foreach(cell,args){if(!lnext(args,cell))break;Node *arg=lfirst(cell);if(!contain_agg_clause(arg) && !(IsA(arg,Const) && ((Const *)arg)->constisnull))*requires_binding=true;}}
+    if(IsA(node,OpExpr) || IsA(node,FuncExpr)){List *args=IsA(node,OpExpr)?((OpExpr *)node)->args:((FuncExpr *)node)->args;ListCell *cell;foreach(cell,args)if(IsA(lfirst(cell),Const) && ((Const *)lfirst(cell))->constisnull)*requires_binding=true;}
+    return expression_tree_walker(node,unsafe_aggregate_control,unused);
 }
 typedef struct AggregateProjection {List *fields;int ordinal;bool invalid;int depth;bool subqueries;} AggregateProjection;
 static bool aggregate_projection_fields(Node *node,void *opaque) {
@@ -2361,8 +2386,9 @@ static void stamp_aggregate_producer(Query *query,const CorrelationScope *scope)
 }
 static Query *nested_aggregate_relation(Query *original,Node **error,const CorrelationScope *parent,List *demands) {
     if(!original->hasAggs || original->groupingSets || original->windowClause || original->sortClause || original->distinctClause || original->setOperations || original->limitCount || original->limitOffset || original->hasSubLinks || original->hasTargetSRFs || original->cteList)return NULL;
-    ListCell *output;foreach(output,original->targetList){TargetEntry *target=lfirst(output);if(!target->resjunk && unsafe_aggregate_control((Node *)target->expr,NULL))return NULL;}
-    if(unsafe_aggregate_control(original->havingQual,NULL))return NULL;
+    bool requires_binding=false,having_control=false;
+    ListCell *output;foreach(output,original->targetList){TargetEntry *target=lfirst(output);if(!target->resjunk && unsafe_aggregate_control((Node *)target->expr,&requires_binding))return NULL;}
+    if(unsafe_aggregate_control(original->havingQual,&having_control) || having_control)return NULL;
     if(!original->rtable)return NULL;RangeTblEntry *producer=linitial(original->rtable);
     if(producer->rtekind!=RTE_SUBQUERY || !producer->eref || strcmp(producer->eref->aliasname,"__aggregate_producer") || !producer->subquery->targetList)return NULL;
     TargetEntry *ordinal=llast(producer->subquery->targetList);
@@ -2371,11 +2397,17 @@ static Query *nested_aggregate_relation(Query *original,Node **error,const Corre
     if(number->winfnoid!=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("row_number")),0,NULL,false) || number->args || number->aggfilter || list_length(stream->windowClause)!=1 || stream->hasAggs || stream->sortClause || stream->distinctClause || stream->limitCount || stream->limitOffset)return NULL;
     WindowClause *frontier=linitial(stream->windowClause);
     if(frontier->winref!=number->winref || frontier->partitionClause || frontier->orderClause || frontier->frameOptions!=FRAMEOPTION_DEFAULTS || frontier->startOffset || frontier->endOffset)return NULL;
-    Query *result=copyObject(original);AggregateInputLift aggregate={(Node *)makeVar(OUTER_VAR,0,INT8OID,-1,InvalidOid,0),NIL,NIL,false,false,demands,NIL,NIL};
+    Query *result=copyObject(original);AggregateInputLift aggregate={(Node *)makeVar(OUTER_VAR,0,INT8OID,-1,InvalidOid,0),NIL,NIL,false,false,demands,NIL,NIL,requires_binding};
     NestedScalarLift rewrite={original,nested_error_code(0),false,&aggregate};ListCell *cell;
     foreach(cell,result->targetList){TargetEntry *target=lfirst(cell);target->expr=(Expr *)lift_nested_scalar((Node *)target->expr,&rewrite);}
     result->havingQual=lift_nested_scalar(result->havingQual,&rewrite);
     if(!rewrite.found || aggregate.unsupported || !aggregate.errors)return NULL;
+    if(requires_binding || list_length(aggregate.errors)>1){
+        for(int index=0;index<list_length(aggregate.errors);++index){Node *rank=list_nth(aggregate.ranks,index);if(!rank)return NULL;
+            lfirst(list_nth_cell(aggregate.errors,index))=correlated_condition(nested_error_present(copyObject(rank)),list_nth(aggregate.errors,index),nested_error_code(0));
+            lfirst(list_nth_cell(aggregate.positions,index))=correlated_condition(nested_error_present(copyObject(rank)),list_nth(aggregate.positions,index),(Node *)makeNullConst(INT8OID,-1,InvalidOid));
+        }
+    }
     Node *state=linitial(aggregate.errors);
     if(list_length(aggregate.errors)>1){
         Node *row=linitial(aggregate.positions),*rank=linitial(aggregate.ranks);
