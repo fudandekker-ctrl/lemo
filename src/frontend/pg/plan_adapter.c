@@ -1759,7 +1759,7 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     link=(SubLink *)node;if(!IsA(link->subselect,Query))return node;sub=(Query *)link->subselect;exists=link->subLinkType==EXISTS_SUBLINK;grouped=sub->groupClause!=NIL;global_aggregate=!grouped && (sub->hasAggs || sub->havingQual);global_exists=exists && global_aggregate;
     Node *quantified=decorrelate_quantified(link,conversion);if(quantified)return decorrelate_scalar(quantified,opaque);
     if((!exists && link->subLinkType!=EXPR_SUBLINK) || !contain_vars_of_level((Node *)sub,1))return node;
-    if(!exists && !grouped && !sub->hasAggs && !sub->havingQual && !conversion->after_group){
+    if(!exists && !grouped && !sub->hasAggs && !sub->havingQual){
         TargetEntry *target=NULL;bool single=true;
         foreach(cell,sub->targetList){TargetEntry *entry=lfirst(cell);if(!entry->resjunk){if(target)single=false;target=entry;}}
         if(single && target && IsA(target->expr,FuncExpr) && nested_scalar_cardinality(sub,(FuncExpr *)target->expr)){
