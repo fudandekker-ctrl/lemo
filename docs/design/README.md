@@ -1863,11 +1863,11 @@ Worker通过任务私有函数从TIMESTAMPTZ取出时间点微秒，映射为内
 <a id="integer-series-v63"></a>
 ### 整数generate_series关系（LocalPlan v63）
 
-PG拥有generate_series的INTEGER/BIGINT重载、参数类型和原函数EXECUTE权限；adapter仅接单个FROM FunctionScan，参数为字面量/外部整数参数及无损扩宽。v63新增零输入IntegerSeries节点：三个同类型Integer/Null表达式依次为start/end/step，未显式step时为1；Schema第一列是INTEGER或BIGINT NOT NULL，可选第二列为BIGINT NOT NULL ordinality。端点包含，步长支持正负，方向相反或任一参数NULL输出零行；NULL保护零步长，非NULL零步长在实际请求输入时错误。PG原参数类型不会因一般算术归一改变，公共图不含PG对象或函数OID。
+PG拥有generate_series的INTEGER/BIGINT重载、参数类型和原函数EXECUTE权限；adapter仅接单个FROM FunctionScan，参数为字面量/外部整数参数及无损扩宽，H5另接无行引用的CASE/COALESCE与NULL判断；绑定后由C++转换层按条件折成Integer/Null，不调用PG表达式求值器，公共v63仍只保存字面值。v63新增零输入IntegerSeries节点：三个同类型Integer/Null表达式依次为start/end/step，未显式step时为1；Schema第一列是INTEGER或BIGINT NOT NULL，可选第二列为BIGINT NOT NULL ordinality。端点包含，步长支持正负，方向相反或任一参数NULL输出零行；NULL保护零步长，非NULL零步长在实际请求输入时错误。PG原参数类型不会因一般算术归一改变，公共图不含PG对象或函数OID。
 
 固定PG17.4 int.c/int8.c的generate_series_step_*在首调用检查零步长，整数加法溢出表示终止；FunctionScan与ProjectSet是不同语义入口。固定DuckDB1.4.3 range.cpp使用hugeint边界的原生table-in/table-out核，Worker绑定LogicalGet与一个三列原生单行输入，复用其局部状态/执行；参数不交给会提前除零的绑定期基数估计。INTEGER结果按已验证的输入域转换，WITH ORDINALITY沿固定bind_table_function.cpp的无排序ROW_NUMBER绑定；生成器保留一条逻辑分区，不引入Source假表、PG业务Executor或业务SQL重生成。
 
-固定原生核会将current_idx转换到有符号int64，因此当前完整行域不得超过INT64_MAX；校验用无溢出的无符号距离/步长商证明，不截断。零步长保持为可失败节点，安全的非零/NULL参数才进入既有子查询需求域；相关LATERAL、目标列表SRF、多函数ROWS FROM的zip/NULL补齐、复杂参数与其他返回类型不由此开放。无mapped来源的generate_series/unnest也进入业务准入，不让未支持的类型或形状转回PG执行。
+固定原生核会将current_idx转换到有符号int64，因此当前完整行域不得超过INT64_MAX；校验用无溢出的无符号距离/步长商证明，不截断。零步长保持为可失败节点，安全的非零/NULL参数才进入既有子查询需求域；相关LATERAL、目标列表SRF、多函数ROWS FROM的zip/NULL补齐、算术/其他复杂参数与其他返回类型不由此开放。无mapped来源的generate_series/unnest也进入业务准入，不让未支持的类型或形状转回PG执行。
 
 master在创建Stage/Task依赖前强制降低LIMIT 0为同Schema Empty，删除仅被该需求引用的节点/来源/共享根；其他真实消费者仍保留原共享生产者。此规则独立于可选优化器开关，原BoundPlan不被修改，PG绑定/权限检查仍执行；不能先物化输入再在结果阶段丢掉全部行。新节点复用v62字节布局的expressions/Schema，旧接收端拒绝v63及未知节点，外层协议和19种类型不变；当前零步长仍沿远端XX000，不声称PG22023映射完成。实际证据与剩余范围见[H2交付](../work-items/sql-foundations.md#integer-series-h2)。
 

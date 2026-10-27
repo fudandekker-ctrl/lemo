@@ -927,6 +927,12 @@ def main():
                     rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']=='XX000' and 'scalar subquery returned more than one row' in errors[0]['M'],(sql,rows,errors)
                     expected,oracle_errors,_,_=oracle_client.query(sql.replace('business.items','items'));assert oracle_errors and oracle_errors[0]['C']=='21000',(sql,expected,oracle_errors)
                     error_evidence.append({'sql':sql,'code':errors[0]['C']})
+                query('SET plan_cache_mode=force_generic_plan');oracle('SET plan_cache_mode=force_generic_plan')
+                body='PREPARE series_expr(integer,integer,boolean) AS SELECT * FROM generate_series(COALESCE($1,1),CASE WHEN $3 THEN $2 ELSE COALESCE($2,3) END,CASE WHEN $1 IS NULL THEN 1 ELSE 1 END) WITH ORDINALITY t(v,n) ORDER BY n'
+                query(body);oracle(body)
+                for arguments in ('NULL,NULL,false','2,4,true','3,1,true','NULL,NULL,true','NULL,2,NULL'):
+                    check('EXECUTE series_expr('+arguments+')')
+                query('DEALLOCATE series_expr');oracle('DEALLOCATE series_expr')
                 pending=[]
                 for sql in [
                     "SELECT (SELECT DISTINCT ON(b.id) b.label FROM (VALUES (2,'x'::text),(2,'y')) b(id,label) WHERE b.id=a.id ORDER BY b.id,b.label) FROM business.items a",

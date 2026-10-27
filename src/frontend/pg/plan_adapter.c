@@ -114,6 +114,13 @@ bool cspark_pg_integer_series(Node *node) {
         function->funcid==F_GENERATE_SERIES_INT8_INT8 || function->funcid==F_GENERATE_SERIES_INT8_INT8_INT8;
 }
 static bool integer_series_fixed_argument(Node *node) {
+    ListCell *cell;if(!node)return false;check_stack_depth();
+    if(IsA(node,CoalesceExpr)){foreach(cell,((CoalesceExpr *)node)->args)if(!integer_series_fixed_argument(lfirst(cell)))return false;return true;}
+    if(IsA(node,NullTest))return integer_series_fixed_argument((Node *)((NullTest *)node)->arg);
+    if(IsA(node,CaseExpr)){CaseExpr *value=(CaseExpr *)node;if(value->arg)return false;
+        foreach(cell,value->args){CaseWhen *arm=lfirst(cell);if(!integer_series_fixed_argument((Node *)arm->expr) || !integer_series_fixed_argument((Node *)arm->result))return false;}
+        return integer_series_fixed_argument((Node *)value->defresult);
+    }
     if(IsA(node,FuncExpr)){
         FuncExpr *cast=(FuncExpr *)node;
         if((cast->funcid==F_INT8_INT4 || cast->funcid==F_INT8_INT2 || cast->funcid==F_INT4_INT2) && list_length(cast->args)==1)
@@ -129,7 +136,7 @@ static FuncExpr *integer_series_call(RangeTblFunction *entry) {
     if(!function->funcretset || list_length(function->args)<2 || list_length(function->args)>3)cspark_pg_unsupported("integer generate_series arity");
     foreach(cell,function->args){Node *argument=lfirst(cell);
         if(!integer_series_fixed_argument(argument) || exprType(argument)!=function->funcresulttype)
-            cspark_pg_unsupported("integer generate_series arguments require fixed literals or external parameters");
+            cspark_pg_unsupported("integer generate_series arguments require fixed literals/parameters or pure CASE/COALESCE");
     }
     return function;
 }

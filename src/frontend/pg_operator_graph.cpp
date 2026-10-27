@@ -436,6 +436,22 @@ class GraphAdapter {
         for(auto child:node.children)if(fallible_subgraph(child,seen))return true;
         return false;
     }
+    Expression series_literal(const Expression &e,unsigned depth=0) {
+        require(depth<64,"integer series argument depth");
+        if(e->kind==ExpressionKind::Integer || e->kind==ExpressionKind::BooleanLiteral || e->kind==ExpressionKind::Null)return e;
+        if(e->kind==ExpressionKind::Cast && e->children.size()==1){
+            const auto source=e->children[0]->type,target=e->type;
+            require(source==target || (target.kind==TypeKind::BigInt && (source.kind==TypeKind::Integer || source.kind==TypeKind::SmallInt)) || (target.kind==TypeKind::Integer && source.kind==TypeKind::SmallInt),"integer series only permits lossless argument widening");
+            return series_literal(e->children[0],depth+1);
+        }
+        if(e->kind==ExpressionKind::Coalesce){for(const auto &child:e->children){auto value=series_literal(child,depth+1);if(value->kind!=ExpressionKind::Null)return value;}return null_expression(e->type);}
+        if(e->kind==ExpressionKind::Case){for(size_t i=0;i+1<e->children.size();i+=2){auto condition=series_literal(e->children[i],depth+1);
+                require(condition->kind==ExpressionKind::BooleanLiteral || condition->kind==ExpressionKind::Null,"integer series CASE condition");
+                if(condition->kind==ExpressionKind::BooleanLiteral && condition->integer)return series_literal(e->children[i+1],depth+1);
+            }return series_literal(e->children.back(),depth+1);}
+        if((e->kind==ExpressionKind::IsNull || e->kind==ExpressionKind::IsNotNull) && e->children.size()==1){auto value=series_literal(e->children[0],depth+1);return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::BooleanLiteral,{TypeKind::Boolean},false,0,0,{},{},int64_t((value->kind==ExpressionKind::Null)==(e->kind==ExpressionKind::IsNull)),{}});}
+        throw std::invalid_argument("integer series requires a pure bound argument");
+    }
     bool has_cardinality_check(const Expression &e) {
         if(e->kind==ExpressionKind::Scalar && e->name=="__cspark_scalar_value")return true;
         for(const auto &child:e->children)if(has_cardinality_check(child))return true;return false;
@@ -768,11 +784,7 @@ public:
                 for(const auto *value:{op.series_start,op.series_end,op.series_step}){
                     require(value,"missing integer series argument");auto literal=expression(value,{});const auto type=node.schema[0].type;
                     require(literal->type==type,"integer series bound type");
-                    while(literal->kind==ExpressionKind::Cast && literal->children.size()==1){
-                        const auto source=literal->children[0]->type,target=literal->type;
-                        require(source==target || (target.kind==TypeKind::BigInt && (source.kind==TypeKind::Integer || source.kind==TypeKind::SmallInt)) || (target.kind==TypeKind::Integer && source.kind==TypeKind::SmallInt),"integer series only permits lossless argument widening");
-                        literal=literal->children[0];
-                    }
+                    literal=series_literal(literal);
                     require(literal->kind==ExpressionKind::Integer || literal->kind==ExpressionKind::Null,"integer series requires a bound integer literal");
                     node.expressions.push_back(literal->kind==ExpressionKind::Null?null_expression(type):std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Integer,type,false,0,0,{},{},literal->integer,{}}));
                 }

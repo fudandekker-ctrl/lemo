@@ -116,3 +116,5 @@ SQL表达式UDF：PG绑定时展开IMMUTABLE且满足PG安全内联条件的单�
 布尔相关EXISTS：纯OR与相关AND/OR分成最多64个相关分支，复用已有Mark/InitPlan及外层布尔运算，不新增wire；局部OR过滤不受此相关分支限制。已验8条独立PG结果及预算/可失败RHS两类门禁，包含NOT/NULL/重复、共享CTE和聚合FILTER；[契约](../design/README.md#boolean-correlated-exists)。
 
 纯表达式相关EXISTS：内外操作数分别单一作用域，支持CASE/COALESCE、NULL/布尔判断与无损整数扩宽，计算式等值及OR/共享CTE/聚合FILTER沿现有Mark执行；常量RHS仍检查空关系。8条独立PG结果及缩窄/可失败/混合作用域3类门禁通过；[契约](../design/README.md#pure-expression-correlation)。
+
+整数generate_series的纯控制参数：H5在原v63字面值契约前接无行引用CASE/COALESCE、外部参数NULL判断，C++绑定折叠，不放开一般算术、窄化或LATERAL；证据见[持续记录](../work-items/sql-foundations.md#series-control-arguments-h5)。

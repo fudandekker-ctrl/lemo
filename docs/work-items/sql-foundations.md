@@ -732,3 +732,12 @@ batch-f29-distinct-scalar.log通过，runs/pg-resident-6_yo77ay/expression-exist
 batch-f30-build.log模块构建通过；batch-f30-distinct-on.log通过，runs/pg-resident-c6fm5cu5/expression-exists-acceptance.json实际78条独立PG结果、8条门禁及8条基数错误。新增DISTINCT ON整数、重复NULL、重复TEXT（保留次级ORDER表达式）以及TIMESTAMP普通DISTINCT；NULL与0两种输出的DISTINCT ON仍对照PG21000/远端XX000多行错误。键为id却输出label的ORDER选行查询仍0A000，原SQL未改。Python语法、219文件模块边界、diff检查通过。
 
 只构建模块并跑该入口，无全量/恢复/性能重跑。不同键输出的DISTINCT ON、排序选择/有界右源、更多日期精度/汇总组合与持久重放继续待补，不把等价子集当作一般DISTINCT ON完成。未推送，总目标保持开放。
+
+<a id="series-control-arguments-h5"></a>
+## H5：整数 generate_series 的纯控制参数
+
+基线e2decad。当前IntegerSeries v63只接受已绑定Integer/Null，PG准入也仅字面量/Param/无损扩宽；CASE/COALESCE即使无行引用也拒绝。本批增加无行引用、无算术的CASE/COALESCE、NULL判断准入；C++在绑定后按CASE条件/COALESCE需求选择字面值，支持BooleanLiteral/NULL条件及原无损CAST，最终仍构造同类型Integer/Null三参数节点。未调用PG eval_const_expressions或PG Executor，公共校验器未放松、版本仍63，Worker/master不变。LATERAL字段、窄化、一般算术/函数/简单CASE等仍门禁。
+
+batch-h5-build.log cspark/cspark_pg构建通过；batch-h5-series-expressions.log通过，runs/pg-resident-l75bc_5m/expression-exists-acceptance.json共83条独立PG结果、原8条门禁与8条基数错误。新增force_generic_plan PREPARE的五组CASE/COALESCE外部参数：默认1/3、显式范围、方向空集、选中NULL输出空集、NULL布尔条件和WITH ORDINALITY。原查询无改写删减，CASE选择只在C++完成。pg_adapter_test重新链接后batch-h5-adapter.log 1/1（0.46秒）；Python语法、219文件模块边界及diff检查通过。
+
+按加速要求不重复原integer-series大入口/停PG恢复或全量回归；复用未改v63字面值执行/协议证据，不宣称本批新绑定图已重放。更复杂条件/算术参数、SRF zip/目标列表、时间序列、LATERAL和错误求值域仍待补；继续系统目标，未推送。

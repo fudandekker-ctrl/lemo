@@ -181,3 +181,5 @@ F28复用`pg_expression_exists`：ROLLUP/GROUPING SETS的无损整数CAST外层�
 F29复用`pg_expression_exists`：纯等值相关标量DISTINCT的重复整数/重复NULL/重复文本，零匹配，以及NULL与非NULL并存仍报21000语义（远端XX000）；不把COUNT DISTINCT忽略NULL当作正确基数。
 
 F30复用`pg_expression_exists`：DISTINCT ON键等于唯一输出的整数/NULL/TEXT，混合NULL与非NULL仍报基数错误；TIMESTAMP普通DISTINCT检查类型贯通。键为id而输出label的排序选行形状仍0A000，不把它改成MIN(label)。
+
+H5复用`pg_expression_exists`加入force_generic_plan的generate_series CASE/COALESCE参数五组，覆盖NULL参数/NULL条件、条件分支、方向空集和WITH ORDINALITY，并追加pg_adapter聚焦测试；未重跑原integer-series恢复入口，公共保存图仍为v63字面值。
