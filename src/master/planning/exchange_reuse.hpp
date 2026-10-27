@@ -10,7 +10,7 @@
 namespace cspark::planning_detail {
 // Compilation-local equality proof for existing Hash/Broadcast Exchanges.
 // Never introduces a materialization, changes a distribution, or owns outputs.
-// This first slice requires identical output field identities and schemas.
+// Output attributes are normalized by ordinal; callers restore each read schema.
 class ExchangeEquivalence {
 public:
     explicit ExchangeEquivalence(const RDDGraph &graph) {
@@ -23,7 +23,10 @@ public:
         const auto c = computation(exchange.rdd_id);
         if (!safe_.at(exchange.rdd_id)) return {};
         std::ostringstream out;
-        out << c << ':' << unsigned(exchange.kind) << ':' << exchange.buckets << ':' << exchange.key_field;
+        const auto &fields = rdds_.at(exchange.rdd_id)->schema;
+        const auto field = std::find_if(fields.begin(), fields.end(), [&](const auto &f) { return f.id == exchange.key_field; });
+        const auto key_position = exchange.key_field ? std::distance(fields.begin(), field) + 1 : 0;
+        out << c << ':' << unsigned(exchange.kind) << ':' << exchange.buckets << ':' << key_position;
         return out.str();
     }
 private:
@@ -66,6 +69,10 @@ private:
         }
         return true;
     }
+    static Schema normalized_schema(Schema fields) {
+        for (size_t i = 0; i < fields.size(); ++i) { fields[i].id = i + 1; fields[i].name = "f" + std::to_string(i + 1); }
+        return fields;
+    }
     static LocalPlan normalize(const LocalPlan &plan) {
         auto copy = plan;
         std::map<uint32_t, const LocalPlanNode *> nodes;
@@ -85,7 +92,8 @@ private:
                     const auto &fields = nodes.at(original.children.at(e->relation_id))->schema;
                     const auto field = std::find_if(fields.begin(), fields.end(), [&](const auto &f) { return f.id == e->column_id; });
                     if (field == fields.end()) throw std::logic_error("Exchange normalization field missing");
-                    value.qualifier.clear(); value.name = field->name;
+                    value.column_id = std::distance(fields.begin(), field) + 1;
+                    value.qualifier.clear(); value.name = "f" + std::to_string(value.column_id);
                 }
                 value.children.clear();
                 for (const auto &child : e->children) value.children.push_back(expression(child, depth + 1));
@@ -97,12 +105,13 @@ private:
                 if (a.argument) a.argument = expression(*a.argument, 0);
                 for (auto &e : a.arguments) e = expression(e, 0);
             }
+            n.schema = normalized_schema(n.schema);
             n.id = ids.at(n.id);
             for (auto &child : n.children) child = ids.at(child);
             n.input_port = n.kind == LocalNodeKind::Input ? ports.at(n.input_port) : 0;
         }
         std::sort(copy.nodes.begin(), copy.nodes.end(), [](const auto &a, const auto &b) { return a.id < b.id; });
-        for (auto &input : copy.inputs) input.id = ports.at(input.id);
+        for (auto &input : copy.inputs) { input.id = ports.at(input.id); input.schema = normalized_schema(input.schema); }
         for (auto &output : copy.outputs) output.node = ids.at(output.node);
         return copy;
     }
@@ -112,12 +121,13 @@ private:
         const auto &rdd = *rdds_.at(id);
         bool safe = !rdd.shared_materialization;
         std::ostringstream out;
-        schema(out, rdd.schema);
+        schema(out, normalized_schema(rdd.schema));
         out << " partitions"; for (auto p : rdd.partitions) out << ' ' << p;
         const auto producer = producers_.find(id);
         if (producer == producers_.end()) {
             safe &= !rdd.source_identity.empty();
             out << " source " << std::quoted(rdd.source_identity);
+            schema(out, rdd.schema); // Stable source identities are not output aliases.
             for (const auto &p : rdd.source_partitions) {
                 out << " partition " << p.id << ' ' << p.inputs.size();
                 for (const auto &input : p.inputs) {
@@ -127,6 +137,24 @@ private:
             }
         } else {
             const auto &op = *producer->second;
+            if (safe && op.inputs.size() == 1 && op.outputs.size() == 1 && op.local_plan.nodes.size() == 2 &&
+                op.inputs.front().kind == DependencyKind::Narrow && op.inputs.front().partition_map.empty()) {
+                const auto &parent = *rdds_.at(op.inputs.front().rdd_id);
+                const auto root = std::find_if(op.local_plan.nodes.begin(), op.local_plan.nodes.end(),
+                    [&](const auto &n) { return n.id == op.local_plan.outputs.front().node; });
+                bool identity = root->kind == LocalNodeKind::Project && root->schema.size() == parent.schema.size() &&
+                    root->expressions.size() == parent.schema.size() && rdd.partitions == parent.partitions;
+                for (size_t i = 0; identity && i < parent.schema.size(); ++i) {
+                    const auto &e = root->expressions[i];
+                    identity = e->kind == ExpressionKind::Column && e->relation_id == 0 && e->column_id == parent.schema[i].id &&
+                        e->type == parent.schema[i].type && e->nullable == parent.schema[i].nullable &&
+                        root->schema[i].type == parent.schema[i].type && root->schema[i].nullable == parent.schema[i].nullable;
+                }
+                if (identity) {
+                    const auto c = computation(parent.id);
+                    if (safe_.at(parent.id)) { safe_.emplace(id, true); classes_.emplace(id, c); return c; }
+                }
+            }
             safe &= supported(op.local_plan);
             out << " operator";
             // Bind dependencies by the local plan's port order, not query IDs.
@@ -137,7 +165,10 @@ private:
                 out << " input " << c << ' ' << unsigned(dependency->kind);
                 if (dependency->exchange) {
                     const auto &exchange = *exchanges_.at(dependency->exchange);
-                    out << ' ' << unsigned(exchange.kind) << ' ' << exchange.buckets << ' ' << exchange.key_field;
+                    const auto &fields = rdds_.at(exchange.rdd_id)->schema;
+                    const auto key = std::find_if(fields.begin(), fields.end(), [&](const auto &f) { return f.id == exchange.key_field; });
+                    out << ' ' << unsigned(exchange.kind) << ' ' << exchange.buckets << ' '
+                        << (exchange.key_field ? std::distance(fields.begin(), key) + 1 : 0);
                 }
                 for (const auto &mapping : dependency->partition_map) {
                     out << " mapping " << mapping.partition << ' ' << mapping.parents.size();

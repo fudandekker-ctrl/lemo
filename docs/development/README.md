@@ -1,6 +1,6 @@
 # 开发进展
 
-已有Hash/Broadcast Exchange增加保守语义去重，仅在生产计算、字段布局和Exchange契约一致时复用现有生产Stage，不新增任意子图物化。基本功能与Q14/Q64结果已检查，未作完整回归或性能收益结论，见[本轮记录](../work-items/exchange-semantic-reuse.md)。
+已有Hash/Broadcast Exchange增加保守语义去重，仅在生产计算与Exchange契约一致、字段按位置可证明映射时复用现有生产Stage，消费Task内恢复字段身份，不新增任意子图物化。基本功能与Q14/Q64结果已检查，未作完整回归或性能收益结论，见[本轮记录](../work-items/exchange-semantic-reuse.md)。
 
 SQL框架优化及Q14/Q64互斥墙钟分解截至`d970035`已无冲突快进合入main；来源验收、原始trace/复现制品保留与本次不跑测试的边界见[集成记录](../work-items/sql-framework-main-integration.md)。
 

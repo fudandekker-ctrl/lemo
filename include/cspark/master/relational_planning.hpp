@@ -56,6 +56,7 @@ struct RelationalFragmentLink {
     std::map<uint32_t, uint32_t> fields;
     std::optional<uint32_t> input_port;
     std::vector<uint32_t> output_ports;
+    std::optional<std::pair<uint32_t,uint32_t>> reused_exchange = {};
 };
 struct RelationalCompilation {
     ExecutionPlan plan;
@@ -64,6 +65,8 @@ struct RelationalCompilation {
     std::map<uint32_t, uint32_t> rdd_datasets;
     std::vector<RelationalRewrite> rewrites;
     std::map<uint32_t, uint32_t> identity_aliases;
+    // Immutable compile-time proof input, only retained for aliased Exchange reads.
+    std::shared_ptr<const RDDGraph> exchange_evidence;
 };
 // Master compilation evidence, analogous to physical logicalLink plus boundary
 // attribute binding. No wire/recovery/Attempt contract or AQE reuse permission.

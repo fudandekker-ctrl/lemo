@@ -26,6 +26,7 @@ struct Fragment {
     PlanTask task;
     uint32_t next_node=0;
     std::set<std::pair<uint32_t,uint32_t>> boundaries;
+    std::map<std::pair<uint32_t,uint32_t>,std::pair<uint32_t,uint32_t>> exchange_aliases;
 };
 class StagePlanner {
 public:
@@ -155,8 +156,12 @@ private:
             const auto encoded=encode_local_plan(fragment.plan);
             if(!stage.local_plan) {stage.local_plan=fragment.plan;canonical=encoded;}
             else if(canonical!=encoded)fragment.task.local_plan=fragment.plan;
-            if(boundaries_)for(const auto &b:fragment.boundaries)
-                boundaries_->push_back({b.first,stage_id,partition,b.second});
+            if(boundaries_)for(const auto &b:fragment.boundaries) {
+                planning_detail::FragmentBoundary boundary{b.first,stage_id,partition,b.second};
+                const auto alias=fragment.exchange_aliases.find(b);
+                if(alias!=fragment.exchange_aliases.end())boundary.reused_exchange=alias->second;
+                boundaries_->push_back(std::move(boundary));
+            }
             stage.tasks.push_back(std::move(fragment.task));
         }
         std::map<uint32_t,std::set<uint32_t>> aliases;
@@ -256,11 +261,26 @@ private:
                         inputs.push_back({{},ProducerPartition{produced.stage,producer,0,produced.port}});
                     const auto kind=(dependency->kind==DependencyKind::HashExchange || dependency->kind==DependencyKind::RangeExchange)?PartitionReadKind::Shuffle:
                         dependency->kind==DependencyKind::Broadcast?PartitionReadKind::Broadcast:PartitionReadKind::Gather;
-                    // The consumer keeps its original logical read/field boundary.
-                    // Equality requires identical schemas and partition domains;
-                    // only the existing Exchange producer/identity is shared.
                     const auto representative=exchange_representatives_.at(dependency->exchange);
-                    result=leaf(fragment,port_ids,child_path+"/exchange/"+std::to_string(dependency->exchange),parent.id,kind,representative,inputs);
+                    const auto canonical=exchanges_.at(representative)->rdd_id;
+                    const bool alias=datasets_.at(canonical)->schema!=parent.schema;
+                    result=leaf(fragment,port_ids,child_path+"/exchange/"+std::to_string(dependency->exchange),alias?canonical:parent.id,kind,representative,inputs);
+                    if(!alias && representative!=dependency->exchange && boundaries_)
+                        fragment.exchange_aliases.emplace(std::make_pair(parent.id,result),std::make_pair(dependency->exchange,representative));
+                    if(alias) {
+                        // ReusedExchangeExec-style output mapping in this same
+                        // task: restore the requested attributes, never a Stage.
+                        LocalPlanNode project;project.id=fragment.next_node++;project.kind=LocalNodeKind::Project;
+                        project.children={result};project.schema=parent.schema;
+                        for(const auto &field:datasets_.at(canonical)->schema)
+                            project.expressions.push_back(std::make_shared<const BoundExpression>(BoundExpression{
+                                ExpressionKind::Column,field.type,field.nullable,0,field.id,{},field.name,0,{}}));
+                        result=project.id;fragment.plan.nodes.push_back(std::move(project));
+                        if(boundaries_) {
+                            fragment.boundaries.emplace(parent.id,result);
+                            fragment.exchange_aliases.emplace(std::make_pair(parent.id,result),std::make_pair(dependency->exchange,representative));
+                        }
+                    }
                 }
                 translated.emplace(id,result);return result;
             }

@@ -2,6 +2,7 @@
 #include "bound_aggregation.hpp"
 #include "graph_builder.hpp"
 #include "fragment_boundaries.hpp"
+#include "exchange_reuse.hpp"
 #include <sstream>
 #include <iomanip>
 #include <algorithm>
@@ -488,7 +489,7 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
 RelationalCompilation compile_bound_graph(const BoundPlan &plan, const TableCatalog &sources,
     uint32_t partitions, JoinStrategy strategy, ScanPlanningOptions scan, RelationalOptimizerOptions optimizer) {
     auto relational = plan_bound_graph(plan, sources, partitions, strategy, optimizer);
-    const auto rdds = plan_rdds(relational.graph, partitions, scan);
+    auto rdds = plan_rdds(relational.graph, partitions, scan);
     auto physical = planning_detail::compile_rdd_boundaries(rdds);
     RelationalCompilation result;
     result.plan = std::move(physical.plan);
@@ -508,6 +509,7 @@ RelationalCompilation compile_bound_graph(const BoundPlan &plan, const TableCata
         RelationalFragmentLink link;
         link.rdd = rdd.id; link.dataset = rdd.dataset_id;
         link.stage = boundary.stage; link.task = boundary.task; link.node = boundary.node;
+        link.reused_exchange = boundary.reused_exchange;
         const auto found = by_dataset.find(rdd.dataset_id);
         if (found != by_dataset.end()) {
             const auto &binding = *found->second;
@@ -521,12 +523,19 @@ RelationalCompilation compile_bound_graph(const BoundPlan &plan, const TableCata
         for (const auto &output : fragment.outputs) if (output.node == link.node) link.output_ports.push_back(output.id);
         result.links.push_back(std::move(link));
     }
+    if (std::any_of(result.links.begin(), result.links.end(), [](const auto &link) { return bool(link.reused_exchange); }))
+        result.exchange_evidence = std::make_shared<const RDDGraph>(std::move(rdds));
     validate_relational_compilation(result);
     return result;
 }
 
 void validate_relational_compilation(const RelationalCompilation &compilation) {
     validate_plan(compilation.plan);
+    std::unique_ptr<planning_detail::ExchangeEquivalence> exchange_equivalence;
+    if (compilation.exchange_evidence) {
+        validate_rdd_graph(*compilation.exchange_evidence);
+        exchange_equivalence = std::make_unique<planning_detail::ExchangeEquivalence>(*compilation.exchange_evidence);
+    }
     const FragmentLookup fragments(compilation.plan);
     std::map<uint32_t, const RelationalBinding *> bindings, by_dataset;
     for (const auto &binding : compilation.bindings) {
@@ -547,12 +556,55 @@ void validate_relational_compilation(const RelationalCompilation &compilation) {
     // Private partition-key Projects may sit between a public relation and
     // its consumer, including across a materialized Stage. Follow only proven
     // identity columns; a different public relation remains a hard boundary.
+    // A reused Exchange can cover a private partition-key Project above a
+    // public relation. Trace only original ordinal identity columns to that
+    // public boundary; another public relation is still a hard fence.
+    std::map<uint32_t,const RDD *> evidence_rdds;
+    std::map<uint32_t,const RDDOperator *> evidence_producers;
+    if (compilation.exchange_evidence) {
+        for (const auto &rdd : compilation.exchange_evidence->rdds) evidence_rdds.emplace(rdd.id, &rdd);
+        for (const auto &op : compilation.exchange_evidence->operators) for (const auto &output : op.outputs)
+            evidence_producers.emplace(output.rdd_id, &op);
+    }
+    std::function<bool(uint32_t,uint32_t,uint32_t,uint32_t,unsigned)> original_identity;
+    original_identity = [&](uint32_t rdd, uint32_t field, uint32_t target, uint32_t expected, unsigned depth) {
+        if (depth >= 256 || !evidence_rdds.count(rdd)) return false;
+        if (rdd == target) return field == expected;
+        if (by_dataset.count(evidence_rdds.at(rdd)->dataset_id)) return false;
+        const auto producer = evidence_producers.find(rdd);
+        if (producer == evidence_producers.end()) return false;
+        const auto &op = *producer->second;
+        const auto output = std::find_if(op.outputs.begin(), op.outputs.end(), [&](const auto &o) { return o.rdd_id == rdd; });
+        const auto root = std::find_if(op.local_plan.outputs.begin(), op.local_plan.outputs.end(), [&](const auto &o) { return o.id == output->port; });
+        std::function<bool(uint32_t,uint32_t,unsigned)> trace;
+        trace = [&](uint32_t id, uint32_t f, unsigned d) {
+            if (d >= 256) return false;
+            const auto n = std::find_if(op.local_plan.nodes.begin(), op.local_plan.nodes.end(), [&](const auto &n) { return n.id == id; });
+            if (n == op.local_plan.nodes.end()) return false;
+            if (n->kind == LocalNodeKind::Input) {
+                const auto input = std::find_if(op.inputs.begin(), op.inputs.end(), [&](const auto &i) { return i.port == n->input_port; });
+                return original_identity(input->rdd_id, f, target, expected, d + 1);
+            }
+            if (n->kind == LocalNodeKind::Filter) return trace(n->children[0], f, d + 1);
+            if (n->kind != LocalNodeKind::Project) return false;
+            const auto position = std::find_if(n->schema.begin(), n->schema.end(), [&](const auto &column) { return column.id == f; });
+            if (position == n->schema.end()) return false;
+            const auto &e = n->expressions.at(std::distance(n->schema.begin(), position));
+            return e->kind == ExpressionKind::Column && trace(n->children.at(e->relation_id), e->column_id, d + 1);
+        };
+        return trace(root->node, field, depth + 1);
+    };
     std::function<bool(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,unsigned)> identity_reaches;
     identity_reaches=[&](uint32_t stage_id,uint32_t task_id,uint32_t node_id,uint32_t field,
                         uint32_t logical,uint32_t expected,unsigned depth){
         if(depth>=256)return false;
         const auto links=at_node.find({stage_id,task_id,node_id});
         bool public_boundary=false;
+        if(links!=at_node.end())for(const auto *candidate:links->second)if(candidate->reused_exchange) {
+            const auto target=bindings.find(logical);
+            if(target!=bindings.end() && original_identity(candidate->rdd,field,target->second->dataset,
+                target->second->fields.at(expected),0))return true;
+        }
         if(links!=at_node.end())for(const auto *candidate:links->second)if(candidate->logical_node){
             public_boundary=true;
             if(*candidate->logical_node==logical && candidate->fields.count(expected) && candidate->fields.at(expected)==field)return true;
@@ -599,6 +651,39 @@ void validate_relational_compilation(const RelationalCompilation &compilation) {
         for (const auto &output : fragment.outputs) if (output.node == link.node) ports.push_back(output.id);
         require(ports == link.output_ports, "link output ports differ from fragment");
         for (auto port : ports) outputs.emplace(link.stage,link.task,port);
+        if (link.reused_exchange) {
+            require(bool(compilation.exchange_evidence), "Exchange alias lacks equivalence evidence");
+            const auto &graph = *compilation.exchange_evidence;
+            const auto requested = std::find_if(graph.exchanges.begin(), graph.exchanges.end(), [&](const auto &e) { return e.id == link.reused_exchange->first; });
+            const auto canonical = std::find_if(graph.exchanges.begin(), graph.exchanges.end(), [&](const auto &e) { return e.id == link.reused_exchange->second; });
+            require(requested != graph.exchanges.end() && canonical != graph.exchanges.end() && requested->rdd_id == link.rdd,
+                "Exchange alias changes requested producer");
+            const auto key = exchange_equivalence->key(*requested);
+            require(key && key == exchange_equivalence->key(*canonical), "Exchange alias production/distribution differs");
+            const auto original = std::find_if(graph.rdds.begin(), graph.rdds.end(), [&](const auto &r) { return r.id == requested->rdd_id; });
+            require(original != graph.rdds.end() && original->schema == node.schema, "Exchange alias requested Schema differs");
+            const auto source = std::find_if(graph.rdds.begin(), graph.rdds.end(), [&](const auto &r) { return r.id == canonical->rdd_id; });
+            const bool project = node.kind == LocalNodeKind::Project;
+            require(source != graph.rdds.end() && (node.kind == LocalNodeKind::Input ||
+                (project && node.children.size() == 1 && node.expressions.size() == source->schema.size())) &&
+                node.schema.size() == source->schema.size(), "Exchange alias shape differs");
+            const auto raw_id = project ? node.children[0] : node.id;
+            const auto raw = std::find_if(fragment.nodes.begin(), fragment.nodes.end(), [&](const auto &n) { return n.id == raw_id; });
+            require(raw != fragment.nodes.end() && raw->kind == LocalNodeKind::Input && raw->schema == source->schema,
+                "Exchange alias input Schema differs");
+            const auto stage = std::find_if(compilation.plan.stages.begin(), compilation.plan.stages.end(), [&](const auto &s) { return s.id == link.stage; });
+            const auto task = std::find_if(stage->tasks.begin(), stage->tasks.end(), [&](const auto &t) { return t.id == link.task; });
+            const auto read = std::find_if(task->input_ports.begin(), task->input_ports.end(), [&](const auto &p) { return p.port == raw->input_port; });
+            require(read != task->input_ports.end() && read->exchange == canonical->id &&
+                ((canonical->kind == ExchangeKind::Hash && read->kind == PartitionReadKind::Shuffle) ||
+                 (canonical->kind == ExchangeKind::Broadcast && read->kind == PartitionReadKind::Broadcast)), "Exchange alias read contract differs");
+            if (project) for (size_t i = 0; i < source->schema.size(); ++i) {
+                const auto &e = node.expressions[i]; const auto &f = source->schema[i];
+                require(e->kind == ExpressionKind::Column && e->relation_id == 0 && e->column_id == f.id &&
+                    e->type == f.type && e->nullable == f.nullable && node.schema[i].type == f.type && node.schema[i].nullable == f.nullable,
+                    "Exchange alias changes positional field identity");
+            }
+        }
         if (!link.logical_node) {
             require(link.fields.empty() && !by_dataset.count(link.dataset), "intermediate output claims or loses logical fields");
             continue;
@@ -608,6 +693,7 @@ void validate_relational_compilation(const RelationalCompilation &compilation) {
         const auto &binding = *found->second;
         require(binding.dataset == link.dataset && binding.fields == link.fields, "link changes output field identity");
         require(binding.schema == node.schema, "link changes output Schema");
+        if (link.reused_exchange) continue;
         // Reads retain boundary identity; their computation is in the producer.
         if (node.kind == LocalNodeKind::Input) continue;
         if (node.kind == LocalNodeKind::UnionAll && !binding.input_fields.empty()) {
