@@ -817,3 +817,12 @@ batch-h12-build.log模块构建通过；batch-h12-fixed.log通过，runs/pg-resi
 batch-h13-build.log模块构建通过；batch-h13-cte-input.log通过，runs/pg-resident-n6zvgjec/expression-exists-acceptance.json实际125条独立PG结果、原8条门禁与8条基数错误。新增内联CTE、MATERIALIZED CTE的nullable label、同一共享CTE自JOIN、CTE DISTINCT ON种子先选行再展开、空CTE输入。Python语法、219文件模块边界与diff检查通过。
 
 无新wire/C++/Worker/master/core变化，仅模块及此入口，复用既有共享CTE/Join和v63执行证据，不重复全量/恢复/性能或大扩展入口。递归/写入CTE、更多跨层CTE/参数需求、动态步长、聚合窗口种子、多SRF zip与LATERAL及新图撤权/持久恢复仍待补齐；未推送，总目标保持开放。
+
+<a id="aggregate-target-series-h14"></a>
+## H14：聚合结果行上的目标整数 SRF
+
+基线26a316e。GROUP BY/聚合/HAVING必须先于目标SRF，不能复用H11对输入行直接cross product。本批对既有纯度白名单内的聚合种子保留原Query聚合/分组/HAVING于RTE_SUBQUERY，外层将伴随聚合结果改为Var并清除hasAggs/groupClause/havingQual，再展开序列。LIMIT/OFFSET仍在外层。普通DISTINCT及SRF参与排序的DISTINCT ON在外层保留；仅H12已证明需推迟SRF的DISTINCT ON留在种子内，其余种子去重/排序清除，避免误改先后行域。COUNT/MIN/MAX纯度证明不扩大到可能溢出的SUM等，可失败步长和GROUPING SETS/窗口仍门禁。
+
+batch-h14-build.log模块构建通过；batch-h14-aggregate-seed.log通过，runs/pg-resident-aaq_2a7v/expression-exists-acceptance.json实际130条独立PG结果、原8条门禁与8条基数错误。新增COUNT全局种子、nullable active GROUP BY/HAVING/MIN、空输入COUNT=0仍展开两行、空显式分组不展开、普通DISTINCT对多个相同聚合结果在展开后去重。原CTE及DISTINCT ON相反阶段结果继续保持。
+
+Python语法、219文件模块边界与diff检查通过；验收后仅源码注释与文档修改，未重复构建相同功能制品。无新wire/C++/Worker/master/core，复用既有聚合/Join/v63执行证据，无全量/恢复/性能重跑。GROUPING SETS、窗口种子、可失败聚合/动态步长、新种子图权限撤销/恢复仍待补；未推送，总目标保持开放。

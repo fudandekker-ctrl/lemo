@@ -1953,23 +1953,24 @@ typedef struct ConvertSublinks {ParseState *pstate;QueryScope *scope;List *expli
 typedef struct PrepareQueryContext {const CorrelationScope *scope;List **group_checks;} PrepareQueryContext;
 /* A row-independent target generator with pure companions uses an owned cross product.
  * Bind it as the existing owned relation, preserving LIMIT/ORDER semantics.
- * Multiple SRFs and aggregate/window evaluation stay separate. */
+ * Aggregation remains in a seed query; multiple SRFs/windows stay separate. */
 static void standalone_target_series(Query *query) {
     if(!query->hasTargetSRFs || !query->jointree || query->hasRecursive || query->hasModifyingCTE ||
-       query->hasAggs || query->hasWindowFuncs || query->groupClause || query->groupingSets || query->havingQual ||
+       query->hasWindowFuncs || query->groupingSets ||
        query->hasSubLinks || query->setOperations)return;
     const bool input=query->jointree->fromlist!=NIL;
+    const bool grouped_seed=query->hasAggs || query->groupClause || query->havingQual;
     if(!input && (query->rtable || query->cteList || (query->jointree->quals && !IsA(query->jointree->quals,Const))))return;
     TargetEntry *target=NULL;ListCell *cell;
     foreach(cell,query->targetList){TargetEntry *entry=lfirst(cell);
         if(cspark_pg_integer_series((Node *)entry->expr)){if(target || entry->resjunk)return;target=entry;}
-        else if(expression_returns_set((Node *)entry->expr) || (!input && !integer_series_fixed_argument((Node *)entry->expr)))return;
+        else if(expression_returns_set((Node *)entry->expr) || (!input && !grouped_seed && !integer_series_fixed_argument((Node *)entry->expr)))return;
     }
     if(!target)return;
     RangeTblFunction *function=makeNode(RangeTblFunction);function->funcexpr=(Node *)copyObject(target->expr);function->funccolcount=1;
     (void)integer_series_call(function);
     const bool postponed_distinct=query->hasDistinctOn && !target->ressortgroupref;
-    if(input || postponed_distinct){
+    if(input || postponed_distinct || grouped_seed){
         FuncExpr *call=(FuncExpr *)function->funcexpr;
         if(list_length(call->args)==3){Node *step=lthird(call->args);
             while(IsA(step,FuncExpr) && list_length(((FuncExpr *)step)->args)==1)step=linitial(((FuncExpr *)step)->args);
@@ -1981,15 +1982,18 @@ static void standalone_target_series(Query *query) {
         CorrelationScope scope={proof,NULL,0};if(unsafe_grouped_rhs((Node *)proof,&scope))return;
     }
 
-    if(postponed_distinct){
+    if(postponed_distinct || grouped_seed){
         Query *seed=copyObject(query);List *names=NIL;seed->hasTargetSRFs=false;seed->limitCount=NULL;seed->limitOffset=NULL;
+        if(!postponed_distinct){seed->distinctClause=NIL;seed->hasDistinctOn=false;seed->sortClause=NIL;}
         foreach(cell,seed->targetList){TargetEntry *entry=lfirst(cell);
             if(entry->resno==target->resno)entry->expr=(Expr *)makeNullConst(exprType(function->funcexpr),-1,InvalidOid);
             entry->resjunk=false;entry->resname=psprintf("__series_seed_%d",entry->resno);names=lappend(names,makeString(pstrdup(entry->resname)));
         }
         RangeTblEntry *source=makeNode(RangeTblEntry);source->rtekind=RTE_SUBQUERY;source->subquery=seed;source->inFromCl=true;source->eref=makeAlias("__series_seed",names);
         query->rtable=list_make1(source);query->rteperminfos=NIL;RangeTblRef *ref=makeNode(RangeTblRef);ref->rtindex=1;
-        query->jointree=makeFromExpr(list_make1(ref),NULL);query->distinctClause=NIL;query->hasDistinctOn=false;query->cteList=NIL;
+        query->jointree=makeFromExpr(list_make1(ref),NULL);query->cteList=NIL;
+        if(postponed_distinct){query->distinctClause=NIL;query->hasDistinctOn=false;}
+        query->hasAggs=false;query->groupClause=NIL;query->havingQual=NULL;
         foreach(cell,query->targetList){TargetEntry *entry=lfirst(cell);if(entry==target)continue;
             Node *value=(Node *)entry->expr;entry->expr=(Expr *)makeVar(1,entry->resno,exprType(value),exprTypmod(value),exprCollation(value),0);
         }

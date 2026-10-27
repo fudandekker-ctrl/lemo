@@ -988,6 +988,14 @@ def main():
                 ]:check(sql)
                 check('SELECT DISTINCT ON(tag) 7 AS tag,generate_series(1,3) AS value ORDER BY tag')
                 for sql in [
+                    'SELECT COUNT(*),generate_series(1,2) AS value FROM business.items ORDER BY value',
+                    'SELECT a.active,COUNT(*),MIN(a.amount),generate_series(1,2) AS value FROM business.items a GROUP BY a.active HAVING COUNT(*)>0 ORDER BY a.active NULLS FIRST,value',
+                    'SELECT COUNT(*),generate_series(1,2) AS value FROM business.items WHERE id<0 ORDER BY value',
+                    'SELECT active,COUNT(*),generate_series(1,2) AS value FROM business.items WHERE id<0 GROUP BY active ORDER BY active NULLS FIRST,value',
+                    'SELECT DISTINCT COUNT(*),generate_series(1,2) AS value FROM business.items GROUP BY id ORDER BY value',
+                ]:check(sql)
+
+                for sql in [
                     'SELECT DISTINCT ON(a.active) a.active,a.id,generate_series(1,2) AS value FROM business.items a WHERE a.id<4 ORDER BY a.active NULLS FIRST,a.id',
                     'SELECT DISTINCT ON(a.id) a.id,generate_series(1,3) AS value FROM business.items a WHERE a.id=0 ORDER BY a.id,value DESC',
                     'SELECT DISTINCT a.active,generate_series(1,2) AS value FROM business.items a WHERE a.id<4 ORDER BY a.active NULLS FIRST,value',

@@ -199,3 +199,5 @@ H11在`pg_expression_exists`新增原target_series门禁SQL的正结果、输入
 H12在`pg_expression_exists`保留原DISTINCT ON常量键+目标序列的1/3行失败SQL，修复后应3行；另验输入DISTINCT ON先去重再展开、生成值参与ORDER时先展开再去重、普通DISTINCT的展开行集。无新协议/Worker。
 
 H13在`pg_expression_exists`补目标SRF的内联CTE、MATERIALIZED CTE、同一共享CTE自JOIN、CTE DISTINCT ON种子及空CTE五条PG对照。CTE列表随种子迁移，递归/写入CTE仍门禁；无恢复大入口重跑。
+
+H14在`pg_expression_exists`补COUNT全局聚合种子、GROUP BY/HAVING+MIN、空输入全局COUNT、空显式分组及普通DISTINCT在展开后去重五条PG对照。窗口、GROUPING SETS、可失败聚合/步长仍门禁，不声称一般ProjectSet。
