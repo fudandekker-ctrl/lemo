@@ -128,3 +128,5 @@ Filter有限窗口前缀：纯原始字段谓词、无分区同序LIMIT/OFFSET�
 searched CASE、COALESCE、AND/OR/NOT内的生成嵌套标量基数状态已按实际分支需求传递，含NULL布尔值及组后ROLLUP。简单CASE词法参数域已补；内层算术失败和一般谓词仍受控，见[条件域契约](../reference/sql-foundations.md#条件表达式内的嵌套标量基数)。
 
 简单CASE中的生成嵌套标量已按参数、WHEN和选中结果分支分别传递基数状态，保持CaseTestExpr作用域、NULL不匹配和后续WHEN短路，含组后ROLLUP；详见条件域契约。
+
+关联IN/ANY/ALL已接纯COUNT/MIN/MAX全局聚合及HAVING零/一行路径：EXISTS区分空RHS与聚合NULL，含WHERE、GROUP BY/ROLLUP外层消费。显式多组RHS及可失败聚合/表达式继续受控，见[聚合量化契约](../reference/sql-foundations.md#关联量化比较与全局聚合)。

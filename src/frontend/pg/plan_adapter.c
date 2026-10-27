@@ -1691,8 +1691,8 @@ static Node *scalar_count_greater(Node *left,Node *right) {
  * input so NULLs outside the current key never affect the result. */
 static Node *decorrelate_quantified(SubLink *link,const DecorrelateContext *context) {
     Query *sub=(Query *)link->subselect;ListCell *cell;TargetEntry *output=NULL;
-    if(context->after_group || (link->subLinkType!=ANY_SUBLINK && link->subLinkType!=ALL_SUBLINK) ||
-       !contain_vars_of_level((Node *)sub,1) || !IsA(link->testexpr,OpExpr) || sub->hasAggs || sub->groupClause || sub->havingQual ||
+    if((link->subLinkType!=ANY_SUBLINK && link->subLinkType!=ALL_SUBLINK) ||
+       !contain_vars_of_level((Node *)sub,1) || !IsA(link->testexpr,OpExpr) || sub->groupClause ||
        sub->setOperations || sub->groupingSets || sub->windowClause || sub->limitCount || sub->limitOffset || sub->hasSubLinks || sub->hasTargetSRFs)return NULL;
     OpExpr *test=(OpExpr *)link->testexpr;if(list_length(test->args)!=2)return NULL;
     Node *left=linitial(test->args),*parameter=lsecond(test->args);
@@ -1704,6 +1704,21 @@ static Node *decorrelate_quantified(SubLink *link,const DecorrelateContext *cont
     if(!output || contain_vars_of_level((Node *)output->expr,1))return NULL;
     CorrelationScope right={sub,context->scope,context->scope->depth+1};
     if(unsafe_grouped_rhs(left,context->scope) || unsafe_grouped_rhs((Node *)sub,&right))return NULL;
+    if(sub->hasAggs || sub->havingQual){
+        // An ungrouped aggregate without HAVING or row slicing has exactly
+        // one result even on empty input. ANY and ALL both reduce to the
+        // original comparison against that scalar result (not empty ANY).
+        SubLink *scalar=copyObject(link);scalar->subLinkType=EXPR_SUBLINK;scalar->testexpr=NULL;scalar->operName=NIL;
+        OpExpr *comparison=copyObject(test);comparison->args=list_make2(copyObject(left),scalar);
+        if(sub->havingQual){
+            // HAVING can remove that row. Distinguish absence from a present
+            // aggregate NULL, including a NULL left operand.
+            SubLink *present=copyObject(link);present->subLinkType=EXISTS_SUBLINK;present->testexpr=NULL;present->operName=NIL;
+            return correlated_condition((Node *)present,(Node *)comparison,(Node *)makeBoolConst(link->subLinkType==ALL_SUBLINK,false));
+        }
+        return (Node *)comparison;
+    }
+    if(context->after_group)return NULL;
     Node *outer=copyObject(left);IncrementVarSublevelsUp(outer,1,0);
     OpExpr *comparison=copyObject(test);comparison->opno=operation;comparison->opfuncid=get_opcode(operation);comparison->args=list_make2(outer,copyObject(output->expr));
     NullTest *right_null=makeNode(NullTest);right_null->arg=copyObject(output->expr);right_null->nulltesttype=IS_NULL;right_null->location=-1;

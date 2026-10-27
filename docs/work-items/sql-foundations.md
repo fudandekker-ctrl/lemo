@@ -983,3 +983,10 @@ conditional-nested-build.log构建；首轮conditional-nested-resident.log七条
 基线4c051e4。对CaseExpr.arg非空的简单CASE，在原CASE内改写候选参数、WHEN和结果；失败状态另建拥有同一候选参数的BOOLEAN CASE，保留CaseTestExpr词法作用域。参数自身失败先合并，WHEN失败状态选择错误状态，普通比较匹配才选择结果失败状态；前面匹配时不检查后续WHEN，NULL参数不匹配WHEN NULL。依旧只提取已证明的生成非负计数，候选和状态继续纯度/固定域校验，无公共协议/Worker或PG业务执行变更。
 
 simple-case-nested-build.log构建；simple-case-nested-resident.log / `runs/pg-resident-m4t1twtd/simple-case-nested-acceptance.json` 六条独立PG结果、三条基数错误通过，覆盖参数/WHEN/结果分别含标量、NULL参数、先匹配跳过后续WHEN、LIMIT未访问错误及组后ROLLUP。simple-case-nested-conditional.log既有searched CASE/COALESCE/布尔短路九条PG结果、四条错误保持；simple-case-nested-core.log适配器/模块2/2。Python编译/diff通过，未重跑全量/恢复/容量；一般算术失败及谓词生产者仍受控，未推送。
+
+
+## 关联IN/ANY/ALL与纯全局聚合/HAVING
+
+基线33e5148。decorrelate_quantified对纯无显式分组的全局聚合，无HAVING按其唯一标量行作原始严格比较，ANY与ALL相同；有HAVING时先保留EXISTS结果存在性，存在才选择标量比较，空RHS分别false/true（含左值NULL），实际NULL聚合结果仍UNKNOWN。沿既有纯COUNT/MIN/MAX标量与EXISTS、固定组域转换，无新Apply/公共版本或PG执行业务SQL。显式多组RHS、窗口/行裁剪与可失败RHS仍受控。
+
+aggregate-quantified-build.log首轮构建与aggregate-quantified-resident.log十二条无HAVING结果/原HAVING门禁通过；在同一完整能力边界内继续实现HAVING并构建aggregate-quantified-having-build.log。aggregate-quantified-final.log十八条PG结果通过后追加必要ROLLUP组合；最终aggregate-quantified-rollup-final.log / `runs/pg-resident-evqtkdrn/aggregate-quantified-acceptance.json` 十九条独立PG结果通过。覆盖严格比较/IN/WHERE、COUNT/MIN/MAX空输入、重复、NULL键/左值/聚合结果，HAVING COUNT>0/=0/>1及组后ROLLUP；明确区分空RHS和NULL行。aggregate-quantified-existing.log原非聚合相关量化十四条PG结果保持；aggregate-quantified-core.log适配器/模块2/2，Python编译/diff通过。未重跑全量/恢复/容量，HAVING值/存在生产者可有重复纯计算但不做性能优化，未推送。
