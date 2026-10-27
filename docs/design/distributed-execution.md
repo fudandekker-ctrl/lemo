@@ -1,0 +1,199 @@
+# 分布式计算与 Shuffle 设计
+
+本文细化[总体设计](README.md)。Dataset/RDD 数据描述以[分层设计](data-description.md)为准；当前编码见[协议参考](../reference/protocols/execution-plan.md)。
+
+## 8. Shuffle
+
+Shuffle 职责为中间数据写入、完整发布、存储与索引、范围读取、统计和释放。默认控制能力在 master 侧、数据能力在 worker 侧；第三方实现通过相同契约接入。计算数据路径为 Worker → Shuffle 数据服务 → Worker；master 不常规中转或全量镜像 Shuffle 数据。同机可走本地快路径。
+
+读写契约区分逻辑数据身份与当前位置，并表达 Exchange、生产 Attempt、桶及可独立读取边界。读取范围承接多个桶合并，以及桶内生产者输出或独立段的部分读取；具体实现能力和最小粒度须明确，不假设任意字节范围均可解码。
+
+Worker 对下载并发和输入暂存分别准入：同一数据重试或主位置回退复用原读取许可，完整文件暂存预留覆盖下载到最后一个本地消费者退出。取消及异常须先停止并等待在途读取，再删除私有输入并归还预算；删除失败不能当作容量已释放。消费者输入副本与生产者的有效 Shuffle 输出生命周期分别管理，输入清理不撤销输出选择权威。
+
+master 调度选择有效 Attempt；Shuffle 保存并提供数据及统计；AQE 决定下游读取映射。统计仅将已选完整输出计入有效规模，不合计失败和重复 Attempt。空结果与未知统计分开。
+
+普通 PG 主路径的恢复验证须区分：运行中计算故障、已终结结果交付故障、会话/成员管理的重建。暂停 Portal 时分布式计算可能已终结，不能删除终态记录来模拟运行中崩溃。现有计算恢复入口按持久计划和选中 Attempt 接管；固定 Worker 的恢复证据不自动证明 managed 注册、PG Portal 或 master 会话可恢复。具体边界见[长目标证据](../work-items/architecture-evolution.md)。
+
+自适应读取映射必须在消费阶段首次派发前持久发布，记录原计划身份、产生统计的 generation 与完整选中 Attempt 集合。保存原始计划，恢复通过原选中回执重放变换并核对有效任务定义。历史统计只证明决策来源，不授权复用当前已失效数据；实际派发仍绑定当前有效输出，重试保留已发布读取映射和单调 Attempt。已派发阶段不得以改写任务数替换原身份空间。
+
+任务专属片段的限制应针对本次改写域：当前单输入合并只改写使用共同 Stage 片段的消费阶段及可证明逐行组合的下游；任一被改写阶段含任务覆盖片段时保守拒绝。未改动的生产者覆盖片段不构成全图禁用理由，其定义及输出契约保持，恢复仍用原回执重验候选。Join/倾斜候选保留各自独立限制，不由此放宽。
+
+改变中间消费任务数时，后续依赖引用必须同步调整；整条受影响消费链均须未派发，不能只更新生产者而让旧消费者重复读取合并输出。聚合结果的验收边界继续保留；对可逐行组合的后续阶段可同步重映射，对需要成对分区或新分布的后续操作须另证等价变换。
+
+Hash 等值 Join 的合并必须共同考虑两侧有效物化，保持相同桶集合的成对读取，并证明键类型和哈希布局相容。仅取得一侧统计不足以授权双侧变换；两侧 generation 和选中 Attempt 均须进入决策及恢复核对。倾斜拆分还须表达被复制侧和配对关系，不能当作普通桶合并处理。
+
+广播复用资格来自明确的 Broadcast 读取引用及选中完整块摘要，不能由“多次读取同一路径”猜测。读取和恢复核对均须保持查询、生产 Attempt、文件身份及摘要关联；缓存只复用已验证的不可变 payload，不改变当前有效输出选择。内容不符时保留输入编号交给既有 FetchFailed 修复。
+
+广播 payload 的并发下载归并、字节/条目准入与消费租约属于 Worker 输入准备；容量不足可回退原读取路径。副本清理必须晚于全部本地消费者退出，删除失败不能归还容量。查询关闭沿既有协调围栏组织，不另建来源选择或查询终止权威；payload 复用与节点内 Join hash table 复用分别表述。
+
+任务结束不等于 Shuffle 可释放，查询协调根据依赖及恢复需要组织释放。Worker 失联不直接证明独立 Shuffle 数据丢失；输出不可用时向 master 报告，由执行层组织重算。Shuffle 不决定表事务、Join 策略或任务拆并算法。
+
+## 9. 公共模块与核心抽象
+
+### 表与存储访问
+
+| 模块 | 职责 | 使用边界 |
+|---|---|---|
+| TableFormat / 表适配 | 固定读取、扫描、Writer 约束、发布和结果确认；内部表交自有 transaction，外部按来源接入 | 按职责服务 frontend、master 和 Worker，外部来源不强制经内部 TX |
+| Scan / Split | 将固定文件集合组织成合法读取范围 | master 生成源任务，Worker 执行分配范围 |
+| FileIO | 持久存储访问、规范化对象身份及后端能力 | 按需服务表格式、计算及事务模块 |
+
+frontend 获取编译所需 Schema、固定来源引用和规划属性，不要求编译前枚举全部文件。master 按已固定读取视图获取文件与 Split，不改读 latest。Split 策略可配置，文件、范围及格式边界分别表达，不将文件数绑定到 Worker 数；格式适配负责避免遗漏与重复。
+
+完整文件可以组成一个逻辑扫描分区；组织任务时计入存储字节及每文件打开开销，大小未知的来源不能按零字节合并。文件大小只服务规划，不替代固定快照或对象版本的权威。大文件范围须由格式适配证明可独立读取，不能通过多任务重复全文件扫描模拟。Exchange 的桶数独立于扫描任务数。
+
+同一查询的多个合法范围可在同一 Worker 上复用完整源文件副本，保持每个范围自己的读取任务和行袋。副本按固定来源身份、字节及查询隔离，有界准入、并发下载归并、消费持有和查询回收；不足时回退私有读取。该副本沿用查询期源文件不可变约定，不成为来源版本权威，也不替代选中 Shuffle 输出的摘要证明；首次下载仍可为完整文件。
+
+来源适配提供按规范文件/对象身份关联的逐文件统计，来自固定读取视图；远端对象规划不要求 master 使用本地文件系统探测。编译计划不夹带执行时文件清单或统计作为来源权威，master 在已固定读取视图中取得这些规划属性。
+
+格式范围必须随执行图与派发任务持久化，恢复核对范围而不重新取得 latest 或静默退回整文件。Parquet 可按连续行组对应的文件行号区间交接；Worker 在源读取关系上施加范围过滤并移除辅助列。辅助列名字冲突、不可分格式或规划元数据预算不足时保留完整文件任务。范围裁剪和底层网络传输粒度分别说明，不能以计算范围声称已经实现字节范围传输。
+
+### 执行与基础契约
+
+| 抽象 | 定义 |
+|---|---|
+| Dataset | 上层表式数据身份、Schema、来源及数据转换关系，不要求已落盘 |
+| RDD | 下层分区集合、计算定义、lineage 与分区依赖，不包含某次执行状态 |
+| Exchange | 显式数据重分布，具有独立方式、键语义和目标布局 |
+| Stage | 按分区展开、具有输入输出边界的一段连续计算 |
+| 逻辑 Task | 由逻辑分区确定的工作及输入输出要求 |
+| 物理 Task | 可派发的具体读取范围、计算片段和输出契约 |
+| Attempt | 某个物理 Task 的一次实际执行 |
+| 物化结果 | 有效输出块、来源身份、位置及统计，与计算定义分开 |
+
+Dataset、RDD 与 Stage 不固定一一对应。文件、Split、RDD 分区、Exchange bucket、物理块、Task、Worker 和槽位不能混为一个“分区数”。各 Exchange 独立表达布局；任务读取规格与桶数分开，支持默认一对一以及语义合法的拆并。拆分聚合或 Join 时所需额外合并、复制或配对必须进入计划。
+
+公共库还包括类型、Schema、表达式、稳定身份、自有计划及版本化任务/结果契约。类型、函数、存储、表格式和安全能力通过明确接口扩展；不预先冻结插件 ABI。类型/函数同名不代表跨 PG、DuckDB 与 Shuffle 的比较、Hash、NULL、排序、时区或溢出语义相同。不确定、副作用或非确定性计算的重排及重试受语义约束。
+
+### 9.1 分布式计算模型：已确认决策
+
+本节按 2026-10-24 确认的分层更新目标契约：采用一套计算模型，Dataset 与 RDD 必须分层。Dataset 采用表式数据抽象，RDD 采用 Spark 式分区计算抽象；这不表示移植 Flink 运行时、任意对象 RDD API 或现有产品 API。当前源码已接入两层定义和单一规划链路，具体实现及验证以[本轮交付](../work-items/dataset-rdd-framework.md)为准；实现映射及工作分解见[计算框架收敛计划](../work-items/distributed-compute-plan.md)，历史 M02 证据只属于原制品。
+
+```text
+固定来源与已绑定计划
+  → Dataset / 数据转换图
+  → RDD / 分区计算与依赖图
+  → 按 Shuffle 依赖划分 Stage
+  → TaskSet / Task
+  → Attempt 与输出选择
+```
+
+Dataset 描述表式数据的身份、Schema、字段及来源，Operator 描述 Dataset 之间的数据转换。源 Dataset 引用固定读取上下文，派生 Dataset 引用唯一生成端口；一个 Dataset 可以被多个转换引用。Dataset 不拥有执行分区数、父分区映射、任务或实际物化文件。
+
+RDD 描述如何按分区完成计算：分区集合、分区计算定义、父 RDD 依赖、输入输出端口及分区映射。RDD 可引用执行所需的记录描述和稳定字段，不是无类型字节流；这些记录描述由 Dataset 规划派生，不成为另一份表元信息权威。源 RDD 取得固定来源拆分，派生 RDD 持有分区计算及 lineage。RDD 定义不包含 Worker、Attempt 或当前物理输出位置。
+
+Dataset 到 RDD 是分布式规划，不是把一个类改名。一个数据转换可以规划为多个 RDD 计算节点，也可以与相邻转换共同生成片段；两层身份通过规划映射关联，不要求一一对应。计算定义只有这一条主链路，不长期保留按版本切换的两套图编译器；版本化序列化不等于两套内部模型。
+
+| 对象 | 权威内容 | 不应包含 |
+|---|---|---|
+| Dataset | 表式数据身份、Schema、固定来源或生成端口 | 执行分区、Task、Worker、Attempt、运行状态 |
+| 数据转换 Operator | Dataset 输入输出端口、转换语义及语义约束 | 父执行分区映射、调度放置 |
+| RDD | 分区集合、分区计算、依赖与执行端口；执行记录描述 | 可变表目录、资源预留、有效输出位置 |
+| Dependency | 父 RDD 与子分区所需父分区，依赖性质 | Worker 和 Attempt 选择 |
+| Exchange | 显式分布转换、键语义、目标布局与输出要求 | 算子业务语义、调度状态 |
+| Stage 定义 | RDD 连续计算片段、边界读取、任务展开与输出契约 | 当前执行轮次、重试历史和物化位置 |
+| Task | 一个 Stage 输出分区的固定工作及输入输出契约 | 某次执行的节点和观测状态 |
+| Attempt | 一次 Task 执行身份、节点绑定及运行状态 | 改写 Task 的计算语义 |
+| 有效物化结果 | 已选 Attempt 的完整输出、位置、摘要与统计 | 另一份计算定义或输出选择策略 |
+
+多输入、多输出、分支与共享引用是图能力，不依赖新增特定算子；是否共享实际执行由规划明确，不由引用次数隐含决定。算子和类型按需扩展。正常 PG 通过 BoundPlan v4 输出来源契约和组合式类型化算子图，列绑定只引用直接子节点稳定字段 ID。公共 OperatorContract 集中声明节点元数和 Source/Partition/Keyed/Global 作用域；master 生成显式分布要求，Worker 只构造对应 DuckDB 原生算子。当前 Sort/Limit 为 Global，通过 Gather 形成单任务，局部计划和保存执行计划均校验计算域。PG 物理 Sort/Join 的隐含顺序不传递为全局 SQL 保证；分析阶段保存语义排序键，在 Limit 前显式建立排序。扩展位置与验收要求见[算子扩展开发说明](../development/extending-operators.md)。
+
+### 9.2 Dependency、Exchange 与 Stage：采用 Spark 机制
+
+RDD 层沿用 `Dependency`、`NarrowDependency.getParents(child_partition)` 与 `ShuffleDependency` 的组织方式。窄依赖不限于一对一，必须明确子分区的父分区集合并保持计算域；多输入不是 Shuffle 的充分条件。跨分区重新组织数据时由规划生成显式 Shuffle 依赖，不能用任意父分区映射掩盖宽依赖。
+
+Dataset 转换描述语义和分布要求；RDD 规划选择可满足要求的依赖和 Exchange。StagePlanner 只沿已确定的依赖生成阶段：窄依赖在同一 Stage 内组织计算，Shuffle 依赖形成边界，最终结果形成结果 Stage。不能因某个节点名为 Join、Aggregate、存在多个输出或执行时需要阻塞，就额外切一个 Stage。
+
+Exchange 的分布语义与具体传输方式分开。Hash 与需要跨分区收集的 Gather 在 RDD 图中明确数据交换依赖；Broadcast 的生产准备和完整数据分发须有独立明确契约，不强行解释为 Hash Shuffle，也不能因为消费者含 Join 就切分。Stage 规划消费该依赖契约，不分析业务算子名。
+
+执行分区、源 Split、Exchange 桶、物理输出块、Task 与 Worker 槽位分别表达。依赖负责 RDD 分区关系，Task 读取规格负责物理输出引用，运行绑定再补选中 Attempt 和位置。数据依赖不提前指向某次执行。
+
+节点内局部阻塞、临时物化和必要语义验收由 Worker 执行适配承担。溢出等错误不得被后续过滤掩盖；当前实现若依靠额外 Stage 保证该语义，须先补齐等价的 Stage 内执行/验收能力，再迁移并验证，不能直接删除旧围栏。该实现差距不改变目标 Stage 规则。
+
+纯计算的共享引用可以按明确规划重复展开或共享；副作用、非确定性与重试须遵守原语义。Stage 规划不申请资源，不选择 Worker，不因下游运行失败修改 RDD 定义。
+
+同一固定 RDD 输出的相同 Exchange 契约（种类、桶数和字段键）使用同一 Exchange 身份及生产 Stage；不同来源输出或分布要求不得合并。各消费者保留自己的读取端口和父分区映射，共享生产不等于合并消费次数，分支汇合必须保留袋语义。已完成的独立分支可继续使用其有效输出；修复只补缺失生产任务，并沿原图重新绑定选中 Attempt，不按消费者数量重复修复共享生产者。
+
+固定图基线与自适应演进分开：不将现有 AQE 的拆并策略或旧布局当作基础 RDD/Stage 的划分前提，不删除或停用已有 AQE。先前切片的“AQE 后置”只限制该次实施范围；长线按第 4.5 节逐步迁移，不永久冻结计划能力。
+
+### 9.3 计划下发与 DuckDB 交接
+
+确认采用：master 决定分布式物理计划，DuckDB 决定计算片段内部的局部物理实现。Task 携带可序列化的类型化局部计划及输入绑定；不规定必须将计算转回 SQL。DuckDB 原生对象在 Worker 本地构造，不跨进程发送绑定了连接、目录或函数指针的内存对象。
+
+```text
+PG 编译与自有计划适配
+  → master：固定来源、分布要求、Exchange、Stage 与分区任务
+  → 序列化局部计划 + 本任务边界输入 + 输出契约
+  → Worker：本地输入/字段/函数绑定
+  → DuckDB 原生逻辑计划
+  → DuckDB 局部优化、物理计划生成与执行
+  → 按计划将输出交给 Shuffle 或结果发布
+```
+
+master 固定任务读取范围、分布式依赖、计算语义、字段类型和输出 Schema/分布。DuckDB 可以选择本地算子实现、做保持契约的局部优化并管理向量化、线程、内存与 spill，但不能改变输入范围、全局 Exchange 或输出分布契约。Worker 内部绑定不是重新选择全局业务表、快照或 SQL 语义。
+
+#### DuckDB v1.4.3 源码核对结果及待验证限制
+
+以下为固定 v1.4.3 原生计划接入约束；入口探针、主路径迁移及后续完整交付分别保存在 [M02 实施进度](../work-items/M02-progress.md)、[M02 交付](../work-items/M02-result.md)和[框架交付](../work-items/dataset-rdd-framework.md)，不能从单个接口存在推断完整支持：
+
+- `LogicalPlanStatement(unique_ptr<LogicalOperator>)` 可以包装 DuckDB 原生逻辑算子树；其 Binder 接收已经具备必要类型和绑定的计划，不替我们补全任意未绑定表达式。
+- 对象形式的 `Connection::PendingQuery(SQLStatement)` 可以进入 Planner、逻辑优化器、`PhysicalPlanGenerator` 和 Executor。接入应保持这条完整生命周期路径，不绕过 ClientContext 直接驱动裸物理算子。
+- Worker 适配器必须处理扫描函数及其 bind data、稳定字段到 ColumnBinding 的映射、标量/聚合函数解析、类型和空值语义、根输出类型。计划根 Schema 必须与分布式契约核对。
+- `LogicalPlanStatement::Copy()` 与 `ToString()` 未实现；普通 Prepare 流程、查询验证及某些扩展重绑定路径可能触发复制。不得将当前 `duckdb_prepare(SQL)` 原样替换后就宣布接通，也不能忽略扩展配置对路径的影响。
+- 该 Binder 默认生成 `col0` 等结果名；字段身份、别名和可空性须由适配层及输出校验明确衔接。
+- `PendingQueryResult` 提供执行推进和结果读取；连接 `Interrupt()` 走 ClientContext 的中断状态。必须实测任务级取消、连接复用及异常清理，不能从源码入口存在直接推广为所有阶段均可取消。
+- M02 使用 checksum 固定的官方动态库及同版本源码归档头文件，`bootstrap_duckdb.py --cpp` 可重现安装。原生桥接明确依赖该版本的 Connection/DataChunk C 句柄表示；不是稳定 ABI，也不由本机链接成功推广到其他平台。原生路径的历史验证以对应交付记录为准，不从源码或本机链接成功外推其他平台。
+- 普通入口承接一个逻辑计划根及查询结果，不自动支持任意多根、多输出执行图。由执行规划与适配层实现所需输出根/Sink，运行时按端口发布。各输出适配必须按公共端口契约校验。
+- v1.4.3 的右侧嵌套 Union 在隐式插入顺序保留的流式收集路径中复现少行，最小原生计划及同形 SQL 均可复现。cspark 对含 Union 的原生查询仅在本连接、本次执行期间关闭隐式插入顺序保留，继续流式返回；显式 ORDER BY 和 DISTINCT 语义保持，结束/失败/取消时恢复原连接设置，其他 Task/连接与共享实例设置不变。先前完整物化规避已撤销，不重排分布式图或增加 Stage，也不承诺 RDD 输入行序。根因、测试和适配边界见[Union 流式修复](../work-items/union-streaming-fix.md)。
+
+原生 Relation/语句对象也有不经完整 SQL 文本解析的构造路径，但不等价于已绑定逻辑计划。不要为了方便把已确认的直接计划接入目标悄悄退化为 SQL 字符串生成；如果主路径遇到实际阻碍，先提交精确源码、错误和可复现证据，再说明适配选项。
+
+### 9.4 分区读取与物化绑定
+
+分区读取分两层：规划层表达逻辑要求，运行层选择和绑定实际物化输出。
+
+| 读取种类 | 规划描述 | 运行绑定 |
+|---|---|---|
+| Source | 固定来源与合法文件/Split 范围 | 本次任务可读取的精确对象或范围 |
+| Shuffle | Exchange 身份、目标桶及所需生产者范围 | 当前有效生产 Attempt 的完整输出块、位置与校验信息 |
+| Broadcast | 广播输入身份、完整输出集合要求 | 有效完整数据的位置与可用性 |
+| Gather | 要求汇入的逻辑分区集合 | 对应有效输出块 |
+
+读取规格按输入端口区分，不以扁平文件列表和 `left_input_count` 代替一般输入模型。Exchange 桶、RDD 执行分区、物理输出块和 Task 数量分开表达；第一版按固定计划工作，不实施 AQE 拆并。格式不支持的任意字节切分不得伪装成合法读取范围。
+
+物化绑定在派发前根据已选择的完整输出生成。输出丢失后沿同一计算图和分区映射重算必要生产者，再重新绑定位置；Dataset/Operator 与 RDD 定义不因某个 Worker 失联而改写。原有查询快照、尝试编号、取消围栏、Stage 轮次和恢复预算继续生效。
+
+### 9.5 输出与执行管理的界限
+
+输入/输出数量、端口 Schema、输出分布、消费关系及是否形成任务边界，由执行计划决定。调度器只执行这些工作定义，不能重新解释 SQL 操作或自行发明多输出策略。
+
+每次物理执行以明确端口报告候选输出。计划指定的必需输出完整发布和验收后，master 才能选用该 Attempt；不得把同一 Task 不同 Attempt 的输出混在一起。表发布由相应适配承接，内部表以自有事务回执为准、外部事务表以原生提交结果为准，不把 Task 成功等同于表写入成功。分布式状态及资源占用不进入 Worker 本地算子定义。
+
+中间交换、查询结果和表输出是计算输出的不同用途。中间数据由 Exchange 与读取依赖声明，查询结果由指定 Stage/端口声明，表输出另有目标字段和写出验收契约；不以专用计算算子枚举替代输出用途。纯字段映射可以在末端分区片段内完成，不能仅因写文件额外产生 Gather 或 Stage；需要重分布时仍由显式依赖表达。计算推导的可空性与目标列非空约束分开，目标约束在候选写出时验收，不向优化器提供未经证明的非空事实。
+
+任务候选输出、作业有效输出交接和表事务提交是不同完成边界。表写任务完成后，master 验收并交接选中 Attempt 的文件；表适配获得提交确认后，查询服务才报告写入成功。输出发布后的核对与读取不得重新授权计算。此分工参考 Spark v4.0.1 的 [ResultTask](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/ResultTask.scala)、[FileFormatWriter.writeAndCommit](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/FileFormatWriter.scala) 与 [FileCommitProtocol](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/internal/io/FileCommitProtocol.scala)；cspark 的表事务仍由现有来源适配负责，不将 Spark 文件提交等同于通用数据库事务。
+
+### 9.6 关系示例与接口职责
+
+以过滤后的 A 与 B 按 k Join 后再按 k 聚合为例：
+
+```text
+D_A → Filter → D_AF → Hash Exchange X ─┐
+                                     Join → D_J → Aggregate → D_R
+D_B ───────────────→ Hash Exchange Y ─┘
+```
+
+X/Y 的键语义与布局相容时，分区 Join 可消费相应桶；若 Join 输出保留了按 k 的合法分布，后续按 k 聚合不必机械增加一次 Shuffle。若条件不满足，则由分布式规划补上所需 Exchange。采用 Broadcast 方案时，由计划改用完整小侧输入的消费关系，不由 Worker 自行切换全局策略。具体算子组合仍须满足函数及聚合语义。
+
+| 职责接口（名称不是 ABI 承诺） | 输入 → 输出 | 所有者 |
+|---|---|---|
+| 校验数据图 | Dataset/Operator/端口/Schema → 合法性或明确拒绝 | 公共 plan |
+| 规划分区计算 | 数据图 + 固定来源 + 分布要求 → RDD 图与依赖 | master 规划 |
+| 校验分区计算图 | RDD/分区/依赖/执行端口 → 合法性或明确拒绝 | 公共 plan |
+| 查询父分区 | Dependency + 子分区 → 父分区引用 | 依赖定义与 master 规划 |
+| 划分阶段 | RDD 图及已确定的交换依赖 → Stage DAG 与局部计划 | master 规划 |
+| 展开任务 | Stage + 分区 → 局部计划引用、读取规格、输出契约 | master 规划 |
+| 绑定输入 | 读取规格 + 当前有效物化结果 → 实际输入 | master 执行管理 |
+| 构造和执行本地计划 | 局部计划 + 绑定输入 → 候选端口输出 | Worker / DuckDB 适配 |
+
+参考源码：[Spark Dependency](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/Dependency.scala)、[DAGScheduler](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala)、[ShufflePartitionSpec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/ShuffledRowRDD.scala)、[DuckDB LogicalPlanStatement](https://github.com/duckdb/duckdb/blob/v1.4.3/src/include/duckdb/parser/statement/logical_plan_statement.hpp)、[逻辑计划绑定](https://github.com/duckdb/duckdb/blob/v1.4.3/src/planner/binder/statement/bind_logical_plan.cpp)、[ClientContext](https://github.com/duckdb/duckdb/blob/v1.4.3/src/main/client_context.cpp)、[PendingQueryResult](https://github.com/duckdb/duckdb/blob/v1.4.3/src/main/pending_query_result.cpp)。

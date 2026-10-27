@@ -1,6 +1,6 @@
 # C03 Catalog 首期管理交付
 
-日期：2026-10-23；基线：main `c4373fe`。本次实现随交付提交至 main，提交身份以包含本记录的 Git commit 为准；任务范围见[C03 计划](C03-catalog-management.md)，权威契约见[标准架构](../design/README.md#61-首期目录管理契约)，命令与协议见[使用说明](../iceberg-cpp.md#catalog-首期管理c03)。
+日期：2026-10-23；基线：main `c4373fe`。本次实现随交付提交至 main，提交身份以包含本记录的 Git commit 为准；任务范围见[C03 计划](C03-catalog-management.md)，权威契约见[标准架构](../design/metadata.md#67-已实现的首期目录管理契约与目标差距)，命令与协议见[使用说明](../guides/tables/iceberg.md#catalog-首期管理c03)。
 
 ## 已实现
 

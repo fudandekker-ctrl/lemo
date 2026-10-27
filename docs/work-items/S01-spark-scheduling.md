@@ -1,6 +1,6 @@
 # S01：Spark 基础调度正常执行链路
 
-日期：2026-10-23。基线 `a6f6530`；工作目录 `cspark-execution`。用户授权实现第一步，目标设计以 [总体设计 §4](../design/README.md#4-compute-master) 为准。本文件记录实施与证据，不另定义总体架构。
+日期：2026-10-23。基线 `a6f6530`；工作目录 `cspark-execution`。用户授权实现第一步，目标设计以 [总体设计 §4](../design/master.md#4-compute-master) 为准。本文件记录实施与证据，不另定义总体架构。
 
 ## 范围与源码归属
 

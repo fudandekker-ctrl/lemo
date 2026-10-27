@@ -1,6 +1,6 @@
 # DuckDB 1.4.3 类型、计算与扩展机制源码梳理
 
-日期：2026-10-26。cspark核对基线`ec9b781`（运行源码仍为`2b6053b`）。本次只读源码并整理文档，未构建DuckDB、运行oracle或引擎测试，未修改实现。本文保存固定版本源码事实及接入分析，不定义第二套总体设计；目标契约见[标准设计](../design/README.md#type-computation-contract)，现有差异见[迁移清单](../type-semantics-differences.md#semantic-baseline-migration)。
+日期：2026-10-26。cspark核对基线`ec9b781`（运行源码仍为`2b6053b`）。本次只读源码并整理文档，未构建DuckDB、运行oracle或引擎测试，未修改实现。本文保存固定版本源码事实及接入分析，不定义第二套总体设计；目标契约见[标准设计](../design/README.md#type-computation-contract)，现有差异见[迁移清单](../reference/type-semantics-differences.md#semantic-baseline-migration)。
 
 ## 1. 材料与结论边界
 

@@ -6,7 +6,7 @@
 
 `cmake/TestLabels.cmake` 为已注册测试指定唯一 core/integration/system 层级及模块标签，未分类时配置失败。可选测试仍按原条件注册。frontend-only 的 pg_adapter 也有标签。
 
-原 network_cluster 拆为九个入口：生命周期、DAG 恢复、六种原 Coordinator 恢复及剩余综合执行。原断言、循环次数、故障计算量保持，旧手动全包入口保留；CTest 不同时注册旧全包，避免重复覆盖。详细对应与命令见[测试规范](../testing.md)。AGENTS、开发入口及文档索引同步采用按影响选择与集成批次全量规则。
+原 network_cluster 拆为九个入口：生命周期、DAG 恢复、六种原 Coordinator 恢复及剩余综合执行。原断言、循环次数、故障计算量保持，旧手动全包入口保留；CTest 不同时注册旧全包，避免重复覆盖。详细对应与命令见[测试规范](../testing/README.md)。AGENTS、开发入口及文档索引同步采用按影响选择与集成批次全量规则。
 
 ## 验证
 

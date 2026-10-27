@@ -6,7 +6,7 @@
 
 实现第一段：来源无关的目录/对象访问接口、统一描述分派、类型化 Schema/历史布局/能力、内部 Iceberg 提供者和客户端/CLI。沿用现有文件元信息权威，不另存 Schema。管理器移动到 catalog 根目录，逻辑保持原样。
 
-v1 命令、对象编码及错误范围保留；v2 增量描述，无事务写命令。旧本地 Catalog 的身份、名称、warehouse、隔离、管理回执、原生提交接缝与读取 pin 保留，多个 Catalog 不自动合并。更早 legacy 数据库仍按原规则拒绝自动迁移。详细协议、模块及数据处理见[使用说明](../metadata-service.md)。
+v1 命令、对象编码及错误范围保留；v2 增量描述，无事务写命令。旧本地 Catalog 的身份、名称、warehouse、隔离、管理回执、原生提交接缝与读取 pin 保留，多个 Catalog 不自动合并。更早 legacy 数据库仍按原规则拒绝自动迁移。详细协议、模块及数据处理见[使用说明](../reference/metadata-service.md)。
 
 不增加外部连接器、分区数据读写、PG 自动发现、索引或 transaction 算法。不删除旧 CatalogClient/ScanPlanner 路径。
 

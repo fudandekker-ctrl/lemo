@@ -1,12 +1,12 @@
 # 类型系统详细设计与当前收口
 
-更新日期：2026-10-26；实现基线`3ca934e`。本文细化[标准设计的类型与计算契约](README.md#type-computation-contract)，不建立另一套总体架构。当前公共类型19种、LocalPlan最高v44；本轮到此收口，剩余类型暂缓实现。后文的前提与候选路径不是已实现能力，也不自动启动下一阶段。
+更新日期：2026-10-26；实现基线`3ca934e`。本文细化[标准设计的类型与计算契约](README.md#type-computation-contract)，不建立另一套总体架构。公共类型19种；整数类型切片最低 LocalPlan v44，当前计划最高版本见[能力矩阵](../development/capabilities.md)。剩余类型依赖和暂缓理由见下文。后文的前提与候选路径不是已实现能力，也不自动启动下一阶段。
 
 ## 1. 语义基准与职责
 
 默认采用固定DuckDB 1.4.3的类型和任务内计算语义；PG 17.4负责协议、会话、解析绑定、权限和初始规划，adapter将其转换为自有类型化关系计划。C++ master保留Spark方向的全局规划、Dataset/RDD/Stage/Task/Shuffle、调度、恢复和AQE；DuckDB只执行Task本地计划。这里没有一套JVM Spark DataType在生产链路中传递，Spark机制也不代替公共类型合同。
 
-PG已经完成的常量折叠、历史数值/文本规则及无符号整数的PG兼容映射是必须显式登记的边界，不能宣称三套引擎完全同义。现有差异与待迁移行为由[差异清单](../type-semantics-differences.md#semantic-baseline-migration)维护；未开放的语法、类型、函数或格式明确拒绝。
+PG已经完成的常量折叠、历史数值/文本规则及无符号整数的PG兼容映射是必须显式登记的边界，不能宣称三套引擎完全同义。现有差异与待迁移行为由[差异清单](../reference/type-semantics-differences.md#semantic-baseline-migration)维护；未开放的语法、类型、函数或格式明确拒绝。
 
 ## 2. 逻辑类型、物理表示与公共Schema
 
@@ -68,11 +68,11 @@ DATE也有独立准入边界：当前PG DATE字面量/参数只接受公元1—9
 
 Join、GroupBy、Distinct和排序仍由master组织Exchange/Stage，Worker执行分区内运算。分区前固定共同键域和CAST，等价值必须同桶；NULL分组同桶不意味着普通Join匹配NULL。当前原生Hash标识为`duckdb_hash_1_4_3`，范围桶是排序布局估计，不能用显示串或单位错误的整数改变顺序。AQE与重放不得重解释类型或混用Hash实现。
 
-DuckDB通常按DataChunk/Vector执行，可使用flat/constant/dictionary及有效位；向量化不等于每个函数内部都有SIMD，也不等于所有路径不逐值处理。标量UDF可由向量执行包装后逐值调用，复杂函数可以自行处理批次；PG解析/折叠、计划/调度和结果协议也不是向量计算。类型接入不等于新增UDF注册或UDAF支持；函数签名、NULL/可失败性、实现版本及UDAF跨Task稳定状态仍遵守[UDF设计](README.md#udf-contract-next)。
+DuckDB通常按DataChunk/Vector执行，可使用flat/constant/dictionary及有效位；向量化不等于每个函数内部都有SIMD，也不等于所有路径不逐值处理。标量UDF可由向量执行包装后逐值调用，复杂函数可以自行处理批次；PG解析/折叠、计划/调度和结果协议也不是向量计算。类型接入不等于新增UDF注册或UDAF支持；函数签名、NULL/可失败性、实现版本及UDAF跨Task稳定状态仍遵守[函数扩展前置契约](#函数扩展的前置契约目标尚未实现)。
 
 ## 4. 为什么剩余类型暂不实现
 
-本轮停止的是尚未闭合的表示/协议工作，不是认定DuckDB没有这些类型，也不是认定以后无法实现。当前正常输入/Shuffle/输出链路使用Parquet；只验证DuckDB内存中的SELECT会漏掉落盘后的损失。固定版本的[往返复现](../../runs/integer-types-validation/remaining-types-probe.json)及[原生类型清单](../work-items/duckdb-type-compute-source-review.md)是下面取舍的依据。
+暂缓原因是表示/协议链路尚未闭合，不能据此认定 DuckDB 缺少这些类型。当前正常输入/Shuffle/输出链路使用Parquet；只验证DuckDB内存中的SELECT会漏掉落盘后的损失。固定版本的`runs/integer-types-validation/remaining-types-probe.json`（当前工作区未保留）及[原生类型清单](../work-items/duckdb-type-compute-source-review.md)是下面取舍的依据。
 
 | 类型 | 暂缓原因 | 重新启动前必须补齐 |
 |---|---|---|
@@ -99,8 +99,24 @@ SQLNULL/UNKNOWN/ANY/USER/TEMPLATE/STRING_LITERAL/INTEGER_LITERAL/TABLE/LAMBDA/PO
 
 新增公共kind只能追加稳定ID，必须设LocalPlan最低版本；UUID为v40、BLOB为v41、TIMESTAMP为v42、TIME/TIMESTAMPTZ为v43、5种窄/无符号整数为v44。decoder、嵌套表达式、master新造片段及保存计划均应保留要求，旧接收端拒绝未知能力，不承诺滚动混用。持久输出的类型身份、精度、Hash和函数实现版本也属于恢复合同。
 
+## 函数扩展的前置契约（目标，尚未实现）
+
+一般 SQL UDF、原生 UDF 和 UDAF 尚未开放。下面保留有效的设计前提，不定义当前签名、不排定实现批次，也不授权新运行时或插件加载。当前拒绝范围由[能力矩阵](../development/capabilities.md)维护。
+
+| 路径 | 开放之前需要闭合的条件 |
+|---|---|
+| 安全 SQL 表达式函数 | PG 保有命名空间、注册、绑定、权限和缓存依赖；只有完成分析/ACL 且可证明安全展开的既有表达式树才能交给 adapter。核对参数求值次数、strict NULL、输出 typmod、确定性和递归依赖；不向 Worker 重发函数体 SQL，不把残留任意 FuncExpr 当成已支持 |
+| 原生 C++ 标量函数 | 固定函数身份/实现摘要、精确入出类型、逐参数 NULL 策略、结果 nullable、确定性/状态性、错误与取消行为。计划携带解析后的身份，不携带函数指针；Worker 执行前和恢复重放都核对同一实现 |
+| UDAF | 除签名外，定义 initialize/update/combine/finalize/析构、稳定的跨 Task 状态编码与版本、空输入/全 NULL、DISTINCT/FILTER 和可合并性。DuckDB 进程内 combine 不等于已具备跨 Task 状态协议；没有合并证明则完整组执行或拒绝 |
+
+原生函数优先研究静态注册和固定 DuckDB 向量函数接口；逐值包装与批量回调都不能自动证明 SIMD 或另一套执行器已实现。有状态实例按 Task 隔离，长回调须协作处理中断，失败/取消后析构并沿 Attempt 围栏丢弃未发布输出。首批不准入外部副作用；非确定性不能随意复制或常量折叠，重试也不承诺外部 exactly-once。
+
+函数定义和版本的持久权威、PG 名称/ACL 映射、替换/撤权失效尚需明确；已固定的保存计划不能静默换实现。动态库分发、其他语言、环境和隔离须单独决策，不能从本节推导加载器或 Python 进程执行已获批准。
+
+验证应覆盖重载/替换/撤权、参数与 NULL 违约、求值次数、嵌套、取消和资源释放、发布前错误、Worker 未知实现及持久重放。固定 Spark 注册/表达式展开机制与 DuckDB 原生接口的对照见[源码梳理](../work-items/duckdb-type-compute-source-review.md)；PG inline 前门禁反例见[工作项](../work-items/architecture-evolution.md#sql-udf-admission)。
+
 ## 6. 当前交付与证据边界
 
-19个kind不代表所有CAST/函数或Iceberg/Hudi业务读写都已开放。新增类型的逐项支持与实际制品证据见[能力矩阵](../development/sql-capabilities.md)，其中UUID、BLOB、时间和整数分别链接交付记录。现有Catalog Schema持久化/服务、Parquet原生链路与外部原生表系统的支持范围必须分开判断。
+19个kind不代表所有CAST/函数或Iceberg/Hudi业务读写都已开放。新增类型的逐项支持与实际制品证据见[能力矩阵](../development/capabilities.md)，其中UUID、BLOB、时间和整数分别链接交付记录。现有Catalog Schema持久化/服务、Parquet原生链路与外部原生表系统的支持范围必须分开判断。
 
-类型切片已完成各自相关验证；整数最新批次11项最终通过，保留首次失败及两项测试夹具修复记录。这些是对应制品的macOS同机多进程证据，不是最新制品全仓回归、全部历史类型组合、物理多机/Linux或完整Spark兼容证明。本文收口仅修改文档，运行内容、链接/锚点和diff检查；不重跑引擎，不把候选设计当成新增运行能力。
+类型切片的对应制品验收与首次失败记录保留在各工作项；这些证据不等于最新组合制品全仓回归、物理多机或所有平台验证。当前能力和验证边界见开发入口。

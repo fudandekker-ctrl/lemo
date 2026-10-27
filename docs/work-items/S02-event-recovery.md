@@ -1,6 +1,6 @@
 # S02：Spark 式事件恢复与 Stage Attempt 围栏
 
-日期：2026-10-23。基线 `1f0df14`，分支 `codex/spark-scheduling`；用户先授权本地提交 S01，再继续本切片。总体设计以 [标准架构 §4](../design/README.md#4-compute-master) 为准。
+日期：2026-10-23。基线 `1f0df14`，分支 `codex/spark-scheduling`；用户先授权本地提交 S01，再继续本切片。总体设计以 [标准架构 §4](../design/master.md#4-compute-master) 为准。
 
 ## 输入输出与文件归属
 

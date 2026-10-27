@@ -1,47 +1,99 @@
-# 文档索引
+# 文档导航与维护约定
 
-[研发路线图](development/roadmap.md)维护阶段、依赖和验收条件；[开发进展](development/README.md)维护当前推进的切片、完成情况与阻塞，是开发交接入口。具体任务和交付证据保存在 `work-items/`，候选方向不自动构成实施授权。
+项目介绍、构建和首次运行见[项目 README](../README.md)。开发代理先读[AGENTS.md](../AGENTS.md)和[总体设计](design/README.md)。本目录按用途组织：设计说明契约，参考说明接口，指南说明操作，研发入口说明当前状态，测试文档说明方法，工作项和历史保存证据。
 
-[架构与模块边界](design/README.md)是唯一总体设计，已明确 C++ Spark 迁移目标、架构变更原则、计划分层、两段 adapter 和 AQE 演进。生产链路不是 JVM Spark/Catalyst/JNI；各入口维护同一目标。以下文档描述当前实现入口、协议或已有验证，不另行定义目标架构。发生差异时，目标职责以架构为准，实际支持范围以对应实现说明和制品验证为准；不能将目标当作已实现。
+## 四条阅读路径
 
-[类型系统详细设计与当前收口](design/types.md)细化标准设计的类型合同：19种类型映射、逻辑/物理表示、PG兼容边界及剩余类型暂缓决策；[能力矩阵](development/sql-capabilities.md)维护实际支持和验证入口。
+无需通读所有文档。先按目标选择下面一条路径，主题索引留作按需查询；同一文档可以出现在多条路径中，正文只维护一处。
 
-[当前源码与构建模块](modules.md)列出现有角色的源码归属与构建依赖，供后续逐模块讨论使用，不规定能力演进顺序。
+### 跑起系统并完成查询
 
-[测试选择与完整覆盖](testing.md)定义层级/模块标签、慢网络测试拆分、开发聚焦和集成全量规则。
+1. [项目 README](../README.md#构建与演示)：准备固定依赖并完成构建，随后按常驻集群示例启动 master/Worker。
+2. [frontend 部署](guides/deployment/frontend.md#一次部署常驻运行)：初始化、启动和绑定 Foreign Table；按文中的 psql 查询确认来源、权限和连接配置。
+3. [SQL 使用](guides/sql.md)：选择 PG 客户端或 CLI，确认结果位置与排序语义；支持形状按[能力矩阵](development/capabilities.md)核对。
+4. [集群排查](guides/deployment/cluster.md#启动后的检查与常见故障)：用成员、查询状态和诊断区分部署、执行与消费问题；仅需续跑或核对发布时进入[恢复指南](guides/recovery.md)。
 
-## 使用与计算协议
+完成标准是目标查询返回预期结果，不以启动命令没有报错代替。内部表、Iceberg、S3/HDFS 和控制台按下方主题入口追加阅读，不要求首次使用全部部署。
 
-| 文档 | 内容 |
+### 理解系统与正确性边界
+
+1. [总体架构](design/README.md)：理解目标、角色和状态权威。
+2. [数据描述与规划分层](design/data-description.md)：理解来源、字段身份、Dataset/RDD 与物理属性。
+3. 按关注点读[前端](design/frontend.md)、[master](design/master.md)、[Worker](design/worker.md)或[元信息](design/metadata.md)；执行依赖和物化读[分布式执行](design/distributed-execution.md)。
+4. 涉及值语义时读[类型设计](design/types.md)和[SQL 语义参考](reference/sql-semantics.md)；涉及业务提交时读[内部事务](design/internal-transactions.md)。
+
+设计说明有效契约与目标；判断是否已经实现，再查能力矩阵及对应实现参考，不从设计图推断交付完成。
+
+### 定位代码并实施修改
+
+1. 开发代理先读[工作约定](../AGENTS.md)；用[模块参考](reference/modules.md)定位源码、构建目标和依赖边界。
+2. 阅读行为涉及的设计与接口参考；跨角色变更要沿调用方、被调用方及持久化/恢复路径核对，不只看改动文件。
+3. 新增算子或表达式按[扩展指南](development/extending-operators.md)确定最小接入路径；其他任务遵循对应接口和操作指南。
+4. 按[测试规则](testing/README.md#1-选择规则)选择聚焦与最终验收范围，并检查测试注册；只有涉及性能问题才追加[计量方法](testing/benchmarking.md)。
+
+交付前更新该行为的唯一维护位置，并报告实际验证范围。历史切片用作反例和证据，不作为当前接口或实施顺序的替代。
+
+### 核对能力和验证证据
+
+1. 用[能力矩阵](development/capabilities.md)确认类型、签名、查询形状和明确限制。
+2. 用[开发进展](development/README.md#验证边界)区分累计正确性、整批结果及不同组合制品。
+3. 经[工作项索引](work-items/README.md)进入对应交付/集成记录，核对基线、实际制品、环境、选定范围和首次失败/复验。
+4. 需要复核时再读记录指向的原始报告、manifest、日志或截图。路径标注“当前工作区未保留”时，只能确认来源记录的结论，不能宣称已重新审计原始制品。
+
+历史快照和退役资料由[历史索引](history/README.md)查询。历史记录可说明当时为什么这样做，但不覆盖当前契约，也不能拼接成最新制品一次完整回归。
+
+## 目录职责
+
+| 位置 | 唯一职责 | 不承载 |
+|---|---|---|
+| [AGENTS.md](../AGENTS.md) | 代理工作规则、必读入口、边界与交付要求 | 临时授权、进度、测试数字和历史纠错 |
+| [项目 README](../README.md) | 项目概览、构建、首次使用入口 | 完整能力表或开发流水账 |
+| `design/` | 有效架构决策、职责、不变量及必要理由 | 逐版本交付、当轮进度和测试明细 |
+| `reference/` | 当前源码/接口、计算语义及实现边界 | 操作流水、候选排期和运行结果堆积 |
+| `reference/protocols/` | 数据结构、编码、版本兼容、拒绝规则 | 将旧版本限制写成当前 SQL 限制 |
+| `guides/` | 部署、配置、使用、故障处理 | 全量 SQL 能力副本或历史验收报告 |
+| `development/` | 当前状态、能力、后续依赖和扩展方法 | 已结束切片长期积累 |
+| `testing/` | 环境预检、测试选择、复现和计量方法 | 当前制品已通过的隐含承诺 |
+| `work-items/` | 固定基线工作项、源码分析、交付与集成证据 | 当前架构或下一任务授权 |
+| `history/` | 退役入口、旧路线、综合历史与整理前快照 | 当前支持范围和有效操作入口 |
+
+## 接口与语义参考
+
+- [BoundPlan](reference/protocols/bound-plan.md)、[执行计划](reference/protocols/execution-plan.md)、[Task/LocalPlan/Result](reference/protocols/task.md)。
+- [frontend–master](reference/protocols/frontend-master.md)、[集群成员/资源/结果保留](reference/protocols/cluster.md)。
+- [SQL 与分布语义](reference/sql-semantics.md)、[聚合状态](reference/aggregation.md)、[语义兼容差异](reference/type-semantics-differences.md)。
+- [S3 发布与回收 API](reference/s3.md)。
+- [Catalog](reference/catalog.md)、[统一元信息描述](reference/metadata-service.md)、[扫描规划](reference/scan-planning.md)、[旧 Catalog Iceberg 写入 API](reference/iceberg-writing.md)。
+
+## 部署和操作指南
+
+- 服务：[frontend](guides/deployment/frontend.md)、[集群](guides/deployment/cluster.md)、[Worker](guides/deployment/worker.md)、[控制台](guides/deployment/console.md)。
+- 查询与恢复：[SQL](guides/sql.md)、[执行续跑和发布核对](guides/recovery.md)。
+- 表：[内部表](guides/tables/internal.md)、[外部目录](guides/tables/external-catalog.md)、[Iceberg](guides/tables/iceberg.md)、[Hudi/普通文件表](guides/tables/open-tables.md)。
+- 存储：[S3](guides/storage/s3.md)、[HDFS](guides/storage/hdfs.md)。
+- 显式历史 fixture：[Catalog 固定来源调试工具](guides/tables/catalog-query.md)，不作为正常查询入口。
+- 验证环境：[Linux](testing/environments/linux.md)、[真实 HDFS](testing/environments/hdfs.md)、[真实 S3](testing/environments/s3.md)。
+
+## 内容维护规则
+
+同一结论只维护一处，其他文档链接它。总体职责以设计为准，实际支持以能力/接口参考为准，已验证范围以对应制品记录为准；发现冲突先核对源码和证据，不用设计目标覆盖实现事实。
+
+| 变化 | 更新位置 |
 |---|---|
-| [常驻 PG frontend](resident-frontend.md)、[frontend–master 协议](frontend-master-protocol.md) | 一次部署、原生 PG 接入、固定来源、自有计划和有界结果 |
-| [SQL](sql.md)、[前端](frontend.md) | 常驻编译入口、能力及历史兼容边界 |
-| [常驻集群](cluster.md) | 当前 Coordinator、成员管理、查询与命令协议 |
-| [Worker](worker.md) | 当前单实例、多连接及资源配置 |
-| [网络执行](network.md) | 任务传输、镜像、取消、故障与恢复 |
-| [任务协议](task-protocol.md)、[执行计划](execution-plan.md) | 当前版本的数据契约 |
-| [BoundPlan](bound-plan.md)、[聚合 v2](aggregate-v2.md)、[聚合使用](pg-aggregation.md) | 当前受限计划及聚合语义 |
-| [Web 控制台](console.md) | 连接常驻 frontend、catalog、master 的展示与查询入口 |
+| 工作方式或必须每次遵守的规则 | AGENTS.md，详细方法链接对应文档 |
+| 职责、正确性约束或设计取舍 | 对应详细设计；跨模块变化同步总体设计 |
+| 接口、编码、兼容行为 | 对应参考/协议文档 |
+| 命令、配置、部署或故障处理 | 对应指南 |
+| SQL 准入或支持边界 | 能力矩阵；使用入口引用该矩阵 |
+| 当前任务、阻塞或依赖 | 开发进展/路线图，移出已结束的过程叙事 |
+| 实验或验收产生新证据 | 工作项，记录基线、环境、选定范围、失败、结果与限制 |
 
-## 元信息、表与存储
+设计中的目标须标注“目标/未实现”，参考中的缺口须标注具体接口与范围。旧协议只在兼容部分保留，不按每次功能追加“本轮增量”。历史快照中的原措辞按基线解释，不用旧任务授权驱动新工作。
 
-| 文档 | 内容 |
-|---|---|
-| [外部 Iceberg/Hudi 目录](external-catalog.md) | 本地 warehouse 挂接、原生元信息描述、刷新/卸载和只读能力限制 |
-| [统一元信息描述](metadata-service.md) | v1 兼容、v2 类型化布局/能力、内部 Iceberg 提供者及旧目录数据处理 |
+当前设计、参考和指南应能独立指导对应工作；仍在使用的格式、恢复前提和有效设计条件放在当前责任文档。历史链接用于反例、旧决策和制品证据，不承载当前契约唯一说明。导航可从多条路径引用同一正文，不为不同读者复制文件。
 
-| [内部表事务](internal-tables.md)、[详细设计](design/internal-transactions.md) | 自有快照、Parquet、原子提交、历史读取和恢复 |
-| [Catalog](catalog.md)、[目录查询](catalog-query.md) | 当前 SQLite 服务、固定版本及外部表接入 |
-| [Hudi 与无事务表原型](open-tables.md) | 可选原生 Java COW 适配、固定读清单、显式提交恢复与普通 Parquet 读写 |
-| [iceberg-cpp 接入](iceberg-cpp.md) | 独立 C++23 构建、SqlCatalog 原子存储接缝及尚未完成的闭环 |
-| [扫描规划](scan-planning.md) | 当前固定快照及支持的文件集合 |
-| [Iceberg 写入](iceberg-writing.md) | 现有 C++ 写入 API、恢复及历史实现选择；不覆盖目标 TM 的 Iceberg 复用方向 |
-| [S3](s3.md)、[HDFS](hdfs.md) | 当前存储适配、配置和限制 |
+易变的接口说明在核对时注明日期、源码/制品基线及核对方式；源码阅读、静态检查与运行验收分别标明。稳定设计不为凑日期反复更新。生成清单只说明可从源码导出的事实，不能自动产生“已验证通过”的声明。
 
-## 验证与历史
+踩坑经验按用途归位：长期不变量写设计，可复现故障处理写指南，已修缺陷的反例与测试写工作项，退役方案和一次性事故写历史；每项保留结论、适用条件、原因与证据。不要另建持续增长的避坑大全。
 
-- [交付与验证索引](work-items/README.md)：按制品记录能力和测试。
-- [基准口径](benchmarking.md)：计量定义与工具，不承诺性能优势。
-- [Linux](linux-validation.md)、[真实 HDFS](real-hdfs-validation.md)、[真实 S3](real-s3-validation.md)：对应环境的历史证据。
-- [TPC-H Q6 历史验证](tpch-q6.md)：旧入口记录，不能作为当前统一 SQL 的可执行承诺。
-- [历史资料索引](history/README.md)：退役路线与验收记录，不定义后续实施顺序。
+移动文件时更新入站链接、出站相对路径、锚点及仓库内路径引用。原始日志、JSON、输入、截图和 `.deps/build/runs` 不随文档整理清理；无法访问的历史制品路径应明确标注，不伪造验证结果或补造证据。仅文档变更按[测试规则](testing/README.md)做内容、链接和差异检查。

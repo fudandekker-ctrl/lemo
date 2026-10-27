@@ -42,7 +42,7 @@ python3 scripts/check_module_boundaries.py
 
 ## Task v2、多端口发布与 Attempt 恢复
 
-类型化 `TaskOperation::LocalPlan` 已接入 `execute_task`、WorkerServer 网络派发、结果登记和 Attempt 检查点。Task v2 声明输入端口索引和独立 Single/Hash 输出布局，Result v2 按端口与分区标识输出；v1 格式保留。Worker inventory 能力升级到 2，新 master 拒绝只支持 v1 的 Worker 注册。任务及协议格式见 [任务协议](../task-protocol.md)。
+类型化 `TaskOperation::LocalPlan` 已接入 `execute_task`、WorkerServer 网络派发、结果登记和 Attempt 检查点。Task v2 声明输入端口索引和独立 Single/Hash 输出布局，Result v2 按端口与分区标识输出；v1 格式保留。Worker inventory 能力升级到 2，新 master 拒绝只支持 v1 的 Worker 注册。任务及协议格式见 [任务协议](../reference/protocols/task.md)。
 
 原生结果流用 Appender 写到同一实例的独立任务临时表连接，避免生成计算 SQL；输入全部行在下游过滤前验证非空与 DECIMAL 契约，输出批次也检查根 Schema、非空及 DECIMAL 范围。输出分桶与 Parquet COPY 仍由固定 Hash 布局适配完成。计算与输出连接均登记到任务取消路径。临时表连接在该输出根结束后关闭，共享实例和 spill 保留。
 
@@ -52,7 +52,7 @@ python3 scripts/check_module_boundaries.py
 
 ## 类型化 Stage、Coordinator 与同图修复
 
-`PlanStage/PlanTask` 已接入类型化局部计划、端口读取、独立 Exchange 定义和输出布局；生产引用含输出端口，最终收集指定结果端口。`plan_task_spec` 为派发、Stage 统计和恢复校验提供同一个协议契约。类型化 Stage 不依赖旧 SQL 或单一 Schema 摘要，旧 v1/v2 计划保留原路径；新计划保存为 v3。端口化格式及拒绝边界见 [执行计划](../execution-plan.md)。
+`PlanStage/PlanTask` 已接入类型化局部计划、端口读取、独立 Exchange 定义和输出布局；生产引用含输出端口，最终收集指定结果端口。`plan_task_spec` 为派发、Stage 统计和恢复校验提供同一个协议契约。类型化 Stage 不依赖旧 SQL 或单一 Schema 摘要，旧 v1/v2 计划保留原路径；新计划保存为 v3。端口化格式及拒绝边界见 [执行计划](../reference/protocols/execution-plan.md)。
 
 Coordinator 依现有 Stage 轮次、Attempt 预算、镜像回退和取消机制执行新任务。输入块丢失时复用原 Stage/Task 重算和重绑定；远端输出键、镜像文件名、恢复下载暂存和输出统计均加入端口身份，避免相同桶号的端口覆盖。物化不可变检查也包含端口。
 

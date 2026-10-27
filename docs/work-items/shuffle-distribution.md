@@ -1,6 +1,6 @@
 # 算子分布与 Shuffle 补齐
 
-基线：`main` 的 `17a318e`；分支：`codex/operator-architecture-review`。2026-10-26 用户授权盘点并补齐“应按键分发却仍固定 Gather/Broadcast”的执行路径。本文记录实现和验证；唯一架构契约见[标准设计](../design/README.md#shuffle-distribution-completion)。没有改 SQL、来源类型、比较标准、PG Portal ABI 或调度/输出权威。
+基线：`main` 的 `17a318e`；分支：`codex/operator-architecture-review`。2026-10-26 用户授权盘点并补齐“应按键分发却仍固定 Gather/Broadcast”的执行路径。本文记录实现和验证；唯一架构契约见[标准设计](../reference/sql-semantics.md#shuffle-distribution-completion)。没有改 SQL、来源类型、比较标准、PG Portal ABI 或调度/输出权威。
 
 ## 本轮盘点及实现
 

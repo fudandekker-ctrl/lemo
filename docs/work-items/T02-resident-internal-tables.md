@@ -8,7 +8,7 @@
 
 Parse/Bind/Describe/EXPLAIN 不提交；写入不调用 PG ModifyTable/业务 Executor/CustomScan。首次 Execute 刷新输入与目标固定上下文，master 执行 Writer sink 并选定有效 Attempt，CLI 注入的发布回调调用内部 transaction，只有持久回执后才返回 INSERT 0 N。同一 Portal 重复执行不重复提交；新的 EXECUTE 使用新操作身份。目标 INSERT 和来源 SELECT 权限在规划和执行复核，目标无需额外 SELECT 权限；触发器/rule/check constraint 明确拒绝。
 
-取消在 publication 之前可阻止写入；进入该阶段后不声明回滚，先确认原提交。错误 08007 及 cspark.last_write_operation 提供原身份，40001 表示版本冲突；backend SIGKILL 不撤销已提交数据。详情只在[前端权威设计](../design/frontend.md)维护，命令见[内部表用法](../internal-tables.md)。
+取消在 publication 之前可阻止写入；进入该阶段后不声明回滚，先确认原提交。错误 08007 及 cspark.last_write_operation 提供原身份，40001 表示版本冲突；backend SIGKILL 不撤销已提交数据。详情只在[前端权威设计](../design/frontend.md)维护，命令见[内部表用法](../guides/tables/internal.md)。
 
 ## 实现映射
 

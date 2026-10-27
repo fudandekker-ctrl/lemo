@@ -6,7 +6,7 @@
 
 从 handoff-v1 启动。仅新增 `experiments/pg_frontend/**` 和 `docs/work-items/P01-result.md`。独立构建，不改生产 src/include、根 CMake、bootstrap 脚本或现有依赖版本。
 
-目标是用真实 PG 分析/规划产出实验性带类型计划，证明保留 PG 运行环境的接入路径；不是继续写泛化设计，也不要求这一轮完成通用优化器。总体方向参见 [标准架构设计](../design/README.md#3-前端与自有计划)，本卡保留原始实验范围，当前结果见 [P01 交付](P01-result.md)。
+目标是用真实 PG 分析/规划产出实验性带类型计划，证明保留 PG 运行环境的接入路径；不是继续写泛化设计，也不要求这一轮完成通用优化器。总体方向参见 [标准架构设计](../history/architecture-snapshot-2026-10-27.md#3-前端与自有计划)，本卡保留原始实验范围，当前结果见 [P01 交付](P01-result.md)。
 
 ## 最小可运行切片
 

@@ -17,10 +17,10 @@
 
 ## 本轮验证
 
-选取`worker_local_plan|pg_resident_timestamp|pg_resident_blob|catalog|result_stream|typed_execution|local_plan`。**7项最终全部通过**（成功测试耗时合计114.43秒）。首次集合6/7通过；新增Writer测试SQL使用保留字timestamp作未加引号别名导致解析失败，改为ts后仅重建并补跑该项，1/1通过；无需修改引擎，也未重跑其余已通过项。结果以[唯一报告](../../runs/timestamp-validation/report.json)为准；[构建日志](../../runs/timestamp-validation/build.log)、[聚焦日志](../../runs/timestamp-validation/focused.log)。
+选取`worker_local_plan|pg_resident_timestamp|pg_resident_blob|catalog|result_stream|typed_execution|local_plan`。**7项最终全部通过**（成功测试耗时合计114.43秒）。首次集合6/7通过；新增Writer测试SQL使用保留字timestamp作未加引号别名导致解析失败，改为ts后仅重建并补跑该项，1/1通过；无需修改引擎，也未重跑其余已通过项。结果以`runs/timestamp-validation/report.json`（当前工作区未保留）为准；`runs/timestamp-validation/build.log`（当前工作区未保留）、`runs/timestamp-validation/focused.log`（当前工作区未保留）。
 
 选择理由：新增类型与最低版本；结果流增加BC表示转换，范围分桶新增微秒读取，既有类型分支含义不变。运行完整相关core及真实PG专项，保留BLOB专项检查相邻适配路径；typed_execution新增Timestamp键的保存计划、分布式Join/聚合、检查点加载及已发布结果核对。Catalog重新打开、旧协议拒绝、有检查CAST持久化、6000行Writer逐字段Hash oracle、BC/infinity/NULL结果流均有覆盖。
 
 未运行全仓、独立metadata、TPC-DS99或任务执行中崩溃重算；这些模块及控制状态机无修改，集中集成时按组合影响选择。本机多进程不证明物理多机、Linux或完整时间函数兼容性。
 
-真实PG双Worker/三分区完成10条时间查询，保存Range排序、分组和双侧三桶Hash Join物理计划；18组文本/二进制参数及原生二进制结果覆盖NULL、2000纪元前后1微秒、1970纪元、BC、五位年份及正负infinity，核对Statement/Portal OID1114。另验证非ISO DateStyle、无时区会话独立性、空文本和timestamptz拒绝、外表timestamp(3)拒绝与timestamp(6)恢复。[专项证据](../../runs/pg-resident-uafzlwnb/timestamp-acceptance.json)；[测试夹具补跑](../../runs/timestamp-validation/fixture-retest.log)；[制品指纹](../../runs/timestamp-validation/artifact.json)。
+真实PG双Worker/三分区完成10条时间查询，保存Range排序、分组和双侧三桶Hash Join物理计划；18组文本/二进制参数及原生二进制结果覆盖NULL、2000纪元前后1微秒、1970纪元、BC、五位年份及正负infinity，核对Statement/Portal OID1114。另验证非ISO DateStyle、无时区会话独立性、空文本和timestamptz拒绝、外表timestamp(3)拒绝与timestamp(6)恢复。`runs/pg-resident-uafzlwnb/timestamp-acceptance.json`（当前工作区未保留）；`runs/timestamp-validation/fixture-retest.log`（当前工作区未保留）；`runs/timestamp-validation/artifact.json`（当前工作区未保留）。

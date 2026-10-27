@@ -1,6 +1,6 @@
 # S03：统一有效输出跟踪
 
-日期：2026-10-23。基线 `1485c8a`，独立 worktree `distributed-engine-discussion/cspark`，沿用 `codex/worker-direct-output`。用户授权继续完善 Master 的输出跟踪；标准职责见[总体架构](../design/README.md#8-shuffle)。
+日期：2026-10-23。基线 `1485c8a`，独立 worktree `distributed-engine-discussion/cspark`，沿用 `codex/worker-direct-output`。用户授权继续完善 Master 的输出跟踪；标准职责见[总体架构](../design/distributed-execution.md#8-shuffle)。
 
 ## 范围与职责
 

@@ -1,6 +1,6 @@
 # C02：全 C++ Catalog/TM 单语句、单表闭环
 
-日期：2026-10-23。基线 `d1a0ebf`。实现及固定依赖说明见 [Catalog/TM](../iceberg-cpp.md)，本记录不建立另一份架构。
+日期：2026-10-23。基线 `d1a0ebf`。实现及固定依赖说明见 [Catalog/TM](../guides/tables/iceberg.md)，本记录不建立另一份架构。
 
 ## 交付
 

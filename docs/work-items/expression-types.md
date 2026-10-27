@@ -45,6 +45,6 @@ Q7/Q26 的 PG `20` / DuckDB `20.0` 为 DOUBLE 显示差异：比较器核对实�
 
 ## 保留限制
 
-独立差异文档：[PG/cspark/DuckDB 类型和数值语义](../type-semantics-differences.md)。保留 PG 常量折叠/错误和部分舍入差异、既有有界 SUM、38 位共同精度限制、unconstrained NUMERIC 参数整值契约、一般函数/非数值转换缺口；没有完全 PG 或 DuckDB SQL 兼容声明。
+独立差异文档：[PG/cspark/DuckDB 类型和数值语义](../reference/type-semantics-differences.md)。保留 PG 常量折叠/错误和部分舍入差异、既有有界 SUM、38 位共同精度限制、unconstrained NUMERIC 参数整值契约、一般函数/非数值转换缺口；没有完全 PG 或 DuckDB SQL 兼容声明。
 
 CTE/子查询、窗口、外 Join、DISTINCT、IN 等剩余表达式/查询结构仍有缺口；全局排序单任务 Gather、多键聚合完整行 Hash 的性能限制未变化。仅 macOS ARM64 单机多进程/loopback；物理多机、Linux、混合版本升级及大规模性能未验证。

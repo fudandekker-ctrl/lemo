@@ -12,7 +12,7 @@
 
 `serve` 和 `join-worker` 均支持正常信号退出：拒绝新任务、取消在途任务、等待线程退出，再释放实例。原 SIGKILL 故障、Attempt 去重、结果选择、表发布及不确定回执保留。原独立 Executor 默认配置不变。
 
-[标准架构](../design/README.md)记录职责与当前差距；[单机 Worker](../worker.md)记录启动、资源、调用链及退出语义。
+[标准架构](../design/README.md)记录职责与当前差距；[单机 Worker](../guides/deployment/worker.md)记录启动、资源、调用链及退出语义。
 
 ## 聚焦验证与修复
 

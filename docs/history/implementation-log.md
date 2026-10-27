@@ -2,7 +2,7 @@
 
 > 历史归档：本文描述对应旧基线，包含的能力、路径、测试数量、选型与下一步建议不代表当前状态或任务授权。总体设计以[架构与模块边界](../design/README.md)为准，当前使用见[文档索引](../README.md)。
 
-> 2026-10-22 前端统一说明：本文旧 SQL 能力/复现记录属于历史版本。当前单表 PG 主线明确拒绝 Join、DECIMAL 来源/算术和 INSERT SELECT；底层执行/存储能力保留。当前入口及依赖见 [frontend.md](../frontend.md)。
+> 2026-10-22 前端统一说明：本文旧 SQL 能力/复现记录属于历史版本。当前单表 PG 主线明确拒绝 Join、DECIMAL 来源/算术和 INSERT SELECT；底层执行/存储能力保留。当前入口及依赖见 [frontend.md](../reference/frontend.md)。
 
 本文件保留按日期记录的旧实现过程和验证位置。原 A–E 任务约定及后续设计指令已撤下；对应旧目标验收见[历史验收](goal-acceptance.md)。
 
@@ -20,7 +20,7 @@
 - PG WHERE AST 现在绑定成自有 `BoundExpression` 再生成 SQL；列身份区分关系 ID/列 ID，比较和逻辑操作做类型检查。
 - 构建通过；聚焦 `frontend`、`network_cluster` 2/2 通过（17.46 秒），包括实际 DuckDB NULL/引号列名验证、原有 SQL 对照及网络故障恢复。
 - A 阶段仍未结束：TableCatalog 仍只有文件列表，固定任务操作仍限定两列 BIGINT。下一项为独立逻辑计划和带 Schema 的表目录，将 PG AST 绑定与物理计划生成分离。完整阶段回归留待 A 的剩余工作完成后运行。
-- 详细边界见 `docs/frontend.md`；B–E 尚未完成。
+- 详细边界见 `docs/reference/frontend.md`；B–E 尚未完成。
 
 ## 2026-10-21：独立逻辑计划与带结构的表目录
 
@@ -58,14 +58,14 @@
 - JoinProject 携带左右独立 Schema，协议、计划边校验、网络下发、Worker 输入及输出检查贯通。SQL 连接按实际同类型键生成左右两个 HashProject，再在分区内执行 Join/过滤/投影；删除固定 user_id/amount 的 SQL lowering 分支，旧 API 保留。
 - 新增 VARCHAR、BOOLEAN、DECIMAL 键、反向 ON、不同列名/宽度、NULL、重复输入与空过滤结果在 1、4 分区下的双向 EXCEPT ALL 对照；验证右 Schema 协议保留、缺失结构和错误边结构拒绝。
 - 构建成功；聚焦 frontend/task_protocol/network_cluster 3/3（25.35 秒）。代码及文档就绪后运行一次阶段完整回归，frontend/executor/task_protocol/scheduler_retry/network_cluster/aggregation 6/6 通过（26.11 秒）。
-- A 基线审计：固定 PG parser 与真实 AST 转换、自有列绑定/类型/表达式/逻辑和物理计划、原有 SQL 能力保留、固定 Schema 在 SQL 路径移除、明确拒绝不支持语义均有代码与测试证据；CLI 示例见 docs/sql.md。仍只支持文档列明的单 SELECT scope，不宣称 PG/Spark 全兼容。
+- A 基线审计：固定 PG parser 与真实 AST 转换、自有列绑定/类型/表达式/逻辑和物理计划、原有 SQL 能力保留、固定 Schema 在 SQL 路径移除、明确拒绝不支持语义均有代码与测试证据；CLI 示例见 docs/guides/sql.md。仍只支持文档列明的单 SELECT scope，不宣称 PG/Spark 全兼容。
 - 下一阶段为 B：实现独立 Catalog 与固定快照的扫描契约，再接入 S3 Worker 直读。B–E 尚未实现，多机与性能未验证，整体 Goal 保持 active。
 
 ## 2026-10-21：Catalog 持久化核心
 
 - 新增 CatalogStore，以 SQLite 本地事务保存表稳定身份、当前元信息 URI、历史 Schema 和提交记录。条件更新、精确幂等重试、提交结果查询和历史版本读取已实现；Catalog 修订号与 Iceberg snapshot ID 分开。
 - 构建成功（SQLite 3.39.5）；catalog 聚焦测试 1/1 通过（0.86 秒），覆盖两个独立连接竞争同一版本、冲突回滚、旧请求重试不回退指针、全新子进程重新打开并提交。
-- 本轮仅交付独立服务的后端，未接入 SQL 或网络端点；未验证进程崩溃中断/断电，也未实现 Iceberg 元信息解析或 Schema 演进验证。详细契约与限制见 docs/catalog.md。
+- 本轮仅交付独立服务的后端，未接入 SQL 或网络端点；未验证进程崩溃中断/断电，也未实现 Iceberg 元信息解析或 Schema 演进验证。详细契约与限制见 docs/reference/catalog.md。
 - B 继续推进服务和扫描契约，随后 S3 Worker 直读。阶段完整回归待 B 最终代码及环境就绪后进行；整体目标保持 active。
 
 ## 2026-10-21：独立 Catalog 服务
@@ -73,7 +73,7 @@
 - 增加 CatalogClient 与版本化内部协议，复用 CSP1 TCP 有界服务线程池。公开 catalog-serve 命令启动独立元信息进程，可指定固定端口或自动端口。Catalog 服务与 Worker 运行职责独立。
 - commit/load/committed 经网络调用；冲突保持 CatalogConflict，传输错误不自动认定提交失败，支持按请求 ID 查询及精确重放。协议拒绝版本、整数、Schema 与尾部字段错误。
 - 构建成功；catalog_service/catalog/network_cluster 聚焦 3/3 通过（25.67 秒）。独立服务测试在成功提交后 SIGKILL，再以同一数据库重启，验证历史修订、当前指针与提交结果。未验证事务中间崩溃或响应丢失。
-- CLI 示例与协议边界更新至 docs/catalog.md。仍为内部可信网络协议，尚非 Iceberg REST、无认证/TLS；表格式校验、查询快照集成和 S3 直读继续待实现。本轮未重复阶段完整回归，B 尚未交付完成。
+- CLI 示例与协议边界更新至 docs/reference/catalog.md。仍为内部可信网络协议，尚非 Iceberg REST、无认证/TLS；表格式校验、查询快照集成和 S3 直读继续待实现。本轮未重复阶段完整回归，B 尚未交付完成。
 
 ## 2026-10-21：真实 Iceberg 扫描与固定查询快照
 
@@ -82,7 +82,7 @@
 - 固定 DuckDB v1.4.3 的 Iceberg 1c0c4c60/httpfs 9c7d349 扩展；bootstrap 校验压缩归档 SHA-256，当前覆盖 macOS arm64。下载预检中 urllib 返回 403，curl 下载成功并固定摘要；测试依赖安装较慢，最终成功，未计为测试失败。
 - 使用 PyIceberg 0.10.0、pyiceberg-core 0.6.0、PyArrow 26.0.0 生成真实两个追加快照和一个覆盖快照。Catalog 前进后旧计划/重用计划读取4行、新计划/CLI读取5行；覆盖快照读取1行且排除删除文件。双向 EXCEPT ALL 与单机 iceberg_scan 对照保留 NULL 和重复行，并验证 UUID/字段 ID 错误拒绝。覆盖由测试生成器完成，cspark 写入尚未实现。
 - 构建通过；初始 iceberg_scan 通过（2.98 秒），新增覆盖快照用例后，最终 iceberg_scan/catalog_service/frontend/network_cluster 聚焦4/4通过（25.14 秒）。B 未结束，因此未运行阶段完整回归。
-- Iceberg 适配取舍、安装、可运行测试与限制见 docs/scan-planning.md。下一步推进对象存储 FileIO、远程扫描引用和 Worker S3 直读；整体目标保持 active。
+- Iceberg 适配取舍、安装、可运行测试与限制见 docs/reference/scan-planning.md。下一步推进对象存储 FileIO、远程扫描引用和 Worker S3 直读；整体目标保持 active。
 
 ## 2026-10-21：S3 Worker 直接读取
 
@@ -90,7 +90,7 @@
 - Coordinator 不导出对象源文件，Worker 跳过源下载；任务重试保留原对象引用。仍以不可变对象及旧文件保留为前提，未实现 ETag/versionId 条件读取和凭据自动刷新。
 - Docker daemon 不可用，使用 Moto 5.1.15 的独立 HTTP S3 API 模拟服务，PyIceberg 在桶中创建真实表文件；引擎运行在独立 Worker 进程。测试确认执行任务仅携带 URI 且输入传输目录为空，旧/新/覆盖快照和公开 CLI 正确；聚合、Join 通过 Shuffle 后与单机 Iceberg 双向 EXCEPT ALL 一致；对象缺失不发布结果。
 - 迭代中修复 scan.hpp 缺少类型声明导致的构建失败，以及绑定器仍仅检查本地 files 导致的 S3 功能失败；修复后构建与 S3 端到端通过。最终聚焦 s3_scan/iceberg_scan/frontend/task_protocol/network_cluster 5/5通过（31.90 秒）。
-- 安装、配置、协议和未验证项见 docs/s3.md。没有真实 AWS/MinIO、多机或性能验证；S3 读取中 Worker 崩溃重试尚未专项验证。下一项为空快照和 S3 故障验证，之后进行 B 阶段完整回归；整体目标保持 active。
+- 安装、配置、协议和未验证项见 docs/guides/storage/s3.md。没有真实 AWS/MinIO、多机或性能验证；S3 读取中 Worker 崩溃重试尚未专项验证。下一项为空快照和 S3 故障验证，之后进行 B 阶段完整回归；整体目标保持 active。
 
 ## 2026-10-21：空快照、S3 读中故障与 B 阶段回归
 
@@ -98,7 +98,7 @@
 - 本地与 S3 真实 Iceberg fixture 覆盖两种空状态，1/4分区下验证扫描、COUNT=0、SUM=NULL、分组和Join；Catalog 更新后原空计划仍为空，协议拒绝 empty 同时携带路径。聚焦5/5通过（39.88秒）。
 - S3 测试服务拦住一次真实Parquet GET，测试驱动确认请求开始且未发布结果后SIGKILL对应Worker；健康Worker接管。检查lost/selected及attempt_id增加、每次请求的URI不变，结果仍为旧快照4行而非当前5行，并以EXCEPT ALL核对。故障注入只在测试服务/驱动，不在引擎中。
 - 完成代码、文档和环境预检后运行一次阶段完整回归：s3_scan/iceberg_scan/catalog_service/catalog/frontend/executor/task_protocol/scheduler_retry/network_cluster/aggregation 全部10/10通过（41.08秒），无重复quick或delivery验证。
-- B基础交付证据：独立Catalog进程及持久事务、Schema/身份/修订/提交记录；FileIO/TableFormat/ScanPlanner实际解析Iceberg；CLI绑定固定元信息及文件集合；Worker直接读S3并保持重试版本；示例及限制见docs/catalog.md、docs/scan-planning.md、docs/s3.md。S3为本机Moto API模拟器，不代表AWS/MinIO部署或多机验证；HDFS按E阶段继续实现。
+- B基础交付证据：独立Catalog进程及持久事务、Schema/身份/修订/提交记录；FileIO/TableFormat/ScanPlanner实际解析Iceberg；CLI绑定固定元信息及文件集合；Worker直接读S3并保持重试版本；示例及限制见docs/catalog.md、docs/reference/scan-planning.md、docs/guides/storage/s3.md。S3为本机Moto API模拟器，不代表AWS/MinIO部署或多机验证；HDFS按E阶段继续实现。
 - 未实现的表格式高级语义（delete files、Schema演进、回收）与表写入留在后续阶段，不宣称完整Iceberg兼容。整体目标未完成。接下来C阶段从容量调度和背压开始：现有Worker有2执行线程、32队列上限，Coordinator尚未按容量限制提交；随后补查询取消、清理和Shuffle丢失重算。
 
 ## 2026-10-21：容量调度与背压
@@ -439,7 +439,7 @@
 - 新增 hdfs_transport，用 Python 标准库模拟独立 NameNode/DataNode，真实 C++ 客户端验证二进制字节、offset/length、UTF-8/百分号/空格/用户编码、状态响应，拒绝 404/403、短读/超长、重定向环与非 HTTP 协议、越界范围和非法路径/namespace。无 Hadoop 真实集群冒充验证。
 - 环境预检：Java 命令存在，未找到 hadoop，Docker CLI 存在但 daemon 不可连接。未改动或启动外部服务；当前仍能继续协议与扫描适配工作，不构成整个 Goal 阻塞。
 - 构建成功，开发聚焦 hdfs_transport 通过（2.59 秒）；文档完成后一次存储传输范围回归 hdfs_transport/immutable_file/s3_write 3/3 通过（5.15 秒，runs/hdfs-transport-regression.log）。没有重复全仓或 delivery 验证。
-- 尚未将接口接入 FileIO/Task/SQL，更未完成 HDFS 写入或真实认证/TLS/多机测试。下一步提供 DuckDB 范围读取适配并贯穿 Worker，避免 Coordinator 全量下载转发。docs/hdfs.md 和 README 已明确当前边界，Goal 保持 active。
+- 尚未将接口接入 FileIO/Task/SQL，更未完成 HDFS 写入或真实认证/TLS/多机测试。下一步提供 DuckDB 范围读取适配并贯穿 Worker，避免 Coordinator 全量下载转发。docs/guides/storage/hdfs.md 和 README 已明确当前边界，Goal 保持 active。
 
 
 ## 2026-10-22：DuckDB 到 WebHDFS 的进程内 Range 适配
@@ -983,7 +983,7 @@
 
 - 独立 Ubuntu 24.04 ARM64 虚拟机中重编译 parser 和引擎，使用已校验的 DuckDB 1.4.3 Linux 库及扩展；编译成功，无引擎代码改动。
 - CTest 首轮 17/19；清除虚拟机继承代理后仅补验两个失败项，2/2 通过。19 项均有通过证据，环境失败日志保留。
-- 150,000 行聚合三轮对照通过，每轮 7/7 profiles；完整环境和证据说明见 `docs/linux-validation.md`。
+- 150,000 行聚合三轮对照通过，每轮 7/7 profiles；完整环境和证据说明见 `docs/history/linux-validation.md`。
 - 仍未完成 Linux AMD64、真实第三方存储及物理多机验证。
 
 ### 真实单机 HDFS 验证
@@ -991,13 +991,13 @@
 - 新增独立真实服务验证脚本，使用官方 SHA-512 校验后的 Hadoop 3.4.2 ARM64 与 Java 11，创建私有回环 NameNode/DataNode。
 - 范围读取、十万行 Parquet、独立 Catalog/Worker 的非空 Iceberg SQL、逻辑引用身份及 Worker 直接 OPEN 的两端日志验证通过。
 - 实际停止 DataNode 后任务失败且不发布输出；重启后新任务和新查询通过。引擎代码未变。
-- 日志断言修正后完整脚本通过；证据与复现见 `docs/real-hdfs-validation.md`。物理多机、HA/认证以及真实 S3 仍待验证。
+- 日志断言修正后完整脚本通过；证据与复现见 `docs/history/real-hdfs-validation.md`。物理多机、HA/认证以及真实 S3 仍待验证。
 
 ### 真实 S3 兼容服务及回收能力检查
 
 - 新增 `scripts/test_real_s3.py`，独立 MinIO/Catalog/Worker，验证真实签名、条件 PUT、append/overwrite、历史快照、丢失提交响应后的幂等恢复与 SQL 结果。上述链路通过。
 - MinIO `RELEASE.2025-09-07T16-13-09Z` 对错误 ETag 的 DELETE 返回 204 并删除对象。完整后端资格不通过，脚本退出 2，禁止据此宣称安全回收可用；未运行该后端的 cspark 回收。
-- 源码/二进制摘要及两轮证据已保留，见 `docs/real-s3-validation.md`。AWS S3、符合条件删除契约的真实后端及物理多机仍待验证。
+- 源码/二进制摘要及两轮证据已保留，见 `docs/history/real-s3-validation.md`。AWS S3、符合条件删除契约的真实后端及物理多机仍待验证。
 
 ### 自定义 S3 端点的默认删除约束
 
@@ -1010,7 +1010,7 @@
 
 - macOS Coordinator 调度 macOS 与 Linux VM 各一个 Worker，双向端点可达性通过，三个工作负载各三轮。
 - 聚合、SQL Shuffle Join、SQL Broadcast Join 的九轮结果均与 DuckDB 相等，两个系统每轮均实际执行任务、读取源数据与 Exchange；profiles 全量收集。
-- 布局、二进制摘要及报告位于 `runs/cross-os-validation/`，复现与指标见 `docs/benchmarking.md`。Worker 和私有 VM 已停止。
+- 布局、二进制摘要及报告位于 `runs/cross-os-validation/`，复现与指标见 `docs/testing/benchmarking.md`。Worker 和私有 VM 已停止。
 - 这是同一物理主机的混合系统验证，不替代物理多机或故障验证；通用报告的外部拓扑标签未被改写。
 
 ### 混合系统崩溃后的同查询恢复

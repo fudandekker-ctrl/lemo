@@ -44,6 +44,6 @@
 
 只以本次图和结果作基本功能证据。本次开发样本有聚焦测试并行，单次墙钟不作性能对比，不据Stage减少宣称性能收益。Q64小数据结果为空，不证明规模性能。
 
-制品及日志位于[本地证据目录](../../runs/q14-q64-stage-comparison/)：`exchange-final-artifacts/`、`exchange-all-reads-basic.log`、`exchange-final-q14-q64/report.json`、原始执行图与trace。前一候选首轮34/36及两个连接超时复验因范围纠正被停止，不能复用为本次代码验收；后续未启动原99条回归。
+制品及日志位于[本地证据目录](../../runs/q14-q64-stage-comparison)：`exchange-final-artifacts/`、`exchange-all-reads-basic.log`、`exchange-final-q14-q64/report.json`、原始执行图与trace。前一候选首轮34/36及两个连接超时复验因范围纠正被停止，不能复用为本次代码验收；后续未启动原99条回归。
 
 已有独立执行并发布最终结果的执行子查询可按其Schema/参数/基数/排序/NULL及结果生命周期契约逐步支持；本轮尚未实现。聚合、子查询和其他算子的缺口属于证明/实现尚缺，不是原则上不能复用。尚融合在消费Task内的子图不假定可以无代价共享。后续仍以已有独立执行/发布边界为不变量，不扩展任意子图物化。成本选择与完整AQE另行讨论。
