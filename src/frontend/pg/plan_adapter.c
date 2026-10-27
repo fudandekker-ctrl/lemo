@@ -1616,6 +1616,22 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     if(!IsA(node,SubLink))return expression_tree_mutator(node,decorrelate_scalar,opaque);
     link=(SubLink *)node;if(!IsA(link->subselect,Query))return node;sub=(Query *)link->subselect;exists=link->subLinkType==EXISTS_SUBLINK;grouped=sub->groupClause!=NIL;global_aggregate=!grouped && (sub->hasAggs || sub->havingQual);global_exists=exists && global_aggregate;
     if((!exists && link->subLinkType!=EXPR_SUBLINK) || !contain_vars_of_level((Node *)sub,1))return node;
+    /* Match PG17 simplify_EXISTS_query's positive/NULL constant LIMIT
+     * rule. Prove the relation pure before exposing all RHS rows to a mark;
+     * an ordinary early-stop LIMIT must not expose previously unseen errors. */
+    if(exists && sub->limitCount && !sub->limitOffset && !sub->hasAggs && !sub->groupClause && !sub->havingQual){
+        Query *proof=copyObject(sub);proof->limitCount=NULL;proof->targetList=NIL;proof->sortClause=NIL;
+        CorrelationScope right={proof,conversion->scope,conversion->scope->depth+1};
+        if(!unsafe_grouped_rhs((Node *)proof,&right)){
+            Node *folded=eval_const_expressions(NULL,sub->limitCount);
+            if(IsA(folded,Const)){
+                Const *limit=(Const *)folded;
+                if(limit->consttype==INT8OID && (limit->constisnull || DatumGetInt64(limit->constvalue)>0)){
+                    link=copyObject(link);sub=(Query *)link->subselect;sub->limitCount=NULL;
+                }
+            }
+        }
+    }
     if(!outer->jointree->fromlist || sub->setOperations || sub->groupingSets || sub->windowClause || sub->limitCount || sub->limitOffset || (!exists && sub->distinctClause) || sub->hasSubLinks || sub->hasTargetSRFs || contain_volatile_functions((Node *)sub))return node;
     /* PG17 simplify_EXISTS_query likewise discards DISTINCT: duplicates
      * cannot change existence. Keep aggregate/HAVING cases separate, since

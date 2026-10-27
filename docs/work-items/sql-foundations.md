@@ -584,3 +584,10 @@ Python语法、219文件模块边界和diff检查通过。按加速要求只构�
 基线872fec1。入口原来统一拒绝distinctClause，导致EXISTS关系组合失败。固定PG17.4 optimizer/plan/subselect.c simplify_EXISTS_query明确在合适前提下移除目标与DISTINCT，因为去重不改变有无行。本批在原LIMIT/OFFSET、窗口、SRF、易变、嵌套等门禁之后，仅复制无聚合/分组/HAVING的EXISTS子查询并清空distinctClause及hasDistinctOn，再复用原等值、比较或布尔降低；原解析查询不修改。标量DISTINCT及聚合/HAVING组合未因此开放，不移除真正影响行数的限制，无新wire/Worker/master/core变化。
 
 batch-f15-build.log模块构建通过；batch-f15-distinct.log通过，runs/pg-resident-nls59cuy/expression-exists-acceptance.json实际17条独立PG结果及4条错误/门禁。新增五条覆盖DISTINCT目标、DISTINCT ON/排序/NOT、旧等值路径、OR下未使用MOD(b.id,0)目标不执行、NULL/重复VALUES与空匹配；原F13/F14输入和错误检查保留。Python语法、219文件模块边界和diff检查通过。按加速要求无全量/恢复/性能重跑，未把主路径当作所有组合闭环。一般相关标量、LIMIT/OFFSET、可失败RHS及后分组相关等继续推进；未推送，总目标保持开放。
+
+<a id="limit-exists-f16"></a>
+## F16：纯相关 EXISTS 的正数/NULL常量 LIMIT
+
+基线3b59ff8。固定PG17.4 subselect.c simplify_EXISTS_query对limitCount调用eval_const_expressions，只有INT8 Const且NULL或正数才移除。本批复用该折叠规则；先复制RHS去未用目标/排序及LIMIT并做原完整纯度检查，只有无聚合/分组/HAVING且无OFFSET的纯关系通过才复制SubLink并移除LIMIT。避免把提前停止改为完整域后暴露可失败行；原查询、非EXISTS标量、零/负/动态LIMIT与OFFSET不修改，原后续准入/校验继续生效。无新wire/Worker/master/core变化。
+
+batch-f16-build.log模块构建通过；batch-f16-limit.log通过，runs/pg-resident-0t6wezep/expression-exists-acceptance.json实际21条独立PG结果和原4条错误/门禁：新增LIMIT 1非等值、LIMIT 3等值/NOT、LIMIT NULL与DISTINCT/OR、NULL/重复VALUES及LIMIT (1+1)。Python语法、219文件模块边界和diff检查通过。只跑此必要入口与模块构建，未跑全量/恢复/性能；动态/零/OFFSET及可失败RHS需求仍是明确缺口，不能据此宣称一般相关LIMIT已完成。未推送，总目标继续开放。

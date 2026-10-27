@@ -819,6 +819,12 @@ def main():
                     'SELECT a.id,EXISTS(SELECT DISTINCT MOD(b.id,0) FROM business.items b WHERE b.id<a.id OR b.id=a.id) FROM business.items a ORDER BY a.id',
                     'SELECT a.id,EXISTS(SELECT DISTINCT b.id FROM (VALUES (NULL::integer),(2),(2)) b(id) WHERE b.id<a.id) FROM business.items a ORDER BY a.id',
                 ]:check(sql)
+                for sql in [
+                    'SELECT a.id,EXISTS(SELECT 1 FROM business.items b WHERE b.id<a.id LIMIT 1) FROM business.items a ORDER BY a.id',
+                    'SELECT a.id,NOT EXISTS(SELECT 1 FROM business.items b WHERE b.id=a.id LIMIT 3) FROM business.items a ORDER BY a.id',
+                    'SELECT a.id,EXISTS(SELECT DISTINCT b.label FROM business.items b WHERE b.id<a.id OR b.id=a.id LIMIT NULL) FROM business.items a ORDER BY a.id',
+                    'SELECT a.id,EXISTS(SELECT 1 FROM (VALUES (NULL::integer),(2),(2)) b(id) WHERE b.id<a.id LIMIT (1+1)) FROM business.items a ORDER BY a.id',
+                ]:check(sql)
                 pending=[]
                 for sql in [
                     'SELECT EXISTS(SELECT 1 FROM business.items b WHERE CAST(b.amount AS SMALLINT)<a.id) FROM business.items a',

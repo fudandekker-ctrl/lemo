@@ -149,3 +149,5 @@ SQL表达式UDF主路径：`pg_sql_udf`使用sql-udf-contract入口，验证五�
 F14复用`pg_expression_exists`，追加纯VALUES右源的比较EXISTS、共享MATERIALIZED CTE与OR、相关COUNT和空过滤，含NULL与重复值；保留PG常量折叠22012及原三类0A000边界。只构建转换模块并跑此主路径，无新增wire/Worker或恢复验证。
 
 F15仍复用`pg_expression_exists`：DISTINCT及DISTINCT ON目标、NOT、等值与OR、NULL/重复VALUES，以及未用MOD目标不执行，对照独立PG。此证据不覆盖相关DISTINCT标量、LIMIT/OFFSET、聚合/HAVING或SRF。
+
+F16复用`pg_expression_exists`：纯相关EXISTS的LIMIT 1、LIMIT 3/NOT、LIMIT NULL/DISTINCT/OR以及VALUES上的折叠正数LIMIT，对照独立PG；未验证零/动态/OFFSET与可失败RHS需求域。
