@@ -113,3 +113,6 @@ SQL单元格标量需求域：`pg_deferred_scalar`覆盖VALUES中的空/单/多�
 
 
 交叉空帧修正选择`worker_local_plan`、`pg_range_offsets`、`pg_window_frames`、`pg_window_values`，并用`pg_floating_range`、`pg_calendar_range`检查共享边界和方向选择。`pg_range_offsets`新增独立行集oracle，不能用已知会返回负COUNT或EXCLUDE TIES误取行的原生窗口作此边界oracle；保留非空恢复图，另加共享空帧COUNT/取值图的三种停PG恢复。6000行ROWS/GROUPS/RANGE验证NULL peers及排除，输入与故障强度沿原规则。
+
+
+TIME RANGE：`pg_time_range`复用隔离PG17.4 oracle，验证忽略月份/天数、微秒符号、24:00、不回绕、极大微秒/无穷、升降序/NULL/EXCLUDE、参数和共享图恢复。改变通用时间边界绑定时选择`pg_calendar_range`；改变私有键/窗口框架时选择`worker_local_plan`、`pg_floating_range`、`pg_range_offsets`，版本/最低片段变化选择`local_plan`、`dataset`、`pg_adapter`。Worker含两组6000行TIME，分别为月/日负值但零微秒的peer帧及INT64_MAX微秒覆盖真实TIME域；期望用独立关系计数，不用原生TIME加法作RANGE oracle。

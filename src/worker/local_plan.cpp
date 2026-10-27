@@ -152,6 +152,26 @@ void calendar_range_bound(d::DataChunk &args,d::ExpressionState &,d::Vector &res
         result.SetValue(row,d::Value::TIMESTAMP(boundary));
     }
 }
+// PG17.4 in_range_time_interval ignores months/days, tests only the time
+// component for negativity, and never wraps a boundary around midnight.
+void time_range_key(d::DataChunk &args,d::ExpressionState &,d::Vector &result) {
+    for(d::idx_t row=0;row<args.size();++row){const auto key=args.GetValue(0,row);
+        if(key.IsNull()){result.SetValue(row,d::Value(d::LogicalType::HUGEINT));continue;}
+        const auto value=key.GetValue<d::dtime_t>().micros;
+        if(value<0 || value>86400000000LL)throw d::OutOfRangeException("time out of range");
+        result.SetValue(row,d::Value::HUGEINT(d::hugeint_t(value)));
+    }
+}
+void time_range_bound(d::DataChunk &args,d::ExpressionState &,d::Vector &result) {
+    for(d::idx_t row=0;row<args.size();++row){const auto key=args.GetValue(0,row);
+        if(key.IsNull()){result.SetValue(row,d::Value(d::LogicalType::HUGEINT));continue;}
+        const auto infinity=args.GetValue(4,row).GetValue<int32_t>();
+        const auto micros=infinity>0?INT64_MAX:args.GetValue(3,row).GetValue<int64_t>();
+        if(infinity<0 || micros<0)throw d::OutOfRangeException("invalid preceding or following size in window function");
+        const auto base=key.GetValue<d::hugeint_t>(),offset=d::hugeint_t(micros);
+        result.SetValue(row,d::Value::HUGEINT(args.GetValue(5,row).GetValue<bool>()?base+offset:base-offset));
+    }
+}
 // Task-private evaluator: the wire carries only the owned bucket expression.
 // Raw partition rows are collected without evaluating it. Inspect at most the
 // current row, and stop at the first non-NULL argument, as PG window_ntile does.
@@ -848,15 +868,24 @@ private:
                 checked->else_expr=std::move(bounded);return std::move(checked);
             };
             const bool calendar=node.range_frame && (node.range_frame->start_calendar || node.range_frame->end_calendar);
+            const bool clock=calendar && node.sort_keys[0].expression->type.kind==TypeKind::Time;
+            const auto calendar_type=clock?d::LogicalType::HUGEINT:d::LogicalType::TIMESTAMP;
+            auto calendar_key=[&](const Expression &key)->d::unique_ptr<d::Expression>{
+                auto value=expression(key,children);
+                if(!clock)return d::BoundCastExpression::AddCastToType(*connection_.context,std::move(value),calendar_type);
+                d::ScalarFunction function("cspark_time_range_key",{d::LogicalType::TIME},calendar_type,time_range_key);
+                function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                d::vector<d::unique_ptr<d::Expression>> args;args.push_back(std::move(value));return d::make_uniq<d::BoundFunctionExpression>(calendar_type,function,std::move(args),nullptr);
+            };
             auto raw_calendar_bound=[&](const LocalCalendarOffset &offset,bool start,bool following)->d::unique_ptr<d::Expression>{
                 d::vector<d::unique_ptr<d::Expression>> args;
-                args.push_back(d::BoundCastExpression::AddCastToType(*connection_.context,expression(node.sort_keys[0].expression,children),d::LogicalType::TIMESTAMP));
+                args.push_back(calendar_key(node.sort_keys[0].expression));
                 args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(offset.months)));args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(offset.days)));
                 args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(offset.micros)));args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(offset.infinity)));
                 args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(following!=node.sort_keys[0].descending)));args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(start!=node.sort_keys[0].descending)));
-                d::ScalarFunction function("cspark_calendar_range_bound",{d::LogicalType::TIMESTAMP,d::LogicalType::INTEGER,d::LogicalType::INTEGER,d::LogicalType::BIGINT,d::LogicalType::INTEGER,d::LogicalType::BOOLEAN,d::LogicalType::BOOLEAN},d::LogicalType::TIMESTAMP,calendar_range_bound);
+                d::ScalarFunction function(clock?"cspark_time_range_bound":"cspark_calendar_range_bound",{calendar_type,d::LogicalType::INTEGER,d::LogicalType::INTEGER,d::LogicalType::BIGINT,d::LogicalType::INTEGER,d::LogicalType::BOOLEAN,d::LogicalType::BOOLEAN},calendar_type,clock?time_range_bound:calendar_range_bound);
                 function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
-                return d::make_uniq<d::BoundFunctionExpression>(d::LogicalType::TIMESTAMP,function,std::move(args),nullptr);
+                return d::make_uniq<d::BoundFunctionExpression>(calendar_type,function,std::move(args),nullptr);
             };
             std::optional<d::ColumnBinding> calendar_start,calendar_end;
             if(calendar){
@@ -869,7 +898,7 @@ private:
                     d::unique_ptr<d::BoundAggregateExpression> bound;
                     connection_.context->RunFunctionInTransaction([&]{
                         auto &entry=d::Catalog::GetEntry<d::AggregateFunctionCatalogEntry>(*connection_.context,"system","main",node.sort_keys[0].descending?"min":"max");
-                        auto function=entry.functions.GetFunctionByArguments(*connection_.context,{d::LogicalType::TIMESTAMP});
+                        auto function=entry.functions.GetFunctionByArguments(*connection_.context,{calendar_type});
                         d::vector<d::unique_ptr<d::Expression>> arguments;arguments.push_back(std::move(argument));
                         auto aggregate=d::FunctionBinder(*connection_.context).BindAggregateFunction(function,std::move(arguments),nullptr,d::AggregateType::NON_DISTINCT);
                         bound=d::unique_ptr_cast<d::Expression,d::BoundAggregateExpression>(std::move(aggregate));
@@ -877,18 +906,18 @@ private:
                     auto value=d::make_uniq<d::BoundWindowExpression>(d::ExpressionType::WINDOW_AGGREGATE,bound->return_type,d::make_uniq<d::AggregateFunction>(bound->function),std::move(bound->bind_info));
                     value->children=std::move(bound->children);value->start=d::WindowBoundary::UNBOUNDED_PRECEDING;value->end=d::WindowBoundary::CURRENT_ROW_RANGE;
                     for(const auto &key:node.expressions)value->partitions.push_back(expression(key,children));
-                    const auto &key=node.sort_keys[0];value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,d::BoundCastExpression::AddCastToType(*connection_.context,expression(key.expression,children),d::LogicalType::TIMESTAMP));
+                    const auto &key=node.sort_keys[0];value->orders.emplace_back(key.descending?d::OrderType::DESCENDING:d::OrderType::ASCENDING,key.nulls_first?d::OrderByNullType::NULLS_FIRST:d::OrderByNullType::NULLS_LAST,calendar_key(key.expression));
                     (start?calendar_start:calendar_end)=d::ColumnBinding(prefix->window_index,prefix->expressions.size());prefix->expressions.push_back(std::move(value));
                 }
                 prefix->children.push_back(std::move(children[0].root));prefix->ResolveOperatorTypes();children[0].root=std::move(prefix);
             }
             auto calendar_bound=[&](const LocalCalendarOffset &,bool start,bool)->d::unique_ptr<d::Expression>{
-                auto key=d::BoundCastExpression::AddCastToType(*connection_.context,expression(node.sort_keys[0].expression,children),d::LogicalType::TIMESTAMP);
-                auto bound=d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::TIMESTAMP,*(start?calendar_start:calendar_end));
+                auto key=calendar_key(node.sort_keys[0].expression);
+                auto bound=d::make_uniq<d::BoundColumnRefExpression>(calendar_type,*(start?calendar_start:calendar_end));
                 auto absent=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL,d::LogicalType::BOOLEAN);absent->children.push_back(key->Copy());
                 auto peer=d::make_uniq<d::BoundConjunctionExpression>(d::ExpressionType::CONJUNCTION_OR);peer->children.push_back(std::move(absent));
                 peer->children.push_back(d::make_uniq<d::BoundComparisonExpression>(d::ExpressionType::COMPARE_EQUAL,bound->Copy(),std::move(key)));
-                auto result=d::make_uniq<d::BoundCaseExpression>(d::LogicalType::TIMESTAMP);result->case_checks.push_back({std::move(peer),d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::TIMESTAMP))});result->else_expr=std::move(bound);return std::move(result);
+                auto result=d::make_uniq<d::BoundCaseExpression>(calendar_type);result->case_checks.push_back({std::move(peer),d::make_uniq<d::BoundConstantExpression>(d::Value(calendar_type))});result->else_expr=std::move(bound);return std::move(result);
             };
             auto window=d::make_uniq<d::LogicalWindow>(binder_->GenerateTableIndex());
             bool lazy_arguments=calendar;
@@ -898,8 +927,8 @@ private:
                 window->expressions.push_back(std::move(value));return d::make_uniq<d::BoundColumnRefExpression>(result_type,binding);
             };
             auto append_window=[&](d::unique_ptr<d::BoundWindowExpression> value)->d::unique_ptr<d::Expression>{
-                const bool start=calendar && value->start_expr && value->start_expr->return_type==d::LogicalType::TIMESTAMP;
-                const bool end=calendar && value->end_expr && value->end_expr->return_type==d::LogicalType::TIMESTAMP;
+                const bool start=calendar && value->start_expr && value->start_expr->return_type==calendar_type;
+                const bool end=calendar && value->end_expr && value->end_expr->return_type==calendar_type;
                 if(!start && !end)return append_native(std::move(value));
                 auto result=d::make_uniq<d::BoundCaseExpression>(value->return_type);
                 for(unsigned mask=0;mask<(1U<<(unsigned(start)+unsigned(end)));++mask){
@@ -907,14 +936,14 @@ private:
                     auto selected=d::make_uniq<d::BoundConjunctionExpression>(d::ExpressionType::CONJUNCTION_AND);unsigned bit=0;
                     for(bool first:{true,false}){if(first?!start:!end)continue;
                         auto &bound=first?variant->start_expr:variant->end_expr;const bool following=(mask&(1U<<bit++))!=0;
-                        auto key=d::BoundCastExpression::AddCastToType(*connection_.context,expression(node.sort_keys[0].expression,children),d::LogicalType::TIMESTAMP);
+                        auto key=calendar_key(node.sort_keys[0].expression);
                         auto actual=d::make_uniq<d::BoundCaseExpression>(d::LogicalType::BOOLEAN);
                         actual->case_checks.push_back({d::make_uniq<d::BoundComparisonExpression>(node.sort_keys[0].descending?d::ExpressionType::COMPARE_LESSTHAN:d::ExpressionType::COMPARE_GREATERTHAN,bound->Copy(),std::move(key)),d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(true))});
                         actual->else_expr=d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(false));
                         auto matches=d::make_uniq<d::BoundComparisonExpression>(d::ExpressionType::COMPARE_EQUAL,std::move(actual),d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(following)));
                         selected->children.push_back(matches->Copy());
-                        auto guarded=d::make_uniq<d::BoundCaseExpression>(d::LogicalType::TIMESTAMP);
-                        guarded->case_checks.push_back({std::move(matches),std::move(bound)});guarded->else_expr=d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::TIMESTAMP));bound=std::move(guarded);
+                        auto guarded=d::make_uniq<d::BoundCaseExpression>(calendar_type);
+                        guarded->case_checks.push_back({std::move(matches),std::move(bound)});guarded->else_expr=d::make_uniq<d::BoundConstantExpression>(d::Value(calendar_type));bound=std::move(guarded);
                         (first?variant->start:variant->end)=following?d::WindowBoundary::EXPR_FOLLOWING_RANGE:d::WindowBoundary::EXPR_PRECEDING_RANGE;
                     }
                     result->case_checks.push_back({std::move(selected),append_native(std::move(variant))});
@@ -922,7 +951,7 @@ private:
                 result->else_expr=d::make_uniq<d::BoundConstantExpression>(d::Value(value->return_type));return std::move(result);
             };
             auto window_order=[&](const LocalSortKey &key)->d::unique_ptr<d::Expression>{
-                auto value=expression(key.expression,children);if(calendar)return d::BoundCastExpression::AddCastToType(*connection_.context,std::move(value),d::LogicalType::TIMESTAMP);if(!node.range_frame || (!node.range_frame->start_offset && !node.range_frame->end_offset))return value;
+                auto value=expression(key.expression,children);if(calendar)return calendar_key(key.expression);if(!node.range_frame || (!node.range_frame->start_offset && !node.range_frame->end_offset))return value;
                 if(key.expression->type.kind==TypeKind::Float || key.expression->type.kind==TypeKind::Double)return d::BoundCastExpression::AddCastToType(*connection_.context,std::move(value),d::LogicalType::DOUBLE);
                 d::ScalarFunction function("cspark_exact_range_key",{value->return_type},d::LogicalType::HUGEINT,exact_range_key);
                 function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;

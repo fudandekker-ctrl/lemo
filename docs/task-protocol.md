@@ -355,3 +355,7 @@ v45在每个节点的rows_frame段之后、sort段之前追加`offset_windows <c
 v59在每个节点既有range_frame段之后追加两行`calendar_offset PRESENT [MONTHS DAYS MICROS INFINITY]`，依次表示start/end；无RANGE帧也写两个0。MONTHS/DAYS为有检查的有符号int32、MICROS为int64，INFINITY仅-1/0/+1且非零时有限分量必须全零。只有WindowRange、恰好一个DATE/TIMESTAMP排序键、PRECEDING/FOLLOWING对应有偏移的形状准入；与numeric offsets及ROWS/GROUPS互斥。v1–v58布局及类型枚举不变，旧版本不能携带日历偏移，新接收端继续按原版本解码。
 
 master新造片段保留最低59，AQE严格比较包括四分量和两端存在性；保存计划记录自有分量，任务内原生回调和窗口变体不进入wire。BoundPlan/Task/ExecutionPlan/Remote外层版本不变，须部署匹配frontend/master/Worker，未验证混合版本滚动升级。不是公共INTERVAL列存储能力，参见[标准设计](design/README.md#calendar-range-v59)。
+
+### LocalPlan v60 TIME RANGE
+
+v60复用v59的两条calendar_offset段，新增TIME排序键的INTERVAL偏移准入；字段数、符号范围、互斥与端点约束不变，TIME版本不足60拒绝。月/日保留原值供严格计划身份比较，但TIME边界只使用微秒/无穷分量；执行规则见[标准设计](design/README.md#time-range-v60)。master新片段、持久图及恢复保持最低60，旧接收端拒绝未知版本，不降级为普通TIME加法或静默改成按日回绕。公共19类型、BoundPlan/Task/ExecutionPlan/Remote版本不变，未验证混合部署。

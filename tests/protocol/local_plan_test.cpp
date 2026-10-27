@@ -80,6 +80,14 @@ int main() {
             auto malformed=wire;const auto offset=malformed.find("calendar_offset 1 1 -30");require(offset!=std::string::npos,"calendar wire fixture");malformed.replace(offset,std::string("calendar_offset 1 1 -30").size(),"calendar_offset 1 2147483648 -30");
             bool rejected=false;try{decode_local_plan(malformed);}catch(const std::exception &){rejected=true;}require(rejected,"oversized calendar component admitted");
         }
+        {
+            Schema schema{{1,"key",{TypeKind::Time},true}};LocalPlan plan;plan.version=60;plan.inputs={{0,schema}};LocalPlanNode input;input.schema=schema;
+            LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRange;window.children={0};window.schema=schema;window.sort_keys={{column(0,schema[0]),false,true}};
+            window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({2,"n",{},false});
+            LocalRangeFrame frame;frame.start=LocalWindowBoundary::Preceding;frame.start_calendar=LocalCalendarOffset{INT32_MIN,-3,1,0};window.range_frame=frame;plan.nodes={input,window};plan.outputs={{0,1,true}};
+            const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"TIME RANGE v60 exact offsets roundtrip");
+            plan.version=59;bool rejected=false;try{encode_local_plan(plan);}catch(const std::exception &){rejected=true;}require(rejected,"TIME RANGE accepted before v60");
+        }
         for(auto kind:{TypeKind::Float,TypeKind::Double}){
             Schema schema{{1,"key",{kind},true}};
             LocalPlan plan;plan.version=56;plan.inputs={{0,schema}};

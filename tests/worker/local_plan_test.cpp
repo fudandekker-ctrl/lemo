@@ -98,6 +98,21 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
         const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")",expected="SELECT *,1::BIGINT count FROM read_parquet("+sql_string(source.string())+")";
         require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"calendar zero/NULL/infinite peers/EXCLUDE TIES across chunks");
     }
+    for(bool huge:{false,true}){
+        const Schema fields{{1,"id",{TypeKind::Integer},false},{2,"tm",{TypeKind::Time},true}};
+        const auto source=directory/(std::string("time-range-")+(huge?"huge":"zero")+".parquet"),output=directory/(std::string("time-range-result-")+(huge?"huge":"zero")+".parquet");
+        executor.query("COPY (SELECT i::INTEGER id,CASE WHEN i%11=0 THEN NULL WHEN i%13=0 THEN TIME '24:00:00' ELSE CAST(TIMESTAMP '1970-01-01'+(i%7)*INTERVAL '1 microsecond' AS TIME) END tm FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+        LocalPlan plan;plan.version=60;plan.inputs={{0,fields}};LocalPlanNode input;input.schema=fields;
+        LocalPlanNode window;window.id=1;window.kind=LocalNodeKind::WindowRange;window.children={0};window.schema=fields;window.sort_keys={{column(0,fields[1]),false,true}};
+        window.aggregates={{LocalAggregateKind::CountStar,{}}};window.schema.push_back({3,"n",{},false});window.window_values={{LocalValueWindowKind::Last,column(0,fields[1]),{}}};window.schema.push_back({4,"v",{TypeKind::Time},true});
+        window.window_exclusion=huge?LocalWindowExclusion::NoOthers:LocalWindowExclusion::Ties;LocalRangeFrame frame;frame.start=LocalWindowBoundary::Preceding;frame.end=LocalWindowBoundary::Following;
+        frame.start_calendar=LocalCalendarOffset{-2,-10,huge?INT64_MAX:0,0};frame.end_calendar=frame.start_calendar;window.range_frame=frame;
+        plan.nodes={input,window};plan.outputs={{0,1,true}};plan=decode_local_plan(encode_local_plan(plan));
+        {ParquetOutputWriter writer(executor,window.schema,{output});executor.query(bind_local_output(plan,{{0,{source.string()},false}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+        const auto table="read_parquet("+sql_string(source.string())+")",actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+        const auto expected=huge?"SELECT *,CASE WHEN tm IS NULL THEN (SELECT COUNT(*) FROM "+table+" WHERE tm IS NULL) ELSE (SELECT COUNT(*) FROM "+table+" WHERE tm IS NOT NULL) END n,CASE WHEN tm IS NULL THEN NULL::TIME ELSE TIME '24:00:00' END v FROM "+table:"SELECT *,1::BIGINT n,tm AS v FROM "+table;
+        require(executor.query("("+actual+" EXCEPT ALL ("+expected+")) UNION ALL (("+expected+") EXCEPT ALL "+actual+")").rows==0,"TIME RANGE month/day ignored, no wrap, exact huge offset, 24:00/NULL/peers across chunks");
+    }
     for(unsigned unit=0;unit<3;++unit){
         const Schema fields{{1,"id",{TypeKind::Integer},false},{2,"key",{TypeKind::Integer},true},{3,"m",{},true}};
         const auto source=directory/("empty-count-"+std::to_string(unit)+".parquet"),output=directory/("empty-count-result-"+std::to_string(unit)+".parquet");

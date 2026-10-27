@@ -348,3 +348,15 @@ C7记录的依赖问题已在实际业务路径复现：`SELECT id,COUNT(*) OVER
 最终聚焦`worker_local_plan/pg_calendar_range/pg_floating_range/pg_range_offsets/pg_window_values/pg_window_frames`6/6（255.73秒），日志`runs/sql-foundations/batch-c8-final-focused.log`。`pg_range_offsets`133条结果查询，包含96个新选行组合、错误value短路、忽略帧函数与旧精确边界/参数；制品`runs/pg-resident-qlb3tfz7/range-offsets-acceptance.json`同时记录非空和空帧共享图各三种停PG恢复（DAG不变、一次血缘修复及预算拒绝），没有用空帧图替换非空覆盖。Worker三种帧各6000行精确比较通过；日历94条、浮点、原有取值与GROUPS/EXCLUDE专项对最终相同制品通过。
 
 Python语法、218文件模块边界、文档变更本地链接及diff检查通过，最终构建无警告。未改协议/类型/依赖/测试注册，未扩大时限或降低数据/故障强度；只选受影响的原生窗口core与resident，不重跑未改的codec/master core或全仓回归。仍仅macOS单机多进程证据；本批结果域保护不能外推为可失败聚合参数的完整按需执行证明，其他需求域及TIME/TIMESTAMPTZ、SRF/UDF等原目标继续。
+
+## C9：TIME的INTERVAL RANGE偏移与LocalPlan v60
+
+固定PG17.4 date.c::in_range_time_interval明确不同于普通TIME±INTERVAL：月份/天数被忽略，只检查offset->time是否为负（同时覆盖负无穷），边界不按一天回绕；正向int64溢出时按比较方向返回。不能复用DATE/TIMESTAMP的整体interval符号或历法加减。本批将TIME键转任务私有精确HUGEINT微秒，并以同一宽域计算base±微秒；正无穷使用PG的INT64_MAX time分量，因此无需触发无意义的窄加法错误，也保留0/24:00区分。输入TIME仍沿既有0–24:00和微秒规则，公开类型未变，普通TIME/INTERVAL运算未因此开放。
+
+v60复用v59四分量子结构及字节布局；前端在TIME排序键下提升版本，公共校验拒绝旧版本TIME偏移，master新造片段及保存恢复保持60。Worker通用时间帧绑定按类型选择TIMESTAMP或私有HUGEINT，原生前缀游标、方向选择、排除前空域及惰性取值复用；没有PG业务执行、SQL重生成、替代规划/调度或新公共HUGEINT类型。原始月/日即使被TIME忽略仍保留于持久计划和AQE严格身份，未修改其值以迎合后端。
+
+原有calendar-range入口和oracle断言保留，新增time-range入口用同一未加载cspark的独立PG17.4作比较；恢复前停止两套PG。TIME专项70条结果，其中60个多函数形状逐列OID1083核对，覆盖1微秒、24:00、负月/日但非负微秒、同向空帧、25小时不回绕、INT64_MAX微秒、无穷及分区/升降序/NULL/EXCLUDE；另外验证按需MOD错误参数、NTH NULL索引、空/全NULL负微秒与LAG/LEAD组合。六个有效INTERVAL参数含INT32_MIN月份，NULL/负微秒/正月负微秒/负无穷各有错误边界，后两者原生PG为22013、cspark沿既有远端XX000。普通INTERVAL业务结果及未证明有限消费者门禁继续保持，不能以纯TIME边界不溢出外推所有窗口表达式的需求域已经闭环。
+
+最终`worker_local_plan/pg_time_range/pg_calendar_range/pg_floating_range/pg_range_offsets/dataset/pg_adapter/local_plan`8/8（192.19秒），日志`runs/sql-foundations/batch-c9-final-focused.log`。制品`runs/pg-resident-rakj8txt/time-range-acceptance.json`记录oracle已停止，selected/restart-lineage/budget均业务PG停止、DAG不变，一次血缘修复及预算拒绝沿原强度验证；TIME偏移保存为v60，未降级成v59。两组6000行分别检查负月/日零微秒的peer/EXCLUDE TIES，以及最大微秒跨午夜覆盖全部非NULL TIME域；计数与LAST_VALUE精确比较通过。首轮新TIME/core专项2/2（41.31秒）后扩展分区/负微秒错误及6000行，对最终产品再运行上述集合。
+
+最终构建无警告；新入口标签与resident debug隔离、Python语法、218文件模块边界、文档变更链接和diff检查通过。无依赖版本变化、未缩小数据或故障强度、未扩大时限；复用了未变的帧值/排除逻辑C8证据，未重复全仓回归。仍仅macOS单机多进程；TIMESTAMPTZ、复杂偏移/需求域及子查询/SRF/UDF等总目标继续。

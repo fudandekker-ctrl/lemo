@@ -110,6 +110,7 @@ struct LocalOutputPort {
     bool required = true;
 };
 struct LocalPlan {
+    // v60 admits TIME RANGE with the v59 calendar-offset layout.
     // v59 adds calendar INTERVAL offsets for DATE/TIMESTAMP RANGE frames.
     // v58 adds demand-evaluated scalar subquery cardinality checks.
     // v57 permits one complete input for VALUES row expressions.

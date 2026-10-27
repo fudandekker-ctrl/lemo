@@ -1306,7 +1306,7 @@ v51在相同描述/字节布局上允许已有受控表达式的可失败value/i
 
 GROUPS沿已有WindowRows的显式边界增加peer-group单位标记：偏移按完整排序元组等价类计数，CURRENT ROW包含当前peer组，端点裁到完整分区，允许合法空帧。固定非负BIGINT常量/外部参数沿ROWS准入，NULL/负数在派发前报错；不能剥去未经证明的窄转换。EXCLUDE显式区分NO OTHERS、CURRENT ROW、GROUP和TIES，分别保持原帧、去当前行、去当前peer组、去当前peer但保留当前行（仅当它原在帧内）；适用于现有整分区、ROWS、无偏移RANGE及GROUPS聚合。
 
-Worker绑定DuckDB1.4.3的GROUPS边界及exclude_clause，同spec排名/LAG仍忽略帧并保留自身完整分区语义。master沿窗口Hash/Gather保证完整peer域，不新增调度权威。正FOLLOWING起点继续沿既有私有COUNT作有界归一；该计数不受EXCLUDE影响。v48在rows_frame后携带单位并增加window_exclusion段，v1–47布局保持；校验、master新造片段版本、AQE严格比较和持久恢复均覆盖单位与排除模式。FIRST/LAST/NTH沿v49复用此帧契约；整数/DECIMAL RANGE偏移沿[v55](#exact-range-v55)，FLOAT/DOUBLE偏移沿[v56](#floating-range-v56)，DATE/TIMESTAMP的INTERVAL偏移沿[v59](#calendar-range-v59)接入，TIME/TIMESTAMPTZ及消费者需求域继续补齐；窗口DISTINCT/FILTER仍拒绝。实际证据见[持续交付](../work-items/sql-foundations.md)。
+Worker绑定DuckDB1.4.3的GROUPS边界及exclude_clause，同spec排名/LAG仍忽略帧并保留自身完整分区语义。master沿窗口Hash/Gather保证完整peer域，不新增调度权威。正FOLLOWING起点继续沿既有私有COUNT作有界归一；该计数不受EXCLUDE影响。v48在rows_frame后携带单位并增加window_exclusion段，v1–47布局保持；校验、master新造片段版本、AQE严格比较和持久恢复均覆盖单位与排除模式。FIRST/LAST/NTH沿v49复用此帧契约；整数/DECIMAL RANGE偏移沿[v55](#exact-range-v55)，FLOAT/DOUBLE偏移沿[v56](#floating-range-v56)，DATE/TIMESTAMP的INTERVAL偏移沿[v59](#calendar-range-v59)接入，TIME偏移沿[v60](#time-range-v60)接入，TIMESTAMPTZ及消费者需求域继续补齐；窗口DISTINCT/FILTER仍拒绝。实际证据见[持续交付](../work-items/sql-foundations.md)。
 
 <a id="empty-window-frame"></a>
 ### 空帧与排除前行域
@@ -1568,7 +1568,7 @@ v34复用v31 arguments段，无新字段，Correlation=12；必须恰好两个DO
 <a id="sql-capabilities-current-validation"></a>
 ### SQL能力当前实现与最终验证边界
 
-当前公共计划支持BoundPlan v4/v5、LocalPlan最高v58及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
+当前公共计划支持BoundPlan v4/v5、LocalPlan最高v60及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
 
 <a id="quantified-comparisons-v47"></a>
 ### 单列比较 ANY / ALL（LocalPlan v47）
@@ -1783,7 +1783,7 @@ v54在既有window_values描述追加Ntile=3，value是INTEGER桶表达式、无
 <a id="exact-range-v55"></a>
 ### RANGE数值偏移与一般非偏移边界（LocalPlan v55）
 
-LocalRangeFrame保存start/end及可选有类型常量偏移，与ROWS/GROUPS互斥；v55增加独立range_frame段，v1–54布局保持，旧接收端拒绝。offset仅用于PRECEDING/FOLLOWING，偏移表达式无输入列引用。PG保留绑定和初始规划，adapter将WindowAgg的RANGE边界转换为自有描述；C++ master保持完整分区、稳定字段和版本，AQE精确比较边界及两个偏移。v55偏移为整数/固定DECIMAL，恰好一个数值排序键；FLOAT/DOUBLE已沿[v56](#floating-range-v56)扩展，DATE/TIMESTAMP的INTERVAL偏移见[v59](#calendar-range-v59)，TIME/TIMESTAMPTZ继续补齐。没有偏移的CURRENT ROW/UNBOUNDED组合不要求数值键，支持原有多键peer/无ORDER BY语义。
+LocalRangeFrame保存start/end及可选有类型常量偏移，与ROWS/GROUPS互斥；v55增加独立range_frame段，v1–54布局保持，旧接收端拒绝。offset仅用于PRECEDING/FOLLOWING，偏移表达式无输入列引用。PG保留绑定和初始规划，adapter将WindowAgg的RANGE边界转换为自有描述；C++ master保持完整分区、稳定字段和版本，AQE精确比较边界及两个偏移。v55偏移为整数/固定DECIMAL，恰好一个数值排序键；FLOAT/DOUBLE已沿[v56](#floating-range-v56)扩展，DATE/TIMESTAMP的INTERVAL偏移见[v59](#calendar-range-v59)，TIME沿[v60](#time-range-v60)接入，TIMESTAMPTZ继续补齐。没有偏移的CURRENT ROW/UNBOUNDED组合不要求数值键，支持原有多键peer/无ORDER BY语义。
 
 PG `in_range_int8_int8`在base±offset溢出时按真实边界比较，不应转成算术错误。Worker将整数/DECIMAL排序键映射为任务私有HUGEINT（DECIMAL使用原始未缩放整数，UBIGINT显式保留UINT64完整域），在十进制字符串上精确计算边界。超过所有公共数值键的阈值用±10^38哨兵表示；偏移先按排序键的十进制网格作方向一致的ceil/floor，再进行有符号运算，不先截断大偏移，也不经DOUBLE。例：NUMERIC(4,2)键的0.005 FOLLOWING起点需要上取整到下一格，终点需下取整，因此两者相同偏移可形成空帧。升降序比较都沿原生范围二分查找；NULL保持peer边界，非NULL键遇负偏移明确失败，NULL偏移失败，零输入不执行边界比较。
 
@@ -1803,11 +1803,20 @@ v56复用v55 LocalRangeFrame字节布局，新增浮点排序键/偏移准入；
 
 LocalRangeFrame在v59增加互斥的start_calendar/end_calendar：有符号int32月份、天数及int64微秒，另有-1/0/+1无穷标记；无穷时有限分量为零。仅接一个DATE或无时区TIMESTAMP排序键、INTERVAL字面量或外部参数，不增加公共INTERVAL列类型、Parquet存储或普通INTERVAL结果表达式。PG保留解析、函数权限、初始计划和每次Portal参数绑定；缓存验证不保留参数值，类型化月份不能折算成固定秒数。DATE字面量仍沿原有公元1–9999准入，时间计算沿既有PG/DuckDB有限范围检查；不宣称两引擎所有有限时间互相可表示。
 
-Worker按固定PG17.4 timestamp.c的月份（月底夹取）→天→微秒顺序计算，逐步检查范围；间隔非负按PG的30天月比较规则，以宽整数作符号判断。非NULL键遇负偏移报错，NULL键保持peer；远端负偏移/越界沿既有XX000，NULL偏移22004，不宣称补齐PG远端SQLSTATE映射。正无穷及与无穷base相消沿PG in_range支持函数处理。DATE在任务内提升到TIMESTAMP，公开字段仍为DATE。TIME/TIMESTAMPTZ及复杂偏移表达式尚未接通，不把Worker本地时区当作PG会话时区。
+Worker按固定PG17.4 timestamp.c的月份（月底夹取）→天→微秒顺序计算，逐步检查范围；间隔非负按PG的30天月比较规则，以宽整数作符号判断。非NULL键遇负偏移报错，NULL键保持peer；远端负偏移/越界沿既有XX000，NULL偏移22004，不宣称补齐PG远端SQLSTATE映射。正无穷及与无穷base相消沿PG in_range支持函数处理。DATE在任务内提升到TIMESTAMP，公开字段仍为DATE。TIME沿[v60](#time-range-v60)接入，TIMESTAMPTZ及复杂偏移表达式尚未接通，不把Worker本地时区当作PG会话时区。
 
 混合分量的非负间隔可能让实际边界跨向PRECEDING/FOLLOWING另一侧，且月底微秒可使连续排序行的原始边界回退。PG17.4 nodeWindowAgg.c的frame head/tail始终向前，并在每行更新辅助指针；因此先用原生前缀MAX（升序）或MIN（降序）保留该可观察边界，再用有条件保护的原生RANGE方向组合选择正确结果。相等边界仍使用完整peer模式，EXCLUDE由原生窗口作用于真实帧。DuckDB1.4.3交叉端点及EXCLUDE TIES的空域问题沿[排除前空帧契约](#empty-window-frame)统一修正；COUNT 0与其他聚合/取值NULL不能被未选窗口变体覆盖。
 
 FIRST/LAST/NTH可失败value继续只在实际选中的帧行求值；任务私有取值映射能携带方向选择表达式，不能误取某个未选窗口变体的列。排名、LAG/LEAD仍按完整排序分区。有限LIMIT消费者可能提前计算尚未请求的日历边界，当前明确拒绝该未证明安全的形状（包括重建排序属性），继续按需求域补齐；条件EXISTS也不能把可失败日历子图当作安全生产者。共享CTE、master完整分区、AQE严格比较、版本提升及保存恢复沿原有权威；不新增SQL执行旁路、规划器或调度器。布局见[任务协议](../task-protocol.md#localplan-v59-日历range偏移)，实际证据见[本任务](../work-items/sql-foundations.md)。
+
+<a id="time-range-v60"></a>
+### TIME的RANGE偏移（LocalPlan v60）
+
+v60沿v59的calendar_offset布局准入一个TIME排序键及INTERVAL偏移，不新增公共类型、外层协议或时区状态。固定PG17.4 date.c::in_range_time_interval只使用offset的time分量，月份/天数即使为负也忽略；负微秒（含负无穷）在非NULL键比较时报错。`1 day`与`24 hours`因此可能有不同帧结果，不能先将月/日折成秒，也不能按整体interval符号拒绝一个有效TIME偏移。NULL键仍按peers处理，零输入不执行边界比较，NULL偏移沿既有22004，远端偏移错误沿XX000。
+
+TIME键与边界在任务内映射为精确HUGEINT微秒；原0和24:00保持不同，公开字段仍为TIME。加减不按午夜回绕；超大或正无穷偏移按PG相应比较覆盖真实TIME域，不触发无意义的int64加法溢出或经过DOUBLE。PG正无穷interval的time分量为INT64_MAX，该映射用于帧比较，未开放普通TIME±INTERVAL表达式。原生窗口继续保留升降序、NULL位置、完整peers及EXCLUDE，帧取值/忽略帧函数沿原契约；v59前缀游标与C8排除前空域证明复用，所有私有宽整数在公开投影剔除。
+
+字面量和外部参数仍由PG解析，Portal按当前分量绑定；普通INTERVAL结果列仍拒绝。master片段保留最低60，v59及以前不得携带TIME日历偏移；v1–v59字节与含义保持，匹配二进制部署要求不变。有限消费者仍沿现有未证明需求域门禁，TIMESTAMPTZ时区规则与复杂偏移继续推进；不是全部时间RANGE或普通时间函数族完成声明。独立PG oracle、6000行与停PG恢复见[本批证据](../work-items/sql-foundations.md)。
 
 <a id="input-values-v57"></a>
 ### VALUES参数输入与行展开（LocalPlan v57）
