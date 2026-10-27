@@ -2,7 +2,9 @@
 
 已有Exchange语义复用、精确单键Hash沿用及分层设计截至`b3b2241`已快进合入main；Q14/Q64维持65/101与56/92 Stage/Task，单键沿用无额外结构收益。来源验收复用、本次静态检查及原始证据保留见[集成记录](../work-items/exchange-reuse-main-integration.md)。
 
-本轮继续减少 Q14 的重复分区：增加默认关闭的复合 Hash 沿用，并将 Master 当前登记的18项编译规则拆成独立 `--optimizer-rule NAME=on|off`。它追踪集合运算后隐藏分区键的有序列来源，Dataset 决策、RDD/执行图验证实际桶归属。原始 Q14 单开新规则 Stage 46→42，与规范化组合为37；Q64仍49，五组共10次原 SQL 均结果一致，未作稳定耗时收益结论。AQE 子策略尚未逐条拆开，仍受整体 AQE 开关控制。开关目录及当前验收见[任务记录](../work-items/q14-q64-exchange-closeout.md#compiler-switches)。
+初始自动 MapJoin 增加第19项编译规则 `auto-mapjoin`，默认关闭。固定来源统计沿安全Project/Filter保守传递，仅为Auto等值InnerJoin选择较小广播端、LeftSemiJoin选择右端，沿用Probe分布；未知/超限和显式Shuffle不改策略。原始Q14仅开启MapJoin Stage46→36、三项组合29；Q64 Stage49→27，最终原SQL32次结果一致。验收与同制品耗时对照见[任务记录](../work-items/q14-q64-exchange-closeout.md#initial-mapjoin)，AQE运行时与Join重排本轮不改。
+
+本轮继续减少 Q14 的重复分区：增加默认关闭的复合 Hash 沿用，并将当时 Master 登记的18项编译规则拆成独立 `--optimizer-rule NAME=on|off`。它追踪集合运算后隐藏分区键的有序列来源，Dataset 决策、RDD/执行图验证实际桶归属。原始 Q14 单开新规则 Stage 46→42，与规范化组合为37；Q64仍49，五组共10次原 SQL 均结果一致，未作稳定耗时收益结论。AQE 子策略尚未逐条拆开，仍受整体 AQE 开关控制。开关目录及当前验收见[任务记录](../work-items/q14-q64-exchange-closeout.md#compiler-switches)。
 
 安全投影规范化增加独立 `--projection-normalization on|off` 编译开关，默认关闭。实际 Q14 的主要阻断是旧批次每轮仅合并一处投影，16轮预算耗尽；新开关只批处理可证明安全的单消费者纯投影链，不修改全局预算或关闭已有 Exchange 复用。根因、边界及原 SQL 开关两种状态的实际验收见[任务记录](../work-items/q14-q64-exchange-closeout.md)。 本机 SF0.01 三轮交错测量显示：当前默认 Q14 请求中位数3.828秒，开启后4.791秒，规划中位数0.781→1.509秒；Q64未见稳定改善。规范化的重复规划成本仍待处理，保持默认关闭，不能把 Stage 减少直接等同提速。
 

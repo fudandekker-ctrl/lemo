@@ -467,7 +467,8 @@ const std::pair<const char *, bool PhysicalOptimizationOptions::*> physical_rule
     {"aggregate-hash-propagation",&PhysicalOptimizationOptions::aggregate_hash_propagation},
     {"exchange-reuse",&PhysicalOptimizationOptions::exchange_reuse},{"aggregate-exchange-reuse",&PhysicalOptimizationOptions::aggregate_exchange_reuse},
     {"bucket-reuse",&PhysicalOptimizationOptions::bucket_reuse},{"source-packing-reuse",&PhysicalOptimizationOptions::source_packing_reuse},
-    {"composite-hash-satisfaction",&PhysicalOptimizationOptions::composite_hash_satisfaction}};
+    {"composite-hash-satisfaction",&PhysicalOptimizationOptions::composite_hash_satisfaction},
+    {"auto-mapjoin",&PhysicalOptimizationOptions::auto_map_join}};
 }
 std::vector<std::pair<std::string,bool>> optimizer_rule_settings(const RelationalOptimizerOptions &options) {
     std::vector<std::pair<std::string,bool>> result;

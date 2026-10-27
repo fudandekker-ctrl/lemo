@@ -122,3 +122,13 @@ AVG、SUM、ScalarSubquery 和可能报错的已准入纯表达式不再被直�
 复合 Hash 的推导在 Dataset 物理准备完成：以有序列元组描述隐藏 `__cspark_partition_hash` 的值来源，通过精确直接投影、Filter 和保留左侧值的集合运算向后追踪。投影删除隐藏列后，若后续重算相同元组，且已有 Hash 要求已落实为相同桶数，可证明重复 Hash 要求已满足。未知表达式、不同顺序、计算列或桶数不匹配均保留 Exchange；不凭 Schema 相同或单源文件数量作分布推断，不新增物化或合并独立输出边界。
 
 公共纯辅助函数仅提供值来源和布局追踪。RDD 验证实际父分区映射，保存执行计划验证实际 Shuffle 桶所有权；集合匹配各侧仍须分别证明且布局一致。所有生产 Task 的复合键描述必须一致。校验不受优化开关控制，持久化计划不依赖编译时开关。
+
+### 初始自动 MapJoin
+
+`PhysicalOptimizationOptions::auto_map_join` 默认 false，通过同一 `--optimizer-rule auto-mapjoin=on|off` 登记入口控制。C++ Master 的关系到 Dataset 物理降低在 Auto 模式选择现有广播输入要求；RDD 继续落实完整广播与 Probe 分区，不新增执行算子、输出权威或持久化协议。关闭规则不推导此统计提示，显式 Shuffle/BroadcastRight 仍按调用方策略执行，AQE不变。
+
+只对普通等值 InnerJoin（含NULL安全等值键及残余谓词）和 LeftSemiJoin启用。内连接可广播任一侧，两侧都有来源统计时按 stored bytes、rows取较小者，同值优先左侧；SemiJoin只能广播右侧，避免重复/遗漏左侧行。其他outer/anti/mark/non-equi及Join树重关联不在本切片。RDD校验接受内连接任一侧完整广播，但拒绝两侧均广播；原有覆盖和发布检查不关闭。
+
+统计从已解析固定来源 `TableDefinition.statistics` 获取，仅沿不要求额外准入的Project/Filter传递；不折算列宽、不猜选择率，不通过Join/Aggregate/Union/Limit推测输出规模。候选需 stored bytes≤8MiB、rows≤100000、stored bytes×规划分区数≤64MiB。bytes是压缩文件量，不是解压后或Hash表内存，阈值仅为资源启发式；缺失或超限保留原Hash。决策说明记录build侧、来源规模和阈值。
+
+Probe直接输出字段保留已有Hash/Single属性，不保留顺序；Dataset的现有字段来源推导与RDD实际桶映射验证负责后继Hash满足。不凭原始文件数量推导分布，不因广播推断聚合结果或任意子图等价。实际独立输出边界和Exchange复用契约继续保留。

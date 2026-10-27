@@ -636,7 +636,7 @@ int main(int argc, char **argv) {
         {
             RelationalOptimizerOptions defaults;
             const auto settings=optimizer_rule_settings(defaults);
-            require(settings.size()==18,"optimizer rule registry incomplete");
+            require(settings.size()==19,"optimizer rule registry incomplete");
             for(const auto &entry:settings) {
                 auto changed=defaults;set_optimizer_rule(changed,entry.first,!entry.second);
                 const auto actual=optimizer_rule_settings(changed);
@@ -677,6 +677,65 @@ int main(int argc, char **argv) {
                 }
             }
             std::cout<<"PASS independent optimizer switches and composite Hash on/off: four chained set kinds, typed NULL/duplicate bags and real Stage reduction\n";
+        }
+        {
+            const Schema schema{{17,"k",{},true},{18,"v",{},true}};
+            auto make_bound=[&](bool semi,bool null_safe) {
+                BoundPlan bound;bound.format_version=4;bound.graph=BoundOperatorGraph{};auto &g=*bound.graph;
+                g.sources={{1,"map-left","l",TableDefinition({},schema)},{2,"map-right","r",TableDefinition({},schema)}};
+                g.operators.version=null_safe?26:14;g.operators.inputs={{1,schema},{2,schema}};
+                LocalPlanNode l;l.id=1;l.input_port=1;l.schema=schema;
+                auto r=l;r.id=2;r.input_port=2;
+                LocalPlanNode join;join.id=3;join.kind=semi?LocalNodeKind::LeftSemiJoin:LocalNodeKind::InnerJoin;join.children={1,2};
+                join.predicate=null_safe?scalar_expression("not",{scalar_expression("distinct_from",{column(0,schema[0]),column(1,schema[0])})}):comparison_expression("=",column(0,schema[0]),column(1,schema[0]));
+                for(unsigned side=0;side<(semi?1u:2u);++side)for(auto f:schema){join.expressions.push_back(column(side,f));f.id=71+join.schema.size();f.name=std::string(side?"r":"l")+f.name;join.schema.push_back(f);}
+                g.operators.nodes={l,r,join};g.operators.outputs={{0,3,true}};return bound;
+            };
+            const auto empty=root/"map-empty.parquet";
+            db.query("COPY (SELECT * FROM read_parquet("+sql_string(r.string())+") WHERE false) TO "+sql_string(empty.string())+" (FORMAT PARQUET)");
+            for(bool semi:{false,true})for(bool null_safe:{false,true})for(unsigned build=semi?1:0;build<2;++build)for(bool no_rows:{false,true})for(bool enabled:{false,true}) {
+                auto bound=make_bound(semi,null_safe);
+                if(null_safe) {
+                    auto &g=bound.graph->operators;
+                    LocalPlanNode filter;filter.id=5;filter.kind=LocalNodeKind::Filter;filter.children={build+1};filter.schema=schema;
+                    filter.predicate=comparison_expression("=",integer_expression(1),integer_expression(1));
+                    LocalPlanNode project;project.id=4;project.kind=LocalNodeKind::Project;project.children={5};project.schema=schema;
+                    for(const auto &field:schema)project.expressions.push_back(column(0,field));
+                    g.nodes[2].children[build]=4;g.nodes.push_back(filter);g.nodes.push_back(project);
+                }
+                TableDefinition left({a,b,a},schema),right({no_rows?empty:r},schema);
+                // Intentionally supplied planning hints, never an exact runtime size assertion.
+                left.statistics=TableStatistics{build==0?12u:200001u,build==0?1024u:16777216u};
+                right.statistics=TableStatistics{build==1?12u:200001u,build==1?1024u:16777216u};
+                RelationalOptimizerOptions options;options.physical.auto_map_join=enabled;options.remove_identity_project=false;
+                ScanPlanningOptions scan;scan.max_partition_bytes=1;
+                const auto compiled=compile_bound_graph(bound,{{"map-left",left},{"map-right",right}},3,JoinStrategy::Auto,scan,options);
+                const auto &choice=compiled.bindings.back().decision;
+                require((choice.inputs[build].distribution==DataDistribution::Broadcast)==enabled,"MapJoin selected wrong build side or ignored switch");
+                size_t hashes=0,broadcasts=0;for(const auto &stage:compiled.plan.stages)for(const auto &e:stage.exchanges){hashes+=e.kind==ExchangeKind::Hash;broadcasts+=e.kind==ExchangeKind::Broadcast;}
+                require(hashes==(enabled?0u:2u) && broadcasts==(enabled?1u:0u),"initial MapJoin did not replace Hash Exchanges");
+                const auto label=std::to_string(semi)+std::to_string(null_safe)+std::to_string(build)+std::to_string(no_rows)+std::to_string(enabled);
+                NetworkCoordinator coordinator(root/("map-"+label),{server.endpoint()});
+                const auto output=coordinator.execute(decode_plan(encode_plan(compiled.plan,"map"),"map"));
+                const auto left_files="["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"]";
+                const auto expected="SELECT l.k,l.v"+std::string(semi?"":",r.k,r.v")+" FROM read_parquet("+left_files+") l "+(semi?"SEMI JOIN ":"JOIN ")+"read_parquet("+sql_string((no_rows?empty:r).string())+") r ON l.k "+(null_safe?"IS NOT DISTINCT FROM":"=")+" r.k";
+                const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+                require(db.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,"MapJoin changed NULL/duplicate/empty bag semantics");
+            }
+            for(unsigned guard=0;guard<7;++guard) {
+                auto bound=make_bound(false,false);TableDefinition left({a},schema),right({r},schema);
+                if(guard!=0)right.statistics=TableStatistics{12,1024};
+                if(guard==1)right.statistics->rows=100001;
+                if(guard==2)right.statistics->data_bytes=8388609;
+                if(guard==3)right.statistics->data_bytes=8388608; // 16-way fanout exceeds transfer hint budget.
+                if(guard==6)bound.graph->operators.nodes[2].kind=LocalNodeKind::LeftJoin;
+                if(guard==5){auto &g=bound.graph->operators;auto filter=g.nodes[1];filter.id=4;filter.input_port=0;filter.kind=LocalNodeKind::Filter;filter.children={2};filter.predicate=comparison_expression(">",cast_expression(column(0,schema[1]),{TypeKind::Integer}),integer_expression(0));g.nodes.push_back(filter);g.nodes[2].children[1]=4;}
+                RelationalOptimizerOptions options;options.physical.auto_map_join=true;
+                const auto planned=plan_bound_graph(bound,{{"map-left",left},{"map-right",right}},guard==3?16:3,guard==4?JoinStrategy::Shuffle:JoinStrategy::Auto,options);
+                const auto &choice=planned.bindings.back().decision;
+                require(choice.inputs[0].distribution==DataDistribution::Hash && choice.inputs[1].distribution==DataDistribution::Hash,"MapJoin ignored missing/large/fallible/forced-Shuffle guard");
+            }
+            std::cout<<"PASS initial MapJoin on/off: both inner build sides, SemiJoin, NULL-safe keys, empty/duplicate bags, size guards and explicit Shuffle\n";
         }
         if(argc==2 && std::string(argv[1])=="--exchange-reuse-only"){
             std::cout<<"artifacts="<<root<<'\n';return 0;

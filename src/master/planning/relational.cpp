@@ -23,6 +23,52 @@ uint32_t projected_field(const LocalPlanNode &node, uint32_t input_field) {
     }
     return 0;
 }
+// Size hints describe a fixed source bag. Do not invent selectivity or carry
+// estimates through joins/aggregates, where cardinality may multiply. Checked
+// expressions retain their existing evaluation boundary.
+std::optional<TableStatistics> source_size_hint(const BoundGraphView &view,const LocalPlanNode &node,
+    const TableCatalog &sources,const std::map<uint32_t,std::optional<TableStatistics>> &hints) {
+    if(node.kind==LocalNodeKind::Input) {
+        const auto actual=sources.find(view.source(node.input_port).table);
+        if(actual!=sources.end())return actual->second.statistics;
+    } else if(node.children.size()==1 && (node.kind==LocalNodeKind::Project || node.kind==LocalNodeKind::Filter)) {
+        if(node.predicate && expression_requires_acceptance(*node.predicate))return {};
+        if(std::any_of(node.expressions.begin(),node.expressions.end(),[](const auto &e){return expression_requires_acceptance(e);}))return {};
+        return hints.at(node.children[0]); // Keep full rows/bytes; no guessed reduction.
+    }
+    return {};
+}
+void choose_map_join(const LocalPlanNode &node,const std::vector<RelationalProperties> &inputs,
+    const std::map<uint32_t,std::optional<TableStatistics>> &hints,uint32_t partitions,RelationalDecision &decision) {
+    const bool inner=node.kind==LocalNodeKind::InnerJoin;
+    if(!inner && node.kind!=LocalNodeKind::LeftSemiJoin)return;
+    if(!node.predicate || !equi_join_keys(*node.predicate))return;
+    std::optional<unsigned> build;
+    for(unsigned side=inner?0:1;side<2;++side) {
+        const auto &hint=hints.at(node.children[side]);
+        if(!hint || hint->data_bytes>8*1024*1024 || hint->rows>100000 ||
+            hint->data_bytes>(64*1024*1024)/partitions)continue;
+        if(!build || std::tie(hint->data_bytes,hint->rows)<
+            std::tie(hints.at(node.children[*build])->data_bytes,hints.at(node.children[*build])->rows))build=side;
+    }
+    if(!build)return;
+    const unsigned probe=1-*build;const auto &size=*hints.at(node.children[*build]);
+    decision.implementation=inner?RelationalImplementation::BroadcastHashJoin:RelationalImplementation::BroadcastLeftJoin;
+    decision.inputs={{DataDistribution::Preserve,0},{DataDistribution::Preserve,0}};
+    decision.inputs[*build].distribution=DataDistribution::Broadcast;
+    decision.output={};
+    if(single(inputs[probe]))decision.output.partitioning=OutputPartitioning::Single;
+    else if(inputs[probe].partitioning==OutputPartitioning::Hash) {
+        for(size_t i=0;i<node.expressions.size();++i) {
+            const auto &e=node.expressions[i];
+            if(e->kind==ExpressionKind::Column && e->relation_id==probe && e->column_id==inputs[probe].key_field) {
+                decision.output.partitioning=OutputPartitioning::Hash;decision.output.key_field=node.schema[i].id;break;
+            }
+        }
+    }
+    decision.reason="auto MapJoin build="+std::to_string(*build)+" stored_bytes="+std::to_string(size.data_bytes)+
+        " rows_upper="+std::to_string(size.rows)+" limits=8388608_stored_bytes,100000_rows,67108864_estimated_transfer_bytes; preserve probe distribution";
+}
 LocalPlan physical_fragment(const LocalPlanNode &node,const std::vector<Schema> &schemas,uint32_t version) {
     LocalPlan result; result.version=version;
     for(uint32_t i=0;i<schemas.size();++i){
@@ -257,6 +303,7 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
     auto optimized = optimize_bound_graph(plan, optimizer);
     BoundGraphView view(optimized.plan); GraphBuilder builder;builder.graph.optimizations=optimizer.physical;
     RelationalPlanningResult result; std::map<uint32_t, uint32_t> datasets;
+    std::map<uint32_t,std::optional<TableStatistics>> size_hints;
     std::map<uint32_t, RelationalProperties> properties; std::ostringstream reasons;
     result.rewrites = std::move(optimized.changes); result.identity_aliases = std::move(optimized.aliases);
     // Fuse only an exclusively consumed immediate Sort+finite Limit. A Sort
@@ -300,6 +347,10 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
             decision.fused_sort=node.children[0];decision.local_top_k=top_k_limits.at(id);
             decision.reason="local TopK="+std::to_string(*decision.local_top_k)+" candidates; Gather then global Sort/Limit; fused sort="+std::to_string(*decision.fused_sort);
         }else decision = select_relational_implementation(view, id, children, strategy);
+        if(strategy==JoinStrategy::Auto && optimizer.physical.auto_map_join) {
+            size_hints.emplace(id,source_size_hint(view,node,sources,size_hints));
+            choose_map_join(node,children,size_hints,partitions,decision);
+        }
         if(!optimizer.physical.single_satisfaction && (node.kind==LocalNodeKind::Sort || node.kind==LocalNodeKind::Limit) && !top_k)
             decision.inputs[0]={DataDistribution::Gather,0};
         uint32_t dataset;

@@ -298,7 +298,7 @@ void validate_rdd_graph(const RDDGraph &graph) {
             }
             return true;
         };
-        if(broadcast(r))require(!broadcast(l),"both Join inputs are Broadcast");
+        if(broadcast(l) || broadcast(r))require(!(broadcast(l) && broadcast(r)),"both Join inputs are Broadcast");
         else {
             auto ll=local_layout(op,node.children[0],{left->column_id},0),rr=local_layout(op,node.children[1],{right->column_id},0);
             require(ll && rr && *ll==*rr,"Join key distribution/layout/partition mapping mismatch");

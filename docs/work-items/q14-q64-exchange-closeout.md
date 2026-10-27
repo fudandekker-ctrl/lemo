@@ -2,8 +2,30 @@
 
 当前分支 `codex/q14-q64-exchange` 从本地 main `c01c4db` 开始；工作目录 `/Users/dekker/.codex/worktrees/2616/cspark`。本轮按用户要求实施 Dataset 物理准备及可证明的 Q14/Q64 交换消除，仅做基本功能与这两条原始 SQL 验证。总体契约见[标准设计](../design/README.md)，职责见[数据描述与规划分层](../design/data-description.md)。
 
+<a id="initial-mapjoin"></a>
+## 当前：初始自动 MapJoin
+
+按用户确认，本切片先做执行前MapJoin，AQE维持原状。新增独立 `--optimizer-rule auto-mapjoin=on|off`，默认off，登记规则总数19。开启仅影响Auto：等值InnerJoin可广播较小的任一侧，LeftSemiJoin只广播右侧；显式Shuffle不覆盖。完整数据行袋、NULL安全键和残余谓词保持原算子语义。输出保留Probe直接字段的Hash/Single属性与具体分区编号，顺序不作保证。
+
+规模提示只用固定来源TableDefinition统计，沿不需额外准入的Project/Filter保守传递完整来源rows/stored bytes；未知、可失败投影/过滤、Join/Aggregate/Union等阻断推测，不猜过滤比例或连接选择率。限制为8MiB stored bytes、100000行、stored bytes×规划分区数≤64MiB，任一超限保留Hash；统计是提示，不是解压后Hash表内存上限。此轮未引入新的统计采集/RPC、AQE触发、Join重关联或GroupingSets实现。
+
+选择范围：Dataset/BoundPlan契约、基本真实Worker的MapJoin on/off对照及现有Exchange场景、原始Q14/Q64。同制品进行默认/MapJoin/前两项优化/三项组合四组，AQE off，每组一轮预热、三轮计时，正反交错运行，核对实际Stage/Exchange及原SQL结果。只涉及两条原SQL，不跑99条或全仓CTest。开发阶段原SQL两组探测均ordered_equal，仅用于结构定位；开发fixture首次复制Input创建Filter时遗漏清空input_port，公共LocalPlan校验拒绝，修正fixture后基本场景通过，不是产品执行失败。
+
+|配置|Q14 Stage / Task / Exchange|Q64 Stage / Task / Exchange|Q14请求秒中位数〔范围〕|Q64请求秒中位数〔范围〕|
+|---|---|---|---|---|
+|默认|46 / 74 / 44|49 / 80 / 47|4.186〔3.837–4.485〕|3.193〔2.888–3.206〕|
+|仅 MapJoin|36 / 50 / 34|27 / 37 / 25|3.897〔3.466–4.133〕|2.271〔1.935–2.378〕|
+|前两项优化开启|37 / 57 / 35|49 / 80 / 47|4.427〔3.958–5.032〕|3.463〔3.249–3.497〕|
+|三项同时开启|29 / 40 / 27|27 / 37 / 25|4.744〔4.324–4.842〕|2.464〔1.841–2.479〕|
+
+default→mapjoin请求中位数变化：Q14 -6.9%，Q64 -28.9%。 previous-on→all-on请求中位数变化：Q14 +7.2%，Q64 -28.8%。
+
+最终构建、模块边界、Python语法、本地链接、CLI非法值及diff检查通过。Dataset/BoundPlan 2/2、基本真实Worker场景通过（24个新增MapJoin执行组合及7类规划门禁）；原有Exchange/投影/复合Hash场景同次验收。四组各1轮预热+3轮测量，共32次原SQL均ordered_equal，Q14为100行，Q64为空；基本fixture另覆盖非空/NULL/重复行。统计/数据/制品一致，AQE关闭；保存实际执行图的Stage/Exchange计数稳定。仅SF0.01、本机双Worker、3个计时样本，桌面活动未隔离，不能外推规模收益或物理多机；未运行99条、全仓CTest或AQE/恢复矩阵。默认仍关闭auto-mapjoin和前两项opt-in，不根据本次小样本自动启用。
+
+证据保留于本worktree `runs/initial-mapjoin/REPORT.md`、`summary.json`、`samples.json`、各会话report/telemetry和`artifacts/`。最终binary SHA256 `5fa939431ce92df06239dde906a3d7fa03e7ca4475a1eb91cd386d3b7a7eaf75`，PG module `912c763549349fbcf8cf4c4a8597ecad84b7ef5f4d81a17fcb7e2d1075109190`。
+
 <a id="compiler-switches"></a>
-## 当前：独立编译开关与复合 Hash 沿用（2026-10-27）
+## 上一切片：独立编译开关与复合 Hash 沿用（2026-10-27）
 
 本轮目标是继续减少 Stage，并能分别回退各项编译优化。新规则不改变完整生产计算等价、已有 Exchange 复用及独立输出边界原则。集合运算按多列隐藏 Hash 分发，输出投影删掉该隐藏列后，下一个集合运算又计算相同 Hash；旧证明只能跟踪单字段，不能识别前面的分区结果。新增默认关闭的 `composite-hash-satisfaction` 在 Dataset 物理准备中证明有序列元组及相同桶数，改走 Narrow；RDD 与保存执行图继续核对实际桶所有权，验证不随开关关闭。
 
@@ -48,7 +70,7 @@
 
 新规则单独省4个 Q14 Stage；规范化开启时进一步省2个。Q64这条路径没有新增机会。两项仍默认 off，未进行本轮稳定耗时重复测量，不据此撤回上一节记录的规范化负收益结论。原始 report、telemetry、制品副本及 SHA 摘要保留在本 worktree `runs/composite-hash-switches/REPORT.md`、`summary.json`、`artifacts.json`。最终 binary SHA256 `6388050a2fedc9562373ce4cfdeb01a1f49686d5b649c8c6cc045f6dc7dd671d`，PG module SHA256 `912c763549349fbcf8cf4c4a8597ecad84b7ef5f4d81a17fcb7e2d1075109190`。仅本机多进程/SF0.01证据，不代表全仓回归、99条 SQL 或物理多机验证。
 
-## 当前与 Spark 剩余差异：保存计划复核
+## MapJoin 实施前与 Spark 的差异：保存计划复核
 
 本次只读复核当前验收保存图，未重跑 SQL 或 Spark，未改变引擎。cspark 对照 `244d124` 制品的默认/两项 opt-in 均开启两种图；Spark 使用先前同 SQL、同 SF0.01 数据摘要核对的3.5.2默认及关闭广播事件日志。不能将历史 Spark 性能当成本轮同机性能测量。
 
