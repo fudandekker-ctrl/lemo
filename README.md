@@ -70,6 +70,8 @@ Catalog/Iceberg/S3 的完整集成验证还需要扩展、测试 Python 环境�
 
 AQE 默认开启；可在 `coordinator-serve` 启动命令追加 `--aqe off` 关闭新查询的自适应决策，`--aqe on` 显式开启。该选项不是 SQL 会话参数；任务校验、失败重试及既有恢复记录仍保留。
 
+Master 编译规则可分别使用 `--optimizer-rule NAME=on|off`，重复传入可组合控制，支持 `coordinator-serve`、`sql`、`explain`。例如 `--optimizer-rule composite-hash-satisfaction=on --optimizer-rule aggregate-exchange-reuse=off`。新增复合 Hash 沿用默认关闭，投影规范化也默认关闭；其余已登记规则默认开启。完整规则名、依赖关系和验收见[任务记录](docs/work-items/q14-q64-exchange-closeout.md#compiler-switches)。开关只影响新编译，保存计划的恢复仍执行原图；关闭优化不会关闭正确性检查或显式共享输出边界。AQE 仍由原有 `--aqe on|off` 整体控制，运行时子策略尚未逐条拆分。
+
 投影规范化默认关闭。可给 `coordinator-serve` 追加 `--projection-normalization on`，或在 `sql` / `explain` 命令使用同名选项；`off` 恢复本次新增规范化之前的规则流程，已有 AVG/SUM 等 Exchange 复用保持开启。该开关仅影响关系图的新编译，不是 SQL 会话参数；计划说明记录 `projection_normalization=on|off` 和 `normalization_rewrites` 次数。保存的执行图已经固定具体决策，重读/恢复按原图执行，不依赖重新打开该开关。规则范围、回退与 Q14/Q64 双状态验收见[任务记录](docs/work-items/q14-q64-exchange-closeout.md)。
 
 另一个终端一次部署 PG frontend（密码文件由部署者准备），随后直接使用 psql/libpq：

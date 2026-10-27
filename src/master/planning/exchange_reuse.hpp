@@ -13,7 +13,7 @@ namespace cspark::planning_detail {
 // Output attributes are normalized by ordinal; callers restore each read schema.
 class ExchangeEquivalence {
 public:
-    explicit ExchangeEquivalence(const RDDGraph &graph) {
+    explicit ExchangeEquivalence(const RDDGraph &graph):options_(graph.optimizations) {
         for (const auto &rdd : graph.rdds) rdds_.emplace(rdd.id, &rdd);
         for (const auto &op : graph.operators) for (const auto &output : op.outputs) producers_.emplace(output.rdd_id, &op);
         for (const auto &exchange : graph.exchanges) exchanges_.emplace(exchange.id, &exchange);
@@ -21,13 +21,14 @@ public:
     std::optional<std::string> key(const RDDExchange &exchange, bool compatible_buckets = false) {
         if (exchange.kind != ExchangeKind::Hash && exchange.kind != ExchangeKind::Broadcast &&
             exchange.kind != ExchangeKind::Gather) return {};
+        if(exchange.kind==ExchangeKind::Gather && !options_.aggregate_exchange_reuse)return {};
         const auto c = computation(exchange.rdd_id);
         if (!safe_.at(exchange.rdd_id)) return {};
         std::ostringstream out;
         const auto &fields = rdds_.at(exchange.rdd_id)->schema;
         const auto field = std::find_if(fields.begin(), fields.end(), [&](const auto &f) { return f.id == exchange.key_field; });
         const auto key_position = exchange.key_field ? std::distance(fields.begin(), field) + 1 : 0;
-        if (source_classes_.count(c)) {
+        if (options_.source_packing_reuse && source_classes_.count(c)) {
             // A direct source Exchange produces the bag of fixed source ranges,
             // independently of how those ranges were packed into scan tasks.
             // Keep computation() layout-sensitive for every downstream operator:
@@ -50,6 +51,7 @@ public:
         return out.str();
     }
 private:
+    PhysicalOptimizationOptions options_;
     std::map<uint32_t, const RDD *> rdds_;
     std::map<uint32_t, const RDDOperator *> producers_;
     std::map<uint32_t, const RDDExchange *> exchanges_;
@@ -64,7 +66,7 @@ private:
         for (const auto &f : fields) out << ' ' << f.id << ' ' << std::quoted(f.name) << ' '
             << unsigned(f.type.kind) << ' ' << f.type.precision << ' ' << f.type.scale << ' ' << f.nullable;
     }
-    static bool supported(const LocalPlan &plan) {
+    bool supported(const LocalPlan &plan) const {
         for (const auto &n : plan.nodes) {
             switch (n.kind) {
             case LocalNodeKind::Input: case LocalNodeKind::Filter: case LocalNodeKind::Project:
@@ -78,11 +80,25 @@ private:
             // dependency graph are part of the canonical computation. Checked
             // arithmetic is not a reason to reject an otherwise identical
             // producer: its evaluation domain and error boundary stay intact.
-            case LocalNodeKind::Aggregate: case LocalNodeKind::ScalarSubquery:
-            case LocalNodeKind::Empty: break;
+            case LocalNodeKind::Aggregate:
+                if(!options_.aggregate_exchange_reuse)for(const auto &a:n.aggregates)
+                    if(a.kind!=LocalAggregateKind::Count && a.kind!=LocalAggregateKind::CountStar &&
+                        a.kind!=LocalAggregateKind::Min && a.kind!=LocalAggregateKind::Max)return false;
+                break;
+            case LocalNodeKind::ScalarSubquery:case LocalNodeKind::Empty:
+                if(!options_.aggregate_exchange_reuse)return false;
+                break;
             // Ordering-sensitive operators need their own equivalence proof;
             // keep their consumers conservative rather than discarding order.
             default: return false;
+            }
+            if(!options_.aggregate_exchange_reuse) {
+                if(n.predicate && expression_requires_acceptance(*n.predicate))return false;
+                for(const auto &e:n.expressions)if(expression_requires_acceptance(e))return false;
+                for(const auto &a:n.aggregates) {
+                    if(a.argument && expression_requires_acceptance(*a.argument))return false;
+                    for(const auto &e:a.arguments)if(expression_requires_acceptance(e))return false;
+                }
             }
         }
         return true;

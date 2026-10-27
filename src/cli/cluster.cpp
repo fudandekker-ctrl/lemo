@@ -73,6 +73,11 @@ bool run_cluster_cli(int argc,char **argv) {
         for(int i=4;i<argc;i+=2) {
             const std::string option=argv[i],value=argv[i+1];
             if(option=="--advertise-host")advertise=value;
+            else if(option=="--optimizer-rule") {
+                const auto equal=value.find('=');require(equal!=std::string::npos,"--optimizer-rule requires NAME=on|off");
+                const auto state=value.substr(equal+1);require(state=="on" || state=="off","--optimizer-rule requires NAME=on|off");
+                cspark::set_optimizer_rule(optimizer,value.substr(0,equal),state=="on");
+            }
             else if(option=="--projection-normalization"){require(value=="on" || value=="off","--projection-normalization requires on or off");optimizer.projection_normalization=value=="on";}
             else if(option=="--aqe"){require(value=="on" || value=="off","--aqe requires on or off");execution_options.aqe_enabled=value=="on";}
             else if(option=="--catalog")catalog_endpoint=cspark::Endpoint::parse(value);

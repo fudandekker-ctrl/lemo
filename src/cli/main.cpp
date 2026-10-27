@@ -274,6 +274,11 @@ void run_sql_cli(int argc, char **argv) {
         else if (insert && key == "--timestamp-ms" && !timestamp_ms) timestamp_ms = positive(value);
         else if (insert && key == "--write-directory" && write_directory.empty() && !value.empty()) write_directory = fs::absolute(value).lexically_normal();
         else if (insert && key == "--s3-prefix" && s3_prefix.empty() && !value.empty()) s3_prefix = value;
+        else if (key == "--optimizer-rule") {
+            const auto equal=value.find('=');
+            if(equal==std::string::npos || (value.substr(equal+1)!="on" && value.substr(equal+1)!="off"))throw std::invalid_argument("--optimizer-rule requires NAME=on|off");
+            cspark::set_optimizer_rule(optimizer,value.substr(0,equal),value.substr(equal+1)=="on");
+        }
         else if (key == "--projection-normalization") {
             if(value!="on" && value!="off")throw std::invalid_argument("--projection-normalization requires on or off");
             optimizer.projection_normalization=value=="on";

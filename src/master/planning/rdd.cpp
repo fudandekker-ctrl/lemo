@@ -74,7 +74,7 @@ void split_source(RDD &result,const TableDefinition &source,const ScanPlanningOp
 }
 RDDGraph plan_rdds(const DatasetGraph &data,uint32_t partitions,ScanPlanningOptions scan) {
     validate_dataset_graph(data);scan.validate();require(partitions>0 && partitions<=10000,"partition count");
-    RDDGraph graph;graph.strategy_reason=data.strategy_reason;
+    RDDGraph graph;graph.strategy_reason=data.strategy_reason;graph.optimizations=data.optimizations;
     std::map<uint32_t,const Dataset *> datasets;
     std::map<uint32_t,const DatasetOperator *> producers;
     std::map<uint32_t,size_t> rdds;
@@ -144,7 +144,7 @@ RDDGraph plan_rdds(const DatasetGraph &data,uint32_t partitions,ScanPlanningOpti
                     return prior.rdd_id==exchange.rdd_id && prior.kind==exchange.kind &&
                         prior.buckets==exchange.buckets && prior.key_field==exchange.key_field;
                 });
-                if(shared!=graph.exchanges.end())dependency.exchange=shared->id;
+                if(data.optimizations.exchange_reuse && shared!=graph.exchanges.end())dependency.exchange=shared->id;
                 else {dependency.exchange=exchange.id;graph.exchanges.push_back(exchange);}
             }
             physical.inputs.push_back(std::move(dependency));

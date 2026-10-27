@@ -463,6 +463,17 @@ int main(int argc, char **argv) {
                 const auto choices=prepare_exchange_reuse(rdds);
                 size_t aliased=0;for(const auto &choice:choices)aliased+=choice.first!=choice.second;
                 require(aliased==((mode<2 || mode==5)?2u:mode==4?1u:0u),"bucket reuse ignored divisibility or source proof");
+                if(mode==0 || mode==5) {
+                    for(unsigned gate=0;gate<3;++gate) {
+                        auto disabled=rdds;
+                        if(gate==0)disabled.optimizations.exchange_reuse=false;
+                        if(gate==1)disabled.optimizations.bucket_reuse=false;
+                        if(gate==2)disabled.optimizations.source_packing_reuse=false;
+                        if(gate==2 && mode!=5)continue;
+                        const auto independent=prepare_exchange_reuse(disabled);
+                        require(std::all_of(independent.begin(),independent.end(),[](const auto &p){return p.first==p.second;}),"disabled reuse rule still selected a representative");
+                    }
+                }
                 const auto compiled=compile_rdd_graph(rdds);
                 size_t hashes=0;for(const auto &stage:compiled.stages)for(const auto &exchange:stage.exchanges)
                     if(exchange.kind==ExchangeKind::Hash){++hashes;if(mode<2)require(exchange.buckets==4,"reuse built smaller producer first");}
@@ -559,6 +570,11 @@ int main(int argc, char **argv) {
                     if(exchange.rdd_id==right)re=exchange.id;
                 }
                 require(le && re && ((choices.at(le)==choices.at(re))==equal),"complete producer equivalence lost aggregate/argument/filter/DISTINCT identity");
+                if(mode==0) {
+                    auto disabled=rdds;disabled.optimizations.aggregate_exchange_reuse=false;
+                    const auto independent=prepare_exchange_reuse(disabled);
+                    require(independent.at(le)!=independent.at(re),"disabled aggregate reuse still shared AVG");
+                }
                 const auto plan=compile_rdd_graph(rdds);
                 if(equal) {
                     auto independent=rdds;for(auto &rdd:independent.rdds)rdd.source_identity.clear();
@@ -616,6 +632,51 @@ int main(int argc, char **argv) {
                 if(failed)require(!fs::exists(directory/"result.parquet"),"failed projection published result");
             }
             std::cout<<"PASS projection normalization on/off: long chains, typed NULLs, conservative metadata, error/filter, narrowing, multi-consumer/shared and LIMIT boundaries\n";
+        }
+        {
+            RelationalOptimizerOptions defaults;
+            const auto settings=optimizer_rule_settings(defaults);
+            require(settings.size()==18,"optimizer rule registry incomplete");
+            for(const auto &entry:settings) {
+                auto changed=defaults;set_optimizer_rule(changed,entry.first,!entry.second);
+                const auto actual=optimizer_rule_settings(changed);
+                for(size_t i=0;i<settings.size();++i)
+                    require(actual[i].second==(settings[i].first==entry.first?!settings[i].second:settings[i].second),"optimizer switches are coupled");
+            }
+            bool rejected=false;try{set_optimizer_rule(defaults,"unknown",false);}catch(const std::invalid_argument &){rejected=true;}
+            require(rejected,"unknown optimizer rule accepted");
+            const auto left=root/"composite-left.parquet",right=root/"composite-right.parquet",third=root/"composite-third.parquet";
+            const std::string values="SELECT k::VARCHAR k,v::DECIMAL(20,2) v,d::DATE d FROM (VALUES ('a',1.25,'2000-01-01'),('a',1.25,'2000-01-01'),(NULL,3.75,NULL),(NULL,NULL,NULL),('b',2.50,NULL)) t(k,v,d)";
+            db.query("COPY ("+values+") TO "+sql_string(left.string())+" (FORMAT PARQUET)");
+            db.query("COPY ("+values+" LIMIT 4) TO "+sql_string(right.string())+" (FORMAT PARQUET)");
+            db.query("COPY ("+values+" OFFSET 1) TO "+sql_string(third.string())+" (FORMAT PARQUET)");
+            for(auto kind:{LocalNodeKind::Intersect,LocalNodeKind::IntersectAll,LocalNodeKind::Except,LocalNodeKind::ExceptAll}) {
+                size_t off_stages=0;
+                for(bool enabled:{false,true}) {
+                    auto bound=relational_set_fixture(kind);auto &g=*bound.graph;
+                    const auto schema=g.sources.front().definition.schema;
+                    g.sources.push_back({4,"third","c",TableDefinition({},schema)});g.operators.inputs.push_back({4,schema});
+                    auto input=g.operators.nodes[0];input.id=4;input.input_port=4;
+                    auto set=g.operators.nodes[2];set.id=5;set.children={3,4};
+                    g.operators.nodes.push_back(input);g.operators.nodes.push_back(set);g.operators.outputs={{0,5,true}};
+                    RelationalOptimizerOptions options;options.physical.composite_hash_satisfaction=enabled;
+                    // This rule must work independently of ordinary single-field satisfaction.
+                    options.physical.hash_satisfaction=false;
+                    const TableCatalog tables{{"left",TableDefinition({left},schema)},{"right",TableDefinition({right},schema)},{"third",TableDefinition({third},schema)}};
+                    ScanPlanningOptions scan;scan.max_partition_bytes=1;
+                    const auto compiled=compile_bound_graph(bound,tables,3,JoinStrategy::Auto,scan,options);
+                    if(!enabled)off_stages=compiled.plan.stages.size();
+                    else require(compiled.plan.stages.size()<off_stages,"composite Hash rule did not reduce Stages");
+                    const auto name=std::to_string(static_cast<unsigned>(kind))+(enabled?"-on":"-off");
+                    NetworkCoordinator coordinator(root/("composite-"+name),{server.endpoint()});
+                    const auto output=coordinator.execute(decode_plan(encode_plan(compiled.plan,"composite"),"composite"));
+                    const std::string op=kind==LocalNodeKind::Intersect?" INTERSECT ":kind==LocalNodeKind::IntersectAll?" INTERSECT ALL ":kind==LocalNodeKind::Except?" EXCEPT ":" EXCEPT ALL ";
+                    const auto expected="(SELECT * FROM read_parquet("+sql_string(left.string())+")"+op+"SELECT * FROM read_parquet("+sql_string(right.string())+"))"+op+"SELECT * FROM read_parquet("+sql_string(third.string())+")";
+                    const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+                    require(db.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,"composite Hash changed NULL/duplicate set semantics");
+                }
+            }
+            std::cout<<"PASS independent optimizer switches and composite Hash on/off: four chained set kinds, typed NULL/duplicate bags and real Stage reduction\n";
         }
         if(argc==2 && std::string(argv[1])=="--exchange-reuse-only"){
             std::cout<<"artifacts="<<root<<'\n';return 0;

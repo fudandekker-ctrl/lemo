@@ -1,5 +1,6 @@
 #include "cspark/master/planning.hpp"
 #include "exchange_reuse.hpp"
+#include "cspark/plan/partition_keys.hpp"
 
 #include <map>
 #include <algorithm>
@@ -20,14 +21,15 @@ void require(bool condition, const char *message) {
 // alternative single-column key using the runtime's fixed Hash/bucket rule.
 using HashFields = std::set<uint32_t>;
 std::map<uint32_t,HashFields> output_hash_fields(const LocalPlan &plan,
-    const std::map<uint32_t,HashFields> &inputs) {
+    const std::map<uint32_t,HashFields> &inputs,const PhysicalOptimizationOptions &options) {
     std::map<uint32_t,HashFields> outputs;
     // Restrict propagation to the first supported slice. Shared field-origin
     // tracing is also used by validate_rdd_graph; it proves identity, not layout.
-    const bool supported = std::all_of(plan.nodes.begin(),plan.nodes.end(),[](const auto &node) {
+    const bool supported = std::all_of(plan.nodes.begin(),plan.nodes.end(),[&](const auto &node) {
         return node.kind == LocalNodeKind::Input || node.kind == LocalNodeKind::Filter ||
             node.kind == LocalNodeKind::Project || node.kind == LocalNodeKind::InnerJoin ||
-            node.kind == LocalNodeKind::LeftSemiJoin || node.kind == LocalNodeKind::Aggregate;
+            (options.semi_hash_propagation && node.kind == LocalNodeKind::LeftSemiJoin) ||
+            (options.aggregate_hash_propagation && node.kind == LocalNodeKind::Aggregate);
     });
     for (const auto &output : plan.outputs) {
         auto &fields = outputs[output.id];
@@ -105,6 +107,32 @@ DatasetPhysicalPreparation prepare_dataset_physical(const DatasetGraph &graph, u
     for (const auto &data : graph.datasets) datasets.emplace(data.id, &data);
     for (const auto &op : graph.operators)
         for (const auto &output : op.outputs) producers.emplace(output.dataset_id, &op);
+    std::map<std::pair<uint32_t,PartitionKeyFields>,bool> composite_proofs;
+    std::function<bool(uint32_t,const PartitionKeyFields &,uint32_t,unsigned)> clustered;
+    clustered=[&](uint32_t id,const PartitionKeyFields &keys,uint32_t buckets,unsigned depth) {
+        if(depth>=256 || keys.size()<2 || result.outputs.at(id).buckets!=buckets)return false;
+        const auto cache=std::make_pair(id,keys);const auto prior=composite_proofs.find(cache);
+        if(prior!=composite_proofs.end())return prior->second;
+        const auto producer=producers.find(id);if(producer==producers.end())return false;
+        const auto &op=*producer->second;
+        const bool supported=std::all_of(op.computation.nodes.begin(),op.computation.nodes.end(),[](const auto &n){
+            return n.kind==LocalNodeKind::Input || n.kind==LocalNodeKind::Project || n.kind==LocalNodeKind::Filter || partition_set_node(n.kind);
+        });
+        if(!supported)return false;
+        const auto output=std::find_if(op.outputs.begin(),op.outputs.end(),[&](const auto &o){return o.dataset_id==id;});
+        const auto root=std::find_if(op.computation.outputs.begin(),op.computation.outputs.end(),[&](const auto &o){return o.id==output->port;});
+        const auto layout=partition_key_layout<uint32_t>(op.computation,root->node,keys,
+            [&](uint32_t port,const PartitionKeyFields &fields,unsigned d)->std::optional<uint32_t> {
+                const auto input=std::find_if(op.inputs.begin(),op.inputs.end(),[&](const auto &i){return i.port==port;});
+                const auto &parent=result.outputs.at(input->dataset_id);
+                if(input->distribution==DataDistribution::Hash) {
+                    const auto description=parent.partition_hashes.find(input->key_field);
+                    if((input->buckets?input->buckets:partitions)==buckets && description!=parent.partition_hashes.end() && description->second==fields)return buckets;
+                } else if(input->distribution==DataDistribution::Preserve && clustered(input->dataset_id,fields,buckets,depth+d))return buckets;
+                return {};
+            });
+        const bool proven=layout && *layout==buckets;composite_proofs.emplace(cache,proven);return proven;
+    };
     std::function<void(uint32_t)> prepare = [&](uint32_t id) {
         if (result.outputs.count(id)) return;
         if (datasets.at(id)->source) { result.outputs.emplace(id, DatasetPhysicalProperties{}); return; }
@@ -130,8 +158,13 @@ DatasetPhysicalPreparation prepare_dataset_physical(const DatasetGraph &graph, u
             const auto requested = input.buckets ? input.buckets : partitions;
             const bool hash = input.distribution == DataDistribution::Hash;
             const bool gather = input.distribution == DataDistribution::Gather;
-            const bool satisfied = !union_all && ((hash && parent.buckets == requested &&
-                parent.hash_fields.count(input.key_field)) || (gather && parent.buckets == 1));
+            bool composite=false;
+            if(graph.optimizations.composite_hash_satisfaction && hash) {
+                const auto description=parent.partition_hashes.find(input.key_field);
+                composite=description!=parent.partition_hashes.end() && clustered(input.dataset_id,description->second,requested,0);
+            }
+            const bool satisfied = !union_all && (composite || (graph.optimizations.hash_satisfaction && hash && parent.buckets == requested &&
+                parent.hash_fields.count(input.key_field)) || (graph.optimizations.single_satisfaction && gather && parent.buckets == 1));
             result.inputs.emplace(std::make_pair(op.id, input.port), DatasetInputChoice{satisfied, gather ? 1u : requested});
             if ((hash || gather) && result.strategy_reason.size() < 16000)
                 result.strategy_reason += "Dataset op " + std::to_string(op.id) + " input " + std::to_string(input.port) +
@@ -141,9 +174,20 @@ DatasetPhysicalPreparation prepare_dataset_physical(const DatasetGraph &graph, u
             else if (!union_all && input.distribution == DataDistribution::Preserve && parent.buckets == buckets)
                 fields[input.port] = parent.hash_fields;
         }
-        const auto hashes = output_hash_fields(op.computation, fields);
-        for (const auto &output : op.outputs)
-            result.outputs.emplace(output.dataset_id, DatasetPhysicalProperties{buckets, hashes.at(output.port)});
+        std::map<uint32_t,PartitionHashExpressions> descriptions;
+        if(graph.optimizations.composite_hash_satisfaction) {
+            for(const auto &input:op.inputs)descriptions.emplace(input.port,result.outputs.at(input.dataset_id).partition_hashes);
+            descriptions=describe_partition_hashes(op.computation,descriptions);
+        }
+        const auto hashes = output_hash_fields(op.computation, fields,graph.optimizations);
+        for (const auto &output : op.outputs) {
+            auto properties=DatasetPhysicalProperties{buckets,hashes.at(output.port)};
+            if(graph.optimizations.composite_hash_satisfaction) {
+                const auto root=std::find_if(op.computation.outputs.begin(),op.computation.outputs.end(),[&](const auto &o){return o.id==output.port;});
+                properties.partition_hashes=descriptions.at(root->node);
+            }
+            result.outputs.emplace(output.dataset_id,std::move(properties));
+        }
     };
     prepare(graph.result_dataset);
     return result;
@@ -156,7 +200,8 @@ std::map<uint32_t, uint32_t> prepare_exchange_reuse(const RDDGraph &graph) {
     std::map<uint32_t, uint32_t> choices;
     for (const auto &exchange : graph.exchanges) {
         choices.emplace(exchange.id, exchange.id);
-        if (const auto key = equivalence.key(exchange, true)) {
+        if (!graph.optimizations.exchange_reuse)continue;
+        if (const auto key = equivalence.key(exchange, graph.optimizations.bucket_reuse)) {
             keys.emplace(exchange.id, *key);
             auto &layouts = groups[*key];
             auto prior = layouts.find(exchange.buckets);

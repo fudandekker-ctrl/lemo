@@ -104,6 +104,7 @@ DatasetGraph build_logical_dataset(const LogicalPlan &plan, uint32_t partitions 
 struct DatasetPhysicalProperties {
     uint32_t buckets = 0; // Zero means unknown; never inferred from source file count.
     std::set<uint32_t> hash_fields; // Alternative exact single-field keys, not a composite key.
+    std::map<uint32_t, std::vector<uint32_t>> partition_hashes = {}; // Value descriptions, not guarantees.
 };
 struct DatasetInputChoice {
     bool satisfied = false;

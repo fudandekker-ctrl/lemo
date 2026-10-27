@@ -2,7 +2,53 @@
 
 当前分支 `codex/q14-q64-exchange` 从本地 main `c01c4db` 开始；工作目录 `/Users/dekker/.codex/worktrees/2616/cspark`。本轮按用户要求实施 Dataset 物理准备及可证明的 Q14/Q64 交换消除，仅做基本功能与这两条原始 SQL 验证。总体契约见[标准设计](../design/README.md)，职责见[数据描述与规划分层](../design/data-description.md)。
 
-## 当前：多版本交错性能对比（2026-10-27）
+<a id="compiler-switches"></a>
+## 当前：独立编译开关与复合 Hash 沿用（2026-10-27）
+
+本轮目标是继续减少 Stage，并能分别回退各项编译优化。新规则不改变完整生产计算等价、已有 Exchange 复用及独立输出边界原则。集合运算按多列隐藏 Hash 分发，输出投影删掉该隐藏列后，下一个集合运算又计算相同 Hash；旧证明只能跟踪单字段，不能识别前面的分区结果。新增默认关闭的 `composite-hash-satisfaction` 在 Dataset 物理准备中证明有序列元组及相同桶数，改走 Narrow；RDD 与保存执行图继续核对实际桶所有权，验证不随开关关闭。
+
+重复 `--optimizer-rule NAME=on|off` 可组合控制，`coordinator-serve`、`sql`、`explain` 使用同一登记表；原 `--projection-normalization` 是同一字段的别名，重复配置按参数顺序后者生效。全部有效配置记入计划说明。开关影响新编译，已有保存计划/恢复按选定图执行。
+
+|规则名|默认|作用|
+|---|---|---|
+|`remove-identity-project`|on|删除恒等投影|
+|`collapse-project`|on|原有投影合并|
+|`push-filter`|on|安全过滤下推|
+|`prune-project`|on|投影裁列|
+|`reassociate-join`|on|受限 Join 重排|
+|`project-join-keys`|on|Join 键投影优化|
+|`top-k`|on|有界 TopK 物理选择|
+|`range-sort`|on|末端 Range 排序选择|
+|`projection-normalization`|off|安全纯投影链批处理|
+|`hash-satisfaction`|on|已有单键 Hash 满足|
+|`single-satisfaction`|on|已有 Single 满足|
+|`semi-hash-propagation`|on|SemiJoin 同键属性传递|
+|`aggregate-hash-propagation`|on|分组聚合同键属性传递|
+|`exchange-reuse`|on|已有 Exchange 完整生产等价复用|
+|`aggregate-exchange-reuse`|on|该复用对 AVG/SUM、已准入可失败表达式、Scalar/Empty/Gather 的扩展|
+|`bucket-reuse`|on|Hash 桶数整除兼容复用|
+|`source-packing-reuse`|on|直接来源扫描打包不同仍可复用|
+|`composite-hash-satisfaction`|off|多列隐藏 Hash 沿用|
+
+开关字段彼此独立，规则有自然依赖：关闭 `exchange-reuse` 后，其聚合、桶数、扫描打包扩展不再发挥作用；关闭单键属性传播也可能影响 `hash-satisfaction` 的机会。新复合规则无需 `hash-satisfaction` 开启。原关系优化整体 `enabled=false` 仍关闭关系改写及 TopK/Range 选择；物理准备另由各自开关控制。不是所有开关都必须改变每条 SQL 的计划。
+
+此目录覆盖本轮涉及的 Master 编译规则。PG 的排序语义修正、必要分区落实与正确性校验不属于可关闭的性能规则；显式共享根继续保留。AQE 运行时尚仅有整体 `--aqe`，未在此轮拆分运行时子策略，不能据此称全引擎所有优化均已独立切换。
+
+当前验证选择：基本 Exchange/投影/复合 Hash 真实 Worker 场景，Dataset/BoundPlan 契约，以及原始 Q14/Q64 的默认、复合、规范化、两者开启、全部登记规则关闭五组。只验证两条原 SQL，不运行99条或全仓 CTest，不把 Stage 下降表述为耗时提升。验收结果如下（实际保存执行图计数）：
+
+|配置|Q14 Stage / Task / Exchange|Q64 Stage / Task / Exchange|
+|---|---|---|
+|默认，新规则与规范化均 off|46 / 74 / 44|49 / 80 / 47|
+|仅复合 Hash on|42 / 66 / 40|49 / 80 / 47|
+|仅投影规范化 on|39 / 61 / 37|49 / 80 / 47|
+|两者 on|37 / 57 / 35|49 / 80 / 47|
+|18项登记编译规则全部 off|138 / 186 / 136|78 / 117 / 77|
+
+10次原始 SQL 均执行成功并与 oracle `ordered_equal`，数据 manifest 固定为 `2a0aaac2c6d819345421727adf126065b7b3214e68cbbe4e94cc7bb20427d0c0`。全部 off 是当前制品的编译回退组合，不是历史版本重放。最终 Dataset/BoundPlan 2/2、基本真实 Worker 场景通过；新增四种链式集合运算双状态、NULL/重复行、复合规则在普通 Hash 满足关闭时仍降低 Stage，以及18项配置字段独立修改、聚合/桶数/扫描打包关闭不再选取对应共享代表的断言。模块边界、Python 语法与差异检查通过。
+
+新规则单独省4个 Q14 Stage；规范化开启时进一步省2个。Q64这条路径没有新增机会。两项仍默认 off，未进行本轮稳定耗时重复测量，不据此撤回上一节记录的规范化负收益结论。原始 report、telemetry、制品副本及 SHA 摘要保留在本 worktree `runs/composite-hash-switches/REPORT.md`、`summary.json`、`artifacts.json`。最终 binary SHA256 `6388050a2fedc9562373ce4cfdeb01a1f49686d5b649c8c6cc045f6dc7dd671d`，PG module SHA256 `912c763549349fbcf8cf4c4a8597ecad84b7ef5f4d81a17fcb7e2d1075109190`。仅本机多进程/SF0.01证据，不代表全仓回归、99条 SQL 或物理多机验证。
+
+## 历史：多版本交错性能对比（2026-10-27）
 
 本轮仅测量保留制品，不改运行代码、默认开关或数据。五种状态各一次预热排除、三轮测量；版本顺序轮换/反转，第二轮 SQL 顺序反转，查询串行。使用同一测量入口、固定 DuckDB 1.4.3 SF0.01 manifest、原 SQL/Schema/精确 oracle、本机双单槽 Worker、AQE off 和 telemetry。共40次 SQL精确结果通过：10次预热、30次入统计。每个会话新启服务；主指标是客户端 SQL 请求耗时，不含服务启动、额外编译检查和 oracle。
 

@@ -255,7 +255,7 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
     using namespace typed_lowering;
     require(partitions > 0 && partitions <= 10000, "partition count");
     auto optimized = optimize_bound_graph(plan, optimizer);
-    BoundGraphView view(optimized.plan); GraphBuilder builder;
+    BoundGraphView view(optimized.plan); GraphBuilder builder;builder.graph.optimizations=optimizer.physical;
     RelationalPlanningResult result; std::map<uint32_t, uint32_t> datasets;
     std::map<uint32_t, RelationalProperties> properties; std::ostringstream reasons;
     result.rewrites = std::move(optimized.changes); result.identity_aliases = std::move(optimized.aliases);
@@ -265,7 +265,7 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
     std::map<uint32_t,uint64_t> top_k_limits;
     for(auto id:view.order())for(auto child:view.node(id).children)++uses[child];
     for(auto id:optimized.plan.graph->shared_roots)uses[id]+=2;
-    if(optimizer.enabled && optimizer.top_k_threshold)for(auto id:view.order()){
+    if(optimizer.enabled && optimizer.top_k && optimizer.top_k_threshold)for(auto id:view.order()){
         const auto &limit=view.node(id);
         if(limit.kind!=LocalNodeKind::Limit || !limit.limit || *limit.limit>uint64_t(INT64_MAX)-limit.offset)continue;
         const auto &sort=view.node(limit.children[0]);const auto k=*limit.limit+limit.offset;
@@ -281,6 +281,9 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
         terminal=candidate.children[0];
     }
     std::set<uint32_t> fused_sorts;
+    reasons << "optimizer_rules=";
+    for(const auto &rule:optimizer_rule_settings(optimizer))reasons << rule.first << '=' << (rule.second?"on":"off") << ',';
+    reasons << "; ";
     reasons << "projection_normalization=" << (optimizer.enabled && optimizer.projection_normalization ? "on" : "off")
         << "; normalization_rewrites=" << std::count_if(result.rewrites.begin(),result.rewrites.end(),
             [](const auto &rewrite){return rewrite.rule=="normalize_projection";}) << "; ";
@@ -297,6 +300,8 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
             decision.fused_sort=node.children[0];decision.local_top_k=top_k_limits.at(id);
             decision.reason="local TopK="+std::to_string(*decision.local_top_k)+" candidates; Gather then global Sort/Limit; fused sort="+std::to_string(*decision.fused_sort);
         }else decision = select_relational_implementation(view, id, children, strategy);
+        if(!optimizer.physical.single_satisfaction && (node.kind==LocalNodeKind::Sort || node.kind==LocalNodeKind::Limit) && !top_k)
+            decision.inputs[0]={DataDistribution::Gather,0};
         uint32_t dataset;
         if (decision.implementation == RelationalImplementation::Source) {
             const auto &relation = view.source(node.input_port); const auto actual = sources.find(relation.table);
@@ -310,7 +315,7 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
                     << ' ' << std::quoted(snapshot.metadata_uri) << ' ' << snapshot.snapshot_id;
             }
             builder.graph.datasets.back().source_identity = identity.str();
-        } else if(node.kind==LocalNodeKind::Sort && terminal_sorts.count(id) && optimizer.enabled && partitions>1 && !single(children[0]) && view.node(node.children[0]).schema.size()<9999){
+        } else if(node.kind==LocalNodeKind::Sort && terminal_sorts.count(id) && optimizer.enabled && optimizer.range_sort && partitions>1 && !single(children[0]) && view.node(node.children[0]).schema.size()<9999){
             dataset=range_sort(builder,datasets.at(node.children[0]),node,partitions,view.graph().operators.version);
             decision.implementation=RelationalImplementation::RangeSort;decision.output={};
             decision.reason="shared min/max bounds; Range Shuffle; partition sort; ordered range delivery";
