@@ -195,3 +195,5 @@ H9在`pg_expression_exists`补SELECT generate_series独立入口、按输出倒�
 H10在`pg_expression_exists`补目标整数SRF的TEXT/NULL/BIGINT常量伴随列、按生成值排序LIMIT、零步长LIMIT 0，以及force_generic_plan CASE参数伴随列的true/false/NULL条件。输入行、多生成器和可失败伴随表达式仍门禁。
 
 H11在`pg_expression_exists`新增原target_series门禁SQL的正结果、输入行降序展开、空输入、NULL端点、排序LIMIT/OFFSET；extension-assessment同一原SQL移至supported列表。步长可能失败及可失败输入不因此开放，无恢复大入口重跑。
+
+H12在`pg_expression_exists`保留原DISTINCT ON常量键+目标序列的1/3行失败SQL，修复后应3行；另验输入DISTINCT ON先去重再展开、生成值参与ORDER时先展开再去重、普通DISTINCT的展开行集。无新协议/Worker。

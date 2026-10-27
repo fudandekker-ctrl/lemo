@@ -1968,7 +1968,8 @@ static void standalone_target_series(Query *query) {
     if(!target)return;
     RangeTblFunction *function=makeNode(RangeTblFunction);function->funcexpr=(Node *)copyObject(target->expr);function->funccolcount=1;
     (void)integer_series_call(function);
-    if(input){
+    const bool postponed_distinct=query->hasDistinctOn && !target->ressortgroupref;
+    if(input || postponed_distinct){
         FuncExpr *call=(FuncExpr *)function->funcexpr;
         if(list_length(call->args)==3){Node *step=lthird(call->args);
             while(IsA(step,FuncExpr) && list_length(((FuncExpr *)step)->args)==1)step=linitial(((FuncExpr *)step)->args);
@@ -1980,6 +1981,19 @@ static void standalone_target_series(Query *query) {
         CorrelationScope scope={proof,NULL,0};if(unsafe_grouped_rhs((Node *)proof,&scope))return;
     }
 
+    if(postponed_distinct){
+        Query *seed=copyObject(query);List *names=NIL;seed->hasTargetSRFs=false;seed->limitCount=NULL;seed->limitOffset=NULL;
+        foreach(cell,seed->targetList){TargetEntry *entry=lfirst(cell);
+            if(entry->resno==target->resno)entry->expr=(Expr *)makeNullConst(exprType(function->funcexpr),-1,InvalidOid);
+            entry->resjunk=false;entry->resname=psprintf("__series_seed_%d",entry->resno);names=lappend(names,makeString(pstrdup(entry->resname)));
+        }
+        RangeTblEntry *source=makeNode(RangeTblEntry);source->rtekind=RTE_SUBQUERY;source->subquery=seed;source->inFromCl=true;source->eref=makeAlias("__series_seed",names);
+        query->rtable=list_make1(source);query->rteperminfos=NIL;RangeTblRef *ref=makeNode(RangeTblRef);ref->rtindex=1;
+        query->jointree=makeFromExpr(list_make1(ref),NULL);query->distinctClause=NIL;query->hasDistinctOn=false;
+        foreach(cell,query->targetList){TargetEntry *entry=lfirst(cell);if(entry==target)continue;
+            Node *value=(Node *)entry->expr;entry->expr=(Expr *)makeVar(1,entry->resno,exprType(value),exprTypmod(value),exprCollation(value),0);
+        }
+    }
     RangeTblEntry *rte=makeNode(RangeTblEntry);rte->rtekind=RTE_FUNCTION;rte->functions=list_make1(function);rte->inFromCl=true;
     rte->eref=makeAlias("__target_series",list_make1(makeString("value")));query->rtable=lappend(query->rtable,rte);
     RangeTblRef *source=makeNode(RangeTblRef);source->rtindex=list_length(query->rtable);query->jointree->fromlist=lappend(query->jointree->fromlist,source);

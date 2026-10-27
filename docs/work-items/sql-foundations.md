@@ -797,3 +797,14 @@ batch-h10-build.log模块构建通过；batch-h10-companions.log通过，runs/pg
 batch-h11-build.log模块构建通过；batch-h11-input-series.log通过，runs/pg-resident-8513m2n5/expression-exists-acceptance.json实际116条独立PG结果、原8条门禁与8条基数错误。新增原extension-assessment的SELECT id,generate_series(1,3) WHERE id=0转正（同SQL移入supported列表）、降序与NULL伴随label、空输入、NULL端点和排序LIMIT/OFFSET。Python语法、219文件模块边界及diff检查通过。
 
 无新wire/C++/Worker/master/core改动，仅模块与此入口，复用既有v63关系/Join及C++适配器证据，未跑全量/恢复/性能或原extension-assessment大入口。动态/零步长在输入空域的按需初始化、可失败输入、CTE/聚合窗口种子、zip和LATERAL仍待补，不将安全cross product子集称作一般ProjectSet实现。未推送，总目标保持开放。
+
+<a id="target-series-distinct-phase-h12"></a>
+## H12：目标 SRF 与 DISTINCT ON 的真实先后边界
+
+基线f127d13。新增SELECT DISTINCT ON(tag) 7 AS tag,generate_series(1,3) AS value ORDER BY tag发现cspark 1行、独立PG 3行，batch-h12-distinct-audit.log保留失败。固定PG17.4 planner.c make_sort_input_target以SRF是否属于sortgroupref列决定是否推迟；H9–H11统一cross product放在DISTINCT ON之前，对未参与排序/去重的SRF错误缩小行域。
+
+本批对于hasDistinctOn且目标生成器无ressortgroupref的纯安全形状，保留原种子Query（生成器位置仅作NULL占位，不参与键），其原DISTINCT ON/ORDER/输入/过滤及权限元数据完整留在RTE_SUBQUERY；外层伴随表达式改为种子输出Var，LIMIT/OFFSET保留在外层，之后才追加序列关系。若生成值参与排序/去重则不包种子，沿原先展开再去重。种子目标可包含原resjunk排序输出，字段索引和类型逐项保留；正常递归scope验证仍检查种子权限，不跳过校验。该阶段形状的步长也要求固定安全，避免空种子下提前零步长错误。无新wire/C++/Worker/master/core。
+
+batch-h12-build.log模块构建通过；batch-h12-fixed.log通过，runs/pg-resident-tjq95sbo/expression-exists-acceptance.json实际120条独立PG结果、原8条门禁及8条基数错误。原1/3行SQL完整保留且修复为3行，新增有输入的nullable active DISTINCT ON先选id再展开、生成值参与ORDER时展开后选行、普通DISTINCT展开后行集。Python语法、219文件模块边界及diff检查通过。
+
+仅模块构建和此入口，无全量/恢复/性能重跑；未将新种子图声称已停PG恢复或单独撤权验证。更复杂LIMIT/HAVING/CTE种子、动态步长空域需求、多SRF zip及LATERAL仍待补齐；失败是本目标推进中真实转换语义缺陷，不标作环境问题。未推送，总目标保持开放。
