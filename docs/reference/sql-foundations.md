@@ -543,3 +543,10 @@ PG可能把TRUE=右侧NULL判断简化为单侧布尔谓词。GraphAdapter统一
 纯度证明允许固定PG NUMERIC(INT2/INT4/INT8)的一元隐式/显式CAST签名：所有公共有符号整数都能精确进入无约束NUMERIC。证明不覆盖随后附加的精度/尺度限制，也不覆盖浮点到NUMERIC、窄化或未知函数。整数常量先经上述扩宽再加NUMERIC(p,s)标注时，同样读取原整数表示做无损网格证明，不执行转换。后续C++公共类型推导、38位精度预算和实际CAST校验保持；隐式NUMERIC_WIDEN沿既有规则保留原整数宽度，不把比较转为DOUBLE。
 
 PG纯GROUP BY也可能生成Group而非Agg。该初始物理节点统一转换成已有自有分组关系，键取grpColIdx对应的子字段，HAVING/输出沿原聚合前后消费域处理，不增加并行执行系统。PG已消去全部常量键时，使用私有常量分组维度保留“有输入一组、空输入零组”，不能降成无键全局聚合而凭空生成空总计。显式GROUP BY()总计仍沿原Agg/GroupingSets路径，不改变其空输入语义。
+
+
+## 纯等值相关的 ORDER BY LIMIT 1
+
+标量和IN/ANY/ALL的纯等值相关RHS可用固定LIMIT 1（FETCH FIRST 1 ROW ONLY同义）；OFFSET只接固定0或NULL。converter在证明整个RHS及排序表达式安全后，把固定相关域的首行选择交给现有DISTINCT ON/ROW_NUMBER关系：前缀为局部相关键，后续保留原排序及隐藏排序字段，再沿普通标量/关系量化消费。不是用MIN/MAX选择原ORDER BY的第一行。普通DISTINCT不能改变有序第一值，故可合入该首行关系；显式GROUP BY/HAVING保留分组阶段，缺组为零行。NULL结果不代表缺行；无排序或排序并列时仍不承诺稳定赢家。
+
+LIMIT表达式先要求已有总函数/固定参数形状，再常量折叠为非NULL BIGINT 1；未固定的参数不猜值。原RTE/函数权限与CTE层级沿选行包装保留。可失败输出/排序、正数OFFSET、WITH TIES、原DISTINCT ON再LIMIT、无显式分组的全局聚合及其他未证明形状仍明确拒绝，不能删除LIMIT或先选任意值来放行。该路径无新增公共节点、版本或PG执行业务计算。

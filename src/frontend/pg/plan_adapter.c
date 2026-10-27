@@ -1970,6 +1970,22 @@ static Query *correlated_distinct_relation(Query *original,const DecorrelateCont
     }
     RangeTblRef *input=makeNode(RangeTblRef);input->rtindex=1;wrapper->jointree=makeFromExpr(list_make1(input),(Node *)make_ands_explicit(conditions));return wrapper;
 }
+/* A pure ordered LIMIT 1 is the first row of each fixed key domain.
+ * Ordinary DISTINCT cannot change that first value; DISTINCT ON needs its
+ * own prior selection and is intentionally not combined here. */
+static Query *correlated_limit_one_relation(Query *original,const DecorrelateContext *context) {
+    if(!original->limitCount || original->limitOption!=LIMIT_OPTION_COUNT || original->hasDistinctOn || !integer_series_fixed_argument(original->limitCount))return NULL;
+    Node *bound=eval_const_expressions(NULL,original->limitCount);
+    if(!IsA(bound,Const) || ((Const *)bound)->consttype!=INT8OID || ((Const *)bound)->constisnull || DatumGetInt64(((Const *)bound)->constvalue)!=1)return NULL;
+    if(original->limitOffset){
+        if(!integer_series_fixed_argument(original->limitOffset))return NULL;
+        Node *skip=eval_const_expressions(NULL,original->limitOffset);
+        if(!IsA(skip,Const) || ((Const *)skip)->consttype!=INT8OID || (!((Const *)skip)->constisnull && DatumGetInt64(((Const *)skip)->constvalue)!=0))return NULL;
+    }
+    Query *selection=copyObject(original);selection->limitCount=NULL;selection->limitOffset=NULL;
+    selection->hasDistinctOn=true;selection->distinctClause=NIL;
+    return correlated_distinct_relation(selection,context);
+}
 static Node *decorrelate_scalar(Node *node,void *opaque) {
     DecorrelateContext *conversion=opaque;Query *outer=conversion->outer,*sub;SubLink *link;List *locals=NIL,*outers=NIL,*remaining=NIL,*clauses;ListCell *cell,*other;TargetEntry *value=NULL;
     bool exists,grouped,global_exists,global_aggregate,expression_keys=false,plain_scalar=false,distinct_scalar=false;Node *cardinality_value=NULL,*nested_count=NULL;Node *having=NULL,*empty_having=NULL;int having_slot=0;Oid group_function=InvalidOid;List *group_refs=NIL;int result_slot,present_slot,count_slot=0;Index relation;RangeTblEntry *rte;RangeTblRef *ref;Node *left,*quals=NULL;List *names=NIL;
@@ -1978,6 +1994,10 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     if(IsA(node,Aggref)){DecorrelateContext input=*conversion;input.after_group=false;return expression_tree_mutator(node,decorrelate_scalar,&input);}
     if(!IsA(node,SubLink))return expression_tree_mutator(node,decorrelate_scalar,opaque);
     link=(SubLink *)node;if(!IsA(link->subselect,Query))return node;sub=(Query *)link->subselect;exists=link->subLinkType==EXISTS_SUBLINK;grouped=sub->groupClause!=NIL;global_aggregate=!grouped && (sub->hasAggs || sub->havingQual);global_exists=exists && global_aggregate;
+    if((link->subLinkType==EXPR_SUBLINK || link->subLinkType==ANY_SUBLINK || link->subLinkType==ALL_SUBLINK) && sub->limitCount && contain_vars_of_level((Node *)sub,1)){
+        Query *selected=correlated_limit_one_relation(sub,conversion);
+        if(selected){link=copyObject(link);link->subselect=(Node *)selected;sub=selected;grouped=false;global_aggregate=false;global_exists=false;}
+    }
     if((link->subLinkType==ANY_SUBLINK || link->subLinkType==ALL_SUBLINK) && sub->hasDistinctOn && contain_vars_of_level((Node *)sub,1)){
         Query *selected=correlated_distinct_relation(sub,conversion);
         if(!selected)return node;

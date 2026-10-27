@@ -1073,3 +1073,12 @@ grouped-distinct-build.log模块构建通过；runs/pg-resident-dv74tg8g/grouped
 postgroup-quantified-aggregate-build.log构建通过；最终runs/pg-resident-u5k8v875/postgroup-quantified-acceptance.json实际22条独立PG结果：普通、DISTINCT ON、显式分组DISTINCT ON四种量化运算，重复/NULL/空域，SELECT/HAVING，ROLLUP/COALESCE键，COUNT/MIN/MAX及COUNT FILTER左值、仅HAVING内的COUNT、MATERIALIZED CTE；空输入ROLLUP仍有总计行并用实际组后NULL/COALESCE匹配RHS。runs/pg-resident-kpd3tq9k/grouped-quantified-acceptance.json既有16结果/2门禁通过，postgroup-quantified-core.log的pg_adapter/module_boundaries 2/2通过。未修改Worker/C++实现，未重复无关广域/恢复/性能验收；Python语法与diff检查通过。
 
 未固定相关字段、其他层聚合、可失败表达式与RHS、未证明的分组集内部关系等仍属具体实现边界。分支未额外整合main e230bbf，未推送，总目标active。
+
+
+## 纯等值相关的有序LIMIT 1
+
+基线0624ad4。correlated-top-one-audit.log复现常见ORDER BY LIMIT 1相关标量0A000。correlated_limit_one_relation先证明固定总表达式折叠为BIGINT 1，OFFSET仅0/NULL，且非WITH TIES；将原排序保留、局部相关键作为首行关系分区，复用correlated_distinct_relation及既有ROW_NUMBER选行，不用MIN/MAX代替有序赢家。普通DISTINCT不改变第一值，显式GROUP BY/HAVING仍保留原阶段；转换后的已选行关系再交普通标量/量化消费者，并重置旧聚合阶段标记。原ACL/CTE作用域保持，无新增wire或Worker实现。
+
+correlated-top-one-build.log模块构建通过；runs/pg-resident-mpq3hj2a/correlated-top-one-acceptance.json实际12条独立PG结果及5条0A000门禁：升降序不同赢家、重复/选中NULL/缺组、四种外层分组量化、零/NULL OFFSET、普通DISTINCT、分组/HAVING、MATERIALIZED CTE和外层ROLLUP。输出或排序除零、OFFSET 1、FETCH WITH TIES以及原DISTINCT ON后再LIMIT继续拒绝，未将原SQL删边界换成功。runs/pg-resident-210v8o1i/grouped-distinct-acceptance.json既有10结果/1基数错误通过。前一批pg_adapter/module_boundaries 2/2为历史复用，没有声称在本批重复执行；本批实际集成覆盖首行关系、PG计划转换和C++执行。Python语法与diff检查通过，未做无关全量/恢复/性能重跑。
+
+更一般OFFSET/有界域、原DISTINCT ON后再裁剪、可失败RHS/排序与全局无分组聚合仍有明确实现事项。main仍e230bbf未额外整合，未推送，总目标active。
