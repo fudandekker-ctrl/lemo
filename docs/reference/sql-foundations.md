@@ -477,3 +477,12 @@ PG17.4的pg_aggregate.dat提供any_value(anyelement)，但无MIN(uuid/bytea)签�
 延迟窗口公开投影的每个输出携带该行延迟窗口表达式作为额外求值依赖，私有VOLATILE identity防止原生Filter穿过投影隐藏被扫描行的窗口错误；它不引入业务非确定性。原Filter、排序、OFFSET和LIMIT仍保留。纯谓词的私有计数可以读取完整输入，但不能调用可失败/volatile表达式或依赖窗口输出。原字段Schema与公共LocalPlan版本不变，Worker从自有关系重建该局部形状。
 
 前端沿投影逐层替换字段，证明Filter字段均来自窗口输入，输出顺序直接字段与窗口一致且无分区；Worker再核对绑定后的形状与纯度，不匹配时明确错误，不退回错误的成功路径。现验LAG/LEAD偏移及value/default、FIRST/LAST、动态NTH、NTILE和聚合窗口的此类消费。窗口输出依赖Filter、可失败谓词、不同排序、分区有限需求与复杂多窗口仍未由本批放开。NTILE保留首次非NULL参数初始化，聚合仍只按真实帧求值；完整帧包含的后续行错误不能被外层LIMIT隐藏。
+
+
+## 分区窗口的有限前缀需求
+
+显式输出排序为“各分区键ASC NULLS LAST，再接窗口排序键”时，独占的正数有限消费者可延迟窗口结果求值。前端证明分区/排序为对应原始字段、谓词纯度、各中间节点独占和有限边界；无显式分区顺序、其他分区方向/NULL排序、共享生产者及复杂排序不由此放开。Worker只在完整窗口之上截取输出前缀；有纯输入Filter时沿同一全局扫描前缀计数，不截短任何分区、帧或NTILE分区总数。
+
+master必须在窗口阶段保持该消费需求：原Hash窗口会在下游全局LIMIT前发布各分区的全部结果，Worker单独挪动LIMIT不足以修复。现对沿独占Project/Filter/Sort通向有限消费者、包含偏移/取值函数或可失败聚合的分区窗口，选择现有GatherWindowAggregate，使完整输入和最终消费者在Single路径内组合。无有限需求和共享生产者仍走原Hash路径，公共关系/协议不变；这是正确性选择，有集中输入资源代价，不声称容量或性能改进。
+
+已验LAG、NTILE、SUM/COUNT、FIRST_VALUE、混合完整分区COUNT、纯Filter/OFFSET、跨分区和双分区键，保留请求行错误。其他顺序/共享需求仍受控，不把本切片称为全部分区窗口消费完成。

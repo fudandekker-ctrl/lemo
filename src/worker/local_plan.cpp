@@ -401,7 +401,8 @@ bool has_demand_window(const d::Expression &expression) {
 }
 // Keep the complete partition below its window. For a finite consumer demand,
 // evaluate deferred window arguments only on the selected prefix in a
-// matching, partition-free order. An unrelated sort requires all results.
+// matching order, including an explicit ASC NULLS LAST partition-key prefix.
+// An unrelated sort requires all results.
 // This is task-private expression lowering; the owned relational DAG is intact.
 void limit_window_evaluation(d::unique_ptr<d::LogicalOperator> &root,uint64_t count,d::ClientContext &context,d::Binder &binder) {
     auto *cursor=&root;d::vector<d::BoundOrderByNode> orders;d::vector<d::unique_ptr<d::Expression>> predicates;bool ordered=false;
@@ -430,10 +431,12 @@ void limit_window_evaluation(d::unique_ptr<d::LogicalOperator> &root,uint64_t co
                 if(!proven(input.type==d::LogicalOperatorType::LOGICAL_WINDOW))return;
                 for(const auto &e:input.Cast<d::LogicalWindow>().expressions){
                     const auto &window=e->Cast<d::BoundWindowExpression>();
-                    if(!proven(window.partitions.empty()))return;
+                    if(!proven(window.partitions.empty() || ordered))return;
                     if(ordered){
-                        if(!proven(orders.size()==window.orders.size()))return;
-                        for(size_t i=0;i<orders.size();++i)if(!proven(orders[i].type==window.orders[i].type && orders[i].null_order==window.orders[i].null_order && orders[i].expression->Equals(*window.orders[i].expression)))return;
+                        const auto partitions=window.partitions.size();
+                        if(!proven(orders.size()==partitions+window.orders.size()))return;
+                        for(size_t i=0;i<partitions;++i)if(!proven(orders[i].type==d::OrderType::ASCENDING && orders[i].null_order==d::OrderByNullType::NULLS_LAST && orders[i].expression->Equals(*window.partitions[i])))return;
+                        for(size_t i=0;i<window.orders.size();++i)if(!proven(orders[partitions+i].type==window.orders[i].type && orders[partitions+i].null_order==window.orders[i].null_order && orders[partitions+i].expression->Equals(*window.orders[i].expression)))return;
                     }
                 }
                 if(!predicates.empty()){

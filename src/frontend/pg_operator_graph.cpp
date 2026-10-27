@@ -949,14 +949,21 @@ public:
         // the task-private, partition-free prefix lowering can currently prove.
         // Reject that unresolved shape instead of exposing eager parameter errors.
         std::map<uint32_t,const LocalPlanNode *> nodes;for(const auto &node:graph().nodes)nodes.emplace(node.id,&node);
-        auto filtered_prefix_safe=[&](const LocalPlanNode &limit){
+        std::map<uint32_t,unsigned> prefix_consumers;
+        for(const auto &node:graph().nodes)for(auto child:node.children)++prefix_consumers[child];
+        for(auto id:plan_.graph->shared_roots)prefix_consumers[id]+=2;
+        auto window_prefix_safe=[&](const LocalPlanNode &limit){
             std::vector<Expression> predicates;std::vector<LocalSortKey> orders;bool ordered=false,filtered=false;
             auto current=nodes.at(limit.children[0]);
             for(unsigned depth=0;depth<64;++depth){
+                if(prefix_consumers[current->id]!=1)return false;
                 if(is_window_node(current->kind)){
-                    if(!filtered || !current->expressions.empty() || *limit.limit>uint64_t(INT64_MAX) || limit.offset>uint64_t(INT64_MAX)-*limit.limit)return false;
-                    if(ordered){if(orders.size()!=current->sort_keys.size())return false;
-                        for(size_t i=0;i<orders.size();++i){const auto &a=orders[i],&b=current->sort_keys[i];
+                    if((!filtered && current->expressions.empty()) || (!current->expressions.empty() && !ordered) || *limit.limit>uint64_t(INT64_MAX) || limit.offset>uint64_t(INT64_MAX)-*limit.limit)return false;
+                    if(ordered){const auto partitions=current->expressions.size();if(orders.size()!=partitions+current->sort_keys.size())return false;
+                        for(size_t i=0;i<partitions;++i){const auto &a=orders[i];const auto &b=current->expressions[i];
+                            if(a.descending || a.nulls_first || a.expression->kind!=ExpressionKind::Column || b->kind!=ExpressionKind::Column || a.expression->column_id!=b->column_id)return false;
+                        }
+                        for(size_t i=0;i<current->sort_keys.size();++i){const auto &a=orders[partitions+i],&b=current->sort_keys[i];
                             if(a.descending!=b.descending || a.nulls_first!=b.nulls_first || a.expression->kind!=ExpressionKind::Column || b.expression->kind!=ExpressionKind::Column || a.expression->column_id!=b.expression->column_id)return false;
                         }
                     }
@@ -994,7 +1001,7 @@ public:
                         const bool safe=value->kind==ExpressionKind::Null || (value->kind==ExpressionKind::Integer && value->integer>0 && value->integer<=INT32_MAX);
                         fallible|=!safe;
                     }
-                    require(!fallible || (!filtered && current->expressions.empty()) || filtered_prefix_safe(limit),"filtered or partitioned NTILE LIMIT requires demand-sensitive window consumers");
+                    require(!fallible || (!filtered && current->expressions.empty()) || window_prefix_safe(limit),"filtered or partitioned NTILE LIMIT requires demand-sensitive window consumers");
                     bool deferred_value=false;
                     for(const auto &w:current->window_offsets)for(const auto &argument:{w.value,w.offset,w.default_value})deferred_value|=expression_requires_acceptance(argument);
                     for(const auto &w:current->window_values)if(w.kind!=LocalValueWindowKind::Ntile){
@@ -1006,13 +1013,13 @@ public:
                             deferred_value|=!(index->kind==ExpressionKind::Null || (index->kind==ExpressionKind::Integer && index->integer>0));
                         }
                     }
-                    require(!filtered || !deferred_value || filtered_prefix_safe(limit),"filtered deferred window LIMIT requires a demand-preserving consumer boundary");
+                    require(!deferred_value || (!filtered && current->expressions.empty()) || window_prefix_safe(limit),"filtered deferred window LIMIT requires a demand-preserving consumer boundary");
                     bool aggregate_fallible=false;
                     for(const auto &a:current->aggregates){
                         if(a.argument)aggregate_fallible|=expression_requires_acceptance(*a.argument);
                         for(const auto &argument:a.arguments)aggregate_fallible|=expression_requires_acceptance(argument);
                     }
-                    require(!aggregate_fallible || (!filtered && current->expressions.empty()) || filtered_prefix_safe(limit),"filtered or partitioned aggregate LIMIT requires demand-sensitive window consumers");break;
+                    require(!aggregate_fallible || (!filtered && current->expressions.empty()) || window_prefix_safe(limit),"filtered or partitioned aggregate LIMIT requires demand-sensitive window consumers");break;
                 }
                 if(current->children.size()!=1 || (current->kind!=LocalNodeKind::Project && current->kind!=LocalNodeKind::Sort && current->kind!=LocalNodeKind::Filter))break;
                 filtered|=current->kind==LocalNodeKind::Filter;current=nodes.at(current->children[0]);

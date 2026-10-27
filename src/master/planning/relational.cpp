@@ -294,6 +294,22 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
         const auto &sort=view.node(limit.children[0]);const auto k=*limit.limit+limit.offset;
         if(sort.kind==LocalNodeKind::Sort && uses[sort.id]==1 && k<optimizer.top_k_threshold){top_k_sorts.emplace(sort.id,id);top_k_limits.emplace(id,k);}
     }
+    // Deferred partition windows must share the global finite consumer's
+    // task. Eager Hash publication would evaluate undemanded partitions.
+    std::set<uint32_t> finite_partition_windows;
+    for(auto id:view.order()){
+        const auto &limit=view.node(id);if(limit.kind!=LocalNodeKind::Limit || !limit.limit || !*limit.limit)continue;
+        auto child=limit.children[0];
+        for(unsigned depth=0;depth<64 && uses[child]==1;++depth){const auto &node=view.node(child);
+            if(is_window_node(node.kind)){
+                bool deferred=!node.window_offsets.empty() || !node.window_values.empty();
+                for(const auto &aggregate:node.aggregates){if(aggregate.argument)deferred|=expression_requires_acceptance(*aggregate.argument);for(const auto &argument:aggregate.arguments)deferred|=expression_requires_acceptance(argument);}
+                if(deferred && !node.expressions.empty())finite_partition_windows.insert(child);break;
+            }
+            if(node.children.size()!=1 || (node.kind!=LocalNodeKind::Project && node.kind!=LocalNodeKind::Sort && node.kind!=LocalNodeKind::Filter))break;
+            child=node.children[0];
+        }
+    }
     std::set<uint32_t> terminal_sorts;
     auto terminal=view.result();
     while(true){
@@ -417,6 +433,10 @@ RelationalPlanningResult plan_bound_graph(const BoundPlan &plan, const TableCata
             dataset=builder.apply(std::move(final),{{candidates,0,DataDistribution::Gather,0}}).front();
         } else if (decision.implementation == RelationalImplementation::PartialMergeAggregate) {
             dataset=partial_aggregate(builder,datasets.at(node.children[0]),node,partitions);
+        } else if(finite_partition_windows.count(id)) {
+            dataset=builder.apply(fragment(view,node),{{datasets.at(node.children[0]),0,DataDistribution::Gather,0}}).front();
+            decision.implementation=RelationalImplementation::GatherWindowAggregate;decision.inputs={{DataDistribution::Gather,0}};decision.output={};decision.output.partitioning=OutputPartitioning::Single;
+            decision.reason="complete partition windows with deferred finite-consumer evaluation";
         } else {
             auto physical=node;
             std::vector<uint32_t> parents;for(auto child:node.children)parents.push_back(datasets.at(child));

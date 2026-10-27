@@ -939,3 +939,12 @@ batch-w3-build.log cspark/cspark_pg构建通过；batch-w3-prefix.log注册专�
 基线2299d73。沿上批已实现的filtered_prefix_safe证明及Worker扫描前缀/行求值依赖，允许NTILE和可失败聚合窗口使用该已证明消费者。只改变前端两处门禁条件，不删除纯度/字段/顺序/分区校验，不改变Worker或公共协议。NTILE仍只在当前行之前寻找首次非NULL桶数；聚合仍按真实帧选择参数，完整帧包含的后续坏行不能被LIMIT隐藏。
 
 构建filtered-aggregate-build.log；filtered-aggregate-resident.log / `runs/pg-resident-6hcp1ksb/filtered-window-aggregate-acceptance.json` 六条独立PG结果、三条错误通过：NTILE后续零值不初始化、首次桶数后忽略可失败参数，SUM/COUNT运行帧、聚合FILTER与EXCLUDE空帧；NTILE初始0、扫描后丢弃行除零、完整帧后续除零分别保持PG22014/22012，远端仍XX000。filtered-aggregate-core.log适配器/模块2/2，Python编译/diff通过。Worker实现未改变，复用上批重链接后3/3及跨chunk/OFFSET证据，不重复全量或恢复；分区、不同排序和输出依赖/可失败Filter仍未由此放开，未推送。
+
+
+## 分区窗口：有限消费者与Gather阶段边界
+
+基线9b3a486。首轮仅扩Worker的分区键顺序证明及前端准入，在partition-prefix-resident.log / runs/pg-resident-t8p1d8df中仍对未请求id22报错。原因是master Hash窗口在最终全局LIMIT之前发布分区结果，不能仅改变Worker局部投影。现对独占Project/Filter/Sort通向正数有限消费者的分区偏移/取值窗口及可失败聚合，复用GatherWindowAggregate保持Single消费边界；原无有限需求与共享生产者仍Hash，不改变公共计划或引入迭代调度。Worker匹配“分区键ASC NULLS LAST+窗口键”后在完整窗口上裁剪结果前缀，纯Filter沿已有全局累计匹配数处理。前端证明字段/顺序/纯度及独占，其他分区排序、共享或复杂形状不静默放行。
+
+partition-prefix-gather-build.log之后partition-prefix-gather.log七条PG结果和两条请求错误通过；新增双分区键与独占保护后最终partition-prefix-exclusive-build.log、partition-prefix-final-resident.log / `runs/pg-resident-1x8gv0bf/partition-window-prefix-acceptance.json` 八条独立PG结果、两条错误、不同分区NULL排序门禁通过。覆盖LAG/NTILE/SUM/COUNT/FIRST、完整分区COUNT、跨分区LIMIT、Filter/OFFSET和双键；不缩短分区总数或帧。partition-prefix-existing-filter.log既有8条纯Filter结果/2错误/门禁通过，partition-prefix-final-core.log Worker/adapter/module三项3/3；最终前端独占保护由partition-prefix-final-adapter.log再验adapter/module2/2。
+
+新增bound_plan_test规划断言：原窗口Hash、有限独占Gather、共享仍Hash，自有BoundPlan编码不变。首次夹具遗漏format_version=5；一次修正误写graph.version导致构建失败，旧测试产物未算最终证据。已修为BoundPlan.format_version并用set-e重新构建，partition-prefix-master-corrected-build.log与partition-prefix-master-corrected.log最终1/1（3.11秒）。模块/源归属与Python编译/diff通过。未运行完整CTest/恢复/容量，Gather有集中输入资源代价，不宣称性能优化；未推送。
