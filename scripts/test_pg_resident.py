@@ -1374,6 +1374,21 @@ def main():
                     'SELECT a.id,CASE WHEN a.id<2 THEN CAST(NULL AS NUMERIC) ELSE (SELECT (SELECT c.amount FROM business.items c WHERE c.active=b.active) FROM business.items b WHERE b.id=a.id) END FROM business.items a ORDER BY a.id LIMIT 2',
                     'SELECT a.k,(SELECT (SELECT c.v FROM (VALUES (1,CAST(NULL AS INTEGER)),(2,7)) c(k,v) WHERE c.k=b.k) FROM (VALUES (1),(2)) b(k) WHERE b.k=a.k) FROM (VALUES (1),(2),(3)) a(k) ORDER BY a.k',
                 ]:check(sql)
+                depth_gaps=[]
+                for depth in [2,4,6]:
+                    value=f'n{depth}.v'
+                    for level in range(depth,0,-1):
+                        source='(VALUES (1,7),(2,NULL::integer))' if level==depth else '(VALUES (1,7),(2,NULL::integer),(3,9))'
+                        value=f'(SELECT {value} FROM {source} n{level}(k,v) WHERE n{level}.k=n{level-1}.k)'
+                    sql=f'SELECT n0.k,{value} FROM (VALUES (1),(2),(3)) n0(k) ORDER BY n0.k'
+                    if depth==6:
+                        expected,pg_errors,_,_=oracle_client.query(sql);rows,errors,_,_=client.query(sql)
+                        assert not pg_errors and errors and errors[0]['C']=='54001',(sql,rows,errors,expected,pg_errors)
+                        depth_gaps.append({'depth':depth,'sql':sql,'cpp':errors[0]['C'],'pg_rows':expected});continue
+                    check(sql)
+                    wire=query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0]
+                    assert 'CSPARK_LOCAL_PLAN 68' in wire and '__cspark_deferred_error' in wire,wire
+                    (root/f'nested-error-depth-{depth}.bound').write_text(wire)
                 failures=[]
                 for sql in [
                     'SELECT a.id,(SELECT (SELECT c.amount FROM business.items c WHERE c.active=b.active) FROM business.items b WHERE b.id=a.id) FROM business.items a ORDER BY a.id LIMIT 2',
@@ -1384,8 +1399,8 @@ def main():
                     failures.append({'sql':sql,'cpp':errors[0]['C'],'pg':pg_errors[0]['C']})
                 sql='SELECT a.id,(SELECT pg_catalog.cspark_scalar_value(b.id,CAST(-1 AS BIGINT)) FROM business.items b WHERE b.id=a.id) FROM business.items a ORDER BY a.id LIMIT 1'
                 rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
-                (root/'nested-cardinality-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':failures,'unproven_private_guard_gate':sql},indent=2)+'\n')
-                print('PASS nested scalar cardinality '+str(len(evidence))+' PG results and two errors',flush=True);return
+                (root/'nested-cardinality-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':failures,'unproven_private_guard_gate':sql,'depth_gaps':depth_gaps},indent=2)+'\n')
+                print('PASS nested scalar cardinality '+str(len(evidence))+' PG results, two errors and one known depth gap',flush=True);return
             if args.case in ('partition-window-prefix','implicit-partition-prefix'):
                 for sql in [
                     'SELECT active,id,LAG(id,CAST(0.0/(22-id) AS INTEGER),-1) OVER(PARTITION BY active ORDER BY id) FROM business.items ORDER BY active NULLS LAST,id LIMIT 1',

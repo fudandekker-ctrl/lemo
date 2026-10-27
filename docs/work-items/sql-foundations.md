@@ -1197,3 +1197,15 @@ Worker回调按真实消费域恢复错误并原样复制候选；值和状态�
 PG桥最终deferred-error-bridge-build.log构建通过（仅既有copyObject指针警告）；runs/pg-resident-c2ia8lfp/deferred-error-acceptance.json / deferred-error-resident.log实际25项检查：custom/generic参数绑定、全部错误类别与未知状态、空输入/未选CASE、普通VALUES有限/零消费、排序投影前缀、NUMERIC(38,10)末位相等BOOL证据、缓存EXECUTE撤权42501；保存bound包含LocalPlan68。桥接后deferred-error-bridge-core.log的pg_adapter/module_boundaries 2/2通过；Worker和协议功能未再改，复用本批对应专项，不重复全仓/恢复/性能测试。Python语法、本地链接、diff检查通过。
 
 本批完成错误状态消费与PG签名桥，不是嵌套参数切片转换。nested-slice-audit的180项基线仍是待解决缺口；下一步在条件需求、关系空域和多行状态间提升结构化错误，并保留消费顺序。未推送，总目标active。
+
+## 嵌套标量迁移至独立v68错误状态列
+
+基线89764be。NestedScalarLift的状态从BOOLEAN失败改为BIGINT类别，按条件域选择首个非0状态；searched/simple CASE、COALESCE、AND/OR/NOT保留原实际需求，简单CASE的CaseTestExpr仍留在拥有参数的CASE内。无错误常量的合并直接保留另一侧，避免制造冗余自嵌条件。候选与COUNT仍独立，生成__scalar_error列承载0/1，最终使用既有cspark_deferred_error恢复错误，不再将内层错误压成外层计数2。
+
+下一层识别COALESCE(生成关系.__scalar_error,0)，递归沿派生字段验证来源和0/1状态域；未证明来源或其他类别不提升。跨行MAX只在证明唯一非零类别为基数错误后使用，明确不是多类别首错实现，SliceBounds仍保持原准入。先前conditional专项9结果/4错误通过后，三层曾因缺少新状态列来源证明被拒绝，nested-error-depth.log保留；补递归来源证明后恢复。六层新增样例触发默认2MiB栈限制，nested-error-proof-depth.log与nested-error-simplified-depth.log保留实际失败，没有提高GUC绕过。
+
+为区分回归，临时保存本批adapter源码、构建HEAD=89764be对应adapter并运行同一六层SQL，nested-error-head-build.log / nested-error-head-depth.log确认提交前同样54001；finally恢复本批源码并删除仅本轮创建的临时诊断脚本，然后重新构建。未丢弃其他文件或修改旧部署。六层在独立PG正常返回，最终专项将它单列depth_gaps而非成功结果或环境故障；这是仍待修复的普通转换/规划深度缺口。
+
+最终nested-error-delivery-build.log构建通过（仅既有copyObject类型警告）；以下最终制品证据通过：runs/pg-resident-95k6i_aj/nested-cardinality-acceptance.json为8条PG结果、2条基数错误和1条已知六层缺口，新增二/四层bound明确包含LocalPlan68及__cspark_deferred_error；runs/pg-resident-d7st5q_g/grouped-nested-cardinality-acceptance.json为6结果/1错误；runs/pg-resident-thz67k09/simple-case-nested-acceptance.json为6结果/3错误；runs/pg-resident-wkxt4_92/conditional-nested-cardinality-acceptance.json为9结果/4错误。合计29结果、10基数错误，另单列深度缺口。nested-error-delivery-core.log的pg_adapter/module_boundaries 2/2通过。Python语法、链接、diff检查通过；协议/Worker本批未变，复用89764be专项，不重复全仓/恢复/性能。
+
+本批是现有嵌套机制的状态承载迁移，尚未完成180项嵌套参数切片。下一实现仍需跨行多类别的首错选择与SliceBounds提升，不能把当前0/1归并直接外推到2/3。未推送，总目标active。

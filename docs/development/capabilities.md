@@ -125,7 +125,7 @@ Filter有限窗口前缀：纯原始字段谓词、无分区同序LIMIT/OFFSET�
 
 分区窗口有限需求：显式分区键ASC NULLS LAST加窗口键同序、或省略外层ORDER BY的独占消费已接LAG/取值、NTILE与可失败聚合，含纯输入Filter/OFFSET。master沿现有GatherWindowAggregate保留消费边界，窗口仍有完整分区；无有限需求/共享生产者保留Hash。其他分区顺序/共享需求未放开，详见[分区前缀契约](../reference/sql-foundations.md#分区窗口的有限前缀需求)。
 
-直接嵌套相关标量已进一步接通生成基数守卫的非负状态提升，含两层/三层、NULL/缺行及按外层LIMIT/CASE需求触发错误。未证明的内层表达式/谓词与算术失败RHS仍未放开，见[基数状态契约](../reference/sql-foundations.md#直接嵌套标量的基数状态提升)。
+直接嵌套相关标量已进一步接通生成基数守卫的非负状态提升，状态列与候选分离并由既有v68守卫消费，含NULL/缺行及按外层LIMIT/CASE需求触发错误；六层纯VALUES样例仍有PG默认栈限制缺口。未证明的内层表达式/谓词与算术失败RHS仍未放开，见[基数状态契约](../reference/sql-foundations.md#直接嵌套标量的基数状态提升)。
 
 直接嵌套标量已接组内固定键上的GROUP BY/ROLLUP/HAVING消费，沿既有GROUPING缺失键与最终基数守卫，保留NULL、重复及LIMIT需求；未固定相关键和未证明的内部表达式继续受控。
 
