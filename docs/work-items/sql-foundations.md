@@ -1312,3 +1312,18 @@ aggregate-nested-baseline.log / runs/pg-resident-x96jymb5/nested-aggregate-audit
 多个可失败聚合继续是实现事项：固定PG17.4 prepagg.c按兼容性建立aggtransinfos并设置aggtransno；execExpr.c::ExecBuildAggTrans按transno读取pertrans构造输入求值。不能只按SQL显示顺序或先合并各聚合错误类别。后续可沿同一PG初始规划入口获取实际transition身份和共享/排序，再按输入位置与transition位置组合首错；没有据此要求另建规划系统或用户决定架构。
 
 最终grouped-aggregate-final.log / runs/pg-resident-qv94jji3/nested-grouped-aggregate-acceptance.json严格108项均EXECUTE（44结果、16基数、32 OFFSET、16 LIMIT），另26项为10结果/10错误/4围栏/1 owned bound/1 cached列撤权42501。独立复核COUNT的实际输出为已有三组3/0/0、无输入相关域NULL，而不是全局空输入0。grouped-aggregate-global-regression.log / runs/pg-resident-btkb6i8w/nested-aggregate-acceptance.json原全局108项及25扩展通过；grouped-aggregate-outer-regression.log / runs/pg-resident-6hivguq0为既有6条组后结果及1基数错误。grouped-aggregate-registration.log预览检查注册，grouped-aggregate-core.log的pg_adapter/module_boundaries实际2/2通过（0.28秒）。Python语法、五份变更文档本地链接/更名聚合锚点及diff检查通过。仅PG转换与专项入口增量，复用未变Worker/v68协议及上一批深层/排序/DISTINCT证据，不重跑全仓/性能/恢复。不推送，总目标active。
+
+
+## 多个可失败聚合的实际transition顺序
+
+基线bbfa0f7。沿原始生产位置与v68状态，将多个COUNT/MIN/MAX可失败输入扩为按二元位置选首错：原输入行在先，同一行再按PG实际aggtransno。prepagg.c::preprocess_aggrefs登记AggInfo/AggTransInfo、兼容输入及共享状态，execExpr.c::ExecBuildAggTrans按transno计算每个FILTER及参数；不能先选SQL第一个聚合，也不能按错误类别优先级。各聚合分别携带首错类别与最早输入位置，合并时比较位置与transition。全局空聚合、固定键分组缺组与HAVING沿既有候选/状态分离契约。
+
+复用同一编译私有cspark_sort_demand(text,text)承载PG阶段元数据，没有新函数签名、PG core、bootstrap或公共协议版本。只在原Query确实含聚合内子链接时采集聚合身份，普通无嵌套聚合不新增该依赖。通过既有总性/映射来源证明的原绑定Query快照在实际custom参数或generic空参数下调用固定standard_planner；原聚合用编译临时身份定位，读取实际aggtransno，所有PG计划/指针/快照及私有调用在owned转换前消去。实际转换Query恢复原源码位置。复制导致身份或transition不一致时明确0A000；缺少证明仍保留单聚合路径，不能用SQL位置猜测多个聚合顺序。aggregate标签与SQL输出别名分开识别，不让相同文本的用户列名被当作排序元数据。
+
+首轮multi-aggregate-first.log / runs/pg-resident-wftsqx9c在首条正常EXECUTE为0A000 aggregate transition identity not preserved，保留为真实转换失败。固定PG17.4 outfuncs.c的WRITE_LOCATION_FIELD默认写-1，readfuncs.c也丢弃源码位置，故不能依赖序列化后的location。修复在未改写的解码Query上按同一遍历顺序重新赋编译身份，再进行原生规划；没有取消身份校验或在查找失败时假设无需求。multi-aggregate-identity-build.log重新构建后，multi-aggregate-identity.log / runs/pg-resident-2dyn510u实际44条结果、36条错误通过。
+
+扩展multi-aggregate-extended.log / runs/pg-resident-9nj0eeg0/multi-aggregate-acceptance.json实际70条结果、72条错误通过，custom/generic及全局/固定键分组均覆盖。包括同一行OFFSET/LIMIT顺序相反、第一transition在较后输入行出错但后transition已在首行失败、FALSE FILTER跳过、共享输入、NULL/零/负边界、四个实际聚合的结果CASE、输出与HAVING的不同聚合顺序，以及NUMERIC(38,10)相邻末位、非递归CTE复制与特殊列别名。multi-aggregate.bound断言LocalPlan68、既有延迟守卫且不含cspark_sort_demand或PG Query树。随后只收窄身份采集到确含嵌套聚合的Query，避免普通聚合新增元数据依赖；进入最终同一制品范围回归。
+
+非总性候选（如未证明安全的整数加法）、聚合内ORDER/DISTINCT、非固定分组/分组集、窗口/集合及可能消去整个聚合的参数化结果条件仍有缺口；快照总性或transition身份无法证明时也继续拒绝，不把上述142项当作全部聚合/SQL兼容或架构阻塞。
+
+最终multi-aggregate-final-build.log构建通过（仅两处既有copyObject指针告警）；multi-aggregate-final.log / runs/pg-resident-5mna2a19/multi-aggregate-acceptance.json与multi-aggregate.bound实际70结果/72错误及owned元数据消去断言通过。multi-aggregate-grouped-regression.log / runs/pg-resident-mikbaypz为单聚合108项及26扩展；multi-aggregate-sort-regression.log / runs/pg-resident-3ld_ggbk为原排序16错误/28结果/15动态custom-generic/3围栏；multi-aggregate-count-regression.log / runs/pg-resident-g__i7k_s通过普通多参数COUNT partial/merge、完整DISTINCT域、NULL/空/FILTER及错误。原MAX+COUNT准入围栏仍是未证明总性的结果算术，已澄清测试名，不再称作所有多聚合门禁；四个聚合的CASE标签也改为four_aggregate_case，仅改报告名称，不改SQL/断言。multi-aggregate-registration.log预览pg_adapter/module_boundaries，multi-aggregate-core.log实际2/2通过（0.27秒）。Python语法、五份变更文档本地链接和diff检查通过。复用未变v68 Worker/编解码及上一批深层/其他SQL证据，不重跑全仓/性能/恢复。未推送，总目标active。

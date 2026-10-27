@@ -1654,7 +1654,7 @@ static Node *having_is_true(Node *value) {
     BooleanTest *test=makeNode(BooleanTest);test->arg=(Expr *)value;test->booltesttype=IS_TRUE;test->location=-1;return (Node *)test;
 }
 typedef struct GroupCorrelationCheck {Query *query;List *keys;} GroupCorrelationCheck;
-typedef struct SortDemand {Query *query;char *label,*original_name;Node *binding;} SortDemand;
+typedef struct SortDemand {Query *query;char *label,*original_name;Node *binding;int aggregate_location,original_location;} SortDemand;
 /* 1: complete blocking input; 2: ordered streaming/post-Sort.
  * Unknown and incremental frontiers are deliberately not guessed. */
 static bool sorted_scalar_queries(Node *node,void *opaque) {
@@ -1735,12 +1735,27 @@ static int distinct_plan_demand(Plan *plan) {
     }
     return 0;
 }
+static bool aggregate_references(Node *node,void *opaque) {
+    List **references=opaque;if(!node)return false;check_stack_depth();
+    if(IsA(node,Aggref) && !((Aggref *)node)->agglevelsup)*references=lappend(*references,node);
+    if(IsA(node,Query))return query_tree_walker((Query *)node,aggregate_references,opaque,0);
+    return expression_tree_walker(node,aggregate_references,opaque);
+}
+static bool nested_aggregate_query(Node *node,void *unused) {
+    (void)unused;if(!node)return false;check_stack_depth();
+    if(IsA(node,Query)){Query *q=(Query *)node;
+        if(q->hasAggs && (projection_sublink((Node *)q->targetList,NULL) || projection_sublink(q->havingQual,NULL)))return true;
+        return query_tree_walker(q,nested_aggregate_query,NULL,0);
+    }
+    return expression_tree_walker(node,nested_aggregate_query,NULL);
+}
 static List *capture_sort_demands(Query *query) {
     List *originals=NIL,*copies=NIL,*demands=NIL;ListCell *a,*b,*p;bool safe=true;
-    sorted_scalar_queries((Node *)query,&originals);if(!originals)return NIL;
+    List *aggregates=NIL,*aggregate_copies=NIL;if(nested_aggregate_query((Node *)query,NULL))aggregate_references((Node *)query,&aggregates);
+    sorted_scalar_queries((Node *)query,&originals);if(!originals && !aggregates)return NIL;
     Query *proof=sort_proof_query(query,&safe);CorrelationScope scope={proof,NULL,0};
     if(!safe || unsafe_grouped_rhs((Node *)proof,&scope))return NIL;
-    Query *copy=copyObject(query);sorted_scalar_queries((Node *)copy,&copies);
+    Query *copy=copyObject(query);sorted_scalar_queries((Node *)copy,&copies);if(aggregates)aggregate_references((Node *)copy,&aggregate_copies);
     if(list_length(originals)!=list_length(copies))cspark_pg_unsupported("sort demand snapshot identity");
     /* SQL identifiers are shorter than NAMEDATALEN. These planner-only
      * labels cannot collide with user aliases. Temporary live-query labels
@@ -1752,6 +1767,11 @@ static List *capture_sort_demands(Query *query) {
         foreach(p,d->query->targetList){TargetEntry *live=lfirst(p);if(!live->resjunk){d->original_name=live->resname;live->resname=d->label;break;}}
         demands=lappend(demands,d);
     }
+    if(list_length(aggregates)!=list_length(aggregate_copies))cspark_pg_unsupported("aggregate snapshot identity");
+    int identity=-1000000;forboth(a,aggregates,b,aggregate_copies){Aggref *live=lfirst(a),*saved=lfirst(b);SortDemand *d=palloc0(sizeof(*d));
+        d->aggregate_location=--identity;d->original_location=live->location;live->location=d->aggregate_location;saved->location=d->aggregate_location;
+        d->label=psprintf("@aggregate-transition:%d",d->aggregate_location);demands=lappend(demands,d);
+    }
     if(!demands)return NIL;
     char *payload=nodeToString(copy);Oid types[2]={TEXTOID,TEXTOID};Oid function=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("cspark_sort_demand")),2,types,false);
     foreach(p,demands){SortDemand *d=lfirst(p);Node *tree=(Node *)makeConst(TEXTOID,-1,DEFAULT_COLLATION_OID,-1,CStringGetTextDatum(payload),false,false);
@@ -1762,17 +1782,36 @@ static List *capture_sort_demands(Query *query) {
 }
 static Node *query_sort_demand(Query *query,List *demands) {
     ListCell *cell,*target;foreach(target,query->targetList){TargetEntry *t=lfirst(target);if(t->resjunk)continue;
-        foreach(cell,demands){SortDemand *d=lfirst(cell);if(t->resname && !strcmp(t->resname,d->label)){t->resname=d->original_name;return copyObject(d->binding);}}
+        foreach(cell,demands){SortDemand *d=lfirst(cell);if(!d->aggregate_location && t->resname && !strcmp(t->resname,d->label)){t->resname=d->original_name;return copyObject(d->binding);}}
         break;
     }return NULL;
+}
+static Node *aggregate_transition_binding(Aggref *aggregate,List *demands) {
+    ListCell *cell;foreach(cell,demands){SortDemand *d=lfirst(cell);if(d->aggregate_location && d->aggregate_location==aggregate->location)return copyObject(d->binding);}return NULL;
 }
 static bool restore_sort_labels(Node *node,void *opaque) {
     if(!node)return false;check_stack_depth();
     if(IsA(node,Query)){query_sort_demand((Query *)node,(List *)opaque);return query_tree_walker((Query *)node,restore_sort_labels,opaque,0);}
+    if(IsA(node,Aggref)){ListCell *cell;foreach(cell,(List *)opaque){SortDemand *d=lfirst(cell);if(d->aggregate_location && d->aggregate_location==((Aggref *)node)->location){((Aggref *)node)->location=d->original_location;break;}}}
     return expression_tree_walker(node,restore_sort_labels,opaque);
 }
 typedef struct SortBoundPlan {char *payload;PlannedStmt *planned;List *distinct_labels;} SortBoundPlan;
 typedef struct SortBindContext {ParamListInfo params;const char *text;int options;List *plans;} SortBindContext;
+typedef struct AggregateTransitionSearch {int identity,rank;bool found;} AggregateTransitionSearch;
+static bool find_aggregate_transition(Node *node,void *opaque) {
+    AggregateTransitionSearch *search=opaque;if(!node)return false;check_stack_depth();
+    if(IsA(node,Aggref)){Aggref *a=(Aggref *)node;if(a->location==search->identity){
+        if(a->aggtransno<0 || (search->found && search->rank!=a->aggtransno+1))cspark_pg_unsupported("ambiguous aggregate transition identity");search->found=true;search->rank=a->aggtransno+1;
+    }}
+    return expression_tree_walker(node,find_aggregate_transition,opaque);
+}
+static void search_aggregate_plan(Plan *plan,AggregateTransitionSearch *search) {
+    if(!plan)return;check_stack_depth();find_aggregate_transition((Node *)plan->targetlist,search);find_aggregate_transition((Node *)plan->qual,search);
+    search_aggregate_plan(outerPlan(plan),search);search_aggregate_plan(innerPlan(plan),search);ListCell *cell;
+    if(IsA(plan,SubqueryScan))search_aggregate_plan(((SubqueryScan *)plan)->subplan,search);
+    else if(IsA(plan,Append)){foreach(cell,((Append *)plan)->appendplans)search_aggregate_plan(lfirst(cell),search);}
+    else if(IsA(plan,MergeAppend)){foreach(cell,((MergeAppend *)plan)->mergeplans)search_aggregate_plan(lfirst(cell),search);}
+}
 static Node *bind_sort_demand(Node *node,void *opaque) {
     SortBindContext *context=opaque;if(!node)return NULL;check_stack_depth();
     if(IsA(node,Query))return (Node *)query_tree_mutator((Query *)node,bind_sort_demand,opaque,0);
@@ -1784,6 +1823,11 @@ static Node *bind_sort_demand(Node *node,void *opaque) {
             Node *tree=stringToNode(payload);if(!IsA(tree,Query))cspark_pg_unsupported("sort demand snapshot kind");
             bool safe=true;Query *proof=sort_proof_query((Query *)tree,&safe);CorrelationScope scope={proof,NULL,0};
             if(!safe || unsafe_grouped_rhs((Node *)proof,&scope))cspark_pg_unsupported("sort demand snapshot proof");
+            /* nodeToString/stringToNode deliberately discard source locations.
+             * Reapply compiler identities to the untouched decoded snapshot
+             * in the same Query traversal order, before native planning. */
+            List *references=NIL;aggregate_references(tree,&references);int aggregate_identity=-1000000;
+            foreach(cell,references)((Aggref *)lfirst(cell))->location=--aggregate_identity;
             binding=palloc0(sizeof(*binding));binding->payload=payload;
             List *queries=NIL;sorted_scalar_queries(tree,&queries);
             foreach(cell,queries){Query *q=lfirst(cell);ListCell *entry;if(!q->distinctClause || q->hasDistinctOn)continue;
@@ -1792,6 +1836,13 @@ static Node *bind_sort_demand(Node *node,void *opaque) {
             /* The real planning call supplies bound params for a custom plan,
              * and NULL for a generic plan. Do not freeze that choice at PREPARE. */
             binding->planned=standard_planner((Query *)tree,context->text,context->options,context->params);context->plans=lappend(context->plans,binding);
+        }
+        int identity=0,used=0;
+        if(sscanf(label,"@aggregate-transition:%d%n",&identity,&used)==1 && used>0 && !label[used]){
+            AggregateTransitionSearch search={identity,0,false};search_aggregate_plan(binding->planned->planTree,&search);
+            foreach(cell,binding->planned->subplans)search_aggregate_plan(lfirst(cell),&search);
+            if(!search.found)cspark_pg_unsupported("aggregate transition identity not preserved");
+            return (Node *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(search.rank),false,true);
         }
         bool distinct=false;foreach(cell,binding->distinct_labels)if(!strcmp(label,(char *)lfirst(cell)))distinct=true;
         int mode=0;bool found=false;List *plans=lcons(binding->planned->planTree,list_copy(binding->planned->subplans));
@@ -2098,7 +2149,7 @@ static Node *nested_error_code(int64 code) {
 static Node *nested_error_present(Node *state) {
     return scalar_count_greater(state,nested_error_code(0));
 }
-typedef struct AggregateInputLift {Node *ordinal;List *originals,*errors;bool inputs,unsupported;} AggregateInputLift;
+typedef struct AggregateInputLift {Node *ordinal;List *originals,*errors;bool inputs,unsupported;List *demands,*positions,*ranks;} AggregateInputLift;
 typedef struct NestedScalarLift {Query *query;Node *error;bool found;AggregateInputLift *aggregate;} NestedScalarLift;
 /* Prove the generated state domain independently of error precedence. */
 static bool bounded_error_state(Node *node,Query *owner,int64 maximum) {
@@ -2213,9 +2264,9 @@ static Node *lift_nested_scalar(Node *node,void *opaque) {
     }
     return expression_tree_mutator(node,lift_nested_scalar,opaque);
 }
-/* One fallible aggregate has row-major FILTER/argument demand. Distinct
- * fallible aggregates need a separate transition-order proof; identical
- * references in SELECT/HAVING share the same state and are accepted. */
+/* FILTER/argument demand is row-major. Multiple fallible aggregates use
+ * native transition identities to resolve errors on the same input row;
+ * identical references in SELECT/HAVING share the same lifted state. */
 static Node *lift_aggregate_input(Aggref *original,NestedScalarLift *state) {
     AggregateInputLift *context=state->aggregate;
     if(context->inputs || original->agglevelsup || original->aggkind!='n' || original->aggorder || original->aggdistinct){context->unsupported=true;return (Node *)copyObject(original);}
@@ -2232,8 +2283,11 @@ static Node *lift_aggregate_input(Aggref *original,NestedScalarLift *state) {
     error=nested_error_first(filter_error,error);
     if(!bounded_error_state(error,state->query,3)){context->unsupported=true;return (Node *)value;}
     foreach(cell,context->originals)if(equal(original,lfirst(cell)))return (Node *)value;
-    if(context->originals){context->unsupported=true;return (Node *)value;}
-    context->originals=lappend(context->originals,copyObject(original));
+    Node *rank=aggregate_transition_binding(original,context->demands);
+    if(context->originals && (!rank || !linitial(context->ranks))){context->unsupported=true;return (Node *)value;}
+    context->originals=lappend(context->originals,copyObject(original));context->ranks=lappend(context->ranks,rank);
+    Node *selected_row=correlated_condition(nested_error_present(copyObject(error)),copyObject(context->ordinal),(Node *)makeNullConst(INT8OID,-1,InvalidOid));
+    Oid row_type=INT8OID;Aggref *first_row=scalar_count(selected_row,false);first_row->aggfnoid=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("min")),1,&row_type,false);first_row->aggargtypes=list_make1_oid(row_type);context->positions=lappend(context->positions,first_row);
     Node *first[3];Oid type=INT8OID;
     for(int category=1;category<=3;++category){
         Node *matched=(Node *)make_andclause(list_make2(scalar_count_greater(copyObject(error),nested_error_code(category-1)),makeBoolExpr(NOT_EXPR,list_make1(scalar_count_greater(copyObject(error),nested_error_code(category))),-1)));
@@ -2305,7 +2359,7 @@ static void stamp_aggregate_producer(Query *query,const CorrelationScope *scope)
     RangeTblEntry *rte=makeNode(RangeTblEntry);rte->rtekind=RTE_SUBQUERY;rte->subquery=input;rte->inFromCl=true;rte->eref=makeAlias("__aggregate_producer",names);query->rtable=list_make1(rte);query->rteperminfos=NIL;
     RangeTblRef *source=makeNode(RangeTblRef);source->rtindex=1;query->jointree=makeFromExpr(list_make1(source),aggregate_projection_map((Node *)make_ands_explicit(correlation),&projection));
 }
-static Query *nested_aggregate_relation(Query *original,Node **error,const CorrelationScope *parent) {
+static Query *nested_aggregate_relation(Query *original,Node **error,const CorrelationScope *parent,List *demands) {
     if(!original->hasAggs || original->groupingSets || original->windowClause || original->sortClause || original->distinctClause || original->setOperations || original->limitCount || original->limitOffset || original->hasSubLinks || original->hasTargetSRFs || original->cteList)return NULL;
     ListCell *output;foreach(output,original->targetList){TargetEntry *target=lfirst(output);if(!target->resjunk && unsafe_aggregate_control((Node *)target->expr,NULL))return NULL;}
     if(unsafe_aggregate_control(original->havingQual,NULL))return NULL;
@@ -2317,12 +2371,25 @@ static Query *nested_aggregate_relation(Query *original,Node **error,const Corre
     if(number->winfnoid!=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("row_number")),0,NULL,false) || number->args || number->aggfilter || list_length(stream->windowClause)!=1 || stream->hasAggs || stream->sortClause || stream->distinctClause || stream->limitCount || stream->limitOffset)return NULL;
     WindowClause *frontier=linitial(stream->windowClause);
     if(frontier->winref!=number->winref || frontier->partitionClause || frontier->orderClause || frontier->frameOptions!=FRAMEOPTION_DEFAULTS || frontier->startOffset || frontier->endOffset)return NULL;
-    Query *result=copyObject(original);AggregateInputLift aggregate={(Node *)makeVar(OUTER_VAR,0,INT8OID,-1,InvalidOid,0),NIL,NIL,false,false};
+    Query *result=copyObject(original);AggregateInputLift aggregate={(Node *)makeVar(OUTER_VAR,0,INT8OID,-1,InvalidOid,0),NIL,NIL,false,false,demands,NIL,NIL};
     NestedScalarLift rewrite={original,nested_error_code(0),false,&aggregate};ListCell *cell;
     foreach(cell,result->targetList){TargetEntry *target=lfirst(cell);target->expr=(Expr *)lift_nested_scalar((Node *)target->expr,&rewrite);}
     result->havingQual=lift_nested_scalar(result->havingQual,&rewrite);
-    if(!rewrite.found || aggregate.unsupported || list_length(aggregate.errors)!=1)return NULL;
-    Node *state=linitial(aggregate.errors);List *correlation=NIL,*remaining=NIL;
+    if(!rewrite.found || aggregate.unsupported || !aggregate.errors)return NULL;
+    Node *state=linitial(aggregate.errors);
+    if(list_length(aggregate.errors)>1){
+        Node *row=linitial(aggregate.positions),*rank=linitial(aggregate.ranks);
+        for(int index=1;index<list_length(aggregate.errors);++index){Node *next_row=list_nth(aggregate.positions,index),*next_rank=list_nth(aggregate.ranks,index);
+            NullTest *present=makeNode(NullTest);present->arg=(Expr *)copyObject(next_row);present->nulltesttype=IS_NOT_NULL;
+            NullTest *missing=makeNode(NullTest);missing->arg=(Expr *)copyObject(row);missing->nulltesttype=IS_NULL;
+            Node *same_row=(Node *)makeBoolExpr(NOT_EXPR,list_make1(make_orclause(list_make2(scalar_count_greater(copyObject(row),copyObject(next_row)),scalar_count_greater(copyObject(next_row),copyObject(row))))),-1);
+            Node *earlier=(Node *)make_orclause(list_make3(missing,scalar_count_greater(copyObject(row),copyObject(next_row)),make_andclause(list_make2(same_row,scalar_count_greater(copyObject(rank),copyObject(next_rank))))));
+            Node *choose=(Node *)make_andclause(list_make2(present,earlier));
+            state=correlated_condition(copyObject(choose),copyObject(list_nth(aggregate.errors,index)),state);
+            row=correlated_condition(copyObject(choose),copyObject(next_row),row);rank=correlated_condition(choose,copyObject(next_rank),rank);
+        }
+    }
+    List *correlation=NIL,*remaining=NIL;
     foreach(cell,make_ands_implicit((Expr *)result->jointree->quals)){Node *clause=lfirst(cell);if(contain_vars_of_level(clause,1))correlation=lappend(correlation,clause);else remaining=lappend(remaining,clause);}
     if(!correlation)return NULL;
     AggregateProjection projection={NIL,0,false,0,false};
@@ -2605,7 +2672,7 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     Node *quantified=decorrelate_quantified(link,conversion);if(quantified)return decorrelate_scalar(quantified,opaque);
     if((!exists && link->subLinkType!=EXPR_SUBLINK) || !contain_vars_of_level((Node *)sub,1))return node;
     if(!exists && sub->hasAggs){
-        Node *state=NULL;Query *prepared=nested_aggregate_relation(sub,&state,conversion->scope);
+        Node *state=NULL;Query *prepared=nested_aggregate_relation(sub,&state,conversion->scope,conversion->sort_demands);
         if(prepared){link=copyObject(link);link->subselect=(Node *)prepared;sub=prepared;nested_error=state;}
     }
     if(!exists && !grouped && !sub->hasAggs && !sub->havingQual){
