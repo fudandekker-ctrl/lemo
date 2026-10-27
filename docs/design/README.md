@@ -303,9 +303,9 @@ Spark 的 AQE QueryStageExec 是 SQL 物理子图包装，不等于 scheduler.St
 [sp-adaptive]: https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala
 
 <a id="distribution-ordering-slice"></a>
-#### 3.2.6 分布/排序满足与 Exchange：源码核对及最小方案（基线 867c787，仅设计）
+#### 3.2.6 分布/排序满足与 Exchange
 
-继续采用 Spark v4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。本次读取下列固定源码及现有 cspark 实现，未修改运行时代码、构建、协议或测试，未运行新的引擎/TPC-DS 验收。临时原文与 7 项摘要在 `/tmp/cspark-spark-v4.0.1-review/properties-manifest.json`；固定链接是可重查依据。本方案不改变 PG 规划→adapter 翻译→cspark 独立规划的职责，共享计算继续暂缓。
+继续采用 Spark v4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。本节从基线 `867c787` 的源码核对方案演进，固定链接是可重查依据，不改变 PG 规划→adapter 翻译→cspark 独立规划的职责。精确单键 Hash 首个满足切片的当前实现与验证见[交付记录](../work-items/hash-distribution-satisfaction.md)；排序满足、多键等价和成本选择仍为后续设计。已有 Exchange 输出复用另遵循其既有独立执行/发布边界。
 
 **Spark 的处理顺序：**
 
@@ -315,7 +315,7 @@ Spark 的 AQE QueryStageExec 是 SQL 物理子图包装，不等于 scheduler.St
 4. 三种机制分开：满足输入要求后不必插入新 Exchange；EnsureRequirements.apply 还在限定 shuffleOrigin 下消除等价显式重分区；[ReuseExchangeAndSubquery.scala][sp-exchange-reuse] 用 canonicalized 识别重复计算并关联 ReusedExchangeExec。这不是一个通用“删所有 Exchange”的规则。cspark 已有同一 RDD/同布局 Exchange 复用，但不因此实现任意等价子图共享或物化 CTE。
 5. 属性传递依赖实际执行算子。[basicPhysicalOperators.scala][sp-basic-operators] 的 Project/Filter 和 [HashJoin.scala][sp-hash-join]、[ShuffledHashJoinExec.scala][sp-shuffled-hash] 有各自声明；不能把 Spark 自身执行器的保序结论直接赋给 DuckDB 执行的所有 cspark 算子。
 
-**现有实现及最关键缺口：**
+**初始基线实现及演进方向（当前首个切片见交付记录）：**
 
 | 位置 | 已有事实 | 下一步要补什么 |
 |---|---|---|
@@ -334,7 +334,7 @@ Spark 的 AQE QueryStageExec 是 SQL 物理子图包装，不等于 scheduler.St
 - 复用上轮逻辑来源/输出映射重绑定投影别名；实际布局保证仍由物理依赖/输出推出，不由诊断标签授权。辅助函数可以沿现有 plan/master 边界提取，但不改现有 Dataset/RDD 公共数据结构或 Task wire、公共校验含义、恢复格式、有效 Attempt/generation 或调度所有权，不新增第二个计划权威。
 - 同步定义排序满足的纯比较及未知回退：保留现有全局 Gather→Sort/Limit，保留所有 SQL Sort；局部有序和全局有序必须分开。直接 Project/Filter 只有在实际执行路径保序得到证明后才传递 ordering，不能先复制 Spark 声明；跨文件/Exchange/UnionAll 首批无保序证明。真正消除 Sort 另选后续切片，并先核对 pinned DuckDB 的局部优化/输出路径。
 
-**预期结构案例（方案推演，未实施/未执行）：** `Join(A,B on k) → Project(k 的直接别名) → Join(C on 同一 k)`。当前两层 Join 分别请求两侧 Hash，预期产生四份 Hash Exchange；若上游输出键未改变且布局精确满足，第二层左侧可用 Narrow，预期降为三份。对 C 仍保留必要的交换。此数只作特定 fixture 的验收目标，不是原始 TPC-DS 或性能收益结论；实际 Stage 数、融合和任务覆盖以生成图为准。
+**结构案例：** `Join(A,B on k) → Project(k 的直接别名) → Join(C on 同一 k)`。两层 Join 分别提出两侧 Hash 要求；上游输出键和布局精确满足时，第二层左侧可用 Narrow，对 C 仍保留必要交换。当前首个切片已用真实 Worker 验证该形状，结果与边界见交付记录；不将特定 fixture 的 Exchange 减少推导为原始 TPC-DS 或性能收益。
 
 **必须先讲清的影响：** 少一个 Exchange 通常改变 Stage 切点，可能让一个片段含两个 Join；现有 AQE 单 Join 限制仍生效。这不改变结果/恢复契约，但可能减少该形状的受限 AQE 机会。实施时应比较原图和候选图、保留决策理由；若切片要求保留原 AQE 能力，则对此形状保留 Exchange，而不是暗中拓宽广播/倾斜证明。持久身份、公共属性协议或重新划分物化/恢复边界若确有必要，先补证讨论。
 

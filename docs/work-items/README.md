@@ -1,5 +1,7 @@
 # 实现与验证索引
 
+- [单键 Hash 分布满足](hash-distribution-satisfaction.md)：沿用已有查询内分布，串联 Join 省去已满足的 Shuffle；基本功能及 Q14/Q64 验证。
+
 - [Exchange语义去重](exchange-semantic-reuse.md)：只复用已有Hash/Broadcast生产者，不新增任意子图物化；固定Spark调用链及基本验证。
 
 [窄/无符号整数批量接入](integer-types.md)：5种整数、PG显式拓宽及最大值；[剩余类型盘点](../development/sql-capabilities.md#remaining-types)维护后续阻塞。

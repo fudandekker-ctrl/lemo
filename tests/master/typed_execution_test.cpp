@@ -286,6 +286,88 @@ int main(int argc, char **argv) {
             }
             std::cout<<"PASS Exchange semantic reuse: Hash/Broadcast, source/key/predicate/schema fences, bags/NULLs, saved DAG and no added materialization\n";
         }
+        {
+            // A second Join can consume the first Join's Hash domain through
+            // Filter and renamed columns. Use distinct source identities so
+            // Exchange producer reuse cannot hide a missing distribution proof.
+            const Schema schema{{17,"k",{},true},{18,"v",{},true}};
+            for (unsigned mode=0;mode<5;++mode) {
+                BoundPlan bound;bound.format_version=4;bound.graph=BoundOperatorGraph{};
+                auto &g=*bound.graph;g.operators.version=26;
+                TableCatalog sources;
+                for (uint32_t i=1;i<=(mode==4?2u:3u);++i) {
+                    auto name="chain"+std::to_string(i);
+                    g.sources.push_back({i,name,name,TableDefinition({},schema)});
+                    g.operators.inputs.push_back({i,schema});
+                    LocalPlanNode input;input.id=i;input.input_port=i;input.schema=schema;
+                    g.operators.nodes.push_back(input);
+                    sources.emplace(name,TableDefinition({a,b,a},schema));
+                }
+                auto predicate=[&](const ColumnField &left,const ColumnField &right) {
+                    if(mode==1) return scalar_expression("not",{scalar_expression("distinct_from",{column(0,left),column(1,right)})});
+                    return comparison_expression("=",column(0,left),column(1,right));
+                };
+                LocalPlanNode join;join.id=4;join.kind=LocalNodeKind::InnerJoin;join.children={1,2};
+                join.schema={{101,"k",{},true},{102,"v",{},true}};
+                join.expressions={column(0,schema[0]),column(0,schema[1])};
+                join.predicate=predicate(schema[0],schema[0]);g.operators.nodes.push_back(join);
+                LocalPlanNode filter;filter.id=5;filter.kind=LocalNodeKind::Filter;filter.children={4};filter.schema=join.schema;
+                filter.predicate=comparison_expression(">=",column(0,join.schema[1]),integer_expression(0));g.operators.nodes.push_back(filter);
+                LocalPlanNode project;project.id=6;project.kind=LocalNodeKind::Project;project.children={5};
+                project.schema={{201,"renamed_k",{},true},{202,"v",{},true}};
+                project.expressions={column(0,join.schema[0]),column(0,join.schema[1])};
+                if(mode==3)project.expressions[0]=integer_expression(1);
+                g.operators.nodes.push_back(project);
+                join.id=7;join.children={6,3};join.schema={{301,"k",{},true},{302,"v",{},true},{303,"rv",{},true}};
+                join.expressions={column(0,project.schema[0]),column(0,project.schema[1]),column(1,schema[1])};
+                join.predicate=predicate(project.schema[mode==2?1:0],schema[0]);
+                if(mode==4) {
+                    join.children={6,6};
+                    join.expressions[2]=column(1,project.schema[1]);
+                    join.predicate=predicate(project.schema[0],project.schema[0]);
+                }
+                g.operators.nodes.push_back(join);g.operators.outputs={{0,7,true}};
+                ScanPlanningOptions scan;scan.max_partition_bytes=1;
+                if(mode==0) {
+                    const auto data=plan_bound_graph(bound,sources,3,JoinStrategy::Auto);
+                    const auto rdds=plan_rdds(data.graph,3,scan);
+                    require(rdds.operators.back().inputs[0].kind==DependencyKind::Narrow,
+                        "satisfied Hash requirement did not produce Narrow dependency");
+                    auto invalid=rdds;
+                    invalid.operators.back().inputs[0].partition_map={{0,{1}},{1,{0}},{2,{2}}};
+                    bool rejected=false;try{validate_rdd_graph(invalid);}catch(const std::invalid_argument &){rejected=true;}
+                    require(rejected,"Hash validator accepted mismatched bucket ownership after Narrow selection");
+                    invalid=rdds;invalid.exchanges.front().buckets=4;
+                    rejected=false;try{validate_rdd_graph(invalid);}catch(const std::invalid_argument &){rejected=true;}
+                    require(rejected,"Hash validator accepted mismatched bucket count");
+                }
+                auto compiled=compile_bound_graph(bound,sources,3,JoinStrategy::Auto,scan);
+                size_t exchanges=0;for(const auto &stage:compiled.plan.stages)exchanges+=stage.exchanges.size();
+                require(exchanges==(mode==4?2u:mode<2?3u:4u),"Hash satisfaction ignored renamed/different/computed key boundary");
+                if(mode==0) {
+                    bool fused=false;
+                    for(const auto &stage:compiled.plan.stages) if(stage.local_plan &&
+                        std::count_if(stage.local_plan->nodes.begin(),stage.local_plan->nodes.end(),
+                            [](const auto &node){return node.kind==LocalNodeKind::InnerJoin;})>1) {
+                        fused=true;Materialization left,right;left.generation=right.generation=1;
+                        require(!broadcast_join_partitions(compiled.plan,stage.id,left,right),
+                            "fused multi-Join unexpectedly admitted single-Join broadcast AQE");
+                    }
+                    require(fused,"satisfied Hash did not fuse chained Join execution");
+                }
+                const auto wire=encode_plan(compiled.plan,"hash-chain");
+                auto saved=decode_plan(wire,"hash-chain");
+                NetworkCoordinator coordinator(root/("hash-chain-"+std::to_string(mode)),{server.endpoint()});
+                const auto actual="SELECT * FROM read_parquet("+sql_string(coordinator.execute(saved).string())+")";
+                const auto files="["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"]";
+                const std::string op=mode==1?" IS NOT DISTINCT FROM ":"=";
+                const auto key=mode==3?"1":"l.k";
+                auto expected="SELECT "+std::string(key)+",l.v,c.v FROM read_parquet("+files+") l JOIN read_parquet("+files+") r ON l.k"+op+"r.k JOIN read_parquet("+files+") c ON "+(mode==2?"l.v":key)+op+"c.k WHERE l.v>=0";
+                if(mode==4) expected="WITH x AS (SELECT l.k,l.v FROM read_parquet("+files+") l JOIN read_parquet("+files+") r ON l.k=r.k WHERE l.v>=0) SELECT l.k,l.v,c.v FROM x l JOIN x c ON l.k=c.k";
+                require(db.query("WITH expected AS MATERIALIZED ("+expected+"), actual AS MATERIALIZED ("+actual+") (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)").rows==0,"Hash satisfaction changed Join bag/NULL semantics");
+            }
+            std::cout<<"PASS Hash distribution satisfaction: chained Join, Filter, renamed/computed/different keys, NULL-safe bags and saved plan\n";
+        }
         if(argc==2 && std::string(argv[1])=="--exchange-reuse-only"){
             std::cout<<"artifacts="<<root<<'\n';return 0;
         }

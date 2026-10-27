@@ -1,5 +1,7 @@
 # SQL 能力矩阵与后续批次
 
+查询内既有单键 Hash 分布可经 InnerJoin、Filter、直接投影/改名沿用；RDD 规划在键、桶数和分区域严格满足时省去 Join 输入 Shuffle。复合计算键/聚合属性传播、外部 bucket、自动广播选择仍未覆盖，见[实现与验证](../work-items/hash-distribution-satisfaction.md)。
+
 当前Hash/Range分布策略见[分布补齐](../work-items/shuffle-distribution.md)，LocalPlan最高v45、Task v5、ExecutionPlan v12；验收按制品区分。
 
 本轮已按用户要求结束：**原始TPC-DS 99/99分批累计正确**，证据来自7份报告、5个binary版本，不是最终制品一次完整回归，也不代表默认20秒99/99。累计核对保留原始SQL摘要、同一数据manifest及精确比较标准，见[逐条审计](../../runs/sql-capabilities-cumulative-closeout/correctness-audit.json)。用户最新指示覆盖此前收尾必须再跑完整99的约定：确认全部正确后立即结束，不再加功能、性能优化或额外完整回归。最后功能为v37回归均值；最终影响范围12/12通过（156.67秒）。剩余性能、通用UDF/新类型等矩阵开放项留给后续专项，不作为本轮继续扩展的理由。

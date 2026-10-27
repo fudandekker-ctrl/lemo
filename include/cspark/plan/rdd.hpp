@@ -47,5 +47,10 @@ struct RDDGraph {
 };
 std::vector<uint32_t> rdd_parents(const RDDDependency &dependency,
     uint32_t child_partition, const std::vector<uint32_t> &parent_partitions);
+// Pure identity tracing on a validated LocalPlan. No distribution is implied;
+// callers must independently prove actual bucket ownership and input coverage.
+using RDDFieldOrigin = std::pair<uint32_t,uint32_t>; // input port, stable field
+std::vector<RDDFieldOrigin> rdd_field_origins(const LocalPlan &plan,
+    uint32_t node, uint32_t field);
 void validate_rdd_graph(const RDDGraph &graph);
 } // namespace cspark
