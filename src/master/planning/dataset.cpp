@@ -1,4 +1,5 @@
 #include "cspark/master/planning.hpp"
+#include "exchange_reuse.hpp"
 
 #include <map>
 #include <algorithm>
@@ -118,7 +119,7 @@ DatasetPhysicalPreparation prepare_dataset_physical(const DatasetGraph &graph, u
             if (union_all) continue; // Union remaps whole parent domains below.
             const auto &parent = result.outputs.at(input.dataset_id);
             uint32_t expected = input.distribution == DataDistribution::Gather ? 1 :
-                (input.distribution == DataDistribution::Hash || input.distribution == DataDistribution::Range) ? partitions :
+                (input.distribution == DataDistribution::Hash || input.distribution == DataDistribution::Range) ? (input.buckets ? input.buckets : partitions) :
                 input.distribution == DataDistribution::Preserve ? parent.buckets : 0;
             if (expected) { require(!buckets || buckets == expected, "incompatible physical input requirements"); buckets = expected; }
         }
@@ -126,11 +127,12 @@ DatasetPhysicalPreparation prepare_dataset_physical(const DatasetGraph &graph, u
         std::map<uint32_t, HashFields> fields;
         for (const auto &input : op.inputs) {
             const auto &parent = result.outputs.at(input.dataset_id);
+            const auto requested = input.buckets ? input.buckets : partitions;
             const bool hash = input.distribution == DataDistribution::Hash;
             const bool gather = input.distribution == DataDistribution::Gather;
-            const bool satisfied = !union_all && ((hash && parent.buckets == partitions &&
+            const bool satisfied = !union_all && ((hash && parent.buckets == requested &&
                 parent.hash_fields.count(input.key_field)) || (gather && parent.buckets == 1));
-            result.inputs.emplace(std::make_pair(op.id, input.port), DatasetInputChoice{satisfied, gather ? 1u : partitions});
+            result.inputs.emplace(std::make_pair(op.id, input.port), DatasetInputChoice{satisfied, gather ? 1u : requested});
             if ((hash || gather) && result.strategy_reason.size() < 16000)
                 result.strategy_reason += "Dataset op " + std::to_string(op.id) + " input " + std::to_string(input.port) +
                     (hash ? " Hash field " + std::to_string(input.key_field) : " Single") +
@@ -145,6 +147,35 @@ DatasetPhysicalPreparation prepare_dataset_physical(const DatasetGraph &graph, u
     };
     prepare(graph.result_dataset);
     return result;
+}
+std::map<uint32_t, uint32_t> prepare_exchange_reuse(const RDDGraph &graph) {
+    validate_rdd_graph(graph);
+    planning_detail::ExchangeEquivalence equivalence(graph);
+    std::map<std::string, std::map<uint32_t, uint32_t>> groups;
+    std::map<uint32_t, std::string> keys;
+    std::map<uint32_t, uint32_t> choices;
+    for (const auto &exchange : graph.exchanges) {
+        choices.emplace(exchange.id, exchange.id);
+        if (const auto key = equivalence.key(exchange, true)) {
+            keys.emplace(exchange.id, *key);
+            auto &layouts = groups[*key];
+            auto prior = layouts.find(exchange.buckets);
+            if (prior == layouts.end() || exchange.id < prior->second) layouts[exchange.buckets] = exchange.id;
+        }
+    }
+    for (const auto &exchange : graph.exchanges) {
+        const auto key = keys.find(exchange.id);
+        if (key == keys.end()) continue;
+        // Never create a new layout or materialization for sharing. A larger
+        // fixed modulo domain can serve a smaller divisor by grouping files.
+        const auto &layouts = groups.at(key->second);
+        for (auto candidate = layouts.rbegin(); candidate != layouts.rend(); ++candidate)
+            if (candidate->first >= exchange.buckets && candidate->first % exchange.buckets == 0) {
+                choices.at(exchange.id) = candidate->second;
+                break;
+            }
+    }
+    return choices;
 }
 std::optional<CoalescedResultPlan> coalesce_result_partitions(const ExecutionPlan &plan,
     const Materialization &producer, uint64_t target_bytes) {

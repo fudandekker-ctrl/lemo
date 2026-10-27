@@ -2,6 +2,21 @@
 
 当前分支 `codex/q14-q64-exchange` 从本地 main `c01c4db` 开始；工作目录 `/Users/dekker/.codex/worktrees/2616/cspark`。本轮按用户要求实施 Dataset 物理准备及可证明的 Q14/Q64 交换消除，仅做基本功能与这两条原始 SQL 验证。总体契约见[标准设计](../design/README.md)，职责见[数据描述与规划分层](../design/data-description.md)。
 
+## 后续：兼容桶数的已有 Exchange 共享
+
+基线为本分支 `f2c19be`。本切片扩展“逻辑生产相同、物理分片数不同”的已有 Hash Exchange 复用，不扩展 SUM/AVG、ScalarSubquery 或 Gather 的安全门禁。
+
+- DatasetInput 可指定 Hash/Range 所需桶数，0 沿用编译默认值；来源扫描任务数与交换桶数分开。Dataset 属性与 RDD 具体化均使用该要求，不改变公共 Task/ExecutionPlan 编码。
+- `dataset.cpp::prepare_exchange_reuse` 在 RDD 已落实确切来源范围后细化 Dataset 物理准备。按现有生产等价规则分组，再在**已有 Exchange** 中选择兼容代表；不按发现先后误选较小输出，不为共享创建新的桶数或物化边界。
+- 同 Hash 键、类型和固定算法，若已有 M 桶且 M % N = 0，可满足 N 桶：目标桶 b 读取 b、b+N、b+2N 等全部原桶，覆盖每个生产任务。4→2 为 `{0,2}` / `{1,3}`。4 与 3 不兼容；已有小桶不能被当成大桶直接读取。
+- 相同直接来源的固定文件/对象/行范围行袋，在扫描任务打包不同的情况下也可共享；重复范围不去重。纯身份重命名保留该证明。范围切割不同、缺少稳定来源身份，或中间包含分区内聚合等不能证明布局无关的计算时，仍保守保留原交换；不忽略这些上游的分区域。
+- StagePlanner 只消费代表选择并展开实际文件读取。持久图校验从完整 modulo 桶集合推导有效 Hash 域，允许两侧实际桶数不同但映射等价的 Join；非 modulo 混桶、缺失生产者、重复覆盖和字段错误仍拒绝。编译字段映射证据同时核对生产等价和桶数整除关系。
+- 运行时沿既有输出发布、Attempt、持久图和恢复链路。没有跨查询缓存或新的独立输出权威。已有受限 AQE 的准入检查保留，不宣称扩展了自适应策略。
+
+基本功能包含六个新 Worker 场景：4→2、先发现2后发现4、4/3保守回退、缺少身份回退、连接两侧实际桶数不同并拒绝错误映射、生产扫描任务打包不同。读取已有文件、重复/NULL 行袋和保存图重读均验证；前两个正例由四个 Hash Exchange 变为两个，混合输入例变为三个。旧九个复用、七个 Hash 沿用、两个 Single 场景同时通过。开发检查发现来源行袋规范化一度使纯重命名不能命中，已修正身份追踪，未放宽聚合门禁。
+
+本切片证据位于 `runs/exchange-bucket-sharing/`。按原约束仅做基本功能及原 Q14/Q64；不运行全量 CTest、其他97条 SQL或复杂恢复矩阵。当前普通 SQL 默认仍统一选桶，本切片不凭构造场景承诺两条 SQL 有新增 Stage 收益。 最终 `dataset` / `bound_plan` 为 2/2，通过的 `basic.log` 对应制品未变，未重复运行；原始 SQL 最终验收一次，Q14/Q64 均 ordered_equal，分别100/0行。实际 Exchange 仍为54/50，Stage/Task仍为56/89与52/86；本轮没有额外原 SQL 结构收益。`summary.json` 保存最终制品 SHA-256 和计数，`artifacts/` 保存副本，`sql/` 保存报告与持久执行图。
+
 ## 本轮实现
 
 `prepare_dataset_physical` 统一推导每个已降低 Dataset 输出的已知分区数、精确单键 Hash 替代字段和 Hash/Single 满足选择。原 RDD Hash 推导已移除；RDD 消费选择并核对实际父子分区域，校验失败时保守落实原 Exchange。来源未知，不借文件数推导 Single；计算键和未证明的复合表达式失效。实现选择继续在现有 Dataset 构造链中，不增设规划器。

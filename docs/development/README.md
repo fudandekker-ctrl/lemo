@@ -2,7 +2,7 @@
 
 已有Exchange语义复用、精确单键Hash沿用及分层设计截至`b3b2241`已快进合入main；Q14/Q64维持65/101与56/92 Stage/Task，单键沿用无额外结构收益。来源验收复用、本次静态检查及原始证据保留见[集成记录](../work-items/exchange-reuse-main-integration.md)。
 
-Q14/Q64 的 Dataset 物理准备已承接关系级属性推导与 Hash/Single 输入满足判断，RDD 保留实际分区落实和兼容校验；已处理重复 Gather、SemiJoin 后同键分发及无 SQL 排序要求的内部 Sort/Gather。原 SQL 结果、实际 Exchange 计数和逐项剩余限制见[任务记录](../work-items/q14-q64-exchange-closeout.md)，职责见[数据描述与规划分层](../design/data-description.md)。
+Q14/Q64 的 Dataset 物理准备已承接关系级属性推导与 Hash/Single 输入满足判断，RDD 保留实际分区落实和兼容校验；已处理重复 Gather、SemiJoin 后同键分发及无 SQL 排序要求的内部 Sort/Gather。原 SQL 结果、实际 Exchange 计数和逐项剩余限制见[任务记录](../work-items/q14-q64-exchange-closeout.md)，职责见[数据描述与规划分层](../design/data-description.md)。 已有 Hash Exchange 还支持按整除关系合并桶读取，代表输出选择收敛到 Dataset 物理准备；直接来源允许不同扫描任务打包，其他计算仍保守核对分区域。
 
 单键 Hash 分布满足已接入 RDD 规划：InnerJoin 经 Filter/直接投影保留的同键、同桶、原编号分区域可直接走 Narrow；字段来源与公共校验共用纯辅助函数。计算键、域变化和证明不足保留 Exchange；广播选择与多键等价未扩展。基本执行及 Q14/Q64 证据见[记录](../work-items/hash-distribution-satisfaction.md)。
 

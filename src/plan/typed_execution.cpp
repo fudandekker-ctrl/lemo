@@ -297,6 +297,16 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 if(ex==exchanges.end() || ex->second.second->kind!=ExchangeKind::Hash || ex->second.second->key_field!=field)return {};
                 KeyLayout result;result.buckets=ex->second.second->buckets;
                 for(auto index:port->inputs){const auto &ref=task.inputs.at(index).producer;if(!ref)return {};result.owned.insert(ref->partition);}
+                const auto consumers=result.owned.empty() || result.buckets % result.owned.size() ? 0u :
+                    static_cast<uint32_t>(result.buckets / result.owned.size());
+                if (consumers && result.buckets % consumers == 0 && !result.owned.empty()) {
+                    const auto residue=*result.owned.begin() % consumers;
+                    std::set<uint32_t> expected;
+                    for(uint32_t bucket=residue;bucket<result.buckets;bucket+=consumers)expected.insert(bucket);
+                    // Exact complete modulo classes only. Arbitrary coalescing
+                    // retains its original ownership and cannot match N buckets.
+                    if(result.owned==expected) { result.buckets=consumers;result.owned={residue}; }
+                }
                 return result;
             }
             if(port->kind!=PartitionReadKind::Narrow)return {};

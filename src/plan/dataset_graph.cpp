@@ -68,6 +68,7 @@ void validate_dataset_graph(const DatasetGraph &graph) {
             require(port!=op.computation.inputs.end() && port->schema==datasets.at(input.dataset_id)->schema,"data input Schema");
             require(input.distribution==DataDistribution::Preserve || input.distribution==DataDistribution::Hash ||
                 input.distribution==DataDistribution::Gather || input.distribution==DataDistribution::Broadcast || input.distribution==DataDistribution::Range,"data distribution");
+            require(input.buckets<=10000 && (!input.buckets || input.distribution==DataDistribution::Hash || input.distribution==DataDistribution::Range),"invalid requested bucket count");
             require((input.distribution==DataDistribution::Hash || input.distribution==DataDistribution::Range) || !input.key_field,"key on non-Hash requirement");
         }
         for(const auto &output:op.outputs) {

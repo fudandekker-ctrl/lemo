@@ -9,6 +9,7 @@ struct DatasetInput {
     uint32_t dataset_id = 0, port = 0;
     DataDistribution distribution = DataDistribution::Preserve;
     uint32_t key_field = 0;
+    uint32_t buckets = 0; // Hash/Range requirement; zero uses the planning default.
 };
 struct DatasetOutput { uint32_t port = 0, dataset_id = 0; };
 struct Dataset {

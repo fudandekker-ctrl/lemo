@@ -418,6 +418,80 @@ int main(int argc, char **argv) {
             }
             std::cout<<"PASS Dataset Single satisfaction: AVG, source-unknown fence and scalar cardinality\n";
         }
+        {
+            const Schema schema{{17,"k",{},true},{18,"v",{},true}};
+            for (unsigned mode=0;mode<6;++mode) {
+                BoundPlan bound;bound.format_version=4;bound.graph=BoundOperatorGraph{};
+                auto &g=*bound.graph;g.operators.version=5;
+                for(uint32_t id=1;id<=4;++id) {
+                    const auto name=id%2?"bucket-left":mode==4 && id==2?"bucket-other":"bucket-right";
+                    g.sources.push_back({id,name,name,TableDefinition({},schema)});
+                    g.operators.inputs.push_back({id,schema});
+                    LocalPlanNode input;input.id=id;input.input_port=id;input.schema=schema;
+                    g.operators.nodes.push_back(input);
+                }
+                LocalPlanNode join;join.id=5;join.kind=LocalNodeKind::InnerJoin;join.children={1,2};
+                join.schema={{101,"k",{},true},{102,"v",{},true},{103,"rv",{},true}};
+                join.expressions={column(0,schema[0]),column(0,schema[1]),column(1,schema[1])};
+                join.predicate=comparison_expression("=",column(0,schema[0]),column(1,schema[0]));
+                g.operators.nodes.push_back(join);join.id=6;join.children={3,4};g.operators.nodes.push_back(join);
+                LocalPlanNode united;united.id=7;united.kind=LocalNodeKind::UnionAll;united.children={5,6};united.schema=join.schema;
+                g.operators.nodes.push_back(united);g.operators.outputs={{0,7,true}};
+                const TableCatalog sources{{"bucket-left",TableDefinition({a,b,a},schema)},
+                    {"bucket-right",TableDefinition({r,b},schema)},{"bucket-other",TableDefinition({r,b},schema)}};
+                auto data=plan_bound_graph(bound,sources,3,JoinStrategy::Shuffle);
+                uint32_t first=0,second=0;
+                for(const auto &binding:data.bindings) {
+                    if(binding.node==5)first=binding.dataset;
+                    if(binding.node==6)second=binding.dataset;
+                }
+                require(first && second,"bucket fixture Join bindings");
+                for(auto &op:data.graph.operators)for(const auto &output:op.outputs)
+                    if(output.dataset_id==first || output.dataset_id==second)
+                        for(auto &input:op.inputs)if(input.distribution==DataDistribution::Hash)
+                            input.buckets=output.dataset_id==first?(mode==1?2u:4u):(mode==1?4u:mode==2?3u:2u);
+                ScanPlanningOptions scan;scan.max_partition_bytes=1;
+                auto rdds=plan_rdds(data.graph,3,scan);
+                if(mode==3)for(auto &rdd:rdds.rdds)rdd.source_identity.clear();
+                if(mode==5)for(const auto &exchange:rdds.exchanges)if(exchange.buckets==2) {
+                    auto &source=*std::find_if(rdds.rdds.begin(),rdds.rdds.end(),[&](const auto &rdd){return rdd.id==exchange.rdd_id;});
+                    require(!source.source_partitions.empty(),"scan packing fixture requires direct source");
+                    std::vector<PlanInput> inputs;
+                    for(const auto &partition:source.source_partitions)inputs.insert(inputs.end(),partition.inputs.begin(),partition.inputs.end());
+                    source.partitions={0};source.source_partitions={{0,std::move(inputs)}};
+                }
+                const auto choices=prepare_exchange_reuse(rdds);
+                size_t aliased=0;for(const auto &choice:choices)aliased+=choice.first!=choice.second;
+                require(aliased==((mode<2 || mode==5)?2u:mode==4?1u:0u),"bucket reuse ignored divisibility or source proof");
+                const auto compiled=compile_rdd_graph(rdds);
+                size_t hashes=0;for(const auto &stage:compiled.stages)for(const auto &exchange:stage.exchanges)
+                    if(exchange.kind==ExchangeKind::Hash){++hashes;if(mode<2)require(exchange.buckets==4,"reuse built smaller producer first");}
+                require(hashes==((mode<2 || mode==5)?2u:mode==4?3u:4u),"bucket sharing did not remove existing Exchange producers");
+                if(mode==4) {
+                    auto invalid=compiled;bool changed=false;
+                    for(auto &stage:invalid.stages)for(auto &task:stage.tasks)for(const auto &port:task.input_ports) {
+                        if(changed || port.kind!=PartitionReadKind::Shuffle)continue;
+                        std::set<uint32_t> owned;
+                        for(auto index:port.inputs)owned.insert(task.inputs[index].producer->partition);
+                        if(owned!=std::set<uint32_t>{0,2})continue;
+                        for(auto index:port.inputs)if(task.inputs[index].producer->partition==2)task.inputs[index].producer->partition=1;
+                        changed=true;
+                    }
+                    bool rejected=false;try{validate_plan(invalid);}catch(const std::invalid_argument &){rejected=true;}
+                    require(changed && rejected,"validator accepted non-modulo bucket mapping against two-bucket input");
+                }
+                const auto saved=decode_plan(encode_plan(compiled,"bucket-sharing"),"bucket-sharing");
+                NetworkCoordinator coordinator(root/("bucket-sharing-"+std::to_string(mode)),{server.endpoint()});
+                const auto output=coordinator.execute(saved);
+                const auto left="["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"]";
+                const auto right="["+sql_string(r.string())+","+sql_string(b.string())+"]";
+                const auto one="SELECT l.k,l.v,r.v rv FROM read_parquet("+left+") l JOIN read_parquet("+right+") r ON l.k=r.k";
+                const auto expected="("+one+") UNION ALL ("+one+")";
+                const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+                require(db.query("WITH e AS MATERIALIZED ("+expected+"), a AS MATERIALIZED ("+actual+") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,"bucket reuse changed bag/NULL result");
+            }
+            std::cout<<"PASS Dataset Exchange sharing: 4-to-2 modulo buckets, reverse discovery, 4/3 fallback, missing identity, mixed bucket domains, corrupt mapping, source task packing, saved Worker execution\n";
+        }
         if(argc==2 && std::string(argv[1])=="--exchange-reuse-only"){
             std::cout<<"artifacts="<<root<<'\n';return 0;
         }

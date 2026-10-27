@@ -18,7 +18,7 @@ public:
         for (const auto &op : graph.operators) for (const auto &output : op.outputs) producers_.emplace(output.rdd_id, &op);
         for (const auto &exchange : graph.exchanges) exchanges_.emplace(exchange.id, &exchange);
     }
-    std::optional<std::string> key(const RDDExchange &exchange) {
+    std::optional<std::string> key(const RDDExchange &exchange, bool compatible_buckets = false) {
         if (exchange.kind != ExchangeKind::Hash && exchange.kind != ExchangeKind::Broadcast) return {};
         const auto c = computation(exchange.rdd_id);
         if (!safe_.at(exchange.rdd_id)) return {};
@@ -26,7 +26,26 @@ public:
         const auto &fields = rdds_.at(exchange.rdd_id)->schema;
         const auto field = std::find_if(fields.begin(), fields.end(), [&](const auto &f) { return f.id == exchange.key_field; });
         const auto key_position = exchange.key_field ? std::distance(fields.begin(), field) + 1 : 0;
-        out << c << ':' << unsigned(exchange.kind) << ':' << exchange.buckets << ':' << key_position;
+        if (source_classes_.count(c)) {
+            // A direct source Exchange produces the bag of fixed source ranges,
+            // independently of how those ranges were packed into scan tasks.
+            // Keep computation() layout-sensitive for every downstream operator:
+            // partition-local aggregates are not invariant under scan repacking.
+            const auto &source = *rdds_.at(source_classes_.at(c));
+            out << "source-bag " << std::quoted(source.source_identity);
+            schema(out, source.schema);
+            std::vector<std::string> ranges;
+            for (const auto &partition : source.source_partitions) for (const auto &input : partition.inputs) {
+                std::ostringstream range;
+                range << std::quoted(input.file.string()) << ' ' << std::quoted(input.uri) << ' ' << input.empty << ' ' << bool(input.range);
+                if (input.range) range << ' ' << input.range->begin << ' ' << input.range->end;
+                ranges.push_back(range.str());
+            }
+            std::sort(ranges.begin(), ranges.end()); // Retain duplicates, not a set.
+            for (const auto &range : ranges) out << ' ' << std::quoted(range);
+        } else out << "computation " << c;
+        out << ':' << unsigned(exchange.kind) << ':' << (compatible_buckets && exchange.kind == ExchangeKind::Hash ? 0u : exchange.buckets) << ':' << key_position;
+        if (out.tellp() > 16 * 1024 * 1024) return {};
         return out.str();
     }
 private:
@@ -35,6 +54,7 @@ private:
     std::map<uint32_t, const RDDExchange *> exchanges_;
     std::map<uint32_t, uint32_t> classes_;
     std::map<uint32_t, bool> safe_;
+    std::map<uint32_t, uint32_t> source_classes_;
     std::map<std::string, uint32_t> interned_;
     uint32_t next_class_ = 0;
     size_t bytes_ = 0;
@@ -193,7 +213,9 @@ private:
             if (inserted) ++next_class_;
             result = it->second;
         }
-        classes_.emplace(id, result); return result;
+        classes_.emplace(id, result);
+        if (producer == producers_.end() && safe) source_classes_.emplace(result, id);
+        return result;
     }
 };
 } // namespace cspark::planning_detail

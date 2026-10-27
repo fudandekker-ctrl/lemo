@@ -658,8 +658,9 @@ void validate_relational_compilation(const RelationalCompilation &compilation) {
             const auto canonical = std::find_if(graph.exchanges.begin(), graph.exchanges.end(), [&](const auto &e) { return e.id == link.reused_exchange->second; });
             require(requested != graph.exchanges.end() && canonical != graph.exchanges.end() && requested->rdd_id == link.rdd,
                 "Exchange alias changes requested producer");
-            const auto key = exchange_equivalence->key(*requested);
-            require(key && key == exchange_equivalence->key(*canonical), "Exchange alias production/distribution differs");
+            const auto key = exchange_equivalence->key(*requested, true);
+            require(canonical->buckets >= requested->buckets && canonical->buckets % requested->buckets == 0, "Exchange alias incompatible bucket counts");
+            require(key && key == exchange_equivalence->key(*canonical, true), "Exchange alias production/distribution differs");
             const auto original = std::find_if(graph.rdds.begin(), graph.rdds.end(), [&](const auto &r) { return r.id == requested->rdd_id; });
             require(original != graph.rdds.end() && original->schema == node.schema, "Exchange alias requested Schema differs");
             const auto source = std::find_if(graph.rdds.begin(), graph.rdds.end(), [&](const auto &r) { return r.id == canonical->rdd_id; });

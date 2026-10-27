@@ -115,5 +115,8 @@ struct DatasetPhysicalPreparation {
 };
 DatasetPhysicalPreparation prepare_dataset_physical(const DatasetGraph &graph, uint32_t partitions);
 RDDGraph plan_rdds(const DatasetGraph &graph, uint32_t partitions = 2, ScanPlanningOptions scan = {});
+// Dataset physical preparation refined with concrete partition/source facts.
+// Maps each existing Exchange to an equivalent compatible existing output.
+std::map<uint32_t, uint32_t> prepare_exchange_reuse(const RDDGraph &graph);
 ExecutionPlan compile_rdd_graph(const RDDGraph &graph);
 } // namespace cspark
