@@ -495,3 +495,10 @@ runs/pg-resident-1_l9jq43/scalar-consumers-acceptance.json实际30条结果、6�
 主路径手动执行注册pg_sql_udf的同命令，batch-h3-udf-final.log通过；runs/pg-resident-x4nfg095/sql-udf-contract.json实际5种基本结果、嵌套、缓存内层定义替换后3→7、缓存内层EXECUTE撤权42501，以及易变函数0A000且序列未触发。第一次ACL夹具使用未授权的udf_reader在master角色检查被拒；改用原夹具已配置的cspark_reader，未放宽服务端授权。无全量/性能/恢复回归。原extension-assessment中的旧UDF拒绝清单同步为结果与剩余拒绝，未重跑其额外场景；其历史6个拒绝不能再代表当前能力。新注册95项，Python语法、模块边界219文件通过；patch属性仅排除统一diff上下文前缀产生的空白误报，未改补丁内容或安装摘要。
 
 已实现与未验证严格区分：目前只准PG能安全展开的IMMUTABLE无表SQL标量表达式；默认/命名调用、复杂/重复/未用实参的完整求值错误域、更多重载/精度组合及持久计划重放本批未验，不宣称一般UDF完成。PG拒绝内联、SECURITY DEFINER、易变、表访问/集合/其他语言仍拒绝；原生UDF版本权威和递归工作表仍待契约。主路径先交付，边界继续独立补齐；仅macOS同机多进程证据，M1 RPC/容量期限未决，不推送。
+
+<a id="sql-udf-arguments-h4"></a>
+## H4：SQL UDF 默认与命名参数
+
+基线9e5da40。PG公开expand_function_arguments在不执行正文的前提下恢复命名位置、补默认表达式并复核CAST；adapter先调用它，再对实际完整参数树收集函数ACL/依赖及递归展开。默认表达式中的嵌套UDF不再成为遗漏身份。无PG core/依赖/wire变化，沿H3独立部署。
+
+按加速要求，仅重建受影响cspark_pg模块（batch-h4-build.log）及一个必要UDF主路径入口（batch-h4-udf.log），通过；runs/pg-resident-wq4kq6nx/sql-udf-contract.json保留原5条基本结果、缓存替换/撤权与易变拒绝，新增默认2、反序命名5、混合调用3、嵌套默认表达式2四条精确结果。无恢复或全量回归；复杂实参求值次数/错误域、更多类型重载和持久重放仍未验证。Python语法、模块边界及diff检查通过，阶段提交不代表总目标完成，不推送。

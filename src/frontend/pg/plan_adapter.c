@@ -13,6 +13,7 @@
 #include <parser/parse_relation.h>
 #include <catalog/pg_collation_d.h>
 #include <utils/array.h>
+#include <utils/syscache.h>
 #include <utils/acl.h>
 #include <catalog/pg_proc_d.h>
 #include <optimizer/optimizer.h>
@@ -70,8 +71,17 @@ static Node *expand_sql_functions(Node *node,void *opaque) {
         return (Node *)query;
     }
     if(IsA(node,FuncExpr) && get_func_namespace(((FuncExpr *)node)->funcid)!=PG_CATALOG_NAMESPACE){
-        FuncExpr *call=(FuncExpr *)expression_tree_mutator(node,expand_sql_functions,context);
+        FuncExpr *call=copyObject((FuncExpr *)node);HeapTuple tuple;
         SqlInlineContext nested=*context;Expr *body;
+        tuple=SearchSysCache1(PROCOID,ObjectIdGetDatum(call->funcid));
+        if(!HeapTupleIsValid(tuple))cspark_pg_unsupported("SQL function identity no longer exists");
+        /* PG owns named positions, default expressions and their coercions.
+         * Expand before walking arguments so defaults get the same ACL,
+         * dependency and nested-function treatment as explicit arguments. */
+        call->args=expand_function_arguments(call->args,false,call->funcresulttype,tuple);
+        ReleaseSysCache(tuple);
+        function_checks((Node *)call->args,context->checks);check_function_permissions(*context->checks);
+        call=(FuncExpr *)expression_tree_mutator((Node *)call,expand_sql_functions,context);
         if(list_member_oid(context->active,call->funcid))cspark_pg_unsupported("recursive SQL expression function requires a separate execution contract");
         *context->checks=list_append_unique_oid(*context->checks,call->funcid);
         check_function_permissions(*context->checks);

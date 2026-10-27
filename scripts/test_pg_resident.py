@@ -3876,6 +3876,16 @@ def main():
                 ('SELECT public.udf_strict(1)',[['2']]),
             ]:
                 actual=query(sql);assert actual==expected,(sql,actual,expected);supported.append({'sql':sql,'rows':len(actual)})
+            query("CREATE FUNCTION public.udf_args(a integer,b integer DEFAULT 2) RETURNS integer LANGUAGE SQL IMMUTABLE AS 'SELECT a+b'")
+            query("CREATE FUNCTION public.udf_default_call(a integer,b integer DEFAULT public.udf_strict(1)) RETURNS integer LANGUAGE SQL IMMUTABLE AS 'SELECT a+b'")
+            argument_results=[]
+            for sql,wanted in [
+                ('SELECT public.udf_args(id) FROM business.items WHERE id=0',[['2']]),
+                ('SELECT public.udf_args(b=>5,a=>id) FROM business.items WHERE id=0',[['5']]),
+                ('SELECT public.udf_args(id,b=>3) FROM business.items WHERE id=0',[['3']]),
+                ('SELECT public.udf_default_call(id) FROM business.items WHERE id=0',[['2']]),
+            ]:
+                actual=query(sql);assert actual==wanted,(sql,actual,wanted);argument_results.append({'sql':sql,'rows':actual})
             query("CREATE FUNCTION public.udf_nested(integer) RETURNS integer LANGUAGE SQL IMMUTABLE AS 'SELECT public.udf_strict($1)+2'")
             assert query('SELECT public.udf_nested(id) FROM business.items WHERE id=0')==[['3']]
             query('PREPARE udf_cached AS SELECT public.udf_nested(id) FROM business.items WHERE id=0')
@@ -3893,7 +3903,7 @@ def main():
                 rows,errors,_,_=client.query(sql)
                 assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
             assert query("SELECT last_value FROM pg_catalog.pg_sequences WHERE schemaname='public' AND sequencename='udf_calls'")==[[None]]
-            (root/'sql-udf-contract.json').write_text(json.dumps({'definitions':definitions,'supported':supported,'nested_result_checked':True,'cached_nested_definition_replacement_checked':True,'cached_nested_acl_checked':True,'rejected':rejected,'volatile_sequence_untouched':True,'status':'immutable inlineable SQL scalar expressions; extended argument demand and recovery not checked in this batch'},indent=2)+'\n')
+            (root/'sql-udf-contract.json').write_text(json.dumps({'definitions':definitions,'supported':supported,'argument_results':argument_results,'nested_result_checked':True,'cached_nested_definition_replacement_checked':True,'cached_nested_acl_checked':True,'rejected':rejected,'volatile_sequence_untouched':True,'status':'immutable inlineable SQL scalar expressions including default/named arguments; extended argument demand and recovery not checked'},indent=2)+'\n')
             udf_supported=supported
             if args.case=='extension-assessment':
                 probes=[
