@@ -625,3 +625,14 @@ Python语法、219文件模块边界和diff检查通过。无新wire/Worker/mast
 batch-f20-build.log模块构建通过；batch-f20-grouped.log通过，runs/pg-resident-d5y1fp5k/expression-exists-acceptance.json实际37条独立PG结果、6条错误/门禁。新增COALESCE文本分组COUNT、CASE分组MIN/HAVING、NULL/重复VALUES上COALESCE分组EXISTS/HAVING、BIGINT无损扩宽分组MAX。反例以COALESCE(label)等值相关但GROUP BY id仍0A000，原SQL不变；不借标量单值假设放开多行结果。原权限与LIMIT/OFFSET等主路径均保留。
 
 Python语法、219文件模块边界及diff检查通过。按加速要求只构建模块和此入口，无全量/恢复/性能验证。更多分组表达式类型、外层ROLLUP/组后计算键、一般非等值聚合和可失败需求域继续推进，不把固定分组子集当作一般相关标量完成。未推送，总目标保持开放。
+
+<a id="postgroup-expression-keys-f21"></a>
+## F21：普通外层 GROUP BY 后的纯计算相关键
+
+基线d26af79。原fixed_outer_group_keys只接受外层直接Var。普通分组内，纯表达式在每个引用输入字段均为分组键时固定；本批提取表达式的Var列表逐项做原分组身份匹配，GroupCorrelationCheck也保存这些字段供定型后复核，不通过包在MIN/BOOL_OR中绕过原始分组域。复用原全局/显式分组标量聚合及空值规则，无新wire/Worker/master/core变化。
+
+计算键在outer.groupingSets非空时仍拒绝：ROLLUP省略键变NULL后COALESCE等可能非NULL，不能照搬直接字段的missing结果。本批不伪造GROUPING补值，不改旧直接字段ROLLUP路径。可失败表达式、混合内外作用域及非固定字段仍沿原门禁。
+
+batch-f21-build.log模块构建通过；batch-f21-postgroup.log通过，runs/pg-resident-hr1trog0/expression-exists-acceptance.json实际41条独立PG结果、原6条错误/门禁。新增普通外层GROUP BY上文本COALESCE相关COUNT、nullable BOOLEAN COALESCE相关MAX、内外双分组/HAVING以及外层HAVING消费者；NULL组保留独立PG结果。Python语法、219文件模块边界及diff检查通过。
+
+只构建模块并跑该必要入口，未跑全量/恢复/性能；新增计算键的ROLLUP缺失域、空外层全局聚合、更多函数/类型/错误顺序未证明，不扩大声明。一般非等值聚合、非聚合相关标量及可失败需求域继续推进。未推送，目标保持开放。

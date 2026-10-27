@@ -1577,9 +1577,19 @@ static Node *decorrelate_boolean_exists(SubLink *link,const DecorrelateContext *
     }
     return (Node *)make_orclause(results);
 }
+/* For ordinary groups a total expression is fixed when each referenced
+ * input field is fixed. Grouping sets need a separate omitted-key contract. */
+static List *outer_correlation_fields(List *keys) {
+    List *fields=NIL;ListCell *cell;
+    foreach(cell,keys){Node *key=lfirst(cell);
+        if(IsA(key,Var))fields=lappend(fields,key);
+        else fields=list_concat(fields,pull_var_clause(key,0));
+    }
+    return fields;
+}
 static bool fixed_outer_group_keys(Query *outer,List *keys,List **refs) {
     ListCell *cell,*group,*target;
-    foreach(cell,keys){Var *key=lfirst(cell);Index matched=0;
+    foreach(cell,outer_correlation_fields(keys)){Var *key=lfirst(cell);Index matched=0;
         /* A field selected from the outer input is fixed by its grouping
          * identity even if that input computed it. Both the grouping target
          * and generated join operand are refreshed from the same QueryScope
@@ -1702,7 +1712,7 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
             if((grouped || global_exists || sub->havingQual) && get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE)return node;
             a=linitial(op->args);b=lsecond(op->args);
             if(!IsA(a,Var) || !IsA(b,Var)){
-                if(conversion->after_group || get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE)return node;
+                if((conversion->after_group && outer->groupingSets) || get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE)return node;
                 unsigned left=correlation_operand_side(a),right=correlation_operand_side(b);
                 if(left==2 && right<=1){Node *swap=a;a=b;b=swap;}
                 else if(!(left<=1 && right==2))return node;
@@ -1752,7 +1762,7 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     ref=makeNode(RangeTblRef);ref->rtindex=relation;left=linitial(outer->jointree->fromlist);
     for_each_from(cell,outer->jointree->fromlist,1)left=append_semantic_join(outer,left,lfirst(cell),JOIN_INNER,NULL);
     left=append_semantic_join(outer,left,(Node *)ref,JOIN_LEFT,quals);outer->jointree->fromlist=list_make1(left);
-    if(conversion->after_group){GroupCorrelationCheck *check=palloc(sizeof(*check));check->query=outer;check->keys=copyObject(outers);
+    if(conversion->after_group){GroupCorrelationCheck *check=palloc(sizeof(*check));check->query=outer;check->keys=copyObject(outer_correlation_fields(outers));
         *conversion->group_checks=lappend(*conversion->group_checks,check);
     }
     if(exists){NullTest *present=makeNode(NullTest);present->arg=(Expr *)makeVar(relation,result_slot,BOOLOID,-1,InvalidOid,0);((Var *)present->arg)->varnullingrels=bms_make_singleton(((JoinExpr *)left)->rtindex);present->nulltesttype=IS_NOT_NULL;

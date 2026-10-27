@@ -159,3 +159,5 @@ F18复用`pg_expression_exists`：LIMIT 0/折叠零值、NOT、DISTINCT/OR、聚
 F19复用`pg_expression_exists`，追加全局相关COUNT/MIN/MAX的COALESCE、CASE、无损BIGINT扩宽等值键及HAVING，含NULL、缺匹配、重复VALUES。新计算键要求完整纯RHS；显式GROUP BY及外层组后计算键仍未开放。
 
 F20复用`pg_expression_exists`：显式GROUP BY为相关键的COALESCE/CASE/无损CAST，标量COUNT/MIN/MAX、HAVING及EXISTS，NULL/重复VALUES和无匹配；反例按label相关却按id分组仍0A000，不能将多组静默压成单值。外层组后计算键仍未开放。
+
+F21复用`pg_expression_exists`：普通外层GROUP BY后的COALESCE相关COUNT/MAX、内外双分组/HAVING，以及外层HAVING消费者，NULL组对照独立PG。定型后逐引用字段重查分组身份；ROLLUP/GROUPING SETS计算键仍拒绝，不能沿直接字段的缺失键补值。
