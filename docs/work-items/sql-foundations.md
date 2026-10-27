@@ -1299,3 +1299,16 @@ aggregate-nested-baseline.log / runs/pg-resident-x96jymb5/nested-aggregate-audit
 最终aggregate-producer-strict.log / runs/pg-resident-_gaianvj/nested-aggregate-acceptance.json严格108项全部EXECUTE：44条结果、16条21000、32条2201X、16条2201W；另25项为10条结果、10条错误、1份owned bound断言、3条准入围栏及1条cached列撤权42501。覆盖首行LIMIT与后续OFFSET、反序OFFSET优先、首行基数、FILTER丢弃第一行及NULL FILTER、HAVING COUNT>10不隐藏输入错误、参数内未选CASE、NUMERIC(38,10)末位与非递归内联CTE复制；保存nested-aggregate.bound含LocalPlan68与既有延迟守卫。围栏为易变函数（序列未调用）、多个不同可失败聚合及参数化结果CASE；不能称作新增支持。mapped items/money路径正常执行后撤销price列，即使内层LIMIT0仍42501，验证包装未丢权限。
 
 最终同一运行制品回归：aggregate-input-scalar-regression.log / runs/pg-resident-mmgg5jjy为既有6条结果及1条基数错误；aggregate-input-depth-regression.log / runs/pg-resident-w2iri83u/nested-cardinality-acceptance.json为13条结果及3条错误，包含2/4/6/8层；aggregate-input-sort-regression.log / runs/pg-resident-mq0ic671/nested-slice-acceptance.json为16条排序错误、28条结果、15条custom/generic动态检查与3条围栏。aggregate-input-registration.log预览pg_adapter/module_boundaries，aggregate-input-core.log实际2/2通过（0.25秒）。Python语法、五份变更文档本地链接与diff检查通过。仅PG转换新增关系组合，复用未变v68 Worker/协议及此前DISTINCT、类型和非排序180项证据，不冒充全仓/物理多机/性能/恢复验收。未推送，总目标active，后续继续多个聚合执行顺序与其他阻塞域。
+
+
+## 固定相关键GROUP BY的聚合输入状态
+
+基线12f04cc。复用上一批原生产流位置、FILTER参数掩码及按位置选择首错，将标量聚合扩到每个GROUP BY表达式都被原相关等值键固定的形状。生产位置仍在生成连接之前确定；构造纯输入子查询时清空其groupClause，分组保留在原聚合所属层，不能把它错误地下推到无聚合的输入投影。可见输出继续检查聚合结果需求，隐藏分组表达式由原grouped_correlation_keys及全量类型/纯度校验检查。该检查不能删除：未固定的额外分组键可能产生多个组，不属于单候选路径。
+
+分组HAVING单独传递给标量结果消费者，输入错误独立保留；HAVING FALSE/NULL不让该组已消费的输入错误消失。不存在组时缺组候选直接为NULL，包括COUNT，不复用全局聚合empty COUNT0；存在组但参数全NULL/被FILTER排除时COUNT0仍有效。没有修改分组集、多个不同可失败聚合、聚合内ORDER/DISTINCT或PG transition先后顺序。
+
+测试复用同一nested-aggregate框架，以nested-grouped-aggregate在原SQL插入固定b.k分组，独立PG给出实际分组/空组期望，不硬编码沿用全局聚合结果。custom/generic覆盖MAX/MIN/COUNT、参数切片、空域、NULL、FILTER、聚合结果外CASE、HAVING及首错/精度/CTE/缓存撤权。grouped-aggregate-build.log构建通过（仅两处既有copyObject指针告警）。grouped-aggregate-first.log / runs/pg-resident-2a8mjbwc/nested-grouped-aggregate-acceptance.json首次108项均EXECUTE、25项扩展通过；随后增加未固定b.s分组的显式准入围栏，进入最终范围验收。
+
+多个可失败聚合继续是实现事项：固定PG17.4 prepagg.c按兼容性建立aggtransinfos并设置aggtransno；execExpr.c::ExecBuildAggTrans按transno读取pertrans构造输入求值。不能只按SQL显示顺序或先合并各聚合错误类别。后续可沿同一PG初始规划入口获取实际transition身份和共享/排序，再按输入位置与transition位置组合首错；没有据此要求另建规划系统或用户决定架构。
+
+最终grouped-aggregate-final.log / runs/pg-resident-qv94jji3/nested-grouped-aggregate-acceptance.json严格108项均EXECUTE（44结果、16基数、32 OFFSET、16 LIMIT），另26项为10结果/10错误/4围栏/1 owned bound/1 cached列撤权42501。独立复核COUNT的实际输出为已有三组3/0/0、无输入相关域NULL，而不是全局空输入0。grouped-aggregate-global-regression.log / runs/pg-resident-btkb6i8w/nested-aggregate-acceptance.json原全局108项及25扩展通过；grouped-aggregate-outer-regression.log / runs/pg-resident-6hivguq0为既有6条组后结果及1基数错误。grouped-aggregate-registration.log预览检查注册，grouped-aggregate-core.log的pg_adapter/module_boundaries实际2/2通过（0.28秒）。Python语法、五份变更文档本地链接/更名聚合锚点及diff检查通过。仅PG转换与专项入口增量，复用未变Worker/v68协议及上一批深层/排序/DISTINCT证据，不重跑全仓/性能/恢复。不推送，总目标active。

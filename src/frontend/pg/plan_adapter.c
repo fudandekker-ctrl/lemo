@@ -2214,7 +2214,7 @@ static Node *lift_nested_scalar(Node *node,void *opaque) {
     return expression_tree_mutator(node,lift_nested_scalar,opaque);
 }
 /* One fallible aggregate has row-major FILTER/argument demand. Distinct
- * fallible aggregates need a separate transition-order contract; identical
+ * fallible aggregates need a separate transition-order proof; identical
  * references in SELECT/HAVING share the same state and are accepted. */
 static Node *lift_aggregate_input(Aggref *original,NestedScalarLift *state) {
     AggregateInputLift *context=state->aggregate;
@@ -2287,13 +2287,13 @@ static Node *aggregate_projection_map(Node *node,void *opaque) {
 /* Stamp the original producer before scalar decorrelation introduces joins.
  * Those joins may reorder rows; the ordinal must travel as data through them. */
 static void stamp_aggregate_producer(Query *query,const CorrelationScope *scope) {
-    if(!query->hasAggs || !query->hasSubLinks || query->groupClause || query->groupingSets || query->windowClause || query->sortClause || query->distinctClause || query->setOperations || query->limitCount || query->limitOffset || query->hasTargetSRFs || query->cteList)return;
+    if(!query->hasAggs || !query->hasSubLinks || query->groupingSets || query->windowClause || query->sortClause || query->distinctClause || query->setOperations || query->limitCount || query->limitOffset || query->hasTargetSRFs || query->cteList)return;
     AggregateProjection projection={NIL,0,false,0,true};List *correlation=NIL,*remaining=NIL;ListCell *cell;
     foreach(cell,make_ands_implicit((Expr *)query->jointree->quals)){Node *clause=lfirst(cell);if(contain_vars_of_level(clause,1))correlation=lappend(correlation,clause);else remaining=lappend(remaining,clause);}
     if(!correlation)return;
     aggregate_projection_fields((Node *)query->targetList,&projection);aggregate_projection_fields(query->havingQual,&projection);aggregate_projection_fields((Node *)correlation,&projection);
     if(projection.invalid || list_length(projection.fields)>=10000)return;
-    Query *input=copyObject(query);input->targetList=NIL;input->hasAggs=false;input->havingQual=NULL;input->jointree->quals=(Node *)make_ands_explicit(copyObject(remaining));
+    Query *input=copyObject(query);input->targetList=NIL;input->hasAggs=false;input->groupClause=NIL;input->havingQual=NULL;input->jointree->quals=(Node *)make_ands_explicit(copyObject(remaining));
     List *names=NIL;int position=0;
     foreach(cell,projection.fields){++position;TargetEntry *target=makeTargetEntry((Expr *)copyObject(lfirst(cell)),position,psprintf("__producer_input_%d",position),false);input->targetList=lappend(input->targetList,target);names=lappend(names,makeString(pstrdup(target->resname)));}
     WindowClause *window=makeNode(WindowClause);window->winref=1;window->frameOptions=FRAMEOPTION_DEFAULTS;input->windowClause=list_make1(window);input->hasWindowFuncs=true;
@@ -2306,8 +2306,9 @@ static void stamp_aggregate_producer(Query *query,const CorrelationScope *scope)
     RangeTblRef *source=makeNode(RangeTblRef);source->rtindex=1;query->jointree=makeFromExpr(list_make1(source),aggregate_projection_map((Node *)make_ands_explicit(correlation),&projection));
 }
 static Query *nested_aggregate_relation(Query *original,Node **error,const CorrelationScope *parent) {
-    if(!original->hasAggs || original->groupClause || original->groupingSets || original->windowClause || original->sortClause || original->distinctClause || original->setOperations || original->limitCount || original->limitOffset || original->hasSubLinks || original->hasTargetSRFs || original->cteList)return NULL;
-    if(unsafe_aggregate_control((Node *)original->targetList,NULL) || unsafe_aggregate_control(original->havingQual,NULL))return NULL;
+    if(!original->hasAggs || original->groupingSets || original->windowClause || original->sortClause || original->distinctClause || original->setOperations || original->limitCount || original->limitOffset || original->hasSubLinks || original->hasTargetSRFs || original->cteList)return NULL;
+    ListCell *output;foreach(output,original->targetList){TargetEntry *target=lfirst(output);if(!target->resjunk && unsafe_aggregate_control((Node *)target->expr,NULL))return NULL;}
+    if(unsafe_aggregate_control(original->havingQual,NULL))return NULL;
     if(!original->rtable)return NULL;RangeTblEntry *producer=linitial(original->rtable);
     if(producer->rtekind!=RTE_SUBQUERY || !producer->eref || strcmp(producer->eref->aliasname,"__aggregate_producer") || !producer->subquery->targetList)return NULL;
     TargetEntry *ordinal=llast(producer->subquery->targetList);
@@ -2327,7 +2328,7 @@ static Query *nested_aggregate_relation(Query *original,Node **error,const Corre
     AggregateProjection projection={NIL,0,false,0,false};
     aggregate_projection_fields((Node *)result->targetList,&projection);aggregate_projection_fields(result->havingQual,&projection);aggregate_projection_fields((Node *)correlation,&projection);aggregate_projection_fields(state,&projection);
     if(projection.invalid || list_length(projection.fields)>=10000)return NULL;
-    Query *input=copyObject(original);input->targetList=NIL;input->hasAggs=false;input->havingQual=NULL;input->jointree->quals=(Node *)make_ands_explicit(remaining);
+    Query *input=copyObject(original);input->targetList=NIL;input->hasAggs=false;input->groupClause=NIL;input->havingQual=NULL;input->jointree->quals=(Node *)make_ands_explicit(remaining);
     List *names=NIL;int position=0;
     foreach(cell,projection.fields){Var *field=lfirst(cell);++position;TargetEntry *target=makeTargetEntry((Expr *)copyObject(field),position,psprintf("__aggregate_input_%d",position),false);input->targetList=lappend(input->targetList,target);names=lappend(names,makeString(pstrdup(target->resname)));}
     projection.ordinal=++position;input->targetList=lappend(input->targetList,makeTargetEntry((Expr *)makeVar(1,ordinal->resno,INT8OID,-1,InvalidOid,0),position,pstrdup("__aggregate_row"),false));names=lappend(names,makeString("__aggregate_row"));
@@ -2603,7 +2604,7 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     }
     Node *quantified=decorrelate_quantified(link,conversion);if(quantified)return decorrelate_scalar(quantified,opaque);
     if((!exists && link->subLinkType!=EXPR_SUBLINK) || !contain_vars_of_level((Node *)sub,1))return node;
-    if(!exists && global_aggregate){
+    if(!exists && sub->hasAggs){
         Node *state=NULL;Query *prepared=nested_aggregate_relation(sub,&state,conversion->scope);
         if(prepared){link=copyObject(link);link->subselect=(Node *)prepared;sub=prepared;nested_error=state;}
     }
@@ -2752,6 +2753,12 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
         if(unsafe_grouped_rhs((Node *)sub,&right))return node;
         having=sub->havingQual;empty_having=having?empty_aggregate_value(copyObject(having),NULL):(Node *)makeBoolConst(true,false);
         sub->havingQual=NULL;
+    }
+    if(grouped && nested_error && sub->havingQual){
+        /* The scalar domain contains at most one fixed-key group. Carry
+         * HAVING separately so filtering that group cannot hide its inputs'
+         * errors; an empty grouped domain still has no result row. */
+        having=sub->havingQual;empty_having=(Node *)makeBoolConst(false,false);sub->havingQual=NULL;
     }
     if(conversion->after_group && (!fixed_outer_group_keys(outer,outers,&group_refs) || unsafe_grouped_rhs((Node *)sub,&right)))return node;
     if(plain_scalar && nested_error && !bounded_error_state(nested_error,sub,1)){
