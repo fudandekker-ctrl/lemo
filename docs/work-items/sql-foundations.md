@@ -1082,3 +1082,14 @@ postgroup-quantified-aggregate-build.log构建通过；最终runs/pg-resident-u5
 correlated-top-one-build.log模块构建通过；runs/pg-resident-mpq3hj2a/correlated-top-one-acceptance.json实际12条独立PG结果及5条0A000门禁：升降序不同赢家、重复/选中NULL/缺组、四种外层分组量化、零/NULL OFFSET、普通DISTINCT、分组/HAVING、MATERIALIZED CTE和外层ROLLUP。输出或排序除零、OFFSET 1、FETCH WITH TIES以及原DISTINCT ON后再LIMIT继续拒绝，未将原SQL删边界换成功。runs/pg-resident-210v8o1i/grouped-distinct-acceptance.json既有10结果/1基数错误通过。前一批pg_adapter/module_boundaries 2/2为历史复用，没有声称在本批重复执行；本批实际集成覆盖首行关系、PG计划转换和C++执行。Python语法与diff检查通过，未做无关全量/恢复/性能重跑。
 
 更一般OFFSET/有界域、原DISTINCT ON后再裁剪、可失败RHS/排序与全局无分组聚合仍有明确实现事项。main仍e230bbf未额外整合，未推送，总目标active。
+
+
+## 相关关系的固定LIMIT/OFFSET与WITH TIES
+
+基线0df10f5。correlated-slice-audit.log复现LIMIT 1 OFFSET 1标量0A000。将原首行专用转换统一为correlated_ordered_relation/correlated_slice_relation：从纯等值WHERE提取固定相关域，在原DISTINCT/DISTINCT ON或显式分组/HAVING完成后再增加ROW_NUMBER编号层；row_number>OFFSET跳过实际行，结束边界用row_number<=end；WITH TIES用同一顺序的RANK<=end保留边界同序行。固定非负边界、LIMIT ALL/NULL与仅OFFSET共用该关系；结束位置加法饱和到INT64_MAX，避免溢出且不扩大原生行号域。原Query中的祖先CTE引用随实际增加的一/二层调整，原权限身份保留，私有字段仍受10000列预算约束。
+
+correlated-slice-fixed.log暴露LIMIT 0的外层恒假在canonicalize_qual中抹掉相关键，改为原纯输入置空而保留包装相关条件；correlated-slice-final.log随后暴露普通DISTINCT之后窗口缺失PG排序属性。普通Unique虽然降低为owned聚合，现仍记录其PG输入排序元数据，由后续语义Sort/窗口表达真实顺序，不假定owned聚合天然有序。纯度检查只新增默认无偏移帧、无参数/FILTER/运行条件的固定ROW_NUMBER/RANK，并继续检查其输入；没有把任意窗口/可失败RHS当作安全。
+
+最终correlated-slice-delivery-build.log模块构建通过（只有既有copyObject指针类型警告，无新增警告）；correlated-slice-core.log的pg_adapter/module_boundaries 2/2通过。runs/pg-resident-v9klz4ix/correlated-slice-acceptance.json实际22条独立PG结果、2条多行基数错误和2条ACL拒绝：OFFSET-only/ALL/NULL、WITH TIES与零行、普通DISTINCT先去重、DISTINCT ON先选行、分组/HAVING、两层祖先MATERIALIZED CTE引用、外层ROLLUP/COALESCE、INT64_MAX边界、外层有限消费者延迟守卫、嵌套ROW_NUMBER/RANK不同排序且同winref的域隔离。NUMERIC(38,10)两条直接返回BOOL区分末位不同值，避免近似数字比较掩盖精度错误。相同值的WITH TIES多行仍对照PG21000报错；LIMIT 0未隐藏未授权排序列或已内联函数的42501。
+
+同一功能制品的旧专项：runs/pg-resident-_matc2t7/correlated-top-one-acceptance.json 12结果/2可失败表达式门禁；runs/pg-resident-75nismcz/distinct-quantified-acceptance.json 14结果/2门禁（原LIMIT门禁改为成功结果）；runs/pg-resident-z_8azt79/local-distinct-acceptance.json 13结果及原专项检查通过。最后源码仅更新说明注释，功能代码未再变化。Python语法、diff与改动链接检查通过，不重复无关全量/恢复/性能。动态/未证明边界、无显式分组的全局聚合、可失败RHS等仍为具体实现事项；main e230bbf未额外整合，新路径持久重放不冒称已验。未推送，总目标active。

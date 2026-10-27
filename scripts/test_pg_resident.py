@@ -28,7 +28,7 @@ def literal(s):return "'"+str(s).replace("'","''")+"'"
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
     print('artifacts='+str(root),flush=True)
@@ -763,7 +763,7 @@ def main():
             (root/'values-subqueries-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'recovery':recovery,'cached_relation_acl_revocation':True,'large_bound_bytes':len(large_wire.encode()),'workers':[worker_endpoint,peer_endpoint],'semantics':'existing scalar/mark producers plus complete-input VALUES; unsafe producer/cardinality/cell evaluation remains explicit gate'},indent=2)+'\n')
             print('PASS parameterized VALUES '+str(len(evidence))+' SQL queries',flush=True)
             return
-        if args.case in ('correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
+        if args.case in ('correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','aggregate-demand','regr-demand','count-domains'):
             evidence=[];error_evidence=[]
             oracle_data=root/'aggregate-oracle';run([install/'bin/initdb','-D',oracle_data,'-A','trust','--no-locale','--encoding=UTF8'])
             oracle_log=(root/'aggregate-oracle.log').open('w');logs.append(oracle_log)
@@ -795,6 +795,48 @@ def main():
                         except Exception:raise AssertionError((sql,actual,wanted))
                         assert abs(av-bv)<=Decimal('1e-10')*max(1,abs(bv)),(sql,actual,wanted)
                 evidence.append({'sql':sql,'rows':len(rows)});return expected
+            if args.case=='correlated-slice':
+                rhs='(VALUES (1,1,7,1),(1,1,8,2),(1,1,8,2),(1,2,9,3),(2,1,NULL::integer,1),(2,1,9,2),(3,1,7,1),(3,2,8,1)) b(k,g,v,s)'
+                lhs='(VALUES (1,7),(2,7),(3,8),(4,7),(NULL::integer,7),(1,NULL::integer)) a(k,v)'
+                check(f'SELECT a.k,a.v,(SELECT b.v FROM {rhs} WHERE b.k=a.k ORDER BY b.s,b.v LIMIT 1 OFFSET 1) FROM {lhs} ORDER BY a.k NULLS FIRST,a.v NULLS FIRST')
+                for clause in ['LIMIT 2 OFFSET 1','OFFSET 2','LIMIT ALL OFFSET 1','FETCH FIRST 2 ROWS WITH TIES','OFFSET 1 ROW FETCH FIRST 1 ROW WITH TIES','OFFSET 1 ROW FETCH FIRST 0 ROWS WITH TIES']:
+                    check(f'SELECT a.k,a.v,a.v IN(SELECT b.v FROM {rhs} WHERE b.k=a.k ORDER BY b.s,b.v {clause}) FROM {lhs} GROUP BY a.k,a.v ORDER BY a.k NULLS FIRST,a.v NULLS FIRST')
+                check(f'SELECT a.k,a.v,(SELECT DISTINCT b.v FROM {rhs} WHERE b.k=a.k ORDER BY b.v LIMIT 1 OFFSET 2) FROM {lhs} ORDER BY a.k NULLS FIRST,a.v NULLS FIRST')
+                check(f'SELECT a.k,a.v,(SELECT DISTINCT ON(b.g) b.v FROM {rhs} WHERE b.k=a.k ORDER BY b.g,b.s DESC,b.v DESC LIMIT 1 OFFSET 1) FROM {lhs} ORDER BY a.k NULLS FIRST,a.v NULLS FIRST')
+                check(f'SELECT a.k,a.v,(SELECT MAX(b.v) FROM {rhs} WHERE b.k=a.k GROUP BY b.g ORDER BY COUNT(*) DESC,b.g DESC LIMIT 1 OFFSET 1) FROM {lhs} ORDER BY a.k NULLS FIRST,a.v NULLS FIRST')
+                check(f'WITH rhs AS MATERIALIZED (SELECT * FROM {rhs}) SELECT a.k,a.v,(SELECT b.v FROM rhs b WHERE b.k=a.k ORDER BY b.s,b.v LIMIT 1 OFFSET 1) FROM {lhs} ORDER BY a.k NULLS FIRST,a.v NULLS FIRST')
+                check(f'SELECT a.k,a.v,GROUPING(a.k,a.v),a.v IN(SELECT b.v FROM {rhs} WHERE b.k=COALESCE(a.k,1) ORDER BY b.s,b.v LIMIT 2 OFFSET 1) FROM {lhs} GROUP BY ROLLUP(a.k,a.v) ORDER BY GROUPING(a.k,a.v),a.k NULLS FIRST,a.v NULLS FIRST')
+                check(f'SELECT a.k,a.v,a.v IN(SELECT b.v FROM {rhs} WHERE b.k=a.k ORDER BY b.s,b.v LIMIT 9223372036854775807 OFFSET 1) FROM {lhs} ORDER BY a.k NULLS FIRST,a.v NULLS FIRST')
+                check(f'SELECT a.k,a.v,(SELECT b.v FROM {rhs} WHERE b.k=a.k ORDER BY b.s,b.v LIMIT 9223372036854775807 OFFSET 9223372036854775807) FROM {lhs} ORDER BY a.k NULLS FIRST,a.v NULLS FIRST')
+                check(f'SELECT a.k,a.v,(SELECT b.v FROM {rhs} WHERE b.k=a.k ORDER BY b.s,b.v LIMIT 2 OFFSET 1) FROM {lhs} ORDER BY a.k DESC NULLS LAST,a.v LIMIT 1')
+                check(f'SELECT a.k,a.v,(SELECT b.v FROM {rhs} WHERE b.k=a.k ORDER BY b.s,b.v LIMIT 0 OFFSET 1) FROM {lhs} ORDER BY a.k NULLS FIRST,a.v NULLS FIRST')
+                peers='(VALUES (1,7),(1,8),(2,7)) a(k,v)'
+                check(f'SELECT a.k,a.v,a.v IN(SELECT b.v FROM {rhs} WHERE b.k=a.k ORDER BY b.s FETCH FIRST 2 ROWS WITH TIES) FROM {lhs} ORDER BY a.k NULLS FIRST,a.v NULLS FIRST')
+                check('SELECT a.k,a.v,a.v IN(SELECT b.v FROM (VALUES (1,7,1),(1,8,1),(2,9,1)) b(k,v,s) WHERE b.k=a.k ORDER BY b.s FETCH FIRST 1 ROW WITH TIES) FROM '+peers+' ORDER BY a.k,a.v')
+                for function in ['ROW_NUMBER','RANK']:
+                    numbered=f'(SELECT k,g,v,s,{function}() OVER(PARTITION BY k ORDER BY v DESC NULLS FIRST,s DESC) AS seq FROM {rhs}) b'
+                    check(f'SELECT a.k,a.v,(SELECT b.seq FROM {numbered} WHERE b.k=a.k ORDER BY b.s,b.v,b.seq LIMIT 1 OFFSET 1) FROM {lhs} ORDER BY a.k NULLS FIRST,a.v NULLS FIRST')
+                precise='(VALUES (1,1234567890123456789012345678.1234567890::numeric(38,10),1),(1,1234567890123456789012345678.1234567891::numeric(38,10),2),(2,NULL::numeric(38,10),1)) b(k,v,s)'
+                check(f'SELECT a.k,(SELECT b.v FROM {precise} WHERE b.k=a.k ORDER BY b.s LIMIT 1 OFFSET 1)=1234567890123456789012345678.1234567890::numeric(38,10) FROM (VALUES (1),(2),(3)) a(k) ORDER BY a.k')
+                check(f'SELECT a.k,a.v IN(SELECT b.v FROM {precise} WHERE b.k=a.k ORDER BY b.s LIMIT 1 OFFSET 1) FROM (VALUES (1,1234567890123456789012345678.1234567890::numeric(38,10)),(1,1234567890123456789012345678.1234567891::numeric(38,10)),(2,NULL::numeric(38,10))) a(k,v) GROUP BY a.k,a.v ORDER BY a.k,a.v NULLS FIRST')
+                failures=[]
+                for clause in ['LIMIT 2 OFFSET 1','OFFSET 1 ROW FETCH FIRST 1 ROW WITH TIES']:
+                    sql=f'SELECT (SELECT b.v FROM {rhs} WHERE b.k=a.k ORDER BY b.s {clause}) FROM {lhs} ORDER BY a.k NULLS FIRST,a.v NULLS FIRST'
+                    rows,errors,_,_=client.query(sql);_,pg_errors,_,_=oracle_client.query(sql)
+                    assert errors and errors[0]['C']=='XX000' and 'more than one row' in errors[0]['M'] and pg_errors and pg_errors[0]['C']=='21000',(sql,rows,errors,pg_errors)
+                    failures.append({'sql':sql,'cpp':errors[0]['C'],'pg':pg_errors[0]['C']})
+                query('CREATE ROLE cspark_slice_reader; GRANT USAGE ON SCHEMA business TO cspark_slice_reader; GRANT SELECT(id,amount) ON business.items TO cspark_slice_reader')
+                query('CREATE FUNCTION business.slice_key(integer) RETURNS integer LANGUAGE SQL IMMUTABLE AS '+literal('SELECT $1')+'; REVOKE EXECUTE ON FUNCTION business.slice_key(integer) FROM PUBLIC; SET ROLE cspark_slice_reader')
+                acl=[]
+                for sql in [
+                    'SELECT a.k,(SELECT b.amount FROM business.items b WHERE b.id=a.k ORDER BY b.label LIMIT 0 OFFSET 1) FROM (VALUES (1),(2)) a(k)',
+                    'SELECT a.k,(SELECT business.slice_key(b.id) FROM business.items b WHERE b.id=a.k ORDER BY b.id LIMIT 0 OFFSET 1) FROM (VALUES (1),(2)) a(k)',
+                ]:
+                    rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']=='42501',(sql,rows,errors)
+                    acl.append({'sql':sql,'error':errors[0]['C']})
+                query('RESET ROLE')
+                (root/'correlated-slice-acceptance.json').write_text(json.dumps({'queries':evidence,'errors':failures,'acl':acl},indent=2)+'\n')
+                print('PASS correlated slice '+str(len(evidence))+' PG results and '+str(len(failures))+' cardinality errors and '+str(len(acl))+' ACL rejections',flush=True);return
             if args.case=='correlated-top-one':
                 rhs='(VALUES (1,1,7,1),(1,1,8,2),(1,1,8,2),(2,1,NULL::integer,1),(2,1,9,2),(3,1,7,1),(3,2,8,1)) b(k,g,v,s)'
                 lhs='(VALUES (1,7),(2,7),(3,8),(4,7),(NULL::integer,7),(1,NULL::integer)) a(k,v)'
@@ -812,9 +854,6 @@ def main():
                 for body in [
                     f'SELECT b.v/0 FROM {rhs} WHERE b.k=a.k ORDER BY b.s LIMIT 1',
                     f'SELECT b.v FROM {rhs} WHERE b.k=a.k ORDER BY b.s/0 LIMIT 1',
-                    f'SELECT b.v FROM {rhs} WHERE b.k=a.k ORDER BY b.s LIMIT 1 OFFSET 1',
-                    f'SELECT b.v FROM {rhs} WHERE b.k=a.k ORDER BY b.s FETCH FIRST 1 ROW WITH TIES',
-                    f'SELECT DISTINCT ON(b.g) b.v FROM {rhs} WHERE b.k=a.k ORDER BY b.g,b.s LIMIT 1',
                 ]:
                     sql=f'SELECT ( {body} ) FROM {lhs}'
                     rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']=='0A000',(sql,rows,errors)
@@ -891,11 +930,11 @@ def main():
                 for sql in [
                     f'SELECT a.v IN(SELECT DISTINCT ON(b.g) b.v/0 FROM {rhs} WHERE b.k=a.k ORDER BY b.g,b.s) FROM {lhs}',
                     f'SELECT a.v IN(SELECT DISTINCT ON(b.g) b.v FROM {rhs} WHERE b.k::real=a.k ORDER BY b.g,b.s) FROM {lhs}',
-                    f'SELECT a.v IN(SELECT DISTINCT ON(b.g) b.v FROM {rhs} WHERE b.k=a.k ORDER BY b.g,b.s LIMIT 1) FROM {lhs}',
                 ]:
                     rows,errors,_,_=client.query(sql)
                     assert errors and errors[0]['C']=='0A000',(sql,rows,errors)
                     gates.append({'sql':sql,'error':errors[0]['C']})
+                check(f'SELECT a.k,a.v,a.v IN(SELECT DISTINCT ON(b.g) b.v FROM {rhs} WHERE b.k=a.k ORDER BY b.g,b.s LIMIT 1) FROM {lhs} ORDER BY a.k NULLS FIRST,a.v NULLS FIRST')
                 (root/'distinct-quantified-acceptance.json').write_text(json.dumps({'queries':evidence,'gates':gates},indent=2)+'\n')
                 print('PASS DISTINCT ON quantified '+str(len(evidence))+' PG results and '+str(len(gates))+' gates',flush=True);return
             if args.case in ('distinct-scalar','distinct-scalar-audit'):

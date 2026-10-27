@@ -545,8 +545,12 @@ PG可能把TRUE=右侧NULL判断简化为单侧布尔谓词。GraphAdapter统一
 PG纯GROUP BY也可能生成Group而非Agg。该初始物理节点统一转换成已有自有分组关系，键取grpColIdx对应的子字段，HAVING/输出沿原聚合前后消费域处理，不增加并行执行系统。PG已消去全部常量键时，使用私有常量分组维度保留“有输入一组、空输入零组”，不能降成无键全局聚合而凭空生成空总计。显式GROUP BY()总计仍沿原Agg/GroupingSets路径，不改变其空输入语义。
 
 
-## 纯等值相关的 ORDER BY LIMIT 1
+## 纯等值相关的 ORDER BY LIMIT/OFFSET
 
-标量和IN/ANY/ALL的纯等值相关RHS可用固定LIMIT 1（FETCH FIRST 1 ROW ONLY同义）；OFFSET只接固定0或NULL。converter在证明整个RHS及排序表达式安全后，把固定相关域的首行选择交给现有DISTINCT ON/ROW_NUMBER关系：前缀为局部相关键，后续保留原排序及隐藏排序字段，再沿普通标量/关系量化消费。不是用MIN/MAX选择原ORDER BY的第一行。普通DISTINCT不能改变有序第一值，故可合入该首行关系；显式GROUP BY/HAVING保留分组阶段，缺组为零行。NULL结果不代表缺行；无排序或排序并列时仍不承诺稳定赢家。
+标量和IN/ANY/ALL的纯等值相关RHS支持固定非负LIMIT/OFFSET，含LIMIT ALL/NULL与仅OFFSET。保留原关系的DISTINCT、DISTINCT ON、显式GROUP BY/HAVING及隐藏排序字段，在固定相关键域内完成原关系后，用既有ROW_NUMBER标识排序位置，以row_number>OFFSET和有界上界筛选；不把OFFSET变成取任意值。WITH TIES另外使用同一窗口的RANK判断结束边界，OFFSET仍按实际行号跳过，不能用RANK跳过输入行。结束位置加法以INT64_MAX饱和证明避免溢出；原生行号的有符号64位域不因此扩大。
 
-LIMIT表达式先要求已有总函数/固定参数形状，再常量折叠为非NULL BIGINT 1；未固定的参数不猜值。原RTE/函数权限与CTE层级沿选行包装保留。可失败输出/排序、正数OFFSET、WITH TIES、原DISTINCT ON再LIMIT、无显式分组的全局聚合及其他未证明形状仍明确拒绝，不能删除LIMIT或先选任意值来放行。该路径无新增公共节点、版本或PG执行业务计算。
+LIMIT 0把原纯输入置空，保留关系/函数权限身份和包装的相关键，不能因为外层恒假被折叠而丢掉转换域。普通DISTINCT先去重再编号，DISTINCT ON先按原排序选每组首行再编号，显式分组先聚合/HAVING再编号；候选值/COUNT标量守卫只看切片后的关系，多行即使值相同仍报错，按需消费守卫继续受外层LIMIT/CASE控制。缺组与实际NULL结果保持区别；无排序或排序并列时不承诺稳定赢家。
+
+边界表达式先要求已有总函数/固定参数形状，再常量折叠为BIGINT；未固定的参数不猜值。ROW_NUMBER/RANK只在默认无偏移帧、无参数/FILTER/运行条件时视为安全，输入表达式仍逐项检查。新增层级按规则调整祖先CTE引用；原RTE/函数ACL保留，LIMIT 0也不得隐藏未授权的列或函数。普通PG Unique虽然降低为owned分组，仍保留PG排序元数据，供语义Sort或窗口重新表达顺序，不声称owned聚合天然有序。
+
+可失败输出/排序、动态或未证明的边界、无显式分组的全局聚合、分组集、RHS顶层窗口/内部子链接及其他未证明RHS仍受控。该路径复用公共窗口/过滤/Mark/聚合与标量守卫，没有新增协议版本或PG执行业务计算。通用持久重放、全量SQL与物理多机不由专项结果证明。

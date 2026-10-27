@@ -1517,6 +1517,11 @@ static bool unsafe_grouped_expression(Node *node,void *opaque) {
     if(IsA(node,CommonTableExpr)){CommonTableExpr *cte=(CommonTableExpr *)node;
         return cte->cterecursive || !IsA(cte->ctequery,Query) || unsafe_grouped_expression(cte->ctequery,safety);
     }
+    if(IsA(node,WindowFunc)){WindowFunc *function=(WindowFunc *)node;char *name=get_func_name(function->winfnoid);bool frame=false;
+        foreach(cell,safety->scope->query->windowClause){WindowClause *window=lfirst(cell);if(window->winref==function->winref && window->frameOptions==FRAMEOPTION_DEFAULTS && !window->startOffset && !window->endOffset)frame=true;}
+        return !frame || function->winagg || function->args || function->aggfilter || function->runCondition || get_func_namespace(function->winfnoid)!=PG_CATALOG_NAMESPACE || !name || (strcmp(name,"row_number") && strcmp(name,"rank"));
+    }
+    if(IsA(node,WindowClause)){WindowClause *window=(WindowClause *)node;return window->frameOptions!=FRAMEOPTION_DEFAULTS || window->startOffset || window->endOffset;}
     if(IsA(node,Var) || IsA(node,Const) || IsA(node,CaseTestExpr) || IsA(node,SortGroupClause))return false;
     if(IsA(node,Param))return ((Param *)node)->paramkind!=PARAM_EXTERN;
     if(IsA(node,Aggref)){Aggref *agg=(Aggref *)node;char *name=get_func_name(agg->aggfnoid);
@@ -1932,10 +1937,10 @@ static bool exact_correlation_keys(Node **local,Node **outer) {
     *outer=coerce_to_common_type(NULL,copyObject(*outer),common,"correlation key");
     return true;
 }
-/* Keep ordered first-row selection inside each fixed correlation domain;
- * aggregate only the selected relation when checking scalar cardinality. */
-static Query *correlated_distinct_relation(Query *original,const DecorrelateContext *context) {
-    if(!original->hasDistinctOn || ((original->hasAggs || original->havingQual) && !original->groupClause) || original->groupingSets || original->setOperations || original->windowClause || original->limitCount || original->limitOffset || original->hasSubLinks || original->hasTargetSRFs)return NULL;
+/* Preserve DISTINCT/grouped row sets and optional ordered slicing inside
+ * each fixed key domain. Cardinality checks consume the resulting relation. */
+static Query *correlated_ordered_relation(Query *original,const DecorrelateContext *context,bool sliced,int64 skip,bool finite,int64 take,bool ties) {
+    if((!sliced && !original->hasDistinctOn) || ((original->hasAggs || original->havingQual) && !original->groupClause) || original->groupingSets || original->setOperations || original->windowClause || original->limitCount || original->limitOffset || original->hasSubLinks || original->hasTargetSRFs)return NULL;
     CorrelationScope scope={original,context->scope,context->scope->depth+1};if(unsafe_grouped_rhs((Node *)original,&scope))return NULL;
     Query *inner=copyObject(original);List *locals=NIL,*outers=NIL,*remaining=NIL,*prefix=NIL;ListCell *cell,*other;TargetEntry *output=NULL;unsigned reference=0;
     foreach(cell,inner->targetList){TargetEntry *entry=lfirst(cell);if(entry->ressortgroupref>reference)reference=entry->ressortgroupref;if(!entry->resjunk){if(output)return NULL;output=entry;}}
@@ -1950,41 +1955,76 @@ static Query *correlated_distinct_relation(Query *original,const DecorrelateCont
         locals=lappend(locals,copyObject(local));outers=lappend(outers,copyObject(outer));
     }
     if(!locals)return NULL;inner->jointree->quals=(Node *)make_ands_explicit(remaining);if(contain_vars_of_level((Node *)inner,1))return NULL;
+    if(sliced && finite && take==0)inner->jointree->quals=(Node *)makeBoolConst(false,false);
     int original_width=list_length(inner->targetList);List *names=NIL;int position=1;
     foreach(cell,inner->targetList){TargetEntry *entry=lfirst(cell);if(entry==output)result_slot=position;entry->resno=position++;entry->resjunk=false;entry->resname=psprintf("__distinct_input_%d",entry->resno);names=lappend(names,makeString(pstrdup(entry->resname)));}
     foreach(cell,locals){Node *key=lfirst(cell);int slot=position++;TargetEntry *entry=makeTargetEntry((Expr *)copyObject(key),slot,psprintf("__distinct_key_%d",slot),false);SortGroupClause *group=makeNode(SortGroupClause);Oid lt,eq;
         entry->ressortgroupref=++reference;get_sort_group_operators(exprType(key),true,true,false,&lt,&eq,NULL,&group->hashable);
         group->tleSortGroupRef=entry->ressortgroupref;group->eqop=eq;group->sortop=lt;prefix=lappend(prefix,group);if(original->groupClause)inner->groupClause=lappend(inner->groupClause,copyObject(group));inner->targetList=lappend(inner->targetList,entry);names=lappend(names,makeString(pstrdup(entry->resname)));
     }
-    inner->distinctClause=list_concat(copyObject(prefix),inner->distinctClause);inner->sortClause=list_concat(copyObject(prefix),inner->sortClause);
-    // The inner query is now one lexical level deeper. Its local CTEs stay
-    // local; references to ancestor CTEs must cross the new wrapper too.
-    IncrementVarSublevelsUp((Node *)inner,1,1);
+    if(!sliced || inner->distinctClause)inner->distinctClause=list_concat(copyObject(prefix),inner->distinctClause);
+    inner->sortClause=list_concat(copyObject(prefix),inner->sortClause);
+    // Local CTEs stay local; ancestor references cross the added wrapper
+    // and, for slicing, the numbering query as well.
+    IncrementVarSublevelsUp((Node *)inner,sliced?2:1,1);
     Query *wrapper=makeNode(Query);wrapper->commandType=CMD_SELECT;wrapper->querySource=original->querySource;
     wrapper->externalFunctionChecks=list_copy(original->externalFunctionChecks);wrapper->externalFunctionChecksSet=original->externalFunctionChecksSet;
     RangeTblEntry *relation=makeNode(RangeTblEntry);relation->rtekind=RTE_SUBQUERY;relation->subquery=inner;relation->inFromCl=true;relation->eref=makeAlias("__distinct_selected",names);wrapper->rtable=list_make1(relation);
+    int row_slot=0,rank_slot=0;
+    if(sliced){
+        if(list_length(inner->targetList)>10000-(ties?2:1))return NULL;
+        names=list_copy(names);
+        Query *numbered=makeNode(Query);numbered->commandType=CMD_SELECT;numbered->querySource=original->querySource;
+        numbered->externalFunctionChecks=list_copy(original->externalFunctionChecks);numbered->externalFunctionChecksSet=original->externalFunctionChecksSet;
+        numbered->rtable=list_make1(relation);RangeTblRef *source=makeNode(RangeTblRef);source->rtindex=1;numbered->jointree=makeFromExpr(list_make1(source),NULL);
+        foreach(cell,inner->targetList){TargetEntry *entry=lfirst(cell);TargetEntry *pass=copyObject(entry);
+            pass->expr=(Expr *)makeVar(1,entry->resno,exprType((Node *)entry->expr),exprTypmod((Node *)entry->expr),exprCollation((Node *)entry->expr),0);numbered->targetList=lappend(numbered->targetList,pass);}
+        WindowClause *window=makeNode(WindowClause);window->winref=1;window->partitionClause=copyObject(prefix);window->orderClause=copyObject(original->sortClause);window->frameOptions=FRAMEOPTION_DEFAULTS;
+        numbered->windowClause=list_make1(window);numbered->hasWindowFuncs=true;
+        for(int i=0;i<(ties?2:1);++i){
+            WindowFunc *function=makeNode(WindowFunc);function->winfnoid=LookupFuncName(list_make2(makeString("pg_catalog"),makeString(i?"rank":"row_number")),0,NULL,false);
+            function->wintype=INT8OID;function->winref=1;function->location=-1;
+            int slot=list_length(numbered->targetList)+1;char *name=i?"__correlation_peer":"__correlation_row";
+            numbered->targetList=lappend(numbered->targetList,makeTargetEntry((Expr *)function,slot,pstrdup(name),false));names=lappend(names,makeString(pstrdup(name)));
+            if(i)rank_slot=slot;else row_slot=slot;
+        }
+        RangeTblEntry *ranked=makeNode(RangeTblEntry);ranked->rtekind=RTE_SUBQUERY;ranked->subquery=numbered;ranked->inFromCl=true;ranked->eref=makeAlias("__correlation_numbered",names);
+        wrapper->rtable=list_make1(ranked);
+    }
+
     wrapper->targetList=list_make1(makeTargetEntry((Expr *)makeVar(1,result_slot,result_type,result_modifier,result_collation,0),1,pstrdup("__distinct_value"),false));
     List *conditions=NIL;position=original_width+1;
     forboth(cell,locals,other,outers){Node *local=lfirst(cell);Oid equality;get_sort_group_operators(exprType(local),false,true,false,NULL,&equality,NULL,NULL);
         OpExpr *test=(OpExpr *)make_opclause(equality,BOOLOID,false,(Expr *)makeVar(1,position++,exprType(local),exprTypmod(local),exprCollation(local),0),(Expr *)lfirst(other),InvalidOid,exprCollation(local));test->opfuncid=get_opcode(equality);conditions=lappend(conditions,test);
     }
+    if(sliced){
+        Oid gt;get_sort_group_operators(INT8OID,false,false,true,NULL,NULL,&gt,NULL);
+        Expr *row=(Expr *)makeVar(1,row_slot,INT8OID,-1,InvalidOid,0);
+        OpExpr *after=(OpExpr *)make_opclause(gt,BOOLOID,false,row,(Expr *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(skip),false,true),InvalidOid,InvalidOid);after->opfuncid=get_opcode(gt);conditions=lappend(conditions,after);
+        if(finite){
+            if(take>0){int64 end=take>PG_INT64_MAX-skip?PG_INT64_MAX:skip+take;Oid le=get_negator(gt);
+                Expr *last=(Expr *)makeVar(1,ties?rank_slot:row_slot,INT8OID,-1,InvalidOid,0);
+                OpExpr *before=(OpExpr *)make_opclause(le,BOOLOID,false,last,(Expr *)makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(end),false,true),InvalidOid,InvalidOid);before->opfuncid=get_opcode(le);conditions=lappend(conditions,before);}
+        }
+    }
     RangeTblRef *input=makeNode(RangeTblRef);input->rtindex=1;wrapper->jointree=makeFromExpr(list_make1(input),(Node *)make_ands_explicit(conditions));return wrapper;
 }
-/* A pure ordered LIMIT 1 is the first row of each fixed key domain.
- * Ordinary DISTINCT cannot change that first value; DISTINCT ON needs its
- * own prior selection and is intentionally not combined here. */
-static Query *correlated_limit_one_relation(Query *original,const DecorrelateContext *context) {
-    if(!original->limitCount || original->limitOption!=LIMIT_OPTION_COUNT || original->hasDistinctOn || !integer_series_fixed_argument(original->limitCount))return NULL;
-    Node *bound=eval_const_expressions(NULL,original->limitCount);
-    if(!IsA(bound,Const) || ((Const *)bound)->consttype!=INT8OID || ((Const *)bound)->constisnull || DatumGetInt64(((Const *)bound)->constvalue)!=1)return NULL;
-    if(original->limitOffset){
-        if(!integer_series_fixed_argument(original->limitOffset))return NULL;
-        Node *skip=eval_const_expressions(NULL,original->limitOffset);
-        if(!IsA(skip,Const) || ((Const *)skip)->consttype!=INT8OID || (!((Const *)skip)->constisnull && DatumGetInt64(((Const *)skip)->constvalue)!=0))return NULL;
+static Query *correlated_distinct_relation(Query *original,const DecorrelateContext *context) {
+    return correlated_ordered_relation(original,context,false,0,false,0,false);
+}
+/* Fixed slicing is evaluated after the original DISTINCT/grouped relation.
+ * Row numbers skip input rows; peer ranks retain WITH TIES at the end. */
+static Query *correlated_slice_relation(Query *original,const DecorrelateContext *context) {
+    if(!original->limitCount && !original->limitOffset)return NULL;
+    int64 skip=0,take=0;bool finite=false;
+    Node *bounds[2]={original->limitOffset,original->limitCount};
+    for(int i=0;i<2;++i){if(!bounds[i])continue;if(!integer_series_fixed_argument(bounds[i]))return NULL;
+        Node *bound=eval_const_expressions(NULL,bounds[i]);if(!IsA(bound,Const) || ((Const *)bound)->consttype!=INT8OID)return NULL;
+        Const *value=(Const *)bound;if(value->constisnull)continue;int64 number=DatumGetInt64(value->constvalue);if(number<0)return NULL;
+        if(i){take=number;finite=true;}else skip=number;
     }
     Query *selection=copyObject(original);selection->limitCount=NULL;selection->limitOffset=NULL;
-    selection->hasDistinctOn=true;selection->distinctClause=NIL;
-    return correlated_distinct_relation(selection,context);
+    return correlated_ordered_relation(selection,context,true,skip,finite,take,original->limitOption==LIMIT_OPTION_WITH_TIES);
 }
 static Node *decorrelate_scalar(Node *node,void *opaque) {
     DecorrelateContext *conversion=opaque;Query *outer=conversion->outer,*sub;SubLink *link;List *locals=NIL,*outers=NIL,*remaining=NIL,*clauses;ListCell *cell,*other;TargetEntry *value=NULL;
@@ -1994,8 +2034,8 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     if(IsA(node,Aggref)){DecorrelateContext input=*conversion;input.after_group=false;return expression_tree_mutator(node,decorrelate_scalar,&input);}
     if(!IsA(node,SubLink))return expression_tree_mutator(node,decorrelate_scalar,opaque);
     link=(SubLink *)node;if(!IsA(link->subselect,Query))return node;sub=(Query *)link->subselect;exists=link->subLinkType==EXISTS_SUBLINK;grouped=sub->groupClause!=NIL;global_aggregate=!grouped && (sub->hasAggs || sub->havingQual);global_exists=exists && global_aggregate;
-    if((link->subLinkType==EXPR_SUBLINK || link->subLinkType==ANY_SUBLINK || link->subLinkType==ALL_SUBLINK) && sub->limitCount && contain_vars_of_level((Node *)sub,1)){
-        Query *selected=correlated_limit_one_relation(sub,conversion);
+    if((link->subLinkType==EXPR_SUBLINK || link->subLinkType==ANY_SUBLINK || link->subLinkType==ALL_SUBLINK) && (sub->limitCount || sub->limitOffset) && contain_vars_of_level((Node *)sub,1)){
+        Query *selected=correlated_slice_relation(sub,conversion);
         if(selected){link=copyObject(link);link->subselect=(Node *)selected;sub=selected;grouped=false;global_aggregate=false;global_exists=false;}
     }
     if((link->subLinkType==ANY_SUBLINK || link->subLinkType==ALL_SUBLINK) && sub->hasDistinctOn && contain_vars_of_level((Node *)sub,1)){
@@ -3107,7 +3147,9 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
         op.kind=CSPARK_PG_OP_AGGREGATE;op.groups=unique->numCols;groups=palloc0(sizeof(*groups)*op.groups);op.group=groups;
         for(uint32 i=0;i<op.groups;++i)groups[i]=child_slot(outerPlan(plan),unique->uniqColIdx[i]);
         /* Every output is a key here. First-row selection with additional
-         * slots was handled above; ordinary grouping promises no order. */
+         * slots was handled above. The owned grouping need not execute in
+         * order; retain PG Unique ordering metadata for semantic consumers
+         * to restore a Sort or bind the following window order. */
     }else if(IsA(plan,Sort) || IsA(plan,IncrementalSort)) {
         Sort *sort=IsA(plan,IncrementalSort)?&((IncrementalSort *)plan)->sort:(Sort *)plan;CsparkPgOrder *keys=palloc0(sizeof(*keys)*sort->numCols);
         /* Record the property rather than retaining PG implementation sorts.
@@ -3132,7 +3174,7 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
         uint32 id=graph_append(build,&op);SubgraphResult result={id,0,NULL};
         if(IsA(plan,Sort) || IsA(plan,IncrementalSort)){result.orders=op.orders;result.order=(CsparkPgOrder *)op.order;}
         else if(IsA(plan,Limit)){result.orders=left.orders;result.order=left.order;}
-        else if(!IsA(plan,HashJoin) && !IsA(plan,Unique) && (!IsA(plan,Agg) || ((Agg *)plan)->aggstrategy==AGG_SORTED))result=output_order(plan,left,id);
+        else if(!IsA(plan,HashJoin) && (!IsA(plan,Agg) || ((Agg *)plan)->aggstrategy==AGG_SORTED))result=output_order(plan,left,id);
         return result;
     }
 }
