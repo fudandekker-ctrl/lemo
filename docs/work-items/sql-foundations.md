@@ -1175,3 +1175,13 @@ runs/pg-resident-wqnwa7j1/slice-combination-audit.json保留修复后的组合�
 最终derived-projection-final-build.log构建通过；runs/pg-resident-taqx_25x/derived-slice-demand-acceptance.json / derived-projection-admission-final.log实际38条独立PG结果、2条负边界消费错误及2条0A000准入检查。覆盖custom/generic、1/3/5层简单投影、CASE/COALESCE/布尔短路与实际消费。admission首轮误以为纯常量递归SQL会进入业务转换，实际它按既有策略留在PG本地成功；derived-projection-admission.log保留该测试断言失败。最终将递归种子明确绑定business.items以实际进入业务链路，未改变运行实现或递归支持声明。
 
 runs/pg-resident-wj_g07e7/cte-slice-demand-acceptance.json的46结果/4错误在阶段分离后通过；之后仅增加早期非SELECT/递归/修改型遍历跳过，不重复该正常SELECT矩阵。最终制品runs/pg-resident-ow9oc5dm/cte-inline-acceptance.json与runs/pg-resident-oh0h_igp/cte-shared-acceptance.json通过，包含原有权限、物化求值及保存计划恢复检查；derived-projection-core.log的pg_adapter/module_boundaries 2/2通过。Python语法、当前能力本地链接、diff检查通过，不宣称全仓回归。嵌套参数切片的错误类别/消费域提升仍是下一普通实现缺口，main仍e230bbf未额外整合，未推送，总目标active。
+
+## 嵌套参数切片：错误状态提升基线
+
+基线c22272e。新增nested-slice-audit入口，仅诊断，不作为成功能力验收；同一业务链路与独立PG比较custom/generic、直接取值/CASE/COALESCE/布尔短路、单行/重复多行/空中间关系，以及正常、NULL、零、负LIMIT/OFFSET。每个组合记录PREPARE或EXECUTE阶段、实际结果/错误及PG结果/错误；PG预期错误类别另有显式断言，不能靠记录JSON冒充通过。
+
+源码路径仍是prepare_query自底向上decorrelate_scalar；内层动态切片先产生cspark_slice_bounds，外层lift_nested_scalar只识别cspark_scalar_value，将嵌套错误归并成布尔failure，再提升为__scalar_cardinality=2。SliceBounds没有对应状态路径，因此仍在准入被识别为volatile。不能删除这项检查，也不能借用负行数或“2行”承载负LIMIT/OFFSET：Worker的ScalarSubqueryValue明确拒绝负行数，且2行只表示标量基数错误。
+
+下一实现需要把候选值与结构化错误状态分离，保留错误类别及条件消费域，在实际外层消费时恢复错误；空中间域不能传播不存在的内层错误，未选内层分支仍要保留外层多行错误。不能仅按错误类别取MAX代替执行先后：多个不同内部失败还需随实际消费顺序选择首个错误。此为现有adapter/owned表达式/Worker内的普通实现工作，没有据此请求架构变更或收缩总目标。
+
+nested-slice-baseline-final.log / runs/pg-resident-j_zfn7ci/nested-slice-audit.json完成180个对照探针：独立PG为104项结果、52项21000、16项2201X、8项2201W；cspark全部在PREPARE为0A000，不能称为180项执行通过。正常结果、空域及未选分支也被拒绝，证明需要补转换能力而不是只补报错文本。Python语法与diff检查通过。本批仅新增专项诊断与实现证据，没有修改运行源码，不重跑构建/引擎全量。未推送，总目标active，下一步为通用错误状态承载与提升。
