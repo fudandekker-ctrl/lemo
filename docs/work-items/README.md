@@ -1,5 +1,7 @@
 # 实现与验证索引
 
+- [Q14/Q64执行计划比较与收尾](q14-q64-exchange-closeout.md)：已交付提交、117个剩余Exchange的分组及优化落点、验证范围和后续入口。
+
 - [单键 Hash 分布满足](hash-distribution-satisfaction.md)：沿用已有查询内分布，串联 Join 省去已满足的 Shuffle；基本功能及 Q14/Q64 验证。
 
 - [Exchange语义去重](exchange-semantic-reuse.md)：只复用已有Hash/Broadcast生产者，不新增任意子图物化；固定Spark调用链及基本验证。

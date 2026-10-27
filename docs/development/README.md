@@ -1,5 +1,7 @@
 # 开发进展
 
+Q14/Q64执行计划优化本轮已收尾，未继续实现后续优化；交付范围、当前计数与剩余Exchange分析见[收尾记录](../work-items/q14-q64-exchange-closeout.md)。已明确[数据描述与规划分层](../design/data-description.md)：Dataset拥有关系级物理属性和输入要求满足决策，RDD落实并校验具体分区；当前rdd.cpp中的推导尚待后续迁移，不宣称Dataset属性体系已完成。
+
 单键 Hash 分布满足已接入 RDD 规划：InnerJoin 经 Filter/直接投影保留的同键、同桶、原编号分区域可直接走 Narrow；字段来源与公共校验共用纯辅助函数。计算键、域变化和证明不足保留 Exchange；广播选择与多键等价未扩展。基本执行及 Q14/Q64 证据见[记录](../work-items/hash-distribution-satisfaction.md)。
 
 已有Hash/Broadcast Exchange增加保守语义去重，仅在生产计算与Exchange契约一致、字段按位置可证明映射时复用现有生产Stage，消费Task内恢复字段身份，不新增任意子图物化。基本功能与Q14/Q64结果已检查，未作完整回归或性能收益结论，见[本轮记录](../work-items/exchange-semantic-reuse.md)。

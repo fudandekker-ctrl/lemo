@@ -1,0 +1,99 @@
+# 数据描述与规划分层
+
+本文细化[总体设计](README.md)中的关系语义、分布式物理规划和分区执行契约。逻辑层主要理解表式关系，物理层主要理解 Dataset 的物理属性，分区执行层主要理解 RDD 及其转换依赖。这里划分的是数据视角和决策权，不限制各层只能访问某一种类型，也不要求复制 Schema、表达式或另建规划器。
+
+## 各层的数据视角
+
+| 层次 | 数据描述 | 负责的决定 |
+|---|---|---|
+| Table 与 Catalog | 持久来源的身份、Schema、固定快照，以及来源提供的统计和布局事实 | 提供可信来源契约，不为特定查询选择 Join 策略 |
+| 逻辑关系计划 | 来源及中间关系的字段身份、类型、NULL、约束、行袋、表达式及顺序要求 | 定义结果语义，执行保持语义的关系改写 |
+| Dataset 分布式物理规划 | 关系结果及选定实现、输入分布要求、输出分布和排序保证、规模估计 | 选择计算方式，推导物理属性，判断要求是否满足，决定所需 Exchange |
+| RDD 分区规划 | 具体分区集合、来源 Split、分区依赖、局部转换和 Exchange 实现 | 将物理方案落实为分区计算，校验具体输入覆盖和布局兼容性 |
+| Stage 与 Task 执行 | 固定任务片段、读取及输出规格、执行轮次和 Attempt | 切分及调度工作，执行、重试、验收和发布输出 |
+
+逻辑层不是仅有来源 Table 的描述。Project、Join、Aggregate 等中间关系同样有 Schema；例如 SUM 的结果类型和 NULL 属性由聚合语义推导，不能直接从来源表拷贝。逻辑优化可以读取统计估计，逻辑正确性不依赖某一种机器分布或 Hash 桶数。
+
+物理层保留完整 Schema 和语义约束，在其上关联分布、排序和规模。分布键以输入或输出关系中的稳定字段身份、表达式定位，不能用显示列名代替。索引、存储分桶等首先是来源访问能力，只有经过对应读取契约验证，才能成为某个 Dataset 的物理保证。
+
+RDD 不是已经物化的数据，也不是一次运行中的任务。它描述分区计算和依赖；真正派发到 Worker 的是 Task，某次执行由 Attempt 标识。RDD 可以携带分区事实，但不独立维护第二套关系优化、Join 策略或输出属性推导规则。
+
+## 跨层交接
+
+```text
+Table 的来源定义
+    → 逻辑关系及各节点输出语义
+    → Dataset 物理实现及输入要求、输出保证
+    → RDD 分区、依赖及 Exchange
+    → Stage / Task / Attempt
+```
+
+这些是同一计算逐步落实的描述，不是几份互不相关的数据。逻辑输出到 Dataset、RDD 和 Task 端口之间保留显式字段与来源映射。一个关系算子可以展开为多个物理步骤；多个步骤也可以沿窄依赖融合为一个 Task，不能假定各层节点一一对应。
+
+逻辑计划中的 Join 定义匹配条件和输出语义；物理规划可以选择双边 Hash、广播或沿用已有分布。选择不同，输出的关系语义必须一致。RDD 根据该选择建立分区依赖，Worker/DuckDB 只优化固定输入域内的局部计算，不重新选择全局来源、分布或有效输出。
+
+## 分布要求与保证
+
+物理规划必须区分三种信息：
+
+| 信息 | 含义 | 使用方式 |
+|---|---|---|
+| 输入要求 | 算子正确执行所需的数据组织条件 | 例如两侧按连接键共同分区 |
+| 输出保证 | 选定上游方案执行后必然成立的属性 | 例如按指定键和 Hash 规则分桶，并具有明确桶数和对应关系 |
+| 统计估计 | 行数、字节数、选择率等预计值 | 用于成本和策略选择；不证明数据已满足分布 |
+
+估计为小表可以成为广播候选，但实际执行仍需资源约束和失败处理。保证某键分布可以用于省略 Shuffle，证明不足必须保守保留交换。未知属性不能当作满足，Preserve 只表示沿用输入，不能自动解释为按某键 Hash。
+
+满足判断既要检查每个输入，也要检查多输入之间是否兼容。两侧分别满足按键聚集，不等于可以按相同分区编号直接 Join；还需核对键映射、类型和 Hash 规则、桶数及分区与桶的对应关系。复合键保留顺序与完整表达式身份，不能用其中一个字段冒充整个布局。
+
+例如上游已经按 customer_id 分布，Filter 保留行所在分区，逐列 Project 可以通过字段映射将该保证传给改名后的 cid。后续按 cid Join 可以沿用。计算替换该字段、丢失键、改变分区映射或不能证明的算子必须使相关保证失效。外连接的 NULL 扩展、聚合和 Union 等各自需要证明，不能套用 InnerJoin 或 Filter 的规则。
+
+Dataset 物理规划拥有上述推导和满足决策。RDD 规划负责将选定要求和保证落实到实际分区，检查具体契约；如具体化发现保证无法成立，应明确反馈或保守重新落实所需 Exchange，不能静默生成不兼容窄依赖。具体 API 可沿现有链路演进，不为此新增平行优化器。
+
+## 优化职责与规划顺序
+
+优化按语义和物理契约归属，不按最终少了多少 Stage 决定实现位置。
+
+| 优化事项 | 主要负责层次 | 下层交接与约束 |
+|---|---|---|
+| 区分 SQL 排序要求与 PG 算法的物理顺序 | PG→C++ adapter 语义交接 | 保留 SQL ORDER BY、LIMIT/OFFSET、窗口及求值边界，不把 PG 排序聚合等算法附带顺序自动升级为全局 Sort；后端不能无证明删除已声明的语义排序 |
+| Join 顺序、列裁剪、投影组合与关系等价改写 | C++ 逻辑关系优化 | 保留字段、类型/NULL、行袋、作用域及错误求值契约，向物理规划提供可选关系形状 |
+| Hash/Broadcast Join、聚合 partial/merge 与分组集执行方式 | Dataset 物理规划 | 选择实现并给出输入要求、输出保证和成本依据；ROLLUP 等可先按语义展开，分发方式由物理规划决定 |
+| Filter/Project/Join/聚合等的物理属性传播、Shuffle/Gather 满足判断 | Dataset 物理规划 | RDD 检查实际 Split、桶数、类型/Hash 规则与分区映射，落实选定依赖；未知时维持必要交换 |
+| 已有 Exchange 或独立执行子查询输出的等价复用 | Dataset 物理计划准备 | 在独立执行/发布边界已经确定后识别等价，保留消费字段映射、参数和结果生命周期；RDD/Stage 引用同一生产者，不为任意重复子图新建物化边界 |
+| 具体分区映射、依赖展开与 Exchange 输出规格 | RDD 分区规划 | 落实上层方案并检验覆盖和共同分区兼容，不再独立搜索 Join 策略或维护关系级属性规则 |
+| Stage 切分、Task 派发、输出选择和重算 | 既有 Stage/调度/恢复链路 | 使用选定分区图及现有 Attempt/generation 权威，不为减少 Stage 改变全局输入域或输出发布语义 |
+
+执行前的主要顺序为：adapter 交付语义 → C++ 关系改写 → Dataset 选择物理实现并推导属性 → 满足输入分布要求并确定必要 Exchange → 在已有独立边界做等价复用 → RDD 具体化及兼容校验 → Stage/Task。实现可以在现有链路中迭代这些步骤，不要求新建相同职责的并行图；RDD 必须发现并反馈具体化与上层保证不一致的情况。
+
+运行时统计通过 Master AQE 反馈到剩余物理计划；初始广播、分布满足和复用不能全部推迟到调度时处理。统计估计、可复用输出身份与实际 Attempt 输出选择仍是三种不同事实。
+
+## 当前实现与目标的差距
+
+以下按当前已交付源码 `9f56c57` 描述，不代表目标已全部完成。
+
+- [BoundPlan](../../include/cspark/plan/bound_plan.hpp) 已表达绑定后的来源与关系图；关系图仍复用 LocalPlan 类型，逻辑与任务片段的容器尚未完全区分职责。
+- [relational.cpp](../../src/master/planning/relational.cpp) 已先执行关系改写，再选择物理实现并构造 DatasetGraph。[RelationalDecision](../../include/cspark/master/relational_planning.hpp) 已分开输入要求与输出属性，但属性覆盖仍有限。
+- [Dataset](../../include/cspark/plan/dataset.hpp) 本体主要是数据身份、Schema 和来源。分布要求位于 DatasetInput，部分输出属性位于 RelationalProperties，尚无完整统一的物理属性传递契约。
+- [rdd.cpp](../../src/master/planning/rdd.cpp) 已落实来源 Split、分区域和依赖。当前单键 Hash 沿用实现同时在此推导属性、检查 InnerJoin 要求并消除交换；功能可用，但属性推导和关系级满足决策低于本文目标归属。具体功能和限制见[交付记录](../work-items/hash-distribution-satisfaction.md)。
+
+当前 RDD 层实现不能表述为已经完成 Dataset 物理属性体系。后续应将关系级属性推导和满足判断收敛到 Dataset 物理规划，保留 RDD 的具体分区落实与校验。迁移期间不得长期并存两套各自拥有相同事实的推导规则。
+
+已有 Exchange 等价识别目前也在 `compute_graph.cpp` 的 StagePlanner 调用链中落实，而非完整的 Dataset 物理准备阶段；其行为及校验已交付，目标归属仍应按上表收敛。分层迁移属于后续实施，本设计文档不表示代码位置已经调整。Q14/Q64 的剩余边界、直接消除项和策略改变候选见[本次收尾分析](../work-items/q14-q64-exchange-closeout.md)，候选数量不能相加承诺 Stage 或耗时收益。
+
+## 落地顺序与验收
+
+1. 沿现有 RelationalProperties、RelationalDecision 和 DatasetGraph 明确属性归属，关联每个物理输出，区分要求、保证和估计。优先演进已有结构，不先复制完整物理 AST。
+2. 将当前支持范围内的 Filter、直接字段 Project、InnerJoin 的属性传播及满足决策移至 Dataset 物理规划；来源无布局证明时保持未知。
+3. RDD 保留 Split、实际分区域、依赖映射及桶兼容校验，执行层继续沿用现有 Stage/Task、Attempt 和输出权威。统计反馈通过 Master AQE 修订剩余物理计划，不由 Worker 或 Table 层另行决策。
+4. 用单边与双边满足、字段改名、不同键、计算键、NULL 和不兼容布局检查行为；原 SQL 结果与字段契约保持，符合条件时少生成 Exchange。按当前任务约束采用基本功能和 Q14/Q64 验证，不为文档整理运行引擎回归。
+
+本文规定职责与契约，具体类型字段、迁移切片和测试选择由实施时核对当前源码确定。它不将所有聚合、复合键、来源 Bucket 或自适应能力宣称为当前支持。
+
+## 开源设计对应
+
+- Spark 4.0.1 [SparkPlan](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkPlan.scala) 的 requiredChildDistribution、outputPartitioning 和排序属性承接物理要求与保证，execute 产生 RDD；[EnsureRequirements](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/EnsureRequirements.scala) 在物理准备阶段满足分布与排序要求。
+- Spark 的 [Dataset API](https://spark.apache.org/docs/4.0.1/api/scala/org/apache/spark/sql/Dataset.html) 内部代表逻辑计划，不是本文 Dataset 物理描述职责的同名直接对应。[RDD](https://spark.apache.org/docs/4.0.1/api/java/org/apache/spark/rdd/RDD.html) 本身也能携带 Partitioner，因此分层不等于禁止底层保存分区事实。
+- Calcite 的 [RelTraitSet](https://calcite.apache.org/javadocAggregate/org/apache/calcite/plan/RelTraitSet.html) 表达分布和排序等属性，[RelMetadataQuery](https://calcite.apache.org/javadocAggregate/org/apache/calcite/rel/metadata/RelMetadataQuery.html) 提供关系统计等信息。[Trino](https://trino.io/docs/current/overview/concepts.html) 使用 Stage、Task、Split 和 Driver 等执行抽象，说明 RDD 不是行业统一命名。
+
+这些实现支持的是关系语义、物理属性和分区执行的职责分离，不是对 Table、Dataset、RDD 三个名字的统一规定。cspark 在现有 C++ Master 规划链路内落实该原则。
