@@ -948,6 +948,15 @@ def main():
                 for arguments in ('-2,8,2','NULL,NULL,1','2,4,0','2,4,NULL','6,2,-2'):
                     check('EXECUTE series_clamp('+arguments+')')
                 query('DEALLOCATE series_clamp');oracle('DEALLOCATE series_clamp')
+                for sql in [
+                    'SELECT generate_series(1,3)',
+                    'SELECT generate_series(1,4) AS value ORDER BY 1 DESC LIMIT 2',
+                    'SELECT generate_series(1,3,0) LIMIT 0',
+                    'SELECT generate_series(1,3,0) WHERE false',
+                ]:check(sql)
+                body='PREPARE target_series(integer,integer) AS SELECT generate_series(COALESCE($1,1),COALESCE($2,3)) AS value ORDER BY 1'
+                query(body);oracle(body);check('EXECUTE target_series(NULL,2)');query('DEALLOCATE target_series');oracle('DEALLOCATE target_series')
+
 
 
 
@@ -1175,6 +1184,7 @@ def main():
                 print('PASS scalar consumers '+str(len(evidence))+' results, '+str(len(error_evidence))+' cardinality errors, prefix/complete-domain/NULL and saved recovery',flush=True);return
             if args.case=='integer-series':
                 for sql in [
+                    'SELECT generate_series(1,3)',
                     'SELECT * FROM generate_series(1,3)',
                     'SELECT * FROM generate_series(3,1,-1)',
                     'SELECT * FROM generate_series(3,1)',
@@ -1229,7 +1239,7 @@ def main():
                 pending=[]
                 for sql in [
                     'SELECT a.id,s.v FROM business.items a CROSS JOIN LATERAL generate_series(1,a.id) s(v)',
-                    'SELECT generate_series(1,3)',
+
                     "SELECT * FROM generate_series(TIMESTAMP '2024-01-01',TIMESTAMP '2024-01-03',INTERVAL '1 day')",
                     'SELECT * FROM unnest(ARRAY[1,NULL,2])',
 

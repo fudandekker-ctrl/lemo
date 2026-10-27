@@ -189,3 +189,5 @@ H6在`pg_expression_exists`新增force_generic_plan序列参数的整数方向�
 H7在`pg_expression_exists`新增force_generic_plan的简单BOOLEAN CASE及IS TRUE/FALSE/UNKNOWN/NOT FALSE参数六组，保留NULL匹配跳过、非NULL布尔测试结果及WITH ORDINALITY；一般函数/算术和LATERAL仍未接。
 
 H8在`pg_expression_exists`增加通用计划的整数GREATEST/LEAST范围钳制与NULLIF(step,0)五组，检查忽略NULL候选值、NULL步长空集、正负步长及ordinality；无新协议/Worker，追加pg_adapter聚焦测试。
+
+H9在`pg_expression_exists`补SELECT generate_series独立入口、按输出倒序LIMIT、LIMIT 0/WHERE false保护零步长、通用计划CASE/COALESCE参数；原integer-series入口的同一旧门禁SQL转为正结果，不删除原查询。未重复运行其恢复大入口。

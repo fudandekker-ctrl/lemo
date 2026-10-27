@@ -1951,10 +1951,28 @@ static void normalize_values(NormalizeContext *normalization){
 static void convert_scope(ParseState *pstate,QueryScope *scope,List *explicit_casts,List *group_checks);
 typedef struct ConvertSublinks {ParseState *pstate;QueryScope *scope;List *explicit_casts;List *group_checks;} ConvertSublinks;
 typedef struct PrepareQueryContext {const CorrelationScope *scope;List **group_checks;} PrepareQueryContext;
+/* A sole standalone target generator has exactly one scalar seed row.
+ * Bind it as the existing owned relation, preserving LIMIT/ORDER semantics.
+ * Multiple SRFs, input rows and aggregate/window evaluation stay separate. */
+static void standalone_target_series(Query *query) {
+    if(!query->hasTargetSRFs || !query->jointree || query->jointree->fromlist || query->rtable || query->cteList ||
+       query->hasAggs || query->hasWindowFuncs || query->groupClause || query->groupingSets || query->havingQual ||
+       query->hasSubLinks || query->setOperations || list_length(query->targetList)!=1)return;
+    if(query->jointree->quals && !IsA(query->jointree->quals,Const))return;
+    TargetEntry *target=linitial_node(TargetEntry,query->targetList);
+    if(target->resjunk || !cspark_pg_integer_series((Node *)target->expr))return;
+    RangeTblFunction *function=makeNode(RangeTblFunction);function->funcexpr=(Node *)copyObject(target->expr);function->funccolcount=1;
+    (void)integer_series_call(function);
+    RangeTblEntry *rte=makeNode(RangeTblEntry);rte->rtekind=RTE_FUNCTION;rte->functions=list_make1(function);rte->inFromCl=true;
+    rte->eref=makeAlias("__target_series",list_make1(makeString("value")));query->rtable=list_make1(rte);
+    RangeTblRef *source=makeNode(RangeTblRef);source->rtindex=1;query->jointree->fromlist=list_make1(source);
+    target->expr=(Expr *)makeVar(1,1,exprType(function->funcexpr),-1,InvalidOid,0);query->hasTargetSRFs=false;
+}
 static bool prepare_query(Node *node,void *opaque) {
     if(!node)return false;check_stack_depth();
     if(IsA(node,Query)){Query *query=(Query *)node;PrepareQueryContext *conversion=opaque;
         CorrelationScope frame={query,conversion->scope,conversion->scope?conversion->scope->depth+1:0};PrepareQueryContext child={&frame,conversion->group_checks};
+        standalone_target_series(query);
         inline_safe_ctes(query);decorrelate_query(query,&frame,conversion->group_checks);
         query_tree_walker(query,prepare_query,&child,0);return false;
     }

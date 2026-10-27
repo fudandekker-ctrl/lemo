@@ -118,3 +118,5 @@ SQL表达式UDF：PG绑定时展开IMMUTABLE且满足PG安全内联条件的单�
 纯表达式相关EXISTS：内外操作数分别单一作用域，支持CASE/COALESCE、NULL/布尔判断与无损整数扩宽，计算式等值及OR/共享CTE/聚合FILTER沿现有Mark执行；常量RHS仍检查空关系。8条独立PG结果及缩窄/可失败/混合作用域3类门禁通过；[契约](../design/README.md#pure-expression-correlation)。
 
 整数generate_series的纯控制参数：H5在原v63字面值契约前接无行引用CASE/COALESCE、外部参数NULL判断，H6补整数/BOOLEAN比较与AND/OR/NOT三值条件，H7接简单CASE和BOOLEAN测试，H8接整数GREATEST/LEAST/NULLIF，C++绑定折叠，不放开一般算术、窄化或LATERAL；证据见[持续记录](../work-items/sql-foundations.md#series-control-arguments-h5)。
+
+H9支持无输入关系的唯一整数generate_series目标输出，沿现有FunctionScan/v63执行，保留常量WHERE、排序及LIMIT边界。多目标SRF、输入行扩展与zip仍待补，见[交付证据](../work-items/sql-foundations.md#standalone-target-series-h9)。

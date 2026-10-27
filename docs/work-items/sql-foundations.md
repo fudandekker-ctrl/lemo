@@ -770,3 +770,12 @@ batch-h7-build.log cspark/cspark_pg构建通过；batch-h7-case-tests.log通过�
 batch-h8-build.log cspark/cspark_pg构建通过；batch-h8-clamp.log通过，runs/pg-resident-66c4uwfy/expression-exists-acceptance.json实际100条独立PG结果、原8条门禁及8条基数错误。新增force_generic_plan五组负输入钳制、NULL端点候选值、NULLIF零/NULL步长空集和负步长，均带ordinality。pg_adapter_test重新链接，batch-h8-adapter.log 1/1（0.63秒）；Python语法、219文件模块边界及diff检查通过。
 
 按加速要求无全量/恢复/性能重跑，复用未改v63字面值执行证据。一般算术/类型转换错误、LATERAL、目标SRF/zip、时间序列及持久重放继续待补。未推送，总目标保持开放。
+
+<a id="standalone-target-series-h9"></a>
+## H9：独立单目标整数 SRF
+
+基线251dfce。SELECT generate_series(1,3)原走ProjectSet门禁。没有FROM/rtable/CTE、聚合/窗口/分组/HAVING/子链接/集合，且targetList唯一项恰为整数生成器时，原查询有一个标量种子；本批prepare把目标call保留到正常RTE_FUNCTION/RangeTblFunction，目标改为其同类型Var，沿原FunctionScan/v63关系执行。WHERE仅无条件或Const，避免将每个种子一次的volatile过滤变为每生成行过滤。原输出名/排序引用/LIMIT保留，原函数权限元数据在prepare前检查收集。多目标/输入行扩展/一般ProjectSet/zip与非恒定WHERE不因此开放。
+
+初轮编译Expr*赋Node*警告已补显式转换，batch-h9-final-build.log模块构建无新增警告；未用初轮制品验收。batch-h9-target-series.log通过，runs/pg-resident-84d33xr4/expression-exists-acceptance.json实际105条独立PG结果、原8条门禁及8条基数错误。新增原独立SELECT、输出倒序LIMIT 2、零步长LIMIT 0/WHERE false不执行、force_generic_plan目标序列COALESCE参数。integer-series旧门禁的同一SELECT SQL转入该入口正结果列表，未删除查询或改变断言来掩盖失败。
+
+Python语法、219文件模块边界和diff检查通过。仅PG转换模块变化，复用未改C++ v63执行/Worker与原pg_adapter证据，无新增协议、全量/恢复/性能重跑；原integer-series恢复大入口未重复。目标SQL的新图权限撤销/持久重放、其他类型、输入行SRF/zip、算术需求和LATERAL仍待补齐。未推送，总目标保持开放。
