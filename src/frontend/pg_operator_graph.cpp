@@ -966,6 +966,13 @@ public:
                         fallible|=!safe;
                     }
                     require(!fallible || (!filtered && current->expressions.empty()),"filtered or partitioned NTILE LIMIT requires demand-sensitive window consumers");
+                    bool deferred_value=false;
+                    for(const auto &w:current->window_offsets)for(const auto &argument:{w.value,w.offset,w.default_value})deferred_value|=expression_requires_acceptance(argument);
+                    for(const auto &w:current->window_values)if(w.kind!=LocalValueWindowKind::Ntile){
+                        deferred_value|=expression_requires_acceptance(w.value);
+                        if(w.index)deferred_value|=expression_requires_acceptance(*w.index);
+                    }
+                    require(!filtered || !deferred_value,"filtered deferred window LIMIT requires a demand-preserving consumer boundary");
                     bool aggregate_fallible=false;
                     for(const auto &a:current->aggregates){
                         if(a.argument)aggregate_fallible|=expression_requires_acceptance(*a.argument);

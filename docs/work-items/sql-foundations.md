@@ -916,3 +916,12 @@ batch-w3-build.log cspark/cspark_pg构建通过；batch-w3-prefix.log注册专�
 固定制品793b9db，工作区干净。`runs/sql-foundations/final-acceptance/manifest.json` 记录四条实际resident命令结果及各自日志/产物：window-prefix 15结果+3错误，correlated-quantified 14结果，nested-scalar 6结果+1错误，typed-scalar 8结果+2错误；合计43条独立PG结果和6条错误边界，四组均exit0，耗时11.48/18.67/12.52/14.41秒。源码/制品在这四组期间没有变化。`closeout-registration.log` 仅为102项注册预览，不是102项执行通过。
 
 `evidence-index.json` 从当前worktree读取原八项代表性历史JSON并记录SHA256、数组条目数及historical标志，无缺失；不把历史pending/gate当作当前未实现结论，也不把该索引当作本制品全域验收。原来的M1广域RPC/容量超时未关闭。复核发现本地main现为e230bbf，而本分支合入的是ba53a9b；新Q14/Q64优化批次未纳入此次SQL制品，避免未验组合或扩大为性能工作。下一步仍按收口审计中的实现限制与契约讨论分列推进；目标未标complete/blocked，未推送。
+
+
+## 有限 Filter 窗口需求：真实错误复现与临时准入修复
+
+基线8f7ad33。`runs/pg-resident-7jpg6g_k/window-consumer-audit.json` / `runs/sql-foundations/window-consumer-audit.log` 新增三条独立PG诊断。filtered_stop：PG返回(1,1)，C++却对未需求id22的offset除零报错；filtered_skipped_error：PG对扫描后被Filter丢弃的id0报22012，C++却返回(1,-1)，属于错误的成功结果。partitioned_stop使用外层不同NULL排序，PG与C++都报错，只有远端错误映射不同，不能拿它证明分区需求缺陷。
+
+固定DuckDB1.4.3源包 `src/optimizer/pushdown/pushdown_projection.cpp::PushdownProjection` 只对谓词引用的投影列检查volatile，并检查谓词自身CanThrow；id谓词可越过另一列含私有offset回调的投影。简单将Filter推到延迟投影下会继续隐藏已扫描行错误；正确实现须保持扫描顺序的前缀，取够OFFSET+LIMIT匹配行后才停止，且前缀内丢弃行的窗口错误仍可见。
+
+先补GraphAdapter缺失的有限filtered deferred-window校验，拒绝该未证明形状，避免继续返回错误成功。此为临时正确性准入修复，不算Filter能力实现或总目标完成；后续仍需上述需求边界实现，不以门禁替代交付。诊断入口--case window-consumer-audit保留独立PG期望并断言两条filtered语句明确0A000，分区案例只记录，不假称结果通过。构建/校验日志filtered-window-validation-build.log、filtered-window-validation.log。未重跑全量或恢复。
