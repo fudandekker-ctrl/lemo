@@ -1357,3 +1357,16 @@ having-input-build.log构建通过（仅两处既有copyObject指针告警）；
 新聚焦入口不删除或重排原测试注册。原parameter_having_control围栏现明确为mixed_parameter_having（HAVING参数OR COUNT），简单参数HAVING已由本批独立PG矩阵验收。其他含子计划/行引用、非总性谓词、分组集及混合需求继续补齐，未宣布全部HAVING/SQL完成或架构阻塞。
 
 最终checked制品回归：having-input-single-regression.log / runs/pg-resident-24ol6ltr/nested-aggregate-acceptance.json为原单聚合108项及25扩展；having-input-multiple-regression.log / runs/pg-resident-e0llyqqr/multi-aggregate-acceptance.json为原多聚合70结果/72错误。having-input-registration.log预览pg_adapter/module_boundaries，having-input-core.log实际2/2通过（0.25秒）。另独立复核420项记录：TRUE时全局COUNT空域0、分组空域NULL；FALSE/NULL时COUNT也全部为标量NULL，无假结果行。Python语法、五份变更文档本地链接及diff检查通过。仅PG转换与专项测试/文档变化，复用未变Worker/v68协议及此前结果CASE、排序、深层证据，不重跑全仓/性能/恢复；未推送，总目标active。
+
+
+## 混合HAVING：参数与聚合谓词的OR需求
+
+基线5034517。继续普通实现事项，补全外部BOOLEAN参数与无独立控制的总性聚合谓词之间的OR（含反向OR与多个可失败聚合）。保留整个混合OR在聚合之后，不能拆入输入WHERE；沿已有同次custom/generic原生transition身份掩码状态，SELECT和HAVING中的同形聚合仍保留各自身份。参数TRUE不等于聚合输入未消费：原生计划仍保留的聚合须继续报告其负切片/多行标量错误；仅实际消去的聚合不消费。全局及相关键固定分组、空组/NULL和原权限校验不变。未增加公共计划、Worker或Bootstrap字段。
+
+首次尝试直接允许所有已证明总性的混合控制，mixed-having-first.log / runs/pg-resident-5bzqmder捕获真实不一致：case_count / custom / FALSE / LIMIT NULL OFFSET0，PG全部NULL，C++误报标量多行。这不是环境故障。混合CASE常量化产生新的永不TRUE输入门控，但原生计划可能仍保留不可到达的聚合节点；只查transition存在不足以证明输入需求。已撤回该扩大，逐分支限制参数OR：参数必须是外部BOOLEAN，其余分支必须含聚合且没有独立控制；嵌套CASE/COALESCE、严格NULL等控制不因此开放。新围栏明确拒绝该失败CASE，未把错误结果计为支持。后续需证明实际原生输入门控，不列架构阻塞。
+
+mixed-having-final-build.log构建通过（仅两处既有copyObject指针告警）。mixed-having-final.log / runs/pg-resident-2_huf_9w/mixed-aggregate-having-acceptance.json实际240项：102条独立PG结果、138条错误（PG的21000/2201W/2201X各46条，C++按消息核对类别，远端SQLSTATE仍可能XX000，不宣称错误码完全对齐）；涵盖正反OR、仅HAVING聚合、SELECT/HAVING两个可失败聚合、全局/固定键分组、custom/generic、TRUE/FALSE/NULL、LIMIT1/0/NULL和负LIMIT/OFFSET。另6项检查生产输入谓词缺失、FALSE HAVING owned wire、易变函数拒绝且未调用、可失败混合除法拒绝、失败CASE准入拒绝、cached列撤权42501。原mixed_parameter_having门禁已换为failable_parameter_having（COUNT除参数），不再把已支持参数OR列为门禁。
+
+mixed-having-registration.log预览pg_adapter/module_boundaries；mixed-having-core.log实际2/2通过（0.47秒）。Python语法、当前四份文档本地链接与diff检查通过。没有改变独立HAVING匹配路径、结果控制和旧多聚合合并逻辑，复用5034517的420项独立HAVING、4076924的252项结果控制和此前142项多聚合证据；不称本制品重跑。未变v68 Worker/编解码、排序和深层证据也复用，不重复全仓/性能/恢复。总目标保持active，未推送。
+
+最终回归mixed-having-single-regression.log / runs/pg-resident-h444dpz_/nested-aggregate-acceptance.json通过108项独立PG对照及25项扩展；mixed-having-witness.log / runs/pg-resident-9qokhpzh/having-input-witness.json通过5项既有围栏（0项结果矩阵，不冒称重跑420项）。最终diff、Python语法和五份变更文档本地链接检查通过。该完整参数OR边界独立提交，不把本批当作原八项目标完成。

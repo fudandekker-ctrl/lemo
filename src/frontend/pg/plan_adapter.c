@@ -2420,7 +2420,19 @@ static Query *nested_aggregate_relation(Query *original,Node **error,const Corre
             if(!list_member(make_ands_implicit((Expr *)stream->jointree->quals),clause))return NULL;
             continue;
         }
-        if(unsafe_aggregate_control(clause,&control) || control)return NULL;
+        if(unsafe_aggregate_control(clause,&control))return NULL;
+        if(control){
+            /* A disjunction of query-invariant parameters and uncontrolled
+             * aggregate predicates remains after aggregation. Reject nested
+             * controls: folding those can create a new input gate even while
+             * the native plan retains an unreachable aggregate node. */
+            if(!IsA(clause,BoolExpr) || ((BoolExpr *)clause)->boolop!=OR_EXPR)return NULL;
+            ListCell *branch;foreach(branch,((BoolExpr *)clause)->args){Node *arg=lfirst(branch);bool branch_control=false;
+                if(IsA(arg,Param) && ((Param *)arg)->paramkind==PARAM_EXTERN && ((Param *)arg)->paramtype==BOOLOID)continue;
+                if(!contain_agg_clause(arg) || unsafe_aggregate_control(arg,&branch_control) || branch_control)return NULL;
+            }
+            requires_binding=true;
+        }
     }
     Query *result=copyObject(original);AggregateInputLift aggregate={(Node *)makeVar(OUTER_VAR,0,INT8OID,-1,InvalidOid,0),NIL,NIL,false,false,demands,NIL,NIL,requires_binding};
     NestedScalarLift rewrite={original,nested_error_code(0),false,&aggregate};ListCell *cell;
