@@ -153,3 +153,5 @@ F15仍复用`pg_expression_exists`：DISTINCT及DISTINCT ON目标、NOT、等值
 F16复用`pg_expression_exists`：纯相关EXISTS的LIMIT 1、LIMIT 3/NOT、LIMIT NULL/DISTINCT/OR以及VALUES上的折叠正数LIMIT，对照独立PG；未验证零/动态/OFFSET与可失败RHS需求域。
 
 F17复用`pg_expression_exists`：纯RHS的OFFSET 0/NULL、等值相关OFFSET 1/2与COUNT阈值、重复/NULL VALUES、NOT及外层分组；正数LIMIT/NULL组合对照PG。非等值正数OFFSET、动态值和可失败需求域尚未覆盖。
+
+F18复用`pg_expression_exists`：LIMIT 0/折叠零值、NOT、DISTINCT/OR、聚合FILTER，以及内表仅授id列而引用amount仍42501。保留原子查询关系/权限元数据，无OFFSET的纯WHERE相关是当前边界。

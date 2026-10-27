@@ -1616,6 +1616,24 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     if(!IsA(node,SubLink))return expression_tree_mutator(node,decorrelate_scalar,opaque);
     link=(SubLink *)node;if(!IsA(link->subselect,Query))return node;sub=(Query *)link->subselect;exists=link->subLinkType==EXISTS_SUBLINK;grouped=sub->groupClause!=NIL;global_aggregate=!grouped && (sub->hasAggs || sub->havingQual);global_exists=exists && global_aggregate;
     if((!exists && link->subLinkType!=EXPR_SUBLINK) || !contain_vars_of_level((Node *)sub,1))return node;
+    /* Keep the original relation tree/permission metadata for LIMIT 0.
+     * Only an undemanded pure WHERE correlation is removed; the retained
+     * empty subquery still travels through normal validation and planning. */
+    if(exists && sub->limitCount && !sub->limitOffset && !sub->hasAggs && !sub->groupClause && !sub->havingQual){
+        Query *proof=copyObject(sub);proof->limitCount=NULL;
+        CorrelationScope right={proof,conversion->scope,conversion->scope->depth+1};
+        if(!unsafe_grouped_rhs((Node *)proof,&right)){
+            Node *folded=eval_const_expressions(NULL,sub->limitCount);proof->jointree->quals=NULL;
+            if(IsA(folded,Const) && ((Const *)folded)->consttype==INT8OID && !((Const *)folded)->constisnull &&
+               DatumGetInt64(((Const *)folded)->constvalue)==0 && !contain_vars_of_level((Node *)proof,1)){
+                link=copyObject(link);sub=(Query *)link->subselect;
+                sub->jointree->quals=(Node *)makeBoolConst(false,false);
+                sub->targetList=list_make1(makeTargetEntry((Expr *)makeConst(INT4OID,-1,InvalidOid,4,Int32GetDatum(1),false,true),1,NULL,false));
+                sub->sortClause=NIL;sub->distinctClause=NIL;sub->hasDistinctOn=false;
+                return (Node *)link;
+            }
+        }
+    }
     /* For a pure equality-correlated relation, OFFSET k preserves existence
      * exactly when COUNT(*) > k. Reuse owned grouped aggregation/HAVING. */
     if(exists && sub->limitOffset && !sub->hasAggs && !sub->groupClause && !sub->havingQual && !sub->distinctClause){

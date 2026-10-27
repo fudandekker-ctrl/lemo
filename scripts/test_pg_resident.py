@@ -831,6 +831,11 @@ def main():
                     'SELECT a.id,EXISTS(SELECT 1 FROM (VALUES (NULL::integer),(2),(2),(3)) b(id) WHERE b.id=a.id OFFSET 1),NOT EXISTS(SELECT 1 FROM (VALUES (NULL::integer),(2),(2),(3)) b(id) WHERE b.id=a.id LIMIT 1 OFFSET 2) FROM business.items a ORDER BY a.id',
                     'SELECT a.active,EXISTS(SELECT 1 FROM business.items b WHERE b.active=a.active LIMIT NULL OFFSET (1+1)) FROM business.items a GROUP BY a.active ORDER BY a.active NULLS FIRST',
                 ]:check(sql)
+                for sql in [
+                    'SELECT a.id,EXISTS(SELECT 1 FROM business.items b WHERE b.id<a.id LIMIT 0),NOT EXISTS(SELECT 1 FROM business.items b WHERE b.id=a.id LIMIT (1-1)) FROM business.items a ORDER BY a.id',
+                    'SELECT a.id,EXISTS(SELECT DISTINCT b.label FROM business.items b WHERE b.id<a.id OR b.id=a.id LIMIT 0) FROM business.items a ORDER BY a.id',
+                    'SELECT a.active,COUNT(*) FILTER(WHERE NOT EXISTS(SELECT 1 FROM business.items b WHERE b.active=a.active LIMIT 0)) FROM business.items a GROUP BY a.active ORDER BY a.active NULLS FIRST',
+                ]:check(sql)
                 pending=[]
                 for sql in [
                     'SELECT EXISTS(SELECT 1 FROM business.items b WHERE CAST(b.amount AS SMALLINT)<a.id) FROM business.items a',
@@ -839,6 +844,11 @@ def main():
                 ]:
                     rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='0A000',(sql,rows,errors)
                     pending.append({'sql':sql,'reason':errors[0]['M']})
+                query('CREATE ROLE cspark_reader; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT(id) ON business.items TO cspark_reader; SET ROLE cspark_reader')
+                sql='SELECT a.id,EXISTS(SELECT 1 FROM business.items b WHERE b.amount<a.id LIMIT 0) FROM business.items a'
+                rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='42501',(sql,rows,errors)
+                pending.append({'sql':sql,'reason':'retained inner relation column permission 42501'})
+                query('RESET ROLE')
                 sql='SELECT EXISTS(SELECT 1 FROM (VALUES (MOD(1,0))) b(id) WHERE b.id<a.id) FROM business.items a'
                 rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='22012',(sql,rows,errors)
                 pending.append({'sql':sql,'reason':'PG constant folding raises 22012 before decorrelation'})

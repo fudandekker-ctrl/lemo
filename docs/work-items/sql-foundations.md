@@ -598,3 +598,12 @@ batch-f16-build.log模块构建通过；batch-f16-limit.log通过，runs/pg-resi
 基线31147c9。OFFSET会改变有无行，不能沿F16正数LIMIT规则直接删。本批先对完整RHS（包含目标/排序）移除LIMIT/OFFSET后做原纯度证明，再按PG常量折叠读取INT8偏移及正数/NULL上界。OFFSET 0/NULL移除后复用现有比较/布尔路径；正数k改为全局COUNT(*) HAVING COUNT(*)>k，并接原F6等值键分组/空聚合及后分组固定域路径，重复行按COUNT(*)计数，缺匹配用COUNT=0的HAVING结果。无DISTINCT/原聚合/GROUP BY/HAVING前提；动态、负偏移、零LIMIT及非等值正偏移保留原拒绝，未引入Apply或另一套规划。
 
 batch-f17-build.log模块构建通过；batch-f17-offset.log通过，runs/pg-resident-56v5p0qu/expression-exists-acceptance.json实际25条独立PG结果及原4条错误/门禁：新增非等值OFFSET 0、LIMIT 1/OFFSET NULL、NULL/重复VALUES上OFFSET 1及LIMIT 1/OFFSET 2/NOT、外层GROUP BY上的LIMIT NULL/OFFSET (1+1)。Python语法、219文件模块边界及diff检查通过。无新wire/Worker/master/core变化；按加速要求只此入口及模块构建，未跑全量/恢复/性能。更广范围COUNT极值、ROLLUP、多类型/错误顺序未新增验证；非等值正偏移、动态OFFSET、零LIMIT及可失败RHS需求继续推进。未推送，目标保持开放。
+
+<a id="zero-limit-exists-f18"></a>
+## F18：保留权限树的相关 EXISTS LIMIT 0
+
+基线da4ff07。LIMIT 0不执行RHS，但直接把SubLink改成false会提前丢弃原关系权限/依赖树。本批保留原子查询rtable/rteperminfos及正常计划路径；无OFFSET/聚合/GROUP BY/HAVING且完整关系、目标、排序均满足既有纯度白名单时，PG折叠确认INT8零上界，检查相关仅位于WHERE，复制子查询置WHERE false和常量目标，保留LIMIT 0，消除不再被需求的相关输入。非WHERE相关、可失败目标/排序、动态上界等保留门禁，函数原权限身份在prepare之前收集检查，未放宽ACL或跳过计划校验。
+
+初轮batch-f18-build.log和batch-f18-zero.log通过；检查后收紧为目标/排序也须纯，以免丢弃潜在PG编译错误；最终batch-f18-final-build.log构建及batch-f18-final-zero.log入口均通过。runs/pg-resident-husfn97w/expression-exists-acceptance.json为28条独立PG结果、5条错误/门禁，新增LIMIT 0/折叠零、NOT、DISTINCT/OR与聚合FILTER。cspark_reader仅授business.items的id列，LIMIT 0子查询引用amount仍42501，证明未绕过内表列权限。先前28条结果版本证据也保留，不用其替代最终版本验证。
+
+Python语法、219文件模块边界与diff检查通过。无新wire/Worker/master/core变化，只构建和此必要入口，无全量/恢复/性能证明。零上界与OFFSET、复杂目标/需求域、动态偏移、非等值正数OFFSET及一般相关标量仍待后续。未推送，总目标保持开放。
