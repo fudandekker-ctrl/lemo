@@ -28,7 +28,7 @@ Expression cast_expression(Expression value, DataType target);
 Expression arithmetic_expression(ExpressionKind kind, Expression left, Expression right);
 Expression case_expression(std::vector<Expression> children); // WHEN,value,...,ELSE
 // Whitelisted scalar signatures are shared by inference, wire validation and execution.
-enum class ScalarFamily { BooleanNot, Membership, Substring, TextConcat, TextPredicate, TextCase, TextTransform, TextMeasure, TextPosition, TextSlice, Round, Absolute, NumericIntegral, NumericSign, Truncate, Modulo, DateExtract, NullSafeEquality, TextPad, NullIf, Extremum, TextConcatWs, TextRepeat, PartitionHash, RangeBucket, ScalarSubqueryValue };
+enum class ScalarFamily { BooleanNot, Membership, Substring, TextConcat, TextPredicate, TextCase, TextTransform, TextMeasure, TextPosition, TextSlice, Round, Absolute, NumericIntegral, NumericSign, Truncate, Modulo, DateExtract, NullSafeEquality, TextPad, NullIf, Extremum, TextConcatWs, TextRepeat, PartitionHash, RangeBucket, ScalarSubqueryValue, RegressionPair };
 struct ScalarContract { const char *name; const char *native_name; size_t min_args, max_args; ScalarFamily family; bool requires_acceptance; uint32_t min_version = 1; };
 ScalarContract scalar_contract(const std::string &name);
 Expression scalar_expression(const std::string &name, std::vector<Expression> arguments);

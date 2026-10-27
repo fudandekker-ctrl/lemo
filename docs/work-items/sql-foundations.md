@@ -376,3 +376,21 @@ Worker在ROWS/GROUPS/RANGE各6000行验证选中帧与交叉空帧、COUNT/SUM�
 最终`worker_local_plan/pg_aggregate_demand/pg_ntile/pg_window_frames/pg_window_values/pg_range_offsets/pg_floating_range/pg_calendar_range/pg_time_range/pg_adapter`10/10（377.41秒），日志`runs/sql-foundations/batch-c10-final-focused.log`。相同产品代码追加非空统计/小数与外层CASE错误需求边界后，单跑`pg_aggregate_demand`通过（47.15秒），日志`runs/sql-foundations/batch-c10-final-additional.log`；最终证据`docs/work-items/sql-foundations.md`为68条结果查询、8条选中行/外层CASE错误和2种明确门禁，三种停PG恢复均通过。未因新增测试重跑已覆盖的全部集合或全仓回归。
 
 最终构建无警告；Python语法、218文件模块边界、变更文档链接和diff检查通过。最初新增oracle用例漏写日期别名AS、核心用例误用CASE构造，以及逐行比较未指定顺序的peer取值，分别修正测试构造后再验证；没有降低行数、错误/故障强度或延长时限。聚合状态自身错误、Filter/分区有限消费者、条件子查询及其余原目标继续补齐，未将本批视为总目标完成。
+
+## C11：区分PG REGR_COUNT参数求值与普通COUNT契约（v61）
+
+基线`f55e031`审计`runs/pg-resident-cds_rl73/regr-count-demand-audit.json`确认：普通REGR_COUNT(NULL,MOD(id,0))及反向参数在PG17.4均22012，C++却返回0；加HAVING COUNT(*)=0时C++还会无错误地交付空结果。标准设计已明确普通多参数COUNT partial/merge的NULL短路，不能直接改变它来修REGR_COUNT。C10对全部可失败窗口多参数COUNT采用eager tuple还影响了原普通COUNT窗口短路，本批一并恢复；不把两个SQL入口混同为一种规则。
+
+固定PG17.4 `execExpr.c::ExecBuildAggTrans`先生成参数表达式，再做严格transfn输入NULL检查；窗口`nodeWindowAgg.c`在真实帧成员之后执行同样的参数顺序。新增私有Scalar `__cspark_regr_pair`，精确两个DOUBLE输入，保守nullable BIGINT返回；先完整计算输入，再以两值是否NULL返回1或NULL。adapter在已有Count向量前加入该守卫，并将原两值以COALESCE(value,0::DOUBLE)保留于后续项。只加入guard而原值仍可为常量NULL时，原生NULL-OR归约会丢掉整个guard，首轮真实失败证明这一点；非NULL填充避免该归约。填充仅影响已被guard排除的pair，所有被计数的非NULL pair仍保留原值，三元组与原二元组的DISTINCT等价关系相同。
+
+前端保留原PG DOUBLE与函数EXECUTE身份；FILTER原有保护不变。C++ master复用普通Count partial/merge及DISTINCT完整域，凡携带守卫的片段按ScalarContract递归提升v61；Worker绑定SPECIAL_HANDLING原生函数，窗口沿C10先选帧再求参数。没有PG业务执行、SQL重生成、另一套规划/调度或公共嵌套类型。原普通COUNT的partial和窗口短路保持；既有COUNT DISTINCT完整域会验收全部参数，本批没有重新定义该扩展的阶段契约。旧Count wire已不含原REGR身份，不能可靠推断；v1–60仍按旧Count含义读取，需要本修正的原REGR查询应经PG重新编译为v61。新版本复用既有Scalar/帧字节布局，旧接收端拒绝未知v61，v60不得携带新守卫；BoundPlan/Task/ExecutionPlan/Portal版本未变。
+
+独立PG oracle另暴露预排序DISTINCT在FILTER前投影参数：`runs/regr-oracle-xw9u9m8s/oracle-comparison.json`保存同一SQL的两种计划，enable_presorted_aggregate=on时Seq Scan/Sort先算MOD而报22012，off时Aggregate按FILTER保护返回0。新专项仅在独立oracle关闭该优化，业务PG配置不动；记录该控制条件，不以PG物理预投影冻结C++的既有FILTER契约，也不改SQL或来源类型来制造结果。
+
+`pg_regr_demand`覆盖16条结果查询、两种参数顺序的8条普通/DISTINCT/分组HAVING错误、两次参数错误、原COUNT三个短路请求及DISTINCT完整域错误；核对两份真实partial/merge计划和新wire守卫。共享CTE保存为v61，停止业务及oracle两个PG后执行selected/restart-lineage/budget恢复，保持DAG不变、一次血缘修复与预算拒绝。Worker6000行独立核对成对NULL/重复/去重域、两种完整聚合错误零交付、REGR空帧及普通COUNT全局/窗口短路；协议核对v61往返、旧版本和错误参数/NULL性拒绝。
+
+最终`worker_local_plan/pg_regr_demand/pg_aggregate_demand/dataset/pg_adapter/task_protocol/local_plan`7/7（85.05秒），日志`runs/sql-foundations/batch-c11-final-focused.log`；最终守卫证据`runs/pg-resident-mb5_ycfd/regr-demand-acceptance.json`。相同产品代码的既有`regr-count`20条组合/关联空组/ACL以及`count-partial/multi-count/window-multi-count`均通过，日志分别为`runs/sql-foundations/batch-c11-existing-regr-count.log`、`batch-c11-existing-count-partial.log`、`batch-c11-existing-multi-count.log`、`batch-c11-existing-window-multi-count.log`；未重复未改窗口帧全套或全仓回归。C10聚合专项最终68条结果与8条错误继续通过，新v61保存恢复三种模式保持原故障强度。
+
+构建无警告，Python语法、218文件模块边界、变更文档本地链接及diff检查通过。首轮guard被NULL归约消除及PG presorted oracle的FILTER提前计算均有真实失败/计划证据，修复后再验证；没有改写错误SQL、降低规模或扩大时限。普通COUNT不同物理路径的需求域仍沿现有契约继续审计，TIMESTAMPTZ、复杂帧偏移、一般有限消费者/子查询及SRF/UDF等原目标未完成；本批仅macOS同机多进程，未推送。
+
+最终仅对错误原因验收追加`pg_regr_demand`（29.39秒，`runs/sql-foundations/batch-c11-error-reason-check.log`）：8条普通/去重/HAVING及2条参数错误均进一步核对包含division by zero，避免其他XX000误通过；同一产品代码未重建或重复完整集合。最终证据包含两次参数请求的错误文本、oracle控制值及三种恢复状态。

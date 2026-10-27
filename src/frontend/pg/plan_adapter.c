@@ -139,6 +139,28 @@ static void children(CsparkPgExpr *out,List *args,Plan *owner,PlanContext *conte
     ListCell *cell;int i=0;out->children=list_length(args);out->args=palloc0(sizeof(CsparkPgExpr *)*out->children);
     foreach(cell,args)out->args[i++]=owned_expr(lfirst(cell),owner,context,depth+1);
 }
+/* Retain PG's eager argument pair before lowering REGR_COUNT to Count.
+ * The leading marker is 1 only for non-NULL pairs. Keeping the original two
+ * values after it also preserves the DISTINCT pair equivalence relation. */
+static void regr_count_pair(CsparkPgExpr *out) {
+    CsparkPgExpr *pair=palloc0(sizeof(*pair));const CsparkPgExpr **args;
+    if(out->children<2)cspark_pg_unsupported("REGR_COUNT argument pair");
+    pair->kind=CSPARK_PG_SCALAR;pair->type=0;pair->value="__cspark_regr_pair";pair->children=2;
+    pair->args=palloc0(2*sizeof(*pair->args));pair->args[0]=out->args[0];pair->args[1]=out->args[1];
+    args=palloc0((out->children+1)*sizeof(*args));args[0]=pair;
+    for(uint32 i=0;i<out->children;++i){
+        if(i<2){
+            /* NULL pairs are excluded by pair already. Non-NULL padding keeps
+             * Count's NULL-OR simplification from dropping that eager guard;
+             * it is identity on every pair that reaches DISTINCT/counting. */
+            CsparkPgExpr *zero=palloc0(sizeof(*zero)),*value=palloc0(sizeof(*value));
+            zero->kind=CSPARK_PG_DOUBLE;zero->type=6;zero->value="0";
+            value->kind=CSPARK_PG_COALESCE;value->type=6;value->children=2;value->args=palloc0(2*sizeof(*value->args));
+            value->args[0]=out->args[i];value->args[1]=zero;args[i+1]=value;
+        }else args[i+1]=out->args[i];
+    }
+    out->args=args;++out->children;
+}
 typedef struct ValuesField {Index relation;AttrNumber column;Var *found;} ValuesField;
 static bool values_field(Node *node,void *opaque){
     ValuesField *field=opaque;if(!node)return false;
@@ -418,6 +440,7 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
         children(out,list_make1(linitial(f->args)),owner,context,depth);
     }else if(IsA(node,Aggref)){
         Aggref *a=(Aggref *)node;char *name=get_func_name(a->aggfnoid);List *args=NIL;ListCell *cell;
+        const bool regression_count=name && !strcmp(name,"regr_count");
         /* Spark BoolAnd/BoolOr are runtime-replaceable Min/Max. Keep PG's
          * binding identity through planning; only the owned description lowers. */
         if(name && !strcmp(name,"stddev"))name="stddev_samp";
@@ -442,7 +465,7 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
             if((!strcmp(name,"min") || !strcmp(name,"max")) && !(boolean_aggregate && t==BOOLOID) && t!=INT2OID && t!=INT4OID && t!=INT8OID && t!=NUMERICOID && t!=FLOAT4OID && t!=FLOAT8OID && t!=DATEOID && t!=TIMESTAMPOID && t!=TIMEOID && t!=TIMESTAMPTZOID && t!=TEXTOID)cspark_pg_unsupported("unsupported MIN/MAX type");}
         if(a->aggdistinct)name=psprintf("%s_distinct",name);
         if(a->aggfilter){name=psprintf("%s_filtered",name);args=lappend(args,a->aggfilter);}
-        out->kind=CSPARK_PG_AGGREGATE;out->value=name;children(out,args,owner,context,depth);
+        out->kind=CSPARK_PG_AGGREGATE;out->value=name;children(out,args,owner,context,depth);if(regression_count)regr_count_pair(out);
     }else if(IsA(node,CaseExpr)){
         CaseExpr *c=(CaseExpr *)node;List *args=NIL;ListCell *cell;Node *saved=context->case_argument;
         if(c->arg)context->case_argument=(Node *)c->arg;
@@ -457,6 +480,7 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
     }else if(IsA(node,RelabelType)){return owned_expr((Node *)((RelabelType *)node)->arg,owner,context,depth+1);
     }else if(IsA(node,WindowFunc)){
         WindowFunc *w=(WindowFunc *)node;char *name=get_func_name(w->winfnoid);
+        const bool regression_count=w->winagg && name && !strcmp(name,"regr_count");
         if(name && !strcmp(name,"stddev"))name="stddev_samp";
         if(name && !strcmp(name,"variance"))name="var_samp";
         if(w->winagg && name && !strcmp(name,"regr_count")){
@@ -480,7 +504,7 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
             (!pair_statistical_name(name) && strcmp(name,"stddev_samp") && strcmp(name,"var_samp") && strcmp(name,"var_pop") && strcmp(name,"stddev_pop") && strcmp(name,"avg") && strcmp(name,"sum") && strcmp(name,"count") && strcmp(name,"min") && strcmp(name,"max")))cspark_pg_unsupported("unsupported whole-partition window function");
         if(w->winstar){if(strcmp(name,"count") || w->args)cspark_pg_unsupported("invalid star window aggregate");name="count_star";}
         else if(list_length(w->args)<1 || list_length(w->args)>10000 || (pair_statistical_name(name)?list_length(w->args)!=2:(strcmp(name,"count") && list_length(w->args)!=1)))cspark_pg_unsupported("window aggregate requires supported argument arity");
-        out->kind=CSPARK_PG_WINDOW;out->relation=w->winref;out->value=name;children(out,w->args,owner,context,depth);
+        out->kind=CSPARK_PG_WINDOW;out->relation=w->winref;out->value=name;children(out,w->args,owner,context,depth);if(regression_count)regr_count_pair(out);
     }
     else if(IsA(node,GroupingFunc)){
         GroupingFunc *g=(GroupingFunc *)node;StringInfoData keys;ListCell *cell;

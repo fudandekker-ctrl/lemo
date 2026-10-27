@@ -147,6 +147,9 @@ std::string expression_sql(const Expression &e) {
             std::string args;for(const auto &arg:e->children){if(!args.empty())args+=",";args+=expression_sql(arg);}
             return "CAST(hash("+args+") AS DECIMAL(20,0))";
         }
+        if(e->name=="__cspark_regr_pair"){
+            return "CASE WHEN list_count(list_value("+expression_sql(e->children[0])+","+expression_sql(e->children[1])+"))=2 THEN CAST(1 AS BIGINT) ELSE CAST(NULL AS BIGINT) END";
+        }
         if(e->name=="__cspark_scalar_value"){
             const auto value=expression_sql(e->children[0]),count=expression_sql(e->children[1]),type=type_sql(e->type);
             return "CASE WHEN "+count+"<0 THEN CAST(error('invalid scalar subquery row count') AS "+type+") WHEN "+count+">1 THEN CAST(error('scalar subquery returned more than one row') AS "+type+") WHEN "+count+"=0 THEN CAST(NULL AS "+type+") ELSE "+value+" END";
@@ -285,6 +288,7 @@ Expression case_expression(std::vector<Expression> children) {
 namespace cspark {
 ScalarContract scalar_contract(const std::string &name) {
     static const ScalarContract contracts[]{
+        {"__cspark_regr_pair","",2,2,ScalarFamily::RegressionPair,false,61},
         {"__cspark_scalar_value","",2,2,ScalarFamily::ScalarSubqueryValue,true,58},
         {"__cspark_range_bucket","",6,6,ScalarFamily::RangeBucket,false,39},
         {"__cspark_partition_hash","hash",1,10000,ScalarFamily::PartitionHash,false,38},
@@ -322,7 +326,9 @@ Expression scalar_expression(const std::string &name,std::vector<Expression> arg
     require(args.size()>=contract.min_args && args.size()<=contract.max_args,"scalar function arity");
     bool nullable=false;for(const auto &arg:args){require(bool(arg),"missing scalar argument");nullable|=arg->nullable;}
     DataType result{TypeKind::Boolean};
-    if(contract.family==ScalarFamily::ScalarSubqueryValue){
+    if(contract.family==ScalarFamily::RegressionPair){
+        require(args[0]->type==DataType{TypeKind::Double} && args[1]->type==DataType{TypeKind::Double},"regression pair requires two DOUBLE arguments");result={TypeKind::BigInt};nullable=true;
+    }else if(contract.family==ScalarFamily::ScalarSubqueryValue){
         require(args[1]->type==DataType{TypeKind::BigInt} && !args[1]->nullable,"scalar row count requires non-NULL BIGINT");result=args[0]->type;nullable=true;
     }else if(contract.family==ScalarFamily::RangeBucket){
         require(args[0]->type==args[1]->type && args[0]->type==args[2]->type,"range bounds type mismatch");

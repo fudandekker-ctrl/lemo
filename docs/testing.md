@@ -119,3 +119,5 @@ SQL单元格标量需求域：`pg_deferred_scalar`覆盖VALUES中的空/单/多�
 
 
 TIME RANGE：`pg_time_range`复用隔离PG17.4 oracle，验证忽略月份/天数、微秒符号、24:00、不回绕、极大微秒/无穷、升降序/NULL/EXCLUDE、参数和共享图恢复。改变通用时间边界绑定时选择`pg_calendar_range`；改变私有键/窗口框架时选择`worker_local_plan`、`pg_floating_range`、`pg_range_offsets`，版本/最低片段变化选择`local_plan`、`dataset`、`pg_adapter`。Worker含两组6000行TIME，分别为月/日负值但零微秒的peer帧及INT64_MAX微秒覆盖真实TIME域；期望用独立关系计数，不用原生TIME加法作RANGE oracle。
+
+REGR_COUNT求值边界：选择`pg_regr_demand`、`pg_aggregate_demand`、`local_plan`、`worker_local_plan`、`dataset`与`pg_adapter`。新专项以独立PG17.4的非预排序聚合路径作FILTER保护oracle，记录`enable_presorted_aggregate=off`且不改变业务PG配置；默认预排序路径的提前错误另有诊断证据。覆盖NULL与错误两种参数顺序、DISTINCT、HAVING、FILTER/空输入、参数、普通COUNT旧契约及v61保存恢复；Worker各6000行验证pair NULL/去重域、错误零交付、空帧与普通COUNT窗口短路。已有resident `--case regr-count/count-partial/multi-count/window-multi-count`用于原OID权限、partial/merge及原COUNT路径的兼容验证，不用新的REGR规则改写其既有期望。

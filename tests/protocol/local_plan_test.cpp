@@ -88,6 +88,17 @@ int main() {
             const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"TIME RANGE v60 exact offsets roundtrip");
             plan.version=59;bool rejected=false;try{encode_local_plan(plan);}catch(const std::exception &){rejected=true;}require(rejected,"TIME RANGE accepted before v60");
         }
+        {
+            auto pair=scalar_expression("__cspark_regr_pair",{null_expression({TypeKind::Double}),cast_expression(integer_expression(1),{TypeKind::Double})});
+            LocalPlan plan;plan.version=61;LocalPlanNode values;values.id=1;values.kind=LocalNodeKind::Values;values.schema={{1,"pair",{},true}};values.expressions={pair};plan.nodes={values};plan.outputs={{0,1,true}};
+            const auto wire=encode_local_plan(plan);require(encode_local_plan(decode_local_plan(wire))==wire,"REGR_COUNT pair guard v61 roundtrip");
+            plan.version=60;bool rejected=false;try{encode_local_plan(plan);}catch(const std::exception &){rejected=true;}require(rejected,"pair guard admitted before v61");
+            for(unsigned fault=0;fault<3;++fault){rejected=false;try{
+                if(fault==0)scalar_expression("__cspark_regr_pair",{integer_expression(1),integer_expression(2)});
+                else if(fault==1)scalar_expression("__cspark_regr_pair",{null_expression({TypeKind::Double})});
+                else {auto bad=decode_local_plan(wire);bad.nodes[0].schema[0].nullable=false;encode_local_plan(bad);}
+            }catch(const std::exception &){rejected=true;}require(rejected,"invalid regression pair guard admitted");}
+        }
         for(auto kind:{TypeKind::Float,TypeKind::Double}){
             Schema schema{{1,"key",{kind},true}};
             LocalPlan plan;plan.version=56;plan.inputs={{0,schema}};

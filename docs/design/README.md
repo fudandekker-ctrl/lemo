@@ -1318,9 +1318,9 @@ RANGE的NULL排序键仍按完整NULL peers决定真实帧，正基数不会被�
 <a id="window-aggregate-arguments"></a>
 ### 窗口聚合参数的选中行求值
 
-固定PG17.4 `nodeWindowAgg.c::eval_windowaggregates`先用`row_is_in_frame`判断成员及排除，再由`advance_windowaggregate`计算该行聚合参数。空帧或未进入任何所需帧的行不能提前触发MOD、CAST、SUBSTRING等错误；已经选中的行仍应报错，COUNT的NULL规则不能屏蔽后续参数错误。该契约同样适用于多参数REGR_COUNT，不能用短路OR判断NULL而跳过后续参数。
+固定PG17.4 `nodeWindowAgg.c::eval_windowaggregates`先用`row_is_in_frame`判断成员及排除，再由`advance_windowaggregate`计算该行聚合参数。空帧或未进入任何所需帧的行不能提前触发MOD、CAST、SUBSTRING等错误；已经选中的行仍应报错，PG REGR_COUNT通过[v61参数对守卫](#regr-count)先求两个参数，再判断NULL；普通多参数COUNT保持其既有契约，不把REGR_COUNT的要求推广成所有COUNT的新规则。
 
-Worker对可失败参数收集其引用的原始字段，绑定任务私有原生LIST(STRUCT)窗口，复用已有分区、顺序、帧、EXCLUDE和排除前空域。公开投影按选中帧行分批运行已有原生表达式，再用同一个已绑定的DuckDB聚合函数初始化、更新、完成并销毁状态；可变宽结果在状态释放前复制。非失败参数保持原生窗口路径，结果类型、字段身份和NULL/空集初值不变。公开计划仍携带原表达式，没有新公共LIST/STRUCT类型、SQL重生成、PG业务执行或另一套规划/聚合权威；LocalPlan布局和版本不变，保存图恢复时重新绑定相同实现。
+Worker对可失败参数收集其引用的原始字段，绑定任务私有原生LIST(STRUCT)窗口，复用已有分区、顺序、帧、EXCLUDE和排除前空域。公开投影按选中帧行分批运行已有原生表达式，再用同一个已绑定的DuckDB聚合函数初始化、更新、完成并销毁状态；可变宽结果在状态释放前复制。非失败参数保持原生窗口路径，结果类型、字段身份和NULL/空集初值不变。公开计划仍携带原表达式，没有新公共LIST/STRUCT类型、SQL重生成、PG业务执行或另一套规划/聚合权威；帧收集本身不新增LocalPlan布局或版本，REGR_COUNT守卫沿v61单独准入，保存图恢复时重新绑定相同实现。
 
 简单、无分区且排序匹配的有限消费者只在完整窗口输入之后限制投影求值前缀；它不能把输入截成LIMIT行而缩短帧。不同排序仍需要全部结果；Filter或分区后的可失败聚合参数有限消费者尚未证明，前端明确拒绝，日历RANGE的既有有限消费者门禁保持。完整输入的分区窗口不受此限制。窗口DISTINCT/FILTER仍沿既有门禁，条件子查询、嵌套消费者及聚合状态自身溢出的需求域不因本修正完成。
 
@@ -1579,7 +1579,7 @@ v34复用v31 arguments段，无新字段，Correlation=12；必须恰好两个DO
 <a id="sql-capabilities-current-validation"></a>
 ### SQL能力当前实现与最终验证边界
 
-当前公共计划支持BoundPlan v4/v5、LocalPlan最高v60及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
+当前公共计划支持BoundPlan v4/v5、LocalPlan最高v61及Portal ABI2。具体能力、限制与对应固定源码见[能力矩阵](../development/sql-capabilities.md)，当前验收口径见[开发进展](../development/README.md)。验收记录只证明对应制品与范围，不把跨版本累计正确性外推为最新制品整批无退化、默认时限全部通过或全部Spark兼容。
 
 <a id="quantified-comparisons-v47"></a>
 ### 单列比较 ANY / ALL（LocalPlan v47）
@@ -1673,11 +1673,17 @@ Worker直接构造固定DuckDB1.4.3的LogicalEmptyResult(return_types,column_bin
 
 
 <a id="regr-count"></a>
-### REGR_COUNT：沿现有成对COUNT降低
+### REGR_COUNT：PG参数对守卫（LocalPlan v61）
 
-固定Spark4.0.1 [linearRegression.scala::RegrCount](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/aggregate/linearRegression.scala)以RuntimeReplaceableAggregate直接替换为Count(left,right)。PG17.4 `pg_proc.dat`绑定regr_count(float8,float8)→int8，`pg_aggregate.dat`以int8inc_float8_float8/int8pl及初值0实现；cspark保留PG既有DOUBLE参数与原函数OID权限，仅在owned描述中转换成两参数Count，要求精确两个参数，结果BIGINT NOT NULL。不同于Spark NumericType泛型输入，PG既有DOUBLE绑定可能先舍入大整数；不改变前端来源类型或偷偷绕过绑定CAST。
+固定Spark4.0.1 [linearRegression.scala::RegrCount](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/aggregate/linearRegression.scala)以RuntimeReplaceableAggregate替换为Count(left,right)。PG17.4 `pg_proc.dat`则绑定regr_count(float8,float8)→int8，`pg_aggregate.dat`以int8inc_float8_float8/int8pl及初值0实现；`execExpr.c::ExecBuildAggTrans`先求参数，再检查严格转移函数的NULL输入，窗口同样在帧成员判定后求两个参数。PG参数一边为NULL不能屏蔽另一边的表达式错误；FILTER不选中的行仍不求参数。不能仅用普通多参数COUNT的NULL短路别名代替这一求值要求。
 
-普通/去重/FILTER复用v31参数向量、逐行成对NULL排除和现有完整域；普通计数可沿既有partial/merge，DISTINCT保持完整组。FILTER在PG投影移动前保护两个参数；全部被过滤时仍保留组并返回0，不提前求值被屏蔽的可失败参数。窗口复用v32完整/累计/移动帧与同spec排名，空帧0，窗口DISTINCT/FILTER仍拒绝。等值关联全局聚合沿既有转换，未匹配行的默认值补为0；普通空输入与零来源Empty也为0。原始regr_count EXECUTE权限仍在Portal启动重检，不要求用户取得实现COUNT的权限。BoundPlan/LocalPlan最高版本不因别名增加，Task/调度/AQE/恢复无新字段或路径；其他回归族仍待补。实际验证见[交付记录](../work-items/architecture-evolution.md#regr-count)。
+adapter保留原DOUBLE绑定与函数OID权限，并将拥有描述降低为Count(guard(x,y),COALESCE(x,0::DOUBLE),COALESCE(y,0::DOUBLE))。私有Scalar `__cspark_regr_pair`最低v61，精确两个DOUBLE输入，返回nullable BIGINT：两参数都非NULL为1，否则NULL。Worker以SPECIAL_HANDLING的原生函数先计算全部参数，再判NULL；保守NULL性及错误标记保持求值边界。后两项填充仅作用于已被guard排除的NULL pair，合法pair仍是原值，所以三元组与原非NULL二元组具有同一DISTINCT等价关系；同时避免COUNT的NULL-OR归约因常量NULL把guard整个消掉。没有将来源类型转换为文本，也未开放公共STRUCT/LIST或用户UDF。
+
+普通计数沿既有partial/merge，DISTINCT保持完整组；窗口复用完整/累计/移动帧与同spec排名，空帧0，DISTINCT/FILTER窗口仍拒绝。等值关联全局聚合保留无匹配默认0、完整空输入0及原EXECUTE权限。普通多参数COUNT的partial和窗口NULL短路保留；其DISTINCT完整域参数验收保持原行为，未在本批重新定义这个扩展的各阶段契约。非相关、关联、FILTER和共享CTE均不新增规划/调度权威。
+
+v61复用已有Scalar及calendar_offset字节布局；公共校验拒绝v60及以下携带新守卫，master凡携带该表达式的新片段自动提升版本，保存及恢复保留表达式。v1–60旧COUNT描述不被猜测重解释：早期REGR_COUNT已降成无身份的Count，无法从旧wire可靠区分普通COUNT；若需要本修正的PG参数错误语义，应由PG重新编译原查询为v61，不能声称旧wire自动恢复丢失的函数身份。BoundPlan/Task/ExecutionPlan/Portal版本不变，未验证混合部署。
+
+独立PG17.4 oracle对DISTINCT/FILTER关闭`enable_presorted_aggregate`，因为其默认预排序会在FILTER之前投影错误参数；两种真实计划与结果均保留证据。这不修改业务PG配置，也不让PG物理投影决定C++逻辑求值边界。实际运行、NULL/错误与旧COUNT兼容、保存图恢复证据见[持续交付](../work-items/sql-foundations.md)。
 
 
 <a id="regression-means-v37"></a>

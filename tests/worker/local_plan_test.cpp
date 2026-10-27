@@ -30,6 +30,52 @@ cspark::Expression column(uint32_t input, const cspark::ColumnField &field) {
     return std::make_shared<const cspark::BoundExpression>(cspark::BoundExpression{
         cspark::ExpressionKind::Column, field.type, field.nullable, input, field.id, {}, field.name, 0, {}});
 }
+void regression_pair_contract(cspark::DuckDBExecutor &executor,const std::filesystem::path &directory) {
+    using namespace cspark;
+    const Schema fields{{1,"id",{},false},{2,"x",{TypeKind::Double},true},{3,"y",{TypeKind::Double},true}};
+    const auto source=directory/"regression-pair-input.parquet";
+    executor.query("COPY (SELECT i::BIGINT id,CASE WHEN i%7=0 THEN NULL ELSE i%3 END::DOUBLE x,CASE WHEN i%5=0 THEN NULL ELSE i%4 END::DOUBLE y FROM range(6000) t(i)) TO "+sql_string(source.string())+" (FORMAT PARQUET)");
+    const auto zero=cast_expression(integer_expression(0),{TypeKind::Double});
+    auto arguments=[&](Expression x,Expression y){
+        auto padding=[&](Expression e){return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Coalesce,{TypeKind::Double},false,0,0,{},{},0,{e,zero}});};
+        return std::vector<Expression>{scalar_expression("__cspark_regr_pair",{x,y}),padding(x),padding(y)};
+    };
+    LocalPlan plan;plan.version=61;plan.inputs={{0,fields}};LocalPlanNode input;input.id=1;input.schema=fields;
+    LocalPlanNode count;count.id=2;count.kind=LocalNodeKind::Aggregate;
+    count.children={1};count.schema={{4,"n",{},false},{5,"distinct_pairs",{},false}};
+    const auto pair=arguments(column(0,fields[1]),column(0,fields[2]));
+    count.aggregates={{LocalAggregateKind::Count,{},false,pair},{LocalAggregateKind::Count,{},true,pair}};
+    plan.nodes={input,count};plan.outputs={{0,2,true}};plan=decode_local_plan(encode_local_plan(plan));
+    const auto output=directory/"regression-pair-output.parquet";
+    {ParquetOutputWriter writer(executor,count.schema,{output});executor.query(bind_local_output(plan,{{0,{source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+    const auto expected="SELECT COUNT(CASE WHEN x IS NOT NULL AND y IS NOT NULL THEN 1 END) n,COUNT(DISTINCT CASE WHEN x IS NOT NULL AND y IS NOT NULL THEN row(x,y) END) distinct_pairs FROM read_parquet("+sql_string(source.string())+")";
+    const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+    require(executor.query("WITH expected AS MATERIALIZED ("+expected+"),actual AS MATERIALIZED ("+actual+") (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)").rows==0,"regression pair guard changed NULL/distinct domains");
+    const auto fail=cast_expression(scalar_expression("mod",{column(0,fields[0]),integer_expression(0)}),{TypeKind::Double});
+    for(bool distinct:{false,true}){
+        plan.nodes[1].schema={{4,"n",{},false}};
+        plan.nodes[1].aggregates={{LocalAggregateKind::Count,{},distinct,arguments(null_expression({TypeKind::Double}),fail)}};
+        uint64_t delivered=0;bool rejected=false;
+        try{executor.query(bind_local_output(plan,{{0,{source}}},0),[&](duckdb_data_chunk chunk){delivered+=duckdb_data_chunk_get_size(chunk);return true;});}
+        catch(const std::exception &error){rejected=std::string(error.what()).find("division by zero")!=std::string::npos;}
+        require(rejected && delivered==0,"NULL pair suppressed required argument error");
+    }
+    // Legacy multi-COUNT keeps its existing NULL short circuit. New REGR_COUNT
+    // metadata carries the guard explicitly instead of changing that contract.
+    plan.nodes[1].aggregates={{LocalAggregateKind::Count,{},false,{null_expression({TypeKind::Double}),fail}}};
+    {ParquetOutputWriter writer(executor,plan.nodes[1].schema,{output});executor.query(bind_local_output(plan,{{0,{source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+    require(executor.query(actual+" WHERE n<>0").rows==0,"generic COUNT short circuit changed");
+    auto &window=plan.nodes[1];window.kind=LocalNodeKind::WindowRows;window.schema=fields;window.schema.push_back({4,"n",{},false});window.sort_keys={{column(0,fields[0]),false,false}};
+    window.aggregates={{LocalAggregateKind::Count,{},false,arguments(null_expression({TypeKind::Double}),fail)}};
+    window.rows_frame=LocalRowsFrame{LocalWindowBoundary::Preceding,LocalWindowBoundary::Preceding,1,2};
+    {ParquetOutputWriter writer(executor,window.schema,{output});executor.query(bind_local_output(plan,{{0,{source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+    require(executor.query(actual).rows==6000 && executor.query(actual+" WHERE n<>0").rows==0,"empty frame evaluated regression pair guard");
+    window.aggregates={{LocalAggregateKind::Count,{},false,{null_expression({TypeKind::Double}),fail}}};
+    window.rows_frame=LocalRowsFrame{LocalWindowBoundary::CurrentRow,LocalWindowBoundary::CurrentRow,0,0};
+    {ParquetOutputWriter writer(executor,window.schema,{output});executor.query(bind_local_output(plan,{{0,{source}}},0),[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();}
+    require(executor.query(actual).rows==6000 && executor.query(actual+" WHERE n<>0").rows==0,"generic window COUNT lost NULL short circuit");
+
+}
 void lazy_aggregate_contract(cspark::DuckDBExecutor &executor,const std::filesystem::path &directory) {
     using namespace cspark;
     const Schema fields{{1,"id",{},false},{2,"k",{},false},{3,"text_value",{TypeKind::Varchar},true}};
@@ -1031,6 +1077,7 @@ int main() {
                 require(failed,"repeat oversized result/count did not fail");
             }
         }
+        regression_pair_contract(executor,directory);
         lazy_aggregate_contract(executor,directory);
         writer_contract(executor, directory);
         reader_contract(directory);

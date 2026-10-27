@@ -2,7 +2,7 @@
 
 当前已启动新的 SQL 基础能力补齐任务，基线 main `2197639`，范围与状态见[持续缺口清单](sql-foundations.md)。下述 TPC-DS 收尾是前一任务的历史证据，不限制本任务继续实现。
 
-当前Hash/Range分布策略见[分布补齐](../work-items/shuffle-distribution.md)，LocalPlan最高v60、Task v5、ExecutionPlan v12；验收按制品区分。
+当前Hash/Range分布策略见[分布补齐](../work-items/shuffle-distribution.md)，LocalPlan最高v61、Task v5、ExecutionPlan v12；验收按制品区分。
 
 本轮已按用户要求结束：**原始TPC-DS 99/99分批累计正确**，证据来自7份报告、5个binary版本，不是最终制品一次完整回归，也不代表默认20秒99/99。累计核对保留原始SQL摘要、同一数据manifest及精确比较标准，见[逐条审计](../../runs/sql-capabilities-cumulative-closeout/correctness-audit.json)。用户最新指示覆盖此前收尾必须再跑完整99的约定：确认全部正确后立即结束，不再加功能、性能优化或额外完整回归。最后功能为v37回归均值；最终影响范围12/12通过（156.67秒）。剩余性能、通用UDF/新类型等矩阵开放项留给后续专项，不作为本轮继续扩展的理由。
 
@@ -39,7 +39,7 @@
 | COUNT普通/去重单参及多参数 | expressions/aggregate/Count.scala、optimizer/RewriteDistinctAggregates.scala | 完整组原生 distinct | v17 已接 SUM/AVG/MIN/MAX DISTINCT 与多个单参数 distinct 域；[本批聚焦及resident通过](../work-items/architecture-evolution.md#distinct-aggregates-v17)；v23四种统计单参数DISTINCT已闭环；v31多参数COUNT沿完整组已实现，v32已接窗口普通多参数，普通多参数已沿多键partial-merge，DISTINCT保持完整组；见[参数向量](../design/README.md#multi-count-v31)及[窗口契约](../design/README.md#window-multi-count-v32)；聚合 FILTER 已通过[本批验收](../work-items/architecture-evolution.md#aggregate-filter-case) |
 | COVAR_SAMP/COVAR_POP | expressions/aggregate/Covariance.scala | v33两个DOUBLE参数、成对NULL排除、nullable DOUBLE；普通/去重/FILTER完整组及已有窗口 | [契约](../design/README.md#covariance-v33)；独立公式、跨chunk、参数/权限/空组验证；多字段统计merge、回归族待补；CORR见下一项 |
 | REGR_AVGX/REGR_AVGY | expressions/aggregate/linearRegression.scala (成对非NULL→Average) | v37双DOUBLE参数/nullable DOUBLE，完整组及现有窗口；DISTINCT保留PG整对域，FILTER保护两边 | [契约](../design/README.md#regression-means-v37)；Worker5000行独立AVG公式及真实resident regression-means；统计partial/merge及其他回归族待补 |
-| REGR_COUNT | expressions/aggregate/linearRegression.scala (RegrCount replacement=Count) | 仅owned描述降低为既有双参数COUNT；PG DOUBLE参数保留、BIGINT NOT NULL；普通/去重/FILTER、窗口与关联空结果0 | [契约](../design/README.md#regr-count)；resident regr-count：20条真实组合、独立成对计数/去重域、参数/ACL；既有partial/merge与完整distinct域，不增加wire；其他回归统计待补 |
+| REGR_COUNT（v61） | expressions/aggregate/linearRegression.scala；PG17.4 execExpr.c/nodeWindowAgg.c | 原DOUBLE与OID保留，以参数对守卫接入Count，先求两参数后判NULL；普通/去重/FILTER/窗口及关联空结果0，原COUNT契约保持；partial/merge和完整DISTINCT域沿用 | [契约](../design/README.md#regr-count)及[证据](../work-items/sql-foundations.md)；原专项20条组合/ACL，v61另验NULL错误、保存恢复；早期已丢REGR身份的旧Count wire需重新编译 |
 | CORR | expressions/aggregate/Corr.scala | v34两个DOUBLE参数、成对NULL排除、nullable DOUBLE，完整组及既有窗口；单对/零方差按PG返回NULL | [契约](../design/README.md#correlation-v34)；独立±1、零方差/空/NULL、跨chunk/权限/错误；多字段merge与回归族待补 |
 | 多键GROUP BY普通partial/merge | sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/AggUtils.scala | 保留全部键前缀与G个键偏移，组合私有键Hash后按完整键合并；支持既有标量状态，complete-only保持 | [契约](../design/README.md#multi-group-partial-merge)；双Worker20条与原始Q3/Q18/Q42/Q52严格子集通过，最终范围见记录 |
 | GROUP BY/ROLLUP/CUBE/GROUPING SETS/GROUPING | analysis/Analyzer.scala (ResolveGroupingAnalytics)、expressions/grouping.scala | v12 显式分组集，逐 set Hash/空总计 partial-merge 后袋 Union；PG合并的重定型键按实际域重新绑定，普通GROUPING经合法性检查后为0；预算不足回退完整 Gather | 分组空输入、重复集、真实 NULL 与合成 NULL 已有专项；分组集分发见当前 Shuffle 记录；通用 Expand/统计状态优化未迁移 |

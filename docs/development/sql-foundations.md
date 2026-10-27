@@ -18,7 +18,7 @@
 - NTILE已接v54：固定PG `windowfuncs.c::window_ntile`在分区首次非NULL桶数处初始化，初始化后忽略后续桶数；前缀NULL行返回NULL但分区总行数仍完整。Worker按原始分区行和当前行位置按需计算，未直接套DuckDB逐行桶数语义；更多消费者组合仍须审计。
 - LAG/LEAD可失败参数由v50、FIRST/LAST/NTH由v51补按需求值；NTH非正索引当前经既有远端错误返回，不宣称PG 22016映射已实现。这些是继续实现/评估的实际缺口，不作为总目标完成理由。
 
-- C10已修复可失败窗口聚合参数的提前求值：先按帧/EXCLUDE选择原字段，再用原生表达式及同一聚合函数计算；COUNT空帧为0，其他聚合类型NULL，选中行错误保留，多参数COUNT不短路丢失错误。完整分区、简单无分区匹配顺序LIMIT前缀可用；Filter/分区有限消费者、状态自身错误及一般嵌套需求域继续补齐，不能外推为所有窗口消费者完成。
+- C10已修复可失败窗口聚合参数的提前求值：先按帧/EXCLUDE选择原字段，再用原生表达式及同一聚合函数计算；COUNT空帧为0，其他聚合类型NULL，选中行错误保留，PG REGR_COUNT经C11/v61显式守卫保留两个参数的错误，普通多参数COUNT契约保持。完整分区、简单无分区匹配顺序LIMIT前缀可用；Filter/分区有限消费者、状态自身错误及一般嵌套需求域继续补齐，不能外推为所有窗口消费者完成。
 
 - F2已接不相关EXISTS InitPlan；CASE/COALESCE条件位置的可失败子图暴露参数提前连接问题，现明确拒绝，后续补按需求值域。v57已绑定`VALUES ((SELECT MAX(id) FROM business.items)),(NULL)`等安全单元格PARAM_EXEC，允许有类型单输入行展开；可失败生产者/单元格仍需延迟需求域；LATERAL沿原门禁；DATE↔TIMESTAMP共同类型与转换已由G2补齐。F5已补真实关系等值键固定的纯GROUP BY/HAVING标量/EXISTS，缺组为NULL/false，保留真实COUNT=0的存在性；F6补全局HAVING按空聚合判断并保留零/一行，不套用显式GROUP BY空组规则；F7补透传派生右源及非递归CTE；F8以输入字段身份接通外层计算字段/类型改变及右源CASE/COALESCE等纯计算字段，并在定型后复核组内恒定域；非固定分组、可失败右源及一般表达式相关条件继续补齐。这些为F/G具体复现，不缩小总目标，也不以PG本地执行代替。
 
@@ -31,7 +31,7 @@
 | A | v45 与已有类型/合并能力 | 已验证：19种公共类型 Worker、100条resident检查、计划与恢复；修正旧v40断言，见[证据](../work-items/sql-foundations.md) |
 | B | PERCENT_RANK/CUME_DIST/NTILE 与 FIRST/LAST/NTH | PERCENT_RANK/CUME_DIST已接v46，FIRST/LAST/NTH沿v49描述、v51按需求值接入；NTILE已接v54 INTEGER nullable、分区/peer/NULL/空/错误参数、混合窗口、SQL Describe及保存恢复；Filter/分区窗口后有限LIMIT的动态参数仍门禁，需继续消费者求值域 |
 | C | RANGE 偏移/GROUPS/EXCLUDE | v48已补GROUPS/EXCLUDE；v55已接整数/DECIMAL偏移、一般非偏移边界、排序方向/空帧/EXCLUDE与排名/取值/聚合组合；v56已补FLOAT/DOUBLE的NaN/无穷与相等边界peers；v59已补DATE/TIMESTAMP月/日/微秒日历偏移、混合分量及PG前向游标、无穷/参数/空帧与取值组合；C8修复各帧交叉端点的COUNT及EXCLUDE TIES误取行，保留RANGE NULL peers；v60已补TIME的微秒/无穷及月日忽略，保持24:00；TIMESTAMPTZ、复杂偏移和有限消费者求值域继续实施 |
-| D | LAG/LEAD及帧取值参数按需求值 | v50已补LAG/LEAD、v51补帧取值；C10补可失败聚合参数按选中帧求值及多参数NULL/错误，完整分区与简单LIMIT前缀；Filter/分区有限消费者和一般需求域继续补齐，覆盖未访问错误、当前行动态索引、NULL/空帧与跨chunk |
+| D | LAG/LEAD及帧取值参数按需求值 | v50已补LAG/LEAD、v51补帧取值；C10补可失败聚合参数按选中帧求值，C11/v61区分PG REGR_COUNT参数对与普通COUNT的NULL/错误契约，完整分区与简单LIMIT前缀；Filter/分区有限消费者和一般需求域继续补齐，覆盖未访问错误、当前行动态索引、NULL/空帧与跨chunk |
 | E | VALUES/常量关系 | v52自有叶和PG ValuesScan/常量Result、独立路由已接；已验独立/派生/JOIN/CTE/集合/窗口、NULL/精度/参数和保存图恢复。v57已接可证明安全的多行单元格子查询参数，含标量/EXISTS/IN/ALL及保存恢复；可失败生产者/单元格和LATERAL仍与F继续补齐 |
 | F | 子查询/CTE | 已补v47不相关单列比较ANY/ALL与EXISTS InitPlan；F5补相关等值键固定的GROUP BY/HAVING标量与EXISTS及外层固定键分组/ROLLUP求值域，F6补纯相关全局聚合HAVING与全局EXISTS空输入，F7补透传派生表/非递归CTE的词法所属与共享组合，F8补组后外层计算输入字段及右侧纯计算字段；条件可失败子图需求域、v58已接纯RHS标量单元格按需基数/CASE/COALESCE、前缀/零行/排序完整域LIMIT，其他未证明安全的参数及其余形状继续系统测试：标量/EXISTS/IN/ANY/ALL、关联、多层、非递归共享和内联；修复具体复现 |
 | G | 关系组合与类型贯通 | G1已补显式整数CAST及根查询分组域恢复，G2补无时区DATE↔TIMESTAMP转换与共同类型；G3/G6补无外层相关引用的嵌套分组CAST与JOIN/USING/外连接；G4补GROUPING SETS/ROLLUP/CUBE的键与GROUPING引用；G5补初始合并的多域拆分和普通GROUPING；未去关联的外层相关与分组项自身含子查询的原始域仍待补。继续系统测试：JOIN/聚合/HAVING/DISTINCT/集合/Sort/Limit；19种既有类型、NULL/精度/日期条件表达式 |

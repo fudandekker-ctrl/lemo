@@ -217,15 +217,6 @@ void ntile_partition(d::DataChunk &args,d::ExpressionState &state,d::Vector &res
         }
     }
 }
-// Multi-argument COUNT skips NULL tuples only after all argument expressions
-// have run. An OR of IS NULL tests would short-circuit a later failing input.
-void count_tuple(d::DataChunk &args,d::ExpressionState &,d::Vector &result) {
-    for(d::idx_t row=0;row<args.size();++row){
-        auto value=args.GetValue(0,row);bool null=value.IsNull();
-        if(!null)for(const auto &field:d::StructValue::GetChildren(value))null|=field.IsNull();
-        result.SetValue(row,null?d::Value(value.type()):value);
-    }
-}
 // Frame membership is selected on raw fields. Native aggregate arguments
 // must run only for those rows, after EXCLUDE and empty-frame handling.
 struct FrameAggregateData : d::FunctionData {
@@ -433,6 +424,13 @@ private:
             result->else_expr=std::move(args.back());return std::move(result);}
         if(e->kind==K::Scalar){
             auto contract=scalar_contract(e->name);
+            if(contract.family==ScalarFamily::RegressionPair){
+                d::ScalarFunction function("__cspark_regr_pair",{d::LogicalType::DOUBLE,d::LogicalType::DOUBLE},d::LogicalType::BIGINT,
+                    [](d::DataChunk &input,d::ExpressionState &,d::Vector &result){for(d::idx_t row=0;row<input.size();++row)
+                        result.SetValue(row,input.GetValue(0,row).IsNull() || input.GetValue(1,row).IsNull()?d::Value(d::LogicalType::BIGINT):d::Value::BIGINT(1));});
+                function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;function.errors=d::FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+                return d::make_uniq<d::BoundFunctionExpression>(d::LogicalType::BIGINT,function,std::move(args),nullptr);
+            }
             if(contract.family==ScalarFamily::ScalarSubqueryValue){
                 d::ScalarFunction function("__cspark_scalar_value",{args[0]->return_type,d::LogicalType::BIGINT},type(e->type),
                     [](d::DataChunk &input,d::ExpressionState &,d::Vector &result){for(d::idx_t row=0;row<input.size();++row){
@@ -1097,14 +1095,6 @@ private:
                 d::unique_ptr<d::Expression> result;
                 if(deferred){
                     lazy_arguments=true;
-                    if(aggregate.kind==LocalAggregateKind::Count && !aggregate.arguments.empty()){
-                        auto tuple=std::move(bound->children[0]->Cast<d::BoundCaseExpression>().else_expr);
-                        const auto tuple_type=tuple->return_type;
-                        d::ScalarFunction function("cspark_count_tuple",{tuple_type},tuple_type,count_tuple);
-                        function.null_handling=d::FunctionNullHandling::SPECIAL_HANDLING;
-                        d::vector<d::unique_ptr<d::Expression>> args;args.push_back(std::move(tuple));
-                        bound->children[0]=d::make_uniq<d::BoundFunctionExpression>(tuple_type,function,std::move(args),nullptr);
-                    }
                     std::map<uint32_t,Expression> referenced;
                     std::function<void(const Expression &)> collect=[&](const Expression &e){
                         if(e->kind==ExpressionKind::Column){referenced.emplace(e->column_id,e);return;}
