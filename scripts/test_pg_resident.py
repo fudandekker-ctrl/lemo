@@ -862,6 +862,18 @@ def main():
                     'SELECT id FROM (SELECT id FROM business.items WHERE id<5 INTERSECT SELECT a.id FROM business.items a WHERE EXISTS(SELECT 1 FROM (VALUES (0),(2),(2),(4)) b(id) WHERE b.id=a.id)) x EXCEPT SELECT id FROM business.items WHERE id=2 ORDER BY id',
                     'SELECT DISTINCT a.active,COALESCE((SELECT MAX(b.amount) FROM business.items b WHERE COALESCE(b.active,false)=COALESCE(a.active,false)),0) AS v FROM business.items a ORDER BY a.active NULLS FIRST LIMIT 2',
                 ]:check(sql)
+                for sql in [
+                    'SELECT a.id,(SELECT b.amount FROM business.items b WHERE b.id=a.id) FROM business.items a ORDER BY a.id',
+                    'SELECT a.id,(SELECT b.label FROM business.items b WHERE b.id=a.id AND b.id<2) FROM business.items a ORDER BY a.id',
+                    'SELECT a.id,(SELECT b.id FROM (VALUES (NULL::integer),(2)) b(id) WHERE COALESCE(b.id,0)=COALESCE(a.id,0)) FROM (VALUES (NULL::integer),(0),(2),(3)) a(id) ORDER BY a.id NULLS FIRST',
+                    'SELECT a.id,CASE WHEN a.id=2 THEN NULL::integer ELSE (SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id) END FROM business.items a ORDER BY a.id',
+                ]:check(sql)
+                for sql in [
+                    'SELECT (SELECT b.id FROM (VALUES (2),(2)) b(id) WHERE b.id=a.id) FROM business.items a',
+                    'SELECT (SELECT b.id FROM (VALUES (NULL::integer),(NULL::integer)) b(id) WHERE COALESCE(b.id,0)=a.id) FROM business.items a',
+                ]:
+                    rows,errors,_,_=client.query(sql);assert errors and errors[0]['C']=='XX000' and 'scalar subquery returned more than one row' in errors[0]['M'],(sql,rows,errors)
+                    error_evidence.append({'sql':sql,'code':errors[0]['C']})
                 pending=[]
                 for sql in [
                     "SELECT (SELECT COUNT(*) FROM business.items b WHERE COALESCE(b.label,'x')=COALESCE(a.label,'x') GROUP BY b.id) FROM business.items a",
@@ -879,7 +891,7 @@ def main():
                 sql='SELECT EXISTS(SELECT 1 FROM (VALUES (MOD(1,0))) b(id) WHERE b.id<a.id) FROM business.items a'
                 rows,errors,_,_=client.query(sql);assert not rows and errors and errors[0]['C']=='22012',(sql,rows,errors)
                 pending.append({'sql':sql,'reason':'PG constant folding raises 22012 before decorrelation'})
-                (root/'expression-exists-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'scope':'pure separately scoped EXISTS operands; no unsafe arithmetic/cast or general Apply'},indent=2)+'\n')
+                (root/'expression-exists-acceptance.json').write_text(json.dumps({'queries':evidence,'pending':pending,'cardinality_errors':error_evidence,'scope':'pure correlated expression paths and scalar guards; no unsafe arithmetic/cast or general Apply'},indent=2)+'\n')
                 print('PASS pure expression correlation keys and casts',flush=True);return
             if args.case=='boolean-exists':
                 for sql in [

@@ -1880,6 +1880,8 @@ Worker对零输入继续绑定原生LogicalExpressionGet；有输入时以原生
 
 PG ValuesScan中的PARAM_EXEC保留所属Plan，adapter复用既有ScalarSubquery/EXISTS/Mark生产者，以真实单行Values种子连接参数，再由有输入Values直接引用。前端证明输入至多一行、标量检查不会因多行失败，并只接现有受控表达式/Count/Min/Max等可证明不会抛SQL表达式错误的子图；单元格的转换和表达式也需安全。原始函数/关系权限及Portal启动重检保持，字段类型从实际生产者推导，未使用列也不能靠不完整NUMERIC typmod猜测。允许的查询可组合外层过滤、LIMIT、JOIN、CTE、集合与窗口；v58已沿下述契约接多行标量的按需基数检查；可能溢出的聚合、其他可失败单元格及未证明的子图仍明确0A000，待实现完整延迟需求域，不能视为所有VALUES子查询完成。PG LATERAL准入不因此开放。实际SQL/类型/权限、跨chunk和保存恢复证据见[交付记录](../work-items/sql-foundations.md)。
 
+纯等值相关的非聚合标量沿相同v58值/计数保护：RHS按相关键保留MIN(value)和COUNT(*)，LEFT JOIN缺组计数补0，结果消费时验证0/1/多行；MIN不是多行合法化。PG签名函数`pg_catalog.cspark_scalar_value(anyelement,bigint)`只承载转换表达式，业务执行在C++，PG实现明确拒绝。仅纯RHS/纯键且支持MIN的类型准入；外层组后位置、非等值、可失败RHS及有限消费者需求仍须独立证明。新frontend部署安装该签名，旧部署不得静默回退PG执行。
+
 <a id="deferred-scalar-v58"></a>
 ### 标量子查询的按需基数检查（LocalPlan v58）
 

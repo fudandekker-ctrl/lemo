@@ -485,6 +485,11 @@ static CsparkPgExpr *owned_expr(Node *node,Plan *owner,PlanContext *context,int 
     }else if(IsA(node,FuncExpr)){
         FuncExpr *f=(FuncExpr *)node;
         char *name=get_func_name(f->funcid);
+        if(name && !strcmp(name,"cspark_scalar_value") && get_func_namespace(f->funcid)==PG_CATALOG_NAMESPACE){
+            if(list_length(f->args)!=2 || exprType(lsecond(f->args))!=INT8OID)cspark_pg_unsupported("scalar cardinality guard signature");
+            out->kind=CSPARK_PG_SCALAR;out->value="__cspark_scalar_value";children(out,f->args,owner,context,depth);return out;
+        }
+
         if(name && get_func_namespace(f->funcid)==PG_CATALOG_NAMESPACE && (f->funcformat==COERCE_EXPLICIT_CALL || (!strcmp(name,"extract") && f->funcformat==COERCE_SQL_SYNTAX)) &&
             (!strcmp(name,"repeat") || !strcmp(name,"lpad") || !strcmp(name,"rpad") || !strcmp(name,"extract") || !strcmp(name,"abs") || !strcmp(name,"substring") || !strcmp(name,"concat") || !strcmp(name,"concat_ws") || !strcmp(name,"lower") || !strcmp(name,"round") || !strcmp(name,"upper") || !strcmp(name,"length") || !strcmp(name,"char_length") || !strcmp(name,"octet_length") || !strcmp(name,"btrim") || !strcmp(name,"ltrim") || !strcmp(name,"rtrim") || !strcmp(name,"replace") || !strcmp(name,"strpos") || !strcmp(name,"reverse") || !strcmp(name,"left") || !strcmp(name,"right") || !strcmp(name,"floor") || !strcmp(name,"ceil") || !strcmp(name,"ceiling") || !strcmp(name,"trunc") || !strcmp(name,"sign") || !strcmp(name,"mod"))){
             if(!strcmp(name,"extract")){
@@ -1621,7 +1626,7 @@ static Node *group_constant_result(Query *outer,Node *value,Node *missing,List *
 }
 static Node *decorrelate_scalar(Node *node,void *opaque) {
     DecorrelateContext *conversion=opaque;Query *outer=conversion->outer,*sub;SubLink *link;List *locals=NIL,*outers=NIL,*remaining=NIL,*clauses;ListCell *cell,*other;TargetEntry *value=NULL;
-    bool exists,grouped,global_exists,global_aggregate,expression_keys=false;Node *having=NULL,*empty_having=NULL;int having_slot=0;Oid group_function=InvalidOid;List *group_refs=NIL;int result_slot,present_slot;Index relation;RangeTblEntry *rte;RangeTblRef *ref;Node *left,*quals=NULL;List *names=NIL;
+    bool exists,grouped,global_exists,global_aggregate,expression_keys=false,plain_scalar=false;Node *having=NULL,*empty_having=NULL;int having_slot=0;Oid group_function=InvalidOid;List *group_refs=NIL;int result_slot,present_slot,count_slot=0;Index relation;RangeTblEntry *rte;RangeTblRef *ref;Node *left,*quals=NULL;List *names=NIL;
     if(!node)return NULL;
     if(IsA(node,Query))return node;
     if(IsA(node,Aggref)){DecorrelateContext input=*conversion;input.after_group=false;return expression_tree_mutator(node,decorrelate_scalar,&input);}
@@ -1702,7 +1707,8 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     }
     if(exists){Node *comparison=decorrelate_comparison_exists(link,conversion,false);if(comparison)return comparison;
         Node *boolean=decorrelate_boolean_exists(link,conversion);if(boolean)return boolean;}
-    if(!exists && !sub->hasAggs && !grouped && !sub->havingQual)return node;
+    plain_scalar=!exists && !sub->hasAggs && !grouped && !sub->havingQual;
+    if(plain_scalar && conversion->after_group)return node;
     sub=copyObject(sub);CorrelationScope right={sub,conversion->scope,conversion->scope->depth+1};clauses=make_ands_implicit(canonicalize_qual((Expr *)sub->jointree->quals,false));
     foreach(cell,clauses){Node *clause=lfirst(cell);
         if(contain_vars_of_level(clause,1)){
@@ -1727,6 +1733,7 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     }
     if(!locals)return node;sub->jointree->quals=(Node *)make_ands_explicit(remaining);
     if(contain_vars_of_level((Node *)sub,1))return node;
+    if(plain_scalar && unsafe_grouped_rhs((Node *)sub,&right))return node;
     if(expression_keys && unsafe_grouped_rhs((Node *)sub,&right))return node;
     if(grouped && !grouped_correlation_keys(sub,locals,&right))return node;
     if(sub->cteList && unsafe_grouped_rhs((Node *)sub,&right))return node;
@@ -1737,7 +1744,17 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
     }
     if(conversion->after_group && (!fixed_outer_group_keys(outer,outers,&group_refs) || unsafe_grouped_rhs((Node *)sub,&right)))return node;
     if(!exists){foreach(cell,sub->targetList){TargetEntry *entry=lfirst(cell);if(!entry->resjunk){if(value)return node;value=entry;}}
-        if(!value)return node;sub->targetList=list_make1(value);value->resno=1;value->resjunk=false;value->resname=pstrdup("__scalar_value");
+        if(!value)return node;
+        if(plain_scalar){
+            Oid type=exprType((Node *)value->expr),minimum=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("min")),1,&type,true);
+            if(!OidIsValid(minimum))return node;
+            Aggref *aggregate=makeNode(Aggref);aggregate->aggfnoid=minimum;aggregate->aggtype=type;
+            aggregate->aggcollid=exprCollation((Node *)value->expr);aggregate->inputcollid=aggregate->aggcollid;
+            aggregate->aggargtypes=list_make1_oid(type);aggregate->args=list_make1(makeTargetEntry(value->expr,1,NULL,false));
+            aggregate->aggkind='n';aggregate->aggsplit=AGGSPLIT_SIMPLE;aggregate->aggno=-1;aggregate->aggtransno=-1;aggregate->location=-1;
+            value->expr=(Expr *)aggregate;sub->hasAggs=true;
+        }
+        sub->targetList=list_make1(value);value->resno=1;value->resjunk=false;value->resname=pstrdup("__scalar_value");
     }else sub->targetList=NIL;
     if(conversion->after_group){Oid type=exists?BOOLOID:exprType((Node *)value->expr);
         group_function=LookupFuncName(list_make2(makeString("pg_catalog"),makeString(type==BOOLOID?"bool_or":"min")),1,&type,true);
@@ -1749,6 +1766,11 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
         sub->targetList=lappend(sub->targetList,entry);sub->groupClause=lappend(sub->groupClause,group);
     }
     present_slot=list_length(sub->targetList)+1;sub->targetList=lappend(sub->targetList,makeTargetEntry((Expr *)makeBoolConst(true,false),present_slot,pstrdup("__present"),false));
+    if(plain_scalar){
+        Aggref *count=makeNode(Aggref);count->aggfnoid=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("count")),0,NULL,false);
+        count->aggtype=INT8OID;count->aggstar=true;count->aggkind='n';count->aggsplit=AGGSPLIT_SIMPLE;count->aggno=-1;count->aggtransno=-1;count->location=-1;
+        count_slot=list_length(sub->targetList)+1;sub->targetList=lappend(sub->targetList,makeTargetEntry((Expr *)count,count_slot,pstrdup("__scalar_cardinality"),false));
+    }
     if(having){having_slot=list_length(sub->targetList)+1;sub->targetList=lappend(sub->targetList,makeTargetEntry((Expr *)having,having_slot,pstrdup("__having"),false));}
     rte=makeNode(RangeTblEntry);rte->rtekind=RTE_SUBQUERY;rte->subquery=sub;rte->inFromCl=true;
     foreach(cell,sub->targetList)names=lappend(names,makeString(pstrdup(((TargetEntry *)lfirst(cell))->resname)));
@@ -1782,6 +1804,13 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
             Node *null= (Node *)makeNullConst(result->casetype,exprTypmod((Node *)value->expr),result->casecollid);
             when->result=(Expr *)correlated_condition(copyObject(empty_having),(Node *)when->result,copyObject(null));
             result->defresult=(Expr *)correlated_condition((Node *)condition,(Node *)result->defresult,copyObject(null));
+        }
+        if(plain_scalar){
+            Var *count=makeVar(relation,count_slot,INT8OID,-1,InvalidOid,0);count->varnullingrels=bms_make_singleton(((JoinExpr *)left)->rtindex);
+            CoalesceExpr *rows=makeNode(CoalesceExpr);rows->coalescetype=INT8OID;rows->location=-1;
+            rows->args=list_make2(count,makeConst(INT8OID,-1,InvalidOid,8,Int64GetDatum(0),false,true));
+            Oid types[2]={ANYELEMENTOID,INT8OID};Oid function=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("cspark_scalar_value")),2,types,false);
+            return (Node *)makeFuncExpr(function,result->casetype,list_make2(result,rows),result->casecollid,InvalidOid,COERCE_EXPLICIT_CALL);
         }
         return conversion->after_group?group_constant_result(outer,(Node *)result,(Node *)copyObject(when->result),outers,group_refs,group_function):(Node *)result;
     }

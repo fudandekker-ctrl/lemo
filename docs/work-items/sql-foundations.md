@@ -645,3 +645,14 @@ batch-f21-build.log模块构建通过；batch-f21-postgroup.log通过，runs/pg-
 batch-g8-combinations.log通过，runs/pg-resident-jbjxmzdo/expression-exists-acceptance.json共46条结果与原6条错误/门禁。未发现新的组合错误，无生产代码变化，因此复用1ba6629最终构建，只做Python语法与diff检查，不重复构建/全量/恢复/性能测试。此批是能力组合证据扩充，不声称新执行能力或整个关系矩阵通过。
 
 非聚合相关标量仍有具体缺口：pg_operator_graph.cpp expression只在fields中同一表达式签名同时携带#scalar_count时生成v58 __cspark_scalar_value；attach_params当前只对deferred_params_生产者附带该计数，普通语义LEFT JOIN没有该绑定。Worker local_plan.cpp回调已能按需验证count>1，但不能把相关标量直接改成MIN而丢弃原匹配行数。下一步需将相关分组的值/计数与结果表达式绑定到同一求值需求域，覆盖0/1/多行及CASE/LIMIT未访问错误；这是现有架构内实现工作，非待用户批准的结构性阻塞。目标保持开放，未推送。
+
+<a id="correlated-scalar-cardinality-f22"></a>
+## F22：纯等值相关非聚合标量与按需基数守卫
+
+基线6192e65。原非聚合相关标量直接门禁。本批在原等值相关提取后证明整个RHS为纯表达式；支持MIN的类型按相关键生成MIN(value)与COUNT(*)，LEFT JOIN缺组计数补0，结果通过现有v58 __cspark_scalar_value检查。MIN只在COUNT=1时提供值，COUNT>1必须报错，不把重复值或重复NULL误当单值。外层组后位置仍拒绝，原显式分组/聚合路径不改。
+
+PG需在标准规划前保留该按需调用，因此新frontend bootstrap安装pg_catalog.cspark_scalar_value(anyelement,bigint)签名，C实现明确0A000拒绝执行；adapter仅按pg_catalog名称/二参INT8计数签名映射既有公共scalar契约，Worker仍为原v58回调，无新wire/Worker/master/core实现。VOLATILE标记用于保留可能抛错的调用，不允许PG计算业务结果。旧部署和依赖保留，需新frontend部署获取新签名；不静默修改现有bootstrapped目录或回退PG。
+
+batch-f22-build.log模块构建通过；batch-f22-scalar.log通过，runs/pg-resident-s1eyz2vv/expression-exists-acceptance.json为50条独立PG结果、6条原错误/门禁及2条新增基数错误：普通表单行amount、零行/NULL label、NULL/纯COALESCE键与VALUES、CASE未访问的重复行分支；重复值及重复NULL均XX000且含scalar subquery returned more than one row。原46条组合与权限路径不变。Python语法、219文件模块边界及diff检查通过。
+
+只构建模块及此必要入口，无全量/恢复/性能验证；SQLSTATE当前沿既有Worker错误仍XX000，不声称已对齐PG21000。有限LIMIT/Filter/Sort的完整需求域、外层组后非聚合标量、非等值、多类型极值、可失败RHS和新图持久重放未证明，继续推进。未推送，总目标保持开放。

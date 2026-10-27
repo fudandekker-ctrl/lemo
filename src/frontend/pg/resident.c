@@ -20,6 +20,7 @@ PG_MODULE_MAGIC;
 PG_FUNCTION_INFO_V1(cspark_source_ddl);
 PG_FUNCTION_INFO_V1(cspark_count_transition);
 PG_FUNCTION_INFO_V1(cspark_compile);
+PG_FUNCTION_INFO_V1(cspark_scalar_value);
 PG_FUNCTION_INFO_V1(cspark_fdw_handler);
 PG_FUNCTION_INFO_V1(cspark_fdw_validator);
 void _PG_init(void);
@@ -199,4 +200,9 @@ Datum cspark_count_transition(PG_FUNCTION_ARGS) {
     (void)fcinfo;
     cspark_pg_unsupported("multi-argument COUNT requires the cspark business execution path");
     PG_RETURN_NULL();
+}
+
+/* Signature-only owned scalar cardinality guard; never execute business SQL here. */
+Datum cspark_scalar_value(PG_FUNCTION_ARGS) {
+    (void)fcinfo;cspark_pg_unsupported("scalar cardinality guard requires C++ execution");PG_RETURN_NULL();
 }
