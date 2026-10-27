@@ -453,6 +453,12 @@ class GraphAdapter {
             require(op=="=" || op=="<>" || op=="<" || op=="<=" || op==">" || op==">=","integer series comparison operator");
             return boolean(op=="="?a==b:op=="<>"?a!=b:op=="<"?a<b:op=="<="?a<=b:op==">"?a>b:a>=b);
         }
+        if(e->kind==ExpressionKind::Scalar && e->name=="distinct_from" && e->children.size()==2){
+            auto left=series_literal(e->children[0],depth+1),right=series_literal(e->children[1],depth+1);
+            require((left->kind==ExpressionKind::BooleanLiteral || left->kind==ExpressionKind::Null) && (right->kind==ExpressionKind::BooleanLiteral || right->kind==ExpressionKind::Null),"integer series Boolean test domain");
+            if(left->kind==ExpressionKind::Null || right->kind==ExpressionKind::Null)return boolean(left->kind!=right->kind);
+            return boolean(left->integer!=right->integer);
+        }
         if(e->kind==ExpressionKind::And || e->kind==ExpressionKind::Or){bool unknown=false;
             for(const auto &child:e->children){auto value=series_literal(child,depth+1);require(value->kind==ExpressionKind::BooleanLiteral || value->kind==ExpressionKind::Null,"integer series Boolean domain");
                 if(value->kind==ExpressionKind::Null)unknown=true;

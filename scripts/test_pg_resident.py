@@ -938,6 +938,12 @@ def main():
                 for arguments in ('1,3,true,true','3,1,false,NULL','1,3,NULL,false','1,3,true,NULL','NULL,3,false,true','1,NULL,false,true'):
                     check('EXECUTE series_condition('+arguments+')')
                 query('DEALLOCATE series_condition');oracle('DEALLOCATE series_condition')
+                body='PREPARE series_simple(integer,integer,boolean) AS SELECT * FROM generate_series(CASE WHEN $3 IS TRUE THEN COALESCE($1,1) WHEN $3 IS FALSE THEN 1 ELSE COALESCE($1,1) END,CASE $3 WHEN true THEN $2 WHEN false THEN COALESCE($2,3) ELSE $1 END,CASE WHEN $3 IS UNKNOWN THEN 1 WHEN $3 IS NOT FALSE THEN 1 ELSE 2 END) WITH ORDINALITY t(v,n) ORDER BY n'
+                query(body);oracle(body)
+                for arguments in ('1,3,true','2,4,false','2,4,NULL','NULL,3,true','NULL,NULL,false','NULL,3,NULL'):
+                    check('EXECUTE series_simple('+arguments+')')
+                query('DEALLOCATE series_simple');oracle('DEALLOCATE series_simple')
+
 
                 pending=[]
                 for sql in [

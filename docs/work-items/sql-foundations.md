@@ -750,3 +750,12 @@ batch-h5-build.log cspark/cspark_pg构建通过；batch-h5-series-expressions.lo
 batch-h6-build.log cspark/cspark_pg构建通过；batch-h6-conditions.log通过，runs/pg-resident-2m8vqmx3/expression-exists-acceptance.json实际89条独立PG结果、原8条门禁及8条基数错误。新增force_generic_plan六组整数比较方向、布尔true/false/NULL、NOT及AND/OR、NULL端点与WITH ORDINALITY；原H5及子查询/组合证据保留。pg_adapter_test重新链接，batch-h6-adapter.log 1/1（0.74秒）；Python语法、219文件模块边界、diff检查通过。
 
 仅构建与此入口/聚焦适配器测试，无全量/恢复/性能重跑。复用未改v63字面值校验及Worker证据，不声称所有复杂参数或新图已恢复。简单CASE、BooleanTest、算术/错误需求、SRF zip/目标与LATERAL、其他返回类型仍待系统推进。未推送，总目标保持开放。
+
+<a id="series-simple-case-h7"></a>
+## H7：序列参数的简单 CASE 与 BOOLEAN 测试
+
+基线e1ea15e。H5只接搜索CASE、H6仍拒绝BooleanTest。本批简单CASE先验证测试实参与各WHEN/结果为既有纯控制表达式，CaseTestExpr继续由原owned_expr的case_argument绑定成比较；不另造CASE规划。BooleanTest沿原BOOLEAN转换（NULL测试或distinct_from/NOT），C++绑定选择器增加BOOLEAN distinct_from，NULL与false/true可区分、返回非NULL布尔。最后仍仅保存v63 Integer/Null字面值，SQL重载/权限和完整参数树纯度保持。
+
+batch-h7-build.log cspark/cspark_pg构建通过；batch-h7-case-tests.log通过，runs/pg-resident-g0bgfok9/expression-exists-acceptance.json实际95条独立PG结果、原8条门禁及8条基数错误。新增force_generic_plan六组简单BOOLEAN CASE、IS TRUE/FALSE/UNKNOWN/NOT FALSE、TRUE/FALSE/NULL条件、NULL端点、默认分支及WITH ORDINALITY。pg_adapter_test重新链接，batch-h7-adapter.log 1/1通过；Python语法、219文件模块边界及diff检查通过。
+
+只构建及此入口/适配器聚焦测试，未跑全量/恢复/性能；公共图/Worker未改，复用原v63执行证据，不宣称新绑定图已重放。文本简单CASE/排序规则、一般函数/算术与错误需求、LATERAL、目标SRF/zip和其他序列类型仍待补齐。未推送，总目标保持开放。

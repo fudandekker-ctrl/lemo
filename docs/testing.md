@@ -185,3 +185,5 @@ F30复用`pg_expression_exists`：DISTINCT ON键等于唯一输出的整数/NULL
 H5复用`pg_expression_exists`加入force_generic_plan的generate_series CASE/COALESCE参数五组，覆盖NULL参数/NULL条件、条件分支、方向空集和WITH ORDINALITY，并追加pg_adapter聚焦测试；未重跑原integer-series恢复入口，公共保存图仍为v63字面值。
 
 H6在`pg_expression_exists`新增force_generic_plan序列参数的整数方向比较及AND/OR/NOT三值条件六组，覆盖降序、UNKNOWN选择ELSE、NULL端点；C++变化追加pg_adapter聚焦验证，无协议/Worker变化。
+
+H7在`pg_expression_exists`新增force_generic_plan的简单BOOLEAN CASE及IS TRUE/FALSE/UNKNOWN/NOT FALSE参数六组，保留NULL匹配跳过、非NULL布尔测试结果及WITH ORDINALITY；一般函数/算术和LATERAL仍未接。

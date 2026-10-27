@@ -117,6 +117,8 @@ static bool integer_series_fixed_argument(Node *node) {
     ListCell *cell;if(!node)return false;check_stack_depth();
     if(IsA(node,CoalesceExpr)){foreach(cell,((CoalesceExpr *)node)->args)if(!integer_series_fixed_argument(lfirst(cell)))return false;return true;}
     if(IsA(node,NullTest))return integer_series_fixed_argument((Node *)((NullTest *)node)->arg);
+    if(IsA(node,BooleanTest))return integer_series_fixed_argument((Node *)((BooleanTest *)node)->arg);
+    if(IsA(node,CaseTestExpr))return true;
     if(IsA(node,BoolExpr)){foreach(cell,((BoolExpr *)node)->args)if(!integer_series_fixed_argument(lfirst(cell)))return false;return true;}
     if(IsA(node,OpExpr)){OpExpr *op=(OpExpr *)node;char *name=get_opname(op->opno);
         if(!name || get_func_namespace(get_opcode(op->opno))!=PG_CATALOG_NAMESPACE || list_length(op->args)!=2 ||
@@ -126,7 +128,7 @@ static bool integer_series_fixed_argument(Node *node) {
         }return true;
     }
 
-    if(IsA(node,CaseExpr)){CaseExpr *value=(CaseExpr *)node;if(value->arg)return false;
+    if(IsA(node,CaseExpr)){CaseExpr *value=(CaseExpr *)node;if(value->arg && !integer_series_fixed_argument((Node *)value->arg))return false;
         foreach(cell,value->args){CaseWhen *arm=lfirst(cell);if(!integer_series_fixed_argument((Node *)arm->expr) || !integer_series_fixed_argument((Node *)arm->result))return false;}
         return integer_series_fixed_argument((Node *)value->defresult);
     }
