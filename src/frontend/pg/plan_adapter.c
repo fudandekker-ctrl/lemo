@@ -3970,7 +3970,9 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
         window_shape((Node *)plan->targetlist,&shape);
         if(op.children!=1 || (!shape.rank && (plan->qual || window->runCondition)) || window->partNumCols>10000 || window->ordNumCols>10000)cspark_pg_unsupported("unsupported window operator conditions");
         op.kind=rank?CSPARK_PG_OP_WINDOW_RANK:shape.sensitive?aggregate_window_frame(window->frameOptions,window->ordNumCols!=0,window->startOffset,window->endOffset):CSPARK_PG_OP_WINDOW_AGGREGATE;op.window_ref=window->winref;op.groups=window->partNumCols;
-        op.frame_initialization_only=!rank && !shape.sensitive && (window->startOffset || window->endOffset);
+        /* Support functions may canonicalize NTILE's frame while retaining
+         * old offset pointers. The executor initializes only active offsets. */
+        op.frame_initialization_only=!rank && !shape.sensitive && (window->frameOptions&(FRAMEOPTION_START_OFFSET|FRAMEOPTION_END_OFFSET));
         if((op.kind==CSPARK_PG_OP_WINDOW_ROWS || (op.frame_initialization_only && (window->frameOptions&(FRAMEOPTION_ROWS|FRAMEOPTION_GROUPS)))) && ((window->frameOptions&FRAMEOPTION_GROUPS) || !(window->frameOptions&FRAMEOPTION_START_UNBOUNDED_PRECEDING) || !(window->frameOptions&FRAMEOPTION_END_CURRENT_ROW))){
             op.has_rows_frame=1;op.frame_groups=(window->frameOptions&FRAMEOPTION_GROUPS)!=0;op.frame_start=rows_boundary(window->frameOptions,true);op.frame_end=rows_boundary(window->frameOptions,false);
             if(window->startOffset)op.range_start_offset=rows_offset(window->startOffset,context,&op.frame_start_offset);

@@ -384,7 +384,34 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 require(!broadcast_required,"null-aware/non-equi join requires complete right Broadcast");
             }
             const auto ports=local_input_ports(fragment,node.id);
-            if(std::all_of(ports.begin(),ports.end(),[&](auto port){return read_kind(port)==PartitionReadKind::Gather;})){
+            const auto complete_read = [&](uint32_t id) {
+                const auto port = std::find_if(task.input_ports.begin(),task.input_ports.end(),
+                    [&](const auto &p){return p.port==id;});
+                require(port!=task.input_ports.end(),"matching input port missing");
+                if(port->kind==PartitionReadKind::Gather)return true;
+                if(port->kind==PartitionReadKind::Source) {
+                    // Only an explicit empty input proves a complete domain.
+                    // A single file or task does not establish a source layout.
+                    return !port->inputs.empty() && std::all_of(port->inputs.begin(),port->inputs.end(),[&](auto index){
+                        const auto &input=task.inputs.at(index);
+                        return input.empty && !input.producer && input.file.empty() && input.uri.empty();
+                    });
+                }
+                if(port->kind!=PartitionReadKind::Narrow || port->exchange || port->inputs.empty())return false;
+                std::optional<std::pair<uint32_t,uint32_t>> parent;
+                std::set<Block> read;
+                for(auto index:port->inputs) {
+                    const auto &input=task.inputs.at(index);
+                    if(!input.producer)return false;
+                    const auto &ref=*input.producer;
+                    const auto identity=std::make_pair(ref.stage_id,ref.port);
+                    if(!stages.count(ref.stage_id) || (parent && *parent!=identity) ||
+                        !read.emplace(ref.task_id,ref.port,ref.partition).second)return false;
+                    parent=identity;
+                }
+                return parent && read==emitted(parent->first,parent->second);
+            };
+            if(std::all_of(ports.begin(),ports.end(),complete_read)){
                 require(stage.tasks.size()==1,"complete matching domain needs one Task");continue;
             }
             std::vector<const Schema *> schemas;

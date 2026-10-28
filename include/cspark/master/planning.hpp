@@ -1,9 +1,11 @@
 #pragma once
+#include "cspark/master/adaptive_diagnostics.hpp"
 #include "cspark/plan/bound_plan.hpp"
 #include "cspark/plan/rdd.hpp"
 #include "cspark/master/materialization.hpp"
 #include "cspark/master/relational_optimizer.hpp"
 #include <set>
+#include "cspark/master/adaptive_options.hpp"
 
 namespace cspark {
 // Configure the existing result tasks to write table candidates. No new Stage,
@@ -62,6 +64,11 @@ std::optional<CoalescedResultPlan> split_paired_skew_join_partitions(const Execu
     const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024);
 std::optional<CoalescedResultPlan> split_skew_join_with_consumers(const ExecutionPlan &plan, uint32_t stage,
     const Materialization &left, const Materialization &right, uint64_t target_bytes = 64ULL * 1024 * 1024);
+// Pure ordered policy over existing validated transforms. A null right input
+// denotes a unary consumer; the caller still fences unstarted tasks and persists.
+std::optional<CoalescedResultPlan> select_adaptive_plan(const ExecutionPlan &plan, uint32_t stage,
+    const Materialization &left, const Materialization *right, AdaptiveOptimizationOptions options = {},
+    AdaptiveDecisionDiagnostic *diagnostic = nullptr);
 // Pack whole local files by stored bytes plus an estimated per-file open cost.
 // Adapter metadata supports remote objects without master-side filesystem probes.
 // Unknown sizes stay in dedicated partitions; this does not split files.

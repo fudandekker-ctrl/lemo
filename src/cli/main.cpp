@@ -2,6 +2,7 @@
 #include "cspark/worker/server.hpp"
 #include "cspark/worker/task_execution.hpp"
 #include "cspark/master/planning.hpp"
+#include "cspark/master/optimizer_feedback.hpp"
 #include "cluster.hpp"
 #include "cspark/executor/executor.hpp"
 #include "cspark/protocol/task.hpp"
@@ -263,6 +264,7 @@ void run_sql_cli(int argc, char **argv) {
     cspark::ScanPlanningOptions scan;
     cspark::RelationalOptimizerOptions optimizer;
     bool count_set = false, host_set = false, sql_set = false, strategy_set = false;
+    bool analyze_statistics = false;
     for (int i = start; i < argc; i += 2) {
         if (i + 1 >= argc) throw std::invalid_argument("missing option value");
         const std::string key = argv[i], value = argv[i + 1];
@@ -282,6 +284,20 @@ void run_sql_cli(int argc, char **argv) {
         else if (key == "--projection-normalization") {
             if(value!="on" && value!="off")throw std::invalid_argument("--projection-normalization requires on or off");
             optimizer.projection_normalization=value=="on";
+        }
+        else if (key == "--aqe-rule") {
+            const auto equal = value.find('=');
+            if (equal == std::string::npos || (value.substr(equal+1) != "on" && value.substr(equal+1) != "off"))
+                throw std::invalid_argument("--aqe-rule requires NAME=on|off");
+            cspark::set_adaptive_rule(options.aqe_rules, value.substr(0,equal), value.substr(equal+1)=="on");
+        }
+        else if (key == "--aqe") {
+            if (value != "on" && value != "off") throw std::invalid_argument("--aqe requires on or off");
+            options.aqe_enabled = value == "on";
+        }
+        else if (key == "--analyze-statistics") {
+            if (value != "on" && value != "off") throw std::invalid_argument("--analyze-statistics requires on or off");
+            analyze_statistics = value == "on";
         }
         else if (key == "--extensions") extension_directory = value;
         else if (key == "--scan-max-bytes" || key == "--scan-open-cost-bytes" || key == "--scan-min-partitions") {
@@ -346,7 +362,8 @@ void run_sql_cli(int argc, char **argv) {
         if (!result.snapshot) throw std::invalid_argument("fixed Catalog source requires snapshot");
         return result;
     };
-    for (auto &entry : tables) entry.second = cspark::discover_parquet_table(entry.second.files);
+    if (analyze_statistics && tables.empty()) throw std::invalid_argument("--analyze-statistics on requires a local --table source");
+    for (auto &entry : tables) entry.second = cspark::discover_parquet_table(entry.second.files, analyze_statistics);
     if (!catalog_tables.empty() && !catalog_endpoint) throw std::invalid_argument("--catalog-table requires --catalog");
     if (catalog_endpoint) {
         cspark::CatalogClient catalog(*catalog_endpoint);
@@ -379,18 +396,19 @@ void run_sql_cli(int argc, char **argv) {
                                          binding.metadata_uri, source.schema};
         tables.emplace(name, format.plan(snapshot, *io).table);
     }
-    const auto plan = [&] {
+    const auto compiled = [&] {
         if (public_plan) {
             std::cout << cspark::encode_bound_plan(*public_plan);
-            return cspark::lower_bound_plan(*public_plan, tables, count, strategy, scan, optimizer);
+            return cspark::compile_feedback_query(*public_plan, tables, count, strategy, scan, optimizer);
         }
         const auto logical = cspark::bind_sql(sql, tables);
         std::cout << cspark::encode_bound_plan(logical);
-        return cspark::lower_bound_plan(logical, tables, count, strategy, scan, optimizer);
+        return cspark::compile_feedback_query(logical, tables, count, strategy, scan, optimizer);
     }();
+    const auto &plan = compiled.plan;
     std::cout << cspark::describe_plan(plan);
     if (!explain) {
-        cspark::NetworkCoordinator coordinator(argv[2], workers, options);
+        cspark::NetworkCoordinator coordinator(argv[2], workers, options, {}, {}, compiled.feedback);
         const auto result = coordinator.execute(plan);
         std::cout << "result=" << result << '\n';
     }
@@ -710,7 +728,7 @@ int main(int argc, char **argv) {
                       << "  cspark self-test OUTPUT_DIRECTORY\n";
             std::cerr << "  cspark serve BIND_IPV4 PORT WORK_DIRECTORY [ADVERTISE_HOST]\n"
                       << "  cspark demo-data NEW_DIRECTORY\n"
-                      << "  cspark explain --table NAME=FILE [--table NAME=FILE ...] --sql SQL [--partitions N]\n"
+                      << "  cspark explain --table NAME=FILE [--table NAME=FILE ...] --sql SQL [--partitions N] [--analyze-statistics on|off] [--optimizer-rule NAME=on|off] [--aqe on|off] [--aqe-rule NAME=on|off]\n"
                       << "  cspark explain|sql [NEW_JOB_DIRECTORY] --bound-plan FILE --table NAME=FILE|--catalog HOST:PORT --catalog-table NAME|--external-iceberg NAME [--worker HOST:PORT ...]\n"
                       << "  cspark sql NEW_JOB_DIRECTORY --table NAME=FILE [--table NAME=FILE ...] --sql SQL --worker HOST:PORT [--worker HOST:PORT ...] [--partitions N] [--advertise-host HOST]\n"
                       << "  cspark run-aggregate NEW_JOB_DIRECTORY --input FILE [--input FILE ...] --worker HOST:PORT [--worker HOST:PORT ...] [--partitions N] [--advertise-host HOST]\n"

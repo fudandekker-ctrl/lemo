@@ -197,3 +197,13 @@ X/Y 的键语义与布局相容时，分区 Join 可消费相应桶；若 Join �
 | 构造和执行本地计划 | 局部计划 + 绑定输入 → 候选端口输出 | Worker / DuckDB 适配 |
 
 参考源码：[Spark Dependency](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/Dependency.scala)、[DAGScheduler](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/scheduler/DAGScheduler.scala)、[ShufflePartitionSpec](https://github.com/apache/spark/blob/v4.0.1/sql/core/src/main/scala/org/apache/spark/sql/execution/ShuffledRowRDD.scala)、[DuckDB LogicalPlanStatement](https://github.com/duckdb/duckdb/blob/v1.4.3/src/include/duckdb/parser/statement/logical_plan_statement.hpp)、[逻辑计划绑定](https://github.com/duckdb/duckdb/blob/v1.4.3/src/planner/binder/statement/bind_logical_plan.cpp)、[ClientContext](https://github.com/duckdb/duckdb/blob/v1.4.3/src/main/client_context.cpp)、[PendingQueryResult](https://github.com/duckdb/duckdb/blob/v1.4.3/src/main/pending_query_result.cpp)。
+
+## 通用 RPC 连接生命周期
+
+通用 transport 保留 CSP1 帧及逐请求响应，不解释任务/查询的提交权威。新客户端首次连接通过 command 1 的只读 `CSPARK_RPC_REUSE 1` 健康探测协商同连接多帧；支持且已预留容量的服务端回同一标记。旧服务仍返回普通 incarnation，客户端在发送业务请求前换用一次性连接；旧客户端的空健康请求及所有业务格式不变。一次性代理不得转发自己不支持的复用能力。
+
+客户端和服务端已接受的 TCP 连接均通过既有套接字配置启用 `TCP_NODELAY`。帧头和正文仍分别发送，避免复用连接的小帧受 Nagle 与延迟 ACK 叠加而逐次停顿；该选项不改变帧边界、池容量、错误关闭或业务请求未知时不得自动重放的规则。
+
+客户端只缓存已完整读完响应的连接，进程内最多 32 条空闲、每 endpoint 最多 6 条，空闲 2 秒后在取得时淘汰；取得前检查 EOF/异常字节并重新设置本次超时。服务端协商容量最多 32 条（含处理中），空闲 30 秒过期；空闲连接由接纳线程 poll，不占用 6 个 RPC 工作线程，待处理队列仍为 32。容量满时返回普通健康响应，不通告复用。停止唤醒接纳线程并回收空闲连接，不等待其长期超时。
+
+文件响应必须完整消费且本地文件成功发布后才归还连接；部分帧、断连、下载取消和未知协议响应关闭。已发送业务请求后 transport 不自动重放；丢失回复仍由原提交/恢复 owner 核对 Unknown。只读协商失败也不伪装成业务成功。连接缓存不建立输出、会话或 Attempt 权威。

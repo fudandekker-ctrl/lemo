@@ -8,6 +8,7 @@
 #include <charconv>
 #include <cctype>
 #include <condition_variable>
+#include <chrono>
 #include <cstring>
 #include <cstdlib>
 #include <deque>
@@ -17,6 +18,7 @@
 #include <map>
 #include <mutex>
 #include <netdb.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <random>
 #include <set>
@@ -30,6 +32,7 @@
 
 namespace cspark::transport_detail {
 constexpr uint64_t metadata_limit = 8 * 1024 * 1024;
+constexpr const char *reuse_probe = "CSPARK_RPC_REUSE 1";
 constexpr uint8_t health_command = 1, file_command = 4, stats_command = 5, service_command = 6, process_command = 18;
 
 inline std::string token() {
@@ -55,6 +58,10 @@ struct Socket {
 };
 
 inline void configure(int fd, int timeout_ms) {
+    // Frame headers and bodies are separate writes on pooled connections.
+    // Avoid Nagle/delayed-ACK stalls for small request and response frames.
+    int no_delay = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &no_delay, sizeof(no_delay));
     timeval timeout{timeout_ms / 1000, (timeout_ms % 1000) * 1000};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
@@ -148,16 +155,10 @@ inline void request(int fd, uint8_t command, const std::string &value) {
     send_all(fd, value.data(), value.size());
 }
 
-inline std::string rpc(const Endpoint &endpoint, int timeout_ms, uint8_t command, const std::string &value) {
-    auto socket = connect_to(endpoint, timeout_ms);
-    request(socket.fd, command, value);
-    auto response = read_header(socket.fd);
-    auto text = body(socket.fd, response.second);
-    if (response.first == 2) throw NetworkError(text);
-    if (response.first == 3) throw WorkerBusy(text);
-    require(response.first == 0, text);
-    return text;
-}
+struct RpcConnection { Socket socket; bool reusable = false; };
+RpcConnection acquire_rpc_connection(const Endpoint &endpoint, int timeout_ms);
+void release_rpc_connection(const Endpoint &endpoint, RpcConnection &connection) noexcept;
+std::string rpc(const Endpoint &endpoint, int timeout_ms, uint8_t command, const std::string &value);
 
 inline std::string session_request(const std::string &session, const std::string &payload) {
     std::ostringstream out;

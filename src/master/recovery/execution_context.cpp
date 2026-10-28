@@ -364,17 +364,22 @@ AdaptivePlanWriter::AdaptivePlanWriter(std::filesystem::path directory,
 }
 
 bool AdaptivePlanWriter::append(const ExecutionPlan &current, const Materialization &source,
-    const CoalescedResultPlan &decision, const Materialization *secondary, AqeTelemetry *telemetry) {
+    const CoalescedResultPlan &decision, const Materialization *secondary, AqeTelemetry *telemetry, AdaptiveDiagnostics *diagnostics) {
     AqeTelemetry::Scope append_timer(telemetry, AqeTelemetry::RecordAppend);
-    if (records_ >= 64) return false;
+    AdaptiveDiagnostics::Scope record_scope(diagnostics,AdaptivePhase::Record);
+    if (records_ >= 64) {if(diagnostics)diagnostics->record(AdaptivePhase::Record,AdaptiveOutcome::BudgetRejected);return false;}
+    AdaptiveDiagnostics::Scope current_scope(diagnostics,AdaptivePhase::CurrentValidation);
     AqeTelemetry::Scope current_check(telemetry, AqeTelemetry::RecordCurrentCheck);
     require(decision.query_id == query_ && same_adaptive_plan(current, current_state_),
         "adaptive current plan differs from committed state");
-    current_check.stop();
+    current_check.stop();current_scope.complete();
     std::string next_plan;
     ExecutionPlan next_state;
+    AdaptiveDiagnostics::Scope candidate_scope(diagnostics,AdaptivePhase::CandidateValidation);
     const auto payload = adaptive_text(directory_, current, source, decision, secondary, &next_plan, telemetry, &next_state);
+    candidate_scope.complete();
     std::string text = payload;
+    AdaptiveDiagnostics::Scope chain_scope(diagnostics,AdaptivePhase::ChainValidation);
     if (records_) {
         const auto previous = records_ == 1 ? directory_/"result-coalescing.plan" :
             directory_/"adaptive-revisions"/(std::to_string(records_-1)+".plan");
@@ -388,7 +393,8 @@ bool AdaptivePlanWriter::append(const ExecutionPlan &current, const Materializat
             << std::quoted(fingerprint_bytes(current_plan_).sha256) << '\n' << std::quoted(payload) << '\n';
         text = out.str();
     }
-    if (text.size() > adaptive_file_limit || text.size() > adaptive_total_limit-bytes_) return false;
+    chain_scope.complete();
+    if (text.size() > adaptive_file_limit || text.size() > adaptive_total_limit-bytes_) {if(diagnostics)diagnostics->record(AdaptivePhase::Record,AdaptiveOutcome::BudgetRejected);return false;}
     // next_state is the independent result of the mandatory codec round trip.
     // Keep it private until the durable record is published; never alias the
     // caller's expression graph or decode the same canonical bytes again.
@@ -409,12 +415,15 @@ bool AdaptivePlanWriter::append(const ExecutionPlan &current, const Materializat
     { std::ofstream file(temporary, std::ios::binary); file << text; file.close(); require(bool(file), "adaptive record write failed"); }
     record_write.stop();
     AqeTelemetry::Scope record_publish(telemetry, AqeTelemetry::RecordPublish);
-    publish_local_file(temporary, path); std::filesystem::remove(temporary);
+    AdaptiveDiagnostics::Scope publish_scope(diagnostics,AdaptivePhase::Publication);
+    publish_local_file(temporary, path);publish_scope.complete();std::filesystem::remove(temporary);
     record_publish.stop();
     AqeTelemetry::Scope record_install(telemetry, AqeTelemetry::RecordInstall);
+    AdaptiveDiagnostics::Scope writer_scope(diagnostics,AdaptivePhase::WriterInstall);
     current_plan_.swap(next_plan); previous_sha256_.swap(next_sha256);
     std::swap(current_state_, next_state);
     bytes_ += text.size(); ++records_;
+    writer_scope.complete();record_scope.complete();
     return true;
 }
 

@@ -9,6 +9,7 @@
 #include <iostream>
 #include <algorithm>
 #include <cstdlib>
+#include "cspark/executor/executor.hpp"
 
 // A coordinator-side test gate stops after durable producer selection and
 // before consumer reservation. No production Worker or execution hook is added.
@@ -50,6 +51,24 @@ int main(int argc, char **argv) {
                 if(leaf){if(shared_source_stage && *shared_source_stage!=stage.id)throw std::runtime_error("producer executed in multiple stages");shared_source_stage=stage.id;}
             }
             if(!shared_source_stage)throw std::runtime_error("missing shared source stage");
+        }
+        if(argc==6 && std::string(argv[5])=="cbo") {
+            using namespace cspark;
+            auto bound=relational_rbo_fixture();const auto directory=job.parent_path()/(job.filename().string()+"-fixture");std::filesystem::create_directories(directory);
+            DuckDBExecutor executor((directory/"spill").string());TableCatalog sources;
+            const uint64_t factors[]={100,1,10,2};
+            for(size_t i=0;i<bound.graph->sources.size();++i) {
+                const auto &source=bound.graph->sources[i];const auto path=directory/(source.table+".parquet");
+                executor.query("COPY (SELECT user_id k,amount v,1::BIGINT unused FROM read_parquet("+sql_string(argv[2])+") CROSS JOIN range("+std::to_string(factors[i])+")) TO "+sql_string(path.string())+" (FORMAT PARQUET)");
+                TableDefinition table({path},source.definition.schema);table.statistics=TableStatistics{5*factors[i],std::filesystem::file_size(path)};
+                table.statistics->columns={{17,{{},2,factors[i],{}}},{18,{{},3,factors[i],{}}},{99,{{},1,0,{}}}};
+                sources.emplace(source.table,std::move(table));
+            }
+            RelationalOptimizerOptions optimizer;optimizer.cost_based_reorder=true;
+            const auto compiled=compile_bound_graph(bound,sources,3,JoinStrategy::Auto,{},optimizer);
+            if(std::none_of(compiled.rewrites.begin(),compiled.rewrites.end(),[](const auto &r){return r.rule=="cost_reorder_inner_joins";}))
+                throw std::runtime_error("CBO recovery fixture did not reorder joins");
+            plan=compiled.plan;
         }
         const bool table = argc == 6 && std::string(argv[5]) == "table";
         if(argc == 6 && (std::string(argv[5]) == "diamond" || std::string(argv[5]) == "shared")) {

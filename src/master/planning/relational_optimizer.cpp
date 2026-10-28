@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <array>
 #include <functional>
+#include <sstream>
+#include "cspark/master/relational_statistics.hpp"
 #include <set>
 #include <stdexcept>
 
@@ -14,6 +16,11 @@ void retire_aliases(RelationalOptimization &result, uint32_t target) {
     }
 }
 LocalPlanNode &node(LocalPlan &graph, uint32_t id) {
+    auto found = std::find_if(graph.nodes.begin(), graph.nodes.end(), [&](const auto &n) { return n.id == id; });
+    if (found == graph.nodes.end()) throw std::invalid_argument("optimizer missing node");
+    return *found;
+}
+const LocalPlanNode &node(const LocalPlan &graph, uint32_t id) {
     auto found = std::find_if(graph.nodes.begin(), graph.nodes.end(), [&](const auto &n) { return n.id == id; });
     if (found == graph.nodes.end()) throw std::invalid_argument("optimizer missing node");
     return *found;
@@ -81,6 +88,32 @@ bool remove_identity(RelationalOptimization &result) {
         for (auto &alias : result.aliases) if (alias.second == id) alias.second = replacement;
         result.aliases[id] = replacement;
         result.changes.push_back({"remove_identity_project", id, replacement, 0}); return true;
+    }
+    return false;
+}
+bool remove_redundant_sort(RelationalOptimization &result) {
+    auto &graph = result.plan.graph->operators;
+    for (const auto &outer : graph.nodes) {
+        if (outer.kind != LocalNodeKind::Sort ||
+            std::find(result.plan.graph->shared_roots.begin(),result.plan.graph->shared_roots.end(),outer.id) != result.plan.graph->shared_roots.end()) continue;
+        const auto &inner = node(graph,outer.children[0]);
+        if (inner.kind != LocalNodeKind::Sort || outer.schema != inner.schema || outer.sort_keys.size() != inner.sort_keys.size()) continue;
+        bool same = true;
+        for (size_t i = 0; i < outer.sort_keys.size(); ++i) {
+            const auto &a = outer.sort_keys[i], &b = inner.sort_keys[i];
+            same &= a.expression->kind == ExpressionKind::Column && b.expression->kind == ExpressionKind::Column &&
+                a.expression->relation_id == 0 && b.expression->relation_id == 0 &&
+                a.expression->column_id == b.expression->column_id && a.expression->type == b.expression->type &&
+                a.expression->nullable == b.expression->nullable && a.descending == b.descending && a.nulls_first == b.nulls_first;
+        }
+        if (!same) continue;
+        const auto id = outer.id, replacement = inner.id;
+        for (auto &parent : graph.nodes) for (auto &child : parent.children) if (child == id) child = replacement;
+        for (auto &output : graph.outputs) if (output.node == id) output.node = replacement;
+        erase_node(graph,id);
+        for (auto &alias : result.aliases) if (alias.second == id) alias.second = replacement;
+        result.aliases[id] = replacement;
+        result.changes.push_back({"remove_redundant_sort",id,replacement,0});return true;
     }
     return false;
 }
@@ -264,6 +297,494 @@ Expression conjunction(const std::vector<Expression> &parts) {
 void columns(const Expression &e, std::set<std::pair<uint32_t, uint32_t>> &result) {
     if (e->kind == ExpressionKind::Column) result.emplace(e->relation_id, e->column_id);
     for (const auto &child : e->children) columns(child, result);
+}
+// Spark v4.0.1 catalyst/optimizer/{Optimizer.scala,joins.scala}:
+// CombineFilters / PushPredicateThroughJoin / ColumnPruning / ReorderJoin,
+// adapted to owned field coordinates and checked evaluation.
+Expression bounded_conjunction(const std::vector<Expression> &parts) {
+    const auto result = conjunction(parts);
+    size_t budget = 100000;
+    std::function<void(const Expression &, unsigned)> check = [&](const Expression &e, unsigned depth) {
+        if (!budget || depth >= 64) throw std::length_error("optimizer predicate budget");
+        --budget;
+        for (const auto &child : e->children) check(child, depth + 1);
+    };
+    check(result, 0);
+    return result;
+}
+bool validate_rewrite(const BoundPlan &candidate) {
+    try { validate_bound_plan(candidate); }
+    catch (const std::invalid_argument &error) {
+        // Inserting a Project/Filter or changing Join shape can exhaust the
+        // existing graph-depth limit even though the source graph is valid.
+        if (std::string(error.what()) == "local plan: graph too deep") return false;
+        throw;
+    }
+    return true;
+}
+uint32_t reserve_node(std::set<uint32_t> &reserved) {
+    if (reserved.empty() || *reserved.rbegin() == UINT32_MAX)
+        throw std::length_error("optimizer node identity exhausted");
+    const auto id = *reserved.rbegin() + 1;
+    reserved.insert(id);
+    return id;
+}
+bool total_region(const BoundPlan &plan, uint32_t root) {
+    const auto &g = plan.graph->operators;
+    std::set<uint32_t> seen;
+    size_t budget = 100000;
+    std::function<bool(uint32_t, unsigned)> visit = [&](uint32_t id, unsigned depth) {
+        if (!budget || depth >= 64) return false;
+        --budget;
+        if (!seen.insert(id).second) return true;
+        if (std::find(plan.graph->shared_roots.begin(), plan.graph->shared_roots.end(), id) != plan.graph->shared_roots.end()) return false;
+        const auto &n = node(g, id);
+        if (n.kind != LocalNodeKind::Input && n.kind != LocalNodeKind::Project &&
+            n.kind != LocalNodeKind::Filter && n.kind != LocalNodeKind::InnerJoin) return false;
+        if (n.predicate && !movable(*n.predicate, budget)) return false;
+        for (const auto &e : n.expressions) if (!movable(e, budget)) return false;
+        for (auto child : n.children) if (!visit(child, depth + 1)) return false;
+        return true;
+    };
+    return visit(root, 0);
+}
+bool combine_filters(RelationalOptimization &result) {
+    auto &g = result.plan.graph->operators;
+    const auto uses = consumers(result.plan);
+    for (auto &parent : g.nodes) {
+        if (parent.kind != LocalNodeKind::Filter) continue;
+        const auto &child = node(g, parent.children[0]);
+        if (child.kind != LocalNodeKind::Filter || uses.at(child.id).size() != 1 ||
+            expression_requires_acceptance(*parent.predicate) || expression_requires_acceptance(*child.predicate)) continue;
+        std::vector<Expression> parts;
+        conjuncts(*child.predicate, parts); conjuncts(*parent.predicate, parts);
+        Expression predicate;
+        try { predicate = bounded_conjunction(parts); }
+        catch (const std::length_error &) { continue; }
+        const auto id = parent.id, retired = child.id;
+        parent.predicate = std::move(predicate);
+        parent.children = child.children;
+        erase_node(g, retired);
+        retire_aliases(result, retired);
+        result.changes.push_back({"combine_filters", id, id, 0});
+        return true;
+    }
+    return false;
+}
+bool push_join_predicates(RelationalOptimization &result, std::set<uint32_t> &reserved) {
+    auto &g = result.plan.graph->operators;
+    const auto uses = consumers(result.plan);
+    for (const auto &owner : g.nodes) {
+        const bool filtered = owner.kind == LocalNodeKind::Filter;
+        if (!filtered && owner.kind != LocalNodeKind::InnerJoin) continue;
+        const auto &join = filtered ? node(g, owner.children[0]) : owner;
+        if (join.kind != LocalNodeKind::InnerJoin || (filtered && uses.at(join.id).size() != 1) ||
+            !total_region(result.plan, owner.id)) continue;
+        try {
+            size_t budget = 100000;
+            Expression predicate = *owner.predicate;
+            if (filtered) predicate = rewrite_columns(predicate, [&](uint32_t, uint32_t field) {
+                const auto found = std::find_if(join.schema.begin(), join.schema.end(), [&](const auto &f) { return f.id == field; });
+                return join.expressions.at(std::distance(join.schema.begin(), found));
+            }, budget);
+            std::vector<Expression> terms, left, right, stay;
+            conjuncts(predicate, terms);
+            for (const auto &term : terms) {
+                std::set<std::pair<uint32_t, uint32_t>> refs;
+                columns(term, refs);
+                const bool l = !refs.empty() && std::all_of(refs.begin(), refs.end(), [](const auto &r) { return r.first == 0; });
+                const bool r = !refs.empty() && std::all_of(refs.begin(), refs.end(), [](const auto &r) { return r.first == 1; });
+                if (l || r) {
+                    auto moved = rewrite_columns(term, [&](uint32_t side, uint32_t field) {
+                        const auto &schema = node(g, join.children[side]).schema;
+                        const auto f = std::find_if(schema.begin(), schema.end(), [&](const auto &v) { return v.id == field; });
+                        return attribute(0, *f);
+                    }, budget);
+                    (l ? left : right).push_back(std::move(moved));
+                } else stay.push_back(term);
+            }
+            // A filter's cross-side predicates can become Join conditions even
+            // when neither side has a locally evaluable conjunct.
+            if (!filtered && left.empty() && right.empty()) continue;
+            if (g.nodes.size() + !left.empty() + !right.empty() > 10000) continue;
+            auto candidate = result.plan;
+            auto &updated = candidate.graph->operators;
+            auto replacement = join;
+            for (unsigned side = 0; side < 2; ++side) {
+                const auto &parts = side ? right : left;
+                if (parts.empty()) continue;
+                LocalPlanNode filter;
+                filter.id = reserve_node(reserved); filter.kind = LocalNodeKind::Filter;
+                filter.children = {join.children[side]}; filter.schema = node(g, join.children[side]).schema;
+                filter.predicate = bounded_conjunction(parts);
+                replacement.children[side] = filter.id;
+                updated.nodes.push_back(std::move(filter));
+            }
+            if (filtered) {
+                if (!stay.empty()) replacement.predicate = bounded_conjunction({*join.predicate, bounded_conjunction(stay)});
+                auto &filter = node(updated, owner.id);
+                filter.kind = LocalNodeKind::Project; filter.predicate.reset();
+                for (const auto &field : filter.schema) filter.expressions.push_back(attribute(0, field));
+            } else replacement.predicate = stay.empty() ? comparison_expression("=", integer_expression(1), integer_expression(1)) : bounded_conjunction(stay);
+            node(updated, join.id) = std::move(replacement);
+            if (!validate_rewrite(candidate)) continue;
+            const auto id = owner.id;
+            result.plan = std::move(candidate);
+            result.changes.push_back({"push_join_predicates", id, id, 0});
+            return true;
+        } catch (const std::length_error &) { /* Keep the original bounded graph. */ }
+    }
+    return false;
+}
+
+bool prune_columns(RelationalOptimization &result, std::set<uint32_t> &reserved) {
+    BoundGraphView view(result.plan);
+    const auto order = view.order();
+    std::map<uint32_t, std::set<uint32_t>> needed;
+    const auto all = [&](uint32_t id) { for (const auto &f : view.node(id).schema) needed[id].insert(f.id); };
+    for (const auto &output : view.graph().operators.outputs) all(output.node);
+    for (auto id : view.graph().shared_roots) all(id);
+    for (auto it = order.rbegin(); it != order.rend(); ++it) {
+        const auto &n = view.node(*it);
+        auto &fields = needed[n.id];
+        if (n.kind == LocalNodeKind::Project || n.kind == LocalNodeKind::InnerJoin) {
+            for (size_t i = 0; i < n.expressions.size(); ++i)
+                if (expression_requires_acceptance(n.expressions[i])) fields.insert(n.schema[i].id);
+            if (fields.empty()) fields.insert(n.schema.front().id); // Preserve bag cardinality.
+            for (uint32_t side = 0; side < n.children.size(); ++side) {
+                if (n.predicate) references(*n.predicate, side, needed[n.children[side]]);
+                for (size_t i = 0; i < n.expressions.size(); ++i)
+                    if (fields.count(n.schema[i].id)) references(n.expressions[i], side, needed[n.children[side]]);
+            }
+        } else if (n.kind == LocalNodeKind::Filter) {
+            references(*n.predicate, 0, fields);
+            needed[n.children[0]].insert(fields.begin(), fields.end());
+        } else if (n.kind == LocalNodeKind::Aggregate) {
+            for (const auto &e : n.expressions) references(e, 0, needed[n.children[0]]);
+            for (const auto &a : n.aggregates) {
+                if (a.argument) references(*a.argument, 0, needed[n.children[0]]);
+                for (const auto &e : a.arguments) references(e, 0, needed[n.children[0]]);
+            }
+        } else for (auto child : n.children) all(child);
+    }
+    // Retire consumer expressions before narrowing their producers, so every
+    // individual rewrite remains a valid graph (including unused aliases).
+    for (auto it = order.rbegin(); it != order.rend(); ++it) {
+        const auto id = *it;
+        const auto &n = view.node(id);
+        if (n.kind != LocalNodeKind::Project && n.kind != LocalNodeKind::InnerJoin) continue;
+        const auto &fields = needed[id];
+        if (fields.size() >= n.schema.size()) continue;
+        auto candidate = result.plan;
+        auto &g = candidate.graph->operators;
+        auto &replacement = node(g, id);
+        replacement.schema.clear(); replacement.expressions.clear();
+        for (size_t i = 0; i < n.schema.size(); ++i) if (fields.count(n.schema[i].id)) {
+            replacement.schema.push_back(n.schema[i]); replacement.expressions.push_back(n.expressions[i]);
+        }
+        const auto removed = n.schema.size() - replacement.schema.size();
+        // Filters retain their child's complete Schema, including predicate-only
+        // fields. Other passthrough operators are conservative demand fences.
+        for (auto current : order) {
+            auto &filter = node(g, current);
+            if (filter.kind == LocalNodeKind::Filter) filter.schema = node(g, filter.children[0]).schema;
+        }
+        validate_bound_plan(candidate);
+        retire_aliases(result, id);
+        for (auto current : order) if (view.node(current).kind == LocalNodeKind::Filter) retire_aliases(result, current);
+        result.plan = std::move(candidate);
+        result.changes.push_back({"prune_columns", id, id, removed});
+        return true;
+    }
+    // Narrow inputs before a Join/Aggregate Exchange without changing source
+    // descriptors or removing checked expressions in the producer.
+    for (auto id : order) {
+        const auto &n = view.node(id);
+        if (n.kind != LocalNodeKind::InnerJoin && n.kind != LocalNodeKind::Aggregate) continue;
+        for (uint32_t side = 0; side < n.children.size(); ++side) {
+            std::set<uint32_t> fields;
+            if (n.predicate) references(*n.predicate, side, fields);
+            for (const auto &e : n.expressions) references(e, side, fields);
+            for (const auto &a : n.aggregates) {
+                if (a.argument) references(*a.argument, side, fields);
+                for (const auto &e : a.arguments) references(e, side, fields);
+            }
+            const auto &child = view.node(n.children[side]);
+            if (fields.empty()) fields.insert(child.schema.front().id);
+            if (fields.size() >= child.schema.size()) continue;
+            if (view.graph().operators.nodes.size() >= 10000) continue;
+            if (*reserved.rbegin() == UINT32_MAX) continue;
+            LocalPlanNode project;
+            project.id = reserve_node(reserved); project.kind = LocalNodeKind::Project; project.children = {child.id};
+            for (const auto &f : child.schema) if (fields.count(f.id)) {
+                project.schema.push_back(f); project.expressions.push_back(attribute(0, f));
+            }
+            auto candidate = result.plan;
+            const auto removed = child.schema.size() - project.schema.size();
+            node(candidate.graph->operators, id).children[side] = project.id;
+            candidate.graph->operators.nodes.push_back(project);
+            if (!validate_rewrite(candidate)) continue;
+            result.plan = std::move(candidate);
+            result.changes.push_back({"prune_join_input", id, project.id, removed});
+            return true;
+        }
+    }
+    return false;
+}
+
+bool reorder_inner_joins(RelationalOptimization &result, std::set<uint32_t> &reserved, const TableCatalog *sources=nullptr) {
+    auto &g = result.plan.graph->operators;
+    const auto uses = consumers(result.plan);
+    for (const auto &root : g.nodes) {
+        if(root.kind!=LocalNodeKind::InnerJoin)continue;
+        CostDecisionDiagnostic scratch;CostDecisionDiagnostic *cost=&scratch;
+        if(sources) {
+            scratch.node=root.id;scratch.rewrite_index=uint32_t(result.changes.size());scratch.scope="join-order";scratch.model="left-deep-intermediate-v1";scratch.unit=CostUnit::EstimatedIntermediateBytes;
+            if(auto *record=record_cost_decision(result.cost_diagnostics,scratch))cost=record;
+        }
+        if(!total_region(result.plan,root.id)) {cost->reason=CostReason::UnsafeRegion;continue;}
+        if (sources) {
+            auto current=root.id;bool nested=false;
+            for(unsigned depth=0;depth<32;++depth) {
+                const auto &parents=uses.at(current);
+                if(parents.size()!=1 || parents.front().second==UINT32_MAX) break;
+                const auto &parent=node(g,parents.front().first);
+                if(parent.kind==LocalNodeKind::InnerJoin) {nested=true;break;}
+                if(!direct_project(parent)) break;current=parent.id;
+            }
+            if(nested) {cost->reason=CostReason::CoveredByParent;continue;}
+        }
+        try {
+            using Fields = std::map<uint32_t, Expression>;
+            std::vector<uint32_t> leaves, retired;
+            std::vector<Expression> terms;
+            size_t budget = 100000;
+            unsigned unconnected = 0;
+            std::function<Fields(uint32_t, unsigned)> flatten = [&](uint32_t id, unsigned depth) -> Fields {
+                if (depth >= 32 || !budget) throw std::length_error("Join reorder graph budget");
+                --budget;
+                const auto &n = node(g, id);
+                if (id != root.id && uses.at(id).size() != 1) throw std::length_error("Join reorder shared input");
+                bool project=direct_project(n);
+                if (sources && project) {
+                    auto target=n.children[0];unsigned steps=0;
+                    while (direct_project(node(g,target)) && ++steps<32) target=node(g,target).children[0];
+                    if(node(g,target).kind!=LocalNodeKind::InnerJoin) project=false;
+                }
+                if (n.kind != LocalNodeKind::InnerJoin && !project) {
+                    if (leaves.size() >= (sources?8:16)) throw std::length_error("Join reorder relation budget");
+                    const auto side = static_cast<uint32_t>(leaves.size()); leaves.push_back(id);
+                    Fields fields; for (const auto &f : n.schema) fields.emplace(f.id, attribute(side, f));
+                    return fields;
+                }
+                std::vector<Fields> inputs;
+                for (auto child : n.children) inputs.push_back(flatten(child, depth + 1));
+                const ResolveColumn resolve = [&](uint32_t side, uint32_t field) { return inputs.at(side).at(field); };
+                if (!project) {
+                    std::vector<Expression> parts; conjuncts(*n.predicate, parts);
+                    bool connected = false;
+                    for (const auto &part : parts) {
+                        std::set<std::pair<uint32_t, uint32_t>> refs; columns(part, refs);
+                        connected |= std::any_of(refs.begin(), refs.end(), [](const auto &r) { return r.first == 0; }) &&
+                            std::any_of(refs.begin(), refs.end(), [](const auto &r) { return r.first == 1; });
+                        const bool neutral=part->kind==ExpressionKind::BooleanLiteral && part->integer;
+                        const bool same_integer=part->kind==ExpressionKind::Compare && part->name=="=" &&
+                            part->children[0]->kind==ExpressionKind::Integer && part->children[1]->kind==ExpressionKind::Integer &&
+                            part->children[0]->integer==part->children[1]->integer;
+                        if(!sources || (!neutral && !same_integer)) terms.push_back(rewrite_columns(part, resolve, budget));
+                    }
+                    if (!connected) ++unconnected;
+                }
+                Fields fields;
+                for (size_t i = 0; i < n.schema.size(); ++i)
+                    fields.emplace(n.schema[i].id, rewrite_columns(n.expressions[i], resolve, budget));
+                if (id != root.id) retired.push_back(id);
+                return fields;
+            };
+            const auto outputs = flatten(root.id, 0);
+            cost->relations=uint32_t(leaves.size());
+            if (leaves.size()<3 || (!sources && !unconnected)) {cost->reason=CostReason::TooFewRelations;continue;}
+            std::vector<uint32_t> preferred;
+            std::string cost_detail;
+            if (sources) {
+                // Enumerate connected left-deep subsets, retaining one minimum
+                // estimated intermediate-byte plan per subset. No Cartesian or
+                // checked-expression expansion, no exponential unbounded search.
+                const auto original_stats=estimate_bound_graph(result.plan,*sources);
+                for(auto leaf:leaves) {const auto &s=original_stats.at(leaf);cost->inputs.push_back({leaf,s.rows,s.logical_bytes,s.rows_upper_bound,{}});}
+                uint64_t original_cost=0;
+                bool supported=true;
+                for (auto id:retired) if (node(g,id).kind==LocalNodeKind::InnerJoin) {
+                    const auto &stats=original_stats.at(id);
+                    if (!stats.logical_bytes.value || !stats.rows.value || stats.rows.kind==StatisticsKind::UpperBound) {cost->reason=!stats.rows.value?CostReason::MissingRows:stats.rows.kind==StatisticsKind::UpperBound?CostReason::UpperBoundRows:CostReason::MissingLogicalBytes;supported=false;break;}
+                    if(*stats.logical_bytes.value>UINT64_MAX-original_cost) {cost->reason=CostReason::CostOverflow;supported=false;break;}
+                    original_cost+=*stats.logical_bytes.value;
+                }
+                if (!supported) continue;
+                cost->candidates.push_back({"original",{},true,true,true,CostReason::Selected,static_cast<long double>(original_cost)});
+                const auto full=(1U<<leaves.size())-1;
+                using Coordinate=std::pair<uint32_t,uint32_t>;
+                std::map<Coordinate,ColumnField> canonical;
+                for(uint32_t side=0;side<leaves.size();++side) for(const auto &field:node(g,leaves[side]).schema) {
+                    if(canonical.size()>=256) throw std::length_error("CBO carried-field budget");
+                    auto mapped=field;mapped.id=canonical.size()+1;mapped.name="__cbo_"+std::to_string(mapped.id);
+                    canonical.emplace(Coordinate{side,field.id},std::move(mapped));
+                }
+                std::set<Coordinate> final_fields;
+                for(const auto &[id,value]:outputs) { (void)id; columns(value,final_fields); }
+                std::vector<uint32_t> term_masks;
+                for(const auto &term:terms) {
+                    auto equality=term;
+                    if(term->kind==ExpressionKind::Scalar && term->name=="not" && term->children.size()==1 &&
+                        term->children[0]->kind==ExpressionKind::Scalar && term->children[0]->name=="distinct_from") equality=term->children[0];
+                    else if(term->kind!=ExpressionKind::Compare || term->name!="=") {supported=false;break;}
+                    if(equality->children[0]->kind!=ExpressionKind::Column || equality->children[1]->kind!=ExpressionKind::Column ||
+                        equality->children[0]->relation_id==equality->children[1]->relation_id) {supported=false;break;}
+                    term_masks.push_back((1U<<equality->children[0]->relation_id)|(1U<<equality->children[1]->relation_id));
+                }
+                if(!supported || terms.empty()) {cost->reason=CostReason::UnsupportedKeys;continue;}
+                struct State { RelationalStatistics statistics; Schema schema; std::vector<uint32_t> order; uint64_t cost=0; };
+                std::map<uint32_t,State> states;
+                for(uint32_t side=0;side<leaves.size();++side) {
+                    State state;state.statistics=original_stats.at(leaves[side]);
+                    if(!state.statistics.rows.value || state.statistics.rows.kind==StatisticsKind::UpperBound || !state.statistics.logical_bytes.value) {cost->reason=!state.statistics.rows.value?CostReason::MissingRows:state.statistics.rows.kind==StatisticsKind::UpperBound?CostReason::UpperBoundRows:CostReason::MissingLogicalBytes;supported=false;break;}
+                    state.statistics.columns.clear();state.order={side};
+                    for(const auto &field:node(g,leaves[side]).schema) {
+                        const auto &mapped=canonical.at({side,field.id});state.schema.push_back(mapped);
+                        const auto found=original_stats.at(leaves[side]).columns.find(field.id);
+                        if(found!=original_stats.at(leaves[side]).columns.end()) state.statistics.columns.emplace(mapped.id,found->second);
+                    }
+                    states.emplace(1U<<side,std::move(state));cost->states=uint32_t(states.size());
+                }
+                if(!supported) continue;
+                uint32_t candidates=0;
+                for(uint32_t mask=1;mask<full;++mask) {
+                    const auto previous=states.find(mask);if(previous==states.end()) continue;
+                    for(uint32_t next=0;next<leaves.size();++next) {
+                        const auto bit=1U<<next, combined=mask|bit;if(mask&bit) continue;
+                        cost->attempts=candidates+1;
+                        if(++candidates>4096) throw std::length_error("CBO candidate budget");
+                        std::vector<Expression> predicates;
+                        for(size_t i=0;i<terms.size();++i) if((term_masks[i]&combined)==term_masks[i] &&
+                            (term_masks[i]&bit) && (term_masks[i]&mask))
+                            predicates.push_back(rewrite_columns(terms[i],[&](uint32_t side,uint32_t field){return attribute(side==next?1:0,canonical.at({side,field}));},budget));
+                        if(predicates.empty()) {++cost->disconnected;continue;}
+                        LocalPlanNode trial;trial.kind=LocalNodeKind::InnerJoin;trial.predicate=bounded_conjunction(predicates);
+                        auto required=final_fields;
+                        for(size_t i=0;i<terms.size();++i) if((term_masks[i]&combined)!=term_masks[i]) columns(terms[i],required);
+                        for(const auto &[coordinate,field]:canonical) if((combined&(1U<<coordinate.first)) && required.count(coordinate)) {
+                            trial.schema.push_back(field);trial.expressions.push_back(attribute(coordinate.first==next?1:0,field));
+                        }
+                        auto estimate=estimate_relational_join(trial,previous->second.statistics,states.at(bit).statistics);
+                        if(!estimate.rows.value || estimate.rows.kind==StatisticsKind::UpperBound || !estimate.logical_bytes.value) {++cost->uncosted;continue;}
+                        const auto extra=combined==full?0:*estimate.logical_bytes.value;
+                        if(extra>UINT64_MAX-previous->second.cost) {++cost->overflowed;continue;}
+                        const auto candidate_cost=previous->second.cost+extra;
+                        const auto found=states.find(combined);
+                        if(found!=states.end() && found->second.cost<=candidate_cost) continue;
+                        State state;state.statistics=std::move(estimate);state.schema=std::move(trial.schema);state.order=previous->second.order;
+                        state.order.push_back(next);state.cost=candidate_cost;states[combined]=std::move(state);cost->states=uint32_t(states.size());
+                    }
+                }
+                const auto best=states.find(full);
+                cost->states=uint32_t(states.size());
+                if(best==states.end()) {cost->reason=CostReason::NoConnectedPlan;continue;}
+                cost->candidates.push_back({"best-left-deep",{},true,true,false,CostReason::NoStrictSaving,static_cast<long double>(best->second.cost)});
+                if(!(best->second.cost<original_cost)) {cost->reason=CostReason::NoStrictSaving;continue;}
+                preferred=best->second.order;
+                std::ostringstream detail;detail<<"CBO left-deep DP relations="<<leaves.size()<<" states="<<states.size()<<" candidates="<<candidates
+                    <<" intermediate_bytes="<<original_cost<<"->"<<best->second.cost<<" order=";
+                for(auto side:preferred) detail<<leaves[side]<<',';
+                cost_detail=detail.str();
+            }
+            const auto first=preferred.empty()?0:preferred.front();
+            std::set<uint32_t> joined{first};
+            std::vector<uint32_t> remaining;
+            for (uint32_t i=0;i<leaves.size();++i) if(i!=first) remaining.push_back(i);
+            uint32_t parent = leaves[first];
+            std::map<std::pair<uint32_t, uint32_t>, ColumnField> carried;
+            for (const auto &f : node(g, parent).schema) carried.emplace(std::make_pair(first,f.id),f);
+            std::vector<LocalPlanNode> replacements;
+            unsigned new_unconnected = 0;
+            while (!remaining.empty()) {
+                const auto connects = [&](uint32_t next) {
+                    for (const auto &term : terms) {
+                        std::set<std::pair<uint32_t, uint32_t>> refs; columns(term, refs);
+                        bool left = false, right = false, outside = false;
+                        for (const auto &ref : refs) {
+                            left |= joined.count(ref.first) != 0; right |= ref.first == next;
+                            outside |= !joined.count(ref.first) && ref.first != next;
+                        }
+                        if (left && right && !outside) return true;
+                    }
+                    return false;
+                };
+                auto selected=preferred.empty()?std::find_if(remaining.begin(),remaining.end(),connects):
+                    std::find(remaining.begin(),remaining.end(),preferred[joined.size()]);
+                if (selected == remaining.end()) { selected = remaining.begin(); ++new_unconnected; }
+                const auto next = *selected; remaining.erase(selected);
+                const ResolveColumn resolve = [&](uint32_t side, uint32_t field) {
+                    if (side != next) return attribute(0, carried.at({side, field}));
+                    const auto &schema = node(g, leaves[next]).schema;
+                    const auto f = std::find_if(schema.begin(), schema.end(), [&](const auto &v) { return v.id == field; });
+                    return attribute(1, *f);
+                };
+                std::vector<Expression> ready, later;
+                for (const auto &term : terms) {
+                    std::set<std::pair<uint32_t, uint32_t>> refs; columns(term, refs);
+                    const bool available = std::all_of(refs.begin(), refs.end(), [&](const auto &r) { return joined.count(r.first) || r.first == next; });
+                    if (available) ready.push_back(rewrite_columns(term, resolve, budget));
+                    else later.push_back(term);
+                }
+                terms = std::move(later);
+                LocalPlanNode join; join.id = remaining.empty() ? root.id : reserve_node(reserved);
+                join.kind = LocalNodeKind::InnerJoin; join.children = {parent, leaves[next]};
+                join.predicate = ready.empty() ? comparison_expression("=", integer_expression(1), integer_expression(1)) : bounded_conjunction(ready);
+                if (remaining.empty()) {
+                    join.schema = root.schema;
+                    for (const auto &f : root.schema) join.expressions.push_back(rewrite_columns(outputs.at(f.id), resolve, budget));
+                } else {
+                    auto next_fields = carried;
+                    for (const auto &f : node(g, leaves[next]).schema) next_fields.emplace(std::make_pair(next, f.id), f);
+                    if (sources) {
+                        std::set<std::pair<uint32_t,uint32_t>> required;
+                        for(const auto &[id,value]:outputs) { (void)id;columns(value,required); }
+                        for(const auto &term:terms) columns(term,required);
+                        for(auto it=next_fields.begin();it!=next_fields.end();) {
+                            if(!required.count(it->first)) it=next_fields.erase(it);else ++it;
+                        }
+                    }
+                    if (next_fields.size() > 10000) throw std::length_error("Join reorder Schema budget");
+                    for (auto &entry : next_fields) {
+                        join.expressions.push_back(resolve(entry.first.first, entry.first.second));
+                        auto &f = entry.second; f.id = join.schema.size() + 1;
+                        f.name = "__reorder_" + std::to_string(join.id) + "_" + std::to_string(f.id);
+                        join.schema.push_back(f);
+                    }
+                    carried = std::move(next_fields);
+                }
+                parent = join.id; joined.insert(next); replacements.push_back(std::move(join));
+            }
+            if ((!sources && new_unconnected>=unconnected) || !terms.empty()) continue;
+            auto candidate = result.plan;
+            auto &updated = candidate.graph->operators;
+            for (auto id : retired) erase_node(updated, id);
+            erase_node(updated, root.id);
+            updated.nodes.insert(updated.nodes.end(), replacements.begin(), replacements.end());
+            if (!validate_rewrite(candidate)) {cost->reason=CostReason::CandidateInvalid;if(cost->candidates.size()>1){auto &best=cost->candidates[1];best.legal=best.eligible=false;best.reason=CostReason::CandidateInvalid;}continue;}
+            if(sources) {
+                cost->reason=CostReason::Selected;cost->candidates[0].selected=false;cost->candidates[0].reason=CostReason::NoStrictSaving;
+                cost->candidates[1].selected=true;cost->candidates[1].reason=CostReason::Selected;
+                for(auto side:preferred)cost->selected_order.push_back(leaves[side]);
+            }
+            const auto id = root.id;
+            result.plan = std::move(candidate);
+            for (auto retired_id : retired) retire_aliases(result, retired_id);
+            result.changes.push_back({sources?"cost_reorder_inner_joins":"reorder_inner_joins",id,id,0,cost_detail});
+            return true;
+        } catch (const std::length_error &error) {cost->reason=CostReason::SearchBoundary;cost->boundary_detail=std::string(error.what()).substr(0,160);}
+    }
+    return false;
 }
 bool reassociate_join(RelationalOptimization &result) {
     auto &g = result.plan.graph->operators; const auto uses = consumers(result.plan);
@@ -454,13 +975,59 @@ bool project_join_keys(RelationalOptimization &result, std::set<uint32_t> &reser
 
 }
 namespace {
-const std::pair<const char *, bool RelationalOptimizerOptions::*> logical_rules[] = {
-    {"remove-identity-project",&RelationalOptimizerOptions::remove_identity_project},
-    {"collapse-project",&RelationalOptimizerOptions::collapse_project},
-    {"push-filter",&RelationalOptimizerOptions::push_filter},{"prune-project",&RelationalOptimizerOptions::prune_project},
-    {"reassociate-join",&RelationalOptimizerOptions::reassociate_join},{"project-join-keys",&RelationalOptimizerOptions::project_join_keys},
-    {"top-k",&RelationalOptimizerOptions::top_k},{"range-sort",&RelationalOptimizerOptions::range_sort},
-    {"projection-normalization",&RelationalOptimizerOptions::projection_normalization}};
+// A single built-in descriptor owns the configuration name, phase, execution
+// position and callback. Physical selection switches have no rewrite callback.
+enum class RulePhase { Normalize, Rewrite, Cost, Selection };
+using RuleApply = bool (*)(RelationalOptimization &, std::set<uint32_t> &, const TableCatalog *);
+struct RuleDescriptor {
+    const char *name;
+    bool RelationalOptimizerOptions::*enabled;
+    RulePhase phase;
+    uint32_t position;
+    RuleApply apply;
+};
+template<bool (*Apply)(RelationalOptimization &)>
+bool simple_rule(RelationalOptimization &result, std::set<uint32_t> &, const TableCatalog *) { return Apply(result); }
+template<bool (*Apply)(RelationalOptimization &, std::set<uint32_t> &)>
+bool reserved_rule(RelationalOptimization &result, std::set<uint32_t> &reserved, const TableCatalog *) { return Apply(result,reserved); }
+bool heuristic_order(RelationalOptimization &result, std::set<uint32_t> &reserved, const TableCatalog *) { return reorder_inner_joins(result,reserved); }
+const RuleDescriptor logical_rules[] = {
+    {"redundant-sort",&RelationalOptimizerOptions::remove_redundant_sort,RulePhase::Rewrite,0,simple_rule<remove_redundant_sort>},
+    {"cost-based-reorder",&RelationalOptimizerOptions::cost_based_reorder,RulePhase::Cost,0,reorder_inner_joins},
+    {"cost-based-join",&RelationalOptimizerOptions::cost_based_join,RulePhase::Selection,0,nullptr},
+    {"combine-filters",&RelationalOptimizerOptions::combine_filters,RulePhase::Rewrite,3,simple_rule<combine_filters>},
+    {"push-join-predicates",&RelationalOptimizerOptions::push_join_predicates,RulePhase::Rewrite,6,reserved_rule<push_join_predicates>},
+    {"prune-columns",&RelationalOptimizerOptions::prune_columns,RulePhase::Rewrite,9,reserved_rule<prune_columns>},
+    {"reorder-inner-joins",&RelationalOptimizerOptions::reorder_inner_joins,RulePhase::Rewrite,8,heuristic_order},
+    {"remove-identity-project",&RelationalOptimizerOptions::remove_identity_project,RulePhase::Rewrite,1,simple_rule<remove_identity>},
+    {"collapse-project",&RelationalOptimizerOptions::collapse_project,RulePhase::Rewrite,2,simple_rule<collapse_project>},
+    {"push-filter",&RelationalOptimizerOptions::push_filter,RulePhase::Rewrite,4,simple_rule<push_filter>},
+    {"prune-project",&RelationalOptimizerOptions::prune_project,RulePhase::Rewrite,5,simple_rule<prune_project>},
+    {"reassociate-join",&RelationalOptimizerOptions::reassociate_join,RulePhase::Rewrite,7,simple_rule<reassociate_join>},
+    {"project-join-keys",&RelationalOptimizerOptions::project_join_keys,RulePhase::Rewrite,10,reserved_rule<project_join_keys>},
+    {"top-k",&RelationalOptimizerOptions::top_k,RulePhase::Selection,0,nullptr},
+    {"range-sort",&RelationalOptimizerOptions::range_sort,RulePhase::Selection,0,nullptr},
+    {"projection-normalization",&RelationalOptimizerOptions::projection_normalization,RulePhase::Normalize,0,simple_rule<normalize_projection>}};
+void validate_rewrite_contract(const BoundPlan &original, const BoundGraphView &before, const BoundPlan &candidate) {
+    if(original.format_version!=candidate.format_version || original.semantic_version!=candidate.semantic_version ||
+        !candidate.graph || before.graph().operators.version!=candidate.graph->operators.version ||
+        before.graph().shared_roots!=candidate.graph->shared_roots)
+        throw std::logic_error("optimizer changed version/shared-root contract");
+    const BoundGraphView after(candidate);
+    if(before.node(before.result()).schema!=after.node(after.result()).schema)
+        throw std::logic_error("optimizer changed public result Schema");
+    const auto &left=before.graph().sources,&right=after.graph().sources;
+    if(left.size()!=right.size()) throw std::logic_error("optimizer changed fixed sources");
+    for(size_t i=0;i<left.size();++i) {
+        const auto &a=left[i],&b=right[i];const auto &x=a.definition,&y=b.definition;
+        if(a.id!=b.id || a.table!=b.table || a.alias!=b.alias || x.schema!=y.schema || x.files!=y.files ||
+            x.object_uris!=y.object_uris || x.empty_source!=y.empty_source || bool(x.snapshot)!=bool(y.snapshot))
+            throw std::logic_error("optimizer changed fixed sources");
+        if(x.snapshot && (x.snapshot->table_id!=y.snapshot->table_id || x.snapshot->catalog_revision!=y.snapshot->catalog_revision ||
+            x.snapshot->metadata_uri!=y.snapshot->metadata_uri || x.snapshot->snapshot_id!=y.snapshot->snapshot_id))
+            throw std::logic_error("optimizer changed fixed source snapshot");
+    }
+}
 const std::pair<const char *, bool PhysicalOptimizationOptions::*> physical_rules[] = {
     {"hash-satisfaction",&PhysicalOptimizationOptions::hash_satisfaction},{"single-satisfaction",&PhysicalOptimizationOptions::single_satisfaction},
     {"semi-hash-propagation",&PhysicalOptimizationOptions::semi_hash_propagation},
@@ -472,44 +1039,98 @@ const std::pair<const char *, bool PhysicalOptimizationOptions::*> physical_rule
 }
 std::vector<std::pair<std::string,bool>> optimizer_rule_settings(const RelationalOptimizerOptions &options) {
     std::vector<std::pair<std::string,bool>> result;
-    for(const auto &rule:logical_rules)result.emplace_back(rule.first,options.*(rule.second));
+    for(const auto &rule:logical_rules)result.emplace_back(rule.name,options.*(rule.enabled));
     for(const auto &rule:physical_rules)result.emplace_back(rule.first,options.physical.*(rule.second));
     return result;
 }
 void set_optimizer_rule(RelationalOptimizerOptions &options,const std::string &name,bool enabled) {
-    for(const auto &rule:logical_rules)if(name==rule.first){options.*(rule.second)=enabled;return;}
+    for(const auto &rule:logical_rules)if(name==rule.name){options.*(rule.enabled)=enabled;return;}
     for(const auto &rule:physical_rules)if(name==rule.first){options.physical.*(rule.second)=enabled;return;}
     throw std::invalid_argument("unknown optimizer rule: "+name);
 }
-RelationalOptimization optimize_bound_graph(const BoundPlan &plan, RelationalOptimizerOptions options) {
-    BoundGraphView before(plan);
-    if (!options.max_passes || options.max_passes > 64 || !options.max_changes || options.max_changes > 10000)
+const char *optimizer_stop_name(OptimizerStop stop) {
+    switch(stop) {
+    case OptimizerStop::Disabled:return "disabled";
+    case OptimizerStop::MissingSources:return "missing-sources";
+    case OptimizerStop::Converged:return "converged";
+    case OptimizerStop::PassBudget:return "pass-budget";
+    case OptimizerStop::ChangeBudget:return "change-budget";
+    }
+    throw std::logic_error("invalid optimizer stop");
+}
+std::string describe_optimizer_diagnostics(const OptimizerDiagnostics &diagnostics) {
+    std::ostringstream out;
+    out<<"optimizer_execution=v1 input_root="<<diagnostics.input_root<<" output_root="<<diagnostics.output_root;
+    for(const auto &phase:diagnostics.phases) {
+        uint32_t calls=0;for(const auto &rule:phase.rules)calls+=rule.calls;
+        out<<" phase="<<phase.phase<<"{stop="<<optimizer_stop_name(phase.stop)<<",passes="<<phase.passes
+            <<",calls="<<calls<<",changes="<<phase.changes<<"}";
+    }
+    out<<" events="<<diagnostics.events.size()<<" omitted_events="<<diagnostics.omitted_events;
+    return out.str();
+}
+void validate_relational_rewrite(const BoundPlan &before, const BoundPlan &after) {
+    validate_rewrite_contract(before,BoundGraphView(before),after);
+}
+RelationalOptimization optimize_bound_graph(const BoundPlan &plan, RelationalOptimizerOptions options,const TableCatalog *sources) {
+    const BoundGraphView before(plan);
+    if (!options.max_passes || options.max_passes > 64 || !options.max_changes || options.max_changes > 10000 || options.max_diagnostic_events>10000)
         throw std::invalid_argument("invalid relational optimizer limits");
-    RelationalOptimization result; result.plan = plan;
-    if (!options.enabled) return result;
+    RelationalOptimization result;result.plan=plan;result.cost_diagnostics.limit=options.max_diagnostic_events;
+    auto &diagnostics=result.diagnostics;diagnostics.input_root=diagnostics.output_root=before.result();
     std::set<uint32_t> reserved;for(const auto &n:plan.graph->operators.nodes)reserved.insert(n.id);
-    struct Rule { bool (*apply)(RelationalOptimization &); bool RelationalOptimizerOptions::*enabled; };
-    const Rule rules[] = {{remove_identity,&RelationalOptimizerOptions::remove_identity_project},
-        {collapse_project,&RelationalOptimizerOptions::collapse_project},{push_filter,&RelationalOptimizerOptions::push_filter},
-        {prune_project,&RelationalOptimizerOptions::prune_project},{reassociate_join,&RelationalOptimizerOptions::reassociate_join}};
-    if(options.projection_normalization)
-        while(result.changes.size()<options.max_changes && normalize_projection(result))validate_bound_plan(result.plan);
-    const bool normalization_limit=options.projection_normalization && result.changes.size()==options.max_changes;
-    bool changed = false;
-    do {
-        changed = false; ++result.passes;
-        for (auto rule : rules) {
-            if (result.changes.size() >= options.max_changes) break;
-            if (options.*(rule.enabled) && rule.apply(result)) { validate_bound_plan(result.plan); changed = true; }
+    const auto phase_rules=[](RulePhase phase) {
+        std::vector<const RuleDescriptor *> rules;
+        for(const auto &rule:logical_rules) if(rule.phase==phase)rules.push_back(&rule);
+        std::sort(rules.begin(),rules.end(),[](const auto *a,const auto *b){return a->position<b->position;});
+        return rules;
+    };
+    const auto run_phase=[&](RulePhase kind,const char *name) {
+        const auto rules=phase_rules(kind);OptimizerPhaseDiagnostic phase;phase.phase=name;
+        bool enabled=false;
+        for(const auto *rule:rules) {
+            const bool active=options.enabled && options.*(rule->enabled);
+            enabled|=active;phase.rules.push_back({rule->name,active});
         }
-        if(options.project_join_keys && result.changes.size()<options.max_changes && project_join_keys(result,reserved)){
-            validate_bound_plan(result.plan);changed=true;
+        const auto begin=result.changes.size();
+        if(!enabled) {diagnostics.phases.push_back(std::move(phase));return;}
+        if(kind==RulePhase::Cost && !sources) {phase.stop=OptimizerStop::MissingSources;diagnostics.phases.push_back(std::move(phase));return;}
+        if(begin>=options.max_changes) {phase.stop=OptimizerStop::ChangeBudget;diagnostics.phases.push_back(std::move(phase));return;}
+        // Normalization retains its existing change-only budget. Main and CBO
+        // retain independent max_passes and share the global change budget.
+        const auto max_passes=kind==RulePhase::Normalize?options.max_changes:options.max_passes;
+        for(uint32_t pass=1;pass<=max_passes;++pass) {
+            phase.passes=pass;bool changed=false;
+            for(size_t i=0;i<rules.size();++i) {
+                auto &metric=phase.rules[i];if(!metric.enabled)continue;
+                if(result.changes.size()>=options.max_changes)break;
+                for(const auto &n:result.plan.graph->operators.nodes)reserved.insert(n.id);
+                const auto previous=result.changes.size();const auto cost_begin=result.cost_diagnostics.decisions.size();++metric.calls;
+                const bool applied=rules[i]->apply(result,reserved,sources);
+                for(size_t c=cost_begin;c<result.cost_diagnostics.decisions.size();++c)result.cost_diagnostics.decisions[c].pass=pass;
+                const auto count=result.changes.size()-previous;
+                if(count>options.max_changes || applied!=(count>0) || result.changes.size()>options.max_changes)
+                    throw std::logic_error("optimizer rule violated rewrite accounting");
+                if(applied) validate_rewrite_contract(plan,before,result.plan);
+                metric.changed_calls+=applied;metric.changes+=uint32_t(count);changed|=applied;
+                if(diagnostics.events.size()<options.max_diagnostic_events)
+                    diagnostics.events.push_back({name,metric.rule,pass,uint32_t(previous),uint32_t(result.changes.size()),applied});
+                else ++diagnostics.omitted_events;
+            }
+            if(result.changes.size()>=options.max_changes) {phase.stop=OptimizerStop::ChangeBudget;break;}
+            if(!changed) {phase.stop=OptimizerStop::Converged;break;}
+            phase.stop=OptimizerStop::PassBudget;
         }
-    } while (changed && result.passes < options.max_passes && result.changes.size() < options.max_changes);
-    result.limit_reached = normalization_limit || (changed && (result.passes == options.max_passes || result.changes.size() == options.max_changes));
-    BoundGraphView after(result.plan);
-    if (before.node(before.result()).schema != after.node(after.result()).schema)
-        throw std::logic_error("optimizer changed public result Schema");
+        phase.changes=uint32_t(result.changes.size()-begin);
+        if(kind==RulePhase::Rewrite)result.passes=phase.passes;
+        result.limit_reached|=phase.stop==OptimizerStop::ChangeBudget || phase.stop==OptimizerStop::PassBudget;
+        diagnostics.phases.push_back(std::move(phase));
+    };
+    run_phase(RulePhase::Normalize,"normalization");
+    run_phase(RulePhase::Rewrite,"relational");
+    run_phase(RulePhase::Cost,"cost-reorder");
+    validate_rewrite_contract(plan,before,result.plan);
+    diagnostics.output_root=BoundGraphView(result.plan).result();
     return result;
 }
 } // namespace cspark

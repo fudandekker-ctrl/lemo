@@ -8,6 +8,7 @@
 #include "cspark/transport/server.hpp"
 #include "cspark/worker/client.hpp"
 #include "cspark/master/stage_statistics.hpp"
+#include "cspark/master/optimizer_feedback.hpp"
 #include "cspark/master/materialization.hpp"
 #include "cspark/master/coordinator_checkpoint.hpp"
 #include "cspark/executor/executor.hpp"
@@ -55,6 +56,7 @@ struct NetworkCoordinator::Impl {
     fs::path job;
     std::string query = query_token();
     NetworkOptions options;
+    std::shared_ptr<const OptimizerFeedbackPlan> optimizer_feedback;
     std::unique_ptr<QueryDirectoryLease> directory_lease;
     std::optional<CoordinatorCheckpoint> recovery;
     std::unique_ptr<NetworkServer> depot;
@@ -85,6 +87,7 @@ struct NetworkCoordinator::Impl {
     uint64_t setup_ns = 0, stages_ns = 0, final_fetch_ns = 0, finish_ns = 0, statistics_ns = 0;
     uint64_t control_begin_ns = 0, control_end_ns = 0;
     AqeTelemetry aqe_telemetry;
+    AdaptiveDiagnostics adaptive_diagnostics{AdaptiveDiagnostics::configured()};
     uint64_t activated_revision = 0;
 
     static uint64_t elapsed(std::chrono::steady_clock::time_point start) {
@@ -107,6 +110,12 @@ struct NetworkCoordinator::Impl {
     }
 
     void save_aqe_telemetry() noexcept {
+        if(adaptive_diagnostics.enabled())try {
+            auto directory=job;
+            if(const auto *sink=std::getenv("CSPARK_AQE_DIAGNOSTICS_DIR"))if(*sink){directory=fs::path(sink)/job.filename();fs::create_directories(directory);}
+            std::ofstream out(directory/(recovery?"aqe-diagnostics.resume.json":"aqe-diagnostics.json"));adaptive_diagnostics.write(out);out.close();
+            if(!out)throw std::runtime_error("cannot export AQE diagnostics");
+        }catch(...){std::cerr<<"AQE diagnostics export unavailable\n";}
         if (aqe_telemetry.enabled()) {
             try {
                 auto directory = job;
@@ -198,7 +207,9 @@ struct NetworkCoordinator::Impl {
             }
             // Diagnostics never authorize reuse. Remove crash leftovers before validating outputs.
             fs::remove(job / "stage-statistics.txt");
+            fs::remove(job / "optimizer-feedback.txt");
             fs::remove(job / "stage-statistics.tmp");
+            fs::remove(job / "optimizer-feedback.tmp");
             verify_execution_inputs(*recovery->context);
             // A crash can leave an unpublished reservation/request/selection staging file.
             // No RPC can precede publication of its reservation and request. Preserve these
@@ -541,16 +552,22 @@ struct NetworkCoordinator::Impl {
         uint64_t adaptive_proof_bytes = 0;
         std::optional<AdaptivePlanWriter> adaptive_writer;
         dag_callbacks.prepare = [&](uint32_t id) {
-            if (!options.aqe_enabled || recovery || table_mode || !checked_stages.insert(id).second) return;
+            adaptive_diagnostics.context(id,0);
+            if(!options.aqe_enabled){adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::Disabled);return;}
+            if(recovery){adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::RecoveryBypass);return;}
+            if(table_mode){adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::TableBypass);return;}
+            if(!checked_stages.insert(id).second){adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::AlreadyChecked);return;}
+            adaptive_diagnostics.context(id,activated_revision+1);
+            AdaptiveDiagnostics::Scope preparation(&adaptive_diagnostics,AdaptivePhase::Preparation);
             auto decision_timer = task_scheduler->control_timings()->measure(ControlTimings::AqeDecision);
             const auto &sink = find_stage(id);
             if (sink.operation != TaskOperation::LocalPlan || sink.tasks.empty() || sink.tasks[0].inputs.empty() ||
-                !sink.tasks[0].inputs[0].producer) return;
+                !sink.tasks[0].inputs[0].producer) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::UnsupportedShape);return;}
             const Materialization *materialized = nullptr, *secondary = nullptr;
             if (sink.local_plan->inputs.size() == 2) {
                 const auto join = std::find_if(sink.local_plan->nodes.begin(), sink.local_plan->nodes.end(),
                     [](const auto &node) { return node.kind == LocalNodeKind::InnerJoin; });
-                if (join == sink.local_plan->nodes.end()) return;
+                if (join == sink.local_plan->nodes.end()) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::UnsupportedShape);return;}
                 for (uint32_t side = 0; side < 2; ++side) {
                     auto child = join->children[side];
                     uint32_t port = 0;
@@ -558,22 +575,24 @@ struct NetworkCoordinator::Impl {
                         const auto node = std::find_if(sink.local_plan->nodes.begin(), sink.local_plan->nodes.end(),
                             [&](const auto &n) { return n.id == child; });
                         if (node->kind == LocalNodeKind::Input) { port = node->input_port; break; }
-                        if (node->kind != LocalNodeKind::Filter) return;
+                        if (node->kind != LocalNodeKind::Filter) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::UnsupportedShape);return;}
                         child = node->children.front();
                     }
                     const auto read = std::find_if(sink.tasks[0].input_ports.begin(), sink.tasks[0].input_ports.end(),
                         [&](const auto &p) { return p.port == port; });
-                    if (read == sink.tasks[0].input_ports.end() || read->kind != PartitionReadKind::Shuffle) return;
+                    if (read == sink.tasks[0].input_ports.end() || read->kind != PartitionReadKind::Shuffle) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::UnsupportedShape);return;}
                     const auto ref = *sink.tasks[0].inputs[read->inputs[0]].producer;
                     const auto *value = outputs->materialization(ref.stage_id);
                     if (side == 0) materialized = value; else secondary = value;
                 }
             } else materialized = outputs->materialization(sink.tasks[0].inputs[0].producer->stage_id);
-            if (!materialized || (sink.local_plan->inputs.size() == 2 && !secondary)) return;
-            auto decision = secondary ? split_skew_join_with_consumers(plan, id, *materialized, *secondary) :
-                coalesce_stage_partitions(plan, id, *materialized);
-            if (!decision && secondary) decision = broadcast_join_partitions(plan, id, *materialized, *secondary);
-            if (!decision && secondary) decision = coalesce_join_partitions(plan, id, *materialized, *secondary);
+            if (!materialized || (sink.local_plan->inputs.size() == 2 && !secondary)) {adaptive_diagnostics.record(AdaptivePhase::Eligibility,AdaptiveOutcome::MissingMaterialization);return;}
+            for(const auto *source:{materialized,secondary})if(source)
+                adaptive_diagnostics.record(AdaptivePhase::InputSnapshot,AdaptiveOutcome::Observed,AdaptiveRule::None,source->statistics.stage_id,source->generation,source->blocks.size());
+            AdaptiveDecisionDiagnostic choice;
+            auto decision = select_adaptive_plan(plan, id, *materialized, secondary, options.aqe_rules,&choice);
+            const AdaptiveOutcome outcomes[]={AdaptiveOutcome::Disabled,AdaptiveOutcome::NoCandidate,AdaptiveOutcome::SparseRejected,AdaptiveOutcome::Selected,AdaptiveOutcome::NotReached,AdaptiveOutcome::NotApplicable};
+            for(size_t i=0;i<3;++i)adaptive_diagnostics.record(AdaptivePhase::Candidate,outcomes[size_t(choice.candidates[i])],AdaptiveRule(i+1));
             decision_timer.stop();
             if (!decision) return;
             auto record_timer = task_scheduler->control_timings()->measure(ControlTimings::AqeRecord);
@@ -581,6 +600,7 @@ struct NetworkCoordinator::Impl {
             AqeTelemetry::Scope record_trace(&aqe_telemetry, AqeTelemetry::Record);
             AqeTelemetry::Scope proof_timer(&aqe_telemetry, AqeTelemetry::RecordProofs);
             check_cancelled();
+            AdaptiveDiagnostics::Scope proof_scope(&adaptive_diagnostics,AdaptivePhase::ProofValidation);
             // The scheduler state lock fences selection/invalidation throughout
             // preparation. Publish the revision before any revised task exists.
             for (const auto *source : {materialized, secondary}) if (source) {
@@ -595,27 +615,33 @@ struct NetworkCoordinator::Impl {
                     auto found = adaptive_proofs.find(key);
                     if (found != adaptive_proofs.end()) check(encode_result_manifest(*found->second.selected) == text, "adaptive historical selection changed");
                     else {
-                        if (adaptive_proofs.size() >= 100000 || text.size() > 64ULL*1024*1024-adaptive_proof_bytes) return;
+                        if (adaptive_proofs.size() >= 100000 || text.size() > 64ULL*1024*1024-adaptive_proof_bytes) {adaptive_diagnostics.record(AdaptivePhase::ProofValidation,AdaptiveOutcome::BudgetRejected);return;}
                         adaptive_proof_bytes += text.size();
                         AttemptCheckpoint proof; proof.identity = item.second.identity; proof.selected = std::move(item.second); adaptive_proofs.emplace(key,std::move(proof));
                     }
                 }
             }
-            proof_timer.stop();
+            proof_timer.stop();proof_scope.complete();
             AqeTelemetry::Scope writer_init(&aqe_telemetry, AqeTelemetry::RecordWriterInit);
             if (!adaptive_writer) adaptive_writer.emplace(job, plan, query);
             writer_init.stop();
-            if (!adaptive_writer->append(plan, *materialized, *decision, secondary, &aqe_telemetry)) return;
+            if (!adaptive_writer->append(plan, *materialized, *decision, secondary, &aqe_telemetry,&adaptive_diagnostics)) return;
             record_trace.stop();
             record_timer.stop();
             auto activate_timer = task_scheduler->control_timings()->measure(ControlTimings::AqeActivate);
             aqe_telemetry.context(id, ++activated_revision);
             AqeTelemetry::Scope activation(&aqe_telemetry, AqeTelemetry::Activation);
+            AdaptiveDiagnostics::Scope activation_scope(&adaptive_diagnostics,AdaptivePhase::Activation);
             const auto validated = adaptive_writer->validated_plan();
+            AdaptiveDiagnostics::Scope output_scope(&adaptive_diagnostics,AdaptivePhase::OutputInstall);
             outputs->replace_unstarted_tasks(decision->plan, decision->revised_stages, &aqe_telemetry, &validated);
+            output_scope.complete();
+            AdaptiveDiagnostics::Scope stage_scope(&adaptive_diagnostics,AdaptivePhase::StageInstall);
             stage_executions->replace_unstarted_tasks(decision->plan, decision->revised_stages, &aqe_telemetry);
+            stage_scope.complete();
             AqeTelemetry::Scope install(&aqe_telemetry, AqeTelemetry::CoordinatorInstall);
-            plan = decision->plan;
+            AdaptiveDiagnostics::Scope coordinator_scope(&adaptive_diagnostics,AdaptivePhase::CoordinatorInstall);
+            plan = decision->plan;coordinator_scope.complete();activation_scope.complete();preparation.complete();
         };
         dag_callbacks.make_task = make_request;
         dag_callbacks.invalidated = [&](const TaskIdentity &identity, const std::string &) {
@@ -803,6 +829,26 @@ struct NetworkCoordinator::Impl {
             fs::remove(job / "stage-statistics.tmp", ignored);
             fs::remove(job / "stage-statistics.txt", ignored);
             std::cerr << "Stage statistics unavailable: " << error.what() << '\n';
+        }
+        try {
+            const auto digest = fingerprint_local_file(job / "execution.plan").sha256;
+            OptimizerFeedbackReport feedback{query, digest, "missing-compilation-evidence", {}, 0};
+            if (optimizer_feedback) {
+                std::map<uint32_t, std::vector<ResultManifest>> selected;
+                for (const auto &stage : plan.stages) if (!is_table_output(stage))
+                    for (const auto &output : outputs->completed(stage.id)) selected[stage.id].push_back(output.local);
+                feedback = collect_optimizer_feedback(*optimizer_feedback, original_plan, plan, query, digest, selected);
+            }
+            const auto temporary = job / "optimizer-feedback.tmp";
+            std::ofstream out(temporary);
+            out << encode_optimizer_feedback(feedback); out.close();
+            check(bool(out), "cannot save optimizer feedback");
+            fs::rename(temporary, job / "optimizer-feedback.txt");
+        } catch (const std::exception &error) {
+            std::error_code ignored;
+            fs::remove(job / "optimizer-feedback.tmp", ignored);
+            fs::remove(job / "optimizer-feedback.txt", ignored);
+            std::cerr << "Optimizer feedback unavailable: " << error.what() << '\n';
         }
         statistics_ns = elapsed(statistics_started);
         intervals.record("statistics",statistics_started);
@@ -1084,8 +1130,8 @@ struct NetworkCoordinator::Impl {
     }
 };
 
-NetworkCoordinator::NetworkCoordinator(fs::path job, std::vector<Endpoint> workers, NetworkOptions options, SchedulingHooks scheduling, std::shared_ptr<TaskSchedulerImpl> scheduler)
-    : impl_(std::make_unique<Impl>(std::move(job), std::move(workers), options, std::string{}, false, RestoreTablePublication{}, std::move(scheduling), std::move(scheduler))) {}
+NetworkCoordinator::NetworkCoordinator(fs::path job, std::vector<Endpoint> workers, NetworkOptions options, SchedulingHooks scheduling, std::shared_ptr<TaskSchedulerImpl> scheduler, std::shared_ptr<const OptimizerFeedbackPlan> feedback)
+    : impl_(std::make_unique<Impl>(std::move(job), std::move(workers), options, std::string{}, false, RestoreTablePublication{}, std::move(scheduling), std::move(scheduler))) { impl_->optimizer_feedback = std::move(feedback); }
 NetworkCoordinator::NetworkCoordinator(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 NetworkCoordinator::~NetworkCoordinator() = default;
 fs::path NetworkCoordinator::resume(const fs::path &job, const std::string &query, const std::vector<Endpoint> &workers) {
@@ -1131,7 +1177,9 @@ fs::path NetworkCoordinator::execute(const ExecutionPlan &plan) {
     catch (...) {
         std::error_code statistics_error;
         fs::remove(impl_->job / "stage-statistics.txt", statistics_error);
+        fs::remove(impl_->job / "optimizer-feedback.txt", statistics_error);
         fs::remove(impl_->job / "stage-statistics.tmp", statistics_error);
+        fs::remove(impl_->job / "optimizer-feedback.tmp", statistics_error);
         {
             std::lock_guard<std::mutex> lock(impl_->terminal_mutex);
             impl_->terminal = true;

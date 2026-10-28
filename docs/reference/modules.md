@@ -23,6 +23,8 @@
 
 `src/cli/open_table_execution.cpp` 组合普通文件读写及可选 Hudi 原型，`services/hudi/` 独立使用 JDK 17/Hudi 1.0.2；固定读准备和 Hudi 原生事务状态仍在 Java 适配器中。分布式写入通过 CLI 注入的 NativeTableWriter 与 master 的 prepare/confirm 回调衔接；Remote v6 携带不透明 native context，Worker 核心只负责调用，master 仍选择完整 Attempt。Hudi 的 Spark oracle 仅用于互操作测试。原型边界与运行条件见[使用说明](../guides/tables/open-tables.md)。
 
+预计/实际反馈仍归 master：`planning/optimizer_feedback.cpp` 固定编译绑定与覆盖证据，`query/optimizer_feedback.cpp` 核对最终选中输出并生成诊断。`CompiledQuery` 仅为编译器到查询服务的本地交接，不增加共享 plan/ 的运行状态或 wire 字段；契约见[优化器反馈](optimizer-framework.md#预计与实际反馈关联)。
+
 ## 公共基础
 
 | 模块 | 构建库 | 边界 |
@@ -188,3 +190,19 @@ NetworkSchedulerBackend 区分调度隔离与确认的输出所有者失效：Re
 `plan/bound_graph.hpp` / `plan/bound_graph_view.cpp` 提供借用现有 v4 图的只读关系访问，不包含角色实现。`master/relational_planning.hpp` / `master/planning/relational.cpp` 拥有纯物理决策、Dataset 构造与编译期字段映射；`master/relational_optimizer.hpp` / `master/planning/relational_optimizer.cpp` 在该边界前拥有有界关系改写与校验，不含 frontend/Worker 依赖；不改变 plan/Task wire，完整阶段状态见[规划演进长目标](../work-items/architecture-evolution.md)。
 
 `plan/rdd.hpp::rdd_field_origins` 是从既有 RDD 校验提取的纯字段来源推导；公共校验与 master Hash 满足规划共用，不包含分发策略或角色实现。`master/planning/rdd.cpp` 根据实际 HashExchange、完整类型和一对一分区域维护编译期保证，满足现有 Dataset Hash 要求时选 Narrow，最终仍由原 RDD 布局校验检查。见[交付记录](../work-items/hash-distribution-satisfaction.md)。
+
+`master/relational_statistics.hpp` / `master/planning/relational_statistics.cpp` 属于 master/planning，读取固定 TableCatalog 与 owned graph，提供中间关系统计及有界说明，不扫描或选择执行策略。table 层的显式 Parquet 列统计采集复用现有 DuckDB 依赖，不取得成本或 AQE 决策权。契约见[来源统计](../design/data-description.md#来源统计与中间关系估计)。
+
+`master/adaptive_options.hpp` 仅维护规则提交策略，NetworkOptions 携带它；`master/planning/dataset.cpp::select_adaptive_plan` 组合原有纯 AQE 候选。Coordinator 继续拥有触发和持久激活交接，不在配置层、统计层或 Worker 新建计划/输出权威。CBO 选择仍在 relational.cpp，来源统计层不决策。见[优化器边界](../design/data-description.md#optimizer-rbo-cbo-aqe)。
+
+关系优化器接受可选固定 TableCatalog，仅供 opt-in 有界 Join 顺序搜索使用；缺失时仍是原RBO。搜索与 `relational_statistics.cpp` 共用纯 Join 估计，不引入 Worker/执行器依赖。table 层 min/max 采集留在既有DuckDB来源适配；元信息不新增公共计划wire或Catalog持久化。见[估计与搜索边界](../design/data-description.md#estimation-and-join-order)。
+
+统计指标的可用性/来源及类型域校验放在无角色依赖的plan类型；table来源适配读取Parquet页脚，master关系统计负责证明、估计和未知回退。未改变模块依赖或公共wire。见[统计契约](optimizer-statistics.md)。
+
+规则执行器与编译期OptimizerDiagnostics同属master/planning；内置描述共用于逻辑规则设置与三阶段执行，强制契约不属于策略开关。RelationalPlanningResult/RelationalCompilation携带诊断，未增加公共wire或执行状态。见[执行契约](optimizer-framework.md#规则执行与诊断契约)。
+
+`master/cost_diagnostics.hpp`与纯evaluate_join_candidates同属master/planning编译期候选决策边界，复用已有统计类型；不拥有来源采集、物理有效性、AQE激活或持久恢复。诊断通过现有规划/编译结果传递，未改模块依赖。见[CBO契约](optimizer-framework.md#cbo候选决策与诊断契约)。
+
+`master/adaptive_diagnostics.hpp`定义有界Query-local候选/生命周期观察类型；planning纯选择器只填写候选结果，Coordinator和AdaptivePlanWriter在原核验/发布/安装位置记录结果，仍各自拥有原状态。诊断文件由Coordinator收尾尽力导出，不参与恢复读取，不增加角色/公共wire依赖。见[运行时契约](../design/master.md#aqe-候选核验和激活诊断)。
+
+阶段统计的纯校验/汇总编译单元 `src/master/query/stage_statistics.cpp` 由 `cspark_master_planning` 编译，供 Dataset 的 AQE 证明核验和查询运行时共同调用，避免 Linux 静态链接从规划库反向引用查询库；源码职责仍属于 master 的统计交接，不引入新的状态所有者。

@@ -6,6 +6,24 @@
 
 ## 前端与 SQL 接入
 
+- [预计/实际反馈关联](optimizer-estimate-actual-feedback.md)
+
+- [RPC 超时修复与优化器策略审计](transport-reuse-and-strategies.md)
+
+- [AQE候选、核验和激活诊断](aqe-candidate-lifecycle.md)
+
+- [CBO候选决策与诊断](cbo-candidate-decisions.md)
+
+- [规则执行与诊断框架](optimizer-rule-execution.md)
+
+- [优化器框架审计与估计对照](optimizer-framework-audit.md)
+
+- [首个 RBO 切片：Filter、列需求与 InnerJoin 规则重排](rbo-first-slice.md)
+- [首片五项既有失败修复](existing-five-failures.md)
+- [统计信息清单、低成本采集及未知回退](statistics-information-policy.md)
+- [来源统计与 Project/Filter 估计](source-statistics.md)
+- [RBO/CBO/AQE 优化器推进](optimizer-rbo-cbo-aqe.md)
+- [NULL/范围/外连接估计与有界Join顺序](optimizer-estimates-order.md)
 - [P01：PG 前端接入最小实验](P01-pg-frontend.md)
 - [P01 实现结果](P01-result.md)
 - [P02：最小公共计划契约与 PG 执行桥接](P02-result.md)
@@ -141,3 +159,5 @@
 - [内部事务与 Worker 直接输出 main 集成](transactions-direct-integration.md)
 - [19种公共类型与设计收口 main集成](type-main-integration.md)
 - [Worker 输入预扫描移除：main 接入验证](worker-input-prescan-integration.md)
+
+- [2026-10-28 优化器与 SQL main 整合](main-work-integration-20261028.md)：冲突组合、远端完整回归及本地合并记录。

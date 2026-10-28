@@ -45,6 +45,9 @@ class ExchangeTaskGate:
                 try:
                     self.request.settimeout(10)
                     header, body = frame(self.request)
+                    # This one-frame gate must not advertise stream reuse.
+                    if header[4] == 1 and body == b'CSPARK_RPC_REUSE 1':
+                        header, body = header[:5] + bytes(8), b''
                     if header[4] == 2 and b'\nfile exchange ' in body and gate.armed:
                         tokens = shlex.split(body.decode())
                         remote = tokens.index('CSPARK_REMOTE')
@@ -172,6 +175,9 @@ def check_aqe_crash(binary, root, endpoint, master_process, client, db, run):
             resumed = run([binary, 'resume-query', job, query, gate.endpoint])
             marker = Path(shlex.split(next(line[7:] for line in resumed.splitlines() if line.startswith('result=')))[0])
             assert marker == job / 'result-remote.txt'
+            feedback = (job / 'optimizer-feedback.txt').read_text()
+            assert 'availability missing-compilation-evidence' in feedback
+            assert 'nodes 0' in feedback and query in feedback
             lines = marker.read_text().splitlines()
             assert lines[0] == 'CSPARK_REMOTE_RESULT 1'
             assert shlex.split(lines[1])[0] == query

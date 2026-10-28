@@ -1,7 +1,9 @@
 #pragma once
+#include <array>
 #include "cspark/master/planning.hpp"
 #include "cspark/plan/bound_graph.hpp"
 #include "cspark/master/relational_optimizer.hpp"
+#include "cspark/master/relational_statistics.hpp"
 
 namespace cspark {
 enum class RelationalImplementation { Source, Partition, HashJoin, BroadcastRightJoin,
@@ -12,6 +14,14 @@ struct RelationalProperties {
     uint32_t key_field = 0;
     std::vector<LocalSortKey> ordering;
 };
+struct JoinCostInput {
+    const Schema &schema;
+    const RelationalProperties &properties;
+    const RelationalStatistics &statistics;
+};
+// Pure existing transfer model. No plan mutation, new strategy or RAM proof.
+CostDecisionDiagnostic evaluate_join_candidates(uint32_t node, LocalNodeKind kind, const Expression &predicate,
+    const std::array<JoinCostInput,2> &inputs, uint32_t partitions, bool hash_satisfaction);
 struct RelationalInputRequirement {
     DataDistribution distribution = DataDistribution::Preserve;
     uint32_t key_field = 0;
@@ -40,12 +50,16 @@ struct RelationalBinding {
     Schema schema;
     // Only direct column outputs. Computed expressions are not identity aliases.
     std::map<uint32_t, RelationalField> input_fields;
+    RelationalStatistics statistics = {};
 };
 struct RelationalPlanningResult {
     DatasetGraph graph;
     std::vector<RelationalBinding> bindings;
     std::vector<RelationalRewrite> rewrites;
     std::map<uint32_t, uint32_t> identity_aliases;
+    OptimizerDiagnostics optimizer_diagnostics;
+    CostDiagnostics cost_diagnostics;
+    uint32_t omitted_statistics_nodes = 0;
 };
 // A relation may occur at several fused/partition-local boundaries. A missing
 // logical_node denotes an intermediate physical result, not a logical result.
@@ -60,11 +74,16 @@ struct RelationalFragmentLink {
 };
 struct RelationalCompilation {
     ExecutionPlan plan;
+    // Original logical identities, including boundaries retired by fusion/RBO.
+    std::vector<uint32_t> original_logical_nodes;
     std::vector<RelationalBinding> bindings;
     std::vector<RelationalFragmentLink> links;
     std::map<uint32_t, uint32_t> rdd_datasets;
     std::vector<RelationalRewrite> rewrites;
     std::map<uint32_t, uint32_t> identity_aliases;
+    OptimizerDiagnostics optimizer_diagnostics;
+    CostDiagnostics cost_diagnostics;
+    uint32_t omitted_statistics_nodes = 0;
     // Immutable compile-time proof input, only retained for aliased Exchange reads.
     std::shared_ptr<const RDDGraph> exchange_evidence;
 };

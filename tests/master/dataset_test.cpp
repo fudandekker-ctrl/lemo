@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <fstream>
 #include <tuple>
+#include <sstream>
 #include <unistd.h>
 
 using namespace cspark;
@@ -153,6 +154,21 @@ void tracker_table_handoff() {
 }
 
 }
+void adaptive_diagnostic_contract() {
+    AdaptiveDiagnostics off(false,1);off.record(AdaptivePhase::Eligibility,AdaptiveOutcome::Disabled);
+    check(off.events().empty() && !off.count(AdaptivePhase::Eligibility,AdaptiveOutcome::Disabled));
+    AdaptiveDiagnostics zero(true,0);zero.record(AdaptivePhase::Eligibility,AdaptiveOutcome::Disabled);
+    check(zero.events().empty() && zero.omitted()==1 && zero.count(AdaptivePhase::Eligibility,AdaptiveOutcome::Disabled)==1);
+    AdaptiveDiagnostics log(true,1);log.context(7,2);
+    {AdaptiveDiagnostics::Scope scope(&log,AdaptivePhase::Activation);scope.complete();}
+    check(log.events().size()==1 && log.omitted()==1 && log.count(AdaptivePhase::Activation,AdaptiveOutcome::Completed)==1);
+    check(log.events()[0].stage==7 && log.events()[0].revision==2);
+    rejects([&]{AdaptiveDiagnostics::Scope scope(&log,AdaptivePhase::OutputInstall);throw std::runtime_error("test install failure");});
+    check(log.count(AdaptivePhase::OutputInstall,AdaptiveOutcome::Failed)==1 && !log.count(AdaptivePhase::OutputInstall,AdaptiveOutcome::Completed));
+    {AdaptiveDiagnostics::Scope scope(&log,AdaptivePhase::Record);}
+    check(log.count(AdaptivePhase::Record,AdaptiveOutcome::Stopped)==1);
+    std::ostringstream out;log.write(out);check(out.str().find("\"advisory\":true")!=std::string::npos && out.str().find("failed")!=std::string::npos);
+}
 void adaptive_coalescing() {
     auto plan = aggregate_plan({"/tmp/adaptive-a.parquet", "/tmp/adaptive-b.parquet"}, 4);
     // Exercise actual rowwise successors rather than assuming the normal SUM
@@ -287,6 +303,8 @@ void adaptive_coalescing() {
     }
     MaterializationState early(plan, "adaptive", fingerprint_local_file(directory / "execution.plan").sha256);
     const auto &map_view = early.commit(upstream_id, map_outputs);
+    AdaptiveDecisionDiagnostic unary;select_adaptive_plan(plan,consumer->id,map_view,nullptr,{},&unary);
+    check(!unary.paired && unary.candidates[0]==AdaptiveCandidateResult::NotApplicable && unary.candidates[1]==AdaptiveCandidateResult::NotApplicable);
     const auto chain = coalesce_stage_partitions(plan, consumer->id, map_view, upstream->tasks.size()*20+1);
     check(chain && chain->consumer_stage == consumer->id && chain->revised_stages.size() >= 2);
     auto downstream_override = plan;
@@ -393,7 +411,10 @@ void adaptive_coalescing() {
     AqeTelemetry record_observed(true);
     record_observed.context(chain->consumer_stage,1);
     auto wrong = *chain; wrong.producer_generation++;
-    rejects([&] {writer.append(plan,map_view,wrong,nullptr,&record_observed);});
+    AdaptiveDiagnostics journal_diagnostics;journal_diagnostics.context(chain->consumer_stage,1);
+    rejects([&] {writer.append(plan,map_view,wrong,nullptr,&record_observed,&journal_diagnostics);});
+    check(journal_diagnostics.count(AdaptivePhase::CandidateValidation,AdaptiveOutcome::Failed)==1);
+    check(journal_diagnostics.count(AdaptivePhase::Publication,AdaptiveOutcome::Completed)==0);
     check(record_observed.metrics()[AqeTelemetry::RecordAppend].errors == 1);
     check(record_observed.metrics()[AqeTelemetry::RecordCandidate].errors == 1);
     check(record_observed.metrics()[AqeTelemetry::RecordPlanEncode].calls == 0);
@@ -401,7 +422,11 @@ void adaptive_coalescing() {
     auto unrelated = *chain; unrelated.plan.strategy_reason += "changed";
     rejects([&] {writer.append(plan,map_view,unrelated);});
     check(!fs::exists(incremental_directory/"result-coalescing.plan"));
-    check(writer.append(plan,map_view,*chain,nullptr,&record_observed));
+    check(writer.append(plan,map_view,*chain,nullptr,&record_observed,&journal_diagnostics));
+    check(journal_diagnostics.count(AdaptivePhase::CandidateValidation,AdaptiveOutcome::Completed)==1);
+    check(journal_diagnostics.count(AdaptivePhase::Publication,AdaptiveOutcome::Completed)==1);
+    check(journal_diagnostics.count(AdaptivePhase::WriterInstall,AdaptiveOutcome::Completed)==1);
+    check(journal_diagnostics.count(AdaptivePhase::Activation,AdaptiveOutcome::Completed)==0); // Persistence is not activation.
     rejects([&] {writer.append(plan,map_view,*chain);});
     const auto validated = writer.validated_plan();
     MaterializationState fast(plan,"adaptive",original_bytes);
@@ -428,11 +453,13 @@ void adaptive_coalescing() {
     const auto reject_activation = [&](auto mutate) {
         auto changed = decode_plan(encode_plan(chain->plan,"adaptive"),"adaptive");
         mutate(changed);
-        MaterializationState checked(plan,"adaptive",original_bytes);
-        rejects([&] {checked.replace_unstarted_tasks(changed,chain->revised_stages,nullptr,&validated);});
-        rejects([&] {checked.replace_unstarted_tasks(changed,chain->revised_stages);});
+        MaterializationState checked_state(plan,"adaptive",original_bytes);
+        AdaptiveDiagnostics rejected_install;
+        rejects([&] {AdaptiveDiagnostics::Scope scope(&rejected_install,AdaptivePhase::OutputInstall);checked_state.replace_unstarted_tasks(changed,chain->revised_stages,nullptr,&validated);scope.complete();});
+        check(rejected_install.count(AdaptivePhase::OutputInstall,AdaptiveOutcome::Failed)==1 && !rejected_install.count(AdaptivePhase::OutputInstall,AdaptiveOutcome::Completed));
+        rejects([&] {checked_state.replace_unstarted_tasks(changed,chain->revised_stages);});
         // Rejection must not install a partial new plan.
-        checked.replace_unstarted_tasks(chain->plan,chain->revised_stages,nullptr,&validated);
+        checked_state.replace_unstarted_tasks(chain->plan,chain->revised_stages,nullptr,&validated);
     };
     reject_activation([](auto &p) {p.strategy_reason += "changed";});
     reject_activation([](auto &p) {p.result_sql += " ";});
@@ -547,6 +574,54 @@ void adaptive_join_coalescing() {
     check(broadcast && broadcast->broadcast_right && broadcast->task_groups.size() == join->tasks.size() &&
         broadcast->revised_stages == std::vector<uint32_t>{join->id});
     check(!broadcast_join_partitions(plan, join->id, views[0], views[1], 1));
+    AdaptiveOptimizationOptions policy;
+    policy.skew=false;policy.coalesce=false;
+    AdaptiveDecisionDiagnostic diagnostic;
+    const auto observed=select_adaptive_plan(plan,join->id,views[0],&views[1],policy,&diagnostic);
+    check(observed->broadcast_right && diagnostic.stage==join->id && diagnostic.paired);
+    check(diagnostic.candidates[0]==AdaptiveCandidateResult::Disabled && diagnostic.candidates[1]==AdaptiveCandidateResult::Selected && diagnostic.candidates[2]==AdaptiveCandidateResult::Disabled);
+    check(encode_plan(observed->plan,"adaptive")==encode_plan(select_adaptive_plan(plan,join->id,views[0],&views[1],policy)->plan,"adaptive"));
+    policy.coalesce=true;select_adaptive_plan(plan,join->id,views[0],&views[1],policy,&diagnostic);
+    check(diagnostic.candidates[2]==AdaptiveCandidateResult::NotReached);policy.coalesce=false;
+    set_adaptive_rule(policy,"broadcast",false);
+    check(!select_adaptive_plan(plan,join->id,views[0],&views[1],policy,&diagnostic));
+    check(std::all_of(diagnostic.candidates.begin(),diagnostic.candidates.end(),[](auto r){return r==AdaptiveCandidateResult::Disabled;}));
+    set_adaptive_rule(policy,"coalesce",true);
+    const auto only_coalesce=select_adaptive_plan(plan,join->id,views[0],&views[1],policy,&diagnostic);
+    check(diagnostic.candidates[2]==AdaptiveCandidateResult::Selected);
+    check(only_coalesce && !only_coalesce->broadcast_right && only_coalesce->plan.stages.back().tasks.size()<join->tasks.size());
+    rejects([&]{set_adaptive_rule(policy,"unknown",true);});
+    {
+        const auto sparse_plan=inner_join_plan({"/tmp/sparse-left"},{"/tmp/sparse-right"},8);
+        const auto consumer=std::find_if(sparse_plan.stages.begin(),sparse_plan.stages.end(),[](const auto &s){
+            return s.local_plan && std::any_of(s.local_plan->nodes.begin(),s.local_plan->nodes.end(),[](const auto &n){return n.kind==LocalNodeKind::InnerJoin;});});
+        check(consumer!=sparse_plan.stages.end());
+        std::vector<Materialization> materialized;
+        for(unsigned side=0;side<2;++side) {
+            const auto &read=consumer->tasks.front().input_ports[side];
+            const auto parent_id=consumer->tasks.front().inputs[read.inputs.front()].producer->stage_id;
+            const auto &parent=*std::find_if(sparse_plan.stages.begin(),sparse_plan.stages.end(),[&](const auto &s){return s.id==parent_id;});
+            std::vector<ResultManifest> manifests;
+            for(const auto &task:parent.tasks) {
+                ResultManifest manifest{{"sparse",parent_id,task.id,0},parent.operation,{}};
+                for(const auto &port:task.output_ports)for(uint32_t bucket=0;bucket<port.buckets;++bucket)
+                    manifest.outputs.push_back({bucket,"/tmp/sparse-"+std::to_string(parent_id)+"-"+std::to_string(task.id)+"-"+std::to_string(bucket),
+                        uint64_t(side==0 || bucket==0?5:0),10,port.port});
+                manifests.push_back(std::move(manifest));
+            }
+            MaterializationState state(sparse_plan,"sparse",digest);
+            materialized.push_back(state.commit(parent_id,manifests));
+        }
+        AdaptiveOptimizationOptions sparse_policy;sparse_policy.skew=false;sparse_policy.coalesce=false;
+        check(select_adaptive_plan(sparse_plan,consumer->id,materialized[0],&materialized[1],sparse_policy)->broadcast_right);
+        set_adaptive_rule(sparse_policy,"avoid-sparse-broadcast",true);
+        check(!select_adaptive_plan(sparse_plan,consumer->id,materialized[0],&materialized[1],sparse_policy,&diagnostic));
+        check(diagnostic.candidates[1]==AdaptiveCandidateResult::SparseRejected);
+        set_adaptive_rule(sparse_policy,"coalesce",true);
+        const auto fallback=select_adaptive_plan(sparse_plan,consumer->id,materialized[0],&materialized[1],sparse_policy);
+        check(fallback && !fallback->broadcast_right);
+    }
+
     const auto switched = std::find_if(broadcast->plan.stages.begin(), broadcast->plan.stages.end(), [&](const auto &s) { return s.id == join->id; });
     for (size_t i = 0; i < switched->tasks.size(); ++i) {
         const auto &task = switched->tasks[i];
@@ -902,6 +977,7 @@ int main() {
         }
 
         tracker_ports();
+        adaptive_diagnostic_contract();
         adaptive_coalescing();
         adaptive_join_coalescing();
         tracker_table_handoff();

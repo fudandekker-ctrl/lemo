@@ -129,13 +129,17 @@ MapJoin只沿安全Project/Filter传递完整固定来源统计，不猜过滤�
 
 此示例使用同表自连接展示MapJoin配置；是否触发取决于来源统计及阈值，可通过计划说明检查。
 
-### 已有默认开启的16项规则
+### 默认开启的20项规则
 
 |规则名|作用|
 |---|---|
 |`remove-identity-project`|删除恒等投影|
 |`collapse-project`|原有投影合并|
-|`push-filter`|安全过滤下推|
+|`push-filter`|Filter穿过安全Project|
+|`combine-filters`|合并单消费者的相邻安全Filter|
+|`push-join-predicates`|InnerJoin单侧谓词下推，Filter跨侧条件归入Join|
+|`prune-columns`|传播列需求，裁剪Project/InnerJoin输出并缩窄Join/聚合输入|
+|`reorder-inner-joins`|有界InnerJoin规则重排，优先连接有条件的关系|
 |`prune-project`|投影裁列|
 |`reassociate-join`|受限Join重排|
 |`project-join-keys`|Join键投影优化|
@@ -149,6 +153,8 @@ MapJoin只沿安全Project/Filter传递完整固定来源统计，不猜过滤�
 |`aggregate-exchange-reuse`|将上述复用扩展到AVG/SUM、已准入可失败表达式、Scalar/Empty/Gather|
 |`bucket-reuse`|Hash桶数整除兼容复用|
 |`source-packing-reuse`|直接来源扫描打包不同仍可复用|
+
+四项 RBO 规则复用编译开关、改写记录和预算；适用条件及保守边界见[关系规则设计](../../design/data-description.md#首个-rbo-规则切片)。它们不启用 CBO 或修改 AQE。只回退这四项时分别追加 `combine-filters=off`、`push-join-predicates=off`、`prune-columns=off`、`reorder-inner-joins=off`，每项前均加 `--optimizer-rule`；已有规则继续独立生效。
 
 例如只关闭桶数兼容扩展，追加 `--optimizer-rule bucket-reuse=off`；只关闭AVG/SUM等扩展，追加 `--optimizer-rule aggregate-exchange-reuse=off`。后者保留原有受限聚合复用，不意味着全部聚合禁止共享。
 
@@ -209,3 +215,18 @@ SQL 支持范围见[能力矩阵](../../development/capabilities.md)；受限 AQ
 输入下载准入、广播 payload、结果保留和本地结果暂存分别计量，不与 DuckDB 内存预算混为一谈。完整分区需能容纳在相应预算内；删除失败或在途发送未排空时不能提前归还容量。字段、默认预算和能力协商见[集群协议参考](../../reference/protocols/cluster.md)。
 
 服务重启不会自动接管所有旧查询；人工续跑、发布核对和表交接见[恢复指南](../recovery.md)。查询执行终态、消费失效和资源释放分别处理。
+
+### 显式分析本地来源统计
+
+explain、sql 和 coordinator-serve 可加 `--analyze-statistics on`，默认 off。开启时对每个本地 `--table NAME=FILE` 固定文件袋分析列 NDV、NULL 数和变长宽度，Coordinator 在启动时做一次；不能仅注册 Catalog 来源而开启。分析是完整扫描和精确去重，有 256 列/10000 文件上限；暂不支持持久化或后台刷新。默认另有本地页脚低成本统计；缺失指标保持未知。采集值供关系估计与显式CBO选项使用，AQE仍使用有效输出规模。详情见[采集及固定文件约定](../../reference/scan-planning.md#显式来源列统计)。
+
+<a id="optimizer-rule-controls"></a>
+### RBO、成本选择和 AQE 子规则
+
+新增编译开关 `--optimizer-rule redundant-sort=on`、`--optimizer-rule cost-based-join=on` 均默认关闭，分别清理相邻相同字段排序和启用有界 Hash/Broadcast 传输成本比较。来源分析与成本开关独立；没有列统计仍可利用固定宽度/行数，未知或溢出保留 Hash。显式 Join 策略优先于成本，可用取值以 CLI 原接口为准。
+
+sql 和 coordinator-serve 的 `--aqe on|off` 控制总开关；`--aqe-rule coalesce=off`、`broadcast=off`、`skew=off` 可逐项关闭（默认均开启），`--aqe-rule avoid-sparse-broadcast=on` 启用非空桶比例低于20%时的广播抑制（默认关闭）。每项均需重复写完整 `--aqe-rule` 参数，未知名称/非 on-off 状态拒绝。总开关 off 时子规则 on 不生效。子规则仅控制新提交查询；已保存执行修订仍按原恢复契约验证和重放，不会被当前开关撤销。详见[机制和限制](../../design/data-description.md#optimizer-rbo-cbo-aqe)。
+
+### Join 顺序搜索开关
+
+`--optimizer-rule cost-based-reorder=on` 默认关闭，sql/explain 和 coordinator-serve 都沿现有规则解析入口使用。要利用本地来源统计，可同时显式加 `--analyze-statistics on`；分析仍是完整扫描，不自动后台刷新。该规则独立于 `cost-based-join`：前者选择安全内连接的顺序，后者选择Hash/Broadcast；父优化器关闭或显式Join策略时，顺序搜索不生效。最多8个关系，统计不足/预算不足或没有严格成本下降时保留原顺序。完整边界和explain含义见[契约](../../design/data-description.md#estimation-and-join-order)。

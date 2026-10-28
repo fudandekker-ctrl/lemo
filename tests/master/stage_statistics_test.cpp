@@ -1,6 +1,10 @@
 #include "cspark/master/planning.hpp"
 #include "cspark/common/wall_intervals.hpp"
 #include "cspark/master/stage_statistics.hpp"
+#include "cspark/master/optimizer_feedback.hpp"
+#include "cspark/master/relational_planning.hpp"
+#include "../plan/relational_fixture.hpp"
+#include <algorithm>
 #include "cspark/master/materialization.hpp"
 #include "cspark/master/control_timings.hpp"
 #include <functional>
@@ -13,8 +17,109 @@ void check(bool ok) { if (!ok) throw std::runtime_error("statistics assertion fa
 void rejects(const std::function<void()> &f) {
     bool rejected = false; try { f(); } catch (const std::exception &) { rejected = true; } check(rejected);
 }
+std::map<uint32_t, std::vector<ResultManifest>> feedback_outputs(const ExecutionPlan &plan, uint64_t rows = 1) {
+    std::map<uint32_t, std::vector<ResultManifest>> selected;
+    for (const auto &stage : plan.stages) for (const auto &task : stage.tasks) {
+        ResultManifest result{{"feedback",stage.id,task.id,7},stage.operation,{}};
+        const auto spec = plan_task_spec(plan,stage,task,result.identity,"/validate");
+        for (const auto &port : spec.output_ports) {
+            for (uint32_t i=0; i<(partitioned_output(port.layout)?port.buckets:1); ++i)
+                result.outputs.push_back({partitioned_output(port.layout)?i:port.partition,
+                    "s"+std::to_string(stage.id)+"-t"+std::to_string(task.id)+"-p"+std::to_string(port.port)+"-b"+std::to_string(i),rows,32,port.port});
+        }
+        selected[stage.id].push_back(std::move(result));
+    }
+    return selected;
+}
+void feedback_contracts() {
+    const auto bound = relational_join_fixture();
+    TableCatalog sources;
+    for (const auto &source : bound.graph->sources) sources.emplace(source.table,TableDefinition({source.table+".parquet"},source.definition.schema));
+    auto compiled = compile_bound_graph(bound,sources,3,JoinStrategy::Shuffle);
+    const auto root = bound.graph->operators.outputs[0].node;
+    auto &binding = *std::find_if(compiled.bindings.begin(),compiled.bindings.end(),[&](const auto &b){return b.node==root;});
+    binding.statistics.rows = {12,StatisticsKind::Estimated,{StatisticsOrigin::Derived,StatisticsUnavailable::None}};
+    binding.statistics.logical_bytes = {1234,StatisticsKind::Estimated,{StatisticsOrigin::TypeModel,StatisticsUnavailable::None}};
+    binding.statistics.rows_upper_bound = 2;
+    auto evidence = make_optimizer_feedback_plan(compiled);
+    const auto selected = feedback_outputs(compiled.plan);
+    const std::string digest(64,'a');
+    auto report = collect_optimizer_feedback(*evidence,compiled.plan,compiled.plan,"feedback",digest,selected);
+    const auto find = [&](const auto &r) -> const OptimizerNodeFeedback & {
+        const auto it=std::find_if(r.nodes.begin(),r.nodes.end(),[&](const auto &n){return n.expected.node==root;});
+        check(it!=r.nodes.end());return *it;
+    };
+    const auto &observed = find(report);
+    const auto &result_stage = *std::find_if(compiled.plan.stages.begin(),compiled.plan.stages.end(),[&](const auto &s){return s.id==compiled.plan.result_stage;});
+    check(observed.actual_rows == result_stage.tasks.size());
+    check(observed.actual_stored_bytes == result_stage.tasks.size()*32);
+    check(observed.row_q_error && *observed.row_q_error == 12.0L/result_stage.tasks.size());
+    check(observed.within_upper_bound == (result_stage.tasks.size()<=2));
+    check(observed.selected_tasks == result_stage.tasks.size() && observed.selected[0].attempt_id==7);
+    const auto text=encode_optimizer_feedback(report);
+    check(text.find("actual_logical_bytes unknown not-collected")!=std::string::npos);
+    check(text.find("estimated_logical_bytes 1234 estimated")!=std::string::npos);
+    check(std::any_of(report.nodes.begin(),report.nodes.end(),[](const auto &n){return !n.actual_rows;}));
+    auto missing=selected;missing.erase(compiled.plan.result_stage);
+    check(find(collect_optimizer_feedback(*evidence,compiled.plan,compiled.plan,"feedback",digest,missing)).observation=="missing-selected-stage");
+    auto duplicate=selected;duplicate.begin()->second.push_back(duplicate.begin()->second.front());
+    rejects([&]{collect_optimizer_feedback(*evidence,compiled.plan,compiled.plan,"feedback",digest,duplicate);});
+    auto wrong=selected;wrong.begin()->second.front().identity.query_id="wrong";
+    rejects([&]{collect_optimizer_feedback(*evidence,compiled.plan,compiled.plan,"feedback",digest,wrong);});
+    auto changed=compiled.plan;changed.strategy_reason+=" changed";
+    rejects([&]{collect_optimizer_feedback(*evidence,changed,compiled.plan,"feedback",digest,selected);});
+    changed=compiled.plan;
+    auto &stage=*std::find_if(changed.stages.begin(),changed.stages.end(),[&](const auto &s){return s.id==changed.result_stage;});
+    stage.tasks.front().local_plan=*stage.local_plan;
+    check(find(collect_optimizer_feedback(*evidence,compiled.plan,changed,"feedback",digest,feedback_outputs(changed))).observation=="effective-stage-changed");
+    changed=compiled.plan;
+    auto upstream=std::find_if(changed.stages.begin(),changed.stages.end(),[&](const auto &s){return s.id!=changed.result_stage;});
+    check(upstream!=changed.stages.end());
+    upstream->tasks.front().local_plan=*upstream->local_plan;
+    check(find(collect_optimizer_feedback(*evidence,compiled.plan,changed,"feedback",digest,feedback_outputs(changed))).observation=="effective-input-lineage-changed");
+    check(find(collect_optimizer_feedback(*evidence,compiled.plan,compiled.plan,"feedback",digest,feedback_outputs(compiled.plan,0))).row_comparison=="zero-mismatch");
+    binding.statistics.rows={0,StatisticsKind::Estimated,{}};
+    auto empty=make_optimizer_feedback_plan(compiled);
+    check(find(collect_optimizer_feedback(*empty,compiled.plan,compiled.plan,"feedback",digest,feedback_outputs(compiled.plan,0))).row_q_error==1);
+    binding.statistics.rows={1,StatisticsKind::UpperBound,{}};
+    auto upper=make_optimizer_feedback_plan(compiled);
+    check(!find(collect_optimizer_feedback(*upper,compiled.plan,compiled.plan,"feedback",digest,selected)).row_q_error);
+    binding.statistics.rows={99,StatisticsKind::Exact,{}};
+    auto exact=make_optimizer_feedback_plan(compiled);
+    check(find(collect_optimizer_feedback(*exact,compiled.plan,compiled.plan,"feedback",digest,selected)).row_comparison=="exact-mismatch");
+    binding.statistics.rows={};
+    auto unknown=make_optimizer_feedback_plan(compiled);
+    check(find(collect_optimizer_feedback(*unknown,compiled.plan,compiled.plan,"feedback",digest,selected)).row_comparison=="estimate-unknown");
+    // Mutating the compilation's estimates did not mutate the earlier snapshot.
+    check(find(collect_optimizer_feedback(*evidence,compiled.plan,compiled.plan,"feedback",digest,selected)).expected.estimated_rows.value==12);
+    auto zero=make_optimizer_feedback_plan(compiled,0);
+    const auto omitted=collect_optimizer_feedback(*zero,compiled.plan,compiled.plan,"feedback",digest,selected);
+    check(omitted.nodes.empty() && omitted.omitted_nodes==report.nodes.size());
+    rejects([&]{make_optimizer_feedback_plan(compiled,10001);});
+    // A direct source producer is observable; a repeated Input from a Stage
+    // is not. Identity removal reuses the canonical estimate, not an old guess.
+    BoundPlan scan; scan.format_version=4;scan.graph=BoundOperatorGraph{};
+    const auto schema=bound.graph->sources.front().definition.schema;
+    scan.graph->sources={{1,"scan","s",TableDefinition({},schema)}};
+    scan.graph->operators.inputs={{1,schema}};
+    LocalPlanNode input;input.id=1;input.input_port=1;input.schema=schema;
+    LocalPlanNode identity;identity.id=2;identity.kind=LocalNodeKind::Project;identity.children={1};identity.schema=schema;
+    for(const auto &field:schema)identity.expressions.push_back(std::make_shared<const BoundExpression>(BoundExpression{
+        ExpressionKind::Column,field.type,field.nullable,0,field.id,{},field.name,0,{}}));
+    scan.graph->operators.nodes={input,identity};scan.graph->operators.outputs={{0,2,true}};
+    auto direct=compile_bound_graph(scan,{{"scan",TableDefinition({"scan-a","scan-b"},schema)}},3,JoinStrategy::Auto);
+    auto direct_evidence=make_optimizer_feedback_plan(direct);
+    const auto direct_report=collect_optimizer_feedback(*direct_evidence,direct.plan,direct.plan,"feedback",digest,feedback_outputs(direct.plan));
+    check(direct.identity_aliases.count(2));
+    check(direct_report.nodes.size()==2 && direct_report.nodes[0].actual_rows && direct_report.nodes[1].actual_rows);
+    check(direct_report.nodes[1].expected.canonical_node==1 && direct_report.nodes[1].actual_rows==direct_report.nodes[0].actual_rows);
+    report.nodes.resize(10000,report.nodes.front());
+    check(encode_optimizer_feedback(report).size()<=1024*1024);
+}
+
 int main() {
     try {
+        feedback_contracts();
         const auto plan = legacy::aggregate_plan({"a", "b"}, 2);
         const std::string digest(64, 'a');
         std::vector<ResultManifest> selected{

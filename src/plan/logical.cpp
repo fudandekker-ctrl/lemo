@@ -104,8 +104,8 @@ std::string describe_logical_plan(const LogicalPlan &plan) {
         out << "scan relation=" << relation.id << " table=" << sql_identifier(relation.table) << " alias=" << sql_identifier(relation.alias)
             << " schema=" << describe_schema(relation.definition.schema) << '\n';
     for (const auto &relation : plan.relations) if (relation.definition.statistics)
-        out << "scan_statistics relation=" << relation.id << " rows=" << relation.definition.statistics->rows
-            << " stored_bytes=" << relation.definition.statistics->data_bytes << '\n';
+        out << "scan_statistics relation=" << relation.id << " rows=" << (relation.definition.statistics->rows_known?std::to_string(relation.definition.statistics->rows):"unknown")
+            << " stored_bytes=" << (relation.definition.statistics->data_bytes_known?std::to_string(relation.definition.statistics->data_bytes):"unknown") << '\n';
     if (plan.join_condition) out << "inner_join " << expression_sql(plan.join_condition) << '\n';
     if (plan.filter) out << "filter " << expression_sql(plan.filter) << '\n';
     if (plan.group_key) out << "group " << expression_sql(plan.group_key) << '\n';

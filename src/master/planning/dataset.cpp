@@ -692,7 +692,7 @@ uint64_t scan_target_bytes(const std::vector<PlanInput> &inputs, const ScanPlann
         if (input.empty) continue;
         std::optional<uint64_t> bytes;
         const auto known = file_statistics.find(input.uri.empty() ? input.file.string() : input.uri);
-        if (known != file_statistics.end()) bytes = known->second.data_bytes;
+        if (known != file_statistics.end() && known->second.data_bytes_known) bytes = known->second.data_bytes;
         else if (!input.file.empty()) {
             std::error_code error;
             const auto size = std::filesystem::file_size(input.file, error);
@@ -719,7 +719,7 @@ std::vector<std::vector<PlanInput>> group_source_inputs(const std::vector<PlanIn
             "invalid source grouping input");
         std::optional<uint64_t> bytes;
         const auto known = file_statistics.find(input.uri.empty() ? input.file.string() : input.uri);
-        if (!input.empty && known != file_statistics.end()) bytes = known->second.data_bytes;
+        if (!input.empty && known != file_statistics.end() && known->second.data_bytes_known) bytes = known->second.data_bytes;
         else if (!input.file.empty() && input.uri.empty() && !input.empty) {
             std::error_code error;
             const auto size = std::filesystem::file_size(input.file, error);
@@ -754,5 +754,47 @@ std::vector<std::vector<PlanInput>> group_source_inputs(const std::vector<PlanIn
     }
     flush();
     return groups;
+}
+std::optional<CoalescedResultPlan> select_adaptive_plan(const ExecutionPlan &plan, uint32_t stage,
+    const Materialization &left, const Materialization *right, AdaptiveOptimizationOptions options, AdaptiveDecisionDiagnostic *diagnostic) {
+    AdaptiveDecisionDiagnostic local;auto &trace=diagnostic?*diagnostic:local;trace={};trace.stage=stage;trace.paired=right;
+    trace.candidates={{options.skew?AdaptiveCandidateResult::NotReached:AdaptiveCandidateResult::Disabled,
+        options.broadcast?AdaptiveCandidateResult::NotReached:AdaptiveCandidateResult::Disabled,
+        options.coalesce?AdaptiveCandidateResult::NotReached:AdaptiveCandidateResult::Disabled}};
+    if(!right) {
+        trace.candidates[0]=trace.candidates[1]=AdaptiveCandidateResult::NotApplicable;
+        if(!options.coalesce)return std::nullopt;
+        auto decision=coalesce_stage_partitions(plan,stage,left);
+        trace.candidates[2]=decision?AdaptiveCandidateResult::Selected:AdaptiveCandidateResult::NoCandidate;return decision;
+    }
+    if(options.skew) {
+        auto decision=split_skew_join_with_consumers(plan,stage,left,*right);
+        trace.candidates[0]=decision?AdaptiveCandidateResult::Selected:AdaptiveCandidateResult::NoCandidate;
+        if(decision)return decision;
+    }
+    if (options.broadcast) {if (auto decision = broadcast_join_partitions(plan, stage, left, *right)) {
+        bool sparse = false;
+        if (options.avoid_sparse_broadcast) {
+            const auto &consumer = *std::find_if(decision->plan.stages.begin(), decision->plan.stages.end(),
+                [&](const auto &s) { return s.id == stage; });
+            const auto &task = consumer.tasks.front();
+            const auto read = std::find_if(task.input_ports.begin(), task.input_ports.end(),
+                [](const auto &p) { return p.kind == PartitionReadKind::Broadcast; });
+            const auto port = task.inputs.at(read->inputs.front()).producer->port;
+            uint64_t total = 0, nonempty = 0;
+            for (const auto &[key, statistics] : right->statistics.port_partitions) if (key.first == port) {
+                ++total; nonempty += statistics.rows > 0;
+            }
+            // Unlike Spark byte statistics, Parquet empty blocks contain headers.
+            // Use validated selected row counts; all-empty is not a sparse bag.
+            sparse = total && nonempty && static_cast<long double>(nonempty) / total < 0.2L;
+        }
+        trace.candidates[1]=sparse?AdaptiveCandidateResult::SparseRejected:AdaptiveCandidateResult::Selected;
+        if (!sparse) return decision;
+    } else trace.candidates[1]=AdaptiveCandidateResult::NoCandidate;}
+    if(!options.coalesce)return std::nullopt;
+    auto decision=coalesce_join_partitions(plan,stage,left,*right);
+    trace.candidates[2]=decision?AdaptiveCandidateResult::Selected:AdaptiveCandidateResult::NoCandidate;
+    return decision;
 }
 } // namespace cspark

@@ -98,6 +98,23 @@ AVG、SUM、ScalarSubquery 和可能报错的已准入纯表达式不再被直�
 
 开关是编译设置，不加入运行时调度选项或公共 wire 版本。已保存执行图包含确定的 Stage/Task 和计划说明，重读按该制品执行；本轮只以保存图重读和基本执行验证，不增加复杂恢复任务。
 
+## 首个 RBO 规则切片
+
+对照 Spark 4.0.1 的 [CombineFilters / PushPredicateThroughJoin / ColumnPruning](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/Optimizer.scala) 和 [ReorderJoin](https://github.com/apache/spark/blob/v4.0.1/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/joins.scala)，沿现有 `optimize_bound_graph` 增加四项默认开启的编译规则，不引入平行计划、动态插件 ABI、成本模型或运行时调度策略。
+
+有界轮次依次执行清理/Filter 合并与投影下推、Join 谓词下推、原有受限重关联及一般 InnerJoin 规则重排、需求裁列、连接键准备；下一轮继续清理新增投影。默认仍最多16轮、256次改写，四项规则共用预算。每个改写独立验证 BoundPlan，最终保留公共结果 Schema；规则、开关和预算耗尽状态继续进入现有编译说明。达到预算时交付最后一个有效计划，不承诺已到不动点。
+
+| 规则 | 当前适用条件与边界 |
+|---|---|
+| `combine-filters` | 单消费者相邻 Filter，两个谓词均不要求错误验收；保持 SQL 三值逻辑。共享根不删除。 |
+| `push-join-predicates` | 对 InnerJoin 条件及其上方单消费者 Filter，按完整 AND 项的字段引用分为左右单侧和剩余条件。单侧条件放到对应输入，跨侧及常量条件保留在 Join；OR 不拆分。先按 Join 输出表达式恢复输入字段，严格核对类型、NULL 和局部字段身份。 |
+| `prune-columns` | 从结果及共享根的完整 Schema 反向传播需求，裁剪 Project/InnerJoin 的未使用安全输出；先清理消费者表达式，再缩窄生产者。Filter 的谓词列仍保留，Schema 随子节点更新。聚合保留全部分组/聚合参数；其他算子作为完整输入需求边界。另在 Join/聚合输入增加必要的直接投影，以缩小 Exchange 输入；不修改来源 Schema 或固定读取域。 |
+| `reorder-inner-joins` | 展开单消费者 InnerJoin 和直接字段投影，按原叶序优先挑选存在连接条件的下一关系；只有无连接条件的中间 Join 数量严格减少才接纳。最多16个叶关系、32层展开、100000表达式处理预算，中间 Schema 不超过10000列；保持根 Schema、重复行和所有谓词。不是成本 Join 重排，也不保证消除非等值 Join。 |
+
+Join 谓词移动和一般重排只进入可证明安全的 Input/Project/Filter/InnerJoin 区域；LIMIT、排序、聚合、外连接、子查询和显式共享根等均阻断该区域。算术、窄化 CAST 及其他未证明安全的可失败表达式保留原求值边界；沿用现有 `movable` 的安全整数常量和固定 substring 前缀证明，不扩大 Worker 的错误验收豁免。裁列保留所有需要验收的输出表达式；常量输出及 COUNT(*) 仍保留至少一个输入字段以保持行袋基数。多消费者需求取并集，公共输出及共享根不裁窄。
+
+开关入口见[部署手册](../guides/deployment/cluster.md#优化开关使用手册)。实现与验证记录见[RBO 首片](../work-items/rbo-first-slice.md)；本节不宣称完整 Spark RBO、CBO 或通用 AQE 已完成。
+
 ## 落地顺序与验收
 
 1. 沿现有 RelationalProperties、RelationalDecision 和 DatasetGraph 明确属性归属，关联每个物理输出，区分要求、保证和估计。优先演进已有结构，不先复制完整物理 AST。
@@ -132,3 +149,65 @@ AVG、SUM、ScalarSubquery 和可能报错的已准入纯表达式不再被直�
 统计从已解析固定来源 `TableDefinition.statistics` 获取，仅沿不要求额外准入的Project/Filter传递；不折算列宽、不猜选择率，不通过Join/Aggregate/Union/Limit推测输出规模。候选需 stored bytes≤8MiB、rows≤100000、stored bytes×规划分区数≤64MiB。bytes是压缩文件量，不是解压后或Hash表内存，阈值仅为资源启发式；缺失或超限保留原Hash。决策说明记录build侧、来源规模和阈值。
 
 Probe直接输出字段保留已有Hash/Single属性，不保留顺序；Dataset的现有字段来源推导与RDD实际桶映射验证负责后继Hash满足。不凭原始文件数量推导分布，不因广播推断聚合结果或任意子图等价。实际独立输出边界和Exchange复用契约继续保留。
+
+## 来源统计与中间关系估计
+
+`TableStatistics` 保留固定来源的实测 rows、stored bytes，列统计按字段 ID 与类型绑定：NDV 不含 NULL，null_count 是 NULL 行数，average_width 是非 NULL VARCHAR 的 UTF-8 / BLOB 有效载荷平均字节数。全来源 NDV 不能相加；文件行数和存储字节可按袋重数累加，合并NULL和包含范围须完整覆盖；NDV不跨文件相加。各指标可独立未知，清单及回退见[统计信息策略](../reference/optimizer-statistics.md)。固定来源约束与显式采集入口见[扫描规划](../reference/scan-planning.md#显式来源列统计)。
+
+C++ `master/relational_statistics.hpp` / `planning/relational_statistics.cpp` 在 RBO 后、物理选择前计算旁路统计，绑定到 RelationalBinding 并进入 explain 的 strategy reason。行数、列指标分别标记 exact / upper / estimated / unknown；独立 row_upper 只保存有证明的上界。Project 保留行数，直接字段别名沿用列统计，简单常量提供相应界限；一般计算表达式的 NDV 未知。Filter 支持 NULL 测试、列与常量的等值/不等值、NULL 安全等值及 AND/OR：等值按非 NULL 行数 / NDV，布尔组合按独立性假设，向上取整；NULL 谓词遵守三值逻辑。缺失统计、范围或其他未支持谓词保留行数上界；普通等值 InnerJoin、Aggregate、Sort/window 和 Limit/Offset 的后续估计见下节；其他未支持算子的行数未知，不凭空猜选择率。过滤后的列统计是估计或上界，不冒充采集事实；均匀分布与独立性假设不能证明某个常量实际存在。
+
+logical_bytes 是行数乘以逐字段 NULL 标记及非 NULL 有效载荷的估计模型；变长宽度缺失保持 unknown（已证明全NULL/空输入除外），定长宽度为类型模型，溢出为 unknown。它与 Source 的压缩 stored_bytes 分开，不表示 DuckDB vector、Hash 表内存或实际网络字节。每节点最多 256 列提示，说明最多显示前四列。默认仍不使用这些估计改变策略；显式 cost-based-join 入口见下节。现有自动 MapJoin 仍使用上一节的来源规模门槛。
+
+来源统计不会写入公共 BoundPlan，估计不会新增 Task/ExecutionPlan wire 字段、持久 Catalog 存储或 Shuffle 列统计。现有 AQE 继续读取已选中有效输出的实际 rows/bytes；未来全局 Shuffle NDV 必须用可合并 sketch 或实际全局去重，不能累加各分区 NDV。实现与验收见[来源统计切片](../work-items/source-statistics.md)。
+
+<a id="optimizer-rbo-cbo-aqe"></a>
+## RBO、CBO 与 AQE 的有界推进
+
+### 关系规则与统计
+
+新增 `redundant-sort` 默认关闭：仅删除相邻、Schema 相同、全部直接字段排序键完全同序且方向/NULL 顺序一致的外层 Sort；显式共享根、计算键和跨算子形状保留。规则只改 owned graph 并记录字段保持的身份别名，不凭数据文件布局推断全局排序；父优化器关闭时不运行。
+
+普通等值 InnerJoin 在双方有点估计及 NDV/NULL 数据时，按非 NULL 行数乘积除以较大 NDV 估计；多键采用最有选择性的单键，避免相关键选择率相乘。无重叠/min-max 证据时结果标 estimated，即便估计为零也不是精确空。残余谓词或缺失数据只保留可计算的笛卡尔上界；NULL 安全和键域扩展见下节，乘法溢出未知；任一输入精确空则精确空。直接输出字段的 NDV 只保留上界或估计，正 NULL 数不穿过行数倍增；普通等值键输出的 NULL 数为精确 0。
+
+全局 Aggregate 输出精确一行，分组空输入输出零行；单个直接字段且输入/NDV/NULL 均精确时，组数为 NDV 加可能的 NULL 组。多键组数用各字段去重域乘积、按输入已证明行数上界封顶，标 upper；使用估计 NDV 时标 estimated，不将点估计升级为证明。一般聚合值 NDV 未推导。Sort、PartitionSort 和窗口保留输入行数；Limit/Offset 传播行数界、清除子集列统计。外连接及范围增量见下节；Semi/Anti/Mark、GroupingSets 估计和直方图仍未完成。
+
+### 初始成本选择
+
+`--optimizer-rule cost-based-join=on` 默认关闭，父优化器开启且 JoinStrategy=Auto 时才生效；显式策略优先。覆盖等值 InnerJoin 和 LeftSemiJoin，后者只允许右 build。候选为既有 Hash 与合法广播侧，不重排 Join 树。双方 logical_bytes/rows 缺失或溢出保留 Hash。使用自有传输估计：Hash 未满足侧为 `logical_bytes*(P-1)/P`，广播为 build `logical_bytes*(P-1)`；仅严格更低成本时改选，平局稳定保留先前选择。已证明的同键 Hash 属性可免除该侧传输估计，关闭 hash-satisfaction 时不减免。该模型不是 Spark 完整 CPU/I/O 成本模型。
+
+广播候选要求已证明行数上界≤100000、逻辑有效载荷估计≤8MiB、估计乘 P≤64MiB；变长列必须有 exact 的采集宽度，不使用缺省宽度或被 Filter 降级的宽度。行数上界是证明，其余字节/内存限制仍为启发式：平均宽度不等于最大值或 Hash 内存保证。选择说明记录 Hash/选中成本与 build 侧。与旧 auto-mapjoin 同时开启时，本入口接管支持的 Auto Join，缺失统计也回退 Hash；关闭本入口保留旧行为。实际 Lowering、分布校验和保存图继续使用已有实现与权威。
+
+### 运行时规则选择
+
+`NetworkOptions.aqe_rules` 仅配置新提交查询，CLI sql / coordinator-serve 接受 `--aqe-rule NAME=on|off`：coalesce、broadcast、skew 默认开启，避免稀疏广播 avoid-sparse-broadcast 默认关闭。AQE 总开关优先于全部子规则。统一选择入口 `select_adaptive_plan` 仍按原顺序先倾斜拆分、再广播、再合并；关闭某项不阻止其他规则取得相同任务数。来源仍必须是完整、当前有效的已选物化输出，关闭规则不关闭证明和校验。
+
+开启 avoid-sparse-broadcast 时，先经过原广播候选验证，再按其实际右输出端口的有效分区行数检查：非空桶比例处于 (0,20%) 时不广播，继续尝试合并；全空不按稀疏处理。使用 rows 而非压缩 bytes，是因为空 Parquet 块也含头字节。此规则借鉴 Spark DynamicJoinSelection，但仅适用于本机已支持的 InnerJoin 运行时广播转换，不扩展 outer/anti 语义。
+
+子规则不写入公共计划或执行上下文的新 wire；恢复沿既有逻辑不再运行 AQE，而是核对并重放已持久修订，所以关闭规则不能让恢复丢弃已完成修订。运行时策略选择、持久记录、激活围栏、Attempt 选择与恢复职责保持。上述配置是静态规则控制，不是动态第三方插件 ABI。实际交付证据见[优化器推进记录](../work-items/optimizer-rbo-cbo-aqe.md)。
+
+<a id="estimation-and-join-order"></a>
+## NULL 安全、范围、外连接与 Join 顺序
+
+### 来源键域与过滤
+
+`ColumnStatistics.minimum/maximum` 为成对、非 NULL 的有符号64位端点，支持各有符号整数、UTINYINT/USMALLINT/UINTEGER 和 DATE（距1970-01-01的天数）。显式分析复用既有全袋聚合采集；全NULL/空输入无端点，DATE 含任一无限值时整个日期域不提供端点。UBIGINT、DECIMAL、浮点、字符串及其他时间类型暂不采集键域，不借助有损浮点转换建立证明。来源端点校验类型域、顺序、空/NULL统计与可容纳NDV；快照和字段身份约束保持。
+
+Project 的直接别名、Sort/window 及分组键可保留包含实际非 NULL 值的域；Filter 后端点标 upper，表示包含范围，不冒充实际极值。支持直接列与整数字面量或 ISO 四位年份有限 DATE 字面量的 `< <= > >=`，反向比较同样支持；同列 AND 范围先求区间交集。区间内按离散整数/日期的均匀分布估计；端点外、矛盾区间和 NULL 比较可证明空，覆盖整个域时按已知非 NULL 数处理。精确比较用于证明，浮点仅用于点估计，UINT64/INT64 边界不溢出；稀疏值域、相关条件和频率仍可能导致估计误差。跨列范围/OR/其他组合仍沿既有保守独立性或未知回退。
+
+`IS DISTINCT FROM` / `IS NOT DISTINCT FROM` 的列-常量估计按 NULL 域区分；普通不等值不匹配 NULL，而 DISTINCT FROM 非 NULL 常量保留 NULL。常量等值在已知域外可证明零，NULL 安全不等值在域外保留整袋。只有已证明的行数上界为0才升级为空事实，点估计0不等于精确空。
+
+### Join 的 NULL 与保留侧
+
+直接列普通/NULL安全等值 InnerJoin 的点估计为非 NULL 行数乘积 / 较大NDV，再按各 NULL 安全键加 `left_nulls*right_nulls`；多键仍取最有选择性键，不假设多个相关键独立。已知域不相交或某侧精确NDV为0时，普通匹配可证明零；仅一个 NULL 安全键且非 NULL 域无匹配时，已知精确 NULL 数可给出精确 NULL 匹配数。NULL-only 输出键的 NDV为0、NULL数等于输出行数。残余/计算键保留未知回退，不因此开放新的SQL准入。
+
+LEFT/RIGHT 的点估计为 `max(preserved_rows, inner_matches)`；FULL 为 `max(L,I)+max(R,I)-I`，均标 estimated。空输入或证明零匹配时按对应保留侧/双方行数求值，只有依据均精确时才标 exact。一般上界为单侧 `preserved_upper*max(other_upper,1)`，FULL 使用经溢出检查的笛卡尔乘积加双方上界；溢出未知。补 NULL 的列清除不再成立的 null_count，即便输入原为非 NULL；确定整列为合成NULL时才给出NDV0及相应NULL数。FULL 不把零匹配误解为整列NULL。一般匹配覆盖率、非等值/复杂条件、Semi/Anti/Mark估计仍保守。
+
+### 有预算的 Join 顺序搜索
+
+`--optimizer-rule cost-based-reorder=on` 默认关闭，父优化器启用、存在固定来源统计且 JoinStrategy=Auto 时运行；显式 Join 策略保留原顺序。先执行原RBO，再对最大的安全 InnerJoin/直接Project 区域进行左深子集动态规划；多个区域受原 max_passes/max_changes 约束。仅支持3～8个关系、普通或NULL安全直接字段等值边，拒绝笛卡尔扩张、残余/本地条件、可失败表达式、显式共享根以及跨外连接/聚合等边界。叶子上的直接投影保持，字段按 `(leaf,field_id)` 定位，不能凭重复字段名关联。
+
+最多256个携带字段、4096次候选尝试，并沿用100000表达式/64深度及现有计划预算；超限、缺失统计、仅有行数上界、成本溢出或无法形成完整连接计划均保留原区域。每个子集保留一个最低预计中间逻辑字节数的左深状态，逐步投影掉不再被后续条件/最终结果需要的字段。估计复用同一个 Join 估计器，不另设相互冲突的模型。叶子读取和最终输出成本不计入排序比较；累计中间字节用检查过的整数相加，只有严格小于原树才改写，平局保持原树。不是完整 bushy DP、CPU/I/O或分布满足成本搜索，单个最优子集状态也不保证所有统计相关性下的全局最优。
+
+改写保留原根ID、公开Schema/表达式顺序和全部条件，私有中间字段重建后经原校验及Dataset/RDD降低。explain 记录关系/状态/候选数量、原/新预计中间字节及叶子顺序；选中图持久化后恢复不重跑搜索。实际切片与验证见[本轮交付记录](../work-items/optimizer-estimates-order.md)。
+
+规则执行阶段、预算/停止状态、强制改写检查及编译期诊断由[规则执行契约](../reference/optimizer-framework.md#规则执行与诊断契约)统一维护；具体RBO/CBO/AQE策略及默认值沿本页既有范围。诊断不取得计划有效性、输出选择或恢复权威。

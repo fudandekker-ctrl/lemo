@@ -16,7 +16,10 @@ struct NetworkServer::Impl {
     std::atomic<uint64_t> files_sent{0}, bytes_sent{0};
     std::mutex mutex;
     std::condition_variable rpc_ready;
-    std::deque<int> connections;
+    struct Connection { int fd; bool reusable = false; std::chrono::steady_clock::time_point idle_since{}; };
+    std::deque<Connection> connections;
+    std::vector<Connection> idle;
+    size_t reusable_connections = 0; // Reserved at negotiation; at most 32, including active ones.
     struct Artifact { fs::path file; size_t readers = 0; bool retiring = false; };
     std::map<std::string, Artifact> objects;
     std::function<void(const std::string &)> artifact_drained;
@@ -43,6 +46,7 @@ struct NetworkServer::Impl {
     Impl(Endpoint bind, const std::string &advertise, fs::path directory,
          std::function<std::string(const std::string &)> service_handler)
         : root(fs::absolute(directory).lexically_normal()), service(std::move(service_handler)) {
+        idle.reserve(32);
         fs::create_directories(root);
         fs::create_directories(root / ("session-" + session) / "tasks");
         int stop_pair[2];
@@ -50,6 +54,10 @@ struct NetworkServer::Impl {
         stop_reader.fd = stop_pair[0]; stop_writer.fd = stop_pair[1];
         require(fcntl(stop_reader.fd, F_SETFD, FD_CLOEXEC) == 0 &&
                 fcntl(stop_writer.fd, F_SETFD, FD_CLOEXEC) == 0, "cannot protect server stop descriptors");
+        require(fcntl(stop_reader.fd,F_SETFL,O_NONBLOCK)==0 && fcntl(stop_writer.fd,F_SETFL,O_NONBLOCK)==0,"cannot configure server wake signal");
+#ifdef SO_NOSIGPIPE
+        int no_signal=1;setsockopt(stop_writer.fd,SOL_SOCKET,SO_NOSIGPIPE,&no_signal,sizeof(no_signal));
+#endif
         listener.fd = ::socket(AF_INET, SOCK_STREAM, 0);
         require(listener.fd >= 0, "cannot create listening socket");
         fcntl(listener.fd, F_SETFD, FD_CLOEXEC);
@@ -73,10 +81,17 @@ struct NetworkServer::Impl {
         header(fd, status, message.size());
         send_all(fd, message.data(), message.size());
     }
-    void handle(int fd) {
+    void handle(int fd,bool &reusable,bool &request_complete,bool &file_response_started) {
         const auto packet = read_header(fd);
         const auto payload = body(fd, packet.second);
-        if (packet.first == health_command) { reply(fd, 0, session); return; }
+        request_complete=true;
+        if(packet.first==health_command) {
+            if(payload==reuse_probe) {
+                {std::lock_guard<std::mutex> lock(mutex);if(!reusable && reusable_connections<32){++reusable_connections;reusable=true;}}
+                if(reusable){reply(fd,0,reuse_probe);return;}
+            }
+            reply(fd,0,session);return;
+        }
         if (packet.first == process_command) {
             require(payload.empty(), "process info requires empty payload");
             reply(fd, 0, "CSPARK_PROCESS 1 " + std::to_string(getpid()) + " " + session);
@@ -106,6 +121,7 @@ struct NetworkServer::Impl {
             require(bool(source), "artifact unavailable");
             auto remaining = fs::file_size(file);
             const auto total = remaining;
+            file_response_started=true;
             header(fd, 0, remaining);
             char buffer[65536];
             while (remaining) {
@@ -125,35 +141,61 @@ struct NetworkServer::Impl {
     void start() {
         for (int i = 0; i < 6; ++i) rpc_threads.emplace_back([this] {
             while (true) {
-                int fd;
+                Connection connection;
                 {
                     std::unique_lock<std::mutex> lock(mutex);
-                    rpc_ready.wait(lock, [&] { return stopping || !connections.empty(); });
-                    if (stopping && connections.empty()) return;
-                    fd = connections.front(); connections.pop_front();
+                    rpc_ready.wait(lock,[&]{return stopping || !connections.empty();});
+                    if(stopping && connections.empty())return;
+                    connection=connections.front();connections.pop_front();
                 }
-                Socket socket(fd);
-                configure(fd, 3000);
-                try { handle(fd); }
-                catch (const NetworkError &) {} // A broken stream must close, never append an error frame to file bytes.
-                catch (const std::exception &error) { try { reply(fd, 1, error.what()); } catch (...) {} }
+                Socket socket(connection.fd);configure(socket.fd,3000);
+                bool complete=false,file_response=false,replied=false;
+                try {handle(socket.fd,connection.reusable,complete,file_response);replied=true;}
+                catch(const NetworkError &) {} // Partial streams are discarded, never reused.
+                catch(const std::exception &error) {
+                    if(!file_response)try{reply(socket.fd,1,error.what());replied=complete;}catch(...){}
+                }
+                std::lock_guard<std::mutex> lock(mutex);
+                if(connection.reusable) {
+                    if(replied && !stopping) {
+                        connection.idle_since=std::chrono::steady_clock::now();idle.push_back(connection);socket.fd=-1;
+                        char wake=1;
+#ifdef MSG_NOSIGNAL
+                        (void)send(stop_writer.fd,&wake,1,MSG_DONTWAIT|MSG_NOSIGNAL);
+#else
+                        (void)send(stop_writer.fd,&wake,1,MSG_DONTWAIT);
+#endif
+                    }else --reusable_connections;
+                }
             }
         });
-        accept_thread = std::thread([this] {
-            while (!stopping) {
-                pollfd events[2]{{listener.fd, POLLIN, 0}, {stop_reader.fd, POLLIN, 0}};
-                if (poll(events, 2, 100) <= 0) continue;
-                if (stopping || events[1].revents) break;
-                if (!(events[0].revents & POLLIN)) continue;
-                const int fd = accept(listener.fd, nullptr, nullptr);
-                if (fd < 0) continue;
-                // BSD may inherit O_NONBLOCK; RPC handlers use blocking timed I/O.
-                const int flags = fcntl(fd, F_GETFL, 0);
-                if (flags < 0 || fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) < 0 ||
-                    fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) { close(fd); continue; }
+        accept_thread=std::thread([this] {
+            std::vector<pollfd> events;events.reserve(34);
+            while(!stopping) {
+                events.clear();events.push_back({listener.fd,POLLIN,0});events.push_back({stop_reader.fd,POLLIN,0});
+                {std::lock_guard<std::mutex> lock(mutex);for(const auto &c:idle)events.push_back({c.fd,POLLIN,0});}
+                const auto ready=poll(events.data(),events.size(),100);
+                if(stopping)break;
+                if(ready<0 && errno==EINTR)continue;
+                if(ready<0)continue;
+                if(events[1].revents){char buffer[128];while(recv(stop_reader.fd,buffer,sizeof(buffer),MSG_DONTWAIT)>0){}}
+                {
+                    std::lock_guard<std::mutex> lock(mutex);const auto now=std::chrono::steady_clock::now();
+                    for(auto it=idle.begin();it!=idle.end();) {
+                        const auto event=std::find_if(events.begin()+2,events.end(),[&](const auto &e){return e.fd==it->fd;});
+                        if(now-it->idle_since>=std::chrono::seconds(30)) {close(it->fd);--reusable_connections;it=idle.erase(it);}
+                        else if(event!=events.end() && event->revents && connections.size()<32) {
+                            connections.push_back(*it);it=idle.erase(it);rpc_ready.notify_one();
+                        }else ++it;
+                    }
+                }
+                if(!(events[0].revents&POLLIN))continue;
+                const int fd=accept(listener.fd,nullptr,nullptr);if(fd<0)continue;
+                const int flags=fcntl(fd,F_GETFL,0);
+                if(flags<0 || fcntl(fd,F_SETFL,flags&~O_NONBLOCK)<0 || fcntl(fd,F_SETFD,FD_CLOEXEC)<0){close(fd);continue;}
                 std::lock_guard<std::mutex> lock(mutex);
-                if (stopping || connections.size() >= 32) close(fd);
-                else { connections.push_back(fd); rpc_ready.notify_one(); }
+                if(stopping || connections.size()>=32)close(fd);
+                else {connections.push_back({fd});rpc_ready.notify_one();}
             }
         });
         const auto temporary = root / "endpoint.tmp";
@@ -171,7 +213,8 @@ struct NetworkServer::Impl {
     }
     ~Impl() {
         stop(); join();
-        for (int fd : connections) close(fd);
+        for(const auto &c:connections)close(c.fd);
+        for(const auto &c:idle)close(c.fd);
     }
 };
 NetworkServer::NetworkServer(Endpoint bind, std::string host, fs::path root,

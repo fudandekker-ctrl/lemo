@@ -14,6 +14,10 @@
 
 | 能力 | Spark 源码入口 | 当前实现/边界 | 验证入口与限制 |
 |---|---|---|---|
+| NULL/范围/Outer估计与Join顺序 | statsEstimation/{Filter,Join}Estimation.scala；optimizer/CostBasedJoinReorder.scala | 整数/有限DATE域，NULL安全匹配，LEFT/RIGHT/FULL保留侧；opt-in 3～8关系左深子集DP | [契约](../design/data-description.md#estimation-and-join-order)与[记录](../work-items/optimizer-estimates-order.md)；不含直方图、一般非等值/semi/anti、bushy或CPU/I/O全成本搜索 |
+| RBO/CBO/AQE 后续切片 | optimizer/RemoveRedundantSorts.scala、plans/logical/statsEstimation/{Join,Aggregate}Estimation.scala；SparkStrategies.JoinSelection；DynamicJoinSelection.scala | opt-in 相邻相同字段 Sort 清理及传输成本 Join 选择；普通 InnerJoin/分组估计；AQE 子规则开关和稀疏广播抑制 | [契约](../design/data-description.md#optimizer-rbo-cbo-aqe)与[本轮记录](../work-items/optimizer-rbo-cbo-aqe.md)；有界能力不等于完整 Spark CBO/AQE |
+| 来源列统计与 Project/Filter 估计 | plans/logical/statsEstimation/ProjectEstimation.scala、FilterEstimation.scala、EstimationUtils.scala | 显式本地 Parquet 精确 NDV/NULL/变长宽度；别名与安全有界估计，缺失未知；默认仅 explain；opt-in 成本选择见上一行 | [契约](../design/data-description.md#来源统计与中间关系估计)与[验收](../work-items/source-statistics.md)；Join/Aggregate 增量见上一行；sketch 或统计持久化未实现 |
+| 首个 RBO 规则切片 | optimizer/Optimizer.scala（CombineFilters、PushPredicateThroughJoin、ColumnPruning）、optimizer/joins.scala（ReorderJoin） | 单消费者安全 Filter 合并、InnerJoin 谓词下推、列需求传播和最多16叶关系的规则重排；四项默认开启，求值/共享/算子边界见[设计](../design/data-description.md#首个-rbo-规则切片)；不增加 SQL 准入或 CBO/AQE 能力 | bound_plan、typed_execution 新反例及现有 SQL/分布式场景；实际制品结果见[RBO 首片记录](../work-items/rbo-first-slice.md) |
 | SMALLINT/INTEGER/BIGINT/DECIMAL/REAL/DOUBLE/BOOLEAN/DATE/VARCHAR | expressions/cast.scala、arithmetic.scala | 公共 DataType、typed expression、PG OID/typmod 与 Parquet；v21 SMALLINT[11/11与resident通过](../work-items/architecture-evolution.md#smallint-v21)，v22 REAL见[专项记录](../work-items/architecture-evolution.md#float32-v22)，DECIMAL ≤38 | typed_execution、pg_resident；继续补类型组合与精度错误 |
 | UUID | 固定DuckDB原生UUID；Spark机制仍用于分布式执行 | LocalPlan v40、公共Uuid/PG OID2950、Parquet/native和已有键算子接入；一般文本CAST/生成函数/外部格式未开放 | [独立验收](../work-items/uuid-type.md)，验证结果与范围以记录为准 |
 | TINYINT / UTINYINT / USMALLINT / UINTEGER / UBIGINT | 固定DuckDB原生整数值域 | LocalPlan v44、Catalog/Parquet/native；PG扫描明确拓宽为SMALLINT/SMALLINT/INTEGER/BIGINT/NUMERIC(20,0)，保留原来源类型；PG后续表达式按拓宽后的域计算 | [批量验收](../work-items/integer-types.md) |
@@ -140,3 +144,13 @@ searched CASE、COALESCE、AND/OR/NOT内的生成嵌套标量基数状态已按�
 LocalPlan v67新增切片边界消费守卫，Worker/协议及PG签名桥已闭环，直接守卫通过Portal参数与custom/generic缓存检查；受控纯等值相关参数化切片已接入，custom/generic下106条PG结果及34条错误检查通过，另有精度/缓存撤权检查。其余边界不外推为支持，见[协议契约](../reference/protocols/task.md#localplan-v67-切片边界消费守卫)。
 
 LocalPlan v68消费守卫已接入受控嵌套参数切片：保持基数、负OFFSET、负LIMIT类别，普通标量中间关系按前两条生产结果选择首错，条件需求与空域保留；受控Sort按实际PG custom/generic计划区分全输入、前缀及无需求；普通DISTINCT已接HashAggregate/完整Sort输入的多类别提升，候选去重基数独立含NULL；受控等值相关全局COUNT/MIN/MAX及相关键固定的GROUP BY已接可失败聚合的参数/FILTER及HAVING，多个聚合在能恢复实际PG transition身份时按原生产位置及transition位置选首错，保持全局COUNT0与空分组标量NULL的区别；结果CASE/常量COALESCE/严格NULL在同次PG消去证明与实际计划共同确认后可不消费聚合；独立总性HAVING合取项已按PG规则复制到原生产输入并保留结果过滤，FALSE/NULL避免消费输入且不造全局空聚合结果行；外部BOOLEAN参数与无独立控制的总性聚合谓词OR已保留聚合后需求及同次原生transition证明；总性CASE/COALESCE/严格NULL混合HAVING已接同次常量化与实际恒假输入Result证明，保留generic消费及仅输出恒假的输入错误；纯外层行的独立总性HAVING已按关联域控制候选与最终错误守卫，保留FALSE/NULL不消费输入及空组区别，候选生产关系与状态仍整体校验总性；只有HAVING关联的封闭总性全局聚合候选已接既有InitPlan零/一行结果，外部非递归CTE按声明域递归证明无行依赖且整体验证总性后也可作候选来源，保留物化与共享关系，整数字段/外部参数到NUMERIC的完整值域扩宽也进入总性证明；普通GROUP BY的总性本层HAVING合取项已在原始生产赋号前移入输入WHERE，保留分组集及剩余聚合HAVING的需求边界；固定关联分组的完整键表达式已接聚合外结果CASE及混合HAVING控制，保持输入错误与custom/generic需求绑定，显式分组WHERE恒假/NULL的零组需求已接同次原生证明；未证明消去的缺失身份、不一致transition、未证明的混合HAVING需求域、含聚合的混合外层行HAVING/未证明的分组域/非总性谓词、非固定分组/分组集/窗口/集合、流式去重及未证明的需求域仍待补。见[有序状态契约](../reference/sql-foundations.md#嵌套参数切片的有序错误状态)、[协议契约](../reference/protocols/task.md#localplan-v68-延迟错误状态消费)和[验证记录](../work-items/sql-foundations.md)。
+
+统计基础优先完善：默认本地页脚低成本采集、独立未知与来源标记、信息不全时的证明/估计及成本回退，见[统计信息策略](../reference/optimizer-statistics.md)和[本轮交付](../work-items/statistics-information-policy.md)。高成本全袋分析仍需显式开启。
+
+优化器框架与策略分开推进：本轮完成[RBO/CBO/AQE源码审计与13条代表查询估计对照](../work-items/optimizer-framework-audit.md)，未新增生产策略；框架优先级和后续验收见[框架参考](../reference/optimizer-framework.md)。
+
+规则执行与诊断框架已推进：三阶段、统一内置逻辑描述、预算/停止原因、有界事件及强制校验，未扩展具体策略。契约见[框架参考](../reference/optimizer-framework.md#规则执行与诊断契约)，实际验证见[交付记录](../work-items/optimizer-rule-execution.md)。
+
+CBO候选框架已接入纯Hash/Broadcast评估、统计前提/成本单位/接受拒绝原因及原Join顺序搜索的有界汇总，策略/模型/阈值保持原范围。见[候选契约](../reference/optimizer-framework.md#cbo候选决策与诊断契约)与[实际验收](../work-items/cbo-candidate-decisions.md)。
+
+AQE候选、核验与激活诊断已接入，保持原策略/优先级，补充有界事件、阶段结果与独立advisory文件；不声称原子安装或以诊断重放。契约见[master参考](../design/master.md#aqe-候选核验和激活诊断)，验证见[本轮记录](../work-items/aqe-candidate-lifecycle.md)。

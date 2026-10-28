@@ -62,10 +62,11 @@ bool run_cluster_cli(int argc,char **argv) {
     if (argc<2) return false;
     const std::string command=argv[1];
     if (command=="coordinator-serve") {
-        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --table NAME=FILE | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--sql-compat on] [--aqe on|off] [--projection-normalization on|off]");
+        require(argc>=6 && (argc-4)%2==0,"coordinator-serve HOST:PORT ROOT --table NAME=FILE | --catalog-table NAME=TABLE | --internal-table NAME=TABLE --catalog ENDPOINT --internal-warehouse ROOT [--frontend-role ROLE] [--sql-compat on] [--aqe on|off] [--projection-normalization on|off] [--analyze-statistics on|off] [--aqe-rule NAME=on|off]");
         const auto bind=bind_endpoint(argv[2]);std::string advertise=bind.host;
         cspark::NetworkOptions execution_options;
         cspark::RelationalOptimizerOptions optimizer;
+        bool analyze_statistics = false;
         cspark::TableCatalog tables;std::map<std::string,std::string> catalog_tables;
         std::optional<cspark::Endpoint> catalog_endpoint;bool iceberg_metadata=false;
         std::set<std::string> internal_tables;fs::path internal_warehouse;
@@ -73,12 +74,22 @@ bool run_cluster_cli(int argc,char **argv) {
         for(int i=4;i<argc;i+=2) {
             const std::string option=argv[i],value=argv[i+1];
             if(option=="--advertise-host")advertise=value;
+            else if(option=="--analyze-statistics") {
+                require(value=="on" || value=="off","--analyze-statistics requires on or off");
+                analyze_statistics=value=="on";
+            }
             else if(option=="--optimizer-rule") {
                 const auto equal=value.find('=');require(equal!=std::string::npos,"--optimizer-rule requires NAME=on|off");
                 const auto state=value.substr(equal+1);require(state=="on" || state=="off","--optimizer-rule requires NAME=on|off");
                 cspark::set_optimizer_rule(optimizer,value.substr(0,equal),state=="on");
             }
             else if(option=="--projection-normalization"){require(value=="on" || value=="off","--projection-normalization requires on or off");optimizer.projection_normalization=value=="on";}
+        else if (option == "--aqe-rule") {
+            const auto equal = value.find('=');
+            if (equal == std::string::npos || (value.substr(equal+1) != "on" && value.substr(equal+1) != "off"))
+                throw std::invalid_argument("--aqe-rule requires NAME=on|off");
+            cspark::set_adaptive_rule(execution_options.aqe_rules, value.substr(0,equal), value.substr(equal+1)=="on");
+        }
             else if(option=="--aqe"){require(value=="on" || value=="off","--aqe requires on or off");execution_options.aqe_enabled=value=="on";}
             else if(option=="--catalog")catalog_endpoint=cspark::Endpoint::parse(value);
             else if(option=="--metadata"){catalog_endpoint=cspark::Endpoint::parse(value);iceberg_metadata=true;}
@@ -113,7 +124,8 @@ bool run_cluster_cli(int argc,char **argv) {
         require(catalog_tables.empty() || bool(catalog_endpoint),"Catalog tables require --catalog");
         require(internal_tables.empty() || (!iceberg_metadata && !internal_warehouse.empty()),"internal tables require --catalog and --internal-warehouse");
         scan.validate();
-        for(auto &entry:tables)entry.second=cspark::discover_parquet_table(entry.second.files);
+        require(!analyze_statistics || !tables.empty(),"--analyze-statistics on requires a local --table source");
+        for(auto &entry:tables)entry.second=cspark::discover_parquet_table(entry.second.files,analyze_statistics);
         const auto authorize=[roles](const std::string &principal){require(roles.count(principal),"frontend role not authorized");};
         const auto resolve=[tables,catalog_tables,catalog_endpoint,extensions,iceberg_metadata,internal_tables](const std::string &name,std::optional<int64_t> revision) {
             const auto local=tables.find(name);
@@ -133,7 +145,7 @@ bool run_cluster_cli(int argc,char **argv) {
         cspark::ClusterCompiler compiler;
         if(sql_compat) {
             require(catalog_tables.empty(),"SQL compatibility compiler only supports explicit local tables");
-            compiler=[tables,scan,optimizer](const std::string &sql,uint32_t partitions){return cspark::lower_bound_plan(cspark::bind_sql(sql,tables),tables,partitions,cspark::JoinStrategy::Auto,scan,optimizer);};
+            compiler=[tables,scan,optimizer](const std::string &sql,uint32_t partitions){return cspark::compile_feedback_query(cspark::bind_sql(sql,tables),tables,partitions,cspark::JoinStrategy::Auto,scan,optimizer);};
         }
         std::vector<cspark::ClusterCatalogSource> source_catalogs;
         if(iceberg_metadata)for(const auto &entry:catalog_tables)
@@ -146,7 +158,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 };
                 if(const auto *relations=cspark::bound_relations(plan))for(const auto &relation:*relations)add(relation.table,relation.definition.snapshot);
                 else add(plan.source_name,plan.snapshot);
-                return cspark::lower_bound_plan(plan,fixed,partitions,cspark::JoinStrategy::Auto,scan,optimizer);
+                return cspark::compile_feedback_query(plan,fixed,partitions,cspark::JoinStrategy::Auto,scan,optimizer);
             };
         cspark::ClusterQueryService service(bind,advertise,argv[3],std::move(compiler),execution_options,5000,
             lower,consumption,[resolve,authorize](const std::vector<std::string> &names,const std::string &principal) {
@@ -164,7 +176,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 require(base.table_id==target.snapshot->table_id && base.metadata_uri==target.snapshot->metadata_uri &&
                         base.schema==target.source_schema && base.revision==target.snapshot->snapshot_id,"fixed INSERT target changed");
                 cspark::InternalTableFormat{}.plan(base,cspark::LocalFileIO{});
-                auto plan=lower(statement.query,partitions,principal);
+                auto plan=lower(statement.query,partitions,principal).plan;
                 cspark::append_internal_table_sink(plan,base.schema);
                 return cspark::PreparedClusterWrite{std::move(plan),
                     [base,operation,catalog_endpoint,internal_warehouse](const std::vector<cspark::ResultManifest> &selected,const std::string &query) {

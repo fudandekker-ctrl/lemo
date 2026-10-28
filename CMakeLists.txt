@@ -70,11 +70,11 @@ cspark_module(cspark_worker src/worker/worker.cpp src/worker/task_execution.cpp 
   src/worker/server.cpp src/worker/registration.cpp src/worker/shuffle_io.cpp)
 target_link_libraries(cspark_worker PUBLIC cspark_worker_client cspark_storage)
 cspark_module(cspark_master_planning src/master/planning/legacy.cpp src/master/planning/defaults.cpp src/master/planning/logical.cpp
-  src/master/planning/bound_plan.cpp src/master/planning/relational.cpp src/master/planning/relational_optimizer.cpp src/master/planning/bound_aggregation.cpp src/master/planning/dataset.cpp src/master/planning/compute_graph.cpp src/master/planning/rdd.cpp src/master/planning/output.cpp)
+  src/master/planning/bound_plan.cpp src/master/planning/relational.cpp src/master/planning/relational_optimizer.cpp src/master/planning/relational_statistics.cpp src/master/planning/optimizer_feedback.cpp src/master/planning/bound_aggregation.cpp src/master/planning/dataset.cpp src/master/planning/compute_graph.cpp src/master/planning/rdd.cpp src/master/planning/output.cpp src/master/query/stage_statistics.cpp)
 target_link_libraries(cspark_master_planning PUBLIC cspark_plan)
 cspark_module(cspark_master src/master/cluster/registry.cpp src/master/query/query_service.cpp
     src/master/query/result_cursor.cpp
-  src/master/query/coordinator.cpp src/master/query/stage_outputs.cpp src/master/query/output_tracker.cpp src/master/query/shuffle_manager.cpp src/master/query/materialization.cpp src/master/query/stage_statistics.cpp src/master/query/stage_execution.cpp src/master/query/dag_scheduler.cpp
+  src/master/query/coordinator.cpp src/master/query/stage_outputs.cpp src/master/query/output_tracker.cpp src/master/query/shuffle_manager.cpp src/master/query/materialization.cpp src/master/query/optimizer_feedback.cpp src/master/query/stage_execution.cpp src/master/query/dag_scheduler.cpp
   src/master/scheduling/local_scheduler.cpp src/master/scheduling/scheduling.cpp src/master/scheduling/task_scheduler.cpp src/master/scheduling/task_set_manager.cpp src/master/scheduling/scheduler_backend.cpp src/master/scheduling/fifo_queue.cpp src/master/recovery/attempt_checkpoint.cpp
   src/master/recovery/coordinator_checkpoint.cpp src/master/recovery/execution_context.cpp)
 target_link_libraries(cspark_master PUBLIC cspark_master_planning cspark_worker_client cspark_executor)

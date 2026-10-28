@@ -44,6 +44,8 @@
 
 历史快照和退役资料由[历史索引](history/README.md)查询。历史记录可说明当时为什么这样做，但不覆盖当前契约，也不能拼接成最新制品一次完整回归。
 
+统计信息的清单、采集成本与未知回退统一维护于[统计信息策略](reference/optimizer-statistics.md)。
+
 ## 目录职责
 
 | 位置 | 唯一职责 | 不承载 |
@@ -59,6 +61,8 @@
 | `work-items/` | 固定基线工作项、源码分析、交付与集成证据 | 当前架构或下一任务授权 |
 | `history/` | 退役入口、旧路线、综合历史与整理前快照 | 当前支持范围和有效操作入口 |
 
+优化器现有策略、Spark 4.0.1 对照与后续依赖见[迁移顺序](development/optimizer-strategy-migration.md)。
+
 ## 接口与语义参考
 
 - [BoundPlan](reference/protocols/bound-plan.md)、[执行计划](reference/protocols/execution-plan.md)、[Task/LocalPlan/Result](reference/protocols/task.md)。
@@ -70,7 +74,7 @@
 ## 部署和操作指南
 
 - 服务：[frontend](guides/deployment/frontend.md)、[集群](guides/deployment/cluster.md)、[Worker](guides/deployment/worker.md)、[控制台](guides/deployment/console.md)。
-- [优化开关手册](guides/deployment/cluster.md#优化开关使用手册)：19 项编译规则、默认值、配置与回退。
+- [优化开关手册](guides/deployment/cluster.md#优化开关使用手册)：23 项编译规则、默认值、配置与回退。
 - 查询与恢复：[SQL](guides/sql.md)、[执行续跑和发布核对](guides/recovery.md)。
 - 表：[内部表](guides/tables/internal.md)、[外部目录](guides/tables/external-catalog.md)、[Iceberg](guides/tables/iceberg.md)、[Hudi/普通文件表](guides/tables/open-tables.md)。
 - 存储：[S3](guides/storage/s3.md)、[HDFS](guides/storage/hdfs.md)。
