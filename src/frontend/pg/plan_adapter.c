@@ -762,7 +762,7 @@ static QueryScope *cte_scope(QueryScope *scope,RangeTblEntry *r) {
     if(r->self_reference)cspark_pg_unsupported("recursive CTE reference unsupported");
     for(Index level=0;level<r->ctelevelsup;++level){scope=scope->parent;if(!scope)cspark_pg_unsupported("invalid CTE scope level");}
     foreach(cell,scope->ctes){QueryScope *body=lfirst(cell);if(!strcmp(body->cte_name,r->ctename))return body;}
-    cspark_pg_unsupported("unbound CTE scope");return NULL;
+    cspark_pg_unsupported(psprintf("unbound CTE scope: %s at level %u",r->ctename,r->ctelevelsup));return NULL;
 }
 static QueryScope *query_scope(Query *query,QueryScope *parent,int depth) {
     QueryScope *scope;ListCell *cell;int index=0;
@@ -1916,7 +1916,7 @@ static Node *bind_sort_demand(Node *node,void *opaque) {
     }
     return expression_tree_mutator(node,bind_sort_demand,opaque);
 }
-typedef struct DecorrelateContext {Query *outer;bool after_group;const CorrelationScope *scope;List **group_checks;List *sort_demands;bool require_pure_rhs;} DecorrelateContext;
+typedef struct DecorrelateContext {Query *outer;bool after_group;const CorrelationScope *scope;List **group_checks;List *sort_demands;bool require_pure_rhs;Query *domain_input;} DecorrelateContext;
 /* EXISTS over a pure comparison can use the existing quantified mark path:
  * outer OP ANY(inner) IS TRUE discards UNKNOWN exactly like EXISTS's WHERE.
  * The subquery retains its relational source and local filters. */
@@ -2768,7 +2768,360 @@ static bool external_candidate_binding(Node *node,void *opaque) {
     if(IsA(node,Aggref) && ((Aggref *)node)->agglevelsup>(unsigned)context->depth)return true;
     return expression_tree_walker(node,external_candidate_binding,opaque);
 }
-static Node *decorrelate_scalar(Node *node,void *opaque) {
+/* Compile-time parameter domains, adapted from Spark 4.0.1
+ * DecorrelateInnerQuery and DuckDB 1.4.3 FlattenDependentJoins. The output
+ * is ordinary bound relations, not a second planner or a runtime Apply. */
+typedef struct DomainReferences {List *fields;unsigned depth;bool invalid;} DomainReferences;
+static bool domain_references(Node *node,void *opaque) {
+    DomainReferences *refs=opaque;if(!node)return false;check_stack_depth();
+    if(IsA(node,Query)){++refs->depth;query_tree_walker((Query *)node,domain_references,refs,0);--refs->depth;return false;}
+    if(IsA(node,Var)){Var *v=(Var *)node;
+        if(v->varlevelsup>refs->depth)refs->invalid=true;
+        if(v->varlevelsup==refs->depth){
+            if(v->varattno<=0 || v->varno<=0){refs->invalid=true;return false;}
+            Var *field=copyObject(v);field->varlevelsup=0;
+            if(!list_member(refs->fields,field))refs->fields=lappend(refs->fields,field);
+        }return false;
+    }
+    return expression_tree_walker(node,domain_references,refs);
+}
+static TargetEntry *domain_target(Query *query,Node *value,const char *name) {
+    TargetEntry *entry=makeTargetEntry((Expr *)value,list_length(query->targetList)+1,pstrdup(name),false);
+    query->targetList=lappend(query->targetList,entry);return entry;
+}
+static SortGroupClause *domain_group(Query *query,TargetEntry *entry) {
+    unsigned reference=0;ListCell *cell;foreach(cell,query->targetList){TargetEntry *target=lfirst(cell);if(target->ressortgroupref>reference)reference=target->ressortgroupref;}
+    if(!entry->ressortgroupref)entry->ressortgroupref=reference+1;
+    SortGroupClause *key=makeNode(SortGroupClause);Oid lt,eq;
+    get_sort_group_operators(exprType((Node *)entry->expr),true,true,false,&lt,&eq,NULL,&key->hashable);
+    key->tleSortGroupRef=entry->ressortgroupref;key->eqop=eq;key->sortop=lt;return key;
+}
+static Index domain_source(Query *query,Query *source,const char *name) {
+    RangeTblEntry *r=makeNode(RangeTblEntry);List *names=NIL;ListCell *cell;
+    foreach(cell,source->targetList){TargetEntry *entry=lfirst(cell);if(!entry->resjunk)names=lappend(names,makeString(pstrdup(entry->resname)));}
+    IncrementVarSublevelsUp((Node *)source,1,1);
+    r->rtekind=RTE_SUBQUERY;r->subquery=source;r->inFromCl=true;r->eref=makeAlias(pstrdup(name),names);
+    query->rtable=lappend(query->rtable,r);return list_length(query->rtable);
+}
+static Var *domain_column(Query *source,Index relation,int position) {
+    TargetEntry *entry=get_tle_by_resno(source->targetList,position);Node *value=(Node *)entry->expr;
+    return makeVar(relation,position,exprType(value),exprTypmod(value),exprCollation(value),0);
+}
+static Node *domain_equal(Node *left,Node *right) {
+    Oid eq;get_sort_group_operators(exprType(left),false,true,false,NULL,&eq,NULL,NULL);
+    DistinctExpr *distinct=(DistinctExpr *)make_opclause(eq,BOOLOID,false,(Expr *)left,(Expr *)right,InvalidOid,exprCollation(left));
+    NodeSetTag(distinct,T_DistinctExpr);distinct->opfuncid=get_opcode(eq);return (Node *)make_notclause((Expr *)distinct);
+}
+static Query *domain_query(void) {
+    Query *query=makeNode(Query);query->commandType=CMD_SELECT;query->querySource=QSRC_ORIGINAL;query->canSetTag=false;
+    query->jointree=makeFromExpr(NIL,NULL);return query;
+}
+static RangeTblRef *domain_ref(Index relation) {RangeTblRef *ref=makeNode(RangeTblRef);ref->rtindex=relation;return ref;}
+/* Remove structural barriers only in a private safety proof. Every original
+ * expression remains subject to the existing totality/ACL/type checks. */
+static Node *domain_safety_copy(Node *node,void *opaque) {
+    bool *safe=opaque;if(!node)return NULL;check_stack_depth();
+    if(IsA(node,Query)){Query *q=copyObject((Query *)node);
+        if(q->groupingSets || q->hasSubLinks || q->hasTargetSRFs || q->hasRecursive || q->hasModifyingCTE || q->rowMarks || q->hasRowSecurity)*safe=false;
+        if((q->limitCount && !integer_series_fixed_argument(q->limitCount)) || (q->limitOffset && !integer_series_fixed_argument(q->limitOffset)))*safe=false;
+        q->limitCount=NULL;q->limitOffset=NULL;q->setOperations=NULL;
+        return (Node *)query_tree_mutator(q,domain_safety_copy,safe,QTW_DONT_COPY_QUERY);
+    }
+    if(IsA(node,WindowFunc) && !((WindowFunc *)node)->winagg){
+        WindowFunc *window=(WindowFunc *)node;char *name=get_func_name(window->winfnoid);
+        if(!window->args && get_func_namespace(window->winfnoid)==PG_CATALOG_NAMESPACE && name &&
+           (!strcmp(name,"row_number") || !strcmp(name,"rank") || !strcmp(name,"dense_rank") || !strcmp(name,"percent_rank") || !strcmp(name,"cume_dist")))
+            return (Node *)makeNullConst(window->wintype,-1,window->wincollid);
+        *safe=false;return (Node *)makeNullConst(window->wintype,-1,window->wincollid);
+    }
+    if(IsA(node,WindowFunc) && ((WindowFunc *)node)->winagg){
+        WindowFunc *window=(WindowFunc *)node;Aggref *aggregate=makeNode(Aggref);
+        aggregate->aggfnoid=window->winfnoid;aggregate->aggtype=window->wintype;aggregate->aggkind='n';aggregate->aggsplit=AGGSPLIT_SIMPLE;
+        ListCell *cell;foreach(cell,window->args)aggregate->args=lappend(aggregate->args,makeTargetEntry((Expr *)domain_safety_copy(lfirst(cell),safe),list_length(aggregate->args)+1,NULL,false));
+        aggregate->aggfilter=(Expr *)domain_safety_copy((Node *)window->aggfilter,safe);return (Node *)aggregate;
+    }
+    return expression_tree_mutator(node,domain_safety_copy,opaque);
+}
+typedef struct DomainMap {List *fields;Index relation;unsigned level;List *columns;} DomainMap;
+static Node *domain_replace(Node *node,void *opaque) {
+    DomainMap *map=opaque;if(!node)return NULL;if(IsA(node,Query))return copyObject(node);
+    if(IsA(node,Var) && ((Var *)node)->varlevelsup==map->level){Var *field=copyObject((Var *)node);field->varlevelsup=0;int position=1;ListCell *cell;
+        foreach(cell,map->fields){if(equal(field,lfirst(cell)))return map->columns?copyObject(list_nth(map->columns,position-1)):(Node *)makeVar(map->relation,position,field->vartype,field->vartypmod,field->varcollid,0);++position;}
+        cspark_pg_unsupported("missing parameter domain field");
+    }
+    return expression_tree_mutator(node,domain_replace,opaque);
+}
+/* A wrapper preserves the public positions; domain columns are always last. */
+static Query *domain_wrapper(Query *child) {
+    Query *query=domain_query();Index input=domain_source(query,child,"__domain_input");ListCell *cell;
+    query->jointree->fromlist=list_make1(domain_ref(input));
+    foreach(cell,child->targetList){TargetEntry *entry=lfirst(cell);if(!entry->resjunk)domain_target(query,(Node *)domain_column(child,input,entry->resno),entry->resname);}
+    return query;
+}
+static Query *domain_slice(Query *query,int width,int keys,Node *limit,Node *offset,LimitOption option) {
+    if(!limit && !offset)return query;
+    Query *numbered=domain_wrapper(query);WindowClause *window=makeNode(WindowClause);window->winref=1;window->frameOptions=FRAMEOPTION_DEFAULTS;
+    for(int i=0;i<keys;++i)window->partitionClause=lappend(window->partitionClause,domain_group(numbered,get_tle_by_resno(numbered->targetList,width+i+1)));
+    /* Keep hidden ORDER BY expressions until numbering has consumed them. */
+    ListCell *cell;foreach(cell,query->sortClause){SortGroupClause *key=lfirst(cell);TargetEntry *source=NULL;ListCell *target;
+        foreach(target,query->targetList){TargetEntry *entry=lfirst(target);if(entry->ressortgroupref==key->tleSortGroupRef){source=entry;break;}}
+        if(!source)return NULL;TargetEntry *entry=get_tle_by_resno(numbered->targetList,source->resno);
+        SortGroupClause *mapped=copyObject(key);SortGroupClause *identity=domain_group(numbered,entry);mapped->tleSortGroupRef=identity->tleSortGroupRef;window->orderClause=lappend(window->orderClause,mapped);
+    }
+    query->sortClause=NIL;numbered->windowClause=list_make1(window);numbered->hasWindowFuncs=true;
+    int row_slot=list_length(numbered->targetList)+1,rank_slot=row_slot;
+    for(int i=0;i<(option==LIMIT_OPTION_WITH_TIES?2:1);++i){
+        WindowFunc *function=makeNode(WindowFunc);function->winfnoid=LookupFuncName(list_make2(makeString("pg_catalog"),makeString(i?"rank":"row_number")),0,NULL,false);
+        function->wintype=INT8OID;function->winref=1;function->location=-1;domain_target(numbered,(Node *)function,i?"__domain_rank":"__domain_row");if(i)rank_slot=row_slot+1;
+    }
+    Query *selected=domain_wrapper(numbered);Node *zero=nested_error_code(0),*skip=slice_offset(offset),*take=slice_bound_or_null(limit);
+    Node *row=(Node *)domain_column(numbered,1,row_slot),*rank=(Node *)domain_column(numbered,1,rank_slot);
+    NullTest *unlimited=makeNode(NullTest);unlimited->arg=(Expr *)copyObject(take);unlimited->nulltesttype=IS_NULL;
+    Node *end=(Node *)make_opclause(LookupOperName(NULL,list_make1(makeString("+")),NUMERICOID,NUMERICOID,false,-1),NUMERICOID,false,(Expr *)slice_numeric(copyObject(skip)),(Expr *)slice_numeric(copyObject(take)),InvalidOid,InvalidOid);
+    ((OpExpr *)end)->opfuncid=get_opcode(((OpExpr *)end)->opno);
+    selected->jointree->quals=(Node *)make_ands_explicit(list_make4(slice_comparison(copyObject(skip),copyObject(zero),">="),
+        make_orclause(list_make2(copyObject(unlimited),slice_comparison(copyObject(take),copyObject(zero),">="))),
+        slice_comparison(row,copyObject(skip),">"),make_orclause(list_make2(unlimited,slice_comparison(slice_numeric(rank),end,"<=")))));
+    selected->targetList=list_truncate(selected->targetList,width+keys);return selected;
+}
+static Query *domain_visible(Query *query,int visible,int width,int keys) {
+    if(!query || visible==width)return query;
+    Query *result=domain_wrapper(query);List *outputs=NIL;
+    for(int i=0;i<visible;++i)outputs=lappend(outputs,list_nth(result->targetList,i));
+    for(int i=0;i<keys;++i)outputs=lappend(outputs,list_nth(result->targetList,width+i));
+    int position=0;ListCell *cell;foreach(cell,outputs)((TargetEntry *)lfirst(cell))->resno=++position;
+    result->targetList=outputs;return result;
+}
+typedef struct DomainCteName {const char *name;unsigned depth;unsigned references;bool found;} DomainCteName;
+static bool domain_cte_names(Node *node,void *opaque) {
+    DomainCteName *context=opaque;if(!node)return false;
+    if(IsA(node,Query)){Query *query=(Query *)node;ListCell *cell;foreach(cell,query->cteList)if(!strcmp(((CommonTableExpr *)lfirst(cell))->ctename,context->name))context->found=true;
+        return query_tree_walker(query,domain_cte_names,context,0);}
+    return expression_tree_walker(node,domain_cte_names,context);
+}
+static bool domain_cte_bind(Node *node,void *opaque) {
+    DomainCteName *context=opaque;if(!node)return false;
+    if(IsA(node,Query)){++context->depth;query_tree_walker((Query *)node,domain_cte_bind,context,QTW_EXAMINE_RTES_BEFORE);--context->depth;return false;}
+    if(IsA(node,RangeTblEntry)){RangeTblEntry *r=(RangeTblEntry *)node;
+        if(r->rtekind==RTE_CTE && !strcmp(r->ctename,context->name)){r->ctelevelsup=context->depth;++context->references;}return false;}
+    return expression_tree_walker(node,domain_cte_bind,context);
+}
+/* Only CTE ownership shifts when an outer input becomes a CTE definition;
+ * local Vars and join aliases still belong to that input query itself. */
+static bool domain_cte_shift(Node *node,void *opaque) {
+    unsigned *depth=opaque;if(!node)return false;
+    if(IsA(node,Query)){++*depth;query_tree_walker((Query *)node,domain_cte_shift,depth,QTW_EXAMINE_RTES_BEFORE);--*depth;return false;}
+    if(IsA(node,RangeTblEntry)){RangeTblEntry *r=(RangeTblEntry *)node;if(r->rtekind==RTE_CTE && r->ctelevelsup>=*depth)++r->ctelevelsup;return false;}
+    return expression_tree_walker(node,domain_cte_shift,depth);
+}
+static Query *domain_cte_input(Query *definition,const char *name) {
+    Query *query=domain_query();RangeTblEntry *r=makeNode(RangeTblEntry);r->rtekind=RTE_CTE;r->ctename=pstrdup(name);r->inFromCl=true;List *names=NIL;ListCell *cell;
+    foreach(cell,definition->targetList){TargetEntry *entry=lfirst(cell);Node *value=(Node *)entry->expr;names=lappend(names,makeString(pstrdup(entry->resname)));
+        r->coltypes=lappend_oid(r->coltypes,exprType(value));r->coltypmods=lappend_int(r->coltypmods,exprTypmod(value));r->colcollations=lappend_oid(r->colcollations,exprCollation(value));
+        domain_target(query,(Node *)makeVar(1,entry->resno,exprType(value),exprTypmod(value),exprCollation(value),0),entry->resname);}
+    r->eref=makeAlias(pstrdup(name),names);query->rtable=list_make1(r);query->jointree->fromlist=list_make1(domain_ref(1));return query;
+}
+
+static Query *domain_lower(Query *original,Query *domain,List *fields,unsigned depth);
+static bool domain_set_columns(Node *node,Query *query,Query *domain,List *fields,unsigned depth) {
+    if(IsA(node,RangeTblRef)){RangeTblEntry *r=rt_fetch(((RangeTblRef *)node)->rtindex,query->rtable);
+        if(r->rtekind!=RTE_SUBQUERY)return false;r->subquery=domain_lower(r->subquery,domain,fields,depth+1);if(!r->subquery)return false;
+        r->eref->colnames=NIL;ListCell *cell;foreach(cell,r->subquery->targetList){TargetEntry *entry=lfirst(cell);r->eref->colnames=lappend(r->eref->colnames,makeString(pstrdup(entry->resname)));}return true;
+    }
+    if(!IsA(node,SetOperationStmt))return false;SetOperationStmt *set=(SetOperationStmt *)node;
+    if(!domain_set_columns(set->larg,query,domain,fields,depth) || !domain_set_columns(set->rarg,query,domain,fields,depth))return false;
+    ListCell *cell;foreach(cell,fields){Var *v=lfirst(cell);set->colTypes=lappend_oid(set->colTypes,v->vartype);set->colTypmods=lappend_int(set->colTypmods,v->vartypmod);set->colCollations=lappend_oid(set->colCollations,v->varcollid);
+        if(set->op!=SETOP_UNION || !set->all){SortGroupClause *key=makeNode(SortGroupClause);Oid lt,eq;get_sort_group_operators(v->vartype,true,true,false,&lt,&eq,NULL,&key->hashable);key->eqop=eq;key->sortop=lt;set->groupClauses=lappend(set->groupClauses,key);}
+    }return true;
+}
+typedef struct DomainRelation {Node *tree;List *columns;} DomainRelation;
+typedef struct DomainFrom {Query *query,*domain;List *fields;unsigned depth;} DomainFrom;
+static Node *domain_nulling(Node *node,void *opaque) {
+    if(!node)return NULL;
+    if(IsA(node,Var)){Var *value=copyObject((Var *)node);value->varnullingrels=bms_add_member(value->varnullingrels,*(Index *)opaque);return (Node *)value;}
+    return expression_tree_mutator(node,domain_nulling,opaque);
+}
+static List *domain_nullable(List *columns,Index join) {return (List *)domain_nulling((Node *)columns,&join);}
+static DomainRelation domain_from(Node *node,DomainFrom *context) {
+    Query *query=context->query;List *fields=context->fields;int keys=list_length(fields);
+    if(IsA(node,RangeTblRef)){
+        Index input=((RangeTblRef *)node)->rtindex;RangeTblEntry *r=rt_fetch(input,query->rtable);List *columns=NIL;
+        if(r->rtekind==RTE_SUBQUERY && contain_vars_of_level((Node *)r->subquery,context->depth+2)){
+            r->subquery=domain_lower(r->subquery,context->domain,fields,context->depth+1);if(!r->subquery)return (DomainRelation){NULL,NIL};
+            int width=list_length(r->subquery->targetList)-keys;r->eref->colnames=NIL;ListCell *cell;
+            foreach(cell,r->subquery->targetList){TargetEntry *entry=lfirst(cell);r->eref->colnames=lappend(r->eref->colnames,makeString(pstrdup(entry->resname)));}
+            for(int i=0;i<keys;++i)columns=lappend(columns,domain_column(r->subquery,input,width+i+1));
+            return (DomainRelation){node,columns};
+        }
+        Index d=domain_source(query,copyObject(context->domain),"__parameter_domain");
+        for(int i=0;i<keys;++i)columns=lappend(columns,domain_column(context->domain,d,i+1));
+        return (DomainRelation){append_semantic_join(query,(Node *)domain_ref(d),node,JOIN_INNER,NULL),columns};
+    }
+    if(!IsA(node,JoinExpr))return (DomainRelation){NULL,NIL};
+    JoinExpr *join=(JoinExpr *)node;DomainRelation left=domain_from(join->larg,context),right=domain_from(join->rarg,context);
+    if(!left.tree || !right.tree)return (DomainRelation){NULL,NIL};
+    DomainMap map={fields,0,context->depth+1,left.columns};Node *condition=domain_replace(join->quals,&map);
+    for(int i=0;i<keys;++i)condition=(Node *)make_and_qual(condition,domain_equal(copyObject(list_nth(left.columns,i)),copyObject(list_nth(right.columns,i))));
+    join->larg=left.tree;join->rarg=right.tree;join->quals=condition;
+    if(join->jointype==JOIN_LEFT || join->jointype==JOIN_FULL)right.columns=domain_nullable(right.columns,join->rtindex);
+    if(join->jointype==JOIN_RIGHT || join->jointype==JOIN_FULL)left.columns=domain_nullable(left.columns,join->rtindex);
+    List *output=left.columns;
+    if(join->jointype==JOIN_RIGHT)output=right.columns;
+    if(join->jointype==JOIN_FULL){output=NIL;for(int i=0;i<keys;++i){CoalesceExpr *value=makeNode(CoalesceExpr);Node *a=list_nth(left.columns,i),*b=list_nth(right.columns,i);
+        value->coalescetype=exprType(a);value->coalescecollid=exprCollation(a);value->args=list_make2(a,b);value->location=-1;output=lappend(output,value);}}
+    return (DomainRelation){node,output};
+}
+typedef struct DomainEmpty {List *columns;Query *domain;Index relation;} DomainEmpty;
+static Node *domain_empty_columns(Node *node,void *opaque) {
+    DomainEmpty *context=opaque;if(!node)return NULL;ListCell *cell;int i=1;
+    foreach(cell,context->columns){if(equal(node,lfirst(cell)))return (Node *)domain_column(context->domain,context->relation,i);++i;}
+    return expression_tree_mutator(node,domain_empty_columns,context);
+}
+static Node *domain_empty_value(Node *node,DomainEmpty *context) {
+    return domain_empty_columns(empty_aggregate_value(copyObject(node),NULL),context);
+}
+/* Fields refer to the containing outer query. Each recursive child uses fresh
+ * local domain columns, so outer references never survive into the owned DAG. */
+static Query *domain_lower(Query *original,Query *domain,List *fields,unsigned depth) {
+    if(depth>=32 || original->groupingSets)return NULL;
+    ListCell *definition;foreach(definition,original->cteList){CommonTableExpr *cte=lfirst(definition);if(contain_vars_of_level(cte->ctequery,depth+2))return NULL;}
+    Query *query=copyObject(original);int width=0,visible=0;ListCell *cell;
+    if(depth && (original->limitCount || original->limitOffset)){int64 skip,take;bool finite;if(!fixed_slice_bounds(original,&skip,&finite,&take))return NULL;}
+    /* Retain sort-only columns as real private outputs until the wrapper. */
+    foreach(cell,query->targetList){TargetEntry *entry=lfirst(cell);if(!entry->resjunk)++visible;entry->resno=++width;entry->resjunk=false;if(!entry->resname)entry->resname=psprintf("__domain_value_%d",width);}
+    Node *limit=query->limitCount,*offset=query->limitOffset;LimitOption option=query->limitOption;query->limitCount=NULL;query->limitOffset=NULL;
+    if(query->setOperations){
+        if(!domain_set_columns(query->setOperations,query,domain,fields,depth))return NULL;
+        Node *leaf=query->setOperations;while(IsA(leaf,SetOperationStmt))leaf=((SetOperationStmt *)leaf)->larg;
+        Index input=((RangeTblRef *)leaf)->rtindex;RangeTblEntry *r=rt_fetch(input,query->rtable);
+        for(int i=0;i<list_length(fields);++i)domain_target(query,(Node *)domain_column(r->subquery,input,width+i+1),psprintf("__domain_%d",i));
+        return domain_visible(domain_slice(query,width,list_length(fields),limit,offset,option),visible,width,list_length(fields));
+    }
+    DomainFrom from={query,domain,fields,depth};DomainRelation relation={NULL,NIL};
+    foreach(cell,query->jointree->fromlist){DomainRelation next=domain_from(lfirst(cell),&from);if(!next.tree)return NULL;
+        if(!relation.tree)relation=next;
+        else {Node *condition=NULL;for(int i=0;i<list_length(fields);++i)condition=(Node *)make_and_qual(condition,domain_equal(copyObject(list_nth(relation.columns,i)),copyObject(list_nth(next.columns,i))));
+            relation.tree=append_semantic_join(query,relation.tree,next.tree,JOIN_INNER,condition);}
+    }
+    if(!relation.tree){Index d=domain_source(query,copyObject(domain),"__parameter_domain");relation.tree=(Node *)domain_ref(d);
+        for(int i=0;i<list_length(fields);++i)relation.columns=lappend(relation.columns,domain_column(domain,d,i+1));}
+    query->jointree->fromlist=list_make1(relation.tree);
+    DomainMap map={fields,0,depth+1,relation.columns};
+    query=(Query *)query_tree_mutator(query,domain_replace,&map,QTW_DONT_COPY_QUERY|QTW_IGNORE_RT_SUBQUERIES|QTW_IGNORE_CTE_SUBQUERIES);
+    const bool global=(query->hasAggs || query->havingQual) && !query->groupClause;
+    Node *having=query->havingQual;if(global)query->havingQual=NULL;
+    for(int i=0;i<list_length(fields);++i){
+        TargetEntry *entry=domain_target(query,copyObject(list_nth(relation.columns,i)),psprintf("__domain_%d",i));SortGroupClause *key=domain_group(query,entry);
+        if(query->hasAggs || query->groupClause || global)query->groupClause=lappend(query->groupClause,copyObject(key));
+        if(query->distinctClause)query->distinctClause=lappend(query->distinctClause,copyObject(key));
+        ListCell *window;foreach(window,query->windowClause){WindowClause *w=lfirst(window);w->partitionClause=lappend(w->partitionClause,copyObject(key));}
+    }
+    if(global){
+        int present=list_length(query->targetList)+1;domain_target(query,(Node *)makeBoolConst(true,false),"__domain_present");
+        int having_slot=0;if(having){having_slot=list_length(query->targetList)+1;domain_target(query,copyObject(having),"__domain_having");}
+        Query *restored=domain_query();Index d=domain_source(restored,copyObject(domain),"__empty_domain"),a=domain_source(restored,query,"__domain_aggregate");Node *condition=NULL;
+        for(int i=0;i<list_length(fields);++i)condition=(Node *)make_and_qual(condition,domain_equal((Node *)domain_column(domain,d,i+1),(Node *)domain_column(query,a,width+i+1)));
+        Node *join=append_semantic_join(restored,(Node *)domain_ref(d),(Node *)domain_ref(a),JOIN_LEFT,condition);restored->jointree->fromlist=list_make1(join);
+        DomainEmpty empty={relation.columns,domain,d};
+        NullTest *missing=makeNode(NullTest);Var *marker=domain_column(query,a,present);marker->varnullingrels=bms_make_singleton(((JoinExpr *)join)->rtindex);missing->arg=(Expr *)marker;missing->nulltesttype=IS_NULL;
+        foreach(cell,query->targetList){TargetEntry *entry=lfirst(cell);if(entry->resno>width)break;Var *value=domain_column(query,a,entry->resno);value->varnullingrels=bms_make_singleton(((JoinExpr *)join)->rtindex);
+            TargetEntry *output=domain_target(restored,correlated_condition(copyObject((Node *)missing),domain_empty_value((Node *)entry->expr,&empty),(Node *)value),entry->resname);output->ressortgroupref=entry->ressortgroupref;}
+        for(int i=0;i<list_length(fields);++i)domain_target(restored,(Node *)domain_column(domain,d,i+1),psprintf("__domain_%d",i));
+        if(having){Var *value=domain_column(query,a,having_slot);value->varnullingrels=bms_make_singleton(((JoinExpr *)join)->rtindex);
+            restored->jointree->quals=having_is_true(correlated_condition((Node *)missing,domain_empty_value(having,&empty),(Node *)value));}
+        restored->sortClause=copyObject(query->sortClause);query->sortClause=NIL;query=restored;
+    }
+    return domain_visible(domain_slice(query,width,list_length(fields),limit,offset,option),visible,width,list_length(fields));
+}
+static Node *decorrelate_domain(SubLink *link,const DecorrelateContext *context) {
+    Query *outer=context->outer,*original=(Query *)link->subselect;
+    if(!outer->jointree->fromlist || outer->groupingSets || outer->setOperations)return (Node *)link;
+    if(link->subLinkType!=EXPR_SUBLINK && link->subLinkType!=EXISTS_SUBLINK && link->subLinkType!=ANY_SUBLINK && link->subLinkType!=ALL_SUBLINK)return (Node *)link;
+    DomainReferences refs={NIL,0,false};domain_references((Node *)original,&refs);
+    Node *comparison_left=NULL;Oid comparison_operation=InvalidOid;
+    if(link->subLinkType==ANY_SUBLINK || link->subLinkType==ALL_SUBLINK){
+        if(!IsA(link->testexpr,OpExpr))return (Node *)link;OpExpr *test=(OpExpr *)link->testexpr;
+        if(list_length(test->args)!=2 || !IsA(lsecond(test->args),Param) || ((Param *)lsecond(test->args))->paramkind!=PARAM_SUBLINK ||
+           get_func_namespace(get_opcode(test->opno))!=PG_CATALOG_NAMESPACE || !func_strict(get_opcode(test->opno)))return (Node *)link;
+        comparison_left=linitial(test->args);comparison_operation=link->subLinkType==ALL_SUBLINK?get_negator(test->opno):test->opno;
+        if(!OidIsValid(comparison_operation) || unsafe_grouped_rhs(comparison_left,context->scope))return (Node *)link;
+        domain_references(comparison_left,&refs);
+    }
+    if(refs.invalid || !refs.fields || list_length(refs.fields)>32)return (Node *)link;
+    List *group_refs=NIL;
+    if(context->after_group && !fixed_outer_group_keys(outer,refs.fields,&group_refs))return (Node *)link;
+    bool safe=true;Query *proof=(Query *)domain_safety_copy((Node *)original,&safe);CorrelationScope scope={proof,context->scope,context->scope->depth+1};
+    if(!safe || unsafe_grouped_rhs((Node *)proof,&scope))return (Node *)link;
+    Query *domain=copyObject(context->domain_input?context->domain_input:outer);domain->targetList=NIL;domain->jointree->quals=NULL;domain->sortClause=NIL;domain->limitCount=NULL;domain->limitOffset=NULL;domain->distinctClause=NIL;domain->hasDistinctOn=false;domain->hasSubLinks=false;domain->windowClause=NIL;domain->hasWindowFuncs=false;domain->hasAggs=false;domain->groupClause=NIL;domain->havingQual=NULL;domain->cteList=NIL;
+    ListCell *cell;foreach(cell,refs.fields){TargetEntry *entry=domain_target(domain,copyObject(lfirst(cell)),psprintf("__parameter_%d",list_length(domain->targetList)));domain->groupClause=lappend(domain->groupClause,domain_group(domain,entry));}
+    unsigned cte_depth=0;query_tree_walker(domain,domain_cte_shift,&cte_depth,QTW_EXAMINE_RTES_BEFORE);
+    CorrelationScope domain_scope={domain,context->scope,context->scope->depth+1};if(unsafe_grouped_rhs((Node *)domain,&domain_scope))return (Node *)link;
+    const char *name=NULL;
+    for(unsigned i=0;i<10000;++i){name=psprintf("__cspark_parameter_domain_%u",i);DomainCteName names={name,0,0,false};domain_cte_names((Node *)outer,&names);if(!names.found)break;name=NULL;}
+    if(!name)return (Node *)link;
+    Query *input_domain=domain_cte_input(domain,name);
+    Query *lowered=domain_lower(original,input_domain,refs.fields,0);if(!lowered || contain_vars_of_level((Node *)lowered,1))return (Node *)link;
+    int keys=list_length(refs.fields),width=list_length(lowered->targetList)-keys;
+    if(width<1)return (Node *)link;
+    /* Reduce each domain once. NULL/TRUE/existence counts reconstruct ANY;
+     * scalar COUNT(*) deliberately includes duplicate and NULL result rows. */
+    Query *reduced=domain_query();Index input=domain_source(reduced,lowered,"__domain_results");reduced->jointree->fromlist=list_make1(domain_ref(input));reduced->hasAggs=true;
+    Node *candidate=NULL;
+    if(link->subLinkType==EXPR_SUBLINK){Oid type=exprType((Node *)((TargetEntry *)linitial(lowered->targetList))->expr),function=scalar_candidate_aggregate(type);if(!OidIsValid(function))return (Node *)link;
+        Aggref *value=scalar_count((Node *)domain_column(lowered,input,1),false);value->aggfnoid=function;value->aggtype=type;value->aggargtypes=list_make1_oid(type);value->aggcollid=exprCollation((Node *)((TargetEntry *)linitial(lowered->targetList))->expr);value->inputcollid=value->aggcollid;candidate=(Node *)value;
+    }
+    if(candidate)domain_target(reduced,candidate,"__domain_value");
+    int count_slot=list_length(reduced->targetList)+1;domain_target(reduced,(Node *)scalar_count(NULL,false),"__domain_count");
+    int true_slot=0,null_slot=0;
+    if(comparison_left){
+        List *columns=NIL;for(int i=0;i<keys;++i)columns=lappend(columns,domain_column(lowered,input,width+i+1));
+        DomainMap left_map={refs.fields,0,0,columns};Node *lhs=domain_replace(comparison_left,&left_map);
+        OpExpr *test=(OpExpr *)make_opclause(comparison_operation,BOOLOID,false,(Expr *)lhs,(Expr *)domain_column(lowered,input,1),InvalidOid,exprCollation(lhs));test->opfuncid=get_opcode(comparison_operation);
+        NullTest *unknown=makeNode(NullTest);unknown->arg=(Expr *)copyObject(test);unknown->nulltesttype=IS_NULL;
+        true_slot=list_length(reduced->targetList)+1;domain_target(reduced,(Node *)scalar_count(correlated_condition((Node *)test,nested_error_code(1),(Node *)makeNullConst(INT8OID,-1,InvalidOid)),false),"__domain_true");
+        null_slot=list_length(reduced->targetList)+1;domain_target(reduced,(Node *)scalar_count(correlated_condition((Node *)unknown,nested_error_code(1),(Node *)makeNullConst(INT8OID,-1,InvalidOid)),false),"__domain_unknown");
+    }
+    int key_slot=list_length(reduced->targetList)+1;
+    for(int i=0;i<keys;++i){TargetEntry *entry=domain_target(reduced,(Node *)domain_column(lowered,input,width+i+1),psprintf("__domain_%d",i));reduced->groupClause=lappend(reduced->groupClause,domain_group(reduced,entry));}
+    CommonTableExpr *cte=makeNode(CommonTableExpr);cte->ctename=pstrdup(name);cte->ctematerialized=CTEMaterializeAlways;cte->ctequery=(Node *)domain;
+    DomainCteName binding={name,0,0,false};domain_cte_bind((Node *)reduced,&binding);cte->cterefcount=binding.references;
+    foreach(cell,domain->targetList){TargetEntry *entry=lfirst(cell);Node *value=(Node *)entry->expr;cte->ctecolnames=lappend(cte->ctecolnames,makeString(pstrdup(entry->resname)));cte->ctecoltypes=lappend_oid(cte->ctecoltypes,exprType(value));cte->ctecoltypmods=lappend_int(cte->ctecoltypmods,exprTypmod(value));cte->ctecolcollations=lappend_oid(cte->ctecolcollations,exprCollation(value));}
+    outer->cteList=lappend(outer->cteList,cte);
+    Index relation=domain_source(outer,reduced,"__correlated_domain");
+    /* This replaces the original SubLink at the same lexical boundary;
+     * unlike the wrappers above, attachment adds no ancestor level. */
+    IncrementVarSublevelsUp((Node *)reduced,-1,1);binding.depth=0;binding.references=0;domain_cte_bind((Node *)reduced,&binding);cte->cterefcount=binding.references;Node *condition=NULL;int i=0;
+    foreach(cell,refs.fields){condition=(Node *)make_and_qual(condition,domain_equal(copyObject(lfirst(cell)),(Node *)domain_column(reduced,relation,key_slot+i)));++i;}
+    Node *left=linitial(outer->jointree->fromlist);for_each_from(cell,outer->jointree->fromlist,1)left=append_semantic_join(outer,left,lfirst(cell),JOIN_INNER,NULL);
+    Node *join=append_semantic_join(outer,left,(Node *)domain_ref(relation),JOIN_LEFT,condition);outer->jointree->fromlist=list_make1(join);
+    Var *rows=domain_column(reduced,relation,count_slot);rows->varnullingrels=bms_make_singleton(((JoinExpr *)join)->rtindex);
+    CoalesceExpr *count=makeNode(CoalesceExpr);count->coalescetype=INT8OID;count->args=list_make2(rows,nested_error_code(0));count->location=-1;
+    if(context->after_group){GroupCorrelationCheck *check=palloc(sizeof(*check));check->query=outer;check->keys=copyObject(refs.fields);*context->group_checks=lappend(*context->group_checks,check);}
+    Node *result;
+    if(comparison_left){
+        Var *yes=domain_column(reduced,relation,true_slot),*unknown=domain_column(reduced,relation,null_slot);
+        yes->varnullingrels=bms_make_singleton(((JoinExpr *)join)->rtindex);unknown->varnullingrels=bms_make_singleton(((JoinExpr *)join)->rtindex);
+        result=correlated_condition(scalar_count_greater((Node *)yes,nested_error_code(0)),(Node *)makeBoolConst(true,false),
+            correlated_condition(scalar_count_greater((Node *)unknown,nested_error_code(0)),(Node *)makeBoolConst(false,true),(Node *)makeBoolConst(false,false)));
+        if(link->subLinkType==ALL_SUBLINK)result=(Node *)make_notclause((Expr *)result);
+    }else if(link->subLinkType==EXISTS_SUBLINK)result=scalar_count_greater((Node *)count,nested_error_code(0));
+    else {Var *value=domain_column(reduced,relation,1);value->varnullingrels=bms_make_singleton(((JoinExpr *)join)->rtindex);Oid types[2]={ANYELEMENTOID,INT8OID};
+        Oid function=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("cspark_scalar_value")),2,types,false);
+        Node *candidate=(Node *)value,*cardinality=(Node *)count;
+        if(context->after_group){Oid type=INT8OID;Oid minimum=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("min")),1,&type,false);
+            candidate=group_constant_result(outer,candidate,(Node *)makeNullConst(value->vartype,value->vartypmod,value->varcollid),refs.fields,group_refs,scalar_candidate_aggregate(value->vartype));
+            cardinality=group_constant_result(outer,cardinality,nested_error_code(0),refs.fields,group_refs,minimum);
+            CoalesceExpr *rows=makeNode(CoalesceExpr);rows->coalescetype=INT8OID;rows->args=list_make2(cardinality,nested_error_code(0));rows->location=-1;cardinality=(Node *)rows;}
+        result=(Node *)makeFuncExpr(function,value->vartype,list_make2(candidate,cardinality),value->varcollid,InvalidOid,COERCE_EXPLICIT_CALL);
+    }
+    if(context->after_group && link->subLinkType!=EXPR_SUBLINK)result=group_constant_result(outer,result,(Node *)makeBoolConst(link->subLinkType==ALL_SUBLINK,false),refs.fields,group_refs,scalar_candidate_aggregate(BOOLOID));
+    if(original->limitCount || original->limitOffset){Oid types[3]={ANYELEMENTOID,INT8OID,INT8OID};Oid function=LookupFuncName(list_make2(makeString("pg_catalog"),makeString("cspark_slice_bounds")),3,types,false);
+        result=(Node *)makeFuncExpr(function,exprType(result),list_make3(result,slice_bound_or_null(original->limitCount),slice_bound_or_null(original->limitOffset)),exprCollation(result),InvalidOid,COERCE_EXPLICIT_CALL);}
+    return result;
+}
+
+static Node *decorrelate_scalar(Node *node,void *opaque);
+static Node *decorrelate_scalar_existing(Node *node,void *opaque) {
     DecorrelateContext *conversion=opaque;Query *outer=conversion->outer,*sub;SubLink *link;List *locals=NIL,*outers=NIL,*remaining=NIL,*clauses;ListCell *cell,*other;TargetEntry *value=NULL;
     bool exists,grouped,global_exists,global_aggregate,expression_keys=false,plain_scalar=false,distinct_scalar=false,ordered_error=false;Node *cardinality_value=NULL,*nested_error=NULL,*nested_ordinal=NULL,*sort_demand=NULL;Node *having=NULL,*empty_having=NULL;int having_slot=0;Oid group_function=InvalidOid;List *group_refs=NIL;int result_slot,present_slot,count_slot=0,error_slot=0;Index relation;RangeTblEntry *rte;RangeTblRef *ref;Node *left,*quals=NULL;List *names=NIL;
     if(!node)return NULL;
@@ -3146,6 +3499,12 @@ static Node *decorrelate_scalar(Node *node,void *opaque) {
         return conversion->after_group?group_constant_result(outer,(Node *)result,(Node *)copyObject(when->result),outers,group_refs,group_function):(Node *)result;
     }
 }
+static Node *decorrelate_scalar(Node *node,void *opaque) {
+    Node *converted=decorrelate_scalar_existing(node,opaque);
+    if(converted && IsA(converted,SubLink) && IsA(((SubLink *)converted)->subselect,Query))
+        return decorrelate_domain((SubLink *)converted,opaque);
+    return converted;
+}
 static bool contains_scalar_guard(Node *node,void *unused) {
     (void)unused;if(!node)return false;
     if(IsA(node,FuncExpr)){FuncExpr *function=(FuncExpr *)node;char *name=get_func_name(function->funcid);
@@ -3154,7 +3513,7 @@ static bool contains_scalar_guard(Node *node,void *unused) {
     return expression_tree_walker(node,contains_scalar_guard,NULL);
 }
 static void decorrelate_query(Query *query,const CorrelationScope *scope,List **group_checks,List *sort_demands) {
-    ListCell *cell;DecorrelateContext context={query,query->groupClause!=NIL || query->groupingSets!=NIL,scope,group_checks,sort_demands,false};
+    ListCell *cell;DecorrelateContext context={query,query->groupClause!=NIL || query->groupingSets!=NIL,scope,group_checks,sort_demands,false,copyObject(query)};
     foreach(cell,query->targetList){TargetEntry *target=lfirst(cell);target->expr=(Expr *)decorrelate_scalar((Node *)target->expr,&context);}
     context.after_group=true;query->havingQual=decorrelate_scalar(query->havingQual,&context);
     context.after_group=false;query->jointree->quals=decorrelate_scalar(query->jointree->quals,&context);
@@ -3972,7 +4331,13 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
         if(!(window->frameOptions&FRAMEOPTION_END_OFFSET))window->endOffset=NULL;
         const bool rank=rank_window(plan->targetlist,window->winref);WindowShape shape={window->winref,false,false,false};
         window_shape((Node *)plan->targetlist,&shape);
-        if(op.children!=1 || (!shape.rank && (plan->qual || window->runCondition)) || window->partNumCols>10000 || window->ordNumCols>10000)cspark_pg_unsupported("unsupported window operator conditions");
+        bool pure_post=false;
+        if(!shape.rank && plan->qual && !window->runCondition){
+            bool safe=true;Node *proof=domain_safety_copy((Node *)plan->targetlist,&safe);
+            CorrelationScope scope={context->scope?context->scope->query:NULL,NULL,0};
+            pure_post=safe && !unsafe_grouped_rhs(proof,&scope) && !unsafe_grouped_rhs((Node *)plan->qual,&scope);
+        }
+        if(op.children!=1 || (!shape.rank && (plan->qual || window->runCondition) && !pure_post) || window->partNumCols>10000 || window->ordNumCols>10000)cspark_pg_unsupported("unsupported window operator conditions");
         op.kind=rank?CSPARK_PG_OP_WINDOW_RANK:shape.sensitive?aggregate_window_frame(window->frameOptions,window->ordNumCols!=0,window->startOffset,window->endOffset):CSPARK_PG_OP_WINDOW_AGGREGATE;op.window_ref=window->winref;op.groups=window->partNumCols;
         /* Support functions may canonicalize NTILE's frame while retaining
          * old offset pointers. The executor initializes only active offsets. */
@@ -4008,7 +4373,7 @@ static SubgraphResult graph_plan(Plan *plan,GraphBuild *build,int depth) {
             }
 
         }
-        if(shape.rank){
+        if(shape.rank || pure_post){
             /* Lower WindowAgg run conditions are execution optimizations.
              * PG preserves them in topWindow qual. Compute all ranks first. */
             op.post_predicate=op.predicate;op.predicate=NULL;

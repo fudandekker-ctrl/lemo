@@ -1,4 +1,4 @@
-# 优化器分支与 SQL 基础 main 整合
+# 优化器、DuckDB 2.0.0 与 SQL/RPC 三分支整合
 
 日期：2026-10-28。目标：将 `codex/main-work-20261027` 的 `3f38b02` 合入本地 main `753145f`，保留双方语义；不推送。分支原有 53/53 是来源制品的选定范围证据，不作为整合制品完整回归结果。
 
@@ -34,7 +34,7 @@
 
 最小适配：在现有共享configure中对客户端及服务端已接受的TCP连接启用TCP_NODELAY；本项目头/正文分写，故对两端应用。保留原池容量/过期、协商、旧端回退、错误关闭、未知结果无自动重发、取消和恢复规则；不引入Netty或其他依赖。不开启测试跳过、不延长CTest门限。新增套接字选项前后用同一复现检查停顿，并针对原超时项及既有网络生命周期做聚焦验证，再对最终制品完整运行105+2项。
 
-修正后同一20次复现平均0.0717ms/次（`source/runs/rpc-latency-after/latency.json`）；`worker_local_plan` 在原30秒门限下通过，耗时24.24秒。聚焦及最终整批结果待补。
+修正后同一20次复现平均0.0717ms/次（`source/runs/rpc-latency-after/latency.json`）；`worker_local_plan` 在原30秒门限下通过，耗时24.24秒。该结果属于追加分支前的1.4.3组合制品，最终统一结果见下文。
 
 ## 扩展为三个分支统一整合
 
@@ -44,4 +44,31 @@
 
 侧聊用户授权适度并发后，曾按4路启动剩余集合并保留RUN_SERIAL，已有4项完成通过；追加两个分支时主动停止并保留日志。上述运行均不是最终DuckDB2.0.0组合制品完整通过证据。依赖升级改变制品后，统一核对新的完整注册集合并执行；旧运行目录、1.4.3安装/构建和所有失败/中止证据保留。
 
-统一整合及结果待补。
+统一整合范围、冲突处理与最终结果见下文。
+
+### 三分支冲突收敛与Linux适配
+
+- 已本地记录前两次整合：`aa04383`接入3f38b02，`9480b36`接入1321409；76029bb的合并结果仍待统一验收后提交。没有推送。
+- 完整域采用单Task固定Source读取，并保留main的Narrow无Exchange、同生产Stage/端口、完整块集合与无重复核验；SQL分支的完整Broadcast支持一并保留，不凭文件数或估计行数推导RDD分布。diamond测试分别保留默认Hash满足和显式关闭Hash满足的场景/故障注入，不共用运行目录。
+- v69窗口输出Filter消费者保留新SQL消费语义，将新代码对表达式返回类型和中断标志的旧字段读取改为DuckDB2.0的 `GetReturnType()` / `IsInterrupted()`。实际检查固定源码归档SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00` 中的 `src/include/duckdb/planner/expression.hpp`、`src/main/client_context.cpp`、`test/api/test_pending_query.cpp` 中断用例及 `test/sql/function/list/lambdas/interrupt.test_slow`。只适配既有逐行取消检查，不新增内核、超时机制或固定份额实现；未运行上游完整测试。
+- transport统一为76029bb的32peer×4连接进程池、fork隔离与128连接服务端；保留main的只读能力协商/旧端回退以及完整协商文件流的后续帧。不保留第二套池。普通文件下载独立，业务发出后不隐式重发；探测不计业务request数。测试假服务相应区分探测与业务请求，仍要求两次显式业务各执行一次。
+- 独立metadata foundations补齐 `rpc_pool.cpp`，模块边界清单将其登记为两个工具链的独立构建归属，避免C++23服务漏链接或跨工具链共用对象。
+- Linux聚焦曾暴露fork后子进程死锁。实际平台glibc2.39，检查其 [`pthread_rwlock_unlock`](https://github.com/bminor/glibc/blob/glibc-2.39/nptl/pthread_rwlock_unlock.c)、`pthread_rwlock_init.c` 及平台libstdc++13 `shared_mutex`，写锁解锁依赖writer TID。child不能通过解锁父线程身份的继承锁得到独立锁；child回调关闭自己的继承描述符、弃用旧pool，并在原存储重建本进程mutex/shared_mutex，parent继续正常解锁原锁。未改业务/Attempt权威，未改原断言和60秒门限。保留首次超时及阶段日志。
+- 初次组合聚焦6项为4通过、2失败：连接池fork超时与重复diamond配置断言冲突。后者恢复独立关闭Hash满足的原分支矩阵后，完整typed_execution通过（71.99秒）；fork适配后transport_rpc完整入口通过（4.64秒）。module_boundaries、worker_local_plan、network_lifecycle及pg_domain_adoption已有聚焦通过，均不能替代最终整批。
+
+最终环境 `/work/unified-source`：独立DuckDB2.0.0库/头/扩展、Python2.0.0及PG17.4部署；主构建GCC13.3 Debug/C++17，独立metadata GCC14.2 Release/C++23。原 `/work/source` 的1.4.3库、Python、PG与构建保留；既有只读Java/Arrow/Iceberg依赖被复用。最终按107项主工程、2项metadata核对注册，主工程并发4，保留RUN_SERIAL，metadata在其后单独运行。
+
+### 最终完整批次与定向补验
+
+完整批次在同一Linux制品运行主工程107项，103通过、4失败，总墙钟793.77秒；随后独立metadata 2/2通过（0.22秒）。前后来源清单、实际链接库、PG补丁及四个运行时二进制SHA256一致。未重复quick，未重新运行已通过的103项。
+
+- `pg_instant_range`、`pg_time_range`、`pg_calendar_range`：独立原生PG对照库日志显示socket出现后仍处于“database system is starting up”，自定义客户端提前连接被关闭，未执行SQL断言。将既有aggregate oracle的 `pg_isready` 准备检查同步到calendar oracle，保持原15秒期限、查询与断言。三项复验分别18.03、29.81、30.83秒通过。
+- `bound_plan`：原测试仍拒绝单Task完整固定Source，与1321409合同相冲突。改为验证完整Source通过，并新增多Task Source拒绝；原有不完整Narrow及复制Task拒绝均保留。首次新正向夹具遗留已无依赖的producer，触发“unreachable stage”；修正夹具移除该孤立stage后，仅补验此入口。未修改执行器或计划验证器。
+
+证据目录：远端 `/root/cspark-integration-20261028`，本地 `runs/main-work-integration-20261028/`。保留 `unified-main-regression.log`、主工程/metadata JUnit、注册清单、首次制品及来源清单、启动失败与定向补验日志。最终补验结果及制品校验见下文。
+
+验证边界：这是单台193上独立容器内的功能回归，网络/恢复入口使用其既有多进程夹具；不是三台物理机规模、性能或TPC-DS99全量验证。固定份额策略没有实现。上游仅按上文实际列出的源码/测试检查范围作为机制依据，没有运行其完整套件。
+
+最终 `bound_plan` 18.13秒通过。合计主工程107/107逐项通过、独立metadata 2/2通过；不能表述为单批107/107。完整批次后只改测试准备/夹具，两次targeted构建仅重编bound_plan_test；运行时四项SHA256不变。最终来源清单 `unified-source-manifest-final.json` 与 `unified-artifact-delivery.json` 对应交付代码；首次清单/制品保持原样。改动文档747个本地链接目标检查通过，Git空白/冲突检查通过。
+
+合并仅在本地main提交，三个来源分支均保留；不推送。其他会话的性能文档/脚本、原暂存项及未跟踪文件均不纳入本次提交，原有未提交文档在完成合并后恢复。

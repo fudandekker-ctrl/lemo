@@ -1,5 +1,6 @@
 #include "cspark/transport/server.hpp"
 #include "detail.hpp"
+#include <chrono>
 
 namespace cspark {
 namespace fs = std::filesystem;
@@ -16,10 +17,21 @@ struct NetworkServer::Impl {
     std::atomic<uint64_t> files_sent{0}, bytes_sent{0};
     std::mutex mutex;
     std::condition_variable rpc_ready;
-    struct Connection { int fd; bool reusable = false; std::chrono::steady_clock::time_point idle_since{}; };
-    std::deque<Connection> connections;
-    std::vector<Connection> idle;
-    size_t reusable_connections = 0; // Reserved at negotiation; at most 32, including active ones.
+    std::deque<int> connections;
+    using Clock = std::chrono::steady_clock;
+    std::map<int, Clock::time_point> idle;
+    std::set<int> owned, negotiated;
+    std::atomic<uint64_t> accepted{0}, requests{0};
+    static constexpr size_t connection_limit = 128;
+    void wake_poll() {
+        const char byte = 1;
+#ifdef MSG_NOSIGNAL
+        (void)::send(stop_writer.fd, &byte, 1, MSG_DONTWAIT | MSG_NOSIGNAL);
+#else
+        (void)::send(stop_writer.fd, &byte, 1, MSG_DONTWAIT);
+#endif
+    }
+    void close_owned(int fd) { negotiated.erase(fd); owned.erase(fd); close(fd); }
     struct Artifact { fs::path file; size_t readers = 0; bool retiring = false; };
     std::map<std::string, Artifact> objects;
     std::function<void(const std::string &)> artifact_drained;
@@ -46,7 +58,6 @@ struct NetworkServer::Impl {
     Impl(Endpoint bind, const std::string &advertise, fs::path directory,
          std::function<std::string(const std::string &)> service_handler)
         : root(fs::absolute(directory).lexically_normal()), service(std::move(service_handler)) {
-        idle.reserve(32);
         fs::create_directories(root);
         fs::create_directories(root / ("session-" + session) / "tasks");
         int stop_pair[2];
@@ -54,9 +65,11 @@ struct NetworkServer::Impl {
         stop_reader.fd = stop_pair[0]; stop_writer.fd = stop_pair[1];
         require(fcntl(stop_reader.fd, F_SETFD, FD_CLOEXEC) == 0 &&
                 fcntl(stop_writer.fd, F_SETFD, FD_CLOEXEC) == 0, "cannot protect server stop descriptors");
-        require(fcntl(stop_reader.fd,F_SETFL,O_NONBLOCK)==0 && fcntl(stop_writer.fd,F_SETFL,O_NONBLOCK)==0,"cannot configure server wake signal");
+        require(fcntl(stop_reader.fd, F_SETFL, O_NONBLOCK) == 0 &&
+                fcntl(stop_writer.fd, F_SETFL, O_NONBLOCK) == 0, "cannot make server wakeup nonblocking");
 #ifdef SO_NOSIGPIPE
-        int no_signal=1;setsockopt(stop_writer.fd,SOL_SOCKET,SO_NOSIGPIPE,&no_signal,sizeof(no_signal));
+        int no_signal = 1;
+        setsockopt(stop_writer.fd, SOL_SOCKET, SO_NOSIGPIPE, &no_signal, sizeof(no_signal));
 #endif
         listener.fd = ::socket(AF_INET, SOCK_STREAM, 0);
         require(listener.fd >= 0, "cannot create listening socket");
@@ -81,30 +94,28 @@ struct NetworkServer::Impl {
         header(fd, status, message.size());
         send_all(fd, message.data(), message.size());
     }
-    void handle(int fd,bool &reusable,bool &request_complete,bool &file_response_started) {
+    bool handle(int fd, bool &file_response_started) {
         const auto packet = read_header(fd);
         const auto payload = body(fd, packet.second);
-        request_complete=true;
-        if(packet.first==health_command) {
-            if(payload==reuse_probe) {
-                {std::lock_guard<std::mutex> lock(mutex);if(!reusable && reusable_connections<32){++reusable_connections;reusable=true;}}
-                if(reusable){reply(fd,0,reuse_probe);return;}
-            }
-            reply(fd,0,session);return;
+        if (packet.first == health_command && payload == reuse_probe) {
+            { std::lock_guard<std::mutex> lock(mutex); negotiated.insert(fd); }
+            reply(fd, 0, reuse_probe); return true;
         }
+        requests.fetch_add(1);
+        if (packet.first == health_command) { reply(fd, 0, session); return true; }
         if (packet.first == process_command) {
             require(payload.empty(), "process info requires empty payload");
             reply(fd, 0, "CSPARK_PROCESS 1 " + std::to_string(getpid()) + " " + session);
-            return;
+            return true;
         }
         if (packet.first == service_command) {
             require(bool(service), "service endpoint unavailable");
-            reply(fd, 0, service(payload)); return;
+            reply(fd, 0, service(payload)); return true;
         }
         if (packet.first == stats_command) {
             const auto executions = execution_count ? execution_count() : 0;
             reply(fd, 0, std::to_string(files_sent.load()) + " " + std::to_string(bytes_sent.load()) + " " + std::to_string(executions));
-            return;
+            return true;
         }
         if (packet.first == file_command) {
             ArtifactRead lease{this, payload};
@@ -121,7 +132,7 @@ struct NetworkServer::Impl {
             require(bool(source), "artifact unavailable");
             auto remaining = fs::file_size(file);
             const auto total = remaining;
-            file_response_started=true;
+            file_response_started = true;
             header(fd, 0, remaining);
             char buffer[65536];
             while (remaining) {
@@ -132,70 +143,74 @@ struct NetworkServer::Impl {
                 remaining -= static_cast<uint64_t>(size);
             }
             files_sent.fetch_add(1); bytes_sent.fetch_add(total);
-            return;
+            std::lock_guard<std::mutex> lock(mutex);
+            return negotiated.count(fd) != 0;
         }
         require(bool(handler), "artifact depot does not execute tasks");
         const auto response = handler(packet.first, payload);
         reply(fd, response.status, response.body);
+        return true;
     }
     void start() {
         for (int i = 0; i < 6; ++i) rpc_threads.emplace_back([this] {
             while (true) {
-                Connection connection;
+                int fd;
                 {
                     std::unique_lock<std::mutex> lock(mutex);
-                    rpc_ready.wait(lock,[&]{return stopping || !connections.empty();});
-                    if(stopping && connections.empty())return;
-                    connection=connections.front();connections.pop_front();
+                    rpc_ready.wait(lock, [&] { return stopping || !connections.empty(); });
+                    if (stopping && connections.empty()) return;
+                    fd = connections.front(); connections.pop_front();
                 }
-                Socket socket(connection.fd);configure(socket.fd,3000);
-                bool complete=false,file_response=false,replied=false;
-                try {handle(socket.fd,connection.reusable,complete,file_response);replied=true;}
-                catch(const NetworkError &) {} // Partial streams are discarded, never reused.
-                catch(const std::exception &error) {
-                    if(!file_response)try{reply(socket.fd,1,error.what());replied=complete;}catch(...){}
-                }
-                std::lock_guard<std::mutex> lock(mutex);
-                if(connection.reusable) {
-                    if(replied && !stopping) {
-                        connection.idle_since=std::chrono::steady_clock::now();idle.push_back(connection);socket.fd=-1;
-                        char wake=1;
-#ifdef MSG_NOSIGNAL
-                        (void)send(stop_writer.fd,&wake,1,MSG_DONTWAIT|MSG_NOSIGNAL);
-#else
-                        (void)send(stop_writer.fd,&wake,1,MSG_DONTWAIT);
-#endif
-                    }else --reusable_connections;
+                Socket socket(fd);
+                configure(fd, 3000);
+                bool reusable = false, file_response_started = false;
+                try { reusable = handle(fd, file_response_started); }
+                catch (const NetworkError &) {} // Broken streams cannot carry another error frame.
+                catch (const std::exception &error) { if (!file_response_started) try { reply(fd, 1, error.what()); } catch (...) {} }
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    if (reusable && !stopping) {
+                        idle.emplace(fd, Clock::now()); socket.fd = -1;
+                        wake_poll();
+                    } else { negotiated.erase(fd); owned.erase(fd); }
                 }
             }
         });
-        accept_thread=std::thread([this] {
-            std::vector<pollfd> events;events.reserve(34);
-            while(!stopping) {
-                events.clear();events.push_back({listener.fd,POLLIN,0});events.push_back({stop_reader.fd,POLLIN,0});
-                {std::lock_guard<std::mutex> lock(mutex);for(const auto &c:idle)events.push_back({c.fd,POLLIN,0});}
-                const auto ready=poll(events.data(),events.size(),100);
-                if(stopping)break;
-                if(ready<0 && errno==EINTR)continue;
-                if(ready<0)continue;
-                if(events[1].revents){char buffer[128];while(recv(stop_reader.fd,buffer,sizeof(buffer),MSG_DONTWAIT)>0){}}
+        accept_thread = std::thread([this] {
+            while (!stopping) {
+                std::vector<pollfd> events{{listener.fd, POLLIN, 0}, {stop_reader.fd, POLLIN, 0}};
                 {
-                    std::lock_guard<std::mutex> lock(mutex);const auto now=std::chrono::steady_clock::now();
-                    for(auto it=idle.begin();it!=idle.end();) {
-                        const auto event=std::find_if(events.begin()+2,events.end(),[&](const auto &e){return e.fd==it->fd;});
-                        if(now-it->idle_since>=std::chrono::seconds(30)) {close(it->fd);--reusable_connections;it=idle.erase(it);}
-                        else if(event!=events.end() && event->revents && connections.size()<32) {
-                            connections.push_back(*it);it=idle.erase(it);rpc_ready.notify_one();
-                        }else ++it;
+                    std::lock_guard<std::mutex> lock(mutex);
+                    for (auto it = idle.begin(); it != idle.end();) {
+                        if (Clock::now() - it->second >= std::chrono::seconds(30)) {
+                            close_owned(it->first); it = idle.erase(it);
+                        } else { events.push_back({it->first, POLLIN, 0}); ++it; }
                     }
                 }
-                if(!(events[0].revents&POLLIN))continue;
-                const int fd=accept(listener.fd,nullptr,nullptr);if(fd<0)continue;
-                const int flags=fcntl(fd,F_GETFL,0);
-                if(flags<0 || fcntl(fd,F_SETFL,flags&~O_NONBLOCK)<0 || fcntl(fd,F_SETFD,FD_CLOEXEC)<0){close(fd);continue;}
+                if (poll(events.data(), events.size(), 100) <= 0) continue;
+                if (stopping) break;
+                if (events[1].revents) { char bytes[128]; while (recv(stop_reader.fd, bytes, sizeof(bytes), 0) > 0) {} }
+                for (size_t i = 2; i < events.size(); ++i) if (events[i].revents) {
+                    const auto fd = events[i].fd;
+                    std::lock_guard<std::mutex> lock(mutex);
+                    auto found = idle.find(fd);
+                    if (found == idle.end()) continue;
+                    char byte;
+                    const auto count = recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT);
+                    if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+                    idle.erase(found);
+                    if (count <= 0 || stopping || connections.size() >= 32) close_owned(fd);
+                    else { connections.push_back(fd); rpc_ready.notify_one(); }
+                }
+                if (!(events[0].revents & POLLIN)) continue;
+                const int fd = accept(listener.fd, nullptr, nullptr);
+                if (fd < 0) continue;
+                const int flags = fcntl(fd, F_GETFL, 0);
+                if (flags < 0 || fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) < 0 ||
+                    fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) { close(fd); continue; }
                 std::lock_guard<std::mutex> lock(mutex);
-                if(stopping || connections.size()>=32)close(fd);
-                else {connections.push_back({fd});rpc_ready.notify_one();}
+                if (stopping || owned.size() >= connection_limit) close(fd);
+                else { owned.insert(fd); idle.emplace(fd, Clock::now()); accepted.fetch_add(1); }
             }
         });
         const auto temporary = root / "endpoint.tmp";
@@ -203,9 +218,14 @@ struct NetworkServer::Impl {
         fs::rename(temporary, root / "endpoint");
     }
     void stop() {
-        { std::lock_guard<std::mutex> lock(mutex); stopping.store(true); }
-        ::shutdown(stop_writer.fd, SHUT_WR);
-        rpc_ready.notify_all();
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            stopping.store(true);
+            for (auto fd : owned) ::shutdown(fd, SHUT_RDWR);
+            for (const auto &entry : idle) close_owned(entry.first);
+            idle.clear();
+        }
+        wake_poll(); rpc_ready.notify_all();
     }
     void join() {
         if (accept_thread.joinable()) accept_thread.join();
@@ -213,8 +233,7 @@ struct NetworkServer::Impl {
     }
     ~Impl() {
         stop(); join();
-        for(const auto &c:connections)close(c.fd);
-        for(const auto &c:idle)close(c.fd);
+        for (int fd : connections) close(fd);
     }
 };
 NetworkServer::NetworkServer(Endpoint bind, std::string host, fs::path root,
@@ -223,6 +242,10 @@ NetworkServer::NetworkServer(Endpoint bind, std::string host, fs::path root,
 NetworkServer::~NetworkServer() = default;
 Endpoint NetworkServer::endpoint() const { return impl_->address; }
 std::string NetworkServer::incarnation() const { return impl_->session; }
+ConnectionStats NetworkServer::connection_stats() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return {impl_->accepted.load(), impl_->requests.load(), impl_->owned.size(), impl_->idle.size()};
+}
 void NetworkServer::set_rpc_handler(RpcHandler handler, std::function<uint64_t()> executions) {
     impl_->handler = std::move(handler); impl_->execution_count = std::move(executions);
 }

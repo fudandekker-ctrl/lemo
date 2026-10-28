@@ -57,7 +57,7 @@ add_library(metadata_foundations
   ../../src/common/schema.cpp
   ../../src/catalog/metadata_client.cpp
   ../../src/storage/fingerprint.cpp ../../src/storage/immutable_file.cpp
-  ../../src/transport/endpoint.cpp ../../src/transport/client.cpp ../../src/transport/server.cpp)
+  ../../src/transport/endpoint.cpp ../../src/transport/client.cpp ../../src/transport/server.cpp ../../src/transport/rpc_pool.cpp)
 target_include_directories(metadata_foundations PUBLIC ../../include)
 find_package(Threads REQUIRED)
 add_library(cspark_metadata_dispatch ../../src/catalog/metadata_dispatch.cpp)

@@ -34,6 +34,7 @@ class ExchangeTaskGate:
         self.requests = []
         self.errors = []
         self.lock = threading.Lock()
+        self.clients = set()
         gate = self
 
         class Server(socketserver.ThreadingTCPServer):
@@ -42,45 +43,54 @@ class ExchangeTaskGate:
 
         class Handler(socketserver.BaseRequestHandler):
             def handle(self):
+                with gate.lock:
+                    gate.clients.add(self.request)
                 try:
                     self.request.settimeout(10)
-                    header, body = frame(self.request)
-                    # This one-frame gate must not advertise stream reuse.
-                    if header[4] == 1 and body == b'CSPARK_RPC_REUSE 1':
-                        header, body = header[:5] + bytes(8), b''
-                    if header[4] == 2 and b'\nfile exchange ' in body and gate.armed:
-                        tokens = shlex.split(body.decode())
-                        remote = tokens.index('CSPARK_REMOTE')
-                        spec = shlex.split(tokens[remote + 2])
-                        assert spec[0] == 'CSPARK_TASK' and spec[2] == 'query'
-                        assert spec[4] == 'stage' and spec[6] == 'task' and spec[8] == 'attempt'
-                        identity = (spec[3], int(spec[5]), int(spec[7]), int(spec[9]))
-                        key = ('q' + identity[0].encode().hex() + '-stage-%d-task-%d-attempt-%d' % identity[1:])
-                        status_payload = (quote(tokens[0]) + '\n' + key).encode()
-                        with socket.create_connection(gate.upstream, timeout=10) as status_socket:
-                            status_socket.sendall(b'CSP1' + bytes([3]) + struct.pack('>Q', len(status_payload)) + status_payload)
-                            status_header, status_body = frame(status_socket)
-                        assert status_header[4] == 2 and status_body == b'unknown task attempt'
-                        with gate.lock:
-                            if gate.identity is None:
-                                gate.identity = identity
-                            gate.requests.append(body.decode())
-                        gate.blocked.set()
-                        if not gate.discard.wait(15):
-                            raise TimeoutError('test did not terminate the blocked coordinator')
-                        return  # Never send the old uncertain submission upstream.
                     with socket.create_connection(gate.upstream, timeout=10) as upstream_socket:
-                        upstream_socket.sendall(header + body)
-                        response_header, response_body = frame(upstream_socket)
-                    try:
-                        self.request.sendall(response_header + response_body)
-                    except (BrokenPipeError, ConnectionResetError):
-                        pass  # Owned Coordinator can be SIGKILLed during a reply.
+                        while True:
+                            try:
+                                packet = frame(self.request, eof_ok=True)
+                            except socket.timeout:
+                                return
+                            if packet is None:
+                                return
+                            header, body = packet
+                            if header[4] == 2 and b'\nfile exchange ' in body and gate.armed:
+                                tokens = shlex.split(body.decode())
+                                remote = tokens.index('CSPARK_REMOTE')
+                                spec = shlex.split(tokens[remote + 2])
+                                assert spec[0] == 'CSPARK_TASK' and spec[2] == 'query'
+                                assert spec[4] == 'stage' and spec[6] == 'task' and spec[8] == 'attempt'
+                                identity = (spec[3], int(spec[5]), int(spec[7]), int(spec[9]))
+                                key = ('q' + identity[0].encode().hex() + '-stage-%d-task-%d-attempt-%d' % identity[1:])
+                                status_payload = (quote(tokens[0]) + '\n' + key).encode()
+                                with socket.create_connection(gate.upstream, timeout=10) as status_socket:
+                                    status_socket.sendall(b'CSP1' + bytes([3]) + struct.pack('>Q', len(status_payload)) + status_payload)
+                                    status_header, status_body = frame(status_socket)
+                                assert status_header[4] == 2 and status_body == b'unknown task attempt'
+                                with gate.lock:
+                                    if gate.identity is None:
+                                        gate.identity = identity
+                                    gate.requests.append(body.decode())
+                                gate.blocked.set()
+                                if not gate.discard.wait(15):
+                                    raise TimeoutError('test did not terminate the blocked coordinator')
+                                return  # Never send the old uncertain submission upstream.
+                            upstream_socket.sendall(header + body)
+                            response_header, response_body = frame(upstream_socket)
+                            try:
+                                self.request.sendall(response_header + response_body)
+                            except (BrokenPipeError, ConnectionResetError):
+                                return  # Owned Coordinator can be SIGKILLed during a reply.
                 except Exception as error:
                     if gate.discard.is_set() and isinstance(error, (EOFError, BrokenPipeError, ConnectionResetError)):
                         return
                     with gate.lock:
                         gate.errors.append(repr(error))
+                finally:
+                    with gate.lock:
+                        gate.clients.discard(self.request)
 
         self.server = Server(('127.0.0.1', 0), Handler)
         self.endpoint = '127.0.0.1:' + str(self.server.server_address[1])
@@ -97,6 +107,10 @@ class ExchangeTaskGate:
     def __exit__(self, kind, value, traceback):
         self.release()
         self.server.shutdown()
+        with self.lock:
+            for client in self.clients:
+                try:client.shutdown(socket.SHUT_RDWR)
+                except OSError:pass
         self.server.server_close()
         self.thread.join(timeout=5)
         assert not self.thread.is_alive()

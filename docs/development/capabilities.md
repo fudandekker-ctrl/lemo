@@ -4,7 +4,7 @@
 
 本页是当前 SQL 支持范围和剩余缺口的唯一完整清单。未列出的签名、类型组合或语法不由相似能力自动开放；详细语义见[语义参考](../reference/sql-semantics.md)。验证结果按制品区分，累计正确性与完整回归边界见[开发进展](README.md#验证边界)。
 
-当前公共类型 19 种，BoundPlan v4/v5、LocalPlan 最高 v68、Task v5、ExecutionPlan v12。Hash/Range 分发见[分布契约](../reference/sql-semantics.md#distribution)；单键属性沿用见[专项记录](../work-items/hash-distribution-satisfaction.md)。
+当前公共类型 19 种，BoundPlan v4/v5、LocalPlan 最高 v69、Task v5、ExecutionPlan v12。Hash/Range 分发见[分布契约](../reference/sql-semantics.md#distribution)；单键属性沿用见[专项记录](../work-items/hash-distribution-satisfaction.md)。
 
 ## 支持范围与源码坐标
 
@@ -95,7 +95,7 @@
 
 当前暂缓：HUGEINT/UHUGEINT、BIGNUM、BIT、INTERVAL、TIME_TZ、TIME_NS、TIMESTAMP_NS及独立TIMESTAMP_SEC/MS，LIST/ARRAY/STRUCT/MAP、UNION/VARIANT、ENUM；CHAR不作为独立bpchar能力开放。逐项“为什么暂缓、重新启动前须补什么”统一见[类型设计中的暂缓决策](../design/types.md#4-为什么剩余类型暂不实现)。SQLNULL等绑定/内部类型不作为待补业务列。
 
-当前类型结论：5种窄/无符号整数已接通，公共类型19种，整数准入最低v44、当前LocalPlan最高v68。TIMESTAMP_SEC/MS可按已有TIMESTAMP读取，不等于独立精度类型；其他类型依赖按[类型设计](../design/types.md)逐项核对。
+当前类型结论：5种窄/无符号整数已接通，公共类型19种，整数准入最低v44、当前LocalPlan最高v69。TIMESTAMP_SEC/MS可按已有TIMESTAMP读取，不等于独立精度类型；其他类型依赖按[类型设计](../design/types.md)逐项核对。
 
 SQL表达式UDF：PG绑定时展开IMMUTABLE且满足PG安全内联条件的单个无表SELECT，之后沿自有表达式与C++执行；已验STRICT/NULL、COALESCE、嵌套、缓存内层替换及撤权。默认/命名参数已接并验反序、混合调用与嵌套默认表达式；复杂实参求值次数和重放未验证；非SQL/易变/非可内联仍拒绝。见[契约](../reference/sql-foundations.md#sql-expression-udf)与[证据](../work-items/sql-foundations.md#sql-udf-h3)。
 
@@ -154,3 +154,10 @@ LocalPlan v68消费守卫已接入受控嵌套参数切片：保持基数、负O
 CBO候选框架已接入纯Hash/Broadcast评估、统计前提/成本单位/接受拒绝原因及原Join顺序搜索的有界汇总，策略/模型/阈值保持原范围。见[候选契约](../reference/optimizer-framework.md#cbo候选决策与诊断契约)与[实际验收](../work-items/cbo-candidate-decisions.md)。
 
 AQE候选、核验与激活诊断已接入，保持原策略/优先级，补充有界事件、阶段结果与独立advisory文件；不声称原子安装或以诊断重放。契约见[master参考](../design/master.md#aqe-候选核验和激活诊断)，验证见[本轮记录](../work-items/aqe-candidate-lifecycle.md)。
+
+
+## 公共关联域与窗口消费（2026-10-28源码增量）
+
+纯候选新增统一参数域转换：非等值关联COUNT/MIN/MAX、非固定分组标量、JOIN/外连接、DISTINCT及集合分支、排名/受控聚合窗口、每域排序切片和普通外层分组后的消费。域按外字段身份去重，使用查询内共享CTE，NULL-safe回接原外袋；标量多行仍在原消费点报错，空全局聚合和显式缺组分别恢复。原等值、生成错误状态及可失败生产者路径继续复用，不将它们替换为提前计算的纯域路径。具体算法、限制及采用语义见[公共参数域契约](../reference/sql-foundations.md#公共参数域转换)。
+
+v69新增同序有限窗口消费者的纯输出依赖Filter，保留逐行扫描错误和停止后的未请求行保护；共享MATERIALIZED窗口不缩减生产域。原生任务适配不改变公共节点或恢复权威，协议门禁见[LocalPlan v69](../reference/protocols/task.md#localplan-v69-窗口输出过滤的有限消费)。源码实现与运行验证分别记录在[工作项](../work-items/sql-domain-adoption.md)，不以本段代替最终制品验收。

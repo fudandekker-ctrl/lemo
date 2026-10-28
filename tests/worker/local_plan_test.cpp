@@ -142,6 +142,26 @@ void lazy_aggregate_contract(cspark::DuckDBExecutor &executor,const std::filesys
         require(executor.query(actual+" WHERE total IS NOT NULL OR n<>0 OR first_text IS NOT NULL OR last_text IS NOT NULL").rows==0,"empty frame evaluated fallible aggregate argument");
         require(executor.query(actual).rows==6000,"empty lazy aggregate cardinality");
     }
+    {
+        LocalPlan plan;plan.version=69;plan.inputs={{0,fields}};LocalPlanNode input;input.id=1;input.schema=fields;
+        LocalPlanNode window;window.id=2;window.kind=LocalNodeKind::WindowAggregate;window.children={1};window.schema=fields;window.schema.push_back({4,"previous",{},true});window.sort_keys={{column(0,fields[0]),false,false}};
+        auto value=[&](int64_t failure){return case_expression({comparison_expression("=",column(0,fields[0]),integer_expression(failure)),scalar_expression("mod",{column(0,fields[0]),integer_expression(0)}),column(0,fields[0])});};
+        auto offset=*integer_expression(1);offset.type={TypeKind::Integer};
+        window.window_offsets={{false,value(5500),std::make_shared<const BoundExpression>(offset),null_expression()}};
+        LocalPlanNode filter;filter.id=3;filter.kind=LocalNodeKind::Filter;filter.children={2};filter.schema=window.schema;filter.predicate=comparison_expression(">=",column(0,window.schema.back()),integer_expression(4000));
+        LocalPlanNode sort;sort.id=4;sort.kind=LocalNodeKind::Sort;sort.children={3};sort.schema=window.schema;sort.sort_keys=window.sort_keys;
+        LocalPlanNode limit;limit.id=5;limit.kind=LocalNodeKind::Limit;limit.children={4};limit.schema=window.schema;limit.limit=100;limit.offset=50;
+        plan.nodes={input,window,filter,sort,limit};plan.outputs={{0,5,true}};plan=decode_local_plan(encode_local_plan(plan));
+        uint64_t rows=0;executor.query(bind_local_output(plan,{{0,{source}}},0),[&](duckdb_data_chunk chunk){auto &data=*reinterpret_cast<duckdb::DataChunk *>(chunk);
+            for(duckdb::idx_t i=0;i<data.size();++i){require(data.GetValue(0,i).GetValue<int64_t>()==int64_t(4051+rows),"window output filter changed sorted prefix/offset/chunks");++rows;}return true;});
+        require(rows==100,"window output filter lost demanded rows");
+        plan.version=68;bool old_rejected=false;
+        try{executor.query(bind_local_output(plan,{{0,{source}}},0));}catch(const std::exception &error){old_rejected=std::string(error.what()).find("v69")!=std::string::npos;}
+        require(old_rejected,"old LocalPlan version admitted output-dependent window demand");plan.version=69;
+        plan.nodes[1].window_offsets[0].value=value(4100);bool failed=false;
+        try{executor.query(bind_local_output(plan,{{0,{source}}},0));}catch(const std::exception &error){failed=std::string(error.what()).find("zero")!=std::string::npos;}
+        require(failed,"window output filter hid an error inside the scanned prefix");
+    }
     // One demanded output still needs the full partition. Its argument batch
     // spans three native vectors; row LIMIT must not truncate frame input.
     LocalPlan full;full.version=55;full.inputs={{0,fields}};LocalPlanNode input;input.id=1;input.schema=fields;

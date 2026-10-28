@@ -103,7 +103,7 @@ def main():
         isolated_foundations = {
             "src/common/schema.cpp", "src/catalog/metadata_client.cpp",
             "src/storage/fingerprint.cpp", "src/storage/immutable_file.cpp",
-            "src/transport/endpoint.cpp", "src/transport/client.cpp", "src/transport/server.cpp",
+            "src/transport/endpoint.cpp", "src/transport/client.cpp", "src/transport/server.cpp", "src/transport/rpc_pool.cpp",
         }
         expected = 2 if source in isolated_foundations else 1
         if source not in sources or occurrences != expected:

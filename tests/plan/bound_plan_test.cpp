@@ -699,8 +699,19 @@ void complete_narrow_matching() {
     auto raw_source=plan;
     result=std::find_if(raw_source.stages.begin(),raw_source.stages.end(),[&](const auto &s){return s.id==plan.result_stage;});
     result->tasks[0].input_ports[0].kind=PartitionReadKind::Source;
-    result->tasks[0].inputs[0]={"/tmp/one-file-is-not-a-complete-domain.parquet",{}};
-    rejects_matching(raw_source);
+    result->tasks[0].inputs[0]={"/tmp/complete-fixed-source-domain.parquet",{}};
+    // Replacing the producer read removes its dependency; do not retain an
+    // unreachable producer in the positive fixed-Source fixture.
+    raw_source.stages.erase(std::remove_if(raw_source.stages.begin(),raw_source.stages.end(),
+        [&](const auto &s){return s.id!=raw_source.result_stage;}),raw_source.stages.end());
+    // A single Task owns this complete fixed Source domain. File count alone
+    // does not establish a partitioned layout, and two consumers remain unsafe.
+    validate_plan(raw_source);
+    auto partitioned_source=raw_source;
+    auto raw_result=std::find_if(partitioned_source.stages.begin(),partitioned_source.stages.end(),
+        [&](const auto &s){return s.id==plan.result_stage;});
+    extra=raw_result->tasks.front();extra.id=1;raw_result->tasks.push_back(extra);
+    rejects_matching(partitioned_source);
     auto joined=bound;auto &jg=joined.graph->operators;
     joined.graph->sources={{1,"left","s",TableDefinition({},schema)}};jg.inputs={{1,schema}};
     LocalPlanNode source;source.id=3;source.input_port=1;source.schema=schema;

@@ -65,6 +65,7 @@ inline void configure(int fd, int timeout_ms) {
     timeval timeout{timeout_ms / 1000, (timeout_ms % 1000) * 1000};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+    setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &no_delay, sizeof(no_delay));
 #ifdef SO_NOSIGPIPE
     int yes = 1;
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
@@ -155,9 +156,6 @@ inline void request(int fd, uint8_t command, const std::string &value) {
     send_all(fd, value.data(), value.size());
 }
 
-struct RpcConnection { Socket socket; bool reusable = false; };
-RpcConnection acquire_rpc_connection(const Endpoint &endpoint, int timeout_ms);
-void release_rpc_connection(const Endpoint &endpoint, RpcConnection &connection) noexcept;
 std::string rpc(const Endpoint &endpoint, int timeout_ms, uint8_t command, const std::string &value);
 
 inline std::string session_request(const std::string &session, const std::string &payload) {

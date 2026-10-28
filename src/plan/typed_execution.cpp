@@ -388,7 +388,7 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
                 const auto port = std::find_if(task.input_ports.begin(),task.input_ports.end(),
                     [&](const auto &p){return p.port==id;});
                 require(port!=task.input_ports.end(),"matching input port missing");
-                if(port->kind==PartitionReadKind::Gather)return true;
+                if(port->kind==PartitionReadKind::Gather || port->kind==PartitionReadKind::Broadcast)return true;
                 // One physical consumer owns the complete fixed Source input
                 // domain declared by this port. This is not an RDD layout hint.
                 if(port->kind==PartitionReadKind::Source)
@@ -413,7 +413,9 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
             std::vector<const Schema *> schemas;
             for(auto child:node.children)schemas.push_back(&std::find_if(fragment.nodes.begin(),fragment.nodes.end(),[&](const auto &n){return n.id==child;})->schema);
             const auto keys=matching_partition_keys(node,schemas);
-            require(!keys.empty(),"matching operator lacks a proven partition key");
+            std::string detail=std::string("matching operator lacks a proven partition key: ")+operator_contract(node.kind).name+" stage="+std::to_string(stage.id)+" node="+std::to_string(node.id);
+            for(auto port:ports){const auto p=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==port;});detail+=" input="+std::to_string(port)+":"+std::to_string(unsigned(p->kind))+":"+std::to_string(p->inputs.size());}
+            require(!keys.empty(),detail.c_str());
             std::optional<KeyLayout> layout;
             for(size_t side=0;side<keys.size();++side){
                 auto actual=key_layout(stage,task,node.children[side],keys[side]->column_id,0);

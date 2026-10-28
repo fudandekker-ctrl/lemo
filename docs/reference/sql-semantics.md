@@ -32,9 +32,9 @@ UNION ALL 保留分支袋与各层排序/LIMIT，自身不声明顺序。DISTINC
 
 同一逻辑窗口分区完整落到一个 Task；有 PARTITION BY 时按完整键 Hash，无键 Gather，Worker 排序后原生执行。窗口保留明细行与原 frame，同 spec 排名与聚合共享顺序。
 
-聚合窗口支持完整分区、无偏移累计 ROWS/RANGE 和显式移动 ROWS；聚合 RANGE 值偏移、GROUPS/EXCLUDE 及窗口 DISTINCT/FILTER 尚未开放。纯 RANK/DENSE_RANK/ROW_NUMBER 的 PG frame 不决定排名计算，可接受已支持类型范围内的偏移/GROUPS/EXCLUDE 形状；不能据此放开混合聚合帧。并列排序的 ROW_NUMBER 和 DISTINCT ON 不承诺稳定选中行。
+聚合窗口支持完整分区、无偏移累计 ROWS/RANGE 和显式移动 ROWS；聚合 RANGE 值偏移、GROUPS/EXCLUDE 及窗口 FILTER 已按类型和表达式范围接入，窗口 DISTINCT 仍未开放；详细边界见[帧与参数契约](sql-foundations.md)。纯 RANK/DENSE_RANK/ROW_NUMBER 的 PG frame 不决定排名计算，可接受已支持类型范围内的偏移/GROUPS/EXCLUDE 形状；不能据此放开混合聚合帧。并列排序的 ROW_NUMBER 和 DISTINCT ON 不承诺稳定选中行。
 
-LAG/LEAD 使用 LocalPlan v45：已有类型的一至三个参数，INTEGER 正/零/负/NULL 偏移，同类型默认值与 RESPECT NULLS。目标行存在且值为 NULL 时仍返回 NULL，只有越界才使用当前行默认值。允许安全逐行偏移，区别于 Spark 的常量限制；可失败参数和 IGNORE NULLS 拒绝。见[专项](../work-items/lag-lead.md)。
+LAG/LEAD 使用 LocalPlan v45：已有类型的一至三个参数，INTEGER 正/零/负/NULL 偏移，同类型默认值与 RESPECT NULLS。目标行存在且值为 NULL 时仍返回 NULL，只有越界才使用当前行默认值。允许安全逐行偏移，区别于 Spark 的常量限制；可失败参数按已开放的消费域延迟求值，目标 value 与当前行 offset/default 分开；IGNORE NULLS 仍拒绝，有限消费者范围见[详细契约](sql-foundations.md)。见[专项](../work-items/lag-lead.md)。
 
 <a id="aggregation"></a>
 <a id="multi-argument-count-contract"></a>
@@ -111,4 +111,4 @@ PG 恒假 Result 可转换为有 Schema 的零行 Empty，沿零来源图、单�
 <a id="udf-contract-next"></a>
 ## 尚未开放的扩展契约
 
-一般 SQL、原生和 Python UDF 尚未开放。PG 接受函数、IMMUTABLE 标记或能够 inline，不等于权限、缓存失效、参数求值次数、错误/NULL、版本和 Worker 分发契约已成立。有效设计前提见[函数扩展契约](../design/types.md#函数扩展的前置契约目标尚未实现)，实际门禁见[反例记录](../work-items/architecture-evolution.md#sql-udf-admission)。后续依赖见[路线图](../development/roadmap.md)，不能将候选方案计为实现。
+受控SQL表达式函数已具备[安全内联路径](sql-foundations.md#sql-expression-udf)，一般SQL函数、原生和Python UDF尚未开放。PG接受函数、IMMUTABLE标记或能够inline，不独立证明权限、缓存失效、参数求值次数、错误/NULL、版本和Worker分发契约成立。实际内联边界以该路径为准，历史拒绝基线见[反例记录](../work-items/architecture-evolution.md#sql-udf-admission)，原生扩展前提见[函数扩展契约](../design/types.md#函数扩展的前置契约目标尚未实现)。
