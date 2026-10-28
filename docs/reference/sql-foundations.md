@@ -157,6 +157,8 @@ PG DISTINCT规划可能先投影参数，故在normalize_numeric的多参数Coun
 
 ### 单列比较 ANY / ALL（LocalPlan v47）
 
+非关联 RHS 与量化比较左值的外层引用分别判断：仅左值来自外层不构成关联，不进入通用参数域去关联。保留固定 PG 的 SEMI/去重后 INNER 计划或 SubPlan→nullable Mark 交接，master/Worker 沿现有关系路径实现；真正引用外层的 RHS 仍走原受控关联转换。过滤、投影、OR/NOT、NULL/空集/重复行的消费语义保持，不能把 nullable IN/NOT IN 一律改为普通 SEMI/ANTI。见[固定源码与回归](../work-items/tpcds-small-audit-20261028.md#in-subquery-fix)。
+
 不相关单列ANY支持=、<>、<、<=、>、>=，ALL按NOT ANY(比较的否定)降低为既有nullable BOOLEAN Mark结果后取NOT。空右侧ANY为false、ALL为true，包括NULL左值；非空全UNKNOWN结果为NULL，true/false的存在性与NOT保持SQL三值逻辑。右侧重复不增加左侧结果次数；master继续保证Mark消费完整右侧域，不以匹配键Hash丢失其他NULL/空集信息。
 
 PG的ALL SubPlan保留原身份与参数，adapter仅对受控内置比较复制否定算子描述，不更改PG缓存计划；折叠的UNKNOWN表达式恢复为typed NULL比较。Worker对已证明左右参数分别属于各自输入的单一比较直接构造原生LogicalComparisonJoin MARK，避免通用Join构造把单侧UNKNOWN下推为任意条件Join；其他已有形状仍沿原绑定/校验。v47仅扩展既有Mark比较准入，旧布局保持，旧版本仍拒绝非等值比较。一般关联Apply、多列量化比较及超出已有表达式能力的形状不由此开放。验证见[持续交付](../work-items/sql-foundations.md)。
@@ -373,7 +375,7 @@ PG ValuesScan中的PARAM_EXEC保留所属Plan，adapter复用既有ScalarSubquer
 
 公共受控表达式`__cspark_scalar_value(value T, rows BIGINT NOT NULL)`返回nullable T：零行返回有类型NULL，一行保留值及NULL，多行抛标量基数错误，负行数拒绝；v57及以前拒绝该表达式。它是可失败表达式，继续接受既有检查物化边界，不能将错误节点当作安全表达式或取消中间检查。Worker绑定原生typed callback，CASE/COALESCE保留分支短路；当前远端错误仍映射XX000，不宣称PG 21000映射。
 
-RHS不含可失败表达式且无法证明至多一行时，adapter用既有Limit 2与全局MIN/COUNT收集有类型值和0/1/2行数，再在实际引用处放入上述表达式；既适用于VALUES，也适用于普通SELECT、CASE/COALESCE、WHERE、聚合/HAVING、窗口及关系组合。两行时MIN值不对外使用，一行NULL不可丢；纯JOIN、DISTINCT、集合、分组及HAVING沿既有关系语义。这是延迟基数检查，不是延迟整个RHS。条件位置的可失败RHS明确拒绝；可能溢出的NUMERIC缩窄和文本到时间戳检查转换均不能仅凭当前数据猜测安全。多消费者复用收集结果，各实际引用保留自己的守卫。
+RHS不含可失败表达式且无法证明至多一行时，adapter用既有Limit 2与全局MIN/COUNT收集有类型值和0/1/2行数，再在实际引用处放入上述表达式；既适用于VALUES，也适用于普通SELECT、CASE/COALESCE、WHERE、聚合/HAVING、窗口及关系组合。两行时MIN值不对外使用，一行NULL不可丢；纯JOIN、DISTINCT、集合、分组及HAVING沿既有关系语义。这是延迟基数检查，不是延迟整个RHS。 固定 DuckDB 2.0.0 的 AVG(DECIMAL(p,s)) 在 5<=p<=18 时使用 HUGEINT 累加：UINT64_MAX 个绝对值小于 10^18 的原始整数之和仍小于 2^127，因此该聚合本身可证明不溢出；参数表达式及上游关系仍须分别通过安全检查。该子集允许 CASE/COALESCE 条件标量和安全 VALUES 参数消费，空/全 NULL 仍返回 NULL，结果为既有 DOUBLE；DISTINCT/FILTER 不绕过参数检查。p<=4 的 INT64 累加及 p>=19 的 HUGEINT 输入未获得该证明，继续保守拒绝条件消费。详见[Q9 修复证据](../work-items/tpcds-small-audit-20261028.md#q9-fix)。条件位置的可失败RHS明确拒绝；可能溢出的NUMERIC缩窄和文本到时间戳检查转换均不能仅凭当前数据猜测安全。多消费者复用收集结果，各实际引用保留自己的守卫。
 
 正数有限LIMIT在独占Project链下将VALUES模板数截到OFFSET+LIMIT；经过Sort时必须保留全部模板，先检查和排序全部输入，再取所需窗口，不能把语法上的VALUES前缀当作排序结果前缀。零LIMIT在同一独占Project/Sort链下给VALUES的参数输入增加既有恒假Filter，使其输出零行、单元格不求值；模板和纯参数收集关系仍有完整类型及可达性校验，不以假NULL结果替代错误。OFFSET跳过的前缀仍求值；不通过共享根推动裁剪。经过Filter或其他未证明消费者的有限LIMIT继续明确0A000，等待完整需求域。MATERIALIZED共享根保持完整生产者求值契约，外层LIMIT不能隐藏其中的错误。计划描述、字段类型和收集关系整体进入现有保存恢复，不依赖PG存活。
 

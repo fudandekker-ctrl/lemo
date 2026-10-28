@@ -60,7 +60,7 @@ def assert_shared_hash_join(physical):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('executable',type=Path);parser.add_argument('deps',type=Path);parser.add_argument('module',type=Path)
-    parser.add_argument('--case',choices=['scalar-boundary','network-frontend-boundaries','domain-adoption','optimizer-audit','statistics-contract','optimizer-next','optimizer','source-statistics','physical-properties','mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
+    parser.add_argument('--case',choices=['conditional-decimal-avg','scalar-boundary','network-frontend-boundaries','domain-adoption','optimizer-audit','statistics-contract','optimizer-next','optimizer','source-statistics','physical-properties','mixed-group-boundaries','mixed-group-control','grouped-local-having','grouped-local-boundaries','cte-having-candidate','having-only-boundaries','having-only-correlation','row-having-witness','row-having-input','mixed-having-control','mixed-aggregate-having','having-input-witness','aggregate-having-input','aggregate-result-control','multi-aggregate','nested-grouped-aggregate','nested-aggregate','nested-aggregate-audit','nested-distinct-hash','nested-slice-distinct','nested-slice-sort','nested-slice-order','nested-slice','deferred-error','nested-slice-audit','derived-slice-demand','cte-slice-demand','slice-combination-audit','parameter-acl','parameter-prefix','parameter-slice','slice-guard','constant-slice','parameter-slice-audit','global-aggregate-slice','correlated-slice','correlated-top-one','postgroup-quantified','grouped-distinct','mixed-distinct','distinct-quantified','distinct-scalar','distinct-scalar-audit','mixed-numeric-quantified','grouped-quantified','aggregate-quantified','simple-case-nested','conditional-nested-cardinality','grouped-nested-cardinality','nested-cardinality','implicit-partition-prefix','partition-window-prefix','filtered-window-aggregate','filtered-window-prefix','window-consumer-audit','typed-scalar','nested-scalar','correlated-quantified','closeout-audit','window-prefix','grouping-series','expression-exists','boolean-exists','compound-exists','comparison-exists','window-initialization','calendar-expression','scalar-consumers','integer-series','timestamptz-range','count-domains','regr-demand','aggregate-demand','time-range','calendar-range','deferred-scalar','values-subqueries','floating-range','range-offsets','ntile','extension-assessment','exists-subquery','literal-values','cast-boundary','lazy-offset','window-values','window-frames','quantified-subquery','fractional-ranking','lag-lead','distinct-on','rank-frames','join-using','integer-types','temporal','timestamp','blob','uuid','shuffle','regression-means','regr-count','text-repeat','empty-relation','cte-shared','cte-inline','correlation','covariance','local-distinct','multi-group-partial','count-partial','window-multi-count','multi-count','duplicate-labels','count-arity-contract','computed-join','concat-ws','extrema','null-if','text-padding','boolean-tests','null-safe-equality','builtin-permissions','builtin-permission-probe','date-extract','top-k','statistical-aggregates','sql-udf-contract','boolean-aggregate','float32','smallint','numeric-functions','rows-frame','mixed-window','aggregate-filter','aggregate-distinct','text-functions','sql-continuation','decimal-comparison','mark-subquery','correlated-subquery','scalar-subquery','grouping-sets','outer-joins','set-operations','window-aggregate','rank-window','cumulative-window'],help='focused operator integration; skips unrelated lifecycle scenarios')
     parser.add_argument('--timing',action='store_true',default=os.environ.get('CSPARK_RESIDENT_TIMING')=='1',help='write non-overlapping fixture/startup/scenario/cleanup timings')
     args=parser.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.executable.resolve();install=args.deps.resolve()/'install';module=args.module.resolve()
     root=Path(tempfile.mkdtemp(prefix='pg-resident-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-resident-'))
@@ -237,6 +237,16 @@ def main():
                 db.execute('CREATE TABLE '+table+' AS SELECT i::INTEGER id,CASE WHEN i=3 THEN NULL ELSE '+value+' END AS value FROM range(8) t(i)')
                 extra_tables.append(table)
         using_files={}
+        if args.case=='conditional-decimal-avg':
+            decimal_types=[(4,2),(5,2),(7,2),(9,9),(18,0),(18,18),(19,2),(38,0)]
+            db.execute('CREATE TABLE demand_avg(id INTEGER,'+','.join(
+                'd'+str(p)+'_'+str(s)+' DECIMAL('+str(p)+','+str(s)+')' for p,s in decimal_types)+')')
+            for row,sign in [(0,1),(1,-1),(2,None),(3,0)]:
+                values=[None if sign is None else '0' if sign==0 else
+                        ('-' if sign<0 else '')+('9'*(p-s) or '0')+('.'+'9'*s if s else '')
+                        for p,s in decimal_types]
+                db.execute('INSERT INTO demand_avg VALUES ('+','.join('?' for _ in range(1+len(values)))+')',[row]+values)
+            extra_tables.append('demand_avg')
         if args.case in (None,'join-using','distinct-on'):
             db.execute("CREATE TABLE using_left(k INTEGER,tag VARCHAR,l BIGINT)")
             db.execute("INSERT INTO using_left VALUES (1,'a',10),(1,'a',10),(2,NULL,20),(NULL,'n',30),(4,'d',40),(6,'z',60)")
@@ -895,6 +905,38 @@ def main():
             assert len(query('SELECT value FROM business.uuid_values'))==7
             (root/'uuid-acceptance.json').write_text(json.dumps({'queries':evidence,'binary_parameters':values,'oid':2950,'workers':[worker_endpoint,peer_endpoint],'partitions':3},indent=2)+'\n')
             print('PASS UUID source/literals/NULL/comparison/group/Join/sort, native binary parameters/results and Describe',flush=True)
+            return
+        if args.case=='conditional-decimal-avg':
+            average_evidence=[]
+            for precision,scale in [(5,2),(7,2),(9,9),(18,0),(18,18)]:
+                value='d'+str(precision)+'_'+str(scale)
+                for aggregate in ['AVG('+value+')','AVG(DISTINCT '+value+')',
+                                  'AVG('+value+') FILTER(WHERE id<>1)']:
+                    producer='SELECT '+aggregate+' FROM business.demand_avg'
+                    for sql in [
+                        'SELECT CASE WHEN (SELECT COUNT(*) FROM business.demand_avg)>0 THEN ('+producer+') ELSE 7 END',
+                        'SELECT CASE WHEN id=0 THEN ('+producer+') ELSE 7 END FROM business.demand_avg ORDER BY id',
+                        'SELECT COALESCE(('+producer+' WHERE id<0),('+producer+'))',
+                        'SELECT ('+producer+' WHERE id=2)',
+                        'VALUES (COALESCE(('+producer+' WHERE id<0),('+producer+')))',
+                    ]:
+                        expected=db.execute(sql.replace('business.demand_avg','demand_avg')).fetchall()
+                        actual=query(sql)
+                        assert [[None if v is None else float(v) for v in row] for row in actual]==[
+                            [None if v is None else float(v) for v in row] for row in expected],(sql,actual,expected)
+                        average_evidence.append({'sql':sql,'rows':actual,'comparison':'exact DOUBLE'})
+            # The proof is about accumulator width, not this fixture's values.
+            # Smaller/wider accumulators and fallible input expressions stay gated.
+            for expression in ['AVG(d4_2)','AVG(d19_2)','AVG(d38_0)','SUM(d7_2)',
+                               'AVG(CAST(d18_0 AS DECIMAL(7,2)))',
+                               'AVG(CAST(MOD(id,0) AS DECIMAL(7,2)))']:
+                sql='SELECT CASE WHEN (SELECT COUNT(*) FROM business.demand_avg)>0 THEN 7 ELSE (SELECT '+expression+' FROM business.demand_avg) END'
+                failed(sql,'0A000')
+            grouped='SELECT AVG(d7_2) FROM business.demand_avg GROUP BY id'
+            assert query('SELECT CASE WHEN (SELECT COUNT(*) FROM business.demand_avg)>0 THEN 7 ELSE ('+grouped+') END')==[['7']]
+            failed('SELECT CASE WHEN (SELECT COUNT(*) FROM business.demand_avg)=0 THEN 7 ELSE ('+grouped+') END','XX000')
+            (root/'conditional-decimal-avg-acceptance.json').write_text(json.dumps(average_evidence,indent=2)+'\n')
+            print('PASS conditional bounded DECIMAL AVG and retained error boundaries',flush=True)
             return
         if args.case=='deferred-scalar':
             evidence=[]
@@ -4448,6 +4490,36 @@ def main():
             return
         if args.case=='quantified-subquery':
             evidence=[]
+            routing_evidence=[]
+            outer=' FROM business.items a JOIN business.items c ON a.id=c.id CROSS JOIN business.money m'
+            rhs='SELECT b.id FROM business.items b WHERE b.id<3'
+            routing_queries=[
+                'SELECT a.id,m.id'+outer+' WHERE a.id IN ('+rhs+') ORDER BY 1,2',
+                'SELECT a.id,m.id'+outer+' WHERE a.id NOT IN ('+rhs+') ORDER BY 1,2',
+                'SELECT a.id,m.id,a.id IN ('+rhs+'),a.id NOT IN ('+rhs+')'+outer+' ORDER BY 1,2',
+                'SELECT a.id,m.id'+outer+' WHERE a.id=8 OR a.id IN ('+rhs+') ORDER BY 1,2',
+                'SELECT a.id,m.id'+outer+' WHERE false AND a.id IN ('+rhs+') ORDER BY 1,2',
+                'SELECT a.id,m.id'+outer+' WHERE a.id IN (SELECT b.id FROM business.items b WHERE b.id IN (SELECT id FROM business.money)) ORDER BY 1,2',
+                'WITH x AS MATERIALIZED (SELECT id FROM business.items WHERE id<3) SELECT a.id,m.id'+outer+' WHERE a.id IN (SELECT id FROM x) AND a.id IN (SELECT id FROM x) ORDER BY 1,2',
+            ]
+            for quantifier in ['ANY','ALL']:
+                for condition in ['false','id=0','id<4']:
+                    routing_queries.append('SELECT a.id,m.id,a.amount = '+quantifier+
+                        ' (SELECT amount FROM business.items WHERE '+condition+')'+outer+' ORDER BY 1,2')
+            for sql in routing_queries:
+                wanted=db.execute(sql.replace('business.items','read_parquet('+literal(typed)+')').replace('business.money','money')).fetchall()
+                expected=[[None if v is None else 't' if v is True else 'f' if v is False else str(v) for v in row] for row in wanted]
+                actual=query(sql);assert actual==expected,(sql,actual,expected)
+                saved=query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0]
+                assert '__parameter_' not in saved and '__domain_' not in saved,(sql,saved)
+                routing_evidence.append({'sql':sql,'rows':len(actual),'no_generated_parameter_domain':True})
+            # Real RHS references still take the existing correlated lowering.
+            for quantifier in ['ANY','ALL']:
+                sql='SELECT a.id,a.amount = '+quantifier+' (SELECT b.amount FROM business.items b WHERE b.active=a.active) FROM business.items a ORDER BY a.id'
+                expected=[[str(row[0]),None if row[1] is None else 't' if row[1] else 'f'] for row in db.execute(sql.replace('business.items','read_parquet('+literal(typed)+')')).fetchall()]
+                actual=query(sql);assert actual==expected,(sql,actual,expected)
+                routing_evidence.append({'sql':sql,'rows':len(actual),'correlated_rhs':True})
+            (root/'in-subquery-routing-acceptance.json').write_text(json.dumps(routing_evidence,indent=2)+'\n')
             for quantifier in ['ANY','ALL']:
                 for operator in ['=','<>','<','<=','>','>=']:
                     for condition in ['id<6','false','id=0','id<3','id=1']:
